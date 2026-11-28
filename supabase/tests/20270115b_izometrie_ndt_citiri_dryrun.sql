@@ -53,9 +53,9 @@ BEGIN
   INSERT INTO nc_fix VALUES ('t1', v_t);
   INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, km_start_m) VALUES (v, v_t, 1000) RETURNING id INTO v_k;
   INSERT INTO nc_fix VALUES ('k1', v_k);
-  INSERT INTO public.executie_tevi (pachet_id, serie_unica, poz_in_pachet, lungime_m, sarja) VALUES (v_k, 'DRY-CIT-S1', 1, 12.5, 'SJ-1') RETURNING id INTO v;
+  INSERT INTO public.executie_tevi (pachet_id, tip_rand, serie_unica, poz_in_pachet, lungime_m, sarja) VALUES (v_k, 'teava', 'DRY-CIT-S1', 1, 12.5, 'SJ-1') RETURNING id INTO v;
   INSERT INTO nc_fix VALUES ('tv1', v);
-  INSERT INTO public.executie_tevi (pachet_id, serie_unica, poz_in_pachet, lungime_m, sarja) VALUES (v_k, 'DRY-CIT-S2', 2, 11.75, 'SJ-1');
+  INSERT INTO public.executie_tevi (pachet_id, tip_rand, serie_unica, poz_in_pachet, lungime_m, sarja) VALUES (v_k, 'teava', 'DRY-CIT-S2', 2, 11.75, 'SJ-1');
   INSERT INTO public.executie_proiecte (cod_intern, nume, mp_employee_id) VALUES ('DRY-CIT-P2', 'Dry citiri P2', 9222) RETURNING id INTO v;
   INSERT INTO nc_fix VALUES ('p2', v);
   RAISE NOTICE 'DRY 20270115b fixturi ok: P1 %, K1 %', (SELECT id FROM nc_fix WHERE k = 'p1'), (SELECT id FROM nc_fix WHERE k = 'k1');
@@ -283,7 +283,7 @@ BEGIN
   UPDATE public.executie_tevi SET lungime_m = 12.6 WHERE id = v_r;
   IF pg_temp.nc_amp() = a0 THEN RAISE EXCEPTION 't_amprenta FAIL: lungimea schimbata, amprenta la fel'; END IF;
   UPDATE public.executie_tevi SET lungime_m = 12.5 WHERE id = v_r;
-  INSERT INTO public.executie_tevi (pachet_id, serie_unica, poz_in_pachet) VALUES (v_k, 'DRY-CIT-S3', 3) RETURNING id INTO v_id;
+  INSERT INTO public.executie_tevi (pachet_id, tip_rand, serie_unica, poz_in_pachet) VALUES (v_k, 'teava', 'DRY-CIT-S3', 3) RETURNING id INTO v_id;
   IF pg_temp.nc_amp() = a0 THEN RAISE EXCEPTION 't_amprenta FAIL: rand nou, amprenta la fel'; END IF;
   DELETE FROM public.executie_tevi WHERE id = v_id;
   IF pg_temp.nc_amp() IS DISTINCT FROM a0 THEN RAISE EXCEPTION 't_amprenta FAIL: randul scos, amprenta alta'; END IF;
