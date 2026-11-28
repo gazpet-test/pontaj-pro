@@ -8,7 +8,7 @@
 //   • Export Excel (xlsx-js-style) + PDF (html2canvas + jsPDF) cu semnături
 //   • Sub-filtru Pneumatic | Hidraulic
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { calcProbe, pretPropusProba, PRAG_MINIM_PROBA_LEI, etichetaDiametru } from './utils/probeCalc.js'
 import { CONTACT_COLOANE, CONTACT_MAX, ETICHETE as ETICHETE_CONTACT, stareContactDinSonda, lipsaColoaneContact, avertismentTelefon, avertismentEmail,
@@ -232,7 +232,9 @@ function OferteProbeTab() {
   // altă eroare = avertisment vizibil (L18), lista rămâne cu primul tronson. Citire pe pagini (keyset pe id, L23: plafonul de 1000 rânduri).
   const [tronsPeOferta, setTronsPeOferta] = useState({})
   const [eroareTronsoane, setEroareTronsoane] = useState(null)
+  const genLista = useRef(0)   // r3 (L24): două încărcări suprapuse → se aplică doar ultima pornită
   const load = async () => {
+    const gen = ++genLista.current
     setLoading(true)
     const { data } = await supabase.from('probe_oferte')
       .select('*, probe_calcule(tip_fluid, lungime_m, presiune_bar, durata_total_h, probe_diametre(dn_label))')
@@ -251,6 +253,7 @@ function OferteProbeTab() {
       if (!lipsaMigrareTronsoane(e)) eroare = 'Tronsoanele ofertelor nu s-au putut citi (' + (e?.message || 'eroare') + '); lista arată doar primul tronson.'
       peOferta = {}
     }
+    if (gen !== genLista.current) return data || []
     setOferte(data || [])
     setTronsPeOferta(peOferta)
     setEroareTronsoane(eroare)
@@ -262,16 +265,28 @@ function OferteProbeTab() {
   // r2 (review TKT-2026-0349 P1): după un conflict de versiune (40001) fereastra se redeschide pe rândul PROASPĂT al ofertei (antet + versiune),
   //   montată din nou (cheia `deschideri`), deci tronsoanele se recitesc și modificările vechi nu rămân în formular.
   const [deschideri, setDeschideri] = useState(0)
+  // r3 (review TKT-2026-0349 P2, L24): generația ferestrei. Crește la ORICE deschidere / închidere / remontare a ferestrei și la ieșirea din tab.
+  //   Un răspuns întârziat (reîncărcarea, salvarea unei ferestre închise între timp) se aplică doar în generația în care a pornit; altfel NU
+  //   atinge nimic: nici cheia ferestrei (`deschideri`), nici oferta deschisă, nici lista, nici mesajele. Doar id-ul nu ajunge (A → închis → A).
+  //   Excepție voită: eroarea de salvare a unei ferestre închise (onError) rămâne afișată, ca omul să afle că oferta aceea NU s-a salvat.
+  const genFereastra = useRef(0)
+  useEffect(() => () => { genFereastra.current++ }, [])
+  const deschideFereastra = o => { genFereastra.current++; setEditOferta(o) }
+  const inchideFereastra = () => deschideFereastra(null)
+  // callback-urile date ferestrei poartă generația din momentul randării ei: apelate după închidere / altă ofertă = ignorate
+  //   (`laVechi`: ce se face totuși — salvarea unei ferestre închise doar reîmprospătează lista, fără să atingă fereastra deschisă acum)
+  const legatDeFereastra = (fn, laVechi) => { const gen = genFereastra.current; return (...a) => gen === genFereastra.current ? fn(...a) : laVechi?.() }
   const reincarcaOferta = async id => {
+    const gen = genFereastra.current
     const { data, error } = await supabase.from('probe_oferte')
       .select('*, probe_calcule(tip_fluid, lungime_m, presiune_bar, durata_total_h, probe_diametre(dn_label))').eq('id', id).maybeSingle()
+    if (gen !== genFereastra.current) return   // fereastra s-a închis / s-a deschis altă ofertă între timp: rezultatul vechi nu se aplică
+    if (error) { inchideFereastra(); load(); return showToast('Oferta nu s-a putut reîncărca: ' + error.message, 'err') }
+    if (!data) { inchideFereastra(); load(); return showToast('Oferta nu mai există (ștearsă între timp).', 'err') }
     load()
-    // L24: rezultatul se aplică doar dacă fereastra e încă deschisă pe ACEEAȘI ofertă
-    const curenta = cur => cur?.id === id
-    if (error) { setEditOferta(cur => curenta(cur) ? null : cur); return showToast('Oferta nu s-a putut reîncărca: ' + error.message, 'err') }
-    if (!data) { setEditOferta(cur => curenta(cur) ? null : cur); return showToast('Oferta nu mai există (ștearsă între timp).', 'err') }
+    genFereastra.current++
     setDeschideri(n => n + 1)
-    setEditOferta(cur => curenta(cur) ? data : cur)
+    setEditOferta(data)
     showToast('Oferta a fost reîncărcată (varianta actuală).')
   }
 
@@ -304,7 +319,7 @@ function OferteProbeTab() {
           ))}
         </div>
         {canWrite && (
-          <button onClick={() => setEditOferta({})} style={{...S.btnP}}>＋ Ofertă nouă</button>
+          <button onClick={() => deschideFereastra({})} style={{...S.btnP}}>＋ Ofertă nouă</button>
         )}
       </div>
 
@@ -346,7 +361,7 @@ function OferteProbeTab() {
                   <div style={{fontSize:10, color:G.dim}}>fără TVA: {fmtLei(o.total_lei)}</div>
                 </div>
                 <span style={{display:'inline-flex', alignItems:'center', gap:5, color:si.color, fontWeight:700, fontSize:12}}>{si.icon} {si.label}</span>
-                <button onClick={()=>setEditOferta(o)} style={{...S.btnS, padding:'5px 10px', fontSize:11}}>Deschide</button>
+                <button onClick={()=>deschideFereastra(o)} style={{...S.btnS, padding:'5px 10px', fontSize:11}}>Deschide</button>
               </div>
             )
           })}
@@ -355,9 +370,9 @@ function OferteProbeTab() {
 
       {editOferta && (
         <OfertaModal key={`${editOferta.id ?? 'nou'}:${deschideri}`} oferta={editOferta} profile={profile}
-          onClose={()=>setEditOferta(null)}
-          onReincarca={editOferta.id ? () => reincarcaOferta(editOferta.id) : undefined}
-          onSaved={()=>{ setEditOferta(null); load(); showToast('✓ Ofertă salvată') }}
+          onClose={legatDeFereastra(inchideFereastra)}
+          onReincarca={editOferta.id ? legatDeFereastra(() => reincarcaOferta(editOferta.id)) : undefined}
+          onSaved={legatDeFereastra(()=>{ inchideFereastra(); load(); showToast('✓ Ofertă salvată') }, () => load())}
           onError={e=>showToast(e,'err')} />
       )}
     </>

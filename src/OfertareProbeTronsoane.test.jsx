@@ -12,10 +12,12 @@ vi.mock('./lib/supabase.js', () => {
   // constructor de cereri: înregistrează (tabel, op, filtre, payload) și întoarce răspunsul configurat pe `tabel:op` (sau `tabel`)
   const from = tabel => {
     const q = { tabel, op: 'select', filtre: [], payload: null, unic: false }
-    for (const f of ['select', 'order', 'limit', 'like', 'gt']) q[f] = (...a) => { if (f === 'select' && q.op === 'select') q.coloane = a[0]; return q }
+    for (const f of ['select', 'order', 'limit', 'like']) q[f] = (...a) => { if (f === 'select' && q.op === 'select') q.coloane = a[0]; return q }
     q.eq = (c, v) => { q.filtre.push(['eq', c, v]); return q }
     q.in = (c, v) => { q.filtre.push(['in', c, v]); return q }
+    q.gt = (c, v) => { q.filtre.push(['gt', c, v]); return q }
     q.single = () => { q.unic = true; return q }
+    q.maybeSingle = () => { q.unic = true; return q }
     q.insert = p => { q.op = 'insert'; q.payload = p; return q }
     q.update = p => { q.op = 'update'; q.payload = p; return q }
     q.then = (res, rej) => {
@@ -25,7 +27,7 @@ vi.mock('./lib/supabase.js', () => {
     }
     return q
   }
-  return { supabase: { from, rpc: (nume, params) => { st.cereri.push({ rpc: nume, params }); return Promise.resolve(st.rpc ? st.rpc(nume, params) : { data: 1, error: null }) } } }
+  return { supabase: { from, auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) }, rpc:(nume, params) => { st.cereri.push({ rpc: nume, params }); return Promise.resolve(st.rpc ? st.rpc(nume, params) : { data: 1, error: null }) } } }
 })
 vi.mock('./OfertareLicitatii.jsx', () => ({ default: () => null }))
 vi.mock('./OfertareBiblioteca.jsx', () => ({ default: () => null }))
@@ -33,7 +35,7 @@ vi.mock('xlsx-js-style', () => ({
   utils: { aoa_to_sheet: rows => { st.excel = rows; return {} }, book_new: () => ({}), book_append_sheet: () => {} },
   writeFile: () => {},
 }))
-import { OfertaModal } from './Ofertare.jsx'
+import OfertarePage, { OfertaModal } from './Ofertare.jsx'
 
 let JSDOM = null
 const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
@@ -66,7 +68,7 @@ const doi = { data: [{ oferta_id: 7, calc_id: 101, ordine: 1, eticheta: '10″',
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; st.raspuns = {}; st.cereri = []; st.rpc = null; st.excel = null; vi.restoreAllMocks() })
 
-async function monteaza(oferta = OFERTA) {
+async function monteaza(oferta = OFERTA, element = null) {
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
@@ -75,7 +77,7 @@ async function monteaza(oferta = OFERTA) {
   const act = React.act || (await import('react-dom/test-utils')).act
   const root = createRoot(j.window.document.getElementById('r'))
   const cb = { onClose: vi.fn(), onSaved: vi.fn(), onError: vi.fn(), onReincarca: vi.fn() }
-  await act(async () => { root.render(<OfertaModal oferta={oferta} profile={{ id: 'u1', name: 'Coleg' }} {...cb} />) })
+  await act(async () => { root.render(element || <OfertaModal oferta={oferta} profile={{ id: 'u1', name: 'Coleg' }} {...cb} />) })
   const asteapta = async () => { await act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }) }
   await asteapta()
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
@@ -99,7 +101,8 @@ async function monteaza(oferta = OFERTA) {
     await scrie(d.querySelector('input[placeholder="ex: 1000"]'), L)
     await scrie(sel('— config —'), cfgId)
   }
-  return { d, cb, buton, apasa, pana, completeazaCalcul, text: () => d.body.textContent }
+  const apasaEl = async b => { await act(async () => { b.click() }); await asteapta() }
+  return { d, cb, buton, apasa, apasaEl, scrie, asteapta, pana, completeazaCalcul, text: () => d.body.textContent }
 }
 
 dom('OfertaModal — salvarea pe tronsoane', () => {
@@ -257,5 +260,142 @@ dom('OfertaModal — salvarea pe tronsoane', () => {
     const et = (st.excel || []).map(r => r[0]?.v)
     expect(et).toContain('TRONSOANE (2)')
     expect(et).toContain('Transport (o dată pe ofertă)')
+  })
+})
+
+// r3 (review TKT-2026-0349 P2, L24): tab-ul „Oferte probe presiune” REAL (pagina Ofertare), nu doar fereastra. Răspunsul ÎNTÂRZIAT al
+//   reîncărcării ofertei A nu atinge nimic dacă între timp fereastra s-a închis și s-a deschis B (sau din nou A): editările rămân,
+//   câmpul e același nod (formularul nu s-a remontat), nicio listă recitită, niciun mesaj. Pe r2 cheia ferestrei creștea → B se remonta.
+const OFERTA_B = { ...OFERTA, id: 8, calc_id: 102, nr_oferta: 'PP-2026-008', client: 'Client B', versiune: 2 }
+const TRONS_LISTA = [
+  { id: 1, oferta_id: 7, calc_id: 101, ordine: 1, eticheta: null, probe_calcule: calc(101, 1000, 36, 'DN250') },
+  { id: 2, oferta_id: 8, calc_id: 102, ordine: 1, eticheta: null, probe_calcule: calc(102, 800, 48, 'DN300') },
+]
+function bazaTab() {
+  const amanate = []   // răspunsurile reîncărcării (maybeSingle pe id), eliberate de test
+  baza({
+    'probe_calcule:select': { data: [calc(101, 1000, 36, 'DN250'), calc(102, 800, 48, 'DN300')], error: null },
+    profiles: { data: { id: 'u1', name: 'Coleg', is_owner: true, can_manage_contracts: true }, error: null },
+    'probe_oferte:select': q => {
+      if ((q.coloane || '').includes('client_contact')) return CONTACT_LIPSA
+      const id = q.filtre.find(f => f[0] === 'eq' && f[1] === 'id')?.[2]
+      if (q.unic && id != null) return new Promise(r => amanate.push({ id, elib: date => r({ data: date, error: null }) }))
+      return { data: [OFERTA, OFERTA_B], error: null }
+    },
+    'probe_oferta_tronsoane:select': q => {
+      const of = q.filtre.find(f => f[0] === 'eq' && f[1] === 'oferta_id')?.[2]
+      if (of != null) return { data: TRONS_LISTA.filter(t => t.oferta_id === of), error: null }
+      return { data: q.filtre.some(f => f[0] === 'gt') ? [] : TRONS_LISTA, error: null }   // keyset: a doua pagină e goală
+    },
+  })
+  st.rpc = () => ({ data: null, error: { code: '40001', message: 'probe: oferta a fost modificata intre timp (versiunea 5 in loc de 4); redeschideti oferta' } })
+  return amanate
+}
+async function monteazaTab() {
+  const m = await monteaza(null, <OfertarePage />)
+  await m.apasa('🔬 Oferte probe presiune')
+  const deschide = async i => {
+    const bs = [...m.d.querySelectorAll('button')].filter(b => b.textContent.trim() === 'Deschide')
+    if (bs.length !== 2) throw new Error('lista ofertelor nu are 2 rânduri: ' + bs.length)
+    await m.apasaEl(bs[i])
+  }
+  const camp = v => [...m.d.querySelectorAll('input')].find(i => i.value === v)
+  const listari = () => st.cereri.filter(c => c.tabel === 'probe_oferte' && c.op === 'select' && !c.filtre.length && !(c.coloane || '').includes('client_contact')).length
+  // A: salvarea dă conflict (40001) → „Reîncarcă oferta” → cererea rămâne în aer
+  const reincarcaInAer = async () => {
+    await m.apasa('Salvează ofertă')
+    expect(m.text()).toContain('Modificările din această fereastră NU s-au salvat')
+    await m.apasa('Reîncarcă oferta')
+  }
+  return { ...m, deschide, camp, listari, reincarcaInAer }
+}
+const PROASPAT_A = { ...OFERTA, client: 'Client A proaspăt', versiune: 5 }
+
+dom('Tab-ul probe — reîncărcarea întârziată a ofertei (r3, L24)', () => {
+  it('A cere reîncărcarea, se deschide B și se editează, apoi sosește răspunsul lui A: editările din B rămân, formularul nu se remontează', async () => {
+    const amanate = bazaTab()
+    const m = await monteazaTab()
+    await m.deschide(0)
+    expect(!!m.camp('Client Test')).toBe(true)
+    await m.reincarcaInAer()
+    expect(amanate.map(a => a.id)).toEqual([7])
+    await m.apasa('Anulează')
+    await m.deschide(1)
+    const el = m.camp('Client B')
+    expect(!!el).toBe(true)
+    await m.scrie(el, 'Client B editat')
+    const listariInainte = m.listari()
+    amanate[0].elib(PROASPAT_A)
+    await m.asteapta()
+    // același nod: B nu s-a remontat (comparații booleene: vitest nu poate formata un nod jsdom fără localStorage)
+    expect({ editareaB: !!m.camp('Client B editat'), acelasiNod: m.camp('Client B editat') === el, conectat: el.isConnected, aProaspat: !!m.camp('Client A proaspăt') })
+      .toEqual({ editareaB: true, acelasiNod: true, conectat: true, aProaspat: false })
+    expect(m.text()).not.toContain('reîncărcată')
+    expect(m.listari()).toBe(listariInainte)          // nici lista nu s-a recitit din răspunsul vechi
+    // B lucrează normal după răspunsul vechi: salvarea pleacă cu versiunea LUI B și cu editarea
+    st.rpc = () => ({ data: 8, error: null })
+    await m.apasa('Salvează ofertă')
+    const rpc = st.cereri.filter(c => c.rpc).at(-1)
+    expect(rpc.params).toMatchObject({ p_oferta_id: 8, p_versiune: 2 })
+    expect(rpc.params.p_oferta.client).toBe('Client B editat')
+  })
+  it('A cere reîncărcarea, fereastra se închide și A se redeschide (același id) și se editează: răspunsul vechi nu suprascrie editarea', async () => {
+    const amanate = bazaTab()
+    const m = await monteazaTab()
+    await m.deschide(0)
+    await m.reincarcaInAer()
+    await m.apasa('Anulează')
+    await m.deschide(0)
+    const el = m.camp('Client Test')
+    await m.scrie(el, 'Client Test editat')
+    amanate[0].elib(PROASPAT_A)
+    await m.asteapta()
+    expect({ editarea: !!m.camp('Client Test editat'), acelasiNod: m.camp('Client Test editat') === el, aProaspat: !!m.camp('Client A proaspăt') })
+      .toEqual({ editarea: true, acelasiNod: true, aProaspat: false })
+    expect(m.text()).not.toContain('reîncărcată')
+  })
+  it('A cere reîncărcarea și fereastra se închide: răspunsul vechi nu redeschide nimic', async () => {
+    const amanate = bazaTab()
+    const m = await monteazaTab()
+    await m.deschide(0)
+    await m.reincarcaInAer()
+    await m.apasa('Anulează')
+    amanate[0].elib(PROASPAT_A)
+    await m.asteapta()
+    expect(!!m.buton('Salvează ofertă')).toBe(false)
+    expect(m.text()).not.toContain('reîncărcată')
+  })
+  it('salvarea lui A sosește după ce fereastra s-a închis și s-a deschis B: B rămâne deschisă, cu editările; lista se reîmprospătează', async () => {
+    bazaTab()
+    let elibSalvare = null
+    st.rpc = () => new Promise(r => { elibSalvare = () => r({ data: 7, error: null }) })
+    const m = await monteazaTab()
+    await m.deschide(0)
+    await m.apasa('Salvează ofertă')
+    expect(typeof elibSalvare).toBe('function')
+    await m.apasa('Anulează')
+    await m.deschide(1)
+    const el = m.camp('Client B')
+    await m.scrie(el, 'Client B editat')
+    const listariInainte = m.listari()
+    elibSalvare()
+    await m.asteapta()
+    expect({ deschisa: !!m.buton('Salvează ofertă'), acelasiNod: m.camp('Client B editat') === el, mesaj: m.text().includes('Ofertă salvată') })
+      .toEqual({ deschisa: true, acelasiNod: true, mesaj: false })
+    expect(m.listari()).toBe(listariInainte + 1)     // salvarea a schimbat datele: doar lista se recitește
+  })
+  it('control: fereastra rămâne pe A până sosește răspunsul → se redeschide pe rândul proaspăt (versiunea nouă), Salvează din nou activ', async () => {
+    const amanate = bazaTab()
+    const m = await monteazaTab()
+    await m.deschide(0)
+    await m.reincarcaInAer()
+    amanate[0].elib(PROASPAT_A)
+    await m.asteapta()
+    expect(!!m.camp('Client A proaspăt')).toBe(true)
+    expect(m.text()).toContain('reîncărcată')
+    expect(m.buton('Salvează ofertă').disabled).toBe(false)
+    st.rpc = () => ({ data: 7, error: null })
+    await m.apasa('Salvează ofertă')
+    expect(st.cereri.filter(c => c.rpc).at(-1).params).toMatchObject({ p_oferta_id: 7, p_versiune: 5 })
   })
 })
