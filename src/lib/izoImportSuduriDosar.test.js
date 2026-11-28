@@ -104,12 +104,14 @@ describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () =
   it('formatul numeric cu unitate / text explicit („0" mm"”, valută, științific) e refuzat cu formatul; formatele pur numerice trec', async () => {
     const XLSX = await import('xlsx-js-style')
     const { OPTIUNI_CITIRE } = await import('./izoImportSuduriDosar.js')
-    const ws = XLSX.utils.aoa_to_sheet([[1234, 12.37, 12.3, 1500, 7]]); ws.A1.z = '0" mm"'; ws.B1.z = '0.00'; ws.C1.z = '#,##0.00'; ws.D1.z = '[Red]#,##0'; ws.E1.z = '0.00E+00'
-    expect(randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]).toEqual([{ eroare: 'format „0" mm"”' }, 12.37, 12.3, 1500, { eroare: 'format „0.00E+00”' }])
+    const ws = XLSX.utils.aoa_to_sheet([[1234, 12.37, 12.3, 1500, 7, 12, 12, 12]])
+    ws.A1.z = '0" mm"'; ws.B1.z = '0.00'; ws.C1.z = '#,##0.00'; ws.D1.z = '[Red]#,##0'; ws.E1.z = '0.00E+00'; ws.F1.z = '$0.00'; ws.G1.z = '[$€-407]#,##0.00'; ws.H1.z = '_(#,##0.00_);(#,##0.00)'
+    expect(randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]).toEqual([{ eroare: 'format „0" mm"”' }, 12.37, 12.3, 1500, { eroare: 'format „0.00E+00”' }, { eroare: 'format „$0.00”' }, { eroare: 'format „[$€-407]#,##0.00”' }, 12])
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'F')
     const recitit = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.F
     const r = randuriDinFoaie(recitit, XLSX.utils, XLSX.SSF)[0]
-    expect(r[0]).toEqual({ eroare: 'format „0" mm"” (afișat 1234 mm)' }); expect(r[1]).toBe(12.37); expect(r[2]).toBe(12.3); expect(r[3]).toBe(1500)
+    expect(r[0]).toEqual({ eroare: 'format „0" mm"” (afișat 1234 mm)' }); expect(r[1]).toBe(12.37); expect(r[2]).toBe(12.3); expect(r[3]).toBe(1500); expect(r[7]).toBe(12)
+    expect(r[5]).toEqual({ eroare: 'format „$0.00” (afișat $12.00)' }); expect(r[6].eroare).toMatch(/^format „\[\$€-407\]#,##0\.00” \(afișat €12[.,]00\)$/)
   })
 })
 

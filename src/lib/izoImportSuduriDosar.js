@@ -33,11 +33,12 @@ const formatNepotrivit = (cel, ssf) => {
   const z = typeof cel.z === 'string' ? cel.z : '', w = typeof cel.w === 'string' ? cel.w : ''
   if (/%/.test(z) || /%\s*$/.test(w)) return `procent (${w || z})`
   if (z && ssf && typeof ssf.is_date === 'function' && ssf.is_date(z)) return `dată (${w || z})`
-  // un format care afișează litere sau un text literal („0" mm"”, „0.00 "buc"”, valută, științific, dată) spune ALTĂ unitate / semnificație decât numărul simplu:
-  // sunt permise doar formatele pur numerice (General, 0, 0.00, #,##0.00, cu paranteze / spații / culori [Red])
-  const zCurat = z.replace(/\[[^\]]*\]/g, '')
-  if (zCurat && zCurat !== 'General' && /[a-zA-Z"]/.test(zCurat)) return `format „${z}”${w ? ` (afișat ${w})` : ''}`
-  if (w && /[a-zA-Z]/.test(w.replace(/^-?[\d.,\s]+$/, ''))) return `format „${z || '?'}” (afișat ${w})`
+  // LISTĂ ALBĂ: sunt permise doar formatele pur numerice — General sau numai cifre / separatori / paranteze / spații / `_` `*` `;` `?` `@`, după scoaterea
+  // DOAR a codurilor de culoare cunoscute ([Red], [Color 10]). Orice altceva („0" mm"”, „$0.00”, „[$€-407]#,##0.00”, „0.00E+00”, formate de dată) spune
+  // altă unitate / semnificație decât numărul simplu → refuz. Textul afișat `w` trebuie să fie și el doar număr (fără „$”, „€”, „mm”).
+  const zCurat = z.replace(/\[(?:red|black|blue|green|white|yellow|cyan|magenta|color\s*\d{1,2})\]/gi, '')
+  if (zCurat && zCurat !== 'General' && !/^[#0,.?\s_()*;@-]*$/.test(zCurat)) return `format „${z}”${w ? ` (afișat ${w})` : ''}`
+  if (w && !/^-?[\d\s.,]*$/.test(w)) return `format „${z || '?'}” (afișat ${w})`
   return null
 }
 /** `ssf` = XLSX.SSF (opțional): recunoașterea formatelor de dată; fără el se refuză doar procentele. */

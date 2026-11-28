@@ -387,15 +387,15 @@ describe('citesteFisierXlsx', () => {
     ws['!ref'] = 'A4:E8'                                   // zona folosită începe la rândul 4 (primele 3 rânduri goale)
     ws.D8 = { t: 'e', v: 7, w: '#DIV/0!' }                 // lungimea lui T1S2 = formulă defectă
     ws.D7 = { t: 'n', f: '1/0' }                           // lungimea lui T1S1 = formulă FĂRĂ rezultat memorat (registru nerecalculat)
-    XLSX.utils.sheet_add_aoa(ws, [['T1S3', '254CA00003', 'SA00001', 0.12, 'P3'], ['T1S4', '254CA00004', 'SA00001', 1234, 'P4']], { origin: 'A9' }); ws['!ref'] = 'A4:E10'
-    ws.D9.z = '0%'; ws.D10.z = '0" mm"'                    // lungime formatată ca procent; lungime afișată „1234 mm” (altă unitate decât antetul)
+    XLSX.utils.sheet_add_aoa(ws, [['T1S3', '254CA00003', 'SA00001', 0.12, 'P3'], ['T1S4', '254CA00004', 'SA00001', 1234, 'P4'], ['T1S5', '254CA00005', 'SA00001', 12, 'P5']], { origin: 'A9' }); ws['!ref'] = 'A4:E11'
+    ws.D9.z = '0%'; ws.D10.z = '0" mm"'; ws.D11.z = '$0.00'   // lungime ca procent; „1234 mm” (altă unitate decât antetul); monetar „$12.00”
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Centralizator')
     const octeti = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
     const { citire } = await citesteFisierXlsx({ name: 'schema T1.xlsx', arrayBuffer: async () => octeti })
     expect(citire.tronson_text).toBe('T1')
     expect(citire.randuri).toEqual([])
     expect(citire.probleme).toEqual(['rândul 7: eroare Excel în lungime (D7: formulă fără rezultat (=1/0))', 'rândul 8: eroare Excel în lungime (D8: #DIV/0!)', 'rândul 9: eroare Excel în lungime (D9: procent (12%))',
-      'rândul 10: eroare Excel în lungime (D10: format „0" mm"” (afișat 1234 mm))'])   // rândurile REALE ale foii
+      'rândul 10: eroare Excel în lungime (D10: format „0" mm"” (afișat 1234 mm))', 'rândul 11: eroare Excel în lungime (D11: format „$0.00” (afișat $12.00))'])   // rândurile REALE ale foii
     const { previzualizeazaLocal } = await import('./lib/izoImportSuduriDosar.js')
     expect(previzualizeazaLocal(citire, { tronsonCod: 'T1' }).aplicabil).toBe(false)
   })
