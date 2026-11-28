@@ -3,14 +3,15 @@
 // Încarci schema de montaj internă (foaia „Centralizator”) sau centralizatorul beneficiarului (format DWG), alegi tronsonul, vezi
 // previzualizarea locală (identitate, validarea 1, duplicate, racorduri), apoi cea de pe server (fn_izo_dosar_plan: drept, reconciliere
 // cu pachetele / stocul, diff față de importurile anterioare) și abia apoi „Aplică” (fn_izo_dosar_aplica, totul-sau-nimic, idempotent pe
-// cheia per intenție). Excelul e DATE: nimic de aici nu scrie fără apăsarea butonului, iar serverul verifică tot din nou.
-// Logica pură: src/lib/izoImportSuduriDosar.js (testată pe fixture-uri sintetice).
+// cheia per intenție). Planul serverului vine cu AMPRENTA stării previzualizate; aplicarea o trimite înapoi neschimbată, iar serverul refuză
+// (40001) dacă pe tronson s-a scris între timp — atunci ecranul cere o previzualizare nouă (L03). Excelul e DATE: nimic de aici nu scrie
+// fără apăsarea butonului, iar serverul verifică tot din nou. Logica pură: src/lib/izoImportSuduriDosar.js (testată pe fixture-uri sintetice).
 // ═══════════════════════════════════════════════════════════════════════════
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx-js-style'
 import { supabase } from './lib/supabase.js'
 import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
-import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar } from './lib/izoImportSuduriDosar.js'
+import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma } from './lib/izoImportSuduriDosar.js'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
 const S = {
@@ -91,8 +92,8 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
       const { data, error, status } = await supabase.rpc('fn_izo_dosar_plan', { p_proiect: proiectId, p_tronson: tronsonId, p_payload: payload() })
       if (g !== gen.current) return
       if (error) { setPlanStare({ incarc: false, eroare: mapeazaEroareDosar(error, status).mesaj }); return }
-      if (!data || typeof data !== 'object' || typeof data.aplicabil !== 'boolean') { setPlanStare({ incarc: false, eroare: 'Răspunsul serverului nu are forma așteptată.' }); return }
-      cheie.current = uuid()   // intenție nouă: planul acesta, cu această cheie
+      if (!planAreForma(data)) { setPlanStare({ incarc: false, eroare: 'Răspunsul serverului nu are forma așteptată (lipsește amprenta previzualizării).' }); return }
+      cheie.current = uuid()   // intenție nouă: planul acesta (cu amprenta lui), cu această cheie
       setPlan(data); setPlanStare({ incarc: false, eroare: null })
     } catch (e) { if (g === gen.current) setPlanStare({ incarc: false, eroare: e?.message || String(e) }) }
   }
@@ -103,12 +104,14 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
     const g = gen.current
     setAplicare(a => ({ ...a, incarc: true, eroare: null }))
     try {
-      const { data, error, status } = await supabase.rpc('fn_izo_dosar_aplica', { p_proiect: proiectId, p_tronson: tronsonId, p_import_id: cheie.current, p_payload: payload(), p_motiv: motiv.trim() })
+      const { data, error, status } = await supabase.rpc('fn_izo_dosar_aplica', { p_proiect: proiectId, p_tronson: tronsonId, p_import_id: cheie.current, p_payload: payload(), p_motiv: motiv.trim(), p_amprenta: plan.amprenta })
       if (g !== gen.current) return
       if (error) {
         const m = mapeazaEroareDosar(error, status)
         // necunoscut (rețea / 5xx): cheia rămâne, butonul devine „Reîncearcă” cu ACEEAȘI cheie (idempotentă pe server); 4xx cert = cheie consumată
         if (m.tip !== 'necunoscut') cheie.current = null
+        // confirmarea veche (40001): planul afișat nu mai descrie starea; se scoate, cu mesajul la previzualizare, ca utilizatorul să ceară altul (cheie nouă)
+        if (m.tip === 'concurenta') { setPlan(null); setPlanStare({ incarc: false, eroare: m.mesaj }); setAplicare({ incarc: false, eroare: null, rezultat: null, necunoscut: false }); return }
         setAplicare({ incarc: false, eroare: m.mesaj, rezultat: null, necunoscut: m.tip === 'necunoscut' })
         return
       }
@@ -159,7 +162,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
 
       {plan && (
         <div style={S.card} data-testid="dosar-plan">
-          <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>2. Previzualizarea serverului <span style={{ color:G.muted, fontWeight:400 }}>· tronsonul {plan.tronson_nr != null ? `T${plan.tronson_nr}` : '—'}</span></div>
+          <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>2. Previzualizarea serverului <span style={{ color:G.muted, fontWeight:400 }}>· tronsonul {plan.tronson_nr != null ? `T${plan.tronson_nr}` : '—'} · starea {String(plan.amprenta).slice(0, 8)} (aplicarea e legată de ea)</span></div>
           <div style={{ marginBottom:6 }}>
             <Badge c={G.green}>{plan.numar.adaugate} noi</Badge><Badge c={G.yellow}>{plan.numar.modificate} modificate</Badge><Badge c={G.dim}>{plan.numar.neschimbate} neschimbate</Badge>
             <Badge c={G.red}>{plan.numar.disparute} dispărute (se anulează)</Badge><Badge c={G.orange}>{plan.numar.nerezolvate} nereconciliate</Badge><Badge c={G.dim}>{plan.numar.racorduri} racorduri</Badge>
@@ -194,7 +197,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
           <Mesaj>{aplicare.eroare}</Mesaj>
           {aplicare.rezultat && (
             <Mesaj c={G.green} data-testid="dosar-rezultat">
-              ✅ {aplicare.rezultat.duplicat ? 'Importul era deja aplicat (aceeași cheie și același conținut) — rezultatul anterior: ' : 'Import aplicat: '}
+              ✅ {aplicare.rezultat.duplicat ? 'Importul era deja aplicat (aceeași cerere: cheie, tronson, fișier, motiv, previzualizare) — rezultatul anterior: ' : 'Import aplicat: '}
               {aplicare.rezultat.numar?.adaugate ?? 0} noi, {aplicare.rezultat.numar?.modificate ?? 0} modificate, {aplicare.rezultat.numar?.neschimbate ?? 0} neschimbate, {aplicare.rezultat.numar?.disparute ?? 0} anulate (import #{aplicare.rezultat.import_id}).
             </Mesaj>
           )}

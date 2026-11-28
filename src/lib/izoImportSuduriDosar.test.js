@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   eticheta, tronsonDinText, tronsonDinNumeFisier, kmDinText, recunoasteFoaie, citesteCentralizatorIntern, citesteCentralizatorDwg, citesteWorkbook,
-  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, MAX_RANDURI,
+  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, MAX_RANDURI,
 } from './izoImportSuduriDosar.js'
 
 const SHA = 'a'.repeat(64)
@@ -164,5 +164,14 @@ describe('erorile RPC', () => {
     expect(mapeazaEroareDosar({ message: 'Failed to fetch' }).tip).toBe('necunoscut')
     expect(mapeazaEroareDosar({ code: '', message: 'x' }, 503).tip).toBe('necunoscut')
     expect(mapeazaEroareDosar(null)).toBe(null)
+  })
+  it('forma planului: aplicabil boolean + randuri + amprenta hex 64 (fără ea aplicarea nu se poate confirma)', () => {
+    const p = { aplicabil: true, randuri: [], amprenta: 'f'.repeat(64) }
+    expect(planAreForma(p)).toBe(true)
+    expect(planAreForma({ ...p, amprenta: 'F'.repeat(64) })).toBe(false)
+    expect(planAreForma({ ...p, amprenta: 'f'.repeat(63) })).toBe(false)
+    expect(planAreForma({ aplicabil: true, randuri: [] })).toBe(false)
+    expect(planAreForma({ ...p, aplicabil: 'true' })).toBe(false)
+    expect(planAreForma(null)).toBe(false)
   })
 })

@@ -210,15 +210,22 @@ export function construiestePayload(citire, { fisierSha256 }) {
   return { format: citire.format, fisier: citire.fisier, foaie: citire.foaie, fisier_sha256: fisierSha256, tronson_text: citire.tronson_text ?? null, randuri }
 }
 
+/** Răspunsul lui fn_izo_dosar_plan are forma contractului: aplicabil boolean + amprenta stării previzualizate (hex 64), fără care aplicarea nu se poate confirma. */
+export const AMPRENTA_RE = /^[0-9a-f]{64}$/
+export function planAreForma(data) {
+  return !!data && typeof data === 'object' && typeof data.aplicabil === 'boolean' && Array.isArray(data.randuri) && AMPRENTA_RE.test(String(data.amprenta ?? ''))
+}
+
 /** Mesajele erorilor RPC-urilor dosar, pe codul SQLSTATE (aceeași clasificare ca buletinele NDT: rețea = necunoscut, nu eșec). */
 export function mapeazaEroareDosar(error, status = null) {
   if (!error) return null
   const cod = error.code ?? '', msg = String(error.message ?? '')
   let m
-  if (cod === '23505' && (m = msg.match(/sursa_deja_importata:(\d+)/))) return { tip: 'sursa_dublura', id: Number(m[1]), mesaj: `Acest fișier a fost deja importat pe proiect (importul #${m[1]}). O schemă revizuită e alt fișier (alt conținut).` }
-  if (cod === '23505' && /alt continut/.test(msg)) return { tip: 'cheie_dublura', mesaj: 'Aceeași cheie de import cu alt conținut. Reîncarcă pagina și repetă previzualizarea.' }
+  if (cod === '23505' && (m = msg.match(/sursa_deja_importata:(\d+)/))) return { tip: 'sursa_dublura', id: Number(m[1]), mesaj: `Această foaie a acestui fișier a fost deja importată pe proiect (importul #${m[1]}). O schemă revizuită e alt fișier (alt conținut).` }
+  if (cod === '23505' && /alt continut/.test(msg)) return { tip: 'cheie_dublura', mesaj: 'Aceeași cheie de import cu alte argumente (tronson, fișier, motiv sau previzualizare). Repetă previzualizarea pe server.' }
   if (cod === '23505') return { tip: 'dublura', mesaj: msg || 'Înregistrarea există deja.' }
-  if (cod === '40001') return { tip: 'concurenta', mesaj: 'Sudurile tronsonului s-au schimbat între previzualizare și aplicare. Repetă previzualizarea.' }
+  // 40001 = confirmarea veche (L03): între previzualizare și aplicare s-a scris pe tronson (alt import / teren); planul afișat nu mai e valabil
+  if (cod === '40001') return { tip: 'concurenta', mesaj: 'Starea tronsonului s-a schimbat de la previzualizare (alt import sau o scriere de teren). Nimic nu s-a scris: apasă din nou „Previzualizează pe server” și confirmă planul nou.' }
   if (cod === '42501') return { tip: 'drept', mesaj: 'Nu ai drept pentru import (doar managerul de proiect sau owner-ul).' }
   if (cod === '22023') return { tip: 'validare', mesaj: msg.replace(/^izo_dosar:\s*/, '') || 'Date invalide.' }
   if (cod === '25001') return { tip: 'tranzactie', mesaj: msg }

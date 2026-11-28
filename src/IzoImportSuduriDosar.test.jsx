@@ -33,7 +33,8 @@ const CITIRE = () => ({ format: 'centralizator_intern', fisier: 'schema.xlsx', f
   { rand: 6, indicativ: 'T1S107', serie: '254CA00002', sarja: 'SA00001', lungime_m: 12.33, poanson: 'P2', km_m: null, data_sudura: null },
   { rand: 7, indicativ: 'T1S78R', serie: null, sarja: 'SA00002', lungime_m: 12.3, poanson: 'P3', km_m: null, data_sudura: null },
   { rand: 8, indicativ: 'T2S223', serie: '254CA00004', sarja: 'SA00002', lungime_m: 12.34, poanson: null, km_m: null, data_sudura: null }] })
-const PLAN = (aplicabil = true) => ({ aplicabil, tronson_nr: 1, blocante: aplicabil ? [] : [{ cod: 'exista_din_teren', rand: 5, detaliu: 'T1S108' }],
+const AMP = 'a'.repeat(64), AMP2 = 'b'.repeat(64)
+const PLAN = (aplicabil = true, amprenta = AMP) => ({ aplicabil, amprenta, tronson_nr: 1, blocante: aplicabil ? [] : [{ cod: 'exista_din_teren', rand: 5, detaliu: 'T1S108' }],
   avertismente: [{ cod: 'racord_alt_tronson', rand: 8, detaliu: 'T2S223' }],
   numar: { total: 3, adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0, nerezolvate: 1, racorduri: 1, blocante: aplicabil ? 0 : 1 },
   randuri: [{ rand: 5, indicativ: 'T1S108', cheie: 'T1S108', nr: 108, sufix: '', refacuta: false, serie: '254CA00001', legatura: 'teava', teava_id: 9, bucata_id: null, cod_pachet: 'T1S108', operatie: 'adaugata', schimbari: [] },
@@ -125,14 +126,52 @@ dom('IzoImportSuduriDosar', () => {
     const a1 = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
     expect(a1).toHaveLength(1)
     expect(a1[0][1].p_motiv).toBe('schema la zi rev.2'); expect(a1[0][1].p_import_id).toMatch(/^[0-9a-f-]{36}$|^imp-/)
+    expect(a1[0][1].p_amprenta).toBe(AMP)   // L03: amprenta planului confirmat, trimisă neschimbată
     expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/Nu se știe dacă importul a trecut/)
     expect(m.q('[data-testid="dosar-aplica"]').textContent).toMatch(/Reîncearcă \(aceeași cheie\)/)
     await m.click('[data-testid="dosar-aplica"]')
     const a2 = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
     expect(a2).toHaveLength(2)
     expect(a2[1][1].p_import_id).toBe(a1[0][1].p_import_id)   // L05: aceeași cheie
+    expect(a2[1][1].p_amprenta).toBe(AMP)                     // și aceeași amprentă (identitatea cererii)
     expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/Import aplicat: 3 noi/)
     expect(m.q('[data-testid="dosar-aplica"]').disabled).toBe(true)
+  })
+
+  it('confirmarea veche (40001): planul afișat dispare cu mesajul la previzualizare, cheia e consumată; previzualizarea nouă aduce altă amprentă și altă cheie', async () => {
+    let planuri = 0
+    const m = await monteaza({ rpc: {
+      fn_izo_dosar_plan: () => { planuri++; return { data: PLAN(true, planuri === 1 ? AMP : AMP2), error: null } },
+      fn_izo_dosar_aplica: args => args.p_amprenta === AMP
+        ? { data: null, error: { code: '40001', message: 'izo_dosar: starea tronsonului s-a schimbat de la previzualizare' }, status: 400 }
+        : { data: { import_id: 8, duplicat: false, numar: { adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0 } }, error: null },
+    } })
+    await m.alegeFisier()
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/starea aaaaaaaa/)
+    await m.scrie('[data-testid="dosar-motiv"]', 'schema la zi rev.3')
+    await m.click('[data-testid="dosar-aplica"]')
+    const a1 = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
+    expect(a1).toHaveLength(1); expect(a1[0][1].p_amprenta).toBe(AMP)
+    expect(m.q('[data-testid="dosar-plan"]')).toBeNull()                       // planul vechi nu mai e afișat
+    expect(m.text()).toMatch(/Starea tronsonului s-a schimbat de la previzualizare/)
+    expect(m.text()).not.toMatch(/Reîncearcă/)                                   // 40001 e cert: nu e retry cu aceeași cheie
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/starea bbbbbbbb/)
+    await m.click('[data-testid="dosar-aplica"]')
+    const a2 = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
+    expect(a2).toHaveLength(2); expect(a2[1][1].p_amprenta).toBe(AMP2)
+    expect(a2[1][1].p_import_id).not.toBe(a1[0][1].p_import_id)                 // intenție nouă = cheie nouă
+    expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/Import aplicat: 3 noi/)
+  })
+
+  it('planul fără amprentă (server vechi) nu se acceptă: eroare de formă, fără buton de aplicare', async () => {
+    const p = PLAN(); delete p.amprenta
+    const m = await monteaza({ rpc: { fn_izo_dosar_plan: { data: p, error: null } } })
+    await m.alegeFisier()
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(m.text()).toMatch(/lipsește amprenta previzualizării/)
+    expect(m.q('[data-testid="dosar-aplica"]')).toBeNull()
   })
 
   it('fără drept de scriere: previzualizarea pe server merge, aplicarea e dezactivată; un 4xx cert consumă cheia', async () => {
