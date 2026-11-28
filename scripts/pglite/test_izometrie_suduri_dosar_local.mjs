@@ -301,8 +301,22 @@ async function verificaPasi(db, ab) {
   const P3 = payload('f3', 'T1', [...P2.randuri, rand(23, 'T1S102', '254CA00007')])
   r = await apl('MPA', 'imp-4', P3, 'reaparuta'); asteapta(!r.code && r.rows[0].r.numar.adaugate === 1 && r.rows[0].r.numar.disparute === 0, 'reapariția unei suduri anulate = adăugată din nou', r)
   r = await q(db, `SELECT count(*)::int AS n, count(*) FILTER (WHERE stare = 'anulata')::int AS a FROM public.izo_suduri WHERE tronson_id = ${TA1} AND nr = 102`); asteapta(r[0].n === 2 && r[0].a === 1, 'T1S102: rândul anulat + rândul nou', r)
+  // reconcilierea persistată = cea afișată (Jakarinos r2 P2): codul sudurii din pachet se corectează în editorul pachetului → la următorul import
+  // T1S108 e „modificată” doar prin cod_pachet, cu perechea în istoric; aceeași sursă nu se reaplică, deci o sursă nouă cu același conținut
+  await q(db, `UPDATE public.executie_tevi SET sudura_cod = 'T1S208' WHERE serie_unica = '254CA00001'`)
+  const P3b = { ...P3, fisier_sha256: sha('f3b') }
+  r = await plan(db, 'MPA', PA, TA1, P3b)
+  const v3 = r.rows?.[0]?.p
+  asteapta(v3 && v3.numar.modificate === 1 && v3.numar.neschimbate === 5 && v3.randuri.find(x => x.cheie === 'T1S108')?.schimbari?.join() === 'cod_pachet'
+    && v3.randuri.find(x => x.cheie === 'T1S108')?.cod_pachet === 'T1S208' && codurile(v3, 'avertismente') === 'cod_diferit_pachet@14,cod_diferit_pachet@16,cod_diferit_pachet@22',
+  'codul din pachet corectat între importuri = T1S108 „modificată” doar prin cod_pachet (+ avertismentul validării 7)', v3 && { numar: v3.numar, r108: v3.randuri.find(x => x.cheie === 'T1S108') })
+  r = await apl('MPA', 'imp-4b', P3b, 'cod pachet corectat'); asteapta(!r.code && r.rows[0].r.numar.modificate === 1, 'aplicarea schimbării doar de cod_pachet', r)
+  const imp4b = Number(r.rows?.[0]?.r?.import_id)
+  r = await q(db, `SELECT d.cod_pachet AS c, h.inainte->'dosar'->>'cod_pachet' AS a, h.dupa->'dosar'->>'cod_pachet' AS b, h.inainte->'sudura'->>'poanson' = h.dupa->'sudura'->>'poanson' AS p
+                     FROM public.izo_dosar_istoric h JOIN public.izo_dosar_suduri d ON d.sudura_id = h.sudura_id WHERE h.import_id = $1 AND h.operatie = 'modificata'`, [imp4b])
+  asteapta(r.length === 1 && r[0].c === 'T1S208' && r[0].a === 'T1S108' && r[0].b === 'T1S208' && r[0].p === true, 'proveniența persistată are codul nou; istoricul are perechea cod_pachet vechi / nou', r)
   // (f) citirile: owner și atribuirea izo (EXE) văd; MP fără atribuire, MP-ul lui B, fără modul, restrâns = nimic (ca izo_suduri, fn_izo_citire)
-  const VEDE = { OWNER: [9, 4, 9, 14], EXE: [9, 4, 9, 14], MPA: [0, 0, 0, 0], MPB: [0, 0, 0, 0], NOMOD: [0, 0, 0, 0], RSTR: [0, 0, 0, 0] }
+  const VEDE = { OWNER: [9, 5, 9, 15], EXE: [9, 5, 9, 15], MPA: [0, 0, 0, 0], MPB: [0, 0, 0, 0], NOMOD: [0, 0, 0, 0], RSTR: [0, 0, 0, 0] }
   for (const [c, a] of Object.entries(VEDE)) {
     r = await ca(db, c, `SELECT (SELECT count(*)::int FROM public.izo_suduri) AS s, (SELECT count(*)::int FROM public.izo_dosar_importuri) AS i, (SELECT count(*)::int FROM public.izo_dosar_suduri) AS d, (SELECT count(*)::int FROM public.izo_dosar_istoric) AS h`)
     asteapta(r.rows && [r.rows[0].s, r.rows[0].i, r.rows[0].d, r.rows[0].h].join() === a.join(), `${c} vede [suduri, importuri, proveniențe, istoric] = [${a}]`, r)
@@ -396,6 +410,8 @@ console.log('0. validatorul runnerului, forma fișierelor, paritatea scheletului
   const trg = bloc(SCHELET, 'CREATE TRIGGER a0_izo_suduri_proiectie BEFORE INSERT OR UPDATE ON public.izo_suduri', 'ALTER TABLE public.izo_suduri_capete ENABLE ALWAYS TRIGGER a0_izo_suduri_proiectie;')
   ok(dr1 && dr2 && trg && M09b.includes(dr1) && M09b.includes(dr2) && M09b.includes(trg), 'drepturile / politicile rolurilor E4b și trigger-ul gărzii din schelet = 20261109b (verbatim)')
   ok(functie(SCHELET, '  CREATE FUNCTION public.fn_izo_uid()') === functie(M02a, '  CREATE FUNCTION public.fn_izo_uid()') && functie(SCHELET, '  CREATE FUNCTION public.fn_izo_citire(p_proiect bigint)') === functie(M02a, '  CREATE FUNCTION public.fn_izo_citire(p_proiect bigint)'), 'fn_izo_uid / fn_izo_citire din schelet = 20261102a (verbatim)')
+  const capLocuri = '  CREATE FUNCTION public.fn_izo_blocheaza_locuri(p_proiect bigint, p_depozite integer[], p_tronsoane bigint[]) RETURNS void'
+  ok(functie(SCHELET, capLocuri) !== null && functie(SCHELET, capLocuri) === functie(M02a, capLocuri), 'fn_izo_blocheaza_locuri (intrarea în lock-uri E4b / stoc) din schelet = 20261102a (verbatim)')
   ok(functie(SCHELET, 'CREATE OR REPLACE FUNCTION public.fn_izo_teren_imuabil()') === functie(M11a, 'CREATE OR REPLACE FUNCTION public.fn_izo_teren_imuabil()'), 'fn_izo_teren_imuabil din schelet = 20261111a (= producție)')
   const F14 = ['CREATE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text)', 'CREATE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_tronson integer)', 'CREATE FUNCTION public.fn_sud_tronson_nr(p_cod text)']
   ok(F14.every(cap => functie(SCHELET, cap) !== null && functie(SCHELET, cap) === functie(M14a, cap)), 'fn_sud_drept / fn_sud_cod_normalizeaza / fn_sud_tronson_nr din schelet = 20270114a (verbatim)')
@@ -444,6 +460,7 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ['executie_tevi.serie_unica varchar', {}, /tipurile sau NOT NULL-urile asteptate/, 'ALTER TABLE public.executie_tevi ALTER COLUMN serie_unica TYPE varchar(40)'],
   ['magazie_bucati.serie_canon lipsă', {}, /tipurile sau NOT NULL-urile asteptate/, 'ALTER TABLE public.magazie_bucati DROP COLUMN serie_canon'],
   ['fn_sud_drept cu alt corp', {}, /nu sunt cele revizuite/, `CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`],
+  ['fn_executie_proiect_permis (callee al dreptului) cu alt corp', {}, /lantul de drept .* nu e cel revizuit/, `CREATE OR REPLACE FUNCTION public.fn_executie_proiect_permis(p_proiect bigint, p_scriere boolean DEFAULT false) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`],
   ['fn_sud_cod_normalizeaza devenită DEFINER', {}, /nu sunt cele revizuite/, 'ALTER FUNCTION public.fn_sud_cod_normalizeaza(text, integer) SECURITY DEFINER'],
   // (scenariile care schimbă obiecte amprentate de stub-urile porților le reștampilează, ca refuzul să fie al GĂRZII proprii, nu al porților)
   ['garda E4b cu alt corp', {}, /nu sunt cele revizuite/, `CREATE OR REPLACE FUNCTION public.fn_izo_suduri_garda() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$; ${RESTAMP}`],
@@ -631,6 +648,7 @@ const MUTANTI = [
   ['M26 sursa = doar fișierul (a doua foaie a registrului refuzată)', [["   WHERE i.proiect_id = p_proiect AND i.fisier_sha256 = p_payload->>'fisier_sha256' AND i.foaie = btrim(p_payload->>'foaie') AND i.stare = 'aplicat';", "   WHERE i.proiect_id = p_proiect AND i.fisier_sha256 = p_payload->>'fisier_sha256' AND i.stare = 'aplicat';"],
     ['CREATE UNIQUE INDEX izo_dosar_importuri_sursa_uq ON public.izo_dosar_importuri (proiect_id, fisier_sha256, foaie) WHERE stare = \'aplicat\';', 'CREATE UNIQUE INDEX izo_dosar_importuri_sursa_uq ON public.izo_dosar_importuri (proiect_id, fisier_sha256) WHERE stare = \'aplicat\';']]],
   ['M27 rand 0 acceptat de plan (pică abia la CHECK-ul scrierii)', [["(r->>'rand') !~ '^([1-9][0-9]{0,5}|1000000)$'", "(r->>'rand') !~ '^[0-9]{1,7}$'"]]],
+  ['M29 diff-ul ignoră cod_pachet (reconcilierea afișată ≠ cea persistată)', [["        CASE WHEN v_existent.cod_pachet IS DISTINCT FROM v_cod_pachet THEN 'cod_pachet' END]) c WHERE c IS NOT NULL);", '        NULL]) c WHERE c IS NOT NULL);']]],
   ['M8 aceeași sursă acceptată (mesajul contract sursa_deja_importata)', [["  IF v_id IS NOT NULL THEN RAISE EXCEPTION 'izo_dosar: sursa_deja_importata:%', v_id USING ERRCODE = '23505'; END IF;\n", '']]],
   ['M9 identitatea unei suduri de teren active nu mai blochează', [["                 AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'teren') THEN\n      v_bloc := v_bloc || jsonb_build_object('cod', 'exista_din_teren'", "                 AND false) THEN\n      v_bloc := v_bloc || jsonb_build_object('cod', 'exista_din_teren'"]]],
   ['M10 limita racordurilor scoasă (foaia altui tronson trece)', [['  IF v_rac > 2 THEN\n', '  IF false THEN\n']]],

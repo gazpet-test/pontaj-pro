@@ -69,7 +69,8 @@ Indicativul se normalizează cu `fn_sud_cod_normalizeaza(indicativ, tronson_nr)`
 (partea amonte / aval și litera capătului nu există în dosar); legătura stă în `izo_dosar_suduri`.
 
 `operatie`: `adaugata` (identitate nouă), `modificata` (sudura dosar există; `schimbari` ⊆ poanson, km_m, data_sudura, serie, sarja, lungime_m, refacuta,
-legatura), `neschimbata`. `disparute` = sudurile dosar active ale tronsonului absente din sursa nouă.
+legatura, cod_pachet — adică și reconcilierea recalculată: o țeavă cu `sudura_cod` corectat în pachet între importuri face sudura „modificată” doar prin
+`cod_pachet`, cu perechea în istoric), `neschimbata`. `disparute` = sudurile dosar active ale tronsonului absente din sursa nouă.
 
 ### `fn_izo_dosar_aplica(p_proiect, p_tronson, p_import_id, p_payload, p_motiv, p_amprenta) → jsonb` — aplicarea, totul-sau-nimic
 * `p_import_id` = cheia per intenție a clientului (UUID / `^[A-Za-z0-9_.:-]{3,80}$`), refolosită la retry; `p_motiv` obligatoriu (3..500);
@@ -92,9 +93,11 @@ legatura), `neschimbata`. `disparute` = sudurile dosar active ale tronsonului ab
   serie, lungime, refacere, legătură) are perechea întreagă.
 * Răspuns: `{ import_id, duplicat, numar: {...}, avertismente }`.
 * Concurență: două importuri pe același tronson se serializează pe tronson; al doilea primește 40001 (starea s-a schimbat) sau, cu aceeași cheie și
-  aceleași argumente, `duplicat: true` (lock-ul pe cheie). Fluxul de teren nu blochează tronsonul: o anulare de teren pe o sudură a tronsonului așteaptă
-  importul (același rând FOR UPDATE); o declarare nouă cu aceeași identitate pică pe indexul unic (importul întreg, 23505) și apare la previzualizarea
-  următoare ca `exista_din_teren`. Proba cu două sesiuni reale: `supabase/tests/20270117a_izometrie_suduri_dosar_concurenta.sh` (clonă / cluster dispensabil).
+  aceleași argumente, `duplicat: true` (lock-ul pe cheie). RPC-urile E4b și importul de stoc intră cu `fn_izo_blocheaza_locuri` (proiect FOR SHARE →
+  tronson FOR SHARE), iar INSERT-ul unei suduri de teren ține KEY SHARE pe tronson prin FK: tronsonul FOR UPDATE al importului se exclude cu ambele, deci
+  importul și orice scriere de teren / stoc pe tronson se serializează în aceeași ordine (proiect → tronson → rânduri), fără ciclu. Cine ajunge al doilea
+  vede starea comisă a primului: importul prin amprentă (40001; o sudură de teren nouă apare la previzualizarea următoare ca `exista_din_teren`), E4b
+  prin propriile verificări. Proba cu două sesiuni reale: `supabase/tests/20270117a_izometrie_suduri_dosar_concurenta.sh` (clonă / cluster dispensabil).
 
 ## 4. Tabelele
 

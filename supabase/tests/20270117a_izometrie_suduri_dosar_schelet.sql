@@ -91,6 +91,18 @@ CREATE TABLE public.izo_bucati_declarate (uid uuid PRIMARY KEY, declaratie_id bi
 REVOKE ALL ON FUNCTION public.fn_izo_uid(), public.fn_izo_citire(bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_izo_citire(bigint) TO authenticated, izo_teren_editor, izo_montaj_writer;
 GRANT EXECUTE ON FUNCTION public.fn_izo_uid() TO izo_teren_editor, izo_montaj_writer;
+-- intrarea în lock-uri a RPC-urilor E4b și a importului de stoc (proiect → depozite → tronsoane FOR SHARE): pentru proba de concurență cu importul din dosar
+-- PARITATE_20261102A_LOCURI_INCEPUT (fn_izo_blocheaza_locuri — verbatim)
+  CREATE FUNCTION public.fn_izo_blocheaza_locuri(p_proiect bigint, p_depozite integer[], p_tronsoane bigint[]) RETURNS void
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+  BEGIN
+    PERFORM 1 FROM public.executie_proiecte WHERE id = p_proiect FOR SHARE;
+    PERFORM 1 FROM public.logistica_depozite WHERE id = ANY (coalesce(p_depozite, '{}')) ORDER BY id FOR SHARE;
+    PERFORM 1 FROM public.executie_tronsoane WHERE id = ANY (coalesce(p_tronsoane, '{}')) ORDER BY id FOR SHARE;
+  END $f$;
+-- PARITATE_20261102A_LOCURI_SFARSIT
+REVOKE ALL ON FUNCTION public.fn_izo_blocheaza_locuri(bigint, integer[], bigint[]) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_izo_blocheaza_locuri(bigint, integer[], bigint[]) TO izo_teren_editor, izo_montaj_writer;
 
 -- PARITATE_20261111A_INCEPUT (fn_izo_teren_imuabil — corpul de pe producție)
 CREATE OR REPLACE FUNCTION public.fn_izo_teren_imuabil() RETURNS trigger

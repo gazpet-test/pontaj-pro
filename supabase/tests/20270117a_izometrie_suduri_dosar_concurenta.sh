@@ -28,10 +28,18 @@
 #   c_import_vs_anulare_teren  o sudură de TEREN (fn_izo_sudura_ins ca izo_teren_editor) pe T1. A aplică un reimport pe T1 NECOMIS (sudurile
 #                        tronsonului FOR UPDATE, inclusiv cea de teren). B (izo_teren_editor) anulează sudura de teren → așteaptă rândul (bariera).
 #                        A COMMIT → B: 00000 (fluxul E4b trece după import; sudura de teren anulată, cele dosar neatinse de B).
-#   c_teren_vs_import_identitate  A (izo_teren_editor) declară T1S777 NECOMIS. B importă un fișier cu T1S777 (amprenta luată înainte, planul sub lock nu
-#                        vede rândul necomis) → INSERT-ul lui B așteaptă tuplul lui A sub indexul unic ux_izo_sudura_cod (bariera). A COMMIT → B: 23505,
-#                        importul întreg refuzat (niciun import, nicio sudură dosar 777); previzualizarea următoare arată 'exista_din_teren'.
+#   c_teren_vs_import_identitate  A (izo_teren_editor) declară T1S777 NECOMIS: FK-ul izo_suduri.tronson_id ține KEY SHARE pe tronson. B importă un
+#                        fișier cu T1S777 (amprenta luată înainte) → tronsonul FOR UPDATE al lui B AȘTEAPTĂ KEY SHARE-ul lui A (bariera), ÎNAINTEA
+#                        planului. A COMMIT → B recalculează planul: vede sudura de teren → amprenta diferă → 40001, nimic scris; previzualizarea
+#                        următoare arată 'exista_din_teren'. (Jakarinos r2 P2: aici aștepta greșit 23505 pe indexul unic.)
+#   c_locuri_vs_import   A ține intrarea în lock-uri a RPC-urilor E4b / importului de stoc (fn_izo_blocheaza_locuri: proiect FOR SHARE, tronson FOR
+#                        SHARE) NECOMISĂ. B importă pe același tronson → așteaptă tronsonul (FOR UPDATE vs FOR SHARE; bariera). A COMMIT → B trece
+#                        (00000: starea nu s-a schimbat, amprenta egală).
+#   c_import_vs_locuri   invers: A importă NECOMIS (tronsonul FOR UPDATE); B cheamă fn_izo_blocheaza_locuri pe tronson → așteaptă (bariera). A COMMIT →
+#                        B trece (00000). Aceeași ordine (proiect → tronson → rânduri) în ambele fluxuri: serializare, fără ciclu.
 #   Bariera verifică și că B e blocat CHIAR de A (pg_blocking_pids), cu pg_stat_clear_snapshot() la fiecare iterație.
+#   LIMITĂ: RPC-urile publice E4b complete (declarare / aprobare) nu sunt în schelet; aici intră helperele verbatim (fn_izo_sudura_ins / _stare) și
+#   intrarea lor în lock-uri (fn_izo_blocheaza_locuri, verbatim 20261102a). Fluxul complet pe clona cu datele reale îl probează coordonatorul.
 set -u
 set -o pipefail
 
@@ -262,7 +270,7 @@ echo "c_import_vs_anulare_teren (T1): sudura de teren 500; A aplica reimportul P
 }
 
 # ── c_teren_vs_import_identitate ──
-echo "c_teren_vs_import_identitate (T1): A (teren) declara T1S777 NECOMIS; B importa P3 cu T1S777 (amprenta dinainte) → asteapta tuplul necomis sub indexul unic; A COMMIT → B 23505, nimic scris"
+echo "c_teren_vs_import_identitate (T1): A (teren) declara T1S777 NECOMIS (KEY SHARE pe tronson prin FK); B importa P3 cu T1S777 (amprenta dinainte) → asteapta tronsonul; A COMMIT → B 40001, nimic scris"
 {
   A4="$(amprenta $PA $TA1 "$P3")"
   deschideA
@@ -270,12 +278,44 @@ echo "c_teren_vs_import_identitate (T1): A (teren) declara T1S777 NECOMIS; B imp
   pornesteB "$(ca $U_MPA)" "$(aplica_sql $PA $TA1 c4-b "$P3" 'import cu 777' "$A4")"
   bariera
   pasA S4b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 23505 "$B_STARE" "B: importul dupa commit-ul lui A → 23505 (indexul unic ux_izo_sudura_cod), importul intreg refuzat"
+  asteaptaB; astept 40001 "$B_STARE" "B: importul dupa commit-ul lui A → 40001 (planul recalculat sub lock vede sudura de teren; amprenta confirmata e veche)"
+  contine 'starea tronsonului s-a schimbat de la previzualizare' "$B_MSG" "B: mesajul exact"
   inchideA
   astept '5|2|12' "$(stare_t $TA1)" "T1: nimic scris de B (5 suduri dosar active, 2 importuri, 12 randuri de istoric)"
   astept 'teren|declarata' "$(q "SELECT public.fn_izo_sudura_sursa(sursa) || '|' || stare FROM public.izo_suduri WHERE tronson_id = $TA1 AND nr = 777")" "T1S777 e sudura de teren a lui A"
   R="$(psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_MPA) SELECT string_agg(b->>'cod' || '@' || (b->>'rand'), ',') FROM jsonb_array_elements((public.fn_izo_dosar_plan($PA, $TA1, \$j\$$P3\$j\$::jsonb))->'blocante') b; ROLLBACK;" | tail -n 1)"
   astept 'exista_din_teren@23' "$R" "previzualizarea urmatoare: T1S777 = 'exista_din_teren' (randul 23)"
+}
+
+# ── c_locuri_vs_import ──
+echo "c_locuri_vs_import (T1): A tine fn_izo_blocheaza_locuri (proiect + tronson FOR SHARE, intrarea E4b / stoc) NECOMISA; B importa P4 → asteapta tronsonul; A COMMIT → B trece"
+{
+  P4="$(pl f4 "$(printf 'e%.0s' $(seq 64))" T1 "$(rnd 14 T1S108 '"254CA00001"' 'PAA;WGP'), $(rnd 15 T1S107 '"254CA00002"' 'ALT;ECHIPA'), $(rnd 16 T1S106R '"254CA00003"' 'TK;TZ'), $(rnd 17 T1S105 '"254CA00004"' 'GJ/GV'), $(rnd 22 T1S101 '"254CA00009"' 'PAA;WGP'), $(rnd 24 T1S102 '"254CA00007"' 'PAA;WGP')")"
+  A5="$(amprenta $PA $TA1 "$P4")"
+  deschideA
+  pasA S5a "BEGIN;" "SELECT public.fn_izo_blocheaza_locuri($PA, '{}'::integer[], ARRAY[$TA1]::bigint[]);"; astept 00000 "$A_STARE" "A: fn_izo_blocheaza_locuri pe proiect + T1 (FOR SHARE), NECOMISA"
+  pornesteB "$(ca $U_MPA)" "$(aplica_sql $PA $TA1 c5-b "$P4" 'import dupa locuri' "$A5")"
+  bariera
+  pasA S5b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: importul dupa commit-ul lui A → trece (starea nu s-a schimbat)"
+  contine '"adaugate": 1' "$B_REZULTAT" "B: T1S102 reapare ca adaugata"
+  inchideA
+  astept '6|3|13' "$(stare_t $TA1)" "T1: 6 suduri dosar active, 3 importuri, 13 randuri de istoric"
+}
+
+# ── c_import_vs_locuri ──
+echo "c_import_vs_locuri (T1): A importa P5 NECOMIS (tronsonul FOR UPDATE); B cheama fn_izo_blocheaza_locuri pe T1 → asteapta; A COMMIT → B trece"
+{
+  P5="$(pl f5 "$(printf 'f%.0s' $(seq 64))" T1 "$(rnd 14 T1S108 '"254CA00001"' 'PAA;WGP'), $(rnd 15 T1S107 '"254CA00002"' 'ALT;ECHIPA'), $(rnd 16 T1S106R '"254CA00003"' 'TK;TZ'), $(rnd 17 T1S105 '"254CA00004"' 'GJ/GV'), $(rnd 22 T1S101 '"254CA00009"' 'PAA;WGP'), $(rnd 24 T1S102 '"254CA00007"' 'PAA;WGP'), $(rnd 25 T1S103 null 'PAA;WGP')")"
+  A6="$(amprenta $PA $TA1 "$P5")"
+  deschideA
+  pasA S6a "BEGIN;" "$(ca $U_MPA)" "$(aplica_sql $PA $TA1 c6-a "$P5" 'import inaintea locurilor' "$A6")"; astept 00000 "$A_STARE" "A: importul P5, NECOMIS"
+  pornesteB "" "SELECT public.fn_izo_blocheaza_locuri($PA, '{}'::integer[], ARRAY[$TA1]::bigint[]);"
+  bariera
+  pasA S6b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: fn_izo_blocheaza_locuri dupa commit-ul lui A → trece"
+  inchideA
+  astept '7|4|14' "$(stare_t $TA1)" "T1: 7 suduri dosar active, 4 importuri, 14 randuri de istoric"
 }
 astept "0" "$(q "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name IN ('cp_A', 'cp_B') AND state <> 'idle'")" "nicio sesiune ramasa"
 

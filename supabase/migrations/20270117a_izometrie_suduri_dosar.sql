@@ -49,11 +49,16 @@
 -- Concurență / lock-uri (L01, L06), în fn_izo_dosar_aplica, ÎNAINTEA oricărei verificări: pg_advisory_xact_lock_shared('gazpet.livrare_migrare')
 --   (ca intrările E4b) → lock consultativ exclusiv pe cheia (proiect, import_id) → executie_proiecte FOR SHARE → executie_tronsoane FOR UPDATE
 --   (un import pe tronson la un moment dat) → izo_suduri ale tronsonului ORDER BY id FOR UPDATE → planul recalculat + amprenta → scrieri.
---   Fluxul de teren E4b nu blochează executie_tronsoane (arbitrează pe izo_fronturi / rândurile izo_suduri FOR UPDATE): o anulare de teren pe o
---   sudură a tronsonului așteaptă importul (același rând FOR UPDATE), iar o declarare nouă nu așteaptă — identitatea identică o arbitrează indexul
---   unic ux_izo_sudura_cod (importul pică întreg cu 23505 și se previzualizează din nou, unde apare 'exista_din_teren'). Nicio blocare pe
---   magazie_bucati / executie_tevi (doar citite). fn_izo_dosar_plan nu blochează nimic. Proba cu două sesiuni reale (import / import, aceeași cheie,
---   confirmare veche, import / teren): supabase/tests/20270117a_izometrie_suduri_dosar_concurenta.sh (pe clonă / cluster dispensabil).
+--   Aceeași ordine ca intrările E4b / importul de stoc (fn_izo_blocheaza_locuri, 20261102a: executie_proiecte FOR SHARE → depozite FOR SHARE →
+--   executie_tronsoane FOR SHARE; apoi izo_fronturi / declarații / izo_suduri FOR UPDATE, respectiv advisory exclusiv pe proiect → bucăți), iar
+--   INSERT-ul unei suduri de teren ține KEY SHARE pe tronson prin FK: tronsonul FOR UPDATE al importului se exclude cu FOR SHARE / KEY SHARE, deci
+--   importul și orice scriere E4b / de stoc pe tronson se SERIALIZEAZĂ pe rândul tronsonului, în aceeași ordine (proiect → tronson → rânduri), fără
+--   ciclu: importul nu ia advisory pe proiect, nici lock-uri pe bucăți / fronturi / declarații. Cine ajunge al doilea vede starea comisă a primului:
+--   importul prin amprentă (40001 → previzualizare nouă, unde o sudură de teren nouă apare ca 'exista_din_teren'), E4b prin propriile verificări.
+--   Nicio blocare pe magazie_bucati / executie_tevi (doar citite). fn_izo_dosar_plan nu blochează nimic. Proba cu două sesiuni reale (import / import,
+--   aceeași cheie, confirmare veche, import / anulare de teren, declarare de teren / import, fn_izo_blocheaza_locuri / import în ambele ordini):
+--   supabase/tests/20270117a_izometrie_suduri_dosar_concurenta.sh (pe clonă / cluster dispensabil). RPC-urile publice E4b complete (declarare /
+--   aprobare) nu sunt în schelet — intrarea lor în lock-uri (fn_izo_blocheaza_locuri) este; proba pe clona cu datele reale o face coordonatorul.
 -- Conținut extern: payload-ul vine dintr-un Excel citit în browser; serverul îl tratează ca DATE (tipuri, lungimi, plafon 5000 rânduri), nu rulează nimic din el.
 -- Revenire: supabase/revenire/20270117a_izometrie_suduri_dosar_ROLLBACK.sql (refuză dacă există rânduri 'dosar' sau importuri).
 -- Probe: scripts/pglite/test_izometrie_suduri_dosar_local.mjs (+ supabase/tests/20270117a_izometrie_suduri_dosar_{schelet,dryrun}.sql).
@@ -149,6 +154,25 @@ BEGIN
            OR l.lanname IS DISTINCT FROM a.limbaj OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
            OR (a.fara_anon AND has_function_privilege('anon', p.oid, 'EXECUTE'))) THEN
     RAISE EXCEPTION '20270117a: fn_sud_drept / fn_sud_cod_normalizeaza / fn_sud_tronson_nr (20270114a) sau garda E4b (fn_izo_suduri_garda / fn_izo_suduri_marcheaza, 20261109b) lipsesc sau nu sunt cele revizuite';
+  END IF;
+  -- lanțul TRANZITIV al dreptului (L15; Jakarinos r2): fn_sud_drept cheamă fn_executie_proiect_permis → callee-urile 20261209a și fn_executie_pachete_acces
+  -- (20261029a); aceleași constante ca 20270114a (aplicată pe producție): corp, limbaj sql, DEFINER, cale, STABLE, tipul întors, proprietar, EXECUTE
+  IF EXISTS (SELECT 1 FROM (VALUES
+          ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155', true, true, 'boolean'),
+          ('public.fn_executie_acces_nerestrans()', 'b863c5324684dbf4eb9af81474fbc4e1', true, true, 'boolean'),
+          ('public.fn_executie_acces_nerestrans_cont(uuid)', '9a07e0089139e54ba5c6a0cfaaf093cc', false, false, 'boolean'),
+          ('public.fn_executie_acces_lista(boolean)', 'd9e123a46b83530a7203d4a24da5cf9b', true, false, 'bigint[]'),
+          ('public.fn_executie_acces_lista_cont(uuid, boolean)', 'e7cf9b852002a1c1cbe781772c33bf0c', false, false, 'bigint[]'),
+          ('public.fn_executie_pachete_acces(boolean)', 'c7ea33f39d888cb40d065ff4d02dd7b1', true, true, 'boolean')) a(semnatura, amprenta, definer, cu_auth, tip)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta
+           OR p.prolang IS DISTINCT FROM (SELECT l.oid FROM pg_language l WHERE l.lanname = 'sql')
+           OR p.prosecdef IS DISTINCT FROM a.definer OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+           OR p.provolatile IS DISTINCT FROM 's' OR p.prorettype IS DISTINCT FROM to_regtype(a.tip)::oid
+           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres'
+           OR has_function_privilege('anon', p.oid, 'EXECUTE')
+           OR has_function_privilege('authenticated', p.oid, 'EXECUTE') IS DISTINCT FROM a.cu_auth) THEN
+    RAISE EXCEPTION '20270117a: lantul de drept (fn_executie_proiect_permis + callee 20261209a, fn_executie_pachete_acces 20261029a) lipseste sau nu e cel revizuit (20270114a)';
   END IF;
   -- garda E4b stă pe izo_suduri exact ca în 20261109b (BEFORE INSERT OR UPDATE, FOR EACH ROW, ENABLE ALWAYS) și indexul identității e cel cunoscut
   IF NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = 'public.izo_suduri'::regclass AND g.tgname = 'a0_izo_suduri_proiectie' AND NOT g.tgisinternal
@@ -437,7 +461,7 @@ BEGIN
     END IF;
     IF v_leg IN ('nerezolvata', 'ambigua', 'fara_serie') THEN v_ner := v_ner + 1; END IF;
     -- diff față de sudura dosar existentă (același tronson, aceeași identitate)
-    SELECT s.id, s.poanson, s.km_m, s.data_sudura, d.serie_teava, d.sarja, d.lungime_m, d.refacuta, d.legatura, d.teava_id, d.bucata_id
+    SELECT s.id, s.poanson, s.km_m, s.data_sudura, d.serie_teava, d.sarja, d.lungime_m, d.refacuta, d.legatura, d.teava_id, d.bucata_id, d.cod_pachet
       INTO v_existent
       FROM public.izo_suduri s LEFT JOIN public.izo_dosar_suduri d ON d.sudura_id = s.id
      WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND s.nr = v_nr AND s.sufix = v_suf AND s.stare <> 'anulata'
@@ -453,7 +477,9 @@ BEGIN
         CASE WHEN v_existent.sarja IS DISTINCT FROM v_sarja THEN 'sarja' END,
         CASE WHEN v_existent.lungime_m IS DISTINCT FROM v_lung THEN 'lungime_m' END,
         CASE WHEN v_existent.refacuta IS DISTINCT FROM v_ref THEN 'refacuta' END,
-        CASE WHEN v_existent.legatura IS DISTINCT FROM v_leg OR v_existent.teava_id IS DISTINCT FROM v_teava OR v_existent.bucata_id IS DISTINCT FROM v_bucata THEN 'legatura' END]) c WHERE c IS NOT NULL);
+        CASE WHEN v_existent.legatura IS DISTINCT FROM v_leg OR v_existent.teava_id IS DISTINCT FROM v_teava OR v_existent.bucata_id IS DISTINCT FROM v_bucata THEN 'legatura' END,
+        -- reconcilierea persistată = cea afișată: și codul sudurii din pachet (executie_tevi.sudura_cod corectat între importuri) intră în diff (Jakarinos r2)
+        CASE WHEN v_existent.cod_pachet IS DISTINCT FROM v_cod_pachet THEN 'cod_pachet' END]) c WHERE c IS NOT NULL);
       IF cardinality(v_schimbari) = 0 THEN v_op := 'neschimbata'; v_nes := v_nes + 1; ELSE v_op := 'modificata'; v_mod := v_mod + 1; END IF;
     END IF;
     v_rand := v_rand || jsonb_build_object('rand', (r->>'rand')::integer, 'indicativ', r->>'indicativ', 'cheie', v_cheie, 'nr', v_nr, 'sufix', v_suf,

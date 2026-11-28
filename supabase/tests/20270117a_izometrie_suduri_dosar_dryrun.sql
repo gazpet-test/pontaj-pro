@@ -290,6 +290,36 @@ BEGIN
   RAISE NOTICE 'DRY 20270117a t_reimport ok';
 END $t$;
 
+-- ── t_cod_pachet: codul sudurii din pachet corectat intre importuri (editorul pachetului, ca postgres) → la sursa urmatoare T1S108 e „modificata”
+--    doar prin cod_pachet, proveniența persistata are codul nou, istoricul perechea (Jakarinos r2 P2) ──
+RESET ROLE;
+UPDATE public.executie_tevi SET sudura_cod = 'T1S208' WHERE serie_unica = 'DRY1CA00001';
+SET LOCAL ROLE authenticated;
+DO $t$
+DECLARE p jsonb; v jsonb; r jsonb; s text; v_p bigint := pg_temp.sd_id('p1'); v_t bigint := pg_temp.sd_id('t1');
+BEGIN
+  PERFORM pg_temp.sd_ca('b');
+  p := pg_temp.sd_payload(repeat('c2', 32), 'T1', jsonb_build_array(
+    pg_temp.sd_rand(14, 'T1S108', 'DRY1CA00001', 'PAA;WGP', 48.97), pg_temp.sd_rand(15, 'T1S107', 'DRY1CA00002', 'ALT;ECHIPA', 61.36),
+    pg_temp.sd_rand(16, 'T1S106R', 'DRY1CA00003', 'TK;TZ', 73.66), pg_temp.sd_rand(17, 'T1S105', 'DRY1CA00099', 'GJ/GV', NULL),
+    pg_temp.sd_rand(18, 'T1S102', 'DRY1CA00009', 'PAA;WGP', 98.00)));
+  v := public.fn_izo_dosar_plan(v_p, v_t, p);
+  SELECT string_agg(x->>'cheie' || ':' || (x->>'operatie') || ':' || coalesce((SELECT string_agg(c, '/') FROM jsonb_array_elements_text(x->'schimbari') c), '') || ':' || coalesce(x->>'cod_pachet', '-'), ',' ORDER BY (x->>'rand')::int) INTO s
+    FROM jsonb_array_elements(v->'randuri') x;
+  IF s IS DISTINCT FROM 'T1S108:modificata:cod_pachet:T1S208,T1S107:neschimbata::T1S107,T1S106:neschimbata::T1S999,T1S105:neschimbata::-,T1S102:neschimbata::T1S105' THEN
+    RAISE EXCEPTION 't_cod_pachet FAIL: operatiile = %', s;
+  END IF;
+  r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-4', p, 'cod pachet corectat', v->>'amprenta');
+  IF r->'numar'->>'modificate' IS DISTINCT FROM '1' OR r->'numar'->>'neschimbate' IS DISTINCT FROM '4' THEN RAISE EXCEPTION 't_cod_pachet FAIL: rezultatul = %', r; END IF;
+  INSERT INTO sd_fix VALUES ('imp4', (r->>'import_id')::bigint);
+  PERFORM pg_temp.sd_ca('a');
+  IF (SELECT row(d.cod_pachet, h.inainte->'dosar'->>'cod_pachet', h.dupa->'dosar'->>'cod_pachet') FROM public.izo_dosar_istoric h JOIN public.izo_dosar_suduri d ON d.sudura_id = h.sudura_id
+        WHERE h.import_id = pg_temp.sd_id('imp4') AND h.operatie = 'modificata') IS DISTINCT FROM row('T1S208'::text, 'T1S108'::text, 'T1S208'::text) THEN
+    RAISE EXCEPTION 't_cod_pachet FAIL: proveniența / istoricul codului din pachet';
+  END IF;
+  RAISE NOTICE 'DRY 20270117a t_cod_pachet ok';
+END $t$;
+
 -- ── t_citire: cine vede sudurile dosar / importurile (owner, atribuirea izo pe P1: da; MP fara atribuire, MP P2, fara modul: nu — ca izo_suduri) ──
 DO $t$
 DECLARE c text; ns int; ni int; nd int; nh int;
@@ -300,7 +330,7 @@ BEGIN
     SELECT count(*) INTO ni FROM public.izo_dosar_importuri WHERE proiect_id = pg_temp.sd_id('p1');
     SELECT count(*) INTO nd FROM public.izo_dosar_suduri d JOIN public.izo_dosar_importuri i ON i.id = d.import_id WHERE i.proiect_id = pg_temp.sd_id('p1');
     SELECT count(*) INTO nh FROM public.izo_dosar_istoric h JOIN public.izo_dosar_importuri i ON i.id = h.import_id WHERE i.proiect_id = pg_temp.sd_id('p1');
-    IF (c IN ('a', 'd') AND (ns, ni, nd, nh) <> (6, 2, 6, 8)) OR (c IN ('b', 'c', 'g') AND (ns, ni, nd, nh) <> (0, 0, 0, 0)) THEN
+    IF (c IN ('a', 'd') AND (ns, ni, nd, nh) <> (6, 3, 6, 9)) OR (c IN ('b', 'c', 'g') AND (ns, ni, nd, nh) <> (0, 0, 0, 0)) THEN
       RAISE EXCEPTION 't_citire FAIL: contul % vede % suduri / % importuri / % proveniente / % istoric', c, ns, ni, nd, nh;
     END IF;
   END LOOP;
