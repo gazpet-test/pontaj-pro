@@ -366,9 +366,11 @@ export function planAreForma(data) {
   if (!data.blocante.every(mesaj) || !data.avertismente.every(mesaj)) return false
   if (!data.disparute.every(d => obiect(d) && typeof d.cheie === 'string' && intN(d.sudura_id))) return false
   // valorile ENUMERATE de contract (operatie, legatura) se verifică pe listă, nu doar ca text: ecranul le folosește drept chei în tabele de etichete
+  // poz_km_m (contractul r4: km-ul țevii legate, întreg sau null) e un câmp OBLIGATORIU al rândului: proprietatea trebuie să existe — un server vechi, fără ea,
+  // nu respectă contractul nou și nu trece ca „poziție necunoscută” (absent ≠ null; Jakarinos #1229 r16)
   return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && OPERATII.includes(r.operatie) && (r.schimbari == null || (Array.isArray(r.schimbari) && r.schimbari.every(s => typeof s === 'string')))
     && textN(r.cheie) && textN(r.serie) && textN(r.sarja) && textN(r.poanson) && textN(r.cod_pachet) && (r.legatura == null || LEGATURI.includes(r.legatura)) && textN(r.sufix)
-    && numN(r.lungime_m) && numN(r.km_m) && intN(r.poz_km_m) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean'))
+    && numN(r.lungime_m) && numN(r.km_m) && Object.hasOwn(r, 'poz_km_m') && (r.poz_km_m === null || Number.isInteger(r.poz_km_m)) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean'))
 }
 /** Răspunsul lui fn_izo_dosar_aplica (contract §3): import_id întreg (număr sau text de cifre, fără coerciție), duplicat boolean, numărători întregi. Altceva = rezultat NEDOVEDIT (se reîncearcă). */
 export function aplicareAreForma(data) {

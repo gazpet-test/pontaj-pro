@@ -393,7 +393,7 @@ describe('erorile RPC', () => {
     expect(planAreForma({ ...p, aplicabil: 'true' })).toBe(false)
     expect(planAreForma(null)).toBe(false)
     // și elementele listelor: un rând null / cu schimbari care nu e listă / o blocantă fără cod ar pica afișarea
-    const rand = { rand: 5, indicativ: 'T1S1', operatie: 'adaugata', schimbari: [] }
+    const rand = { rand: 5, indicativ: 'T1S1', operatie: 'adaugata', schimbari: [], poz_km_m: null }
     expect(planAreForma({ ...p, randuri: [rand] })).toBe(true)
     expect(planAreForma({ ...p, randuri: [null] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, schimbari: 'poanson' }] })).toBe(false)
@@ -405,11 +405,17 @@ describe('erorile RPC', () => {
     expect(planAreForma({ ...p, randuri: [{ ...rand, schimbari: [{}] }] })).toBe(false)
     expect(planAreForma({ ...p, blocante: [{ cod: 'x', detaliu: { a: 1 } }] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, serie: null, lungime_m: 12.3, km_m: null, teava_id: 9, cheie: 'T1S1', legatura: 'teava', refacuta: false }] })).toBe(true)
-    // poz_km_m (km-ul țevii legate, întreg sau null — singurul km stocat, pe executie_tevi) lângă km_m din schemă (doar comparat)
+    // poz_km_m (km-ul țevii legate, întreg sau null — singurul km stocat, pe executie_tevi) lângă km_m din schemă (doar comparat): câmp OBLIGATORIU al
+    // contractului r4 — proprietatea ABSENTĂ (server vechi) = formă refuzată, `null` explicit = poziție necunoscută legitimă; zecimal / text / undefined = refuz
     expect(planAreForma({ ...p, randuri: [{ ...rand, km_m: 48.97, poz_km_m: 48 }] })).toBe(true)
     expect(planAreForma({ ...p, randuri: [{ ...rand, km_m: 48.97, poz_km_m: null }] })).toBe(true)
+    expect(planAreForma({ ...p, randuri: [{ ...rand, poz_km_m: 0 }] })).toBe(true)
     expect(planAreForma({ ...p, randuri: [{ ...rand, poz_km_m: 48.5 }] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, poz_km_m: '48' }] })).toBe(false)
+    expect(planAreForma({ ...p, randuri: [{ ...rand, poz_km_m: undefined }] })).toBe(false)
+    const faraPoz = { ...rand }; delete faraPoz.poz_km_m
+    expect(planAreForma({ ...p, randuri: [faraPoz] })).toBe(false)
+    expect(planAreForma({ ...p, randuri: [rand, faraPoz] })).toBe(false)
     // valorile enumerate (operatie, legatura) doar din listele contractului: un text străin („__proto__”, „stearsa”) = formă refuzată
     expect(planAreForma({ ...p, randuri: [{ ...rand, operatie: '__proto__' }] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, operatie: 'stearsa' }] })).toBe(false)

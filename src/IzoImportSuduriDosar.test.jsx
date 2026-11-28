@@ -40,7 +40,7 @@ const PLAN = (aplicabil = true, amprenta = AMP) => ({ aplicabil, amprenta, trons
   // km_m = km-ul din schemă (doar comparat), poz_km_m = km-ul țevii din pachet (singurul stocat); T1S107: 62.01 / 61 = peste toleranță (avertisment)
   randuri: [{ rand: 5, indicativ: 'T1S108', cheie: 'T1S108', nr: 108, sufix: '', refacuta: false, serie: '254CA00001', legatura: 'teava', teava_id: 9, bucata_id: null, cod_pachet: 'T1S108', km_m: 48.97, poz_km_m: 48, operatie: 'adaugata', schimbari: [] },
     { rand: 6, indicativ: 'T1S107', cheie: 'T1S107', nr: 107, sufix: '', refacuta: false, serie: '254CA00002', legatura: 'teava', teava_id: 10, bucata_id: null, cod_pachet: 'T1S999', km_m: 62.01, poz_km_m: 61, operatie: 'adaugata', schimbari: [] },
-    { rand: 7, indicativ: 'T1S78R', cheie: 'T1S78', nr: 78, sufix: '', refacuta: true, serie: null, legatura: 'fara_serie', teava_id: null, bucata_id: null, cod_pachet: null, operatie: 'adaugata', schimbari: [] }],
+    { rand: 7, indicativ: 'T1S78R', cheie: 'T1S78', nr: 78, sufix: '', refacuta: true, serie: null, legatura: 'fara_serie', teava_id: null, bucata_id: null, cod_pachet: null, km_m: null, poz_km_m: null, operatie: 'adaugata', schimbari: [] }],
   disparute: [] })
 
 const curata = []
@@ -127,7 +127,9 @@ dom('IzoImportSuduriDosar', () => {
     expect(t).toMatch(/3 noi/); expect(t).toMatch(/1 nereconciliate/); expect(t).toMatch(/pachet: T1S999/); expect(t).toMatch(/aplicabil/)
     // un singur km pe sudură: coloanele „Km schemă” / „Km pachet” (poz_km_m), avertismentul km_diferit_pachet vizibil (toate avertismentele), nota că km-ul nu se salvează
     expect(t).toMatch(/Km schemă/); expect(t).toMatch(/Km pachet/); expect(t).toMatch(/2 avertismente ale serverului/)
-    expect(t).toMatch(/km_diferit_pachet \(rândul 6\): T1S107: km schema 62\.01 m \/ pachet 61 m/)
+    expect(t).toMatch(/km_diferit_pachet \(rândul 6\): T1S107: km schema 62\.01 m \/ pachet 61 m \(toleranta 1\.00 m\)/)
+    // lista avertismentelor e completă (toate, nu plafonul tabelului) și conține și racordul
+    expect([...m.doc.querySelectorAll('[data-testid="dosar-plan"] details')].some(d => /2 avertismente ale serverului/.test(d.textContent) && /racord_alt_tronson/.test(d.textContent) && /km_diferit_pachet/.test(d.textContent))).toBe(true)
     const celule = [...m.doc.querySelectorAll('[data-testid="dosar-plan"] tbody tr')].map(tr => [...tr.querySelectorAll('td')].slice(7, 9).map(td => td.textContent))
     expect(celule).toEqual([['48.97', '48'], ['62.01', '61'], ['—', '—']])
     expect(m.q('[data-testid="dosar-km-nota"]').textContent).toMatch(/nu se salvează/)
@@ -195,6 +197,25 @@ dom('IzoImportSuduriDosar', () => {
     st.rpcRaspuns.fn_izo_dosar_plan = { data: p3, error: null }
     await m.click('[data-testid="dosar-previzualizeaza"]')
     expect(m.text()).toMatch(/nu are forma așteptată/); expect(m.q('[data-testid="dosar-plan"]')).toBeNull()
+    // serverul VECHI (fără câmpul poz_km_m al contractului r4) nu trece ca „poziție necunoscută”: formă refuzată, fără plan, fără buton și fără apel de aplicare
+    // (Jakarinos r16); la fel poz_km_m zecimal sau text; `null` explicit și 0 sunt legitime
+    const p4 = PLAN(); p4.randuri[1] = { ...p4.randuri[1] }; delete p4.randuri[1].poz_km_m
+    st.rpcRaspuns.fn_izo_dosar_plan = { data: p4, error: null }
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(m.text()).toMatch(/nu are forma așteptată/); expect(m.q('[data-testid="dosar-plan"]')).toBeNull(); expect(m.q('[data-testid="dosar-aplica"]')).toBeNull()
+    for (const rau of [48.5, '48']) {
+      const p5 = PLAN(); p5.randuri[0] = { ...p5.randuri[0], poz_km_m: rau }
+      st.rpcRaspuns.fn_izo_dosar_plan = { data: p5, error: null }
+      await m.click('[data-testid="dosar-previzualizeaza"]')
+      expect(m.text()).toMatch(/nu are forma așteptată/); expect(m.q('[data-testid="dosar-plan"]')).toBeNull()
+    }
+    const p6 = PLAN(); p6.randuri[0] = { ...p6.randuri[0], poz_km_m: null }; p6.randuri[1] = { ...p6.randuri[1], poz_km_m: 0 }
+    st.rpcRaspuns.fn_izo_dosar_plan = { data: p6, error: null }
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(m.q('[data-testid="dosar-plan"]')).not.toBeNull()
+    const celule = [...m.doc.querySelectorAll('[data-testid="dosar-plan"] tbody tr')].map(tr => [...tr.querySelectorAll('td')].slice(7, 9).map(td => td.textContent))
+    expect(celule).toEqual([['48.97', '—'], ['62.01', '0'], ['—', '—']])
+    expect(st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')).toHaveLength(0)
   })
 
   it('după un rezultat necunoscut cererea e înghețată: motivul schimbat nu se trimite, fișierul / tronsonul / previzualizarea sunt blocate; retry-ul trimite argumentele primei aplicări', async () => {
