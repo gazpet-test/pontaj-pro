@@ -30,6 +30,9 @@ spații, atribute doar `rowspan` / `colspan` / `text-align`; linie markdown `|�
 atributele rămân în celulă (`{colspan="2"}c`), o serie de `<td>` goale = un loc gol (ca în vederea v5), deci geometria rândului se vede;
 o serie de celule identice (atribute + conținut, și goale) cu cele din același loc al rândului de deasupra (același tabel) se scrie
 `"` + numărul lor („idem”, ex. `"103`), iar `|` `"` `{` `\` din conținut se escapează, ca linia să nu confunde rânduri diferite (r3).
+**Garanția (r4):** blocul de 200 și caracterele unice opresc banda doar dacă sună pe AMBELE vederi, v5 și v6 (fiecare verdict rămâne
+odată dat, ca în v5): vederea pe rânduri poate doar retrage o alarmă v5, niciodată adăuga una — orice rescriere a rândului (escapare,
+„idem”) poate crea singură repetiții, iar review-urile r1–r3 au găsit de fiecare dată alt caz; conjuncția le închide pe toate.
 În flux, un rând se fixează doar înaintea graniței sigure (ultima linie neterminată, ultimul `<tr>` neînchis), ca rezultatul să nu
 depindă de felul în care sosesc pachetele (r2, după Jakarinos r1).
 Cheia care variază rămâne în linie, deci blocul de 200 nu se mai repetă între rânduri diferite; rândurile repetate identic devin linii

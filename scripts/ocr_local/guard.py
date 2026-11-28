@@ -42,7 +42,9 @@ def _mascheaza(text,n_img):
 # serie de <td> goale = un loc gol (ca MARK in vederea v5), deci geometria randului ramane vizibila; o serie de celule identice
 # (atribute + continut) cu cele din ACELASI loc al randului de DEASUPRA (acelasi tabel, randuri vecine) se scrie DITTO + numarul lor.
 # Cheia care variaza (cod de sudura, nr. crt., data) ramane in linie; randurile repetate identic devin linii `|"9|` identice, deci tot
-# bucla. Raman ca in v5: randul deschis (in flux), randurile fara continut, cele cu alt marcaj / atribute / spatii lungi (> 32), textul din afara tabelelor. Regulile liniilor, randurilor identice la rand si
+# bucla. GARANTIA (r4, dupa Jakarinos r1-r3: orice rescriere a randului poate crea singura repetitii): blocul de 200 si caracterele
+# unice opresc banda doar daca suna pe AMBELE vederi, v5 si v6 -> v6 poate doar retrage o alarma v5, niciodata adauga una noua.
+# Raman ca in v5: randul deschis (in flux), randurile fara continut, cele cu alt marcaj / atribute / spatii lungi (> 32), textul din afara tabelelor. Regulile liniilor, randurilor identice la rand si
 # celulelor goale: neschimbate, pe vederea v5 / textul brut.
 DITTO='"'  # semnul „idem” al registrelor; ASCII = un singur token (regula caracterelor unice numara tokenii vederii)
 ATR=r'(?:\s+(?:(?:rowspan|colspan)\s*=\s*"?\d{1,2}"?|style\s*=\s*"text-align:\s*[a-z]+;?"))*\s*'
@@ -124,8 +126,11 @@ def vedere_tabele(text):
  """Vederea pe tot textul (banca, teste): aceeasi definitie ca in flux."""
  return VedereTabele()(text)
 class Guard:
- def __init__(self,imagini=()):self.imagini=collections.Counter(imagini);self.semantic=PriorGuard();self.tabele=VedereTabele();self.reset()
- def reset(self):self.semantic.reset();self.tabele.reset();self.previous='';self.event=None;self.stats={}
+ def __init__(self,imagini=()):
+  self.imagini=collections.Counter(imagini);self.semantic=PriorGuard();self.semantic5=PriorGuard();self.tabele=VedereTabele();self.reset()
+ def reset(self):
+  self.semantic.reset();self.semantic5.reset();self.tabele.reset();self.previous=self.previous5='';self.event=None;self.stats={}
+  self.r5=self.r6=None;self.e5=self.e6=None
  def __call__(self,text):
   t_img,n_img=_fara_imagini(text,self.imagini)
   filtered,self.stats=_mascheaza(t_img,n_img)
@@ -133,10 +138,21 @@ class Guard:
   if self.stats['last600_all_empty']:
    reason='celule_goale_fara_continut';event={'reason':reason}
   else:
+   # garda semantica pe AMBELE vederi; banda se opreste doar daca suna pe amandoua (fiecare verdict ramane odata dat, ca in v5, unde
+   # prima alarma oprea banda): vederea pe randuri poate doar RETRAGE o alarma v5 (tabel cu cheie variabila), niciodata adauga una
+   if not filtered.startswith(self.previous5):self.semantic5.reset()
+   self.previous5=filtered
+   if not self.r5:
+    self.r5=self.semantic5(filtered)
+    if self.r5:self.e5=self.semantic5.event
    sem,st=self.tabele(t_img);sem=_mascheaza(sem,0)[0];self.stats.update(st)
    # un rand care se inchide in flux se compacteaza -> vederea nu mai continua prefixul -> garda semantica se reia de la capat
    if not sem.startswith(self.previous):self.semantic.reset()
-   self.previous=sem;reason=self.semantic(sem);event=self.semantic.event
+   self.previous=sem
+   if not self.r6:
+    self.r6=self.semantic(sem)
+    if self.r6:self.e6=self.semantic.event
+   if self.r5 and self.r6:reason=self.r6;event={**self.e6,'v5':self.e5}
    if not reason:
     old=repetition_reason(filtered) or repeated_table_row(text)  # randurile: pe textul brut
     if old:reason='bucla_previous_guard';event={'reason':reason,'detail':old}

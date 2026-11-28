@@ -328,6 +328,25 @@ class GardaTabele(unittest.TestCase):
         self.assertEqual(Guard()('<table>' + lat * 6 + '</table>'), 'bucla_previous_guard')
         with patch('ocr_local.guard.repeated_table_row', lambda t: None):
             self.assertEqual(Guard()('<table>' + lat * 60 + '</table>'), 'bucla_repeated200_ge4')
+    def test_v6_nu_adauga_alarme_fata_de_v5(self):
+        # Jakarinos r3: escaparea (`\` x 102) si „idem” intrerupt (celula identica / schimbata, alternativ) creeaza singure repetitii in
+        # vederea v6 -> garda semantica opreste doar daca suna si pe vederea v5
+        rand = lambda x: '<tr>' + ''.join('<td>%d</td><td>%s</td>' % (i, x) for i in range(45)) + '</tr>'
+        for t in ('<tr><td>' + '\\' * 102 + '</td></tr>', '<table>' + rand('A') + rand('B') + '</table>'):
+            with fara_vedere_tabele(): self.assertIsNone(Guard()(t))
+            g = Guard(); self.assertIsNone(g(t)); self.assertIsNotNone(g.r6, t[:30])  # v6 singura ar fi sunat
+            self.assertIsNone(garda_flux(t, 1)[0])
+        # proprietate: pe texte de tabel aleatoare (randuri repetate, alternate, late, cu | si \ in celule), in flux si intreg,
+        # orice oprire semantica v6 e si oprire v5
+        import random
+        rnd = random.Random(7); cel = ['A', 'B', '-', '0', '1', '|', '\\', '"', '', 'GAZPET TR1 S1', 'Accepted', '29.10.2025']
+        for _ in range(150):
+            randuri = [''.join('<td>%s</td>' % rnd.choice(cel) for _ in range(rnd.randint(1, 40))) for _ in range(rnd.randint(1, 4))]
+            t = '<table>' + ''.join('<tr>%s</tr>\n' % rnd.choice(randuri) for _ in range(rnd.randint(2, 60))) + '</table>'
+            for pas in (len(t), 37):
+                r6 = garda_flux(t, pas)[0]
+                with fara_vedere_tabele(): r5 = garda_flux(t, pas)[0]
+                if r6: self.assertIsNotNone(r5, t[:80])
     def test_flux_nu_fixeaza_un_rand_cuprins_de_un_rand_neterminat(self):
         # Jakarinos r1 P2-2: un <tr> inchis intr-o linie markdown inca neterminata (si invers, o linie |...| intr-o celula deschisa)
         for a, rest in (('| <tr><td>A</td></tr>', ' |\n'), ('<tr><td>x\n| a | b |\n', '</td></tr>')):
