@@ -57,7 +57,9 @@ export function randuriDinFoaie(ws, utils, ssf = null) {
     else eroare = formatNepotrivit(cel, ssf)
     // un număr AFIȘAT cu zerouri inițiale (format „000000” → „000123”) e un identificator scris de om (serie, șarjă): se păstrează TEXTUL afișat, nu numărul
     // (altfel seria „000123” ar deveni „123” și reconcilierea ar lega altă țeavă); pentru lungimi / km textul „000123” se citește oricum ca 123
-    if (!eroare && cel.t === 'n' && typeof cel.w === 'string' && /^0\d+$/.test(cel.w) && cel.w !== String(cel.v)) inlocuitor = cel.w
+    // (textul afișat poate avea spații de aliniere din format — „000000_);” → „000123 ” — care nu fac parte din identificator: se taie înainte)
+    const afisat = cel.t === 'n' && typeof cel.w === 'string' ? cel.w.trim() : ''
+    if (!eroare && /^0\d+$/.test(afisat) && afisat !== String(cel.v)) inlocuitor = afisat
     if (eroare || inlocuitor !== undefined) {
       const { r, c } = utils.decode_cell(adr)
       while (rows.length <= r) rows.push([])

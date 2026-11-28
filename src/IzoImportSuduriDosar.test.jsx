@@ -46,7 +46,7 @@ const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
 
-async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA, depozit } = {}) {
+async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA, depozit, cititorReal = false } = {}) {
   st.rpc = []; st.rpcRaspuns = { fn_sud_drept: { data: scriere, error: null }, ...rpc }
   const j = new JSDOM('<!doctype html><div id="r"></div>', { url: 'http://localhost/' })   // cu origine: sessionStorage există (depozitul cererii)
   j.window.confirm = vi.fn(() => true)
@@ -58,7 +58,9 @@ async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA
   const { createRoot } = await import('react-dom/client')
   const { act } = await import('react')
   const h = { root: createRoot(j.window.document.getElementById('r')) }
-  const citesteFisier = vi.fn(async f => ({ fisier_sha256: sha, citire: { ...citire, fisier: f.name } }))
+  const { citesteFisierXlsx } = await import('./IzoImportSuduriDosar.jsx')
+  // cititorul: injectat (citire dată) sau cel REAL al ecranului (xlsx-js-style pe octeții fișierului)
+  const citesteFisier = vi.fn(cititorReal ? citesteFisierXlsx : async f => ({ fisier_sha256: sha, citire: { ...citire, fisier: f.name } }))
   const garda = { f: null }
   const randeaza = async () => { await act(async () => { h.root.render(<IzoImportSuduriDosar proiectId={1} tronsoane={TRONSOANE} initialTronsonId={50} citesteFisier={citesteFisier} onGarda={f => { garda.f = f }} {...(depozit ? { depozit } : {})} />) }); await act(async () => { await tick(5) }) }
   await randeaza()
@@ -67,9 +69,11 @@ async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA
   curata.push(() => { act(() => h.root.unmount()); Object.assign(globalThis, vechi) })
   const doc = j.window.document
   const q = sel => doc.querySelector(sel)
-  const alegeFisier = async (nume = 'schema.xlsx') => {
+  const alegeFisier = async (nume = 'schema.xlsx', continut = 'x') => {
     const input = q('[data-testid="dosar-fisier"]')
-    const fals = new j.window.File(['x'], nume)
+    const fals = new j.window.File([continut], nume)
+    // File-ul din jsdom nu are arrayBuffer(): i-l dăm din conținut (browserul îl are nativ)
+    if (typeof fals.arrayBuffer !== 'function') fals.arrayBuffer = async () => (continut instanceof ArrayBuffer ? continut : new TextEncoder().encode(String(continut)).buffer)
     Object.defineProperty(input, 'files', { value: [fals], configurable: true })
     await act(async () => { input.dispatchEvent(new j.window.Event('change', { bubbles: true })) })
     await act(async () => { await tick(5) })
@@ -334,6 +338,31 @@ dom('IzoImportSuduriDosar', () => {
     await m.alegeFisier('legende.xlsx')
     expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/foaie_necunoscuta/)
     expect(m.q('[data-testid="dosar-previzualizeaza"]').disabled).toBe(true)
+  })
+
+  it('componenta MONTATĂ cu cititorul real: registru xlsx cu seria formatată „000000_);” → payload-ul trimis serverului are seria „000123” (nu 123); eroarea Excel blochează înaintea serverului', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const registru = randuri => {
+      const wb = XLSX.utils.book_new()
+      const ws = XLSX.utils.aoa_to_sheet([['Situatie suduri - Tronson 1 Lot 1'], [], ['Indicativ sudura', 'Serie unica de identificare', 'Sarja', 'Lungime teava', 'Poanson sudor'], [], ...randuri])
+      XLSX.utils.book_append_sheet(wb, ws, 'Centralizator'); return { wb, ws }
+    }
+    const { wb, ws } = registru([['T1S108', 123, 'SA00001', 12.37, 'P1'], ['T1S107', '254CA00002', 7, 12.33, 'P2']])
+    ws.B5.z = '000000_);'; ws.C6.z = '0000;'
+    const m = await monteaza({ cititorReal: true, rpc: { fn_izo_dosar_plan: { data: PLAN(), error: null } } })
+    await m.alegeFisier('schema T1.xlsx', XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/2 suduri/)
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    const plan = st.rpc.find(([n]) => n === 'fn_izo_dosar_plan')
+    expect(plan[1].p_payload.fisier_sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(plan[1].p_payload.randuri.map(r => [r.rand, r.indicativ, r.serie, r.sarja, r.lungime_m])).toEqual([[5, 'T1S108', '000123', 'SA00001', 12.37], [6, 'T1S107', '254CA00002', '0007', 12.33]])
+    // același registru cu o eroare Excel în lungime: blocant local, serverul nu e chemat
+    const r2 = registru([['T1S108', '254CA00001', 'SA00001', 12.37, 'P1']]); r2.ws.D5 = { t: 'e', v: 7, w: '#DIV/0!' }
+    const m2 = await monteaza({ cititorReal: true })
+    await m2.alegeFisier('schema T1.xlsx', XLSX.write(r2.wb, { type: 'array', bookType: 'xlsx' }))
+    expect(m2.q('[data-testid="dosar-local"]').textContent).toMatch(/D5: #DIV\/0!/)
+    expect(m2.q('[data-testid="dosar-previzualizeaza"]').disabled).toBe(true)
+    expect(st.rpc.filter(([n]) => n === 'fn_izo_dosar_plan')).toHaveLength(0)
   })
 
   it('schimbarea tronsonului în timpul citirii nu lasă indicatorul „Se citește…” blocat și nu pierde fișierul', async () => {
