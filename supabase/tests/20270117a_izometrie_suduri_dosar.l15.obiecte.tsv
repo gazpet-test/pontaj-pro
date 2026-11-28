@@ -1,4 +1,5 @@
 # 20270117a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.izo_dosar_importuri.amprenta_plan	creat
 coloana	coloana public.izo_dosar_importuri.creat_de	creat
 coloana	coloana public.izo_dosar_importuri.creat_la	creat
 coloana	coloana public.izo_dosar_importuri.fisier	creat
@@ -56,6 +57,7 @@ coloana	coloana public.izo_suduri.tranzitie_confirmata_la	schimbat
 coloana	coloana public.izo_suduri.tranzitie_confirmata_motiv	schimbat
 coloana	coloana public.izo_suduri.tranzitie_perete	schimbat
 coloana	coloana public.izo_suduri.tronson_id	schimbat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_amprenta_ck	creat
 constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_cheie_uq	creat
 constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_fisier_ck	creat
 constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_fisier_sha256_ck	creat
@@ -96,7 +98,7 @@ constrangere	constrangere tabel public.izo_suduri.izo_suduri_dosar_ck	creat
 constrangere	constrangere tabel public.izo_suduri.izo_suduri_dosar_import_fk	creat
 constrangere	constrangere tabel public.izo_suduri.izo_suduri_km_ck	creat
 constrangere	constrangere tabel public.izo_suduri.izo_suduri_sursa_ck	creat
-functie	functie public.fn_izo_dosar_aplica(bigint,bigint,text,jsonb,text)	creat
+functie	functie public.fn_izo_dosar_aplica(bigint,bigint,text,jsonb,text,text)	creat
 functie	functie public.fn_izo_dosar_blocheaza(bigint,bigint)	creat
 functie	functie public.fn_izo_dosar_garda()	creat
 functie	functie public.fn_izo_dosar_imuabil()	creat

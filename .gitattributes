@@ -21,3 +21,4 @@ supabase/migrations/20270117a_izometrie_suduri_dosar.sql text eol=lf
 supabase/revenire/20270117a_izometrie_suduri_dosar_ROLLBACK.sql text eol=lf
 supabase/tests/20270117a_* text eol=lf
 scripts/pglite/test_izometrie_suduri_dosar_local.mjs text eol=lf
+docs/ctc/S1_IMPORT_SUDURI_DOSAR.md text eol=lf

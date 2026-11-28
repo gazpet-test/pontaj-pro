@@ -107,6 +107,10 @@ CREATE FUNCTION pg_temp.sd_p1() RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
     pg_temp.sd_rand(16, 'T1S106R', 'DRY1CA00003', 'TK;TZ', 73.66), pg_temp.sd_rand(17, 'T1S105', 'DRY1CA00099', 'GJ/GV', NULL),
     pg_temp.sd_rand(18, 'T1S104', NULL, 'PAA;WGP', NULL), pg_temp.sd_rand(19, 'T2S223', 'DRY1CA00006', NULL, NULL)))
 $f$;
+-- amprenta planului pentru P1 / T1 (contul curent trebuie sa aiba dreptul; cea previzualizata si confirmata, ceruta de fn_izo_dosar_aplica)
+CREATE FUNCTION pg_temp.sd_amp(p jsonb) RETURNS text LANGUAGE sql STABLE AS $f$
+  SELECT (public.fn_izo_dosar_plan(pg_temp.sd_id('p1'), pg_temp.sd_id('t1'), p))->>'amprenta'
+$f$;
 
 SET LOCAL ROLE authenticated;
 
@@ -170,33 +174,55 @@ BEGIN
     pg_temp.sd_payload('abc', 'T1', jsonb_build_array(pg_temp.sd_rand(1, 'T1S1', NULL, NULL, NULL)))::text)), '22023');
   PERFORM pg_temp.sd_astept('t_plan', 'randuri goale', pg_temp.sd_cod(format('SELECT public.fn_izo_dosar_plan(%s, %s, %L::jsonb)', pg_temp.sd_id('p1'), pg_temp.sd_id('t1'),
     pg_temp.sd_payload(repeat('a5', 32), 'T1', '[]'::jsonb)::text)), '22023');
+  PERFORM pg_temp.sd_astept('t_plan', 'rand 0 (in afara CHECK-ului 1..1000000)', pg_temp.sd_cod(format('SELECT public.fn_izo_dosar_plan(%s, %s, %L::jsonb)', pg_temp.sd_id('p1'), pg_temp.sd_id('t1'),
+    pg_temp.sd_payload(repeat('a5', 32), 'T1', jsonb_build_array(pg_temp.sd_rand(0, 'T1S1', NULL, NULL, NULL)))::text)), '22023');
+  -- amprenta: hex 64, stabila la aceeasi stare + acelasi continut
+  IF pg_temp.sd_amp(pg_temp.sd_p1()) !~ '^[0-9a-f]{64}$' OR pg_temp.sd_amp(pg_temp.sd_p1()) IS DISTINCT FROM (public.fn_izo_dosar_plan(pg_temp.sd_id('p1'), pg_temp.sd_id('t1'), pg_temp.sd_p1()))->>'amprenta' THEN
+    RAISE EXCEPTION 't_plan FAIL: amprenta planului';
+  END IF;
   RAISE NOTICE 'DRY 20270117a t_plan ok';
 END $t$;
 
--- ── t_aplica: importul initial (5 suduri aprobate, dosar), idempotenta (aceeasi cheie + acelasi continut = duplicat; alt continut = 23505),
---    aceeasi sursa = 23505, motiv obligatoriu, blocante = 22023 fara scriere, scrierea directa = refuz ──
+-- ── t_aplica: importul initial (5 suduri aprobate, dosar), identitatea cererii (aceeasi cheie + aceleasi argumente = duplicat; alt continut / tronson /
+--    motiv / amprenta = 23505), confirmarea veche = 40001, aceeasi sursa (fisier + foaie) = 23505, motiv si amprenta obligatorii, blocante = 22023 fara
+--    scriere, scrierea directa = refuz ──
 DO $t$
-DECLARE r jsonb; n int; s text; v_p bigint := pg_temp.sd_id('p1'); v_t bigint := pg_temp.sd_id('t1');
-  f text := 'SELECT public.fn_izo_dosar_aplica(%s, %s, %L, %L::jsonb, %L)';
+DECLARE r jsonb; n int; s text; a1 text; a2 text; v_p bigint := pg_temp.sd_id('p1'); v_t bigint := pg_temp.sd_id('t1'); v_t2 bigint := pg_temp.sd_id('t2');
+  f text := 'SELECT public.fn_izo_dosar_aplica(%s, %s, %L, %L::jsonb, %L, %L)';
 BEGIN
   PERFORM pg_temp.sd_ca('b');
-  PERFORM pg_temp.sd_astept('t_aplica', 'motiv lipsa', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-0', pg_temp.sd_p1()::text, '')), '22023');
-  PERFORM pg_temp.sd_astept('t_aplica', 'import_id invalid', pg_temp.sd_cod(format(f, v_p, v_t, 'x', pg_temp.sd_p1()::text, 'motiv')), '22023');
-  PERFORM pg_temp.sd_astept('t_aplica', 'cu blocante (tronson gresit)', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-x', (pg_temp.sd_p1() || '{"tronson_text": "T2"}')::text, 'motiv')), '22023');
+  a1 := pg_temp.sd_amp(pg_temp.sd_p1());
+  PERFORM pg_temp.sd_astept('t_aplica', 'motiv lipsa', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-0', pg_temp.sd_p1()::text, '', a1)), '22023');
+  PERFORM pg_temp.sd_astept('t_aplica', 'import_id invalid', pg_temp.sd_cod(format(f, v_p, v_t, 'x', pg_temp.sd_p1()::text, 'motiv', a1)), '22023');
+  PERFORM pg_temp.sd_astept('t_aplica', 'amprenta invalida', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-0', pg_temp.sd_p1()::text, 'motiv', 'abc')), '22023');
+  PERFORM pg_temp.sd_astept('t_aplica', 'cu blocante (tronson gresit)', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-x', (pg_temp.sd_p1() || '{"tronson_text": "T2"}')::text, 'motiv',
+    pg_temp.sd_amp(pg_temp.sd_p1() || '{"tronson_text": "T2"}'))), '22023');
   PERFORM pg_temp.sd_ca('a');
   IF EXISTS (SELECT 1 FROM public.izo_dosar_importuri) OR EXISTS (SELECT 1 FROM public.izo_suduri WHERE sursa IS NOT NULL) THEN RAISE EXCEPTION 't_aplica FAIL: refuzurile au scris'; END IF;
   PERFORM pg_temp.sd_ca('d');
-  PERFORM pg_temp.sd_astept('t_aplica', 'editorul executie aplica', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-d', pg_temp.sd_p1()::text, 'motiv')), '42501');
+  PERFORM pg_temp.sd_astept('t_aplica', 'editorul executie aplica', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-d', pg_temp.sd_p1()::text, 'motiv', a1)), '42501');
   PERFORM pg_temp.sd_ca('b');
-  r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-1', pg_temp.sd_p1(), 'import initial din dosar');
+  r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-1', pg_temp.sd_p1(), 'import initial din dosar', a1);
   IF (r->>'duplicat')::boolean OR r->'numar'->>'adaugate' IS DISTINCT FROM '5' OR r->'numar'->>'nerezolvate' IS DISTINCT FROM '2' THEN RAISE EXCEPTION 't_aplica FAIL: rezultat = %', r; END IF;
   INSERT INTO sd_fix VALUES ('imp1', (r->>'import_id')::bigint);
-  r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-1', pg_temp.sd_p1(), 'import initial din dosar');
+  -- retry identic = duplicat; orice alt argument pe aceeasi cheie = 23505 (Jakarinos r1 P2)
+  r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-1', pg_temp.sd_p1(), 'import initial din dosar', a1);
   IF (r->>'duplicat')::boolean IS NOT TRUE OR (r->>'import_id')::bigint IS DISTINCT FROM pg_temp.sd_id('imp1') THEN RAISE EXCEPTION 't_aplica FAIL: duplicatul = %', r; END IF;
-  PERFORM pg_temp.sd_astept('t_aplica', 'aceeasi cheie, alt continut', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-1', (pg_temp.sd_p1() || '{"foaie": "ALTA"}')::text, 'motiv')), '23505');
-  s := pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-2', pg_temp.sd_p1()::text, 'aceeasi sursa'));
+  PERFORM pg_temp.sd_astept('t_aplica', 'aceeasi cheie, alt continut', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-1', (pg_temp.sd_p1() || '{"foaie": "ALTA"}')::text, 'import initial din dosar', a1)), '23505');
+  PERFORM pg_temp.sd_astept('t_aplica', 'aceeasi cheie, alt motiv', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-1', pg_temp.sd_p1()::text, 'alt motiv', a1)), '23505');
+  PERFORM pg_temp.sd_astept('t_aplica', 'aceeasi cheie, alt tronson', pg_temp.sd_cod(format(f, v_p, v_t2, 'dry-s1-1', pg_temp.sd_p1()::text, 'import initial din dosar', a1)), '23505');
+  a2 := pg_temp.sd_amp(pg_temp.sd_p1());
+  IF a2 = a1 THEN RAISE EXCEPTION 't_aplica FAIL: amprenta nu s-a schimbat dupa import'; END IF;
+  PERFORM pg_temp.sd_astept('t_aplica', 'aceeasi cheie, alta amprenta', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-1', pg_temp.sd_p1()::text, 'import initial din dosar', a2)), '23505');
+  -- confirmarea veche (Jakarinos r1 P1): amprenta dinaintea importului, pe o cheie noua = 40001, nimic scris
+  PERFORM pg_temp.sd_astept('t_aplica', 'confirmare veche', pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-v', pg_temp.sd_p1()::text, 'confirmare veche', a1)), '40001');
+  s := pg_temp.sd_cod(format(f, v_p, v_t, 'dry-s1-2', pg_temp.sd_p1()::text, 'aceeasi sursa', a2));
   IF s NOT LIKE '23505: izo_dosar: sursa_deja_importata:' || pg_temp.sd_id('imp1') THEN RAISE EXCEPTION 't_aplica FAIL: aceeasi sursa = %', s; END IF;
   PERFORM pg_temp.sd_ca('a');
+  -- (ca owner: MP-ul fara atribuire izo nu vede tabelele dosar — fn_izo_citire)
+  IF (SELECT count(*) FROM public.izo_dosar_importuri) <> 1 OR (SELECT amprenta_plan FROM public.izo_dosar_importuri WHERE id = pg_temp.sd_id('imp1')) IS DISTINCT FROM a1 THEN
+    RAISE EXCEPTION 't_aplica FAIL: refuzurile de dupa import au scris sau amprenta nu e pastrata';
+  END IF;
   SELECT count(*), string_agg(nr || sufix || ':' || stare || ':' || coalesce(km_m::text, '-') || ':' || coalesce(poanson, '-'), ',' ORDER BY nr) INTO n, s
     FROM public.izo_suduri WHERE tronson_id = v_t AND public.fn_izo_sudura_sursa(sursa) = 'dosar';
   IF n <> 5 OR s IS DISTINCT FROM '104:aprobata:-:PAA;WGP,105:aprobata:-:GJ/GV,106:aprobata:73.66:TK;TZ,107:aprobata:61.36:MCN;PGM,108:aprobata:48.97:PAA;WGP' THEN
@@ -208,7 +234,10 @@ BEGIN
   SELECT string_agg(d.legatura || ':' || coalesce(d.teava_id::text, '-') || ':' || d.refacuta, ',' ORDER BY s.nr) INTO s
     FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = v_t;
   IF s !~ '^fara_serie:-:false,nerezolvata:-:false,teava:[0-9]+:true,teava:[0-9]+:false,teava:[0-9]+:false$' THEN RAISE EXCEPTION 't_aplica FAIL: legaturile = %', s; END IF;
-  IF (SELECT count(*) FROM public.izo_dosar_istoric WHERE import_id = pg_temp.sd_id('imp1') AND operatie = 'adaugata' AND inainte IS NULL) <> 5 THEN RAISE EXCEPTION 't_aplica FAIL: istoricul'; END IF;
+  IF (SELECT count(*) FROM public.izo_dosar_istoric WHERE import_id = pg_temp.sd_id('imp1') AND operatie = 'adaugata' AND inainte IS NULL
+        AND (dupa->'sudura'->>'id')::bigint = sudura_id AND (dupa->'dosar'->>'sudura_id')::bigint = sudura_id AND dupa->'sudura'->>'sursa' = 'dosar') <> 5 THEN
+    RAISE EXCEPTION 't_aplica FAIL: istoricul (dupa = {sudura, dosar})';
+  END IF;
   -- scrierile directe (owner inclusiv) = refuz pe toate tabelele
   PERFORM pg_temp.sd_astept('t_aplica', 'INSERT direct izo_suduri', pg_temp.sd_cod(format('INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, sursa, dosar_import_id) VALUES (%s, %s, 700, '''', ''linie'', ''aprobata'', ''dosar'', %s)', v_p, v_t, pg_temp.sd_id('imp1'))), '42501');
   PERFORM pg_temp.sd_astept('t_aplica', 'UPDATE direct izo_suduri', pg_temp.sd_cod('UPDATE public.izo_suduri SET poanson = ''x'' WHERE sursa = ''dosar'''), '42501');
@@ -236,7 +265,7 @@ BEGIN
   IF s IS DISTINCT FROM 'T1S108:neschimbata:,T1S107:modificata:poanson,T1S106:neschimbata:,T1S105:neschimbata:,T1S102:adaugata:' OR (v->'disparute'->0->>'cheie') IS DISTINCT FROM 'T1S104' THEN
     RAISE EXCEPTION 't_reimport FAIL: operatiile = % / disparute %', s, v->'disparute';
   END IF;
-  r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-3', p, 'schema revizuita rev.2');
+  r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-3', p, 'schema revizuita rev.2', v->>'amprenta');
   IF r->'numar' IS DISTINCT FROM '{"total": 5, "adaugate": 1, "disparute": 1, "racorduri": 0, "modificate": 1, "nerezolvate": 1, "neschimbate": 3}'::jsonb THEN RAISE EXCEPTION 't_reimport FAIL: rezultatul = %', r; END IF;
   INSERT INTO sd_fix VALUES ('imp3', (r->>'import_id')::bigint);
   PERFORM pg_temp.sd_ca('a');
@@ -248,6 +277,16 @@ BEGIN
   SELECT string_agg(operatie || '=' || n, ',' ORDER BY operatie) INTO s FROM (SELECT operatie, count(*) n FROM public.izo_dosar_istoric WHERE import_id = pg_temp.sd_id('imp3') GROUP BY 1) z;
   IF s IS DISTINCT FROM 'adaugata=1,disparuta=1,modificata=1' THEN RAISE EXCEPTION 't_reimport FAIL: istoricul = %', s; END IF;
   IF (SELECT motiv FROM public.izo_dosar_istoric WHERE import_id = pg_temp.sd_id('imp3') AND operatie = 'disparuta') IS DISTINCT FROM 'schema revizuita rev.2' THEN RAISE EXCEPTION 't_reimport FAIL: motivul'; END IF;
+  -- imaginile complete {sudura, dosar} inainte / dupa (modificarea poansonului pe T1S107; disparuta T1S104: aprobata → anulata)
+  IF (SELECT row(h.inainte->'sudura'->>'poanson', h.dupa->'sudura'->>'poanson', h.inainte->'dosar'->>'poanson', h.dupa->'dosar'->>'poanson', (h.inainte->'sudura'->>'dosar_import_id')::bigint, (h.dupa->'dosar'->>'import_id')::bigint)
+        FROM public.izo_dosar_istoric h WHERE h.import_id = pg_temp.sd_id('imp3') AND h.operatie = 'modificata')
+     IS DISTINCT FROM row('MCN;PGM'::text, 'ALT;ECHIPA'::text, 'MCN;PGM'::text, 'ALT;ECHIPA'::text, pg_temp.sd_id('imp1'), pg_temp.sd_id('imp3')) THEN
+    RAISE EXCEPTION 't_reimport FAIL: imaginile modificarii';
+  END IF;
+  IF (SELECT row(h.inainte->'sudura'->>'stare', h.dupa->'sudura'->>'stare', h.inainte->'dosar'->>'indicativ_brut') FROM public.izo_dosar_istoric h WHERE h.import_id = pg_temp.sd_id('imp3') AND h.operatie = 'disparuta')
+     IS DISTINCT FROM row('aprobata'::text, 'anulata'::text, 'T1S104'::text) THEN
+    RAISE EXCEPTION 't_reimport FAIL: imaginile disparutei';
+  END IF;
   RAISE NOTICE 'DRY 20270117a t_reimport ok';
 END $t$;
 

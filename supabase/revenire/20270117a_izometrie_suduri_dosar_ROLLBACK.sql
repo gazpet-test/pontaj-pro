@@ -33,7 +33,7 @@ BEGIN
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef = (p.proname IN ('fn_izo_dosar_plan', 'fn_izo_dosar_blocheaza'))
            AND p.oid IN (to_regprocedure('public.fn_izo_dosar_plan(bigint, bigint, jsonb)'), to_regprocedure('public.fn_izo_dosar_blocheaza(bigint, bigint)'),
                          to_regprocedure('public.fn_izo_dosar_garda()'), to_regprocedure('public.fn_izo_dosar_imuabil()'), to_regprocedure('public.fn_izo_sudura_sursa(text)'))) <> 5
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text)')
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)')
                       AND pg_get_userbyid(p.proowner) = 'izo_montaj_writer' AND p.prosecdef)
      OR (SELECT count(*) FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_suduri'
            AND i.column_name IN ('sursa', 'dosar_import_id', 'km_m')) <> 3
@@ -78,7 +78,7 @@ ALTER TABLE public.izo_suduri DROP CONSTRAINT izo_suduri_dosar_ck;
 ALTER TABLE public.izo_suduri DROP COLUMN sursa, DROP COLUMN dosar_import_id, DROP COLUMN km_m;
 ALTER TABLE public.izo_suduri ALTER COLUMN declaratie_id SET NOT NULL;
 ALTER TABLE public.izo_suduri ALTER COLUMN data_sudura SET NOT NULL;
-DROP FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text);
+DROP FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text);
 DROP FUNCTION public.fn_izo_dosar_blocheaza(bigint, bigint);
 DROP FUNCTION public.fn_izo_dosar_plan(bigint, bigint, jsonb);
 DROP TABLE public.izo_dosar_istoric;

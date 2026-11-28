@@ -22,25 +22,38 @@
 --     cu fn_executie_proiect_permis(proiect, true). (Importul de stoc Izometrie fn_izo_import_sold_initial rulează DOAR dintr-o sesiune postgres
 --     directă — nu e o poartă de UI; brief-ul cere ecran + „Aplică”, deci poarta MP-ului.) Citirea tabelelor noi = fn_izo_citire(proiect), ca
 --     izo_suduri (owner sau atribuire activă pe proiect).
---   * RPC-uri: fn_izo_dosar_plan (previzualizare, FĂRĂ scriere: validări, reconciliere, diff; DEFINER owner postgres) și fn_izo_dosar_aplica
---     (aplicare: idempotentă pe (proiect, import_id) + sha256, totul-sau-nimic; DEFINER cu proprietar izo_montaj_writer — SINGURUL rol care
---     poate trece de garda E4b la UPDATE și căruia i se dă aici INSERT pe izo_suduri, cu politica RLS WITH CHECK (sursa = 'dosar')).
---     Scrierea directă din client rămâne refuzată ca azi (clienții au doar SELECT).
+--   * RPC-uri: fn_izo_dosar_plan (previzualizare, FĂRĂ scriere: validări, reconciliere, diff; DEFINER owner postgres; întoarce și AMPRENTA
+--     stării previzualizate = sha256(planul + (id, server_ver) ale tuturor sudurilor tronsonului)) și fn_izo_dosar_aplica (aplicare, totul-sau-nimic;
+--     DEFINER cu proprietar izo_montaj_writer — rolul E4b fără LOGIN și fără membri cu INHERIT, singurul care poate trece de garda E4b la UPDATE și
+--     căruia i se dă aici INSERT pe izo_suduri, cu politica RLS WITH CHECK (sursa = 'dosar')). Clienții (anon / authenticated / service_role) nu au
+--     nicio scriere directă pe izo_suduri; rolul scriitor însuși ar putea scrie cu marcajul E4b dintr-o sesiune administrativă (SET ROLE), ca și azi —
+--     izolarea lui e premisa, nu obiectul acestei migrări (review Jakarinos r1).
+--     CONFIRMAREA VECHE (Jakarinos r1 P1): aplicarea recalculează planul sub lock și îl compară cu amprenta primită de la client (cea afișată și
+--     confirmată): orice import / scriere de teren pe tronson între previzualizare și aplicare = 40001, nimic scris, previzualizare nouă.
+--     IDENTITATEA CERERII (r1 P2): aceeași cheie (proiect, import_id) = aceeași cerere DOAR dacă tronsonul, sha256(payload), motivul și amprenta
+--     coincid (duplicat: true, rezultatul anterior); orice altceva pe aceeași cheie = 23505. Lock consultativ pe cheie înaintea lock-urilor de rânduri:
+--     două cereri concurente cu aceeași cheie se serializează, a doua primește duplicat, nu 23505 pe UNIQUE.
 --   * Garda proprie a1_izo_suduri_dosar (fn_izo_dosar_garda, owner postgres, după a0_izo_suduri_proiectie): un rând 'dosar' se inserează doar
 --     ca izo_montaj_writer, un rând de teren doar ca izo_teren_editor și fără coloanele dosar; sursa nu se schimbă niciodată; un rând 'dosar'
 --     se modifică doar ca izo_montaj_writer. Rândurile dosar au stare 'aprobata' (fapt documentat), deci RPC-urile de teren (care cer
 --     'declarata') nu le pot atinge. Fixturile administrative (session_user = postgres) trec, ca la garda E4b.
---   * Reimport: aceeași sursă (sha256 al fișierului, pe proiect) de două ori = refuz 23505; sursă nouă pe același tronson = diff
---     (adaugate / modificate / neschimbate / disparute → stare 'anulata'), aplicat cu istoric și motiv, niciodată suprascriere / ștergere.
+--   * Reimport: aceeași sursă (sha256 al fișierului + foaia, pe proiect) de două ori = refuz 23505 (altă foaie a aceluiași registru = altă sursă);
+--     sursă nouă pe același tronson = diff (adaugate / modificate / neschimbate / disparute → stare 'anulata'), aplicat cu istoric și motiv,
+--     niciodată suprascriere / ștergere. Istoricul păstrează imaginea COMPLETĂ înainte / după: {sudura: rândul izo_suduri, dosar: rândul
+--     izo_dosar_suduri} (CHECK pe formă), deci și schimbările doar de proveniență (serie / șarjă / lungime / refacere / legătură) au perechea întreagă.
 --   * Capetele: NU se creează rânduri în izo_suduri_capete (parte amonte / aval și litera capătului nu există în dosar — bucăți fictive
 --     interzise); legătura sudură → țeavă / bucată stă în izo_dosar_suduri, capetele nerezolvate rămân pe listă (legatura = 'nerezolvata').
 --   * Data necunoscută rămâne NULL (data_sudura IS NULL pe un rând dosar = marcaj), nu se inventează. Poansonul = text pe sudură (S9a leagă).
 --   * Normalizatorul indicativului = fn_sud_cod_normalizeaza (20270114a; aceeași regulă legacy ca fn_izo_sudura_normalizeaza / src/lib/izoSudura.js:
 --     R final = remediere, scos din cheie, D1); refacerea se păstrează în izo_dosar_suduri.refacuta; tip_sudura = 'linie'.
 -- Concurență / lock-uri (L01, L06), în fn_izo_dosar_aplica, ÎNAINTEA oricărei verificări: pg_advisory_xact_lock_shared('gazpet.livrare_migrare')
---   (ca intrările E4b) → executie_proiecte FOR SHARE → executie_tronsoane FOR UPDATE (un import pe tronson la un moment dat; E4b ia tronsonul
---   FOR SHARE, deci așteaptă) → izo_suduri ale tronsonului ORDER BY id FOR UPDATE → scrieri. Nicio blocare pe magazie_bucati / executie_tevi
---   (doar citite). fn_izo_dosar_plan nu blochează nimic.
+--   (ca intrările E4b) → lock consultativ exclusiv pe cheia (proiect, import_id) → executie_proiecte FOR SHARE → executie_tronsoane FOR UPDATE
+--   (un import pe tronson la un moment dat) → izo_suduri ale tronsonului ORDER BY id FOR UPDATE → planul recalculat + amprenta → scrieri.
+--   Fluxul de teren E4b nu blochează executie_tronsoane (arbitrează pe izo_fronturi / rândurile izo_suduri FOR UPDATE): o anulare de teren pe o
+--   sudură a tronsonului așteaptă importul (același rând FOR UPDATE), iar o declarare nouă nu așteaptă — identitatea identică o arbitrează indexul
+--   unic ux_izo_sudura_cod (importul pică întreg cu 23505 și se previzualizează din nou, unde apare 'exista_din_teren'). Nicio blocare pe
+--   magazie_bucati / executie_tevi (doar citite). fn_izo_dosar_plan nu blochează nimic. Proba cu două sesiuni reale (import / import, aceeași cheie,
+--   confirmare veche, import / teren): supabase/tests/20270117a_izometrie_suduri_dosar_concurenta.sh (pe clonă / cluster dispensabil).
 -- Conținut extern: payload-ul vine dintr-un Excel citit în browser; serverul îl tratează ca DATE (tipuri, lungimi, plafon 5000 rânduri), nu rulează nimic din el.
 -- Revenire: supabase/revenire/20270117a_izometrie_suduri_dosar_ROLLBACK.sql (refuză dacă există rânduri 'dosar' sau importuri).
 -- Probe: scripts/pglite/test_izometrie_suduri_dosar_local.mjs (+ supabase/tests/20270117a_izometrie_suduri_dosar_{schelet,dryrun}.sql).
@@ -173,6 +186,8 @@ CREATE TABLE public.izo_dosar_importuri (
   foaie text NOT NULL CONSTRAINT izo_dosar_importuri_foaie_ck CHECK (btrim(foaie) <> '' AND length(foaie) <= 200),
   fisier_sha256 text NOT NULL CONSTRAINT izo_dosar_importuri_fisier_sha256_ck CHECK (fisier_sha256 ~ '^[0-9a-f]{64}$'),
   payload_sha256 text NOT NULL CONSTRAINT izo_dosar_importuri_payload_sha256_ck CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  -- amprenta stării previzualizate și confirmate (fn_izo_dosar_plan → 'amprenta'), parte din identitatea cererii
+  amprenta_plan text NOT NULL CONSTRAINT izo_dosar_importuri_amprenta_ck CHECK (amprenta_plan ~ '^[0-9a-f]{64}$'),
   motiv text NOT NULL CONSTRAINT izo_dosar_importuri_motiv_ck CHECK (length(btrim(motiv)) BETWEEN 3 AND 500),
   n_randuri integer NOT NULL CONSTRAINT izo_dosar_importuri_n_randuri_ck CHECK (n_randuri BETWEEN 1 AND 5000),
   rezultat jsonb CONSTRAINT izo_dosar_importuri_rezultat_ck CHECK (rezultat IS NULL OR jsonb_typeof(rezultat) = 'object'),
@@ -181,7 +196,8 @@ CREATE TABLE public.izo_dosar_importuri (
   creat_la timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT izo_dosar_importuri_cheie_uq UNIQUE (proiect_id, import_id)
 );
-CREATE UNIQUE INDEX izo_dosar_importuri_sursa_uq ON public.izo_dosar_importuri (proiect_id, fisier_sha256) WHERE stare = 'aplicat';
+-- sursa = fișierul (sha256) + foaia: aceeași foaie a aceluiași fișier nu se aplică de două ori pe proiect; altă foaie a aceluiași registru = altă sursă
+CREATE UNIQUE INDEX izo_dosar_importuri_sursa_uq ON public.izo_dosar_importuri (proiect_id, fisier_sha256, foaie) WHERE stare = 'aplicat';
 CREATE INDEX izo_dosar_importuri_tronson_ix ON public.izo_dosar_importuri (tronson_id, creat_la DESC);
 
 -- izo_suduri: proveniența retrospectivă (coloane NULL pe teren — vezi antetul)
@@ -238,7 +254,11 @@ CREATE TABLE public.izo_dosar_istoric (
   dupa jsonb NOT NULL CONSTRAINT izo_dosar_istoric_dupa_ck CHECK (jsonb_typeof(dupa) = 'object'),
   motiv text NOT NULL CONSTRAINT izo_dosar_istoric_motiv_ck CHECK (length(btrim(motiv)) BETWEEN 3 AND 500),
   creat_la timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT izo_dosar_istoric_imagine_ck CHECK ((operatie = 'adaugata') = (inainte IS NULL))
+  -- imaginile sunt COMPLETE: {sudura: rândul izo_suduri, dosar: rândul izo_dosar_suduri} înainte (lipsă doar la adăugare) și după
+  -- (coalesce: o cheie lipsă dă jsonb_typeof NULL, iar un CHECK cu UNKNOWN ar trece — L18)
+  CONSTRAINT izo_dosar_istoric_imagine_ck CHECK ((operatie = 'adaugata') = (inainte IS NULL)
+    AND (inainte IS NULL OR (coalesce(jsonb_typeof(inainte->'sudura'), 'lipsa') = 'object' AND coalesce(jsonb_typeof(inainte->'dosar'), 'lipsa') = 'object'))
+    AND coalesce(jsonb_typeof(dupa->'sudura'), 'lipsa') = 'object' AND coalesce(jsonb_typeof(dupa->'dosar'), 'lipsa') = 'object')
 );
 CREATE INDEX izo_dosar_istoric_sudura_ix ON public.izo_dosar_istoric (sudura_id, id);
 
@@ -305,6 +325,7 @@ DECLARE
   v_km numeric; v_lung numeric; v_data date; v_poanson text; v_sarja text; v_cod_pachet text;
   v_existent record; v_op text; v_schimbari text[]; v_dup text;
   v_chei text[] := '{}'; v_disp jsonb := '[]'; v_ad integer := 0; v_mod integer := 0; v_nes integer := 0; v_ner integer := 0;
+  v_rez jsonb; v_stare jsonb;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'izo_dosar: neautentificat' USING ERRCODE = '42501'; END IF;
   SELECT t.cod INTO v_tcod FROM public.executie_tronsoane t WHERE t.id = p_tronson AND t.proiect_id = p_proiect;
@@ -332,7 +353,8 @@ BEGIN
   END IF;
   FOR r IN SELECT x FROM jsonb_array_elements(p_payload->'randuri') x LOOP
     v_i := v_i + 1;
-    IF jsonb_typeof(r) <> 'object' OR jsonb_typeof(r->'rand') IS DISTINCT FROM 'number' OR (r->>'rand') !~ '^[0-9]{1,7}$'
+    -- rand: întreg 1..1000000 (același interval ca CHECK-ul izo_dosar_suduri_rand_ck; refuz aici, nu la scriere)
+    IF jsonb_typeof(r) <> 'object' OR jsonb_typeof(r->'rand') IS DISTINCT FROM 'number' OR (r->>'rand') !~ '^([1-9][0-9]{0,5}|1000000)$'
        OR jsonb_typeof(r->'indicativ') IS DISTINCT FROM 'string' OR btrim(r->>'indicativ') = '' OR length(r->>'indicativ') > 80
        OR coalesce(jsonb_typeof(r->'serie'), 'null') NOT IN ('string', 'null') OR length(r->>'serie') > 60
        OR coalesce(jsonb_typeof(r->'sarja'), 'null') NOT IN ('string', 'null') OR length(r->>'sarja') > 60
@@ -341,7 +363,7 @@ BEGIN
        OR coalesce(jsonb_typeof(r->'km_m'), 'null') NOT IN ('number', 'null')
        OR coalesce(jsonb_typeof(r->'data_sudura'), 'null') NOT IN ('string', 'null')
        OR (jsonb_typeof(r->'data_sudura') = 'string' AND (r->>'data_sudura') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') THEN
-      RAISE EXCEPTION 'izo_dosar: randul % are campuri de alt tip sau prea lungi (rand intreg, indicativ text <= 80, serie / sarja <= 60, lungime_m / km_m numere, poanson <= 200, data AAAA-LL-ZZ)', v_i
+      RAISE EXCEPTION 'izo_dosar: randul % are campuri de alt tip sau prea lungi (rand intreg 1..1000000, indicativ text <= 80, serie / sarja <= 60, lungime_m / km_m numere, poanson <= 200, data AAAA-LL-ZZ)', v_i
         USING ERRCODE = '22023';
     END IF;
     v_km := (r->>'km_m')::numeric; v_lung := (r->>'lungime_m')::numeric;
@@ -352,7 +374,8 @@ BEGIN
       RAISE EXCEPTION 'izo_dosar: randul %: lungime_m nereprezentabila (0..100 m, cel mult 2 zecimale)', v_i USING ERRCODE = '22023';
     END IF;
     v_data := (r->>'data_sudura')::date;
-    IF v_data IS NOT NULL AND (v_data > current_date + 1 OR v_data < date '2000-01-01') THEN
+    -- „azi” în fusul șantierului (Europe/Bucharest), nu al serverului (UTC): o sudură datată azi după ora 02:00 nu e „în viitor”
+    IF v_data IS NOT NULL AND (v_data > (now() AT TIME ZONE 'Europe/Bucharest')::date + 1 OR v_data < date '2000-01-01') THEN
       RAISE EXCEPTION 'izo_dosar: randul %: data sudurii in afara perioadei', v_i USING ERRCODE = '22023';
     END IF;
     v_n := public.fn_sud_cod_normalizeaza(r->>'indicativ', v_tnr);
@@ -450,11 +473,16 @@ BEGIN
     FROM public.izo_suduri s
    WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'
      AND NOT (('T' || v_tnr || 'S' || s.nr || s.sufix) = ANY (v_chei));
-  RETURN jsonb_build_object(
+  v_rez := jsonb_build_object(
     'aplicabil', jsonb_array_length(v_bloc) = 0, 'tronson_nr', v_tnr, 'blocante', v_bloc, 'avertismente', v_avert,
     'numar', jsonb_build_object('total', jsonb_array_length(v_rand), 'adaugate', v_ad, 'modificate', v_mod, 'neschimbate', v_nes,
                                 'disparute', jsonb_array_length(v_disp), 'nerezolvate', v_ner, 'racorduri', v_rac, 'blocante', jsonb_array_length(v_bloc)),
     'randuri', v_rand, 'disparute', v_disp);
+  -- amprenta stării previzualizate: planul + (id, server_ver) ale TUTUROR sudurilor tronsonului (teren și dosar, anulate inclusiv; orice scriere
+  -- E4b / import schimbă server_ver). fn_izo_dosar_aplica o recalculează sub lock și o compară cu cea confirmată de utilizator (40001 la diferență).
+  SELECT coalesce(jsonb_agg(jsonb_build_array(s.id, s.server_ver) ORDER BY s.id), '[]'::jsonb) INTO v_stare
+    FROM public.izo_suduri s WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson;
+  RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to(v_rez::text || '|' || v_stare::text, 'UTF8')), 'hex'));
 END $f$;
 
 -- lock-urile aplicării (owner postgres, chemată DOAR de fn_izo_dosar_aplica): proiect FOR SHARE → tronson FOR UPDATE → sudurile tronsonului FOR UPDATE
@@ -469,14 +497,18 @@ BEGIN
 END $f$;
 
 -- ─────────── aplicarea (DEFINER; proprietarul devine izo_montaj_writer mai jos) ───────────
--- Totul-sau-nimic (o tranzacție); idempotentă pe (proiect, import_id) + sha256(payload): aceeași cheie + același conținut = rezultatul anterior
--- (duplicat = true), aceeași cheie + alt conținut = 23505; aceeași sursă (fisier_sha256) aplicată deja pe proiect = 23505.
+-- Totul-sau-nimic (o tranzacție). p_amprenta = amprenta planului previzualizat și confirmat (fn_izo_dosar_plan → 'amprenta').
+-- Ordinea: lock-uri → planul recalculat sub lock → IDENTITATEA cererii pe (proiect, import_id): tronson + sha256(payload) + motiv + amprenta identice =
+-- rezultatul anterior (duplicat = true), altfel 23505 → amprenta recalculată ≠ cea confirmată = 40001 (starea s-a schimbat: previzualizare nouă) →
+-- blocante = 22023 → aceeași sursă (fisier_sha256 + foaie) aplicată deja pe proiect = 23505 → scrieri. Nimic scris la vreun refuz.
 -- Fiecare scriere pe izo_suduri trece prin marcajul E4b (fn_izo_suduri_marcheaza: imaginea exactă înainte / după), ca RPC-urile de teren.
-CREATE FUNCTION public.fn_izo_dosar_aplica(p_proiect bigint, p_tronson bigint, p_import_id text, p_payload jsonb, p_motiv text) RETURNS jsonb
+-- Istoricul primește imaginile COMPLETE {sudura, dosar} înainte / după (rândurile citite înapoi din tabele, nu planul).
+CREATE FUNCTION public.fn_izo_dosar_aplica(p_proiect bigint, p_tronson bigint, p_import_id text, p_payload jsonb, p_motiv text, p_amprenta text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE
   v_plan jsonb; v_sha text; v_imp bigint; v_exist record; r jsonb; v_s public.izo_suduri; v_n public.izo_suduri; v_id bigint;
-  v_ad integer := 0; v_mod integer := 0; v_disp integer := 0; v_nes integer := 0; v_cnt bigint; v_rez jsonb; v_uid uuid;
+  v_d public.izo_dosar_suduri; v_d2 public.izo_dosar_suduri;
+  v_ad integer := 0; v_mod integer := 0; v_disp integer := 0; v_nes integer := 0; v_rez jsonb; v_uid uuid;
 BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'izo_dosar: cere READ COMMITTED' USING ERRCODE = '25001'; END IF;
   PERFORM pg_advisory_xact_lock_shared(hashtext('gazpet.livrare_migrare'));
@@ -484,25 +516,35 @@ BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'izo_dosar: neautentificat' USING ERRCODE = '42501'; END IF;
   IF p_import_id IS NULL OR p_import_id !~ '^[A-Za-z0-9_.:-]{3,80}$' THEN RAISE EXCEPTION 'izo_dosar: import_id invalid' USING ERRCODE = '22023'; END IF;
   IF length(btrim(coalesce(p_motiv, ''))) NOT BETWEEN 3 AND 500 THEN RAISE EXCEPTION 'izo_dosar: motivul importului e obligatoriu (3..500)' USING ERRCODE = '22023'; END IF;
-  -- lock-urile ÎNAINTEA verificărilor (L01): proiect → tronson → suduri
+  IF p_amprenta IS NULL OR p_amprenta !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'izo_dosar: amprenta previzualizarii lipseste (fn_izo_dosar_plan -> amprenta)' USING ERRCODE = '22023'; END IF;
+  -- lock-urile ÎNAINTEA verificărilor (L01): cheia cererii (două cereri cu aceeași cheie se serializează: a doua vede importul primei) → proiect → tronson → suduri
+  PERFORM pg_advisory_xact_lock(hashtext('izo_dosar_import'), hashtext(p_proiect::text || ':' || p_import_id));
   PERFORM public.fn_izo_dosar_blocheaza(p_proiect, p_tronson);
   -- planul verifică identitatea, dreptul (fn_sud_drept 'scriere'), payload-ul, reconcilierea și diff-ul, sub lock
   v_plan := public.fn_izo_dosar_plan(p_proiect, p_tronson, p_payload);
   v_sha := encode(sha256(convert_to(p_payload::text, 'UTF8')), 'hex');
-  -- idempotența (L04): cheia per intenție
-  SELECT i.id, i.payload_sha256, i.rezultat INTO v_exist FROM public.izo_dosar_importuri i WHERE i.proiect_id = p_proiect AND i.import_id = p_import_id;
+  -- idempotența (L04): cheia per intenție = aceeași cerere DOAR cu toate argumentele identice (tronson, conținut, motiv, amprenta confirmată)
+  SELECT i.id, i.tronson_id, i.payload_sha256, i.motiv, i.amprenta_plan, i.rezultat INTO v_exist
+    FROM public.izo_dosar_importuri i WHERE i.proiect_id = p_proiect AND i.import_id = p_import_id;
   IF v_exist.id IS NOT NULL THEN
-    IF v_exist.payload_sha256 = v_sha THEN RETURN coalesce(v_exist.rezultat, '{}'::jsonb) || jsonb_build_object('import_id', v_exist.id, 'duplicat', true); END IF;
-    RAISE EXCEPTION 'izo_dosar: import_id % exista deja cu alt continut', p_import_id USING ERRCODE = '23505';
+    IF v_exist.tronson_id = p_tronson AND v_exist.payload_sha256 = v_sha AND v_exist.motiv = btrim(p_motiv) AND v_exist.amprenta_plan = p_amprenta THEN
+      RETURN coalesce(v_exist.rezultat, '{}'::jsonb) || jsonb_build_object('import_id', v_exist.id, 'duplicat', true);
+    END IF;
+    RAISE EXCEPTION 'izo_dosar: import_id % exista deja cu alt continut (tronson, fisier, motiv sau previzualizare)', p_import_id USING ERRCODE = '23505';
+  END IF;
+  -- confirmarea veche (L03): starea tronsonului (suduri dosar / teren, reconciliere) s-a schimbat de la previzualizare = nimic scris, previzualizare nouă
+  IF v_plan->>'amprenta' IS DISTINCT FROM p_amprenta THEN
+    RAISE EXCEPTION 'izo_dosar: starea tronsonului s-a schimbat de la previzualizare (alt import sau scriere de teren); previzualizeaza si confirma din nou' USING ERRCODE = '40001';
   END IF;
   IF (v_plan->>'aplicabil')::boolean IS NOT TRUE THEN
     RAISE EXCEPTION 'izo_dosar: previzualizarea are % blocante; nimic scris (%)', jsonb_array_length(v_plan->'blocante'), left((v_plan->'blocante')::text, 400) USING ERRCODE = '22023';
   END IF;
-  SELECT i.id INTO v_id FROM public.izo_dosar_importuri i WHERE i.proiect_id = p_proiect AND i.fisier_sha256 = p_payload->>'fisier_sha256' AND i.stare = 'aplicat';
+  SELECT i.id INTO v_id FROM public.izo_dosar_importuri i
+   WHERE i.proiect_id = p_proiect AND i.fisier_sha256 = p_payload->>'fisier_sha256' AND i.foaie = btrim(p_payload->>'foaie') AND i.stare = 'aplicat';
   IF v_id IS NOT NULL THEN RAISE EXCEPTION 'izo_dosar: sursa_deja_importata:%', v_id USING ERRCODE = '23505'; END IF;
-  INSERT INTO public.izo_dosar_importuri (proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, motiv, n_randuri, creat_de)
+  INSERT INTO public.izo_dosar_importuri (proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, amprenta_plan, motiv, n_randuri, creat_de)
   VALUES (p_proiect, p_tronson, p_import_id, p_payload->>'format', btrim(p_payload->>'fisier'), btrim(p_payload->>'foaie'), p_payload->>'fisier_sha256', v_sha,
-          btrim(p_motiv), jsonb_array_length(p_payload->'randuri'), v_uid)
+          p_amprenta, btrim(p_motiv), jsonb_array_length(p_payload->'randuri'), v_uid)
   RETURNING id INTO v_imp;
   FOR r IN SELECT x FROM jsonb_array_elements(v_plan->'randuri') x LOOP
     IF r->>'operatie' = 'adaugata' THEN
@@ -516,33 +558,34 @@ BEGIN
       VALUES (v_s.proiect_id, v_s.tronson_id, v_s.nr, v_s.sufix, v_s.tip_sudura, v_s.stare, v_s.declaratie_id, v_s.executant, v_s.poanson, v_s.data_sudura,
               v_s.tranzitie_perete, v_s.tranzitie_confirmata_de, v_s.tranzitie_confirmata_la, v_s.tranzitie_confirmata_motiv, v_s.server_ver, v_s.sursa,
               v_s.dosar_import_id, v_s.km_m)
-      RETURNING id INTO v_id;
+      RETURNING * INTO STRICT v_n;
       PERFORM public.fn_izo_suduri_marcheaza(NULL, NULL, NULL);
       INSERT INTO public.izo_dosar_suduri (sudura_id, import_id, rand, indicativ_brut, refacuta, serie_teava, sarja, lungime_m, poanson, km_m, legatura, teava_id, bucata_id, cod_pachet)
-      VALUES (v_id, v_imp, (r->>'rand')::integer, r->>'indicativ', (r->>'refacuta')::boolean, r->>'serie', r->>'sarja', (r->>'lungime_m')::numeric, r->>'poanson',
-              (r->>'km_m')::numeric, r->>'legatura', (r->>'teava_id')::bigint, (r->>'bucata_id')::bigint, r->>'cod_pachet');
+      VALUES (v_n.id, v_imp, (r->>'rand')::integer, r->>'indicativ', (r->>'refacuta')::boolean, r->>'serie', r->>'sarja', (r->>'lungime_m')::numeric, r->>'poanson',
+              (r->>'km_m')::numeric, r->>'legatura', (r->>'teava_id')::bigint, (r->>'bucata_id')::bigint, r->>'cod_pachet')
+      RETURNING * INTO STRICT v_d2;
       INSERT INTO public.izo_dosar_istoric (import_id, sudura_id, operatie, inainte, dupa, motiv)
-      VALUES (v_imp, v_id, 'adaugata', NULL, r, btrim(p_motiv));
+      VALUES (v_imp, v_n.id, 'adaugata', NULL, jsonb_build_object('sudura', to_jsonb(v_n), 'dosar', to_jsonb(v_d2)), btrim(p_motiv));
       v_ad := v_ad + 1;
     ELSIF r->>'operatie' = 'modificata' THEN
       SELECT * INTO STRICT v_s FROM public.izo_suduri WHERE id = (r->>'sudura_id')::bigint;
       IF v_s.tronson_id <> p_tronson OR v_s.stare = 'anulata' OR public.fn_izo_sudura_sursa(v_s.sursa) <> 'dosar' THEN
         RAISE EXCEPTION 'izo_dosar: sudura % s-a schimbat intre previzualizare si aplicare', v_s.id USING ERRCODE = '40001';
       END IF;
+      SELECT * INTO v_d FROM public.izo_dosar_suduri WHERE sudura_id = v_s.id;
+      IF v_d.id IS NULL THEN RAISE EXCEPTION 'izo_dosar: proveniența sudurii % lipseste', v_s.id USING ERRCODE = '40001'; END IF;
       v_n := v_s; v_n.poanson := r->>'poanson'; v_n.km_m := (r->>'km_m')::numeric; v_n.data_sudura := (r->>'data_sudura')::date;
       v_n.dosar_import_id := v_imp; v_n.server_ver := nextval('public.izo_server_ver_seq');
       PERFORM public.fn_izo_suduri_marcheaza('izo_suduri', to_jsonb(v_s), to_jsonb(v_n));
       UPDATE public.izo_suduri SET poanson = v_n.poanson, km_m = v_n.km_m, data_sudura = v_n.data_sudura, dosar_import_id = v_n.dosar_import_id, server_ver = v_n.server_ver
-       WHERE id = v_s.id;
-      GET DIAGNOSTICS v_cnt = ROW_COUNT; IF v_cnt <> 1 THEN RAISE EXCEPTION 'izo_dosar: sudura % nu s-a modificat', v_s.id USING ERRCODE = '40001'; END IF;
+       WHERE id = v_s.id RETURNING * INTO STRICT v_n;
       PERFORM public.fn_izo_suduri_marcheaza(NULL, NULL, NULL);
       UPDATE public.izo_dosar_suduri SET import_id = v_imp, rand = (r->>'rand')::integer, indicativ_brut = r->>'indicativ', refacuta = (r->>'refacuta')::boolean,
              serie_teava = r->>'serie', sarja = r->>'sarja', lungime_m = (r->>'lungime_m')::numeric, poanson = r->>'poanson', km_m = (r->>'km_m')::numeric,
              legatura = r->>'legatura', teava_id = (r->>'teava_id')::bigint, bucata_id = (r->>'bucata_id')::bigint, cod_pachet = r->>'cod_pachet', actualizat_la = now()
-       WHERE sudura_id = v_s.id;
-      GET DIAGNOSTICS v_cnt = ROW_COUNT; IF v_cnt <> 1 THEN RAISE EXCEPTION 'izo_dosar: proveniența sudurii % lipseste', v_s.id USING ERRCODE = '40001'; END IF;
+       WHERE id = v_d.id RETURNING * INTO STRICT v_d2;
       INSERT INTO public.izo_dosar_istoric (import_id, sudura_id, operatie, inainte, dupa, motiv)
-      VALUES (v_imp, v_s.id, 'modificata', to_jsonb(v_s), r, btrim(p_motiv));
+      VALUES (v_imp, v_s.id, 'modificata', jsonb_build_object('sudura', to_jsonb(v_s), 'dosar', to_jsonb(v_d)), jsonb_build_object('sudura', to_jsonb(v_n), 'dosar', to_jsonb(v_d2)), btrim(p_motiv));
       v_mod := v_mod + 1;
     ELSE
       v_nes := v_nes + 1;
@@ -553,14 +596,15 @@ BEGIN
     IF v_s.tronson_id <> p_tronson OR v_s.stare = 'anulata' OR public.fn_izo_sudura_sursa(v_s.sursa) <> 'dosar' THEN
       RAISE EXCEPTION 'izo_dosar: sudura % s-a schimbat intre previzualizare si aplicare', v_s.id USING ERRCODE = '40001';
     END IF;
+    SELECT * INTO v_d FROM public.izo_dosar_suduri WHERE sudura_id = v_s.id;
+    IF v_d.id IS NULL THEN RAISE EXCEPTION 'izo_dosar: proveniența sudurii % lipseste', v_s.id USING ERRCODE = '40001'; END IF;
     v_n := v_s; v_n.stare := 'anulata'; v_n.dosar_import_id := v_imp; v_n.server_ver := nextval('public.izo_server_ver_seq');
     PERFORM public.fn_izo_suduri_marcheaza('izo_suduri', to_jsonb(v_s), to_jsonb(v_n));
-    UPDATE public.izo_suduri SET stare = v_n.stare, dosar_import_id = v_n.dosar_import_id, server_ver = v_n.server_ver WHERE id = v_s.id;
-    GET DIAGNOSTICS v_cnt = ROW_COUNT; IF v_cnt <> 1 THEN RAISE EXCEPTION 'izo_dosar: sudura % nu s-a anulat', v_s.id USING ERRCODE = '40001'; END IF;
+    UPDATE public.izo_suduri SET stare = v_n.stare, dosar_import_id = v_n.dosar_import_id, server_ver = v_n.server_ver WHERE id = v_s.id RETURNING * INTO STRICT v_n;
     PERFORM public.fn_izo_suduri_marcheaza(NULL, NULL, NULL);
-    UPDATE public.izo_dosar_suduri SET import_id = v_imp, actualizat_la = now() WHERE sudura_id = v_s.id;
+    UPDATE public.izo_dosar_suduri SET import_id = v_imp, actualizat_la = now() WHERE id = v_d.id RETURNING * INTO STRICT v_d2;
     INSERT INTO public.izo_dosar_istoric (import_id, sudura_id, operatie, inainte, dupa, motiv)
-    VALUES (v_imp, v_s.id, 'disparuta', to_jsonb(v_s), to_jsonb(v_n), btrim(p_motiv));
+    VALUES (v_imp, v_s.id, 'disparuta', jsonb_build_object('sudura', to_jsonb(v_s), 'dosar', to_jsonb(v_d)), jsonb_build_object('sudura', to_jsonb(v_n), 'dosar', to_jsonb(v_d2)), btrim(p_motiv));
     v_disp := v_disp + 1;
   END LOOP;
   v_rez := jsonb_build_object('import_id', v_imp, 'duplicat', false, 'numar', jsonb_build_object('total', jsonb_array_length(v_plan->'randuri'),
@@ -603,21 +647,21 @@ GRANT UPDATE (poanson, data_sudura, dosar_import_id, km_m) ON public.izo_suduri 
 CREATE POLICY izo_montaj_suduri_ins ON public.izo_suduri FOR INSERT TO izo_montaj_writer WITH CHECK (proiect_id IS NOT NULL AND public.fn_izo_sudura_sursa(sursa) = 'dosar');
 
 REVOKE ALL ON FUNCTION public.fn_izo_sudura_sursa(text), public.fn_izo_dosar_imuabil(), public.fn_izo_dosar_garda(), public.fn_izo_dosar_blocheaza(bigint, bigint),
-  public.fn_izo_dosar_plan(bigint, bigint, jsonb), public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;
+  public.fn_izo_dosar_plan(bigint, bigint, jsonb), public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_izo_sudura_sursa(text) TO authenticated, izo_montaj_writer, izo_teren_editor;
 GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_plan(bigint, bigint, jsonb) TO authenticated, izo_montaj_writer;
 GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_blocheaza(bigint, bigint) TO izo_montaj_writer;
-GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text) TO authenticated;
 -- proprietarul aplicării = izo_montaj_writer (tiparul 20261111a / 20261120a): GRANT-ul pentru authenticated e dat ÎNAINTE (la schimbarea
 -- proprietarului intrările ACL ale lui postgres trec pe noul proprietar), iar CREATE pe schemă e dat doar cât durează schimbarea
 GRANT CREATE ON SCHEMA public TO izo_montaj_writer;
-ALTER FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text) OWNER TO izo_montaj_writer;
+ALTER FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text) OWNER TO izo_montaj_writer;
 REVOKE CREATE ON SCHEMA public FROM izo_montaj_writer;
 
 COMMENT ON COLUMN public.izo_suduri.sursa IS 'Proveniența (20270117a): NULL = fluxul de teren (E4b), dosar = import retrospectiv din schema izometrică. Citire: fn_izo_sudura_sursa(sursa).';
 COMMENT ON COLUMN public.izo_suduri.dosar_import_id IS 'Importul din dosar care a scris / modificat ultima dată rândul (izo_dosar_importuri); NULL pe teren. 20270117a.';
 COMMENT ON COLUMN public.izo_suduri.km_m IS 'Poziția canonică a sudurii pe tronson, în metri (din POZ. KM / schemă); NULL pe teren sau necunoscută. 20270117a.';
-COMMENT ON TABLE public.izo_dosar_importuri IS 'CTC S1 (20270117a): importurile sudurilor din dosar, un rând pe aplicare (idempotență pe import_id, sursa pe fisier_sha256).';
+COMMENT ON TABLE public.izo_dosar_importuri IS 'CTC S1 (20270117a): importurile sudurilor din dosar, un rând pe aplicare (identitatea cererii = import_id + tronson + sha256 payload + motiv + amprenta planului; sursa = fisier_sha256 + foaie).';
 COMMENT ON TABLE public.izo_dosar_suduri IS 'CTC S1 (20270117a): proveniența și reconcilierea fiecărei suduri din dosar (rândul din fișier, țeava / bucata legată sau nerezolvată).';
 COMMENT ON TABLE public.izo_dosar_istoric IS 'CTC S1 (20270117a): istoricul append-only al schimbărilor aduse de importurile din dosar (adăugată / modificată / dispărută).';
 
@@ -705,15 +749,40 @@ BEGIN
     RAISE EXCEPTION '20270117a post: numarul functiilor fn_izo_dosar_';
   END IF;
   IF has_schema_privilege('izo_montaj_writer', 'public', 'CREATE') THEN RAISE EXCEPTION '20270117a post: CREATE pe schema public a ramas la izo_montaj_writer'; END IF;
-  -- trigger-ele de imuabilitate: 6, active mereu; politicile noi: 3 api (cu fn_izo_citire) + 8 scriitor; politica de INSERT a scriitorului cere sursa dosar
+  -- trigger-ele de imuabilitate: 6, active mereu
   IF (SELECT count(*) FROM pg_trigger g WHERE g.tgname IN ('a0_izo_dosar_imuabil', 'a0_izo_dosar_truncate') AND g.tgenabled = 'A'
         AND g.tgfoid = to_regprocedure('public.fn_izo_dosar_imuabil()')
-        AND g.tgrelid IN ('public.izo_dosar_importuri'::regclass, 'public.izo_dosar_suduri'::regclass, 'public.izo_dosar_istoric'::regclass)) <> 6
-     OR (SELECT count(*) FROM pg_policy p WHERE p.polname LIKE 'izo\_dosar\_%') <> 11
-     OR (SELECT count(*) FROM pg_policy p WHERE p.polname LIKE 'izo\_dosar\_%\_api\_sel' AND p.polroles = ARRAY['authenticated'::regrole::oid]
-           AND pg_get_expr(p.polqual, p.polrelid) ~ 'fn_izo_citire') <> 3
-     OR (SELECT pg_get_expr(p.polwithcheck, p.polrelid) FROM pg_policy p WHERE p.polrelid = 'public.izo_suduri'::regclass AND p.polname = 'izo_montaj_suduri_ins') !~ 'fn_izo_sudura_sursa' THEN
-    RAISE EXCEPTION '20270117a post: trigger-ele de imuabilitate / politicile izo_dosar_';
+        AND g.tgrelid IN ('public.izo_dosar_importuri'::regclass, 'public.izo_dosar_suduri'::regclass, 'public.izo_dosar_istoric'::regclass)) <> 6 THEN
+    RAISE EXCEPTION '20270117a post: trigger-ele de imuabilitate';
+  END IF;
+  -- politicile: EXACT cele 12 (11 izo_dosar_ + izo_montaj_suduri_ins), permisive, cu rolul, comanda și EXPRESIILE așteptate (deparsate, fără spații /
+  -- paranteze / „public.”, ca 20261012a) — o condiție lărgită („OR true”) sau un rol în plus pică aici, nu doar în manifestul L15 (review Jakarinos r1 P2)
+  SELECT string_agg(coalesce(a.rel || '.' || a.nume, '?') || ' <> ' || coalesce(e.rel || '.' || e.nume, '?'), '; ' ORDER BY coalesce(a.nume, e.nume)) INTO v_rau
+    FROM (SELECT replace(p.polrelid::regclass::text, 'public.', '') AS rel, p.polname::text AS nume, p.polcmd::text AS cmd, p.polpermissive AS perm,
+                 (SELECT string_agg(pg_get_userbyid(r), ',' ORDER BY pg_get_userbyid(r)) FROM unnest(p.polroles) r) AS roluri,
+                 replace(regexp_replace(coalesce(pg_get_expr(p.polqual, p.polrelid), '-'), '[[:space:]()]', '', 'g'), 'public.', '') AS q,
+                 replace(regexp_replace(coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), '[[:space:]()]', '', 'g'), 'public.', '') AS w
+            FROM pg_policy p WHERE p.polname LIKE 'izo\_dosar\_%' OR (p.polrelid = 'public.izo_suduri'::regclass AND p.polname = 'izo_montaj_suduri_ins')) a
+    FULL JOIN (VALUES
+      ('izo_dosar_importuri', 'izo_dosar_importuri_api_sel', 'r', true, 'authenticated', 'auth.uidISNOTNULLANDfn_izo_citireproiect_id', '-'),
+      ('izo_dosar_suduri', 'izo_dosar_suduri_api_sel', 'r', true, 'authenticated', 'auth.uidISNOTNULLANDEXISTSSELECT1FROMizo_dosar_importuriiWHEREi.id=izo_dosar_suduri.import_idANDfn_izo_citirei.proiect_id', '-'),
+      ('izo_dosar_istoric', 'izo_dosar_istoric_api_sel', 'r', true, 'authenticated', 'auth.uidISNOTNULLANDEXISTSSELECT1FROMizo_dosar_importuriiWHEREi.id=izo_dosar_istoric.import_idANDfn_izo_citirei.proiect_id', '-'),
+      ('izo_dosar_importuri', 'izo_dosar_importuri_writer_sel', 'r', true, 'izo_montaj_writer', 'proiect_idISNOTNULL', '-'),
+      ('izo_dosar_importuri', 'izo_dosar_importuri_writer_ins', 'a', true, 'izo_montaj_writer', '-', 'proiect_idISNOTNULL'),
+      ('izo_dosar_importuri', 'izo_dosar_importuri_writer_upd', 'w', true, 'izo_montaj_writer', 'proiect_idISNOTNULL', 'proiect_idISNOTNULL'),
+      ('izo_dosar_suduri', 'izo_dosar_suduri_writer_sel', 'r', true, 'izo_montaj_writer', 'sudura_idISNOTNULL', '-'),
+      ('izo_dosar_suduri', 'izo_dosar_suduri_writer_ins', 'a', true, 'izo_montaj_writer', '-', 'sudura_idISNOTNULL'),
+      ('izo_dosar_suduri', 'izo_dosar_suduri_writer_upd', 'w', true, 'izo_montaj_writer', 'sudura_idISNOTNULL', 'sudura_idISNOTNULL'),
+      ('izo_dosar_istoric', 'izo_dosar_istoric_writer_sel', 'r', true, 'izo_montaj_writer', 'sudura_idISNOTNULL', '-'),
+      ('izo_dosar_istoric', 'izo_dosar_istoric_writer_ins', 'a', true, 'izo_montaj_writer', '-', 'sudura_idISNOTNULL'),
+      ('izo_suduri', 'izo_montaj_suduri_ins', 'a', true, 'izo_montaj_writer', '-', 'proiect_idISNOTNULLANDfn_izo_sudura_sursasursa=''dosar''::text')
+      ) e(rel, nume, cmd, perm, roluri, q, w)
+      ON a.rel = e.rel AND a.nume = e.nume AND a.cmd = e.cmd AND a.perm = e.perm AND a.roluri = e.roluri AND a.q = e.q AND a.w = e.w
+   WHERE a.nume IS NULL OR e.nume IS NULL;
+  IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270117a post: politicile izo_dosar_ / izo_montaj_suduri_ins nu sunt exact cele asteptate: %', v_rau; END IF;
+  -- sursa = (proiect, fisier_sha256, foaie) pe importurile aplicate
+  IF coalesce((SELECT pg_get_indexdef(to_regclass('public.izo_dosar_importuri_sursa_uq'))), '') !~ '^CREATE UNIQUE INDEX izo_dosar_importuri_sursa_uq ON (public\.)?izo_dosar_importuri USING btree \(proiect_id, fisier_sha256, foaie\) WHERE \(stare = ''aplicat''::text\)$' THEN
+    RAISE EXCEPTION '20270117a post: indexul sursei importului';
   END IF;
   -- garda E4b a rămas neatinsă (corp, proprietar, trigger)
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) || '|' || pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_izo_suduri_garda()'))
