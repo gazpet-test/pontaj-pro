@@ -137,7 +137,13 @@ export default function IzometriePage({ initialProiectId } = {}) {
   // E2b: vederea „Stoc țeavă (registru)” — doar citire, aceeași sursă ca Magazie → Țeavă proiecte
   const [vedere, setVedere] = useState('pachete')
   const gardaNdt = useRef(null)   // ecranul NDT înregistrează aici „poate pleca?” (citire nesalvată → confirmare la schimbarea vederii)
-  const schimbaVedere = k => { if (k === vedere) return; if (vedere === 'ndt' && gardaNdt.current && !gardaNdt.current()) return; setVedere(k) }
+  const gardaDosar = useRef(null) // importul din dosar: aplicare în curs / cu rezultat necunoscut → confirmare (cererea rămâne salvată și reluată)
+  const schimbaVedere = k => {
+    if (k === vedere) return
+    if (vedere === 'ndt' && gardaNdt.current && !gardaNdt.current()) return
+    if (vedere === 'dosar' && gardaDosar.current && !gardaDosar.current()) return
+    setVedere(k)
+  }
   const { toast, show } = useToast()
 
   // Stats per tronson
@@ -276,7 +282,7 @@ export default function IzometriePage({ initialProiectId } = {}) {
 
   if (vedere === 'ndt') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă buletinele…</p>}><IzoBuletineNdt key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaNdt.current = f }} /></Suspense></div>
 
-  if (vedere === 'dosar') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă importul…</p>}><IzoImportSuduriDosar key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} /></Suspense></div>
+  if (vedere === 'dosar') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă importul…</p>}><IzoImportSuduriDosar key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaDosar.current = f }} /></Suspense></div>
 
   if (vedere === 'aprobare' || vedere === 'depozit') {
     const Birou = vedere === 'aprobare' ? IzometrieAprobare : IzometrieGestionar

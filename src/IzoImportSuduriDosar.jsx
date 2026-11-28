@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx-js-style'
 import { supabase } from './lib/supabase.js'
 import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
-import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma } from './lib/izoImportSuduriDosar.js'
+import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma } from './lib/izoImportSuduriDosar.js'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
 const S = {
@@ -24,7 +24,7 @@ const S = {
   badge: { display:'inline-block', padding:'2px 8px', borderRadius:6, fontSize:11, fontWeight:600, marginRight:6 },
 }
 const Badge = ({ c, children }) => <span style={{ ...S.badge, background: c + '22', color: c }}>{children}</span>
-const Mesaj = ({ c = G.red, children }) => children ? <div style={{ fontSize:12, color:c, marginTop:6, lineHeight:1.5 }}>{children}</div> : null
+const Mesaj = ({ c = G.red, children, ...rest }) => children ? <div style={{ fontSize:12, color:c, marginTop:6, lineHeight:1.5 }} {...rest}>{children}</div> : null
 const MAX_AFISATE = 400
 const ETICHETA_LEGATURA = { teava: 'țeavă (pachet)', bucata: 'bucată (stoc)', nerezolvata: 'nerezolvată', ambigua: 'serie ambiguă', fara_serie: 'fără serie' }
 const ETICHETA_OP = { adaugata: 'nouă', modificata: 'modificată', neschimbata: 'neschimbată' }
@@ -47,27 +47,41 @@ const uuid = () => {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
 }
 
-export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTronsonId, citesteFisier = citesteFisierXlsx }) {
-  const [tronsonId, setTronsonId] = useState(initialTronsonId || tronsoane?.[0]?.id || null)
+// cererea cu rezultat NECUNOSCUT supraviețuiește demontării (altă filă din Izometrie, reîncărcare): stă în sessionStorage, pe proiect, până la un răspuns cert
+const CHEIE_DEPOZIT = p => `izo_dosar_cerere:${p}`
+const depozitImplicit = () => { try { return globalThis.window?.sessionStorage ?? null } catch { return null } }
+const citesteCererePendinta = (depozit, proiectId) => {
+  try { const t = depozit?.getItem(CHEIE_DEPOZIT(proiectId)); const o = t ? JSON.parse(t) : null; return o && o.cerere && typeof o.cerere.p_import_id === 'string' ? o : null } catch { return null }
+}
+
+export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTronsonId, citesteFisier = citesteFisierXlsx, onGarda = null, depozit = depozitImplicit() }) {
+  const pendinta0 = useMemo(() => citesteCererePendinta(depozit, proiectId), [depozit, proiectId])
+  const [tronsonId, setTronsonId] = useState(pendinta0?.tronsonId || initialTronsonId || tronsoane?.[0]?.id || null)
   const [drept, setDrept] = useState({ scriere: false, eroare: null })
   const [fisier, setFisier] = useState(null)         // { nume, sha256, citire, local }
   const [citind, setCitind] = useState(false)
   const [plan, setPlan] = useState(null)             // răspunsul serverului (fn_izo_dosar_plan)
   const [planStare, setPlanStare] = useState({ incarc: false, eroare: null })
   const [motiv, setMotiv] = useState('')
-  const [aplicare, setAplicare] = useState({ incarc: false, eroare: null, rezultat: null, necunoscut: false })
-  const cheie = useRef(null)                           // cheia per intenție (L04 / L05): aceeași la retry, nouă după un rezultat cert
-  const cerere = useRef(null)                          // ARGUMENTELE primei aplicări (cheie, tronson, payload, motiv, amprentă): retry-ul le retrimite identic
+  const [pendinta, setPendinta] = useState(pendinta0) // cererea reluată din depozit (fără planul ei: doar argumentele + rezumatul), până la răspuns cert
+  const [aplicare, setAplicare] = useState(pendinta0 ? { incarc: false, eroare: 'O aplicare anterioară are rezultatul necunoscut (răspunsul nu a ajuns). Reîncearcă exact aceeași cerere ca să afli dacă a trecut.', rezultat: null, necunoscut: true }
+    : { incarc: false, eroare: null, rezultat: null, necunoscut: false })
+  const cheie = useRef(pendinta0?.cerere.p_import_id || null)   // cheia per intenție (L04 / L05): aceeași la retry, nouă după un rezultat cert
+  const cerere = useRef(pendinta0?.cerere || null)             // ARGUMENTELE primei aplicări (cheie, tronson, payload, motiv, amprentă): retry-ul le retrimite identic
   const gen = useRef(0)                                // generația cererilor către server (plan / aplicare) (L24)
   const genFisier = useRef(0)                          // generația citirii fișierului (separată: schimbarea tronsonului nu pierde fișierul în curs de citire)
   const tronson = useMemo(() => (tronsoane || []).find(t => t.id === tronsonId) || null, [tronsoane, tronsonId])
   const local = useMemo(() => (fisier ? previzualizeazaLocal(fisier.citire, { tronsonCod: tronson?.cod }) : null), [fisier, tronson])
   // cât o aplicare e în curs sau cu rezultat NECUNOSCUT, cererea nu se abandonează: fără alt fișier, alt tronson, altă previzualizare (L04 / L05)
   const blocat = aplicare.incarc || aplicare.necunoscut
+  const blocatRef = useRef(blocat); blocatRef.current = blocat
+  const scrieDepozit = (o) => { try { if (o) depozit?.setItem(CHEIE_DEPOZIT(proiectId), JSON.stringify(o)); else depozit?.removeItem(CHEIE_DEPOZIT(proiectId)) } catch { /* fără depozit: cererea rămâne doar în memorie */ } }
 
   useEffect(() => { if (!tronsonId && tronsoane?.length) setTronsonId(tronsoane[0].id) }, [tronsoane, tronsonId])
-  // demontare: răspunsurile care mai vin nu mai ating nimic (L24)
+  // demontare: răspunsurile care mai vin nu mai ating nimic (L24); cererea necunoscută rămâne în depozit și e reluată la remontare
   useEffect(() => () => { gen.current++; genFisier.current++ }, [])
+  // garda părintelui (ca la NDT): schimbarea filei cu o aplicare în curs / necunoscută cere confirmare; cererea rămâne oricum în depozit
+  useEffect(() => { onGarda?.(() => !blocatRef.current || window.confirm('O aplicare are rezultatul necunoscut (sau e în curs). Cererea rămâne salvată și o poți relua din această filă. Pleci totuși?')) }, [onGarda])
   // dreptul de scriere (owner sau MP): aceeași funcție ca serverul (fn_sud_drept 'scriere'); eroare ≠ „n-ai drept” (L18)
   useEffect(() => {
     if (!proiectId) return
@@ -82,13 +96,14 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
   }, [proiectId])
   // alt tronson / proiect: planul serverului și aplicarea nu mai sunt valabile (L24); fișierul citit rămâne (se previzualizează local pe tronsonul nou)
   const APLICARE_GOALA = { incarc: false, eroare: null, rezultat: null, necunoscut: false }
-  useEffect(() => { gen.current++; setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null }, [tronsonId, proiectId])  // eslint-disable-line react-hooks/exhaustive-deps
+  // alt tronson: planul și aplicarea nu mai sunt valabile (L24) — dar nu cât o cerere e în curs / necunoscută (selectorul e blocat; reluarea nu atinge nimic)
+  useEffect(() => { if (blocatRef.current) return; gen.current++; setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null }, [tronsonId, proiectId])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const alegeFisier = async f => {
     if (!f || blocat) return
     const g = ++genFisier.current
     gen.current++
-    setCitind(true); setFisier(null); setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null
+    setCitind(true); setFisier(null); setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); setPendinta(null); cheie.current = null; cerere.current = null
     try {
       const { fisier_sha256, citire } = await citesteFisier(f)
       if (g !== genFisier.current) return
@@ -102,7 +117,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
   const previzualizeaza = async () => {
     if (!fisier || !local?.aplicabil || !tronsonId || blocat) return
     const g = ++gen.current
-    setPlanStare({ incarc: true, eroare: null }); setPlan(null); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null
+    setPlanStare({ incarc: true, eroare: null }); setPlan(null); setAplicare(APLICARE_GOALA); setPendinta(null); cheie.current = null; cerere.current = null
     try {
       const { data, error, status } = await supabase.rpc('fn_izo_dosar_plan', { p_proiect: proiectId, p_tronson: tronsonId, p_payload: payload() })
       if (g !== gen.current) return
@@ -113,35 +128,41 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
     } catch (e) { if (g === gen.current) setPlanStare({ incarc: false, eroare: e?.message || String(e) }) }
   }
   const aplica = async () => {
-    if (!plan?.aplicabil || !drept.scriere || aplicare.incarc || aplicare.rezultat) return
+    if (aplicare.incarc || aplicare.rezultat || !drept.scriere) return
     // prima aplicare îngheață TOATE argumentele cererii (L04): retry-ul după necunoscut le retrimite identic, oricât s-ar fi schimbat ecranul între timp
     if (!cerere.current) {
-      if (!cheie.current || motiv.trim().length < 3) return
+      if (!plan?.aplicabil || !cheie.current || motiv.trim().length < 3) return
       const n = plan.numar
       if (!window.confirm(`Aplici importul pe ${tronson?.cod || 'tronson'}: ${n.adaugate} suduri noi, ${n.modificate} modificate, ${n.disparute} dispărute (se anulează). Sudurile de teren nu sunt atinse. Continui?`)) return
       cerere.current = { p_proiect: proiectId, p_tronson: tronsonId, p_import_id: cheie.current, p_payload: payload(), p_motiv: motiv.trim(), p_amprenta: plan.amprenta }
     }
     const g = gen.current
+    const rezumat = pendinta || { fisier: fisier?.nume || cerere.current.p_payload?.fisier, tronsonId: cerere.current.p_tronson, la: new Date().toISOString() }
+    const necunoscut = mesaj => {
+      // răspunsul n-a ajuns (sau nu are forma contractului): cererea rămâne înghețată ȘI în depozit; butonul devine „Reîncearcă” (serverul întoarce rezultatul anterior la aceeași cerere)
+      scrieDepozit({ cerere: cerere.current, ...rezumat })
+      setAplicare({ incarc: false, eroare: mesaj, rezultat: null, necunoscut: true })
+    }
     setAplicare(a => ({ ...a, incarc: true, eroare: null }))
     try {
       const { data, error, status } = await supabase.rpc('fn_izo_dosar_aplica', cerere.current)
       if (g !== gen.current) return
       if (error) {
         const m = mapeazaEroareDosar(error, status)
-        if (m.tip === 'necunoscut') {
-          // răspunsul n-a ajuns: cererea rămâne înghețată, butonul devine „Reîncearcă” (serverul întoarce rezultatul anterior la aceeași cerere)
-          setAplicare({ incarc: false, eroare: m.mesaj, rezultat: null, necunoscut: true })
-          return
-        }
-        // refuz CERT (40001 confirmare veche, 22023, 42501, 23505 …): cererea e consumată, planul afișat nu mai e o bază de aplicare →
-        // se scoate, cu mesajul la previzualizare; utilizatorul cere un plan nou (cheie nouă, amprentă nouă), corectând între timp ce e de corectat
-        cheie.current = null; cerere.current = null
+        if (m.tip === 'necunoscut') { necunoscut(m.mesaj); return }
+        // refuz CERT (40001 confirmare veche, 22023, 42501, 23505 …): cererea e consumată (și scoasă din depozit), planul afișat nu mai e o bază de
+        // aplicare → se scoate, cu mesajul la previzualizare; utilizatorul cere un plan nou (cheie nouă, amprentă nouă), corectând între timp ce e de corectat.
+        // O cerere RELUATĂ (fără plan) își arată refuzul în cardul ei.
+        cheie.current = null; cerere.current = null; scrieDepozit(null)
+        if (pendinta) { setAplicare({ ...APLICARE_GOALA, eroare: m.mesaj }); return }
         setPlan(null); setPlanStare({ incarc: false, eroare: m.mesaj }); setAplicare(APLICARE_GOALA)
         return
       }
-      cheie.current = null; cerere.current = null
+      // fără eroare, dar fără forma contractului (import_id, duplicat, numărători) = rezultat NEDOVEDIT: nu se consumă cheia (L05 / L18)
+      if (!aplicareAreForma(data)) { necunoscut('Serverul a răspuns fără forma așteptată a rezultatului (import_id, duplicat, numărători). Nu se știe dacă importul a trecut: reîncearcă aceeași cerere.'); return }
+      cheie.current = null; cerere.current = null; scrieDepozit(null)   // (cardul cererii reluate rămâne, cu rezultatul; dispare la un fișier / plan nou)
       setAplicare({ incarc: false, eroare: null, rezultat: data, necunoscut: false })
-    } catch (e) { if (g === gen.current) setAplicare({ incarc: false, eroare: e?.message || String(e), rezultat: null, necunoscut: true }) }
+    } catch (e) { if (g === gen.current) necunoscut(e?.message || String(e)) }
   }
 
   const randuriAfisate = plan ? plan.randuri.slice(0, MAX_AFISATE) : []
@@ -163,6 +184,26 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
         </div>
         <Mesaj c={G.yellow}>{drept.eroare ? `Dreptul de import nu s-a putut verifica: ${drept.eroare}` : (!drept.scriere ? 'Nu ai drept de import pe acest proiect (doar managerul de proiect sau owner-ul). Poți doar previzualiza local.' : null)}</Mesaj>
       </div>
+
+      {pendinta && !plan && (
+        <div style={{ ...S.card, border:`1px solid ${G.yellow}66` }} data-testid="dosar-pendinta">
+          <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>Aplicare cu rezultat necunoscut, reluată</div>
+          <div style={{ fontSize:12, color:G.muted, lineHeight:1.6 }}>
+            Fișier: {pendinta.fisier || '—'} · tronson: {(tronsoane || []).find(t => t.id === pendinta.tronsonId)?.cod || pendinta.tronsonId} · motiv: „{pendinta.cerere.p_motiv}” · cheie: {pendinta.cerere.p_import_id} · trimisă: {pendinta.la ? new Date(pendinta.la).toLocaleString('ro-RO') : '—'}<br />
+            Răspunsul serverului nu a ajuns. Reîncercarea trimite exact aceeași cerere: dacă importul a trecut, serverul întoarce rezultatul lui (nu se importă de două ori); dacă nu, îl aplică acum (sau îl refuză, dacă starea s-a schimbat).
+          </div>
+          {aplicare.necunoscut && (
+            <div style={{ display:'flex', gap:10, alignItems:'center', marginTop:10 }}>
+              <button style={{ ...S.btnP, opacity: drept.scriere && !aplicare.incarc ? 1 : .5 }} disabled={!drept.scriere || aplicare.incarc} onClick={aplica} data-testid="dosar-aplica">
+                {aplicare.incarc ? 'Se aplică…' : 'Reîncearcă (aceeași cerere)'}
+              </button>
+              {!drept.scriere && <span style={{ fontSize:12, color:G.yellow }}>Reluarea cere dreptul de import pe proiect.</span>}
+            </div>
+          )}
+          <Mesaj>{aplicare.eroare}</Mesaj>
+          {aplicare.rezultat && <Mesaj c={G.green} data-testid="dosar-rezultat">✅ {aplicare.rezultat.duplicat ? 'Importul fusese deja aplicat — rezultatul lui: ' : 'Import aplicat: '}{aplicare.rezultat.numar.adaugate} noi, {aplicare.rezultat.numar.modificate} modificate, {aplicare.rezultat.numar.neschimbate} neschimbate, {aplicare.rezultat.numar.disparute} anulate (import #{aplicare.rezultat.import_id}).</Mesaj>}
+        </div>
+      )}
 
       {fisier && local && (
         <div style={S.card} data-testid="dosar-local">

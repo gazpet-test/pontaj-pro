@@ -28,13 +28,23 @@ const text = v => (gol(v) ? null : txt(v))
  */
 // după număr nu poate urma cifră, literă sau zecimală („1.5”, „1A”, „T1S108”); un punct urmat de extensie („tronson 3.xlsx”) e în regulă
 const RE_TRONSON = /(?:^|[^a-z0-9])(?:tronson(?:ul)?\s*(?:nr\.?\s*)?|tr\.?\s*|t)(\d{1,3})(?![0-9a-z]|[.,]\d)/gi
+// orice „desemnare” de tronson din text (cu sau fără număr citibil): fiecare trebuie să fie o potrivire validă, altfel textul e ambiguu
+const RE_DESEMNARE = /tronson|(?:^|[^a-z0-9])tr\.?\s*\d|(?:^|[^a-z0-9])t\d/gi
+// o listă după număr („1 / 2”, „1-2”, „1, 2”) = mai multe tronsoane
+const RE_LISTA = /^\s*[-/,;]\s*\d/
 export function tronsonDinText(v) {
   if (gol(v)) return null
   const s = txt(v)
-  const gasite = new Set()
-  for (const m of s.matchAll(RE_TRONSON)) { const n = Number(m[1]); if (n > 0) gasite.add(n) }
-  if (gasite.size === 0) return null
-  if (gasite.size > 1) return { invalid: s, tronsoane: [...gasite] }
+  const gasite = new Set(), potriviri = [...s.matchAll(RE_TRONSON)]
+  let lista = false
+  for (const m of potriviri) {
+    const n = Number(m[1]); if (n > 0) gasite.add(n)
+    if (RE_LISTA.test(s.slice(m.index + m[0].length))) lista = true
+  }
+  const desemnari = (s.match(RE_DESEMNARE) || []).length
+  if (gasite.size === 0 && !lista && desemnari === 0) return null
+  // ambiguu: mai multe numere, o listă după număr, sau desemnări care n-au dat o potrivire validă („Tronson 1 / Tronson 2A”, „Tronson 1 / 2”)
+  if (gasite.size > 1 || lista || desemnari !== potriviri.length || gasite.size === 0) return { invalid: s, tronsoane: [...gasite] }
   return [...gasite][0]
 }
 
@@ -45,8 +55,9 @@ export function tronsonDinText(v) {
 export function kmDinText(v) {
   if (gol(v)) return null
   if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
-  const s = txt(v).toUpperCase().replace(/\s+/g, '')
-  let m = s.match(/^(\d{1,4})(?:KM)?\+(\d{1,3}(?:[.,]\d{1,2})?)M?$/)
+  // fără lipirea cifrelor: spațiile sunt permise doar în jurul lui „+” și înaintea unităților („2 Km + 00 M”); „12 34” / „0+0 48.97” = necitit
+  const s = txt(v).toUpperCase()
+  let m = s.match(/^(\d{1,4})\s?(?:KM)?\s?\+\s?(\d{1,3}(?:[.,]\d{1,2})?)\s?M?$/)
   if (m) return Math.round((Number(m[1]) * 1000 + Number(m[2].replace(',', '.'))) * 100) / 100
   m = s.match(/^(\d{1,7})(?:[.,](\d{1,2}))?$/)
   if (m) return Number(`${m[1]}.${m[2] || '0'}`)
@@ -89,8 +100,12 @@ export function recunoasteFoaie(rows) {
   if (antet(rows, ANTET_DWG)) return 'centralizator_dwg'
   return null
 }
-const ANTET_INTERN = { indicativ: e => e.startsWith('indicativsudur'), serie: e => e.startsWith('serieunic'), sarja: e => e === 'sarja' || e.startsWith('sarja'), lungime: e => e.startsWith('lungime'), poanson: e => e.startsWith('poanson') }
-const ANTET_DWG = { poz: e => e === 'poz', serie: e => e.startsWith('serieunic') || e === 'serie', sarja: e => e.startsWith('sarja'), cant: e => e.startsWith('cant'), tronson: e => e === 'tronson', km: e => e === 'pozkm', sudura: e => e.startsWith('sudur') }
+// etichetele acceptate sunt EXACTE (după normalizare), cu unitatea cunoscută: „Lungime teava” / „Lungime (m)” da, „Lungime mm” nu — un antet cu altă
+// unitate sau alt sens nu e „formatul cunoscut” și foaia nu se recunoaște (refuz, nu presupunerea unității; L11 / L17)
+const ANTET_INTERN = { indicativ: e => /^indicativsudur[ai]?$/.test(e), serie: e => /^serieunic[a]?(deidentificare)?$/.test(e), sarja: e => /^sarj[ae]$/.test(e),
+  lungime: e => /^lungime(teava)?m?$/.test(e), poanson: e => /^poanson(sudor)?$/.test(e) }
+const ANTET_DWG = { poz: e => e === 'poz', serie: e => /^serieunic[a]?(deidentificare)?$/.test(e) || e === 'serie', sarja: e => /^sarj[ae]$/.test(e),
+  cant: e => /^cant(itate)?m?$/.test(e), tronson: e => e === 'tronson', km: e => e === 'pozkm', sudura: e => /^sudur[ai]?$/.test(e) }
 const antetAmbiguu = a => `antet ambiguu: ${a.ambigue.join('; ')} — fișierul nu se citește`
 
 /**
@@ -110,7 +125,8 @@ export function citesteCentralizatorIntern({ fisier, foaie, rows }) {
     if (t !== null && typeof t === 'object') ambiguu = t
     else if (t !== null) tronsoane.add(t)
   }
-  if (ambiguu || tronsoane.size > 1) probleme.push(`titlul foii numește mai multe tronsoane: ${[...new Set([...(ambiguu?.tronsoane || []), ...tronsoane])].map(t => 'T' + t).join(', ')}`)
+  if (ambiguu) probleme.push(`titlul foii nu spune fără ambiguitate tronsonul: „${ambiguu.invalid}”`)
+  else if (tronsoane.size > 1) probleme.push(`titlul foii numește mai multe tronsoane: ${[...tronsoane].map(t => 'T' + t).join(', ')}`)
   const tronson_text = !ambiguu && tronsoane.size === 1 ? 'T' + [...tronsoane][0] : null
   const randuri = [], sarite = []
   for (let i = a.rand + 1; i < rows.length; i++) {
@@ -247,10 +263,21 @@ export function construiestePayload(citire, { fisierSha256 }) {
  */
 export const AMPRENTA_RE = /^[0-9a-f]{64}$/
 const NUMAR_CHEI = ['total', 'adaugate', 'modificate', 'neschimbate', 'disparute', 'nerezolvate', 'racorduri', 'blocante']
+const obiect = x => !!x && typeof x === 'object' && !Array.isArray(x)
+const numarValid = n => obiect(n) && NUMAR_CHEI.every(k => Number.isInteger(n[k]))
 export function planAreForma(data) {
-  if (!data || typeof data !== 'object' || typeof data.aplicabil !== 'boolean' || !AMPRENTA_RE.test(String(data.amprenta ?? ''))) return false
+  if (!obiect(data) || typeof data.aplicabil !== 'boolean' || !AMPRENTA_RE.test(String(data.amprenta ?? ''))) return false
   if (!['blocante', 'avertismente', 'randuri', 'disparute'].every(k => Array.isArray(data[k]))) return false
-  return !!data.numar && typeof data.numar === 'object' && NUMAR_CHEI.every(k => Number.isInteger(data.numar[k]))
+  if (!numarValid(data.numar)) return false
+  // și ELEMENTELE listelor au forma folosită de ecran (un `null` sau un `schimbari` care nu e listă ar pica afișarea)
+  if (!data.blocante.every(b => obiect(b) && typeof b.cod === 'string') || !data.avertismente.every(a => obiect(a) && typeof a.cod === 'string')) return false
+  if (!data.disparute.every(d => obiect(d) && typeof d.cheie === 'string')) return false
+  return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && typeof r.operatie === 'string' && (r.schimbari == null || Array.isArray(r.schimbari)))
+}
+/** Răspunsul lui fn_izo_dosar_aplica (contract §3): import_id întreg, duplicat boolean, numărători întregi. Altceva = rezultat NEDOVEDIT (se reîncearcă). */
+export function aplicareAreForma(data) {
+  return obiect(data) && Number.isInteger(Number(data.import_id)) && data.import_id !== null && data.import_id !== '' && typeof data.duplicat === 'boolean'
+    && obiect(data.numar) && ['total', 'adaugate', 'modificate', 'neschimbate', 'disparute'].every(k => Number.isInteger(data.numar[k]))
 }
 
 /**
@@ -262,6 +289,11 @@ export function mapeazaEroareDosar(error, status = null) {
   if (!error) return null
   const cod = error.code ?? '', msg = String(error.message ?? '')
   let m
+  const st = Number(status ?? error.status ?? NaN)
+  // TRANSPORTUL întâi: fără HTTP sau 5xx = răspunsul nu e al funcției (gateway / timeout / cădere), oricare ar fi codul din corp → necunoscut
+  if (Number.isFinite(st) && (st === 0 || st >= 500)) {
+    return { tip: 'necunoscut', mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă importul a trecut: se reîncearcă exact aceeași cerere (aceeași cheie).' }
+  }
   if (cod === '23505' && (m = msg.match(/sursa_deja_importata:(\d+)/))) return { tip: 'sursa_dublura', id: Number(m[1]), mesaj: `Această foaie a acestui fișier a fost deja importată pe proiect (importul #${m[1]}). O schemă revizuită e alt fișier (alt conținut).` }
   if (cod === '23505' && /alt continut/.test(msg)) return { tip: 'cheie_dublura', mesaj: 'Aceeași cheie de import cu alte argumente (tronson, fișier, motiv sau previzualizare). Repetă previzualizarea pe server.' }
   if (cod === '23505') return { tip: 'dublura', mesaj: msg || 'Înregistrarea există deja.' }
@@ -271,9 +303,8 @@ export function mapeazaEroareDosar(error, status = null) {
   if (cod === '22023') return { tip: 'validare', mesaj: msg.replace(/^izo_dosar:\s*/, '') || 'Date invalide.' }
   if (cod === '25001') return { tip: 'tranzactie', mesaj: msg }
   if (cod === 'PGRST202' || cod === '42883') return { tip: 'lipsa_rpc', mesaj: 'Funcțiile importului din dosar nu există încă pe server (migrarea 20270117a nu e aplicată).' }
-  const st = Number(status ?? error.status ?? NaN)
   if (Number.isFinite(st) && st >= 400 && st < 500) return { tip: 'alta', mesaj: msg || `Serverul a refuzat cererea (HTTP ${st}).` }
-  if (!Number.isFinite(st) || st === 0 || st >= 500 || (!cod && /failed to fetch|network|timeout|aborted/i.test(msg))) {
+  if (!Number.isFinite(st) && (!cod || /failed to fetch|network|timeout|aborted/i.test(msg))) {
     return { tip: 'necunoscut', mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă importul a trecut: se reîncearcă exact aceeași cerere (aceeași cheie).' }
   }
   return { tip: 'alta', mesaj: msg || 'Eroare necunoscută.' }
