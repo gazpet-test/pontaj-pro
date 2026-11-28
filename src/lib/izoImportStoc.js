@@ -27,7 +27,8 @@ export const FOI = {
 }
 
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
-const num = v => {
+// numărul dintr-o celulă: număr Excel sau text RO / EN („12,37”, „12.37”); altceva = null (folosit și de cititorul sudurilor din dosar)
+export const num = v => {
   if (v === null || v === undefined || v === '') return null
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
   const n = Number(String(v).replace(/\s/g, '').replace(',', '.'))
