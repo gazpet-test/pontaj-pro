@@ -1,0 +1,664 @@
+// Proba LOCALĂ a migrării 20270117a (CTC S1: sudurile din dosar în izo_suduri) pe PGlite — NU atinge nicio bază reală.
+// Baza: schema falsă supabase/tests/20270117a_izometrie_suduri_dosar_schelet.sql (rolurile Supabase + E4b, auth.uid(), tabelele citite cu tipurile din
+//   producție, blocurile VERBATIM: izo_suduri + garda E4b (20261109b), fn_izo_uid / fn_izo_citire (20261102a), lanțul de drept 20261209a, fn_sud_*
+//   (20270114a), stub-urile porților). Migrarea rulează ca runnerul: plafonul 15000 (sesiune, extins) + marcajele prologului + PAȘII REALI L15 v2
+//   (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin din scripts/livrare_mesaj.sh); revenirea cu plafonul 2000, fără amprenta globală.
+// 0. validatorul runnerului, fișiere LF fără BOM, paritatea textuală a blocurilor copiate și amprentele md5 din migrare, detectorul porților.
+// 1. refuzurile migrării (marcaj, plafon, pasul L15, porți roșii, reaplicare, coloană cu alt tip, funcție de drept / gardă E4b schimbată, FORCE RLS, rol lipsă).
+// 2. livrarea L15 v2: manifestul generat = lista revizuită supabase/tests/20270117a_izometrie_suduri_dosar.l15.obiecte.tsv (--scrie-obiecte o rescrie);
+//    GLOBAL greșit / manifest incomplet = refuzul runnerului; livrarea aprobată + garda finală; dry-run-ul de pe clonă rulează aici și nu lasă nimic.
+// 3. COMPORTAMENT (valorile așteptate scrise de mână din docs/ctc/S1_IMPORT_SUDURI_DOSAR.md, L25), ca authenticated cu JWT-ul fiecărui cont sintetic:
+//    dreptul, validările planului, aplicarea (idempotență, aceeași sursă, reimport cu diff + istoric), citirile, fluxul de teren E4b neatins, gărzile.
+// 4. revenirea: aplicare → revenire → reaplicare; revenirea cu date / obiect lipsă sau în plus / porți roșii = refuz, nimic schimbat.
+// 5. MUTANȚI: comportamentali (postcondițiile scoase: verificările de la 3 trebuie să-i prindă), structurali (postcondițiile îi prind), pe gărzi.
+// Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): npm install --no-save @electric-sql/pglite && node scripts/pglite/test_izometrie_suduri_dosar_local.mjs
+//   (--scrie-obiecte rescrie lista revizuită L15 din manifestul generat; PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite> pentru o instalare în afara repo-ului)
+import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { dirname, resolve, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const PGLITE_DIR = process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR) : (existsSync(join(ROOT, '.tmp/pglite/node_modules/@electric-sql/pglite')) ? join(ROOT, '.tmp/pglite') : ROOT)
+const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
+const TMP = mkdtempSync(join(tmpdir(), 'dosar_'))
+const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
+const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
+const sha = s => createHash('sha256').update(s).digest('hex')
+const NUME = '20270117a_izometrie_suduri_dosar', NUME_REV = NUME + '_ROLLBACK'
+const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
+const F_DRY = `supabase/tests/${NUME}_dryrun.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`, F_SCHELET = `supabase/tests/${NUME}_schelet.sql`
+const F_FIXTURI = 'scripts/pglite/fixturi/executie_constrangeri_productie.sql'
+const arg = n => { const i = process.argv.indexOf(n); return i > 0 ? readFileSync(process.argv[i + 1], 'utf8').replace(/\r/g, '') : null }
+const MIG = arg('--mig') ?? citeste(F_MIG), REV = arg('--rev') ?? citeste(F_REV), DRY = citeste(F_DRY), SCHELET = citeste(F_SCHELET), FIXTURI = citeste(F_FIXTURI)
+
+let esec = 0, nrOk = 0
+const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
+const aplica = (text, lista) => {
+  let t = text
+  for (const [din, in_] of lista) {
+    const n = t.split(din).length - 1
+    if (n !== 1) throw new Error(`mutantul găsește textul de ${n} ori (cerut 1): ` + din.slice(0, 100))
+    t = t.split(din).join(in_)
+  }
+  return t
+}
+
+// ── uneltele runnerului (aceleași funcții ca livrare_migrare.sh) ──
+const gen = (...a) => execFileSync('bash', [join(ROOT, 'scripts/livrare_amprenta_gen.sh'), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+const validator = (fisier, ...opt) => {
+  try {
+    const o = execFileSync('bash', ['-c', 'exec python3 "$@"', '_', join(ROOT, 'scripts/livrare_validator.py'), fisier, 'reg_0123456789abcdef', ...opt],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    return { ok: true, out: o.trim() }
+  } catch (e) { return { ok: false, out: String(e.stderr || e.message).trim() } }
+}
+const PLAFON_LIVRARE = Number(execFileSync('bash', ['-c', '. "$1"; printf %s "$AG_PLAFON_EXTINS_MS"', '_', join(ROOT, 'scripts/livrare_amprenta.sh')], { encoding: 'utf8' }))
+const PLAFON_REVENIRE = 2000
+const garda = (nume, plafon, final) => execFileSync('bash', ['-c', '. "$1"; lm_fin "$2" "$3" "$4" lock', '_', join(ROOT, 'scripts/livrare_mesaj.sh'), nume, String(plafon), final], { encoding: 'utf8' })
+
+// ── conturile (sintetice) și datele ──
+const U = { OWNER: '00000000-0000-4000-8000-0000000000d1', MPA: '00000000-0000-4000-8000-0000000000d2', MPB: '00000000-0000-4000-8000-0000000000d3',
+  EXE: '00000000-0000-4000-8000-0000000000d4', NOMOD: '00000000-0000-4000-8000-0000000000d6', RSTR: '00000000-0000-4000-8000-0000000000d7' }
+// proiectele: A (MP = MPA; T1 cu un pachet de 5 țevi + o țeavă pe T2; o bucată în stoc), B (MP = MPB). EXE: editor executie cu atribuire izo pe A (citește).
+// RSTR: MP-ul lui A? nu — un cont RESTRÂNS (20261209a) la B ca viewer, fără drept pe A.
+const PA = 101, PB = 102, TA1 = 1201, TA2 = 1202, TB1 = 2201, KA1 = 5001, KA2 = 5002
+const SEED = `
+INSERT INTO public.employees (id, name) VALUES (9001, 'MP UNU'), (9002, 'MP DOI');
+INSERT INTO public.profiles (id, name, is_owner, employee_id) VALUES ('${U.OWNER}', 'OWNER', true, NULL), ('${U.MPA}', 'MPA', false, 9001), ('${U.MPB}', 'MPB', false, 9002),
+  ('${U.EXE}', 'EXE', false, NULL), ('${U.NOMOD}', 'NOMOD', false, NULL), ('${U.RSTR}', 'RSTR', false, NULL);
+INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${U.EXE}', 'executie', 'editor'), ('${U.RSTR}', 'executie', 'editor'), ('${U.NOMOD}', 'logistica', 'admin');
+INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (${PA}, 'TEST-A', 'Proiect A', 9001), (${PB}, 'TEST-B', 'Proiect B', 9002);
+INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('${U.RSTR}', ${PB}, 'viewer');
+INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) VALUES (${TA1}, ${PA}, 'T1', 0, 2000), (${TA2}, ${PA}, 'T2', 2000, 5000), (${TB1}, ${PB}, 'TR1', 0, 1000);
+INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full) VALUES (${KA1}, ${PA}, ${TA1}, 'PL-A1'), (${KA2}, ${PA}, ${TA2}, 'PL-A2');
+INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, poz_km_m, sudura_cod) VALUES
+  (${KA1}, 1, 'teava', '254CA00001', 'SA00001', 12.37, 48, 'T1S108'), (${KA1}, 2, 'teava', '254CA00002', 'SA00001', 12.33, 61, 'T1S107'),
+  (${KA1}, 3, 'teava', '254CA00003', 'SA00002', 12.30, 73, 'T1S999'), (${KA1}, 4, 'teava', '254CA00009', 'SA00002', 12.30, 85, 'T1S105'),
+  (${KA1}, 5, 'teava', '254CA00007', 'SA00002', 12.30, 98, 'T1S102'), (${KA2}, 1, 'teava', '254CA00007', 'SA00002', 12.30, 2010, 'T2S1');
+INSERT INTO public.magazie_bucati (proiect_id, serie, sarja, provenienta, stare, tip_cod) VALUES (${PA}, '254CA00004', 'SA00003', 'beneficiar', 'pe_tronson', 'teava');
+INSERT INTO public.izo_atribuiri (proiect_id, profile_id, rol, acordat_de, motiv) VALUES (${PA}, '${U.EXE}', 'inginer_izometrie', 'proba', 'proba PGlite');
+INSERT INTO public.izo_preverificari (id, uid, proiect_id, tronson_id, autor_profile_id, dispozitiv_id) OVERRIDING SYSTEM VALUE VALUES (7001, gen_random_uuid(), ${PA}, ${TA1}, '${U.MPA}', gen_random_uuid());
+INSERT INTO public.izo_declaratii (id, uid, preverificare_id, proiect_id, tronson_id, tip, stare, declarat_de, declarat_de_angajat, dispozitiv_id, ultimul_op_id, identificare, data_montaj) OVERRIDING SYSTEM VALUE
+  VALUES (8001, gen_random_uuid(), 7001, ${PA}, ${TA1}, 'montaj', 'ciorna', '${U.MPA}', 9001, gen_random_uuid(), gen_random_uuid(), 'nerezolvata', '2026-11-01');`
+async function bazaNoua() {
+  const db = await PGlite.create()
+  await db.exec(SCHELET)
+  await db.exec(SEED)
+  return db
+}
+
+// Livrarea migrării ca runnerul (tiparul 20270114a): plafonul de sesiune ÎNAINTE de BEGIN, marcajele prologului, pasul „înainte” REAL
+// (aprobat sau „-”), opțional pasul „după” (manifest „-” = generatorul de manifest) și instrucțiunea finală.
+async function livreaza(db, text, { nume = NUME, plafon = PLAFON_LIVRARE, marcajPlafon = plafon, ag = true, marcaj = true, aprobat = '-', manifest = null, final = 'COMMIT' } = {}) {
+  await db.exec(plafon === null ? 'RESET transaction_timeout' : `SET transaction_timeout = ${plafon}`)
+  const T = randomBytes(8).toString('hex')
+  const prolog = [marcaj ? `SELECT set_config('gazpet.livrare_migrare', '${nume}:' || txid_current(), true);` : '',
+    marcajPlafon === null ? '' : `SELECT set_config('gazpet.plafon_tranzactie', '${marcajPlafon}:' || txid_current(), true);`].join('\n')
+  const ina = ag ? gen('inainte', T, aprobat) : ''
+  const dupa = ag && manifest !== null ? gen('dupa', T, aprobat, manifest) : ''
+  const note = []
+  try {
+    await db.exec(`BEGIN ISOLATION LEVEL READ COMMITTED;\n${prolog}`)
+    await db.exec(`${ina}\n${text}\n;\n${dupa}`, { onNotice: n => note.push(n.message) })
+    await db.exec(final, { onNotice: n => note.push(n.message) })
+    return { ok: true, note }
+  } catch (e) {
+    try { await db.exec('ROLLBACK') } catch { /* închisă */ }
+    return { ok: false, eroare: String(e.message), note }
+  } finally { await db.exec('RESET transaction_timeout') }
+}
+const revino = (db, text = REV, o = {}) => livreaza(db, text, { nume: NUME_REV, plafon: PLAFON_REVENIRE, ag: false, ...o })
+
+// starea obiectelor (pentru „nimic schimbat”): relațiile public, coloanele izo_suduri, funcțiile (corp, ACL, DEFINER, owner), politicile, trigger-ele, rândurile
+const stare = async db => {
+  const s = (await db.query(`SELECT
+    (SELECT string_agg(c.relname::text || ':' || c.relkind::text || ':' || coalesce(c.relacl::text, '-') || ':' || c.relrowsecurity::text, ',' ORDER BY c.relname)
+       FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace) AS rel,
+    (SELECT string_agg(a.attname::text || ':' || a.atttypid::text || ':' || a.attnotnull::text || ':' || coalesce(a.attacl::text, '-'), ',' ORDER BY a.attnum)
+       FROM pg_attribute a WHERE a.attrelid = 'public.izo_suduri'::regclass AND a.attnum > 0 AND NOT a.attisdropped) AS col,
+    (SELECT string_agg(p.oid::regprocedure::text || ':' || md5(p.prosrc) || ':' || coalesce(p.proacl::text, '-') || ':' || p.prosecdef::text || ':' || pg_get_userbyid(p.proowner), ',' ORDER BY p.oid::regprocedure::text)
+       FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace) AS fn,
+    (SELECT string_agg(p.polrelid::regclass::text || '.' || p.polname::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'),
+       ',' ORDER BY p.polrelid::regclass::text, p.polname) FROM pg_policy p) AS pol,
+    (SELECT string_agg(g.tgrelid::regclass::text || '.' || g.tgname::text || ':' || g.tgenabled::text, ',' ORDER BY g.tgrelid::regclass::text, g.tgname::text) FROM pg_trigger g WHERE NOT g.tgisinternal) AS trg,
+    (SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname::text || ':' || pg_get_constraintdef(k.oid), ',' ORDER BY k.conrelid::regclass::text, k.conname::text) FROM pg_constraint k WHERE k.connamespace = 'public'::regnamespace AND k.conrelid <> 0) AS con,
+    (SELECT string_agg(n.nspname::text || ':' || coalesce(n.nspacl::text, '-'), ',') FROM pg_namespace n WHERE n.nspname = 'public') AS sch,
+    (SELECT count(*)::int FROM public.izo_suduri) AS suduri`)).rows[0]
+  for (const t of ['izo_dosar_importuri', 'izo_dosar_suduri', 'izo_dosar_istoric']) {
+    const e = (await db.query(`SELECT to_regclass('public.${t}') IS NOT NULL AS e`)).rows[0].e
+    s[t] = e ? (await db.query(`SELECT count(*)::int AS n FROM public.${t}`)).rows[0].n : 'LIPSA'
+  }
+  return s
+}
+const dosarOk = async db => (await db.query(`SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname LIKE 'izo\\_dosar\\_%' AND relkind = 'r')::int AS t,
+  (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_izo\\_dosar\\_%')::int AS f,
+  (SELECT count(*) FROM pg_policy WHERE polname LIKE 'izo\\_dosar\\_%')::int AS p,
+  (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'izo_suduri' AND column_name IN ('sursa', 'dosar_import_id', 'km_m'))::int AS c`)).rows[0]
+
+// ── rularea ca un cont / rol: JWT-ul ca PostgREST, AMBELE surse; implicit ROLLBACK, cu { commit: true } rămâne; secvențial (aceeași conexiune) ──
+const jwt = (uid, rol) => uid ? `SELECT set_config('request.jwt.claim.sub', '${uid}', true); SELECT set_config('request.jwt.claims', '{"sub": "${uid}", "role": "${rol}"}', true);`
+  : `SELECT set_config('request.jwt.claim.sub', '', true); SELECT set_config('request.jwt.claims', '{"role": "${rol}"}', true);`
+async function ca(db, cont, sql, params = [], { rol = 'authenticated', commit = false, pre = '' } = {}) {
+  const uid = cont ? U[cont] : null
+  // `pre` rulează ca postgres, ÎNAINTEA schimbării rolului (pregătiri administrative ale scenariului, anulate la ROLLBACK)
+  await db.exec(`BEGIN; ${pre} SET LOCAL ROLE ${rol}; ${jwt(uid, rol)}`)
+  try {
+    // identitatea: rolurile API cu JWT-ul lor și fără BYPASSRLS; rolurile E4b (fără drept pe schema auth) doar current_user
+    const api = rol === 'authenticated' || rol === 'anon'
+    const id = (await db.query(api ? `SELECT current_user AS u, auth.uid()::text AS uid, (SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user) AS bypass`
+      : `SELECT current_user AS u, NULL::text AS uid, (SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user) AS bypass`)).rows[0]
+    if (id.u !== rol || (api && (uid ? id.uid !== uid : id.uid !== null)) || id.bypass) throw new Error('identitate greșită: ' + JSON.stringify(id))
+    const r = await db.query(sql, params)
+    await db.exec(commit ? 'COMMIT' : 'ROLLBACK'); return { rows: r.rows, afectate: r.affectedRows ?? null }
+  } catch (e) { await db.exec('ROLLBACK'); return { code: e.code ?? 'JS', message: e.message } }
+}
+// ca postgres direct (sesiune administrativă, fără JWT): pentru gărzile care trebuie să refuze și superuserul; ROLLBACK la final
+async function caPostgres(db, sql) {
+  await db.exec('BEGIN')
+  try { const r = await db.query(sql); await db.exec('ROLLBACK'); return { rows: r.rows, afectate: r.affectedRows ?? null } }
+  catch (e) { await db.exec('ROLLBACK'); return { code: e.code ?? 'JS', message: e.message } }
+}
+// compararea obiectelor indiferent de ordinea cheilor (jsonb le sortează după lungime)
+const egal = (a, b) => JSON.stringify(Object.keys(a || {}).sort().map(k => [k, a[k]])) === JSON.stringify(Object.keys(b || {}).sort().map(k => [k, b[k]]))
+// ștampilele porților (stub-urile din schelet) refăcute după o schimbare de scenariu, ca porțile să fie verzi și să se vadă GARDA proprie a migrării
+const RESTAMP = `DO $s$ BEGIN
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
+END $s$;`
+const q = async (db, sql, params = []) => (await db.query(sql, params)).rows
+// payload-ul (date sintetice, doar coduri)
+const rand = (r, indicativ, serie, extra = {}) => ({ rand: r, indicativ, serie, sarja: 'SA00001', lungime_m: 12.37, poanson: 'PAA;WGP/AGSL;DIF', km_m: null, data_sudura: null, ...extra })
+const payload = (shaSursa, tronsonText, randuri, extra = {}) => ({ format: 'centralizator_dwg', fisier: 'fixture_t1.xlsx', foaie: 'CENTRALIZATOR', fisier_sha256: sha(shaSursa), tronson_text: tronsonText, randuri, ...extra })
+const P1 = payload('f1', 'T1', [
+  rand(14, 'T1S108', '254CA00001', { km_m: 48.97 }), rand(15, 'T1S107', '254CA00002', { km_m: 61.36 }), rand(16, 'T1S106R', '254CA00003', { km_m: 73.66 }),
+  rand(17, 'T1S105', '254CA00004', { km_m: 86.02 }), rand(18, 'T1S104', '254CA00005'), rand(19, 'T1S103', null), rand(20, 'T1S102', '254CA00007'), rand(21, 'T2S223', '254CA00006')])
+const P2 = payload('f2', 'T1', [P1.randuri[0], { ...P1.randuri[1], poanson: 'ALT;ECHIPA' }, P1.randuri[2], P1.randuri[3], rand(22, 'T1S101', '254CA00009')])
+const plan = (db, c, p, t, pl) => ca(db, c, 'SELECT public.fn_izo_dosar_plan($1::bigint, $2::bigint, $3::jsonb) AS p', [p, t, JSON.stringify(pl)])
+const aplicaRpc = (db, c, p, t, cheie, pl, motiv) => ca(db, c, 'SELECT public.fn_izo_dosar_aplica($1::bigint, $2::bigint, $3, $4::jsonb, $5) AS r', [p, t, cheie, JSON.stringify(pl), motiv], { commit: true })
+const codurile = (v, k) => (v?.[k] || []).map(x => x.cod + (x.rand ? '@' + x.rand : '')).sort().join(',')
+
+// ── COMPORTAMENTUL (după migrare): lista abaterilor (goală = bine). Valorile așteptate vin din contract (docs/ctc/S1_IMPORT_SUDURI_DOSAR.md), scrise de mână (L25). ──
+async function verifica(db) {
+  const ab = []
+  try { await verificaPasi(db, ab) } catch (e) { ab.push('excepție în verificări: ' + String(e.message).slice(0, 200)) }
+  return ab
+}
+async function verificaPasi(db, ab) {
+  const asteapta = (cond, msg, r) => { if (!cond) ab.push(msg + (r === undefined ? '' : ': ' + JSON.stringify(r).slice(0, 240))) }
+  let r
+  // (a) dreptul planului: MP-ul proiectului și owner-ul; editorul executie (cu atribuire izo), MP-ul altui proiect, fără modul, restrâns = 42501
+  for (const c of ['EXE', 'MPB', 'NOMOD', 'RSTR']) { r = await plan(db, c, PA, TA1, P1); asteapta(r.code === '42501', `${c}: planul pe A = 42501`, r) }
+  r = await plan(db, null, PA, TA1, P1, { rol: 'anon' }); asteapta(r.code === '42501', 'anon: fără EXECUTE pe plan', r)
+  r = await plan(db, 'MPA', PA, TB1, P1); asteapta(r.code === '22023', 'tronsonul altui proiect = 22023', r)
+  r = await plan(db, 'MPB', PB, TB1, payload('fb', 'TR1', [rand(1, 'T1S1', null)])); asteapta(!r.code && r.rows[0].p.aplicabil === true, 'MPB planifică pe B / TR1', r)
+  // (b) planul MPA pe T1: numărători, legături, avertismente, cheile (scrise de mână din contract)
+  r = await plan(db, 'MPA', PA, TA1, P1)
+  const v = r.rows?.[0]?.p
+  asteapta(v?.aplicabil === true && egal(v.numar, { total: 7, adaugate: 7, blocante: 0, disparute: 0, racorduri: 1, modificate: 0, nerezolvate: 2, neschimbate: 0 }), 'planul: 7 suduri adăugate, 1 racord, 2 nerezolvate', v?.numar)
+  asteapta(v && v.randuri.map(x => `${x.cheie}:${x.legatura}:${x.refacuta}:${x.operatie}`).join(',') ===
+    'T1S108:teava:false:adaugata,T1S107:teava:false:adaugata,T1S106:teava:true:adaugata,T1S105:bucata:false:adaugata,T1S104:nerezolvata:false:adaugata,T1S103:fara_serie:false:adaugata,T1S102:teava:false:adaugata',
+    'legăturile: țeavă (pachet, inclusiv seria dublată pe alt tronson → același tronson), bucată din stoc, nerezolvată, fără serie; R = remediere scoasă din cheie', v?.randuri?.map(x => `${x.cheie}:${x.legatura}:${x.refacuta}`))
+  asteapta(v && codurile(v, 'avertismente') === 'cod_diferit_pachet@16,racord_alt_tronson@21', 'avertismentele: codul pachetului diferă la T1S106 (T1S999), racordul T2S223 sărit', v?.avertismente)
+  asteapta(v && v.randuri[0].teava_id != null && v.randuri[0].cod_pachet === 'T1S108' && v.randuri[3].bucata_id != null && v.randuri[3].teava_id == null, 'referințele la țeavă / bucată sunt completate', v?.randuri?.slice(0, 4))
+  // (c) validările (spec §5.1 / §5.7 + contract)
+  r = await plan(db, 'MPA', PA, TA1, { ...P1, tronson_text: 'T2' }); asteapta(r.rows?.[0]?.p.aplicabil === false && codurile(r.rows[0].p, 'blocante') === 'tronson_fisier_diferit', 'foaia altui tronson (T2) = blocant', r)
+  r = await plan(db, 'MPA', PA, TA1, { ...P1, tronson_text: 'Tronson 1' }); asteapta(r.rows?.[0]?.p.aplicabil === false && codurile(r.rows[0].p, 'blocante') === 'tronson_fisier_lipsa', 'tronsonul în altă formă decât T<n> / TR<n> = necitit (cititorul îl normalizează)', r)
+  r = await plan(db, 'MPA', PA, TA1, { ...P1, tronson_text: null }); asteapta(r.rows?.[0]?.p.aplicabil === false && codurile(r.rows[0].p, 'blocante') === 'tronson_fisier_lipsa', 'tronsonul lipsă din fișier = blocant', r)
+  r = await plan(db, 'MPA', PA, TA1, payload('fd', 'T1', [rand(1, 'T1S5', '254CA00001'), rand(2, 'T1S5R', '254CA00002')])); asteapta(r.rows?.[0]?.p.aplicabil === false && codurile(r.rows[0].p, 'blocante') === 'indicativ_dublat@2', 'T1S5 și T1S5R = aceeași identitate = blocant', r)
+  r = await plan(db, 'MPA', PA, TA1, payload('fe', 'T1', [rand(1, 'T2S1', null), rand(2, 'T2S2', null), rand(3, 'T2S3', null)])); asteapta(r.rows?.[0]?.p.aplicabil === false && /foaie_alt_tronson/.test(codurile(r.rows[0].p, 'blocante')), '3 indicative ale altui tronson = blocant (foaia copiată)', r)
+  r = await plan(db, 'MPA', PA, TA1, payload('ff', 'T1', [rand(1, 'T1S??', null)])); asteapta(r.rows?.[0]?.p.aplicabil === false && codurile(r.rows[0].p, 'blocante') === 'indicativ_necitit@1', 'indicativ necitit = blocant', r)
+  for (const [de, pl, cod] of [
+    ['indicativ număr', payload('fg', 'T1', [{ rand: 1, indicativ: 108 }]), '22023'], ['rând fără rand', payload('fg', 'T1', [{ indicativ: 'T1S1' }]), '22023'],
+    ['km cu 3 zecimale', payload('fg', 'T1', [rand(1, 'T1S1', null, { km_m: 48.975 })]), '22023'], ['km negativ', payload('fg', 'T1', [rand(1, 'T1S1', null, { km_m: -1 })]), '22023'],
+    ['lungime text', payload('fg', 'T1', [rand(1, 'T1S1', null, { lungime_m: '12,37' })]), '22023'], ['data în viitor', payload('fg', 'T1', [rand(1, 'T1S1', null, { data_sudura: '2099-01-01' })]), '22023'],
+    ['data în alt format', payload('fg', 'T1', [rand(1, 'T1S1', null, { data_sudura: '01.11.2026' })]), '22023'], ['sha invalid', payload('fg', 'T1', [rand(1, 'T1S1', null)], { fisier_sha256: 'abc' }), '22023'],
+    ['format necunoscut', payload('fg', 'T1', [rand(1, 'T1S1', null)], { format: 'xlsx' }), '22023'], ['rânduri goale', payload('fg', 'T1', []), '22023'],
+    ['peste 5000 de rânduri', payload('fg', 'T1', Array.from({ length: 5001 }, (_, i) => rand(i + 1, 'T1S' + (i + 1), null))), '22023'],
+    ['poanson peste 200', payload('fg', 'T1', [rand(1, 'T1S1', null, { poanson: 'P'.repeat(201) })]), '22023'], ['payload listă', [1], '22023']]) {
+    r = await plan(db, 'MPA', PA, TA1, pl); asteapta(r.code === cod, `plan: ${de} = ${cod} (refuz, nu coerciție)`, r)
+  }
+  // (d) aplicarea: refuzuri fără scriere, apoi importul inițial
+  const apl = (c, cheie, pl, motiv = 'import initial din dosar') => aplicaRpc(db, c, PA, TA1, cheie, pl, motiv)
+  r = await apl('MPA', 'imp-0', P1, ''); asteapta(r.code === '22023', 'motiv lipsă = 22023', r)
+  r = await apl('MPA', 'x', P1); asteapta(r.code === '22023', 'import_id invalid = 22023', r)
+  r = await apl('MPA', 'imp-x', { ...P1, tronson_text: 'T2' }); asteapta(r.code === '22023' && /blocante/.test(r.message), 'aplicarea cu blocante = 22023, nimic scris', r)
+  for (const c of ['EXE', 'MPB', 'NOMOD', 'RSTR']) { r = await apl(c, 'imp-' + c, P1); asteapta(r.code === '42501', `${c}: aplicarea pe A = 42501`, r) }
+  r = await q(db, `SELECT (SELECT count(*)::int FROM public.izo_dosar_importuri) AS i, (SELECT count(*)::int FROM public.izo_suduri WHERE sursa IS NOT NULL) AS s`)
+  asteapta(r[0].i === 0 && r[0].s === 0, 'după refuzuri: nimic scris', r)
+  r = await apl('MPA', 'imp-1', P1); asteapta(!r.code && r.rows[0].r.duplicat === false && r.rows[0].r.numar.adaugate === 7 && r.rows[0].r.numar.nerezolvate === 2, 'MPA aplică importul inițial: 7 adăugate', r)
+  const imp1 = Number(r.rows?.[0]?.r?.import_id)
+  r = await apl('MPA', 'imp-1', P1); asteapta(!r.code && r.rows[0].r.duplicat === true && Number(r.rows[0].r.import_id) === imp1, 'aceeași cheie + același conținut = duplicat (rezultatul anterior)', r)
+  r = await apl('MPA', 'imp-1', { ...P1, foaie: 'ALTA' }); asteapta(r.code === '23505' && /alt continut/.test(r.message), 'aceeași cheie + alt conținut = 23505', r)
+  r = await apl('MPA', 'imp-2', P1, 'aceeasi sursa'); asteapta(r.code === '23505' && new RegExp(`sursa_deja_importata:${imp1}$`).test(r.message), 'aceeași sursă (sha256) = 23505 cu id-ul importului', r)
+  r = await q(db, `SELECT nr, sufix, stare, sursa, tip_sudura, declaratie_id, data_sudura, km_m::text AS km, poanson, dosar_import_id::int AS imp FROM public.izo_suduri WHERE tronson_id = ${TA1} ORDER BY nr`)
+  asteapta(r.length === 7 && r.every(x => x.stare === 'aprobata' && x.sursa === 'dosar' && x.tip_sudura === 'linie' && x.declaratie_id === null && x.data_sudura === null && x.imp === imp1)
+    && r.map(x => `${x.nr}${x.sufix}:${x.km ?? '-'}`).join(',') === '102:-,103:-,104:-,105:86.02,106:73.66,107:61.36,108:48.97',
+  'sudurile dosar: aprobate, sursa dosar, fără declarație / dată (marcaj), km din POZ. KM, legate de import', r.map(x => `${x.nr}:${x.stare}:${x.sursa}:${x.km}`))
+  r = await q(db, `SELECT d.legatura, d.refacuta, d.rand, d.indicativ_brut, (d.teava_id IS NOT NULL) AS t, (d.bucata_id IS NOT NULL) AS b FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = ${TA1} ORDER BY s.nr`)
+  asteapta(r.map(x => `${x.legatura}:${x.refacuta}:${x.t}:${x.b}`).join(',') === 'teava:false:true:false,fara_serie:false:false:false,nerezolvata:false:false:false,bucata:false:false:true,teava:true:true:false,teava:false:true:false,teava:false:true:false'
+    && r[4].indicativ_brut === 'T1S106R' && r[4].rand === 16, 'proveniența: legăturile, refacerea, rândul și indicativul brut', r)
+  r = await q(db, `SELECT operatie, count(*)::int AS n FROM public.izo_dosar_istoric WHERE import_id = $1 GROUP BY 1`, [imp1]); asteapta(r.length === 1 && r[0].operatie === 'adaugata' && r[0].n === 7, 'istoricul: 7 adăugate', r)
+  r = await q(db, `SELECT format, fisier, foaie, n_randuri, motiv, creat_de::text AS de, rezultat->'numar'->>'adaugate' AS a, stare FROM public.izo_dosar_importuri WHERE id = $1`, [imp1])
+  asteapta(r[0]?.format === 'centralizator_dwg' && r[0].n_randuri === 8 && r[0].motiv === 'import initial din dosar' && r[0].de === U.MPA && r[0].a === '7' && r[0].stare === 'aplicat', 'importul: autorul = serverul, rezultatul păstrat', r)
+  // (e) reimportul: diff + istoric + motiv
+  r = await plan(db, 'MPA', PA, TA1, P2)
+  const v2 = r.rows?.[0]?.p
+  asteapta(v2 && egal(v2.numar, { total: 5, adaugate: 1, blocante: 0, disparute: 3, racorduri: 0, modificate: 1, nerezolvate: 0, neschimbate: 3 })
+    && v2.randuri.map(x => `${x.cheie}:${x.operatie}:${(x.schimbari || []).join('/')}`).join(',') === 'T1S108:neschimbata:,T1S107:modificata:poanson,T1S106:neschimbata:,T1S105:neschimbata:,T1S101:adaugata:'
+    && v2.disparute.map(x => x.cheie).join(',') === 'T1S102,T1S103,T1S104', 'planul reimportului: 1 adăugată, 1 modificată (poanson), 3 neschimbate, 3 dispărute', v2 && { numar: v2.numar, disp: v2.disparute })
+  r = await apl('MPA', 'imp-3', P2, 'schema revizuita rev.2'); asteapta(!r.code && egal(r.rows[0].r.numar, { total: 5, adaugate: 1, modificate: 1, neschimbate: 3, disparute: 3, nerezolvate: 0, racorduri: 0 }), 'aplicarea reimportului', r)
+  const imp3 = Number(r.rows?.[0]?.r?.import_id)
+  r = await q(db, `SELECT nr, stare, poanson, dosar_import_id::int AS imp FROM public.izo_suduri WHERE tronson_id = ${TA1} ORDER BY nr`)
+  asteapta(r.map(x => `${x.nr}:${x.stare}:${x.poanson}:${x.imp === imp3 ? 'nou' : 'vechi'}`).join(',') ===
+    `101:aprobata:PAA;WGP/AGSL;DIF:nou,102:anulata:PAA;WGP/AGSL;DIF:nou,103:anulata:PAA;WGP/AGSL;DIF:nou,104:anulata:PAA;WGP/AGSL;DIF:nou,105:aprobata:PAA;WGP/AGSL;DIF:vechi,106:aprobata:PAA;WGP/AGSL;DIF:vechi,107:aprobata:ALT;ECHIPA:nou,108:aprobata:PAA;WGP/AGSL;DIF:vechi`,
+  'după reimport: dispărutele anulate (nu șterse), modificata cu poansonul nou, neschimbatele neatinse (importul vechi)', r)
+  r = await q(db, `SELECT operatie, count(*)::int AS n, min(motiv) AS m FROM public.izo_dosar_istoric WHERE import_id = $1 GROUP BY 1 ORDER BY 1`, [imp3])
+  asteapta(JSON.stringify(r) === JSON.stringify([{ operatie: 'adaugata', n: 1, m: 'schema revizuita rev.2' }, { operatie: 'disparuta', n: 3, m: 'schema revizuita rev.2' }, { operatie: 'modificata', n: 1, m: 'schema revizuita rev.2' }]), 'istoricul reimportului cu motivul', r)
+  r = await q(db, `SELECT (inainte->>'poanson') AS a, (dupa->>'poanson') AS b FROM public.izo_dosar_istoric WHERE import_id = $1 AND operatie = 'modificata'`, [imp3])
+  asteapta(r[0]?.a === 'PAA;WGP/AGSL;DIF' && r[0]?.b === 'ALT;ECHIPA', 'imaginea dinainte / după la modificare', r)
+  // o sudură dispărută reapare într-un import ulterior = rând nou (cea anulată rămâne istoric)
+  const P3 = payload('f3', 'T1', [...P2.randuri, rand(23, 'T1S102', '254CA00007')])
+  r = await apl('MPA', 'imp-4', P3, 'reaparuta'); asteapta(!r.code && r.rows[0].r.numar.adaugate === 1 && r.rows[0].r.numar.disparute === 0, 'reapariția unei suduri anulate = adăugată din nou', r)
+  r = await q(db, `SELECT count(*)::int AS n, count(*) FILTER (WHERE stare = 'anulata')::int AS a FROM public.izo_suduri WHERE tronson_id = ${TA1} AND nr = 102`); asteapta(r[0].n === 2 && r[0].a === 1, 'T1S102: rândul anulat + rândul nou', r)
+  // (f) citirile: owner și atribuirea izo (EXE) văd; MP fără atribuire, MP-ul lui B, fără modul, restrâns = nimic (ca izo_suduri, fn_izo_citire)
+  const VEDE = { OWNER: [9, 3, 9, 13], EXE: [9, 3, 9, 13], MPA: [0, 0, 0, 0], MPB: [0, 0, 0, 0], NOMOD: [0, 0, 0, 0], RSTR: [0, 0, 0, 0] }
+  for (const [c, a] of Object.entries(VEDE)) {
+    r = await ca(db, c, `SELECT (SELECT count(*)::int FROM public.izo_suduri) AS s, (SELECT count(*)::int FROM public.izo_dosar_importuri) AS i, (SELECT count(*)::int FROM public.izo_dosar_suduri) AS d, (SELECT count(*)::int FROM public.izo_dosar_istoric) AS h`)
+    asteapta(r.rows && [r.rows[0].s, r.rows[0].i, r.rows[0].d, r.rows[0].h].join() === a.join(), `${c} vede [suduri, importuri, proveniențe, istoric] = [${a}]`, r)
+  }
+  r = await ca(db, null, `SELECT count(*) FROM public.izo_dosar_importuri`, [], { rol: 'anon' }); asteapta(r.code === '42501', 'anon: fără SELECT', r)
+  // (g) scrierile directe = refuz (owner inclusiv); ștergerea / trunchierea = refuz chiar ca postgres (istoric imuabil)
+  for (const c of ['OWNER', 'MPA']) {
+    r = await ca(db, c, `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, sursa, dosar_import_id) VALUES (${PA}, ${TA1}, 700, '', 'linie', 'aprobata', 'dosar', ${imp1})`); asteapta(r.code === '42501', `${c}: INSERT direct izo_suduri = 42501`, r)
+    r = await ca(db, c, `UPDATE public.izo_suduri SET poanson = 'x' WHERE sursa = 'dosar'`); asteapta(r.code === '42501', `${c}: UPDATE direct izo_suduri = 42501`, r)
+    r = await ca(db, c, `INSERT INTO public.izo_dosar_importuri (proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, motiv, n_randuri, creat_de) VALUES (${PA}, ${TA1}, 'x-1', 'centralizator_dwg', 'f', 's', '${'a'.repeat(64)}', '${'b'.repeat(64)}', 'motiv', 1, auth.uid())`); asteapta(r.code === '42501', `${c}: INSERT direct importuri = 42501`, r)
+    r = await ca(db, c, `UPDATE public.izo_dosar_istoric SET motiv = 'x'`); asteapta(r.code === '42501', `${c}: UPDATE istoric = 42501`, r)
+    r = await ca(db, c, `DELETE FROM public.izo_dosar_suduri`); asteapta(r.code === '42501', `${c}: DELETE proveniențe = 42501`, r)
+    r = await ca(db, c, `SELECT nextval('public.izo_dosar_importuri_id_seq')`); asteapta(r.code === '42501', `${c}: nextval pe secvența importurilor = 42501`, r)
+  }
+  for (const [t, s] of [['izo_dosar_istoric', 'UPDATE public.izo_dosar_istoric SET motiv = \'x\''], ['izo_dosar_istoric', 'DELETE FROM public.izo_dosar_istoric'], ['izo_dosar_importuri', 'DELETE FROM public.izo_dosar_importuri'],
+    ['izo_dosar_suduri', 'TRUNCATE public.izo_dosar_suduri'], ['izo_suduri', 'DELETE FROM public.izo_suduri']]) {
+    r = await caPostgres(db, s); asteapta(r.code === '42501', `postgres: ${s.split(' ')[0]} pe ${t} = 42501 (imuabil)`, r)
+  }
+  // (h) fluxul de teren E4b neschimbat: fn_izo_sudura_ins ca izo_teren_editor (declarația 8001), apoi anularea; RPC-urile de teren nu ating sudurile dosar
+  r = await ca(db, null, `SELECT public.fn_izo_sudura_ins(8001, 500, '', 'linie', 'Gazpet', 'XX', DATE '2026-11-02') AS id`, [], { rol: 'izo_teren_editor', commit: true })
+  asteapta(!r.code && Number.isInteger(Number(r.rows?.[0]?.id)), 'teren: fn_izo_sudura_ins (imaginea exactă din garda E4b) merge după migrare', r)
+  const s500 = Number(r.rows?.[0]?.id)
+  r = await q(db, `SELECT sursa, dosar_import_id, km_m, stare, declaratie_id::int AS d FROM public.izo_suduri WHERE id = $1`, [s500])
+  asteapta(r[0] && r[0].sursa === null && r[0].dosar_import_id === null && r[0].km_m === null && r[0].stare === 'declarata' && r[0].d === 8001, 'sudura de teren: fără coloane dosar, cu declarația ei', r)
+  r = await ca(db, null, `SELECT public.fn_izo_sudura_stare((SELECT id FROM public.izo_suduri WHERE nr = 108 AND tronson_id = ${TA1}), 'anulata', NULL)`, [], { rol: 'izo_teren_editor', commit: true })
+  asteapta(r.code === '42501' && /sudura_finala/.test(r.message), 'teren: RPC-ul de stare nu atinge o sudură dosar (aprobată) = 42501', r)
+  // conflictul cu terenul: identitatea 500 e a unei suduri de teren active → importul o refuză
+  r = await plan(db, 'MPA', PA, TA1, payload('fh', 'T1', [rand(1, 'T1S500', null)])); asteapta(r.rows?.[0]?.p.aplicabil === false && codurile(r.rows[0].p, 'blocante') === 'exista_din_teren@1', 'identitatea unei suduri de teren active = blocant', r)
+  r = await ca(db, null, `SELECT public.fn_izo_sudura_stare(${s500}, 'anulata', NULL)`, [], { rol: 'izo_teren_editor', commit: true }); asteapta(!r.code, 'teren: anularea sudurii de teren merge', r)
+  r = await plan(db, 'MPA', PA, TA1, payload('fh', 'T1', [rand(1, 'T1S500', null)])); asteapta(r.rows?.[0]?.p.aplicabil === true, 'după anularea sudurii de teren identitatea e liberă', r)
+  // (i) garda a1 izolat (a0 oprită DOAR în această tranzacție anulată): sudura de teren nu se inserează ca scriitor; o sudură dosar nu se modifică ca teren editor
+  const PRE_A0 = 'ALTER TABLE public.izo_suduri DISABLE TRIGGER a0_izo_suduri_proiectie;'
+  r = await ca(db, null, `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, declaratie_id, data_sudura, server_ver) VALUES (${PA}, ${TA1}, 600, '', 'linie', 'declarata', 8001, DATE '2026-11-02', 1)`, [], { rol: 'izo_montaj_writer', pre: PRE_A0 })
+  asteapta(r.code === '42501' && /fluxul de teren/.test(r.message), 'a1: o sudură de teren inserată de scriitorul de montaj = 42501', r)
+  r = await ca(db, null, `UPDATE public.izo_suduri SET poanson = 'x' WHERE nr = 108 AND tronson_id = ${TA1}`, [], { rol: 'izo_teren_editor', pre: PRE_A0 })
+  asteapta(r.code === '42501' && /importul din dosar/.test(r.message), 'a1: o sudură dosar modificată de editorul de teren = 42501', r)
+  r = await ca(db, null, `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, sursa, dosar_import_id, server_ver) VALUES (${PA}, ${TA1}, 601, '', 'linie', 'aprobata', 'dosar', ${imp1}, 1)`, [], { rol: 'izo_montaj_writer', pre: PRE_A0 })
+  asteapta(!r.code, 'a1 (a0 oprită): scriitorul de montaj poate insera un rând dosar — garda E4b e cea care cere imaginea exactă', r)
+  // (j) CHECK-ul condiționat (ca postgres direct — gărzile lasă fixturile administrative): dosar fără import / teren fără declarație / km pe teren = 23514
+  for (const [de, s] of [['dosar fără import_id', `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, sursa, server_ver) VALUES (${PA}, ${TA1}, 610, '', 'linie', 'aprobata', 'dosar', 1)`],
+    ['teren fără declarație', `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, data_sudura, server_ver) VALUES (${PA}, ${TA1}, 611, '', 'linie', 'declarata', DATE '2026-11-02', 1)`],
+    ['teren cu km', `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, declaratie_id, data_sudura, km_m, server_ver) VALUES (${PA}, ${TA1}, 612, '', 'linie', 'declarata', 8001, DATE '2026-11-02', 5, 1)`],
+    ['dosar cu declarație', `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, sursa, dosar_import_id, declaratie_id, server_ver) VALUES (${PA}, ${TA1}, 613, '', 'linie', 'aprobata', 'dosar', ${imp1}, 8001, 1)`],
+    ['sursa necunoscută', `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, sursa, dosar_import_id, server_ver) VALUES (${PA}, ${TA1}, 614, '', 'linie', 'aprobata', 'teren', ${imp1}, 1)`]]) {
+    r = await caPostgres(db, s); asteapta(r.code === '23514', `CHECK: ${de} = 23514`, r)
+  }
+}
+
+// ── paritatea blocurilor copiate: textul din schelet = textul din migrările sursă ──
+const bloc = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i); return i < 0 || j < 0 ? null : t.slice(i, j + b.length) }
+const functie = (t, cap, delim = '$f$') => { const i = t.indexOf(cap); if (i < 0) return null; const a = t.indexOf(`AS ${delim}`, i); const b = t.indexOf(`${delim};`, a + 3 + delim.length); return t.slice(i, b + delim.length + 1) }
+const corp = (t, cap, delim = '$f$') => { const i = t.indexOf(cap); const a = t.indexOf(`AS ${delim}`, i) + 3 + delim.length; return t.slice(a, t.indexOf(delim, a)) }
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+const faraComentarii = t => t.replace(/--[^\n]*/g, '')
+console.log('0. validatorul runnerului, forma fișierelor, paritatea scheletului, amprentele din migrare, detectorul porților')
+{
+  const vm = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', String(PLAFON_LIVRARE), '--plafon-extins')
+  ok(PLAFON_LIVRARE === 15000 && vm.ok && /^OK \d+ /.test(vm.out), `migrarea trece validatorul cu ${PLAFON_LIVRARE} + --plafon-extins: ${vm.out}`)
+  const vx = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', String(PLAFON_LIVRARE))
+  ok(!vx.ok && /PLAFON_EXTINS_DIFERIT/.test(vx.out), 'migrarea fără --plafon-extins = refuz: ' + vx.out.split('\n')[0].slice(0, 120))
+  const vm2 = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', '2000')
+  ok(!vm2.ok && /PLAFON_DIFERIT/.test(vm2.out), 'migrarea cu runnerul la 2000 = refuz: ' + vm2.out.split('\n')[0].slice(0, 120))
+  const vr = validator(join(ROOT, F_REV), '--plafon-tranzactie-ms', String(PLAFON_REVENIRE))
+  ok(vr.ok && /^OK \d+ /.test(vr.out), 'revenirea trece validatorul cu 2000: ' + vr.out)
+  const vr2 = validator(join(ROOT, F_REV), '--plafon-tranzactie-ms', String(PLAFON_LIVRARE), '--plafon-extins')
+  ok(!vr2.ok && /PLAFON_DIFERIT/.test(vr2.out), 'revenirea cu runnerul la 15000 = refuz: ' + vr2.out.split('\n')[0].slice(0, 120))
+  for (const f of [F_MIG, F_REV, F_DRY, F_SCHELET, F_OBIECTE, 'scripts/pglite/test_izometrie_suduri_dosar_local.mjs', 'docs/ctc/S1_IMPORT_SUDURI_DOSAR.md']) {
+    const brut = existsSync(join(ROOT, f)) ? readFileSync(join(ROOT, f), 'utf8') : '﻿'
+    ok(brut.charCodeAt(0) !== 0xFEFF && !/\r/.test(brut), `${f}: există, fără BOM, LF`)
+  }
+  ok(/^-- Version 20270117120000\. NEAPLICAT\./.test(MIG), 'versiunea migrării: 20270117120000')
+  // paritatea textuală a blocurilor copiate în schelet
+  const M09b = citeste('supabase/migrations/20261109b_izometrie_e4b_teren.sql'), M02a = citeste('supabase/migrations/20261102a_izometrie_e2a_registru.sql')
+  const M11a = citeste('supabase/migrations/20261111a_izometrie_gps_curatare.sql'), M14a = citeste('supabase/migrations/20270114a_izometrie_buletine_ndt.sql')
+  const S0105 = citeste('supabase/tests/20270105a_executie_rest_decontat_schelet.sql'), S0114 = citeste('supabase/tests/20270114a_izometrie_buletine_ndt_schelet.sql')
+  ok(bloc(SCHELET, '-- PARITATE_20261209A_INCEPUT', '-- PARITATE_20261209A_SFARSIT') === bloc(S0105, '-- PARITATE_20261209A_INCEPUT', '-- PARITATE_20261209A_SFARSIT'), 'blocul 20261209a din schelet = scheletul 20270105a (verbatim)')
+  ok(bloc(SCHELET, '-- PARITATE_PORTI_INCEPUT', '-- PARITATE_PORTI_SFARSIT') === bloc(S0114, '-- PARITATE_PORTI_INCEPUT', '-- PARITATE_PORTI_SFARSIT'), 'stub-urile porților din schelet = scheletul 20270114a (verbatim)')
+  const tabele = bloc(SCHELET, 'CREATE TABLE public.izo_suduri (', 'CREATE UNIQUE INDEX ux_izo_capat_decl ON public.izo_suduri_capete(bucata_decl_uid,capat_litera) WHERE activ;')
+  ok(tabele && tabele.length > 800 && M09b.includes(tabele), 'izo_suduri + izo_suduri_capete din schelet = textul 20261109b (verbatim)')
+  const rls = bloc(SCHELET, 'ALTER TABLE public.izo_suduri ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE public.izo_suduri_capete ENABLE ALWAYS TRIGGER a0_izo_teren_truncate;')
+  ok(rls && M09b.includes(rls), 'RLS + politicile api + trigger-ele imuabile ale izo_suduri din schelet = 20261109b (verbatim)')
+  const F4B = [['fn_izo_suduri_marcheaza', '  CREATE FUNCTION public.fn_izo_suduri_marcheaza(p_tabel text,p_inainte jsonb,p_dupa jsonb)'], ['fn_izo_suduri_garda', '  CREATE FUNCTION public.fn_izo_suduri_garda()'],
+    ['fn_izo_sudura_ins', '  CREATE FUNCTION public.fn_izo_sudura_ins(p_decl bigint,p_nr integer,p_sufix text,p_tip text,p_executant text,p_poanson text,p_data date)'], ['fn_izo_sudura_stare', '  CREATE FUNCTION public.fn_izo_sudura_stare(p_id bigint,p_stare text,p_tranzitie boolean)']]
+  ok(F4B.every(([, cap]) => functie(SCHELET, cap) !== null && functie(SCHELET, cap) === functie(M09b, cap)), 'cele 4 funcții E4b din schelet = textul 20261109b (verbatim)')
+  const dr1 = bloc(SCHELET, 'GRANT SELECT ON public.izo_suduri TO izo_teren_editor;', 'GRANT USAGE ON SEQUENCE public.izo_suduri_capete_id_seq TO izo_teren_editor;')
+  const dr2 = bloc(SCHELET, 'GRANT SELECT ON public.izo_suduri TO izo_montaj_writer;', 'GRANT USAGE ON SEQUENCE public.izo_suduri_capete_id_seq TO izo_montaj_writer;')
+  const trg = bloc(SCHELET, 'CREATE TRIGGER a0_izo_suduri_proiectie BEFORE INSERT OR UPDATE ON public.izo_suduri', 'ALTER TABLE public.izo_suduri_capete ENABLE ALWAYS TRIGGER a0_izo_suduri_proiectie;')
+  ok(dr1 && dr2 && trg && M09b.includes(dr1) && M09b.includes(dr2) && M09b.includes(trg), 'drepturile / politicile rolurilor E4b și trigger-ul gărzii din schelet = 20261109b (verbatim)')
+  ok(functie(SCHELET, '  CREATE FUNCTION public.fn_izo_uid()') === functie(M02a, '  CREATE FUNCTION public.fn_izo_uid()') && functie(SCHELET, '  CREATE FUNCTION public.fn_izo_citire(p_proiect bigint)') === functie(M02a, '  CREATE FUNCTION public.fn_izo_citire(p_proiect bigint)'), 'fn_izo_uid / fn_izo_citire din schelet = 20261102a (verbatim)')
+  ok(functie(SCHELET, 'CREATE OR REPLACE FUNCTION public.fn_izo_teren_imuabil()') === functie(M11a, 'CREATE OR REPLACE FUNCTION public.fn_izo_teren_imuabil()'), 'fn_izo_teren_imuabil din schelet = 20261111a (= producție)')
+  const F14 = ['CREATE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text)', 'CREATE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_tronson integer)', 'CREATE FUNCTION public.fn_sud_tronson_nr(p_cod text)']
+  ok(F14.every(cap => functie(SCHELET, cap) !== null && functie(SCHELET, cap) === functie(M14a, cap)), 'fn_sud_drept / fn_sud_cod_normalizeaza / fn_sud_tronson_nr din schelet = 20270114a (verbatim)')
+  // amprentele md5 din precondiție = corpurile din texte (și corpul gărzii citit de chat pe producție 28.11.2026 = 550de127…)
+  const amp = { fn_sud_drept: md5(corp(M14a, F14[0])), fn_sud_cod_normalizeaza: md5(corp(M14a, F14[1])), fn_sud_tronson_nr: md5(corp(M14a, F14[2])),
+    fn_izo_suduri_garda: md5(corp(M09b, F4B[1][1])), fn_izo_suduri_marcheaza: md5(corp(M09b, F4B[0][1])) }
+  const MIGc = faraComentarii(MIG)
+  const aparitii = h => MIGc.split(h).length - 1
+  ok(amp.fn_izo_suduri_garda === '550de127621b88860387016a2637171f' && amp.fn_sud_drept === 'b95f48de906c9d0047579ca69e961349'
+    && aparitii(amp.fn_sud_drept) === 1 && aparitii(amp.fn_sud_cod_normalizeaza) === 1 && aparitii(amp.fn_sud_tronson_nr) === 1
+    && aparitii(amp.fn_izo_suduri_garda) === 2 && aparitii(amp.fn_izo_suduri_marcheaza) === 2,
+  'amprentele celor 5 funcții calculate din texte apar în migrare (fn_sud_* o dată în precondiție; garda și marcajul E4b în precondiție și în postcondiție): ' + Object.entries(amp).map(([k, v]) => k + '=' + v.slice(0, 8)).join(' '))
+  ok(faraComentarii(REV).split('550de127621b88860387016a2637171f').length === 2, 'revenirea verifică aceeași amprentă a gărzii E4b')
+  // gate 0e: funcțiile EXPUSE (EXECUTE pentru authenticated) nu conțin cuvintele interzise (set_config / execute / request.jwt / set role), nici în comentarii
+  for (const cap of ['CREATE FUNCTION public.fn_izo_dosar_plan(', 'CREATE FUNCTION public.fn_izo_dosar_aplica(', 'CREATE FUNCTION public.fn_izo_sudura_sursa(']) {
+    const f = functie(MIG, cap).toLowerCase()
+    ok(!/set_config|\bexecute\b|request\.jwt|session_authorization|\b(set|reset)\s+(local\s+|session\s+)?role\b|u&/.test(f), `0e: ${cap.slice(23, 60)} fără set_config / execute / identitate`)
+  }
+  // regula porților (docs/izometrie/PORTI_REGULA.md, CI izometrie-porti-regula): migrarea și revenirea trec detectorul
+  let det
+  try { det = { cod: 0, out: execFileSync('node', [join(ROOT, 'scripts/izometrie/porti_regula.mjs')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) } }
+  catch (e) { det = { cod: e.status, out: String(e.stdout || '') + String(e.stderr || '') } }
+  const linieDet = f => (det.out.split('\n').find(l => l.includes(f)) || 'LIPSA').trim()
+  ok(det.cod === 0 && /^OK /.test(linieDet(`migrations/${NUME}.sql`)) && /^OK /.test(linieDet(`revenire/${NUME_REV}.sql`)),
+    `detectorul porților: cod ${det.cod}; ${linieDet(`migrations/${NUME}.sql`).slice(0, 110)}; ${linieDet(`revenire/${NUME_REV}.sql`).slice(0, 110)}`)
+  // L14 în revenire: LOCK (NOWAIT) pe izo_suduri + tabelele dosar ÎNAINTEA numărării datelor, după verificarea obiectelor, în blocul $pre$; DROP-urile după
+  const REVc = faraComentarii(REV)
+  const iL = REVc.indexOf('LOCK TABLE public.izo_suduri, public.izo_dosar_importuri, public.izo_dosar_suduri, public.izo_dosar_istoric IN ACCESS EXCLUSIVE MODE NOWAIT;')
+  const iN = REVc.indexOf('SELECT (SELECT count(*) FROM public.izo_suduri WHERE sursa IS NOT NULL'), iPre = REVc.indexOf('END $pre$;'), iS = REVc.indexOf('starea nu e cea pusa de migrare')
+  ok(iS > 0 && REVc.indexOf('portile Izometrie nu sunt verzi inainte') < iS && iL > iS && iL < iN && iN < iPre && REVc.indexOf('DROP TRIGGER a1_izo_suduri_dosar') > iPre, 'revenirea: porți → obiecte → LOCK NOWAIT → „fără date”, toate în $pre$; DROP-urile după (L14)')
+  ok(REVc.indexOf('ALTER TABLE public.izo_suduri DROP CONSTRAINT izo_suduri_dosar_ck;') < REVc.indexOf('DROP FUNCTION public.fn_izo_sudura_sursa(text);'), 'revenirea scoate CHECK-ul înaintea funcției de care depinde')
+}
+
+console.log('1. refuzurile migrării (pe bază nouă, nimic schimbat)')
+for (const [eticheta, opt, motiv, pregatire] of [
+  ['fără marcajul runnerului', { marcaj: false }, /garda start invalida/],
+  ['marcajul altei migrări', { nume: '20270114a_izometrie_buletine_ndt' }, /garda start invalida/],
+  ['fără plafonul tranzacției', { plafon: null, marcajPlafon: null }, /PLAFON_TRANZACTIE lipsa/],
+  ['cu plafonul 2000', { plafon: 2000, marcajPlafon: 2000 }, /PLAFON_TRANZACTIE lipsa/],
+  ['plafon fără marcajul prologului', { marcajPlafon: null }, /PLAFON_TRANZACTIE lipsa/],
+  ['fără pasul „înainte” L15 v2', { ag: false }, /AMPRENTA_GLOBALA_LIPSA/],
+  ['porțile Izometrie roșii', {}, /portile Izometrie nu sunt verzi inainte: \{e4b\}/, `CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e4b}'::text[] $f$`],
+  ['porțile Izometrie lipsă', {}, /dependente lipsa \(portile/, 'DROP FUNCTION public.fn_izo_porti_lipsa()'],
+  ['fn_sud_drept lipsă (20270114a neaplicată)', {}, /dependente lipsa/, 'DROP FUNCTION public.fn_sud_drept(bigint, text)'],
+  ['izo_suduri.data_sudura deja NULL-abilă', {}, /tipurile sau NOT NULL-urile asteptate/, 'ALTER TABLE public.izo_suduri ALTER COLUMN data_sudura DROP NOT NULL'],
+  ['executie_tevi.serie_unica varchar', {}, /tipurile sau NOT NULL-urile asteptate/, 'ALTER TABLE public.executie_tevi ALTER COLUMN serie_unica TYPE varchar(40)'],
+  ['magazie_bucati.serie_canon lipsă', {}, /tipurile sau NOT NULL-urile asteptate/, 'ALTER TABLE public.magazie_bucati DROP COLUMN serie_canon'],
+  ['fn_sud_drept cu alt corp', {}, /nu sunt cele revizuite/, `CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`],
+  ['fn_sud_cod_normalizeaza devenită DEFINER', {}, /nu sunt cele revizuite/, 'ALTER FUNCTION public.fn_sud_cod_normalizeaza(text, integer) SECURITY DEFINER'],
+  // (scenariile care schimbă obiecte amprentate de stub-urile porților le reștampilează, ca refuzul să fie al GĂRZII proprii, nu al porților)
+  ['garda E4b cu alt corp', {}, /nu sunt cele revizuite/, `CREATE OR REPLACE FUNCTION public.fn_izo_suduri_garda() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$; ${RESTAMP}`],
+  ['garda E4b cu alt proprietar', {}, /nu sunt cele revizuite/, `ALTER FUNCTION public.fn_izo_suduri_garda() OWNER TO postgres; ${RESTAMP}`],
+  ['trigger-ul gărzii E4b lipsă', {}, /a0_izo_suduri_proiectie sau indexul/, 'DROP TRIGGER a0_izo_suduri_proiectie ON public.izo_suduri'],
+  ['trigger-ul gărzii E4b oprit', {}, /a0_izo_suduri_proiectie sau indexul/, 'ALTER TABLE public.izo_suduri DISABLE TRIGGER a0_izo_suduri_proiectie'],
+  ['indexul identității sudurii schimbat', {}, /a0_izo_suduri_proiectie sau indexul/, 'DROP INDEX public.ux_izo_sudura_cod; CREATE UNIQUE INDEX ux_izo_sudura_cod ON public.izo_suduri (proiect_id, tronson_id, nr) WHERE stare <> \'anulata\''],
+  ['FORCE ROW LEVEL SECURITY pe executie_tevi', {}, /FORCE ROW LEVEL SECURITY/, 'ALTER TABLE public.executie_tevi FORCE ROW LEVEL SECURITY'],
+  ['rolul izo_montaj_writer lipsă', {}, /rolurile E4b/, `REASSIGN OWNED BY izo_montaj_writer TO postgres; DROP OWNED BY izo_montaj_writer; DROP ROLE izo_montaj_writer; ${RESTAMP}`],
+  ['postgres fără SET pe izo_montaj_writer', {}, /rolurile E4b/, 'REVOKE izo_montaj_writer FROM postgres'],
+  ['o coloană nouă existentă (reaplicare)', {}, /exista deja \(reaplicare\)/, `ALTER TABLE public.izo_suduri ADD COLUMN km_m numeric; ${RESTAMP}`],
+  ['un tabel izo_dosar_ existent', {}, /exista deja \(reaplicare\)/, 'CREATE TABLE public.izo_dosar_x (id int)'],
+  ['o funcție fn_izo_dosar_ existentă', {}, /exista deja \(reaplicare\)/, `CREATE FUNCTION public.fn_izo_dosar_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$; ${RESTAMP}`],
+  ['armare persistentă a marcajului', {}, /armare persistenta refuzata/, `ALTER ROLE postgres SET gazpet.livrare_migrare = 'x'`],
+]) {
+  const b = await bazaNoua()
+  if (pregatire) await b.exec(pregatire)
+  const inainte = await stare(b)
+  const r = await livreaza(b, MIG, opt)
+  ok(!r.ok && motiv.test(r.eroare) && JSON.stringify(inainte) === JSON.stringify(await stare(b)), `${eticheta}: refuz, nimic schimbat (${(r.eroare || 'APLICAT').slice(0, 130)})`)
+  await b.close()
+}
+{
+  const b = await bazaNoua()
+  const a = await livreaza(b, MIG)
+  ok(a.ok, 'aplicare pentru reaplicare' + (a.ok ? '' : ': ' + a.eroare))
+  const s = await stare(b)
+  const r = await livreaza(b, MIG)
+  ok(!r.ok && /exista deja \(reaplicare\)/.test(r.eroare) && JSON.stringify(s) === JSON.stringify(await stare(b)), 'reaplicarea = refuz, nimic schimbat: ' + (r.eroare || '').slice(0, 100))
+  await b.close()
+}
+
+console.log('2. livrarea L15 v2 completă: manifestul = lista revizuită; livrarea aprobată + garda finală; refuzurile runnerului; dry-run')
+const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 3).join('\t')).sort()
+async function dryRun(db, eticheta) {
+  const s0 = await stare(db)
+  const note = []; let eroare = null
+  const text = DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')
+  if (text === DRY) throw new Error('dry-run: BEGIN negăsit')
+  try { await db.exec(text, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
+  const blocuri = note.filter(n => /^DRY 20270117a \S+ ok/.test(n))
+  ok(!eroare && note.some(n => n === 'DRY 20270117a TOTUL OK') && blocuri.length >= 9, `${eticheta}dry-run: ${blocuri.length} blocuri ok + TOTUL OK` + (eroare ? ': ' + eroare.slice(0, 300) : ''))
+  ok(JSON.stringify(await stare(db)) === JSON.stringify(s0), `${eticheta}dry-run: ROLLBACK, nimic rămas (obiecte, drepturi, politici, rânduri)`)
+  return note
+}
+{
+  const b = await bazaNoua()
+  const s0 = await stare(b)
+  const g = await livreaza(b, MIG, { manifest: '-', final: 'ROLLBACK' })
+  const G = (g.note.map(m => m.match(/^AMPRENTA_GLOBALA_CITITA inainte: ([0-9a-f]{32})/)).find(Boolean) || [])[1]
+  const manifest = g.note.filter(m => m.startsWith('L15_DIF ')).map(m => m.slice('L15_DIF '.length)).join('\n') + '\n'
+  const total = Number((g.note.map(m => m.match(/^L15_DIF_TOTAL (\d+) /)).find(Boolean) || [])[1])
+  const fara18 = listaObiecte(manifest).filter(x => !/_not_null\t/.test(x))
+  ok(g.ok && G && total === listaObiecte(manifest).length && JSON.stringify(await stare(b)) === JSON.stringify(s0),
+    `generatorul de manifest: GLOBAL ${G}, ${total} diferențe anunțate = rândurile tipărite; ROLLBACK, starea neschimbată` + (g.ok ? '' : ': ' + g.eroare))
+  if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OBIECTE),
+    `# 20270117a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
+  const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
+  ok(JSON.stringify(fara18) === JSON.stringify(revizuit), `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}`)
+  // L25: ce TREBUIE să apară, independent de generator: tabelele, funcțiile, politicile și coloanele noi 'creat'; izo_suduri.declaratie_id / data_sudura 'schimbat';
+  // nimic 'schimbat' / 'sters' în afara lui izo_suduri (ACL, coloane) — garda E4b, fn_sud_*, schema public, rolurile rămân neatinse
+  const etichete = revizuit.map(l => l.split('\t'))
+  const creat = etichete.filter(x => x[2] === 'creat').map(x => x[1]).join('\n')
+  ok(['izo_dosar_importuri', 'izo_dosar_suduri', 'izo_dosar_istoric'].every(t => creat.includes('relatie public.' + t))
+    && ['fn_izo_sudura_sursa', 'fn_izo_dosar_imuabil', 'fn_izo_dosar_garda', 'fn_izo_dosar_plan', 'fn_izo_dosar_blocheaza', 'fn_izo_dosar_aplica'].every(f => creat.includes('functie public.' + f))
+    && ['izo_suduri.sursa', 'izo_suduri.dosar_import_id', 'izo_suduri.km_m'].every(c => creat.includes('coloana public.' + c))
+    && creat.includes('politica public.izo_suduri.izo_montaj_suduri_ins') && creat.includes('trigger public.izo_suduri.a1_izo_suduri_dosar')
+    && (creat.match(/politica public\.izo_dosar_/g) || []).length === 11,
+  'lista revizuită conține cele 3 tabele, cele 6 funcții, cele 3 coloane noi, politica scriitorului, trigger-ul a1 și cele 11 politici izo_dosar_ ca „creat”')
+  const altfel = etichete.filter(x => x[2] !== 'creat')
+  // „schimbat” = doar coloanele lui izo_suduri (ACL-ul pe coloane al scriitorului pe cele 15 vechi; declaratie_id / data_sudura NULL-abile); nimic „sters”;
+  // obiectele create pe tabele străine = doar trigger-ele interne ale FK-urilor (executie_proiecte / executie_tronsoane); garda E4b, fn_sud_*, schema, rolurile neatinse
+  ok(altfel.length >= 3 && altfel.every(x => x[2] === 'schimbat' && /^coloana public\.izo_suduri\./.test(x[1]))
+    && altfel.some(x => x[1] === 'coloana public.izo_suduri.declaratie_id') && altfel.some(x => x[1] === 'coloana public.izo_suduri.data_sudura')
+    && etichete.filter(x => x[2] === 'creat' && /executie_proiecte|executie_tronsoane/.test(x[1])).every(x => /^trigger public\.executie_(proiecte|tronsoane) intern izo_dosar_importuri_/.test(x[1]))
+    && !etichete.some(x => /fn_izo_suduri_garda|fn_izo_suduri_marcheaza|fn_sud_|schema public|^rol\t|^membru\t|executie_tevi|fn_izo_sudura_ins|magazie_bucati/.test(x.join('\t'))),
+  `schimbat = doar coloane izo_suduri (${altfel.length}); nimic șters; pe executie_* doar trigger-ele interne ale FK-urilor; garda E4b, fn_sud_*, schema, rolurile neatinse`)
+  const fManifest = join(TMP, `${NUME}.l15.tsv`)
+  writeFileSync(fManifest, manifest)
+  const gr = await livreaza(b, MIG, { aprobat: 'f'.repeat(32), manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
+  ok(!gr.ok && /AMPRENTA_GLOBALA_INAINTE/.test(gr.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0), 'GLOBAL aprobat greșit = refuz AMPRENTA_GLOBALA_INAINTE, nimic schimbat')
+  const fIncomplet = join(TMP, 'incomplet', `${NUME}.l15.tsv`)
+  mkdirSync(dirname(fIncomplet), { recursive: true })
+  const linii = manifest.split('\n'), iPol = linii.findIndex(l => /izo_montaj_suduri_ins/.test(l))
+  writeFileSync(fIncomplet, linii.filter((_, i) => i !== iPol).join('\n'))
+  const gi = await livreaza(b, MIG, { aprobat: G, manifest: fIncomplet, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
+  ok(iPol >= 0 && !gi.ok && /AMPRENTA_GLOBALA_DUPA/.test(gi.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0),
+    'manifest fără rândul politicii scriitorului = refuz AMPRENTA_GLOBALA_DUPA, nimic schimbat')
+  const j = await livreaza(b, MIG, { aprobat: G, manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
+  ok(j.ok && j.note.some(m => new RegExp(`^AMPRENTA_GLOBALA dupa: ${total} diferente = manifestul`).test(m))
+    && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon ${PLAFON_LIVRARE} ms\\)`).test(m)),
+  `livrarea aprobată: diferențele (${total}) = manifestul; PLAFON_TIMP (${PLAFON_LIVRARE})` + (j.ok ? '' : ': ' + j.eroare))
+  const so = await dosarOk(b)
+  ok(JSON.stringify(so) === '{"t":3,"f":5,"p":11,"c":3}', 'după livrarea aprobată: 3 tabele, 5 funcții fn_izo_dosar_, 11 politici, 3 coloane: ' + JSON.stringify(so))
+  await dryRun(b, '')
+  const fara = await bazaNoua()
+  let ef = null
+  try { await fara.exec(DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')) } catch (e) { ef = e.message; try { await fara.exec('ROLLBACK') } catch { /* închisă */ } }
+  ok(/t_migrare FAIL/.test(ef || ''), 'dry-run pe baza fără 20270117a = eșec (t_migrare): ' + (ef || 'TRECE').slice(0, 100))
+  await fara.close(); await b.close()
+}
+
+console.log('3. comportamentul, ca authenticated cu JWT-ul fiecărui cont sintetic (+ rolurile E4b)')
+{
+  const db = await bazaNoua()
+  const a = await livreaza(db, MIG)
+  ok(a.ok && a.note.some(n => /^20270117a: sfarsit la \d+ ms de la BEGIN$/.test(n)), 'migrarea se aplică' + (a.ok ? '' : ': ' + a.eroare))
+  const ab = await verifica(db)
+  ok(ab.length === 0, `verificările de comportament (${ab.length} abateri${ab.length ? ':\n      ' + ab.join('\n      ') : ''})`)
+  await db.close()
+}
+
+console.log('4. revenirea: aplicare → revenire → reaplicare; refuzurile revenirii (nimic schimbat)')
+{
+  const db = await bazaNoua()
+  const s0 = await stare(db)
+  ok((await livreaza(db, MIG)).ok, 'aplicare pentru revenire')
+  const s1 = await stare(db)
+  for (const [n, o] of [['cu plafonul 15000', { plafon: 15000 }], ['cu marcajul migrării', { nume: NUME }], ['fără marcaj', { marcaj: false }], ['fără plafon', { plafon: null, marcajPlafon: null }]]) {
+    const v = await revino(db, REV, o)
+    ok(!v.ok && JSON.stringify(await stare(db)) === JSON.stringify(s1), `revenirea ${n} = refuz, nimic schimbat (${(v.eroare || 'APLICAT').slice(0, 90)})`)
+  }
+  const v = await revino(db)
+  ok(v.ok && JSON.stringify(await stare(db)) === JSON.stringify(s0), 'revenirea: starea EXACTĂ dinaintea migrării (obiecte, coloane, drepturi, politici, trigger-e)' + (v.ok ? '' : ': ' + v.eroare))
+  const v2 = await revino(db)
+  ok(!v2.ok && /starea nu e cea pusa de migrare/.test(v2.eroare), 'revenirea pe starea veche = refuz: ' + (v2.eroare || '').slice(0, 100))
+  const a2 = await livreaza(db, MIG)
+  ok(a2.ok && (await verifica(db)).length === 0, 're-aplicarea după revenire + verificările de comportament' + (a2.ok ? '' : ': ' + a2.eroare))
+  await db.close()
+}
+for (const [nume, pregatire, re] of [
+  ['un import aplicat (suduri dosar + istoric)', async db => aplicaRpc(db, 'MPA', PA, TA1, 'imp-r', P1, 'inainte de revenire'), /exista \d+ randuri din importul din dosar/],
+  // (după o schimbare amprentată de stub-urile porților, reștampilarea face refuzul să fie al gărzii proprii a revenirii; porțile roșii au scenariul lor)
+  ['o funcție a migrării lipsă', async db => db.exec(`DROP FUNCTION public.fn_izo_dosar_blocheaza(bigint, bigint); ${RESTAMP}`), /starea nu e cea pusa de migrare/],
+  ['un tabel izo_dosar_ în plus', async db => db.exec('CREATE TABLE public.izo_dosar_zz (id int)'), /starea nu e cea pusa de migrare/],
+  ['o funcție fn_izo_dosar_ în plus', async db => db.exec(`CREATE FUNCTION public.fn_izo_dosar_zz() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$; ${RESTAMP}`), /starea nu e cea pusa de migrare/],
+  ['trigger-ul a1 lipsă', async db => db.exec(`DROP TRIGGER a1_izo_suduri_dosar ON public.izo_suduri; ${RESTAMP}`), /starea nu e cea pusa de migrare/],
+  ['politica scriitorului lipsă', async db => db.exec(`DROP POLICY izo_montaj_suduri_ins ON public.izo_suduri; ${RESTAMP}`), /starea nu e cea pusa de migrare/],
+  ['o politică izo_dosar_ în plus', async db => db.exec(`CREATE POLICY izo_dosar_zz ON public.izo_dosar_istoric FOR SELECT TO authenticated USING (false); ${RESTAMP}`), /starea nu e cea pusa de migrare/],
+  ['aplicarea cu alt proprietar', async db => db.exec(`ALTER FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text) OWNER TO postgres; ${RESTAMP}`), /starea nu e cea pusa de migrare/],
+  ['garda E4b schimbată între timp', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_izo_suduri_garda() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$; ${RESTAMP}`), /garda E4b nu e cea revizuita/],
+  ['o vedere străină peste fn_izo_sudura_sursa', async db => db.exec('CREATE VIEW public.v_zz AS SELECT public.fn_izo_sudura_sursa(sursa) AS s FROM public.izo_suduri'), /un obiect strain depinde/],
+  ['un import inserat administrativ (fără suduri)', async db => db.exec(`INSERT INTO public.izo_dosar_importuri (proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, motiv, n_randuri, creat_de) VALUES (${PA}, ${TA1}, 'adm-1', 'centralizator_dwg', 'f', 's', '${'a'.repeat(64)}', '${'b'.repeat(64)}', 'fixtura', 1, '${U.OWNER}')`), /exista 1 randuri din importul din dosar/],
+  ['porțile Izometrie roșii', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e4b}'::text[] $f$`), /portile Izometrie nu sunt verzi inainte/],
+]) {
+  const db = await bazaNoua()
+  await livreaza(db, MIG)
+  await pregatire(db)
+  const s = await stare(db)
+  const v = await revino(db)
+  ok(!v.ok && re.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s), `revenirea refuză (${nume}), nimic schimbat: ${(v.eroare || 'APLICAT').slice(0, 110)}`)
+  await db.close()
+}
+
+console.log('5. mutanți')
+const FARA_POST = t => { const a = t.indexOf('DO $post$'), b = t.indexOf('END $post$;') + 'END $post$;'.length; return t.slice(0, a) + "DO $post$ BEGIN RAISE NOTICE 'postconditii scoase (mutant)'; END $post$;" + t.slice(b) }
+ok(MIG.split('DO $post$').length === 2 && MIG.indexOf('END $post$;') > MIG.indexOf('DO $post$'), 'blocul $post$ se găsește o singură dată')
+const comport = async text => {
+  const db = await bazaNoua()
+  try {
+    const a = await livreaza(db, text)
+    if (!a.ok) return ['aplicare: ' + a.eroare.slice(0, 160)]
+    return await verifica(db)
+  } finally { await db.close() }
+}
+{
+  const ab = await comport(FARA_POST(MIG))
+  ok(ab.length === 0, `martor: originalul fără postcondiții trece toate verificările (${ab.length} abateri${ab.length ? ': ' + ab[0] : ''})`)
+}
+const MUTANTI = [
+  ['M1 DEFAULT \'teren\' pe sursa (garda E4b compară imaginea exactă: fluxul de teren ar fi refuzat)',
+    [["  ADD COLUMN sursa text CONSTRAINT izo_suduri_sursa_ck CHECK (sursa IS NULL OR sursa = 'dosar'),", "  ADD COLUMN sursa text DEFAULT 'teren' CONSTRAINT izo_suduri_sursa_ck CHECK (sursa IN ('teren', 'dosar')),"]]],
+  ['M2 planul fără dreptul MP-ului (fn_sud_drept)',
+    [["  IF public.fn_sud_drept(p_proiect, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'izo_dosar: doar managerul de proiect importa suduri din dosar' USING ERRCODE = '42501'; END IF;\n", '']]],
+  ['M3 validarea 1 (tronsonul din fișier) scoasă', [['  ELSIF v_tnr IS NOT NULL AND v_ttext <> v_tnr THEN\n', '  ELSIF false THEN\n']]],
+  ['M4 fără dedup pe identitate (T1S5 și T1S5R)', [['    IF v_cheie = ANY (v_chei) THEN\n', '    IF false THEN\n']]],
+  ['M5 a1: o sudură dosar modificată de editorul de teren acceptată',
+    [["    IF public.fn_izo_sudura_sursa(OLD.sursa) = 'dosar' AND current_user <> 'izo_montaj_writer' THEN\n      RAISE EXCEPTION 'izo_dosar: sudura din dosar se modifica doar prin importul din dosar' USING ERRCODE = '42501';\n    END IF;\n", '']]],
+  ['M6 a1: sudura de teren inserată de orice rol scriitor', [["      IF current_user <> 'izo_teren_editor' OR NEW.dosar_import_id IS NOT NULL OR NEW.km_m IS NOT NULL THEN\n", '      IF NEW.dosar_import_id IS NOT NULL OR NEW.km_m IS NOT NULL THEN\n']]],
+  ['M7 idempotența fără compararea conținutului (altă sursă pe aceeași cheie trece ca duplicat)', [['    IF v_exist.payload_sha256 = v_sha THEN RETURN', '    IF true THEN RETURN']]],
+  ['M8 aceeași sursă acceptată (mesajul contract sursa_deja_importata)', [["  IF v_id IS NOT NULL THEN RAISE EXCEPTION 'izo_dosar: sursa_deja_importata:%', v_id USING ERRCODE = '23505'; END IF;\n", '']]],
+  ['M9 identitatea unei suduri de teren active nu mai blochează', [["                 AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'teren') THEN\n      v_bloc := v_bloc || jsonb_build_object('cod', 'exista_din_teren'", "                 AND false) THEN\n      v_bloc := v_bloc || jsonb_build_object('cod', 'exista_din_teren'"]]],
+  ['M10 limita racordurilor scoasă (foaia altui tronson trece)', [['  IF v_rac > 2 THEN\n', '  IF false THEN\n']]],
+  ['M11 dispărutele nu se calculează', [["     AND NOT (('T' || v_tnr || 'S' || s.nr || s.sufix) = ANY (v_chei));", '     AND false;']]],
+  ['M12 diff-ul ignoră poansonul', [["        CASE WHEN v_existent.poanson IS DISTINCT FROM v_poanson THEN 'poanson' END,\n", '']]],
+  ['M13 sudurile dosar scrise ca „declarata” (RPC-urile de teren le-ar putea anula)', [["'nr', (r->>'nr')::integer, 'sufix', r->>'sufix', 'tip_sudura', 'linie', 'stare', 'aprobata',", "'nr', (r->>'nr')::integer, 'sufix', r->>'sufix', 'tip_sudura', 'linie', 'stare', 'declarata',"]]],
+  ['M14 km cu mai mult de 2 zecimale acceptat (rotunjire tăcută)', [['    IF v_km IS NOT NULL AND (v_km < 0 OR v_km > 10000000 OR v_km <> round(v_km, 2)) THEN', '    IF v_km IS NOT NULL AND (v_km < 0 OR v_km > 10000000) THEN']]],
+  ['M15 motivul nu mai e obligatoriu', [["  IF length(btrim(coalesce(p_motiv, ''))) NOT BETWEEN 3 AND 500 THEN RAISE EXCEPTION 'izo_dosar: motivul importului e obligatoriu (3..500)' USING ERRCODE = '22023'; END IF;\n", "  p_motiv := coalesce(nullif(btrim(p_motiv), ''), 'fara motiv');\n"]]],
+  ['M16 tipurile rândurilor nu se verifică (coerciție tăcută)', [["    IF jsonb_typeof(r) <> 'object' OR jsonb_typeof(r->'rand') IS DISTINCT FROM 'number' OR (r->>'rand') !~ '^[0-9]{1,7}$'\n", "    IF false AND (jsonb_typeof(r) <> 'object' OR jsonb_typeof(r->'rand') IS DISTINCT FROM 'number' OR (r->>'rand') !~ '^[0-9]{1,7}$'\n"],
+    ["       OR (jsonb_typeof(r->'data_sudura') = 'string' AND (r->>'data_sudura') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') THEN\n", "       OR (jsonb_typeof(r->'data_sudura') = 'string' AND (r->>'data_sudura') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')) THEN\n"]]],
+  ['M17 aplicarea cu blocante continuă', [["  IF (v_plan->>'aplicabil')::boolean IS NOT TRUE THEN\n", '  IF false THEN\n']]],
+  ['M18 reconcilierea nu preferă același tronson (seria dublată devine ambiguă)',
+    [["         AND (k.tronson_id = p_tronson OR NOT EXISTS (SELECT 1 FROM public.executie_tevi t2 JOIN public.executie_pachete_lansare k2 ON k2.id = t2.pachet_id\n                                                        WHERE k2.proiect_id = p_proiect AND k2.tronson_id = p_tronson AND t2.serie_unica IS NOT NULL\n                                                          AND upper(regexp_replace(t2.serie_unica, '[[:space:]._/-]', '', 'g')) = v_canon));", ';']]],
+  ['M19 istoricul nu mai primește imaginea dinainte la modificare', [["      VALUES (v_imp, v_s.id, 'modificata', to_jsonb(v_s), r, btrim(p_motiv));", "      VALUES (v_imp, v_s.id, 'modificata', to_jsonb(v_n), r, btrim(p_motiv));"]]],
+  ['M20 dispărutele nu se anulează (doar istoric)', [["    UPDATE public.izo_suduri SET stare = v_n.stare, dosar_import_id = v_n.dosar_import_id, server_ver = v_n.server_ver WHERE id = v_s.id;", "    UPDATE public.izo_suduri SET stare = v_n.stare, dosar_import_id = v_n.dosar_import_id, server_ver = v_n.server_ver WHERE id = v_s.id AND false;"],
+    ["    GET DIAGNOSTICS v_cnt = ROW_COUNT; IF v_cnt <> 1 THEN RAISE EXCEPTION 'izo_dosar: sudura % nu s-a anulat', v_s.id USING ERRCODE = '40001'; END IF;\n    PERFORM public.fn_izo_suduri_marcheaza(NULL, NULL, NULL);", "    PERFORM public.fn_izo_suduri_marcheaza(NULL, NULL, NULL);"]]],
+  ['M21 citirea tabelelor noi pentru orice cont logat', [["CREATE POLICY izo_dosar_importuri_api_sel ON public.izo_dosar_importuri FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL AND public.fn_izo_citire(proiect_id));", "CREATE POLICY izo_dosar_importuri_api_sel ON public.izo_dosar_importuri FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);"]]],
+]
+for (const [nume, inl] of MUTANTI) {
+  let ab
+  try { ab = await comport(FARA_POST(aplica(MIG, inl))) } catch (e) { ab = ['excepție: ' + e.message] }
+  ok(ab.length > 0 && !/^aplicare: |^excepție: /.test(ab[0]), `${nume} pică comportamental (${(ab[0] || 'NU a picat').slice(0, 160)})`)
+}
+console.log('   structurali (cu postcondiții: aplicarea e refuzată, nimic schimbat)')
+for (const [nume, inl, re] of [
+  ['S1 fără REVOKE pe tabelele noi (ALL implicit rămâne)', [['REVOKE ALL ON public.izo_dosar_importuri, public.izo_dosar_suduri, public.izo_dosar_istoric FROM PUBLIC, anon, authenticated, service_role;\n', '']], /drepturile tabelelor izo_dosar_/],
+  ['S2 RLS oprit pe istoric', [['ALTER TABLE public.izo_dosar_istoric ENABLE ROW LEVEL SECURITY;\n', '']], /drepturile tabelelor izo_dosar_: izo_dosar_istoric/],
+  ['S3 EXECUTE pentru anon pe plan', [['GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_plan(bigint, bigint, jsonb) TO authenticated, izo_montaj_writer;', 'GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_plan(bigint, bigint, jsonb) TO authenticated, izo_montaj_writer, anon;']], /functiile fn_izo_dosar_ \/ fn_izo_sudura_sursa: fn_izo_dosar_plan/],
+  ['S4 aplicarea rămasă a lui postgres (fără ALTER OWNER)', [['ALTER FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text) OWNER TO izo_montaj_writer;\n', '']], /functiile fn_izo_dosar_ \/ fn_izo_sudura_sursa: fn_izo_dosar_aplica/],
+  ['S5 trigger-ul a1 fără ENABLE ALWAYS', [['ALTER TABLE public.izo_suduri ENABLE ALWAYS TRIGGER a1_izo_suduri_dosar;\n', '']], /izo_suduri \(coloane \/ constrangeri \/ trigger/],
+  ['S6 CREATE pe schema public rămas la scriitor', [['REVOKE CREATE ON SCHEMA public FROM izo_montaj_writer;\n', '']], /CREATE pe schema public a ramas/],
+  ['S7 secvențele noi cu drepturi pentru clienți', [['REVOKE ALL ON SEQUENCE public.izo_dosar_importuri_id_seq, public.izo_dosar_suduri_id_seq, public.izo_dosar_istoric_id_seq FROM PUBLIC, anon, authenticated, service_role;\n', '']], /secventele izo_dosar_/],
+  ['S8 UPDATE pe tot tabelul izo_suduri pentru scriitor', [['GRANT UPDATE (poanson, data_sudura, dosar_import_id, km_m) ON public.izo_suduri TO izo_montaj_writer;', 'GRANT UPDATE ON public.izo_suduri TO izo_montaj_writer;']], /drepturile pe coloane ale scriitorului/],
+  ['S9 o politică izo_dosar_ lipsă', [['CREATE POLICY izo_dosar_istoric_writer_sel ON public.izo_dosar_istoric FOR SELECT TO izo_montaj_writer USING (sudura_id IS NOT NULL);\n', '']], /trigger-ele de imuabilitate \/ politicile izo_dosar_/],
+  ['S10 CHECK-ul condiționat fără sursa', [["ALTER TABLE public.izo_suduri ADD CONSTRAINT izo_suduri_dosar_ck CHECK (\n  (public.fn_izo_sudura_sursa(sursa) = 'dosar') = (dosar_import_id IS NOT NULL)", "ALTER TABLE public.izo_suduri ADD CONSTRAINT izo_suduri_dosar_ck CHECK (\n  (coalesce(sursa, 'teren') = 'dosar') = (dosar_import_id IS NOT NULL)"],
+    ["  AND (public.fn_izo_sudura_sursa(sursa) = 'dosar' OR (declaratie_id IS NOT NULL AND data_sudura IS NOT NULL))\n  AND (public.fn_izo_sudura_sursa(sursa) = 'teren' OR declaratie_id IS NULL)\n  AND (public.fn_izo_sudura_sursa(sursa) = 'dosar' OR km_m IS NULL));", "  AND (coalesce(sursa, 'teren') = 'dosar' OR (declaratie_id IS NOT NULL AND data_sudura IS NOT NULL))\n  AND (coalesce(sursa, 'teren') = 'teren' OR declaratie_id IS NULL)\n  AND (coalesce(sursa, 'teren') = 'dosar' OR km_m IS NULL));"]], /fn_izo_sudura_sursa \/ izo_suduri_dosar_ck/],
+]) {
+  const db = await bazaNoua()
+  const s = await stare(db)
+  let r
+  try { r = await livreaza(db, aplica(MIG, inl)) } catch (e) { r = { ok: false, eroare: 'mutant inaplicabil: ' + e.message } }
+  ok(!r.ok && re.test(r.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s), `${nume}: refuzat de postcondiții (${(r.eroare || 'APLICAT').slice(0, 130)})`)
+  await db.close()
+}
+console.log('   pe gărzile migrării și ale revenirii (același scenariu, alt rezultat)')
+const rezultat = async (scenariu, text) => {
+  const db = await bazaNoua()
+  try { const r = await scenariu(db, text); return `${r.ok ? 'APLICAT' : 'REFUZ ' + r.eroare} | ${JSON.stringify(await stare(db))}` } finally { await db.close() }
+}
+const SCEN = {
+  gardaDeriva: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_izo_suduri_garda() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$; ${RESTAMP}`); return livreaza(db, t) },
+  forceRls: async (db, t) => { await db.exec('ALTER TABLE public.executie_tevi FORCE ROW LEVEL SECURITY'); return livreaza(db, t) },
+  dreptDeriva: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`); return livreaza(db, t) },
+  // un import fără suduri (rând administrativ): fără verificarea „fără date”, revenirea ar șterge tabelul cu rândul lui (sudurile dosar s-ar opri oricum la SET NOT NULL)
+  revCuDate: async (db, t) => { await livreaza(db, MIG); await db.exec(`INSERT INTO public.izo_dosar_importuri (proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, motiv, n_randuri, creat_de) VALUES (${PA}, ${TA1}, 'adm-1', 'centralizator_dwg', 'f', 's', '${'a'.repeat(64)}', '${'b'.repeat(64)}', 'fixtura', 1, '${U.OWNER}')`); return revino(db, t) },
+  revAltOwner: async (db, t) => { await livreaza(db, MIG); await db.exec(`ALTER FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text) OWNER TO postgres; ${RESTAMP}`); return revino(db, t) },
+}
+for (const [nume, fisier, inl, scenariu] of [
+  // (P1: amprenta gărzii e verificată și în postcondiție — apărare dublă; mutantul le scoate pe amândouă, ca să se vadă că fiecare refuză singură)
+  ['P1 migrare: fără amprenta gărzii E4b (pre + post)', 'mig', [["          ('public.fn_izo_suduri_garda()', '550de127621b88860387016a2637171f', 'izo_montaj_writer', false, 'plpgsql', false),\n", ''],
+    ["  IF (SELECT md5(replace(p.prosrc, chr(13), '')) || '|' || pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_izo_suduri_garda()'))\n       IS DISTINCT FROM '550de127621b88860387016a2637171f|izo_montaj_writer'\n     OR (SELECT", '  IF (SELECT']], 'gardaDeriva'],
+  ['P2 migrare: fără verificarea FORCE ROW LEVEL SECURITY', 'mig', [["  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relforcerowsecurity\n               AND c.relname IN ('izo_suduri', 'executie_tevi', 'executie_pachete_lansare', 'executie_tronsoane', 'executie_proiecte', 'magazie_bucati'))\n     OR EXISTS", '  IF EXISTS']], 'forceRls'],
+  ['P3 migrare: fără amprenta fn_sud_drept', 'mig', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'postgres', true, 'sql', true),\n", '']], 'dreptDeriva'],
+  ['R1 revenire: fără verificarea „fără date”', 'rev', [["  IF v_n > 0 THEN RAISE EXCEPTION '20270117a revenire: exista % randuri din importul din dosar (suduri dosar / importuri / istoric); revenirea nu sterge date (decizie separata)', v_n; END IF;\n", '']], 'revCuDate'],
+  // (obiectele în plus sunt prinse și de postcondiția revenirii — apărare dublă, mutantul ar fi echivalent; aici: proprietarul aplicării, pe care doar precondiția îl vede)
+  ['R2 revenire: fără verificarea proprietarului aplicării', 'rev', [["     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text)')\n                      AND pg_get_userbyid(p.proowner) = 'izo_montaj_writer' AND p.prosecdef)\n", '']], 'revAltOwner'],
+]) {
+  const orig = fisier === 'mig' ? MIG : REV
+  let ro, rm
+  try { ro = await rezultat(SCEN[scenariu], orig); rm = await rezultat(SCEN[scenariu], aplica(orig, inl)) } catch (e) { ro = 'x'; rm = 'x'; console.log('     ' + e.message) }
+  ok(ro !== rm && /^REFUZ/.test(ro) && /^APLICAT/.test(rm), `${nume} prins: original «${ro.slice(0, 90)}» / mutant «${rm.slice(0, 90)}»`)
+}
+
+console.log(`\n${nrOk} verificări OK, ${esec} NU`)
+console.log(esec ? `EȘEC: ${esec} verificări picate` : 'TOATE VERIFICĂRILE AU TRECUT')
+process.exit(esec ? 1 : 0)
