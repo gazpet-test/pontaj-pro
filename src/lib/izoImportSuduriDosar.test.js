@@ -141,10 +141,18 @@ describe('centralizatorul DWG (format beneficiar)', () => {
     // rândul de total și rândul cu serie dar fără indicativ sunt raportate (nu dispar tăcut); rândurile cu 0 peste tot sunt rândurile goale ale formularului
     expect(c.sarite).toEqual([{ rand: 13, motiv: 'rând de total', cant: 1972.43, sarja: null, tronson: null }, { rand: 18, motiv: 'fără indicativ', serie: '254CA00009', sarja: 'SA00002', lungime: 12.3 }])
   })
-  it('un rând fără indicativ și serie, dar cu șarjă / tronson / km completate, e raportat ca sărit (nu e rândul gol al formularului)', () => {
+  it('un rând fără indicativ și serie, dar cu șarjă / tronson / km completate, e raportat ca sărit (nu e rândul gol al formularului) — și TRONSON-ul lui contează la validarea 1', () => {
     const c = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 'T1', 0, 'T1S1'), rd(2, 0, 'SARJA2', 0, 'T2', 55, 0), gol(3)]) })
     expect(c.randuri).toHaveLength(1)
-    expect(c.sarite).toEqual([{ rand: 13, motiv: 'rând de total', cant: 1972.43, sarja: null, tronson: null }, { rand: 15, motiv: 'fără indicativ și fără serie (completate: sarja, tronson, km)', cant: null, sarja: 'SARJA2', tronson: 'T2' }])
+    expect(c.sarite).toEqual([{ rand: 13, motiv: 'rând de total', cant: 1972.43, sarja: null, tronson: null }, { rand: 15, motiv: 'fără indicativ și fără serie (completate: sarja, tronson „T2”, km)', cant: null, sarja: 'SARJA2', tronson: 'T2' }])
+    expect(c.tronson_text).toBe(null); expect(c.probleme).toEqual(['coloana TRONSON are 2 valori diferite: T1, T2'])
+    // TRONSON completat DOAR pe rândul de continuare: nu „coloană goală” → fără tronson din numele fișierului; valoarea necitibilă = problemă
+    const doarCont = citesteWorkbook({ fisier: 'lansare tronson 1.xlsx', foi: [{ nume: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 0, 0, 'T1S1'), rd(2, 0, 0, 0, 'T2', 0, 0)]) }] })
+    expect(doarCont.tronson_text).toBe('T2'); expect(doarCont.tronson_sursa).toBe('foaie')
+    expect(previzualizeazaLocal(doarCont, { tronsonCod: 'T1' }).blocante.map(b => b.cod)).toEqual(['tronson_fisier_diferit'])
+    const gresit = citesteWorkbook({ fisier: 'lansare tronson 1.xlsx', foi: [{ nume: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 0, 0, 'T1S1'), rd(2, 0, 0, 0, 'gresit', 0, 0)]) }] })
+    expect(gresit.tronson_text).toBe(null); expect(gresit.probleme).toEqual(['coloana TRONSON are valori necitite: gresit (rândul 15)'])
+    expect(previzualizeazaLocal(gresit, { tronsonCod: 'T1' }).aplicabil).toBe(false)
   })
   it('un rând cu indicativ se citește oricare ar fi POZ.-ul lui (și „TOTAL …”); TRONSON cu valoare necitită = problemă, fără tronson din numele fișierului', () => {
     const c = citesteCentralizatorDwg({ fisier: 'lansare tronson 3.xlsx', foaie: 'y', rows: dwg([rd('TOTAL 1', 'S1', 'A', 12, 'T3', '0+001', 'T3S1'), rd(2, 'S2', 'A', 12, 'gresit', 0, 'T3S2')]) })
@@ -282,5 +290,10 @@ describe('erorile RPC', () => {
     expect(planAreForma({ ...p, randuri: [{ ...rand, schimbari: [{}] }] })).toBe(false)
     expect(planAreForma({ ...p, blocante: [{ cod: 'x', detaliu: { a: 1 } }] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, serie: null, lungime_m: 12.3, km_m: null, teava_id: 9, cheie: 'T1S1', legatura: 'teava', refacuta: false }] })).toBe(true)
+    // valorile enumerate (operatie, legatura) doar din listele contractului: un text străin („__proto__”, „stearsa”) = formă refuzată
+    expect(planAreForma({ ...p, randuri: [{ ...rand, operatie: '__proto__' }] })).toBe(false)
+    expect(planAreForma({ ...p, randuri: [{ ...rand, operatie: 'stearsa' }] })).toBe(false)
+    expect(planAreForma({ ...p, randuri: [{ ...rand, legatura: '__proto__' }] })).toBe(false)
+    expect(planAreForma({ ...p, randuri: [{ ...rand, legatura: 'fara_serie' }] })).toBe(true)
   })
 })

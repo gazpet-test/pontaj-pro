@@ -179,6 +179,11 @@ dom('IzoImportSuduriDosar', () => {
     st.rpcRaspuns.fn_izo_dosar_plan = { data: p2, error: null }
     await m.click('[data-testid="dosar-previzualizeaza"]')
     expect(m.text()).toMatch(/nu are forma așteptată/); expect(m.q('[data-testid="dosar-plan"]')).toBeNull()
+    // o valoare enumerată străină („__proto__” ca operație / legătură) = tot formă refuzată: afișarea nu ajunge să cadă
+    const p3 = PLAN(); p3.randuri[0] = { ...p3.randuri[0], operatie: '__proto__', legatura: '__proto__' }
+    st.rpcRaspuns.fn_izo_dosar_plan = { data: p3, error: null }
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(m.text()).toMatch(/nu are forma așteptată/); expect(m.q('[data-testid="dosar-plan"]')).toBeNull()
   })
 
   it('după un rezultat necunoscut cererea e înghețată: motivul schimbat nu se trimite, fișierul / tronsonul / previzualizarea sunt blocate; retry-ul trimite argumentele primei aplicări', async () => {

@@ -155,14 +155,16 @@ export function citesteCentralizatorDwg({ fisier, foaie, rows }) {
   for (let i = a.rand + 1; i < rows.length; i++) {
     const r = rows[i] || [], rand = i + 1
     const indicativ = text(r[a.col.sudura]), serie = text(r[a.col.serie])
+    // coloana TRONSON se citește pe ORICE rând de date (și pe cele de continuare, fără indicativ / serie): o valoare contradictorie sau necitibilă
+    // acolo contează la validarea 1 la fel ca pe rândurile sudurilor (nu se poate declara „coloana e goală” cât timp vreun rând o are completată)
+    const tv = r[a.col.tronson]
+    if (!gol(tv)) { const t = tronsonDinText(tv); if (typeof t === 'number') tronsoane.add(t); else tronsoaneNecitite.push(`${txt(tv)} (rândul ${rand})`) }
     if (!indicativ && !serie) {
       // rând gol al formularului = toate coloanele citite goale (POZ.-ul numerotat nu contează); orice altceva completat = raportat, nu șters (L12)
       const altceva = ['sarja', 'cant', 'tronson', 'km'].filter(k => !gol(r[a.col[k]]))
-      if (altceva.length) sarite.push({ rand, motiv: /^total/i.test(txt(r[a.col.poz])) ? 'rând de total' : `fără indicativ și fără serie (completate: ${altceva.join(', ')})`, cant: numar2(r[a.col.cant]), sarja: text(r[a.col.sarja]), tronson: text(r[a.col.tronson]) })
+      if (altceva.length) sarite.push({ rand, motiv: /^total/i.test(txt(r[a.col.poz])) ? 'rând de total' : `fără indicativ și fără serie (completate: ${altceva.map(k => k === 'tronson' ? `tronson „${txt(tv)}”` : k).join(', ')})`, cant: numar2(r[a.col.cant]), sarja: text(r[a.col.sarja]), tronson: text(tv) })
       continue
     }
-    const tv = r[a.col.tronson]
-    if (!gol(tv)) { const t = tronsonDinText(tv); if (typeof t === 'number') tronsoane.add(t); else tronsoaneNecitite.push(`${txt(tv)} (rândul ${rand})`) }
     if (!indicativ) { sarite.push({ rand, motiv: 'fără indicativ', serie, sarja: text(r[a.col.sarja]), lungime: numar2(r[a.col.cant]) }); continue }
     const km = kmDinText(r[a.col.km])
     randuri.push({ rand, indicativ, serie, sarja: text(r[a.col.sarja]), lungime_m: numar2(r[a.col.cant]), poanson: null, km_m: km, data_sudura: null })
@@ -267,6 +269,8 @@ export function construiestePayload(citire, { fisierSha256 }) {
  */
 export const AMPRENTA_RE = /^[0-9a-f]{64}$/
 const NUMAR_CHEI = ['total', 'adaugate', 'modificate', 'neschimbate', 'disparute', 'nerezolvate', 'racorduri', 'blocante']
+export const OPERATII = ['adaugata', 'modificata', 'neschimbata']
+export const LEGATURI = ['teava', 'bucata', 'nerezolvata', 'ambigua', 'fara_serie']
 const obiect = x => !!x && typeof x === 'object' && !Array.isArray(x)
 const numarValid = n => obiect(n) && NUMAR_CHEI.every(k => Number.isInteger(n[k]))
 export function planAreForma(data) {
@@ -279,8 +283,9 @@ export function planAreForma(data) {
   const mesaj = x => obiect(x) && typeof x.cod === 'string' && textN(x.detaliu) && intN(x.rand)
   if (!data.blocante.every(mesaj) || !data.avertismente.every(mesaj)) return false
   if (!data.disparute.every(d => obiect(d) && typeof d.cheie === 'string' && intN(d.sudura_id))) return false
-  return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && typeof r.operatie === 'string' && (r.schimbari == null || (Array.isArray(r.schimbari) && r.schimbari.every(s => typeof s === 'string')))
-    && textN(r.cheie) && textN(r.serie) && textN(r.sarja) && textN(r.poanson) && textN(r.cod_pachet) && textN(r.legatura) && textN(r.sufix)
+  // valorile ENUMERATE de contract (operatie, legatura) se verifică pe listă, nu doar ca text: ecranul le folosește drept chei în tabele de etichete
+  return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && OPERATII.includes(r.operatie) && (r.schimbari == null || (Array.isArray(r.schimbari) && r.schimbari.every(s => typeof s === 'string')))
+    && textN(r.cheie) && textN(r.serie) && textN(r.sarja) && textN(r.poanson) && textN(r.cod_pachet) && (r.legatura == null || LEGATURI.includes(r.legatura)) && textN(r.sufix)
     && numN(r.lungime_m) && numN(r.km_m) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean'))
 }
 /** Răspunsul lui fn_izo_dosar_aplica (contract §3): import_id întreg (număr sau text de cifre, fără coerciție), duplicat boolean, numărători întregi. Altceva = rezultat NEDOVEDIT (se reîncearcă). */

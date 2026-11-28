@@ -29,6 +29,8 @@ const MAX_AFISATE = 400
 const ETICHETA_LEGATURA = { teava: 'țeavă (pachet)', bucata: 'bucată (stoc)', nerezolvata: 'nerezolvată', ambigua: 'serie ambiguă', fara_serie: 'fără serie' }
 const ETICHETA_OP = { adaugata: 'nouă', modificata: 'modificată', neschimbata: 'neschimbată' }
 const CULOARE_OP = { adaugata: G.green, modificata: G.yellow, neschimbata: G.dim }
+// eticheta unei valori enumerate: doar proprietățile PROPRII ale tabelului (o cheie moștenită ca „constructor” n-ar fi text); altfel textul brut sau „—”
+const eticheta = (tabel, k) => (typeof k === 'string' && Object.hasOwn(tabel, k) ? tabel[k] : (typeof k === 'string' ? k : '—'))
 
 // citirea fișierului (separată ca să poată fi înlocuită în teste): octeți → amprentă + foi
 export async function citesteFisierXlsx(f) {
@@ -258,8 +260,8 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
                   <td style={S.td}>{r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{r.cheie}</td><td style={S.td}>{r.refacuta ? 'R' : ''}</td>
                   <td style={S.td}>{r.serie || '—'}</td><td style={S.td}>{r.sarja || '—'}</td><td style={S.td}>{r.lungime_m ?? '—'}</td><td style={S.td}>{r.km_m ?? '—'}</td>
                   <td style={S.td}>{r.poanson || '—'}</td>
-                  <td style={S.td}><Badge c={r.legatura === 'teava' || r.legatura === 'bucata' ? G.green : G.orange}>{ETICHETA_LEGATURA[r.legatura] || r.legatura}</Badge>{r.cod_pachet && r.cod_pachet !== r.cheie ? <span style={{ color:G.yellow, fontSize:11 }}> pachet: {r.cod_pachet}</span> : null}</td>
-                  <td style={S.td}><Badge c={CULOARE_OP[r.operatie] || G.dim}>{ETICHETA_OP[r.operatie] || r.operatie}</Badge></td>
+                  <td style={S.td}><Badge c={r.legatura === 'teava' || r.legatura === 'bucata' ? G.green : G.orange}>{eticheta(ETICHETA_LEGATURA, r.legatura)}</Badge>{r.cod_pachet && r.cod_pachet !== r.cheie ? <span style={{ color:G.yellow, fontSize:11 }}> pachet: {r.cod_pachet}</span> : null}</td>
+                  <td style={S.td}><Badge c={Object.hasOwn(CULOARE_OP, r.operatie) ? CULOARE_OP[r.operatie] : G.dim}>{eticheta(ETICHETA_OP, r.operatie)}</Badge></td>
                   <td style={S.td}>{(r.schimbari || []).join(', ')}</td>
                 </tr>))}</tbody>
             </table>
