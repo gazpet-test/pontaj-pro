@@ -38,7 +38,7 @@ export async function citesteFisierXlsx(f) {
   const fisier_sha256 = await sha256Hex(buf)
   const wb = XLSX.read(buf, { type: 'array', ...OPTIUNI_CITIRE })   // sheetStubs: formulele fără rezultat memorat rămân vizibile (nu dispar ca „goale”)
   // rândurile numerotate de la rândul 1 al foii (nu de la începutul zonei folosite) și cu erorile Excel păstrate ca { eroare } (randuriDinFoaie)
-  const foi = wb.SheetNames.map(nume => ({ nume, rows: randuriDinFoaie(wb.Sheets[nume], XLSX.utils) }))
+  const foi = wb.SheetNames.map(nume => ({ nume, rows: randuriDinFoaie(wb.Sheets[nume], XLSX.utils, XLSX.SSF) }))
   return { fisier_sha256, citire: citesteWorkbook({ fisier: f.name, foi }) }
 }
 // cheia per intenție: UUID v4 (crypto.randomUUID sau, fără el, getRandomValues în același format — contractul acceptă ^[A-Za-z0-9_.:-]{3,80}$)

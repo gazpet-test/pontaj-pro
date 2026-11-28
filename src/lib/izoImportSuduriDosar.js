@@ -25,8 +25,18 @@ const adresa = (i, j) => { let s = ''; for (let n = j + 1; n > 0; n = Math.floor
  * ({ t: 'e' }: #DIV/0!, #REF!, #N/A) și FORMULELE FĂRĂ REZULTAT memorat (registru nerecalculat / generat: <c><f>1/0</f></c>, citite ca stub { t: 'z', f }
  * doar cu `sheetStubs: true` la XLSX.read — OPTIUNI_CITIRE) NU devin null (gol), ci { eroare } — cititorul le refuză cu adresa lor (L11 / L12). `utils` = XLSX.utils.
  */
-export const OPTIUNI_CITIRE = { cellDates: false, sheetStubs: true }
-export function randuriDinFoaie(ws, utils) {
+// (cellNF: formatul numeric `z` al celulei rămâne disponibil — un număr formatat ca PROCENT sau ca DATĂ nu înseamnă metri / km; L11 / L17)
+export const OPTIUNI_CITIRE = { cellDates: false, sheetStubs: true, cellNF: true }
+// numărul formatat ca procent („12%”: valoarea 0,12) sau ca dată (serial Excel) are ALTĂ semnificație decât un număr simplu — se refuză cu formatul lui
+const formatNepotrivit = (cel, ssf) => {
+  if (cel.t !== 'n') return null
+  const z = typeof cel.z === 'string' ? cel.z : '', w = typeof cel.w === 'string' ? cel.w : ''
+  if (/%/.test(z) || /%\s*$/.test(w)) return `procent (${w || z})`
+  if (z && ssf && typeof ssf.is_date === 'function' && ssf.is_date(z)) return `dată (${w || z})`
+  return null
+}
+/** `ssf` = XLSX.SSF (opțional): recunoașterea formatelor de dată; fără el se refuză doar procentele. */
+export function randuriDinFoaie(ws, utils, ssf = null) {
   if (!ws || !ws['!ref']) return []
   // zona A1 … colțul din dreapta-jos al zonei folosite: rows[r][c] = celula (r, c) REALĂ, și pe rânduri, și pe coloane (nu de la începutul lui !ref)
   const ref = utils.decode_range(ws['!ref'])
@@ -38,6 +48,7 @@ export function randuriDinFoaie(ws, utils) {
     let eroare = null
     if (cel.t === 'e') eroare = typeof cel.w === 'string' && cel.w ? cel.w : '#EROARE'
     else if (typeof cel.f === 'string' && (cel.t === 'z' || cel.v === undefined || cel.v === null)) eroare = `formulă fără rezultat (=${cel.f})`
+    else eroare = formatNepotrivit(cel, ssf)
     if (eroare) {
       const { r, c } = utils.decode_cell(adr)
       while (rows.length <= r) rows.push([])
@@ -271,6 +282,10 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
   const vazute = new Map()
   let racorduri = 0
   for (const r of citire.randuri) {
+    // valorile necitite se verifică pe TOATE rândurile (și pe racorduri, și pe indicativele necitite): tot ce intră în payload trebuie să fie citibil —
+    // altfel „poate merge la server” ar fi contrazis de constructorul payload-ului (aceeași regulă în ambele locuri)
+    if (r.km_m && typeof r.km_m === 'object') blocante.push({ cod: 'km_necitit', rand: r.rand, detaliu: r.km_m.invalid })
+    if (r.lungime_m && typeof r.lungime_m === 'object') blocante.push({ cod: 'lungime_necitita', rand: r.rand, detaliu: r.lungime_m.invalid })
     const n = normalizeazaSudura(r.indicativ, { mod: 'legacy', tronson: tnr ?? undefined })
     const x = { ...r, cheie: null, nr: null, sufix: '', refacuta: false, stare: 'ok' }
     if (n.stare !== 'ok') { x.stare = 'necitit'; blocante.push({ cod: 'indicativ_necitit', rand: r.rand, detaliu: `${r.indicativ} (${n.motiv})` }); randuri.push(x); continue }
@@ -278,8 +293,6 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     x.nr = n.nr; x.sufix = n.sufix; x.refacuta = n.refacuta; x.cheie = `T${n.tronson}S${n.nr}${n.sufix}`
     if (vazute.has(x.cheie)) { x.stare = 'dublat'; blocante.push({ cod: 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (și pe rândul ${vazute.get(x.cheie)})` }) }
     else vazute.set(x.cheie, r.rand)
-    if (r.km_m && typeof r.km_m === 'object') blocante.push({ cod: 'km_necitit', rand: r.rand, detaliu: r.km_m.invalid })
-    if (r.lungime_m && typeof r.lungime_m === 'object') blocante.push({ cod: 'lungime_necitita', rand: r.rand, detaliu: r.lungime_m.invalid })
     if (!r.serie) avertismente.push({ cod: 'fara_serie', rand: r.rand, detaliu: x.cheie })
     randuri.push(x)
   }

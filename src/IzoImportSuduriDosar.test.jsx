@@ -378,12 +378,13 @@ describe('citesteFisierXlsx', () => {
     ws['!ref'] = 'A4:E8'                                   // zona folosită începe la rândul 4 (primele 3 rânduri goale)
     ws.D8 = { t: 'e', v: 7, w: '#DIV/0!' }                 // lungimea lui T1S2 = formulă defectă
     ws.D7 = { t: 'n', f: '1/0' }                           // lungimea lui T1S1 = formulă FĂRĂ rezultat memorat (registru nerecalculat)
+    XLSX.utils.sheet_add_aoa(ws, [['T1S3', '254CA00003', 'SA00001', 0.12, 'P3']], { origin: 'A9' }); ws['!ref'] = 'A4:E9'; ws.D9.z = '0%'   // lungime formatată ca procent
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Centralizator')
     const octeti = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
     const { citire } = await citesteFisierXlsx({ name: 'schema T1.xlsx', arrayBuffer: async () => octeti })
     expect(citire.tronson_text).toBe('T1')
     expect(citire.randuri).toEqual([])
-    expect(citire.probleme).toEqual(['rândul 7: eroare Excel în lungime (D7: formulă fără rezultat (=1/0))', 'rândul 8: eroare Excel în lungime (D8: #DIV/0!)'])   // rândurile REALE ale foii
+    expect(citire.probleme).toEqual(['rândul 7: eroare Excel în lungime (D7: formulă fără rezultat (=1/0))', 'rândul 8: eroare Excel în lungime (D8: #DIV/0!)', 'rândul 9: eroare Excel în lungime (D9: procent (12%))'])   // rândurile REALE ale foii
     const { previzualizeazaLocal } = await import('./lib/izoImportSuduriDosar.js')
     expect(previzualizeazaLocal(citire, { tronsonCod: 'T1' }).aplicabil).toBe(false)
   })

@@ -90,6 +90,17 @@ describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () =
     // fără sheetStubs celula ar dispărea de tot (de aceea OPTIUNI_CITIRE e obligatorie la citire)
     expect(XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array' }).Sheets.F.B1).toBeUndefined()
   })
+  it('numărul formatat ca procent („12%” = 0,12) sau ca dată nu e o lungime / un km: { eroare } cu formatul, și după scriere + recitire', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const { OPTIUNI_CITIRE } = await import('./izoImportSuduriDosar.js')
+    const ws = XLSX.utils.aoa_to_sheet([['a', 0.12, 45000, 12.37]]); ws.B1.z = '0%'; ws.C1.z = 'dd/mm/yyyy'
+    expect(randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]).toEqual(['a', { eroare: 'procent (0%)' }, { eroare: 'dată (dd/mm/yyyy)' }, 12.37])
+    expect(randuriDinFoaie(ws, XLSX.utils)[0][2]).toBe(45000)   // fără SSF nu se recunosc datele (doar procentele)
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'F')
+    const recitit = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.F
+    const r = randuriDinFoaie(recitit, XLSX.utils, XLSX.SSF)[0]
+    expect(r[1]).toEqual({ eroare: 'procent (12%)' }); expect(r[2].eroare).toMatch(/^dată /); expect(r[3]).toBe(12.37)
+  })
 })
 
 describe('foaia Centralizator (schema internă)', () => {
@@ -166,6 +177,16 @@ describe('foaia Centralizator (schema internă)', () => {
     const w = citesteWorkbook({ fisier: 'lansare tronson 3.xlsx', foi: [{ nume: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 0, { eroare: '#N/A' }, 'T3S1'), rd(2, 'S2', 'A', 12, { eroare: '#DIV/0!' }, 0, 'T3S2')]) }] })
     expect(w.randuri).toEqual([]); expect(w.tronson_text).toBe(null)
     expect(w.probleme).toEqual(['rândul 14: eroare Excel în km (I14: #N/A)', 'rândul 15: eroare Excel în tronson (H15: #DIV/0!)', 'coloana TRONSON e goală: tronsonul fișierului nu se poate citi'])
+  })
+  it('valoarea necitită pe un RACORD (alt tronson) e tot blocant: previzualizarea și constructorul payload-ului au aceeași regulă', () => {
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12], ['T2S1', 'S2', 'A', 12.345], ['T1S??', 'S3', 'A', '12,3x']]) })
+    const p = previzualizeazaLocal(c, { tronsonCod: 'T1' })
+    expect(p.aplicabil).toBe(false)
+    expect(p.blocante.map(b => b.cod + '@' + b.rand)).toEqual(['lungime_necitita@6', 'lungime_necitita@7', 'indicativ_necitit@7'])
+    expect(() => construiestePayload(c, { fisierSha256: SHA })).toThrow(/necitite/)
+    // fără valori necitite racordul trece ca avertisment și payload-ul se construiește
+    const c2 = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12], ['T2S1', 'S2', 'A', 12.34]]) })
+    expect(previzualizeazaLocal(c2, { tronsonCod: 'T1' }).aplicabil).toBe(true); expect(construiestePayload(c2, { fisierSha256: SHA }).randuri).toHaveLength(2)
   })
   it('lungimea cu 3 zecimale e necitită (blocant la previzualizare), nu rotunjită', () => {
     const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12.345], ['T1S2', 'S2', 'A', '12,345']]) })
