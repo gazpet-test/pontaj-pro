@@ -1,0 +1,56 @@
+# Annex no. 1 to Report no. 182 / 10.09.2025 (page 2/3)
+
+<table>
+  <thead>
+    <tr>
+      <th rowspan="2">Weld number</th>
+      <th rowspan="2">Series of pipes</th>
+      <th colspan="5">Indications</th>
+      <th rowspan="2">Results</th>
+      <th rowspan="2">Inspection date</th>
+      <th rowspan="2">Notes</th>
+    </tr>
+    <tr>
+      <th>Start (mm)</th>
+      <th>End (mm)</th>
+      <th>Length (mm)</th>
+      <th>Height (mm)</th>
+      <th>Depth (mm)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td>GAZPET TR1 S45</td><td>Acc. Gazpet pipe book</td><td>365</td><td>400</td><td>35</td><td>1</td><td>7.1</td><td>Rejected</td><td>16.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S45R</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>02.09.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S46</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>16.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S47</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>16.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S48</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>17.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S49</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>17.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S50</td><td>Acc. Gazpet pipe book</td><td>790</td><td>830</td><td>40</td><td>1</td><td>7.1</td><td>Rejected</td><td>17.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S50R</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S51</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>17.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S52</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>17.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S53</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>17.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S54</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>17.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S55</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S56</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S57</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S58</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S59</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S60</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S61</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S62</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>18.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S63</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S64</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S65</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S66</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S67</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S68</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S69</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S70</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S71</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S72</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S73</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S74</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S75</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S76</td><td>Acc. Gazpet pipe book</td><td>799/932</td><td>815/947</td><td>12/15</td><td>1</td><td>7.1</td><td>Rejected</td><td>25.08.2025</td><td></td></tr>
+    <tr><td>GAZPET TR1 S76R</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>Accepted
