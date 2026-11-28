@@ -25,6 +25,7 @@ Azi modulul CTC strânge PDF-uri făcute de mână (checklist + borderou + ZIP).
 | D12 | Textul fix + contradicții | Textul fix al fiecărui formular îl aprobă **responsabilul CTC împreună cu RTE; ultimul cuvânt îl are MP-ul** proiectului. La contradicții câștigă **schema izometrică la zi** (suduri, țevi, km) și **PVLA-ul semnat** (faze, date); restul intră pe o listă rezolvată de CTC. |
 | D13 | Corectura unui PV semnat | **Versiune nouă cu motiv scris**; numărul rămâne, versiunea veche se păstrează ca anulată. PV nou doar pentru altă fază sau alt sector. |
 | D14 | „Semnat” | **Bifă pe fiecare rol** (CTC, șef șantier, RTE, diriginte, proiectant, ISC unde e cazul). Încărcarea scanului singură nu înseamnă „semnat”. |
+| D15 | Profiluri de carte (28.11.2026) | Cartea tehnică se face pe **profil de beneficiar**: Transgaz, Romgaz, Depogaz, Conpet, Primării – apă, Primării – distribuție gaze. Proiectul își ia profilul după beneficiar. **Generatoarele sunt comune** (registrul de numere, PVLA, tabelul de sudură, probele). Diferă pe profil: lista și ordinea pieselor, șabloanele formularelor (text fix, câmpuri, semnatari), fazele din catalog și cerințele de probă. Datele de sudură și NDT (S1, S2) nu depind de profil. Profilul Transgaz se construiește din Lot 1 (în lucru) și Bentu (carte predată). Celelalte profiluri se adaugă când există o carte predată de acel tip. S0 primește dimensiunea „profil” în template. |
 
 ## 2. Ce cuprinde cartea (ordinea și granularitatea)
 
@@ -74,7 +75,7 @@ Cifrele sunt verificate în BD pe 28.11.2026; sesiunea de cod le re-verifică la
 
 ## 4. Feliile (fiecare = un PR; migrările în PR-BD separate, aplicate doar cu „da”-ul owner-ului)
 
-Ordinea (D9 + review Jak r1): **S1 ∥ S2 → S0 → S9a → S6 → S4 → S5 → S3 → S11 → S7 → S8 → S9b → S10**, apoi S12.
+Ordinea (D9 + review Jak r1; D15: S0 are dimensiunea profil): **S1 ∥ S2 → S0 → S9a → S6 → S4 → S5 → S3 → S11 → S7 → S8 → S9b → S10**, apoi S12.
 
 | # | Felie | Conținut | Migrare |
 |---|---|---|---|
