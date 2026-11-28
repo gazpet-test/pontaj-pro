@@ -77,7 +77,8 @@ const eroriRand = (r, col, i) => Object.entries(col).filter(([, j]) => esteEroar
 // eticheta de antet, comparabilă: fără diacritice, fără spații / puncte, litere mici („SERIE\r\nUNICĂ DE\r\nIDENTIFICARE” → „serieunicadeidentificare”)
 export const eticheta = v => txt(v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
 // celula goală a formularului: null, '', doar spații, sau zero (centralizatorul DWG are 0 în rândurile necompletate; „0” / „0.00” la fel)
-const gol = v => v === null || v === undefined || v === 0 || txt(v) === '' || /^0+([.,]0+)?$/.test(txt(v))
+// (o celulă „dublă” nu e niciodată goală: are un număr — chiar dacă afișarea lui e „000000” pentru 0,12 — sau un identificator)
+const gol = v => !esteDubla(v) && (v === null || v === undefined || v === 0 || txt(v) === '' || /^0+([.,]0+)?$/.test(txt(v)))
 const text = v => (gol(v) ? null : txt(v))
 
 /**

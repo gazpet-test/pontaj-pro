@@ -116,6 +116,11 @@ describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () =
     const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', { numar: 123, text: '000123' }, { numar: 7, text: '0007' }, { numar: 12.37, text: '000012' }, 'P'], ['T1S2', 'S2', 'A', { numar: 0.12, text: '000000' }, 'P']]) })
     expect(c.randuri.map(r => [r.serie, r.sarja, r.lungime_m])).toEqual([['000123', '0007', 12.37], ['S2', 'A', 0.12]])
     expect(kmDinText({ numar: 48.97, text: '000048' })).toBe(48.97); expect(kmDinText({ numar: 48.975, text: '000048' })).toEqual({ invalid: '48.975' })
+    // o celulă dublă nu e „goală” nici când afișarea ei e „000000”: rândul parțial cu DOAR lungimea / km 0,12 e raportat ca sărit (L12), nu șters
+    const partial = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12], [null, null, null, { numar: 0.12, text: '000000' }]]) })
+    expect(partial.sarite).toEqual([{ rand: 6, motiv: 'fără indicativ și fără serie (alte celule completate)', serie: null, sarja: null, lungime: 0.12, poanson: null }])
+    const partialDwg = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 'T1', 0, 'T1S1'), rd(2, 0, 0, 0, 0, { numar: 0.12, text: '000000' }, 0)]) })
+    expect(partialDwg.sarite.map(s => s.rand + ':' + s.motiv)).toEqual(['13:rând de total', '15:fără indicativ și fără serie (completate: km)'])
   })
   it('formatul numeric cu unitate / text explicit („0" mm"”, valută, științific) e refuzat cu formatul; formatele pur numerice trec', async () => {
     const XLSX = await import('xlsx-js-style')
