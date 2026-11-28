@@ -46,7 +46,7 @@ const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
 
-async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA } = {}) {
+async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA, depozit } = {}) {
   st.rpc = []; st.rpcRaspuns = { fn_sud_drept: { data: scriere, error: null }, ...rpc }
   const j = new JSDOM('<!doctype html><div id="r"></div>', { url: 'http://localhost/' })   // cu origine: sessionStorage există (depozitul cererii)
   j.window.confirm = vi.fn(() => true)
@@ -60,7 +60,7 @@ async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA
   const h = { root: createRoot(j.window.document.getElementById('r')) }
   const citesteFisier = vi.fn(async f => ({ fisier_sha256: sha, citire: { ...citire, fisier: f.name } }))
   const garda = { f: null }
-  const randeaza = async () => { await act(async () => { h.root.render(<IzoImportSuduriDosar proiectId={1} tronsoane={TRONSOANE} initialTronsonId={50} citesteFisier={citesteFisier} onGarda={f => { garda.f = f }} />) }); await act(async () => { await tick(5) }) }
+  const randeaza = async () => { await act(async () => { h.root.render(<IzoImportSuduriDosar proiectId={1} tronsoane={TRONSOANE} initialTronsonId={50} citesteFisier={citesteFisier} onGarda={f => { garda.f = f }} {...(depozit ? { depozit } : {})} />) }); await act(async () => { await tick(5) }) }
   await randeaza()
   // demontare + montare din nou în ACEEAȘI fereastră (același sessionStorage): ca schimbarea filei în Izometrie și revenirea
   const remonteaza = async () => { await act(async () => { h.root.unmount() }); h.root = createRoot(j.window.document.getElementById('r')); await randeaza() }
@@ -224,6 +224,46 @@ dom('IzoImportSuduriDosar', () => {
     expect(a).toHaveLength(2); expect(a[1][1]).toEqual(a1)                          // exact aceeași cerere, din depozit
     expect(m.q('[data-testid="dosar-rezultat"]').textContent).toMatch(/fusese deja aplicat/)
     expect(m.storage.getItem('izo_dosar_cerere:1')).toBeNull()                      // răspuns cert = depozitul curățat
+  })
+
+  it('cererea e în depozit ÎNAINTE de răspuns: demontarea cât RPC-ul e în curs nu o pierde; la remontare e reluată și răspunsul primei trimiteri e ignorat', async () => {
+    let elibereaza, apeluri = 0
+    const m = await monteaza({ rpc: {
+      fn_izo_dosar_plan: { data: PLAN(), error: null },
+      fn_izo_dosar_aplica: () => { apeluri++; return apeluri === 1 ? new Promise(r => { elibereaza = () => r({ data: { import_id: 13, duplicat: false, numar: { total: 3, adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0 } }, error: null }) })
+        : { data: { import_id: 13, duplicat: true, numar: { total: 3, adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0 } }, error: null } },
+    } })
+    await m.alegeFisier()
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    await m.scrie('[data-testid="dosar-motiv"]', 'motiv in curs')
+    await m.click('[data-testid="dosar-aplica"]')
+    const a1 = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')[0][1]
+    expect(m.storage.getItem('izo_dosar_cerere:1')).toContain(a1.p_import_id)   // salvată înaintea răspunsului
+    expect(m.text()).toMatch(/Se aplică/)
+    await m.remonteaza()                                                         // fila schimbată cât RPC-ul e în curs
+    const { act } = await import('react')
+    await act(async () => { elibereaza(); await tick(5) })                       // răspunsul primei trimiteri vine după demontare: ignorat
+    expect(m.q('[data-testid="dosar-pendinta"]').textContent).toMatch(/motiv in curs/)
+    expect(m.storage.getItem('izo_dosar_cerere:1')).toContain(a1.p_import_id)   // tot în depozit
+    await m.click('[data-testid="dosar-aplica"]')
+    const a = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
+    expect(a).toHaveLength(2); expect(a[1][1]).toEqual(a1)
+    expect(m.q('[data-testid="dosar-rezultat"]').textContent).toMatch(/fusese deja aplicat/)
+    expect(m.storage.getItem('izo_dosar_cerere:1')).toBeNull()
+  })
+
+  it('fără depozit (sessionStorage indisponibil) cererea nu e promisă ca recuperabilă: avertisment vizibil, garda o spune', async () => {
+    const m = await monteaza({ rpc: {
+      fn_izo_dosar_plan: { data: PLAN(), error: null },
+      fn_izo_dosar_aplica: { data: null, error: { message: 'Failed to fetch' }, status: 0 },
+    }, depozit: { getItem: () => null, setItem: () => { throw new Error('plin') }, removeItem: () => {} } })
+    await m.alegeFisier()
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    await m.scrie('[data-testid="dosar-motiv"]', 'motiv')
+    await m.click('[data-testid="dosar-aplica"]')
+    expect(m.q('[data-testid="dosar-fara-depozit"]')).not.toBeNull()
+    m.confirm.mockReturnValueOnce(false); expect(m.garda.f()).toBe(false)
+    expect(m.confirm.mock.calls.at(-1)[0]).toMatch(/NU a putut fi salvată/)
   })
 
   it('aplicarea „reușită” fără forma contractului (data: {} / null) nu consumă cheia: rămâne de reîncercat aceeași cerere', async () => {

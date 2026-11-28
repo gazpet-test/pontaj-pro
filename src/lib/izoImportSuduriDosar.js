@@ -31,7 +31,8 @@ const RE_TRONSON = /(?:^|[^a-z0-9])(?:tronson(?:ul)?\s*(?:nr\.?\s*)?|tr\.?\s*|t)
 // orice „desemnare” de tronson din text (cu sau fără număr citibil): fiecare trebuie să fie o potrivire validă, altfel textul e ambiguu
 const RE_DESEMNARE = /tronson|(?:^|[^a-z0-9])tr\.?\s*\d|(?:^|[^a-z0-9])t\d/gi
 // o listă după număr („1 / 2”, „1-2”, „1, 2”) = mai multe tronsoane
-const RE_LISTA = /^\s*[-/,;]\s*\d/
+// (orice liniuță — cratimă, en dash, em dash —, „/”, „,”, „;” sau un conector: „1 si 2”, „1 și 2”, „1 pana la 3”, „1 la 3”, „1 and 2”)
+const RE_LISTA = /^\s*(?:[-‐-―/,;]|(?:si|și|and|la|pana\s*la|până\s*la|pina\s*la)(?![a-z]))\s*\d/i
 export function tronsonDinText(v) {
   if (gol(v)) return null
   const s = txt(v)
@@ -132,8 +133,9 @@ export function citesteCentralizatorIntern({ fisier, foaie, rows }) {
   for (let i = a.rand + 1; i < rows.length; i++) {
     const r = rows[i] || [], rand = i + 1
     const indicativ = text(r[a.col.indicativ]), serie = text(r[a.col.serie])
-    if (!indicativ && !serie && gol(r[a.col.sarja]) && gol(r[a.col.lungime])) continue   // rând gol al formularului
-    if (!indicativ) { sarite.push({ rand, motiv: 'fără indicativ', serie, sarja: text(r[a.col.sarja]), lungime: numar2(r[a.col.lungime]) }); continue }
+    // rând gol al formularului = TOATE coloanele citite goale; orice altă celulă completată (doar poansonul, doar lungimea) = rând raportat, nu șters (L12)
+    if (!indicativ && !serie && gol(r[a.col.sarja]) && gol(r[a.col.lungime]) && gol(r[a.col.poanson])) continue
+    if (!indicativ) { sarite.push({ rand, motiv: serie ? 'fără indicativ' : 'fără indicativ și fără serie (alte celule completate)', serie, sarja: text(r[a.col.sarja]), lungime: numar2(r[a.col.lungime]), poanson: text(r[a.col.poanson]) }); continue }
     randuri.push({ rand, indicativ, serie, sarja: text(r[a.col.sarja]), lungime_m: numar2(r[a.col.lungime]), poanson: text(r[a.col.poanson]), km_m: null, data_sudura: null })
   }
   return { format: 'centralizator_intern', fisier, foaie, tronson_text, randuri, sarite, probleme }
@@ -154,7 +156,9 @@ export function citesteCentralizatorDwg({ fisier, foaie, rows }) {
     const r = rows[i] || [], rand = i + 1
     const indicativ = text(r[a.col.sudura]), serie = text(r[a.col.serie])
     if (!indicativ && !serie) {
-      if (!gol(r[a.col.cant])) sarite.push({ rand, motiv: /^total/i.test(txt(r[a.col.poz])) ? 'rând de total' : 'cantitate fără serie și fără indicativ', cant: numar2(r[a.col.cant]) })
+      // rând gol al formularului = toate coloanele citite goale (POZ.-ul numerotat nu contează); orice altceva completat = raportat, nu șters (L12)
+      const altceva = ['sarja', 'cant', 'tronson', 'km'].filter(k => !gol(r[a.col[k]]))
+      if (altceva.length) sarite.push({ rand, motiv: /^total/i.test(txt(r[a.col.poz])) ? 'rând de total' : `fără indicativ și fără serie (completate: ${altceva.join(', ')})`, cant: numar2(r[a.col.cant]), sarja: text(r[a.col.sarja]), tronson: text(r[a.col.tronson]) })
       continue
     }
     const tv = r[a.col.tronson]
@@ -270,13 +274,20 @@ export function planAreForma(data) {
   if (!['blocante', 'avertismente', 'randuri', 'disparute'].every(k => Array.isArray(data[k]))) return false
   if (!numarValid(data.numar)) return false
   // și ELEMENTELE listelor au forma folosită de ecran (un `null` sau un `schimbari` care nu e listă ar pica afișarea)
-  if (!data.blocante.every(b => obiect(b) && typeof b.cod === 'string') || !data.avertismente.every(a => obiect(a) && typeof a.cod === 'string')) return false
-  if (!data.disparute.every(d => obiect(d) && typeof d.cheie === 'string')) return false
-  return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && typeof r.operatie === 'string' && (r.schimbari == null || Array.isArray(r.schimbari)))
+  // fiecare câmp RANDAT are tipul lui (text sau null, număr sau null): un obiect într-un câmp text ar pica randarea React
+  const textN = v => v == null || typeof v === 'string', numN = v => v == null || (typeof v === 'number' && Number.isFinite(v)), intN = v => v == null || Number.isInteger(v)
+  const mesaj = x => obiect(x) && typeof x.cod === 'string' && textN(x.detaliu) && intN(x.rand)
+  if (!data.blocante.every(mesaj) || !data.avertismente.every(mesaj)) return false
+  if (!data.disparute.every(d => obiect(d) && typeof d.cheie === 'string' && intN(d.sudura_id))) return false
+  return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && typeof r.operatie === 'string' && (r.schimbari == null || (Array.isArray(r.schimbari) && r.schimbari.every(s => typeof s === 'string')))
+    && textN(r.cheie) && textN(r.serie) && textN(r.sarja) && textN(r.poanson) && textN(r.cod_pachet) && textN(r.legatura) && textN(r.sufix)
+    && numN(r.lungime_m) && numN(r.km_m) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean'))
 }
-/** Răspunsul lui fn_izo_dosar_aplica (contract §3): import_id întreg, duplicat boolean, numărători întregi. Altceva = rezultat NEDOVEDIT (se reîncearcă). */
+/** Răspunsul lui fn_izo_dosar_aplica (contract §3): import_id întreg (număr sau text de cifre, fără coerciție), duplicat boolean, numărători întregi. Altceva = rezultat NEDOVEDIT (se reîncearcă). */
 export function aplicareAreForma(data) {
-  return obiect(data) && Number.isInteger(Number(data.import_id)) && data.import_id !== null && data.import_id !== '' && typeof data.duplicat === 'boolean'
+  const id = data?.import_id
+  const idOk = (typeof id === 'number' && Number.isInteger(id) && id > 0) || (typeof id === 'string' && /^[1-9][0-9]{0,17}$/.test(id))
+  return obiect(data) && idOk && typeof data.duplicat === 'boolean'
     && obiect(data.numar) && ['total', 'adaugate', 'modificate', 'neschimbate', 'disparute'].every(k => Number.isInteger(data.numar[k]))
 }
 
@@ -290,8 +301,9 @@ export function mapeazaEroareDosar(error, status = null) {
   const cod = error.code ?? '', msg = String(error.message ?? '')
   let m
   const st = Number(status ?? error.status ?? NaN)
-  // TRANSPORTUL întâi: fără HTTP sau 5xx = răspunsul nu e al funcției (gateway / timeout / cădere), oricare ar fi codul din corp → necunoscut
-  if (Number.isFinite(st) && (st === 0 || st >= 500)) {
+  // TRANSPORTUL întâi: FĂRĂ status HTTP, status 0 sau 5xx = răspunsul nu e al funcției (rețea / gateway / timeout / cădere), oricare ar fi codul din corp →
+  // necunoscut. Un refuz al funcției vine mereu cu un status 4xx de la PostgREST.
+  if (!Number.isFinite(st) || st === 0 || st >= 500) {
     return { tip: 'necunoscut', mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă importul a trecut: se reîncearcă exact aceeași cerere (aceeași cheie).' }
   }
   if (cod === '23505' && (m = msg.match(/sursa_deja_importata:(\d+)/))) return { tip: 'sursa_dublura', id: Number(m[1]), mesaj: `Această foaie a acestui fișier a fost deja importată pe proiect (importul #${m[1]}). O schemă revizuită e alt fișier (alt conținut).` }
@@ -303,9 +315,6 @@ export function mapeazaEroareDosar(error, status = null) {
   if (cod === '22023') return { tip: 'validare', mesaj: msg.replace(/^izo_dosar:\s*/, '') || 'Date invalide.' }
   if (cod === '25001') return { tip: 'tranzactie', mesaj: msg }
   if (cod === 'PGRST202' || cod === '42883') return { tip: 'lipsa_rpc', mesaj: 'Funcțiile importului din dosar nu există încă pe server (migrarea 20270117a nu e aplicată).' }
-  if (Number.isFinite(st) && st >= 400 && st < 500) return { tip: 'alta', mesaj: msg || `Serverul a refuzat cererea (HTTP ${st}).` }
-  if (!Number.isFinite(st) && (!cod || /failed to fetch|network|timeout|aborted/i.test(msg))) {
-    return { tip: 'necunoscut', mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă importul a trecut: se reîncearcă exact aceeași cerere (aceeași cheie).' }
-  }
-  return { tip: 'alta', mesaj: msg || 'Eroare necunoscută.' }
+  // orice alt răspuns CU status HTTP (4xx, sau 2xx cu eroare în corp) e un refuz cert
+  return { tip: 'alta', mesaj: msg || `Serverul a refuzat cererea (HTTP ${st}).` }
 }

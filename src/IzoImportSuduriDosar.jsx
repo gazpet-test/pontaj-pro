@@ -75,13 +75,23 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
   // cât o aplicare e în curs sau cu rezultat NECUNOSCUT, cererea nu se abandonează: fără alt fișier, alt tronson, altă previzualizare (L04 / L05)
   const blocat = aplicare.incarc || aplicare.necunoscut
   const blocatRef = useRef(blocat); blocatRef.current = blocat
-  const scrieDepozit = (o) => { try { if (o) depozit?.setItem(CHEIE_DEPOZIT(proiectId), JSON.stringify(o)); else depozit?.removeItem(CHEIE_DEPOZIT(proiectId)) } catch { /* fără depozit: cererea rămâne doar în memorie */ } }
+  const [depozitOk, setDepozitOk] = useState(true)   // false = cererea NU a putut fi salvată (fără sessionStorage / plin): recuperarea după plecarea din filă nu e promisă
+  const scrieDepozit = (o) => {
+    try {
+      if (!depozit) return false
+      if (o) { depozit.setItem(CHEIE_DEPOZIT(proiectId), JSON.stringify(o)); return depozit.getItem(CHEIE_DEPOZIT(proiectId)) !== null }
+      depozit.removeItem(CHEIE_DEPOZIT(proiectId)); return true
+    } catch { return false }
+  }
 
   useEffect(() => { if (!tronsonId && tronsoane?.length) setTronsonId(tronsoane[0].id) }, [tronsoane, tronsonId])
   // demontare: răspunsurile care mai vin nu mai ating nimic (L24); cererea necunoscută rămâne în depozit și e reluată la remontare
   useEffect(() => () => { gen.current++; genFisier.current++ }, [])
   // garda părintelui (ca la NDT): schimbarea filei cu o aplicare în curs / necunoscută cere confirmare; cererea rămâne oricum în depozit
-  useEffect(() => { onGarda?.(() => !blocatRef.current || window.confirm('O aplicare are rezultatul necunoscut (sau e în curs). Cererea rămâne salvată și o poți relua din această filă. Pleci totuși?')) }, [onGarda])
+  const depozitOkRef = useRef(true); depozitOkRef.current = depozitOk
+  useEffect(() => { onGarda?.(() => !blocatRef.current || window.confirm(depozitOkRef.current
+    ? 'O aplicare are rezultatul necunoscut (sau e în curs). Cererea e salvată și o poți relua din această filă. Pleci totuși?'
+    : 'O aplicare are rezultatul necunoscut (sau e în curs) și NU a putut fi salvată în browser: dacă pleci, n-o mai poți relua cu aceeași cheie. Pleci totuși?')) }, [onGarda])
   // dreptul de scriere (owner sau MP): aceeași funcție ca serverul (fn_sud_drept 'scriere'); eroare ≠ „n-ai drept” (L18)
   useEffect(() => {
     if (!proiectId) return
@@ -138,9 +148,12 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
     }
     const g = gen.current
     const rezumat = pendinta || { fisier: fisier?.nume || cerere.current.p_payload?.fisier, tronsonId: cerere.current.p_tronson, la: new Date().toISOString() }
+    // cererea intră în depozit ÎNAINTE de trimitere (L04 / L05): dacă fila se schimbă sau pagina se reîncarcă cât RPC-ul e în curs, revenirea o găsește și o
+    // reia cu aceeași cheie (serverul întoarce rezultatul, dacă a apucat să scrie). Fără depozit, se spune (nu se promite recuperarea).
+    const salvata = scrieDepozit({ cerere: cerere.current, ...rezumat })
+    setDepozitOk(salvata)
     const necunoscut = mesaj => {
       // răspunsul n-a ajuns (sau nu are forma contractului): cererea rămâne înghețată ȘI în depozit; butonul devine „Reîncearcă” (serverul întoarce rezultatul anterior la aceeași cerere)
-      scrieDepozit({ cerere: cerere.current, ...rezumat })
       setAplicare({ incarc: false, eroare: mesaj, rezultat: null, necunoscut: true })
     }
     setAplicare(a => ({ ...a, incarc: true, eroare: null }))
@@ -259,6 +272,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
               {aplicare.incarc ? 'Se aplică…' : (aplicare.necunoscut ? '3. Reîncearcă (aceeași cerere)' : '3. Aplică importul')}
             </button>
             {aplicare.necunoscut && <span style={{ fontSize:12, color:G.yellow }}>Cererea rămâne aceeași (cheie, fișier, motiv, previzualizare) până primim un răspuns cert; fișierul, tronsonul și previzualizarea sunt blocate.</span>}
+            {blocat && !depozitOk && <span style={{ fontSize:12, color:G.red }} data-testid="dosar-fara-depozit">Cererea nu a putut fi salvată în browser: nu părăsi fila până la un răspuns cert.</span>}
           </div>
           <Mesaj>{aplicare.eroare}</Mesaj>
           {aplicare.rezultat && (
