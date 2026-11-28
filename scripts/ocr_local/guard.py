@@ -39,10 +39,10 @@ def _mascheaza(text,n_img):
 # randul cu marcaj are > 200 de caractere intre doua chei, deci blocul de 200 se repeta fara cheie si garda taia tabele corecte.
 # Fiecare rand INCHIS si simplu (<tr> cu celule <td>/<th> despartite doar de spatii, atribute doar rowspan / colspan / text-align;
 # linie markdown |...| terminata) devine o linie de continut `|c1|c2|`: fara marcaj; atributele celulei raman (`{colspan="2"}c`), o
-# serie de <td> goale = un loc gol (ca MARK in vederea v5), deci geometria randului ramane vizibila; o celula identica (atribute +
-# continut) cu cea din ACELASI loc al randului de DEASUPRA (acelasi tabel, randuri vecine) se scrie DITTO. Cheia care variaza (cod de sudura, nr. crt., data) ramane in linie; randurile
-# repetate identic devin linii `|"|"|"|` identice, deci tot bucla. Raman ca in v5: randul deschis (in flux), randurile fara continut,
-# cele cu alt marcaj / atribute / spatii lungi (> 32), textul din afara tabelelor. Regulile liniilor, randurilor identice la rand si
+# serie de <td> goale = un loc gol (ca MARK in vederea v5), deci geometria randului ramane vizibila; o serie de celule identice
+# (atribute + continut) cu cele din ACELASI loc al randului de DEASUPRA (acelasi tabel, randuri vecine) se scrie DITTO + numarul lor.
+# Cheia care variaza (cod de sudura, nr. crt., data) ramane in linie; randurile repetate identic devin linii `|"9|` identice, deci tot
+# bucla. Raman ca in v5: randul deschis (in flux), randurile fara continut, cele cu alt marcaj / atribute / spatii lungi (> 32), textul din afara tabelelor. Regulile liniilor, randurilor identice la rand si
 # celulelor goale: neschimbate, pe vederea v5 / textul brut.
 DITTO='"'  # semnul „idem” al registrelor; ASCII = un singur token (regula caracterelor unice numara tokenii vederii)
 ATR=r'(?:\s+(?:(?:rowspan|colspan)\s*=\s*"?\d{1,2}"?|style\s*=\s*"text-align:\s*[a-z]+;?"))*\s*'
@@ -67,18 +67,23 @@ def _celule_md(inner):
  # celulele goale raman locuri goale in linie (in v5 erau vazute)
  if LUNG_SP.search(inner):return None
  return [(i,'',p.strip(),False) for i,p in enumerate(re.split(r'(?<!\\)\|',inner))]
+def _esc(c):
+ # `|`, `"`, `{` si `\` din continut se escapeaza: linia ramane injectiva (granita dintre celule, „idem” si atributele nu se confunda cu textul)
+ return re.sub(r'([\\|"{])',r'\\\1',c)
 def _linie(cel,sus,st):
- """Linia de continut a unui rand: celula = `{atribute}continut` (atributele doar daca exista), DITTO daca e identica (atribute + continut)
- cu cea din aceeasi coloana a randului de deasupra; o serie de <td> goale (cu orice rowspan / colspan: si v5 le socotea goale) = UN loc
- gol (ca MARK in vederea v5), deci pozitia golurilor ramane vizibila, fara sa le numere."""
- linie=[];gol_ant=False
+ """Linia de continut a unui rand: celula = `{atribute}continut` (atributele doar daca exista, continutul escapat); o serie de celule
+ consecutive identice (atribute + continut, inclusiv goale) cu cele din aceleasi coloane ale randului de deasupra = UN semn „idem” cu
+ numarul lor (`"3`), ca un tabel lat cu multe celule repetate sa nu devina el insusi un sir periodic; o serie de <td> goale (cu orice
+ rowspan / colspan: si v5 le socotea goale) = UN loc gol (ca MARK in vederea v5), deci pozitia golurilor ramane vizibila."""
+ linie=[];idem=0;gol_ant=False
  for col,a,c,gol in cel:
+  if sus and sus.get(col)==(a,c):idem+=1;gol_ant=False;continue
+  if idem:linie.append(DITTO+str(idem));st['celule_ditto']+=idem;idem=0
   if gol:
    if not gol_ant:linie.append('')
    gol_ant=True;continue
-  gol_ant=False
-  if c and sus and sus.get(col)==(a,c):linie.append(DITTO);st['celule_ditto']+=1
-  else:linie.append(('{'+a+'}' if a else '')+c)
+  gol_ant=False;linie.append(('{'+a+'}' if a else '')+_esc(c))
+ if idem:linie.append(DITTO+str(idem));st['celule_ditto']+=idem
  return '|'+'|'.join(linie)+'|\n'
 TR_DESCHIS=re.compile(r'<tr\b|</tr\s*>',re.I)
 class VedereTabele:

@@ -289,7 +289,10 @@ class GardaTabele(unittest.TestCase):
         self.assertEqual(Guard()(t), 'bucla_repeated200_ge4')
     def test_idem_doar_sub_acelasi_tabel(self):
         r = '<tr><td>GAZPET TR1 S1</td><td>Acc. Gazpet pipe book</td></tr>'
-        self.assertEqual(vedere_tabele('<table>' + r + r.replace('S1', 'S2') + '</table>')[0], '<table>|GAZPET TR1 S1|Acc. Gazpet pipe book|\n|GAZPET TR1 S2|"|\n</table>')
+        self.assertEqual(vedere_tabele('<table>' + r + r.replace('S1', 'S2') + '</table>')[0], '<table>|GAZPET TR1 S1|Acc. Gazpet pipe book|\n|GAZPET TR1 S2|"1|\n</table>')
+        # randul identic cu cel de deasupra = un singur „idem” cu numarul celulelor; continutul cu | " { \ se escapeaza
+        self.assertEqual(vedere_tabele('<table>' + r + r + '</table>')[0].split('\n')[1], '|"2|')
+        self.assertEqual(vedere_tabele('<tr><td>a|b</td><td>"x"</td><td>{c}</td><td>\\</td></tr>')[0], '|a\\|b|\\"x\\"|\\{c}|\\\\|\n')
         # forma liniei: o serie de <td> goale = un loc gol (ca MARK in v5), <th> goale si celulele markdown goale = locuri goale,
         # atributele raman in celula
         self.assertEqual(vedere_tabele('<tr><th></th><td>A</td><td> </td><td></td><td>B</td></tr>')[0], '||A||B|\n')
@@ -310,6 +313,21 @@ class GardaTabele(unittest.TestCase):
         # golul la stanga sau la dreapta: linii diferite
         a, b = (vedere_tabele('<tr>%s</tr>' % x)[0] for x in ('<td></td><td>OK</td>', '<td>OK</td><td></td>'))
         self.assertNotEqual(a, b)
+        # Jakarinos r2 P2-1: `|` in continut muta granita dintre doua celule -> fara escapare, 19 randuri diferite = aceeasi linie
+        p = [str(i) for i in range(30)]
+        t = '<table>' + ''.join('<tr><td>%s</td><td>%s</td></tr>' % ('|'.join(p[:i]), '|'.join(p[i:])) for i in range(1, 20)) + '</table>'
+        with fara_vedere_tabele(): self.assertIsNone(Guard()(t))
+        self.assertIsNone(Guard()(t)); self.assertIsNone(garda_flux(t, 1)[0])
+        # Jakarinos r2 P2-2: rand lat (103 valori) identic cu cel de deasupra in afara cheii -> „idem” pe fiecare celula ar fi singur periodic
+        t = '<table>' + ''.join('<tr><td>%s</td>%s</tr>' % (k, ''.join('<td>%d</td>' % i for i in range(103))) for k in ('A', 'B')) + '</table>'
+        with fara_vedere_tabele(): self.assertIsNone(Guard()(t))
+        self.assertIsNone(Guard()(t)); self.assertIsNone(garda_flux(t, 1)[0])
+        self.assertEqual(vedere_tabele(t)[0].split('\n')[1], '|B|"103|')
+        # aceleasi randuri late repetate identic raman bucla: 6 la rand -> regula veche a randului identic; 60 -> si vederea v6 (`|"104|`)
+        lat = '<tr><td>A</td>%s</tr>' % ''.join('<td>%d</td>' % i for i in range(103))
+        self.assertEqual(Guard()('<table>' + lat * 6 + '</table>'), 'bucla_previous_guard')
+        with patch('ocr_local.guard.repeated_table_row', lambda t: None):
+            self.assertEqual(Guard()('<table>' + lat * 60 + '</table>'), 'bucla_repeated200_ge4')
     def test_flux_nu_fixeaza_un_rand_cuprins_de_un_rand_neterminat(self):
         # Jakarinos r1 P2-2: un <tr> inchis intr-o linie markdown inca neterminata (si invers, o linie |...| intr-o celula deschisa)
         for a, rest in (('| <tr><td>A</td></tr>', ' |\n'), ('<tr><td>x\n| a | b |\n', '</td></tr>')):

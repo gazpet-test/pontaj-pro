@@ -28,11 +28,12 @@ Garda semantică (blocul de 200, caracterele unice) citește acum tabelele **râ
 definiție pentru ambii cititori, incrementală în flux): fiecare rând ÎNCHIS și simplu (`<tr>` cu celule `<td>` / `<th>` despărțite doar de
 spații, atribute doar `rowspan` / `colspan` / `text-align`; linie markdown `|…|` terminată) devine o linie `|c1|c2|` fără marcaj:
 atributele rămân în celulă (`{colspan="2"}c`), o serie de `<td>` goale = un loc gol (ca în vederea v5), deci geometria rândului se vede;
-o celulă identică (atribute + conținut) cu cea din același loc al rândului de deasupra (același tabel) se scrie `"` („idem”).
+o serie de celule identice (atribute + conținut, și goale) cu cele din același loc al rândului de deasupra (același tabel) se scrie
+`"` + numărul lor („idem”, ex. `"103`), iar `|` `"` `{` `\` din conținut se escapează, ca linia să nu confunde rânduri diferite (r3).
 În flux, un rând se fixează doar înaintea graniței sigure (ultima linie neterminată, ultimul `<tr>` neînchis), ca rezultatul să nu
 depindă de felul în care sosesc pachetele (r2, după Jakarinos r1).
 Cheia care variază rămâne în linie, deci blocul de 200 nu se mai repetă între rânduri diferite; rândurile repetate identic devin linii
-`|"|"|"|` identice și rămân buclă. Rămân ca în v5: rândul deschis (în flux), rândurile fără conținut (`<tr></tr>`, doar celule goale,
+`|"9|` identice și rămân buclă (4 la rând le prinde oricum regula veche a rândului identic). Rămân ca în v5: rândul deschis (în flux), rândurile fără conținut (`<tr></tr>`, doar celule goale,
 `|  |  |`), cele cu alt marcaj / atribute / spații lungi (> 32), textul din afara tabelelor; regulile liniilor, a rândului identic de 4 ori
 la rând și a celulelor goale nu se schimbă (vederea v5 / textul brut). Evenimentul gărzii poartă și `semantic_view_sha256` +
 `view_stats.randuri_compacte` / `celule_ditto`. Limite: un tabel care doar numără (rânduri identice în afară de nr. crt.) nu mai e oprit de
