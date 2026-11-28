@@ -2,7 +2,7 @@
 import re, html, hashlib, collections
 from .guard_base import Guard as PriorGuard
 from .guard_legacy import repetition_reason, repeated_table_row
-VERSION='empty-cells-v5-td-consecutive-rawrows-pipelineimg'
+VERSION='empty-cells-v6-td-consecutive-rawrows-pipelineimg-tablerows'
 POLICY={'last_cells_without_nonempty':600,'repeated_block_chars':200,'repeated_block_occurrences':4,'diversity_tokens_gt':3000,'diversity_chars_lt':100}
 CELL=re.compile(r'<td\b([^>]*)>(.*?)</td\s*>',re.I|re.S)
 MARK=''
@@ -14,7 +14,7 @@ IMG_PIPELINE=re.compile(r'<img src="data:image/jpeg;base64,([A-Za-z0-9+/]+={0,2}
 def empty(m):
  # Strict whitespace/entity-only body; nested markup and semantic attributes stay.
  return not re.search(r'\b(?:title|alt|aria-label|data-value)\s*=',m[1],re.I) and not html.unescape(m[2]).strip()
-def view(text,imagini=None):
+def _fara_imagini(text,imagini):
  n_img=0
  if imagini:
   ramase=collections.Counter(imagini)
@@ -23,6 +23,10 @@ def view(text,imagini=None):
    if ramase[m[1]]<=0:return m[0]
    ramase[m[1]]-=1;n_img+=1;return '<img src="data:image/jpeg;base64,"/>'
   text=IMG_PIPELINE.sub(scoate,text)
+ return text,n_img
+def view(text,imagini=None):
+ return _mascheaza(*_fara_imagini(text,imagini))
+def _mascheaza(text,n_img):
  cells=list(CELL.finditer(text)); flags=[empty(m) for m in cells]
  masked=CELL.sub(lambda m:MARK if empty(m) else m[0],text)
  # Collapse adjacent empty cells across structural row boundaries, including
@@ -30,20 +34,86 @@ def view(text,imagini=None):
  gap=r'(?:\s|\\n|\\r|\\t|</?tr\b[^>]*>)*'
  masked=re.sub(MARK+r'(?:'+gap+MARK+r')+',MARK,masked,flags=re.I)
  return masked,{'complete_cells':len(cells),'empty_cells':sum(flags),'last600_all_empty':len(flags)>=600 and all(flags[-600:]),'collapsed_markers':masked.count(MARK),'pipeline_images_stripped':n_img}
-class Guard:
- def __init__(self,imagini=()):self.imagini=collections.Counter(imagini);self.semantic=PriorGuard();self.reset()
- def reset(self):self.semantic.reset();self.previous='';self.event=None;self.stats={}
+# v6 (28.11.2026, buletinele NDT): garda semantica (bloc de 200 x4, caractere unice) citeste tabelele RAND CU RAND, ca un registru scris
+# de mana. Anexele au un rand pe sudura, aproape identic cu vecinii (`GAZPET TR1 S148 | Acc. Gazpet pipe book | - ... | Accepted | data`):
+# randul cu marcaj are > 200 de caractere intre doua chei, deci blocul de 200 se repeta fara cheie si garda taia tabele corecte.
+# Fiecare rand INCHIS si simplu (<tr> cu celule <td>/<th> despartite doar de spatii, atribute doar rowspan / colspan / text-align;
+# linie markdown |...| terminata) devine o linie de continut `|c1|c2|`: fara marcaj, fara celulele <td> goale (vederea v5 le
+# comasa deja; regula celulelor goale ramane pe textul brut), iar o celula identica cu cea din ACELASI loc al randului de DEASUPRA
+# (acelasi tabel, randuri vecine) se scrie DITTO. Cheia care variaza (cod de sudura, nr. crt., data) ramane in linie; randurile
+# repetate identic devin linii `|"|"|"|` identice, deci tot bucla. Raman ca in v5: randul deschis (in flux), randurile fara continut,
+# cele cu alt marcaj / atribute / spatii lungi (> 32), textul din afara tabelelor. Regulile liniilor, randurilor identice la rand si
+# celulelor goale: neschimbate, pe vederea v5 / textul brut.
+DITTO='"'  # semnul „idem” al registrelor; ASCII = un singur token (regula caracterelor unice numara tokenii vederii)
+ATR=r'(?:\s+(?:(?:rowspan|colspan)\s*=\s*"?\d{1,2}"?|style\s*=\s*"text-align:\s*[a-z]+;?"))*\s*'
+# un rand = linie markdown |...| terminata de \n (grupa 1) SAU <tr ...>...</tr> fara alt <tr> inauntru (grupa 2), in ordinea din text
+RAND_SEM=re.compile(r'^[ \t]*\|([^\n]*)\|[ \t\r]*\n|<tr'+ATR+r'>((?:(?!<tr\b|</tr\s*>).)*?)</tr\s*>',re.I|re.S|re.M)
+CELL_SEM=re.compile(r'<t([dh])('+ATR+r')>((?:(?!</?t[dhr]\b|</?table\b).)*?)</t\1\s*>',re.I|re.S)
+LUNG_SP=re.compile(r'\s{33,}')
+COLSPAN=re.compile(r'colspan\s*=\s*"?(\d+)',re.I)
+INTRE_RANDURI=re.compile(r'(?:\s|</?(?:thead|tbody|tfoot)\b[^>]*>)*\Z',re.I)
+def _celule_html(inner):
+ """[(coloana, colspan, continut, gol_td)] sau None: randul are si altceva decat celule simple despartite de spatii."""
+ if LUNG_SP.search(inner):return None
+ out=[];poz=0;col=0
+ for m in CELL_SEM.finditer(inner):
+  if inner[poz:m.start()].strip():return None
+  s=COLSPAN.search(m[2]);s=max(1,int(s[1])) if s else 1
+  c=m[3].strip();out.append((col,s,c,m[1].lower()=='d' and not html.unescape(c).strip()));col+=s;poz=m.end()
+ if inner[poz:].strip():return None
+ return out
+def _celule_md(inner):
+ # celulele goale raman locuri goale in linie (in v5 erau vazute)
+ if LUNG_SP.search(inner):return None
+ return [(i,1,p.strip(),False) for i,p in enumerate(re.split(r'(?<!\\)\|',inner))]
+class VedereTabele:
+ """Vederea garzii semantice (o singura definitie, ambii cititori). Incrementala in flux: un rand inchis nu se mai schimba cand textul
+ creste (depinde doar de el si de randul de deasupra), deci se calculeaza o data; coada de dupa ultimul rand se reface la fiecare apel.
+ Un text care nu continua prefixul deja procesat = de la capat (rezultat identic cu calculul pe tot textul)."""
+ def __init__(self):self.reset()
+ def reset(self):self.prefix='';self.vedere='';self.sus=None;self.tip=None;self.st={'randuri_compacte':0,'celule_ditto':0}
  def __call__(self,text):
-  filtered,self.stats=view(text,self.imagini)
-  reason=None;event=None
+  if not text.startswith(self.prefix):self.reset()
+  poz=len(self.prefix);parti=[self.vedere]
+  for m in RAND_SEM.finditer(text,poz):
+   tip='md' if m[1] is not None else 'tr'
+   cel=_celule_md(m[1]) if tip=='md' else _celule_html(m[2])
+   # rand fara nicio celula cu continut (`<tr></tr>`, doar <td> goale, `|  |  |`) sau cu alt marcaj: ramane neschimbat, ca in v5
+   # -> randurile goale ale formularelor se comaseaza ca inainte, `<tr></tr>` / `|  |` repetate raman bucla
+   if cel is None or not any(c for col,s,c,gol in cel if not gol):
+    parti.append(text[poz:m.end()]);poz=m.end();self.sus=None;continue
+   # randul de deasupra: doar in acelasi tabel (acelasi fel de rand, intre ele doar spatii / thead / tbody / tfoot)
+   sus=self.sus if tip==self.tip and INTRE_RANDURI.match(text,poz,m.start()) else None
+   linie=[]
+   for col,s,c,gol in cel:
+    if gol:continue
+    if c and sus and sus.get(col)==(s,c):linie.append(DITTO);self.st['celule_ditto']+=1
+    else:linie.append(c)
+   parti.append(text[poz:m.start()]);parti.append('|'+'|'.join(linie)+'|\n');poz=m.end();self.st['randuri_compacte']+=1
+   self.sus={col:(s,c) for col,s,c,gol in cel};self.tip=tip
+  self.vedere=''.join(parti);self.prefix=text[:poz]
+  return self.vedere+text[poz:],dict(self.st)
+def vedere_tabele(text):
+ """Vederea pe tot textul (banca, teste): aceeasi definitie ca in flux."""
+ return VedereTabele()(text)
+class Guard:
+ def __init__(self,imagini=()):self.imagini=collections.Counter(imagini);self.semantic=PriorGuard();self.tabele=VedereTabele();self.reset()
+ def reset(self):self.semantic.reset();self.tabele.reset();self.previous='';self.event=None;self.stats={}
+ def __call__(self,text):
+  t_img,n_img=_fara_imagini(text,self.imagini)
+  filtered,self.stats=_mascheaza(t_img,n_img)
+  reason=None;event=None;sem=filtered
   if self.stats['last600_all_empty']:
    reason='celule_goale_fara_continut';event={'reason':reason}
   else:
-   if not filtered.startswith(self.previous):self.semantic.reset()
-   self.previous=filtered;reason=self.semantic(filtered);event=self.semantic.event
+   sem,st=self.tabele(t_img);sem=_mascheaza(sem,0)[0];self.stats.update(st)
+   # un rand care se inchide in flux se compacteaza -> vederea nu mai continua prefixul -> garda semantica se reia de la capat
+   if not sem.startswith(self.previous):self.semantic.reset()
+   self.previous=sem;reason=self.semantic(sem);event=self.semantic.event
    if not reason:
     old=repetition_reason(filtered) or repeated_table_row(text)  # randurile: pe textul brut
     if old:reason='bucla_previous_guard';event={'reason':reason,'detail':old}
   if reason:
-   self.event={**(event or {}),'reason':reason,'view_stats':self.stats,'view_sha256':hashlib.sha256(filtered.encode()).hexdigest(),'guard_version':VERSION}
+   self.event={**(event or {}),'reason':reason,'view_stats':self.stats,'view_sha256':hashlib.sha256(filtered.encode()).hexdigest(),
+               'semantic_view_sha256':hashlib.sha256(sem.encode()).hexdigest(),'guard_version':VERSION}
   return reason

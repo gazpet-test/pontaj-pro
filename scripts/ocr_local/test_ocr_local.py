@@ -3,7 +3,7 @@ import hashlib, json, os, pathlib, re, shutil, tempfile, time, unittest
 from unittest.mock import patch
 from PIL import Image, ImageDraw
 from .geometry import classify, orientation, text_bands
-from .guard import Guard, view, IMG_PIPELINE
+from .guard import Guard, view, IMG_PIPELINE, VedereTabele, vedere_tabele
 import importlib.util
 from .guard_legacy import repetition_reason, repeated_table_row
 from . import read as RD
@@ -52,7 +52,21 @@ GARDA_SHA = {'d772_p0255_b0_lighton.txt': 'fa5ac788a7e422e1090fb6ac7b97b610697e1
              'bucla_text_ovis_p85.txt': 'd80209522e0e79a941469f8f254e44444b5d497d308559acd467d54846251d3e',
              'bucla_tabel_ovis_td31.txt': '86119174e96e6bf7cf7bc7694d7a1cb4d62c02749088081f9373907daf188523',
              'd772_p0342_b0_mineru_base64.txt': '117c37923582229f772532eedd79f47f23d152ed9ce462c9647e608031ae0973',
-             'bucla_d1247_p0963_b0_mineru.txt': 'db904c56bce405321fd91a4da5d58564ace02dbcb95451c4cba32ab61c857512'}
+             'bucla_d1247_p0963_b0_mineru.txt': 'db904c56bce405321fd91a4da5d58564ace02dbcb95451c4cba32ab61c857512',
+             # buletinele NDT Tronson 1 (28.11.2026): doar titlul anexei + tabelul de suduri; MinerU = citire completa, LightOn = textul
+             # oprit de garda v5; la p0006/p0007 MinerU randurile de semnaturi au text neutru de aceeasi lungime (fara nume / certificate)
+             'ndt_d4_p0002_mineru.txt': '2b301e050030e19ba996459b18d34dc182d76c4a8dc4f8003ed6df0188987861',
+             'ndt_d4_p0003_mineru.txt': 'b135d271fb40e9ceb99d512dafa7ab937c01ce2acb89533aa8dc290e4de8781d',
+             'ndt_d4_p0006_mineru.txt': '0abc301cfc6bee4389673265715fbd1872e754f9d6745c03630dc38cfa17dcfc',
+             'ndt_d4_p0007_mineru.txt': 'efe9326e8fde288e2a4df46ffcd02938e71b5ca60b79255c800e645f62edfbae',
+             'ndt_d4_p0002_lighton.txt': '861e60a43756edc06e1c1f0b6cb57cb5602532cc30147c0c68a883110a79d0db',
+             'ndt_d4_p0003_lighton.txt': '0574ac84eee67f4158c0012592026cbbab4437d0f0d2eff29a4729cfd2778c17',
+             'ndt_d4_p0006_lighton.txt': 'cc48ea733fd7b3a7fe12aed51ef9b4c218af0bba372f3990039debce18ce03ea',
+             'ndt_d4_p0007_lighton.txt': 'd1f89c9eb4ec5460b3fed969fb6bd1f51659fba5df22182e305dd42828dcaee6',
+             'ndt_d9_p0002_lighton.txt': '6f358ae70e28ba54b2e03d43c4660f8246b4142059ac9d475b24c5c724142b0e',
+             'ndt_d9_p0002_mineru_bucla.txt': '4ac6b62c63df94b115b8063c728999e5859a47552149123788d642d53082b711',
+             'ndt_d1_p0002_lighton.txt': 'ac1ff3d9b52a2a5e13b10a45218716363d41b441299790818532ac9403c4a50d',
+             'ndt_d10_p0002_lighton.txt': 'cf612700ec26865ffd078502c916f80a4770e873dfc30d32aae357eeb8f3e853'}
 def garda_fix(nume):
     b = (GARDA_FIX / nume).read_bytes(); assert hashlib.sha256(b).hexdigest() == GARDA_SHA[nume], nume
     return b.decode('utf-8')
@@ -203,6 +217,94 @@ class GardaLinii(unittest.TestCase):
         self.assertEqual(repetition_reason('\n\n'.join([cel] * 4)), 'Repeated table cell line (4 times in a row)')  # la rand, golurile nu rup
         self.assertIsNone(repetition_reason('\n'.join([cel] * 3)))
         self.assertIsNone(repetition_reason('\n'.join([cel, '<td>17 – T200</td>'] * 6)))  # celula repetata, dar nu la rand
+
+
+NDT_MINERU = ('ndt_d4_p0002_mineru.txt', 'ndt_d4_p0003_mineru.txt', 'ndt_d4_p0006_mineru.txt', 'ndt_d4_p0007_mineru.txt')
+NDT_LIGHTON = ('ndt_d4_p0002_lighton.txt', 'ndt_d4_p0003_lighton.txt', 'ndt_d4_p0006_lighton.txt', 'ndt_d4_p0007_lighton.txt',
+               'ndt_d9_p0002_lighton.txt', 'ndt_d1_p0002_lighton.txt', 'ndt_d10_p0002_lighton.txt')
+def fara_vedere_tabele():
+    """Mutantul „regula v6 scoasa”: garda semantica vede iar textul v5 (fara randuri compacte)."""
+    return patch.object(VedereTabele, '__call__', lambda self, t: (t, {'randuri_compacte': 0, 'celule_ditto': 0}))
+def rand_lighton(cod, data, rez='Accepted'):
+    """Un rand de anexa PAUT cum il scrie LightOn (HTML tip pandas, ~250 de caractere)."""
+    c = [cod, 'Acc. Gazpet pipe book'] + ['-'] * 5 + [rez, data, '']
+    return '    <tr>\n' + ''.join('      <td>%s</td>\n' % x for x in c) + '    </tr>\n'
+ANTET_LIGHTON = 'Annex no. 1 to Report no. 1 / 01.01.2025 (page 1/1)\n\n<table border="1" class="dataframe">\n  <tbody>\n'
+
+class GardaTabele(unittest.TestCase):
+    """Garda v6 (28.11.2026): randurile inchise de tabel se citesc ca linii de continut, cu „"” pe celula identica cu cea de deasupra.
+    Tabelele cu cheie care variaza (anexele NDT: un rand pe sudura) nu mai sunt bucla; repetitia identica ramane bucla."""
+    def test_anexe_ndt_mineru_trec(self):
+        # 4 pagini taiate la AMBII cititori (d4 p2, p3, p6, p7): citirea MinerU completa trece; fara regula v6 -> taiata ca in v5
+        for f in NDT_MINERU:
+            t = garda_fix(f); g = Guard()
+            self.assertIsNone(g(t), f); self.assertGreater(g.stats['celule_ditto'], 50, f)
+            with fara_vedere_tabele(): self.assertEqual(Guard()(t), 'bucla_unique_chars_lt100_after3000tokens', f)
+    def test_anexe_ndt_lighton_trec_in_flux(self):
+        # textul LightOn oprit de v5 (5 pagini la ambii + d1 / d10 p2 la un singur cititor): in flux, la orice pas, garda v6 nu mai opreste
+        for f in NDT_LIGHTON:
+            t = garda_fix(f)
+            for pas in (3, 16, 128): self.assertEqual(garda_flux(t, pas), (None, None, len(t)), (f, pas))
+            with fara_vedere_tabele(): self.assertTrue(any(garda_flux(t, pas)[0] for pas in (1, 16, 128)), f)
+    def test_bucla_reala_in_stampila_dupa_tabel_ramane(self):
+        # d9 p2 MinerU: tabelul e corect, dar dupa el stampila degenereaza in „L. L. L.” -> banda ramane oprita (bucla reala)
+        t = garda_fix('ndt_d9_p0002_mineru_bucla.txt')
+        self.assertEqual(Guard()(t), 'bucla_repeated200_ge4')
+        self.assertIsNone(Guard()(t[:t.index('L. L. L.')]))  # tabelul singur trece
+    def test_acelasi_rand_repetat_identic_ramane_bucla(self):
+        r = rand_lighton('GAZPET TR1 S148', '29.10.2025')
+        self.assertIsNotNone(garda_flux(ANTET_LIGHTON + r * 30)[0])
+        m = '<tr><td>GAZPET TR1 S148</td><td>Acc. Gazpet pipe book</td><td>-</td><td>Accepted</td><td>29.10.2025</td></tr>'
+        self.assertIsNotNone(Guard()('<table>' + m * 30 + '</table>'))
+    def test_bucle_de_tabel_vazute_doar_de_garda_semantica(self):
+        # repetitii pe care regulile vechi (rand identic de 4 ori LA RAND, linie lunga) NU le vad: doua randuri alternate, randuri scurte
+        # identice (< 20 de caractere de continut), linii markdown alternate -> le prinde doar blocul de 200 pe vederea v6
+        a, b = rand_lighton('GAZPET TR1 S148', '29.10.2025'), rand_lighton('GAZPET TR1 S149', '05.11.2025')
+        cazuri = [ANTET_LIGHTON + (a + b) * 20, '<table>' + '<tr><td>S1</td><td>-</td><td>OK</td></tr>' * 80 + '</table>',
+                  '| Nr | Sudura |\n|---|---|\n' + '| 1. | S148 OK |\n| 2. | S149 OK |\n' * 40]
+        for t in cazuri:
+            self.assertIsNone(repeated_table_row(t)); self.assertIsNone(repetition_reason(view(t)[0]))
+            self.assertEqual(garda_flux(t)[0], 'bucla_repeated200_ge4', t[:40]); self.assertEqual(Guard()(t), 'bucla_repeated200_ge4')
+    def test_numaratoare_in_afara_tabelului_ramane_bucla(self):
+        # d2 p1_b2 LightOn: `![image](image_N.png)` cu N crescator (cheie care variaza, dar NU intr-un tabel) -> ramane bucla, si dupa o anexa
+        img = ''.join('<div style="text-align: center;">\n  ![image](image_%d.png)\n</div>\n\n' % i for i in range(1, 500))
+        self.assertEqual(Guard()(garda_fix('ndt_d4_p0002_mineru.txt') + '\n' + img), 'bucla_unique_chars_lt100_after3000tokens')
+        t = garda_fix('ndt_d1_p0002_lighton.txt') + 'tr>\n  </tbody>\n</table>\n\n' + img
+        self.assertEqual(garda_flux(t)[0], 'bucla_unique_chars_lt100_after3000tokens')
+    def test_randuri_fara_continut_raman_ca_in_v5(self):
+        tab = garda_fix('ndt_d4_p0002_mineru.txt')
+        self.assertEqual(Guard()('<table>' + '<tr></tr>' * 200 + '</table>'), 'bucla_repeated200_ge4')  # bucla reala d2/d3/d8 MinerU
+        self.assertEqual(Guard()('| Nr | Val |\n' + '|  |  |\n' * 80), 'bucla_repeated200_ge4')  # grila goala markdown
+        # randurile goale ale formularului (d3 / d5 p2 MinerU, sub „**********”): comasate ca in v5, fara alarma
+        # (100 de randuri: compactate, ar deveni `||` repetat -> bucla falsa; necompactate, se comaseaza ca in v5; 500 de celule goale
+        # la coada, sub pragul de 600 al regulii celulelor goale)
+        self.assertIsNone(Guard()(tab[:-len('</table>\n')] + ('<tr>' + '<td></td>' * 5 + '</tr>') * 100 + '</table>\n'))
+    def test_randuri_cu_alt_marcaj_raman_ca_in_v5(self):
+        # spatii lungi intr-o celula (MinerU, citire intreaga): randul nu se compacteaza, blocul de spatii ramane vazut
+        t = '<table><tr><td>A</td><td>B' + ' ' * 3000 + 'C</td></tr></table>'  # (doar spatii = celula goala, si in v5)
+        self.assertEqual(vedere_tabele(t)[1]['randuri_compacte'], 0); self.assertEqual(Guard()(t), 'bucla_repeated200_ge4')
+        # atribut necunoscut (title) cu text lung repetat, cheie variabila: randul nu se compacteaza -> ca in v5
+        t = '<table>' + ''.join('<tr><td>S%d</td><td title="%s">x</td></tr>' % (i, 'Acc. Gazpet pipe book ' * 12) for i in range(30)) + '</table>'
+        self.assertEqual(vedere_tabele(t)[1]['randuri_compacte'], 0)
+        self.assertEqual(Guard()(t), 'bucla_repeated200_ge4')
+    def test_idem_doar_sub_acelasi_tabel(self):
+        r = '<tr><td>GAZPET TR1 S1</td><td>Acc. Gazpet pipe book</td></tr>'
+        self.assertEqual(vedere_tabele('<table>' + r + r.replace('S1', 'S2') + '</table>')[0], '<table>|GAZPET TR1 S1|Acc. Gazpet pipe book|\n|GAZPET TR1 S2|"|\n</table>')
+        # forma liniei: <td> goale scoase (vederea v5 le comasa), <th> goale si celulele markdown goale raman locuri goale (v5 le vedea)
+        self.assertEqual(vedere_tabele('<tr><th></th><td>A</td><td> </td><td>B</td></tr>')[0], '||A|B|\n')
+        self.assertEqual(vedere_tabele('| A |  | B |\n')[0], '|A||B|\n')
+        v = vedere_tabele('<table>' + r + '</table>\nAlt tabel\n<table>' + r + '</table>')[0]
+        self.assertNotIn('"', v)
+        v = vedere_tabele('<table>' + r + '</table><table>' + r + '</table>')[0]  # doua tabele lipite: tot fara „idem”
+        self.assertNotIn('"', v)
+    def test_vedere_in_flux_egala_cu_textul_intreg(self):
+        import random
+        rnd = random.Random(3)
+        for f in NDT_MINERU[:1] + NDT_LIGHTON[:2] + ('d772_p0255_b0_lighton.txt', 'bucla_tabel_ovis_td31.txt'):
+            t = garda_fix(f); v = VedereTabele(); n = 0
+            while n < len(t):
+                n = min(len(t), n + rnd.choice((1, 5, 33, 200))); self.assertEqual(v(t[:n]), vedere_tabele(t[:n]), (f, n))
+        v = VedereTabele(); v('<table><tr><td>A</td></tr>'); self.assertEqual(v('alt text <tr><td>B</td></tr>'), vedere_tabele('alt text <tr><td>B</td></tr>'))
 
 
 class Plan(unittest.TestCase):
