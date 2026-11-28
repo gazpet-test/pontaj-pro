@@ -105,16 +105,17 @@ describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () =
     const XLSX = await import('xlsx-js-style')
     const { OPTIUNI_CITIRE } = await import('./izoImportSuduriDosar.js')
     const ws = XLSX.utils.aoa_to_sheet([[123, 123, 45]]); ws.A1.z = '000000'; ws.A1.w = '000123'; ws.C1.z = '000000'; ws.C1.w = '000045'
-    expect(randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]).toEqual(['000123', 123, '000045'])
+    expect(randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]).toEqual([{ numar: 123, text: '000123' }, 123, { numar: 45, text: '000045' }])
     // scriere + recitire: scriitorul xlsx-js-style pierde formatul „000000” pur (devine General), dar păstrează „000000;” — Excel scrie „000000” și cititorul îl vede
-    const ws2 = XLSX.utils.aoa_to_sheet([[123, 123, 45, 123]]); ws2.A1.z = '000000;'; ws2.C1.z = '0000;'; ws2.D1.z = '000000_);'   // „_)” = spațiu de aliniere după text
+    const ws2 = XLSX.utils.aoa_to_sheet([[123, 123, 45, 123, 12.37, 0.12]]); ws2.A1.z = '000000;'; ws2.C1.z = '0000;'; ws2.D1.z = '000000_);'; ws2.E1.z = '000000;'; ws2.F1.z = '000000;'   // „_)” = spațiu de aliniere după text
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws2, 'F')
     const recitit = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.F
-    expect(recitit.A1.w).toBe('000123'); expect(recitit.D1.w).toBe('000123 ')
-    expect(randuriDinFoaie(recitit, XLSX.utils, XLSX.SSF)[0]).toEqual(['000123', 123, '0045', '000123'])   // spațiul de aliniere nu face parte din identificator
-    // prin cititor: seria rămâne „000123”; aceeași celulă într-o coloană de lungime se citește tot ca număr (45)
-    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', '000123', 'A', '000045', 'P']]) })
-    expect(c.randuri[0].serie).toBe('000123'); expect(c.randuri[0].lungime_m).toBe(45)
+    expect(recitit.A1.w).toBe('000123'); expect(recitit.D1.w).toBe('000123 '); expect(recitit.E1.w).toBe('000012'); expect(recitit.F1.w).toBe('000000')
+    expect(randuriDinFoaie(recitit, XLSX.utils, XLSX.SSF)[0]).toEqual([{ numar: 123, text: '000123' }, 123, { numar: 45, text: '0045' }, { numar: 123, text: '000123' }, { numar: 12.37, text: '000012' }, { numar: 0.12, text: '000000' }])
+    // prin cititor: identificatorii iau TEXTUL afișat („000123”), măsurătorile iau NUMĂRUL brut (12.37, nu „000012” = 12; 0.12, nu „000000” = gol)
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', { numar: 123, text: '000123' }, { numar: 7, text: '0007' }, { numar: 12.37, text: '000012' }, 'P'], ['T1S2', 'S2', 'A', { numar: 0.12, text: '000000' }, 'P']]) })
+    expect(c.randuri.map(r => [r.serie, r.sarja, r.lungime_m])).toEqual([['000123', '0007', 12.37], ['S2', 'A', 0.12]])
+    expect(kmDinText({ numar: 48.97, text: '000048' })).toBe(48.97); expect(kmDinText({ numar: 48.975, text: '000048' })).toEqual({ invalid: '48.975' })
   })
   it('formatul numeric cu unitate / text explicit („0" mm"”, valută, științific) e refuzat cu formatul; formatele pur numerice trec', async () => {
     const XLSX = await import('xlsx-js-style')

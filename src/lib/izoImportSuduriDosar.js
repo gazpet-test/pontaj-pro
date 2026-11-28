@@ -14,7 +14,10 @@ import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
 export const FORMATE = ['centralizator_intern', 'centralizator_dwg']
 export const MAX_RANDURI = 5000
 
-const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
+// celula „dublă” { numar, text }: un număr AFIȘAT de Excel cu zerouri inițiale (format „000000” → „000123”); coloanele de identificatori (serie, șarjă,
+// indicativ, poanson, tronson) citesc TEXTUL afișat, coloanele de măsurători (lungime, km) citesc NUMĂRUL brut (afișarea e rotunjită: „000012” pentru 12,37)
+const esteDubla = v => !!v && typeof v === 'object' && 'numar' in v && 'text' in v
+const txt = v => (v === null || v === undefined ? '' : String(esteDubla(v) ? v.text : v)).replace(/\s+/g, ' ').trim()
 // celula cu EROARE Excel (#DIV/0!, #REF!, #N/A …): marcată de randuriDinFoaie ca { eroare }, ca să nu se confunde cu una goală
 const esteEroare = v => !!v && typeof v === 'object' && typeof v.eroare === 'string'
 const adresa = (i, j) => { let s = ''; for (let n = j + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s + (i + 1) }
@@ -55,11 +58,12 @@ export function randuriDinFoaie(ws, utils, ssf = null) {
     if (cel.t === 'e') eroare = typeof cel.w === 'string' && cel.w ? cel.w : '#EROARE'
     else if (typeof cel.f === 'string' && (cel.t === 'z' || cel.v === undefined || cel.v === null)) eroare = `formulă fără rezultat (=${cel.f})`
     else eroare = formatNepotrivit(cel, ssf)
-    // un număr AFIȘAT cu zerouri inițiale (format „000000” → „000123”) e un identificator scris de om (serie, șarjă): se păstrează TEXTUL afișat, nu numărul
-    // (altfel seria „000123” ar deveni „123” și reconcilierea ar lega altă țeavă); pentru lungimi / km textul „000123” se citește oricum ca 123
-    // (textul afișat poate avea spații de aliniere din format — „000000_);” → „000123 ” — care nu fac parte din identificator: se taie înainte)
+    // un număr AFIȘAT cu zerouri inițiale (format „000000” → „000123”) poate fi un identificator scris de om (serie, șarjă): celula devine „dublă”
+    // { numar, text } — identificatorii păstrează TEXTUL afișat (altfel seria „000123” ar deveni „123” și reconcilierea ar lega altă țeavă), iar
+    // măsurătorile (lungime, km) păstrează NUMĂRUL brut (afișarea e rotunjită la formatul fără zecimale: 12,37 → „000012”); spațiile de aliniere din format
+    // („000000_);” → „000123 ”) nu fac parte din identificator și se taie
     const afisat = cel.t === 'n' && typeof cel.w === 'string' ? cel.w.trim() : ''
-    if (!eroare && /^0\d+$/.test(afisat) && afisat !== String(cel.v)) inlocuitor = afisat
+    if (!eroare && /^0\d+$/.test(afisat) && afisat !== String(cel.v)) inlocuitor = { numar: cel.v, text: afisat }
     if (eroare || inlocuitor !== undefined) {
       const { r, c } = utils.decode_cell(adr)
       while (rows.length <= r) rows.push([])
@@ -114,6 +118,7 @@ export function tronsonDinText(v) {
  * altă formă → { invalid } (nu se ghicește). Rezultatul are cel mult 2 zecimale (altfel { invalid }: serverul refuză nereprezentabilul).
  */
 export function kmDinText(v) {
+  if (esteDubla(v)) return kmDinText(v.numar)   // măsurătoare: numărul brut, nu afișarea rotunjită
   if (gol(v)) return null
   if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
   // fără lipirea cifrelor: spațiile sunt permise doar în jurul lui „+” și înaintea unităților („2 Km + 00 M”); „12 34” / „0+0 48.97” = necitit
@@ -130,6 +135,7 @@ export function kmDinText(v) {
  * „12 34”, negativ) = { invalid } — fără rotunjire și fără coerciție (L11 / L17): serverul primește exact ce e în celulă sau nimic.
  */
 export function numar2(v) {
+  if (esteDubla(v)) return numar2(v.numar)      // măsurătoare: numărul brut, nu afișarea rotunjită
   if (gol(v)) return null
   if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
   const m = txt(v).match(/^(\d{1,6})(?:[.,](\d{1,2}))?$/)

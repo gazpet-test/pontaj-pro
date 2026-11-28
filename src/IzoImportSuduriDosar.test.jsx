@@ -347,15 +347,15 @@ dom('IzoImportSuduriDosar', () => {
       const ws = XLSX.utils.aoa_to_sheet([['Situatie suduri - Tronson 1 Lot 1'], [], ['Indicativ sudura', 'Serie unica de identificare', 'Sarja', 'Lungime teava', 'Poanson sudor'], [], ...randuri])
       XLSX.utils.book_append_sheet(wb, ws, 'Centralizator'); return { wb, ws }
     }
-    const { wb, ws } = registru([['T1S108', 123, 'SA00001', 12.37, 'P1'], ['T1S107', '254CA00002', 7, 12.33, 'P2']])
-    ws.B5.z = '000000_);'; ws.C6.z = '0000;'
+    const { wb, ws } = registru([['T1S108', 123, 'SA00001', 12.37, 'P1'], ['T1S107', '254CA00002', 7, 12.33, 'P2'], ['T1S106', '254CA00003', 'SA00001', 0.12, 'P3']])
+    ws.B5.z = '000000_);'; ws.C6.z = '0000;'; ws.D5.z = '000000;'; ws.D7.z = '000000;'   // seria / șarja cu zerouri afișate; LUNGIMI cu același format („000012”, „000000”) → rămân 12.37 / 0.12
     const m = await monteaza({ cititorReal: true, rpc: { fn_izo_dosar_plan: { data: PLAN(), error: null } } })
     await m.alegeFisier('schema T1.xlsx', XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
-    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/2 suduri/)
+    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/3 suduri/)
     await m.click('[data-testid="dosar-previzualizeaza"]')
     const plan = st.rpc.find(([n]) => n === 'fn_izo_dosar_plan')
     expect(plan[1].p_payload.fisier_sha256).toMatch(/^[0-9a-f]{64}$/)
-    expect(plan[1].p_payload.randuri.map(r => [r.rand, r.indicativ, r.serie, r.sarja, r.lungime_m])).toEqual([[5, 'T1S108', '000123', 'SA00001', 12.37], [6, 'T1S107', '254CA00002', '0007', 12.33]])
+    expect(plan[1].p_payload.randuri.map(r => [r.rand, r.indicativ, r.serie, r.sarja, r.lungime_m])).toEqual([[5, 'T1S108', '000123', 'SA00001', 12.37], [6, 'T1S107', '254CA00002', '0007', 12.33], [7, 'T1S106', '254CA00003', 'SA00001', 0.12]])
     // același registru cu o eroare Excel în lungime: blocant local, serverul nu e chemat
     const r2 = registru([['T1S108', '254CA00001', 'SA00001', 12.37, 'P1']]); r2.ws.D5 = { t: 'e', v: 7, w: '#DIV/0!' }
     const m2 = await monteaza({ cititorReal: true })
