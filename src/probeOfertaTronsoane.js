@@ -5,7 +5,7 @@
 //     (migrarea 20270118a); probe_oferte.calc_id rămâne = primul tronson (compatibilitate: lista, ecranele vechi);
 //   • REGULA DE PREȚ 1: transportul, stat la dispoziție (mobilizarea) și pistonarea / uscarea / calibrarea O DATĂ pe ofertă;
 //     proba propriu-zisă pe FIECARE tronson (pretPropusProba, fără prag pe tronson); pragul minim PRAG_MINIM_PROBA_LEI o singură
-//     dată, pe TOTALUL probelor; discountul ca azi (pe proba_lei, în ecran).
+//     dată, pe TOTALUL probelor (la mai multe tronsoane oricare ar fi fluidul / referința); discountul ca azi (pe proba_lei, în ecran).
 //   • o ofertă cu UN tronson dă exact valorile de azi (aceleași formule, aceeași rotunjire `+x.toFixed(2)`).
 // ════════════════════════════════════════════════════════════════
 import { pretPropusProba, PRAG_MINIM_PROBA_LEI } from './utils/probeCalc.js'
@@ -40,10 +40,13 @@ export function pretTronson(t, refLMF) {
 export function agregaTronsoane(tronsoane, { refLMF = null, transportPeCategorie = () => 0 } = {}) {
   const randuri = (tronsoane || []).map(t => pretTronson(t, refLMF))
   const suma_probe = rot(randuri.reduce((s, r) => s + r.proba_lei, 0))
-  // pragul: o dată, pe total — doar dacă cel puțin un tronson e pe prețul de referință (ca azi: pragul ține de prețul propus pe referință;
-  //   un tronson pe apă sau pe durată × tarif nu avea prag nici înainte)
+  // pragul (r2, review TKT-2026-0349 P1): o dată, pe TOTALUL probelor.
+  //   • MAI MULTE tronsoane: se aplică ÎNTOTDEAUNA, oricare ar fi ramura tronsoanelor (apă, durată × tarif, referință) și chiar fără referința
+  //     LMF (regula de preț 1: „pragul minim pe totalul probelor”);
+  //   • UN tronson: exact ca azi — pragul ține de prețul propus pe referință (pretPropusProba); un tronson pe apă sau pe durată × tarif nu avea
+  //     prag nici înainte (testul cu exportul înghețat din origin/main).
   const are_referinta = randuri.some(r => r.ramura === 'referinta')
-  const prag_aplicat = are_referinta && suma_probe < PRAG_MINIM_PROBA_LEI
+  const prag_aplicat = (randuri.length > 1 || are_referinta) && suma_probe < PRAG_MINIM_PROBA_LEI
   const proba_lei = prag_aplicat ? PRAG_MINIM_PROBA_LEI : suma_probe
   // pistonare / uscare / calibrare: o dată pe ofertă = cea a tronsonului (pe aer) cu valoarea cea mai mare; un singur tronson = ca azi
   const pistonare_lei = randuri.reduce((m, r) => Math.max(m, r.pistonare_lei), 0)
@@ -149,10 +152,25 @@ export function tronsoanePentruRpc(lista) {
   })
 }
 
+// Conflict de versiune (r2, review TKT-2026-0349 P1): oferta s-a schimbat de când a fost deschisă fereastra (altă fereastră / alt coleg /
+// ecranul vechi); serverul n-a scris nimic (40001 = CAS pe probe_oferte.versiune, 20270118a). Ecranul nu reîncearcă: reîncarcă oferta.
+export const conflictVersiune = error => String(error?.code || '') === '40001'
+export const MESAJ_CONFLICT = 'Oferta a fost modificată între timp (altă fereastră sau alt coleg). Modificările din această fereastră NU s-au salvat. '
+  + 'Apăsați „Reîncarcă oferta” ca să vedeți varianta actuală, apoi refaceți modificările.'
+
+// Parametrii RPC-ului (20270118a, r2): versiunea citită la deschidere (CAS) — obligatorie la editare; ofertă nouă = null.
+// Versiune lipsă la editare (lista citită înainte de migrare) = null → ecranul cere redeschiderea, nu trimite (L18: necunoscut ≠ 0).
+export function versiuneCitita(oferta) {
+  if (!oferta?.id) return null
+  const v = oferta.versiune
+  return Number.isSafeInteger(v) && v >= 1 ? v : null
+}
+
 // Mesajul pentru erorile RPC-ului (codurile din 20270118a)
 export function mesajEroareSalvare(error) {
   const cod = String(error?.code || '')
-  if (cod === '40001') return 'Oferta a fost modificată între timp (altă fereastră / alt coleg). Închideți și redeschideți oferta, apoi salvați din nou.'
+  if (cod === '40001') return MESAJ_CONFLICT
+  if (cod === '55P03') return 'Un calcul scos din ofertă e folosit chiar acum în altă parte (de ex. pornit în teren). Oferta NU s-a salvat: încercați din nou peste câteva secunde.'
   if (cod === '42501') return 'Nu aveți drept să salvați această ofertă (modulul Ofertare) sau calculul ales nu vă este accesibil.'
   return 'Eroare: ' + (error?.message || 'necunoscută')
 }

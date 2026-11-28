@@ -14,7 +14,7 @@ import { calcProbe, pretPropusProba, PRAG_MINIM_PROBA_LEI, etichetaDiametru } fr
 import { CONTACT_COLOANE, CONTACT_MAX, ETICHETE as ETICHETE_CONTACT, stareContactDinSonda, lipsaColoaneContact, avertismentTelefon, avertismentEmail,
   depasireLungime, contactPayload, randuriContactExport, esc } from './probeOfertaContact.js'
 import { MAX_TRONSOANE, ETICHETA_MAX, RPC_SALVEAZA, agregaTronsoane, defalcareProba, tronsoaneLaDeschidere, lipsaMigrareTronsoane,
-  rezultatNecunoscut, tronsoanePentruRpc, mesajEroareSalvare, antetOferta } from './probeOfertaTronsoane.js'
+  rezultatNecunoscut, tronsoanePentruRpc, mesajEroareSalvare, antetOferta, conflictVersiune, MESAJ_CONFLICT, versiuneCitita } from './probeOfertaTronsoane.js'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import OfertareLicitatiiTab from './OfertareLicitatii.jsx'
 import OfertareBiblioteca from './OfertareBiblioteca.jsx'
@@ -255,8 +255,25 @@ function OferteProbeTab() {
     setTronsPeOferta(peOferta)
     setEroareTronsoane(eroare)
     setLoading(false)
+    return data || []
   }
   useEffect(() => { load() }, [])
+
+  // r2 (review TKT-2026-0349 P1): după un conflict de versiune (40001) fereastra se redeschide pe rândul PROASPĂT al ofertei (antet + versiune),
+  //   montată din nou (cheia `deschideri`), deci tronsoanele se recitesc și modificările vechi nu rămân în formular.
+  const [deschideri, setDeschideri] = useState(0)
+  const reincarcaOferta = async id => {
+    const { data, error } = await supabase.from('probe_oferte')
+      .select('*, probe_calcule(tip_fluid, lungime_m, presiune_bar, durata_total_h, probe_diametre(dn_label))').eq('id', id).maybeSingle()
+    load()
+    // L24: rezultatul se aplică doar dacă fereastra e încă deschisă pe ACEEAȘI ofertă
+    const curenta = cur => cur?.id === id
+    if (error) { setEditOferta(cur => curenta(cur) ? null : cur); return showToast('Oferta nu s-a putut reîncărca: ' + error.message, 'err') }
+    if (!data) { setEditOferta(cur => curenta(cur) ? null : cur); return showToast('Oferta nu mai există (ștearsă între timp).', 'err') }
+    setDeschideri(n => n + 1)
+    setEditOferta(cur => curenta(cur) ? data : cur)
+    showToast('Oferta a fost reîncărcată (varianta actuală).')
+  }
 
   const ofFiltered = useMemo(() => {
     if (filtruFluid === 'toate') return oferte
@@ -337,8 +354,9 @@ function OferteProbeTab() {
       )}
 
       {editOferta && (
-        <OfertaModal oferta={editOferta} profile={profile}
+        <OfertaModal key={`${editOferta.id ?? 'nou'}:${deschideri}`} oferta={editOferta} profile={profile}
           onClose={()=>setEditOferta(null)}
+          onReincarca={editOferta.id ? () => reincarcaOferta(editOferta.id) : undefined}
           onSaved={()=>{ setEditOferta(null); load(); showToast('✓ Ofertă salvată') }}
           onError={e=>showToast(e,'err')} />
       )}
@@ -358,7 +376,7 @@ const CALC_SELECT = 'id, tip_fluid, lungime_m, presiune_bar, v_conducta_mc, dura
 let cheieTronson = 0
 const tronsonNou = (sursa = 'nou') => ({ cheie: ++cheieTronson, sursa, calc_id: '', calc: null, ci: { tipFluid:'aer', dnId:'', lungime:'', presiune:'', configId:'' }, eticheta: '', blocat: false })
 
-export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
+export function OfertaModal({ oferta, profile, onClose, onSaved, onError, onReincarca }) {
   const isNew = !oferta.id
   const [calcule, setCalcule] = useState([])
   const [diametre, setDiametre] = useState([])
@@ -372,8 +390,8 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
   // 'se_verifica' | 'da' (tabelul tronsoanelor există) | 'nu' (migrarea 20270118a neaplicată: un tronson, salvarea de azi) | 'eroare'
   const [stareTrons, setStareTrons] = useState('se_verifica')
   const [problemaTrons, setProblemaTrons] = useState(null)   // text = oferta nu se salvează / exportă din fereastră (L18)
-  const [citite, setCitite] = useState(null)                  // calculele tronsoanelor citite la deschidere (CAS la salvare)
   const [necunoscut, setNecunoscut] = useState(false)         // L05: rezultat necunoscut → nicio a doua salvare din aceeași fereastră
+  const [conflict, setConflict] = useState(false)             // r2: 40001 (oferta schimbată între timp) → doar „Reîncarcă oferta”
   const setTrons = (cheie, fn) => setTronsoane(ts => ts.map(t => t.cheie === cheie ? { ...t, ...fn(t) } : t))
   const setCiK = (cheie, k, v) => setTrons(cheie, t => ({ ci: { ...t.ci, [k]: v } }))
 
@@ -440,7 +458,7 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
         if (!isNew) {
           const r = tronsoaneLaDeschidere(oferta, trRes.data)
           if (r.problema) setProblemaTrons(r.problema)
-          else { lista = r.tronsoane; setCitite(r.tronsoane.map(t => t.calc_id)) }
+          else lista = r.tronsoane
         }
       }
       if (lista) {
@@ -529,14 +547,15 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
 
   // Preț propus spre ofertare: un tronson = badge-ul de azi; mai multe = suma probelor (fără prag pe tronson) + pragul o dată pe total
   const pretPropusActiv = useMemo(() => {
-    if (!refLMF) return null
     if (derivate.length === 1) {
+      if (!refLMF) return null
       const p = derivate[0].pret
       if (!p || p.tip_fluid !== 'aer') return null
       const pp = pretPropusProba({ v_conducta_mc: p.v_conducta_mc, presiune_bar: Number(p.presiune_bar)||0, ref: refLMF, spor_pct: p.spor_pct })
       return { ...pp, spor: Number(p.spor_pct)||0, valoare: pp.pret_final, multi: false }
     }
-    if (!agregat?.are_referinta) return null
+    // r2: la mai multe tronsoane pragul pe total se aplică și fără referință (apă / durată × tarif) → propunerea apare și atunci
+    if (!agregat || !(agregat.are_referinta || agregat.prag_aplicat)) return null
     return { aplicabil: true, multi: true, valoare: agregat.proba_lei, sub_prag: agregat.prag_aplicat, suma: agregat.suma_probe, randuri: agregat.randuri }
   }, [derivate, agregat, refLMF])
   const folosestePretPropus = () => {
@@ -577,7 +596,7 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
   }
 
   const save = async () => {
-    if (necunoscut) return
+    if (necunoscut || conflict) return
     setBusy(true)
     try {
       if (problemaTrons) { setBusy(false); return onError(problemaTrons) }
@@ -600,15 +619,20 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
       // antetul = payload-ul de azi (fără calc_id / created_by: le pune serverul în RPC); contactul doar cu 20261215b aplicată
       const antet = antetOferta(f, nr, contactStare)
 
-      // 2. salvarea atomică (RPC, 20270118a): calculele noi + antetul + tronsoanele, într-o tranzacție
+      // 2. salvarea atomică (RPC, 20270118a): calculele noi + antetul + tronsoanele (+ ștergerea calculelor proprii scoase), într-o tranzacție;
+      //    CAS pe versiunea ofertei citită la deschidere (r2): oferta schimbată între timp = 40001, nimic scris → „Reîncarcă oferta”
       let salvat = false
       if (stareTrons !== 'nu') {
+        const versiune = versiuneCitita(oferta)
+        if (!isNew && versiune === null) {
+          setBusy(false); setConflict(true)
+          return onError('Versiunea ofertei nu e cunoscută (lista a fost încărcată înainte de actualizarea bazei de date). Apăsați „Reîncarcă oferta”.')
+        }
         let res
         try {
           res = await supabase.rpc(RPC_SALVEAZA, {
-            p_oferta_id: isNew ? null : oferta.id, p_oferta: antet,
+            p_oferta_id: isNew ? null : oferta.id, p_versiune: versiune, p_oferta: antet,
             p_tronsoane: tronsoanePentruRpc(derivate.map(d => ({ calc_id: d.t.sursa === 'salvat' ? d.t.calc_id : null, eticheta: d.t.eticheta, rez: d.rez, ci: d.t.ci }))),
-            p_tronsoane_citite: isNew ? null : citite,
           })
         } catch (e) { res = { error: { code: '', message: e?.message || String(e) } } }
         const error = res?.error
@@ -618,6 +642,7 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
           setBusy(false)
           if (lipsaColoaneContact(error)) { setContactStare('nu'); return onError('Datele de contact vor putea fi salvate după actualizarea bazei de date. Oferta NU a fost salvată: apăsați din nou Salvează.') }
           if (lipsaMigrareTronsoane(error)) return onError('Mai multe tronsoane pe o ofertă: disponibil după actualizarea bazei de date. Lăsați un singur tronson ca să salvați acum.')
+          if (conflictVersiune(error)) { setConflict(true); return onError(MESAJ_CONFLICT) }
           if (rezultatNecunoscut(error)) {
             setNecunoscut(true)
             return onError('Nu se știe dacă oferta s-a salvat (conexiunea s-a întrerupt). Închideți fereastra și verificați lista înainte să salvați din nou.')
@@ -626,25 +651,16 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
         }
       }
 
-      // 3. calea de AZI (migrarea 20270118a neaplicată): un singur tronson — calculul nou întâi, apoi oferta
+      // 3. calea de AZI (migrarea 20270118a neaplicată): un singur tronson cu un calcul SALVAT = O SINGURĂ cerere (INSERT / UPDATE pe ofertă).
+      //    Un calcul NOU nu se mai scrie aici (r2, review P2 / L02): calculul + oferta în două cereri lăsau calculul fără ofertă când a doua
+      //    cădea; fără RPC, calculul nou nu are cale atomică → mesaj, nimic scris.
       if (!salvat) {
         const d = derivate[0]
-        let calcId = d.t.sursa === 'salvat' ? d.t.calc_id : null
         if (d.t.sursa === 'nou') {
-          const ci = d.t.ci, ciRez = d.rez
-          const { data: cNew, error: cErr } = await supabase.from('probe_calcule').insert({
-            proiect_id: null, tronson_id: null, tip_fluid: ci.tipFluid,
-            dn_id: Number(ci.dnId), lungime_m: Number(ci.lungime), presiune_bar: Number(ci.presiune),
-            config_id: Number(ci.configId),
-            v_conducta_mc: ciRez.v_conducta_mc, v_la_presiune_mc: ciRez.v_la_presiune_mc,
-            durata_proba_h: ciRez.durata_proba_h, durata_pistonare_h: ciRez.durata_pistonare_h,
-            durata_total_h: ciRez.durata_total_h, consum_motorina_l: ciRez.consum_motorina_l,
-            timp_umplere_h: ciRez.timp_umplere_h||null, timp_presurizare_h: ciRez.timp_presurizare_h||null,
-            valoare_lei: ciRez.valoare_lei||null, status: 'planificata', created_by: profile?.id||null,
-          }).select('id').single()
-          if (cErr) { setBusy(false); return onError('Eroare calcul: ' + cErr.message) }
-          calcId = cNew.id
+          setBusy(false)
+          return onError('Calcul nou în ofertă: disponibil după actualizarea bazei de date. Alegeți acum „Din calcul salvat” (un calcul din Execuție → Probe presiune). Oferta NU a fost salvată.')
         }
+        const calcId = d.t.calc_id
         if (!calcId) { setBusy(false); return onError('Selectează sau creează un calcul de probă') }
         const payload = { calc_id: Number(calcId), ...antet, created_by: profile?.id||null }
         let error
@@ -952,9 +968,15 @@ export function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
         {motivFaraCalc && <div style={{fontSize:11.5, color:G.orange, marginBottom:14}}>⚠️ {motivFaraCalc}</div>}
 
         {necunoscut && <div style={{fontSize:11.5, color:G.orange, marginBottom:10}}>⚠️ Rezultatul salvării nu se cunoaște: închideți fereastra și verificați lista ofertelor.</div>}
+        {conflict && (
+          <div role="alert" style={{display:'flex', alignItems:'center', gap:10, padding:'8px 12px', marginBottom:10, borderRadius:8, background:G.red+'18', color:G.red, fontSize:12}}>
+            <span style={{flex:1}}>⚠️ {MESAJ_CONFLICT}</span>
+            {onReincarca && <button onClick={onReincarca} style={{...S.btnS, padding:'5px 12px', fontSize:12, whiteSpace:'nowrap'}}>↻ Reîncarcă oferta</button>}
+          </div>
+        )}
         <div style={{display:'flex', gap:10}}>
           <button onClick={onClose} style={{...S.btnS, flex:1}}>Anulează</button>
-          <button onClick={save} disabled={busy||necunoscut} style={{...S.btnP, flex:2, opacity:(busy||necunoscut)?0.6:1}}>{busy?'Se salvează...':'💾 Salvează ofertă'}</button>
+          <button onClick={save} disabled={busy||necunoscut||conflict} style={{...S.btnP, flex:2, opacity:(busy||necunoscut||conflict)?0.6:1}}>{busy?'Se salvează...':'💾 Salvează ofertă'}</button>
         </div>
 
         {showTarife && (

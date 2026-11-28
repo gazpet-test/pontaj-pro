@@ -6,7 +6,10 @@
 --   Diametrul si configuratiile = primele randuri reale (aer; apa daca exista). Fiecare pas ruleaza ca rolul authenticated cu JWT-ul
 --   contului (ambele surse: request.jwt.claim.sub si request.jwt.claims), verificat la fiecare pas: auth.uid(), current_user, rol fara BYPASSRLS.
 --   t_nou      oferta noua cu 2 tronsoane (calcule noi): calc_id = primul tronson, created_by = apelantul, calculele noi fara proiect, planificate;
---   t_cas      editarea cu lista citita (ordinea inversata) trece; lista veche = 40001; editarea fara lista = 22023; nimic schimbat la refuz;
+--   t_cas      (r2) editarea cu versiunea citita (ordinea inversata) trece si creste versiunea; a doua „fereastra” cu versiunea veche = 40001;
+--              editarea fara versiune = 22023; nimic schimbat la refuz; UPDATE direct (ecranul vechi) creste versiunea, cea trimisa e ignorata;
+--   t_garda    (r2) INSERT / UPDATE / DELETE direct pe tronsoane ca utilizator Ofertare = 42501, nimic scris;
+--   t_scos     (r2) calculul PROPRIU scos din oferta = sters; calculul ales (nepropriu) scos = pastrat;
 --   t_refuz    0 tronsoane / cheie necunoscuta in antet / acelasi calcul de doua ori / presiune peste maxim / alt fluid = 22023, nimic scris;
 --   t_drepturi un cont fara Ofertare = 42501, nimic scris;
 --   t_citire   un calcul de tronson 2 pornit in teren ramane vizibil contului Ofertare prin legatura; tabelul tronsoanelor se citeste;
@@ -25,7 +28,7 @@ BEGIN
   IF nullif(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL OR nullif(current_setting('request.jwt.claims', true), '') IS NOT NULL THEN
     RAISE EXCEPTION 'DRY 20270118a PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
   END IF;
-  IF to_regprocedure('public.fn_probe_oferta_salveaza(bigint, jsonb, jsonb, bigint[])') IS NULL OR to_regclass('public.probe_oferta_tronsoane') IS NULL THEN
+  IF to_regprocedure('public.fn_probe_oferta_salveaza(bigint, bigint, jsonb, jsonb)') IS NULL OR to_regclass('public.probe_oferta_tronsoane') IS NULL THEN
     RAISE EXCEPTION 't_nou FAIL: migrarea 20270118a nu e aplicata (RPC-ul / tabelul lipsesc)';
   END IF;
   SELECT u.profile_id INTO v_of FROM public.user_module_access u JOIN public.profiles p ON p.id = u.profile_id
@@ -79,21 +82,23 @@ CREATE FUNCTION pg_temp.rd_calc(lungime numeric, cfg bigint DEFAULT NULL, presiu
   SELECT jsonb_build_object('tip_fluid', fluid, 'dn_id', current_setting('dry.dn')::bigint, 'lungime_m', lungime,
     'presiune_bar', coalesce(presiune, least(6, coalesce(nullif(current_setting('dry.pmax'), '')::numeric, 6))),
     'config_id', coalesce(cfg, current_setting('dry.cfg')::bigint), 'v_conducta_mc', 1, 'durata_total_h', 1) $f$;
-CREATE FUNCTION pg_temp.rd_salv(k text, p_id bigint, p_antet jsonb, p_tr jsonb, p_cit bigint[]) RETURNS bigint LANGUAGE plpgsql AS $f$
+CREATE FUNCTION pg_temp.rd_salv(k text, p_id bigint, p_antet jsonb, p_tr jsonb, p_ver bigint) RETURNS bigint LANGUAGE plpgsql AS $f$
 DECLARE v bigint;
 BEGIN
   PERFORM pg_temp.rd_ca(k);
-  v := public.fn_probe_oferta_salveaza(p_id, p_antet, p_tr, p_cit);
+  v := public.fn_probe_oferta_salveaza(p_id, p_ver, p_antet, p_tr);
   PERFORM pg_temp.rd_postgres();
   RETURN v;
 END $f$;
 CREATE FUNCTION pg_temp.rd_tr(p_id bigint) RETURNS bigint[] LANGUAGE sql STABLE AS $f$
   SELECT array_agg(t.calc_id ORDER BY t.ordine) FROM public.probe_oferta_tronsoane t WHERE t.oferta_id = p_id $f$;
+CREATE FUNCTION pg_temp.rd_ver(p_id bigint) RETURNS bigint LANGUAGE sql STABLE AS $f$
+  SELECT o.versiune FROM public.probe_oferte o WHERE o.id = p_id $f$;
 CREATE FUNCTION pg_temp.rd_numar() RETURNS text LANGUAGE sql STABLE AS $f$
   SELECT (SELECT count(*) FROM public.probe_calcule)::text || '/' || (SELECT count(*) FROM public.probe_oferte)::text || '/'
-         || (SELECT count(*) FROM public.probe_oferta_tronsoane)::text $f$;
+         || (SELECT count(*) FROM public.probe_oferta_tronsoane)::text || '/' || (SELECT coalesce(sum(versiune), 0) FROM public.probe_oferte)::text $f$;
 GRANT EXECUTE ON FUNCTION pg_temp.rd_u(text), pg_temp.rd_ca(text), pg_temp.rd_postgres(), pg_temp.rd_antet(text),
-  pg_temp.rd_calc(numeric, bigint, numeric, text), pg_temp.rd_salv(text, bigint, jsonb, jsonb, bigint[]) TO authenticated;
+  pg_temp.rd_calc(numeric, bigint, numeric, text), pg_temp.rd_salv(text, bigint, jsonb, jsonb, bigint) TO authenticated;
 
 -- ── t_nou ──
 DO $t$
@@ -116,32 +121,96 @@ BEGIN
   RAISE NOTICE 'DRY 20270118a t_nou OK';
 END $t$;
 
--- ── t_cas ──
+-- ── t_cas ── (r2: CAS pe versiunea ofertei; două „ferestre” succesive cu aceeași versiune citită)
 DO $t$
-DECLARE v bigint := current_setting('dry.o1')::bigint; v_c bigint[]; v_n text;
+DECLARE v bigint := current_setting('dry.o1')::bigint; v_c bigint[]; v_n text; v_ver bigint; v_u bigint;
 BEGIN
   v_c := pg_temp.rd_tr(v);
+  v_ver := pg_temp.rd_ver(v);
+  IF v_ver IS DISTINCT FROM 1 THEN RAISE EXCEPTION 't_cas FAIL: oferta noua are versiunea %', v_ver; END IF;
+  -- fereastra B salvează cu versiunea citită (ordinea inversată) → versiunea 2
   PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-1'),
-            jsonb_build_array(jsonb_build_object('calc_id', v_c[2]), jsonb_build_object('calc_id', v_c[1])), v_c);
-  IF pg_temp.rd_tr(v) IS DISTINCT FROM ARRAY[v_c[2], v_c[1]]
+            jsonb_build_array(jsonb_build_object('calc_id', v_c[2]), jsonb_build_object('calc_id', v_c[1])), v_ver);
+  IF pg_temp.rd_tr(v) IS DISTINCT FROM ARRAY[v_c[2], v_c[1]] OR pg_temp.rd_ver(v) IS DISTINCT FROM 2
      OR NOT EXISTS (SELECT 1 FROM public.probe_oferte o WHERE o.id = v AND o.calc_id = v_c[2] AND o.created_by = pg_temp.rd_u('of')) THEN
-    RAISE EXCEPTION 't_cas FAIL: editarea cu lista corecta (%)', pg_temp.rd_tr(v);
+    RAISE EXCEPTION 't_cas FAIL: editarea cu versiunea citita (%, versiunea %)', pg_temp.rd_tr(v), pg_temp.rd_ver(v);
   END IF;
   v_n := pg_temp.rd_numar();
+  -- fereastra A, deschisă odată cu B (versiunea 1), salvează altceva = 40001, nimic scris
   BEGIN
-    PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-1'), jsonb_build_array(jsonb_build_object('calc_nou', pg_temp.rd_calc(10))), v_c);
-    RAISE EXCEPTION 't_cas FAIL: lista veche acceptata';
+    PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-1') || jsonb_build_object('status', 'trimisa'),
+              jsonb_build_array(jsonb_build_object('calc_id', v_c[2], 'eticheta', 'DRY A'), jsonb_build_object('calc_id', v_c[1])), v_ver);
+    RAISE EXCEPTION 't_cas FAIL: versiunea veche acceptata';
   EXCEPTION WHEN serialization_failure THEN PERFORM pg_temp.rd_postgres();
   END;
   BEGIN
     PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-1'), jsonb_build_array(jsonb_build_object('calc_id', v_c[1])), NULL);
-    RAISE EXCEPTION 't_cas FAIL: editare fara lista citita acceptata';
+    RAISE EXCEPTION 't_cas FAIL: editare fara versiune acceptata';
   EXCEPTION WHEN invalid_parameter_value THEN PERFORM pg_temp.rd_postgres();
   END;
-  IF pg_temp.rd_numar() IS DISTINCT FROM v_n OR pg_temp.rd_tr(v) IS DISTINCT FROM ARRAY[v_c[2], v_c[1]] THEN RAISE EXCEPTION 't_cas FAIL: refuzul a scris'; END IF;
+  IF pg_temp.rd_numar() IS DISTINCT FROM v_n OR pg_temp.rd_tr(v) IS DISTINCT FROM ARRAY[v_c[2], v_c[1]] OR pg_temp.rd_ver(v) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 't_cas FAIL: refuzul a scris';
+  END IF;
+  -- UPDATE direct (ecranul vechi / lista), cu o versiune trimisă: ignorată, versiunea crește cu 1
+  PERFORM pg_temp.rd_ca('of');
+  UPDATE public.probe_oferte SET observatii = 'DRY vechi', versiune = 1 WHERE id = v RETURNING versiune INTO v_u;
+  PERFORM pg_temp.rd_postgres();
+  IF v_u IS DISTINCT FROM 3 THEN RAISE EXCEPTION 't_cas FAIL: UPDATE direct a dat versiunea % (asteptat 3)', v_u; END IF;
   RAISE NOTICE 'DRY 20270118a t_cas OK';
 END $t$;
 
+-- ── t_garda ── (r2: scrierea directă pe tronsoane, fără să scrii oferta în aceeași tranzacție = 42501). Dry-run-ul e O tranzacție, iar ofertele
+--   create aici AU fost scrise în ea (garda le permite, ca RPC-ului) → proba folosește o ofertă CONFIRMATĂ înainte (cea mai mică, cu tronsoane);
+--   orice scriere ar fi oricum anulată de ROLLBACK-ul final, iar garda o refuză înainte.
+DO $t$
+DECLARE v bigint; v_c bigint[]; v_n text := pg_temp.rd_numar(); r record;
+BEGIN
+  SELECT min(t.oferta_id) INTO v FROM public.probe_oferta_tronsoane t JOIN public.probe_oferte o ON o.id = t.oferta_id
+   WHERE o.nr_oferta NOT LIKE 'DRY-20270118a-%';
+  IF v IS NULL THEN RAISE EXCEPTION 't_garda FAIL: nicio oferta preexistenta cu tronsoane (backfill-ul ar fi trebuit sa le creeze)'; END IF;
+  v_c := pg_temp.rd_tr(v);
+  FOR r IN SELECT * FROM (VALUES
+      ('INSERT', format('INSERT INTO public.probe_oferta_tronsoane (oferta_id, calc_id, ordine) VALUES (%s, %s, 9)', v, v_c[1])),
+      ('UPDATE eticheta', format('UPDATE public.probe_oferta_tronsoane SET eticheta = %L WHERE oferta_id = %s', 'DRY X', v)),
+      ('UPDATE calc_propriu', format('UPDATE public.probe_oferta_tronsoane SET calc_propriu = NOT calc_propriu WHERE oferta_id = %s', v)),
+      ('DELETE', format('DELETE FROM public.probe_oferta_tronsoane WHERE oferta_id = %s', v))
+    ) x(ce, q) LOOP
+    BEGIN
+      PERFORM pg_temp.rd_ca('of');
+      EXECUTE r.q;
+      RAISE EXCEPTION 't_garda FAIL: % direct acceptat', r.ce;
+    EXCEPTION WHEN insufficient_privilege THEN
+      PERFORM pg_temp.rd_postgres();
+      IF SQLERRM NOT LIKE '%tronsoanele se scriu doar prin salvarea ofertei%' THEN
+        RAISE EXCEPTION 't_garda FAIL: % refuzat din alt motiv: %', r.ce, SQLERRM;
+      END IF;
+    END;
+  END LOOP;
+  IF pg_temp.rd_numar() IS DISTINCT FROM v_n THEN RAISE EXCEPTION 't_garda FAIL: o scriere directa a ramas'; END IF;
+  RAISE NOTICE 'DRY 20270118a t_garda OK';
+END $t$;
+
+-- ── t_scos ── (r2: calculul PROPRIU scos = șters; calculul ales, nepropriu, scos = păstrat)
+DO $t$
+DECLARE v bigint; v_c bigint[]; k bigint;
+BEGIN
+  -- un calcul ales (nu propriu acestei oferte): calculul tronsonului 1 al ofertei dry.o1
+  k := (pg_temp.rd_tr(current_setting('dry.o1')::bigint))[1];
+  v := pg_temp.rd_salv('of', NULL, pg_temp.rd_antet('DRY-20270118a-S'),
+         jsonb_build_array(jsonb_build_object('calc_nou', pg_temp.rd_calc(70)), jsonb_build_object('calc_nou', pg_temp.rd_calc(80)),
+                           jsonb_build_object('calc_id', k)), NULL);
+  v_c := pg_temp.rd_tr(v);
+  IF (SELECT string_agg(t.calc_propriu::text, ',' ORDER BY t.ordine) FROM public.probe_oferta_tronsoane t WHERE t.oferta_id = v) IS DISTINCT FROM 'true,true,false' THEN
+    RAISE EXCEPTION 't_scos FAIL: calc_propriu la creare';
+  END IF;
+  -- scoate al doilea calcul nou (propriu) și calculul ales
+  PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-S'), jsonb_build_array(jsonb_build_object('calc_id', v_c[1])), pg_temp.rd_ver(v));
+  IF pg_temp.rd_tr(v) IS DISTINCT FROM ARRAY[v_c[1]] OR EXISTS (SELECT 1 FROM public.probe_calcule WHERE id = v_c[2])
+     OR NOT EXISTS (SELECT 1 FROM public.probe_calcule WHERE id = k) THEN
+    RAISE EXCEPTION 't_scos FAIL: propriul scos % (asteptat sters), alesul % (asteptat pastrat)', v_c[2], k;
+  END IF;
+  RAISE NOTICE 'DRY 20270118a t_scos OK';
+END $t$;
 -- ── t_refuz ──
 DO $t$
 DECLARE r record; v_n text := pg_temp.rd_numar(); v_pmax numeric := nullif(current_setting('dry.pmax'), '')::numeric;
@@ -201,7 +270,7 @@ BEGIN
   IF v_are THEN
     v := pg_temp.rd_salv('of', NULL, pg_temp.rd_antet('DRY-20270118a-C') || jsonb_build_object('client_contact_nume', 'DRY NUME', 'client_contact_telefon', '0000',
            'client_contact_email', 'dry@example.invalid'), jsonb_build_array(jsonb_build_object('calc_nou', pg_temp.rd_calc(10))), NULL);
-    PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-C'), jsonb_build_array(jsonb_build_object('calc_id', (pg_temp.rd_tr(v))[1])), pg_temp.rd_tr(v));
+    PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-C'), jsonb_build_array(jsonb_build_object('calc_id', (pg_temp.rd_tr(v))[1])), pg_temp.rd_ver(v));
     EXECUTE 'SELECT count(*) = 1 FROM public.probe_oferte WHERE id = $1 AND client_contact_nume = ''DRY NUME'' AND client_contact_telefon = ''0000'' AND client_contact_email = ''dry@example.invalid'''
       INTO v_are USING v;
     IF NOT v_are THEN RAISE EXCEPTION 't_contact FAIL: contactul nu s-a scris sau a fost sters de o editare fara contact'; END IF;
@@ -232,7 +301,7 @@ BEGIN
   PERFORM pg_temp.rd_postgres();
   IF pg_temp.rd_tr(v) IS NOT NULL THEN RAISE EXCEPTION 't_vechi FAIL: oferta scrisa direct are deja tronsoane'; END IF;
   PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-V'),
-            jsonb_build_array(jsonb_build_object('calc_id', k), jsonb_build_object('calc_nou', pg_temp.rd_calc(20))), ARRAY[k]);
+            jsonb_build_array(jsonb_build_object('calc_id', k), jsonb_build_object('calc_nou', pg_temp.rd_calc(20))), pg_temp.rd_ver(v));
   IF cardinality(pg_temp.rd_tr(v)) IS DISTINCT FROM 2 OR (pg_temp.rd_tr(v))[1] IS DISTINCT FROM k THEN RAISE EXCEPTION 't_vechi FAIL: %', pg_temp.rd_tr(v); END IF;
   RAISE NOTICE 'DRY 20270118a t_vechi OK';
 END $t$;

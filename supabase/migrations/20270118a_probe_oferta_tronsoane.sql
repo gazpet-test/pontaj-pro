@@ -24,19 +24,40 @@
 --      Ofertare vede calculul unei oferte prin probe_oferte.calc_id; aceeași regulă se extinde la calculele legate prin probe_oferta_tronsoane
 --      (altfel tronsoanele 2..N ar dispărea din ofertă când calculul e pornit în teren). Nu lărgește nimic: legătura cere deja ca apelantul să
 --      vadă calculul (pct. 2). Restul expresiilor (probe_teren_drept, beneficiar / planificata) identic.
---   5. RPC-ul public.fn_probe_oferta_salveaza(p_oferta_id bigint, p_oferta jsonb, p_tronsoane jsonb, p_tronsoane_citite bigint[]) RETURNS bigint —
+--   5. RPC-ul public.fn_probe_oferta_salveaza(p_oferta_id bigint, p_versiune bigint, p_oferta jsonb, p_tronsoane jsonb) RETURNS bigint —
 --      salvarea ATOMICĂ a ofertei (L02): calculele noi (INSERT în probe_calcule, ca azi din ecran) + antetul ofertei (INSERT / UPDATE probe_oferte, cu
---      calc_id = primul tronson) + lista tronsoanelor (DELETE + INSERT), într-o singură tranzacție. SECURITY INVOKER (ca să păstreze EXACT RLS-ul, triggerele
---      și politicile de azi ale apelantului pe probe_oferte / probe_calcule — nu dă niciun drept nou), search_path fix, EXECUTE doar authenticated.
---      Identitatea = auth.uid() (L08; created_by pus de server la INSERT, neatins la UPDATE). Lista câmpurilor antetului = payload-ul de azi
---      (lista ALBĂ; cheie necunoscută / lipsă = 22023), tipurile ca PostgREST (jsonb_populate_record pe rândul tabelului); contactul (20261215b) doar dacă
---      e trimis — cu coloanele lipsă = 42703 (ca azi PGRST204 / 42703, ecranul îl recunoaște). Concurența (L01): rândul ofertei FOR UPDATE ÎNAINTEA
---      verificărilor; p_tronsoane_citite = calculele pe care le-a citit ecranul (CAS): altă listă sub lock = 40001, nimic scris.
--- Ce NU face: nu schimbă formula de calcul, tarifele, coloanele de preț sau totalul ofertei; nu migrează prețuri; nu atinge Execuția (teren).
--- Lock-uri (L06): în migrare, ACCESS EXCLUSIVE NOWAIT pe probe_calcule (ALTER POLICY îl cere) și SHARE ROW EXCLUSIVE NOWAIT pe probe_oferte (FK nou +
---   backfill stabil), ÎNAINTEA verificărilor de stare (L14), bugetul 1 s de la prima încercare; ocupat = 55P03, nimic schimbat. În RPC: probe_oferte
---   (rândul, FOR UPDATE) → probe_calcule (INSERT; KEY SHARE pe diametru / configurație prin FK) → probe_oferta_tronsoane (DELETE + INSERT; KEY SHARE pe
---   ofertă — deja ținută — și pe calcule). RPC-urile de teren blochează probe_calcule și nu ating probe_oferte / probe_oferta_tronsoane: fără ciclu.
+--      calc_id = primul tronson) + ștergerea calculelor PROPRII scoase (pct. 8) + lista tronsoanelor (DELETE + INSERT), într-o singură tranzacție.
+--      SECURITY INVOKER (ca să păstreze EXACT RLS-ul, triggerele și politicile de azi ale apelantului pe probe_oferte / probe_calcule — nu dă niciun drept
+--      nou), search_path fix, EXECUTE doar authenticated. Identitatea = auth.uid() (L08; created_by pus de server la INSERT, neatins la UPDATE). Lista
+--      câmpurilor antetului = payload-ul de azi (lista ALBĂ; cheie necunoscută / lipsă = 22023), tipurile ca PostgREST (jsonb_populate_record pe rândul
+--      tabelului); contactul (20261215b) doar dacă e trimis — cu coloanele lipsă = 42703 (ca azi PGRST204 / 42703, ecranul îl recunoaște).
+--      Concurența (L01, r2): rândul ofertei FOR UPDATE ÎNAINTEA verificărilor; p_versiune = probe_oferte.versiune citită de ecran la deschidere (CAS pe
+--      ÎNTREAGA ofertă: antet, prețuri, status, etichete, tronsoane): altă versiune sub lock = 40001, nimic scris.
+--   6. (r2) Versiunea ofertei: coloana probe_oferte.versiune (bigint NOT NULL DEFAULT 1, CHECK >= 1) + trigger-ul BEFORE INSERT OR UPDATE
+--      probe_oferte_versiune (funcția nouă public.probe_oferte_versiune(), INVOKER): INSERT = 1, ORICE UPDATE = vechea + 1, pe TOATE căile (RPC,
+--      ecranul vechi, lista, PATCH direct PostgREST); valoarea trimisă de client e ignorată (L08).
+--   7. (r2) Garda de scriere a tronsoanelor: trigger-ul BEFORE INSERT OR UPDATE OR DELETE probe_oferta_tronsoane_scriere_guard (funcția nouă
+--      public.probe_oferta_tronsoane_scriere_guard(), INVOKER): un rând de tronson se scrie / șterge DOAR în tranzacția care a scris și rândul
+--      ofertei lui (xmin-ul rândului vizibil al ofertei = o tranzacție a apelantului, încă în curs) → orice schimbare a listei crește versiunea (pct. 6),
+--      iar INSERT / UPDATE / DELETE direct prin PostgREST = 42501 (L07). Excepție: DELETE în cascadă (oferta ștearsă în aceeași tranzacție).
+--      Coloana nouă probe_oferta_tronsoane.calc_propriu (boolean NOT NULL DEFAULT false) = „calculul a fost CREAT de RPC pentru această ofertă”
+--      (calc_nou); o pune doar serverul (L08: garda de mai sus închide scrierea directă), se moștenește la re-salvare; backfill = false (proveniență
+--      necunoscută → niciodată ștearsă).
+--   8. (r2) Calculele proprii scoase din ofertă: funcția nouă public.probe_oferta_calc_scos(p_oferta_id bigint, p_calc_id bigint) RETURNS text
+--      (SECURITY DEFINER: contul Ofertare nu are DELETE pe probe_calcule — politica restrictivă probe_calc_teren_delete): pe rândul de tronson
+--      (oferta, calcul, calc_propriu) existent — dovada provenienței — îl scoate (prin garda pct. 7: doar în tranzacția care a scris oferta = RPC-ul) și
+--      șterge calculul NUMAI dacă: nu mai e legat de nicio ofertă / tronson, e încă al Ofertării (fără proiect, fără tronson de Execuție, fără
+--      beneficiar, „planificata”) și nu are referințe (cheie străină = păstrat). Calculul se blochează ULTIMUL, FOR UPDATE NOWAIT (ocupat = 55P03,
+--      nimic scris). Preflight: toate cheile străine spre probe_calcule sunt NO ACTION / RESTRICT, nedeferabile (o ștergere nu cascadează nicăieri).
+-- Ce NU face: nu schimbă formula de calcul, tarifele, coloanele de preț sau totalul ofertei; nu migrează prețuri; nu atinge Execuția (teren);
+--   ștergerea unei oferte întregi (CASCADE pe tronsoane) lasă calculele ei ca azi.
+-- Lock-uri (L06): în migrare, ACCESS EXCLUSIVE NOWAIT pe probe_calcule (ALTER POLICY îl cere) și pe probe_oferte (ADD COLUMN versiune), ÎNAINTEA
+--   verificărilor de stare (L14), bugetul 1 s de la prima încercare; ocupat = 55P03, nimic schimbat. În RPC: probe_oferte (rândul, FOR UPDATE) →
+--   probe_calcule (INSERT; KEY SHARE pe diametru / configurație prin FK) → [probe_oferta_calc_scos: probe_oferta_tronsoane (rândul, FOR UPDATE) →
+--   probe_calcule (rândul, FOR UPDATE NOWAIT, ultimul)] → probe_oferta_tronsoane (DELETE + INSERT; KEY SHARE pe ofertă — deja ținută — și pe calcule).
+--   RPC-urile de teren blochează probe_calcule și nu ating probe_oferte / probe_oferta_tronsoane; singurul lock pe probe_calcule ținut în timp ce
+--   așteptăm altceva nu există (NOWAIT): fără ciclu.
+-- Idempotența: reaplicarea = refuz în $pre$ (obiectele există deja), nimic schimbat — tiparul casei (runnerul aplică o dată; backfill-ul nu se repetă).
 -- GĂRZILE DE TIMP: plafonul tranzacției = 5000 ms pus de runner înainte de BEGIN (verificat în $pre$), bugetul de lock 1 s, lock_timeout 100 ms
 --   (lock-urile implicite), garda finală a runnerului (PLAFON_TIMP + LOCK_TINUT).
 -- Ordinea livrării: ecranul nou merge și ÎNAINTE de migrare (RPC lipsă = PGRST202 → salvarea de azi, doar pentru UN tronson; „＋ Tronson” apare
@@ -77,9 +98,12 @@ BEGIN
   IF to_regclass('public.probe_oferte') IS NULL OR to_regclass('public.probe_calcule') IS NULL OR to_regclass('public.probe_configuratii') IS NULL THEN
     RAISE EXCEPTION '20270118a: lipseste probe_oferte / probe_calcule / probe_configuratii';
   END IF;
-  -- reaplicare = refuz
+  -- reaplicare = refuz (tabelul, oricare funcție nouă, coloana versiune, trigger-ul versiunii)
   IF to_regclass('public.probe_oferta_tronsoane') IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'fn_probe_oferta_salveaza') THEN
+     OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public'
+                  AND p.proname IN ('fn_probe_oferta_salveaza', 'probe_oferte_versiune', 'probe_oferta_tronsoane_scriere_guard', 'probe_oferta_calc_scos'))
+     OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.probe_oferte'::regclass AND attname = 'versiune' AND NOT attisdropped)
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.probe_oferte'::regclass AND tgname = 'probe_oferte_versiune') THEN
     RAISE EXCEPTION '20270118a: obiectele exista deja (reaplicare)';
   END IF;
   -- coloanele citite / scrise (tabelele probe_* sunt create direct în producție: se verifică aici, nu se presupun)
@@ -145,7 +169,7 @@ BEGIN
     v_incercari := v_incercari + 1;
     BEGIN
       LOCK TABLE public.probe_calcule IN ACCESS EXCLUSIVE MODE NOWAIT;
-      LOCK TABLE public.probe_oferte IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      LOCK TABLE public.probe_oferte IN ACCESS EXCLUSIVE MODE NOWAIT;
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
       PERFORM pg_sleep(0.05);
@@ -208,6 +232,14 @@ BEGIN
   IF v_orfane > 0 THEN
     RAISE EXCEPTION '20270118a: % oferte au un calc_id inexistent in probe_calcule; se lamuresc inainte; nimic schimbat', v_orfane;
   END IF;
+  -- (r2) ștergerea calculelor proprii scoase (probe_oferta_calc_scos) nu are voie să cascadeze: toate cheile străine spre probe_calcule = NO ACTION /
+  --   RESTRICT, nedeferabile (o referință = 23503 prins → calculul păstrat); altfel refuz cu lista lor
+  SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname || ' (' || k.confdeltype::text || CASE WHEN k.condeferrable THEN ', deferabila' ELSE '' END || ')', ', '
+                    ORDER BY k.conrelid::regclass::text, k.conname) INTO v_rau
+    FROM pg_constraint k WHERE k.contype = 'f' AND k.confrelid = 'public.probe_calcule'::regclass AND (k.confdeltype NOT IN ('a', 'r') OR k.condeferrable);
+  IF v_rau IS NOT NULL THEN
+    RAISE EXCEPTION '20270118a: chei straine spre probe_calcule cu stergere in cascada / SET NULL / deferabile: %; nimic schimbat', v_rau;
+  END IF;
   RAISE NOTICE '20270118a: oferte existente %, cu calcul % (primesc cate un tronson), fara calcul %', v_n, v_cu_calc, v_n - v_cu_calc;
 END $stare$;
 
@@ -218,6 +250,7 @@ CREATE TABLE public.probe_oferta_tronsoane (
   calc_id bigint NOT NULL REFERENCES public.probe_calcule (id),
   ordine smallint NOT NULL,
   eticheta text,
+  calc_propriu boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT probe_oferta_tronsoane_ordine_ck CHECK (ordine BETWEEN 1 AND 20),
   CONSTRAINT probe_oferta_tronsoane_eticheta_ck CHECK (eticheta IS NULL OR (length(eticheta) <= 120 AND btrim(eticheta) <> '')),
@@ -242,15 +275,106 @@ CREATE TRIGGER probe_oferta_tronsoane_calc_guard BEFORE INSERT OR UPDATE OF calc
 INSERT INTO public.probe_oferta_tronsoane (oferta_id, calc_id, ordine)
 SELECT o.id, o.calc_id, 1 FROM public.probe_oferte o WHERE o.calc_id IS NOT NULL ORDER BY o.id;
 
+-- ─── 3b. (r2) Versiunea ofertei (CAS pe întreaga ofertă): coloana + trigger-ul pe TOATE căile de scriere ──────────────────────────────────────────
+ALTER TABLE public.probe_oferte ADD COLUMN versiune bigint NOT NULL DEFAULT 1;
+ALTER TABLE public.probe_oferte ADD CONSTRAINT probe_oferte_versiune_ck CHECK (versiune >= 1);
+CREATE FUNCTION public.probe_oferte_versiune() RETURNS trigger
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp AS $v$
+-- INSERT = 1; ORICE UPDATE (RPC, ecranul vechi, lista, PATCH direct) = vechea + 1; valoarea trimisă de client e ignorată
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.versiune := 1;
+  ELSE
+    NEW.versiune := OLD.versiune + 1;
+  END IF;
+  RETURN NEW;
+END $v$;
+REVOKE ALL ON FUNCTION public.probe_oferte_versiune() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER probe_oferte_versiune BEFORE INSERT OR UPDATE ON public.probe_oferte FOR EACH ROW EXECUTE FUNCTION public.probe_oferte_versiune();
+
+-- ─── 3c. (r2) Garda de scriere a tronsoanelor: doar în tranzacția care a scris și oferta (după backfill: backfill-ul nu scrie ofertele) ──────────
+CREATE FUNCTION public.probe_oferta_tronsoane_scriere_guard() RETURNS trigger
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp AS $g$
+-- Un rând de tronson se scrie / șterge DOAR dacă rândul VIZIBIL al ofertei lui a fost scris (INSERT / UPDATE → versiunea crește) de o tranzacție
+--   (sau sub-tranzacție) a apelantului, încă în curs: un rând scris de altă tranzacție neconfirmată nu e vizibil, deci „vizibil + în curs” = al nostru.
+--   xmin (32 de biți) se completează cu epoca lui pg_current_xact_id(): xid-urile noastre sunt în [top, top + 2^31). DELETE cu oferta invizibilă =
+--   cascada ștergerii ofertei în aceeași tranzacție (permis). Orice altceva = 42501, nimic scris.
+DECLARE v_id bigint; v_xmin xid; v_ref bigint; v_full bigint;
+BEGIN
+  FOREACH v_id IN ARRAY CASE TG_OP WHEN 'INSERT' THEN ARRAY[NEW.oferta_id] WHEN 'DELETE' THEN ARRAY[OLD.oferta_id]
+                                   ELSE ARRAY[OLD.oferta_id, NEW.oferta_id] END LOOP
+    SELECT o.xmin INTO v_xmin FROM public.probe_oferte o WHERE o.id = v_id;
+    IF NOT FOUND THEN
+      IF TG_OP = 'DELETE' THEN CONTINUE; END IF;
+      RAISE EXCEPTION 'probe: tronsoanele se scriu doar prin salvarea ofertei (fn_probe_oferta_salveaza)' USING ERRCODE = '42501';
+    END IF;
+    v_ref := pg_current_xact_id()::text::bigint;
+    v_full := (v_ref >> 32 << 32) + v_xmin::text::bigint;
+    IF v_full < v_ref THEN v_full := v_full + 4294967296; END IF;
+    IF v_full >= v_ref + 2147483648 OR pg_xact_status(v_full::text::xid8) IS DISTINCT FROM 'in progress' THEN
+      RAISE EXCEPTION 'probe: tronsoanele se scriu doar prin salvarea ofertei (fn_probe_oferta_salveaza)' USING ERRCODE = '42501';
+    END IF;
+  END LOOP;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $g$;
+REVOKE ALL ON FUNCTION public.probe_oferta_tronsoane_scriere_guard() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER probe_oferta_tronsoane_scriere_guard BEFORE INSERT OR UPDATE OR DELETE ON public.probe_oferta_tronsoane
+  FOR EACH ROW EXECUTE FUNCTION public.probe_oferta_tronsoane_scriere_guard();
+
 -- ─── 4. Citirea calculelor din Ofertare: și prin tronsoane (restul expresiilor identic cu 20261114a) ─────────────────────────────────────────
 ALTER POLICY probe_calc_teren_citire ON public.probe_calcule USING (auth.uid() IS NOT NULL AND (public.probe_teren_drept(false) OR (public.fn_are_acces_ofertare() AND (EXISTS(SELECT 1 FROM public.probe_oferte o WHERE o.calc_id=probe_calcule.id) OR EXISTS(SELECT 1 FROM public.probe_oferta_tronsoane t WHERE t.calc_id=probe_calcule.id)))));
 ALTER POLICY probe_calc_teren_filtru ON public.probe_calcule USING (auth.uid() IS NOT NULL AND (public.probe_teren_drept(false) OR (public.fn_are_acces_ofertare() AND ((beneficiar_tip IS NULL AND status='planificata') OR EXISTS(SELECT 1 FROM public.probe_oferte o WHERE o.calc_id=probe_calcule.id) OR EXISTS(SELECT 1 FROM public.probe_oferta_tronsoane t WHERE t.calc_id=probe_calcule.id)))));
 
+-- ─── 5a. (r2) Calculul PROPRIU scos din ofertă: tronsonul iese, calculul se șterge doar dacă nu mai e folosit nicăieri și e încă al Ofertării ──────
+CREATE FUNCTION public.probe_oferta_calc_scos(p_oferta_id bigint, p_calc_id bigint)
+RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $s$
+-- Ordinea lock-urilor (L06): probe_oferte (rândul, deja FOR UPDATE în fn_probe_oferta_salveaza) → probe_oferta_tronsoane (rândul tronsonului,
+--   FOR UPDATE) → probe_calcule (rândul, FOR UPDATE NOWAIT, ULTIMUL: e și al Execuției; ocupat = 55P03, nimic scris).
+-- DEFINER: contul Ofertare nu are DELETE pe probe_calcule (probe_calc_teren_delete). Ce dovedește dreptul de a șterge, fără parametri de încredere:
+--   (1) apelantul are Ofertare (auth.uid(), fn_are_acces_ofertare); (2) rândul de tronson (oferta, calcul) e marcat calc_propriu — pus DOAR de RPC
+--   când a CREAT calculul pentru această ofertă; (3) scoaterea lui trece prin garda de scriere (doar în tranzacția care a scris oferta = RPC-ul de
+--   salvare; un apel direct = 42501, nimic scris); (4) sub lock: calculul nu mai e legat de nicio ofertă / tronson, n-a fost preluat în Execuție
+--   (fără proiect / tronson de Execuție / beneficiar, „planificata”); o referință de cheie străină = 23503 prins → păstrat.
+-- Întoarce: 'sters' | 'pastrat_folosit' | 'pastrat_executie' | 'pastrat_referit' | 'lipsa'.
+DECLARE v_t bigint; c record;
+BEGIN
+  IF auth.uid() IS NULL OR NOT public.fn_are_acces_ofertare() THEN
+    RAISE EXCEPTION 'probe: scoaterea calculului cere acces la modulul Ofertare' USING ERRCODE = '42501';
+  END IF;
+  SELECT t.id INTO v_t FROM public.probe_oferta_tronsoane t
+   WHERE t.oferta_id = p_oferta_id AND t.calc_id = p_calc_id AND t.calc_propriu FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'probe: calculul % nu e un calcul propriu al ofertei %', p_calc_id, p_oferta_id USING ERRCODE = '22023';
+  END IF;
+  DELETE FROM public.probe_oferta_tronsoane t WHERE t.id = v_t;
+  SELECT x.proiect_id, x.tronson_id, x.beneficiar_tip, x.status INTO c FROM public.probe_calcule x WHERE x.id = p_calc_id FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RETURN 'lipsa'; END IF;
+  IF EXISTS (SELECT 1 FROM public.probe_oferte o WHERE o.calc_id = p_calc_id)
+     OR EXISTS (SELECT 1 FROM public.probe_oferta_tronsoane t WHERE t.calc_id = p_calc_id) THEN
+    RETURN 'pastrat_folosit';
+  END IF;
+  IF c.proiect_id IS NOT NULL OR c.tronson_id IS NOT NULL OR c.beneficiar_tip IS NOT NULL OR c.status IS DISTINCT FROM 'planificata' THEN
+    RETURN 'pastrat_executie';
+  END IF;
+  BEGIN
+    DELETE FROM public.probe_calcule x WHERE x.id = p_calc_id;
+  EXCEPTION WHEN foreign_key_violation THEN
+    RETURN 'pastrat_referit';
+  END;
+  RETURN 'sters';
+END $s$;
+REVOKE ALL ON FUNCTION public.probe_oferta_calc_scos(bigint, bigint) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.probe_oferta_calc_scos(bigint, bigint) TO authenticated;
+COMMENT ON FUNCTION public.probe_oferta_calc_scos(bigint, bigint) IS 'Ofertare › Oferte probe: scoate din ofertă un tronson cu calcul PROPRIU (creat de salvarea ofertei) și șterge calculul dacă nu mai e folosit și n-a fost preluat în Execuție. Doar din fn_probe_oferta_salveaza (garda de scriere a tronsoanelor). TKT-2026-0349 r2, 20270118a.';
+
 -- ─── 5. Salvarea atomică a ofertei (L02), ca apelantul (INVOKER: RLS-ul, politicile și triggerele de azi se aplică neschimbate) ─────────────────
-CREATE FUNCTION public.fn_probe_oferta_salveaza(p_oferta_id bigint, p_oferta jsonb, p_tronsoane jsonb, p_tronsoane_citite bigint[])
+CREATE FUNCTION public.fn_probe_oferta_salveaza(p_oferta_id bigint, p_versiune bigint, p_oferta jsonb, p_tronsoane jsonb)
 RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp AS $f$
--- Ordinea lock-urilor (L06): probe_oferte (rândul, FOR UPDATE) → probe_calcule (INSERT) → probe_oferta_tronsoane (DELETE + INSERT).
+-- Ordinea lock-urilor (L06): probe_oferte (rândul, FOR UPDATE) → probe_calcule (INSERT) → [probe_oferta_calc_scos: tronsonul FOR UPDATE → calculul
+--   FOR UPDATE NOWAIT] → probe_oferta_tronsoane (DELETE + INSERT).
 DECLARE
   v_uid uuid := auth.uid();
   v_antet constant text[] := ARRAY['nr_oferta', 'data_oferta', 'client', 'localitate', 'distanta_km', 'transport_lei', 'pistonare_lei', 'uscare_lei',
@@ -261,8 +385,8 @@ DECLARE
   v_calc_obligatorii constant text[] := ARRAY['tip_fluid', 'dn_id', 'lungime_m', 'presiune_bar', 'config_id', 'v_conducta_mc', 'durata_total_h'];
   o public.probe_oferte%ROWTYPE;
   c public.probe_calcule%ROWTYPE;
-  v_el jsonb; v_i integer; v_n integer; v_cid bigint; v_et text; v_pmax numeric; v_fluid text;
-  v_calc bigint[] := '{}'; v_etichete text[] := '{}'; v_curent bigint[]; v_calc_vechi bigint; v_id bigint; v_k text;
+  v_el jsonb; v_i integer; v_n integer; v_cid bigint; v_et text; v_pmax numeric; v_fluid text; v_ver bigint;
+  v_calc bigint[] := '{}'; v_etichete text[] := '{}'; v_proprii boolean[] := '{}'; v_proprii_vechi bigint[] := '{}'; v_id bigint; v_k text;
 BEGIN
   IF v_uid IS NULL OR NOT public.fn_are_acces_ofertare() THEN
     RAISE EXCEPTION 'probe: salvarea ofertei cere acces la modulul Ofertare' USING ERRCODE = '42501';
@@ -277,8 +401,8 @@ BEGIN
   IF v_k IS NOT NULL THEN RAISE EXCEPTION 'probe: lipsesc campuri din antet: %', v_k USING ERRCODE = '22023'; END IF;
   v_n := jsonb_array_length(p_tronsoane);
   IF v_n < 1 OR v_n > 20 THEN RAISE EXCEPTION 'probe: o oferta are intre 1 si 20 de tronsoane (primit %)', v_n USING ERRCODE = '22023'; END IF;
-  IF p_oferta_id IS NOT NULL AND p_tronsoane_citite IS NULL THEN
-    RAISE EXCEPTION 'probe: lipseste lista tronsoanelor citite (editare)' USING ERRCODE = '22023';
+  IF (p_oferta_id IS NULL) <> (p_versiune IS NULL) THEN
+    RAISE EXCEPTION 'probe: versiunea citita e obligatorie la editare si lipsa la oferta noua' USING ERRCODE = '22023';
   END IF;
   -- contactul (20261215b): doar dacă e trimis; coloanele lipsă = aceeași eroare ca la scrierea directă de azi
   IF p_oferta ?| v_contact AND (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.probe_oferte'::regclass AND NOT attisdropped
@@ -286,18 +410,20 @@ BEGIN
     RAISE EXCEPTION 'column "client_contact_nume" of relation "probe_oferte" does not exist' USING ERRCODE = '42703';
   END IF;
 
-  -- 1. lock-ul ofertei ÎNAINTEA verificărilor (L01) + CAS pe lista tronsoanelor citită de ecran
+  -- 1. lock-ul ofertei ÎNAINTEA verificărilor (L01) + CAS pe versiunea ÎNTREGII oferte (r2): orice scriere de după deschiderea ferestrei = 40001;
+  --    calculele PROPRII de azi ale ofertei (candidații la ștergere dacă ies din listă)
   IF p_oferta_id IS NOT NULL THEN
-    SELECT x.calc_id INTO v_calc_vechi FROM public.probe_oferte x WHERE x.id = p_oferta_id FOR UPDATE;
+    SELECT x.versiune INTO v_ver FROM public.probe_oferte x WHERE x.id = p_oferta_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'probe: oferta nu exista sau nu va este accesibila' USING ERRCODE = '42501'; END IF;
-    SELECT array_agg(t.calc_id ORDER BY t.ordine) INTO v_curent FROM public.probe_oferta_tronsoane t WHERE t.oferta_id = p_oferta_id;
-    IF v_curent IS NULL THEN v_curent := CASE WHEN v_calc_vechi IS NULL THEN '{}'::bigint[] ELSE ARRAY[v_calc_vechi] END; END IF;
-    IF v_curent IS DISTINCT FROM p_tronsoane_citite THEN
-      RAISE EXCEPTION 'probe: tronsoanele ofertei s-au schimbat intre timp (redeschideti oferta)' USING ERRCODE = '40001';
+    IF v_ver IS DISTINCT FROM p_versiune THEN
+      RAISE EXCEPTION 'probe: oferta a fost modificata intre timp (versiunea % in loc de %); redeschideti oferta', v_ver, p_versiune USING ERRCODE = '40001';
     END IF;
+    SELECT coalesce(array_agg(t.calc_id ORDER BY t.calc_id), '{}') INTO v_proprii_vechi FROM public.probe_oferta_tronsoane t
+     WHERE t.oferta_id = p_oferta_id AND t.calc_propriu;
   END IF;
 
-  -- 2. tronsoanele: calcul existent (calc_id) SAU calcul nou (ca INSERT-ul de azi din ecran: fără proiect, planificată, autorul = apelantul)
+  -- 2. tronsoanele: calcul existent (calc_id) SAU calcul nou (ca INSERT-ul de azi din ecran: fără proiect, planificată, autorul = apelantul);
+  --    calc_propriu = calcul nou din acest apel SAU calcul deja propriu al ACESTEI oferte (moștenit; un calcul ales din altă ofertă nu e propriu aici)
   FOR v_el, v_i IN SELECT x.e, x.i FROM jsonb_array_elements(p_tronsoane) WITH ORDINALITY x(e, i) LOOP
     IF jsonb_typeof(v_el) <> 'object' OR EXISTS (SELECT 1 FROM jsonb_object_keys(v_el) k WHERE k <> ALL (ARRAY['calc_id', 'calc_nou', 'eticheta']))
        OR ((v_el ? 'calc_id') = (v_el ? 'calc_nou')) THEN
@@ -312,6 +438,7 @@ BEGIN
     IF v_el ? 'calc_id' THEN
       IF jsonb_typeof(v_el -> 'calc_id') <> 'number' THEN RAISE EXCEPTION 'probe: calc_id-ul tronsonului % nu e numar', v_i USING ERRCODE = '22023'; END IF;
       v_cid := (v_el ->> 'calc_id')::bigint;
+      v_proprii := v_proprii || (v_cid = ANY (v_proprii_vechi));
     ELSE
       IF jsonb_typeof(v_el -> 'calc_nou') <> 'object'
          OR EXISTS (SELECT 1 FROM jsonb_object_keys(v_el -> 'calc_nou') k WHERE k <> ALL (v_calc_chei))
@@ -331,6 +458,7 @@ BEGIN
         VALUES (NULL, NULL, c.tip_fluid, c.dn_id, c.lungime_m, c.presiune_bar, c.config_id, c.v_conducta_mc, c.v_la_presiune_mc,
           c.durata_proba_h, c.durata_pistonare_h, c.durata_total_h, c.consum_motorina_l, c.timp_umplere_h, c.timp_presurizare_h, c.valoare_lei, 'planificata', v_uid)
         RETURNING id INTO v_cid;
+      v_proprii := v_proprii || true;
     END IF;
     IF v_cid IS NULL OR v_cid <= 0 OR v_cid = ANY (v_calc) THEN
       RAISE EXCEPTION 'probe: tronsonul % are un calcul invalid sau folosit de doua ori in aceeasi oferta', v_i USING ERRCODE = '22023';
@@ -339,7 +467,7 @@ BEGIN
     v_etichete := v_etichete || v_et;
   END LOOP;
 
-  -- 3. antetul ofertei (tipurile ca PostgREST: jsonb_populate_record pe rândul tabelului); calc_id = primul tronson
+  -- 3. antetul ofertei (tipurile ca PostgREST: jsonb_populate_record pe rândul tabelului); calc_id = primul tronson; versiunea o crește trigger-ul
   o := jsonb_populate_record(NULL::public.probe_oferte, p_oferta);
   IF p_oferta_id IS NULL THEN
     INSERT INTO public.probe_oferte (calc_id, nr_oferta, data_oferta, client, localitate, distanta_km, transport_lei, pistonare_lei, uscare_lei, calibrare_lei,
@@ -363,19 +491,24 @@ BEGIN
       WHERE x.id = v_id;
   END IF;
 
-  -- 4. lista tronsoanelor, înlocuită întreagă (aceeași tranzacție)
+  -- 4. (r2) calculele PROPRII care ies din listă: tronsonul lor iese, calculul se șterge dacă nu mai e folosit (în ordinea id-urilor, L06)
+  FOR v_cid IN SELECT k FROM unnest(v_proprii_vechi) k WHERE k <> ALL (v_calc) ORDER BY k LOOP
+    PERFORM public.probe_oferta_calc_scos(v_id, v_cid);
+  END LOOP;
+
+  -- 5. lista tronsoanelor, înlocuită întreagă (aceeași tranzacție)
   DELETE FROM public.probe_oferta_tronsoane t WHERE t.oferta_id = v_id;
-  INSERT INTO public.probe_oferta_tronsoane (oferta_id, calc_id, ordine, eticheta)
-    SELECT v_id, v_calc[k], k, v_etichete[k] FROM generate_subscripts(v_calc, 1) k ORDER BY k;
+  INSERT INTO public.probe_oferta_tronsoane (oferta_id, calc_id, ordine, eticheta, calc_propriu)
+    SELECT v_id, v_calc[k], k, v_etichete[k], v_proprii[k] FROM generate_subscripts(v_calc, 1) k ORDER BY k;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   IF v_n <> jsonb_array_length(p_tronsoane) THEN
     RAISE EXCEPTION 'probe: tronsoanele nu s-au scris complet (% din %)', v_n, jsonb_array_length(p_tronsoane);
   END IF;
   RETURN v_id;
 END $f$;
-REVOKE ALL ON FUNCTION public.fn_probe_oferta_salveaza(bigint, jsonb, jsonb, bigint[]) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.fn_probe_oferta_salveaza(bigint, jsonb, jsonb, bigint[]) TO authenticated;
-COMMENT ON FUNCTION public.fn_probe_oferta_salveaza(bigint, jsonb, jsonb, bigint[]) IS 'Ofertare › Oferte probe: salvarea atomică a ofertei cu tronsoanele ei (calcule noi, antet, lista tronsoanelor), ca apelantul (INVOKER, RLS de azi). p_oferta_id NULL = ofertă nouă; p_tronsoane_citite = CAS (40001). TKT-2026-0349, 20270118a.';
+REVOKE ALL ON FUNCTION public.fn_probe_oferta_salveaza(bigint, bigint, jsonb, jsonb) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_probe_oferta_salveaza(bigint, bigint, jsonb, jsonb) TO authenticated;
+COMMENT ON FUNCTION public.fn_probe_oferta_salveaza(bigint, bigint, jsonb, jsonb) IS 'Ofertare › Oferte probe: salvarea atomică a ofertei cu tronsoanele ei (calcule noi, antet, calculele proprii scoase, lista tronsoanelor), ca apelantul (INVOKER, RLS de azi). p_oferta_id NULL = ofertă nouă (p_versiune NULL); la editare p_versiune = probe_oferte.versiune citită (CAS, 40001). TKT-2026-0349, 20270118a.';
 
 -- ─── 6. Postcondiții ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$
@@ -386,8 +519,17 @@ BEGIN
                         || coalesce(pg_get_expr(d.adbin, d.adrelid), '-'), ', ' ORDER BY a.attnum)
         FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
        WHERE a.attrelid = 'public.probe_oferta_tronsoane'::regclass AND a.attnum > 0 AND NOT a.attisdropped)
-     IS DISTINCT FROM 'id:bigint:true:a:-, oferta_id:bigint:true::-, calc_id:bigint:true::-, ordine:smallint:true::-, eticheta:text:false::-, created_at:timestamp with time zone:true::now()' THEN
+     IS DISTINCT FROM 'id:bigint:true:a:-, oferta_id:bigint:true::-, calc_id:bigint:true::-, ordine:smallint:true::-, eticheta:text:false::-, calc_propriu:boolean:true::false, created_at:timestamp with time zone:true::now()' THEN
     RAISE EXCEPTION '20270118a: postconditie: coloanele probe_oferta_tronsoane';
+  END IF;
+  -- (r2) versiunea ofertei: coloana exactă (bigint NOT NULL DEFAULT 1, fără drepturi pe coloană), CHECK-ul ei, toate ofertele existente = 1
+  IF (SELECT format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') || ':' || (a.attacl IS NULL)::text
+        FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE a.attrelid = 'public.probe_oferte'::regclass AND a.attname = 'versiune' AND NOT a.attisdropped) IS DISTINCT FROM 'bigint:true:1:true'
+     OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.probe_oferte'::regclass AND k.conname = 'probe_oferte_versiune_ck' AND k.convalidated)
+        IS DISTINCT FROM 'CHECK ((versiune >= 1))'
+     OR EXISTS (SELECT 1 FROM public.probe_oferte WHERE versiune <> 1) THEN
+    RAISE EXCEPTION '20270118a: postconditie: coloana probe_oferte.versiune (tip / NOT NULL / implicit / drepturi / CHECK / valori)';
   END IF;
   SELECT string_agg(coalesce(a.nume, '+' || c.nume), ', ' ORDER BY coalesce(a.nume, c.nume)) INTO v_rau
     FROM (VALUES
@@ -453,16 +595,23 @@ BEGIN
                   AND (c.relname <> 'probe_calcule' OR p.polname LIKE 'probe\_calc\_teren\_%')) c ON c.nume = a.nume
    WHERE a.nume IS NULL OR c.nume IS NULL OR a.def IS DISTINCT FROM c.def;
   IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270118a: postconditie: politicile: %', v_rau; END IF;
-  -- triggerul EXACT pe tabelul nou (singurul ne-intern) + triggerul ofertei neschimbat
+  -- triggerele EXACTE: pe tabelul nou garda calculului + (r2) garda de scriere (singurele ne-interne); pe probe_oferte garda de teren neschimbată
+  --   + (r2) versiunea (BEFORE INSERT OR UPDATE pe toate coloanele)
   IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.probe_oferta_tronsoane'::regclass AND tg.tgname = 'probe_oferta_tronsoane_calc_guard'
                    AND NOT tg.tgisinternal AND tg.tgfoid = to_regprocedure('public.probe_teren_oferta_guard()') AND tg.tgtype = 23
                    AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
                    AND (SELECT string_agg(a.attname::text, ',' ORDER BY a.attname::text) FROM unnest(tg.tgattr::int2[]) k(n)
                           JOIN pg_attribute a ON a.attrelid = tg.tgrelid AND a.attnum = k.n) = 'calc_id')
-     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.probe_oferta_tronsoane'::regclass AND NOT tgisinternal) <> 1
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.probe_oferta_tronsoane'::regclass AND tg.tgname = 'probe_oferta_tronsoane_scriere_guard'
+                      AND NOT tg.tgisinternal AND tg.tgfoid = to_regprocedure('public.probe_oferta_tronsoane_scriere_guard()') AND tg.tgtype = 31
+                      AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0 AND cardinality(tg.tgattr::int2[]) = 0)
+     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.probe_oferta_tronsoane'::regclass AND NOT tgisinternal) <> 2
      OR NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.probe_oferte'::regclass AND tg.tgname = 'probe_oferte_teren_guard'
-                      AND tg.tgfoid = to_regprocedure('public.probe_teren_oferta_guard()') AND tg.tgtype = 23 AND tg.tgenabled = 'O') THEN
-    RAISE EXCEPTION '20270118a: postconditie: triggerul garzii (functie / moment / evenimente / coloane / stare / lista)';
+                      AND tg.tgfoid = to_regprocedure('public.probe_teren_oferta_guard()') AND tg.tgtype = 23 AND tg.tgenabled = 'O')
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.probe_oferte'::regclass AND tg.tgname = 'probe_oferte_versiune'
+                      AND NOT tg.tgisinternal AND tg.tgfoid = to_regprocedure('public.probe_oferte_versiune()') AND tg.tgtype = 23
+                      AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0 AND cardinality(tg.tgattr::int2[]) = 0) THEN
+    RAISE EXCEPTION '20270118a: postconditie: triggerele (garda calculului / garda de scriere / versiunea: functie / moment / evenimente / coloane / stare / lista)';
   END IF;
   -- garda și predicatul Ofertare, încă neschimbate
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.probe_teren_oferta_guard()')
@@ -471,35 +620,42 @@ BEGIN
                       AND md5(replace(p.prosrc, chr(13), '')) = '429d28e2a61fb24c8009d67050c16c85') THEN
     RAISE EXCEPTION '20270118a: postconditie: garda / predicatul Ofertare schimbate';
   END IF;
-  -- RPC-ul: limbaj / INVOKER / volatil / strict / leakproof / search_path / proprietar / drepturi EXACTE / fără supraîncărcări
-  IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-                  WHERE p.oid = to_regprocedure('public.fn_probe_oferta_salveaza(bigint, jsonb, jsonb, bigint[])') AND l.lanname = 'plpgsql'
-                    AND NOT p.prosecdef AND p.provolatile = 'v' AND p.prokind = 'f' AND NOT p.proisstrict AND NOT p.proleakproof
-                    AND pg_get_function_result(p.oid) = 'bigint'
-                    AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp'] AND pg_get_userbyid(p.proowner) = 'postgres'
-                    AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
-                           SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
-                                  || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
-                             FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a) = 'authenticated:EXECUTE, postgres:EXECUTE')
-     OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'fn_probe_oferta_salveaza') <> 1 THEN
-    RAISE EXCEPTION '20270118a: postconditie: functia fn_probe_oferta_salveaza (limbaj / invoker / volatil / search_path / owner / drepturi exacte / supraincarcari)';
+  -- funcțiile noi: limbaj / DEFINER-INVOKER / volatil / strict / leakproof / search_path / proprietar / rezultat / drepturi EXACTE / fără
+  --   supraîncărcări; ce cheamă (în afara pg_catalog) = DOAR lista lor; nimic dinamic
+  SELECT string_agg(v.sig || ' (' || v.problema || ')', '; ' ORDER BY v.sig) INTO v_rau FROM (
+    SELECT f.sig, CASE
+        WHEN p.oid IS NULL THEN 'lipseste'
+        WHEN (SELECT count(*) FROM pg_proc q WHERE q.pronamespace = 'public'::regnamespace AND q.proname = p.proname) <> 1 THEN 'supraincarcari'
+        WHEN NOT (l.lanname = 'plpgsql' AND p.prosecdef = f.definer AND p.provolatile = 'v' AND p.prokind = 'f' AND NOT p.proisstrict AND NOT p.proleakproof
+                  AND pg_get_function_result(p.oid) = f.rezultat AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']
+                  AND pg_get_userbyid(p.proowner) = 'postgres') THEN 'atribute'
+        WHEN (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
+                SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
+                       || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
+                  FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a) IS DISTINCT FROM f.acl THEN 'drepturi'
+        WHEN regexp_replace(p.prosrc, '''execute''', '', 'gi') ~* '[[:<:]]execute[[:>:]]' THEN 'cod dinamic'
+        ELSE (SELECT 'cheama ' || string_agg(DISTINCT p2.oid::regprocedure::text, ', ')
+                FROM regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
+                JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
+               WHERE p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+                 AND NOT (p2.oid::regprocedure::text = ANY (f.cheama)))
+      END AS problema
+      FROM (VALUES
+        ('public.fn_probe_oferta_salveaza(bigint, bigint, jsonb, jsonb)', false, 'bigint', 'authenticated:EXECUTE, postgres:EXECUTE',
+          ARRAY['auth.uid()', 'fn_are_acces_ofertare()', 'probe_oferta_calc_scos(bigint,bigint)']),
+        ('public.probe_oferta_calc_scos(bigint, bigint)', true, 'text', 'authenticated:EXECUTE, postgres:EXECUTE', ARRAY['auth.uid()', 'fn_are_acces_ofertare()']),
+        ('public.probe_oferte_versiune()', false, 'trigger', 'postgres:EXECUTE', ARRAY[]::text[]),
+        ('public.probe_oferta_tronsoane_scriere_guard()', false, 'trigger', 'postgres:EXECUTE', ARRAY[]::text[])
+      ) f(sig, definer, rezultat, acl, cheama)
+      LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.sig) LEFT JOIN pg_language l ON l.oid = p.prolang) v
+   WHERE v.problema IS NOT NULL;
+  IF v_rau IS NOT NULL THEN
+    RAISE EXCEPTION '20270118a: postconditie: functiile noi: %', v_rau;
   END IF;
-  -- RPC-ul cheamă (în afara pg_catalog) DOAR auth.uid() și fn_are_acces_ofertare(); nimic dinamic
-  SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
-    FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
-    JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
-   WHERE p.oid = to_regprocedure('public.fn_probe_oferta_salveaza(bigint, jsonb, jsonb, bigint[])')
-     AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
-     AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()') AND p2.oid IS DISTINCT FROM to_regprocedure('public.fn_are_acces_ofertare()');
-  IF v_alt IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_probe_oferta_salveaza(bigint, jsonb, jsonb, bigint[])')
-                  AND regexp_replace(p.prosrc, '''execute''', '', 'gi') ~* '[[:<:]]execute[[:>:]]') THEN
-    RAISE EXCEPTION '20270118a: postconditie: RPC-ul cheama in afara auth.uid / fn_are_acces_ofertare: %', coalesce(v_alt, 'cod dinamic');
-  END IF;
-  -- backfill-ul: fiecare ofertă cu calcul are EXACT un tronson (ordine 1, același calcul, fără etichetă); nicio altă legătură
+  -- backfill-ul: fiecare ofertă cu calcul are EXACT un tronson (ordine 1, același calcul, fără etichetă, nepropriu); nicio altă legătură
   SELECT count(*) FILTER (WHERE o.calc_id IS NOT NULL) INTO v_cu_calc FROM public.probe_oferte o;
   SELECT count(*) INTO v_n FROM public.probe_oferta_tronsoane t JOIN public.probe_oferte o ON o.id = t.oferta_id
-   WHERE t.ordine = 1 AND t.calc_id = o.calc_id AND t.eticheta IS NULL;
+   WHERE t.ordine = 1 AND t.calc_id = o.calc_id AND t.eticheta IS NULL AND NOT t.calc_propriu;
   IF v_n <> v_cu_calc OR (SELECT count(*) FROM public.probe_oferta_tronsoane) <> v_cu_calc THEN
     RAISE EXCEPTION '20270118a: postconditie: backfill (% oferte cu calcul, % tronsoane corecte, % tronsoane in total)', v_cu_calc, v_n,
       (SELECT count(*) FROM public.probe_oferta_tronsoane);

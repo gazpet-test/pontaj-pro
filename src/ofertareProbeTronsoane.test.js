@@ -16,7 +16,7 @@ vi.mock('xlsx-js-style', () => ({
 
 import { calcProbe, pretPropusProba, PRAG_MINIM_PROBA_LEI } from './utils/probeCalc.js'
 import { pretTronson, agregaTronsoane, defalcareProba, tronsoaneLaDeschidere, lipsaMigrareTronsoane, rezultatNecunoscut,
-  tronsoanePentruRpc, antetOferta, MAX_TRONSOANE, ETICHETA_MAX } from './probeOfertaTronsoane.js'
+  tronsoanePentruRpc, antetOferta, MAX_TRONSOANE, ETICHETA_MAX, conflictVersiune, MESAJ_CONFLICT, versiuneCitita, mesajEroareSalvare } from './probeOfertaTronsoane.js'
 import { generateOfertaExcel, buildOfertaProbaHtml, taieturiPagini } from './Ofertare.jsx'
 import { CAZURI_VECHI } from '../test-fixtures/probe_oferta/cazuri_vechi.js'
 
@@ -74,13 +74,43 @@ describe('pragul minim: o dată, pe totalul probelor', () => {
     expect(a.prag_aplicat).toBe(false)
     expect(a.proba_lei).toBe(7801.85)
   })
-  it('fără niciun tronson pe prețul de referință (apă / durată × tarif) → fără prag, ca azi', () => {
+  // r2 (review TKT-2026-0349 P1): la MAI MULTE tronsoane pragul se aplică pe total ORICARE ar fi ramura, cu sau fără referința LMF.
+  //   Valorile: cazurile din review, socotite de mână (5 mc × 12 lei/mc = 60 lei; 1 h × 750 lei/h = 750 lei).
+  it('2 tronsoane pe APĂ (60 + 60 = 120 lei) → totalul ridicat la prag', () => {
+    const apa = { tip_fluid: 'apa', v_conducta_mc: 5, tarif_lei_mc: 12 }
+    for (const refLMF of [LMF, null]) {
+      const a = agregaTronsoane([apa, apa], { refLMF })
+      expect(a.randuri.map(r => [r.ramura, r.proba_lei])).toEqual([['apa_mc', 60], ['apa_mc', 60]])
+      expect([a.suma_probe, a.prag_aplicat, a.proba_lei, a.are_referinta]).toEqual([120, true, PRAG_MINIM_PROBA_LEI, false])
+      expect(defalcareProba(a, PRAG_MINIM_PROBA_LEI)).toEqual({ randuri: [60, 60], ajustare_prag: PRAG_MINIM_PROBA_LEI - 120 })
+    }
+  })
+  it('2 tronsoane PNEUMATICE peste limita LMF (60 bar > 50, durata × tarif: 750 + 750) → totalul ridicat la prag', () => {
+    const aer = { tip_fluid: 'aer', v_conducta_mc: 5, presiune_bar: 60, durata_proba_h: 1, tarif_lei_h: 750 }
+    expect(pretTronson(aer, LMF).ramura).toBe('durata_tarif')
+    for (const refLMF of [LMF, null]) {
+      const a = agregaTronsoane([aer, aer], { refLMF })
+      expect([a.suma_probe, a.prag_aplicat, a.proba_lei, a.are_referinta]).toEqual([1500, true, PRAG_MINIM_PROBA_LEI, false])
+    }
+  })
+  it('amestec apă + durata × tarif, fără referință (catalogul fără LMF100) → tot pragul pe total', () => {
     const apa = tronson(114.3, 300, 40, APA)
     const peste = tronson(114.3, 300, 60, C2)   // 60 bar > 50 (max LMF): referința nu se aplică → durata × tariful orar
-    expect(pretTronson(peste, LMF).ramura).toBe('durata_tarif')
-    const a = agregaTronsoane([apa, peste], { refLMF: LMF })
-    expect(a.prag_aplicat).toBe(false)
-    expect(a.proba_lei).toBeLessThan(PRAG_MINIM_PROBA_LEI)
+    const a = agregaTronsoane([apa, peste], { refLMF: null })
+    expect(a.suma_probe).toBeLessThan(PRAG_MINIM_PROBA_LEI)
+    expect([a.prag_aplicat, a.proba_lei]).toEqual([true, PRAG_MINIM_PROBA_LEI])
+  })
+  it('UN singur tronson pe apă / durata × tarif → fără prag, exact ca azi (pragul ține de referință)', () => {
+    for (const t of [{ tip_fluid: 'apa', v_conducta_mc: 5, tarif_lei_mc: 12 }, { tip_fluid: 'aer', v_conducta_mc: 5, presiune_bar: 60, durata_proba_h: 1, tarif_lei_h: 750 }]) {
+      const a = agregaTronsoane([t], { refLMF: LMF })
+      expect(a.prag_aplicat).toBe(false)
+      expect(a.proba_lei).toBe(t.tip_fluid === 'apa' ? 60 : 750)
+    }
+  })
+  it('2 tronsoane cu totalul peste prag (apă) → fără prag', () => {
+    const apa = { tip_fluid: 'apa', v_conducta_mc: 400, tarif_lei_mc: 12 }   // 4800 + 4800 = 9600 lei
+    const a = agregaTronsoane([apa, apa], { refLMF: LMF })
+    expect([a.suma_probe, a.prag_aplicat, a.proba_lei]).toEqual([9600, false, 9600])
   })
   it('defalcarea: doar când se adună la ban cu proba din ofertă; altfel un singur rând (null)', () => {
     const a = agregaTronsoane([tronson(273.1, 1000, 36, LMF), tronson(323.9, 800, 48, C2)], { refLMF: LMF })
@@ -239,7 +269,7 @@ describe('redeschiderea unei oferte', () => {
 
 describe('erorile: migrare lipsă vs rezultat necunoscut', () => {
   it('migrarea 20270118a neaplicată = doar erorile care numesc obiectele noastre', () => {
-    expect(lipsaMigrareTronsoane({ code: 'PGRST202', message: 'Could not find the function public.fn_probe_oferta_salveaza(p_oferta, p_oferta_id, p_tronsoane, p_tronsoane_citite) in the schema cache' })).toBe(true)
+    expect(lipsaMigrareTronsoane({ code: 'PGRST202', message: 'Could not find the function public.fn_probe_oferta_salveaza(p_oferta, p_oferta_id, p_tronsoane, p_versiune) in the schema cache' })).toBe(true)
     expect(lipsaMigrareTronsoane({ code: 'PGRST205', message: "Could not find the table 'public.probe_oferta_tronsoane' in the schema cache" })).toBe(true)
     expect(lipsaMigrareTronsoane({ code: '42P01', message: 'relation "public.probe_oferta_tronsoane" does not exist' })).toBe(true)
     expect(lipsaMigrareTronsoane({ code: 'PGRST202', message: 'Could not find the function public.alta_functie' })).toBe(false)
@@ -250,6 +280,27 @@ describe('erorile: migrare lipsă vs rezultat necunoscut', () => {
     expect(rezultatNecunoscut({ code: '', message: 'TypeError: Failed to fetch' })).toBe(true)
     expect(rezultatNecunoscut({ message: 'timeout' })).toBe(true)
     for (const code of ['40001', '42501', '22023', '57014', 'PGRST301', '23505']) expect(rezultatNecunoscut({ code })).toBe(false)
+  })
+  it('(r2) 40001 = conflict de versiune (mesaj clar, nimic salvat); 55P03 = calcul ocupat; versiunea citită doar întreg ≥ 1', () => {
+    expect(conflictVersiune({ code: '40001' })).toBe(true)
+    for (const e of [{ code: '42501' }, { code: '' }, null]) expect(conflictVersiune(e)).toBe(false)
+    expect(mesajEroareSalvare({ code: '40001' })).toBe(MESAJ_CONFLICT)
+    expect(MESAJ_CONFLICT).toMatch(/NU s-au salvat/)
+    expect(MESAJ_CONFLICT).toMatch(/Reîncarcă oferta/)
+    expect(mesajEroareSalvare({ code: '55P03' })).toMatch(/NU s-a salvat/)
+    expect(versiuneCitita({ id: 5, versiune: 3 })).toBe(3)
+    for (const o of [{ id: 5 }, { id: 5, versiune: null }, { id: 5, versiune: '3' }, { id: 5, versiune: 0 }, { id: 5, versiune: 1.5 }]) expect(versiuneCitita(o)).toBe(null)
+    expect(versiuneCitita({ versiune: 3 })).toBe(null)   // ofertă nouă: fără versiune
+  })
+})
+
+describe('(r2) paritatea parametrilor RPC: ecranul trimite exact semnătura din 20270118a', () => {
+  it('fn_probe_oferta_salveaza(p_oferta_id, p_versiune, p_oferta, p_tronsoane)', () => {
+    const m = /CREATE FUNCTION public\.fn_probe_oferta_salveaza\(([^)]*)\)/.exec(MIG)
+    expect(m[1].split(',').map(x => x.trim().split(' ')[0])).toEqual(['p_oferta_id', 'p_versiune', 'p_oferta', 'p_tronsoane'])
+    const JSX = readFileSync(new URL('./Ofertare.jsx', import.meta.url), 'utf8')
+    const apel = JSX.slice(JSX.indexOf('supabase.rpc(RPC_SALVEAZA, {'), JSX.indexOf('})', JSX.indexOf('supabase.rpc(RPC_SALVEAZA, {')))
+    expect([...apel.matchAll(/\b(p_[a-z_]+):/g)].map(x => x[1]).sort()).toEqual(['p_oferta', 'p_oferta_id', 'p_tronsoane', 'p_versiune'])
   })
 })
 
