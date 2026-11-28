@@ -95,11 +95,21 @@ describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () =
     const { OPTIUNI_CITIRE } = await import('./izoImportSuduriDosar.js')
     const ws = XLSX.utils.aoa_to_sheet([['a', 0.12, 45000, 12.37]]); ws.B1.z = '0%'; ws.C1.z = 'dd/mm/yyyy'
     expect(randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]).toEqual(['a', { eroare: 'procent (0%)' }, { eroare: 'dată (dd/mm/yyyy)' }, 12.37])
-    expect(randuriDinFoaie(ws, XLSX.utils)[0][2]).toBe(45000)   // fără SSF nu se recunosc datele (doar procentele)
+    expect(randuriDinFoaie(ws, XLSX.utils)[0][2]).toEqual({ eroare: 'format „dd/mm/yyyy”' })   // fără SSF data cade tot pe regula „format cu litere” (refuz, alt mesaj)
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'F')
     const recitit = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.F
     const r = randuriDinFoaie(recitit, XLSX.utils, XLSX.SSF)[0]
     expect(r[1]).toEqual({ eroare: 'procent (12%)' }); expect(r[2].eroare).toMatch(/^dată /); expect(r[3]).toBe(12.37)
+  })
+  it('formatul numeric cu unitate / text explicit („0" mm"”, valută, științific) e refuzat cu formatul; formatele pur numerice trec', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const { OPTIUNI_CITIRE } = await import('./izoImportSuduriDosar.js')
+    const ws = XLSX.utils.aoa_to_sheet([[1234, 12.37, 12.3, 1500, 7]]); ws.A1.z = '0" mm"'; ws.B1.z = '0.00'; ws.C1.z = '#,##0.00'; ws.D1.z = '[Red]#,##0'; ws.E1.z = '0.00E+00'
+    expect(randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]).toEqual([{ eroare: 'format „0" mm"”' }, 12.37, 12.3, 1500, { eroare: 'format „0.00E+00”' }])
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'F')
+    const recitit = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.F
+    const r = randuriDinFoaie(recitit, XLSX.utils, XLSX.SSF)[0]
+    expect(r[0]).toEqual({ eroare: 'format „0" mm"” (afișat 1234 mm)' }); expect(r[1]).toBe(12.37); expect(r[2]).toBe(12.3); expect(r[3]).toBe(1500)
   })
 })
 
@@ -134,12 +144,14 @@ describe('foaia Centralizator (schema internă)', () => {
     expect(recunoasteFoaie([['altceva'], ['x', 'y']])).toBe(null)
     expect(citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: [['a']] }).necunoscuta).toBe(true)
   })
-  it('antetul cu altă unitate / alt sens („Lungime mm”, „Cant. buc”) nu e formatul cunoscut: foaia nu se recunoaște (refuz, nu presupunerea unității)', () => {
-    const mm = [['Tronson 1'], [], ['Indicativ sudura', 'Serie unica', 'Sarja', 'Lungime mm', 'Poanson'], ['T1S1', 'S1', 'A', 1234, 'P']]
-    expect(recunoasteFoaie(mm)).toBe(null); expect(citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: mm }).necunoscuta).toBe(true)
-    expect(recunoasteFoaie([['Tronson 1'], [], ['Indicativ sudura', 'Serie unica', 'Sarja', 'Lungime (m)', 'Poanson sudor'], ['T1S1', 'S1', 'A', 12, 'P']])).toBe('centralizator_intern')
-    const buc = [[...DWG_ANTET.slice(0, 6), 'CANT. BUC', ...DWG_ANTET.slice(7)], rd(1, 'S1', 'A', 3, 'T1', 0, 'T1S1')]
-    expect(recunoasteFoaie(buc)).toBe(null)
+  it('antetul cu altă unitate / alt sens („Lungime mm”, „Lungime %”, „Lungime (%)”, „Cant. buc”) nu e formatul cunoscut: foaia nu se recunoaște (refuz, nu presupunerea unității)', () => {
+    for (const l of ['Lungime mm', 'Lungime %', 'Lungime (%)', 'Lungime (cm)', 'Lungime totala', 'Lungime m2']) {
+      const rows = [['Tronson 1'], [], ['Indicativ sudura', 'Serie unica', 'Sarja', l, 'Poanson'], ['T1S1', 'S1', 'A', 12, 'P']]
+      expect(recunoasteFoaie(rows), l).toBe(null); expect(citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows }).necunoscuta, l).toBe(true)
+    }
+    for (const l of ['Lungime (m)', 'Lungime m', 'Lungime teava', 'Lungime teava (m)', 'LUNGIME  TEAVA   ']) expect(recunoasteFoaie([['Tronson 1'], [], ['Indicativ sudura', 'Serie unica', 'Sarja', l, 'Poanson sudor'], ['T1S1', 'S1', 'A', 12, 'P']]), l).toBe('centralizator_intern')
+    for (const c of ['CANT. BUC', 'CANT. (mm)', 'CANT %']) expect(recunoasteFoaie([[...DWG_ANTET.slice(0, 6), c, ...DWG_ANTET.slice(7)], rd(1, 'S1', 'A', 3, 'T1', 0, 'T1S1')]), c).toBe(null)
+    expect(recunoasteFoaie([[...DWG_ANTET.slice(0, 6), 'CANT. (m)', ...DWG_ANTET.slice(7)], rd(1, 'S1', 'A', 3, 'T1', 0, 'T1S1')])).toBe('centralizator_dwg')
   })
   it('antet cu două coloane „Indicativ sudura” = ambiguu: nu se alege prima, fișierul nu se citește (problemă → blocant)', () => {
     const rows = [['Tronson 1'], [], ['Indicativ sudura', 'Serie unica', 'Sarja', 'Lungime', 'Poanson', 'Indicativ sudura'], [], ['T1S1', 'S1', 'A', 12, 'P', 'T1S101']]

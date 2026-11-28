@@ -33,6 +33,11 @@ const formatNepotrivit = (cel, ssf) => {
   const z = typeof cel.z === 'string' ? cel.z : '', w = typeof cel.w === 'string' ? cel.w : ''
   if (/%/.test(z) || /%\s*$/.test(w)) return `procent (${w || z})`
   if (z && ssf && typeof ssf.is_date === 'function' && ssf.is_date(z)) return `dată (${w || z})`
+  // un format care afișează litere sau un text literal („0" mm"”, „0.00 "buc"”, valută, științific, dată) spune ALTĂ unitate / semnificație decât numărul simplu:
+  // sunt permise doar formatele pur numerice (General, 0, 0.00, #,##0.00, cu paranteze / spații / culori [Red])
+  const zCurat = z.replace(/\[[^\]]*\]/g, '')
+  if (zCurat && zCurat !== 'General' && /[a-zA-Z"]/.test(zCurat)) return `format „${z}”${w ? ` (afișat ${w})` : ''}`
+  if (w && /[a-zA-Z]/.test(w.replace(/^-?[\d.,\s]+$/, ''))) return `format „${z || '?'}” (afișat ${w})`
   return null
 }
 /** `ssf` = XLSX.SSF (opțional): recunoașterea formatelor de dată; fără el se refuză doar procentele. */
@@ -129,10 +134,12 @@ export function numar2(v) {
  * Găsește rândul de antet (prima linie în care fiecare etichetă cerută apare într-o celulă) și întoarce indexul + coloanele.
  * O etichetă potrivită de MAI MULTE coloane = antet ambiguu ({ ambigue }): nu se alege „prima” (L13).
  */
+// textul BRUT al etichetei, doar curățat (fără diacritice, litere mici, spațiile strânse): semnele și unitățile („%”, „(m)”, „mm”) rămân vizibile predicatelor
+const etichetaBruta = v => txt(v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 function antet(rows, cerute, maxRanduri = 30) {
   for (let i = 0; i < Math.min(rows.length, maxRanduri); i++) {
     const r = rows[i] || []
-    const et = r.map(eticheta)
+    const et = r.map(etichetaBruta)
     const col = {}, ambigue = []
     for (const [cheie, potriveste] of Object.entries(cerute)) {
       const j = et.map((e, k) => (e && potriveste(e) ? k : -1)).filter(k => k >= 0)
@@ -150,12 +157,14 @@ export function recunoasteFoaie(rows) {
   if (antet(rows, ANTET_DWG)) return 'centralizator_dwg'
   return null
 }
-// etichetele acceptate sunt EXACTE (după normalizare), cu unitatea cunoscută: „Lungime teava” / „Lungime (m)” da, „Lungime mm” nu — un antet cu altă
-// unitate sau alt sens nu e „formatul cunoscut” și foaia nu se recunoaște (refuz, nu presupunerea unității; L11 / L17)
-const ANTET_INTERN = { indicativ: e => /^indicativsudur[ai]?$/.test(e), serie: e => /^serieunic[a]?(deidentificare)?$/.test(e), sarja: e => /^sarj[ae]$/.test(e),
-  lungime: e => /^lungime(teava)?m?$/.test(e), poanson: e => /^poanson(sudor)?$/.test(e) }
-const ANTET_DWG = { poz: e => e === 'poz', serie: e => /^serieunic[a]?(deidentificare)?$/.test(e) || e === 'serie', sarja: e => /^sarj[ae]$/.test(e),
-  cant: e => /^cant(itate)?m?$/.test(e), tronson: e => e === 'tronson', km: e => e === 'pozkm', sudura: e => /^sudur[ai]?$/.test(e) }
+// etichetele acceptate sunt EXACTE pe textul BRUT (semnele și unitatea NU se șterg înainte): „Lungime teava” / „Lungime (m)” / „Lungime m” da,
+// „Lungime mm” / „Lungime (%)” / „Lungime %” nu — un antet cu altă unitate sau alt sens nu e „formatul cunoscut” și foaia nu se recunoaște (refuz, nu
+// presupunerea unității; L11 / L13 / L17). Punctul final al abrevierilor („POZ.”, „CANT.”) e permis.
+const UM_M = String.raw`(\s*\(\s*m\s*\)|\s+m)?`
+const ANTET_INTERN = { indicativ: e => /^indicativ\s*sudur[ai]?\.?$/.test(e), serie: e => /^serie\s*unic[a]?(\s*de\s*identificare)?$/.test(e), sarja: e => /^sarj[ae]\.?$/.test(e),
+  lungime: e => new RegExp(String.raw`^lungime(\s*teava)?${UM_M}$`).test(e), poanson: e => /^poanson(\s*sudor)?$/.test(e) }
+const ANTET_DWG = { poz: e => /^poz\.?$/.test(e), serie: e => /^serie\s*unic[a]?(\s*de\s*identificare)?$/.test(e) || e === 'serie', sarja: e => /^sarj[ae]\.?$/.test(e),
+  cant: e => new RegExp(String.raw`^cant(itate)?\.?${UM_M}$`).test(e), tronson: e => e === 'tronson', km: e => /^poz\.?\s*km\.?$/.test(e), sudura: e => /^sudur[ai]?\.?$/.test(e) }
 const antetAmbiguu = a => `antet ambiguu: ${a.ambigue.join('; ')} — fișierul nu se citește`
 
 /**
