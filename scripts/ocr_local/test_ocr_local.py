@@ -290,13 +290,46 @@ class GardaTabele(unittest.TestCase):
     def test_idem_doar_sub_acelasi_tabel(self):
         r = '<tr><td>GAZPET TR1 S1</td><td>Acc. Gazpet pipe book</td></tr>'
         self.assertEqual(vedere_tabele('<table>' + r + r.replace('S1', 'S2') + '</table>')[0], '<table>|GAZPET TR1 S1|Acc. Gazpet pipe book|\n|GAZPET TR1 S2|"|\n</table>')
-        # forma liniei: <td> goale scoase (vederea v5 le comasa), <th> goale si celulele markdown goale raman locuri goale (v5 le vedea)
-        self.assertEqual(vedere_tabele('<tr><th></th><td>A</td><td> </td><td>B</td></tr>')[0], '||A|B|\n')
+        # forma liniei: o serie de <td> goale = un loc gol (ca MARK in v5), <th> goale si celulele markdown goale = locuri goale,
+        # atributele raman in celula
+        self.assertEqual(vedere_tabele('<tr><th></th><td>A</td><td> </td><td></td><td>B</td></tr>')[0], '||A||B|\n')
         self.assertEqual(vedere_tabele('| A |  | B |\n')[0], '|A||B|\n')
+        self.assertEqual(vedere_tabele('<tr><td colspan="2">A</td><td rowspan="3"></td><th rowspan="2"></th></tr>')[0], '|{colspan="2"}A||{rowspan="2"}|\n')
+        # <td rowspan> goale in serie (grafice Gantt MinerU, lot 2 p372; banca 14.10 c_007 / c_009): goale si in v5 -> un loc, fara alarma
+        r2 = '<tr><td>35</td><td>Intocmire planuri</td>' + '<td rowspan="2"></td>' * 60 + '</tr>'
+        self.assertEqual(vedere_tabele(r2)[0], '|35|Intocmire planuri||\n'); self.assertIsNone(Guard()('<table>' + r2 + '</table>'))
         v = vedere_tabele('<table>' + r + '</table>\nAlt tabel\n<table>' + r + '</table>')[0]
         self.assertNotIn('"', v)
         v = vedere_tabele('<table>' + r + '</table><table>' + r + '</table>')[0]  # doua tabele lipite: tot fara „idem”
         self.assertNotIn('"', v)
+    def test_geometria_randului_ramane_vizibila(self):
+        # Jakarinos r1 P2-1: „OK” pe tot mai multe coloane (colspan crescator) -> randuri diferite; v5 si v6 le lasa sa treaca
+        t = '<table>\n' + ''.join('<tr><td colspan="%d">OK</td><td colspan="%d"></td></tr>\n' % (i, 46 - i) for i in range(1, 46)) + '</table>'
+        with fara_vedere_tabele(): self.assertIsNone(Guard()(t))
+        self.assertIsNone(Guard()(t)); self.assertIsNone(garda_flux(t)[0])
+        # golul la stanga sau la dreapta: linii diferite
+        a, b = (vedere_tabele('<tr>%s</tr>' % x)[0] for x in ('<td></td><td>OK</td>', '<td>OK</td><td></td>'))
+        self.assertNotEqual(a, b)
+    def test_flux_nu_fixeaza_un_rand_cuprins_de_un_rand_neterminat(self):
+        # Jakarinos r1 P2-2: un <tr> inchis intr-o linie markdown inca neterminata (si invers, o linie |...| intr-o celula deschisa)
+        for a, rest in (('| <tr><td>A</td></tr>', ' |\n'), ('<tr><td>x\n| a | b |\n', '</td></tr>')):
+            v = VedereTabele(); v(a); self.assertEqual(v(a + rest), vedere_tabele(a + rest), a)
+        rows = ['| <tr><td colspan="%d">OK</td></tr> |\n' % i for i in range(1, 46)]
+        g = Guard(); t = ''
+        for r in rows:
+            for bucata in (r[:-3], r[-3:]):
+                t += bucata; self.assertIsNone(g(t), len(t))
+        self.assertIsNone(Guard()(t))
+    def test_paritate_flux_pe_fragmente_amestecate(self):
+        # proprietate: orice text din fragmente HTML / markdown amestecate, livrat in pachete aleatoare = vederea pe tot textul
+        import random
+        rnd = random.Random(11)
+        frag = ['| ', ' |', '|', '\n', '<tr>', '</tr>', '<td>', '</td>', '<th>', '</th>', '<td colspan="2">', '<table>', '</table>',
+                '<tbody>', 'A', 'B', 'GAZPET TR1 S1', ' ', '  ', '-', '<tr style="text-align: right;">', '<td title="x">', '\r\n']
+        for _ in range(300):
+            t = ''.join(rnd.choice(frag) for _ in range(rnd.randint(5, 80))); v = VedereTabele(); n = 0
+            while n < len(t):
+                n = min(len(t), n + rnd.randint(1, 12)); self.assertEqual(v(t[:n]), vedere_tabele(t[:n]), repr(t[:n]))
     def test_vedere_in_flux_egala_cu_textul_intreg(self):
         import random
         rnd = random.Random(3)
@@ -304,7 +337,9 @@ class GardaTabele(unittest.TestCase):
             t = garda_fix(f); v = VedereTabele(); n = 0
             while n < len(t):
                 n = min(len(t), n + rnd.choice((1, 5, 33, 200))); self.assertEqual(v(t[:n]), vedere_tabele(t[:n]), (f, n))
-        v = VedereTabele(); v('<table><tr><td>A</td></tr>'); self.assertEqual(v('alt text <tr><td>B</td></tr>'), vedere_tabele('alt text <tr><td>B</td></tr>'))
+        # text care nu continua prefixul fixat (randul A s-a fixat: e inaintea granitei sigure) -> de la capat
+        v = VedereTabele(); v('<table><tr><td>A</td></tr>\n'); self.assertEqual(v.prefix, '<table><tr><td>A</td></tr>')
+        self.assertEqual(v('alt text <tr><td>B</td></tr>\n'), vedere_tabele('alt text <tr><td>B</td></tr>\n'))
 
 
 class Plan(unittest.TestCase):
