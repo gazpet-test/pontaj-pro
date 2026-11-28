@@ -22,8 +22,10 @@ const adresa = (i, j) => { let s = ''; for (let n = j + 1; n > 0; n = Math.floor
 /**
  * Rândurile unei foi (array-uri de celule), ca XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null }), dar: (1) numerotate de la rândul 1 al
  * foii chiar dacă zona folosită (!ref) începe mai jos (rows[i] = rândul Excel i + 1, deci `rand` din payload e rândul real); (2) celulele de tip EROARE
- * ({ t: 'e' }: #DIV/0!, #REF!, #N/A) NU devin null (gol), ci { eroare: '#DIV/0!' } — cititorul le refuză cu adresa lor (L11 / L12). `utils` = XLSX.utils.
+ * ({ t: 'e' }: #DIV/0!, #REF!, #N/A) și FORMULELE FĂRĂ REZULTAT memorat (registru nerecalculat / generat: <c><f>1/0</f></c>, citite ca stub { t: 'z', f }
+ * doar cu `sheetStubs: true` la XLSX.read — OPTIUNI_CITIRE) NU devin null (gol), ci { eroare } — cititorul le refuză cu adresa lor (L11 / L12). `utils` = XLSX.utils.
  */
+export const OPTIUNI_CITIRE = { cellDates: false, sheetStubs: true }
 export function randuriDinFoaie(ws, utils) {
   if (!ws || !ws['!ref']) return []
   // zona A1 … colțul din dreapta-jos al zonei folosite: rows[r][c] = celula (r, c) REALĂ, și pe rânduri, și pe coloane (nu de la începutul lui !ref)
@@ -32,10 +34,14 @@ export function randuriDinFoaie(ws, utils) {
   for (const adr of Object.keys(ws)) {
     if (adr[0] === '!') continue
     const cel = ws[adr]
-    if (cel && cel.t === 'e') {
+    if (!cel) continue
+    let eroare = null
+    if (cel.t === 'e') eroare = typeof cel.w === 'string' && cel.w ? cel.w : '#EROARE'
+    else if (typeof cel.f === 'string' && (cel.t === 'z' || cel.v === undefined || cel.v === null)) eroare = `formulă fără rezultat (=${cel.f})`
+    if (eroare) {
       const { r, c } = utils.decode_cell(adr)
       while (rows.length <= r) rows.push([])
-      rows[r][c] = { eroare: typeof cel.w === 'string' && cel.w ? cel.w : '#EROARE' }
+      rows[r][c] = { eroare }
     }
   }
   return rows
@@ -61,6 +67,9 @@ const RE_DESEMNARE = /tronson|(?:^|[^a-z0-9])tr\.?\s*\d|(?:^|[^a-z0-9])t\d/gi
 // o listă după număr („1 / 2”, „1-2”, „1, 2”, „1 + 2”, „1 & 2”) = mai multe tronsoane
 // (orice liniuță — cratimă, en dash, em dash —, „/”, „,”, „;”, „+”, „&” sau un conector: „1 si 2”, „1 și 2”, „1 pana la 3”, „1 la 3”, „1 and 2”)
 const RE_LISTA = /^\s*(?:[-‐-―/,;+&*]|(?:si|și|and|la|pana\s*la|până\s*la|pina\s*la)(?![a-z]))\s*\d/i
+// un operator / procent după spațiu („Tronson 1 %”, „Tronson 1 +”, „Tronson 1 *”) = desemnare incompletă; liniuța / „/” urmate de TEXT rămân sufixe
+// descriptive legitime („Tronson 1 - Prunisor”, „Tronson 1 / rev.2”)
+const RE_OPERATOR = /^\s+[%*+&^=]/
 export function tronsonDinText(v) {
   if (gol(v)) return null
   const s = txt(v)
@@ -68,7 +77,8 @@ export function tronsonDinText(v) {
   let lista = false
   for (const m of potriviri) {
     const n = Number(m[1]); if (n > 0) gasite.add(n)
-    if (RE_LISTA.test(s.slice(m.index + m[0].length))) lista = true
+    const rest = s.slice(m.index + m[0].length)
+    if (RE_LISTA.test(rest) || RE_OPERATOR.test(rest)) lista = true
   }
   const desemnari = (s.match(RE_DESEMNARE) || []).length
   if (gasite.size === 0 && !lista && desemnari === 0) return null

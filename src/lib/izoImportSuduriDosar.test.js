@@ -46,6 +46,9 @@ describe('celulele', () => {
     // după număr e permis doar sfârșitul / spațiul / paranteza / liniuța / punctuația fără zecimală: „1+2”, „1%”, „1*” = desemnare necitibilă
     for (const t of ['Tronson 1+2', 'Tronson 1%', 'Tronson 1*', 'Tronson 1&2']) expect(tronsonDinText(t), t).toEqual({ invalid: t, tronsoane: [] })
     expect(tronsonDinText('Tronson 1)')).toBe(1); expect(tronsonDinText('(Tronson 1)')).toBe(1); expect(tronsonDinText('Tronson 1.')).toBe(1); expect(tronsonDinText('Tronson 1: schema')).toBe(1)
+    // operatorul / procentul și DUPĂ spațiu = desemnare incompletă; liniuța / „/” urmate de text = sufix descriptiv legitim
+    for (const t of ['Tronson 1 %', 'Tronson 1 *', 'Tronson 1 +', 'Tronson 1 & co']) expect(tronsonDinText(t), t).toEqual({ invalid: t, tronsoane: [1] })
+    expect(tronsonDinText('Tronson 1 - Prunisor - Jupa')).toBe(1); expect(tronsonDinText('Tronson 1 / rev.2')).toBe(1); expect(tronsonDinText('Tronson 1 FOD')).toBe(1)
     expect(tronsonDinText('Tronson 1 Lot 2')).toBe(1); expect(tronsonDinText('Tronson 1 Simeria')).toBe(1)   // „si” doar ca cuvânt întreg urmat de număr
   })
   it('lungimea (numar2): număr sau text RO / EN cu cel mult 2 zecimale; altceva = necitit, fără rotunjire / coerciție', () => {
@@ -74,6 +77,18 @@ describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () =
     const rows = randuriDinFoaie(ws, XLSX.utils)
     expect(rows.length).toBe(4); expect(rows[0].every(v => v === null)).toBe(true); expect(rows[2][2]).toBe('titlu'); expect(rows[3][2]).toBe('a'); expect(rows[3][3]).toEqual({ eroare: '#N/A' })
     expect(randuriDinFoaie({}, XLSX.utils)).toEqual([])
+  })
+  it('formula fără rezultat memorat (stub { t: "z", f }) e { eroare }, nu gol; după scriere + citire cu OPTIUNI_CITIRE rămâne vizibilă', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const { OPTIUNI_CITIRE } = await import('./izoImportSuduriDosar.js')
+    const ws = XLSX.utils.aoa_to_sheet([['a', 'b']]); ws.B1 = { t: 'z', f: '1/0', v: 0 }
+    expect(randuriDinFoaie(ws, XLSX.utils)[0]).toEqual(['a', { eroare: 'formulă fără rezultat (=1/0)' }])
+    const ws2 = XLSX.utils.aoa_to_sheet([['a', 0]]); ws2.B1 = { t: 'n', f: '1/0' }
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws2, 'F')
+    const recitit = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.F
+    expect(randuriDinFoaie(recitit, XLSX.utils)[0]).toEqual(['a', { eroare: 'formulă fără rezultat (=1/0)' }])
+    // fără sheetStubs celula ar dispărea de tot (de aceea OPTIUNI_CITIRE e obligatorie la citire)
+    expect(XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array' }).Sheets.F.B1).toBeUndefined()
   })
 })
 
@@ -133,10 +148,12 @@ describe('foaia Centralizator (schema internă)', () => {
     const c2 = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: [['Tronson 1'], ['Lot 2 - Tronson 2'], ['Indicativ sudura', 'Serie unica', 'Sarja', 'Lungime', 'Poanson'], ['T1S1', 'S1', 'A', 12]] })
     expect(c2.tronson_text).toBe(null); expect(c2.probleme).toEqual(['titlul foii numește mai multe tronsoane: T1, T2'])
   })
-  it('titlul „Tronson 1+2” (două tronsoane) nu e acceptat pentru T1, nici cu indicativele celui de-al doilea tratate ca racorduri', () => {
-    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12], ['T2S1', 'S2', 'A', 12]], 'Tronson 1+2') })
-    expect(c.tronson_text).toBe(null); expect(c.probleme).toEqual(['titlul foii nu spune fără ambiguitate tronsonul: „Tronson 1+2”'])
-    expect(previzualizeazaLocal(c, { tronsonCod: 'T1' }).aplicabil).toBe(false)
+  it('titlul „Tronson 1+2” / „Tronson 1 %” (desemnare incompletă) nu e acceptat pentru T1, nici cu indicativele celui de-al doilea tratate ca racorduri', () => {
+    for (const titlu of ['Tronson 1+2', 'Tronson 1 %']) {
+      const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12], ['T2S1', 'S2', 'A', 12]], titlu) })
+      expect(c.tronson_text, titlu).toBe(null); expect(c.probleme).toEqual([`titlul foii nu spune fără ambiguitate tronsonul: „${titlu}”`])
+      expect(previzualizeazaLocal(c, { tronsonCod: 'T1' }).aplicabil).toBe(false)
+    }
   })
   it('celulele cu eroare Excel (#DIV/0! etc.) nu sunt „goale”: rândul e refuzat cu adresa celulei (problemă → blocant)', () => {
     const rows = intern([['T1S1', 'S1', 'A', 12], ['T1S2', 'S2', 'A', { eroare: '#DIV/0!' }], ['T1S3', { eroare: '#REF!' }, 'A', 12]])
