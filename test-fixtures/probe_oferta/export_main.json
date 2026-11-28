@@ -1,0 +1,1341 @@
+{
+ "sursa": "src/Ofertare.jsx @ origin/main e80e43e0 (sha256 fără CR)",
+ "sha256": "90284c240367f6776d552a9875d132aa22ceae8b2d38f344b069a1e66f379978",
+ "cazuri": {
+  "aer_complet": {
+   "html": "\n  <div style=\"width:794px;padding:36px 40px;font-family:Arial,sans-serif;color:#1a1a1a;box-sizing:border-box;background:#fff\">\n    <div style=\"display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3B6D11;padding-bottom:14px;margin-bottom:20px\">\n      <div><div style=\"font-size:22px;font-weight:bold;color:#3B6D11\">GAZPET INSTAL SRL</div>\n        <div style=\"font-size:11px;color:#777\">Probe de presiune · prestări servicii</div></div>\n      <div style=\"text-align:right\"><div style=\"font-size:18px;font-weight:bold\">OFERTĂ PP-2026-001</div>\n        <div style=\"font-size:12px;color:#555\">Data: 2026-11-11</div></div>\n    </div>\n    <table style=\"width:100%;font-size:12px;margin-bottom:16px\"><tbody>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Client</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Client Test SRL</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Localitate</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Ploiești</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Distanță</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">42 km</td></tr>\n    </tbody></table>\n    <div style=\"font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px\">Parametri tehnici</div>\n    <table style=\"width:100%;font-size:12px;margin-bottom:16px\"><tbody>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Tip fluid</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Pneumatic (aer)</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Diametru</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">DN250</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Lungime</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">1.000,00 m</td></tr>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Presiune probă</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">36,00 bar</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Durată estimată</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">7.25 h</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Configurație echipament</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">LMF 100</td></tr>\n    </tbody></table>\n    <div style=\"font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px\">Detaliere costuri</div>\n    <table style=\"width:100%;font-size:12px;border:1px solid #eee;margin-bottom:6px\"><tbody>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Transport</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">504,00 lei</td></tr>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Pistonare</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">312,50 lei</td></tr><tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Uscare</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">312,50 lei</td></tr><tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Calibrare</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">312,50 lei</td></tr>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Probă presiune</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">9.800,00 lei</td></tr>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee;color:#c2410c\">Discount probă 10%</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee;color:#c2410c\">−980,00 lei</td></tr>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Stat dispoziție</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">1.500,00 lei</td></tr>\n      \n    </tbody></table>\n    <table style=\"width:100%;font-size:12px;margin-bottom:18px\"><tbody>\n      <tr><td style=\"padding:5px 12px;text-align:right;color:#555\">Total fără TVA:</td><td style=\"padding:5px 12px;text-align:right;font-family:monospace;width:140px\">11.761,50 lei</td></tr>\n      <tr><td style=\"padding:5px 12px;text-align:right;color:#555\">TVA 21%:</td><td style=\"padding:5px 12px;text-align:right;font-family:monospace\">2.469,92 lei</td></tr>\n      <tr><td style=\"padding:8px 12px;text-align:right;font-weight:bold;font-size:14px\">TOTAL CU TVA:</td><td style=\"padding:8px 12px;text-align:right;font-family:monospace;font-weight:bold;font-size:14px;background:#e8f5e0;color:#236d11\">14.231,42 lei</td></tr>\n    </tbody></table>\n    <div style=\"font-size:11px;color:#999;font-style:italic;margin-bottom:24px\">Ofertă valabilă 30 zile de la data emiterii. Estimare fără pauze de odihnă oameni/utilaje.</div>\n    <div style=\"display:flex;justify-content:space-between;margin-top:30px\">\n      <div style=\"text-align:center;width:45%\"><div style=\"font-size:11px;color:#777;margin-bottom:40px\">SE APROBĂ</div><div style=\"border-top:1px solid #999;padding-top:4px;font-size:12px\">Trusu Răzvan — Director</div></div>\n      <div style=\"text-align:center;width:45%\"><div style=\"font-size:11px;color:#777;margin-bottom:40px\">ÎNTOCMIT</div><div style=\"border-top:1px solid #999;padding-top:4px;font-size:12px\">Coleg Test</div></div>\n    </div>\n    <div style=\"margin-top:20px;font-size:9px;color:#bbb;text-align:right\">Generat <DATA></div>\n  </div>",
+   "excel": {
+    "rows": [
+     [
+      {
+       "v": "GAZPET INSTAL SRL",
+       "s": {
+        "font": {
+         "bold": true,
+         "sz": 16
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Ofertă prestări servicii — Probe de presiune",
+       "s": {
+        "font": {
+         "bold": true,
+         "sz": 12
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Nr. PP-2026-001   ·   Data: 2026-11-11",
+       "s": {
+        "font": {
+         "italic": true
+        }
+       }
+      }
+     ],
+     [],
+     [
+      {
+       "v": "Client",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "Client Test SRL"
+      }
+     ],
+     [
+      {
+       "v": "Localitate",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "Ploiești"
+      }
+     ],
+     [
+      {
+       "v": "Distanță (km)",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 42
+      }
+     ],
+     [],
+     [
+      {
+       "v": "PARAMETRI TEHNICI",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      },
+      {
+       "v": "",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Tip fluid"
+      },
+      {
+       "v": "Pneumatic (aer)"
+      }
+     ],
+     [
+      {
+       "v": "Diametru"
+      },
+      {
+       "v": "DN250"
+      }
+     ],
+     [
+      {
+       "v": "Lungime (m)"
+      },
+      {
+       "v": 1000,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Presiune (bar)"
+      },
+      {
+       "v": 36,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Durată totală (h)"
+      },
+      {
+       "v": 7.25,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Configurație"
+      },
+      {
+       "v": "LMF 100"
+      }
+     ],
+     [],
+     [
+      {
+       "v": "DETALIERE COSTURI",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      },
+      {
+       "v": "Valoare (lei)",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Transport"
+      },
+      {
+       "v": 504,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Pistonare"
+      },
+      {
+       "v": 312.5,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Uscare"
+      },
+      {
+       "v": 312.5,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Calibrare"
+      },
+      {
+       "v": 312.5,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Probă presiune"
+      },
+      {
+       "v": 9800,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Discount probă 10%",
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "C2410C"
+         }
+        }
+       }
+      },
+      {
+       "v": -980,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00",
+        "font": {
+         "color": {
+          "rgb": "C2410C"
+         }
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Stat dispoziție"
+      },
+      {
+       "v": 1500,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Extra"
+      },
+      {
+       "v": 0,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Total fără TVA",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 11761.5,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00",
+        "font": {
+         "bold": true
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "TVA 21%",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 2469.92,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "TOTAL CU TVA",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 14231.42,
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "238636"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ]
+    ],
+    "merges": [
+     {
+      "s": {
+       "r": 8,
+       "c": 0
+      },
+      "e": {
+       "r": 8,
+       "c": 1
+      }
+     },
+     {
+      "s": {
+       "r": 16,
+       "c": 0
+      },
+      "e": {
+       "r": 16,
+       "c": 1
+      }
+     }
+    ],
+    "cols": [
+     {
+      "wch": 28
+     },
+     {
+      "wch": 22
+     }
+    ],
+    "nume": "Oferta_PP-2026-001_CLIENTTESTSR_20261111.xlsx"
+   }
+  },
+  "apa_cu_contact": {
+   "html": "\n  <div style=\"width:794px;padding:36px 40px;font-family:Arial,sans-serif;color:#1a1a1a;box-sizing:border-box;background:#fff\">\n    <div style=\"display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3B6D11;padding-bottom:14px;margin-bottom:20px\">\n      <div><div style=\"font-size:22px;font-weight:bold;color:#3B6D11\">GAZPET INSTAL SRL</div>\n        <div style=\"font-size:11px;color:#777\">Probe de presiune · prestări servicii</div></div>\n      <div style=\"text-align:right\"><div style=\"font-size:18px;font-weight:bold\">OFERTĂ PP-2026-002</div>\n        <div style=\"font-size:12px;color:#555\">Data: 2026-11-12</div></div>\n    </div>\n    <table style=\"width:100%;font-size:12px;margin-bottom:16px\"><tbody>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Client</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Beneficiar Apa</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Persoană de contact</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Persoana Test</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Telefon</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">0700 000 000</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">E-mail</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">test@example.ro</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Localitate</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">—</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Distanță</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">— km</td></tr>\n    </tbody></table>\n    <div style=\"font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px\">Parametri tehnici</div>\n    <table style=\"width:100%;font-size:12px;margin-bottom:16px\"><tbody>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Tip fluid</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Hidraulic (apă)</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Diametru</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">DN100</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Lungime</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">500,00 m</td></tr>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Presiune probă</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">40,00 bar</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Durată estimată</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">24 min</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Configurație echipament</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Pompa apa</td></tr>\n    </tbody></table>\n    <div style=\"font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px\">Detaliere costuri</div>\n    <table style=\"width:100%;font-size:12px;border:1px solid #eee;margin-bottom:6px\"><tbody>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Transport</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">0,00 lei</td></tr>\n      \n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Probă presiune</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">61,56 lei</td></tr>\n      \n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Stat dispoziție</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">0,00 lei</td></tr>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Extra</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">250,00 lei</td></tr>\n    </tbody></table>\n    <table style=\"width:100%;font-size:12px;margin-bottom:18px\"><tbody>\n      <tr><td style=\"padding:5px 12px;text-align:right;color:#555\">Total fără TVA:</td><td style=\"padding:5px 12px;text-align:right;font-family:monospace;width:140px\">311,56 lei</td></tr>\n      <tr><td style=\"padding:5px 12px;text-align:right;color:#555\">TVA 21%:</td><td style=\"padding:5px 12px;text-align:right;font-family:monospace\">65,43 lei</td></tr>\n      <tr><td style=\"padding:8px 12px;text-align:right;font-weight:bold;font-size:14px\">TOTAL CU TVA:</td><td style=\"padding:8px 12px;text-align:right;font-family:monospace;font-weight:bold;font-size:14px;background:#e8f5e0;color:#236d11\">376,99 lei</td></tr>\n    </tbody></table>\n    <div style=\"font-size:11px;color:#999;font-style:italic;margin-bottom:24px\">Ofertă valabilă 30 zile de la data emiterii. Estimare fără pauze de odihnă oameni/utilaje.</div>\n    <div style=\"display:flex;justify-content:space-between;margin-top:30px\">\n      <div style=\"text-align:center;width:45%\"><div style=\"font-size:11px;color:#777;margin-bottom:40px\">SE APROBĂ</div><div style=\"border-top:1px solid #999;padding-top:4px;font-size:12px\">Trusu Răzvan — Director</div></div>\n      <div style=\"text-align:center;width:45%\"><div style=\"font-size:11px;color:#777;margin-bottom:40px\">ÎNTOCMIT</div><div style=\"border-top:1px solid #999;padding-top:4px;font-size:12px\">—</div></div>\n    </div>\n    <div style=\"margin-top:20px;font-size:9px;color:#bbb;text-align:right\">Generat <DATA></div>\n  </div>",
+   "excel": {
+    "rows": [
+     [
+      {
+       "v": "GAZPET INSTAL SRL",
+       "s": {
+        "font": {
+         "bold": true,
+         "sz": 16
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Ofertă prestări servicii — Probe de presiune",
+       "s": {
+        "font": {
+         "bold": true,
+         "sz": 12
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Nr. PP-2026-002   ·   Data: 2026-11-12",
+       "s": {
+        "font": {
+         "italic": true
+        }
+       }
+      }
+     ],
+     [],
+     [
+      {
+       "v": "Client",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "Beneficiar Apa"
+      }
+     ],
+     [
+      {
+       "v": "Persoană de contact",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "Persoana Test"
+      }
+     ],
+     [
+      {
+       "v": "Telefon",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "0700 000 000"
+      }
+     ],
+     [
+      {
+       "v": "E-mail",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "test@example.ro"
+      }
+     ],
+     [
+      {
+       "v": "Localitate",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "—"
+      }
+     ],
+     [
+      {
+       "v": "Distanță (km)",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "—"
+      }
+     ],
+     [],
+     [
+      {
+       "v": "PARAMETRI TEHNICI",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      },
+      {
+       "v": "",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Tip fluid"
+      },
+      {
+       "v": "Hidraulic (apă)"
+      }
+     ],
+     [
+      {
+       "v": "Diametru"
+      },
+      {
+       "v": "DN100"
+      }
+     ],
+     [
+      {
+       "v": "Lungime (m)"
+      },
+      {
+       "v": 500,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Presiune (bar)"
+      },
+      {
+       "v": 40,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Durată totală (h)"
+      },
+      {
+       "v": 0.4,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Configurație"
+      },
+      {
+       "v": "Pompa apa"
+      }
+     ],
+     [],
+     [
+      {
+       "v": "DETALIERE COSTURI",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      },
+      {
+       "v": "Valoare (lei)",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Transport"
+      },
+      {
+       "v": 0,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Probă presiune"
+      },
+      {
+       "v": 61.56,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Stat dispoziție"
+      },
+      {
+       "v": 0,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Extra"
+      },
+      {
+       "v": 250,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Total fără TVA",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 311.56,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00",
+        "font": {
+         "bold": true
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "TVA 21%",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 65.43,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "TOTAL CU TVA",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 376.99,
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "238636"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ]
+    ],
+    "merges": [
+     {
+      "s": {
+       "r": 11,
+       "c": 0
+      },
+      "e": {
+       "r": 11,
+       "c": 1
+      }
+     },
+     {
+      "s": {
+       "r": 19,
+       "c": 0
+      },
+      "e": {
+       "r": 19,
+       "c": 1
+      }
+     }
+    ],
+    "cols": [
+     {
+      "wch": 28
+     },
+     {
+      "wch": 22
+     }
+    ],
+    "nume": "Oferta_PP-2026-002_BENEFICIARAP_20261112.xlsx"
+   }
+  },
+  "aer_partial_fara_client": {
+   "html": "\n  <div style=\"width:794px;padding:36px 40px;font-family:Arial,sans-serif;color:#1a1a1a;box-sizing:border-box;background:#fff\">\n    <div style=\"display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3B6D11;padding-bottom:14px;margin-bottom:20px\">\n      <div><div style=\"font-size:22px;font-weight:bold;color:#3B6D11\">GAZPET INSTAL SRL</div>\n        <div style=\"font-size:11px;color:#777\">Probe de presiune · prestări servicii</div></div>\n      <div style=\"text-align:right\"><div style=\"font-size:18px;font-weight:bold\">OFERTĂ PP-DRAFT</div>\n        <div style=\"font-size:12px;color:#555\">Data: 2026-11-13</div></div>\n    </div>\n    <table style=\"width:100%;font-size:12px;margin-bottom:16px\"><tbody>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Client</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">—</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Localitate</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Test</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Distanță</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">5 km</td></tr>\n    </tbody></table>\n    <div style=\"font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px\">Parametri tehnici</div>\n    <table style=\"width:100%;font-size:12px;margin-bottom:16px\"><tbody>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Tip fluid</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">Pneumatic (aer)</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Diametru</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">DN250</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Lungime</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">1.000,00 m</td></tr>\n      <tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Presiune probă</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">36,00 bar</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Durată estimată</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">7.25 h</td></tr><tr><td style=\"padding:5px 10px;color:#555;border-bottom:1px solid #eee\">Configurație echipament</td><td style=\"padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">—</td></tr>\n    </tbody></table>\n    <div style=\"font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px\">Detaliere costuri</div>\n    <table style=\"width:100%;font-size:12px;border:1px solid #eee;margin-bottom:6px\"><tbody>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Transport</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">60,00 lei</td></tr>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Pistonare</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">100,00 lei</td></tr><tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Calibrare</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">100,00 lei</td></tr>\n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Probă presiune</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">7.000,00 lei</td></tr>\n      \n      <tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">Stat dispoziție</td><td style=\"padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee\">0,00 lei</td></tr>\n      \n    </tbody></table>\n    <table style=\"width:100%;font-size:12px;margin-bottom:18px\"><tbody>\n      <tr><td style=\"padding:5px 12px;text-align:right;color:#555\">Total fără TVA:</td><td style=\"padding:5px 12px;text-align:right;font-family:monospace;width:140px\">7.260,00 lei</td></tr>\n      <tr><td style=\"padding:5px 12px;text-align:right;color:#555\">TVA 21%:</td><td style=\"padding:5px 12px;text-align:right;font-family:monospace\">1.524,60 lei</td></tr>\n      <tr><td style=\"padding:8px 12px;text-align:right;font-weight:bold;font-size:14px\">TOTAL CU TVA:</td><td style=\"padding:8px 12px;text-align:right;font-family:monospace;font-weight:bold;font-size:14px;background:#e8f5e0;color:#236d11\">8.784,60 lei</td></tr>\n    </tbody></table>\n    <div style=\"font-size:11px;color:#999;font-style:italic;margin-bottom:24px\">Ofertă valabilă 30 zile de la data emiterii. Estimare fără pauze de odihnă oameni/utilaje.</div>\n    <div style=\"display:flex;justify-content:space-between;margin-top:30px\">\n      <div style=\"text-align:center;width:45%\"><div style=\"font-size:11px;color:#777;margin-bottom:40px\">SE APROBĂ</div><div style=\"border-top:1px solid #999;padding-top:4px;font-size:12px\">Trusu Răzvan — Director</div></div>\n      <div style=\"text-align:center;width:45%\"><div style=\"font-size:11px;color:#777;margin-bottom:40px\">ÎNTOCMIT</div><div style=\"border-top:1px solid #999;padding-top:4px;font-size:12px\">Coleg Test</div></div>\n    </div>\n    <div style=\"margin-top:20px;font-size:9px;color:#bbb;text-align:right\">Generat <DATA></div>\n  </div>",
+   "excel": {
+    "rows": [
+     [
+      {
+       "v": "GAZPET INSTAL SRL",
+       "s": {
+        "font": {
+         "bold": true,
+         "sz": 16
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Ofertă prestări servicii — Probe de presiune",
+       "s": {
+        "font": {
+         "bold": true,
+         "sz": 12
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Nr. PP-DRAFT   ·   Data: 2026-11-13",
+       "s": {
+        "font": {
+         "italic": true
+        }
+       }
+      }
+     ],
+     [],
+     [
+      {
+       "v": "Client",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "—"
+      }
+     ],
+     [
+      {
+       "v": "Localitate",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": "Test"
+      }
+     ],
+     [
+      {
+       "v": "Distanță (km)",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 5
+      }
+     ],
+     [],
+     [
+      {
+       "v": "PARAMETRI TEHNICI",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      },
+      {
+       "v": "",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Tip fluid"
+      },
+      {
+       "v": "Pneumatic (aer)"
+      }
+     ],
+     [
+      {
+       "v": "Diametru"
+      },
+      {
+       "v": "DN250"
+      }
+     ],
+     [
+      {
+       "v": "Lungime (m)"
+      },
+      {
+       "v": 1000,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Presiune (bar)"
+      },
+      {
+       "v": 36,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Durată totală (h)"
+      },
+      {
+       "v": 7.25,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Configurație"
+      },
+      {
+       "v": "—"
+      }
+     ],
+     [],
+     [
+      {
+       "v": "DETALIERE COSTURI",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      },
+      {
+       "v": "Valoare (lei)",
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "3B6D11"
+         }
+        },
+        "alignment": {
+         "horizontal": "center"
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "Transport"
+      },
+      {
+       "v": 60,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Pistonare"
+      },
+      {
+       "v": 100,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Calibrare"
+      },
+      {
+       "v": 100,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Probă presiune"
+      },
+      {
+       "v": 7000,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Stat dispoziție"
+      },
+      {
+       "v": 0,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Extra"
+      },
+      {
+       "v": 0,
+       "s": {
+        "font": {
+         "color": {
+          "rgb": "1F6FEB"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "Total fără TVA",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 7260,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00",
+        "font": {
+         "bold": true
+        }
+       }
+      }
+     ],
+     [
+      {
+       "v": "TVA 21%",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 1524.6,
+       "s": {
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ],
+     [
+      {
+       "v": "TOTAL CU TVA",
+       "s": {
+        "font": {
+         "bold": true
+        }
+       }
+      },
+      {
+       "v": 8784.6,
+       "s": {
+        "font": {
+         "bold": true,
+         "color": {
+          "rgb": "FFFFFF"
+         }
+        },
+        "fill": {
+         "fgColor": {
+          "rgb": "238636"
+         }
+        },
+        "alignment": {
+         "horizontal": "right"
+        },
+        "numFmt": "#,##0.00"
+       }
+      }
+     ]
+    ],
+    "merges": [
+     {
+      "s": {
+       "r": 8,
+       "c": 0
+      },
+      "e": {
+       "r": 8,
+       "c": 1
+      }
+     },
+     {
+      "s": {
+       "r": 16,
+       "c": 0
+      },
+      "e": {
+       "r": 16,
+       "c": 1
+      }
+     }
+    ],
+    "cols": [
+     {
+      "wch": 28
+     },
+     {
+      "wch": 22
+     }
+    ],
+    "nume": "Oferta_PP-DRAFT_CLIENT_20261113.xlsx"
+   }
+  }
+ }
+}

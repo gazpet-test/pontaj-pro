@@ -1,0 +1,36 @@
+# 20270118a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.probe_oferta_tronsoane.calc_id	creat
+coloana	coloana public.probe_oferta_tronsoane.created_at	creat
+coloana	coloana public.probe_oferta_tronsoane.eticheta	creat
+coloana	coloana public.probe_oferta_tronsoane.id	creat
+coloana	coloana public.probe_oferta_tronsoane.oferta_id	creat
+coloana	coloana public.probe_oferta_tronsoane.ordine	creat
+constrangere	constrangere tabel public.probe_oferta_tronsoane.probe_oferta_tronsoane_calc_id_fkey	creat
+constrangere	constrangere tabel public.probe_oferta_tronsoane.probe_oferta_tronsoane_eticheta_ck	creat
+constrangere	constrangere tabel public.probe_oferta_tronsoane.probe_oferta_tronsoane_oferta_id_fkey	creat
+constrangere	constrangere tabel public.probe_oferta_tronsoane.probe_oferta_tronsoane_ordine_ck	creat
+constrangere	constrangere tabel public.probe_oferta_tronsoane.probe_oferta_tronsoane_ordine_uq	creat
+constrangere	constrangere tabel public.probe_oferta_tronsoane.probe_oferta_tronsoane_pkey	creat
+functie	functie public.fn_probe_oferta_salveaza(bigint,jsonb,jsonb,bigint[])	creat
+politica	politica public.probe_calcule.probe_calc_teren_citire	schimbat
+politica	politica public.probe_calcule.probe_calc_teren_filtru	schimbat
+politica	politica public.probe_oferta_tronsoane.probe_oferta_tronsoane_rls_del	creat
+politica	politica public.probe_oferta_tronsoane.probe_oferta_tronsoane_rls_ins	creat
+politica	politica public.probe_oferta_tronsoane.probe_oferta_tronsoane_rls_sel	creat
+politica	politica public.probe_oferta_tronsoane.probe_oferta_tronsoane_rls_upd	creat
+relatie	relatie public.probe_oferta_tronsoane	creat
+relatie	relatie public.probe_oferta_tronsoane_calc_idx	creat
+relatie	relatie public.probe_oferta_tronsoane_id_seq	creat
+relatie	relatie public.probe_oferta_tronsoane_ordine_uq	creat
+relatie	relatie public.probe_oferta_tronsoane_pkey	creat
+tip	tip public.probe_oferta_tronsoane	creat
+tip	tip public.probe_oferta_tronsoane[]	creat
+trigger	trigger public.probe_calcule intern probe_oferta_tronsoane_calc_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.probe_calcule intern probe_oferta_tronsoane_calc_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.probe_oferta_tronsoane intern probe_oferta_tronsoane_calc_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.probe_oferta_tronsoane intern probe_oferta_tronsoane_calc_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.probe_oferta_tronsoane intern probe_oferta_tronsoane_oferta_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.probe_oferta_tronsoane intern probe_oferta_tronsoane_oferta_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.probe_oferta_tronsoane.probe_oferta_tronsoane_calc_guard	creat
+trigger	trigger public.probe_oferte intern probe_oferta_tronsoane_oferta_id_fkey "RI_FKey_cascade_del"() 9	creat
+trigger	trigger public.probe_oferte intern probe_oferta_tronsoane_oferta_id_fkey "RI_FKey_noaction_upd"() 17	creat
