@@ -8,12 +8,24 @@ specific Transgaz în tabele; formatul fișierului e un detaliu al cititorului.
 
 Un **import** = un fișier (o foaie), un tronson, o aplicare. Două formate citite în browser (`src/lib/izoImportSuduriDosar.js`):
 
-| Format | Fișier | Coloane citite | Km |
+| Format | Fișier | Coloane citite | Km (doar comparat, nu stocat) |
 |---|---|---|---|
 | `centralizator_intern` | schema de montaj internă, foaia „Centralizator” (antet pe rândul 3: Indicativ sudura, Serie unica de identificare, Sarja, Lungime teava, Poanson sudor; Nr.WPS și Procedeu goale) | indicativ, serie, șarjă, lungime, poanson | lipsă (NULL) |
 | `centralizator_dwg` | centralizatorul beneficiarului „înainte de lansare”, foaia CENTRALIZATOR (antet cu POZ., SERIE UNICĂ…, ȘARJĂ, CANT., TRONSON, POZ. KM, SUDURĂ) | indicativ (SUDURĂ), serie, șarjă, lungime (CANT.), km (POZ. KM) | `a+bbb.cc` → metri; `0` / gol = necunoscut |
 
 Rândurile fără indicativ și fără serie se sar (rândurile goale ale formularului). Rândurile cu serie dar fără indicativ sunt raportate (nu intră).
+
+**Un singur km pe sudură (decizia owner-ului, 28.11.2026, runda 2).** Poziția sudurii în ERP este `executie_tevi.poz_km_m` (întreg, metri) a țevii legate, din
+pachetele de lansare. Km-ul citit din schemă / POZ. KM rămâne **doar în payload și în previzualizare**: planul îl compară cu `poz_km_m` al țevii legate
+(`legatura = 'teava'`) cu toleranța **±1 m** (constanta `c_km_toleranta_m` din `fn_izo_dosar_plan`; 1,00 m = ok, 1,01 m = avertismentul `km_diferit_pachet`);
+fără țeavă legată sau fără `poz_km_m` pe țeavă = fără comparație. Nu se stochează a doua poziție (nici pe `izo_suduri`, nici în `izo_dosar_suduri`); singura
+urmă a km-ului din schemă este avertismentul păstrat în `izo_dosar_importuri.rezultat`. Zecimalele pe km (migrare pe `executie_tevi`) sunt o decizie deschisă,
+NU a S1.
+
+**Punct de integrare cu încărcarea comună a schemei (Izometrie D17, PR #1224).** Schema de montaj se încarcă o singură dată, de MP, pe tronson; Izometrie va
+citi din același fișier clasa de locație (D17). Până la ecranul comun, S1 citește fișierul local în previzualizare; sursa se înregistrează pe import ca
+`fisier` + `foaie` + `fisier_sha256` (SHA-256 al fișierului întreg), astfel încât o încărcare ulterioară a aceluiași fișier în fluxul Izometrie să-l
+recunoască după `fisier_sha256` (aceeași cheie de identitate a fișierului, nu numele). S1 nu construiește încărcarea comună.
 
 ## 2. Payload-ul (JSON, conținut extern = date)
 
@@ -28,7 +40,8 @@ Rândurile fără indicativ și fără serie se sar (rândurile goale ale formul
   `tronson_din_nume_fisier`; serverul primește tot `T<n>` / `TR<n>` și îl compară cu tronsonul ales.
 * `rand` = rândul din foaie (1 = primul rând al foii; întreg 1..1000000, același interval ca CHECK-ul tabelului — refuzat de plan, nu la scriere);
   `indicativ` brut (`T1S108`, `T1S78R`, `GAZPET TR1 S148`); `serie`, `sarja`, `poanson` text sau `null`;
-  `lungime_m`, `km_m` numere cu cel mult 2 zecimale sau `null`; `data_sudura` `AAAA-LL-ZZ` sau `null` (nu e în nicio sursă de azi).
+  `lungime_m`, `km_m` numere cu cel mult 2 zecimale sau `null` (`km_m` = km-ul din schemă, folosit doar la comparația cu `poz_km_m`, nu stocat);
+  `data_sudura` `AAAA-LL-ZZ` sau `null` (nu e în nicio sursă de azi).
 * Plafon: 5000 rânduri, 4 MB. Orice câmp de alt tip, prea lung sau nereprezentabil = refuz 22023 (nu tăiere, nu coerciție).
 
 ## 3. RPC-urile (ambele SECURITY DEFINER, `search_path = public, pg_temp`, fără EXECUTE pentru anon / service_role)
@@ -40,7 +53,7 @@ fișa contului) cu `fn_executie_proiect_permis(proiect, true)`. Editorul Execuț
 ```
 { aplicabil, tronson_nr, blocante: [{cod, detaliu, rand?}], avertismente: [{cod, detaliu, rand}],
   numar: { total, adaugate, modificate, neschimbate, disparute, nerezolvate, racorduri, blocante },
-  randuri: [{ rand, indicativ, cheie, nr, sufix, refacuta, serie, sarja, lungime_m, poanson, km_m, data_sudura,
+  randuri: [{ rand, indicativ, cheie, nr, sufix, refacuta, serie, sarja, lungime_m, poanson, km_m, poz_km_m, data_sudura,
               legatura, teava_id, bucata_id, cod_pachet, operatie, sudura_id, schimbari }],
   disparute: [{ sudura_id, cheie, nr, sufix }],
   amprenta }
@@ -62,15 +75,17 @@ Indicativul se normalizează cu `fn_sud_cod_normalizeaza(indicativ, tronson_nr)`
 | `fara_randuri` | blocant | niciun indicativ al tronsonului |
 | `racord_alt_tronson` | avertisment (rând) | sudura de racord aparține tronsonului următor (§5.7); se raportează și se sare (cel mult 2) |
 | `cod_diferit_pachet` | avertisment (rând) | țeava din `executie_tevi` are alt `sudura_cod` decât indicativul din schemă (validarea 7; schema la zi câștigă, D12) |
+| `km_diferit_pachet` | avertisment (rând) | km-ul din schemă (`km_m`) diferă de `poz_km_m` al țevii legate cu mai mult de `c_km_toleranta_m` = 1,00 m (1,00 = ok, 1,01 = avertisment); detaliul dă cheia, ambii km și toleranța; doar la `legatura = 'teava'` cu `poz_km_m` nenul |
 | `serie_ambigua_pachete` / `serie_ambigua_stoc` | avertisment (rând) | aceeași serie pe mai multe țevi / bucăți |
 
 `legatura`: `teava` (exact o țeavă cu seria în pachetele proiectului — același tronson are prioritate), altfel `bucata` (exact o rădăcină activă în
 `magazie_bucati`), altfel `nerezolvata` (serie absentă) / `ambigua` / `fara_serie`. Nu se creează bucăți fictive și nici rânduri în `izo_suduri_capete`
 (partea amonte / aval și litera capătului nu există în dosar); legătura stă în `izo_dosar_suduri`.
 
-`operatie`: `adaugata` (identitate nouă), `modificata` (sudura dosar există; `schimbari` ⊆ poanson, km_m, data_sudura, serie, sarja, lungime_m, refacuta,
+`operatie`: `adaugata` (identitate nouă), `modificata` (sudura dosar există; `schimbari` ⊆ poanson, data_sudura, serie, sarja, lungime_m, refacuta,
 legatura, cod_pachet — adică și reconcilierea recalculată: o țeavă cu `sudura_cod` corectat în pachet între importuri face sudura „modificată” doar prin
-`cod_pachet`, cu perechea în istoric), `neschimbata`. `disparute` = sudurile dosar active ale tronsonului absente din sursa nouă.
+`cod_pachet`, cu perechea în istoric; km-ul din schemă NU intră în diff, nefiind stocat), `neschimbata`. `disparute` = sudurile dosar active ale tronsonului
+absente din sursa nouă. `poz_km_m` = km-ul țevii legate (NULL fără țeavă), afișat lângă `km_m` din schemă.
 
 ### `fn_izo_dosar_aplica(p_proiect, p_tronson, p_import_id, p_payload, p_motiv, p_amprenta) → jsonb` — aplicarea, totul-sau-nimic
 * `p_import_id` = cheia per intenție a clientului (UUID / `^[A-Za-z0-9_.:-]{3,80}$`), refolosită la retry; `p_motiv` obligatoriu (3..500);
@@ -86,12 +101,12 @@ legatura, cod_pachet — adică și reconcilierea recalculată: o țeavă cu `su
   3. plan cu blocante → 22023;
   4. aceeași sursă (`fisier_sha256` + `foaie`) deja aplicată pe proiect → 23505 `sursa_deja_importata:<id>`.
 * Scrierile: `adaugata` → INSERT în `izo_suduri` (sursa `dosar`, stare `aprobata`, tip `linie`, declaratie_id NULL, data_sudura din payload sau NULL,
-  poanson, km_m) + `izo_dosar_suduri` + istoric; `modificata` → UPDATE poanson / km_m / data_sudura / dosar_import_id + proveniența + istoric;
+  poanson) + `izo_dosar_suduri` + istoric; `modificata` → UPDATE poanson / data_sudura / dosar_import_id + proveniența + istoric;
   `disparuta` → stare `anulata` + istoric. Fiecare scriere trece prin marcajul E4b (`fn_izo_suduri_marcheaza`, imaginea exactă).
 * Istoricul (`izo_dosar_istoric`): `inainte` / `dupa` = **imaginile complete** `{ sudura: rândul izo_suduri, dosar: rândul izo_dosar_suduri }`, citite
   înapoi din tabele (nu din plan); `inainte` lipsește doar la `adaugata`. Forma e impusă de CHECK, deci și o schimbare doar de proveniență (șarjă,
   serie, lungime, refacere, legătură) are perechea întreagă.
-* Răspuns: `{ import_id, duplicat, numar: {...}, avertismente }`.
+* Răspuns: `{ import_id, duplicat, numar: {...}, avertismente }` (avertismentele planului, inclusiv `km_diferit_pachet`, rămân și în `izo_dosar_importuri.rezultat`).
 * Concurență: două importuri pe același tronson se serializează pe tronson; al doilea primește 40001 (starea s-a schimbat) sau, cu aceeași cheie și
   aceleași argumente, `duplicat: true` (lock-ul pe cheie). RPC-urile E4b și importul de stoc intră cu `fn_izo_blocheaza_locuri` (proiect FOR SHARE →
   tronson FOR SHARE), iar INSERT-ul unei suduri de teren ține KEY SHARE pe tronson prin FK: tronsonul FOR UPDATE al importului se exclude cu ambele, deci
@@ -102,11 +117,11 @@ legatura, cod_pachet — adică și reconcilierea recalculată: o țeavă cu `su
 ## 4. Tabelele
 
 * `izo_suduri` + `sursa` (`'dosar'`; **NULL = teren**, pentru că garda E4b compară imaginea exactă a rândului cu marcajul RPC-ului de teren, care nu
-  cunoaște coloanele noi — un DEFAULT ar refuza toate inserările de teren), `dosar_import_id`, `km_m` (metri, 2 zecimale); `declaratie_id` și `data_sudura`
-  NULL-abile doar pe `dosar` (CHECK `izo_suduri_dosar_ck`). Citirea „teren / dosar”: `fn_izo_sudura_sursa(sursa)`.
+  cunoaște coloanele noi — un DEFAULT ar refuza toate inserările de teren), `dosar_import_id`; **fără coloană de km** (poziția = `executie_tevi.poz_km_m`
+  a țevii legate); `declaratie_id` și `data_sudura` NULL-abile doar pe `dosar` (CHECK `izo_suduri_dosar_ck`). Citirea „teren / dosar”: `fn_izo_sudura_sursa(sursa)`.
 * `izo_dosar_importuri` (un rând pe aplicare: tronson, cheia, fișier + foaie + sha256, sha256 al payload-ului, `amprenta_plan`, motivul, rezultatul),
-  `izo_dosar_suduri` (1:1 cu sudura dosar: rândul din fișier, indicativul brut, `refacuta`, seria, șarja, lungimea, poansonul, km, `legatura`,
-  `teava_id` / `bucata_id` ca referințe la momentul importului, `cod_pachet`), `izo_dosar_istoric` (append-only, imagini `{sudura, dosar}`).
+  `izo_dosar_suduri` (1:1 cu sudura dosar: rândul din fișier, indicativul brut, `refacuta`, seria, șarja, lungimea, poansonul, `legatura`,
+  `teava_id` / `bucata_id` ca referințe la momentul importului, `cod_pachet`; fără km), `izo_dosar_istoric` (append-only, imagini `{sudura, dosar}`).
 * Citirea tabelelor noi = `fn_izo_citire(proiect)` (owner sau atribuire activă pe proiect), ca `izo_suduri`. Clienții au doar SELECT. Postcondiția
   migrării compară politicile **exact** (rol, comandă, expresia deparsată), nu doar numărul lor.
 * Gărzi: `a0_izo_suduri_proiectie` (E4b, neatins) + `a1_izo_suduri_dosar` (sursa imuabilă; dosar doar ca `izo_montaj_writer`; teren doar ca
@@ -117,4 +132,5 @@ legatura, cod_pachet — adică și reconcilierea recalculată: o țeavă cu `su
 ## 5. Ce rămâne pentru alte felii
 * Data sudurii (nu e în nicio sursă): rămâne NULL = marcaj; S3 / S4 o cer sau o completează din PVLA.
 * Poanson → sudor / echipă: S9a. Capetele (amonte / aval) și banda de montaj: S11. Stocul de țevi al Lotului 1: importul de stoc (`izoImportStoc.js`).
-* Km pentru schema internă: din antetul benzilor (nu e în „Centralizator”); S11 sau o versiune viitoare a cititorului.
+* Km pentru schema internă: din antetul benzilor (nu e în „Centralizator”); S11 sau o versiune viitoare a cititorului. Oricum doar comparat cu `poz_km_m`.
+* Încărcarea comună a schemei de montaj (o dată, de MP, pe tronson; clasa de locație D17 din același fișier): PR #1224 / ecranul Izometrie; S1 se leagă prin `fisier_sha256`.

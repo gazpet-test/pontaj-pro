@@ -1,6 +1,6 @@
 -- REVENIRE 20270117a_izometrie_suduri_dosar. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fără amprenta globală).
 -- Scoate EXACT ce a pus migrarea: trigger-ul a1_izo_suduri_dosar + fn_izo_dosar_garda, politica izo_montaj_suduri_ins, drepturile de INSERT /
--- UPDATE date scriitorului pe izo_suduri, coloanele sursa / dosar_import_id / km_m (cu CHECK-urile și FK-ul lor), NOT NULL-ul pe declaratie_id și
+-- UPDATE date scriitorului pe izo_suduri, coloanele sursa / dosar_import_id (cu CHECK-urile și FK-ul lor), NOT NULL-ul pe declaratie_id și
 -- data_sudura (înapoi), cele 3 tabele izo_dosar_ (cu trigger-ele, politicile, secvențele lor), cele 5 funcții fn_izo_dosar_ și fn_izo_sudura_sursa.
 -- Refuză (nimic schimbat) dacă: există vreo sudură cu sursa 'dosar' (și anulată — e istoric) sau vreun rând în tabelele izo_dosar_ (datele reale nu se
 --   pierd pe tăcute — golirea lor e o decizie separată a proprietarului), lipsește vreun obiect al migrării, există obiecte izo_dosar_ / fn_izo_dosar_ în
@@ -36,16 +36,17 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)')
                       AND pg_get_userbyid(p.proowner) = 'izo_montaj_writer' AND p.prosecdef)
      OR (SELECT count(*) FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_suduri'
-           AND i.column_name IN ('sursa', 'dosar_import_id', 'km_m')) <> 3
+           AND i.column_name IN ('sursa', 'dosar_import_id')) <> 2
+     OR EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name IN ('izo_suduri', 'izo_dosar_suduri') AND i.column_name = 'km_m')
      OR (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = 'public.izo_suduri'::regclass
-           AND k.conname IN ('izo_suduri_sursa_ck', 'izo_suduri_dosar_import_fk', 'izo_suduri_km_ck', 'izo_suduri_dosar_ck')) <> 4
+           AND k.conname IN ('izo_suduri_sursa_ck', 'izo_suduri_dosar_import_fk', 'izo_suduri_dosar_ck')) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = 'public.izo_suduri'::regclass AND g.tgname = 'a1_izo_suduri_dosar'
                       AND g.tgfoid = to_regprocedure('public.fn_izo_dosar_garda()'))
      OR (SELECT count(*) FROM pg_trigger g WHERE g.tgname IN ('a0_izo_dosar_imuabil', 'a0_izo_dosar_truncate') AND g.tgfoid = to_regprocedure('public.fn_izo_dosar_imuabil()')) <> 6
      OR (SELECT count(*) FROM pg_policy p WHERE p.polname LIKE 'izo\_dosar\_%') <> 11
      OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.izo_suduri'::regclass AND p.polname = 'izo_montaj_suduri_ins') <> 1
      OR (SELECT count(*) FROM information_schema.column_privileges g WHERE g.table_schema = 'public' AND g.table_name = 'izo_suduri'
-           AND g.grantee = 'izo_montaj_writer' AND g.privilege_type = 'INSERT') <> 18
+           AND g.grantee = 'izo_montaj_writer' AND g.privilege_type = 'INSERT') <> 17
      OR to_regclass('public.izo_suduri_dosar_import_ix') IS NULL THEN
     RAISE EXCEPTION '20270117a revenire: starea nu e cea pusa de migrare (obiecte lipsa sau in plus); nimic schimbat';
   END IF;
@@ -62,20 +63,20 @@ BEGIN
   END IF;
   -- L14: lock ÎNAINTEA verificării „fără date” (ordinea RPC-ului de aplicare: izo_suduri, apoi tabelele dosar); ocupat = refuz (NOWAIT)
   LOCK TABLE public.izo_suduri, public.izo_dosar_importuri, public.izo_dosar_suduri, public.izo_dosar_istoric IN ACCESS EXCLUSIVE MODE NOWAIT;
-  SELECT (SELECT count(*) FROM public.izo_suduri WHERE sursa IS NOT NULL OR dosar_import_id IS NOT NULL OR km_m IS NOT NULL OR declaratie_id IS NULL OR data_sudura IS NULL)
+  SELECT (SELECT count(*) FROM public.izo_suduri WHERE sursa IS NOT NULL OR dosar_import_id IS NOT NULL OR declaratie_id IS NULL OR data_sudura IS NULL)
        + (SELECT count(*) FROM public.izo_dosar_importuri) + (SELECT count(*) FROM public.izo_dosar_suduri) + (SELECT count(*) FROM public.izo_dosar_istoric) INTO v_n;
   IF v_n > 0 THEN RAISE EXCEPTION '20270117a revenire: exista % randuri din importul din dosar (suduri dosar / importuri / istoric); revenirea nu sterge date (decizie separata)', v_n; END IF;
 END $pre$;
 
 DROP TRIGGER a1_izo_suduri_dosar ON public.izo_suduri;
 DROP POLICY izo_montaj_suduri_ins ON public.izo_suduri;
--- drepturile date pe COLOANE (un REVOKE pe tabel nu le-ar atinge): cele 15 coloane vechi explicit, cele 3 noi dispar cu coloanele
+-- drepturile date pe COLOANE (un REVOKE pe tabel nu le-ar atinge): cele 15 coloane vechi explicit, cele 2 noi dispar cu coloanele
 REVOKE INSERT (proiect_id, tronson_id, nr, sufix, tip_sudura, stare, declaratie_id, executant, poanson, data_sudura, tranzitie_perete, tranzitie_confirmata_de,
-               tranzitie_confirmata_la, tranzitie_confirmata_motiv, server_ver, sursa, dosar_import_id, km_m) ON public.izo_suduri FROM izo_montaj_writer;
-REVOKE UPDATE (poanson, data_sudura, dosar_import_id, km_m) ON public.izo_suduri FROM izo_montaj_writer;
+               tranzitie_confirmata_la, tranzitie_confirmata_motiv, server_ver, sursa, dosar_import_id) ON public.izo_suduri FROM izo_montaj_writer;
+REVOKE UPDATE (poanson, data_sudura, dosar_import_id) ON public.izo_suduri FROM izo_montaj_writer;
 DROP INDEX public.izo_suduri_dosar_import_ix;
 ALTER TABLE public.izo_suduri DROP CONSTRAINT izo_suduri_dosar_ck;
-ALTER TABLE public.izo_suduri DROP COLUMN sursa, DROP COLUMN dosar_import_id, DROP COLUMN km_m;
+ALTER TABLE public.izo_suduri DROP COLUMN sursa, DROP COLUMN dosar_import_id;
 ALTER TABLE public.izo_suduri ALTER COLUMN declaratie_id SET NOT NULL;
 ALTER TABLE public.izo_suduri ALTER COLUMN data_sudura SET NOT NULL;
 DROP FUNCTION public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text);
@@ -94,7 +95,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_izo\_dosar\_%' OR p.proname = 'fn_izo_sudura_sursa'))
      OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname LIKE 'izo\_dosar\_%' OR p.polname = 'izo_montaj_suduri_ins')
      OR EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgname IN ('a1_izo_suduri_dosar', 'a0_izo_dosar_imuabil', 'a0_izo_dosar_truncate'))
-     OR EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_suduri' AND i.column_name IN ('sursa', 'dosar_import_id', 'km_m'))
+     OR EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_suduri' AND i.column_name IN ('sursa', 'dosar_import_id'))
      OR EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_suduri' AND i.column_name IN ('declaratie_id', 'data_sudura') AND i.is_nullable = 'YES')
      OR has_table_privilege('izo_montaj_writer', 'public.izo_suduri', 'INSERT')
      OR EXISTS (SELECT 1 FROM information_schema.column_privileges g WHERE g.table_schema = 'public' AND g.table_name = 'izo_suduri' AND g.grantee = 'izo_montaj_writer'

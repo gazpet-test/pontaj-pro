@@ -29,7 +29,6 @@ coloana	coloana public.izo_dosar_suduri.cod_pachet	creat
 coloana	coloana public.izo_dosar_suduri.id	creat
 coloana	coloana public.izo_dosar_suduri.import_id	creat
 coloana	coloana public.izo_dosar_suduri.indicativ_brut	creat
-coloana	coloana public.izo_dosar_suduri.km_m	creat
 coloana	coloana public.izo_dosar_suduri.legatura	creat
 coloana	coloana public.izo_dosar_suduri.lungime_m	creat
 coloana	coloana public.izo_dosar_suduri.poanson	creat
@@ -43,7 +42,6 @@ coloana	coloana public.izo_suduri.data_sudura	schimbat
 coloana	coloana public.izo_suduri.declaratie_id	schimbat
 coloana	coloana public.izo_suduri.dosar_import_id	creat
 coloana	coloana public.izo_suduri.executant	schimbat
-coloana	coloana public.izo_suduri.km_m	creat
 coloana	coloana public.izo_suduri.nr	schimbat
 coloana	coloana public.izo_suduri.poanson	schimbat
 coloana	coloana public.izo_suduri.proiect_id	schimbat
@@ -84,7 +82,6 @@ constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_cod_pac
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_coerenta_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_import_id_fkey	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_indicativ_ck	creat
-constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_km_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_legatura_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_lungime_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_pkey	creat
@@ -96,7 +93,6 @@ constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_sudura_
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_sudura_uq	creat
 constrangere	constrangere tabel public.izo_suduri.izo_suduri_dosar_ck	creat
 constrangere	constrangere tabel public.izo_suduri.izo_suduri_dosar_import_fk	creat
-constrangere	constrangere tabel public.izo_suduri.izo_suduri_km_ck	creat
 constrangere	constrangere tabel public.izo_suduri.izo_suduri_sursa_ck	creat
 functie	functie public.fn_izo_dosar_aplica(bigint,bigint,text,jsonb,text,text)	creat
 functie	functie public.fn_izo_dosar_blocheaza(bigint,bigint)	creat

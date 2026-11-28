@@ -101,10 +101,11 @@ $f$;
 CREATE FUNCTION pg_temp.sd_payload(p_sha text, p_tronson_text text, p_randuri jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
   SELECT jsonb_build_object('format', 'centralizator_dwg', 'fisier', 'dry_s1.xlsx', 'foaie', 'CENTRALIZATOR', 'fisier_sha256', p_sha, 'tronson_text', p_tronson_text, 'randuri', p_randuri)
 $f$;
+-- km-ul din schema fata de poz_km_m al tevii (48 / 61 / 73): 48.97 si 62.00 (diferenta exact 1,00 m) = ok; 74.01 (1,01 m) = avertisment km_diferit_pachet
 CREATE FUNCTION pg_temp.sd_p1() RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
   SELECT pg_temp.sd_payload(repeat('a1', 32), 'T1', jsonb_build_array(
-    pg_temp.sd_rand(14, 'T1S108', 'DRY1CA00001', 'PAA;WGP', 48.97), pg_temp.sd_rand(15, 'T1S107', 'DRY1CA00002', 'MCN;PGM', 61.36),
-    pg_temp.sd_rand(16, 'T1S106R', 'DRY1CA00003', 'TK;TZ', 73.66), pg_temp.sd_rand(17, 'T1S105', 'DRY1CA00099', 'GJ/GV', NULL),
+    pg_temp.sd_rand(14, 'T1S108', 'DRY1CA00001', 'PAA;WGP', 48.97), pg_temp.sd_rand(15, 'T1S107', 'DRY1CA00002', 'MCN;PGM', 62.00),
+    pg_temp.sd_rand(16, 'T1S106R', 'DRY1CA00003', 'TK;TZ', 74.01), pg_temp.sd_rand(17, 'T1S105', 'DRY1CA00099', 'GJ/GV', NULL),
     pg_temp.sd_rand(18, 'T1S104', NULL, 'PAA;WGP', NULL), pg_temp.sd_rand(19, 'T2S223', 'DRY1CA00006', NULL, NULL)))
 $f$;
 -- amprenta planului pentru P1 / T1 (contul curent trebuie sa aiba dreptul; cea previzualizata si confirmata, ceruta de fn_izo_dosar_aplica)
@@ -145,7 +146,10 @@ BEGIN
     RAISE EXCEPTION 't_plan FAIL: legaturile = %', s;
   END IF;
   SELECT string_agg(a->>'cod' || '@' || coalesce(a->>'rand', '-'), ',' ORDER BY a->>'cod') INTO s FROM jsonb_array_elements(v->'avertismente') a;
-  IF s IS DISTINCT FROM 'cod_diferit_pachet@16,racord_alt_tronson@19' THEN RAISE EXCEPTION 't_plan FAIL: avertismentele = %', s; END IF;
+  IF s IS DISTINCT FROM 'cod_diferit_pachet@16,km_diferit_pachet@16,racord_alt_tronson@19' THEN RAISE EXCEPTION 't_plan FAIL: avertismentele = %', s; END IF;
+  -- km-ul din schema ramane in plan (km_m) langa cel al tevii (poz_km_m); nicio pozitie a doua nu se stocheaza (verificat in t_aplica)
+  SELECT string_agg(r->>'cheie' || ':' || coalesce(r->>'km_m', '-') || '/' || coalesce(r->>'poz_km_m', '-'), ',' ORDER BY (r->>'rand')::int) INTO s FROM jsonb_array_elements(v->'randuri') r;
+  IF s IS DISTINCT FROM 'T1S108:48.97/48,T1S107:62.00/61,T1S106:74.01/73,T1S105:-/-,T1S104:-/-' THEN RAISE EXCEPTION 't_plan FAIL: km schema / pachet = %', s; END IF;
   -- validarea 1: foaia altui tronson (titlul spune T2) = blocant; tronson_text lipsa = blocant
   v := public.fn_izo_dosar_plan(pg_temp.sd_id('p1'), pg_temp.sd_id('t1'), pg_temp.sd_p1() || '{"tronson_text": "T2"}');
   IF (v->>'aplicabil')::boolean OR (v->'blocante'->0->>'cod') IS DISTINCT FROM 'tronson_fisier_diferit' THEN RAISE EXCEPTION 't_plan FAIL: tronson gresit = %', v->'blocante'; END IF;
@@ -223,10 +227,15 @@ BEGIN
   IF (SELECT count(*) FROM public.izo_dosar_importuri) <> 1 OR (SELECT amprenta_plan FROM public.izo_dosar_importuri WHERE id = pg_temp.sd_id('imp1')) IS DISTINCT FROM a1 THEN
     RAISE EXCEPTION 't_aplica FAIL: refuzurile de dupa import au scris sau amprenta nu e pastrata';
   END IF;
-  SELECT count(*), string_agg(nr || sufix || ':' || stare || ':' || coalesce(km_m::text, '-') || ':' || coalesce(poanson, '-'), ',' ORDER BY nr) INTO n, s
+  SELECT count(*), string_agg(nr || sufix || ':' || stare || ':' || coalesce(poanson, '-'), ',' ORDER BY nr) INTO n, s
     FROM public.izo_suduri WHERE tronson_id = v_t AND public.fn_izo_sudura_sursa(sursa) = 'dosar';
-  IF n <> 5 OR s IS DISTINCT FROM '104:aprobata:-:PAA;WGP,105:aprobata:-:GJ/GV,106:aprobata:73.66:TK;TZ,107:aprobata:61.36:MCN;PGM,108:aprobata:48.97:PAA;WGP' THEN
+  IF n <> 5 OR s IS DISTINCT FROM '104:aprobata:PAA;WGP,105:aprobata:GJ/GV,106:aprobata:TK;TZ,107:aprobata:MCN;PGM,108:aprobata:PAA;WGP' THEN
     RAISE EXCEPTION 't_aplica FAIL: sudurile dosar = % (%)', s, n;
+  END IF;
+  -- un singur km pe sudura: nicio coloana km pe izo_suduri / izo_dosar_suduri (pozitia e executie_tevi.poz_km_m a tevii legate); avertismentul km ramane in rezultatul importului
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('izo_suduri', 'izo_dosar_suduri') AND column_name = 'km_m')
+     OR NOT EXISTS (SELECT 1 FROM public.izo_dosar_importuri i, jsonb_array_elements(i.rezultat->'avertismente') a WHERE i.id = pg_temp.sd_id('imp1') AND a->>'cod' = 'km_diferit_pachet' AND (a->>'rand')::int = 16) THEN
+    RAISE EXCEPTION 't_aplica FAIL: km stocat sau avertismentul km lipseste din rezultatul importului';
   END IF;
   IF EXISTS (SELECT 1 FROM public.izo_suduri WHERE tronson_id = v_t AND sursa = 'dosar' AND (declaratie_id IS NOT NULL OR data_sudura IS NOT NULL OR tip_sudura <> 'linie' OR dosar_import_id IS DISTINCT FROM pg_temp.sd_id('imp1'))) THEN
     RAISE EXCEPTION 't_aplica FAIL: coloanele unei suduri dosar';
@@ -257,7 +266,7 @@ BEGIN
     pg_temp.sd_rand(16, 'T1S106R', 'DRY1CA00003', 'TK;TZ', 73.66), pg_temp.sd_rand(17, 'T1S105', 'DRY1CA00099', 'GJ/GV', NULL),
     pg_temp.sd_rand(18, 'T1S102', 'DRY1CA00009', 'PAA;WGP', 98.00)));
   v := public.fn_izo_dosar_plan(v_p, v_t, p);
-  -- (T1S105 cu seria DRY1CA00099 rămâne nerezolvată și la reimport: 1)
+  -- (T1S105 cu seria DRY1CA00099 rămâne nerezolvată și la reimport: 1; T1S107 / T1S106 au alt km decât la primul import — km-ul nu e stocat, deci NU e „modificata”)
   IF v->'numar' IS DISTINCT FROM '{"total": 5, "adaugate": 1, "blocante": 0, "disparute": 1, "racorduri": 0, "modificate": 1, "nerezolvate": 1, "neschimbate": 3}'::jsonb THEN
     RAISE EXCEPTION 't_reimport FAIL: planul = %', v->'numar';
   END IF;
@@ -354,7 +363,7 @@ END $t$;
 RESET ROLE;
 DO $t$
 BEGIN
-  IF (SELECT row(sursa, dosar_import_id, km_m, stare) FROM public.izo_suduri WHERE id = pg_temp.sd_id('s500')) IS DISTINCT FROM row(NULL::text, NULL::bigint, NULL::numeric, 'anulata'::text) THEN
+  IF (SELECT row(sursa, dosar_import_id, stare) FROM public.izo_suduri WHERE id = pg_temp.sd_id('s500')) IS DISTINCT FROM row(NULL::text, NULL::bigint, 'anulata'::text) THEN
     RAISE EXCEPTION 't_teren FAIL: sudura de teren are coloane dosar';
   END IF;
   -- conflictul cu terenul: o sudura de teren ACTIVA cu aceeasi identitate blocheaza importul (aici 500 e anulata, deci nu blocheaza; 108 dosar nu e teren)
