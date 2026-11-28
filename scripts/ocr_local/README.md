@@ -43,8 +43,8 @@ la rând și a celulelor goale nu se schimbă (vederea v5 / textul brut). Evenim
 gardă (îl opresc plafonul de tokeni și compararea celor doi cititori); un tabel foarte lung (~150+ rânduri într-o bandă) poate atinge
 tot regula caracterelor unice. Banca (doar citire, 28.11, `--fata-de` v5): NDT T1 27 → 10 alarme (cele 10 = bucle reale: ștampile
 repetate, `<tr></tr>`, „L. L. L.”, „0000”; din cele 17 dispărute, 16 sunt tabele de anexă, iar numărătoarea `image_N` din d2 p1_b2 e
-prinsă cu ~500 de caractere mai târziu), r1 1 (d772 p273, mai jos); pe toate citirile din paw-data (~18.500, cu NDT și v11) dispar 70:
-67 tabele corecte și 3 bucle reale prinse puțin mai târziu în flux (`image_N` +512, două ieșiri qwen din banca 14.10 +13 / +20
+prinsă cu ~500 de caractere mai târziu); pe toate citirile locale (~19.000: rularea r1 + celelalte, cu NDT și v11) dispar **71**
+(70 + d772 p273 din r1, mai jos): **68** tabele corecte și 3 bucle reale prinse puțin mai târziu în flux (`image_N` +512, două ieșiri qwen din banca 14.10 +13 / +20
 caractere, verificat prelungind bucla); nicio alarmă nouă.
 
 Cele 10 alarme din r1 (licitația 102), revizuite pe text brut:
