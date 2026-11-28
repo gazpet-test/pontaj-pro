@@ -385,12 +385,35 @@ async function verificaPasi(db, ab) {
   }
   // (k) km în afara toleranței = avertisment, nu blocant: importul se aplică, iar avertismentele km rămân în rezultatul importului (singura urmă a km-ului din schemă);
   // la o previzualizare ulterioară cu alt km nimic nu e „modificată” prin km (nu e stocat), dar avertismentul reapare
-  r = await apl('MPA', 'imp-k', PK, 'km in afara tolerantei'); asteapta(!r.code && r.rows[0].r.avertismente.filter(a => a.cod === 'km_diferit_pachet').length === 2, 'aplicarea payload-ului cu km în afara toleranței: trece, cu avertismentele în răspuns', r)
+  const ak = await amprenta(db, PA, TA1, PK)
+  r = await apl('MPA', 'imp-k', PK, 'km in afara tolerantei', ak); asteapta(!r.code && r.rows[0].r.avertismente.filter(a => a.cod === 'km_diferit_pachet').length === 2, 'aplicarea payload-ului cu km în afara toleranței: trece, cu avertismentele în răspuns', r)
+  const impK = Number(r.rows?.[0]?.r?.import_id)
   r = await q(db, `SELECT count(*)::int AS n FROM public.izo_dosar_importuri i, jsonb_array_elements(i.rezultat->'avertismente') a WHERE i.import_id = 'imp-k' AND a->>'cod' = 'km_diferit_pachet'`)
   asteapta(r[0].n === 2, 'rezultatul importului păstrează cele 2 avertismente km_diferit_pachet', r)
   r = await plan(db, 'MPA', PA, TA1, { ...PK, fisier_sha256: sha('fk3'), randuri: PK.randuri.map(x => ({ ...x, km_m: x.km_m == null ? null : x.km_m + 1 })) })
   asteapta(r.rows?.[0]?.p.numar.modificate === 0 && r.rows[0].p.numar.neschimbate === 7 && codurile(r.rows[0].p, 'avertismente') === 'cod_diferit_pachet@1,cod_diferit_pachet@3,km_diferit_pachet@1,km_diferit_pachet@3',
     'alt km la previzualizarea următoare: nimic „modificată” (km-ul nu e stocat), avertismentele recalculate (50.00/48 și 75.01/73 afară, 60.99/61 înăuntru; codul pachetului T1S208 rămâne raportat)', r.rows?.[0]?.p && { numar: r.rows[0].p.numar, av: r.rows[0].p.avertismente })
+  // (k2) scenariile cerute de Jakarinos r4: poz_km_m e în fotografia confirmată (amprenta cuprinde poz_km_m și avertismentele), deci o corectare a poziției în pachet
+  // între previzualizare și aplicare = 40001 fără scriere — și când rămâne în toleranță, și la tranziția valoare ↔ NULL; retry-ul identic al unui import aplicat
+  // întoarce rezultatul anterior și după corectarea poziției; două țevi eligibile cu aceeași serie și poziții nenule = ambigua fără poz_km_m și fără avertisment km;
+  // rândul următor fără serie are poz_km_m resetat; limita negativă exactă (−1,00 m) = ok
+  const PK2 = { ...PK, fisier_sha256: sha('fk4') }
+  const aPoz = await amprenta(db, PA, TA1, PK2)
+  r = await q(db, `SELECT count(*)::int AS n FROM public.izo_dosar_importuri`); const nImp = r[0].n
+  await q(db, `UPDATE public.executie_tevi SET poz_km_m = 49 WHERE serie_unica = '254CA00001' AND pachet_id = ${KA1}`)
+  r = await apl('MPA', 'imp-poz1', PK2, 'poz corectata in toleranta', aPoz); asteapta(r.code === '40001', 'poz_km_m corectat 48 → 49 (în toleranță) între previzualizare și aplicare = 40001 (fotografia confirmată cuprinde poziția țevii)', r)
+  await q(db, `UPDATE public.executie_tevi SET poz_km_m = NULL WHERE serie_unica = '254CA00001' AND pachet_id = ${KA1}`)
+  r = await apl('MPA', 'imp-poz2', PK2, 'poz devenita NULL', aPoz); asteapta(r.code === '40001', 'poz_km_m 49 → NULL între previzualizare și aplicare = 40001', r)
+  const aNull = await amprenta(db, PA, TA1, PK2)
+  await q(db, `UPDATE public.executie_tevi SET poz_km_m = 48 WHERE serie_unica = '254CA00001' AND pachet_id = ${KA1}`)
+  r = await apl('MPA', 'imp-poz3', PK2, 'poz NULL -> 48', aNull); asteapta(r.code === '40001', 'poz_km_m NULL → 48 între previzualizare și aplicare = 40001', r)
+  r = await q(db, `SELECT count(*)::int AS n FROM public.izo_dosar_importuri`); asteapta(r[0].n === nImp, 'cele trei refuzuri 40001 n-au scris nimic', r)
+  r = await apl('MPA', 'imp-k', PK, 'km in afara tolerantei', ak); asteapta(!r.code && r.rows[0].r.duplicat === true && Number(r.rows[0].r.import_id) === impK && r.rows[0].r.avertismente.filter(a => a.cod === 'km_diferit_pachet').length === 2,
+    'retry-ul identic al importului imp-k după corectările de poziție = duplicat cu rezultatul anterior (avertismentele istorice), fără import nou', r)
+  await q(db, `INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, poz_km_m, sudura_cod) VALUES (${KA1}, 7, 'teava', '254CA00011', 'SA00002', 12.30, 300, 'T1S300'), (${KA1}, 8, 'teava', '254CA00011', 'SA00002', 12.30, 310, 'T1S300')`)
+  r = await plan(db, 'MPA', PA, TA1, payload('fk5', 'T1', [rand(1, 'T1S300', '254CA00011', { km_m: 300 }), rand(2, 'T1S301', null, { km_m: 5 }), rand(3, 'T1S107', '254CA00002', { km_m: 60.00 })]))
+  asteapta(r.rows?.[0]?.p.randuri.map(x => `${x.legatura}:${x.poz_km_m ?? '-'}`).join(',') === 'ambigua:-,fara_serie:-,teava:61' && codurile(r.rows[0].p, 'avertismente') === 'serie_ambigua_pachete@1',
+    'două țevi eligibile cu aceeași serie și poziții nenule = ambigua fără poz_km_m și fără avertisment km; rândul fără serie are poz_km_m resetat; 60.00/61 (−1,00 m exact) = ok', r.rows?.[0]?.p && { r: r.rows[0].p.randuri.map(x => [x.legatura, x.poz_km_m]), av: r.rows[0].p.avertismente })
 }
 
 // ── paritatea blocurilor copiate: textul din schelet = textul din migrările sursă ──
