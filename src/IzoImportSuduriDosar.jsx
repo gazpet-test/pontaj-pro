@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx-js-style'
 import { supabase } from './lib/supabase.js'
 import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
-import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma } from './lib/izoImportSuduriDosar.js'
+import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie } from './lib/izoImportSuduriDosar.js'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
 const S = {
@@ -37,7 +37,8 @@ export async function citesteFisierXlsx(f) {
   const buf = await f.arrayBuffer()
   const fisier_sha256 = await sha256Hex(buf)
   const wb = XLSX.read(buf, { type: 'array', cellDates: false })
-  const foi = wb.SheetNames.map(nume => ({ nume, rows: XLSX.utils.sheet_to_json(wb.Sheets[nume], { header: 1, raw: true, defval: null }) }))
+  // rândurile numerotate de la rândul 1 al foii (nu de la începutul zonei folosite) și cu erorile Excel păstrate ca { eroare } (randuriDinFoaie)
+  const foi = wb.SheetNames.map(nume => ({ nume, rows: randuriDinFoaie(wb.Sheets[nume], XLSX.utils) }))
   return { fisier_sha256, citire: citesteWorkbook({ fisier: f.name, foi }) }
 }
 // cheia per intenție: UUID v4 (crypto.randomUUID sau, fără el, getRandomValues în același format — contractul acceptă ^[A-Za-z0-9_.:-]{3,80}$)

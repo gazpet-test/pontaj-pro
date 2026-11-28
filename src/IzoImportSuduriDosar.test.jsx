@@ -367,6 +367,23 @@ describe('citesteFisierXlsx', () => {
     const { fisier_sha256, citire } = await citesteFisierXlsx(f)
     expect(fisier_sha256).toMatch(/^[0-9a-f]{64}$/)
     expect(citire.format).toBe('centralizator_intern'); expect(citire.foaie).toBe('Centralizator'); expect(citire.tronson_text).toBe('T2')
-    expect(citire.randuri.map(r => [r.indicativ, r.serie, r.lungime_m])).toEqual([['T2S1', '254CA00011', 12.37], ['T2S2R', '254CA00012', { invalid: '12.345' }]])
+    expect(citire.randuri.map(r => [r.rand, r.indicativ, r.serie, r.lungime_m])).toEqual([[5, 'T2S1', '254CA00011', 12.37], [6, 'T2S2R', '254CA00012', { invalid: '12.345' }]])
+  })
+  it('registru cu zona folosită de la rândul 4 și cu o eroare Excel într-o lungime: rândurile sunt cele reale ale foii, eroarea blochează (nu devine gol)', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const { citesteFisierXlsx } = await import('./IzoImportSuduriDosar.jsx')
+    const ws = XLSX.utils.aoa_to_sheet([[]])
+    XLSX.utils.sheet_add_aoa(ws, [['Situatie suduri - Tronson 1'], [], ['Indicativ sudura', 'Serie unica de identificare', 'Sarja', 'Lungime teava', 'Poanson sudor'],
+      ['T1S1', '254CA00001', 'SA00001', 12.37, 'P1'], ['T1S2', '254CA00002', 'SA00001', 12.3, 'P2']], { origin: 'A4' })
+    ws['!ref'] = 'A4:E8'                                   // zona folosită începe la rândul 4 (primele 3 rânduri goale)
+    ws.D8 = { t: 'e', v: 7, w: '#DIV/0!' }                 // lungimea lui T1S2 = formulă defectă
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Centralizator')
+    const octeti = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    const { citire } = await citesteFisierXlsx({ name: 'schema T1.xlsx', arrayBuffer: async () => octeti })
+    expect(citire.tronson_text).toBe('T1')
+    expect(citire.randuri.map(r => [r.rand, r.indicativ])).toEqual([[7, 'T1S1']])        // rândul REAL al foii (7), nu al 4-lea element
+    expect(citire.probleme).toEqual(['rândul 8: eroare Excel în lungime (D8: #DIV/0!)'])
+    const { previzualizeazaLocal } = await import('./lib/izoImportSuduriDosar.js')
+    expect(previzualizeazaLocal(citire, { tronsonCod: 'T1' }).aplicabil).toBe(false)
   })
 })

@@ -15,6 +15,33 @@ export const FORMATE = ['centralizator_intern', 'centralizator_dwg']
 export const MAX_RANDURI = 5000
 
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
+// celula cu EROARE Excel (#DIV/0!, #REF!, #N/A …): marcată de randuriDinFoaie ca { eroare }, ca să nu se confunde cu una goală
+const esteEroare = v => !!v && typeof v === 'object' && typeof v.eroare === 'string'
+const adresa = (i, j) => { let s = ''; for (let n = j + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s + (i + 1) }
+
+/**
+ * Rândurile unei foi (array-uri de celule), ca XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null }), dar: (1) numerotate de la rândul 1 al
+ * foii chiar dacă zona folosită (!ref) începe mai jos (rows[i] = rândul Excel i + 1, deci `rand` din payload e rândul real); (2) celulele de tip EROARE
+ * ({ t: 'e' }: #DIV/0!, #REF!, #N/A) NU devin null (gol), ci { eroare: '#DIV/0!' } — cititorul le refuză cu adresa lor (L11 / L12). `utils` = XLSX.utils.
+ */
+export function randuriDinFoaie(ws, utils) {
+  if (!ws || !ws['!ref']) return []
+  // zona A1 … colțul din dreapta-jos al zonei folosite: rows[r][c] = celula (r, c) REALĂ, și pe rânduri, și pe coloane (nu de la începutul lui !ref)
+  const ref = utils.decode_range(ws['!ref'])
+  const rows = utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, range: utils.encode_range({ s: { r: 0, c: 0 }, e: ref.e }) })
+  for (const adr of Object.keys(ws)) {
+    if (adr[0] === '!') continue
+    const cel = ws[adr]
+    if (cel && cel.t === 'e') {
+      const { r, c } = utils.decode_cell(adr)
+      while (rows.length <= r) rows.push([])
+      rows[r][c] = { eroare: typeof cel.w === 'string' && cel.w ? cel.w : '#EROARE' }
+    }
+  }
+  return rows
+}
+// erorile Excel din coloanele citite ale unui rând de date: lista „coloana (adresa: #DIV/0!)” sau [] (verificată ÎNAINTEA oricărei citiri a rândului)
+const eroriRand = (r, col, i) => Object.entries(col).filter(([, j]) => esteEroare(r[j])).map(([k, j]) => `${k} (${adresa(i, j)}: ${r[j].eroare})`)
 // eticheta de antet, comparabilă: fără diacritice, fără spații / puncte, litere mici („SERIE\r\nUNICĂ DE\r\nIDENTIFICARE” → „serieunicadeidentificare”)
 export const eticheta = v => txt(v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
 // celula goală a formularului: null, '', doar spații, sau zero (centralizatorul DWG are 0 în rândurile necompletate; „0” / „0.00” la fel)
@@ -26,13 +53,14 @@ const text = v => (gol(v) ? null : txt(v))
  * { invalid } când textul numește MAI MULTE tronsoane („Tronson 1 / Tronson 2”) — ambiguu, nu „primul”. Tokenul e întreg: „Tronson 1A”,
  * „Tronson 1.5”, „T1S108” nu dau tronsonul 1. 0 / gol = celulă necompletată.
  */
-// după număr nu poate urma cifră, literă sau zecimală („1.5”, „1A”, „T1S108”); un punct urmat de extensie („tronson 3.xlsx”) e în regulă
-const RE_TRONSON = /(?:^|[^a-z0-9])(?:tronson(?:ul)?\s*(?:nr\.?\s*)?|tr\.?\s*|t)(\d{1,3})(?![0-9a-z]|[.,]\d)/gi
+// după număr poate urma DOAR: sfârșitul, spațiu, paranteză închisă, liniuță / „/” / „_” (listele le prinde RE_LISTA) sau un semn de punctuație care nu
+// începe o zecimală; orice altceva („1A”, „1.5”, „T1S108”, „1+2”, „1%”) = tokenul nu e întreg → desemnare necitibilă (ambiguă)
+const RE_TRONSON = /(?:^|[^a-z0-9])(?:tronson(?:ul)?\s*(?:nr\.?\s*)?|tr\.?\s*|t)(\d{1,3})(?=$|[\s)\]_\-‐-―/]|[.,;:](?!\d))/gi
 // orice „desemnare” de tronson din text (cu sau fără număr citibil): fiecare trebuie să fie o potrivire validă, altfel textul e ambiguu
 const RE_DESEMNARE = /tronson|(?:^|[^a-z0-9])tr\.?\s*\d|(?:^|[^a-z0-9])t\d/gi
-// o listă după număr („1 / 2”, „1-2”, „1, 2”) = mai multe tronsoane
-// (orice liniuță — cratimă, en dash, em dash —, „/”, „,”, „;” sau un conector: „1 si 2”, „1 și 2”, „1 pana la 3”, „1 la 3”, „1 and 2”)
-const RE_LISTA = /^\s*(?:[-‐-―/,;]|(?:si|și|and|la|pana\s*la|până\s*la|pina\s*la)(?![a-z]))\s*\d/i
+// o listă după număr („1 / 2”, „1-2”, „1, 2”, „1 + 2”, „1 & 2”) = mai multe tronsoane
+// (orice liniuță — cratimă, en dash, em dash —, „/”, „,”, „;”, „+”, „&” sau un conector: „1 si 2”, „1 și 2”, „1 pana la 3”, „1 la 3”, „1 and 2”)
+const RE_LISTA = /^\s*(?:[-‐-―/,;+&*]|(?:si|și|and|la|pana\s*la|până\s*la|pina\s*la)(?![a-z]))\s*\d/i
 export function tronsonDinText(v) {
   if (gol(v)) return null
   const s = txt(v)
@@ -132,6 +160,8 @@ export function citesteCentralizatorIntern({ fisier, foaie, rows }) {
   const randuri = [], sarite = []
   for (let i = a.rand + 1; i < rows.length; i++) {
     const r = rows[i] || [], rand = i + 1
+    const erori = eroriRand(r, a.col, i)
+    if (erori.length) { probleme.push(`rândul ${rand}: eroare Excel în ${erori.join(', ')}`); continue }
     const indicativ = text(r[a.col.indicativ]), serie = text(r[a.col.serie])
     // rând gol al formularului = TOATE coloanele citite goale; orice altă celulă completată (doar poansonul, doar lungimea) = rând raportat, nu șters (L12)
     if (!indicativ && !serie && gol(r[a.col.sarja]) && gol(r[a.col.lungime]) && gol(r[a.col.poanson])) continue
@@ -154,6 +184,8 @@ export function citesteCentralizatorDwg({ fisier, foaie, rows }) {
   const randuri = [], sarite = [], probleme = [], tronsoane = new Set(), tronsoaneNecitite = []
   for (let i = a.rand + 1; i < rows.length; i++) {
     const r = rows[i] || [], rand = i + 1
+    const erori = eroriRand(r, a.col, i)
+    if (erori.length) { probleme.push(`rândul ${rand}: eroare Excel în ${erori.join(', ')}`); continue }
     const indicativ = text(r[a.col.sudura]), serie = text(r[a.col.serie])
     // coloana TRONSON se citește pe ORICE rând de date (și pe cele de continuare, fără indicativ / serie): o valoare contradictorie sau necitibilă
     // acolo contează la validarea 1 la fel ca pe rândurile sudurilor (nu se poate declara „coloana e goală” cât timp vreun rând o are completată)

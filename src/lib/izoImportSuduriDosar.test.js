@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   eticheta, tronsonDinText, tronsonDinNumeFisier, kmDinText, recunoasteFoaie, citesteCentralizatorIntern, citesteCentralizatorDwg, citesteWorkbook,
-  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, numar2, MAX_RANDURI,
+  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, numar2, randuriDinFoaie, MAX_RANDURI,
 } from './izoImportSuduriDosar.js'
 
 const SHA = 'a'.repeat(64)
@@ -42,7 +42,10 @@ describe('celulele', () => {
     expect(tronsonDinText('Tronson 2 si tronson 2')).toBe(2)
     expect(tronsonDinText('Tronson 1 Lot 1 - 2')).toBe(1)   // „Lot 1 - 2” nu e listă DUPĂ numărul tronsonului
     // intervale cu en dash / em dash și conectori („si”, „și”, „pana la”, „la”, „and”) = tot liste
-    for (const t of ['Tronson 1 – 2', 'Tronson 1 — 2', 'Tronson 1 si 2', 'Tronson 1 și 2', 'Tronson 1 pana la 3', 'Tronson 1 la 3', 'Tronson 1 and 2']) expect(tronsonDinText(t), t).toEqual({ invalid: t, tronsoane: [1] })
+    for (const t of ['Tronson 1 – 2', 'Tronson 1 — 2', 'Tronson 1 si 2', 'Tronson 1 și 2', 'Tronson 1 pana la 3', 'Tronson 1 la 3', 'Tronson 1 and 2', 'Tronson 1 + 2', 'Tronson 1 & 2']) expect(tronsonDinText(t), t).toEqual({ invalid: t, tronsoane: [1] })
+    // după număr e permis doar sfârșitul / spațiul / paranteza / liniuța / punctuația fără zecimală: „1+2”, „1%”, „1*” = desemnare necitibilă
+    for (const t of ['Tronson 1+2', 'Tronson 1%', 'Tronson 1*', 'Tronson 1&2']) expect(tronsonDinText(t), t).toEqual({ invalid: t, tronsoane: [] })
+    expect(tronsonDinText('Tronson 1)')).toBe(1); expect(tronsonDinText('(Tronson 1)')).toBe(1); expect(tronsonDinText('Tronson 1.')).toBe(1); expect(tronsonDinText('Tronson 1: schema')).toBe(1)
     expect(tronsonDinText('Tronson 1 Lot 2')).toBe(1); expect(tronsonDinText('Tronson 1 Simeria')).toBe(1)   // „si” doar ca cuvânt întreg urmat de număr
   })
   it('lungimea (numar2): număr sau text RO / EN cu cel mult 2 zecimale; altceva = necitit, fără rotunjire / coerciție', () => {
@@ -59,6 +62,18 @@ describe('celulele', () => {
     // cifrele nu se lipesc: fragmentele separate de spațiu / linie nouă sunt necitite; spațiile permise doar în jurul lui „+” și înaintea unităților
     expect(kmDinText('12 34')).toEqual({ invalid: '12 34' }); expect(kmDinText('12\n34')).toEqual({ invalid: '12 34' }); expect(kmDinText('0+0 48.97')).toEqual({ invalid: '0+0 48.97' })
     expect(kmDinText('2 Km + 00 M')).toBe(2000); expect(kmDinText('0 + 048.97')).toBe(48.97)
+  })
+})
+
+describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () => {
+  it('numerotează de la rândul 1 al foii chiar dacă !ref începe mai jos și păstrează celulele cu eroare ca { eroare }', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const ws = XLSX.utils.aoa_to_sheet([[]])
+    XLSX.utils.sheet_add_aoa(ws, [['titlu'], ['a', 'b']], { origin: 'C3' })
+    ws['!ref'] = 'C3:D4'; ws.D4 = { t: 'e', v: 15, w: '#N/A' }
+    const rows = randuriDinFoaie(ws, XLSX.utils)
+    expect(rows.length).toBe(4); expect(rows[0].every(v => v === null)).toBe(true); expect(rows[2][2]).toBe('titlu'); expect(rows[3][2]).toBe('a'); expect(rows[3][3]).toEqual({ eroare: '#N/A' })
+    expect(randuriDinFoaie({}, XLSX.utils)).toEqual([])
   })
 })
 
@@ -117,6 +132,23 @@ describe('foaia Centralizator (schema internă)', () => {
     expect(citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12]], 'Schema - Tronson 1A') }).probleme).toEqual(['titlul foii nu spune fără ambiguitate tronsonul: „Schema - Tronson 1A”'])
     const c2 = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: [['Tronson 1'], ['Lot 2 - Tronson 2'], ['Indicativ sudura', 'Serie unica', 'Sarja', 'Lungime', 'Poanson'], ['T1S1', 'S1', 'A', 12]] })
     expect(c2.tronson_text).toBe(null); expect(c2.probleme).toEqual(['titlul foii numește mai multe tronsoane: T1, T2'])
+  })
+  it('titlul „Tronson 1+2” (două tronsoane) nu e acceptat pentru T1, nici cu indicativele celui de-al doilea tratate ca racorduri', () => {
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12], ['T2S1', 'S2', 'A', 12]], 'Tronson 1+2') })
+    expect(c.tronson_text).toBe(null); expect(c.probleme).toEqual(['titlul foii nu spune fără ambiguitate tronsonul: „Tronson 1+2”'])
+    expect(previzualizeazaLocal(c, { tronsonCod: 'T1' }).aplicabil).toBe(false)
+  })
+  it('celulele cu eroare Excel (#DIV/0! etc.) nu sunt „goale”: rândul e refuzat cu adresa celulei (problemă → blocant)', () => {
+    const rows = intern([['T1S1', 'S1', 'A', 12], ['T1S2', 'S2', 'A', { eroare: '#DIV/0!' }], ['T1S3', { eroare: '#REF!' }, 'A', 12]])
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows })
+    expect(c.randuri.map(r => r.indicativ)).toEqual(['T1S1'])
+    expect(c.probleme).toEqual(['rândul 6: eroare Excel în lungime (D6: #DIV/0!)', 'rândul 7: eroare Excel în serie (B7: #REF!)'])
+    const p = previzualizeazaLocal(c, { tronsonCod: 'T1' })
+    expect(p.aplicabil).toBe(false); expect(p.blocante.filter(b => b.cod === 'fisier')).toHaveLength(2)
+    // DWG: eroare în TRONSON / POZ. KM — refuz, fără tronson din numele fișierului
+    const w = citesteWorkbook({ fisier: 'lansare tronson 3.xlsx', foi: [{ nume: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 0, { eroare: '#N/A' }, 'T3S1'), rd(2, 'S2', 'A', 12, { eroare: '#DIV/0!' }, 0, 'T3S2')]) }] })
+    expect(w.randuri).toEqual([]); expect(w.tronson_text).toBe(null)
+    expect(w.probleme).toEqual(['rândul 14: eroare Excel în km (I14: #N/A)', 'rândul 15: eroare Excel în tronson (H15: #DIV/0!)', 'coloana TRONSON e goală: tronsonul fișierului nu se poate citi'])
   })
   it('lungimea cu 3 zecimale e necitită (blocant la previzualizare), nu rotunjită', () => {
     const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12.345], ['T1S2', 'S2', 'A', '12,345']]) })
