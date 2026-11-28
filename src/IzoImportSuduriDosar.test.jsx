@@ -35,10 +35,11 @@ const CITIRE = () => ({ format: 'centralizator_intern', fisier: 'schema.xlsx', f
   { rand: 8, indicativ: 'T2S223', serie: '254CA00004', sarja: 'SA00002', lungime_m: 12.34, poanson: null, km_m: null, data_sudura: null }] })
 const AMP = 'a'.repeat(64), AMP2 = 'b'.repeat(64)
 const PLAN = (aplicabil = true, amprenta = AMP) => ({ aplicabil, amprenta, tronson_nr: 1, blocante: aplicabil ? [] : [{ cod: 'exista_din_teren', rand: 5, detaliu: 'T1S108' }],
-  avertismente: [{ cod: 'racord_alt_tronson', rand: 8, detaliu: 'T2S223' }],
+  avertismente: [{ cod: 'racord_alt_tronson', rand: 8, detaliu: 'T2S223' }, { cod: 'km_diferit_pachet', rand: 6, detaliu: 'T1S107: km schema 62.01 m / pachet 61 m (toleranta 1.00 m)' }],
   numar: { total: 3, adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0, nerezolvate: 1, racorduri: 1, blocante: aplicabil ? 0 : 1 },
-  randuri: [{ rand: 5, indicativ: 'T1S108', cheie: 'T1S108', nr: 108, sufix: '', refacuta: false, serie: '254CA00001', legatura: 'teava', teava_id: 9, bucata_id: null, cod_pachet: 'T1S108', operatie: 'adaugata', schimbari: [] },
-    { rand: 6, indicativ: 'T1S107', cheie: 'T1S107', nr: 107, sufix: '', refacuta: false, serie: '254CA00002', legatura: 'teava', teava_id: 10, bucata_id: null, cod_pachet: 'T1S999', operatie: 'adaugata', schimbari: [] },
+  // km_m = km-ul din schemă (doar comparat), poz_km_m = km-ul țevii din pachet (singurul stocat); T1S107: 62.01 / 61 = peste toleranță (avertisment)
+  randuri: [{ rand: 5, indicativ: 'T1S108', cheie: 'T1S108', nr: 108, sufix: '', refacuta: false, serie: '254CA00001', legatura: 'teava', teava_id: 9, bucata_id: null, cod_pachet: 'T1S108', km_m: 48.97, poz_km_m: 48, operatie: 'adaugata', schimbari: [] },
+    { rand: 6, indicativ: 'T1S107', cheie: 'T1S107', nr: 107, sufix: '', refacuta: false, serie: '254CA00002', legatura: 'teava', teava_id: 10, bucata_id: null, cod_pachet: 'T1S999', km_m: 62.01, poz_km_m: 61, operatie: 'adaugata', schimbari: [] },
     { rand: 7, indicativ: 'T1S78R', cheie: 'T1S78', nr: 78, sufix: '', refacuta: true, serie: null, legatura: 'fara_serie', teava_id: null, bucata_id: null, cod_pachet: null, operatie: 'adaugata', schimbari: [] }],
   disparute: [] })
 
@@ -124,6 +125,12 @@ dom('IzoImportSuduriDosar', () => {
     expect(plan[1].p_payload.randuri[2]).toEqual({ rand: 7, indicativ: 'T1S78R', serie: null, sarja: 'SA00002', lungime_m: 12.3, poanson: 'P3', km_m: null, data_sudura: null })
     const t = m.q('[data-testid="dosar-plan"]').textContent
     expect(t).toMatch(/3 noi/); expect(t).toMatch(/1 nereconciliate/); expect(t).toMatch(/pachet: T1S999/); expect(t).toMatch(/aplicabil/)
+    // un singur km pe sudură: coloanele „Km schemă” / „Km pachet” (poz_km_m), avertismentul km_diferit_pachet vizibil (toate avertismentele), nota că km-ul nu se salvează
+    expect(t).toMatch(/Km schemă/); expect(t).toMatch(/Km pachet/); expect(t).toMatch(/2 avertismente ale serverului/)
+    expect(t).toMatch(/km_diferit_pachet \(rândul 6\): T1S107: km schema 62\.01 m \/ pachet 61 m/)
+    const celule = [...m.doc.querySelectorAll('[data-testid="dosar-plan"] tbody tr')].map(tr => [...tr.querySelectorAll('td')].slice(7, 9).map(td => td.textContent))
+    expect(celule).toEqual([['48.97', '48'], ['62.01', '61'], ['—', '—']])
+    expect(m.q('[data-testid="dosar-km-nota"]').textContent).toMatch(/nu se salvează/)
     // fără motiv butonul e dezactivat
     expect(m.q('[data-testid="dosar-aplica"]').disabled).toBe(true)
     await m.scrie('[data-testid="dosar-motiv"]', 'schema la zi rev.2')

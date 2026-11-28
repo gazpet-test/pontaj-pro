@@ -250,16 +250,19 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             <Badge c={plan.aplicabil ? G.green : G.red}>{plan.aplicabil ? 'aplicabil' : `${plan.numar.blocante} blocante`}</Badge>
           </div>
           {(plan.blocante || []).map((b, i) => <Mesaj key={i}>⛔ {b.cod}{b.rand ? ` (rândul ${b.rand})` : ''}: {b.detaliu}</Mesaj>)}
-          {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente ale serverului (codul din pachet diferit, racorduri, serii ambigue) — toate</summary>
+          {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente ale serverului (codul din pachet diferit, km diferit de pachet, racorduri, serii ambigue) — toate</summary>
             <div style={{ maxHeight:260, overflow:'auto' }}>{plan.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.rand ? ` (rândul ${a.rand})` : ''}: {a.detaliu}</Mesaj>)}</div></details>}
           {(plan.disparute || []).length > 0 && <Mesaj c={G.red}>Dispar din schemă (vor fi anulate, cu istoric): {plan.disparute.map(d => d.cheie).join(', ')}</Mesaj>}
+          {/* un singur km pe sudură (decizia owner-ului 28.11): poziția rămâne cea a țevii din pachet (poz_km_m); km-ul din schemă se compară (±1 m) și nu se stochează */}
+          <Mesaj c={G.muted} data-testid="dosar-km-nota">Km-ul din schemă nu se salvează: poziția sudurii rămâne cea a țevii din pachetul de lansare („Km pachet”). O diferență peste 1 m apare ca avertisment (km_diferit_pachet), nu oprește importul.</Mesaj>
           <div style={{ overflow:'auto', maxHeight:420, marginTop:10, border:`1px solid ${G.border2}`, borderRadius:8 }}>
             <table style={{ width:'100%', borderCollapse:'collapse' }}>
-              <thead><tr>{['Rând', 'Indicativ', 'Cheie', 'R', 'Serie', 'Șarjă', 'Lungime', 'Km', 'Poanson', 'Legătură', 'Operație', 'Schimbări'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
+              <thead><tr>{['Rând', 'Indicativ', 'Cheie', 'R', 'Serie', 'Șarjă', 'Lungime', 'Km schemă', 'Km pachet', 'Poanson', 'Legătură', 'Operație', 'Schimbări'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
               <tbody>{randuriAfisate.map(r => (
                 <tr key={r.rand}>
                   <td style={S.td}>{r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{r.cheie}</td><td style={S.td}>{r.refacuta ? 'R' : ''}</td>
                   <td style={S.td}>{r.serie || '—'}</td><td style={S.td}>{r.sarja || '—'}</td><td style={S.td}>{r.lungime_m ?? '—'}</td><td style={S.td}>{r.km_m ?? '—'}</td>
+                  <td style={S.td}>{r.poz_km_m ?? '—'}</td>
                   <td style={S.td}>{r.poanson || '—'}</td>
                   <td style={S.td}><Badge c={r.legatura === 'teava' || r.legatura === 'bucata' ? G.green : G.orange}>{eticheta(ETICHETA_LEGATURA, r.legatura)}</Badge>{r.cod_pachet && r.cod_pachet !== r.cheie ? <span style={{ color:G.yellow, fontSize:11 }}> pachet: {r.cod_pachet}</span> : null}</td>
                   <td style={S.td}><Badge c={Object.hasOwn(CULOARE_OP, r.operatie) ? CULOARE_OP[r.operatie] : G.dim}>{eticheta(ETICHETA_OP, r.operatie)}</Badge></td>

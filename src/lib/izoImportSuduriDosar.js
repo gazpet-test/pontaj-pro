@@ -8,6 +8,10 @@
 // Reguli: L11 o valoare e „citită” doar dacă celula ei are exact forma așteptată (fără rotunjire, fără coerciție: 12,345 sau „0x10” = necitit,
 // nu 12.35 / 16); L12 niciun rând nu dispare tăcut (rândurile sărite sunt listate cu motivul lor); L13 potrivirile sunt pe token întreg și
 // unice (un titlu cu două tronsoane, un antet cu două coloane „Indicativ” = ambiguu = refuz, nu „primul găsit”).
+// Km: UN SINGUR km pe sudură (decizia owner-ului 28.11.2026) = executie_tevi.poz_km_m al țevii legate; km_m citit din schemă / POZ. KM intră în payload
+// doar ca să fie COMPARAT de server (±1 m → avertismentul km_diferit_pachet) și afișat în previzualizare (km_m lângă poz_km_m); nu se stochează.
+// Schema de montaj se încarcă o singură dată, de MP, pe tronson (încărcarea comună cu clasa de locație, Izometrie D17 / PR #1224): până la ecranul comun
+// S1 citește fișierul local; sursa (fisier_sha256 + foaie) e înregistrată pe import ca să fie recunoscută la o încărcare ulterioară a aceluiași fișier.
 import { normalizeazaSudura } from './izoSudura.js'
 import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
 
@@ -364,7 +368,7 @@ export function planAreForma(data) {
   // valorile ENUMERATE de contract (operatie, legatura) se verifică pe listă, nu doar ca text: ecranul le folosește drept chei în tabele de etichete
   return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && OPERATII.includes(r.operatie) && (r.schimbari == null || (Array.isArray(r.schimbari) && r.schimbari.every(s => typeof s === 'string')))
     && textN(r.cheie) && textN(r.serie) && textN(r.sarja) && textN(r.poanson) && textN(r.cod_pachet) && (r.legatura == null || LEGATURI.includes(r.legatura)) && textN(r.sufix)
-    && numN(r.lungime_m) && numN(r.km_m) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean'))
+    && numN(r.lungime_m) && numN(r.km_m) && intN(r.poz_km_m) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean'))
 }
 /** Răspunsul lui fn_izo_dosar_aplica (contract §3): import_id întreg (număr sau text de cifre, fără coerciție), duplicat boolean, numărători întregi. Altceva = rezultat NEDOVEDIT (se reîncearcă). */
 export function aplicareAreForma(data) {
