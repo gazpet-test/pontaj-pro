@@ -134,7 +134,7 @@ BEGIN
     jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false',
       'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'text',
       'acl', 'authenticated:EXECUTE, postgres:EXECUTE',
-      'corp_md5', '582be78b20e0327bca9f540a8bc8df40', 'sqlbody_md5', '-')
+      'corp_md5', 'd80eb29fb0c0fd9ccebe74313fe82e8e', 'sqlbody_md5', '-')
     -- DETALIU-END calc_scos
     ),
     ('public.probe_oferte_versiune()',

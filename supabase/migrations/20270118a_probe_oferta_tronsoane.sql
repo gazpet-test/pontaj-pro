@@ -47,14 +47,21 @@
 --      (SECURITY DEFINER: contul Ofertare nu are DELETE pe probe_calcule — politica restrictivă probe_calc_teren_delete): pe rândul de tronson
 --      (oferta, calcul, calc_propriu) existent — dovada provenienței — îl scoate (prin garda pct. 7: doar în tranzacția care a scris oferta = RPC-ul) și
 --      șterge calculul NUMAI dacă: nu mai e legat de nicio ofertă / tronson, e încă al Ofertării (fără proiect, fără tronson de Execuție, fără
---      beneficiar, „planificata”) și nu are referințe (cheie străină = păstrat). Calculul se blochează ULTIMUL, FOR UPDATE NOWAIT (ocupat = 55P03,
---      nimic scris). Preflight: toate cheile străine spre probe_calcule sunt NO ACTION / RESTRICT, nedeferabile (o ștergere nu cascadează nicăieri).
+--      beneficiar, „planificata”) și (r4) niciun rând din executie_probe_etape / probe_log_executie / probe_exec_utilaje / probe_teren_operatii /
+--      probe_teren_poze nu-l referă — verificare EXPLICITĂ sub lock, nu pe tipul cheii străine: schema reală are probe_log_executie ON DELETE
+--      CASCADE (ștergerea ar pierde jurnalul), executie_probe_etape și probe_oferte ON DELETE SET NULL (ar goli legătura). Calculul se blochează
+--      ULTIMUL, FOR UPDATE NOWAIT (ocupat = 55P03, nimic scris); de acolo nicio tranzacție nu mai poate adăuga o referință (FOR KEY SHARE așteaptă).
+--      Plasa: cheile străine spre probe_calcule trebuie să fie EXACT cele verificate la livrare (o cheie nouă / schimbată = calculul păstrat) și
+--      tranzacția READ COMMITTED (verificările văd tot ce e confirmat); o referință NO ACTION scăpată = 23503 prins → păstrat.
+--      Preflight (r4): cheile străine spre probe_calcule = EXACT schema reală (6 chei, cu coloanele, regula de ștergere și nedeferabile; altă cheie /
+--      altă regulă = refuz), iar tabelele care le țin sunt citibile integral de proprietarul funcției (postgres: RLS neforțat sau BYPASSRLS).
 -- Ce NU face: nu schimbă formula de calcul, tarifele, coloanele de preț sau totalul ofertei; nu migrează prețuri; nu atinge Execuția (teren);
 --   ștergerea unei oferte întregi (CASCADE pe tronsoane) lasă calculele ei ca azi.
 -- Lock-uri (L06): în migrare, ACCESS EXCLUSIVE NOWAIT pe probe_calcule (ALTER POLICY îl cere) și pe probe_oferte (ADD COLUMN versiune), ÎNAINTEA
 --   verificărilor de stare (L14), bugetul 1 s de la prima încercare; ocupat = 55P03, nimic schimbat. În RPC: probe_oferte (rândul, FOR UPDATE) →
 --   probe_calcule (INSERT; KEY SHARE pe diametru / configurație prin FK) → [probe_oferta_calc_scos: probe_oferta_tronsoane (rândul, FOR UPDATE) →
---   probe_calcule (rândul, FOR UPDATE NOWAIT, ultimul)] → probe_oferta_tronsoane (DELETE + INSERT; KEY SHARE pe ofertă — deja ținută — și pe calcule).
+--   probe_calcule (rândul, FOR UPDATE NOWAIT, ultimul; apoi doar CITIRI simple, fără lock de rând, în probe_log_executie / executie_probe_etape /
+--   probe_exec_utilaje / probe_teren_operatii / probe_teren_poze)] → probe_oferta_tronsoane (DELETE + INSERT; KEY SHARE pe ofertă — deja ținută — și pe calcule).
 --   RPC-urile de teren blochează probe_calcule și nu ating probe_oferte / probe_oferta_tronsoane; singurul lock pe probe_calcule ținut în timp ce
 --   așteptăm altceva nu există (NOWAIT): fără ciclu.
 -- Idempotența: reaplicarea = refuz în $pre$ (obiectele există deja), nimic schimbat — tiparul casei (runnerul aplică o dată; backfill-ul nu se repetă).
@@ -232,13 +239,43 @@ BEGIN
   IF v_orfane > 0 THEN
     RAISE EXCEPTION '20270118a: % oferte au un calc_id inexistent in probe_calcule; se lamuresc inainte; nimic schimbat', v_orfane;
   END IF;
-  -- (r2) ștergerea calculelor proprii scoase (probe_oferta_calc_scos) nu are voie să cascadeze: toate cheile străine spre probe_calcule = NO ACTION /
-  --   RESTRICT, nedeferabile (o referință = 23503 prins → calculul păstrat); altfel refuz cu lista lor
-  SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname || ' (' || k.confdeltype::text || CASE WHEN k.condeferrable THEN ', deferabila' ELSE '' END || ')', ', '
-                    ORDER BY k.conrelid::regclass::text, k.conname) INTO v_rau
-    FROM pg_constraint k WHERE k.contype = 'f' AND k.confrelid = 'public.probe_calcule'::regclass AND (k.confdeltype NOT IN ('a', 'r') OR k.condeferrable);
+  -- (r4) cheile străine spre probe_calcule = EXACT schema reală (citită pe clonă și pe producție, 28.11.2026): tabel.cheie = coloane>coloane referite
+  --   : regula de ștergere (a NO ACTION, c CASCADE, n SET NULL) : coloanele golite de SET NULL (col) : deferabilă. Cheie lipsă / în plus / schimbată =
+  --   refuz cu numele ei. probe_oferta_calc_scos NU se bazează pe aceste reguli: verifică explicit că niciun rând nu referă calculul.
+  SELECT string_agg(coalesce(a.nume, '+' || c.nume), ', ' ORDER BY coalesce(a.nume, c.nume) COLLATE "C") INTO v_rau
+    FROM (VALUES
+      -- >>> CHEI 20270118a
+      ('public.executie_probe_etape.executie_probe_etape_calc_fk', 'probe_calc_id,proiect_id>id,proiect_id:n:probe_calc_id:nedeferabila'),
+      ('public.probe_exec_utilaje.probe_exec_utilaje_calc_id_fkey', 'calc_id>id:a:-:nedeferabila'),
+      ('public.probe_log_executie.probe_log_executie_calc_id_fkey', 'calc_id>id:c:-:nedeferabila'),
+      ('public.probe_oferte.probe_oferte_calc_id_fkey', 'calc_id>id:n:-:nedeferabila'),
+      ('public.probe_teren_operatii.probe_teren_operatii_calc_id_fkey', 'calc_id>id:a:-:nedeferabila'),
+      ('public.probe_teren_poze.probe_teren_poze_calc_id_fkey', 'calc_id>id:a:-:nedeferabila')
+      -- <<< CHEI 20270118a
+    ) a(nume, def)
+    FULL JOIN (SELECT ns.nspname || '.' || rr.relname || '.' || kk.conname AS nume,
+                      (SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(kk.conkey) WITH ORDINALITY xx(nr, i)
+                         JOIN pg_attribute aa ON aa.attrelid = kk.conrelid AND aa.attnum = xx.nr) || '>'
+                      || (SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(kk.confkey) WITH ORDINALITY xx(nr, i)
+                            JOIN pg_attribute aa ON aa.attrelid = kk.confrelid AND aa.attnum = xx.nr) || ':' || kk.confdeltype::text || ':'
+                      || coalesce((SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(kk.confdelsetcols) WITH ORDINALITY xx(nr, i)
+                                     JOIN pg_attribute aa ON aa.attrelid = kk.conrelid AND aa.attnum = xx.nr), '-') || ':'
+                      || CASE WHEN kk.condeferrable THEN 'deferabila' ELSE 'nedeferabila' END AS def
+                 FROM pg_constraint kk JOIN pg_class rr ON rr.oid = kk.conrelid JOIN pg_namespace ns ON ns.oid = rr.relnamespace
+                WHERE kk.contype = 'f' AND kk.confrelid = 'public.probe_calcule'::regclass) c ON c.nume = a.nume
+   WHERE a.nume IS NULL OR c.nume IS NULL OR a.def IS DISTINCT FROM c.def;
   IF v_rau IS NOT NULL THEN
-    RAISE EXCEPTION '20270118a: chei straine spre probe_calcule cu stergere in cascada / SET NULL / deferabile: %; nimic schimbat', v_rau;
+    RAISE EXCEPTION '20270118a: cheile straine spre probe_calcule difera de schema verificata (lipsa / +in plus / alta regula): %; nimic schimbat', v_rau;
+  END IF;
+  -- (r4) verificarea explicită din probe_oferta_calc_scos (DEFINER, proprietar postgres) vede TOATE rândurile tabelelor care referă calculul:
+  --   drept de citire + RLS oprit, sau tabel al lui postgres fără FORCE, sau postgres cu BYPASSRLS
+  SELECT string_agg(t, ', ' ORDER BY t) INTO v_rau
+    FROM unnest(ARRAY['executie_probe_etape', 'probe_exec_utilaje', 'probe_log_executie', 'probe_teren_operatii', 'probe_teren_poze']) t
+   WHERE NOT EXISTS (SELECT 1 FROM pg_class rr WHERE rr.oid = to_regclass('public.' || t) AND has_table_privilege('postgres', rr.oid, 'SELECT')
+                       AND (NOT rr.relrowsecurity OR (pg_get_userbyid(rr.relowner) = 'postgres' AND NOT rr.relforcerowsecurity)
+                            OR (SELECT g.rolbypassrls FROM pg_roles g WHERE g.rolname = 'postgres')));
+  IF v_rau IS NOT NULL THEN
+    RAISE EXCEPTION '20270118a: tabelele care refera probe_calcule nu sunt citibile integral de postgres (drept / RLS fortat): %; nimic schimbat', v_rau;
   END IF;
   RAISE NOTICE '20270118a: oferte existente %, cu calcul % (primesc cate un tronson), fara calcul %', v_n, v_cu_calc, v_n - v_cu_calc;
 END $stare$;
@@ -336,8 +373,12 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS 
 --   (1) apelantul are Ofertare (auth.uid(), fn_are_acces_ofertare); (2) rândul de tronson (oferta, calcul) e marcat calc_propriu — pus DOAR de RPC
 --   când a CREAT calculul pentru această ofertă; (3) scoaterea lui trece prin garda de scriere (doar în tranzacția care a scris oferta = RPC-ul de
 --   salvare; un apel direct = 42501, nimic scris); (4) sub lock: calculul nu mai e legat de nicio ofertă / tronson, n-a fost preluat în Execuție
---   (fără proiect / tronson de Execuție / beneficiar, „planificata”); o referință de cheie străină = 23503 prins → păstrat.
--- Întoarce: 'sters' | 'pastrat_folosit' | 'pastrat_executie' | 'pastrat_referit' | 'lipsa'.
+--   (fără proiect / tronson de Execuție / beneficiar, „planificata”); (r4) niciun rând din tabelele Execuției / terenului nu-l referă (verificat
+--   EXPLICIT: probe_log_executie e ON DELETE CASCADE, executie_probe_etape / probe_oferte SET NULL); cheile străine spre probe_calcule = exact cele
+--   verificate la livrare, tranzacția READ COMMITTED; o referință NO ACTION scăpată = 23503 prins → păstrat.
+-- După FOR UPDATE pe calcul nicio altă tranzacție nu mai poate scrie o referință spre el (cheia străină cere FOR KEY SHARE, care așteaptă), iar
+--   una în curs, cu FOR KEY SHARE deja luat, face NOWAIT-ul să pice (55P03): verificările de după lock văd tot ce poate referi calculul.
+-- Întoarce: 'sters' | 'pastrat_folosit' | 'pastrat_executie' | 'pastrat_referit' | 'pastrat_schema' | 'pastrat_izolare' | 'lipsa'.
 DECLARE v_t bigint; c record;
 BEGIN
   IF auth.uid() IS NULL OR NOT public.fn_are_acces_ofertare() THEN
@@ -351,12 +392,47 @@ BEGIN
   DELETE FROM public.probe_oferta_tronsoane t WHERE t.id = v_t;
   SELECT x.proiect_id, x.tronson_id, x.beneficiar_tip, x.status INTO c FROM public.probe_calcule x WHERE x.id = p_calc_id FOR UPDATE NOWAIT;
   IF NOT FOUND THEN RETURN 'lipsa'; END IF;
+  -- (r4) izolarea: sub REPEATABLE READ / SERIALIZABLE instantaneul e vechi (o referință confirmată după el nu s-ar vedea) → păstrat
+  IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
+    RETURN 'pastrat_izolare';
+  END IF;
+  -- (r4) cheile străine spre probe_calcule = EXACT cele verificate la livrare (preflight + tabelul nou); o cheie nouă / schimbată = păstrat
+  IF (SELECT string_agg(kk.d, ', ' ORDER BY kk.d COLLATE "C") FROM (
+        SELECT ns.nspname || '.' || rr.relname || '.' || ck.conname || '='
+               || (SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(ck.conkey) WITH ORDINALITY xx(nr, i)
+                     JOIN pg_attribute aa ON aa.attrelid = ck.conrelid AND aa.attnum = xx.nr) || '>'
+               || (SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(ck.confkey) WITH ORDINALITY xx(nr, i)
+                     JOIN pg_attribute aa ON aa.attrelid = ck.confrelid AND aa.attnum = xx.nr) || ':' || ck.confdeltype::text || ':'
+               || coalesce((SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(ck.confdelsetcols) WITH ORDINALITY xx(nr, i)
+                              JOIN pg_attribute aa ON aa.attrelid = ck.conrelid AND aa.attnum = xx.nr), '-') || ':'
+               || CASE WHEN ck.condeferrable THEN 'deferabila' ELSE 'nedeferabila' END AS d
+          FROM pg_constraint ck JOIN pg_class rr ON rr.oid = ck.conrelid JOIN pg_namespace ns ON ns.oid = rr.relnamespace
+         WHERE ck.contype = 'f' AND ck.confrelid = 'public.probe_calcule'::regclass) kk)
+     IS DISTINCT FROM 'public.executie_probe_etape.executie_probe_etape_calc_fk=probe_calc_id,proiect_id>id,proiect_id:n:probe_calc_id:nedeferabila, public.probe_exec_utilaje.probe_exec_utilaje_calc_id_fkey=calc_id>id:a:-:nedeferabila, public.probe_log_executie.probe_log_executie_calc_id_fkey=calc_id>id:c:-:nedeferabila, public.probe_oferta_tronsoane.probe_oferta_tronsoane_calc_id_fkey=calc_id>id:a:-:nedeferabila, public.probe_oferte.probe_oferte_calc_id_fkey=calc_id>id:n:-:nedeferabila, public.probe_teren_operatii.probe_teren_operatii_calc_id_fkey=calc_id>id:a:-:nedeferabila, public.probe_teren_poze.probe_teren_poze_calc_id_fkey=calc_id>id:a:-:nedeferabila' THEN
+    RETURN 'pastrat_schema';
+  END IF;
   IF EXISTS (SELECT 1 FROM public.probe_oferte o WHERE o.calc_id = p_calc_id)
      OR EXISTS (SELECT 1 FROM public.probe_oferta_tronsoane t WHERE t.calc_id = p_calc_id) THEN
     RETURN 'pastrat_folosit';
   END IF;
   IF c.proiect_id IS NOT NULL OR c.tronson_id IS NOT NULL OR c.beneficiar_tip IS NOT NULL OR c.status IS DISTINCT FROM 'planificata' THEN
     RETURN 'pastrat_executie';
+  END IF;
+  -- (r4) referințele din Execuție / teren, EXPLICIT (nu pe tipul cheii: jurnalul ar dispărea în cascadă, etapa ar rămâne cu legătura golită)
+  IF EXISTS (SELECT 1 FROM public.probe_log_executie r WHERE r.calc_id = p_calc_id) THEN
+    RETURN 'pastrat_referit';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.executie_probe_etape r WHERE r.probe_calc_id = p_calc_id) THEN
+    RETURN 'pastrat_referit';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.probe_exec_utilaje r WHERE r.calc_id = p_calc_id) THEN
+    RETURN 'pastrat_referit';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.probe_teren_operatii r WHERE r.calc_id = p_calc_id) THEN
+    RETURN 'pastrat_referit';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.probe_teren_poze r WHERE r.calc_id = p_calc_id) THEN
+    RETURN 'pastrat_referit';
   END IF;
   BEGIN
     DELETE FROM public.probe_calcule x WHERE x.id = p_calc_id;
@@ -546,6 +622,21 @@ BEGIN
                 WHERE conrelid = 'public.probe_oferta_tronsoane'::regclass AND contype IN ('c', 'f', 'p', 'u') AND convalidated) c ON c.nume = a.nume
    WHERE a.nume IS NULL OR c.nume IS NULL OR a.def IS DISTINCT FROM c.def;
   IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270118a: postconditie: constrangerile probe_oferta_tronsoane: %', v_rau; END IF;
+  -- (r4) cheile străine spre probe_calcule după aplicare = cele 6 din preflight + cheia tabelului nou = EXACT lista din probe_oferta_calc_scos
+  IF (SELECT string_agg(kk.d, ', ' ORDER BY kk.d COLLATE "C") FROM (
+        SELECT ns.nspname || '.' || rr.relname || '.' || ck.conname || '='
+               || (SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(ck.conkey) WITH ORDINALITY xx(nr, i)
+                     JOIN pg_attribute aa ON aa.attrelid = ck.conrelid AND aa.attnum = xx.nr) || '>'
+               || (SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(ck.confkey) WITH ORDINALITY xx(nr, i)
+                     JOIN pg_attribute aa ON aa.attrelid = ck.confrelid AND aa.attnum = xx.nr) || ':' || ck.confdeltype::text || ':'
+               || coalesce((SELECT string_agg(aa.attname::text, ',' ORDER BY xx.i) FROM unnest(ck.confdelsetcols) WITH ORDINALITY xx(nr, i)
+                              JOIN pg_attribute aa ON aa.attrelid = ck.conrelid AND aa.attnum = xx.nr), '-') || ':'
+               || CASE WHEN ck.condeferrable THEN 'deferabila' ELSE 'nedeferabila' END AS d
+          FROM pg_constraint ck JOIN pg_class rr ON rr.oid = ck.conrelid JOIN pg_namespace ns ON ns.oid = rr.relnamespace
+         WHERE ck.contype = 'f' AND ck.confrelid = 'public.probe_calcule'::regclass) kk)
+     IS DISTINCT FROM 'public.executie_probe_etape.executie_probe_etape_calc_fk=probe_calc_id,proiect_id>id,proiect_id:n:probe_calc_id:nedeferabila, public.probe_exec_utilaje.probe_exec_utilaje_calc_id_fkey=calc_id>id:a:-:nedeferabila, public.probe_log_executie.probe_log_executie_calc_id_fkey=calc_id>id:c:-:nedeferabila, public.probe_oferta_tronsoane.probe_oferta_tronsoane_calc_id_fkey=calc_id>id:a:-:nedeferabila, public.probe_oferte.probe_oferte_calc_id_fkey=calc_id>id:n:-:nedeferabila, public.probe_teren_operatii.probe_teren_operatii_calc_id_fkey=calc_id>id:a:-:nedeferabila, public.probe_teren_poze.probe_teren_poze_calc_id_fkey=calc_id>id:a:-:nedeferabila' THEN
+    RAISE EXCEPTION '20270118a: postconditie: cheile straine spre probe_calcule (altele decat cele 6 verificate + cheia tronsoanelor)';
+  END IF;
   IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), '; ' ORDER BY pg_get_indexdef(i.indexrelid)) FROM pg_index i WHERE i.indrelid = 'public.probe_oferta_tronsoane'::regclass)
      IS DISTINCT FROM 'CREATE INDEX probe_oferta_tronsoane_calc_idx ON public.probe_oferta_tronsoane USING btree (calc_id); CREATE UNIQUE INDEX probe_oferta_tronsoane_ordine_uq ON public.probe_oferta_tronsoane USING btree (oferta_id, ordine); CREATE UNIQUE INDEX probe_oferta_tronsoane_pkey ON public.probe_oferta_tronsoane USING btree (id)' THEN
     RAISE EXCEPTION '20270118a: postconditie: indecsii probe_oferta_tronsoane';

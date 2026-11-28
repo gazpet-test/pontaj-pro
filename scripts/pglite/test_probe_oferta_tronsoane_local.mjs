@@ -426,22 +426,34 @@ async function verifica(db) {
   // V13 (r2, P2) calculele PROPRII scoase din ofertă: șters doar calculul creat de ofertă, nefolosit în altă parte, nepreluat în Execuție, nereferit;
   //     calculul ALES (nepropriu) rămâne; propriu moștenit peste mai multe salvări; apelul direct al funcției de scoatere = 42501, nimic scris
   await tx(db, async () => {
-    const r = await salveaza(db, 'OF', null, ANTET, [{ calc_nou: CALC(1, 100, 10, 1) }, { calc_nou: CALC(1, 200, 10, 1) }, { calc_nou: CALC(1, 300, 10, 1) },
-      { calc_nou: CALC(1, 400, 10, 1) }, { calc_nou: CALC(1, 500, 10, 1) }, { calc_id: 103 }], null)
-    if (!reusit(r, 'V13 creare (5 calcule proprii + 103 ales)')) return
-    const [k1, k2, k3, k4, k5] = (await tronsoane(db, r.id)).ids
+    const r = await salveaza(db, 'OF', null, ANTET, [...Array.from({ length: 10 }, (_, i) => ({ calc_nou: CALC(1, 100 * (i + 1), 10, 1) })), { calc_id: 103 }], null)
+    if (!reusit(r, 'V13 creare (10 calcule proprii + 103 ales)')) return
+    const [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10] = (await tronsoane(db, r.id)).ids
     // a doua salvare păstrează tot (proprii moșteniți), cu altă ordine
-    reusit(await salveaza(db, 'OF', r.id, ANTET, [{ calc_id: 103 }, { calc_id: k5 }, { calc_id: k4 }, { calc_id: k3 }, { calc_id: k2 }, { calc_id: k1 }], 1), 'V13 re-salvare cu altă ordine')
-    egal((await tronsoane(db, r.id)).p, 'false,true,true,true,true,true', 'V13 calc_propriu moștenit după re-salvare (103 rămâne nepropriu)')
-    // k2 ales și de altă ofertă; k3 preluat în Execuție (pornit); k4 referit de alt tabel (cheie străină NO ACTION)
+    reusit(await salveaza(db, 'OF', r.id, ANTET, [{ calc_id: 103 }, ...[k10, k9, k8, k7, k6, k5, k4, k3, k2, k1].map(c => ({ calc_id: c }))], 1), 'V13 re-salvare cu altă ordine')
+    egal((await tronsoane(db, r.id)).p, 'false' + ',true'.repeat(10), 'V13 calc_propriu moștenit după re-salvare (103 rămâne nepropriu)')
+    // k2 ales și de altă ofertă; k3 preluat în Execuție (pornit); (r4) referințe REALE din teren / Execuție, scrise ca postgres (= probe_teren_scrie):
+    //   k4 doar în jurnal (ON DELETE CASCADE: ștergerea ar pierde jurnalul), k6 în poze, k7 în utilaje, k8 în registrul operațiilor (NO ACTION),
+    //   k9 = calc_id-ul unei oferte scrise de ecranul VECHI, fără rând de tronson (ON DELETE SET NULL: ștergerea ar goli legătura); k5, k10 liberi
+    //   (executie_probe_etape nu poate referi un calcul propriu: cheia e pe (id, proiect_id), iar calculul propriu are proiect_id NULL)
     const alta = await salveaza(db, 'OF2', null, { ...ANTET, nr_oferta: 'PP-ALTA' }, [{ calc_id: k2 }], null)
     reusit(alta, 'V13 altă ofertă cu k2')
     await db.query(`UPDATE public.probe_calcule SET status = 'in_executie' WHERE id = $1`, [k3])
-    await db.exec(`CREATE TABLE public.zz_ref (calc_id bigint REFERENCES public.probe_calcule (id)); INSERT INTO public.zz_ref VALUES (${k4})`)
-    // scoase toate în afară de k1: 103 (nepropriu) + k2 (folosit) + k3 (Execuție) + k4 (referit) rămân; k5 (propriu, liber) ȘTERS
+    await db.query(`INSERT INTO public.probe_log_executie (calc_id, ora_citire, presiune_citita_bar, intarziata, cheie, creat_de, operator_id, observatii)
+      VALUES ($1, now(), 6, false, 'V13-LOG', $2, $2, 'V13')`, [k4, U.OF])
+    await db.query(`INSERT INTO public.probe_teren_poze (calc_id, poza_path, cheie) VALUES ($1, 'v13/poza.jpg', 'V13-POZA')`, [k6])
+    await db.query(`INSERT INTO public.probe_exec_utilaje (calc_id, rol, creat_de) VALUES ($1, 'compresor', $2)`, [k7, U.OF])
+    await db.query(`INSERT INTO public.probe_teren_operatii (cheie, calc_id, actiune, continut, rezultat, creat_de) VALUES ('V13-OP', $1, 'citire', '{}', '{}', $2)`, [k8, U.OF])
+    const veche = Number((await db.query(`INSERT INTO public.probe_oferte (calc_id, nr_oferta, client) VALUES ($1, 'PP-VECHE', 'Ecran vechi') RETURNING id`, [k9])).rows[0].id)
+    const refs = async () => (await db.query(`SELECT (SELECT count(*) FROM public.probe_log_executie WHERE calc_id = $1)::int AS log,
+        (SELECT count(*) FROM public.probe_teren_poze WHERE calc_id = $2)::int AS poze, (SELECT count(*) FROM public.probe_exec_utilaje WHERE calc_id = $3)::int AS utilaje,
+        (SELECT count(*) FROM public.probe_teren_operatii WHERE calc_id = $4)::int AS op, (SELECT calc_id::int FROM public.probe_oferte WHERE id = $5) AS veche`, [k4, k6, k7, k8, veche])).rows[0]
+    // scoase toate în afară de k1: rămân 103 (nepropriu), k2 (altă ofertă), k3 (Execuție), k4 / k6 / k7 / k8 (referite), k9 (oferta veche); ȘTERSE k5, k10
     const e = await salveaza(db, 'OF', r.id, ANTET, [{ calc_id: k1 }], 2)
-    if (reusit(e, 'V13 scoaterea a 5 tronsoane')) {
-      egal(await exista(db, [103, k1, k2, k3, k4, k5]), `{103,${k1},${k2},${k3},${k4}}`, 'V13 șters doar k5 (propriu, liber); rămân 103 (ales), k2 (altă ofertă), k3 (Execuție), k4 (referit), k1 (în ofertă)')
+    if (reusit(e, 'V13 scoaterea a 10 tronsoane')) {
+      egal(await exista(db, [103, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10]), `{103,${k1},${k2},${k3},${k4},${k6},${k7},${k8},${k9}}`,
+        'V13 șterse doar k5, k10 (proprii, liberi); rămân 103 (ales), k2 (altă ofertă), k3 (Execuție), k4 (jurnal), k6 (poze), k7 (utilaje), k8 (operații), k9 (ofertă veche), k1')
+      egal(await refs(), { log: 1, poze: 1, utilaje: 1, op: 1, veche: k9 }, 'V13 referințele neatinse: jurnalul NU s-a șters în cascadă, oferta veche își păstrează calc_id-ul')
       const t = await tronsoane(db, r.id)
       egal([t.ids, t.p, await ver(db, r.id)], [[k1], 'true', 3], 'V13 lista rămasă (k1 propriu), versiunea 3')
     }
@@ -472,6 +484,30 @@ async function verifica(db) {
       // curățenia (confirmată): oferta (CASCADE pe tronson) și calculul ei
       await db.exec(`BEGIN; DELETE FROM public.probe_oferte WHERE id = ${r.id}; DELETE FROM public.probe_calcule WHERE id = ${k}; COMMIT;`)
     }
+  }
+  // V13c (r4) o cheie străină NOUĂ spre probe_calcule, apărută după livrare (alt modul, ON DELETE CASCADE): niciun calcul propriu nu se mai șterge
+  //      (nici cel liber, nici cel referit de tabelul nou), rândul tabelului nou rămâne; salvarea reușește
+  await tx(db, async () => {
+    const r = await salveaza(db, 'OF', null, { ...ANTET, nr_oferta: 'PP-V13C' }, [{ calc_nou: CALC(1, 110, 10, 1) }, { calc_nou: CALC(1, 120, 10, 1) }, { calc_nou: CALC(1, 130, 10, 1) }], null)
+    if (!reusit(r, 'V13c creare')) return
+    const [q1, q2, q3] = (await tronsoane(db, r.id)).ids
+    await db.exec(`CREATE TABLE public.zz_nou (calc_id bigint REFERENCES public.probe_calcule (id) ON DELETE CASCADE); INSERT INTO public.zz_nou VALUES (${q2})`)
+    if (reusit(await salveaza(db, 'OF', r.id, { ...ANTET, nr_oferta: 'PP-V13C' }, [{ calc_id: q1 }], 1), 'V13c scoaterea cu o cheie străină nouă')) {
+      egal([await exista(db, [q1, q2, q3]), Number((await db.query('SELECT count(*) FROM public.zz_nou')).rows[0].count), (await tronsoane(db, r.id)).ids],
+        [`{${q1},${q2},${q3}}`, 1, [q1]], 'V13c schema cheilor schimbată: q2 (referit de tabelul nou) și q3 (liber) păstrate, rândul nou neatins, tronsoanele scoase')
+    }
+  })
+  // V13d (r4) salvarea într-o tranzacție REPEATABLE READ (instantaneu vechi): calculul propriu scos e păstrat, nu șters
+  {
+    await db.exec('BEGIN ISOLATION LEVEL REPEATABLE READ')
+    try {
+      const r = await salveaza(db, 'OF', null, { ...ANTET, nr_oferta: 'PP-V13D' }, [{ calc_nou: CALC(1, 140, 10, 1) }, { calc_nou: CALC(1, 150, 10, 1) }], null)
+      if (reusit(r, 'V13d creare (REPEATABLE READ)')) {
+        const [q1, q2] = (await tronsoane(db, r.id)).ids
+        if (reusit(await salveaza(db, 'OF', r.id, { ...ANTET, nr_oferta: 'PP-V13D' }, [{ calc_id: q1 }], 1), 'V13d scoaterea (REPEATABLE READ)'))
+          egal([await exista(db, [q1, q2]), (await tronsoane(db, r.id)).ids], [`{${q1},${q2}}`, [q1]], 'V13d REPEATABLE READ: q2 scos din ofertă, dar păstrat')
+      }
+    } finally { await db.exec('ROLLBACK') }
   }
   // V14 (r2, P1) două „ferestre” pe aceeași ofertă: A și B citesc versiunea 1; B salvează (preț); A salvează (status, etichetă) cu versiunea 1 = 40001,
   //     nimic scris (prețul lui B rămâne); A reîncarcă (versiunea 2) și salvează → modificările ei, versiunea 3; același tronson, altă etichetă = tot 40001
@@ -558,6 +594,26 @@ console.log('1. amprentele și textele scrise în migrare / revenire = calculate
     const cr = linie(M1114, `CREATE POLICY probe_calc_teren_${p} ON public.probe_calcule `), al = linie(REV, `ALTER POLICY probe_calc_teren_${p} ON public.probe_calcule `)
     const u1 = cr.slice(cr.indexOf(' USING (') + 7, -1), u2 = al.slice(al.indexOf(' USING (') + 7, -1)
     ok(u1 === u2 && cr.endsWith(';') && al.endsWith(';') && !cr.includes('WITH CHECK'), `revenirea: USING-ul lui probe_calc_teren_${p} = textul din 20261114a`)
+  }
+  // (r4) cheile străine: lista din probe_oferta_calc_scos = cea din postcondiție = cele 6 din preflight + cheia tronsoanelor; cele 6 = schema reală dată
+  //   de coordonator (28.11.2026), scrisă aici de mână (L25)
+  {
+    const liste = [...MIG.matchAll(/     IS DISTINCT FROM '(public\.executie_probe_etape\.[^']+)' THEN\n/g)].map(m => m[1])
+    const a = MIG.indexOf('      -- >>> CHEI 20270118a\n'), z = MIG.indexOf('      -- <<< CHEI 20270118a\n')
+    const pre = intrari(MIG.slice(a, z)).map(([n, d]) => `${n}=${d}`)
+    const REALE = ['public.executie_probe_etape.executie_probe_etape_calc_fk=probe_calc_id,proiect_id>id,proiect_id:n:probe_calc_id:nedeferabila',
+      'public.probe_exec_utilaje.probe_exec_utilaje_calc_id_fkey=calc_id>id:a:-:nedeferabila', 'public.probe_log_executie.probe_log_executie_calc_id_fkey=calc_id>id:c:-:nedeferabila',
+      'public.probe_oferte.probe_oferte_calc_id_fkey=calc_id>id:n:-:nedeferabila', 'public.probe_teren_operatii.probe_teren_operatii_calc_id_fkey=calc_id>id:a:-:nedeferabila',
+      'public.probe_teren_poze.probe_teren_poze_calc_id_fkey=calc_id>id:a:-:nedeferabila']
+    const toate = [...REALE, 'public.probe_oferta_tronsoane.probe_oferta_tronsoane_calc_id_fkey=calc_id>id:a:-:nedeferabila'].sort().join(', ')
+    ok(liste.length === 2 && liste[0] === liste[1] && liste[0] === toate && S(pre) === S(REALE),
+      `cheile străine: lista funcției = postcondiția = preflight (6 reale) + tronsoanele (${liste.length} liste, ${pre.length} în preflight)`)
+    const db2 = await bazaNoua()
+    await livreaza(db2, MIG)
+    const real = (await db2.query(`SELECT string_agg(k.n, ', ' ORDER BY k.n COLLATE "C") AS l FROM (SELECT ns.nspname || '.' || rr.relname || '.' || ck.conname AS n
+        FROM pg_constraint ck JOIN pg_class rr ON rr.oid = ck.conrelid JOIN pg_namespace ns ON ns.oid = rr.relnamespace WHERE ck.contype = 'f' AND ck.confrelid = 'public.probe_calcule'::regclass) k`)).rows[0]
+    ok(real.l ===toate.split(', ').map(x => x.split('=')[0]).join(', '), 'schema falsă (după aplicare): exact cele 7 chei străine spre probe_calcule')
+    await db2.close()
   }
   const L1 = 'LOCK TABLE public.probe_calcule IN ACCESS EXCLUSIVE MODE NOWAIT;', L2 = 'LOCK TABLE public.probe_oferte IN ACCESS EXCLUSIVE MODE NOWAIT;'
   ok(MIG.split(L1).length === 2 && MIG.split(L2).length === 2 && MIG.indexOf('DO $lock$') > MIG.indexOf('END $pre$;') && MIG.indexOf('END $lock$;') < MIG.indexOf('DO $stare$')
@@ -717,16 +773,42 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ['un RPC cu același nume există deja', {}, /obiectele exista deja \(reaplicare\)/, 'CREATE FUNCTION public.fn_probe_oferta_salveaza() RETURNS bigint LANGUAGE sql AS $f$ SELECT 1::bigint $f$'],
   ['coloana versiune există deja (r2)', {}, /obiectele exista deja \(reaplicare\)/, 'ALTER TABLE public.probe_oferte ADD COLUMN versiune integer'],
   ['funcția de scoatere există deja (r2)', {}, /obiectele exista deja \(reaplicare\)/, 'CREATE FUNCTION public.probe_oferta_calc_scos() RETURNS text LANGUAGE sql AS $f$ SELECT 1::text $f$'],
-  ['cheie străină cu CASCADE spre probe_calcule (r2)', {}, /chei straine spre probe_calcule cu stergere in cascada \/ SET NULL \/ deferabile: zz_cascada\.zz_cascada_c_fkey \(c\)/,
+  // (r4) cheile străine spre probe_calcule = EXACT schema reală (6 chei); orice cheie în plus / lipsă / cu altă regulă / alte coloane / alt nume = refuz
+  ['cheie străină în plus cu CASCADE (r4)', {}, /cheile straine spre probe_calcule difera de schema verificata \(lipsa \/ \+in plus \/ alta regula\): \+public\.zz_cascada\.zz_cascada_c_fkey; nimic schimbat$/,
     'CREATE TABLE public.zz_cascada (c bigint REFERENCES public.probe_calcule (id) ON DELETE CASCADE)'],
-  ['cheie străină SET NULL spre probe_calcule (r2)', {}, /zz_nul\.zz_nul_c_fkey \(n\)/, 'CREATE TABLE public.zz_nul (c bigint REFERENCES public.probe_calcule (id) ON DELETE SET NULL)'],
-  ['cheie străină deferabilă spre probe_calcule (r2)', {}, /zz_amanat\.zz_amanat_c_fkey \(a, deferabila\)/, 'CREATE TABLE public.zz_amanat (c bigint REFERENCES public.probe_calcule (id) DEFERRABLE)'],
+  ['cheie străină în plus NO ACTION (r4)', {}, /difera de schema verificata \(lipsa \/ \+in plus \/ alta regula\): \+public\.zz_ref\.zz_ref_c_fkey; /, 'CREATE TABLE public.zz_ref (c bigint REFERENCES public.probe_calcule (id))'],
+  ['jurnalul cu NO ACTION în loc de CASCADE (r4)', {}, /difera de schema verificata \(lipsa \/ \+in plus \/ alta regula\): public\.probe_log_executie\.probe_log_executie_calc_id_fkey; /,
+    'ALTER TABLE public.probe_log_executie DROP CONSTRAINT probe_log_executie_calc_id_fkey; ALTER TABLE public.probe_log_executie ADD CONSTRAINT probe_log_executie_calc_id_fkey FOREIGN KEY (calc_id) REFERENCES public.probe_calcule (id)'],
+  ['etapele cu SET NULL pe ambele coloane (r4)', {}, /alta regula\): public\.executie_probe_etape\.executie_probe_etape_calc_fk; /,
+    'ALTER TABLE public.executie_probe_etape DROP CONSTRAINT executie_probe_etape_calc_fk; ALTER TABLE public.executie_probe_etape ALTER COLUMN proiect_id DROP NOT NULL; ALTER TABLE public.executie_probe_etape ADD CONSTRAINT executie_probe_etape_calc_fk FOREIGN KEY (probe_calc_id, proiect_id) REFERENCES public.probe_calcule (id, proiect_id) ON DELETE SET NULL'],
+  ['cheia ofertei deferabilă (r4)', {}, /alta regula\): public\.probe_oferte\.probe_oferte_calc_id_fkey; /,
+    'ALTER TABLE public.probe_oferte DROP CONSTRAINT probe_oferte_calc_id_fkey; ALTER TABLE public.probe_oferte ADD CONSTRAINT probe_oferte_calc_id_fkey FOREIGN KEY (calc_id) REFERENCES public.probe_calcule (id) ON DELETE SET NULL DEFERRABLE'],
+  ['cheia pozelor lipsă (r4)', {}, /alta regula\): public\.probe_teren_poze\.probe_teren_poze_calc_id_fkey; /, 'ALTER TABLE public.probe_teren_poze DROP CONSTRAINT probe_teren_poze_calc_id_fkey'],
+  ['cheia operațiilor cu alt nume (r4)', {}, /alta regula\): public\.probe_teren_operatii\.probe_teren_operatii_calc_id_fkey, \+public\.probe_teren_operatii\.zz_op_fk; /,
+    'ALTER TABLE public.probe_teren_operatii DROP CONSTRAINT probe_teren_operatii_calc_id_fkey; ALTER TABLE public.probe_teren_operatii ADD CONSTRAINT zz_op_fk FOREIGN KEY (calc_id) REFERENCES public.probe_calcule (id)'],
+  ['utilajele cu CASCADE (r4)', {}, /alta regula\): public\.probe_exec_utilaje\.probe_exec_utilaje_calc_id_fkey; /,
+    'ALTER TABLE public.probe_exec_utilaje DROP CONSTRAINT probe_exec_utilaje_calc_id_fkey; ALTER TABLE public.probe_exec_utilaje ADD CONSTRAINT probe_exec_utilaje_calc_id_fkey FOREIGN KEY (calc_id) REFERENCES public.probe_calcule (id) ON DELETE CASCADE'],
+  // (r4) verificarea explicită (DEFINER = postgres) trebuie să vadă toate rândurile: postgres fără BYPASSRLS (ca în Supabase) + RLS forțat / alt proprietar = refuz
+  ['jurnalul cu FORCE RLS, postgres fără BYPASSRLS (r4)', {}, /nu sunt citibile integral de postgres \(drept \/ RLS fortat\): probe_log_executie; nimic schimbat$/,
+    'ALTER ROLE postgres NOBYPASSRLS; ALTER TABLE public.probe_log_executie FORCE ROW LEVEL SECURITY'],
+  ['pozele altui proprietar, postgres fără BYPASSRLS (r4)', {}, /nu sunt citibile integral de postgres \(drept \/ RLS fortat\): probe_teren_poze; nimic schimbat$/,
+    'ALTER ROLE postgres NOBYPASSRLS; ALTER TABLE public.probe_teren_poze OWNER TO service_role'],
 ]) {
   const b = await bazaNoua()
   if (pregatire) await b.exec(pregatire)
   const inainte = await stare(b)
   const r = await livreaza(b, MIG, opt)
   ok(!r.ok && motiv.test(r.eroare) && S(inainte) === S(await stare(b)), `${eticheta}: refuz, nimic schimbat (${(r.eroare || 'APLICAT').slice(0, 130)})`)
+  await b.close()
+}
+{
+  // (r4) postgres fără BYPASSRLS (ca în Supabase), tabelele lui fără FORCE: preflight-ul trece, iar verificările de comportament trec. LIMITĂ: în
+  //   PGlite postgres e superuser, deci RLS-ul nu-l oprește oricum; aici se probează doar ramura preflight-ului, citirea reală o vede clona.
+  const b = await bazaNoua()
+  await b.exec('ALTER ROLE postgres NOBYPASSRLS')
+  const r = await livreaza(b, MIG)
+  ok(r.ok, 'postgres NOBYPASSRLS (tabelele lui, fără FORCE): aplicarea trece' + (r.ok ? '' : ': ' + r.eroare))
+  if (r.ok) { const ab = await verifica(b); ok(ab.length === 0, `postgres NOBYPASSRLS: verificările de comportament (${ab.length} abateri${ab.length ? ': ' + ab[0] : ''})`) }
   await b.close()
 }
 {
@@ -846,6 +928,8 @@ const ALTER_FILTRU = linie(MIG, 'ALTER POLICY probe_calc_teren_filtru ON public.
 const TRIGGER = 'CREATE TRIGGER probe_oferta_tronsoane_calc_guard BEFORE INSERT OR UPDATE OF calc_id ON public.probe_oferta_tronsoane\n  FOR EACH ROW EXECUTE FUNCTION public.probe_teren_oferta_guard();\n'
 const BACKFILL_SQL = 'INSERT INTO public.probe_oferta_tronsoane (oferta_id, calc_id, ordine)\nSELECT o.id, o.calc_id, 1 FROM public.probe_oferte o WHERE o.calc_id IS NOT NULL ORDER BY o.id;\n'
 const CONFIG = 'IF NOT FOUND OR v_fluid IS DISTINCT FROM c.tip_fluid OR (v_pmax IS NOT NULL AND c.presiune_bar > v_pmax) THEN'
+const PLASA = "  BEGIN\n    DELETE FROM public.probe_calcule x WHERE x.id = p_calc_id;\n  EXCEPTION WHEN foreign_key_violation THEN\n    RETURN 'pastrat_referit';\n  END;\n"
+const PLASA_SCOASA = '  DELETE FROM public.probe_calcule x WHERE x.id = p_calc_id;\n'
 const MUTANTI = [
   // „fără FOR UPDATE” NU e în listă: într-o singură conexiune PGlite e echivalent (vezi antetul); îl probează coordonatorul pe clonă cu 2 sesiuni
   ['M1 fără CAS pe versiune', [['IF v_ver IS DISTINCT FROM p_versiune THEN', 'IF false THEN']]],
@@ -899,12 +983,27 @@ const MUTANTI = [
   ['M45 fără scoaterea calculelor proprii', [['    PERFORM public.probe_oferta_calc_scos(v_id, v_cid);\n', '    NULL;\n']]],
   ['M46 scoaterea fără verificarea Execuției', [["  IF c.proiect_id IS NOT NULL OR c.tronson_id IS NOT NULL OR c.beneficiar_tip IS NOT NULL OR c.status IS DISTINCT FROM 'planificata' THEN\n    RETURN 'pastrat_executie';",
     "  IF false THEN\n    RETURN 'pastrat_executie';"]]],
-  ['M47 scoaterea fără prinderea cheii străine (salvarea pică)', [["  BEGIN\n    DELETE FROM public.probe_calcule x WHERE x.id = p_calc_id;\n  EXCEPTION WHEN foreign_key_violation THEN\n    RETURN 'pastrat_referit';\n  END;\n",
-    '  DELETE FROM public.probe_calcule x WHERE x.id = p_calc_id;\n']]],
+  // (r4) M47 / M55 / M56: verificarea explicită pe un tabel NO ACTION scoasă ÎMPREUNĂ cu plasa 23503 → salvarea pică (fiecare verificare e cea care
+  //   oprește ștergerea); doar plasa scoasă = echivalent (de neatins: cheile sunt fixate de verificarea schemei, toate referințele verificate explicit)
+  ['M47 scoaterea fără verificarea pozelor și fără plasa 23503 (salvarea pică)', [[PLASA, PLASA_SCOASA],
+    ["IF EXISTS (SELECT 1 FROM public.probe_teren_poze r WHERE r.calc_id = p_calc_id) THEN\n    RETURN 'pastrat_referit';", "IF false THEN\n    RETURN 'pastrat_referit';"]]],
+  ['M55 scoaterea fără verificarea utilajelor și fără plasa 23503', [[PLASA, PLASA_SCOASA],
+    ["IF EXISTS (SELECT 1 FROM public.probe_exec_utilaje r WHERE r.calc_id = p_calc_id) THEN\n    RETURN 'pastrat_referit';", "IF false THEN\n    RETURN 'pastrat_referit';"]]],
+  ['M56 scoaterea fără verificarea operațiilor și fără plasa 23503', [[PLASA, PLASA_SCOASA],
+    ["IF EXISTS (SELECT 1 FROM public.probe_teren_operatii r WHERE r.calc_id = p_calc_id) THEN\n    RETURN 'pastrat_referit';", "IF false THEN\n    RETURN 'pastrat_referit';"]]],
+  // (r4) jurnalul (CASCADE): fără verificarea explicită, calculul se șterge și jurnalul dispare în cascadă (plasa 23503 nu-l prinde)
+  ['M50 scoaterea fără verificarea jurnalului (cascada pierde jurnalul)', [["IF EXISTS (SELECT 1 FROM public.probe_log_executie r WHERE r.calc_id = p_calc_id) THEN\n    RETURN 'pastrat_referit';", "IF false THEN\n    RETURN 'pastrat_referit';"]]],
+  // (r4) oferta veche cu calc_id (SET NULL): fără verificarea „folosit” pe probe_oferte, calculul se șterge și oferta rămâne fără calcul
+  ['M51 scoaterea fără verificarea probe_oferte.calc_id (SET NULL golește oferta veche)', [["  IF EXISTS (SELECT 1 FROM public.probe_oferte o WHERE o.calc_id = p_calc_id)\n     OR EXISTS", "  IF false\n     OR EXISTS"]]],
+  ['M52 scoaterea fără verificarea schemei cheilor străine', [["THEN\n    RETURN 'pastrat_schema';", "AND false THEN\n    RETURN 'pastrat_schema';"]]],
+  ['M53 scoaterea fără verificarea izolării', [["IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN\n    RETURN 'pastrat_izolare';", "IF false THEN\n    RETURN 'pastrat_izolare';"]]],
+  ['M54 lista cheilor din funcție ≠ schema reală (nimic nu se mai șterge)', [["probe_teren_poze_calc_id_fkey=calc_id>id:a:-:nedeferabila' THEN\n    RETURN 'pastrat_schema';", "probe_teren_poze_calc_id_fkey=calc_id>id:c:-:nedeferabila' THEN\n    RETURN 'pastrat_schema';"]]],
   ['M48 scoaterea și a calculelor rămase în listă', [['FOR v_cid IN SELECT k FROM unnest(v_proprii_vechi) k WHERE k <> ALL (v_calc) ORDER BY k LOOP', 'FOR v_cid IN SELECT k FROM unnest(v_proprii_vechi) k ORDER BY k LOOP']]],
   ['M49 funcția de scoatere fără verificarea accesului (apel direct STRAIN)', [["  IF auth.uid() IS NULL OR NOT public.fn_are_acces_ofertare() THEN\n    RAISE EXCEPTION 'probe: scoaterea calculului", "  IF false THEN\n    RAISE EXCEPTION 'probe: scoaterea calculului"]]],
-  // echivalenți, documentați: „scoaterea fără verificarea «folosit»” (plasa = cheia străină → 23503 prins → păstrat), „scoaterea fără calc_propriu în
-  //   WHERE” (RPC-ul trimite doar proprii; apelul direct e oprit de garda de scriere), „fără NOWAIT” (o singură conexiune)
+  // echivalenți, documentați: „scoaterea fără verificarea «folosit» pe probe_oferta_tronsoane” (cheia tronsoanelor e NO ACTION → 23503 prins →
+  //   păstrat), „scoaterea fără calc_propriu în WHERE” (RPC-ul trimite doar proprii; apelul direct e oprit de garda de scriere), „fără NOWAIT” (o singură
+  //   conexiune), (r4) „fără plasa 23503” singură (vezi M47), „fără verificarea etapelor” (cheia etapelor e pe (id, proiect_id): un calcul propriu, cu
+  //   proiect_id NULL, nu poate fi referit — și un calcul cu proiect e deja păstrat ca „Execuție”)
 ]
 for (const [nume, inl] of MUTANTI) {
   let ab
@@ -952,6 +1051,8 @@ for (const [nume, inl, re] of [
   ['S30 garda de scriere executabilă de authenticated', [['REVOKE ALL ON FUNCTION public.probe_oferta_tronsoane_scriere_guard() FROM PUBLIC, anon, authenticated, service_role;', 'GRANT EXECUTE ON FUNCTION public.probe_oferta_tronsoane_scriere_guard() TO authenticated;']],
     /functiile noi: public\.probe_oferta_tronsoane_scriere_guard\(\) \(drepturi\)$/],
   ['S31 calc_propriu fără NOT NULL', [['  calc_propriu boolean NOT NULL DEFAULT false,\n', '  calc_propriu boolean DEFAULT false,\n']], /postconditie: coloanele probe_oferta_tronsoane/],
+  ['S32 o cheie străină nouă spre probe_calcule creată de migrare (r4)', [['-- ─── 6. Postcondiții', 'CREATE TABLE public.zz_extra (c bigint REFERENCES public.probe_calcule (id));\n-- ─── 6. Postcondiții']],
+    /postconditie: cheile straine spre probe_calcule \(altele decat cele 6 verificate \+ cheia tronsoanelor\)$/],
   ['S18 fără UNIQUE pe ordine', [['  CONSTRAINT probe_oferta_tronsoane_ordine_uq UNIQUE (oferta_id, ordine)\n', '  CONSTRAINT probe_oferta_tronsoane_ordine_uq CHECK (ordine > 0)\n']], /postconditie: constrangerile probe_oferta_tronsoane: probe_oferta_tronsoane_ordine_uq$/],
   ['S19 FK pe ofertă fără CASCADE', [['REFERENCES public.probe_oferte (id) ON DELETE CASCADE,', 'REFERENCES public.probe_oferte (id),']], /postconditie: constrangerile probe_oferta_tronsoane: probe_oferta_tronsoane_oferta_id_fkey$/],
 ]) {
@@ -991,6 +1092,8 @@ const SCEN = {
   revTriggerVersiune: cu('ALTER TABLE public.probe_oferte DISABLE TRIGGER probe_oferte_versiune', true),
   revScos: cu('CREATE FUNCTION public.zz_s() RETURNS text LANGUAGE sql AS $f$ SELECT public.probe_oferta_calc_scos(1, 1) $f$', true),
   cascada: cu('CREATE TABLE public.zz_cascada (c bigint REFERENCES public.probe_calcule (id) ON DELETE CASCADE)'),
+  jurnalNoAction: cu('ALTER TABLE public.probe_log_executie DROP CONSTRAINT probe_log_executie_calc_id_fkey; ALTER TABLE public.probe_log_executie ADD CONSTRAINT probe_log_executie_calc_id_fkey FOREIGN KEY (calc_id) REFERENCES public.probe_calcule (id)'),
+  forceRls: cu('ALTER ROLE postgres NOBYPASSRLS; ALTER TABLE public.probe_log_executie FORCE ROW LEVEL SECURITY'),
   revTrigger: cu('ALTER TABLE public.probe_oferta_tronsoane DISABLE TRIGGER probe_oferta_tronsoane_calc_guard', true),
   revFunctie: cu('CREATE FUNCTION public.zz_f() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT count(*) FROM public.probe_oferta_tronsoane $f$', true),
   revPolitica: cu('CREATE POLICY zz_toti ON public.probe_oferta_tronsoane FOR SELECT TO authenticated USING (true)', true),
@@ -1017,7 +1120,10 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R9 revenire: fără dependența textuală pe funcția de scoatere (r2)', 'rev', [["\n                        OR p.prosrc ~ '[[:<:]]probe_oferta_calc_scos[[:>:]]')", ')']], 'revScos'],
   ['R10 revenire: fără dependențele coloanei versiune (r2)', 'rev', [["                   AND NOT (d.classid = 'pg_attrdef'::regclass)) THEN", "                   AND NOT (d.classid = 'pg_attrdef'::regclass) AND false) THEN"]], 'revVedereVersiune'],
   ['R11 revenire: fără starea trigger-ului versiunii (r2)', 'rev', [["tg.tgfoid = to_regprocedure('public.probe_oferte_versiune()') AND tg.tgtype = 23\n                      AND tg.tgenabled = 'O'", "tg.tgfoid = to_regprocedure('public.probe_oferte_versiune()') AND tg.tgtype = 23\n                      AND true"]], 'revTriggerVersiune'],
-  ['P10 migrare: fără verificarea cheilor străine spre probe_calcule (r2)', 'mig', [["  IF v_rau IS NOT NULL THEN\n    RAISE EXCEPTION '20270118a: chei straine spre probe_calcule", "  IF false THEN\n    RAISE EXCEPTION '20270118a: chei straine spre probe_calcule"]], 'cascada'],
+  ['P10 migrare: fără verificarea cheilor străine spre probe_calcule (r2/r4)', 'mig', [["  IF v_rau IS NOT NULL THEN\n    RAISE EXCEPTION '20270118a: cheile straine spre probe_calcule", "  IF false THEN\n    RAISE EXCEPTION '20270118a: cheile straine spre probe_calcule"]], 'cascada'],
+  ['P11 migrare: cheile comparate doar pe nume, nu și pe regulă (r4)', 'mig', [["   WHERE a.nume IS NULL OR c.nume IS NULL OR a.def IS DISTINCT FROM c.def;\n  IF v_rau IS NOT NULL THEN\n    RAISE EXCEPTION '20270118a: cheile",
+    "   WHERE a.nume IS NULL OR c.nume IS NULL;\n  IF v_rau IS NOT NULL THEN\n    RAISE EXCEPTION '20270118a: cheile"]], 'jurnalNoAction'],
+  ['P12 migrare: fără verificarea citirii integrale de către postgres (r4)', 'mig', [["  IF v_rau IS NOT NULL THEN\n    RAISE EXCEPTION '20270118a: tabelele care refera probe_calcule", "  IF false THEN\n    RAISE EXCEPTION '20270118a: tabelele care refera probe_calcule"]], 'forceRls'],
   ['R8 revenire: fără verificarea politicilor', 'rev', [["  IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270118a revenire: politicile nu sunt cele din 20270118a: %', v_rau; END IF;\n", '']], 'revPolitica'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV

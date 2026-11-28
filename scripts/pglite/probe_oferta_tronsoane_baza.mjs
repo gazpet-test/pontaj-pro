@@ -1,7 +1,7 @@
 // Baza PGlite pentru proba migrării 20270118a (TKT-2026-0349): schema falsă supabase/tests/20270118a_probe_oferta_tronsoane_schelet.sql + obiectele
 // REALE, extrase textual din migrările lor (nu rescrise de mână, L25): fn_are_acces_ofertare() din 20260912, politicile probe_oferte din 20261004b,
-// probe_teren_drept / probe_teren_referinta_exista / probe_teren_oferta_guard (+ trigger-ul pe probe_oferte) / probe_teren_protejeaza (+ trigger-ul pe
-// probe_calcule), cele 5 politici probe_calc_teren_* și blocul de drepturi $pt_acl_20261114a$ din 20261114a. Folosit de
+// probe_teren_drept / probe_teren_referinta_exista / probe_teren_oferta_guard (+ trigger-ul pe probe_oferte) / probe_teren_protejeaza (+ triggerele pe
+// probe_calcule și, r4, pe probe_log_executie), cele 5 politici probe_calc_teren_* și blocul de drepturi $pt_acl_20261114a$ din 20261114a. Folosit de
 // scripts/pglite/test_probe_oferta_tronsoane_local.mjs (și de nimic altceva). NU atinge nicio bază reală.
 import { readFileSync } from 'node:fs'
 import { dirname, resolve, join } from 'node:path'
@@ -42,6 +42,8 @@ export function obiecteReale() {
     felie(m1114, 'CREATE TRIGGER probe_oferte_teren_guard ', 'EXECUTE FUNCTION public.probe_teren_oferta_guard();'),
     felie(m1114, 'CREATE FUNCTION public.probe_teren_protejeaza()', 'END $pt_protejeaza_20261114a$;'),
     linie(m1114, 'CREATE TRIGGER probe_calc_teren_guard '),
+    // (r4) garda jurnalului (append-only, doar ca proprietarul lui probe_teren_scrie = postgres): cascada din funcția DEFINER ar trece de ea
+    linie(m1114, 'CREATE TRIGGER probe_log_teren_guard '),
     ...['citire', 'filtru', 'insert', 'update', 'delete'].map(s => linie(m1114, `CREATE POLICY probe_calc_teren_${s} ON public.probe_calcule `)),
     felie(m1114, 'DO $pt_acl_20261114a$', 'END $pt_acl_20261114a$;'),
   ].join('\n')

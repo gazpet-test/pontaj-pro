@@ -9,7 +9,8 @@
 --   t_cas      (r2) editarea cu versiunea citita (ordinea inversata) trece si creste versiunea; a doua „fereastra” cu versiunea veche = 40001;
 --              editarea fara versiune = 22023; nimic schimbat la refuz; UPDATE direct (ecranul vechi) creste versiunea, cea trimisa e ignorata;
 --   t_garda    (r2) INSERT / UPDATE / DELETE direct pe tronsoane ca utilizator Ofertare = 42501, nimic scris;
---   t_scos     (r2) calculul PROPRIU scos din oferta = sters; calculul ales (nepropriu) scos = pastrat;
+--   t_scos     (r2) calculul PROPRIU scos din oferta = sters; calculul ales (nepropriu) scos = pastrat; (r4) calculul propriu referit doar de
+--              probe_log_executie (ON DELETE CASCADE) scos = pastrat, jurnalul neatins;
 --   t_refuz    0 tronsoane / cheie necunoscuta in antet / acelasi calcul de doua ori / presiune peste maxim / alt fluid = 22023, nimic scris;
 --   t_drepturi un cont fara Ofertare = 42501, nimic scris;
 --   t_citire   un calcul de tronson 2 pornit in teren ramane vizibil contului Ofertare prin legatura; tabelul tronsoanelor se citeste;
@@ -208,6 +209,18 @@ BEGIN
   IF pg_temp.rd_tr(v) IS DISTINCT FROM ARRAY[v_c[1]] OR EXISTS (SELECT 1 FROM public.probe_calcule WHERE id = v_c[2])
      OR NOT EXISTS (SELECT 1 FROM public.probe_calcule WHERE id = k) THEN
     RAISE EXCEPTION 't_scos FAIL: propriul scos % (asteptat sters), alesul % (asteptat pastrat)', v_c[2], k;
+  END IF;
+  -- (r4) un calcul propriu referit DOAR de jurnalul de execuție (cheia lui e ON DELETE CASCADE): scos din ofertă = PĂSTRAT, jurnalul neatins.
+  --   Rândul de jurnal se scrie ca postgres (= proprietarul lui probe_teren_scrie, ca garda jurnalului), cu coloanele INSERT-ului din probe_teren_scrie.
+  v := pg_temp.rd_salv('of', NULL, pg_temp.rd_antet('DRY-20270118a-S2'),
+         jsonb_build_array(jsonb_build_object('calc_nou', pg_temp.rd_calc(90)), jsonb_build_object('calc_nou', pg_temp.rd_calc(95))), NULL);
+  v_c := pg_temp.rd_tr(v);
+  INSERT INTO public.probe_log_executie (calc_id, ora_citire, presiune_citita_bar, intarziata, cheie, creat_de, operator_id, observatii)
+    VALUES (v_c[2], now(), 1, false, 'DRY-20270118a-' || v_c[2], pg_temp.rd_u('of'), pg_temp.rd_u('of'), 'DRY 20270118a') RETURNING id INTO k;
+  PERFORM pg_temp.rd_salv('of', v, pg_temp.rd_antet('DRY-20270118a-S2'), jsonb_build_array(jsonb_build_object('calc_id', v_c[1])), pg_temp.rd_ver(v));
+  IF pg_temp.rd_tr(v) IS DISTINCT FROM ARRAY[v_c[1]] OR NOT EXISTS (SELECT 1 FROM public.probe_calcule WHERE id = v_c[2])
+     OR NOT EXISTS (SELECT 1 FROM public.probe_log_executie WHERE id = k AND calc_id = v_c[2]) THEN
+    RAISE EXCEPTION 't_scos FAIL: calculul % referit doar de jurnal (asteptat pastrat, jurnalul % neatins)', v_c[2], k;
   END IF;
   RAISE NOTICE 'DRY 20270118a t_scos OK';
 END $t$;
