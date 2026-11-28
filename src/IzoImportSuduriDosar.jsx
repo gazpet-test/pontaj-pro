@@ -38,7 +38,14 @@ export async function citesteFisierXlsx(f) {
   const foi = wb.SheetNames.map(nume => ({ nume, rows: XLSX.utils.sheet_to_json(wb.Sheets[nume], { header: 1, raw: true, defval: null }) }))
   return { fisier_sha256, citire: citesteWorkbook({ fisier: f.name, foi }) }
 }
-const uuid = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `imp-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`)
+// cheia per intenție: UUID v4 (crypto.randomUUID sau, fără el, getRandomValues în același format — contractul acceptă ^[A-Za-z0-9_.:-]{3,80}$)
+const uuid = () => {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
+  const b = new Uint8Array(16); (globalThis.crypto?.getRandomValues ? globalThis.crypto.getRandomValues(b) : b.forEach((_, i) => { b[i] = Math.floor(Math.random() * 256) }))
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
 
 export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTronsonId, citesteFisier = citesteFisierXlsx }) {
   const [tronsonId, setTronsonId] = useState(initialTronsonId || tronsoane?.[0]?.id || null)
@@ -50,11 +57,17 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
   const [motiv, setMotiv] = useState('')
   const [aplicare, setAplicare] = useState({ incarc: false, eroare: null, rezultat: null, necunoscut: false })
   const cheie = useRef(null)                           // cheia per intenție (L04 / L05): aceeași la retry, nouă după un rezultat cert
-  const gen = useRef(0)                                // generația cererilor asincrone (L24)
+  const cerere = useRef(null)                          // ARGUMENTELE primei aplicări (cheie, tronson, payload, motiv, amprentă): retry-ul le retrimite identic
+  const gen = useRef(0)                                // generația cererilor către server (plan / aplicare) (L24)
+  const genFisier = useRef(0)                          // generația citirii fișierului (separată: schimbarea tronsonului nu pierde fișierul în curs de citire)
   const tronson = useMemo(() => (tronsoane || []).find(t => t.id === tronsonId) || null, [tronsoane, tronsonId])
   const local = useMemo(() => (fisier ? previzualizeazaLocal(fisier.citire, { tronsonCod: tronson?.cod }) : null), [fisier, tronson])
+  // cât o aplicare e în curs sau cu rezultat NECUNOSCUT, cererea nu se abandonează: fără alt fișier, alt tronson, altă previzualizare (L04 / L05)
+  const blocat = aplicare.incarc || aplicare.necunoscut
 
   useEffect(() => { if (!tronsonId && tronsoane?.length) setTronsonId(tronsoane[0].id) }, [tronsoane, tronsonId])
+  // demontare: răspunsurile care mai vin nu mai ating nimic (L24)
+  useEffect(() => () => { gen.current++; genFisier.current++ }, [])
   // dreptul de scriere (owner sau MP): aceeași funcție ca serverul (fn_sud_drept 'scriere'); eroare ≠ „n-ai drept” (L18)
   useEffect(() => {
     if (!proiectId) return
@@ -68,54 +81,65 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
     return () => { viu = false }
   }, [proiectId])
   // alt tronson / proiect: planul serverului și aplicarea nu mai sunt valabile (L24); fișierul citit rămâne (se previzualizează local pe tronsonul nou)
-  useEffect(() => { gen.current++; setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare({ incarc: false, eroare: null, rezultat: null, necunoscut: false }); cheie.current = null }, [tronsonId, proiectId])
+  const APLICARE_GOALA = { incarc: false, eroare: null, rezultat: null, necunoscut: false }
+  useEffect(() => { gen.current++; setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null }, [tronsonId, proiectId])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const alegeFisier = async f => {
-    if (!f) return
-    const g = ++gen.current
-    setCitind(true); setFisier(null); setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare({ incarc: false, eroare: null, rezultat: null, necunoscut: false }); cheie.current = null
+    if (!f || blocat) return
+    const g = ++genFisier.current
+    gen.current++
+    setCitind(true); setFisier(null); setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null
     try {
       const { fisier_sha256, citire } = await citesteFisier(f)
-      if (g !== gen.current) return
+      if (g !== genFisier.current) return
       setFisier({ nume: f.name, sha256: fisier_sha256, citire })
     } catch (e) {
-      if (g !== gen.current) return
+      if (g !== genFisier.current) return
       setFisier({ nume: f.name, sha256: null, citire: { necunoscuta: true, probleme: [`fișierul nu s-a putut citi: ${e?.message || e}`], randuri: [], sarite: [] } })
-    } finally { if (g === gen.current) setCitind(false) }
+    } finally { if (g === genFisier.current) setCitind(false) }
   }
   const payload = () => construiestePayload(fisier.citire, { fisierSha256: fisier.sha256 })
   const previzualizeaza = async () => {
-    if (!fisier || !local?.aplicabil || !tronsonId) return
+    if (!fisier || !local?.aplicabil || !tronsonId || blocat) return
     const g = ++gen.current
-    setPlanStare({ incarc: true, eroare: null }); setPlan(null); setAplicare({ incarc: false, eroare: null, rezultat: null, necunoscut: false })
+    setPlanStare({ incarc: true, eroare: null }); setPlan(null); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null
     try {
       const { data, error, status } = await supabase.rpc('fn_izo_dosar_plan', { p_proiect: proiectId, p_tronson: tronsonId, p_payload: payload() })
       if (g !== gen.current) return
       if (error) { setPlanStare({ incarc: false, eroare: mapeazaEroareDosar(error, status).mesaj }); return }
-      if (!planAreForma(data)) { setPlanStare({ incarc: false, eroare: 'Răspunsul serverului nu are forma așteptată (lipsește amprenta previzualizării).' }); return }
+      if (!planAreForma(data)) { setPlanStare({ incarc: false, eroare: 'Răspunsul serverului nu are forma așteptată (amprenta previzualizării, numărătorile, listele). Nimic de aplicat.' }); return }
       cheie.current = uuid()   // intenție nouă: planul acesta (cu amprenta lui), cu această cheie
       setPlan(data); setPlanStare({ incarc: false, eroare: null })
     } catch (e) { if (g === gen.current) setPlanStare({ incarc: false, eroare: e?.message || String(e) }) }
   }
   const aplica = async () => {
-    if (!plan?.aplicabil || !drept.scriere || motiv.trim().length < 3 || !cheie.current) return
-    const n = plan.numar || {}
-    if (!window.confirm(`Aplici importul pe ${tronson?.cod || 'tronson'}: ${n.adaugate ?? 0} suduri noi, ${n.modificate ?? 0} modificate, ${n.disparute ?? 0} dispărute (se anulează). Sudurile de teren nu sunt atinse. Continui?`)) return
+    if (!plan?.aplicabil || !drept.scriere || aplicare.incarc || aplicare.rezultat) return
+    // prima aplicare îngheață TOATE argumentele cererii (L04): retry-ul după necunoscut le retrimite identic, oricât s-ar fi schimbat ecranul între timp
+    if (!cerere.current) {
+      if (!cheie.current || motiv.trim().length < 3) return
+      const n = plan.numar
+      if (!window.confirm(`Aplici importul pe ${tronson?.cod || 'tronson'}: ${n.adaugate} suduri noi, ${n.modificate} modificate, ${n.disparute} dispărute (se anulează). Sudurile de teren nu sunt atinse. Continui?`)) return
+      cerere.current = { p_proiect: proiectId, p_tronson: tronsonId, p_import_id: cheie.current, p_payload: payload(), p_motiv: motiv.trim(), p_amprenta: plan.amprenta }
+    }
     const g = gen.current
     setAplicare(a => ({ ...a, incarc: true, eroare: null }))
     try {
-      const { data, error, status } = await supabase.rpc('fn_izo_dosar_aplica', { p_proiect: proiectId, p_tronson: tronsonId, p_import_id: cheie.current, p_payload: payload(), p_motiv: motiv.trim(), p_amprenta: plan.amprenta })
+      const { data, error, status } = await supabase.rpc('fn_izo_dosar_aplica', cerere.current)
       if (g !== gen.current) return
       if (error) {
         const m = mapeazaEroareDosar(error, status)
-        // necunoscut (rețea / 5xx): cheia rămâne, butonul devine „Reîncearcă” cu ACEEAȘI cheie (idempotentă pe server); 4xx cert = cheie consumată
-        if (m.tip !== 'necunoscut') cheie.current = null
-        // confirmarea veche (40001): planul afișat nu mai descrie starea; se scoate, cu mesajul la previzualizare, ca utilizatorul să ceară altul (cheie nouă)
-        if (m.tip === 'concurenta') { setPlan(null); setPlanStare({ incarc: false, eroare: m.mesaj }); setAplicare({ incarc: false, eroare: null, rezultat: null, necunoscut: false }); return }
-        setAplicare({ incarc: false, eroare: m.mesaj, rezultat: null, necunoscut: m.tip === 'necunoscut' })
+        if (m.tip === 'necunoscut') {
+          // răspunsul n-a ajuns: cererea rămâne înghețată, butonul devine „Reîncearcă” (serverul întoarce rezultatul anterior la aceeași cerere)
+          setAplicare({ incarc: false, eroare: m.mesaj, rezultat: null, necunoscut: true })
+          return
+        }
+        // refuz CERT (40001 confirmare veche, 22023, 42501, 23505 …): cererea e consumată, planul afișat nu mai e o bază de aplicare →
+        // se scoate, cu mesajul la previzualizare; utilizatorul cere un plan nou (cheie nouă, amprentă nouă), corectând între timp ce e de corectat
+        cheie.current = null; cerere.current = null
+        setPlan(null); setPlanStare({ incarc: false, eroare: m.mesaj }); setAplicare(APLICARE_GOALA)
         return
       }
-      cheie.current = null
+      cheie.current = null; cerere.current = null
       setAplicare({ incarc: false, eroare: null, rezultat: data, necunoscut: false })
     } catch (e) { if (g === gen.current) setAplicare({ incarc: false, eroare: e?.message || String(e), rezultat: null, necunoscut: true }) }
   }
@@ -128,12 +152,12 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
       <div style={S.card}>
         <div style={{ display:'flex', gap:12, flexWrap:'wrap', alignItems:'center' }}>
           <label style={{ fontSize:13, color:G.muted }}>Tronson
-            <select value={tronsonId ?? ''} onChange={e => setTronsonId(Number(e.target.value) || null)} style={{ ...S.input, marginLeft:8 }} data-testid="dosar-tronson">
+            <select value={tronsonId ?? ''} onChange={e => setTronsonId(Number(e.target.value) || null)} disabled={blocat} style={{ ...S.input, marginLeft:8 }} data-testid="dosar-tronson">
               {(tronsoane || []).map(t => <option key={t.id} value={t.id}>{t.cod}{t.denumire ? ` · ${t.denumire}` : ''}</option>)}
             </select>
           </label>
           <label style={{ fontSize:13, color:G.muted }}>Fișier (.xlsx)
-            <input type="file" accept=".xlsx,.xlsm,.xls" onChange={e => alegeFisier(e.target.files?.[0])} style={{ ...S.input, marginLeft:8 }} data-testid="dosar-fisier" />
+            <input type="file" accept=".xlsx,.xlsm,.xls" onChange={e => alegeFisier(e.target.files?.[0])} disabled={blocat} style={{ ...S.input, marginLeft:8 }} data-testid="dosar-fisier" />
           </label>
           {citind && <span style={{ fontSize:12, color:G.muted }}>Se citește…</span>}
         </div>
@@ -149,10 +173,10 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             <Badge c={local.aplicabil ? G.green : G.red}>{local.aplicabil ? 'poate merge la server' : `${local.blocante.length} blocante`}</Badge>
           </div>
           {local.blocante.map((b, i) => <Mesaj key={i}>⛔ {b.cod}{b.rand ? ` (rândul ${b.rand})` : ''}: {b.detaliu}</Mesaj>)}
-          {local.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{local.avertismente.length} avertismente locale</summary>
-            {local.avertismente.slice(0, 200).map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.rand ? ` (rândul ${a.rand})` : ''}: {a.detaliu}</Mesaj>)}</details>}
+          {local.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{local.avertismente.length} avertismente locale (toate)</summary>
+            <div style={{ maxHeight:260, overflow:'auto' }}>{local.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.rand ? ` (rândul ${a.rand})` : ''}: {a.detaliu}</Mesaj>)}</div></details>}
           <div style={{ marginTop:10 }}>
-            <button style={{ ...S.btnS, opacity: local.aplicabil && !planStare.incarc ? 1 : .5 }} disabled={!local.aplicabil || planStare.incarc} onClick={previzualizeaza} data-testid="dosar-previzualizeaza">
+            <button style={{ ...S.btnS, opacity: local.aplicabil && !planStare.incarc && !blocat ? 1 : .5 }} disabled={!local.aplicabil || planStare.incarc || blocat} onClick={previzualizeaza} data-testid="dosar-previzualizeaza">
               {planStare.incarc ? 'Se verifică pe server…' : '2. Previzualizează pe server'}
             </button>
           </div>
@@ -169,8 +193,8 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             <Badge c={plan.aplicabil ? G.green : G.red}>{plan.aplicabil ? 'aplicabil' : `${plan.numar.blocante} blocante`}</Badge>
           </div>
           {(plan.blocante || []).map((b, i) => <Mesaj key={i}>⛔ {b.cod}{b.rand ? ` (rândul ${b.rand})` : ''}: {b.detaliu}</Mesaj>)}
-          {(plan.avertismente || []).length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente ale serverului (codul din pachet diferit, racorduri, serii ambigue)</summary>
-            {plan.avertismente.slice(0, 200).map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.rand ? ` (rândul ${a.rand})` : ''}: {a.detaliu}</Mesaj>)}</details>}
+          {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente ale serverului (codul din pachet diferit, racorduri, serii ambigue) — toate</summary>
+            <div style={{ maxHeight:260, overflow:'auto' }}>{plan.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.rand ? ` (rândul ${a.rand})` : ''}: {a.detaliu}</Mesaj>)}</div></details>}
           {(plan.disparute || []).length > 0 && <Mesaj c={G.red}>Dispar din schemă (vor fi anulate, cu istoric): {plan.disparute.map(d => d.cheie).join(', ')}</Mesaj>}
           <div style={{ overflow:'auto', maxHeight:420, marginTop:10, border:`1px solid ${G.border2}`, borderRadius:8 }}>
             <table style={{ width:'100%', borderCollapse:'collapse' }}>
@@ -188,11 +212,12 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             {plan.randuri.length > MAX_AFISATE && <div style={{ padding:8, fontSize:12, color:G.muted }}>… încă {plan.randuri.length - MAX_AFISATE} rânduri (toate intră în import).</div>}
           </div>
           <div style={{ display:'flex', gap:10, alignItems:'center', marginTop:12, flexWrap:'wrap' }}>
-            <input value={motiv} onChange={e => setMotiv(e.target.value)} placeholder="Motivul importului (ex. schema la zi rev.2) — obligatoriu" style={{ ...S.input, minWidth:320 }} data-testid="dosar-motiv" maxLength={500} />
-            <button style={{ ...S.btnP, opacity: plan.aplicabil && drept.scriere && motiv.trim().length >= 3 && !aplicare.incarc && !aplicare.rezultat ? 1 : .5 }}
-              disabled={!plan.aplicabil || !drept.scriere || motiv.trim().length < 3 || aplicare.incarc || !!aplicare.rezultat} onClick={aplica} data-testid="dosar-aplica">
-              {aplicare.incarc ? 'Se aplică…' : (aplicare.necunoscut ? '3. Reîncearcă (aceeași cheie)' : '3. Aplică importul')}
+            <input value={cerere.current ? cerere.current.p_motiv : motiv} onChange={e => setMotiv(e.target.value)} disabled={blocat} placeholder="Motivul importului (ex. schema la zi rev.2) — obligatoriu" style={{ ...S.input, minWidth:320 }} data-testid="dosar-motiv" maxLength={500} />
+            <button style={{ ...S.btnP, opacity: plan.aplicabil && drept.scriere && (aplicare.necunoscut || (motiv.trim().length >= 3 && !!cheie.current)) && !aplicare.incarc && !aplicare.rezultat ? 1 : .5 }}
+              disabled={!plan.aplicabil || !drept.scriere || !(aplicare.necunoscut || (motiv.trim().length >= 3 && !!cheie.current)) || aplicare.incarc || !!aplicare.rezultat} onClick={aplica} data-testid="dosar-aplica">
+              {aplicare.incarc ? 'Se aplică…' : (aplicare.necunoscut ? '3. Reîncearcă (aceeași cerere)' : '3. Aplică importul')}
             </button>
+            {aplicare.necunoscut && <span style={{ fontSize:12, color:G.yellow }}>Cererea rămâne aceeași (cheie, fișier, motiv, previzualizare) până primim un răspuns cert; fișierul, tronsonul și previzualizarea sunt blocate.</span>}
           </div>
           <Mesaj>{aplicare.eroare}</Mesaj>
           {aplicare.rezultat && (

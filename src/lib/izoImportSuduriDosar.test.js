@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   eticheta, tronsonDinText, tronsonDinNumeFisier, kmDinText, recunoasteFoaie, citesteCentralizatorIntern, citesteCentralizatorDwg, citesteWorkbook,
-  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, MAX_RANDURI,
+  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, numar2, MAX_RANDURI,
 } from './izoImportSuduriDosar.js'
 
 const SHA = 'a'.repeat(64)
@@ -25,10 +25,22 @@ describe('celulele', () => {
     expect(eticheta('SERIE\r\nUNICĂ DE\r\nIDENTIFICARE')).toBe('serieunicadeidentificare')
     expect(eticheta('ȘARJĂ')).toBe('sarja'); expect(eticheta('POZ. KM')).toBe('pozkm'); expect(eticheta('Lungime teava             ')).toBe('lungimeteava')
   })
-  it('tronsonul din text', () => {
+  it('tronsonul din text: token întreg și unic; două tronsoane = ambiguu, nu „primul”', () => {
     expect(tronsonDinText('Situatie teava montata/suduri pe schema izometrica - Tronson 1 Lot 1 Prunisor - Jupa')).toBe(1)
     expect(tronsonDinText('TRONSON 11')).toBe(11); expect(tronsonDinText('T1')).toBe(1); expect(tronsonDinText('TR2')).toBe(2)
-    expect(tronsonDinText('Lot 1')).toBe(null); expect(tronsonDinText('')).toBe(null); expect(tronsonDinText(0)).toBe(null)
+    expect(tronsonDinText('TR 1 FOD')).toBe(1); expect(tronsonDinText('_Tr.1 COMPLET')).toBe(1); expect(tronsonDinText('Tronsonul nr. 3')).toBe(3)
+    expect(tronsonDinText('Lot 1')).toBe(null); expect(tronsonDinText('')).toBe(null); expect(tronsonDinText(0)).toBe(null); expect(tronsonDinText('  ')).toBe(null)
+    // tokenul nu e întreg: nu dau tronsonul 1
+    expect(tronsonDinText('Tronson 1A')).toBe(null); expect(tronsonDinText('Tronson 1.5')).toBe(null); expect(tronsonDinText('T1S108')).toBe(null); expect(tronsonDinText('CTG1')).toBe(null)
+    // două tronsoane în același text = ambiguu (obiect), nu 1
+    expect(tronsonDinText('Tronson 1 / Tronson 2')).toEqual({ invalid: 'Tronson 1 / Tronson 2', tronsoane: [1, 2] })
+    expect(tronsonDinText('Tronson 2 si tronson 2')).toBe(2)
+  })
+  it('lungimea (numar2): număr sau text RO / EN cu cel mult 2 zecimale; altceva = necitit, fără rotunjire / coerciție', () => {
+    expect(numar2(12.37)).toBe(12.37); expect(numar2('12,37')).toBe(12.37); expect(numar2('12.3')).toBe(12.3); expect(numar2('12')).toBe(12); expect(numar2(' 9,03 ')).toBe(9.03)
+    expect(numar2(null)).toBe(null); expect(numar2('')).toBe(null); expect(numar2(' ')).toBe(null); expect(numar2(0)).toBe(null); expect(numar2('0')).toBe(null); expect(numar2('0.00')).toBe(null)
+    expect(numar2(12.345)).toEqual({ invalid: '12.345' }); expect(numar2('12,345')).toEqual({ invalid: '12,345' }); expect(numar2('0x10')).toEqual({ invalid: '0x10' })
+    expect(numar2('12 34')).toEqual({ invalid: '12 34' }); expect(numar2(-1)).toEqual({ invalid: '-1' }); expect(numar2('12,3x')).toEqual({ invalid: '12,3x' }); expect(numar2('1e3')).toEqual({ invalid: '1e3' })
   })
   it('km din POZ. KM: a+bbb.cc, a+bbb, aKm+bbM, număr; 0 / gol = necunoscut; altceva = necitit', () => {
     expect(kmDinText('0+048.97')).toBe(48.97); expect(kmDinText('0+048,97')).toBe(48.97); expect(kmDinText('45+012')).toBe(45012)
@@ -62,6 +74,23 @@ describe('foaia Centralizator (schema internă)', () => {
     expect(recunoasteFoaie([['altceva'], ['x', 'y']])).toBe(null)
     expect(citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: [['a']] }).necunoscuta).toBe(true)
   })
+  it('antet cu două coloane „Indicativ sudura” = ambiguu: nu se alege prima, fișierul nu se citește (problemă → blocant)', () => {
+    const rows = [['Tronson 1'], [], ['Indicativ sudura', 'Serie unica', 'Sarja', 'Lungime', 'Poanson', 'Indicativ sudura actual'], [], ['T1S1', 'S1', 'A', 12, 'P', 'T1S101']]
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows })
+    expect(c.randuri).toEqual([]); expect(c.probleme).toEqual(['antet ambiguu: indicativ (coloanele 1, 6) — fișierul nu se citește'])
+    expect(previzualizeazaLocal(c, { tronsonCod: 'T1' }).blocante.map(b => b.cod)).toEqual(['fisier', 'tronson_fisier_lipsa'])
+  })
+  it('titlul cu două tronsoane („Tronson 1 / Tronson 2”) = problemă, fără tronson_text', () => {
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12]], 'Schema - Tronson 1 / Tronson 2') })
+    expect(c.tronson_text).toBe(null); expect(c.probleme).toEqual(['titlul foii numește mai multe tronsoane: T1, T2'])
+    const c2 = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: [['Tronson 1'], ['Lot 2 - Tronson 2'], ['Indicativ sudura', 'Serie unica', 'Sarja', 'Lungime', 'Poanson'], ['T1S1', 'S1', 'A', 12]] })
+    expect(c2.tronson_text).toBe(null); expect(c2.probleme).toEqual(['titlul foii numește mai multe tronsoane: T1, T2'])
+  })
+  it('lungimea cu 3 zecimale e necitită (blocant la previzualizare), nu rotunjită', () => {
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12.345], ['T1S2', 'S2', 'A', '12,345']]) })
+    expect(c.randuri.map(r => r.lungime_m)).toEqual([{ invalid: '12.345' }, { invalid: '12,345' }])
+    expect(previzualizeazaLocal(c, { tronsonCod: 'T1' }).blocante.map(b => b.cod + '@' + b.rand)).toEqual(['lungime_necitita@5', 'lungime_necitita@6'])
+  })
 })
 
 describe('centralizatorul DWG (format beneficiar)', () => {
@@ -77,8 +106,16 @@ describe('centralizatorul DWG (format beneficiar)', () => {
     expect(c.randuri.map(r => [r.rand, r.indicativ, r.serie, r.sarja, r.lungime_m, r.km_m])).toEqual([
       [14, 'T1S108', '254CA00001', 'SA00001', 12.37, 48.97], [15, 'T1S107', '254CA00002', 'SA00001', 12.33, 61.36],
       [16, 'T3S1', null, null, null, null], [17, 'T1S105', '254CA00004', 'SA00002', 12.3, null]])
-    // rândul cu serie dar fără indicativ e raportat; rândurile cu 0 peste tot sunt rândurile goale ale formularului
-    expect(c.sarite).toEqual([{ rand: 18, motiv: 'fără indicativ', serie: '254CA00009', sarja: 'SA00002', lungime: 12.3 }])
+    // rândul de total și rândul cu serie dar fără indicativ sunt raportate (nu dispar tăcut); rândurile cu 0 peste tot sunt rândurile goale ale formularului
+    expect(c.sarite).toEqual([{ rand: 13, motiv: 'rând de total', cant: 1972.43 }, { rand: 18, motiv: 'fără indicativ', serie: '254CA00009', sarja: 'SA00002', lungime: 12.3 }])
+  })
+  it('un rând cu indicativ se citește oricare ar fi POZ.-ul lui (și „TOTAL …”); TRONSON cu valoare necitită = problemă, fără tronson din numele fișierului', () => {
+    const c = citesteCentralizatorDwg({ fisier: 'lansare tronson 3.xlsx', foaie: 'y', rows: dwg([rd('TOTAL 1', 'S1', 'A', 12, 'T3', '0+001', 'T3S1'), rd(2, 'S2', 'A', 12, 'gresit', 0, 'T3S2')]) })
+    expect(c.randuri.map(r => r.indicativ)).toEqual(['T3S1', 'T3S2'])
+    expect(c.tronson_text).toBe(null); expect(c.probleme).toEqual(['coloana TRONSON are valori necitite: gresit (rândul 15)'])
+    const w = citesteWorkbook({ fisier: 'lansare tronson 3.xlsx', foi: [{ nume: 'y', rows: dwg([rd(2, 'S2', 'A', 12, 'gresit', 0, 'T3S2')]) }] })
+    expect(w.tronson_text).toBe(null); expect(w.tronson_sursa).toBe(null); expect(w.probleme).toHaveLength(1)
+    expect(previzualizeazaLocal(w, { tronsonCod: 'T3' }).blocante.map(b => b.cod)).toEqual(['fisier', 'tronson_fisier_lipsa'])
   })
   it('coloana TRONSON cu două valori → tronson_text null + problemă', () => {
     const c = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 'T1', 0, 'T1S1'), rd(2, 'S2', 'A', 12, 'TR2', 0, 'T2S1')]) })
@@ -97,7 +134,7 @@ describe('centralizatorul DWG (format beneficiar)', () => {
     const c = citesteWorkbook({ fisier: 'lansare tronson 3.xlsx', foi: [{ nume: 'CENTRALIZATOR', rows: fara }] })
     expect(c.tronson_text).toBe('T3'); expect(c.tronson_sursa).toBe('nume_fisier'); expect(c.probleme).toEqual([])
     const p = previzualizeazaLocal(c, { tronsonCod: 'T3' })
-    expect(p.aplicabil).toBe(true); expect(p.avertismente.map(a => a.cod)).toEqual(['tronson_din_nume_fisier'])
+    expect(p.aplicabil).toBe(true); expect(p.avertismente.map(a => a.cod)).toEqual(['rand_sarit', 'tronson_din_nume_fisier'])   // rândul de total e raportat, nu șters
     const c2 = citesteWorkbook({ fisier: 'centralizator.xlsx', foi: [{ nume: 'CENTRALIZATOR', rows: fara }] })
     expect(c2.tronson_text).toBe(null)
     expect(previzualizeazaLocal(c2, { tronsonCod: 'T3' }).blocante.map(b => b.cod)).toEqual(['fisier', 'tronson_fisier_lipsa'])
@@ -114,9 +151,11 @@ describe('previzualizarea locală (aceleași reguli ca serverul, fără bază)',
     expect(p.avertismente.map(a => a.cod + '@' + a.rand)).toEqual(['fara_serie@7', 'racord_alt_tronson@8'])
     expect(p.numar).toEqual({ total: 3, refaceri: 1, racorduri: 1, fara_serie: 1, sarite: 0, blocante: 0 })
   })
-  it('validarea 1: tronsonul ales ≠ tronsonul din fișier = blocant (și toate indicativele devin „alt tronson”); codul tronsonului fără număr = blocant', () => {
+  it('validarea 1: tronsonul ales ≠ tronsonul din fișier = blocant (și toate indicativele devin „alt tronson”); codul tronsonului fără număr = blocant; „TR 1 FOD” = 1 ca pe server', () => {
     expect(previzualizeazaLocal(citire(), { tronsonCod: 'TR2' }).blocante.map(b => b.cod)).toEqual(['tronson_fisier_diferit', 'foaie_alt_tronson'])
     expect(previzualizeazaLocal(citire(), { tronsonCod: 'FOD' }).blocante.map(b => b.cod)).toEqual(['tronson_fara_numar'])
+    const p = previzualizeazaLocal(citire(), { tronsonCod: 'TR 1 FOD' })
+    expect(p.tronson_nr).toBe(1); expect(p.aplicabil).toBe(true)
   })
   it('duplicatele (și R față de bază), indicativul necitit, km / lungime necitite, > 2 racorduri = blocante', () => {
     const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S5', 'A', 'S', 12], ['T1S5R', 'B', 'S', 12], ['T1S??', 'C', 'S', 12], ['T1S6', 'D', 'S', '12,3x'],
@@ -163,14 +202,22 @@ describe('erorile RPC', () => {
     expect(mapeazaEroareDosar({ code: 'PGRST202', message: 'x' }).tip).toBe('lipsa_rpc')
     expect(mapeazaEroareDosar({ message: 'Failed to fetch' }).tip).toBe('necunoscut')
     expect(mapeazaEroareDosar({ code: '', message: 'x' }, 503).tip).toBe('necunoscut')
+    expect(mapeazaEroareDosar({ message: 'x' }, 0).tip).toBe('necunoscut')
+    // orice 4xx e CERT, și fără cod SQLSTATE, și cu „timeout” în mesaj (L05): nu se reîncearcă cu aceeași cheie
+    expect(mapeazaEroareDosar({ message: 'Bad request' }, 400).tip).toBe('alta')
+    expect(mapeazaEroareDosar({ code: 'XX000', message: 'statement timeout' }, 400).tip).toBe('alta')
+    expect(mapeazaEroareDosar({ message: 'Bad request', status: 404 }).tip).toBe('alta')
     expect(mapeazaEroareDosar(null)).toBe(null)
   })
-  it('forma planului: aplicabil boolean + randuri + amprenta hex 64 (fără ea aplicarea nu se poate confirma)', () => {
-    const p = { aplicabil: true, randuri: [], amprenta: 'f'.repeat(64) }
+  it('forma planului: toată forma folosită de ecran (aplicabil, amprenta hex 64, listele, numărătorile), nu doar amprenta', () => {
+    const numar = { total: 0, adaugate: 0, modificate: 0, neschimbate: 0, disparute: 0, nerezolvate: 0, racorduri: 0, blocante: 0 }
+    const p = { aplicabil: true, randuri: [], blocante: [], avertismente: [], disparute: [], numar, amprenta: 'f'.repeat(64) }
     expect(planAreForma(p)).toBe(true)
     expect(planAreForma({ ...p, amprenta: 'F'.repeat(64) })).toBe(false)
     expect(planAreForma({ ...p, amprenta: 'f'.repeat(63) })).toBe(false)
-    expect(planAreForma({ aplicabil: true, randuri: [] })).toBe(false)
+    expect(planAreForma({ aplicabil: true, randuri: [], amprenta: 'a'.repeat(64) })).toBe(false)   // fără numar / liste: afișarea ar pica
+    expect(planAreForma({ ...p, numar: { ...numar, adaugate: '3' } })).toBe(false)
+    expect(planAreForma({ ...p, disparute: null })).toBe(false)
     expect(planAreForma({ ...p, aplicabil: 'true' })).toBe(false)
     expect(planAreForma(null)).toBe(false)
   })

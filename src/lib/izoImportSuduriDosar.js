@@ -5,9 +5,11 @@
 // Funcții PURE pe rânduri (array-uri de celule, ca XLSX.utils.sheet_to_json(ws, {header:1, raw:true})): merg în ecran și în
 // scriptul de citire reală (Node). Excelurile sunt conținut extern = DATE: nimic de aici nu decide singur; serverul
 // (fn_izo_dosar_plan) rămâne autoritatea pentru validări și reconciliere, aici doar se citește și se previzualizează local.
-// Regula L12: niciun rând nu dispare tăcut — rândurile sărite sunt numărate și listate cu motivul lor.
-import { normalizeazaSudura, tronsonNr } from './izoSudura.js'
-import { num } from './izoImportStoc.js'
+// Reguli: L11 o valoare e „citită” doar dacă celula ei are exact forma așteptată (fără rotunjire, fără coerciție: 12,345 sau „0x10” = necitit,
+// nu 12.35 / 16); L12 niciun rând nu dispare tăcut (rândurile sărite sunt listate cu motivul lor); L13 potrivirile sunt pe token întreg și
+// unice (un titlu cu două tronsoane, un antet cu două coloane „Indicativ” = ambiguu = refuz, nu „primul găsit”).
+import { normalizeazaSudura } from './izoSudura.js'
+import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
 
 export const FORMATE = ['centralizator_intern', 'centralizator_dwg']
 export const MAX_RANDURI = 5000
@@ -15,18 +17,25 @@ export const MAX_RANDURI = 5000
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
 // eticheta de antet, comparabilă: fără diacritice, fără spații / puncte, litere mici („SERIE\r\nUNICĂ DE\r\nIDENTIFICARE” → „serieunicadeidentificare”)
 export const eticheta = v => txt(v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
-// celula goală a formularului: null, '' sau 0 (centralizatorul DWG are 0 în rândurile necompletate)
-const gol = v => v === null || v === undefined || v === '' || v === 0 || txt(v) === '0'
+// celula goală a formularului: null, '', doar spații, sau zero (centralizatorul DWG are 0 în rândurile necompletate; „0” / „0.00” la fel)
+const gol = v => v === null || v === undefined || v === 0 || txt(v) === '' || /^0+([.,]0+)?$/.test(txt(v))
 const text = v => (gol(v) ? null : txt(v))
 
-/** Tronsonul scris într-un text („… - Tronson 1 Lot 1 …”, „TRONSON 11”, „T1”, „TR2”): numărul sau null. */
+/**
+ * Tronsonul scris într-un text („… - Tronson 1 Lot 1 …”, „TRONSON 11”, „T1”, „TR2”, „Tr.1 COMPLET”, „TR 1 FOD”): numărul, null (niciunul) sau
+ * { invalid } când textul numește MAI MULTE tronsoane („Tronson 1 / Tronson 2”) — ambiguu, nu „primul”. Tokenul e întreg: „Tronson 1A”,
+ * „Tronson 1.5”, „T1S108” nu dau tronsonul 1. 0 / gol = celulă necompletată.
+ */
+// după număr nu poate urma cifră, literă sau zecimală („1.5”, „1A”, „T1S108”); un punct urmat de extensie („tronson 3.xlsx”) e în regulă
+const RE_TRONSON = /(?:^|[^a-z0-9])(?:tronson(?:ul)?\s*(?:nr\.?\s*)?|tr\.?\s*|t)(\d{1,3})(?![0-9a-z]|[.,]\d)/gi
 export function tronsonDinText(v) {
-  if (gol(v)) return null                        // 0 = celulă necompletată a formularului, nu tronsonul 0
+  if (gol(v)) return null
   const s = txt(v)
-  const direct = tronsonNr(s)
-  if (direct !== null) return direct > 0 ? direct : null
-  const m = s.match(/tronson(?:ul)?\s*(?:nr\.?\s*)?(\d{1,3})(?!\d)/i)
-  return m && Number(m[1]) > 0 ? Number(m[1]) : null
+  const gasite = new Set()
+  for (const m of s.matchAll(RE_TRONSON)) { const n = Number(m[1]); if (n > 0) gasite.add(n) }
+  if (gasite.size === 0) return null
+  if (gasite.size > 1) return { invalid: s, tronsoane: [...gasite] }
+  return [...gasite][0]
 }
 
 /**
@@ -44,25 +53,32 @@ export function kmDinText(v) {
   return { invalid: txt(v) }
 }
 
-// un număr cu cel mult 2 zecimale (lungimea cuponului); textele RO / EN trec prin helperul existent `num`
-const numar2 = v => {
+/**
+ * Lungimea cuponului: număr Excel pozitiv cu cel mult 2 zecimale, sau text RO / EN de forma „12,37” / „12.37” / „12”; altceva (3 zecimale, „0x10”,
+ * „12 34”, negativ) = { invalid } — fără rotunjire și fără coerciție (L11 / L17): serverul primește exact ce e în celulă sau nimic.
+ */
+export function numar2(v) {
   if (gol(v)) return null
-  const n = num(v)
-  if (n === null || n < 0) return { invalid: txt(v) }
-  return Math.round(n * 100) / 100
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
+  const m = txt(v).match(/^(\d{1,6})(?:[.,](\d{1,2}))?$/)
+  return m ? Number(`${m[1]}.${m[2] || '0'}`) : { invalid: txt(v) }
 }
 
-/** Găsește rândul de antet (prima linie în care fiecare etichetă cerută apare într-o celulă) și întoarce indexul + coloanele. */
+/**
+ * Găsește rândul de antet (prima linie în care fiecare etichetă cerută apare într-o celulă) și întoarce indexul + coloanele.
+ * O etichetă potrivită de MAI MULTE coloane = antet ambiguu ({ ambigue }): nu se alege „prima” (L13).
+ */
 function antet(rows, cerute, maxRanduri = 30) {
   for (let i = 0; i < Math.min(rows.length, maxRanduri); i++) {
     const r = rows[i] || []
     const et = r.map(eticheta)
-    const col = {}
+    const col = {}, ambigue = []
     for (const [cheie, potriveste] of Object.entries(cerute)) {
-      const j = et.findIndex(e => e && potriveste(e))
-      if (j >= 0) col[cheie] = j
+      const j = et.map((e, k) => (e && potriveste(e) ? k : -1)).filter(k => k >= 0)
+      if (j.length === 1) col[cheie] = j[0]
+      else if (j.length > 1) { col[cheie] = j[0]; ambigue.push(`${cheie} (coloanele ${j.map(k => k + 1).join(', ')})`) }
     }
-    if (Object.keys(cerute).every(k => col[k] !== undefined)) return { rand: i, col }
+    if (Object.keys(cerute).every(k => col[k] !== undefined)) return { rand: i, col, ambigue }
   }
   return null
 }
@@ -75,16 +91,27 @@ export function recunoasteFoaie(rows) {
 }
 const ANTET_INTERN = { indicativ: e => e.startsWith('indicativsudur'), serie: e => e.startsWith('serieunic'), sarja: e => e === 'sarja' || e.startsWith('sarja'), lungime: e => e.startsWith('lungime'), poanson: e => e.startsWith('poanson') }
 const ANTET_DWG = { poz: e => e === 'poz', serie: e => e.startsWith('serieunic') || e === 'serie', sarja: e => e.startsWith('sarja'), cant: e => e.startsWith('cant'), tronson: e => e === 'tronson', km: e => e === 'pozkm', sudura: e => e.startsWith('sudur') }
+const antetAmbiguu = a => `antet ambiguu: ${a.ambigue.join('; ')} — fișierul nu se citește`
 
 /**
  * Foaia „Centralizator” a schemei de montaj interne (o linie pe sudură: indicativ, serie, șarjă, lungime, poanson; Nr.WPS / Procedeu goale).
- * Tronsonul scris în fișier = din titlul foii (rândul 1: „… Tronson 1 …”). Km lipsă (nu e în foaie).
+ * Tronsonul scris în fișier = din titlul foii (rândurile de deasupra antetului: „… Tronson 1 …”); două tronsoane în titlu = ambiguu (problemă).
+ * Km lipsă (nu e în foaie).
  */
 export function citesteCentralizatorIntern({ fisier, foaie, rows }) {
   const a = antet(rows, ANTET_INTERN)
   if (!a) return { format: 'centralizator_intern', fisier, foaie, necunoscuta: true, randuri: [], sarite: [], probleme: ['antetul „Indicativ sudura / Serie unica / Sarja / Lungime / Poanson” nu s-a găsit'] }
-  let tronson_text = null
-  for (let i = 0; i < a.rand; i++) for (const c of rows[i] || []) { const t = tronsonDinText(c); if (t !== null && /tronson/i.test(txt(c))) { tronson_text = 'T' + t; break } }
+  if (a.ambigue.length) return { format: 'centralizator_intern', fisier, foaie, tronson_text: null, randuri: [], sarite: [], probleme: [antetAmbiguu(a)] }
+  const probleme = [], tronsoane = new Set()
+  let ambiguu = null
+  for (let i = 0; i < a.rand; i++) for (const c of rows[i] || []) {
+    if (!/tronson|\btr\.?\s*\d|(^|[^a-z0-9])t\d/i.test(txt(c))) continue
+    const t = tronsonDinText(c)
+    if (t !== null && typeof t === 'object') ambiguu = t
+    else if (t !== null) tronsoane.add(t)
+  }
+  if (ambiguu || tronsoane.size > 1) probleme.push(`titlul foii numește mai multe tronsoane: ${[...new Set([...(ambiguu?.tronsoane || []), ...tronsoane])].map(t => 'T' + t).join(', ')}`)
+  const tronson_text = !ambiguu && tronsoane.size === 1 ? 'T' + [...tronsoane][0] : null
   const randuri = [], sarite = []
   for (let i = a.rand + 1; i < rows.length; i++) {
     const r = rows[i] || [], rand = i + 1
@@ -93,48 +120,51 @@ export function citesteCentralizatorIntern({ fisier, foaie, rows }) {
     if (!indicativ) { sarite.push({ rand, motiv: 'fără indicativ', serie, sarja: text(r[a.col.sarja]), lungime: numar2(r[a.col.lungime]) }); continue }
     randuri.push({ rand, indicativ, serie, sarja: text(r[a.col.sarja]), lungime_m: numar2(r[a.col.lungime]), poanson: text(r[a.col.poanson]), km_m: null, data_sudura: null })
   }
-  return { format: 'centralizator_intern', fisier, foaie, tronson_text, randuri, sarite, probleme: [] }
+  return { format: 'centralizator_intern', fisier, foaie, tronson_text, randuri, sarite, probleme }
 }
 
 /**
  * Centralizatorul beneficiarului „înainte de lansare” (POZ., LOT, SERIE, TIP, DIMENSIUNE, ȘARJĂ, CANT., TRONSON, POZ. KM, SUDURĂ, PM, PA-UT, UT, DOCUMENT).
- * Tronsonul scris în fișier = coloana TRONSON (o singură valoare distinctă; altfel null + problemă). Km din POZ. KM.
+ * Tronsonul scris în fișier = coloana TRONSON (o singură valoare distinctă; mai multe sau valori necitite = problemă, fără ghicire). Km din POZ. KM.
+ * Rândul de total („TOTAL LANSAT :”) nu are indicativ / serie → raportat ca sărit, nu șters tăcut; un rând cu indicativ se citește oricum, oricare
+ * ar fi POZ.-ul lui.
  */
 export function citesteCentralizatorDwg({ fisier, foaie, rows }) {
   const a = antet(rows, ANTET_DWG)
   if (!a) return { format: 'centralizator_dwg', fisier, foaie, necunoscuta: true, randuri: [], sarite: [], probleme: ['antetul „POZ. / SERIE / ȘARJĂ / CANT. / TRONSON / POZ. KM / SUDURĂ” nu s-a găsit'] }
-  const randuri = [], sarite = [], probleme = [], tronsoane = new Set()
+  if (a.ambigue.length) return { format: 'centralizator_dwg', fisier, foaie, tronson_text: null, randuri: [], sarite: [], probleme: [antetAmbiguu(a)] }
+  const randuri = [], sarite = [], probleme = [], tronsoane = new Set(), tronsoaneNecitite = []
   for (let i = a.rand + 1; i < rows.length; i++) {
     const r = rows[i] || [], rand = i + 1
     const indicativ = text(r[a.col.sudura]), serie = text(r[a.col.serie])
-    const pozTxt = txt(r[a.col.poz])
-    if (/^total/i.test(pozTxt)) continue                                           // „TOTAL LANSAT :”
-    if (!indicativ && !serie) { if (!gol(r[a.col.cant])) sarite.push({ rand, motiv: 'cantitate fără serie și fără indicativ', cant: numar2(r[a.col.cant]) }); continue }
-    const t = tronsonDinText(r[a.col.tronson]); if (t !== null) tronsoane.add(t)
+    if (!indicativ && !serie) {
+      if (!gol(r[a.col.cant])) sarite.push({ rand, motiv: /^total/i.test(txt(r[a.col.poz])) ? 'rând de total' : 'cantitate fără serie și fără indicativ', cant: numar2(r[a.col.cant]) })
+      continue
+    }
+    const tv = r[a.col.tronson]
+    if (!gol(tv)) { const t = tronsonDinText(tv); if (typeof t === 'number') tronsoane.add(t); else tronsoaneNecitite.push(`${txt(tv)} (rândul ${rand})`) }
     if (!indicativ) { sarite.push({ rand, motiv: 'fără indicativ', serie, sarja: text(r[a.col.sarja]), lungime: numar2(r[a.col.cant]) }); continue }
     const km = kmDinText(r[a.col.km])
     randuri.push({ rand, indicativ, serie, sarja: text(r[a.col.sarja]), lungime_m: numar2(r[a.col.cant]), poanson: null, km_m: km, data_sudura: null })
   }
   let tronson_text = null
-  if (tronsoane.size === 1) tronson_text = 'T' + [...tronsoane][0]
+  if (tronsoaneNecitite.length) probleme.push(`coloana TRONSON are valori necitite: ${tronsoaneNecitite.slice(0, 5).join(', ')}${tronsoaneNecitite.length > 5 ? ` (+${tronsoaneNecitite.length - 5})` : ''}`)
+  else if (tronsoane.size === 1) tronson_text = 'T' + [...tronsoane][0]
   else if (tronsoane.size > 1) probleme.push(`coloana TRONSON are ${tronsoane.size} valori diferite: ${[...tronsoane].map(t => 'T' + t).join(', ')}`)
   else probleme.push('coloana TRONSON e goală: tronsonul fișierului nu se poate citi')
   return { format: 'centralizator_dwg', fisier, foaie, tronson_text, randuri, sarite, probleme }
 }
 
-/** Tronsonul din NUMELE fișierului („… tronson 3 .xlsx”, „…_Tr.1 COMPLET…”, „…-TRONSON 2 rev.xlsx”): numărul sau null. */
+/** Tronsonul din NUMELE fișierului („… tronson 3 .xlsx”, „…_Tr.1 COMPLET…”, „…-TRONSON 2 rev.xlsx”): numărul sau null (niciunul sau mai multe). */
 export function tronsonDinNumeFisier(nume) {
-  const s = txt(nume)
-  const t = tronsonDinText(s)
-  if (t !== null) return t
-  const m = s.match(/(?:^|[^a-z])tr\.?\s*(\d{1,3})(?!\d)/i)
-  return m && Number(m[1]) > 0 ? Number(m[1]) : null
+  const t = tronsonDinText(txt(nume))
+  return typeof t === 'number' ? t : null
 }
 
 /**
  * Citește workbook-ul (foile ca { nume, rows }): alege foaia recunoscută (prima), întoarce citirea sau { necunoscuta: true } cu foile văzute.
- * Dacă foaia nu spune tronsonul (coloana TRONSON goală la unele centralizatoare DWG), îl ia din numele fișierului — tot text scris de oameni —
- * și o spune (tronson_sursa = 'nume_fisier'); validarea 1 se face apoi pe el. Fără niciun tronson scris → rămâne null (blocant).
+ * Dacă foaia nu spune tronsonul (coloana TRONSON GOALĂ la unele centralizatoare DWG — nu „necitită”), îl ia din numele fișierului — tot text scris
+ * de oameni — și o spune (tronson_sursa = 'nume_fisier'); validarea 1 se face apoi pe el. Fără niciun tronson scris → rămâne null (blocant).
  */
 export function citesteWorkbook({ fisier, foi }) {
   for (const f of foi) {
@@ -143,12 +173,13 @@ export function citesteWorkbook({ fisier, foi }) {
     const c = fmt === 'centralizator_intern' ? citesteCentralizatorIntern({ fisier, foaie: f.nume, rows: f.rows }) : citesteCentralizatorDwg({ fisier, foaie: f.nume, rows: f.rows })
     c.tronson_sursa = c.tronson_text ? 'foaie' : null
     c.note = []
-    if (!c.tronson_text) {
+    const doarGoala = c.probleme.length === 1 && /TRONSON e goal/.test(c.probleme[0])
+    if (!c.tronson_text && doarGoala) {
       const t = tronsonDinNumeFisier(fisier)
-      if (t !== null && !c.probleme.some(p => /valori diferite/.test(p))) {
+      if (t !== null) {
         c.tronson_text = 'T' + t; c.tronson_sursa = 'nume_fisier'
-        c.note = c.probleme.filter(p => /TRONSON e goal/.test(p)).map(p => p + '; tronsonul s-a luat din numele fișierului')
-        c.probleme = c.probleme.filter(p => !/TRONSON e goal/.test(p))
+        c.note = [c.probleme[0] + '; tronsonul s-a luat din numele fișierului']
+        c.probleme = []
       }
     }
     return c
@@ -160,17 +191,17 @@ export function citesteWorkbook({ fisier, foi }) {
  * Previzualizarea LOCALĂ (înaintea serverului), pe aceleași reguli ca fn_izo_dosar_plan pentru ce se poate ști fără bază: identitatea
  * fiecărui indicativ (normalizarea legacy: R final = remediere, D1), validarea 1 (tronsonul din fișier = tronsonul ales), duplicatele,
  * racordurile (alt tronson, cel mult 2), valorile necitite (km / lungime). Serverul rămâne autoritatea (drept, reconciliere, diff).
- * tronsonCod = codul tronsonului ales în ecran („T1” / „TR12”).
+ * tronsonCod = codul tronsonului ales în ecran („T1” / „TR12” / „TR 1 FOD”), citit cu aceeași regulă ca fn_sud_tronson_nr (tronsonNrDinCod, L19).
  */
 export function previzualizeazaLocal(citire, { tronsonCod }) {
-  const tnr = tronsonNr(tronsonCod) ?? tronsonDinText(tronsonCod)
+  const tnr = tronsonNrDinCod(tronsonCod)
   const blocante = [], avertismente = [], randuri = []
   if (citire.necunoscuta) blocante.push({ cod: 'foaie_necunoscuta', detaliu: citire.probleme.join('; ') })
   for (const p of citire.probleme || []) if (!citire.necunoscuta) blocante.push({ cod: 'fisier', detaliu: p })
   if (tnr === null) blocante.push({ cod: 'tronson_fara_numar', detaliu: `codul tronsonului ales nu are număr: ${tronsonCod ?? '—'}` })
   const tText = tronsonDinText(citire.tronson_text)
   if (!citire.necunoscuta) {
-    if (tText === null) blocante.push({ cod: 'tronson_fisier_lipsa', detaliu: 'fișierul nu spune cărui tronson îi aparține' })
+    if (typeof tText !== 'number') blocante.push({ cod: 'tronson_fisier_lipsa', detaliu: 'fișierul nu spune (fără ambiguitate) cărui tronson îi aparține' })
     else if (tnr !== null && tText !== tnr) blocante.push({ cod: 'tronson_fisier_diferit', detaliu: `fișierul este al tronsonului ${tText}, ales ${tnr}` })
   }
   const vazute = new Map()
@@ -189,7 +220,7 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     randuri.push(x)
   }
   if (racorduri > 2) blocante.push({ cod: 'foaie_alt_tronson', detaliu: `${racorduri} indicative ale altui tronson (cel mult 2 racorduri)` })
-  if (!citire.necunoscuta && randuri.filter(x => x.stare === 'ok' || x.stare === 'dublat').length === 0) blocante.push({ cod: 'fara_randuri', detaliu: 'niciun indicativ al tronsonului' })
+  if (!citire.necunoscuta && !(citire.probleme || []).length && randuri.filter(x => x.stare === 'ok' || x.stare === 'dublat').length === 0) blocante.push({ cod: 'fara_randuri', detaliu: 'niciun indicativ al tronsonului' })
   if (citire.randuri.length > MAX_RANDURI) blocante.push({ cod: 'prea_multe_randuri', detaliu: `${citire.randuri.length} rânduri (plafon ${MAX_RANDURI})` })
   for (const s of citire.sarite || []) avertismente.push({ cod: 'rand_sarit', rand: s.rand, detaliu: s.motiv + (s.serie ? ` (seria ${s.serie})` : '') })
   for (const n of citire.note || []) avertismente.push({ cod: 'tronson_din_nume_fisier', detaliu: n })
@@ -210,13 +241,23 @@ export function construiestePayload(citire, { fisierSha256 }) {
   return { format: citire.format, fisier: citire.fisier, foaie: citire.foaie, fisier_sha256: fisierSha256, tronson_text: citire.tronson_text ?? null, randuri }
 }
 
-/** Răspunsul lui fn_izo_dosar_plan are forma contractului: aplicabil boolean + amprenta stării previzualizate (hex 64), fără care aplicarea nu se poate confirma. */
+/**
+ * Răspunsul lui fn_izo_dosar_plan are forma INTEGRALĂ folosită de ecran (contract §3): aplicabil boolean, amprenta stării previzualizate (hex 64),
+ * listele blocante / avertismente / randuri / disparute și numărătorile numerice. Orice lipsă = răspuns refuzat (L18), nu afișare care pică.
+ */
 export const AMPRENTA_RE = /^[0-9a-f]{64}$/
+const NUMAR_CHEI = ['total', 'adaugate', 'modificate', 'neschimbate', 'disparute', 'nerezolvate', 'racorduri', 'blocante']
 export function planAreForma(data) {
-  return !!data && typeof data === 'object' && typeof data.aplicabil === 'boolean' && Array.isArray(data.randuri) && AMPRENTA_RE.test(String(data.amprenta ?? ''))
+  if (!data || typeof data !== 'object' || typeof data.aplicabil !== 'boolean' || !AMPRENTA_RE.test(String(data.amprenta ?? ''))) return false
+  if (!['blocante', 'avertismente', 'randuri', 'disparute'].every(k => Array.isArray(data[k]))) return false
+  return !!data.numar && typeof data.numar === 'object' && NUMAR_CHEI.every(k => Number.isInteger(data.numar[k]))
 }
 
-/** Mesajele erorilor RPC-urilor dosar, pe codul SQLSTATE (aceeași clasificare ca buletinele NDT: rețea = necunoscut, nu eșec). */
+/**
+ * Mesajele erorilor RPC-urilor dosar, pe codul SQLSTATE (aceeași clasificare ca buletinele NDT). „necunoscut” = răspunsul NU a ajuns (fără HTTP /
+ * rețea / 5xx): doar atunci se reîncearcă cu aceeași cerere. Orice 4xx (cu sau fără cod SQLSTATE) e un refuz CERT, chiar dacă mesajul conține
+ * „timeout” (L05).
+ */
 export function mapeazaEroareDosar(error, status = null) {
   if (!error) return null
   const cod = error.code ?? '', msg = String(error.message ?? '')
@@ -230,7 +271,10 @@ export function mapeazaEroareDosar(error, status = null) {
   if (cod === '22023') return { tip: 'validare', mesaj: msg.replace(/^izo_dosar:\s*/, '') || 'Date invalide.' }
   if (cod === '25001') return { tip: 'tranzactie', mesaj: msg }
   if (cod === 'PGRST202' || cod === '42883') return { tip: 'lipsa_rpc', mesaj: 'Funcțiile importului din dosar nu există încă pe server (migrarea 20270117a nu e aplicată).' }
-  const st = Number(status ?? error.status ?? 0)
-  if (!cod || st === 0 || st >= 500 || /failed to fetch|network|timeout|aborted/i.test(msg)) return { tip: 'necunoscut', mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă importul a trecut: se recitește din bază cu aceeași cheie.' }
+  const st = Number(status ?? error.status ?? NaN)
+  if (Number.isFinite(st) && st >= 400 && st < 500) return { tip: 'alta', mesaj: msg || `Serverul a refuzat cererea (HTTP ${st}).` }
+  if (!Number.isFinite(st) || st === 0 || st >= 500 || (!cod && /failed to fetch|network|timeout|aborted/i.test(msg))) {
+    return { tip: 'necunoscut', mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă importul a trecut: se reîncearcă exact aceeași cerere (aceeași cheie).' }
+  }
   return { tip: 'alta', mesaj: msg || 'Eroare necunoscută.' }
 }

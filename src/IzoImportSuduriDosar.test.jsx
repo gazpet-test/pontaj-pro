@@ -128,7 +128,7 @@ dom('IzoImportSuduriDosar', () => {
     expect(a1[0][1].p_motiv).toBe('schema la zi rev.2'); expect(a1[0][1].p_import_id).toMatch(/^[0-9a-f-]{36}$|^imp-/)
     expect(a1[0][1].p_amprenta).toBe(AMP)   // L03: amprenta planului confirmat, trimisă neschimbată
     expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/Nu se știe dacă importul a trecut/)
-    expect(m.q('[data-testid="dosar-aplica"]').textContent).toMatch(/Reîncearcă \(aceeași cheie\)/)
+    expect(m.q('[data-testid="dosar-aplica"]').textContent).toMatch(/Reîncearcă \(aceeași cerere\)/)
     await m.click('[data-testid="dosar-aplica"]')
     const a2 = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
     expect(a2).toHaveLength(2)
@@ -165,16 +165,59 @@ dom('IzoImportSuduriDosar', () => {
     expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/Import aplicat: 3 noi/)
   })
 
-  it('planul fără amprentă (server vechi) nu se acceptă: eroare de formă, fără buton de aplicare', async () => {
+  it('planul fără amprentă sau fără numărători (server vechi / răspuns parțial) nu se acceptă: eroare de formă, fără buton de aplicare', async () => {
     const p = PLAN(); delete p.amprenta
     const m = await monteaza({ rpc: { fn_izo_dosar_plan: { data: p, error: null } } })
     await m.alegeFisier()
     await m.click('[data-testid="dosar-previzualizeaza"]')
-    expect(m.text()).toMatch(/lipsește amprenta previzualizării/)
+    expect(m.text()).toMatch(/nu are forma așteptată/)
     expect(m.q('[data-testid="dosar-aplica"]')).toBeNull()
+    const p2 = PLAN(); delete p2.numar
+    st.rpcRaspuns.fn_izo_dosar_plan = { data: p2, error: null }
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(m.text()).toMatch(/nu are forma așteptată/); expect(m.q('[data-testid="dosar-plan"]')).toBeNull()
   })
 
-  it('fără drept de scriere: previzualizarea pe server merge, aplicarea e dezactivată; un 4xx cert consumă cheia', async () => {
+  it('după un rezultat necunoscut cererea e înghețată: motivul schimbat nu se trimite, fișierul / tronsonul / previzualizarea sunt blocate; retry-ul trimite argumentele primei aplicări', async () => {
+    let apeluri = 0
+    const m = await monteaza({ rpc: {
+      fn_izo_dosar_plan: { data: PLAN(), error: null },
+      fn_izo_dosar_aplica: () => { apeluri++; return apeluri === 1 ? { data: null, error: { message: 'Failed to fetch' }, status: 0 } : { data: { import_id: 9, duplicat: true, numar: { adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0 } }, error: null } },
+    } })
+    await m.alegeFisier()
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    await m.scrie('[data-testid="dosar-motiv"]', 'motivul initial')
+    await m.click('[data-testid="dosar-aplica"]')
+    expect(m.text()).toMatch(/Nu se știe dacă importul a trecut/)
+    for (const sel of ['dosar-motiv', 'dosar-fisier', 'dosar-tronson', 'dosar-previzualizeaza']) expect(m.q(`[data-testid="${sel}"]`).disabled).toBe(true)
+    // chiar dacă valoarea câmpului ar fi schimbată (programatic), retry-ul trimite motivul primei cereri
+    await m.scrie('[data-testid="dosar-motiv"]', 'alt motiv')
+    await m.click('[data-testid="dosar-aplica"]')
+    const a = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
+    expect(a).toHaveLength(2); expect(a[1][1]).toEqual(a[0][1]); expect(a[1][1].p_motiv).toBe('motivul initial')
+    expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/era deja aplicat/)
+    expect(m.q('[data-testid="dosar-fisier"]').disabled).toBe(false)
+  })
+
+  it('un refuz cert (22023) consumă cheia și scoate planul cu mesajul; previzualizarea nouă aduce cheie nouă și aplicarea merge', async () => {
+    let apeluri = 0
+    const m = await monteaza({ rpc: {
+      fn_izo_dosar_plan: { data: PLAN(), error: null },
+      fn_izo_dosar_aplica: () => { apeluri++; return apeluri === 1 ? { data: null, error: { code: '22023', message: 'izo_dosar: previzualizarea are 1 blocante; nimic scris' }, status: 400 } : { data: { import_id: 10, duplicat: false, numar: { adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0 } }, error: null } },
+    } })
+    await m.alegeFisier()
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    await m.scrie('[data-testid="dosar-motiv"]', 'motiv valid')
+    await m.click('[data-testid="dosar-aplica"]')
+    expect(m.q('[data-testid="dosar-plan"]')).toBeNull(); expect(m.text()).toMatch(/previzualizarea are 1 blocante/); expect(m.text()).not.toMatch(/Reîncearcă/)
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    await m.click('[data-testid="dosar-aplica"]')
+    const a = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
+    expect(a).toHaveLength(2); expect(a[1][1].p_import_id).not.toBe(a[0][1].p_import_id)
+    expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/Import aplicat: 3 noi/)
+  })
+
+  it('fără drept de scriere: previzualizarea pe server merge, aplicarea e dezactivată', async () => {
     const m = await monteaza({ scriere: false, rpc: { fn_izo_dosar_plan: { data: PLAN(), error: null } } })
     await m.alegeFisier()
     expect(m.text()).toMatch(/Nu ai drept de import/)
@@ -200,5 +243,39 @@ dom('IzoImportSuduriDosar', () => {
     await m.alegeFisier('legende.xlsx')
     expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/foaie_necunoscuta/)
     expect(m.q('[data-testid="dosar-previzualizeaza"]').disabled).toBe(true)
+  })
+
+  it('schimbarea tronsonului în timpul citirii nu lasă indicatorul „Se citește…” blocat și nu pierde fișierul', async () => {
+    let elibereaza
+    const m = await monteaza()
+    m.citesteFisier.mockImplementationOnce(() => new Promise(r => { elibereaza = () => r({ fisier_sha256: SHA, citire: CITIRE() }) }))
+    const { act } = await import('react')
+    const input = m.q('[data-testid="dosar-fisier"]')
+    Object.defineProperty(input, 'files', { value: [new m.doc.defaultView.File(['x'], 'schema.xlsx')], configurable: true })
+    await act(async () => { input.dispatchEvent(new m.doc.defaultView.Event('change', { bubbles: true })) })
+    expect(m.text()).toMatch(/Se citește/)
+    const sel = m.q('[data-testid="dosar-tronson"]')
+    await act(async () => { sel.value = '51'; sel.dispatchEvent(new m.doc.defaultView.Event('change', { bubbles: true })) })
+    await act(async () => { elibereaza(); await tick(5) })
+    expect(m.text()).not.toMatch(/Se citește/)
+    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/tronson_fisier_diferit/)   // fișierul citit e păstrat, pe tronsonul nou
+  })
+})
+
+// citirea unui registru REAL (xlsx-js-style, în memorie) prin citesteFisierXlsx: amprenta SHA-256 a octeților + foile → cititorul (fără jsdom)
+describe('citesteFisierXlsx', () => {
+  it('construiește amprenta și citește foaia Centralizator dintr-un workbook adevărat', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const { citesteFisierXlsx } = await import('./IzoImportSuduriDosar.jsx')
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['legenda']]), 'L1')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Situatie suduri - Tronson 2 Lot 1'], [], ['Indicativ sudura', 'Serie unica de identificare', 'Sarja', 'Lungime teava', 'Poanson sudor'], [],
+      ['T2S1', '254CA00011', 'SA00001', 12.37, 'P1'], ['T2S2R', '254CA00012', 'SA00001', 12.345, 'P2']]), 'Centralizator')
+    const octeti = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    const f = { name: 'schema T2.xlsx', arrayBuffer: async () => octeti }
+    const { fisier_sha256, citire } = await citesteFisierXlsx(f)
+    expect(fisier_sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(citire.format).toBe('centralizator_intern'); expect(citire.foaie).toBe('Centralizator'); expect(citire.tronson_text).toBe('T2')
+    expect(citire.randuri.map(r => [r.indicativ, r.serie, r.lungime_m])).toEqual([['T2S1', '254CA00011', 12.37], ['T2S2R', '254CA00012', { invalid: '12.345' }]])
   })
 })
