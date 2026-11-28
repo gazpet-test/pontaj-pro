@@ -360,14 +360,17 @@ describe('citesteFisierXlsx', () => {
     const { citesteFisierXlsx } = await import('./IzoImportSuduriDosar.jsx')
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['legenda']]), 'L1')
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Situatie suduri - Tronson 2 Lot 1'], [], ['Indicativ sudura', 'Serie unica de identificare', 'Sarja', 'Lungime teava', 'Poanson sudor'], [],
-      ['T2S1', '254CA00011', 'SA00001', 12.37, 'P1'], ['T2S2R', '254CA00012', 'SA00001', 12.345, 'P2']]), 'Centralizator')
+    const ws = XLSX.utils.aoa_to_sheet([['Situatie suduri - Tronson 2 Lot 1'], [], ['Indicativ sudura', 'Serie unica de identificare', 'Sarja', 'Lungime teava', 'Poanson sudor'], [],
+      ['T2S1', '254CA00011', 'SA00001', 12.37, 'P1'], ['T2S2R', '254CA00012', 'SA00001', 12.345, 'P2'], ['T2S3', 123, 7, 12.3, 'P3']])
+    ws.B7.z = '000000;'; ws.C7.z = '0000;'                // seria și șarja scrise ca numere cu zerouri inițiale afișate („000123”, „0007”; forma „;” pentru că scriitorul de test pierde „000000” pur)
+    XLSX.utils.book_append_sheet(wb, ws, 'Centralizator')
     const octeti = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
     const f = { name: 'schema T2.xlsx', arrayBuffer: async () => octeti }
     const { fisier_sha256, citire } = await citesteFisierXlsx(f)
     expect(fisier_sha256).toMatch(/^[0-9a-f]{64}$/)
     expect(citire.format).toBe('centralizator_intern'); expect(citire.foaie).toBe('Centralizator'); expect(citire.tronson_text).toBe('T2')
-    expect(citire.randuri.map(r => [r.rand, r.indicativ, r.serie, r.lungime_m])).toEqual([[5, 'T2S1', '254CA00011', 12.37], [6, 'T2S2R', '254CA00012', { invalid: '12.345' }]])
+    expect(citire.randuri.map(r => [r.rand, r.indicativ, r.serie, r.lungime_m])).toEqual([[5, 'T2S1', '254CA00011', 12.37], [6, 'T2S2R', '254CA00012', { invalid: '12.345' }], [7, 'T2S3', '000123', 12.3]])
+    expect(citire.randuri[2].sarja).toBe('0007')
   })
   it('registru real cu antetul „Lungime (%)”: foaia nu e recunoscută (unitatea din antet nu se șterge înainte de potrivire)', async () => {
     const XLSX = await import('xlsx-js-style')

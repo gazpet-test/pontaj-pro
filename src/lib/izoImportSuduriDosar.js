@@ -51,14 +51,17 @@ export function randuriDinFoaie(ws, utils, ssf = null) {
     if (adr[0] === '!') continue
     const cel = ws[adr]
     if (!cel) continue
-    let eroare = null
+    let eroare = null, inlocuitor
     if (cel.t === 'e') eroare = typeof cel.w === 'string' && cel.w ? cel.w : '#EROARE'
     else if (typeof cel.f === 'string' && (cel.t === 'z' || cel.v === undefined || cel.v === null)) eroare = `formulă fără rezultat (=${cel.f})`
     else eroare = formatNepotrivit(cel, ssf)
-    if (eroare) {
+    // un număr AFIȘAT cu zerouri inițiale (format „000000” → „000123”) e un identificator scris de om (serie, șarjă): se păstrează TEXTUL afișat, nu numărul
+    // (altfel seria „000123” ar deveni „123” și reconcilierea ar lega altă țeavă); pentru lungimi / km textul „000123” se citește oricum ca 123
+    if (!eroare && cel.t === 'n' && typeof cel.w === 'string' && /^0\d+$/.test(cel.w) && cel.w !== String(cel.v)) inlocuitor = cel.w
+    if (eroare || inlocuitor !== undefined) {
       const { r, c } = utils.decode_cell(adr)
       while (rows.length <= r) rows.push([])
-      rows[r][c] = { eroare }
+      rows[r][c] = eroare ? { eroare } : inlocuitor
     }
   }
   return rows
