@@ -62,8 +62,9 @@ export function randuriDinFoaie(ws, utils, ssf = null) {
     // { numar, text } — identificatorii păstrează TEXTUL afișat (altfel seria „000123” ar deveni „123” și reconcilierea ar lega altă țeavă), iar
     // măsurătorile (lungime, km) păstrează NUMĂRUL brut (afișarea e rotunjită la formatul fără zecimale: 12,37 → „000012”); spațiile de aliniere din format
     // („000000_);” → „000123 ”) nu fac parte din identificator și se taie
+    // (zeroul REAL afișat „000000” rămâne numărul 0 = celulă necompletată, ca în formularele cu zerouri; nu devine identificatorul „000000”)
     const afisat = cel.t === 'n' && typeof cel.w === 'string' ? cel.w.trim() : ''
-    if (!eroare && /^0\d+$/.test(afisat) && afisat !== String(cel.v)) inlocuitor = { numar: cel.v, text: afisat }
+    if (!eroare && cel.v !== 0 && /^0\d+$/.test(afisat) && afisat !== String(cel.v)) inlocuitor = { numar: cel.v, text: afisat }
     if (eroare || inlocuitor !== undefined) {
       const { r, c } = utils.decode_cell(adr)
       while (rows.length <= r) rows.push([])
@@ -77,8 +78,8 @@ const eroriRand = (r, col, i) => Object.entries(col).filter(([, j]) => esteEroar
 // eticheta de antet, comparabilă: fără diacritice, fără spații / puncte, litere mici („SERIE\r\nUNICĂ DE\r\nIDENTIFICARE” → „serieunicadeidentificare”)
 export const eticheta = v => txt(v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
 // celula goală a formularului: null, '', doar spații, sau zero (centralizatorul DWG are 0 în rândurile necompletate; „0” / „0.00” la fel)
-// (o celulă „dublă” nu e niciodată goală: are un număr — chiar dacă afișarea lui e „000000” pentru 0,12 — sau un identificator)
-const gol = v => !esteDubla(v) && (v === null || v === undefined || v === 0 || txt(v) === '' || /^0+([.,]0+)?$/.test(txt(v)))
+// (o celulă „dublă” e goală DOAR dacă numărul ei brut e 0 — convenția formularului „0 = necompletat”; 0,12 afișat „000000” nu e gol)
+const gol = v => (esteDubla(v) ? v.numar === 0 : (v === null || v === undefined || v === 0 || txt(v) === '' || /^0+([.,]0+)?$/.test(txt(v))))
 const text = v => (gol(v) ? null : txt(v))
 
 /**

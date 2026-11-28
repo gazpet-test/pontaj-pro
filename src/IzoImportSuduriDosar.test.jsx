@@ -347,11 +347,12 @@ dom('IzoImportSuduriDosar', () => {
       const ws = XLSX.utils.aoa_to_sheet([['Situatie suduri - Tronson 1 Lot 1'], [], ['Indicativ sudura', 'Serie unica de identificare', 'Sarja', 'Lungime teava', 'Poanson sudor'], [], ...randuri])
       XLSX.utils.book_append_sheet(wb, ws, 'Centralizator'); return { wb, ws }
     }
-    const { wb, ws } = registru([['T1S108', 123, 'SA00001', 12.37, 'P1'], ['T1S107', '254CA00002', 7, 12.33, 'P2'], ['T1S106', '254CA00003', 'SA00001', 0.12, 'P3']])
+    const { wb, ws } = registru([['T1S108', 123, 'SA00001', 12.37, 'P1'], ['T1S107', '254CA00002', 7, 12.33, 'P2'], ['T1S106', '254CA00003', 'SA00001', 0.12, 'P3'], [0, 0, 0, 0, 0]])
     ws.B5.z = '000000_);'; ws.C6.z = '0000;'; ws.D5.z = '000000;'; ws.D7.z = '000000;'   // seria / șarja cu zerouri afișate; LUNGIMI cu același format („000012”, „000000”) → rămân 12.37 / 0.12
+    for (const a of ['A8', 'B8', 'C8', 'D8', 'E8']) ws[a].z = '000000;'                   // rândul necompletat al formularului, cu zerouri REALE formatate „000000” → rămâne gol (fără blocante false)
     const m = await monteaza({ cititorReal: true, rpc: { fn_izo_dosar_plan: { data: PLAN(), error: null } } })
     await m.alegeFisier('schema T1.xlsx', XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
-    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/3 suduri/)
+    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/3 suduri/); expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/0 rânduri sărite/); expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/poate merge la server/)
     await m.click('[data-testid="dosar-previzualizeaza"]')
     const plan = st.rpc.find(([n]) => n === 'fn_izo_dosar_plan')
     expect(plan[1].p_payload.fisier_sha256).toMatch(/^[0-9a-f]{64}$/)

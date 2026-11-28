@@ -121,6 +121,16 @@ describe('randuriDinFoaie (foaia → rânduri, cu utilitarele xlsx reale)', () =
     expect(partial.sarite).toEqual([{ rand: 6, motiv: 'fără indicativ și fără serie (alte celule completate)', serie: null, sarja: null, lungime: 0.12, poanson: null }])
     const partialDwg = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 'T1', 0, 'T1S1'), rd(2, 0, 0, 0, 0, { numar: 0.12, text: '000000' }, 0)]) })
     expect(partialDwg.sarite.map(s => s.rand + ':' + s.motiv)).toEqual(['13:rând de total', '15:fără indicativ și fără serie (completate: km)'])
+    // zeroul REAL formatat „000000” rămâne celulă necompletată (convenția formularului): rândul cu zerouri formatate e gol, nu indicativ „000000” / tronson necitit
+    const ws0 = XLSX.utils.aoa_to_sheet([[0, 0, 0]]); ws0.A1.z = '000000;'; ws0.B1.z = '000000;'; ws0.C1.z = '000000;'
+    const re0 = XLSX.read(XLSX.write((() => { const w = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(w, ws0, 'F'); return w })(), { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.F
+    expect(re0.A1.w).toBe('000000'); expect(randuriDinFoaie(re0, XLSX.utils, XLSX.SSF)[0]).toEqual([0, 0, 0])
+    const zero = { numar: 0, text: '000000' }
+    const cuZerouri = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', 12, 'P'], [zero, zero, zero, zero, zero]]) })
+    expect(cuZerouri.randuri).toHaveLength(1); expect(cuZerouri.sarite).toEqual([]); expect(previzualizeazaLocal(cuZerouri, { tronsonCod: 'T1' }).aplicabil).toBe(true)
+    const dwgZerouri = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 'T1', 0, 'T1S1'), [2, zero, zero, zero, zero, zero, zero, zero, zero, zero]]) })
+    expect(dwgZerouri.randuri).toHaveLength(1); expect(dwgZerouri.probleme).toEqual([]); expect(dwgZerouri.tronson_text).toBe('T1')
+    expect(previzualizeazaLocal(dwgZerouri, { tronsonCod: 'T1' }).aplicabil).toBe(true)
   })
   it('formatul numeric cu unitate / text explicit („0" mm"”, valută, științific) e refuzat cu formatul; formatele pur numerice trec', async () => {
     const XLSX = await import('xlsx-js-style')
