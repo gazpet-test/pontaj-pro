@@ -5,6 +5,17 @@
 export const TIPURI_POLITA = ['GBE', 'CAR', 'GPL', 'avans', 'altul']
 export const ETICHETE_TIP = { GBE: 'Bună execuție (GBE)', CAR: 'CAR (riscuri construcții)', GPL: 'Participare (GPL)', avans: 'Returnare avans', altul: 'Altul' }
 export const MONEDE = ['RON', 'EUR']
+// departamentele listei de destinatari (CHECK-urile din 20261205a + 'asigurari' din 20270119a), în ordinea de afișare: Asigurări întâi
+// (responsabilul care urmărește toate polițele), apoi celelalte ca înainte; etichetele = textul din mail și din ecran
+export const DEPARTAMENTE_POLITE = ['asigurari', 'executie', 'financiar', 'ofertare', 'owner']
+export const ETICHETE_DEPARTAMENT = { asigurari: 'Asigurări', executie: 'Execuție', financiar: 'Financiar', ofertare: 'Ofertare', owner: 'Owneri' }
+export const etichetaDepartament = d => Object.hasOwn(ETICHETE_DEPARTAMENT, d) ? ETICHETE_DEPARTAMENT[d] : String(d ?? '—')
+// ordinea listei: departamentul (cele necunoscute la sfârșit), apoi felul, apoi id-ul
+export function ordineDestinatari(a, b) {
+  const i = d => { const k = DEPARTAMENTE_POLITE.indexOf(d); return k < 0 ? DEPARTAMENTE_POLITE.length : k }
+  return i(a.departament) - i(b.departament) || String(a.departament).localeCompare(String(b.departament))
+    || String(a.fel).localeCompare(String(b.fel)) || Number(a.id) - Number(b.id)
+}
 export const MAX_PDF_BYTES = 8 * 1024 * 1024
 export const PAGINI_CITITE = 2
 
@@ -127,8 +138,9 @@ export const fmtZiRo = iso => { const d = dataValida(iso); return d ? `${d.slice
 export const fmtSuma = (v, m) => Number.isFinite(Number(v)) && v != null
   ? `${Number(v).toLocaleString('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${m || 'RON'}` : '—'
 
-// randurile rezervate de fn_polite_alerte_rezerva -> un mail pe destinatar; randurile fara adresa se arata destinatarilor de la Financiar
-// si owner-ilor (r8: ei completeaza lista din Administrator)
+// randurile rezervate de fn_polite_alerte_rezerva -> un mail pe destinatar; randurile fara adresa se arata destinatarilor de la Financiar,
+// owner-ilor (r8: ei completeaza lista din Administrator) si responsabilului de Asigurari (20270119a: urmareste toate politele)
+const VAD_FARA_ADRESA = ['financiar', 'owner', 'asigurari']
 export function grupeazaPeDestinatar(randuri) {
   const pe = new Map(), faraAdresa = [], financiar = new Set()
   for (const r of randuri || []) {
@@ -136,17 +148,19 @@ export function grupeazaPeDestinatar(randuri) {
     if (r.stare !== 'rezervat' || !r.destinatar_email) continue
     if (!pe.has(r.destinatar_email)) pe.set(r.destinatar_email, { email: r.destinatar_email, randuri: [] })
     pe.get(r.destinatar_email).randuri.push(r)
-    if ((r.departamente || []).some(d => d === 'financiar' || d === 'owner')) financiar.add(r.destinatar_email)
+    if ((r.departamente || []).some(d => VAD_FARA_ADRESA.includes(d))) financiar.add(r.destinatar_email)
   }
   return [...pe.values()].map(g => ({ ...g, faraAdresa: financiar.has(g.email) ? faraAdresa : [] }))
 }
 
 const ORDINE_PRAG = p => p === '0' ? 0 : p?.startsWith('r') ? -Number(p.slice(1)) : Number(p)
 // linkul din mail, după departamentul destinatarului: Financiar → Registrul garanțiilor; Execuție → proiectul (sau lista);
-// Ofertare → contractele (Administrativ); owner-ii (r8) → tabul Contracte din Administrativ. Căile sunt fixe; doar id-ul de proiect vine din BD (număr).
+// Ofertare → contractele (Administrativ); owner-ii (r8) și Asigurări (20270119a: polițele și actele adiționale se încarcă pe contract) →
+// tabul Contracte din Administrativ. Căile sunt fixe; doar id-ul de proiect vine din BD (număr).
 export function linkDestinatar(randuri) {
   const dep = new Set((randuri || []).flatMap(r => r.departamente || []))
   if (dep.has('financiar')) return { cale: '/financiar?tab=garantii', eticheta: 'Deschide registrul de garanții' }
+  if (dep.has('asigurari')) return { cale: '/administrativ?tab=contracte', eticheta: 'Deschide contractele' }
   if (dep.has('executie')) {
     const p = [...new Set((randuri || []).map(r => r.rand?.proiect_id).filter(x => Number.isSafeInteger(Number(x)) && Number(x) > 0).map(Number))]
     return p.length === 1 ? { cale: `/executie?proiect=${p[0]}`, eticheta: 'Deschide proiectul' } : { cale: '/executie', eticheta: 'Deschide Execuția' }
@@ -174,7 +188,7 @@ export function mailPolite({ randuri = [], faraAdresa = [], app = 'https://ponta
   const fara = faraAdresa.length ? `<p style="margin:16px 0 6px;font-weight:700">Polițe fără destinatar</p>` +
     `<p style="margin:0 0 6px;color:#5d6b78">Pentru acestea nu există adresă (contract nelegat de proiect, sau om fără cont în platformă). Lista se completează din Administrator → Alerte polițe.</p>` +
     `<ul style="margin:0;padding-left:18px">${[...new Map(faraAdresa.map(f => [f.rand?.cheie + '|' + f.departamente?.join(','), f])).values()]
-      .map(f => `<li>${esc(f.rand?.tip)} ${esc(f.rand?.nr_polita || '—')} (${esc(f.rand?.numar_contract || 'fără contract')}): ${esc((f.departamente || []).map(d => d === 'executie' ? 'Execuție' : d === 'ofertare' ? 'Ofertare' : d === 'owner' ? 'Owneri' : 'Financiar').join(', '))} fără destinatar</li>`).join('')}</ul>` : ''
+      .map(f => `<li>${esc(f.rand?.tip)} ${esc(f.rand?.nr_polita || '—')} (${esc(f.rand?.numar_contract || 'fără contract')}): ${esc((f.departamente || []).map(etichetaDepartament).join(', '))} fără destinatar</li>`).join('')}</ul>` : ''
   const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1a232c;max-width:820px">` +
     `<p>Bună ziua,</p><p>Polițele de mai jos ating un termen de urmărit (60 / 30 / 15 zile înainte de expirare, ziua expirării, apoi o dată pe săptămână până se încarcă prelungirea):</p>` +
     `<table style="border-collapse:collapse;width:100%;font-size:13px"><thead><tr>${['Tip', 'Nr. poliță', 'Asigurător', 'Contract', 'Proiect', 'Valabilă până la', 'Situație'].map(th).join('')}</tr></thead><tbody>${rs.map(linie).join('')}</tbody></table>` +
