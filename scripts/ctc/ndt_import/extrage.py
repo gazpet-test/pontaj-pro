@@ -230,6 +230,9 @@ ETICHETE_IND = (('start_mm', ('START',)), ('end_mm', ('END',)), ('lungime_mm', (
                 ('inaltime_mm', ('HEIGHT', 'HEIGH', 'INALTIME')), ('adancime_mm', ('DEPTH', 'ADANCIME')))
 
 
+RE_UNITATE_MM = re.compile(r'\(\s*MM\s*\)\s*$')
+
+
 def schema_din_antet(antete):
     """Rândurile de antet ale tabelului (liste de texte de celule) → {tip, ordine (cheile celor 5 indicații în ordinea coloanelor, PAUT), motiv}.
     Se verifică ordinea coloanelor principale (cod → serie → [indicații] → rezultat → dată → observații) și, la PAUT, că sub-antetul
@@ -258,6 +261,9 @@ def schema_din_antet(antete):
         chei = [k for k, et in ETICHETE_IND if any(u.startswith(e) for e in et)]
         if len(chei) > 1:
             return {'tip': tip, 'ordine': None, 'motiv': 'indicatii'}
+        # unitatea: câmpurile din ERP sunt în mm; altă unitate sau unitate lipsă = antet neconform (Jakarinos r4 P1)
+        if chei and not RE_UNITATE_MM.search(u):
+            return {'tip': tip, 'ordine': None, 'motiv': 'unitate'}
         ordine += chei
     if len(ordine) != 5 or len(set(ordine)) != 5:
         return {'tip': tip, 'ordine': None, 'motiv': 'indicatii'}
@@ -271,9 +277,17 @@ RE_AUXILIAR = re.compile(r'HEAD OF NDT|NDT LABORATORY|SEF LABORATOR|ISIM CERT|IS
 RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
 
 
+RE_VALOARE = re.compile(r'^[\d\s.,/\-–]+$')
+
+
 def _e_rand_auxiliar(texte):
+    """Auxiliar = ÎNTREGUL rând e de semnături / certificate: FIECARE celulă nevidă e text de laborator (RE_AUXILIAR) sau nume cu titlu,
+    și nicio celulă nu arată a valoare de rând (dată, rezultat, cod, număr). Un cuvânt „ISCIR” într-o celulă de observații nu ajunge
+    (Jakarinos r4 P1)."""
     nevid = [x.strip() for x in texte if x and x.strip()]
-    return bool(nevid) and (any(RE_AUXILIAR.search(x) for x in nevid) or all(RE_TITLU_PERSOANA.match(x) for x in nevid))
+    if not nevid or _pare_rand_de_date(texte) or any(RE_VALOARE.match(x) or x.lower() in REZ for x in nevid):
+        return False
+    return all(RE_AUXILIAR.search(x) or RE_TITLU_PERSOANA.match(x) for x in nevid)
 
 
 def citeste_anexa(text, tronson):

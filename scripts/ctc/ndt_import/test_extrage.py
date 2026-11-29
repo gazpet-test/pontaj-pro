@@ -328,6 +328,34 @@ class TestAiNecesar(Baza):
             self.assertEqual(b['stare'], 'ai_necesar', (th, poz))
             self.assertTrue(any('rand_neinterpretat' in m for m in b['motive']), (th, poz, b['motive']))
 
+    def test_rand_respins_cu_observatie_iscir_nu_e_auxiliar(self):
+        # Jakarinos r4 P1: „ISCIR” în observații nu face rândul auxiliar; tot rândul trebuie să fie de semnături
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[1] = ('64ZPE7 TR1 S11', '40', '55', '15', '1', '7,1', 'Reje cted', 'O1.1O.2O25', 'ISCIR')
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('rand_neinterpretat' in m for m in b['motive']), b['motive'])
+        self.assertFalse(extrage._e_rand_auxiliar(['ISCIR', 'Head of NDT Laboratory', '01.10.2025']))
+        self.assertFalse(extrage._e_rand_auxiliar(['Head of NDT Laboratory', '40']))
+        self.assertFalse(extrage._e_rand_auxiliar(['Head of NDT Laboratory', 'fisura la radacina']))   # o celulă care nu e de laborator
+        self.assertFalse(extrage._e_rand_auxiliar(['GAZPET TR1 S11 ISCIR', 'NDT Laboratory']))         # un cod de sudură, chiar cu „ISCIR”
+        self.assertTrue(extrage._e_rand_auxiliar(['Head of NDT Laboratory', 'NDT Laboratory', '']))
+        self.assertTrue(extrage._e_rand_auxiliar(['Eng. A B', 'Phys. C D']))
+
+    def test_unitatea_indicatiilor_e_verificata(self):
+        # Jakarinos r4 P1: „Depth (cm)” (sau fără unitate) → antet neconform, nu valoare în mm
+        for alta in ('Depth (cm)', 'Depth'):
+            p = pdf_standard()
+            def f(t):
+                return t.replace('<th>Depth (mm)</th>', '<th>%s</th>' % alta).replace('<td>Depth (mm)</td>', '<td>%s</td>' % alta)
+            p[1] = {'lighton': f(anexa_paut('501', '05.10.2025', PAUT_RANDURI, stil='lighton')), 'mineru': f(anexa_paut('501', '05.10.2025', PAUT_RANDURI))}
+            self.assertIn('<td>%s</td>' % alta, p[1]['mineru'])
+            b = self.pdf(p, nume='u_%s.pdf' % alta.replace(' ', ''))['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', alta)
+            self.assertTrue(any('antet_unitate' in m for m in b['motive']), (alta, b['motive']))
+
     def test_antet_repetat_in_corpul_tabelului_e_eroare(self):
         # după primul rând de date, un rând „de antet” nu mai e sărit (antetul se acceptă doar înaintea corpului)
         p = pdf_standard()
