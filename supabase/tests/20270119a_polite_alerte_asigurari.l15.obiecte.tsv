@@ -1,0 +1,4 @@
+# 20270119a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+constrangere	constrangere tabel public.polite_alerte_destinatari.polite_alerte_destinatari_departament_check	schimbat
+constrangere	constrangere tabel public.polite_alerte_destinatari.polite_dest_asigurari_check	creat
+constrangere	constrangere tabel public.polite_alerte_jurnal.polite_alerte_jurnal_departamente_check	schimbat
