@@ -24,25 +24,35 @@ class _Parser(HTMLParser):
         # etichetelor, declarații, instrucțiuni de procesare — cu delimitarea HTML corectă (un „>” într-un comentariu / atribut ghilimelat
         # nu le taie). Numitorul de coduri al extractorului le numără (Jakarinos r10 P1).
         self.ascunse = []
+        self._emis = 0            # câte bucăți a predat parserul (date, etichete, comentarii…): vezi coada din parseaza()
+
+    def _ascunde(self, x):
+        self._emis += 1
+        self.ascunse.append(x)
 
     def handle_comment(self, data):
-        self.ascunse.append(data)
+        self._ascunde(data)
 
     def handle_decl(self, decl):
-        self.ascunse.append(decl)
+        self._ascunde(decl)
 
     def unknown_decl(self, data):
-        self.ascunse.append(data)
+        self._ascunde(data)
 
     def handle_pi(self, data):
-        self.ascunse.append(data)
+        self._ascunde(data)
 
     def _eticheta_ascunsa(self, tag, attrs):
-        self.ascunse.append(tag)
-        for k, v in attrs or []:
-            self.ascunse.append(k or '')
-            if v:
-                self.ascunse.append(v)
+        # textul BRUT, integral, al etichetei de deschidere (nume + atribute + orice fragment pe care parserul l-ar ignora),
+        # nu bucățile interpretate — un cod din „<GAZPET TR1 S11 Rejected>” rămâne întreg (Jakarinos r11 P1)
+        self._ascunde(self.get_starttag_text() or tag)
+
+    def parse_endtag(self, i):
+        # eticheta de închidere: tot textul ei brut („</span GAZPET TR1 S11 Rejected>”), nu doar numele (Jakarinos r11 P1)
+        j = super().parse_endtag(i)
+        if j > i:
+            self._ascunde(self.rawdata[i:j])
+        return j
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -79,7 +89,6 @@ class _Parser(HTMLParser):
             self._scrie(' ')
 
     def handle_endtag(self, tag):
-        self.ascunse.append(tag)
         if tag in ('td', 'th') and self._celula is not None:
             self._rand.append({'text': curata(''.join(self._celula['text'])), 'colspan': self._celula['colspan'], 'th': self._celula['th']})
             self._celula = None
@@ -100,6 +109,7 @@ class _Parser(HTMLParser):
             self._celula = None
 
     def _scrie(self, s):
+        self._emis += 1
         # textul din afara celulelor (și cel rătăcit într-un <table> / <tr>, în afara <td>) NU se aruncă: merge la textul exterior,
         # pe care extractorul îl verifică după ancore de date (nimic pierdut tăcut, L12)
         if self._celula is not None:
@@ -116,8 +126,13 @@ def parseaza(text):
     etichete, declarații + un rest neprocesat la final)}. Un tabel neînchis (citire tăiată de gardă) se păstrează cu rândurile citite."""
     p = _Parser()
     p.feed(text or '')
+    # coada neprocesată (o etichetă / declarație neterminată la final — citire tăiată de gardă): HTMLParser o poate arunca tăcut la
+    # close(). Dacă close() nu emite nimic din ea, coada se păstrează integral; dacă emite, nu se numără de două ori.
+    coada, emis = p.rawdata, p._emis
     p.close()
-    if getattr(p, 'rawdata', ''):      # ce n-a putut fi procesat (etichetă neînchisă la final) nu se pierde
+    if p._emis == emis and coada.strip():
+        p.ascunse.append(coada)
+    if getattr(p, 'rawdata', ''):
         p.ascunse.append(p.rawdata)
     while p._stiva:   # citire tăiată: tabelul deschis rămâne, cu ce s-a citit (semnalat de apelant prin ok=False al cititorului)
         p._inchide_celula()

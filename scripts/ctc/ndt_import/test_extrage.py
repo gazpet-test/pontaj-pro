@@ -450,7 +450,10 @@ class TestAiNecesar(Baza):
         # Jakarinos r10 P1: „>” în comentariu / atribut nu mai taie numărătoarea; și un cod citit ca nume de etichetă („<T1S11 Rejected>”)
         alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
         for i_x, extra in enumerate(('<!-- result > GAZPET TR1 S11 Rejected -->', '<span title="result > GAZPET TR1 S11 Rejected"></span>',
-                                     '<T1S11 Rejected>', '<![CDATA[ GAZPET TR1 S11 Rejected ]]>', '<?x GAZPET TR1 S11 ?>')):
+                                     '<T1S11 Rejected>', '<![CDATA[ GAZPET TR1 S11 Rejected ]]>', '<?x GAZPET TR1 S11 ?>',
+                                     # Jakarinos r11 P1: codul fragmentat de parser în nume / atribute, sau aruncat dintr-o etichetă de închidere
+                                     '<GAZPET TR1 S11 Rejected>', '</span GAZPET TR1 S11 Rejected>', '<GAZPET TR1 S11 Rejected/>',
+                                     '<td GAZPET TR1 S11 Rejected></td>')):
             p = pdf_standard()
             p[1] = {k: anexa_paut('501', '05.10.2025', alt, stil=k) + '\n' + extra for k in ('lighton', 'mineru')}
             b = self.pdf(p, nume='html_%d.pdf' % i_x)['buletine'][0]
@@ -465,9 +468,17 @@ class TestAiNecesar(Baza):
         self.assertEqual(n('<td title="GAZPET TR1&nbsp;S12">x</td>'), 1)                      # atributul decodat ca o celulă
         self.assertEqual(n('<td>x</td><!-- a > GAZPET TR1 S12 -->'), 1)                         # „>” în comentariu
         self.assertEqual(n('<td title="a > GAZPET TR1 S12">x</td>'), 1)                        # „>” în atribut ghilimelat
+        self.assertEqual(n('<td>x</td><GAZPET TR1 S12 Rejected>'), 1)                          # textul brut al etichetei, nefragmentat
+        self.assertEqual(n('<td>x</td></span GAZPET TR1 S12>'), 1)                             # eticheta de închidere, integral
+        self.assertEqual(n('<td>x<br/>y</td><img alt="x"/>'), 0)                               # etichetele obișnuite nu numără nimic
         self.assertEqual(n('<td>T1</td><td>S5</td>'), 0)                                       # două celule vecine nu fac un cod fals
         self.assertEqual(n('<td>GAZPET TR1<br>S10</td><td>TR1&#10;S11</td>'), 2)                # aceeași normalizare ca parserul
         n = extrage.numara_coduri
+        # citire tăiată la mijlocul unei etichete / al unei declarații, la final (cititor oprit de gardă)
+        self.assertEqual(n('<table><tr><td>x</td></tr></table><td title="GAZPET TR1 S12'), 1)
+        self.assertEqual(n('<table><tr><td>x</td></tr></table><!-- GAZPET TR1 S12'), 1)
+        self.assertEqual(n('<!DOCTYPE GAZPET TR1 S12><table></table>'), 1)
+        self.assertEqual(n('abc <td GAZPET TR1 S12'), 1)
         self.assertEqual(n('T1S14 în afara tabelului <table><tr><td>x</td></tr></table>'), 1)    # textul exterior
         self.assertEqual(n('GAZPET TR1 S10 GAZPET TR1 S10R'), 2)
         self.assertEqual(n('UT/PA-UT/TOFD-UT-Ed.1 AUT. NR. 4023/12.05.2023 ISIM CERT UT2-level II'), 0)
