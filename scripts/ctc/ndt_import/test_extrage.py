@@ -426,6 +426,23 @@ class TestAiNecesar(Baza):
         # (b) pe textul DECODAT: „T1&nbsp;S12” într-o celulă de observații (brut nu se potrivește, decodat da)
         r = extrage.citeste_anexa(anexa_paut('501', '05.10.2025', [PAUT_RANDURI[0][:8] + ('vezi T1&nbsp;S12',)]), 1)
         self.assertTrue(any(e['eroare'] == 'ancore_cod_2_peste_randuri_1' for e in r['erori']), r['erori'])
+        # (c) Jakarinos r8 P1, combinat: rândul respins doar în comentariu + un rând păstrat scris „GAZPET TR1&nbsp;S10”
+        p = pdf_standard()
+        pastrate = [('GAZPET TR1&nbsp;S10',) + PAUT_RANDURI[0][1:]] + alt[1:]
+        p[1] = {k: anexa_paut('501', '05.10.2025', pastrate, stil=k) + '\n<!-- GAZPET TR1 S11 Rejected -->' for k in ('lighton', 'mineru')}
+        self.assertIn('TR1&nbsp;S10', p[1]['mineru'])
+        b = self.pdf(p, nume='combinat.pdf')['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('ancore_cod_4_peste_randuri_3' in m for m in b['motive']), b['motive'])
+
+    def test_numara_coduri(self):
+        n = extrage.numara_coduri
+        self.assertEqual(n('<td>GAZPET TR1 S10</td><td>T1<span>S11</span></td>'), 2)
+        self.assertEqual(n('<td>GAZPET TR1&nbsp;S10</td><!-- GAZPET TR1 S11 -->'), 2)          # decodat + comentariu, fără dublare
+        self.assertEqual(n('<td title="T1S12">x</td><td>T1S13</td>'), 2)                       # și din atribute; celulele nu se lipesc
+        self.assertEqual(n('<td>T1</td><td>S5</td>'), 0)                                       # două celule vecine nu fac un cod fals
+        self.assertEqual(n('GAZPET TR1 S10 GAZPET TR1 S10R'), 2)
+        self.assertEqual(n('UT/PA-UT/TOFD-UT-Ed.1 AUT. NR. 4023/12.05.2023 ISIM CERT UT2-level II'), 0)
 
     def test_rand_fara_nicio_ancora_de_cod_cu_observatie_inspection_nu_e_antet(self):
         # codul citit atât de greșit încât nu mai are forma T…S… (nicio ancoră pentru numitor): doar garda „fiecare celulă e etichetă” îl prinde

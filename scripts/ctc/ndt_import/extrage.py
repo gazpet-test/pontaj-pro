@@ -16,6 +16,7 @@
 import datetime as _dt
 import glob
 import hashlib
+import html
 import json
 import os
 import re
@@ -281,6 +282,26 @@ RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
 RE_VALOARE = re.compile(r'^[\d\s.,/\-–]+$')
 # apariție de cod de sudură oriunde în text (pentru numărare): „TR1 S11”, „T1S11”, „T 1 - S 11”, și cu litere citite greșit înainte
 RE_COD_LIBER = re.compile(r'(?<![A-Z0-9])T[ \t]*R?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S[ \t]*-?[ \t]*\d{1,5}', re.I)
+RE_ETICHETA = re.compile(r'<[^>]*>')
+RE_ETICHETA_INLINE = re.compile(r'</?(?:span|b|i|u|em|strong|sup|sub|font|small|mark|a)\b', re.I)
+RE_SPATIU_UNICODE = re.compile(r'[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000\ufeff]')
+
+
+def numara_coduri(text):
+    """Numitorul independent (Jakarinos r7 + r8 P1): aparițiile de tip cod de sudură din TOT textul brut, numărate o singură dată, pe două
+    părți DISJUNCTE: (1) textul fără etichete (cele inline scoase fără spațiu, ca „T1<span>S11</span>” = „T1S11”) și cu entitățile
+    decodate (`&nbsp;` → spațiu); (2) conținutul etichetelor (atribute, comentarii HTML), unde parserul nu se uită."""
+    # un comentariu <!-- … --> e și el o „etichetă” (fără „>” înăuntru): conținutul lui intră la partea (2), o singură dată
+    t = text or ''
+    etichete = RE_ETICHETA.findall(t)
+    # etichetele inline („T1<span>S11</span>”) se scot fără spațiu; cele de structură (celulă, rând, paragraf) cu RÂND NOU (regex-ul de cod
+    # nu trece peste rând nou), ca două celule vecine să nu se lipească într-un cod fals și nici să nu ascundă unul adevărat
+    corp = html.unescape(RE_ETICHETA.sub(lambda m: '' if RE_ETICHETA_INLINE.match(m.group(0)) else '\n', t))
+    fara_spatii_speciale = lambda s: RE_SPATIU_UNICODE.sub(' ', s)
+    return (len(RE_COD_LIBER.findall(fara_spatii_speciale(corp)))
+            + sum(len(RE_COD_LIBER.findall(fara_spatii_speciale(html.unescape(e)))) for e in etichete))
+
+
 # ancore de date în text liber: orice formă de cod pe care normalizatorul o acceptă („TR1 S11”, „T1S11”, „T 1 - S 11”) sau un cuvânt de rezultat
 RE_ANCORA_AFARA = re.compile(r'\bT[ \t]*R?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S[ \t]*-?[ \t]*\d|\b(?:accept|reject|respins|admis|neadmis)', re.I)
 
@@ -358,9 +379,7 @@ def citeste_anexa(text, tronson):
             randuri.append(r)
     # numitorul independent de structură: aparițiile de tip cod de sudură din TOT textul brut al cititorului (în tabel, în afara lui,
     # în celule rătăcite) nu pot fi mai multe decât rândurile găsite (sudură sau eroare); altfel s-a pierdut ceva → eroare
-    # pe textul DECODAT (entități, etichete interioare scoase), celulă cu celulă + textul exterior, și pe cel brut: maximul (Jakarinos r7 P1)
-    decodat = sum(len(RE_COD_LIBER.findall(c['text'])) for t in tabs for rand in t for c in rand) + len(RE_COD_LIBER.findall(afara or ''))
-    ancore = max(decodat, len(RE_COD_LIBER.findall(text or '')))
+    ancore = numara_coduri(text)
     if ancore > len(randuri):
         eroare('?', 'ancore_cod_%d_peste_randuri_%d' % (ancore, len(randuri)))
     tipuri = {s['tip'] if not s.get('motiv') else None for s in scheme}
