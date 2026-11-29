@@ -446,12 +446,25 @@ class TestAiNecesar(Baza):
             self.assertEqual(b['stare'], 'ai_necesar', repr(sep))
             self.assertTrue(any('ancore_cod_4_peste_randuri_3' in m for m in b['motive']), (repr(sep), b['motive']))
 
+    def test_numitorul_cu_delimitare_html_corecta(self):
+        # Jakarinos r10 P1: „>” în comentariu / atribut nu mai taie numărătoarea; și un cod citit ca nume de etichetă („<T1S11 Rejected>”)
+        alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
+        for i_x, extra in enumerate(('<!-- result > GAZPET TR1 S11 Rejected -->', '<span title="result > GAZPET TR1 S11 Rejected"></span>',
+                                     '<T1S11 Rejected>', '<![CDATA[ GAZPET TR1 S11 Rejected ]]>', '<?x GAZPET TR1 S11 ?>')):
+            p = pdf_standard()
+            p[1] = {k: anexa_paut('501', '05.10.2025', alt, stil=k) + '\n' + extra for k in ('lighton', 'mineru')}
+            b = self.pdf(p, nume='html_%d.pdf' % i_x)['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', extra)
+            self.assertTrue(any('ancore_cod_4_peste_randuri_3' in m for m in b['motive']), (extra, b['motive']))
+
     def test_numara_coduri(self):
         n = lambda s: extrage.numara_coduri('<table><tr>%s</tr></table>' % s)
         self.assertEqual(n('<td>GAZPET TR1 S10</td><td>T1<span>S11</span></td>'), 2)
         self.assertEqual(n('<td>GAZPET TR1&nbsp;S10</td><!-- GAZPET TR1 S11 -->'), 2)          # decodat + comentariu, fără dublare
         self.assertEqual(n('<td title="T1S12">x</td><td>T1S13</td>'), 2)                       # și din atribute; celulele nu se lipesc
         self.assertEqual(n('<td title="GAZPET TR1&nbsp;S12">x</td>'), 1)                      # atributul decodat ca o celulă
+        self.assertEqual(n('<td>x</td><!-- a > GAZPET TR1 S12 -->'), 1)                         # „>” în comentariu
+        self.assertEqual(n('<td title="a > GAZPET TR1 S12">x</td>'), 1)                        # „>” în atribut ghilimelat
         self.assertEqual(n('<td>T1</td><td>S5</td>'), 0)                                       # două celule vecine nu fac un cod fals
         self.assertEqual(n('<td>GAZPET TR1<br>S10</td><td>TR1&#10;S11</td>'), 2)                # aceeași normalizare ca parserul
         n = extrage.numara_coduri

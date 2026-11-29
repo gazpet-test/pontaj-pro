@@ -21,7 +21,7 @@ import os
 import re
 
 from cod_sudura import normalizeaza_cod
-from tabel_html import curata, tabele
+from tabel_html import parseaza, tabele
 
 VERSIUNE = '1.0.0'
 FORMAT = 'gazpet-ndt-import-dosar'
@@ -281,19 +281,16 @@ RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
 RE_VALOARE = re.compile(r'^[\d\s.,/\-–]+$')
 # apariție de cod de sudură oriunde în text (pentru numărare): „TR1 S11”, „T1S11”, „T 1 - S 11”, și cu litere citite greșit înainte
 RE_COD_LIBER = re.compile(r'(?<![A-Z0-9])T[ \t]*R?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S[ \t]*-?[ \t]*\d{1,5}', re.I)
-RE_ETICHETA = re.compile(r'<[^>]*>')
-
-
 def numara_coduri(text):
-    """Numitorul independent (Jakarinos r7–r9 P1): aparițiile de tip cod de sudură din TOT textul, numărate o singură dată, pe părți
-    DISJUNCTE, cu ACEEAȘI normalizare ca parserul (altfel numărătoarea și rândurile pot diverge, ca la „TR1<br>S10”):
-    (1) fiecare celulă, așa cum o vede parserul (entități decodate, <br> / rând nou / NBSP → spațiu, etichete inline lipite), separat —
-        celulele vecine nu se lipesc; (2) textul din afara celulelor, așa cum îl vede parserul; (3) conținutul etichetelor (atribute,
-        comentarii HTML), pe care parserul nu-l citește deloc."""
-    tabs, afara = tabele(text or '')
-    in_celule = sum(len(RE_COD_LIBER.findall(c['text'])) for t in tabs for rand in t for c in rand)
-    in_etichete = sum(len(RE_COD_LIBER.findall(curata(e))) for e in RE_ETICHETA.findall(text or ''))
-    return in_celule + len(RE_COD_LIBER.findall(afara or '')) + in_etichete
+    """Numitorul independent (Jakarinos r7–r10 P1): aparițiile de tip cod de sudură din TOT textul, numărate o singură dată, pe părțile
+    DISJUNCTE pe care le produce CHIAR parserul HTML (aceeași normalizare și aceeași delimitare HTML ca extragerea):
+    (1) fiecare celulă, separat (celulele vecine nu se lipesc); (2) textul din afara celulelor; (3) tot ce parserul consumă fără să fie
+        text — comentarii, numele și valorile atributelor, numele etichetelor, declarații, restul neprocesat (un „>” dintr-un comentariu
+        sau dintr-un atribut ghilimelat nu le mai taie)."""
+    r = parseaza(text or '')
+    in_celule = sum(len(RE_COD_LIBER.findall(c['text'])) for t in r['tabele'] for rand in t for c in rand)
+    in_ascunse = sum(len(RE_COD_LIBER.findall(x)) for x in r['ascunse'])
+    return in_celule + len(RE_COD_LIBER.findall(r['afara'])) + in_ascunse
 
 
 # ancore de date în text liber: orice formă de cod pe care normalizatorul o acceptă („TR1 S11”, „T1S11”, „T 1 - S 11”) sau un cuvânt de rezultat

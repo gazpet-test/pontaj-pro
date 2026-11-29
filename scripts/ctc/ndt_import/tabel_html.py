@@ -20,6 +20,33 @@ class _Parser(HTMLParser):
         self._rand = None
         self._celula = None
         self.text_afara = []      # textul din afara tabelelor (antetul anexei)
+        # tot ce parserul consumă FĂRĂ să-l pună în celule sau în textul exterior: comentarii, numele și valorile atributelor, numele
+        # etichetelor, declarații, instrucțiuni de procesare — cu delimitarea HTML corectă (un „>” într-un comentariu / atribut ghilimelat
+        # nu le taie). Numitorul de coduri al extractorului le numără (Jakarinos r10 P1).
+        self.ascunse = []
+
+    def handle_comment(self, data):
+        self.ascunse.append(data)
+
+    def handle_decl(self, decl):
+        self.ascunse.append(decl)
+
+    def unknown_decl(self, data):
+        self.ascunse.append(data)
+
+    def handle_pi(self, data):
+        self.ascunse.append(data)
+
+    def _eticheta_ascunsa(self, tag, attrs):
+        self.ascunse.append(tag)
+        for k, v in attrs or []:
+            self.ascunse.append(k or '')
+            if v:
+                self.ascunse.append(v)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
 
     def _inchide_rand(self):
         """Închide celula și rândul deschise (HTML fără </td> / </tr>, sau un tabel imbricat): rândul nu se pierde (Jakarinos r6 P1)."""
@@ -29,6 +56,7 @@ class _Parser(HTMLParser):
         self._rand = None
 
     def handle_starttag(self, tag, attrs):
+        self._eticheta_ascunsa(tag, attrs)
         if tag == 'table':
             self._inchide_rand()
             self._stiva.append([])
@@ -51,6 +79,7 @@ class _Parser(HTMLParser):
             self._scrie(' ')
 
     def handle_endtag(self, tag):
+        self.ascunse.append(tag)
         if tag in ('td', 'th') and self._celula is not None:
             self._rand.append({'text': curata(''.join(self._celula['text'])), 'colspan': self._celula['colspan'], 'th': self._celula['th']})
             self._celula = None
@@ -82,15 +111,24 @@ class _Parser(HTMLParser):
         self._scrie(data)
 
 
-def tabele(text):
-    """→ (tabele, text_din_afara). Un tabel neînchis (citire tăiată de gardă) se păstrează cu rândurile citite până acolo."""
+def parseaza(text):
+    """→ {tabele, afara (textul din afara celulelor), ascunse (ce a consumat parserul fără să fie text: comentarii, atribute, nume de
+    etichete, declarații + un rest neprocesat la final)}. Un tabel neînchis (citire tăiată de gardă) se păstrează cu rândurile citite."""
     p = _Parser()
     p.feed(text or '')
     p.close()
+    if getattr(p, 'rawdata', ''):      # ce n-a putut fi procesat (etichetă neînchisă la final) nu se pierde
+        p.ascunse.append(p.rawdata)
     while p._stiva:   # citire tăiată: tabelul deschis rămâne, cu ce s-a citit (semnalat de apelant prin ok=False al cititorului)
         p._inchide_celula()
         if p._rand is not None:
             p._stiva[-1].append(p._rand)
             p._rand = None
         p.tabele.append(p._stiva.pop())
-    return p.tabele, curata(' '.join(p.text_afara))
+    return {'tabele': p.tabele, 'afara': curata(' '.join(p.text_afara)), 'ascunse': [curata(x) for x in p.ascunse if x]}
+
+
+def tabele(text):
+    """→ (tabele, text_din_afara)."""
+    r = parseaza(text)
+    return r['tabele'], r['afara']
