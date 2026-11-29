@@ -435,12 +435,27 @@ class TestAiNecesar(Baza):
         self.assertEqual(b['stare'], 'ai_necesar')
         self.assertTrue(any('ancore_cod_4_peste_randuri_3' in m for m in b['motive']), b['motive'])
 
+    def test_numitorul_cu_separatori_in_interiorul_codului(self):
+        # Jakarinos r9 P1: rândul respins doar în comentariu + un rând păstrat scris „GAZPET TR1<br>S10” / cu rând nou literal / „&#10;”
+        alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
+        for i_sep, sep in enumerate(('<br>', '\n', '&#10;', '<br/>', '&nbsp;')):
+            p = pdf_standard()
+            pastrate = [('GAZPET TR1%sS10' % sep,) + PAUT_RANDURI[0][1:]] + alt[1:]
+            p[1] = {k: anexa_paut('501', '05.10.2025', pastrate, stil=k) + '\n<!-- GAZPET TR1 S11 Rejected -->' for k in ('lighton', 'mineru')}
+            b = self.pdf(p, nume='sep_%d.pdf' % i_sep)['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', repr(sep))
+            self.assertTrue(any('ancore_cod_4_peste_randuri_3' in m for m in b['motive']), (repr(sep), b['motive']))
+
     def test_numara_coduri(self):
-        n = extrage.numara_coduri
+        n = lambda s: extrage.numara_coduri('<table><tr>%s</tr></table>' % s)
         self.assertEqual(n('<td>GAZPET TR1 S10</td><td>T1<span>S11</span></td>'), 2)
         self.assertEqual(n('<td>GAZPET TR1&nbsp;S10</td><!-- GAZPET TR1 S11 -->'), 2)          # decodat + comentariu, fără dublare
         self.assertEqual(n('<td title="T1S12">x</td><td>T1S13</td>'), 2)                       # și din atribute; celulele nu se lipesc
+        self.assertEqual(n('<td title="GAZPET TR1&nbsp;S12">x</td>'), 1)                      # atributul decodat ca o celulă
         self.assertEqual(n('<td>T1</td><td>S5</td>'), 0)                                       # două celule vecine nu fac un cod fals
+        self.assertEqual(n('<td>GAZPET TR1<br>S10</td><td>TR1&#10;S11</td>'), 2)                # aceeași normalizare ca parserul
+        n = extrage.numara_coduri
+        self.assertEqual(n('T1S14 în afara tabelului <table><tr><td>x</td></tr></table>'), 1)    # textul exterior
         self.assertEqual(n('GAZPET TR1 S10 GAZPET TR1 S10R'), 2)
         self.assertEqual(n('UT/PA-UT/TOFD-UT-Ed.1 AUT. NR. 4023/12.05.2023 ISIM CERT UT2-level II'), 0)
 
