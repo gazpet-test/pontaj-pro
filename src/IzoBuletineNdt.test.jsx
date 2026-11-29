@@ -56,6 +56,8 @@ vi.mock('./lib/supabase.js', () => {
   }
 })
 import IzoBuletineNdt from './IzoBuletineNdt.jsx'
+import { readFileSync } from 'node:fs'
+import { citesteJsonImport, citireLocalaPentruServer } from './izoNdtImportDosar.js'
 
 let JSDOM = null
 const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
@@ -668,5 +670,170 @@ dom(numeDom('IzoBuletineNdt — PR #1222 r2: cheia păstrată și reluarea salv�
     expect(e.text()).toContain('actualizarea serverului')
     expect(intrari(e)).toEqual([])
     expect(e.buton('+ Rând')).toBeTruthy()
+  })
+})
+
+// ── Import în masă din dosar (CTC S2): JSON-ul extractorului (fixture comun cu testele Python) + PDF-urile împărțite ──
+const JSON_IMPORT = readFileSync(new URL('../scripts/ctc/ndt_import/fixtures/ndt_import_T1_sintetic.json', import.meta.url), 'utf8')
+const BUL_IMPORT = citesteJsonImport(JSON_IMPORT).date.buletine
+const T1 = { id: 50, proiect_id: 1, cod: 'T1' }
+const TABELE_T1 = t => ({ ...t, sud_buletine: [], sud_buletin_randuri: [],
+  executie_tevi: [10, 11, 12, 20, 21, 22].map((n, i) => ({ id: 200 + i, pachet_id: 7, tip_rand: 'teava', sudura_cod: `T1S${n}` })) })
+// o ciornă deja încărcată din import, cu citirea locală păstrată la buletin (sud_buletine.citiri)
+const CIORNA_IMPORT = (id, i) => BUL(id, { metoda: BUL_IMPORT[i].metoda, numar: BUL_IMPORT[i].numar, data_buletin: BUL_IMPORT[i].data, fisier_sha256: BUL_IMPORT[i].pdf.sha256,
+  citiri: citireLocalaPentruServer(BUL_IMPORT[i], { jsonSha256: 'b'.repeat(64) }) })
+async function alegeFisiereImport(e, eticheta, fisiere) {
+  const inp = e.d.querySelector(`input[aria-label="${eticheta}"]`)
+  Object.defineProperty(inp, 'files', { value: fisiere, configurable: true })
+  await e.act(async () => { inp.dispatchEvent(new e.j.window.Event('change', { bubbles: true })) })
+  for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 5))
+  await e.asteapta()
+}
+const pdfImport = nume => new File([new TextEncoder().encode(`%PDF-1.7 ${nume}`)], nume, { type: 'application/pdf' })
+
+dom(numeDom('IzoBuletineNdt — import în masă din dosar (CTC S2)'), () => {
+  it('previzualizare cu numărători, nimic scris; „Încarcă” = ciorne prin fn_sud_buletin_incarca cu citirea locală; nicio confirmare, niciun apel AI', async () => {
+    let id = 600
+    const e = await monteaza({ tronsoane: [T1], tabele: TABELE_T1, rpc: { fn_sud_buletin_incarca: args => {
+      st.tabele.sud_buletine.push(BUL(++id, { metoda: args.p_metoda, numar: args.p_numar, data_buletin: args.p_data, fisier_sha256: args.p_sha256, fisier_path: args.p_fisier_path, citiri: args.p_citiri }))
+      return { data: id, error: null }
+    } } })
+    await e.click(e.buton('Import în masă din dosar'))
+    await alegeFisiereImport(e, 'JSON import', [new File([JSON_IMPORT], 'ndt_import_T1.json', { type: 'application/json' })])
+    await alegeFisiereImport(e, 'PDF-uri import', [...BUL_IMPORT.map(b => pdfImport(b.pdf.nume)), pdfImport('străin.pdf')])
+    const n = e.d.querySelector('[aria-label="Numărători"]').textContent
+    expect(n).toContain('4 buletine în JSON')
+    expect(n).toContain('3 sigure din citirea locală')
+    expect(n).toContain('1 de citit cu AI')
+    expect(n).toContain('4 de încărcat acum (13 rânduri)')
+    expect(n).toContain('5 PDF-uri alese, 1 nefolosite')
+    expect(st.urcari).toEqual([])
+    expect(st.rpc.filter(r => r[0] !== 'fn_sud_drept')).toEqual([])
+    e.j.window.confirm.mockReturnValueOnce(false)
+    await e.click(e.buton('Încarcă 4 ciorne'))
+    expect(st.urcari).toEqual([])
+    await e.click(e.buton('Încarcă 4 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    const inc = st.rpc.filter(r => r[0] === 'fn_sud_buletin_incarca').map(r => r[1])
+    expect(inc.map(a => [a.p_metoda, a.p_numar, a.p_data, a.p_tronson])).toEqual([['PA-UT', '501', '2025-10-05', 50], ['PM', '502', '2025-10-05', 50], ['PA-UT', '503', '2025-10-12', 50], ['PM', '504', '2025-10-12', 50]])
+    expect(inc.map(a => a.p_sha256)).toEqual(BUL_IMPORT.map(b => b.pdf.sha256))
+    expect(inc.every(a => a.p_citiri.format === 'gazpet-ndt-citire-locala' && a.p_forteaza_motiv === null && a.p_firma === null)).toBe(true)
+    expect(inc[2].p_citiri.stare).toBe('ai_necesar')
+    expect(inc[0].p_citiri.randuri).toEqual(BUL_IMPORT[0].randuri)
+    expect(st.urcari.map(u => u[0])).toEqual(inc.map(a => a.p_fisier_path))
+    expect(st.urcari.every(u => /^1\/50\/[0-9a-f-]{36}\.pdf$/.test(u[0]) && u[1].upsert === false)).toBe(true)
+    expect(st.rpc.some(r => r[0] === 'fn_sud_buletin_confirma')).toBe(false)
+    expect(st.edgeApeluri).toEqual([])
+    expect(e.d.querySelectorAll('button').length).toBeGreaterThan(0)
+    expect([...e.d.querySelectorAll('button')].filter(b => b.textContent.includes('Deschide pentru confirmare'))).toHaveLength(4)
+  })
+
+  it('ciorna din import, „local sigur”: rândurile precompletate, marcate L, confirmarea trimite exact rândurile; fără AI', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)] }), rpc: { fn_sud_buletin_confirma: { data: 3, error: null } } })
+    await e.click(e.randBuletin('502'))
+    expect(e.d.querySelector('[aria-label="Citire locală"]').textContent).toContain('aceleași rânduri')
+    const coduri = [...e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')].map(x => x.value)
+    expect(coduri).toEqual(['GAZPET TR1 S10', 'GAZPET TR1 S11R', 'GAZPET TR1 S12'])
+    expect([...e.d.querySelectorAll('tbody td')].filter(td => /^\d+ L$/.test(td.textContent))).toHaveLength(3)
+    expect(e.buton('Citește din nou cu alt model')).toBeUndefined()
+    expect(e.text()).toContain('Citirea locală e salvată pe server')
+    const bifa = e.d.querySelector('input[type="checkbox"]:not([disabled])')
+    if (bifa) await e.click(bifa)
+    await e.click(e.buton('Confirmă 3 rânduri'))
+    const c = st.rpc.find(r => r[0] === 'fn_sud_buletin_confirma')
+    expect(c[1].p_randuri.map(r => [r.cod_raw, r.rezultat, r.data_inspectie])).toEqual([
+      ['GAZPET TR1 S10', 'acceptat', '2025-10-01'], ['GAZPET TR1 S11R', 'acceptat', '2025-10-03'], ['GAZPET TR1 S12', 'acceptat', '2025-10-02']])
+    expect(st.edgeApeluri).toEqual([])
+  })
+
+  it('rândul cu indicații multiple: valorile în observații, avertisment pe rând până la confirmare', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 0)] }) })
+    await e.click(e.randBuletin('501'))
+    expect(e.d.querySelector('input[aria-label="Observații rând 2"]').value).toBe('Indicații multiple: start 231/740; end 264/965; lungime 33/225')
+    expect(e.text()).toContain('Mai multe indicații în aceeași celulă')
+    await e.scrie(e.d.querySelector('input[aria-label="Cod sudură rând 2"]'), 'GAZPET TR1 S11 ')
+    expect(e.text()).toContain('Mai multe indicații în aceeași celulă')
+  })
+
+  it('ciorna „AI necesar”: nimic precompletat, motivul vizibil, butonul AI existent; precompletarea la cerere aduce avertismentele', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 2)] }) })
+    await e.click(e.randBuletin('503'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
+    expect(e.text()).toContain('Citirea locală NU e sigură')
+    expect(e.text()).toContain('sudura T1S22 e citită doar de MinerU')
+    expect(e.buton('Citește cu AI')).toBeTruthy()
+    expect(st.edgeApeluri).toEqual([])
+    await e.click(e.buton('Precompletează totuși din citirea locală'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(3)
+    expect(e.text()).toContain('Citirea locală nu e sigură: pagina 2: sudura T1S22 e citită doar de MinerU')
+    expect(e.text()).toContain('Rând citit de un singur cititor')
+  })
+
+  it('citirea locală a altui buletin (metodă / număr / dată diferite) nu se folosește și se spune', async () => {
+    const r = CIORNA_IMPORT(1, 1)
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [{ ...r, numar: '777' }] }) })
+    await e.click(e.randBuletin('777'))
+    expect(e.text()).toContain('e a altui buletin')
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
+  })
+
+  it('ciorna cu o citire AI deja făcută: rândurile locale NU se pun peste ea (se restaurează AI-ul), cele locale rămân la cerere (r1 P1)', async () => {
+    const citireAi = { antet: { numar: '502', data: '2025-10-05' }, randuri: [{ cod_raw: 'GAZPET TR1 S10', rezultat: 'acceptat', data_inspectie: '2025-10-01' }], incerte: [], partial: false, pagini_necitite: [] }
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)],
+      sud_citiri: [{ id: 5, buletin_id: 1, tip: 'principal', model: 'sonnet', stare: 'gata', citire: citireAi, creat_la: '2026-11-29T08:00:00Z', cheie_idempotenta: '0f8fad5b-d9cb-469f-a165-708677289501', eroare_cod: null }] }) })
+    await e.click(e.randBuletin('502'))
+    expect([...e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')].map(x => x.value)).toEqual(['GAZPET TR1 S10'])
+    expect(e.text()).toContain('Rândurile locale nu au fost puse automat: buletinul are deja o citire AI')
+    expect(e.text()).toContain('Citirea AI salvată')
+    await e.click(e.buton('Precompletează din citirea locală'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(3)
+  })
+
+  it('ciorna cu o cerere AI păstrată în browser: nicio precompletare automată (r1 P1)', async () => {
+    const cheie = '0f8fad5b-d9cb-469f-a165-708677289502'
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)] }),
+      stocare: { [`izoNdtCitire:${cheie}`]: { v: 1, cerere: cheie, buletin_id: 1, tip: 'principal', faza: 'trimisa', creat_la: '2026-11-29T08:00:00Z' } } })
+    await e.click(e.randBuletin('502'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
+    expect(e.text()).toContain('e păstrată o cerere de citire AI')
+  })
+
+  it('„AI necesar”: bannerul spune ce pagini sunt nesigure și că AI-ul ia tot buletinul; după citire, comparația cu citirea locală', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 2)] }),
+      edge: () => ({ data: { ok: true, salvata: true, citire_id: 9, citire: { antet: { numar: '503', data: '2025-10-12' },
+        randuri: [20, 21, 22].map(n => ({ cod_raw: `GAZPET TR1 S${n}`, rezultat: n === 22 ? 'respins' : 'acceptat', data_inspectie: '2025-10-10' })), incerte: [] } }, error: null }) })
+    await e.click(e.randBuletin('503'))
+    expect(e.text()).toContain('citirea ia tot buletinul (2 pagini), deși nesigure sunt doar paginile 2 din PDF')
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(e.text()).toContain('Față de citirea locală: 2 rânduri identice, 1 diferite')
+  })
+
+  it('excepție la înregistrare după urcare: necunoscut → recitire după amprentă; reîncercarea refolosește fișierul urcat (r1 P2)', async () => {
+    let prima = true
+    const e = await monteaza({ tronsoane: [T1], tabele: TABELE_T1, rpc: { fn_sud_buletin_incarca: args => {
+      if (prima) { prima = false; throw new TypeError('Failed to fetch') }
+      st.tabele.sud_buletine.push(BUL(700 + st.tabele.sud_buletine.length, { metoda: args.p_metoda, numar: args.p_numar, data_buletin: args.p_data, fisier_sha256: args.p_sha256, fisier_path: args.p_fisier_path }))
+      return { data: 700 + st.tabele.sud_buletine.length - 1, error: null }
+    } } })
+    await e.click(e.buton('Import în masă din dosar'))
+    await alegeFisiereImport(e, 'JSON import', [new File([JSON_IMPORT], 'ndt_import_T1.json', { type: 'application/json' })])
+    await alegeFisiereImport(e, 'PDF-uri import', [pdfImport(BUL_IMPORT[0].pdf.nume)])
+    await e.click(e.buton('Încarcă 1 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    expect(e.text()).toContain('Buletinul nu apare în bază: poți reîncerca')
+    expect(st.urcari).toHaveLength(1)
+    await e.click(e.buton('Încarcă 1 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    const inc = st.rpc.filter(r => r[0] === 'fn_sud_buletin_incarca')
+    expect(inc).toHaveLength(2)
+    expect(st.urcari).toHaveLength(1)
+    expect(inc[1][1].p_fisier_path).toBe(st.urcari[0][0])
+    expect(e.text()).toContain('Deschide pentru confirmare')
+  })
+
+  it('fără drept de scriere: importul nu apare', async () => {
+    const e = await monteaza({ scriere: false, tronsoane: [T1], tabele: TABELE_T1 })
+    expect(e.buton('Import în masă din dosar')).toBeUndefined()
   })
 })
