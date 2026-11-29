@@ -145,12 +145,28 @@ export default function ImportDosarPanel({ proiectId, tronson, buletineTronson, 
     onReincarca()
   }
 
-  // un buletin: urcarea PDF-ului + înregistrarea ca ciornă. L05: un răspuns necunoscut se lămurește recitind după amprentă, nu repetând orbește.
+  // fișierele deja urcate, pe buletin (amprentă → cale + momentul urcării): o reîncercare refolosește fișierul cât e în fereastra de
+  // înregistrare a serverului (o oră), ca să nu rămână copii orfane (Jakarinos r1 P2). Expirat / refuzat ca expirat = fișier nou.
+  const urcate = useRef(new Map())
+  const recitesteDupaAmprenta = async (b, mesaj) => {
+    const r = await supabase.from('sud_buletine').select('id').eq('proiect_id', proiectId).eq('fisier_sha256', b.fisier.sha256).neq('stare', 'anulat').limit(1)
+    if (!r.error && r.data?.length) return { tip: 'ok', id: Number(r.data[0].id), mesaj: 'Înregistrat (confirmat prin recitire).' }
+    return { tip: 'necunoscut', mesaj: mesaj + (r.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Buletinul nu apare în bază: poți reîncerca (se refolosește fișierul deja urcat).') }
+  }
+  // un buletin: urcarea PDF-ului + înregistrarea ca ciornă. L05: un răspuns necunoscut (rețea / 5xx / excepție după urcare) se lămurește
+  // recitind după amprentă, nu repetând orbește; serverul refuză oricum a doua înregistrare a aceleiași amprente.
   const incarcaUnul = async (b) => {
+    let urcat = false
     try {
-      const path = caleFisier(proiectId, tronson.id, crypto.randomUUID())
-      const up = await supabase.storage.from(BUCKET_NDT).upload(path, b.fisier.file, { contentType: 'application/pdf', upsert: false })
-      if (up.error) return { tip: 'urcare', mesaj: `PDF-ul nu s-a putut urca: ${up.error.message}` }
+      const u = urcate.current.get(b.fisier.sha256)
+      let path = u && Date.now() - u.la < 50 * 60 * 1000 ? u.path : null
+      if (!path) {
+        path = caleFisier(proiectId, tronson.id, crypto.randomUUID())
+        const up = await supabase.storage.from(BUCKET_NDT).upload(path, b.fisier.file, { contentType: 'application/pdf', upsert: false })
+        if (up.error) return { tip: 'urcare', mesaj: `PDF-ul nu s-a putut urca: ${up.error.message}` }
+        urcate.current.set(b.fisier.sha256, { path, la: Date.now() })
+      }
+      urcat = true
       const { data, error, status } = await supabase.rpc('fn_sud_buletin_incarca', {
         p_tronson: tronson.id, p_metoda: b.metoda, p_numar: b.numar, p_data: b.data, p_firma: null,
         p_fisier_path: path, p_fisier_nume: b.fisier.nume, p_sha256: b.fisier.sha256,
@@ -158,14 +174,18 @@ export default function ImportDosarPanel({ proiectId, tronson, buletineTronson, 
       })
       if (!error && data != null) return { tip: 'ok', id: Number(data) }
       const m = mapeazaEroareRpc(error || { message: 'răspuns gol' }, status)
+      if (m.tip === 'fisier_expirat') urcate.current.delete(b.fisier.sha256)
       if (m.tip === 'fisier_dublura' && m.id) return { tip: 'deja', id: m.id, mesaj: m.mesaj }
-      if (m.tip === 'necunoscut') {
-        const r = await supabase.from('sud_buletine').select('id').eq('proiect_id', proiectId).eq('fisier_sha256', b.fisier.sha256).neq('stare', 'anulat').limit(1)
-        if (!r.error && r.data?.length) return { tip: 'ok', id: Number(r.data[0].id), mesaj: 'Înregistrat (confirmat prin recitire).' }
-        return { tip: 'necunoscut', mesaj: m.mesaj + (r.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Buletinul nu apare în bază: poți reîncerca.') }
-      }
+      if (m.tip === 'necunoscut') return await recitesteDupaAmprenta(b, m.mesaj)
       return m
-    } catch (e) { return { tip: 'eroare', mesaj: e?.message || String(e) } }
+    } catch (e) {
+      // excepție după urcare: înregistrarea poate să fi trecut → necunoscut, lămurit prin recitire (nu „eroare” sigură)
+      if (urcat) {
+        try { return await recitesteDupaAmprenta(b, `Răspunsul serverului nu a ajuns (${e?.message || e}).`) } catch { /* mai jos */ }
+        return { tip: 'necunoscut', mesaj: `Nu se știe dacă buletinul s-a înregistrat (${e?.message || e}): verifică lista înainte să reîncerci.` }
+      }
+      return { tip: 'eroare', mesaj: e?.message || String(e) }
+    }
   }
 
   const n = plan?.numaratori

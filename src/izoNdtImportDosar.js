@@ -70,6 +70,37 @@ export function verificaCodRand(rand, tronsonNr) {
   return null
 }
 
+// marcajele de rând care NU fac buletinul nesigur (rândul rămâne de verificat pe ecran)
+const DE_VERIFICAT_IN_SIGUR = new Set(['indicatii_multiple', 'observatii_diferite'])
+
+/** Paginile buletinului (pagini_stare) → listă validată, sau null dacă forma e greșită. */
+function paginiStare(v) {
+  if (!Array.isArray(v)) return null
+  const out = []
+  for (const p of v) {
+    if (!esteObiect(p) || !Number.isInteger(p.pagina) || p.pagina < 1 || !STARI.includes(p.stare)) return null
+    if (p.motive !== undefined && !(Array.isArray(p.motive) && p.motive.every(x => typeof x === 'string'))) return null
+    out.push({ pagina: p.pagina, stare: p.stare, motive: p.motive || [] })
+  }
+  return out
+}
+
+/**
+ * Starea „local_sigur” trebuie să decurgă din restul buletinului (Jakarinos r1 P1: un JSON modificat nu poate declara „sigur”
+ * un buletin cu motive, pagini nesigure sau rânduri neinterpretate). → mesajul contradicției sau null.
+ */
+export function contradictieStare(b) {
+  if (b.stare !== 'local_sigur') return null
+  if (b.motive.length) return `e marcat „sigur”, dar are motive de nesiguranță (${b.motive.slice(0, 2).join('; ')})`
+  if (!b.paginiStare?.length) return 'e marcat „sigur”, dar nu are starea paginilor'
+  const rea = b.paginiStare.find(p => p.stare !== 'local_sigur' || p.motive.length)
+  if (rea) return `e marcat „sigur”, dar pagina ${rea.pagina} nu e sigură`
+  if (!b.randuri.length) return 'e marcat „sigur”, dar nu are rânduri'
+  const i = b.randuri.findIndex(r => !r.cod || !r.rezultat || !r.data_inspectie || r.de_verificat.some(m => !DE_VERIFICAT_IN_SIGUR.has(m)))
+  if (i >= 0) return `e marcat „sigur”, dar rândul ${i + 1} e incomplet sau nesigur`
+  return null
+}
+
 // ── JSON-ul tronsonului ──────────────────────────────────────────────────
 /**
  * Textul fișierului JSON → { ok, date, erori[] }. Formă necunoscută = refuz cu motiv (L18), nu „gol”.
@@ -106,11 +137,17 @@ export function citesteJsonImport(text) {
         pdf = { nume: b.pdf.nume, sha256: b.pdf.sha256, impartit: b.pdf.impartit === true, pagini: Array.isArray(b.pdf.pagini) ? b.pdf.pagini.filter(Number.isInteger) : [] }
       }
       const tiparit = Number.isInteger(b.nr_randuri_tiparit) && b.nr_randuri_tiparit > 0 ? b.nr_randuri_tiparit : null
+      const ps = paginiStare(b.pagini_stare)
+      if (ps === null) { erori.push(`${lb}: starea paginilor lipsește sau are alt format.`); return }
+      if (!Array.isArray(b.motive) || !b.motive.every(x => typeof x === 'string')) { erori.push(`${lb}: motivele au alt format.`); return }
+      const motive = b.motive.slice(0, 200)
+      const contr = contradictieStare({ stare: b.stare, motive, paginiStare: ps, randuri })
+      if (contr) { erori.push(`${lb}: ${contr}.`); return }
       buletine.push({
         idLocal: `${fi + 1}#${bi + 1}`, fisierSursa: { nume: f.nume, sha256: f.sha256, probleme, nrBuletine: f.buletine.length },
         metoda: typeof b.metoda === 'string' ? b.metoda : null, metodaDocument: typeof b.metoda_document === 'string' ? b.metoda_document : null,
         numar: typeof b.numar === 'string' ? b.numar : null, data: esteIso(b.data) ? b.data : null,
-        stare: b.stare, motive: Array.isArray(b.motive) ? b.motive.filter(x => typeof x === 'string').slice(0, 200) : [],
+        stare: b.stare, motive, paginiStare: ps,
         info: Array.isArray(b.info) ? b.info.filter(x => typeof x === 'string').slice(0, 200) : [],
         pagini: Array.isArray(b.pagini) ? b.pagini.filter(Number.isInteger) : [],
         nrRanduriTiparit: tiparit, randuri, pdf,
@@ -236,7 +273,7 @@ export function citireLocalaPentruServer(b, { jsonSha256 = null, extractor = nul
     format: FORMAT_CITIRE_LOCALA, versiune: 1, sursa: 'ocr_local', cititori: ['lighton', 'mineru'],
     extractor, json_sha256: jsonSha256, fisier_sursa: { nume: b.fisierSursa?.nume ?? null, sha256: b.fisierSursa?.sha256 ?? null },
     pdf: b.pdf ? { nume: b.pdf.nume, sha256: b.pdf.sha256, impartit: b.pdf.impartit === true, pagini: b.pdf.pagini || [] } : null,
-    stare: b.stare, motive: b.motive || [], info: b.info || [],
+    stare: b.stare, motive: b.motive || [], info: b.info || [], pagini_stare: b.paginiStare || [],
     antet: { numar: b.numar, data: b.data, metoda: b.metoda, nr_randuri_tiparit: b.nrRanduriTiparit ?? null },
     randuri: b.randuri,
   }
@@ -256,8 +293,14 @@ export function citireLocalaDinServer(c) {
     randuri.push(v.rand)
   }
   const tiparit = Number.isInteger(c.antet.nr_randuri_tiparit) && c.antet.nr_randuri_tiparit > 0 ? c.antet.nr_randuri_tiparit : null
+  const ps = paginiStare(c.pagini_stare)
+  if (ps === null || !Array.isArray(c.motive) || !c.motive.every(x => typeof x === 'string')) return { eroare: 'Citirea locală a buletinului are alt format (paginile / motivele).' }
+  const contr = contradictieStare({ stare: c.stare, motive: c.motive, paginiStare: ps, randuri })
+  if (contr) return { eroare: `Citirea locală a buletinului nu e de încredere: ${contr}.` }
   return {
-    stare: c.stare, motive: Array.isArray(c.motive) ? c.motive.filter(x => typeof x === 'string') : [],
+    stare: c.stare, motive: c.motive, paginiStare: ps,
+    // paginile PDF-ului încărcat, în numerotarea PDF-ului din dosar (la un PDF împărțit, pagina k a fișierului = pdfPagini[k-1])
+    pdfPagini: esteObiect(c.pdf) && Array.isArray(c.pdf.pagini) ? c.pdf.pagini.filter(Number.isInteger) : [],
     info: Array.isArray(c.info) ? c.info.filter(x => typeof x === 'string') : [],
     fisierSursa: esteObiect(c.fisier_sursa) ? txt(c.fisier_sursa.nume) : '',
     antet: { numar: typeof c.antet.numar === 'string' ? c.antet.numar : null, data: esteIso(c.antet.data) ? c.antet.data : null,
@@ -324,6 +367,8 @@ export function descrieMotiv(m) {
   if ((x = r.match(/^cititor_lipsa:(\w+)$/))) return `${pag}lipsește citirea ${x[1] === 'mineru' ? 'MinerU' : 'LightOn'}`
   if ((x = r.match(/^pagini_anexa_incomplete:(.*)$/))) return `${pag}anexa nu are toate paginile (găsite: ${x[1] || '—'})`
   if ((x = r.match(/^metoda_raport_(\w+)_tabel_(\w+)$/))) return `${pag}metoda din raport (${x[1]}) nu se potrivește cu tabelul (${x[2]})`
+  if ((x = r.match(/^cititor_oprit:(\w+)/))) return `${pag}cititorul ${x[1] === 'mineru' ? 'MinerU' : 'LightOn'} a fost oprit de gardă, cu aceleași rânduri ca celălalt`
+  if ((x = r.match(/^suduri_lipsa_fata_de_(pm|paut):(.*)$/))) return `${pag}sudurile ${x[2].split(',').join(', ')} apar în buletinul ${x[1] === 'pm' ? 'PM' : 'PA-UT'} din același PDF, dar nu în acesta`
   const fix = {
     ambii_cititori_opriti: 'ambii cititori au fost opriți de gardă', antet_anexa_lipsa: 'antetul anexei lipsește',
     antet_anexa_diferit: 'antetul anexei diferă între cititori', tip_tabel_nesigur: 'tipul tabelului (PAUT / MT) nu e clar',

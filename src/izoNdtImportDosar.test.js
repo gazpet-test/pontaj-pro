@@ -76,6 +76,12 @@ describe('citesteJsonImport', () => {
     expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].pdf.sha256 = 'zz' })).erori[0]).toMatch(/PDF-ul/)
     expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].stare = 'sigur' })).erori[0]).toMatch(/starea/)
     expect(citesteJsonImport(modifica(d => { d.fisiere = [] })).erori[0]).toMatch(/niciun buletin/)
+    // Jakarinos r1 P1: „sigur” trebuie să decurgă din pagini / motive / rânduri; un JSON modificat nu ascunde nesiguranța
+    expect(citesteJsonImport(modifica(d => { d.fisiere[1].buletine[0].stare = 'local_sigur' })).erori[0]).toMatch(/marcat „sigur”, dar are motive/)
+    expect(citesteJsonImport(modifica(d => { const b = d.fisiere[1].buletine[0]; b.stare = 'local_sigur'; b.motive = [] })).erori[0]).toMatch(/pagina 2 nu e sigură/)
+    expect(citesteJsonImport(modifica(d => { const b = d.fisiere[1].buletine[0]; b.stare = 'local_sigur'; b.motive = []; b.pagini_stare.forEach(p => { p.stare = 'local_sigur'; p.motive = [] }) })).erori[0]).toMatch(/rândul \d+ e incomplet sau nesigur/)
+    expect(citesteJsonImport(modifica(d => { delete d.fisiere[0].buletine[0].pagini_stare })).erori[0]).toMatch(/starea paginilor/)
+    expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].pagini_stare = [] })).erori[0]).toMatch(/nu are starea paginilor/)
     // codul: extractorul strânge spațiile; altă formă (margini, dublu, TAB) = alt producător → refuz
     for (const c of [' GAZPET TR1 S10', 'GAZPET TR1 S10 ', 'GAZPET  TR1 S10', 'GAZPET\tTR1 S10']) {
       expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].randuri[0].cod_raw = c })).erori[0]).toMatch(/spații albe/)
@@ -158,6 +164,10 @@ describe('citirea locală păstrată la buletin și precompletarea', () => {
     expect(citireLocalaDinServer({ model: 'sonnet' })).toBeNull()
     expect(citireLocalaDinServer({ format: 'gazpet-ndt-citire-locala', versiune: 1, stare: 'local_sigur', antet: {}, randuri: [{ cod_raw: 5 }] }).eroare).toMatch(/rând de alt format/)
     expect(citireLocalaDinServer({ format: 'gazpet-ndt-citire-locala', versiune: 9 }).eroare).toMatch(/alt format/)
+    // „sigur” contrazis de pagini (citirile de pe server sunt scrise tot de client)
+    const srv = citireLocalaPentruServer(date().buletine[2])
+    expect(citireLocalaDinServer({ ...srv, stare: 'local_sigur', motive: [] }).eroare).toMatch(/nu e de încredere: .*pagina 2/)
+    expect(citireLocalaDinServer({ ...srv, pagini_stare: 'x' }).eroare).toMatch(/alt format/)
   })
   it('rândurile locale sigure trec validarea de confirmare (aceleași reguli ca serverul) și sunt marcate', () => {
     for (const b of date().buletine.filter(x => x.stare === 'local_sigur')) {

@@ -777,6 +777,61 @@ dom(numeDom('IzoBuletineNdt — import în masă din dosar (CTC S2)'), () => {
     expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
   })
 
+  it('ciorna cu o citire AI deja făcută: rândurile locale NU se pun peste ea (se restaurează AI-ul), cele locale rămân la cerere (r1 P1)', async () => {
+    const citireAi = { antet: { numar: '502', data: '2025-10-05' }, randuri: [{ cod_raw: 'GAZPET TR1 S10', rezultat: 'acceptat', data_inspectie: '2025-10-01' }], incerte: [], partial: false, pagini_necitite: [] }
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)],
+      sud_citiri: [{ id: 5, buletin_id: 1, tip: 'principal', model: 'sonnet', stare: 'gata', citire: citireAi, creat_la: '2026-11-29T08:00:00Z', cheie_idempotenta: '0f8fad5b-d9cb-469f-a165-708677289501', eroare_cod: null }] }) })
+    await e.click(e.randBuletin('502'))
+    expect([...e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')].map(x => x.value)).toEqual(['GAZPET TR1 S10'])
+    expect(e.text()).toContain('Rândurile locale nu au fost puse automat: buletinul are deja o citire AI')
+    expect(e.text()).toContain('Citirea AI salvată')
+    await e.click(e.buton('Precompletează din citirea locală'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(3)
+  })
+
+  it('ciorna cu o cerere AI păstrată în browser: nicio precompletare automată (r1 P1)', async () => {
+    const cheie = '0f8fad5b-d9cb-469f-a165-708677289502'
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)] }),
+      stocare: { [`izoNdtCitire:${cheie}`]: { v: 1, cerere: cheie, buletin_id: 1, tip: 'principal', faza: 'trimisa', creat_la: '2026-11-29T08:00:00Z' } } })
+    await e.click(e.randBuletin('502'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
+    expect(e.text()).toContain('e păstrată o cerere de citire AI')
+  })
+
+  it('„AI necesar”: bannerul spune ce pagini sunt nesigure și că AI-ul ia tot buletinul; după citire, comparația cu citirea locală', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 2)] }),
+      edge: () => ({ data: { ok: true, salvata: true, citire_id: 9, citire: { antet: { numar: '503', data: '2025-10-12' },
+        randuri: [20, 21, 22].map(n => ({ cod_raw: `GAZPET TR1 S${n}`, rezultat: n === 22 ? 'respins' : 'acceptat', data_inspectie: '2025-10-10' })), incerte: [] } }, error: null }) })
+    await e.click(e.randBuletin('503'))
+    expect(e.text()).toContain('citirea ia tot buletinul (2 pagini), deși nesigure sunt doar paginile 2 din PDF')
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(e.text()).toContain('Față de citirea locală: 2 rânduri identice, 1 diferite')
+  })
+
+  it('excepție la înregistrare după urcare: necunoscut → recitire după amprentă; reîncercarea refolosește fișierul urcat (r1 P2)', async () => {
+    let prima = true
+    const e = await monteaza({ tronsoane: [T1], tabele: TABELE_T1, rpc: { fn_sud_buletin_incarca: args => {
+      if (prima) { prima = false; throw new TypeError('Failed to fetch') }
+      st.tabele.sud_buletine.push(BUL(700 + st.tabele.sud_buletine.length, { metoda: args.p_metoda, numar: args.p_numar, data_buletin: args.p_data, fisier_sha256: args.p_sha256, fisier_path: args.p_fisier_path }))
+      return { data: 700 + st.tabele.sud_buletine.length - 1, error: null }
+    } } })
+    await e.click(e.buton('Import în masă din dosar'))
+    await alegeFisiereImport(e, 'JSON import', [new File([JSON_IMPORT], 'ndt_import_T1.json', { type: 'application/json' })])
+    await alegeFisiereImport(e, 'PDF-uri import', [pdfImport(BUL_IMPORT[0].pdf.nume)])
+    await e.click(e.buton('Încarcă 1 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    expect(e.text()).toContain('Buletinul nu apare în bază: poți reîncerca')
+    expect(st.urcari).toHaveLength(1)
+    await e.click(e.buton('Încarcă 1 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    const inc = st.rpc.filter(r => r[0] === 'fn_sud_buletin_incarca')
+    expect(inc).toHaveLength(2)
+    expect(st.urcari).toHaveLength(1)
+    expect(inc[1][1].p_fisier_path).toBe(st.urcari[0][0])
+    expect(e.text()).toContain('Deschide pentru confirmare')
+  })
+
   it('fără drept de scriere: importul nu apare', async () => {
     const e = await monteaza({ scriere: false, tronsoane: [T1], tabele: TABELE_T1 })
     expect(e.buton('Import în masă din dosar')).toBeUndefined()

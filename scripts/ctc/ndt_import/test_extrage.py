@@ -274,6 +274,66 @@ class TestAiNecesar(Baza):
         self.assertIsNotNone(extrage.RE_COD.match('GAZPET TR1 S148'))
         self.assertIsNotNone(extrage.RE_COD.match('T1S148R'))
 
+    def test_rand_pierdut_de_ambii_cititori_la_paut_prins_de_pm(self):
+        p = pdf_standard()
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', PAUT_RANDURI[:3], stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', PAUT_RANDURI[:3])}
+        paut, pm = self.pdf(p)['buletine']
+        self.assertEqual(paut['stare'], 'ai_necesar')
+        self.assertIn('suduri_lipsa_fata_de_pm:T1S12', paut['motive'])
+        self.assertEqual(pm['stare'], 'local_sigur')
+
+    def test_rand_pierdut_la_pm_prins_de_paut(self):
+        p = pdf_standard()
+        p[3] = {k: anexa_mt('502', '05.10.2025', MT_RANDURI[:2]) for k in ('lighton', 'mineru')}
+        paut, pm = self.pdf(p)['buletine']
+        self.assertEqual((paut['stare'], pm['stare']), ('local_sigur', 'ai_necesar'))
+        self.assertIn('suduri_lipsa_fata_de_paut:T1S12', pm['motive'])
+
+    def test_rand_ilizibil_la_ambii_cititori_nu_dispare(self):
+        # Jakarinos r1 P1: cod și rezultat nerecunoscute la AMBII cititori → rândul nu mai poate dispărea
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI) + [('G4ZPET TR1 S13', '-', '-', '-', '-', '-', 'Rejectcd', '01.10.2025', '')]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('rand_neinterpretat' in m for m in b['motive']), b['motive'])
+
+    def test_rand_paut_fara_indicatii_nu_e_acceptat(self):
+        # Jakarinos r1 P1: antet PAUT, rând fără cele 5 celule de indicații → nu „fără indicații”, ci eroare
+        p = pdf_standard()
+        def fara_ind(stil):
+            t = anexa_paut('501', '05.10.2025', PAUT_RANDURI, stil=stil)
+            return t.replace('<td>GAZPET TR1 S12</td><td>Acc. Gazpet pipe book</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>',
+                             '<td>GAZPET TR1 S12</td><td>Acc. Gazpet pipe book</td>')
+        p[1] = {'lighton': fara_ind('lighton'), 'mineru': fara_ind('mineru')}
+        self.assertNotEqual(p[1]['mineru'], anexa_paut('501', '05.10.2025', PAUT_RANDURI))
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('coloane_indicatii' in m for m in b['motive']), b['motive'])
+
+    def test_semnaturile_din_acelasi_tabel_nu_sunt_randuri(self):
+        # MinerU pune pe paginile de continuare semnăturile în tabelul anexei: nu sunt rânduri de date (nicio celulă dată / rezultat / cod)
+        p = pdf_standard()
+        t = anexa_mt('502', '05.10.2025', MT_RANDURI[:2], pagina=(1, 2), final=False).replace(
+            '</table>', '<tr><td>Head of NDT Laboratory</td><td>NDT Laboratory</td></tr>'
+                        '<tr><td>ISIM CERT No. 0157 / MT2-level II / 07.11.2027</td><td>Nivel 2 PT, MT</td></tr></table>')
+        p[3] = {k: t for k in ('lighton', 'mineru')}
+        p.append({k: anexa_mt('502', '05.10.2025', MT_RANDURI[2:], pagina=(2, 2), start_crt=3) for k in ('lighton', 'mineru')})
+        b = self.pdf(p)['buletine'][1]
+        self.assertEqual((b['stare'], b['motive'], len(b['randuri'])), ('local_sigur', [], 3))
+        # iar un rând de date ilizibil în aceeași poziție e prins
+        p[3] = {k: t.replace('<tr><td>Head of NDT', '<tr><td>3.</td><td>G4ZPET TR1 S12</td><td colspan="2">x</td><td>Acceptcd</td><td>02.10.2025</td><td></td></tr><tr><td>Head of NDT') for k in ('lighton', 'mineru')}
+        b = self.pdf(p, nume='b.pdf')['buletine'][1]
+        self.assertTrue(any('rand_neinterpretat' in m for m in b['motive']), b['motive'])
+
+    def test_rand_dupa_marcajul_final(self):
+        p = pdf_standard()
+        t = anexa_mt('502', '05.10.2025', MT_RANDURI)
+        t = t.replace('</table>', '<tr><td>4.</td><td>GAZPET TR1 S14</td><td colspan="2">x</td><td>Accepted</td><td>02.10.2025</td><td></td></tr></table>')
+        p[3] = {k: t for k in ('lighton', 'mineru')}
+        b = self.pdf(p)['buletine'][1]
+        self.assertTrue(any('rand_dupa_final' in m for m in b['motive']), b['motive'])
+
     def test_sudura_dublata_intr_o_citire(self):
         p = pdf_standard()
         alt = copy.deepcopy(PAUT_RANDURI) + [PAUT_RANDURI[0]]

@@ -123,8 +123,9 @@ def _canon_obs(s):
     return re.sub(r'[^0-9A-Z]+', '', (s or '').upper()) or None
 
 
-def rand_din_celule(celule, tronson):
-    """Un rând de tabel (celule) → rândul anexei, sau None dacă nu e rând de sudură. Erorile de formă se întorc în `eroare`."""
+def rand_din_celule(celule, tronson, tip=None):
+    """Un rând de tabel (celule) → rândul anexei, sau None dacă nu e rând de sudură. Erorile de formă se întorc în `eroare`.
+    `tip` = tipul tabelului din antet (PAUT: exact 5 indicații între serie și rezultat; MT: niciuna); necunoscut = eroare."""
     texte = [c['text'] for c in celule]
     i_cod = next((i for i, t in enumerate(texte) if RE_COD.match(t)), None)
     if i_cod is None:
@@ -142,14 +143,15 @@ def rand_din_celule(celule, tronson):
     intre = texte[i_cod + 1:i_rez]
     r['_nr_intre'] = len(intre)
     ind = intre[1:] if intre else []
-    if len(ind) == 5:
+    # schema rândului = schema antetului: un rând PAUT fără cele 5 celule de indicații NU devine „fără indicații” (L11)
+    if tip == 'PAUT' and len(ind) == 5:
         for k, v in zip(CAMPURI_IND, ind):
             r[k] = _numar(v)
-    elif len(ind) == 0:
+    elif tip == 'MT' and len(ind) == 0:
         for k in CAMPURI_IND:
             r[k] = None
     else:
-        r['eroare'] = 'coloane_indicatii'
+        r['eroare'] = 'coloane_indicatii' if tip in ('PAUT', 'MT') else 'tip_tabel_necunoscut'
         return r
     d = texte[i_rez + 1] if i_rez + 1 < len(texte) else ''
     md = RE_DATA.match(d.strip())
@@ -168,25 +170,79 @@ def rand_din_celule(celule, tronson):
     return r
 
 
+CUV_ANTET = ('WELD', 'SUDURA', 'INDICATION', 'START (MM)', 'END (MM)', 'RESULT', 'REZULTAT', 'SERIES OF PIPES', 'SERII TEVI',
+             'INSPECTION', 'NR. CRT', 'NR.CRT', 'NO. CRT', 'NOTES', 'OBSERVATII')
+
+
+def _e_antet(rand):
+    """Rândul de antet: 'anexa' = etichetele coloanelor anexei (sudură, indicații, rezultat…), fără nicio valoare de rând;
+    'alt' = alt antet <th> (ex. tabelul de semnături al LightOn); None = rând de date."""
+    texte = [c['text'] for c in rand]
+    sus = ' '.join(texte).upper()
+    if any(k in sus for k in CUV_ANTET) and not any(t.strip().lower() in REZ or RE_DATA.match(t.strip()) for t in texte):
+        return 'anexa'
+    if any(texte) and all(c['th'] for c in rand if c['text']):
+        return 'alt'
+    return None
+
+
+RE_REZ_APROX = re.compile(r'^(?:acc|rej|adm|resp|neadm)[a-z]{0,8}\.?$', re.I)
+RE_COD_APROX = re.compile(r'^(?:G\S{3,7}[ \t]*T|T[ \t]*R?[ \t]*\d{1,3}[ \t]*-?[ \t]*S|S[ \t]*\d{1,5}\b)', re.I)
+
+
+def _pare_rand_de_date(texte):
+    """Un rând care ARATĂ ca un rând de anexă (o celulă întreagă = dată, rezultat sau cod, chiar citite greșit, sau nr. crt. în prima
+    celulă) și trebuie deci interpretat; altfel e eroare. Rândurile de semnături / certificate (text lung) nu arată așa."""
+    t = [x.strip() for x in texte]
+    return (any(RE_DATA.match(x) or RE_REZ_APROX.match(x) or RE_COD_APROX.match(x) for x in t if x)
+            or bool(t and RE_NR_CRT.match(t[0])))
+
+
+def _tip_din_antet(sus):
+    if ('INDICATION' in sus or 'START' in sus) and 'WELD' in sus:
+        return 'PAUT'
+    if ('NR. CRT' in sus or 'NO. CRT' in sus or 'NR.CRT' in sus) and ('SUDURA' in sus or 'WELD' in sus):
+        return 'MT'
+    return None
+
+
 def citeste_anexa(text, tronson):
-    """Textul unei pagini de anexă (un cititor) → {antet, tip, randuri, erori, marcaj_final}."""
+    """Textul unei pagini de anexă (un cititor) → {antet, tip, randuri, erori, marcaj_final}.
+    În tabelul anexei (cel cu antetul coloanelor) FIECARE rând nevid din corp, până la rândul de final („****”), e clasificat:
+    rând de sudură sau eroare de extragere („rand_neinterpretat”) — nimic nu dispare tăcut (L12, Jakarinos r1 P1)."""
     tabs, _ = tabele(text)
     randuri, erori, marcaj, tip = [], [], False, None
+
+    def eroare(cod, e):
+        erori.append({'cod_raw': cod, 'eroare': e})
+        randuri.append({'cod_raw': '?' if not cod else cod, 'eroare': e})
+
     for t in tabs:
+        e_anexa, dupa_final = False, False
         for rand in t:
             texte = [c['text'] for c in rand]
-            antet = ' '.join(texte).upper()
-            if tip is None and ('INDICATION' in antet or 'START' in antet) and 'WELD' in antet:
-                tip = 'PAUT'
-            elif tip is None and ('NR. CRT' in antet or 'NO. CRT' in antet or 'NR.CRT' in antet) and ('SUDURA' in antet or 'WELD' in antet):
-                tip = 'MT'
             nevid = [x for x in texte if x]
-            if nevid and all(RE_STELE.match(x) for x in nevid):
-                marcaj = True
+            if not nevid:
                 continue
-            r = rand_din_celule(rand, tronson)
+            if all(RE_STELE.match(x) for x in nevid):
+                marcaj = dupa_final = True
+                continue
+            fel = _e_antet(rand)
+            if fel == 'anexa':
+                e_anexa = True
+                tip = tip or _tip_din_antet(' '.join(texte).upper())
+                continue
+            if fel == 'alt':
+                continue
+            r = rand_din_celule(rand, tronson, tip)
             if r is None:
+                if e_anexa and not dupa_final and _pare_rand_de_date(texte):
+                    eroare('?', 'rand_neinterpretat')
                 continue
+            if dupa_final:
+                eroare(r['cod_raw'], 'rand_dupa_final')
+                continue
+            e_anexa = True   # și un tabel fără antet propriu (continuare) devine tabel de anexă de la primul rând de sudură
             if r['eroare']:
                 erori.append({'cod_raw': r['cod_raw'], 'eroare': r['eroare']})
             randuri.append(r)
@@ -394,7 +450,22 @@ def extrage_pdf(dir_citire, tronson):
         sfarsit = (inceputuri[i + 1]['start'] - 1) if i + 1 < len(inceputuri) else len(pagini)
         pdf['buletine'].append(_buletin(s, list(range(start, sfarsit + 1)), tronson, pdf['nume']))
     pdf['verificare_paut_pm'] = verifica_paut_pm(pdf['buletine'])
+    _completitudine_paut_pm(pdf)
     return pdf
+
+
+def _completitudine_paut_pm(pdf):
+    """Numitorul PAUT: anexa PAUT n-are nr. crt., deci un rând pierdut de AMBII cititori pe o pagină intermediară n-ar ieși la comparație.
+    Perechea din același PDF (un PA-UT + un PM) trebuie să aibă aceleași suduri (cheia fără „R”); o sudură doar într-una trimite
+    CEALALTĂ metodă la AI (acolo lipsește un rând), cu motivul. Mai multe buletine de aceeași metodă în PDF = doar informativ (verificare_paut_pm)."""
+    v = pdf['verificare_paut_pm']
+    pe = {m: [b for b in pdf['buletine'] if b['metoda'] == m] for m in ('PA-UT', 'PM')}
+    if not v['aplicabil'] or len(pe['PA-UT']) != 1 or len(pe['PM']) != 1:
+        return
+    for lipsa, b in ((v['doar_pm'], pe['PA-UT'][0]), (v['doar_paut'], pe['PM'][0])):
+        if lipsa:
+            b['motive'].append('suduri_lipsa_fata_de_%s:%s' % ('pm' if b['metoda'] == 'PA-UT' else 'paut', ','.join(lipsa[:20]) + (',…' if len(lipsa) > 20 else '')))
+            b['stare'] = 'ai_necesar'
 
 
 def _buletin(s, pagini, tronson, nume_pdf):
