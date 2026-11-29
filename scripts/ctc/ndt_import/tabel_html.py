@@ -61,9 +61,11 @@ class _Parser(HTMLParser):
             self._celula = None
 
     def _scrie(self, s):
+        # textul din afara celulelor (și cel rătăcit într-un <table> / <tr>, în afara <td>) NU se aruncă: merge la textul exterior,
+        # pe care extractorul îl verifică după ancore de date (nimic pierdut tăcut, L12)
         if self._celula is not None:
             self._celula['text'].append(s)
-        elif not self._stiva:
+        else:
             self.text_afara.append(s)
 
     def handle_data(self, data):

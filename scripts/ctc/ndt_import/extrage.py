@@ -211,7 +211,7 @@ def _pare_rand_de_date(texte):
     celulă) și trebuie deci interpretat; altfel e eroare. Rândurile de semnături / certificate (text lung) nu arată așa."""
     t = [x.strip() for x in texte]
     return (any(RE_DATA.match(x) or RE_REZ_APROX.match(x) or RE_COD_APROX.match(x) for x in t if x)
-            or bool(t and RE_NR_CRT.match(t[0])))
+            or bool(t and RE_NR_CRT.match(t[0])) or bool(RE_ANCORA_AFARA.search(' '.join(t))))
 
 
 def _tip_din_antet(sus):
@@ -278,6 +278,7 @@ RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
 
 
 RE_VALOARE = re.compile(r'^[\d\s.,/\-–]+$')
+RE_ANCORA_AFARA = re.compile(r'T[ \t]*R[ \t]*\d{1,3}[ \t]*[-_]?[ \t]*S[ \t]*-?[ \t]*\d|\b(?:accept|reject|respins|admis|neadmis)', re.I)
 
 
 def _e_rand_auxiliar(texte):
@@ -296,13 +297,18 @@ def citeste_anexa(text, tronson):
     FIECARE rând nevid până la rândul de final („****”) e rând de sudură, rând auxiliar recunoscut explicit (semnături / certificate)
     sau eroare de extragere („rand_neinterpretat”). În afara tabelului anexei, un rând care arată a rând de date e tot eroare.
     Schema (tipul + ordinea coloanelor) vine din antet (schema_din_antet)."""
-    tabs, _ = tabele(text)
+    tabs, afara = tabele(text)
     randuri, erori, marcaj = [], [], False
     scheme = []   # schemele tabelelor cu rânduri de date (tipul paginii = tipul lor comun)
 
     def eroare(cod, e):
         erori.append({'cod_raw': cod, 'eroare': e})
         randuri.append({'cod_raw': '?' if not cod else cod, 'eroare': e})
+
+    # textul din AFARA tabelelor (rânduri pe care cititorul nu le-a pus în tabel) nu se aruncă: dacă are ancore de date
+    # (cod de sudură „TR<n> S<n>”, chiar citit greșit, sau un cuvânt de rezultat), extragerea paginii e incompletă (Jakarinos r5 P1)
+    if RE_ANCORA_AFARA.search(afara or ''):
+        eroare('?', 'date_in_afara_tabelului')
 
     for t in tabs:
         # schema e a FIECĂRUI tabel (Jakarinos r3 P1): antetele unui tabel nu se aplică altuia; un tabel cu rânduri de sudură
@@ -330,10 +336,11 @@ def citeste_anexa(text, tronson):
                 schema = schema_din_antet(antete) if antete else {'tip': None, 'ordine': None, 'motiv': 'tabel_fara_antet'}
             r = rand_din_celule(rand, tronson, schema)
             if r is None:
-                if dupa_final or _e_rand_auxiliar(texte):
+                if _e_rand_auxiliar(texte):
                     continue
+                # și DUPĂ marcajul de final: un rând nevid, neauxiliar, din tabelul anexei e eroare (Jakarinos r5 P1)
                 if e_anexa or _pare_rand_de_date(texte):
-                    eroare('?', 'rand_neinterpretat')
+                    eroare('?', 'rand_dupa_final' if dupa_final else 'rand_neinterpretat')
                 continue
             if dupa_final:
                 eroare(r['cod_raw'], 'rand_dupa_final')

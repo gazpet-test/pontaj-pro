@@ -356,6 +356,40 @@ class TestAiNecesar(Baza):
             self.assertEqual(b['stare'], 'ai_necesar', alta)
             self.assertTrue(any('antet_unitate' in m for m in b['motive']), (alta, b['motive']))
 
+    def test_rand_ilizibil_dupa_marcaj_nu_dispare(self):
+        # Jakarinos r5 P1: rândul respins ilizibil DUPĂ „****” → eroare, nu sărit
+        p = pdf_standard()
+        alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
+        rau = ''.join('<td>%s</td>' % x for x in ('64ZPE7 TR1 S11', 'Acc. Gazpet pipe book', '40', '55', '15', '1', '7,1', 'Reje cted', 'O1.1O.2O25', ''))
+        def f(stil):
+            t = anexa_paut('501', '05.10.2025', alt, stil=stil)
+            i = t.index('<td>**********</td>' if stil == 'mineru' else '<td>**********</td>')
+            j = t.index('</tr>', i) + len('</tr>')
+            return t[:j] + '<tr>' + rau + '</tr>' + t[j:]
+        p[1] = {'lighton': f('lighton'), 'mineru': f('mineru')}
+        self.assertIn('64ZPE7', p[1]['mineru'])
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('rand_dupa_final' in m for m in b['motive']), b['motive'])
+
+    def test_rand_ca_text_in_afara_tabelului_nu_dispare(self):
+        # Jakarinos r5 P1: rândul respins scris de cititor ca text simplu, după tabel → extragere incompletă
+        p = pdf_standard()
+        alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
+        for text in ('64ZPE7 TR1 S11 | 40 | 55 | Reje cted | O1.1O.2O25', 'GAZPET TR1 S11 Rejected 01.10.2025'):
+            p[1] = {k: anexa_paut('501', '05.10.2025', alt, stil=k) + '\n\n' + text + '\n' for k in ('lighton', 'mineru')}
+            b = self.pdf(p, nume='afara_%d.pdf' % len(text))['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', text)
+            self.assertTrue(any('date_in_afara_tabelului' in m for m in b['motive']), (text, b['motive']))
+        # și text rătăcit în tabel, în afara celulelor; și un tabel separat, fără antet, cu un rând ilizibil
+        for extra in ('<table><tr>64ZPE7 TR1 S11 Reje cted</tr></table>', '<table><tr><td>64ZPE7 TR1 S11</td><td>Reje cted</td><td>O1.1O.2O25</td></tr></table>'):
+            p[1] = {k: anexa_paut('501', '05.10.2025', alt, stil=k) + '\n' + extra for k in ('lighton', 'mineru')}
+            b = self.pdf(p, nume='extra_%d.pdf' % len(extra))['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', extra)
+        # textul obișnuit din afara tabelului (subsol, autorizații) nu e semnal
+        p[1] = {k: anexa_paut('501', '05.10.2025', PAUT_RANDURI, stil=k) + '\nThis report is only for the welds listed in it\nAUT. NR. 4023/12.05.2023\n' for k in ('lighton', 'mineru')}
+        self.assertEqual(self.pdf(p, nume='subsol.pdf')['buletine'][0]['stare'], 'local_sigur')
+
     def test_antet_repetat_in_corpul_tabelului_e_eroare(self):
         # după primul rând de date, un rând „de antet” nu mai e sărit (antetul se acceptă doar înaintea corpului)
         p = pdf_standard()
