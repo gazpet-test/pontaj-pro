@@ -479,6 +479,8 @@ class TestAiNecesar(Baza):
         self.assertEqual(n('<table><tr><td>x</td></tr></table><!-- GAZPET TR1 S12'), 1)
         self.assertEqual(n('<!DOCTYPE GAZPET TR1 S12><table></table>'), 1)
         self.assertEqual(n('abc <td GAZPET TR1 S12'), 1)
+        self.assertEqual(n('<table></table></ GAZPET TR1 S12>'), 1)        # „bogus comment”: o singură dată (Jakarinos r12 P2)
+        self.assertEqual(n('<table></table></td GAZPET TR1 S12>'), 1)      # etichetă de închidere obișnuită: o dată
         self.assertEqual(n('T1S14 în afara tabelului <table><tr><td>x</td></tr></table>'), 1)    # textul exterior
         self.assertEqual(n('GAZPET TR1 S10 GAZPET TR1 S10R'), 2)
         self.assertEqual(n('UT/PA-UT/TOFD-UT-Ed.1 AUT. NR. 4023/12.05.2023 ISIM CERT UT2-level II'), 0)

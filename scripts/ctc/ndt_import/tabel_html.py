@@ -49,8 +49,10 @@ class _Parser(HTMLParser):
 
     def parse_endtag(self, i):
         # eticheta de închidere: tot textul ei brut („</span GAZPET TR1 S11 Rejected>”), nu doar numele (Jakarinos r11 P1)
+        # (dacă parserul a tratat-o ca „bogus comment”, ex. „</ GAZPET …>”, handle_comment a păstrat-o deja: nu se dublează — Jakarinos r12 P2)
+        e0 = self._emis
         j = super().parse_endtag(i)
-        if j > i:
+        if j > i and self._emis == e0:
             self._ascunde(self.rawdata[i:j])
         return j
 
