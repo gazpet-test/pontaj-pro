@@ -183,12 +183,19 @@ CUV_ANTET = ('WELD', 'SUDURA', 'INDICATION', 'START (MM)', 'END (MM)', 'RESULT',
              'INSPECTION', 'NR. CRT', 'NR.CRT', 'NO. CRT', 'NOTES', 'OBSERVATII')
 
 
+# etichetele permise într-o celulă de antet al anexei (FIECARE celulă nevidă a rândului trebuie să conțină una)
+ETICHETE_CELULA_ANTET = ('WELD', 'SUDURA', 'SERIES', 'SERII', 'INDICATION', 'START', 'END (', 'LENG', 'HEIGH', 'DEPTH', 'RESULT', 'REZULTAT',
+                         'INSPECTION', 'VERIFICARII', 'NOTES', 'NOTIFICATION', 'OBSERVATII', 'CRT')
+
+
 def _e_antet(rand):
-    """Rândul de antet: 'anexa' = etichetele coloanelor anexei (sudură, indicații, rezultat…), fără nicio valoare de rând;
+    """Rândul de antet: 'anexa' = FIECARE celulă nevidă e o etichetă de coloană a anexei și nicio celulă nu e valoare de rând
+    (rezultat / dată) — un rând de date cu o observație „Inspection …” sau citit în <th> nu trece (Jakarinos r3 P1);
     'alt' = alt antet <th> (ex. tabelul de semnături al LightOn); None = rând de date."""
     texte = [c['text'] for c in rand]
-    sus = ' '.join(texte).upper()
-    if any(k in sus for k in CUV_ANTET) and not any(t.strip().lower() in REZ or RE_DATA.match(t.strip()) for t in texte):
+    nevid = [t.strip().upper() for t in texte if t and t.strip()]
+    if (nevid and all(any(e in t for e in ETICHETE_CELULA_ANTET) for t in nevid) and any(k in ' '.join(nevid) for k in CUV_ANTET)
+            and not any(t.strip().lower() in REZ or RE_DATA.match(t.strip()) for t in texte)):
         return 'anexa'
     if any(texte) and all(c['th'] for c in rand if c['text']):
         return 'alt'
@@ -277,14 +284,17 @@ def citeste_anexa(text, tronson):
     Schema (tipul + ordinea coloanelor) vine din antet (schema_din_antet)."""
     tabs, _ = tabele(text)
     randuri, erori, marcaj = [], [], False
-    antete, schema = [], None
+    scheme = []   # schemele tabelelor cu rânduri de date (tipul paginii = tipul lor comun)
 
     def eroare(cod, e):
         erori.append({'cod_raw': cod, 'eroare': e})
         randuri.append({'cod_raw': '?' if not cod else cod, 'eroare': e})
 
     for t in tabs:
-        e_anexa, dupa_final = False, False
+        # schema e a FIECĂRUI tabel (Jakarinos r3 P1): antetele unui tabel nu se aplică altuia; un tabel cu rânduri de sudură
+        # fără antet propriu (continuare) → schema „tabel_fara_antet” → rândurile lui sunt erori (pagina merge la AI)
+        e_anexa, dupa_final, in_corp = False, False, False
+        antete, schema = [], None
         for rand in t:
             texte = [c['text'] for c in rand]
             nevid = [x for x in texte if x]
@@ -293,16 +303,17 @@ def citeste_anexa(text, tronson):
             if all(RE_STELE.match(x) for x in nevid):
                 marcaj = dupa_final = True
                 continue
-            fel = _e_antet(rand)
-            if fel == 'anexa' and not dupa_final:
-                e_anexa = True
-                antete.append(texte)
-                schema = None   # se recalculează din toate rândurile de antet, la primul rând de date
-                continue
-            if fel == 'alt':
-                continue
-            if schema is None and antete:
-                schema = schema_din_antet(antete)
+            # antetul se acceptă doar înaintea primului rând de date; după, un rând „de antet” e tratat ca rând de date
+            if not in_corp and not dupa_final:
+                fel = _e_antet(rand)
+                if fel == 'anexa':
+                    e_anexa = True
+                    antete.append(texte)
+                    continue
+                if fel == 'alt' and not e_anexa:
+                    continue
+            if schema is None:
+                schema = schema_din_antet(antete) if antete else {'tip': None, 'ordine': None, 'motiv': 'tabel_fara_antet'}
             r = rand_din_celule(rand, tronson, schema)
             if r is None:
                 if dupa_final or _e_rand_auxiliar(texte):
@@ -313,13 +324,14 @@ def citeste_anexa(text, tronson):
             if dupa_final:
                 eroare(r['cod_raw'], 'rand_dupa_final')
                 continue
-            e_anexa = True   # și un tabel fără antet propriu (continuare) devine tabel de anexă de la primul rând de sudură
+            e_anexa = in_corp = True
+            if schema not in scheme:
+                scheme.append(schema)
             if r['eroare']:
                 erori.append({'cod_raw': r['cod_raw'], 'eroare': r['eroare']})
             randuri.append(r)
-    if schema is None and antete:
-        schema = schema_din_antet(antete)
-    tip = schema['tip'] if schema and not schema.get('motiv') else None
+    tipuri = {s['tip'] if not s.get('motiv') else None for s in scheme}
+    tip = tipuri.pop() if len(tipuri) == 1 else None
     return {'antet': antet_anexa(text), 'tip': tip, 'randuri': randuri, 'erori': erori, 'marcaj_final': marcaj}
 
 

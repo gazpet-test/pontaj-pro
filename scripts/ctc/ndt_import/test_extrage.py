@@ -308,6 +308,53 @@ class TestAiNecesar(Baza):
         self.assertEqual(b['stare'], 'ai_necesar')
         self.assertTrue(any('rand_neinterpretat' in m for m in b['motive']), b['motive'])
 
+    def test_rand_ilizibil_in_th_sau_cu_observatie_inspection_nu_e_antet(self):
+        # Jakarinos r3 P1: rândul ilizibil citit în <th> sau cu observația „Inspection repeated” nu se mai ia drept antet
+        rau = ('64ZPE7 TR1 S11', '40', '55', '15', '1', '7,1', 'Reje cted', 'O1.1O.2O25', 'Inspection repeated')
+        for th, poz in ((False, 1), (True, 1), (False, 0), (True, 0)):   # și ca PRIM rând al corpului (înaintea oricărui rând bun)
+            p = pdf_standard()
+            alt = copy.deepcopy(PAUT_RANDURI)
+            alt[1] = PAUT_RANDURI[0] if poz == 0 else alt[1]
+            alt[poz] = rau
+            def f(t):
+                if not th:
+                    return t
+                s = ''.join('<td>%s</td>' % x for x in (rau[0], 'Acc. Gazpet pipe book') + rau[1:])
+                return t.replace(s, s.replace('<td>', '<th>').replace('</td>', '</th>'))
+            p[1] = {'lighton': f(anexa_paut('501', '05.10.2025', alt, stil='lighton')), 'mineru': f(anexa_paut('501', '05.10.2025', alt))}
+            if th:
+                self.assertIn('<th>64ZPE7 TR1 S11</th>', p[1]['mineru'])
+            b = self.pdf(p, nume='th%d_%d.pdf' % (th, poz))['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', (th, poz))
+            self.assertTrue(any('rand_neinterpretat' in m for m in b['motive']), (th, poz, b['motive']))
+
+    def test_antet_repetat_in_corpul_tabelului_e_eroare(self):
+        # după primul rând de date, un rând „de antet” nu mai e sărit (antetul se acceptă doar înaintea corpului)
+        p = pdf_standard()
+        t = anexa_mt('502', '05.10.2025', MT_RANDURI)
+        rep = '<tr><td>Nr.Crt. /no.Crt</td><td>Nr. Sudura / Weldsposition</td><td colspan="2">Serii tevi /Series of pipes</td><td>Rezultat /Result</td><td>Data Verificarii/ Inspectiondate</td><td>Observatii /Notifications</td></tr>'
+        t = t.replace('<tr><td>2.</td>', rep + '<tr><td>2.</td>', 1)
+        p[3] = {k: t for k in ('lighton', 'mineru')}
+        self.assertTrue(any('rand_neinterpretat' in m for m in self.pdf(p)['buletine'][1]['motive']))
+
+    def test_schema_e_a_fiecarui_tabel(self):
+        # Jakarinos r3 P1: al doilea tabel cu Depth înaintea lui Height își folosește PROPRIUL antet; un tabel fără antet = eroare
+        p = pdf_standard()
+        t1 = anexa_paut('501', '05.10.2025', PAUT_RANDURI[:2])
+        doi = [('GAZPET TR1 S11R', '-', '-', '-', '7,1', '1', 'Accepted', '03.10.2025', ''), PAUT_RANDURI[3]]
+        t2 = anexa_paut('501', '05.10.2025', doi).split('\n\n', 1)[1].replace('<td>Height (mm)</td><td>Depth (mm)</td>', '<td>Depth (mm)</td><td>Height (mm)</td>')
+        # primul tabel se termină după rândurile lui (fără marcaj), al doilea tabel are antetul lui și marcajul de final
+        p[1] = {k: t1.split('<tr><td>**********')[0] + '</table>\n' + t2 for k in ('lighton', 'mineru')}
+        b = self.pdf(p)['buletine'][0]
+        r = {x['cod_raw']: x for x in b['randuri']}
+        self.assertEqual((r['GAZPET TR1 S11R']['inaltime_mm'], r['GAZPET TR1 S11R']['adancime_mm']), (1, 7.1))
+        # al doilea tabel fără antet propriu
+        t3 = '<table>' + ''.join('<tr>' + ''.join('<td>%s</td>' % x for x in (x0[0], 'Acc. Gazpet pipe book') + x0[1:]) + '</tr>' for x0 in doi) + '<tr>' + '<td>**********</td>' * 10 + '</tr></table>'
+        p[1] = {k: t1.split('<tr><td>**********')[0] + '</table>\n' + t3 for k in ('lighton', 'mineru')}
+        b = self.pdf(p, nume='c.pdf')['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('antet_tabel_fara_antet' in m for m in b['motive']), b['motive'])
+
     def test_rand_text_oarecare_in_corpul_tabelului_e_eroare(self):
         p = pdf_standard()
         t = anexa_mt('502', '05.10.2025', MT_RANDURI).replace('<tr><td>***</td>', '<tr><td>Observatie generala fara cod</td></tr><tr><td>***</td>')
@@ -342,8 +389,8 @@ class TestAiNecesar(Baza):
 
     def test_sub_antet_fara_o_indicatie_e_refuzat(self):
         p = pdf_standard()
-        def fara(t):
-            return t.replace('<th>Depth (mm)</th>', '<th>Adm (mm)</th>').replace('<td>Depth (mm)</td>', '<td>Adm (mm)</td>')
+        def fara(t):   # „Depth” lipsește, „Height” apare de două ori (celula rămâne etichetă de antet)
+            return t.replace('<th>Depth (mm)</th>', '<th>Height 2 (mm)</th>').replace('<td>Depth (mm)</td>', '<td>Height 2 (mm)</td>')
         p[1] = {'lighton': fara(anexa_paut('501', '05.10.2025', PAUT_RANDURI, stil='lighton')), 'mineru': fara(anexa_paut('501', '05.10.2025', PAUT_RANDURI))}
         b = self.pdf(p)['buletine'][0]
         self.assertTrue(any('antet_indicatii' in m for m in b['motive']), b['motive'])
