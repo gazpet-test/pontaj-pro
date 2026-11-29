@@ -400,17 +400,45 @@ class TestAiNecesar(Baza):
         p[1] = {k: anexa_paut('501', '05.10.2025', PAUT_RANDURI, stil=k) + '\nThis report is only for the welds listed in it\nAUT. NR. 4023/12.05.2023\n' for k in ('lighton', 'mineru')}
         self.assertEqual(self.pdf(p, nume='subsol.pdf')['buletine'][0]['stare'], 'local_sigur')
 
-    def test_numitorul_independent_al_codurilor(self):
-        # aparițiile de cod din tot textul brut nu pot depăși rândurile găsite: un cod „ascuns” într-o celulă de antet e prins
-        p = pdf_standard()
-        def f(t):
-            return t.replace('<td rowspan="2">Notes</td>', '<td rowspan="2">Notes T1S11 Rejected</td>').replace('<th>Notes</th>', '<th>Notes T1S11 Rejected</th>')
+    def test_cod_in_antet_cu_entitati_sau_etichete_interioare(self):
+        # Jakarinos r7 P1: „Notes T1&nbsp;S11 Rejected” / „Notes T1<span>S11</span> Rejected” în antet → nu antet, rândul nu dispare
         alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
-        p[1] = {'lighton': f(anexa_paut('501', '05.10.2025', alt, stil='lighton')), 'mineru': f(anexa_paut('501', '05.10.2025', alt))}
-        self.assertIn('Notes T1S11', p[1]['mineru'])
+        for forma in ('T1&nbsp;S11', 'T1<span>S11</span>', 'T1S11'):
+            p = pdf_standard()
+            def f(t):
+                return t.replace('<td rowspan="2">Notes</td>', '<td rowspan="2">Notes %s Rejected</td>' % forma).replace('<th>Notes</th>', '<th>Notes %s Rejected</th>' % forma)
+            p[1] = {'lighton': f(anexa_paut('501', '05.10.2025', alt, stil='lighton')), 'mineru': f(anexa_paut('501', '05.10.2025', alt))}
+            self.assertIn('Notes %s' % forma, p[1]['mineru'])
+            b = self.pdf(p, nume='ent_%d.pdf' % len(forma))['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', forma)
+            self.assertTrue(b['motive'], forma)
+        # un rând cu cod nu e antet de anexă (cel mult „alt”, verificat apoi ca rând de date)
+        self.assertNotEqual(extrage._e_antet([{'text': 'Notes T1 S11', 'th': True, 'colspan': 1}, {'text': 'Weld number', 'th': True, 'colspan': 1}]), 'anexa')
+
+    def test_numitorul_independent_al_codurilor(self):
+        # aparițiile de cod nu pot depăși rândurile găsite. (a) pe textul BRUT: un cod într-un comentariu HTML (parserul nu-l vede deloc)
+        alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
+        p = pdf_standard()
+        p[1] = {k: anexa_paut('501', '05.10.2025', alt, stil=k) + '\n<!-- GAZPET TR1 S11 Rejected -->' for k in ('lighton', 'mineru')}
         b = self.pdf(p)['buletine'][0]
         self.assertEqual(b['stare'], 'ai_necesar')
         self.assertTrue(any('ancore_cod_4_peste_randuri_3' in m for m in b['motive']), b['motive'])
+        # (b) pe textul DECODAT: „T1&nbsp;S12” într-o celulă de observații (brut nu se potrivește, decodat da)
+        r = extrage.citeste_anexa(anexa_paut('501', '05.10.2025', [PAUT_RANDURI[0][:8] + ('vezi T1&nbsp;S12',)]), 1)
+        self.assertTrue(any(e['eroare'] == 'ancore_cod_2_peste_randuri_1' for e in r['erori']), r['erori'])
+
+    def test_rand_fara_nicio_ancora_de_cod_cu_observatie_inspection_nu_e_antet(self):
+        # codul citit atât de greșit încât nu mai are forma T…S… (nicio ancoră pentru numitor): doar garda „fiecare celulă e etichetă” îl prinde
+        rau = ('G4ZPE7 7R1 511', '40', '55', '15', '1', '7,1', 'Reje cted', 'O1.1O.2O25', 'Inspection repeated')
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[1] = PAUT_RANDURI[0]
+        alt[0] = rau
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        self.assertIsNone(extrage.RE_COD_LIBER.search(rau[0]))
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('rand_neinterpretat' in m for m in b['motive']), b['motive'])
 
     def test_antet_repetat_in_corpul_tabelului_e_eroare(self):
         # după primul rând de date, un rând „de antet” nu mai e sărit (antetul se acceptă doar înaintea corpului)

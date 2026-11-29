@@ -194,8 +194,9 @@ def _e_antet(rand):
     'alt' = alt antet <th> (ex. tabelul de semnături al LightOn); None = rând de date."""
     texte = [c['text'] for c in rand]
     nevid = [t.strip().upper() for t in texte if t and t.strip()]
+    # un rând cu un cod de sudură nu e antet, oricât de „etichetă” ar arăta restul (Jakarinos r7 P1)
     if (nevid and all(any(e in t for e in ETICHETE_CELULA_ANTET) for t in nevid) and any(k in ' '.join(nevid) for k in CUV_ANTET)
-            and not any(t.strip().lower() in REZ or RE_DATA.match(t.strip()) for t in texte)):
+            and not any(t.strip().lower() in REZ or RE_DATA.match(t.strip()) or RE_COD_LIBER.search(t) for t in texte)):
         return 'anexa'
     if any(texte) and all(c['th'] for c in rand if c['text']):
         return 'alt'
@@ -357,7 +358,9 @@ def citeste_anexa(text, tronson):
             randuri.append(r)
     # numitorul independent de structură: aparițiile de tip cod de sudură din TOT textul brut al cititorului (în tabel, în afara lui,
     # în celule rătăcite) nu pot fi mai multe decât rândurile găsite (sudură sau eroare); altfel s-a pierdut ceva → eroare
-    ancore = len(RE_COD_LIBER.findall(text or ''))
+    # pe textul DECODAT (entități, etichete interioare scoase), celulă cu celulă + textul exterior, și pe cel brut: maximul (Jakarinos r7 P1)
+    decodat = sum(len(RE_COD_LIBER.findall(c['text'])) for t in tabs for rand in t for c in rand) + len(RE_COD_LIBER.findall(afara or ''))
+    ancore = max(decodat, len(RE_COD_LIBER.findall(text or '')))
     if ancore > len(randuri):
         eroare('?', 'ancore_cod_%d_peste_randuri_%d' % (ancore, len(randuri)))
     tipuri = {s['tip'] if not s.get('motiv') else None for s in scheme}
