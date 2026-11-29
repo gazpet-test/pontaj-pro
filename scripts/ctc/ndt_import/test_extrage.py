@@ -1,0 +1,480 @@
+# Extractorul pe citiri locale SINTETICE (forma reală a cozii ocr_local: plan.json + page*/p*_b*/{lighton,mineru}/{raw.txt,result.json}).
+# Fixture-urile au doar coduri de sudură, rezultate și date inventate; paginile de raport au un nume fals („ION FICTIV”) ca să se
+# dovedească faptul că textul lor NU ajunge în JSON.
+import copy
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+import extrage
+
+# __main__.py al extractorului, încărcat sub alt nume (la `python -m unittest`, `__main__` e chiar unittest)
+_spec = importlib.util.spec_from_file_location('ndt_import_cli', os.path.join(os.path.dirname(os.path.abspath(__file__)), '__main__.py'))
+_cli = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_cli)
+cli_main = _cli.main
+
+NUME_FALS = 'ION FICTIV'
+
+
+def raport_paut(nr, data):
+    return ('<table><tr><td>BULETIN DE EXAMINARE PHASED ARRAY (PAUT)<br>PHASED ARRAY ULTRASONIC TESTING REPORT</td></tr>'
+            '<tr><td>NR. %s</td><td>%s</td></tr><tr><td>Operator: %s</td></tr></table>' % (nr, data, NUME_FALS))
+
+
+def raport_mt(nr, data):
+    return ('**BULETIN DE EXAMINARE CU PARTICULE MAGNETICE**\n**MAGNETIC PARTICLE TESTING REPORT**\n**%s / %s**\n'
+            '<table><tr><td>Sef laborator %s</td></tr></table>' % (nr, data, NUME_FALS))
+
+
+def anexa_paut(nr, data, randuri, pagina=(1, 1), final=True, stil='mineru'):
+    """randuri: (cod, start, end, lung, inalt, adanc, rezultat, data_insp, obs)."""
+    cap = 'Annex no. 1 to Report no. %s / %s (page %d/%d)\n\n' % (nr, data, pagina[0], pagina[1])
+    if stil == 'lighton':
+        h = ('<table border="1" class="dataframe"><thead><tr><th>Weld number</th><th>Series of pipes</th><th colspan="5">Indications</th>'
+             '<th>Results</th><th>Inspection date</th><th>Notes</th></tr><tr><th></th><th></th><th>Start (mm)</th><th>End (mm)</th>'
+             '<th>Lengh (mm)</th><th>Height (mm)</th><th>Depth (mm)</th><th></th><th></th><th></th></tr></thead><tbody>')
+        cel, fin = 'td', '</tbody></table>'
+    else:
+        h = ('<table><tr><td rowspan="2">Weld number</td><td rowspan="2">Series of pipes</td><td colspan="5">Indications</td>'
+             '<td rowspan="2">Results</td><td rowspan="2">Inspection date</td><td rowspan="2">Notes</td></tr>'
+             '<tr><td>Start (mm)</td><td>End (mm)</td><td>Length (mm)</td><td>Height (mm)</td><td>Depth (mm)</td></tr>')
+        cel, fin = 'td', '</table>'
+    corp = ''
+    for r in randuri:
+        cod, s, e, l, i, a, rez, d, obs = r
+        corp += '<tr>' + ''.join('<%s>%s</%s>' % (cel, x, cel) for x in (cod, 'Acc. Gazpet pipe book', s, e, l, i, a, rez, d, obs)) + '</tr>'
+    if final:
+        corp += '<tr>' + '<td>**********</td>' * 10 + '</tr>'
+    corp += '<tr>' + '<td></td>' * 10 + '</tr>'
+    semn = '<table><tr><td>Head of NDT Laboratory %s</td></tr></table>' % NUME_FALS
+    return cap + h + corp + fin + '\n' + semn
+
+
+def anexa_mt(nr, data, randuri, pagina=(1, 1), final=True, start_crt=1):
+    """randuri: (cod, rezultat, data_insp, obs)."""
+    cap = 'Annex no. 1 to Report no. %s / %s (page %d/%d)\n\n' % (nr, data, pagina[0], pagina[1])
+    h = ('<table><tr><td>Nr.Crt. /no.Crt</td><td>Nr. Sudura / Weldsposition</td><td colspan="2">Serii tevi /Series of pipes</td>'
+         '<td>Rezultat /ResultAccepted /Rejected</td><td>Data Verificarii/ Inspectiondate</td><td>Observatii /Notifications</td></tr>')
+    corp = ''
+    for k, (cod, rez, d, obs) in enumerate(randuri):
+        nr_crt = r'%d.' % (start_crt + k) if isinstance(start_crt, int) else start_crt[k]
+        corp += '<tr><td>%s</td><td>%s</td><td colspan="2">Acc. Gazpet pipe book</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (nr_crt, cod, rez, d, obs)
+    if final:
+        corp += '<tr><td>***</td><td>*****</td><td colspan="2">*****</td><td>*****</td><td>*****</td><td>*****</td></tr>'
+    return cap + h + corp + '</table>'
+
+
+PAUT_RANDURI = [
+    ('GAZPET TR1 S10', '-', '-', '-', '-', '-', 'Accepted', '01.10.2025', ''),
+    ('GAZPET TR1 S11', '40', '55', '15', '1', '7,1', 'Rejected', '01.10.2025', ''),
+    ('GAZPET TR1 S11R', '-', '-', '-', '-', '-', 'Accepted', '03.10.2025', ''),
+    ('GAZPET TR1 S12', '-', '-', '-', '-', '-', 'Accepted', '02.10.2025', ''),
+]
+MT_RANDURI = [
+    ('GAZPET TR1 S10', 'Accepted', '01.10.2025', ''),
+    ('GAZPET TR1 S11R', 'Accepted', '03.10.2025', ''),
+    ('GAZPET TR1 S12', 'Accepted', '02.10.2025', ''),
+]
+
+
+def pdf_standard():
+    """4 pagini: raport PAUT 501, anexa lui, raport MT 502, anexa lui. Pe fiecare pagină: (text lighton, text mineru)."""
+    return [
+        {'lighton': raport_paut('501', '05.10.2025'), 'mineru': raport_paut('501', '05.10.2025')},
+        {'lighton': anexa_paut('501', '05.10.2025', PAUT_RANDURI, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', PAUT_RANDURI)},
+        {'lighton': raport_mt('502', '05.10.2025'), 'mineru': raport_mt('502', '05.10.2025')},
+        {'lighton': anexa_mt('502', '05.10.2025', MT_RANDURI), 'mineru': anexa_mt('502', '05.10.2025', MT_RANDURI)},
+    ]
+
+
+def scrie_citire(radacina, nume_pdf, pagini, ok=None, sha='a' * 64):
+    """Creează un director de citire în forma cozii ocr_local. ok[(pagina, cititor)] = False → cititorul oprit de gardă."""
+    ok = ok or {}
+    d = os.path.join(radacina, nume_pdf.replace('.pdf', ''))
+    os.makedirs(d)
+    plan = {'schema_version': '2.0.0', 'source': 'Z:\\dosar\\' + nume_pdf, 'input_sha256': sha, 'status': 'plan_complete',
+            'versions': {'protocol': 'lighton-mineru-v2'}, 'pages': [{'page': i + 1} for i in range(len(pagini))]}
+    with open(os.path.join(d, 'plan.json'), 'w', encoding='utf-8') as f:
+        json.dump(plan, f)
+    for i, p in enumerate(pagini):
+        nr = i + 1
+        for cit, text in p.items():
+            if text is None:
+                continue
+            b = os.path.join(d, 'page%04d' % nr, 'p%04d_b0' % nr, cit)
+            os.makedirs(b)
+            with open(os.path.join(b, 'raw.txt'), 'w', encoding='utf-8') as f:
+                f.write(text)
+            bun = ok.get((nr, cit), True)
+            with open(os.path.join(b, 'result.json'), 'w', encoding='utf-8') as f:
+                json.dump({'ok': bun, 'signal': None if bun else 'bucla_repeated200_ge4'}, f)
+    return d
+
+
+class Baza(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='ndt_import_test_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def pdf(self, pagini, ok=None, nume='PAUT 501 si MT 502.pdf'):
+        return extrage.extrage_pdf(scrie_citire(self.tmp, nume, pagini, ok), 1)
+
+
+class TestCazulBun(Baza):
+    def test_doua_buletine_sigure(self):
+        f = self.pdf(pdf_standard())
+        self.assertEqual([(b['metoda'], b['numar'], b['data'], b['pagini'], b['stare']) for b in f['buletine']],
+                         [('PA-UT', '501', '2025-10-05', [1, 2], 'local_sigur'), ('PM', '502', '2025-10-05', [3, 4], 'local_sigur')])
+        paut, pm = f['buletine']
+        self.assertEqual(len(paut['randuri']), 4)
+        r = paut['randuri'][1]
+        self.assertEqual((r['cod_raw'], r['cod'], r['refacuta'], r['rezultat'], r['data_inspectie']), ('GAZPET TR1 S11', 'T1S11', False, 'respins', '2025-10-01'))
+        self.assertEqual([r[k] for k in extrage.CAMPURI_IND], [40, 55, 15, 1, 7.1])
+        self.assertTrue(paut['randuri'][2]['refacuta'])
+        self.assertEqual(pm['nr_randuri_tiparit'], 3)
+        self.assertEqual([x['nr_crt'] for x in pm['randuri']], [1, 2, 3])
+        self.assertFalse(any(x['de_verificat'] for b in f['buletine'] for x in b['randuri']))
+        v = f['verificare_paut_pm']
+        self.assertTrue(v['ok'])
+        self.assertEqual((v['doar_paut'], v['doar_pm'], v['refaceri']), ([], [], ['T1S11']))
+
+    def test_fara_date_personale_in_json(self):
+        d = extrage.extrage_tronson([scrie_citire(self.tmp, 'a.pdf', pdf_standard())], 'T1', 1)
+        text = json.dumps(d, ensure_ascii=False)
+        self.assertNotIn(NUME_FALS, text)
+        self.assertNotIn('Operator', text)
+
+    def test_cititor_oprit_dar_identic_ramane_sigur(self):
+        f = self.pdf(pdf_standard(), ok={(4, 'lighton'): False})
+        self.assertEqual(f['buletine'][1]['stare'], 'local_sigur')
+        self.assertTrue(any('cititor_oprit:lighton' in i for i in f['buletine'][1]['info']))
+
+    def test_rezumat_tronson(self):
+        d = extrage.extrage_tronson([scrie_citire(self.tmp, 'a.pdf', pdf_standard())], 'T1', 1)
+        self.assertEqual((d['format'], d['versiune'], d['tronson']), ('gazpet-ndt-import-dosar', 1, {'cod': 'T1', 'nr': 1}))
+        self.assertEqual({k: d['rezumat'][k] for k in ('buletine', 'local_sigur', 'ai_necesar', 'randuri', 'pagini_anexa', 'pagini_anexa_sigure')},
+                         {'buletine': 2, 'local_sigur': 2, 'ai_necesar': 0, 'randuri': 7, 'pagini_anexa': 2, 'pagini_anexa_sigure': 2})
+
+
+class TestAiNecesar(Baza):
+    def stare_paut(self, pagini, ok=None):
+        b = self.pdf(pagini, ok)['buletine'][0]
+        return b['stare'], b['motive']
+
+    def test_rand_lipsa_la_un_cititor(self):
+        p = pdf_standard()
+        p[1]['lighton'] = anexa_paut('501', '05.10.2025', PAUT_RANDURI[:3], stil='lighton')
+        st, mot = self.stare_paut(p)
+        self.assertEqual(st, 'ai_necesar')
+        self.assertIn('pagina_2:rand_doar_in:mineru:T1S12', mot)
+
+    def test_data_diferita(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[0] = alt[0][:7] + ('07.10.2025', '')
+        p[1]['lighton'] = anexa_paut('501', '05.10.2025', alt, stil='lighton')
+        st, mot = self.stare_paut(p)
+        self.assertEqual(st, 'ai_necesar')
+        self.assertIn('pagina_2:diferit:T1S10:data_inspectie', mot)
+
+    def test_rezultat_diferit(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[3] = alt[3][:6] + ('Rejected',) + alt[3][7:]
+        p[1]['mineru'] = anexa_paut('501', '05.10.2025', alt)
+        st, mot = self.stare_paut(p)
+        self.assertIn('pagina_2:diferit:T1S12:rezultat', mot)
+
+    def test_indicatie_diferita(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[1] = ('GAZPET TR1 S11', '40', '55', '15', '1', '7,7', 'Rejected', '01.10.2025', '')
+        p[1]['mineru'] = anexa_paut('501', '05.10.2025', alt)
+        st, mot = self.stare_paut(p)
+        self.assertIn('pagina_2:diferit:T1S11:adancime_mm', mot)
+
+    def test_ambii_cititori_opriti(self):
+        st, mot = self.stare_paut(pdf_standard(), ok={(2, 'lighton'): False, (2, 'mineru'): False})
+        self.assertIn('pagina_2:ambii_cititori_opriti', mot)
+
+    def test_cititor_lipsa(self):
+        p = pdf_standard()
+        p[1]['lighton'] = None
+        st, mot = self.stare_paut(p)
+        self.assertEqual(st, 'ai_necesar')
+        self.assertIn('pagina_2:cititor_lipsa:lighton', mot)
+
+    def test_antet_anexa_diferit(self):
+        p = pdf_standard()
+        p[1]['mineru'] = anexa_paut('501', '06.10.2025', PAUT_RANDURI)
+        st, mot = self.stare_paut(p)
+        self.assertIn('pagina_2:antet_anexa_diferit', mot)
+
+    def test_cod_alt_tronson(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI) + [('GAZPET TR2 S5', '-', '-', '-', '-', '-', 'Accepted', '02.10.2025', '')]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        st, mot = self.stare_paut(p)
+        self.assertTrue(any(m.startswith('pagina_2:extragere:mineru:cod_alt_tronson') for m in mot), mot)
+
+    def test_rezultat_ilizibil(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[0] = alt[0][:6] + ('Acceptd',) + alt[0][7:]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        st, mot = self.stare_paut(p)
+        self.assertTrue(any('rezultat_lipsa' in m for m in mot), mot)
+
+    def test_fara_marcaj_final(self):
+        p = pdf_standard()
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', PAUT_RANDURI, final=False, stil='lighton'),
+                'mineru': anexa_paut('501', '05.10.2025', PAUT_RANDURI, final=False)}
+        st, mot = self.stare_paut(p)
+        self.assertIn('fara_marcaj_final', mot)
+
+    def test_pagina_de_anexa_lipsa(self):
+        p = pdf_standard()
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', PAUT_RANDURI, pagina=(1, 2), stil='lighton'),
+                'mineru': anexa_paut('501', '05.10.2025', PAUT_RANDURI, pagina=(1, 2))}
+        st, mot = self.stare_paut(p)
+        self.assertIn('pagini_anexa_incomplete:1', mot)
+
+    def test_nr_crt_cu_gol(self):
+        p = pdf_standard()
+        p[3] = {k: anexa_mt('502', '05.10.2025', MT_RANDURI, start_crt=['1.', '2.', '4.']) for k in ('lighton', 'mineru')}
+        b = self.pdf(p)['buletine'][1]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertIn('nr_crt_discontinuu', b['motive'])
+        self.assertIsNone(b['nr_randuri_tiparit'])
+
+    def test_metoda_raport_contrazice_tabelul(self):
+        p = pdf_standard()
+        p[0] = {k: raport_mt('501', '05.10.2025') for k in ('lighton', 'mineru')}
+        st, mot = self.stare_paut(p)
+        self.assertIn('metoda_raport_MT_tabel_PAUT', mot)
+
+    def test_rand_cu_rezultat_dar_fara_cod_nu_dispare(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[3] = ('',) + alt[3][1:]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('cod_lipsa' in m for m in b['motive']), b['motive'])
+        self.assertIn('?', [r['cod_raw'] for r in b['randuri']])
+
+    def test_seria_tevii_nu_e_cod(self):
+        self.assertIsNone(extrage.RE_COD.match('Acc. Gazpet pipe book'))
+        self.assertIsNotNone(extrage.RE_COD.match('GAZPET TR1 S148'))
+        self.assertIsNotNone(extrage.RE_COD.match('T1S148R'))
+
+    def test_sudura_dublata_intr_o_citire(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI) + [PAUT_RANDURI[0]]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        st, mot = self.stare_paut(p)
+        self.assertIn('pagina_2:sudura_dublata:lighton:T1S10', mot)
+
+
+class TestRanduriDeVerificat(Baza):
+    def test_randurile_ambelor_cititori_raman(self):
+        p = pdf_standard()
+        p[1]['lighton'] = anexa_paut('501', '05.10.2025', PAUT_RANDURI[:3], stil='lighton')
+        r = self.pdf(p)['buletine'][0]['randuri']
+        self.assertEqual(len(r), 4)
+        self.assertEqual(r[3]['cod'], 'T1S12')
+        self.assertIn('lipsa_in_celalalt_cititor', r[3]['de_verificat'])
+
+    def test_indicatii_multiple_in_observatii(self):
+        p = pdf_standard()
+        alt = copy.deepcopy(PAUT_RANDURI)
+        alt[1] = ('GAZPET TR1 S11', '231/740', '264/965', '33/225', '1', '7,1', 'Rejected', '01.10.2025', '')
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'local_sigur')
+        r = b['randuri'][1]
+        self.assertEqual([r[k] for k in extrage.CAMPURI_IND], [None, None, None, 1, 7.1])
+        self.assertEqual(r['observatii'], 'Indicații multiple: start 231/740; end 264/965; lungime 33/225')
+        self.assertEqual(r['de_verificat'], ['indicatii_multiple'])
+        self.assertEqual(r['indicatii_document']['start_mm'], '231/740')
+
+    def test_numar_ambiguu_ramane_text(self):
+        self.assertEqual(extrage._numar('1.500'), '1.500')
+        self.assertEqual(extrage._numar('7,1'), 7.1)
+        self.assertEqual(extrage._numar('-'), None)
+        self.assertEqual(extrage._numar('15'), 15)
+
+    def test_observatii_diferite_raman_sigure_dar_marcate(self):
+        p = pdf_standard()
+        a = copy.deepcopy(PAUT_RANDURI)
+        a[0] = a[0][:8] + ('fisura',)
+        b = copy.deepcopy(PAUT_RANDURI)
+        b[0] = b[0][:8] + ('fizura',)
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', a, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', b)}
+        bul = self.pdf(p)['buletine'][0]
+        self.assertEqual(bul['stare'], 'local_sigur')
+        self.assertEqual(bul['incerte'][0]['cod'], 'T1S10')
+        self.assertIn('observatii_diferite', bul['randuri'][0]['de_verificat'])
+
+
+class TestPautPm(unittest.TestCase):
+    def buletin(self, metoda, randuri):
+        return {'metoda': metoda, 'numar': '1', 'randuri': [{'cod': c, 'refacuta': r, 'rezultat': z, 'data_inspectie': d} for c, r, z, d in randuri]}
+
+    def test_sudura_doar_intr_o_metoda_si_respinsa_fara_refacere(self):
+        v = extrage.verifica_paut_pm([
+            self.buletin('PA-UT', [('T1S1', False, 'acceptat', '2025-01-01'), ('T1S2', False, 'respins', '2025-01-01')]),
+            self.buletin('PM', [('T1S1', False, 'acceptat', '2025-01-01'), ('T1S3', False, 'acceptat', '2025-01-01')]),
+        ])
+        self.assertFalse(v['ok'])
+        self.assertEqual((v['doar_paut'], v['doar_pm']), (['T1S2'], ['T1S3']))
+        self.assertEqual(v['respinse_fara_refacere_acceptata'], [{'metoda': 'PA-UT', 'cod': 'T1S2'}])
+
+    def test_refacerea_acceptata_inchide_respinsa(self):
+        v = extrage.verifica_paut_pm([
+            self.buletin('PA-UT', [('T1S2', False, 'respins', '2025-01-01'), ('T1S2', True, 'acceptat', '2025-01-05')]),
+            self.buletin('PM', [('T1S2', True, 'acceptat', '2025-01-05')]),
+        ])
+        self.assertTrue(v['ok'])
+        self.assertEqual(v['refaceri'], ['T1S2'])
+
+    def test_o_singura_metoda_nu_e_aplicabil(self):
+        v = extrage.verifica_paut_pm([self.buletin('PA-UT', [('T1S1', False, 'acceptat', '2025-01-01')])])
+        self.assertFalse(v['aplicabil'])
+        self.assertFalse(v['ok'])
+
+
+# ── contractul cu ecranul (JS): JSON-ul extractorului pe citiri sintetice, comis ca fixture și citit de src/izoNdtImportDosar.test.js ──
+AICI = os.path.dirname(os.path.abspath(__file__))
+FIXTURE = os.path.join(AICI, 'fixtures', 'ndt_import_T1_sintetic.json')
+
+
+def continut_pdf_fals(nume):
+    """Conținutul PDF-ului fals din testele de ecran (aceeași amprentă în Python și JS)."""
+    return ('%PDF-1.7 ' + nume).encode('utf-8')
+
+
+def date_contract(tmp):
+    """Două PDF-uri: „PAUT 501 si MT 502” (sigure, cu un rând cu indicații multiple) și „PAUT 503 si MT 504”
+    (la PAUT 503 LightOn pierde un rând → AI necesar). PDF-urile „împărțite” au amprenta lui continut_pdf_fals(nume)."""
+    import datetime as dt
+    import hashlib
+    from imparte_pdf import nume_parte
+    a = pdf_standard()
+    paut = copy.deepcopy(PAUT_RANDURI)
+    paut[1] = ('GAZPET TR1 S11', '231/740', '264/965', '33/225', '1', '7,1', 'Rejected', '01.10.2025', '')
+    a[1] = {'lighton': anexa_paut('501', '05.10.2025', paut, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', paut)}
+    r2 = [('GAZPET TR1 S%d' % n, '-', '-', '-', '-', '-', 'Accepted', '10.10.2025', '') for n in (20, 21, 22)]
+    m2 = [('GAZPET TR1 S%d' % n, 'Accepted', '10.10.2025', '') for n in (20, 21, 22)]
+    b = [
+        {k: raport_paut('503', '12.10.2025') for k in ('lighton', 'mineru')},
+        {'lighton': anexa_paut('503', '12.10.2025', r2[:2], stil='lighton'), 'mineru': anexa_paut('503', '12.10.2025', r2)},
+        {k: raport_mt('504', '12.10.2025') for k in ('lighton', 'mineru')},
+        {k: anexa_mt('504', '12.10.2025', m2) for k in ('lighton', 'mineru')},
+    ]
+    nume = ['PAUT 501 si MT 502.pdf', 'PAUT 503 si MT 504.pdf']
+    dirs = [scrie_citire(tmp, n, p, sha=hashlib.sha256(continut_pdf_fals(n)).hexdigest()) for n, p in zip(nume, (a, b))]
+    d = extrage.extrage_tronson(dirs, 'T1', 1, acum=dt.datetime(2026, 11, 29, 8, 0, tzinfo=dt.timezone.utc))
+    for f in d['fisiere']:
+        for x in f['buletine']:
+            np_ = nume_parte(f['nume'], x['metoda_document'], x['numar'])
+            x['pdf'] = {'nume': np_, 'sha256': hashlib.sha256(continut_pdf_fals(np_)).hexdigest(), 'octeti': len(continut_pdf_fals(np_)), 'pagini': x['pagini'], 'impartit': True}
+    d['rezumat']['buletine_cu_pdf'] = sum(1 for f in d['fisiere'] for x in f['buletine'] if x['pdf'])
+    return d
+
+
+def scrie_fixture():
+    tmp = tempfile.mkdtemp(prefix='ndt_fixture_')
+    try:
+        d = date_contract(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
+    with open(FIXTURE, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+        f.write('\n')
+
+
+class TestContractCuEcranul(Baza):
+    def test_fixture_comis_e_iesirea_extractorului(self):
+        with open(FIXTURE, encoding='utf-8') as f:
+            comis = json.load(f)
+        self.assertEqual(json.loads(json.dumps(date_contract(self.tmp), ensure_ascii=False)), comis,
+                         'fixture-ul ecranului nu mai e ieșirea extractorului: regenerează-l (scrie_fixture) și revezi diff-ul')
+        st = [(b['numar'], b['stare']) for f in comis['fisiere'] for b in f['buletine']]
+        self.assertEqual(st, [('501', 'local_sigur'), ('502', 'local_sigur'), ('503', 'ai_necesar'), ('504', 'local_sigur')])
+
+
+try:
+    import pymupdf
+except ImportError:  # pragma: no cover
+    pymupdf = None
+
+
+@unittest.skipIf(pymupdf is None, 'PyMuPDF lipsește: împărțirea PDF-ului nu se poate testa')
+class TestImpartireSiCli(Baza):
+    def pdf_fals(self, cale, n=4):
+        with pymupdf.open() as d:
+            for i in range(n):
+                d.new_page().insert_text((72, 72), 'pagina %d' % (i + 1))
+            d.save(cale)
+
+    def test_imparte_determinist_si_paginile_corecte(self):
+        import imparte_pdf
+        src = os.path.join(self.tmp, 'sursa.pdf')
+        self.pdf_fals(src)
+        a = imparte_pdf.imparte(src, [('a.pdf', [1, 2]), ('b.pdf', [3, 4])], os.path.join(self.tmp, 'o1'))
+        b = imparte_pdf.imparte(src, [('a.pdf', [1, 2]), ('b.pdf', [3, 4])], os.path.join(self.tmp, 'o2'))
+        self.assertEqual([x['sha256'] for x in a], [x['sha256'] for x in b])
+        self.assertNotEqual(a[0]['sha256'], a[1]['sha256'])
+        with pymupdf.open(os.path.join(self.tmp, 'o1', 'b.pdf')) as d:
+            self.assertEqual(d.page_count, 2)
+            self.assertIn('pagina 3', d[0].get_text())
+        with self.assertRaises(ValueError):
+            imparte_pdf.imparte(src, [('c.pdf', [4, 5])], os.path.join(self.tmp, 'o3'))
+
+    def test_cli_imparte_si_scrie_json(self):
+        import extrage as ex
+        src_dir = os.path.join(self.tmp, 'sursa')
+        os.makedirs(src_dir)
+        nume = 'PAUT 501 si MT 502.pdf'
+        self.pdf_fals(os.path.join(src_dir, nume))
+        sha = ex.sha256_fisier(os.path.join(src_dir, nume))
+        cit = scrie_citire(os.path.join(self.tmp, 'citiri'), nume, pdf_standard(), sha=sha)
+        iesire = os.path.join(self.tmp, 'iesire')
+        raport = os.path.join(self.tmp, 'raport.md')
+        self.assertEqual(cli_main(['--tronson', 'T1', '--citiri', cit, '--iesire', iesire, '--pdf-sursa', src_dir, '--raport', raport]), 0)
+        with open(os.path.join(iesire, 'ndt_import_T1.json'), encoding='utf-8') as f:
+            d = json.load(f)
+        b = d['fisiere'][0]['buletine']
+        self.assertEqual([x['pdf']['nume'] for x in b], ['PAUT 501 si MT 502 - PAUT 501.pdf', 'PAUT 501 si MT 502 - MT 502.pdf'])
+        for x in b:
+            self.assertEqual(ex.sha256_fisier(os.path.join(iesire, x['pdf']['nume'])), x['pdf']['sha256'])
+            self.assertTrue(x['pdf']['impartit'])
+        self.assertEqual(d['rezumat']['buletine_cu_pdf'], 2)
+        with open(raport, encoding='utf-8') as f:
+            self.assertIn('Import NDT din dosar — tronsonul T1', f.read())
+
+    def test_cli_alt_pdf_decat_cel_citit_nu_se_imparte(self):
+        src_dir = os.path.join(self.tmp, 'sursa')
+        os.makedirs(src_dir)
+        nume = 'PAUT 501 si MT 502.pdf'
+        self.pdf_fals(os.path.join(src_dir, nume))
+        cit = scrie_citire(os.path.join(self.tmp, 'citiri'), nume, pdf_standard(), sha='b' * 64)
+        iesire = os.path.join(self.tmp, 'iesire')
+        cli_main(['--tronson', 'T1', '--citiri', cit, '--iesire', iesire, '--pdf-sursa', src_dir])
+        with open(os.path.join(iesire, 'ndt_import_T1.json'), encoding='utf-8') as f:
+            d = json.load(f)
+        self.assertIn('pdf_sursa_alta_amprenta', d['fisiere'][0]['probleme'])
+        self.assertTrue(all(x['pdf'] is None for x in d['fisiere'][0]['buletine']))
+        self.assertEqual(sorted(os.listdir(iesire)), ['ndt_import_T1.json'])
+
+
+if __name__ == '__main__':
+    unittest.main()

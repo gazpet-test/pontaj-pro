@@ -584,6 +584,10 @@ export function calculeazaVerificari({ randuri, citire = null, buletin, tronsonC
   if (citire?.partial === true) probleme.push(P('citire_partiala', 'atentie', `Citirea AI spune că e parțială${dinCitiri}: verifică pe PDF rândurile lipsă.`))
   if (citire?.pagini_necitite?.length) probleme.push(P('pagini_necitite', 'atentie', `Pagini necitite: ${citire.pagini_necitite.join(', ')}.`))
   if (citire?.incerte?.length) probleme.push(P('valori_incerte', 'atentie', `Citirea AI are ${citire.incerte.length} valori incerte: verifică-le pe PDF.`))
+  // citirea locală din dosar (import în masă, CTC S2) precompletată la cerere pe un buletin „AI necesar”: motivele rămân avertismente până la confirmare
+  for (const m of Array.isArray(citire?.avertismente_locale) ? citire.avertismente_locale : []) {
+    probleme.push(P('citire_locala_nesigura', 'atentie', `Citirea locală nu e sigură: ${txt(m)}. Verifică pe PDF sau citește cu AI.`))
+  }
 
   // rândurile lipite cu codul fără cifre (posibil antet nerecunoscut): rămân în tabel, marcate (parseazaLipire)
   lista.forEach((r, i) => { if (r?._verifica) probleme.push(P('rand_de_verificat', 'atentie', r._verifica, i)) })
