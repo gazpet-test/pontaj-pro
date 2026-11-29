@@ -21,12 +21,22 @@ class _Parser(HTMLParser):
         self._celula = None
         self.text_afara = []      # textul din afara tabelelor (antetul anexei)
 
+    def _inchide_rand(self):
+        """Închide celula și rândul deschise (HTML fără </td> / </tr>, sau un tabel imbricat): rândul nu se pierde (Jakarinos r6 P1)."""
+        self._inchide_celula()
+        if self._rand is not None and self._stiva:
+            self._stiva[-1].append(self._rand)
+        self._rand = None
+
     def handle_starttag(self, tag, attrs):
         if tag == 'table':
+            self._inchide_rand()
             self._stiva.append([])
         elif tag == 'tr' and self._stiva:
+            self._inchide_rand()
             self._rand = []
         elif tag in ('td', 'th') and self._stiva:
+            self._inchide_celula()
             if self._rand is None:
                 self._rand = []
             span = 1

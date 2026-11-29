@@ -382,13 +382,35 @@ class TestAiNecesar(Baza):
             self.assertEqual(b['stare'], 'ai_necesar', text)
             self.assertTrue(any('date_in_afara_tabelului' in m for m in b['motive']), (text, b['motive']))
         # și text rătăcit în tabel, în afara celulelor; și un tabel separat, fără antet, cu un rând ilizibil
-        for extra in ('<table><tr>64ZPE7 TR1 S11 Reje cted</tr></table>', '<table><tr><td>64ZPE7 TR1 S11</td><td>Reje cted</td><td>O1.1O.2O25</td></tr></table>'):
+        # (fiecare gardă e verificată pe motivul ei, nu doar pe stare: numitorul de coduri ar prinde oricum aceste cazuri)
+        for extra, motiv in (('<table><tr>64ZPE7 TR1 S11 Reje cted</tr></table>', 'date_in_afara_tabelului'),
+                             ('<table><tr><td>64ZPE7 TR1 S11</td><td>Reje cted</td><td>O1.1O.2O25</td></tr></table>', 'rand_neinterpretat')):
             p[1] = {k: anexa_paut('501', '05.10.2025', alt, stil=k) + '\n' + extra for k in ('lighton', 'mineru')}
             b = self.pdf(p, nume='extra_%d.pdf' % len(extra))['buletine'][0]
             self.assertEqual(b['stare'], 'ai_necesar', extra)
+            self.assertTrue(any(motiv in m for m in b['motive']), (extra, b['motive']))
+        # Jakarinos r6 P1: codul fără „R” („T1S11”) în text liber; un rând <th> cu date într-un tabel separat
+        for extra, motiv in (('\nT1S11 | 40 | 55 | Reje cted | O1.1O.2O25\n', 'date_in_afara_tabelului'),
+                             ('<table><tr><th>GAZPET TR1 S11</th><th>Rejected</th><th>01.10.2025</th></tr></table>', 'antet_tabel_fara_antet')):
+            p[1] = {k: anexa_paut('501', '05.10.2025', alt, stil=k) + '\n' + extra for k in ('lighton', 'mineru')}
+            b = self.pdf(p, nume='r6_%d.pdf' % len(extra))['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', extra)
+            self.assertTrue(any(motiv in m for m in b['motive']), (extra, b['motive']))
         # textul obișnuit din afara tabelului (subsol, autorizații) nu e semnal
         p[1] = {k: anexa_paut('501', '05.10.2025', PAUT_RANDURI, stil=k) + '\nThis report is only for the welds listed in it\nAUT. NR. 4023/12.05.2023\n' for k in ('lighton', 'mineru')}
         self.assertEqual(self.pdf(p, nume='subsol.pdf')['buletine'][0]['stare'], 'local_sigur')
+
+    def test_numitorul_independent_al_codurilor(self):
+        # aparițiile de cod din tot textul brut nu pot depăși rândurile găsite: un cod „ascuns” într-o celulă de antet e prins
+        p = pdf_standard()
+        def f(t):
+            return t.replace('<td rowspan="2">Notes</td>', '<td rowspan="2">Notes T1S11 Rejected</td>').replace('<th>Notes</th>', '<th>Notes T1S11 Rejected</th>')
+        alt = [r for i, r in enumerate(PAUT_RANDURI) if i != 1]
+        p[1] = {'lighton': f(anexa_paut('501', '05.10.2025', alt, stil='lighton')), 'mineru': f(anexa_paut('501', '05.10.2025', alt))}
+        self.assertIn('Notes T1S11', p[1]['mineru'])
+        b = self.pdf(p)['buletine'][0]
+        self.assertEqual(b['stare'], 'ai_necesar')
+        self.assertTrue(any('ancore_cod_4_peste_randuri_3' in m for m in b['motive']), b['motive'])
 
     def test_antet_repetat_in_corpul_tabelului_e_eroare(self):
         # după primul rând de date, un rând „de antet” nu mai e sărit (antetul se acceptă doar înaintea corpului)
@@ -549,6 +571,35 @@ class TestRanduriDeVerificat(Baza):
         self.assertEqual(bul['stare'], 'local_sigur')
         self.assertEqual(bul['incerte'][0]['cod'], 'T1S10')
         self.assertIn('observatii_diferite', bul['randuri'][0]['de_verificat'])
+
+
+class TestTabelHtml(unittest.TestCase):
+    def texte(self, html):
+        from tabel_html import tabele
+        tabs, afara = tabele(html)
+        return [[[c['text'] for c in r] for r in t] for t in tabs], afara
+
+    def test_tr_sau_td_neinchise_nu_pierd_randul(self):
+        # Jakarinos r6 P1: un </tr> (sau </td>) lipsă nu mai pierde rândul anterior
+        t, _ = self.texte('<table><tr><td>a<td>b<tr><td>c</td></tr></table>')
+        self.assertEqual(t, [[['a', 'b'], ['c']]])
+
+    def test_tabel_imbricat_nu_pierde_randul_exterior(self):
+        t, _ = self.texte('<table><tr><td>x</td><td><table><tr><td>y</td></tr></table></td><td>z</td></tr></table>')
+        celule = [[c for r in tab for c in r] for tab in t]
+        exterior = next(tab for tab in celule if 'z' in tab)
+        self.assertIn('x', exterior)            # rândul exterior rămâne în tabelul lui, nu trece în cel imbricat
+        self.assertEqual([tab for tab in celule if 'y' in tab], [['y']])
+
+    def test_text_in_tabel_in_afara_celulelor_merge_la_exterior(self):
+        _, afara = self.texte('<table><tr>T1S11 Rejected<td>a</td></tr></table>')
+        self.assertIn('T1S11 Rejected', afara)
+
+    def test_ancora_recunoaste_formele_normalizatorului(self):
+        for s in ('T1S11', 't 1 - s 11', 'TR1 S11', 'GAZPET TR12-S5', 'Rejected', 'acceptat'):
+            self.assertIsNotNone(extrage.RE_ANCORA_AFARA.search(s), s)
+        for s in ('This report is only for the welds listed in it', 'AUT. NR. 4023/12.05.2023', 'UT/PA-UT/TOFD-UT-Ed.1, Rev.0', 'ISIM CERT UT2-level II'):
+            self.assertIsNone(extrage.RE_ANCORA_AFARA.search(s), s)
 
 
 class TestPautPm(unittest.TestCase):

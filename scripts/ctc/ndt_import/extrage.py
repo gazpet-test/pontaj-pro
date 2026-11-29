@@ -278,7 +278,10 @@ RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
 
 
 RE_VALOARE = re.compile(r'^[\d\s.,/\-–]+$')
-RE_ANCORA_AFARA = re.compile(r'T[ \t]*R[ \t]*\d{1,3}[ \t]*[-_]?[ \t]*S[ \t]*-?[ \t]*\d|\b(?:accept|reject|respins|admis|neadmis)', re.I)
+# apariție de cod de sudură oriunde în text (pentru numărare): „TR1 S11”, „T1S11”, „T 1 - S 11”, și cu litere citite greșit înainte
+RE_COD_LIBER = re.compile(r'(?<![A-Z0-9])T[ \t]*R?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S[ \t]*-?[ \t]*\d{1,5}', re.I)
+# ancore de date în text liber: orice formă de cod pe care normalizatorul o acceptă („TR1 S11”, „T1S11”, „T 1 - S 11”) sau un cuvânt de rezultat
+RE_ANCORA_AFARA = re.compile(r'\bT[ \t]*R?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S[ \t]*-?[ \t]*\d|\b(?:accept|reject|respins|admis|neadmis)', re.I)
 
 
 def _e_rand_auxiliar(texte):
@@ -330,7 +333,8 @@ def citeste_anexa(text, tronson):
                     e_anexa = True
                     antete.append(texte)
                     continue
-                if fel == 'alt' and not e_anexa:
+                # alt antet <th> (semnăturile LightOn) se sare doar dacă nu are ancore de date (Jakarinos r6 P1)
+                if fel == 'alt' and not e_anexa and not _pare_rand_de_date(texte):
                     continue
             if schema is None:
                 schema = schema_din_antet(antete) if antete else {'tip': None, 'ordine': None, 'motiv': 'tabel_fara_antet'}
@@ -351,6 +355,11 @@ def citeste_anexa(text, tronson):
             if r['eroare']:
                 erori.append({'cod_raw': r['cod_raw'], 'eroare': r['eroare']})
             randuri.append(r)
+    # numitorul independent de structură: aparițiile de tip cod de sudură din TOT textul brut al cititorului (în tabel, în afara lui,
+    # în celule rătăcite) nu pot fi mai multe decât rândurile găsite (sudură sau eroare); altfel s-a pierdut ceva → eroare
+    ancore = len(RE_COD_LIBER.findall(text or ''))
+    if ancore > len(randuri):
+        eroare('?', 'ancore_cod_%d_peste_randuri_%d' % (ancore, len(randuri)))
     tipuri = {s['tip'] if not s.get('motiv') else None for s in scheme}
     tip = tipuri.pop() if len(tipuri) == 1 else None
     return {'antet': antet_anexa(text), 'tip': tip, 'randuri': randuri, 'erori': erori, 'marcaj_final': marcaj}
