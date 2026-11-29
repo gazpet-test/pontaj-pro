@@ -123,9 +123,12 @@ def _canon_obs(s):
     return re.sub(r'[^0-9A-Z]+', '', (s or '').upper()) or None
 
 
-def rand_din_celule(celule, tronson, tip=None):
+def rand_din_celule(celule, tronson, schema=None):
     """Un rând de tabel (celule) → rândul anexei, sau None dacă nu e rând de sudură. Erorile de formă se întorc în `eroare`.
-    `tip` = tipul tabelului din antet (PAUT: exact 5 indicații între serie și rezultat; MT: niciuna); necunoscut = eroare."""
+    `schema` = schema_din_antet(...): tipul tabelului (PAUT: exact 5 indicații între serie și rezultat, în ordinea din antet;
+    MT: niciuna); schemă lipsă / neconformă = eroare."""
+    schema = schema or {}
+    tip = schema.get('tip')
     texte = [c['text'] for c in celule]
     i_cod = next((i for i, t in enumerate(texte) if RE_COD.match(t)), None)
     if i_cod is None:
@@ -143,9 +146,15 @@ def rand_din_celule(celule, tronson, tip=None):
     intre = texte[i_cod + 1:i_rez]
     r['_nr_intre'] = len(intre)
     ind = intre[1:] if intre else []
-    # schema rândului = schema antetului: un rând PAUT fără cele 5 celule de indicații NU devine „fără indicații” (L11)
-    if tip == 'PAUT' and len(ind) == 5:
-        for k, v in zip(CAMPURI_IND, ind):
+    # schema rândului = schema antetului: un rând PAUT fără cele 5 celule de indicații NU devine „fără indicații”, iar indicațiile
+    # se atribuie după ORDINEA coloanelor din antet, nu după o ordine presupusă (L11, Jakarinos r1 + r2)
+    if schema.get('motiv'):
+        r['eroare'] = 'antet_' + schema['motiv']
+        return r
+    if tip == 'PAUT' and len(ind) == 5 and schema.get('ordine'):
+        for k in CAMPURI_IND:
+            r[k] = None
+        for k, v in zip(schema['ordine'], ind):
             r[k] = _numar(v)
     elif tip == 'MT' and len(ind) == 0:
         for k in CAMPURI_IND:
@@ -206,12 +215,69 @@ def _tip_din_antet(sus):
     return None
 
 
+# ordinea coloanelor acceptată, pe tip (etichetele RO / EN din anexele reale); orice altă ordine = antet neconform
+GRUPE_ANTET = {'crt': ('NR. CRT', 'NR.CRT', 'NO. CRT', 'NO.CRT'), 'sudura': ('WELD', 'SUDURA'), 'serie': ('SERIES', 'SERII'),
+               'ind': ('INDICATION',), 'rez': ('RESULT', 'REZULTAT'), 'data': ('INSPECTION', 'VERIFICARII'), 'obs': ('NOTES', 'OBSERVATII', 'NOTIFICATION')}
+ORDINE_ANTET = {'PAUT': ('sudura', 'serie', 'ind', 'rez', 'data', 'obs'), 'MT': ('crt', 'sudura', 'serie', 'rez', 'data', 'obs')}
+ETICHETE_IND = (('start_mm', ('START',)), ('end_mm', ('END',)), ('lungime_mm', ('LENGTH', 'LENGH', 'LUNGIME')),
+                ('inaltime_mm', ('HEIGHT', 'HEIGH', 'INALTIME')), ('adancime_mm', ('DEPTH', 'ADANCIME')))
+
+
+def schema_din_antet(antete):
+    """Rândurile de antet ale tabelului (liste de texte de celule) → {tip, ordine (cheile celor 5 indicații în ordinea coloanelor, PAUT), motiv}.
+    Se verifică ordinea coloanelor principale (cod → serie → [indicații] → rezultat → dată → observații) și, la PAUT, că sub-antetul
+    are exact cele 5 indicații, fiecare o dată. Altfel `motiv` ≠ None și rândurile tabelului devin erori (nu se atribuie pozițional)."""
+    sus = ' '.join(' '.join(r) for r in antete).upper()
+    tip = _tip_din_antet(sus)
+    if tip is None:
+        return {'tip': None, 'ordine': None, 'motiv': 'tip'}
+    principal = next((r for r in antete if any(any(k in c.upper() for k in GRUPE_ANTET['sudura']) for c in r)), None)
+    if principal is None:
+        return {'tip': tip, 'ordine': None, 'motiv': 'ordine_coloane'}
+    poz = []
+    for g in ORDINE_ANTET[tip]:
+        i = next((i for i, c in enumerate(principal) if any(k in c.upper() for k in GRUPE_ANTET[g])), None)
+        poz.append(i)
+    if None in poz or poz != sorted(poz) or len(set(poz)) != len(poz):
+        return {'tip': tip, 'ordine': None, 'motiv': 'ordine_coloane'}
+    if tip == 'MT':
+        return {'tip': tip, 'ordine': None, 'motiv': None}
+    sub = next((r for r in antete if any(c.upper().strip().startswith('START') for c in r)), None)
+    if sub is None:
+        return {'tip': tip, 'ordine': None, 'motiv': 'indicatii'}
+    ordine = []
+    for c in sub:
+        u = c.upper().strip()
+        chei = [k for k, et in ETICHETE_IND if any(u.startswith(e) for e in et)]
+        if len(chei) > 1:
+            return {'tip': tip, 'ordine': None, 'motiv': 'indicatii'}
+        ordine += chei
+    if len(ordine) != 5 or len(set(ordine)) != 5:
+        return {'tip': tip, 'ordine': None, 'motiv': 'indicatii'}
+    return {'tip': tip, 'ordine': tuple(ordine), 'motiv': None}
+
+
+# rândurile auxiliare recunoscute EXPLICIT (semnăturile și certificatele laboratorului, imaginile ștampilei), pe care MinerU le pune
+# uneori în tabelul anexei; orice alt rând nevid din corpul tabelului trebuie să fie rând de sudură (Jakarinos r2 P1)
+RE_AUXILIAR = re.compile(r'HEAD OF NDT|NDT LABORATORY|SEF LABORATOR|ISIM CERT|ISCIR|I\.\s*S\.\s*C\.\s*I\.\s*R|BUREAU VERITAS|EN ISO 9712'
+                         r'|!\[IMAGE\]|\bLEVEL (?:I{1,3}|[123])\b|\bNIVEL [123]\b', re.I)
+RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
+
+
+def _e_rand_auxiliar(texte):
+    nevid = [x.strip() for x in texte if x and x.strip()]
+    return bool(nevid) and (any(RE_AUXILIAR.search(x) for x in nevid) or all(RE_TITLU_PERSOANA.match(x) for x in nevid))
+
+
 def citeste_anexa(text, tronson):
     """Textul unei pagini de anexă (un cititor) → {antet, tip, randuri, erori, marcaj_final}.
-    În tabelul anexei (cel cu antetul coloanelor) FIECARE rând nevid din corp, până la rândul de final („****”), e clasificat:
-    rând de sudură sau eroare de extragere („rand_neinterpretat”) — nimic nu dispare tăcut (L12, Jakarinos r1 P1)."""
+    Clasificare conservatoare (Jakarinos r1 + r2 P1): în tabelul anexei (cel cu antetul coloanelor, sau de la primul rând de sudură),
+    FIECARE rând nevid până la rândul de final („****”) e rând de sudură, rând auxiliar recunoscut explicit (semnături / certificate)
+    sau eroare de extragere („rand_neinterpretat”). În afara tabelului anexei, un rând care arată a rând de date e tot eroare.
+    Schema (tipul + ordinea coloanelor) vine din antet (schema_din_antet)."""
     tabs, _ = tabele(text)
-    randuri, erori, marcaj, tip = [], [], False, None
+    randuri, erori, marcaj = [], [], False
+    antete, schema = [], None
 
     def eroare(cod, e):
         erori.append({'cod_raw': cod, 'eroare': e})
@@ -228,15 +294,20 @@ def citeste_anexa(text, tronson):
                 marcaj = dupa_final = True
                 continue
             fel = _e_antet(rand)
-            if fel == 'anexa':
+            if fel == 'anexa' and not dupa_final:
                 e_anexa = True
-                tip = tip or _tip_din_antet(' '.join(texte).upper())
+                antete.append(texte)
+                schema = None   # se recalculează din toate rândurile de antet, la primul rând de date
                 continue
             if fel == 'alt':
                 continue
-            r = rand_din_celule(rand, tronson, tip)
+            if schema is None and antete:
+                schema = schema_din_antet(antete)
+            r = rand_din_celule(rand, tronson, schema)
             if r is None:
-                if e_anexa and not dupa_final and _pare_rand_de_date(texte):
+                if dupa_final or _e_rand_auxiliar(texte):
+                    continue
+                if e_anexa or _pare_rand_de_date(texte):
                     eroare('?', 'rand_neinterpretat')
                 continue
             if dupa_final:
@@ -246,6 +317,9 @@ def citeste_anexa(text, tronson):
             if r['eroare']:
                 erori.append({'cod_raw': r['cod_raw'], 'eroare': r['eroare']})
             randuri.append(r)
+    if schema is None and antete:
+        schema = schema_din_antet(antete)
+    tip = schema['tip'] if schema and not schema.get('motiv') else None
     return {'antet': antet_anexa(text), 'tip': tip, 'randuri': randuri, 'erori': erori, 'marcaj_final': marcaj}
 
 
