@@ -8,7 +8,7 @@
 // fn_sud_buletin_confirma și verificările automate de pe ecranul de confirmare (§23).
 // Conținutul buletinului (citit cu AI sau lipit din Excel) e DATE: nimic de aici nu declanșează altă acțiune.
 
-import { normalizeazaRandBuletin, normalizeazaRezultat, normalizeazaMetoda, dataIso, dataRo, starePeSudura, stareMetoda, comparaMetode } from './lib/izoNdt.js'
+import { normalizeazaRandBuletin, normalizeazaRezultat, normalizeazaMetoda, dataIso, dataRo, starePeSudura, stareMetoda, comparaMetode, etichetaRemediere } from './lib/izoNdt.js'
 import { cheieSudura } from './lib/izoSudura.js'
 import { parseNumar } from './izoDocumenteLogica.js'
 
@@ -536,7 +536,7 @@ export function combinaSemnaleCitiri(a, b) {
  */
 export function randArhivaPentruStare(rand, buletin) {
   return {
-    tronson: rand.tronson_nr ?? null, nr: rand.nr ?? null, sufix: rand.sufix || '', refacuta: rand.refacuta === true,
+    tronson: rand.tronson_nr ?? null, nr: rand.nr ?? null, sufix: rand.sufix || '', refacuta: rand.refacuta === true, remediere: rand.remediere,
     rezultat: rand.rezultat, data_inspectie: rand.data_inspectie ?? null,
     metoda: buletin.metoda, numar: buletin.numar, data_buletin: buletin.data_buletin, buletin_id: buletin.id,
     buletin_stare: buletin.stare, are_pdf: !!buletin.fisier_path,
@@ -616,8 +616,8 @@ export function calculeazaVerificari({ randuri, citire = null, buletin, tronsonC
       probleme.push(P('cod_nepotrivit', 'atentie', `Codul „${txt(r.cod_raw)}” nu se poate lega de o sudură a tronsonului (${n.motiv}); rămâne în buletin ca „nepotrivit”.`, i))
       return n
     }
-    const k = `${n.cheie}|${n.refacuta ? 'R' : ''}`
-    if (vazut.has(k)) probleme.push(P('cod_dublat', 'atentie', `Sudura ${n.cod}${n.refacuta ? ' (refăcută)' : ''} apare de două ori (și la rândul ${vazut.get(k) + 1}).`, i))
+    const k = `${n.cheie}|${n.remediere}`
+    if (vazut.has(k)) probleme.push(P('cod_dublat', 'atentie', `Sudura ${n.cod}${n.refacuta ? ` (remedierea ${etichetaRemediere(n.remediere)})` : ''} apare de două ori (și la rândul ${vazut.get(k) + 1}).`, i))
     else vazut.set(k, i)
     if (coduriPachete && !coduriPachete.has(n.cheie)) probleme.push(P('cod_lipsa_pachet', 'atentie', `Sudura ${n.cod} nu există în pachetele tronsonului.`, i))
     if (elim.has(n.cheie)) probleme.push(P('sudura_eliminata', 'info', `Sudura ${n.cod} e marcată eliminată prin tăiere.`, i))
@@ -629,7 +629,7 @@ export function calculeazaVerificari({ randuri, citire = null, buletin, tronsonC
   if (arhiva === null) probleme.push(P('arhiva_necitita', 'atentie', 'Buletinele confirmate ale tronsonului nu s-au putut citi: refacerile și comparația cu cealaltă metodă nu sunt verificate.'))
   if (metoda) {
     const curente = lista.map((r, i) => normale[i].stare !== 'ok' ? null : {
-      tronson: normale[i].tronson, nr: normale[i].nr, sufix: normale[i].sufix, refacuta: normale[i].refacuta,
+      tronson: normale[i].tronson, nr: normale[i].nr, sufix: normale[i].sufix, refacuta: normale[i].refacuta, remediere: normale[i].remediere,
       rezultat: r.rezultat, data_inspectie: dataSauNull(r.data_inspectie),
       metoda, numar: buletin?.numar, data_buletin: buletin?.data_buletin, buletin_id: buletin?.id, _index: i,
     }).filter(Boolean)

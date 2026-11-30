@@ -78,7 +78,7 @@ export async function citesteArhivaNdt(sb, { proiectId, tronsonId, pachetId, kmS
     for (const ids of bucati(buletine.map(b => b.id), BUCATA_IN)) {
       randuri.push(...await paginareKeyset((ultim, pas) => {
         let q = sb.from('sud_buletin_randuri')
-          .select('id, buletin_id, ordine, cod_raw, stare_cod, tronson_nr, nr, sufix, refacuta, rezultat, data_inspectie')
+          .select('id, buletin_id, ordine, cod_raw, stare_cod, tronson_nr, nr, sufix, refacuta, remediere, rezultat, data_inspectie')
           .in('buletin_id', ids)
         if (ultim != null) q = q.gt('id', ultim)
         return q.order('id').limit(pas)

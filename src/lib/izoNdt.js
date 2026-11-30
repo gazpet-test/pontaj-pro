@@ -66,28 +66,47 @@ export function dataRo(iso) {
 }
 
 // ── 1. normalizarea unui rând de buletin ────────────────────────────────
+// sufixul de remediere NUMEROTATĂ (spec CTC v1.3, D1; fn_sud_cod_normalizeaza din 20270120a): „R<cifră>” la finalul sufixului = a n-a remediere a
+// ACELEIAȘI suduri (R2…R9); „R” simplu = prima (remediere 1); „R0” / „R1” nu sunt în convenția laboratorului → 'remediere_ambigua' (nu se ghicește)
+const RE_REMEDIERE_NUMEROTATA = /^(.*)R([0-9])$/
+
 /**
- * Codul din buletin → identitatea sudurii în ERP (D1: T12S127; D18: R = refacere, altă literă = cod).
- * Nu aruncă: un cod gol / ilizibil / din alt tronson întoarce stare 'nepotrivit' cu motiv.
+ * Codul din buletin → identitatea sudurii în ERP (D1: T12S127; D18: R = refacere, altă literă = cod; v1.3: R2, R3… = remedieri succesive).
+ * Nu aruncă: un cod gol / ilizibil / din alt tronson întoarce stare 'nepotrivit' cu motiv. Aceeași regulă ca fn_sud_cod_normalizeaza
+ * (paritate: scripts/ctc/ndt_import/cazuri_cod_sql.json, verificată în src/izoNdtImportDosar.test.js).
  * @returns {{stare:'ok'|'nepotrivit', cheie:string|null, cod:string|null, tronson:number|null, nr:number|null,
- *            sufix:string, refacuta:boolean, motiv:string|null, original:string}}
+ *            sufix:string, refacuta:boolean, remediere:number, motiv:string|null, original:string}}
  */
 export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   const original = codRaw === null || codRaw === undefined ? '' : String(codRaw)
-  const rez = { stare: 'nepotrivit', cheie: null, cod: null, tronson: null, nr: null, sufix: '', refacuta: false, motiv: null, original }
+  const rez = { stare: 'nepotrivit', cheie: null, cod: null, tronson: null, nr: null, sufix: '', refacuta: false, remediere: 0, motiv: null, original }
   const tCtx = tronsonNr(tronsonCtx)
   if (tCtx === null) { rez.motiv = 'fara_tronson_context'; return rez }
   const n = normalizeazaSudura(codRaw, { tronson: tCtx, mod: 'legacy' })
   if (n.stare !== 'ok') { rez.motiv = n.motiv || n.stare; return rez }
+  // regula legacy a scos deja „R” simplu (refacuta); remedierea numerotată rămâne în sufix („R2”, „AR2”, „/AR2”) și se scoate aici
+  let sufix = n.sufix, refacuta = n.refacuta, remediere = n.refacuta ? 1 : 0
+  const m = sufix.match(RE_REMEDIERE_NUMEROTATA)
+  if (m) {
+    if (m[2] === '0' || m[2] === '1') { rez.motiv = 'remediere_ambigua'; return rez }
+    remediere = Number(m[2]); refacuta = true; sufix = m[1].replace(/\/$/, '')
+  }
   rez.tronson = n.tronson
   rez.nr = n.nr
-  rez.sufix = n.sufix
-  rez.refacuta = n.refacuta
+  rez.sufix = sufix
+  rez.refacuta = refacuta
+  rez.remediere = remediere
   if (n.altTronson) { rez.motiv = 'alt_tronson'; return rez }
   rez.stare = 'ok'
-  rez.cheie = cheieSudura(n)
-  rez.cod = formatSudura(n, { prefix: 'T' })
+  rez.cheie = cheieSudura({ tronson: n.tronson, nr: n.nr, sufix })
+  rez.cod = formatSudura({ tronson: n.tronson, nr: n.nr, sufix }, { prefix: 'T' })
   return rez
+}
+
+/** Eticheta remedierii pentru om: '' / 'R' / 'R2'… */
+export function etichetaRemediere(remediere) {
+  const r = Number.isInteger(remediere) ? remediere : 0
+  return r <= 0 ? '' : r === 1 ? 'R' : `R${r}`
 }
 
 // ── 2. comparația a două citiri AI ──────────────────────────────────────
@@ -119,13 +138,12 @@ function campuriRand(r) {
   return o
 }
 
-/** Cheia de potrivire: sudura normalizată + refacere; codurile nepotrivite pe textul lor (nu pe poziție). */
+/** Cheia de potrivire: sudura normalizată + numărul remedierii (R și R2 sunt rânduri diferite ale aceleiași suduri); codurile nepotrivite pe textul lor. */
 function cheiePotrivire(r, opt) {
   const n = normalizeazaRandBuletin(r?.cod_raw, opt.tronson ?? n0(r?.cod_raw))
-  const R = n.refacuta ? 'R' : ''
-  if (n.stare === 'ok') return { cheie: `${n.cheie}|${R}`, n }
+  if (n.stare === 'ok') return { cheie: `${n.cheie}|${n.remediere}`, n }
   // alt tronson: codul e lizibil, deci se potrivește tot pe identitate (TR13 S5 = TR13S5)
-  if (n.nr !== null) return { cheie: `alt:${cheieSudura(n)}|${R}`, n }
+  if (n.nr !== null) return { cheie: `alt:${cheieSudura(n)}|${n.remediere}`, n }
   return { cheie: `brut:${txt(r?.cod_raw).toUpperCase().replace(/\s+/g, '')}`, n }
 }
 // fără tronson din context, tronsonul se ia din codul însuși (codurile complete „GAZPET TR12 S127”)
@@ -184,7 +202,7 @@ export function comparaCitiri(citireA, citireB, opt = {}) {
 
   for (const [cheie, g] of grupuri) {
     const baza = {
-      cheie, cod: g.n.cod, refacuta: g.n.refacuta, nepotrivit: g.n.stare !== 'ok', motiv: g.n.motiv,
+      cheie, cod: g.n.cod, refacuta: g.n.refacuta, remediere: g.n.remediere, nepotrivit: g.n.stare !== 'ok', motiv: g.n.motiv,
     }
     let rand
     if (g.a.length > 1 || g.b.length > 1) {
@@ -252,15 +270,21 @@ function identitateBuletin(r) {
 const desc = (a, b) => (a === b ? 0 : a > b ? -1 : 1)
 const lipsaUltimul = (a, b) => (a === null) - (b === null)
 /**
- * Ordinea §22 (R3), descrescătoare: data inspecției; la aceeași dată refacerea înaintea originalului;
- * apoi data buletinului; apoi id-ul buletinului. < 0 = a vine primul. Valorile lipsă merg la coadă
+ * Ordinea §22 (R3), descrescătoare: data inspecției; la aceeași dată remedierea mai mare înaintea celei mici (R2 înaintea R, R înaintea
+ * originalului); apoi data buletinului; apoi id-ul buletinului. < 0 = a vine primul. Valorile lipsă merg la coadă
  * (doar ca ordinea să fie stabilă; lipsa lor la departajare dă conflict, vezi stareGrup).
  */
 function ordineRezultate(a, b) {
   return lipsaUltimul(a._dataInspectie, b._dataInspectie) || desc(a._dataInspectie, b._dataInspectie)
-    || (a._refacuta === b._refacuta ? 0 : a._refacuta ? -1 : 1)
+    || desc(a._remediere, b._remediere)
     || lipsaUltimul(a._dataBuletin, b._dataBuletin) || desc(a._dataBuletin, b._dataBuletin)
     || lipsaUltimul(a._idBuletin, b._idBuletin) || desc(a._idBuletin, b._idBuletin)
+}
+/** Numărul remedierii unui rând din arhivă: coloana `remediere` (20270120a); fără ea, din `refacuta` (R = 1). */
+function remediereRand(r) {
+  if (Number.isInteger(r.remediere) && r.remediere >= 0) return r.remediere
+  if (typeof r.remediere === 'string' && /^\d{1,2}$/.test(r.remediere)) return Number(r.remediere)
+  return r.refacuta === true ? 1 : 0
 }
 
 function cheieDinRand(r) {
@@ -281,8 +305,8 @@ function stareGrup(lista) {
   }
   istoric.sort(ordineRezultate)   // istoric[0] = cel mai recent (§22)
   const prim = istoric[0]
-  // grupul de vârf: aceeași dată de inspecție și același atribut de refacere ca primul rând
-  const varf = istoric.filter(r => r._dataInspectie === prim._dataInspectie && r._refacuta === prim._refacuta)
+  // grupul de vârf: aceeași dată de inspecție și aceeași remediere ca primul rând
+  const varf = istoric.filter(r => r._dataInspectie === prim._dataInspectie && r._remediere === prim._remediere)
   // §22: rezultate diferite în grupul de vârf = conflict, indiferent de data buletinului.
   // (Strict, §22 compară doar primele două rânduri; aici se compară tot grupul de vârf, ca un al treilea
   //  buletin „acceptat” să nu ascundă un „respins” de la aceeași inspecție.)
@@ -304,7 +328,7 @@ function stareGrup(lista) {
 /**
  * Starea fiecărei suduri pe fiecare metodă, din rândurile buletinelor CONFIRMATE.
  * Rând: { cheie (sau tronson+nr+sufix, sau cod+tronson), metoda, numar, data_buletin, data_inspectie, rezultat,
- *         refacuta, buletin_id?, are_pdf? / cale_pdf?, buletin_stare? }
+ *         refacuta, remediere? (20270120a; lipsă = din refacuta), buletin_id?, are_pdf? / cale_pdf?, buletin_stare? }
  * @param {Array} randuriConfirmate
  * @param {{metode?: string[]}} [opt]  metodele completate cu 'lipsa' pe fiecare sudură (implicit PM, PA-UT, UT)
  * @returns {{suduri: Object<string,{cheie, metode: Object<string,{stare, valabil, istoric, motiv}>}>, ignorate: Array<{rand, motiv}>}}
@@ -327,6 +351,7 @@ export function starePeSudura(randuriConfirmate, opt = {}) {
       _dataInspectie: dataValida(di) ? di : null,
       _dataBuletin: dataValida(db) ? db : null,
       _refacuta: r.refacuta === true,
+      _remediere: remediereRand(r),
       _rezultat: normalizeazaRezultat(r.rezultat),
       _idBuletin: idBuletin(r.buletin_id),
     }

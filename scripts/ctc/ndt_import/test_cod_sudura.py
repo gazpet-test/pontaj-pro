@@ -17,8 +17,14 @@ class TestParitateSql(unittest.TestCase):
         self.assertTrue(all('asteptat' in c for c in CAZURI['cazuri'] + CAZURI['tronsoane']))
         # acoperire: fiecare ramură a funcției SQL are cel puțin un caz
         motive = {c['asteptat'].get('motiv') for c in CAZURI['cazuri']}
-        self.assertTrue({None, 'gol', 'format', 'fara_tronson', 'tronson', 'numar', 'alt_tronson'} <= motive, motive)
+        self.assertTrue({None, 'gol', 'format', 'fara_tronson', 'tronson', 'numar', 'alt_tronson', 'remediere_ambigua'} <= motive, motive)
         self.assertTrue(any(c['asteptat'].get('refacuta') for c in CAZURI['cazuri']))
+        # remedierea numerotată (20270120a): R → 1, R2…R9 → n, pe aceeași cheie ca originalul; alt_tronson poartă și el remedierea
+        self.assertTrue(any(c['asteptat'].get('remediere') == 1 for c in CAZURI['cazuri']))
+        self.assertTrue(any(c['asteptat'].get('remediere', 0) >= 2 and c['asteptat'].get('stare') == 'ok' for c in CAZURI['cazuri']))
+        self.assertTrue(any(c['asteptat'].get('motiv') == 'alt_tronson' and c['asteptat'].get('remediere', 0) >= 2 for c in CAZURI['cazuri']))
+        chei = {c['asteptat'].get('cheie') for c in CAZURI['cazuri'] if c['in'] in ('GAZPET TR9 S438', 'GAZPET TR9 S438R', 'GAZPET TR9 S438R2')}
+        self.assertEqual(chei, {'T9S438'})
 
     def test_normalizeaza_cod(self):
         for c in CAZURI['cazuri']:

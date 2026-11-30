@@ -300,6 +300,30 @@ describe('starePeSudura', () => {
     expect(m.stare).toBe('acceptat')
     expect(m.istoric.map(x => x.numar)).toEqual(['8', '6', '5'])
   })
+  it('remedieri numerotate (20270120a): la aceeași dată de inspecție R2 bate R, R bate originalul; coloana remediere, cu rezervă pe refacuta', () => {
+    const s = starePeSudura([
+      br('9|438|', 'PA-UT', '362', '2026-10-01', '2026-09-30', 'Rejected', false, { buletin_id: 1, remediere: 0 }),
+      br('9|438|', 'PA-UT', '362', '2026-10-01', '2026-09-30', 'Rejected', true, { buletin_id: 1, remediere: 1 }),
+      br('9|438|', 'PA-UT', '362', '2026-10-01', '2026-09-30', 'Accepted', true, { buletin_id: 1, remediere: 2 }),
+    ])
+    const m = stareMetoda(s, '9|438|', 'PA-UT')
+    expect(m.stare).toBe('acceptat')
+    expect(m.istoric.map(x => x.remediere)).toEqual([2, 1, 0])
+    // R2 respinsă după R acceptată, aceeași zi → respins
+    const s2 = starePeSudura([
+      br('9|438|', 'PA-UT', '362', '2026-10-01', '2026-09-30', 'Accepted', true, { buletin_id: 1, remediere: 1 }),
+      br('9|438|', 'PA-UT', '362', '2026-10-01', '2026-09-30', 'Rejected', true, { buletin_id: 1, remediere: 2 }),
+    ])
+    expect(stareMetoda(s2, '9|438|', 'PA-UT').stare).toBe('respins_fara_refacere')
+    // rânduri vechi (fără coloana remediere, ex. înaintea migrării): refacuta = remedierea 1; textul „2” din PostgREST se citește ca număr
+    const s3 = starePeSudura([
+      br('9|438|', 'PA-UT', '362', '2026-10-01', '2026-09-30', 'Rejected', true, { buletin_id: 1 }),
+      br('9|438|', 'PA-UT', '362', '2026-10-01', '2026-09-30', 'Accepted', true, { buletin_id: 1, remediere: '2' }),
+    ])
+    expect(stareMetoda(s3, '9|438|', 'PA-UT').stare).toBe('acceptat')
+    // același rezultat la aceeași remediere, din același buletin: nu e conflict; remedieri diferite nu intră în grupul de vârf
+    expect(stareMetoda(s, '9|438|', 'PA-UT').motiv).toBeNull()
+  })
   it('original respins la o inspecție mai nouă decât refacerea acceptată → respins (ordinea e după inspecție)', () => {
     const s = starePeSudura([
       br('12|126|', 'PM', '6', '2026-10-28', '2026-10-27', 'Accepted', true, { buletin_id: 2 }),
