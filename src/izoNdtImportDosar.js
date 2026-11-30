@@ -21,11 +21,8 @@ const esteIso = v => typeof v === 'string' && dataIso(v) === v
 // identitatea buletinului pe tronson = metodă + număr + DATA (cu anul) — aceeași cheie ca sud_buletine_cheie_uq pe server. Laboratorul reia
 // numerotarea anual (362/2025 ≠ 362/2026), deci numărul singur nu e identitate; laboratorul citit merge în firma_citita (informativ).
 const cheieBuletin = (metoda, numar, data) => `${metoda}|${String(numar ?? '').replace(/\s+/g, '').toUpperCase()}|${data}`
-// sufixul de remediere NUMEROTATĂ („S438R2” = a doua remediere a aceleiași suduri): normalizatorul serverului (fn_sud_cod_normalizeaza,
-// 20270114a) îl ia azi drept sufix de cod („T9S438R2” = altă sudură). Până la migrarea care îl învață, buletinul NU se încarcă.
-// Același predicat ca în extractor (RE_REMEDIERE_NUMEROTATA pe sufixul normalizat) + marcajul scris de extractor pe rând.
-const RE_REMEDIERE_NUMEROTATA = /R[0-9]$/
-export const MARCAJ_REMEDIERE_NUMEROTATA = 'extragere:cod_remediere_numerotata'
+// identitatea unui rând = cheia sudurii + numărul remedierii („S438” = 0, „S438R” = 1, „S438R2” = 2 — aceeași sudură; spec v1.3 D1,
+// fn_sud_cod_normalizeaza din 20270120a); extractorul scrie `remediere` pe rând, ecranul o recalculează și o compară (verificaCodRand)
 const laboratorValid = v => (typeof v === 'string' && v.trim() && v.trim().length <= 200 ? v.trim() : null)
 
 // ── rândurile (aceeași formă în JSON și în sud_buletine.citiri) ──────────
@@ -45,11 +42,14 @@ function valideazaRand(r, i) {
   if (r.observatii !== null && r.observatii !== undefined && (typeof r.observatii !== 'string' || r.observatii.length > 500)) return e('observațiile au alt tip sau peste 500 de caractere')
   if (r.cod !== null && r.cod !== undefined && typeof r.cod !== 'string') return e('codul normalizat are alt tip')
   if (r.refacuta !== undefined && typeof r.refacuta !== 'boolean') return e('„refăcută” are alt tip')
+  if (r.remediere !== undefined && r.remediere !== null && !(Number.isInteger(r.remediere) && r.remediere >= 0 && r.remediere <= 9)) return e('„remediere” nu e un întreg 0–9')
+  if (Number.isInteger(r.remediere) && (r.remediere > 0) !== (r.refacuta === true)) return e('„remediere” nu se potrivește cu „refăcută”')
   if (r.de_verificat !== undefined && r.de_verificat !== null && !(Array.isArray(r.de_verificat) && r.de_verificat.every(x => typeof x === 'string' && x.length <= 200))) return e('„de verificat” are alt format')
   if (r.nr_crt !== undefined && r.nr_crt !== null && !Number.isInteger(r.nr_crt)) return e('nr. crt. are alt tip')
   if (r.pagina !== undefined && r.pagina !== null && !(Number.isInteger(r.pagina) && r.pagina > 0)) return e('pagina are alt tip')
   const rand = {
-    cod_raw: r.cod_raw, cod: r.cod ?? null, refacuta: r.refacuta === true, rezultat: r.rezultat ?? null, data_inspectie: r.data_inspectie ?? null,
+    cod_raw: r.cod_raw, cod: r.cod ?? null, refacuta: r.refacuta === true, remediere: Number.isInteger(r.remediere) ? r.remediere : (r.refacuta === true ? 1 : 0),
+    rezultat: r.rezultat ?? null, data_inspectie: r.data_inspectie ?? null,
     ...Object.fromEntries(CAMPURI_INDICATII.map(k => [k, r[k] ?? null])), observatii: r.observatii ?? null,
     nr_crt: r.nr_crt ?? null, pagina: r.pagina ?? null, de_verificat: r.de_verificat || [],
   }
@@ -73,34 +73,11 @@ export function verificaCodRand(rand, tronsonNr) {
   const n = normalizeazaRandBuletin(rand.cod_raw, tronsonNr)
   const cod = n.stare === 'ok' ? n.cod : null
   const ref = n.stare === 'ok' ? n.refacuta : false
+  const rem = n.stare === 'ok' ? n.remediere : 0
   if ((rand.cod ?? null) !== cod) return `codul „${rand.cod_raw}”: extractorul dă ${rand.cod ?? '—'}, ecranul ${cod ?? '—'}`
   if (cod && rand.refacuta !== ref) return `codul „${rand.cod_raw}”: refacerea „R” diferă între extractor și ecran`
+  if (cod && (rand.remediere ?? (rand.refacuta ? 1 : 0)) !== rem) return `codul „${rand.cod_raw}”: numărul remedierii diferă între extractor (${rand.remediere ?? '—'}) și ecran (${rem})`
   return null
-}
-
-/**
- * Rândul are o remediere numerotată (R2, R3…), pe care serverul de azi ar înregistra-o ca altă sudură: marcajul extractorului SAU
- * sufixul normalizat de ecran (un JSON cu marcajul șters nu trece). → codul brut al rândului sau null.
- */
-export function remediereNumerotata(rand, tronsonNr) {
-  if ((rand.de_verificat || []).includes(MARCAJ_REMEDIERE_NUMEROTATA)) return rand.cod_raw
-  const n = normalizeazaRandBuletin(rand.cod_raw, tronsonNr)
-  return n.stare === 'ok' && RE_REMEDIERE_NUMEROTATA.test(n.sufix || '') ? rand.cod_raw : null
-}
-
-/**
- * Codurile cu remediere numerotată ale unui buletin, din TOATE sursele JSON-ului: rândurile (marcaj sau sufix) ȘI motivele extragerii
- * („pagina_N:extragere:<cititor>:cod_remediere_numerotata:<cod>” — un rând citit de un singur cititor poate lipsi din rânduri; Jakarinos #1237 r1 P1).
- * Lista e ordonată și fără dubluri.
- */
-export function remedieriNumerotate(b, tronsonNr) {
-  const din = new Set()
-  for (const r of b.randuri || []) { const c = remediereNumerotata(r, tronsonNr); if (c) din.add(c) }
-  for (const m of [...(b.motive || []), ...(b.paginiStare || []).flatMap(p => p.motive || [])]) {
-    const x = String(m).match(/^(?:pagina_\d+:)?extragere:\w+:cod_remediere_numerotata:(.*)$/)
-    if (x) din.add(x[1] || '?')
-  }
-  return [...din].sort()
 }
 
 // marcajele de rând care NU fac buletinul nesigur (rândul rămâne de verificat pe ecran)
@@ -238,10 +215,6 @@ export function planImport({ date, tronson, fisiere = [], existente = [], buleti
     if (tNr !== null) {
       const dif = b.randuri.map(r => verificaCodRand(r, tNr)).filter(Boolean)
       if (dif.length) return bloc(`Normalizarea codurilor diferă (${dif.length}): ${dif.slice(0, 3).join('; ')}. Reia extractorul.`)
-      // 2b. remedierea numerotată (S438R2): serverul ar înregistra „T1S438R2” ca altă sudură → nu se încarcă până la migrarea care știe R2
-      //     (din rânduri ȘI din motivele extragerii: un rând citit de un singur cititor poate lipsi din rânduri)
-      const rem = remedieriNumerotate(b, tNr)
-      if (rem.length) return bloc(`Sudură cu remediere numerotată (${rem.slice(0, 3).join(', ')}${rem.length > 3 ? ', …' : ''}): serverul nu cunoaște încă regula „R2 = a doua remediere a aceleiași suduri” și ar înregistra-o ca altă sudură. Se încarcă după migrarea care o adaugă.`)
     }
     x.eroriFormat = b.randuri.length ? pregatesteRanduriConfirmare(randuriPentruTabel(b.randuri)).erori.length : 0
     // 3. dubluri în JSON
@@ -359,7 +332,7 @@ const TEXT_DE_VERIFICAT = {
 }
 export function textDeVerificat(motiv) {
   if (TEXT_DE_VERIFICAT[motiv]) return TEXT_DE_VERIFICAT[motiv]
-  if (motiv === MARCAJ_REMEDIERE_NUMEROTATA) return 'Remediere numerotată (R2, R3…): serverul nu cunoaște încă regula și ar înregistra codul ca altă sudură. Nu se confirmă până la migrarea care o adaugă.'
+  if (motiv === 'extragere:cod_remediere_ambigua') return 'Sufixul „R0” / „R1” nu e în convenția laboratorului (prima remediere e „R”): codul rămâne „nepotrivit” până îl lămurește omul pe PDF.'
   if (/^extragere:/.test(motiv)) return 'Rândul nu s-a putut interpreta complet din citirea locală: verifică-l pe PDF.'
   return `De verificat pe PDF (${motiv}).`
 }
@@ -400,7 +373,7 @@ export function descrieMotiv(m) {
   let x
   if ((x = r.match(/^rand_doar_in:(\w+):(.+)$/))) return `${pag}sudura ${x[2]} e citită doar de ${x[1] === 'mineru' ? 'MinerU' : 'LightOn'}`
   if ((x = r.match(/^diferit:([^:]+):(.+)$/))) return `${pag}la sudura ${x[1]} cititorii diferă (${x[2].split(',').join(', ')})`
-  if ((x = r.match(/^extragere:(\w+):cod_remediere_numerotata:(.*)$/))) return `${pag}sudura „${x[2]}” are o remediere numerotată (R2, R3…), pe care serverul nu o cunoaște încă`
+  if ((x = r.match(/^extragere:(\w+):cod_remediere_ambigua:(.*)$/))) return `${pag}codul „${x[2]}” are sufixul „R0” / „R1”, care nu e în convenția laboratorului (ambiguu)`
   if ((x = r.match(/^extragere:(\w+):([^:]+):(.*)$/))) return `${pag}un rând nu s-a putut interpreta (${x[2]}, „${x[3]}”)`
   if ((x = r.match(/^sudura_dublata:(\w+):(.+)$/))) return `${pag}sudura ${x[2]} apare de două ori`
   if ((x = r.match(/^cititor_lipsa:(\w+)$/))) return `${pag}lipsește citirea ${x[1] === 'mineru' ? 'MinerU' : 'LightOn'}`
