@@ -3,7 +3,7 @@
  "versiune": 1,
  "extractor": {
   "nume": "scripts/ctc/ndt_import",
-  "versiune": "1.0.0"
+  "versiune": "1.1.0"
  },
  "generat_la": "2026-11-29T08:00:00+00:00",
  "tronson": {
@@ -22,6 +22,7 @@
      "metoda_document": "PAUT",
      "numar": "501",
      "data": "2025-10-05",
+     "laborator": "LABFICTIV",
      "pagini": [
       1,
       2
@@ -138,6 +139,7 @@
      "metoda_document": "MT",
      "numar": "502",
      "data": "2025-10-05",
+     "laborator": "LABFICTIV",
      "pagini": [
       3,
       4
@@ -250,6 +252,7 @@
      "metoda_document": "PAUT",
      "numar": "503",
      "data": "2025-10-12",
+     "laborator": "LABFICTIV",
      "pagini": [
       1,
       2
@@ -347,6 +350,7 @@
      "metoda_document": "MT",
      "numar": "504",
      "data": "2025-10-12",
+     "laborator": "LABFICTIV",
      "pagini": [
       3,
       4
@@ -445,28 +449,165 @@
     "refaceri": [],
     "ok": true
    }
+  },
+  {
+   "nume": "PAUT 505.pdf",
+   "sha256": "15d5ce3ae74218331d4511ccc202a309436548f968e1742f1c1f1db8cc4c327c",
+   "pagini": 2,
+   "protocol_cititori": "lighton-mineru-v2",
+   "buletine": [
+    {
+     "metoda": "PA-UT",
+     "metoda_document": "PAUT",
+     "numar": "505",
+     "data": "2025-10-14",
+     "laborator": null,
+     "pagini": [
+      1,
+      2
+     ],
+     "pagini_anexa": [
+      2
+     ],
+     "stare": "ai_necesar",
+     "motive": [
+      "pagina_2:extragere:lighton:cod_remediere_numerotata:GAZPET TR1 S438R2",
+      "pagina_2:extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2"
+     ],
+     "info": [
+      "laborator_necitit"
+     ],
+     "nr_randuri_tiparit": null,
+     "randuri": [
+      {
+       "cod_raw": "GAZPET TR1 S438",
+       "cod": "T1S438",
+       "refacuta": false,
+       "rezultat": "respins",
+       "data_inspectie": "2025-10-01",
+       "start_mm": 10,
+       "end_mm": 20,
+       "lungime_mm": 10,
+       "inaltime_mm": 1,
+       "adancime_mm": 5,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S438R",
+       "cod": "T1S438",
+       "refacuta": true,
+       "rezultat": "respins",
+       "data_inspectie": "2025-10-03",
+       "start_mm": 12,
+       "end_mm": 18,
+       "lungime_mm": 6,
+       "inaltime_mm": 1,
+       "adancime_mm": 4,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S438R2",
+       "cod": "T1S438R2",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-05",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": [
+        "extragere:cod_remediere_numerotata"
+       ]
+      }
+     ],
+     "incerte": [],
+     "pagini_stare": [
+      {
+       "pagina": 2,
+       "stare": "ai_necesar",
+       "motive": [
+        "extragere:lighton:cod_remediere_numerotata:GAZPET TR1 S438R2",
+        "extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2"
+       ],
+       "info": [],
+       "randuri": {
+        "lighton": 3,
+        "mineru": 3
+       }
+      }
+     ],
+     "pdf": {
+      "nume": "PAUT 505 - PAUT 505.pdf",
+      "sha256": "71234424766870d94fb0c8f5980b7661c68dc67b9f7f74c29e3b6d966c9d8fa5",
+      "octeti": 32,
+      "pagini": [
+       1,
+       2
+      ],
+      "impartit": true
+     },
+     "pdf_sursa": "PAUT 505.pdf"
+    }
+   ],
+   "probleme": [],
+   "verificare_paut_pm": {
+    "aplicabil": false,
+    "suduri_paut": 2,
+    "suduri_pm": 0,
+    "doar_paut": [],
+    "doar_pm": [],
+    "respinse_fara_refacere_acceptata": [
+     {
+      "metoda": "PA-UT",
+      "cod": "T1S438"
+     }
+    ],
+    "refaceri": [
+     "T1S438"
+    ],
+    "ok": false
+   }
   }
  ],
  "verificare_tronson": {
   "aplicabil": true,
-  "suduri_paut": 6,
+  "suduri_paut": 8,
   "suduri_pm": 6,
-  "doar_paut": [],
-  "doar_pm": [],
-  "respinse_fara_refacere_acceptata": [],
-  "refaceri": [
-   "T1S11"
+  "doar_paut": [
+   "T1S438",
+   "T1S438R2"
   ],
-  "ok": true
+  "doar_pm": [],
+  "respinse_fara_refacere_acceptata": [
+   {
+    "metoda": "PA-UT",
+    "cod": "T1S438"
+   }
+  ],
+  "refaceri": [
+   "T1S11",
+   "T1S438"
+  ],
+  "ok": false
  },
  "rezumat": {
-  "fisiere": 2,
-  "buletine": 4,
+  "fisiere": 3,
+  "buletine": 5,
   "local_sigur": 3,
-  "ai_necesar": 1,
-  "randuri": 13,
-  "pagini_anexa": 4,
+  "ai_necesar": 2,
+  "randuri": 16,
+  "pagini_anexa": 5,
   "pagini_anexa_sigure": 3,
-  "buletine_cu_pdf": 4
+  "buletine_cu_pdf": 5
  }
 }

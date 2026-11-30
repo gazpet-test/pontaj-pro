@@ -23,11 +23,24 @@ import re
 from cod_sudura import normalizeaza_cod
 from tabel_html import parseaza, tabele
 
-VERSIUNE = '1.0.0'
+VERSIUNE = '1.1.0'
 FORMAT = 'gazpet-ndt-import-dosar'
 CITITORI = ('lighton', 'mineru')
 METODA_ERP = {'PAUT': 'PA-UT', 'MT': 'PM'}   # MT (particule magnetice) = PM în ERP
 CAMPURI_IND = ('start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm')
+
+# Identitatea unui buletin = metodă + număr + DATA raportului (cu anul) + laboratorul. Laboratorul reia numerotarea în fiecare an
+# (aceleași numere de raport pe tronsoane diferite, în ani diferiți: 362/2025 și 362/2026), deci numărul singur nu e identitate.
+# Serverul are aceeași cheie (sud_buletine_cheie_uq: tronson + metodă + număr + data_buletin); laboratorul merge în firma_citita.
+# Sufixul de remediere NUMEROTATĂ („S438R2” = a doua remediere a sudurii S438): normalizatorul serverului (fn_sud_cod_normalizeaza,
+# 20270114a) îl ia azi drept sufix de cod („T9S438R2” = altă sudură). Până la migrarea care îl învață, rândul e EROARE (nu dispare,
+# nu se încarcă cu identitate greșită); replica normalizatorului rămâne identică cu SQL-ul (paritatea din cazuri_cod_sql.json).
+RE_REMEDIERE_NUMEROTATA = re.compile(r'R[0-9]$')
+# laboratorul pe pagina de raport: „SC UNIVTEH SRL” / „S.C. UNIVTEH S.R.L. Sibiu” / „S.C.UNIVTEHS.R.L.” → UNIVTEH (1–3 cuvinte); „SC” trebuie
+# urmat de punct sau spațiu (altfel „acordul SCRIS al SC X SRL” ar da „RIS AL SC X”); firma noastră (beneficiarul) nu e laborator
+RE_LABORATOR = re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)([A-Z][A-Z0-9&\-]*(?:\s+[A-Z][A-Z0-9&\-]*){0,2}?)\s*S\.?\s*R\.?\s*L\b')
+RE_ETICHETE_HTML = re.compile(r'<[^>]*>')
+LABORATOR_EXCLUS = ('GAZPET',)
 
 RE_ANEXA = re.compile(r'Annex\s*no\.?\s*\d+\s*to\s*Report\s*no\.?\s*(\d{1,6})\s*/\s*(\d{1,2})\s*[./]\s*(\d{1,2})\s*[./]\s*(\d{4})'
                       r'(?:\s*\(\s*page\s*(\d{1,3})\s*/\s*(\d{1,3})\s*\))?', re.I)
@@ -176,6 +189,9 @@ def rand_din_celule(celule, tronson, schema=None):
     r['_n'] = n
     if n['stare'] != 'ok':
         r['eroare'] = 'cod_' + (n.get('motiv') or 'nepotrivit')
+    elif RE_REMEDIERE_NUMEROTATA.search(n.get('sufix') or ''):
+        # „S438R2”: serverul ar face din R2 un sufix de cod (altă sudură); rândul rămâne vizibil, ca eroare, până la migrarea care știe R2
+        r['eroare'] = 'cod_remediere_numerotata'
     return r
 
 
@@ -384,6 +400,44 @@ def metoda_raport(text):
     return gasite[0] if len(gasite) == 1 else None
 
 
+def laboratoare_raport(text):
+    """Pagina de raport (un cititor) → mulțimea firmelor „S.C. … S.R.L.” găsite, fără firma noastră, normalizate (majuscule, un spațiu).
+    Numele firmei (laboratorul) nu e dată personală; restul paginii nu se păstrează."""
+    out = set()
+    for m in RE_LABORATOR.finditer(RE_ETICHETE_HTML.sub(' ', (text or '').upper())):
+        nume = re.sub(r'\s+', ' ', m.group(1)).strip()
+        if nume and not any(x in nume for x in LABORATOR_EXCLUS):
+            out.add(nume)
+    return out
+
+
+def _re_confirmare_laborator(nume):
+    """Numele firmei în CONTEXTUL ei, la fiecare cititor: după marcajul „S.C.” / „SC ”, numele ÎNTREG (spațiile dintre cuvinte = orice spațiu alb, și rând
+    nou), urmat IMEDIAT de marcajul „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) — singura margine acceptată. Orice altă continuare (literă cu sau
+    fără diacritice, cifră, „-”, „–”, „&”, „.”, alt cuvânt, chiar pe rândul următor) sau lipsa marcajului = numele NU e confirmat de acel cititor.
+    Deci „ALFA” NU e confirmat de „ALFA-BETA”, „ALFA BETA”, „ALFA\\nBETA SRL”, „ALFA & BETA”, „ALFA ȘTIINȚIFIC”, „ALFA–BETA”, „ALFA.BETA”, „www.alfa.ro”
+    sau de „SC ALFA” fără S.R.L. — Jakarinos #1237 r1 P2, r2 P2, r3 P2, r4 P2."""
+    corp = r'\s+'.join(re.escape(p) for p in nume.split(' '))
+    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b)')
+
+
+def laborator_pagina(texte):
+    """texte = {cititor: textul paginii de raport} → (laborator, motiv). Candidații vin de la oricare cititor (forma „S.C. … S.R.L.”), dar
+    numele trebuie să apară, ÎNTREG și în contextul firmei (după „S.C.”, imediat înainte de „S.R.L.”), în textul FIECĂRUI cititor (cel puțin doi):
+    un OCR care citește „UNIVTECH” sau „SAL” în loc de „SRL” nu schimbă laboratorul, iar un fragment de alt nume („ALFA” din „ALFA-BETA”, „ALFA BETA”,
+    și pe rânduri diferite) sau un domeniu web nu confirmă. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel
+    'laborator_nesigur'."""
+    if len(texte) < 2:
+        return None, 'laborator_nesigur'
+    # etichetele HTML → spațiu; spațiile albe (și rândurile noi) se strâng la un spațiu: numele se potrivește și peste un rând nou
+    simple = {r: re.sub(r'\s+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
+    candidati = set().union(*(laboratoare_raport(t) for t in texte.values()))
+    confirmate = {c for c in candidati if all(_re_confirmare_laborator(c).search(t) for t in simple.values())}
+    if len(confirmate) == 1:
+        return next(iter(confirmate)), None
+    return None, 'laborator_necitit' if not candidati else 'laborator_nesigur'
+
+
 # ── comparația celor doi cititori pe o pagină de anexă ──────────────────
 def _cheie_rand(r):
     n = r.get('_n') or {}
@@ -510,11 +564,17 @@ def _preferate(out, citiri, cit):
                 elif _semn_rand(x) != _semn_rand(y):
                     rand['de_verificat'].append('cititori_diferiti')
         out['randuri'].append(rand)
-    # rândurile citite doar de celălalt cititor nu dispar: intră și ele, marcate (pagina e oricum „ai_necesar”)
+    # rândurile citite doar de celălalt cititor nu dispar: intră și ele, marcate (pagina e oricum „ai_necesar”). Și cele cu EROARE, dacă au un cod
+    # pe care cititorul preferat nu l-a citit (Jakarinos #1237 r1 P1: „S438R2” citit doar de cititorul secundar trebuie să ajungă în JSON, ca ecranul
+    # să blocheze buletinul); doar marcajele fără cod („?”) nu se dublează (sunt deja în motive)
     if alt is not None:
         pref_h = {_cheie_rand(x) for x in pref['randuri'] if not x['eroare']}
+        pref_raw = {_cod_raw_canon(x['cod_raw']) for x in pref['randuri']}
         for x in alt['randuri']:
-            if x['eroare'] or _cheie_rand(x) in pref_h:
+            if x['eroare']:
+                if x['cod_raw'] == '?' or _cod_raw_canon(x['cod_raw']) in pref_raw:
+                    continue
+            elif _cheie_rand(x) in pref_h:
                 continue
             n = x.get('_n') or {}
             rand = {
@@ -523,8 +583,16 @@ def _preferate(out, citiri, cit):
                 **{k: x.get(k) for k in CAMPURI_IND}, 'observatii': x.get('observatii'),
                 'nr_crt': x.get('nr_crt'), 'pagina': out['pagina'], 'de_verificat': ['lipsa_in_celalalt_cititor'],
             }
-            _indicatii_multiple(rand)
+            if x['eroare']:
+                rand['de_verificat'].insert(0, 'extragere:' + x['eroare'])
+            else:
+                _indicatii_multiple(rand)
             out['randuri'].append(rand)
+
+
+def _cod_raw_canon(s):
+    """Textul brut al codului, comparabil între cititori (majuscule, fără spații albe)."""
+    return re.sub(r'\s+', '', (s or '').upper())
 
 
 # ── un PDF: paginile → buletine ──────────────────────────────────────────
@@ -551,18 +619,22 @@ def extrage_pdf(dir_citire, tronson):
             # metoda: pe fiecare cititor separat; acord sau unul singur care o spune
             met = {r: metoda_raport(c['text']) for r, c in p['cititori'].items() if c}
             vals = {v for v in met.values() if v}
+            # laboratorul: candidat de la oricare cititor, confirmat (cuvânt întreg) în textul fiecărui cititor
+            lab, lab_motiv = laborator_pagina({r: c['text'] for r, c in p['cititori'].items() if c})
             clas.append(('raport', {'pagina': p['pagina'], 'metoda': vals.pop() if len(vals) == 1 else None,
-                                    'metoda_cititori': met, 'text': t}))
-    # buletinele: grupurile de pagini de anexă cu același număr de raport, în ordinea din PDF
+                                    'metoda_cititori': met, 'text': t, 'laborator': lab, 'laborator_motiv': lab_motiv}))
+    # buletinele: grupurile de pagini de anexă cu același număr de raport ȘI aceeași dată (anul face parte din identitate: laboratorul
+    # reia numerotarea anual), în ordinea din PDF
     grupuri = []
     for tip, x in clas:
         if tip != 'anexa':
             continue
         nr = (x['antet'] or {}).get('raport')
-        if grupuri and grupuri[-1]['raport'] == nr:
+        data = (x['antet'] or {}).get('data')
+        if grupuri and grupuri[-1]['raport'] == nr and grupuri[-1]['data'] == data:
             grupuri[-1]['anexe'].append(x)
         else:
-            grupuri.append({'raport': nr, 'anexe': [x]})
+            grupuri.append({'raport': nr, 'data': data, 'anexe': [x]})
     if not grupuri:
         pdf['probleme'].append('nicio_anexa')
     inceputuri = []
@@ -625,10 +697,16 @@ def _buletin(s, pagini, tronson, nume_pdf):
     nr_pag = sorted(a.get('pagina') for a in antete if a.get('pagina'))
     if len(din) != 1 or None in din or nr_pag != list(range(1, (din.pop() if len(din) == 1 else 0) + 1)):
         motive.append('pagini_anexa_incomplete:%s' % ','.join(str(x) for x in nr_pag))
-    # numărul raportului confirmat pe pagina de raport (doar ca semnal; textul paginii nu se păstrează)
+    # numărul și ANUL raportului confirmate pe pagina de raport (doar ca semnal; textul paginii nu se păstrează)
     info = []
     if rap is not None and not re.search(r'(?<!\d)0*%s(?!\d)' % re.escape(g['raport'] or 'x'), rap['text']):
         info.append('numar_neconfirmat_pe_pagina_de_raport')
+    if rap is not None and data and not re.search(r'(?<!\d)%s(?!\d)' % data[:4], rap['text']):
+        info.append('an_neconfirmat_pe_pagina_de_raport')
+    # laboratorul (firma de pe pagina de raport): identitatea completă a raportului = laborator + metodă + număr + data (cu anul)
+    laborator = rap['laborator'] if rap is not None else None
+    if rap is not None and rap['laborator_motiv']:
+        info.append(rap['laborator_motiv'])
     randuri, incerte = [], []
     pagini_stare = []
     for a in anexe:
@@ -651,7 +729,7 @@ def _buletin(s, pagini, tronson, nume_pdf):
     sigur = not motive and all(p['stare'] == 'local_sigur' for p in pagini_stare)
     return {
         'metoda': METODA_ERP.get(metoda) if metoda else None, 'metoda_document': metoda,
-        'numar': g['raport'], 'data': data, 'pagini': pagini, 'pagini_anexa': [a['pagina'] for a in anexe],
+        'numar': g['raport'], 'data': data, 'laborator': laborator, 'pagini': pagini, 'pagini_anexa': [a['pagina'] for a in anexe],
         'stare': 'local_sigur' if sigur else 'ai_necesar',
         'motive': motive + ['pagina_%d:%s' % (p['pagina'], m) for p in pagini_stare for m in p['motive']],
         'info': info + ['pagina_%d:%s' % (p['pagina'], m) for p in pagini_stare for m in p['info']],
