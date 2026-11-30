@@ -302,12 +302,22 @@ async function verifica(db) {
   return ab
 }
 
+// Coloanele NOT NULL fără valoare implicită ale PRODUCȚIEI pe tabelele în care scriu fixturile dry-run-ului (clona PG17, 28.11.2026: dry-run-ul
+// 20270115b a picat pe executie_tevi.tip_rand, pe care schema falsă îl lasă NULL). Puse, ca FIXTURI, DOAR în tranzacția dry-run-ului.
+const NOT_NULL_PROD = `
+ALTER TABLE public.employees ALTER COLUMN name SET NOT NULL, ALTER COLUMN department SET NOT NULL;
+ALTER TABLE public.executie_proiecte ALTER COLUMN cod_intern SET NOT NULL, ALTER COLUMN nume SET NOT NULL;
+ALTER TABLE public.executie_tronsoane ALTER COLUMN cod SET NOT NULL, ALTER COLUMN proiect_id SET NOT NULL;
+ALTER TABLE public.executie_pachete_lansare ALTER COLUMN proiect_id SET NOT NULL, ALTER COLUMN tronson_id SET NOT NULL;
+ALTER TABLE public.executie_tevi ALTER COLUMN tip_rand DROP DEFAULT, ALTER COLUMN pachet_id SET NOT NULL, ALTER COLUMN poz_in_pachet SET NOT NULL,
+  ALTER COLUMN tip_rand SET NOT NULL;`
+const cuFixturi = t => t.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n' + NOT_NULL_PROD + '\n')
 // ── dry-run-ul (clona) pe baza curentă: blocurile ok + TOTUL OK, nimic rămas ──
-async function dryRun(db) {
+async function dryRun(db, dry = DRY) {
   const s0 = await stare(db)
   const note = []; let eroare = null
-  const text = DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')
-  if (text === DRY) throw new Error('dry-run: BEGIN negăsit')
+  const text = cuFixturi(dry)
+  if (text === dry) throw new Error('dry-run: BEGIN negăsit')
   try { await db.exec(text, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
   const blocuri = note.filter(n => /^DRY 20270116a \S+ ok/.test(n))
   const ramas = JSON.stringify(await stare(db)) !== JSON.stringify(s0)
@@ -508,9 +518,14 @@ let MS_MIGRARE = null
   ok(JSON.stringify(so) === '{"t":12,"f":26,"b":1,"p":8}', 'după livrarea aprobată: 12 tabele sud_, 26 funcții fn_sud_, bucket-ul, 8 politici sud_doc_: ' + JSON.stringify(so))
   const d = await dryRun(b)
   ok(d.ok, `dry-run: ${d.blocuri} blocuri ok + TOTUL OK, ROLLBACK (nimic rămas: ${!d.ramas})` + (d.eroare ? ': ' + d.eroare.slice(0, 300) : ''))
+  // fixtura fără tip_rand (greșeala dry-run-ului 20270115b pe clonă) = eșec pe NOT NULL, nimic rămas: constrângerile producției chiar sunt active aici
+  const dTip = await dryRun(b, aplica(DRY, [["INSERT INTO public.executie_tevi (pachet_id, serie_unica, poz_in_pachet, tip_rand, sudura_cod, lungime_m, sarja) VALUES (v_k, 'DRY-COORD-S1', 1, 'teava', ",
+    "INSERT INTO public.executie_tevi (pachet_id, serie_unica, poz_in_pachet, sudura_cod, lungime_m, sarja) VALUES (v_k, 'DRY-COORD-S1', 1, "]]))
+  ok(!dTip.ok && /tip_rand/.test(dTip.eroare || '') && /not-null|null value/i.test(dTip.eroare || '') && !dTip.ramas,
+    'dry-run cu un INSERT în executie_tevi fără tip_rand = eșec NOT NULL (ca pe clonă), nimic rămas: ' + String(dTip.eroare || 'TRECE').slice(0, 120))
   const fara = await bazaNoua()
   let ef = null
-  try { await fara.exec(DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')) } catch (e) { ef = e.message; try { await fara.exec('ROLLBACK') } catch { /* închisă */ } }
+  try { await fara.exec(cuFixturi(DRY)) } catch (e) { ef = e.message; try { await fara.exec('ROLLBACK') } catch { /* închisă */ } }
   ok(/t_migrare FAIL/.test(ef || ''), 'dry-run pe baza fără 20270116a = eșec (t_migrare): ' + (ef || 'TRECE').slice(0, 100))
   await fara.close(); await b.close()
 }
