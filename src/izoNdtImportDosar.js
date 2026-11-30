@@ -88,6 +88,21 @@ export function remediereNumerotata(rand, tronsonNr) {
   return n.stare === 'ok' && RE_REMEDIERE_NUMEROTATA.test(n.sufix || '') ? rand.cod_raw : null
 }
 
+/**
+ * Codurile cu remediere numerotată ale unui buletin, din TOATE sursele JSON-ului: rândurile (marcaj sau sufix) ȘI motivele extragerii
+ * („pagina_N:extragere:<cititor>:cod_remediere_numerotata:<cod>” — un rând citit de un singur cititor poate lipsi din rânduri; Jakarinos #1237 r1 P1).
+ * Lista e ordonată și fără dubluri.
+ */
+export function remedieriNumerotate(b, tronsonNr) {
+  const din = new Set()
+  for (const r of b.randuri || []) { const c = remediereNumerotata(r, tronsonNr); if (c) din.add(c) }
+  for (const m of [...(b.motive || []), ...(b.paginiStare || []).flatMap(p => p.motive || [])]) {
+    const x = String(m).match(/^(?:pagina_\d+:)?extragere:\w+:cod_remediere_numerotata:(.*)$/)
+    if (x) din.add(x[1] || '?')
+  }
+  return [...din].sort()
+}
+
 // marcajele de rând care NU fac buletinul nesigur (rândul rămâne de verificat pe ecran)
 const DE_VERIFICAT_IN_SIGUR = new Set(['indicatii_multiple', 'observatii_diferite'])
 
@@ -224,7 +239,8 @@ export function planImport({ date, tronson, fisiere = [], existente = [], buleti
       const dif = b.randuri.map(r => verificaCodRand(r, tNr)).filter(Boolean)
       if (dif.length) return bloc(`Normalizarea codurilor diferă (${dif.length}): ${dif.slice(0, 3).join('; ')}. Reia extractorul.`)
       // 2b. remedierea numerotată (S438R2): serverul ar înregistra „T1S438R2” ca altă sudură → nu se încarcă până la migrarea care știe R2
-      const rem = b.randuri.map(r => remediereNumerotata(r, tNr)).filter(Boolean)
+      //     (din rânduri ȘI din motivele extragerii: un rând citit de un singur cititor poate lipsi din rânduri)
+      const rem = remedieriNumerotate(b, tNr)
       if (rem.length) return bloc(`Sudură cu remediere numerotată (${rem.slice(0, 3).join(', ')}${rem.length > 3 ? ', …' : ''}): serverul nu cunoaște încă regula „R2 = a doua remediere a aceleiași suduri” și ar înregistra-o ca altă sudură. Se încarcă după migrarea care o adaugă.`)
     }
     x.eroriFormat = b.randuri.length ? pregatesteRanduriConfirmare(randuriPentruTabel(b.randuri)).erori.length : 0

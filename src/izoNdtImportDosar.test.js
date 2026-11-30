@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { normalizeazaRandBuletin } from './lib/izoNdt.js'
 import { pregatesteRanduriConfirmare, calculeazaVerificari } from './izoBuletineNdtLogica.js'
 import {
-  citesteJsonImport, planImport, verificaCodRand, remediereNumerotata, citireLocalaPentruServer, citireLocalaDinServer, citireLocalaDinJson,
+  citesteJsonImport, planImport, verificaCodRand, remediereNumerotata, remedieriNumerotate, citireLocalaPentruServer, citireLocalaDinServer, citireLocalaDinJson,
   randuriPentruTabel, citireConfirmareDinLocala, descrieMotiv, textDeVerificat, FORMAT_IMPORT, MARCAJ_REMEDIERE_NUMEROTATA,
 } from './izoNdtImportDosar.js'
 
@@ -118,6 +118,17 @@ describe('planImport — previzualizarea, nimic scris', () => {
     const p = planImport({ date: d, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
     expect(p.buletine[4].actiune).toBe('nimic')
     expect(p.buletine[4].motiv).toMatch(/remediere numerotată/)
+    // Jakarinos r1 P1: rândul R2 citit de un singur cititor poate lipsi din rânduri → blocarea vine și din motivele extragerii (buletin / pagină)
+    const faraRand = citesteJsonImport(modifica(x => { const b = x.fisiere[2].buletine[0]; b.randuri = b.randuri.filter(r => !/R2$/.test(r.cod_raw)) })).date
+    expect(faraRand.buletine[4].randuri.map(r => r.cod_raw)).toEqual(['GAZPET TR1 S438', 'GAZPET TR1 S438R'])
+    const p2 = planImport({ date: faraRand, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
+    expect(p2.buletine[4].actiune).toBe('nimic')
+    expect(p2.buletine[4].motiv).toMatch(/remediere numerotată \(GAZPET TR1 S438R2\)/)
+    expect(remedieriNumerotate(faraRand.buletine[4], 1)).toEqual(['GAZPET TR1 S438R2'])
+    const doarPagina = citesteJsonImport(modifica(x => { const b = x.fisiere[2].buletine[0]; b.randuri = b.randuri.filter(r => !/R2$/.test(r.cod_raw)); b.motive = b.motive.filter(m => !/cod_remediere/.test(m)) })).date
+    expect(remedieriNumerotate(doarPagina.buletine[4], 1)).toEqual(['GAZPET TR1 S438R2'])   // rămâne semnalul din pagini_stare
+    expect(planImport({ date: doarPagina, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI }).buletine[4].actiune).toBe('nimic')
+    expect(remedieriNumerotate(date().buletine[0], 1)).toEqual([])
     // și textele pentru om
     expect(descrieMotiv('pagina_2:extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2')).toBe('pagina 2: sudura „GAZPET TR1 S438R2” are o remediere numerotată (R2, R3…), pe care serverul nu o cunoaște încă')
     expect(textDeVerificat(MARCAJ_REMEDIERE_NUMEROTATA)).toMatch(/Remediere numerotată/)

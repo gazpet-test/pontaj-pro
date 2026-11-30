@@ -167,8 +167,13 @@ class TestCazulBun(Baza):
         self.assertEqual(extrage.laboratoare_raport('SC UNU DOI TREI PATRU SRL'), set())   # peste 3 cuvinte: nu e nume de firmă, e text
         # confirmarea pe ambii cititori: candidatul citit greșit de un cititor („UNIVTECH”, „SAL” în loc de „SRL”) nu schimbă laboratorul
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC UNIVTEH SAL\nwww.univteh.ro', 'mineru': 'SC UNIVTEH SRL\nSC UNIVTECH SRL'}), ('UNIVTEH', None))
+        self.assertEqual(extrage.laborator_pagina({'lighton': '<td>S.C.UNIVTEHS.R.L.Sibiu</td>', 'mineru': 'S.C.UNIVTEHS.R.L.Sibiu'}), ('UNIVTEH', None))   # forma lipită, la ambii
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC BETA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL SC BETA SRL', 'mineru': 'ALFA BETA'}), (None, 'laborator_nesigur'))
+        # Jakarinos #1237 r1 P2: un fragment din alt nume („ALFA” din „ALFA-BETA”) sau un domeniu web („www.alfa.ro”) NU confirmă candidatul
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA-BETA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC BETA SRL www.alfa.ro'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA BETA SRL', 'mineru': 'S.C. ALFA\nBETA S.R.L.'}), ('ALFA BETA', None))   # nume din două cuvinte, rând nou între ele
         self.assertEqual(extrage.laborator_pagina({'lighton': 'Laborator NDT', 'mineru': 'Laborator'}), (None, 'laborator_necitit'))
         self.assertEqual(extrage.laborator_pagina({'mineru': 'SC ALFA SRL'}), (None, 'laborator_nesigur'))   # un singur cititor nu ajunge
         # cititorii nu sunt de acord → fără laborator, cu informație; niciunul nu-l citește → „necitit”
@@ -226,6 +231,32 @@ class TestCazulBun(Baza):
             self.assertIsNotNone(extrage.RE_REMEDIERE_NUMEROTATA.search(suf), suf)
         for suf in ('', 'A', 'A1', 'R', 'AR', '/A1'):
             self.assertIsNone(extrage.RE_REMEDIERE_NUMEROTATA.search(suf), suf)
+
+    def test_remedierea_numerotata_citita_de_un_singur_cititor_ramane_in_json(self):
+        # Jakarinos #1237 r1 P1: „S438R2” citit DOAR de cititorul secundar (LightOn când MinerU e preferat) era exclus din rânduri (eroare la secundar)
+        # și ecranul nu mai avea ce bloca. Acum rândul rămâne, cu marcajul lui; la fel când cititorul preferat e oprit și ordinea se inversează.
+        r2 = ('GAZPET TR1 S438R2', '-', '-', '-', '-', '-', 'Accepted', '05.10.2025', '')
+        for doar_in, oprit in (('lighton', None), ('mineru', None), ('lighton', 'mineru'), ('mineru', 'lighton')):
+            p = pdf_standard()
+            cu = copy.deepcopy(PAUT_RANDURI) + [r2]
+            p[1] = {'lighton': anexa_paut('501', '05.10.2025', cu if doar_in == 'lighton' else PAUT_RANDURI, stil='lighton'),
+                    'mineru': anexa_paut('501', '05.10.2025', cu if doar_in == 'mineru' else PAUT_RANDURI)}
+            ok = {(2, oprit): False} if oprit else None
+            b = self.pdf(p, ok, nume='r2_%s_%s.pdf' % (doar_in, oprit))['buletine'][0]
+            self.assertEqual(b['stare'], 'ai_necesar', (doar_in, oprit))
+            self.assertIn('pagina_2:extragere:%s:cod_remediere_numerotata:GAZPET TR1 S438R2' % doar_in, b['motive'], (doar_in, oprit))
+            r = [x for x in b['randuri'] if x['cod_raw'] == 'GAZPET TR1 S438R2']
+            self.assertEqual(len(r), 1, (doar_in, oprit, [x['cod_raw'] for x in b['randuri']]))
+            self.assertIn('extragere:cod_remediere_numerotata', r[0]['de_verificat'], (doar_in, oprit))
+            self.assertEqual(len(b['randuri']), 5, (doar_in, oprit))
+        # un rând cu eroare FĂRĂ cod („?”) al cititorului secundar nu se dublează în rânduri (e în motive); un rând cu eroare și cod citit și de
+        # cititorul preferat (același cod brut) nu se dublează
+        p = pdf_standard()
+        rau = copy.deepcopy(PAUT_RANDURI) + [('', '-', '-', '-', '-', '-', 'Accepted', '05.10.2025', '')]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', rau, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', PAUT_RANDURI)}
+        b = self.pdf(p, nume='gol.pdf')['buletine'][0]
+        self.assertEqual([x['cod_raw'] for x in b['randuri']], [r[0] for r in PAUT_RANDURI])
+        self.assertTrue(any('cod_lipsa' in m for m in b['motive']))
 
     def test_cititor_oprit_dar_identic_ramane_sigur(self):
         f = self.pdf(pdf_standard(), ok={(4, 'lighton'): False})

@@ -411,15 +411,24 @@ def laboratoare_raport(text):
     return out
 
 
+def _re_confirmare_laborator(nume):
+    """Numele firmei în CONTEXTUL ei, la fiecare cititor: după marcajul „S.C.” / „SC ”, numele întreg (cu spațiile strânse la unul), urmat de marcajul
+    „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) ori de o margine care nu e caracter de nume („-”, „&”, litere, cifre nu sunt margini: „ALFA” nu
+    e confirmat de „ALFA-BETA”; „www.alfa.ro” nu confirmă „ALFA”) — Jakarinos #1237 r1 P2."""
+    corp = r'\s+'.join(re.escape(p) for p in nume.split(' '))
+    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b|(?![A-Z0-9&\-]))')
+
+
 def laborator_pagina(texte):
     """texte = {cititor: textul paginii de raport} → (laborator, motiv). Candidații vin de la oricare cititor (forma „S.C. … S.R.L.”), dar
-    numele trebuie să apară, cuvânt întreg, în textul FIECĂRUI cititor (cel puțin doi): un OCR care citește „UNIVTECH” sau „SAL” în loc de
-    „SRL” nu schimbă laboratorul. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel 'laborator_nesigur'."""
+    numele trebuie să apară, ÎNTREG și în contextul firmei (după „S.C.”, înainte de „S.R.L.” sau de o margine), în textul FIECĂRUI cititor (cel puțin
+    doi): un OCR care citește „UNIVTECH” sau „SAL” în loc de „SRL” nu schimbă laboratorul, iar un fragment de alt nume („ALFA” din „ALFA-BETA”) sau un
+    domeniu web nu confirmă. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel 'laborator_nesigur'."""
     if len(texte) < 2:
         return None, 'laborator_nesigur'
-    simple = {r: RE_ETICHETE_HTML.sub(' ', (t or '').upper()) for r, t in texte.items()}
+    simple = {r: re.sub(r'\s+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
     candidati = set().union(*(laboratoare_raport(t) for t in texte.values()))
-    confirmate = {c for c in candidati if all(re.search(r'(?<![A-Z0-9])' + re.escape(c) + r'(?![A-Z0-9])', t) for t in simple.values())}
+    confirmate = {c for c in candidati if all(_re_confirmare_laborator(c).search(t) for t in simple.values())}
     if len(confirmate) == 1:
         return next(iter(confirmate)), None
     return None, 'laborator_necitit' if not candidati else 'laborator_nesigur'
@@ -551,11 +560,17 @@ def _preferate(out, citiri, cit):
                 elif _semn_rand(x) != _semn_rand(y):
                     rand['de_verificat'].append('cititori_diferiti')
         out['randuri'].append(rand)
-    # rândurile citite doar de celălalt cititor nu dispar: intră și ele, marcate (pagina e oricum „ai_necesar”)
+    # rândurile citite doar de celălalt cititor nu dispar: intră și ele, marcate (pagina e oricum „ai_necesar”). Și cele cu EROARE, dacă au un cod
+    # pe care cititorul preferat nu l-a citit (Jakarinos #1237 r1 P1: „S438R2” citit doar de cititorul secundar trebuie să ajungă în JSON, ca ecranul
+    # să blocheze buletinul); doar marcajele fără cod („?”) nu se dublează (sunt deja în motive)
     if alt is not None:
         pref_h = {_cheie_rand(x) for x in pref['randuri'] if not x['eroare']}
+        pref_raw = {_cod_raw_canon(x['cod_raw']) for x in pref['randuri']}
         for x in alt['randuri']:
-            if x['eroare'] or _cheie_rand(x) in pref_h:
+            if x['eroare']:
+                if x['cod_raw'] == '?' or _cod_raw_canon(x['cod_raw']) in pref_raw:
+                    continue
+            elif _cheie_rand(x) in pref_h:
                 continue
             n = x.get('_n') or {}
             rand = {
@@ -564,8 +579,16 @@ def _preferate(out, citiri, cit):
                 **{k: x.get(k) for k in CAMPURI_IND}, 'observatii': x.get('observatii'),
                 'nr_crt': x.get('nr_crt'), 'pagina': out['pagina'], 'de_verificat': ['lipsa_in_celalalt_cititor'],
             }
-            _indicatii_multiple(rand)
+            if x['eroare']:
+                rand['de_verificat'].insert(0, 'extragere:' + x['eroare'])
+            else:
+                _indicatii_multiple(rand)
             out['randuri'].append(rand)
+
+
+def _cod_raw_canon(s):
+    """Textul brut al codului, comparabil între cititori (majuscule, fără spații albe)."""
+    return re.sub(r'\s+', '', (s or '').upper())
 
 
 # ── un PDF: paginile → buletine ──────────────────────────────────────────
