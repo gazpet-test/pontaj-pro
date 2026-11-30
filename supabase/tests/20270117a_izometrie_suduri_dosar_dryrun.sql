@@ -243,6 +243,9 @@ BEGIN
   SELECT string_agg(d.legatura || ':' || coalesce(d.teava_id::text, '-') || ':' || d.refacuta, ',' ORDER BY s.nr) INTO s
     FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = v_t;
   IF s !~ '^fara_serie:-:false,nerezolvata:-:false,teava:[0-9]+:true,teava:[0-9]+:false,teava:[0-9]+:false$' THEN RAISE EXCEPTION 't_aplica FAIL: legaturile = %', s; END IF;
+  -- numarul remedierii (D1 v1.3): „R” simplu = 1, restul 0; refacuta e derivatul lui (CHECK)
+  SELECT string_agg(d.remediere::text, ',' ORDER BY s.nr) INTO s FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = v_t;
+  IF s IS DISTINCT FROM '0,0,1,0,0' THEN RAISE EXCEPTION 't_aplica FAIL: remedierea = %', s; END IF;
   IF (SELECT count(*) FROM public.izo_dosar_istoric WHERE import_id = pg_temp.sd_id('imp1') AND operatie = 'adaugata' AND inainte IS NULL
         AND (dupa->'sudura'->>'id')::bigint = sudura_id AND (dupa->'dosar'->>'sudura_id')::bigint = sudura_id AND dupa->'sudura'->>'sursa' = 'dosar') <> 5 THEN
     RAISE EXCEPTION 't_aplica FAIL: istoricul (dupa = {sudura, dosar})';
@@ -368,6 +371,59 @@ BEGIN
   END IF;
   -- conflictul cu terenul: o sudura de teren ACTIVA cu aceeasi identitate blocheaza importul (aici 500 e anulata, deci nu blocheaza; 108 dosar nu e teren)
   RAISE NOTICE 'DRY 20270117a t_teren_coloane ok';
+END $t$;
+
+-- ── t_remediere: remedierea numerotata (spec v1.3 D1; coerent cu S2 #1237 si 20270120a #1239). Comportamentul depinde de normalizatorul instalat:
+--    v1 (20270114a, fara cheia 'remediere'): „R<cifra>” la final = blocant 'remediere_numerotata' pe rand (nu identitate fantoma), „R” = remediere 1;
+--    v2 (20270120a): R2..R9 = remedieri ale aceleiasi suduri (cheia fara sufix, refacuta, remediere = cifra), R0 / R1 = indicativ necitit (remediere_ambigua),
+--    T1S301 + T1S301R2 = aceeasi identitate (dublat); numarul se scrie in izo_dosar_suduri.remediere si intra in diff ('remediere'). CHECK-ul refuza
+--    remediere fara refacuta (si ca postgres direct). ──
+SET LOCAL ROLE authenticated;
+DO $t$
+DECLARE p jsonb; v jsonb; r jsonb; s text; v2 boolean; v_p bigint := pg_temp.sd_id('p1'); v_t bigint := pg_temp.sd_id('t1');
+BEGIN
+  PERFORM pg_temp.sd_ca('b');
+  v2 := (public.fn_sud_cod_normalizeaza('T1S1', 1) ? 'remediere');
+  p := pg_temp.sd_payload(repeat('d1', 32), 'T1', jsonb_build_array(
+    pg_temp.sd_rand(1, 'T1S300R2', NULL, NULL, NULL), pg_temp.sd_rand(2, 'T1S301', NULL, NULL, NULL), pg_temp.sd_rand(3, 'T1S301/R2', NULL, NULL, NULL),
+    pg_temp.sd_rand(4, 'T1S302R1', NULL, NULL, NULL), pg_temp.sd_rand(5, 'T1S303R', NULL, NULL, NULL), pg_temp.sd_rand(6, 'T1S304AR3', NULL, NULL, NULL)));
+  v := public.fn_izo_dosar_plan(v_p, v_t, p);
+  SELECT string_agg(b->>'cod' || '@' || coalesce(b->>'rand', '-'), ',' ORDER BY (b->>'rand')::int) INTO s FROM jsonb_array_elements(v->'blocante') b;
+  IF (v->>'aplicabil')::boolean THEN RAISE EXCEPTION 't_remediere FAIL: planul e aplicabil (%)', v->'blocante'; END IF;
+  IF NOT v2 AND s IS DISTINCT FROM 'remediere_numerotata@1,remediere_numerotata@3,remediere_numerotata@4,remediere_numerotata@6' THEN RAISE EXCEPTION 't_remediere FAIL (v1): blocantele = %', s; END IF;
+  IF v2 AND s IS DISTINCT FROM 'indicativ_dublat@3,indicativ_necitit@4' THEN RAISE EXCEPTION 't_remediere FAIL (v2): blocantele = %', s; END IF;
+  IF v2 AND (SELECT b->>'detaliu' FROM jsonb_array_elements(v->'blocante') b WHERE b->>'cod' = 'indicativ_necitit') NOT LIKE '%remediere_ambigua%' THEN RAISE EXCEPTION 't_remediere FAIL (v2): R1 fara motivul remediere_ambigua'; END IF;
+  SELECT string_agg(x->>'cheie' || ':' || (x->>'refacuta') || ':' || (x->>'remediere'), ',' ORDER BY (x->>'rand')::int) INTO s FROM jsonb_array_elements(v->'randuri') x;
+  IF NOT v2 AND s IS DISTINCT FROM 'T1S301:false:0,T1S303:true:1' THEN RAISE EXCEPTION 't_remediere FAIL (v1): randurile = %', s; END IF;
+  IF v2 AND s IS DISTINCT FROM 'T1S300:true:2,T1S301:false:0,T1S303:true:1,T1S304A:true:3' THEN RAISE EXCEPTION 't_remediere FAIL (v2): randurile = %', s; END IF;
+  IF v2 THEN
+    -- aplicarea unei remedieri numerotate, apoi a treia remediere a aceleiasi suduri = „modificata” doar prin 'remediere'; originala fara R = refacuta + remediere
+    p := pg_temp.sd_payload(repeat('d2', 32), 'T1', jsonb_build_array(pg_temp.sd_rand(1, 'T1S300R2', NULL, NULL, NULL), pg_temp.sd_rand(2, 'T1S303R', NULL, NULL, NULL)));
+    r := public.fn_izo_dosar_aplica(v_p, v_t, 'dry-s1-r2', p, 'remediere numerotata', pg_temp.sd_amp(p));
+    IF r->'numar'->>'adaugate' IS DISTINCT FROM '2' THEN RAISE EXCEPTION 't_remediere FAIL (v2): aplicarea = %', r; END IF;
+    PERFORM pg_temp.sd_ca('a');
+    SELECT string_agg(s2.nr || s2.sufix || ':' || d.refacuta || ':' || d.remediere || ':' || d.indicativ_brut, ',' ORDER BY s2.nr) INTO s
+      FROM public.izo_dosar_suduri d JOIN public.izo_suduri s2 ON s2.id = d.sudura_id WHERE s2.tronson_id = v_t AND s2.nr IN (300, 303);
+    IF s IS DISTINCT FROM '300:true:2:T1S300R2,303:true:1:T1S303R' THEN RAISE EXCEPTION 't_remediere FAIL (v2): proveniența = %', s; END IF;
+    PERFORM pg_temp.sd_ca('b');
+    p := pg_temp.sd_payload(repeat('d3', 32), 'T1', jsonb_build_array(pg_temp.sd_rand(1, 'T1S300R3', NULL, NULL, NULL), pg_temp.sd_rand(2, 'T1S303', NULL, NULL, NULL)));
+    v := public.fn_izo_dosar_plan(v_p, v_t, p);
+    SELECT string_agg(x->>'cheie' || ':' || (x->>'operatie') || ':' || coalesce((SELECT string_agg(c, '/' ORDER BY c) FROM jsonb_array_elements_text(x->'schimbari') c), ''), ',' ORDER BY (x->>'rand')::int) INTO s FROM jsonb_array_elements(v->'randuri') x;
+    IF s IS DISTINCT FROM 'T1S300:modificata:remediere,T1S303:modificata:refacuta/remediere' THEN RAISE EXCEPTION 't_remediere FAIL (v2): diff-ul remedierii = %', s; END IF;
+  END IF;
+  RAISE NOTICE 'DRY 20270117a t_remediere ok (normalizator %)', CASE WHEN v2 THEN 'v2: R2..R9 = remedieri numerotate' ELSE 'v1: R2..R9 blocate pana la 20270120a' END;
+END $t$;
+RESET ROLE;
+DO $t$
+DECLARE v_t bigint := pg_temp.sd_id('t1'); v_s bigint := (SELECT id FROM public.izo_suduri WHERE nr = 108 AND tronson_id = pg_temp.sd_id('t1'));
+BEGIN
+  -- CHECK-ul izo_dosar_suduri_remediere_ck, si pentru o scriere administrativa directa (postgres): remediere fara refacuta / peste 9 / refacuta fara remediere = 23514
+  PERFORM pg_temp.sd_astept('t_remediere_check', 'remediere 2 pe o sudura nerefacuta', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET remediere = 2 WHERE sudura_id = %s', v_s)), '23514');
+  PERFORM pg_temp.sd_astept('t_remediere_check', 'remediere 10', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET refacuta = true, remediere = 10 WHERE sudura_id = %s', v_s)), '23514');
+  PERFORM pg_temp.sd_astept('t_remediere_check', 'refacuta fara remediere', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET refacuta = true WHERE sudura_id = %s', v_s)), '23514');
+  PERFORM pg_temp.sd_astept('t_remediere_check', 'refacuta + remediere 1 (forma legitima)', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET refacuta = true, remediere = 1 WHERE sudura_id = %s', v_s)), 'ok');
+  UPDATE public.izo_dosar_suduri SET refacuta = false, remediere = 0 WHERE sudura_id = v_s;
+  RAISE NOTICE 'DRY 20270117a t_remediere_check ok';
 END $t$;
 
 -- ── t_anon: fara EXECUTE / SELECT ──

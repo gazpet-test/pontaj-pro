@@ -34,6 +34,7 @@ coloana	coloana public.izo_dosar_suduri.lungime_m	creat
 coloana	coloana public.izo_dosar_suduri.poanson	creat
 coloana	coloana public.izo_dosar_suduri.rand	creat
 coloana	coloana public.izo_dosar_suduri.refacuta	creat
+coloana	coloana public.izo_dosar_suduri.remediere	creat
 coloana	coloana public.izo_dosar_suduri.sarja	creat
 coloana	coloana public.izo_dosar_suduri.serie_teava	creat
 coloana	coloana public.izo_dosar_suduri.sudura_id	creat
@@ -87,6 +88,7 @@ constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_lungime
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_pkey	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_poanson_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_rand_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_remediere_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_sarja_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_serie_ck	creat
 constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_sudura_id_fkey	creat

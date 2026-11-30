@@ -50,6 +50,14 @@
 --   * Data necunoscută rămâne NULL (data_sudura IS NULL pe un rând dosar = marcaj), nu se inventează. Poansonul = text pe sudură (S9a leagă).
 --   * Normalizatorul indicativului = fn_sud_cod_normalizeaza (20270114a; aceeași regulă legacy ca fn_izo_sudura_normalizeaza / src/lib/izoSudura.js:
 --     R final = remediere, scos din cheie, D1); refacerea se păstrează în izo_dosar_suduri.refacuta; tip_sudura = 'linie'.
+--   * REMEDIEREA NUMEROTATĂ (spec v1.3 D1, 30.11.2026: R, R2, R3… = remedieri succesive ale ACELEIAȘI suduri, cu numărul păstrat; coerent cu S2 #1237 și cu
+--     20270120a #1239): izo_dosar_suduri.remediere smallint (0 = originală, 1 = „R”, 2..9 = „R2”..„R9”; CHECK refacuta = (remediere > 0), ca
+--     sud_buletin_randuri.remediere din 20270120a). Numărul vine DOAR din normalizator (o singură definiție, L19): cheia 'remediere' a lui
+--     fn_sud_cod_normalizeaza există din 20270120a; cu normalizatorul de azi (20270114a, fără cheia 'remediere') „T9S438R2” ar fi ALTĂ sudură
+--     (sufix „R2”, identitate fantomă) → planul REFUZĂ rândul cu blocantul 'remediere_numerotata' (vizibil în ecran) până la aplicarea 20270120a;
+--     după ea aceleași rânduri intră ca remedieri (cheia T9S438, refacuta, remediere = 2), fără alt deploy. Preflight-ul acceptă ORICARE dintre cele
+--     două corpuri revizuite ale normalizatorului (v1 20270114a = producție azi; v2 20270120a #1239 head c03e0154), deci ordinea 20270117a ↔ 20270120a
+--     nu e impusă de această migrare (20270120a are propriile precondiții). „R” simplu rămâne remediere = 1 în ambele versiuni.
 -- Concurență / lock-uri (L01, L06), în fn_izo_dosar_aplica, ÎNAINTEA oricărei verificări: pg_advisory_xact_lock_shared('gazpet.livrare_migrare')
 --   (ca intrările E4b) → lock consultativ exclusiv pe cheia (proiect, import_id) → executie_proiecte FOR SHARE → executie_tronsoane FOR UPDATE
 --   (un import pe tronson la un moment dat) → izo_suduri ale tronsonului ORDER BY id FOR UPDATE → planul recalculat + amprenta → scrieri.
@@ -67,7 +75,7 @@
 -- Revenire: supabase/revenire/20270117a_izometrie_suduri_dosar_ROLLBACK.sql (refuză dacă există rânduri 'dosar' sau importuri).
 -- Probe: scripts/pglite/test_izometrie_suduri_dosar_local.mjs (+ supabase/tests/20270117a_izometrie_suduri_dosar_{schelet,dryrun}.sql).
 DO $pre$
-DECLARE v_plafon text; v_n bigint;
+DECLARE v_plafon text; v_n bigint; v_norm text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270117a_izometrie_suduri_dosar:' || txid_current() THEN
@@ -149,7 +157,6 @@ BEGIN
   -- (fn_sud_*: și fără EXECUTE pentru anon; la cele două E4b ACL-ul nu e în brief și nu se verifică aici — stă sub ștampila E4b)
   IF EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'postgres', true, 'sql', true),
-          ('public.fn_sud_cod_normalizeaza(text, integer)', '32a362818c35312d99338496073003bb', 'postgres', false, 'plpgsql', true),
           ('public.fn_sud_tronson_nr(text)', '98b53b0b9a5285bf189e7f4dec9c0d5e', 'postgres', false, 'sql', true),
           ('public.fn_izo_suduri_garda()', '550de127621b88860387016a2637171f', 'izo_montaj_writer', false, 'plpgsql', false),
           ('public.fn_izo_suduri_marcheaza(text, jsonb, jsonb)', '1f65a4ab50b69db60c8da4d4e893f37b', 'izo_montaj_writer', false, 'plpgsql', false)) a(semnatura, amprenta, proprietar, definer, limbaj, fara_anon)
@@ -158,8 +165,21 @@ BEGIN
            OR pg_get_userbyid(p.proowner) IS DISTINCT FROM a.proprietar OR p.prosecdef IS DISTINCT FROM a.definer
            OR l.lanname IS DISTINCT FROM a.limbaj OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
            OR (a.fara_anon AND has_function_privilege('anon', p.oid, 'EXECUTE'))) THEN
-    RAISE EXCEPTION '20270117a: fn_sud_drept / fn_sud_cod_normalizeaza / fn_sud_tronson_nr (20270114a) sau garda E4b (fn_izo_suduri_garda / fn_izo_suduri_marcheaza, 20261109b) lipsesc sau nu sunt cele revizuite';
+    RAISE EXCEPTION '20270117a: fn_sud_drept / fn_sud_tronson_nr (20270114a) sau garda E4b (fn_izo_suduri_garda / fn_izo_suduri_marcheaza, 20261109b) lipsesc sau nu sunt cele revizuite';
   END IF;
+  -- normalizatorul: ORICARE dintre cele două corpuri revizuite (v1 = 20270114a, producție azi; v2 = 20270120a #1239, cu cheia 'remediere'), cu aceleași
+  -- atribute (owner postgres, INVOKER, IMMUTABLE, plpgsql, calea, fără EXECUTE pentru anon); orice alt corp = refuz. Versiunea găsită se anunță.
+  SELECT CASE md5(replace(p.prosrc, chr(13), '')) WHEN '32a362818c35312d99338496073003bb' THEN 'v1 (20270114a: remedierile numerotate R2..R9 sunt BLOCATE in plan pana la 20270120a)'
+                                                     WHEN '0e6d9be4ce3ad2a7be23c0860e5d3e3d' THEN 'v2 (20270120a: remedierile numerotate intra cu numarul lor)' END
+    INTO v_norm
+    FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+   WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')
+     AND pg_get_userbyid(p.proowner) = 'postgres' AND NOT p.prosecdef AND p.provolatile = 'i' AND l.lanname = 'plpgsql'
+     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND NOT has_function_privilege('anon', p.oid, 'EXECUTE');
+  IF v_norm IS NULL THEN
+    RAISE EXCEPTION '20270117a: fn_sud_cod_normalizeaza nu e niciunul dintre corpurile revizuite (20270114a / 20270120a) sau are alte atribute';
+  END IF;
+  RAISE NOTICE '20270117a: normalizatorul fn_sud_cod_normalizeaza = %', v_norm;
   -- lanțul TRANZITIV al dreptului (L15; Jakarinos r2): fn_sud_drept cheamă fn_executie_proiect_permis → callee-urile 20261209a și fn_executie_pachete_acces
   -- (20261029a); aceleași constante ca 20270114a (aplicată pe producție): corp, limbaj sql, DEFINER, cale, STABLE, tipul întors, proprietar, EXECUTE
   IF EXISTS (SELECT 1 FROM (VALUES
@@ -249,6 +269,8 @@ CREATE TABLE public.izo_dosar_suduri (
   rand integer NOT NULL CONSTRAINT izo_dosar_suduri_rand_ck CHECK (rand BETWEEN 1 AND 1000000),
   indicativ_brut text NOT NULL CONSTRAINT izo_dosar_suduri_indicativ_ck CHECK (btrim(indicativ_brut) <> '' AND length(indicativ_brut) <= 80),
   refacuta boolean NOT NULL DEFAULT false,
+  -- numărul remedierii (spec v1.3 D1): 0 = originală, 1 = „R”, 2..9 = „R2”..„R9”; refacuta e derivatul lui (CHECK mai jos, ca sud_buletin_randuri 20270120a)
+  remediere smallint NOT NULL DEFAULT 0,
   serie_teava text CONSTRAINT izo_dosar_suduri_serie_ck CHECK (serie_teava IS NULL OR (btrim(serie_teava) <> '' AND length(serie_teava) <= 60)),
   sarja text CONSTRAINT izo_dosar_suduri_sarja_ck CHECK (sarja IS NULL OR length(sarja) <= 60),
   lungime_m numeric(8,2) CONSTRAINT izo_dosar_suduri_lungime_ck CHECK (lungime_m IS NULL OR lungime_m BETWEEN 0 AND 100),
@@ -262,6 +284,7 @@ CREATE TABLE public.izo_dosar_suduri (
   cod_pachet text CONSTRAINT izo_dosar_suduri_cod_pachet_ck CHECK (cod_pachet IS NULL OR length(cod_pachet) <= 80),
   actualizat_la timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT izo_dosar_suduri_sudura_uq UNIQUE (sudura_id),
+  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK (remediere >= 0 AND remediere <= 9 AND refacuta = (remediere > 0)),
   CONSTRAINT izo_dosar_suduri_coerenta_ck CHECK (
     (legatura = 'teava') = (teava_id IS NOT NULL)
     AND (legatura <> 'bucata' OR bucata_id IS NOT NULL)
@@ -350,7 +373,7 @@ DECLARE
   -- toleranța km schemă ↔ pachet (metri): poz_km_m e întreg, documentele au centimetri; 1,00 m = ok, 1,01 m = avertisment
   c_km_toleranta_m CONSTANT numeric := 1.00;
   v_tnr integer; v_tcod text; v_ttext integer; v_bloc jsonb := '[]'; v_avert jsonb := '[]'; v_rand jsonb := '[]';
-  r jsonb; v_i integer := 0; v_n jsonb; v_cheie text; v_nr integer; v_suf text; v_ref boolean; v_rac integer := 0;
+  r jsonb; v_i integer := 0; v_n jsonb; v_cheie text; v_nr integer; v_suf text; v_ref boolean; v_rem integer; v_rac integer := 0;
   v_serie text; v_canon text; v_teava bigint; v_tn integer; v_tcod_pachet text; v_poz_km integer; v_bucata bigint; v_bn integer; v_leg text;
   v_km numeric; v_lung numeric; v_data date; v_poanson text; v_sarja text; v_cod_pachet text;
   v_existent record; v_op text; v_schimbari text[]; v_dup text;
@@ -420,6 +443,14 @@ BEGIN
       CONTINUE;
     END IF;
     v_nr := (v_n->>'nr')::integer; v_suf := coalesce(v_n->>'sufix', ''); v_ref := coalesce((v_n->>'refacuta')::boolean, false); v_cheie := v_n->>'cheie';
+    -- remedierea numerotată (spec v1.3 D1): numărul vine DOAR din normalizator (cheia 'remediere', din 20270120a). Cu normalizatorul vechi (fără cheie)
+    -- un sufix terminat în „R<cifră>” ar fi o identitate fantomă („T9S438R2” ≠ T9S438) → blocant vizibil, nu sudură nouă (ca S2 în #1237)
+    IF NOT (v_n ? 'remediere') AND v_suf ~ 'R[0-9]$' THEN
+      v_bloc := v_bloc || jsonb_build_object('cod', 'remediere_numerotata', 'rand', (r->>'rand')::integer,
+        'detaliu', r->>'indicativ' || ': remediere numerotata (R2, R3...); serverul nu cunoaste inca regula „a n-a remediere a aceleiasi suduri” si ar inregistra codul ca alta sudura; se importa dupa migrarea normalizatorului (20270120a)');
+      CONTINUE;
+    END IF;
+    v_rem := CASE WHEN v_n ? 'remediere' THEN (v_n->>'remediere')::integer ELSE CASE WHEN v_ref THEN 1 ELSE 0 END END;
     IF v_cheie = ANY (v_chei) THEN
       v_bloc := v_bloc || jsonb_build_object('cod', 'indicativ_dublat', 'rand', (r->>'rand')::integer, 'detaliu', v_cheie);
       CONTINUE;
@@ -472,7 +503,7 @@ BEGIN
     END IF;
     IF v_leg IN ('nerezolvata', 'ambigua', 'fara_serie') THEN v_ner := v_ner + 1; END IF;
     -- diff față de sudura dosar existentă (același tronson, aceeași identitate)
-    SELECT s.id, s.poanson, s.data_sudura, d.serie_teava, d.sarja, d.lungime_m, d.refacuta, d.legatura, d.teava_id, d.bucata_id, d.cod_pachet
+    SELECT s.id, s.poanson, s.data_sudura, d.serie_teava, d.sarja, d.lungime_m, d.refacuta, d.remediere, d.legatura, d.teava_id, d.bucata_id, d.cod_pachet
       INTO v_existent
       FROM public.izo_suduri s LEFT JOIN public.izo_dosar_suduri d ON d.sudura_id = s.id
      WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND s.nr = v_nr AND s.sufix = v_suf AND s.stare <> 'anulata'
@@ -488,13 +519,15 @@ BEGIN
         CASE WHEN v_existent.sarja IS DISTINCT FROM v_sarja THEN 'sarja' END,
         CASE WHEN v_existent.lungime_m IS DISTINCT FROM v_lung THEN 'lungime_m' END,
         CASE WHEN v_existent.refacuta IS DISTINCT FROM v_ref THEN 'refacuta' END,
+        -- numărul remedierii (R → R2 pe aceeași sudură = execuție nouă, cu numărul schimbat; refacuta rămâne true)
+        CASE WHEN v_existent.remediere IS DISTINCT FROM v_rem THEN 'remediere' END,
         CASE WHEN v_existent.legatura IS DISTINCT FROM v_leg OR v_existent.teava_id IS DISTINCT FROM v_teava OR v_existent.bucata_id IS DISTINCT FROM v_bucata THEN 'legatura' END,
         -- reconcilierea persistată = cea afișată: și codul sudurii din pachet (executie_tevi.sudura_cod corectat între importuri) intră în diff (Jakarinos r2)
         CASE WHEN v_existent.cod_pachet IS DISTINCT FROM v_cod_pachet THEN 'cod_pachet' END]) c WHERE c IS NOT NULL);
       IF cardinality(v_schimbari) = 0 THEN v_op := 'neschimbata'; v_nes := v_nes + 1; ELSE v_op := 'modificata'; v_mod := v_mod + 1; END IF;
     END IF;
     v_rand := v_rand || jsonb_build_object('rand', (r->>'rand')::integer, 'indicativ', r->>'indicativ', 'cheie', v_cheie, 'nr', v_nr, 'sufix', v_suf,
-      'refacuta', v_ref, 'serie', v_serie, 'sarja', v_sarja, 'lungime_m', v_lung, 'poanson', v_poanson, 'km_m', v_km, 'poz_km_m', v_poz_km, 'data_sudura', v_data,
+      'refacuta', v_ref, 'remediere', v_rem, 'serie', v_serie, 'sarja', v_sarja, 'lungime_m', v_lung, 'poanson', v_poanson, 'km_m', v_km, 'poz_km_m', v_poz_km, 'data_sudura', v_data,
       'legatura', v_leg, 'teava_id', v_teava, 'bucata_id', v_bucata, 'cod_pachet', v_cod_pachet, 'operatie', v_op, 'sudura_id', v_existent.id,
       'schimbari', to_jsonb(v_schimbari));
   END LOOP;
@@ -597,8 +630,8 @@ BEGIN
               v_s.dosar_import_id)
       RETURNING * INTO STRICT v_n;
       PERFORM public.fn_izo_suduri_marcheaza(NULL, NULL, NULL);
-      INSERT INTO public.izo_dosar_suduri (sudura_id, import_id, rand, indicativ_brut, refacuta, serie_teava, sarja, lungime_m, poanson, legatura, teava_id, bucata_id, cod_pachet)
-      VALUES (v_n.id, v_imp, (r->>'rand')::integer, r->>'indicativ', (r->>'refacuta')::boolean, r->>'serie', r->>'sarja', (r->>'lungime_m')::numeric, r->>'poanson',
+      INSERT INTO public.izo_dosar_suduri (sudura_id, import_id, rand, indicativ_brut, refacuta, remediere, serie_teava, sarja, lungime_m, poanson, legatura, teava_id, bucata_id, cod_pachet)
+      VALUES (v_n.id, v_imp, (r->>'rand')::integer, r->>'indicativ', (r->>'refacuta')::boolean, (r->>'remediere')::smallint, r->>'serie', r->>'sarja', (r->>'lungime_m')::numeric, r->>'poanson',
               r->>'legatura', (r->>'teava_id')::bigint, (r->>'bucata_id')::bigint, r->>'cod_pachet')
       RETURNING * INTO STRICT v_d2;
       INSERT INTO public.izo_dosar_istoric (import_id, sudura_id, operatie, inainte, dupa, motiv)
@@ -618,7 +651,7 @@ BEGIN
        WHERE id = v_s.id RETURNING * INTO STRICT v_n;
       PERFORM public.fn_izo_suduri_marcheaza(NULL, NULL, NULL);
       UPDATE public.izo_dosar_suduri SET import_id = v_imp, rand = (r->>'rand')::integer, indicativ_brut = r->>'indicativ', refacuta = (r->>'refacuta')::boolean,
-             serie_teava = r->>'serie', sarja = r->>'sarja', lungime_m = (r->>'lungime_m')::numeric, poanson = r->>'poanson',
+             remediere = (r->>'remediere')::smallint, serie_teava = r->>'serie', sarja = r->>'sarja', lungime_m = (r->>'lungime_m')::numeric, poanson = r->>'poanson',
              legatura = r->>'legatura', teava_id = (r->>'teava_id')::bigint, bucata_id = (r->>'bucata_id')::bigint, cod_pachet = r->>'cod_pachet', actualizat_la = now()
        WHERE id = v_d.id RETURNING * INTO STRICT v_d2;
       INSERT INTO public.izo_dosar_istoric (import_id, sudura_id, operatie, inainte, dupa, motiv)
@@ -666,7 +699,7 @@ CREATE POLICY izo_dosar_istoric_api_sel ON public.izo_dosar_istoric FOR SELECT T
   USING (auth.uid() IS NOT NULL AND EXISTS (SELECT 1 FROM public.izo_dosar_importuri i WHERE i.id = izo_dosar_istoric.import_id AND public.fn_izo_citire(i.proiect_id)));
 -- scriitorul (izo_montaj_writer): tabelele noi + INSERT / UPDATE pe coloanele dosar din izo_suduri
 GRANT SELECT, INSERT, UPDATE (rezultat) ON public.izo_dosar_importuri TO izo_montaj_writer;
-GRANT SELECT, INSERT, UPDATE (import_id, rand, indicativ_brut, refacuta, serie_teava, sarja, lungime_m, poanson, legatura, teava_id, bucata_id, cod_pachet, actualizat_la)
+GRANT SELECT, INSERT, UPDATE (import_id, rand, indicativ_brut, refacuta, remediere, serie_teava, sarja, lungime_m, poanson, legatura, teava_id, bucata_id, cod_pachet, actualizat_la)
   ON public.izo_dosar_suduri TO izo_montaj_writer;
 GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;
 GRANT USAGE ON SEQUENCE public.izo_dosar_importuri_id_seq, public.izo_dosar_suduri_id_seq, public.izo_dosar_istoric_id_seq TO izo_montaj_writer;
@@ -698,7 +731,7 @@ REVOKE CREATE ON SCHEMA public FROM izo_montaj_writer;
 COMMENT ON COLUMN public.izo_suduri.sursa IS 'Proveniența (20270117a): NULL = fluxul de teren (E4b), dosar = import retrospectiv din schema izometrică. Citire: fn_izo_sudura_sursa(sursa).';
 COMMENT ON COLUMN public.izo_suduri.dosar_import_id IS 'Importul din dosar care a scris / modificat ultima dată rândul (izo_dosar_importuri); NULL pe teren. 20270117a.';
 COMMENT ON TABLE public.izo_dosar_importuri IS 'CTC S1 (20270117a): importurile sudurilor din dosar, un rând pe aplicare (identitatea cererii = import_id + tronson + sha256 payload + motiv + amprenta planului; sursa = fisier_sha256 + foaie).';
-COMMENT ON TABLE public.izo_dosar_suduri IS 'CTC S1 (20270117a): proveniența și reconcilierea fiecărei suduri din dosar (rândul din fișier, țeava / bucata legată sau nerezolvată).';
+COMMENT ON TABLE public.izo_dosar_suduri IS 'CTC S1 (20270117a): proveniența și reconcilierea fiecărei suduri din dosar (rândul din fișier, țeava / bucata legată sau nerezolvată; remediere = numărul remedierii, D1 v1.3).';
 COMMENT ON TABLE public.izo_dosar_istoric IS 'CTC S1 (20270117a): istoricul append-only al schimbărilor aduse de importurile din dosar (adăugată / modificată / dispărută).';
 
 -- ─────────── postcondiții ───────────
@@ -741,6 +774,14 @@ BEGIN
   IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'izo\_dosar\_%') <> 3 THEN
     RAISE EXCEPTION '20270117a post: numarul tabelelor izo_dosar_';
   END IF;
+  -- numărul remedierii: coloana (smallint NOT NULL, implicit 0) și CHECK-ul EXACT (0..9, refacuta derivat), ca sud_buletin_randuri.remediere (20270120a)
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_dosar_suduri' AND i.column_name = 'remediere'
+                   AND i.data_type = 'smallint' AND i.is_nullable = 'NO' AND i.column_default = '0')
+     OR (SELECT regexp_replace(pg_get_constraintdef(k.oid), '[[:space:]()]', '', 'g') FROM pg_constraint k
+          WHERE k.conrelid = 'public.izo_dosar_suduri'::regclass AND k.conname = 'izo_dosar_suduri_remediere_ck' AND k.contype = 'c' AND k.convalidated)
+        IS DISTINCT FROM 'CHECKremediere>=0ANDremediere<=9ANDrefacuta=remediere>0' THEN
+    RAISE EXCEPTION '20270117a post: izo_dosar_suduri.remediere (coloana / CHECK-ul izo_dosar_suduri_remediere_ck)';
+  END IF;
   -- drepturile pe coloane: UPDATE doar pe listele date (izo_dosar_importuri.rezultat; izo_dosar_suduri fără id / sudura_id); pe izo_suduri scriitorul
   -- primește UPDATE pe cele 3 coloane dosar (peste cele din 20261109b) și INSERT pe exact cele 17 coloane (toate în afară de id);
   -- clienții (anon / authenticated / service_role / PUBLIC) nu au nicio scriere pe izo_suduri
@@ -748,7 +789,7 @@ BEGIN
        WHERE g.table_schema = 'public' AND g.table_name = 'izo_dosar_importuri' AND g.grantee = 'izo_montaj_writer' AND g.privilege_type = 'UPDATE') IS DISTINCT FROM 'rezultat'
      OR (SELECT string_agg(g.column_name::text, ',' ORDER BY g.column_name::text COLLATE "C") FROM information_schema.column_privileges g
        WHERE g.table_schema = 'public' AND g.table_name = 'izo_dosar_suduri' AND g.grantee = 'izo_montaj_writer' AND g.privilege_type = 'UPDATE')
-        IS DISTINCT FROM 'actualizat_la,bucata_id,cod_pachet,import_id,indicativ_brut,legatura,lungime_m,poanson,rand,refacuta,sarja,serie_teava,teava_id'
+        IS DISTINCT FROM 'actualizat_la,bucata_id,cod_pachet,import_id,indicativ_brut,legatura,lungime_m,poanson,rand,refacuta,remediere,sarja,serie_teava,teava_id'
      OR (SELECT count(*) FROM information_schema.column_privileges g WHERE g.table_schema = 'public' AND g.table_name = 'izo_suduri'
            AND g.grantee = 'izo_montaj_writer' AND g.privilege_type = 'UPDATE' AND g.column_name IN ('poanson', 'data_sudura', 'dosar_import_id')) <> 3
      OR (SELECT count(*) FROM information_schema.column_privileges g WHERE g.table_schema = 'public' AND g.table_name = 'izo_suduri'

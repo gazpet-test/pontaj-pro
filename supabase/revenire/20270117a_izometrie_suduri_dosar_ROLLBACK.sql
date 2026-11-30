@@ -38,6 +38,11 @@ BEGIN
      OR (SELECT count(*) FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_suduri'
            AND i.column_name IN ('sursa', 'dosar_import_id')) <> 2
      OR EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name IN ('izo_suduri', 'izo_dosar_suduri') AND i.column_name = 'km_m')
+     -- numărul remedierii (coloana + CHECK-ul exact), cum l-a pus migrarea
+     OR NOT EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_dosar_suduri' AND i.column_name = 'remediere' AND i.data_type = 'smallint' AND i.is_nullable = 'NO')
+     OR (SELECT regexp_replace(pg_get_constraintdef(k.oid), '[[:space:]()]', '', 'g') FROM pg_constraint k
+          WHERE k.conrelid = 'public.izo_dosar_suduri'::regclass AND k.conname = 'izo_dosar_suduri_remediere_ck' AND k.contype = 'c')
+        IS DISTINCT FROM 'CHECKremediere>=0ANDremediere<=9ANDrefacuta=remediere>0'
      OR (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = 'public.izo_suduri'::regclass
            AND k.conname IN ('izo_suduri_sursa_ck', 'izo_suduri_dosar_import_fk', 'izo_suduri_dosar_ck')) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = 'public.izo_suduri'::regclass AND g.tgname = 'a1_izo_suduri_dosar'

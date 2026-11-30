@@ -53,7 +53,7 @@ fișa contului) cu `fn_executie_proiect_permis(proiect, true)`. Editorul Execuț
 ```
 { aplicabil, tronson_nr, blocante: [{cod, detaliu, rand?}], avertismente: [{cod, detaliu, rand}],
   numar: { total, adaugate, modificate, neschimbate, disparute, nerezolvate, racorduri, blocante },
-  randuri: [{ rand, indicativ, cheie, nr, sufix, refacuta, serie, sarja, lungime_m, poanson, km_m, poz_km_m, data_sudura,
+  randuri: [{ rand, indicativ, cheie, nr, sufix, refacuta, remediere, serie, sarja, lungime_m, poanson, km_m, poz_km_m, data_sudura,
               legatura, teava_id, bucata_id, cod_pachet, operatie, sudura_id, schimbari }],
   disparute: [{ sudura_id, cheie, nr, sufix }],
   amprenta }
@@ -64,12 +64,23 @@ care utilizatorul o vede și o confirmă; ecranul o trimite neschimbată la apli
 Indicativul se normalizează cu `fn_sud_cod_normalizeaza(indicativ, tronson_nr)` (regula legacy a Lotului 1: `R` final = **remediere**, scos din cheie — D1;
 `cheie` = `T<tronson>S<nr><sufix>`).
 
+**Remedierea numerotată (spec v1.3 D1, 30.11.2026; coerent cu S2 #1237 și cu migrarea 20270120a din #1239).** `R`, `R2`, `R3`… sunt remedieri succesive ale
+**aceleiași** suduri; numărul se păstrează în `izo_dosar_suduri.remediere` (0 = originală, 1 = `R`, 2..9 = `R2`..`R9`; CHECK `refacuta = (remediere > 0)`, ca
+`sud_buletin_randuri.remediere`) și apare în fiecare rând al planului (`remediere`). Numărul vine **doar din normalizator** (o singură definiție, L19): cheia
+`remediere` a lui `fn_sud_cod_normalizeaza` există din 20270120a. Cu normalizatorul de azi (20270114a, fără cheia `remediere`) `T9S438R2` ar fi **altă** sudură
+(sufix `R2`, identitate fantomă), deci planul **refuză rândul** cu blocantul `remediere_numerotata` (vizibil în ecran, cu trimiterea la 20270120a); după
+aplicarea 20270120a aceleași rânduri intră ca remedieri (`cheie` = `T9S438`, `refacuta`, `remediere` = 2), fără alt deploy al ecranului. `R0` / `R1` nu sunt în
+convenție: v2 le întoarce `nepotrivit` (`remediere_ambigua`) → `indicativ_necitit`. Precondiția 20270117a acceptă **oricare** dintre cele două corpuri revizuite
+ale normalizatorului (v1 `32a36281…` = producție; v2 `0e6d9be4…` = #1239 head c03e0154, copiat verbatim în `supabase/tests/20270117a_normalizator_v2_fixture.sql`),
+deci ordinea 20270117a ↔ 20270120a nu e impusă de S1; 20270120a are propriile precondiții (vezi §5).
+
 | Cod | Fel | Când |
 |---|---|---|
 | `tronson_fara_numar` | blocant | codul tronsonului din ERP nu are număr (`T12` / `TR12` / `TR 1 FOD`) |
 | `tronson_fisier_lipsa` / `tronson_fisier_diferit` | blocant | validarea 1: fișierul nu spune tronsonul / spune alt tronson (foaia „Centralizator” copiată de la T1 la T2) |
 | `indicativ_necitit` | blocant (rând) | indicativul nu se citește |
-| `indicativ_dublat` | blocant (rând) | aceeași identitate de două ori în fișier (`T1S5` și `T1S5R` = aceeași sudură) |
+| `indicativ_dublat` | blocant (rând) | aceeași identitate de două ori în fișier (`T1S5` și `T1S5R` = aceeași sudură; cu v2 și `T1S5R2`) |
+| `remediere_numerotata` | blocant (rând) | sufixul se termină în `R<cifră>` (`R2`, `/R2`, `AR3`, și `R1`) iar normalizatorul instalat nu are cheia `remediere` (înainte de 20270120a): rândul nu intră ca identitate fantomă |
 | `exista_din_teren` | blocant (rând) | identitatea e deja a unei suduri de **teren** active (dosarul nu suprascrie terenul) |
 | `foaie_alt_tronson` | blocant | mai mult de 2 indicative ale altui tronson |
 | `fara_randuri` | blocant | niciun indicativ al tronsonului |
@@ -83,7 +94,7 @@ Indicativul se normalizează cu `fn_sud_cod_normalizeaza(indicativ, tronson_nr)`
 (partea amonte / aval și litera capătului nu există în dosar); legătura stă în `izo_dosar_suduri`.
 
 `operatie`: `adaugata` (identitate nouă), `modificata` (sudura dosar există; `schimbari` ⊆ poanson, data_sudura, serie, sarja, lungime_m, refacuta,
-legatura, cod_pachet — adică și reconcilierea recalculată: o țeavă cu `sudura_cod` corectat în pachet între importuri face sudura „modificată” doar prin
+remediere (`R` → `R2` pe aceeași sudură = `remediere` singur; `R` → fără `R` = `refacuta` + `remediere`), legatura, cod_pachet — adică și reconcilierea recalculată: o țeavă cu `sudura_cod` corectat în pachet între importuri face sudura „modificată” doar prin
 `cod_pachet`, cu perechea în istoric; km-ul din schemă NU intră în diff, nefiind stocat), `neschimbata`. `disparute` = sudurile dosar active ale tronsonului
 absente din sursa nouă. `poz_km_m` = km-ul țevii legate (NULL fără țeavă), afișat lângă `km_m` din schemă.
 
@@ -120,8 +131,9 @@ absente din sursa nouă. `poz_km_m` = km-ul țevii legate (NULL fără țeavă),
   cunoaște coloanele noi — un DEFAULT ar refuza toate inserările de teren), `dosar_import_id`; **fără coloană de km** (poziția = `executie_tevi.poz_km_m`
   a țevii legate); `declaratie_id` și `data_sudura` NULL-abile doar pe `dosar` (CHECK `izo_suduri_dosar_ck`). Citirea „teren / dosar”: `fn_izo_sudura_sursa(sursa)`.
 * `izo_dosar_importuri` (un rând pe aplicare: tronson, cheia, fișier + foaie + sha256, sha256 al payload-ului, `amprenta_plan`, motivul, rezultatul),
-  `izo_dosar_suduri` (1:1 cu sudura dosar: rândul din fișier, indicativul brut, `refacuta`, seria, șarja, lungimea, poansonul, `legatura`,
-  `teava_id` / `bucata_id` ca referințe la momentul importului, `cod_pachet`; fără km), `izo_dosar_istoric` (append-only, imagini `{sudura, dosar}`).
+  `izo_dosar_suduri` (1:1 cu sudura dosar: rândul din fișier, indicativul brut, `refacuta` + `remediere` (smallint 0..9, CHECK `izo_dosar_suduri_remediere_ck`:
+  `refacuta = (remediere > 0)`), seria, șarja, lungimea, poansonul, `legatura`, `teava_id` / `bucata_id` ca referințe la momentul importului, `cod_pachet`; fără km),
+  `izo_dosar_istoric` (append-only, imagini `{sudura, dosar}`).
 * Citirea tabelelor noi = `fn_izo_citire(proiect)` (owner sau atribuire activă pe proiect), ca `izo_suduri`. Clienții au doar SELECT. Postcondiția
   migrării compară politicile **exact** (rol, comandă, expresia deparsată), nu doar numărul lor.
 * Gărzi: `a0_izo_suduri_proiectie` (E4b, neatins) + `a1_izo_suduri_dosar` (sursa imuabilă; dosar doar ca `izo_montaj_writer`; teren doar ca
@@ -129,7 +141,21 @@ absente din sursa nouă. `poz_km_m` = km-ul țevii legate (NULL fără țeavă),
   `izo_montaj_writer` (fără LOGIN, fără membri cu INHERIT) ar putea scrie direct cu marcajul E4b dintr-o sesiune administrativă, ca și azi — izolarea
   lui e premisa, nu obiectul migrării.
 
-## 5. Ce rămâne pentru alte felii
+## 5. Remedierea numerotată: ce depinde de ce (30.11.2026)
+
+* **20270117a (S1) nu cere 20270120a** și nici invers prin precondiții: S1 acceptă normalizatorul v1 sau v2 (§3) și se comportă după cel instalat
+  (v1: `remediere_numerotata` blocant; v2: remedieri numerotate). **20270120a** (#1239) înlocuiește normalizatorul și cere starea exactă 20270114a + 20270115b
+  (7 tabele `sud_`, 15 funcții `fn_sud_`, `fn_sud_export_inregistreaza` = corpul 20270115b); 20270117a nu creează obiecte `sud_` / `fn_sud_`, deci nu o deranjează.
+  Atenție (constatare, nu obiectul S1): **20270116a** (#1224, PR1b) adaugă 5 tabele `sud_*`, funcții `fn_sud_*` și rescrie `fn_sud_export_inregistreaza`, deci
+  după aplicarea ei pe producție preflight-ul 20270120a de azi (c03e0154) refuză până la rebazarea lui.
+* **Ordinea propusă**: 20270116a (aplicată de Izometrie) → **20270117a** (S1) → merge PR-import #1229 + deploy → 20270120a (după rebazarea #1239 pe 20270116a).
+  Până la 20270120a, rândurile cu `R2`..`R9` din schemele de montaj apar în ecran ca blocante `remediere_numerotata` (fișierul respectiv se importă după
+  20270120a); cu 20270120a aplicată, același ecran și același server le importă ca remedieri, fără alt deploy.
+* **Cititorul / ecranul** (#1229): previzualizarea locală marchează rândurile cu `R<cifră>` ca `remediere_numerotata` (avertisment, nu blocant local — identitatea
+  o stabilește serverul, singura definiție) și le trimite în payload; planul serverului e autoritatea (blocant sau remediere). Coloana „R” a tabelului arată
+  `R` / `R2` / … din `remediere`; forma planului cere câmpul `remediere` prezent (întreg 0..9) pe fiecare rând.
+
+## 6. Ce rămâne pentru alte felii
 * Data sudurii (nu e în nicio sursă): rămâne NULL = marcaj; S3 / S4 o cer sau o completează din PVLA.
 * Poanson → sudor / echipă: S9a. Capetele (amonte / aval) și banda de montaj: S11. Stocul de țevi al Lotului 1: importul de stoc (`izoImportStoc.js`).
 * Km pentru schema internă: din antetul benzilor (nu e în „Centralizator”); S11 sau o versiune viitoare a cititorului. Oricum doar comparat cu `poz_km_m`.
