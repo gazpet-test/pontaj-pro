@@ -412,11 +412,13 @@ def laboratoare_raport(text):
 
 
 def _re_confirmare_laborator(nume):
-    """Numele firmei în CONTEXTUL ei, la fiecare cititor: după marcajul „S.C.” / „SC ”, numele ÎNTREG (cu spațiile strânse la unul), urmat de marcajul
-    „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) ori de sfârșitul numelui = nimic care să-l continue (nici lipit, nici după spații: litere, cifre,
-    „-”, „&”). Deci „ALFA” NU e confirmat de „ALFA-BETA”, „ALFA BETA”, „ALFA & BETA” sau de „www.alfa.ro” — Jakarinos #1237 r1 P2, r2 P2."""
+    """Numele firmei în CONTEXTUL ei, la fiecare cititor: după marcajul „S.C.” / „SC ”, numele ÎNTREG (spațiile dintre cuvinte = orice spațiu alb, și rând
+    nou), urmat DOAR de ceva din lista albă: marcajul „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) ori sfârșitul rândului / al textului. Orice altă
+    continuare (literă cu sau fără diacritice, cifră, „-”, „–”, „&”, „.”, alt cuvânt) = numele NU e confirmat (lista albă, nu lista neagră de caractere).
+    Deci „ALFA” NU e confirmat de „ALFA-BETA”, „ALFA BETA”, „ALFA & BETA”, „ALFA ȘTIINȚIFIC”, „ALFA–BETA”, „ALFA.BETA” sau „www.alfa.ro” —
+    Jakarinos #1237 r1 P2, r2 P2, r3 P2."""
     corp = r'\s+'.join(re.escape(p) for p in nume.split(' '))
-    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b|(?!\s*[A-Z0-9&\-]))')
+    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b|[ \t\f\v]*(?:\n|$))')
 
 
 def laborator_pagina(texte):
@@ -426,7 +428,8 @@ def laborator_pagina(texte):
     domeniu web nu confirmă. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel 'laborator_nesigur'."""
     if len(texte) < 2:
         return None, 'laborator_nesigur'
-    simple = {r: re.sub(r'\s+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
+    # etichetele HTML → spațiu; spațiile dintr-un rând se strâng, dar sfârșitul de rând RĂMÂNE (e una din marginile permise ale numelui)
+    simple = {r: re.sub(r'[ \t\f\v\r]+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
     candidati = set().union(*(laboratoare_raport(t) for t in texte.values()))
     confirmate = {c for c in candidati if all(_re_confirmare_laborator(c).search(t) for t in simple.values())}
     if len(confirmate) == 1:

@@ -178,8 +178,15 @@ class TestCazulBun(Baza):
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA BETA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA BETA SRL', 'mineru': 'SC ALFA BETA GAMMA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA & BETA SRL'}), (None, 'laborator_nesigur'))
-        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\n'}), ('ALFA', None))           # fără „SRL” la un cititor, dar numele s-a încheiat
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\nStr. X'}), ('ALFA', None))      # fără „SRL” la un cititor, dar numele s-a încheiat (rând nou)
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'NOT TESTING SC ALFA'}), ('ALFA', None))  # … sau sfârșitul textului
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA SIBIU'}), (None, 'laborator_nesigur'))   # continuat cu alt cuvânt = alt nume posibil
+        # Jakarinos r3 P2: continuările cu diacritice / alte semne nu sunt în lista albă → nesigur (lista albă = S.R.L. / S.A.L. / sfârșit de rând sau text)
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA ȘTIINȚIFIC SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA–BETA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA.BETA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA, Sibiu'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA® SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'Laborator NDT', 'mineru': 'Laborator'}), (None, 'laborator_necitit'))
         self.assertEqual(extrage.laborator_pagina({'mineru': 'SC ALFA SRL'}), (None, 'laborator_nesigur'))   # un singur cititor nu ajunge
         # cititorii nu sunt de acord → fără laborator, cu informație; niciunul nu-l citește → „necitit”
