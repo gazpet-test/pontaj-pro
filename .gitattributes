@@ -25,3 +25,7 @@ supabase/migrations/20270116a_izometrie_coordonate_clase_subcontr.sql text eol=l
 supabase/revenire/20270116a_izometrie_coordonate_clase_subcontr_ROLLBACK.sql text eol=lf
 supabase/tests/20270116a_* text eol=lf
 scripts/pglite/test_izometrie_coordonate_clase_local.mjs text eol=lf
+supabase/migrations/20270119a_polite_alerte_asigurari.sql text eol=lf
+supabase/revenire/20270119a_polite_alerte_asigurari_ROLLBACK.sql text eol=lf
+supabase/tests/20270119a_* text eol=lf
+scripts/pglite/test_polite_alerte_asigurari_local.mjs text eol=lf

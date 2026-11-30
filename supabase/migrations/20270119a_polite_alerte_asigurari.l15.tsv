@@ -1,0 +1,7 @@
+# L15 v2 - manifestul diferentelor pentru 20270119a_polite_alerte_asigurari (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 f5fb3d8bbed9bea65f6ff10ba706b2c61feb5dc3da3db825032f5e23e51d898a
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte e38180899cb4939cbc0600fea5950138 (27481 randuri), dupa 22d47c0f4832d6a301e1c026c16df959 (27482 randuri); 3 obiecte
+constrangere	constrangere tabel public.polite_alerte_destinatari.polite_alerte_destinatari_departament_check	schimbat	ff5d5563654816e636b52c941120966b
+constrangere	constrangere tabel public.polite_alerte_destinatari.polite_dest_asigurari_check	creat	e70f4e4e756d2b14bd547425ab98fa2f
+constrangere	constrangere tabel public.polite_alerte_jurnal.polite_alerte_jurnal_departamente_check	schimbat	93ae538715b9794a7f6830f9ef225fef

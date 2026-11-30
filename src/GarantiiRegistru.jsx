@@ -51,8 +51,9 @@ const TIP_POLITA = { buna_executie:'Bună execuție (GBE)', avans:'Returnare ava
 // Polițe 20261205a (D1): tipul din Registru ↔ tipul poliței de pe contract; „mentenanță” nu are corespondent pe contract (rămâne doar aici)
 const TIP_CONTRACT = { buna_executie:'GBE', car:'CAR', participare:'GPL', avans:'avans' }
 const TIP_DIN_CONTRACT = { GBE:'buna_executie', CAR:'car', GPL:'participare', avans:'avans' }
-function PolitaExistentaPanel({ tipuriPermise, onClose, onDone, showToast }) {
-  const init = useRef({ tip:'buna_executie', beneficiar:'', lucrare:'', contract_numar:'', contract_data:'', emitent:'', numar_document:'',
+function PolitaExistentaPanel({ tipuriPermise, tipInitial = null, onClose, onDone, showToast }) {
+  // tipInitial: butonul „＋ Poliță CAR” (TKT-2026-0397) deschide formularul cu CAR ales; doar dacă BD-ul permite tipul
+  const init = useRef({ tip: tipInitial && (tipInitial !== 'car' || tipuriPermise.includes('car')) ? tipInitial : 'buna_executie', beneficiar:'', lucrare:'', contract_numar:'', contract_data:'', emitent:'', numar_document:'',
     valoare:'', moneda:'RON', data_emitere:'', data_expirare:'', observatii:'', contract_id:'', executie_de_la:'', executie_pana_la:'', garantie_de_la:'', garantie_pana_la:'' })
   const [f, setF] = useState(init.current)
   const citireRef = useRef(null)
@@ -246,7 +247,7 @@ export default function GarantiiRegistru({ canEdit = false, showToast, profile }
   const [adresa, setAdresa]   = useState(null)
   const [doarActive, setDoarActive] = useState(true)
   const [bilete, setBilete]   = useState(null)   // panoul 🧾 BO: rândul poliței
-  const [politaNoua, setPolitaNoua] = useState(false)   // TKT-2026-0331
+  const [politaNoua, setPolitaNoua] = useState(false)   // TKT-2026-0331; false | true (tip liber) | 'car' (TKT-2026-0397)
   const [boRezumat, setBoRezumat] = useState({}) // {garantie_id: {total, emise, scadente, depasite}} — un singur select, fără N+1
 
   // BO-urile tuturor polițelor din registru, într-un singur select; fără tabelă (migrarea 20261003a neaplicată) ⇒ {}
@@ -349,6 +350,10 @@ export default function GarantiiRegistru({ canEdit = false, showToast, profile }
         {canEdit && (
           <button onClick={() => setPolitaNoua(true)} style={{...S.btnS, marginLeft:'auto'}}
             title="Înregistrează o poliță deja emisă, ca să-i poți trece biletele la ordin (🧾 BO)">＋ Poliță existentă</button>
+        )}
+        {canEdit && tipuriPermise.includes('car') && (
+          <button onClick={() => setPolitaNoua('car')} style={S.btnS}
+            title="Înregistrează o poliță CAR (Construction All Risk) deja emisă — același formular, cu tipul CAR ales (TKT-2026-0397)">＋ Poliță CAR</button>
         )}
         {canEdit && (
           <button onClick={() => setCerere({})} style={{...S.btnS, background:G.blue+'18', color:G.blue, border:`1px solid ${G.blue}55`}}
@@ -455,7 +460,7 @@ export default function GarantiiRegistru({ canEdit = false, showToast, profile }
       </div>
 
       {adresa && <AdresaPanel garantie={adresa} onClose={() => setAdresa(null)} showToast={showToast} />}
-      {politaNoua && <PolitaExistentaPanel tipuriPermise={tipuriPermise} showToast={showToast} onClose={() => setPolitaNoua(false)} onDone={load} />}
+      {politaNoua && <PolitaExistentaPanel key={String(politaNoua)} tipuriPermise={tipuriPermise} tipInitial={politaNoua === 'car' ? 'car' : null} showToast={showToast} onClose={() => setPolitaNoua(false)} onDone={load} />}
       {cerere && <CerereOfertaPanel initial={cerere.id ? cerere : null} tipuriPermise={tipuriPermise} profile={profile} showToast={showToast} onClose={() => setCerere(null)} onDone={load} />}
       {bilete && <BiletePanel garantie={bilete} canEdit={canEdit} showToast={showToast} onClose={() => setBilete(null)} onChanged={() => incarcaBo(randuri)} />}
     </div>
