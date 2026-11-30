@@ -178,10 +178,14 @@ class TestCazulBun(Baza):
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA BETA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA BETA SRL', 'mineru': 'SC ALFA BETA GAMMA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA & BETA SRL'}), (None, 'laborator_nesigur'))
-        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\nStr. X'}), ('ALFA', None))      # fără „SRL” la un cititor, dar numele s-a încheiat (rând nou)
-        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'NOT TESTING SC ALFA'}), ('ALFA', None))  # … sau sfârșitul textului
+        # fără marcajul S.R.L. la un cititor numele NU e confirmat de acel cititor (nici la sfârșit de rând / de text): nesigur
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\nStr. X'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'NOT TESTING SC ALFA'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA SIBIU'}), (None, 'laborator_nesigur'))   # continuat cu alt cuvânt = alt nume posibil
-        # Jakarinos r3 P2: continuările cu diacritice / alte semne nu sunt în lista albă → nesigur (lista albă = S.R.L. / S.A.L. / sfârșit de rând sau text)
+        # Jakarinos r4 P2: numele continuat pe rândul următor nu confirmă prefixul (candidatul întreg „ALFA BETA” nu e în celălalt cititor)
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\nBETA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA\nBETA SRL', 'mineru': 'SC ALFA BETA S.R.L.'}), ('ALFA BETA', None))
+        # Jakarinos r3 P2: continuările cu diacritice / alte semne nu sunt în lista albă → nesigur (lista albă = DOAR marcajul S.R.L. / S.A.L.)
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA ȘTIINȚIFIC SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA–BETA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA.BETA SRL'}), (None, 'laborator_nesigur'))

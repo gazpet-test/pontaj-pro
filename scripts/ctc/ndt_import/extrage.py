@@ -413,23 +413,24 @@ def laboratoare_raport(text):
 
 def _re_confirmare_laborator(nume):
     """Numele firmei în CONTEXTUL ei, la fiecare cititor: după marcajul „S.C.” / „SC ”, numele ÎNTREG (spațiile dintre cuvinte = orice spațiu alb, și rând
-    nou), urmat DOAR de ceva din lista albă: marcajul „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) ori sfârșitul rândului / al textului. Orice altă
-    continuare (literă cu sau fără diacritice, cifră, „-”, „–”, „&”, „.”, alt cuvânt) = numele NU e confirmat (lista albă, nu lista neagră de caractere).
-    Deci „ALFA” NU e confirmat de „ALFA-BETA”, „ALFA BETA”, „ALFA & BETA”, „ALFA ȘTIINȚIFIC”, „ALFA–BETA”, „ALFA.BETA” sau „www.alfa.ro” —
-    Jakarinos #1237 r1 P2, r2 P2, r3 P2."""
+    nou), urmat IMEDIAT de marcajul „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) — singura margine acceptată. Orice altă continuare (literă cu sau
+    fără diacritice, cifră, „-”, „–”, „&”, „.”, alt cuvânt, chiar pe rândul următor) sau lipsa marcajului = numele NU e confirmat de acel cititor.
+    Deci „ALFA” NU e confirmat de „ALFA-BETA”, „ALFA BETA”, „ALFA\\nBETA SRL”, „ALFA & BETA”, „ALFA ȘTIINȚIFIC”, „ALFA–BETA”, „ALFA.BETA”, „www.alfa.ro”
+    sau de „SC ALFA” fără S.R.L. — Jakarinos #1237 r1 P2, r2 P2, r3 P2, r4 P2."""
     corp = r'\s+'.join(re.escape(p) for p in nume.split(' '))
-    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b|[ \t\f\v]*(?:\n|$))')
+    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b)')
 
 
 def laborator_pagina(texte):
     """texte = {cititor: textul paginii de raport} → (laborator, motiv). Candidații vin de la oricare cititor (forma „S.C. … S.R.L.”), dar
-    numele trebuie să apară, ÎNTREG și în contextul firmei (după „S.C.”, înainte de „S.R.L.” sau de o margine), în textul FIECĂRUI cititor (cel puțin
-    doi): un OCR care citește „UNIVTECH” sau „SAL” în loc de „SRL” nu schimbă laboratorul, iar un fragment de alt nume („ALFA” din „ALFA-BETA”) sau un
-    domeniu web nu confirmă. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel 'laborator_nesigur'."""
+    numele trebuie să apară, ÎNTREG și în contextul firmei (după „S.C.”, imediat înainte de „S.R.L.”), în textul FIECĂRUI cititor (cel puțin doi):
+    un OCR care citește „UNIVTECH” sau „SAL” în loc de „SRL” nu schimbă laboratorul, iar un fragment de alt nume („ALFA” din „ALFA-BETA”, „ALFA BETA”,
+    și pe rânduri diferite) sau un domeniu web nu confirmă. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel
+    'laborator_nesigur'."""
     if len(texte) < 2:
         return None, 'laborator_nesigur'
-    # etichetele HTML → spațiu; spațiile dintr-un rând se strâng, dar sfârșitul de rând RĂMÂNE (e una din marginile permise ale numelui)
-    simple = {r: re.sub(r'[ \t\f\v\r]+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
+    # etichetele HTML → spațiu; spațiile albe (și rândurile noi) se strâng la un spațiu: numele se potrivește și peste un rând nou
+    simple = {r: re.sub(r'\s+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
     candidati = set().union(*(laboratoare_raport(t) for t in texte.values()))
     confirmate = {c for c in candidati if all(_re_confirmare_laborator(c).search(t) for t in simple.values())}
     if len(confirmate) == 1:
