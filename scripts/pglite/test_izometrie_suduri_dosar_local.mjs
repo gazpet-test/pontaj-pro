@@ -656,6 +656,18 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ok(!r.ok && /exista deja \(reaplicare\)/.test(r.eroare) && JSON.stringify(s) === JSON.stringify(await stare(b)), 'reaplicarea = refuz, nimic schimbat: ' + (r.eroare || '').slice(0, 100))
   await b.close()
 }
+{
+  // (Jakarinos r9) limita regulii E4, declarată: UPDATE fără USAGE pe o secvență străină NU o înroșește (verifică doar USAGE + CREATE pe schemă) — migrarea se aplică;
+  // pe secvențele EI, aceeași situație e refuzată de postcondiția ACL (mutantul S23). PUBLIC cu USAGE pe o secvență străină = drept efectiv al scriitorului → E4 roșie.
+  const b = await bazaNoua()
+  await b.exec('CREATE SEQUENCE public.zz_upd_seq; GRANT UPDATE ON SEQUENCE public.zz_upd_seq TO izo_montaj_writer')
+  const e4 = (await q(b, 'SELECT public.fn_izo_porti_e4_lipsa() AS p'))[0].p
+  const a = await livreaza(b, MIG)
+  ok(JSON.stringify(e4) === '[]' && a.ok, 'E4: UPDATE fără USAGE pe o secvență străină lasă poarta verde (regula ei = USAGE); migrarea se aplică' + (a.ok ? '' : ': ' + a.eroare))
+  await b.exec('CREATE SEQUENCE public.zz_pub_seq; GRANT USAGE ON SEQUENCE public.zz_pub_seq TO PUBLIC')
+  ok(JSON.stringify((await q(b, 'SELECT public.fn_izo_porti_e4_lipsa() AS p'))[0].p) === '["E4 ACL schema/secvente"]', 'E4: USAGE prin PUBLIC pe o secvență străină = drept efectiv al scriitorului → roșu')
+  await b.close()
+}
 
 console.log('2. livrarea L15 v2 completă: manifestul = lista revizuită; livrarea aprobată + garda finală; refuzurile runnerului; dry-run')
 const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 3).join('\t')).sort()
@@ -906,6 +918,12 @@ for (const [nume, inl, re] of [
   ['S22 ca S21, fără postcondiția secvențelor: poarta E4 reprodusă dă mesajul de pe clonă', [['GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\n', 'GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\nGRANT USAGE ON SEQUENCE public.izo_dosar_importuri_id_seq, public.izo_dosar_suduri_id_seq, public.izo_dosar_istoric_id_seq TO izo_montaj_writer;\n'],
     ["          OR has_sequence_privilege('izo_montaj_writer', c.oid, 'USAGE') OR has_sequence_privilege('izo_teren_editor', c.oid, 'USAGE'));\n  IF v_rau IS NOT NULL\n", "          OR false);\n  IF false\n"]],
     /portile Izometrie nu sunt verzi dupa: \{"E4 ACL schema\/secvente"\}/],
+  // (Jakarinos r9) responsabilitățile celor două gărzi: E4 verifică doar USAGE (+ CREATE pe schemă), deci UPDATE fără USAGE pe o secvență nouă o lasă verde — îl refuză
+  // postcondiția ACL a migrării (niciun beneficiar în afara proprietarului); USAGE prin PUBLIC = dreptul EFECTIV (nu doar grantul direct), refuzat la fel
+  ['S23 UPDATE (fără USAGE) pe o secvență nouă pentru scriitor: E4 rămâne verde, postcondiția ACL refuză', [['GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\n', 'GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\nGRANT UPDATE ON SEQUENCE public.izo_dosar_suduri_id_seq TO izo_montaj_writer;\n']],
+    /secventele izo_dosar_ \(numar sau drepturi\): izo_dosar_suduri_id_seq/],
+  ['S24 USAGE prin PUBLIC pe o secvență nouă (dreptul efectiv, nu grantul direct)', [['GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\n', 'GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\nGRANT USAGE ON SEQUENCE public.izo_dosar_importuri_id_seq TO PUBLIC;\n']],
+    /secventele izo_dosar_ \(numar sau drepturi\): izo_dosar_importuri_id_seq/],
   ['S8 UPDATE pe tot tabelul izo_suduri pentru scriitor', [['GRANT UPDATE (poanson, data_sudura, dosar_import_id) ON public.izo_suduri TO izo_montaj_writer;', 'GRANT UPDATE ON public.izo_suduri TO izo_montaj_writer;']], /drepturile pe coloane ale scriitorului/],
   ['S16 o a doua poziție stocată (coloana km_m pe izo_dosar_suduri)', [["  poanson text CONSTRAINT izo_dosar_suduri_poanson_ck CHECK (poanson IS NULL OR length(poanson) <= 200),\n", "  poanson text CONSTRAINT izo_dosar_suduri_poanson_ck CHECK (poanson IS NULL OR length(poanson) <= 200),\n  km_m numeric(10,2),\n"]], /izo_suduri \(coloane \/ constrangeri \/ trigger/],
   ['S17 CHECK-ul remedierii lipsă (refacuta și numărul ar putea diverge)', [['  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK (remediere >= 0 AND remediere <= 9 AND refacuta = (remediere > 0)),\n', '']], /izo_dosar_suduri\.remediere \(coloana \/ CHECK-ul/],
