@@ -2,7 +2,9 @@
 --   PLAFONUL EXTINS (15000 ms, doar în fereastra 21:00–06:00 Europe/Bucharest, docs/LIVRARE_L15_V2.md §9): aceeași amprentă globală L15 v2 ca la
 --   20270114a / 20270115b, a cărei probă cu ROLLBACK pe producție a depășit plafonul standard de 5000 ms.
 --   supabase/migrations/20270120a_izometrie_ndt_remediere.l15.tsv (manifestul îl generează coordonatorul pe clonă, docs/LIVRARE_L15_V2.md §5).
---   Numărul: 20270116a / 20270117a sunt luate pe alte branch-uri (izometrie/coordonate, ctc/s1-suduri-dosar-bd), 20270118a / 20270119a pe main → 20270120a.
+--   Numărul: 20270116a (#1224, în main, APLICATĂ pe producție 30.11.2026), 20270117a (S1, #1228, alt branch), 20270118a / 20270119a pe main → 20270120a.
+--   Se aplică DUPĂ 20270116a (o cere exact: 12 tabele sud_ / 26 funcții fn_sud_). Ordinea față de 20270117a nu e impusă: 20270117a nu adaugă obiecte
+--   sud_ și acceptă ambele corpuri ale normalizatorului (v1 20270114a / v2 de aici).
 -- 20270120a_izometrie_ndt_remediere — Izometrie, buletine NDT: remedierea NUMEROTATĂ a sudurii (spec CTC v1.3, decizia D1, 30.11.2026).
 --   Exemplu real (T9, PAUT 362/2026): „GAZPET TR9 S438” respinsă → „S438R” respinsă → „S438R2” admisă. Regula: R, R2, R3… = remedieri succesive ale
 --   ACELEIAȘI suduri (cheia fără sufix), cu numărul remedierii păstrat; nu sudură nouă, nu indicativ necitit. Azi normalizatorul (20270114a) ia „R2”
@@ -16,14 +18,16 @@
 --     refacuta → 1; rândurile cu sufix „R<cifră>” (identități fantomă scrise de normalizatorul vechi) se RE-NORMALIZEAZĂ cu funcția nouă (L14: markerii legacy
 --     înlocuiți), din cod_raw + tronsonul buletinului, pe toate coloanele derivate (stare_cod, motiv_cod, tronson_nr, nr, sufix, refacuta, remediere, cheie).
 --   * fn_sud_buletin_confirma: CREATE OR REPLACE, același corp ca 20270114a + coloana remediere la INSERT (din normalizator).
---   Neschimbate: fn_sud_sudura_elimina (refuză codul refăcut, deci și R2), drepturile (CREATE OR REPLACE păstrează ACL), politicile, celelalte 13 funcții.
+--   Neschimbate: fn_sud_sudura_elimina (refuză codul refăcut, deci și R2), drepturile (CREATE OR REPLACE păstrează ACL), politicile, celelalte 24 de funcții
+--   (inclusiv fn_sud_export_inregistreaza cu corpul 20270116a și cele 11 funcții noi ale 20270116a).
 -- Preflight pe date (L14): rânduri cu sufix „R0” / „R1” = refuz (decizie umană, nu re-normalizare automată); numărul rândurilor re-normalizate se anunță.
 -- Identitate: niciun apel de client aici; scrierile rămân în funcțiile DEFINER cu auth.uid() (neschimbate). Concurență (L06 / L01, Jakarinos r1 P1):
 --   $pre$ ia ÎNTÂI LOCK TABLE sud_buletin_randuri ACCESS EXCLUSIVE NOWAIT (ocupat = 55P03, nimic schimbat), ținut până la COMMIT, și abia APOI numără
 --   rândurile „R0 / R1” / „R<cifră>” pe date: nicio confirmare nu poate comite un rând între numărare și backfill. ALTER TABLE găsește lock-ul deja
 --   ținut. Nicio altă tabelă nu e scrisă.
 -- Revenire: supabase/revenire/20270120a_izometrie_ndt_remediere_ROLLBACK.sql (refuză dacă există rânduri cu remediere ≥ 2; repune corpurile 20270114a).
--- Probe: scripts/pglite/test_izometrie_ndt_remediere_local.mjs (pe 20270114a + 20270115b aplicate); paritatea replicilor: scripts/pglite/test_ndt_import_cod_local.mjs.
+-- Probe: scripts/pglite/test_izometrie_ndt_remediere_local.mjs (pe 20270114a + 20270115b + 20270116a aplicate); paritatea replicilor:
+--   scripts/pglite/test_ndt_import_cod_local.mjs.
 DO $pre$
 DECLARE v_plafon text; v_n bigint; v_r bigint;
 BEGIN
@@ -55,26 +59,35 @@ BEGIN
      OR to_regprocedure('auth.uid()') IS NULL THEN
     RAISE EXCEPTION '20270120a: dependente lipsa (sud_buletine, sud_buletin_randuri, executie_tronsoane, auth.uid)';
   END IF;
-  -- 20270114a + 20270115b aplicate EXACT: 7 tabele și 15 funcții sud_, nimic în plus; corpurile pe care se sprijină / pe care le înlocuiește această
-  -- migrare = cele revizuite (md5 pe prosrc fără CR) + DEFINER / IMMUTABLE, calea, proprietarul, EXECUTE-ul clienților
-  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 7
-     OR to_regclass('public.sud_citiri') IS NULL
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 15 THEN
-    RAISE EXCEPTION '20270120a: starea 20270114a + 20270115b lipseste sau are obiecte sud_ in plus (reaplicare?)';
+  -- 20270114a + 20270115b + 20270116a aplicate EXACT (producția de după 30.11.2026): cele 12 tabele sud_ (7 din 20270114a / 20270115b + 5 din 20270116a),
+  -- 26 funcții fn_sud_ (15 + 11), bucket-ul izo-sud-doc, nimic în plus; corpurile pe care se sprijină / pe care le înlocuiește această migrare = cele
+  -- revizuite (md5 pe prosrc fără CR; exportul = corpul 20270116a, ajutătoarele 20270116a fără EXECUTE pentru clienți) + DEFINER / volatilitate,
+  -- calea, proprietarul, EXECUTE-ul clienților
+  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname IN
+        ('sud_metode_proiect', 'sud_buletine', 'sud_buletin_randuri', 'sud_suduri_eliminate', 'sud_export_deblocari', 'sud_exporturi', 'sud_citiri',
+         'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor')) <> 12
+     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 26
+     OR NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'izo-sud-doc') THEN
+    RAISE EXCEPTION '20270120a: starea 20270114a + 20270115b + 20270116a lipseste sau are obiecte sud_ in plus (reaplicare?)';
   END IF;
   IF EXISTS (SELECT 1 FROM (VALUES
-          ('public.fn_sud_cod_normalizeaza(text, integer)', '32a362818c35312d99338496073003bb', false, 'i'),
-          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', '012ce0c9f75a9256d1e93db53195e75a', true, 'v'),
-          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', true, 's'),
-          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '2881656bdc951dd5d53318ccab93feba', true, 'v')) a(semnatura, amprenta, definer, vol)
+          ('public.fn_sud_cod_normalizeaza(text, integer)', '32a362818c35312d99338496073003bb', false, 'i', true),
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', '012ce0c9f75a9256d1e93db53195e75a', true, 'v', true),
+          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', true, 's', true),
+          ('public.fn_sud_tronson_nr(text)', '98b53b0b9a5285bf189e7f4dec9c0d5e', false, 'i', true),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca', true, 'v', true),
+          ('public.fn_sud_doc_fisier_ok(bigint, bigint, text)', 'ae5a46b64a8d9a7e120a33c9e37c23b1', false, 's', false),
+          ('public.fn_sud_coord_rand_valid(jsonb)', 'bab05a3c083e0e57c3f070f25faaf20a', false, 'i', false),
+          ('public.fn_sud_clasa_interval_valid(jsonb)', 'bb8a5970eaf43038287d670a000bcbab', false, 'i', false)) a(semnatura, amprenta, definer, vol, cu_auth)
         LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
         WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta
            OR p.prosecdef IS DISTINCT FROM a.definer OR p.provolatile IS DISTINCT FROM a.vol
            OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
            OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres'
            OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE')
-           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')) THEN
-    RAISE EXCEPTION '20270120a: fn_sud_cod_normalizeaza / fn_sud_buletin_confirma / fn_sud_drept / fn_sud_export_inregistreaza nu sunt cele din 20270114a + 20270115b';
+           OR has_function_privilege('authenticated', p.oid, 'EXECUTE') IS DISTINCT FROM a.cu_auth) THEN
+    RAISE EXCEPTION '20270120a: normalizatorul / confirmarea / fn_sud_drept / fn_sud_tronson_nr / fn_sud_export_inregistreaza / ajutatoarele 20270116a nu sunt cele din 20270114a + 20270115b + 20270116a';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped)
      OR to_regclass('public.sud_buletin_randuri_remediere_ck') IS NOT NULL
@@ -207,7 +220,7 @@ END $f$;
 DO $post$
 DECLARE v_rau text; v_n bigint;
 BEGIN
-  -- tabelele sud_: 7, RLS activ, nefortat, doar SELECT pentru authenticated / service_role (neschimbate)
+  -- tabelele sud_: 12, RLS activ, nefortat, doar SELECT pentru authenticated / service_role (neschimbate)
   SELECT string_agg(c.relname || ':' || coalesce(a.d, '-'), '; ') INTO v_rau
     FROM pg_class c LEFT JOIN LATERAL (
       SELECT string_agg(x.d, ',' ORDER BY x.d) d FROM (
@@ -216,7 +229,7 @@ BEGIN
    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%'
      AND (NOT c.relrowsecurity OR c.relforcerowsecurity OR a.d IS DISTINCT FROM 'authenticated=SELECT,service_role=SELECT');
   IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270120a post: drepturile tabelelor sud_: %', v_rau; END IF;
-  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 7 THEN
+  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12 THEN
     RAISE EXCEPTION '20270120a post: numarul tabelelor sud_';
   END IF;
   -- coloana: smallint NOT NULL DEFAULT 0, fără drepturi pe coloană; constrângerea EXACTĂ (deparsată)
@@ -240,25 +253,29 @@ BEGIN
                    AND l.mode = 'AccessExclusiveLock' AND l.granted) THEN
     RAISE EXCEPTION '20270120a post: lock-ul ACCESS EXCLUSIVE pe sud_buletin_randuri nu mai e tinut de tranzactia livrarii';
   END IF;
-  -- funcțiile fn_sud_: 15; DEFINER toate în afara celor pure (normalizator, tronson, validarea citirii); cale sigură; proprietar postgres;
-  -- fără EXECUTE pentru anon / PUBLIC / service_role; EXECUTE pentru authenticated pe toate; cele două înlocuite = corpurile acestei migrări
+  -- funcțiile fn_sud_: 26; DEFINER toate în afara celor pure / ajutătoare (normalizator, tronson, validarea citirii, cele 3 ajutătoare 20270116a);
+  -- cale sigură; proprietar postgres; fără EXECUTE pentru anon / PUBLIC / service_role; EXECUTE pentru authenticated pe toate, în afara celor 3
+  -- ajutătoare 20270116a (chemate doar din funcțiile DEFINER); cele două înlocuite = corpurile acestei migrări, exportul = corpul 20270116a (neatins)
   SELECT string_agg(p.proname, ', ') INTO v_rau FROM pg_proc p
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%'
      AND (p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR pg_get_userbyid(p.proowner) <> 'postgres'
-          OR p.prosecdef <> (p.proname NOT IN ('fn_sud_cod_normalizeaza', 'fn_sud_tronson_nr', 'fn_sud_citire_valida'))
-          OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+          OR p.prosecdef <> (p.proname NOT IN ('fn_sud_cod_normalizeaza', 'fn_sud_tronson_nr', 'fn_sud_citire_valida', 'fn_sud_doc_fisier_ok',
+                                                'fn_sud_coord_rand_valid', 'fn_sud_clasa_interval_valid'))
+          OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
+             <> (p.proname NOT IN ('fn_sud_doc_fisier_ok', 'fn_sud_coord_rand_valid', 'fn_sud_clasa_interval_valid'))
           OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e
                       WHERE e.grantee = 0 OR e.grantee IN (SELECT oid FROM pg_roles WHERE rolname IN ('anon', 'service_role'))));
   IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270120a post: functiile fn_sud_: %', v_rau; END IF;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 15 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 26 THEN
     RAISE EXCEPTION '20270120a post: numarul functiilor fn_sud_';
   END IF;
   IF EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d', 'i'),
-          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'a066787a2333d60ce4188d03bcc8956d', 'v')) a(semnatura, amprenta, vol)
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'a066787a2333d60ce4188d03bcc8956d', 'v'),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca', 'v')) a(semnatura, amprenta, vol)
         LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
         WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR p.provolatile IS DISTINCT FROM a.vol) THEN
-    RAISE EXCEPTION '20270120a post: corpurile noi (normalizator / confirmare) nu sunt cele din aceasta migrare';
+    RAISE EXCEPTION '20270120a post: corpurile noi (normalizator / confirmare) nu sunt cele din aceasta migrare sau exportul nu mai e cel din 20270116a';
   END IF;
   -- normalizatorul: cazurile de bază ale regulii noi (setul complet e în proba PGlite + cazuri_cod_sql.json)
   IF public.fn_sud_cod_normalizeaza('GAZPET TR9 S438R2', 9) IS DISTINCT FROM

@@ -1,4 +1,4 @@
--- DRY 20270120a_izometrie_ndt_remediere: se ruleaza DUPA aplicarea migrarii (pe 20270114a + 20270115b), intr-o singura tranzactie cu ROLLBACK la final
+-- DRY 20270120a_izometrie_ndt_remediere: se ruleaza DUPA aplicarea migrarii (pe 20270114a + 20270115b + 20270116a), intr-o singura tranzactie cu ROLLBACK la final
 -- (nimic ramane), pe clona PG17 (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite (scripts/pglite/test_izometrie_ndt_remediere_local.mjs). Fiecare bloc
 -- scrie NOTICE 'DRY 20270120a <bloc> ok …'; orice abatere = exceptie. Valorile asteptate vin din regula D1 v1.3 (docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md,
 -- docs/ctc/S2_IMPORT_NDT_DOSAR.md §3c), scrise de mana aici, nu din codul testat (L25). Identitatea: ambele surse JWT + SET LOCAL ROLE authenticated,
@@ -17,7 +17,7 @@ BEGIN
   IF to_regclass('public.sud_buletin_randuri') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped AND a.attnotnull)
      OR NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.conname = 'sud_buletin_randuri_remediere_ck')
-     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_sud\_%') <> 15
+     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_sud\_%') <> 26
      OR (public.fn_sud_cod_normalizeaza('T1S1R2', 1)->>'remediere') IS DISTINCT FROM '2' THEN
     RAISE EXCEPTION 't_migrare FAIL: migrarea 20270120a nu e aplicata';
   END IF;

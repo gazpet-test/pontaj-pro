@@ -1,6 +1,7 @@
 -- REVENIRE 20270120a_izometrie_ndt_remediere. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fără amprenta globală).
 -- Scoate EXACT ce a pus migrarea: constrângerea sud_buletin_randuri_remediere_ck și coloana sud_buletin_randuri.remediere; repune fn_sud_cod_normalizeaza
---   și fn_sud_buletin_confirma cu corpurile 20270114a (aceleași semnături, ACL păstrat de CREATE OR REPLACE).
+--   și fn_sud_buletin_confirma cu corpurile 20270114a (aceleași semnături, ACL păstrat de CREATE OR REPLACE). Starea refăcută = 20270114a + 20270115b +
+--   20270116a (12 tabele sud_ / 26 funcții fn_sud_; exportul rămâne corpul 20270116a, neatins de migrare).
 -- Refuză (nimic schimbat) dacă: există rânduri cu remediere ≥ 2 (remedieri numerotate scrise cu regula nouă — normalizatorul vechi nu le poate reprezenta
 --   decât ca identități fantomă; golirea / rescrierea lor e o decizie separată a proprietarului), starea nu e cea lăsată de migrare (coloana / constrângerea
 --   lipsă, corpurile noi schimbate, obiecte sud_ în plus sau lipsă), porțile Izometrie nu sunt verzi.
@@ -21,8 +22,11 @@ BEGIN
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF to_regclass('public.sud_buletin_randuri') IS NULL
-     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 7
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 15
+     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 26
+     -- stratul 20270116a neatins de migrare (exportul = corpul 20270116a)
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+          WHERE p.oid = to_regprocedure('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)')) IS DISTINCT FROM '027413e5b45bd549c4e626e1839a01ca'
      -- coloana EXACT cum a pus-o migrarea (Jakarinos r1 P2: tip, NOT NULL, DEFAULT 0, fără drepturi pe coloană) și constrângerea cu definiția EXACTĂ
      OR NOT EXISTS (SELECT 1 FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
                       WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped
@@ -34,7 +38,7 @@ BEGIN
           WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')) IS DISTINCT FROM '0e6d9be4ce3ad2a7be23c0860e5d3e3d'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
           WHERE p.oid = to_regprocedure('public.fn_sud_buletin_confirma(bigint, integer, jsonb)')) IS DISTINCT FROM 'a066787a2333d60ce4188d03bcc8956d' THEN
-    RAISE EXCEPTION '20270120a revenire: starea nu e cea pusa de migrare (coloana remediere smallint NOT NULL DEFAULT 0 fara ACL / constrangerea cu definitia exacta / 6 CHECK-uri / corpurile noi lipsesc ori s-au schimbat, obiecte sud_ in plus sau lipsa); nimic schimbat';
+    RAISE EXCEPTION '20270120a revenire: starea nu e cea pusa de migrare (coloana remediere smallint NOT NULL DEFAULT 0 fara ACL / constrangerea cu definitia exacta / 6 CHECK-uri / corpurile noi lipsesc ori s-au schimbat, exportul nu e cel din 20270116a, obiecte sud_ in plus sau lipsa fata de 12 tabele / 26 functii); nimic schimbat';
   END IF;
   -- L14: lock ÎNAINTEA verificării „fără date” (o confirmare scrisă între numărare și DROP COLUMN s-ar pierde); ocupat = refuz (NOWAIT)
   LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;
@@ -124,17 +128,18 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped)
      OR EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.conname = 'sud_buletin_randuri_remediere_ck')
      OR (SELECT count(*) FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.contype = 'c') <> 5
-     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 7
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 15
+     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 26
      OR EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_sud_cod_normalizeaza(text, integer)', '32a362818c35312d99338496073003bb', false, 'i'),
-          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', '012ce0c9f75a9256d1e93db53195e75a', true, 'v')) a(semnatura, amprenta, definer, vol)
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', '012ce0c9f75a9256d1e93db53195e75a', true, 'v'),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca', true, 'v')) a(semnatura, amprenta, definer, vol)
         LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
         WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR p.prosecdef IS DISTINCT FROM a.definer
            OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
            OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE')
            OR has_function_privilege('service_role', p.oid, 'EXECUTE')) THEN
-    RAISE EXCEPTION '20270120a revenire post: starea 20270114a + 20270115b nu e refacuta exact';
+    RAISE EXCEPTION '20270120a revenire post: starea 20270114a + 20270115b + 20270116a nu e refacuta exact';
   END IF;
   -- ștampilele porților Izometrie, CALCULATE după ultima schimbare (docs/izometrie/PORTI_REGULA.md: revenirea urmează aceeași formă)
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
