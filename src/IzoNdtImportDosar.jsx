@@ -2,7 +2,7 @@
 // IzoNdtImportDosar.jsx — Buletine NDT → „📁 Import în masă din dosar” (CTC S2, varianta A, fără migrare; decizia lui Răzvan 29.11.2026)
 // MP-ul alege JSON-ul tronsonului (extractorul fără AI, scripts/ctc/ndt_import) + PDF-urile buletinelor. Potrivirea PDF ↔ JSON e prin amprenta
 // SHA-256. Previzualizarea arată numărătorile ÎNAINTE de orice scriere. La „Încarcă”, fiecare buletin intră ca CIORNĂ prin fluxul existent
-// (urcare în izo-ndt + fn_sud_buletin_incarca), cu citirea locală păstrată la buletin (p_citiri); rândurile se confirmă apoi de MP, unul câte
+// (urcare în izo-ndt + fn_sud_buletin_incarca, cu laboratorul citit în p_firma), cu citirea locală păstrată la buletin (p_citiri); rândurile se confirmă apoi de MP, unul câte
 // unul, în ecranul existent (fn_sud_buletin_confirma). Nimic nu se confirmă automat și nicio citire AI nu pornește de aici.
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -168,7 +168,7 @@ export default function ImportDosarPanel({ proiectId, tronson, buletineTronson, 
       }
       urcat = true
       const { data, error, status } = await supabase.rpc('fn_sud_buletin_incarca', {
-        p_tronson: tronson.id, p_metoda: b.metoda, p_numar: b.numar, p_data: b.data, p_firma: null,
+        p_tronson: tronson.id, p_metoda: b.metoda, p_numar: b.numar, p_data: b.data, p_firma: b.laborator ?? null,
         p_fisier_path: path, p_fisier_nume: b.fisier.nume, p_sha256: b.fisier.sha256,
         p_citiri: citireLocalaPentruServer(b, { jsonSha256: json.sha256, extractor: date.extractor }), p_forteaza_motiv: null,
       })
@@ -234,7 +234,7 @@ export default function ImportDosarPanel({ proiectId, tronson, buletineTronson, 
                 return (
                   <tr key={b.idLocal}>
                     <td style={S.td}><b>{b.metoda || '?'}</b>{b.metodaDocument && b.metodaDocument !== b.metoda && <span style={{ color:G.muted }}> ({b.metodaDocument})</span>}</td>
-                    <td style={S.td}>{b.numar || '?'}</td>
+                    <td style={S.td}>{b.numar || '?'}{b.laborator && <div style={{ color:G.muted, fontSize:11 }}>{b.laborator}</div>}</td>
                     <td style={S.td}>{fmtData(b.data)}</td>
                     <td style={S.td}>{b.stare === 'local_sigur' ? <Badge c={G.green}>sigură</Badge>
                       : <span title={b.motive.map(descrieMotiv).join('\n')}><Badge c={G.orange}>AI necesar</Badge><div style={{ color:G.muted, fontSize:11 }}>{b.motive.slice(0, 2).map(descrieMotiv).join('; ')}{b.motive.length > 2 ? ' …' : ''}</div></span>}</td>

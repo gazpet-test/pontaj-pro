@@ -18,7 +18,15 @@ const STARI = ['local_sigur', 'ai_necesar']
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
 const esteObiect = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const esteIso = v => typeof v === 'string' && dataIso(v) === v
+// identitatea buletinului pe tronson = metodă + număr + DATA (cu anul) — aceeași cheie ca sud_buletine_cheie_uq pe server. Laboratorul reia
+// numerotarea anual (362/2025 ≠ 362/2026), deci numărul singur nu e identitate; laboratorul citit merge în firma_citita (informativ).
 const cheieBuletin = (metoda, numar, data) => `${metoda}|${String(numar ?? '').replace(/\s+/g, '').toUpperCase()}|${data}`
+// sufixul de remediere NUMEROTATĂ („S438R2” = a doua remediere a aceleiași suduri): normalizatorul serverului (fn_sud_cod_normalizeaza,
+// 20270114a) îl ia azi drept sufix de cod („T9S438R2” = altă sudură). Până la migrarea care îl învață, buletinul NU se încarcă.
+// Același predicat ca în extractor (RE_REMEDIERE_NUMEROTATA pe sufixul normalizat) + marcajul scris de extractor pe rând.
+const RE_REMEDIERE_NUMEROTATA = /R[0-9]$/
+export const MARCAJ_REMEDIERE_NUMEROTATA = 'extragere:cod_remediere_numerotata'
+const laboratorValid = v => (typeof v === 'string' && v.trim() && v.trim().length <= 200 ? v.trim() : null)
 
 // ── rândurile (aceeași formă în JSON și în sud_buletine.citiri) ──────────
 /** Un rând de anexă din JSON: tipuri stricte, fără coerciții. → { ok, rand } | { ok:false, eroare } */
@@ -68,6 +76,16 @@ export function verificaCodRand(rand, tronsonNr) {
   if ((rand.cod ?? null) !== cod) return `codul „${rand.cod_raw}”: extractorul dă ${rand.cod ?? '—'}, ecranul ${cod ?? '—'}`
   if (cod && rand.refacuta !== ref) return `codul „${rand.cod_raw}”: refacerea „R” diferă între extractor și ecran`
   return null
+}
+
+/**
+ * Rândul are o remediere numerotată (R2, R3…), pe care serverul de azi ar înregistra-o ca altă sudură: marcajul extractorului SAU
+ * sufixul normalizat de ecran (un JSON cu marcajul șters nu trece). → codul brut al rândului sau null.
+ */
+export function remediereNumerotata(rand, tronsonNr) {
+  if ((rand.de_verificat || []).includes(MARCAJ_REMEDIERE_NUMEROTATA)) return rand.cod_raw
+  const n = normalizeazaRandBuletin(rand.cod_raw, tronsonNr)
+  return n.stare === 'ok' && RE_REMEDIERE_NUMEROTATA.test(n.sufix || '') ? rand.cod_raw : null
 }
 
 // marcajele de rând care NU fac buletinul nesigur (rândul rămâne de verificat pe ecran)
@@ -146,7 +164,7 @@ export function citesteJsonImport(text) {
       buletine.push({
         idLocal: `${fi + 1}#${bi + 1}`, fisierSursa: { nume: f.nume, sha256: f.sha256, probleme, nrBuletine: f.buletine.length },
         metoda: typeof b.metoda === 'string' ? b.metoda : null, metodaDocument: typeof b.metoda_document === 'string' ? b.metoda_document : null,
-        numar: typeof b.numar === 'string' ? b.numar : null, data: esteIso(b.data) ? b.data : null,
+        numar: typeof b.numar === 'string' ? b.numar : null, data: esteIso(b.data) ? b.data : null, laborator: laboratorValid(b.laborator),
         stare: b.stare, motive, paginiStare: ps,
         info: Array.isArray(b.info) ? b.info.filter(x => typeof x === 'string').slice(0, 200) : [],
         pagini: Array.isArray(b.pagini) ? b.pagini.filter(Number.isInteger) : [],
@@ -198,13 +216,16 @@ export function planImport({ date, tronson, fisiere = [], existente = [], buleti
   const buletine = (date?.buletine || []).map(b => {
     const x = { ...b, fisier: null, existent: null, actiune: 'nimic', motiv: null, eroriFormat: 0, avertismente: [] }
     const bloc = m => { x.actiune = 'nimic'; x.motiv = m; return x }
-    // 1. identitatea buletinului (aceleași limite ca formularul manual și serverul)
-    const v = valideazaIncarcare({ metoda: b.metoda, numar: b.numar, data: b.data, firma: null }, azi)
+    // 1. identitatea buletinului (aceleași limite ca formularul manual și serverul): metodă + număr + dată (cu anul) + laboratorul (firma)
+    const v = valideazaIncarcare({ metoda: b.metoda, numar: b.numar, data: b.data, firma: b.laborator }, azi)
     if (!b.metoda || !METODE.includes(b.metoda) || !v.ok) return bloc(`Metoda / numărul / data nu sunt clare în citire (${Object.values(v.erori).join(' ') || 'metodă necunoscută'}): încarcă-l manual.`)
     // 2. codurile: extractorul și ecranul trebuie să normalizeze la fel (altfel JSON-ul e de altă versiune sau modificat)
     if (tNr !== null) {
       const dif = b.randuri.map(r => verificaCodRand(r, tNr)).filter(Boolean)
       if (dif.length) return bloc(`Normalizarea codurilor diferă (${dif.length}): ${dif.slice(0, 3).join('; ')}. Reia extractorul.`)
+      // 2b. remedierea numerotată (S438R2): serverul ar înregistra „T1S438R2” ca altă sudură → nu se încarcă până la migrarea care știe R2
+      const rem = b.randuri.map(r => remediereNumerotata(r, tNr)).filter(Boolean)
+      if (rem.length) return bloc(`Sudură cu remediere numerotată (${rem.slice(0, 3).join(', ')}${rem.length > 3 ? ', …' : ''}): serverul nu cunoaște încă regula „R2 = a doua remediere a aceleiași suduri” și ar înregistra-o ca altă sudură. Se încarcă după migrarea care o adaugă.`)
     }
     x.eroriFormat = b.randuri.length ? pregatesteRanduriConfirmare(randuriPentruTabel(b.randuri)).erori.length : 0
     // 3. dubluri în JSON
@@ -274,7 +295,7 @@ export function citireLocalaPentruServer(b, { jsonSha256 = null, extractor = nul
     extractor, json_sha256: jsonSha256, fisier_sursa: { nume: b.fisierSursa?.nume ?? null, sha256: b.fisierSursa?.sha256 ?? null },
     pdf: b.pdf ? { nume: b.pdf.nume, sha256: b.pdf.sha256, impartit: b.pdf.impartit === true, pagini: b.pdf.pagini || [] } : null,
     stare: b.stare, motive: b.motive || [], info: b.info || [], pagini_stare: b.paginiStare || [],
-    antet: { numar: b.numar, data: b.data, metoda: b.metoda, nr_randuri_tiparit: b.nrRanduriTiparit ?? null },
+    antet: { numar: b.numar, data: b.data, metoda: b.metoda, laborator: b.laborator ?? null, nr_randuri_tiparit: b.nrRanduriTiparit ?? null },
     randuri: b.randuri,
   }
 }
@@ -304,7 +325,7 @@ export function citireLocalaDinServer(c) {
     info: Array.isArray(c.info) ? c.info.filter(x => typeof x === 'string') : [],
     fisierSursa: esteObiect(c.fisier_sursa) ? txt(c.fisier_sursa.nume) : '',
     antet: { numar: typeof c.antet.numar === 'string' ? c.antet.numar : null, data: esteIso(c.antet.data) ? c.antet.data : null,
-      metoda: typeof c.antet.metoda === 'string' ? c.antet.metoda : null, nr_randuri_tiparit: tiparit },
+      metoda: typeof c.antet.metoda === 'string' ? c.antet.metoda : null, laborator: laboratorValid(c.antet.laborator), nr_randuri_tiparit: tiparit },
     randuri,
   }
 }
@@ -322,6 +343,7 @@ const TEXT_DE_VERIFICAT = {
 }
 export function textDeVerificat(motiv) {
   if (TEXT_DE_VERIFICAT[motiv]) return TEXT_DE_VERIFICAT[motiv]
+  if (motiv === MARCAJ_REMEDIERE_NUMEROTATA) return 'Remediere numerotată (R2, R3…): serverul nu cunoaște încă regula și ar înregistra codul ca altă sudură. Nu se confirmă până la migrarea care o adaugă.'
   if (/^extragere:/.test(motiv)) return 'Rândul nu s-a putut interpreta complet din citirea locală: verifică-l pe PDF.'
   return `De verificat pe PDF (${motiv}).`
 }
@@ -362,6 +384,7 @@ export function descrieMotiv(m) {
   let x
   if ((x = r.match(/^rand_doar_in:(\w+):(.+)$/))) return `${pag}sudura ${x[2]} e citită doar de ${x[1] === 'mineru' ? 'MinerU' : 'LightOn'}`
   if ((x = r.match(/^diferit:([^:]+):(.+)$/))) return `${pag}la sudura ${x[1]} cititorii diferă (${x[2].split(',').join(', ')})`
+  if ((x = r.match(/^extragere:(\w+):cod_remediere_numerotata:(.*)$/))) return `${pag}sudura „${x[2]}” are o remediere numerotată (R2, R3…), pe care serverul nu o cunoaște încă`
   if ((x = r.match(/^extragere:(\w+):([^:]+):(.*)$/))) return `${pag}un rând nu s-a putut interpreta (${x[2]}, „${x[3]}”)`
   if ((x = r.match(/^sudura_dublata:(\w+):(.+)$/))) return `${pag}sudura ${x[2]} apare de două ori`
   if ((x = r.match(/^cititor_lipsa:(\w+)$/))) return `${pag}lipsește citirea ${x[1] === 'mineru' ? 'MinerU' : 'LightOn'}`
@@ -375,6 +398,8 @@ export function descrieMotiv(m) {
     nr_crt_discontinuu: 'numerele curente (nr. crt.) au goluri', fara_marcaj_final: 'lipsește rândul de final al tabelului',
     niciun_rand: 'niciun rând citit', pagina_raport_lipsa: 'pagina de raport lipsește', data_raport_nesigura: 'data raportului nu e sigură',
     metoda_necunoscuta: 'metoda nu se poate stabili', metoda_doar_din_tabel: 'metoda e dedusă doar din tabel',
+    laborator_nesigur: 'cititorii nu sunt de acord asupra laboratorului (firma rămâne necompletată)', laborator_necitit: 'laboratorul nu s-a citit de pe pagina de raport',
+    numar_neconfirmat_pe_pagina_de_raport: 'numărul raportului nu apare pe pagina de raport', an_neconfirmat_pe_pagina_de_raport: 'anul raportului nu apare pe pagina de raport',
   }
   return pag + (fix[r] || r)
 }

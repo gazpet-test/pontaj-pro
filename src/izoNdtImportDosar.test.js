@@ -7,8 +7,8 @@ import { createHash } from 'node:crypto'
 import { normalizeazaRandBuletin } from './lib/izoNdt.js'
 import { pregatesteRanduriConfirmare, calculeazaVerificari } from './izoBuletineNdtLogica.js'
 import {
-  citesteJsonImport, planImport, verificaCodRand, citireLocalaPentruServer, citireLocalaDinServer, citireLocalaDinJson,
-  randuriPentruTabel, citireConfirmareDinLocala, descrieMotiv, textDeVerificat, FORMAT_IMPORT,
+  citesteJsonImport, planImport, verificaCodRand, remediereNumerotata, citireLocalaPentruServer, citireLocalaDinServer, citireLocalaDinJson,
+  randuriPentruTabel, citireConfirmareDinLocala, descrieMotiv, textDeVerificat, FORMAT_IMPORT, MARCAJ_REMEDIERE_NUMEROTATA,
 } from './izoNdtImportDosar.js'
 
 const TEXT = readFileSync(new URL('../scripts/ctc/ndt_import/fixtures/ndt_import_T1_sintetic.json', import.meta.url), 'utf8')
@@ -51,19 +51,33 @@ describe('normalizarea codului: ecranul (JS) = funcția SQL, pe cazurile comune 
     expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S11', cod: 'T1S12', refacuta: false }, 1)).toMatch(/extractorul dă T1S12/)
     expect(verificaCodRand({ cod_raw: 'GAZPET TR2 S11', cod: null, refacuta: false }, 1)).toBeNull()
   })
+  it('remedierea numerotată (S438R2): azi serverul ar face din R2 un sufix de cod — ecranul o recunoaște cu sau fără marcajul extractorului', () => {
+    // paritatea cu serverul de azi (cazurile SQL nu au R2, deci aici se dovedește pe normalizarea ecranului = aceeași regulă legacy)
+    const n = normalizeazaRandBuletin('GAZPET TR1 S438R2', 1)
+    expect([n.stare, n.cod, n.sufix, n.refacuta]).toEqual(['ok', 'T1S438R2', 'R2', false])
+    expect(remediereNumerotata({ cod_raw: 'GAZPET TR1 S438R2', de_verificat: [] }, 1)).toBe('GAZPET TR1 S438R2')
+    expect(remediereNumerotata({ cod_raw: 'GAZPET TR1 S438R2', de_verificat: [MARCAJ_REMEDIERE_NUMEROTATA] }, 1)).toBe('GAZPET TR1 S438R2')
+    expect(remediereNumerotata({ cod_raw: 'T1S5/AR2', de_verificat: [] }, 1)).toBe('T1S5/AR2')
+    for (const c of ['GAZPET TR1 S438', 'GAZPET TR1 S438R', 'T1S5/AR', 'T1S5A1', 'GAZPET TR2 S438R2']) expect(remediereNumerotata({ cod_raw: c, de_verificat: [] }, 1)).toBeNull()
+  })
 })
 
 describe('citesteJsonImport', () => {
-  it('fixture-ul extractorului: 4 buletine, cu rânduri, PDF-uri și stări', () => {
+  it('fixture-ul extractorului: 5 buletine, cu rânduri, PDF-uri, stări și laboratorul', () => {
     const r = citesteJsonImport(TEXT)
     expect(r.ok).toBe(true)
     expect(r.date.tronson).toEqual({ cod: 'T1', nr: 1 })
-    expect(r.date.buletine.map(b => [b.metoda, b.numar, b.data, b.stare, b.randuri.length])).toEqual([
-      ['PA-UT', '501', '2025-10-05', 'local_sigur', 4], ['PM', '502', '2025-10-05', 'local_sigur', 3],
-      ['PA-UT', '503', '2025-10-12', 'ai_necesar', 3], ['PM', '504', '2025-10-12', 'local_sigur', 3],
+    expect(r.date.buletine.map(b => [b.metoda, b.numar, b.data, b.laborator, b.stare, b.randuri.length])).toEqual([
+      ['PA-UT', '501', '2025-10-05', 'LABFICTIV', 'local_sigur', 4], ['PM', '502', '2025-10-05', 'LABFICTIV', 'local_sigur', 3],
+      ['PA-UT', '503', '2025-10-12', 'LABFICTIV', 'ai_necesar', 3], ['PM', '504', '2025-10-12', 'LABFICTIV', 'local_sigur', 3],
+      ['PA-UT', '505', '2025-10-14', null, 'ai_necesar', 3],
     ])
     expect(r.date.buletine[1].nrRanduriTiparit).toBe(3)
     expect(r.date.buletine[0].fisierSursa.nrBuletine).toBe(2)
+    // laboratorul: text scurt sau nimic (un JSON cu alt tip / peste 200 de caractere nu-l aduce în firma)
+    expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].laborator = 7 })).date.buletine[0].laborator).toBeNull()
+    expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].laborator = 'X'.repeat(201) })).date.buletine[0].laborator).toBeNull()
+    expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].laborator = ' UNIVTEH ' })).date.buletine[0].laborator).toBe('UNIVTEH')
   })
   it('formă străină = refuz cu motiv (nu „gol”)', () => {
     expect(citesteJsonImport('nu e json').erori[0]).toMatch(/JSON valid/)
@@ -90,12 +104,43 @@ describe('citesteJsonImport', () => {
 })
 
 describe('planImport — previzualizarea, nimic scris', () => {
-  it('toate PDF-urile alese: 4 de încărcat, numărătorile', () => {
+  it('toate PDF-urile alese: 4 de încărcat, al cincilea (remediere numerotată) blocat, numărătorile', () => {
     const p = plan()
     expect(p.ok).toBe(true)
-    expect(p.buletine.map(b => b.actiune)).toEqual(['incarca', 'incarca', 'incarca', 'incarca'])
-    expect(p.numaratori).toMatchObject({ total: 4, local_sigur: 3, ai_necesar: 1, de_incarcat: 4, de_incarcat_sigure: 3, deja_ciorna: 0, blocate: 0, randuri_de_incarcat: 13, fisiere_alese: 4, fisiere_nefolosite: 0 })
+    expect(p.buletine.map(b => b.actiune)).toEqual(['incarca', 'incarca', 'incarca', 'incarca', 'nimic'])
+    expect(p.numaratori).toMatchObject({ total: 5, local_sigur: 3, ai_necesar: 2, de_incarcat: 4, de_incarcat_sigure: 3, deja_ciorna: 0, blocate: 1, randuri_de_incarcat: 13, fisiere_alese: 5, fisiere_nefolosite: 0 })
     expect(p.buletine[2].avertismente.join(' ')).toMatch(/citește-l cu AI/)
+    expect(p.buletine[4].motiv).toMatch(/remediere numerotată \(GAZPET TR1 S438R2\).*după migrarea/)
+  })
+  it('remedierea numerotată blochează buletinul chiar cu marcajul extractorului șters din JSON (ecranul o recunoaște singur)', () => {
+    const d = citesteJsonImport(modifica(x => { for (const r of x.fisiere[2].buletine[0].randuri) r.de_verificat = [] })).date
+    expect(d.buletine[4].randuri.every(r => r.de_verificat.length === 0)).toBe(true)
+    const p = planImport({ date: d, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
+    expect(p.buletine[4].actiune).toBe('nimic')
+    expect(p.buletine[4].motiv).toMatch(/remediere numerotată/)
+    // și textele pentru om
+    expect(descrieMotiv('pagina_2:extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2')).toBe('pagina 2: sudura „GAZPET TR1 S438R2” are o remediere numerotată (R2, R3…), pe care serverul nu o cunoaște încă')
+    expect(textDeVerificat(MARCAJ_REMEDIERE_NUMEROTATA)).toMatch(/Remediere numerotată/)
+    expect(descrieMotiv('laborator_nesigur')).toMatch(/laboratorului/)
+  })
+  it('laboratorul citit ajunge în citirea păstrată la buletin (p_firma) și la ecranul de confirmare', () => {
+    const b = date().buletine[0]
+    expect(b.laborator).toBe('LABFICTIV')
+    const srv = citireLocalaPentruServer(b)
+    expect(srv.antet.laborator).toBe('LABFICTIV')
+    expect(citireLocalaDinServer(JSON.parse(JSON.stringify(srv))).antet.laborator).toBe('LABFICTIV')
+    expect(citireLocalaDinServer({ ...srv, antet: { ...srv.antet, laborator: 5 } }).antet.laborator).toBeNull()
+  })
+  it('aceleași număr + metodă cu DATE diferite (ani diferiți) sunt buletine diferite în JSON și pe tronson', () => {
+    const d = citesteJsonImport(modifica(x => {
+      const b = x.fisiere[1].buletine[0]                    // PA-UT 503 / 2025-10-12 → devine „501 / 2026-10-05”: alt an decât PA-UT 501 / 2025-10-05
+      b.numar = '501'; b.data = '2026-10-05'
+    })).date
+    const p = planImport({ date: d, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [{ id: 7, metoda: 'PA-UT', numar: '501', data_buletin: '2024-10-05', stare: 'confirmat', fortat_motiv: null }], azi: '2026-11-30' })
+    expect(p.buletine[0].actiune).toBe('incarca')          // 501 / 2025 nu e „dublura” lui 501 / 2024 de pe tronson
+    expect(p.buletine[2].actiune).toBe('incarca')          // 501 / 2026 nu e dublura lui 501 / 2025 din același JSON
+    const p2 = planImport({ date: citesteJsonImport(modifica(x => { const b = x.fisiere[1].buletine[0]; b.numar = '501'; b.data = '2025-10-05' })).date, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
+    expect(p2.buletine[2].motiv).toMatch(/Apare de două ori în fișier/)
   })
   it('PDF lipsă; PDF-ul întreg din dosar ales în locul celor împărțite; PDF străin', () => {
     const d = date()
@@ -121,7 +166,7 @@ describe('planImport — previzualizarea, nimic scris', () => {
     const d = date()
     const ex = (i, o) => ({ id: 90 + i, tronson_id: 50, metoda: d.buletine[i].metoda, numar: d.buletine[i].numar, data_buletin: d.buletine[i].data, stare: 'ciorna', fisier_sha256: d.buletine[i].pdf.sha256, ...o })
     const p = plan({ existente: [ex(0), ex(1, { stare: 'confirmat' }), ex(2, { tronson_id: 51 }), ex(3, { numar: '999' })] })
-    expect(p.buletine.map(b => b.actiune)).toEqual(['deschide', 'nimic', 'nimic', 'nimic'])
+    expect(p.buletine.map(b => b.actiune)).toEqual(['deschide', 'nimic', 'nimic', 'nimic', 'nimic'])
     expect(p.buletine[0].existent.id).toBe(90)
     expect(p.buletine[1].motiv).toMatch(/confirmat/)
     expect(p.buletine[2].motiv).toMatch(/alt tronson/)
@@ -156,7 +201,7 @@ describe('citirea locală păstrată la buletin și precompletarea', () => {
     expect(JSON.stringify(srv).length).toBeLessThan(2000000)
     const inapoi = citireLocalaDinServer(JSON.parse(JSON.stringify(srv)))
     expect(inapoi.randuri).toEqual(b.randuri)
-    expect(inapoi.antet).toEqual({ numar: '501', data: '2025-10-05', metoda: 'PA-UT', nr_randuri_tiparit: null })
+    expect(inapoi.antet).toEqual({ numar: '501', data: '2025-10-05', metoda: 'PA-UT', laborator: 'LABFICTIV', nr_randuri_tiparit: null })
     expect(citireLocalaDinJson(b).randuri).toEqual(b.randuri)
   })
   it('altă formă în citiri = null (nu e din import); formă stricată = eroare spusă', () => {
