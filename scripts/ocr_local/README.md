@@ -20,12 +20,39 @@ cu antet de imagine (`QUJD…`, JPEG valid cu repetiții după EOI sau în COM),
 LightOn (în flux) nu are scutiri; dacă altă versiune a bibliotecii nu mai are funcția, nu se înregistrează nimic și garda e v4.
 Textul brut rămâne neschimbat; `view_stats.pipeline_images_stripped` și `decupaje_pipeline` (în rezultat) arată câte s-au scos / codificat.
 
+**Garda v6 (28.11.2026, buletinele NDT, `empty-cells-v6-td-consecutive-rawrows-pipelineimg-tablerows`):** anexele buletinelor PAUT / MT au
+un rând pe sudură, aproape identic cu vecinii (`GAZPET TR1 S148 | Acc. Gazpet pipe book | - | … | Accepted | 29.10.2025`). Cu marcajul
+HTML, între două chei (codul sudurii) sunt peste 200 de caractere identice, deci „blocul de 200 × 4” se repeta fără cheie, iar pe paginile
+dense (55–56 de suduri) suna „caractere unice < 100 după 3000 de tokeni”: pe Tronsonul 1, 17 benzi de anexă tăiate erau tabele corecte.
+Garda semantică (blocul de 200, caracterele unice) citește acum tabelele **rând cu rând, ca un registru** (`VedereTabele`, o singură
+definiție pentru ambii cititori, incrementală în flux): fiecare rând ÎNCHIS și simplu (`<tr>` cu celule `<td>` / `<th>` despărțite doar de
+spații, atribute doar `rowspan` / `colspan` / `text-align`; linie markdown `|…|` terminată) devine o linie `|c1|c2|` fără marcaj:
+atributele rămân în celulă (`{colspan="2"}c`), o serie de `<td>` goale = un loc gol (ca în vederea v5), deci geometria rândului se vede;
+o serie de celule identice (atribute + conținut, și goale) cu cele din același loc al rândului de deasupra (același tabel) se scrie
+`"` + numărul lor („idem”, ex. `"103`), iar `|` `"` `{` `\` din conținut se escapează, ca linia să nu confunde rânduri diferite (r3).
+**Garanția (r4):** blocul de 200 și caracterele unice opresc banda doar dacă sună pe AMBELE vederi, v5 și v6 (fiecare verdict rămâne
+odată dat, ca în v5): vederea pe rânduri poate doar retrage o alarmă v5, niciodată adăuga una — orice rescriere a rândului (escapare,
+„idem”) poate crea singură repetiții, iar review-urile r1–r3 au găsit de fiecare dată alt caz; conjuncția le închide pe toate.
+În flux, un rând se fixează doar înaintea graniței sigure (ultima linie neterminată, ultimul `<tr>` neînchis), ca rezultatul să nu
+depindă de felul în care sosesc pachetele (r2, după Jakarinos r1).
+Cheia care variază rămâne în linie, deci blocul de 200 nu se mai repetă între rânduri diferite; rândurile repetate identic devin linii
+`|"9|` identice și rămân buclă (4 la rând le prinde oricum regula veche a rândului identic). Rămân ca în v5: rândul deschis (în flux), rândurile fără conținut (`<tr></tr>`, doar celule goale,
+`|  |  |`), cele cu alt marcaj / atribute / spații lungi (> 32), textul din afara tabelelor; regulile liniilor, a rândului identic de 4 ori
+la rând și a celulelor goale nu se schimbă (vederea v5 / textul brut). Evenimentul gărzii poartă și `semantic_view_sha256` +
+`view_stats.randuri_compacte` / `celule_ditto`. Limite: un tabel care doar numără (rânduri identice în afară de nr. crt.) nu mai e oprit de
+gardă (îl opresc plafonul de tokeni și compararea celor doi cititori); un tabel foarte lung (~150+ rânduri într-o bandă) poate atinge
+tot regula caracterelor unice. Banca (doar citire, 28.11, `--fata-de` v5): NDT T1 27 → 10 alarme (cele 10 = bucle reale: ștampile
+repetate, `<tr></tr>`, „L. L. L.”, „0000”; din cele 17 dispărute, 16 sunt tabele de anexă, iar numărătoarea `image_N` din d2 p1_b2 e
+prinsă cu ~500 de caractere mai târziu); pe toate citirile locale (~19.000: rularea r1 + celelalte, cu NDT și v11) dispar **71**
+(70 + d772 p273 din r1, mai jos): **68** tabele corecte și 3 bucle reale prinse puțin mai târziu în flux (`image_N` +512, două ieșiri qwen din banca 14.10 +13 / +20
+caractere, verificat prelungind bucla); nicio alarmă nouă.
+
 Cele 10 alarme din r1 (licitația 102), revizuite pe text brut:
 
 | bandă | cititor | regulă | verdict | v5 |
 |---|---|---|---|---|
 | d772 p342, p382, p384; d1247 p3 | MinerU | unique_chars | **fals**: imagine base64 inline | nu mai sună |
-| d772 p273 | LightOn | unique_chars | fals: tabel numeric lung corect (60 de caractere distincte) | sună (nedeosebibil de o buclă) |
+| d772 p273 | LightOn | unique_chars | fals: tabel numeric lung corect (60 de caractere distincte) | sună (nedeosebibil de o buclă); v6: nu mai sună |
 | d772 p443 | MinerU | repeated200 | benign: grila graficului ca 80 de rânduri `\|  \|  \|` | sună (ca d1247 p964, buclă reală) |
 | d1247 p1309 | MinerU | repeated200 | benign: chenarul F3 `=    =    =` | sună (ca d1247 p963, buclă reală) |
 | d1247 p963, p964, p1623 | MinerU | repeated200 | **buclă reală** (`- - -`, `\| \| \|`, `1.03` în continuu) | sună |

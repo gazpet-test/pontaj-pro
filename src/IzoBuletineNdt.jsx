@@ -14,9 +14,13 @@ import { comparaCitiri, normalizeazaRezultat } from './lib/izoNdt.js'
 import {
   BUCKET_NDT, METODE, METODE_OBLIGABILE, STARI_BULETIN, ETICHETA_STARE, CAMPURI_INDICATII, VARIANTE_ALEGERE,
   tronsonNrDinCod, codDinCheie, fmtMoment, fmtData, valideazaFisier, sha256Hex, caleFisier, valideazaIncarcare,
-  mapeazaEroareRpc, mapeazaRaspunsEdge, randGol, randuriDinCitire, parseazaLipire, pregatesteRanduriConfirmare,
+  mapeazaEroareRpc, mapeazaRaspunsEdge, normalizeazaCitire, randGol, randuriDinCitire, parseazaLipire, pregatesteRanduriConfirmare,
   combinaCitiri, combinaSemnaleCitiri, randArhivaPentruStare, calculeazaVerificari, filtreazaBuletine, coduriDinPachete, valideazaEliminare,
+  semnaturaRanduri, alegeCitiriSalvate, stocareLocala, scrieCerereNdt, stergeCerereNdt, cereriNdtPastrate, decizieCheieNdt, raspunsDeSalvat,
+  clasificaSalvareCitire, reconciliazaCereriNdt,
 } from './izoBuletineNdtLogica.js'
+import ImportDosarPanel from './IzoNdtImportDosar.jsx'
+import { citireLocalaDinServer, citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
 
 const G = {
   bg:'#0D1117', card:'#161B22', surface:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D',
@@ -76,6 +80,8 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   const [filtre, setFiltre] = useState({ metoda: '', stare: '' })
   const [deschis, setDeschis] = useState(null)    // id-ul buletinului deschis
   const [incarcare, setIncarcare] = useState(false)
+  const [importDosar, setImportDosar] = useState(false)   // panoul „Import în masă din dosar” (CTC S2)
+  const [localeMemorie, setLocaleMemorie] = useState({})  // buletin id → citirea locală din JSON-ul importului (ciornele încărcate fără ea)
   const [reloadKey, setReloadKey] = useState(0)
   const [toast, setToast] = useState(null)
   const gen = useRef(0)
@@ -84,9 +90,9 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   const tronson = useMemo(() => (tronsoane || []).find(t => t.id === tronsonId) || null, [tronsoane, tronsonId])
   const reincarca = () => setReloadKey(k => k + 1)
   const anunta = (msg, c = G.green) => { setToast({ msg, c }); setTimeout(() => setToast(null), 4000) }
-  // TODO(PR #1218 r1, P1 :291/:523): citirea AI și corecturile stau doar în ecran până la confirmare; păstrarea lor pe
-  // server cere un tabel nou (decizia proprietarului). Până atunci: avertisment vizibil + confirmare la închidere.
-  const poatePleca = () => !nesalvat.current || window.confirm('Citirea și rândurile din tabel nu sunt salvate (se salvează doar la confirmare). Dacă închizi, se pierd. Închizi oricum?')
+  // Citirea AI se păstrează pe server (sud_citiri, migrarea 20270115b; PR #1218 r1 P1 :291/:523) și se reîncarcă la deschidere.
+  // Ce rămâne doar în ecran până la confirmare: corecturile manuale (și o citire pe care serverul n-a confirmat-o) → avertisment + confirmare.
+  const poatePleca = () => !nesalvat.current || window.confirm('Rândurile din tabel (corecturile tale) nu sunt salvate: se salvează doar la confirmare. Dacă închizi, se pierd. Închizi oricum?')
   // navigarea internă (alt tab din Izometrie) trece prin aceeași confirmare (Jak r2 P1); la demontare garda se scoate
   useEffect(() => { if (!onGarda) return; onGarda(poatePleca); return () => onGarda(null) }, [onGarda])
   useEffect(() => {
@@ -97,7 +103,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
 
   useEffect(() => { if (!tronsonId && tronsoane?.length) setTronsonId(tronsoane[0].id) }, [tronsoane, tronsonId])
   // alt tronson: se închid panourile (rezultatele vechi nu se aplică pe tronsonul nou, L24); excepție: buletinul cerut explicit
-  useEffect(() => { setDeschis(deschideDupa.current); deschideDupa.current = null; setIncarcare(false) }, [tronsonId, proiectId])
+  useEffect(() => { setDeschis(deschideDupa.current); deschideDupa.current = null; setIncarcare(false); setImportDosar(false); setLocaleMemorie({}) }, [tronsonId, proiectId])
 
   // deschide un buletin oriunde ar fi pe proiect: pe tronsonul curent direct; pe alt tronson, trece pe el și îl deschide acolo
   const deschideBuletin = async (id, tIdCunoscut = null) => {
@@ -185,7 +191,10 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
           {STARI_BULETIN.map(s => <option key={s} value={s}>{ETICHETA_STARE[s]}</option>)}
         </select>
         {drept.scriere
-          ? <button style={S.btnP} onClick={() => { if (!poatePleca()) return; setIncarcare(true); setDeschis(null) }} disabled={!tronson}>⬆ Încarcă buletin</button>
+          ? <>
+              <button style={S.btnP} onClick={() => { if (!poatePleca()) return; setIncarcare(true); setDeschis(null) }} disabled={!tronson}>⬆ Încarcă buletin</button>
+              <button style={S.btnS} onClick={() => { if (!poatePleca()) return; setImportDosar(true); setIncarcare(false); setDeschis(null) }} disabled={!tronson || importDosar}>📁 Import în masă din dosar</button>
+            </>
           : <span style={{ fontSize:12, color: drept.eroare ? G.red : G.muted }}>{drept.eroare ? `Dreptul nu s-a putut verifica: ${drept.eroare}` : 'Doar citire (încarcă managerul de proiect sau owner-ul).'}</span>}
       </div>
 
@@ -198,8 +207,16 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
           onReincarca={reincarca} />
       )}
 
+      {importDosar && tronson && drept.scriere && (
+        <ImportDosarPanel key={`imp-${tronson.id}`} proiectId={proiectId} tronson={tronson} buletineTronson={dateTronson ? dateTronson.buletine : null}
+          onInchide={() => { setImportDosar(false); setLocaleMemorie({}) }}
+          onDeschide={(id, tId) => { if (deschis === id || !poatePleca()) return; deschideBuletin(id, tId) }}
+          onReincarca={reincarca} onLocale={setLocaleMemorie} />
+      )}
+
       {buletinDeschis && tronson && (
         <BuletinDetaliu key={`b-${buletinDeschis.id}`} buletin={buletinDeschis} tronson={tronson} poateScrie={drept.scriere}
+          citireLocalaMemorie={localeMemorie[buletinDeschis.id] || null}
           buletineTronson={dateTronson.buletine} eliminate={dateTronson.eliminate} numeOm={numeOm}
           onNesalvat={v => { nesalvat.current = v }}
           onInchide={() => { if (poatePleca()) setDeschis(null) }} onSchimbat={(msg, c) => { if (msg) anunta(msg, c); reincarca() }} />
@@ -403,12 +420,41 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
 }
 
 // ── detaliul unui buletin: PDF alături + rânduri (confirmare sau citire) ─
-function BuletinDetaliu({ buletin, tronson, poateScrie, buletineTronson, eliminate, numeOm, onNesalvat, onInchide, onSchimbat }) {
+function BuletinDetaliu({ buletin, tronson, poateScrie, buletineTronson, eliminate, numeOm, onNesalvat, onInchide, onSchimbat, citireLocalaMemorie = null }) {
   const [url, setUrl] = useState(null)
   const [eroareUrl, setEroareUrl] = useState(null)
   const [motivAnulare, setMotivAnulare] = useState('')
   const [lucru, setLucru] = useState(false)
   const [mesaj, setMesaj] = useState(null)
+  // citirea locală din dosar (import în masă, CTC S2): păstrată la buletin (sud_buletine.citiri) sau, pentru o ciornă încărcată fără ea,
+  // ținută în memorie de import. Se citește ÎNAINTEA montării confirmării (rândurile se precompletează o singură dată, la deschidere).
+  const areConfirmare = buletin.stare === 'ciorna' && poateScrie
+  // `faraPrecompletare`: există deja o citire AI a buletinului (pe server, în orice stare, sau o cerere păstrată în browser) ori ea nu s-a
+  // putut verifica → rândurile locale NU se pun automat (ar ascunde citirea AI, iar „Citește cu AI” ar porni o cerere nouă; Jakarinos r1 P1);
+  // încărcătorul existent al confirmării restaurează citirea AI, iar citirea locală rămâne disponibilă la cerere.
+  const [loc, setLoc] = useState({ gata: !areConfirmare, citire: null, dinServer: false, eroare: null, faraPrecompletare: null })
+  useEffect(() => {
+    if (!areConfirmare) return
+    let viu = true
+    const alAcestuia = c => !c || c.eroare || (c.antet.metoda === buletin.metoda && c.antet.data === buletin.data_buletin
+      && String(c.antet.numar ?? '').replace(/\s+/g, '').toUpperCase() === String(buletin.numar ?? '').replace(/\s+/g, '').toUpperCase())
+    const pastrate = cereriNdtPastrate(stocareLocala(), buletin.id)
+    Promise.all([
+      supabase.from('sud_buletine').select('citiri').eq('id', buletin.id).maybeSingle(),
+      supabase.from('sud_citiri').select('id').eq('buletin_id', buletin.id).limit(1),
+    ]).then(([b, c]) => {
+      if (!viu) return
+      const faraPrecompletare = c.error ? `citirile AI ale buletinului nu s-au putut verifica (${c.error.message})`
+        : c.data?.length ? 'buletinul are deja o citire AI (încărcată mai jos, dacă e gata)'
+        : pastrate.intrari.length || pastrate.eroare ? 'în acest browser e păstrată o cerere de citire AI a buletinului' : null
+      const mem = alAcestuia(citireLocalaMemorie) ? citireLocalaMemorie : null
+      if (b.error) { setLoc({ gata: true, citire: mem, dinServer: false, faraPrecompletare, eroare: `Citirea locală păstrată la buletin nu s-a putut citi: ${b.error.message}` }); return }
+      const srv = citireLocalaDinServer(b.data?.citiri)
+      if (srv && !alAcestuia(srv)) { setLoc({ gata: true, citire: mem, dinServer: false, faraPrecompletare, eroare: 'Citirea locală păstrată la buletin e a altui buletin (metodă / număr / dată diferite): nu se folosește.' }); return }
+      setLoc({ gata: true, citire: srv || mem, dinServer: !!srv && !srv.eroare, faraPrecompletare, eroare: null })
+    }, e => { if (viu) setLoc({ gata: true, citire: null, dinServer: false, faraPrecompletare: 'eroare la citire', eroare: e?.message || String(e) }) })
+    return () => { viu = false }
+  }, [buletin.id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     let viu = true
     setUrl(null); setEroareUrl(null)
@@ -444,8 +490,12 @@ function BuletinDetaliu({ buletin, tronson, poateScrie, buletineTronson, elimina
             : <div style={{ color:G.muted, fontSize:12 }}>Se deschide PDF-ul…</div>}
         </div>
         <div style={{ flex:'1 1 520px', minWidth:360 }}>
-          {buletin.stare === 'ciorna' && poateScrie
-            ? <Confirmare buletin={buletin} tronson={tronson} buletineTronson={buletineTronson} eliminate={eliminate} onSchimbat={onSchimbat} onNesalvat={onNesalvat} />
+          {loc.eroare && <Mesaj c={G.red}>{loc.eroare}</Mesaj>}
+          {areConfirmare
+            ? (loc.gata
+              ? <Confirmare key={buletin.id} buletin={buletin} tronson={tronson} buletineTronson={buletineTronson} eliminate={eliminate} onSchimbat={onSchimbat} onNesalvat={onNesalvat}
+                  citireLocala={loc.citire} citireLocalaPeServer={loc.dinServer} faraPrecompletare={loc.faraPrecompletare} />
+              : <div style={{ fontSize:12, color:G.muted }}>Se încarcă ciorna…</div>)
             : <RanduriConfirmate buletin={buletin} />}
           {buletin.stare === 'ciorna' && !poateScrie && <Mesaj c={G.muted}>Ciornă: rândurile le confirmă managerul de proiect.</Mesaj>}
           {poateScrie && buletin.stare !== 'anulat' && (
@@ -497,9 +547,17 @@ function RanduriConfirmate({ buletin }) {
 }
 
 // ── confirmarea: citire AI / manuală, verificări, alegeri, confirmare ───
-function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, onNesalvat }) {
-  const [randuri, setRanduri] = useState([])
-  const [citire, setCitire] = useState(null)          // prima citire AI (normalizată)
+function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, onNesalvat, citireLocala = null, citireLocalaPeServer = false, faraPrecompletare = null }) {
+  // citirea locală din dosar (CTC S2): „local_sigur” = rândurile se precompletează la deschidere (marcate „L”); „ai_necesar” = doar la cerere,
+  // cu avertismentele ei. Precompletarea e o singură dată, la montare, înaintea citirilor AI salvate (care nu suprascriu un tabel cu rânduri).
+  const loc = citireLocala && !citireLocala.eroare ? citireLocala : null
+  const [init] = useState(() => {
+    if (!loc || loc.stare !== 'local_sigur' || faraPrecompletare) return null
+    const r = randuriPentruTabel(loc.randuri)
+    return { randuri: r, citire: citireConfirmareDinLocala(loc), semn: citireLocalaPeServer ? semnaturaRanduri(r) : null }
+  })
+  const [randuri, setRanduri] = useState(() => init?.randuri || [])
+  const [citire, setCitire] = useState(() => init?.citire || null)          // prima citire AI (normalizată) sau citirea locală (_locala)
   const [citire2, setCitire2] = useState(null)        // a doua citire, în comparația deschisă
   const [citire2Aplicata, setCitire2Aplicata] = useState(null)   // a doua citire din care s-au aplicat alegerile (semnalele ei rămân, L12)
   const [comparatie, setComparatie] = useState(null)  // comparaCitiri(prima, a doua)
@@ -509,15 +567,103 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
   const [mesaj, setMesaj] = useState(null)
   const [lucru, setLucru] = useState(null)            // 'citire' | 'citire2' | 'confirmare'
   const [verificat, setVerificat] = useState(false)
+  // citirea principală e salvată pe server (sud_citiri) și semnătura rândurilor ei: rândurile egale cu ea = nimic nesalvat (20270115b)
+  const [bazaSalvata, setBazaSalvata] = useState(() => init?.semn ?? null)   // semnaturaRanduri(...) a citirii salvate; null = nicio citire salvată în tabel
+  const [salvate, setSalvate] = useState({ gata: false, eroare: null, info: null })   // încărcarea citirilor salvate la deschidere
+  // cheia cererii (UUID) pe tip de citire: una pe intenție, păstrată după un răspuns necunoscut (rețea / 5xx / în lucru) sau o salvare
+  // neconfirmată, ca o apăsare nouă să reia aceeași cerere fără a doua plată (L04 / L05); un rezultat cert o scoate. Cheia stă și în
+  // stocarea locală a browserului (o intrare pe cheie, scrisă ÎNAINTEA trimiterii), deci supraviețuiește închiderii panoului / paginii.
+  const chei = useRef({})
+  // citirile primite de la edge, dar nesalvate pe server (salvata: false), pe tip: { cerere, raspuns: {citire brută, cost} } → „Reia salvarea”
+  const [deSalvat, setDeSalvat] = useState({})
+  // citirea principală din tabel: cheia ei (dacă e nesalvată) și semnătura rândurilor ei, ca după salvarea reluată corecturile să se vadă corect
+  const afisat = useRef(null)
   const tok = useRef(0)
   const tNr = tronsonNrDinCod(tronson.cod)
   useEffect(() => () => { tok.current++ }, [])
-  // munca nesalvată (citire AI / rânduri în tabel) se anunță părintelui: închiderea panoului cere confirmare
-  const areNesalvat = !!citire || randuri.length > 0
+  // munca nesalvată se anunță părintelui: închiderea panoului cere confirmare. Citirea salvată pe server nu mai e „nesalvată”;
+  // rămân corecturile manuale (rânduri diferite de citirea salvată) și o citire pe care serverul n-a confirmat-o.
+  const corecturi = bazaSalvata !== null && semnaturaRanduri(randuri) !== bazaSalvata
+  const areNesalvat = bazaSalvata !== null ? corecturi : (!!citire || randuri.length > 0)
   useEffect(() => { onNesalvat?.(areNesalvat) }, [areNesalvat]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { onNesalvat?.(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // pe durata unei cereri (citire / confirmare) tabelul e blocat: ce se trimite = ce se vede (L24, Jakarinos #1218 r1)
   const blocat = !!lucru
+  const randuriRef = useRef(randuri)
+  randuriRef.current = randuri
+
+  // la deschiderea ciornei: cheile păstrate în browser (sincron, înaintea oricărei apăsări) + TOATE cererile de citire ale buletinului de pe
+  // server (gata / in_curs / esuat, nu doar „gata”): o cheie păstrată iese doar la un rezultat dovedit (gata / esuat), altfel se refolosește.
+  // În tabel intră cea mai nouă citire principală: salvată pe server sau primită și nesalvată (păstrată aici) (+ alternativa mai nouă,
+  // pentru comparație). Se aplică doar dacă între timp nu s-a pornit nimic (token) și tabelul e încă gol (L24); eroarea de citire se arată,
+  // nu înseamnă „nicio citire” (L18).
+  useEffect(() => {
+    let g = true
+    const t0 = tok.current
+    const viu = () => { if (!g) throw new Error('citire anulată') }
+    const stocare = stocareLocala()
+    const pastrate = cereriNdtPastrate(stocare, buletin.id)
+    const ds = {}
+    for (const x of pastrate.intrari) {   // cele mai noi întâi: pe fiecare tip se refolosește cea mai nouă cheie
+      if (!chei.current[x.tip]) chei.current[x.tip] = x.cerere
+      if (x.faza === 'nesalvata' && x.raspuns && !ds[x.tip] && chei.current[x.tip] === x.cerere) ds[x.tip] = x
+    }
+    setDeSalvat(ds)
+    const avertLocal = [pastrate.eroare && `cererile păstrate în browser nu s-au putut citi (${pastrate.eroare})`,
+      pastrate.invalide && `${pastrate.invalide} cereri păstrate în browser au alt format și au fost ignorate`].filter(Boolean)
+    ;(async () => {
+      try {
+        const lista = await tot(() => supabase.from('sud_citiri').select('id, tip, model, stare, citire, creat_la, cheie_idempotenta, eroare_cod').eq('buletin_id', buletin.id), viu)
+        if (!g) return
+        const rec = reconciliazaCereriNdt(pastrate.intrari, lista)
+        const sterse = new Set()
+        const note = [...avertLocal]
+        for (const x of rec) {
+          if (x.actiune !== 'sterge') continue
+          stergeCerereNdt(stocare, x.cerere); sterse.add(x.cerere)
+          if (chei.current[x.intrare.tip] === x.cerere) delete chei.current[x.intrare.tip]
+          if (x.motiv === 'esuata') note.push(`o citire pornită anterior s-a încheiat pe server cu eroare (${x.rand.eroare_cod || '—'})`)
+        }
+        if (rec.some(x => x.actiune === 'pastreaza' && x.motiv === 'in_lucru')) {
+          note.push('o citire pornită anterior nu are încă rezultat pe server; „Citește cu AI” reia aceeași cerere (fără o nouă plată)')
+        }
+        const dsFinal = Object.fromEntries(Object.entries(ds).filter(([, x]) => !sterse.has(x.cerere)))
+        setDeSalvat(cur => Object.fromEntries(Object.entries(cur).filter(([, x]) => !sterse.has(x?.cerere))))
+        // candidații: rândurile „gata” + citirile nesalvate păstrate aici (cu id-ul rândului lor in_curs; fără rând = cea mai nouă)
+        const idRand = new Map(rec.filter(x => x.rand).map(x => [x.cerere, Number(x.rand.id)]))
+        const locale = Object.values(dsFinal).map(x => ({ id: idRand.get(x.cerere) ?? Number.MAX_SAFE_INTEGER, tip: x.tip, stare: 'gata',
+          citire: x.raspuns.citire, model: x.raspuns.model || '?', creat_la: x.creat_la, _nesalvata: x.cerere }))
+        const { principal: p, alternativ: a } = alegeCitiriSalvate([...lista, ...locale])
+        const infoNote = note.length ? ` Notă: ${note.join('; ')}.` : ''
+        if (!p) { setSalvate({ gata: true, eroare: null, info: infoNote.trim() || null }); return }
+        if (t0 !== tok.current || randuriRef.current.length) {
+          setSalvate({ gata: true, eroare: null, info: `Există o citire AI ${p._nesalvata ? 'nesalvată, păstrată în acest browser' : 'salvată'} (${p.model}, ${fmtMoment(p.creat_la)}); tabelul are deja rânduri, deci nu a fost încărcată.${infoNote}` })
+          return
+        }
+        const np = normalizeazaCitire({ citire: p.citire, model: p.model })
+        if (!np.ok) { setSalvate({ gata: true, eroare: `citirea ${p._nesalvata ? 'păstrată în browser' : `salvată #${p.id}`} are alt format: ${np.mesaj}`, info: infoNote.trim() || null }); return }
+        const rows = randuriDinCitire(np.citire)
+        const semn = semnaturaRanduri(rows)
+        afisat.current = { cerere: p._nesalvata || null, semnatura: semn }
+        setCitire(np.citire); setRanduri(rows); setBazaSalvata(p._nesalvata ? null : semn); setVerificat(false)
+        let info = p._nesalvata
+          ? `Citirea AI (${p.model}, ${fmtMoment(p.creat_la)}) NU e salvată pe server: e păstrată în acest browser și încărcată în tabel. Apasă «Reia salvarea» (fără o nouă citire, fără o nouă plată).`
+          : `Citirea AI salvată (${p.model}, ${fmtMoment(p.creat_la)}) e încărcată în tabel.`
+        if (a) {
+          const na = normalizeazaCitire({ citire: a.citire, model: a.model })
+          const cmp = na.ok ? comparaCitiri(np.citire, na.citire, { tronson: tNr }) : null
+          const fel = a._nesalvata ? 'A doua citire (nesalvată, păstrată în browser)' : 'A doua citire salvată'
+          if (cmp?.ok) { setComparatie(cmp); setCitire2(na.citire); setAlegeri({}); info += ` ${fel} e deschisă pentru comparație.` }
+          else info += ` ${fel} nu se poate compara (${na.ok ? cmp.erori.join(', ') : na.mesaj}).`
+        }
+        setSalvate({ gata: true, eroare: null, info: info + infoNote })
+      } catch (e) {
+        // citirea de pe server a picat: cheile păstrate rămân neatinse (nimic dovedit), „Reia salvarea” rămâne disponibilă
+        if (g) setSalvate({ gata: true, eroare: [mapeazaEroareRpc(e)?.mesaj || e?.message || String(e), ...avertLocal].join('; '), info: null })
+      }
+    })()
+    return () => { g = false }
+  }, [buletin.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // sursele verificărilor: sudurile din pachetele tronsonului + rândurile buletinelor confirmate (necitite = null, L18)
   const idsConfirmate = useMemo(() => buletineTronson.filter(b => b.stare === 'confirmat').map(b => b.id).join(','), [buletineTronson])
@@ -556,29 +702,118 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
 
   const citeste = async (model) => {
     if (lucru) return
+    // o citire primită și nesalvată pe acest tip: se reia DOAR salvarea (aceeași cheie, fără apel AI); o citire nouă ar plăti din nou
+    if (deSalvat[model]) {
+      setMesaj({ c: G.yellow, t: 'Există o citire AI primită, dar nesalvată pe server: apasă «Reia salvarea» (fără o nouă citire și fără o nouă plată) sau «Renunță la ea».' })
+      return
+    }
     if (model === 'principal' && randuri.length && !window.confirm('Tabelul are deja rânduri. Citirea cu AI le înlocuiește. Continui?')) return
+    // cheia intenției: nouă la o apăsare nouă, aceeași după un răspuns necunoscut (reluarea întoarce citirea salvată, fără a doua plată).
+    // L05: cheia se scrie în browser și se verifică ÎNAINTEA trimiterii; dacă nu se poate păstra, citirea plătită nu pornește.
+    const stocare = stocareLocala()
+    const cheie = chei.current[model] || crypto.randomUUID()
+    const intrare = { v: 1, cerere: cheie, buletin_id: buletin.id, tip: model, faza: 'trimisa', creat_la: new Date().toISOString() }
+    if (!scrieCerereNdt(stocare, intrare)) {
+      setMesaj({ c: G.red, t: 'Browserul nu permite păstrarea cererii (stocare locală indisponibilă sau plină). Citirea cu AI nu pornește, ca o întrerupere să nu ducă la o a doua plată; introdu rândurile manual sau folosește alt browser.' })
+      return
+    }
+    chei.current[model] = cheie
     const t = ++tok.current
     setLucru(model === 'principal' ? 'citire' : 'citire2'); setMesaj(null)
     try {
-      const { data, error } = await supabase.functions.invoke('izo-ndt-citeste', { body: { buletin_id: buletin.id, model } })
+      const { data, error } = await supabase.functions.invoke('izo-ndt-citeste', { body: { buletin_id: buletin.id, model, cerere: cheie } })
       const corp = error ? await corpEroareEdge(error) : null
-      if (t !== tok.current) return
       const r = mapeazaRaspunsEdge({ data, error, corp })
-      if (r.tip !== 'ok') { setMesaj({ c: r.tip === 'necunoscut' || r.tip === 'nepublicat' ? G.yellow : G.red, t: r.mesaj }); return }
+      // Cheia se decide ÎNAINTEA verificării tokenului: și dacă panoul s-a închis între timp, stocarea afla rezultatul (L05).
+      // rezultat cert = intenția s-a încheiat; necunoscut / în lucru = cheia rămâne; citire nesalvată = cheia + citirea rămân pentru reluarea salvării
+      const decizie = decizieCheieNdt(r)
+      const rs = decizie === 'nesalvata' ? raspunsDeSalvat(data) : null
+      let pastrata = false
+      if (decizie === 'sterge') { stergeCerereNdt(stocare, cheie); if (chei.current[model] === cheie) delete chei.current[model] }
+      if (rs) {
+        const intrN = { ...intrare, faza: 'nesalvata', raspuns: rs }
+        pastrata = scrieCerereNdt(stocare, intrN)
+        setDeSalvat(d => ({ ...d, [model]: intrN }))
+      }
+      if (t !== tok.current) return
+      if (r.tip !== 'ok') {
+        const reluare = r.tip === 'necunoscut' ? ' Apasă din nou mai târziu: se reia ACEEAȘI cerere (nu se plătește de două ori).' : ''
+        setMesaj({ c: ['necunoscut', 'nepublicat', 'in_curs', 'necunoscuta'].includes(r.tip) ? G.yellow : G.red, t: r.mesaj + reluare })
+        return
+      }
+      const nesalv = r.salvata ? ''
+        : rs && pastrata ? ' ATENȚIE: serverul NU a confirmat salvarea citirii. E păstrată în acest browser: apasă «Reia salvarea» (fără o nouă citire, fără o nouă plată).'
+        : rs ? ' ATENȚIE: serverul NU a confirmat salvarea, iar browserul nu a putut păstra citirea: apasă «Reia salvarea» înainte să închizi panoul.'
+        : ' ATENȚIE: serverul NU a confirmat salvarea citirii. Cererea rămâne păstrată: apasă din nou „Citește” peste câteva secunde (aceeași cerere, fără o nouă plată).'
       if (model === 'principal') {
-        setCitire(r.citire); setRanduri(randuriDinCitire(r.citire)); setComparatie(null); setCitire2(null); setCitire2Aplicata(null); setAlegeri({}); setVerificat(false)
-        setMesaj({ c: G.green, t: `Citite ${r.citire.randuri.length} rânduri${r.citire.model ? ` (${r.citire.model})` : ''}. Verifică-le pe PDF înainte de confirmare.` })
+        const rows = randuriDinCitire(r.citire)
+        const semn = semnaturaRanduri(rows)
+        afisat.current = { cerere: r.salvata ? null : cheie, semnatura: semn }
+        setCitire(r.citire); setRanduri(rows); setComparatie(null); setCitire2(null); setCitire2Aplicata(null); setAlegeri({}); setVerificat(false)
+        setBazaSalvata(r.salvata ? semn : null)
+        // buletin din import: citirea AI se compară cu citirea locală (verificare încrucișată, fără cost; alegerea rămâne a omului)
+        let fataDeLocal = ''
+        if (loc) {
+          const cmp = comparaCitiri(citireConfirmareDinLocala(loc), r.citire, { tronson: tNr })
+          if (cmp.ok) fataDeLocal = ` Față de citirea locală: ${cmp.rezumat.potrivit} rânduri identice, ${cmp.randuri.length - cmp.rezumat.potrivit} diferite${cmp.randuri.length - cmp.rezumat.potrivit ? ' (verifică-le pe PDF)' : ''}.`
+        }
+        setMesaj({ c: r.salvata ? G.green : G.yellow, t: `Citite ${r.citire.randuri.length} rânduri${r.citire.model ? ` (${r.citire.model})` : ''}${r.idempotent ? ' (citirea salvată deja, fără o nouă plată)' : ''}. Verifică-le pe PDF înainte de confirmare.${fataDeLocal}${nesalv}` })
       } else {
         const cmp = comparaCitiri(citire, r.citire, { tronson: tNr })
         if (!cmp.ok) { setMesaj({ c: G.red, t: `Citirile nu se pot compara: ${cmp.erori.join(', ')}` }); return }
         setComparatie(cmp); setCitire2(r.citire); setAlegeri({})
-        setMesaj({ c: G.blue, t: `A doua citire: ${cmp.rezumat.potrivit} rânduri potrivite, ${cmp.randuri.length - cmp.rezumat.potrivit} de ales.` })
+        setMesaj({ c: r.salvata ? G.blue : G.yellow, t: `A doua citire: ${cmp.rezumat.potrivit} rânduri potrivite, ${cmp.randuri.length - cmp.rezumat.potrivit} de ales.${nesalv}` })
       }
     } catch (e) {
       if (t === tok.current) setMesaj({ c: G.red, t: e?.message || String(e) })
     } finally {
       if (t === tok.current) setLucru(null)
     }
+  }
+
+  // Reluarea salvării unei citiri primite și nesalvate: fn_sud_citire_salveaza cu ACEEAȘI cheie, citirea brută și costul primite de la edge
+  // (idempotentă: dacă salvarea a trecut de fapt, întoarce același id). Fără apel AI, fără rezervare de plafon. Doar un rezultat dovedit
+  // scoate cheia (salvată / cerere încheiată altfel / refuz de formă); 42501, rețeaua, 5xx = necunoscut, cheia și citirea rămân (L05).
+  const reiaSalvarea = async (tip) => {
+    const x = deSalvat[tip]
+    if (!x || lucru) return
+    const t = ++tok.current
+    setLucru('salvare'); setMesaj(null)
+    let res
+    try {
+      res = await supabase.rpc('fn_sud_citire_salveaza', { p_cheie: x.cerere, p_citire: x.raspuns.citire, p_cost_usd: x.raspuns.cost_usd, p_cost_cunoscut: x.raspuns.cost_cunoscut, p_eroare: null })
+    } catch (e) { res = { data: null, error: { message: e?.message || String(e) } } }
+    const s = clasificaSalvareCitire(res || {})
+    if (s.tip !== 'necunoscut') { stergeCerereNdt(stocareLocala(), x.cerere); if (chei.current[tip] === x.cerere) delete chei.current[tip] }
+    if (t !== tok.current) return
+    setLucru(null)
+    if (s.tip !== 'necunoscut') setDeSalvat(d => { const n = { ...d }; if (n[tip]?.cerere === x.cerere) delete n[tip]; return n })
+    if (s.tip === 'salvata') {
+      if (tip === 'principal' && afisat.current?.cerere === x.cerere) { setBazaSalvata(afisat.current.semnatura); afisat.current = { ...afisat.current, cerere: null } }
+      setMesaj({ c: G.green, t: `Citirea AI e salvată pe server (#${s.id}), fără o nouă citire și fără o nouă plată.` })
+    } else setMesaj({ c: s.tip === 'necunoscut' ? G.yellow : G.red, t: s.mesaj })
+  }
+  // Renunțarea e alegerea explicită a omului: cheia iese, deci o citire nouă pornește o cerere nouă (care se plătește din nou)
+  const renuntaLaNesalvata = (tip) => {
+    const x = deSalvat[tip]
+    if (!x || lucru) return
+    if (!window.confirm('Renunți la citirea AI nesalvată? Rândurile rămân în tabel până închizi panoul; o citire nouă cu AI se plătește din nou.')) return
+    stergeCerereNdt(stocareLocala(), x.cerere)
+    if (chei.current[tip] === x.cerere) delete chei.current[tip]
+    setDeSalvat(d => { const n = { ...d }; if (n[tip]?.cerere === x.cerere) delete n[tip]; return n })
+    setMesaj({ c: G.muted, t: 'Citirea nesalvată a fost scoasă din browser.' })
+  }
+
+  // precompletarea la cerere din citirea locală NESIGURĂ (buletin „ai_necesar”, ex. plafonul AI atins): motivele rămân avertismente
+  const precompleteazaLocal = () => {
+    if (blocat || !loc) return
+    if (randuri.length && !window.confirm('Tabelul are deja rânduri. Le înlocuiești cu cele din citirea locală?')) return
+    const r = randuriPentruTabel(loc.randuri)
+    setRanduri(r); setCitire(citireConfirmareDinLocala(loc, { cuAvertisment: loc.stare !== 'local_sigur' }))
+    setComparatie(null); setCitire2(null); setCitire2Aplicata(null); setAlegeri({}); setVerificat(false)
+    setBazaSalvata(citireLocalaPeServer ? semnaturaRanduri(r) : null)
+    afisat.current = null
+    setMesaj({ c: G.yellow, t: `Precompletate ${r.length} rânduri din citirea locală${loc.stare !== 'local_sigur' ? ' NESIGURĂ' : ''}: verifică fiecare rând pe PDF.` })
   }
 
   const aplicaAlegerile = () => {
@@ -617,21 +852,56 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
   // marcajul „de verificat” al lipirii rămâne cât timp codul n-are nicio cifră (corectat de om = scos)
   const schimba = (i, k, v) => {
     if (blocat) return
-    setRanduri(x => x.map((r, j) => (j !== i ? r : k === 'cod_raw' && r._verifica && /\d/.test(v) ? { ...r, [k]: v, _verifica: undefined } : { ...r, [k]: v }))); setVerificat(false)
+    // (marcajul unui rând din citirea locală rămâne până la confirmare: motivul lui nu ține de cifrele codului)
+    setRanduri(x => x.map((r, j) => (j !== i ? r : k === 'cod_raw' && r._verifica && !r._local && /\d/.test(v) ? { ...r, [k]: v, _verifica: undefined } : { ...r, [k]: v }))); setVerificat(false)
   }
   const stergeRand = i => { if (blocat) return; setRanduri(x => x.filter((_, j) => j !== i)); setVerificat(false) }
   const globale = verificari.probleme.filter(p => p.index === null)
   const ordine = { eroare: 0, atentie: 1, info: 2 }
+  const numeCitire = citire?._locala ? 'Citirea locală' : 'Citirea AI'
   return (
     <div>
+      {citireLocala?.eroare && <Mesaj c={G.red}>{citireLocala.eroare}</Mesaj>}
+      {loc && (
+        <div style={{ margin:'0 0 10px', padding:'8px 10px', border:`1px solid ${(loc.stare === 'local_sigur' ? G.blue : G.orange)}88`, borderRadius:8, fontSize:12, lineHeight:1.5 }} aria-label="Citire locală">
+          <b style={{ color: loc.stare === 'local_sigur' ? G.blue : G.orange }}>📁 Citire locală din dosar</b>{loc.fisierSursa && <span style={{ color:G.muted }}> · {loc.fisierSursa}</span>}
+          {loc.stare === 'local_sigur'
+            ? <div>Cei doi cititori locali (LightOn și MinerU) au dat aceleași rânduri; {citire?._locala ? <>rândurile sunt precompletate (marcate <b style={{ color:G.blue }}>L</b>).</> : 'rândurile ei nu sunt acum în tabel.'} Verifică-le pe PDF înainte de confirmare.</div>
+            : <div style={{ color:G.orange }}>Citirea locală NU e sigură: {loc.motive.slice(0, 4).map(descrieMotiv).join('; ')}{loc.motive.length > 4 ? ` și încă ${loc.motive.length - 4}` : ''}.
+                {' '}Citește buletinul cu AI („🤖 Citește cu AI”){(() => {
+                  // paginile nesigure în numerotarea PDF-ului încărcat (cel împărțit), nu a celui din dosar
+                  const nes = loc.paginiStare.filter(p => p.stare !== 'local_sigur').map(p => loc.pdfPagini.indexOf(p.pagina) + 1).filter(n => n > 0)
+                  return loc.pdfPagini.length ? `: citirea ia tot buletinul (${loc.pdfPagini.length} pagini), deși nesigure sunt doar ${nes.length ? `paginile ${nes.join(', ')} din PDF` : 'verificările de buletin'}` : ''
+                })()}.</div>}
+          {faraPrecompletare && !citire?._locala && <div style={{ color:G.muted }}>Rândurile locale nu au fost puse automat: {faraPrecompletare}.</div>}
+          {loc.info.length > 0 && <div style={{ color:G.muted }}>Note: {loc.info.slice(0, 4).map(descrieMotiv).join('; ')}{loc.info.length > 4 ? ` și încă ${loc.info.length - 4}` : ''}.</div>}
+          {!(citire?._locala) && (
+            <button style={{ ...S.btnS, padding:'4px 10px', fontSize:12, marginTop:6 }} onClick={precompleteazaLocal} disabled={!!lucru}>
+              {loc.stare === 'local_sigur' ? 'Precompletează din citirea locală' : 'Precompletează totuși din citirea locală (de verificat rând cu rând)'}
+            </button>
+          )}
+        </div>
+      )}
       <div style={{ display:'flex', flexWrap:'wrap', gap:8, marginBottom:10 }}>
         <button style={S.btnP} onClick={() => citeste('principal')} disabled={!!lucru}>{lucru === 'citire' ? 'Se citește…' : '🤖 Citește cu AI'}</button>
-        {citire && <button style={S.btnS} onClick={() => citeste('alternativ')} disabled={!!lucru}>{lucru === 'citire2' ? 'Se citește…' : 'Citește din nou cu alt model'}</button>}
+        {citire && !citire._locala && <button style={S.btnS} onClick={() => citeste('alternativ')} disabled={!!lucru}>{lucru === 'citire2' ? 'Se citește…' : 'Citește din nou cu alt model'}</button>}
         <button style={S.btnS} onClick={() => { setRanduri(x => [...x, randGol()]); setVerificat(false) }} disabled={!!lucru}>+ Rând</button>
         <button style={S.btnS} onClick={() => setLipire(lipire === null ? '' : null)} disabled={!!lucru}>📋 Lipește din Excel</button>
       </div>
       {mesaj && <Mesaj c={mesaj.c}>{mesaj.t}</Mesaj>}
-      {areNesalvat && <Mesaj c={G.yellow}>⚠ {citire ? 'Citirea AI și rândurile' : 'Rândurile'} din tabel nu sunt salvate: se salvează doar la confirmare. Dacă închizi panoul înainte, se pierd{citire ? ' (iar citirea cu AI trebuie refăcută)' : ''}.</Mesaj>}
+      {['principal', 'alternativ'].filter(k => deSalvat[k]).map(k => (
+        <div key={k} style={{ margin:'6px 0', padding:'6px 8px', border:`1px solid ${G.yellow}`, borderRadius:6, fontSize:12, color:G.yellow, display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
+          <span>⚠ Citire nesalvată{k === 'alternativ' ? ' (a doua citire)' : ''}: serverul nu a confirmat salvarea ({deSalvat[k].raspuns?.model || 'AI'}, {fmtMoment(deSalvat[k].creat_la)}). E păstrată în acest browser.</span>
+          <button style={S.btnS} onClick={() => reiaSalvarea(k)} disabled={!!lucru}>{lucru === 'salvare' ? 'Se salvează…' : '↻ Reia salvarea'}</button>
+          <button style={S.btnS} onClick={() => renuntaLaNesalvata(k)} disabled={!!lucru}>Renunță la ea</button>
+        </div>
+      ))}
+      {salvate.eroare && <Mesaj c={G.red}>Citirile AI salvate nu s-au putut citi: {salvate.eroare}</Mesaj>}
+      {salvate.info && <Mesaj c={G.muted}>{salvate.info}</Mesaj>}
+      {areNesalvat && (bazaSalvata !== null
+        ? <Mesaj c={G.yellow}>⚠ Corecturile tale din tabel nu sunt salvate: se salvează doar la confirmare. {numeCitire} rămâne salvată pe server; dacă închizi panoul, se pierd doar corecturile.</Mesaj>
+        : <Mesaj c={G.yellow}>⚠ {citire ? `${numeCitire} și rândurile` : 'Rândurile'} din tabel nu sunt salvate: se salvează doar la confirmare. Dacă închizi panoul înainte, se pierd{citire?._locala ? ' (citirea locală vine din JSON-ul ales la import, nu e păstrată la buletin)' : citire ? ' (citirea nu a fost confirmată ca salvată pe server)' : ''}.</Mesaj>)}
+      {!areNesalvat && bazaSalvata !== null && <Mesaj c={G.green}>✓ {numeCitire} e salvată pe server; nicio corectură nesalvată.</Mesaj>}
       {lipire !== null && (
         <div style={{ margin:'8px 0' }}>
           <div style={{ fontSize:12, color:G.muted }}>Coloanele, în ordine: cod, rezultat, dată, start, end, lungime, înălțime, adâncime, observații.</div>
@@ -660,7 +930,7 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
               const rez = normalizeazaRezultat(r.rezultat)
               const rand = (
                 <tr key={r._id} style={{ background: fond }}>
-                  <td style={S.td}>{i + 1}</td>
+                  <td style={S.td}>{i + 1}{r._local && <span title="Rând din citirea locală (LightOn + MinerU)" style={{ color:G.blue, fontWeight:700 }}> L</span>}</td>
                   {Object.keys(ETICHETA_CAMP).map(k => (
                     <td key={k} style={{ ...S.td, minWidth: k === 'cod_raw' ? 130 : k === 'observatii' ? 140 : CAMPURI_INDICATII.includes(k) ? 54 : 84 }}>
                       <input style={{ ...S.cell, borderColor: pr.some(p => p.camp === k) ? G.red : G.border2, color: k === 'rezultat' ? (rez === 'acceptat' ? G.green : rez === 'respins' ? G.red : G.text) : G.text }}

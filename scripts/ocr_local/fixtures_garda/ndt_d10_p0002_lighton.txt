@@ -1,0 +1,75 @@
+Annex no. 1 to Report no. 360 / 08.12.2025 (page 1/1)
+
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Weld number</th>
+      <th>Series of pipes</th>
+      <th colspan="5">Indications</th>
+      <th>Results</th>
+      <th>Inspection date</th>
+      <th>Notes</th>
+    </tr>
+    <tr style="text-align: right;">
+      <th></th>
+      <th></th>
+      <th>Start (mm)</th>
+      <th>End (mm)</th>
+      <th>Length (mm)</th>
+      <th>Height (mm)</th>
+      <th>Depth (mm)</th>
+      <th></th>
+      <th></th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>GAZPET TR1 S154</td>
+      <td>Acc. Gazpet pipe book</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>Accepted</td>
+      <td>04.12.2025</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td>GAZPET TR1 S155</td>
+      <td>Acc. Gazpet pipe book</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>Accepted</td>
+      <td>04.12.2025</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td>GAZPET TR1 S160</td>
+      <td>Acc. Gazpet pipe book</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>Accepted</td>
+      <td>04.12.2025</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td>GAZPET TR1 S161</td>
+      <td>Acc. Gazpet pipe book</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>Accepted</td>
+      <td>04.12.2025</td>
+      <td></td>
+    </tr>
+    <

@@ -1,0 +1,141 @@
+# CTC S2 — Importul în masă al buletinelor NDT existente „din dosar” (varianta A)
+
+Decizia lui Răzvan, 29.11.2026: **fără migrare**. Buletinele vechi, deja în dosarele de pe server, se citesc local, un program fără AI
+scoate rândurile, iar AI-ul plătit se folosește doar unde citirea locală nu e sigură. MP-ul confirmă fiecare buletin, ca azi.
+Spec-ul mare: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` §4 (S2); fluxul NDT: `docs/izometrie/BULETINE_NDT_SPEC.md`.
+
+## 1. Fluxul
+
+1. **Citirea locală** (serverul firmei, fără cost): coada `ocr_local`, doi cititori din familii diferite (LightOn + MinerU), câte un
+   director de citire pe PDF (`plan.json` + `page*/p*_b*/{lighton,mineru}/{raw.txt,result.json}`).
+2. **Extractorul** (`scripts/ctc/ndt_import`, Python, fără AI): din directoarele de citire ale unui tronson scrie
+   `ndt_import_<tronson>.json` și, cu `--pdf-sursa`, PDF-urile de încărcat (vezi §3).
+3. **Ecranul** Izometrie → Buletine NDT → **📁 Import în masă din dosar** (doar MP / owner): MP-ul alege JSON-ul și PDF-urile.
+   Previzualizarea arată numărătorile (sigure / de citit cu AI / de încărcat / deja în ERP / blocate) **înainte de orice scriere**.
+4. **„Încarcă N ciorne”**: fiecare buletin intră ca ciornă prin fluxul existent (urcare în `izo-ndt` + `fn_sud_buletin_incarca`),
+   cu citirea locală păstrată la buletin (`p_citiri`, coloana `sud_buletine.citiri`, existentă). Nu se confirmă nimic, nu pornește nicio citire AI.
+5. **Confirmarea**, buletin cu buletin, în ecranul existent:
+   - `local_sigur`: rândurile sunt precompletate, marcate „L” și cu bannerul „Citire locală din dosar”; verificările automate (§23) rulează ca azi;
+     MP-ul le verifică pe PDF și apasă „Confirmă” (`fn_sud_buletin_confirma`).
+   - `ai_necesar`: tabelul rămâne gol, bannerul spune de ce; MP-ul apasă butonul existent **🤖 Citește cu AI** (cu `cerere`, idempotent,
+     plafonul `izo_ndt_citire`). Dacă AI-ul nu e disponibil, poate precompleta „totuși” din citirea locală: motivele rămân avertismente până la confirmare.
+
+## 2. Când e o pagină „sigură”
+
+O pagină de anexă e `local_sigur` doar dacă, la ambii cititori:
+- antetul anexei e același (nr. raport, data, pagina x/y);
+- tipul tabelului e clar (PAUT cu indicații / MT cu nr. crt.);
+- fiecare rând se interpretează (cod normalizabil pe tronson, rezultat, data inspecției, 5 indicații la PAUT);
+- rândurile sunt aceleași pe câmpurile care contează: sudura (cod + `R`), rezultatul, data inspecției, nr. crt., indicațiile;
+- cel puțin un cititor s-a încheiat normal (unul oprit de gardă, cu aceleași rânduri, rămâne „sigur”, cu nota `cititor_oprit`).
+
+La nivel de buletin se mai cer: pagina de raport (metoda din titlu = tipul tabelului), toate paginile anexei (1..y), nr. crt. fără goluri (MT),
+rândul de final al tabelului („****”). Altfel: `ai_necesar`, cu motivul (listat în JSON, în raport și pe ecran).
+Observațiile citite diferit nu trimit pagina la AI: rândul se marchează de verificat.
+
+## 3. Două lucruri care nu se puteau face direct (fără migrare)
+
+- **Un PDF din dosar conține două buletine** (PAUT + MT). În ERP amprenta fișierului e unică pe proiect, deci același PDF nu poate fi
+  arhivat la ambele. Extractorul **împarte PDF-ul pe buletine** (paginile copiate întocmai cu PyMuPDF, fără re-scanare; ieșire deterministă)
+  și scrie în JSON amprenta fiecărei părți + amprenta PDF-ului original. MP-ul încarcă părțile. Alternativa (același fișier la două
+  buletine) ar cere o migrare → decizia chat-ului / a lui Răzvan.
+- **Indicații multiple în aceeași celulă** („231/740”: două defecte pe aceeași sudură). Câmpurile din ERP țin un singur număr:
+  extractorul mută valorile, întocmai, în observații („Indicații multiple: start 231/740; …”), marchează rândul de verificat și
+  păstrează celulele originale în JSON (`indicatii_document`). Stocarea lor separată ar cere o migrare.
+
+## 3b. Identitatea unui buletin: laborator + metodă + număr + data (cu anul)
+
+Laboratorul reia numerotarea rapoartelor în fiecare an: în dosarele Lot 1 aceleași numere apar pe tronsoane diferite, în fișiere diferite
+(228/229, 264/265, 266/267, 362/363, 411/412, 413/414, 415/416; PAUT 362 din T9 e din 01.10.2026, cel din T2 din 2025). Numărul singur NU
+e identitate. Unde se decide identitatea și cum se tratează anul (verificat 30.11.2026, PR „CTC S2 — corecturi”):
+
+| Unde | Cheia | Două rapoarte „362” din ani diferiți |
+|---|---|---|
+| Server, `sud_buletine_cheie_uq` (20270114a) | `(tronson_id, metoda, numar_cheie, data_buletin)`, doar neanulate și neforțate | **nu se ciocnesc**: data (cu anul) e în cheie; și tronsoanele diferă |
+| Server, `fn_sud_buletin_incarca` | aceeași cheie + amprenta PDF-ului unică pe proiect | nu se ciocnesc (23505 doar la aceeași metodă + număr + **dată** pe același tronson) |
+| Server, `fn_sud_buletin_confirma` | rândurile pe `buletin_id` | n/a |
+| Ecran, `planImport` (`cheieBuletin`) | `metodă|număr|data` — dublurile din JSON și de pe tronson | nu se ciocnesc |
+| Extractor, gruparea paginilor de anexă în buletine | **până la 1.1.0: doar numărul** → două anexe „362” consecutive în același PDF se lipeau într-un buletin cu `data_raport_nesigura`; **de la 1.1.0: număr + data din antetul anexei** | două buletine distincte |
+
+Laboratorul nu e în cheia serverului (`firma_citita` e informativ). Extractorul citește numele firmei de pe pagina de raport (forma
+„S.C. … S.R.L.”, fără firma noastră), îl acceptă doar dacă e confirmat, cuvânt întreg, în textul **ambilor** cititori (`laborator` în JSON,
+altfel `laborator_necitit` / `laborator_nesigur` în `info`), iar ecranul îl trimite în `p_firma`. Două laboratoare cu același număr, aceeași
+metodă și aceeași dată pe același tronson ar rămâne o singură cheie pe server (risc rezidual, teoretic; cere migrare dacă apare vreodată).
+Semnale informative noi pe pagina de raport: `an_neconfirmat_pe_pagina_de_raport` (pe lângă `numar_neconfirmat_…`).
+
+## 3c. Sufixul de remediere numerotată (`R2`, `R3`…) — tranzitoriu
+
+Exemplu real (T9, PAUT 362/2026): `GAZPET TR9 S438` respinsă → `S438R` respinsă → `S438R2` admisă. Regula (spec v1.3, D1): `R`, `R2`, `R3`…
+sunt remedieri succesive ale ACELEIAȘI suduri (cheia fără sufix), cu numărul remedierii păstrat; nu sudură nouă, nu indicativ necitit.
+Azi normalizatorul serverului (`fn_sud_cod_normalizeaza`, 20270114a; replica Python `cod_sudura.py`; ecranul prin `izoSudura.js` mod legacy)
+ia `R2` drept sufix de cod: `T9S438R2` ar deveni ALTĂ sudură, cu `refacuta = false`. Până la migrarea care învață regula (PR-BD separat,
+NEAPLICAT, cu `remediere` pe rând și revenire):
+- extractorul marchează rândul **eroare** `cod_remediere_numerotata` (pagina → `ai_necesar`, rândul rămâne în JSON cu `de_verificat`);
+- ecranul **blochează** buletinul la previzualizare (`remediereNumerotata`: marcajul extractorului SAU sufixul normalizat `R<cifră>`, deci și
+  un JSON cu marcajul șters), cu motivul afișat; nimic nu se încarcă cu identitate greșită;
+- replica normalizatorului rămâne identică cu SQL-ul (paritatea din `cazuri_cod_sql.json` nu se schimbă în PR-ul de cod).
+Același lucru e valabil pentru importul S1 (`src/lib/izoImportSuduriDosar.js`, PR #1229, alt lanț): `normalizeazaSudura(legacy)` ar crea
+sudura „T9S438R2” ca indicativ distinct; de aliniat după migrarea R2.
+
+## 4. Rularea extractorului
+
+```
+python scripts/ctc/ndt_import --tronson T1 --citiri <dir_citire_1> <dir_citire_2> ... \
+       --pdf-sursa <folderul cu PDF-urile originale> --iesire <folder de ieșire> --raport <raport.md>
+```
+
+- `--pdf-sursa` se citește doar (amprenta trebuie să fie cea citită de coadă, altfel PDF-ul nu se împarte).
+- `--iesire` primește JSON-ul și PDF-urile de încărcat; nu se scrie nimic în altă parte.
+- Teste: `python -m unittest discover -s scripts/ctc/ndt_import -p "test_*.py" -v` (PyMuPDF pentru testele de împărțire).
+- Paritatea codului de sudură cu serverul: `node scripts/pglite/test_ndt_import_cod_local.mjs` (funcția SQL reală în PGlite pe
+  `scripts/ctc/ndt_import/cazuri_cod_sql.json`; aceleași cazuri le verifică Python-ul și ecranul).
+
+### 4b. Un tronson nou (T2–T11): pașii, exact ca la T1
+
+Rulează DOAR pe serverul firmei (clona serviciului OCR `gazpet-erp-ocrlab\scripts`, interpretorul `env_mineru`); PDF-urile de pe NAS se
+citesc, nu se modifică. Ziua GPU-ul e al serviciului IZOMETRIE: planul e pe CPU, citirea propriu-zisă o face coada noaptea.
+
+1. **Planul** (CPU), câte un director de citire pe PDF, cu orientarea confirmată de om (la T1 toate paginile au ieșit 0°; se verifică pe
+   foaia de contact / `candidates` din `plan.json`): `ocr_local plan "<PDF>" --output <paw-data>\lot1\ctc\ndt_Tn\d<i> --orientari ori_<i>.json`
+   (`ori_<i>.json` = `{"1": 0, "2": 0, …}` pe toate paginile). Scripturile de referință de la T1: `claude-tasks\ndt_t1_plan.sh` (sonda de
+   orientare + `harta.txt` cu `<i>|<nume PDF>`) și `ndt_t1_coada.sh` (planul cu orientări + punerea în coadă).
+2. **Coada**: `ocr_local coada adauga <d1> <d2> … --cine ndt_Tn` → id-ul cozii; rularea de noapte (LightOn + MinerU) o organizează chat-ul;
+   starea se urmărește cu `ocr_local coada` (vezi `claude-tasks\astept_coada.sh`). Nu se trimit mai multe loturi în paralel (erori 500).
+3. **Extractorul**, pe toate directoarele tronsonului, cu PDF-urile sursă (ca să împartă PDF-urile cu două buletine):
+   `python scripts/ctc/ndt_import --tronson Tn --citiri <paw-data>\lot1\ctc\ndt_Tn\d1 … --pdf-sursa "<NAS>\TRONSON n\4. Sudură și NDT"
+   --iesire C:\Users\Public\paw-data\lot1\ctc\ndt_import_Tn --raport C:\Users\Public\paw-data\lot1\ctc\ndt_import_Tn\raport.md`
+   (`--pdf-sursa` doar citire; amprenta trebuie să fie cea din `plan.json`, altfel PDF-ul nu se împarte).
+4. **Controlul** înainte de ecran: `raport.md` (buletine, stări, motivele AI, verificarea PA-UT ↔ PM pe tronson, `info` cu
+   `laborator_*` / `an_neconfirmat_*`), apoi JSON-ul + PDF-urile din `--iesire` ajung la MP (ecranul nu citește de pe server).
+
+De semnalat pe T2–T11 (constatările din 30.11.2026, `paw-data\lot1\ctc\I_carte_tehnica_ok_nas_30.11.md`):
+- **Dubluri de fișier** (T6 „PAUT 268 si MT 269” + „(1)”, T11 „PAUT 148 si MT 149” + „(1)”): dacă amprentele sunt identice, al doilea
+  director de citire e inutil (în ERP amprenta e unică pe proiect; ecranul îl arată „deja încărcat”); dacă diferă (scan refăcut), ambele
+  dau aceleași metodă + număr + dată → al doilea e blocat de cheia tronsonului (`buletin_deja_incarcat`), iar omul alege varianta bună
+  (încărcarea forțată, cu motiv, rămâne manuală). Recomandare: compari `sha256` înainte de plan și pui în coadă un singur exemplar.
+- **T4 cu rapoarte în alt format** (FO-ERD.56 MT / FO-ERD.59 VT, alt laborator): extractorul recunoaște doar anexele „Annex no. … to
+  Report no. N / zz.ll.aaaa” și tabelele PAUT (5 indicații) / MT (nr. crt.). Un PDF fără astfel de anexe iese cu `probleme: nicio_anexa`
+  și fără buletine (nu se încarcă nimic greșit); metoda VT nu are tabel cunoscut. Acelea se încarcă manual, pe fluxul existent, sau
+  extractorul primește un cititor nou pentru formatul FO-ERD după ce vedem paginile (de pus în coadă oricum, ca să avem textele).
+- **Remedieri numerotate** (T9 S438R2): buletinul iese `ai_necesar` cu `cod_remediere_numerotata` și e blocat în ecran până la migrarea R2 (§3c).
+- **Același număr pe tronsoane diferite / ani diferiți** (§3b): nu se ciocnesc; se verifică doar că `data` din JSON are anul potrivit
+  (`an_neconfirmat_pe_pagina_de_raport` în `info` = de uitat pe PDF).
+
+## 5. Formatul JSON (`gazpet-ndt-import-dosar`, versiunea 1)
+
+`{ format, versiune, extractor, generat_la, tronson: {cod, nr}, fisiere: [ { nume, sha256, pagini, probleme[], verificare_paut_pm,
+buletine: [ { metoda (PA-UT / PM), metoda_document (PAUT / MT), numar, data, laborator (de la extractorul 1.1.0; null = necitit / nesigur),
+pagini[], pagini_anexa[], stare, motive[], info[], nr_randuri_tiparit, randuri[], incerte[], pagini_stare[],
+pdf: {nume, sha256, octeti, pagini, impartit} } ] } ], verificare_tronson, rezumat }`. Identitatea buletinului: §3b.
+
+Rândul: `cod_raw` (textul din document, cu spațiile strânse), `cod` (forma serverului, ex. `T1S148`, din replica lui `fn_sud_cod_normalizeaza`),
+`refacuta`, `rezultat` (acceptat / respins), `data_inspectie` (AAAA-LL-ZZ), `start_mm` … `adancime_mm`, `observatii`, `nr_crt`, `pagina`, `de_verificat[]`.
+Ecranul validează strict forma și recalculează codul cu normalizarea lui; o diferență blochează buletinul.
+
+JSON-ul nu conține texte din paginile de raport (nume, semnături, certificate): doar numere de buletin, metode, coduri de sudură, rezultate, date.
+
+## 6. Limite
+
+- Ecranul nu citește nimic de pe server-ul de fișiere: MP-ul primește JSON-ul și PDF-urile din folderul de ieșire al extractorului.
+- O ciornă încărcată anterior manual (fără citire locală) primește precompletarea doar cât timp JSON-ul e ales în panoul de import.
+- Verificarea PA-UT ↔ PM a extractorului e informativă (raport); pe ecran rulează verificările existente (§23) la fiecare confirmare.

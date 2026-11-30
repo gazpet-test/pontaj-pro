@@ -8,11 +8,14 @@
 //   • Export Excel (xlsx-js-style) + PDF (html2canvas + jsPDF) cu semnături
 //   • Sub-filtru Pneumatic | Hidraulic
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { calcProbe, pretPropusProba, PRAG_MINIM_PROBA_LEI, etichetaDiametru } from './utils/probeCalc.js'
 import { CONTACT_COLOANE, CONTACT_MAX, ETICHETE as ETICHETE_CONTACT, stareContactDinSonda, lipsaColoaneContact, avertismentTelefon, avertismentEmail,
   depasireLungime, contactPayload, randuriContactExport, esc } from './probeOfertaContact.js'
+import { MAX_TRONSOANE, ETICHETA_MAX, RPC_SALVEAZA, agregaTronsoane, defalcareProba, tronsoaneLaDeschidere, lipsaMigrareTronsoane,
+  rezultatNecunoscut, tronsoanePentruRpc, mesajEroareSalvare, antetOferta, conflictVersiune, MESAJ_CONFLICT, versiuneCitita } from './probeOfertaTronsoane.js'
+import { paginareKeyset } from './hrDeciziiUtil.js'
 import OfertareLicitatiiTab from './OfertareLicitatii.jsx'
 import OfertareBiblioteca from './OfertareBiblioteca.jsx'
 
@@ -225,20 +228,74 @@ function OferteProbeTab() {
     })()
   }, [])
 
+  // TKT-2026-0349: tronsoanele ofertelor (probe_oferta_tronsoane, migrarea 20270118a). Lipsă tabel = toate ofertele au un tronson (ca azi);
+  // altă eroare = avertisment vizibil (L18), lista rămâne cu primul tronson. Citire pe pagini (keyset pe id, L23: plafonul de 1000 rânduri).
+  const [tronsPeOferta, setTronsPeOferta] = useState({})
+  const [eroareTronsoane, setEroareTronsoane] = useState(null)
+  const genLista = useRef(0)   // r3 (L24): două încărcări suprapuse → se aplică doar ultima pornită
   const load = async () => {
+    const gen = ++genLista.current
     setLoading(true)
     const { data } = await supabase.from('probe_oferte')
       .select('*, probe_calcule(tip_fluid, lungime_m, presiune_bar, durata_total_h, probe_diametre(dn_label))')
       .order('created_at', { ascending: false })
+    let peOferta = {}, eroare = null
+    try {
+      const randuri = await paginareKeyset((ultim, pas) => {
+        let q = supabase.from('probe_oferta_tronsoane')
+          .select('id, oferta_id, ordine, probe_calcule(tip_fluid, lungime_m, presiune_bar, probe_diametre(dn_label))').order('id').limit(pas)
+        if (ultim != null) q = q.gt('id', ultim)
+        return q
+      })
+      for (const r of randuri) (peOferta[r.oferta_id] ||= []).push(r)
+      for (const k of Object.keys(peOferta)) peOferta[k].sort((a, b) => a.ordine - b.ordine)
+    } catch (e) {
+      if (!lipsaMigrareTronsoane(e)) eroare = 'Tronsoanele ofertelor nu s-au putut citi (' + (e?.message || 'eroare') + '); lista arată doar primul tronson.'
+      peOferta = {}
+    }
+    if (gen !== genLista.current) return data || []
     setOferte(data || [])
+    setTronsPeOferta(peOferta)
+    setEroareTronsoane(eroare)
     setLoading(false)
+    return data || []
   }
   useEffect(() => { load() }, [])
 
+  // r2 (review TKT-2026-0349 P1): după un conflict de versiune (40001) fereastra se redeschide pe rândul PROASPĂT al ofertei (antet + versiune),
+  //   montată din nou (cheia `deschideri`), deci tronsoanele se recitesc și modificările vechi nu rămân în formular.
+  const [deschideri, setDeschideri] = useState(0)
+  // r3 (review TKT-2026-0349 P2, L24): generația ferestrei. Crește la ORICE deschidere / închidere / remontare a ferestrei și la ieșirea din tab.
+  //   Un răspuns întârziat (reîncărcarea, salvarea unei ferestre închise între timp) se aplică doar în generația în care a pornit; altfel NU
+  //   atinge nimic: nici cheia ferestrei (`deschideri`), nici oferta deschisă, nici lista, nici mesajele. Doar id-ul nu ajunge (A → închis → A).
+  //   Excepție voită: eroarea de salvare a unei ferestre închise (onError) rămâne afișată, ca omul să afle că oferta aceea NU s-a salvat.
+  const genFereastra = useRef(0)
+  useEffect(() => () => { genFereastra.current++ }, [])
+  const deschideFereastra = o => { genFereastra.current++; setEditOferta(o) }
+  const inchideFereastra = () => deschideFereastra(null)
+  // callback-urile date ferestrei poartă generația din momentul randării ei: apelate după închidere / altă ofertă = ignorate
+  //   (`laVechi`: ce se face totuși — salvarea unei ferestre închise doar reîmprospătează lista, fără să atingă fereastra deschisă acum)
+  const legatDeFereastra = (fn, laVechi) => { const gen = genFereastra.current; return (...a) => gen === genFereastra.current ? fn(...a) : laVechi?.() }
+  const reincarcaOferta = async id => {
+    const gen = genFereastra.current
+    const { data, error } = await supabase.from('probe_oferte')
+      .select('*, probe_calcule(tip_fluid, lungime_m, presiune_bar, durata_total_h, probe_diametre(dn_label))').eq('id', id).maybeSingle()
+    if (gen !== genFereastra.current) return   // fereastra s-a închis / s-a deschis altă ofertă între timp: rezultatul vechi nu se aplică
+    if (error) { inchideFereastra(); load(); return showToast('Oferta nu s-a putut reîncărca: ' + error.message, 'err') }
+    if (!data) { inchideFereastra(); load(); return showToast('Oferta nu mai există (ștearsă între timp).', 'err') }
+    load()
+    genFereastra.current++
+    setDeschideri(n => n + 1)
+    setEditOferta(data)
+    showToast('Oferta a fost reîncărcată (varianta actuală).')
+  }
+
   const ofFiltered = useMemo(() => {
     if (filtruFluid === 'toate') return oferte
-    return oferte.filter(o => o.probe_calcule?.tip_fluid === filtruFluid)
-  }, [oferte, filtruFluid])
+    // o ofertă cu mai multe tronsoane apare la fiecare fluid pe care îl are
+    return oferte.filter(o => o.probe_calcule?.tip_fluid === filtruFluid
+      || (tronsPeOferta[o.id] || []).some(t => t.probe_calcule?.tip_fluid === filtruFluid))
+  }, [oferte, filtruFluid, tronsPeOferta])
 
   const canWrite = profile?.is_owner || profile?.can_manage_contracts
 
@@ -262,11 +319,12 @@ function OferteProbeTab() {
           ))}
         </div>
         {canWrite && (
-          <button onClick={() => setEditOferta({})} style={{...S.btnP}}>＋ Ofertă nouă</button>
+          <button onClick={() => deschideFereastra({})} style={{...S.btnP}}>＋ Ofertă nouă</button>
         )}
       </div>
 
       {loading && <div style={{ padding: 40, textAlign: 'center', color: G.muted }}>Se încarcă...</div>}
+      {!loading && eroareTronsoane && <div style={{ padding: '8px 12px', marginBottom: 10, borderRadius: 8, background: G.orange + '18', color: G.orange, fontSize: 12 }}>⚠️ {eroareTronsoane}</div>}
 
       {!loading && !ofFiltered.length && (
         <div style={{ padding: 50, textAlign: 'center', background: G.surface, borderRadius: 12, border: `1px dashed ${G.border}` }}>
@@ -284,6 +342,7 @@ function OferteProbeTab() {
           {ofFiltered.map((o, i) => {
             const si = OFERTA_STATUS[o.status] || OFERTA_STATUS.draft
             const calc = o.probe_calcule
+            const trs = tronsPeOferta[o.id] || []
             return (
               <div key={o.id} style={{ display:'grid', gridTemplateColumns:'auto 1fr 160px 130px 120px 90px', gap:12, alignItems:'center', padding:'11px 16px', borderBottom: i<ofFiltered.length-1?`1px solid ${G.border}`:'none', fontSize:12.5, background: i%2?G.bg+'44':'transparent' }}>
                 <span style={{fontSize:16}}>{calc?.tip_fluid==='apa'?'💧':'💨'}</span>
@@ -292,14 +351,17 @@ function OferteProbeTab() {
                   <div style={{fontSize:11, color:G.muted}}>{o.client||'—'}{o.localitate?` · ${o.localitate}`:''}</div>
                 </div>
                 <span style={{fontSize:11.5, color:G.muted}}>
-                  {calc?.probe_diametre?.dn_label||'—'} · {fmtLei(calc?.lungime_m)}m · {fmtLei(calc?.presiune_bar)} bar
+                  {trs.length > 1
+                    ? <>{trs.length} tronsoane · {fmtLei(trs.reduce((s, t) => s + (Number(t.probe_calcule?.lungime_m) || 0), 0))}m
+                        <div style={{fontSize:10.5, color:G.dim}}>{trs.map(t => `${t.probe_calcule?.probe_diametre?.dn_label||'?'}/${fmtLei(t.probe_calcule?.presiune_bar)} bar`).join(' · ')}</div></>
+                    : <>{calc?.probe_diametre?.dn_label||'—'} · {fmtLei(calc?.lungime_m)}m · {fmtLei(calc?.presiune_bar)} bar</>}
                 </span>
                 <div>
                   <div style={{fontWeight:800, color:G.green}}>{fmtLei(o.total_lei * (1+TVA_OFERTA/100))} lei</div>
                   <div style={{fontSize:10, color:G.dim}}>fără TVA: {fmtLei(o.total_lei)}</div>
                 </div>
                 <span style={{display:'inline-flex', alignItems:'center', gap:5, color:si.color, fontWeight:700, fontSize:12}}>{si.icon} {si.label}</span>
-                <button onClick={()=>setEditOferta(o)} style={{...S.btnS, padding:'5px 10px', fontSize:11}}>Deschide</button>
+                <button onClick={()=>deschideFereastra(o)} style={{...S.btnS, padding:'5px 10px', fontSize:11}}>Deschide</button>
               </div>
             )
           })}
@@ -307,9 +369,10 @@ function OferteProbeTab() {
       )}
 
       {editOferta && (
-        <OfertaModal oferta={editOferta} profile={profile}
-          onClose={()=>setEditOferta(null)}
-          onSaved={()=>{ setEditOferta(null); load(); showToast('✓ Ofertă salvată') }}
+        <OfertaModal key={`${editOferta.id ?? 'nou'}:${deschideri}`} oferta={editOferta} profile={profile}
+          onClose={legatDeFereastra(inchideFereastra)}
+          onReincarca={editOferta.id ? legatDeFereastra(() => reincarcaOferta(editOferta.id)) : undefined}
+          onSaved={legatDeFereastra(()=>{ inchideFereastra(); load(); showToast('✓ Ofertă salvată') }, () => load())}
           onError={e=>showToast(e,'err')} />
       )}
     </>
@@ -317,9 +380,18 @@ function OferteProbeTab() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// MODAL OFERTĂ — selectare calcul + costuri + total + export
+// MODAL OFERTĂ — tronsoane (fiecare cu calculul lui) + costuri + total + export
+// TKT-2026-0349 (varianta A, 28.11.2026): o ofertă poate avea mai multe tronsoane cu setări diferite (ex. 10″ la 36 bar + 12″ la 48 bar).
+//   Regula de preț (src/probeOfertaTronsoane.js): transport, stat la dispoziție, pistonare / uscare / calibrare O DATĂ; proba pe fiecare tronson;
+//   pragul minim pe totalul probelor; discountul ca azi. O ofertă cu UN tronson se comportă și se exportă exact ca înainte.
+//   Salvarea: RPC-ul atomic fn_probe_oferta_salveaza (20270118a); fără migrare (PGRST202) = calea de azi, doar pentru un tronson.
 // ════════════════════════════════════════════════════════════════
-function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
+// coloanele calculului (lista „Din calcul salvat” și embed-ul tronsoanelor — aceleași)
+const CALC_SELECT = 'id, tip_fluid, lungime_m, presiune_bar, v_conducta_mc, durata_proba_h, durata_pistonare_h, durata_total_h, consum_motorina_l, proiect_id, config_id, probe_diametre(dn_label), probe_configuratii!config_id(denumire, tarif_lei_h, tarif_lei_mc, categorie_transport), executie_proiecte(cod_intern, nume)'
+let cheieTronson = 0
+const tronsonNou = (sursa = 'nou') => ({ cheie: ++cheieTronson, sursa, calc_id: '', calc: null, ci: { tipFluid:'aer', dnId:'', lungime:'', presiune:'', configId:'' }, eticheta: '', blocat: false })
+
+export function OfertaModal({ oferta, profile, onClose, onSaved, onError, onReincarca }) {
   const isNew = !oferta.id
   const [calcule, setCalcule] = useState([])
   const [diametre, setDiametre] = useState([])
@@ -328,15 +400,17 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
   const [busy, setBusy] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [showTarife, setShowTarife] = useState(false)
-  // Sursa calculului: 'nou' = calcul inline (fără proiect, pentru ofertare) | 'salvat' = dintr-un calcul existent
-  const [sursaCalc, setSursaCalc] = useState(isNew ? 'nou' : 'salvat')
-
-  // Calcul inline (fără proiect — fază comercială)
-  const [ci, setCi] = useState({ tipFluid:'aer', dnId:'', lungime:'', presiune:'', configId:'' })
-  const setCiK = (k,v) => setCi(p => ({...p,[k]:v}))
+  // Tronsoanele: sursa 'nou' = calcul în fereastră (fără proiect, pentru ofertare) | 'salvat' = un calcul existent. Ofertă nouă = un tronson nou, ca azi.
+  const [tronsoane, setTronsoane] = useState(() => isNew ? [tronsonNou('nou')] : [])
+  // 'se_verifica' | 'da' (tabelul tronsoanelor există) | 'nu' (migrarea 20270118a neaplicată: un tronson, salvarea de azi) | 'eroare'
+  const [stareTrons, setStareTrons] = useState('se_verifica')
+  const [problemaTrons, setProblemaTrons] = useState(null)   // text = oferta nu se salvează / exportă din fereastră (L18)
+  const [necunoscut, setNecunoscut] = useState(false)         // L05: rezultat necunoscut → nicio a doua salvare din aceeași fereastră
+  const [conflict, setConflict] = useState(false)             // r2: 40001 (oferta schimbată între timp) → doar „Reîncarcă oferta”
+  const setTrons = (cheie, fn) => setTronsoane(ts => ts.map(t => t.cheie === cheie ? { ...t, ...fn(t) } : t))
+  const setCiK = (cheie, k, v) => setTrons(cheie, t => ({ ci: { ...t.ci, [k]: v } }))
 
   const [f, setF] = useState({
-    calc_id: oferta.calc_id || '',
     nr_oferta: oferta.nr_oferta || '',
     data_oferta: oferta.data_oferta || new Date().toISOString().slice(0,10),
     client: oferta.client || '',
@@ -365,15 +439,16 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
 
   useEffect(() => {
     (async () => {
-      const [cRes, dRes, cfgRes, ttRes, contactRes] = await Promise.all([
-        supabase.from('probe_calcule')
-          .select('id, tip_fluid, lungime_m, presiune_bar, v_conducta_mc, durata_proba_h, durata_pistonare_h, durata_total_h, consum_motorina_l, proiect_id, config_id, probe_diametre(dn_label), probe_configuratii!config_id(denumire, tarif_lei_h, tarif_lei_mc, categorie_transport), executie_proiecte(cod_intern, nume)')
-          .order('created_at', { ascending: false }).limit(100),
+      const [cRes, dRes, cfgRes, ttRes, contactRes, trRes] = await Promise.all([
+        supabase.from('probe_calcule').select(CALC_SELECT).order('created_at', { ascending: false }).limit(100),
         supabase.from('probe_diametre').select('*').eq('activ', true).order('ordine'),
         supabase.from('probe_configuratii').select('*').eq('activ', true).order('id'),
         supabase.from('probe_transport_tarife').select('*'),
         // TKT-2026-0374: sondă — există coloanele de contact (migrarea 20261215b)?
         supabase.from('probe_oferte').select(CONTACT_COLOANE.join(', ')).limit(1),
+        // TKT-2026-0349: tronsoanele ofertei (ofertă nouă: doar sonda tabelului)
+        isNew ? supabase.from('probe_oferta_tronsoane').select('id').limit(1)
+          : supabase.from('probe_oferta_tronsoane').select(`oferta_id, calc_id, ordine, eticheta, probe_calcule(${CALC_SELECT})`).eq('oferta_id', oferta.id).order('ordine'),
       ])
       setContactStare(stareContactDinSonda(contactRes))
       // TKT-2026-0330: probe_calcule are două FK spre probe_configuratii (config_id + config_real_id) — fără !config_id
@@ -383,6 +458,38 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
       setDiametre(dRes.data || [])
       setConfigs(cfgRes.data || [])
       setTransportTarife(ttRes.data || [])
+      // tronsoanele: lipsă tabel = oferta are un singur tronson (calc_id-ul ei), ca azi; altă eroare = oferta nu se salvează din fereastră
+      let lista = null
+      if (trRes.error) {
+        if (lipsaMigrareTronsoane(trRes.error)) {
+          setStareTrons('nu')
+          if (!isNew) lista = tronsoaneLaDeschidere(oferta, []).tronsoane
+        } else {
+          setStareTrons('eroare')
+          if (!isNew) setProblemaTrons('Tronsoanele ofertei nu s-au putut citi (' + trRes.error.message + '). Închideți și redeschideți oferta.')
+        }
+      } else {
+        setStareTrons('da')
+        if (!isNew) {
+          const r = tronsoaneLaDeschidere(oferta, trRes.data)
+          if (r.problema) setProblemaTrons(r.problema)
+          else lista = r.tronsoane
+        }
+      }
+      if (lista) {
+        // calculul unei oferte vechi poate lipsi din ultimele 100 (lista de mai sus): se citește separat, după id
+        const lipsa = lista.filter(t => !t.calc && !(cRes.data || []).some(c => Number(c.id) === t.calc_id)).map(t => t.calc_id)
+        let extra = []
+        if (lipsa.length) {
+          const x = await supabase.from('probe_calcule').select(CALC_SELECT).in('id', lipsa)
+          if (x.error) onError('Calculul ofertei nu s-a încărcat: ' + x.error.message)
+          extra = x.data || []
+        }
+        setTronsoane(lista.length
+          ? lista.map(t => ({ ...tronsonNou('salvat'), calc_id: String(t.calc_id), eticheta: t.eticheta || '', blocat: true,
+              calc: t.calc || extra.find(c => Number(c.id) === t.calc_id) || null }))
+          : [tronsonNou('salvat')])
+      }
     })()
   }, [])
 
@@ -395,89 +502,79 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
     return Number(km) * Number(t.tarif_lei_km) * (t.dus_intors ? 2 : 1)
   }
 
-  // ─── Calcul inline live ───
-  const ciDn = diametre.find(d => String(d.id) === String(ci.dnId))
-  const ciCfg = configs.find(c => String(c.id) === String(ci.configId))
-  const ciConfigFiltrate = useMemo(() => {
-    const P = Number(ci.presiune)||0
-    return configs.filter(c => c.tip_fluid === ci.tipFluid && (P===0 || Number(c.presiune_max_bar) >= P))
-  }, [configs, ci.tipFluid, ci.presiune])
-  const ciRez = useMemo(() => {
-    if (!ciDn || !ci.lungime || !ci.presiune || !ciCfg) return null
-    return calcProbe({ dn: ciDn, lungime_m: ci.lungime, presiune_bar: ci.presiune, cfg: ciCfg })
-  }, [ciDn, ci.lungime, ci.presiune, ciCfg])
-
   // Referința LMF (etalon de preț) pentru prețul propus spre ofertare
   const refLMF = useMemo(() => configs.find(c => c.cod === 'LMF100') || configs.find(c => String(c.id) === '1') || null, [configs])
 
-  // calc folosit (din salvat SAU obiect virtual din inline pentru afișaj/export)
-  const calcSalvat = calcule.find(c => String(c.id) === String(f.calc_id))
-  const calc = sursaCalc === 'salvat' ? calcSalvat : (ciRez ? {
-    tip_fluid: ci.tipFluid, lungime_m: Number(ci.lungime), presiune_bar: Number(ci.presiune),
-    v_conducta_mc: ciRez.v_conducta_mc, durata_total_h: ciRez.durata_total_h, consum_motorina_l: ciRez.consum_motorina_l,
-    probe_diametre: { dn_label: ciDn?.dn_label }, probe_configuratii: { denumire: ciCfg?.denumire },
-  } : null)
-
-  // Pre-completare costuri din calcul salvat
-  const prefillFromCalc = (c) => {
-    if (!c) return
-    const cat = c.probe_configuratii?.categorie_transport
-    const transp = calcTransport(cat, f.distanta_km)
-    if (c.tip_fluid === 'aer') {
-      const cfgFull = configs.find(x => String(x.id) === String(c.config_id))
-      const tarif = parseFloat(c.probe_configuratii?.tarif_lei_h || 0)
-      const pist = parseFloat(c.durata_pistonare_h||0) * tarif
-      const pp = pretPropusProba({ v_conducta_mc: c.v_conducta_mc, presiune_bar: c.presiune_bar, ref: refLMF, spor_pct: cfgFull?.spor_pct })
-      const proba = pp.aplicabil ? pp.pret_final : parseFloat(c.durata_proba_h||0) * tarif
-      setF(p => ({ ...p, transport_lei:+transp.toFixed(2), pistonare_lei:+pist.toFixed(2), uscare_lei:+pist.toFixed(2), calibrare_lei:+pist.toFixed(2), proba_lei:+proba.toFixed(2) }))
-    } else {
-      const pu = parseFloat(c.probe_configuratii?.tarif_lei_mc || 0)
-      const vMc = parseFloat(c.v_conducta_mc||0)
-      setF(p => ({ ...p, transport_lei:+transp.toFixed(2), proba_lei:+(vMc*pu).toFixed(2), pistonare_lei:0, uscare_lei:0, calibrare_lei:0 }))
+  // Un tronson, derivat: calculul (live pentru „nou”, salvat altfel), obiectul pentru afișaj / export și intrările prețului (aceleași surse ca azi:
+  //   tariful și categoria de transport din configurația calculului, sporul din lista configurațiilor active)
+  const deriva = t => {
+    if (t.sursa === 'nou') {
+      const ci = t.ci
+      const dn = diametre.find(d => String(d.id) === String(ci.dnId))
+      const cfg = configs.find(c => String(c.id) === String(ci.configId))
+      const P = Number(ci.presiune)||0
+      const cfgFiltrate = configs.filter(c => c.tip_fluid === ci.tipFluid && (P===0 || Number(c.presiune_max_bar) >= P))
+      const rez = (dn && ci.lungime && ci.presiune && cfg) ? calcProbe({ dn, lungime_m: ci.lungime, presiune_bar: ci.presiune, cfg }) : null
+      const calc = rez ? {
+        tip_fluid: ci.tipFluid, lungime_m: Number(ci.lungime), presiune_bar: Number(ci.presiune),
+        v_conducta_mc: rez.v_conducta_mc, durata_total_h: rez.durata_total_h, consum_motorina_l: rez.consum_motorina_l,
+        probe_diametre: { dn_label: dn?.dn_label }, probe_configuratii: { denumire: cfg?.denumire },
+      } : null
+      const pret = rez ? { tip_fluid: ci.tipFluid, v_conducta_mc: rez.v_conducta_mc, presiune_bar: P, durata_proba_h: rez.durata_proba_h,
+        durata_pistonare_h: rez.durata_pistonare_h, tarif_lei_h: cfg.tarif_lei_h, tarif_lei_mc: cfg.tarif_lei_mc, spor_pct: cfg.spor_pct,
+        categorie_transport: cfg.categorie_transport } : null
+      const lipsa = [!dn && 'diametru', !ci.lungime && 'lungime', !ci.presiune && 'presiune',
+        !cfg && (cfgFiltrate.length ? 'configurație' : 'configurație (niciuna nu suportă fluidul/presiunea aleasă)')].filter(Boolean)
+      return { t, dn, cfg, cfgFiltrate, rez, calc, pret, lipsa, categorie: cfg?.categorie_transport }
     }
+    const c = t.calc || calcule.find(x => String(x.id) === String(t.calc_id)) || null
+    const cfgFull = c ? configs.find(x => String(x.id) === String(c.config_id)) : null
+    const pret = c ? { tip_fluid: c.tip_fluid, v_conducta_mc: c.v_conducta_mc, presiune_bar: c.presiune_bar, durata_proba_h: c.durata_proba_h,
+      durata_pistonare_h: c.durata_pistonare_h, tarif_lei_h: c.probe_configuratii?.tarif_lei_h, tarif_lei_mc: c.probe_configuratii?.tarif_lei_mc,
+      spor_pct: cfgFull?.spor_pct, categorie_transport: c.probe_configuratii?.categorie_transport } : null
+    return { t, calc: c, pret, lipsa: c ? [] : ['calculul salvat'], categorie: c?.probe_configuratii?.categorie_transport }
   }
-  const onSelectCalc = (id) => {
-    setK('calc_id', id)
-    const c = calcule.find(x => String(x.id) === String(id))
-    if (c && isNew) prefillFromCalc(c)
-  }
+  const derivate = useMemo(() => tronsoane.map(deriva), [tronsoane, diametre, configs, calcule])
+  const multi = derivate.length > 1
+  const complete = derivate.length > 0 && derivate.every(d => d.pret && d.calc)
+  const agregheaza = lista => agregaTronsoane(lista.map(d => d.pret), { refLMF, transportPeCategorie: cat => calcTransport(cat, f.distanta_km) })
+  const agregat = useMemo(() => complete ? agregheaza(derivate) : null, [derivate, complete, refLMF, transportTarife, f.distanta_km])
 
-  // Pre-completare costuri din calcul INLINE (durată × tarif config + transport categorie)
-  const prefillFromInline = () => {
-    if (!ciRez || !ciCfg) return
-    const transp = calcTransport(ciCfg.categorie_transport, f.distanta_km)
-    if (ci.tipFluid === 'aer') {
-      const tarif = parseFloat(ciCfg.tarif_lei_h || 0)
-      const pist = (ciRez.durata_pistonare_h||0) * tarif
-      const pp = pretPropusProba({ v_conducta_mc: ciRez.v_conducta_mc, presiune_bar: ci.presiune, ref: refLMF, spor_pct: ciCfg.spor_pct })
-      const proba = pp.aplicabil ? pp.pret_final : (ciRez.durata_proba_h||0) * tarif
-      setF(p => ({ ...p, transport_lei:+transp.toFixed(2), pistonare_lei:+pist.toFixed(2), uscare_lei:+pist.toFixed(2), calibrare_lei:+pist.toFixed(2), proba_lei:+proba.toFixed(2) }))
-    } else {
-      const pu = parseFloat(ciCfg.tarif_lei_mc || 0)
-      setF(p => ({ ...p, transport_lei:+transp.toFixed(2), proba_lei:+((ciRez.v_conducta_mc||0)*pu).toFixed(2), pistonare_lei:0, uscare_lei:0, calibrare_lei:0 }))
-    }
+  // Pre-completarea costurilor din tronsoane (regula 1; un tronson = exact valorile de azi)
+  const aplicaPrefill = lista => {
+    const a = agregheaza(lista)
+    setF(p => ({ ...p, transport_lei: a.transport_lei, pistonare_lei: a.pistonare_lei, uscare_lei: a.uscare_lei, calibrare_lei: a.calibrare_lei, proba_lei: a.proba_lei }))
   }
+  const prefill = () => {
+    if (!complete) return onError('Completați întâi toate tronsoanele (diametru, lungime, presiune, configurație sau calculul salvat).')
+    aplicaPrefill(derivate)
+  }
+  const onSelectCalc = (cheie, id) => {
+    const noi = tronsoane.map(t => t.cheie === cheie ? { ...t, calc_id: id, calc: null } : t)
+    setTronsoane(noi)
+    if (isNew) { const d = noi.map(deriva); if (d.every(x => x.pret)) aplicaPrefill(d) }
+  }
+  const adaugaTronson = () => setTronsoane(ts => ts.length >= MAX_TRONSOANE ? ts : [...ts, tronsonNou('nou')])
+  const scoateTronson = cheie => setTronsoane(ts => ts.length > 1 ? ts.filter(t => t.cheie !== cheie) : ts)
+  const potAdauga = stareTrons === 'da' && !problemaTrons && tronsoane.length < MAX_TRONSOANE
 
   const discountProba = useMemo(() => (parseFloat(f.proba_lei)||0) * (parseFloat(f.discount_pct)||0) / 100, [f.proba_lei, f.discount_pct])
 
-  // Preț propus spre ofertare — unificat (calcul nou SAU salvat), pentru badge + buton „folosește"
+  // Preț propus spre ofertare: un tronson = badge-ul de azi; mai multe = suma probelor (fără prag pe tronson) + pragul o dată pe total
   const pretPropusActiv = useMemo(() => {
-    let v_mc, P, cfgFull
-    if (sursaCalc === 'nou') {
-      if (!ciRez || ci.tipFluid !== 'aer') return null
-      v_mc = ciRez.v_conducta_mc; P = Number(ci.presiune)||0; cfgFull = ciCfg
-    } else {
-      const c = calcSalvat
-      if (!c || c.tip_fluid !== 'aer') return null
-      v_mc = c.v_conducta_mc; P = Number(c.presiune_bar)||0
-      cfgFull = configs.find(x => String(x.id) === String(c.config_id))
+    if (derivate.length === 1) {
+      if (!refLMF) return null
+      const p = derivate[0].pret
+      if (!p || p.tip_fluid !== 'aer') return null
+      const pp = pretPropusProba({ v_conducta_mc: p.v_conducta_mc, presiune_bar: Number(p.presiune_bar)||0, ref: refLMF, spor_pct: p.spor_pct })
+      return { ...pp, spor: Number(p.spor_pct)||0, valoare: pp.pret_final, multi: false }
     }
-    if (!refLMF) return null
-    const pp = pretPropusProba({ v_conducta_mc: v_mc, presiune_bar: P, ref: refLMF, spor_pct: cfgFull?.spor_pct })
-    return { ...pp, spor: Number(cfgFull?.spor_pct)||0 }
-  }, [sursaCalc, ciRez, ci.tipFluid, ci.presiune, ciCfg, calcSalvat, refLMF, configs])
+    // r2: la mai multe tronsoane pragul pe total se aplică și fără referință (apă / durată × tarif) → propunerea apare și atunci
+    if (!agregat || !(agregat.are_referinta || agregat.prag_aplicat)) return null
+    return { aplicabil: true, multi: true, valoare: agregat.proba_lei, sub_prag: agregat.prag_aplicat, suma: agregat.suma_probe, randuri: agregat.randuri }
+  }, [derivate, agregat, refLMF])
   const folosestePretPropus = () => {
-    if (pretPropusActiv?.aplicabil) setK('proba_lei', +pretPropusActiv.pret_final.toFixed(2))
+    if (pretPropusActiv?.aplicabil) setK('proba_lei', +pretPropusActiv.valoare.toFixed(2))
   }
   const totalFaraTva = useMemo(() => {
     let t = 0
@@ -514,56 +611,84 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
   }
 
   const save = async () => {
+    if (necunoscut || conflict) return
     setBusy(true)
     try {
-      // 1. Determinăm calc_id: salvat existent SAU salvăm calculul inline (proiect_id NULL = calcul de ofertă)
-      let calcId = f.calc_id
-      if (sursaCalc === 'nou') {
-        if (!ciRez) { setBusy(false); return onError('Completează calculul (diametru, lungime, presiune, configurație)') }
-        const { data: cNew, error: cErr } = await supabase.from('probe_calcule').insert({
-          proiect_id: null, tronson_id: null, tip_fluid: ci.tipFluid,
-          dn_id: Number(ci.dnId), lungime_m: Number(ci.lungime), presiune_bar: Number(ci.presiune),
-          config_id: Number(ci.configId),
-          v_conducta_mc: ciRez.v_conducta_mc, v_la_presiune_mc: ciRez.v_la_presiune_mc,
-          durata_proba_h: ciRez.durata_proba_h, durata_pistonare_h: ciRez.durata_pistonare_h,
-          durata_total_h: ciRez.durata_total_h, consum_motorina_l: ciRez.consum_motorina_l,
-          timp_umplere_h: ciRez.timp_umplere_h||null, timp_presurizare_h: ciRez.timp_presurizare_h||null,
-          valoare_lei: ciRez.valoare_lei||null, status: 'planificata', created_by: profile?.id||null,
-        }).select('id').single()
-        if (cErr) { setBusy(false); return onError('Eroare calcul: ' + cErr.message) }
-        calcId = cNew.id
+      if (problemaTrons) { setBusy(false); return onError(problemaTrons) }
+      // 1. fiecare tronson are calculul (mesajele de azi; la mai multe tronsoane, cu numărul tronsonului)
+      if (!derivate.length) { setBusy(false); return onError('Selectează sau creează un calcul de probă') }
+      for (let i = 0; i < derivate.length; i++) {
+        const d = derivate[i], pre = multi ? `Tronsonul ${i + 1}: ` : ''
+        if (d.t.sursa === 'nou' && !d.rez) { setBusy(false); return onError(pre + 'Completează calculul (diametru, lungime, presiune, configurație)') }
+        if (d.t.sursa === 'salvat' && !d.t.calc_id) { setBusy(false); return onError(pre + 'Selectează sau creează un calcul de probă') }
       }
-      if (!calcId) { setBusy(false); return onError('Selectează sau creează un calcul de probă') }
+      const ids = derivate.filter(d => d.t.sursa === 'salvat').map(d => String(d.t.calc_id))
+      if (new Set(ids).size !== ids.length) { setBusy(false); return onError('Același calcul salvat apare la două tronsoane.') }
+      const lung = derivate.findIndex(d => (d.t.eticheta || '').trim().length > ETICHETA_MAX)
+      if (lung >= 0) { setBusy(false); return onError(`Tronsonul ${lung + 1}: denumirea are peste ${ETICHETA_MAX} de caractere.`) }
+      const prea = contactStare === 'da' ? depasireLungime(f) : null
+      if (prea) { setBusy(false); return onError(prea) }
 
       let nr = f.nr_oferta
       if (!nr) nr = await genNrOferta()
-      const payload = {
-        calc_id: Number(calcId), nr_oferta: nr, data_oferta: f.data_oferta,
-        client: f.client.trim()||null, localitate: f.localitate.trim()||null,
-        distanta_km: f.distanta_km?Number(f.distanta_km):null,
-        transport_lei: Number(f.transport_lei)||0, pistonare_lei: Number(f.pistonare_lei)||0,
-        uscare_lei: Number(f.uscare_lei)||0, calibrare_lei: Number(f.calibrare_lei)||0,
-        proba_lei: Number(f.proba_lei)||0, stat_dispozitie_lei: Number(f.stat_dispozitie_lei)||0,
-        extra_lei: Number(f.extra_lei)||0,
-        discount_pct: Number(f.discount_pct)||0,
-        inc_pistonare: !!f.inc_pistonare, inc_uscare: !!f.inc_uscare, inc_calibrare: !!f.inc_calibrare,
-        status: f.status, observatii: f.observatii.trim()||null,
-        created_by: profile?.id||null,
-        // TKT-2026-0374: doar dacă migrarea e aplicată (altfel payload-ul e exact cel de azi)
-        ...contactPayload(f, contactStare),
-      }
-      const prea = contactStare === 'da' ? depasireLungime(f) : null
-      if (prea) { setBusy(false); return onError(prea) }
-      let error
-      if (isNew) { ({ error } = await supabase.from('probe_oferte').insert(payload)) }
-      else { ({ error } = await supabase.from('probe_oferte').update(payload).eq('id', oferta.id)) }
-      if (error) {
-        setBusy(false)
-        if (lipsaColoaneContact(error)) { setContactStare('nu'); return onError('Datele de contact vor putea fi salvate după actualizarea bazei de date. Oferta NU a fost salvată: apăsați din nou Salvează.') }
-        return onError('Eroare: ' + error.message)
+      // antetul = payload-ul de azi (fără calc_id / created_by: le pune serverul în RPC); contactul doar cu 20261215b aplicată
+      const antet = antetOferta(f, nr, contactStare)
+
+      // 2. salvarea atomică (RPC, 20270118a): calculele noi + antetul + tronsoanele (+ ștergerea calculelor proprii scoase), într-o tranzacție;
+      //    CAS pe versiunea ofertei citită la deschidere (r2): oferta schimbată între timp = 40001, nimic scris → „Reîncarcă oferta”
+      let salvat = false
+      if (stareTrons !== 'nu') {
+        const versiune = versiuneCitita(oferta)
+        if (!isNew && versiune === null) {
+          setBusy(false); setConflict(true)
+          return onError('Versiunea ofertei nu e cunoscută (lista a fost încărcată înainte de actualizarea bazei de date). Apăsați „Reîncarcă oferta”.')
+        }
+        let res
+        try {
+          res = await supabase.rpc(RPC_SALVEAZA, {
+            p_oferta_id: isNew ? null : oferta.id, p_versiune: versiune, p_oferta: antet,
+            p_tronsoane: tronsoanePentruRpc(derivate.map(d => ({ calc_id: d.t.sursa === 'salvat' ? d.t.calc_id : null, eticheta: d.t.eticheta, rez: d.rez, ci: d.t.ci }))),
+          })
+        } catch (e) { res = { error: { code: '', message: e?.message || String(e) } } }
+        const error = res?.error
+        if (!error) salvat = true
+        else if (lipsaMigrareTronsoane(error) && !multi) setStareTrons('nu')   // RPC lipsă (4xx determinist, nimic scris) → calea de azi
+        else {
+          setBusy(false)
+          if (lipsaColoaneContact(error)) { setContactStare('nu'); return onError('Datele de contact vor putea fi salvate după actualizarea bazei de date. Oferta NU a fost salvată: apăsați din nou Salvează.') }
+          if (lipsaMigrareTronsoane(error)) return onError('Mai multe tronsoane pe o ofertă: disponibil după actualizarea bazei de date. Lăsați un singur tronson ca să salvați acum.')
+          if (conflictVersiune(error)) { setConflict(true); return onError(MESAJ_CONFLICT) }
+          if (rezultatNecunoscut(error)) {
+            setNecunoscut(true)
+            return onError('Nu se știe dacă oferta s-a salvat (conexiunea s-a întrerupt). Închideți fereastra și verificați lista înainte să salvați din nou.')
+          }
+          return onError(mesajEroareSalvare(error))
+        }
       }
 
-      // 2. Dacă oferta tocmai a devenit câștigată/acceptată → notifică Achiziții
+      // 3. calea de AZI (migrarea 20270118a neaplicată): un singur tronson cu un calcul SALVAT = O SINGURĂ cerere (INSERT / UPDATE pe ofertă).
+      //    Un calcul NOU nu se mai scrie aici (r2, review P2 / L02): calculul + oferta în două cereri lăsau calculul fără ofertă când a doua
+      //    cădea; fără RPC, calculul nou nu are cale atomică → mesaj, nimic scris.
+      if (!salvat) {
+        const d = derivate[0]
+        if (d.t.sursa === 'nou') {
+          setBusy(false)
+          return onError('Calcul nou în ofertă: disponibil după actualizarea bazei de date. Alegeți acum „Din calcul salvat” (un calcul din Execuție → Probe presiune). Oferta NU a fost salvată.')
+        }
+        const calcId = d.t.calc_id
+        if (!calcId) { setBusy(false); return onError('Selectează sau creează un calcul de probă') }
+        const payload = { calc_id: Number(calcId), ...antet, created_by: profile?.id||null }
+        let error
+        if (isNew) { ({ error } = await supabase.from('probe_oferte').insert(payload)) }
+        else { ({ error } = await supabase.from('probe_oferte').update(payload).eq('id', oferta.id)) }
+        if (error) {
+          setBusy(false)
+          if (lipsaColoaneContact(error)) { setContactStare('nu'); return onError('Datele de contact vor putea fi salvate după actualizarea bazei de date. Oferta NU a fost salvată: apăsați din nou Salvează.') }
+          return onError('Eroare: ' + error.message)
+        }
+      }
+
+      // 4. Dacă oferta tocmai a devenit câștigată/acceptată → notifică Achiziții
       const eraCastigata = ['castigata','acceptata'].includes(oferta.status)
       const esteCastigata = ['castigata','acceptata'].includes(f.status)
       if (esteCastigata && !eraCastigata) await notificaAchizitii(nr, f.client.trim())
@@ -573,15 +698,126 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
     } catch(e) { setBusy(false); onError('Eroare: ' + e.message) }
   }
 
-  const exportData = () => ({ ...f, calc, totalFaraTva, tva, totalCuTva, discountProba, nr_oferta: f.nr_oferta||'PP-DRAFT', intocmit: profile?.name||'' })
+  const calc = derivate[0]?.calc || null
+  const exportOk = derivate.length > 0 && derivate.every(d => d.calc) && !problemaTrons
+  const exportData = () => ({
+    ...f, calc, totalFaraTva, tva, totalCuTva, discountProba, nr_oferta: f.nr_oferta||'PP-DRAFT', intocmit: profile?.name||'',
+    // TKT-2026-0349: tronsoanele (un singur tronson = exportul de azi, neschimbat)
+    tronsoane: derivate.map(d => ({ calc: d.calc, eticheta: (d.t.eticheta || '').trim() })),
+    defalcare: agregat ? defalcareProba(agregat, f.proba_lei) : null,
+  })
   // TKT-2026-0328: exportul cere calculul probei; fără el butoanele erau doar estompate, fără nicio explicație
-  const motivFaraCalc = calc ? null
-    : sursaCalc === 'salvat' ? 'Alege un calcul salvat ca să poți exporta.'
-    : `Completează calculul ca să poți exporta: ${[!ciDn && 'diametru', !ci.lungime && 'lungime', !ci.presiune && 'presiune',
-        !ciCfg && (ciConfigFiltrate.length ? 'configurație' : 'configurație (niciuna nu suportă fluidul/presiunea aleasă)')].filter(Boolean).join(', ')}.`
+  const motivFaraCalc = exportOk ? null
+    : problemaTrons ? problemaTrons
+    : derivate.map((d, i) => {
+        if (d.calc) return null
+        const pre = multi ? `Tronsonul ${i + 1}: ` : ''
+        return d.t.sursa === 'salvat' ? pre + 'Alege un calcul salvat ca să poți exporta.'
+          : `${pre}Completează calculul ca să poți exporta: ${d.lipsa.join(', ')}.`
+      }).filter(Boolean).join(' ') || 'Adaugă un tronson ca să poți exporta.'
 
   const handleExcel = async () => { setExporting(true); try { await generateOfertaExcel(exportData()) } catch(e){ onError('Eroare Excel: '+e.message) } setExporting(false) }
   const handlePDF = async () => { setExporting(true); try { await generateOfertaPDF(exportData()) } catch(e){ onError('Eroare PDF: '+e.message) } setExporting(false) }
+
+  // ─── un tronson în fereastră (pentru un singur tronson: exact blocurile de azi) ───
+  const randTronson = (d, i) => {
+    const t = d.t, ci = t.ci, cheie = t.cheie
+    const alteIds = tronsoane.filter(x => x.cheie !== cheie && x.sursa === 'salvat' && x.calc_id).map(x => String(x.calc_id))
+    const pretRand = multi && agregat ? agregat.randuri[i] : null
+    return (
+      <div key={cheie} style={multi ? { border:`1px solid ${G.border}`, borderRadius:10, padding:'10px 12px 2px', marginBottom:12 } : undefined}>
+        {multi && (
+          <div style={{display:'flex', alignItems:'center', gap:8, marginBottom:10}}>
+            <span style={{fontSize:12, fontWeight:800, color:G.ofertare, whiteSpace:'nowrap'}}>Tronson {i + 1}</span>
+            <input value={t.eticheta} onChange={e=>setTrons(cheie, () => ({ eticheta: e.target.value }))} maxLength={ETICHETA_MAX}
+              placeholder='denumire (opțional), ex: 10″ Domnești' style={{...S.input, padding:'5px 10px', fontSize:12}} />
+            {pretRand && <span style={{fontSize:11, color:G.muted, whiteSpace:'nowrap'}}>probă {fmtLei(pretRand.proba_lei)} lei</span>}
+            <button onClick={()=>scoateTronson(cheie)} title="Scoate tronsonul din ofertă" style={{background:'none', border:'none', color:G.red, cursor:'pointer', fontSize:16}}>✕</button>
+          </div>
+        )}
+
+        {/* Sursă calcul: Calcul nou (inline, fără proiect) vs Din calcul salvat */}
+        {!t.blocat && (
+          <div style={{display:'inline-flex', background:G.bg, borderRadius:8, padding:3, gap:3, marginBottom:14, border:`1px solid ${G.border}`}}>
+            {[{k:'nou',l:'🧮 Calcul nou'},{k:'salvat',l:'📋 Din calcul salvat'}].map(s=>(
+              <button key={s.k} onClick={()=>setTrons(cheie, () => ({ sursa: s.k }))} style={{padding:'7px 16px', border:'none', borderRadius:6, cursor:'pointer', fontSize:12, fontWeight:700, background: t.sursa===s.k?G.ofertare:'transparent', color: t.sursa===s.k?'#0D1117':G.muted}}>{s.l}</button>
+            ))}
+          </div>
+        )}
+
+        {/* CALCUL NOU INLINE (fără proiect — fază comercială) */}
+        {t.sursa === 'nou' && (
+          <div style={{background:G.bg, borderRadius:10, padding:'16px 18px', marginBottom:14}}>
+            <div style={{display:'inline-flex', background:G.surface, borderRadius:8, padding:3, gap:3, marginBottom:12, border:`1px solid ${G.border}`}}>
+              {[{k:'aer',l:'💨 Pneumatic'},{k:'apa',l:'💧 Hidraulic'}].map(x=>(
+                <button key={x.k} onClick={()=>setTrons(cheie, tt => ({ ci: { ...tt.ci, tipFluid: x.k, configId: '' } }))} style={{padding:'6px 14px', border:'none', borderRadius:6, cursor:'pointer', fontSize:12, fontWeight:700, background: ci.tipFluid===x.k?G.ofertare:'transparent', color: ci.tipFluid===x.k?'#0D1117':G.muted}}>{x.l}</button>
+              ))}
+            </div>
+            <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginBottom:10}}>
+              <div><label style={S.lbl}>Diametru (DN)</label>
+                <select value={ci.dnId} onChange={e=>setCiK(cheie,'dnId',e.target.value)} style={S.input}>
+                  <option value="">— DN —</option>
+                  {diametre.map(dd=><option key={dd.id} value={dd.id}>{etichetaDiametru(dd, fmtLei)}</option>)}
+                </select>
+                {/* TKT-2026-0348: echivalentul în țoli e în listă (10″ = Ø273,1 mm, 12″ = Ø323,9 mm) */}
+                <div style={{fontSize:10, color:G.dim, marginTop:3}}>Țeavă în țoli: 10″ = Ø273,1 mm · 12″ = Ø323,9 mm (căutați după țoli în listă)</div></div>
+              <div><label style={S.lbl}>Configurație (≥ presiune)</label>
+                <select value={ci.configId} onChange={e=>setCiK(cheie,'configId',e.target.value)} style={S.input}>
+                  <option value="">— config —</option>
+                  {d.cfgFiltrate.map(c=><option key={c.id} value={c.id}>{c.denumire} · {fmtLei(c.presiune_max_bar)} bar max</option>)}
+                </select></div>
+              <div><label style={S.lbl}>Lungime (m)</label><input type="number" value={ci.lungime} onChange={e=>setCiK(cheie,'lungime',e.target.value)} style={S.input} placeholder="ex: 1000" /></div>
+              <div><label style={S.lbl}>Presiune probă (bar)</label><input type="number" value={ci.presiune} onChange={e=>setTrons(cheie, tt => ({ ci: { ...tt.ci, presiune: e.target.value, configId: '' } }))} style={S.input} placeholder="ex: 10" /></div>
+            </div>
+            {d.rez ? (
+              <div style={{display:'flex', gap:16, flexWrap:'wrap', alignItems:'center', fontSize:12, color:G.muted, paddingTop:6, borderTop:`1px solid ${G.border}`}}>
+                <span>Volum: <strong style={{color:G.blue}}>{fmtLei(d.rez.v_conducta_mc)} mc</strong></span>
+                <span>Durată: <strong style={{color:G.text}}>{fmtH(d.rez.durata_total_h)}</strong></span>
+                <span>Consum: <strong style={{color:G.orange}}>{fmtLei(d.rez.consum_motorina_l)} L</strong></span>
+                <div style={{flex:1}} />
+                <button onClick={prefill} style={{...S.btnS, padding:'5px 12px', fontSize:11}}>↓ Pre-completează costuri</button>
+              </div>
+            ) : (
+              <div style={{fontSize:11, color:G.dim, paddingTop:6}}>Completează DN, lungime, presiune și configurație pentru calcul instant.</div>
+            )}
+            <div style={{fontSize:10, color:G.dim, marginTop:8}}>💡 Calcul pentru ofertă — nu necesită proiect. Se salvează automat la salvarea ofertei.</div>
+          </div>
+        )}
+
+        {/* DIN CALCUL SALVAT */}
+        {t.sursa === 'salvat' && t.blocat && (
+          <div style={{marginBottom:14}}>
+            <label style={S.lbl}>Calcul de probă</label>
+            <div style={{...S.input, opacity:.8}}>
+              {d.calc ? <>#{t.calc_id} · {d.calc.tip_fluid==='apa'?'💧':'💨'} {d.calc.probe_diametre?.dn_label||'?'} · {fmtLei(d.calc.lungime_m)}m · {fmtLei(d.calc.presiune_bar)}bar · {d.calc.executie_proiecte?.cod_intern||d.calc.executie_proiecte?.nume||'fără proiect'}</>
+                : <>#{t.calc_id} · <span style={{color:G.orange}}>calculul nu s-a putut încărca</span></>}
+            </div>
+          </div>
+        )}
+        {t.sursa === 'salvat' && !t.blocat && (
+          <div style={{marginBottom:14}}>
+            <label style={S.lbl}>Calcul de probă existent</label>
+            <select value={t.calc_id} onChange={e=>onSelectCalc(cheie, e.target.value)} style={S.input}>
+              <option value="">— alege calculul —</option>
+              {calcule.filter(c => !alteIds.includes(String(c.id))).map(c => (
+                <option key={c.id} value={c.id}>
+                  #{c.id} · {c.tip_fluid==='apa'?'💧':'💨'} {c.probe_diametre?.dn_label||'?'} · {fmtLei(c.lungime_m)}m · {fmtLei(c.presiune_bar)}bar · {c.executie_proiecte?.cod_intern||c.executie_proiecte?.nume||'fără proiect'}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {t.sursa === 'salvat' && d.calc && (
+          <div style={{background:G.bg, borderRadius:8, padding:'10px 14px', marginBottom:14, fontSize:12, color:G.muted, display:'flex', gap:18, flexWrap:'wrap'}}>
+            <span>Durată totală: <strong style={{color:G.text}}>{fmtH(d.calc.durata_total_h)}</strong></span>
+            <span>Consum: <strong style={{color:G.orange}}>{fmtLei(d.calc.consum_motorina_l)} L</strong></span>
+            <span>Config: <strong style={{color:G.text}}>{d.calc.probe_configuratii?.denumire||'—'}</strong></span>
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div onClick={onClose} style={{position:'fixed', inset:0, background:'rgba(0,0,0,.6)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:10000, padding:20}}>
@@ -592,76 +828,21 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
           <button onClick={onClose} style={{background:'none', border:'none', color:G.muted, fontSize:22, cursor:'pointer'}}>×</button>
         </div>
 
-        {/* Sursă calcul: Calcul nou (inline, fără proiect) vs Din calcul salvat */}
-        {isNew && (
-          <div style={{display:'inline-flex', background:G.bg, borderRadius:8, padding:3, gap:3, marginBottom:14, border:`1px solid ${G.border}`}}>
-            {[{k:'nou',l:'🧮 Calcul nou'},{k:'salvat',l:'📋 Din calcul salvat'}].map(t=>(
-              <button key={t.k} onClick={()=>setSursaCalc(t.k)} style={{padding:'7px 16px', border:'none', borderRadius:6, cursor:'pointer', fontSize:12, fontWeight:700, background: sursaCalc===t.k?G.ofertare:'transparent', color: sursaCalc===t.k?'#0D1117':G.muted}}>{t.l}</button>
-            ))}
-          </div>
-        )}
+        {problemaTrons && <div style={{padding:'8px 12px', marginBottom:12, borderRadius:8, background:G.red+'18', color:G.red, fontSize:12}}>⚠️ {problemaTrons}</div>}
 
-        {/* CALCUL NOU INLINE (fără proiect — fază comercială) */}
-        {sursaCalc === 'nou' && (
-          <div style={{background:G.bg, borderRadius:10, padding:'16px 18px', marginBottom:14}}>
-            <div style={{display:'inline-flex', background:G.surface, borderRadius:8, padding:3, gap:3, marginBottom:12, border:`1px solid ${G.border}`}}>
-              {[{k:'aer',l:'💨 Pneumatic'},{k:'apa',l:'💧 Hidraulic'}].map(t=>(
-                <button key={t.k} onClick={()=>{setCiK('tipFluid',t.k); setCiK('configId','')}} style={{padding:'6px 14px', border:'none', borderRadius:6, cursor:'pointer', fontSize:12, fontWeight:700, background: ci.tipFluid===t.k?G.ofertare:'transparent', color: ci.tipFluid===t.k?'#0D1117':G.muted}}>{t.l}</button>
-              ))}
-            </div>
-            <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginBottom:10}}>
-              <div><label style={S.lbl}>Diametru (DN)</label>
-                <select value={ci.dnId} onChange={e=>setCiK('dnId',e.target.value)} style={S.input}>
-                  <option value="">— DN —</option>
-                  {diametre.map(d=><option key={d.id} value={d.id}>{etichetaDiametru(d, fmtLei)}</option>)}
-                </select>
-                {/* TKT-2026-0348: echivalentul în țoli e în listă (10″ = Ø273,1 mm, 12″ = Ø323,9 mm) */}
-                <div style={{fontSize:10, color:G.dim, marginTop:3}}>Țeavă în țoli: 10″ = Ø273,1 mm · 12″ = Ø323,9 mm (căutați după țoli în listă)</div></div>
-              <div><label style={S.lbl}>Configurație (≥ presiune)</label>
-                <select value={ci.configId} onChange={e=>setCiK('configId',e.target.value)} style={S.input}>
-                  <option value="">— config —</option>
-                  {ciConfigFiltrate.map(c=><option key={c.id} value={c.id}>{c.denumire} · {fmtLei(c.presiune_max_bar)} bar max</option>)}
-                </select></div>
-              <div><label style={S.lbl}>Lungime (m)</label><input type="number" value={ci.lungime} onChange={e=>setCiK('lungime',e.target.value)} style={S.input} placeholder="ex: 1000" /></div>
-              <div><label style={S.lbl}>Presiune probă (bar)</label><input type="number" value={ci.presiune} onChange={e=>{setCiK('presiune',e.target.value); setCiK('configId','')}} style={S.input} placeholder="ex: 10" /></div>
-            </div>
-            {ciRez ? (
-              <div style={{display:'flex', gap:16, flexWrap:'wrap', alignItems:'center', fontSize:12, color:G.muted, paddingTop:6, borderTop:`1px solid ${G.border}`}}>
-                <span>Volum: <strong style={{color:G.blue}}>{fmtLei(ciRez.v_conducta_mc)} mc</strong></span>
-                <span>Durată: <strong style={{color:G.text}}>{fmtH(ciRez.durata_total_h)}</strong></span>
-                <span>Consum: <strong style={{color:G.orange}}>{fmtLei(ciRez.consum_motorina_l)} L</strong></span>
-                <div style={{flex:1}} />
-                <button onClick={prefillFromInline} style={{...S.btnS, padding:'5px 12px', fontSize:11}}>↓ Pre-completează costuri</button>
-              </div>
-            ) : (
-              <div style={{fontSize:11, color:G.dim, paddingTop:6}}>Completează DN, lungime, presiune și configurație pentru calcul instant.</div>
-            )}
-            <div style={{fontSize:10, color:G.dim, marginTop:8}}>💡 Calcul pentru ofertă — nu necesită proiect. Se salvează automat la salvarea ofertei.</div>
-          </div>
-        )}
-
-        {/* DIN CALCUL SALVAT */}
-        {sursaCalc === 'salvat' && (
-          <div style={{marginBottom:14}}>
-            <label style={S.lbl}>Calcul de probă existent</label>
-            <select value={f.calc_id} onChange={e=>onSelectCalc(e.target.value)} style={S.input} disabled={!isNew}>
-              <option value="">— alege calculul —</option>
-              {calcule.map(c => (
-                <option key={c.id} value={c.id}>
-                  #{c.id} · {c.tip_fluid==='apa'?'💧':'💨'} {c.probe_diametre?.dn_label||'?'} · {fmtLei(c.lungime_m)}m · {fmtLei(c.presiune_bar)}bar · {c.executie_proiecte?.cod_intern||c.executie_proiecte?.nume||'fără proiect'}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {sursaCalc === 'salvat' && calc && (
-          <div style={{background:G.bg, borderRadius:8, padding:'10px 14px', marginBottom:14, fontSize:12, color:G.muted, display:'flex', gap:18, flexWrap:'wrap'}}>
-            <span>Durată totală: <strong style={{color:G.text}}>{fmtH(calc.durata_total_h)}</strong></span>
-            <span>Consum: <strong style={{color:G.orange}}>{fmtLei(calc.consum_motorina_l)} L</strong></span>
-            <span>Config: <strong style={{color:G.text}}>{calc.probe_configuratii?.denumire||'—'}</strong></span>
-          </div>
-        )}
+        {/* TKT-2026-0349: tronsoanele ofertei */}
+        {derivate.map(randTronson)}
+        <div style={{display:'flex', alignItems:'center', gap:10, marginBottom:14, flexWrap:'wrap'}}>
+          <button onClick={adaugaTronson} disabled={!potAdauga}
+            style={{...S.btnS, padding:'6px 14px', fontSize:12, opacity: potAdauga ? 1 : .5, cursor: potAdauga ? 'pointer' : 'not-allowed'}}>＋ Tronson</button>
+          <span style={{fontSize:11, color:G.dim}}>
+            {stareTrons === 'nu' ? 'Mai multe tronsoane pe o ofertă: disponibil după actualizarea bazei de date.'
+              : stareTrons === 'eroare' ? 'Nu s-a putut verifica dacă oferta poate avea mai multe tronsoane. Redeschideți oferta.'
+              : tronsoane.length >= MAX_TRONSOANE ? `Maximum ${MAX_TRONSOANE} tronsoane pe o ofertă.`
+              : multi ? 'Transportul, stat la dispoziție și pistonarea / uscarea / calibrarea se pun o dată pe ofertă; proba, pe fiecare tronson.'
+              : 'Probă pe mai multe tronsoane cu setări diferite (ex. 10″ la 36 bar + 12″ la 48 bar).'}
+          </span>
+        </div>
 
         <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:12, marginBottom:14}}>
           <div><label style={S.lbl}>Client</label><input value={f.client} onChange={e=>setK('client',e.target.value)} style={S.input} placeholder="ex: Habau" /></div>
@@ -696,16 +877,18 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
           <div style={{fontSize:12, fontWeight:800, color:G.text}}>💰 Costuri (lei, fără TVA)</div>
           <div style={{flex:1}} />
           {(() => {
-            const cat = sursaCalc==='nou' ? ciCfg?.categorie_transport : calcSalvat?.probe_configuratii?.categorie_transport
+            const cat = multi ? agregat?.categorie_transport : derivate[0]?.categorie
             const t = cat ? tarifTransport(cat) : null
             if (!t) return null
             return (
               <span style={{fontSize:11, color:G.muted}}>
                 🚚 {cat} ({t.denumire}): <strong style={{color:G.ofertare}}>{fmtLei(t.tarif_lei_km)} lei/km</strong>{t.dus_intors?' ×2 dus-întors':''}
                 {f.distanta_km ? <span> → <strong style={{color:G.green}}>{fmtLei(calcTransport(cat, f.distanta_km))} lei</strong></span> : ''}
+                {multi && <span style={{color:G.dim}}> · o dată, categoria cea mai scumpă dintre tronsoane</span>}
               </span>
             )
           })()}
+          {multi && <button onClick={prefill} style={{...S.btnS, padding:'4px 10px', fontSize:11}}>↓ Pre-completează din tronsoane</button>}
           <button onClick={()=>setShowTarife(true)} style={{...S.btnS, padding:'4px 10px', fontSize:11}}>⚙️ Tarife</button>
         </div>
         <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginBottom:14}}>
@@ -739,13 +922,20 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
                 border:`1px solid ${pretPropusActiv.sub_prag ? G.orange : G.green}55`, borderRadius:8, padding:'8px 12px', marginBottom:8}}>
                 <div style={{display:'flex', flexDirection:'column', gap:2}}>
                   <span style={{fontSize:12, fontWeight:700, color: pretPropusActiv.sub_prag ? G.orange : G.green}}>
-                    💡 Preț propus spre ofertare: {fmtLei(pretPropusActiv.pret_final)} lei
+                    💡 Preț propus spre ofertare: {fmtLei(pretPropusActiv.valoare)} lei
                   </span>
-                  <span style={{fontSize:10, color:G.dim}}>
-                    referință LMF {fmtLei(pretPropusActiv.pret_referinta)} lei
-                    {pretPropusActiv.spor>0 && ` · spor +${pretPropusActiv.spor}% → ${fmtLei(pretPropusActiv.pret_cu_spor)} lei`}
-                    {pretPropusActiv.sub_prag && ` · ⚠️ sub prag, ridicat la ${fmtLei(PRAG_MINIM_PROBA_LEI)} lei`}
-                  </span>
+                  {pretPropusActiv.multi ? (
+                    <span style={{fontSize:10, color:G.dim}}>
+                      probele pe tronsoane: {pretPropusActiv.randuri.map((r, i) => `T${i + 1} ${fmtLei(r.proba_lei)}`).join(' + ')} = {fmtLei(pretPropusActiv.suma)} lei
+                      {pretPropusActiv.sub_prag && ` · ⚠️ totalul sub prag, ridicat la ${fmtLei(PRAG_MINIM_PROBA_LEI)} lei`}
+                    </span>
+                  ) : (
+                    <span style={{fontSize:10, color:G.dim}}>
+                      referință LMF {fmtLei(pretPropusActiv.pret_referinta)} lei
+                      {pretPropusActiv.spor>0 && ` · spor +${pretPropusActiv.spor}% → ${fmtLei(pretPropusActiv.pret_cu_spor)} lei`}
+                      {pretPropusActiv.sub_prag && ` · ⚠️ sub prag, ridicat la ${fmtLei(PRAG_MINIM_PROBA_LEI)} lei`}
+                    </span>
+                  )}
                 </div>
                 <button onClick={folosestePretPropus} style={{padding:'6px 14px', borderRadius:6, border:'none', cursor:'pointer',
                   background: pretPropusActiv.sub_prag ? G.orange : G.green, color:'#fff', fontWeight:700, fontSize:12, whiteSpace:'nowrap'}}>
@@ -754,7 +944,7 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
               </div>
             )}
             <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:12}}>
-              <div><label style={S.lbl}>🧪 Probă presiune</label>
+              <div><label style={S.lbl}>🧪 Probă presiune{multi ? ' (toate tronsoanele)' : ''}</label>
                 <input type="number" value={f.proba_lei} onChange={e=>setK('proba_lei',e.target.value)} style={{...S.input, color:G.blue}} /></div>
               <div><label style={S.lbl}>🏷️ Discount probă (%)</label>
                 <input type="number" value={f.discount_pct} onChange={e=>setK('discount_pct',e.target.value)} style={{...S.input, color:G.orange}} placeholder="0" />
@@ -787,14 +977,21 @@ function OfertaModal({ oferta, profile, onClose, onSaved, onError }) {
         </div>
 
         <div style={{display:'flex', gap:8, marginBottom: motivFaraCalc ? 6 : 14, flexWrap:'wrap'}}>
-          <button onClick={handleExcel} disabled={!calc||exporting} title={motivFaraCalc||''} style={{...S.btnS, opacity:(!calc||exporting)?0.5:1, flex:1, cursor:(!calc||exporting)?'not-allowed':'pointer'}}>📥 Export Excel</button>
-          <button onClick={handlePDF} disabled={!calc||exporting} title={motivFaraCalc||''} style={{...S.btnS, opacity:(!calc||exporting)?0.5:1, flex:1, cursor:(!calc||exporting)?'not-allowed':'pointer'}}>📄 Export PDF</button>
+          <button onClick={handleExcel} disabled={!exportOk||exporting} title={motivFaraCalc||''} style={{...S.btnS, opacity:(!exportOk||exporting)?0.5:1, flex:1, cursor:(!exportOk||exporting)?'not-allowed':'pointer'}}>📥 Export Excel</button>
+          <button onClick={handlePDF} disabled={!exportOk||exporting} title={motivFaraCalc||''} style={{...S.btnS, opacity:(!exportOk||exporting)?0.5:1, flex:1, cursor:(!exportOk||exporting)?'not-allowed':'pointer'}}>📄 Export PDF</button>
         </div>
         {motivFaraCalc && <div style={{fontSize:11.5, color:G.orange, marginBottom:14}}>⚠️ {motivFaraCalc}</div>}
 
+        {necunoscut && <div style={{fontSize:11.5, color:G.orange, marginBottom:10}}>⚠️ Rezultatul salvării nu se cunoaște: închideți fereastra și verificați lista ofertelor.</div>}
+        {conflict && (
+          <div role="alert" style={{display:'flex', alignItems:'center', gap:10, padding:'8px 12px', marginBottom:10, borderRadius:8, background:G.red+'18', color:G.red, fontSize:12}}>
+            <span style={{flex:1}}>⚠️ {MESAJ_CONFLICT}</span>
+            {onReincarca && <button onClick={onReincarca} style={{...S.btnS, padding:'5px 12px', fontSize:12, whiteSpace:'nowrap'}}>↻ Reîncarcă oferta</button>}
+          </div>
+        )}
         <div style={{display:'flex', gap:10}}>
           <button onClick={onClose} style={{...S.btnS, flex:1}}>Anulează</button>
-          <button onClick={save} disabled={busy} style={{...S.btnP, flex:2, opacity:busy?0.6:1}}>{busy?'Se salvează...':'💾 Salvează ofertă'}</button>
+          <button onClick={save} disabled={busy||necunoscut||conflict} style={{...S.btnP, flex:2, opacity:(busy||necunoscut||conflict)?0.6:1}}>{busy?'Se salvează...':'💾 Salvează ofertă'}</button>
         </div>
 
         {showTarife && (
@@ -871,6 +1068,8 @@ export async function generateOfertaExcel(d) {
   const bNum = { alignment:{horizontal:'right'}, numFmt:'#,##0.00' }
   const bEdit = { font:{ color:{rgb:'1F6FEB'} }, alignment:{horizontal:'right'}, numFmt:'#,##0.00' }
   const bTotal = { font:{ bold:true, color:{rgb:'FFFFFF'} }, fill:{ fgColor:{rgb:'238636'} }, alignment:{horizontal:'right'}, numFmt:'#,##0.00' }
+  // TKT-2026-0349: mai multe tronsoane → foaia cu tabelul tronsoanelor; un tronson = exact foaia de azi (mai jos, neschimbată)
+  if ((d.tronsoane?.length || 0) > 1) return scrieExcelTronsoane(XLSX, d, { bBold, bHdr, bNum, bEdit, bTotal })
 
   const rows = [
     [{v:'GAZPET INSTAL SRL', s:{font:{bold:true,sz:16}}}],
@@ -917,11 +1116,73 @@ export async function generateOfertaExcel(d) {
   XLSX.writeFile(wb, `Oferta_${d.nr_oferta}_${clientClean}_${dataClean}.xlsx`)
 }
 
+// ─── TKT-2026-0349: oferta pe mai multe tronsoane (Excel) ───
+const etichetaTronson = (t, i) => `Tronson ${i + 1}${t?.eticheta ? ' — ' + t.eticheta : ''}`
+// rândurile probei în detalierea costurilor: pe tronsoane DOAR dacă se adună la ban cu proba ofertei (defalcareProba), altfel un rând
+export function randuriProbaTronsoane(d) {
+  const def = d.defalcare
+  if (!def) return [[`Probă presiune (${d.tronsoane.length} tronsoane)`, Number(d.proba_lei) || 0]]
+  return [
+    ...def.randuri.map((v, i) => [`Probă presiune — ${etichetaTronson(d.tronsoane[i], i)}`, v]),
+    ...(def.ajustare_prag > 0 ? [['Ajustare la prag minim probă (pe total)', def.ajustare_prag]] : []),
+  ]
+}
+function scrieExcelTronsoane(XLSX, d, { bBold, bHdr, bNum, bEdit, bTotal }) {
+  const tr = d.tronsoane
+  const cap = ['Nr', 'Tronson', 'Tip fluid', 'Diametru', 'Lungime (m)', 'Presiune (bar)', 'Durată (h)', 'Configurație']
+  const sumL = tr.reduce((s, t) => s + (Number(t.calc?.lungime_m) || 0), 0)
+  const sumH = tr.reduce((s, t) => s + (Number(t.calc?.durata_total_h) || 0), 0)
+  const unaData = ' (o dată pe ofertă)'
+  const rows = [
+    [{v:'GAZPET INSTAL SRL', s:{font:{bold:true,sz:16}}}],
+    [{v:'Ofertă prestări servicii — Probe de presiune', s:{font:{bold:true,sz:12}}}],
+    [{v:`Nr. ${d.nr_oferta}   ·   Data: ${d.data_oferta}`, s:{font:{italic:true}}}],
+    [],
+    [{v:'Client', s:bBold}, {v:d.client||'—'}],
+    ...randuriContactExport(d).map(([l, v]) => [{v:l, s:bBold}, {v}]),
+    [{v:'Localitate', s:bBold}, {v:d.localitate||'—'}],
+    [{v:'Distanță (km)', s:bBold}, {v:d.distanta_km||'—'}],
+    [],
+    [{v:`TRONSOANE (${tr.length})`, s:bHdr}],
+    cap.map(v => ({v, s:bHdr})),
+    ...tr.map((t, i) => {
+      const c = t.calc || {}
+      return [{v:i + 1}, {v:t.eticheta || `Tronson ${i + 1}`}, {v:c.tip_fluid==='apa'?'Hidraulic (apă)':'Pneumatic (aer)'}, {v:c.probe_diametre?.dn_label||'—'},
+        {v:Number(c.lungime_m)||0, s:bNum}, {v:Number(c.presiune_bar)||0, s:bNum}, {v:Number(c.durata_total_h)||0, s:bNum}, {v:c.probe_configuratii?.denumire||'—'}]
+    }),
+    [{v:'Total', s:bBold}, {v:''}, {v:''}, {v:''}, {v:sumL, s:{...bNum,font:{bold:true}}}, {v:''}, {v:sumH, s:{...bNum,font:{bold:true}}}],
+    [],
+    [{v:'DETALIERE COSTURI', s:bHdr}, {v:'Valoare (lei)', s:bHdr}],
+    [{v:'Transport' + unaData}, {v:Number(d.transport_lei)||0, s:bEdit}],
+    ...(d.inc_pistonare ? [[{v:'Pistonare' + unaData}, {v:Number(d.pistonare_lei)||0, s:bNum}]] : []),
+    ...(d.inc_uscare    ? [[{v:'Uscare' + unaData}, {v:Number(d.uscare_lei)||0, s:bNum}]] : []),
+    ...(d.inc_calibrare ? [[{v:'Calibrare' + unaData}, {v:Number(d.calibrare_lei)||0, s:bNum}]] : []),
+    ...randuriProbaTronsoane(d).map(([l, v]) => [{v:l}, {v, s:bNum}]),
+    ...(d.discountProba>0 ? [[{v:`Discount probă ${Number(d.discount_pct)||0}%`, s:{font:{color:{rgb:'C2410C'}}}}, {v:-d.discountProba, s:{...bNum,font:{color:{rgb:'C2410C'}}}}]] : []),
+    [{v:'Stat dispoziție' + unaData}, {v:Number(d.stat_dispozitie_lei)||0, s:bEdit}],
+    [{v:'Extra'}, {v:Number(d.extra_lei)||0, s:bEdit}],
+    [{v:'Total fără TVA', s:bBold}, {v:d.totalFaraTva, s:{...bNum,font:{bold:true}}}],
+    [{v:`TVA ${TVA_OFERTA}%`, s:bBold}, {v:d.tva, s:bNum}],
+    [{v:'TOTAL CU TVA', s:{font:{bold:true}}}, {v:d.totalCuTva, s:bTotal}],
+  ]
+  const ws = XLSX.utils.aoa_to_sheet(rows)
+  ws['!cols'] = [{wch:34},{wch:26},{wch:16},{wch:12},{wch:12},{wch:13},{wch:11},{wch:24}]
+  const rTr = rows.findIndex(r => r[0]?.v === `TRONSOANE (${tr.length})`)
+  ws['!merges'] = [{s:{r:rTr,c:0},e:{r:rTr,c:cap.length - 1}}]
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Ofertă')
+  const clientClean = (d.client||'CLIENT').replace(/[^a-zA-Z0-9]/g,'').toUpperCase().slice(0,12)
+  const dataClean = (d.data_oferta||'').replace(/-/g,'')
+  XLSX.writeFile(wb, `Oferta_${d.nr_oferta}_${clientClean}_${dataClean}.xlsx`)
+}
+
 // ════════════════════════════════════════════════════════════════
 // EXPORT PDF — html2canvas + jsPDF (A4 portrait)
 // ════════════════════════════════════════════════════════════════
 // TKT-2026-0374: HTML-ul ofertei separat de randare (testabil fără DOM)
 export function buildOfertaProbaHtml(d) {
+  // TKT-2026-0349: mai multe tronsoane → tabelul tronsoanelor; un tronson = exact HTML-ul de azi (mai jos, neschimbat)
+  if ((d.tronsoane?.length || 0) > 1) return buildOfertaProbaHtmlTronsoane(d)
   const calc = d.calc || {}
   const dn = calc.probe_diametre?.dn_label || '—'
   const cfg = calc.probe_configuratii?.denumire || '—'
@@ -970,6 +1231,84 @@ export function buildOfertaProbaHtml(d) {
   return html
 }
 
+// TKT-2026-0349: HTML-ul ofertei pe mai multe tronsoane. Textele scrise de utilizatori (client, etichete, localitate) se scapă (esc).
+//   Rândurile marcate data-taie sunt locurile unde PDF-ul poate trece pe pagina următoare (nu taie un rând în două).
+export function buildOfertaProbaHtmlTronsoane(d) {
+  const tr = d.tronsoane
+  const td = 'padding:5px 8px;border-bottom:1px solid #eee'
+  const tdN = td + ';text-align:right;font-family:monospace'
+  const row = (l,v) => `<tr data-taie><td style="padding:5px 10px;color:#555;border-bottom:1px solid #eee">${l}</td><td style="padding:5px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee">${v}</td></tr>`
+  const costRow = (l,v) => `<tr data-taie><td style="padding:6px 12px;border-bottom:1px solid #eee">${l}</td><td style="padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee">${fmtLei(v)} lei</td></tr>`
+  const una = ' <span style="color:#999;font-size:10px">(o dată pe ofertă)</span>'
+  const sumL = tr.reduce((s, t) => s + (Number(t.calc?.lungime_m) || 0), 0)
+  const sumH = tr.reduce((s, t) => s + (Number(t.calc?.durata_total_h) || 0), 0)
+  const randuri = tr.map((t, i) => {
+    const c = t.calc || {}
+    return `<tr data-taie><td style="${td}">${i + 1}</td><td style="${td}">${esc(t.eticheta || `Tronson ${i + 1}`)}</td>`
+      + `<td style="${td}">${c.tip_fluid==='apa'?'Hidraulic (apă)':'Pneumatic (aer)'}</td><td style="${td}">${esc(c.probe_diametre?.dn_label || '—')}</td>`
+      + `<td style="${tdN}">${fmtLei(c.lungime_m)}</td><td style="${tdN}">${fmtLei(c.presiune_bar)}</td><td style="${tdN}">${fmtH(c.durata_total_h)}</td>`
+      + `<td style="${td}">${esc(c.probe_configuratii?.denumire || '—')}</td></tr>`
+  }).join('')
+  return `
+  <div style="width:794px;padding:36px 40px;font-family:Arial,sans-serif;color:#1a1a1a;box-sizing:border-box;background:#fff">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3B6D11;padding-bottom:14px;margin-bottom:20px">
+      <div><div style="font-size:22px;font-weight:bold;color:#3B6D11">GAZPET INSTAL SRL</div>
+        <div style="font-size:11px;color:#777">Probe de presiune · prestări servicii</div></div>
+      <div style="text-align:right"><div style="font-size:18px;font-weight:bold">OFERTĂ ${esc(d.nr_oferta)}</div>
+        <div style="font-size:12px;color:#555">Data: ${esc(d.data_oferta)}</div></div>
+    </div>
+    <table style="width:100%;font-size:12px;margin-bottom:16px"><tbody>
+      ${row('Client', esc(d.client||'—'))}${randuriContactExport(d).map(([l, v]) => row(l, esc(v))).join('')}${row('Localitate', esc(d.localitate||'—'))}${row('Distanță', esc(d.distanta_km||'—')+' km')}
+    </tbody></table>
+    <div style="font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px">Parametri tehnici — ${tr.length} tronsoane</div>
+    <table style="width:100%;font-size:11px;margin-bottom:16px;border-collapse:collapse">
+      <thead><tr style="background:#f3f7ef;color:#3B6D11">
+        <th style="${td};text-align:left">Nr</th><th style="${td};text-align:left">Tronson</th><th style="${td};text-align:left">Tip fluid</th><th style="${td};text-align:left">Diametru</th>
+        <th style="${td};text-align:right">Lungime (m)</th><th style="${td};text-align:right">Presiune (bar)</th><th style="${td};text-align:right">Durată</th><th style="${td};text-align:left">Configurație</th>
+      </tr></thead>
+      <tbody>${randuri}
+        <tr data-taie><td style="${td};font-weight:bold" colspan="4">Total</td><td style="${tdN};font-weight:bold">${fmtLei(sumL)}</td><td style="${td}"></td><td style="${tdN};font-weight:bold">${fmtH(sumH)}</td><td style="${td}"></td></tr>
+      </tbody></table>
+    <div data-taie style="font-size:13px;font-weight:bold;color:#3B6D11;margin:6px 0 6px">Detaliere costuri</div>
+    <table style="width:100%;font-size:12px;border:1px solid #eee;margin-bottom:6px"><tbody>
+      ${costRow('Transport' + una, d.transport_lei)}
+      ${d.inc_pistonare?costRow('Pistonare' + una, d.pistonare_lei):''}${d.inc_uscare?costRow('Uscare' + una, d.uscare_lei):''}${d.inc_calibrare?costRow('Calibrare' + una, d.calibrare_lei):''}
+      ${randuriProbaTronsoane(d).map(([l, v]) => costRow(esc(l), v)).join('')}
+      ${d.discountProba>0?`<tr data-taie><td style="padding:6px 12px;border-bottom:1px solid #eee;color:#c2410c">Discount probă ${Number(d.discount_pct)||0}%</td><td style="padding:6px 12px;text-align:right;font-family:monospace;border-bottom:1px solid #eee;color:#c2410c">−${fmtLei(d.discountProba)} lei</td></tr>`:''}
+      ${costRow('Stat dispoziție' + una, d.stat_dispozitie_lei)}
+      ${Number(d.extra_lei)>0?costRow('Extra', d.extra_lei):''}
+    </tbody></table>
+    <table data-taie style="width:100%;font-size:12px;margin-bottom:18px"><tbody>
+      <tr><td style="padding:5px 12px;text-align:right;color:#555">Total fără TVA:</td><td style="padding:5px 12px;text-align:right;font-family:monospace;width:140px">${fmtLei(d.totalFaraTva)} lei</td></tr>
+      <tr><td style="padding:5px 12px;text-align:right;color:#555">TVA ${TVA_OFERTA}%:</td><td style="padding:5px 12px;text-align:right;font-family:monospace">${fmtLei(d.tva)} lei</td></tr>
+      <tr><td style="padding:8px 12px;text-align:right;font-weight:bold;font-size:14px">TOTAL CU TVA:</td><td style="padding:8px 12px;text-align:right;font-family:monospace;font-weight:bold;font-size:14px;background:#e8f5e0;color:#236d11">${fmtLei(d.totalCuTva)} lei</td></tr>
+    </tbody></table>
+    <div data-taie style="font-size:11px;color:#999;font-style:italic;margin-bottom:24px">Ofertă valabilă 30 zile de la data emiterii. Estimare fără pauze de odihnă oameni/utilaje.</div>
+    <div data-taie style="display:flex;justify-content:space-between;margin-top:30px">
+      <div style="text-align:center;width:45%"><div style="font-size:11px;color:#777;margin-bottom:40px">SE APROBĂ</div><div style="border-top:1px solid #999;padding-top:4px;font-size:12px">Trusu Răzvan — Director</div></div>
+      <div style="text-align:center;width:45%"><div style="font-size:11px;color:#777;margin-bottom:40px">ÎNTOCMIT</div><div style="border-top:1px solid #999;padding-top:4px;font-size:12px">${esc(d.intocmit||'—')}</div></div>
+    </div>
+    <div data-taie style="margin-top:20px;font-size:9px;color:#bbb;text-align:right">Generat ${new Date().toLocaleString('ro-RO')}</div>
+  </div>`
+}
+
+// TKT-2026-0349: tăieturile paginilor A4 (în pixeli de canvas) — cel mai jos loc permis (marginea de sus a unui rând data-taie) care încape pe
+//   pagină; fără loc permis, tăietura cade la înălțimea paginii (un rând mai înalt decât o pagină). Pură, testată.
+export function taieturiPagini(inaltime, pagina, locuri) {
+  const out = []
+  const sortate = [...new Set(locuri.map(Math.round))].filter(y => y > 0 && y < inaltime).sort((a, b) => a - b)
+  let start = 0
+  while (inaltime - start > pagina) {
+    let taie = 0
+    for (const y of sortate) if (y > start && y <= start + pagina) taie = y
+    if (!taie) taie = start + pagina
+    out.push([start, taie])
+    start = taie
+  }
+  out.push([start, inaltime])
+  return out
+}
+
 async function generateOfertaPDF(d) {
   const { jsPDF } = await import('jspdf')
   const html2canvas = (await import('html2canvas')).default
@@ -980,12 +1319,30 @@ async function generateOfertaPDF(d) {
   div.innerHTML = html
   document.body.appendChild(div)
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+  // locurile permise de tăiere (marginea de sus a fiecărui rând data-taie), înainte de captură
+  const sus = div.getBoundingClientRect().top
+  const locuri = [...div.querySelectorAll('[data-taie]')].map(el => el.getBoundingClientRect().top - sus)
   const canvas = await html2canvas(div, { scale:2, useCORS:true, backgroundColor:'#ffffff', logging:false })
   document.body.removeChild(div)
-  const imgData = canvas.toDataURL('image/jpeg', 0.92)
   const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4' })
-  const W=210, H=Math.min(297, (canvas.height/canvas.width)*210)
-  doc.addImage(imgData,'JPEG',0,0,W,H,'','FAST')
+  const W=210, paginaPx = Math.floor(canvas.width * 297 / 210)
+  if ((d.tronsoane?.length || 0) > 1 && canvas.height > paginaPx) {
+    // mai multe pagini A4: câte o felie de canvas pe pagină, tăiată între rânduri
+    const scara = canvas.width / 794
+    taieturiPagini(canvas.height, paginaPx, locuri.map(y => y * scara)).forEach(([y0, y1], i) => {
+      const felie = document.createElement('canvas')
+      felie.width = canvas.width; felie.height = y1 - y0
+      const ctx = felie.getContext('2d')
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, felie.width, felie.height)
+      ctx.drawImage(canvas, 0, y0, canvas.width, y1 - y0, 0, 0, canvas.width, y1 - y0)
+      if (i > 0) doc.addPage()
+      doc.addImage(felie.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, W, (y1 - y0) / canvas.width * W, '', 'FAST')
+    })
+  } else {
+    const imgData = canvas.toDataURL('image/jpeg', 0.92)
+    const H=Math.min(297, (canvas.height/canvas.width)*210)
+    doc.addImage(imgData,'JPEG',0,0,W,H,'','FAST')
+  }
   const clientClean = (d.client||'CLIENT').replace(/[^a-zA-Z0-9]/g,'').toUpperCase().slice(0,12)
   const dataClean = (d.data_oferta||'').replace(/-/g,'')
   doc.save(`Oferta_${d.nr_oferta}_${clientClean}_${dataClean}.pdf`)
