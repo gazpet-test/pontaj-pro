@@ -702,10 +702,11 @@ console.log('3b. ordinea inversă (20270120a aplicată ÎNAINTE): migrarea se ap
   await db.exec(`${NORM_V2} ${RESTAMP}`)
   const a = await livreaza(db, MIG)
   ok(a.ok && a.note.some(n => /^20270117a: normalizatorul fn_sud_cod_normalizeaza = v2 \(20270120a/.test(n)), 'migrarea se aplică pe normalizatorul v2 și îl anunță' + (a.ok ? '' : ': ' + a.eroare))
-  const ab = await verificaRemediereV2(db, { instaleaza: false })
-  ok(ab.length === 0, `remedierea numerotată pe baza cu v2 dinainte (${ab.length} abateri${ab.length ? ':\n      ' + ab.join('\n      ') : ''})`)
+  // dry-run-ul ÎNAINTEA verificărilor cu scrieri (t_aplica cere o bază fără importuri); ROLLBACK-ul lui lasă baza curată
   const note = await dryRun(db, 'v2: ')
   ok(note.some(n => /^DRY 20270117a t_remediere ok \(normalizator v2/.test(n)), 'dry-run-ul pe v2 trece ramura „R2..R9 = remedieri numerotate”')
+  const ab = await verificaRemediereV2(db, { instaleaza: false })
+  ok(ab.length === 0, `remedierea numerotată pe baza cu v2 dinainte (${ab.length} abateri${ab.length ? ':\n      ' + ab.join('\n      ') : ''})`)
   await db.close()
 }
 
