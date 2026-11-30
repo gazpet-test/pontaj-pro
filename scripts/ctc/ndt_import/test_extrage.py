@@ -137,9 +137,10 @@ class TestCazulBun(Baza):
         paut, pm = f['buletine']
         self.assertEqual(len(paut['randuri']), 4)
         r = paut['randuri'][1]
-        self.assertEqual((r['cod_raw'], r['cod'], r['refacuta'], r['rezultat'], r['data_inspectie']), ('GAZPET TR1 S11', 'T1S11', False, 'respins', '2025-10-01'))
+        self.assertEqual((r['cod_raw'], r['cod'], r['refacuta'], r['remediere'], r['rezultat'], r['data_inspectie']), ('GAZPET TR1 S11', 'T1S11', False, 0, 'respins', '2025-10-01'))
         self.assertEqual([r[k] for k in extrage.CAMPURI_IND], [40, 55, 15, 1, 7.1])
         self.assertTrue(paut['randuri'][2]['refacuta'])
+        self.assertEqual(paut['randuri'][2]['remediere'], 1)
         self.assertEqual(pm['nr_randuri_tiparit'], 3)
         self.assertEqual([x['nr_crt'] for x in pm['randuri']], [1, 2, 3])
         self.assertFalse(any(x['de_verificat'] for b in f['buletine'] for x in b['randuri']))
@@ -178,10 +179,14 @@ class TestCazulBun(Baza):
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA BETA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA BETA SRL', 'mineru': 'SC ALFA BETA GAMMA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA & BETA SRL'}), (None, 'laborator_nesigur'))
-        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\nStr. X'}), ('ALFA', None))      # fără „SRL” la un cititor, dar numele s-a încheiat (rând nou)
-        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'NOT TESTING SC ALFA'}), ('ALFA', None))  # … sau sfârșitul textului
+        # fără marcajul S.R.L. la un cititor numele NU e confirmat de acel cititor (nici la sfârșit de rând / de text): nesigur
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\nStr. X'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'NOT TESTING SC ALFA'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA SIBIU'}), (None, 'laborator_nesigur'))   # continuat cu alt cuvânt = alt nume posibil
-        # Jakarinos r3 P2: continuările cu diacritice / alte semne nu sunt în lista albă → nesigur (lista albă = S.R.L. / S.A.L. / sfârșit de rând sau text)
+        # Jakarinos r4 P2: numele continuat pe rândul următor nu confirmă prefixul (candidatul întreg „ALFA BETA” nu e în celălalt cititor)
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\nBETA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA\nBETA SRL', 'mineru': 'SC ALFA BETA S.R.L.'}), ('ALFA BETA', None))
+        # Jakarinos r3 P2: continuările cu diacritice / alte semne nu sunt în lista albă → nesigur (lista albă = DOAR marcajul S.R.L. / S.A.L.)
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA ȘTIINȚIFIC SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA–BETA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA.BETA SRL'}), (None, 'laborator_nesigur'))
@@ -221,9 +226,9 @@ class TestCazulBun(Baza):
         self.assertIn('an_neconfirmat_pe_pagina_de_raport', b['info'])
         self.assertEqual(b['stare'], 'local_sigur')
 
-    def test_remedierea_numerotata_este_eroare_nu_alta_sudura(self):
-        # T9 real: S438 respinsă → S438R respinsă → S438R2 admisă. Normalizatorul serverului (și replica) fac din „R2” un sufix de cod,
-        # deci sudura ar intra ca „T1S438R2” (altă sudură). Până la migrarea care știe R2: rândul e eroare vizibilă, buletinul nu e „sigur”.
+    def test_remedierea_numerotata_e_aceeasi_sudura(self):
+        # T9 real: S438 respinsă → S438R respinsă → S438R2 admisă (spec v1.3 D1; normalizatorul 20270120a): aceeași cheie T1S438, remedierea 0 / 1 / 2;
+        # trei rânduri distincte (identitatea rândului = cheie + remediere), buletinul rămâne sigur; R1 / R0 = nepotrivit (ambiguu)
         alt = copy.deepcopy(PAUT_RANDURI) + [
             ('GAZPET TR1 S438', '10', '20', '10', '1', '5', 'Rejected', '01.10.2025', ''),
             ('GAZPET TR1 S438R', '12', '18', '6', '1', '4', 'Rejected', '03.10.2025', ''),
@@ -231,23 +236,31 @@ class TestCazulBun(Baza):
         ]
         p = pdf_standard()
         p[1] = {'lighton': anexa_paut('501', '05.10.2025', alt, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', alt)}
-        b = self.pdf(p)['buletine'][0]
+        f = self.pdf(p)
+        b = f['buletine'][0]
+        self.assertEqual(b['stare'], 'local_sigur', b['motive'])
+        r = [x for x in b['randuri'] if x['cod_raw'].startswith('GAZPET TR1 S438')]
+        self.assertEqual([(x['cod'], x['refacuta'], x['remediere'], x['rezultat']) for x in r],
+                         [('T1S438', False, 0, 'respins'), ('T1S438', True, 1, 'respins'), ('T1S438', True, 2, 'acceptat')])
+        self.assertEqual(len(b['randuri']), 7)
+        # verificarea PAUT ↔ PM: S438 e doar în PAUT (PM-ul standard n-o are) și remedierea R2 acceptată închide respinsele
+        v = f['verificare_paut_pm']
+        self.assertEqual(v['doar_paut'], ['T1S438'])
+        self.assertNotIn({'metoda': 'PA-UT', 'cod': 'T1S438'}, v['respinse_fara_refacere_acceptata'])
+        self.assertIn('T1S438', v['refaceri'])
+        # R1 / R0 = nepotrivit remediere_ambigua (eroare de cod, pagina la AI), nu sudură nouă
+        amb = copy.deepcopy(PAUT_RANDURI) + [('GAZPET TR1 S438R1', '-', '-', '-', '-', '-', 'Accepted', '05.10.2025', '')]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', amb, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', amb)}
+        b = self.pdf(p, nume='r1.pdf')['buletine'][0]
         self.assertEqual(b['stare'], 'ai_necesar')
-        self.assertIn('pagina_2:extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2', b['motive'])
-        self.assertIn('pagina_2:extragere:lighton:cod_remediere_numerotata:GAZPET TR1 S438R2', b['motive'])
-        r = [x for x in b['randuri'] if x['cod_raw'] == 'GAZPET TR1 S438R2']
-        self.assertEqual(len(r), 1)
-        self.assertEqual((r[0]['cod'], r[0]['refacuta'], r[0]['de_verificat']), ('T1S438R2', False, ['extragere:cod_remediere_numerotata']))
-        # S438 și S438R rămân rânduri normale ale aceleiași suduri
-        self.assertEqual([(x['cod'], x['refacuta']) for x in b['randuri'] if x['cod_raw'].startswith('GAZPET TR1 S438')][:2], [('T1S438', False), ('T1S438', True)])
-        for suf in ('R2', 'R3', 'R9', 'AR2', '/AR2', 'R1', 'R0'):
-            self.assertIsNotNone(extrage.RE_REMEDIERE_NUMEROTATA.search(suf), suf)
-        for suf in ('', 'A', 'A1', 'R', 'AR', '/A1'):
-            self.assertIsNone(extrage.RE_REMEDIERE_NUMEROTATA.search(suf), suf)
+        self.assertIn('pagina_2:extragere:mineru:cod_remediere_ambigua:GAZPET TR1 S438R1', b['motive'])
+        self.assertEqual(extrage._eticheta('T1S438', 0), 'T1S438')
+        self.assertEqual(extrage._eticheta('T1S438', 1), 'T1S438R')
+        self.assertEqual(extrage._eticheta('T1S438', 2), 'T1S438R2')
 
     def test_remedierea_numerotata_citita_de_un_singur_cititor_ramane_in_json(self):
-        # Jakarinos #1237 r1 P1: „S438R2” citit DOAR de cititorul secundar (LightOn când MinerU e preferat) era exclus din rânduri (eroare la secundar)
-        # și ecranul nu mai avea ce bloca. Acum rândul rămâne, cu marcajul lui; la fel când cititorul preferat e oprit și ordinea se inversează.
+        # Jakarinos #1237 r1 P1: un rând citit DOAR de cititorul secundar trebuie să ajungă în JSON (marcat), indiferent de ordinea cititorilor;
+        # aici: „S438R2” (R2 = a doua remediere, rând distinct față de S438 și S438R)
         r2 = ('GAZPET TR1 S438R2', '-', '-', '-', '-', '-', 'Accepted', '05.10.2025', '')
         for doar_in, oprit in (('lighton', None), ('mineru', None), ('lighton', 'mineru'), ('mineru', 'lighton')):
             p = pdf_standard()
@@ -257,11 +270,19 @@ class TestCazulBun(Baza):
             ok = {(2, oprit): False} if oprit else None
             b = self.pdf(p, ok, nume='r2_%s_%s.pdf' % (doar_in, oprit))['buletine'][0]
             self.assertEqual(b['stare'], 'ai_necesar', (doar_in, oprit))
-            self.assertIn('pagina_2:extragere:%s:cod_remediere_numerotata:GAZPET TR1 S438R2' % doar_in, b['motive'], (doar_in, oprit))
+            self.assertIn('pagina_2:rand_doar_in:%s:T1S438R2' % doar_in, b['motive'], (doar_in, oprit))
             r = [x for x in b['randuri'] if x['cod_raw'] == 'GAZPET TR1 S438R2']
             self.assertEqual(len(r), 1, (doar_in, oprit, [x['cod_raw'] for x in b['randuri']]))
-            self.assertIn('extragere:cod_remediere_numerotata', r[0]['de_verificat'], (doar_in, oprit))
+            self.assertEqual((r[0]['cod'], r[0]['remediere'], r[0]['de_verificat']), ('T1S438', 2, ['lipsa_in_celalalt_cititor']), (doar_in, oprit))
             self.assertEqual(len(b['randuri']), 5, (doar_in, oprit))
+        # și un rând cu EROARE citit doar de cititorul secundar rămâne în JSON, marcat (nu dispare): cod ambiguu „R1”
+        p = pdf_standard()
+        cu = copy.deepcopy(PAUT_RANDURI) + [('GAZPET TR1 S438R1', '-', '-', '-', '-', '-', 'Accepted', '05.10.2025', '')]
+        p[1] = {'lighton': anexa_paut('501', '05.10.2025', cu, stil='lighton'), 'mineru': anexa_paut('501', '05.10.2025', PAUT_RANDURI)}
+        b = self.pdf(p, nume='r1_secundar.pdf')['buletine'][0]
+        r = [x for x in b['randuri'] if x['cod_raw'] == 'GAZPET TR1 S438R1']
+        self.assertEqual(len(r), 1)
+        self.assertEqual(r[0]['de_verificat'], ['extragere:cod_remediere_ambigua', 'lipsa_in_celalalt_cititor'])
         # un rând cu eroare FĂRĂ cod („?”) al cititorului secundar nu se dublează în rânduri (e în motive); un rând cu eroare și cod citit și de
         # cititorul preferat (același cod brut) nu se dublează
         p = pdf_standard()
@@ -811,7 +832,20 @@ class TestTabelHtml(unittest.TestCase):
 
 class TestPautPm(unittest.TestCase):
     def buletin(self, metoda, randuri):
-        return {'metoda': metoda, 'numar': '1', 'randuri': [{'cod': c, 'refacuta': r, 'rezultat': z, 'data_inspectie': d} for c, r, z, d in randuri]}
+        return {'metoda': metoda, 'numar': '1', 'randuri': [{'cod': c, 'refacuta': bool(r), 'remediere': int(r), 'rezultat': z, 'data_inspectie': d} for c, r, z, d in randuri]}
+
+    def test_remedierea_a_doua_inchide_respinsele(self):
+        # S438 respinsă, S438R respinsă, S438R2 acceptată (în aceeași zi cu R: remedierea mai mare = ultimul rezultat)
+        v = extrage.verifica_paut_pm([
+            self.buletin('PA-UT', [('T1S438', 0, 'respins', '2025-01-01'), ('T1S438', 1, 'respins', '2025-01-05'), ('T1S438', 2, 'acceptat', '2025-01-05')]),
+            self.buletin('PM', [('T1S438', 2, 'acceptat', '2025-01-05')]),
+        ])
+        self.assertTrue(v['ok'], v)
+        self.assertEqual(v['refaceri'], ['T1S438'])
+        # R2 respinsă după R acceptată: ultimul rezultat e respins
+        v = extrage.verifica_paut_pm([self.buletin('PA-UT', [('T1S438', 1, 'acceptat', '2025-01-05'), ('T1S438', 2, 'respins', '2025-01-05')]),
+                                      self.buletin('PM', [('T1S438', 1, 'acceptat', '2025-01-05')])])
+        self.assertEqual(v['respinse_fara_refacere_acceptata'], [{'metoda': 'PA-UT', 'cod': 'T1S438'}])
 
     def test_sudura_doar_intr_o_metoda_si_respinsa_fara_refacere(self):
         v = extrage.verifica_paut_pm([
@@ -864,7 +898,7 @@ def date_contract(tmp):
         {k: raport_mt('504', '12.10.2025') for k in ('lighton', 'mineru')},
         {k: anexa_mt('504', '12.10.2025', m2) for k in ('lighton', 'mineru')},
     ]
-    # al treilea PDF: un singur buletin PAUT 505, fără laborator citit, cu remedierea numerotată S438R2 (T9 real) → eroare, de blocat în ecran
+    # al treilea PDF: un singur buletin PAUT 505, fără laborator citit, cu remedierea numerotată S438R2 (T9 real): aceeași sudură, remedierea 0 / 1 / 2
     r3 = [('GAZPET TR1 S438', '10', '20', '10', '1', '5', 'Rejected', '01.10.2025', ''), ('GAZPET TR1 S438R', '12', '18', '6', '1', '4', 'Rejected', '03.10.2025', ''),
           ('GAZPET TR1 S438R2', '-', '-', '-', '-', '-', 'Accepted', '05.10.2025', '')]
     c = [
@@ -902,11 +936,11 @@ class TestContractCuEcranul(Baza):
                          'fixture-ul ecranului nu mai e ieșirea extractorului: regenerează-l (scrie_fixture) și revezi diff-ul')
         st = [(b['numar'], b['stare'], b['laborator']) for f in comis['fisiere'] for b in f['buletine']]
         self.assertEqual(st, [('501', 'local_sigur', LABORATOR_FALS), ('502', 'local_sigur', LABORATOR_FALS), ('503', 'ai_necesar', LABORATOR_FALS),
-                              ('504', 'local_sigur', LABORATOR_FALS), ('505', 'ai_necesar', None)])
-        # al treilea PDF al contractului: remedierea numerotată (S438R2) — ecranul trebuie să BLOCHEZE buletinul până la migrarea R2
+                              ('504', 'local_sigur', LABORATOR_FALS), ('505', 'local_sigur', None)])
+        # al treilea PDF al contractului: S438 / S438R / S438R2 = aceeași sudură, remedierea 0 / 1 / 2 (ecranul le compară cu normalizarea lui)
         b505 = comis['fisiere'][2]['buletine'][0]
-        self.assertTrue(any('cod_remediere_numerotata' in m for m in b505['motive']))
-        self.assertIn('extragere:cod_remediere_numerotata', [m for r in b505['randuri'] for m in r['de_verificat']])
+        self.assertEqual([(r['cod'], r['refacuta'], r['remediere']) for r in b505['randuri']], [('T1S438', False, 0), ('T1S438', True, 1), ('T1S438', True, 2)])
+        self.assertIn('laborator_necitit', b505['info'])
 
 
 try:

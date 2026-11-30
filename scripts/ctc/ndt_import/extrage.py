@@ -23,7 +23,7 @@ import re
 from cod_sudura import normalizeaza_cod
 from tabel_html import parseaza, tabele
 
-VERSIUNE = '1.1.0'
+VERSIUNE = '1.2.0'
 FORMAT = 'gazpet-ndt-import-dosar'
 CITITORI = ('lighton', 'mineru')
 METODA_ERP = {'PAUT': 'PA-UT', 'MT': 'PM'}   # MT (particule magnetice) = PM în ERP
@@ -32,10 +32,8 @@ CAMPURI_IND = ('start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm')
 # Identitatea unui buletin = metodă + număr + DATA raportului (cu anul) + laboratorul. Laboratorul reia numerotarea în fiecare an
 # (aceleași numere de raport pe tronsoane diferite, în ani diferiți: 362/2025 și 362/2026), deci numărul singur nu e identitate.
 # Serverul are aceeași cheie (sud_buletine_cheie_uq: tronson + metodă + număr + data_buletin); laboratorul merge în firma_citita.
-# Sufixul de remediere NUMEROTATĂ („S438R2” = a doua remediere a sudurii S438): normalizatorul serverului (fn_sud_cod_normalizeaza,
-# 20270114a) îl ia azi drept sufix de cod („T9S438R2” = altă sudură). Până la migrarea care îl învață, rândul e EROARE (nu dispare,
-# nu se încarcă cu identitate greșită); replica normalizatorului rămâne identică cu SQL-ul (paritatea din cazuri_cod_sql.json).
-RE_REMEDIERE_NUMEROTATA = re.compile(r'R[0-9]$')
+# Identitatea unui rând de anexă = cheia sudurii + numărul remedierii („S438” = 0, „S438R” = 1, „S438R2” = 2 — aceeași sudură, spec v1.3 D1;
+# normalizatorul 20270120a); replica normalizatorului (cod_sudura.py) e identică cu SQL-ul (paritatea din cazuri_cod_sql.json).
 # laboratorul pe pagina de raport: „SC UNIVTEH SRL” / „S.C. UNIVTEH S.R.L. Sibiu” / „S.C.UNIVTEHS.R.L.” → UNIVTEH (1–3 cuvinte); „SC” trebuie
 # urmat de punct sau spațiu (altfel „acordul SCRIS al SC X SRL” ar da „RIS AL SC X”); firma noastră (beneficiarul) nu e laborator
 RE_LABORATOR = re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)([A-Z][A-Z0-9&\-]*(?:\s+[A-Z][A-Z0-9&\-]*){0,2}?)\s*S\.?\s*R\.?\s*L\b')
@@ -189,9 +187,6 @@ def rand_din_celule(celule, tronson, schema=None):
     r['_n'] = n
     if n['stare'] != 'ok':
         r['eroare'] = 'cod_' + (n.get('motiv') or 'nepotrivit')
-    elif RE_REMEDIERE_NUMEROTATA.search(n.get('sufix') or ''):
-        # „S438R2”: serverul ar face din R2 un sufix de cod (altă sudură); rândul rămâne vizibil, ca eroare, până la migrarea care știe R2
-        r['eroare'] = 'cod_remediere_numerotata'
     return r
 
 
@@ -413,23 +408,24 @@ def laboratoare_raport(text):
 
 def _re_confirmare_laborator(nume):
     """Numele firmei în CONTEXTUL ei, la fiecare cititor: după marcajul „S.C.” / „SC ”, numele ÎNTREG (spațiile dintre cuvinte = orice spațiu alb, și rând
-    nou), urmat DOAR de ceva din lista albă: marcajul „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) ori sfârșitul rândului / al textului. Orice altă
-    continuare (literă cu sau fără diacritice, cifră, „-”, „–”, „&”, „.”, alt cuvânt) = numele NU e confirmat (lista albă, nu lista neagră de caractere).
-    Deci „ALFA” NU e confirmat de „ALFA-BETA”, „ALFA BETA”, „ALFA & BETA”, „ALFA ȘTIINȚIFIC”, „ALFA–BETA”, „ALFA.BETA” sau „www.alfa.ro” —
-    Jakarinos #1237 r1 P2, r2 P2, r3 P2."""
+    nou), urmat IMEDIAT de marcajul „S.R.L.” (sau „S.A.L.”, cum citește uneori OCR-ul) — singura margine acceptată. Orice altă continuare (literă cu sau
+    fără diacritice, cifră, „-”, „–”, „&”, „.”, alt cuvânt, chiar pe rândul următor) sau lipsa marcajului = numele NU e confirmat de acel cititor.
+    Deci „ALFA” NU e confirmat de „ALFA-BETA”, „ALFA BETA”, „ALFA\\nBETA SRL”, „ALFA & BETA”, „ALFA ȘTIINȚIFIC”, „ALFA–BETA”, „ALFA.BETA”, „www.alfa.ro”
+    sau de „SC ALFA” fără S.R.L. — Jakarinos #1237 r1 P2, r2 P2, r3 P2, r4 P2."""
     corp = r'\s+'.join(re.escape(p) for p in nume.split(' '))
-    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b|[ \t\f\v]*(?:\n|$))')
+    return re.compile(r'\bS\.?\s*C(?:\.\s*|\s+)' + corp + r'(?=\s*S\.?\s*[RA]\.?\s*L\b)')
 
 
 def laborator_pagina(texte):
     """texte = {cititor: textul paginii de raport} → (laborator, motiv). Candidații vin de la oricare cititor (forma „S.C. … S.R.L.”), dar
-    numele trebuie să apară, ÎNTREG și în contextul firmei (după „S.C.”, înainte de „S.R.L.” sau de o margine), în textul FIECĂRUI cititor (cel puțin
-    doi): un OCR care citește „UNIVTECH” sau „SAL” în loc de „SRL” nu schimbă laboratorul, iar un fragment de alt nume („ALFA” din „ALFA-BETA”) sau un
-    domeniu web nu confirmă. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel 'laborator_nesigur'."""
+    numele trebuie să apară, ÎNTREG și în contextul firmei (după „S.C.”, imediat înainte de „S.R.L.”), în textul FIECĂRUI cititor (cel puțin doi):
+    un OCR care citește „UNIVTECH” sau „SAL” în loc de „SRL” nu schimbă laboratorul, iar un fragment de alt nume („ALFA” din „ALFA-BETA”, „ALFA BETA”,
+    și pe rânduri diferite) sau un domeniu web nu confirmă. Exact un nume confirmat → laborator; niciun candidat → 'laborator_necitit'; altfel
+    'laborator_nesigur'."""
     if len(texte) < 2:
         return None, 'laborator_nesigur'
-    # etichetele HTML → spațiu; spațiile dintr-un rând se strâng, dar sfârșitul de rând RĂMÂNE (e una din marginile permise ale numelui)
-    simple = {r: re.sub(r'[ \t\f\v\r]+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
+    # etichetele HTML → spațiu; spațiile albe (și rândurile noi) se strâng la un spațiu: numele se potrivește și peste un rând nou
+    simple = {r: re.sub(r'\s+', ' ', RE_ETICHETE_HTML.sub(' ', (t or '').upper())) for r, t in texte.items()}
     candidati = set().union(*(laboratoare_raport(t) for t in texte.values()))
     confirmate = {c for c in candidati if all(_re_confirmare_laborator(c).search(t) for t in simple.values())}
     if len(confirmate) == 1:
@@ -439,8 +435,15 @@ def laborator_pagina(texte):
 
 # ── comparația celor doi cititori pe o pagină de anexă ──────────────────
 def _cheie_rand(r):
+    """Identitatea rândului: cheia sudurii + numărul remedierii (originalul, R și R2 sunt rânduri diferite ale aceleiași suduri)."""
     n = r.get('_n') or {}
-    return (n.get('cheie'), bool(n.get('refacuta')))
+    return (n.get('cheie'), int(n.get('remediere') or 0))
+
+
+def _eticheta(cod, remediere):
+    """Eticheta pentru om: T1S438 / T1S438R / T1S438R2."""
+    rem = int(remediere or 0)
+    return '%s%s' % (cod, '' if rem <= 0 else 'R' if rem == 1 else 'R%d' % rem)
 
 
 def _semn_rand(r):
@@ -490,13 +493,13 @@ def compara_pagina(pag, tronson):
                 continue
             k = _cheie_rand(x)
             if k in h:
-                out['motive'].append('sudura_dublata:%s:%s%s' % (nume, k[0], 'R' if k[1] else ''))
+                out['motive'].append('sudura_dublata:%s:%s' % (nume, _eticheta(k[0], k[1])))
             h[k] = x
         return h
     ha, hb = harta(a, 'lighton'), harta(b, 'mineru')
     for k in sorted(set(ha) | set(hb), key=lambda x: (str(x[0]), x[1])):
         ra, rb = ha.get(k), hb.get(k)
-        cod = '%s%s' % (k[0], 'R' if k[1] else '')
+        cod = _eticheta(k[0], k[1])
         if ra is None or rb is None:
             out['motive'].append('rand_doar_in:%s:%s' % ('mineru' if ra is None else 'lighton', cod))
         elif _semn_rand(ra) != _semn_rand(rb):
@@ -508,7 +511,7 @@ def compara_pagina(pag, tronson):
     # rândurile cu observații diferite rămân, marcate de verificat (nu trimit pagina la AI)
     dif_obs = {x['cod'] for x in out['incerte']}
     for x in out['randuri']:
-        if x['cod'] and x['cod'] + ('R' if x['refacuta'] else '') in dif_obs:
+        if x['cod'] and _eticheta(x['cod'], x['remediere']) in dif_obs:
             x['de_verificat'].append('observatii_diferite')
     if not out['motive']:
         out['stare'] = 'local_sigur'
@@ -545,7 +548,7 @@ def _preferate(out, citiri, cit):
     for x in pref['randuri']:
         n = x.get('_n') or {}
         rand = {
-            'cod_raw': x['cod_raw'], 'cod': n.get('cheie'), 'refacuta': bool(n.get('refacuta')),
+            'cod_raw': x['cod_raw'], 'cod': n.get('cheie'), 'refacuta': bool(n.get('refacuta')), 'remediere': int(n.get('remediere') or 0),
             'rezultat': x.get('rezultat'), 'data_inspectie': x.get('data_inspectie'),
             **{k: x.get(k) for k in CAMPURI_IND}, 'observatii': x.get('observatii'),
             'nr_crt': x.get('nr_crt'), 'pagina': out['pagina'], 'de_verificat': [],
@@ -577,7 +580,7 @@ def _preferate(out, citiri, cit):
                 continue
             n = x.get('_n') or {}
             rand = {
-                'cod_raw': x['cod_raw'], 'cod': n.get('cheie'), 'refacuta': bool(n.get('refacuta')),
+                'cod_raw': x['cod_raw'], 'cod': n.get('cheie'), 'refacuta': bool(n.get('refacuta')), 'remediere': int(n.get('remediere') or 0),
                 'rezultat': x.get('rezultat'), 'data_inspectie': x.get('data_inspectie'),
                 **{k: x.get(k) for k in CAMPURI_IND}, 'observatii': x.get('observatii'),
                 'nr_crt': x.get('nr_crt'), 'pagina': out['pagina'], 'de_verificat': ['lipsa_in_celalalt_cititor'],
@@ -748,12 +751,14 @@ def verifica_paut_pm(buletine):
         for r in b['randuri']:
             if not r.get('cod'):
                 continue
-            pe_metoda[b['metoda']].setdefault(r['cod'], []).append({'refacuta': r['refacuta'], 'rezultat': r['rezultat'], 'data': r['data_inspectie'], 'numar': b['numar']})
+            pe_metoda[b['metoda']].setdefault(r['cod'], []).append({'refacuta': r['refacuta'], 'remediere': int(r.get('remediere') or (1 if r['refacuta'] else 0)),
+                                                                  'rezultat': r['rezultat'], 'data': r['data_inspectie'], 'numar': b['numar']})
     paut, pm = pe_metoda['PA-UT'], pe_metoda['PM']
     respinse = []
     for met, h in pe_metoda.items():
         for cod, lst in h.items():
-            ultim = sorted(lst, key=lambda x: (x['data'] or '', x['refacuta']))[-1]
+            # ultimul rezultat: data inspecției, apoi remedierea mai mare (R2 după R, R după original) — aceeași ordine ca §22 în ecran
+            ultim = sorted(lst, key=lambda x: (x['data'] or '', x['remediere']))[-1]
             if ultim['rezultat'] != 'acceptat':
                 respinse.append({'metoda': met, 'cod': cod})
     refaceri = sorted({c for h in pe_metoda.values() for c, lst in h.items() if any(x['refacuta'] for x in lst)}, key=_ord_cod)

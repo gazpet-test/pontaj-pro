@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { paginareKeyset } from './hrDeciziiUtil.js'
-import { comparaCitiri, normalizeazaRezultat } from './lib/izoNdt.js'
+import { comparaCitiri, normalizeazaRezultat, etichetaRemediere } from './lib/izoNdt.js'
 import {
   BUCKET_NDT, METODE, METODE_OBLIGABILE, STARI_BULETIN, ETICHETA_STARE, CAMPURI_INDICATII, VARIANTE_ALEGERE,
   tronsonNrDinCod, codDinCheie, fmtMoment, fmtData, valideazaFisier, sha256Hex, caleFisier, valideazaIncarcare,
@@ -519,7 +519,7 @@ function RanduriConfirmate({ buletin }) {
     const viu = () => { if (!g) throw new Error('citire anulată') }
     setRanduri(null); setEroare(null)
     if (buletin.stare === 'ciorna') return
-    tot(() => supabase.from('sud_buletin_randuri').select('id, ordine, cod_raw, stare_cod, motiv_cod, cheie, refacuta, rezultat, data_inspectie, ind_start, ind_end, ind_lungime, ind_inaltime, ind_adancime, observatii').eq('buletin_id', buletin.id), viu)
+    tot(() => supabase.from('sud_buletin_randuri').select('id, ordine, cod_raw, stare_cod, motiv_cod, cheie, refacuta, remediere, rezultat, data_inspectie, ind_start, ind_end, ind_lungime, ind_inaltime, ind_adancime, observatii').eq('buletin_id', buletin.id), viu)
       .then(r => g && setRanduri(r.sort((a, b) => a.ordine - b.ordine)), e => g && setEroare(e?.message || String(e)))
     return () => { g = false }
   }, [buletin.id, buletin.stare])
@@ -534,7 +534,7 @@ function RanduriConfirmate({ buletin }) {
           <tr key={r.id}>
             <td style={S.td}>{r.ordine}</td>
             <td style={S.td}>{r.cod_raw}</td>
-            <td style={S.td}>{r.stare_cod === 'ok' ? <>{r.cheie}{r.refacuta && <Badge c={G.blue}>R</Badge>}</> : <Badge c={G.yellow}>nepotrivit · {r.motiv_cod}</Badge>}</td>
+            <td style={S.td}>{r.stare_cod === 'ok' ? <>{r.cheie}{r.refacuta && <Badge c={G.blue}>{etichetaRemediere(r.remediere) || 'R'}</Badge>}</> : <Badge c={G.yellow}>nepotrivit · {r.motiv_cod}</Badge>}</td>
             <td style={S.td}><Badge c={r.rezultat === 'acceptat' ? G.green : G.red}>{r.rezultat}</Badge></td>
             <td style={S.td}>{fmtData(r.data_inspectie)}</td>
             <td style={S.td}>{[r.ind_start, r.ind_end, r.ind_lungime, r.ind_inaltime, r.ind_adancime].some(x => x != null) ? [r.ind_start, r.ind_end, r.ind_lungime, r.ind_inaltime, r.ind_adancime].map(x => x ?? '—').join(' / ') : ''}</td>
@@ -680,7 +680,7 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
         out.coduriPachete = coduriDinPachete(tevi, tronson.cod).chei
       } catch (e) { if (!g) return; out.eroare = `pachete: ${e?.message || e}` }
       try {
-        const r = await totPeBucati(confirmate.map(b => b.id), b => supabase.from('sud_buletin_randuri').select('id, buletin_id, tronson_nr, nr, sufix, refacuta, rezultat, data_inspectie').in('buletin_id', b), viu)
+        const r = await totPeBucati(confirmate.map(b => b.id), b => supabase.from('sud_buletin_randuri').select('id, buletin_id, tronson_nr, nr, sufix, refacuta, remediere, rezultat, data_inspectie').in('buletin_id', b), viu)
         out.arhiva = r.map(x => randArhivaPentruStare(x, peId.get(x.buletin_id)))
       } catch (e) { if (!g) return; out.eroare = [out.eroare, `arhivă: ${e?.message || e}`].filter(Boolean).join('; ') }
       if (g) setCtx(out)
@@ -974,7 +974,7 @@ function AlegeriComparatie({ comparatie, alegeri, setAlegeri, blocat, onAplica, 
       <div style={{ maxHeight:'32vh', overflow:'auto' }}>
         {deAles.map(x => (
           <div key={x.cheie} style={{ display:'flex', gap:8, alignItems:'flex-start', padding:'4px 0', borderTop:`1px solid ${G.border2}`, fontSize:12 }}>
-            <div style={{ minWidth:110 }}><b>{x.cod || codDinCheie(x.cheie.split('|').slice(0, 3).join('|'))}</b>{x.refacuta && ' R'}<div style={{ color:G.yellow }}>{ETICHETA_COMPARATIE[x.stare]}{x.campuri?.length ? `: ${x.campuri.join(', ')}` : ''}</div></div>
+            <div style={{ minWidth:110 }}><b>{x.cod || codDinCheie(x.cheie.split('|').slice(0, 3).join('|'))}</b>{x.refacuta && ` ${etichetaRemediere(x.remediere) || 'R'}`}<div style={{ color:G.yellow }}>{ETICHETA_COMPARATIE[x.stare]}{x.campuri?.length ? `: ${x.campuri.join(', ')}` : ''}</div></div>
             <div style={{ flex:1 }}>
               {VARIANTE_ALEGERE[x.stare].map(v => (
                 <label key={v} style={{ display:'flex', gap:6, alignItems:'flex-start', cursor:'pointer' }}>

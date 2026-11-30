@@ -63,19 +63,24 @@ altfel `laborator_necitit` / `laborator_nesigur` în `info`), iar ecranul îl tr
 metodă și aceeași dată pe același tronson ar rămâne o singură cheie pe server (risc rezidual, teoretic; cere migrare dacă apare vreodată).
 Semnale informative noi pe pagina de raport: `an_neconfirmat_pe_pagina_de_raport` (pe lângă `numar_neconfirmat_…`).
 
-## 3c. Sufixul de remediere numerotată (`R2`, `R3`…) — tranzitoriu
+## 3c. Sufixul de remediere numerotată (`R2`, `R3`…) — migrarea 20270120a
 
 Exemplu real (T9, PAUT 362/2026): `GAZPET TR9 S438` respinsă → `S438R` respinsă → `S438R2` admisă. Regula (spec v1.3, D1): `R`, `R2`, `R3`…
 sunt remedieri succesive ale ACELEIAȘI suduri (cheia fără sufix), cu numărul remedierii păstrat; nu sudură nouă, nu indicativ necitit.
-Azi normalizatorul serverului (`fn_sud_cod_normalizeaza`, 20270114a; replica Python `cod_sudura.py`; ecranul prin `izoSudura.js` mod legacy)
-ia `R2` drept sufix de cod: `T9S438R2` ar deveni ALTĂ sudură, cu `refacuta = false`. Până la migrarea care învață regula (PR-BD separat,
-NEAPLICAT, cu `remediere` pe rând și revenire):
-- extractorul marchează rândul **eroare** `cod_remediere_numerotata` (pagina → `ai_necesar`, rândul rămâne în JSON cu `de_verificat`);
-- ecranul **blochează** buletinul la previzualizare (`remediereNumerotata`: marcajul extractorului SAU sufixul normalizat `R<cifră>`, deci și
-  un JSON cu marcajul șters), cu motivul afișat; nimic nu se încarcă cu identitate greșită;
-- replica normalizatorului rămâne identică cu SQL-ul (paritatea din `cazuri_cod_sql.json` nu se schimbă în PR-ul de cod).
-Același lucru e valabil pentru importul S1 (`src/lib/izoImportSuduriDosar.js`, PR #1229, alt lanț): `normalizeazaSudura(legacy)` ar crea
-sudura „T9S438R2” ca indicativ distinct; de aliniat după migrarea R2.
+Normalizatorul 20270114a lua `R2` drept sufix de cod (`T9S438R2` = altă sudură, `refacuta = false`). Migrarea **20270120a** (PR-BD, NEAPLICATĂ
+până la „da”-ul proprietarului) pune regula peste tot:
+- `fn_sud_cod_normalizeaza`: `R` → `remediere = 1`, `R2`…`R9` → `remediere = n`, `refacuta = true`, cheia fără sufixul de remediere; `R0` / `R1`
+  nu sunt în convenția laboratorului (prima remediere e `R`) → `nepotrivit`, motiv `remediere_ambigua` (nu se ghicește); ieșirea primește `remediere`;
+- `sud_buletin_randuri.remediere` (smallint 0–9, `refacuta = (remediere > 0)` prin CHECK); rândurile vechi cu sufix `R<cifră>` (identități fantomă)
+  sunt re-normalizate de migrare; `fn_sud_buletin_confirma` scrie coloana;
+- replicile: `cod_sudura.py` (extractor) și `normalizeazaRandBuletin` (ecran) au aceeași regulă, dovedită pe `cazuri_cod_sql.json` (ieșirea reală a
+  funcției SQL, `scripts/pglite/test_ndt_import_cod_local.mjs`). Identitatea unui rând de anexă = cheia sudurii + `remediere` (extractor, ecran, server);
+  JSON-ul poartă `remediere` pe rând, iar ecranul îl recalculează și refuză buletinul la orice diferență (`verificaCodRand`).
+- Ordinea rezultatelor pe sudură (§22 în `starePeSudura`): data inspecției, apoi remedierea mai mare (R2 înaintea R, R înaintea originalului).
+Până la aplicarea migrării, PR-ul de cod (#1237) **blochează** la import buletinele cu `R<cifră>` (extractorul 1.1.0 le marchează
+`cod_remediere_numerotata`); PR-BD-ul scoate blocarea și se face merge DUPĂ aplicare (ecranul citește coloana nouă).
+Importul S1 (`src/lib/izoImportSuduriDosar.js`, PR #1229, alt lanț) are același lucru de aliniat: `normalizeazaSudura(legacy)` ar crea sudura
+„T9S438R2” ca indicativ distinct.
 
 ## 4. Rularea extractorului
 
@@ -117,7 +122,8 @@ De semnalat pe T2–T11 (constatările din 30.11.2026, `paw-data\lot1\ctc\I_cart
   Report no. N / zz.ll.aaaa” și tabelele PAUT (5 indicații) / MT (nr. crt.). Un PDF fără astfel de anexe iese cu `probleme: nicio_anexa`
   și fără buletine (nu se încarcă nimic greșit); metoda VT nu are tabel cunoscut. Acelea se încarcă manual, pe fluxul existent, sau
   extractorul primește un cititor nou pentru formatul FO-ERD după ce vedem paginile (de pus în coadă oricum, ca să avem textele).
-- **Remedieri numerotate** (T9 S438R2): buletinul iese `ai_necesar` cu `cod_remediere_numerotata` și e blocat în ecran până la migrarea R2 (§3c).
+- **Remedieri numerotate** (T9 S438R2): până la migrarea 20270120a buletinul iese `ai_necesar` cu `cod_remediere_numerotata` și e blocat în ecran;
+  după migrare (extractorul 1.2.0) e un rând normal al aceleiași suduri, cu `remediere = 2` (§3c).
 - **Același număr pe tronsoane diferite / ani diferiți** (§3b): nu se ciocnesc; se verifică doar că `data` din JSON are anul potrivit
   (`an_neconfirmat_pe_pagina_de_raport` în `info` = de uitat pe PDF).
 
@@ -129,7 +135,8 @@ pagini[], pagini_anexa[], stare, motive[], info[], nr_randuri_tiparit, randuri[]
 pdf: {nume, sha256, octeti, pagini, impartit} } ] } ], verificare_tronson, rezumat }`. Identitatea buletinului: §3b.
 
 Rândul: `cod_raw` (textul din document, cu spațiile strânse), `cod` (forma serverului, ex. `T1S148`, din replica lui `fn_sud_cod_normalizeaza`),
-`refacuta`, `rezultat` (acceptat / respins), `data_inspectie` (AAAA-LL-ZZ), `start_mm` … `adancime_mm`, `observatii`, `nr_crt`, `pagina`, `de_verificat[]`.
+`refacuta`, `remediere` (0 / 1 pentru `R` / n pentru `Rn`, de la extractorul 1.2.0; lipsă = din `refacuta`), `rezultat` (acceptat / respins),
+`data_inspectie` (AAAA-LL-ZZ), `start_mm` … `adancime_mm`, `observatii`, `nr_crt`, `pagina`, `de_verificat[]`.
 Ecranul validează strict forma și recalculează codul cu normalizarea lui; o diferență blochează buletinul.
 
 JSON-ul nu conține texte din paginile de raport (nume, semnături, certificate): doar numere de buletin, metode, coduri de sudură, rezultate, date.

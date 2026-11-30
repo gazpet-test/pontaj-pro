@@ -382,10 +382,11 @@ describe('combinaCitiri — omul alege pe rândurile diferite', () => {
   it('fără alegeri: potrivitele trec, restul sunt nealese (fără implicit)', () => {
     const r = combinaCitiri(cmp, {})
     expect(r.randuri.map(x => x.cod_raw)).toEqual(['T12S1'])
-    expect(r.nealese.sort()).toEqual(['12|2||', '12|3||', '12|4||'])
+    // cheia rândului = cheia sudurii + numărul remedierii (0 = originalul; 20270120a)
+    expect(r.nealese.sort()).toEqual(['12|2||0', '12|3||0', '12|4||0'])
   })
   it('cu alegeri: varianta B pe diferit, scoate doar_in_A, păstrează doar_in_B', () => {
-    const r = combinaCitiri(cmp, { '12|2||': 'b', '12|3||': 'scoate', '12|4||': 'pastreaza' })
+    const r = combinaCitiri(cmp, { '12|2||0': 'b', '12|3||0': 'scoate', '12|4||0': 'pastreaza' })
     expect(r.nealese).toEqual([])
     expect(r.randuri.map(x => [x.cod_raw, x.rezultat])).toEqual([['T12S1', 'acceptat'], ['T12S2', 'respins'], ['T12S4', 'acceptat']])
   })

@@ -7,8 +7,8 @@ import { createHash } from 'node:crypto'
 import { normalizeazaRandBuletin } from './lib/izoNdt.js'
 import { pregatesteRanduriConfirmare, calculeazaVerificari } from './izoBuletineNdtLogica.js'
 import {
-  citesteJsonImport, planImport, verificaCodRand, remediereNumerotata, remedieriNumerotate, citireLocalaPentruServer, citireLocalaDinServer, citireLocalaDinJson,
-  randuriPentruTabel, citireConfirmareDinLocala, descrieMotiv, textDeVerificat, FORMAT_IMPORT, MARCAJ_REMEDIERE_NUMEROTATA,
+  citesteJsonImport, planImport, verificaCodRand, citireLocalaPentruServer, citireLocalaDinServer, citireLocalaDinJson,
+  randuriPentruTabel, citireConfirmareDinLocala, descrieMotiv, textDeVerificat, FORMAT_IMPORT,
 } from './izoNdtImportDosar.js'
 
 const TEXT = readFileSync(new URL('../scripts/ctc/ndt_import/fixtures/ndt_import_T1_sintetic.json', import.meta.url), 'utf8')
@@ -37,28 +37,40 @@ describe('normalizarea codului: ecranul (JS) = funcția SQL, pe cazurile comune 
       const js = normalizeazaRandBuletin(c.in, c.tronson)
       const s = c.asteptat
       if (s.stare === 'ok') {
-        expect({ in: c.in, stare: js.stare, cod: js.cod, refacuta: js.refacuta }).toEqual({ in: c.in, stare: 'ok', cod: s.cheie, refacuta: s.refacuta })
+        expect({ in: c.in, stare: js.stare, cod: js.cod, refacuta: js.refacuta, remediere: js.remediere }).toEqual({ in: c.in, stare: 'ok', cod: s.cheie, refacuta: s.refacuta, remediere: s.remediere })
       } else {
         expect({ in: c.in, stare: js.stare }).toEqual({ in: c.in, stare: 'nepotrivit' })
-        if (s.motiv === 'alt_tronson') expect(js.motiv).toBe('alt_tronson')
+        if (s.motiv === 'alt_tronson') expect({ in: c.in, motiv: js.motiv, remediere: js.remediere }).toEqual({ in: c.in, motiv: 'alt_tronson', remediere: s.remediere })
+        if (s.motiv === 'remediere_ambigua') expect({ in: c.in, motiv: js.motiv }).toEqual({ in: c.in, motiv: 'remediere_ambigua' })
       }
     }
-    expect(n).toBeGreaterThanOrEqual(30)
+    expect(n).toBeGreaterThanOrEqual(40)
+    expect(CAZURI.cazuri.some(c => c.asteptat?.remediere >= 2 && c.asteptat.stare === 'ok')).toBe(true)
+    expect(CAZURI.cazuri.some(c => c.asteptat?.motiv === 'remediere_ambigua')).toBe(true)
+  })
+  it('remedierea numerotată (S438R2) = aceeași sudură ca S438 și S438R, cu numărul remedierii; R1 / R0 = ambiguu', () => {
+    const n = normalizeazaRandBuletin('GAZPET TR1 S438R2', 1)
+    expect([n.stare, n.cod, n.sufix, n.refacuta, n.remediere]).toEqual(['ok', 'T1S438', '', true, 2])
+    expect(normalizeazaRandBuletin('GAZPET TR1 S438R', 1).remediere).toBe(1)
+    expect(normalizeazaRandBuletin('GAZPET TR1 S438', 1).remediere).toBe(0)
+    expect(normalizeazaRandBuletin('GAZPET TR1 S438R2', 1).cheie).toBe(normalizeazaRandBuletin('GAZPET TR1 S438', 1).cheie)
+    const a = normalizeazaRandBuletin('T1S5/AR3', 1)
+    expect([a.cod, a.sufix, a.remediere]).toEqual(['T1S5/A', '/A', 3])
+    for (const c of ['T1S438R1', 'T1S438R0', 'T1S438AR1']) expect([normalizeazaRandBuletin(c, 1).stare, normalizeazaRandBuletin(c, 1).motiv]).toEqual(['nepotrivit', 'remediere_ambigua'])
+    // alt tronson poartă și remedierea
+    const t = normalizeazaRandBuletin('GAZPET TR2 S438R2', 1)
+    expect([t.stare, t.motiv, t.remediere, t.refacuta]).toEqual(['nepotrivit', 'alt_tronson', 2, true])
   })
   it('verificaCodRand prinde un cod normalizat altfel în JSON', () => {
     expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S11R', cod: 'T1S11', refacuta: true }, 1)).toBeNull()
     expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S11R', cod: 'T1S11', refacuta: false }, 1)).toMatch(/refacerea/)
     expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S11', cod: 'T1S12', refacuta: false }, 1)).toMatch(/extractorul dă T1S12/)
     expect(verificaCodRand({ cod_raw: 'GAZPET TR2 S11', cod: null, refacuta: false }, 1)).toBeNull()
-  })
-  it('remedierea numerotată (S438R2): azi serverul ar face din R2 un sufix de cod — ecranul o recunoaște cu sau fără marcajul extractorului', () => {
-    // paritatea cu serverul de azi (cazurile SQL nu au R2, deci aici se dovedește pe normalizarea ecranului = aceeași regulă legacy)
-    const n = normalizeazaRandBuletin('GAZPET TR1 S438R2', 1)
-    expect([n.stare, n.cod, n.sufix, n.refacuta]).toEqual(['ok', 'T1S438R2', 'R2', false])
-    expect(remediereNumerotata({ cod_raw: 'GAZPET TR1 S438R2', de_verificat: [] }, 1)).toBe('GAZPET TR1 S438R2')
-    expect(remediereNumerotata({ cod_raw: 'GAZPET TR1 S438R2', de_verificat: [MARCAJ_REMEDIERE_NUMEROTATA] }, 1)).toBe('GAZPET TR1 S438R2')
-    expect(remediereNumerotata({ cod_raw: 'T1S5/AR2', de_verificat: [] }, 1)).toBe('T1S5/AR2')
-    for (const c of ['GAZPET TR1 S438', 'GAZPET TR1 S438R', 'T1S5/AR', 'T1S5A1', 'GAZPET TR2 S438R2']) expect(remediereNumerotata({ cod_raw: c, de_verificat: [] }, 1)).toBeNull()
+    // numărul remedierii se compară și el (un JSON vechi, fără câmp, e citit ca refacuta ? 1 : 0)
+    expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S438R2', cod: 'T1S438', refacuta: true, remediere: 2 }, 1)).toBeNull()
+    expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S438R2', cod: 'T1S438', refacuta: true, remediere: 1 }, 1)).toMatch(/numărul remedierii/)
+    expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S438R', cod: 'T1S438', refacuta: true }, 1)).toBeNull()
+    expect(verificaCodRand({ cod_raw: 'GAZPET TR1 S438R2', cod: 'T1S438', refacuta: true }, 1)).toMatch(/numărul remedierii/)
   })
 })
 
@@ -70,8 +82,16 @@ describe('citesteJsonImport', () => {
     expect(r.date.buletine.map(b => [b.metoda, b.numar, b.data, b.laborator, b.stare, b.randuri.length])).toEqual([
       ['PA-UT', '501', '2025-10-05', 'LABFICTIV', 'local_sigur', 4], ['PM', '502', '2025-10-05', 'LABFICTIV', 'local_sigur', 3],
       ['PA-UT', '503', '2025-10-12', 'LABFICTIV', 'ai_necesar', 3], ['PM', '504', '2025-10-12', 'LABFICTIV', 'local_sigur', 3],
-      ['PA-UT', '505', '2025-10-14', null, 'ai_necesar', 3],
+      ['PA-UT', '505', '2025-10-14', null, 'local_sigur', 3],
     ])
+    // al cincilea: S438 / S438R / S438R2 = aceeași sudură, remedierea 0 / 1 / 2 (din extractor, verificată de ecran)
+    expect(r.date.buletine[4].randuri.map(x => [x.cod, x.refacuta, x.remediere])).toEqual([['T1S438', false, 0], ['T1S438', true, 1], ['T1S438', true, 2]])
+    // remedierea din JSON: alt tip / în afara 0–9 / contrazisă de „refăcută” = refuz
+    expect(citesteJsonImport(modifica(d => { d.fisiere[2].buletine[0].randuri[2].remediere = '2' })).erori[0]).toMatch(/„remediere” nu e un întreg/)
+    expect(citesteJsonImport(modifica(d => { d.fisiere[2].buletine[0].randuri[2].remediere = 10 })).erori[0]).toMatch(/„remediere” nu e un întreg/)
+    expect(citesteJsonImport(modifica(d => { d.fisiere[2].buletine[0].randuri[2].remediere = 0 })).erori[0]).toMatch(/nu se potrivește cu „refăcută”/)
+    // JSON de la extractorul 1.1.0 (fără câmp): remedierea se deduce din „refăcută” (R = 1)
+    expect(citesteJsonImport(modifica(d => { delete d.fisiere[0].buletine[0].randuri[2].remediere })).date.buletine[0].randuri[2].remediere).toBe(1)
     expect(r.date.buletine[1].nrRanduriTiparit).toBe(3)
     expect(r.date.buletine[0].fisierSursa.nrBuletine).toBe(2)
     // laboratorul: text scurt sau nimic (un JSON cu alt tip / peste 200 de caractere nu-l aduce în firma)
@@ -104,34 +124,21 @@ describe('citesteJsonImport', () => {
 })
 
 describe('planImport — previzualizarea, nimic scris', () => {
-  it('toate PDF-urile alese: 4 de încărcat, al cincilea (remediere numerotată) blocat, numărătorile', () => {
+  it('toate PDF-urile alese: 5 de încărcat (și cel cu S438R2: aceeași sudură, remedierea 2), numărătorile', () => {
     const p = plan()
     expect(p.ok).toBe(true)
-    expect(p.buletine.map(b => b.actiune)).toEqual(['incarca', 'incarca', 'incarca', 'incarca', 'nimic'])
-    expect(p.numaratori).toMatchObject({ total: 5, local_sigur: 3, ai_necesar: 2, de_incarcat: 4, de_incarcat_sigure: 3, deja_ciorna: 0, blocate: 1, randuri_de_incarcat: 13, fisiere_alese: 5, fisiere_nefolosite: 0 })
+    expect(p.buletine.map(b => b.actiune)).toEqual(['incarca', 'incarca', 'incarca', 'incarca', 'incarca'])
+    expect(p.numaratori).toMatchObject({ total: 5, local_sigur: 4, ai_necesar: 1, de_incarcat: 5, de_incarcat_sigure: 4, deja_ciorna: 0, blocate: 0, randuri_de_incarcat: 16, fisiere_alese: 5, fisiere_nefolosite: 0 })
     expect(p.buletine[2].avertismente.join(' ')).toMatch(/citește-l cu AI/)
-    expect(p.buletine[4].motiv).toMatch(/remediere numerotată \(GAZPET TR1 S438R2\).*după migrarea/)
   })
-  it('remedierea numerotată blochează buletinul chiar cu marcajul extractorului șters din JSON (ecranul o recunoaște singur)', () => {
-    const d = citesteJsonImport(modifica(x => { for (const r of x.fisiere[2].buletine[0].randuri) r.de_verificat = [] })).date
-    expect(d.buletine[4].randuri.every(r => r.de_verificat.length === 0)).toBe(true)
+  it('remedierea scrisă altfel de extractor decât o calculează ecranul = buletinul nu se încarcă (JSON modificat / altă versiune)', () => {
+    const d = citesteJsonImport(modifica(x => { x.fisiere[2].buletine[0].randuri[2].remediere = 3 })).date
     const p = planImport({ date: d, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
     expect(p.buletine[4].actiune).toBe('nimic')
-    expect(p.buletine[4].motiv).toMatch(/remediere numerotată/)
-    // Jakarinos r1 P1: rândul R2 citit de un singur cititor poate lipsi din rânduri → blocarea vine și din motivele extragerii (buletin / pagină)
-    const faraRand = citesteJsonImport(modifica(x => { const b = x.fisiere[2].buletine[0]; b.randuri = b.randuri.filter(r => !/R2$/.test(r.cod_raw)) })).date
-    expect(faraRand.buletine[4].randuri.map(r => r.cod_raw)).toEqual(['GAZPET TR1 S438', 'GAZPET TR1 S438R'])
-    const p2 = planImport({ date: faraRand, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
-    expect(p2.buletine[4].actiune).toBe('nimic')
-    expect(p2.buletine[4].motiv).toMatch(/remediere numerotată \(GAZPET TR1 S438R2\)/)
-    expect(remedieriNumerotate(faraRand.buletine[4], 1)).toEqual(['GAZPET TR1 S438R2'])
-    const doarPagina = citesteJsonImport(modifica(x => { const b = x.fisiere[2].buletine[0]; b.randuri = b.randuri.filter(r => !/R2$/.test(r.cod_raw)); b.motive = b.motive.filter(m => !/cod_remediere/.test(m)) })).date
-    expect(remedieriNumerotate(doarPagina.buletine[4], 1)).toEqual(['GAZPET TR1 S438R2'])   // rămâne semnalul din pagini_stare
-    expect(planImport({ date: doarPagina, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI }).buletine[4].actiune).toBe('nimic')
-    expect(remedieriNumerotate(date().buletine[0], 1)).toEqual([])
+    expect(p.buletine[4].motiv).toMatch(/Normalizarea codurilor diferă.*numărul remedierii/)
     // și textele pentru om
-    expect(descrieMotiv('pagina_2:extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2')).toBe('pagina 2: sudura „GAZPET TR1 S438R2” are o remediere numerotată (R2, R3…), pe care serverul nu o cunoaște încă')
-    expect(textDeVerificat(MARCAJ_REMEDIERE_NUMEROTATA)).toMatch(/Remediere numerotată/)
+    expect(descrieMotiv('pagina_2:extragere:mineru:cod_remediere_ambigua:GAZPET TR1 S438R1')).toBe('pagina 2: codul „GAZPET TR1 S438R1” are sufixul „R0” / „R1”, care nu e în convenția laboratorului (ambiguu)')
+    expect(textDeVerificat('extragere:cod_remediere_ambigua')).toMatch(/„R0” \/ „R1”/)
     expect(descrieMotiv('laborator_nesigur')).toMatch(/laboratorului/)
   })
   it('laboratorul citit ajunge în citirea păstrată la buletin (p_firma) și la ecranul de confirmare', () => {
@@ -177,7 +184,7 @@ describe('planImport — previzualizarea, nimic scris', () => {
     const d = date()
     const ex = (i, o) => ({ id: 90 + i, tronson_id: 50, metoda: d.buletine[i].metoda, numar: d.buletine[i].numar, data_buletin: d.buletine[i].data, stare: 'ciorna', fisier_sha256: d.buletine[i].pdf.sha256, ...o })
     const p = plan({ existente: [ex(0), ex(1, { stare: 'confirmat' }), ex(2, { tronson_id: 51 }), ex(3, { numar: '999' })] })
-    expect(p.buletine.map(b => b.actiune)).toEqual(['deschide', 'nimic', 'nimic', 'nimic', 'nimic'])
+    expect(p.buletine.map(b => b.actiune)).toEqual(['deschide', 'nimic', 'nimic', 'nimic', 'incarca'])
     expect(p.buletine[0].existent.id).toBe(90)
     expect(p.buletine[1].motiv).toMatch(/confirmat/)
     expect(p.buletine[2].motiv).toMatch(/alt tronson/)

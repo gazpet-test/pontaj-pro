@@ -1,5 +1,5 @@
 {
- "descriere": "Normalizarea codului de sudură din buletinele NDT: cazurile comune pentru replica Python (scripts/ctc/ndt_import/cod_sudura.py), ecranul de import (JS, src/lib/izoNdt.js) și funcția SQL fn_sud_cod_normalizeaza (20270114a). Câmpul «asteptat» este ieșirea REALĂ a funcției SQL, verificată cu PGlite de scripts/pglite/test_ndt_import_cod_local.mjs (regenerare: --genereaza). Coduri inventate sau din anexele NDT (fără date personale).",
+ "descriere": "Normalizarea codului de sudură din buletinele NDT: cazurile comune pentru replica Python (scripts/ctc/ndt_import/cod_sudura.py), ecranul de import (JS, src/lib/izoNdt.js) și funcția SQL fn_sud_cod_normalizeaza (20270114a, cu remedierea numerotată R2… din 20270120a). Câmpul «asteptat» este ieșirea REALĂ a funcției SQL, verificată cu PGlite de scripts/pglite/test_ndt_import_cod_local.mjs (regenerare: --genereaza). Coduri inventate sau din anexele NDT (fără date personale).",
  "cazuri": [
   {
    "in": "GAZPET TR1 S148",
@@ -11,7 +11,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -24,7 +25,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
-    "refacuta": true
+    "refacuta": true,
+    "remediere": 1
    }
   },
   {
@@ -37,7 +39,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -50,7 +53,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": true
+    "refacuta": true,
+    "remediere": 1
    }
   },
   {
@@ -63,7 +67,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -76,7 +81,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -89,7 +95,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -118,7 +125,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
-    "refacuta": true
+    "refacuta": true,
+    "remediere": 1
    }
   },
   {
@@ -131,7 +139,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -144,7 +153,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -165,7 +175,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -178,7 +189,8 @@
     "stare": "ok",
     "sufix": "A",
     "tronson": 17,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -191,7 +203,8 @@
     "stare": "ok",
     "sufix": "H",
     "tronson": 17,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -204,7 +217,8 @@
     "stare": "ok",
     "sufix": "A",
     "tronson": 17,
-    "refacuta": true
+    "refacuta": true,
+    "remediere": 1
    }
   },
   {
@@ -217,7 +231,8 @@
     "stare": "ok",
     "sufix": "/A",
     "tronson": 12,
-    "refacuta": true
+    "refacuta": true,
+    "remediere": 1
    }
   },
   {
@@ -230,7 +245,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": true
+    "refacuta": true,
+    "remediere": 1
    }
   },
   {
@@ -243,7 +259,8 @@
     "stare": "ok",
     "sufix": "A1",
     "tronson": 12,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -272,7 +289,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -285,7 +303,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -305,7 +324,8 @@
     "stare": "nepotrivit",
     "sufix": "",
     "tronson": 13,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -317,7 +337,8 @@
     "stare": "nepotrivit",
     "sufix": "",
     "tronson": 13,
-    "refacuta": true
+    "refacuta": true,
+    "remediere": 1
    }
   },
   {
@@ -330,7 +351,8 @@
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
-    "refacuta": false
+    "refacuta": false,
+    "remediere": 0
    }
   },
   {
@@ -411,6 +433,213 @@
    "asteptat": {
     "motiv": "format",
     "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "GAZPET TR9 S438",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 438,
+    "cheie": "T9S438",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 9,
+    "refacuta": false,
+    "remediere": 0
+   }
+  },
+  {
+   "in": "GAZPET TR9 S438R",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 438,
+    "cheie": "T9S438",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 9,
+    "refacuta": true,
+    "remediere": 1
+   }
+  },
+  {
+   "in": "GAZPET TR9 S438R2",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 438,
+    "cheie": "T9S438",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 9,
+    "refacuta": true,
+    "remediere": 2
+   }
+  },
+  {
+   "in": "GAZPET TR9 S438 R3",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 438,
+    "cheie": "T9S438",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 9,
+    "refacuta": true,
+    "remediere": 3
+   }
+  },
+  {
+   "in": "T9S438R9",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 438,
+    "cheie": "T9S438",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 9,
+    "refacuta": true,
+    "remediere": 9
+   }
+  },
+  {
+   "in": "S438R2",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 438,
+    "cheie": "T9S438",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 9,
+    "refacuta": true,
+    "remediere": 2
+   }
+  },
+  {
+   "in": "438R2",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 438,
+    "cheie": "T9S438",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 9,
+    "refacuta": true,
+    "remediere": 2
+   }
+  },
+  {
+   "in": "T12S5/AR2",
+   "tronson": 12,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T12S5/A",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "/A",
+    "tronson": 12,
+    "refacuta": true,
+    "remediere": 2
+   }
+  },
+  {
+   "in": "T12S5AR2",
+   "tronson": 12,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T12S5A",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "A",
+    "tronson": 12,
+    "refacuta": true,
+    "remediere": 2
+   }
+  },
+  {
+   "in": "T12S5 / A R2",
+   "tronson": 12,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T9S438R1",
+   "tronson": 9,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T9S438R0",
+   "tronson": 9,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T9S438AR1",
+   "tronson": 9,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "GAZPET TR13 S5R2",
+   "tronson": 12,
+   "asteptat": {
+    "nr": 5,
+    "motiv": "alt_tronson",
+    "stare": "nepotrivit",
+    "sufix": "",
+    "tronson": 13,
+    "refacuta": true,
+    "remediere": 2
+   }
+  },
+  {
+   "in": "GAZPET TR13 S5R1",
+   "tronson": 12,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T12S5R2",
+   "tronson": null,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T12S5",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 12,
+    "refacuta": true,
+    "remediere": 2
+   }
+  },
+  {
+   "in": "T12S5A2",
+   "tronson": 12,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T12S5A2",
+    "motiv": null,
+    "stare": "ok",
+    "sufix": "A2",
+    "tronson": 12,
+    "refacuta": false,
+    "remediere": 0
    }
   }
  ],

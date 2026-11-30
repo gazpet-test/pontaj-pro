@@ -1,0 +1,5 @@
+# 20270120a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.sud_buletin_randuri.remediere	creat
+constrangere	constrangere tabel public.sud_buletin_randuri.sud_buletin_randuri_remediere_ck	creat
+functie	functie public.fn_sud_buletin_confirma(bigint,integer,jsonb)	schimbat
+functie	functie public.fn_sud_cod_normalizeaza(text,integer)	schimbat

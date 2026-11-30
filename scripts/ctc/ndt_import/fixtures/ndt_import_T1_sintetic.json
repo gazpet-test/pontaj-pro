@@ -3,7 +3,7 @@
  "versiune": 1,
  "extractor": {
   "nume": "scripts/ctc/ndt_import",
-  "versiune": "1.1.0"
+  "versiune": "1.2.0"
  },
  "generat_la": "2026-11-29T08:00:00+00:00",
  "tronson": {
@@ -39,6 +39,7 @@
        "cod_raw": "GAZPET TR1 S10",
        "cod": "T1S10",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-01",
        "start_mm": null,
@@ -55,6 +56,7 @@
        "cod_raw": "GAZPET TR1 S11",
        "cod": "T1S11",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "respins",
        "data_inspectie": "2025-10-01",
        "start_mm": null,
@@ -80,6 +82,7 @@
        "cod_raw": "GAZPET TR1 S11R",
        "cod": "T1S11",
        "refacuta": true,
+       "remediere": 1,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-03",
        "start_mm": null,
@@ -96,6 +99,7 @@
        "cod_raw": "GAZPET TR1 S12",
        "cod": "T1S12",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-02",
        "start_mm": null,
@@ -156,6 +160,7 @@
        "cod_raw": "GAZPET TR1 S10",
        "cod": "T1S10",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-01",
        "start_mm": null,
@@ -172,6 +177,7 @@
        "cod_raw": "GAZPET TR1 S11R",
        "cod": "T1S11",
        "refacuta": true,
+       "remediere": 1,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-03",
        "start_mm": null,
@@ -188,6 +194,7 @@
        "cod_raw": "GAZPET TR1 S12",
        "cod": "T1S12",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-02",
        "start_mm": null,
@@ -271,6 +278,7 @@
        "cod_raw": "GAZPET TR1 S20",
        "cod": "T1S20",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-10",
        "start_mm": null,
@@ -287,6 +295,7 @@
        "cod_raw": "GAZPET TR1 S21",
        "cod": "T1S21",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-10",
        "start_mm": null,
@@ -303,6 +312,7 @@
        "cod_raw": "GAZPET TR1 S22",
        "cod": "T1S22",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-10",
        "start_mm": null,
@@ -367,6 +377,7 @@
        "cod_raw": "GAZPET TR1 S20",
        "cod": "T1S20",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-10",
        "start_mm": null,
@@ -383,6 +394,7 @@
        "cod_raw": "GAZPET TR1 S21",
        "cod": "T1S21",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-10",
        "start_mm": null,
@@ -399,6 +411,7 @@
        "cod_raw": "GAZPET TR1 S22",
        "cod": "T1S22",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-10",
        "start_mm": null,
@@ -469,11 +482,8 @@
      "pagini_anexa": [
       2
      ],
-     "stare": "ai_necesar",
-     "motive": [
-      "pagina_2:extragere:lighton:cod_remediere_numerotata:GAZPET TR1 S438R2",
-      "pagina_2:extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2"
-     ],
+     "stare": "local_sigur",
+     "motive": [],
      "info": [
       "laborator_necitit"
      ],
@@ -483,6 +493,7 @@
        "cod_raw": "GAZPET TR1 S438",
        "cod": "T1S438",
        "refacuta": false,
+       "remediere": 0,
        "rezultat": "respins",
        "data_inspectie": "2025-10-01",
        "start_mm": 10,
@@ -499,6 +510,7 @@
        "cod_raw": "GAZPET TR1 S438R",
        "cod": "T1S438",
        "refacuta": true,
+       "remediere": 1,
        "rezultat": "respins",
        "data_inspectie": "2025-10-03",
        "start_mm": 12,
@@ -513,8 +525,9 @@
       },
       {
        "cod_raw": "GAZPET TR1 S438R2",
-       "cod": "T1S438R2",
-       "refacuta": false,
+       "cod": "T1S438",
+       "refacuta": true,
+       "remediere": 2,
        "rezultat": "acceptat",
        "data_inspectie": "2025-10-05",
        "start_mm": null,
@@ -525,20 +538,15 @@
        "observatii": null,
        "nr_crt": null,
        "pagina": 2,
-       "de_verificat": [
-        "extragere:cod_remediere_numerotata"
-       ]
+       "de_verificat": []
       }
      ],
      "incerte": [],
      "pagini_stare": [
       {
        "pagina": 2,
-       "stare": "ai_necesar",
-       "motive": [
-        "extragere:lighton:cod_remediere_numerotata:GAZPET TR1 S438R2",
-        "extragere:mineru:cod_remediere_numerotata:GAZPET TR1 S438R2"
-       ],
+       "stare": "local_sigur",
+       "motive": [],
        "info": [],
        "randuri": {
         "lighton": 3,
@@ -562,16 +570,11 @@
    "probleme": [],
    "verificare_paut_pm": {
     "aplicabil": false,
-    "suduri_paut": 2,
+    "suduri_paut": 1,
     "suduri_pm": 0,
     "doar_paut": [],
     "doar_pm": [],
-    "respinse_fara_refacere_acceptata": [
-     {
-      "metoda": "PA-UT",
-      "cod": "T1S438"
-     }
-    ],
+    "respinse_fara_refacere_acceptata": [],
     "refaceri": [
      "T1S438"
     ],
@@ -581,19 +584,13 @@
  ],
  "verificare_tronson": {
   "aplicabil": true,
-  "suduri_paut": 8,
+  "suduri_paut": 7,
   "suduri_pm": 6,
   "doar_paut": [
-   "T1S438",
-   "T1S438R2"
+   "T1S438"
   ],
   "doar_pm": [],
-  "respinse_fara_refacere_acceptata": [
-   {
-    "metoda": "PA-UT",
-    "cod": "T1S438"
-   }
-  ],
+  "respinse_fara_refacere_acceptata": [],
   "refaceri": [
    "T1S11",
    "T1S438"
@@ -603,11 +600,11 @@
  "rezumat": {
   "fisiere": 3,
   "buletine": 5,
-  "local_sigur": 3,
-  "ai_necesar": 2,
+  "local_sigur": 4,
+  "ai_necesar": 1,
   "randuri": 16,
   "pagini_anexa": 5,
-  "pagini_anexa_sigure": 3,
+  "pagini_anexa_sigure": 4,
   "buletine_cu_pdf": 5
  }
 }
