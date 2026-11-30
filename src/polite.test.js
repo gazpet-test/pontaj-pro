@@ -4,7 +4,9 @@ import path from 'node:path'
 import {
   normalizeazaPropunere, EroarePolita, CAMPURI_PROPUNERE, dataExpirarePropusa, situatiePolita, grupeazaPeDestinatar, mailPolite,
   cheieIdempotenta, stareDupaTrimitere, dataValida, sumaValida, promptPolita, formDinPropunere, mesajEroare, linkDestinatar, aplicaPropunere,
+  DEPARTAMENTE_POLITE, ETICHETE_DEPARTAMENT, etichetaDepartament, ordineDestinatari, mesajScriereDestinatar,
 } from './polite.js'
+import { createHash } from 'node:crypto'
 
 describe('aplicaPropunere (r2, Jakarinos r1 P2-4)', () => {
   it('PDF A propune suma 100, PDF B o respinge: suma lui A nu ramane langa B', () => {
@@ -25,6 +27,8 @@ const radacina = path.resolve(__dirname, '..')
 const citeste = f => fs.readFileSync(path.join(radacina, f), 'utf8').replace(/\r/g, '')
 const MIG = citeste('supabase/migrations/20261205a_polite_alerte.sql')
 const REV = citeste('supabase/revenire/20261205a_polite_alerte_ROLLBACK.sql')
+const M19 = citeste('supabase/migrations/20270119a_polite_alerte_asigurari.sql')
+const R19 = citeste('supabase/revenire/20270119a_polite_alerte_asigurari_ROLLBACK.sql')
 
 const c = (valoare, citat = 'text', pagina = 1) => ({ valoare, citat, pagina })
 
@@ -129,11 +133,19 @@ describe('paritate cu migrarea (L19)', () => {
     expect(cod(REV)).toContain("SELECT cron.unschedule('polite_alerte_departamente');")
     expect(REV).toMatch(/AND p\.prosrc ~\* '/)
   })
-  it('r8: departamentele si felurile din Administrator sunt cele din CHECK-urile migrarii', () => {
+  it('r8 + 20270119a: departamentele si felurile din Administrator sunt cele din CHECK-urile migrarilor', () => {
     const ui = fs.readFileSync(path.join(__dirname, 'PoliteAlerteAdmin.jsx'), 'utf8')
     const chei = nume => Object.keys(Function(`return (${ui.match(new RegExp(`const ${nume} = (\\{[^\\n]*\\})`))[1]})`)()).sort()
     const lista = col => [...MIG.match(new RegExp(`  ${col} text NOT NULL CHECK \\(${col} = ANY \\(ARRAY\\[([^\\]]+)\\]`))[1].matchAll(/'([a-z_]+)'/g)].map(x => x[1]).sort()
-    expect(chei('DEP')).toEqual(lista('departament'))
+    // 20261205a + 'asigurari' (20270119a) = lista noua din CHECK-ul cu acelasi nume = jurnalul = cheile ecranului si ale mailului
+    const din = re => [...M19.match(re)[1].matchAll(/'([a-z_]+)'::text/g)].map(x => x[1]).sort()
+    const dest19 = din(/ADD CONSTRAINT polite_alerte_destinatari_departament_check\n  CHECK \(departament = ANY \(ARRAY\[([^\]]+)\]/)
+    const jurnal19 = din(/ADD CONSTRAINT polite_alerte_jurnal_departamente_check\n  CHECK \(cardinality\(departamente\) >= 1 AND departamente <@ ARRAY\[([^\]]+)\]/)
+    expect(dest19).toEqual([...lista('departament'), 'asigurari'].sort())
+    expect(jurnal19).toEqual(dest19)
+    expect([...DEPARTAMENTE_POLITE].sort()).toEqual(dest19)
+    expect(Object.keys(ETICHETE_DEPARTAMENT).sort()).toEqual(dest19)
+    expect(ui).toMatch(/const DEP = \{ \.\.\.ETICHETE_DEPARTAMENT, asigurari:'🛡️ Asigurări' \}/)
     expect(chei('FEL')).toEqual(lista('fel'))
     expect(MIG).toContain("('owner', 'owneri', 'Toți owner-ii platformei (contul ERP)')")
   })
@@ -254,6 +266,83 @@ describe('mailul zilnic', () => {
     expect(stareDupaTrimitere({ eroareRetea: true }).stare).toBe('necunoscut')
     expect(stareDupaTrimitere({ ok: false, status: 422 })).toEqual({ stare: 'eroare', eroare: 'resend_4xx' })
     expect(stareDupaTrimitere({ ok: false, status: 409 }).stare).toBe('necunoscut')
+  })
+})
+
+describe('20270119a: departamentul Asigurari', () => {
+  const rand = (id, email, dep, extra = {}) => ({ id, cheie: `k${id}`, prag: '15', departamente: dep, destinatar_email: email, stare: 'rezervat',
+    rand: { cheie: `contract:${id}`, tip: 'GBE', nr_polita: `P-${id}`, data_expirare: '2026-12-10', zile: 11, ...extra } })
+  const fara = { id: 9, stare: 'fara_adresa', destinatar_email: null, departamente: ['asigurari', 'executie'], rand: { cheie: 'contract:9', tip: 'CAR', nr_polita: 'F9' } }
+  it('responsabilul de Asigurari vede si politele fara destinatar; ceilalti (Executie, Ofertare) nu', () => {
+    const g = grupeazaPeDestinatar([rand(1, 'asig@gazpet.ro', ['asigurari']), rand(2, 'sef@gazpet.ro', ['executie']), rand(3, 'of@gazpet.ro', ['ofertare']), fara])
+    expect(g.map(x => [x.email, x.faraAdresa.length])).toEqual([['asig@gazpet.ro', 1], ['sef@gazpet.ro', 0], ['of@gazpet.ro', 0]])
+    const { html } = mailPolite({ randuri: g[0].randuri, faraAdresa: g[0].faraAdresa })
+    expect(html).toContain('Asigurări, Execuție fără destinatar')
+    expect(html).not.toMatch(/Financiar fără destinatar/)
+  })
+  it('linkul din mail: Asigurari -> contractele (Administrativ); Financiar ramane primul', () => {
+    expect(linkDestinatar([{ departamente: ['asigurari'], rand: {} }])).toEqual({ cale: '/administrativ?tab=contracte', eticheta: 'Deschide contractele' })
+    expect(linkDestinatar([{ departamente: ['asigurari', 'executie'], rand: { proiect_id: 5 } }]).cale).toBe('/administrativ?tab=contracte')
+    expect(linkDestinatar([{ departamente: ['asigurari', 'financiar'], rand: {} }]).cale).toBe('/financiar?tab=garantii')
+    const { html } = mailPolite({ randuri: [rand(1, 'asig@gazpet.ro', ['asigurari'])] })
+    expect(html).toContain('https://pontaj-pro-sooty.vercel.app/administrativ?tab=contracte')
+  })
+  it('etichetele: departament necunoscut = cheia lui (nu „Financiar”), fara chei mostenite', () => {
+    expect(etichetaDepartament('asigurari')).toBe('Asigurări')
+    expect(etichetaDepartament('owner')).toBe('Owneri')
+    expect(etichetaDepartament('altceva')).toBe('altceva')
+    expect(etichetaDepartament('toString')).toBe('toString')
+    expect(etichetaDepartament(null)).toBe('—')
+  })
+  it('ordinea listei: Asigurari intai, apoi celelalte ca inainte (Executie, Financiar, Ofertare, Owneri), necunoscutele la sfarsit', () => {
+    const l = [{ id: 6, departament: 'owner', fel: 'owneri' }, { id: 1, departament: 'financiar', fel: 'adresa' }, { id: 9, departament: 'zzz', fel: 'adresa' },
+      { id: 5, departament: 'executie', fel: 'manager_proiect' }, { id: 4, departament: 'executie', fel: 'sef_santier' }, { id: 8, departament: 'asigurari', fel: 'adresa' },
+      { id: 3, departament: 'ofertare', fel: 'adresa' }, { id: 2, departament: 'financiar', fel: 'adresa' }, { id: 7, departament: 'aaa', fel: 'adresa' }]
+    expect([...l].sort(ordineDestinatari).map(x => x.id)).toEqual([8, 5, 4, 1, 2, 3, 6, 7, 9])
+  })
+  it('mesajele de scriere a listei, dupa numele constrangerilor din BD', () => {
+    expect(mesajScriereDestinatar({ message: 'new row for relation "polite_alerte_destinatari" violates check constraint "polite_dest_asigurari_check"' })).toMatch(/obligatorie/)
+    expect(mesajScriereDestinatar({ message: 'violates check constraint "polite_alerte_destinatari_departament_check"' })).toMatch(/nu e încă activ/)
+    expect(mesajScriereDestinatar({ message: 'violates check constraint "polite_dest_email_check"' })).toMatch(/@gazpet\.ro/)
+    expect(mesajScriereDestinatar({ message: 'duplicate key value violates unique constraint "polite_dest_unic_uidx"' })).toBe('destinatarul există deja')
+    expect(mesajScriereDestinatar({ message: 'propunere_deja_decisa' })).toBe(mesajEroare({ message: 'propunere_deja_decisa' }))
+    // numele constrangerilor citate exista in migrari
+    for (const n of ['polite_dest_asigurari_check', 'polite_alerte_destinatari_departament_check']) expect(M19).toContain(`ADD CONSTRAINT ${n}`)
+    expect(MIG).toContain('CONSTRAINT polite_dest_email_check')
+  })
+  it('migrarea si revenirea: blocurile de stare sunt copiate identic, cele 20261205a = constrangerile din 20261205a', () => {
+    const bloc = (t, et) => { const a = t.indexOf(`-- >>> ${et}\n`), b = t.indexOf(`-- <<< ${et}\n`, a); expect(a).toBeGreaterThan(0); expect(b).toBeGreaterThan(a); return t.slice(a, b) }
+    const nr = (t, et) => t.split(`-- >>> ${et}\n`).length - 1
+    for (const et of ['CHECK-URI 20261205a destinatari', 'CHECK-URI 20261205a jurnal', 'CHECK-URI 20270119a destinatari', 'CHECK-URI 20270119a jurnal']) {
+      expect(nr(M19, et)).toBe(1)
+      expect(nr(R19, et)).toBe(1)
+      expect(bloc(R19, et)).toBe(bloc(M19, et))
+    }
+    expect(nr(M19, 'FUNCTII 20261205a')).toBe(2)
+    expect(nr(R19, 'FUNCTII 20261205a')).toBe(1)
+    const fns = t => t.split('-- >>> FUNCTII 20261205a\n').slice(1).map(p => p.split('-- <<< FUNCTII 20261205a\n')[0])
+    expect(fns(M19)[1]).toBe(fns(M19)[0])
+    expect(fns(R19)[0]).toBe(fns(M19)[0])
+    // ce difera intre 20261205a si 20270119a: exact CHECK-ul de departament (+ 'asigurari') si constrangerea noua
+    const randuri = t => t.split('\n').filter(l => /^\s+,?\('/.test(l)).map(l => l.trim().replace(/^,/, ''))
+    const dif = (a, b) => a.filter(x => !b.includes(x))
+    const d05 = randuri(bloc(M19, 'CHECK-URI 20261205a destinatari')), d19 = randuri(bloc(M19, 'CHECK-URI 20270119a destinatari'))
+    expect(dif(d19, d05).map(l => l.split("',")[0])).toEqual(["('polite_alerte_destinatari_departament_check", "('polite_dest_asigurari_check"])
+    expect(dif(d19, d05)[1]).toBe("('polite_dest_asigurari_check', 'CHECK (((departament <> ''asigurari''::text) OR (email IS NOT NULL)))')")
+    expect(dif(d05, d19).length).toBe(1)
+    const j05 = randuri(bloc(M19, 'CHECK-URI 20261205a jurnal')), j19 = randuri(bloc(M19, 'CHECK-URI 20270119a jurnal'))
+    expect(dif(j19, j05).length).toBe(1)
+    expect(dif(j19, j05)[0]).toContain("''owner''::text, ''asigurari''::text])))')")
+  })
+  it('amprentele functiilor alertei (corp fara CR) = textul din 20261205a; lista = toate functiile 20261205a care numesc tabelele', () => {
+    const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
+    const corp = fn => { const i = MIG.indexOf(`CREATE FUNCTION public.${fn}(`); expect(i).toBeGreaterThan(0); const a = MIG.indexOf('AS $fn$', i) + 7; return MIG.slice(a, MIG.indexOf('$fn$;', a)) }
+    const lista = [...bloc19().matchAll(/\('([a-z_]+)\(([^)]*)\)', '([0-9a-f]{32})'\)/g)].map(m => [m[1], m[3]])
+    function bloc19() { const a = M19.indexOf('-- >>> FUNCTII 20261205a\n'); return M19.slice(a, M19.indexOf('-- <<< FUNCTII 20261205a\n', a)) }
+    const toate = [...MIG.matchAll(/^CREATE FUNCTION public\.([a-z_]+)\(/gm)].map(m => m[1])
+    const numesc = toate.filter(f => /polite_alerte_destinatari|polite_alerte_jurnal/i.test(corp(f))).sort()
+    expect(lista.map(x => x[0])).toEqual(numesc)
+    for (const [fn, m] of lista) expect(m).toBe(md5(corp(fn)))
   })
 })
 

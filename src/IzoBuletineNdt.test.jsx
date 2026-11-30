@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 
-const st = vi.hoisted(() => ({ tabele: {}, cereri: [], rpc: [], rpcRaspuns: {}, urcari: [], edge: null, edgeApeluri: [] }))
+const st = vi.hoisted(() => ({ tabele: {}, erori: {}, cereri: [], rpc: [], rpcRaspuns: {}, urcari: [], edge: null, edgeApeluri: [] }))
 vi.mock('./lib/supabase.js', () => {
   const potriveste = (r, f) => f.eq.every(([c, v]) => r[c] === v) && f.neq.every(([c, v]) => r[c] !== v)
     && (!f.in || f.in[1].includes(r[f.in[0]])) && (f.gt == null || r.id > f.gt)
@@ -18,6 +18,7 @@ vi.mock('./lib/supabase.js', () => {
         const f = { eq: [], neq: [], in: null, gt: null, lim: Infinity, head: false, single: false }
         const rezultat = () => {
           st.cereri.push(tabel)
+          if (st.erori[tabel]) return { data: null, error: st.erori[tabel] }
           const rows = (st.tabele[tabel] || []).filter(r => potriveste(r, f)).sort((a, b) => a.id - b.id).slice(0, Math.min(f.lim, 1000)).map(r => ({ ...r }))
           if (f.head) return { count: rows.length, data: null, error: null }
           if (f.single) return { data: rows[0] || null, error: null }
@@ -55,6 +56,8 @@ vi.mock('./lib/supabase.js', () => {
   }
 })
 import IzoBuletineNdt from './IzoBuletineNdt.jsx'
+import { readFileSync } from 'node:fs'
+import { citesteJsonImport, citireLocalaPentruServer } from './izoNdtImportDosar.js'
 
 let JSDOM = null
 const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
@@ -82,10 +85,13 @@ const TABELE = () => ({
 const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 
-async function monteaza({ scriere = true, rpc = {}, edge = null, tronsoane = [TRONSON], tabele = null, onGarda } = {}) {
-  st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.edgeApeluri = []; st.edge = edge
+async function monteaza({ scriere = true, rpc = {}, edge = null, tronsoane = [TRONSON], tabele = null, onGarda, erori = {}, stocare = {}, stocareRupta = false } = {}) {
+  st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.edgeApeluri = []; st.edge = edge; st.erori = erori
   st.rpcRaspuns = { fn_sud_drept: { data: scriere, error: null }, ...rpc }
-  const j = new JSDOM('<!doctype html><div id="r"></div>')
+  // origine proprie (localStorage cere o origine; about:blank n-are): cererile de citire păstrate în browser (PR #1222 r2)
+  const j = new JSDOM('<!doctype html><div id="r"></div>', { url: 'https://erp.invalid/' })
+  for (const [k, v] of Object.entries(stocare)) j.window.localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v))
+  if (stocareRupta) j.window.Storage.prototype.setItem = () => { throw new j.window.DOMException('plin', 'QuotaExceededError') }
   j.window.confirm = vi.fn(() => true)   // jsdom nu are confirm(); testele îl schimbă unde contează
   const vechi = { window: globalThis.window, document: globalThis.document }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
@@ -120,6 +126,7 @@ async function monteaza({ scriere = true, rpc = {}, edge = null, tronsoane = [TR
 }
 // o promisiune pe care testul o rezolvă când vrea (răspunsul serverului „în drum”)
 const amanat = () => { let rezolva; const p = new Promise(r => { rezolva = r }); return { p, rezolva } }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 dom(numeDom('IzoBuletineNdt — lista și drepturile'), () => {
   it('lista buletinelor tronsonului, cu stare, rânduri și cine a încărcat; fără drept nu apare „Încarcă”', async () => {
@@ -180,7 +187,7 @@ dom(numeDom('IzoBuletineNdt — confirmarea'), () => {
     const e = await monteaza()
     await e.click(e.randBuletin('401'))
     await e.click(e.buton('Citește cu AI'))
-    expect(st.edgeApeluri).toEqual([['izo-ndt-citeste', { buletin_id: 1, model: 'principal' }]])
+    expect(st.edgeApeluri).toEqual([['izo-ndt-citeste', { buletin_id: 1, model: 'principal', cerere: expect.stringMatching(UUID) }]])
     expect(e.text()).toContain('nu e publicată încă')
     expect(e.buton('+ Rând')).toBeTruthy()
   })
@@ -192,7 +199,9 @@ dom(numeDom('IzoBuletineNdt — confirmarea'), () => {
     expect(e.d.querySelectorAll('input[aria-label$="rând 1"]')[0].value).toBe('T12S126')
     st.edge = citire('REJECTED')
     await e.click(e.buton('Citește din nou cu alt model'))
-    expect(st.edgeApeluri[1]).toEqual(['izo-ndt-citeste', { buletin_id: 1, model: 'alternativ' }])
+    expect(st.edgeApeluri[1]).toEqual(['izo-ndt-citeste', { buletin_id: 1, model: 'alternativ', cerere: expect.stringMatching(UUID) }])
+    // două intenții (principal, alternativ) = două chei diferite
+    expect(st.edgeApeluri[1][1].cerere).not.toBe(st.edgeApeluri[0][1].cerere)
     expect(e.text()).toContain('alege varianta corectă')
     expect(e.buton('Confirmă 1 rânduri').disabled).toBe(true)
     const radio = [...e.d.querySelectorAll('input[type="radio"]')]
@@ -383,5 +392,455 @@ dom(numeDom('IzoBuletineNdt — runda 2: încărcarea'), () => {
     expect(e.d.querySelector('iframe').getAttribute('src')).toContain('1/51/')
     expect(e.text()).toContain('PM 405')
     expect(e.text()).not.toContain('Buletin nou pe')
+  })
+})
+
+// ── 20270115b: citirea păstrată pe server (sud_citiri) + cheia cererii ───────────────────────────────
+const SALVAT = (cod, rez = 'acceptat') => ({ antet: { firma: null, metoda: 'PA-UT', numar: '401', data: '2026-10-28', tronson: 'T12', nr_randuri_tiparit: 1, partial: false, pagini_necitite: [] },
+  randuri: [{ cod_raw: cod, rezultat: rez, data_inspectie: '2026-10-28', start_mm: null, end_mm: null, lungime_mm: null, inaltime_mm: null, adancime_mm: null, observatii: null }],
+  incerte: [], partial: false, pagini_necitite: [] })
+const CIT = (id, tip, citire, o = {}) => ({ id, buletin_id: 1, proiect_id: 1, tip, model: tip === 'principal' ? 'claude-sonnet-5-5' : 'claude-opus-5-5', stare: 'gata', citire, creat_la: '2026-11-28T09:00:00Z', ...o })
+// forma reală a răspunsului edge (handler.ts): cost_usd + cost_cunoscut sunt mereu prezente
+const EDGE_OK = (citire, o = {}) => ({ data: { success: true, salvata: true, citire_id: 31, idempotent: false, model: 'claude-sonnet-5-5', citire, cost_usd: 0.0123, cost_cunoscut: true, ...o }, error: null })
+const NESALVAT = { salvata: false, citire_id: null, avertisment: 'salvare_neconfirmata' }
+const EDGE_ERR = (status, eroare, mesaj = 'm') => () => ({ data: null, error: { name: status ? 'FunctionsHttpError' : 'FunctionsFetchError', message: 'x', context: status ? { status, clone: () => ({ json: () => Promise.resolve({ success: false, eroare, mesaj }) }), json: () => Promise.resolve({}) } : undefined } })
+
+dom(numeDom('IzoBuletineNdt — 20270115b: citirile salvate pe server'), () => {
+  it('la deschiderea ciornei se încarcă ultima citire principală salvată; fără corecturi nu e nimic „nesalvat” (închiderea nu întreabă)', async () => {
+    const e = await monteaza({ tabele: t => ({ ...t, sud_citiri: [CIT(3, 'principal', SALVAT('T12S125')), CIT(4, 'principal', SALVAT('T12S126')), CIT(5, 'principal', SALVAT('T12S127'), { stare: 'in_curs', citire: null })] }) })
+    await e.click(e.randBuletin('401'))
+    expect(e.d.querySelectorAll('input[aria-label$="rând 1"]')[0].value).toBe('T12S126')
+    expect(e.text()).toContain('Citirea AI salvată (claude-sonnet-5-5')
+    expect(e.text()).toContain('nicio corectură nesalvată')
+    expect(e.text()).not.toContain('nu sunt salvate')
+    expect(st.edgeApeluri).toEqual([])   // nicio citire nouă, nicio plată
+    await e.click(e.buton('Închide'))
+    expect(e.j.window.confirm).not.toHaveBeenCalled()
+    expect(e.d.querySelector('iframe')).toBeNull()
+  })
+
+  it('o corectură manuală peste citirea salvată = avertisment „corecturile nu sunt salvate” + confirmare la închidere; refăcută = fără', async () => {
+    const e = await monteaza({ tabele: t => ({ ...t, sud_citiri: [CIT(3, 'principal', SALVAT('T12S126'))] }) })
+    await e.click(e.randBuletin('401'))
+    const rez = () => e.d.querySelectorAll('input[aria-label$="rând 1"]')[1]
+    await e.scrie(rez(), 'respins')
+    expect(e.text()).toContain('Corecturile tale din tabel nu sunt salvate')
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Închide'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.d.querySelector('iframe')).toBeTruthy()
+    await e.scrie(rez(), 'acceptat')
+    expect(e.text()).not.toContain('nu sunt salvate')
+    await e.click(e.buton('Închide'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.d.querySelector('iframe')).toBeNull()
+  })
+
+  it('a doua citire salvată, mai nouă decât principala, redeschide comparația; una mai veche nu', async () => {
+    const e = await monteaza({ tabele: t => ({ ...t, sud_citiri: [CIT(3, 'principal', SALVAT('T12S126')), CIT(6, 'alternativ', SALVAT('T12S126', 'respins'))] }) })
+    await e.click(e.randBuletin('401'))
+    expect(e.text()).toContain('A doua citire salvată e deschisă pentru comparație')
+    expect(e.buton('Aplică alegerile')).toBeTruthy()
+    const v = await monteaza({ tabele: t => ({ ...t, sud_citiri: [CIT(2, 'alternativ', SALVAT('T12S126', 'respins')), CIT(3, 'principal', SALVAT('T12S126'))] }) })
+    await v.click(v.randBuletin('401'))
+    expect(v.buton('Aplică alegerile')).toBeUndefined()
+    expect(v.d.querySelectorAll('input[aria-label$="rând 1"]')[1].value).toBe('acceptat')
+  })
+
+  it('citirea salvărilor eșuată = eroare vizibilă (nu „nicio citire”); introducerea manuală rămâne', async () => {
+    const e = await monteaza({ erori: { sud_citiri: { code: '42P01', message: 'relation "public.sud_citiri" does not exist' } } })
+    await e.click(e.randBuletin('401'))
+    expect(e.text()).toContain('Citirile AI salvate nu s-au putut citi')
+    expect(e.buton('+ Rând')).toBeTruthy()
+  })
+
+  it('citire nouă salvată de server: fără avertisment; nesalvată (salvata ≠ true): avertismentul rămâne și închiderea întreabă', async () => {
+    const e = await monteaza({ edge: EDGE_OK(SALVAT('T12S126')) })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(e.d.querySelectorAll('input[aria-label$="rând 1"]')[0].value).toBe('T12S126')
+    expect(e.text()).toContain('nicio corectură nesalvată')
+    await e.click(e.buton('Închide'))
+    expect(e.j.window.confirm).not.toHaveBeenCalled()
+    const n = await monteaza({ edge: EDGE_OK(SALVAT('T12S126'), NESALVAT) })
+    await n.click(n.randBuletin('401'))
+    await n.click(n.buton('Citește cu AI'))
+    expect(n.text()).toContain('serverul NU a confirmat salvarea')
+    expect(n.text()).toContain('nu sunt salvate')
+    n.j.window.confirm.mockReturnValue(false)
+    await n.click(n.buton('Închide'))
+    expect(n.j.window.confirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('L05: după un răspuns necunoscut (rețea / 5xx / în lucru) apăsarea următoare trimite ACEEAȘI cheie; după un rezultat cert, cheie nouă', async () => {
+    const e = await monteaza({ edge: EDGE_ERR(0) })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(e.text()).toContain('se reia ACEEAȘI cerere')
+    st.edge = EDGE_ERR(409, 'citire_in_curs', 'O citire e în lucru.')
+    await e.click(e.buton('Citește cu AI'))
+    expect(e.text()).toContain('nu se plătește de două ori')
+    st.edge = EDGE_OK(SALVAT('T12S126'), { idempotent: true })
+    await e.click(e.buton('Citește cu AI'))
+    expect(e.text()).toContain('fără o nouă plată')
+    const k = st.edgeApeluri.map(a => a[1].cerere)
+    expect(k[0]).toMatch(UUID); expect(k[1]).toBe(k[0]); expect(k[2]).toBe(k[0])
+    // după citirea certă: o apăsare nouă = intenție nouă
+    st.edge = EDGE_ERR(429, 'prea_multe_citiri', 'maxim 5')
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri[3][1].cerere).not.toBe(k[0])
+    expect(e.text()).toContain('maxim 5')
+    // refuzul cert scoate și el cheia
+    st.edge = EDGE_OK(SALVAT('T12S126'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri[4][1].cerere).not.toBe(st.edgeApeluri[3][1].cerere)
+  })
+})
+
+// ── review PR #1222 r1 P1: cheia cererii nu se pierde după o salvare neconfirmată ───────────────────────────────
+// Pe r1 aceste teste pică: răspunsul 200 cu salvata:false era clasificat „ok” și cheia se ștergea (reprodus de Jakarinos), iar la
+// redeschidere se încărcau doar rândurile „gata”.
+const PREF = 'izoNdtCitire:'
+const KP = '0b8f7a32-5c1d-4e2f-9a6b-1c2d3e4f5a6b'
+const intrari = e => {
+  const s = e.j.window.localStorage, out = []
+  for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k.startsWith(PREF)) out.push(JSON.parse(s.getItem(k))) }
+  return out
+}
+const salvari = () => st.rpc.filter(r => r[0] === 'fn_sud_citire_salveaza')
+const rand1 = e => e.d.querySelectorAll('input[aria-label$="rând 1"]')[0]?.value
+
+dom(numeDom('IzoBuletineNdt — PR #1222 r2: cheia păstrată și reluarea salvării'), () => {
+  it('200 cu salvata:false: cheia + citirea rămân (și în browser); „Citește” nu mai plătește; «Reia salvarea» salvează cu ACEEAȘI cheie, fără apel AI', async () => {
+    const e = await monteaza({ edge: EDGE_OK(SALVAT('T12S126'), NESALVAT), rpc: { fn_sud_citire_salveaza: { data: 31, error: null } } })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    const cheie = st.edgeApeluri[0][1].cerere
+    expect(cheie).toMatch(UUID)
+    expect(intrari(e)).toEqual([expect.objectContaining({ cerere: cheie, buletin_id: 1, tip: 'principal', faza: 'nesalvata',
+      raspuns: { citire: SALVAT('T12S126'), cost_usd: 0.0123, cost_cunoscut: true, model: 'claude-sonnet-5-5' } })])
+    expect(e.text()).toContain('Citire nesalvată')
+    expect(e.text()).toContain('E păstrată în acest browser')
+    // o nouă apăsare pe „Citește” NU pornește un apel plătit cât citirea nesalvată e păstrată
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(e.text()).toContain('apasă «Reia salvarea»')
+    await e.click(e.buton('Reia salvarea'))
+    expect(salvari()).toEqual([['fn_sud_citire_salveaza', { p_cheie: cheie, p_citire: SALVAT('T12S126'), p_cost_usd: 0.0123, p_cost_cunoscut: true, p_eroare: null }]])
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(e.text()).toContain('salvată pe server (#31)')
+    expect(e.text()).toContain('nicio corectură nesalvată')
+    expect(e.buton('Reia salvarea')).toBeUndefined()
+    expect(intrari(e)).toEqual([])
+    // intenția s-a încheiat: o citire nouă = cheie nouă
+    st.edge = EDGE_OK(SALVAT('T12S126'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri[1][1].cerere).not.toBe(cheie)
+    expect(intrari(e)).toEqual([])
+  })
+
+  it('reluarea cu rezultat necunoscut (rețea, 42501) păstrează cheia și citirea; 55000 (încheiată altfel) o scoate, cu mesaj; rândurile rămân', async () => {
+    const e = await monteaza({ edge: EDGE_OK(SALVAT('T12S126'), NESALVAT), rpc: { fn_sud_citire_salveaza: { data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 } } })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    const cheie = st.edgeApeluri[0][1].cerere
+    await e.click(e.buton('Reia salvarea'))
+    expect(e.text()).toContain('Salvarea nu s-a confirmat')
+    expect(intrari(e)).toHaveLength(1); expect(e.buton('Reia salvarea')).toBeTruthy()
+    st.rpcRaspuns.fn_sud_citire_salveaza = { data: null, error: { code: '42501', message: 'sud: doar cel care a pornit citirea o poate inchide' } }
+    await e.click(e.buton('Reia salvarea'))
+    expect(intrari(e)).toHaveLength(1); expect(e.buton('Reia salvarea')).toBeTruthy()
+    st.rpcRaspuns.fn_sud_citire_salveaza = { data: null, error: { code: '55000', message: 'sud: cererea de citire e deja incheiata (esuat)' } }
+    await e.click(e.buton('Reia salvarea'))
+    expect(intrari(e)).toEqual([]); expect(e.buton('Reia salvarea')).toBeUndefined()
+    expect(e.text()).toContain('deja încheiată pe server')
+    expect(salvari().map(r => r[1].p_cheie)).toEqual([cheie, cheie, cheie])
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(rand1(e)).toBe('T12S126')
+    expect(e.text()).toContain('nu sunt salvate')
+  })
+
+  it('redeschiderea: încărcarea citește și rândul in_curs al cheii păstrate → citirea nesalvată revine cu «Reia salvarea»; cu rândul „gata”, intrarea iese', async () => {
+    const e = await monteaza({ edge: EDGE_OK(SALVAT('T12S127'), NESALVAT), tabele: t => ({ ...t, sud_citiri: [CIT(3, 'principal', SALVAT('T12S125'))] }) })
+    await e.click(e.randBuletin('401'))
+    expect(rand1(e)).toBe('T12S125')
+    await e.click(e.buton('Citește cu AI'))
+    const cheie = st.edgeApeluri[0][1].cerere
+    expect(rand1(e)).toBe('T12S127')
+    // pe server cererea a rămas in_curs (salvarea edge-ului nu s-a confirmat)
+    st.tabele.sud_citiri.push(CIT(4, 'principal', null, { stare: 'in_curs', cheie_idempotenta: cheie }))
+    await e.click(e.buton('Închide'))
+    expect(e.d.querySelector('iframe')).toBeNull()
+    await e.click(e.randBuletin('401'))
+    expect(rand1(e)).toBe('T12S127')                       // cea nesalvată (#4, in_curs) e mai nouă decât #3
+    expect(e.text()).toContain('NU e salvată pe server')
+    expect(e.buton('Reia salvarea')).toBeTruthy()
+    expect(intrari(e)).toHaveLength(1)
+    expect(st.edgeApeluri).toHaveLength(1)
+    // serverul a salvat-o de fapt (doar răspunsul s-a pierdut): la redeschidere intrarea iese, citirea vine din server
+    st.tabele.sud_citiri[1] = { ...st.tabele.sud_citiri[1], stare: 'gata', citire: SALVAT('T12S127') }
+    await e.click(e.buton('Închide'))
+    await e.click(e.randBuletin('401'))
+    expect(intrari(e)).toEqual([])
+    expect(e.buton('Reia salvarea')).toBeUndefined()
+    expect(e.text()).toContain('Citirea AI salvată (claude-sonnet-5-5')
+    expect(rand1(e)).toBe('T12S127')
+    expect(st.edgeApeluri).toHaveLength(1)
+  })
+
+  it('pagină nouă: cheia păstrată „trimisa” cu rând in_curs se refolosește; cu rând „esuat” iese, iar apăsarea pornește o cerere nouă', async () => {
+    const intr = { v: 1, cerere: KP, buletin_id: 1, tip: 'principal', faza: 'trimisa', creat_la: '2026-11-28T10:00:00.000Z' }
+    const e = await monteaza({ stocare: { [PREF + KP]: intr }, edge: EDGE_ERR(409, 'citire_in_curs', 'O citire e în lucru.'),
+      tabele: t => ({ ...t, sud_citiri: [CIT(4, 'principal', null, { stare: 'in_curs', cheie_idempotenta: KP })] }) })
+    await e.click(e.randBuletin('401'))
+    expect(e.text()).toContain('reia aceeași cerere')
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri[0][1].cerere).toBe(KP)
+    expect(intrari(e).map(x => x.cerere)).toEqual([KP])
+    const v = await monteaza({ stocare: { [PREF + KP]: intr }, edge: EDGE_OK(SALVAT('T12S126')),
+      tabele: t => ({ ...t, sud_citiri: [CIT(4, 'principal', null, { stare: 'esuat', cheie_idempotenta: KP, eroare_cod: 'apel_ai_esuat' })] }) })
+    await v.click(v.randBuletin('401'))
+    expect(intrari(v)).toEqual([])
+    expect(v.text()).toContain('s-a încheiat pe server cu eroare (apel_ai_esuat)')
+    await v.click(v.buton('Citește cu AI'))
+    expect(st.edgeApeluri[0][1].cerere).not.toBe(KP)
+  })
+
+  it('pagină nouă cu o citire nesalvată păstrată: fără rând pe server → în tabel + «Reia salvarea»; citirea serverului picată → intrarea rămâne neatinsă', async () => {
+    const intr = { v: 1, cerere: KP, buletin_id: 1, tip: 'principal', faza: 'nesalvata', creat_la: '2026-11-28T10:00:00.000Z',
+      raspuns: { citire: SALVAT('T12S126'), cost_usd: 0.0123, cost_cunoscut: true, model: 'claude-sonnet-5-5' } }
+    const e = await monteaza({ stocare: { [PREF + KP]: intr }, rpc: { fn_sud_citire_salveaza: { data: 44, error: null } } })
+    await e.click(e.randBuletin('401'))
+    expect(rand1(e)).toBe('T12S126')
+    expect(e.buton('Reia salvarea')).toBeTruthy(); expect(intrari(e)).toHaveLength(1)
+    await e.click(e.buton('Reia salvarea'))
+    expect(salvari()[0][1]).toEqual({ p_cheie: KP, p_citire: SALVAT('T12S126'), p_cost_usd: 0.0123, p_cost_cunoscut: true, p_eroare: null })
+    expect(intrari(e)).toEqual([]); expect(e.text()).toContain('nicio corectură nesalvată')
+    expect(st.edgeApeluri).toEqual([])
+    const v = await monteaza({ stocare: { [PREF + KP]: intr }, erori: { sud_citiri: { code: '', message: 'TypeError: Failed to fetch' } } })
+    await v.click(v.randBuletin('401'))
+    expect(v.text()).toContain('Citirile AI salvate nu s-au putut citi')
+    expect(v.buton('Reia salvarea')).toBeTruthy(); expect(intrari(v)).toHaveLength(1)
+  })
+
+  it('panoul închis cât răspunsul e în drum: „salvare neconfirmată” ajunge totuși în browser (decizia cheii înaintea tokenului) și revine la redeschidere', async () => {
+    const a = amanat()
+    const e = await monteaza({ edge: () => a.p })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(intrari(e)).toEqual([expect.objectContaining({ faza: 'trimisa' })])
+    await e.click(e.buton('Închide'))
+    expect(e.d.querySelector('iframe')).toBeNull()
+    a.rezolva(EDGE_OK(SALVAT('T12S126'), NESALVAT))
+    await e.asteapta()
+    expect(intrari(e)).toEqual([expect.objectContaining({ faza: 'nesalvata', raspuns: expect.objectContaining({ cost_usd: 0.0123 }) })])
+    await e.click(e.randBuletin('401'))
+    expect(rand1(e)).toBe('T12S126')
+    expect(e.buton('Reia salvarea')).toBeTruthy()
+  })
+
+  it('L05: dacă browserul nu poate păstra cheia, citirea plătită NU pornește (introducerea manuală rămâne)', async () => {
+    const e = await monteaza({ stocareRupta: true, edge: EDGE_OK(SALVAT('T12S126')) })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri).toEqual([])
+    expect(e.text()).toContain('Browserul nu permite păstrarea cererii')
+    expect(e.buton('+ Rând')).toBeTruthy()
+  })
+
+  it('«Renunță la ea» = alegerea omului: intrarea iese după confirmare, apăsarea următoare pornește o cerere nouă', async () => {
+    const e = await monteaza({ edge: EDGE_OK(SALVAT('T12S126'), NESALVAT) })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    const cheie = st.edgeApeluri[0][1].cerere
+    e.j.window.confirm.mockReturnValueOnce(false)
+    await e.click(e.buton('Renunță la ea'))
+    expect(intrari(e)).toHaveLength(1)
+    await e.click(e.buton('Renunță la ea'))
+    expect(intrari(e)).toEqual([]); expect(e.buton('Reia salvarea')).toBeUndefined()
+    st.edge = EDGE_OK(SALVAT('T12S126'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri[1][1].cerere).not.toBe(cheie)
+  })
+
+  it('ordinea livrării: edge nou + bază fără 20270115b → mesajul „actualizare”, nimic păstrat în browser, introducerea manuală rămâne', async () => {
+    const e = await monteaza({ edge: EDGE_ERR(503, 'actualizare_in_curs', 'Citirea cu AI e oprită cât se face actualizarea serverului. Nimic consumat.') })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(e.text()).toContain('actualizarea serverului')
+    expect(intrari(e)).toEqual([])
+    expect(e.buton('+ Rând')).toBeTruthy()
+  })
+})
+
+// ── Import în masă din dosar (CTC S2): JSON-ul extractorului (fixture comun cu testele Python) + PDF-urile împărțite ──
+const JSON_IMPORT = readFileSync(new URL('../scripts/ctc/ndt_import/fixtures/ndt_import_T1_sintetic.json', import.meta.url), 'utf8')
+const BUL_IMPORT = citesteJsonImport(JSON_IMPORT).date.buletine
+const T1 = { id: 50, proiect_id: 1, cod: 'T1' }
+const TABELE_T1 = t => ({ ...t, sud_buletine: [], sud_buletin_randuri: [],
+  executie_tevi: [10, 11, 12, 20, 21, 22].map((n, i) => ({ id: 200 + i, pachet_id: 7, tip_rand: 'teava', sudura_cod: `T1S${n}` })) })
+// o ciornă deja încărcată din import, cu citirea locală păstrată la buletin (sud_buletine.citiri)
+const CIORNA_IMPORT = (id, i) => BUL(id, { metoda: BUL_IMPORT[i].metoda, numar: BUL_IMPORT[i].numar, data_buletin: BUL_IMPORT[i].data, fisier_sha256: BUL_IMPORT[i].pdf.sha256,
+  citiri: citireLocalaPentruServer(BUL_IMPORT[i], { jsonSha256: 'b'.repeat(64) }) })
+async function alegeFisiereImport(e, eticheta, fisiere) {
+  const inp = e.d.querySelector(`input[aria-label="${eticheta}"]`)
+  Object.defineProperty(inp, 'files', { value: fisiere, configurable: true })
+  await e.act(async () => { inp.dispatchEvent(new e.j.window.Event('change', { bubbles: true })) })
+  for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 5))
+  await e.asteapta()
+}
+const pdfImport = nume => new File([new TextEncoder().encode(`%PDF-1.7 ${nume}`)], nume, { type: 'application/pdf' })
+
+dom(numeDom('IzoBuletineNdt — import în masă din dosar (CTC S2)'), () => {
+  it('previzualizare cu numărători, nimic scris; „Încarcă” = ciorne prin fn_sud_buletin_incarca cu citirea locală; nicio confirmare, niciun apel AI', async () => {
+    let id = 600
+    const e = await monteaza({ tronsoane: [T1], tabele: TABELE_T1, rpc: { fn_sud_buletin_incarca: args => {
+      st.tabele.sud_buletine.push(BUL(++id, { metoda: args.p_metoda, numar: args.p_numar, data_buletin: args.p_data, fisier_sha256: args.p_sha256, fisier_path: args.p_fisier_path, citiri: args.p_citiri }))
+      return { data: id, error: null }
+    } } })
+    await e.click(e.buton('Import în masă din dosar'))
+    await alegeFisiereImport(e, 'JSON import', [new File([JSON_IMPORT], 'ndt_import_T1.json', { type: 'application/json' })])
+    await alegeFisiereImport(e, 'PDF-uri import', [...BUL_IMPORT.map(b => pdfImport(b.pdf.nume)), pdfImport('străin.pdf')])
+    const n = e.d.querySelector('[aria-label="Numărători"]').textContent
+    expect(n).toContain('5 buletine în JSON')
+    expect(n).toContain('3 sigure din citirea locală')
+    expect(n).toContain('2 de citit cu AI')
+    expect(n).toContain('4 de încărcat acum (13 rânduri)')
+    expect(n).toContain('1 nu se încarcă')
+    expect(n).toContain('6 PDF-uri alese, 1 nefolosite')
+    // al cincilea buletin (PAUT 505, cu remedierea numerotată S438R2) e blocat cu motivul lui; laboratorul citit apare sub număr
+    expect(e.text()).toContain('Sudură cu remediere numerotată (GAZPET TR1 S438R2)')
+    expect(e.text()).toContain('LABFICTIV')
+    expect(st.urcari).toEqual([])
+    expect(st.rpc.filter(r => r[0] !== 'fn_sud_drept')).toEqual([])
+    e.j.window.confirm.mockReturnValueOnce(false)
+    await e.click(e.buton('Încarcă 4 ciorne'))
+    expect(st.urcari).toEqual([])
+    await e.click(e.buton('Încarcă 4 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    const inc = st.rpc.filter(r => r[0] === 'fn_sud_buletin_incarca').map(r => r[1])
+    expect(inc.map(a => [a.p_metoda, a.p_numar, a.p_data, a.p_tronson])).toEqual([['PA-UT', '501', '2025-10-05', 50], ['PM', '502', '2025-10-05', 50], ['PA-UT', '503', '2025-10-12', 50], ['PM', '504', '2025-10-12', 50]])
+    expect(inc.map(a => a.p_sha256)).toEqual(BUL_IMPORT.slice(0, 4).map(b => b.pdf.sha256))
+    // laboratorul citit de extractor merge în p_firma (firma_citita); blocatul (505) nu ajunge la server
+    expect(inc.every(a => a.p_citiri.format === 'gazpet-ndt-citire-locala' && a.p_forteaza_motiv === null && a.p_firma === 'LABFICTIV')).toBe(true)
+    expect(inc.every(a => a.p_citiri.antet.laborator === 'LABFICTIV')).toBe(true)
+    expect(inc.some(a => a.p_numar === '505')).toBe(false)
+    expect(inc[2].p_citiri.stare).toBe('ai_necesar')
+    expect(inc[0].p_citiri.randuri).toEqual(BUL_IMPORT[0].randuri)
+    expect(st.urcari.map(u => u[0])).toEqual(inc.map(a => a.p_fisier_path))
+    expect(st.urcari.every(u => /^1\/50\/[0-9a-f-]{36}\.pdf$/.test(u[0]) && u[1].upsert === false)).toBe(true)
+    expect(st.rpc.some(r => r[0] === 'fn_sud_buletin_confirma')).toBe(false)
+    expect(st.edgeApeluri).toEqual([])
+    expect(e.d.querySelectorAll('button').length).toBeGreaterThan(0)
+    expect([...e.d.querySelectorAll('button')].filter(b => b.textContent.includes('Deschide pentru confirmare'))).toHaveLength(4)
+  })
+
+  it('ciorna din import, „local sigur”: rândurile precompletate, marcate L, confirmarea trimite exact rândurile; fără AI', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)] }), rpc: { fn_sud_buletin_confirma: { data: 3, error: null } } })
+    await e.click(e.randBuletin('502'))
+    expect(e.d.querySelector('[aria-label="Citire locală"]').textContent).toContain('aceleași rânduri')
+    const coduri = [...e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')].map(x => x.value)
+    expect(coduri).toEqual(['GAZPET TR1 S10', 'GAZPET TR1 S11R', 'GAZPET TR1 S12'])
+    expect([...e.d.querySelectorAll('tbody td')].filter(td => /^\d+ L$/.test(td.textContent))).toHaveLength(3)
+    expect(e.buton('Citește din nou cu alt model')).toBeUndefined()
+    expect(e.text()).toContain('Citirea locală e salvată pe server')
+    const bifa = e.d.querySelector('input[type="checkbox"]:not([disabled])')
+    if (bifa) await e.click(bifa)
+    await e.click(e.buton('Confirmă 3 rânduri'))
+    const c = st.rpc.find(r => r[0] === 'fn_sud_buletin_confirma')
+    expect(c[1].p_randuri.map(r => [r.cod_raw, r.rezultat, r.data_inspectie])).toEqual([
+      ['GAZPET TR1 S10', 'acceptat', '2025-10-01'], ['GAZPET TR1 S11R', 'acceptat', '2025-10-03'], ['GAZPET TR1 S12', 'acceptat', '2025-10-02']])
+    expect(st.edgeApeluri).toEqual([])
+  })
+
+  it('rândul cu indicații multiple: valorile în observații, avertisment pe rând până la confirmare', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 0)] }) })
+    await e.click(e.randBuletin('501'))
+    expect(e.d.querySelector('input[aria-label="Observații rând 2"]').value).toBe('Indicații multiple: start 231/740; end 264/965; lungime 33/225')
+    expect(e.text()).toContain('Mai multe indicații în aceeași celulă')
+    await e.scrie(e.d.querySelector('input[aria-label="Cod sudură rând 2"]'), 'GAZPET TR1 S11 ')
+    expect(e.text()).toContain('Mai multe indicații în aceeași celulă')
+  })
+
+  it('ciorna „AI necesar”: nimic precompletat, motivul vizibil, butonul AI existent; precompletarea la cerere aduce avertismentele', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 2)] }) })
+    await e.click(e.randBuletin('503'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
+    expect(e.text()).toContain('Citirea locală NU e sigură')
+    expect(e.text()).toContain('sudura T1S22 e citită doar de MinerU')
+    expect(e.buton('Citește cu AI')).toBeTruthy()
+    expect(st.edgeApeluri).toEqual([])
+    await e.click(e.buton('Precompletează totuși din citirea locală'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(3)
+    expect(e.text()).toContain('Citirea locală nu e sigură: pagina 2: sudura T1S22 e citită doar de MinerU')
+    expect(e.text()).toContain('Rând citit de un singur cititor')
+  })
+
+  it('citirea locală a altui buletin (metodă / număr / dată diferite) nu se folosește și se spune', async () => {
+    const r = CIORNA_IMPORT(1, 1)
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [{ ...r, numar: '777' }] }) })
+    await e.click(e.randBuletin('777'))
+    expect(e.text()).toContain('e a altui buletin')
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
+  })
+
+  it('ciorna cu o citire AI deja făcută: rândurile locale NU se pun peste ea (se restaurează AI-ul), cele locale rămân la cerere (r1 P1)', async () => {
+    const citireAi = { antet: { numar: '502', data: '2025-10-05' }, randuri: [{ cod_raw: 'GAZPET TR1 S10', rezultat: 'acceptat', data_inspectie: '2025-10-01' }], incerte: [], partial: false, pagini_necitite: [] }
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)],
+      sud_citiri: [{ id: 5, buletin_id: 1, tip: 'principal', model: 'sonnet', stare: 'gata', citire: citireAi, creat_la: '2026-11-29T08:00:00Z', cheie_idempotenta: '0f8fad5b-d9cb-469f-a165-708677289501', eroare_cod: null }] }) })
+    await e.click(e.randBuletin('502'))
+    expect([...e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')].map(x => x.value)).toEqual(['GAZPET TR1 S10'])
+    expect(e.text()).toContain('Rândurile locale nu au fost puse automat: buletinul are deja o citire AI')
+    expect(e.text()).toContain('Citirea AI salvată')
+    await e.click(e.buton('Precompletează din citirea locală'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(3)
+  })
+
+  it('ciorna cu o cerere AI păstrată în browser: nicio precompletare automată (r1 P1)', async () => {
+    const cheie = '0f8fad5b-d9cb-469f-a165-708677289502'
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 1)] }),
+      stocare: { [`izoNdtCitire:${cheie}`]: { v: 1, cerere: cheie, buletin_id: 1, tip: 'principal', faza: 'trimisa', creat_la: '2026-11-29T08:00:00Z' } } })
+    await e.click(e.randBuletin('502'))
+    expect(e.d.querySelectorAll('input[aria-label^="Cod sudură rând"]')).toHaveLength(0)
+    expect(e.text()).toContain('e păstrată o cerere de citire AI')
+  })
+
+  it('„AI necesar”: bannerul spune ce pagini sunt nesigure și că AI-ul ia tot buletinul; după citire, comparația cu citirea locală', async () => {
+    const e = await monteaza({ tronsoane: [T1], tabele: t => ({ ...TABELE_T1(t), sud_buletine: [CIORNA_IMPORT(1, 2)] }),
+      edge: () => ({ data: { ok: true, salvata: true, citire_id: 9, citire: { antet: { numar: '503', data: '2025-10-12' },
+        randuri: [20, 21, 22].map(n => ({ cod_raw: `GAZPET TR1 S${n}`, rezultat: n === 22 ? 'respins' : 'acceptat', data_inspectie: '2025-10-10' })), incerte: [] } }, error: null }) })
+    await e.click(e.randBuletin('503'))
+    expect(e.text()).toContain('citirea ia tot buletinul (2 pagini), deși nesigure sunt doar paginile 2 din PDF')
+    await e.click(e.buton('Citește cu AI'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(e.text()).toContain('Față de citirea locală: 2 rânduri identice, 1 diferite')
+  })
+
+  it('excepție la înregistrare după urcare: necunoscut → recitire după amprentă; reîncercarea refolosește fișierul urcat (r1 P2)', async () => {
+    let prima = true
+    const e = await monteaza({ tronsoane: [T1], tabele: TABELE_T1, rpc: { fn_sud_buletin_incarca: args => {
+      if (prima) { prima = false; throw new TypeError('Failed to fetch') }
+      st.tabele.sud_buletine.push(BUL(700 + st.tabele.sud_buletine.length, { metoda: args.p_metoda, numar: args.p_numar, data_buletin: args.p_data, fisier_sha256: args.p_sha256, fisier_path: args.p_fisier_path }))
+      return { data: 700 + st.tabele.sud_buletine.length - 1, error: null }
+    } } })
+    await e.click(e.buton('Import în masă din dosar'))
+    await alegeFisiereImport(e, 'JSON import', [new File([JSON_IMPORT], 'ndt_import_T1.json', { type: 'application/json' })])
+    await alegeFisiereImport(e, 'PDF-uri import', [pdfImport(BUL_IMPORT[0].pdf.nume)])
+    await e.click(e.buton('Încarcă 1 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    expect(e.text()).toContain('Buletinul nu apare în bază: poți reîncerca')
+    expect(st.urcari).toHaveLength(1)
+    await e.click(e.buton('Încarcă 1 ciorne'))
+    for (let i = 0; i < 10; i++) await e.asteapta()
+    const inc = st.rpc.filter(r => r[0] === 'fn_sud_buletin_incarca')
+    expect(inc).toHaveLength(2)
+    expect(st.urcari).toHaveLength(1)
+    expect(inc[1][1].p_fisier_path).toBe(st.urcari[0][0])
+    expect(e.text()).toContain('Deschide pentru confirmare')
+  })
+
+  it('fără drept de scriere: importul nu apare', async () => {
+    const e = await monteaza({ scriere: false, tronsoane: [T1], tabele: TABELE_T1 })
+    expect(e.buton('Import în masă din dosar')).toBeUndefined()
   })
 })
