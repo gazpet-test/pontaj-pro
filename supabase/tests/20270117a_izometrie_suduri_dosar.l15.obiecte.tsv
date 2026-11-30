@@ -1,0 +1,174 @@
+# 20270117a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.izo_dosar_importuri.amprenta_plan	creat
+coloana	coloana public.izo_dosar_importuri.creat_de	creat
+coloana	coloana public.izo_dosar_importuri.creat_la	creat
+coloana	coloana public.izo_dosar_importuri.fisier	creat
+coloana	coloana public.izo_dosar_importuri.fisier_sha256	creat
+coloana	coloana public.izo_dosar_importuri.foaie	creat
+coloana	coloana public.izo_dosar_importuri.format	creat
+coloana	coloana public.izo_dosar_importuri.id	creat
+coloana	coloana public.izo_dosar_importuri.import_id	creat
+coloana	coloana public.izo_dosar_importuri.motiv	creat
+coloana	coloana public.izo_dosar_importuri.n_randuri	creat
+coloana	coloana public.izo_dosar_importuri.payload_sha256	creat
+coloana	coloana public.izo_dosar_importuri.proiect_id	creat
+coloana	coloana public.izo_dosar_importuri.rezultat	creat
+coloana	coloana public.izo_dosar_importuri.stare	creat
+coloana	coloana public.izo_dosar_importuri.tronson_id	creat
+coloana	coloana public.izo_dosar_istoric.creat_la	creat
+coloana	coloana public.izo_dosar_istoric.dupa	creat
+coloana	coloana public.izo_dosar_istoric.id	creat
+coloana	coloana public.izo_dosar_istoric.import_id	creat
+coloana	coloana public.izo_dosar_istoric.inainte	creat
+coloana	coloana public.izo_dosar_istoric.motiv	creat
+coloana	coloana public.izo_dosar_istoric.operatie	creat
+coloana	coloana public.izo_dosar_istoric.sudura_id	creat
+coloana	coloana public.izo_dosar_suduri.actualizat_la	creat
+coloana	coloana public.izo_dosar_suduri.bucata_id	creat
+coloana	coloana public.izo_dosar_suduri.cod_pachet	creat
+coloana	coloana public.izo_dosar_suduri.id	creat
+coloana	coloana public.izo_dosar_suduri.import_id	creat
+coloana	coloana public.izo_dosar_suduri.indicativ_brut	creat
+coloana	coloana public.izo_dosar_suduri.legatura	creat
+coloana	coloana public.izo_dosar_suduri.lungime_m	creat
+coloana	coloana public.izo_dosar_suduri.poanson	creat
+coloana	coloana public.izo_dosar_suduri.rand	creat
+coloana	coloana public.izo_dosar_suduri.refacuta	creat
+coloana	coloana public.izo_dosar_suduri.remediere	creat
+coloana	coloana public.izo_dosar_suduri.sarja	creat
+coloana	coloana public.izo_dosar_suduri.serie_teava	creat
+coloana	coloana public.izo_dosar_suduri.sudura_id	creat
+coloana	coloana public.izo_dosar_suduri.teava_id	creat
+coloana	coloana public.izo_suduri.data_sudura	schimbat
+coloana	coloana public.izo_suduri.declaratie_id	schimbat
+coloana	coloana public.izo_suduri.dosar_import_id	creat
+coloana	coloana public.izo_suduri.executant	schimbat
+coloana	coloana public.izo_suduri.nr	schimbat
+coloana	coloana public.izo_suduri.poanson	schimbat
+coloana	coloana public.izo_suduri.proiect_id	schimbat
+coloana	coloana public.izo_suduri.server_ver	schimbat
+coloana	coloana public.izo_suduri.stare	schimbat
+coloana	coloana public.izo_suduri.sufix	schimbat
+coloana	coloana public.izo_suduri.sursa	creat
+coloana	coloana public.izo_suduri.tip_sudura	schimbat
+coloana	coloana public.izo_suduri.tranzitie_confirmata_de	schimbat
+coloana	coloana public.izo_suduri.tranzitie_confirmata_la	schimbat
+coloana	coloana public.izo_suduri.tranzitie_confirmata_motiv	schimbat
+coloana	coloana public.izo_suduri.tranzitie_perete	schimbat
+coloana	coloana public.izo_suduri.tronson_id	schimbat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_amprenta_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_cheie_uq	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_fisier_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_fisier_sha256_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_foaie_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_format_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_import_id_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_motiv_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_n_randuri_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_payload_sha256_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_pkey	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_proiect_id_fkey	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_rezultat_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_stare_ck	creat
+constrangere	constrangere tabel public.izo_dosar_importuri.izo_dosar_importuri_tronson_id_fkey	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_dupa_ck	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_imagine_ck	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_import_id_fkey	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_inainte_ck	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_motiv_ck	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_operatie_ck	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_pkey	creat
+constrangere	constrangere tabel public.izo_dosar_istoric.izo_dosar_istoric_sudura_id_fkey	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_cod_pachet_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_coerenta_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_import_id_fkey	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_indicativ_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_legatura_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_lungime_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_pkey	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_poanson_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_rand_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_remediere_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_sarja_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_serie_ck	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_sudura_id_fkey	creat
+constrangere	constrangere tabel public.izo_dosar_suduri.izo_dosar_suduri_sudura_uq	creat
+constrangere	constrangere tabel public.izo_suduri.izo_suduri_dosar_ck	creat
+constrangere	constrangere tabel public.izo_suduri.izo_suduri_dosar_import_fk	creat
+constrangere	constrangere tabel public.izo_suduri.izo_suduri_sursa_ck	creat
+functie	functie public.fn_izo_dosar_aplica(bigint,bigint,text,jsonb,text,text)	creat
+functie	functie public.fn_izo_dosar_blocheaza(bigint,bigint)	creat
+functie	functie public.fn_izo_dosar_garda()	creat
+functie	functie public.fn_izo_dosar_imuabil()	creat
+functie	functie public.fn_izo_dosar_plan(bigint,bigint,jsonb)	creat
+functie	functie public.fn_izo_sudura_sursa(text)	creat
+politica	politica public.izo_dosar_importuri.izo_dosar_importuri_api_sel	creat
+politica	politica public.izo_dosar_importuri.izo_dosar_importuri_writer_ins	creat
+politica	politica public.izo_dosar_importuri.izo_dosar_importuri_writer_sel	creat
+politica	politica public.izo_dosar_importuri.izo_dosar_importuri_writer_upd	creat
+politica	politica public.izo_dosar_istoric.izo_dosar_istoric_api_sel	creat
+politica	politica public.izo_dosar_istoric.izo_dosar_istoric_writer_ins	creat
+politica	politica public.izo_dosar_istoric.izo_dosar_istoric_writer_sel	creat
+politica	politica public.izo_dosar_suduri.izo_dosar_suduri_api_sel	creat
+politica	politica public.izo_dosar_suduri.izo_dosar_suduri_writer_ins	creat
+politica	politica public.izo_dosar_suduri.izo_dosar_suduri_writer_sel	creat
+politica	politica public.izo_dosar_suduri.izo_dosar_suduri_writer_upd	creat
+politica	politica public.izo_suduri.izo_montaj_suduri_ins	creat
+relatie	relatie public.izo_dosar_importuri	creat
+relatie	relatie public.izo_dosar_importuri_cheie_uq	creat
+relatie	relatie public.izo_dosar_importuri_id_seq	creat
+relatie	relatie public.izo_dosar_importuri_pkey	creat
+relatie	relatie public.izo_dosar_importuri_sursa_uq	creat
+relatie	relatie public.izo_dosar_importuri_tronson_ix	creat
+relatie	relatie public.izo_dosar_istoric	creat
+relatie	relatie public.izo_dosar_istoric_id_seq	creat
+relatie	relatie public.izo_dosar_istoric_pkey	creat
+relatie	relatie public.izo_dosar_istoric_sudura_ix	creat
+relatie	relatie public.izo_dosar_suduri	creat
+relatie	relatie public.izo_dosar_suduri_id_seq	creat
+relatie	relatie public.izo_dosar_suduri_import_ix	creat
+relatie	relatie public.izo_dosar_suduri_pkey	creat
+relatie	relatie public.izo_dosar_suduri_sudura_uq	creat
+relatie	relatie public.izo_dosar_suduri_teava_ix	creat
+relatie	relatie public.izo_suduri_dosar_import_ix	creat
+tip	tip public.izo_dosar_importuri	creat
+tip	tip public.izo_dosar_importuri[]	creat
+tip	tip public.izo_dosar_istoric	creat
+tip	tip public.izo_dosar_istoric[]	creat
+tip	tip public.izo_dosar_suduri	creat
+tip	tip public.izo_dosar_suduri[]	creat
+trigger	trigger public.executie_proiecte intern izo_dosar_importuri_proiect_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.executie_proiecte intern izo_dosar_importuri_proiect_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.executie_tronsoane intern izo_dosar_importuri_tronson_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.executie_tronsoane intern izo_dosar_importuri_tronson_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_importuri_proiect_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_importuri_proiect_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_importuri_tronson_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_importuri_tronson_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_istoric_import_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_istoric_import_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_suduri_import_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.izo_dosar_importuri intern izo_dosar_suduri_import_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.izo_dosar_importuri intern izo_suduri_dosar_import_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.izo_dosar_importuri intern izo_suduri_dosar_import_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.izo_dosar_importuri.a0_izo_dosar_imuabil	creat
+trigger	trigger public.izo_dosar_importuri.a0_izo_dosar_truncate	creat
+trigger	trigger public.izo_dosar_istoric intern izo_dosar_istoric_import_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_istoric intern izo_dosar_istoric_import_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_istoric intern izo_dosar_istoric_sudura_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_istoric intern izo_dosar_istoric_sudura_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_istoric.a0_izo_dosar_imuabil	creat
+trigger	trigger public.izo_dosar_istoric.a0_izo_dosar_truncate	creat
+trigger	trigger public.izo_dosar_suduri intern izo_dosar_suduri_import_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_suduri intern izo_dosar_suduri_import_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_suduri intern izo_dosar_suduri_sudura_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_suduri intern izo_dosar_suduri_sudura_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_suduri.a0_izo_dosar_imuabil	creat
+trigger	trigger public.izo_dosar_suduri.a0_izo_dosar_truncate	creat
+trigger	trigger public.izo_suduri intern izo_dosar_istoric_sudura_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.izo_suduri intern izo_dosar_istoric_sudura_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.izo_suduri intern izo_dosar_suduri_sudura_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.izo_suduri intern izo_dosar_suduri_sudura_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.izo_suduri intern izo_suduri_dosar_import_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_suduri intern izo_suduri_dosar_import_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_suduri.a1_izo_suduri_dosar	creat

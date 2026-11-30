@@ -34,6 +34,7 @@ const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
 const IzoBandaTronson = lazy(() => import('./IzoBandaTronson.jsx'))   // banda conductei pe km, doar citire (docs/izometrie/CONDUCTA_TRONSOANE_SPEC.md)
 const IzoBuletineNdt = lazy(() => import('./IzoBuletineNdt.jsx'))     // arhiva buletinelor NDT pe tronson (docs/izometrie/BULETINE_NDT_SPEC.md)
+const IzoImportSuduriDosar = lazy(() => import('./IzoImportSuduriDosar.jsx'))   // CTC S1: sudurile din dosar (schema la zi) → izo_suduri (docs/ctc/S1_IMPORT_SUDURI_DOSAR.md)
 
 // Theme — paletă G consistentă cu Logistica/HR/Admin
 const G = {
@@ -136,7 +137,13 @@ export default function IzometriePage({ initialProiectId } = {}) {
   // E2b: vederea „Stoc țeavă (registru)” — doar citire, aceeași sursă ca Magazie → Țeavă proiecte
   const [vedere, setVedere] = useState('pachete')
   const gardaNdt = useRef(null)   // ecranul NDT înregistrează aici „poate pleca?” (citire nesalvată → confirmare la schimbarea vederii)
-  const schimbaVedere = k => { if (k === vedere) return; if (vedere === 'ndt' && gardaNdt.current && !gardaNdt.current()) return; setVedere(k) }
+  const gardaDosar = useRef(null) // importul din dosar: aplicare în curs / cu rezultat necunoscut → confirmare (cererea rămâne salvată și reluată)
+  const schimbaVedere = k => {
+    if (k === vedere) return
+    if (vedere === 'ndt' && gardaNdt.current && !gardaNdt.current()) return
+    if (vedere === 'dosar' && gardaDosar.current && !gardaDosar.current()) return
+    setVedere(k)
+  }
   const { toast, show } = useToast()
 
   // Stats per tronson
@@ -259,7 +266,7 @@ export default function IzometriePage({ initialProiectId } = {}) {
   // comutatorul Pachete ↔ Stoc țeavă (registrul izometrie, doar citire)
   const comutator = (
     <div style={{ display:'flex', flexWrap:'wrap', gap:8, marginBottom:16 }}>
-      {[['pachete', '📐 Pachete lansare'], ['stoc', '🧱 Stoc țeavă (registru)'], ['teren', '👷 Teren (tabletă)'], ['aprobare', '✅ Aprobare teren (MP)'], ['depozit', '📦 Gestionar (depozit)'], ['banda', '📏 Bandă tronson (citire)'], ['ndt', '🧪 Buletine NDT']].map(([k, l]) => (
+      {[['pachete', '📐 Pachete lansare'], ['stoc', '🧱 Stoc țeavă (registru)'], ['teren', '👷 Teren (tabletă)'], ['aprobare', '✅ Aprobare teren (MP)'], ['depozit', '📦 Gestionar (depozit)'], ['banda', '📏 Bandă tronson (citire)'], ['ndt', '🧪 Buletine NDT'], ['dosar', '📥 Import suduri (dosar)']].map(([k, l]) => (
         <button key={k} onClick={() => schimbaVedere(k)} style={{
           padding:'8px 16px', fontSize:13, fontWeight:700, cursor:'pointer', borderRadius:8, fontFamily:'inherit',
           background: vedere === k ? '#58A6FF22' : 'transparent', color: vedere === k ? '#58A6FF' : G.muted,
@@ -274,6 +281,8 @@ export default function IzometriePage({ initialProiectId } = {}) {
   if (vedere === 'banda') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă banda…</p>}><IzoBandaTronson key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} /></Suspense></div>
 
   if (vedere === 'ndt') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă buletinele…</p>}><IzoBuletineNdt key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaNdt.current = f }} /></Suspense></div>
+
+  if (vedere === 'dosar') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă importul…</p>}><IzoImportSuduriDosar key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaDosar.current = f }} /></Suspense></div>
 
   if (vedere === 'aprobare' || vedere === 'depozit') {
     const Birou = vedere === 'aprobare' ? IzometrieAprobare : IzometrieGestionar
