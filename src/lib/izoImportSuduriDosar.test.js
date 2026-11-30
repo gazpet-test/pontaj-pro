@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   eticheta, tronsonDinText, tronsonDinNumeFisier, kmDinText, recunoasteFoaie, citesteCentralizatorIntern, citesteCentralizatorDwg, citesteWorkbook,
-  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, numar2, randuriDinFoaie, MAX_RANDURI,
+  previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, numar2, randuriDinFoaie, MAX_RANDURI, etichetaRemediere,
 } from './izoImportSuduriDosar.js'
 
 const SHA = 'a'.repeat(64)
@@ -307,9 +307,28 @@ describe('previzualizarea locală (aceleași reguli ca serverul, fără bază)',
   it('identitatea: R = remediere scoasă din cheie; racordul altui tronson = avertisment, sărit; fără serie = avertisment', () => {
     const p = previzualizeazaLocal(citire(), { tronsonCod: 'T1' })
     expect(p.aplicabil).toBe(true); expect(p.tronson_nr).toBe(1)
-    expect(p.randuri.map(r => [r.cheie, r.refacuta, r.stare])).toEqual([['T1S108', false, 'ok'], ['T1S78', true, 'ok'], ['T1S77', false, 'ok'], [null, false, 'racord']])
+    expect(p.randuri.map(r => [r.cheie, r.refacuta, r.remediere, r.stare])).toEqual([['T1S108', false, 0, 'ok'], ['T1S78', true, 1, 'ok'], ['T1S77', false, 0, 'ok'], [null, false, 0, 'racord']])
     expect(p.avertismente.map(a => a.cod + '@' + a.rand)).toEqual(['fara_serie@7', 'racord_alt_tronson@8'])
-    expect(p.numar).toEqual({ total: 3, refaceri: 1, racorduri: 1, fara_serie: 1, sarite: 0, blocante: 0 })
+    expect(p.numar).toEqual({ total: 3, refaceri: 1, racorduri: 1, remedieri_numerotate: 0, fara_serie: 1, sarite: 0, blocante: 0 })
+  })
+  it('remedierea numerotată (R2, R3…; spec v1.3 D1): rândul merge la server cu avertisment local, nu e identitate fantomă și nu e blocant local', () => {
+    // sufixul se termină în R<cifră> după normalizarea legacy: R2, /R2, AR3 și R1 (R0 / R1 nu sunt în convenție — serverul v2 le refuză ca necitite)
+    const c = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S5', 'A', 'S', 12], ['T1S5R2', 'B', 'S', 12], ['T1S6/R2', 'C', 'S', 12], ['T1S7AR3', 'D', 'S', 12], ['T1S8R1', 'E', 'S', 12], ['T1S9R', 'F', 'S', 12]]) })
+    const p = previzualizeazaLocal(c, { tronsonCod: 'T1' })
+    expect(p.aplicabil).toBe(true); expect(p.blocante).toEqual([])
+    expect(p.randuri.map(r => [r.indicativ, r.stare, r.cheie, r.refacuta, r.remediere])).toEqual([
+      ['T1S5', 'ok', 'T1S5', false, 0], ['T1S5R2', 'remediere', null, false, 0], ['T1S6/R2', 'remediere', null, false, 0], ['T1S7AR3', 'remediere', null, false, 0],
+      ['T1S8R1', 'remediere', null, false, 0], ['T1S9R', 'ok', 'T1S9', true, 1]])
+    expect(p.avertismente.map(a => a.cod + '@' + a.rand)).toEqual(['remediere_numerotata@6', 'remediere_numerotata@7', 'remediere_numerotata@8', 'remediere_numerotata@9'])
+    expect(p.avertismente[0].detaliu).toMatch(/T1S5R2: remediere numerotată/); expect(p.avertismente[0].detaliu).toMatch(/20270120a/)
+    // T1S5 + T1S5R2 NU e dublură locală (dedup-ul pe identitatea reală îl face serverul: indicativ_dublat cu v2, remediere_numerotata cu v1)
+    expect(p.numar).toEqual({ total: 2, refaceri: 1, racorduri: 0, remedieri_numerotate: 4, fara_serie: 0, sarite: 0, blocante: 0 })
+    // payload-ul le trimite neschimbate (indicativul brut)
+    expect(construiestePayload(c, { fisierSha256: 'a'.repeat(64) }).randuri.map(r => r.indicativ)).toEqual(['T1S5', 'T1S5R2', 'T1S6/R2', 'T1S7AR3', 'T1S8R1', 'T1S9R'])
+    // un fișier DOAR cu remedieri numerotate nu e „fără rânduri” (serverul decide)
+    const c2 = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S5R2', 'B', 'S', 12]]) })
+    expect(previzualizeazaLocal(c2, { tronsonCod: 'T1' }).blocante).toEqual([])
+    expect(etichetaRemediere(0)).toBe(''); expect(etichetaRemediere(1)).toBe('R'); expect(etichetaRemediere(2)).toBe('R2'); expect(etichetaRemediere(null)).toBe(''); expect(etichetaRemediere('2')).toBe('')
   })
   it('validarea 1: tronsonul ales ≠ tronsonul din fișier = blocant (și toate indicativele devin „alt tronson”); codul tronsonului fără număr = blocant; „TR 1 FOD” = 1 ca pe server', () => {
     expect(previzualizeazaLocal(citire(), { tronsonCod: 'TR2' }).blocante.map(b => b.cod)).toEqual(['tronson_fisier_diferit', 'foaie_alt_tronson'])
@@ -393,8 +412,14 @@ describe('erorile RPC', () => {
     expect(planAreForma({ ...p, aplicabil: 'true' })).toBe(false)
     expect(planAreForma(null)).toBe(false)
     // și elementele listelor: un rând null / cu schimbari care nu e listă / o blocantă fără cod ar pica afișarea
-    const rand = { rand: 5, indicativ: 'T1S1', operatie: 'adaugata', schimbari: [], poz_km_m: null }
+    const rand = { rand: 5, indicativ: 'T1S1', operatie: 'adaugata', schimbari: [], poz_km_m: null, remediere: 0 }
     expect(planAreForma({ ...p, randuri: [rand] })).toBe(true)
+    // remediere (contractul r7: numărul remedierii, întreg 0..9) e câmp OBLIGATORIU și prezent: absent / null / text / zecimal / peste 9 = formă refuzată
+    for (const ok of [0, 1, 2, 9]) expect(planAreForma({ ...p, randuri: [{ ...rand, remediere: ok }] })).toBe(true)
+    for (const rau of [null, '2', 2.5, 10, -1, undefined]) expect(planAreForma({ ...p, randuri: [{ ...rand, remediere: rau }] })).toBe(false)
+    const faraRem = { ...rand }; delete faraRem.remediere
+    expect(planAreForma({ ...p, randuri: [faraRem] })).toBe(false)
+    expect(planAreForma({ ...p, randuri: [rand, faraRem] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [null] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, schimbari: 'poanson' }] })).toBe(false)
     expect(planAreForma({ ...p, blocante: [{ detaliu: 'x' }] })).toBe(false)

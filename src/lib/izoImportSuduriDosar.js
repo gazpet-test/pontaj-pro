@@ -289,6 +289,11 @@ export function citesteWorkbook({ fisier, foi }) {
   return { fisier, necunoscuta: true, foi: foi.map(f => f.nume), randuri: [], sarite: [], probleme: ['nicio foaie recunoscută (Centralizator intern sau CENTRALIZATOR DWG)'] }
 }
 
+// sufixul de remediere NUMEROTATĂ după normalizarea legacy (care scoate doar „R” simplu): același predicat ca în S2 (src/izoNdtImportDosar.js)
+const RE_REMEDIERE_NUMEROTATA = /R[0-9]$/
+/** Eticheta remedierii pentru om: '' / 'R' / 'R2'… (aceeași formă ca etichetaRemediere din #1239, src/lib/izoNdt.js; de unificat după merge-ul lui). */
+export const etichetaRemediere = r => (Number.isInteger(r) && r > 0 ? (r === 1 ? 'R' : `R${r}`) : '')
+
 /**
  * Previzualizarea LOCALĂ (înaintea serverului), pe aceleași reguli ca fn_izo_dosar_plan pentru ce se poate ști fără bază: identitatea
  * fiecărui indicativ (normalizarea legacy: R final = remediere, D1), validarea 1 (tronsonul din fișier = tronsonul ales), duplicatele,
@@ -314,21 +319,31 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     if (r.km_m && typeof r.km_m === 'object') blocante.push({ cod: 'km_necitit', rand: r.rand, detaliu: r.km_m.invalid })
     if (r.lungime_m && typeof r.lungime_m === 'object') blocante.push({ cod: 'lungime_necitita', rand: r.rand, detaliu: r.lungime_m.invalid })
     const n = normalizeazaSudura(r.indicativ, { mod: 'legacy', tronson: tnr ?? undefined })
-    const x = { ...r, cheie: null, nr: null, sufix: '', refacuta: false, stare: 'ok' }
+    const x = { ...r, cheie: null, nr: null, sufix: '', refacuta: false, remediere: 0, stare: 'ok' }
     if (n.stare !== 'ok') { x.stare = 'necitit'; blocante.push({ cod: 'indicativ_necitit', rand: r.rand, detaliu: `${r.indicativ} (${n.motiv})` }); randuri.push(x); continue }
     if (n.altTronson) { x.stare = 'racord'; racorduri++; avertismente.push({ cod: 'racord_alt_tronson', rand: r.rand, detaliu: r.indicativ }); randuri.push(x); continue }
-    x.nr = n.nr; x.sufix = n.sufix; x.refacuta = n.refacuta; x.cheie = `T${n.tronson}S${n.nr}${n.sufix}`
+    // remedierea NUMEROTATĂ (spec v1.3 D1: R2, R3… = a n-a remediere a ACELEIAȘI suduri): „R<cifră>” la finalul sufixului („R2”, „/R2”, „AR3”, și „R1”) nu e
+    // sufix de cod. Identitatea și numărul le stabilește SERVERUL (fn_sud_cod_normalizeaza — singura definiție, L19): rândul merge în payload și apare în
+    // planul serverului ca remediere (cu 20270120a aplicată) sau ca blocant 'remediere_numerotata' (înainte). Local: stare 'remediere', avertisment, fără
+    // cheie (nu intră în dedup-ul local — serverul îl face cu regula reală: T1S5 + T1S5R2 = indicativ_dublat)
+    if (RE_REMEDIERE_NUMEROTATA.test(n.sufix)) {
+      x.stare = 'remediere'; x.nr = n.nr; x.sufix = n.sufix
+      avertismente.push({ cod: 'remediere_numerotata', rand: r.rand, detaliu: `${r.indicativ}: remediere numerotată (R2, R3…) — identitatea și numărul le decide serverul (cu migrarea 20270120a aplicată: a n-a remediere a aceleiași suduri; înainte, serverul refuză rândul)` })
+      randuri.push(x); continue
+    }
+    x.nr = n.nr; x.sufix = n.sufix; x.refacuta = n.refacuta; x.remediere = n.refacuta ? 1 : 0; x.cheie = `T${n.tronson}S${n.nr}${n.sufix}`
     if (vazute.has(x.cheie)) { x.stare = 'dublat'; blocante.push({ cod: 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (și pe rândul ${vazute.get(x.cheie)})` }) }
     else vazute.set(x.cheie, r.rand)
     if (!r.serie) avertismente.push({ cod: 'fara_serie', rand: r.rand, detaliu: x.cheie })
     randuri.push(x)
   }
   if (racorduri > 2) blocante.push({ cod: 'foaie_alt_tronson', detaliu: `${racorduri} indicative ale altui tronson (cel mult 2 racorduri)` })
-  if (!citire.necunoscuta && !(citire.probleme || []).length && randuri.filter(x => x.stare === 'ok' || x.stare === 'dublat').length === 0) blocante.push({ cod: 'fara_randuri', detaliu: 'niciun indicativ al tronsonului' })
+  if (!citire.necunoscuta && !(citire.probleme || []).length && randuri.filter(x => x.stare === 'ok' || x.stare === 'dublat' || x.stare === 'remediere').length === 0) blocante.push({ cod: 'fara_randuri', detaliu: 'niciun indicativ al tronsonului' })
   if (citire.randuri.length > MAX_RANDURI) blocante.push({ cod: 'prea_multe_randuri', detaliu: `${citire.randuri.length} rânduri (plafon ${MAX_RANDURI})` })
   for (const s of citire.sarite || []) avertismente.push({ cod: 'rand_sarit', rand: s.rand, detaliu: s.motiv + (s.serie ? ` (seria ${s.serie})` : '') })
   for (const n of citire.note || []) avertismente.push({ cod: 'tronson_din_nume_fisier', detaliu: n })
   const numar = { total: randuri.filter(x => x.stare === 'ok').length, refaceri: randuri.filter(x => x.refacuta && x.stare === 'ok').length, racorduri,
+    remedieri_numerotate: randuri.filter(x => x.stare === 'remediere').length,
     fara_serie: randuri.filter(x => x.stare === 'ok' && !x.serie).length, sarite: (citire.sarite || []).length, blocante: blocante.length }
   return { aplicabil: blocante.length === 0, tronson_nr: tnr, blocante, avertismente, numar, randuri }
 }
@@ -368,9 +383,11 @@ export function planAreForma(data) {
   // valorile ENUMERATE de contract (operatie, legatura) se verifică pe listă, nu doar ca text: ecranul le folosește drept chei în tabele de etichete
   // poz_km_m (contractul r4: km-ul țevii legate, întreg sau null) e un câmp OBLIGATORIU al rândului: proprietatea trebuie să existe — un server vechi, fără ea,
   // nu respectă contractul nou și nu trece ca „poziție necunoscută” (absent ≠ null; Jakarinos #1229 r16)
+  // remediere (contractul r7, spec v1.3 D1: numărul remedierii 0..9) e la fel OBLIGATORIU și prezent: proprietatea absentă / null / text / zecimal = formă refuzată
   return data.randuri.every(r => obiect(r) && Number.isInteger(r.rand) && typeof r.indicativ === 'string' && OPERATII.includes(r.operatie) && (r.schimbari == null || (Array.isArray(r.schimbari) && r.schimbari.every(s => typeof s === 'string')))
     && textN(r.cheie) && textN(r.serie) && textN(r.sarja) && textN(r.poanson) && textN(r.cod_pachet) && (r.legatura == null || LEGATURI.includes(r.legatura)) && textN(r.sufix)
-    && numN(r.lungime_m) && numN(r.km_m) && Object.hasOwn(r, 'poz_km_m') && (r.poz_km_m === null || Number.isInteger(r.poz_km_m)) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean'))
+    && numN(r.lungime_m) && numN(r.km_m) && Object.hasOwn(r, 'poz_km_m') && (r.poz_km_m === null || Number.isInteger(r.poz_km_m)) && intN(r.nr) && intN(r.teava_id) && intN(r.bucata_id) && intN(r.sudura_id) && (r.refacuta == null || typeof r.refacuta === 'boolean')
+    && Object.hasOwn(r, 'remediere') && Number.isInteger(r.remediere) && r.remediere >= 0 && r.remediere <= 9)
 }
 /** Răspunsul lui fn_izo_dosar_aplica (contract §3): import_id întreg (număr sau text de cifre, fără coerciție), duplicat boolean, numărători întregi. Altceva = rezultat NEDOVEDIT (se reîncearcă). */
 export function aplicareAreForma(data) {

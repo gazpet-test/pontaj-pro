@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx-js-style'
 import { supabase } from './lib/supabase.js'
 import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
-import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie, OPTIUNI_CITIRE } from './lib/izoImportSuduriDosar.js'
+import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie, OPTIUNI_CITIRE, etichetaRemediere } from './lib/izoImportSuduriDosar.js'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
 const S = {
@@ -225,7 +225,9 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
         <div style={S.card} data-testid="dosar-local">
           <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>1. Citirea fișierului <span style={{ color:G.muted, fontWeight:400 }}>· {fisier.nume} · {fisier.citire.foaie ? `foaia „${fisier.citire.foaie}” (${fisier.citire.format === 'centralizator_dwg' ? 'centralizator beneficiar' : 'schemă internă'})` : 'foaie nerecunoscută'} · tronsonul din fișier: {fisier.citire.tronson_text || '—'}{fisier.citire.tronson_sursa === 'nume_fisier' ? ' (din numele fișierului)' : ''}</span></div>
           <div style={{ marginBottom:6 }}>
-            <Badge c={G.blue}>{local.numar.total} suduri</Badge><Badge c={G.purple}>{local.numar.refaceri} refaceri (R)</Badge><Badge c={G.dim}>{local.numar.racorduri} racorduri (alt tronson)</Badge>
+            <Badge c={G.blue}>{local.numar.total} suduri</Badge><Badge c={G.purple}>{local.numar.refaceri} refaceri (R)</Badge>
+            {/* remedierile numerotate (R2, R3…): identitatea și numărul le stabilește serverul (spec v1.3 D1); înainte de migrarea 20270120a serverul le refuză */}
+            <Badge c={G.orange}>{local.numar.remedieri_numerotate} cu R2… (le decide serverul)</Badge><Badge c={G.dim}>{local.numar.racorduri} racorduri (alt tronson)</Badge>
             <Badge c={G.yellow}>{local.numar.fara_serie} fără serie</Badge><Badge c={G.dim}>{local.numar.sarite} rânduri sărite</Badge>
             <Badge c={local.aplicabil ? G.green : G.red}>{local.aplicabil ? 'poate merge la server' : `${local.blocante.length} blocante`}</Badge>
           </div>
@@ -260,7 +262,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
               <thead><tr>{['Rând', 'Indicativ', 'Cheie', 'R', 'Serie', 'Șarjă', 'Lungime', 'Km schemă', 'Km pachet', 'Poanson', 'Legătură', 'Operație', 'Schimbări'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
               <tbody>{randuriAfisate.map(r => (
                 <tr key={r.rand}>
-                  <td style={S.td}>{r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{r.cheie}</td><td style={S.td}>{r.refacuta ? 'R' : ''}</td>
+                  <td style={S.td}>{r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{r.cheie}</td><td style={S.td}>{etichetaRemediere(r.remediere)}</td>
                   <td style={S.td}>{r.serie || '—'}</td><td style={S.td}>{r.sarja || '—'}</td><td style={S.td}>{r.lungime_m ?? '—'}</td><td style={S.td}>{r.km_m ?? '—'}</td>
                   <td style={S.td}>{r.poz_km_m ?? '—'}</td>
                   <td style={S.td}>{r.poanson || '—'}</td>
