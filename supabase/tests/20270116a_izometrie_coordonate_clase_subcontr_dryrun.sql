@@ -56,10 +56,14 @@ BEGIN
   INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, km_start_m, revizie, cod_document_full)
     VALUES (v, v_t, 0, 1, 'DRY-SUB-DOC-01') RETURNING id INTO v_k;
   INSERT INTO np_fix VALUES ('k1', v_k);
+  -- pe clona / productie tg_pachete_lansare_assign_numar (BEFORE INSERT) rescrie cod_document_full din prefixul tronsonului: codul fixturii se pune dupa inserare
+  UPDATE public.executie_pachete_lansare SET cod_document_full = 'DRY-SUB-DOC-01' WHERE id = v_k;
   INSERT INTO public.executie_tevi (pachet_id, serie_unica, poz_in_pachet, tip_rand, sudura_cod, lungime_m, sarja) VALUES (v_k, 'DRY-COORD-S1', 1, 'teava', 'T12S1', 12, 'SJ-1');
   INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, km_start_m, revizie, cod_document_full)
     VALUES (v, v_t, 500, 0, 'DRY-SUB-DOC-02') RETURNING id INTO v_k;
   INSERT INTO np_fix VALUES ('k2', v_k);
+  -- pe clona / productie tg_pachete_lansare_assign_numar (BEFORE INSERT) rescrie cod_document_full din prefixul tronsonului: codul fixturii se pune dupa inserare
+  UPDATE public.executie_pachete_lansare SET cod_document_full = 'DRY-SUB-DOC-02' WHERE id = v_k;
   INSERT INTO public.executie_tevi (pachet_id, serie_unica, poz_in_pachet, tip_rand, sudura_cod, lungime_m, sarja) VALUES (v_k, 'DRY-COORD-S2', 1, 'teava', 'T12S2', 12, 'SJ-1')
     RETURNING id INTO v;
   INSERT INTO np_fix VALUES ('tv2', v);
