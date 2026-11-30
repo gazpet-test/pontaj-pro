@@ -23,14 +23,18 @@ BEGIN
   IF to_regclass('public.sud_buletin_randuri') IS NULL
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 7
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 15
-     OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped
-                      AND a.atttypid = 'smallint'::regtype AND a.attnotnull)
-     OR NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.conname = 'sud_buletin_randuri_remediere_ck' AND c.contype = 'c')
+     -- coloana EXACT cum a pus-o migrarea (Jakarinos r1 P2: tip, NOT NULL, DEFAULT 0, fără drepturi pe coloană) și constrângerea cu definiția EXACTĂ
+     OR NOT EXISTS (SELECT 1 FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                      WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped
+                        AND a.atttypid = 'smallint'::regtype AND a.attnotnull AND a.attacl IS NULL AND pg_get_expr(d.adbin, d.adrelid) = '0')
+     OR (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.conname = 'sud_buletin_randuri_remediere_ck' AND c.contype = 'c')
+        IS DISTINCT FROM 'CHECK (((remediere >= 0) AND (remediere <= 9) AND (refacuta = (remediere > 0))))'
+     OR (SELECT count(*) FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.contype = 'c') <> 6
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
           WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')) IS DISTINCT FROM '0e6d9be4ce3ad2a7be23c0860e5d3e3d'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
           WHERE p.oid = to_regprocedure('public.fn_sud_buletin_confirma(bigint, integer, jsonb)')) IS DISTINCT FROM 'a066787a2333d60ce4188d03bcc8956d' THEN
-    RAISE EXCEPTION '20270120a revenire: starea nu e cea pusa de migrare (coloana / constrangerea / corpurile noi lipsesc ori s-au schimbat, obiecte sud_ in plus sau lipsa); nimic schimbat';
+    RAISE EXCEPTION '20270120a revenire: starea nu e cea pusa de migrare (coloana remediere smallint NOT NULL DEFAULT 0 fara ACL / constrangerea cu definitia exacta / 6 CHECK-uri / corpurile noi lipsesc ori s-au schimbat, obiecte sud_ in plus sau lipsa); nimic schimbat';
   END IF;
   -- L14: lock ÎNAINTEA verificării „fără date” (o confirmare scrisă între numărare și DROP COLUMN s-ar pierde); ocupat = refuz (NOWAIT)
   LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;

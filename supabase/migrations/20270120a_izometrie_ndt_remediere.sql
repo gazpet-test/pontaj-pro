@@ -18,8 +18,10 @@
 --   * fn_sud_buletin_confirma: CREATE OR REPLACE, același corp ca 20270114a + coloana remediere la INSERT (din normalizator).
 --   Neschimbate: fn_sud_sudura_elimina (refuză codul refăcut, deci și R2), drepturile (CREATE OR REPLACE păstrează ACL), politicile, celelalte 13 funcții.
 -- Preflight pe date (L14): rânduri cu sufix „R0” / „R1” = refuz (decizie umană, nu re-normalizare automată); numărul rândurilor re-normalizate se anunță.
--- Identitate: niciun apel de client aici; scrierile rămân în funcțiile DEFINER cu auth.uid() (neschimbate). Concurență (L06): ALTER TABLE ia ACCESS EXCLUSIVE
---   pe sud_buletin_randuri (lock_timeout 100 ms → ocupat = refuz, nimic schimbat); nicio altă tabelă nu e scrisă.
+-- Identitate: niciun apel de client aici; scrierile rămân în funcțiile DEFINER cu auth.uid() (neschimbate). Concurență (L06 / L01, Jakarinos r1 P1):
+--   $pre$ ia ÎNTÂI LOCK TABLE sud_buletin_randuri ACCESS EXCLUSIVE NOWAIT (ocupat = 55P03, nimic schimbat), ținut până la COMMIT, și abia APOI numără
+--   rândurile „R0 / R1” / „R<cifră>” pe date: nicio confirmare nu poate comite un rând între numărare și backfill. ALTER TABLE găsește lock-ul deja
+--   ținut. Nicio altă tabelă nu e scrisă.
 -- Revenire: supabase/revenire/20270120a_izometrie_ndt_remediere_ROLLBACK.sql (refuză dacă există rânduri cu remediere ≥ 2; repune corpurile 20270114a).
 -- Probe: scripts/pglite/test_izometrie_ndt_remediere_local.mjs (pe 20270114a + 20270115b aplicate); paritatea replicilor: scripts/pglite/test_ndt_import_cod_local.mjs.
 DO $pre$
@@ -87,6 +89,11 @@ BEGIN
               WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = c.t AND i.column_name = c.col AND i.data_type = c.tip)) THEN
     RAISE EXCEPTION '20270120a: coloanele citite de backfill lipsesc sau au alt tip (sud_buletin_randuri / sud_buletine / executie_tronsoane)';
   END IF;
+  -- L01 / L06: lock-ul ÎNAINTEA verificării pe date, ținut până la COMMIT (o confirmare comisă între numărare și ALTER TABLE ar scrie un rând
+  -- „R1” pe care backfill-ul l-ar re-normaliza automat în 'remediere_ambigua', fără decizie umană); ocupat = 55P03, nimic schimbat
+  LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;
+  PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
+  RAISE NOTICE '20270120a: lock la % ms de la BEGIN (1 incercari, NOWAIT)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
   -- preflight pe datele live (L14): „R0” / „R1” la finalul sufixului nu sunt în convenție (prima remediere e „R”) → funcția nouă le-ar refuza; un rând
   -- deja scris așa e o decizie umană (corectarea buletinului), nu o re-normalizare pe tăcute
   SELECT count(*) INTO v_n FROM public.sud_buletin_randuri WHERE sufix ~ 'R[01]$';
@@ -228,6 +235,11 @@ BEGIN
   -- datele: niciun sufix „R<cifră>” rămas, refacuta = (remediere > 0) peste tot (și CHECK-ul o cere; aici și pentru rândurile vechi)
   SELECT count(*) INTO v_n FROM public.sud_buletin_randuri WHERE sufix ~ 'R[0-9]$' OR refacuta IS DISTINCT FROM (remediere > 0) OR remediere < 0 OR remediere > 9;
   IF v_n > 0 THEN RAISE EXCEPTION '20270120a post: % randuri cu sufix „R<cifra>” ramas sau refacuta <> (remediere > 0)', v_n; END IF;
+  -- lock-ul din $pre$ e încă ținut de această tranzacție (L01: nimic nu s-a putut strecura între preflight și backfill)
+  IF NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.relation = 'public.sud_buletin_randuri'::regclass AND l.pid = pg_backend_pid()
+                   AND l.mode = 'AccessExclusiveLock' AND l.granted) THEN
+    RAISE EXCEPTION '20270120a post: lock-ul ACCESS EXCLUSIVE pe sud_buletin_randuri nu mai e tinut de tranzactia livrarii';
+  END IF;
   -- funcțiile fn_sud_: 15; DEFINER toate în afara celor pure (normalizator, tronson, validarea citirii); cale sigură; proprietar postgres;
   -- fără EXECUTE pentru anon / PUBLIC / service_role; EXECUTE pentru authenticated pe toate; cele două înlocuite = corpurile acestei migrări
   SELECT string_agg(p.proname, ', ') INTO v_rau FROM pg_proc p
@@ -278,5 +290,6 @@ BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270120a_izometrie_ndt_remediere:' || txid_current() THEN
     RAISE EXCEPTION '20270120a: garda final invalida';
   END IF;
-  RAISE NOTICE '20270120a: sfarsit la % ms de la BEGIN', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
+  RAISE NOTICE '20270120a: sfarsit la % ms de la BEGIN, lock-uri puternice tinute de % ms', round(extract(epoch FROM clock_timestamp() - now()) * 1000),
+    round(extract(epoch FROM clock_timestamp()) * 1000 - current_setting('gazpet.lock_puternic_la')::numeric / 1000);
 END $post$;

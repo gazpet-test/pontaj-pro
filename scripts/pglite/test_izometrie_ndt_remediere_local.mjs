@@ -293,6 +293,12 @@ console.log('0. validatorul runnerului, forma fișierelor, detectorul porților,
   // L14 în revenire: LOCK pe sud_buletin_randuri ÎNAINTEA numărării, după verificarea stării, totul în $pre$
   const iL = REVc.indexOf('LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;'), iN = REVc.indexOf('SELECT count(*) INTO v_n FROM public.sud_buletin_randuri WHERE remediere >= 2;')
   ok(iL > REVc.indexOf('starea nu e cea pusa de migrare') && iL < iN && iN < REVc.indexOf('END $pre$;'), 'revenirea: verificarea stării → LOCK NOWAIT → numărarea rândurilor numerotate, toate în $pre$ (L14)')
+  // L01 / L06 în migrare (Jakarinos r1 P1): LOCK ACCESS EXCLUSIVE NOWAIT pe sud_buletin_randuri ÎNAINTEA numărării „R0 / R1” pe date (după verificările
+  // de structură), în $pre$, ținut până la COMMIT (postcondiția îl recitește din pg_locks); UN singur LOCK în migrare
+  const iLM = MIGc.indexOf('LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;'), iNM = MIGc.indexOf("SELECT count(*) INTO v_n FROM public.sud_buletin_randuri WHERE sufix ~ 'R[01]$';")
+  ok(MIGc.split('LOCK TABLE ').length === 2 && iLM > MIGc.indexOf('coloanele citite de backfill lipsesc') && iLM < iNM && iNM < MIGc.indexOf('END $pre$;')
+    && MIGc.indexOf("l.mode = 'AccessExclusiveLock' AND l.granted") > MIGc.indexOf('DO $post$'),
+  'migrarea: verificările de structură → LOCK ACCESS EXCLUSIVE NOWAIT → numărarea „R0 / R1” pe date, în $pre$; postcondiția cere lock-ul încă ținut (L01 / L06)')
   // regula replicilor: același regex de remediere în Python (cod_sudura.py) și JS (izoNdt.js) ca în SQL
   const py = citeste('scripts/ctc/ndt_import/cod_sudura.py'), js = citeste('src/lib/izoNdt.js')
   ok(/\^\(\.\*\)R\(\[0-9\]\)\$/.test(py) && /\^\(\.\*\)R\(\[0-9\]\)\$/.test(js) && /remediere_ambigua/.test(py) && /remediere_ambigua/.test(js),
@@ -394,10 +400,12 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   ok(iCol >= 0 && !gi.ok && /AMPRENTA_GLOBALA_DUPA/.test(gi.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0),
     'manifest fără rândul coloanei remediere = refuz AMPRENTA_GLOBALA_DUPA, nimic schimbat')
   const j = await livreaza(b, MIG, { aprobat: G, manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
-  const ms = Number((j.note.map(m => m.match(/^20270120a: sfarsit la (\d+) ms de la BEGIN$/)).find(Boolean) || [])[1])
+  const ms = Number((j.note.map(m => m.match(/^20270120a: sfarsit la (\d+) ms de la BEGIN, lock-uri puternice tinute de \d+ ms$/)).find(Boolean) || [])[1])
   ok(j.ok && j.note.some(m => new RegExp(`^AMPRENTA_GLOBALA dupa: ${total} diferente = manifestul`).test(m))
-    && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon ${PLAFON_LIVRARE} ms\\)`).test(m)),
-  `livrarea aprobată: diferențele (${total}) = manifestul; PLAFON_TIMP (${PLAFON_LIVRARE}); migrarea pe PGlite: ${ms} ms` + (j.ok ? '' : ': ' + j.eroare))
+    && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon ${PLAFON_LIVRARE} ms\\)`).test(m))
+    && j.note.some(m => /^20270120a: lock la \d+ ms de la BEGIN \(1 incercari, NOWAIT\)$/.test(m))
+    && j.note.some(m => new RegExp(`^LOCK_TINUT ${NUME}: `).test(m) && !/nedeclarat/.test(m)),
+  `livrarea aprobată: diferențele (${total}) = manifestul; PLAFON_TIMP (${PLAFON_LIVRARE}); lock-ul declarat (LOCK_TINUT); migrarea pe PGlite: ${ms} ms` + (j.ok ? '' : ': ' + j.eroare))
   const so = await sudOk(b)
   ok(JSON.stringify(so) === '{"t":7,"f":15,"c":1}', 'după livrarea aprobată: 7 tabele sud_, 15 funcții fn_sud_, coloana remediere: ' + JSON.stringify(so))
   const d = await dryRun(b)
@@ -457,6 +465,11 @@ for (const [nume, pregatire, re] of [
   ['corpul normalizatorului schimbat după migrare', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_tronson integer) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $f$ BEGIN RETURN '{}'::jsonb; END $f$`), /starea nu e cea pusa de migrare/],
   ['corpul confirmării schimbat după migrare', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_buletin_confirma(p_id bigint, p_versiune integer, p_randuri jsonb) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$`), /starea nu e cea pusa de migrare/],
   ['constrângerea lipsă', async db => db.exec('ALTER TABLE public.sud_buletin_randuri DROP CONSTRAINT sud_buletin_randuri_remediere_ck'), /starea nu e cea pusa de migrare/],
+  // Jakarinos r1 P2: derivele coloanei / constrângerii după migrare (revenirea nu are amprentă globală) = refuz
+  ['constrângerea cu altă definiție (CHECK (true))', async db => db.exec('ALTER TABLE public.sud_buletin_randuri DROP CONSTRAINT sud_buletin_randuri_remediere_ck; ALTER TABLE public.sud_buletin_randuri ADD CONSTRAINT sud_buletin_randuri_remediere_ck CHECK (true)'), /starea nu e cea pusa de migrare/],
+  ['DEFAULT-ul coloanei schimbat (5)', async db => db.exec('ALTER TABLE public.sud_buletin_randuri ALTER COLUMN remediere SET DEFAULT 5'), /starea nu e cea pusa de migrare/],
+  ['drepturi pe coloana remediere', async db => db.exec('GRANT UPDATE (remediere) ON public.sud_buletin_randuri TO authenticated'), /starea nu e cea pusa de migrare/],
+  ['un CHECK în plus pe tabel', async db => db.exec('ALTER TABLE public.sud_buletin_randuri ADD CONSTRAINT sud_buletin_randuri_zz_ck CHECK (ordine > 0)'), /starea nu e cea pusa de migrare/],
   ['un tabel sud_ în plus', async db => db.exec('CREATE TABLE public.sud_zz (id int)'), /starea nu e cea pusa de migrare/],
   ['o funcție fn_sud_ în plus', async db => db.exec('CREATE FUNCTION public.fn_sud_zz() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$'), /starea nu e cea pusa de migrare/],
   ['porțile Izometrie roșii', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e4b}'::text[] $f$`), /portile Izometrie nu sunt verzi inainte/],
@@ -548,12 +561,16 @@ const SCEN = {
   randR1: async (db, t) => { await urca(db, 'MPA', `${PA}/${TA12}/g1.pdf`); const i = await incarca(db, 'MPA', 'G-1', `${PA}/${TA12}/g1.pdf`, sha('g1')); await confirma(db, 'MPA', Number(i.rows[0].id), [R('T12S7R1')]); return livreaza(db, t) },
   revCuDate: async (db, t) => { await seedFantoma(db); await livreaza(db, MIG); return revino(db, t) },
   revCorpSchimbat: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_buletin_confirma(p_id bigint, p_versiune integer, p_randuri jsonb) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$`); return revino(db, t) },
+  revCheckTrue: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.sud_buletin_randuri DROP CONSTRAINT sud_buletin_randuri_remediere_ck; ALTER TABLE public.sud_buletin_randuri ADD CONSTRAINT sud_buletin_randuri_remediere_ck CHECK (true)'); return revino(db, t) },
+  revDefault5: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.sud_buletin_randuri ALTER COLUMN remediere SET DEFAULT 5'); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără amprenta normalizatorului 20270114a', 'mig', [["          ('public.fn_sud_cod_normalizeaza(text, integer)', '32a362818c35312d99338496073003bb', false, 'i'),\n", '']], 'normDeriva'],
   ['P2 migrare: fără preflight-ul „R0 / R1” pe date', 'mig', [["  IF v_n > 0 THEN RAISE EXCEPTION '20270120a: % randuri au sufixul „R0” / „R1” (ambiguu); se corecteaza buletinele intai; nimic schimbat', v_n; END IF;\n", '']], 'randR1'],
   ['R1 revenire: fără verificarea „fără rânduri numerotate”', 'rev', [["  IF v_n > 0 THEN RAISE EXCEPTION '20270120a revenire: exista % randuri cu remediere numerotata (>= 2); revenirea nu le rescrie ca identitati fantoma (decizie separata)', v_n; END IF;\n", '']], 'revCuDate'],
   ['R2 revenire: fără amprenta corpului nou al confirmării', 'rev', [["          WHERE p.oid = to_regprocedure('public.fn_sud_buletin_confirma(bigint, integer, jsonb)')) IS DISTINCT FROM 'a066787a2333d60ce4188d03bcc8956d' THEN", "          WHERE p.oid = to_regprocedure('public.fn_sud_buletin_confirma(bigint, integer, jsonb)')) IS NULL THEN"]], 'revCorpSchimbat'],
+  ['R3 revenire: fără definiția exactă a constrângerii (doar numele)', 'rev', [["        IS DISTINCT FROM 'CHECK (((remediere >= 0) AND (remediere <= 9) AND (refacuta = (remediere > 0))))'\n", '        IS NULL\n']], 'revCheckTrue'],
+  ['R4 revenire: fără DEFAULT-ul / ACL-ul coloanei', 'rev', [["AND a.atttypid = 'smallint'::regtype AND a.attnotnull AND a.attacl IS NULL AND pg_get_expr(d.adbin, d.adrelid) = '0')", "AND a.atttypid = 'smallint'::regtype AND a.attnotnull)"]], 'revDefault5'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm
