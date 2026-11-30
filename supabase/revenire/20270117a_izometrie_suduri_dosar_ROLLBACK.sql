@@ -40,10 +40,11 @@ BEGIN
      OR EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name IN ('izo_suduri', 'izo_dosar_suduri') AND i.column_name = 'km_m')
      -- numărul remedierii (coloana + CHECK-ul exact), cum l-a pus migrarea
      OR NOT EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_dosar_suduri' AND i.column_name = 'remediere' AND i.data_type = 'smallint' AND i.is_nullable = 'NO')
-     -- (to_regclass, nu ::regclass: pe o bază fără tabel castul ar arunca în loc să lase refuzul curat „starea nu e cea pusa de migrare”)
-     OR (SELECT regexp_replace(pg_get_constraintdef(k.oid), '[[:space:]()]', '', 'g') FROM pg_constraint k
+     -- (to_regclass, nu ::regclass: pe o bază fără tabel castul ar arunca în loc să lase refuzul curat „starea nu e cea pusa de migrare”;
+     --  parantezele deparsate se păstrează — fără ele o grupare greșită ar trece drept aceeași constrângere, Jakarinos r7 P2)
+     OR (SELECT regexp_replace(pg_get_constraintdef(k.oid), '[[:space:]]', '', 'g') FROM pg_constraint k
           WHERE k.conrelid = to_regclass('public.izo_dosar_suduri') AND k.conname = 'izo_dosar_suduri_remediere_ck' AND k.contype = 'c')
-        IS DISTINCT FROM 'CHECKremediere>=0ANDremediere<=9ANDrefacuta=remediere>0'
+        IS DISTINCT FROM 'CHECK(((remediere>=0)AND(remediere<=9)AND(refacuta=(remediere>0))))'
      OR (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = 'public.izo_suduri'::regclass
            AND k.conname IN ('izo_suduri_sursa_ck', 'izo_suduri_dosar_import_fk', 'izo_suduri_dosar_ck')) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = 'public.izo_suduri'::regclass AND g.tgname = 'a1_izo_suduri_dosar'

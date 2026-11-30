@@ -774,12 +774,14 @@ BEGIN
   IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'izo\_dosar\_%') <> 3 THEN
     RAISE EXCEPTION '20270117a post: numarul tabelelor izo_dosar_';
   END IF;
-  -- numărul remedierii: coloana (smallint NOT NULL, implicit 0) și CHECK-ul EXACT (0..9, refacuta derivat), ca sud_buletin_randuri.remediere (20270120a)
+  -- numărul remedierii: coloana (smallint NOT NULL, implicit 0) și CHECK-ul EXACT (0..9, refacuta derivat), ca sud_buletin_randuri.remediere (20270120a).
+  -- Definiția deparsată se compară cu PARANTEZELE păstrate (doar spațiile scoase): fără ele, „(a AND b AND refacuta) = (remediere > 0)” ar da același
+  -- text ca expresia corectă și ar accepta remediere = -1 (Jakarinos r7 P2)
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = 'izo_dosar_suduri' AND i.column_name = 'remediere'
                    AND i.data_type = 'smallint' AND i.is_nullable = 'NO' AND i.column_default = '0')
-     OR (SELECT regexp_replace(pg_get_constraintdef(k.oid), '[[:space:]()]', '', 'g') FROM pg_constraint k
+     OR (SELECT regexp_replace(pg_get_constraintdef(k.oid), '[[:space:]]', '', 'g') FROM pg_constraint k
           WHERE k.conrelid = 'public.izo_dosar_suduri'::regclass AND k.conname = 'izo_dosar_suduri_remediere_ck' AND k.contype = 'c' AND k.convalidated)
-        IS DISTINCT FROM 'CHECKremediere>=0ANDremediere<=9ANDrefacuta=remediere>0' THEN
+        IS DISTINCT FROM 'CHECK(((remediere>=0)AND(remediere<=9)AND(refacuta=(remediere>0))))' THEN
     RAISE EXCEPTION '20270117a post: izo_dosar_suduri.remediere (coloana / CHECK-ul izo_dosar_suduri_remediere_ck)';
   END IF;
   -- drepturile pe coloane: UPDATE doar pe listele date (izo_dosar_importuri.rezultat; izo_dosar_suduri fără id / sudura_id); pe izo_suduri scriitorul

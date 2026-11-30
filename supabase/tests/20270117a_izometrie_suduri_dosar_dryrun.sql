@@ -419,6 +419,12 @@ DECLARE v_t bigint := pg_temp.sd_id('t1'); v_s bigint := (SELECT id FROM public.
 BEGIN
   -- CHECK-ul izo_dosar_suduri_remediere_ck, si pentru o scriere administrativa directa (postgres): remediere fara refacuta / peste 9 / refacuta fara remediere = 23514
   PERFORM pg_temp.sd_astept('t_remediere_check', 'remediere 2 pe o sudura nerefacuta', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET remediere = 2 WHERE sudura_id = %s', v_s)), '23514');
+  -- limita negativa (Jakarinos r7 P2): o grupare gresita „(a AND b AND refacuta) = (remediere > 0)” ar accepta -1 pe o sudura nerefacuta
+  PERFORM pg_temp.sd_astept('t_remediere_check', 'remediere -1 pe o sudura nerefacuta', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET remediere = -1 WHERE sudura_id = %s', v_s)), '23514');
+  IF (SELECT regexp_replace(pg_get_constraintdef(k.oid), '[[:space:]]', '', 'g') FROM pg_constraint k WHERE k.conrelid = 'public.izo_dosar_suduri'::regclass AND k.conname = 'izo_dosar_suduri_remediere_ck')
+     IS DISTINCT FROM 'CHECK(((remediere>=0)AND(remediere<=9)AND(refacuta=(remediere>0))))' THEN
+    RAISE EXCEPTION 't_remediere_check FAIL: definitia CHECK-ului (cu paranteze) = %', (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.izo_dosar_suduri'::regclass AND k.conname = 'izo_dosar_suduri_remediere_ck');
+  END IF;
   PERFORM pg_temp.sd_astept('t_remediere_check', 'remediere 10', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET refacuta = true, remediere = 10 WHERE sudura_id = %s', v_s)), '23514');
   PERFORM pg_temp.sd_astept('t_remediere_check', 'refacuta fara remediere', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET refacuta = true WHERE sudura_id = %s', v_s)), '23514');
   PERFORM pg_temp.sd_astept('t_remediere_check', 'refacuta + remediere 1 (forma legitima)', pg_temp.sd_cod(format('UPDATE public.izo_dosar_suduri SET refacuta = true, remediere = 1 WHERE sudura_id = %s', v_s)), 'ok');

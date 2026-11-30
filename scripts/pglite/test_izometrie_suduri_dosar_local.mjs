@@ -295,6 +295,8 @@ async function verificaPasi(db, ab) {
   asteapta(r.map(x => x.remediere).join(',') === '0,0,0,0,1,0,0', 'numărul remedierii persistat: „R” = 1 (T1S106R), restul 0', r)
   // CHECK-ul izo_dosar_suduri_remediere_ck și pentru scrierea administrativă directă (postgres): remediere fără refacuta / peste 9 / refacuta fără remediere = 23514
   for (const [de, s] of [['remediere 2 pe o sudură nerefăcută', `UPDATE public.izo_dosar_suduri SET remediere = 2 WHERE sudura_id = (SELECT id FROM public.izo_suduri WHERE tronson_id = ${TA1} AND nr = 108)`],
+    // limita negativă (Jakarinos r7 P2): gruparea greșită „(a AND b AND refacuta) = (remediere > 0)” ar accepta -1 pe o sudură nerefăcută
+    ['remediere -1 pe o sudură nerefăcută', `UPDATE public.izo_dosar_suduri SET remediere = -1 WHERE sudura_id = (SELECT id FROM public.izo_suduri WHERE tronson_id = ${TA1} AND nr = 108)`],
     ['remediere 10', `UPDATE public.izo_dosar_suduri SET refacuta = true, remediere = 10 WHERE sudura_id = (SELECT id FROM public.izo_suduri WHERE tronson_id = ${TA1} AND nr = 108)`],
     ['refacuta fără remediere', `UPDATE public.izo_dosar_suduri SET remediere = 0 WHERE sudura_id = (SELECT id FROM public.izo_suduri WHERE tronson_id = ${TA1} AND nr = 106)`]]) {
     r = await caPostgres(db, s); asteapta(r.code === '23514', `CHECK remediere: ${de} = 23514`, r)
@@ -451,9 +453,24 @@ async function verificaRemediereV2(db, { instaleaza }) {
   const ab = []
   const asteapta = (cond, msg, r) => { if (!cond) ab.push(msg + (r === undefined ? '' : ': ' + JSON.stringify(r).slice(0, 240))) }
   try {
-    if (instaleaza) await db.exec(`${NORM_V2} ${RESTAMP}`)   // ca 20270120a: CREATE OR REPLACE + ștampilele porților recalculate
-    let r = await q(db, `SELECT md5(replace(p.prosrc, chr(13), '')) AS m, (public.fn_sud_cod_normalizeaza('T1S1R2', 1) ? 'remediere') AS k FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')`)
+    let r
+    if (instaleaza) {
+      // (Jakarinos r7) o sudură importată pe v1 ca „R” (remediere 1), ÎNAINTEA trecerii la v2; după instalare, „R2” pe ea = aceeași sudură (mai jos)
+      r = await aplicaRpc(db, 'MPA', PA, TA1, 'imp-r400', payload('fr400', 'T1', [rand(1, 'T1S400R', null)]), 'remediere simpla pe v1'); asteapta(!r.code && r.rows[0].r.numar.adaugate === 1, 'v1: importul lui T1S400R', r)
+      r = await q(db, `SELECT d.remediere, d.refacuta FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = ${TA1} AND s.nr = 400 AND s.stare <> 'anulata'`)
+      asteapta(r.length === 1 && r[0].remediere === 1 && r[0].refacuta === true, 'premisa: T1S400R importată pe v1 are remediere 1', r)
+      await db.exec(`${NORM_V2} ${RESTAMP}`)   // ca 20270120a: CREATE OR REPLACE + ștampilele porților recalculate
+    }
+    r = await q(db, `SELECT md5(replace(p.prosrc, chr(13), '')) AS m, (public.fn_sud_cod_normalizeaza('T1S1R2', 1) ? 'remediere') AS k FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')`)
     asteapta(r[0]?.m === MD5_V2 && r[0].k === true, 'normalizatorul instalat e v2 (md5 + cheia remediere)', r)
+    if (instaleaza) {
+      // (Jakarinos r7) T1S400R importată pe v1 (remediere 1, mai sus) → pe v2, T1S400R2 = ACEEAȘI sudură T1S400, „modificata” DOAR prin 'remediere' (1 → 2);
+      // doar plan (fără scriere), înaintea importurilor de mai jos, care ar anula-o ca „dispărută”
+      r = await plan(db, 'MPA', PA, TA1, payload('fr401', 'T1', [rand(1, 'T1S400R2', null)]))
+      const x = r.rows?.[0]?.p?.randuri?.[0]
+      asteapta(x && x.cheie === 'T1S400' && x.operatie === 'modificata' && (x.schimbari || []).join() === 'remediere' && x.remediere === 2 && x.refacuta === true && Number.isInteger(x.sudura_id),
+        'v1 → v2: T1S400R2 pe sudura importată ca T1S400R = aceeași identitate (același sudura_id), modificată doar prin remediere (1 → 2)', x)
+    }
     r = await plan(db, 'MPA', PA, TA1, PR)
     const v = r.rows?.[0]?.p
     asteapta(v?.aplicabil === false && codurile(v, 'blocante') === 'indicativ_dublat@3,indicativ_necitit@4'
@@ -855,6 +872,8 @@ for (const [nume, inl, re] of [
   ['S16 o a doua poziție stocată (coloana km_m pe izo_dosar_suduri)', [["  poanson text CONSTRAINT izo_dosar_suduri_poanson_ck CHECK (poanson IS NULL OR length(poanson) <= 200),\n", "  poanson text CONSTRAINT izo_dosar_suduri_poanson_ck CHECK (poanson IS NULL OR length(poanson) <= 200),\n  km_m numeric(10,2),\n"]], /izo_suduri \(coloane \/ constrangeri \/ trigger/],
   ['S17 CHECK-ul remedierii lipsă (refacuta și numărul ar putea diverge)', [['  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK (remediere >= 0 AND remediere <= 9 AND refacuta = (remediere > 0)),\n', '']], /izo_dosar_suduri\.remediere \(coloana \/ CHECK-ul/],
   ['S18 CHECK-ul remedierii lărgit (fără legătura cu refacuta)', [['  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK (remediere >= 0 AND remediere <= 9 AND refacuta = (remediere > 0)),\n', '  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK (remediere >= 0 AND remediere <= 9),\n']], /izo_dosar_suduri\.remediere \(coloana \/ CHECK-ul/],
+  // Jakarinos r7 P2: aceeași expresie fără paranteze, altă grupare (acceptă remediere = -1 pe o sudură nerefăcută); postcondiția compară definiția CU paranteze
+  ['S20 CHECK-ul remedierii cu gruparea greșită „(a AND b AND refacuta) = (remediere > 0)”', [['  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK (remediere >= 0 AND remediere <= 9 AND refacuta = (remediere > 0)),\n', '  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK ((remediere >= 0 AND remediere <= 9 AND refacuta) = (remediere > 0)),\n']], /izo_dosar_suduri\.remediere \(coloana \/ CHECK-ul/],
   ['S19 scriitorul fără UPDATE pe remediere (reimportul n-ar putea schimba numărul)', [['GRANT SELECT, INSERT, UPDATE (import_id, rand, indicativ_brut, refacuta, remediere, serie_teava,', 'GRANT SELECT, INSERT, UPDATE (import_id, rand, indicativ_brut, refacuta, serie_teava,']], /drepturile pe coloane ale scriitorului/],
   ['S9 o politică izo_dosar_ lipsă', [['CREATE POLICY izo_dosar_istoric_writer_sel ON public.izo_dosar_istoric FOR SELECT TO izo_montaj_writer USING (sudura_id IS NOT NULL);\n', '']], /nu sunt exact cele asteptate: \? <> izo_dosar_istoric\.izo_dosar_istoric_writer_sel/],
   ['S10 CHECK-ul condiționat fără sursa', [["ALTER TABLE public.izo_suduri ADD CONSTRAINT izo_suduri_dosar_ck CHECK (\n  (public.fn_izo_sudura_sursa(sursa) = 'dosar') = (dosar_import_id IS NOT NULL)", "ALTER TABLE public.izo_suduri ADD CONSTRAINT izo_suduri_dosar_ck CHECK (\n  (coalesce(sursa, 'teren') = 'dosar') = (dosar_import_id IS NOT NULL)"],
