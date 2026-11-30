@@ -20,7 +20,11 @@ pachetele de lansare. Km-ul citit din schemă / POZ. KM rămâne **doar în payl
 (`legatura = 'teava'`) cu toleranța **±1 m** (constanta `c_km_toleranta_m` din `fn_izo_dosar_plan`; 1,00 m = ok, 1,01 m = avertismentul `km_diferit_pachet`);
 fără țeavă legată sau fără `poz_km_m` pe țeavă = fără comparație. Nu se stochează a doua poziție (nici pe `izo_suduri`, nici în `izo_dosar_suduri`); singura
 urmă a km-ului din schemă este avertismentul păstrat în `izo_dosar_importuri.rezultat`. Zecimalele pe km (migrare pe `executie_tevi`) sunt o decizie deschisă,
-NU a S1.
+NU a S1. `poz_km_m` **nu se scrie de mână**: îl derivă cascada pachetului de lansare (`fn_executie_recalc_poz_km`, trigger-e AFTER INSERT / UPDATE / DELETE pe
+`executie_tevi` și la schimbarea `km_start_m` pe pachet) din `km_start_m` al pachetului + lungimile cumulate ale țevilor, rotunjit la metru; un pachet **fără
+`km_start_m`** are toate țevile fără poziție, deci importul nu compară km-ul și nu dă `km_diferit_pachet` (completarea `km_start_m` pe pachet e a Izometriei,
+nu a importului). Fixturile probelor (dry-run, PGlite, concurență) dau `km_start_m` + lungimi și verifică pozițiile derivate — proba pe clonă din 30.11.2026 a
+picat fiindcă fixtura le punea direct, iar cascada le făcea NULL.
 
 **Punct de integrare cu încărcarea comună a schemei (Izometrie D17, PR #1224).** Schema de montaj se încarcă o singură dată, de MP, pe tronson; Izometrie va
 citi din același fișier clasa de locație (D17). Până la ecranul comun, S1 citește fișierul local în previzualizare; sursa se înregistrează pe import ca

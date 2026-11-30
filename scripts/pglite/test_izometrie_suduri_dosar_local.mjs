@@ -1,7 +1,7 @@
 // Proba LOCALĂ a migrării 20270117a (CTC S1: sudurile din dosar în izo_suduri) pe PGlite — NU atinge nicio bază reală.
 // Baza: schema falsă supabase/tests/20270117a_izometrie_suduri_dosar_schelet.sql (rolurile Supabase + E4b, auth.uid(), tabelele citite cu tipurile din
 //   producție, blocurile VERBATIM: izo_suduri + garda E4b (20261109b), fn_izo_uid / fn_izo_citire (20261102a), lanțul de drept 20261209a, fn_sud_*
-//   (20270114a), stub-urile porților). Migrarea rulează ca runnerul: plafonul 15000 (sesiune, extins) + marcajele prologului + PAȘII REALI L15 v2
+//   (20270114a), stub-urile porților, cascada POZ KM a producției: poz_km_m DERIVAT din km_start_m al pachetului + lungimi, nu scris de mână). Migrarea rulează ca runnerul: plafonul 15000 (sesiune, extins) + marcajele prologului + PAȘII REALI L15 v2
 //   (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin din scripts/livrare_mesaj.sh); revenirea cu plafonul 2000, fără amprenta globală.
 // 0. validatorul runnerului, fișiere LF fără BOM, paritatea textuală a blocurilor copiate și amprentele md5 din migrare, detectorul porților.
 // 1. refuzurile migrării (marcaj, plafon, pasul L15, porți roșii, reaplicare, coloană cu alt tip, funcție de drept / gardă E4b schimbată, FORCE RLS, rol lipsă).
@@ -66,9 +66,11 @@ const garda = (nume, plafon, final) => execFileSync('bash', ['-c', '. "$1"; lm_f
 // ── conturile (sintetice) și datele ──
 const U = { OWNER: '00000000-0000-4000-8000-0000000000d1', MPA: '00000000-0000-4000-8000-0000000000d2', MPB: '00000000-0000-4000-8000-0000000000d3',
   EXE: '00000000-0000-4000-8000-0000000000d4', NOMOD: '00000000-0000-4000-8000-0000000000d6', RSTR: '00000000-0000-4000-8000-0000000000d7' }
-// proiectele: A (MP = MPA; T1 cu un pachet de 5 țevi + o țeavă pe T2; o bucată în stoc), B (MP = MPB). EXE: editor executie cu atribuire izo pe A (citește).
-// RSTR: MP-ul lui A? nu — un cont RESTRÂNS (20261209a) la B ca viewer, fără drept pe A.
-const PA = 101, PB = 102, TA1 = 1201, TA2 = 1202, TB1 = 2201, KA1 = 5001, KA2 = 5002
+// proiectele: A (MP = MPA; T1 cu un pachet de 5 țevi (km_start_m 48) + un pachet FĂRĂ km_start_m cu o țeavă (poziție NULL) + o țeavă pe T2 (km_start_m 2010);
+// o bucată în stoc), B (MP = MPB). EXE: editor executie cu atribuire izo pe A (citește). RSTR: MP-ul lui A? nu — un cont RESTRÂNS (20261209a) la B ca viewer, fără drept pe A.
+// poz_km_m NU se scrie de mână (proba pe clona 176, 30.11.2026): îl derivă cascada producției din schelet (prima țeavă = km_start_m, apoi + lungimea proprie,
+// ROUND la metru) → 48 / 61 / 73 / 85 / 98 pe KA1, 2010 pe KA2, NULL pe KA3; secțiunea 0 verifică pozițiile derivate.
+const PA = 101, PB = 102, TA1 = 1201, TA2 = 1202, TB1 = 2201, KA1 = 5001, KA2 = 5002, KA3 = 5003
 const SEED = `
 INSERT INTO public.employees (id, name) VALUES (9001, 'MP UNU'), (9002, 'MP DOI');
 INSERT INTO public.profiles (id, name, is_owner, employee_id) VALUES ('${U.OWNER}', 'OWNER', true, NULL), ('${U.MPA}', 'MPA', false, 9001), ('${U.MPB}', 'MPB', false, 9002),
@@ -77,23 +79,25 @@ INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES 
 INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (${PA}, 'TEST-A', 'Proiect A', 9001), (${PB}, 'TEST-B', 'Proiect B', 9002);
 INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('${U.RSTR}', ${PB}, 'viewer');
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) VALUES (${TA1}, ${PA}, 'T1', 0, 2000), (${TA2}, ${PA}, 'T2', 2000, 5000), (${TB1}, ${PB}, 'TR1', 0, 1000);
-INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full) VALUES (${KA1}, ${PA}, ${TA1}, 'PL-A1'), (${KA2}, ${PA}, ${TA2}, 'PL-A2');
-INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, poz_km_m, sudura_cod) VALUES
-  (${KA1}, 1, 'teava', '254CA00001', 'SA00001', 12.37, 48, 'T1S108'), (${KA1}, 2, 'teava', '254CA00002', 'SA00001', 12.33, 61, 'T1S107'),
-  (${KA1}, 3, 'teava', '254CA00003', 'SA00002', 12.30, 73, 'T1S999'), (${KA1}, 4, 'teava', '254CA00009', 'SA00002', 12.30, 85, 'T1S105'),
-  (${KA1}, 5, 'teava', '254CA00007', 'SA00002', 12.30, 98, 'T1S102'), (${KA2}, 1, 'teava', '254CA00007', 'SA00002', 12.30, 2010, 'T2S1'),
-  (${KA1}, 6, 'teava', '254CA00010', 'SA00002', 12.30, NULL, 'T1S100');
+INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full, km_start_m) VALUES (${KA1}, ${PA}, ${TA1}, 'PL-A1', 48), (${KA2}, ${PA}, ${TA2}, 'PL-A2', 2010), (${KA3}, ${PA}, ${TA1}, 'PL-A3', NULL);
+INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES
+  (${KA1}, 1, 'teava', '254CA00001', 'SA00001', 12.37, 'T1S108'), (${KA1}, 2, 'teava', '254CA00002', 'SA00001', 13.00, 'T1S107'),
+  (${KA1}, 3, 'teava', '254CA00003', 'SA00002', 12.30, 'T1S999'), (${KA1}, 4, 'teava', '254CA00009', 'SA00002', 11.70, 'T1S105'),
+  (${KA1}, 5, 'teava', '254CA00007', 'SA00002', 13.00, 'T1S102'), (${KA2}, 1, 'teava', '254CA00007', 'SA00002', 12.30, 'T2S1'),
+  (${KA3}, 1, 'teava', '254CA00010', 'SA00002', 12.30, 'T1S100');
 INSERT INTO public.magazie_bucati (proiect_id, serie, sarja, provenienta, stare, tip_cod) VALUES (${PA}, '254CA00004', 'SA00003', 'beneficiar', 'pe_tronson', 'teava');
 INSERT INTO public.izo_atribuiri (proiect_id, profile_id, rol, acordat_de, motiv) VALUES (${PA}, '${U.EXE}', 'inginer_izometrie', 'proba', 'proba PGlite');
 INSERT INTO public.izo_preverificari (id, uid, proiect_id, tronson_id, autor_profile_id, dispozitiv_id) OVERRIDING SYSTEM VALUE VALUES (7001, gen_random_uuid(), ${PA}, ${TA1}, '${U.MPA}', gen_random_uuid());
 INSERT INTO public.izo_declaratii (id, uid, preverificare_id, proiect_id, tronson_id, tip, stare, declarat_de, declarat_de_angajat, dispozitiv_id, ultimul_op_id, identificare, data_montaj) OVERRIDING SYSTEM VALUE
   VALUES (8001, gen_random_uuid(), 7001, ${PA}, ${TA1}, 'montaj', 'ciorna', '${U.MPA}', 9001, gen_random_uuid(), gen_random_uuid(), 'nerezolvata', '2026-11-01');`
-async function bazaNoua() {
+async function bazaNoua(schelet = SCHELET) {
   const db = await PGlite.create()
-  await db.exec(SCHELET)
+  await db.exec(schelet)
   await db.exec(SEED)
   return db
 }
+// pozițiile derivate ale țevilor din seed (cascada producției), pe pachet / poziție
+const pozitiiSeed = async db => (await db.query(`SELECT string_agg(coalesce(t.poz_km_m::text, '-'), ',' ORDER BY t.pachet_id, t.poz_in_pachet) AS s FROM public.executie_tevi t`)).rows[0].s
 
 // Livrarea migrării ca runnerul (tiparul 20270114a): plafonul de sesiune ÎNAINTE de BEGIN, marcajele prologului, pasul „înainte” REAL
 // (aprobat sau „-”), opțional pasul „după” (manifest „-” = generatorul de manifest) și instrucțiunea finală.
@@ -427,30 +431,37 @@ async function verificaPasi(db, ab) {
   // (k2) scenariile cerute de Jakarinos r4: poz_km_m e în fotografia confirmată (amprenta cuprinde poz_km_m și avertismentele), deci o corectare a poziției în pachet
   // între previzualizare și aplicare = 40001 fără scriere — și când rămâne în toleranță, și la tranziția valoare ↔ NULL; retry-ul identic al unui import aplicat
   // întoarce rezultatul anterior și după corectarea poziției; două țevi eligibile cu aceeași serie și poziții nenule = ambigua fără poz_km_m și fără avertisment km;
-  // rândul următor fără serie are poz_km_m resetat; limita negativă exactă (−1,00 m) = ok
+  // rândul următor fără serie are poz_km_m resetat; limita negativă exactă (−1,00 m) = ok.
+  // Pozițiile se schimbă cum se schimbă pe PRODUCȚIE (cascada din schelet): km_start_m pe pachet (mută tot pachetul), lungimea unei țevi (mută pozițiile de după ea)
   const PK2 = { ...PK, fisier_sha256: sha('fk4') }
   const aPoz = await amprenta(db, PA, TA1, PK2)
   r = await q(db, `SELECT count(*)::int AS n FROM public.izo_dosar_importuri`); const nImp = r[0].n
-  await q(db, `UPDATE public.executie_tevi SET poz_km_m = 49 WHERE serie_unica = '254CA00001' AND pachet_id = ${KA1}`)
-  r = await apl('MPA', 'imp-poz1', PK2, 'poz corectata in toleranta', aPoz); asteapta(r.code === '40001', 'poz_km_m corectat 48 → 49 (în toleranță) între previzualizare și aplicare = 40001 (fotografia confirmată cuprinde poziția țevii)', r)
-  await q(db, `UPDATE public.executie_tevi SET poz_km_m = NULL WHERE serie_unica = '254CA00001' AND pachet_id = ${KA1}`)
-  r = await apl('MPA', 'imp-poz2', PK2, 'poz devenita NULL', aPoz); asteapta(r.code === '40001', 'poz_km_m 48 → NULL (amprenta capturată la 48) între previzualizare și aplicare = 40001', r)
+  await q(db, `UPDATE public.executie_pachete_lansare SET km_start_m = 49 WHERE id = ${KA1}`)
+  r = await q(db, `SELECT poz_km_m FROM public.executie_tevi WHERE serie_unica = '254CA00001' AND pachet_id = ${KA1}`); asteapta(r[0]?.poz_km_m === 49, 'km_start_m 48 → 49 pe pachet: cascada mută țeava 1 la 49', r)
+  r = await apl('MPA', 'imp-poz1', PK2, 'poz corectata in toleranta', aPoz); asteapta(r.code === '40001', 'km_start_m al pachetului corectat 48 → 49 (țeava 1: 49, în toleranță față de 49,00) între previzualizare și aplicare = 40001 (fotografia confirmată cuprinde poziția țevii)', r)
+  await q(db, `UPDATE public.executie_pachete_lansare SET km_start_m = NULL WHERE id = ${KA1}`)
+  r = await q(db, `SELECT count(*)::int AS n FROM public.executie_tevi WHERE pachet_id = ${KA1} AND poz_km_m IS NOT NULL`); asteapta(r[0].n === 0, 'pachet fără km_start_m: cascada face toate pozițiile NULL', r)
+  r = await apl('MPA', 'imp-poz2', PK2, 'poz devenita NULL', aPoz); asteapta(r.code === '40001', 'pozițiile 48… → NULL (km_start_m șters pe pachet; amprenta capturată la 48) între previzualizare și aplicare = 40001', r)
   const aNull = await amprenta(db, PA, TA1, PK2)
-  await q(db, `UPDATE public.executie_tevi SET poz_km_m = 48 WHERE serie_unica = '254CA00001' AND pachet_id = ${KA1}`)
-  r = await apl('MPA', 'imp-poz3', PK2, 'poz NULL -> 48', aNull); asteapta(r.code === '40001', 'poz_km_m NULL → 48 între previzualizare și aplicare = 40001', r)
+  await q(db, `UPDATE public.executie_pachete_lansare SET km_start_m = 48 WHERE id = ${KA1}`)
+  r = await apl('MPA', 'imp-poz3', PK2, 'poz NULL -> 48', aNull); asteapta(r.code === '40001', 'pozițiile NULL → 48… (km_start_m pus la loc) între previzualizare și aplicare = 40001', r)
   r = await q(db, `SELECT count(*)::int AS n FROM public.izo_dosar_importuri`); asteapta(r[0].n === nImp, 'cele trei refuzuri 40001 n-au scris nimic', r)
-  // retry-ul identic după o corectare EFECTIVĂ a poziției (61 → 60: 59,99 nu mai e în afara toleranței în planul curent, deci avertismentul @2 dispare din
-  // planul recalculat): răspunsul trebuie să fie EXACT rezultatul salvat (avertismentele istorice, nu cele recalculate), același id, niciun import nou (Jakarinos r5)
-  await q(db, `UPDATE public.executie_tevi SET poz_km_m = 60 WHERE serie_unica = '254CA00002' AND pachet_id = ${KA1}`)
+  // retry-ul identic după o corectare EFECTIVĂ a poziției (lungimea țevii 2: 13,00 → 12,00 m, deci 61 → 60: 59,99 nu mai e în afara toleranței în planul curent, iar
+  // avertismentul @2 dispare din planul recalculat; țeava 3 ajunge la 72, 74,01 rămâne afară): răspunsul trebuie să fie EXACT rezultatul salvat (avertismentele istorice,
+  // nu cele recalculate), același id, niciun import nou (Jakarinos r5)
+  await q(db, `UPDATE public.executie_tevi SET lungime_m = 12.00 WHERE serie_unica = '254CA00002' AND pachet_id = ${KA1}`)
+  r = await q(db, `SELECT string_agg(poz_km_m::text, ',' ORDER BY poz_in_pachet) AS s FROM public.executie_tevi WHERE pachet_id = ${KA1}`); asteapta(r[0].s === '48,60,72,84,97', 'lungimea țevii 2 13,00 → 12,00: cascada mută pozițiile de după ea cu −1 m', r)
   r = await plan(db, 'MPA', PA, TA1, PK); asteapta(codurile(r.rows?.[0]?.p, 'avertismente') === 'cod_diferit_pachet@1,cod_diferit_pachet@3,km_diferit_pachet@3', 'după corectarea 61 → 60 planul curent nu mai are avertismentul km pe rândul 2', r.rows?.[0]?.p?.avertismente)
   r = await apl('MPA', 'imp-k', PK, 'km in afara tolerantei', ak)
   asteapta(!r.code && r.rows[0].r.duplicat === true && Number(r.rows[0].r.import_id) === impK && JSON.stringify(r.rows[0].r.avertismente) === JSON.stringify(rK.avertismente)
     && r.rows[0].r.avertismente.filter(a => a.cod === 'km_diferit_pachet').map(a => a.rand).join() === '2,3',
   'retry-ul identic al importului imp-k după o corectare efectivă a poziției = duplicat cu rezultatul SALVAT (avertismentele istorice @2 și @3, nu cele recalculate), același id', r)
   r = await q(db, `SELECT count(*)::int AS n FROM public.izo_dosar_importuri`); asteapta(r[0].n === nImp, 'retry-ul n-a creat import nou', r)
-  await q(db, `UPDATE public.executie_tevi SET poz_km_m = 61 WHERE serie_unica = '254CA00002' AND pachet_id = ${KA1}`)
-  // ambiguitatea cu poziții nenule, resetarea poz_km_m între rânduri (rândul fără serie vine DUPĂ o țeavă unică cu poziție nenulă), limita negativă exactă
-  await q(db, `INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, poz_km_m, sudura_cod) VALUES (${KA1}, 7, 'teava', '254CA00011', 'SA00002', 12.30, 300, 'T1S300'), (${KA1}, 8, 'teava', '254CA00011', 'SA00002', 12.30, 310, 'T1S300')`)
+  await q(db, `UPDATE public.executie_tevi SET lungime_m = 13.00 WHERE serie_unica = '254CA00002' AND pachet_id = ${KA1}`)
+  r = await q(db, `SELECT string_agg(poz_km_m::text, ',' ORDER BY poz_in_pachet) AS s FROM public.executie_tevi WHERE pachet_id = ${KA1}`); asteapta(r[0].s === '48,61,73,85,98', 'lungimea pusă la loc: pozițiile inițiale', r)
+  // ambiguitatea cu poziții nenule (derivate de cascadă: 110, 123), resetarea poz_km_m între rânduri (rândul fără serie vine DUPĂ o țeavă unică cu poziție nenulă), limita negativă exactă
+  await q(db, `INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES (${KA1}, 7, 'teava', '254CA00011', 'SA00002', 12.30, 'T1S300'), (${KA1}, 8, 'teava', '254CA00011', 'SA00002', 12.30, 'T1S300')`)
+  r = await q(db, `SELECT string_agg(poz_km_m::text, ',' ORDER BY poz_in_pachet) AS s FROM public.executie_tevi WHERE pachet_id = ${KA1} AND poz_in_pachet >= 7`); asteapta(r[0].s === '110,123', 'cele două țevi noi au poziții nenule derivate (98 + 12,30 → 110; + 12,30 → 123)', r)
   r = await plan(db, 'MPA', PA, TA1, payload('fk5', 'T1', [rand(1, 'T1S300', '254CA00011', { km_m: 300 }), rand(2, 'T1S107', '254CA00002', { km_m: 60.00 }), rand(3, 'T1S301', null, { km_m: 5 })]))
   asteapta(r.rows?.[0]?.p.randuri.map(x => `${x.legatura}:${x.poz_km_m ?? '-'}`).join(',') === 'ambigua:-,teava:61,fara_serie:-' && codurile(r.rows[0].p, 'avertismente') === 'serie_ambigua_pachete@1',
     'două țevi eligibile cu aceeași serie și poziții nenule = ambigua fără poz_km_m și fără avertisment km; 60.00/61 (−1,00 m exact) = ok; rândul fără serie de după o țeavă cu poziție nenulă are poz_km_m resetat', r.rows?.[0]?.p && { r: r.rows[0].p.randuri.map(x => [x.legatura, x.poz_km_m]), av: r.rows[0].p.avertismente })
@@ -550,6 +561,32 @@ console.log('0. validatorul runnerului, forma fișierelor, paritatea scheletului
     && e4Prod.includes("has_sequence_privilege('izo_montaj_writer',c.oid,'USAGE') IS DISTINCT FROM") && e4Schelet.includes("has_sequence_privilege('izo_montaj_writer',c.oid,'USAGE') IS DISTINCT FROM")
     && e4Prod.includes("'E4 ACL schema/secvente'") && e4Schelet.includes("'E4 ACL schema/secvente'") && SCHELET.includes('SELECT public.fn_izo_porti_lipsa_stampile() || public.fn_izo_porti_e4_lipsa()'),
   `regula E4 din schelet = regula 20261111a: CREATE pe schemă + USAGE exact pe cele ${listaProd.length} secvențe (${listaSchelet.join(', ')}); compusă în fn_izo_porti_lipsa`)
+  // cascada POZ KM a producției (proba pe clona 176, 30.11.2026: dry-run-ul r10 a picat fiindcă fixtura scria poz_km_m de mână, iar cascada îl făcea NULL):
+  // corpurile din schelet = corp_md5 (md5 pe prosrc fără CR) citite pe PRODUCȚIE (amprente L15, 12.11.2026; egale cu dumpul clonei 176 din 13.11), trigger-ele
+  // de instrucțiune cu tabelele de tranziție și trigger-ul km_start_m, exact ca în producție; poz_km_m e derivat, nu scris de mână
+  const blocKm = bloc(SCHELET, '-- PARITATE_POZ_KM_INCEPUT', '-- PARITATE_POZ_KM_SFARSIT') || ''
+  const CASCADA = [['fn_executie_recalc_poz_km(p_pachet_id bigint) RETURNS void', '1f3babaea31bdbd705e193d5e39aade4'], ['fn_executie_tevi_trg_insert_recalc() RETURNS trigger', '565d03a45caa0163e36e8c4213e7f2f9'],
+    ['fn_executie_tevi_trg_update_recalc() RETURNS trigger', '2556458ca12b6541b54601be4d5f442d'], ['fn_executie_tevi_trg_delete_recalc() RETURNS trigger', '456b62a6ce397dd28638c2c0c405b38a'],
+    ['fn_executie_pachete_trg_recalc_km() RETURNS trigger', '992148c2f750ef936b95480cf1c603c9']]
+  const md5Cascada = CASCADA.map(([cap, m]) => { const c = functie(blocKm, 'CREATE FUNCTION public.' + cap, '$$'); return c ? [cap.split('(')[0], md5(corp(blocKm, 'CREATE FUNCTION public.' + cap, '$$')) === m && /LANGUAGE plpgsql SECURITY DEFINER\n    SET search_path TO 'public', 'pg_temp'/.test(c)] : [cap.split('(')[0], false] })
+  ok(md5Cascada.every(x => x[1]) && blocKm.split('CREATE FUNCTION').length === 6
+    && blocKm.includes('CREATE TRIGGER trg_executie_tevi_insert_recalc AFTER INSERT ON public.executie_tevi REFERENCING NEW TABLE AS new_table FOR EACH STATEMENT EXECUTE FUNCTION public.fn_executie_tevi_trg_insert_recalc();')
+    && blocKm.includes('CREATE TRIGGER trg_executie_tevi_update_recalc AFTER UPDATE ON public.executie_tevi REFERENCING OLD TABLE AS old_table NEW TABLE AS new_table FOR EACH STATEMENT EXECUTE FUNCTION public.fn_executie_tevi_trg_update_recalc();')
+    && blocKm.includes('CREATE TRIGGER trg_executie_tevi_delete_recalc AFTER DELETE ON public.executie_tevi REFERENCING OLD TABLE AS old_table FOR EACH STATEMENT EXECUTE FUNCTION public.fn_executie_tevi_trg_delete_recalc();')
+    && blocKm.includes('CREATE TRIGGER trg_executie_pachete_recalc_poz_km AFTER UPDATE ON public.executie_pachete_lansare FOR EACH ROW WHEN ((old.km_start_m IS DISTINCT FROM new.km_start_m)) EXECUTE FUNCTION public.fn_executie_pachete_trg_recalc_km();'),
+  `cascada POZ KM din schelet = producția (corp_md5 12.11.2026, DEFINER + search_path): ${md5Cascada.map(x => x[0].replace('fn_executie_', '') + (x[1] ? '=' : '≠')).join(' ')}; cele 4 trigger-e exact`)
+  {
+    const b0 = await bazaNoua()
+    const poz = await pozitiiSeed(b0)
+    ok(poz === '48,61,73,85,98,2010,-', 'seed: poz_km_m e DERIVAT de cascadă (km_start_m 48 → 48 / 61 / 73 / 85 / 98; 2010 → 2010; pachetul fără km_start_m → NULL), nu scris de mână: ' + poz)
+    // o corectare a km_start_m pe pachet mută toate pozițiile; lungimea schimbată mută pozițiile de după ea; pozițiile scrise de mână sunt suprascrise la următoarea recalculare
+    await b0.exec(`UPDATE public.executie_pachete_lansare SET km_start_m = 50 WHERE id = ${KA1}`)
+    const p1 = await pozitiiSeed(b0)
+    await b0.exec(`UPDATE public.executie_tevi SET poz_km_m = 7 WHERE pachet_id = ${KA1} AND poz_in_pachet = 3; UPDATE public.executie_tevi SET lungime_m = 12.00 WHERE pachet_id = ${KA1} AND poz_in_pachet = 2`)
+    const p2 = await pozitiiSeed(b0)
+    ok(p1 === '50,63,75,87,100,2010,-' && p2 === '50,62,74,86,99,2010,-', `cascada: km_start_m 48 → 50 mută tot pachetul (${p1}); lungimea țevii 2 13,00 → 12,00 recalculează pozițiile (și pe cea scrisă de mână „7”): ${p2}`)
+    await b0.close()
+  }
   const tabele = bloc(SCHELET, 'CREATE TABLE public.izo_suduri (', 'CREATE UNIQUE INDEX ux_izo_capat_decl ON public.izo_suduri_capete(bucata_decl_uid,capat_litera) WHERE activ;')
   ok(tabele && tabele.length > 800 && M09b.includes(tabele), 'izo_suduri + izo_suduri_capete din schelet = textul 20261109b (verbatim)')
   const rls = bloc(SCHELET, 'ALTER TABLE public.izo_suduri ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE public.izo_suduri_capete ENABLE ALWAYS TRIGGER a0_izo_teren_truncate;')
@@ -733,11 +770,30 @@ async function dryRun(db, eticheta) {
   const so = await dosarOk(b)
   ok(JSON.stringify(so) === '{"t":3,"f":5,"p":11,"c":2,"km":0}', 'după livrarea aprobată: 3 tabele, 5 funcții fn_izo_dosar_, 11 politici, 2 coloane noi, nicio coloană km: ' + JSON.stringify(so))
   await dryRun(b, '')
+  const dryText = text => text.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')
+  const dryEroare = async (db, text) => { let e = null; try { await db.exec(dryText(text)) } catch (x) { e = x.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } } return e }
   const fara = await bazaNoua()
-  let ef = null
-  try { await fara.exec(DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')) } catch (e) { ef = e.message; try { await fara.exec('ROLLBACK') } catch { /* închisă */ } }
+  const ef = await dryEroare(fara, DRY)
   ok(/t_migrare FAIL/.test(ef || ''), 'dry-run pe baza fără 20270117a = eșec (t_migrare): ' + (ef || 'TRECE').slice(0, 100))
-  await fara.close(); await b.close()
+  await fara.close()
+  // regresia de pe clona 176 (30.11.2026, dry-run r10): fixtura scria poz_km_m DE MÂNĂ pe țevi și pachetul n-avea km_start_m → cascada producției (acum în schelet)
+  // le face NULL → planul nu compară km → EXACT eroarea de pe clonă (fără avertismentul km_diferit_pachet@16). Scheletul r10 (fără cascadă) o lăsa să treacă.
+  const DRY_R10 = aplica(DRY, [['INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, km_start_m) VALUES (v, v_t, 48) RETURNING id INTO v_k;', 'INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id) VALUES (v, v_t) RETURNING id INTO v_k;'],
+    ["(pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES\n    (v_k, 1, 'teava', 'DRY1CA00001', 'SA00001', 12.37, 'T1S108'), (v_k, 2, 'teava', 'DRY1CA00002', 'SA00001', 13.00, 'T1S107'),\n    (v_k, 3, 'teava', 'DRY1CA00003', 'SA00002', 12.30, 'T1S999'), (v_k, 4, 'teava', 'DRY1CA00009', 'SA00002', 11.70, 'T1S105');",
+      "(pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, poz_km_m, sudura_cod) VALUES\n    (v_k, 1, 'teava', 'DRY1CA00001', 'SA00001', 12.37, 48, 'T1S108'), (v_k, 2, 'teava', 'DRY1CA00002', 'SA00001', 12.33, 61, 'T1S107'),\n    (v_k, 3, 'teava', 'DRY1CA00003', 'SA00002', 12.30, 73, 'T1S999'), (v_k, 4, 'teava', 'DRY1CA00009', 'SA00002', 12.30, 85, 'T1S105');"],
+    ["  IF v_s IS DISTINCT FROM '48,61,73,85' THEN\n", '  IF false THEN\n']])
+  const s0b = await stare(b)
+  const e10 = await dryEroare(b, DRY_R10)
+  ok(/t_plan FAIL: avertismentele = cod_diferit_pachet@16,racord_alt_tronson@19/.test(e10 || '') && JSON.stringify(await stare(b)) === JSON.stringify(s0b),
+    'fixtura r10 (poz_km_m scris de mână, pachet fără km_start_m) sub cascada producției = EXACT eroarea de pe clona 176: ' + (e10 || 'TRECE').slice(0, 120))
+  // fixtura nouă pe un schelet FĂRĂ cascadă (= scheletul r10): verificarea din FIXTURI prinde lipsa derivării (poziții NULL), nu un t_plan „trecut” fără comparație
+  const SCHELET_R10 = SCHELET.replace(bloc(SCHELET, '-- PARITATE_POZ_KM_INCEPUT', '-- PARITATE_POZ_KM_SFARSIT'), '')
+  const r10 = await bazaNoua(SCHELET_R10)
+  ok(SCHELET_R10.length < SCHELET.length - 2000 && await pozitiiSeed(r10) === '-,-,-,-,-,-,-', 'scheletul fără cascadă: pozițiile seed-ului rămân NULL (nimic nu le derivă)')
+  ok((await livreaza(r10, MIG)).ok, 'migrarea se aplică și pe scheletul fără cascadă (nu depinde de ea)')
+  const er10 = await dryEroare(r10, DRY)
+  ok(/fixturi FAIL: poz_km_m derivat de cascada pachetului = -,-,-,- /.test(er10 || ''), 'fixtura nouă fără cascadă = FAIL explicit în FIXTURI (nu test trecut pe poziții NULL): ' + (er10 || 'TRECE').slice(0, 140))
+  await r10.close(); await b.close()
 }
 
 console.log('3. comportamentul, ca authenticated cu JWT-ul fiecărui cont sintetic (+ rolurile E4b)')

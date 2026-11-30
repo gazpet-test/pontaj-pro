@@ -8,6 +8,9 @@
 -- RPC-urile E4b), pe o declaratie de montaj in ciorna.
 -- FIXTURI: pe clona, daca employees / profiles / izo_preverificari / izo_declaratii cer alte coloane NOT NULL, se completeaza DOAR blocul FIXTURI.
 -- Constrangerile productiei cunoscute (22.11.2026): employees.department NOT NULL, profiles.role explicit, o fisa = un cont, user_module_access.module → app_modules(key).
+-- executie_tevi.poz_km_m NU se scrie de mana: pe productie e derivat de cascada pachetului (fn_executie_recalc_poz_km: km_start_m al pachetului + lungimile
+-- cumulate, ROUND la metru; pachet fara km_start_m = toate tevile NULL). Fixtura da km_start_m + lungimi si VERIFICA pozitiile derivate (proba pe clona 176,
+-- 30.11.2026: valorile puse direct deveneau NULL si avertismentul km_diferit_pachet@16 lipsea).
 BEGIN;
 SET LOCAL search_path = public, pg_temp;
 CREATE TEMP TABLE sd_fix (k text PRIMARY KEY, id bigint) ON COMMIT DROP;
@@ -35,7 +38,7 @@ END $t$;
 
 -- ── FIXTURI (identitati sintetice; id-urile vin din RETURNING) ──
 DO $fix$
-DECLARE v bigint; v_t bigint; v_t2 bigint; v_k bigint; v_pv bigint;
+DECLARE v bigint; v_t bigint; v_t2 bigint; v_k bigint; v_pv bigint; v_s text;
 BEGIN
   INSERT INTO public.employees (id, name, department) VALUES (9311, 'DRY S1 MP UNU', 'Executie'), (9312, 'DRY S1 MP DOI', 'Executie');
   IF to_regclass('auth.users') IS NOT NULL THEN
@@ -56,10 +59,16 @@ BEGIN
   INSERT INTO sd_fix VALUES ('t1', v_t);
   INSERT INTO public.executie_tronsoane (proiect_id, cod, km_start_m, km_end_m) VALUES (v, 'T2', 2000, 5000) RETURNING id INTO v_t2;
   INSERT INTO sd_fix VALUES ('t2', v_t2);
-  INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id) VALUES (v, v_t) RETURNING id INTO v_k;
-  INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, poz_km_m, sudura_cod) VALUES
-    (v_k, 1, 'teava', 'DRY1CA00001', 'SA00001', 12.37, 48, 'T1S108'), (v_k, 2, 'teava', 'DRY1CA00002', 'SA00001', 12.33, 61, 'T1S107'),
-    (v_k, 3, 'teava', 'DRY1CA00003', 'SA00002', 12.30, 73, 'T1S999'), (v_k, 4, 'teava', 'DRY1CA00009', 'SA00002', 12.30, 85, 'T1S105');
+  -- pachetul cu km_start_m 48; pozitiile tevilor le DERIVA cascada productiei (prima = 48; apoi + 13,00 → 61; + 12,30 → 73,30 → 73; + 11,70 → 85),
+  -- iar fixtura le verifica: fara trigger-ele de recalcul (sau cu alta formula) = FAIL aici, nu un t_plan „trecut” fara nicio comparatie de km
+  INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, km_start_m) VALUES (v, v_t, 48) RETURNING id INTO v_k;
+  INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES
+    (v_k, 1, 'teava', 'DRY1CA00001', 'SA00001', 12.37, 'T1S108'), (v_k, 2, 'teava', 'DRY1CA00002', 'SA00001', 13.00, 'T1S107'),
+    (v_k, 3, 'teava', 'DRY1CA00003', 'SA00002', 12.30, 'T1S999'), (v_k, 4, 'teava', 'DRY1CA00009', 'SA00002', 11.70, 'T1S105');
+  SELECT string_agg(coalesce(poz_km_m::text, '-'), ',' ORDER BY poz_in_pachet) INTO v_s FROM public.executie_tevi WHERE pachet_id = v_k;
+  IF v_s IS DISTINCT FROM '48,61,73,85' THEN
+    RAISE EXCEPTION 'fixturi FAIL: poz_km_m derivat de cascada pachetului = % (astepta 48,61,73,85: fn_executie_recalc_poz_km / trigger-ele ei lipsesc sau au alta formula)', v_s;
+  END IF;
   INSERT INTO public.izo_atribuiri (proiect_id, profile_id, rol, acordat_de, motiv) VALUES (v, 'f2000000-0000-4000-8000-0000000000d1', 'inginer_izometrie', 'dry', 'dry-run 20270117a');
   -- declaratia de montaj in ciorna pentru fluxul de teren (fn_izo_sudura_ins)
   INSERT INTO public.izo_preverificari (uid, proiect_id, tronson_id, autor_profile_id, dispozitiv_id)
@@ -108,7 +117,7 @@ $f$;
 CREATE FUNCTION pg_temp.sd_payload(p_sha text, p_tronson_text text, p_randuri jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
   SELECT jsonb_build_object('format', 'centralizator_dwg', 'fisier', 'dry_s1.xlsx', 'foaie', 'CENTRALIZATOR', 'fisier_sha256', p_sha, 'tronson_text', p_tronson_text, 'randuri', p_randuri)
 $f$;
--- km-ul din schema fata de poz_km_m al tevii (48 / 61 / 73): 48.97 si 62.00 (diferenta exact 1,00 m) = ok; 74.01 (1,01 m) = avertisment km_diferit_pachet
+-- km-ul din schema fata de poz_km_m DERIVAT al tevii (48 / 61 / 73, verificat in FIXTURI): 48.97 si 62.00 (diferenta exact 1,00 m) = ok; 74.01 (1,01 m) = avertisment km_diferit_pachet
 CREATE FUNCTION pg_temp.sd_p1() RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
   SELECT pg_temp.sd_payload(repeat('a1', 32), 'T1', jsonb_build_array(
     pg_temp.sd_rand(14, 'T1S108', 'DRY1CA00001', 'PAA;WGP', 48.97), pg_temp.sd_rand(15, 'T1S107', 'DRY1CA00002', 'MCN;PGM', 62.00),

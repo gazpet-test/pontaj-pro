@@ -154,11 +154,12 @@ INSERT INTO public.profiles (id, name, is_owner, employee_id) VALUES ('00000000-
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('00000000-0000-4000-8000-0000000000d4', 'executie', 'editor');
 INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (101, 'TEST-A', 'Proiect A', 9001), (102, 'TEST-B', 'Proiect B', 9002);
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) VALUES (1201, 101, 'T1', 0, 2000), (1202, 101, 'T2', 2000, 5000), (2201, 102, 'TR1', 0, 1000);
-INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full) VALUES (5001, 101, 1201, 'PL-A1'), (5002, 101, 1202, 'PL-A2');
-INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, poz_km_m, sudura_cod) VALUES
-  (5001, 1, 'teava', '254CA00001', 'SA00001', 12.37, 48, 'T1S108'), (5001, 2, 'teava', '254CA00002', 'SA00001', 12.33, 61, 'T1S107'),
-  (5001, 3, 'teava', '254CA00003', 'SA00002', 12.30, 73, 'T1S999'), (5001, 4, 'teava', '254CA00009', 'SA00002', 12.30, 85, 'T1S105'),
-  (5001, 5, 'teava', '254CA00007', 'SA00002', 12.30, 98, 'T1S102'), (5002, 1, 'teava', '254CA00007', 'SA00002', 12.30, 2010, 'T2S1');
+INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full, km_start_m) VALUES (5001, 101, 1201, 'PL-A1', 48), (5002, 101, 1202, 'PL-A2', 2010);
+-- poz_km_m NU se scrie de mână: îl derivă cascada producției din schelet (km_start_m + lungimile cumulate → 48 / 61 / 73 / 85 / 98; 2010)
+INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES
+  (5001, 1, 'teava', '254CA00001', 'SA00001', 12.37, 'T1S108'), (5001, 2, 'teava', '254CA00002', 'SA00001', 13.00, 'T1S107'),
+  (5001, 3, 'teava', '254CA00003', 'SA00002', 12.30, 'T1S999'), (5001, 4, 'teava', '254CA00009', 'SA00002', 11.70, 'T1S105'),
+  (5001, 5, 'teava', '254CA00007', 'SA00002', 13.00, 'T1S102'), (5002, 1, 'teava', '254CA00007', 'SA00002', 12.30, 'T2S1');
 INSERT INTO public.magazie_bucati (proiect_id, serie, sarja, provenienta, stare, tip_cod) VALUES (101, '254CA00004', 'SA00003', 'beneficiar', 'pe_tronson', 'teava');
 INSERT INTO public.izo_atribuiri (proiect_id, profile_id, rol, acordat_de, motiv) VALUES (101, '00000000-0000-4000-8000-0000000000d4', 'inginer_izometrie', 'proba', 'proba concurenta');
 INSERT INTO public.izo_preverificari (id, uid, proiect_id, tronson_id, autor_profile_id, dispozitiv_id) OVERRIDING SYSTEM VALUE VALUES (7001, gen_random_uuid(), 101, 1201, '00000000-0000-4000-8000-0000000000d2', gen_random_uuid());
