@@ -174,6 +174,12 @@ class TestCazulBun(Baza):
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA-BETA SRL'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC BETA SRL www.alfa.ro'}), (None, 'laborator_nesigur'))
         self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA BETA SRL', 'mineru': 'S.C. ALFA\nBETA S.R.L.'}), ('ALFA BETA', None))   # nume din două cuvinte, rând nou între ele
+        # Jakarinos r2 P2: prefixul unui nume compus (continuat prin spațiu sau „&”) nu confirmă numele scurt
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA BETA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA BETA SRL', 'mineru': 'SC ALFA BETA GAMMA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA & BETA SRL'}), (None, 'laborator_nesigur'))
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA\n'}), ('ALFA', None))           # fără „SRL” la un cititor, dar numele s-a încheiat
+        self.assertEqual(extrage.laborator_pagina({'lighton': 'SC ALFA SRL', 'mineru': 'SC ALFA SIBIU'}), (None, 'laborator_nesigur'))   # continuat cu alt cuvânt = alt nume posibil
         self.assertEqual(extrage.laborator_pagina({'lighton': 'Laborator NDT', 'mineru': 'Laborator'}), (None, 'laborator_necitit'))
         self.assertEqual(extrage.laborator_pagina({'mineru': 'SC ALFA SRL'}), (None, 'laborator_nesigur'))   # un singur cititor nu ajunge
         # cititorii nu sunt de acord → fără laborator, cu informație; niciunul nu-l citește → „necitit”
