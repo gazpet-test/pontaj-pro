@@ -13,7 +13,7 @@
 // 5. MUTANȚI: comportamentali (postcondițiile scoase: verificările de la 3 trebuie să-i prindă), structurali (postcondițiile îi prind), pe gărzi.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): npm install --no-save @electric-sql/pglite && node scripts/pglite/test_izometrie_suduri_dosar_local.mjs
 //   (--scrie-obiecte rescrie lista revizuită L15 din manifestul generat; PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite> pentru o instalare în afara repo-ului)
-import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -370,6 +370,16 @@ async function verificaPasi(db, ab) {
     r = await ca(db, c, `DELETE FROM public.izo_dosar_suduri`); asteapta(r.code === '42501', `${c}: DELETE proveniențe = 42501`, r)
     r = await ca(db, c, `SELECT nextval('public.izo_dosar_importuri_id_seq')`); asteapta(r.code === '42501', `${c}: nextval pe secvența importurilor = 42501`, r)
   }
+  // secvențele identity ale tabelelor noi: ale lui postgres, fără niciun drept în afara proprietarului — nici scriitorul (poarta E4 ține lista exactă a secvențelor
+  // cu USAGE pentru izo_montaj_writer); importurile de mai sus au alocat id-urile fără USAGE (identity = nextval intern), dar nextval direct ca scriitor = 42501
+  r = await q(db, `SELECT c.relname, has_sequence_privilege('izo_montaj_writer', c.oid, 'USAGE') AS w, pg_get_userbyid(c.relowner) AS o,
+                          (SELECT count(*)::int FROM aclexplode(coalesce(c.relacl, acldefault('s', c.relowner))) e WHERE e.grantee <> c.relowner) AS straini,
+                          (SELECT last_value FROM pg_sequences s WHERE s.schemaname = 'public' AND s.sequencename = c.relname)::int AS ultima
+                     FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' AND c.relname LIKE 'izo\\_dosar\\_%' ORDER BY 1`)
+  asteapta(r.length === 3 && r.every(x => x.w === false && x.o === 'postgres' && x.straini === 0 && x.ultima >= 1), 'secvențele izo_dosar_: ale lui postgres, fără drepturi (nici USAGE pentru scriitor), avansate de importuri (identity intern)', r)
+  r = await ca(db, null, `SELECT nextval('public.izo_dosar_importuri_id_seq')`, [], { rol: 'izo_montaj_writer' }); asteapta(r.code === '42501', 'scriitorul: nextval direct pe secvența importurilor = 42501 (fără USAGE)', r)
+  // (regula E4 singură, nu toată poarta: verificările rulează și pe mutanții FARA_POST, care nu mai reștampilează stub-urile)
+  r = await q(db, `SELECT public.fn_izo_porti_e4_lipsa() AS p`); asteapta(JSON.stringify(r[0]?.p) === '[]', 'regula E4 „ACL schema/secvente” rămâne verde după importuri', r)
   for (const [t, s] of [['izo_dosar_istoric', 'UPDATE public.izo_dosar_istoric SET motiv = \'x\''], ['izo_dosar_istoric', 'DELETE FROM public.izo_dosar_istoric'], ['izo_dosar_importuri', 'DELETE FROM public.izo_dosar_importuri'],
     ['izo_dosar_suduri', 'TRUNCATE public.izo_dosar_suduri'], ['izo_suduri', 'DELETE FROM public.izo_suduri']]) {
     r = await caPostgres(db, s); asteapta(r.code === '42501', `postgres: ${s.split(' ')[0]} pe ${t} = 42501 (imuabil)`, r)
@@ -527,6 +537,19 @@ console.log('0. validatorul runnerului, forma fișierelor, paritatea scheletului
   const S0105 = citeste('supabase/tests/20270105a_executie_rest_decontat_schelet.sql'), S0114 = citeste('supabase/tests/20270114a_izometrie_buletine_ndt_schelet.sql')
   ok(bloc(SCHELET, '-- PARITATE_20261209A_INCEPUT', '-- PARITATE_20261209A_SFARSIT') === bloc(S0105, '-- PARITATE_20261209A_INCEPUT', '-- PARITATE_20261209A_SFARSIT'), 'blocul 20261209a din schelet = scheletul 20270105a (verbatim)')
   ok(bloc(SCHELET, '-- PARITATE_PORTI_INCEPUT', '-- PARITATE_PORTI_SFARSIT') === bloc(S0114, '-- PARITATE_PORTI_INCEPUT', '-- PARITATE_PORTI_SFARSIT'), 'stub-urile porților din schelet = scheletul 20270114a (verbatim)')
+  // poarta E4 „ACL schema/secvente” (proba pe clona 176, 30.11.2026: r8 a picat pe ea, stub-ul n-o vedea): scheletul reproduce regula din ULTIMA definiție a
+  // fn_izo_porti_e4_lipsa din migrări (20261111a; corpul ei e amprentat în 20261230a, care compune poarta cu ea) — lista secvențelor și verificarea schemei identice
+  const defE4 = readdirSync(join(ROOT, 'supabase/migrations')).filter(f => /\.sql$/.test(f) && citeste('supabase/migrations/' + f).includes('FUNCTION public.fn_izo_porti_e4_lipsa() RETURNS text[]')).sort()
+  const M30a = citeste('supabase/migrations/20261230a_izometrie_porti_reconciliere.sql')
+  const e4Prod = functie(M11a, 'CREATE OR REPLACE FUNCTION public.fn_izo_porti_e4_lipsa() RETURNS text[]'), e4Schelet = functie(SCHELET, 'CREATE FUNCTION public.fn_izo_porti_e4_lipsa() RETURNS text[]')
+  const listaProd = [...(e4Prod || '').matchAll(/'public\.([a-z_]+_seq)'::regclass/g)].map(m => m[1]), listaSchelet = [...(e4Schelet || '').matchAll(/'([a-z_]+_seq)'/g)].map(m => m[1])
+  ok(defE4.at(-1) === '20261111a_izometrie_gps_curatare.sql' && M30a.includes(`('fn_izo_porti_e4_lipsa', '${md5(corp(M11a, 'CREATE OR REPLACE FUNCTION public.fn_izo_porti_e4_lipsa() RETURNS text[]'))}')`)
+    && M30a.includes('v := v || public.fn_izo_porti_e4_lipsa();'),
+  `ultima definiție a fn_izo_porti_e4_lipsa din migrări = 20261111a (${defE4.join(', ')}), amprentată și compusă în poarta reală (20261230a)`)
+  ok(listaProd.length === 9 && JSON.stringify(listaProd) === JSON.stringify(listaSchelet) && e4Prod.includes("has_schema_privilege('izo_montaj_writer','public','CREATE')") && e4Schelet.includes("has_schema_privilege('izo_montaj_writer','public','CREATE')")
+    && e4Prod.includes("has_sequence_privilege('izo_montaj_writer',c.oid,'USAGE') IS DISTINCT FROM") && e4Schelet.includes("has_sequence_privilege('izo_montaj_writer',c.oid,'USAGE') IS DISTINCT FROM")
+    && e4Prod.includes("'E4 ACL schema/secvente'") && e4Schelet.includes("'E4 ACL schema/secvente'") && SCHELET.includes('SELECT public.fn_izo_porti_lipsa_stampile() || public.fn_izo_porti_e4_lipsa()'),
+  `regula E4 din schelet = regula 20261111a: CREATE pe schemă + USAGE exact pe cele ${listaProd.length} secvențe (${listaSchelet.join(', ')}); compusă în fn_izo_porti_lipsa`)
   const tabele = bloc(SCHELET, 'CREATE TABLE public.izo_suduri (', 'CREATE UNIQUE INDEX ux_izo_capat_decl ON public.izo_suduri_capete(bucata_decl_uid,capat_litera) WHERE activ;')
   ok(tabele && tabele.length > 800 && M09b.includes(tabele), 'izo_suduri + izo_suduri_capete din schelet = textul 20261109b (verbatim)')
   const rls = bloc(SCHELET, 'ALTER TABLE public.izo_suduri ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE public.izo_suduri_capete ENABLE ALWAYS TRIGGER a0_izo_teren_truncate;')
@@ -589,6 +612,10 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ['fără pasul „înainte” L15 v2', { ag: false }, /AMPRENTA_GLOBALA_LIPSA/],
   ['porțile Izometrie roșii', {}, /portile Izometrie nu sunt verzi inainte: \{e4b\}/, `CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e4b}'::text[] $f$`],
   ['porțile Izometrie lipsă', {}, /dependente lipsa \(portile/, 'DROP FUNCTION public.fn_izo_porti_lipsa()'],
+  // regula REALĂ a porții E4 (nu stub-ul): o secvență în plus cu USAGE pentru scriitor, una din listă fără USAGE, CREATE pe schemă = roșu ÎNAINTE, mesajul exact de pe clonă
+  ['E4: izo_montaj_writer cu USAGE pe o secvență din afara listei porții', {}, /portile Izometrie nu sunt verzi inainte: \{"E4 ACL schema\/secvente"\}/, 'CREATE SEQUENCE public.zz_seq; GRANT USAGE ON SEQUENCE public.zz_seq TO izo_montaj_writer'],
+  ['E4: izo_montaj_writer fără USAGE pe o secvență din lista porții', {}, /portile Izometrie nu sunt verzi inainte: \{"E4 ACL schema\/secvente"\}/, 'REVOKE USAGE ON SEQUENCE public.izo_suduri_capete_id_seq FROM izo_montaj_writer'],
+  ['E4: izo_montaj_writer cu CREATE pe schema public', {}, /portile Izometrie nu sunt verzi inainte: \{"E4 ACL schema\/secvente"\}/, 'GRANT CREATE ON SCHEMA public TO izo_montaj_writer'],
   ['fn_sud_drept lipsă (20270114a neaplicată)', {}, /dependente lipsa/, 'DROP FUNCTION public.fn_sud_drept(bigint, text)'],
   ['izo_suduri.data_sudura deja NULL-abilă', {}, /tipurile sau NOT NULL-urile asteptate/, 'ALTER TABLE public.izo_suduri ALTER COLUMN data_sudura DROP NOT NULL'],
   ['executie_tevi.serie_unica varchar', {}, /tipurile sau NOT NULL-urile asteptate/, 'ALTER TABLE public.executie_tevi ALTER COLUMN serie_unica TYPE varchar(40)'],
@@ -605,7 +632,8 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ['trigger-ul gărzii E4b oprit', {}, /a0_izo_suduri_proiectie sau indexul/, 'ALTER TABLE public.izo_suduri DISABLE TRIGGER a0_izo_suduri_proiectie'],
   ['indexul identității sudurii schimbat', {}, /a0_izo_suduri_proiectie sau indexul/, 'DROP INDEX public.ux_izo_sudura_cod; CREATE UNIQUE INDEX ux_izo_sudura_cod ON public.izo_suduri (proiect_id, tronson_id, nr) WHERE stare <> \'anulata\''],
   ['FORCE ROW LEVEL SECURITY pe executie_tevi', {}, /FORCE ROW LEVEL SECURITY/, 'ALTER TABLE public.executie_tevi FORCE ROW LEVEL SECURITY'],
-  ['rolul izo_montaj_writer lipsă', {}, /rolurile E4b/, `REASSIGN OWNED BY izo_montaj_writer TO postgres; DROP OWNED BY izo_montaj_writer; DROP ROLE izo_montaj_writer; ${RESTAMP}`],
+  // (fără rol, poarta E4 reală — has_schema_privilege('izo_montaj_writer', …) — aruncă 42704 înaintea verificării rolurilor din $pre$; pe producție la fel: tot refuz, nimic schimbat)
+  ['rolul izo_montaj_writer lipsă', {}, /rolurile E4b|role "izo_montaj_writer" does not exist/, `REASSIGN OWNED BY izo_montaj_writer TO postgres; DROP OWNED BY izo_montaj_writer; DROP ROLE izo_montaj_writer; ${RESTAMP}`],
   ['postgres fără SET pe izo_montaj_writer', {}, /rolurile E4b/, 'REVOKE izo_montaj_writer FROM postgres'],
   ['o coloană nouă existentă (reaplicare)', {}, /exista deja \(reaplicare\)/, `ALTER TABLE public.izo_suduri ADD COLUMN dosar_import_id bigint; ${RESTAMP}`],
   ['un tabel izo_dosar_ existent', {}, /exista deja \(reaplicare\)/, 'CREATE TABLE public.izo_dosar_x (id int)'],
@@ -706,8 +734,11 @@ console.log('3. comportamentul, ca authenticated cu JWT-ul fiecărui cont sintet
   const a = await livreaza(db, MIG)
   ok(a.ok && a.note.some(n => /^20270117a: sfarsit la \d+ ms de la BEGIN$/.test(n)), 'migrarea se aplică' + (a.ok ? '' : ': ' + a.eroare))
   ok(a.note.some(n => /^20270117a: normalizatorul fn_sud_cod_normalizeaza = v1 \(20270114a/.test(n)), 'precondiția anunță normalizatorul v1 (producție): R2..R9 blocate în plan')
+  // porțile Izometrie întregi (ștampilele + regula E4 reală) verzi după aplicare — ce a picat pe clona 176 la r8
+  ok(JSON.stringify((await q(db, 'SELECT public.fn_izo_porti_lipsa() AS p'))[0].p) === '[]', 'porțile Izometrie (ștampile + regula E4 reală) sunt verzi după aplicare')
   const ab = await verifica(db)
   ok(ab.length === 0, `verificările de comportament (${ab.length} abateri${ab.length ? ':\n      ' + ab.join('\n      ') : ''})`)
+  ok(JSON.stringify((await q(db, 'SELECT public.fn_izo_porti_lipsa() AS p'))[0].p) === '[]', 'porțile Izometrie rămân verzi după importuri și fluxul de teren')
   // normalizatorul devine v2 SUB migrarea aplicată (ordinea 20270117a → 20270120a): aceleași rânduri R2..R9 intră ca remedieri numerotate, fără alt deploy
   const ab2 = await verificaRemediereV2(db, { instaleaza: true })
   ok(ab2.length === 0, `remedierea numerotată după trecerea la normalizatorul v2 (${ab2.length} abateri${ab2.length ? ':\n      ' + ab2.join('\n      ') : ''})`)
@@ -868,6 +899,13 @@ for (const [nume, inl, re] of [
   ['S5 trigger-ul a1 fără ENABLE ALWAYS', [['ALTER TABLE public.izo_suduri ENABLE ALWAYS TRIGGER a1_izo_suduri_dosar;\n', '']], /izo_suduri \(coloane \/ constrangeri \/ trigger/],
   ['S6 CREATE pe schema public rămas la scriitor', [['REVOKE CREATE ON SCHEMA public FROM izo_montaj_writer;\n', '']], /CREATE pe schema public a ramas/],
   ['S7 secvențele noi cu drepturi pentru clienți', [['REVOKE ALL ON SEQUENCE public.izo_dosar_importuri_id_seq, public.izo_dosar_suduri_id_seq, public.izo_dosar_istoric_id_seq FROM PUBLIC, anon, authenticated, service_role;\n', '']], /secventele izo_dosar_/],
+  // r8 → r9 (clona 176, 30.11.2026): GRANT USAGE pe secvențele noi pentru scriitor = poarta E4 roșie; postcondiția secvențelor îl prinde întâi (S21), iar fără ea
+  // îl prinde poarta reprodusă în schelet, cu EXACT mesajul de pe clonă (S22) — stub-ul vechi l-ar fi lăsat să treacă
+  ['S21 USAGE pe secvențele noi pentru scriitor (textul r8)', [['GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\n', 'GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\nGRANT USAGE ON SEQUENCE public.izo_dosar_importuri_id_seq, public.izo_dosar_suduri_id_seq, public.izo_dosar_istoric_id_seq TO izo_montaj_writer;\n']],
+    /secventele izo_dosar_ \(numar sau drepturi\): izo_dosar_importuri_id_seq, izo_dosar_istoric_id_seq, izo_dosar_suduri_id_seq/],
+  ['S22 ca S21, fără postcondiția secvențelor: poarta E4 reprodusă dă mesajul de pe clonă', [['GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\n', 'GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;\nGRANT USAGE ON SEQUENCE public.izo_dosar_importuri_id_seq, public.izo_dosar_suduri_id_seq, public.izo_dosar_istoric_id_seq TO izo_montaj_writer;\n'],
+    ["          OR has_sequence_privilege('izo_montaj_writer', c.oid, 'USAGE') OR has_sequence_privilege('izo_teren_editor', c.oid, 'USAGE'));\n  IF v_rau IS NOT NULL\n", "          OR false);\n  IF false\n"]],
+    /portile Izometrie nu sunt verzi dupa: \{"E4 ACL schema\/secvente"\}/],
   ['S8 UPDATE pe tot tabelul izo_suduri pentru scriitor', [['GRANT UPDATE (poanson, data_sudura, dosar_import_id) ON public.izo_suduri TO izo_montaj_writer;', 'GRANT UPDATE ON public.izo_suduri TO izo_montaj_writer;']], /drepturile pe coloane ale scriitorului/],
   ['S16 o a doua poziție stocată (coloana km_m pe izo_dosar_suduri)', [["  poanson text CONSTRAINT izo_dosar_suduri_poanson_ck CHECK (poanson IS NULL OR length(poanson) <= 200),\n", "  poanson text CONSTRAINT izo_dosar_suduri_poanson_ck CHECK (poanson IS NULL OR length(poanson) <= 200),\n  km_m numeric(10,2),\n"]], /izo_suduri \(coloane \/ constrangeri \/ trigger/],
   ['S17 CHECK-ul remedierii lipsă (refacuta și numărul ar putea diverge)', [['  CONSTRAINT izo_dosar_suduri_remediere_ck CHECK (remediere >= 0 AND remediere <= 9 AND refacuta = (remediere > 0)),\n', '']], /izo_dosar_suduri\.remediere \(coloana \/ CHECK-ul/],

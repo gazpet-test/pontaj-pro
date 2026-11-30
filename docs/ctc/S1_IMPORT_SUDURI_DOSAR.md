@@ -136,6 +136,10 @@ absente din sursa nouă. `poz_km_m` = km-ul țevii legate (NULL fără țeavă),
   `izo_dosar_istoric` (append-only, imagini `{sudura, dosar}`).
 * Citirea tabelelor noi = `fn_izo_citire(proiect)` (owner sau atribuire activă pe proiect), ca `izo_suduri`. Clienții au doar SELECT. Postcondiția
   migrării compară politicile **exact** (rol, comandă, expresia deparsată), nu doar numărul lor.
+* Secvențele identity ale tabelelor noi (`izo_dosar_*_id_seq`) nu au **niciun** drept în afara proprietarului — nici USAGE pentru `izo_montaj_writer`:
+  o coloană identity își ia valoarea intern (fără verificarea dreptului), iar poarta E4 „ACL schema/secvente” (`fn_izo_porti_e4_lipsa`, 20261111a) ține
+  lista exactă a secvențelor pe care scriitorul are USAGE (proba pe clonă din 30.11.2026 a picat pe un GRANT USAGE în plus; lista porții nu se lărgește
+  aici). Proba PGlite reproduce regula porții, nu doar stub-ul ștampilelor.
 * Gărzi: `a0_izo_suduri_proiectie` (E4b, neatins) + `a1_izo_suduri_dosar` (sursa imuabilă; dosar doar ca `izo_montaj_writer`; teren doar ca
   `izo_teren_editor`, fără coloanele dosar); ștergerea / trunchierea tabelelor noi și modificarea istoricului = 42501 pentru oricine. Rolul
   `izo_montaj_writer` (fără LOGIN, fără membri cu INHERIT) ar putea scrie direct cu marcajul E4b dintr-o sesiune administrativă, ca și azi — izolarea

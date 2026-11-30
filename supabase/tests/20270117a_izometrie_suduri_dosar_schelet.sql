@@ -454,6 +454,29 @@ END $f$;
 -- PARITATE_PORTI_SFARSIT
 REVOKE ALL ON FUNCTION public.fn_izo_porti_definitii(), public.fn_izo_porti_e3_definitii(), public.fn_izo_porti_e3b_definitii(), public.fn_izo_porti_e4_definitii(),
   public.fn_izo_porti_e4b_definitii(), public.fn_izo_porti_lipsa() FROM PUBLIC, anon, authenticated, service_role;
+-- REGULA REALĂ a porții E4 „ACL schema/secvente” (fn_izo_porti_e4_lipsa din 20261111a = ultima redefinire; corpul e amprentat în 20261230a), pe care stub-ul
+-- de mai sus n-o are: izo_montaj_writer fără CREATE pe schema public și cu USAGE EXACT pe lista secvențelor revizuite (nicio secvență în plus, niciuna lipsă).
+-- Lista = cea din 20261111a, pe NUME (în producție prin ::regclass; pe schelet unele secvențe nu există și castul ar arunca) — proba verifică paritatea listei
+-- cu textul 20261111a. Un GRANT USAGE pe o secvență nouă face poarta roșie: proba pe clona 176 (30.11.2026) a picat exact așa pe r8, iar stub-ul n-o vedea.
+-- Drepturile scriitorului pe secvențele din listă care EXISTĂ în schelet, ca pe producție (20261109b: magazie_bucati_id_seq, magazie_bucati_evenimente_id_seq;
+-- izo_server_ver_seq și izo_suduri_capete_id_seq sunt date mai sus), ca poarta reprodusă să fie verde ÎNAINTEA migrării, ca pe clonă.
+GRANT USAGE ON SEQUENCE public.magazie_bucati_id_seq, public.magazie_bucati_evenimente_id_seq TO izo_montaj_writer;
+CREATE FUNCTION public.fn_izo_porti_e4_lipsa() RETURNS text[]
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+  DECLARE v_lipsa text[]:='{}';
+  BEGIN
+    IF has_schema_privilege('izo_montaj_writer','public','CREATE') OR EXISTS
+      (SELECT 1 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='S'
+       AND has_sequence_privilege('izo_montaj_writer',c.oid,'USAGE') IS DISTINCT FROM (c.relname IN ('izo_gps_stergeri_id_seq','izo_server_ver_seq','magazie_bucati_evenimente_id_seq','magazie_bucati_miscari_id_seq','magazie_bucati_id_seq','izo_rezervari_id_seq','izo_operatii_id_seq','izo_aprobari_id_seq','izo_suduri_capete_id_seq')))
+      THEN v_lipsa:=array_append(v_lipsa,'E4 ACL schema/secvente'); END IF;
+    RETURN v_lipsa;
+  END $f$;
+-- poarta compusă ca în producție (20261230a: v := v || public.fn_izo_porti_e4_lipsa()): ștampilele (stub-ul verbatim de mai sus, redenumit) + regula E4
+ALTER FUNCTION public.fn_izo_porti_lipsa() RENAME TO fn_izo_porti_lipsa_stampile;
+CREATE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+  SELECT public.fn_izo_porti_lipsa_stampile() || public.fn_izo_porti_e4_lipsa()
+$f$;
+REVOKE ALL ON FUNCTION public.fn_izo_porti_e4_lipsa(), public.fn_izo_porti_lipsa() FROM PUBLIC, anon, authenticated, service_role;
 DO $stampile$
 BEGIN
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());

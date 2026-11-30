@@ -37,6 +37,12 @@
 --     IDENTITATEA CERERII (r1 P2): aceeași cheie (proiect, import_id) = aceeași cerere DOAR dacă tronsonul, sha256(payload), motivul și amprenta
 --     coincid (duplicat: true, rezultatul anterior); orice altceva pe aceeași cheie = 23505. Lock consultativ pe cheie înaintea lock-urilor de rânduri:
 --     două cereri concurente cu aceeași cheie se serializează, a doua primește duplicat, nu 23505 pe UNIQUE.
+--   * SECVENȚELE identity ale tabelelor noi (izo_dosar_*_id_seq) rămân FĂRĂ drepturi pentru oricine în afara proprietarului — nici USAGE pentru
+--     izo_montaj_writer: o coloană GENERATED ALWAYS AS IDENTITY își ia valoarea intern (nextval fără verificarea dreptului), deci INSERT-ul scriitorului
+--     nu cere USAGE (ca izo_suduri_id_seq, pe care scriitorul nu l-a avut niciodată). Iar poarta E4 „ACL schema/secvente” (fn_izo_porti_e4_lipsa,
+--     20261111a, amprentată în 20261230a) ține lista EXACTĂ a secvențelor din public pe care izo_montaj_writer are USAGE: un GRANT USAGE pe o secvență
+--     nouă o face roșie (proba pe clonă, 30.11.2026: r8 a picat în postcondiție cu {"E4 ACL schema/secvente"}). Lista porții nu se lărgește aici (ar fi
+--     o rescriere a porții = altă migrare, altă analiză); postcondiția cere lipsa dreptului, proba PGlite reproduce regula porții (nu doar stub-ul).
 --   * Garda proprie a1_izo_suduri_dosar (fn_izo_dosar_garda, owner postgres, după a0_izo_suduri_proiectie): un rând 'dosar' se inserează doar
 --     ca izo_montaj_writer, un rând de teren doar ca izo_teren_editor și fără coloanele dosar; sursa nu se schimbă niciodată; un rând 'dosar'
 --     se modifică doar ca izo_montaj_writer. Rândurile dosar au stare 'aprobata' (fapt documentat), deci RPC-urile de teren (care cer
@@ -702,7 +708,8 @@ GRANT SELECT, INSERT, UPDATE (rezultat) ON public.izo_dosar_importuri TO izo_mon
 GRANT SELECT, INSERT, UPDATE (import_id, rand, indicativ_brut, refacuta, remediere, serie_teava, sarja, lungime_m, poanson, legatura, teava_id, bucata_id, cod_pachet, actualizat_la)
   ON public.izo_dosar_suduri TO izo_montaj_writer;
 GRANT SELECT, INSERT ON public.izo_dosar_istoric TO izo_montaj_writer;
-GRANT USAGE ON SEQUENCE public.izo_dosar_importuri_id_seq, public.izo_dosar_suduri_id_seq, public.izo_dosar_istoric_id_seq TO izo_montaj_writer;
+-- FĂRĂ GRANT USAGE pe izo_dosar_*_id_seq (nici pentru izo_montaj_writer): identity = nextval intern, fără verificarea dreptului; poarta E4 ține lista
+-- exactă a secvențelor cu USAGE pentru scriitor (vezi antetul; r8 a picat pe clonă exact aici)
 CREATE POLICY izo_dosar_importuri_writer_sel ON public.izo_dosar_importuri FOR SELECT TO izo_montaj_writer USING (proiect_id IS NOT NULL);
 CREATE POLICY izo_dosar_importuri_writer_ins ON public.izo_dosar_importuri FOR INSERT TO izo_montaj_writer WITH CHECK (proiect_id IS NOT NULL);
 CREATE POLICY izo_dosar_importuri_writer_upd ON public.izo_dosar_importuri FOR UPDATE TO izo_montaj_writer USING (proiect_id IS NOT NULL) WITH CHECK (proiect_id IS NOT NULL);
@@ -803,11 +810,13 @@ BEGIN
            AND g.grantee IN ('anon', 'authenticated', 'service_role', 'PUBLIC') AND g.privilege_type IN ('INSERT', 'UPDATE', 'DELETE')) THEN
     RAISE EXCEPTION '20270117a post: drepturile pe coloane ale scriitorului';
   END IF;
-  -- secvențele izo_dosar_: exact 3, USAGE doar pentru scriitor
+  -- secvențele izo_dosar_: exact 3, ale lui postgres, FĂRĂ niciun drept în afara proprietarului (nici USAGE pentru scriitor — identity nu-l cere) și
+  -- regula porții E4 „ACL schema/secvente” (fn_izo_porti_e4_lipsa, 20261111a) pe ele: izo_montaj_writer NU are USAGE (nu sunt în lista exactă a porții)
   SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO v_rau FROM pg_class c
    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' AND c.relname LIKE 'izo\_dosar\_%'
-     AND EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl, acldefault('s', c.relowner))) e
-                  WHERE e.grantee <> c.relowner AND NOT (pg_get_userbyid(e.grantee) = 'izo_montaj_writer' AND e.privilege_type = 'USAGE'));
+     AND (pg_get_userbyid(c.relowner) <> 'postgres'
+          OR EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl, acldefault('s', c.relowner))) e WHERE e.grantee <> c.relowner)
+          OR has_sequence_privilege('izo_montaj_writer', c.oid, 'USAGE') OR has_sequence_privilege('izo_teren_editor', c.oid, 'USAGE'));
   IF v_rau IS NOT NULL
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' AND c.relname LIKE 'izo\_dosar\_%') <> 3 THEN
     RAISE EXCEPTION '20270117a post: secventele izo_dosar_ (numar sau drepturi): %', coalesce(v_rau, 'numar');

@@ -23,6 +23,13 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.izo_suduri'::regclass AND tgname = 'a1_izo_suduri_dosar' AND tgenabled = 'A') THEN
     RAISE EXCEPTION 't_migrare FAIL: migrarea 20270117a nu e aplicata';
   END IF;
+  -- secventele identity ale tabelelor noi: fara USAGE pentru scriitor (poarta E4 „ACL schema/secvente” tine lista exacta; identity nu cere USAGE) si poarta E4
+  -- verde (fn_izo_porti_e4_lipsa: reala pe clona, reprodusa in schelet; nu toata fn_izo_porti_lipsa, pentru ca fixturile probei PGlite schimba stampilele stub-urilor)
+  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' AND c.relname LIKE 'izo\_dosar\_%'
+               AND (has_sequence_privilege('izo_montaj_writer', c.oid, 'USAGE') OR has_sequence_privilege('authenticated', c.oid, 'USAGE')))
+     OR public.fn_izo_porti_e4_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION 't_migrare FAIL: secventele izo_dosar_ au drepturi sau poarta E4 nu e verde: %', public.fn_izo_porti_e4_lipsa();
+  END IF;
   RAISE NOTICE 'DRY 20270117a t_migrare ok';
 END $t$;
 
