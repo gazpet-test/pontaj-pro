@@ -1,0 +1,472 @@
+{
+ "format": "gazpet-ndt-import-dosar",
+ "versiune": 1,
+ "extractor": {
+  "nume": "scripts/ctc/ndt_import",
+  "versiune": "1.0.0"
+ },
+ "generat_la": "2026-11-29T08:00:00+00:00",
+ "tronson": {
+  "cod": "T1",
+  "nr": 1
+ },
+ "fisiere": [
+  {
+   "nume": "PAUT 501 si MT 502.pdf",
+   "sha256": "981268aecf2d68c060e6bd3d9fceeb6654b9a0bdd637a54472043fb2b5e4336f",
+   "pagini": 4,
+   "protocol_cititori": "lighton-mineru-v2",
+   "buletine": [
+    {
+     "metoda": "PA-UT",
+     "metoda_document": "PAUT",
+     "numar": "501",
+     "data": "2025-10-05",
+     "pagini": [
+      1,
+      2
+     ],
+     "pagini_anexa": [
+      2
+     ],
+     "stare": "local_sigur",
+     "motive": [],
+     "info": [],
+     "nr_randuri_tiparit": null,
+     "randuri": [
+      {
+       "cod_raw": "GAZPET TR1 S10",
+       "cod": "T1S10",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-01",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S11",
+       "cod": "T1S11",
+       "refacuta": false,
+       "rezultat": "respins",
+       "data_inspectie": "2025-10-01",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": 1,
+       "adancime_mm": 7.1,
+       "observatii": "Indicații multiple: start 231/740; end 264/965; lungime 33/225",
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": [
+        "indicatii_multiple"
+       ],
+       "indicatii_document": {
+        "start_mm": "231/740",
+        "end_mm": "264/965",
+        "lungime_mm": "33/225",
+        "inaltime_mm": 1,
+        "adancime_mm": 7.1
+       }
+      },
+      {
+       "cod_raw": "GAZPET TR1 S11R",
+       "cod": "T1S11",
+       "refacuta": true,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-03",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S12",
+       "cod": "T1S12",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-02",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": []
+      }
+     ],
+     "incerte": [],
+     "pagini_stare": [
+      {
+       "pagina": 2,
+       "stare": "local_sigur",
+       "motive": [],
+       "info": [],
+       "randuri": {
+        "lighton": 4,
+        "mineru": 4
+       }
+      }
+     ],
+     "pdf": {
+      "nume": "PAUT 501 si MT 502 - PAUT 501.pdf",
+      "sha256": "306649c350d1266107faeefbd871b77116068bd5b0e8fd39f63935b7050b7d4c",
+      "octeti": 42,
+      "pagini": [
+       1,
+       2
+      ],
+      "impartit": true
+     },
+     "pdf_sursa": "PAUT 501 si MT 502.pdf"
+    },
+    {
+     "metoda": "PM",
+     "metoda_document": "MT",
+     "numar": "502",
+     "data": "2025-10-05",
+     "pagini": [
+      3,
+      4
+     ],
+     "pagini_anexa": [
+      4
+     ],
+     "stare": "local_sigur",
+     "motive": [],
+     "info": [],
+     "nr_randuri_tiparit": 3,
+     "randuri": [
+      {
+       "cod_raw": "GAZPET TR1 S10",
+       "cod": "T1S10",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-01",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": 1,
+       "pagina": 4,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S11R",
+       "cod": "T1S11",
+       "refacuta": true,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-03",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": 2,
+       "pagina": 4,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S12",
+       "cod": "T1S12",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-02",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": 3,
+       "pagina": 4,
+       "de_verificat": []
+      }
+     ],
+     "incerte": [],
+     "pagini_stare": [
+      {
+       "pagina": 4,
+       "stare": "local_sigur",
+       "motive": [],
+       "info": [],
+       "randuri": {
+        "lighton": 3,
+        "mineru": 3
+       }
+      }
+     ],
+     "pdf": {
+      "nume": "PAUT 501 si MT 502 - MT 502.pdf",
+      "sha256": "0e031d1659958dd91d8ed58045af92a19dde2d3e5eebfde2dce1168192bf0725",
+      "octeti": 40,
+      "pagini": [
+       3,
+       4
+      ],
+      "impartit": true
+     },
+     "pdf_sursa": "PAUT 501 si MT 502.pdf"
+    }
+   ],
+   "probleme": [],
+   "verificare_paut_pm": {
+    "aplicabil": true,
+    "suduri_paut": 3,
+    "suduri_pm": 3,
+    "doar_paut": [],
+    "doar_pm": [],
+    "respinse_fara_refacere_acceptata": [],
+    "refaceri": [
+     "T1S11"
+    ],
+    "ok": true
+   }
+  },
+  {
+   "nume": "PAUT 503 si MT 504.pdf",
+   "sha256": "96ef95dda376a7ded006bc84903a38eec5e2368aa75cfc3db338c3ab338bf564",
+   "pagini": 4,
+   "protocol_cititori": "lighton-mineru-v2",
+   "buletine": [
+    {
+     "metoda": "PA-UT",
+     "metoda_document": "PAUT",
+     "numar": "503",
+     "data": "2025-10-12",
+     "pagini": [
+      1,
+      2
+     ],
+     "pagini_anexa": [
+      2
+     ],
+     "stare": "ai_necesar",
+     "motive": [
+      "pagina_2:rand_doar_in:mineru:T1S22"
+     ],
+     "info": [],
+     "nr_randuri_tiparit": null,
+     "randuri": [
+      {
+       "cod_raw": "GAZPET TR1 S20",
+       "cod": "T1S20",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-10",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S21",
+       "cod": "T1S21",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-10",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S22",
+       "cod": "T1S22",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-10",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": null,
+       "pagina": 2,
+       "de_verificat": [
+        "lipsa_in_celalalt_cititor"
+       ]
+      }
+     ],
+     "incerte": [],
+     "pagini_stare": [
+      {
+       "pagina": 2,
+       "stare": "ai_necesar",
+       "motive": [
+        "rand_doar_in:mineru:T1S22"
+       ],
+       "info": [],
+       "randuri": {
+        "lighton": 2,
+        "mineru": 3
+       }
+      }
+     ],
+     "pdf": {
+      "nume": "PAUT 503 si MT 504 - PAUT 503.pdf",
+      "sha256": "f5e68a9f33028bfc12582bae2d1b2e3ecd75b2abaef3abea4374766289476a67",
+      "octeti": 42,
+      "pagini": [
+       1,
+       2
+      ],
+      "impartit": true
+     },
+     "pdf_sursa": "PAUT 503 si MT 504.pdf"
+    },
+    {
+     "metoda": "PM",
+     "metoda_document": "MT",
+     "numar": "504",
+     "data": "2025-10-12",
+     "pagini": [
+      3,
+      4
+     ],
+     "pagini_anexa": [
+      4
+     ],
+     "stare": "local_sigur",
+     "motive": [],
+     "info": [],
+     "nr_randuri_tiparit": 3,
+     "randuri": [
+      {
+       "cod_raw": "GAZPET TR1 S20",
+       "cod": "T1S20",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-10",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": 1,
+       "pagina": 4,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S21",
+       "cod": "T1S21",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-10",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": 2,
+       "pagina": 4,
+       "de_verificat": []
+      },
+      {
+       "cod_raw": "GAZPET TR1 S22",
+       "cod": "T1S22",
+       "refacuta": false,
+       "rezultat": "acceptat",
+       "data_inspectie": "2025-10-10",
+       "start_mm": null,
+       "end_mm": null,
+       "lungime_mm": null,
+       "inaltime_mm": null,
+       "adancime_mm": null,
+       "observatii": null,
+       "nr_crt": 3,
+       "pagina": 4,
+       "de_verificat": []
+      }
+     ],
+     "incerte": [],
+     "pagini_stare": [
+      {
+       "pagina": 4,
+       "stare": "local_sigur",
+       "motive": [],
+       "info": [],
+       "randuri": {
+        "lighton": 3,
+        "mineru": 3
+       }
+      }
+     ],
+     "pdf": {
+      "nume": "PAUT 503 si MT 504 - MT 504.pdf",
+      "sha256": "cbcc800da1ebeb163a8bd7d8f4fc14f7a6cbfd279ff7c7bf1faca4e4801133ad",
+      "octeti": 40,
+      "pagini": [
+       3,
+       4
+      ],
+      "impartit": true
+     },
+     "pdf_sursa": "PAUT 503 si MT 504.pdf"
+    }
+   ],
+   "probleme": [],
+   "verificare_paut_pm": {
+    "aplicabil": true,
+    "suduri_paut": 3,
+    "suduri_pm": 3,
+    "doar_paut": [],
+    "doar_pm": [],
+    "respinse_fara_refacere_acceptata": [],
+    "refaceri": [],
+    "ok": true
+   }
+  }
+ ],
+ "verificare_tronson": {
+  "aplicabil": true,
+  "suduri_paut": 6,
+  "suduri_pm": 6,
+  "doar_paut": [],
+  "doar_pm": [],
+  "respinse_fara_refacere_acceptata": [],
+  "refaceri": [
+   "T1S11"
+  ],
+  "ok": true
+ },
+ "rezumat": {
+  "fisiere": 2,
+  "buletine": 4,
+  "local_sigur": 3,
+  "ai_necesar": 1,
+  "randuri": 13,
+  "pagini_anexa": 4,
+  "pagini_anexa_sigure": 3,
+  "buletine_cu_pdf": 4
+ }
+}

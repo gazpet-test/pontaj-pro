@@ -114,3 +114,14 @@ export function mesajEroare(e) {
   if (/23503/.test(t) || /garantii_contract_polita_fkey/.test(t)) return 'Polița are un rând legat în Registrul garanțiilor: nu se poate șterge de aici.'
   return t || 'Eroare necunoscută.'
 }
+
+// eroarea unei scrieri în lista de destinatari (Administrator → Alerte polițe) → text pentru om; constrângerile din BD au nume fixe
+// (20261205a + 20270119a). Ecranul nou înaintea migrării: departamentul Asigurări e refuzat de CHECK-ul vechi → „încă neactiv”.
+export function mesajScriereDestinatar(error) {
+  const m = String(error?.message || '')
+  if (/polite_dest_asigurari_check/.test(m)) return 'pe Asigurări adresa (@gazpet.ro) e obligatorie'
+  if (/polite_alerte_destinatari_departament_check/.test(m)) return 'departamentul Asigurări nu e încă activ în baza de date (migrarea 20270119a)'
+  if (/polite_dest_email_check/.test(m)) return 'adresa trebuie să fie @gazpet.ro'
+  if (/polite_dest_unic/.test(m)) return 'destinatarul există deja'
+  return mesajEroare(error)
+}
