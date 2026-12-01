@@ -1,0 +1,8 @@
+# 20270121a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+functie	functie public.fn_sud_buletin_confirma(bigint,integer,jsonb)	schimbat
+functie	functie public.fn_sud_buletin_incarca(bigint,text,text,date,text,text,text,text,jsonb,text)	schimbat
+functie	functie public.fn_sud_citire_rezerva(bigint,text,text,uuid)	schimbat
+functie	functie public.fn_sud_citire_salveaza(uuid,jsonb,numeric,boolean,text)	schimbat
+functie	functie public.fn_sud_drept_buletine(bigint)	creat
+politica	politica storage.objects.sud_ndt_incarcare	schimbat
+politica	politica storage.objects.sud_ndt_r_ins	schimbat

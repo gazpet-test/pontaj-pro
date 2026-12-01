@@ -1,0 +1,294 @@
+-- REVENIRE 20270121a_izometrie_ndt_drept_ctc. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fără amprenta globală).
+-- Scoate EXACT ce a pus migrarea: șterge fn_sud_drept_buletine, repune fn_sud_buletin_incarca cu corpul 20270114a, fn_sud_buletin_confirma cu corpul
+--   20270120a, fn_sud_citire_rezerva / fn_sud_citire_salveaza cu corpurile 20270115b (aceleași semnături, ACL păstrat de CREATE OR REPLACE) și cele două
+--   politici de încărcare (sud_ndt_incarcare, sud_ndt_r_ins) pe fn_sud_drept 'scriere' (ALTER POLICY, aceeași formă ca 20270114a). Starea refăcută =
+--   20270114a + 20270115b + 20270116a + 20270120a (12 tabele sud_ / 26 funcții fn_sud_; fn_sud_drept neatinsă).
+-- Refuză (nimic schimbat) dacă: starea nu e cea lăsată de migrare (funcția nouă lipsă sau cu alt corp / alte atribute, corpurile noi schimbate, politicile
+--   cu alte definiții, obiecte sud_ în plus sau lipsă), porțile Izometrie nu sunt verzi.
+-- Datele: buletinele încărcate / confirmate și cererile de citire pornite de un responsabil CTC rămân — sunt rânduri valide și în modelul vechi (autorul
+--   e un uuid; o ciornă a lui o confirmă în continuare MP-ul / owner-ul, o cerere de citire in_curs a lui expiră ca orice cerere) — se ANUNȚĂ numărul lor
+--   (NOTICE), nu se refuză. Nicio politică de SELECT nu s-a schimbat, deci nimic de recitit.
+DO $pre$
+DECLARE v_plafon text; v_n bigint; v_c bigint;
+BEGIN
+  IF current_user IS DISTINCT FROM 'postgres'
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_izometrie_ndt_drept_ctc_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270121a revenire: garda start invalida';
+  END IF;
+  IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN RAISE EXCEPTION '20270121a revenire: necesita READ COMMITTED'; END IF;
+  SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
+  IF v_plafon IS DISTINCT FROM '2000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '2000:' || txid_current() THEN
+    RAISE EXCEPTION '20270121a revenire: PLAFON_TRANZACTIE lipsa (cerut 2000/session: livrare_migrare.sh --plafon-tranzactie-ms 2000)';
+  END IF;
+  PERFORM set_config('lock_timeout', '100ms', true);
+  PERFORM set_config('search_path', 'public, pg_temp', true);
+  IF to_regclass('public.sud_buletine') IS NULL OR to_regclass('public.sud_citiri') IS NULL
+     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 27
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') <> 1
+     -- funcția nouă EXACT cum a pus-o migrarea (corp, sql, DEFINER, STABLE, cale, proprietar, EXECUTE doar authenticated)
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+                     WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)') AND md5(replace(p.prosrc, chr(13), '')) = '8a5fba8309c986f903298dd55dbfd9ac'
+                       AND l.lanname = 'sql' AND p.prosecdef AND p.provolatile = 's' AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                       AND pg_get_userbyid(p.proowner) = 'postgres' AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE'))
+     -- corpurile puse de migrare + straturile neatinse (fn_sud_drept 20270114a, exportul 20270116a, normalizatorul 20270120a)
+     OR EXISTS (SELECT 1 FROM (VALUES
+          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', '7bf3e77774e2bcea0b664f171fb40c68'),
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'b1909f4f3b28c60578f1e65e3c32b35a'),
+          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'a8de7f10b5e9ae3fc8e6d4dade7d9f78'),
+          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', '5e286d783881f9928893c3f27b69b274'),
+          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca'),
+          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d')) a(semnatura, amprenta)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'])
+     -- politicile de încărcare = definițiile puse de migrare (deparsate, spațiile albe reduse, parantezele păstrate); 8 politici sud_ndt_
+     OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname LIKE 'sud\_ndt\_%') <> 8
+     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_incarcare'
+           AND p.polcmd = 'a' AND p.polpermissive AND p.polroles = ARRAY['authenticated'::regrole]::oid[] AND p.polqual IS NULL)
+        IS DISTINCT FROM '((bucket_id = ''izo-ndt''::text) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (( SELECT auth.uid() AS uid))::text) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint)))) AND ( SELECT fn_sud_drept_buletine((split_part(objects.name, ''/''::text, 1))::bigint) AS fn_sud_drept_buletine))'
+     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_r_ins'
+           AND p.polcmd = 'a' AND NOT p.polpermissive AND p.polroles = ARRAY['authenticated'::regrole]::oid[] AND p.polqual IS NULL)
+        IS DISTINCT FROM '((bucket_id IS DISTINCT FROM ''izo-ndt''::text) OR ((auth.uid() IS NOT NULL) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (auth.uid())::text) AND fn_sud_drept_buletine((split_part(name, ''/''::text, 1))::bigint) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint))))))' THEN
+    RAISE EXCEPTION '20270121a revenire: starea nu e cea pusa de migrare (fn_sud_drept_buletine / corpurile noi / politicile de incarcare / 12 tabele sud_ si 27 functii fn_sud_, fn_sud_drept neatinsa); nimic schimbat';
+  END IF;
+  -- informativ (nu refuză): buletinele încărcate / confirmate de alt cont decât owner / MP-ul proiectului (= prin dreptul CTC) și cererile lor de citire
+  SELECT count(*) FILTER (WHERE NOT x.mp_sau_owner_inc), count(*) FILTER (WHERE b.confirmat_de IS NOT NULL AND NOT x.mp_sau_owner_conf) INTO v_n, v_c
+    FROM public.sud_buletine b
+    LEFT JOIN public.executie_proiecte e ON e.id = b.proiect_id
+    CROSS JOIN LATERAL (SELECT
+      EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = b.incarcat_de AND (p.is_owner IS TRUE OR (p.employee_id IS NOT NULL AND p.employee_id::bigint = e.mp_employee_id::bigint))) AS mp_sau_owner_inc,
+      EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = b.confirmat_de AND (p.is_owner IS TRUE OR (p.employee_id IS NOT NULL AND p.employee_id::bigint = e.mp_employee_id::bigint))) AS mp_sau_owner_conf) x;
+  RAISE NOTICE '20270121a revenire: % buletine incarcate si % confirmate de alt cont decat owner / MP-ul de azi al proiectului (raman; ciornele lor le confirma MP-ul / owner-ul)', v_n, v_c;
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270121a revenire: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
+  END IF;
+END $pre$;
+
+-- politicile de încărcare: înapoi pe fn_sud_drept 'scriere', forma 20270114a (VERBATIM din 20270114a, CREATE POLICY → ALTER POLICY)
+ALTER POLICY sud_ndt_incarcare ON storage.objects
+  WITH CHECK (bucket_id = 'izo-ndt' AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$' AND owner_id = (SELECT auth.uid())::text
+              AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint
+                            AND t.proiect_id = split_part(name, '/', 1)::bigint)
+              AND (SELECT public.fn_sud_drept(split_part(name, '/', 1)::bigint, 'scriere')));
+ALTER POLICY sud_ndt_r_ins ON storage.objects
+  WITH CHECK (bucket_id IS DISTINCT FROM 'izo-ndt' OR (auth.uid() IS NOT NULL AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$'
+              AND owner_id = auth.uid()::text AND public.fn_sud_drept(split_part(name, '/', 1)::bigint, 'scriere')
+              AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint
+                            AND t.proiect_id = split_part(name, '/', 1)::bigint)));
+
+-- corpurile vechi, VERBATIM (proba PGlite verifică textul față de 20270114a / 20270120a / 20270115b)
+-- CORP_20270114A_INCEPUT
+CREATE OR REPLACE FUNCTION public.fn_sud_buletin_incarca(p_tronson bigint, p_metoda text, p_numar text, p_data date, p_firma text,
+  p_fisier_path text, p_fisier_nume text, p_sha256 text, p_citiri jsonb, p_forteaza_motiv text) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_proiect bigint; v_id bigint; v_cheie text;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sud: neautentificat' USING ERRCODE = '42501'; END IF;
+  SELECT proiect_id INTO v_proiect FROM public.executie_tronsoane WHERE id = p_tronson FOR UPDATE;
+  IF v_proiect IS NULL THEN RAISE EXCEPTION 'sud: tronson inexistent' USING ERRCODE = '22023'; END IF;
+  IF public.fn_sud_drept(v_proiect, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect' USING ERRCODE = '42501'; END IF;
+  IF p_data IS NULL OR p_data > current_date + 1 OR p_data < date '2000-01-01' THEN RAISE EXCEPTION 'sud: data buletinului invalida' USING ERRCODE = '22023'; END IF;
+  IF p_citiri IS NOT NULL AND (jsonb_typeof(p_citiri) <> 'object' OR octet_length(p_citiri::text) > 2000000) THEN
+    RAISE EXCEPTION 'sud: citirile AI au alt format sau sunt prea mari' USING ERRCODE = '22023';
+  END IF;
+  -- fișierul: în bucket-ul izo-ndt, sub calea proiectului și a tronsonului, încărcat de același utilizator (owner_id = coloana pe care
+  -- politicile de încărcare o impun = auth.uid(); aceeași în politica de ștergere a orfanului)
+  IF p_fisier_path IS NULL OR p_fisier_path !~ ('^' || v_proiect || '/' || p_tronson || '/[^/]+$')
+     OR NOT EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'izo-ndt' AND o.name = p_fisier_path AND o.owner_id = auth.uid()::text
+                      AND o.created_at > now() - interval '1 hour') THEN
+    -- fereastra de timp (Jak r2 P1, cursa înregistrare ↔ ștergerea orfanului): un fișier se înregistrează doar în prima oră de la încărcare,
+    -- iar ca orfan se poate șterge doar după 2 ore (politicile sud_ndt_sterge_orfan / sud_ndt_r_del) — cele două nu se pot suprapune
+    RAISE EXCEPTION 'sud: fisierul nu e in arhiva tronsonului, nu e incarcat de tine sau e mai vechi de o ora (reincarca-l)' USING ERRCODE = '22023';
+  END IF;
+  -- valorile: refuz explicit (22023), nu CHECK-ul tabelului și nicio tăiere
+  IF p_metoda IS NULL OR p_metoda NOT IN ('PM', 'PA-UT', 'UT', 'PT', 'RT', 'VT', 'ALTA') THEN RAISE EXCEPTION 'sud: metoda invalida' USING ERRCODE = '22023'; END IF;
+  IF btrim(coalesce(p_numar, '')) = '' OR length(p_numar) > 60 OR length(p_firma) > 200 OR length(p_fisier_nume) > 300
+     OR length(p_forteaza_motiv) > 500 OR p_sha256 IS NULL OR p_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'sud: numar / firma / nume fisier / motiv / amprenta invalide sau prea lungi' USING ERRCODE = '22023';
+  END IF;
+  v_cheie := upper(regexp_replace(btrim(coalesce(p_numar, '')), '\s+', '', 'g'));
+  SELECT id INTO v_id FROM public.sud_buletine WHERE proiect_id = v_proiect AND fisier_sha256 = p_sha256 AND stare <> 'anulat' LIMIT 1;
+  IF v_id IS NOT NULL THEN RAISE EXCEPTION 'sud: fisier_deja_incarcat:%', v_id USING ERRCODE = '23505'; END IF;
+  IF nullif(btrim(coalesce(p_forteaza_motiv, '')), '') IS NULL THEN
+    -- aceeași regulă ca indexul sud_buletine_cheie_uq (§22): cheia o ocupă doar buletinele neanulate și NEFORȚATE
+    SELECT id INTO v_id FROM public.sud_buletine WHERE tronson_id = p_tronson AND metoda = p_metoda AND numar_cheie = v_cheie
+       AND data_buletin = p_data AND stare <> 'anulat' AND fortat_motiv IS NULL LIMIT 1;
+    IF v_id IS NOT NULL THEN RAISE EXCEPTION 'sud: buletin_deja_incarcat:%', v_id USING ERRCODE = '23505'; END IF;
+  END IF;
+  INSERT INTO public.sud_buletine (proiect_id, tronson_id, metoda, numar, numar_cheie, data_buletin, firma_citita, fisier_path, fisier_nume,
+                                   fisier_sha256, citiri, fortat_motiv, incarcat_de)
+  VALUES (v_proiect, p_tronson, p_metoda, btrim(p_numar), v_cheie, p_data, nullif(btrim(p_firma), ''), p_fisier_path, p_fisier_nume,
+          p_sha256, p_citiri, nullif(btrim(coalesce(p_forteaza_motiv, '')), ''), auth.uid())
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END $f$;
+-- CORP_20270114A_SFARSIT
+-- CORP_20270120A_INCEPUT
+CREATE OR REPLACE FUNCTION public.fn_sud_buletin_confirma(p_id bigint, p_versiune integer, p_randuri jsonb) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE b public.sud_buletine%ROWTYPE; v_tnr integer; r jsonb; v_n jsonb; v_i integer := 0; v_rez text;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sud: neautentificat' USING ERRCODE = '42501'; END IF;
+  SELECT * INTO b FROM public.sud_buletine WHERE id = p_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'sud: buletin inexistent' USING ERRCODE = '22023'; END IF;
+  IF public.fn_sud_drept(b.proiect_id, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect' USING ERRCODE = '42501'; END IF;
+  IF b.stare <> 'ciorna' THEN RAISE EXCEPTION 'sud: buletinul nu e ciorna (%)', b.stare USING ERRCODE = '55000'; END IF;
+  IF p_versiune IS DISTINCT FROM b.versiune THEN RAISE EXCEPTION 'sud: buletinul s-a schimbat intre timp; reincarca' USING ERRCODE = '40001'; END IF;
+  IF p_randuri IS NULL OR jsonb_typeof(p_randuri) <> 'array' OR jsonb_array_length(p_randuri) = 0 OR jsonb_array_length(p_randuri) > 2000 THEN
+    RAISE EXCEPTION 'sud: randurile lipsesc sau sunt peste 2000' USING ERRCODE = '22023';
+  END IF;
+  SELECT public.fn_sud_tronson_nr(t.cod) INTO v_tnr FROM public.executie_tronsoane t WHERE t.id = b.tronson_id;
+  FOR r IN SELECT x FROM jsonb_array_elements(p_randuri) x LOOP
+    v_i := v_i + 1;
+    IF jsonb_typeof(r) <> 'object' THEN RAISE EXCEPTION 'sud: randul % nu e obiect', v_i USING ERRCODE = '22023'; END IF;
+    -- tipurile câmpurilor (conținut extern: nicio coerciție tăcută, nicio trunchiere; peste limită = refuz, L21)
+    IF jsonb_typeof(r->'cod_raw') IS DISTINCT FROM 'string' OR length(r->>'cod_raw') > 80
+       OR jsonb_typeof(r->'rezultat') IS DISTINCT FROM 'string'
+       OR coalesce(jsonb_typeof(r->'data_inspectie'), 'null') NOT IN ('string', 'null')
+       OR (jsonb_typeof(r->'data_inspectie') = 'string' AND r->>'data_inspectie' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+       OR coalesce(jsonb_typeof(r->'observatii'), 'null') NOT IN ('string', 'null') OR length(r->>'observatii') > 500
+       OR EXISTS (SELECT 1 FROM unnest(ARRAY['start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm']) k
+                   WHERE coalesce(jsonb_typeof(r->k), 'null') NOT IN ('number', 'null')) THEN
+      RAISE EXCEPTION 'sud: randul % are campuri de alt tip sau prea lungi (cod_raw text <= 80, data AAAA-LL-ZZ, indicatii numere, observatii <= 500)', v_i
+        USING ERRCODE = '22023';
+    END IF;
+    v_rez := lower(btrim(r->>'rezultat'));
+    v_rez := CASE WHEN v_rez IN ('acceptat', 'accepted', 'admis') THEN 'acceptat' WHEN v_rez IN ('respins', 'rejected') THEN 'respins' END;
+    IF v_rez IS NULL THEN RAISE EXCEPTION 'sud: randul % are rezultat necunoscut', v_i USING ERRCODE = '22023'; END IF;
+    v_n := public.fn_sud_cod_normalizeaza(r->>'cod_raw', v_tnr);
+    INSERT INTO public.sud_buletin_randuri (buletin_id, ordine, cod_raw, stare_cod, motiv_cod, tronson_nr, nr, sufix, refacuta, remediere, cheie, rezultat,
+                                            data_inspectie, ind_start, ind_end, ind_lungime, ind_inaltime, ind_adancime, observatii)
+    VALUES (b.id, v_i, r->>'cod_raw', v_n->>'stare', v_n->>'motiv',
+            CASE WHEN v_n->>'stare' = 'ok' THEN (v_n->>'tronson')::integer END, CASE WHEN v_n->>'stare' = 'ok' THEN (v_n->>'nr')::integer END,
+            coalesce(v_n->>'sufix', ''), coalesce((v_n->>'refacuta')::boolean, false), coalesce((v_n->>'remediere')::integer, 0), v_n->>'cheie', v_rez,
+            (r->>'data_inspectie')::date, (r->>'start_mm')::numeric, (r->>'end_mm')::numeric, (r->>'lungime_mm')::numeric,
+            (r->>'inaltime_mm')::numeric, (r->>'adancime_mm')::numeric, r->>'observatii');
+  END LOOP;
+  UPDATE public.sud_buletine SET stare = 'confirmat', confirmat_de = auth.uid(), confirmat_la = now(), versiune = versiune + 1 WHERE id = b.id;
+  RETURN v_i;
+END $f$;
+-- CORP_20270120A_SFARSIT
+-- CORP_20270115B_INCEPUT
+CREATE OR REPLACE FUNCTION public.fn_sud_citire_rezerva(p_buletin bigint, p_tip text, p_model text, p_cheie uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE b public.sud_buletine%ROWTYPE; c public.sud_citiri%ROWTYPE; v_id bigint;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sud: neautentificat' USING ERRCODE = '42501'; END IF;
+  SELECT * INTO b FROM public.sud_buletine WHERE id = p_buletin FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'sud: buletin inexistent' USING ERRCODE = '22023'; END IF;
+  IF public.fn_sud_drept(b.proiect_id, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect' USING ERRCODE = '42501'; END IF;
+  IF p_cheie IS NULL OR p_tip IS NULL OR p_tip NOT IN ('principal', 'alternativ') OR p_model IS NULL OR p_model !~ '^claude-[a-z0-9.-]{1,60}$' THEN
+    RAISE EXCEPTION 'sud: cerere de citire invalida (cheie, tip, model)' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO c FROM public.sud_citiri WHERE cheie_idempotenta = p_cheie;
+  IF FOUND THEN
+    -- aceeași cheie = aceeași intenție: alt buletin / tip / model / autor = altă cerere cu cheia refolosită (L04: refuz, nu răspunsul altuia)
+    IF c.buletin_id <> p_buletin OR c.tip <> p_tip OR c.model <> p_model OR c.creat_de <> auth.uid() THEN
+      RAISE EXCEPTION 'sud: cheie_alta_cerere' USING ERRCODE = '22023';
+    END IF;
+    RETURN jsonb_build_object('rezultat', CASE WHEN c.stare <> 'in_curs' THEN c.stare
+                                               WHEN c.creat_la < now() - interval '5 minutes' THEN 'necunoscut' ELSE 'in_curs' END,
+      'id', c.id, 'tip', c.tip, 'model', c.model, 'citire', c.citire, 'nr_randuri', c.nr_randuri, 'cost_usd', c.cost_usd,
+      'cost_cunoscut', c.cost_cunoscut, 'eroare_cod', c.eroare_cod, 'creat_la', c.creat_la);
+  END IF;
+  IF b.stare <> 'ciorna' THEN RAISE EXCEPTION 'sud: buletinul nu e ciorna (%)', b.stare USING ERRCODE = '55000'; END IF;
+  -- o singură cerere în lucru pe buletin (două taburi / două click-uri cu chei diferite nu plătesc de două ori)
+  IF EXISTS (SELECT 1 FROM public.sud_citiri WHERE buletin_id = p_buletin AND stare = 'in_curs' AND creat_la >= now() - interval '5 minutes') THEN
+    RAISE EXCEPTION 'sud: alta citire a buletinului e in curs' USING ERRCODE = '55006';
+  END IF;
+  -- plafonul pe buletin: cererile care costă sau al căror cost e necunoscut (cele închise înaintea apelului, cu 0 cunoscut, nu se numără)
+  IF (SELECT count(*) FROM public.sud_citiri WHERE buletin_id = p_buletin
+        AND NOT (stare = 'esuat' AND cost_cunoscut IS TRUE AND cost_usd = 0)) >= 5 THEN
+    RAISE EXCEPTION 'sud: limita de citiri AI pe buletin (5) e atinsa' USING ERRCODE = '54000';
+  END IF;
+  INSERT INTO public.sud_citiri (buletin_id, proiect_id, cheie_idempotenta, tip, model, creat_de)
+  VALUES (b.id, b.proiect_id, p_cheie, p_tip, p_model, auth.uid())
+  ON CONFLICT (cheie_idempotenta) DO NOTHING RETURNING id INTO v_id;
+  -- conflict = aceeași cheie scrisă concurent pe ALT buletin (pe același buletin lock-ul serializează): refuz, nimic scris
+  IF v_id IS NULL THEN RAISE EXCEPTION 'sud: cheie_alta_cerere' USING ERRCODE = '22023'; END IF;
+  RETURN jsonb_build_object('rezultat', 'nou', 'id', v_id);
+END $f$;
+CREATE OR REPLACE FUNCTION public.fn_sud_citire_salveaza(p_cheie uuid, p_citire jsonb, p_cost_usd numeric, p_cost_cunoscut boolean, p_eroare text) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE c public.sud_citiri%ROWTYPE; b public.sud_buletine%ROWTYPE; v_buletin bigint; v_rau text;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sud: neautentificat' USING ERRCODE = '42501'; END IF;
+  SELECT buletin_id INTO v_buletin FROM public.sud_citiri WHERE cheie_idempotenta = p_cheie;
+  IF v_buletin IS NULL THEN RAISE EXCEPTION 'sud: cerere de citire inexistenta' USING ERRCODE = '22023'; END IF;
+  SELECT * INTO b FROM public.sud_buletine WHERE id = v_buletin FOR UPDATE;
+  SELECT * INTO c FROM public.sud_citiri WHERE cheie_idempotenta = p_cheie FOR UPDATE;
+  IF c.creat_de <> auth.uid() OR public.fn_sud_drept(b.proiect_id, 'scriere') IS NOT TRUE THEN
+    RAISE EXCEPTION 'sud: doar cel care a pornit citirea o poate inchide' USING ERRCODE = '42501';
+  END IF;
+  IF p_cost_cunoscut IS NULL OR p_cost_usd IS NULL OR p_cost_usd < 0 OR p_cost_usd > 1000 THEN
+    RAISE EXCEPTION 'sud: costul citirii lipseste sau e invalid' USING ERRCODE = '22023';
+  END IF;
+  IF (p_citire IS NULL) = (p_eroare IS NULL) THEN RAISE EXCEPTION 'sud: fie citirea, fie codul de eroare' USING ERRCODE = '22023'; END IF;
+  IF p_eroare IS NOT NULL AND p_eroare !~ '^[a-z_]{1,60}$' THEN RAISE EXCEPTION 'sud: cod de eroare invalid' USING ERRCODE = '22023'; END IF;
+  IF c.stare <> 'in_curs' THEN
+    IF (c.stare = 'gata' AND p_citire IS NOT NULL AND c.citire = p_citire AND c.cost_usd = p_cost_usd AND c.cost_cunoscut = p_cost_cunoscut)
+       OR (c.stare = 'esuat' AND p_eroare IS NOT NULL AND c.eroare_cod = p_eroare AND c.cost_usd = p_cost_usd AND c.cost_cunoscut = p_cost_cunoscut) THEN
+      RETURN c.id;
+    END IF;
+    RAISE EXCEPTION 'sud: cererea de citire e deja incheiata (%)', c.stare USING ERRCODE = '55000';
+  END IF;
+  IF p_eroare IS NOT NULL THEN
+    UPDATE public.sud_citiri SET stare = 'esuat', eroare_cod = p_eroare, cost_usd = p_cost_usd, cost_cunoscut = p_cost_cunoscut, incheiat_la = now()
+     WHERE id = c.id;
+    RETURN c.id;
+  END IF;
+  IF b.stare <> 'ciorna' THEN RAISE EXCEPTION 'sud: buletinul nu e ciorna (%)', b.stare USING ERRCODE = '55000'; END IF;
+  v_rau := public.fn_sud_citire_valida(p_citire);
+  IF v_rau IS NOT NULL THEN RAISE EXCEPTION 'sud: citirea are alta forma (%)', v_rau USING ERRCODE = '22023'; END IF;
+  UPDATE public.sud_citiri SET stare = 'gata', citire = p_citire, nr_randuri = jsonb_array_length(p_citire->'randuri'), cost_usd = p_cost_usd,
+         cost_cunoscut = p_cost_cunoscut, incheiat_la = now()
+   WHERE id = c.id;
+  RETURN c.id;
+END $f$;
+-- CORP_20270115B_SFARSIT
+
+DROP FUNCTION public.fn_sud_drept_buletine(bigint);
+
+DO $post$
+BEGIN
+  IF to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine')
+     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 26
+     OR EXISTS (SELECT 1 FROM (VALUES
+          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', 'cc3783e692d3c827a185fbbc55e0d9a4'),
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'a066787a2333d60ce4188d03bcc8956d'),
+          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'b02ca480e3272ec1f6b31cd3964e8ce1'),
+          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', 'c899369a9f972c9bd96b0558dc580092'),
+          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca'),
+          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d')) a(semnatura, amprenta)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE')
+           OR has_function_privilege('service_role', p.oid, 'EXECUTE'))
+     OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname LIKE 'sud\_ndt\_%') <> 8
+     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_incarcare' AND p.polqual IS NULL)
+        IS DISTINCT FROM '((bucket_id = ''izo-ndt''::text) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (( SELECT auth.uid() AS uid))::text) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint)))) AND ( SELECT fn_sud_drept((split_part(objects.name, ''/''::text, 1))::bigint, ''scriere''::text) AS fn_sud_drept))'
+     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_r_ins' AND p.polqual IS NULL)
+        IS DISTINCT FROM '((bucket_id IS DISTINCT FROM ''izo-ndt''::text) OR ((auth.uid() IS NOT NULL) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (auth.uid())::text) AND fn_sud_drept((split_part(name, ''/''::text, 1))::bigint, ''scriere''::text) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint))))))'
+     OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass
+                 AND (coalesce(pg_get_expr(p.polqual, p.polrelid), '') || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')) LIKE '%fn_sud_drept_buletine%') THEN
+    RAISE EXCEPTION '20270121a revenire post: starea 20270114a + 20270115b + 20270116a + 20270120a nu e refacuta exact';
+  END IF;
+  -- ștampilele porților Izometrie, CALCULATE după ultima schimbare (docs/izometrie/PORTI_REGULA.md: revenirea urmează aceeași formă)
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
+  -- IZO POST
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270121a revenire post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
+  END IF;
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_izometrie_ndt_drept_ctc_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270121a revenire: garda final invalida';
+  END IF;
+END $post$;
