@@ -6,7 +6,8 @@
 -- Blocul VERBATIM: tabelele CTC din 20260930h (ctc_templates, ctc_template_pozitii, ctc_carti, ctc_documente_carte, trigger-ele updated_at,
 -- RLS + GRANT + politicile, view-ul v_ctc_carti_progres) — fără garda „deja aplicat”, fără bucket-ul storage și fără seed (migrarea nu le
 -- atinge; proba verifică textual că blocul e identic cu migrarea reală). fn_ctc_autorizatii_drept (20261222b) VERBATIM, pentru proba de
--- paritate a dreptului. Limite declarate: PGlite rulează ca superuser „postgres” (proprietarul coincide cu cel din producție); storage nu e modelat.
+-- paritate a dreptului. Felia S2b (20270121a §1–2) VERBATIM, ca pe producție (rubrica ctc_responsabili, fn_ctc_responsabil_adauga / _retrage,
+-- fn_sud_drept_buletine), cu înlocuitorii _hr_azi / fn_sud_drept. Limite declarate: PGlite rulează ca superuser „postgres” (proprietarul coincide cu cel din producție); storage nu e modelat.
 DO $r$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN NOINHERIT; END IF;
@@ -206,3 +207,103 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_autorizatii_drept() FROM PUBLIC, anon, authenticated, service_role;
 -- PARITATE_20261222B_SFARSIT
+
+-- ── 20270121a (CTC S2b) — APLICATĂ pe producție înaintea S0a (01.12.2026); S0a o cere în $pre$ (amprentele corpurilor) și o exclude EXACT, după nume ──
+-- Înlocuitori (NU corpurile din producție; S0a nu le citește, doar blocul de mai jos îi cheamă): _hr_azi() (20261018a: ziua de business
+-- Europe/Bucharest; aici current_date — PGlite nu are tzdata) și fn_sud_drept(bigint, text) (20270114a; aici fals).
+CREATE FUNCTION public._hr_azi() RETURNS date LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$ SELECT current_date $f$;
+CREATE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT false $f$;
+REVOKE ALL ON FUNCTION public.fn_sud_drept(bigint, text) FROM PUBLIC, anon, service_role;
+-- 20270121a VERBATIM, secțiunile 1–2 (rubrica, RPC-urile ei, fn_sud_drept_buletine); proba verifică textual identitatea cu migrarea reală
+-- PARITATE_20270121A_INCEPUT
+-- ─────────── 1. rubrica „Responsabili CTC” ai firmei (toate proiectele) ───────────
+-- Un rând ACTIV pe angajat (indexul unic parțial); retragerea NU șterge (istoric): activ = false, pana_la = ziua retragerii, retras_de / la / motiv.
+-- activ ⇔ pana_la IS NULL ⇔ retras_* IS NULL (CHECK-urile de mai jos, fără UNKNOWN: activ și motiv sunt NOT NULL).
+CREATE TABLE public.ctc_responsabili (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  employee_id integer NOT NULL REFERENCES public.employees(id),
+  activ boolean NOT NULL DEFAULT true,
+  de_la date NOT NULL,
+  pana_la date,
+  motiv text NOT NULL DEFAULT '',
+  creat_de uuid NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now(),
+  retras_de uuid,
+  retras_la timestamptz,
+  retras_motiv text,
+  CONSTRAINT ctc_responsabili_activ_ck CHECK (activ = (pana_la IS NULL) AND activ = (retras_la IS NULL) AND activ = (retras_de IS NULL) AND activ = (retras_motiv IS NULL)),
+  CONSTRAINT ctc_responsabili_perioada_ck CHECK (pana_la IS NULL OR pana_la >= de_la),
+  CONSTRAINT ctc_responsabili_motiv_ck CHECK (length(motiv) <= 500 AND (retras_motiv IS NULL OR (retras_motiv ~ '[^[:space:]]' AND length(retras_motiv) <= 500)))
+);
+CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili (employee_id) WHERE activ;
+ALTER TABLE public.ctc_responsabili ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.ctc_responsabili FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON SEQUENCE public.ctc_responsabili_id_seq FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON public.ctc_responsabili TO authenticated, service_role;
+-- citire pentru orice cont logat (rubrica e vizibilă celor cu acces CTC; numele vin din employees, pe care ecranele le citesc deja); NICIO politică
+-- de INSERT / UPDATE / DELETE: scrierea trece doar prin RPC-urile DEFINER de mai jos (un INSERT / UPDATE / DELETE direct = 42501)
+CREATE POLICY ctc_responsabili_citire ON public.ctc_responsabili FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);
+
+-- adăugarea (DOAR owner-ul): angajat existent; de_la implicit ziua de business, la cel mult un an de azi; motiv ≤ 500 (opțional);
+-- un rând activ pe angajat = indexul unic (ON CONFLICT DO NOTHING RETURNING → NULL = refuz 23505, nimic scris; L01 / L04 / L16)
+CREATE FUNCTION public.fn_ctc_responsabil_adauga(p_employee integer, p_de_la date, p_motiv text) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_id bigint; v_azi date := public._hr_azi(); v_de_la date;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'ctc: neautentificat' USING ERRCODE = '42501'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner IS TRUE) THEN
+    RAISE EXCEPTION 'ctc: doar owner-ul schimba rubrica responsabililor CTC' USING ERRCODE = '42501';
+  END IF;
+  IF p_employee IS NULL OR NOT EXISTS (SELECT 1 FROM public.employees e WHERE e.id = p_employee) THEN
+    RAISE EXCEPTION 'ctc: angajat inexistent' USING ERRCODE = '22023';
+  END IF;
+  v_de_la := coalesce(p_de_la, v_azi);
+  IF v_de_la < v_azi - 366 OR v_de_la > v_azi + 366 THEN RAISE EXCEPTION 'ctc: data de inceput e la mai mult de un an de azi' USING ERRCODE = '22023'; END IF;
+  IF length(p_motiv) > 500 THEN RAISE EXCEPTION 'ctc: motivul are peste 500 de caractere' USING ERRCODE = '22023'; END IF;
+  INSERT INTO public.ctc_responsabili (employee_id, de_la, motiv, creat_de) VALUES (p_employee, v_de_la, btrim(coalesce(p_motiv, '')), auth.uid())
+  ON CONFLICT (employee_id) WHERE activ DO NOTHING RETURNING id INTO v_id;
+  IF v_id IS NULL THEN RAISE EXCEPTION 'ctc: responsabil_deja_activ' USING ERRCODE = '23505'; END IF;
+  RETURN v_id;
+END $f$;
+
+-- retragerea (DOAR owner-ul): rândul FOR UPDATE înaintea verificării stării (L01); motiv obligatoriu; deja retras = 55000; dreptul se pierde imediat
+-- (activ = false); pana_la = ziua retragerii (sau de_la, dacă rândul nu intrase încă în vigoare — CHECK-ul perioadei)
+CREATE FUNCTION public.fn_ctc_responsabil_retrage(p_id bigint, p_motiv text) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE r public.ctc_responsabili%ROWTYPE;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'ctc: neautentificat' USING ERRCODE = '42501'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner IS TRUE) THEN
+    RAISE EXCEPTION 'ctc: doar owner-ul schimba rubrica responsabililor CTC' USING ERRCODE = '42501';
+  END IF;
+  IF p_motiv IS NULL OR p_motiv !~ '[^[:space:]]' OR length(p_motiv) > 500 THEN
+    RAISE EXCEPTION 'ctc: motivul retragerii e obligatoriu (cel mult 500 de caractere)' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO r FROM public.ctc_responsabili WHERE id = p_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ctc: rand inexistent in rubrica' USING ERRCODE = '22023'; END IF;
+  IF NOT r.activ THEN RAISE EXCEPTION 'ctc: responsabilul e deja retras' USING ERRCODE = '55000'; END IF;
+  UPDATE public.ctc_responsabili
+     SET activ = false, pana_la = greatest(public._hr_azi(), de_la), retras_de = auth.uid(), retras_la = now(), retras_motiv = btrim(p_motiv)
+   WHERE id = r.id;
+  RETURN r.id;
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text) FROM PUBLIC, anon, service_role;
+REVOKE ALL ON FUNCTION public.fn_ctc_responsabil_retrage(bigint, text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_responsabil_retrage(bigint, text) TO authenticated;
+
+-- ─────────── 2. dreptul buletinelor (O SINGURĂ definiție, S0-4) ───────────
+-- owner / MP (fn_sud_drept 'scriere', neschimbat) SAU responsabilul CTC al firmei: are citirea proiectului (fn_sud_drept 'citire') ȘI un rând ACTIV
+-- în rubrică, intrat în vigoare (de_la ≤ ziua de business). Retras, cu efect viitor, cont fără fișă, fără modul / proiect nepermis = fals;
+-- auth.uid() NULL / proiect NULL = fals (niciodată NULL).
+CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+  SELECT coalesce(public.fn_sud_drept(p_proiect, 'scriere')
+    OR (public.fn_sud_drept(p_proiect, 'citire')
+        AND EXISTS (SELECT 1 FROM public.profiles p JOIN public.ctc_responsabili r ON r.employee_id::bigint = p.employee_id::bigint
+                     WHERE p.id = auth.uid() AND p.employee_id IS NOT NULL
+                       AND r.activ AND r.de_la <= public._hr_azi())), false)
+$f$;
+REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_sud_drept_buletine(bigint) TO authenticated;
+-- PARITATE_20270121A_SFARSIT

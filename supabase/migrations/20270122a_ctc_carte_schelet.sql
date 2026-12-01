@@ -57,13 +57,18 @@
 --   citit în gardă (fără FK, fără trigger, fără drept nou); nicio funcție nouă nu are SQL dinamic.
 -- Ordinea livrării: (1) această migrare, (2) merge PR-ului de ecran (CTC → „🧱 Schelet carte”). Ecranul înaintea BD-ului arată „încă neactiv”
 --   (42P01 / PGRST202), fără scrieri. Revenire: supabase/revenire/20270122a_ctc_carte_schelet_ROLLBACK.sql (refuză cu date de proiect în tabelele noi).
--- Versiunea: 20270122a (renumerotată din 20270121a, 01.12.2026: 20270121a e felia S2b, izometrie_ndt_drept_ctc, care se aplică ÎNAINTE). Nu depinde
---   de ea și nu atinge nimic din ce schimbă ea (fn_sud_*, politicile storage sud_ndt_*, comentariile-ștampilă ale celor 5 fn_izo_porti_*_definitii):
---   precondițiile de aici privesc doar ctc_carti (20260930h), executie_tronsoane / executie_proiecte / profiles / user_module_access (citite) și
---   fn_ctc_autorizatii_drept (20261222b, paritatea dreptului). Amprenta globală L15 v2 „înainte” se citește pe starea DE DUPĂ 20270121a (la livrare,
---   runnerul o citește în aceeași tranzacție; o amprentă citită înaintea lui S2b nu se refolosește).
+-- Versiunea: 20270122a (renumerotată din 20270121a, 01.12.2026: 20270121a e felia S2b, izometrie_ndt_drept_ctc, APLICATĂ pe producție pe 01.12.2026).
+--   S0a vine DUPĂ S2b și o CERE în $pre$ (rubrica ctc_responsabili + fn_ctc_responsabil_adauga / _retrage + fn_sud_drept_buletine, cu amprentele
+--   corpurilor din postcondiția 20270121a). Nu atinge nimic din ce a schimbat S2b (fn_sud_*, politicile storage sud_ndt_*, comentariile-ștampilă ale
+--   celor 5 fn_izo_porti_*_definitii, rubrica și rândurile ei). Funcțiile fn_ctc_ STRĂINE (existente, neatinse) sunt EXACT 7, după nume: autorizațiile
+--   (fn_ctc_autorizatii_drept / _sudori / _ndt, fn_ctc_autorizatie_fisier / _ndt_fisier — 20261222b / 20270111a) și rubrica (fn_ctc_responsabil_adauga /
+--   _retrage — 20270121a); verificările de aici pe fn_ctc_% le exclud doar pe ele (lista v_straine), orice altă fn_ctc_% = refuz în $pre$.
+--   Amprenta globală L15 v2 „înainte” se citește pe starea DE DUPĂ 20270121a (runnerul o citește în aceeași tranzacție).
 DO $pre$
-DECLARE v_plafon text; r record; v_tip text;
+DECLARE v_plafon text; r record; v_tip text; v_necunoscute text;
+  -- funcțiile fn_ctc_ străine, EXACT după nume (aceeași listă în $post$ și în revenire)
+  v_straine constant text[] := ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
+                                     'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage'];
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270122a_ctc_carte_schelet:' || txid_current() THEN
@@ -111,6 +116,27 @@ BEGIN
                  OR p.proname LIKE 'fn\_ctc\_pccvi%' OR p.proname LIKE 'fn\_ctc\_confirmare%' OR p.proname LIKE 'fn\_ctc\_carti%'))
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_%') THEN
     RAISE EXCEPTION '20270122a: obiectele exista deja (reaplicare)';
+  END IF;
+  -- 20270121a (CTC S2b) aplicată ÎNAINTE, cu amprentele ei: rubrica (tabel cu RLS) + cele 3 funcții, corpurile = constantele postcondiției 20270121a
+  -- (md5 pe prosrc fără CR), limbajul, volatilitatea, DEFINER, calea, proprietarul postgres, EXECUTE doar pentru authenticated
+  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.ctc_responsabili') AND c.relkind = 'r' AND c.relrowsecurity)
+     OR EXISTS (SELECT 1 FROM (VALUES
+          ('public.fn_sud_drept_buletine(bigint)', '8c722a84c21eef3321683e8c42df2899', 'sql', 's'),
+          ('public.fn_ctc_responsabil_adauga(integer, date, text)', '404c499b3d3e0382ce23cde019f3d3af', 'plpgsql', 'v'),
+          ('public.fn_ctc_responsabil_retrage(bigint, text)', 'fb04c221d35d4fbb693c4022a12b293f', 'plpgsql', 'v')) a(semnatura, amprenta, limbaj, vol)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM a.limbaj
+           OR p.provolatile IS DISTINCT FROM a.vol OR p.prosecdef IS NOT TRUE
+           OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres'
+           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+           OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION '20270122a: 20270121a (CTC S2b: ctc_responsabili, fn_ctc_responsabil_*, fn_sud_drept_buletine) lipseste sau nu are amprentele livrate; S0a se aplica DUPA S2b; nimic schimbat';
+  END IF;
+  -- în afara obiectelor noi (refuzate mai sus), singurele fn_ctc_% sunt cele 7 străine, după nume (nu după prefix)
+  SELECT string_agg(p.proname::text, ', ' ORDER BY p.proname::text) INTO v_necunoscute FROM pg_proc p
+   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
+  IF v_necunoscute IS NOT NULL THEN
+    RAISE EXCEPTION '20270122a: functii fn_ctc_ straine necunoscute (lista exacta: autorizatiile 20261222b / 20270111a + rubrica 20270121a): %; nimic schimbat', v_necunoscute;
   END IF;
   -- coloanele citite de gărzi / RPC-uri / view, cu tipurile acceptate (tabelele vechi sunt create direct în producție: se verifică, nu se presupun)
   FOR r IN SELECT * FROM (VALUES
@@ -895,6 +921,9 @@ FROM pv, (VALUES
 -- ─── 13. Postcondiții ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$
 DECLARE r record; v_rau text; v_alt text; v_n integer;
+  -- funcțiile fn_ctc_ străine, EXACT după nume (aceeași listă ca în $pre$)
+  v_straine constant text[] := ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
+                                     'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage'];
 BEGIN
   -- tabelele noi: RLS activ, fără FORCE, proprietar postgres, drepturile EXACTE (authenticated doar SELECT; anon / service_role nimic)
   FOR r IN SELECT * FROM (VALUES ('ctc_profiluri'), ('ctc_profil_versiuni'), ('ctc_profil_pozitii'), ('ctc_carte_configuratii'), ('ctc_carte_unitati'),
@@ -967,16 +996,21 @@ BEGIN
    AND (p.proname LIKE 'fn\_ctc\_config%' OR p.proname LIKE 'fn\_ctc\_unitate%' OR p.proname LIKE 'fn\_ctc\_pccvi%' OR p.proname LIKE 'fn\_ctc\_confirmare%' OR p.proname LIKE 'fn\_ctc\_carti%'
         OR p.proname IN ('fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_numerotare_valida', 'fn_ctc_volume_valide', 'fn_ctc_segmente_valide', 'fn_ctc_refuz_stergere'));
   IF v_n <> 21 THEN RAISE EXCEPTION '20270122a: postconditie: % functii fn_ctc_ noi (asteptat 21)', v_n; END IF;
-  -- funcțiile noi cheamă (în afara pg_catalog) DOAR auth.uid() și funcții de aici; nimic dinamic
+  -- în afara celor 7 străine (după nume), fn_ctc_% = EXACT cele 21 de aici
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine)) <> 21 THEN
+    RAISE EXCEPTION '20270122a: postconditie: alte functii fn_ctc_ decat cele 21 noi si cele 7 straine';
+  END IF;
+  -- funcțiile noi cheamă (în afara pg_catalog) DOAR auth.uid() și funcții de aici; nimic dinamic. Cele 7 străine (autorizațiile, rubrica S2b, care
+  -- cheamă _hr_azi()) nu sunt nici apelanți verificați aici, nici „funcții proprii” permise apelanților — lista exactă v_straine, nu un prefix.
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
     FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
     JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
-   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname NOT IN ('fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt', 'fn_ctc_autorizatie_ndt_fisier')
+   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine)
      AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
      AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()')
-     AND NOT (p2.pronamespace = 'public'::regnamespace AND p2.proname LIKE 'fn\_ctc\_%' AND p2.proname NOT LIKE 'fn\_ctc\_autoriza%');
+     AND NOT (p2.pronamespace = 'public'::regnamespace AND p2.proname LIKE 'fn\_ctc\_%' AND p2.proname <> ALL (v_straine));
   IF v_alt IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname NOT LIKE 'fn\_ctc\_autoriza%'
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine)
                   AND regexp_replace(p.prosrc, '''execute''', '', 'gi') ~* '[[:<:]]execute[[:>:]]') THEN
     RAISE EXCEPTION '20270122a: postconditie: functiile noi cheama in afara auth.uid() si a functiilor proprii: %', coalesce(v_alt, 'cod dinamic');
   END IF;

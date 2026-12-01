@@ -3,7 +3,9 @@
 --   tabel existent), cele 7 tabele ctc_profiluri / ctc_profil_versiuni / ctc_profil_pozitii / ctc_carte_configuratii / ctc_carte_unitati /
 --   ctc_pccvi_randuri / ctc_pccvi_confirmari (cu politicile, trigger-ele, indexurile și secvențele lor), cele 21 de funcții fn_ctc_* ale scheletului.
 --   NU atinge coloanele / politicile / drepturile ctc_carti și nici ctc_templates / ctc_template_pozitii / ctc_documente_carte (20260930h),
---   fn_ctc_autorizatii_* (20261222b / 20270111a).
+--   fn_ctc_autorizatii_* (20261222b / 20270111a), nici felia S2b (20270121a, aplicată înainte: rubrica ctc_responsabili cu rândurile ei,
+--   fn_ctc_responsabil_adauga / _retrage, fn_sud_drept_buletine). Funcțiile „proprii” = EXACT cele 21 de nume ale migrării (v_proprii); funcțiile
+--   fn_ctc_ străine = EXACT cele 7 de nume (v_straine: autorizațiile + rubrica), nu un prefix; ele rămân și se verifică la final.
 -- Refuz pe date (L14): orice rând în ctc_carte_configuratii / ctc_carte_unitati / ctc_pccvi_randuri / ctc_pccvi_confirmari (date de proiect
 --   scrise din ecran) = refuz, nimic schimbat; golirea lor e o decizie separată a owner-ului. Seed-ul profilului (ctc_profiluri /
 --   ctc_profil_versiuni / ctc_profil_pozitii) e al migrării și se șterge cu ea DOAR dacă e EXACT cel livrat (amprenta SEED_MD5): o versiune / poziție
@@ -54,6 +56,12 @@ LOCK TABLE public.ctc_profiluri, public.ctc_profil_versiuni, public.ctc_profil_p
 
 DO $stare$
 DECLARE v_rau text; v_date bigint; r record; v_are jsonb;
+  -- funcțiile migrării, EXACT după nume (dependențele dintre ele sunt permise; orice altă funcție, inclusiv o fn_ctc_ străină, nu)
+  v_proprii constant text[] := ARRAY['fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_ctc_config_valori', 'fn_ctc_pccvi_tipuri',
+                                     'fn_ctc_numerotare_valida', 'fn_ctc_volume_valide', 'fn_ctc_segmente_valide', 'fn_ctc_config_setari_valide',
+                                     'fn_ctc_unitate_garda', 'fn_ctc_pccvi_garda', 'fn_ctc_config_garda', 'fn_ctc_confirmare_garda', 'fn_ctc_carti_proiect_inghetat',
+                                     'fn_ctc_refuz_stergere', 'fn_ctc_config_noua', 'fn_ctc_unitate_adauga', 'fn_ctc_unitate_retrage', 'fn_ctc_pccvi_rand_salveaza',
+                                     'fn_ctc_pccvi_amprenta', 'fn_ctc_pccvi_confirma'];
 BEGIN
   -- date de proiect (L14): revenirea nu le pierde în tăcere
   SELECT (SELECT count(*) FROM public.ctc_carte_configuratii) + (SELECT count(*) FROM public.ctc_carte_unitati)
@@ -187,10 +195,10 @@ BEGIN
                             to_regclass('public.ctc_profiluri'), to_regclass('public.ctc_profil_versiuni'), to_regclass('public.ctc_profil_pozitii'), to_regclass('public.ctc_carte_configuratii'),
                             to_regclass('public.ctc_carte_unitati'), to_regclass('public.ctc_pccvi_randuri'), to_regclass('public.ctc_pccvi_confirmari'))))
                  AND NOT (d.classid = 'pg_rewrite'::regclass AND d.objid IN (SELECT rw.oid FROM pg_rewrite rw WHERE rw.ev_class = to_regclass('public.v_ctc_carte_schelet')))
-                 AND NOT (d.classid = 'pg_proc'::regclass AND d.objid IN (SELECT p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%')))
+                 AND NOT (d.classid = 'pg_proc'::regclass AND d.objid IN (SELECT p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_proprii))))
        OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast_)?temp_'
-                     AND NOT (n.nspname = 'public' AND p.proname LIKE 'fn\_ctc\_%')
+                     AND NOT (n.nspname = 'public' AND p.proname = ANY (v_proprii))
                      AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN
       RAISE EXCEPTION '20270122a revenire: alte obiecte depind de functia %', r.nume;
     END IF;
@@ -232,13 +240,21 @@ DROP FUNCTION public.fn_ctc_drept(boolean);
 
 DO $post$
 DECLARE v_rau text;
+  -- funcțiile fn_ctc_ străine, EXACT după nume (aceeași listă ca în migrare): rămân
+  v_straine constant text[] := ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
+                                     'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage'];
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
               AND (c.relname LIKE 'ctc\_profil%' OR c.relname LIKE 'ctc\_carte\_%' OR c.relname LIKE 'ctc\_pccvi%' OR c.relname = 'v_ctc_carte_schelet'))
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname NOT LIKE 'fn\_ctc\_autoriza%')
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine))
      OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname LIKE 'ctc\_profil%' OR p.polname LIKE 'ctc\_carte\_%' OR p.polname LIKE 'ctc\_pccvi%')
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_%') THEN
     RAISE EXCEPTION '20270122a revenire post: au ramas obiecte';
+  END IF;
+  -- felia S2b (20270121a) e încă acolo: rubrica și cele 3 funcții ale ei (revenirea nu le atinge)
+  IF to_regclass('public.ctc_responsabili') IS NULL OR to_regprocedure('public.fn_ctc_responsabil_adauga(integer, date, text)') IS NULL
+     OR to_regprocedure('public.fn_ctc_responsabil_retrage(bigint, text)') IS NULL OR to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NULL THEN
+    RAISE EXCEPTION '20270122a revenire post: obiectele 20270121a (S2b) lipsesc';
   END IF;
   -- tabelele vechi CTC și fn_ctc_autorizatii_* neatinse: ctc_carti există, cu trigger-ul lui
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_carti'::regclass AND NOT tgisinternal;

@@ -33,6 +33,18 @@ const DRY = citeste(F_DRY), SCHELET = citeste(F_SCHELET)
 let MIG = citeste(F_MIG), REV = citeste(F_REV)
 const F_CONC = `supabase/tests/${NUME}_concurenta.sh`, CONC = citeste(F_CONC)
 const M0930 = citeste('supabase/migrations/20260930h_ctc_carti_tehnice_f1.sql'), M22B = citeste('supabase/migrations/20261222b_ctc_autorizatii_citire.sql')
+// felia S2b (20270121a), APLICATĂ pe producție înaintea S0a (01.12.2026): scheletul o conține verbatim (§1–2); S0a o cere și o exclude EXACT, după nume
+const M21A = citeste('supabase/migrations/20270121a_izometrie_ndt_drept_ctc.sql')
+// funcțiile fn_ctc_ străine, EXACT după nume (aceeași listă ca v_straine din migrare / revenire)
+const STRAINE = ['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
+  'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage']
+const STRAINE_SQL = `ARRAY[${STRAINE.map(n => `'${n}'`).join(', ')}]`
+// versiunea 20270122a dinaintea alinierii la S2b (head r5 al PR-BD #1242): pe producția de azi pică în $post$ (fn_ctc_responsabil_* cheamă _hr_azi())
+const HEAD_VECHI = '24b0305375e105286a9b914c50d5d7e1240743bc'
+const dinGit = rel => execFileSync('git', ['-C', ROOT, 'show', `${HEAD_VECHI}:${rel}`], { encoding: 'utf8', maxBuffer: 1 << 26 }).replace(/\r/g, '')
+// scoaterea feliei S2b dintr-o bază (pentru „S2b lipsă”): funcțiile, apoi rubrica
+const SCOATE_S2B = `DROP FUNCTION public.fn_sud_drept_buletine(bigint); DROP FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text);
+  DROP FUNCTION public.fn_ctc_responsabil_retrage(bigint, text); DROP TABLE public.ctc_responsabili;`
 
 let esec = 0
 const ok = (cond, msg) => { if (cond) console.log('  OK  ' + msg); else { esec++; console.log('  NU  ' + msg) } }
@@ -73,7 +85,18 @@ INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES 
   ('${U.ADMIN}', 'ctc', 'admin'), ('${U.SUB}', 'ctc.carti', 'editor'), ('${U.CTCX}', 'ctcx', 'admin'), ('${U.NIMIC}', 'executie', 'admin');
 INSERT INTO public.executie_proiecte (nume, beneficiar) VALUES ('Proiect A', 'Transgaz'), ('Proiect B', 'Transgaz');
 INSERT INTO public.executie_tronsoane (proiect_id, cod, km_start_m, km_end_m) VALUES (1, 'T1', 0, 12500), (1, 'T2', 12500, 20000), (2, 'T9', 0, 1000);
-INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (1, 'Cartea A'), (2, 'Cartea B');`
+INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (1, 'Cartea A'), (2, 'Cartea B');
+-- rubrica S2b nu e goală (ca pe producție: 2 rânduri reale, aici sintetice): S0a și revenirea ei nu le ating
+INSERT INTO public.employees (name) VALUES ('RESPONSABIL A'), ('RESPONSABIL B');
+INSERT INTO public.ctc_responsabili (employee_id, de_la, motiv, creat_de) VALUES (1, DATE '2026-12-01', 'rubrica', '${U.OWNER}'), (2, DATE '2026-12-01', '', '${U.OWNER}');`
+// amprenta feliei S2b în bază: corpurile + drepturile celor 3 funcții, forma și rândurile rubricii (S0a și revenirea ei nu o schimbă)
+const amprentaS2b = async db => (await db.query(`SELECT
+    (SELECT string_agg(p.oid::regprocedure::text || '=' || md5(replace(p.prosrc, chr(13), '')) || ':' || coalesce(p.proacl::text, '-'), '; ' ORDER BY p.oid::regprocedure::text)
+       FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_sud_drept_buletine', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage')) AS functii,
+    (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attnum) FROM pg_attribute a
+       WHERE a.attrelid = 'public.ctc_responsabili'::regclass AND a.attnum > 0 AND NOT a.attisdropped) AS coloane,
+    (SELECT md5(jsonb_agg(to_jsonb(r) ORDER BY r.id)::text) FROM public.ctc_responsabili r) AS randuri,
+    (SELECT count(*)::int FROM public.ctc_responsabili) AS n`)).rows[0]
 
 async function livreazaSimplu(db, nume, text, plafon) {
   await db.exec(`SET transaction_timeout = ${plafon}`)
@@ -82,10 +105,12 @@ async function livreazaSimplu(db, nume, text, plafon) {
       SELECT set_config('gazpet.plafon_tranzactie', '${plafon}:' || txid_current(), true);\n${text}\nCOMMIT;`)
   } catch (e) { try { await db.exec('ROLLBACK') } catch { /* închisă */ } throw e } finally { await db.exec('RESET transaction_timeout') }
 }
-async function bazaNoua({ date = true } = {}) {
+// s2b: false = baza de dinaintea lui 20270121a (felia S2b scoasă după fixturi)
+async function bazaNoua({ date = true, s2b = true } = {}) {
   const db = await PGlite.create()
   await db.exec(SCHELET)
   if (date) await db.exec(DATE)
+  if (!s2b) await db.exec(SCOATE_S2B)
   return db
 }
 // Livrarea migrării ca runnerul (tiparul 20270111a): plafonul de sesiune ÎNAINTE de BEGIN, marcajele prologului, pasul „înainte” REAL
@@ -114,7 +139,8 @@ const revino = (db, text = REV, o = {}) => livreaza(db, text, { nume: NUME_REV, 
 const stare = async db => (await db.query(`SELECT
     (SELECT string_agg(relname::text, ',' ORDER BY relname::text) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'v')
        AND (relname LIKE 'ctc\\_profil%' OR relname LIKE 'ctc\\_carte\\_%' OR relname LIKE 'ctc\\_pccvi%' OR relname = 'v_ctc_carte_schelet')) AS relatii,
-    (SELECT string_agg(proname::text, ',' ORDER BY proname::text) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%' AND proname NOT LIKE 'fn\\_ctc\\_autoriza%') AS functii,
+    (SELECT string_agg(proname::text, ',' ORDER BY proname::text) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%' AND proname <> ALL (${STRAINE_SQL})) AS functii,
+    (SELECT string_agg(proname::text, ',' ORDER BY proname::text) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = ANY (${STRAINE_SQL})) AS straine,
     (SELECT string_agg(tgname::text, ',' ORDER BY tgname::text) FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'trg\\_ctc\\_%') AS triggere,
     (SELECT count(*)::int FROM pg_policy WHERE polname LIKE 'ctc\\_profil%' OR polname LIKE 'ctc\\_carte\\_%' OR polname LIKE 'ctc\\_pccvi%') AS politici,
     (SELECT count(*)::int FROM public.ctc_carti) AS carti,
@@ -188,6 +214,22 @@ console.log('1. scheletul = blocurile verbatim; detaliul funcțiilor din revenir
   const f22 = M22B.slice(M22B.indexOf('CREATE FUNCTION public.fn_ctc_autorizatii_drept()'), M22B.indexOf('COMMENT ON FUNCTION public.fn_ctc_autorizatii_drept()'))
   const t1 = SCHELET.indexOf('-- PARITATE_20261222B_INCEPUT\n') + '-- PARITATE_20261222B_INCEPUT\n'.length, t2 = SCHELET.indexOf('\n-- PARITATE_20261222B_SFARSIT')
   ok(SCHELET.slice(t1, t2).trimEnd() === f22.trimEnd(), 'scheletul reproduce verbatim predicatul 20261222b (corp + REVOKE)')
+  // 20270121a §1–2 (rubrica + RPC-urile + fn_sud_drept_buletine), textual identic, exact o dată în migrare
+  const ma = M21A.indexOf('-- ─────────── 1. rubrica „Responsabili CTC”'), mb = M21A.indexOf('-- ─────────── 3. încărcarea')
+  const u1 = SCHELET.indexOf('-- PARITATE_20270121A_INCEPUT\n') + '-- PARITATE_20270121A_INCEPUT\n'.length, u2 = SCHELET.indexOf('\n-- PARITATE_20270121A_SFARSIT')
+  ok(ma > 0 && mb > ma && M21A.split('-- ─────────── 1. rubrica „Responsabili CTC”').length === 2 && u2 > u1 && SCHELET.slice(u1, u2).trimEnd() === M21A.slice(ma, mb).trimEnd(),
+    'scheletul reproduce verbatim 20270121a §1–2 (S2b: rubrica ctc_responsabili, fn_ctc_responsabil_adauga / _retrage, fn_sud_drept_buletine)')
+  // amprentele S2b cerute de $pre$ = constantele postcondiției 20270121a (aceleași md5 pe corpuri)
+  const ampS2b = [...MIG.matchAll(/\('public\.(fn_sud_drept_buletine|fn_ctc_responsabil_adauga|fn_ctc_responsabil_retrage)\(([^)]*)\)', '([0-9a-f]{32})'/g)].map(m => `${m[1]}(${m[2]})=${m[3]}`)
+  const ampPost21 = [...M21A.matchAll(/\('public\.(fn_sud_drept_buletine|fn_ctc_responsabil_adauga|fn_ctc_responsabil_retrage)\(([^)]*)\)', '([0-9a-f]{32})'/g)].map(m => `${m[1]}(${m[2]})=${m[3]}`)
+  ok(ampS2b.length === 3 && ampPost21.length === 3 && JSON.stringify(ampS2b) === JSON.stringify(ampPost21),
+    `$pre$ cere amprentele S2b = constantele postcondiției 20270121a: ${ampS2b.map(x => x.slice(0, 40)).join(' | ')}`)
+  // lista exactă a funcțiilor străine: aceeași în $pre$ / $post$ ale migrării și în $post$ al revenirii; cea din $stare$ a revenirii = cele 21 proprii
+  const listaIn = (t, nume) => [...t.matchAll(new RegExp(`${nume} constant text\\[\\] := ARRAY\\[([^\\]]*)\\]`, 'g'))].map(m => m[1].replace(/\s+/g, ' ').trim())
+  const asteptStr = STRAINE.map(n => `'${n}'`).join(', ')
+  ok(listaIn(MIG, 'v_straine').length === 2 && listaIn(MIG, 'v_straine').every(x => x === asteptStr) && listaIn(REV, 'v_straine').length === 1 && listaIn(REV, 'v_straine')[0] === asteptStr,
+    'lista v_straine (7 nume exacte) e identică în migrare ($pre$, $post$) și în revenire ($post$)')
+  ok(!/NOT LIKE 'fn\\\\_ctc\\\\_autoriza%'/.test(MIG + REV) && !/autoriza%/.test(MIG + REV), 'niciun filtru pe prefix „fn_ctc_autoriza%” rămas în migrare / revenire')
   // detaliul funcțiilor: calculat din baza aplicată, comparat cu blocul DETALII din revenire
   const db = await bazaNoua()
   // fără postcondiții: constantele (amprenta seed-ului) se calculează de aici și se compară / scriu mai jos; aplicarea reală e în secțiunea 2
@@ -199,9 +241,12 @@ console.log('1. scheletul = blocurile verbatim; detaliul funcțiilor din revenir
       'acl', coalesce((SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
                  || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a), '(niciun drept)'),
       'corp_md5', md5(replace(p.prosrc, chr(13), ''))) AS d
-    FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\\_ctc\\_%' AND p.proname NOT LIKE 'fn\\_ctc\\_autoriza%'
+    FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\\_ctc\\_%' AND p.proname <> ALL (${STRAINE_SQL})
     ORDER BY p.oid`)).rows
   ok(det.length === 21, `21 de funcții noi în bază (${det.length})`)
+  const proprii = (listaIn(REV, 'v_proprii')[0] || '').split(',').map(x => x.trim().replace(/'/g, '')).sort()
+  ok(listaIn(REV, 'v_proprii').length === 1 && JSON.stringify(proprii) === JSON.stringify(det.map(r => r.nume).sort()),
+    `revenirea: v_proprii = EXACT numele celor 21 de funcții create de migrare (${proprii.length})`)
   // amprenta seed-ului (profil + versiune + poziții): aceeași constantă în postcondiția migrării și în refuzul revenirii (--scrie-detalii o rescrie)
   const seedMd5 = (await db.query(`SELECT md5(jsonb_agg(jsonb_build_array(p.cod, p.denumire, p.activ, v.versiune, v.stare, v.sursa, z.cod, z.ordine, z.volum, z.partea, z.denumire, z.cod_formular,
       z.granularitate, z.tip, z.obligativitate, z.conditie, z.pccvi_tip_cerinta, z.ordonare, z.roluri_semnatari, z.observatii) ORDER BY p.cod COLLATE "C", v.versiune, z.ordine)::text) AS m
@@ -223,9 +268,93 @@ console.log('1. scheletul = blocurile verbatim; detaliul funcțiilor din revenir
   ok(ia > A.length && ib > ia && blocActual() === asteptat, 'blocul DETALII din revenire = detaliul calculat al celor 21 de funcții (corp_md5, acl, proprietăți)')
   // proba de concurență din repo extrage EXACT secțiunea DDL (fără gărzile runnerului) și cere obiectele migrării
   ok(CONC.includes("inc, sf = '\\nEND $stare$;\\n', '\\n-- ─── 13. Postcondi'") && MIG.split('\nEND $stare$;\n').length === 2 && MIG.split('\n-- ─── 13. Postcondi').length === 2
-    && CONC.includes('CREATE TRIGGER trg_ctc_carti_proiect_inghetat') && CONC.includes("astept '7|21|11|60'"),
-  'proba de concurență (două sesiuni psql) folosește marcajele DDL ale migrării, exact o dată fiecare, și așteaptă 7 tabele / 21 funcții / 11 trigger-e / 60 poziții')
+    && CONC.includes('CREATE TRIGGER trg_ctc_carti_proiect_inghetat') && CONC.includes("astept '7|21|11|60'") && CONC.includes(`p.proname <> ALL (${STRAINE_SQL})`) && !CONC.includes('autoriza%'),
+  'proba de concurență (două sesiuni psql) folosește marcajele DDL ale migrării, exact o dată fiecare, și așteaptă 7 tabele / 21 funcții (fără cele 7 străine, după nume) / 11 trigger-e / 60 poziții')
   await db.close()
+}
+
+console.log('1b. după S2b (20270121a aplicată, ca pe producția de azi): versiunea veche pică, versiunea nouă cere S2b și o lasă neatinsă')
+{
+  // (a) migrarea VECHE (head r5, 24b03053) pe baza cu S2b: RAISE în $post$ — fn_ctc_responsabil_* (fn_ctc_%, nu „autoriza%”) cheamă _hr_azi()
+  const MIG_VECHE = dinGit(F_MIG), REV_VECHE = dinGit(F_REV)
+  ok(MIG_VECHE !== MIG && MIG_VECHE.includes("p.proname NOT LIKE 'fn\\_ctc\\_autoriza%'"), `migrarea veche citită din ${HEAD_VECHI.slice(0, 8)} (filtrul pe prefix „fn_ctc_autoriza%”)`)
+  {
+    const db = await bazaNoua()
+    const s = await stare(db), a2b = await amprentaS2b(db)
+    const r = await livreaza(db, MIG_VECHE)
+    ok(!r.ok && /20270122a: postconditie: functiile noi cheama in afara auth\.uid\(\) si a functiilor proprii: (public\.)?_hr_azi\(\)/.test(r.eroare)
+      && JSON.stringify(await stare(db)) === JSON.stringify(s) && JSON.stringify(await amprentaS2b(db)) === JSON.stringify(a2b),
+    'REPRODUS: migrarea veche pe baza cu S2b = RAISE în $post$ (_hr_azi chemată de fn_ctc_responsabil_*), nimic schimbat: ' + (r.eroare || 'APLICAT').slice(0, 130))
+    // martorul: aceeași migrare veche pe baza FĂRĂ S2b se aplica (eroarea vine din S2b, nu din altceva)
+    const f = await bazaNoua({ s2b: false })
+    const rf = await livreaza(f, MIG_VECHE)
+    ok(rf.ok, 'martor: migrarea veche pe baza fără S2b se aplică' + (rf.ok ? '' : ': ' + rf.eroare))
+    await f.close(); await db.close()
+  }
+  // (b) migrarea NOUĂ pe baza fără S2b = refuz în $pre$ (S0a vine DUPĂ S2b), nimic schimbat
+  {
+    const db = await bazaNoua({ s2b: false })
+    const s = await stare(db)
+    const r = await livreaza(db, MIG)
+    ok(!r.ok && /20270121a \(CTC S2b: .*\) lipseste sau nu are amprentele livrate/.test(r.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s),
+      'migrarea nouă fără S2b = refuz în $pre$, nimic schimbat: ' + (r.eroare || 'APLICAT').slice(0, 120))
+    await db.close()
+  }
+  // (c) amprentele S2b verificate câmp cu câmp: corp schimbat / EXECUTE pentru anon / rubrica fără RLS = refuz
+  for (const [eticheta, pregatire] of [
+    ['corpul fn_ctc_responsabil_retrage schimbat', M21A.slice(M21A.indexOf('CREATE FUNCTION public.fn_ctc_responsabil_retrage('), M21A.indexOf('REVOKE ALL ON FUNCTION public.fn_ctc_responsabil_adauga('))
+      .replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("RAISE EXCEPTION 'ctc: responsabilul e deja retras'", "RAISE EXCEPTION 'ctc: deja retras'")],
+    ['fn_sud_drept_buletine cu EXECUTE pentru anon', 'GRANT EXECUTE ON FUNCTION public.fn_sud_drept_buletine(bigint) TO anon'],
+    ['fn_ctc_responsabil_adauga SECURITY INVOKER', 'ALTER FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text) SECURITY INVOKER'],
+    ['rubrica fără RLS', 'ALTER TABLE public.ctc_responsabili DISABLE ROW LEVEL SECURITY'],
+  ]) {
+    const db = await bazaNoua()
+    await db.exec(pregatire)
+    const s = await stare(db)
+    const r = await livreaza(db, MIG)
+    ok(!r.ok && /20270121a \(CTC S2b/.test(r.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s), `S2b cu ${eticheta} = refuz în $pre$, nimic schimbat`)
+    await db.close()
+  }
+  // (d) excluderea e EXACTĂ (după nume): o fn_ctc_ necunoscută — chiar cu prefixul vechi „autoriza” sau „responsabil” — = refuz în $pre$
+  for (const fn of ['fn_ctc_autorizatii_zz', 'fn_ctc_responsabil_zz']) {
+    const db = await bazaNoua()
+    await db.exec(`CREATE FUNCTION public.${fn}() RETURNS boolean LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$ SELECT public._hr_azi() IS NOT NULL $f$`)
+    const s = await stare(db)
+    const r = await livreaza(db, MIG)
+    ok(!r.ok && new RegExp(`functii fn_ctc_ straine necunoscute .*: ${fn}; nimic schimbat`).test(r.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s),
+      `${fn} (în afara listei exacte) = refuz în $pre$, nimic schimbat: ` + (r.eroare || 'APLICAT').slice(0, 110))
+    await db.close()
+  }
+  // (e) aplicare → revenirea VECHE pică în $post$ (fn_ctc_responsabil_* „au rămas”) → revenirea nouă trece; S2b (corpuri, drepturi, rânduri) neatinsă
+  {
+    const db = await bazaNoua()
+    const a2b = await amprentaS2b(db)
+    ok(a2b.n === 2 && a2b.functii.split('; ').length === 3, `baza are S2b cu 2 rânduri în rubrică (${a2b.n}) și 3 funcții`)
+    const a = await livreaza(db, MIG)
+    ok(a.ok && JSON.stringify(await amprentaS2b(db)) === JSON.stringify(a2b), 'migrarea nouă se aplică peste S2b; rubrica (forma, rândurile) și cele 3 funcții neschimbate' + (a.ok ? '' : ': ' + a.eroare))
+    const s = await stare(db)
+    const rv = await revino(db, REV_VECHE)
+    ok(!rv.ok && /20270122a revenire post: au ramas obiecte/.test(rv.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s),
+      'REPRODUS: revenirea veche după S2b = RAISE în $post$ („au ramas obiecte”: fn_ctc_responsabil_*), nimic schimbat: ' + (rv.eroare || 'APLICAT').slice(0, 100))
+    const v = await revino(db)
+    ok(v.ok && eVeche(await stare(db)) && JSON.stringify(await amprentaS2b(db)) === JSON.stringify(a2b),
+      'revenirea nouă: S0a scoasă, S2b (corpuri, drepturi, cele 2 rânduri) neatinsă' + (v.ok ? '' : ': ' + v.eroare))
+    const a2 = await livreaza(db, MIG)
+    ok(a2.ok && JSON.stringify(await amprentaS2b(db)) === JSON.stringify(a2b), 're-aplicarea după revenire, S2b neatinsă' + (a2.ok ? '' : ': ' + a2.eroare))
+    await db.close()
+  }
+  // (f) revenirea refuză dacă o funcție STRĂINĂ (aici una a rubricii) depinde textual de o funcție a scheletului (lista exactă v_proprii, nu prefixul fn_ctc_)
+  {
+    const db = await bazaNoua()
+    await livreaza(db, MIG)
+    await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_responsabil_retrage(p_id bigint, p_motiv text) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN IF NOT public.fn_ctc_drept(true) THEN RETURN NULL; END IF; RETURN p_id; END $f$`)
+    const s = await stare(db)
+    const v = await revino(db)
+    ok(!v.ok && /alte obiecte depind de functia fn_ctc_drept/.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s),
+      'revenirea refuză când o funcție a rubricii cheamă fn_ctc_drept (v_proprii exact), nimic șters: ' + (v.eroare || 'APLICAT').slice(0, 100))
+    await db.close()
+  }
 }
 
 console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + paritatea dreptului')
@@ -525,6 +654,17 @@ const SCEN = {
   revTrigger: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_carte_unitati DISABLE TRIGGER trg_ctc_unitate_garda'); return revino(db, t) },
   revDep: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_foloseste() RETURNS boolean LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_drept(false) $f$;`); return revino(db, t) },
   revProfilV2: async (db, t) => { await livreaza(db, MIG); await db.exec(`INSERT INTO public.ctc_profil_versiuni (profil_id, versiune, stare, sursa) VALUES (1, 2, 'ciorna', 'v2')`); return revino(db, t) },
+  // S2b (20270121a)
+  faraS2b: async (db, t) => { await db.exec(SCOATE_S2B); return livreaza(db, t) },
+  strainNecunoscut: async (db, t) => { await db.exec(`CREATE FUNCTION public.fn_ctc_autorizatii_zz() RETURNS boolean LANGUAGE sql STABLE AS $f$ SELECT true $f$`); return livreaza(db, t) },
+  aplicaPesteS2b: (db, t) => livreaza(db, t),
+  revPesteS2b: async (db, t) => { await livreaza(db, MIG); return revino(db, t) },
+  revDepStraina: async (db, t) => {
+    await livreaza(db, MIG)
+    await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_responsabil_retrage(p_id bigint, p_motiv text) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN IF NOT public.fn_ctc_drept(true) THEN RETURN NULL; END IF; RETURN p_id; END $f$`)
+    return revino(db, t)
+  },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270122a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
@@ -541,6 +681,20 @@ for (const [nume, fisier, inl, scenariu] of [
   try { ro = await rezultat(SCEN[scenariu], orig); rm = await rezultat(SCEN[scenariu], aplica(orig, inl)) } catch (e) { ro = 'x'; rm = 'x'; console.log('     ' + e.message) }
   ok(ro !== rm && /^REFUZ/.test(ro), `${nume} prins: original «${ro.slice(0, 80)}» ≠ mutant «${rm.slice(0, 80)}»`)
 }
+console.log('   pe alinierea la S2b (20270121a): gărzile noi și excluderea EXACTĂ, după nume')
+for (const [nume, fisier, inl, scenariu, originalAplica] of [
+  ['P4 migrare: fără cererea S2b în $pre$', 'mig', [["    RAISE EXCEPTION '20270122a: 20270121a (CTC S2b: ctc_responsabili, fn_ctc_responsabil_*, fn_sud_drept_buletine) lipseste sau nu are amprentele livrate; S0a se aplica DUPA S2b; nimic schimbat';\n", '']], 'faraS2b', false],
+  ['P5 migrare: fără refuzul fn_ctc_ străine necunoscute', 'mig', [["  IF v_necunoscute IS NOT NULL THEN\n", '  IF false THEN\n']], 'strainNecunoscut', false],
+  ['P6 migrare: $post$ cu filtrul vechi pe prefix (apelanții)', 'mig', [["AND p.proname <> ALL (v_straine)\n     AND p2.pronamespace NOT IN", "AND p.proname NOT LIKE 'fn\\_ctc\\_autoriza%'\n     AND p2.pronamespace NOT IN"]], 'aplicaPesteS2b', true],
+  ['R6 revenire: $post$ cu filtrul vechi pe prefix', 'rev', [["AND p.proname LIKE 'fn\\_ctc\\_%' AND p.proname <> ALL (v_straine))", "AND p.proname LIKE 'fn\\_ctc\\_%' AND p.proname NOT LIKE 'fn\\_ctc\\_autoriza%')"]], 'revPesteS2b', true],
+  ['R7 revenire: dependențele textuale cu prefixul fn_ctc_ în loc de v_proprii', 'rev', [["                     AND NOT (n.nspname = 'public' AND p.proname = ANY (v_proprii))", "                     AND NOT (n.nspname = 'public' AND p.proname LIKE 'fn\\_ctc\\_%')"]], 'revDepStraina', false],
+]) {
+  const orig = fisier === 'mig' ? MIG : REV
+  let ro, rm
+  try { ro = await rezultat(SCEN[scenariu], orig); rm = await rezultat(SCEN[scenariu], aplica(orig, inl)) } catch (e) { ro = 'x'; rm = 'x'; console.log('     ' + e.message) }
+  ok(ro !== rm && (originalAplica ? /^APLICAT/.test(ro) && /^REFUZ/.test(rm) : /^REFUZ/.test(ro)), `${nume} prins: original «${ro.slice(0, 80)}» ≠ mutant «${rm.slice(0, 80)}»`)
+}
+// (garda „obiectele S2b încă acolo” din $post$ al revenirii nu are mutant comportamental: revenirea nu scoate nimic din S2b — plasă declarată)
 
 console.log(esec ? `\nEȘEC: ${esec} verificări picate` : '\nTOATE VERIFICĂRILE AU TRECUT')
 process.exit(esec ? 1 : 0)

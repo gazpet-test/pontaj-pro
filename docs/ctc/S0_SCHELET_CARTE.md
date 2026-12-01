@@ -11,9 +11,14 @@ comun + sursele extinse), proiectată aici, fără cod încă.
 | **S0a** (acest PR) | profilul cărții (versionat, seed Transgaz v1), configurația cărții pe proiect (versionată, valori enumerate), unitățile cărții cu tip, PCCVI structurat + confirmarea listei, view-ul de stare, ecranul minimal | `20270122a_ctc_carte_schelet` | fundația pe care se sprijină tot restul; fără scrieri pe tabelele existente |
 | **S0b** (următorul PR-BD) | registrul comun al documentelor emise (serii, numere, versiuni D13, anulări, bife pe rol D14; seriile S0-1 / S0-2), extinderea surselor din `ctc_documente_carte` (`izo-ndt`, probe, documentele generate) | `20270123a` (propus) | atinge un tabel existent (`ctc_documente_carte`: CHECK-urile `sursa` / `fisier_bucket` din 20260930h) și bucket-ul `izo-ndt` (porțile Izometrie, ritual propriu); registrul cere configurația activă din S0a (politica de numerotare pe tip de document) |
 
-Ordinea: 20270121a (S2b, dreptul CTC pe buletinele NDT, independentă) → 20270122a → merge PR-ecran S0a → 20270123a (S0b) → S9a → S6 → S4 (§4 din spec).
-Versiunea S0a a fost renumerotată din 20270121a în 20270122a (01.12.2026): 20270121a e a feliei S2b (`izometrie_ndt_drept_ctc`, PR #1241), aplicată înainte; S0a nu
-depinde de ea (atinge doar `fn_sud_*`, politicile storage `sud_ndt_*` și comentariile-ștampilă ale celor 5 `fn_izo_porti_*_definitii`; niciun obiect citit sau creat aici).
+Ordinea: 20270121a (S2b, dreptul CTC pe buletinele NDT, APLICATĂ pe producție 01.12.2026) → 20270122a → merge PR-ecran S0a → 20270123a (S0b) → S9a → S6 → S4 (§4 din spec).
+Versiunea S0a a fost renumerotată din 20270121a în 20270122a (01.12.2026): 20270121a e a feliei S2b (`izometrie_ndt_drept_ctc`, PR #1241 + #1244), aplicată înainte.
+**S0a vine după S2b și o cere** (aliniere 01.12.2026, după aplicarea S2b): S2b a adus două funcții cu prefixul `fn_ctc_` (`fn_ctc_responsabil_adauga` / `_retrage`,
+care cheamă `_hr_azi()`), iar verificările S0a pe `fn_ctc_%` le excludeau doar pe cele „`fn_ctc_autoriza%`” → postcondiția migrării și verificarea finală a revenirii
+ar fi picat pe producție (reprodus pe PGlite). Acum: `$pre$` cere S2b (rubrica `ctc_responsabili` cu RLS + cele 3 funcții cu amprentele corpurilor din postcondiția
+20270121a, DEFINER, calea, proprietarul, EXECUTE doar `authenticated`); funcțiile `fn_ctc_` străine = EXACT 7 nume (`v_straine`: cele 5 ale autorizațiilor
+20261222b / 20270111a + cele 2 ale rubricii), orice altă `fn_ctc_%` = refuz; revenirea lucrează pe EXACT cele 21 de nume proprii (`v_proprii`) și verifică la final
+că S2b e încă acolo. S0a nu atinge nimic din S2b (rubrica și rândurile ei, `fn_sud_*`, politicile storage `sud_ndt_*`, comentariile-ștampilă `fn_izo_porti_*_definitii`).
 Amprenta globală L15 v2 „înainte” a livrării S0a se citește pe starea de după 20270121a (runnerul o citește în aceeași tranzacție cu livrarea; o amprentă citită înainte de S2b nu se refolosește). Generatoarele (S4, S5, S3, S7) citesc profilul + configurația +
 unitățile din S0a și alocă numere din registrul S0b.
 
