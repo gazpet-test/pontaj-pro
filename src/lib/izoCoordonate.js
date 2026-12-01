@@ -463,6 +463,19 @@ export function lantSuduri(pachete = [], opt = {}) {
   return { suduri, probleme, conflicte, eliminate, pacheteInactive }
 }
 
+// clasa de locație din POZ KM (§15): intervale închise [km_de, km_pana], în metri ca poz_km_m.
+// La granița dintre două clase diferite (ambele intervale o conțin) decide omul.
+// O singură definiție (L19): exportul INVENTAR (src/exportInventarXlsx.js) și ecranul „Coordonate & clase”.
+export function clasaLaPoz(pozKm, intervale) {
+  if (!esteNr(pozKm)) return { clasa: null, motiv: 'fara_poz_km' }
+  const potrivite = [...new Set(intervale
+    .filter(i => esteNr(parseNumar(i?.km_de)) && esteNr(parseNumar(i?.km_pana)) && parseNumar(i.km_de) <= pozKm && pozKm <= parseNumar(i.km_pana))
+    .map(i => text(i.clasa)).filter(Boolean))]
+  if (!potrivite.length) return { clasa: null, motiv: 'fara_clasa' }
+  if (potrivite.length > 1) return { clasa: null, motiv: 'clasa_la_granita', detaliu: potrivite.join(' / ') }
+  return { clasa: potrivite[0], motiv: null }
+}
+
 /** Codul pachetului cu revizia, ca în centralizator: „…-00040 rev.1” (revizia 0 nu se scrie). */
 export function codPachet(p) {
   if (!p?.cod_document_full) return ''
