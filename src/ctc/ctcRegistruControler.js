@@ -83,7 +83,8 @@ export function creeazaControlerRegistru({ carteId, cont, registru, rpc, citeste
     const anunturi = []
     for (const i of reconciliazaIntentii(locale(), jurnal)) {
       const eraBlocata = blocate.has(i.cheie)
-      if (!eraBlocata && i.rezultat !== 'inregistrata' && !abandonExpirat(i, acum(), ABANDON_EXPIRA_MS)) continue
+      // candidați la ștergere: blocate aici, găsite în jurnal, „terminale” rămase dintr-o sesiune anterioară (Jakarinos r4 P2), abandonate expirate
+      if (!eraBlocata && !i.terminala && i.rezultat !== 'inregistrata' && !abandonExpirat(i, acum(), ABANDON_EXPIRA_MS)) continue
       if (i.rezultat === 'inregistrata') blocate.add(i.cheie)          // rezultat dovedit de server: blocată în memorie chiar fără lacăt / storage
       try {
         await subLacat(i.cheie, () => {
@@ -93,7 +94,7 @@ export function creeazaControlerRegistru({ carteId, cont, registru, rpc, citeste
             const r = persistaDefinitiv(i.cheie)                         // reîncercare la fiecare recitire până se poate scrie
             if (i.rezultat === 'inregistrata' && !eraBlocata && !x.terminala)
               anunturi.push(`O acțiune trimisă mai devreme (${i.operatie === 'emite' ? 'emitere' : 'anulare'}) e înregistrată pe server (#${i.rezultat_id}).` + r)
-          } else if (abandonExpirat(x, acum(), ABANDON_EXPIRA_MS)) scoate(i.cheie)
+          } else if (x.terminala || abandonExpirat(x, acum(), ABANDON_EXPIRA_MS)) scoate(i.cheie)   // terminală = rezultat deja aflat; doar ștergerea rămăsese
         })
       } catch (_) { /* fără lacăt: nu se modifică nimic; intrarea rămâne afișată */ }
     }
@@ -114,16 +115,22 @@ export function creeazaControlerRegistru({ carteId, cont, registru, rpc, citeste
   const deschideAnulare = (doc) => deschide({ tip: 'anuleaza', doc })
   const inchideModal = () => { st.modal = null; sesiune++; emite() }
 
-  async function executa(intentie, { retrimitere, sesiuneModal }) {
+  // noua = intenția încă nescrisă (prima trimitere a formularului): se scrie în registrul local SUB lacăt, după verificarea contului (Jakarinos r4 P2);
+  // orice oprire înainte de scriere lasă storage-ul neatins și formularul fără cheie
+  async function executa(intentie, { retrimitere, sesiuneModal, noua = false }) {
     const ep = epoca
     inZbor = true; st.ocupat = true
     if (sesiuneModal != null && st.modal?.sesiune === sesiuneModal) st.modal.faza = 'trimitere'
     emite()
+    let scrisa = !noua
     const opreste = (efect, mesaj, tip = 'error') => {
       inZbor = false
       if (ep !== epoca) return { efect: 'ignorat' }
       st.ocupat = false
-      if (sesiuneModal != null && st.modal?.sesiune === sesiuneModal) st.modal.faza = retrimitere ? 'lamurire' : 'editare'
+      if (sesiuneModal != null && st.modal?.sesiune === sesiuneModal) {
+        st.modal.faza = retrimitere ? 'lamurire' : 'editare'
+        if (!scrisa) st.modal.intentie = null               // nimic scris: următoarea trimitere = intenție nouă (cheie nouă)
+      }
       peToast(mesaj, tip); emite(); return { efect }
     }
     let r
@@ -136,6 +143,10 @@ export function creeazaControlerRegistru({ carteId, cont, registru, rpc, citeste
           try { c = await contCurent() } catch (_) { c = null }
           if (ep !== epoca) return { stop: 'ignorat' }
           if (c !== cont) return { stop: 'alt_cont' }
+        }
+        if (noua) {
+          try { registru.adauga(intentie) } catch (e) { return { stop: 'adauga', mesaj: e?.message || 'storage' } }
+          scrisa = true
         }
         if (!durabila(intentie.cheie)) return { stop: 'fara_intentie' }
         let marcat = false
@@ -155,6 +166,7 @@ export function creeazaControlerRegistru({ carteId, cont, registru, rpc, citeste
     } catch (_) { return opreste('fara_lacat', MESAJ_FARA_LACAT) }
     if (r.stop === 'ignorat' || ep !== epoca) { inZbor = false; return { efect: 'ignorat' } }   // demontat: nimic pe ecran (registrul local e deja la zi)
     if (r.stop === 'alt_cont') return opreste('alt_cont', MESAJ_ALT_CONT)
+    if (r.stop === 'adauga') return opreste('storage', r.mesaj)
     if (r.stop === 'fara_intentie') {
       const o = opreste('fara_intentie', MESAJ_LAMURITA, 'warn')
       if (sesiuneModal != null && st.modal?.sesiune === sesiuneModal) { st.modal = null; sesiune++; emite() }
@@ -199,8 +211,8 @@ export function creeazaControlerRegistru({ carteId, cont, registru, rpc, citeste
       try { cheie = cheieNoua() } catch (e) { peToast(e.message, 'error'); return Promise.resolve({ efect: 'fara_cheie' }) }
       intentie = { cheie, operatie: m.tip, carte: carteId, cont, la: iso(),
         payload: m.tip === 'emite' ? payload : { document: m.doc.id, motiv: payload.motiv } }
-      try { registru.adauga(intentie) } catch (e) { peToast(e.message, 'error'); return Promise.resolve({ efect: 'storage' }) }
-      m.intentie = intentie
+      m.intentie = intentie                                  // legată de formular acum; scrisă în storage sub lacăt (executa)
+      return executa(intentie, { retrimitere: false, sesiuneModal: m.sesiune, noua: true })
     }
     return executa(intentie, { retrimitere: m.faza === 'lamurire', sesiuneModal: m.sesiune })
   }

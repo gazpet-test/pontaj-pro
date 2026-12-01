@@ -456,16 +456,31 @@ describe('Jakarinos ecran r3: lacătul pe cheie, blocarea definitivă, epoca dup
       expect(r).toEqual(['A'])
     }
   })
-  it('fără lacăt (browser fără Web Locks) → nimic trimis, nimic modificat', async () => {
+  it('fără lacăt (browser fără Web Locks) sau lacăt refuzat → nimic trimis, storage-ul IDENTIC (nici prima scriere), formularul fără cheie', async () => {
+    for (const [eticheta, lacat] of [['fara Web Locks', null], ['lacat refuzat', () => Promise.reject(new Error('AbortError'))]]) {
+      const storage = storageFals()
+      storage.setItem(PREFIX_INTENTIE + 'vechi', JSON.stringify({ cheie: 'vechi', operatie: 'emite', carte: 7, cont: 'cont-A', la: '2026-12-01T00:00:00Z', payload: { pozitie_cod: 'p2_pvla' } }))
+      const inainte = JSON.stringify([...storage._m])
+      const r = []
+      const { ctrl, apeluri } = cadru({ storage, lacat, rpc: async (n, a) => { r.push(a); return { data: {}, error: null } } })
+      await ctrl.incarca(); ctrl.deschideEmitere()
+      expect([eticheta, (await ctrl.trimite(PAYLOAD)).efect]).toEqual([eticheta, 'fara_lacat'])
+      expect([eticheta, r.length]).toEqual([eticheta, 0])
+      expect(apeluri.toast.at(-1)[1]).toMatch(/Web Locks/)
+      expect([eticheta, ctrl.stare().modal.intentie, ctrl.stare().modal.faza]).toEqual([eticheta, null, 'editare'])
+      expect([eticheta, await ctrl.renunta('vechi')]).toEqual([eticheta, false])
+      expect([eticheta, JSON.stringify([...storage._m])]).toEqual([eticheta, inainte])
+    }
+  })
+  it('r4 P2: o intrare „terminală” rămasă dintr-o sesiune anterioară se șterge la recitire (controler nou, jurnal gol, storage sănătos)', async () => {
     const storage = storageFals()
-    const r = []
-    const { ctrl, apeluri } = cadru({ storage, lacat: null, rpc: async (n, a) => { r.push(a); return { data: {}, error: null } } })
-    await ctrl.incarca(); ctrl.deschideEmitere()
-    expect((await ctrl.trimite(PAYLOAD)).efect).toBe('fara_lacat')
-    expect(r.length).toBe(0)
-    expect(apeluri.toast.at(-1)[1]).toMatch(/Web Locks/)
-    expect(await ctrl.renunta('k1')).toBe(false)
-    expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).abandonata).toBe(undefined)
+    storage.setItem(PREFIX_INTENTIE + 'kt', JSON.stringify({ cheie: 'kt', operatie: 'emite', carte: 7, cont: 'cont-A', la: '2026-12-01T00:00:00Z', terminala: true, payload: { pozitie_cod: 'p2_pvla' } }))
+    storage.setItem(PREFIX_INTENTIE + 'kb', JSON.stringify({ cheie: 'kb', operatie: 'emite', carte: 7, cont: 'cont-B', la: '2026-12-01T00:00:00Z', terminala: true, payload: { pozitie_cod: 'p2_pvla' } }))
+    const { ctrl } = cadru({ storage, citeste: async () => DATE([]) })
+    await ctrl.incarca()
+    expect(storage._m.has(PREFIX_INTENTIE + 'kt')).toBe(false)
+    expect(storage._m.has(PREFIX_INTENTIE + 'kb')).toBe(true)           // alt cont: neatinsă
+    expect(ctrl.stare().deLamurit).toEqual([])
   })
   it('P2 (r3): refuzul cu storage care nu șterge = UN singur mesaj, cu avertismentul inclus', async () => {
     const storage = storageFals({ stricaStergerea: true })
