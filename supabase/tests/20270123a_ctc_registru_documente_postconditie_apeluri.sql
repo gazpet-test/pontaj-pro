@@ -1,24 +1,35 @@
--- Regresie (PG real, BEGIN / ROLLBACK, nimic scris): potrivirea apelurilor din postconditia 20270123a tine cont de schema.
--- Asteptat: zzt_a = extensions.gen_random_uuid() prins; zzt_b = gol; zzt_c = public.lower(uuid) prins; zzt_d = zzt_ext.lower(text) prins;
--- zzt_e = gol (auth.uid permis); zzt_f = public.lower(uuid) prins (conservator: orice suprasarcina din public cu acelasi nume).
+-- Regresie (Postgres real, BEGIN / ROLLBACK, nimic scris): potrivirea apelurilor din postconditia 20270123a (aceeasi expresie ca in $post$).
+-- Asteptat: doar zzt_b (gen_random_uuid() necalificat) si zzt_e (auth.uid()) trec; toate celelalte sunt prinse. Iese cu eroare la orice abatere.
 BEGIN;
+CREATE SCHEMA zzt_ext; CREATE SCHEMA "Zzt_Ext";
+CREATE FUNCTION zzt_ext.lower(text) RETURNS text LANGUAGE sql AS $f$ SELECT 'y' $f$;
+CREATE FUNCTION "Zzt_Ext".lower(text) RETURNS text LANGUAGE sql AS $f$ SELECT 'z' $f$;
+CREATE FUNCTION public.lower(uuid) RETURNS text LANGUAGE sql AS $f$ SELECT 'x' $f$;
 CREATE FUNCTION public.fn_ctc_zzt_a() RETURNS uuid LANGUAGE sql AS $f$ SELECT extensions.gen_random_uuid() $f$;
 CREATE FUNCTION public.fn_ctc_zzt_b() RETURNS uuid LANGUAGE sql AS $f$ SELECT gen_random_uuid() $f$;
-CREATE FUNCTION public.lower(uuid) RETURNS text LANGUAGE sql AS $f$ SELECT 'x' $f$;
 CREATE FUNCTION public.fn_ctc_zzt_c() RETURNS text LANGUAGE sql AS $f$ SELECT lower('00000000-0000-0000-0000-000000000000'::uuid) $f$;
-CREATE SCHEMA zzt_ext; CREATE FUNCTION zzt_ext.lower(text) RETURNS text LANGUAGE sql AS $f$ SELECT 'y' $f$;
 CREATE FUNCTION public.fn_ctc_zzt_d() RETURNS text LANGUAGE sql AS $f$ SELECT "zzt_ext"."lower"('X'::text) $f$;
 CREATE FUNCTION public.fn_ctc_zzt_e() RETURNS uuid LANGUAGE sql AS $f$ SELECT auth.uid() $f$;
-CREATE FUNCTION public.fn_ctc_zzt_f() RETURNS text LANGUAGE sql AS $f$ SELECT lower('ABC') $f$;
-SELECT p.proname, string_agg(DISTINCT p2.oid::regprocedure::text, ', ') AS prins
-    FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc,
-           '(?:([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[.][[:space:]]*"?)?([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
-    LEFT JOIN pg_proc p2 ON lower(p2.proname) = lower(w[2]) AND p2.oid <> p.oid
-                   AND p2.pronamespace = CASE WHEN w[1] IS NULL THEN 'public'::regnamespace
-                                              ELSE coalesce(to_regnamespace(lower(w[1])), to_regnamespace(w[1])) END
-                   AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
-                   AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()')
-   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_zzt%'
-   GROUP BY 1 ORDER BY 1;
-SELECT 'runtime_c', public.fn_ctc_zzt_c(), 'runtime_b', public.fn_ctc_zzt_b() IS NOT NULL;
+CREATE FUNCTION public.fn_ctc_zzt_g() RETURNS text LANGUAGE sql AS $f$ SELECT -- no_such_schema.
+  lower('00000000-0000-0000-0000-000000000000'::uuid) $f$;
+CREATE FUNCTION public.fn_ctc_zzt_h() RETURNS uuid LANGUAGE sql AS $f$ SELECT extensions./* gap */gen_random_uuid() $f$;
+CREATE FUNCTION public.fn_ctc_zzt_i() RETURNS text LANGUAGE sql AS $f$ SELECT "Zzt_Ext".lower('X'::text) $f$;
+CREATE FUNCTION public.fn_ctc_zzt_j() RETURNS uuid LANGUAGE sql AS $f$ SELECT "extensions"."gen_random_uuid"() $f$;
+CREATE TEMP TABLE zzt_rez AS
+SELECT p.proname::text AS fn, string_agg(DISTINCT p2.oid::regprocedure::text, ', ') AS prins
+  FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
+  LEFT JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
+       AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+       AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()')
+       AND NOT (p2.oid IS NOT DISTINCT FROM to_regprocedure('extensions.gen_random_uuid()') AND p.prosrc !~* 'extensions')
+ WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_zzt%'
+ GROUP BY 1;
+SELECT fn, coalesce(prins, '-') AS prins FROM zzt_rez ORDER BY 1;
+DO $t$
+DECLARE v text;
+BEGIN
+  SELECT string_agg(fn, ',' ORDER BY fn) INTO v FROM zzt_rez WHERE (prins IS NULL) <> (fn IN ('fn_ctc_zzt_b', 'fn_ctc_zzt_e'));
+  IF v IS NOT NULL THEN RAISE EXCEPTION 'REGRESIE postconditie apeluri: abatere la %', v; END IF;
+  RAISE NOTICE 'REGRESIE postconditie apeluri: TOTUL OK';
+END $t$;
 ROLLBACK;

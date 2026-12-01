@@ -1174,19 +1174,18 @@ BEGIN
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
   IF v_n <> 21 THEN RAISE EXCEPTION '20270123a: postconditie: % functii fn_ctc_ noi (asteptat 21)', v_n; END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR auth.uid(), funcțiile lor și cele 5 permise (v_permise, după nume); nimic dinamic
-  -- potrivirea ține cont de schemă: un apel CALIFICAT (s.f / "s"."f") se caută DOAR în schema s; unul NECALIFICAT se poate rezolva doar în
-  -- pg_catalog (căutat implicit primul) sau în public (search_path = public, pg_temp; pg_temp nu se caută pentru funcții), deci se caută DOAR în
-  -- public — orice suprasarcină din public cu numele lui e prinsă. Copia extensions.gen_random_uuid() (pgcrypto, Supabase) nu mai e legată de
-  -- apelul necalificat gen_random_uuid(), iar extensions.x() / auth.x() calificate rămân prinse (Jakarinos r5, P1).
+  -- Perimetru: verificare LEXICALĂ a apelurilor textuale nume(…) din corpuri (după nume, în orice schemă — conservatoare, comentariile și
+  -- șirurile pot da alarme false, nu ocoliri); funcțiile chemate prin casturi / operatori NU sunt acoperite (risc rezidual declarat).
+  -- Singura excepție: copia extensions.gen_random_uuid() (pgcrypto, Supabase / clonă) — apelul necalificat gen_random_uuid() se rezolvă în
+  -- pg_catalog (căutat implicit primul; search_path = public, pg_temp), deci se ignoră DOAR când cuvântul „extensions” nu apare deloc în
+  -- corp (nicio formă calificată, cu comentarii sau ghilimele, nu poate ajunge la ea). Jakarinos r5 / r6.
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
-    FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc,
-           '(?:([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[.][[:space:]]*"?)?([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
-    JOIN pg_proc p2 ON lower(p2.proname) = lower(w[2]) AND p2.oid <> p.oid
-                   AND p2.pronamespace = CASE WHEN w[1] IS NULL THEN 'public'::regnamespace
-                                              ELSE coalesce(to_regnamespace(lower(w[1])), to_regnamespace(w[1])) END
+    FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
+    JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine)
      AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
      AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()')
+     AND NOT (p2.oid IS NOT DISTINCT FROM to_regprocedure('extensions.gen_random_uuid()') AND p.prosrc !~* 'extensions')
      AND NOT (p2.pronamespace = 'public'::regnamespace AND p2.proname LIKE 'fn\_ctc\_%' AND p2.proname <> ALL (v_straine))
      AND NOT (p2.pronamespace = 'public'::regnamespace AND p2.proname = ANY (v_permise));
   IF v_alt IS NOT NULL
