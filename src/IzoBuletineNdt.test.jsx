@@ -196,6 +196,16 @@ dom(numeDom('IzoBuletineNdt — dreptul responsabilului CTC (20270121a)'), () =>
     expect(f.text()).toContain('Dreptul nu s-a putut verifica')
     expect(f.text()).not.toContain('Doar citire')
   })
+  it('edge-ul răspunde 503 drept_indisponibil (verificarea dreptului a picat): mesaj de eroare, NU „o pornesc doar…” (L18)', async () => {
+    const corp = { success: false, eroare: 'drept_indisponibil', mesaj: 'x' }
+    // ca FunctionsHttpError real: context = Response (status, json(), clone())
+    const e = await monteaza({ edge: { data: null, error: { name: 'FunctionsHttpError', context: { status: 503, json: async () => corp, clone: () => ({ json: async () => corp }) } } } })
+    await e.click(e.randBuletin('401'))
+    await e.click(e.buton('Citește cu AI'))
+    expect(e.text()).toContain('Dreptul nu s-a putut verifica pe server')
+    expect(e.text()).not.toContain('o pornesc doar managerul')
+    expect(e.buton('+ Rând')).toBeTruthy()
+  })
   it('răspuns care nu e strict `true` (text, 1) = fără drept', async () => {
     const e = await monteaza({ scriere: false, buletine: 'true' })
     expect(e.buton('Încarcă buletin')).toBeUndefined()

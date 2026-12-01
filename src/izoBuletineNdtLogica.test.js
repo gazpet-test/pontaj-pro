@@ -54,6 +54,19 @@ describe('citesteDrepturi — dreptul buletinelor + nivelul scriere, dintr-un si
     expect(mapeazaEroareRpc({ code: '42501', message: 'sud: doar managerul de proiect sau responsabilul CTC' }).mesaj).toBe('Nu ai drept pentru această acțiune. doar managerul de proiect sau responsabilul CTC')
     expect(mapeazaRaspunsEdge({ error: { name: 'FunctionsHttpError', context: { status: 403 } } }).mesaj).toContain('responsabilul CTC')
   })
+  // răspunsurile EXACTE ale handler-ului (izo-ndt-citeste): 403 fara_drept = drept; 503 drept_indisponibil = verificarea a picat, NU „fără drept” (L18;
+  // Jakarinos #1244 r1 P1: matcher-ul /drept/ prindea și „drept_indisponibil”)
+  it.each([
+    [403, 'fara_drept', 'drept', /o pornesc doar managerul de proiect, responsabilul CTC sau owner-ul/],
+    [503, 'drept_indisponibil', 'eroare', /Dreptul nu s-a putut verifica pe server .*Nimic consumat/],
+    [503, 'citire_indisponibila', 'necunoscut', /nu a răspuns/],
+    [409, 'buletin_nu_e_ciorna', 'stare', /ciornă/],
+  ])('răspunsul edge %s %s → tip %s', (status, eroare, tip, re) => {
+    const r = mapeazaRaspunsEdge({ error: { name: 'FunctionsHttpError', context: { status } }, corp: { success: false, eroare } })
+    expect(r.tip).toBe(tip)
+    expect(r.mesaj).toMatch(re)
+    if (tip !== 'drept') expect(r.mesaj).not.toMatch(/o pornesc doar/)
+  })
 })
 
 describe('tronsonNrDinCod — paritate cu fn_sud_tronson_nr (20270114a)', () => {

@@ -237,7 +237,10 @@ export function mapeazaRaspunsEdge({ data = null, error = null, status = null, c
   if (error || b) {
     const numeErr = String(error?.name ?? '')
     if (st === 404 || /not.?found/i.test(codB)) return { tip: 'nepublicat', mesaj: 'Funcția de citire cu AI nu e publicată încă. Introdu rândurile manual (sau lipește-le din Excel).' }
-    if (st === 401 || st === 403 || /drept|forbidden|neautoriz/i.test(codB)) return { tip: 'drept', mesaj: 'Citirea cu AI o pornesc doar managerul de proiect, responsabilul CTC sau owner-ul.' }
+    // verificarea dreptului a PICAT pe server (503 drept_indisponibil, înaintea oricărei rezervări / plăți) ≠ „fără drept” (L18; Jakarinos #1244 r1 P1):
+    // explicit, ÎNAINTEA matcher-ului de drept, care altfel ar prinde „drept” din cod
+    if (codB === 'drept_indisponibil') return { tip: 'eroare', mesaj: 'Dreptul nu s-a putut verifica pe server (eroare la citirea dreptului, nu lipsă de drept). Nimic consumat; încearcă din nou sau introdu rândurile manual.' }
+    if (codB === 'fara_drept' || st === 401 || st === 403 || /forbidden|neautoriz/i.test(codB)) return { tip: 'drept', mesaj: 'Citirea cu AI o pornesc doar managerul de proiect, responsabilul CTC sau owner-ul.' }
     if (/ciorna|stare/i.test(codB)) return { tip: 'stare', mesaj: msgB || 'Buletinul nu mai e ciornă.' }
     if (/invalid|json|schema/i.test(codB)) return { tip: 'invalid', mesaj: `Citirea AI nu a trecut validarea${msgB ? `: ${msgB}` : ''}. Încearcă „Citește din nou” sau introdu manual.` }
     if (numeErr === 'FunctionsFetchError' || numeErr === 'FunctionsRelayError' || st === 0 || st >= 500) {
