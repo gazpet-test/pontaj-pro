@@ -437,8 +437,16 @@ console.log('0. validatorul runnerului, forma fișierelor, detectorul porților,
     && /LOCK TABLE public\.ctc_responsabili IN ACCESS EXCLUSIVE MODE;/.test(REVc) && !/DELETE FROM public\.ctc_responsabili|TRUNCATE/.test(REVc)
     && REVc.split('LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;').length === 2
     && REVc.indexOf('LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;') < REVc.indexOf('v_rau := CASE')
-    && REVc.indexOf('v_rau := CASE') < REVc.indexOf('FROM public.ctc_responsabili;'),
-  'revenirea: RPC-urile înaintea tabelului, LOCK (o dată) înaintea verificării formei rubricii și a numărării rândurilor (L14, Jakarinos r3 P1), fără DELETE / TRUNCATE pe rubrică')
+    && REVc.indexOf('v_rau := CASE') < REVc.indexOf('FROM public.ctc_responsabili;')
+    // Jakarinos r5 P1: înghețarea obiectelor secundare (employees, secvența, indexurile, rândurile pg_class prin GRANT către proprietar) după LOCK și
+    // ÎNAINTEA verificărilor; reverificarea tipului rândului lipită de DROP TABLE
+    && (() => { const p = ['LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;', 'LOCK TABLE public.employees IN SHARE ROW EXCLUSIVE MODE;',
+        'ALTER SEQUENCE public.ctc_responsabili_id_seq OWNER TO postgres;', 'ALTER INDEX public.ctc_responsabili_pkey OWNER TO postgres;',
+        'ALTER INDEX public.ctc_responsabili_activ_uq OWNER TO postgres;', 'GRANT SELECT ON public.ctc_responsabili TO postgres;',
+        'GRANT SELECT ON SEQUENCE public.ctc_responsabili_id_seq TO postgres;', 'v_rau := CASE'].map(s => [REVc.split(s).length, REVc.indexOf(s)])
+      return p.every(([n]) => n === 2) && p.every(([, i], k) => k === 0 || i > p[k - 1][1]) })()
+    && /END \$tip\$;\nDROP TABLE public\.ctc_responsabili;/.test(REV),
+  'revenirea: RPC-urile înaintea tabelului; LOCK → înghețarea employees / secvenței / indexurilor / rândurilor pg_class → verificarea formei → numărarea (L14, Jakarinos r3 P1 + r5 P1); $tip$ lipit de DROP TABLE; fără DELETE / TRUNCATE pe rubrică')
   // scheletul: _hr_azi verbatim din 20261018a; fără registrul HR
   ok(bloc(SCHELET, '-- PARITATE_20261018A_INCEPUT\n', '\n-- PARITATE_20261018A_SFARSIT') === MIG18.slice(MIG18.indexOf('CREATE FUNCTION public._hr_azi()'), MIG18.indexOf('$f$;', MIG18.indexOf('CREATE FUNCTION public._hr_azi()')) + 4),
     'scheletul: _hr_azi = textul 20261018a (verbatim)')
@@ -725,6 +733,10 @@ for (const [nume, pregatire, motiv, martor] of [
   ['comentariu pe tipul rândului (exemplul r4)', "COMMENT ON TYPE public.ctc_responsabili IS 'config nou'", 'comentarii',
     "SELECT obj_description('public.ctc_responsabili'::regtype, 'pg_type') = 'config nou' AS ok"],
   ['comentariu pe o coloană', "COMMENT ON COLUMN public.ctc_responsabili.motiv IS 'nota'", 'comentarii', `SELECT col_description(${T_RUB}, 6) = 'nota' AS ok`],
+  // Jakarinos r5 P2: triggerele RI de pe CELĂLALT capăt al cheii străine (employees) pleacă și ele cu DROP TABLE
+  ['comentariu pe un trigger al cheii străine de pe employees', `DO $c$ BEGIN EXECUTE format('COMMENT ON TRIGGER %I ON public.employees IS %L',
+      (SELECT tgname FROM pg_trigger WHERE tgrelid = 'public.employees'::regclass AND tgconstrrelid = 'public.ctc_responsabili'::regclass ORDER BY tgname LIMIT 1), 'nota'); END $c$`, 'comentarii',
+    `SELECT count(*) = 1 AS ok FROM pg_description d JOIN pg_trigger t ON t.oid = d.objoid AND d.classoid = 'pg_trigger'::regclass WHERE t.tgconstrrelid = ${T_RUB} AND d.description = 'nota'`],
 ]) {
   const db = await bazaNoua()
   await livreaza(db, MIG)
@@ -843,6 +855,8 @@ const SCEN = {
   revStatColoana: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili ALTER COLUMN motiv SET STATISTICS 1000'); return revino(db, t) },
   revCluster: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili CLUSTER ON ctc_responsabili_pkey'); return revino(db, t) },
   revComentariuTip: async (db, t) => { await livreaza(db, MIG); await db.exec("COMMENT ON TYPE public.ctc_responsabili IS 'config nou'"); return revino(db, t) },
+  revComentariuTriggerFk: async (db, t) => { await livreaza(db, MIG); await db.exec(`DO $c$ BEGIN EXECUTE format('COMMENT ON TRIGGER %I ON public.employees IS %L',
+      (SELECT tgname FROM pg_trigger WHERE tgrelid = 'public.employees'::regclass AND tgconstrrelid = 'public.ctc_responsabili'::regclass ORDER BY tgname LIMIT 1), 'nota'); END $c$`); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără amprenta lui fn_sud_drept', 'mig', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's', true),\n", '']], 'dreptDeriva'],
@@ -873,7 +887,10 @@ for (const [nume, fisier, inl, scenariu] of [
     ["    WHEN EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass\n"]], 'revMostenire'],
   ['R15 revenire: fără atributele configurabile ale coloanelor (SET STATISTICS)', 'rev', [["    WHEN EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n"]], 'revStatColoana'],
   ['R16 revenire: fără CLUSTER ON pe indexuri', 'rev', [["|| ':' || i.indisclustered::text || ':' || i.indisreplident::text", "|| ':' || 'false' || ':' || i.indisreplident::text"]], 'revCluster'],
-  ['R17 revenire: fără comentariile tipului rândului', 'rev', [["                     OR (d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", '']], 'revComentariuTip'],
+  // r5: comentariile tipului le verifică $pre$ ȘI blocul $tip$ lipit de DROP TABLE → mutantul le scoate din amândouă
+  ['R17 revenire: fără comentariile tipului rândului ($pre$ + $tip$)', 'rev', [["                     OR (d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", ''],
+    ["     OR EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", '']], 'revComentariuTip'],
+  ['R18 revenire: comentariile triggerelor doar pe rubrică (nu și cele RI de pe employees)', 'rev', [["\n                                                                                OR t.tgconstrrelid = 'public.ctc_responsabili'::regclass)))", ')))']], 'revComentariuTriggerFk'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

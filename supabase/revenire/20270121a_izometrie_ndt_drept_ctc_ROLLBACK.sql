@@ -75,6 +75,28 @@ BEGIN
   -- politica, RLS, drepturile tabelului / secvenței / tipului, triggere, reguli, comentarii, orice altă dependență: vederi, publicații,
   -- statistici) trebuie să fie exact ce a pus migrarea; altfel o configurație adăugată sau schimbată după migrare s-ar pierde în tăcere → refuz
   LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;
+  -- proprietarii tabelului / secvenței / indexurilor (după LOCK nu se mai schimbă: ALTER TABLE OWNER cere lock-ul rubricii, iar secvența și indexurile
+  -- nu-și pot schimba singure proprietarul): altul decât postgres = refuz curat, înaintea lui OWNER TO de mai jos (care ar pica cu eroarea PostgreSQL)
+  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.ctc_responsabili'::regclass, 'public.ctc_responsabili_id_seq'::regclass,
+                                                     'public.ctc_responsabili_pkey'::regclass, 'public.ctc_responsabili_activ_uq'::regclass)
+               AND pg_get_userbyid(c.relowner) IS DISTINCT FROM 'postgres') THEN
+    RAISE EXCEPTION '20270121a revenire: tabelul ctc_responsabili nu are forma pusa de migrare sau are dependente noi (tabelul: proprietar / secventa / indexuri); nimic schimbat';
+  END IF;
+  -- INGHETARE_INCEPUT (Jakarinos r5 P1): și obiectele pe care DROP TABLE le șterge, dar pe care LOCK-ul tabelului nu le acoperă, se îngheață ÎNAINTEA
+  -- verificărilor, până la COMMIT:
+  -- * capătul celălalt al cheii străine: triggerele RI de pe employees (COMMENT / ALTER pe ele iau lock pe employees; DROP TABLE îl ia oricum);
+  LOCK TABLE public.employees IN SHARE ROW EXCLUSIVE MODE;
+  -- * secvența și indexurile (LOCK TABLE nu le acceptă): OWNER TO postgres = proprietarul pe care îl cere garda, deci nicio schimbare, dar ia ACCESS
+  --   EXCLUSIVE (ALTER SEQUENCE / ALTER INDEX / COMMENT concurente așteaptă și pică pe lock_timeout); secvența cu alt proprietar = eroare (e legată de
+  --   tabel) → refuz; indexul cu alt proprietar rămâne neschimbat și îl prinde garda (proprietarul e în amprenta indexurilor);
+  ALTER SEQUENCE public.ctc_responsabili_id_seq OWNER TO postgres;
+  ALTER INDEX public.ctc_responsabili_pkey OWNER TO postgres;
+  ALTER INDEX public.ctc_responsabili_activ_uq OWNER TO postgres;
+  -- * GRANT / REVOKE nu iau lock pe relație, doar pe rândul ei din pg_class: un GRANT către proprietar rescrie rândul fără să schimbe drepturile
+  --   nimănui, deci un GRANT / REVOKE concurent pe tabel sau secvență așteaptă după revenire și pică, iar unul comis înainte apare în verificare.
+  GRANT SELECT ON public.ctc_responsabili TO postgres;
+  GRANT SELECT ON SEQUENCE public.ctc_responsabili_id_seq TO postgres;
+  -- INGHETARE_SFARSIT (tipul rândului nu se poate îngheța fără să-l schimbi → reverificat lipit de DROP TABLE, blocul $tip$)
   -- tipul rândului și tipul lui array (comentariile / etichetele / drepturile lor pleacă și ele cu DROP TABLE)
   SELECT t.oid, t.typarray INTO v_tip, v_tip_arr FROM pg_type t JOIN pg_class c ON c.reltype = t.oid WHERE c.oid = 'public.ctc_responsabili'::regclass;
   v_rau := CASE
@@ -117,10 +139,10 @@ BEGIN
       OR EXISTS (SELECT 1 FROM pg_constraint c WHERE c.confrelid = 'public.ctc_responsabili'::regclass AND c.conrelid <> 'public.ctc_responsabili'::regclass) THEN 'constrangerile'
     -- indexurile: definiția deparsată (cu opțiunile WITH), valide, fără CLUSTER ON / REPLICA IDENTITY USING INDEX (Jakarinos r4 P2), spațiul implicit
     WHEN (SELECT string_agg(i.indexrelid::regclass::text || '=' || pg_get_indexdef(i.indexrelid) || ':' || (i.indisvalid AND i.indisready AND i.indislive)::text
-                            || ':' || i.indisclustered::text || ':' || i.indisreplident::text || ':' || ic.reltablespace::text, '; ' ORDER BY i.indexrelid::regclass::text)
+                            || ':' || i.indisclustered::text || ':' || i.indisreplident::text || ':' || ic.reltablespace::text || ':' || pg_get_userbyid(ic.relowner), '; ' ORDER BY i.indexrelid::regclass::text)
             FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid WHERE i.indrelid = 'public.ctc_responsabili'::regclass)
-         IS DISTINCT FROM 'ctc_responsabili_activ_uq=CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili USING btree (employee_id) WHERE activ:true:false:false:0; '
-                       || 'ctc_responsabili_pkey=CREATE UNIQUE INDEX ctc_responsabili_pkey ON public.ctc_responsabili USING btree (id):true:false:false:0' THEN 'indexurile'
+         IS DISTINCT FROM 'ctc_responsabili_activ_uq=CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili USING btree (employee_id) WHERE activ:true:false:false:0:postgres; '
+                       || 'ctc_responsabili_pkey=CREATE UNIQUE INDEX ctc_responsabili_pkey ON public.ctc_responsabili USING btree (id):true:false:false:0:postgres' THEN 'indexurile'
     WHEN (SELECT string_agg(p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-')
                             || ':' || (SELECT string_agg(pg_get_userbyid(r), ',' ORDER BY pg_get_userbyid(r)) FROM unnest(p.polroles) r), '; ' ORDER BY p.polname)
             FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass)
@@ -147,7 +169,9 @@ BEGIN
                      OR (d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))
                      OR (d.classoid = 'pg_constraint'::regclass AND d.objoid IN (SELECT c.oid FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass))
                      OR (d.classoid = 'pg_policy'::regclass AND d.objoid IN (SELECT p.oid FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass))
-                     OR (d.classoid = 'pg_trigger'::regclass AND d.objoid IN (SELECT t.oid FROM pg_trigger t WHERE t.tgrelid = 'public.ctc_responsabili'::regclass)))
+                     -- triggerele de pe AMBELE capete ale cheii străine (Jakarinos r5 P2: cele RI de pe employees au tgconstrrelid = rubrica)
+                     OR (d.classoid = 'pg_trigger'::regclass AND d.objoid IN (SELECT t.oid FROM pg_trigger t WHERE t.tgrelid = 'public.ctc_responsabili'::regclass
+                                                                                OR t.tgconstrrelid = 'public.ctc_responsabili'::regclass)))
       OR EXISTS (SELECT 1 FROM pg_seclabel l
                   WHERE (l.classoid = 'pg_class'::regclass AND l.objoid IN ('public.ctc_responsabili'::regclass, 'public.ctc_responsabili_id_seq'::regclass,
                                                                          'public.ctc_responsabili_activ_uq'::regclass, 'public.ctc_responsabili_pkey'::regclass))
@@ -391,6 +415,18 @@ END $f$;
 DROP FUNCTION public.fn_sud_drept_buletine(bigint);
 DROP FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text);
 DROP FUNCTION public.fn_ctc_responsabil_retrage(bigint, text);
+-- Jakarinos r5: tipul rândului și array-ul lui nu se pot îngheța fără să le schimbi (COMMENT / SECURITY LABEL / GRANT pe tip iau doar lock-ul obiectului
+-- tip, pe care îl ia abia DROP TABLE) → aceeași verificare ca în $pre$, repetată imediat înaintea lui DROP TABLE (restul e înghețat de la $pre$)
+DO $tip$
+DECLARE v_tip oid; v_tip_arr oid;
+BEGIN
+  SELECT t.oid, t.typarray INTO v_tip, v_tip_arr FROM pg_type t JOIN pg_class c ON c.reltype = t.oid WHERE c.oid = 'public.ctc_responsabili'::regclass;
+  IF EXISTS (SELECT 1 FROM pg_type t WHERE t.oid IN (v_tip, v_tip_arr) AND t.typacl IS NOT NULL)
+     OR EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))
+     OR EXISTS (SELECT 1 FROM pg_seclabel l WHERE l.classoid = 'pg_type'::regclass AND l.objoid IN (v_tip, v_tip_arr)) THEN
+    RAISE EXCEPTION '20270121a revenire: tipul randului ctc_responsabili are drepturi / comentarii / etichete noi (verificat lipit de DROP TABLE); nimic schimbat';
+  END IF;
+END $tip$;
 DROP TABLE public.ctc_responsabili;
 
 DO $post$
