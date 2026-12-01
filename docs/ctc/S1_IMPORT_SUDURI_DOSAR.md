@@ -18,8 +18,10 @@ Rândurile fără indicativ și fără serie se sar (rândurile goale ale formul
 **Formatul numeric de km (01.12.2026, DWG_00145 T2).** Centralizatoarele pot ține POZ. KM ca NUMĂR (metri, adesea formulă cumulativă `I15+G16`) cu formatul
 Excel `0\+000.00` (afișat „2+009.03”). Se acceptă exact variantele `0\+000`, `0\+000.0`, `0\+000.00`, cu „+” scăpat sau între ghilimele (`0"+"000.00`), și
 DOAR dacă afișarea arată exact valoarea: număr finit ≥ 0 cu cel mult atâtea zecimale câte arată formatul (2009,035 cu `.00` sau 2009,03 cu `0\+000` = eroare
-pe rând). Textul afișat se calculează din valoare (în .xlsx nu e scris în fișier; biblioteca îl regenerează greșit sub 1 000 m: „+48.97” în loc de „0+048.97”)
-și se compară pe cifre cu cel al bibliotecii. O celulă cu formatul de km în ORICE altă coloană citită (CANT., SERIE, TRONSON, lungimea schemei interne) rămâne
+pe rând). Domeniul: cel mult 9 999 999,99 m („9999+999.99”, ca forma text; peste el virgula mobilă nu mai garantează cele 2 zecimale → eroare, nu valoare
+rotunjită) — același plafon și pe numărul brut din `kmDinText`, iar lungimea (`numar2`) are plafonul formei ei text, 999 999,99. Textul afișat se calculează din
+valoare (în .xlsx nu e scris în fișier; biblioteca îl regenerează greșit sub 1 000 m: „+48.97” în loc de „0+048.97”); afișarea bibliotecii trebuie să aibă forma
+de km fără semn sau alt text și aceleași cifre. O celulă cu formatul de km în ORICE altă coloană citită (CANT., SERIE, TRONSON, lungimea schemei interne) rămâne
 eroare pe rând, ca înainte. Orice altă formă (3 zecimale, secțiuni `;`, culori, unități, `00\+000`) rămâne refuzată de lista albă a formatelor numerice.
 
 **Un singur km pe sudură (decizia owner-ului, 28.11.2026, runda 2).** Poziția sudurii în ERP este `executie_tevi.poz_km_m` (întreg, metri) a țevii legate, din

@@ -51,6 +51,9 @@ const formatNepotrivit = (cel, ssf) => {
 // FORMATUL DE KM al centralizatoarelor („0\+000.00”: celula = METRI, afișată „2+009.03”) — lista EXACTĂ a variantelor: `0\+000`, `0\+000.0`, `0\+000.00`,
 // cu „+” scăpat (`\+`) sau între ghilimele (`"+"`); orice altă formă (3 zecimale, secțiuni `;`, „00\+000”, culori, unități) rămâne refuzată de lista albă.
 const RE_FORMAT_KM = /^0(?:\\\+|"\+")000(?:\.(0{1,2}))?$/
+// domeniul numeric al km-ului = cel al formei text din kmDinText („9999+999.99” / „9999999.99”): și numărul brut, oricare ar fi formatul celulei
+const KM_MAX_M = 9999999.99
+const LUNGIME_MAX_M = 999999.99   // lungimea: forma text din numar2 are cel mult 6 cifre întregi
 /**
  * Celula numerică cu format de km: { numar, text, km: true } (celulă „dublă” marcată km) sau { eroare }. Valoarea e dovedită (L11) doar dacă AFIȘAREA nu
  * ascunde nimic: număr finit ≥ 0 și cel mult atâtea zecimale câte arată formatul (2009,035 cu „.00” se afișează „2+009.04” = rotunjit → refuz; 2009,03 cu
@@ -64,12 +67,15 @@ const celulaKm = (cel, z) => {
   const v = cel.v, d = m[1] ? m[1].length : 0, w = typeof cel.w === 'string' ? cel.w.trim() : ''
   const afisat = w ? ` (afișat ${w})` : ''
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return { eroare: `format km „${z}”${afisat}: valoare negativă sau nenumerică` }
+  // domeniul = al formei text (cel mult „9999+999.99”): peste el v·100 pierde precizia și verificarea zecimalelor nu mai dovedește nimic (Jakarinos r1)
+  if (v > KM_MAX_M) return { eroare: `format km „${z}”${afisat}: valoarea ${v} e în afara domeniului (cel mult ${KM_MAX_M} m)` }
   const f = 10 ** d
   if (Math.abs(v * f - Math.round(v * f)) >= 1e-6) return { eroare: `format km „${z}”${afisat}: valoarea ${v} are mai multe zecimale decât afișează formatul` }
   const [intreg, zec] = (Math.round(v * f) / f).toFixed(d).split('.')
   const p = intreg.padStart(4, '0'), text = `${p.slice(0, -3)}+${p.slice(-3)}${zec ? '.' + zec : ''}`
   const cifre = s => s.replace(/\D/g, '').replace(/^0+/, '')
-  if (w && cifre(w) !== cifre(text)) return { eroare: `format km „${z}”${afisat}: afișarea nu corespunde valorii ${v}` }
+  // afișarea are forma de km, FĂRĂ semn sau alt text („2+009.03”; biblioteca, sub 1 000 m: „+48.97”), apoi aceleași cifre ca valoarea
+  if (w && (!/^\d*\+\d+(?:\.\d+)?$/.test(w) || cifre(w) !== cifre(text))) return { eroare: `format km „${z}”${afisat}: afișarea nu corespunde valorii ${v}` }
   return { numar: v, text, km: true }
 }
 const esteKm = v => esteDubla(v) && v.km === true
@@ -159,7 +165,8 @@ export function tronsonDinText(v) {
 export function kmDinText(v) {
   if (esteDubla(v)) return kmDinText(v.numar)   // măsurătoare: numărul brut, nu afișarea rotunjită (și celula cu format de km: metrii din celulă)
   if (gol(v)) return null
-  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
+  // numărul brut: în domeniul formei text (peste KM_MAX_M verificarea celor 2 zecimale nu mai e exactă în virgulă mobilă → necitit, nu rotunjit)
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= KM_MAX_M && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
   // fără lipirea cifrelor: spațiile sunt permise doar în jurul lui „+” și înaintea unităților („2 Km + 00 M”); „12 34” / „0+0 48.97” = necitit
   const s = txt(v).toUpperCase()
   let m = s.match(/^(\d{1,4})\s?(?:KM)?\s?\+\s?(\d{1,3}(?:[.,]\d{1,2})?)\s?M?$/)
@@ -177,7 +184,8 @@ export function numar2(v) {
   if (esteKm(v)) return { invalid: `format km ${v.text}` }   // o poziție km nu e o lungime (plasă: eroriRand o refuză deja în afara coloanei POZ. KM)
   if (esteDubla(v)) return numar2(v.numar)      // măsurătoare: numărul brut, nu afișarea rotunjită
   if (gol(v)) return null
-  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
+  // numărul brut: în domeniul formei text (cel mult 6 cifre întregi), din același motiv ca la km (precizia verificării zecimalelor)
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= LUNGIME_MAX_M && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
   const m = txt(v).match(/^(\d{1,6})(?:[.,](\d{1,2}))?$/)
   return m ? Number(`${m[1]}.${m[2] || '0'}`) : { invalid: txt(v) }
 }

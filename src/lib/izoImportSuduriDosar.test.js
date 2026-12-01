@@ -360,6 +360,25 @@ describe('formatul numeric de km „0\\+000.00” (coloana POZ. KM)', () => {
     expect(r[1]).toEqual({ eroare: 'formulă fără rezultat (=I15+G16)' })
     expect(r.slice(2).map(x => x.eroare)).toEqual(['format „0\\+000.000”', 'format „00\\+000.00”', 'format „0\\+000.00;”', 'format „[Red]0\\+000.00”', 'format „0\\+000.00" m"”'])
   })
+  it('domeniul km (Jakarinos r1): peste 9999+999.99 precizia se pierde → eroare, nu km rotunjit; afișarea cu semn / text = eroare', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const ws = XLSX.utils.aoa_to_sheet([[100000000000000.03, 9999999.99, 10000000, 2009.03, 2009.03]])
+    ws.A1.z = KM; ws.B1.z = KM; ws.C1.z = KM; ws.D1.z = KM; ws.D1.w = '-2+009.03'; ws.E1.z = KM; ws.E1.w = '2+009.03 m'
+    const r = randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]
+    expect(r[0]).toEqual({ eroare: 'format km „0\\+000.00”: valoarea 100000000000000.03 e în afara domeniului (cel mult 9999999.99 m)' })
+    expect(r[1]).toEqual({ numar: 9999999.99, text: '9999+999.99', km: true }); expect(kmDinText(r[1])).toBe(9999999.99)
+    expect(r[2]).toEqual({ eroare: 'format km „0\\+000.00”: valoarea 10000000 e în afara domeniului (cel mult 9999999.99 m)' })
+    expect(r[3]).toEqual({ eroare: 'format km „0\\+000.00” (afișat -2+009.03): afișarea nu corespunde valorii 2009.03' })
+    expect(r[4]).toEqual({ eroare: 'format km „0\\+000.00” (afișat 2+009.03 m): afișarea nu corespunde valorii 2009.03' })
+    // după scriere + recitire (afișarea regenerată de bibliotecă): tot eroare, iar rândul DWG nu ajunge în payload
+    const re = (await scrieCiteste(ws))[0]
+    expect(re[0].eroare).toMatch(/^format km „0\\\+000\.00” \(afișat [^)]*\): valoarea 100000000000000\.03 e în afara domeniului/)
+    const c = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', 12, 'T2', re[0], 'T2S1')]) })
+    expect(c.randuri).toEqual([]); expect(c.probleme[0]).toMatch(/^rândul 14: eroare Excel în km \(I14: format km/)
+    // același domeniu pe numărul brut (orice format) — regula comună kmDinText / numar2: necitit, nu rotunjit
+    expect(kmDinText(100000000000000.03)).toEqual({ invalid: '100000000000000.03' }); expect(kmDinText(10000000)).toEqual({ invalid: '10000000' }); expect(kmDinText(9999999.99)).toBe(9999999.99)
+    expect(numar2(1000000)).toEqual({ invalid: '1000000' }); expect(numar2(999999.99)).toBe(999999.99)
+  })
   it('celula cu format de km în ORICE altă coloană citită (CANT., SERIE, TRONSON, lungimea schemei interne) = eroare pe rând, ca înainte', () => {
     const kmc = (numar, text) => ({ numar, text, km: true })
     const c = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', kmc(12.37, '0+012.37'), 'T2', kmc(2009.03, '2+009.03'), 'T2S1'), rd(2, kmc(123, '0+123'), 'A', 12, 'T2', 0, 'T2S2'), rd(3, 'S3', 'A', 12, kmc(2, '0+002'), 0, 'T2S3')]) })
