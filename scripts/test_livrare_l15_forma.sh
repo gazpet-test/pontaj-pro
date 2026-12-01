@@ -314,6 +314,36 @@ gen_man "$X/man_iesire_fara" 2 --plafon-tranzactie-ms "$PLX" --iesire "$X/man_ie
 grep -qF "cere optiunea explicita --plafon-extins" "$X/man_iesire_fara/gen.log" || { cat "$X/man_iesire_fara/gen.log"; fail 'generatorul: 15000 fara flag: mesajul'; }
 echo "L15_FORMA_PLX_MANIFEST: --iesire si --compara-cu cu pasul intre verificarea un mesaj si lock; amandoua la 12:00 => 2 PLAFON_EXTINS_FEREASTRA fara psql; $PLX fara flag => 2"
 # fara flag: nicio urma a ferestrei in nimic din ce s-a trimis pana acum (cu L15 la 5000, fara L15, fara plafon)
-! cat "$P"/*_*.sql "$F"/*_*.sql "$Z"/*_*.sql "$Y"/*_*.sql | grep -q 'plafon_fereastra\|PLAFON_EXTINS\|Europe/Bucharest' || fail 'fara --plafon-extins: urme ale ferestrei in fisierele trimise'
-echo 'L15_FORMA_PLX_FARA: fara --plafon-extins nicio urma a ferestrei (L15 la 5000, fara L15, fara plafon)'
+! cat "$P"/*_*.sql "$F"/*_*.sql "$Z"/*_*.sql "$Y"/*_*.sql | grep -q 'plafon_fereastra\|PLAFON_EXTINS\|Europe/Bucharest\|zi_cu_acord\|ZI_CU_ACORD' || fail 'fara --plafon-extins: urme ale ferestrei / ale pasului de zi in fisierele trimise'
+echo 'L15_FORMA_PLX_FARA: fara --plafon-extins nicio urma a ferestrei / a pasului de zi (L15 la 5000, fara L15, fara plafon)'
+
+# 7. Runda 20 (01.12.2026, decizia proprietarului, varianta C: ziua cu acordul owner-ului). Expected din cerere: cu --zi-cu-acord-owner "<data + cine>"
+#   la 12:00 (ceas fals) livrarea „un mesaj” trece, mesajul are DO $zi_cu_acord$ imediat dupa verificarea „un mesaj” si NU are pasul ferestrei
+#   (verificatorul independent cu --zi-acord --l15 il accepta; cu --fereastra --l15 sau fara flag il refuza; --fereastra + --zi-acord impreuna = refuz);
+#   mesajul din fereastra (sectiunea 6, fara acord) e refuzat cu --zi-acord; --genereaza-in produce 1b_zi_acord.sql si NU 1a_fereastra.sql;
+#   setul de relatii = LOCK TABLE din migrare (M5 nu are) + relatia din manifest (public.t_forma_l15) + --zi-relatii. Caile si refuzurile complete:
+#   scripts/test_livrare_plafon_garda.sh; semantica pasului pe server: scripts/pglite/test_plafon_extins_local.mjs (sectiunea 5).
+ACORD='01.12.2026 Razvan (chat)'
+cu_ceas "$ZI_E" livreaza_m "$X/zi" 0 "$M5" --plafon-tranzactie-ms "$PLX" --amprenta-globala "$AG" --diferente-globale "$MAN5" --plafon-extins --zi-cu-acord-owner "$ACORD" --zi-relatii public.t_extra
+LIV="$(grep -v 'reconc.sql\|control_0e.sql' "$X/zi/apeluri")"; N="${LIV%%:*}"
+[[ "$LIV" == *" -f 00_sesiune.sql -f 5_mesaj.sql -f 9_reset.sql -h "* ]] || fail "ziua cu acord: apelul de livrare: $LIV"
+python3 "$ROOT/scripts/test_livrare_mesaj_unic.py" "$X/zi/${N}_5_mesaj.sql" "$M5" "$(sha256sum "$M5" | cut -d' ' -f1)" "$PLX" --zi-acord --l15 "$AG" "$MAN5" >"$X/zi/mu.log" 2>&1 \
+  || { cat "$X/zi/mu.log"; fail 'ziua cu acord: mesajul nu trece verificatorul cu --zi-acord --l15'; }
+grep -q "acord: $ACORD" "$X/zi/mu.log" || fail 'ziua cu acord: verificatorul nu a citit referinta din pas'
+! grep -q 'plafon_fereastra' "$X/zi/${N}_5_mesaj.sql" || fail 'ziua cu acord: pasul ferestrei prezent in mesaj'
+grep -qF "ARRAY['public.t_extra', 'public.t_forma_l15']::pg_catalog.text[]" "$X/zi/${N}_5_mesaj.sql" || fail 'ziua cu acord: setul de relatii (manifest + --zi-relatii) lipseste din pas'
+grep -qF "ZI_CU_ACORD ($ACORD)" "$X/zi/runner.log" && grep -q 'verificarea de ZI cu acordul owner-ului' "$X/zi/runner.log" || { cat "$X/zi/runner.log"; fail 'ziua cu acord: runnerul nu anunta acordul'; }
+for v in "--fereastra --l15 $AG $MAN5" "--l15 $AG $MAN5" "--fereastra --zi-acord --l15 $AG $MAN5"; do
+  # shellcheck disable=SC2086
+  ! python3 "$ROOT/scripts/test_livrare_mesaj_unic.py" "$X/zi/${N}_5_mesaj.sql" "$M5" "$(sha256sum "$M5" | cut -d' ' -f1)" "$PLX" $v >/dev/null 2>&1 \
+    || fail "proba nefunctionala: verificatorul accepta mesajul de zi cu „$v”"
+done
+NL="$(grep -v 'reconc.sql\|control_0e.sql' "$X/liv/apeluri" | cut -d: -f1)"
+! python3 "$ROOT/scripts/test_livrare_mesaj_unic.py" "$X/liv/${NL}_5_mesaj.sql" "$M5" "$(sha256sum "$M5" | cut -d' ' -f1)" "$PLX" --zi-acord --l15 "$AG" "$MAN5" >/dev/null 2>&1 \
+  || fail 'proba nefunctionala: verificatorul cu --zi-acord accepta mesajul din fereastra (fara pasul de zi)'
+gen_m "$X/zi_gen" 40 "$M5" 'GENERAT' --plafon-tranzactie-ms "$PLX" --amprenta-globala "$AG" --diferente-globale "$MAN5" --plafon-extins --zi-cu-acord-owner "$ACORD"
+[ -f "$X/zi_gen/f/1b_zi_acord.sql" ] && [ ! -e "$X/zi_gen/f/1a_fereastra.sql" ] && grep -qF 'DO $zi_cu_acord$' "$X/zi_gen/f/1b_zi_acord.sql" || fail 'ziua cu acord --genereaza-in: 1b_zi_acord.sql / 1a_fereastra.sql'
+python3 "$ROOT/scripts/test_livrare_mesaj_unic.py" "$X/zi_gen/f/5_mesaj.sql" "$M5" "$(sha256sum "$M5" | cut -d' ' -f1)" "$PLX" --zi-acord --l15 "$AG" "$MAN5" >/dev/null 2>&1 \
+  || fail 'ziua cu acord --genereaza-in: mesajul nu trece verificatorul cu --zi-acord --l15'
+echo "L15_FORMA_ZI_ACORD: la 12:00 cu --zi-cu-acord-owner => livrare un mesaj cu DO zi_cu_acord dupa verificarea un mesaj, fara fereastra (verificatorul: --zi-acord acceptat, --fereastra / fara flag / ambele refuzate; mesajul din fereastra refuzat cu --zi-acord); --genereaza-in => 1b_zi_acord.sql, fara 1a; $(cat "$X/zi/mu.log")"
 echo 'PASS test_livrare_l15_forma'

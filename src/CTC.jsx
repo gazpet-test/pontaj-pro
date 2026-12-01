@@ -15,6 +15,7 @@ import CtcCarti from './ctc/CtcCarti.jsx'
 import CtcTemplate from './ctc/CtcTemplate.jsx'
 import CtcAutorizatii from './ctc/CtcAutorizatii.jsx'
 import CtcScheletCarte from './ctc/CtcScheletCarte.jsx'
+import CtcResponsabili from './ctc/CtcResponsabili.jsx'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card2:'#1C2128', border:'#30363D',
@@ -206,7 +207,8 @@ function ArhivaComenzi() {
 // ─── Pagina modulului: taburi ───────────────────────────────────
 // TKT-2026-0389: „🪪 Autorizații” — autorizațiile sudorilor pentru cartea tehnică, doar citire, fără acces HR (20261222b)
 // CTC S0a (20270122a): „🧱 Schelet carte” — profilul, configurația, unitățile și PCCVI-ul cărții generate (docs/ctc/S0_SCHELET_CARTE.md)
-const TABURI = [['carti', '📑 Cărți tehnice'], ['schelet', '🧱 Schelet carte'], ['template', '🧩 Template-uri'], ['arhiva', '🗄 Arhivă comenzi'], ['autorizatii', '🪪 Autorizații']]
+// CTC S2b (20270121a): „🧪 Responsabili CTC” — rubrica firmei care dă dreptul pe buletinele NDT pe toate proiectele; o schimbă doar owner-ul
+const TABURI = [['carti', '📑 Cărți tehnice'], ['schelet', '🧱 Schelet carte'], ['template', '🧩 Template-uri'], ['arhiva', '🗄 Arhivă comenzi'], ['autorizatii', '🪪 Autorizații'], ['responsabili', '🧪 Responsabili CTC']]
 
 export default function CTCPage() {
   const [tab, setTab] = useState(() => { try { return localStorage.getItem('ctc_tab') || 'carti' } catch (_) { return 'carti' } })
@@ -239,7 +241,8 @@ export default function CTCPage() {
           </div>
         </div>
       </div>
-      {tab === 'carti' ? <CtcCarti profile={profile} /> : tab === 'schelet' ? <CtcScheletCarte /> : tab === 'template' ? <CtcTemplate /> : tab === 'autorizatii' ? <CtcAutorizatii /> : <ArhivaComenzi />}
+      {tab === 'carti' ? <CtcCarti profile={profile} /> : tab === 'schelet' ? <CtcScheletCarte /> : tab === 'template' ? <CtcTemplate /> : tab === 'autorizatii' ? <CtcAutorizatii />
+        : tab === 'responsabili' ? <CtcResponsabili profile={profile} /> : <ArhivaComenzi />}
     </div>
   )
 }
