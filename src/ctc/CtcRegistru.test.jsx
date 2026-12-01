@@ -100,4 +100,19 @@ dom('CtcRegistru: schimbarea contului fără demontare (Jakarinos ecran r2 P1)',
     expect(m.butoane('Retrimite identic').length).toBe(1)
     expect(fals.rpc.filter(([n]) => n === 'fn_ctc_registru_emite')).toEqual([])
   })
+  it(numeDom('browser fără Web Locks: retrimiterea nu pleacă, „Renunță” nu modifică nimic, mesajul spune de ce'), async () => {
+    fals.cont = 'cont-A'; fals.rpc = []; fals.ascultatori = []
+    const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true })
+    curata.push(() => { if (nav) Object.defineProperty(globalThis, 'navigator', nav); else delete globalThis.navigator })
+    const toast = []
+    let ls = null
+    const m = await monteaza(<CtcRegistru carte={{ id: 7 }} activa={null} pozitii={[]} unitati={[]} showToast={(t, tip) => toast.push([tip || 'ok', t])} />,
+      (s) => { ls = s; s.setItem(PREFIX_INTENTIE + 'kA', JSON.stringify(INTENTIE_A)) })
+    await m.apasa(m.butoane('Retrimite identic')[0])
+    expect(fals.rpc.filter(([n]) => n === 'fn_ctc_registru_emite')).toEqual([])
+    expect(toast.some(([, t]) => /Web Locks/.test(t))).toBe(true)
+    await m.apasa(m.butoane('Renunță')[0])
+    expect(JSON.parse(ls.getItem(PREFIX_INTENTIE + 'kA')).abandonata).toBe(undefined)
+  })
 })

@@ -15,7 +15,7 @@ import {
   optiuniRegistruValide, politicaTip, pozitiiEmitibile, numarAfisat, etichetaSerie, grupeazaRegistru, filtreazaGrupe, rezumatRegistru,
   cheieNoua, creeazaRegistruIntentii, bucatiChei, valideazaEmitere, valideazaMotiv, etichetaStare, etichetaRol, CULOARE_STARE_DOC, ETICHETE_POLITICA,
 } from './ctcRegistru.js'
-import { creeazaControlerRegistru } from './ctcRegistruControler.js'
+import { creeazaControlerRegistru, lacatBrowser } from './ctcRegistruControler.js'
 
 const th = { textAlign: 'left', padding: '6px 8px', fontSize: 11, color: G.muted, fontWeight: 700, borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
 const td = { padding: '6px 8px', fontSize: 12, borderBottom: `1px solid ${G.border}`, verticalAlign: 'top' }
@@ -152,7 +152,7 @@ function Registru({ carte, cont, activa, pozitii, unitati, showToast }) {
   const ctrlRef = useRef(null)
   if (!ctrlRef.current) {
     ctrlRef.current = creeazaControlerRegistru({
-      carteId, cont, registru: registruLocal(), rpc: rpcReal, citeste: incarcaRegistru, cheieNoua, contCurent,
+      carteId, cont, registru: registruLocal(), rpc: rpcReal, citeste: incarcaRegistru, cheieNoua, contCurent, blocheaza: lacatBrowser,
       peToast: (m, t) => showToast(m, t), peSchimbare: setS,
     })
   }

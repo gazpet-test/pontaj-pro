@@ -21,11 +21,21 @@ const tick = () => new Promise(r => setTimeout(r, 0))
 const DATE = (jurnal = []) => ({ optiuni: {}, poateScrie: true, documente: [], semnaturi: [], jurnal })
 const PAYLOAD = { pozitie_cod: 'p2_pvla', unitate: null, roluri_extra: [], tipareste: true }
 
-function cadru({ cont = 'cont-A', storage = storageFals(), citeste, rpc, chei = ['k1', 'k2', 'k3', 'k4'], acum } = {}) {
+// lacătul fals între „taburi” (ca navigator.locks.request exclusiv): o coadă de promisiuni pe nume; același obiect = aceeași origine
+function lacate() {
+  const coada = new Map()
+  const f = (nume, fn) => {
+    const p = (coada.get(nume) || Promise.resolve()).then(() => fn())
+    coada.set(nume, p.catch(() => {}))
+    return p
+  }
+  return f
+}
+function cadru({ cont = 'cont-A', storage = storageFals(), citeste, rpc, chei = ['k1', 'k2', 'k3', 'k4'], acum, lacat = lacate(), contCurent } = {}) {
   const apeluri = { rpc: [], citeste: 0, chei: 0, toast: [] }
   const coada = [...chei]
   const ctrl = creeazaControlerRegistru({
-    carteId: 7, cont, registru: creeazaRegistruIntentii(storage),
+    carteId: 7, cont, registru: creeazaRegistruIntentii(storage), blocheaza: lacat, ...(contCurent ? { contCurent } : {}),
     rpc: rpc || (async (n, a) => { apeluri.rpc.push([n, a]); return { data: { id: 1, numar: 1 }, error: null, status: 200 } }),
     citeste: citeste || (async () => { apeluri.citeste++; return DATE() }),
     cheieNoua: () => { apeluri.chei++; return coada.shift() },
@@ -125,7 +135,7 @@ describe('L05: urma locală', () => {
     const storage = storageFals()
     const { ctrl } = cadru({ storage, acum: () => t, rpc: async () => ({ error: { message: 'retea' } }), citeste: async () => DATE(jurnale.shift() || []) })
     await ctrl.incarca(); ctrl.deschideEmitere(); await ctrl.trimite(PAYLOAD)
-    expect(ctrl.renunta('k1')).toBe(true)
+    expect(await ctrl.renunta('k1')).toBe(true)
     expect(ctrl.stare().modal).toBe(null)
     expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).abandonata).toBe(true)
     expect((await ctrl.retrimite('k1')).efect).toBe('fara_intentie')
@@ -213,7 +223,7 @@ describe('Jakarinos ecran r2: urma durabilă e sursa de adevăr', () => {
     const { ctrl, storage } = cadru({ rpc: async () => ({ error: { message: 'retea' } }), citeste: () => (++nrCit <= 2 ? Promise.resolve(DATE()) : cit.p) })
     await ctrl.incarca(); ctrl.deschideEmitere(); await ctrl.trimite(PAYLOAD)
     const p = ctrl.incarca()                                  // citire lentă, pornită cu intenția încă activă
-    expect(ctrl.renunta('k1')).toBe(true)
+    expect(await ctrl.renunta('k1')).toBe(true)
     cit.rez(DATE()); expect(await p).toBe('depasit')
     expect(ctrl.stare().deLamurit.map(i => [i.cheie, !!i.abandonata])).toEqual([['k1', true]])
     expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).abandonata).toBe(true)
@@ -225,7 +235,7 @@ describe('Jakarinos ecran r2: urma durabilă e sursa de adevăr', () => {
     await ctrl.incarca(); ctrl.deschideEmitere(); await ctrl.trimite(PAYLOAD)     // prima trimitere la 0 h
     t += 23 * H; await ctrl.retrimite('k1')                                        // retrimitere la 23 h (poate ajunge pe server mai târziu)
     expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).ultima_incercare).toBe('2026-12-02T23:00:00.000Z')
-    expect(ctrl.renunta('k1')).toBe(true)
+    expect(await ctrl.renunta('k1')).toBe(true)
     t += 2 * H; await ctrl.incarca()                                               // 25 h de la prima trimitere: urma rămâne
     expect(storage._m.has(PREFIX_INTENTIE + 'k1')).toBe(true)
     t += 22 * H + 1000; await ctrl.incarca()                                       // > 24 h de la ultima încercare / abandon
@@ -235,7 +245,7 @@ describe('Jakarinos ecran r2: urma durabilă e sursa de adevăr', () => {
     let contSesiune = 'cont-A'
     const storage = storageFals()
     const r = []
-    const ctrl = creeazaControlerRegistru({ carteId: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storage), contCurent: async () => contSesiune,
+    const ctrl = creeazaControlerRegistru({ blocheaza: lacate(), carteId: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storage), contCurent: async () => contSesiune,
       rpc: async (n, a) => { r.push(a); return { error: { message: 'retea' } } }, citeste: async () => DATE(), cheieNoua: () => 'k1' })
     await ctrl.incarca(); ctrl.deschideEmitere(); await ctrl.trimite(PAYLOAD)
     contSesiune = 'cont-B'
@@ -246,7 +256,7 @@ describe('Jakarinos ecran r2: urma durabilă e sursa de adevăr', () => {
     expect(ctrl.stare().modal.faza).toBe('lamurire')
     expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).cont).toBe('cont-A')
     // prima trimitere a unui formular nou sub alt cont: nici ea nu pleacă
-    const c2 = creeazaControlerRegistru({ carteId: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storageFals()), contCurent: async () => 'cont-B',
+    const c2 = creeazaControlerRegistru({ blocheaza: lacate(), carteId: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storageFals()), contCurent: async () => 'cont-B',
       rpc: async (n, a) => { r.push(a); return { data: {}, error: null } }, citeste: async () => DATE(), cheieNoua: () => 'k9' })
     await c2.incarca(); c2.deschideEmitere()
     expect((await c2.trimite(PAYLOAD)).efect).toBe('alt_cont')
@@ -257,7 +267,7 @@ describe('Jakarinos ecran r2: urma durabilă e sursa de adevăr', () => {
     const r = []
     let abandoneaza = false
     const k = PREFIX_INTENTIE + 'k1'
-    const ctrl = creeazaControlerRegistru({ carteId: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storage),
+    const ctrl = creeazaControlerRegistru({ blocheaza: lacate(), carteId: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storage),
       contCurent: async () => { if (abandoneaza) storage._m.set(k, JSON.stringify({ ...JSON.parse(storage._m.get(k)), abandonata: true })); return 'cont-A' },
       rpc: async (n, a) => { r.push(a); return { error: { message: 'retea' } } }, citeste: async () => DATE(), cheieNoua: () => 'k1' })
     await ctrl.incarca(); ctrl.deschideEmitere(); await ctrl.trimite(PAYLOAD)
@@ -274,7 +284,7 @@ describe('Jakarinos ecran r2: urma durabilă e sursa de adevăr', () => {
     await a.ctrl.incarca(); a.ctrl.deschideEmitere(); await a.ctrl.trimite(PAYLOAD)
     const b = cadru({ storage, cont: 'cont-B' })
     await b.ctrl.incarca()
-    expect(b.ctrl.renunta('k1')).toBe(false)
+    expect(await b.ctrl.renunta('k1')).toBe(false)
     expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).abandonata).toBe(undefined)
   })
   it('P2: avertismentul despre ștergerea eșuată e în ACELAȘI mesaj cu succesul (nu e suprascris); intrarea devine terminală', async () => {
@@ -321,16 +331,151 @@ describe('L24: sesiunea formularului și demontarea', () => {
     const rpcA = amanat()
     const schimbari = []
     const storage = storageFals()
-    const ctrl = creeazaControlerRegistru({ carteId: 7, cont: 'A', registru: creeazaRegistruIntentii(storage), rpc: () => rpcA.p, citeste: async () => DATE(),
+    let pornit = 0
+    const ctrl = creeazaControlerRegistru({ blocheaza: lacate(), carteId: 7, cont: 'A', registru: creeazaRegistruIntentii(storage), rpc: () => { pornit++; return rpcA.p }, citeste: async () => DATE(),
       cheieNoua: () => 'k1', peSchimbare: (s) => schimbari.push(s) })
     await ctrl.incarca(); ctrl.deschideEmitere()
     const p = ctrl.trimite(PAYLOAD)
+    await tick()
+    expect(pornit).toBe(1)                                  // apelul a plecat; demontarea vine în timpul lui
     const n = schimbari.length
     ctrl.demonteaza()
     rpcA.rez({ data: { id: 1 }, error: null, status: 200 })
     expect((await p).efect).toBe('ignorat')
     expect(schimbari.length).toBe(n)
     expect(storage._m.has(PREFIX_INTENTIE + 'k1')).toBe(false)
+  })
+})
+
+describe('Jakarinos ecran r3: lacătul pe cheie, blocarea definitivă, epoca după fiecare așteptare', () => {
+  it('F3: demontare în timpul verificării contului → zero apeluri RPC, nimic pe ecran', async () => {
+    const cc = amanat()
+    const r = []
+    const schimbari = []
+    const ctrl = creeazaControlerRegistru({ blocheaza: lacate(), carteId: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storageFals()), contCurent: () => cc.p,
+      rpc: async (n, a) => { r.push(a); return { data: {}, error: null } }, citeste: async () => DATE(), cheieNoua: () => 'k1', peSchimbare: (s) => schimbari.push(s) })
+    await ctrl.incarca(); ctrl.deschideEmitere()
+    const p = ctrl.trimite(PAYLOAD)
+    await tick()
+    const n = schimbari.length
+    ctrl.demonteaza()
+    cc.rez('cont-A')
+    expect((await p).efect).toBe('ignorat')
+    expect(r.length).toBe(0)
+    expect(schimbari.length).toBe(n)
+  })
+  it('F3: demontare cât se așteaptă lacătul (altă trimitere a aceleiași chei în alt tab) → zero apeluri', async () => {
+    const storage = storageFals(), lacat = lacate()
+    const rpcB = amanat()
+    const r = []
+    const a = cadru({ storage, lacat, rpc: async (n, x) => { r.push(['A', x]); return { error: { message: 'retea' } } } })
+    await a.ctrl.incarca(); a.ctrl.deschideEmitere(); await a.ctrl.trimite(PAYLOAD)
+    const b = cadru({ storage, lacat, rpc: (n, x) => { r.push(['B', x]); return rpcB.p } })    // același cont, alt tab
+    await b.ctrl.incarca()
+    const pb = b.ctrl.retrimite('k1')                    // B ține lacătul (apelul lui în zbor)
+    await tick()
+    const pa = a.ctrl.retrimite('k1')                    // A așteaptă lacătul
+    a.ctrl.demonteaza()
+    rpcB.rez({ error: { message: 'retea' } }); await pb
+    expect((await pa).efect).toBe('ignorat')
+    expect(r.map(x => x[0])).toEqual(['A', 'B'])
+  })
+  it('F1: rezultat definitiv cu storage care nu poate nici șterge, nici scrie → fără retrimitere; storage recuperat → recitirea persistă marcajul', async () => {
+    const storage = storageFals()
+    const r = []
+    const al2lea = amanat()
+    const rasp = [{ error: { message: 'retea' } }, al2lea.p]
+    const { ctrl, apeluri } = cadru({ storage, rpc: async (n, a) => { r.push(a); return await rasp.shift() }, citeste: async () => DATE() })
+    await ctrl.incarca(); ctrl.deschideEmitere(); await ctrl.trimite(PAYLOAD)
+    // storage-ul cade DUPĂ marcajul încercării (în timpul apelului): nici ștergere, nici scriere
+    const { removeItem, setItem } = storage
+    const rpcOrig = r.length
+    const p = ctrl.retrimite('k1')
+    await tick()
+    expect(r.length).toBe(rpcOrig + 1)                     // apelul e în zbor (încercarea marcată)
+    storage.removeItem = () => {}; storage.setItem = () => { throw new Error('QuotaExceeded') }
+    al2lea.rez({ data: { id: 5, numar: 3 }, error: null, status: 200 })
+    await p
+    expect(r.length).toBe(rpcOrig + 1)
+    expect(apeluri.toast.some(([, m]) => /nici șterge, nici marca/.test(m))).toBe(true)
+    expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).terminala).toBe(undefined)
+    // intrarea durabilă pare încă retrimisibilă, dar controlerul a blocat cheia: nici din listă, nici după recitire
+    expect((await ctrl.retrimite('k1')).efect).toBe('fara_intentie')
+    await ctrl.incarca()
+    expect(ctrl.stare().deLamurit.map(i => [i.cheie, !!i.terminala])).toEqual([['k1', true]])
+    expect((await ctrl.retrimite('k1')).efect).toBe('fara_intentie')
+    // storage-ul își revine: recitirea persistă rezultatul (ștergere)
+    storage.removeItem = removeItem; storage.setItem = setItem
+    await ctrl.incarca()
+    expect(storage._m.has(PREFIX_INTENTIE + 'k1')).toBe(false)
+    expect(ctrl.stare().deLamurit).toEqual([])
+    expect(r.length).toBe(rpcOrig + 1)
+  })
+  it('F2: abandonul din alt tab așteaptă trimiterea în zbor (lacăt), apoi se aplică; abandonul primul = nimic trimis', async () => {
+    // ordinea 1: A trimite (ține lacătul), B renunță în timpul apelului → B așteaptă; după, intrarea e abandonată, cu abandonul după încercare
+    {
+      const storage = storageFals(), lacat = lacate()
+      const rpcA = amanat()
+      const r = []
+      let t = Date.parse('2026-12-02T10:00:00Z')
+      const a = cadru({ storage, lacat, acum: () => t, rpc: async () => { r.push('A1'); return { error: { message: 'retea' } } } })
+      await a.ctrl.incarca(); a.ctrl.deschideEmitere(); await a.ctrl.trimite(PAYLOAD)
+      const a2 = cadru({ storage, lacat, acum: () => t, rpc: () => { r.push('A2'); return rpcA.p } })
+      await a2.ctrl.incarca()
+      const b = cadru({ storage, lacat, acum: () => t })
+      await b.ctrl.incarca()
+      t += 60000
+      const pa = a2.ctrl.retrimite('k1')
+      await tick()
+      t += 60000
+      const pb = b.ctrl.renunta('k1')
+      await tick()
+      expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).abandonata).toBe(undefined)   // B încă așteaptă lacătul
+      rpcA.rez({ error: { message: 'retea' } }); await pa
+      expect(await pb).toBe(true)
+      const x = JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1'))
+      expect([x.abandonata, x.ultima_incercare < x.abandonata_la]).toEqual([true, true])
+      expect(r).toEqual(['A1', 'A2'])
+    }
+    // ordinea 2: B renunță întâi (ține lacătul), A retrimite → după lacăt vede abandonul → nimic trimis
+    {
+      const storage = storageFals(), lacat = lacate()
+      const r = []
+      const a = cadru({ storage, lacat, rpc: async () => { r.push('A'); return { error: { message: 'retea' } } } })
+      await a.ctrl.incarca(); a.ctrl.deschideEmitere(); await a.ctrl.trimite(PAYLOAD)
+      await a.ctrl.incarca()
+      const tine = amanat()
+      lacat(PREFIX_INTENTIE + 'k1', () => tine.p)           // alt tab ține lacătul cheii
+      const b = cadru({ storage, lacat })
+      await b.ctrl.incarca()
+      const pb = b.ctrl.renunta('k1')
+      const pa = a.ctrl.retrimite('k1')                      // trece de verificarea din memorie (intrarea încă activă), așteaptă lacătul
+      tine.rez()
+      expect(await pb).toBe(true)
+      expect((await pa).efect).toBe('fara_intentie')
+      expect(r).toEqual(['A'])
+    }
+  })
+  it('fără lacăt (browser fără Web Locks) → nimic trimis, nimic modificat', async () => {
+    const storage = storageFals()
+    const r = []
+    const { ctrl, apeluri } = cadru({ storage, lacat: null, rpc: async (n, a) => { r.push(a); return { data: {}, error: null } } })
+    await ctrl.incarca(); ctrl.deschideEmitere()
+    expect((await ctrl.trimite(PAYLOAD)).efect).toBe('fara_lacat')
+    expect(r.length).toBe(0)
+    expect(apeluri.toast.at(-1)[1]).toMatch(/Web Locks/)
+    expect(await ctrl.renunta('k1')).toBe(false)
+    expect(JSON.parse(storage._m.get(PREFIX_INTENTIE + 'k1')).abandonata).toBe(undefined)
+  })
+  it('P2 (r3): refuzul cu storage care nu șterge = UN singur mesaj, cu avertismentul inclus', async () => {
+    const storage = storageFals({ stricaStergerea: true })
+    const { ctrl, apeluri } = cadru({ storage, rpc: async () => ({ error: { code: '23514', message: 'ctc: refuz' }, status: 400 }) })
+    await ctrl.incarca(); ctrl.deschideEmitere()
+    expect((await ctrl.trimite(PAYLOAD)).efect).toBe('refuz')
+    expect(apeluri.toast.length).toBe(1)
+    expect(apeluri.toast[0][0]).toBe('error')
+    expect(apeluri.toast[0][1]).toMatch(/ctc: refuz/)
+    expect(apeluri.toast[0][1]).toMatch(/nu s-a putut șterge/)
   })
 })
 
