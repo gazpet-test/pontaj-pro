@@ -875,15 +875,16 @@ stare interioară, ca la PostgreSQL. Orice linie al cărei text activ conține c
 linie, un `LOCK` ascuns după un literal care conține `--` / `/*` — e refuzată (3), nu ghicită. **SQL dinamic**: un literal cu `lock` urmat de
 `table` / `only` / `%` / ghilimele / `schema.nume`, sau terminat în `lock` (concatenare), e refuzat (3); mesajele obișnuite („lock-ul …”) trec.
 **r3–r4 (verdictele Jakarinos r2–r3):** conținutul fiecărui literal poate fi SQL executat (corpul unui `DO '…'`, textul unui `EXECUTE '…'`),
-deci se **decodează** (`E'…'`: `\n` `\t` … și orice alt `\X` = `X`; escape numeric / unicode `\NNN` `\x` `\u` `\U` = refuz; `U&'…'` cu backslash =
-refuz) și se **lexează recursiv ca SQL** (comentarii, literale interioare cu apostroful dublat, identificatori citați, corpuri `$tag$`);
+deci se **decodează** (`E'…'`: `\n` `\t` … și orice alt `\X` = `X`; escape numeric / unicode `\NNN` `\x` `\u` `\U` = refuz; orice `U&'…'` /
+`U&"…"` — la orice adâncime, cu sau fără `UESCAPE` — = refuz, r5; etichetele dolar și numele admit litere non-ASCII, ca la PostgreSQL) și se **lexează recursiv ca SQL** (comentarii, literale interioare cu apostroful dublat, identificatori citați, corpuri `$tag$`);
 segmentele continuate (`'…'⏎'…'`, despărțite doar de spații / comentarii `--`) se **reunesc** înainte, ca la PostgreSQL. Un `lock` în textul
 activ interior care poate începe o instrucțiune `LOCK` (urmat de sfârșit / `;` `%` `$` `*` ghilimele, de `TABLE` / `ONLY`, sau de un nume urmat
 de sfârșit / `.` `,` `;` `*` / `IN` / `NOWAIT`) ⇒ refuz (3); mesajele „lock la % ms de la BEGIN”, „lock-ul …”, „lock pe tabel” trec. Un **CR izolat** într-o linie (nu înaintea LF-ului) e refuzat (3), pentru că PostgreSQL termină comentariul `--` și la CR
 (fișierele CRLF trec). Un fișier terminat în interiorul unui comentariu / literal / corp e refuzat (3). Consecința: și un `LOCK` fără `NOWAIT` din corpul unei funcții
 create de migrare refuză ziua (lexerul nu deosebește un corp executat de unul doar creat) — se livrează în fereastră. Pe migrările din repo
-(informativ, 01.12.2026, 356 de fișiere): 34 trec cu set nevid, 279 fără `LOCK` (set din manifest / `--zi-relatii`), 41 refuzate pe formă (de
-regulă `LOCK` fără `NOWAIT`, în funcții sau migrări mai vechi decât șablonul), 2 pe SQL dinamic; (B) relațiilor numite în
+(informativ, 01.12.2026, 356 de fișiere): 34 trec cu set nevid, 277 fără `LOCK` (set din manifest / `--zi-relatii`), 41 refuzate pe formă (de
+regulă `LOCK` fără `NOWAIT`, în funcții sau migrări mai vechi decât șablonul), 4 pe literale (2 `EXECUTE 'LOCK TABLE ' || …`, 2 porți
+Izometrie care caută ele însele `U&` în text); (B) relațiilor numite în
 manifest (obiectele create / schimbate / șterse: familiile `relatie`, `coloana`, `constrangere tabel`, `trigger`, `regula`, `politica`; `functie`,
 `tip`, `rol`… nu au relație; o etichetă cu identificator citat e refuzată — se dă relația explicit); (C) `--zi-relatii schema.a,schema.b` (opțional,
 de ex. tabelele referite de cheile străine). **Setul gol = refuz 3** („nimic de verificat” e de obicei o derivare greșită: se dă `--zi-relatii` sau
@@ -922,7 +923,8 @@ se dă cu `--zi-relatii` (procedural, ca la (2)).
 `BEGIN`, după un literal cu `--` / `/*`, după `E'…\'…'`, pe două linii, după un corp `$d$` cu apostrof …), 8 de SQL dinamic, 4 finaluri neînchise,
 formele acceptate (listă cu virgulă, `ONLY`, comentariu după, cuvântul în comentarii / mesaje / identificatori); r3: 6 literale cu comentarii /
 escape-uri, CR izolat refuzat, CRLF permis; r4: 13 literale (escape nenumeric, continuare, `/*` în mesajele unui corp, `LOCK "b"`, nume
-non-ASCII …) refuzate, mesajele / `COMMENT` continuate acceptate; `ag_zi_sql`; 22 de mutanți ai rundei 20, 33 în total), `scripts/pglite/test_plafon_extins_local.mjs` secțiunea 5 (pasul de zi pe PGlite cu `pg_locks` / `pg_stat_activity` înlocuite de tabele
+non-ASCII …) refuzate, mesajele / `COMMENT` continuate acceptate; r5: `U&'…' UESCAPE`, `U&"…"` interior, etichetă dolar non-ASCII refuzate;
+`ag_zi_sql`; 24 de mutanți ai rundei 20, 35 în total), `scripts/pglite/test_plafon_extins_local.mjs` secțiunea 5 (pasul de zi pe PGlite cu `pg_locks` / `pg_stat_activity` înlocuite de tabele
 false: 22 de cazuri — lock ținut / așteptat / propriu / altă bază, pe DESCENDENTUL unei relații din set, pe SURSA unei vederi din set, pe toast, tranzacție veche cu lock pe relație a
 aplicației / tânără / altă bază / autovacuum, cititorul de cataloage (cu catalog partajat, `database = 0`) ⇒ ok, advisory / doar `virtualxid` /
 cataloage + advisory / `RowExclusiveLock` pe catalog / `AccessShareLock` așteptat / cataloage + `transactionid` ⇒ refuz, rol fără și cu

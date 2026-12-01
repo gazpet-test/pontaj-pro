@@ -181,7 +181,6 @@ ag_zi_lex() {
     return o s
   }
   function lit_rau(lt, e, u, d,   s) {
-    if (u && index(lt, BS)) return 1   # M_ZI_LIT_U
     DEC_RAU = 0; s = (e ? dec(lt) : lt); if (DEC_RAU) return 1
     return sc(s, d)
   }
@@ -195,8 +194,9 @@ ag_zi_lex() {
       if (st2 == "i") { if (ch == DQ) { if (substr(s, i + 1, 1) == DQ) { i += 2; continue } st2 = "c"; act2 = act2 " q " } i++; continue }   # M_ZI_SC_IDENT
       if (two == "--") { st2 = "l"; i += 2; continue }
       if (two == "/*") { st2 = "b"; ad2 = 1; i += 2; continue }
+      if (ch == "&" && (substr(s, i - 1, 1) == "U" || substr(s, i - 1, 1) == "u") && (substr(s, i + 1, 1) == SQ || substr(s, i + 1, 1) == DQ)) return 1   # M_ZI_SC_UAMP
       if (ch == DQ) { st2 = "i"; i++; continue }
-      if (ch == "$" && substr(s, i - 1, 1) !~ ID && match(substr(s, i + 1), /^([A-Za-z_][A-Za-z0-9_]*)?[$]/)) {
+      if (ch == "$" && substr(s, i - 1, 1) !~ ID && match(substr(s, i + 1), TAGRE)) {
         t = "$" substr(s, i + 1, RLENGTH); rest = substr(s, i + length(t)); k = index(rest, t)
         if (k == 0) break
         if (sc(substr(rest, 1, k - 1), d + 1)) return 1
@@ -229,11 +229,13 @@ ag_zi_lex() {
   function lit_gata() { litacc = litacc lit; lit = ""; pend = 1 }
   function lit_final() { if (lit_rau(litacc, esc, uesc, 1)) printf "S\t%d\t-\t%s\n", NR, line; litacc = ""; pend = 0 }   # M_ZI_LIT_GATA
   BEGIN { SQ = sprintf("%c", 39); DQ = sprintf("%c", 34); BS = sprintf("%c", 92); CR = sprintf("%c", 13); TAB = sprintf("%c", 9); NL = sprintf("%c", 10)
-          BKS = sprintf("%c", 8); ID = "[A-Za-z0-9_$]"; CONTRE = "^([[:space:]]|--[^" NL CR "]*)*" SQ
+          BKS = sprintf("%c", 8); CONTRE = "^([[:space:]]|--[^" NL CR "]*)*" SQ
           # „lock” in textul activ interior care POATE incepe o instructiune LOCK: urmat de sfarsit / ; % $ * ghilimele, de TABLE / ONLY, sau de
           # un nume urmat de sfarsit / . , ; * / IN / NOWAIT (identificatorii citati devin numele „q”; octetii non-ASCII sunt litere de nume).
           # „lock la % ms de la BEGIN”, „lock-ul ...”, „lock pe tabel” nu pot fi o instructiune LOCK valida => trec.
           HI = sprintf("%c", 128) "-" sprintf("%c", 255); W = "a-z0-9_$" HI
+          # r5 (Jakarinos r4): etichetele dolar si numele admit si litere non-ASCII (octetii 128-255), ca la PostgreSQL
+          ID = "[A-Za-z0-9_$" HI "]"; TAGRE = "^([A-Za-z_" HI "][A-Za-z0-9_" HI "]*)?[$]"
           NESTRE = "[^" W "]lock([[:space:]]*$|[[:space:]]*[;%$*" DQ "]|[[:space:]]+(table|only)([^" W "]|$)|[[:space:]]+[a-z_" HI "][" W "]*([[:space:]]*$|[[:space:]]*[.,;*]|[[:space:]]+(in|nowait)([^" W "]|$)))"
           st = "c"; ad = 0; nd = 0; lit = ""; litacc = ""; esc = 0; uesc = 0; pend = 0 }
   {
@@ -262,13 +264,15 @@ ag_zi_lex() {
         }
         if (two == "--") { st = "l"; i += 2; continue }   # pana la capatul liniei (dar o eticheta de inchidere tot termina corpul)
         if (two == "/*") { st = "b"; ad = 1; i += 2; act = act " "; continue }
+        # r5 (Jakarinos r4): literalele / identificatorii Unicode U&... (cu UESCAPE oricare) nu se decodeaza => refuz, la orice adancime
+        if (ch == "&" && (substr(line, i - 1, 1) == "U" || substr(line, i - 1, 1) == "u") && (substr(line, i + 1, 1) == SQ || substr(line, i + 1, 1) == DQ)) printf "S\t%d\t-\t%s\n", NR, line   # M_ZI_UAMP
         if (ch == SQ) {   # M_ZI_LEX_LIT
           p1 = substr(line, i - 1, 1); esc = ((p1 == "E" || p1 == "e") && substr(line, i - 2, 1) !~ ID)
           uesc = (p1 == "&" && (substr(line, i - 2, 1) == "U" || substr(line, i - 2, 1) == "u") && substr(line, i - 3, 1) !~ ID)
           st = "s"; lit = ""; i++; act = act " "; continue
         }
         if (ch == DQ) { st = "i"; i++; act = act " "; continue }
-        if (ch == "$" && substr(line, i - 1, 1) !~ ID && match(substr(line, i + 1), /^([A-Za-z_][A-Za-z0-9_]*)?[$]/)) {
+        if (ch == "$" && substr(line, i - 1, 1) !~ ID && match(substr(line, i + 1), TAGRE)) {
           tag[++nd] = "$" substr(line, i + 1, RLENGTH); i += 1 + RLENGTH; act = act " "; continue
         }
         act = act (ch == TAB ? " " : ch); i++; continue

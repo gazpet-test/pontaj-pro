@@ -216,6 +216,15 @@ CAZURI
     rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
     [ "$rc" = 3 ] && [[ "$m" == *"SQL dinamic"* ]] || { echo "ag_zi_relatii pe literal r4 '$l': cod $rc '$m' (asteptat 3, SQL dinamic)" >&2; exit 1; }
   done
+  # r5 (Jakarinos r4): U&'...' UESCAPE, U&"..." in SQL interior, eticheta dolar non-ASCII => refuz (oricare din cele doua mesaje)
+  for l in $'DO U&\'BEGIN !004COCK TABLE public.b IN SHARE MODE NOWAIT; END;\'\n   UESCAPE \'!\';' \
+           $'DO \'BEGIN\n  EXECUTE \'\'LOCK U&"public".b IN SHARE MODE NOWAIT\'\';\nEND;\';' \
+           $'DO $f$ BEGIN\n  EXECUTE $ț$LOCK TABLE public.b IN SHARE MODE NOWAIT$ț$;\nEND $f$;' \
+           $'SELECT U&"lock" FROM public.t;'; do
+    printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n%s\n' "$l" >"$Z/rau.sql"
+    rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+    [ "$rc" = 3 ] && { [[ "$m" == *"SQL dinamic"* ]] || [[ "$m" == *"forma nerecunoscuta"* ]]; } || { echo "ag_zi_relatii pe forma r5 '$l': cod $rc '$m' (asteptat 3)" >&2; exit 1; }
+  done
   # acceptate in r4: mesaje cu lock-ul / apostrof dublat / ghilimele neinchise, format cu %L, VALUES pe doua linii
   printf '%s\n' "RAISE EXCEPTION 'lock-ul nu s-a luat pe %', x;" "RAISE EXCEPTION 'nu s''a putut: valoarea \"x', x;" \
     "RAISE NOTICE '20990101a: lock la % ms de la BEGIN', 5;" "RAISE NOTICE 'lock pe tabel';" \
@@ -248,7 +257,7 @@ DO $p$ BEGIN
   LOCK TABLE public.zi_m1, ONLY public.zi_m2 IN ACCESS EXCLUSIVE MODE NOWAIT;   -- r4: lock pe doua tabele
 	LOCK TABLE ONLY storage.zi_m3 IN SHARE MODE NOWAIT ;
 END $p$;
-SELECT E'it\'s lock-ul', 'a''b', E'linia\n', U&'fara escape', 'a /* lock */ b';
+SELECT E'it\'s lock-ul', 'a''b', E'linia\n', 'fara U-amp', 'a /* lock */ b';
 SQLBUN
   r="$(ag_zi_relatii "$Z/bun.sql" - 2>&1)" && [ "$r" = $'public.zi_m1\npublic.zi_m2\nstorage.zi_m3' ] || { echo "ag_zi_relatii pe formele acceptate: $r" >&2; exit 1; }
   printf 'relatie\trelatie public."Odd Name"\tcreat\t%s\n' "$(printf a%.0s {1..32})" >"$Z/citat.tsv"
@@ -327,7 +336,9 @@ SQL dinamic nesemnalat: lock in textul activ interior ignorat (r4)~return (tolow
 literalele interioare nelexate (r4, /* din mesaj ascunde LOCK)~if (ch == SQ) {   # M_ZI_SC_LIT~if (0) {   # M_ZI_SC_LIT
 escape-urile numerice din E-literal acceptate (r3)~{ DEC_RAU = 1; return "" }~{ DEC_RAU = 0 }
 escape-ul tab nedecodat (r4, LOCK\tTABLE)~(c == "t" || c == "f" ? " "~(c == "f" ? " "
-U&-literal cu backslash ignorat (r3)~if (u && index(lt, BS)) return 1~if (0) return 1
+U-amp la nivelul artefactului ignorat (r5)~== DQ)) printf~== DQ) && 0) printf
+U-amp in SQL interior ignorat (r5)~== DQ)) return 1~== DQ) && 0) return 1
+etichete dolar doar ASCII (r5)~TAGRE = "^([A-Za-z_" HI "][A-Za-z0-9_" HI "]*)?[$]"~TAGRE = "^([A-Za-z_][A-Za-z0-9_]*)?[$]"
 continuarea literalelor nereunita (r4)~if (ch == SQ) { st = "s"; i++;~if (0) { st = "s"; i++;
 continuarea literalelor interioare nereunita (r4)~{ i += RLENGTH; continue }~{ k = 1; break }
 identificatorul citat interior pierdut (r4, LOCK "b" IN)~st2 = "c"; act2 = act2 " q "~st2 = "c"; act2 = act2 " "
