@@ -138,7 +138,7 @@ astept '7|21|11|60' "$(q "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnam
 
 # ── fixturile (ca postgres): conturi cu modulul ctc editor (și steagul vechi), două proiecte, tronsoane, două cărți ──
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 <<SQL > /dev/null
-INSERT INTO public.profiles (id, name, is_owner, can_access_ctc) VALUES ('$U_ED', 'EDITOR A', false, true), ('$U_ED2', 'EDITOR B', false, true);
+INSERT INTO public.profiles (id, name, role, is_owner, can_access_ctc) VALUES ('$U_ED', 'EDITOR A', 'manager_santier', false, true), ('$U_ED2', 'EDITOR B', 'manager_santier', false, true);
 INSERT INTO auth.users (id) VALUES ('$U_ED'), ('$U_ED2');
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_ED', 'ctc', 'editor'), ('$U_ED2', 'ctc', 'editor');
 INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-A', 'Proiect A'), ($PB, 'TEST-B', 'Proiect B'), ($PD, 'TEST-D', 'Proiect D'), ($PE, 'TEST-E', 'Proiect E (fara carte)');
