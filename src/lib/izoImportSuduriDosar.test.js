@@ -370,6 +370,14 @@ describe('formatul numeric de km „0\\+000.00” (coloana POZ. KM)', () => {
     expect(r[2]).toEqual({ eroare: 'format km „0\\+000.00”: valoarea 10000000 e în afara domeniului (cel mult 9999999.99 m)' })
     expect(r[3]).toEqual({ eroare: 'format km „0\\+000.00” (afișat -2+009.03): afișarea nu corespunde valorii 2009.03' })
     expect(r[4]).toEqual({ eroare: 'format km „0\\+000.00” (afișat 2+009.03 m): afișarea nu corespunde valorii 2009.03' })
+    // afișarea se compară pe componente (Jakarinos r2): separatorii mutați / zecimalele lipsă = altă valoare → eroare; forma bibliotecii sub 1 000 m trece
+    const celula = (v, w) => randuriDinFoaie({ '!ref': 'A1', A1: { t: 'n', v, z: KM, w } }, XLSX.utils, XLSX.SSF)[0][0]
+    for (const w of ['20+09.03', '2+00903', '2+9.03', '02+009.03', '2+009.030', '2+009.3', '+2009.03', '2009.03', '2+009,03', '2+009.03+'])
+      expect(celula(2009.03, w), w).toEqual({ eroare: `format km „0\\+000.00” (afișat ${w}): afișarea nu corespunde valorii 2009.03` })
+    expect(celula(2009.03, '2+009.03')).toEqual({ numar: 2009.03, text: '2+009.03', km: true })
+    expect(celula(48.97, '+48.97')).toEqual({ numar: 48.97, text: '0+048.97', km: true }); expect(celula(48.97, '0+048.97')).toEqual({ numar: 48.97, text: '0+048.97', km: true })
+    expect(celula(48.97, '+4.897')).toEqual({ eroare: 'format km „0\\+000.00” (afișat +4.897): afișarea nu corespunde valorii 48.97' })
+    expect(celula(48.97, '+048.9')).toEqual({ eroare: 'format km „0\\+000.00” (afișat +048.9): afișarea nu corespunde valorii 48.97' })
     // după scriere + recitire (afișarea regenerată de bibliotecă): tot eroare, iar rândul DWG nu ajunge în payload
     const re = (await scrieCiteste(ws))[0]
     expect(re[0].eroare).toMatch(/^format km „0\\\+000\.00” \(afișat [^)]*\): valoarea 100000000000000\.03 e în afara domeniului/)

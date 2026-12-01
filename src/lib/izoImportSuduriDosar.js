@@ -61,6 +61,12 @@ const LUNGIME_MAX_M = 999999.99   // lungimea: forma text din numar2 are cel mul
  * iar `w` e regenerat de bibliotecă (care sub 1 000 m redă greșit „+48.97”) — de aceea `w` se compară doar pe cifre, ca plasă de control (L13).
  * Celula marcată km e acceptată DOAR în coloana POZ. KM (eroriRand); în orice altă coloană citită rămâne eroare, ca înainte.
  */
+// afișarea `w` adusă la forma canonică sau null: „2+009.03” rămâne; „+48.97” (biblioteca, fără km) → „0+048.97”; cu km, metrii au EXACT 3 cifre
+const afisareKmCanonica = w => {
+  const m = w.match(/^(\d*)\+(\d{1,3})(\.\d{1,2})?$/)
+  if (!m || (m[1] !== '' && m[2].length !== 3)) return null
+  return `${m[1] || '0'}+${m[2].padStart(3, '0')}${m[3] || ''}`
+}
 const celulaKm = (cel, z) => {
   const m = z.match(RE_FORMAT_KM)
   if (!m) return null
@@ -73,9 +79,9 @@ const celulaKm = (cel, z) => {
   if (Math.abs(v * f - Math.round(v * f)) >= 1e-6) return { eroare: `format km „${z}”${afisat}: valoarea ${v} are mai multe zecimale decât afișează formatul` }
   const [intreg, zec] = (Math.round(v * f) / f).toFixed(d).split('.')
   const p = intreg.padStart(4, '0'), text = `${p.slice(0, -3)}+${p.slice(-3)}${zec ? '.' + zec : ''}`
-  const cifre = s => s.replace(/\D/g, '').replace(/^0+/, '')
-  // afișarea are forma de km, FĂRĂ semn sau alt text („2+009.03”; biblioteca, sub 1 000 m: „+48.97”), apoi aceleași cifre ca valoarea
-  if (w && (!/^\d*\+\d+(?:\.\d+)?$/.test(w) || cifre(w) !== cifre(text))) return { eroare: `format km „${z}”${afisat}: afișarea nu corespunde valorii ${v}` }
+  // afișarea se compară PE COMPONENTE (km + metri + zecimale), nu pe cifre: „20+09.03” (= 20 009,03 m) nu e „2+009.03” (Jakarinos r2). Singura formă tolerată
+  // în plus față de cea canonică e a bibliotecii sub 1 000 m: fără km și cu metrii nepadați („+48.97” = „0+048.97”); fără semn, fără alt text
+  if (w && afisareKmCanonica(w) !== text) return { eroare: `format km „${z}”${afisat}: afișarea nu corespunde valorii ${v}` }
   return { numar: v, text, km: true }
 }
 const esteKm = v => esteDubla(v) && v.km === true
