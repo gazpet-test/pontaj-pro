@@ -17,7 +17,7 @@ import {
   mapeazaEroareRpc, mapeazaRaspunsEdge, normalizeazaCitire, randGol, randuriDinCitire, parseazaLipire, pregatesteRanduriConfirmare,
   combinaCitiri, combinaSemnaleCitiri, randArhivaPentruStare, calculeazaVerificari, filtreazaBuletine, coduriDinPachete, valideazaEliminare,
   semnaturaRanduri, alegeCitiriSalvate, stocareLocala, scrieCerereNdt, stergeCerereNdt, cereriNdtPastrate, decizieCheieNdt, raspunsDeSalvat,
-  clasificaSalvareCitire, reconciliazaCereriNdt,
+  clasificaSalvareCitire, reconciliazaCereriNdt, citesteDrepturi,
 } from './izoBuletineNdtLogica.js'
 import ImportDosarPanel from './IzoNdtImportDosar.jsx'
 import { citireLocalaDinServer, citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
@@ -75,7 +75,8 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   const [date, setDate] = useState(null)          // { tronsonId, buletine, eliminate, metode (null = necitite), eroareMetode }
   const [eroare, setEroare] = useState(null)
   const [loading, setLoading] = useState(false)
-  const [drept, setDrept] = useState({ scriere: false, eroare: null })
+  // buletine = încarcă / importă / confirmă (owner, MP, responsabilul CTC — 20270121a); scriere = anulare, metode, eliminări (owner, MP)
+  const [drept, setDrept] = useState({ buletine: false, scriere: false, eroare: null })
   const [nume, setNume] = useState({})
   const [filtre, setFiltre] = useState({ metoda: '', stare: '' })
   const [deschis, setDeschis] = useState(null)    // id-ul buletinului deschis
@@ -124,16 +125,12 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   }
   const codTronson = id => (tronsoane || []).find(t => t.id === id)?.cod || `#${id}`
 
-  // dreptul de scriere (owner sau MP): aceeași funcție ca serverul (R9); eroare ≠ „n-ai drept” (L18)
+  // drepturile (owner / MP / responsabilul CTC): aceleași funcții ca serverul (R9, citesteDrepturi); eroare ≠ „n-ai drept” (L18)
   useEffect(() => {
     if (!proiectId) return
     let viu = true
-    setDrept({ scriere: false, eroare: null })
-    supabase.rpc('fn_sud_drept', { p_proiect: proiectId, p_nivel: 'scriere' }).then(({ data, error, status }) => {
-      if (!viu) return
-      if (error) setDrept({ scriere: false, eroare: mapeazaEroareRpc(error, status)?.mesaj || error.message })
-      else setDrept({ scriere: data === true, eroare: null })
-    })
+    setDrept({ buletine: false, scriere: false, eroare: null })
+    citesteDrepturi(supabase, proiectId).then(d => { if (viu) setDrept(d) })
     return () => { viu = false }
   }, [proiectId])
 
@@ -190,24 +187,25 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
           <option value="">toate stările</option>
           {STARI_BULETIN.map(s => <option key={s} value={s}>{ETICHETA_STARE[s]}</option>)}
         </select>
-        {drept.scriere
+        {drept.buletine
           ? <>
               <button style={S.btnP} onClick={() => { if (!poatePleca()) return; setIncarcare(true); setDeschis(null) }} disabled={!tronson}>⬆ Încarcă buletin</button>
               <button style={S.btnS} onClick={() => { if (!poatePleca()) return; setImportDosar(true); setIncarcare(false); setDeschis(null) }} disabled={!tronson || importDosar}>📁 Import în masă din dosar</button>
             </>
-          : <span style={{ fontSize:12, color: drept.eroare ? G.red : G.muted }}>{drept.eroare ? `Dreptul nu s-a putut verifica: ${drept.eroare}` : 'Doar citire (încarcă managerul de proiect sau owner-ul).'}</span>}
+          : <span style={{ fontSize:12, color: drept.eroare ? G.red : G.muted }}>{drept.eroare ? `Dreptul nu s-a putut verifica: ${drept.eroare}` : 'Doar citire (încarcă managerul de proiect, responsabilul CTC sau owner-ul).'}</span>}
+        {drept.buletine && drept.eroare && <span style={{ fontSize:12, color:G.yellow }}>Dreptul buletinelor nu s-a putut verifica complet: {drept.eroare}</span>}
       </div>
 
       {loading && <div style={S.card}>Se încarcă…</div>}
       {eroare && <div style={{ ...S.card, borderColor:G.red, color:G.red }}>Nu s-au putut citi buletinele: {eroare}</div>}
 
-      {incarcare && tronson && drept.scriere && (
+      {incarcare && tronson && drept.buletine && (
         <IncarcarePanel key={`inc-${tronson.id}`} proiectId={proiectId} tronson={tronson} codTronson={codTronson}
           onInchide={() => setIncarcare(false)} onDeschide={deschideBuletin}
           onReincarca={reincarca} />
       )}
 
-      {importDosar && tronson && drept.scriere && (
+      {importDosar && tronson && drept.buletine && (
         <ImportDosarPanel key={`imp-${tronson.id}`} proiectId={proiectId} tronson={tronson} buletineTronson={dateTronson ? dateTronson.buletine : null}
           onInchide={() => { setImportDosar(false); setLocaleMemorie({}) }}
           onDeschide={(id, tId) => { if (deschis === id || !poatePleca()) return; deschideBuletin(id, tId) }}
@@ -215,7 +213,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
       )}
 
       {buletinDeschis && tronson && (
-        <BuletinDetaliu key={`b-${buletinDeschis.id}`} buletin={buletinDeschis} tronson={tronson} poateScrie={drept.scriere}
+        <BuletinDetaliu key={`b-${buletinDeschis.id}`} buletin={buletinDeschis} tronson={tronson} poateScrie={drept.scriere} poateConfirma={drept.buletine}
           citireLocalaMemorie={localeMemorie[buletinDeschis.id] || null}
           buletineTronson={dateTronson.buletine} eliminate={dateTronson.eliminate} numeOm={numeOm}
           onNesalvat={v => { nesalvat.current = v }}
@@ -420,7 +418,8 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
 }
 
 // ── detaliul unui buletin: PDF alături + rânduri (confirmare sau citire) ─
-function BuletinDetaliu({ buletin, tronson, poateScrie, buletineTronson, eliminate, numeOm, onNesalvat, onInchide, onSchimbat, citireLocalaMemorie = null }) {
+// poateConfirma = dreptul buletinelor (owner / MP / responsabilul CTC: confirmarea ciornei, citirea AI); poateScrie = anularea (owner / MP)
+function BuletinDetaliu({ buletin, tronson, poateScrie, poateConfirma = poateScrie, buletineTronson, eliminate, numeOm, onNesalvat, onInchide, onSchimbat, citireLocalaMemorie = null }) {
   const [url, setUrl] = useState(null)
   const [eroareUrl, setEroareUrl] = useState(null)
   const [motivAnulare, setMotivAnulare] = useState('')
@@ -428,7 +427,7 @@ function BuletinDetaliu({ buletin, tronson, poateScrie, buletineTronson, elimina
   const [mesaj, setMesaj] = useState(null)
   // citirea locală din dosar (import în masă, CTC S2): păstrată la buletin (sud_buletine.citiri) sau, pentru o ciornă încărcată fără ea,
   // ținută în memorie de import. Se citește ÎNAINTEA montării confirmării (rândurile se precompletează o singură dată, la deschidere).
-  const areConfirmare = buletin.stare === 'ciorna' && poateScrie
+  const areConfirmare = buletin.stare === 'ciorna' && poateConfirma
   // `faraPrecompletare`: există deja o citire AI a buletinului (pe server, în orice stare, sau o cerere păstrată în browser) ori ea nu s-a
   // putut verifica → rândurile locale NU se pun automat (ar ascunde citirea AI, iar „Citește cu AI” ar porni o cerere nouă; Jakarinos r1 P1);
   // încărcătorul existent al confirmării restaurează citirea AI, iar citirea locală rămâne disponibilă la cerere.
@@ -497,7 +496,7 @@ function BuletinDetaliu({ buletin, tronson, poateScrie, buletineTronson, elimina
                   citireLocala={loc.citire} citireLocalaPeServer={loc.dinServer} faraPrecompletare={loc.faraPrecompletare} />
               : <div style={{ fontSize:12, color:G.muted }}>Se încarcă ciorna…</div>)
             : <RanduriConfirmate buletin={buletin} />}
-          {buletin.stare === 'ciorna' && !poateScrie && <Mesaj c={G.muted}>Ciornă: rândurile le confirmă managerul de proiect.</Mesaj>}
+          {buletin.stare === 'ciorna' && !poateConfirma && <Mesaj c={G.muted}>Ciornă: rândurile le confirmă managerul de proiect sau responsabilul CTC.</Mesaj>}
           {poateScrie && buletin.stare !== 'anulat' && (
             <div style={{ marginTop:14, paddingTop:10, borderTop:`1px solid ${G.border2}`, display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
               <input style={{ ...S.input, flex:'1 1 240px' }} placeholder="Motivul anulării (corectura = anulare + reîncărcare)" value={motivAnulare} onChange={e => setMotivAnulare(e.target.value)} maxLength={500} />

@@ -22,6 +22,8 @@ const CITIRE = {
 
 type Opt = {
   auth?: string | null; user?: boolean; buletin?: Record<string, unknown> | null; buletinEroare?: boolean; drept?: unknown; dreptEroare?: boolean
+  // 20270121a: RPC-ul dreptului buletinelor lipsește (migrarea neaplicată) → se cere nivelul scriere (fn_sud_drept), cu răspunsul lui
+  dreptBuletineLipsa?: boolean; dreptVechi?: unknown; dreptVechiEroare?: boolean
   fisier?: Uint8Array | null; plafonAnterior?: number | null; refuzPlafon?: number | null; rezervaEroare?: boolean
   model?: unknown; corp?: unknown; apiKey?: string | undefined; count?: number; countStatus?: number; text?: string; stop?: string
   usage?: boolean; timeout?: boolean; deconteazaEroare?: boolean; deps?: Parameters<typeof citesteBuletinNdt>[5]
@@ -79,9 +81,16 @@ async function scenariu(o: Opt = {}) {
         salvari.push(args)
         return rpcBuilder(o.salvare, 501, 'cerere:salveaza')
       }
+      if (fn === 'fn_sud_drept_buletine') {
+        // 20270121a: dreptul buletinelor; `dreptBuletineLipsa` = migrarea neaplicată (RPC-ul lipsește: PGRST202) → handler-ul cade pe nivelul scriere
+        assert.deepEqual(args, { p_proiect: 7 })
+        if (o.dreptBuletineLipsa) return Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.fn_sud_drept_buletine' } })
+        return Promise.resolve(o.dreptEroare ? { data: null, error: { message: 'x' } } : { data: o.drept === undefined ? true : o.drept, error: null })
+      }
       assert.equal(fn, 'fn_sud_drept')
       assert.deepEqual(args, { p_proiect: 7, p_nivel: 'scriere' })
-      return Promise.resolve(o.dreptEroare ? { data: null, error: { message: 'x' } } : { data: o.drept === undefined ? true : o.drept, error: null })
+      assert.ok(o.dreptBuletineLipsa, 'nivelul scriere se cere DOAR când RPC-ul buletinelor lipsește')
+      return Promise.resolve(o.dreptVechiEroare ? { data: null, error: { message: 'x' } } : { data: o.dreptVechi === undefined ? true : o.dreptVechi, error: null })
     },
     storage: { from: (b: string) => {
       assert.equal(b, 'izo-ndt')
@@ -188,8 +197,9 @@ Deno.test('succes (principal = Sonnet 5.5): poarta cu JWT-ul apelantului, rezerv
   assert.equal(r.decontari.length, 1); aprox(r.decontari[0], COST_SONNET)
   // ordinea: identitate → buletin → drept → fișier → plafon → numărare → apel → decontare
   const i = (e: string) => r.ev.indexOf(e)
-  assert.ok(i('caller:sud_buletine') < i('caller:fn_sud_drept'))
-  assert.ok(i('caller:fn_sud_drept') < i('caller:download:7/9/buletin.pdf'))
+  assert.ok(i('caller:sud_buletine') < i('caller:fn_sud_drept_buletine'))
+  assert.ok(i('caller:fn_sud_drept_buletine') < i('caller:download:7/9/buletin.pdf'))
+  assert.equal(r.ev.includes('caller:fn_sud_drept'), false, 'cu RPC-ul buletinelor prezent, nivelul scriere nu se mai cere')
   assert.ok(i('caller:download:7/9/buletin.pdf') < i('fn_ai_plafon_rezerva'))
   assert.equal(r.ev.filter(e => e.endsWith('/messages')).length, 1)
   assert.deepEqual(r.apeluri[1].thinking, { type: 'between_tools' })
@@ -389,7 +399,7 @@ Deno.test('ordinea livrării: edge nou + bază fără 20270115b (fn_sud_citire_*
       const r = await scenariu({ cerereRez: { error: err }, model })
       assert.equal(r.status, 503); assert.equal(r.body.eroare, 'actualizare_in_curs'); assert.match(String(r.body.mesaj), /Nimic consumat/)
       assert.equal(r.body.citire, undefined)
-      assert.deepEqual(r.ev, ['caller:sud_buletine', 'caller:fn_sud_drept', 'caller:fn_sud_citire_rezerva'])
+      assert.deepEqual(r.ev, ['caller:sud_buletine', 'caller:fn_sud_drept_buletine', 'caller:fn_sud_citire_rezerva'])
       faraCost(r); assert.deepEqual(r.rezervari, []); assert.deepEqual(r.apeluri, []); assert.deepEqual(r.inchideri, []); assert.deepEqual(r.salvari, [])
     }
   }
@@ -539,7 +549,7 @@ Deno.test('20270115b: cererea rezervată ÎNAINTEA plafonului; citirea validă s
   assert.deepEqual(r.salvari[0].p_citire, r.body.citire)
   // ordinea: drept → cerere → fișier → plafon → apel → decontare → salvare; fiecare RPC al cererii cu termen
   const i = (e: string) => r.ev.indexOf(e)
-  assert.ok(i('caller:fn_sud_drept') < i('caller:fn_sud_citire_rezerva'))
+  assert.ok(i('caller:fn_sud_drept_buletine') < i('caller:fn_sud_citire_rezerva'))
   assert.ok(i('caller:fn_sud_citire_rezerva') < i('caller:download:7/9/buletin.pdf'))
   assert.ok(i('caller:download:7/9/buletin.pdf') < i('fn_ai_plafon_rezerva'))
   assert.ok(i('fn_ai_plafon_deconteaza') < i('caller:fn_sud_citire_salveaza'))
