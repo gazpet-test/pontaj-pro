@@ -23,6 +23,7 @@ import {
   TRANSGAZ_COL_WIDTHS,
 } from './transgazTemplate.js'
 import { codDocumentAfisat, codDocumentFisier, coloaneAfisate } from './lib/izoExportIzo.js'
+import { codSuduraExport } from './lib/izoNdt.js'
 const XLSX = XLSX_mod.default || XLSX_mod
 
 // ---------------------------------------------------------------------------
@@ -133,10 +134,13 @@ function formatPozKm(m) {
 
 // ---------------------------------------------------------------------------
 // HELPER: Format sudura cod cu sufix R daca refacuta
+//   02.12.2026 (v3.1 r2): codurile cu serie SA / SW / SR sau cu traversare TD se tipăresc în forma canonică pentru om
+//   („T7SSR20” → „T7 SR20”, „GAZPET TR10 TD14 SW1” → „T10 TD14 SW1”; codSuduraExport din izoNdt); seria S / v1 / v2 rămân exact cum sunt scrise
 // ---------------------------------------------------------------------------
-function formatSudura(row) {
+function formatSudura(row, tronsonCtx) {
   if (!row.sudura_cod) return ''
-  return row.sudura_refacuta ? `${row.sudura_cod} R` : row.sudura_cod
+  const cod = codSuduraExport(row.sudura_cod, tronsonCtx)
+  return row.sudura_refacuta ? `${cod} R` : cod
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +282,7 @@ function buildSheet1Centralizator({ pachet, tronson, proiect, tevi, ndt }) {
     ws[`I${r}`] = { f: vlookupText(r, 7), v: formatPozKm(pozKmVal), t: 's', s: cellStyleText }
 
     // J: SUDURĂ = VLOOKUP col 8 (sudura goală rămâne goală, nu 0)
-    ws[`J${r}`] = { f: vlookupText(r, 8), v: formatSudura(row), t: 's', s: cellStyleText }
+    ws[`J${r}`] = { f: vlookupText(r, 8), v: formatSudura(row, tronson?.cod), t: 's', s: cellStyleText }
 
     // K, L, M: PM, PA-UT, UT — din arhiva de buletine când există buletin valabil, altfel textul din rând (aceeași regulă ca editorul)
     const col = ndt ? coloaneAfisate(row, ndt.stare, ndt.tronsonCtx) : row
@@ -477,7 +481,7 @@ function buildSheet2FromTemplate({ pachet, tronson, proiect, tevi }) {
           delete ws[wrapKmAddr].f
         }
         if (ws[wrapSudAddr]) {
-          ws[wrapSudAddr].v = formatSudura(wrapPipe)
+          ws[wrapSudAddr].v = formatSudura(wrapPipe, tronson?.cod)
           ws[wrapSudAddr].t = 's'
           delete ws[wrapSudAddr].f
         }
@@ -522,7 +526,7 @@ function buildSheet2FromTemplate({ pachet, tronson, proiect, tevi }) {
       // SUDURA value
       const sudAddr = `${col_km}${sudRow}`
       if (ws[sudAddr]) {
-        ws[sudAddr].v = formatSudura(pipe)
+        ws[sudAddr].v = formatSudura(pipe, tronson?.cod)
         ws[sudAddr].t = 's'
         delete ws[sudAddr].f
       }
@@ -618,7 +622,7 @@ function buildSheet2FromTemplate({ pachet, tronson, proiect, tevi }) {
       leaga(`BV${r}`, `${col_serie}${schema_serie_row + 3}`, row.sarja || '')
       leaga(`BW${r}`, `${col_serie}${schema_serie_row + 4}`, esteGol(row.lungime_m) ? '' : Number(row.lungime_m), dataNumStyle, 'n')
       leaga(`BX${r}`, `${col_km}${schema_pozkm_row}`, formatPozKm(row._poz_km != null ? row._poz_km : row.poz_km_m))
-      leaga(`BY${r}`, `${col_km}${schema_sud_row}`, formatSudura(row))
+      leaga(`BY${r}`, `${col_km}${schema_sud_row}`, formatSudura(row, tronson?.cod))
       elemIdx++
     } else {
       // Legare — valori directe
@@ -633,7 +637,7 @@ function buildSheet2FromTemplate({ pachet, tronson, proiect, tevi }) {
       }
       const pozKmVal = row._poz_km != null ? row._poz_km : row.poz_km_m
       setCell(ws, `BX${r}`, formatPozKm(pozKmVal), dataStyle)
-      setCell(ws, `BY${r}`, formatSudura(row), dataStyle)
+      setCell(ws, `BY${r}`, formatSudura(row, tronson?.cod), dataStyle)
     }
   })
 

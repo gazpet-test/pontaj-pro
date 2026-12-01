@@ -34,7 +34,8 @@ De ce așa:
 - Toți consumatorii refac cheia din `tronson + nr + sufix` → obțin exact cheia normalizatorului, fără coloană nouă. `sud_coordonate.cheie`
   (CHECK `^T[0-9]+S[0-9]+`) o acceptă; `izo_suduri.sufix` e text fără CHECK de formă, iar unicitatea (proiect, tronson, nr, sufix) le ține separat.
 - **`localizare`** (`'TD14'`) e un câmp nou, informativ, prezent în ieșirea funcției **doar** pe codurile cu traversare (`ok` și `alt_tronson`):
-  pe tot ce citea v3, ieșirea jsonb rămâne octet cu octet aceeași (paritate pe tot setul).
+  pe tot ce citea v3, ieșirea jsonb rămâne octet cu octet aceeași (paritate pe tot setul). La fel în replicile Python (`cod_sudura.py`) și JS
+  (`normalizeazaRandBuletin`): câmpul **lipsește** (nu e `null`) pe codurile fără traversare — paritatea câmpurilor e probată pe tot setul generat (r2).
 - Remedierile `R`, `R2`…`R9` rămân în afara cheii (v2); `RR` = `remediere_ambigua` (v3); `R0` / `R1` = `remediere_ambigua`.
 
 ## Ce rămâne `nepotrivit` (nu se ghicește)
@@ -60,8 +61,10 @@ Formele v1 / v2 / v3 se încearcă **întâi**, cu exact regexurile de azi; ramu
 
 ## Consumatorii verificați (TD14 SW1 ≠ SW1 de pe traseu în fiecare)
 - ecranul Buletine NDT: `randArhivaPentruStare` → `starePeSudura`, verificările de confirmare (`cod_dublat`, eliminate), formularul de eliminare
-  (lista de înlocuitoare acceptă acum și un cod scris cu spații, „TR10 TD14 SW1BIS”: o bucată între `,` / `;` / rând nou care e întreagă un cod valid
-  rămâne un cod; altfel se desparte la spații, ca înainte);
+  — lista de înlocuitoare se desparte ca înainte la `,` / `;` / rând nou și la spații („S1 S2”, „T10S1 S2” = **două** suduri). Singura excepție (r2):
+  o bucată care e EXACT forma completă cu traversare scrisă cu spații — tronson („TR10” / „T10”) + traversare („TD14”) + sudura („SW1BIS”), opțional
+  după „GAZPET” — rămâne un cod. Tronsonul și traversarea nu sunt numere de sudură, deci o cheie nu primește niciodată două numere de sudură; orice
+  altă formă cu spații („TR10 TD14 SW1 S2”, „TD14 SW1BIS”, „TR10 TD 14 SW1”) se desparte, iar bucățile nevalide apar în erori;
 - exportul IZO: `randuriPentruStare` → centralizator (fiecare rând de pachet își vede buletinul lui), `verificaExport` cu sudurile eliminate (`@TD14`
   nu e luat drept refacere);
 - importul din dosar: previzualizarea locală + serverul `fn_izo_dosar_plan` / `aplica` (secțiunea 3d din `scripts/pglite/test_izometrie_suduri_dosar_local.mjs`:
@@ -76,8 +79,14 @@ Formele v1 / v2 / v3 se încearcă **întâi**, cu exact regexurile de azi; ramu
 `T10S5@TD14` → „T10 TD14 S5”, `T7S20#SR` → „T7 SR20” (SR e forma canonică; „SSR20” din buletin era scriere greșită și nu mai apare în ecran / inventar).
 Forma afișată se recitește cu normalizatorul în aceeași cheie. Doar afișare, niciodată cheie.
 
-**Rămâne deschis (decizie, nu cod)**: centralizatorul Excel al pachetului (`exportCentralizatorXlsx.js`) tipărește codul sudurii **așa cum e scris în
-pachet** (`executie_tevi.sudura_cod`, dată sursă). Dacă în pachet scrie „T7SSR20”, acolo apare „T7SSR20”: se corectează în datele pachetului, nu în cod.
+**Exporturile (r2, decizia: „SSR” a fost greșeală de scriere)**: centralizatorul pachetului (`exportCentralizatorXlsx.js`: CENTRALIZATOR coloana
+SUDURĂ, desenul IZOMETRIE, tabela BR–BY) tipărește codul prin `codSuduraExport` (`src/lib/izoNdt.js`): pe codurile cu serie SA / SW / SR sau cu
+traversare, forma canonică pentru om, cu remedierea la coadă — „T7SSR20” → „T7 SR20”, „T7SSR20R2” → „T7 SR20R2”, „GAZPET TR10 TD14 SW1” → „T10 TD14 SW1”;
+seria S (v1 / v2), codurile necitite și cele fără tronson rămân **exact cum sunt scrise în pachet** (documentele pachetelor vechi nu se schimbă).
+Forma tipărită se recitește în aceeași cheie și remediere. Mesajele verificării exportului (ecran + foaia BULETINE) arată tot forma pentru om
+(„Sudura T7 SR20 …”, nu cheia internă „T7S20#SR”); pe seria S mesajele rămân identice. Efect cunoscut: un export făcut ÎNAINTE, cu lipsuri blocante
+pe coduri cu serie / traversare, își compară lipsurile după text → apare o dată „export depășit” (direcția sigură: se cere un export nou, nu se ascunde nimic). Inventarul (`Nr_Sudura`) folosea deja `etichetaSudura`.
+Datele din pachet (`executie_tevi.sudura_cod`) nu se modifică.
 
 ## Migrarea 20270125a
 - `fn_sud_cod_normalizeaza` CREATE OR REPLACE (aceeași semnătură, IMMUTABLE, INVOKER, ACL păstrat) + re-normalizarea rândurilor `nepotrivit` din

@@ -114,7 +114,9 @@ if (py.status !== 0) { console.log('  ✗ Python: ' + (py.stderr || py.error?.me
 const rezPy = JSON.parse(py.stdout)
 pas("Python gata")
 const abG = []
-let nOkV3 = 0, nSerie = 0, nBis = 0, nV2 = 0, nV3 = 0, nRefuzV3 = 0, nTdOk = 0, nTdAlt = 0, nTdMotiv = 0, nLocAmb = 0, nAmb = 0, nRR = 0, nInapoi = 0
+let nOkV3 = 0, nSerie = 0, nBis = 0, nV2 = 0, nV3 = 0, nRefuzV3 = 0, nTdOk = 0, nTdAlt = 0, nTdMotiv = 0, nLocAmb = 0, nAmb = 0, nRR = 0, nInapoi = 0, nCampuri = 0
+// câmpurile obiectului JS v3 (normalizeazaRandBuletin din src/lib/izoNdt.js pe origin/main 50816b28), scrise de mână — r2: v3.1 adaugă DOAR 'localizare', doar pe traversări
+const CAMPURI_JS_V3 = ['stare', 'cheie', 'cod', 'tronson', 'nr', 'sufix', 'serie', 'inlocuieste', 'refacuta', 'remediere', 'motiv', 'original']
 // cheia canonică recitită: aceeași cheie, același număr / serie / traversare / înlocuită, fără remediere (cheia nu poartă remedierea)
 const stabila = (n, inapoi) => !!inapoi && inapoi.stare === 'ok' && inapoi.cheie === n.cheie && inapoi.nr === n.nr && inapoi.serie === n.serie
   && inapoi.sufix === n.sufix && (inapoi.inlocuieste ?? null) === (n.inlocuieste ?? null) && (inapoi.localizare ?? null) === (n.localizare ?? null)
@@ -172,7 +174,7 @@ for (let i = 0; i < lista.length; i++) {
     if (!stabila(n, pyInapoi)) abG.push(`Python: cheia nu se recitește identic: ${JSON.stringify(s)} → ${n.cheie} → ${JSON.stringify(pyInapoi)}`)
     const jsInapoi = normalizeazaRandBuletin(n.cheie, n.tronson)
     if (jsInapoi.stare !== 'ok' || jsInapoi.cod !== n.cheie || jsInapoi.remediere !== 0 || jsInapoi.serie !== n.serie || jsInapoi.inlocuieste !== n.inlocuieste
-        || jsInapoi.localizare !== (n.localizare ?? null)) {
+        || jsInapoi.localizare !== n.localizare || ('localizare' in jsInapoi) !== ('localizare' in n)) {
       abG.push(`JS: cheia nu se recitește identic: ${JSON.stringify(s)} → ${n.cheie} → ${JSON.stringify(jsInapoi)}`)
     }
   }
@@ -183,27 +185,32 @@ for (let i = 0; i < lista.length; i++) {
     const asteptatJs = n.stare === 'ok'
       ? { stare: 'ok', cod: n.cheie, sufix: n.sufix, refacuta: n.refacuta, remediere: n.remediere, serie: n.serie, inlocuieste: n.inlocuieste, localizare: n.localizare ?? null }
       : { stare: 'nepotrivit', motiv: n.motiv, ...(n.motiv === 'alt_tronson' ? { sufix: n.sufix, remediere: n.remediere, serie: n.serie, inlocuieste: n.inlocuieste, localizare: n.localizare ?? null } : {}) }
-    const dinJs = Object.fromEntries(Object.keys(asteptatJs).map(k => [k, j[k]]))
+    const dinJs = Object.fromEntries(Object.keys(asteptatJs).map(k => [k, k === 'localizare' ? j[k] ?? null : j[k]]))
     if (JSON.stringify(dinJs) !== JSON.stringify(asteptatJs)) abG.push(`JS ${JSON.stringify(s)} / ${t}: ${JSON.stringify(dinJs)} ≠ SQL ${JSON.stringify(asteptatJs)}`)
+    // r2 (Jakarinos P2): paritatea CÂMPURILOR, nu doar a valorilor — JS are exact câmpurile v3, plus 'localizare' doar când ieșirea SQL îl are
+    const campJs = Object.keys(j).sort().join(','), campAsteptat = [...CAMPURI_JS_V3, ...('localizare' in n ? ['localizare'] : [])].sort().join(',')
+    if (campJs !== campAsteptat) abG.push(`JS câmpuri ${JSON.stringify(s)} / ${t}: ${campJs} ≠ ${campAsteptat}`)
+    else nCampuri++
   }
 }
 pas("comparațiile gata")
 await db.close()
 console.log(`setul generat: ${lista.length} coduri (${nV3} citite de v3 = v3.1 EXACT, ${nRefuzV3} refuzate de v3; ${nV2} citite de v2 = v3.1, din care ${nRR} „RR” `
   + `refuzate explicit; ${nOkV3} ok doar pe v3 / v3.1: ${nSerie} cu serie, ${nBis} BIS / NOU; traversări: ${nTdOk} ok, ${nTdAlt} alt tronson, ${nTdMotiv} refuzate „td_*”, `
-  + `${nLocAmb} localizare ambiguă; ${nAmb} serie ambiguă; ${nInapoi} chei recitite identic în SQL / Python / JS), ${abG.length} diferențe`)
+  + `${nLocAmb} localizare ambiguă; ${nAmb} serie ambiguă; ${nInapoi} chei recitite identic în SQL / Python / JS; ${nCampuri} cu câmpurile JS = v3 [+ localizare doar `
+  + `pe traversări]), ${abG.length} diferențe`)
 // idempotența și pe tabelul de cazuri (toate cele acceptate, după SQL)
 for (const c of date.cazuri) {
   if (c.asteptat?.stare !== 'ok') continue
   const j = normalizeazaRandBuletin(c.asteptat.cheie, c.asteptat.tronson)
-  if (j.stare !== 'ok' || j.cod !== c.asteptat.cheie || j.remediere !== 0 || j.localizare !== (c.asteptat.localizare ?? null)) {
+  if (j.stare !== 'ok' || j.cod !== c.asteptat.cheie || j.remediere !== 0 || j.localizare !== c.asteptat.localizare || ('localizare' in j) !== ('localizare' in c.asteptat)) {
     abG.push(`tabel: cheia ${c.asteptat.cheie} nu se recitește identic în JS: ${JSON.stringify(j)}`)
   }
 }
 for (const x of [...ab, ...abG].slice(0, 25)) console.log('  ✗ ' + x)
 // acoperirea setului generat: fiecare ramură are cazuri, iar v3 / v2 sunt comparate pe un număr mare de coduri
 if (ab.length || abG.length || !date.cazuri.length || date.cazuri.some(c => c.asteptat === undefined) || nV3 < 5000 || nRefuzV3 < 5000 || nV2 < 2000
-    || nSerie < 1000 || nBis < 300 || nTdOk < 500 || nTdAlt < 100 || nTdMotiv < 500 || nLocAmb < 100 || nAmb < 100 || nRR < 100 || nInapoi < 2000) {
+    || nSerie < 1000 || nBis < 300 || nTdOk < 500 || nTdAlt < 100 || nTdMotiv < 500 || nLocAmb < 100 || nAmb < 100 || nRR < 100 || nInapoi < 2000 || nCampuri < 35000) {
   console.log('PARITATE_SQL_ESEC'); process.exit(1)
 }
 console.log('PARITATE_SQL_OK')

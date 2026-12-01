@@ -115,12 +115,14 @@ function citesteV3(codRaw, tCtx) {
  * Nu aruncă: un cod gol / ilizibil / din alt tronson întoarce stare 'nepotrivit' cu motiv. Aceeași regulă ca fn_sud_cod_normalizeaza
  * (paritate: scripts/ctc/ndt_import/cazuri_cod_sql.json, verificată în src/izoNdtImportDosar.test.js + setul generat din scripts/pglite/test_ndt_import_cod_local.mjs).
  * @returns {{stare:'ok'|'nepotrivit', cheie:string|null, cod:string|null, tronson:number|null, nr:number|null, sufix:string, serie:string|null,
- *            inlocuieste:string|null, localizare:string|null, refacuta:boolean, remediere:number, motiv:string|null, original:string}}
- *   v3.1 (20270125a): traversarea de drum „TR10 TD14 SW1” → sufix '#SW@TD14', cheie T10S1#SW@TD14 (≠ T10S1#SW), localizare 'TD14'.
+ *            inlocuieste:string|null, localizare?:string, refacuta:boolean, remediere:number, motiv:string|null, original:string}}
+ *   v3.1 (20270125a): traversarea de drum „TR10 TD14 SW1” → sufix '#SW@TD14', cheie T10S1#SW@TD14 (≠ T10S1#SW), localizare 'TD14';
+ *   câmpul 'localizare' există DOAR pe codurile cu traversare (ok / alt_tronson) — pe tot ce citea v3 obiectul are exact câmpurile v3.
  */
 export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   const original = codRaw === null || codRaw === undefined ? '' : String(codRaw)
-  const rez = { stare: 'nepotrivit', cheie: null, cod: null, tronson: null, nr: null, sufix: '', serie: null, inlocuieste: null, localizare: null, refacuta: false, remediere: 0, motiv: null, original }
+  // câmpurile v3 exact (r2, Jakarinos P2); 'localizare' se adaugă DOAR pe codurile cu traversare, ca în SQL / Python
+  const rez = { stare: 'nepotrivit', cheie: null, cod: null, tronson: null, nr: null, sufix: '', serie: null, inlocuieste: null, refacuta: false, remediere: 0, motiv: null, original }
   const tCtx = tronsonNr(tronsonCtx)
   if (tCtx === null) { rez.motiv = 'fara_tronson_context'; return rez }
   const n = normalizeazaSudura(codRaw, { tronson: tCtx, mod: 'legacy' })
@@ -155,7 +157,7 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   rez.nr = nr
   rez.sufix = sufix
   rez.serie = serie
-  rez.localizare = localizare
+  if (localizare) rez.localizare = localizare
   rez.refacuta = refacuta
   rez.remediere = remediere
   if (tronson !== tCtx) { rez.motiv = 'alt_tronson'; return rez }
@@ -187,6 +189,20 @@ export function afisareCodSudura(cod) {
 export function etichetaRemediere(remediere) {
   const r = Number.isInteger(remediere) ? remediere : 0
   return r <= 0 ? '' : r === 1 ? 'R' : `R${r}`
+}
+
+/**
+ * Codul sudurii așa cum îl tipăresc EXPORTURILE (centralizatorul / IZOMETRIE / tabela, r2 — decizia: „SSR” a fost o greșeală de scriere, forma e „SR”):
+ * pe codurile cu serie SA / SW / SR sau cu traversare, forma canonică pentru om, cu remedierea păstrată la coadă — „T7SSR20” → „T7 SR20”,
+ * „T7SSR20R2” → „T7 SR20R2”, „GAZPET TR10 TD14 SW1” → „T10 TD14 SW1”; restul (seria S, v1 / v2, cod necitit, fără tronson) rămâne EXACT cum
+ * e scris în pachet (documentele deja trimise nu se schimbă). Forma întoarsă se recitește cu normalizatorul în aceeași cheie și remediere.
+ */
+export function codSuduraExport(codRaw, tronsonCtx) {
+  const s = codRaw === null || codRaw === undefined ? '' : String(codRaw)
+  const n = normalizeazaRandBuletin(s, tronsonCtx)
+  // alt_tronson: codul își poartă singur tronsonul (cheia e completă); restul refuzurilor rămân cum sunt scrise
+  if (!(n.stare === 'ok' || n.motiv === 'alt_tronson') || (n.serie === 'S' && !n.localizare)) return s
+  return afisareCodSudura(`T${n.tronson}S${n.nr}${n.sufix}`) + etichetaRemediere(n.remediere)
 }
 
 // ── 2. comparația a două citiri AI ──────────────────────────────────────
@@ -597,15 +613,16 @@ export function verificaExport({ pachet, randuri, stare, metodeObligatorii, pach
       blocajeDeblocabile.push(el('sudura_cod_nerecunoscut', poz, `Codul de sudură „${txt(r.sudura_cod)}” nu se poate lega de buletine (${n.motiv}).`))
       continue
     }
-    if (vazutSudura.has(n.cheie)) blocaje.push(el('sudura_dublata', poz, `Sudura ${n.cod} apare și la rândul ${vazutSudura.get(n.cheie) ?? '?'}.`))
+    // mesajele (ecranul + foaia BULETINE a exportului) arată codul pentru om (r2): „T7 SR20”, „T10 TD14 SW1”; seria S rămâne „T7S2”
+    if (vazutSudura.has(n.cheie)) blocaje.push(el('sudura_dublata', poz, `Sudura ${afisareCodSudura(n.cod)} apare și la rândul ${vazutSudura.get(n.cheie) ?? '?'}.`))
     else vazutSudura.set(n.cheie, poz)
     if (elim.chei.has(n.cheie)) {
       // R4: eliminată prin tăiere → nu se mai cer buletine; se spune, ca să nu dispară tăcut (L12)
-      avertismente.push(el('sudura_eliminata', poz, `Sudura ${n.cod} e eliminată prin tăiere: buletinele ei nu se mai cer.`))
+      avertismente.push(el('sudura_eliminata', poz, `Sudura ${afisareCodSudura(n.cod)} e eliminată prin tăiere: buletinele ei nu se mai cer.`))
       continue
     }
     const inSant = r.sudura_sant_pending === true
-    if (inSant) avertismente.push(el('sudura_in_sant', poz, `Sudura ${n.cod} e marcată „în șanț”: lipsurile de buletin sunt doar avertismente.`))
+    if (inSant) avertismente.push(el('sudura_in_sant', poz, `Sudura ${afisareCodSudura(n.cod)} e marcată „în șanț”: lipsurile de buletin sunt doar avertismente.`))
     if (!areStare) continue
     // în șanț: aceleași coduri, dar în avertismente (nu cer deblocare)
     const deblocabil = inSant ? avertismente : blocajeDeblocabile
@@ -615,14 +632,14 @@ export function verificaExport({ pachet, randuri, stare, metodeObligatorii, pach
       const s = stareMetoda(stare, n.cheie, m)
       const oblig = obligatorii.includes(m)
       if (s.stare === 'respins_fara_refacere') {
-        deblocabil.push(el('respins_fara_refacere', poz, `Sudura ${n.cod}: ultimul rezultat ${m} e „respins”, fără refacere acceptată.`))
+        deblocabil.push(el('respins_fara_refacere', poz, `Sudura ${afisareCodSudura(n.cod)}: ultimul rezultat ${m} e „respins”, fără refacere acceptată.`))
       } else if (s.stare === 'conflict') {
-        const t = `Sudura ${n.cod}: buletinele ${m} nu se pot ordona (${s.motiv}); alege omul.`
+        const t = `Sudura ${afisareCodSudura(n.cod)}: buletinele ${m} nu se pot ordona (${s.motiv}); alege omul.`
         if (oblig) deblocabil.push(el('buletin_conflict', poz, t))
         else avertismente.push(el('buletin_conflict', poz, t))
       } else if (s.stare === 'lipsa') {
-        if (oblig) deblocabil.push(el('buletin_lipsa', poz, `Sudura ${n.cod} n-are buletin ${m} acceptat (metodă obligatorie).`))
-        else if (METODE_CENTRALIZATOR.includes(m)) avertismente.push(el('metoda_neobligatorie_lipsa', poz, `Sudura ${n.cod} n-are buletin ${m}.`))
+        if (oblig) deblocabil.push(el('buletin_lipsa', poz, `Sudura ${afisareCodSudura(n.cod)} n-are buletin ${m} acceptat (metodă obligatorie).`))
+        else if (METODE_CENTRALIZATOR.includes(m)) avertismente.push(el('metoda_neobligatorie_lipsa', poz, `Sudura ${afisareCodSudura(n.cod)} n-are buletin ${m}.`))
       }
       if (s.valabil) {
         const id = `${m}|${identitateBuletin(s.valabil)}`

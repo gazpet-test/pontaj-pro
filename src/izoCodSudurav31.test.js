@@ -5,7 +5,9 @@
 // scrise de mână din decizie (L25); paritatea completă SQL / Python / JS e în scripts/pglite/test_ndt_import_cod_local.mjs. Coduri inventate pe
 // tiparul celor reale (fără date personale).
 import { describe, it, expect } from 'vitest'
-import { normalizeazaRandBuletin, afisareCodSudura, starePeSudura, stareMetoda, coloaneCentralizator, verificaExport } from './lib/izoNdt.js'
+import { normalizeazaRandBuletin, afisareCodSudura, starePeSudura, stareMetoda, coloaneCentralizator, verificaExport, codSuduraExport } from './lib/izoNdt.js'
+import { generateCentralizatorXlsx } from './exportCentralizatorXlsx.js'
+import * as XLSX_mod from 'xlsx-js-style'
 import { randArhivaPentruStare, cheieDinServer, codDinCheie, calculeazaVerificari, valideazaEliminare } from './izoBuletineNdtLogica.js'
 import { randuriPentruStare } from './lib/izoExportIzo.js'
 import { previzualizeazaLocal } from './lib/izoImportSuduriDosar.js'
@@ -19,7 +21,8 @@ describe('normalizarea v3.1 în ecran (replica JS a lui fn_sud_cod_normalizeaza)
     const td = NR.map(i => normalizeazaRandBuletin(`GAZPET TR10 TD14 SW${i}`, 'T10'))
     const traseu = NR.map(i => normalizeazaRandBuletin(`GAZPET TR10 SW${i}`, 'T10'))
     expect(td.map(n => [n.stare, n.cod, n.cheie, n.nr, n.sufix, n.serie, n.localizare])).toEqual(NR.map(i => ['ok', `T10S${i}#SW@TD14`, `10|${i}|#SW@TD14`, i, '#SW@TD14', 'SW', 'TD14']))
-    expect(traseu.map(n => [n.stare, n.cod, n.localizare])).toEqual(NR.map(i => ['ok', `T10S${i}#SW`, null]))
+    // r2: pe codurile fără traversare câmpul „localizare” NU există (ca SQL / Python), nu e null
+    expect(traseu.map(n => [n.stare, n.cod, 'localizare' in n])).toEqual(NR.map(i => ['ok', `T10S${i}#SW`, false]))
     expect(new Set([...td, ...traseu].map(n => n.cheie)).size).toBe(20)
   })
   it('formele: spații / lipit / scurt, seria S, „S”+SR, litera după număr, zerourile din față; cheia canonică se citește înapoi', () => {
@@ -173,5 +176,104 @@ describe('coordonatele și inventarul pe v3.1: sudura traversării și sudura tr
   it('SR: eticheta din lanț / inventar e „T7 SR20” pentru codul scris „T7SSR20” (forma canonică SR)', () => {
     const p = { id: 3, cod_document_full: 'DOC-SR', revizie: 0, km_start_m: 0, tronson: 'T7', tevi: [rand(1, 'T7SSR20', 'G1', 5), rand(2, 'T7SR21', 'G2', 5)] }
     expect(lantSuduri([p]).suduri.map(s => [s.cheie, s.nrSudura])).toEqual([['7|20|#SR', 'T7 SR20'], ['7|21|#SR', 'T7 SR21']])
+  })
+})
+
+// ── runda 2 (Jakarinos pe #1249): P1 lista de înlocuitoare, P2 câmpurile JS = v3, P2 SR în exporturi ──
+describe('r2 P1: lista de înlocuitoare din formularul de eliminare — niciodată două numere de sudură într-o cheie', () => {
+  const lista = (inlocuitaDe, cod = 'T10S1') => valideazaEliminare({ cod, motiv: 'cupon', inlocuitaDe }, 'T10')
+  // regula de dinainte de v3.1 (origin/main, scrisă aici ca oracol independent): despărțire la „,” „;” și spațiu alb
+  const vechi = s => s.split(/[,;\s]+/).map(x => x.trim()).filter(Boolean)
+  it('listele scurte / mixte fără traversare = exact comportamentul vechi: „S1 S2” și „T10S1 S2” sunt DOUĂ suduri', () => {
+    for (const [s, asteptat] of [['S1 S2', ['S1', 'S2']], ['T10S1 S2', ['T10S1', 'S2']], ['T10S1 T10S2', ['T10S1', 'T10S2']], ['S1, S2', ['S1', 'S2']],
+      ['T10S1A;T10S1B', ['T10S1A', 'T10S1B']], ['T10SW1 SW2', ['T10SW1', 'SW2']], ['S1\nS2 S3', ['S1', 'S2', 'S3']], ['  S1   S2  ', ['S1', 'S2']]]) {
+      const e = lista(s)
+      expect([s, e.ok, e.valori.inlocuitaDe]).toEqual([s, true, asteptat])
+      expect(e.valori.inlocuitaDe).toEqual(vechi(s))
+      // fiecare înlocuitoare e o singură sudură (un singur număr: cheia = T10S<n> + sufix fără cifre)
+      for (const x of e.valori.inlocuitaDe) expect([x, normalizeazaRandBuletin(x, 10).sufix]).toEqual([x, expect.stringMatching(/^[^0-9]*$/)])
+    }
+    // pe r1 „S1 S2” devenea O cheie, T10S1S2 — aici se vede că nu mai e cazul
+    expect(normalizeazaRandBuletin('S1 S2', 10).cod).toBe('T10S1S2')
+    expect(lista('S1 S2').valori.inlocuitaDe.map(x => normalizeazaRandBuletin(x, 10).cod)).toEqual(['T10S1', 'T10S2'])
+    expect(lista('T10S1 S2').valori.inlocuitaDe.map(x => normalizeazaRandBuletin(x, 10).cod)).toEqual(['T10S1', 'T10S2'])
+  })
+  it('forma completă cu traversare scrisă cu spații rămâne UN cod („TR10 TD14 SW1BIS”, cu „GAZPET”), și în liste mixte', () => {
+    for (const [s, asteptat, chei] of [
+      ['TR10 TD14 SW1BIS', ['TR10 TD14 SW1BIS'], ['T10S1#SW@TD14BIS']],
+      ['GAZPET TR10 TD14 SW1BIS', ['GAZPET TR10 TD14 SW1BIS'], ['T10S1#SW@TD14BIS']],
+      ['T10 TD14 S5NOU', ['T10 TD14 S5NOU'], ['T10S5@TD14NOU']],
+      ['TR10 TD14 SW1BIS, TR10 TD14 SW2BIS', ['TR10 TD14 SW1BIS', 'TR10 TD14 SW2BIS'], ['T10S1#SW@TD14BIS', 'T10S2#SW@TD14BIS']],
+      ['TR10 TD14 SW1BIS; S1 S2', ['TR10 TD14 SW1BIS', 'S1', 'S2'], ['T10S1#SW@TD14BIS', 'T10S1', 'T10S2']],
+      ['T10S1#SW@TD14BIS T10S2', ['T10S1#SW@TD14BIS', 'T10S2'], ['T10S1#SW@TD14BIS', 'T10S2']],
+    ]) {
+      const e = lista(s)
+      expect([s, e.ok, e.valori.inlocuitaDe, e.valori.inlocuitaDe.map(x => normalizeazaRandBuletin(x, 10).cod)]).toEqual([s, true, asteptat, chei])
+    }
+  })
+  it('forme ambigue cu spații NU se lipesc: se despart, bucățile rele apar în erori (nu dispar, nu devin o cheie cu două numere)', () => {
+    for (const [s, rele] of [['TR10 TD14 SW1 S2', 'TR10, TD14'], ['TD14 SW1BIS', 'TD14'], ['TR10 TD14 SW1BIS SW2', 'TR10, TD14'],
+      ['TR10 TD14 SW1BIS TR10 TD14 SW2BIS', 'TR10, TD14, TR10, TD14'], ['TR10 TD 14 SW1', 'TR10, TD']]) {
+      const e = lista(s)
+      expect([s, e.ok, e.erori.inlocuitaDe]).toEqual([s, false, `Coduri invalide: ${rele}.`])
+      expect(e.valori.inlocuitaDe).toEqual(vechi(s))
+    }
+    // „TR10 TD14 SW1 S2” ar fi fost citit ca O cheie cu două numere — exact ce regula interzice
+    expect(normalizeazaRandBuletin('TR10 TD14 SW1 S2', 10).cod).toBe('T10S1#SW@TD14S2')
+  })
+})
+
+describe('r2 P2: câmpurile ieșirii JS = v3 pe codurile fără traversare (ca SQL / Python)', () => {
+  // câmpurile obiectului v3 (src/lib/izoNdt.js pe origin/main, 50816b28), scrise de mână
+  const CAMPURI_V3 = ['stare', 'cheie', 'cod', 'tronson', 'nr', 'sufix', 'serie', 'inlocuieste', 'refacuta', 'remediere', 'motiv', 'original'].sort()
+  it('codurile v1 / v2 / v3 (ok, alt_tronson, refuzate) au exact câmpurile v3; doar traversările au în plus „localizare”', () => {
+    for (const c of ['T10S1', 'TR10 S5A', 'T10SW1', 'T10SA1A', 'T7SSR20', 'T10S1BIS', 'T10SW1R2', 'T11SW1', 'TR10 TD SW1', 'T10S1@SW', 'XYZ', '', null, 'T10SA1#SA']) {
+      expect([c, Object.keys(normalizeazaRandBuletin(c, 10)).sort()]).toEqual([c, CAMPURI_V3])
+    }
+    expect(Object.keys(normalizeazaRandBuletin('T10S1', null)).sort()).toEqual(CAMPURI_V3)
+    for (const c of ['TR10 TD14 SW1', 'T10S5@TD14', 'TR11 TD14 SW1', 'TR10 TD14 SW1BISR2']) {
+      const n = normalizeazaRandBuletin(c, 10)
+      expect([c, Object.keys(n).sort(), n.localizare]).toEqual([c, [...CAMPURI_V3, 'localizare'].sort(), 'TD14'])
+    }
+  })
+})
+
+describe('r2 P2: exporturile tipăresc forma canonică „SR20” (nu „SSR20”) și traversarea „T10 TD14 SW1”', () => {
+  it('codSuduraExport: serie / traversare → forma pentru om cu remedierea la coadă; seria S / v1 / v2 / necitit = exact cum e scris', () => {
+    for (const [c, t, asteptat] of [['T7SSR20', 'T7', 'T7 SR20'], ['T7SR20', 'T7', 'T7 SR20'], ['T7SSR20R2', 'T7', 'T7 SR20R2'], ['T7SSR20R', 'T7', 'T7 SR20R'],
+      ['T7SSR20BIS', 'T7', 'T7 SR20BIS'], ['T7 SSR 20', 'T7', 'T7 SR20'], ['GAZPET TR10 TD14 SW1', 'T10', 'T10 TD14 SW1'], ['TR10 TD14 SW1AR3', 'T10', 'T10 TD14 SW1AR3'],
+      ['T10SA1', 'T10', 'T10 SA1'], ['T8SSR20', 'T7', 'T8 SR20'],
+      ['T7S2', 'T7', 'T7S2'], ['TR7 S2', 'T7', 'TR7 S2'], ['T7S02A', 'T7', 'T7S02A'], ['T7S3R', 'T7', 'T7S3R'], ['T7S4BIS', 'T7', 'T7S4BIS'], ['T7 ???', 'T7', 'T7 ???'],
+      ['TR10 TD SW1', 'T10', 'TR10 TD SW1'], ['T7SSR20', null, 'T7SSR20'], ['', 'T7', ''], [null, 'T7', '']]) {
+      expect([c, codSuduraExport(c, t)]).toEqual([c, asteptat])
+    }
+    // forma tipărită se recitește în aceeași cheie, cu aceeași remediere
+    for (const [c, t] of [['T7SSR20R2', 7], ['TR10 TD14 SW1AR3', 10], ['T7SSR20BIS', 7], ['T10SA1', 10]]) {
+      const a = normalizeazaRandBuletin(c, t), b = normalizeazaRandBuletin(codSuduraExport(c, t), t)
+      expect([c, b.stare, b.cod, b.remediere]).toEqual([c, 'ok', a.cod, a.remediere])
+    }
+  })
+  it('centralizatorul pachetului (CENTRALIZATOR + IZOMETRIE + tabela BR–BY) tipărește „T7 SR20”, nu „T7SSR20”; seria S rămâne „T7S2”', async () => {
+    const XLSX = XLSX_mod.default || XLSX_mod
+    const el = (poz, sudura_cod, o = {}) => ({ id: 100 + poz, poz_in_pachet: poz, tip_rand: 'teava', lot: null, serie_unica: `S-${poz}`, tip: 'L', dimensiune: 'DN300x8',
+      sarja: 'SJ', lungime_m: 12, sudura_cod, pm_cod: null, pa_ut_cod: null, ut_cod: null, observatii: null, ...o })
+    const tevi = [el(1, 'T7SSR20'), el(2, 'T7S2'), el(3, 'T7SSR21R2'), el(4, 'T7SSR22', { sudura_refacuta: true }), el(5, 'GAZPET TR7 TD3 SW1')]
+    const bytes = await generateCentralizatorXlsx({ pachet: { id: 9, proiect_id: 1, tronson_id: 5, km_start_m: 0, cod_document_full: 'DOC-SR', revizie: 0 },
+      tronson: { id: 5, cod: 'T7' }, proiect: { nume: 'Probă' }, tevi })
+    const wb = XLSX.read(bytes, { type: 'array', cellFormula: true })
+    const iz = wb.Sheets.IZOMETRIE, c = wb.Sheets.CENTRALIZATOR
+    const asteptat = ['T7 SR20', 'T7S2', 'T7 SR21R2', 'T7 SR22 R', 'T7 TD3 SW1']
+    expect([17, 18, 19, 20, 21].map(n => iz[`BY${n}`]?.v)).toEqual(asteptat)
+    expect([14, 15, 16, 17, 18].map(n => c[`J${n}`]?.v)).toEqual(asteptat)
+    // desenul: nicio celulă din foile exportului nu mai conține „SSR”
+    for (const ws of [iz, c]) for (const [a, cel] of Object.entries(ws)) if (!a.startsWith('!')) expect([a, /SSR/.test(String(cel?.v ?? ''))]).toEqual([a, false])
+  })
+  it('mesajele verificării exportului (foaia BULETINE / ecranul) arată „T7 SR20”, nu cheia internă „T7S20#SR”', () => {
+    const pachet = { km_start_m: 0, total_lungime_m: 24, tronson_cod: 'T7' }
+    const randuri = [{ poz_in_pachet: 1, tip_rand: 'teava', serie_unica: 'X-1', tip: 'L', dimensiune: 'DN 100x5', sarja: 'SJ1', lungime_m: 12, sudura_cod: 'T7SSR20' },
+      { poz_in_pachet: 2, tip_rand: 'teava', serie_unica: 'X-2', tip: 'L', dimensiune: 'DN 100x5', sarja: 'SJ1', lungime_m: 12, sudura_cod: 'T7S2' }]
+    const r = verificaExport({ pachet, randuri, stare: starePeSudura([]), metodeObligatorii: ['PM'] })
+    const mesaje = [...r.blocaje, ...r.blocajeDeblocabile, ...r.avertismente].filter(x => x.cod === 'buletin_lipsa').map(x => x.mesaj)
+    expect(mesaje).toEqual(['Sudura T7 SR20 n-are buletin PM acceptat (metodă obligatorie).', 'Sudura T7S2 n-are buletin PM acceptat (metodă obligatorie).'])
   })
 })
