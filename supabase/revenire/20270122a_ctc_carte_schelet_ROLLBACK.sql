@@ -1,4 +1,4 @@
--- Revenire 20270121a_ctc_carte_schelet. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
+-- Revenire 20270122a_ctc_carte_schelet. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
 -- Scoate EXACT ce a pus migrarea: view-ul v_ctc_carte_schelet, trigger-ul trg_ctc_carti_proiect_inghetat de pe ctc_carti (singura schimbare pe un
 --   tabel existent), cele 7 tabele ctc_profiluri / ctc_profil_versiuni / ctc_profil_pozitii / ctc_carte_configuratii / ctc_carte_unitati /
 --   ctc_pccvi_randuri / ctc_pccvi_confirmari (cu politicile, trigger-ele, indexurile și secvențele lor), cele 21 de funcții fn_ctc_* ale scheletului.
@@ -13,8 +13,8 @@
 --   trigger-ele exacte, indexurile unice parțiale, view-ul, și că nimic din afara migrării nu depinde de ele; altă stare = refuz cu câmpul care diferă.
 -- ORDINEA: întâi UI-ul (fila „Schelet carte” din CTC; fără ea ecranul ar arăta „încă neactiv”), apoi această revenire.
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
---   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270121a_ctc_carte_schelet_ROLLBACK.sql --sha256 <sha256 al fișierului>
---        --versiune 20270121120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
+--   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270122a_ctc_carte_schelet_ROLLBACK.sql --sha256 <sha256 al fișierului>
+--        --versiune 20270122120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
 --        --plafon-tranzactie-ms 2000
 -- Lock-uri: ACCESS EXCLUSIVE NOWAIT pe cele 7 tabele noi (ocupat = 55P03 imediat, nimic schimbat), ÎNAINTEA verificărilor de date (L14);
 --   SHARE ROW EXCLUSIVE NOWAIT pe ctc_carti (ținta FK-urilor care dispar); lock_timeout 100 ms pentru cele implicite.
@@ -23,20 +23,20 @@ DO $pre$
 DECLARE v_plafon text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_ctc_carte_schelet_ROLLBACK:' || txid_current() THEN
-    RAISE EXCEPTION '20270121a revenire: garda invalida (fara marcajul runnerului din aceasta tranzactie)';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270122a_ctc_carte_schelet_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270122a revenire: garda invalida (fara marcajul runnerului din aceasta tranzactie)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270121a revenire: armare persistenta refuzata';
+    RAISE EXCEPTION '20270122a revenire: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
-    RAISE EXCEPTION '20270121a revenire: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
+    RAISE EXCEPTION '20270122a revenire: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
   END IF;
-  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270121a revenire: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
+  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270122a revenire: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
   IF v_plafon IS DISTINCT FROM '2000/session'
      OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '2000:' || txid_current() THEN
-    RAISE EXCEPTION '20270121a revenire: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 2000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 2000)',
+    RAISE EXCEPTION '20270122a revenire: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 2000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 2000)',
       coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
@@ -44,7 +44,7 @@ BEGIN
   IF to_regclass('public.ctc_carti') IS NULL OR to_regclass('public.ctc_carte_configuratii') IS NULL OR to_regclass('public.ctc_carte_unitati') IS NULL
      OR to_regclass('public.ctc_pccvi_randuri') IS NULL OR to_regclass('public.ctc_pccvi_confirmari') IS NULL OR to_regclass('public.ctc_profiluri') IS NULL
      OR to_regclass('public.ctc_profil_versiuni') IS NULL OR to_regclass('public.ctc_profil_pozitii') IS NULL THEN
-    RAISE EXCEPTION '20270121a revenire: lipseste un tabel al migrarii; nimic schimbat';
+    RAISE EXCEPTION '20270122a revenire: lipseste un tabel al migrarii; nimic schimbat';
   END IF;
 END $pre$;
 
@@ -59,7 +59,7 @@ BEGIN
   SELECT (SELECT count(*) FROM public.ctc_carte_configuratii) + (SELECT count(*) FROM public.ctc_carte_unitati)
        + (SELECT count(*) FROM public.ctc_pccvi_randuri) + (SELECT count(*) FROM public.ctc_pccvi_confirmari) INTO v_date;
   IF v_date > 0 THEN
-    RAISE EXCEPTION '20270121a revenire: exista % randuri de proiect (configuratii / unitati / PCCVI); golirea lor e o decizie separata; nimic schimbat', v_date;
+    RAISE EXCEPTION '20270122a revenire: exista % randuri de proiect (configuratii / unitati / PCCVI); golirea lor e o decizie separata; nimic schimbat', v_date;
   END IF;
   -- profilul e EXACT seed-ul livrat (Jakarinos r1 P1: o versiune / poziție adăugată sau modificată ulterior nu se pierde în tăcere)
   IF (SELECT count(*) FROM public.ctc_profiluri) <> 1 OR (SELECT count(*) FROM public.ctc_profil_versiuni) <> 1 OR (SELECT count(*) FROM public.ctc_profil_pozitii) <> 60
@@ -67,8 +67,8 @@ BEGIN
                                                 z.granularitate, z.tip, z.obligativitate, z.conditie, z.pccvi_tip_cerinta, z.ordonare, z.roluri_semnatari, z.observatii)
                               ORDER BY p.cod COLLATE "C", v.versiune, z.ordine)::text)
            FROM public.ctc_profil_pozitii z JOIN public.ctc_profil_versiuni v ON v.id = z.profil_versiune_id JOIN public.ctc_profiluri p ON p.id = v.profil_id)
-        IS DISTINCT FROM '605b551d924652431863f3af37ebbfc6' THEN  -- SEED_MD5_20270121a
-    RAISE EXCEPTION '20270121a revenire: profilul difera de seed-ul livrat (profiluri / versiuni / pozitii adaugate sau modificate); se lamuresc intai; nimic schimbat';
+        IS DISTINCT FROM '605b551d924652431863f3af37ebbfc6' THEN  -- SEED_MD5_20270122a
+    RAISE EXCEPTION '20270122a revenire: profilul difera de seed-ul livrat (profiluri / versiuni / pozitii adaugate sau modificate); se lamuresc intai; nimic schimbat';
   END IF;
   -- tabelele: RLS, proprietar, drepturi, politica (ca postcondiția migrării)
   FOR r IN SELECT * FROM (VALUES ('ctc_profiluri'), ('ctc_profil_versiuni'), ('ctc_profil_pozitii'), ('ctc_carte_configuratii'), ('ctc_carte_unitati'),
@@ -83,7 +83,7 @@ BEGIN
        OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t)) <> 1
        OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t) AND p.polname = r.t || '_select' AND p.polcmd = 'r'
                         AND pg_get_expr(p.polqual, p.polrelid) = CASE WHEN r.t LIKE 'ctc\_profil%' THEN 'fn_ctc_drept(false)' ELSE 'fn_ctc_carte_drept(carte_id, false)' END) THEN
-      RAISE EXCEPTION '20270121a revenire: starea nu e cea din 20270121a (tabelul %: RLS / proprietar / drepturi / politica)', r.t;
+      RAISE EXCEPTION '20270122a revenire: starea nu e cea din 20270122a (tabelul %: RLS / proprietar / drepturi / politica)', r.t;
     END IF;
   END LOOP;
   -- nimic străin nu depinde de tabelele noi (FK-uri din alte tabele, view-uri, funcții în afara migrării)
@@ -96,11 +96,11 @@ BEGIN
                    AND d.refobjid IN (to_regclass('public.ctc_profiluri'), to_regclass('public.ctc_profil_versiuni'), to_regclass('public.ctc_profil_pozitii'),
                                       to_regclass('public.ctc_carte_configuratii'), to_regclass('public.ctc_carte_unitati'), to_regclass('public.ctc_pccvi_randuri'), to_regclass('public.ctc_pccvi_confirmari'))
                    AND rw.ev_class IS DISTINCT FROM to_regclass('public.v_ctc_carte_schelet')) THEN
-    RAISE EXCEPTION '20270121a revenire: alte obiecte (FK / view) depind de tabelele migrarii; nimic schimbat';
+    RAISE EXCEPTION '20270122a revenire: alte obiecte (FK / view) depind de tabelele migrarii; nimic schimbat';
   END IF;
   -- view-ul, exact
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.v_ctc_carte_schelet') AND c.relkind = 'v' AND c.reloptions @> ARRAY['security_invoker=on']) THEN
-    RAISE EXCEPTION '20270121a revenire: v_ctc_carte_schelet lipseste sau nu e security_invoker';
+    RAISE EXCEPTION '20270122a revenire: v_ctc_carte_schelet lipseste sau nu e security_invoker';
   END IF;
   -- trigger-ele exacte
   FOR r IN SELECT * FROM (VALUES
@@ -118,7 +118,7 @@ BEGIN
     ) v(t, tg, fn, tip) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = to_regclass('public.' || r.t) AND tg.tgname = r.tg AND NOT tg.tgisinternal
                      AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN
-      RAISE EXCEPTION '20270121a revenire: trigger-ul %.% nu e cel din 20270121a', r.t, r.tg;
+      RAISE EXCEPTION '20270122a revenire: trigger-ul %.% nu e cel din 20270122a', r.t, r.tg;
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid IN (
@@ -126,11 +126,11 @@ BEGIN
         to_regclass('public.ctc_carte_unitati'), to_regclass('public.ctc_pccvi_randuri'), to_regclass('public.ctc_pccvi_confirmari'))) <> 10
      OR (SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_carti'::regclass AND NOT tgisinternal)
         IS DISTINCT FROM 'ctc_carti_updated_at, trg_ctc_carti_proiect_inghetat' THEN
-    RAISE EXCEPTION '20270121a revenire: alte trigger-e pe tabelele migrarii / pe ctc_carti';
+    RAISE EXCEPTION '20270122a revenire: alte trigger-e pe tabelele migrarii / pe ctc_carti';
   END IF;
   -- detaliul livrat al funcțiilor, câmp cu câmp (aceleași expresii ca blocul AMPRENTA_L15 v1 / revenirea 20270111a)
   FOR r IN SELECT * FROM (VALUES
-      -- >>> DETALII 20270121a (generate de scripts/pglite/test_ctc_carte_schelet_local.mjs --scrie-detalii; corp_md5 = textul migrării)
+      -- >>> DETALII 20270122a (generate de scripts/pglite/test_ctc_carte_schelet_local.mjs --scrie-detalii; corp_md5 = textul migrării)
       ('fn_ctc_drept(boolean)', 'fn_ctc_drept', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'boolean', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '124242759e54cc879530f250ad86f561')),
       ('fn_ctc_carte_drept(bigint,boolean)', 'fn_ctc_carte_drept', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'boolean', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '789f7a6b36a3743a8784fc5ced610583')),
       ('fn_ctc_config_optiuni()', 'fn_ctc_config_optiuni', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'false', 'volatil', 'i', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'caacf05cf59061a2beae3fd6907bd7fa')),
@@ -152,11 +152,11 @@ BEGIN
       ('fn_ctc_pccvi_rand_salveaza(bigint,text,text,text,boolean,text,text)', 'fn_ctc_pccvi_rand_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_randuri', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '5fc2dfe18d797c02b4de09dfc4ece97b')),
       ('fn_ctc_pccvi_amprenta(bigint)', 'fn_ctc_pccvi_amprenta', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'false', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'text', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'eb78ad16a7725bed026049130b64a60f')),
       ('fn_ctc_pccvi_confirma(bigint,text)', 'fn_ctc_pccvi_confirma', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_confirmari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '2486f93588ec9505531a4780003ae5ba'))
-      -- <<< DETALII 20270121a
+      -- <<< DETALII 20270122a
     ) v(fn, nume, livrat) LOOP
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = r.nume) <> 1
        OR to_regprocedure(r.fn) IS NULL THEN
-      RAISE EXCEPTION '20270121a revenire: starea nu e cea din 20270121a (%: lipseste sau are supraincarcari)', r.nume;
+      RAISE EXCEPTION '20270122a revenire: starea nu e cea din 20270122a (%: lipseste sau are supraincarcari)', r.nume;
     END IF;
     SELECT jsonb_build_object(
              'tip', p.prokind::text, 'limbaj', l.lanname::text, 'definer', p.prosecdef::text, 'volatil', p.provolatile::text,
@@ -174,7 +174,7 @@ BEGIN
       FROM (SELECT jsonb_object_keys(v_are) AS k UNION SELECT jsonb_object_keys(r.livrat)) c
      WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);
     IF v_rau IS NOT NULL THEN
-      RAISE EXCEPTION '20270121a revenire: starea nu e cea din 20270121a (%): %', r.nume, v_rau;
+      RAISE EXCEPTION '20270122a revenire: starea nu e cea din 20270122a (%): %', r.nume, v_rau;
     END IF;
     -- nimic din afara migrării nu depinde de funcție (catalog: doar obiectele migrării; apeluri textuale în alte funcții)
     IF EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = to_regprocedure(r.fn) AND d.deptype = 'n'
@@ -192,7 +192,7 @@ BEGIN
                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast_)?temp_'
                      AND NOT (n.nspname = 'public' AND p.proname LIKE 'fn\_ctc\_%')
                      AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN
-      RAISE EXCEPTION '20270121a revenire: alte obiecte depind de functia %', r.nume;
+      RAISE EXCEPTION '20270122a revenire: alte obiecte depind de functia %', r.nume;
     END IF;
   END LOOP;
 END $stare$;
@@ -238,13 +238,13 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname NOT LIKE 'fn\_ctc\_autoriza%')
      OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname LIKE 'ctc\_profil%' OR p.polname LIKE 'ctc\_carte\_%' OR p.polname LIKE 'ctc\_pccvi%')
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_%') THEN
-    RAISE EXCEPTION '20270121a revenire post: au ramas obiecte';
+    RAISE EXCEPTION '20270122a revenire post: au ramas obiecte';
   END IF;
   -- tabelele vechi CTC și fn_ctc_autorizatii_* neatinse: ctc_carti există, cu trigger-ul lui
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_carti'::regclass AND NOT tgisinternal;
-  IF v_rau IS DISTINCT FROM 'ctc_carti_updated_at' THEN RAISE EXCEPTION '20270121a revenire post: triggerele ctc_carti: %', v_rau; END IF;
-  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_ctc_carte_schelet_ROLLBACK:' || txid_current() THEN
-    RAISE EXCEPTION '20270121a revenire: garda final invalida';
+  IF v_rau IS DISTINCT FROM 'ctc_carti_updated_at' THEN RAISE EXCEPTION '20270122a revenire post: triggerele ctc_carti: %', v_rau; END IF;
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270122a_ctc_carte_schelet_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270122a revenire: garda final invalida';
   END IF;
-  RAISE NOTICE '20270121a revenire: sfarsit la % ms de la BEGIN', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
+  RAISE NOTICE '20270122a revenire: sfarsit la % ms de la BEGIN', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
 END $post$;

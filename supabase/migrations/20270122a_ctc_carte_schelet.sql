@@ -1,10 +1,10 @@
--- Version 20270121120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale
---   supabase/migrations/20270121a_ctc_carte_schelet.l15.tsv (DOAR cu plafon ȘI cu amprenta globală L15 v2: fără pasul „înainte” al runnerului
+-- Version 20270122120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale
+--   supabase/migrations/20270122a_ctc_carte_schelet.l15.tsv (DOAR cu plafon ȘI cu amprenta globală L15 v2: fără pasul „înainte” al runnerului
 --   în aceeași tranzacție, migrarea refuză în $pre$ — AMPRENTA_GLOBALA_LIPSA). Manifestul .l15.tsv îl generează coordonatorul pe clonă
 --   (scripts/livrare_l15_manifest.sh --iesire, docs/LIVRARE_L15_V2.md §5); lista OBIECTELOR revizuită (generată pe PGlite cu pașii reali ai
---   runnerului): supabase/tests/20270121a_ctc_carte_schelet.l15.obiecte.tsv. Dry-run pe clonă după aplicare (ROLLBACK):
---   supabase/tests/20270121a_ctc_carte_schelet_dryrun.sql. Proba locală: scripts/pglite/test_ctc_carte_schelet_local.mjs.
--- 20270121a_ctc_carte_schelet — CTC S0a: scheletul cărții tehnice generate (docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md §1 D2 / D13 / D14 / D15 +
+--   runnerului): supabase/tests/20270122a_ctc_carte_schelet.l15.obiecte.tsv. Dry-run pe clonă după aplicare (ROLLBACK):
+--   supabase/tests/20270122a_ctc_carte_schelet_dryrun.sql. Proba locală: scripts/pglite/test_ctc_carte_schelet_local.mjs.
+-- 20270122a_ctc_carte_schelet — CTC S0a: scheletul cărții tehnice generate (docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md §1 D2 / D13 / D14 / D15 +
 --   S0-1…S0-3, §2, §4 rândul S0, §5 regula comună, §7 profilul Transgaz; contractul: docs/ctc/S0_SCHELET_CARTE.md). Felia S0 e împărțită:
 --   S0a (aici) = profilul cărții, configurația cărții pe proiect, unitățile cărții cu tip, PCCVI structurat; S0b (migrare separată, după) =
 --   registrul comun al documentelor emise + extinderea surselor din ctc_documente_carte.
@@ -56,39 +56,42 @@
 -- IZO_PORTI: neatins — obiectele noi sunt ctc_* / fn_ctc_* / v_ctc_*; FK-urile referă doar ctc_carti și tabelele noi; executie_tronsoane e doar
 --   citit în gardă (fără FK, fără trigger, fără drept nou); nicio funcție nouă nu are SQL dinamic.
 -- Ordinea livrării: (1) această migrare, (2) merge PR-ului de ecran (CTC → „🧱 Schelet carte”). Ecranul înaintea BD-ului arată „încă neactiv”
---   (42P01 / PGRST202), fără scrieri. Revenire: supabase/revenire/20270121a_ctc_carte_schelet_ROLLBACK.sql (refuză cu date de proiect în tabelele noi).
+--   (42P01 / PGRST202), fără scrieri. Revenire: supabase/revenire/20270122a_ctc_carte_schelet_ROLLBACK.sql (refuză cu date de proiect în tabelele noi).
+-- Versiunea: 20270122a (renumerotată din 20270121a, 01.12.2026: 20270121a e felia S2b, izometrie_ndt_drept_ctc, care se aplică ÎNAINTE). Nu depinde
+--   de ea și nu atinge nimic din ce schimbă ea (fn_sud_*, politicile storage sud_ndt_*): precondițiile de aici privesc doar ctc_carti (20260930h),
+--   executie_tronsoane / executie_proiecte / profiles / user_module_access (citite) și fn_ctc_autorizatii_drept (20261222b, paritatea dreptului).
 DO $pre$
 DECLARE v_plafon text; r record; v_tip text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_ctc_carte_schelet:' || txid_current() THEN
-    RAISE EXCEPTION '20270121a: garda start invalida';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270122a_ctc_carte_schelet:' || txid_current() THEN
+    RAISE EXCEPTION '20270122a: garda start invalida';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270121a: armare persistenta refuzata';
+    RAISE EXCEPTION '20270122a: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
-    RAISE EXCEPTION '20270121a: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
+    RAISE EXCEPTION '20270122a: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
   END IF;
-  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270121a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
+  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270122a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
   IF v_plafon IS DISTINCT FROM '5000/session'
      OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270121a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 5000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 5000)',
+    RAISE EXCEPTION '20270122a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 5000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 5000)',
       coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
   END IF;
   -- L15 v2: pasul „înainte” al runnerului a rulat în ACEASTĂ tranzacție (tiparul 20270111a)
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
                     AND c.xmin::text = (txid_current() % 4294967296)::text
                     AND (SELECT count(*) FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted) > 0) THEN
-    RAISE EXCEPTION '20270121a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
+    RAISE EXCEPTION '20270122a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
-  IF to_regprocedure('auth.uid()') IS NULL THEN RAISE EXCEPTION '20270121a: auth.uid() lipseste'; END IF;
+  IF to_regprocedure('auth.uid()') IS NULL THEN RAISE EXCEPTION '20270122a: auth.uid() lipseste'; END IF;
   IF to_regclass('public.ctc_carti') IS NULL OR to_regclass('public.executie_tronsoane') IS NULL OR to_regclass('public.executie_proiecte') IS NULL
      OR to_regclass('public.profiles') IS NULL OR to_regclass('public.user_module_access') IS NULL THEN
-    RAISE EXCEPTION '20270121a: lipseste ctc_carti / executie_tronsoane / executie_proiecte / profiles / user_module_access';
+    RAISE EXCEPTION '20270122a: lipseste ctc_carti / executie_tronsoane / executie_proiecte / profiles / user_module_access';
   END IF;
   -- obiectele noi nu există (reaplicare = refuz), după nume, oricare semnătură
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
@@ -105,7 +108,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_ctc\_config%' OR p.proname LIKE 'fn\_ctc\_unitate%'
                  OR p.proname LIKE 'fn\_ctc\_pccvi%' OR p.proname LIKE 'fn\_ctc\_confirmare%' OR p.proname LIKE 'fn\_ctc\_carti%'))
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_%') THEN
-    RAISE EXCEPTION '20270121a: obiectele exista deja (reaplicare)';
+    RAISE EXCEPTION '20270122a: obiectele exista deja (reaplicare)';
   END IF;
   -- coloanele citite de gărzi / RPC-uri / view, cu tipurile acceptate (tabelele vechi sunt create direct în producție: se verifică, nu se presupun)
   FOR r IN SELECT * FROM (VALUES
@@ -118,13 +121,13 @@ BEGIN
     ) v(t, c, tipuri) LOOP
     SELECT data_type INTO v_tip FROM information_schema.columns WHERE table_schema = 'public' AND table_name = r.t AND column_name = r.c;
     IF v_tip IS NULL OR NOT (v_tip = ANY (string_to_array(r.tipuri, '|'))) THEN
-      RAISE EXCEPTION '20270121a: coloana %.% lipseste sau are alt tip (%; asteptat %)', r.t, r.c, coalesce(v_tip, 'lipsa'), r.tipuri;
+      RAISE EXCEPTION '20270122a: coloana %.% lipseste sau are alt tip (%; asteptat %)', r.t, r.c, coalesce(v_tip, 'lipsa'), r.tipuri;
     END IF;
   END LOOP;
   -- cheia primară a cărții e pe id (ținta FK-urilor noi)
   IF NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.ctc_carti'::regclass AND k.contype = 'p'
                    AND (SELECT string_agg(a.attname::text, ',' ORDER BY a.attname::text) FROM unnest(k.conkey) x(n) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = x.n) = 'id') THEN
-    RAISE EXCEPTION '20270121a: ctc_carti nu are cheia primara pe id';
+    RAISE EXCEPTION '20270122a: ctc_carti nu are cheia primara pe id';
   END IF;
 END $pre$;
 
@@ -136,7 +139,7 @@ DECLARE v_incercari integer := 0; v_t0 timestamptz := clock_timestamp(); v_buget
 BEGIN
   LOOP
     IF clock_timestamp() >= v_t0 + v_buget THEN
-      RAISE EXCEPTION '20270121a: BUGET_LOCK: ctc_carti ocupat; % incercari, % ms de la prima incercare (bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
+      RAISE EXCEPTION '20270122a: BUGET_LOCK: ctc_carti ocupat; % incercari, % ms de la prima incercare (bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
         v_incercari, round(extract(epoch FROM clock_timestamp() - v_t0) * 1000), round(extract(epoch FROM clock_timestamp() - now()) * 1000) USING ERRCODE = '55P03';
     END IF;
     v_incercari := v_incercari + 1;
@@ -148,11 +151,11 @@ BEGIN
     END;
   END LOOP;
   IF clock_timestamp() >= v_t0 + v_buget THEN
-    RAISE EXCEPTION '20270121a: BUGET_LOCK: lock-ul pe ctc_carti obtinut abia la % ms de la prima incercare (% incercari; bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
+    RAISE EXCEPTION '20270122a: BUGET_LOCK: lock-ul pe ctc_carti obtinut abia la % ms de la prima incercare (% incercari; bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
       round(extract(epoch FROM clock_timestamp() - v_t0) * 1000), v_incercari, round(extract(epoch FROM clock_timestamp() - now()) * 1000) USING ERRCODE = '55P03';
   END IF;
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
-  RAISE NOTICE '20270121a: lock la % ms de la BEGIN (% incercari, % ms de la prima incercare)',
+  RAISE NOTICE '20270122a: lock la % ms de la BEGIN (% incercari, % ms de la prima incercare)',
     round(extract(epoch FROM clock_timestamp() - now()) * 1000), v_incercari, round(extract(epoch FROM clock_timestamp() - v_t0) * 1000);
 END $lock$;
 
@@ -163,10 +166,10 @@ BEGIN
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger
    WHERE tgrelid = 'public.ctc_carti'::regclass AND NOT tgisinternal;
   IF v_rau IS DISTINCT FROM 'ctc_carti_updated_at' THEN
-    RAISE EXCEPTION '20270121a: triggerele ctc_carti difera de 20260930h: %', coalesce(v_rau, '(niciunul)');
+    RAISE EXCEPTION '20270122a: triggerele ctc_carti difera de 20260930h: %', coalesce(v_rau, '(niciunul)');
   END IF;
   SELECT count(*) INTO v_n FROM public.ctc_carti;
-  RAISE NOTICE '20270121a: carti existente (neatinse; primesc configuratie / unitati / PCCVI doar din ecran, dupa): %', v_n;
+  RAISE NOTICE '20270122a: carti existente (neatinse; primesc configuratie / unitati / PCCVI doar din ecran, dupa): %', v_n;
 END $stare$;
 
 -- ─── 2. Dreptul: O SINGURĂ definiție (L19, L08); refuz generic, fără oracol ─────────────────────────────────────────────────────────────
@@ -180,7 +183,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_drept(boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_drept(boolean) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_drept(boolean) IS 'CTC (scheletul cărții): apelantul (auth.uid()) e owner sau are modulul ctc / ctc.* (editor / admin la scriere; viewer doar la citire). Singura definiție a dreptului pe profil / configurație / unități / PCCVI. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_drept(boolean) IS 'CTC (scheletul cărții): apelantul (auth.uid()) e owner sau are modulul ctc / ctc.* (editor / admin la scriere; viewer doar la citire). Singura definiție a dreptului pe profil / configurație / unități / PCCVI. 20270122a.';
 
 CREATE FUNCTION public.fn_ctc_carte_drept(p_carte bigint, p_scriere boolean) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -189,7 +192,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_carte_drept(bigint, boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_carte_drept(bigint, boolean) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_carte_drept(bigint, boolean) IS 'CTC (scheletul cărții): fn_ctc_drept + cartea există. Folosit de politicile RLS și de RPC-uri. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_carte_drept(bigint, boolean) IS 'CTC (scheletul cărții): fn_ctc_drept + cartea există. Folosit de politicile RLS și de RPC-uri. 20270122a.';
 
 -- ─── 3. Listele enumerate: O SINGURĂ definiție pentru CHECK-uri, RPC-uri și ecran ──────────────────────────────────────────────────────────
 CREATE FUNCTION public.fn_ctc_config_optiuni() RETURNS jsonb
@@ -218,7 +221,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_config_optiuni() FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_config_optiuni() TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_config_optiuni() IS 'CTC (scheletul cărții): listele enumerate ale configurației (setări, numerotare pe tip de document, volume, unități). Singura definiție; o citesc CHECK-urile, RPC-urile și ecranul. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_config_optiuni() IS 'CTC (scheletul cărții): listele enumerate ale configurației (setări, numerotare pe tip de document, volume, unități). Singura definiție; o citesc CHECK-urile, RPC-urile și ecranul. 20270122a.';
 
 CREATE FUNCTION public.fn_ctc_config_valori(p_setare text) RETURNS text[]
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
@@ -226,7 +229,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_config_valori(text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_config_valori(text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_config_valori(text) IS 'CTC (scheletul cărții): valorile permise ale unei setări din fn_ctc_config_optiuni (CHECK-urile coloanelor). 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_config_valori(text) IS 'CTC (scheletul cărții): valorile permise ale unei setări din fn_ctc_config_optiuni (CHECK-urile coloanelor). 20270122a.';
 
 CREATE FUNCTION public.fn_ctc_pccvi_tipuri() RETURNS text[]
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
@@ -235,7 +238,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_tipuri() FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pccvi_tipuri() TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pccvi_tipuri() IS 'CTC (scheletul cărții): tipurile de cerință PCCVI, aceleași pe rândurile PCCVI ale cărții și pe pozițiile profilului (legătura §5.18). 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_pccvi_tipuri() IS 'CTC (scheletul cărții): tipurile de cerință PCCVI, aceleași pe rândurile PCCVI ale cărții și pe pozițiile profilului (legătura §5.18). 20270122a.';
 
 -- numerotarea: un obiect cu EXACT tipurile de document din listă, fiecare cu o politică din listă (necunoscutul e explicit)
 CREATE FUNCTION public.fn_ctc_numerotare_valida(p jsonb) RETURNS boolean
@@ -249,7 +252,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_numerotare_valida(jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_numerotare_valida(jsonb) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_numerotare_valida(jsonb) IS 'CTC (scheletul cărții): politica de numerotare = obiect cu exact tipurile de document din fn_ctc_config_optiuni, fiecare cu o politică din listă. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_numerotare_valida(jsonb) IS 'CTC (scheletul cărții): politica de numerotare = obiect cu exact tipurile de document din fn_ctc_config_optiuni, fiecare cu o politică din listă. 20270122a.';
 
 -- volumele: fără dubluri, doar din listă, Conducta mereu
 CREATE FUNCTION public.fn_ctc_volume_valide(p text[]) RETURNS boolean
@@ -260,7 +263,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_volume_valide(text[]) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_volume_valide(text[]) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_volume_valide(text[]) IS 'CTC (scheletul cărții): volumele cărții = submulțime fără dubluri a listei, cu Conducta mereu. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_volume_valide(text[]) IS 'CTC (scheletul cărții): volumele cărții = submulțime fără dubluri a listei, cu Conducta mereu. 20270122a.';
 
 -- segmentele de km ale unei unități: listă nevidă de {de_la_m, pana_la_m} (EXACT aceste două chei) întregi ≥ 0, de_la < pana_la, ordonate și fără
 -- suprapuneri. Fiecare condiție e scrisă fail-closed (L18): o cheie lipsă dă NULL la jsonb_typeof / ->> și NU trebuie să treacă (Jakarinos r1 P1).
@@ -284,7 +287,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_segmente_valide(jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_segmente_valide(jsonb) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_segmente_valide(jsonb) IS 'CTC (scheletul cărții): segmentele de km ale unei unități (fibră optică): listă nevidă de {de_la_m, pana_la_m} întregi, ordonate, fără suprapuneri. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_segmente_valide(jsonb) IS 'CTC (scheletul cărții): segmentele de km ale unei unități (fibră optică): listă nevidă de {de_la_m, pana_la_m} întregi, ordonate, fără suprapuneri. 20270122a.';
 
 -- setările unei configurații (payload-ul RPC-ului): EXACT cheile setărilor + numerotare + volume, fiecare validă
 CREATE FUNCTION public.fn_ctc_config_setari_valide(p jsonb) RETURNS boolean
@@ -299,7 +302,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_config_setari_valide(jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_config_setari_valide(jsonb) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_config_setari_valide(jsonb) IS 'CTC (scheletul cărții): payload-ul configurației = exact setările enumerate + numerotare + volume, fiecare din listele fn_ctc_config_optiuni. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_config_setari_valide(jsonb) IS 'CTC (scheletul cărții): payload-ul configurației = exact setările enumerate + numerotare + volume, fiecare din listele fn_ctc_config_optiuni. 20270122a.';
 
 -- ─── 4. Profilul cărții (scriere doar prin migrare) ─────────────────────────────────────────────────────────────────────────────────────
 CREATE TABLE public.ctc_profiluri (
@@ -310,7 +313,7 @@ CREATE TABLE public.ctc_profiluri (
   creat_la  timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT ctc_profiluri_cod_uq UNIQUE (cod)
 );
-COMMENT ON TABLE public.ctc_profiluri IS '[CTC S0] Profilurile cărții tehnice pe tip de beneficiar (D15). Scriere doar prin migrare. 20270121a.';
+COMMENT ON TABLE public.ctc_profiluri IS '[CTC S0] Profilurile cărții tehnice pe tip de beneficiar (D15). Scriere doar prin migrare. 20270122a.';
 
 CREATE TABLE public.ctc_profil_versiuni (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -321,7 +324,7 @@ CREATE TABLE public.ctc_profil_versiuni (
   creat_la   timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT ctc_profil_versiuni_uq UNIQUE (profil_id, versiune)
 );
-COMMENT ON TABLE public.ctc_profil_versiuni IS '[CTC S0] Versiunile unui profil (o schimbare a listei de piese = versiune nouă; cărțile își fixează versiunea în configurație). 20270121a.';
+COMMENT ON TABLE public.ctc_profil_versiuni IS '[CTC S0] Versiunile unui profil (o schimbare a listei de piese = versiune nouă; cărțile își fixează versiunea în configurație). 20270122a.';
 
 CREATE TABLE public.ctc_profil_pozitii (
   id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -346,7 +349,7 @@ CREATE TABLE public.ctc_profil_pozitii (
   CONSTRAINT ctc_profil_pozitii_cod_uq UNIQUE (profil_versiune_id, cod),
   CONSTRAINT ctc_profil_pozitii_ordine_uq UNIQUE (profil_versiune_id, ordine)
 );
-COMMENT ON TABLE public.ctc_profil_pozitii IS '[CTC S0] Pozițiile unei versiuni de profil: volum, partea, cod formular, granularitate, generat / atașat / comun, obligativitate (cerut / condiționat + condiția / opțional / de_confirmat = necunoscut), tipul de cerință PCCVI, regula de ordonare, rolurile semnatarilor (D14). Scriere doar prin migrare. 20270121a.';
+COMMENT ON TABLE public.ctc_profil_pozitii IS '[CTC S0] Pozițiile unei versiuni de profil: volum, partea, cod formular, granularitate, generat / atașat / comun, obligativitate (cerut / condiționat + condiția / opțional / de_confirmat = necunoscut), tipul de cerință PCCVI, regula de ordonare, rolurile semnatarilor (D14). Scriere doar prin migrare. 20270122a.';
 
 -- ─── 5. Configurația cărții pe proiect, versionată (scriere doar prin fn_ctc_config_noua) ─────────────────────────────────────────────────
 CREATE TABLE public.ctc_carte_configuratii (
@@ -375,7 +378,7 @@ CREATE TABLE public.ctc_carte_configuratii (
   CONSTRAINT ctc_carte_configuratii_versiune_uq UNIQUE (carte_id, versiune)
 );
 CREATE UNIQUE INDEX ctc_carte_configuratii_activa_uq ON public.ctc_carte_configuratii (carte_id) WHERE stare = 'activa';
-COMMENT ON TABLE public.ctc_carte_configuratii IS '[CTC S0] Configurația cărții pe proiect (D15, S0-1, S0-2): profilul + versiunea lui și setările enumerate; o schimbare = versiune nouă cu motiv, cea veche rămâne inlocuita. Scriere doar prin fn_ctc_config_noua. 20270121a.';
+COMMENT ON TABLE public.ctc_carte_configuratii IS '[CTC S0] Configurația cărții pe proiect (D15, S0-1, S0-2): profilul + versiunea lui și setările enumerate; o schimbare = versiune nouă cu motiv, cea veche rămâne inlocuita. Scriere doar prin fn_ctc_config_noua. 20270122a.';
 
 -- ─── 6. Unitățile cărții (scriere doar prin fn_ctc_unitate_adauga / fn_ctc_unitate_retrage; identitate înghețată; fără ștergere) ───────
 CREATE TABLE public.ctc_carte_unitati (
@@ -407,7 +410,7 @@ CREATE TABLE public.ctc_carte_unitati (
 );
 CREATE UNIQUE INDEX ctc_carte_unitati_cod_uq ON public.ctc_carte_unitati (carte_id, cod) WHERE stare = 'activa';
 CREATE INDEX ctc_carte_unitati_carte_ix ON public.ctc_carte_unitati (carte_id, ordine, id);
-COMMENT ON TABLE public.ctc_carte_unitati IS '[CTC S0] Unitățile de execuție ale cărții (tronson / etapă de montaj / subtraversare / robinet / stație-DN / obiect / porțiune probată), cu localizarea potrivită tipului și legătura opțională cu executie_tronsoane. Identitate înghețată; retragere cu motiv, fără ștergere. 20270121a.';
+COMMENT ON TABLE public.ctc_carte_unitati IS '[CTC S0] Unitățile de execuție ale cărții (tronson / etapă de montaj / subtraversare / robinet / stație-DN / obiect / porțiune probată), cu localizarea potrivită tipului și legătura opțională cu executie_tronsoane. Identitate înghețată; retragere cu motiv, fără ștergere. 20270122a.';
 
 -- ─── 7. PCCVI structurat (scriere doar prin fn_ctc_pccvi_rand_salveaza / fn_ctc_pccvi_confirma; fără ștergere) ──────────────────────────
 CREATE TABLE public.ctc_pccvi_randuri (
@@ -426,7 +429,7 @@ CREATE TABLE public.ctc_pccvi_randuri (
   actualizat_la      timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT ctc_pccvi_randuri_uq UNIQUE (carte_id, identificator)
 );
-COMMENT ON TABLE public.ctc_pccvi_randuri IS '[CTC S0] Rândurile PCCVI ale cărții (identificatorul din PT, tipul de cerință, descrierea, faza determinantă, piesa cerută), stare extras / confirmat / respins. §5.18. 20270121a.';
+COMMENT ON TABLE public.ctc_pccvi_randuri IS '[CTC S0] Rândurile PCCVI ale cărții (identificatorul din PT, tipul de cerință, descrierea, faza determinantă, piesa cerută), stare extras / confirmat / respins. §5.18. 20270122a.';
 
 CREATE TABLE public.ctc_pccvi_confirmari (
   carte_id      bigint PRIMARY KEY REFERENCES public.ctc_carti(id),
@@ -436,7 +439,7 @@ CREATE TABLE public.ctc_pccvi_confirmari (
   confirmat_de  uuid NOT NULL,
   confirmat_la  timestamptz NOT NULL DEFAULT now()
 );
-COMMENT ON TABLE public.ctc_pccvi_confirmari IS '[CTC S0] Confirmarea CTC a listei PCCVI a cărții: amprenta rândurilor la confirmare (o schimbare ulterioară = „schimbat”, nu „confirmat”). 20270121a.';
+COMMENT ON TABLE public.ctc_pccvi_confirmari IS '[CTC S0] Confirmarea CTC a listei PCCVI a cărții: amprenta rândurilor la confirmare (o schimbare ulterioară = „schimbat”, nu „confirmat”). 20270122a.';
 
 -- ─── 8. Gărzile (L07): provenienta din auth.uid(), identitate înghețată, fără ștergeri; tronsonul pe același proiect ─────────────────────
 CREATE FUNCTION public.fn_ctc_unitate_garda() RETURNS trigger
@@ -477,7 +480,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_unitate_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_unitate_garda() IS 'CTC (trigger): unitățile cărții — proveniența din auth.uid(), identitate înghețată, retragere o singură dată, tronsonul legat pe proiectul cărții. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_unitate_garda() IS 'CTC (trigger): unitățile cărții — proveniența din auth.uid(), identitate înghețată, retragere o singură dată, tronsonul legat pe proiectul cărții. 20270122a.';
 CREATE TRIGGER trg_ctc_unitate_garda BEFORE INSERT OR UPDATE ON public.ctc_carte_unitati FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_unitate_garda();
 
 CREATE FUNCTION public.fn_ctc_pccvi_garda() RETURNS trigger
@@ -496,7 +499,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pccvi_garda() IS 'CTC (trigger): rândurile PCCVI — proveniența din auth.uid(), cartea / identificatorul / sursa înghețate. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_pccvi_garda() IS 'CTC (trigger): rândurile PCCVI — proveniența din auth.uid(), cartea / identificatorul / sursa înghețate. 20270122a.';
 CREATE TRIGGER trg_ctc_pccvi_garda BEFORE INSERT OR UPDATE ON public.ctc_pccvi_randuri FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pccvi_garda();
 
 -- configurațiile: proveniența din auth.uid(); singura schimbare permisă = activa → inlocuita (o dată), prin RPC (Jakarinos r1 P2: gărzi pe toate cele patru tabele)
@@ -521,7 +524,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_config_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_config_garda() IS 'CTC (trigger): configurațiile cărții — proveniența din auth.uid(); imuabile, în afara trecerii activa → inlocuita. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_config_garda() IS 'CTC (trigger): configurațiile cărții — proveniența din auth.uid(); imuabile, în afara trecerii activa → inlocuita. 20270122a.';
 CREATE TRIGGER trg_ctc_config_garda BEFORE INSERT OR UPDATE ON public.ctc_carte_configuratii FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_config_garda();
 
 -- confirmările PCCVI: proveniența din auth.uid() (inserare și reconfirmare)
@@ -538,7 +541,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_confirmare_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_confirmare_garda() IS 'CTC (trigger): confirmarea PCCVI — proveniența (confirmat_de / confirmat_la) din auth.uid(), cartea înghețată. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_confirmare_garda() IS 'CTC (trigger): confirmarea PCCVI — proveniența (confirmat_de / confirmat_la) din auth.uid(), cartea înghețată. 20270122a.';
 CREATE TRIGGER trg_ctc_confirmare_garda BEFORE INSERT OR UPDATE ON public.ctc_pccvi_confirmari FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_confirmare_garda();
 
 -- proiectul cărții e ÎNGHEȚAT cât cartea are schelet (configurații / unități / PCCVI): altfel un UPDATE pe ctc_carti.proiect_id (permis conturilor CTC
@@ -557,7 +560,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_carti_proiect_inghetat() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_carti_proiect_inghetat() IS 'CTC (trigger pe ctc_carti): proiect_id înghețat cât cartea are configurații / unități / PCCVI (integritatea legăturii unitate → tronson). 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_carti_proiect_inghetat() IS 'CTC (trigger pe ctc_carti): proiect_id înghețat cât cartea are configurații / unități / PCCVI (integritatea legăturii unitate → tronson). 20270122a.';
 CREATE TRIGGER trg_ctc_carti_proiect_inghetat BEFORE UPDATE OF proiect_id ON public.ctc_carti FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_carti_proiect_inghetat();
 
 CREATE FUNCTION public.fn_ctc_refuz_stergere() RETURNS trigger
@@ -566,7 +569,7 @@ BEGIN
   RAISE EXCEPTION 'ctc: % nu se șterge (istoricul cărții rămâne; unitățile se retrag, rândurile PCCVI se resping)', TG_TABLE_NAME USING ERRCODE = '23514';
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_refuz_stergere() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_refuz_stergere() IS 'CTC (trigger): refuză DELETE / TRUNCATE pe configurații, unități și rânduri PCCVI (istoric). 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_refuz_stergere() IS 'CTC (trigger): refuză DELETE / TRUNCATE pe configurații, unități și rânduri PCCVI (istoric). 20270122a.';
 CREATE TRIGGER trg_ctc_configuratii_fara_stergere BEFORE DELETE ON public.ctc_carte_configuratii FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_refuz_stergere();
 CREATE TRIGGER trg_ctc_configuratii_fara_truncate BEFORE TRUNCATE ON public.ctc_carte_configuratii FOR EACH STATEMENT EXECUTE FUNCTION public.fn_ctc_refuz_stergere();
 CREATE TRIGGER trg_ctc_unitati_fara_stergere BEFORE DELETE ON public.ctc_carte_unitati FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_refuz_stergere();
@@ -652,7 +655,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_config_noua(bigint, bigint, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_config_noua(bigint, bigint, jsonb, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_config_noua(bigint, bigint, jsonb, text) IS 'CTC (scheletul cărții): versiune nouă de configurație a cărții (setări enumerate + numerotare + volume, cu motiv); cea activă devine inlocuita; identică = 23505; fără drept = 42501. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_config_noua(bigint, bigint, jsonb, text) IS 'CTC (scheletul cărții): versiune nouă de configurație a cărții (setări enumerate + numerotare + volume, cu motiv); cea activă devine inlocuita; identică = 23505; fără drept = 42501. 20270122a.';
 
 -- unitate nouă: volumul din configurația activă; localizarea după tip (CHECK-uri); tronsonul pe proiectul cărții (gardă)
 CREATE FUNCTION public.fn_ctc_unitate_adauga(p_carte bigint, p_tip text, p_cod text, p_denumire text, p_volum text, p_localizare text,
@@ -683,7 +686,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_unitate_adauga(bigint, text, text, text, text, text, integer, integer, jsonb, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_unitate_adauga(bigint, text, text, text, text, text, integer, integer, jsonb, bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_unitate_adauga(bigint, text, text, text, text, text, integer, integer, jsonb, bigint, text) IS 'CTC (scheletul cărții): unitate nouă a cărții (tip, cod, localizare după tip, volum din configurația activă, tronson opțional pe același proiect, poziția în carte). Cod dublu între unitățile active = 23505; fără drept = 42501. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_unitate_adauga(bigint, text, text, text, text, text, integer, integer, jsonb, bigint, text) IS 'CTC (scheletul cărții): unitate nouă a cărții (tip, cod, localizare după tip, volum din configurația activă, tronson opțional pe același proiect, poziția în carte). Cod dublu între unitățile active = 23505; fără drept = 42501. 20270122a.';
 
 CREATE FUNCTION public.fn_ctc_unitate_retrage(p_unitate bigint, p_motiv text) RETURNS public.ctc_carte_unitati
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -704,7 +707,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_unitate_retrage(bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_unitate_retrage(bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_unitate_retrage(bigint, text) IS 'CTC (scheletul cărții): retrage o unitate activă, cu motiv (istoric; nu se șterge). Fără drept = 42501. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_unitate_retrage(bigint, text) IS 'CTC (scheletul cărții): retrage o unitate activă, cu motiv (istoric; nu se șterge). Fără drept = 42501. 20270122a.';
 
 -- rând PCCVI: inserare / actualizare după (carte, identificator); sursa manual la inserare (extragerea din PT = felie separată)
 CREATE FUNCTION public.fn_ctc_pccvi_rand_salveaza(p_carte bigint, p_identificator text, p_tip_cerinta text, p_descriere text, p_faza_determinanta boolean,
@@ -734,7 +737,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text) IS 'CTC (scheletul cărții): rând PCCVI nou sau actualizat (cheia = carte + identificator); tipul din fn_ctc_pccvi_tipuri, starea extras / confirmat / respins. Fără drept = 42501. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text) IS 'CTC (scheletul cărții): rând PCCVI nou sau actualizat (cheia = carte + identificator); tipul din fn_ctc_pccvi_tipuri, starea extras / confirmat / respins. Fără drept = 42501. 20270122a.';
 
 -- amprenta rândurilor PCCVI (O definiție; INVOKER: citirea trece prin RLS — un cont fără drept vede 0 rânduri, deci NULL, nu eroare).
 -- Serializare STRUCTURATĂ (jsonb, un tablou pe rând, NULL păstrat ca null): o concatenare cu separator ar fi ambiguă când textul conține separatorul
@@ -747,7 +750,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_amprenta(bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pccvi_amprenta(bigint) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pccvi_amprenta(bigint) IS 'CTC (scheletul cărții): md5 al rândurilor PCCVI ale cărții (identificator, tip, descriere, FD, piesă, stare), sub RLS-ul apelantului; NULL fără rânduri. Aceeași definiție la confirmare și în view. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_pccvi_amprenta(bigint) IS 'CTC (scheletul cărții): md5 al rândurilor PCCVI ale cărții (identificator, tip, descriere, FD, piesă, stare), sub RLS-ul apelantului; NULL fără rânduri. Aceeași definiție la confirmare și în view. 20270122a.';
 
 CREATE FUNCTION public.fn_ctc_pccvi_confirma(p_carte bigint, p_observatii text) RETURNS public.ctc_pccvi_confirmari
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -773,7 +776,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_confirma(bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pccvi_confirma(bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pccvi_confirma(bigint, text) IS 'CTC (scheletul cărții): confirmarea CTC a listei PCCVI (toate rândurile confirmate / respinse, cel puțin unul), cu amprenta rândurilor la confirmare. Fără drept = 42501. 20270121a.';
+COMMENT ON FUNCTION public.fn_ctc_pccvi_confirma(bigint, text) IS 'CTC (scheletul cărții): confirmarea CTC a listei PCCVI (toate rândurile confirmate / respinse, cel puțin unul), cu amprenta rândurilor la confirmare. Fără drept = 42501. 20270122a.';
 
 -- ─── 11. Starea scheletului pe carte (security_invoker: rândurile sub RLS-ul cărții și al tabelelor noi) ──────────────────────────────────
 CREATE VIEW public.v_ctc_carte_schelet WITH (security_invoker = on) AS
@@ -803,7 +806,7 @@ SELECT c.id AS carte_id,
  WHERE public.fn_ctc_drept(false);
 REVOKE ALL ON public.v_ctc_carte_schelet FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.v_ctc_carte_schelet TO authenticated;
-COMMENT ON VIEW public.v_ctc_carte_schelet IS '[CTC S0] Pe fiecare carte: configurația activă (profil, versiune, volume, setări necunoscute), unitățile active, starea PCCVI (lipsa / neconfirmat / schimbat / confirmat). security_invoker. 20270121a.';
+COMMENT ON VIEW public.v_ctc_carte_schelet IS '[CTC S0] Pe fiecare carte: configurația activă (profil, versiune, volume, setări necunoscute), unitățile active, starea PCCVI (lipsa / neconfirmat / schimbat / confirmat). security_invoker. 20270122a.';
 
 -- ─── 12. Seed: profilul Transgaz v1 (spec §7, confirmat de opisul cărții predate, 30.11.2026). Nicio dată de proiect. ─────────────────────
 -- Semnatarii pe rol (D14): PVRC / PVLA = ctc, sef_santier, diriginte, rte; PVV = sef_santier, controlor; tabel sudură = sef_santier; buletin VT =
@@ -902,13 +905,13 @@ BEGIN
                               FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) e) a)
                          = 'authenticated:SELECT, postgres:DELETE, postgres:INSERT, postgres:MAINTAIN, postgres:REFERENCES, postgres:SELECT, postgres:TRIGGER, postgres:TRUNCATE, postgres:UPDATE')
        OR EXISTS (SELECT 1 FROM pg_attribute att WHERE att.attrelid = to_regclass('public.' || r.t) AND att.attnum > 0 AND NOT att.attisdropped AND att.attacl IS NOT NULL) THEN
-      RAISE EXCEPTION '20270121a: postconditie: tabelul % (RLS / proprietar / drepturi exacte)', r.t;
+      RAISE EXCEPTION '20270122a: postconditie: tabelul % (RLS / proprietar / drepturi exacte)', r.t;
     END IF;
     IF (SELECT count(*) FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t)) <> 1
        OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t) AND p.polname = r.t || '_select' AND p.polcmd = 'r' AND p.polpermissive
                         AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL
                         AND pg_get_expr(p.polqual, p.polrelid) = CASE WHEN r.t LIKE 'ctc\_profil%' THEN 'fn_ctc_drept(false)' ELSE 'fn_ctc_carte_drept(carte_id, false)' END) THEN
-      RAISE EXCEPTION '20270121a: postconditie: politica de citire a tabelului %', r.t;
+      RAISE EXCEPTION '20270122a: postconditie: politica de citire a tabelului %', r.t;
     END IF;
   END LOOP;
   -- secvențele identity: niciun drept pentru rolurile API (privilegiile implicite ale schemei le-ar fi dat ALL)
@@ -919,7 +922,7 @@ BEGIN
                     OR has_sequence_privilege('anon', s.oid, 'UPDATE') OR has_sequence_privilege('authenticated', s.oid, 'UPDATE') OR has_sequence_privilege('service_role', s.oid, 'UPDATE')))
      OR (SELECT count(*) FROM pg_class s WHERE s.relnamespace = 'public'::regnamespace AND s.relkind = 'S'
            AND s.relname IN ('ctc_profiluri_id_seq', 'ctc_profil_versiuni_id_seq', 'ctc_profil_pozitii_id_seq', 'ctc_carte_configuratii_id_seq', 'ctc_carte_unitati_id_seq', 'ctc_pccvi_randuri_id_seq')) <> 6 THEN
-    RAISE EXCEPTION '20270121a: postconditie: secventele tabelelor noi (lipsa sau cu drepturi pentru rolurile API)';
+    RAISE EXCEPTION '20270122a: postconditie: secventele tabelelor noi (lipsa sau cu drepturi pentru rolurile API)';
   END IF;
   -- funcțiile noi: limbaj / definer / volatil / strict / leakproof / search_path / proprietar / drepturi EXACTE (forma amprentei, rol:drept)
   FOR r IN SELECT * FROM (VALUES
@@ -955,13 +958,13 @@ BEGIN
                              SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
                                     || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
                                FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a) = r.acl) THEN
-      RAISE EXCEPTION '20270121a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
+      RAISE EXCEPTION '20270122a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
    AND (p.proname LIKE 'fn\_ctc\_config%' OR p.proname LIKE 'fn\_ctc\_unitate%' OR p.proname LIKE 'fn\_ctc\_pccvi%' OR p.proname LIKE 'fn\_ctc\_confirmare%' OR p.proname LIKE 'fn\_ctc\_carti%'
         OR p.proname IN ('fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_numerotare_valida', 'fn_ctc_volume_valide', 'fn_ctc_segmente_valide', 'fn_ctc_refuz_stergere'));
-  IF v_n <> 21 THEN RAISE EXCEPTION '20270121a: postconditie: % functii fn_ctc_ noi (asteptat 21)', v_n; END IF;
+  IF v_n <> 21 THEN RAISE EXCEPTION '20270122a: postconditie: % functii fn_ctc_ noi (asteptat 21)', v_n; END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR auth.uid() și funcții de aici; nimic dinamic
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
     FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
@@ -973,7 +976,7 @@ BEGIN
   IF v_alt IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname NOT LIKE 'fn\_ctc\_autoriza%'
                   AND regexp_replace(p.prosrc, '''execute''', '', 'gi') ~* '[[:<:]]execute[[:>:]]') THEN
-    RAISE EXCEPTION '20270121a: postconditie: functiile noi cheama in afara auth.uid() si a functiilor proprii: %', coalesce(v_alt, 'cod dinamic');
+    RAISE EXCEPTION '20270122a: postconditie: functiile noi cheama in afara auth.uid() si a functiilor proprii: %', coalesce(v_alt, 'cod dinamic');
   END IF;
   -- trigger-ele EXACTE: gărzile BEFORE INSERT OR UPDATE ROW (tgtype 23), refuzurile BEFORE DELETE ROW (11) și BEFORE TRUNCATE STATEMENT (34); fără WHEN / argumente / coloane
   FOR r IN SELECT * FROM (VALUES
@@ -991,37 +994,37 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = to_regclass('public.' || r.t) AND tg.tgname = r.tg AND NOT tg.tgisinternal
                      AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
                      AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN
-      RAISE EXCEPTION '20270121a: postconditie: trigger-ul %.% (functie / moment / evenimente / stare)', r.t, r.tg;
+      RAISE EXCEPTION '20270122a: postconditie: trigger-ul %.% (functie / moment / evenimente / stare)', r.t, r.tg;
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid IN (
         to_regclass('public.ctc_profiluri'), to_regclass('public.ctc_profil_versiuni'), to_regclass('public.ctc_profil_pozitii'), to_regclass('public.ctc_carte_configuratii'),
         to_regclass('public.ctc_carte_unitati'), to_regclass('public.ctc_pccvi_randuri'), to_regclass('public.ctc_pccvi_confirmari'))) <> 10 THEN
-    RAISE EXCEPTION '20270121a: postconditie: alte trigger-e pe tabelele noi';
+    RAISE EXCEPTION '20270122a: postconditie: alte trigger-e pe tabelele noi';
   END IF;
   -- ctc_carti: EXACT trigger-ul vechi + cel nou (BEFORE UPDATE OF proiect_id, ROW, tgtype 19, DEFINER); nicio altă schimbare pe ctc_carti
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_carti'::regclass AND NOT tgisinternal;
-  IF v_rau IS DISTINCT FROM 'ctc_carti_updated_at, trg_ctc_carti_proiect_inghetat' THEN RAISE EXCEPTION '20270121a: postconditie: triggerele ctc_carti: %', v_rau; END IF;
+  IF v_rau IS DISTINCT FROM 'ctc_carti_updated_at, trg_ctc_carti_proiect_inghetat' THEN RAISE EXCEPTION '20270122a: postconditie: triggerele ctc_carti: %', v_rau; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.ctc_carti'::regclass AND tg.tgname = 'trg_ctc_carti_proiect_inghetat' AND NOT tg.tgisinternal
                    AND tg.tgfoid = to_regprocedure('public.fn_ctc_carti_proiect_inghetat()') AND tg.tgtype = 19 AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
                    AND (SELECT string_agg(a.attname::text, ',' ORDER BY a.attname::text) FROM unnest(tg.tgattr::int2[]) k(n)
                           JOIN pg_attribute a ON a.attrelid = tg.tgrelid AND a.attnum = k.n) = 'proiect_id') THEN
-    RAISE EXCEPTION '20270121a: postconditie: trigger-ul ctc_carti.trg_ctc_carti_proiect_inghetat (functie / moment / coloana / stare)';
+    RAISE EXCEPTION '20270122a: postconditie: trigger-ul ctc_carti.trg_ctc_carti_proiect_inghetat (functie / moment / coloana / stare)';
   END IF;
   -- seed-ul profilului e EXACT cel livrat (amprentă structurată peste profil + versiune + poziții; aceeași constantă o cere revenirea)
   IF (SELECT md5(jsonb_agg(jsonb_build_array(p.cod, p.denumire, p.activ, v.versiune, v.stare, v.sursa, z.cod, z.ordine, z.volum, z.partea, z.denumire, z.cod_formular,
                                              z.granularitate, z.tip, z.obligativitate, z.conditie, z.pccvi_tip_cerinta, z.ordonare, z.roluri_semnatari, z.observatii)
                            ORDER BY p.cod COLLATE "C", v.versiune, z.ordine)::text)
         FROM public.ctc_profil_pozitii z JOIN public.ctc_profil_versiuni v ON v.id = z.profil_versiune_id JOIN public.ctc_profiluri p ON p.id = v.profil_id)
-     IS DISTINCT FROM '605b551d924652431863f3af37ebbfc6' THEN  -- SEED_MD5_20270121a
-    RAISE EXCEPTION '20270121a: postconditie: seed-ul profilului transgaz v1 nu are amprenta livrata';
+     IS DISTINCT FROM '605b551d924652431863f3af37ebbfc6' THEN  -- SEED_MD5_20270122a
+    RAISE EXCEPTION '20270122a: postconditie: seed-ul profilului transgaz v1 nu are amprenta livrata';
   END IF;
   -- indexurile unice parțiale EXACTE (L16: unicitatea doar între rândurile vii)
   IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('public.ctc_carte_unitati_cod_uq') AND i.indisunique AND i.indisvalid
                    AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX ctc_carte_unitati_cod_uq ON public.ctc_carte_unitati USING btree (carte_id, cod) WHERE (stare = ''activa''::text)')
      OR NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('public.ctc_carte_configuratii_activa_uq') AND i.indisunique AND i.indisvalid
                    AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX ctc_carte_configuratii_activa_uq ON public.ctc_carte_configuratii USING btree (carte_id) WHERE (stare = ''activa''::text)') THEN
-    RAISE EXCEPTION '20270121a: postconditie: indexurile unice partiale';
+    RAISE EXCEPTION '20270122a: postconditie: indexurile unice partiale';
   END IF;
   -- view-ul: security_invoker, drepturi exacte
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.v_ctc_carte_schelet') AND c.relkind = 'v' AND pg_get_userbyid(c.relowner) = 'postgres'
@@ -1031,14 +1034,14 @@ BEGIN
                                  || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
                             FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) e) a)
                        = 'authenticated:SELECT, postgres:DELETE, postgres:INSERT, postgres:MAINTAIN, postgres:REFERENCES, postgres:SELECT, postgres:TRIGGER, postgres:TRUNCATE, postgres:UPDATE') THEN
-    RAISE EXCEPTION '20270121a: postconditie: v_ctc_carte_schelet (security_invoker / proprietar / drepturi)';
+    RAISE EXCEPTION '20270122a: postconditie: v_ctc_carte_schelet (security_invoker / proprietar / drepturi)';
   END IF;
   -- seed-ul: profilul transgaz v1 activ, 60 de poziții valide față de listele comune; nimic altceva în tabelele de date
   IF (SELECT count(*) FROM public.ctc_profiluri) <> 1 OR (SELECT count(*) FROM public.ctc_profil_versiuni WHERE stare = 'activa') <> 1
      OR (SELECT count(*) FROM public.ctc_profil_pozitii) <> 60
      OR EXISTS (SELECT 1 FROM public.ctc_profil_pozitii WHERE (obligativitate = 'conditionat') <> (conditie IS NOT NULL))
      OR (SELECT count(*) FROM public.ctc_carte_configuratii) + (SELECT count(*) FROM public.ctc_carte_unitati) + (SELECT count(*) FROM public.ctc_pccvi_randuri) + (SELECT count(*) FROM public.ctc_pccvi_confirmari) <> 0 THEN
-    RAISE EXCEPTION '20270121a: postconditie: seed-ul profilului transgaz v1 (1 profil, 1 versiune activa, 60 pozitii) sau date straine';
+    RAISE EXCEPTION '20270122a: postconditie: seed-ul profilului transgaz v1 (1 profil, 1 versiune activa, 60 pozitii) sau date straine';
   END IF;
   -- listele comune, ca referință pentru ecran (schimbarea lor = altă migrare): 10 setări, 8 tipuri de document, 7 politici, 4 volume, 13 tipuri PCCVI
   IF (SELECT count(*) FROM jsonb_object_keys(public.fn_ctc_config_optiuni() -> 'setari')) <> 10
@@ -1046,11 +1049,11 @@ BEGIN
      OR jsonb_array_length(public.fn_ctc_config_optiuni() -> 'numerotare' -> 'politici') <> 7
      OR jsonb_array_length(public.fn_ctc_config_optiuni() -> 'volume') <> 4
      OR cardinality(public.fn_ctc_pccvi_tipuri()) <> 13 THEN
-    RAISE EXCEPTION '20270121a: postconditie: listele comune (fn_ctc_config_optiuni / fn_ctc_pccvi_tipuri)';
+    RAISE EXCEPTION '20270122a: postconditie: listele comune (fn_ctc_config_optiuni / fn_ctc_pccvi_tipuri)';
   END IF;
-  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_ctc_carte_schelet:' || txid_current() THEN
-    RAISE EXCEPTION '20270121a: garda final invalida';
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270122a_ctc_carte_schelet:' || txid_current() THEN
+    RAISE EXCEPTION '20270122a: garda final invalida';
   END IF;
-  RAISE NOTICE '20270121a: sfarsit la % ms de la BEGIN, lock-uri puternice tinute de % ms', round(extract(epoch FROM clock_timestamp() - now()) * 1000),
+  RAISE NOTICE '20270122a: sfarsit la % ms de la BEGIN, lock-uri puternice tinute de % ms', round(extract(epoch FROM clock_timestamp() - now()) * 1000),
     round(extract(epoch FROM clock_timestamp()) * 1000 - current_setting('gazpet.lock_puternic_la')::numeric / 1000);
 END $post$;

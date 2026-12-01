@@ -1,17 +1,19 @@
 # CTC S0 — scheletul cărții tehnice: profil, configurație, unități, PCCVI, registru (contractul BD ↔ ecran)
 
 Data: 01.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 (§1 D2 / D13 / D14 / D15 + S0-1…S0-5, §2, §4 rândul S0, §5 regula
-comună, §6, §7) · Stare: **S0a** = PR-BD (migrarea `20270121a_ctc_carte_schelet`, NEAPLICATĂ) + PR-ecran; **S0b** = felie următoare (registrul
+comună, §6, §7) · Stare: **S0a** = PR-BD (migrarea `20270122a_ctc_carte_schelet`, NEAPLICATĂ) + PR-ecran; **S0b** = felie următoare (registrul
 comun + sursele extinse), proiectată aici, fără cod încă.
 
 ## 0. Împărțirea feliei S0 și ordinea
 
 | Felie | Conținut | Migrare | De ce separat |
 |---|---|---|---|
-| **S0a** (acest PR) | profilul cărții (versionat, seed Transgaz v1), configurația cărții pe proiect (versionată, valori enumerate), unitățile cărții cu tip, PCCVI structurat + confirmarea listei, view-ul de stare, ecranul minimal | `20270121a_ctc_carte_schelet` | fundația pe care se sprijină tot restul; fără scrieri pe tabelele existente |
-| **S0b** (următorul PR-BD) | registrul comun al documentelor emise (serii, numere, versiuni D13, anulări, bife pe rol D14; seriile S0-1 / S0-2), extinderea surselor din `ctc_documente_carte` (`izo-ndt`, probe, documentele generate) | `20270122a` (propus) | atinge un tabel existent (`ctc_documente_carte`: CHECK-urile `sursa` / `fisier_bucket` din 20260930h) și bucket-ul `izo-ndt` (porțile Izometrie, ritual propriu); registrul cere configurația activă din S0a (politica de numerotare pe tip de document) |
+| **S0a** (acest PR) | profilul cărții (versionat, seed Transgaz v1), configurația cărții pe proiect (versionată, valori enumerate), unitățile cărții cu tip, PCCVI structurat + confirmarea listei, view-ul de stare, ecranul minimal | `20270122a_ctc_carte_schelet` | fundația pe care se sprijină tot restul; fără scrieri pe tabelele existente |
+| **S0b** (următorul PR-BD) | registrul comun al documentelor emise (serii, numere, versiuni D13, anulări, bife pe rol D14; seriile S0-1 / S0-2), extinderea surselor din `ctc_documente_carte` (`izo-ndt`, probe, documentele generate) | `20270123a` (propus) | atinge un tabel existent (`ctc_documente_carte`: CHECK-urile `sursa` / `fisier_bucket` din 20260930h) și bucket-ul `izo-ndt` (porțile Izometrie, ritual propriu); registrul cere configurația activă din S0a (politica de numerotare pe tip de document) |
 
-Ordinea: 20270121a → merge PR-ecran S0a → 20270122a (S0b) → S9a → S6 → S4 (§4 din spec). Generatoarele (S4, S5, S3, S7) citesc profilul + configurația +
+Ordinea: 20270121a (S2b, dreptul CTC pe buletinele NDT, independentă) → 20270122a → merge PR-ecran S0a → 20270123a (S0b) → S9a → S6 → S4 (§4 din spec).
+Versiunea S0a a fost renumerotată din 20270121a în 20270122a (01.12.2026): 20270121a e a feliei S2b (`izometrie_ndt_drept_ctc`, PR #1241), aplicată înainte; S0a nu
+depinde de ea (atinge doar `fn_sud_*` și politicile storage `sud_ndt_*`, niciun obiect citit sau creat aici). Generatoarele (S4, S5, S3, S7) citesc profilul + configurația +
 unitățile din S0a și alocă numere din registrul S0b.
 
 ## 1. Ce intră în BD (S0a)
@@ -147,7 +149,7 @@ Fila nouă în `src/CTC.jsx`, componenta `src/ctc/CtcScheletCarte.jsx`, logica p
 6. **Registrul** (citire): rezervat pentru S0b — fila arată „registrul comun vine cu S0b”.
 Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 
-## 3. S0b — registrul comun al documentelor emise + sursele (proiectare; migrarea `20270122a`, PR separat)
+## 3. S0b — registrul comun al documentelor emise + sursele (proiectare; migrarea `20270123a`, PR separat)
 
 * `ctc_registru_serii` (carte, volum, `cheie_serie` = politica aplicată: `tip × proiect`, `comun × proiect × volum`, `registrul_constructorului`;
   ultimul număr alocat; serii istorice importate ca atare, cu `istorica = true`) și `ctc_registru_documente` (carte, volum, unitate / probă /
@@ -190,10 +192,10 @@ Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 
 * `scripts/pglite/test_ctc_carte_schelet_local.mjs`: validatorul runnerului; scheletul = blocurile verbatim 20260930h / 20261222b; detaliul
   funcțiilor din revenire = calculat; migrarea ca runnerul (plafon 5000, pașii L15 v2 reali, garda finală) + dry-run-ul de pe clonă
-  (`supabase/tests/20270121a_ctc_carte_schelet_dryrun.sql`, 4 blocuri) + paritatea dreptului pe 8 conturi; manifestul L15 = lista revizuită
-  `supabase/tests/20270121a_ctc_carte_schelet.l15.obiecte.tsv`; refuzurile migrării și ale revenirii; apply → revenire → re-apply; mutanți
+  (`supabase/tests/20270122a_ctc_carte_schelet_dryrun.sql`, 4 blocuri) + paritatea dreptului pe 8 conturi; manifestul L15 = lista revizuită
+  `supabase/tests/20270122a_ctc_carte_schelet.l15.obiecte.tsv`; refuzurile migrării și ale revenirii; apply → revenire → re-apply; mutanți
   comportamentali (prinși de dry-run), structurali (prinși de postcondiții), pe gărzi (același scenariu, alt rezultat).
-* `supabase/tests/20270121a_ctc_carte_schelet_concurenta.sh` (două sesiuni psql reale, barieră `pg_blocking_pids`, cluster dispensabil): două configurații
+* `supabase/tests/20270122a_ctc_carte_schelet_concurenta.sh` (două sesiuni psql reale, barieră `pg_blocking_pids`, cluster dispensabil): două configurații
   simultane (v2, o singură activă), configurație identică (23505), cod de unitate dublu (23505), confirmare după editare (amprenta cuprinde editarea → `confirmat`),
   editare după confirmare (`schimbat`), mutarea proiectului cărții cu unitate comisă (23514 prin trigger-ul de pe `ctc_carti`).
 * Revenirea refuză și când profilul nu mai e seed-ul livrat (amprentă structurată a profilului + versiunilor + pozițiilor, aceeași constantă în postcondiția

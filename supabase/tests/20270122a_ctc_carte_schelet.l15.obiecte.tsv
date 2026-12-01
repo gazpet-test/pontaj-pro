@@ -1,4 +1,4 @@
-# 20270121a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+# 20270122a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
 coloana	coloana public.ctc_carte_configuratii.carte_id	creat
 coloana	coloana public.ctc_carte_configuratii.creat_de	creat
 coloana	coloana public.ctc_carte_configuratii.creat_la	creat

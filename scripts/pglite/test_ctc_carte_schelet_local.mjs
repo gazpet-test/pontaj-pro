@@ -1,11 +1,11 @@
-// Proba LOCALĂ a migrării 20270121a (CTC S0a: scheletul cărții tehnice — profil, configurație, unități, PCCVI) pe PGlite — NU atinge nicio bază reală.
-// Baza: schema falsă supabase/tests/20270121a_ctc_carte_schelet_schelet.sql (rolurile Supabase, auth.uid(), tabelele citite, blocul VERBATIM al
+// Proba LOCALĂ a migrării 20270122a (CTC S0a: scheletul cărții tehnice — profil, configurație, unități, PCCVI) pe PGlite — NU atinge nicio bază reală.
+// Baza: schema falsă supabase/tests/20270122a_ctc_carte_schelet_schelet.sql (rolurile Supabase, auth.uid(), tabelele citite, blocul VERBATIM al
 //   tabelelor CTC din 20260930h și predicatul 20261222b). Migrarea rulează ca runnerul: plafonul 5000 (sesiune) + marcajele prologului + PAȘII REALI
 //   L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin din scripts/livrare_mesaj.sh); revenirea cu plafonul 2000, fără amprenta globală.
 // 0. Validatorul runnerului (scripts/livrare_validator.py): migrarea cu 5000, revenirea cu 2000; altfel refuz.
 // 1. Scheletul reproduce VERBATIM blocurile 20260930h (secțiunile 1–6) și 20261222b (predicatul); detaliul funcțiilor din revenire (corp_md5 etc.)
 //    = calculat din baza cu migrarea aplicată (--scrie-detalii îl rescrie în revenire).
-// 2. Comportamentul = dry-run-ul de pe clonă (supabase/tests/20270121a_ctc_carte_schelet_dryrun.sql: 4 blocuri + TOTUL OK, ROLLBACK, nimic rămas)
+// 2. Comportamentul = dry-run-ul de pe clonă (supabase/tests/20270122a_ctc_carte_schelet_dryrun.sql: 4 blocuri + TOTUL OK, ROLLBACK, nimic rămas)
 //    + paritatea dreptului la citire cu fn_ctc_autorizatii_drept pe o matrice de conturi (owner, ctc viewer / editor / admin, ctc.carti, ctcx, nimic, anon).
 // 3. Livrarea L15 v2: manifestul generat (ROLLBACK) = lista revizuită supabase/tests/<NUME>.l15.obiecte.tsv; livrarea aprobată trece; GLOBAL
 //    greșit / manifest incomplet = refuzul RUNNERULUI.
@@ -26,7 +26,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const TMP = mkdtempSync(join(tmpdir(), 's0_'))
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
-const NUME = '20270121a_ctc_carte_schelet', NUME_REV = NUME + '_ROLLBACK'
+const NUME = '20270122a_ctc_carte_schelet', NUME_REV = NUME + '_ROLLBACK'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const F_DRY = `supabase/tests/${NUME}_dryrun.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`, F_SCHELET = `supabase/tests/${NUME}_schelet.sql`
 const DRY = citeste(F_DRY), SCHELET = citeste(F_SCHELET)
@@ -141,7 +141,7 @@ async function dry(db) {
   try { await db.exec(DRY, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
   const dupa = await db.query(`SELECT (SELECT count(*) FROM public.profiles)::int AS p, (SELECT count(*) FROM public.ctc_carti)::int AS c,
       (SELECT count(*) FROM public.ctc_carte_configuratii)::int AS k, (SELECT count(*) FROM public.ctc_carte_unitati)::int AS u, (SELECT count(*) FROM public.ctc_pccvi_randuri)::int AS r`)
-  const lipsa = BLOCURI_DRY.filter(t => !note.some(n => n.startsWith('DRY 20270121a ' + t)))
+  const lipsa = BLOCURI_DRY.filter(t => !note.some(n => n.startsWith('DRY 20270122a ' + t)))
   return { ok: !eroare && lipsa.length === 0 && JSON.stringify(inainte.rows[0]) === JSON.stringify(dupa.rows[0]), eroare, lipsa, note, ramase: JSON.stringify(inainte.rows[0]) !== JSON.stringify(dupa.rows[0]) }
 }
 // paritatea dreptului la citire cu predicatul 20261222b, pe matricea de conturi (scrisă de mână, L25)
@@ -206,15 +206,15 @@ console.log('1. scheletul = blocurile verbatim; detaliul funcțiilor din revenir
   const seedMd5 = (await db.query(`SELECT md5(jsonb_agg(jsonb_build_array(p.cod, p.denumire, p.activ, v.versiune, v.stare, v.sursa, z.cod, z.ordine, z.volum, z.partea, z.denumire, z.cod_formular,
       z.granularitate, z.tip, z.obligativitate, z.conditie, z.pccvi_tip_cerinta, z.ordonare, z.roluri_semnatari, z.observatii) ORDER BY p.cod COLLATE "C", v.versiune, z.ordine)::text) AS m
     FROM public.ctc_profil_pozitii z JOIN public.ctc_profil_versiuni v ON v.id = z.profil_versiune_id JOIN public.ctc_profiluri p ON p.id = v.profil_id`)).rows[0].m
-  const RE_SEED = /'([0-9A-Za-z_]{32,40})' THEN  -- SEED_MD5_20270121a/g
+  const RE_SEED = /'([0-9A-Za-z_]{32,40})' THEN  -- SEED_MD5_20270122a/g
   if (process.argv.includes('--scrie-detalii')) {
-    MIG = MIG.replace(RE_SEED, `'${seedMd5}' THEN  -- SEED_MD5_20270121a`); REV = REV.replace(RE_SEED, `'${seedMd5}' THEN  -- SEED_MD5_20270121a`)
+    MIG = MIG.replace(RE_SEED, `'${seedMd5}' THEN  -- SEED_MD5_20270122a`); REV = REV.replace(RE_SEED, `'${seedMd5}' THEN  -- SEED_MD5_20270122a`)
     writeFileSync(join(ROOT, F_MIG), MIG); writeFileSync(join(ROOT, F_REV), REV); console.log('     (amprenta seed-ului rescrisă în migrare și revenire: ' + seedMd5 + ')')
   }
   const seedIn = t => [...t.matchAll(RE_SEED)].map(m => m[1])
   ok(seedIn(MIG).length === 1 && seedIn(MIG)[0] === seedMd5 && seedIn(REV).length === 1 && seedIn(REV)[0] === seedMd5, `amprenta seed-ului ${seedMd5} e scrisă în migrare (postcondiție) și în revenire (refuz)`)
   const linie = r => `      ('${r.fn}', '${r.nume}', jsonb_build_object(${['tip', 'limbaj', 'definer', 'volatil', 'strict', 'leakproof', 'proprietar', 'config', 'intoarce', 'acl', 'corp_md5'].map(k => `'${k}', '${r.d[k]}'`).join(', ')}))`
-  const A = '-- >>> DETALII 20270121a (generate de scripts/pglite/test_ctc_carte_schelet_local.mjs --scrie-detalii; corp_md5 = textul migrării)\n', B = '\n      -- <<< DETALII 20270121a'
+  const A = '-- >>> DETALII 20270122a (generate de scripts/pglite/test_ctc_carte_schelet_local.mjs --scrie-detalii; corp_md5 = textul migrării)\n', B = '\n      -- <<< DETALII 20270122a'
   const ia = REV.indexOf(A) + A.length, ib = REV.indexOf(B)
   // ordinea blocului din revenire e cea a funcțiilor din migrare (oid crescător = ordinea creării)
   const asteptat = det.map(linie).join(',\n')
@@ -232,7 +232,7 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + paritat
 {
   const db = await bazaNoua()
   const a = await livreaza(db, MIG)
-  ok(a.ok && a.note.some(n => /^AMPRENTA_GLOBALA_CITITA inainte: [0-9a-f]{32}/.test(n)) && a.note.some(n => /^20270121a: lock la \d+ ms de la BEGIN \(1 incercari/.test(n))
+  ok(a.ok && a.note.some(n => /^AMPRENTA_GLOBALA_CITITA inainte: [0-9a-f]{32}/.test(n)) && a.note.some(n => /^20270122a: lock la \d+ ms de la BEGIN \(1 incercari/.test(n))
     && a.note.some(n => /carti existente .*: 2$/.test(n)), 'migrarea se aplică (pasul „înainte” real; lock din prima; 2 cărți existente neatinse)' + (a.ok ? '' : ': ' + a.eroare))
   ok(eNoua(await stare(db)), 'starea nouă: 8 relații, 21 funcții, 11 trigger-e, 7 politici; ctc_carti cu trigger-ul vechi + cel al proiectului înghețat')
   const d = await dry(db)
@@ -304,7 +304,7 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   ok(g.ok && G && total === listaObiecte(manifest).length && JSON.stringify(await stare(b)) === JSON.stringify(s0),
     `generatorul de manifest: GLOBAL ${G}, ${total} diferențe anunțate = rândurile tipărite; ROLLBACK, starea neschimbată` + (g.ok ? '' : ': ' + g.eroare))
   if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OBIECTE),
-    `# 20270121a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
+    `# 20270122a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
   const lipsa = revizuit.filter(x => !fara18.includes(x)), plus = fara18.filter(x => !revizuit.includes(x))
   ok(!lipsa.length && !plus.length, `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}; lipsă [${lipsa.slice(0, 5).join(' | ')}] în plus [${plus.slice(0, 5).join(' | ')}]`)
@@ -347,7 +347,7 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   const fara = await bazaNoua()
   let ef = null
   try { await fara.exec(DRY) } catch (e) { ef = e.message; try { await fara.exec('ROLLBACK') } catch { /* închisă */ } }
-  ok(/t_drept FAIL/.test(ef || ''), 'dry-run pe baza fără 20270121a = eșec (t_drept): ' + (ef || 'TRECE').slice(0, 90))
+  ok(/t_drept FAIL/.test(ef || ''), 'dry-run pe baza fără 20270122a = eșec (t_drept): ' + (ef || 'TRECE').slice(0, 90))
   await fara.close(); await b.close()
 }
 
@@ -400,7 +400,7 @@ for (const [nume, pregatire, re] of [
     /\(fn_ctc_pccvi_amprenta\): corp_md5: are [0-9a-f]{32}, livrat [0-9a-f]{32}$/],
   ['GRANT în plus către service_role', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_config_noua(bigint, bigint, jsonb, text) TO service_role;', /\(fn_ctc_config_noua\): acl: are authenticated:EXECUTE, postgres:EXECUTE, service_role:EXECUTE/],
   ['garda cu EXECUTE pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_unitate_garda() TO authenticated;', /\(fn_ctc_unitate_garda\): acl: are authenticated:EXECUTE, postgres:EXECUTE, livrat postgres:EXECUTE$/],
-  ['trigger-ul dezactivat', 'ALTER TABLE public.ctc_carte_unitati DISABLE TRIGGER trg_ctc_unitate_garda;', /trigger-ul ctc_carte_unitati\.trg_ctc_unitate_garda nu e cel din 20270121a/],
+  ['trigger-ul dezactivat', 'ALTER TABLE public.ctc_carte_unitati DISABLE TRIGGER trg_ctc_unitate_garda;', /trigger-ul ctc_carte_unitati\.trg_ctc_unitate_garda nu e cel din 20270122a/],
   ['alt obiect depinde de o funcție', `CREATE FUNCTION public.zz_foloseste() RETURNS boolean LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_drept(false) $f$;`, /alte obiecte depind de functia fn_ctc_drept/],
   ['alt view peste un tabel nou', `CREATE VIEW public.zz_v AS SELECT id FROM public.ctc_carte_unitati;`, /alte obiecte \(FK \/ view\) depind de tabelele migrarii/],
   ['politica schimbată', `DROP POLICY ctc_carte_unitati_select ON public.ctc_carte_unitati; CREATE POLICY ctc_carte_unitati_select ON public.ctc_carte_unitati FOR SELECT TO authenticated USING (true);`, /tabelul ctc_carte_unitati: RLS \/ proprietar \/ drepturi \/ politica/],
@@ -527,12 +527,12 @@ const SCEN = {
   revProfilV2: async (db, t) => { await livreaza(db, MIG); await db.exec(`INSERT INTO public.ctc_profil_versiuni (profil_id, versiune, stare, sursa) VALUES (1, 2, 'ciorna', 'v2')`); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
-  ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270121a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
+  ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270122a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
   ['P2 migrare: fără refuzul „obiectele există deja” pe prefix', 'mig', [["     OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace\n                 AND (c.relname LIKE 'ctc\\_profil%' OR c.relname LIKE 'ctc\\_carte\\_%' OR c.relname LIKE 'ctc\\_pccvi%'))\n", '']], 'existaDeja'],
-  ['P3 migrare: fără verificarea trigger-elor ctc_carti', 'mig', [["  IF v_rau IS DISTINCT FROM 'ctc_carti_updated_at' THEN\n    RAISE EXCEPTION '20270121a: triggerele ctc_carti difera de 20260930h: %', coalesce(v_rau, '(niciunul)');\n  END IF;\n", '']], 'triggerStrain'],
-  ['R1 revenire: fără refuzul pe date de proiect', 'rev', [["  IF v_date > 0 THEN\n    RAISE EXCEPTION '20270121a revenire: exista % randuri de proiect", "  IF false THEN\n    RAISE EXCEPTION '20270121a revenire: exista % randuri de proiect"]], 'revDate'],
+  ['P3 migrare: fără verificarea trigger-elor ctc_carti', 'mig', [["  IF v_rau IS DISTINCT FROM 'ctc_carti_updated_at' THEN\n    RAISE EXCEPTION '20270122a: triggerele ctc_carti difera de 20260930h: %', coalesce(v_rau, '(niciunul)');\n  END IF;\n", '']], 'triggerStrain'],
+  ['R1 revenire: fără refuzul pe date de proiect', 'rev', [["  IF v_date > 0 THEN\n    RAISE EXCEPTION '20270122a revenire: exista % randuri de proiect", "  IF false THEN\n    RAISE EXCEPTION '20270122a revenire: exista % randuri de proiect"]], 'revDate'],
   ['R2 revenire: fără corp_md5', 'rev', [['     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);', "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);"]], 'revCorp'],
-  ['R3 revenire: fără starea trigger-ului', 'rev', [["                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270121a revenire: trigger-ul", "                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270121a revenire: trigger-ul"]], 'revTrigger'],
+  ['R3 revenire: fără starea trigger-ului', 'rev', [["                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270122a revenire: trigger-ul", "                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270122a revenire: trigger-ul"]], 'revTrigger'],
   ['R4 revenire: fără verificarea dependențelor textuale', 'rev', [["                     AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN", '                     AND false) THEN']], 'revDep'],
   ['R5 revenire: fără refuzul pe seed-ul schimbat (o versiune de profil în plus s-ar pierde)', 'rev', [["  IF (SELECT count(*) FROM public.ctc_profiluri) <> 1 OR (SELECT count(*) FROM public.ctc_profil_versiuni) <> 1 OR (SELECT count(*) FROM public.ctc_profil_pozitii) <> 60\n     OR (SELECT md5(", "  IF false AND (SELECT md5("]], 'revProfilV2'],
 ]) {

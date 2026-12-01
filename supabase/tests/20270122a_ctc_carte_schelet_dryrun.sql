@@ -1,4 +1,4 @@
--- DRY 20270121a_ctc_carte_schelet: se ruleaza DUPA 20270121a, intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
+-- DRY 20270122a_ctc_carte_schelet: se ruleaza DUPA 20270122a, intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
 -- (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite (scripts/pglite/test_ctc_carte_schelet_local.mjs). Nimic nu ramane scris.
 -- Conturi si proiecte SINTETICE (fara date reale): u_ed = modulul ctc editor, u_vw = modulul ctc viewer, u_ni = niciun modul, u_cx = modulul 'ctcx'
 --   (nu e ctc). Fiecare pas ruleaza ca rolul authenticated cu JWT-ul contului (ambele surse: request.jwt.claim.sub si request.jwt.claims),
@@ -22,12 +22,12 @@ SET LOCAL search_path = public, pg_temp;
 DO $fix$
 DECLARE u uuid; m text; n text; v_p1 bigint; v_p2 bigint; v_p3 bigint; v_t1 bigint; v_t2 bigint; v_t3 bigint; v_c1 bigint; v_c2 bigint;
 BEGIN
-  IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270121a PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
+  IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270122a PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
   IF nullif(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL OR nullif(current_setting('request.jwt.claims', true), '') IS NOT NULL THEN
-    RAISE EXCEPTION 'DRY 20270121a PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
+    RAISE EXCEPTION 'DRY 20270122a PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
   END IF;
   IF to_regprocedure('public.fn_ctc_config_noua(bigint, bigint, jsonb, text)') IS NULL OR to_regclass('public.ctc_profil_pozitii') IS NULL THEN
-    RAISE EXCEPTION 't_drept FAIL: migrarea 20270121a nu e aplicata (RPC-urile / tabelele lipsesc)';
+    RAISE EXCEPTION 't_drept FAIL: migrarea 20270122a nu e aplicata (RPC-urile / tabelele lipsesc)';
   END IF;
   -- u_fl = DOAR steagul vechi can_access_ctc (fara modul): vede cartile din 20260930h, dar nu scheletul (declarat in migrare)
   FOR u, m, n IN SELECT * FROM (VALUES ('f0000000-0000-4000-8000-0000000121a1'::uuid, 'ctc', 'editor'), ('f0000000-0000-4000-8000-0000000121a2'::uuid, 'ctc', 'viewer'),
@@ -167,7 +167,7 @@ BEGIN
       PERFORM set_config('request.jwt.claim.sub', '', true);
     END LOOP;
   END IF;
-  RAISE NOTICE 'DRY 20270121a t_drept OK';
+  RAISE NOTICE 'DRY 20270122a t_drept OK';
 END $t$;
 
 -- ── t_config ──
@@ -244,7 +244,7 @@ BEGIN
   UPDATE public.ctc_carti SET proiect_id = pg_temp.rd_v('p2') WHERE id = pg_temp.rd_v('c2');
   PERFORM pg_temp.rd_postgres();
   IF (SELECT proiect_id FROM public.ctc_carti WHERE id = pg_temp.rd_v('c1')) IS DISTINCT FROM pg_temp.rd_v('p1') THEN RAISE EXCEPTION 't_config FAIL: proiectul c1 schimbat'; END IF;
-  RAISE NOTICE 'DRY 20270121a t_config OK';
+  RAISE NOTICE 'DRY 20270122a t_config OK';
 END $t$;
 
 -- ── t_unitati ──
@@ -330,7 +330,7 @@ BEGIN
   SELECT count(*) INTO v_n FROM public.ctc_carte_unitati u;
   IF v_n <> 0 THEN RAISE EXCEPTION 't_unitati FAIL: u_ni vede % unitati', v_n; END IF;
   PERFORM pg_temp.rd_postgres();
-  RAISE NOTICE 'DRY 20270121a t_unitati OK';
+  RAISE NOTICE 'DRY 20270122a t_unitati OK';
 END $t$;
 
 -- ── t_pccvi ──
@@ -400,7 +400,7 @@ BEGIN
   IF NOT pg_temp.rd_refuza(NULL, 'UPDATE public.ctc_pccvi_randuri SET identificator = ''3.2'' WHERE id = ' || r1.id, '23514') THEN RAISE EXCEPTION 't_pccvi FAIL: identificator schimbat'; END IF;
   IF NOT pg_temp.rd_refuza(NULL, 'DELETE FROM public.ctc_pccvi_randuri WHERE id = ' || r1.id, '23514') THEN RAISE EXCEPTION 't_pccvi FAIL: DELETE acceptat'; END IF;
   PERFORM set_config('request.jwt.claim.sub', '', true);
-  RAISE NOTICE 'DRY 20270121a t_pccvi OK';
+  RAISE NOTICE 'DRY 20270122a t_pccvi OK';
 END $t$;
-DO $t$ BEGIN RAISE NOTICE 'DRY 20270121a TOTUL OK'; END $t$;
+DO $t$ BEGIN RAISE NOTICE 'DRY 20270122a TOTUL OK'; END $t$;
 ROLLBACK;

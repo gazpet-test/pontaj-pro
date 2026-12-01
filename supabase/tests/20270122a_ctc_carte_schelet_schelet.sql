@@ -1,4 +1,4 @@
--- Schelet LOCAL (PGlite) pentru 20270121a (CTC S0a: scheletul cărții tehnice). NU se rulează pe nicio bază reală.
+-- Schelet LOCAL (PGlite) pentru 20270122a (CTC S0a: scheletul cărții tehnice). NU se rulează pe nicio bază reală.
 -- Reproduce DOAR ce citește / atinge migrarea: rolurile Supabase (anon / authenticated / service_role BYPASSRLS), privilegiile implicite
 -- periculoase (ALL pe obiectele noi din public — deci migrarea TREBUIE să le retragă), auth.uid() din cele două surse JWT, profiles /
 -- user_module_access (coloanele citite de drept), employees, executie_proiecte (cu beneficiar, ca în ecran), executie_tronsoane (id, proiect_id,

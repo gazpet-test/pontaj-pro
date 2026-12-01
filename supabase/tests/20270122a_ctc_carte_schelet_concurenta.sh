@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proba de CONCURENȚĂ a migrării 20270121a (CTC S0a: scheletul cărții tehnice): sesiuni psql REALE, cu barieră explicită, pe un cluster
+# Proba de CONCURENȚĂ a migrării 20270122a (CTC S0a: scheletul cărții tehnice): sesiuni psql REALE, cu barieră explicită, pe un cluster
 # PostgreSQL ≥ 17 COMPLET DISPENSABIL. PGlite (o singură conexiune) nu poate proba asta: aici a doua operație vine cât prima e încă necomisă și ține
 # lock-urile (rândul cărții FOR UPDATE, rândurile copil, tuplul necomis de sub indexul unic). Același tipar ca
 # supabase/tests/20270117a_izometrie_suduri_dosar_concurenta.sh (coproc + \warn + observator pe pg_stat_activity, fără sleep orb). Cerut de Jakarinos (#1242 r1, d).
@@ -9,12 +9,12 @@
 #   * ROLURI la nivel de CLUSTER: anon, authenticated (NOLOGIN NOINHERIT), service_role (NOLOGIN NOINHERIT BYPASSRLS) — create DOAR dacă lipsesc și ȘTERSE la
 #     final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
-# CE APLICĂ: scheletul 20270121a (supabase/tests/20270121a_ctc_carte_schelet_schelet.sql) + schimbarea migrării (de la (după) „END $stare$;” la
+# CE APLICĂ: scheletul 20270122a (supabase/tests/20270122a_ctc_carte_schelet_schelet.sql) + schimbarea migrării (de la (după) „END $stare$;” la
 #   (fără) „-- ─── 13. Postcondiții”), extrasă EXACT, FĂRĂ $pre$ / $lock$ / $stare$ / $post$ (gărzile runnerului). Aplicarea completă prin runner e pasul
 #   SEPARAT al coordonatorului (docs/LIVRARE_L15_V2.md).
 #
 # CUM SE RULEAZĂ (coordonatorul; cere bash ≥ 4 (coproc), psql ≥ 13, python3, conectare ca superuser `postgres`):
-#     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270121a_ctc_carte_schelet_concurenta.sh <nume_baza_noua>
+#     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270122a_ctc_carte_schelet_concurenta.sh <nume_baza_noua>
 #   Ieșire: 0 = toate așteptările se țin (ultima linie TOTUL OK) și curățenia a reușit; 1 = cel puțin o așteptare nu se ține; 2 = refuz / folosire greșită.
 #
 # SCENARII (așteptările scrise de mână din docs/ctc/S0_SCHELET_CARTE.md §1.2–1.5):
@@ -42,8 +42,8 @@ fi
 if [ $# -ne 1 ] || ! [[ "$1" =~ ^[a-z][a-z0-9_]{2,40}$ ]]; then echo "folosire: CP_CLUSTER_DISPENSABIL=da $0 <nume_baza_noua (a-z0-9_)>" >&2; exit 2; fi
 BAZA="$1"
 RADACINA="$(cd "$(dirname "$0")/../.." && pwd)"
-MIG="$RADACINA/supabase/migrations/20270121a_ctc_carte_schelet.sql"
-SCHELET="$RADACINA/supabase/tests/20270121a_ctc_carte_schelet_schelet.sql"
+MIG="$RADACINA/supabase/migrations/20270122a_ctc_carte_schelet.sql"
+SCHELET="$RADACINA/supabase/tests/20270122a_ctc_carte_schelet_schelet.sql"
 [ -r "$MIG" ] && [ -r "$SCHELET" ] || { echo "lipsesc migrarea / scheletul" >&2; exit 2; }
 command -v python3 > /dev/null || { echo "refuz: python3 lipseste (extragerea SQL-ului)" >&2; exit 2; }
 export PGCLIENTENCODING=UTF8
@@ -100,7 +100,7 @@ PA=101; PB=102; PD=103; PE=104; TA1=1201; TB1=2201; C1=1; C2=2; C3=3
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 
 # ── 0. rolurile (doar cele care lipsesc), baza, scheletul, schimbarea migrării ──
-echo "0. baza de unica folosinta: scheletul 20270121a + schimbarea migrarii (fara \$pre\$ / \$lock\$ / \$stare\$ / \$post\$)"
+echo "0. baza de unica folosinta: scheletul 20270122a + schimbarea migrarii (fara \$pre\$ / \$lock\$ / \$stare\$ / \$post\$)"
 EXISTENTE=" $("${PSM[@]}" -tAc "SELECT coalesce(string_agg(rolname, ' '), '') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')") "
 for r in anon authenticated service_role; do
   case "$EXISTENTE" in *" $r "*) continue;; esac
@@ -129,7 +129,7 @@ PY
 ok $? "SQL-ul extras (scheletul, schimbarea migrarii)"
 [ "$esec" = 0 ] || exit 1
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletul"
-psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/ddl.sql" > /dev/null; ok $? "schimbarea migrarii 20270121a (o tranzactie)"
+psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/ddl.sql" > /dev/null; ok $? "schimbarea migrarii 20270122a (o tranzactie)"
 astept '7|21|11|60' "$(q "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND (c.relname LIKE 'ctc\_profil%' OR c.relname LIKE 'ctc\_carte\_%' OR c.relname LIKE 'ctc\_pccvi%')) || '|' || (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname NOT LIKE 'fn\_ctc\_autoriza%') || '|' || (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'trg\_ctc\_%') || '|' || (SELECT count(*) FROM public.ctc_profil_pozitii)")" "obiectele: 7 tabele | 21 functii | 11 trigger-e | 60 pozitii seed"
 [ "$esec" = 0 ] || exit 1
 
