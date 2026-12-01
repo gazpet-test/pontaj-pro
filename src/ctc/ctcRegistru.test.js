@@ -1,9 +1,10 @@
 // Testele logicii pure a filei „🔢 Registru” (CTC S0b). Așteptările sunt scrise de mână din contract (docs/ctc/S0_SCHELET_CARTE.md §3),
 // nu calculate din codul testat (L25). Listele din BD: forma lui fn_ctc_registru_optiuni() din migrarea 20270123a, copiată de mână.
+// Fluxul acțiunilor (L05 / L24) e testat în ctcRegistruControler.test.js.
 import { describe, it, expect } from 'vitest'
 import {
   optiuniRegistruValide, politicaTip, pozitiiEmitibile, numarAfisat, etichetaSerie, grupeazaRegistru, filtreazaGrupe, rezumatRegistru,
-  creeazaRegistruIntentii, decizieIntentie, reconciliazaIntentii, argumenteEmitere, argumenteAnulare, valideazaEmitere, valideazaMotiv,
+  creeazaRegistruIntentii, decizieIntentie, reconciliazaIntentii, bucatiChei, argumenteEmitere, argumenteAnulare, valideazaEmitere, valideazaMotiv,
   mesajRefuzRegistru, PREFIX_INTENTIE,
 } from './ctcRegistru.js'
 
@@ -52,7 +53,6 @@ describe('politica tipului (configurația activă)', () => {
     expect(politicaTip(ACTIVA, 'pvv', OPT)).toMatchObject({ politica: 'fara_numar', poateTipari: true })
     expect(politicaTip(ACTIVA, 'pv_proba', OPT).poateTipari).toBe(false)
     expect(politicaTip(ACTIVA, 'buletin_vt', OPT).poateTipari).toBe(false)
-    // decizia e refuzată chiar cu o politică cu serie în configurație (întrebarea 1, deschisă)
     expect(politicaTip(ACTIVA, 'decizie', OPT)).toMatchObject({ politica: 'serie_pe_tip_proiect', poateTipari: false })
     expect(politicaTip(null, 'pvla', OPT).poateTipari).toBe(false)
     expect(politicaTip({ ...ACTIVA, numerotare: { pvla: 'altceva' } }, 'pvla', OPT).poateTipari).toBe(false)
@@ -76,9 +76,10 @@ const D = (o) => ({ id: 1, document_uid: 'u1', carte_id: 7, volum: 'conducta', t
   politica: 'serie_comuna_proiect_volum', serie_cheie: 'comuna', serie_istorica: false, numar: 1, versiune: 1, stare: 'tiparit', roluri_lipsa: [], ...o })
 
 describe('numărul și seria afișate', () => {
-  it('emis / ciornă / fără număr / import istoric', () => {
+  it('emis / ciornă / ciornă anulată / fără număr / import istoric', () => {
     expect(numarAfisat(D({ numar: 12 }))).toBe('nr. 12')
     expect(numarAfisat(D({ stare: 'ciorna', numar: null, politica: null }))).toBe('ciornă (fără număr încă)')
+    expect(numarAfisat(D({ stare: 'anulat', numar: null, politica: null }))).toBe('ciornă anulată (fără număr)')
     expect(numarAfisat(D({ id: 44, politica: 'fara_numar', numar: null, serie_cheie: null }))).toBe('fără număr · #44')
     expect(numarAfisat(D({ origine: 'import_istoric', numar: null, numar_tiparit: '12 E', serie_eticheta: 'E', politica: null }))).toBe('12 E (istoric · seria E)')
     expect(numarAfisat(null)).toBe('—')
@@ -128,13 +129,12 @@ describe('gruparea pe document (D13) și filtrele', () => {
   })
 })
 
-// storage fals ca localStorage (cu chei enumerabile)
-function storageFals({ scrieGresit = false, arunca = false } = {}) {
+function storageFals({ scrieGresit = false, arunca = false, nuSterge = false } = {}) {
   const m = new Map()
   return {
     getItem: (k) => (m.has(k) ? m.get(k) : null),
     setItem: (k, v) => { if (arunca) throw new Error('QuotaExceeded'); m.set(k, scrieGresit ? 'altceva' : String(v)) },
-    removeItem: (k) => { m.delete(k) },
+    removeItem: (k) => { if (!nuSterge) m.delete(k) },
     get length() { return m.size },
     key: (i) => [...m.keys()][i] ?? null,
     _m: m,
@@ -142,38 +142,49 @@ function storageFals({ scrieGresit = false, arunca = false } = {}) {
 }
 
 describe('L05: registrul local al intențiilor', () => {
-  it('intenția se scrie și se recitește ÎNAINTE de apel; o intrare pe cheie; pe carte, cele mai vechi întâi', () => {
+  it('o intrare pe cheie, cu contul; pe carte ȘI pe cont, cele mai vechi întâi', () => {
     const s = storageFals(), r = creeazaRegistruIntentii(s)
-    r.adauga({ cheie: 'k2', operatie: 'emite', carte: 7, payload: { pozitie_cod: 'p2_pvla' }, la: '2026-12-02T10:00:00Z' })
-    r.adauga({ cheie: 'k1', operatie: 'anuleaza', carte: 7, payload: { document: 3, motiv: 'x' }, la: '2026-12-02T09:00:00Z' })
-    r.adauga({ cheie: 'k3', operatie: 'emite', carte: 8, payload: {}, la: '2026-12-02T08:00:00Z' })
+    r.adauga({ cheie: 'k2', operatie: 'emite', carte: 7, cont: 'A', payload: { pozitie_cod: 'p2_pvla' }, la: '2026-12-02T10:00:00Z' })
+    r.adauga({ cheie: 'k1', operatie: 'anuleaza', carte: 7, cont: 'A', payload: { document: 3, motiv: 'x' }, la: '2026-12-02T09:00:00Z' })
+    r.adauga({ cheie: 'k3', operatie: 'emite', carte: 8, cont: 'A', payload: {}, la: '2026-12-02T08:00:00Z' })
+    r.adauga({ cheie: 'k4', operatie: 'emite', carte: 7, cont: 'B', payload: {}, la: '2026-12-02T07:00:00Z' })
     expect(s._m.has(PREFIX_INTENTIE + 'k1')).toBe(true)
-    expect(r.pentruCarte(7).map(i => i.cheie)).toEqual(['k1', 'k2'])
-    r.marcheazaTrimisa('k2')
-    expect(r.citeste('k2').trimisa).toBe(true)
-    r.scoate('k2')
-    expect(r.pentruCarte(7).map(i => i.cheie)).toEqual(['k1'])
+    expect(r.pentruCarte(7, 'A').map(i => i.cheie)).toEqual(['k1', 'k2'])
+    expect(r.pentruCarte(7, 'B').map(i => i.cheie)).toEqual(['k4'])
+    expect(r.marcheazaAbandonata('k2')).toBe(true)
+    expect(r.citeste('k2').abandonata).toBe(true)
+    expect(r.marcheazaAbandonata('lipsa')).toBe(false)
+    expect(r.scoate('k2')).toBe(true)
+    expect(r.pentruCarte(7, 'A').map(i => i.cheie)).toEqual(['k1'])
   })
-  it('storage care nu scrie / nu păstrează = refuz ÎNAINTE de apel', () => {
-    expect(() => creeazaRegistruIntentii(storageFals({ arunca: true })).adauga({ cheie: 'k', operatie: 'emite', carte: 1, payload: {} })).toThrow(/nu trimit/)
-    expect(() => creeazaRegistruIntentii(storageFals({ scrieGresit: true })).adauga({ cheie: 'k', operatie: 'emite', carte: 1, payload: {} })).toThrow(/nu păstrează/)
-    expect(() => creeazaRegistruIntentii(storageFals()).adauga({ operatie: 'emite', carte: 1 })).toThrow(/incompletă/)
+  it('storage care nu scrie / nu păstrează = refuz ÎNAINTE de apel; ștergerea neconfirmată = false', () => {
+    expect(() => creeazaRegistruIntentii(storageFals({ arunca: true })).adauga({ cheie: 'k', operatie: 'emite', carte: 1, cont: 'A', payload: {} })).toThrow(/nu trimit/)
+    expect(() => creeazaRegistruIntentii(storageFals({ scrieGresit: true })).adauga({ cheie: 'k', operatie: 'emite', carte: 1, cont: 'A', payload: {} })).toThrow(/nu păstrează/)
+    expect(() => creeazaRegistruIntentii(storageFals()).adauga({ cheie: 'k', operatie: 'emite', carte: 1, payload: {} })).toThrow(/incompletă/)
+    const s = storageFals({ nuSterge: true }), r = creeazaRegistruIntentii(s)
+    r.adauga({ cheie: 'k', operatie: 'emite', carte: 1, cont: 'A', payload: {} })
+    expect(r.scoate('k')).toBe(false)
   })
-  it('decizia: succes / 4xx de business = scoate; rețea / 5xx / 408 / fără status = păstrează; 42501 la retrimitere = păstrează', () => {
-    expect(decizieIntentie(null)).toEqual({ actiune: 'scoate', tip: 'ok' })
-    expect(decizieIntentie({ code: '23514', status: 400 })).toEqual({ actiune: 'scoate', tip: 'refuz' })
-    expect(decizieIntentie({ code: '22023', status: 400 })).toEqual({ actiune: 'scoate', tip: 'refuz' })
-    expect(decizieIntentie({ code: '23505', status: 409 })).toEqual({ actiune: 'scoate', tip: 'refuz' })
-    expect(decizieIntentie({ code: '42501', status: 403 })).toEqual({ actiune: 'scoate', tip: 'refuz' })
-    expect(decizieIntentie({ code: '42501', status: 403 }, { trimisaAnterior: true })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
-    expect(decizieIntentie({ message: 'Failed to fetch' })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
-    expect(decizieIntentie({ code: 'XX000', status: 500 })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
-    expect(decizieIntentie({ status: 408 })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
+  it('tabelul de decizie (scris de mână din contract)', () => {
+    const T = [
+      [null, false, 'scoate', 'ok'],
+      [{ code: '23514', status: 400 }, false, 'scoate', 'refuz'], [{ code: '22023', status: 400 }, true, 'scoate', 'refuz'], [{ code: '23505', status: 409 }, false, 'scoate', 'refuz'],
+      [{ code: '42501', status: 403 }, false, 'scoate', 'refuz'], [{ code: '42501', status: 403 }, true, 'pastreaza', 'necunoscut'],
+      [{ code: 'CT409', status: 400 }, false, 'pastreaza', 'conflict'], [{ code: 'CT409', status: 400 }, true, 'pastreaza', 'conflict'],
+      [{ code: 'PGRST301', status: 401 }, false, 'pastreaza', 'necunoscut'], [{ code: '', status: 429 }, false, 'pastreaza', 'necunoscut'],
+      [{ message: 'Failed to fetch' }, false, 'pastreaza', 'necunoscut'], [{ code: 'XX000', status: 500 }, false, 'pastreaza', 'necunoscut'], [{ status: 408 }, false, 'pastreaza', 'necunoscut'],
+    ]
+    for (const [err, retr, actiune, tip] of T) expect([JSON.stringify(err), retr, decizieIntentie(err, { trimisaAnterior: retr })]).toEqual([JSON.stringify(err), retr, { actiune, tip }])
   })
   it('reconcilierea cu jurnalul serverului: găsită cu rezultat = înregistrată; altfel neconfirmată', () => {
     const locale = [{ cheie: 'a', operatie: 'emite' }, { cheie: 'b', operatie: 'anuleaza' }, { cheie: 'c', operatie: 'emite' }]
     const r = reconciliazaIntentii(locale, [{ cheie: 'a', operatie: 'emite', rezultat_id: 91 }, { cheie: 'c', operatie: 'emite', rezultat_id: null }])
     expect(r.map(x => [x.cheie, x.rezultat, x.rezultat_id ?? null])).toEqual([['a', 'inregistrata', 91], ['b', 'neconfirmata', null], ['c', 'neconfirmata', null]])
+  })
+  it('cheile pe bucăți pentru jurnal (sub plafonul serverului)', () => {
+    const chei = Array.from({ length: 121 }, (_, i) => 'k' + i)
+    expect(bucatiChei(chei, 50).map(b => b.length)).toEqual([50, 50, 21])
+    expect(bucatiChei([], 50)).toEqual([])
   })
   it('argumentele RPC: aceeași formă la prima trimitere și la retrimitere', () => {
     const i = { cheie: 'k', carte: '7', payload: { pozitie_cod: 'p2_pvla', unitate: 3, roluri_extra: [], tipareste: true } }
@@ -193,9 +204,9 @@ describe('validările de confort și mesajele', () => {
     expect(valideazaMotiv('x'.repeat(501))).toMatch(/500/)
     expect(valideazaMotiv('corect')).toBe(null)
   })
-  it('mesajele refuzului: drept / cheie refolosită / textul serverului', () => {
+  it('mesajele refuzului: drept / conflictul de cheie / textul serverului', () => {
     expect(mesajRefuzRegistru({ code: '42501' })).toMatch(/dreptul de scriere/)
-    expect(mesajRefuzRegistru({ code: '22023', message: 'ctc: cheia de intenție a fost folosită pentru altă cerere; nimic executat' })).toMatch(/Recitește registrul/)
+    expect(mesajRefuzRegistru({ code: 'CT409', message: 'ctc: cheia...' })).toMatch(/există deja pe server/)
     expect(mesajRefuzRegistru({ code: '23514', message: 'ctc: documentul e deja anulat' })).toBe('ctc: documentul e deja anulat')
   })
 })

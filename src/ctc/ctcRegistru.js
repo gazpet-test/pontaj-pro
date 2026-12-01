@@ -1,13 +1,11 @@
 // ctcRegistru.js — logica PURĂ a filei „🔢 Registru” din „🧱 Schelet carte” (CTC S0b, migrarea 20270123a; contractul: docs/ctc/S0_SCHELET_CARTE.md §3).
-// Fără React și fără Supabase direct (clientul vine ca parametru): testată cu vitest (ctcRegistru.test.js).
+// Fără React și fără Supabase direct: testată cu vitest (ctcRegistru.test.js); fluxul acțiunilor stă în ctcRegistruControler.js.
 //   * listele vin DOAR din BD (fn_ctc_registru_optiuni): forma minimă se verifică, nu se inventează valori (L19);
 //   * gruparea documentelor pe identitate (document_uid) cu istoricul versiunilor și al anulărilor (D13);
 //   * pozițiile care se pot emite = piese GENERATE ale profilului configurației active, din lista pozitii_tip, în volumele configurației,
 //     fără tipurile dezactivate (decizia) — serverul verifică oricum totul;
-//   * L05: cheia UUID a fiecărei intenții se scrie în registrul local (localStorage, o intrare pe cheie) ÎNAINTE de apel; iese doar la un rezultat
-//     dovedit (succes / refuz determinist 4xx care nu a scris nimic); rezultatul necunoscut (rețea / 5xx / fără status) PĂSTREAZĂ intrarea,
-//     iar reconcilierea o caută în jurnalul serverului (ctc_registru_intentii, rândurile proprii). Retrimiterea folosește ACEEAȘI cheie și
-//     aceeași cerere (serverul dă același rezultat; altă cerere pe aceeași cheie = 22023).
+//   * L05: registrul local al intențiilor (localStorage): o intrare pe cheie, PE CONT, scrisă și recitită ÎNAINTE de apel; iese doar la un rezultat
+//     dovedit; tabelul de decizie e decizieIntentie (Jakarinos ecran r1 P1).
 import { eticheta, ETICHETE_TIPURI_DOC } from './ctcSchelet.js'
 
 export const ETICHETE_STARE_DOC = { ciorna: 'ciornă', tiparit: 'tipărit', semnat: 'semnat', in_carte: 'în carte', anulat: 'anulat' }
@@ -20,6 +18,8 @@ export const ETICHETE_ROL = {
   ctc: 'CTC', sef_santier: 'șef șantier', rte: 'RTE', rts: 'RTS', diriginte: 'diriginte', proiectant: 'proiectant', isc: 'ISC', examinator_vt: 'examinator VT',
   controlor: 'controlor', subcontractor: 'subcontractor',
 }
+// codul propriu al conflictului de cheie (20270123a, fn_ctc_registru_intentie): cheia există pe server pentru altă cerere / alt cont
+export const COD_CONFLICT_CHEIE = 'CT409'
 
 // ── listele din BD (fn_ctc_registru_optiuni): forma minimă; altfel ecranul nu pornește (nu inventăm valori) ──
 export function optiuniRegistruValide(o) {
@@ -57,7 +57,7 @@ export function pozitiiEmitibile({ optiuniRegistru, pozitii, activa }) {
 export function numarAfisat(d) {
   if (!d) return '—'
   if (d.origine === 'import_istoric') return d.numar_tiparit ? `${d.numar_tiparit} (istoric${d.serie_eticheta ? ' · seria ' + d.serie_eticheta : ''})` : '—'
-  if (d.stare === 'ciorna' && d.numar == null) return 'ciornă (fără număr încă)'
+  if (d.numar == null && d.politica == null) return d.stare === 'anulat' ? 'ciornă anulată (fără număr)' : 'ciornă (fără număr încă)'
   if (d.politica === 'fara_numar') return `fără număr · #${d.id}`
   return d.numar != null ? `nr. ${d.numar}` : '—'
 }
@@ -85,7 +85,6 @@ export function grupeazaRegistru(randuri) {
     const vie = versiuni.find(v => v.stare !== 'anulat') || null
     grupe.push({ document_uid: uid, curent: vie || versiuni[0], vie: !!vie, versiuni })
   }
-  // ordinea: tip, volum, seria, număr (istoricele după numărul tipărit), apoi id
   const cheie = (g) => [ETICHETE_TIPURI_DOC[g.curent.tip_document] || g.curent.tip_document, g.curent.volum, g.curent.serie_cheie || '', g.curent.numar ?? Number.MAX_SAFE_INTEGER, g.curent.numar_canonic || '', g.curent.id]
   grupe.sort((a, b) => {
     const x = cheie(a), y = cheie(b)
@@ -113,7 +112,7 @@ export function filtreazaGrupe(grupe, { volum = '', tip = '', stare = '', doarVi
   })
 }
 
-// rezumatul pe carte (pentru antet): documente vii pe stare, coliziuni istorice, documente fără toate bifele
+// rezumatul pe carte (antetul): documente vii / anulate, coliziuni istorice, tipărite fără toate bifele
 export function rezumatRegistru(grupe) {
   const r = { documente: 0, vii: 0, anulate: 0, coliziuni: 0, faraBife: 0, peStare: {} }
   for (const g of grupe || []) {
@@ -121,61 +120,79 @@ export function rezumatRegistru(grupe) {
     if (g.vie) r.vii++; else r.anulate++
     r.peStare[g.curent.stare] = (r.peStare[g.curent.stare] || 0) + 1
     if (g.vie && g.curent.coliziune_istorica) r.coliziuni++
-    if (g.vie && ['tiparit'].includes(g.curent.stare) && (g.curent.roluri_lipsa || []).length) r.faraBife++
+    if (g.vie && g.curent.stare === 'tiparit' && (g.curent.roluri_lipsa || []).length) r.faraBife++
   }
   return r
 }
 
-// ── L04 / L05: registrul LOCAL al intențiilor (o intrare pe cheie, în storage) ──
+// ── L04 / L05: registrul LOCAL al intențiilor (o intrare pe cheie, în storage; cu contul care a trimis) ──
 export const PREFIX_INTENTIE = 'ctc_registru_intentie:'
 export function cheieNoua() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
-  throw new Error('generatorul de chei UUID lipsește în acest browser; emiterea nu pornește')
+  throw new Error('generatorul de chei UUID lipsește în acest browser; acțiunea nu pornește')
 }
 // storage = un obiect ca localStorage (getItem / setItem / removeItem / length / key(i))
 export function creeazaRegistruIntentii(storage) {
   const k = (cheie) => PREFIX_INTENTIE + cheie
+  const citeste = (cheie) => { try { const v = storage.getItem(k(cheie)); return v ? JSON.parse(v) : null } catch (_) { return null } }
   return {
     // scrisă și RECITITĂ înainte de apel; dacă nu se poate scrie, apelul NU pornește (L05: altfel un rezultat necunoscut n-ar mai putea fi lămurit)
     adauga(intentie) {
-      if (!intentie?.cheie || !intentie.operatie || intentie.carte == null) throw new Error('intenție incompletă')
+      if (!intentie?.cheie || !intentie.operatie || intentie.carte == null || !intentie.cont) throw new Error('intenție incompletă (cheie / operație / carte / cont)')
       const valoare = JSON.stringify({ ...intentie, la: intentie.la || new Date().toISOString() })
       try { storage.setItem(k(intentie.cheie), valoare) } catch (e) { throw new Error('registrul local al intențiilor nu se poate scrie (' + (e?.message || 'storage') + '); nu trimit') }
-      if (storage.getItem(k(intentie.cheie)) !== valoare) throw new Error('registrul local al intențiilor nu păstrează intrarea; nu trimit')
+      let inapoi = null
+      try { inapoi = storage.getItem(k(intentie.cheie)) } catch (_) { inapoi = null }
+      if (inapoi !== valoare) throw new Error('registrul local al intențiilor nu păstrează intrarea; nu trimit')
       return JSON.parse(valoare)
     },
-    citeste(cheie) { try { const v = storage.getItem(k(cheie)); return v ? JSON.parse(v) : null } catch (_) { return null } },
-    marcheazaTrimisa(cheie) { const i = this.citeste(cheie); if (i) storage.setItem(k(cheie), JSON.stringify({ ...i, trimisa: true })) },
-    scoate(cheie) { try { storage.removeItem(k(cheie)) } catch (_) { /* nimic */ } },
-    // intențiile rămase pe o carte (rezultat necunoscut / pagină închisă în timpul apelului), cele mai vechi întâi
-    pentruCarte(carte) {
+    citeste,
+    // ștergerea se VERIFICĂ (false = urma a rămas; reconcilierea o reia)
+    scoate(cheie) {
+      try { storage.removeItem(k(cheie)) } catch (_) { return false }
+      try { return storage.getItem(k(cheie)) === null } catch (_) { return false }
+    },
+    // „Renunță”: fără retrimitere, urma rămâne (verificată)
+    marcheazaAbandonata(cheie) {
+      const i = citeste(cheie)
+      if (!i) return false
+      const v = JSON.stringify({ ...i, abandonata: true })
+      try { storage.setItem(k(cheie), v); return storage.getItem(k(cheie)) === v } catch (_) { return false }
+    },
+    // intențiile rămase pe o carte, ale contului dat (alt cont din același browser nu le vede), cele mai vechi întâi
+    pentruCarte(carte, cont) {
       const rez = []
       for (let i = 0; i < storage.length; i++) {
         const cheie = storage.key(i)
         if (!cheie || !cheie.startsWith(PREFIX_INTENTIE)) continue
-        try { const v = JSON.parse(storage.getItem(cheie)); if (v && Number(v.carte) === Number(carte)) rez.push(v) } catch (_) { /* intrare stricată: ignorată */ }
+        try { const v = JSON.parse(storage.getItem(cheie)); if (v && Number(v.carte) === Number(carte) && v.cont === cont) rez.push(v) } catch (_) { /* intrare stricată: ignorată */ }
       }
       return rez.sort((a, b) => String(a.la).localeCompare(String(b.la)))
     },
   }
 }
 
-// rezultatul unui apel de scriere: ce face registrul local (L05). Doar un răspuns 4xx (fără 408) e dovedit.
-//   23505 / 23514 / 22023: tranzacția s-a anulat, cheia NU s-a revendicat → intrarea iese (cererea se poate reface, cu altă cheie, după corectură).
-//   42501: dreptul se verifică ÎNAINTEA cheii — dacă intenția mai fusese trimisă cu rezultat necunoscut, 42501 nu dovedește că prima n-a scris
-//          → intrarea rămâne și se caută în jurnal; la PRIMA trimitere iese.
-//   rețea / 5xx / fără status = necunoscut → intrarea rămâne, starea se recitește, jurnalul se consultă.
+// Ce face registrul local după un apel (L05). Iese DOAR la rezultat dovedit:
+//   succes = scoate;
+//   refuz de business determinist (HTTP 4xx cu 22023 / 23505 / 23514): tranzacția s-a anulat, cheia NU s-a revendicat, iar aceleași argumente ar fi
+//     dat același refuz și prima dată → scoate (o corectură e o cerere nouă);
+//   42501: dreptul se verifică ÎNAINTEA cheii → dovedește neexecutarea doar la PRIMA trimitere; la o retrimitere (dreptul s-a putut schimba între
+//     timp) nu dovedește nimic → păstrează;
+//   CT409 (cheia există pe server pentru altă cerere / alt cont) → păstrează, „conflict” (intenția locală nu e dovedit neexecutată);
+//   401 / 403 / 429 / alte 4xx, rețea, 5xx, 408, fără status → păstrează, „necunoscut”.
 export function decizieIntentie(error, { trimisaAnterior = false } = {}) {
   if (!error) return { actiune: 'scoate', tip: 'ok' }
   const status = Number(error.status)
   const dovedit = Number.isInteger(status) && status >= 400 && status < 500 && status !== 408
   if (!dovedit) return { actiune: 'pastreaza', tip: 'necunoscut' }
-  if (error.code === '42501') return trimisaAnterior ? { actiune: 'pastreaza', tip: 'necunoscut' } : { actiune: 'scoate', tip: 'refuz' }
-  return { actiune: 'scoate', tip: 'refuz' }
+  const cod = error.code || ''
+  if (cod === COD_CONFLICT_CHEIE) return { actiune: 'pastreaza', tip: 'conflict' }
+  if (['22023', '23505', '23514'].includes(cod)) return { actiune: 'scoate', tip: 'refuz' }
+  if (cod === '42501') return trimisaAnterior ? { actiune: 'pastreaza', tip: 'necunoscut' } : { actiune: 'scoate', tip: 'refuz' }
+  return { actiune: 'pastreaza', tip: 'necunoscut' }
 }
 
 // reconcilierea intențiilor locale cu jurnalul serverului (rândurile proprii din ctc_registru_intentii): găsită cu rezultat = înregistrată
-// (intrarea iese); negăsită = nu s-a înregistrat SAU încă nu se vede → rămâne, iar omul alege „Retrimite identic” (aceeași cheie) sau „Renunță”
 export function reconciliazaIntentii(locale, jurnal) {
   const dupaCheie = new Map((jurnal || []).map(j => [j.cheie, j]))
   return (locale || []).map(i => {
@@ -183,6 +200,12 @@ export function reconciliazaIntentii(locale, jurnal) {
     if (j && j.rezultat_id != null) return { ...i, rezultat: 'inregistrata', rezultat_id: j.rezultat_id, operatie_server: j.operatie }
     return { ...i, rezultat: 'neconfirmata' }
   })
+}
+// cheile pe bucăți (transportul unei liste .in()): fiecare bucată ≤ n chei, deci ≤ n rânduri (cheia e unică) — sub plafonul serverului
+export function bucatiChei(chei, n = 50) {
+  const rez = []
+  for (let i = 0; i < (chei || []).length; i += n) rez.push(chei.slice(i, i + n))
+  return rez
 }
 
 // argumentele RPC-urilor (o singură formă, folosită și la retrimitere: aceeași cerere pe aceeași cheie)
@@ -210,7 +233,7 @@ export function valideazaMotiv(motiv, max = 500) {
 export function mesajRefuzRegistru(error) {
   const cod = error?.code || ''
   if (cod === '42501') return 'Nu ai dreptul de scriere în modulul CTC (sau documentul / cartea nu există).'
-  if (cod === '22023' && /cheia de intenție/.test(error?.message || '')) return 'Cheia acestei acțiuni a fost folosită pentru altă cerere: nimic executat. Recitește registrul.'
+  if (cod === COD_CONFLICT_CHEIE) return 'Cheia acestei acțiuni există deja pe server pentru altă cerere: nimic executat acum.'
   return error?.message || 'Serverul a refuzat scrierea.'
 }
 export const etichetaStare = (s) => eticheta(s, ETICHETE_STARE_DOC)

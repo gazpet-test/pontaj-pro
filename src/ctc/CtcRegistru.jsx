@@ -3,71 +3,85 @@
 // coliziunile istorice (§5.10); emiterea manuală a unui număr și anularea cu motiv DOAR pentru editor / admin CTC (fn_ctc_drept(true); serverul
 // verifică oricum). Bifele, scanul și semnarea din ecran vin cu S4 (aici doar se văd).
 // Fără migrare aplicată fila arată „registrul nu e încă activ” și nu scrie nimic (42P01 / PGRST202 / PGRST205).
-// L24: fiecare încărcare / acțiune capturează jetonul de generație ȘI cartea; un răspuns pentru altă carte / o încărcare depășită nu atinge
-//   ecranul; demontarea invalidează tot. L05: cheia fiecărei intenții se scrie în registrul local ÎNAINTE de apel (ctcRegistru.js); rezultatul
-//   necunoscut o păstrează și o caută în jurnalul serverului; retrimiterea = aceeași cheie, aceeași cerere. L23: listele keyset pe id.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+// Starea și acțiunile stau în controlerul FĂRĂ React ctcRegistruControler.js (testat: L05 — o cheie pe intenție, formular înghețat după un rezultat
+// necunoscut, urma păstrată la „Renunță”; L24 — sesiunea formularului, o acțiune în zbor, demontarea); componenta doar redă fotografia.
+// L23: listele keyset pe id; jurnalul intențiilor citit pe bucăți de chei.
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
 import { paginareKeyset } from '../hrDeciziiUtil.js'
 import { G, inputSt, btn, btnMic, Modal, Camp, fmtData } from './ctcUi.jsx'
-import { eticheta, ETICHETE_TIPURI_DOC, clasificaEroare } from './ctcSchelet.js'
+import { eticheta, ETICHETE_TIPURI_DOC } from './ctcSchelet.js'
 import {
   optiuniRegistruValide, politicaTip, pozitiiEmitibile, numarAfisat, etichetaSerie, grupeazaRegistru, filtreazaGrupe, rezumatRegistru,
-  cheieNoua, creeazaRegistruIntentii, decizieIntentie, reconciliazaIntentii, argumenteEmitere, argumenteAnulare, valideazaEmitere, valideazaMotiv,
-  mesajRefuzRegistru, etichetaStare, etichetaRol, CULOARE_STARE_DOC, ETICHETE_POLITICA,
+  cheieNoua, creeazaRegistruIntentii, bucatiChei, valideazaEmitere, valideazaMotiv, etichetaStare, etichetaRol, CULOARE_STARE_DOC, ETICHETE_POLITICA,
 } from './ctcRegistru.js'
+import { creeazaControlerRegistru } from './ctcRegistruControler.js'
 
 const th = { textAlign: 'left', padding: '6px 8px', fontSize: 11, color: G.muted, fontWeight: 700, borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
 const td = { padding: '6px 8px', fontSize: 12, borderBottom: `1px solid ${G.border}`, verticalAlign: 'top' }
 const culoare = (c) => ({ green: G.green, red: G.red, yellow: G.yellow, orange: G.orange }[c] || G.muted)
 const Chip = ({ text, c, title }) => <span title={title} style={{ background: culoare(c) + '22', color: culoare(c), border: `1px solid ${culoare(c)}55`, borderRadius: 12, padding: '2px 10px', fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap' }}>{text}</span>
-const MESAJ_NEACTIV = 'Registrul comun nu e încă activ în baza de date (se activează odată cu migrarea 20270123a). Nu se scrie nimic până atunci.'
 
 const toate = (tabel, select, filtre = (q => q)) => paginareKeyset((ultim, n) => {
   const q = filtre(supabase.from(tabel).select(select)).order('id', { ascending: true }).limit(n)
   return ultim == null ? q : q.gt('id', ultim)
 })
-// registrul local al intențiilor (localStorage); fără storage = null → acțiunile nu pornesc (L05)
 const registruLocal = () => { try { return creeazaRegistruIntentii(window.localStorage) } catch (_) { return null } }
 
+// citirea completă a filei: listele, dreptul (citire + scriere), documentele, bifele, jurnalul intențiilor locale (pe bucăți de chei)
 async function incarcaRegistru(carteId, cheiLocale) {
-  const [opt, drept] = await Promise.all([supabase.rpc('fn_ctc_registru_optiuni'), supabase.rpc('fn_ctc_drept', { p_scriere: true })])
+  const [opt, citire, scriere] = await Promise.all([
+    supabase.rpc('fn_ctc_registru_optiuni'), supabase.rpc('fn_ctc_drept', { p_scriere: false }), supabase.rpc('fn_ctc_drept', { p_scriere: true }),
+  ])
   if (opt.error) throw opt.error
   if (!optiuniRegistruValide(opt.data)) throw new Error('listele registrului din baza de date nu au forma așteptată')
+  if (citire.error) throw citire.error
+  // RLS ar întoarce 0 rânduri fără drept: lipsa dreptului de citire se spune explicit (L18), nu „registru gol”
+  if (citire.data !== true) { const e = new Error('fără drept de citire în CTC'); e.code = '42501'; throw e }
   const [documente, semnaturi] = await Promise.all([
     toate('v_ctc_registru', '*', q => q.eq('carte_id', carteId)),
     toate('ctc_registru_semnaturi', '*', q => q.eq('carte_id', carteId)),
   ])
-  let jurnal = []
-  if (cheiLocale.length) {
-    const j = await supabase.from('ctc_registru_intentii').select('cheie, operatie, rezultat_id, creat_la').in('cheie', cheiLocale)
+  const jurnal = []
+  for (const buc of bucatiChei(cheiLocale, 50)) {
+    const j = await supabase.from('ctc_registru_intentii').select('cheie, operatie, rezultat_id, creat_la').in('cheie', buc)
     if (j.error) throw j.error
-    jurnal = j.data || []
+    if ((j.data || []).length > buc.length || (j.data || []).some(r => !buc.includes(r.cheie))) throw new Error('jurnalul intențiilor a întors altceva decât cheile cerute')
+    jurnal.push(...(j.data || []))
   }
-  // dreptul de scriere: o eroare la verificare NU e „fără drept” (L18), dar butoanele rămân ascunse și se spune de ce
-  return { optiuni: opt.data, poateScrie: drept.error ? null : drept.data === true, dreptEroare: drept.error?.message || null, documente, semnaturi, jurnal }
+  // dreptul de scriere: o eroare la verificare NU e „fără drept” (L18): butoanele rămân ascunse și se spune de ce
+  return { optiuni: opt.data, poateScrie: scriere.error ? null : scriere.data === true, dreptEroare: scriere.error?.message || null, documente, semnaturi, jurnal }
+}
+const rpcReal = async (nume, args) => {
+  const r = await supabase.rpc(nume, args)
+  return { data: r.data, error: r.error, status: r.status }
 }
 
-function MotivModal({ titlu, text, onClose, onConfirma, busy }) {
+function MotivModal({ titlu, text, faza, onClose, onConfirma }) {
   const [motiv, setMotiv] = useState('')
   const eroare = valideazaMotiv(motiv)
+  const blocat = faza !== 'editare'
   return (
     <Modal titlu={titlu} onClose={onClose} latime={560}>
       <div style={{ fontSize: 12.5, color: G.muted, marginBottom: 10, lineHeight: 1.5 }}>{text}</div>
-      <Camp label="Motivul (obligatoriu, max. 500)"><textarea value={motiv} onChange={e => setMotiv(e.target.value)} rows={3} style={{ ...inputSt, resize: 'vertical' }} /></Camp>
+      {faza === 'lamurire' && <div style={{ fontSize: 12.5, color: G.yellow, marginBottom: 10 }}>⏳ Rezultat necunoscut: cererea se poate doar retrimite IDENTIC (aceeași cheie) sau lăsa „de lămurit”.</div>}
+      <Camp label="Motivul (obligatoriu, max. 500)"><textarea value={motiv} disabled={blocat} onChange={e => setMotiv(e.target.value)} rows={3} style={{ ...inputSt, resize: 'vertical' }} /></Camp>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <button onClick={onClose} style={btn(G.muted)}>Renunță</button>
-        <button onClick={() => onConfirma(motiv.trim())} disabled={!!eroare || busy} style={{ ...btn(G.red, true), opacity: eroare || busy ? 0.5 : 1 }}>{busy ? 'Se trimite…' : 'Confirmă'}</button>
+        <button onClick={onClose} style={btn(G.muted)}>{faza === 'lamurire' ? 'Închide (rămâne de lămurit)' : 'Renunță'}</button>
+        <button onClick={() => onConfirma({ motiv: motiv.trim() })} disabled={faza === 'trimitere' || (faza === 'editare' && !!eroare)} style={{ ...btn(G.red, true), opacity: faza === 'trimitere' || (faza === 'editare' && eroare) ? 0.5 : 1 }}>
+          {faza === 'trimitere' ? 'Se trimite…' : faza === 'lamurire' ? '↻ Retrimite identic' : 'Confirmă'}
+        </button>
       </div>
     </Modal>
   )
 }
 
-function EmitereModal({ emitibile, activa, optiuni, unitati, onClose, onEmite, busy }) {
+function EmitereModal({ emitibile, activa, optiuni, unitati, faza, onClose, onEmite }) {
   const [pozitieCod, setPozitieCod] = useState(emitibile[0]?.cod || '')
   const [unitate, setUnitate] = useState('')
   const [extra, setExtra] = useState([])
   const [tipareste, setTipareste] = useState(true)
+  const blocat = faza !== 'editare'
   const poz = emitibile.find(p => p.cod === pozitieCod)
   const pol = poz ? politicaTip(activa, poz.tip, optiuni) : null
   const unitatiVolum = (unitati || []).filter(u => u.stare === 'activa' && u.volum === poz?.volum)
@@ -80,8 +94,9 @@ function EmitereModal({ emitibile, activa, optiuni, unitati, onClose, onEmite, b
         Numărul îl alocă serverul la tipărire, după politica tipului din configurația activă (serie continuă, fără reutilizare: o anulare nu eliberează numărul).
         Ciorna nu are încă număr. Bifele pe rol, scanul și semnarea se fac pe documentul tipărit (în ecran, din S4).
       </div>
+      {faza === 'lamurire' && <div style={{ fontSize: 12.5, color: G.yellow, marginBottom: 10 }}>⏳ Rezultat necunoscut: cererea se poate doar retrimite IDENTIC (aceeași cheie — serverul nu emite a doua oară) sau lăsa „de lămurit”.</div>}
       <Camp label="Piesa (poziția generată din profil)">
-        <select value={pozitieCod} onChange={e => { setPozitieCod(e.target.value); setUnitate(''); setExtra([]) }} style={inputSt}>
+        <select value={pozitieCod} disabled={blocat} onChange={e => { setPozitieCod(e.target.value); setUnitate(''); setExtra([]) }} style={inputSt}>
           {!emitibile.length && <option value="">— nicio piesă emisibilă în configurația activă —</option>}
           {emitibile.map(p => <option key={p.cod} value={p.cod}>{ETICHETE_TIPURI_DOC[p.tip] || p.tip} · {p.denumire} · {eticheta(p.volum)}</option>)}
         </select>
@@ -93,7 +108,7 @@ function EmitereModal({ emitibile, activa, optiuni, unitati, onClose, onEmite, b
         </div>
       )}
       <Camp label="Unitatea cărții (opțional, din volumul piesei)">
-        <select value={unitate} onChange={e => setUnitate(e.target.value)} style={inputSt}>
+        <select value={unitate} disabled={blocat} onChange={e => setUnitate(e.target.value)} style={inputSt}>
           <option value="">— fără unitate —</option>
           {unitatiVolum.map(u => <option key={u.id} value={u.id}>{u.cod} · {u.denumire}</option>)}
         </select>
@@ -103,105 +118,42 @@ function EmitereModal({ emitibile, activa, optiuni, unitati, onClose, onEmite, b
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 12 }}>
             {rolInPlus.map(r => (
               <label key={r} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                <input type="checkbox" checked={extra.includes(r)} onChange={e => setExtra(e.target.checked ? [...extra, r] : extra.filter(x => x !== r))} />{etichetaRol(r)}
+                <input type="checkbox" disabled={blocat} checked={extra.includes(r)} onChange={e => setExtra(e.target.checked ? [...extra, r] : extra.filter(x => x !== r))} />{etichetaRol(r)}
               </label>
             ))}
           </div>
         </Camp>
       )}
       <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, marginBottom: 14, opacity: pol?.poateTipari ? 1 : 0.5 }}>
-        <input type="checkbox" checked={tipareste && !!pol?.poateTipari} disabled={!pol?.poateTipari} onChange={e => setTipareste(e.target.checked)} />
+        <input type="checkbox" checked={tipareste && !!pol?.poateTipari} disabled={blocat || !pol?.poateTipari} onChange={e => setTipareste(e.target.checked)} />
         Tipărește acum (alocă numărul); nebifat = doar ciornă
       </label>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <button onClick={onClose} style={btn(G.muted)}>Renunță</button>
-        <button onClick={() => onEmite(payload)} disabled={!!eroare || busy} style={{ ...btn(G.ctc, true), opacity: eroare || busy ? 0.5 : 1 }} title={eroare || ''}>{busy ? 'Se trimite…' : payload.tipareste ? '🔢 Emite și tipărește' : '📝 Emite ciorna'}</button>
+        <button onClick={onClose} style={btn(G.muted)}>{faza === 'lamurire' ? 'Închide (rămâne de lămurit)' : 'Renunță'}</button>
+        <button onClick={() => onEmite(payload)} disabled={faza === 'trimitere' || (faza === 'editare' && !!eroare)}
+          style={{ ...btn(G.ctc, true), opacity: faza === 'trimitere' || (faza === 'editare' && eroare) ? 0.5 : 1 }} title={faza === 'editare' ? eroare || '' : ''}>
+          {faza === 'trimitere' ? 'Se trimite…' : faza === 'lamurire' ? '↻ Retrimite identic' : payload.tipareste ? '🔢 Emite și tipărește' : '📝 Emite ciorna'}
+        </button>
       </div>
     </Modal>
   )
 }
 
-export default function CtcRegistru({ carte, activa, pozitii, unitati, showToast }) {
+function Registru({ carte, cont, activa, pozitii, unitati, showToast }) {
   const carteId = carte?.id ?? null
-  const [st, setSt] = useState({ stare: 'incarc', mesaj: '', date: null })
+  const [s, setS] = useState(null)
   const [filtre, setFiltre] = useState({ volum: '', tip: '', stare: '', doarVii: true, text: '' })
-  const [deschis, setDeschis] = useState(null)          // document_uid extins (istoric + bife)
-  const [modal, setModal] = useState(null)              // { tip: 'emite' } | { tip: 'anuleaza', d }
-  const [busy, setBusy] = useState(false)
-  const [locale, setLocale] = useState([])              // intențiile locale rămase pe carte, reconciliate cu jurnalul
-  const gen = useRef(0)                                 // L24: jetonul încărcărilor / acțiunilor
-  const carteRef = useRef(carteId)
-  const reg = useMemo(() => registruLocal(), [])
-
-  const incarca = useCallback(async () => {
-    const t = ++gen.current, c = carteId
-    if (c == null) { setSt({ stare: 'eroare', mesaj: 'Nicio carte aleasă.', date: null }); return }
-    setSt(s => ({ ...s, stare: s.date ? 'gata' : 'incarc' }))
-    try {
-      const localeCarte = reg ? reg.pentruCarte(c) : []
-      const d = await incarcaRegistru(c, localeCarte.map(i => i.cheie))
-      if (t !== gen.current || c !== carteRef.current) return
-      // reconcilierea: intențiile găsite în jurnal cu rezultat ies din registrul local; restul rămân de lămurit de om
-      const rec = reconciliazaIntentii(localeCarte, d.jurnal)
-      for (const i of rec) {
-        if (i.rezultat === 'inregistrata') { reg?.scoate(i.cheie); showToast(`O acțiune trimisă mai devreme (${i.operatie}) s-a înregistrat pe server (#${i.rezultat_id}).`, 'warn') }
-      }
-      setLocale(rec.filter(i => i.rezultat !== 'inregistrata'))
-      setSt({ stare: 'gata', mesaj: '', date: d })
-    } catch (e) {
-      if (t !== gen.current || c !== carteRef.current) return
-      const cl = clasificaEroare(e)
-      setSt(s => (s.date && cl.tip === 'eroare'
-        ? { ...s, stare: 'gata', mesaj: 'Recitirea registrului a eșuat: ' + (e?.message || 'eroare') + '. Datele afișate pot fi vechi.' }
-        : { stare: cl.tip === 'neactivat' ? 'neactivat' : 'eroare', mesaj: cl.tip === 'neactivat' ? MESAJ_NEACTIV : 'Registrul nu a putut fi încărcat: ' + (e?.message || 'eroare necunoscută'), date: null }))
-    }
-  }, [carteId, reg])  // eslint-disable-line react-hooks/exhaustive-deps
-
-  // schimbarea cărții: invalidează tot ce era în zbor și reîncarcă; demontarea invalidează
-  useEffect(() => { carteRef.current = carteId; setDeschis(null); setModal(null); setBusy(false); setSt({ stare: 'incarc', mesaj: '', date: null }); incarca() }, [carteId])  // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => { gen.current++; carteRef.current = null }, [])
-
-  // O acțiune de scriere cu cheie (L04 / L05): intenția se scrie local ÎNAINTE; rezultatul dovedit o scoate; necunoscut o păstrează + recitire
-  const trimite = async (intentie, rpc, args, succes, { trimisaAnterior = false } = {}) => {
-    if (!reg) { showToast('Registrul local al intențiilor nu e disponibil în acest browser: nu trimit (rezultatul n-ar mai putea fi lămurit).', 'error'); return false }
-    const c = carteId
-    try { reg.adauga(intentie) } catch (e) { showToast(e.message, 'error'); return false }
-    setBusy(true)
-    let res
-    try { res = await supabase.rpc(rpc, args) } catch (e) { res = { error: { message: e?.message || 'rețea' } } }
-    reg.marcheazaTrimisa(intentie.cheie)
-    const err = res.error ? { ...res.error, status: res.status } : null
-    const dec = decizieIntentie(err, { trimisaAnterior })
-    if (dec.actiune === 'scoate') reg.scoate(intentie.cheie)
-    if (c !== carteRef.current) return false                     // altă carte între timp: nimic pe ecran (intenția rămâne dacă e necunoscută)
-    setBusy(false)
-    if (!err) showToast(succes(res.data))
-    else if (dec.tip === 'refuz') showToast(mesajRefuzRegistru(err), 'error')
-    else showToast('Rezultatul e necunoscut (rețea / server): registrul se recitește și acțiunea rămâne în lista „de lămurit” până se vede pe server. Nu o repeta cu altă cerere.', 'warn')
-    await incarca()
-    return !err
+  const [deschis, setDeschis] = useState(null)
+  const ctrlRef = useRef(null)
+  if (!ctrlRef.current) {
+    ctrlRef.current = creeazaControlerRegistru({
+      carteId, cont, registru: registruLocal(), rpc: rpcReal, citeste: incarcaRegistru, cheieNoua,
+      peToast: (m, t) => showToast(m, t), peSchimbare: setS,
+    })
   }
-
-  const emite = async (payload) => {
-    let cheie; try { cheie = cheieNoua() } catch (e) { showToast(e.message, 'error'); return }
-    const intentie = { cheie, operatie: 'emite', carte: carteId, payload }
-    const ok = await trimite(intentie, 'fn_ctc_registru_emite', argumenteEmitere(intentie),
-      (d) => d?.numar != null ? `✓ Document emis: ${ETICHETE_TIPURI_DOC[d.tip_document] || d.tip_document} nr. ${d.numar}.` : `✓ Document emis (${etichetaStare(d?.stare)}${d?.politica === 'fara_numar' ? ', fără număr' : ''}).`)
-    if (ok) setModal(null)
-  }
-  const anuleaza = async (d, motiv) => {
-    let cheie; try { cheie = cheieNoua() } catch (e) { showToast(e.message, 'error'); return }
-    const intentie = { cheie, operatie: 'anuleaza', carte: carteId, payload: { document: d.id, motiv } }
-    const ok = await trimite(intentie, 'fn_ctc_registru_anuleaza', argumenteAnulare(intentie), () => '✓ Document anulat (numărul rămâne ocupat, în istoric).')
-    if (ok) setModal(null)
-  }
-  // retrimiterea IDENTICĂ a unei intenții rămase (aceeași cheie, aceeași cerere): serverul dă același rezultat dacă prima a ajuns
-  const retrimite = (i) => {
-    const [rpc, args] = i.operatie === 'emite' ? ['fn_ctc_registru_emite', argumenteEmitere(i)] : ['fn_ctc_registru_anuleaza', argumenteAnulare(i)]
-    return trimite(i, rpc, args, () => '✓ Acțiunea s-a lămurit: rezultatul e înregistrat pe server.', { trimisaAnterior: true })
-  }
-  const renunta = (i) => { reg?.scoate(i.cheie); setLocale(l => l.filter(x => x.cheie !== i.cheie)); showToast('Acțiunea a fost scoasă din lista „de lămurit” (nu s-a retrimis).', 'warn') }
-
+  const ctrl = ctrlRef.current
+  useEffect(() => { ctrl.incarca(); return () => ctrl.demonteaza() }, [ctrl])
+  const st = s || ctrl.stare()
   const d = st.date
   const grupe = useMemo(() => grupeazaRegistru(d?.documente), [d])
   const vizibile = useMemo(() => filtreazaGrupe(grupe, filtre), [grupe, filtre])
@@ -209,9 +161,10 @@ export default function CtcRegistru({ carte, activa, pozitii, unitati, showToast
   const emitibile = useMemo(() => pozitiiEmitibile({ optiuniRegistru: d?.optiuni, pozitii, activa }), [d, pozitii, activa])
   const semnaturi = (docId) => (d?.semnaturi || []).filter(z => z.document_id === docId).sort((a, b) => a.rol.localeCompare(b.rol) || a.id - b.id)
   const unitateCod = (id) => (unitati || []).find(u => u.id === id)?.cod
+  const poateScrie = d?.poateScrie === true && !!cont
 
   if (st.stare === 'incarc') return <section style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, padding: 16, color: G.muted, fontSize: 12.5 }}>Se încarcă registrul…</section>
-  if (st.stare === 'neactivat' || st.stare === 'eroare') {
+  if (st.stare !== 'gata') {
     return <section style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, padding: 16, color: st.stare === 'eroare' ? G.red : G.yellow, fontSize: 12.5 }}>🔢 {st.mesaj}</section>
   }
   return (
@@ -222,24 +175,25 @@ export default function CtcRegistru({ carte, activa, pozitii, unitati, showToast
         {rez.coliziuni > 0 && <Chip text={`${rez.coliziuni} coliziuni istorice`} c="red" title="Aceeași serie istorică și același număr canonic pe documente distincte (§5.10): se rezolvă de CTC (anulare / versiune), nu se repară automat." />}
         {rez.faraBife > 0 && <Chip text={`${rez.faraBife} tipărite fără toate bifele`} c="yellow" />}
         <div style={{ flex: 1 }} />
-        {d.poateScrie === true && <button onClick={() => setModal({ tip: 'emite' })} disabled={!activa || busy} title={activa ? '' : 'Configurează cartea întâi'} style={{ ...btn(G.ctc, true), opacity: activa && !busy ? 1 : 0.5 }}>➕ Emite un număr</button>}
-        <button onClick={incarca} disabled={busy} style={btnMic(G.muted)}>↻ Recitește</button>
+        {poateScrie && <button onClick={ctrl.deschideEmitere} disabled={!activa || st.ocupat} title={activa ? '' : 'Configurează cartea întâi'} style={{ ...btn(G.ctc, true), opacity: activa && !st.ocupat ? 1 : 0.5 }}>➕ Emite un număr</button>}
+        <button onClick={ctrl.incarca} disabled={st.ocupat} style={btnMic(G.muted)}>↻ Recitește</button>
       </div>
       <div style={{ fontSize: 12, color: G.muted, marginBottom: 10, lineHeight: 1.5 }}>
         Numerele le alocă serverul, pe serii (politica tipului din configurația activă); o anulare nu eliberează numărul, o corectură e o versiune nouă cu același număr.
         {d.poateScrie === false && ' Contul are doar citire în CTC: emiterea și anularea sunt ascunse.'}
         {d.poateScrie === null && ` Dreptul de scriere nu s-a putut verifica (${d.dreptEroare}): emiterea și anularea sunt ascunse până la recitire.`}
+        {d.poateScrie === true && !cont && ' Sesiunea nu are un cont logat: emiterea și anularea sunt ascunse.'}
       </div>
-      {st.mesaj && <div style={{ fontSize: 12, color: G.red, marginBottom: 10 }}>⚠ {st.mesaj}</div>}
+      {st.avertisment && <div style={{ fontSize: 12, color: G.red, marginBottom: 10 }}>⚠ {st.avertisment}</div>}
 
-      {locale.length > 0 && (
+      {st.deLamurit.length > 0 && (
         <div style={{ fontSize: 12.5, color: G.yellow, background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 8, padding: '8px 12px', marginBottom: 12 }}>
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>⏳ Acțiuni de lămurit (trimise din acest browser, rezultat necunoscut; nu apar încă în jurnalul serverului)</div>
-          {locale.map(i => (
-            <div key={i.cheie} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
-              <span>{i.operatie === 'emite' ? `emitere ${i.payload?.pozitie_cod}${i.payload?.tipareste ? ' (tipărită)' : ' (ciornă)'}` : `anulare document #${i.payload?.document}`} · {fmtData(i.la)}</span>
-              {d.poateScrie === true && <button onClick={() => retrimite(i)} disabled={busy} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere: dacă prima a ajuns, serverul întoarce același rezultat">↻ Retrimite identic</button>}
-              <button onClick={() => renunta(i)} disabled={busy} style={btnMic(G.muted)} title="Doar dacă știi sigur că nu a ajuns (registrul nu o arată)">✕ Renunță</button>
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>⏳ Acțiuni de lămurit (trimise din acest browser de contul tău, rezultat necunoscut; nu apar încă în jurnalul serverului)</div>
+          {st.deLamurit.map(i => (
+            <div key={i.cheie} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4, opacity: i.abandonata ? 0.6 : 1 }}>
+              <span>{i.operatie === 'emite' ? `emitere ${i.payload?.pozitie_cod}${i.payload?.tipareste ? ' (tipărită)' : ' (ciornă)'}` : `anulare document #${i.payload?.document}`} · {fmtData(i.la)}{i.abandonata ? ' · renunțat (se verifică în continuare)' : ''}{i.stergereEsuata ? ' · urma locală nu s-a putut șterge' : ''}</span>
+              {poateScrie && !i.abandonata && <button onClick={() => ctrl.retrimite(i.cheie)} disabled={st.ocupat} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere: dacă prima a ajuns, serverul întoarce același rezultat">↻ Retrimite identic</button>}
+              {!i.abandonata && <button onClick={() => ctrl.renunta(i.cheie)} disabled={st.ocupat} style={btnMic(G.muted)} title="Nu se mai retrimite; urma rămâne și se verifică în registru">✕ Renunță</button>}
             </div>
           ))}
         </div>
@@ -256,7 +210,7 @@ export default function CtcRegistru({ carte, activa, pozitii, unitati, showToast
         </select>
         <select value={filtre.stare} onChange={e => setFiltre({ ...filtre, stare: e.target.value })} style={{ ...inputSt, width: 150, padding: '6px 8px' }}>
           <option value="">toate stările</option>
-          {d.optiuni.stari.map(s => <option key={s} value={s}>{etichetaStare(s)}</option>)}
+          {d.optiuni.stari.map(x => <option key={x} value={x}>{etichetaStare(x)}</option>)}
         </select>
         <input value={filtre.text} onChange={e => setFiltre({ ...filtre, text: e.target.value })} placeholder="caută număr / piesă / serie" style={{ ...inputSt, width: 220, padding: '6px 8px' }} />
         <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={filtre.doarVii} onChange={e => setFiltre({ ...filtre, doarVii: e.target.checked })} />doar documentele vii</label>
@@ -283,7 +237,7 @@ export default function CtcRegistru({ carte, activa, pozitii, unitati, showToast
                 <td style={td}>{x.stare === 'anulat' ? '—' : (x.roluri_lipsa || []).length ? (x.roluri_lipsa || []).map(etichetaRol).join(', ') : <span style={{ color: G.green }}>toate</span>}</td>
                 <td style={{ ...td, whiteSpace: 'nowrap' }}>
                   <button onClick={() => setDeschis(ext ? null : g.document_uid)} style={btnMic(G.muted)}>{ext ? '▴ Ascunde' : '▾ Istoric'}</button>
-                  {d.poateScrie === true && g.vie && <button onClick={() => setModal({ tip: 'anuleaza', d: x })} disabled={busy} style={{ ...btnMic(G.red), marginLeft: 6 }} title="Anulează cu motiv (numărul rămâne ocupat)">⊘ Anulează</button>}
+                  {poateScrie && g.vie && <button onClick={() => ctrl.deschideAnulare(x)} disabled={st.ocupat} style={{ ...btnMic(G.red), marginLeft: 6 }} title="Anulează cu motiv (numărul rămâne ocupat)">⊘ Anulează</button>}
                 </td>
               </tr>,
               ext && (
@@ -316,12 +270,25 @@ export default function CtcRegistru({ carte, activa, pozitii, unitati, showToast
         </table>
       )}
 
-      {modal?.tip === 'emite' && <EmitereModal emitibile={emitibile} activa={activa} optiuni={d.optiuni} unitati={unitati} busy={busy} onClose={() => setModal(null)} onEmite={emite} />}
-      {modal?.tip === 'anuleaza' && (
-        <MotivModal titlu={`⊘ Anulează ${ETICHETE_TIPURI_DOC[modal.d.tip_document] || modal.d.tip_document} ${numarAfisat(modal.d)}`} busy={busy}
+      {/* formularele: cheia React = sesiunea controlerului (o deschidere nouă = formular nou) */}
+      {st.modal?.tip === 'emite' && <EmitereModal key={st.modal.sesiune} emitibile={emitibile} activa={activa} optiuni={d.optiuni} unitati={unitati} faza={st.modal.faza} onClose={ctrl.inchideModal} onEmite={ctrl.trimite} />}
+      {st.modal?.tip === 'anuleaza' && (
+        <MotivModal key={st.modal.sesiune} titlu={`⊘ Anulează ${ETICHETE_TIPURI_DOC[st.modal.doc.tip_document] || st.modal.doc.tip_document} ${numarAfisat(st.modal.doc)}`} faza={st.modal.faza}
           text="Documentul rămâne în registru ca anulat, cu motivul; numărul NU se eliberează. Pentru o corectură a unui document semnat se face o versiune nouă (același număr), nu o anulare."
-          onClose={() => setModal(null)} onConfirma={m => anuleaza(modal.d, m)} />
+          onClose={ctrl.inchideModal} onConfirma={ctrl.trimite} />
       )}
     </section>
   )
+}
+
+// contul sesiunii (intențiile locale sunt pe cont); cheia React = cartea + contul: alt cont / altă carte = controler nou
+export default function CtcRegistru(props) {
+  const [cont, setCont] = useState(undefined)
+  useEffect(() => {
+    let viu = true
+    supabase.auth.getSession().then(({ data }) => { if (viu) setCont(data?.session?.user?.id || null) }).catch(() => { if (viu) setCont(null) })
+    return () => { viu = false }
+  }, [])
+  if (cont === undefined) return <section style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, padding: 16, color: G.muted, fontSize: 12.5 }}>Se încarcă registrul…</section>
+  return <Registru key={`${props.carte?.id}:${cont || '-'}`} {...props} cont={cont} />
 }
