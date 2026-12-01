@@ -3,6 +3,7 @@
 // PCCVI-ul structurat (rânduri + confirmarea listei), starea din v_ctc_carte_schelet. Registrul comun vine cu S0b (fila e doar anunțată).
 // Toate scrierile trec prin RPC-urile serverului (dreptul, listele enumerate și regulile se verifică în BD; aici doar validare de confort).
 // Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic. L24: tokenuri de generație pe încărcare, invalidate la ieșire.
+// Dreptul scheletului = modulul ctc (nu steagul vechi can_access_ctc): cartea vizibilă fără rând în v_ctc_carte_schelet = „fără drept”, explicit.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
 import { G, inputSt, btn, btnMic, Modal, Camp, fmtData, useToast } from './ctcUi.jsx'
@@ -280,6 +281,9 @@ export default function CtcScheletCarte() {
       try {
         const d = await incarcaSchelet(supabase, ales)
         if (!g.eCurent(t)) return
+        // cartea se vede (politicile vechi, steagul can_access_ctc), dar view-ul scheletului dă rânduri doar cu dreptul de modul ctc:
+        // fără rând = fără drept pe schelet (nu „fără configurație”)
+        if (d.carte && !d.view) { setDate(null); setStareInc('fara_drept'); setMesaj('Contul vede cartea, dar nu are dreptul pe scheletul ei: cere modulul CTC (viewer / editor) în loc de steagul vechi de acces.'); return }
         setDate(d); setStareInc('gata')
       } catch (e) {
         if (!g.eCurent(t)) return
