@@ -144,13 +144,15 @@ export function construiesteRanduriInventar({ pachete = [], coordonate = [], cla
   const folosite = new Set()
   for (const s of suduri) {
     const c = idx.get(s.cheie)
+    // pachetIdx + poz: inventarul pe PACHET filtrează după ele (src/lib/izoExportInventar.js), poz = salt la rând în editor
+    const loc = { pachetIdx: s.pachetIdx, poz: s.rand?.poz_in_pachet ?? null }
     if (!c) {
       // D16: fără coordonate confirmate nu intră; se arată (MP poate debloca exportul fără ea)
-      if (!excluse.has(s.cheie)) lipsuri.push({ cheie: s.cheie, nrSudura: s.nrSudura, pachet: s.pachet, motiv: 'fara_coordonate', blocheaza: BLOCAJ_DEBLOCARE_MP, inInventar: false })
+      if (!excluse.has(s.cheie)) lipsuri.push({ cheie: s.cheie, nrSudura: s.nrSudura, pachet: s.pachet, ...loc, motiv: 'fara_coordonate', blocheaza: BLOCAJ_DEBLOCARE_MP, inInventar: false })
       continue
     }
     folosite.add(s.cheie)
-    const adauga = (motiv, blocheaza, detaliu) => lipsuri.push({ cheie: s.cheie, nrSudura: s.nrSudura, pachet: s.pachet, motiv, blocheaza, detaliu: detaliu ?? null, inInventar: true })
+    const adauga = (motiv, blocheaza, detaliu) => lipsuri.push({ cheie: s.cheie, nrSudura: s.nrSudura, pachet: s.pachet, ...loc, motiv, blocheaza, detaliu: detaliu ?? null, inInventar: true })
     if (!s.amonte) adauga('fara_element_amonte', BLOCAJ_FARA_DEBLOCARE)
     // R8: ultima sudură a tronsonului fără aval = capăt de tronson (avertisment); altundeva lipsa avalului = document greșit
     if (!s.aval) {
@@ -160,7 +162,7 @@ export function construiesteRanduriInventar({ pachete = [], coordonate = [], cla
     const cl = clasaLaPoz(s.pozKm, intervale(s.tronson))
     if (cl.motiv) adauga(cl.motiv, BLOCAJ_DEBLOCARE_MP, cl.detaliu)
     randuri.push({
-      cheie: s.cheie, nrSudura: s.nrSudura, pachet: s.pachet, situatie: null, tronson: s.tronson,
+      cheie: s.cheie, nrSudura: s.nrSudura, pachet: s.pachet, ...loc, lot: lotRand(s.amonte), situatie: null, tronson: s.tronson,
       clasaLocatie: cl.clasa, pozKm: s.pozKm,
       amonte: elementInventar(s.amonte, 'amonte', adauga),
       aval: elementInventar(s.aval, 'aval', adauga),
@@ -174,7 +176,15 @@ export function construiesteRanduriInventar({ pachete = [], coordonate = [], cla
   for (const cf of conflicte) {
     lipsuri.push({ ...cf, blocheaza: BLOCAJ_AVERTISMENT, inInventar: cf.cheie ? folosite.has(cf.cheie) : false })
   }
-  return { randuri, lipsuri, conflicte }
+  // suduri + pacheteInactive: inventarul pe pachet află ce suduri sunt ale pachetului și dacă pachetul e încă ultima revizie
+  return { randuri, lipsuri, conflicte, suduri, pacheteInactive: lant.pacheteInactive }
+}
+
+// LOT-ul rândului = coloana LOT a elementului amonte (executie_tevi.lot, text): un întreg rămâne număr, ca în model; gol = null
+function lotRand(rand) {
+  const t = text(rand?.lot)
+  if (!t) return null
+  return /^[0-9]{1,6}$/.test(t) ? Number(t) : t
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +294,8 @@ export async function generateInventarXlsx({ lot, randuri, semnatura } = {}) {
   ;['X', 'Y', 'Z'].forEach((e, k) => scrie(ws, adresa(18 + k, 1), e, ANTET.normal))
   // datele de la rândul 3
   randuri.forEach((r, i) => {
-    const rr = { ...r, _lot: lot }
+    // LOT-ul rândului (din elementul amonte) are prioritate; altfel valoarea comună primită
+    const rr = { ...r, _lot: r.lot !== undefined && r.lot !== null && r.lot !== '' ? r.lot : lot }
     COLOANE.forEach(([, , stilDate, camp], c) => scrie(ws, adresa(c, 2 + i), camp(rr), stilDate))
   })
   // rubrica de semnătură
