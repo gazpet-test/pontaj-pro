@@ -6,7 +6,9 @@
 // 1. Scheletul reproduce VERBATIM blocurile 20260930h (secțiunile 1–6) și 20261222b (predicatul); detaliul funcțiilor din revenire (corp_md5 etc.)
 //    = calculat din baza cu migrarea aplicată (--scrie-detalii îl rescrie în revenire).
 // 2. Comportamentul = dry-run-ul de pe clonă (supabase/tests/20270122a_ctc_carte_schelet_dryrun.sql: 4 blocuri + TOTUL OK, ROLLBACK, nimic rămas)
-//    + paritatea dreptului la citire cu fn_ctc_autorizatii_drept pe o matrice de conturi (owner, ctc viewer / editor / admin, ctc.carti, ctcx, nimic, anon).
+//    + paritatea dreptului la citire cu fn_ctc_autorizatii_drept pe o matrice de conturi (owner, ctc viewer / editor / admin, ctc.carti, ctc_x, nimic, anon).
+// 2b. Fixtura dry-run-ului pe constrângerile PRODUCȚIEI: scheletul = lista scrisă de mână din dumpul clonei (constrângeri + NOT NULL pe tabelele fixturii);
+//    fixtura veche (9d786722) pică pe user_module_access_module_fk ca pe clonă; fiecare reparație scoasă pe rând pică pe constrângerea ei.
 // 3. Livrarea L15 v2: manifestul generat (ROLLBACK) = lista revizuită supabase/tests/<NUME>.l15.obiecte.tsv; livrarea aprobată trece; GLOBAL
 //    greșit / manifest incomplet = refuzul RUNNERULUI.
 // 4. Refuzurile migrării (nimic schimbat) și ale revenirii; apply → revenire → re-apply; revenirea refuză cu date de proiect / derivă.
@@ -41,6 +43,8 @@ const STRAINE = ['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ct
 const STRAINE_SQL = `ARRAY[${STRAINE.map(n => `'${n}'`).join(', ')}]`
 // versiunea 20270122a dinaintea alinierii la S2b (head r5 al PR-BD #1242): pe producția de azi pică în $post$ (fn_ctc_responsabil_* cheamă _hr_azi())
 const HEAD_VECHI = '24b0305375e105286a9b914c50d5d7e1240743bc'
+// fixtura dry-run-ului de dinaintea alinierii la constrângerile producției (head r6 al PR-BD #1242): pe clonă a picat pe user_module_access_module_fk
+const HEAD_DRY_VECHI = '9d78672200a42f50031972c11b5c0d930671b304'
 const dinGit = rel => execFileSync('git', ['-C', ROOT, 'show', `${HEAD_VECHI}:${rel}`], { encoding: 'utf8', maxBuffer: 1 << 26 }).replace(/\r/g, '')
 // scoaterea feliei S2b dintr-o bază (pentru „S2b lipsă”): funcțiile, apoi rubrica
 const SCOATE_S2B = `DROP FUNCTION public.fn_sud_drept_buletine(bigint); DROP FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text);
@@ -76,14 +80,17 @@ const U = {
 }
 // conturile probei: și contul „vechi” (doar steagul can_access_ctc din 20260930h, fără modul) — NU are drept pe schelet (declarat în migrare);
 // auth.users are rândurile conturilor (ctc_carti.created_by DEFAULT auth.uid() REFERENCES auth.users)
+// (constrângerile producției din schelet: profiles.id → auth.users, rolul explicit, modulele în app_modules — 'ctc.carti' / 'ctc_x' sunt sintetice —, cod_intern).
+// Contul CTCX are 'ctc_x' (NU 'ctcx'): 'ctcx' lipsește din app_modules, ca pe producție, ca fixtura dry-run-ului să-l înregistreze singură (secțiunea 2b).
 const DATE = `
-INSERT INTO public.profiles (id, name, is_owner, can_access_ctc) VALUES ('${U.OWNER}', 'OWNER', true, false), ('${U.VIEWER}', 'VIEWER', false, false),
-  ('${U.EDITOR}', 'EDITOR', false, true), ('${U.ADMIN}', 'ADMIN', false, false), ('${U.SUB}', 'SUB', false, false), ('${U.CTCX}', 'CTCX', false, false),
-  ('${U.NIMIC}', 'NIMIC', false, false), ('${U.VECHI}', 'VECHI', false, true);
-INSERT INTO auth.users (id) SELECT id FROM public.profiles;
+INSERT INTO auth.users (id) VALUES ('${U.OWNER}'), ('${U.VIEWER}'), ('${U.EDITOR}'), ('${U.ADMIN}'), ('${U.SUB}'), ('${U.CTCX}'), ('${U.NIMIC}'), ('${U.VECHI}');
+INSERT INTO public.profiles (id, name, role, is_owner, can_access_ctc) VALUES ('${U.OWNER}', 'OWNER', 'teren', true, false), ('${U.VIEWER}', 'VIEWER', 'teren', false, false),
+  ('${U.EDITOR}', 'EDITOR', 'teren', false, true), ('${U.ADMIN}', 'ADMIN', 'teren', false, false), ('${U.SUB}', 'SUB', 'teren', false, false), ('${U.CTCX}', 'CTCX', 'teren', false, false),
+  ('${U.NIMIC}', 'NIMIC', 'teren', false, false), ('${U.VECHI}', 'VECHI', 'teren', false, true);
+INSERT INTO public.app_modules (key, parent_key, name, is_active) VALUES ('ctc.carti', 'ctc', 'CTC cărți (sintetic)', true), ('ctc_x', NULL, 'CTC_X (sintetic)', true);
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${U.VIEWER}', 'ctc', 'viewer'), ('${U.EDITOR}', 'ctc', 'editor'),
-  ('${U.ADMIN}', 'ctc', 'admin'), ('${U.SUB}', 'ctc.carti', 'editor'), ('${U.CTCX}', 'ctcx', 'admin'), ('${U.NIMIC}', 'executie', 'admin');
-INSERT INTO public.executie_proiecte (nume, beneficiar) VALUES ('Proiect A', 'Transgaz'), ('Proiect B', 'Transgaz');
+  ('${U.ADMIN}', 'ctc', 'admin'), ('${U.SUB}', 'ctc.carti', 'editor'), ('${U.CTCX}', 'ctc_x', 'admin'), ('${U.NIMIC}', 'executie', 'admin');
+INSERT INTO public.executie_proiecte (cod_intern, nume, beneficiar) VALUES ('PA', 'Proiect A', 'Transgaz'), ('PB', 'Proiect B', 'Transgaz');
 INSERT INTO public.executie_tronsoane (proiect_id, cod, km_start_m, km_end_m) VALUES (1, 'T1', 0, 12500), (1, 'T2', 12500, 20000), (2, 'T9', 0, 1000);
 INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (1, 'Cartea A'), (2, 'Cartea B');
 -- rubrica S2b nu e goală (ca pe producție: 2 rânduri reale, aici sintetice): S0a și revenirea ei nu le ating
@@ -159,12 +166,12 @@ async function ca(db, cont, sql, params = [], { rol = 'authenticated' } = {}) {
 }
 // dry-run-ul de pe clonă, ca oracol de comportament: 4 blocuri + TOTUL OK, apoi nimic rămas
 const BLOCURI_DRY = ['t_drept OK', 't_config OK', 't_unitati OK', 't_pccvi OK', 'TOTUL OK']
-async function dry(db) {
+async function dry(db, text = DRY) {
   const note = []
   const inainte = await db.query(`SELECT (SELECT count(*) FROM public.profiles)::int AS p, (SELECT count(*) FROM public.ctc_carti)::int AS c,
       (SELECT count(*) FROM public.ctc_carte_configuratii)::int AS k, (SELECT count(*) FROM public.ctc_carte_unitati)::int AS u, (SELECT count(*) FROM public.ctc_pccvi_randuri)::int AS r`)
   let eroare = null
-  try { await db.exec(DRY, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
+  try { await db.exec(text, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
   const dupa = await db.query(`SELECT (SELECT count(*) FROM public.profiles)::int AS p, (SELECT count(*) FROM public.ctc_carti)::int AS c,
       (SELECT count(*) FROM public.ctc_carte_configuratii)::int AS k, (SELECT count(*) FROM public.ctc_carte_unitati)::int AS u, (SELECT count(*) FROM public.ctc_pccvi_randuri)::int AS r`)
   const lipsa = BLOCURI_DRY.filter(t => !note.some(n => n.startsWith('DRY 20270122a ' + t)))
@@ -420,6 +427,80 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + paritat
   await db.close()
 }
 
+console.log('2b. fixtura dry-run-ului pe constrângerile PRODUCȚIEI (clona 01.12.2026: user_module_access_module_fk); fixtura veche pică')
+{
+  // lista scrisă de mână din dumpul schemei clonei (nume + definiție, cum le tipărește pg_get_constraintdef cu search_path = public), DOAR pentru
+  // coloanele modelate în schelet ale tabelelor în care scrie fixtura; scheletul trebuie să aibă EXACT aceste constrângeri (nici fictive, nici lipsă)
+  const CONSTR_PROD = [
+    'app_modules|app_modules_parent_key_fkey|FOREIGN KEY (parent_key) REFERENCES app_modules(key) ON DELETE CASCADE',
+    'app_modules|app_modules_pkey|PRIMARY KEY (key)',
+    'executie_proiecte|executie_proiecte_cod_intern_key|UNIQUE (cod_intern)',
+    'executie_proiecte|executie_proiecte_contract_id_fkey|FOREIGN KEY (contract_id) REFERENCES contracte_terti(id)',
+    'executie_proiecte|executie_proiecte_mp_employee_id_fkey|FOREIGN KEY (mp_employee_id) REFERENCES employees(id)',
+    'executie_proiecte|executie_proiecte_pkey|PRIMARY KEY (id)',
+    'executie_tronsoane|executie_tronsoane_pkey|PRIMARY KEY (id)',
+    'executie_tronsoane|executie_tronsoane_proiect_id_cod_key|UNIQUE (proiect_id, cod)',
+    'executie_tronsoane|executie_tronsoane_proiect_id_fkey|FOREIGN KEY (proiect_id) REFERENCES executie_proiecte(id) ON DELETE CASCADE',
+    'profiles|profiles_employee_id_fkey|FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE SET NULL',
+    'profiles|profiles_id_fkey|FOREIGN KEY (id) REFERENCES auth.users(id) ON DELETE CASCADE',
+    'profiles|profiles_pkey|PRIMARY KEY (id)',
+    "profiles|profiles_role_chk|CHECK ((role = ANY (ARRAY['superadmin'::text, 'admin_logistica'::text, 'manager_santier'::text, 'sef_echipa'::text, 'contabilitate'::text, 'hr'::text, 'gestionar'::text, 'magazioner'::text, 'teren'::text, 'in_asteptare'::text])))",
+    'user_module_access|user_module_access_granted_by_fkey|FOREIGN KEY (granted_by) REFERENCES profiles(id)',
+    "user_module_access|user_module_access_level_chk|CHECK ((access_level = ANY (ARRAY['admin'::text, 'editor'::text, 'viewer'::text])))",
+    'user_module_access|user_module_access_module_fk|FOREIGN KEY (module) REFERENCES app_modules(key) ON DELETE CASCADE',
+    'user_module_access|user_module_access_pkey|PRIMARY KEY (id)',
+    'user_module_access|user_module_access_profile_id_fkey|FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE',
+    'user_module_access|user_module_access_profile_id_module_key|UNIQUE (profile_id, module)',
+  ]
+  // coloanele modelate: NOT NULL (+) / nullable (-), ca în dump; implicitul rolului = 'manager' (NU trece CHECK-ul → fixtura dă rolul explicit)
+  const COLOANE_PROD = [
+    'app_modules: key+ parent_key- name+ is_active+ show_on_homepage+',
+    'executie_proiecte: id+ cod_intern+ nume+ beneficiar- activ+ mp_employee_id- contract_id-',
+    'executie_tronsoane: id+ proiect_id+ cod+ km_start_m- km_end_m-',
+    'profiles: id+ name- role+ is_owner+ can_access_ctc+ employee_id-',
+    'user_module_access: id+ profile_id+ module+ access_level+ granted_at- granted_by-',
+  ]
+  const TAB = "ARRAY['app_modules', 'profiles', 'user_module_access', 'executie_proiecte', 'executie_tronsoane']"
+  const db = await bazaNoua()
+  const constr = (await db.query(`SELECT c.conrelid::regclass::text || '|' || c.conname || '|' || pg_get_constraintdef(c.oid) AS d FROM pg_constraint c
+      WHERE c.contype IN ('p', 'u', 'f', 'c', 'x') AND c.conrelid::regclass::text = ANY (${TAB}) ORDER BY 1`)).rows.map(r => r.d)
+  const lipsa = CONSTR_PROD.filter(x => !constr.includes(x)), fictive = constr.filter(x => !CONSTR_PROD.includes(x))
+  lipsa.forEach(x => console.log('     lipsă în schelet: ' + x)); fictive.forEach(x => console.log('     fictivă în schelet: ' + x))
+  ok(lipsa.length === 0 && fictive.length === 0, `scheletul are EXACT constrângerile producției pe tabelele fixturii (${CONSTR_PROD.length}: FK modul → app_modules, CHECK nivel / rol, UNIQUE cod_intern / tronson…)`)
+  const col = (await db.query(`SELECT c.relname::text || ': ' || string_agg(a.attname || CASE WHEN a.attnotnull THEN '+' ELSE '-' END, ' ' ORDER BY a.attnum) AS d
+      FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relname::text = ANY (${TAB}) GROUP BY c.relname ORDER BY 1`)).rows.map(r => r.d)
+  ok(JSON.stringify(col) === JSON.stringify(COLOANE_PROD), 'coloanele modelate și NOT NULL-urile = producția: ' + (JSON.stringify(col) === JSON.stringify(COLOANE_PROD) ? 'identice' : JSON.stringify(col)))
+  const impl = (await db.query(`SELECT pg_get_expr(d.adbin, d.adrelid) AS e FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+      WHERE d.adrelid = 'public.profiles'::regclass AND a.attname = 'role'`)).rows[0]?.e
+  ok(impl === "'manager'::text", `profiles.role are implicitul producției ('manager', în afara CHECK-ului): ${impl}`)
+  const a = await livreaza(db, MIG)
+  ok(a.ok, 'migrarea se aplică pe scheletul aliniat' + (a.ok ? '' : ': ' + a.eroare))
+  // ca pe producție: modulul sintetic 'ctcx' NU e în app_modules înaintea dry-run-ului (altfel fixtura veche ar trece și FK-ul n-ar fi probat)
+  const ctcx = (await db.query(`SELECT count(*)::int AS n FROM public.app_modules WHERE key = 'ctcx'`)).rows[0].n
+  ok(ctcx === 0, `app_modules fără 'ctcx' înaintea dry-run-ului, ca pe producție: ${ctcx}`)
+  const d = await dry(db)
+  if (d.eroare) console.log('     ' + d.eroare)
+  ok(d.ok, 'dry-run-ul (fixtura nouă) trece pe scheletul aliniat, nimic rămas')
+  // fixtura VECHE (head 9d786722, cea picată pe clonă) trebuie să pice exact pe FK-ul modulului, ca pe clonă
+  const vechi = await dry(db, execFileSync('git', ['-C', ROOT, 'show', `${HEAD_DRY_VECHI}:${F_DRY}`], { encoding: 'utf8', maxBuffer: 1 << 26 }).replace(/\r/g, ''))
+  ok(!vechi.ok && !vechi.ramase && /violates foreign key constraint "user_module_access_module_fk"/.test(vechi.eroare || ''),
+    'fixtura veche (9d786722) pică pe user_module_access_module_fk, ca pe clonă: ' + (vechi.eroare || 'TRECE').slice(0, 140))
+  // fiecare reparație a fixturii, scoasă pe rând, pică pe constrângerea producției pe care o respectă (mutanți ai fixturii)
+  for (const [nume, inl, re] of [
+    ['F1 fără modulul sintetic ctcx în app_modules', [["('executie', NULL, 'Executie', true, true),\n    ('ctcx', NULL, 'DRY S0 modul strain', true, false)", "('executie', NULL, 'Executie', true, true)"]], /user_module_access_module_fk/],
+    ['F2 proiect fără cod_intern', [["INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-S0A-P1', 'DRY S0 PROIECT UNU')", "INSERT INTO public.executie_proiecte (nume) VALUES ('DRY S0 PROIECT UNU')"]], /null value in column "cod_intern"/],
+    ['F3 profil fără rol explicit (implicitul manager)', [["INSERT INTO public.profiles (id, is_owner, role, can_access_ctc) VALUES (u, false, 'teren', ", "INSERT INTO public.profiles (id, is_owner, can_access_ctc) VALUES (u, false, "]], /profiles_role_chk/],
+    ['F4 profil fără rândul din auth.users', [['    INSERT INTO auth.users (id) VALUES (u) ON CONFLICT (id) DO NOTHING;\n', '']], /profiles_id_fkey/],
+    ['F5 nivel de acces în afara listei', [["VALUES ('f0000000-0000-4000-8000-0000000121a4'::uuid, 'executie', 'admin')", "VALUES ('f0000000-0000-4000-8000-0000000121a4'::uuid, 'executie', 'owner')"]], /user_module_access_level_chk/],
+  ]) {
+    let r
+    try { r = await dry(db, aplica(DRY, inl)) } catch (e) { ok(false, `${nume}: mutantul nu se construiește (${e.message.slice(0, 100)})`); continue }
+    ok(!r.ok && !r.ramase && re.test(r.eroare || ''), `${nume} prins: ${(r.eroare || 'TRECE').slice(0, 120)}`)
+  }
+  await db.close()
+}
+
 console.log('3. livrarea L15 v2 completă: manifestul (ROLLBACK) = lista revizuită; livrarea aprobată + garda finală; refuzurile runnerului')
 const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 3).join('\t')).sort()
 {
@@ -491,7 +572,7 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ['un obiect al migrării există deja (tabel cu prefixul)', {}, /obiectele exista deja/, `CREATE TABLE public.ctc_profil_vechi (id int)`],
   ['alt trigger pe ctc_carti', {}, /triggerele ctc_carti difera de 20260930h/, `CREATE TRIGGER trg_zz BEFORE INSERT ON public.ctc_carti FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()`],
   ['coloană lipsă', {}, /coloana executie_tronsoane\.cod lipseste/, 'ALTER TABLE public.executie_tronsoane DROP COLUMN cod'],
-  ['coloană cu alt tip', {}, /coloana user_module_access\.access_level lipseste sau are alt tip/, 'ALTER TABLE public.user_module_access ALTER COLUMN access_level TYPE integer USING 0'],
+  ['coloană cu alt tip', {}, /coloana user_module_access\.access_level lipseste sau are alt tip/, 'ALTER TABLE public.user_module_access DROP CONSTRAINT user_module_access_level_chk; ALTER TABLE public.user_module_access ALTER COLUMN access_level TYPE integer USING 0'],
 ]) {
   const b = await bazaNoua()
   if (pregatire) await b.exec(pregatire)

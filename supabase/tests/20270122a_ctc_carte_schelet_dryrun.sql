@@ -1,7 +1,7 @@
 -- DRY 20270122a_ctc_carte_schelet: se ruleaza DUPA 20270122a, intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
 -- (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite (scripts/pglite/test_ctc_carte_schelet_local.mjs). Nimic nu ramane scris.
--- Conturi si proiecte SINTETICE (fara date reale): u_ed = modulul ctc editor, u_vw = modulul ctc viewer, u_ni = niciun modul, u_cx = modulul 'ctcx'
---   (nu e ctc). Fiecare pas ruleaza ca rolul authenticated cu JWT-ul contului (ambele surse: request.jwt.claim.sub si request.jwt.claims),
+-- Conturi si proiecte SINTETICE (fara date reale): u_ed = modulul ctc editor, u_vw = modulul ctc viewer, u_ni = niciun modul, u_cx = modulul sintetic
+--   'ctcx' (nume asemanator, nu e ctc; inregistrat in app_modules doar in tranzactie) + modulul real 'executie'. Fiecare pas ruleaza ca rolul authenticated cu JWT-ul contului (ambele surse: request.jwt.claim.sub si request.jwt.claims),
 --   verificat la fiecare pas: auth.uid(), current_user, rol fara BYPASSRLS. Cartile DRY se creeaza ca postgres (fixtura), pe proiecte DRY.
 --   t_drept    viewer / editor vad profilul (60 pozitii transgaz v1), u_ni / u_cx / u_fl (doar steagul vechi) vad 0 randuri si 0 in view si primesc 42501
 --              la RPC; u_fl vede totusi cartea in ctc_carti; anon = 42501 la SELECT; paritatea fn_ctc_drept(false) = fn_ctc_autorizatii_drept() (20261222b);
@@ -16,7 +16,11 @@
 --   t_pccvi    randuri salvate (extras / confirmat); confirmarea cu randuri extrase = 23514; dupa confirmare stare 'confirmat'; schimbarea unui rand ->
 --              'schimbat'; reconfirmare -> 'confirmat'; separatorul mutat intre campuri / piesa scoasa = 'schimbat' (amprenta structurata); carte fara
 --              randuri = 'lipsa'; u_ni nu vede randurile; DELETE = 23514; confirmarea fara cont logat = 42501, mutata pe alta carte = 23514.
--- FIXTURI: pe clona, daca profiles / user_module_access / executie_proiecte / executie_tronsoane / ctc_carti cer alte coloane NOT NULL, se completeaza doar aici.
+-- FIXTURI: coloanele si constrangerile sunt cele ale PRODUCTIEI (dumpul schemei clonei), nu ale scheletului PGlite: user_module_access.module → app_modules(key),
+--   access_level in (admin, editor, viewer), profiles.id → auth.users, profiles.role explicit (implicitul 'manager' pica CHECK-ul), executie_proiecte.cod_intern
+--   NOT NULL UNIQUE, executie_tronsoane UNIQUE (proiect_id, cod). Proba de clona 01.12.2026 a picat pe FK-ul modulului ('ctcx' neinregistrat); scheletul
+--   PGlite 20270122a are acum aceleasi constrangeri (comparate exact cu lista scrisa de mana), iar proba locala ruleaza si fixtura veche (trebuie sa pice).
+--   Daca pe clona apare alta constrangere, se completeaza doar blocul FIXTURI + scheletul + lista.
 BEGIN;
 SET LOCAL search_path = public, pg_temp;
 DO $fix$
@@ -29,28 +33,32 @@ BEGIN
   IF to_regprocedure('public.fn_ctc_config_noua(bigint, bigint, jsonb, text)') IS NULL OR to_regclass('public.ctc_profil_pozitii') IS NULL THEN
     RAISE EXCEPTION 't_drept FAIL: migrarea 20270122a nu e aplicata (RPC-urile / tabelele lipsesc)';
   END IF;
+  -- modulele: user_module_access.module → app_modules(key) (FK pe productie, user_module_access_module_fk). 'ctc' si 'executie' exista pe productie
+  -- (ON CONFLICT = nimic scris); 'ctcx' e un modul SINTETIC cu nume asemanator lui ctc, inregistrat in app_modules doar in aceasta tranzactie (ROLLBACK),
+  -- ca FK-ul sa fie respectat, nu ocolit: u_cx are 'ctcx' (prinde un predicat pe prefix, LIKE 'ctc%') SI modulul real 'executie' (un modul strain real);
+  -- niciunul nu da dreptul CTC
+  INSERT INTO public.app_modules (key, parent_key, name, is_active, show_on_homepage) VALUES ('ctc', NULL, 'CTC', true, true), ('executie', NULL, 'Executie', true, true),
+    ('ctcx', NULL, 'DRY S0 modul strain', true, false)
+    ON CONFLICT (key) DO NOTHING;
   -- u_fl = DOAR steagul vechi can_access_ctc (fara modul): vede cartile din 20260930h, dar nu scheletul (declarat in migrare)
   FOR u, m, n IN SELECT * FROM (VALUES ('f0000000-0000-4000-8000-0000000121a1'::uuid, 'ctc', 'editor'), ('f0000000-0000-4000-8000-0000000121a2'::uuid, 'ctc', 'viewer'),
                                        ('f0000000-0000-4000-8000-0000000121a3'::uuid, NULL, NULL), ('f0000000-0000-4000-8000-0000000121a4'::uuid, 'ctcx', 'admin'),
                                        ('f0000000-0000-4000-8000-0000000121a5'::uuid, NULL, NULL)) v LOOP
-    IF to_regclass('auth.users') IS NOT NULL THEN
-      EXECUTE 'INSERT INTO auth.users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING' USING u;
-    END IF;
+    -- productia: profiles.id → auth.users(id); profiles.role NOT NULL cu implicitul 'manager', care NU trece profiles_role_chk → rolul se da explicit
+    INSERT INTO auth.users (id) VALUES (u) ON CONFLICT (id) DO NOTHING;
     -- conturile cu modul primesc și steagul vechi can_access_ctc (20260930h): un responsabil CTC real le are pe amândouă, iar view-ul
     -- (security_invoker peste ctc_carti) dă rânduri doar cu steagul; fără el, verificările pe view ar fi NULL (vacue) — vezi t_pccvi
-    EXECUTE format('INSERT INTO public.profiles (id, is_owner%s%s) VALUES ($1, false%s%s) ON CONFLICT (id) DO NOTHING',
-      CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'role' AND NOT attisdropped) THEN ', role' ELSE '' END,
-      CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'can_access_ctc' AND NOT attisdropped) THEN ', can_access_ctc' ELSE '' END,
-      CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'role' AND NOT attisdropped) THEN ', ''teren''' ELSE '' END,
-      CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'can_access_ctc' AND NOT attisdropped) THEN CASE WHEN m = 'ctc' OR u = 'f0000000-0000-4000-8000-0000000121a5'::uuid THEN ', true' ELSE ', false' END ELSE '' END)
-      USING u;
+    INSERT INTO public.profiles (id, is_owner, role, can_access_ctc) VALUES (u, false, 'teren', coalesce(m, '') = 'ctc' OR u ='f0000000-0000-4000-8000-0000000121a5'::uuid)
+      ON CONFLICT (id) DO NOTHING;
     IF m IS NOT NULL THEN
       INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES (u, m, n);
     END IF;
   END LOOP;
-  INSERT INTO public.executie_proiecte (nume) VALUES ('DRY S0 PROIECT UNU') RETURNING id INTO v_p1;
-  INSERT INTO public.executie_proiecte (nume) VALUES ('DRY S0 PROIECT DOI') RETURNING id INTO v_p2;
-  INSERT INTO public.executie_proiecte (nume) VALUES ('DRY S0 PROIECT TREI (fara carte)') RETURNING id INTO v_p3;
+  INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('f0000000-0000-4000-8000-0000000121a4'::uuid, 'executie', 'admin');
+  -- productia: executie_proiecte.cod_intern NOT NULL UNIQUE (fara implicit), nume NOT NULL
+  INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-S0A-P1', 'DRY S0 PROIECT UNU') RETURNING id INTO v_p1;
+  INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-S0A-P2', 'DRY S0 PROIECT DOI') RETURNING id INTO v_p2;
+  INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-S0A-P3', 'DRY S0 PROIECT TREI (fara carte)') RETURNING id INTO v_p3;
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v_p1, 'DRY-T1') RETURNING id INTO v_t1;
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v_p1, 'DRY-T2') RETURNING id INTO v_t2;
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v_p2, 'DRY-T9') RETURNING id INTO v_t3;

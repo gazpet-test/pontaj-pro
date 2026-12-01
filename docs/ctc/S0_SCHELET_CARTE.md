@@ -201,6 +201,11 @@ Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
   (`supabase/tests/20270122a_ctc_carte_schelet_dryrun.sql`, 4 blocuri) + paritatea dreptului pe 8 conturi; manifestul L15 = lista revizuită
   `supabase/tests/20270122a_ctc_carte_schelet.l15.obiecte.tsv`; refuzurile migrării și ale revenirii; apply → revenire → re-apply; mutanți
   comportamentali (prinși de dry-run), structurali (prinși de postcondiții), pe gărzi (același scenariu, alt rezultat).
+* Fixtura dry-run-ului scrie doar ce acceptă schema PRODUCȚIEI (proba de clonă din 01.12.2026 a picat pe `user_module_access_module_fk`: modulul
+  sintetic `ctcx` nu era în `app_modules`): modulele străine sunt `ctcx` (înregistrat în `app_modules` doar în tranzacția dry-run-ului, ROLLBACK) și
+  modulul real `executie`; rolul profilului explicit (implicitul `'manager'` nu trece `profiles_role_chk`); `cod_intern` pe proiecte (NOT NULL UNIQUE).
+  Scheletul PGlite are pe tabelele fixturii EXACT constrângerile și NOT NULL-urile producției (listă scrisă de mână din dumpul schemei clonei, comparată în
+  secțiunea 2b a probei); fixtura veche pică acolo pe același FK ca pe clonă, iar fiecare reparație scoasă pe rând pică pe constrângerea ei.
 * `supabase/tests/20270122a_ctc_carte_schelet_concurenta.sh` (două sesiuni psql reale, barieră `pg_blocking_pids`, cluster dispensabil): două configurații
   simultane (v2, o singură activă), configurație identică (23505), cod de unitate dublu (23505), confirmare după editare (amprenta cuprinde editarea → `confirmat`),
   editare după confirmare (`schimbat`), mutarea proiectului cărții cu unitate comisă (23514 prin trigger-ul de pe `ctc_carti`).
