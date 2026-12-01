@@ -40,12 +40,14 @@ export function tronsonNrDinCod(cod) {
   return m ? Number(m[1]) : null
 }
 
-/** Cheia ERP a serverului („T12S126”, „T10S1#SA” cu serie — 20270124a; coloana `cheie` din sud_*) → cheia din izoNdt („12|126|”, „10|1|#SA”); altceva → null. */
+/** Cheia ERP a serverului („T12S126”, „T10S1#SA” cu serie — 20270124a; „T10S1#SW@TD14” cu traversare — 20270125a; coloana `cheie` din sud_*)
+ *  → cheia din izoNdt („12|126|”, „10|1|#SA”, „10|1|#SW@TD14”); altceva → null. */
 export function cheieDinServer(c) {
-  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S[AWR])?[A-Z0-9/]*)$/) : null
+  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S[AWR])?(?:@TD[1-9][0-9]{0,2})?[A-Z0-9/]*)$/) : null
   return m ? cheieSudura({ tronson: Number(m[1]), nr: Number(m[2]), sufix: m[3] }) : null
 }
-/** „12|126|A” → „T12S126A” (forma afișată pe LOT 1); cu serie „10|1|#SA” → „T10 SA1” (afisareCodSudura: doar pentru om, nu cheie). */
+/** „12|126|A” → „T12S126A” (forma afișată pe LOT 1); cu serie „10|1|#SA” → „T10 SA1”, cu traversare „10|1|#SW@TD14” → „T10 TD14 SW1”
+ *  (afisareCodSudura: doar pentru om, nu cheie). */
 export function codDinCheie(k) {
   return afisareCodSudura(k)
 }
@@ -730,7 +732,10 @@ export function valideazaEliminare({ cod, motiv, inlocuitaDe }, tronsonCod) {
   else if (n.stare !== 'ok') erori.cod = `Codul nu e o sudură a tronsonului (${n.motiv}).`
   else if (n.refacuta) erori.cod = 'Codul sudurii eliminate se scrie fără „R” (refacerea e aceeași sudură).'
   if (txt(motiv).length < 3) erori.motiv = 'Motivul e obligatoriu (cel puțin 3 caractere).'
-  const noi = String(inlocuitaDe ?? '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
+  // lista se desparte la „,” „;” și rând nou; o bucată care e întreagă un cod valid rămâne UN cod (v3.1: „TR10 TD14 SW1BIS” se scrie cu spații),
+  // altfel se desparte și la spații (lista veche „T10S1 T10S2”) — o bucată greșită apare în erori, nu dispare
+  const noi = String(inlocuitaDe ?? '').split(/[,;\r\n]+/).map(s => s.trim()).filter(Boolean)
+    .flatMap(b => (normalizeazaRandBuletin(b, tNr).stare === 'ok' ? [b] : b.split(/\s+/))).filter(Boolean)
   const rele = noi.filter(x => normalizeazaRandBuletin(x, tNr).stare !== 'ok')
   if (rele.length) erori.inlocuitaDe = `Coduri invalide: ${rele.join(', ')}.`
   return { ok: !Object.keys(erori).length, erori, valori: { cod: n.cod, motiv: txt(motiv), inlocuitaDe: noi } }

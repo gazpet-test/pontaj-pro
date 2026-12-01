@@ -57,3 +57,7 @@ supabase/migrations/20270124a_izometrie_cod_sudura_v3.sql text eol=lf
 supabase/revenire/20270124a_izometrie_cod_sudura_v3_ROLLBACK.sql text eol=lf
 supabase/tests/20270124a_* text eol=lf
 scripts/pglite/test_izometrie_cod_sudura_v3_local.mjs text eol=lf
+supabase/migrations/20270125a_izometrie_cod_sudura_v31.sql text eol=lf
+supabase/revenire/20270125a_izometrie_cod_sudura_v31_ROLLBACK.sql text eol=lf
+supabase/tests/20270125a_* text eol=lf
+scripts/pglite/test_izometrie_cod_sudura_v31_local.mjs text eol=lf

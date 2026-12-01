@@ -91,6 +91,13 @@ Decizia proprietarului (01.12.2026, Lot 1) și forma cheii (varianta D): detalii
 Extractorul v1.3.0: numărătorul independent și ancora din textul liber recunosc și seriile (`T1SA77`, `T10 SA 6`, `T7SSR20`), „TD…” și o serie
 necunoscută — un cod în plus (comentariu, atribut, text liber) duce pagina la `ai_necesar`. Forma „RR” (`T10SA1RR`) = `remediere_ambigua`.
 
+## 3e. Traversarea de drum „TD” — normalizatorul v3.1, migrarea 20270125a
+
+Răspunsul CTC (01.12.2026): `TD` = traversare de drum; `TR10 TD14 SW1…SW10` sunt alte suduri decât `TR10 SW1…SW10` de pe traseu. Traversarea intră în
+sufix după serie: `TR10 TD14 SW1` → cheia `T10S1#SW@TD14`, localizare `TD14`; afișare „T10 TD14 SW1”. TD fără număr / cu număr ciudat = refuz cu motiv
+(`td_fara_numar` / `td_numar` / `td_format`). Detaliile: `docs/izometrie/COD_SUDURA_V31.md`. Extractorul v1.4.0: „TR10 TD14 SW1” e UN cod pentru
+numărător, ancoră și celula de cod (și fără prefixul „GAZPET”).
+
 ## 4. Rularea extractorului
 
 ```

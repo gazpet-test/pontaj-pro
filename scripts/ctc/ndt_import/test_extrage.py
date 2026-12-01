@@ -859,9 +859,17 @@ class TestCoduriV3InNumarator(unittest.TestCase):
         self.assertEqual(extrage.numara_coduri(text), len(randuri))
         p = self.pagina(text)
         self.assertEqual(p['stare'], 'local_sigur', p['motive'])
-        # un rând „TD…” e citit ca rând (nu sărit) și refuzat explicit
-        r = extrage.citeste_anexa(anexa_mt('1', '01.10.2025', [('TD1SW5', 'Accepted', '01.10.2025', '')]), 1)
-        self.assertEqual([x['eroare'] for x in r['randuri']], ['cod_prefix_td_neclar'])
+        # v3.1 (20270125a): traversarea de drum e citită (cheia ei ≠ cheia sudurii de pe traseu); formele TD fără număr / cu număr ciudat sunt
+        # citite ca rânduri (nu sărite) și refuzate explicit
+        r = extrage.citeste_anexa(anexa_mt('1', '01.10.2025', [('GAZPET TR1 TD14 SW1', 'Accepted', '01.10.2025', ''), ('GAZPET TR1 SW1', 'Accepted', '01.10.2025', ''),
+                                                               ('TD1SW5', 'Accepted', '01.10.2025', ''), ('GAZPET TR1 TD SW2', 'Accepted', '01.10.2025', ''),
+                                                               ('GAZPET TR1 TD0 SW3', 'Accepted', '01.10.2025', '')]), 1)
+        self.assertEqual([(x.get('eroare'), x['_n'].get('cheie')) for x in r['randuri']],
+                         [(None, 'T1S1#SW@TD14'), (None, 'T1S1#SW'), (None, 'T1S5#SW@TD1'), ('cod_td_fara_numar', None), ('cod_td_numar', None)])
+        # „TR1 TD14 SW1” fără prefix: celula începe cu un cod, iar numărătorul îl vede o dată (nu „TR1” + „TD14 SW1”)
+        text = anexa_mt('1', '01.10.2025', [('TR1 TD14 SW1', 'Accepted', '01.10.2025', ''), ('TR1 SW1', 'Accepted', '01.10.2025', '')])
+        self.assertEqual(extrage.numara_coduri(text), 2)
+        self.assertEqual(self.pagina(text)['stare'], 'local_sigur')
 
     def test_familia_numaratorului_acopera_tot_ce_accepta_normalizatorul(self):
         # „aceeași regulă” (L19): orice cod COMPLET acceptat de normalizatorul v3 (tabelul comun SQL / JS / Python + un set generat) e văzut
@@ -872,6 +880,11 @@ class TestCoduriV3InNumarator(unittest.TestCase):
         prefixe, tronsoane, sep = ('', 'GAZPET ', 'GAZPET INSTAL '), ('T10', 'TR10', 'T 10', 'T-10', 'T7'), ('', ' ', '-', ' - ')
         serii, nr, rest = ('S', 'SA', 'SW', 'SR', 'SSA', 'SSR', 'S SA', 'S-SW'), ('1', '20', '191', '00191'), ('', 'A', '/A1', 'BIS', 'NOU', 'R', 'R2', 'AR3', 'BISR2', '#SA', '#SR')
         coduri += [p + t + s1 + s + s2 + n + r for p in prefixe for t in tronsoane for s1 in sep for s in serii for s2 in sep for n in nr for r in rest]
+        # v3.1: traversarea de drum între tronson și sudură („TR10 TD14 SW1”) și în cheia canonică („T10S1#SW@TD14A”)
+        coduri += [p + t + s1 + td + s1 + s + n + r for p in prefixe for t in ('T10', 'TR10', 'T 10') for s1 in sep for td in ('TD14', 'TD 1', 'TD-014')
+                   for s in ('S', 'SW', 'SSR') for n in ('1', '20') for r in ('', 'A', 'BIS', 'R2', '#SA', '@TD14')]
+        coduri += [t + n + m + r for t in ('T10S', 'TR10 S', 'GAZPET TR10 S') for n in ('1', '191') for m in ('@TD14', '#SW@TD14', '#SA@TD1')
+                   for r in ('', 'A', '/A1', 'BIS', 'NOUR2', 'R')]
         vazute = 0
         for c in coduri:
             if normalizeaza_cod(c, None)['stare'] != 'ok':
@@ -881,8 +894,9 @@ class TestCoduriV3InNumarator(unittest.TestCase):
             self.assertIsNotNone(extrage.RE_ANCORA_AFARA.search(c), c)
             self.assertIsNotNone(extrage.RE_COD.match(c.strip()), c)
         self.assertGreater(vazute, 3000)
-        # și codurile refuzate care arată a cod (necunoscute / ambigue) sunt ancore: nu dispar tăcut
-        for c in ('TD10SW5', 'TD 10 SW 5', 'T10SX1', 'T10 S A1', 'T10SA1#SA', 'T10S1 #SA', 'T10SA1RR', 'T3S191/BIS', 'T12S88?1'):
+        # și codurile refuzate care arată a cod (necunoscute / ambigue) sunt ancore: nu dispar tăcut (v3.1: TD fără număr / ciudat, „@” ambiguu)
+        for c in ('TR10 TD SW1', 'TR10 TD0 SW1', 'TR10 TD1234 SW1', 'TR10 TD14.5 SW1', 'TR10 TD14 SW1RR', 'T10S1#SW@', 'T10S1@TD0',
+                  'T10SX1', 'T10 S A1', 'T10SA1#SA', 'T10S1 #SA', 'T10SA1RR', 'T3S191/BIS', 'T12S88?1'):
             self.assertNotEqual(normalizeaza_cod(c, 10)['stare'], 'ok', c)
             self.assertEqual(len(extrage.RE_COD_LIBER.findall(c)), 1, c)
             self.assertIsNotNone(extrage.RE_ANCORA_AFARA.search(c), c)
