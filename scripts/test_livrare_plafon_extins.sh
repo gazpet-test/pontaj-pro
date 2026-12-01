@@ -173,13 +173,52 @@ CAZURI
     || { echo "ag_zi_relatii: setul reunit difera: $(printf '%s' "$r" | tr '\n' ' ')" >&2; exit 1; }   # fara dom_x (domeniu), fn_x, t_x; zi_b o data
   r="$(ag_zi_relatii "$Z/m.sql" - 2>&1)" && [ "$r" = $'public.zi_a\npublic.zi_b\nstorage.objects' ] || { echo "ag_zi_relatii doar din artefact: $r" >&2; exit 1; }
   r="$(ag_zi_relatii "$Z/m.sql" "" "" 2>&1)" && [ "$r" = $'public.zi_a\npublic.zi_b\nstorage.objects' ] || { echo "ag_zi_relatii cu manifest gol ca argument: $r" >&2; exit 1; }
-  for l in 'LOCK TABLE public.a, public.b IN ACCESS EXCLUSIVE MODE NOWAIT;' 'LOCK TABLE public.a IN ACCESS EXCLUSIVE MODE;' 'LOCK TABLE a IN ACCESS EXCLUSIVE MODE NOWAIT;' \
-           'LOCK TABLE public."A" IN ACCESS EXCLUSIVE MODE NOWAIT;' 'LOCK TABLE public.a IN ACCESS EXCLUSIVE MODE NOWAIT; -- x' 'LOCK TABLE public.a;'; do
+  # r2 (Jakarinos r1 P1-1): orice forma a cuvantului LOCK in textul activ, alta decat cea acceptata, e refuzata - si cand e ascunsa dupa un literal
+  # care contine -- sau /*, intr-un E'...' cu \', dupa un corp $d$ cu apostrof, pe doua linii, cu litere mici, fara TABLE, dupa BEGIN
+  for l in 'LOCK TABLE public.a IN ACCESS EXCLUSIVE MODE;' 'LOCK TABLE a IN ACCESS EXCLUSIVE MODE NOWAIT;' 'LOCK TABLE public."A" IN ACCESS EXCLUSIVE MODE NOWAIT;' \
+           'LOCK TABLE public.a;' 'lock table public.b in access exclusive mode nowait;' 'BEGIN LOCK TABLE public.b IN SHARE MODE NOWAIT;' 'LOCK public.b IN SHARE MODE NOWAIT;' \
+           "SELECT 'a--b'; LOCK public.b IN SHARE MODE NOWAIT;" "SELECT '/*'; LOCK public.b IN SHARE MODE NOWAIT;" "SELECT E'it\\'s'; lock public.b IN SHARE MODE NOWAIT;" \
+           'LOCK TABLE public.a IN SHARE MODE NOWAIT; SELECT 1;' $'LOCK\n  TABLE public.b IN SHARE MODE NOWAIT;' \
+           $'PERFORM $d$it\'s$d$;\n  LOCK public.b IN SHARE MODE NOWAIT;\n  PERFORM 1; -- it\'s'; do
     # (si o linie valida, ca refuzul sa vina din forma nerecunoscuta, nu din setul gol)
     printf 'DO $p$ BEGIN\n  LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n  %s\nEND $p$;\n' "$l" >"$Z/rau.sql"
     rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
     [ "$rc" = 3 ] && [[ "$m" == *"forma nerecunoscuta"* ]] && [[ "$m" != *"setul de verificat e gol"* ]] || { echo "ag_zi_relatii pe '$l': cod $rc '$m' (asteptat 3, forma nerecunoscuta)" >&2; exit 1; }
   done
+  # SQL dinamic cu LOCK intr-un literal => refuz (relatia nu se vede in text)
+  for l in "EXECUTE 'LOCK TABLE public.b IN SHARE MODE';" "EXECUTE format('LOCK %I IN SHARE MODE', v_t);" "EXECUTE 'LOCK ' || v_t || ' IN SHARE MODE';" \
+           "EXECUTE 'lock only public.b';" "EXECUTE \$q\$LOCK TABLE \$q\$ || v_t;"; do
+    printf 'DO $p$ BEGIN\n  LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n  %s\nEND $p$;\n' "$l" >"$Z/rau.sql"
+    rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+    [ "$rc" = 3 ] && { [[ "$m" == *"SQL dinamic"* ]] || [[ "$m" == *"forma nerecunoscuta"* ]]; } || { echo "ag_zi_relatii pe SQL dinamic '$l': cod $rc '$m' (asteptat 3)" >&2; exit 1; }
+  done
+  for l in "EXECUTE 'LOCK TABLE public.b IN SHARE MODE';" "EXECUTE format('LOCK %I IN SHARE MODE', v_t);" "EXECUTE 'LOCK ' || v_t || ' IN SHARE MODE';"; do
+    printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\nDO $p$ BEGIN %s END $p$;\n' "$l" >"$Z/rau.sql"
+    rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+    [ "$rc" = 3 ] && [[ "$m" == *"SQL dinamic"* ]] || { echo "ag_zi_relatii pe SQL dinamic '$l': cod $rc '$m' (asteptat 3, SQL dinamic)" >&2; exit 1; }
+  done
+  # fisier terminat in interiorul unui comentariu / literal / corp / identificator => refuz (lexarea nesigura)
+  for l in '/* neinchis' 'DO $x$ BEGIN' "SELECT 'neinchis" 'SELECT "neinchis'; do
+    printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n%s\n' "$l" >"$Z/rau.sql"
+    rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+    [ "$rc" = 3 ] && [[ "$m" == *"se termina in interiorul"* ]] || { echo "ag_zi_relatii pe final neinchis '$l': cod $rc '$m' (asteptat 3)" >&2; exit 1; }
+  done
+  # acceptate (fara refuz in plus): cuvantul in comentarii / mesaje / identificatori, lista cu virgula si ONLY, comentariul dupa (scos de lexer)
+  cat >"$Z/bun.sql" <<'SQLBUN'
+-- lock-ul se ia mai jos; LOCK TABLE public.nu_conteaza IN SHARE MODE;
+/* LOCK TABLE public.nici_asta
+   /* imbricat: lock */ tot comentariu LOCK */
+SET lock_timeout = '1s';
+DO $p$ BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(1);   -- lock consultativ
+  RAISE NOTICE 'lock-ul pe % s-a luat', 'x';
+  PERFORM 1 AS "lock";
+  LOCK TABLE public.zi_m1, ONLY public.zi_m2 IN ACCESS EXCLUSIVE MODE NOWAIT;   -- r4: lock pe doua tabele
+	LOCK TABLE ONLY storage.zi_m3 IN SHARE MODE NOWAIT ;
+END $p$;
+SELECT E'it\'s lock-ul', 'a''b';
+SQLBUN
+  r="$(ag_zi_relatii "$Z/bun.sql" - 2>&1)" && [ "$r" = $'public.zi_m1\npublic.zi_m2\nstorage.zi_m3' ] || { echo "ag_zi_relatii pe formele acceptate: $r" >&2; exit 1; }
   printf 'relatie\trelatie public."Odd Name"\tcreat\t%s\n' "$(printf a%.0s {1..32})" >"$Z/citat.tsv"
   rc=0; m="$(ag_zi_relatii "$Z/m.sql" "$Z/citat.tsv" 2>&1)" || rc=$?
   [ "$rc" = 3 ] && [[ "$m" == *"identificator nerecunoscut"* ]] || { echo "ag_zi_relatii pe eticheta citata: cod $rc '$m'" >&2; exit 1; }
@@ -197,13 +236,14 @@ CAZURI
   for x in "DO \$zi_cu_acord\$" "v_ref pg_catalog.text := '01.12.2026 Razvan (chat)';" "v_sec pg_catalog.int4 := 7;" "ARRAY['public.zi_a', 'storage.objects']::pg_catalog.text[]" \
            "ZI_FARA_DREPT_STATS" "ZI_SESIUNI_ACTIVE" "ZI_TRANZACTII_VECHI" "FROM pg_catalog.pg_locks l" "FROM pg_catalog.pg_stat_activity a" \
            "l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid()" "a.backend_type OPERATOR(pg_catalog.=) 'client backend'" \
-           "ARRAY['pg_catalog', 'pg_toast', 'information_schema']" "RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok" "Livrare 20990101a_proba:"; do
+           "ARRAY['pg_catalog', 'information_schema']" "RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok" "Livrare 20990101a_proba:"; do
     [[ "$s" == *"$x"* ]] || { echo "ag_zi_sql: lipseste $x" >&2; exit 1; }
   done
   ! printf '%s' "$s" | grep -q '\\' || { echo "ag_zi_sql: backslash" >&2; exit 1; }
   ! LC_ALL=C printf '%s' "$s" | grep -q '[^ -~]' || { echo "ag_zi_sql: caractere non-ASCII" >&2; exit 1; }
-  [ "$(printf '%s' "$s" | grep -c 'pg_catalog.pg_locks')" = 2 ] && [ "$(printf '%s' "$s" | grep -c 'pg_catalog.pg_stat_activity')" = 1 ] \
-    || { echo "ag_zi_sql: pg_locks trebuie sa apara de 2 ori, pg_stat_activity o data (inlocuirea din proba PGlite)" >&2; exit 1; }
+  [ "$(printf '%s' "$s" | grep -c 'pg_catalog.pg_locks')" = 3 ] && [ "$(printf '%s' "$s" | grep -c 'pg_catalog.pg_stat_activity')" = 1 ] \
+    || { echo "ag_zi_sql: pg_locks trebuie sa apara de 3 ori (r2: setul + profilul cititorului de cataloage), pg_stat_activity o data (inlocuirea din proba PGlite)" >&2; exit 1; }
+  [[ "$s" == *"pg_catalog.pg_inherits i JOIN d ON i.inhparent"* ]] || { echo "ag_zi_sql: descendentii (pg_inherits) lipsesc" >&2; exit 1; }
   ! printf 'public.zi_a\n' | ag_zi_sql 20990101a_proba 'Razvan' 5 >/dev/null 2>&1 || { echo "ag_zi_sql cu referinta invalida trebuie refuzat" >&2; exit 1; }
   ! printf 'public.zi_a\n' | ag_zi_sql 20990101a_proba '01.12.2026 Razvan' 31 >/dev/null 2>&1 || { echo "ag_zi_sql cu pragul 31 trebuie refuzat" >&2; exit 1; }
   ! printf 'public.Zi\n' | ag_zi_sql 20990101a_proba '01.12.2026 Razvan' 5 >/dev/null 2>&1 || { echo "ag_zi_sql cu relatie invalida trebuie refuzat" >&2; exit 1; }
@@ -212,7 +252,7 @@ CAZURI
 )
 
 verifica "$LIB" || fail 'biblioteca reala nu trece verificarile'
-echo "PLX_LIB: constante (5000 / 15000, 21:00:00-06:00:00 Europe/Bucharest), ag_plafon_ok, $(grep -c . <<<"$MOMENTE") momente fixe (iarna / vara / trecerile 2026 + 2027), granitele ferestrei, acum ($(bash -c '. "$1"; ag_ora_bucuresti' _ "$LIB")), textul serverului; runda 20: garda cu acordul de zi (12 cazuri), ag_zi_acord_ok, ag_zi_vechi_ok, ag_zi_relatii (artefact + manifest + explicite, 6 forme LOCK refuzate, eticheta citata, set gol), ag_zi_sql"
+echo "PLX_LIB: constante (5000 / 15000, 21:00:00-06:00:00 Europe/Bucharest), ag_plafon_ok, $(grep -c . <<<"$MOMENTE") momente fixe (iarna / vara / trecerile 2026 + 2027), granitele ferestrei, acum ($(bash -c '. "$1"; ag_ora_bucuresti' _ "$LIB")), textul serverului; runda 20: garda cu acordul de zi (12 cazuri), ag_zi_acord_ok, ag_zi_vechi_ok, ag_zi_relatii (artefact + manifest + explicite; r2: lexer SQL - 13 forme LOCK refuzate, 8 SQL dinamic, 4 finaluri neinchise, formele acceptate cu lista / ONLY / comentarii; eticheta citata, set gol), ag_zi_sql"
 
 # mutantii: pe o copie, fiecare inlocuire exact o data (separatorul campurilor e „~”: textele contin „|” si „||”)
 n=0
@@ -247,6 +287,12 @@ LOCK TABLE nerecunoscut sarit tacit (runda 20)~return 3   # M_ZI_LOCK_FORMA~cont
 setul gol acceptat (runda 20)~return 3; }   # M_ZI_GOL~true; }   # M_ZI_GOL
 familiile manifestului ignorate (runda 20)~*) continue ;;   # M_ZI_MAN_FAMILII~*) ;;   # M_ZI_MAN_FAMILII
 pragul tranzactiilor vechi fara plafon (runda 20)~return 2; }   # M_ZI_VECHI~true; }   # M_ZI_VECHI
+lexerul nu mai semnaleaza cuvantul LOCK (r2)~/[^a-z0-9_$]lock[^a-z0-9_$]/) printf~/[^a-z0-9_$]lock[^a-z0-9_$]/ && 0) printf
+literalele nu mai sunt lexate (-- / /* din literal ascund LOCK, r2)~if (ch == SQ) {   # M_ZI_LEX_LIT~if (0) {   # M_ZI_LEX_LIT
+eticheta de inchidere doar in starea cod (corp $d$ cu apostrof, r2)~if (hit) {~if (hit && st == "c") {
+SQL dinamic nesemnalat (r2)~if (tolower(lit)~if (0 && tolower(lit)
+SQL dinamic semnalat dar acceptat (r2)~return 3 ;;   # M_ZI_LIT~;;   # M_ZI_LIT
+final neinchis acceptat (r2)~return 3 ;;   # M_ZI_LEX_FINAL~;;   # M_ZI_LEX_FINAL
 EOF
 echo "PLX_MUTANTI: $n mutanti pe biblioteca, toti prinsi"
 echo 'PASS test_livrare_plafon_extins'

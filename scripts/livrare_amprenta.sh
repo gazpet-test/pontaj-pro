@@ -134,46 +134,106 @@ ag_plafon_garda() {
 }
 # ag_zi_relatii <copie artefact> <manifest|-> [<relatii explicite, separate cu virgula>] - setul de relatii pe care migrarea le blocheaza puternic,
 # una pe linie (stdout), sortat, fara dubluri; fail-closed la orice forma nerecunoscuta (refuz 3 cu motivul pe stderr). Trei surse, reunite:
-#   (A) instructiunile LOCK TABLE din artefact (sablonul blocului de lock, docs/LIVRARE_L15_V2.md §9): EXACT „LOCK TABLE [ONLY] <schema>.<nume> IN
-#       <MOD> MODE NOWAIT;” pe o linie (fara comentariu dupa). Detectarea (r2, verdictul Jakarinos r1 P1-1) e pe CUVANTUL „lock”, indiferent de
-#       majuscule, dupa scoaterea comentariilor (-- si /* */) si a literalelor '...' din linie: orice linie care contine cuvantul si nu e EXACT
-#       forma acceptata (lock table cu litere mici, LOCK fara TABLE, doua tabele, fara NOWAIT, fara schema, identificator citat, instructiune pe
-#       mai multe linii, comentariu dupa) = refuz 3 (nu ghicim ce blocheaza). „lock” ca parte a unui identificator (lock_timeout,
-#       pg_advisory_xact_lock, gazpet.lock_puternic_la, BUGET_LOCK) nu e cuvant intreg si nu conteaza; in comentarii / literale e scos inainte.
-#       Un literal '...' neinchis pe linie lasa restul liniei neacoperit (poate da un refuz in plus, niciodata un lock sarit).
-#       Descendentii (partitii / mostenire) ai unei relatii din set se adauga PE SERVER (ag_zi_sql): LOCK TABLE fara ONLY ii blocheaza si pe ei
-#       (r2, P1-2), iar DDL-ul pe parinte la fel;
+#   (A) instructiunile LOCK TABLE din artefact (sablonul blocului de lock, docs/LIVRARE_L15_V2.md §9): EXACT „LOCK TABLE [ONLY] <schema>.<nume>
+#       [, [ONLY] <schema>.<nume> ...] IN <MOD> MODE NOWAIT;” pe o linie (r2: lista cu virgula si comentariul dupa, scos de lexer, sunt acceptate -
+#       asa arata blocurile de lock din migrarile reale). Detectarea (r2, verdictul Jakarinos r1 P1-1) e pe CUVANTUL „lock”, indiferent de
+#       majuscule, in textul ACTIV al artefactului, dat de un lexer SQL (ag_zi_lex, de la stanga la dreapta, pe tot fisierul): comentariile -- si
+#       /* */ (imbricate), literalele '...' (cu '' si, la E'...', cu backslash), identificatorii "..." nu sunt text activ; corpurile $tag$...$tag$
+#       SUNT text activ (functiile / DO-urile pot fi executate de migrare), lexate la randul lor, iar eticheta de inchidere le termina din orice stare
+#       interioara (ca la PostgreSQL). Orice linie al carei text activ contine cuvantul si care nu e EXACT forma acceptata (lock table cu litere
+#       mici, LOCK fara TABLE, BEGIN LOCK ..., fara NOWAIT, fara schema, identificator citat, instructiune pe mai multe linii, alta instructiune
+#       pe aceeasi linie) = refuz 3 (nu ghicim ce blocheaza). „lock” ca parte a unui identificator (lock_timeout, pg_advisory_xact_lock, BUGET_LOCK)
+#       nu e cuvant intreg si nu conteaza. SQL DINAMIC: un literal (inclusiv in corpuri) cu „lock” urmat de table / only / % / ghilimele /
+#       schema.nume, sau terminat in „lock” (concatenare) = refuz 3 (M_ZI_LIT); mesajele obisnuite („lock-ul ...”) trec. Un comentariu / literal /
+#       corp neinchis la sfarsitul fisierului = refuz 3 (M_ZI_LEX_FINAL). Ce nu se vede in text (numele tabelei intr-o variabila) ramane in
+#       sarcina lui --zi-relatii (limita declarata, docs/LIVRARE_L15_V2.md §9). Descendentii (partitii / mostenire) ai unei relatii din set se
+#       adauga PE SERVER (ag_zi_sql): LOCK TABLE fara ONLY ii blocheaza si pe ei (r2, P1-2), iar DDL-ul pe parinte la fel;
 #   (B) relatiile numite in manifest (obiectele create / schimbate / sterse: DDL-ul pe ele ia lock-uri puternice): familiile relatie, coloana,
 #       constrangere tabel, trigger, regula, politica - identificatorul <schema>.<nume> simplu (litere mici / cifre / _); o eticheta a acestor familii cu
 #       identificator citat (ghilimele) = refuz (dati relatia explicit); familiile fara relatie (functie, tip, rol, ...) nu intra;
 #   (C) relatiile date explicit de operator (--zi-relatii), <schema>.<nume> simplu, separate cu virgula (ex. tabelele referite de cheile straine).
 # Setul gol = refuz (nimic de verificat inseamna, de obicei, o derivare gresita: dati --zi-relatii sau livrati in fereastra).
+# ag_zi_lex <artefact (stdin)> - lexerul SQL al lui ag_zi_relatii (r2, P1-1); tipareste, cu TAB intre campuri: „C nr linie” pentru fiecare linie al
+# carei text ACTIV (in afara comentariilor, literalelor '...', identificatorilor "...") contine cuvantul lock; „S nr linie” pentru un literal inchis
+# pe linia nr care arata a SQL dinamic cu LOCK; „E nr stare” daca fisierul se termina in interiorul unui comentariu / literal / identificator / corp.
+# Corpurile $tag$...$tag$ se lexeaza ca text activ; eticheta de inchidere (a oricarui corp deschis) le termina din orice stare interioara.
+# Fara apostrof / ghilimele / backslash in program (vin din sprintf), ca textul sa stea intre apostrofuri in bash.
+ag_zi_lex() {
+  LC_ALL=C awk '
+  function lit_gata() { if (tolower(lit) ~ LITRE) printf "S\t%d\t-\t%s\n", NR, line; lit = "" }   # M_ZI_LIT_RE
+  BEGIN { SQ = sprintf("%c", 39); DQ = sprintf("%c", 34); BS = sprintf("%c", 92); CR = sprintf("%c", 13); TAB = sprintf("%c", 9); ID = "[A-Za-z0-9_$]"
+          LITRE = "(^|[^a-z0-9_$])lock([[:space:]]+(table|only)([^a-z0-9_$]|$)|[[:space:]]*$|[[:space:]]+(%|" DQ "|[a-z_][a-z0-9_$]*[.]))"
+          st = "c"; ad = 0; nd = 0; lit = ""; esc = 0 }
+  {
+    line = $0; if (substr(line, length(line)) == CR) line = substr(line, 1, length(line) - 1)
+    n = length(line); i = 1; act = ""
+    if (st == "l") st = "c"
+    if (st == "s") lit = lit " "
+    while (i <= n) {
+      ch = substr(line, i, 1)
+      if (nd > 0 && ch == "$") {
+        hit = 0
+        for (k = 1; k <= nd; k++) if (substr(line, i, length(tag[k])) == tag[k]) { hit = k; break }
+        if (hit) { if (st == "s") lit_gata(); i += length(tag[hit]); nd = hit - 1; st = "c"; ad = 0; act = act " "; continue }   # M_ZI_LEX_CORP
+      }
+      if (st == "c") {
+        two = substr(line, i, 2)
+        if (two == "--") { st = "l"; i += 2; continue }   # pana la capatul liniei (dar o eticheta de inchidere tot termina corpul)
+        if (two == "/*") { st = "b"; ad = 1; i += 2; act = act " "; continue }
+        if (ch == SQ) {   # M_ZI_LEX_LIT
+          p1 = substr(line, i - 1, 1); esc = ((p1 == "E" || p1 == "e") && substr(line, i - 2, 1) !~ ID)
+          st = "s"; lit = ""; i++; act = act " "; continue
+        }
+        if (ch == DQ) { st = "i"; i++; act = act " "; continue }
+        if (ch == "$" && substr(line, i - 1, 1) !~ ID && match(substr(line, i + 1), /^([A-Za-z_][A-Za-z0-9_]*)?[$]/)) {
+          tag[++nd] = "$" substr(line, i + 1, RLENGTH); i += 1 + RLENGTH; act = act " "; continue
+        }
+        act = act (ch == TAB ? " " : ch); i++; continue
+      }
+      if (st == "b") {
+        two = substr(line, i, 2)
+        if (two == "/*") { ad++; i += 2; continue }
+        if (two == "*/") { ad--; i += 2; if (ad == 0) { st = "c"; act = act " " } continue }
+        i++; continue
+      }
+      if (st == "s") {
+        if (esc && ch == BS) { lit = lit substr(line, i, 2); i += 2; continue }
+        if (ch == SQ) { if (substr(line, i + 1, 1) == SQ) { lit = lit SQ; i += 2; continue } lit_gata(); st = "c"; i++; act = act " "; continue }
+        lit = lit ch; i++; continue
+      }
+      if (st == "l") { i++; continue }
+      if (st == "i") { if (ch == DQ) { if (substr(line, i + 1, 1) == DQ) { i += 2; continue } st = "c"; act = act " " } i++; continue }
+    }
+    if (tolower(" " act " ") ~ /[^a-z0-9_$]lock[^a-z0-9_$]/) printf "C\t%d\t%s\t%s\n", NR, act, line   # M_ZI_LOCK_CUVANT
+  }
+  END {
+    if (nd > 0) printf "E\t%d\tcorp intre etichete dolar (%s)\t-\n", NR, tag[1]
+    else if (st == "b") printf "E\t%d\tcomentariu bloc\t-\n", NR
+    else if (st == "s") printf "E\t%d\tliteral\t-\n", NR
+    else if (st == "i") printf "E\t%d\tidentificator citat\t-\n", NR
+  }'
+}
 ag_zi_relatii() {
   local copie="$1" man="${2:-}" expl="${3:-}" l rel re_id='[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*' re_lock set="" n=0
   local sp='[[:space:]]' mod='(ACCESS[[:space:]]+EXCLUSIVE|EXCLUSIVE|SHARE[[:space:]]+ROW[[:space:]]+EXCLUSIVE|SHARE|SHARE[[:space:]]+UPDATE[[:space:]]+EXCLUSIVE|ROW[[:space:]]+EXCLUSIVE|ROW[[:space:]]+SHARE|ACCESS[[:space:]]+SHARE)'
-  re_lock="^$sp*LOCK$sp+TABLE$sp+(ONLY$sp+)?($re_id)$sp+IN$sp+$mod$sp+MODE$sp+NOWAIT;$sp*\$"
+  # forma acceptata, pe textul ACTIV al liniei (comentariile scoase de lexer): una sau mai multe relatii simple, separate cu virgula, fiecare cu ONLY optional
+  re_lock="^$sp*LOCK$sp+TABLE$sp+((ONLY$sp+)?$re_id($sp*,$sp*(ONLY$sp+)?$re_id)*)$sp+IN$sp+$mod$sp+MODE$sp+NOWAIT$sp*;$sp*\$"
   [ -f "$copie" ] || { echo "ag_zi_relatii: artefactul lipseste: $copie" >&2; return 3; }
-  local curat bloc=0 a b
-  while IFS= read -r l || [ -n "$l" ]; do
-    l="${l%$'\r'}"
-    # textul „activ” al liniei: fara comentarii (-- pana la capat; /* ... */ si peste linii) si fara literale '...'
-    curat="$l"
-    if [ "$bloc" = 1 ]; then
-      if [[ "$curat" == *'*/'* ]]; then curat="${curat#*\*/}"; bloc=0; else continue; fi
-    fi
-    while [[ "$curat" == *'/*'* ]]; do
-      a="${curat%%/\**}"; b="${curat#*/\*}"
-      if [[ "$b" == *'*/'* ]]; then curat="$a ${b#*\*/}"; else curat="$a"; bloc=1; fi
-    done
-    curat="${curat%%--*}"
-    while [[ "$curat" =~ ^([^\']*)\'[^\']*\'(.*)$ ]]; do curat="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"; done
-    [[ " $curat " =~ [^A-Za-z0-9_][Ll][Oo][Cc][Kk][^A-Za-z0-9_] ]] || continue   # M_ZI_LOCK_CUVANT
-    if [[ "$l" =~ $re_lock ]]; then
-      set="$set${BASH_REMATCH[2]}"$'\n'
-    else
-      echo "ag_zi_relatii: instructiune cu LOCK in forma nerecunoscuta (asteptat EXACT „LOCK TABLE [ONLY] schema.nume IN <MOD> MODE NOWAIT;” pe o linie, cu majuscule, fara comentariu dupa): $l" >&2; return 3   # M_ZI_LOCK_FORMA
-    fi
-  done <"$copie"
+  local lex fel nr act lista
+  lex="$(ag_zi_lex <"$copie")" || { echo "ag_zi_relatii: lexerul SQL a esuat pe $copie" >&2; return 3; }
+  while IFS=$'\t' read -r fel nr act l; do
+    [ -n "$fel" ] || continue
+    case "$fel" in
+      C) if [[ "$act" =~ $re_lock ]]; then
+           lista="${BASH_REMATCH[1]}"
+           for rel in ${lista//,/ }; do [ "$rel" = ONLY ] || set="$set$rel"$'\n'; done
+         else
+           echo "ag_zi_relatii: instructiune cu LOCK in forma nerecunoscuta, linia $nr (asteptat EXACT „LOCK TABLE [ONLY] schema.a[, [ONLY] schema.b ...] IN <MOD> MODE NOWAIT;” pe o linie, cu majuscule): $l" >&2; return 3   # M_ZI_LOCK_FORMA
+         fi ;;
+      S) echo "ag_zi_relatii: LOCK in SQL dinamic (literal), linia $nr - relatia nu se poate stabili din text; livrati in fereastra: $l" >&2; return 3 ;;   # M_ZI_LIT
+      *) echo "ag_zi_relatii: artefactul se termina in interiorul unui $act (comentariu / literal / corp neinchis) - lexarea nu e sigura" >&2; return 3 ;;   # M_ZI_LEX_FINAL
+    esac
+  done <<<"$lex"
   if [ -n "$man" ] && [ "$man" != - ]; then
     [ -f "$man" ] || { echo "ag_zi_relatii: manifestul lipseste: $man" >&2; return 3; }
     while IFS= read -r l || [ -n "$l" ]; do
@@ -210,8 +270,10 @@ ag_zi_relatii() {
 #      in baza curenta;
 #   3. ZI_TRANZACTII_VECHI: orice tranzactie a altui client backend din baza curenta, mai veche de <secunde>, cu O SINGURA exceptie, verificata
 #      explicit pe lock-urile ei (r2, P1-3; nu pe application_name): „cititorul de cataloage” = tranzactia care tine CEL PUTIN un lock de relatie
-#      si ale carei lock-uri sunt TOATE fie virtualxid-ul propriu, fie AccessShareLock pe relatii din pg_catalog / pg_toast / information_schema
-#      (observatorul doar-citire al lock-urilor, cerut de procedura: citeste pg_locks / pg_stat_activity intr-un DO lung). Orice alt lock al unei
+#      si ale carei lock-uri sunt TOATE fie virtualxid-ul propriu, fie AccessShareLock TINUT pe relatii din pg_catalog / information_schema
+#      (NU pg_toast: tabelele toast ale relatiilor aplicatiei stau acolo si ALTER TABLE le blocheaza), din baza curenta sau partajate (pg_database / pg_authid, citite de vederea pg_stat_activity, au database = 0) -
+#      observatorul doar-citire al lock-urilor, cerut de procedura (citeste pg_locks / pg_stat_activity intr-un DO lung): AccessShareLock pe
+#      cataloage e compatibil cu orice lock al migrarii pe relatiile aplicatiei si cu DDL-ul (RowExclusiveLock pe cataloage). Orice alt lock al unei
 #      tranzactii vechi - advisory, transactionid / tuple (scrieri), orice relatie a aplicatiei, orice alt mod pe cataloage - sau nicio relatie
 #      (BEGIN lasat deschis) = refuz: nu se presupune ca „nu poate bloca” decat ce se vede ca nu poate;
 #   4. NOTICE ZI_CU_ACORD <referinta> | ora serverului (Europe/Bucharest) | verificare: ok (relatiile verificate / descendentii / inexistente, pragul).
@@ -270,8 +332,8 @@ BEGIN
                                WHERE k.pid OPERATOR(pg_catalog.=) a.pid
                                  AND NOT (k.locktype OPERATOR(pg_catalog.=) 'virtualxid'
                                           OR (k.locktype OPERATOR(pg_catalog.=) 'relation' AND k.mode OPERATOR(pg_catalog.=) 'AccessShareLock' AND k.granted
-                                              AND k.database OPERATOR(pg_catalog.=) v_db
-                                              AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) ANY (ARRAY['pg_catalog', 'pg_toast', 'information_schema']::pg_catalog.text[])))));
+                                              AND (k.database OPERATOR(pg_catalog.=) v_db OR k.database OPERATOR(pg_catalog.=) 0::pg_catalog.oid)
+                                              AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) ANY (ARRAY['pg_catalog', 'information_schema']::pg_catalog.text[])))));
   IF v_nr OPERATOR(pg_catalog.>) 0 THEN
     RAISE EXCEPTION 'Livrare $NUME: ZI_TRANZACTII_VECHI: % tranzactii ale altor sesiuni mai vechi de % s (%) - singura exceptie e cititorul de cataloage (doar AccessShareLock pe pg_catalog); refuz inaintea lock-urilor puternice, nimic comis', v_nr, v_sec, v_lista; END IF;
   RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok (relatii verificate: %; descendenti inclusi: %; inexistente, create de migrare: %; nicio alta sesiune pe ele, nicio tranzactie straina mai veche de % s in afara cititorilor de cataloage)',

@@ -549,7 +549,12 @@ describe('runnerul — runda 20 (01.12.2026, varianta C): plafonul extins ZIUA, 
     expect(LIB.match(/^AG_ZI_TRANZACTIE_VECHE_S=(\d+)/m)[1]).toBe('5')
     expect(LIB.match(/^AG_ZI_TRANZACTIE_VECHE_MAX_S=(\d+)$/m)[1]).toBe('30')
     for (const f of ['ag_zi_acord_ok() {', 'ag_zi_vechi_ok() {', 'ag_zi_relatii() {', 'ag_zi_sql() {']) expect(LIB).toContain(f)
-    for (const m of ['# M_ZI_DATA', '# M_ZI_VECHI', '# M_ZI_FARA_EXTINS', '# M_ZI_LOCK_FORMA', '# M_ZI_MAN_FAMILII', '# M_ZI_GOL']) expect(LIB).toContain(m)
+    for (const m of ['# M_ZI_DATA', '# M_ZI_VECHI', '# M_ZI_FARA_EXTINS', '# M_ZI_LOCK_FORMA', '# M_ZI_MAN_FAMILII', '# M_ZI_GOL',
+      '# M_ZI_LOCK_CUVANT', '# M_ZI_LEX_LIT', '# M_ZI_LIT', '# M_ZI_LEX_FINAL']) expect(LIB).toContain(m)
+    // r2 (P1-1): setul din artefact vine din lexerul SQL (textul activ), nu dintr-un filtru pe inceputul liniei
+    expect(LIB).toContain('ag_zi_lex() {')
+    expect(LIB).toContain('lex="$(ag_zi_lex <"$copie")"')
+    expect(LIB).not.toContain('[[ "$l" =~ ^[[:space:]]*LOCK[[:space:]]+TABLE ]] || continue')
     // forma referintei: lista de caractere fara ghilimele / apostrof / backslash / $, data + o litera
     expect(LIB).toContain('[[ "${1:-}" =~ ^[A-Za-z0-9\\ ._,:/()+-]{8,120}$ ]]')
     expect(LIB).toContain('[[ "$1" =~ [0-9]{2}\\.[0-9]{2}\\.[0-9]{4} ]] || [[ "$1" =~ [0-9]{4}-[0-9]{2}-[0-9]{2} ]]')
@@ -572,13 +577,21 @@ describe('runnerul — runda 20 (01.12.2026, varianta C): plafonul extins ZIUA, 
     expect(s).toContain('ZI_SESIUNI_ACTIVE')
     expect(s).toContain("a.backend_type OPERATOR(pg_catalog.=) 'client backend' AND a.xact_start IS NOT NULL")
     expect(s).toContain('a.xact_start OPERATOR(pg_catalog.<) (pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) pg_catalog.make_interval(secs => v_sec))')
-    expect(s).toContain("ALL (ARRAY['pg_catalog', 'pg_toast', 'information_schema']::pg_catalog.text[])")
+    // r2 (P1-3): exceptia = DOAR profilul cititorului de cataloage (virtualxid / AccessShareLock tinut pe cataloage, si cele partajate)
+    expect(s).toContain("OPERATOR(pg_catalog.=) ANY (ARRAY['pg_catalog', 'information_schema']::pg_catalog.text[])")
+    expect(s).not.toContain("'pg_toast'")   // toast-urile relatiilor aplicatiei NU intra in exceptie
+    expect(s).toContain("NOT (k.locktype OPERATOR(pg_catalog.=) 'virtualxid'")
+    expect(s).toContain("k.mode OPERATOR(pg_catalog.=) 'AccessShareLock' AND k.granted")
+    expect(s).toContain('k.database OPERATOR(pg_catalog.=) 0::pg_catalog.oid')
+    expect(s).not.toContain("OPERATOR(pg_catalog.<>) ALL (ARRAY['pg_catalog'")
+    // r2 (P1-2): descendentii relatiilor din set, recursiv
+    expect(s).toContain('UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN d ON i.inhparent OPERATOR(pg_catalog.=) d.oid')
     expect(s).toContain('ZI_TRANZACTII_VECHI')
     expect(s).toContain("RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok")
     const sql = s.slice(s.indexOf('cat <<SQL'), s.indexOf('\nSQL\n'))
     expect(/[^\x09\x0a\x20-\x7e]/.test(sql), 'ASCII').toBe(false)
     expect(sql.replace(/\\\$/g, '')).not.toContain('\\')
-    expect((sql.match(/pg_catalog\.pg_locks/g) || []).length).toBe(2)
+    expect((sql.match(/pg_catalog\.pg_locks/g) || []).length).toBe(3)
     expect((sql.match(/pg_catalog\.pg_stat_activity/g) || []).length).toBe(1)
   })
   it('runnerul: optiunile noi, combinatiile refuzate, garda cu referinta, 1b in locul lui 1a, setul din copie + manifest + --zi-relatii, anuntul', () => {
@@ -597,11 +610,14 @@ describe('runnerul — runda 20 (01.12.2026, varianta C): plafonul extins ZIUA, 
     // calea fara optiune: linia psql veche si garda ferestrei neschimbate (paritatea cu main: scripts/test_livrare_l15_paritate.sh)
     expect((cod(RUN).match(/ag_plafon_garda /g) || []).length).toBe(1)
   })
-  it('generatorul de manifest: aceleasi optiuni, garda cu referinta, transmise runnerului, pasul de zi construit din copie + manifestul dat + --zi-relatii', () => {
+  it('generatorul de manifest: aceleasi optiuni, garda cu referinta, NEtransmise runnerului intern (r2, P2), pasul de zi construit din copie + manifestul dat + --zi-relatii', () => {
     expect(MAN).toContain('--zi-cu-acord-owner) [ -z "$ZI_ACORD" ] || refuz 2 "optiunea --zi-cu-acord-owner se da o singura data"; ZI_ACORD="$2" ;;')
     expect(MAN).toContain('[ -n "$ZI_ACORD" ] || [ -z "$ZI_RELATII$ZI_VECHI" ] || refuz 2')
     expect(MAN).not.toContain('refuz 2 "--zi-cu-acord-owner se foloseste DOAR cu --plafon-extins"')   // o singura definitie: garda bibliotecii
-    expect(MAN).toContain('[ -z "$ZI_ACORD" ] || PL+=(--zi-cu-acord-owner "$ZI_ACORD")')
+    // r2 (P2): runnerul intern (--genereaza-in) n-are manifestul => nu primeste optiunile de zi (altfel refuza setul venit doar din manifest)
+    expect(cod(MAN)).not.toContain('PL+=(--zi-cu-acord-owner')
+    expect(cod(MAN)).not.toContain('PL+=(--zi-relatii')
+    expect(cod(MAN)).not.toContain('PL+=(--zi-tranzactie-veche-s')
     expect(MAN).toContain('ZI_REL="$(ag_zi_relatii "$COPIE" "${CMP:--}" "$ZI_RELATII")" || refuz 3')
     expect(MAN).toContain("grep -E 'ERROR|FATAL|AMPRENTA_GLOBALA|PLAFON_|MESAJ_UNIC|ZI_'")
     expect(MAN).toContain('PLAFON_EXTINS|ZI_CU_ACORD|LOCK_TINUT')

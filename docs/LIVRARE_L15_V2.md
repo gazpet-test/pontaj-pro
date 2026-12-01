@@ -839,30 +839,51 @@ cu opțiunea livrarea are **o singură formă**, la orice oră (și noaptea tot 
 **Verificarea de zi (pe server, pe ceasul lui, fail-closed, `DO $zi_cu_acord$`):**
 0. rolul livrării trebuie să vadă sesiunile altora: `pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')` sau superuser — altfel
    `pg_stat_activity` ascunde `xact_start` pentru alții și verificarea ar fi oarbă ⇒ **`ZI_FARA_DREPT_STATS`**, refuz (nu „trece pentru că nu vede”);
-1. **relațiile pe care migrarea le blochează** (setul, mai jos): cele care există se verifică; cele inexistente sunt create de migrare (nu pot avea
-   lock-uri) și se tipăresc separat;
+1. **relațiile pe care migrarea le blochează** (setul, mai jos): cele care există se verifică, **împreună cu toți descendenții lor**
+   (`pg_inherits`, recursiv: partiții și moștenire — `LOCK TABLE` fără `ONLY` și DDL-ul pe părinte îi blochează și pe ei; r2, verdictul
+   Jakarinos r1 P1-2; NOTICE-ul spune câți descendenți s-au adăugat); cele inexistente sunt create de migrare (nu pot avea lock-uri) și se
+   tipăresc separat;
 2. **`ZI_SESIUNI_ACTIVE`**: orice lock de relație (`pg_locks`, **ținut SAU așteptat**, orice mod, orice stare a sesiunii — `active`, `idle in
    transaction`, autovacuum, oricine) al **altui** `pid`, pe o relație din set, în baza curentă ⇒ refuz, cu lista `pid relație mod ținut/așteptat`;
 3. **`ZI_TRANZACTII_VECHI`**: orice tranzacție a altui `client backend` din baza curentă, mai veche de **N secunde** (implicit
-   `AG_ZI_TRANZACTIE_VECHE_S` = 5; `--zi-tranzactie-veche-s 1..30`, validat de bibliotecă), care **ține sau așteaptă un lock pe o relație din afara
-   cataloagelor** (`pg_catalog`, `pg_toast`, `information_schema`) ⇒ refuz, cu `pid stare vârstă (application_name)`. De ce „cu lock pe o relație a
-   aplicației” și nu „orice tranzacție veche”: o tranzacție care ține doar cataloage nu poate opri lock-urile puternice ale migrării (și, dacă ar cere
-   mai târziu o relație a aplicației, ar aștepta exact ca o sesiune nouă, pe care nicio verificare punctuală n-o poate exclude) — iar **observatorul
-   doar-citire al lock-urilor** (secțiunea 7, obligatoriu la orice rulare pe producție) este exact o asemenea tranzacție lungă pe `pg_locks` /
-   `pg_stat_activity`: regula brută l-ar fi refuzat de fiecare dată;
+   `AG_ZI_TRANZACTIE_VECHE_S` = 5; `--zi-tranzactie-veche-s 1..30`, validat de bibliotecă) ⇒ refuz, cu `pid stare vârstă (application_name)` —
+   cu **o singură excepție, verificată pe lock-urile ei** (r2, verdictul Jakarinos r1 P1-3; nu după `application_name`): **cititorul de
+   cataloage** = tranzacția care ține cel puțin un lock de relație și ale cărei lock-uri sunt TOATE fie `virtualxid`-ul propriu, fie
+   `AccessShareLock` **ținut** pe relații din `pg_catalog` / `information_schema` (din baza curentă sau partajate — `pg_database` /
+   `pg_authid`, citite de vederea `pg_stat_activity`, au `database = 0`; **nu** `pg_toast`: acolo stau și tabelele toast ale relațiilor
+   aplicației, pe care `ALTER TABLE` le blochează). Orice alt lock al unei tranzacții vechi — `advisory` (o funcție a
+   migrării l-ar putea cere și ar aștepta ținând tabelele), `transactionid` / `tuple` (a scris), o relație a aplicației, alt mod pe cataloage, un
+   lock așteptat — sau niciun lock de relație (`BEGIN` lăsat deschis) ⇒ refuz. De ce există excepția: **observatorul doar-citire al lock-urilor**
+   (secțiunea 7, obligatoriu la orice rulare pe producție) este exact o asemenea tranzacție lungă (un `DO` care citește `pg_locks` /
+   `pg_stat_activity`); `AccessShareLock` pe cataloage e compatibil cu orice lock al migrării pe relațiile aplicației și cu DDL-ul
+   (`RowExclusiveLock` pe cataloage), deci nu o poate opri. Varianta preferată de Jakarinos — observatorul cu interogări scurte în autocommit și
+   nicio excepție — cere schimbarea scriptului observatorului (în afara repo-ului): notă pentru chat, mai jos;
 4. **urma**: `NOTICE ZI_CU_ACORD <referința> | ora serverului in Europe/Bucharest AAAA-LL-ZZ HH:MM:SS | verificare: ok (relatii verificate: …;
    inexistente, create de migrare: …; …)` în jurnalul psql al livrării, plus linia runnerului `→ ZI_CU_ACORD (<referința>): … relațiile: …`. Istoricul
    (`supabase_migrations.schema_migrations`: `version`, `name`, `statements`) **nu are coloană** pentru referință și runnerul nu-i adaugă una (schema
    platformei); referința rămâne în jurnalul livrării (fișierul `aplica_<etichetă>.log` al scriptului de producție) — coordonatorul o consemnează.
 
 **Setul de relații (`ag_zi_relatii`, fail-closed, tipărit de runner / generator — face parte din jurnal):** reuniunea, sortată, fără dubluri, a
-(A) instrucțiunilor `LOCK TABLE [ONLY] schema.nume IN <MOD> MODE NOWAIT;` din artefact (șablonul blocului de lock al migrărilor L15; orice altă
-formă — două tabele pe o linie, fără `NOWAIT`, fără schemă, identificator citat, comentariu după — e refuzată, nu ghicită); (B) relațiilor numite în
+(A) instrucțiunilor `LOCK TABLE [ONLY] schema.a[, [ONLY] schema.b …] IN <MOD> MODE NOWAIT;` din artefact (șablonul blocului de lock al
+migrărilor L15; o linie, lista cu virgulă și comentariul de după sunt acceptate — așa arată blocurile reale). **Detectarea (r2, verdictul
+Jakarinos r1 P1-1)** e pe CUVÂNTUL `lock`, indiferent de majuscule, în **textul activ** dat de un lexer SQL (`ag_zi_lex`, pe tot fișierul, de la
+stânga la dreapta): comentariile `--` și `/* */` (imbricate), literalele `'…'` (cu `''` și, la `E'…'`, cu backslash) și identificatorii `"…"` nu
+sunt text activ; corpurile `$tag$…$tag$` SUNT (funcțiile / `DO`-urile pot fi executate de migrare) și eticheta de închidere le termină din orice
+stare interioară, ca la PostgreSQL. Orice linie al cărei text activ conține cuvântul și nu e EXACT forma acceptată — `lock table` cu litere mici,
+`LOCK` fără `TABLE`, `BEGIN LOCK …`, fără `NOWAIT`, fără schemă, identificator citat, instrucțiune pe mai multe linii, altă instrucțiune pe aceeași
+linie, un `LOCK` ascuns după un literal care conține `--` / `/*` — e refuzată (3), nu ghicită. **SQL dinamic**: un literal cu `lock` urmat de
+`table` / `only` / `%` / ghilimele / `schema.nume`, sau terminat în `lock` (concatenare), e refuzat (3); mesajele obișnuite („lock-ul …”) trec.
+Un fișier terminat în interiorul unui comentariu / literal / corp e refuzat (3). Consecința: și un `LOCK` fără `NOWAIT` din corpul unei funcții
+create de migrare refuză ziua (lexerul nu deosebește un corp executat de unul doar creat) — se livrează în fereastră. Pe migrările din repo
+(informativ, 01.12.2026, 356 de fișiere): 34 trec cu set nevid, 279 fără `LOCK` (set din manifest / `--zi-relatii`), 41 refuzate pe formă (de
+regulă `LOCK` fără `NOWAIT`, în funcții sau migrări mai vechi decât șablonul), 2 pe SQL dinamic; (B) relațiilor numite în
 manifest (obiectele create / schimbate / șterse: familiile `relatie`, `coloana`, `constrangere tabel`, `trigger`, `regula`, `politica`; `functie`,
 `tip`, `rol`… nu au relație; o etichetă cu identificator citat e refuzată — se dă relația explicit); (C) `--zi-relatii schema.a,schema.b` (opțional,
 de ex. tabelele referite de cheile străine). **Setul gol = refuz 3** („nimic de verificat” e de obicei o derivare greșită: se dă `--zi-relatii` sau
 se livrează în fereastră). În proba `--compara-cu` manifestul e cel dat, deci setul probei = setul livrării; la generarea pe clonă (`--iesire`)
-manifestul nu există încă (setul = A + C).
+manifestul nu există încă (setul = A + C). Generatorul construiește pasul de zi el însuși și **nu transmite opțiunile de zi runnerului intern**
+(`--genereaza-in`, care n-are manifestul și ar refuza un set venit doar din manifest — r2, verdictul Jakarinos r1 P2; proba: `--compara-cu` pe o
+migrare fără `LOCK TABLE`, fără `--zi-relatii` ⇒ psql cu setul din manifest).
 
 **Limite declarate.** (1) Verificarea e **punctuală**: între ea și lock-urile puternice trec lock-ul consultativ, `1_pre` și pasul „înainte” al
 amprentei (~1,5 s pe producție); o sesiune care începe în acest interval nu e văzută de ea — o prinde, ca până acum, `LOCK … NOWAIT` + bugetul de
@@ -870,7 +891,9 @@ lock al migrării (`BUGET_LOCK`, nimic comis). (2) Lock-urile **implicite** ale 
 nu sunt în set decât dacă apar în manifest / `LOCK TABLE` / `--zi-relatii` — inventarul din `l15_aplicare_concurenta.sh` (secțiunea I) rămâne
 sursa pentru `--zi-relatii`. (3) `pg_stat_activity.state` poate fi `NULL` pentru un backend în curs de conectare; verificarea nu depinde de `state`
 (lock-urile vin din `pg_locks`, vârsta din `xact_start`). (4) Un operator care ocolește runnerul nu e oprit (gardă de PROTOCOL). (5) Rolul de livrare
-de pe producție (`postgres`) vede sesiunile altora; pe o țintă unde nu le vede, verificarea refuză (fail-closed), nu trece.
+de pe producție (`postgres`) vede sesiunile altora; pe o țintă unde nu le vede, verificarea refuză (fail-closed), nu trece. (6) Lexerul vede doar
+textul: un `LOCK` construit din variabile fără cuvântul în literal (ex. `EXECUTE v_sql`, cu `v_sql` venit din altă funcție) nu e văzut — relația
+se dă cu `--zi-relatii` (procedural, ca la (2)).
 
 **Cum se cheamă din scripturile de producție ale coordonatorului** (`C:\Users\Gazpet-Ai\claude-tasks\prod_generic.sh`, derivat din
 `pr1b_clona/prod_20270116a.sh`; scripturile NU sunt în repo — notă pentru chat):
@@ -881,20 +904,29 @@ de pe producție (`postgres`) vede sesiunile altora; pe o țintă unde nu le ved
   **data zilei** (ora serverului, Europe/Bucharest), iar dovada probei (`dovada_proba_*.stare`) cere **aceeași zi** + aceeași referință a acordului
   (`acord=<C_ZI_ACORD>` în dovadă, verificată la `aplica`), pe lângă același commit / sha256 / manifest / țintă / GLOBAL;
 - `timpi()` adaugă `ZI_` la expresia `grep` (ca NOTICE-ul `ZI_CU_ACORD` și refuzurile `ZI_*` să apară în rezumat); observatorul lock-urilor
-  (`l15_observator_lock.sql`) se pornește ca până acum — pasul de zi nu-l refuză (ține doar cataloage);
+  (`l15_observator_lock.sql`) se pornește ca până acum — pasul de zi nu-l refuză cât timp profilul lui de lock-uri e cel al cititorului de
+  cataloage (doar `AccessShareLock` pe cataloage + `virtualxid`); dacă observatorul ar lua un lock consultativ sau ar scrie, e refuzat (corect).
+  **Recomandare (r2, Jakarinos r1 P1-3):** observatorul să citească prin interogări scurte, în autocommit (ex. o buclă de `SELECT`-uri separate,
+  nu un `DO` lung) — atunci nu mai e tranzacție veche și excepția din pasul de zi poate fi scoasă într-o rundă ulterioară;
 - restul procedurii din secțiunea 7 („Livrarea cu plafonul extins”) rămâne: observator pornit înainte, oprire manuală peste 15 s, jurnal complet.
 
 **Probe (secțiunea 11):** `scripts/test_livrare_plafon_extins.sh` (biblioteca: garda cu al patrulea argument pe 12 cazuri cu ceas fals, `ag_zi_acord_ok`,
-`ag_zi_vechi_ok`, `ag_zi_relatii` pe artefact + manifest + explicite cu 6 forme `LOCK TABLE` refuzate, `ag_zi_sql`; 6 mutanți noi, 17 în total),
-`scripts/pglite/test_plafon_extins_local.mjs` secțiunea 5 (pasul de zi pe PGlite cu `pg_locks` / `pg_stat_activity` înlocuite de tabele false: 13 cazuri
-— lock ținut / așteptat / propriu / altă bază, tranzacție veche cu lock pe relație a aplicației / doar pe cataloage / tânără / altă bază / autovacuum,
-rol fără și cu `pg_read_all_stats` — și 9 mutanți pe text, toți prinși), `scripts/test_livrare_plafon_garda.sh` (runner și generator cu psql fals
-și ceas fals la 12:00: livrare cu pasul de zi, setul și pragul din mesaj, refuzurile fără psql, set gol ⇒ 3; 70 de scenarii pe două ținte, 7 mutanți
-noi pe runner / generator / bibliotecă, 13 în total), secțiunea 7 din `scripts/test_livrare_l15_forma.sh` (verificatorul independent `test_livrare_mesaj_unic.py --zi-acord`: acceptă mesajul
+`ag_zi_vechi_ok`, `ag_zi_relatii` pe artefact + manifest + explicite; r2: lexerul — 13 forme `LOCK` refuzate (litere mici, fără `TABLE`, după
+`BEGIN`, după un literal cu `--` / `/*`, după `E'…\'…'`, pe două linii, după un corp `$d$` cu apostrof …), 8 de SQL dinamic, 4 finaluri neînchise,
+formele acceptate (listă cu virgulă, `ONLY`, comentariu după, cuvântul în comentarii / mesaje / identificatori); `ag_zi_sql`; 12 mutanți ai rundei 20,
+23 în total), `scripts/pglite/test_plafon_extins_local.mjs` secțiunea 5 (pasul de zi pe PGlite cu `pg_locks` / `pg_stat_activity` înlocuite de tabele
+false: 20 de cazuri — lock ținut / așteptat / propriu / altă bază, pe DESCENDENTUL unei relații din set, tranzacție veche cu lock pe relație a
+aplicației / tânără / altă bază / autovacuum, cititorul de cataloage (cu catalog partajat, `database = 0`) ⇒ ok, advisory / doar `virtualxid` /
+cataloage + advisory / `RowExclusiveLock` pe catalog / `AccessShareLock` așteptat / cataloage + `transactionid` ⇒ refuz, rol fără și cu
+`pg_read_all_stats` — și 16 mutanți pe text, toți prinși), `scripts/test_livrare_plafon_garda.sh` (runner și generator cu psql fals
+și ceas fals la 12:00: livrare cu pasul de zi, setul și pragul din mesaj, refuzurile fără psql, set gol ⇒ 3, r2: `--compara-cu` cu set doar din
+manifest ⇒ psql; 71 de scenarii pe două ținte, 8 mutanți noi pe runner / generator / bibliotecă, 14 în total), secțiunea 7 din `scripts/test_livrare_l15_forma.sh` (verificatorul independent `test_livrare_mesaj_unic.py --zi-acord`: acceptă mesajul
 de zi, refuză cu `--fereastra` / fără flag / ambele; mesajul din fereastră refuzat cu `--zi-acord`), testul static `src/amprentaGlobalaL15v2.test.js`;
 **pe clonă, cu două sesiuni** (`supabase/tests/l15_zi_cu_acord_concurenta.sh`, NETESTAT local — coordonatorul): Z0 control cu acord ⇒ `IDENTIC` +
 `ZI_CU_ACORD`; Z1 cititor pe relația migrării ⇒ `ZI_SESIUNI_ACTIVE` înaintea lock-urilor (fără `BUGET_LOCK`), nimic comis; Z2 tranzacție de > 6 s pe
-altă relație a aplicației ⇒ `ZI_TRANZACTII_VECHI`; Z3 aceeași cu pragul 30 ⇒ trece; Z4 fără acord ziua ⇒ `PLAFON_EXTINS_FEREASTRA`.
+altă relație a aplicației ⇒ `ZI_TRANZACTII_VECHI`; Z3 aceeași cu pragul 30 ⇒ trece; Z4 fără acord ziua ⇒ `PLAFON_EXTINS_FEREASTRA`; r2: Z5
+tranzacție de > 6 s care ține doar un lock consultativ ⇒ `ZI_TRANZACTII_VECHI`; Z6 tranzacție de > 6 s care citește doar `pg_locks` /
+`pg_stat_activity` (profilul observatorului) ⇒ trece; Z7 cititor pe un COPIL (`INHERITS`) al relației migrării ⇒ `ZI_SESIUNI_ACTIVE`.
 
 ### Bugetul de lock (runda 16)
 

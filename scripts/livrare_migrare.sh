@@ -434,7 +434,7 @@ elif [ -n "$ZI_ACORD" ]; then
   PAS_1="$DIR/1b_zi_acord.sql"
   ZI_REL="$(ag_zi_relatii "$COPIE" "${AG_COPIE:--}" "$ZI_RELATII")" || refuz 3 "L15 v2: setul de relații pentru verificarea de zi nu se poate stabili (vezi mai sus)"
   printf '%s\n' "$ZI_REL" | ag_zi_sql "$NUME" "$ZI_ACORD" "${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S}" > "$PAS_1" || refuz 3 "L15 v2: generarea verificării de zi a eșuat"
-  echo "→ ZI_CU_ACORD ($ZI_ACORD): pe server, înaintea lock-urilor, nicio altă sesiune pe relațiile: $(printf '%s' "$ZI_REL" | tr '\n' ' ')(LOCK TABLE din artefact$([ -n "$AG_MD5" ] && echo ' + manifest')$([ -n "$ZI_RELATII" ] && echo ' + --zi-relatii')); nicio tranzacție străină > ${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S} s cu lock-uri pe relații ale aplicației"
+  echo "→ ZI_CU_ACORD ($ZI_ACORD): pe server, înaintea lock-urilor, nicio altă sesiune pe relațiile: $(printf '%s' "$ZI_REL" | tr '\n' ' ')(LOCK TABLE din artefact$([ -n "$AG_MD5" ] && echo ' + manifest')$([ -n "$ZI_RELATII" ] && echo ' + --zi-relatii')); nicio tranzacție străină > ${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S} s (în afara cititorilor de cataloage); descendenții relațiilor incluși pe server"
 fi
 # Runda 11: cu plafon, începutul și sfârșitul tranzacției sunt fișiere ale runnerului (psql fără --single-transaction).
 # SESIUNE_0 = prefixul conexiunilor fără plafon (pre-verificare, reconciliere, gate 0e), doar cu opțiunea.

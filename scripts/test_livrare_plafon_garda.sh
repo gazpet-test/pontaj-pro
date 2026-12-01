@@ -22,7 +22,9 @@
 #   refuzuri (2, niciun apel psql): referinta fara data / fara litera / cu apostrof, acordul fara --plafon-extins, --zi-relatii / --zi-tranzactie-veche-s
 #     fara acord, pragul 0 / 31, optiunea de doua ori; set de relatii gol (migrare fara LOCK TABLE, --iesire fara manifest, fara --zi-relatii) => 3;
 #   generatorul: --compara-cu cu acord => psql cu pasul de zi (setul cu relatia din manifest), --iesire cu acord + --zi-relatii => psql cu pasul,
-#     --iesire cu acord fara --zi-relatii pe migrarea fara LOCK TABLE => 3 fara psql; fara acord la 12:00 => 2 ca inainte.
+#     --iesire cu acord fara --zi-relatii pe migrarea fara LOCK TABLE => 3 fara psql; fara acord la 12:00 => 2 ca inainte;
+#     r2 (Jakarinos r1 P2): --compara-cu cu acord pe migrarea FARA LOCK TABLE, fara --zi-relatii => psql, setul doar din manifest (mutant: acordul
+#     transmis iar runnerului intern => refuz 3, prins).
 #   MUTANTI (runda 20): runnerul cheama garda fara referinta (ziua refuzat); runnerul pune fereastra in loc de pasul de zi; generatorul cheama garda
 #     fara referinta; generatorul pune fereastra in loc de pasul de zi; generatorul / runnerul deriva setul fara manifest (relatia din manifest
 #     lipseste din mesaj); biblioteca accepta acordul fara extins.
@@ -218,7 +220,15 @@ CAZURI
       --versiune 20990101000007 --tinta-host 127.0.0.1 --tinta-port 1 --tinta-db garda_test --tinta-sistem "$sis" --user u \
       --plafon-tranzactie-ms "$PLX" --plafon-extins --zi-cu-acord-owner "$ACORD" --iesire "$D/$(basename "$MIG_GOL" .sql).l15.tsv" >"$D/log" 2>&1 || rc=$?
     [ "$rc" = 3 ] && [ ! -e "$D/apeluri" ] && grep -qF 'setul de verificat e gol' "$D/log" || { tail -n 3 "$D/log" >&2; echo "gen --iesire set gol: cod $rc" >&2; exit 1; }
-    # --doar-genereaza cu acord: mesajul cu pasul de zi (acordul transmis runnerului: dosarul g/ are 1b, nu 1a — verificat prin mesaj)
+    # r2 (Jakarinos r1 P2): --compara-cu cu acord pe migrarea FARA LOCK TABLE, fara --zi-relatii => setul vine DOAR din manifest, proba ajunge la psql
+    # (runnerul intern nu primeste optiunile de zi: el n-are manifestul si ar fi refuzat setul gol)
+    n=$((n + 1)); D="$V/$n"; mkdir "$D"; rc=0
+    PATH="$TMP/ceas:$PATH" FALS_ACUM="$ZI" FALS_DIR="$D" FALS_SIS="$sis" PSQL_BIN="$TMP/psql_fals" bash "$R/scripts/livrare_l15_manifest.sh" --migrare "$MIG_GOL" \
+      --versiune 20990101000007 --tinta-host 127.0.0.1 --tinta-port 1 --tinta-db garda_test --tinta-sistem "$sis" --user u \
+      --plafon-tranzactie-ms "$PLX" --plafon-extins --zi-cu-acord-owner "$ACORD" --compara-cu "$MAN" >"$D/log" 2>&1 || rc=$?
+    [ "$rc" = 1 ] && [ -e "$D/apeluri" ] && cu_pas_zi "$D/1_5_mesaj.sql" "ARRAY['public.t_garda_plx']::pg_catalog.text[]" "v_sec pg_catalog.int4 := 5;" \
+      && grep -qF 'diferenta INCOMPLETA' "$D/log" || { tail -n 5 "$D/log" >&2; echo "gen --compara-cu cu acord, set doar din manifest: cod $rc (asteptat 1, psql apelat, setul = public.t_garda_plx)" >&2; exit 1; }
+    # --doar-genereaza cu acord: mesajul cu pasul de zi (construit de generator; runnerul intern nu primeste optiunile de zi)
     ruleaza "$ZI" 40 gen "$sis" --compara-cu "$MAN" --zi-cu-acord-owner "$ACORD" --doar-genereaza "@D@/f" || exit 1
     [ ! -e "$D/apeluri" ] && cu_pas_zi "$D/f/5_mesaj.sql" "ARRAY['public.t_garda_plx', 'public.t_lock_plx']::pg_catalog.text[]" "v_sec pg_catalog.int4 := 5;" \
       || { echo "gen --doar-genereaza cu acord: psql apelat sau mesaj fara pasul de zi" >&2; exit 1; }
@@ -264,6 +274,7 @@ generatorul pune fereastra in loc de pasul de zi (runda 20)~livrare_l15_manifest
 generatorul fara manifest in setul de zi (runda 20)~livrare_l15_manifest.sh~ag_zi_relatii "$COPIE" "${CMP:--}" "$ZI_RELATII"~ag_zi_relatii "$COPIE" - "$ZI_RELATII"
 runnerul fara manifest in setul de zi (runda 20)~livrare_migrare.sh~ag_zi_relatii "$COPIE" "${AG_COPIE:--}" "$ZI_RELATII"~ag_zi_relatii "$COPIE" - "$ZI_RELATII"
 biblioteca accepta acordul fara extins (runda 20)~livrare_amprenta.sh~return 2; }   # M_ZI_FARA_EXTINS~return 0; }   # M_ZI_FARA_EXTINS
+generatorul transmite iar acordul runnerului intern (r2, P2)~livrare_l15_manifest.sh~PL=(); [ -z "$PLAFON_MS" ] || PL=(--plafon-tranzactie-ms "$PLAFON_MS")~PL=(); [ -z "$ZI_ACORD" ] || PL=(--zi-cu-acord-owner "$ZI_ACORD"); [ -z "$PLAFON_MS" ] || PL+=(--plafon-tranzactie-ms "$PLAFON_MS")
 EOF
 echo "PLX_GARDA_MUTANTI: $k mutanti pe runner / generator / biblioteca, toti prinsi"
 echo 'PASS test_livrare_plafon_garda'

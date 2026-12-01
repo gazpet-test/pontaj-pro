@@ -20,6 +20,12 @@
 #   Z3  aceeasi H ca la Z2, dar proba cu --zi-tranzactie-veche-s 30 (H e mai „tanara” decat pragul) => cod 0, IDENTIC: pragul e cel dat.
 #   Z4  fara --zi-cu-acord-owner, in afara ferestrei 21-06 (ora serverului) => cod 2, „PLAFON_EXTINS_FEREASTRA”, niciun backend al probei pe tinta
 #       (refuz local, nimic trimis); in fereastra Z4 e sarit (ar fi o livrare normala, nu e obiectul probei).
+#   r2 (verdictul Jakarinos r1):
+#   Z5  H tine o tranzactie de > 6 s care are DOAR un lock consultativ (pg_advisory_xact_lock, nicio relatie) => cod 1, „ZI_TRANZACTII_VECHI”,
+#       nimic comis (exceptia cititorului de cataloage NU acopera lock-urile consultative).
+#   Z6  H tine o tranzactie de > 6 s care doar CITESTE pg_locks / pg_stat_activity intr-un DO (profilul observatorului) => cod 0, IDENTIC (exceptia).
+#   Z7  H creeaza (autocommit) o tabela TEMPORARA copil (INHERITS) a lui --relatie, apoi tine ACCESS SHARE DOAR pe copil (8 s) => cod 1,
+#       „ZI_SESIUNI_ACTIVE: 1 lock-uri … zi_copil_conc … tinut” (descendentii intra in set), nimic comis; copilul dispare cu sesiunea lui H.
 #   Dupa fiecare scenariu: migrarea tot neaplicata (istoricul fara numele ei), niciun backend al probei ramas.
 # Iesire: 0 = toate OK; 1 = un scenariu a picat; 2 = argumente; 22 = alta tinta; 23 = migrarea pare aplicata.
 set -euo pipefail
@@ -141,6 +147,44 @@ if [ -n "$ALT" ]; then
 else
   echo "SKIP Z2 / Z3 (fara --alta-relatie)"
 fi
+
+# sesiunea H cu un script liber ($1 = fisierul), in fundal, cu application_name pe TOATA sesiunea (curatenia o gaseste)
+tine_script() {
+  "$PSQL" -X -q -At -v ON_ERROR_STOP=1 "${CONN[@]}" -f "$1" >"$TMP/tine.log" 2>&1 &
+  PID_H=$!; PIDS+=("$PID_H")
+}
+# ── Z5: tranzactie veche cu DOAR un lock consultativ => ZI_TRANZACTII_VECHI ──
+printf '%s\n' "\\set ON_ERROR_STOP 1" "SET application_name = '$APP_H';" "BEGIN;" "SELECT pg_advisory_xact_lock(7355608020);" "SELECT pg_sleep(14);" "ROLLBACK;" >"$TMP/z5.sql"
+tine_script "$TMP/z5.sql"; astept_varsta 6
+proba "$TMP/z5.log" --zi-cu-acord-owner "$ACORD"
+c_z5() { [ "$RC_P" = 1 ] && grep -q 'ZI_TRANZACTII_VECHI: 1 tranzactii' "$TMP/z5.log" && ! grep -q 'BUGET_LOCK' "$TMP/z5.log" && curat; }
+verifica "Z5 tranzactie de > 6 s cu doar un lock consultativ: cod $RC_P, ZI_TRANZACTII_VECHI, nimic comis" c_z5
+astept_h; verifica "Z5 H a iesit cu $RC_H" [ "$RC_H" = 0 ]
+# ── Z6: tranzactie veche care doar citeste pg_locks / pg_stat_activity (profilul observatorului) => trece ──
+printf '%s\n' "\\set ON_ERROR_STOP 1" "SET application_name = '$APP_H';" "BEGIN;" \
+  "DO \$o\$ BEGIN FOR i IN 1..140 LOOP PERFORM count(*) FROM pg_catalog.pg_locks; PERFORM count(*) FROM pg_catalog.pg_stat_activity; PERFORM pg_sleep(0.1); END LOOP; END \$o\$;" \
+  "ROLLBACK;" >"$TMP/z6.sql"
+tine_script "$TMP/z6.sql"; astept_varsta 6
+proba "$TMP/z6.log" --zi-cu-acord-owner "$ACORD"
+c_z6() { [ "$RC_P" = 0 ] && grep -q '\[ok\] IDENTIC' "$TMP/z6.log" && grep -q 'verificare: ok' "$TMP/z6.log" && curat; }
+verifica "Z6 tranzactie de > 6 s cu profilul observatorului (doar cataloage): cod $RC_P, IDENTIC (exceptia cititorului)" c_z6
+astept_h; verifica "Z6 H a iesit cu $RC_H" [ "$RC_H" = 0 ]
+# ── Z7: lock DOAR pe un copil temporar (INHERITS) al relatiei migrarii => ZI_SESIUNI_ACTIVE ──
+printf '%s\n' "\\set ON_ERROR_STOP 1" "SET application_name = '$APP_H';" "CREATE TEMP TABLE zi_copil_conc () INHERITS ($REL);" "BEGIN;" \
+  "LOCK TABLE pg_temp.zi_copil_conc IN ACCESS SHARE MODE;" "SELECT pg_sleep(8);" "ROLLBACK;" >"$TMP/z7.sql"
+tine_script "$TMP/z7.sql"
+q "DO \$b\$ DECLARE i int := 0; BEGIN
+     LOOP
+       PERFORM pg_stat_clear_snapshot();
+       EXIT WHEN EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid JOIN pg_class c ON c.oid = l.relation
+                          WHERE a.application_name = '$APP_H' AND c.relname = 'zi_copil_conc' AND l.mode = 'AccessShareLock' AND l.granted);
+       PERFORM pg_sleep(0.02); i := i + 1;
+       IF i > 500 THEN RAISE EXCEPTION 'bariera: lock-ul lui H pe copil nu a aparut'; END IF;
+     END LOOP; END \$b\$;" >/dev/null
+proba "$TMP/z7.log" --zi-cu-acord-owner "$ACORD"
+c_z7() { [ "$RC_P" = 1 ] && grep -q 'ZI_SESIUNI_ACTIVE: 1 lock-uri .*zi_copil_conc.*tinut' "$TMP/z7.log" && ! grep -q 'BUGET_LOCK' "$TMP/z7.log" && curat; }
+verifica "Z7 cititor DOAR pe copilul temporar al lui $REL: cod $RC_P, ZI_SESIUNI_ACTIVE pe copil, nimic comis" c_z7
+astept_h; verifica "Z7 H a iesit cu $RC_H" [ "$RC_H" = 0 ]
 
 # ── Z4: fara acord, in afara ferestrei => refuz local 2, nimic trimis ──
 ORA="$(q "SELECT to_char(now() AT TIME ZONE 'Europe/Bucharest', 'HH24:MI:SS')")"

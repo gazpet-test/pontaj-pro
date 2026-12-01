@@ -140,7 +140,7 @@ if [ -n "$PLAFON_MS" ]; then
     PAS_1="$W/1b_zi_acord.sql"
     ZI_REL="$(ag_zi_relatii "$COPIE" "${CMP:--}" "$ZI_RELATII")" || refuz 3 "setul de relatii pentru verificarea de zi nu se poate stabili (vezi mai sus)"
     printf '%s\n' "$ZI_REL" | ag_zi_sql "$NUME" "$ZI_ACORD" "${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S}" >"$PAS_1" || refuz 3 "verificarea de zi"
-    echo "[ok] ZI_CU_ACORD ($ZI_ACORD): pe server, inaintea lock-urilor, nicio alta sesiune pe relatiile: $(printf '%s' "$ZI_REL" | tr '\n' ' ')(LOCK TABLE din migrare$([ -n "$CMP" ] && echo ' + manifest')$([ -n "$ZI_RELATII" ] && echo ' + --zi-relatii')); nicio tranzactie straina > ${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S} s cu lock-uri pe relatii ale aplicatiei"
+    echo "[ok] ZI_CU_ACORD ($ZI_ACORD): pe server, inaintea lock-urilor, nicio alta sesiune pe relatiile: $(printf '%s' "$ZI_REL" | tr '\n' ' ')(LOCK TABLE din migrare$([ -n "$CMP" ] && echo ' + manifest')$([ -n "$ZI_RELATII" ] && echo ' + --zi-relatii')); nicio tranzactie straina > ${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S} s (in afara cititorilor de cataloage); descendentii relatiilor inclusi pe server"
   fi
   { [ -z "$PAS_1" ] || cat "$PAS_1"; cat "$W/g/1_pre.sql"; cat "$W/2_ag_inainte.sql"; } >"$REST"
   POZ="$(lm_octeti "$REST")"
