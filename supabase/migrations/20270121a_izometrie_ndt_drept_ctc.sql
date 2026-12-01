@@ -2,21 +2,28 @@
 --   PLAFONUL EXTINS (15000 ms, doar în fereastra 21:00–06:00 Europe/Bucharest, docs/LIVRARE_L15_V2.md §9): aceeași amprentă globală L15 v2 ca la
 --   20270114a / 20270115b / 20270116a / 20270120a, a cărei probă cu ROLLBACK pe producție a depășit plafonul standard de 5000 ms.
 --   supabase/migrations/20270121a_izometrie_ndt_drept_ctc.l15.tsv (manifestul îl generează coordonatorul pe clonă, docs/LIVRARE_L15_V2.md §5).
---   Numărul: 20270120a (#1239) e ultima migrare pe toate branch-urile origin (git log --all, 01.12.2026) → 20270121a.
+--   Numărul: 20270120a (#1239) e ultima migrare pe toate branch-urile origin (git log --all, 01.12.2026) → 20270121a (20270122a = S0a, #1242).
 --   Se aplică DUPĂ 20270120a (o cere exact: corpul 20270120a al confirmării, coloana remediere, normalizatorul v2). Ordinea față de 20270117a (S1)
 --   NU e impusă: fn_sud_drept rămâne NEATINSĂ (amprenta ei b95f48de… e cerută de preflight-ul 20270117a), iar 20270117a nu numără funcțiile fn_sud_.
 -- 20270121a_izometrie_ndt_drept_ctc — CTC S2b: dreptul responsabilului CTC pe buletinele NDT (spec docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md v1.3,
---   decizia S0-4 / felia S2b; decizia proprietarului 4A, 30.11.2026; docs/ctc/S2B_DREPT_CTC.md).
+--   decizia S0-4 / felia S2b; decizia proprietarului 4A, 30.11.2026 + rubrica „Responsabili CTC” cerută de proprietar pe 01.12.2026:
+--   „se emite automat pe toate proiectele pentru responsabilii CTC ai firmei”; docs/ctc/S2B_DREPT_CTC.md).
 -- Ce face:
---   * fn_sud_drept_buletine(proiect) — funcție NOUĂ, O SINGURĂ definiție a dreptului „încarcă / confirmă buletine NDT”:
+--   * ctc_responsabili — tabel NOU, RUBRICA responsabililor CTC ai firmei (valabilă pe TOATE proiectele): employee_id → employees, activ, de_la,
+--       pana_la (NULL = în vigoare; = ziua retragerii după retragere), motiv, creat_de / creat_la, retras_de / retras_la / retras_motiv. Un singur
+--       rând ACTIV pe angajat (index unic parțial); rândurile retrase rămân (istoric), nimic nu se șterge. RLS: citire pentru authenticated
+--       (auth.uid() IS NOT NULL); NICIO politică de scriere — scrierea DOAR prin cele două RPC-uri de mai jos (L07). Migrarea NU adaugă pe nimeni
+--       (rubrica pleacă GOALĂ; adăugarea responsabililor o face owner-ul din ecran, după „da”).
+--   * fn_ctc_responsabil_adauga(angajat, de_la, motiv) / fn_ctc_responsabil_retrage(id, motiv) — RPC-uri SECURITY DEFINER, DOAR owner-ul
+--       (profiles.is_owner), identitatea din auth.uid() (L08). Adăugarea: angajat existent, de_la (implicit ziua de business) la cel mult un an de
+--       azi, motiv ≤ 500; duplicatul activ = refuz 23505 (unicitatea o impune indexul: INSERT … ON CONFLICT DO NOTHING RETURNING, L01 / L16).
+--       Retragerea: rândul FOR UPDATE înaintea verificării stării (L01), motiv obligatoriu ≤ 500, deja retras = 55000; dreptul se pierde IMEDIAT.
+--   * fn_sud_drept_buletine(proiect) — funcție NOUĂ, O SINGURĂ definiție a dreptului „încarcă / confirmă buletine NDT” (L19):
 --       fn_sud_drept(proiect, 'scriere')                       -- owner sau managerul proiectului, EXACT ca azi
---       OR (fn_sud_drept(proiect, 'citire')                    -- are deja citirea datelor (modulul executie / ctc + proiectul permis)
---           AND responsabilul CTC al proiectului = contul cu o decizie HR de numire CTC_QC (hr_decizii, 20261018a) pe ACEL proiect,
---               SEMNATĂ și în vigoare azi (data_efect ≤ _hr_azi() ≤ data_efect_pana; aceeași regulă ca v_hr_decizii_curente / inVigoare din
---               src/hrDeciziiUtil.js, DOAR starea 'semnata' — o decizie emisă și nesemnată nu dă drept)).
---     Legătura proiect → responsabil CTC EXISTĂ deja în schemă (registrul deciziilor HR, tipul CTC_QC, nivel 'proiect'; ecranul Echipă o arată ca
---     „Echipă extinsă din decizii”): nicio coloană / tabelă nouă. fn_sud_drept (citire / export / scriere) NU se schimbă: nimic din ce folosește azi
---     'scriere' nu se lărgește.
+--       OR (fn_sud_drept(proiect, 'citire')                    -- are deja citirea datelor (modulul executie / ctc + proiectul permis de 20261209a)
+--           AND contul (profiles.employee_id) are un rând ACTIV în ctc_responsabili cu de_la ≤ ziua de business Europe/Bucharest (_hr_azi(),
+--               20261018a)). Nicio legătură cu registrul deciziilor HR (varianta din r1–r2 cu decizia CTC_QC pe proiect e înlocuită: preferința
+--               proprietarului e rubrica). fn_sud_drept (citire / export / scriere) NU se schimbă: nimic din ce folosește azi 'scriere' nu se lărgește.
 --   * Trec pe dreptul buletinelor DOAR: fn_sud_buletin_incarca (corpul 20270114a), fn_sud_buletin_confirma (corpul 20270120a), fn_sud_citire_rezerva
 --     și fn_sud_citire_salveaza (corpurile 20270115b; citirea AI a buletinului are același drept) — CREATE OR REPLACE, aceleași semnături, singura
 --     schimbare = condiția de drept + mesajul 42501 — și politicile de ÎNCĂRCARE în bucket-ul izo-ndt (sud_ndt_incarcare permisivă, sud_ndt_r_ins
@@ -24,13 +31,15 @@
 --   * Rămân la 'scriere' (owner / MP): anularea buletinului, metodele obligatorii, sudurile eliminate, deblocarea exportului, exportul incomplet,
 --     coordonatele / clasele / subcontractorul (20270116a), importul schemelor din dosar (20270117a: fn_izo_dosar_*), scrierile de teren E4b.
 --     Citirea rămâne 'citire' (nicio politică de SELECT nu se schimbă).
--- Identitate: auth.uid() în toate funcțiile (neschimbat); fn_sud_drept_buletine e SECURITY DEFINER (citește hr_decizii / profiles ca postgres),
---   STABLE, search_path fix, EXECUTE doar pentru authenticated (politicile de storage o cheamă TO authenticated; anon e oprit de sud_ndt_r_anon).
--- Concurență: nimic pe date; CREATE OR REPLACE / ALTER POLICY iau lock-urile lor de catalog (lock_timeout 100 ms). Nicio tabelă nu e scrisă.
--- Jurnal: buletinul păstrează incarcat_de / confirmat_de (uuid-ul contului), ca azi; calitatea (MP sau CTC) rezultă din registrul deciziilor la data
---   respectivă — nicio coloană nouă (decizie S2b: nimic în plus față de ce cere S0-4).
--- Revenire: supabase/revenire/20270121a_izometrie_ndt_drept_ctc_ROLLBACK.sql (repune corpurile și politicile exact, șterge funcția nouă; buletinele
---   încărcate / confirmate de responsabilul CTC rămân — sunt rânduri valide și în modelul vechi; se anunță numărul lor).
+-- Identitate: auth.uid() în toate funcțiile; fn_sud_drept_buletine e SECURITY DEFINER (citește profiles / ctc_responsabili ca postgres), STABLE,
+--   search_path fix, EXECUTE doar pentru authenticated (politicile de storage o cheamă TO authenticated; anon e oprit de sud_ndt_r_anon).
+-- Concurență: nimic pe date existente; CREATE TABLE / CREATE OR REPLACE / ALTER POLICY iau lock-urile lor de catalog (lock_timeout 100 ms).
+--   Nicio tabelă existentă nu e scrisă. Ordinea lock-urilor în RPC-uri (L06): doar rândul propriu din ctc_responsabili (FOR UPDATE), nimic altceva.
+-- Jurnal: buletinul păstrează incarcat_de / confirmat_de (uuid-ul contului), ca azi; calitatea (MP sau CTC) rezultă din rubrică la data respectivă
+--   (rândurile retrase rămân, cu de_la / pana_la) — nicio coloană nouă pe buletine.
+-- Revenire: supabase/revenire/20270121a_izometrie_ndt_drept_ctc_ROLLBACK.sql (repune corpurile și politicile exact, șterge funcțiile noi și tabelul;
+--   REFUZĂ dacă rubrica are rânduri — L14: golirea ei e decizie umană; buletinele încărcate / confirmate de responsabilul CTC rămân — sunt rânduri
+--   valide și în modelul vechi; se anunță numărul lor).
 -- Probe: scripts/pglite/test_izometrie_ndt_drept_ctc_local.mjs (pe 20270114a + 20270115b + 20270116a + 20270120a aplicate).
 DO $pre$
 DECLARE v_plafon text;
@@ -60,13 +69,13 @@ BEGIN
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF to_regclass('public.sud_buletine') IS NULL OR to_regclass('public.sud_buletin_randuri') IS NULL OR to_regclass('public.sud_citiri') IS NULL
-     OR to_regclass('public.hr_decizii') IS NULL OR to_regclass('public.hr_decizii_tipuri') IS NULL OR to_regclass('public.profiles') IS NULL
+     OR to_regclass('public.profiles') IS NULL OR to_regclass('public.employees') IS NULL
      OR to_regclass('public.executie_proiecte') IS NULL OR to_regclass('public.executie_tronsoane') IS NULL
      OR to_regclass('storage.objects') IS NULL OR to_regprocedure('auth.uid()') IS NULL OR to_regprocedure('public._hr_azi()') IS NULL THEN
-    RAISE EXCEPTION '20270121a: dependente lipsa (sud_buletine, sud_buletin_randuri, sud_citiri, hr_decizii, hr_decizii_tipuri, profiles, executie_*, storage.objects, auth.uid, _hr_azi)';
+    RAISE EXCEPTION '20270121a: dependente lipsa (sud_buletine, sud_buletin_randuri, sud_citiri, profiles, employees, executie_*, storage.objects, auth.uid, _hr_azi)';
   END IF;
   -- starea 20270114a + 20270115b + 20270116a + 20270120a aplicate EXACT: 12 tabele sud_, 26 funcții fn_sud_, bucket-ul izo-sud-doc, coloana remediere
-  -- cu CHECK-ul ei (20270120a), nimic în plus; reaplicare = funcția nouă există deja
+  -- cu CHECK-ul ei (20270120a), nimic în plus; reaplicare = funcția nouă / rubrica / RPC-urile ei există deja
   IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname IN
         ('sud_metode_proiect', 'sud_buletine', 'sud_buletin_randuri', 'sud_suduri_eliminate', 'sud_export_deblocari', 'sud_exporturi', 'sud_citiri',
          'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor')) <> 12
@@ -78,13 +87,15 @@ BEGIN
     RAISE EXCEPTION '20270121a: starea 20270114a + 20270115b + 20270116a + 20270120a lipseste sau are obiecte sud_ in plus (20270120a neaplicata? reaplicare?)';
   END IF;
   IF to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') THEN
-    RAISE EXCEPTION '20270121a: fn_sud_drept_buletine exista deja (reaplicare)';
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_sud_drept_buletine', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage'))
+     OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'ctc\_responsabili%')
+     OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND t.typname IN ('ctc_responsabili', '_ctc_responsabili')) THEN
+    RAISE EXCEPTION '20270121a: fn_sud_drept_buletine / rubrica ctc_responsabili / RPC-urile ei exista deja (reaplicare)';
   END IF;
   -- corpurile pe care se sprijină / pe care le înlocuiește (md5 pe prosrc fără CR), cu limbajul, DEFINER-ul, volatilitatea, calea, proprietarul și
   -- EXECUTE-ul clienților: fn_sud_drept (20270114a, NEATINSĂ aici), fn_sud_buletin_incarca (20270114a), fn_sud_buletin_confirma (20270120a),
   -- fn_sud_citire_rezerva / fn_sud_citire_salveaza (20270115b), fn_sud_export_inregistreaza (stratul 20270116a), fn_sud_cod_normalizeaza v2 (20270120a),
-  -- _hr_azi (20261018a: ziua de business Europe/Bucharest, INVOKER, sql STABLE — chemată din fn_sud_drept_buletine)
+  -- _hr_azi (20261018a: ziua de business Europe/Bucharest, INVOKER, sql STABLE — chemată din fn_sud_drept_buletine și din RPC-urile rubricii)
   IF EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's', true),
           ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', 'cc3783e692d3c827a185fbbc55e0d9a4', 'plpgsql', true, 'v', true),
@@ -122,23 +133,18 @@ BEGIN
            OR has_function_privilege('authenticated', p.oid, 'EXECUTE') IS DISTINCT FROM a.cu_auth) THEN
     RAISE EXCEPTION '20270121a: lantul de drept (fn_executie_proiect_permis + callee 20261209a, fn_executie_pachete_acces 20261029a) lipseste sau nu e cel revizuit';
   END IF;
-  -- coloanele citite de fn_sud_drept_buletine, cu tipurile din 20261018a / producție (hr_decizii.employee_id integer, profiles.employee_id bigint — comparate
-  -- prin ::bigint, ca în fn_sud_drept); hr_decizii citită ca postgres (DEFINER): proprietar postgres, fără FORCE ROW LEVEL SECURITY
-  IF EXISTS (SELECT 1 FROM (VALUES ('hr_decizii', 'id', 'bigint'), ('hr_decizii', 'tip_cod', 'text'), ('hr_decizii', 'nivel', 'text'), ('hr_decizii', 'employee_id', 'integer'),
-                                   ('hr_decizii', 'proiect_id', 'bigint'), ('hr_decizii', 'stare', 'text'), ('hr_decizii', 'data_efect', 'date'),
-                                   ('hr_decizii', 'data_efect_pana', 'date'), ('hr_decizii_tipuri', 'cod', 'text'), ('hr_decizii_tipuri', 'nivel', 'text'),
-                                   ('profiles', 'id', 'uuid'), ('profiles', 'employee_id', 'bigint'), ('executie_proiecte', 'id', 'bigint')) c(t, col, tip)
+  -- coloanele citite de fn_sud_drept_buletine și de RPC-urile rubricii, cu tipurile din producție (employees.id integer → FK-ul rubricii; profiles.employee_id
+  -- bigint — comparate prin ::bigint, ca în fn_sud_drept); profiles / employees citite ca postgres (DEFINER): proprietar postgres, fără FORCE ROW LEVEL SECURITY
+  IF EXISTS (SELECT 1 FROM (VALUES ('employees', 'id', 'integer'), ('employees', 'name', 'text'),
+                                   ('profiles', 'id', 'uuid'), ('profiles', 'employee_id', 'bigint'), ('profiles', 'is_owner', 'boolean'),
+                                   ('executie_proiecte', 'id', 'bigint')) c(t, col, tip)
               WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns i WHERE i.table_schema = 'public' AND i.table_name = c.t
                                   AND i.column_name = c.col AND i.data_type = c.tip)) THEN
-    RAISE EXCEPTION '20270121a: coloanele citite (hr_decizii, hr_decizii_tipuri, profiles, executie_proiecte) nu au tipurile asteptate';
+    RAISE EXCEPTION '20270121a: coloanele citite (employees, profiles, executie_proiecte) nu au tipurile asteptate';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.hr_decizii'::regclass, 'public.profiles'::regclass)
+  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.employees'::regclass, 'public.profiles'::regclass)
               AND (c.relforcerowsecurity OR pg_get_userbyid(c.relowner) IS DISTINCT FROM 'postgres')) THEN
-    RAISE EXCEPTION '20270121a: hr_decizii / profiles au FORCE ROW LEVEL SECURITY sau alt proprietar decat postgres (functia DEFINER nu le-ar citi intreg)';
-  END IF;
-  -- nomenclatorul: tipul de decizie CTC_QC (nivel proiect) există (seed-ul 20261018a); altfel dreptul n-ar putea fi acordat nimănui
-  IF NOT EXISTS (SELECT 1 FROM public.hr_decizii_tipuri t WHERE t.cod = 'CTC_QC' AND t.nivel = 'proiect') THEN
-    RAISE EXCEPTION '20270121a: tipul de decizie CTC_QC (nivel proiect) lipseste din hr_decizii_tipuri';
+    RAISE EXCEPTION '20270121a: employees / profiles au FORCE ROW LEVEL SECURITY sau alt proprietar decat postgres (functiile DEFINER nu le-ar citi intreg)';
   END IF;
   -- cele două politici de încărcare = EXACT definițiile 20270114a (deparsate, cu spațiile albe reduse; parantezele păstrate), cu felul și rolurile lor
   IF (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_incarcare'
@@ -156,24 +162,98 @@ BEGIN
   END IF;
 END $pre$;
 
--- ─────────── 1. dreptul buletinelor (O SINGURĂ definiție, S0-4) ───────────
--- owner / MP (fn_sud_drept 'scriere', neschimbat) SAU responsabilul CTC al proiectului: are citirea (fn_sud_drept 'citire') ȘI o decizie HR de numire
--- CTC_QC pe acest proiect, SEMNATĂ și în vigoare în ziua de business (aceeași regulă ca v_hr_decizii_curente, doar 'semnata'). Alt proiect, altă stare,
--- decizie expirată sau cu efect viitor, cont fără fișă = fals; auth.uid() NULL / proiect NULL = fals (niciodată NULL).
+-- ─────────── 1. rubrica „Responsabili CTC” ai firmei (toate proiectele) ───────────
+-- Un rând ACTIV pe angajat (indexul unic parțial); retragerea NU șterge (istoric): activ = false, pana_la = ziua retragerii, retras_de / la / motiv.
+-- activ ⇔ pana_la IS NULL ⇔ retras_* IS NULL (CHECK-urile de mai jos, fără UNKNOWN: activ și motiv sunt NOT NULL).
+CREATE TABLE public.ctc_responsabili (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  employee_id integer NOT NULL REFERENCES public.employees(id),
+  activ boolean NOT NULL DEFAULT true,
+  de_la date NOT NULL,
+  pana_la date,
+  motiv text NOT NULL DEFAULT '',
+  creat_de uuid NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now(),
+  retras_de uuid,
+  retras_la timestamptz,
+  retras_motiv text,
+  CONSTRAINT ctc_responsabili_activ_ck CHECK (activ = (pana_la IS NULL) AND activ = (retras_la IS NULL) AND activ = (retras_de IS NULL) AND activ = (retras_motiv IS NULL)),
+  CONSTRAINT ctc_responsabili_perioada_ck CHECK (pana_la IS NULL OR pana_la >= de_la),
+  CONSTRAINT ctc_responsabili_motiv_ck CHECK (length(motiv) <= 500 AND (retras_motiv IS NULL OR (retras_motiv ~ '[^[:space:]]' AND length(retras_motiv) <= 500)))
+);
+CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili (employee_id) WHERE activ;
+ALTER TABLE public.ctc_responsabili ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.ctc_responsabili FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON SEQUENCE public.ctc_responsabili_id_seq FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON public.ctc_responsabili TO authenticated, service_role;
+-- citire pentru orice cont logat (rubrica e vizibilă celor cu acces CTC; numele vin din employees, pe care ecranele le citesc deja); NICIO politică
+-- de INSERT / UPDATE / DELETE: scrierea trece doar prin RPC-urile DEFINER de mai jos (un INSERT / UPDATE / DELETE direct = 42501)
+CREATE POLICY ctc_responsabili_citire ON public.ctc_responsabili FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);
+
+-- adăugarea (DOAR owner-ul): angajat existent; de_la implicit ziua de business, la cel mult un an de azi; motiv ≤ 500 (opțional);
+-- un rând activ pe angajat = indexul unic (ON CONFLICT DO NOTHING RETURNING → NULL = refuz 23505, nimic scris; L01 / L04 / L16)
+CREATE FUNCTION public.fn_ctc_responsabil_adauga(p_employee integer, p_de_la date, p_motiv text) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_id bigint; v_azi date := public._hr_azi(); v_de_la date;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'ctc: neautentificat' USING ERRCODE = '42501'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner IS TRUE) THEN
+    RAISE EXCEPTION 'ctc: doar owner-ul schimba rubrica responsabililor CTC' USING ERRCODE = '42501';
+  END IF;
+  IF p_employee IS NULL OR NOT EXISTS (SELECT 1 FROM public.employees e WHERE e.id = p_employee) THEN
+    RAISE EXCEPTION 'ctc: angajat inexistent' USING ERRCODE = '22023';
+  END IF;
+  v_de_la := coalesce(p_de_la, v_azi);
+  IF v_de_la < v_azi - 366 OR v_de_la > v_azi + 366 THEN RAISE EXCEPTION 'ctc: data de inceput e la mai mult de un an de azi' USING ERRCODE = '22023'; END IF;
+  IF length(p_motiv) > 500 THEN RAISE EXCEPTION 'ctc: motivul are peste 500 de caractere' USING ERRCODE = '22023'; END IF;
+  INSERT INTO public.ctc_responsabili (employee_id, de_la, motiv, creat_de) VALUES (p_employee, v_de_la, btrim(coalesce(p_motiv, '')), auth.uid())
+  ON CONFLICT (employee_id) WHERE activ DO NOTHING RETURNING id INTO v_id;
+  IF v_id IS NULL THEN RAISE EXCEPTION 'ctc: responsabil_deja_activ' USING ERRCODE = '23505'; END IF;
+  RETURN v_id;
+END $f$;
+
+-- retragerea (DOAR owner-ul): rândul FOR UPDATE înaintea verificării stării (L01); motiv obligatoriu; deja retras = 55000; dreptul se pierde imediat
+-- (activ = false); pana_la = ziua retragerii (sau de_la, dacă rândul nu intrase încă în vigoare — CHECK-ul perioadei)
+CREATE FUNCTION public.fn_ctc_responsabil_retrage(p_id bigint, p_motiv text) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE r public.ctc_responsabili%ROWTYPE;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'ctc: neautentificat' USING ERRCODE = '42501'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner IS TRUE) THEN
+    RAISE EXCEPTION 'ctc: doar owner-ul schimba rubrica responsabililor CTC' USING ERRCODE = '42501';
+  END IF;
+  IF p_motiv IS NULL OR p_motiv !~ '[^[:space:]]' OR length(p_motiv) > 500 THEN
+    RAISE EXCEPTION 'ctc: motivul retragerii e obligatoriu (cel mult 500 de caractere)' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO r FROM public.ctc_responsabili WHERE id = p_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ctc: rand inexistent in rubrica' USING ERRCODE = '22023'; END IF;
+  IF NOT r.activ THEN RAISE EXCEPTION 'ctc: responsabilul e deja retras' USING ERRCODE = '55000'; END IF;
+  UPDATE public.ctc_responsabili
+     SET activ = false, pana_la = greatest(public._hr_azi(), de_la), retras_de = auth.uid(), retras_la = now(), retras_motiv = btrim(p_motiv)
+   WHERE id = r.id;
+  RETURN r.id;
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text) FROM PUBLIC, anon, service_role;
+REVOKE ALL ON FUNCTION public.fn_ctc_responsabil_retrage(bigint, text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_responsabil_retrage(bigint, text) TO authenticated;
+
+-- ─────────── 2. dreptul buletinelor (O SINGURĂ definiție, S0-4) ───────────
+-- owner / MP (fn_sud_drept 'scriere', neschimbat) SAU responsabilul CTC al firmei: are citirea proiectului (fn_sud_drept 'citire') ȘI un rând ACTIV
+-- în rubrică, intrat în vigoare (de_la ≤ ziua de business). Retras, cu efect viitor, cont fără fișă, fără modul / proiect nepermis = fals;
+-- auth.uid() NULL / proiect NULL = fals (niciodată NULL).
 CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
   SELECT coalesce(public.fn_sud_drept(p_proiect, 'scriere')
     OR (public.fn_sud_drept(p_proiect, 'citire')
-        AND EXISTS (SELECT 1 FROM public.profiles p JOIN public.hr_decizii d ON d.employee_id::bigint = p.employee_id::bigint
-                     WHERE p.id = auth.uid() AND p.employee_id IS NOT NULL AND d.proiect_id = p_proiect AND d.nivel = 'proiect'
-                       AND d.tip_cod = 'CTC_QC' AND d.stare = 'semnata'
-                       AND (d.data_efect IS NULL OR d.data_efect <= public._hr_azi())
-                       AND (d.data_efect_pana IS NULL OR d.data_efect_pana >= public._hr_azi()))), false)
+        AND EXISTS (SELECT 1 FROM public.profiles p JOIN public.ctc_responsabili r ON r.employee_id::bigint = p.employee_id::bigint
+                     WHERE p.id = auth.uid() AND p.employee_id IS NOT NULL
+                       AND r.activ AND r.de_la <= public._hr_azi())), false)
 $f$;
 REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_sud_drept_buletine(bigint) TO authenticated;
 
--- ─────────── 2. încărcarea (corpul 20270114a; singura schimbare: dreptul buletinelor + mesajul 42501) ───────────
+-- ─────────── 3. încărcarea (corpul 20270114a; singura schimbare: dreptul buletinelor + mesajul 42501) ───────────
 CREATE OR REPLACE FUNCTION public.fn_sud_buletin_incarca(p_tronson bigint, p_metoda text, p_numar text, p_data date, p_firma text,
   p_fisier_path text, p_fisier_nume text, p_sha256 text, p_citiri jsonb, p_forteaza_motiv text) RETURNS bigint
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -219,7 +299,7 @@ BEGIN
   RETURN v_id;
 END $f$;
 
--- ─────────── 3. confirmarea (corpul 20270120a; singura schimbare: dreptul buletinelor + mesajul 42501) ───────────
+-- ─────────── 4. confirmarea (corpul 20270120a; singura schimbare: dreptul buletinelor + mesajul 42501) ───────────
 CREATE OR REPLACE FUNCTION public.fn_sud_buletin_confirma(p_id bigint, p_versiune integer, p_randuri jsonb) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE b public.sud_buletine%ROWTYPE; v_tnr integer; r jsonb; v_n jsonb; v_i integer := 0; v_rez text;
@@ -264,7 +344,7 @@ BEGIN
   RETURN v_i;
 END $f$;
 
--- ─────────── 4. citirea AI a buletinului (corpurile 20270115b; singura schimbare: dreptul buletinelor + mesajul 42501) ───────────
+-- ─────────── 5. citirea AI a buletinului (corpurile 20270115b; singura schimbare: dreptul buletinelor + mesajul 42501) ───────────
 -- Rezervarea cererii, ÎNAINTEA rezervării de plafon și a apelului plătit (L04 / L22). Ordinea lock-urilor (L06): buletinul FOR UPDATE → rândul
 -- cererii (INSERT / citire). Întoarce {rezultat: nou | gata | in_curs | necunoscut | esuat, id, ...}; „necunoscut” = cerere in_curs mai veche
 -- de 5 minute (funcția edge se oprește la ~150 s): costul ei rămâne necunoscut, nu se reia automat (L05), o citire nouă cere o cheie nouă.
@@ -349,7 +429,7 @@ BEGIN
   RETURN c.id;
 END $f$;
 
--- ─────────── 5. încărcarea fișierului în bucket-ul izo-ndt: dreptul buletinelor (aceeași formă ca 20270114a) ───────────
+-- ─────────── 6. încărcarea fișierului în bucket-ul izo-ndt: dreptul buletinelor (aceeași formă ca 20270114a) ───────────
 ALTER POLICY sud_ndt_incarcare ON storage.objects
   WITH CHECK (bucket_id = 'izo-ndt' AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$' AND owner_id = (SELECT auth.uid())::text
               AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint
@@ -365,22 +445,56 @@ ALTER POLICY sud_ndt_r_ins ON storage.objects
 DO $post$
 DECLARE v_rau text;
 BEGIN
-  -- tabelele sud_: 12, RLS activ, nefortat, doar SELECT pentru authenticated / service_role (neschimbate)
+  -- tabelele sud_ (12, neschimbate) + rubrica: RLS activ, nefortat, doar SELECT pentru authenticated / service_role
   SELECT string_agg(c.relname || ':' || coalesce(a.d, '-'), '; ') INTO v_rau
     FROM pg_class c LEFT JOIN LATERAL (
       SELECT string_agg(x.d, ',' ORDER BY x.d) d FROM (
         SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || '=' || e.privilege_type AS d
           FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) e WHERE e.grantee <> c.relowner) x) a ON true
-   WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%'
-     AND (NOT c.relrowsecurity OR c.relforcerowsecurity OR a.d IS DISTINCT FROM 'authenticated=SELECT,service_role=SELECT');
-  IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270121a post: drepturile tabelelor sud_: %', v_rau; END IF;
+   WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND (c.relname LIKE 'sud\_%' OR c.relname = 'ctc_responsabili')
+     AND (NOT c.relrowsecurity OR c.relforcerowsecurity OR a.d IS DISTINCT FROM 'authenticated=SELECT,service_role=SELECT'
+          OR pg_get_userbyid(c.relowner) <> 'postgres');
+  IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270121a post: drepturile tabelelor sud_ / ctc_responsabili: %', v_rau; END IF;
   IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12 THEN
     RAISE EXCEPTION '20270121a post: numarul tabelelor sud_';
   END IF;
+  -- rubrica: forma EXACTĂ (coloane cu tipuri / NOT NULL, constrângerile deparsate, indexul unic parțial, o singură politică — de SELECT, pentru
+  -- authenticated, cu auth.uid() IS NOT NULL — secvența fără drepturi pentru clienți) și GOALĂ (migrarea nu adaugă pe nimeni)
+  SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text, ',' ORDER BY a.attnum) INTO v_rau
+    FROM pg_attribute a WHERE a.attrelid = 'public.ctc_responsabili'::regclass AND a.attnum > 0 AND NOT a.attisdropped;
+  IF v_rau IS DISTINCT FROM 'id:bigint:true,employee_id:integer:true,activ:boolean:true,de_la:date:true,pana_la:date:false,motiv:text:true,creat_de:uuid:true,creat_la:timestamp with time zone:true,retras_de:uuid:false,retras_la:timestamp with time zone:false,retras_motiv:text:false' THEN
+    RAISE EXCEPTION '20270121a post: coloanele rubricii: %', v_rau;
+  END IF;
+  -- (fără constrângerile NOT NULL din catalogul PG18 — contype 'n' —, ca verificarea să fie aceeași pe PG17 / producție și pe PGlite)
+  SELECT string_agg(c.conname || '=' || pg_get_constraintdef(c.oid), '; ' ORDER BY c.conname) INTO v_rau FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n';
+  IF v_rau IS DISTINCT FROM 'ctc_responsabili_activ_ck=CHECK (((activ = (pana_la IS NULL)) AND (activ = (retras_la IS NULL)) AND (activ = (retras_de IS NULL)) AND (activ = (retras_motiv IS NULL)))); '
+      || 'ctc_responsabili_employee_id_fkey=FOREIGN KEY (employee_id) REFERENCES employees(id); '
+      || 'ctc_responsabili_motiv_ck=CHECK (((length(motiv) <= 500) AND ((retras_motiv IS NULL) OR ((retras_motiv ~ ''[^[:space:]]''::text) AND (length(retras_motiv) <= 500))))); '
+      || 'ctc_responsabili_perioada_ck=CHECK (((pana_la IS NULL) OR (pana_la >= de_la))); '
+      || 'ctc_responsabili_pkey=PRIMARY KEY (id)' THEN
+    RAISE EXCEPTION '20270121a post: constrangerile rubricii: %', v_rau;
+  END IF;
+  SELECT string_agg(i.indexrelid::regclass::text || '=' || pg_get_indexdef(i.indexrelid), '; ' ORDER BY i.indexrelid::regclass::text) INTO v_rau FROM pg_index i WHERE i.indrelid = 'public.ctc_responsabili'::regclass;
+  IF v_rau IS DISTINCT FROM 'ctc_responsabili_activ_uq=CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili USING btree (employee_id) WHERE activ; '
+      || 'ctc_responsabili_pkey=CREATE UNIQUE INDEX ctc_responsabili_pkey ON public.ctc_responsabili USING btree (id)' THEN
+    RAISE EXCEPTION '20270121a post: indexurile rubricii: %', v_rau;
+  END IF;
+  SELECT string_agg(p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-')
+                    || ':' || (SELECT string_agg(pg_get_userbyid(r), ',') FROM unnest(p.polroles) r), '; ') INTO v_rau
+    FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass;
+  IF v_rau IS DISTINCT FROM 'ctc_responsabili_citire:r:true:(auth.uid() IS NOT NULL):-:authenticated' THEN
+    RAISE EXCEPTION '20270121a post: politicile rubricii: %', coalesce(v_rau, 'niciuna');
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('S', c.relowner))) e
+              WHERE c.oid = 'public.ctc_responsabili_id_seq'::regclass AND e.grantee <> c.relowner)
+     OR (SELECT count(*) FROM public.ctc_responsabili) <> 0 THEN
+    RAISE EXCEPTION '20270121a post: secventa rubricii are drepturi pentru clienti sau rubrica nu e goala';
+  END IF;
   -- funcțiile fn_sud_: 27 (26 + fn_sud_drept_buletine); DEFINER toate în afara celor pure / ajutătoare; cale sigură; proprietar postgres; fără EXECUTE
-  -- pentru anon / PUBLIC / service_role; EXECUTE pentru authenticated pe toate, în afara celor 3 ajutătoare 20270116a (regula 20270120a + funcția nouă)
+  -- pentru anon / PUBLIC / service_role; EXECUTE pentru authenticated pe toate, în afara celor 3 ajutătoare 20270116a (regula 20270120a + funcția nouă).
+  -- Aceeași regulă pentru RPC-urile rubricii (fn_ctc_responsabil_*: DEFINER, EXECUTE doar authenticated).
   SELECT string_agg(p.proname, ', ') INTO v_rau FROM pg_proc p
-   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%'
+   WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_sud\_%' OR p.proname LIKE 'fn\_ctc\_responsabil\_%')
      AND (p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR pg_get_userbyid(p.proowner) <> 'postgres'
           OR p.prosecdef <> (p.proname NOT IN ('fn_sud_cod_normalizeaza', 'fn_sud_tronson_nr', 'fn_sud_citire_valida', 'fn_sud_doc_fisier_ok',
                                                 'fn_sud_coord_rand_valid', 'fn_sud_clasa_interval_valid'))
@@ -388,21 +502,29 @@ BEGIN
              <> (p.proname NOT IN ('fn_sud_doc_fisier_ok', 'fn_sud_coord_rand_valid', 'fn_sud_clasa_interval_valid'))
           OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e
                       WHERE e.grantee = 0 OR e.grantee IN (SELECT oid FROM pg_roles WHERE rolname IN ('anon', 'service_role'))));
-  IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270121a post: functiile fn_sud_: %', v_rau; END IF;
+  IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270121a post: functiile fn_sud_ / fn_ctc_responsabil_: %', v_rau; END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 27
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') <> 1 THEN
-    RAISE EXCEPTION '20270121a post: numarul functiilor fn_sud_ (asteptat 27, cu fn_sud_drept_buletine o singura data)';
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') <> 1
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_responsabil\_%') <> 2 THEN
+    RAISE EXCEPTION '20270121a post: numarul functiilor fn_sud_ (asteptat 27, cu fn_sud_drept_buletine o singura data) / fn_ctc_responsabil_ (2)';
   END IF;
-  -- funcția nouă: sql STABLE DEFINER boolean(bigint)
+  -- funcția nouă: sql STABLE DEFINER boolean(bigint); RPC-urile rubricii: plpgsql VOLATILE DEFINER bigint
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
                   WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)') AND l.lanname = 'sql' AND p.prosecdef AND p.provolatile = 's'
                     AND p.prorettype = 'boolean'::regtype AND p.proretset IS FALSE) THEN
     RAISE EXCEPTION '20270121a post: fn_sud_drept_buletine nu e sql STABLE SECURITY DEFINER RETURNS boolean';
   END IF;
-  -- corpurile: cele 5 noi (md5 din acest fișier) + cele NEATINSE (fn_sud_drept 20270114a și toți ceilalți apelanți ai nivelului 'scriere' — dovada că
+  IF (SELECT count(*) FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+       WHERE p.oid IN (to_regprocedure('public.fn_ctc_responsabil_adauga(integer, date, text)'), to_regprocedure('public.fn_ctc_responsabil_retrage(bigint, text)'))
+         AND l.lanname = 'plpgsql' AND p.prosecdef AND p.provolatile = 'v' AND p.prorettype = 'bigint'::regtype AND p.proretset IS FALSE) <> 2 THEN
+    RAISE EXCEPTION '20270121a post: fn_ctc_responsabil_adauga / _retrage nu sunt plpgsql VOLATILE SECURITY DEFINER RETURNS bigint';
+  END IF;
+  -- corpurile: cele 7 noi (md5 din acest fișier) + cele NEATINSE (fn_sud_drept 20270114a și toți ceilalți apelanți ai nivelului 'scriere' — dovada că
   -- nimic din ce folosește azi 'scriere' nu s-a lărgit; exportul = 20270116a; normalizatorul = 20270120a)
   IF EXISTS (SELECT 1 FROM (VALUES
-          ('public.fn_sud_drept_buletine(bigint)', '8a5fba8309c986f903298dd55dbfd9ac', 'sql', 's'),
+          ('public.fn_sud_drept_buletine(bigint)', '8c722a84c21eef3321683e8c42df2899', 'sql', 's'),
+          ('public.fn_ctc_responsabil_adauga(integer, date, text)', '404c499b3d3e0382ce23cde019f3d3af', 'plpgsql', 'v'),
+          ('public.fn_ctc_responsabil_retrage(bigint, text)', 'fb04c221d35d4fbb693c4022a12b293f', 'plpgsql', 'v'),
           ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', '7bf3e77774e2bcea0b664f171fb40c68', 'plpgsql', 'v'),
           ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'b1909f4f3b28c60578f1e65e3c32b35a', 'plpgsql', 'v'),
           ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'a8de7f10b5e9ae3fc8e6d4dade7d9f78', 'plpgsql', 'v'),
@@ -451,7 +573,7 @@ BEGIN
     RAISE EXCEPTION '20270121a post: o politica de citire / stergere numeste dreptul buletinelor (citirea si stergerea raman la nivelul citire)';
   END IF;
   -- ștampilele porților Izometrie, CALCULATE după ultima schimbare (docs/izometrie/PORTI_REGULA.md: politicile de pe storage.objects sunt în perimetru;
-  -- amprentele porților nu se schimbă — nimic izo_ / executie_ — deci ștampilele recalculate ies identice)
+  -- amprentele porților nu se schimbă — nimic izo_ / executie_, rubrica e în afara perimetrului — deci ștampilele recalculate ies identice)
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());

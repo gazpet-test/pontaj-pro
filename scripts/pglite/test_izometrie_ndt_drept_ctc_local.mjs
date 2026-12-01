@@ -1,18 +1,18 @@
-// Proba LOCALĂ a migrării 20270121a (CTC S2b: dreptul responsabilului CTC pe buletinele NDT) pe PGlite — NU atinge nicio bază reală.
-// Baza = „producția de după 20270120a”: scheletele 20270114a + 20270115b + 20270116a + 20270121a (registrul HR redus), seed-ul sintetic (conturi,
-//   proiecte, decizii HR de numire CTC_QC în toate stările), apoi 20270114a, 20270115b, 20270116a și 20270120a livrate ca runnerul (plafonul extins,
-//   marcajele, pasul L15 v2 real). 20270121a se livrează la fel; revenirea cu 2000.
+// Proba LOCALĂ a migrării 20270121a (CTC S2b: dreptul responsabilului CTC pe buletinele NDT, rubrica „Responsabili CTC” a firmei) pe PGlite — NU atinge nicio bază reală.
+// Baza = „producția de după 20270120a”: scheletele 20270114a + 20270115b + 20270116a + 20270121a (_hr_azi), seed-ul sintetic (conturi, proiecte, module,
+//   accesul restrâns la proiecte), apoi 20270114a, 20270115b, 20270116a și 20270120a livrate ca runnerul (plafonul extins, marcajele, pasul L15 v2 real).
+//   20270121a se livrează la fel; revenirea cu 2000. Rubrica se populează DUPĂ migrare, prin RPC-urile ei, ca owner (așa cum o face ecranul).
 // 0. validatorul runnerului (15000 + --plafon-extins / 2000), fișiere LF fără BOM, detectorul porților, amprentele md5 calculate din texte: corpurile
 //    vechi (20270114a / 20270115b / 20270120a / 20261018a) din preflight, corpurile noi din postcondiții și din revenire, corpurile din revenire =
 //    textele vechi (verbatim), corpurile noi = cele vechi + EXACT condiția de drept; politicile din migrare = textele 20270114a cu funcția nouă.
-// 1. refuzurile migrării (marcaj, plafon, L15, porți roșii, fără 20270120a, corpuri derivate, _hr_azi derivată, CTC_QC lipsă, coloane, FORCE RLS,
-//    politici schimbate, obiecte în plus, reaplicare) — nimic schimbat.
+// 1. refuzurile migrării (marcaj, plafon, L15, porți roșii, fără 20270120a, corpuri derivate, _hr_azi derivată, coloane, FORCE RLS, politici schimbate,
+//    obiecte în plus, tabelul / RPC-urile deja existente, reaplicare) — nimic schimbat.
 // 2. livrarea L15 v2: manifestul generat = lista revizuită supabase/tests/20270121a_izometrie_ndt_drept_ctc.l15.obiecte.tsv (--scrie-obiecte o rescrie);
 //    GLOBAL greșit / manifest incomplet = refuz; livrarea aprobată + garda finală; dry-run-ul de pe clonă rulează aici și nu lasă nimic.
-// 3. COMPORTAMENT = dry-run-ul + verificările de aici: matricea dreptului (11 conturi × 2 proiecte, așteptatul scris de mână), nivelele vechi ale lui
-//    fn_sud_drept IDENTICE înainte / după (fotografie), încărcarea / confirmarea / citirea AI de către CTC, refuzurile (alt proiect, nesemnată, expirată,
-//    viitoare, fără modul, revocată, alt tip), ce rămâne la MP (anulare / metode / eliminare / deblocare), storage, anon.
-// 4. revenirea: aplicare → revenire → reaplicare; cu buletine ale CTC-ului (trece, anunță numărul); refuzurile revenirii — nimic schimbat.
+// 3. COMPORTAMENT = dry-run-ul + verificările de aici: rubrica (RPC-uri, refuzuri, istoric), matricea dreptului (12 conturi × 2 proiecte, așteptatul scris
+//    de mână), nivelele vechi ale lui fn_sud_drept IDENTICE înainte / după (fotografie), încărcarea / confirmarea / citirea AI de către CTC pe ORICE proiect,
+//    refuzurile (retras, viitor, fără modul, proiect nepermis, fără rubrică), retragerea imediată, ce rămâne la MP, storage, anon, service_role.
+// 4. revenirea: aplicare → revenire → reaplicare; cu rânduri în rubrică = REFUZ (L14), după golire trece și anunță buletinele CTC; refuzurile revenirii.
 // 5. MUTANȚI: comportamentali (postcondițiile scoase: dry-run-ul / verificările îi prind), structurali (postcondițiile), pe gărzi (P / R).
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): npm install --no-save @electric-sql/pglite && node scripts/pglite/test_izometrie_ndt_drept_ctc_local.mjs
 //   (--scrie-obiecte rescrie lista revizuită L15 din manifestul generat; PGLITE_DIR = folderul cu pachetul @electric-sql/pglite, dacă nu e în node_modules)
@@ -43,6 +43,7 @@ const MIG = arg('--mig') ?? citeste(F_MIG), REV = arg('--rev') ?? citeste(F_REV)
 const MIG14 = citeste(F_MIG14), SCHELET14 = citeste(F_SCHELET14), MIG15 = citeste(F_MIG15), SCHELET15 = citeste(F_SCHELET15)
 const MIG16 = citeste(F_MIG16), SCHELET16 = citeste(F_SCHELET16), MIG20 = citeste(F_MIG20), MIG18 = citeste(F_MIG18)
 const FIXTURI = citeste(F_FIXTURI)
+const DRY_BLOCURI = 10   // t_migrare, fixturi, t_rubrica, t_drept, t_incarca, t_confirma, t_restul_scriere, t_citire_ai, t_retragere_imediata, t_anon
 
 let esec = 0, nrOk = 0
 const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
@@ -57,7 +58,7 @@ const aplicaN = (text, lista, cerut = 1) => {
   return t
 }
 const aplica = (text, lista) => aplicaN(text, lista, 1)
-const arguments_n = nume => (/în pre și post$/.test(nume) ? 2 : 1)
+const arguments_n = nume => { const m = nume.match(/×(\d)$/); return m ? Number(m[1]) : (/în pre și post$/.test(nume) ? 2 : 1) }
 
 // ── uneltele runnerului (aceleași funcții ca livrare_migrare.sh) ──
 const gen = (...a) => execFileSync('bash', [join(ROOT, 'scripts/livrare_amprenta_gen.sh'), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -72,42 +73,38 @@ const PLAFON_LIVRARE = Number(execFileSync('bash', ['-c', '. "$1"; printf %s "$A
 const PLAFON_REVENIRE = 2000
 const garda = (nume, plafon, final) => execFileSync('bash', ['-c', '. "$1"; lm_fin "$2" "$3" "$4" lock', '_', join(ROOT, 'scripts/livrare_mesaj.sh'), nume, String(plafon), final], { encoding: 'utf8' })
 
-// ── conturile (sintetice) și datele: ca proba 20270120a + conturile deciziilor CTC în toate stările ──
+// ── conturile (sintetice) și datele: ca proba 20270120a + conturile rubricii în toate situațiile ──
+//   CTC = responsabil în rubrică (modul ctc) → buletine pe ORICE proiect; CTCB = al doilea responsabil (modul ctc); RETRAS = adăugat apoi retras;
+//   VIITOR = de_la mâine; FARAMOD = în rubrică, fără niciun modul; RESTRANS = în rubrică, modul ctc, acces 20261209a doar pe A; EXEMOD = în rubrică cu
+//   modulul executie (nu ctc); NOMOD = modul străin, fără rubrică; EXE = editor executie fără rubrică; FARAFISA = cont fără fișă (nu poate fi în rubrică)
 const U = {
   OWNER: '00000000-0000-4000-8000-0000000000d1', MPA: '00000000-0000-4000-8000-0000000000d2', MPB: '00000000-0000-4000-8000-0000000000d3',
   EXE: '00000000-0000-4000-8000-0000000000d4', CTC: '00000000-0000-4000-8000-0000000000d5', NOMOD: '00000000-0000-4000-8000-0000000000d6',
-  CTCB: '00000000-0000-4000-8000-0000000000e1', EMIS: '00000000-0000-4000-8000-0000000000e2', EXPIRAT: '00000000-0000-4000-8000-0000000000e3',
-  VIITOR: '00000000-0000-4000-8000-0000000000e4', FARAMOD: '00000000-0000-4000-8000-0000000000e5', REVOCAT: '00000000-0000-4000-8000-0000000000e6',
-  MPDEC: '00000000-0000-4000-8000-0000000000e7',
+  CTCB: '00000000-0000-4000-8000-0000000000e1', RETRAS: '00000000-0000-4000-8000-0000000000e2', VIITOR: '00000000-0000-4000-8000-0000000000e3',
+  FARAMOD: '00000000-0000-4000-8000-0000000000e4', RESTRANS: '00000000-0000-4000-8000-0000000000e5', EXEMOD: '00000000-0000-4000-8000-0000000000e6',
+  FARAFISA: '00000000-0000-4000-8000-0000000000e7',
 }
+const E = { CTC: 9005, CTCB: 9011, RETRAS: 9012, VIITOR: 9013, FARAMOD: 9014, RESTRANS: 9015, EXEMOD: 9016, LIBER: 9017 }
 const PA = 101, PB = 102, TA12 = 1201, TB12 = 2201, KA = 5001, KB = 5002
 const SEED = `
-INSERT INTO public.employees (id, name) VALUES (9001, 'MP UNU'), (9002, 'MP DOI'), (9005, 'CTC UNU'), (9011, 'CTC DOI'), (9012, 'CTC EMIS'), (9013, 'CTC EXPIRAT'),
-  (9014, 'CTC VIITOR'), (9015, 'CTC FARA MODUL'), (9016, 'CTC REVOCAT'), (9017, 'DECIZIE MP');
+INSERT INTO public.employees (id, name) VALUES (9001, 'MP UNU'), (9002, 'MP DOI'), (${E.CTC}, 'CTC UNU'), (${E.CTCB}, 'CTC DOI'), (${E.RETRAS}, 'CTC RETRAS'),
+  (${E.VIITOR}, 'CTC VIITOR'), (${E.FARAMOD}, 'CTC FARA MODUL'), (${E.RESTRANS}, 'CTC RESTRANS'), (${E.EXEMOD}, 'CTC EXECUTIE'), (${E.LIBER}, 'FARA CONT');
 INSERT INTO public.profiles (id, name, is_owner, employee_id) VALUES ('${U.OWNER}', 'OWNER', true, NULL), ('${U.MPA}', 'MPA', false, 9001),
-  ('${U.MPB}', 'MPB', false, 9002), ('${U.EXE}', 'EXE', false, NULL), ('${U.CTC}', 'CTC', false, 9005), ('${U.NOMOD}', 'NOMOD', false, NULL),
-  ('${U.CTCB}', 'CTCB', false, 9011), ('${U.EMIS}', 'EMIS', false, 9012), ('${U.EXPIRAT}', 'EXPIRAT', false, 9013), ('${U.VIITOR}', 'VIITOR', false, 9014),
-  ('${U.FARAMOD}', 'FARAMOD', false, 9015), ('${U.REVOCAT}', 'REVOCAT', false, 9016), ('${U.MPDEC}', 'MPDEC', false, 9017);
+  ('${U.MPB}', 'MPB', false, 9002), ('${U.EXE}', 'EXE', false, NULL), ('${U.CTC}', 'CTC', false, ${E.CTC}), ('${U.NOMOD}', 'NOMOD', false, NULL),
+  ('${U.CTCB}', 'CTCB', false, ${E.CTCB}), ('${U.RETRAS}', 'RETRAS', false, ${E.RETRAS}), ('${U.VIITOR}', 'VIITOR', false, ${E.VIITOR}),
+  ('${U.FARAMOD}', 'FARAMOD', false, ${E.FARAMOD}), ('${U.RESTRANS}', 'RESTRANS', false, ${E.RESTRANS}), ('${U.EXEMOD}', 'EXEMOD', false, ${E.EXEMOD}),
+  ('${U.FARAFISA}', 'FARAFISA', false, NULL);
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${U.EXE}', 'executie', 'editor'), ('${U.CTC}', 'ctc', 'editor'),
-  ('${U.NOMOD}', 'logistica', 'admin'), ('${U.CTCB}', 'ctc', 'editor'), ('${U.EMIS}', 'ctc', 'editor'), ('${U.EXPIRAT}', 'ctc', 'editor'),
-  ('${U.VIITOR}', 'ctc', 'editor'), ('${U.REVOCAT}', 'ctc', 'editor'), ('${U.MPDEC}', 'ctc', 'editor');
+  ('${U.NOMOD}', 'logistica', 'admin'), ('${U.CTCB}', 'ctc', 'editor'), ('${U.RETRAS}', 'ctc', 'editor'), ('${U.VIITOR}', 'ctc', 'editor'),
+  ('${U.RESTRANS}', 'ctc', 'editor'), ('${U.EXEMOD}', 'executie', 'editor'), ('${U.FARAFISA}', 'ctc', 'editor');
 INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (${PA}, 'TEST-A', 'Proiect A', 9001), (${PB}, 'TEST-B', 'Proiect B', 9002);
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod) VALUES (${TA12}, ${PA}, 'TR12'), (${TB12}, ${PB}, 'TR12');
 INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod, km_start_m, revizie, cod_document_full, updated_at)
   VALUES (${KA}, ${PA}, ${TA12}, 'PL-A', 1200.5, 1, 'DOC-A', '2026-11-20 10:00:00+02'), (${KB}, ${PB}, ${TB12}, 'PL-B', 0, 0, 'DOC-B', '2026-11-20 10:00:00+02');
 INSERT INTO public.executie_tevi (id, pachet_id, poz_in_pachet, tip_rand, serie_unica, sudura_cod, lungime_m, tip, sarja)
   VALUES (71, ${KA}, 1, 'teava', 'S-1', 'T12S1', 12.5, 'T', 'SJ1'), (72, ${KA}, 2, 'teava', 'S-2', 'T12S2', 11.75, 'T', 'SJ1');
--- deciziile HR de numire (registrul 20261018a), scrise ca postgres; azi = ziua de business Europe/Bucharest (_hr_azi)
-INSERT INTO public.hr_decizii (serie, an, numar, tip_cod, eticheta_functie, nivel, employee_id, proiect_id, data_emitere, data_efect, data_efect_pana, stare, creat_de)
-SELECT 'HR', 2098, 990000 + n, tip, 'Responsabil', 'proiect', emp, pr, public._hr_azi() - 10, def, pana, st, '${U.OWNER}' FROM (VALUES
-  (1, 'CTC_QC', 9005, ${PA}, public._hr_azi() - 10, NULL::date, 'semnata'),      -- CTC: responsabilul lui A, in vigoare
-  (2, 'CTC_QC', 9011, ${PB}, public._hr_azi() - 10, NULL, 'semnata'),            -- CTCB: responsabilul lui B
-  (3, 'CTC_QC', 9012, ${PA}, public._hr_azi() - 10, NULL, 'emisa'),              -- EMIS: doar emisa
-  (4, 'CTC_QC', 9013, ${PA}, public._hr_azi() - 40, public._hr_azi() - 1, 'semnata'),  -- EXPIRAT
-  (5, 'CTC_QC', 9014, ${PA}, public._hr_azi() + 1, NULL, 'semnata'),             -- VIITOR
-  (6, 'CTC_QC', 9015, ${PA}, public._hr_azi() - 10, NULL, 'semnata'),            -- FARAMOD: fara modul
-  (7, 'CTC_QC', 9016, ${PA}, public._hr_azi() - 10, NULL, 'revocata'),           -- REVOCAT
-  (8, 'MP', 9017, ${PA}, public._hr_azi() - 10, NULL, 'semnata')) x(n, tip, emp, pr, def, pana, st);`   // MPDEC: alt tip de decizie
+-- RESTRANS: accesul la proiecte (20261209a) doar pe A
+INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('${U.RESTRANS}', ${PA}, 'viewer');`
 async function livreaza(db, text, { nume = NUME, plafon = PLAFON_LIVRARE, marcajPlafon = plafon, ag = true, marcaj = true, aprobat = '-', manifest = null, final = 'COMMIT' } = {}) {
   await db.exec(plafon === null ? 'RESET transaction_timeout' : `SET transaction_timeout = ${plafon}`)
   const T = randomBytes(8).toString('hex')
@@ -143,9 +140,9 @@ async function bazaNoua({ fara20 = false } = {}) {
 }
 
 // starea obiectelor (pentru „nimic schimbat”): relațiile public + storage, funcțiile (corp, ACL, DEFINER, volatilitate), constrângerile, coloanele,
-// politicile, ștampilele porților, rândurile sud_ / hr_ (număr + conținut)
+// politicile, ștampilele porților, rândurile sud_ / rubricii (număr + conținut)
 const TABELE = ['sud_metode_proiect', 'sud_buletine', 'sud_buletin_randuri', 'sud_suduri_eliminate', 'sud_export_deblocari', 'sud_exporturi', 'sud_citiri',
-  'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor', 'hr_decizii', 'hr_decizii_tipuri']
+  'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor', 'ctc_responsabili']
 const stare = async db => {
   const s = (await db.query(`SELECT
     (SELECT string_agg(c.relname::text || ':' || c.relkind::text || ':' || coalesce(c.relacl::text, '-') || ':' || c.relrowsecurity::text, ',' ORDER BY c.relname)
@@ -169,7 +166,9 @@ const stare = async db => {
 }
 const sudOk = async db => (await db.query(`SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname LIKE 'sud\\_%' AND relkind = 'r')::int AS t,
   (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_sud\\_%')::int AS f,
-  (to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL)::int AS b`)).rows[0]
+  (to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL)::int AS b,
+  (to_regclass('public.ctc_responsabili') IS NOT NULL)::int AS r,
+  (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_responsabil\\_%')::int AS rpc`)).rows[0]
 
 // ── rularea ca un cont: JWT-ul ca PostgREST, AMBELE surse; implicit ROLLBACK, cu { commit: true } rămâne ──
 const jwt = (uid, rol) => uid ? `SELECT set_config('request.jwt.claim.sub', '${uid}', true); SELECT set_config('request.jwt.claims', '{"sub": "${uid}", "role": "${rol}"}', true);`
@@ -190,8 +189,10 @@ const urca = (db, cont, cale) => ca(db, cont, `INSERT INTO storage.objects (buck
 const incarca = (db, cont, numar, cale, amprenta, tronson = TA12, data = '2026-10-06') => ca(db, cont, `SELECT public.fn_sud_buletin_incarca($1::bigint, 'PA-UT', $2, $3::date, 'LAB', $4, 'b.pdf', $5, NULL, NULL) AS id`,
   [tronson, numar, data, cale, amprenta], { commit: true })
 const confirma = (db, cont, id, randuri) => ca(db, cont, `SELECT public.fn_sud_buletin_confirma($1::bigint, 1, $2::jsonb) AS n`, [id, JSON.stringify(randuri)], { commit: true })
+const adauga = (db, cont, emp, deLa = null, motiv = null, o = { commit: true }) => ca(db, cont, `SELECT public.fn_ctc_responsabil_adauga($1::integer, $2::date, $3) AS id`, [emp, deLa, motiv], o)
+const retrage = (db, cont, id, motiv, o = { commit: true }) => ca(db, cont, `SELECT public.fn_ctc_responsabil_retrage($1::bigint, $2) AS id`, [id, motiv], o)
 const R = (cod, rezultat = 'acceptat', data = '2026-10-05') => ({ cod_raw: cod, rezultat, data_inspectie: data })
-const CONTURI = ['OWNER', 'MPA', 'MPB', 'EXE', 'CTC', 'NOMOD', 'CTCB', 'EMIS', 'EXPIRAT', 'VIITOR', 'FARAMOD', 'REVOCAT', 'MPDEC']
+const CONTURI = ['OWNER', 'MPA', 'MPB', 'EXE', 'CTC', 'NOMOD', 'CTCB', 'RETRAS', 'VIITOR', 'FARAMOD', 'RESTRANS', 'EXEMOD', 'FARAFISA']
 // fotografia nivelelor VECHI ale lui fn_sud_drept (citire / export / scriere) pe toate conturile × PA / PB, ca text; trebuie identică înainte / după
 async function nivelVechi(db) {
   const out = []
@@ -201,79 +202,145 @@ async function nivelVechi(db) {
   }
   return out.join(' ')
 }
-// matricea dreptului buletinelor, scrisă de mână (decizia S0-4 / 4A): cont → [PA, PB]
+// matricea dreptului buletinelor DUPĂ popularea rubricii (scrisă de mână, decizia S0-4 / 4A + rubrica firmei): cont → [PA, PB]
 const ASTEPTAT_BULETINE = {
-  OWNER: ['t', 't'], MPA: ['t', 'f'], MPB: ['f', 't'], EXE: ['f', 'f'], CTC: ['t', 'f'], NOMOD: ['f', 'f'], CTCB: ['f', 't'],
-  EMIS: ['f', 'f'], EXPIRAT: ['f', 'f'], VIITOR: ['f', 'f'], FARAMOD: ['f', 'f'], REVOCAT: ['f', 'f'], MPDEC: ['f', 'f'],
+  OWNER: ['t', 't'], MPA: ['t', 'f'], MPB: ['f', 't'], EXE: ['f', 'f'], CTC: ['t', 't'], NOMOD: ['f', 'f'], CTCB: ['t', 't'],
+  RETRAS: ['f', 'f'], VIITOR: ['f', 'f'], FARAMOD: ['f', 'f'], RESTRANS: ['t', 'f'], EXEMOD: ['t', 't'], FARAFISA: ['f', 'f'],
 }
+// proiect inexistent (-1): adevărat DOAR pentru cei cu drept pe ORICE id — owner (fn_sud_drept, neschimbat) și responsabilul nerestrâns (citirea 20261209a
+// = toate proiectele, rubrica e a firmei); RESTRANS nu (20261209a îi dă doar A)
+const ASTEPTAT_INEXISTENT = new Set(['OWNER', 'CTC', 'CTCB', 'EXEMOD'])
 // nivelele vechi, scrise de mână: cont → PA, PB ca „citire export scriere” (regula 20270114a: MP-ul FĂRĂ modul executie / ctc n-are „citire”, dar are
-// export / scriere pe proiectul lui — neschimbat aici)
+// export / scriere pe proiectul lui; RESTRANS vede doar A — neschimbat aici)
 const ASTEPTAT_VECHI = {
   OWNER: ['ttt', 'ttt'], MPA: ['ftt', 'fff'], MPB: ['fff', 'ftt'], EXE: ['ttf', 'ttf'], CTC: ['tff', 'tff'], NOMOD: ['fff', 'fff'], CTCB: ['tff', 'tff'],
-  EMIS: ['tff', 'tff'], EXPIRAT: ['tff', 'tff'], VIITOR: ['tff', 'tff'], FARAMOD: ['fff', 'fff'], REVOCAT: ['tff', 'tff'], MPDEC: ['tff', 'tff'],
+  RETRAS: ['tff', 'tff'], VIITOR: ['tff', 'tff'], FARAMOD: ['fff', 'fff'], RESTRANS: ['tff', 'fff'], EXEMOD: ['ttf', 'ttf'], FARAFISA: ['tff', 'tff'],
 }
 const vechiAsteptat = CONTURI.flatMap(c => [PA, PB].map((p, i) => `${c}/${p}:${ASTEPTAT_VECHI[c][i]}`)).join(' ')
+
+// rubrica, ca owner, prin RPC-uri (așa cum o face ecranul): CTC, CTCB, VIITOR (de mâine), FARAMOD, RESTRANS, EXEMOD active; RETRAS adăugat + retras.
+// Întoarce lista abaterilor (goală = bine) și id-urile rândurilor.
+async function populeazaRubrica(db) {
+  const ab = [], id = {}
+  const asteapta = (cond, msg, r) => { if (!cond) ab.push(msg + (r === undefined ? '' : ': ' + JSON.stringify(r).slice(0, 260))) }
+  const azi = (await q(db, 'SELECT public._hr_azi()::text AS z'))[0].z
+  const maine = (await q(db, `SELECT (public._hr_azi() + 1)::text AS z`))[0].z
+  for (const [k, emp, deLa, motiv] of [['CTC', E.CTC, null, 'responsabil CTC al firmei'], ['CTCB', E.CTCB, azi, ''], ['RETRAS', E.RETRAS, null, 'se retrage'],
+    ['VIITOR', E.VIITOR, maine, 'de maine'], ['FARAMOD', E.FARAMOD, null, null], ['RESTRANS', E.RESTRANS, null, 'acces restrans'], ['EXEMOD', E.EXEMOD, null, 'modul executie']]) {
+    const r = await adauga(db, 'OWNER', emp, deLa, motiv)
+    asteapta(!r.code && Number(r.rows?.[0]?.id) > 0, `owner adaugă ${k} în rubrică`, r); id[k] = Number(r.rows?.[0]?.id)
+  }
+  const rr = await retrage(db, 'OWNER', id.RETRAS, 'nu mai e responsabil')
+  asteapta(!rr.code && Number(rr.rows?.[0]?.id) === id.RETRAS, 'owner retrage RETRAS', rr)
+  return { ab, id, azi }
+}
 
 // ── verificările de comportament (în plus față de dry-run): lista abaterilor (goală = bine); așteptatul scris de mână (L25) ──
 async function verifica(db, fotografieVeche) {
   const ab = []
   const asteapta = (cond, msg, r) => { if (!cond) ab.push(msg + (r === undefined ? '' : ': ' + JSON.stringify(r).slice(0, 260))) }
   try {
-    // 1. matricea dreptului buletinelor (13 conturi × 2 proiecte) + NULL = fals; proiect inexistent = fals pentru toți în afara owner-ului (fn_sud_drept
-    //    dă owner-ului adevărat pe orice id nenul — existența proiectului o verifică funcțiile de scriere, sub lock; neschimbat)
+    // 0. rubrica goală după migrare; ÎNAINTE de populare nimeni în afara owner-ului / MP-ului n-are buletine (rubrica goală = comportamentul de azi)
+    let r = await q(db, 'SELECT count(*)::int AS n FROM public.ctc_responsabili'); asteapta(r[0]?.n === 0, 'rubrica e goală după migrare', r)
+    r = await ca(db, 'CTC', `SELECT public.fn_sud_drept_buletine($1) AS a`, [PA]); asteapta(!r.code && r.rows[0].a === false, 'rubrica goală: CTC n-are buletine (ca azi)', r)
+    // 1. RPC-urile rubricii: ne-owner refuzat (42501), scrierea directă refuzată (42501), angajat inexistent / de_la departe / motiv lung (22023)
+    r = await adauga(db, 'MPA', E.CTC); asteapta(r.code === '42501', 'MP adaugă în rubrică = 42501', r)
+    r = await adauga(db, 'CTC', E.CTC); asteapta(r.code === '42501', 'un angajat se adaugă singur = 42501', r)
+    r = await ca(db, 'OWNER', `INSERT INTO public.ctc_responsabili (employee_id, de_la, creat_de) VALUES ($1, public._hr_azi(), auth.uid()) RETURNING id`, [E.CTC]); asteapta(r.code === '42501', 'owner scrie direct în rubrică = 42501 (doar RPC)', r)
+    r = await adauga(db, 'OWNER', -5); asteapta(r.code === '22023', 'angajat inexistent = 22023', r)
+    r = await adauga(db, 'OWNER', E.LIBER, '2031-01-01'); asteapta(r.code === '22023', 'de_la peste un an = 22023', r)
+    r = await adauga(db, 'OWNER', E.LIBER, null, 'm'.repeat(501)); asteapta(r.code === '22023', 'motiv peste 500 = 22023', r)
+    r = await q(db, 'SELECT count(*)::int AS n FROM public.ctc_responsabili'); asteapta(r[0]?.n === 0, 'refuzurile n-au scris nimic', r)
+    // 2. popularea (owner, prin RPC) + duplicatul activ (23505, nimic scris) + retragerea repetată (55000) + rând inexistent (22023) + fără motiv (22023)
+    const pop = await populeazaRubrica(db); ab.push(...pop.ab)
+    r = await adauga(db, 'OWNER', E.CTC, null, 'din nou'); asteapta(r.code === '23505' && /responsabil_deja_activ/.test(r.message), 'același angajat a doua oară = 23505', r)
+    r = await retrage(db, 'OWNER', pop.id.RETRAS, 'din nou'); asteapta(r.code === '55000', 'retragerea repetată = 55000', r)
+    r = await retrage(db, 'OWNER', -9, 'x'); asteapta(r.code === '22023', 'retragerea unui rând inexistent = 22023', r)
+    r = await retrage(db, 'OWNER', pop.id.CTCB, '   '); asteapta(r.code === '22023', 'retragerea fără motiv = 22023', r)
+    r = await retrage(db, 'MPA', pop.id.CTCB, 'motiv'); asteapta(r.code === '42501', 'MP retrage = 42501', r)
+    r = await ca(db, 'OWNER', `UPDATE public.ctc_responsabili SET activ = true WHERE id = $1 RETURNING id`, [pop.id.RETRAS]); asteapta(r.code === '42501', 'owner reactivează direct = 42501', r)
+    r = await ca(db, 'OWNER', `DELETE FROM public.ctc_responsabili WHERE id = $1 RETURNING id`, [pop.id.RETRAS]); asteapta(r.code === '42501', 'owner șterge direct = 42501', r)
+    r = await q(db, `SELECT activ, pana_la::text AS p, retras_de, retras_motiv, de_la::text AS d FROM public.ctc_responsabili WHERE id = $1`, [pop.id.RETRAS])
+    asteapta(r[0]?.activ === false && r[0]?.p === pop.azi && r[0]?.retras_de === U.OWNER && r[0]?.retras_motiv === 'nu mai e responsabil' && r[0]?.d === pop.azi, 'rândul retras: activ f, pana_la = azi, retras_de owner, motivul', r)
+    // re-adăugarea după retragere = rând NOU (istoricul rămâne), apoi retras la loc
+    r = await adauga(db, 'OWNER', E.RETRAS, null, 'din nou'); asteapta(!r.code && Number(r.rows[0].id) !== pop.id.RETRAS, 're-adăugarea după retragere = rând nou', r)
+    r = await retrage(db, 'OWNER', Number(r.rows?.[0]?.id), 'din nou retras'); asteapta(!r.code, 'retras din nou', r)
+    r = await q(db, `SELECT count(*)::int AS n, count(*) FILTER (WHERE activ)::int AS a FROM public.ctc_responsabili WHERE employee_id = $1`, [E.RETRAS]); asteapta(r[0]?.n === 2 && r[0]?.a === 0, 'istoricul lui RETRAS: 2 rânduri, 0 active', r)
+    r = await q(db, `SELECT count(*)::int AS n, count(*) FILTER (WHERE activ)::int AS a FROM public.ctc_responsabili`); asteapta(r[0]?.n === 8 && r[0]?.a === 6, 'rubrica: 8 rânduri, 6 active', r)
+    // citirea rubricii: orice cont logat (și fără modul CTC) o vede întreagă; anon nu
+    r = await ca(db, 'NOMOD', 'SELECT count(*)::int AS n FROM public.ctc_responsabili'); asteapta(!r.code && r.rows[0].n === 8, 'un cont fără modul CTC citește rubrica', r)
+    r = await ca(db, null, 'SELECT count(*) FROM public.ctc_responsabili', [], { rol: 'anon' }); asteapta(r.code === '42501', 'anon nu citește rubrica', r)
+    // 3. matricea dreptului buletinelor (13 conturi × 2 proiecte) + NULL = fals; proiect inexistent după ASTEPTAT_INEXISTENT
     for (const c of CONTURI) {
-      const r = await ca(db, c, `SELECT public.fn_sud_drept_buletine($1) AS a, public.fn_sud_drept_buletine($2) AS b, public.fn_sud_drept_buletine(NULL) AS n, public.fn_sud_drept_buletine(-1) AS x`, [PA, PB])
+      r = await ca(db, c, `SELECT public.fn_sud_drept_buletine($1) AS a, public.fn_sud_drept_buletine($2) AS b, public.fn_sud_drept_buletine(NULL) AS n, public.fn_sud_drept_buletine(-1) AS x`, [PA, PB])
       const got = r.code ? 'ERR ' + r.code : [r.rows[0].a, r.rows[0].b].map(x => x ? 't' : 'f').join('')
       asteapta(got === ASTEPTAT_BULETINE[c].join(''), `dreptul buletinelor ${c} pe A/B = ${ASTEPTAT_BULETINE[c].join('')}`, got)
-      asteapta(!r.code && r.rows[0].n === false && r.rows[0].x === (c === 'OWNER'), `${c}: NULL = fals; proiect inexistent = ${c === 'OWNER' ? 'adevărat (owner)' : 'fals'}`, r.rows?.[0])
+      asteapta(!r.code && r.rows[0].n === false && r.rows[0].x === ASTEPTAT_INEXISTENT.has(c), `${c}: NULL = fals; proiect inexistent = ${ASTEPTAT_INEXISTENT.has(c) ? 'adevărat (drept pe orice id)' : 'fals'}`, r.rows?.[0])
     }
-    // 2. nivelele vechi ale lui fn_sud_drept: identice cu fotografia de dinaintea migrării și cu așteptatul scris de mână
+    // 4. nivelele vechi ale lui fn_sud_drept: identice cu fotografia de dinaintea migrării și cu așteptatul scris de mână
     const dupa = await nivelVechi(db)
     asteapta(dupa === fotografieVeche, 'nivelele citire / export / scriere identice înainte / după migrare', { inainte: fotografieVeche.slice(0, 200), dupa: dupa.slice(0, 200) })
-    asteapta(dupa === vechiAsteptat, 'nivelele vechi = așteptatul scris de mână (CTC: doar citire; EXE: citire + export)', dupa.slice(0, 300))
-    // 3. storage: CTC urcă în arhiva lui A (nu a lui B); EXE / CTCB / EMIS / FARAMOD nu urcă în A
-    let r = await urca(db, 'CTC', `${PA}/${TA12}/c1.pdf`); asteapta(!r.code, 'CTC urcă în izo-ndt pe A', r)
-    r = await urca(db, 'CTC', `${PB}/${TB12}/c1.pdf`); asteapta(r.code === '42501', 'CTC NU urcă pe B (nu e responsabilul lui)', r)
-    for (const c of ['EXE', 'CTCB', 'EMIS', 'FARAMOD', 'EXPIRAT', 'VIITOR', 'REVOCAT', 'MPDEC']) { r = await urca(db, c, `${PA}/${TA12}/${c}.pdf`); asteapta(r.code === '42501', `${c} NU urcă pe A`, r) }
-    // 4. încărcarea: CTC înregistrează buletinul; EXE / CTCB refuzați cu 42501 (înaintea validărilor de conținut)
-    r = await incarca(db, 'CTC', 'C-1', `${PA}/${TA12}/c1.pdf`, sha('c1')); asteapta(!r.code, 'CTC încarcă C-1', r)
+    asteapta(dupa === vechiAsteptat, 'nivelele vechi = așteptatul scris de mână (CTC: doar citire; EXE: citire + export; RESTRANS: doar A)', dupa.slice(0, 300))
+    // 5. storage: CTC urcă în arhiva lui A ȘI a lui B (rubrica e a firmei); RESTRANS doar în A; EXE / RETRAS / VIITOR / FARAMOD / FARAFISA nu urcă în A
+    r = await urca(db, 'CTC', `${PA}/${TA12}/c1.pdf`); asteapta(!r.code, 'CTC urcă în izo-ndt pe A', r)
+    r = await urca(db, 'CTC', `${PB}/${TB12}/c1.pdf`); asteapta(!r.code, 'CTC urcă în izo-ndt pe B (toate proiectele)', r)
+    r = await urca(db, 'RESTRANS', `${PA}/${TA12}/rs.pdf`); asteapta(!r.code, 'RESTRANS urcă pe A', r)
+    r = await urca(db, 'RESTRANS', `${PB}/${TB12}/rs.pdf`); asteapta(r.code === '42501', 'RESTRANS NU urcă pe B (proiect nepermis)', r)
+    for (const c of ['EXE', 'RETRAS', 'VIITOR', 'FARAMOD', 'FARAFISA', 'NOMOD']) { r = await urca(db, c, `${PA}/${TA12}/${c}.pdf`); asteapta(r.code === '42501', `${c} NU urcă pe A`, r) }
+    // 6. încărcarea: CTC înregistrează pe A și pe B; EXE / RETRAS refuzați cu 42501 (înaintea validărilor de conținut)
+    r = await incarca(db, 'CTC', 'C-1', `${PA}/${TA12}/c1.pdf`, sha('c1')); asteapta(!r.code, 'CTC încarcă C-1 pe A', r)
     const b1 = Number(r.rows?.[0]?.id)
+    r = await incarca(db, 'CTC', 'C-B', `${PB}/${TB12}/c1.pdf`, sha('cb'), TB12); asteapta(!r.code, 'CTC încarcă C-B pe B', r)
+    const bB = Number(r.rows?.[0]?.id)
     r = await incarca(db, 'EXE', 'X-1', `${PA}/${TA12}/x.pdf`, sha('x')); asteapta(r.code === '42501' && /responsabilul CTC/.test(r.message), 'EXE încarcă = 42501 cu mesajul nou', r)
-    r = await incarca(db, 'CTCB', 'X-2', `${PA}/${TA12}/x.pdf`, sha('x2')); asteapta(r.code === '42501', 'CTCB încarcă pe A = 42501', r)
+    r = await incarca(db, 'RETRAS', 'X-2', `${PA}/${TA12}/x.pdf`, sha('x2')); asteapta(r.code === '42501', 'RETRAS încarcă = 42501', r)
     r = await q(db, `SELECT stare, incarcat_de FROM public.sud_buletine WHERE id = $1`, [b1]); asteapta(r[0]?.stare === 'ciorna' && r[0]?.incarcat_de === U.CTC, 'ciorna e a CTC-ului', r)
-    // 5. confirmarea: EXE / CTCB nu; CTC da (corpul 20270120a: R2 = remedierea 2, aceeași cheie)
+    // 7. confirmarea: EXE / RETRAS nu; CTC da (corpul 20270120a: R2 = remedierea 2, aceeași cheie); CTCB (al doilea responsabil) confirmă ciorna de pe B
     const RANDURI = [R('GAZPET TR12 S438', 'respins', '2026-10-01'), R('GAZPET TR12 S438R2'), R('T12S50A')]
     r = await confirma(db, 'EXE', b1, RANDURI); asteapta(r.code === '42501', 'EXE confirmă = 42501', r)
-    r = await confirma(db, 'CTCB', b1, RANDURI); asteapta(r.code === '42501', 'CTCB confirmă pe A = 42501', r)
+    r = await confirma(db, 'RETRAS', b1, RANDURI); asteapta(r.code === '42501', 'RETRAS confirmă = 42501', r)
     r = await confirma(db, 'CTC', b1, RANDURI); asteapta(r.rows?.[0]?.n === 3, 'CTC confirmă 3 rânduri', r)
     r = await q(db, `SELECT string_agg(concat_ws(':', stare_cod, cheie, remediere, rezultat), ',' ORDER BY ordine) AS s FROM public.sud_buletin_randuri WHERE buletin_id = $1`, [b1])
     asteapta(r[0]?.s === 'ok:T12S438:0:respins,ok:T12S438:2:acceptat,ok:T12S50A:0:acceptat', 'rândurile confirmate (R2 = remedierea 2 pe aceeași cheie)', r)
     r = await q(db, `SELECT stare, versiune, confirmat_de FROM public.sud_buletine WHERE id = $1`, [b1]); asteapta(r[0]?.stare === 'confirmat' && r[0]?.versiune === 2 && r[0]?.confirmat_de === U.CTC, 'buletinul confirmat v2 de CTC', r)
-    // 6. ce NU primește CTC (nivelul 'scriere' rămâne la MP / owner): anulare, metode, eliminare, deblocare, scriere directă
+    r = await confirma(db, 'CTCB', bB, [R('T12S3')]); asteapta(r.rows?.[0]?.n === 1, 'CTCB confirmă ciorna lui CTC de pe B (doi responsabili, toate proiectele)', r)
+    // 8. ce NU primește CTC (nivelul 'scriere' rămâne la MP / owner): anulare, metode, eliminare, deblocare, scriere directă
     r = await ca(db, 'CTC', `SELECT public.fn_sud_buletin_anuleaza($1, 'motiv proba')`, [b1]); asteapta(r.code === '42501', 'CTC anulează = 42501', r)
     r = await ca(db, 'CTC', `SELECT public.fn_sud_metode_seteaza($1, ARRAY['PM'])`, [PA]); asteapta(r.code === '42501', 'CTC setează metodele = 42501', r)
     r = await ca(db, 'CTC', `SELECT public.fn_sud_sudura_elimina($1, 'T12S9', 'cupon', NULL)`, [TA12]); asteapta(r.code === '42501', 'CTC elimină sudura = 42501', r)
     r = await ca(db, 'CTC', `SELECT public.fn_sud_export_deblocheaza($1, 'izo', 'motiv lung', '["x"]'::jsonb)`, [KA]); asteapta(r.code === '42501', 'CTC deblochează exportul = 42501', r)
     r = await ca(db, 'CTC', `UPDATE public.sud_buletine SET stare = 'anulat' WHERE id = $1 RETURNING id`, [b1]); asteapta(r.code === '42501', 'CTC scrie direct = 42501', r)
-    // 7. MP-ul: ca până acum (încarcă + confirmă + anulează); metodele
+    // 9. MP-ul: ca până acum (încarcă + confirmă + anulează); metodele
     r = await urca(db, 'MPA', `${PA}/${TA12}/m1.pdf`); r = await incarca(db, 'MPA', 'M-1', `${PA}/${TA12}/m1.pdf`, sha('m1')); asteapta(!r.code, 'MPA încarcă M-1', r)
     const b2 = Number(r.rows?.[0]?.id)
     r = await confirma(db, 'MPA', b2, [R('T12S7')]); asteapta(r.rows?.[0]?.n === 1, 'MPA confirmă', r)
     r = await ca(db, 'MPA', `SELECT public.fn_sud_metode_seteaza($1, ARRAY['PM'])`, [PA], { commit: true }); asteapta(!r.code, 'MPA setează metodele', r)
     r = await ca(db, 'MPA', `SELECT public.fn_sud_buletin_anuleaza($1, 'corectura')`, [b1], { commit: true }); asteapta(!r.code, 'MPA anulează ciorna / buletinul CTC-ului', r)
-    // 8. citirea AI: CTC rezervă + închide pe ciorna lui; EXE refuzat
+    // 10. citirea AI: CTC rezervă + închide pe ciorna lui; EXE refuzat
     r = await urca(db, 'CTC', `${PA}/${TA12}/c2.pdf`); r = await incarca(db, 'CTC', 'C-2', `${PA}/${TA12}/c2.pdf`, sha('c2')); asteapta(!r.code, 'CTC încarcă C-2', r)
     const b3 = Number(r.rows?.[0]?.id), cheie = '00000000-0000-4000-8000-00000000c0de'
     r = await ca(db, 'EXE', `SELECT public.fn_sud_citire_rezerva($1, 'principal', 'claude-sonnet-5-5', $2::uuid)`, [b3, cheie]); asteapta(r.code === '42501', 'EXE rezervă citirea = 42501', r)
     r = await ca(db, 'CTC', `SELECT public.fn_sud_citire_rezerva($1, 'principal', 'claude-sonnet-5-5', $2::uuid) AS r`, [b3, cheie], { commit: true }); asteapta(r.rows?.[0]?.r?.rezultat === 'nou', 'CTC rezervă citirea', r)
     r = await ca(db, 'CTC', `SELECT public.fn_sud_citire_salveaza($1::uuid, NULL, 0, true, 'proba') AS id`, [cheie], { commit: true }); asteapta(!r.code, 'CTC închide cererea', r)
     r = await q(db, `SELECT stare, creat_de FROM public.sud_citiri WHERE cheie_idempotenta = $1`, [cheie]); asteapta(r[0]?.stare === 'esuat' && r[0]?.creat_de === U.CTC, 'cererea esuat, a CTC-ului', r)
-    // 9. anon: fără EXECUTE; service_role: fără EXECUTE pe funcția nouă
+    // 11. retragerea taie dreptul IMEDIAT (nu la sfârșitul zilei): CTCB retras → 42501 la urcare / confirmare; ciorna lui rămâne, o confirmă MP-ul
+    r = await urca(db, 'CTCB', `${PB}/${TB12}/cb2.pdf`); r = await incarca(db, 'CTCB', 'CB-2', `${PB}/${TB12}/cb2.pdf`, sha('cb2'), TB12); asteapta(!r.code, 'CTCB încarcă CB-2 pe B', r)
+    const b4 = Number(r.rows?.[0]?.id)
+    r = await retrage(db, 'OWNER', pop.id.CTCB, 'pleaca din firma'); asteapta(!r.code, 'owner retrage CTCB', r)
+    r = await ca(db, 'CTCB', `SELECT public.fn_sud_drept_buletine($1) AS a`, [PB]); asteapta(!r.code && r.rows[0].a === false, 'după retragere CTCB n-are buletine', r)
+    r = await urca(db, 'CTCB', `${PB}/${TB12}/cb3.pdf`); asteapta(r.code === '42501', 'după retragere CTCB nu urcă', r)
+    r = await confirma(db, 'CTCB', b4, [R('T12S4')]); asteapta(r.code === '42501', 'după retragere CTCB nu confirmă ciorna lui', r)
+    r = await confirma(db, 'MPB', b4, [R('T12S4')]); asteapta(r.rows?.[0]?.n === 1, 'MPB confirmă ciorna retrasului', r)
+    r = await q(db, `SELECT activ, pana_la::text AS p FROM public.ctc_responsabili WHERE id = $1`, [pop.id.CTCB]); asteapta(r[0]?.activ === false && r[0]?.p === pop.azi, 'rândul CTCB retras azi', r)
+    // 12. anon: fără EXECUTE; service_role: fără EXECUTE pe funcția nouă și pe RPC-urile rubricii
     r = await ca(db, null, `SELECT public.fn_sud_drept_buletine(1)`, [], { rol: 'anon' }); asteapta(r.code === '42501', 'anon: fără EXECUTE pe dreptul buletinelor', r)
-    // service_role (BYPASSRLS, deci în afara lui `ca`): fără EXECUTE pe funcția nouă
-    await db.exec('BEGIN; SET LOCAL ROLE service_role')
-    try { await db.query('SELECT public.fn_sud_drept_buletine(1)'); ab.push('service_role: EXECUTE pe dreptul buletinelor a trecut') }
-    catch (e) { if (e.code !== '42501') ab.push('service_role: alt cod ' + e.code) } finally { await db.exec('ROLLBACK') }
+    r = await ca(db, null, `SELECT public.fn_ctc_responsabil_adauga(1, NULL, NULL)`, [], { rol: 'anon' }); asteapta(r.code === '42501', 'anon: fără EXECUTE pe adăugare', r)
+    // service_role (BYPASSRLS, deci în afara lui `ca`): fără EXECUTE pe funcțiile noi
+    for (const f of ['public.fn_sud_drept_buletine(1)', 'public.fn_ctc_responsabil_adauga(1, NULL, NULL)', "public.fn_ctc_responsabil_retrage(1, 'x')"]) {
+      await db.exec('BEGIN; SET LOCAL ROLE service_role')
+      try { await db.query(`SELECT ${f}`); ab.push(`service_role: EXECUTE pe ${f} a trecut`) }
+      catch (e) { if (e.code !== '42501') ab.push(`service_role: alt cod ${e.code} pe ${f}`) } finally { await db.exec('ROLLBACK') }
+    }
   } catch (e) { ab.push('excepție în verificări: ' + String(e.message).slice(0, 200)) }
   return ab
 }
@@ -288,7 +355,7 @@ async function dryRun(db, dry = DRY) {
   try { await db.exec(text, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
   const blocuri = note.filter(n => /^DRY 20270121a \S+ ok/.test(n))
   const ramas = JSON.stringify(await stare(db)) !== JSON.stringify(s0)
-  return { ok: !eroare && note.includes('DRY 20270121a TOTUL OK') && blocuri.length === 8 && !ramas, eroare, blocuri: blocuri.length, ramas }
+  return { ok: !eroare && note.includes('DRY 20270121a TOTUL OK') && blocuri.length === DRY_BLOCURI && !ramas, eroare, blocuri: blocuri.length, ramas }
 }
 
 const faraComentarii = t => t.replace(/--[^\n]*/g, '')
@@ -331,14 +398,16 @@ console.log('0. validatorul runnerului, forma fișierelor, detectorul porților,
   'migrarea: amprentele corpurilor înlocuite + _hr_azi o dată (preflight); fn_sud_drept / exportul / normalizatorul de două ori (preflight + „neatins” în post)')
   ok(['incarca', 'confirma', 'rezerva', 'salveaza'].every(k => REVc.split(vechi[k]).length === 2) && REVc.split(vechi.drept).length === 3,
     'revenirea: amprentele vechi ale celor 4 corpuri o dată (post); fn_sud_drept în pre + post (neatinsă)')
-  // amprentele NOI (calculate din textul migrării): o dată în postcondiții, o dată în preflight-ul revenirii; corpul funcției noi la fel
+  // amprentele NOI (calculate din textul migrării): o dată în postcondiții, o dată în preflight-ul revenirii; corpurile funcțiilor noi la fel
   const noi = {
-    buletine: md5(corp(MIG, 'CREATE FUNCTION public.fn_sud_drept_buletine(')), incarca: md5(corp(MIG, 'CREATE OR REPLACE FUNCTION public.fn_sud_buletin_incarca(')),
+    buletine: md5(corp(MIG, 'CREATE FUNCTION public.fn_sud_drept_buletine(')), adauga: md5(corp(MIG, 'CREATE FUNCTION public.fn_ctc_responsabil_adauga(')),
+    retrage: md5(corp(MIG, 'CREATE FUNCTION public.fn_ctc_responsabil_retrage(')), incarca: md5(corp(MIG, 'CREATE OR REPLACE FUNCTION public.fn_sud_buletin_incarca(')),
     confirma: md5(corp(MIG, 'CREATE OR REPLACE FUNCTION public.fn_sud_buletin_confirma(')), rezerva: md5(corp(MIG, 'CREATE OR REPLACE FUNCTION public.fn_sud_citire_rezerva(')),
     salveaza: md5(corp(MIG, 'CREATE OR REPLACE FUNCTION public.fn_sud_citire_salveaza(')),
   }
   ok(Object.values(noi).every(a => MIGc.split(a).length === 2 && REVc.split(a).length === 2), `amprentele noi (${Object.values(noi).map(a => a.slice(0, 8)).join(', ')}) o dată în post și o dată în revenire (pre)`)
   ok(!/CREATE (OR REPLACE )?FUNCTION public\.fn_sud_drept\(/.test(MIG) && !/CREATE (OR REPLACE )?FUNCTION public\.fn_sud_drept\(/.test(REV), 'fn_sud_drept nu e definită nici în migrare, nici în revenire (neatinsă)')
+  ok(!/hr_decizii|CTC_QC/.test(MIGc) && !/hr_decizii|CTC_QC/.test(REVc) && !/hr_decizii|CTC_QC/.test(faraComentarii(DRY)), 'nicio legătură cu registrul deciziilor HR (hr_decizii / CTC_QC) în migrare, revenire, dry-run')
   // corpurile din revenire = textele vechi VERBATIM (20270114a / 20270120a / 20270115b; CREATE FUNCTION → CREATE OR REPLACE)
   const bloc = (t, a, b) => t.slice(t.indexOf(a) + a.length, t.indexOf(b))
   ok(bloc(REV, '-- CORP_20270114A_INCEPUT\n', '\n-- CORP_20270114A_SFARSIT') === defin(MIG14, 'CREATE FUNCTION public.fn_sud_buletin_incarca(').replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'),
@@ -361,14 +430,16 @@ console.log('0. validatorul runnerului, forma fișierelor, detectorul porților,
   ok(laVechi(polMig(MIG, 'sud_ndt_incarcare')) === pol14('sud_ndt_incarcare') && laVechi(polMig(MIG, 'sud_ndt_r_ins')) === pol14('sud_ndt_r_ins'),
     'politicile de încărcare din migrare = textele 20270114a cu funcția nouă (nicio altă schimbare)')
   ok(polMig(REV, 'sud_ndt_incarcare') === pol14('sud_ndt_incarcare') && polMig(REV, 'sud_ndt_r_ins') === pol14('sud_ndt_r_ins'), 'revenirea repune politicile cu textele 20270114a (verbatim)')
-  ok((MIGc.match(/ALTER POLICY /g) || []).length === 2 && !/CREATE POLICY|DROP POLICY/.test(MIGc) && (REVc.match(/ALTER POLICY /g) || []).length === 2 && !/CREATE POLICY|DROP POLICY/.test(REVc),
-    'exact două ALTER POLICY în migrare și în revenire (în afara comentariilor), niciun CREATE / DROP POLICY')
-  // scheletul: _hr_azi verbatim din 20261018a; CTC_QC = seed-ul 20261018a (nivel proiect, rol_cod responsabil_cq, fără camp_efect)
+  ok((MIGc.match(/ALTER POLICY /g) || []).length === 2 && (MIGc.match(/CREATE POLICY /g) || []).length === 1 && !/DROP POLICY/.test(MIGc)
+    && (REVc.match(/ALTER POLICY /g) || []).length === 2 && !/CREATE POLICY|DROP POLICY/.test(REVc),
+  'exact două ALTER POLICY + o CREATE POLICY (rubrica) în migrare; două ALTER POLICY în revenire, niciun CREATE / DROP POLICY (tabelul pleacă cu DROP TABLE)')
+  ok(/DROP TABLE public\.ctc_responsabili;/.test(REVc) && REVc.indexOf('DROP FUNCTION public.fn_ctc_responsabil_retrage(bigint, text);') < REVc.indexOf('DROP TABLE public.ctc_responsabili;')
+    && /LOCK TABLE public\.ctc_responsabili IN ACCESS EXCLUSIVE MODE;/.test(REVc) && !/DELETE FROM public\.ctc_responsabili|TRUNCATE/.test(REVc),
+  'revenirea: RPC-urile înaintea tabelului, LOCK înaintea numărării rândurilor (L14), fără DELETE / TRUNCATE pe rubrică')
+  // scheletul: _hr_azi verbatim din 20261018a; fără registrul HR
   ok(bloc(SCHELET, '-- PARITATE_20261018A_INCEPUT\n', '\n-- PARITATE_20261018A_SFARSIT') === MIG18.slice(MIG18.indexOf('CREATE FUNCTION public._hr_azi()'), MIG18.indexOf('$f$;', MIG18.indexOf('CREATE FUNCTION public._hr_azi()')) + 4),
     'scheletul: _hr_azi = textul 20261018a (verbatim)')
-  ok(/\('CTC_QC', 'Responsabil CTC \/ CQ \/ AQ', 'Responsabil CTC', ARRAY\['Responsabil CQ','Responsabil cu Asigurarea Calitatii \(AQ\)'\], 'proiect', true,\n[^\n]*\n\s*NULL, NULL, 'model_nas', NULL, 'nu', false, NULL, 'responsabil_cq', true, 6\)/.test(MIG18)
-    && /\('CTC_QC', 'Responsabil CTC \/ CQ \/ AQ', 'Responsabil CTC', 'proiect', NULL, 'responsabil_cq', true\)/.test(SCHELET),
-  'scheletul: tipul CTC_QC = seed-ul 20261018a (nivel proiect, rol_cod responsabil_cq, camp_efect NULL)')
+  ok(!/CREATE TABLE/.test(faraComentarii(SCHELET)), 'scheletul nu creează tabele (ctc_responsabili o creează migrarea; employees / profiles sunt în 20270114a)')
   // lista albă --plafon-extins din testul amprentei globale
   ok(/'20270121a_izometrie_ndt_drept_ctc'/.test(citeste('src/amprentaGlobalaL15v2.test.js')) && /20270121a\)_\//.test(citeste('src/amprentaGlobalaL15v2.test.js')), 'migrarea e în lista albă --plafon-extins (src/amprentaGlobalaL15v2.test.js)')
 }
@@ -388,16 +459,17 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ['_hr_azi SECURITY DEFINER', {}, /nu sunt corpurile revizuite/, 'ALTER FUNCTION public._hr_azi() SECURITY DEFINER'],
   ['_hr_azi fără EXECUTE pentru authenticated', {}, /nu sunt corpurile revizuite/, 'REVOKE EXECUTE ON FUNCTION public._hr_azi() FROM authenticated'],
   ['rezervarea citirii cu EXECUTE pentru anon', {}, /nu sunt corpurile revizuite/, 'GRANT EXECUTE ON FUNCTION public.fn_sud_citire_rezerva(bigint, text, text, uuid) TO anon'],
-  ['tipul CTC_QC lipsă din nomenclator', {}, /tipul de decizie CTC_QC/, `DELETE FROM public.hr_decizii WHERE tip_cod = 'CTC_QC'; DELETE FROM public.hr_decizii_tipuri WHERE cod = 'CTC_QC'`],
-  ['tipul CTC_QC pe nivelul firma', {}, /tipul de decizie CTC_QC/, `UPDATE public.hr_decizii_tipuri SET nivel = 'firma' WHERE cod = 'CTC_QC'`],
-  ['coloana hr_decizii.data_efect_pana lipsă', {}, /coloanele citite/, 'ALTER TABLE public.hr_decizii DROP COLUMN data_efect_pana'],
-  ['hr_decizii.employee_id cu alt tip', {}, /coloanele citite/, 'ALTER TABLE public.hr_decizii ALTER COLUMN employee_id TYPE bigint'],
-  ['hr_decizii cu FORCE ROW LEVEL SECURITY', {}, /FORCE ROW LEVEL SECURITY/, 'ALTER TABLE public.hr_decizii FORCE ROW LEVEL SECURITY'],
+  ['employees.id cu alt tip (FK-ul rubricii)', {}, /coloanele citite/, 'ALTER TABLE public.employees ALTER COLUMN id TYPE bigint'],
+  ['profiles.is_owner lipsă', {}, /coloanele citite/, 'ALTER TABLE public.profiles DROP COLUMN is_owner'],
+  ['profiles cu FORCE ROW LEVEL SECURITY', {}, /FORCE ROW LEVEL SECURITY/, 'ALTER TABLE public.profiles FORCE ROW LEVEL SECURITY'],
+  ['employees cu FORCE ROW LEVEL SECURITY', {}, /FORCE ROW LEVEL SECURITY/, 'ALTER TABLE public.employees FORCE ROW LEVEL SECURITY'],
   ['politica de încărcare schimbată (deschisă)', {}, /politicile sud_ndt_incarcare/, `ALTER POLICY sud_ndt_incarcare ON storage.objects WITH CHECK (bucket_id = 'izo-ndt')`],
   ['politica restrictivă de încărcare schimbată', {}, /politicile sud_ndt_incarcare/, `ALTER POLICY sud_ndt_r_ins ON storage.objects WITH CHECK (true)`],
   ['o politică sud_ndt_ în plus', {}, /politicile sud_ndt_incarcare/, `CREATE POLICY sud_ndt_zz ON storage.objects FOR SELECT TO authenticated USING (false)`],
   // (o funcție fn_sud_ în plus e prinsă și de numărătoarea stratului, care vine înaintea verificării „există deja”)
   ['funcția nouă există deja', {}, /exista deja|lipseste sau are obiecte sud_ in plus/, `CREATE FUNCTION public.fn_sud_drept_buletine(p bigint) RETURNS boolean LANGUAGE sql AS $f$ SELECT false $f$`],
+  ['tabelul rubricii există deja (alt tabel cu același nume)', {}, /exista deja/, 'CREATE TABLE public.ctc_responsabili (id int)'],
+  ['un RPC al rubricii există deja', {}, /exista deja/, `CREATE FUNCTION public.fn_ctc_responsabil_adauga() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$`],
   ['o funcție fn_sud_ în plus', {}, /starea 20270114a \+ 20270115b \+ 20270116a \+ 20270120a lipseste/, `CREATE FUNCTION public.fn_sud_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$`],
   ['un tabel sud_ în plus', {}, /starea 20270114a \+ 20270115b \+ 20270116a \+ 20270120a lipseste/, 'CREATE TABLE public.sud_zz (id int)'],
   ['armare persistentă a marcajului', {}, /armare persistenta refuzata/, `ALTER ROLE postgres SET gazpet.livrare_migrare = 'x'`],
@@ -436,6 +508,8 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   ok(foto === vechiAsteptat, 'ÎNAINTE de migrare: nivelele vechi = așteptatul scris de mână' + (foto === vechiAsteptat ? '' : ': ' + foto.slice(0, 300)))
   const r0 = await ca(b, 'CTC', `SELECT public.fn_sud_drept_buletine(${PA})`)
   ok(r0.code === '42883', 'ÎNAINTE de migrare: fn_sud_drept_buletine nu există (42883; clientul cade pe nivelul scriere)')
+  const r0b = await ca(b, 'OWNER', 'SELECT count(*) FROM public.ctc_responsabili')
+  ok(r0b.code === '42P01', 'ÎNAINTE de migrare: rubrica nu există (42P01; ecranul spune că migrarea nu e aplicată)')
   const u0 = await urca(b, 'CTC', `${PA}/${TA12}/inainte.pdf`)
   ok(u0.code === '42501', 'ÎNAINTE de migrare: CTC nu poate urca în izo-ndt (42501)')
   const s0 = await stare(b)
@@ -450,37 +524,45 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
     `# 20270121a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
   ok(JSON.stringify(fara18) === JSON.stringify(revizuit), `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}`)
-  // L25: ce TREBUIE să apară, scris aici independent de generator: funcția nouă „creat”, cele 4 funcții și cele 2 politici „schimbat”; nimic pe fn_sud_drept /
-  // executie_ / tabele / alte politici
+  // L25: ce TREBUIE să apară, scris aici independent de generator: „creat” = funcția nouă + RPC-urile + rubrica (relația, secvența, pk, indexul unic, tipul,
+  // coloanele, constrângerile, politica, trigger-ele interne ale FK-ului pe employees); „schimbat” = cele 4 funcții și cele 2 politici; nimic pe fn_sud_drept /
+  // executie_ / profiles / alte politici
   const etichete = revizuit.map(l => l.split('\t'))
   const creat = etichete.filter(x => x[2] === 'creat').map(x => x[1])
-  ok(creat.length === 1 && /fn_sud_drept_buletine\(bigint\)/.test(creat[0]), `„creat”: doar fn_sud_drept_buletine: ${creat.join(' | ')}`)
+  const cere = (re, n) => { const m = creat.filter(x => re.test(x)); return m.length === n }
+  ok(cere(/fn_sud_drept_buletine\(bigint\)/, 1) && cere(/fn_ctc_responsabil_adauga\(integer,date,text\)/, 1) && cere(/fn_ctc_responsabil_retrage\(bigint,text\)/, 1)
+    && cere(/^relatie public\.ctc_responsabili$/, 1) && cere(/^relatie public\.ctc_responsabili_id_seq$/, 1) && cere(/^relatie public\.ctc_responsabili_pkey$/, 1) && cere(/^relatie public\.ctc_responsabili_activ_uq$/, 1)
+    && cere(/^politica public\.ctc_responsabili\.ctc_responsabili_citire$/, 1) && cere(/^coloana public\.ctc_responsabili\./, 11)
+    && cere(/^constrangere tabel public\.ctc_responsabili\./, 5) && cere(/^tip public\.ctc_responsabili(\[\])?$/, 2)
+    && cere(/^trigger public\.employees intern ctc_responsabili_employee_id_fkey /, 2) && cere(/^trigger public\.ctc_responsabili intern ctc_responsabili_employee_id_fkey /, 2)
+    && creat.every(x => /fn_sud_drept_buletine|fn_ctc_responsabil_|ctc_responsabili/.test(x)) && creat.length === 30,
+  `„creat” (${creat.length}, așteptat 30): funcția nouă, 2 RPC-uri, rubrica (relație, secvență, pk, index unic, tip ×2, 11 coloane, 5 constrângeri, politica, 4 trigger-e interne ale FK-ului pe employees), nimic altceva`)
   const altfel = etichete.filter(x => x[2] !== 'creat')
   ok(altfel.some(x => /fn_sud_buletin_incarca/.test(x[1])) && altfel.some(x => /fn_sud_buletin_confirma/.test(x[1])) && altfel.some(x => /fn_sud_citire_rezerva/.test(x[1]))
     && altfel.some(x => /fn_sud_citire_salveaza/.test(x[1])) && altfel.some(x => /sud_ndt_incarcare/.test(x[1])) && altfel.some(x => /sud_ndt_r_ins/.test(x[1]))
     && altfel.every(x => /fn_sud_buletin_incarca|fn_sud_buletin_confirma|fn_sud_citire_rezerva|fn_sud_citire_salveaza|sud_ndt_incarcare|sud_ndt_r_ins|fn_izo_porti/.test(x[1]))
     && !etichete.some(x => /fn_sud_drept\(bigint,text\)|executie_|profiles|hr_decizii|fn_executie|user_module_access|sud_buletine\b|sud_citiri\b|sud_ndt_citire|sud_ndt_r_sel|sud_ndt_r_del|sud_ndt_sterge_orfan|sud_ndt_r_anon|sud_ndt_r_upd/.test(x[1])),
-  `„schimbat”: cele 4 funcții + cele 2 politici de încărcare (+ eventual ștampilele), nimic pe fn_sud_drept / tabele / celelalte politici: ${altfel.map(x => x.join(' ')).join(' | ') || 'nimic'}`)
+  `„schimbat”: cele 4 funcții + cele 2 politici de încărcare (+ eventual ștampilele), nimic pe fn_sud_drept / tabele existente / celelalte politici: ${altfel.map(x => x.join(' ')).join(' | ') || 'nimic'}`)
   const fManifest = join(TMP, `${NUME}.l15.tsv`)
   writeFileSync(fManifest, manifest)
   const gr = await livreaza(b, MIG, { aprobat: 'f'.repeat(32), manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
   ok(!gr.ok && /AMPRENTA_GLOBALA_INAINTE/.test(gr.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0), 'GLOBAL aprobat greșit = refuz AMPRENTA_GLOBALA_INAINTE, nimic schimbat')
   const fIncomplet = join(TMP, 'incomplet', `${NUME}.l15.tsv`)
   mkdirSync(dirname(fIncomplet), { recursive: true })
-  const linii = manifest.split('\n'), iPol = linii.findIndex(l => /sud_ndt_r_ins\t/.test(l))
+  const linii = manifest.split('\n'), iPol = linii.findIndex(l => /ctc_responsabili_citire\t/.test(l))
   writeFileSync(fIncomplet, linii.filter((_, i) => i !== iPol).join('\n'))
   const gi = await livreaza(b, MIG, { aprobat: G, manifest: fIncomplet, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
   ok(iPol >= 0 && !gi.ok && /AMPRENTA_GLOBALA_DUPA/.test(gi.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0),
-    'manifest fără rândul politicii sud_ndt_r_ins = refuz AMPRENTA_GLOBALA_DUPA, nimic schimbat')
+    'manifest fără rândul politicii rubricii = refuz AMPRENTA_GLOBALA_DUPA, nimic schimbat')
   const j = await livreaza(b, MIG, { aprobat: G, manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
   const ms = Number((j.note.map(m => m.match(/^20270121a: sfarsit la (\d+) ms de la BEGIN$/)).find(Boolean) || [])[1])
   ok(j.ok && j.note.some(m => new RegExp(`^AMPRENTA_GLOBALA dupa: ${total} diferente = manifestul`).test(m))
     && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon ${PLAFON_LIVRARE} ms\\)`).test(m)),
   `livrarea aprobată: diferențele (${total}) = manifestul; PLAFON_TIMP (${PLAFON_LIVRARE}); migrarea pe PGlite: ${ms} ms` + (j.ok ? '' : ': ' + j.eroare))
   const so = await sudOk(b)
-  ok(JSON.stringify(so) === '{"t":12,"f":27,"b":1}', 'după livrarea aprobată: 12 tabele sud_, 27 funcții fn_sud_, dreptul buletinelor: ' + JSON.stringify(so))
+  ok(JSON.stringify(so) === '{"t":12,"f":27,"b":1,"r":1,"rpc":2}', 'după livrarea aprobată: 12 tabele sud_, 27 funcții fn_sud_, dreptul buletinelor, rubrica + 2 RPC-uri: ' + JSON.stringify(so))
   const d = await dryRun(b)
-  ok(d.ok, `dry-run: ${d.blocuri} blocuri ok (așteptat 8) + TOTUL OK, ROLLBACK (nimic rămas: ${!d.ramas})` + (d.eroare ? ': ' + d.eroare.slice(0, 300) : ''))
+  ok(d.ok, `dry-run: ${d.blocuri} blocuri ok (așteptat ${DRY_BLOCURI}) + TOTUL OK, ROLLBACK (nimic rămas: ${!d.ramas})` + (d.eroare ? ': ' + d.eroare.slice(0, 300) : ''))
   const ab = await verifica(b, foto)
   ok(ab.length === 0, `verificările de comportament după livrarea aprobată (${ab.length} abateri${ab.length ? ':\n      ' + ab.join('\n      ') : ''})`)
   const fara = await bazaNoua()
@@ -493,11 +575,11 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   await livreaza(cu, MIG)
   const DRY_COMMIT = DRY.replace(/\nROLLBACK;\n$/, '\nCOMMIT;\n')
   const dc = await dryRun(cu, DRY_COMMIT)
-  ok(DRY_COMMIT !== DRY && !dc.ok && dc.ramas && dc.blocuri === 8 && !dc.eroare, `dry-run cu COMMIT (mutant): 8 blocuri ok, dar urme rămase → verdict negativ (ramas ${dc.ramas})`)
+  ok(DRY_COMMIT !== DRY && !dc.ok && dc.ramas && dc.blocuri === DRY_BLOCURI && !dc.eroare, `dry-run cu COMMIT (mutant): ${DRY_BLOCURI} blocuri ok, dar urme rămase → verdict negativ (ramas ${dc.ramas})`)
   await cu.close()
 }
 
-console.log('3. revenirea: aplicare → revenire → reaplicare; cu buletine ale CTC-ului; refuzurile revenirii (nimic schimbat)')
+console.log('3. revenirea: aplicare → revenire → reaplicare; cu rânduri în rubrică = refuz; cu buletine ale CTC-ului; refuzurile revenirii (nimic schimbat)')
 {
   const db = await bazaNoua()
   const s0 = await stare(db)
@@ -509,7 +591,7 @@ console.log('3. revenirea: aplicare → revenire → reaplicare; cu buletine ale
   }
   const v = await revino(db)
   ok(v.ok && JSON.stringify(await stare(db)) === JSON.stringify(s0) && v.note.some(m => /^20270121a revenire: 0 buletine incarcate si 0 confirmate/.test(m)),
-    'revenirea: starea EXACTĂ de după 20270120a (obiecte, corpuri, drepturi, politici, ștampile); 0 buletine ale CTC anunțate' + (v.ok ? '' : ': ' + v.eroare))
+    'revenirea (rubrica goală): starea EXACTĂ de după 20270120a (obiecte, corpuri, drepturi, politici, ștampile; tabelul / secvența / tipul șterse); 0 buletine ale CTC anunțate' + (v.ok ? '' : ': ' + v.eroare))
   const v2 = await revino(db)
   ok(!v2.ok && /starea nu e cea pusa de migrare/.test(v2.eroare), 'revenirea pe starea veche = refuz: ' + (v2.eroare || '').slice(0, 100))
   const foto = await nivelVechi(db)
@@ -518,9 +600,11 @@ console.log('3. revenirea: aplicare → revenire → reaplicare; cu buletine ale
   await db.close()
 }
 {
-  // buletine încărcate / confirmate de CTC: revenirea TRECE (rânduri valide în modelul vechi) și anunță numărul; după revenire MP-ul le vede / confirmă
+  // rânduri în rubrică + buletine ale CTC-ului: revenirea REFUZĂ cât rubrica are rânduri (L14: tabelul s-ar pierde cu istoricul); după golirea rubricii
+  // (ca postgres, decizie umană) TRECE și anunță buletinele CTC-ului; după revenire MP-ul le vede / confirmă
   const db = await bazaNoua()
   await livreaza(db, MIG)
+  const pop = await populeazaRubrica(db); ok(pop.ab.length === 0, 'rubrica populată prin RPC-uri ca owner' + (pop.ab.length ? ': ' + pop.ab[0] : ''))
   await urca(db, 'CTC', `${PA}/${TA12}/r1.pdf`); const i1 = await incarca(db, 'CTC', 'R-1', `${PA}/${TA12}/r1.pdf`, sha('r1'))
   await confirma(db, 'CTC', Number(i1.rows[0].id), [R('T12S9')])
   await urca(db, 'CTC', `${PA}/${TA12}/r2.pdf`); const i2 = await incarca(db, 'CTC', 'R-2', `${PA}/${TA12}/r2.pdf`, sha('r2'))
@@ -528,9 +612,15 @@ console.log('3. revenirea: aplicare → revenire → reaplicare; cu buletine ale
   const cheieL = '00000000-0000-4000-8000-00000000c1de'
   const rz = await ca(db, 'CTC', `SELECT public.fn_sud_citire_rezerva($1, 'principal', 'claude-sonnet-5-5', $2::uuid) AS r`, [Number(i2.rows[0].id), cheieL], { commit: true })
   ok(rz.rows?.[0]?.r?.rezultat === 'nou', 'CTC pornește o citire AI pe ciorna lui înaintea revenirii', rz)
+  const sPlin = await stare(db)
+  const vr = await revino(db)
+  ok(!vr.ok && /rubrica ctc_responsabili are 7 randuri \(6 active\)/.test(vr.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(sPlin),
+    'revenirea cu rânduri în rubrică = REFUZ (7 rânduri, 6 active), nimic schimbat: ' + (vr.eroare || 'APLICAT').slice(0, 140))
+  // golirea rubricii = decizie umană (postgres, în afara revenirii); apoi revenirea trece
+  await db.exec('DELETE FROM public.ctc_responsabili')
   const v = await revino(db)
   ok(v.ok && v.note.some(m => /^20270121a revenire: 2 buletine incarcate si 1 confirmate de alt cont decat owner \/ MP.*; 1 cereri de citire AI in lucru ale lor raman necunoscute \(L05\)$/.test(m)),
-    'revenirea cu buletine ale CTC-ului: trece, anunță 2 încărcate / 1 confirmat / 1 citire în lucru' + (v.ok ? '' : ': ' + v.eroare))
+    'revenirea după golirea rubricii: trece, anunță 2 încărcate / 1 confirmat / 1 citire în lucru' + (v.ok ? '' : ': ' + v.eroare))
   const inch = await ca(db, 'CTC', `SELECT public.fn_sud_citire_salveaza($1::uuid, NULL, 0, true, 'proba')`, [cheieL])
   ok(inch.code === '42501', 'după revenire CTC nu mai poate închide cererea lui (42501): rămâne în lucru → necunoscut (L05)', inch)
   const st = await q(db, `SELECT stare FROM public.sud_citiri WHERE cheie_idempotenta = $1`, [cheieL]); ok(st[0]?.stare === 'in_curs', 'cererea rămâne in_curs', st)
@@ -540,12 +630,20 @@ console.log('3. revenirea: aplicare → revenire → reaplicare; cu buletine ale
   ok(r2.rows?.[0]?.n === 1, 'după revenire MP-ul confirmă ciorna CTC-ului', r2)
   const u = await urca(db, 'CTC', `${PA}/${TA12}/r3.pdf`)
   ok(u.code === '42501', 'după revenire CTC nu mai urcă în izo-ndt', u)
+  const rb = await ca(db, 'OWNER', 'SELECT count(*) FROM public.ctc_responsabili')
+  ok(rb.code === '42P01', 'după revenire rubrica nu mai există (42P01)', rb)
   await db.close()
 }
 for (const [nume, pregatire, re] of [
   ['corpul funcției noi schimbat după migrare', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`), /starea nu e cea pusa de migrare/],
   ['funcția nouă INVOKER', async db => db.exec('ALTER FUNCTION public.fn_sud_drept_buletine(bigint) SECURITY INVOKER'), /starea nu e cea pusa de migrare/],
   ['funcția nouă cu EXECUTE pentru anon', async db => db.exec('GRANT EXECUTE ON FUNCTION public.fn_sud_drept_buletine(bigint) TO anon'), /starea nu e cea pusa de migrare/],
+  ['RPC-ul de adăugare cu alt corp după migrare', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_responsabil_adauga(p_employee integer, p_de_la date, p_motiv text) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$`), /starea nu e cea pusa de migrare/],
+  ['RPC-ul de retragere cu EXECUTE pentru service_role', async db => db.exec('GRANT EXECUTE ON FUNCTION public.fn_ctc_responsabil_retrage(bigint, text) TO service_role'), /starea nu e cea pusa de migrare/],
+  ['rubrica cu o coloană în plus', async db => db.exec('ALTER TABLE public.ctc_responsabili ADD COLUMN nota text'), /nu are forma pusa de migrare/],
+  ['rubrica cu o vedere dependentă', async db => db.exec('CREATE VIEW public.v_ctc_resp AS SELECT id FROM public.ctc_responsabili'), /nu are forma pusa de migrare|dependente noi/],
+  ['rubrica cu un index în plus', async db => db.exec('CREATE INDEX ctc_resp_zz ON public.ctc_responsabili (de_la)'), /nu are forma pusa de migrare/],
+  ['rubrica fără politica de citire', async db => db.exec('DROP POLICY ctc_responsabili_citire ON public.ctc_responsabili'), /nu are forma pusa de migrare/],
   ['corpul confirmării schimbat după migrare', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_buletin_confirma(p_id bigint, p_versiune integer, p_randuri jsonb) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$`), /starea nu e cea pusa de migrare/],
   // Jakarinos r1 P1: derivele de ATRIBUTE ale corpurilor înlocuite (CREATE OR REPLACE le-ar păstra) = refuz
   ['proprietarul încărcării schimbat după migrare', async db => db.exec('ALTER FUNCTION public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text) OWNER TO authenticated'), /starea nu e cea pusa de migrare/],
@@ -588,22 +686,26 @@ const comport = async text => {
   const ab = await comport(FARA_POST(MIG))
   ok(ab.length === 0, `martor: originalul fără postcondiții trece dry-run-ul și verificările (${ab.length} abateri${ab.length ? ': ' + ab[0] : ''})`)
 }
-const LINIA_CTC = "                       AND d.tip_cod = 'CTC_QC' AND d.stare = 'semnata'\n"
+const OWNER_CK = "  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner IS TRUE) THEN\n    RAISE EXCEPTION 'ctc: doar owner-ul schimba rubrica responsabililor CTC' USING ERRCODE = '42501';\n  END IF;\n"
 const MUTANTI = [
-  ['M1 decizia emisă (nesemnată) dă drept', [[LINIA_CTC, "                       AND d.tip_cod = 'CTC_QC' AND d.stare IN ('semnata', 'emisa')\n"]]],
-  ['M2 fără expirarea deciziei (data_efect_pana)', [["                       AND (d.data_efect_pana IS NULL OR d.data_efect_pana >= public._hr_azi()))), false)", '                       )), false)']]],
-  ['M3 fără efectul viitor (data_efect)', [["                       AND (d.data_efect IS NULL OR d.data_efect <= public._hr_azi())\n", '']]],
-  ['M4 decizia pe ORICE proiect dă drept', [["WHERE p.id = auth.uid() AND p.employee_id IS NOT NULL AND d.proiect_id = p_proiect AND d.nivel = 'proiect'", "WHERE p.id = auth.uid() AND p.employee_id IS NOT NULL AND d.nivel = 'proiect'"]]],
-  ['M5 fără citirea (modulul) — decizia singură dă drept', [["    OR (public.fn_sud_drept(p_proiect, 'citire')\n        AND EXISTS", '    OR (true\n        AND EXISTS']]],
-  ['M6 orice tip de decizie (nu doar CTC_QC)', [[LINIA_CTC, "                       AND d.stare = 'semnata'\n"]]],
-  ['M7 decizia revocată dă drept', [[LINIA_CTC, "                       AND d.tip_cod = 'CTC_QC' AND d.stare IN ('semnata', 'revocata')\n"]]],
-  ['M8 încărcarea rămâne pe nivelul scriere', [["  IF public.fn_sud_drept_buletine(v_proiect) IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_data IS NULL", "  IF public.fn_sud_drept(v_proiect, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_data IS NULL"]]],
-  ['M9 confirmarea rămâne pe nivelul scriere', [["  IF public.fn_sud_drept_buletine(b.proiect_id) IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF b.stare <> 'ciorna' THEN RAISE EXCEPTION 'sud: buletinul nu e ciorna (%)', b.stare USING ERRCODE = '55000'; END IF;\n  IF p_versiune", "  IF public.fn_sud_drept(b.proiect_id, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF b.stare <> 'ciorna' THEN RAISE EXCEPTION 'sud: buletinul nu e ciorna (%)', b.stare USING ERRCODE = '55000'; END IF;\n  IF p_versiune"]]],
-  ['M10 rezervarea citirii rămâne pe nivelul scriere', [["  IF public.fn_sud_drept_buletine(b.proiect_id) IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_cheie IS NULL", "  IF public.fn_sud_drept(b.proiect_id, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_cheie IS NULL"]]],
-  ['M11 politica permisivă de încărcare neschimbată', [["ALTER POLICY sud_ndt_incarcare ON storage.objects\n  WITH CHECK (bucket_id = 'izo-ndt' AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$' AND owner_id = (SELECT auth.uid())::text\n              AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint\n                            AND t.proiect_id = split_part(name, '/', 1)::bigint)\n              AND (SELECT public.fn_sud_drept_buletine(split_part(name, '/', 1)::bigint)));\n", '']]],
-  ['M12 politica restrictivă de încărcare neschimbată', [["ALTER POLICY sud_ndt_r_ins ON storage.objects\n  WITH CHECK (bucket_id IS DISTINCT FROM 'izo-ndt' OR (auth.uid() IS NOT NULL AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$'\n              AND owner_id = auth.uid()::text AND public.fn_sud_drept_buletine(split_part(name, '/', 1)::bigint)\n              AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint\n                            AND t.proiect_id = split_part(name, '/', 1)::bigint)));\n", '']]],
-  ['M13 dreptul buletinelor lărgit la export (editorul executie ar încărca)', [["  SELECT coalesce(public.fn_sud_drept(p_proiect, 'scriere')\n", "  SELECT coalesce(public.fn_sud_drept(p_proiect, 'export')\n"]]],
-  ['M14 fișa contului neverificată (orice cont cu modul = CTC)', [["JOIN public.hr_decizii d ON d.employee_id::bigint = p.employee_id::bigint", 'JOIN public.hr_decizii d ON true']]],
+  ['M1 rândul retras dă drept (fără activ)', [["                       AND r.activ AND r.de_la <= public._hr_azi())), false)", "                       AND r.de_la <= public._hr_azi())), false)"]]],
+  ['M2 rândul cu efect viitor dă drept (fără de_la)', [["                       AND r.activ AND r.de_la <= public._hr_azi())), false)", '                       AND r.activ)), false)']]],
+  ['M3 fără citirea (modulul / proiectul permis) — rubrica singură dă drept', [["    OR (public.fn_sud_drept(p_proiect, 'citire')\n        AND EXISTS", '    OR (true\n        AND EXISTS']]],
+  ['M4 fișa contului neverificată (orice cont cu modul = CTC)', [["JOIN public.ctc_responsabili r ON r.employee_id::bigint = p.employee_id::bigint", 'JOIN public.ctc_responsabili r ON true']]],
+  ['M5 dreptul buletinelor lărgit la export (editorul executie ar încărca)', [["  SELECT coalesce(public.fn_sud_drept(p_proiect, 'scriere')\n", "  SELECT coalesce(public.fn_sud_drept(p_proiect, 'export')\n"]]],
+  ['M6 încărcarea rămâne pe nivelul scriere', [["  IF public.fn_sud_drept_buletine(v_proiect) IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_data IS NULL", "  IF public.fn_sud_drept(v_proiect, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_data IS NULL"]]],
+  ['M7 confirmarea rămâne pe nivelul scriere', [["  IF public.fn_sud_drept_buletine(b.proiect_id) IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF b.stare <> 'ciorna' THEN RAISE EXCEPTION 'sud: buletinul nu e ciorna (%)', b.stare USING ERRCODE = '55000'; END IF;\n  IF p_versiune", "  IF public.fn_sud_drept(b.proiect_id, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF b.stare <> 'ciorna' THEN RAISE EXCEPTION 'sud: buletinul nu e ciorna (%)', b.stare USING ERRCODE = '55000'; END IF;\n  IF p_versiune"]]],
+  ['M8 rezervarea citirii rămâne pe nivelul scriere', [["  IF public.fn_sud_drept_buletine(b.proiect_id) IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_cheie IS NULL", "  IF public.fn_sud_drept(b.proiect_id, 'scriere') IS NOT TRUE THEN RAISE EXCEPTION 'sud: doar managerul de proiect sau responsabilul CTC' USING ERRCODE = '42501'; END IF;\n  IF p_cheie IS NULL"]]],
+  ['M9 politica permisivă de încărcare neschimbată', [["ALTER POLICY sud_ndt_incarcare ON storage.objects\n  WITH CHECK (bucket_id = 'izo-ndt' AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$' AND owner_id = (SELECT auth.uid())::text\n              AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint\n                            AND t.proiect_id = split_part(name, '/', 1)::bigint)\n              AND (SELECT public.fn_sud_drept_buletine(split_part(name, '/', 1)::bigint)));\n", '']]],
+  ['M10 politica restrictivă de încărcare neschimbată', [["ALTER POLICY sud_ndt_r_ins ON storage.objects\n  WITH CHECK (bucket_id IS DISTINCT FROM 'izo-ndt' OR (auth.uid() IS NOT NULL AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$'\n              AND owner_id = auth.uid()::text AND public.fn_sud_drept_buletine(split_part(name, '/', 1)::bigint)\n              AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint\n                            AND t.proiect_id = split_part(name, '/', 1)::bigint)));\n", '']]],
+  // rubrica
+  ['M11 adăugarea fără verificarea owner-ului (orice cont adaugă)', [[OWNER_CK + "  IF p_employee IS NULL", '  IF p_employee IS NULL']]],
+  ['M12 retragerea fără verificarea owner-ului', [[OWNER_CK + "  IF p_motiv IS NULL", '  IF p_motiv IS NULL']]],
+  ['M13 duplicatul activ trece în tăcere (fără refuzul 23505)', [["  IF v_id IS NULL THEN RAISE EXCEPTION 'ctc: responsabil_deja_activ' USING ERRCODE = '23505'; END IF;\n", '']]],
+  ['M14 retragerea nu taie dreptul (activ rămâne adevărat)', [["     SET activ = false, pana_la = greatest(public._hr_azi(), de_la), retras_de = auth.uid(), retras_la = now(), retras_motiv = btrim(p_motiv)", "     SET pana_la = greatest(public._hr_azi(), de_la), retras_de = auth.uid(), retras_la = now(), retras_motiv = btrim(p_motiv)"]]],
+  ['M15 retragerea repetată trece (fără 55000)', [["  IF NOT r.activ THEN RAISE EXCEPTION 'ctc: responsabilul e deja retras' USING ERRCODE = '55000'; END IF;\n", '']]],
+  ['M16 retragerea fără motiv obligatoriu', [["  IF p_motiv IS NULL OR p_motiv !~ '[^[:space:]]' OR length(p_motiv) > 500 THEN", "  IF length(p_motiv) > 500 THEN"]]],
+  ['M17 rubrica cu politică de scriere pentru authenticated', [['CREATE POLICY ctc_responsabili_citire ON public.ctc_responsabili FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);', "CREATE POLICY ctc_responsabili_citire ON public.ctc_responsabili FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);\nGRANT INSERT, UPDATE, DELETE ON public.ctc_responsabili TO authenticated;\nCREATE POLICY ctc_responsabili_zz ON public.ctc_responsabili FOR ALL TO authenticated USING (true) WITH CHECK (true);"]]],
 ]
 for (const [nume, inl] of MUTANTI) {
   let ab
@@ -612,17 +714,27 @@ for (const [nume, inl] of MUTANTI) {
 }
 console.log('   structurali (cu postcondiții: aplicarea e refuzată, nimic schimbat)')
 for (const [nume, inl, re] of [
-  ['S1 funcția nouă cu EXECUTE pentru anon', [['REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;', 'REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, service_role;']], /functiile fn_sud_: fn_sud_drept_buletine/],
-  ['S2 funcția nouă cu EXECUTE pentru service_role', [['REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;', 'REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon;']], /functiile fn_sud_: fn_sud_drept_buletine/],
-  ['S3 funcția nouă SECURITY INVOKER', [['CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean\nLANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$', 'CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean\nLANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$']], /functiile fn_sud_: fn_sud_drept_buletine/],
+  ['S1 funcția nouă cu EXECUTE pentru anon', [['REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;', 'REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, service_role;']], /functiile fn_sud_ \/ fn_ctc_responsabil_: fn_sud_drept_buletine/],
+  ['S2 funcția nouă cu EXECUTE pentru service_role', [['REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;', 'REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon;']], /functiile fn_sud_ \/ fn_ctc_responsabil_: fn_sud_drept_buletine/],
+  ['S3 funcția nouă SECURITY INVOKER', [['CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean\nLANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$', 'CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean\nLANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$']], /functiile fn_sud_ \/ fn_ctc_responsabil_: fn_sud_drept_buletine/],
   ['S4 funcția nouă VOLATILE', [['CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean\nLANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$', 'CREATE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean\nLANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$']], /nu e sql STABLE SECURITY DEFINER/],
   // (fără GRANT explicit, privilegiile implicite ale schemei tot i-ar da EXECUTE lui authenticated — mutant echivalent; cel real e REVOKE-ul)
-  ['S5 funcția nouă fără EXECUTE pentru authenticated', [['REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;\nGRANT EXECUTE ON FUNCTION public.fn_sud_drept_buletine(bigint) TO authenticated;\n', 'REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role, authenticated;\n']], /functiile fn_sud_: fn_sud_drept_buletine/],
+  ['S5 funcția nouă fără EXECUTE pentru authenticated', [['REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role;\nGRANT EXECUTE ON FUNCTION public.fn_sud_drept_buletine(bigint) TO authenticated;\n', 'REVOKE ALL ON FUNCTION public.fn_sud_drept_buletine(bigint) FROM PUBLIC, anon, service_role, authenticated;\n']], /functiile fn_sud_ \/ fn_ctc_responsabil_: fn_sud_drept_buletine/],
   ['S6 o funcție fn_sud_ în plus', [['-- ─────────── postcondiții ───────────', 'CREATE FUNCTION public.fn_sud_zz() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT 1 $f$;\nREVOKE ALL ON FUNCTION public.fn_sud_zz() FROM PUBLIC, anon, service_role;\nGRANT EXECUTE ON FUNCTION public.fn_sud_zz() TO authenticated;\n-- ─────────── postcondiții ───────────']], /numarul functiilor fn_sud_/],
   ['S7 politica permisivă de încărcare neschimbată (postcondiția o cere)', [["ALTER POLICY sud_ndt_incarcare ON storage.objects\n  WITH CHECK (bucket_id = 'izo-ndt' AND name ~ '^[0-9]{1,18}/[0-9]{1,18}/[^/]+$' AND owner_id = (SELECT auth.uid())::text\n              AND EXISTS (SELECT 1 FROM public.executie_tronsoane t WHERE t.id = split_part(name, '/', 2)::bigint\n                            AND t.proiect_id = split_part(name, '/', 1)::bigint)\n              AND (SELECT public.fn_sud_drept_buletine(split_part(name, '/', 1)::bigint)));\n", '']], /politicile sud_ndt_incarcare \/ sud_ndt_r_ins nu au definitiile acestei migrari/],
   ['S8 politica de citire trecută pe dreptul buletinelor (citirea rămâne la nivelul citire)', [['-- ─────────── postcondiții ───────────', "ALTER POLICY sud_ndt_citire ON storage.objects USING (bucket_id = 'izo-ndt' AND (SELECT public.fn_sud_drept_buletine(split_part(name, '/', 1)::bigint)));\n-- ─────────── postcondiții ───────────"]], /o politica de citire \/ stergere numeste dreptul buletinelor/],
   ['S9 fn_sud_drept lărgită în aceeași migrare (nivelul scriere la CTC)', [['-- ─────────── postcondiții ───────────', `CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$;\n-- ─────────── postcondiții ───────────`]], /un corp neatins .* s-a schimbat/],
   ['S10 anularea trecută pe dreptul buletinelor (în afara deciziei)', [['-- ─────────── postcondiții ───────────', defin(MIG14, 'CREATE FUNCTION public.fn_sud_buletin_anuleaza(').replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("public.fn_sud_drept(b.proiect_id, 'scriere')", 'public.fn_sud_drept_buletine(b.proiect_id)') + '\n-- ─────────── postcondiții ───────────']], /un corp neatins .* s-a schimbat/],
+  // rubrica
+  ['S11 rubrica fără RLS', [['ALTER TABLE public.ctc_responsabili ENABLE ROW LEVEL SECURITY;\n', '']], /drepturile tabelelor sud_ \/ ctc_responsabili: ctc_responsabili/],
+  ['S12 rubrica cu INSERT pentru authenticated', [['GRANT SELECT ON public.ctc_responsabili TO authenticated, service_role;', 'GRANT SELECT ON public.ctc_responsabili TO authenticated, service_role;\nGRANT INSERT ON public.ctc_responsabili TO authenticated;']], /drepturile tabelelor sud_ \/ ctc_responsabili: ctc_responsabili/],
+  ['S13 politica rubricii deschisă (USING true)', [['FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);', 'FOR SELECT TO authenticated USING (true);']], /politicile rubricii/],
+  ['S14 rubrica fără indexul unic al rândului activ', [['CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili (employee_id) WHERE activ;\n', ''], ['  ON CONFLICT (employee_id) WHERE activ DO NOTHING RETURNING id INTO v_id;', '  RETURNING id INTO v_id;']], /indexurile rubricii/],
+  ['S15 secvența rubricii cu drepturi pentru clienți', [['REVOKE ALL ON SEQUENCE public.ctc_responsabili_id_seq FROM PUBLIC, anon, authenticated, service_role;\n', '']], /secventa rubricii are drepturi/],
+  ['S16 RPC-ul de adăugare cu EXECUTE pentru anon', [['REVOKE ALL ON FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text) FROM PUBLIC, anon, service_role;', 'REVOKE ALL ON FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text) FROM PUBLIC, service_role;']], /functiile fn_sud_ \/ fn_ctc_responsabil_: fn_ctc_responsabil_adauga/],
+  ['S17 RPC-ul de retragere SECURITY INVOKER', [['CREATE FUNCTION public.fn_ctc_responsabil_retrage(p_id bigint, p_motiv text) RETURNS bigint\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$', 'CREATE FUNCTION public.fn_ctc_responsabil_retrage(p_id bigint, p_motiv text) RETURNS bigint\nLANGUAGE plpgsql SET search_path = public, pg_temp AS $f$']], /functiile fn_sud_ \/ fn_ctc_responsabil_: fn_ctc_responsabil_retrage/],
+  ['S18 rubrica seedată (cineva adăugat de migrare)', [['-- ─────────── postcondiții ───────────', "INSERT INTO public.ctc_responsabili (employee_id, de_la, creat_de) VALUES (9005, public._hr_azi(), '00000000-0000-4000-8000-0000000000d1');\n-- ─────────── postcondiții ───────────"]], /rubrica nu e goala/],
+  ['S19 CHECK-ul activ ⇔ pana_la scos', [['  CONSTRAINT ctc_responsabili_activ_ck CHECK (activ = (pana_la IS NULL) AND activ = (retras_la IS NULL) AND activ = (retras_de IS NULL) AND activ = (retras_motiv IS NULL)),\n', '']], /constrangerile rubricii/],
 ]) {
   const db = await bazaNoua()
   const s = await stare(db)
@@ -639,28 +751,34 @@ const rezultat = async (scenariu, text) => {
 const SCEN = {
   dreptDeriva: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT p_nivel = 'citire' $f$`); return livreaza(db, FARA_POST(t)) },
   aziDeriva: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public._hr_azi() RETURNS date LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$ SELECT current_date $f$`); return livreaza(db, t) },
-  ctcLipsa: async (db, t) => { await db.exec(`DELETE FROM public.hr_decizii WHERE tip_cod = 'CTC_QC'; DELETE FROM public.hr_decizii_tipuri WHERE cod = 'CTC_QC'`); return livreaza(db, t) },
+  tabelStrain: async (db, t) => { await db.exec('CREATE TABLE public.ctc_responsabili_vechi (id int)'); return livreaza(db, FARA_POST(t)) },
   politicaDeschisa: async (db, t) => { await db.exec(`ALTER POLICY sud_ndt_r_ins ON storage.objects WITH CHECK (true)`); return livreaza(db, FARA_POST(t)) },
-  forceRls: async (db, t) => { await db.exec('ALTER TABLE public.hr_decizii FORCE ROW LEVEL SECURITY'); return livreaza(db, t) },
+  forceRls: async (db, t) => { await db.exec('ALTER TABLE public.profiles FORCE ROW LEVEL SECURITY'); return livreaza(db, t) },
   revCorpSchimbat: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`); return revino(db, t) },
   revPoliticaSchimbata: async (db, t) => { await livreaza(db, MIG); await db.exec(`ALTER POLICY sud_ndt_incarcare ON storage.objects WITH CHECK (true)`); return revino(db, t) },
   revDreptSchimbat: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`); return revino(db, t) },
   revProprietar: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER FUNCTION public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text) OWNER TO authenticated'); return revino(db, t) },
   revInvoker: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER FUNCTION public.fn_sud_buletin_confirma(bigint, integer, jsonb) SECURITY INVOKER'); return revino(db, t) },
+  revCuRanduri: async (db, t) => { await livreaza(db, MIG); const p = await populeazaRubrica(db); if (p.ab.length) throw new Error(p.ab[0]); return revino(db, t) },
+  revColoanaInPlus: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili ADD COLUMN nota text'); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără amprenta lui fn_sud_drept', 'mig', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's', true),\n", '']], 'dreptDeriva'],
   ['P2 migrare: fără amprenta lui _hr_azi', 'mig', [["          ('public._hr_azi()', 'b4ab0dd33f1f608407aa6d6f29d4ed04', 'sql', false, 's', true)) a(semnatura, amprenta, limbaj, definer, vol, cu_auth)", "          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d', 'plpgsql', false, 'i', true)) a(semnatura, amprenta, limbaj, definer, vol, cu_auth)"]], 'aziDeriva'],
-  ['P3 migrare: fără verificarea tipului CTC_QC', 'mig', [["  IF NOT EXISTS (SELECT 1 FROM public.hr_decizii_tipuri t WHERE t.cod = 'CTC_QC' AND t.nivel = 'proiect') THEN\n    RAISE EXCEPTION '20270121a: tipul de decizie CTC_QC (nivel proiect) lipseste din hr_decizii_tipuri';\n  END IF;\n", '']], 'ctcLipsa'],
+  ['P3 migrare: fără verificarea „nicio relație ctc_responsabili%” (un tabel străin cu prefixul rubricii)', 'mig', [["     OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'ctc\\_responsabili%')\n", '']], 'tabelStrain'],
   ['P4 migrare: fără definiția exactă a politicii restrictive', 'mig', [["     IS DISTINCT FROM '((bucket_id IS DISTINCT FROM ''izo-ndt''::text) OR ((auth.uid() IS NOT NULL) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (auth.uid())::text) AND fn_sud_drept((split_part(name, ''/''::text, 1))::bigint, ''scriere''::text) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint))))))'\n     OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname LIKE 'sud\\_ndt\\_%') <> 8 THEN", "     IS NULL\n     OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname LIKE 'sud\\_ndt\\_%') <> 8 THEN"]], 'politicaDeschisa'],
-  ['P5 migrare: fără verificarea FORCE RLS / proprietar pe hr_decizii', 'mig', [["  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.hr_decizii'::regclass, 'public.profiles'::regclass)\n              AND (c.relforcerowsecurity OR pg_get_userbyid(c.relowner) IS DISTINCT FROM 'postgres')) THEN\n    RAISE EXCEPTION '20270121a: hr_decizii / profiles au FORCE ROW LEVEL SECURITY sau alt proprietar decat postgres (functia DEFINER nu le-ar citi intreg)';\n  END IF;\n", '']], 'forceRls'],
-  ['R1 revenire: fără amprenta corpului funcției noi', 'rev', [["WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)') AND md5(replace(p.prosrc, chr(13), '')) = '8a5fba8309c986f903298dd55dbfd9ac'", "WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)')"]], 'revCorpSchimbat'],
+  ['P5 migrare: fără verificarea FORCE RLS / proprietar pe employees / profiles', 'mig', [["  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.employees'::regclass, 'public.profiles'::regclass)\n              AND (c.relforcerowsecurity OR pg_get_userbyid(c.relowner) IS DISTINCT FROM 'postgres')) THEN\n    RAISE EXCEPTION '20270121a: employees / profiles au FORCE ROW LEVEL SECURITY sau alt proprietar decat postgres (functiile DEFINER nu le-ar citi intreg)';\n  END IF;\n", '']], 'forceRls'],
+  ['R1 revenire: fără amprenta corpului funcției noi', 'rev', [["          ('public.fn_sud_drept_buletine(bigint)', '8c722a84c21eef3321683e8c42df2899', 'sql', 's'),\n", '']], 'revCorpSchimbat'],
   ['R2 revenire: fără definiția exactă a politicii permisive', 'rev', [["        IS DISTINCT FROM '((bucket_id = ''izo-ndt''::text) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (( SELECT auth.uid() AS uid))::text) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint)))) AND ( SELECT fn_sud_drept_buletine((split_part(objects.name, ''/''::text, 1))::bigint) AS fn_sud_drept_buletine))'\n     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_r_ins'", "        IS NULL\n     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_r_ins'"]], 'revPoliticaSchimbata'],
   // R3: amprenta lui fn_sud_drept apare în pre ȘI în post ale revenirii (ambele o cer) → mutantul o scoate din AMBELE (de două ori), altfel post o prinde
   ['R3 revenire: fără amprenta lui fn_sud_drept (neatinsă) în pre și post', 'rev', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's'),\n", '']], 'revDreptSchimbat'],
-  // Jakarinos r1 P1: fără proprietar / DEFINER în pre ȘI post, revenirea ar „reface” o funcție cu alt proprietar sau INVOKER
-  ['R4 revenire: fără proprietarul corpurilor în pre și post', 'rev', [["           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres' OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')\n", "           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')\n"]], 'revProprietar'],
+  // Jakarinos r1 P1: fără proprietar / DEFINER în pre ȘI post, revenirea ar „reface” o funcție cu alt proprietar sau INVOKER (verificarea proprietarului
+  // apare de 3 ori: funcțiile noi + corpurile în pre, corpurile în post)
+  ['R4 revenire: fără proprietarul corpurilor în pre și post ×3', 'rev', [["           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres' OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')\n", "           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')\n"]], 'revProprietar'],
   ['R5 revenire: fără DEFINER-ul corpurilor în pre și post', 'rev', [["           OR p.prosecdef IS DISTINCT FROM a.definer OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']\n", "           OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']\n"]], 'revInvoker'],
+  // L14: fără refuzul pe rânduri, revenirea ar șterge rubrica populată (cu istoricul ei)
+  ['R6 revenire: fără refuzul „rubrica are rânduri” (L14)', 'rev', [["  IF v_n <> 0 THEN\n    RAISE EXCEPTION '20270121a revenire: rubrica ctc_responsabili are % randuri (% active): tabelul s-ar pierde cu istoricul lui; golirea rubricii e decizie umana (DELETE ca postgres, dupa „da”), apoi revenirea; nimic schimbat', v_n, v_c;\n  END IF;\n", '']], 'revCuRanduri'],
+  ['R7 revenire: fără forma exactă a tabelului (o coloană adăugată după migrare s-ar pierde)', 'rev', [["  IF v_rau IS DISTINCT FROM 'id:bigint:true,employee_id:integer:true,activ:boolean:true,de_la:date:true,pana_la:date:false,motiv:text:true,creat_de:uuid:true,creat_la:timestamp with time zone:true,retras_de:uuid:false,retras_la:timestamp with time zone:false,retras_motiv:text:false'\n     OR (SELECT string_agg(c.conname", "  IF (SELECT string_agg(c.conname"]], 'revColoanaInPlus'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

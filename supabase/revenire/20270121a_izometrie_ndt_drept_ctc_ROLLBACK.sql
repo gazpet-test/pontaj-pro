@@ -1,16 +1,19 @@
 -- REVENIRE 20270121a_izometrie_ndt_drept_ctc. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fără amprenta globală).
--- Scoate EXACT ce a pus migrarea: șterge fn_sud_drept_buletine, repune fn_sud_buletin_incarca cu corpul 20270114a, fn_sud_buletin_confirma cu corpul
---   20270120a, fn_sud_citire_rezerva / fn_sud_citire_salveaza cu corpurile 20270115b (aceleași semnături, ACL păstrat de CREATE OR REPLACE) și cele două
+-- Scoate EXACT ce a pus migrarea: șterge fn_sud_drept_buletine, RPC-urile rubricii (fn_ctc_responsabil_adauga / _retrage) și tabelul ctc_responsabili
+--   (cu indexul, politica, secvența), repune fn_sud_buletin_incarca cu corpul 20270114a, fn_sud_buletin_confirma cu corpul 20270120a,
+--   fn_sud_citire_rezerva / fn_sud_citire_salveaza cu corpurile 20270115b (aceleași semnături, ACL păstrat de CREATE OR REPLACE) și cele două
 --   politici de încărcare (sud_ndt_incarcare, sud_ndt_r_ins) pe fn_sud_drept 'scriere' (ALTER POLICY, aceeași formă ca 20270114a). Starea refăcută =
 --   20270114a + 20270115b + 20270116a + 20270120a (12 tabele sud_ / 26 funcții fn_sud_; fn_sud_drept neatinsă).
--- Refuză (nimic schimbat) dacă: starea nu e cea lăsată de migrare (funcția nouă lipsă sau cu alt corp / alte atribute; corpurile noi schimbate SAU cu
---   alt proprietar / DEFINER / limbaj / volatilitate / EXECUTE — CREATE OR REPLACE le-ar păstra; politicile cu alte definiții; obiecte sud_ în plus sau
---   lipsă), porțile Izometrie nu sunt verzi. Postcondițiile verifică aceleași atribute pe corpurile refăcute.
+-- Refuză (nimic schimbat) dacă: RUBRICA ARE RÂNDURI (L14: tabelul s-ar pierde cu istoricul lui; golirea rubricii e decizie umană — DELETE ca postgres
+--   după „da”, apoi revenirea; numărul rândurilor se citește după LOCK TABLE … ACCESS EXCLUSIVE, ca o adăugare concurentă să nu scape), starea nu e
+--   cea lăsată de migrare (funcțiile noi lipsă sau cu alt corp / alte atribute; tabelul cu altă formă; corpurile noi schimbate SAU cu alt proprietar /
+--   DEFINER / limbaj / volatilitate / EXECUTE — CREATE OR REPLACE le-ar păstra; politicile cu alte definiții; obiecte sud_ în plus sau lipsă), porțile
+--   Izometrie nu sunt verzi. Postcondițiile verifică aceleași atribute pe corpurile refăcute și lipsa oricărui obiect ctc_responsabili / fn_ctc_responsabil_.
 -- Datele: buletinele încărcate / confirmate și cererile de citire pornite de un responsabil CTC rămân — sunt rânduri valide și în modelul vechi (autorul
 --   e un uuid; o ciornă a lui o confirmă în continuare MP-ul / owner-ul, o cerere de citire in_curs a lui expiră ca orice cerere) — se ANUNȚĂ numărul lor
 --   (NOTICE), nu se refuză. Nicio politică de SELECT nu s-a schimbat, deci nimic de recitit.
 DO $pre$
-DECLARE v_plafon text; v_n bigint; v_c bigint; v_l bigint;
+DECLARE v_plafon text; v_n bigint; v_c bigint; v_l bigint; v_rau text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_izometrie_ndt_drept_ctc_ROLLBACK:' || txid_current() THEN
@@ -24,15 +27,21 @@ BEGIN
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF to_regclass('public.sud_buletine') IS NULL OR to_regclass('public.sud_citiri') IS NULL
+     OR to_regclass('public.ctc_responsabili') IS NULL OR to_regclass('public.ctc_responsabili_id_seq') IS NULL OR to_regclass('public.ctc_responsabili_activ_uq') IS NULL
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 27
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') <> 1
-     -- funcția nouă EXACT cum a pus-o migrarea (corp, sql, DEFINER, STABLE, cale, proprietar, EXECUTE doar authenticated)
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-                     WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)') AND md5(replace(p.prosrc, chr(13), '')) = '8a5fba8309c986f903298dd55dbfd9ac'
-                       AND l.lanname = 'sql' AND p.prosecdef AND p.provolatile = 's' AND p.proconfig = ARRAY['search_path=public, pg_temp']
-                       AND pg_get_userbyid(p.proowner) = 'postgres' AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
-                       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE'))
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_responsabil\_%') <> 2
+     -- funcțiile noi EXACT cum le-a pus migrarea (corp, limbaj, DEFINER, volatilitate, cale, proprietar, EXECUTE doar authenticated)
+     OR EXISTS (SELECT 1 FROM (VALUES
+          ('public.fn_sud_drept_buletine(bigint)', '8c722a84c21eef3321683e8c42df2899', 'sql', 's'),
+          ('public.fn_ctc_responsabil_adauga(integer, date, text)', '404c499b3d3e0382ce23cde019f3d3af', 'plpgsql', 'v'),
+          ('public.fn_ctc_responsabil_retrage(bigint, text)', 'fb04c221d35d4fbb693c4022a12b293f', 'plpgsql', 'v')) a(semnatura, amprenta, limbaj, vol)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM a.limbaj
+           OR NOT p.prosecdef OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres' OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+           OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE'))
      -- corpurile puse de migrare + straturile neatinse (fn_sud_drept 20270114a, exportul 20270116a, normalizatorul 20270120a), cu TOATE atributele
      -- (Jakarinos r1 P1: un proprietar / DEFINER / limbaj / volatilitate derivate după migrare ar fi păstrate de CREATE OR REPLACE): limbaj, DEFINER,
      -- volatilitate, cale, proprietar postgres, EXECUTE doar pentru authenticated
@@ -57,7 +66,28 @@ BEGIN
      OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_r_ins'
            AND p.polcmd = 'a' AND NOT p.polpermissive AND p.polroles = ARRAY['authenticated'::regrole]::oid[] AND p.polqual IS NULL)
         IS DISTINCT FROM '((bucket_id IS DISTINCT FROM ''izo-ndt''::text) OR ((auth.uid() IS NOT NULL) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (auth.uid())::text) AND fn_sud_drept_buletine((split_part(name, ''/''::text, 1))::bigint) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint))))))' THEN
-    RAISE EXCEPTION '20270121a revenire: starea nu e cea pusa de migrare (fn_sud_drept_buletine / corpurile noi / politicile de incarcare / 12 tabele sud_ si 27 functii fn_sud_, fn_sud_drept neatinsa); nimic schimbat';
+    RAISE EXCEPTION '20270121a revenire: starea nu e cea pusa de migrare (fn_sud_drept_buletine / RPC-urile rubricii / tabelul ctc_responsabili / corpurile noi / politicile de incarcare / 12 tabele sud_ si 27 functii fn_sud_, fn_sud_drept neatinsa); nimic schimbat';
+  END IF;
+  -- rubrica: forma EXACTĂ pusă de migrare (coloanele, constrângerile, indexurile, politica), altfel nu e tabelul nostru
+  SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text, ',' ORDER BY a.attnum) INTO v_rau
+    FROM pg_attribute a WHERE a.attrelid = 'public.ctc_responsabili'::regclass AND a.attnum > 0 AND NOT a.attisdropped;
+  IF v_rau IS DISTINCT FROM 'id:bigint:true,employee_id:integer:true,activ:boolean:true,de_la:date:true,pana_la:date:false,motiv:text:true,creat_de:uuid:true,creat_la:timestamp with time zone:true,retras_de:uuid:false,retras_la:timestamp with time zone:false,retras_motiv:text:false'
+     OR (SELECT string_agg(c.conname, ',' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n')
+        IS DISTINCT FROM 'ctc_responsabili_activ_ck,ctc_responsabili_employee_id_fkey,ctc_responsabili_motiv_ck,ctc_responsabili_perioada_ck,ctc_responsabili_pkey'
+     OR (SELECT string_agg(i.indexrelid::regclass::text, ',' ORDER BY i.indexrelid::regclass::text) FROM pg_index i WHERE i.indrelid = 'public.ctc_responsabili'::regclass)
+        IS DISTINCT FROM 'ctc_responsabili_activ_uq,ctc_responsabili_pkey'
+     OR (SELECT string_agg(p.polname, ',') FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass) IS DISTINCT FROM 'ctc_responsabili_citire'
+     OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = 'public.ctc_responsabili'::regclass
+                  AND d.classid = 'pg_class'::regclass AND d.objid NOT IN ('public.ctc_responsabili_activ_uq'::regclass, 'public.ctc_responsabili_pkey'::regclass, 'public.ctc_responsabili_id_seq'::regclass)
+                  AND d.deptype IN ('n', 'a'))
+     OR EXISTS (SELECT 1 FROM pg_depend d JOIN pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_rewrite'::regclass AND d.refobjid = 'public.ctc_responsabili'::regclass AND r.ev_class <> 'public.ctc_responsabili'::regclass) THEN
+    RAISE EXCEPTION '20270121a revenire: tabelul ctc_responsabili nu are forma pusa de migrare sau are dependente noi (vederi / indexuri): %', coalesce(v_rau, '-');
+  END IF;
+  -- L14: LOCK înaintea verificării „fără date” (o adăugare concurentă nu scapă); rânduri = refuz, golirea rubricii e decizie umană
+  LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;
+  SELECT count(*), count(*) FILTER (WHERE activ) INTO v_n, v_c FROM public.ctc_responsabili;
+  IF v_n <> 0 THEN
+    RAISE EXCEPTION '20270121a revenire: rubrica ctc_responsabili are % randuri (% active): tabelul s-ar pierde cu istoricul lui; golirea rubricii e decizie umana (DELETE ca postgres, dupa „da”), apoi revenirea; nimic schimbat', v_n, v_c;
   END IF;
   -- informativ (nu refuză): buletinele încărcate / confirmate de alt cont decât owner / MP-ul proiectului (= prin dreptul CTC) și cererile lor de citire
   SELECT count(*) FILTER (WHERE NOT x.mp_sau_owner_inc), count(*) FILTER (WHERE b.confirmat_de IS NOT NULL AND NOT x.mp_sau_owner_conf) INTO v_n, v_c
@@ -260,12 +290,19 @@ BEGIN
 END $f$;
 -- CORP_20270115B_SFARSIT
 
+-- funcțiile noi (RPC-urile înaintea tabelului: fn_ctc_responsabil_retrage are ctc_responsabili%ROWTYPE în DECLARE), apoi tabelul (cu indexul, politica,
+-- secvența identity și tipul lui)
 DROP FUNCTION public.fn_sud_drept_buletine(bigint);
+DROP FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text);
+DROP FUNCTION public.fn_ctc_responsabil_retrage(bigint, text);
+DROP TABLE public.ctc_responsabili;
 
 DO $post$
 BEGIN
   IF to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine')
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_sud_drept_buletine', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage'))
+     OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'ctc\_responsabili%')
+     OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND t.typname IN ('ctc_responsabili', '_ctc_responsabili'))
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 26
      -- corpurile vechi refăcute + straturile neatinse, cu TOATE atributele (ca în $pre$): limbaj, DEFINER, volatilitate, cale, proprietar, EXECUTE

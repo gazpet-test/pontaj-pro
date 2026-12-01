@@ -1,8 +1,37 @@
 # 20270121a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ctc_responsabili.activ	creat
+coloana	coloana public.ctc_responsabili.creat_de	creat
+coloana	coloana public.ctc_responsabili.creat_la	creat
+coloana	coloana public.ctc_responsabili.de_la	creat
+coloana	coloana public.ctc_responsabili.employee_id	creat
+coloana	coloana public.ctc_responsabili.id	creat
+coloana	coloana public.ctc_responsabili.motiv	creat
+coloana	coloana public.ctc_responsabili.pana_la	creat
+coloana	coloana public.ctc_responsabili.retras_de	creat
+coloana	coloana public.ctc_responsabili.retras_la	creat
+coloana	coloana public.ctc_responsabili.retras_motiv	creat
+constrangere	constrangere tabel public.ctc_responsabili.ctc_responsabili_activ_ck	creat
+constrangere	constrangere tabel public.ctc_responsabili.ctc_responsabili_employee_id_fkey	creat
+constrangere	constrangere tabel public.ctc_responsabili.ctc_responsabili_motiv_ck	creat
+constrangere	constrangere tabel public.ctc_responsabili.ctc_responsabili_perioada_ck	creat
+constrangere	constrangere tabel public.ctc_responsabili.ctc_responsabili_pkey	creat
+functie	functie public.fn_ctc_responsabil_adauga(integer,date,text)	creat
+functie	functie public.fn_ctc_responsabil_retrage(bigint,text)	creat
 functie	functie public.fn_sud_buletin_confirma(bigint,integer,jsonb)	schimbat
 functie	functie public.fn_sud_buletin_incarca(bigint,text,text,date,text,text,text,text,jsonb,text)	schimbat
 functie	functie public.fn_sud_citire_rezerva(bigint,text,text,uuid)	schimbat
 functie	functie public.fn_sud_citire_salveaza(uuid,jsonb,numeric,boolean,text)	schimbat
 functie	functie public.fn_sud_drept_buletine(bigint)	creat
+politica	politica public.ctc_responsabili.ctc_responsabili_citire	creat
 politica	politica storage.objects.sud_ndt_incarcare	schimbat
 politica	politica storage.objects.sud_ndt_r_ins	schimbat
+relatie	relatie public.ctc_responsabili	creat
+relatie	relatie public.ctc_responsabili_activ_uq	creat
+relatie	relatie public.ctc_responsabili_id_seq	creat
+relatie	relatie public.ctc_responsabili_pkey	creat
+tip	tip public.ctc_responsabili	creat
+tip	tip public.ctc_responsabili[]	creat
+trigger	trigger public.ctc_responsabili intern ctc_responsabili_employee_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_responsabili intern ctc_responsabili_employee_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.employees intern ctc_responsabili_employee_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.employees intern ctc_responsabili_employee_id_fkey "RI_FKey_noaction_upd"() 17	creat
