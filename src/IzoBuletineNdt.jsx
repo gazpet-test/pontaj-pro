@@ -75,7 +75,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   const [date, setDate] = useState(null)          // { tronsonId, buletine, eliminate, metode (null = necitite), eroareMetode }
   const [eroare, setEroare] = useState(null)
   const [loading, setLoading] = useState(false)
-  // buletine = încarcă / importă / confirmă (owner, MP, responsabilul CTC — 20270121a); scriere = anulare, metode, eliminări (owner, MP)
+  // buletine = încarcă / importă / confirmă (owner, MP, responsabilul CTC din rubrica firmei — 20270121a, CTC → Responsabili CTC); scriere = anulare, metode, eliminări (owner, MP)
   const [drept, setDrept] = useState({ buletine: false, scriere: false, eroare: null })
   const [nume, setNume] = useState({})
   const [filtre, setFiltre] = useState({ metoda: '', stare: '' })

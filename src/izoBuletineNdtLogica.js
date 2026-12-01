@@ -162,7 +162,7 @@ export function mapeazaEroareRpc(error, status = null) {
 
 // ── drepturile ecranului (R9: aceleași funcții ca serverul, L19) ──────────
 /**
- * Drepturile pe proiect, dintr-un singur loc: `buletine` = încarcă / importă / confirmă buletine (owner, MP sau responsabilul CTC al proiectului —
+ * Drepturile pe proiect, dintr-un singur loc: `buletine` = încarcă / importă / confirmă buletine (owner, MP sau un responsabil CTC din rubrica firmei, ctc_responsabili, pe orice proiect la care are citire —
  * fn_sud_drept_buletine, migrarea 20270121a, decizia S0-4 / 4A) și `scriere` = anulare, metode obligatorii, suduri eliminate (owner / MP —
  * fn_sud_drept 'scriere'). Cele două RPC-uri se cer împreună.
  * Până la aplicarea 20270121a RPC-ul nou lipsește pe server (PGRST202 / 42883): dreptul buletinelor cade pe cel de scriere (comportamentul de azi);
