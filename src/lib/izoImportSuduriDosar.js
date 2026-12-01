@@ -48,6 +48,43 @@ const formatNepotrivit = (cel, ssf) => {
   if (w && !/^-?[\d\s.,]*$/.test(w)) return `format „${z || '?'}” (afișat ${w})`
   return null
 }
+// FORMATUL DE KM al centralizatoarelor („0\+000.00”: celula = METRI, afișată „2+009.03”) — lista EXACTĂ a variantelor: `0\+000`, `0\+000.0`, `0\+000.00`,
+// cu „+” scăpat (`\+`) sau între ghilimele (`"+"`); orice altă formă (3 zecimale, secțiuni `;`, „00\+000”, culori, unități) rămâne refuzată de lista albă.
+const RE_FORMAT_KM = /^0(?:\\\+|"\+")000(?:\.(0{1,2}))?$/
+// domeniul numeric al km-ului = cel al formei text din kmDinText („9999+999.99” / „9999999.99”): și numărul brut, oricare ar fi formatul celulei
+const KM_MAX_M = 9999999.99
+const LUNGIME_MAX_M = 999999.99   // lungimea: forma text din numar2 are cel mult 6 cifre întregi
+/**
+ * Celula numerică cu format de km: { numar, text, km: true } (celulă „dublă” marcată km) sau { eroare }. Valoarea e dovedită (L11) doar dacă AFIȘAREA nu
+ * ascunde nimic: număr finit ≥ 0 și cel mult atâtea zecimale câte arată formatul (2009,035 cu „.00” se afișează „2+009.04” = rotunjit → refuz; 2009,03 cu
+ * „0\+000” se afișează „2+009” → refuz). Textul e redarea Excel calculată din valoare („0+048.97”, „12+345.60”): în .xlsx textul afișat nu e scris în fișier,
+ * iar `w` e regenerat de bibliotecă (care sub 1 000 m redă greșit „+48.97”) — de aceea `w` se compară doar pe cifre, ca plasă de control (L13).
+ * Celula marcată km e acceptată DOAR în coloana POZ. KM (eroriRand); în orice altă coloană citită rămâne eroare, ca înainte.
+ */
+// afișarea `w` adusă la forma canonică sau null: „2+009.03” rămâne; „+48.97” (biblioteca, fără km) → „0+048.97”; cu km, metrii au EXACT 3 cifre
+const afisareKmCanonica = w => {
+  const m = w.match(/^(\d*)\+(\d{1,3})(\.\d{1,2})?$/)
+  if (!m || (m[1] !== '' && m[2].length !== 3)) return null
+  return `${m[1] || '0'}+${m[2].padStart(3, '0')}${m[3] || ''}`
+}
+const celulaKm = (cel, z) => {
+  const m = z.match(RE_FORMAT_KM)
+  if (!m) return null
+  const v = cel.v, d = m[1] ? m[1].length : 0, w = typeof cel.w === 'string' ? cel.w.trim() : ''
+  const afisat = w ? ` (afișat ${w})` : ''
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return { eroare: `format km „${z}”${afisat}: valoare negativă sau nenumerică` }
+  // domeniul = al formei text (cel mult „9999+999.99”): peste el v·100 pierde precizia și verificarea zecimalelor nu mai dovedește nimic (Jakarinos r1)
+  if (v > KM_MAX_M) return { eroare: `format km „${z}”${afisat}: valoarea ${v} e în afara domeniului (cel mult ${KM_MAX_M} m)` }
+  const f = 10 ** d
+  if (Math.abs(v * f - Math.round(v * f)) >= 1e-6) return { eroare: `format km „${z}”${afisat}: valoarea ${v} are mai multe zecimale decât afișează formatul` }
+  const [intreg, zec] = (Math.round(v * f) / f).toFixed(d).split('.')
+  const p = intreg.padStart(4, '0'), text = `${p.slice(0, -3)}+${p.slice(-3)}${zec ? '.' + zec : ''}`
+  // afișarea se compară PE COMPONENTE (km + metri + zecimale), nu pe cifre: „20+09.03” (= 20 009,03 m) nu e „2+009.03” (Jakarinos r2). Singura formă tolerată
+  // în plus față de cea canonică e a bibliotecii sub 1 000 m: fără km și cu metrii nepadați („+48.97” = „0+048.97”); fără semn, fără alt text
+  if (w && afisareKmCanonica(w) !== text) return { eroare: `format km „${z}”${afisat}: afișarea nu corespunde valorii ${v}` }
+  return { numar: v, text, km: true }
+}
+const esteKm = v => esteDubla(v) && v.km === true
 /** `ssf` = XLSX.SSF (opțional): recunoașterea formatelor de dată; fără el se refuză doar procentele. */
 export function randuriDinFoaie(ws, utils, ssf = null) {
   if (!ws || !ws['!ref']) return []
@@ -61,6 +98,11 @@ export function randuriDinFoaie(ws, utils, ssf = null) {
     let eroare = null, inlocuitor
     if (cel.t === 'e') eroare = typeof cel.w === 'string' && cel.w ? cel.w : '#EROARE'
     else if (typeof cel.f === 'string' && (cel.t === 'z' || cel.v === undefined || cel.v === null)) eroare = `formulă fără rezultat (=${cel.f})`
+    else if (cel.t === 'n' && typeof cel.z === 'string' && RE_FORMAT_KM.test(cel.z)) {
+      // formatul de km: celulă km (doar coloana POZ. KM o acceptă) sau eroare cu motivul; nu trece prin lista albă generală și nici prin regula zerourilor
+      const k = celulaKm(cel, cel.z)
+      if (k.eroare) eroare = k.eroare; else inlocuitor = k
+    }
     else eroare = formatNepotrivit(cel, ssf)
     // un număr AFIȘAT cu zerouri inițiale (format „000000” → „000123”) poate fi un identificator scris de om (serie, șarjă): celula devine „dublă”
     // { numar, text } — identificatorii păstrează TEXTUL afișat (altfel seria „000123” ar deveni „123” și reconcilierea ar lega altă țeavă), iar
@@ -68,7 +110,7 @@ export function randuriDinFoaie(ws, utils, ssf = null) {
     // („000000_);” → „000123 ”) nu fac parte din identificator și se taie
     // (zeroul REAL afișat „000000” rămâne numărul 0 = celulă necompletată, ca în formularele cu zerouri; nu devine identificatorul „000000”)
     const afisat = cel.t === 'n' && typeof cel.w === 'string' ? cel.w.trim() : ''
-    if (!eroare && cel.v !== 0 && /^0\d+$/.test(afisat) && afisat !== String(cel.v)) inlocuitor = { numar: cel.v, text: afisat }
+    if (!eroare && inlocuitor === undefined && cel.v !== 0 && /^0\d+$/.test(afisat) && afisat !== String(cel.v)) inlocuitor = { numar: cel.v, text: afisat }
     if (eroare || inlocuitor !== undefined) {
       const { r, c } = utils.decode_cell(adr)
       while (rows.length <= r) rows.push([])
@@ -78,7 +120,10 @@ export function randuriDinFoaie(ws, utils, ssf = null) {
   return rows
 }
 // erorile Excel din coloanele citite ale unui rând de date: lista „coloana (adresa: #DIV/0!)” sau [] (verificată ÎNAINTEA oricărei citiri a rândului)
-const eroriRand = (r, col, i) => Object.entries(col).filter(([, j]) => esteEroare(r[j])).map(([k, j]) => `${k} (${adresa(i, j)}: ${r[j].eroare})`)
+// o celulă cu format de km e eroare în ORICE coloană citită în afară de POZ. KM (cheia „km”): o lungime / serie / tronson afișate „2+009.03” nu sunt dovedite
+const eroriRand = (r, col, i) => Object.entries(col)
+  .filter(([k, j]) => esteEroare(r[j]) || (k !== 'km' && esteKm(r[j])))
+  .map(([k, j]) => `${k} (${adresa(i, j)}: ${esteEroare(r[j]) ? r[j].eroare : `format km (afișat ${r[j].text}) în afara coloanei POZ. KM`})`)
 // eticheta de antet, comparabilă: fără diacritice, fără spații / puncte, litere mici („SERIE\r\nUNICĂ DE\r\nIDENTIFICARE” → „serieunicadeidentificare”)
 export const eticheta = v => txt(v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
 // celula goală a formularului: null, '', doar spații, sau zero (centralizatorul DWG are 0 în rândurile necompletate; „0” / „0.00” la fel)
@@ -124,9 +169,10 @@ export function tronsonDinText(v) {
  * altă formă → { invalid } (nu se ghicește). Rezultatul are cel mult 2 zecimale (altfel { invalid }: serverul refuză nereprezentabilul).
  */
 export function kmDinText(v) {
-  if (esteDubla(v)) return kmDinText(v.numar)   // măsurătoare: numărul brut, nu afișarea rotunjită
+  if (esteDubla(v)) return kmDinText(v.numar)   // măsurătoare: numărul brut, nu afișarea rotunjită (și celula cu format de km: metrii din celulă)
   if (gol(v)) return null
-  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
+  // numărul brut: în domeniul formei text (peste KM_MAX_M verificarea celor 2 zecimale nu mai e exactă în virgulă mobilă → necitit, nu rotunjit)
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= KM_MAX_M && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
   // fără lipirea cifrelor: spațiile sunt permise doar în jurul lui „+” și înaintea unităților („2 Km + 00 M”); „12 34” / „0+0 48.97” = necitit
   const s = txt(v).toUpperCase()
   let m = s.match(/^(\d{1,4})\s?(?:KM)?\s?\+\s?(\d{1,3}(?:[.,]\d{1,2})?)\s?M?$/)
@@ -141,9 +187,11 @@ export function kmDinText(v) {
  * „12 34”, negativ) = { invalid } — fără rotunjire și fără coerciție (L11 / L17): serverul primește exact ce e în celulă sau nimic.
  */
 export function numar2(v) {
+  if (esteKm(v)) return { invalid: `format km ${v.text}` }   // o poziție km nu e o lungime (plasă: eroriRand o refuză deja în afara coloanei POZ. KM)
   if (esteDubla(v)) return numar2(v.numar)      // măsurătoare: numărul brut, nu afișarea rotunjită
   if (gol(v)) return null
-  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
+  // numărul brut: în domeniul formei text (cel mult 6 cifre întregi), din același motiv ca la km (precizia verificării zecimalelor)
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= LUNGIME_MAX_M && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? Math.round(v * 100) / 100 : { invalid: String(v) }
   const m = txt(v).match(/^(\d{1,6})(?:[.,](\d{1,2}))?$/)
   return m ? Number(`${m[1]}.${m[2] || '0'}`) : { invalid: txt(v) }
 }
