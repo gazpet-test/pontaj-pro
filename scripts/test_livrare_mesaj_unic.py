@@ -20,6 +20,9 @@ DROP-urile, apoi DO $lm_timp$. Acelasi <T> in toti pasii.
 Runda 18 a runnerului (22.11.2026, plafonul EXTINS): optional „--fereastra” (oriunde la final) cere pasul DO $plafon_fereastra$ IMEDIAT dupa
 verificarea „un mesaj” si inaintea lock-ului consultativ, cu AT TIME ZONE 'Europe/Bucharest', fereastra 21:00:00-06:00:00 si refuzul
 PLAFON_EXTINS_FEREASTRA; FARA „--fereastra” pasul NU are voie sa apara (un mesaj fara plafon extins nu are verificarea ferestrei).
+Runda 20 (01.12.2026, ziua cu acordul owner-ului): optional „--zi-acord” (oriunde la final; se EXCLUDE cu --fereastra) cere pasul DO $zi_cu_acord$
+IMEDIAT dupa verificarea „un mesaj” si inaintea lock-ului consultativ, cu refuzurile ZI_FARA_DREPT_STATS / ZI_SESIUNI_ACTIVE / ZI_TRANZACTII_VECHI pe
+pg_catalog.pg_locks + pg_catalog.pg_stat_activity si NOTICE ZI_CU_ACORD, si interzice pasul ferestrei; FARA „--zi-acord” pasul NU are voie sa apara.
 """
 import hashlib
 import os
@@ -145,6 +148,30 @@ def verifica_l15(t, st, copie_t, md5, manifest):
     return T
 
 
+def verifica_zi_acord(txt, poz_mu, zi):
+    """Runda 20: pasul de zi (DO $zi_cu_acord$) exact dupa verificarea „un mesaj”, inaintea lock-ului; sau absent."""
+    k = [i for i, x in enumerate(txt) if x.startswith("DO $zi_cu_acord$")]
+    if not zi:
+        if k:
+            esec("--zi-acord lipsa, dar mesajul are pasul DO $zi_cu_acord$ (livrarea de zi nu a fost ceruta)")
+        return ""
+    if len(k) != 1 or k[0] != poz_mu + 1:
+        esec(f"--zi-acord: DO $zi_cu_acord$ trebuie sa apara exact o data, imediat dupa DO $mesaj_unic$ (pozitii {k}, verificarea la {poz_mu})")
+    if not txt[k[0] + 1].startswith("SELECT pg_advisory_xact_lock(hashtext('gazpet.livrare_migrare'))"):
+        esec("--zi-acord: dupa pasul de zi trebuie sa vina lock-ul consultativ (1_pre)")
+    g = txt[k[0]]
+    for x in ("pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')", "ZI_FARA_DREPT_STATS", "FROM pg_catalog.pg_locks l",
+              "l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid()", "ZI_SESIUNI_ACTIVE", "FROM pg_catalog.pg_stat_activity a",
+              "a.xact_start OPERATOR(pg_catalog.<) (pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) pg_catalog.make_interval(secs => v_sec))",
+              "ZI_TRANZACTII_VECHI", "RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in Europe/Bucharest % | verificare: ok"):
+        if x not in g:
+            esec(f"--zi-acord: pasul de zi nu contine {x!r}")
+    m = re.search(r"v_ref pg_catalog\.text := '([^']*)'", g)
+    if not m or not re.fullmatch(r"[A-Za-z0-9 ._,:/()+-]{8,120}", m.group(1)) or not re.search(r"\d\d\.\d\d\.\d{4}|\d{4}-\d\d-\d\d", m.group(1)):
+        esec("--zi-acord: referinta acordului lipseste sau nu are forma ceruta (data + cine)")
+    return f"; verificarea de ZI pe server (acord: {m.group(1)}) imediat dupa verificarea un mesaj, fara pasul ferestrei"
+
+
 def verifica_fereastra(txt, poz_mu, fereastra):
     """Runda 18 a runnerului: pasul ferestrei (DO $plafon_fereastra$) exact dupa verificarea „un mesaj”, inaintea lock-ului; sau absent."""
     k = [i for i, x in enumerate(txt) if x.startswith("DO $plafon_fereastra$")]
@@ -167,8 +194,11 @@ def verifica_fereastra(txt, poz_mu, fereastra):
 def main(a):
     l15 = None
     fereastra = "--fereastra" in a
-    if fereastra:
-        a = [x for x in a if x != "--fereastra"]
+    zi = "--zi-acord" in a
+    if fereastra and zi:
+        esec("--fereastra si --zi-acord se exclud (o livrare are fie fereastra, fie acordul de zi)")
+    if fereastra or zi:
+        a = [x for x in a if x not in ("--fereastra", "--zi-acord")]
     if len(a) >= 3 and a[-3] == "--l15":
         l15, a = (a[-2], a[-1]), a[:-3]
     if len(a) not in (5, 6):
@@ -257,7 +287,7 @@ def main(a):
             esec(f"garda nu contine {x!r}")
     if "\\" in t.replace(copie.decode("utf-8"), ""):
         esec("textul runnerului din M contine backslash (citirea literalilor ar depinde de standard_conforming_strings)")
-    l15_txt = verifica_fereastra(txt, poz[3], fereastra)
+    l15_txt = verifica_fereastra(txt, poz[3], fereastra) + verifica_zi_acord(txt, poz[3], zi)
     if l15:
         T = verifica_l15(t, st, copie.decode("utf-8"), l15[0], l15[1])
         l15_txt += f"; L15 v2: amprenta globala inainte / dupa in jurul copiei (tag {T}), md5 aprobat, manifest exact"
