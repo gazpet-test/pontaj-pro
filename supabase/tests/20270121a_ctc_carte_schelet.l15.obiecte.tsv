@@ -179,10 +179,13 @@ constrangere	constrangere tabel public.ctc_profiluri.ctc_profiluri_cod_uq	creat
 constrangere	constrangere tabel public.ctc_profiluri.ctc_profiluri_denumire_check	creat
 constrangere	constrangere tabel public.ctc_profiluri.ctc_profiluri_pkey	creat
 functie	functie public.fn_ctc_carte_drept(bigint,boolean)	creat
+functie	functie public.fn_ctc_carti_proiect_inghetat()	creat
+functie	functie public.fn_ctc_config_garda()	creat
 functie	functie public.fn_ctc_config_noua(bigint,bigint,jsonb,text)	creat
 functie	functie public.fn_ctc_config_optiuni()	creat
 functie	functie public.fn_ctc_config_setari_valide(jsonb)	creat
 functie	functie public.fn_ctc_config_valori(text)	creat
+functie	functie public.fn_ctc_confirmare_garda()	creat
 functie	functie public.fn_ctc_drept(boolean)	creat
 functie	functie public.fn_ctc_numerotare_valida(jsonb)	creat
 functie	functie public.fn_ctc_pccvi_amprenta(bigint)	creat
@@ -254,6 +257,7 @@ trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_cart
 trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_carte_id_fkey "RI_FKey_check_upd"() 17	creat
 trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
 trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_carte_configuratii.trg_ctc_config_garda	creat
 trigger	trigger public.ctc_carte_configuratii.trg_ctc_configuratii_fara_stergere	creat
 trigger	trigger public.ctc_carte_configuratii.trg_ctc_configuratii_fara_truncate	creat
 trigger	trigger public.ctc_carte_unitati intern ctc_carte_unitati_carte_id_fkey "RI_FKey_check_ins"() 5	creat
@@ -269,8 +273,10 @@ trigger	trigger public.ctc_carti intern ctc_pccvi_confirmari_carte_id_fkey "RI_F
 trigger	trigger public.ctc_carti intern ctc_pccvi_confirmari_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
 trigger	trigger public.ctc_carti intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
 trigger	trigger public.ctc_carti intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti.trg_ctc_carti_proiect_inghetat	creat
 trigger	trigger public.ctc_pccvi_confirmari intern ctc_pccvi_confirmari_carte_id_fkey "RI_FKey_check_ins"() 5	creat
 trigger	trigger public.ctc_pccvi_confirmari intern ctc_pccvi_confirmari_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_confirmari.trg_ctc_confirmare_garda	creat
 trigger	trigger public.ctc_pccvi_randuri intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_check_ins"() 5	creat
 trigger	trigger public.ctc_pccvi_randuri intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_check_upd"() 17	creat
 trigger	trigger public.ctc_pccvi_randuri.trg_ctc_pccvi_fara_stergere	creat

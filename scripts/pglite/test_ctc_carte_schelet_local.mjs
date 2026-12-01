@@ -29,8 +29,9 @@ const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
 const NUME = '20270121a_ctc_carte_schelet', NUME_REV = NUME + '_ROLLBACK'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const F_DRY = `supabase/tests/${NUME}_dryrun.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`, F_SCHELET = `supabase/tests/${NUME}_schelet.sql`
-const MIG = citeste(F_MIG), DRY = citeste(F_DRY), SCHELET = citeste(F_SCHELET)
-let REV = citeste(F_REV)
+const DRY = citeste(F_DRY), SCHELET = citeste(F_SCHELET)
+let MIG = citeste(F_MIG), REV = citeste(F_REV)
+const F_CONC = `supabase/tests/${NUME}_concurenta.sh`, CONC = citeste(F_CONC)
 const M0930 = citeste('supabase/migrations/20260930h_ctc_carti_tehnice_f1.sql'), M22B = citeste('supabase/migrations/20261222b_ctc_autorizatii_citire.sql')
 
 let esec = 0
@@ -40,6 +41,8 @@ const aplica = (text, lista) => {
   for (const [din, in_] of lista) { if (!t.includes(din)) throw new Error('mutantul nu găsește textul: ' + din.slice(0, 100)); t = t.split(din).join(in_) }
   return t
 }
+// postcondițiile scoase (mutanții comportamentali; și calculul detaliilor / seed-ului înaintea completării constantelor)
+const FARA_POST = t => { const a = t.indexOf('DO $post$'), b = t.indexOf('END $post$;') + 'END $post$;'.length; return t.slice(0, a) + "DO $post$ BEGIN RAISE NOTICE 'postconditii scoase (mutant)'; END $post$;" + t.slice(b) }
 
 // ── uneltele runnerului (aceleași funcții ca livrare_migrare.sh) ──
 const gen = (...a) => execFileSync('bash', [join(ROOT, 'scripts/livrare_amprenta_gen.sh'), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -117,9 +120,10 @@ const stare = async db => (await db.query(`SELECT
     (SELECT count(*)::int FROM public.ctc_carti) AS carti,
     (SELECT string_agg(tgname::text, ',' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_carti'::regclass AND NOT tgisinternal) AS tg_carti`)).rows[0]
 const eVeche = s => s.relatii === null && s.functii === null && s.triggere === null && s.politici === 0 && s.tg_carti === 'ctc_carti_updated_at'
-const NUMAR = { relatii: 8, functii: 18, triggere: 8, politici: 7 }
+// 7 tabele + view; 21 funcții; 11 trigger-e trg_ctc_ (10 pe tabelele noi + 1 pe ctc_carti); 7 politici
+const NUMAR = { relatii: 8, functii: 21, triggere: 11, politici: 7 }
 const eNoua = s => s.relatii && s.relatii.split(',').length === NUMAR.relatii && s.functii && s.functii.split(',').length === NUMAR.functii
-  && s.triggere && s.triggere.split(',').length === NUMAR.triggere && s.politici === NUMAR.politici && s.tg_carti === 'ctc_carti_updated_at'
+  && s.triggere && s.triggere.split(',').length === NUMAR.triggere && s.politici === NUMAR.politici && s.tg_carti === 'ctc_carti_updated_at,trg_ctc_carti_proiect_inghetat'
 
 async function ca(db, cont, sql, params = [], { rol = 'authenticated' } = {}) {
   const uid = cont ? U[cont] : null
@@ -186,8 +190,9 @@ console.log('1. scheletul = blocurile verbatim; detaliul funcțiilor din revenir
   ok(SCHELET.slice(t1, t2).trimEnd() === f22.trimEnd(), 'scheletul reproduce verbatim predicatul 20261222b (corp + REVOKE)')
   // detaliul funcțiilor: calculat din baza aplicată, comparat cu blocul DETALII din revenire
   const db = await bazaNoua()
-  const ap = await livreaza(db, MIG)
-  ok(ap.ok, 'aplicarea (pentru detalii)' + (ap.ok ? '' : ': ' + ap.eroare))
+  // fără postcondiții: constantele (amprenta seed-ului) se calculează de aici și se compară / scriu mai jos; aplicarea reală e în secțiunea 2
+  const ap = await livreaza(db, FARA_POST(MIG))
+  ok(ap.ok, 'aplicarea fără postcondiții (pentru detalii și amprenta seed-ului)' + (ap.ok ? '' : ': ' + ap.eroare))
   const det = (await db.query(`SELECT p.oid::regprocedure::text AS fn, p.proname AS nume, jsonb_build_object(
       'tip', p.prokind::text, 'limbaj', l.lanname::text, 'definer', p.prosecdef::text, 'volatil', p.provolatile::text, 'strict', p.proisstrict::text, 'leakproof', p.proleakproof::text,
       'proprietar', pg_get_userbyid(p.proowner)::text, 'config', coalesce(array_to_string(p.proconfig, '; '), '(mostenit)'), 'intoarce', coalesce(pg_get_function_result(p.oid), '-'),
@@ -196,7 +201,18 @@ console.log('1. scheletul = blocurile verbatim; detaliul funcțiilor din revenir
       'corp_md5', md5(replace(p.prosrc, chr(13), ''))) AS d
     FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\\_ctc\\_%' AND p.proname NOT LIKE 'fn\\_ctc\\_autoriza%'
     ORDER BY p.oid`)).rows
-  ok(det.length === 18, `18 funcții noi în bază (${det.length})`)
+  ok(det.length === 21, `21 de funcții noi în bază (${det.length})`)
+  // amprenta seed-ului (profil + versiune + poziții): aceeași constantă în postcondiția migrării și în refuzul revenirii (--scrie-detalii o rescrie)
+  const seedMd5 = (await db.query(`SELECT md5(jsonb_agg(jsonb_build_array(p.cod, p.denumire, p.activ, v.versiune, v.stare, v.sursa, z.cod, z.ordine, z.volum, z.partea, z.denumire, z.cod_formular,
+      z.granularitate, z.tip, z.obligativitate, z.conditie, z.pccvi_tip_cerinta, z.ordonare, z.roluri_semnatari, z.observatii) ORDER BY p.cod COLLATE "C", v.versiune, z.ordine)::text) AS m
+    FROM public.ctc_profil_pozitii z JOIN public.ctc_profil_versiuni v ON v.id = z.profil_versiune_id JOIN public.ctc_profiluri p ON p.id = v.profil_id`)).rows[0].m
+  const RE_SEED = /'([0-9A-Za-z_]{32,40})' THEN  -- SEED_MD5_20270121a/g
+  if (process.argv.includes('--scrie-detalii')) {
+    MIG = MIG.replace(RE_SEED, `'${seedMd5}' THEN  -- SEED_MD5_20270121a`); REV = REV.replace(RE_SEED, `'${seedMd5}' THEN  -- SEED_MD5_20270121a`)
+    writeFileSync(join(ROOT, F_MIG), MIG); writeFileSync(join(ROOT, F_REV), REV); console.log('     (amprenta seed-ului rescrisă în migrare și revenire: ' + seedMd5 + ')')
+  }
+  const seedIn = t => [...t.matchAll(RE_SEED)].map(m => m[1])
+  ok(seedIn(MIG).length === 1 && seedIn(MIG)[0] === seedMd5 && seedIn(REV).length === 1 && seedIn(REV)[0] === seedMd5, `amprenta seed-ului ${seedMd5} e scrisă în migrare (postcondiție) și în revenire (refuz)`)
   const linie = r => `      ('${r.fn}', '${r.nume}', jsonb_build_object(${['tip', 'limbaj', 'definer', 'volatil', 'strict', 'leakproof', 'proprietar', 'config', 'intoarce', 'acl', 'corp_md5'].map(k => `'${k}', '${r.d[k]}'`).join(', ')}))`
   const A = '-- >>> DETALII 20270121a (generate de scripts/pglite/test_ctc_carte_schelet_local.mjs --scrie-detalii; corp_md5 = textul migrării)\n', B = '\n      -- <<< DETALII 20270121a'
   const ia = REV.indexOf(A) + A.length, ib = REV.indexOf(B)
@@ -204,7 +220,11 @@ console.log('1. scheletul = blocurile verbatim; detaliul funcțiilor din revenir
   const asteptat = det.map(linie).join(',\n')
   if (process.argv.includes('--scrie-detalii')) { REV = REV.slice(0, ia) + asteptat + REV.slice(ib); writeFileSync(join(ROOT, F_REV), REV); console.log('     (detaliile rescrise în ' + F_REV + ')') }
   const blocActual = () => { const a = REV.indexOf(A) + A.length; return REV.slice(a, REV.indexOf(B)) }
-  ok(ia > A.length && ib > ia && blocActual() === asteptat, 'blocul DETALII din revenire = detaliul calculat al celor 18 funcții (corp_md5, acl, proprietăți)')
+  ok(ia > A.length && ib > ia && blocActual() === asteptat, 'blocul DETALII din revenire = detaliul calculat al celor 21 de funcții (corp_md5, acl, proprietăți)')
+  // proba de concurență din repo extrage EXACT secțiunea DDL (fără gărzile runnerului) și cere obiectele migrării
+  ok(CONC.includes("inc, sf = '\\nEND $stare$;\\n', '\\n-- ─── 13. Postcondi'") && MIG.split('\nEND $stare$;\n').length === 2 && MIG.split('\n-- ─── 13. Postcondi').length === 2
+    && CONC.includes('CREATE TRIGGER trg_ctc_carti_proiect_inghetat') && CONC.includes("astept '7|21|11|60'"),
+  'proba de concurență (două sesiuni psql) folosește marcajele DDL ale migrării, exact o dată fiecare, și așteaptă 7 tabele / 21 funcții / 11 trigger-e / 60 poziții')
   await db.close()
 }
 
@@ -214,7 +234,7 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + paritat
   const a = await livreaza(db, MIG)
   ok(a.ok && a.note.some(n => /^AMPRENTA_GLOBALA_CITITA inainte: [0-9a-f]{32}/.test(n)) && a.note.some(n => /^20270121a: lock la \d+ ms de la BEGIN \(1 incercari/.test(n))
     && a.note.some(n => /carti existente .*: 2$/.test(n)), 'migrarea se aplică (pasul „înainte” real; lock din prima; 2 cărți existente neatinse)' + (a.ok ? '' : ': ' + a.eroare))
-  ok(eNoua(await stare(db)), 'starea nouă: 8 relații, 18 funcții, 8 trigger-e, 7 politici; ctc_carti cu trigger-ul lui')
+  ok(eNoua(await stare(db)), 'starea nouă: 8 relații, 21 funcții, 11 trigger-e, 7 politici; ctc_carti cu trigger-ul vechi + cel al proiectului înghețat')
   const d = await dry(db)
   d.lipsa.forEach(x => console.log('     lipsă: ' + x)); if (d.eroare) console.log('     ' + d.eroare)
   ok(d.ok, `dry-run: ${BLOCURI_DRY.length} blocuri OK, ROLLBACK, nimic rămas`)
@@ -235,8 +255,13 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + paritat
   await db.exec(`BEGIN; SELECT set_config('request.jwt.claim.sub', '${U.EDITOR}', true);
     SELECT public.fn_ctc_config_noua(1, (SELECT id FROM public.ctc_profil_versiuni LIMIT 1), '{"plansa_pvla":"necunoscut","forma_tabel_sudura":"necunoscut","locul_probelor":"necunoscut","cuplari_dupa_proba_finala":"necunoscut","inchidere_dupa_proba_finala":"necunoscut","locul_etalonarilor":"necunoscut","isc_pe_fd":"necunoscut","informare_autoritati":"necunoscut","pachet_proba":"necunoscut","pachet_lansare":"necunoscut","numerotare":{"pvrc":"necunoscut","pvla":"necunoscut","pv_proba":"necunoscut","fd_proba":"necunoscut","pvv":"necunoscut","tabel_sudura":"necunoscut","buletin_vt":"necunoscut","decizie":"necunoscut"},"volume":["conducta"]}'::jsonb, 'tot necunoscut');
     COMMIT;`)
-  const nec = (await db.query(`SELECT setari_necunoscute FROM public.v_ctc_carte_schelet WHERE carte_id = 1`)).rows[0].setari_necunoscute
+  // view-ul dă rânduri doar cu dreptul scheletului (ca EDITOR); fără JWT = niciun rând
+  const necR = await ca(db, 'EDITOR', `SELECT setari_necunoscute FROM public.v_ctc_carte_schelet WHERE carte_id = 1`)
+  const nec = necR.rows?.[0]?.setari_necunoscute
   ok(nec === 18, `o configurație „tot necunoscut” se poate fixa explicit și view-ul numără 18 setări necunoscute (10 + 8 tipuri de document): ${nec}`)
+  const faraJwt = await ca(db, null, `SELECT count(*)::int AS n FROM public.v_ctc_carte_schelet`)
+  const vechi = await ca(db, 'VECHI', `SELECT count(*)::int AS n FROM public.v_ctc_carte_schelet`)
+  ok(!faraJwt.code && faraJwt.rows[0].n === 0 && !vechi.code && vechi.rows[0].n === 0, 'view-ul: 0 rânduri fără JWT și pentru contul doar cu steagul vechi (fără dreptul scheletului)')
   const s0 = await stare(db)
   const v = await revino(db)
   ok(!v.ok && /exista 1 randuri de proiect/.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s0),
@@ -270,16 +295,18 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
     'fn_ctc_numerotare_valida(jsonb)', 'fn_ctc_volume_valide(text[])', 'fn_ctc_segmente_valide(jsonb)', 'fn_ctc_config_setari_valide(jsonb)', 'fn_ctc_unitate_garda()',
     'fn_ctc_pccvi_garda()', 'fn_ctc_refuz_stergere()', 'fn_ctc_config_noua(bigint, bigint, jsonb, text)',
     'fn_ctc_unitate_adauga(bigint, text, text, text, text, text, integer, integer, jsonb, bigint, text)', 'fn_ctc_unitate_retrage(bigint, text)',
-    'fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', 'fn_ctc_pccvi_amprenta(bigint)', 'fn_ctc_pccvi_confirma(bigint, text)']
+    'fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', 'fn_ctc_pccvi_amprenta(bigint)', 'fn_ctc_pccvi_confirma(bigint, text)',
+    'fn_ctc_config_garda()', 'fn_ctc_confirmare_garda()', 'fn_ctc_carti_proiect_inghetat()']
   const op = [...new Set(revizuit.map(x => x.split('\t')[2]))]
   const numeRel = revizuit.filter(x => x.startsWith('relatie\t')).map(x => x.split('\t')[1])
   // manifestul scrie semnătura fără spații după virgule (regprocedure); lista de aici e scrisă ca în migrare
   const numeFn = revizuit.filter(x => x.startsWith('functie\t')).map(x => x.split('\t')[1].replace(/\s+/g, ''))
   ok(op.length === 1 && op[0] === 'creat' && tabele.every(t => numeRel.includes(`relatie public.${t}`)) && numeRel.includes('relatie public.v_ctc_carte_schelet')
     && functii.every(f => numeFn.includes(`functiepublic.${f}`.replace(/\s+/g, ''))) && numeFn.length === functii.length,
-    `lista revizuită: doar „creat”; cele 7 tabele + view-ul + cele 18 funcții, nimic altceva ca funcție (${revizuit.length} rânduri)`)
-  // ctc_carti apare doar prin trigger-ele interne ale FK-urilor noi (rândul tabelului NU e „schimbat”)
-  ok(!revizuit.some(x => /\tschimbat$/.test(x)) && !revizuit.some(x => x === 'relatie\trelatie public.ctc_carti\tschimbat'), 'ctc_carti nu apare ca „schimbat”')
+    `lista revizuită: doar „creat”; cele 7 tabele + view-ul + cele 21 de funcții, nimic altceva ca funcție (${revizuit.length} rânduri)`)
+  // ctc_carti apare prin trigger-ele interne ale FK-urilor noi și prin trigger-ul explicit trg_ctc_carti_proiect_inghetat (toate „creat”); rândul tabelului NU e „schimbat”
+  ok(!revizuit.some(x => /\tschimbat$/.test(x)) && revizuit.includes('trigger\ttrigger public.ctc_carti.trg_ctc_carti_proiect_inghetat\tcreat'),
+    'ctc_carti nu apare ca „schimbat”; trigger-ul proiectului înghețat apare ca „creat”')
   const fManifest = join(TMP, `${NUME}.l15.tsv`)
   writeFileSync(fManifest, manifest)
   const gr = await livreaza(b, MIG, { aprobat: 'f'.repeat(32), manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
@@ -358,6 +385,9 @@ for (const [nume, pregatire, re] of [
   ['alt obiect depinde de o funcție', `CREATE FUNCTION public.zz_foloseste() RETURNS boolean LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_drept(false) $f$;`, /alte obiecte depind de functia fn_ctc_drept/],
   ['alt view peste un tabel nou', `CREATE VIEW public.zz_v AS SELECT id FROM public.ctc_carte_unitati;`, /alte obiecte \(FK \/ view\) depind de tabelele migrarii/],
   ['politica schimbată', `DROP POLICY ctc_carte_unitati_select ON public.ctc_carte_unitati; CREATE POLICY ctc_carte_unitati_select ON public.ctc_carte_unitati FOR SELECT TO authenticated USING (true);`, /tabelul ctc_carte_unitati: RLS \/ proprietar \/ drepturi \/ politica/],
+  ['o versiune de profil adăugată după livrare (seed-ul nu mai e cel livrat)', `INSERT INTO public.ctc_profil_versiuni (profil_id, versiune, stare, sursa) VALUES (1, 2, 'ciorna', 'v2 de lucru');`, /profilul difera de seed-ul livrat/],
+  ['o poziție a profilului modificată după livrare', `UPDATE public.ctc_profil_pozitii SET obligativitate = 'cerut' WHERE cod = 'p2_pvrc_unitate';`, /profilul difera de seed-ul livrat/],
+  ['o poziție a profilului ștearsă după livrare', `DELETE FROM public.ctc_profil_pozitii WHERE cod = 'p1_wps';`, /profilul difera de seed-ul livrat/],
   ['date de proiect (o unitate)', `SELECT set_config('request.jwt.claim.sub', '${U.EDITOR}', false); SELECT public.fn_ctc_config_noua(1, 1, '{"plansa_pvla":"necunoscut","forma_tabel_sudura":"necunoscut","locul_probelor":"necunoscut","cuplari_dupa_proba_finala":"necunoscut","inchidere_dupa_proba_finala":"necunoscut","locul_etalonarilor":"necunoscut","isc_pe_fd":"necunoscut","informare_autoritati":"necunoscut","pachet_proba":"necunoscut","pachet_lansare":"necunoscut","numerotare":{"pvrc":"necunoscut","pvla":"necunoscut","pv_proba":"necunoscut","fd_proba":"necunoscut","pvv":"necunoscut","tabel_sudura":"necunoscut","buletin_vt":"necunoscut","decizie":"necunoscut"},"volume":["conducta"]}'::jsonb, 'x'); SELECT public.fn_ctc_unitate_adauga(1, 'robinet', 'R1', 'r', 'conducta', 'fara_km', NULL, NULL, NULL, NULL, NULL); SELECT set_config('request.jwt.claim.sub', '', false);`,
     /exista 2 randuri de proiect/],
 ]) {
@@ -372,7 +402,6 @@ for (const [nume, pregatire, re] of [
 
 console.log('5. mutanți')
 // postcondițiile scoase: doar dry-run-ul (comportamentul) poate prinde mutantul
-const FARA_POST = t => { const a = t.indexOf('DO $post$'), b = t.indexOf('END $post$;') + 'END $post$;'.length; return t.slice(0, a) + "DO $post$ BEGIN RAISE NOTICE 'postconditii scoase (mutant)'; END $post$;" + t.slice(b) }
 ok(MIG.indexOf('DO $post$') > 0 && MIG.indexOf('END $post$;') > MIG.indexOf('DO $post$'), 'blocul $post$ se găsește')
 const comport = async text => {
   const db = await bazaNoua()
@@ -414,6 +443,21 @@ const MUTANTI = [
   ['M22 identificatorul PCCVI poate fi schimbat', [["  ELSIF NEW.carte_id <> OLD.carte_id OR NEW.identificator <> OLD.identificator OR NEW.sursa <> OLD.sursa\n        OR NEW.creat_de <> OLD.creat_de OR NEW.creat_la <> OLD.creat_la THEN", '  ELSIF NEW.carte_id <> OLD.carte_id THEN']]],
   ['M23 tipul PCCVI din afara listei acceptat (CHECK-ul rândului scos)', [["  tip_cerinta        text NOT NULL CHECK (tip_cerinta = ANY (public.fn_ctc_pccvi_tipuri())),", '  tip_cerinta        text NOT NULL,']]],
   ['M24 ordinea unităților nu crește', [["  SELECT coalesce(max(u.ordine), 0) + 10 INTO v_ordine FROM public.ctc_carte_unitati u WHERE u.carte_id = p_carte;", '  v_ordine := 10;']]],
+  // Jakarinos r1
+  ['M25 segmentele cu alte chei trec (NULL-urile nu refuză)', [["       OR (SELECT string_agg(k, ',' ORDER BY k COLLATE \"C\") FROM jsonb_object_keys(e) k) IS DISTINCT FROM 'de_la_m,pana_la_m'\n       OR jsonb_typeof(e -> 'de_la_m') IS DISTINCT FROM 'number' OR jsonb_typeof(e -> 'pana_la_m') IS DISTINCT FROM 'number'\n       OR NOT ((e ->> 'de_la_m') ~ '^[0-9]{1,9}$') OR NOT ((e ->> 'pana_la_m') ~ '^[0-9]{1,9}$') THEN",
+    "       OR (SELECT count(*) FROM jsonb_object_keys(e)) <> 2\n       OR jsonb_typeof(e -> 'de_la_m') <> 'number' OR jsonb_typeof(e -> 'pana_la_m') <> 'number'\n       OR (e ->> 'de_la_m') !~ '^[0-9]{1,9}$' OR (e ->> 'pana_la_m') !~ '^[0-9]{1,9}$' THEN"],
+    ["    IF v_de IS NULL OR v_pana IS NULL OR v_de >= v_pana OR v_de < v_prev THEN RETURN false; END IF;", "    IF v_de >= v_pana OR v_de < v_prev THEN RETURN false; END IF;"]]],
+  ['M26 amprenta PCCVI concatenată cu separator (ambiguă)', [["  SELECT md5(jsonb_agg(jsonb_build_array(r.identificator, r.tip_cerinta, r.descriere, r.faza_determinanta, r.piesa_ceruta, r.stare)\n                       ORDER BY r.identificator COLLATE \"C\", r.id)::text)",
+    "  SELECT md5(string_agg(r.identificator || '|' || r.tip_cerinta || '|' || r.descriere || '|' || r.faza_determinanta::text || '|' || coalesce(r.piesa_ceruta, '') || '|' || r.stare, chr(10) ORDER BY r.identificator COLLATE \"C\", r.id))"]]],
+  ['M27 configurația poate scoate un volum cu unități active', [["  IF EXISTS (SELECT 1 FROM public.ctc_carte_unitati u WHERE u.carte_id = p_carte AND u.stare = 'activa' AND NOT (u.volum = ANY (v_volume))) THEN", '  IF false THEN']]],
+  ['M28 proiectul cărții nu e înghețat (fără trigger-ul pe ctc_carti)', [['CREATE TRIGGER trg_ctc_carti_proiect_inghetat BEFORE UPDATE OF proiect_id ON public.ctc_carti FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_carti_proiect_inghetat();\n', '']]],
+  ['M29 garda configurațiilor acceptă scrierea fără cont logat', [["  IF auth.uid() IS NULL THEN\n    RAISE EXCEPTION 'ctc: configurațiile cărții se scriu doar de un cont logat' USING ERRCODE = '42501';\n  END IF;\n  IF TG_OP = 'INSERT' THEN\n    NEW.creat_de := auth.uid(); NEW.creat_la := now();\n    IF NEW.stare <> 'activa'", "  IF TG_OP = 'INSERT' THEN\n    NEW.creat_de := coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000'); NEW.creat_la := now();\n    IF NEW.stare <> 'activa'"]]],
+  // (garda fără comparația imaginii ȘI fără stampila inlocuita_la: altfel CHECK-ul inlocuita_ck ar prinde singur schimbarea — mutant echivalent)
+  ['M30 garda configurațiilor lasă motivul să se schimbe', [["  IF to_jsonb(NEW) - 'stare' - 'inlocuita_la' IS DISTINCT FROM to_jsonb(OLD) - 'stare' - 'inlocuita_la'\n     OR NOT (OLD.stare = 'activa' AND NEW.stare = 'inlocuita') THEN", "  IF NEW.carte_id <> OLD.carte_id THEN"],
+    ["  NEW.inlocuita_la := now();\n  RETURN NEW;\nEND $f$;\nREVOKE ALL ON FUNCTION public.fn_ctc_config_garda()", "  RETURN NEW;\nEND $f$;\nREVOKE ALL ON FUNCTION public.fn_ctc_config_garda()"]]],
+  ['M31 garda confirmărilor acceptă scrierea fără cont logat', [["  IF auth.uid() IS NULL THEN\n    RAISE EXCEPTION 'ctc: confirmarea PCCVI se scrie doar de un cont logat' USING ERRCODE = '42501';\n  END IF;\n  IF TG_OP = 'UPDATE' AND NEW.carte_id <> OLD.carte_id THEN", "  IF TG_OP = 'UPDATE' AND NEW.carte_id <> OLD.carte_id THEN"],
+    ['  NEW.confirmat_de := auth.uid(); NEW.confirmat_la := now();\n  RETURN NEW;', "  NEW.confirmat_de := coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000'); NEW.confirmat_la := now();\n  RETURN NEW;"]]],
+  ['M32 view-ul dă rânduri și fără dreptul scheletului', [["\n WHERE public.fn_ctc_drept(false);", ';']]],
 ]
 for (const [nume, inl] of MUTANTI) {
   let ab
@@ -432,6 +476,9 @@ for (const [nume, inl, re] of [
   ['S8 garda unităților cu EXECUTE pentru authenticated', [['COMMENT ON FUNCTION public.fn_ctc_unitate_garda()', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_unitate_garda() TO authenticated;\nCOMMENT ON FUNCTION public.fn_ctc_unitate_garda()']], /postconditie: functia public\.fn_ctc_unitate_garda/],
   ['S9 o funcție nouă cheamă altceva (predicatul 20261222b)', [["  SELECT p_carte IS NOT NULL AND public.fn_ctc_drept(p_scriere)\n", "  SELECT p_carte IS NOT NULL AND public.fn_ctc_drept(p_scriere) AND public.fn_ctc_autorizatii_drept() IS NOT NULL\n"]], /cheama in afara auth\.uid\(\) si a functiilor proprii: (public\.)?fn_ctc_autorizatii_drept\(\)/],
   ['S10 indexul unic al codului fără filtrul „activa”', [['CREATE UNIQUE INDEX ctc_carte_unitati_cod_uq ON public.ctc_carte_unitati (carte_id, cod) WHERE stare = \'activa\';', 'CREATE UNIQUE INDEX ctc_carte_unitati_cod_uq ON public.ctc_carte_unitati (carte_id, cod);']], /postconditie: indexurile unice partiale/],
+  ['S11 fără trigger-ul proiectului înghețat pe ctc_carti', MUTANTI.find(m => m[0].startsWith('M28'))[1], /postconditie: triggerele ctc_carti/],
+  ['S12 trigger-ul proiectului înghețat pe toate coloanele (nu doar proiect_id)', [['CREATE TRIGGER trg_ctc_carti_proiect_inghetat BEFORE UPDATE OF proiect_id ON public.ctc_carti', 'CREATE TRIGGER trg_ctc_carti_proiect_inghetat BEFORE UPDATE ON public.ctc_carti']], /postconditie: trigger-ul ctc_carti\.trg_ctc_carti_proiect_inghetat/],
+  ['S13 seed-ul cu o poziție modificată', [["('p1_wps',                      330, 'conducta', 'I', 'WPS — specificațiile procedurilor de sudare',                                 NULL, 'proiect',  'atasat',  'optional',", "('p1_wps',                      330, 'conducta', 'I', 'WPS — specificațiile procedurilor de sudare',                                 NULL, 'proiect',  'atasat',  'cerut',"]], /seed-ul profilului transgaz v1 nu are amprenta livrata/],
 ]) {
   const db = await bazaNoua()
   const s = await stare(db)
@@ -453,6 +500,7 @@ const SCEN = {
   revCorp: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_amprenta(p_carte bigint) RETURNS text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $f$ SELECT 'x'::text $f$;`); return revino(db, t) },
   revTrigger: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_carte_unitati DISABLE TRIGGER trg_ctc_unitate_garda'); return revino(db, t) },
   revDep: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_foloseste() RETURNS boolean LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_drept(false) $f$;`); return revino(db, t) },
+  revProfilV2: async (db, t) => { await livreaza(db, MIG); await db.exec(`INSERT INTO public.ctc_profil_versiuni (profil_id, versiune, stare, sursa) VALUES (1, 2, 'ciorna', 'v2')`); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270121a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
@@ -462,6 +510,7 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R2 revenire: fără corp_md5', 'rev', [['     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);', "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);"]], 'revCorp'],
   ['R3 revenire: fără starea trigger-ului', 'rev', [["                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270121a revenire: trigger-ul", "                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270121a revenire: trigger-ul"]], 'revTrigger'],
   ['R4 revenire: fără verificarea dependențelor textuale', 'rev', [["                     AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN", '                     AND false) THEN']], 'revDep'],
+  ['R5 revenire: fără refuzul pe seed-ul schimbat (o versiune de profil în plus s-ar pierde)', 'rev', [["  IF (SELECT count(*) FROM public.ctc_profiluri) <> 1 OR (SELECT count(*) FROM public.ctc_profil_versiuni) <> 1 OR (SELECT count(*) FROM public.ctc_profil_pozitii) <> 60\n     OR (SELECT md5(", "  IF false AND (SELECT md5("]], 'revProfilV2'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

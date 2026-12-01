@@ -78,6 +78,12 @@ prin `carte_id`.
 * Tipurile cu km (tronson, etapă de montaj, subtraversare, porțiune probată) nu pot fi `fara_km` (CHECK).
 * **Identitatea e înghețată** (gardă BEFORE UPDATE): altă localizare = altă unitate; cea greșită se **retrage** cu motiv (istoric), nu se șterge
   (DELETE / TRUNCATE refuzate). Codul e unic doar între unitățile active (index unic parțial, L16), deci după retragere codul se poate refolosi.
+* **Proiectul cărții e înghețat cât cartea are schelet** (trigger `trg_ctc_carti_proiect_inghetat` pe `ctc_carti`, BEFORE UPDATE OF proiect_id, SECURITY
+  DEFINER): altfel un UPDATE direct al conturilor CTC pe `ctc_carti.proiect_id` (politicile 20260930h) ar lăsa unitățile legate de tronsoanele altui proiect
+  (Jakarinos r1 P1). E singura schimbare pe un tabel existent. Consecință: un proiect cu o carte cu schelet nu se mai poate șterge (FK-ul `ON DELETE SET
+  NULL` al cărții ar schimba proiectul → refuz).
+* **Volumele cu unități active nu se pot scoate** din configurație (`fn_ctc_config_noua` refuză 23514 cât o unitate activă e într-un volum care dispare);
+  unitatea se retrage întâi (Jakarinos r1 P2).
 * **Fără FK la `executie_tronsoane`**: un FK ar pune trigger-e interne pe `executie_tronsoane`, obiect amprentat de porțile Izometrie
   (`docs/izometrie/PORTI_REGULA.md`: „orice trigger de pe executie_tronsoane”); S0 nu atinge Izometria. Existența și proiectul tronsonului le
   verifică garda la inserare; un tronson șters ulterior (Izometria refuză ștergerea tronsoanelor cu date) ar lăsa `tronson_id` orfan, pe care
@@ -92,7 +98,8 @@ prin `carte_id`.
   etalonare_aparat, documentatie_as_built, alta), `descriere`, `faza_determinanta`, `piesa_ceruta`, `sursa` (pt / manual), `stare` (extras /
   confirmat / respins). În S0a rândurile se introduc **manual** (`sursa = 'manual'`); extragerea automată din PT e felie separată (vezi §4).
 * **Confirmarea listei** (`fn_ctc_pccvi_confirma`): cere cel puțin un rând și niciun rând `extras`; scrie amprenta md5 a rândurilor
-  (`fn_ctc_pccvi_amprenta`, o singură definiție, INVOKER: sub RLS). View-ul dă starea: `lipsa` (fără rânduri) / `neconfirmat` / `schimbat`
+  (`fn_ctc_pccvi_amprenta`, o singură definiție, INVOKER: sub RLS; **serializare structurată jsonb**, un tablou pe rând cu NULL păstrat — o concatenare
+  cu separator ar fi ambiguă când textul conține separatorul, Jakarinos r1 P1). View-ul dă starea: `lipsa` (fără rânduri) / `neconfirmat` / `schimbat`
   (rândurile s-au schimbat după confirmare) / `confirmat`. Doar `confirmat` înseamnă „PCCVI confirmat” pentru §5.18; restul = cerințe
   „necunoscute”.
 * Rândurile nu se șterg (se resping); identificatorul și sursa sunt înghețate.
@@ -108,8 +115,11 @@ prin `carte_id`.
 * Clienții (`authenticated`) au DOAR SELECT (prin politici cu dreptul); `anon` / `service_role` nimic. Toate scrierile trec prin RPC-uri
   SECURITY DEFINER (proprietar postgres, `search_path = public, pg_temp`, EXECUTE doar authenticated): `fn_ctc_config_noua`,
   `fn_ctc_unitate_adauga`, `fn_ctc_unitate_retrage`, `fn_ctc_pccvi_rand_salveaza`, `fn_ctc_pccvi_confirma`. Proveniența (`creat_de`,
-  `actualizat_de`, `retrasa_de`, `confirmat_de`) o scriu gărzile BEFORE din `auth.uid()`; fără cont logat scrierea e refuzată chiar și
-  pentru proprietar (sesiune administrativă fără JWT).
+  `actualizat_de`, `retrasa_de`, `confirmat_de`) o scriu gărzile BEFORE din `auth.uid()` pe **toate cele patru tabele de date** (unități, rânduri PCCVI,
+  configurații — imuabile în afara trecerii activa → inlocuita —, confirmări); fără cont logat scrierea e refuzată chiar și pentru proprietar (sesiune
+  administrativă fără JWT).
+* View-ul `v_ctc_carte_schelet` dă rânduri **doar conturilor cu dreptul scheletului** (`WHERE fn_ctc_drept(false)`): un cont doar cu steagul vechi ar
+  vedea cartea fără configurație și cu „PCCVI lipsă” (RLS i-ar ascunde rândurile) — ecranul îi spune „fără drept”, nu minte.
 * Lock-uri (L01 / L06), în fiecare RPC: rândul cărții (`ctc_carti FOR UPDATE`) → copiii cărții `ORDER BY id`. Nimic pe alte tabele.
 * Ștergerea unei cărți (owner, 20260930h) e refuzată prin FK cât timp are configurații / unități / PCCVI: cartea se închide (`status`), nu
   dispare cu istoricul.
@@ -156,7 +166,8 @@ Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 ## 4. Decizii luate aici și întrebări deschise pentru owner
 
 **Decizii (în limita spec-ului):**
-1. Felia S0 e împărțită S0a / S0b (§0). S0a nu atinge niciun tabel existent și nici Izometria.
+1. Felia S0 e împărțită S0a / S0b (§0). S0a nu atinge Izometria; pe tabelele existente adaugă DOAR trigger-ul `trg_ctc_carti_proiect_inghetat` pe `ctc_carti`
+   (plus trigger-ele interne ale FK-urilor noi).
 2. Fără FK la `executie_tronsoane` (porțile Izometrie); legătura e verificată de gardă pe proiect.
 3. Dreptul scheletului = modulul `ctc` (editor / admin la scriere), nu steagul `can_access_ctc`; refuz generic 42501.
 4. Cuplările de după proba finală = unități cu `pozitie_in_carte = 'bloc_final_cuplare'`; piesele de închidere = faze PVLA (S4).
@@ -182,8 +193,13 @@ Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
   (`supabase/tests/20270121a_ctc_carte_schelet_dryrun.sql`, 4 blocuri) + paritatea dreptului pe 8 conturi; manifestul L15 = lista revizuită
   `supabase/tests/20270121a_ctc_carte_schelet.l15.obiecte.tsv`; refuzurile migrării și ale revenirii; apply → revenire → re-apply; mutanți
   comportamentali (prinși de dry-run), structurali (prinși de postcondiții), pe gărzi (același scenariu, alt rezultat).
+* `supabase/tests/20270121a_ctc_carte_schelet_concurenta.sh` (două sesiuni psql reale, barieră `pg_blocking_pids`, cluster dispensabil): două configurații
+  simultane (v2, o singură activă), configurație identică (23505), cod de unitate dublu (23505), confirmare după editare (amprenta cuprinde editarea → `confirmat`),
+  editare după confirmare (`schimbat`), mutarea proiectului cărții cu unitate comisă (23514 prin trigger-ul de pe `ctc_carti`).
+* Revenirea refuză și când profilul nu mai e seed-ul livrat (amprentă structurată a profilului + versiunilor + pozițiilor, aceeași constantă în postcondiția
+  migrării): o versiune / poziție adăugată sau modificată ulterior nu se pierde în tăcute (Jakarinos r1 P1).
 * Pe clonă (coordonatorul): `C:\Users\Gazpet-Ai\claude-tasks\s0_clona\` după tiparul `s1_clona` (citire → manifest → aplicare → dry-run →
-  revenire → istoric → reaplicare).
-* Limite declarate: PGlite = o conexiune, superuser; concurența reală (două sesiuni pe aceeași carte: două configurații noi, două unități cu
-  același cod, confirmare PCCVI vs. editare de rând) se probează pe clonă cu `psql` în două sesiuni; RPC-urile iau lock pe rândul cărții, deci
-  cererile se serializează pe carte.
+  revenire → istoric → reaplicare; concurența din WSL pe clusterul dispensabil).
+* Limite declarate: PGlite = o conexiune, superuser; concurența reală se probează cu scriptul de mai sus pe clusterul dispensabil; RPC-urile iau lock pe
+  rândul cărții, deci cererile se serializează pe carte; postcondiția „funcțiile noi cheamă doar auth.uid() și funcții proprii” e un diagnostic textual
+  (regex pe apeluri), nu garanția L15 — aceea e amprenta globală a runnerului.

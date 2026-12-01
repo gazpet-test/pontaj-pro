@@ -3,21 +3,24 @@
 -- Conturi si proiecte SINTETICE (fara date reale): u_ed = modulul ctc editor, u_vw = modulul ctc viewer, u_ni = niciun modul, u_cx = modulul 'ctcx'
 --   (nu e ctc). Fiecare pas ruleaza ca rolul authenticated cu JWT-ul contului (ambele surse: request.jwt.claim.sub si request.jwt.claims),
 --   verificat la fiecare pas: auth.uid(), current_user, rol fara BYPASSRLS. Cartile DRY se creeaza ca postgres (fixtura), pe proiecte DRY.
---   t_drept    viewer / editor vad profilul (60 pozitii transgaz v1), u_ni / u_cx vad 0 randuri si primesc 42501 la RPC; anon = 42501 la SELECT;
---              paritatea fn_ctc_drept(false) = fn_ctc_autorizatii_drept() (20261222b) pe toate conturile;
---   t_config   v1 din setari valide; identica = 23505; v2 cu schimbare -> v1 inlocuita; valoare / cheie lipsa / cheie in plus / numerotare
---              incompleta / volume fara conducta / versiune de profil inexistenta / motiv gol = 22023; viewer = 42501; carte inexistenta = 42501;
---   t_unitati  fara configuratie = 23514; tronson cu interval ok; acelasi cod activ = 23505; tronson fara_km = 23514; robinet fara_km ok; segmente
---              valide ok / suprapuse = 23514; tronson_id al altui proiect = 23514; tronson_id bun ok; volum in afara configuratiei = 23514;
---              retragere -> retrasa (retrasa_de / retrasa_la puse de server), a doua retragere = 23514, acelasi cod din nou ok; DELETE / UPDATE
---              de identitate (chiar ca postgres) = 23514; viewer = 42501; v_ctc_carte_schelet.unitati_active;
---   t_pccvi    randuri salvate (extras / confirmat); confirmarea cu randuri extrase = 23514; dupa confirmare stare 'confirmat'; schimbarea unui
---              rand -> 'schimbat'; reconfirmare -> 'confirmat'; carte fara randuri = 'lipsa'; u_ni nu vede randurile; DELETE = 23514.
+--   t_drept    viewer / editor vad profilul (60 pozitii transgaz v1), u_ni / u_cx / u_fl (doar steagul vechi) vad 0 randuri si 0 in view si primesc 42501
+--              la RPC; u_fl vede totusi cartea in ctc_carti; anon = 42501 la SELECT; paritatea fn_ctc_drept(false) = fn_ctc_autorizatii_drept() (20261222b);
+--   t_config   v1 din setari valide; identica = 23505; v2 cu schimbare -> v1 inlocuita; view-ul da exact 1 rand; valoare / cheie lipsa / cheie in plus /
+--              numerotare incompleta / volume fara conducta / versiune de profil inexistenta / motiv gol = 22023; viewer = 42501; carte inexistenta = 42501;
+--              DELETE = 23514; scriere fara cont logat = 42501; configuratia imuabila (motiv, reactivare) = 23514; proiectul cartii cu schelet inghetat
+--              (UPDATE direct = 23514), cartea fara schelet se muta;
+--   t_unitati  fara configuratie = 23514; tronson cu interval ok; configuratia care scoate un volum cu unitati active = 23514; acelasi cod activ = 23505;
+--              tronson fara_km = 23514; robinet fara_km ok; segmente valide ok / suprapuse / chei straine / chei lipsa / text / negative / obiect = 23514;
+--              tronson_id al altui proiect = 23514; tronson_id bun ok; volum in afara configuratiei = 23514; retragere -> retrasa (retrasa_de / retrasa_la
+--              puse de server), a doua retragere = 23514, acelasi cod din nou ok; DELETE / UPDATE de identitate (chiar ca postgres) = 23514; viewer = 42501;
+--   t_pccvi    randuri salvate (extras / confirmat); confirmarea cu randuri extrase = 23514; dupa confirmare stare 'confirmat'; schimbarea unui rand ->
+--              'schimbat'; reconfirmare -> 'confirmat'; separatorul mutat intre campuri / piesa scoasa = 'schimbat' (amprenta structurata); carte fara
+--              randuri = 'lipsa'; u_ni nu vede randurile; DELETE = 23514; confirmarea fara cont logat = 42501, mutata pe alta carte = 23514.
 -- FIXTURI: pe clona, daca profiles / user_module_access / executie_proiecte / executie_tronsoane / ctc_carti cer alte coloane NOT NULL, se completeaza doar aici.
 BEGIN;
 SET LOCAL search_path = public, pg_temp;
 DO $fix$
-DECLARE u uuid; m text; n text; v_p1 bigint; v_p2 bigint; v_t1 bigint; v_t2 bigint; v_t3 bigint; v_c1 bigint; v_c2 bigint;
+DECLARE u uuid; m text; n text; v_p1 bigint; v_p2 bigint; v_p3 bigint; v_t1 bigint; v_t2 bigint; v_t3 bigint; v_c1 bigint; v_c2 bigint;
 BEGIN
   IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270121a PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
   IF nullif(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL OR nullif(current_setting('request.jwt.claims', true), '') IS NOT NULL THEN
@@ -26,8 +29,10 @@ BEGIN
   IF to_regprocedure('public.fn_ctc_config_noua(bigint, bigint, jsonb, text)') IS NULL OR to_regclass('public.ctc_profil_pozitii') IS NULL THEN
     RAISE EXCEPTION 't_drept FAIL: migrarea 20270121a nu e aplicata (RPC-urile / tabelele lipsesc)';
   END IF;
+  -- u_fl = DOAR steagul vechi can_access_ctc (fara modul): vede cartile din 20260930h, dar nu scheletul (declarat in migrare)
   FOR u, m, n IN SELECT * FROM (VALUES ('f0000000-0000-4000-8000-0000000121a1'::uuid, 'ctc', 'editor'), ('f0000000-0000-4000-8000-0000000121a2'::uuid, 'ctc', 'viewer'),
-                                       ('f0000000-0000-4000-8000-0000000121a3'::uuid, NULL, NULL), ('f0000000-0000-4000-8000-0000000121a4'::uuid, 'ctcx', 'admin')) v LOOP
+                                       ('f0000000-0000-4000-8000-0000000121a3'::uuid, NULL, NULL), ('f0000000-0000-4000-8000-0000000121a4'::uuid, 'ctcx', 'admin'),
+                                       ('f0000000-0000-4000-8000-0000000121a5'::uuid, NULL, NULL)) v LOOP
     IF to_regclass('auth.users') IS NOT NULL THEN
       EXECUTE 'INSERT INTO auth.users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING' USING u;
     END IF;
@@ -37,7 +42,7 @@ BEGIN
       CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'role' AND NOT attisdropped) THEN ', role' ELSE '' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'can_access_ctc' AND NOT attisdropped) THEN ', can_access_ctc' ELSE '' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'role' AND NOT attisdropped) THEN ', ''teren''' ELSE '' END,
-      CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'can_access_ctc' AND NOT attisdropped) THEN CASE WHEN m = 'ctc' THEN ', true' ELSE ', false' END ELSE '' END)
+      CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.profiles'::regclass AND attname = 'can_access_ctc' AND NOT attisdropped) THEN CASE WHEN m = 'ctc' OR u = 'f0000000-0000-4000-8000-0000000121a5'::uuid THEN ', true' ELSE ', false' END ELSE '' END)
       USING u;
     IF m IS NOT NULL THEN
       INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES (u, m, n);
@@ -45,19 +50,20 @@ BEGIN
   END LOOP;
   INSERT INTO public.executie_proiecte (nume) VALUES ('DRY S0 PROIECT UNU') RETURNING id INTO v_p1;
   INSERT INTO public.executie_proiecte (nume) VALUES ('DRY S0 PROIECT DOI') RETURNING id INTO v_p2;
+  INSERT INTO public.executie_proiecte (nume) VALUES ('DRY S0 PROIECT TREI (fara carte)') RETURNING id INTO v_p3;
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v_p1, 'DRY-T1') RETURNING id INTO v_t1;
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v_p1, 'DRY-T2') RETURNING id INTO v_t2;
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v_p2, 'DRY-T9') RETURNING id INTO v_t3;
   INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (v_p1, 'DRY S0 carte unu') RETURNING id INTO v_c1;
   INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (v_p2, 'DRY S0 carte doi') RETURNING id INTO v_c2;
-  PERFORM set_config('dry.p1', v_p1::text, true); PERFORM set_config('dry.p2', v_p2::text, true);
+  PERFORM set_config('dry.p1', v_p1::text, true); PERFORM set_config('dry.p2', v_p2::text, true); PERFORM set_config('dry.p3', v_p3::text, true);
   PERFORM set_config('dry.t1', v_t1::text, true); PERFORM set_config('dry.t2', v_t2::text, true); PERFORM set_config('dry.t9', v_t3::text, true);
   PERFORM set_config('dry.c1', v_c1::text, true); PERFORM set_config('dry.c2', v_c2::text, true);
 END $fix$;
 CREATE FUNCTION pg_temp.rd_v(k text) RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT current_setting('dry.' || k)::bigint $f$;
 CREATE FUNCTION pg_temp.rd_u(k text) RETURNS uuid LANGUAGE sql IMMUTABLE AS $f$
   SELECT CASE k WHEN 'ed' THEN 'f0000000-0000-4000-8000-0000000121a1' WHEN 'vw' THEN 'f0000000-0000-4000-8000-0000000121a2'
-                WHEN 'cx' THEN 'f0000000-0000-4000-8000-0000000121a4' ELSE 'f0000000-0000-4000-8000-0000000121a3' END::uuid $f$;
+                WHEN 'cx' THEN 'f0000000-0000-4000-8000-0000000121a4' WHEN 'fl' THEN 'f0000000-0000-4000-8000-0000000121a5' ELSE 'f0000000-0000-4000-8000-0000000121a3' END::uuid $f$;
 -- devine contul k (rolul authenticated, ambele surse JWT), verificat; înapoi la postgres cu rd_postgres()
 CREATE FUNCTION pg_temp.rd_ca(k text) RETURNS void LANGUAGE plpgsql AS $f$
 BEGIN
@@ -120,15 +126,23 @@ BEGIN
     IF v_n <> 0 THEN RAISE EXCEPTION 't_drept FAIL: pozitii conditionate fara conditie'; END IF;
     PERFORM pg_temp.rd_postgres();
   END LOOP;
-  FOREACH k IN ARRAY ARRAY['ni', 'cx'] LOOP
+  FOREACH k IN ARRAY ARRAY['ni', 'cx', 'fl'] LOOP
     PERFORM pg_temp.rd_ca(k);
     SELECT count(*) INTO v_n FROM public.ctc_profil_pozitii;
-    IF v_n <> 0 THEN RAISE EXCEPTION 't_drept FAIL: % (fara ctc) vede % pozitii', k, v_n; END IF;
+    IF v_n <> 0 THEN RAISE EXCEPTION 't_drept FAIL: % (fara modulul ctc) vede % pozitii', k, v_n; END IF;
+    -- view-ul nu da niciun rand fara dreptul scheletului (nici contul doar cu steagul vechi, care vede cartea in ctc_carti)
+    SELECT count(*) INTO v_n FROM public.v_ctc_carte_schelet s;
+    IF v_n <> 0 THEN RAISE EXCEPTION 't_drept FAIL: % (fara modulul ctc) vede % randuri in view', k, v_n; END IF;
     PERFORM pg_temp.rd_postgres();
     IF NOT pg_temp.rd_refuza(k, 'SELECT public.fn_ctc_config_noua(pg_temp.rd_v(''c1''), pg_temp.rd_profil_v1(), pg_temp.rd_setari(), ''dry'')', '42501') THEN
-      RAISE EXCEPTION 't_drept FAIL: % (fara ctc) a trecut de RPC', k;
+      RAISE EXCEPTION 't_drept FAIL: % (fara modulul ctc) a trecut de RPC', k;
     END IF;
   END LOOP;
+  -- contul doar cu steagul vechi vede cartea (politicile 20260930h), dar nu scheletul ei: ecranul ii spune „fara drept”, nu „fara configuratie”
+  PERFORM pg_temp.rd_ca('fl');
+  SELECT count(*) INTO v_n FROM public.ctc_carti c WHERE c.id = pg_temp.rd_v('c1');
+  IF v_n <> 1 THEN RAISE EXCEPTION 't_drept FAIL: contul doar cu steagul vechi nu vede cartea (astepta 1, are %)', v_n; END IF;
+  PERFORM pg_temp.rd_postgres();
   -- anon: niciun drept pe tabelele noi
   PERFORM set_config('request.jwt.claim.sub', '', true);
   EXECUTE 'SET LOCAL ROLE anon';
@@ -214,8 +228,22 @@ BEGIN
   SELECT count(*) INTO v_n FROM public.ctc_carte_configuratii k;
   IF v_n <> 0 THEN RAISE EXCEPTION 't_config FAIL: u_ni vede % configuratii', v_n; END IF;
   PERFORM pg_temp.rd_postgres();
-  -- DELETE refuzat chiar ca postgres (istoricul ramane)
+  -- DELETE refuzat chiar ca postgres (istoricul ramane); configuratia e imuabila (garda), scrierea fara cont logat e refuzata
   IF NOT pg_temp.rd_refuza(NULL, 'DELETE FROM public.ctc_carte_configuratii WHERE carte_id = pg_temp.rd_v(''c1'') AND versiune = 1', '23514') THEN RAISE EXCEPTION 't_config FAIL: DELETE acceptat'; END IF;
+  IF NOT pg_temp.rd_refuza(NULL, 'UPDATE public.ctc_carte_configuratii SET motiv = ''x'' WHERE carte_id = pg_temp.rd_v(''c1'') AND versiune = 2', '42501') THEN RAISE EXCEPTION 't_config FAIL: scriere fara cont logat acceptata'; END IF;
+  PERFORM set_config('request.jwt.claim.sub', pg_temp.rd_u('ed')::text, true);
+  IF NOT pg_temp.rd_refuza(NULL, 'UPDATE public.ctc_carte_configuratii SET motiv = ''x'' WHERE carte_id = pg_temp.rd_v(''c1'') AND versiune = 2', '23514') THEN RAISE EXCEPTION 't_config FAIL: configuratia s-a modificat'; END IF;
+  IF NOT pg_temp.rd_refuza(NULL, 'UPDATE public.ctc_carte_configuratii SET stare = ''activa'', inlocuita_la = NULL WHERE carte_id = pg_temp.rd_v(''c1'') AND versiune = 1', '23514') THEN RAISE EXCEPTION 't_config FAIL: versiunea inlocuita reactivata'; END IF;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  -- proiectul cartii e inghetat cat are schelet (c1 are configuratie): un UPDATE direct al contului CTC (politicile 20260930h) e refuzat; c2 (fara schelet)
+  -- se poate muta pe p3 (proiect fara carte; UNIQUE(proiect_id) din 20260930h) si inapoi
+  IF NOT pg_temp.rd_refuza('ed', 'UPDATE public.ctc_carti SET proiect_id = pg_temp.rd_v(''p3'') WHERE id = pg_temp.rd_v(''c1'')', '23514') THEN RAISE EXCEPTION 't_config FAIL: proiectul cartii cu schelet s-a schimbat'; END IF;
+  PERFORM pg_temp.rd_ca('ed');
+  UPDATE public.ctc_carti SET proiect_id = pg_temp.rd_v('p3') WHERE id = pg_temp.rd_v('c2');
+  IF NOT FOUND THEN RAISE EXCEPTION 't_config FAIL: cartea fara schelet nu s-a putut muta'; END IF;
+  UPDATE public.ctc_carti SET proiect_id = pg_temp.rd_v('p2') WHERE id = pg_temp.rd_v('c2');
+  PERFORM pg_temp.rd_postgres();
+  IF (SELECT proiect_id FROM public.ctc_carti WHERE id = pg_temp.rd_v('c1')) IS DISTINCT FROM pg_temp.rd_v('p1') THEN RAISE EXCEPTION 't_config FAIL: proiectul c1 schimbat'; END IF;
   RAISE NOTICE 'DRY 20270121a t_config OK';
 END $t$;
 
@@ -235,6 +263,12 @@ BEGIN
           '[{"de_la_m": 0, "pana_la_m": 500}, {"de_la_m": 500, "pana_la_m": 900}]'::jsonb, NULL, 'bloc_final_cuplare');
   IF u2.ordine <> 20 OR u3.ordine <> 30 OR u3.pozitie_in_carte <> 'bloc_final_cuplare' THEN RAISE EXCEPTION 't_unitati FAIL: ordinea / pozitia (% / %)', u2.ordine, u3.ordine; END IF;
   PERFORM pg_temp.rd_postgres();
+  -- volumul constructii are o unitate activa (FO): o configuratie fara el e refuzata (23514), nimic scris
+  IF NOT pg_temp.rd_refuza('ed', 'SELECT public.fn_ctc_config_noua(pg_temp.rd_v(''c1''), pg_temp.rd_profil_v1(), pg_temp.rd_setari(''{"locul_probelor": "grupate"}''::jsonb), ''scot constructii'')', '23514') THEN
+    RAISE EXCEPTION 't_unitati FAIL: configuratia a scos un volum cu unitati active';
+  END IF;
+  SELECT count(*) INTO v_n FROM public.ctc_carte_configuratii k WHERE k.carte_id = pg_temp.rd_v('c1');
+  IF v_n <> 2 THEN RAISE EXCEPTION 't_unitati FAIL: % versiuni de configuratie dupa refuz (astepta 2)', v_n; END IF;
   FOR r IN SELECT * FROM (VALUES
       ('acelasi cod activ', $$'tronson', 'T1', 'din nou', 'conducta', 'interval_km', 0, 100, NULL, NULL, NULL$$, '23505'),
       ('tronson fara km', $$'tronson', 'T2', 'x', 'conducta', 'fara_km', NULL, NULL, NULL, NULL, NULL$$, '23514'),
@@ -243,6 +277,11 @@ BEGIN
       ('segmente suprapuse', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '[{"de_la_m": 0, "pana_la_m": 500}, {"de_la_m": 400, "pana_la_m": 900}]'::jsonb, NULL, NULL$$, '23514'),
       ('segment cu capete egale', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '[{"de_la_m": 5, "pana_la_m": 5}]'::jsonb, NULL, NULL$$, '23514'),
       ('segment cu cheie straina', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '[{"de_la_m": 0, "pana_la_m": 5, "x": 1}]'::jsonb, NULL, NULL$$, '23514'),
+      ('segment cu alte chei (fara km): NULL-urile nu trec (Jakarinos r1)', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '[{"x": 0, "y": 1}]'::jsonb, NULL, NULL$$, '23514'),
+      ('segment cu o singura cheie', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '[{"de_la_m": 0}]'::jsonb, NULL, NULL$$, '23514'),
+      ('segment cu km ca text', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '[{"de_la_m": "0", "pana_la_m": "5"}]'::jsonb, NULL, NULL$$, '23514'),
+      ('segment cu km negativ', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '[{"de_la_m": -5, "pana_la_m": 5}]'::jsonb, NULL, NULL$$, '23514'),
+      ('segmente = obiect, nu lista', $$'obiect', 'FO2', 'x', 'conducta', 'segmente_km', NULL, NULL, '{"de_la_m": 0, "pana_la_m": 5}'::jsonb, NULL, NULL$$, '23514'),
       ('tronsonul altui proiect', $$'tronson', 'T2', 'x', 'conducta', 'interval_km', 0, 100, NULL, pg_temp.rd_v('t9'), NULL$$, '23514'),
       ('tronson inexistent', $$'tronson', 'T2', 'x', 'conducta', 'interval_km', 0, 100, NULL, 999999, NULL$$, '23514'),
       ('volum in afara configuratiei', $$'obiect', 'EL', 'x', 'electrice', 'fara_km', NULL, NULL, NULL, NULL, NULL$$, '23514'),
@@ -298,8 +337,10 @@ END $t$;
 DO $t$
 DECLARE r1 public.ctc_pccvi_randuri; r2 public.ctc_pccvi_randuri; k public.ctc_pccvi_confirmari; v_stare text; v_n integer; v_amp text;
 BEGIN
+  PERFORM pg_temp.rd_ca('ed');
   SELECT s.pccvi_stare INTO v_stare FROM public.v_ctc_carte_schelet s WHERE s.carte_id = pg_temp.rd_v('c1');
   IF v_stare IS DISTINCT FROM 'lipsa' THEN RAISE EXCEPTION 't_pccvi FAIL: fara randuri stare = %', v_stare; END IF;
+  PERFORM pg_temp.rd_postgres();
   IF NOT pg_temp.rd_refuza('ed', 'SELECT public.fn_ctc_pccvi_confirma(pg_temp.rd_v(''c1''), NULL)', '23514') THEN RAISE EXCEPTION 't_pccvi FAIL: confirmare fara randuri acceptata'; END IF;
   PERFORM pg_temp.rd_ca('ed');
   r1 := public.fn_ctc_pccvi_rand_salveaza(pg_temp.rd_v('c1'), '3.1', 'faza_determinanta', 'Proba de presiune la rezistenta (dry)', true, 'PV FD + PV proba', 'extras');
@@ -329,7 +370,23 @@ BEGIN
   k := public.fn_ctc_pccvi_confirma(pg_temp.rd_v('c1'), NULL);
   SELECT s.pccvi_stare INTO v_stare FROM public.v_ctc_carte_schelet s WHERE s.carte_id = pg_temp.rd_v('c1');
   IF v_stare IS DISTINCT FROM 'confirmat' OR k.observatii IS NOT NULL THEN RAISE EXCEPTION 't_pccvi FAIL: dupa reconfirmare stare = %', v_stare; END IF;
+  -- amprenta e structurata: mutarea unui separator dintr-un camp in altul („A|false|B” + „C” vs „A” + „B|false|C”) se vede ca schimbare (Jakarinos r1 P1)
+  r1 := public.fn_ctc_pccvi_rand_salveaza(pg_temp.rd_v('c1'), '5.1', 'alta', 'A|false|B', false, 'C', 'confirmat');
+  k := public.fn_ctc_pccvi_confirma(pg_temp.rd_v('c1'), NULL);
+  r1 := public.fn_ctc_pccvi_rand_salveaza(pg_temp.rd_v('c1'), '5.1', 'alta', 'A', false, 'B|false|C', 'confirmat');
+  SELECT s.pccvi_stare INTO v_stare FROM public.v_ctc_carte_schelet s WHERE s.carte_id = pg_temp.rd_v('c1');
+  IF v_stare IS DISTINCT FROM 'schimbat' THEN RAISE EXCEPTION 't_pccvi FAIL: separatorul mutat intre campuri nu schimba amprenta (stare = %)', v_stare; END IF;
+  -- si piesa NULL vs sir gol sunt stari diferite
+  k := public.fn_ctc_pccvi_confirma(pg_temp.rd_v('c1'), NULL);
+  r1 := public.fn_ctc_pccvi_rand_salveaza(pg_temp.rd_v('c1'), '5.1', 'alta', 'A', false, NULL, 'confirmat');
+  SELECT s.pccvi_stare INTO v_stare FROM public.v_ctc_carte_schelet s WHERE s.carte_id = pg_temp.rd_v('c1');
+  IF v_stare IS DISTINCT FROM 'schimbat' THEN RAISE EXCEPTION 't_pccvi FAIL: piesa scoasa nu schimba amprenta (stare = %)', v_stare; END IF;
   PERFORM pg_temp.rd_postgres();
+  -- confirmarea: scrierea directa fara cont logat e refuzata; cu cont, cartea e inghetata
+  IF NOT pg_temp.rd_refuza(NULL, 'UPDATE public.ctc_pccvi_confirmari SET observatii = ''x'' WHERE carte_id = pg_temp.rd_v(''c1'')', '42501') THEN RAISE EXCEPTION 't_pccvi FAIL: confirmarea scrisa fara cont logat'; END IF;
+  PERFORM set_config('request.jwt.claim.sub', pg_temp.rd_u('ed')::text, true);
+  IF NOT pg_temp.rd_refuza(NULL, 'UPDATE public.ctc_pccvi_confirmari SET carte_id = pg_temp.rd_v(''c2'') WHERE carte_id = pg_temp.rd_v(''c1'')', '23514') THEN RAISE EXCEPTION 't_pccvi FAIL: confirmarea mutata pe alta carte'; END IF;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
   -- u_ni nu vede randurile si nici view-ul nu-i da cartea
   PERFORM pg_temp.rd_ca('ni');
   SELECT count(*) INTO v_n FROM public.ctc_pccvi_randuri r;
