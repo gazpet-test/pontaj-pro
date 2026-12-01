@@ -26,9 +26,11 @@
 #   c_confirmare_dupa_editare  rânduri PCCVI confirmate. A: fn_ctc_pccvi_rand_salveaza(2.4 → respins) NECOMIS. B: fn_ctc_pccvi_confirma(C1) → așteaptă cartea.
 #                       A COMMIT → B: 00000 și amprenta scrisă = amprenta rândurilor DUPĂ editarea lui A → view 'confirmat' (confirmarea nu e veche).
 #   c_editare_dupa_confirmare  invers: A confirmă NECOMIS; B editează 2.4 → așteaptă. A COMMIT → B trece → view 'schimbat' (lista confirmată nu mai e cea de azi).
-#   c_proiect_vs_unitate  A: fn_ctc_unitate_adauga(C2, tronson al proiectului B) NECOMIS (cartea C2 FOR UPDATE). B (cont CTC cu steagul vechi): UPDATE
-#                       ctc_carti SET proiect_id = A pe C2 → așteaptă rândul cărții. A COMMIT → B: 23514 (trigger-ul trg_ctc_carti_proiect_inghetat vede
-#                       unitatea comisă); proiectul cărții neschimbat. Fără trigger, unitatea ar rămâne legată de tronsonul altui proiect (Jakarinos r1 P1).
+#   c_proiect_vs_schelet_nou  cartea C3 (proiectul D) FĂRĂ niciun rând de schelet. A: fn_ctc_pccvi_rand_salveaza(C3, …) NECOMIS (cartea C3 FOR UPDATE).
+#                       B (cont CTC cu steagul vechi): UPDATE ctc_carti SET proiect_id = E (proiect fără carte) pe C3 → așteaptă rândul cărții. A COMMIT → B:
+#                       23514 — trigger-ul trg_ctc_carti_proiect_inghetat (SECURITY DEFINER) vede rândul PCCVI COMIS de A (nu exista nimic înainte, deci
+#                       refuzul vine doar din ce a comis A); proiectul cărții neschimbat. Apoi, secvențial: aceeași mutare pe o carte fără schelet trece.
+#                       (Jakarinos r1 P1 / r2 P2: cazul cu configurația deja comisă nu dovedea citirea rândului nou.)
 #   Bariera verifică și că B e blocat CHIAR de A (pg_blocking_pids), cu pg_stat_clear_snapshot() la fiecare iterație.
 set -u
 set -o pipefail
@@ -93,7 +95,7 @@ astept() { if [ "$2" = "$1" ]; then echo "      ok  $3 → $2"; else echo "     
 contine() { case "$2" in *"$1"*) echo "      ok  $3 → contine «$1»";; *) echo "      ABATERE  $3 → «$2» (astepta sa contina «$1»)"; esec=$((esec + 1));; esac; }
 q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "$1"; }
 U_ED=00000000-0000-4000-8000-0000000000e1; U_ED2=00000000-0000-4000-8000-0000000000e2
-PA=101; PB=102; TA1=1201; TB1=2201; C1=1; C2=2
+PA=101; PB=102; PD=103; PE=104; TA1=1201; TB1=2201; C1=1; C2=2; C3=3
 # JWT ca PostgREST: AMBELE surse (request.jwt.claim.sub și request.jwt.claims cu rolul)
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 
@@ -136,9 +138,9 @@ psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 <<SQL > /dev/null
 INSERT INTO public.profiles (id, name, is_owner, can_access_ctc) VALUES ('$U_ED', 'EDITOR A', false, true), ('$U_ED2', 'EDITOR B', false, true);
 INSERT INTO auth.users (id) VALUES ('$U_ED'), ('$U_ED2');
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_ED', 'ctc', 'editor'), ('$U_ED2', 'ctc', 'editor');
-INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-A', 'Proiect A'), ($PB, 'TEST-B', 'Proiect B');
+INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-A', 'Proiect A'), ($PB, 'TEST-B', 'Proiect B'), ($PD, 'TEST-D', 'Proiect D'), ($PE, 'TEST-E', 'Proiect E (fara carte)');
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) OVERRIDING SYSTEM VALUE VALUES ($TA1, $PA, 'T1', 0, 2000), ($TB1, $PB, 'TR1', 0, 1000);
-INSERT INTO public.ctc_carti (id, proiect_id, denumire_obiectiv) OVERRIDING SYSTEM VALUE VALUES ($C1, $PA, 'Cartea A'), ($C2, $PB, 'Cartea B');
+INSERT INTO public.ctc_carti (id, proiect_id, denumire_obiectiv) OVERRIDING SYSTEM VALUE VALUES ($C1, $PA, 'Cartea A'), ($C2, $PB, 'Cartea B'), ($C3, $PD, 'Cartea D');
 SQL
 ok $? "fixturile"
 [ "$esec" = 0 ] || exit 1
@@ -247,19 +249,22 @@ echo "c_editare_dupa_confirmare (C1): A confirma NECOMIS; B editeaza 2.4 → ast
   astept schimbat "$(view_pccvi $C1)" "view: 'schimbat' (lista confirmata de A nu mai e cea de azi)"
 }
 
-# ── c_proiect_vs_unitate ──
-echo "c_proiect_vs_unitate (C2): A adauga o unitate legata de tronsonul proiectului B NECOMIS; B muta cartea pe proiectul A (UPDATE direct) → asteapta; A COMMIT → B 23514"
+# ── c_proiect_vs_schelet_nou ──
+echo "c_proiect_vs_schelet_nou (C3, fara schelet): A scrie PRIMUL rand PCCVI NECOMIS; B muta cartea pe proiectul E (UPDATE direct) → asteapta; A COMMIT → B 23514 (vede randul comis)"
 {
-  psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_ED) $(config_sql $C2 "$PV1" "$S_A" 'C2 initiala') COMMIT;" > /dev/null; ok $? "C2 configurata"
+  astept '0|0|0|0' "$(q "SELECT (SELECT count(*) FROM public.ctc_carte_configuratii WHERE carte_id = $C3) || '|' || (SELECT count(*) FROM public.ctc_carte_unitati WHERE carte_id = $C3) || '|' || (SELECT count(*) FROM public.ctc_pccvi_randuri WHERE carte_id = $C3) || '|' || (SELECT count(*) FROM public.ctc_pccvi_confirmari WHERE carte_id = $C3)")" "C3 porneste FARA niciun rand de schelet (refuzul de mai jos vine doar din ce comite A)"
   deschideA
-  pasA S6a "BEGIN;" "$(ca $U_ED)" "SELECT (public.fn_ctc_unitate_adauga($C2, 'tronson', 'TR1', 'Tronsonul 1 al proiectului B', 'conducta', 'interval_km', 0, 1000, NULL, $TB1, NULL)).id;"; astept 00000 "$A_STARE" "A: unitatea legata de TR1 (proiectul B), NECOMISA"
-  pornesteB "$(ca $U_ED2)" "UPDATE public.ctc_carti SET proiect_id = $PA WHERE id = $C2;"
+  pasA S6a "BEGIN;" "$(ca $U_ED)" "SELECT (public.fn_ctc_pccvi_rand_salveaza($C3, '1.1', 'trasare', 'PV de trasare', false, NULL, 'extras')).id;"; astept 00000 "$A_STARE" "A: primul rand PCCVI al lui C3, NECOMIS (cartea FOR UPDATE)"
+  pornesteB "$(ca $U_ED2)" "UPDATE public.ctc_carti SET proiect_id = $PE WHERE id = $C3;"
   bariera
   pasA S6b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 23514 "$B_STARE" "B: mutarea cartii pe alt proiect dupa commit-ul lui A → 23514 (proiectul e inghetat cu schelet)"
+  asteaptaB; astept 23514 "$B_STARE" "B: mutarea cartii pe alt proiect dupa commit-ul lui A → 23514 (trigger-ul vede randul PCCVI comis de A)"
   contine 'proiectul cărții nu se mai schimbă' "$B_MSG" "B: mesajul exact"
   inchideA
-  astept "$PB|1" "$(q "SELECT proiect_id || '|' || (SELECT count(*) FROM public.ctc_carte_unitati WHERE carte_id = $C2 AND tronson_id = $TB1) FROM public.ctc_carti WHERE id = $C2")" "C2: ramane pe proiectul B, cu unitatea legata de TR1"
+  astept "$PD|1" "$(q "SELECT proiect_id || '|' || (SELECT count(*) FROM public.ctc_pccvi_randuri WHERE carte_id = $C3) FROM public.ctc_carti WHERE id = $C3")" "C3: ramane pe proiectul D, cu randul PCCVI al lui A"
+  # secvential, martor: o carte FARA schelet se poate muta (acelasi cont, acelasi UPDATE) — refuzul de mai sus nu vine din altceva
+  psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_ED2) UPDATE public.ctc_carti SET proiect_id = $PE WHERE id = $C2; UPDATE public.ctc_carti SET proiect_id = $PB WHERE id = $C2; COMMIT;" > /dev/null
+  ok $? "martor: C2 (fara schelet) se muta pe E si inapoi pe B cu acelasi UPDATE"
 }
 
 if [ "$esec" = 0 ]; then echo "TOTUL OK"; else echo "ESEC: $esec asteptari nu se tin"; fi

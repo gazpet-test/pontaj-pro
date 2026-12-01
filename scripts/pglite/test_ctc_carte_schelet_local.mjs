@@ -249,6 +249,25 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + paritat
   //   generate = 8 (Partea I) + 7 (Partea II) + 6 (probe) + 2 (Construcții) = 23; cu tip PCCVI = 15 + 10 + 9 + 1 + 3 + 2 = 40
   ok(seed.n === 60 && seed.coduri === 60 && seed.de_confirmat === 2 && seed.cond === 21 && seed.volume === 4 && seed.generate === 23 && seed.pccvi === 40,
     `seed transgaz v1: 60 poziții (2 de_confirmat = §7 pct. 17 / 23, 21 condiționate, 23 generate, 4 volume, 40 cu tip PCCVI): ${JSON.stringify(seed)}`)
+  // tabelul COMUN de cazuri (L19 / L25): partea SQL (fn_ctc_config_setari_valide, fn_ctc_segmente_valide); partea JS o rulează vitest-ul ecranului pe același fișier
+  {
+    const CAZURI = JSON.parse(citeste(`supabase/tests/${NUME}_cazuri.json`))
+    const ab = []
+    for (const c of CAZURI.setari) {
+      const p = JSON.parse(JSON.stringify(CAZURI._baza))
+      for (const k of c.sterge || []) delete p[k]
+      Object.assign(p, c.schimba || {})
+      const r = (await db.query(`SELECT public.fn_ctc_config_setari_valide($1::jsonb) AS v`, [JSON.stringify(p)])).rows[0].v
+      if (r !== c.valid) ab.push(`setari „${c.nume}”: SQL ${r} (aștepta ${c.valid})`)
+    }
+    for (const c of CAZURI.segmente) {
+      const r = (await db.query(`SELECT public.fn_ctc_segmente_valide($1::jsonb) AS v`, [c.segmente === null ? null : JSON.stringify(c.segmente)])).rows[0].v
+      if (r !== c.valid) ab.push(`segmente „${c.nume}”: SQL ${r} (aștepta ${c.valid})`)
+    }
+    ab.forEach(x => console.log('     ' + x))
+    ok(ab.length === 0 && CAZURI.setari.length >= 20 && CAZURI.segmente.length >= 18,
+      `tabelul comun de cazuri: SQL = așteptările scrise de mână (${CAZURI.setari.length} setări, ${CAZURI.segmente.length} segmente; ${ab.length} abateri)`)
+  }
   const re = await livreaza(db, MIG)
   ok(!re.ok && /reaplicare/.test(re.eroare), 'reaplicarea = refuz: ' + (re.eroare || 'APLICAT').slice(0, 100))
   // revenirea refuză cât timp există date de proiect (L14), nimic schimbat
@@ -427,8 +446,8 @@ const MUTANTI = [
   ['M7 identitatea unității nu e înghețată', [["  IF NEW.carte_id <> OLD.carte_id OR NEW.tip <> OLD.tip OR NEW.cod <> OLD.cod OR NEW.volum <> OLD.volum OR NEW.localizare <> OLD.localizare\n     OR NEW.km_start_m IS DISTINCT FROM OLD.km_start_m OR NEW.km_end_m IS DISTINCT FROM OLD.km_end_m OR NEW.segmente IS DISTINCT FROM OLD.segmente\n     OR NEW.tronson_id IS DISTINCT FROM OLD.tronson_id OR NEW.pozitie_in_carte <> OLD.pozitie_in_carte\n     OR NEW.creat_de <> OLD.creat_de OR NEW.creat_la <> OLD.creat_la THEN", '  IF NEW.carte_id <> OLD.carte_id THEN']]],
   ['M8 unitățile se pot șterge', [["CREATE TRIGGER trg_ctc_unitati_fara_stergere BEFORE DELETE ON public.ctc_carte_unitati FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_refuz_stergere();\n", '']]],
   ['M9 confirmarea PCCVI fără verificarea rândurilor extrase', [["  IF v_extrase > 0 THEN RAISE EXCEPTION 'ctc: % rânduri PCCVI sunt doar extrase (neconfirmate / nerespinse)', v_extrase USING ERRCODE = '23514'; END IF;\n", '']]],
-  ['M10 amprenta PCCVI ignoră starea rândului', [["|| coalesce(r.piesa_ceruta, '') || '|' || r.stare,", "|| coalesce(r.piesa_ceruta, ''),"]]],
-  ['M11 segmentele suprapuse acceptate', [['    IF v_de >= v_pana OR v_de < v_prev THEN RETURN false; END IF;', '    IF v_de >= v_pana THEN RETURN false; END IF;']]],
+  ['M10 amprenta PCCVI ignoră starea rândului', [['jsonb_build_array(r.identificator, r.tip_cerinta, r.descriere, r.faza_determinanta, r.piesa_ceruta, r.stare)', 'jsonb_build_array(r.identificator, r.tip_cerinta, r.descriere, r.faza_determinanta, r.piesa_ceruta)']]],
+  ['M11 segmentele suprapuse acceptate', [['    IF v_de IS NULL OR v_pana IS NULL OR v_de >= v_pana OR v_de < v_prev THEN RETURN false; END IF;', '    IF v_de IS NULL OR v_pana IS NULL OR v_de >= v_pana THEN RETURN false; END IF;']]],
   ['M12 numerotarea incompletă acceptată', [["    AND (SELECT count(*) FROM jsonb_object_keys(p)) = jsonb_array_length(public.fn_ctc_config_optiuni() -> 'numerotare' -> 'tipuri')\n$f$;", '\n$f$;']]],
   ['M13 valoarea unei setări nu e verificată față de listă', [["                     WHERE jsonb_typeof(p -> k) IS DISTINCT FROM 'string' OR NOT ((p ->> k) = ANY (public.fn_ctc_config_valori(k))))", "                     WHERE jsonb_typeof(p -> k) IS DISTINCT FROM 'string')"]]],
   ['M14 politica unităților deschisă', [['CREATE POLICY ctc_carte_unitati_select ON public.ctc_carte_unitati FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));', 'CREATE POLICY ctc_carte_unitati_select ON public.ctc_carte_unitati FOR SELECT TO authenticated USING (true);']]],
@@ -457,11 +476,16 @@ const MUTANTI = [
     ["  NEW.inlocuita_la := now();\n  RETURN NEW;\nEND $f$;\nREVOKE ALL ON FUNCTION public.fn_ctc_config_garda()", "  RETURN NEW;\nEND $f$;\nREVOKE ALL ON FUNCTION public.fn_ctc_config_garda()"]]],
   ['M31 garda confirmărilor acceptă scrierea fără cont logat', [["  IF auth.uid() IS NULL THEN\n    RAISE EXCEPTION 'ctc: confirmarea PCCVI se scrie doar de un cont logat' USING ERRCODE = '42501';\n  END IF;\n  IF TG_OP = 'UPDATE' AND NEW.carte_id <> OLD.carte_id THEN", "  IF TG_OP = 'UPDATE' AND NEW.carte_id <> OLD.carte_id THEN"],
     ['  NEW.confirmat_de := auth.uid(); NEW.confirmat_la := now();\n  RETURN NEW;', "  NEW.confirmat_de := coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000'); NEW.confirmat_la := now();\n  RETURN NEW;"]]],
-  ['M32 view-ul dă rânduri și fără dreptul scheletului', [["\n WHERE public.fn_ctc_drept(false);", ';']]],
+  ['M32 view-ul dă rânduri și fără dreptul scheletului', [["\n WHERE public.fn_ctc_drept(false);", '\n ;']]],   // pe rând nou: rândul dinainte e comentariu
 ]
+// un mutant care nu se poate CONSTRUI (textul căutat nu mai e în migrare) sau care nu se APLICĂ e o eroare a harness-ului, nu un mutant prins
+// (Jakarinos #1242 r2 P2: M10 / M11 rămăseseră pe textul vechi și erau numărați „prinși” prin excepție)
 for (const [nume, inl] of MUTANTI) {
+  let text
+  try { text = FARA_POST(aplica(MIG, inl)) } catch (e) { ok(false, `${nume}: mutantul nu se construiește (${e.message.slice(0, 120)})`); continue }
   let ab
-  try { ab = await comport(FARA_POST(aplica(MIG, inl))) } catch (e) { ab = ['excepție: ' + e.message] }
+  try { ab = await comport(text) } catch (e) { ok(false, `${nume}: excepție în harness (${e.message.slice(0, 120)})`); continue }
+  if (ab.length && ab[0].startsWith('aplicare: ')) { ok(false, `${nume}: mutantul nu se aplică — nu e un mutant comportamental (${ab[0].slice(0, 120)})`); continue }
   ok(ab.length > 0, `${nume} pică comportamental (${(ab[0] || 'NU a picat').slice(0, 150)})`)
 }
 console.log('   structurali (cu postcondiții: aplicarea e refuzată, nimic schimbat)')
