@@ -138,8 +138,9 @@ astept '7|21|11|60' "$(q "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnam
 
 # ── fixturile (ca postgres): conturi cu modulul ctc editor (și steagul vechi), două proiecte, tronsoane, două cărți ──
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 <<SQL > /dev/null
-INSERT INTO public.profiles (id, name, role, is_owner, can_access_ctc) VALUES ('$U_ED', 'EDITOR A', 'manager_santier', false, true), ('$U_ED2', 'EDITOR B', 'manager_santier', false, true);
 INSERT INTO auth.users (id) VALUES ('$U_ED'), ('$U_ED2');
+INSERT INTO public.profiles (id, name, role, is_owner, can_access_ctc) VALUES ('$U_ED', 'EDITOR A', 'manager_santier', false, true), ('$U_ED2', 'EDITOR B', 'manager_santier', false, true);
+INSERT INTO public.app_modules (key, parent_key, name, is_active, show_on_homepage) VALUES ('ctc', NULL, 'CTC', true, true) ON CONFLICT (key) DO NOTHING;
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_ED', 'ctc', 'editor'), ('$U_ED2', 'ctc', 'editor');
 INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-A', 'Proiect A'), ($PB, 'TEST-B', 'Proiect B'), ($PD, 'TEST-D', 'Proiect D'), ($PE, 'TEST-E', 'Proiect E (fara carte)');
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) OVERRIDING SYSTEM VALUE VALUES ($TA1, $PA, 'T1', 0, 2000), ($TB1, $PB, 'TR1', 0, 1000);
