@@ -85,9 +85,15 @@ const TABELE = () => ({
 const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 
-async function monteaza({ scriere = true, rpc = {}, edge = null, tronsoane = [TRONSON], tabele = null, onGarda, erori = {}, stocare = {}, stocareRupta = false } = {}) {
+// scriere = fn_sud_drept 'scriere' (owner / MP); buletine = fn_sud_drept_buletine (20270121a: + responsabilul CTC; implicit = scriere);
+// buletineLipsa = migrarea neaplicată (RPC-ul lipsește: PGRST202) → ecranul cade pe nivelul scriere
+async function monteaza({ scriere = true, buletine = scriere, buletineLipsa = false, rpc = {}, edge = null, tronsoane = [TRONSON], tabele = null, onGarda, erori = {}, stocare = {}, stocareRupta = false } = {}) {
   st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.edgeApeluri = []; st.edge = edge; st.erori = erori
-  st.rpcRaspuns = { fn_sud_drept: { data: scriere, error: null }, ...rpc }
+  st.rpcRaspuns = {
+    fn_sud_drept: { data: scriere, error: null },
+    fn_sud_drept_buletine: buletineLipsa ? { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.fn_sud_drept_buletine' }, status: 404 } : { data: buletine, error: null },
+    ...rpc,
+  }
   // origine proprie (localStorage cere o origine; about:blank n-are): cererile de citire păstrate în browser (PR #1222 r2)
   const j = new JSDOM('<!doctype html><div id="r"></div>', { url: 'https://erp.invalid/' })
   for (const [k, v] of Object.entries(stocare)) j.window.localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v))
@@ -136,14 +142,64 @@ dom(numeDom('IzoBuletineNdt — lista și drepturile'), () => {
     expect(e.randBuletin('402').textContent).toContain('confirmat')
     expect(e.randBuletin('402').textContent).toContain('POPESCU ION')
     expect(e.buton('Încarcă buletin')).toBeUndefined()
-    expect(e.text()).toContain('Doar citire')
-    expect(st.rpc[0]).toEqual(['fn_sud_drept', { p_proiect: 1, p_nivel: 'scriere' }])
+    expect(e.text()).toContain('Doar citire (încarcă managerul de proiect, responsabilul CTC sau owner-ul).')
+    // ambele drepturi se cer la montare, cu aceleași funcții ca serverul (R9)
+    expect(st.rpc).toEqual(expect.arrayContaining([['fn_sud_drept', { p_proiect: 1, p_nivel: 'scriere' }], ['fn_sud_drept_buletine', { p_proiect: 1 }]]))
   })
   it('filtrul pe metodă', async () => {
     const e = await monteaza()
     await e.scrie(e.d.querySelector('[aria-label="Filtru metodă"]'), 'PM')
     expect(e.randBuletin('401')).toBeUndefined()
     expect(e.randBuletin('402')).toBeTruthy()
+  })
+})
+
+// 20270121a (CTC S2b, decizia S0-4 / 4A): dreptul buletinelor deschide încărcarea / importul / confirmarea; nivelul scriere rămâne pentru anulare,
+// metode obligatorii și suduri eliminate. Așteptatul e scris de mână din decizie, nu din cod (L25).
+dom(numeDom('IzoBuletineNdt — dreptul responsabilului CTC (20270121a)'), () => {
+  it('responsabilul CTC (buletine fără scriere): încarcă, importă, confirmă; NU anulează, NU setează metodele, NU elimină suduri', async () => {
+    const e = await monteaza({ scriere: false, buletine: true })
+    expect(e.buton('Încarcă buletin')).toBeTruthy()
+    expect(e.buton('Import în masă din dosar')).toBeTruthy()
+    expect(e.text()).not.toContain('Doar citire')
+    expect(e.text()).not.toContain('nu s-a putut verifica')
+    // metodele obligatorii: cele 3 bife dezactivate; sudurile eliminate: fără formular
+    expect([...e.d.querySelectorAll('input[type="checkbox"][disabled]')].length).toBeGreaterThanOrEqual(3)
+    expect(e.d.querySelector('input[placeholder="Cod sudură (fără R)"]')).toBeNull()
+    await e.click(e.randBuletin('401'))
+    expect(e.buton('+ Rând')).toBeTruthy()                 // confirmarea ciornei e deschisă
+    expect(e.buton('Citește cu AI')).toBeTruthy()
+    expect(e.buton('Anulează buletinul')).toBeUndefined()  // anularea rămâne la MP / owner
+    expect(e.text()).not.toContain('rândurile le confirmă managerul')
+  })
+  it('migrarea 20270121a neaplicată (RPC-ul buletinelor lipsește): MP-ul lucrează ca azi, fără avertisment', async () => {
+    const e = await monteaza({ scriere: true, buletineLipsa: true })
+    expect(e.buton('Încarcă buletin')).toBeTruthy()
+    expect(e.text()).not.toContain('nu s-a putut verifica')
+    await e.click(e.randBuletin('401'))
+    expect(e.buton('+ Rând')).toBeTruthy()
+    expect(e.buton('Anulează buletinul')).toBeTruthy()
+  })
+  it('migrarea neaplicată + fără scriere: doar citire, cu mesajul complet', async () => {
+    const e = await monteaza({ scriere: false, buletineLipsa: true })
+    expect(e.buton('Încarcă buletin')).toBeUndefined()
+    expect(e.text()).toContain('Doar citire (încarcă managerul de proiect, responsabilul CTC sau owner-ul).')
+    await e.click(e.randBuletin('401'))
+    expect(e.text()).toContain('Ciornă: rândurile le confirmă managerul de proiect sau responsabilul CTC.')
+  })
+  it('RPC-ul buletinelor cu ALTĂ eroare (rețea / 5xx): necunoscut ≠ fals — MP-ul păstrează ce dovedește scriere, cu avertisment (L18)', async () => {
+    const e = await monteaza({ scriere: true, rpc: { fn_sud_drept_buletine: { data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 } } })
+    expect(e.buton('Încarcă buletin')).toBeTruthy()
+    expect(e.text()).toContain('Dreptul buletinelor nu s-a putut verifica complet')
+    const f = await monteaza({ scriere: false, rpc: { fn_sud_drept_buletine: { data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 } } })
+    expect(f.buton('Încarcă buletin')).toBeUndefined()
+    expect(f.text()).toContain('Dreptul nu s-a putut verifica')
+    expect(f.text()).not.toContain('Doar citire')
+  })
+  it('răspuns care nu e strict `true` (text, 1) = fără drept', async () => {
+    const e = await monteaza({ scriere: false, buletine: 'true' })
+    expect(e.buton('Încarcă buletin')).toBeUndefined()
+    expect(e.text()).toContain('Doar citire')
   })
 })
 
@@ -711,7 +767,7 @@ dom(numeDom('IzoBuletineNdt — import în masă din dosar (CTC S2)'), () => {
     // laboratorul citit apare sub număr
     expect(e.text()).toContain('LABFICTIV')
     expect(st.urcari).toEqual([])
-    expect(st.rpc.filter(r => r[0] !== 'fn_sud_drept')).toEqual([])
+    expect(st.rpc.filter(r => r[0] !== 'fn_sud_drept' && r[0] !== 'fn_sud_drept_buletine')).toEqual([])
     e.j.window.confirm.mockReturnValueOnce(false)
     await e.click(e.buton('Încarcă 5 ciorne'))
     expect(st.urcari).toEqual([])

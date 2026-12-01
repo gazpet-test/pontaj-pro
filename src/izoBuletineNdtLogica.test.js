@@ -7,12 +7,54 @@ import {
   combinaCitiri, randArhivaPentruStare, calculeazaVerificari, filtreazaBuletine, coduriDinPachete, valideazaEliminare,
   MAX_PDF_OCTETI, combinaSemnaleCitiri, semnaturaRanduri, alegeCitiriSalvate,
   PREFIX_CERERE_NDT, stocareLocala, scrieCerereNdt, stergeCerereNdt, cereriNdtPastrate, decizieCheieNdt, raspunsDeSalvat,
-  clasificaSalvareCitire, reconciliazaCereriNdt,
+  clasificaSalvareCitire, reconciliazaCereriNdt, citesteDrepturi,
 } from './izoBuletineNdtLogica.js'
 import { comparaCitiri } from './lib/izoNdt.js'
 import { createHash, webcrypto } from 'node:crypto'
 
 const coduri = l => l.map(p => p.cod)
+
+// 20270121a (CTC S2b): dreptul buletinelor = fn_sud_drept_buletine (owner / MP / responsabilul CTC) SAU fn_sud_drept 'scriere' (rezerva până la
+// aplicarea migrării, când RPC-ul lipsește: PGRST202 / 42883). Așteptatul din decizia S0-4 / 4A, scris de mână (L25); clientul Supabase e FALS.
+describe('citesteDrepturi — dreptul buletinelor + nivelul scriere, dintr-un singur loc (R9, L18)', () => {
+  const sbFals = (scriere, buletine) => ({
+    apeluri: [],
+    rpc(nume, args) { this.apeluri.push([nume, args]); const r = nume === 'fn_sud_drept' ? scriere : nume === 'fn_sud_drept_buletine' ? buletine : null; return Promise.resolve({ status: 200, data: null, error: null, ...r }) },
+  })
+  const LIPSA = { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.fn_sud_drept_buletine' }, status: 404 }
+  const RETEA = { data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 }
+  it('cere ambele RPC-uri, cu argumentele serverului', async () => {
+    const sb = sbFals({ data: true }, { data: true })
+    expect(await citesteDrepturi(sb, 7)).toEqual({ buletine: true, scriere: true, eroare: null })
+    expect(sb.apeluri).toEqual(expect.arrayContaining([['fn_sud_drept', { p_proiect: 7, p_nivel: 'scriere' }], ['fn_sud_drept_buletine', { p_proiect: 7 }]]))
+    expect(sb.apeluri).toHaveLength(2)
+  })
+  it.each([
+    ['owner / MP', { data: true }, { data: true }, { buletine: true, scriere: true, eroare: null }],
+    ['responsabilul CTC: buletine fără scriere', { data: false }, { data: true }, { buletine: true, scriere: false, eroare: null }],
+    ['editor fără decizie', { data: false }, { data: false }, { buletine: false, scriere: false, eroare: null }],
+    ['migrarea neaplicată (RPC lipsă) + MP: cade pe scriere, fără eroare', { data: true }, LIPSA, { buletine: true, scriere: true, eroare: null }],
+    ['migrarea neaplicată + fără scriere', { data: false }, LIPSA, { buletine: false, scriere: false, eroare: null }],
+    ['răspuns care nu e strict true (text) = fals', { data: 'true' }, { data: 1 }, { buletine: false, scriere: false, eroare: null }],
+    ['răspuns null (RPC fără date) = fals', { data: null }, { data: null }, { buletine: false, scriere: false, eroare: null }],
+  ])('%s', async (_n, s, b, asteptat) => {
+    expect(await citesteDrepturi(sbFals(s, b), 1)).toEqual(asteptat)
+  })
+  it('eroare la nivelul scriere = nimic dovedit + mesaj (necunoscut ≠ fals)', async () => {
+    const r = await citesteDrepturi(sbFals(RETEA, { data: true }), 1)
+    expect(r.buletine).toBe(false); expect(r.scriere).toBe(false); expect(r.eroare).toMatch(/Răspunsul serverului nu a ajuns/)
+  })
+  it('ALTĂ eroare la dreptul buletinelor (nu RPC lipsă): se păstrează ce dovedește scriere + mesaj', async () => {
+    const r = await citesteDrepturi(sbFals({ data: true }, RETEA), 1)
+    expect(r).toEqual({ buletine: true, scriere: true, eroare: expect.stringMatching(/Răspunsul serverului nu a ajuns/) })
+    const f = await citesteDrepturi(sbFals({ data: false }, { data: null, error: { code: '42501', message: 'sud: x' }, status: 403 }), 1)
+    expect(f.buletine).toBe(false); expect(f.eroare).toMatch(/Nu ai drept/)
+  })
+  it('mesajele: 42501 fără „doar managerul de proiect sau owner-ul”; 403 la edge numește și responsabilul CTC', () => {
+    expect(mapeazaEroareRpc({ code: '42501', message: 'sud: doar managerul de proiect sau responsabilul CTC' }).mesaj).toBe('Nu ai drept pentru această acțiune. doar managerul de proiect sau responsabilul CTC')
+    expect(mapeazaRaspunsEdge({ error: { name: 'FunctionsHttpError', context: { status: 403 } } }).mesaj).toContain('responsabilul CTC')
+  })
+})
 
 describe('tronsonNrDinCod — paritate cu fn_sud_tronson_nr (20270114a)', () => {
   // cazurile din postcondițiile migrării + forme din producție (T12, TR12, tr1 FOD)

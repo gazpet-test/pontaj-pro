@@ -236,6 +236,17 @@ Deno.test('403 fără drept (nici owner, nici MP) — înainte de fișier, plafo
   assert.equal(be.status, 503); assert.equal(be.body.eroare, 'citire_indisponibila'); faraCost(be)
 })
 
+Deno.test('20270121a neaplicată (RPC-ul dreptului buletinelor lipsește, PGRST202): se cade pe fn_sud_drept scriere — MP trece, fără drept = 403, eroare = 503', async () => {
+  const r = await scenariu({ dreptBuletineLipsa: true })
+  assert.equal(r.status, 200)
+  const i = (e: string) => r.ev.indexOf(e)
+  assert.ok(i('caller:fn_sud_drept_buletine') < i('caller:fn_sud_drept') && i('caller:fn_sud_drept') < i('caller:download:7/9/buletin.pdf'), 'întâi dreptul buletinelor, apoi rezerva, apoi fișierul')
+  const nu = await scenariu({ dreptBuletineLipsa: true, dreptVechi: false })
+  assert.equal(nu.status, 403); assert.equal(nu.body.eroare, 'fara_drept'); faraCost(nu)
+  const er = await scenariu({ dreptBuletineLipsa: true, dreptVechiEroare: true })
+  assert.equal(er.status, 503); assert.equal(er.body.eroare, 'drept_indisponibil'); faraCost(er)
+})
+
 Deno.test('cheia anon / fără Authorization: 403 înainte de orice citire', async () => {
   for (const o of [{ user: false }, { auth: null }, { auth: 'Basic x' }] as Opt[]) {
     const r = await scenariu(o)
