@@ -15,7 +15,7 @@
 
 import * as XLSX_mod from 'xlsx-js-style'
 import JSZip from 'jszip'
-import { lantSuduri } from './lib/izoCoordonate.js'
+import { lantSuduri, clasaLaPoz } from './lib/izoCoordonate.js'
 import { parseNumar } from './izoDocumenteLogica.js'
 const XLSX = XLSX_mod.default || XLSX_mod
 
@@ -81,17 +81,7 @@ function elementInventar(rand, parte, adauga) {
   }
 }
 
-// clasa de locație din POZ KM (§15): intervale închise [km_de, km_pana], în metri ca poz_km_m.
-// La granița dintre două clase diferite (ambele intervale o conțin) decide omul.
-function clasaLaPoz(pozKm, intervale) {
-  if (!esteNr(pozKm)) return { clasa: null, motiv: 'fara_poz_km' }
-  const potrivite = [...new Set(intervale
-    .filter(i => esteNr(parseNumar(i?.km_de)) && esteNr(parseNumar(i?.km_pana)) && parseNumar(i.km_de) <= pozKm && pozKm <= parseNumar(i.km_pana))
-    .map(i => text(i.clasa)).filter(Boolean))]
-  if (!potrivite.length) return { clasa: null, motiv: 'fara_clasa' }
-  if (potrivite.length > 1) return { clasa: null, motiv: 'clasa_la_granita', detaliu: potrivite.join(' / ') }
-  return { clasa: potrivite[0], motiv: null }
-}
+// clasa de locație din POZ KM (§15): clasaLaPoz din src/lib/izoCoordonate.js (aceeași regulă și în ecranul „Coordonate & clase”, L19)
 
 // coordonatele confirmate: listă { cheie, x, y, z } sau Map cheie → { x, y, z }
 function indexCoordonate(coordonate, lipsuri) {
