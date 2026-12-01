@@ -152,13 +152,20 @@ export function creeazaRegistruIntentii(storage) {
       try { storage.removeItem(k(cheie)) } catch (_) { return false }
       try { return storage.getItem(k(cheie)) === null } catch (_) { return false }
     },
-    // „Renunță”: fără retrimitere, urma rămâne (verificată)
-    marcheazaAbandonata(cheie) {
+    // modificarea unei intrări existente, DOAR a contului și a cărții date (Jakarinos ecran r2 P2), verificată după scriere
+    modifica(cheie, { cont, carte }, schimbare, conditie = () => true) {
       const i = citeste(cheie)
-      if (!i) return false
-      const v = JSON.stringify({ ...i, abandonata: true })
+      if (!i || i.cont !== cont || Number(i.carte) !== Number(carte) || !conditie(i)) return false
+      const v = JSON.stringify({ ...i, ...schimbare })
       try { storage.setItem(k(cheie), v); return storage.getItem(k(cheie)) === v } catch (_) { return false }
     },
+    // „Renunță”: fără retrimitere, urma rămâne (verificată); momentul abandonului contează la expirare
+    marcheazaAbandonata(cheie, proprietar, la) { return this.modifica(cheie, proprietar, { abandonata: true, abandonata_la: la }) },
+    // înaintea FIECĂREI trimiteri (și a retrimiterilor): momentul ultimei încercări care a putut ajunge pe server (expirarea curge de aici);
+    // refuzată dacă intrarea a fost între timp abandonată / terminală (alt tab) — atunci nu se mai trimite
+    marcheazaIncercare(cheie, proprietar, la) { return this.modifica(cheie, proprietar, { ultima_incercare: la }, i => !i.abandonata && !i.terminala) },
+    // rezultat definitiv, dar ștergerea a eșuat: intrarea rămâne doar pentru reconciliere, fără retrimitere
+    marcheazaTerminala(cheie, proprietar) { return this.modifica(cheie, proprietar, { terminala: true }) },
     // intențiile rămase pe o carte, ale contului dat (alt cont din același browser nu le vede), cele mai vechi întâi
     pentruCarte(carte, cont) {
       const rez = []
@@ -192,6 +199,13 @@ export function decizieIntentie(error, { trimisaAnterior = false } = {}) {
   return { actiune: 'pastreaza', tip: 'necunoscut' }
 }
 
+// o intenție abandonată poate ieși din registrul local doar când nicio încercare a ei nu mai poate fi în zbor: 24 h de la ULTIMA încercare
+// (scrisă înaintea apelului) și de la abandon (Jakarinos ecran r2 P1 — nu de la prima trimitere)
+export function abandonExpirat(i, acumMs, pragMs) {
+  if (!i?.abandonata) return false
+  const t = Math.max(...[i.la, i.ultima_incercare, i.abandonata_la].map(x => Date.parse(x || '')).filter(Number.isFinite))
+  return Number.isFinite(t) && acumMs - t > pragMs
+}
 // reconcilierea intențiilor locale cu jurnalul serverului (rândurile proprii din ctc_registru_intentii): găsită cu rezultat = înregistrată
 export function reconciliazaIntentii(locale, jurnal) {
   const dupaCheie = new Map((jurnal || []).map(j => [j.cheie, j]))

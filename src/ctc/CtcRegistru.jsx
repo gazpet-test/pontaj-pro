@@ -56,6 +56,11 @@ const rpcReal = async (nume, args) => {
   const r = await supabase.rpc(nume, args)
   return { data: r.data, error: r.error, status: r.status }
 }
+// contul sesiunii de ACUM (verificat de controler înaintea fiecărui apel); eroarea = necunoscut → controlerul nu trimite
+const contCurent = async () => {
+  const { data } = await supabase.auth.getSession()
+  return data?.session?.user?.id || null
+}
 
 function MotivModal({ titlu, text, faza, onClose, onConfirma }) {
   const [motiv, setMotiv] = useState('')
@@ -147,7 +152,7 @@ function Registru({ carte, cont, activa, pozitii, unitati, showToast }) {
   const ctrlRef = useRef(null)
   if (!ctrlRef.current) {
     ctrlRef.current = creeazaControlerRegistru({
-      carteId, cont, registru: registruLocal(), rpc: rpcReal, citeste: incarcaRegistru, cheieNoua,
+      carteId, cont, registru: registruLocal(), rpc: rpcReal, citeste: incarcaRegistru, cheieNoua, contCurent,
       peToast: (m, t) => showToast(m, t), peSchimbare: setS,
     })
   }
@@ -191,9 +196,9 @@ function Registru({ carte, cont, activa, pozitii, unitati, showToast }) {
           <div style={{ fontWeight: 700, marginBottom: 4 }}>⏳ Acțiuni de lămurit (trimise din acest browser de contul tău, rezultat necunoscut; nu apar încă în jurnalul serverului)</div>
           {st.deLamurit.map(i => (
             <div key={i.cheie} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4, opacity: i.abandonata ? 0.6 : 1 }}>
-              <span>{i.operatie === 'emite' ? `emitere ${i.payload?.pozitie_cod}${i.payload?.tipareste ? ' (tipărită)' : ' (ciornă)'}` : `anulare document #${i.payload?.document}`} · {fmtData(i.la)}{i.abandonata ? ' · renunțat (se verifică în continuare)' : ''}{i.stergereEsuata ? ' · urma locală nu s-a putut șterge' : ''}</span>
-              {poateScrie && !i.abandonata && <button onClick={() => ctrl.retrimite(i.cheie)} disabled={st.ocupat} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere: dacă prima a ajuns, serverul întoarce același rezultat">↻ Retrimite identic</button>}
-              {!i.abandonata && <button onClick={() => ctrl.renunta(i.cheie)} disabled={st.ocupat} style={btnMic(G.muted)} title="Nu se mai retrimite; urma rămâne și se verifică în registru">✕ Renunță</button>}
+              <span>{i.operatie === 'emite' ? `emitere ${i.payload?.pozitie_cod}${i.payload?.tipareste ? ' (tipărită)' : ' (ciornă)'}` : `anulare document #${i.payload?.document}`} · {fmtData(i.la)}{i.abandonata ? ' · renunțat (se verifică în continuare)' : ''}{i.terminala ? ' · rezultat aflat, urma locală nu s-a putut șterge' : ''}</span>
+              {poateScrie && !i.abandonata && !i.terminala && <button onClick={() => ctrl.retrimite(i.cheie)} disabled={st.ocupat} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere: dacă prima a ajuns, serverul întoarce același rezultat">↻ Retrimite identic</button>}
+              {!i.abandonata && !i.terminala && <button onClick={() => ctrl.renunta(i.cheie)} disabled={st.ocupat} style={btnMic(G.muted)} title="Nu se mai retrimite; urma rămâne și se verifică în registru">✕ Renunță</button>}
             </div>
           ))}
         </div>
@@ -281,13 +286,16 @@ function Registru({ carte, cont, activa, pozitii, unitati, showToast }) {
   )
 }
 
-// contul sesiunii (intențiile locale sunt pe cont); cheia React = cartea + contul: alt cont / altă carte = controler nou
+// contul sesiunii (intențiile locale sunt pe cont); cheia React = cartea + contul: alt cont / altă carte = controler nou.
+// Jakarinos ecran r2 P1: contul URMĂREȘTE sesiunea (onAuthStateChange → controler nou), iar controlerul verifică oricum contul sesiunii
+// înaintea fiecărui apel (contCurent), ca o schimbare de cont între două evenimente să nu trimită intenția lui A cu sesiunea lui B.
 export default function CtcRegistru(props) {
   const [cont, setCont] = useState(undefined)
   useEffect(() => {
     let viu = true
     supabase.auth.getSession().then(({ data }) => { if (viu) setCont(data?.session?.user?.id || null) }).catch(() => { if (viu) setCont(null) })
-    return () => { viu = false }
+    const { data: abonare } = supabase.auth.onAuthStateChange((_ev, sesiune) => { if (viu) setCont(sesiune?.user?.id || null) })
+    return () => { viu = false; abonare?.subscription?.unsubscribe() }
   }, [])
   if (cont === undefined) return <section style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, padding: 16, color: G.muted, fontSize: 12.5 }}>Se încarcă registrul…</section>
   return <Registru key={`${props.carte?.id}:${cont || '-'}`} {...props} cont={cont} />

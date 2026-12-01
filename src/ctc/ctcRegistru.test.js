@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest'
 import {
   optiuniRegistruValide, politicaTip, pozitiiEmitibile, numarAfisat, etichetaSerie, grupeazaRegistru, filtreazaGrupe, rezumatRegistru,
   creeazaRegistruIntentii, decizieIntentie, reconciliazaIntentii, bucatiChei, argumenteEmitere, argumenteAnulare, valideazaEmitere, valideazaMotiv,
-  mesajRefuzRegistru, PREFIX_INTENTIE,
+  mesajRefuzRegistru, PREFIX_INTENTIE, abandonExpirat,
 } from './ctcRegistru.js'
 
 const OPT = {
@@ -151,11 +151,33 @@ describe('L05: registrul local al intențiilor', () => {
     expect(s._m.has(PREFIX_INTENTIE + 'k1')).toBe(true)
     expect(r.pentruCarte(7, 'A').map(i => i.cheie)).toEqual(['k1', 'k2'])
     expect(r.pentruCarte(7, 'B').map(i => i.cheie)).toEqual(['k4'])
-    expect(r.marcheazaAbandonata('k2')).toBe(true)
-    expect(r.citeste('k2').abandonata).toBe(true)
-    expect(r.marcheazaAbandonata('lipsa')).toBe(false)
+    // modificările verifică proprietarul (cont ȘI carte): alt cont / altă carte / cheie lipsă = false, nimic scris
+    expect(r.marcheazaAbandonata('k2', { cont: 'B', carte: 7 }, '2026-12-02T11:00:00Z')).toBe(false)
+    expect(r.marcheazaAbandonata('k2', { cont: 'A', carte: 8 }, '2026-12-02T11:00:00Z')).toBe(false)
+    expect(r.citeste('k2').abandonata).toBe(undefined)
+    expect(r.marcheazaAbandonata('k2', { cont: 'A', carte: 7 }, '2026-12-02T11:00:00Z')).toBe(true)
+    expect([r.citeste('k2').abandonata, r.citeste('k2').abandonata_la]).toEqual([true, '2026-12-02T11:00:00Z'])
+    expect(r.marcheazaAbandonata('lipsa', { cont: 'A', carte: 7 }, '2026-12-02T11:00:00Z')).toBe(false)
+    expect(r.marcheazaIncercare('k1', { cont: 'A', carte: 7 }, '2026-12-02T12:00:00Z')).toBe(true)
+    expect(r.citeste('k1').ultima_incercare).toBe('2026-12-02T12:00:00Z')
+    expect(r.marcheazaTerminala('k1', { cont: 'B', carte: 7 })).toBe(false)
+    expect(r.marcheazaTerminala('k1', { cont: 'A', carte: 7 })).toBe(true)
+    expect(r.citeste('k1').terminala).toBe(true)
     expect(r.scoate('k2')).toBe(true)
     expect(r.pentruCarte(7, 'A').map(i => i.cheie)).toEqual(['k1'])
+  })
+  it('expirarea abandonului curge de la cel mai nou moment (prima trimitere, ultima încercare, abandon)', () => {
+    const H = 3600 * 1000, t0 = Date.parse('2026-12-02T00:00:00Z'), P = 24 * H
+    const i = { la: '2026-12-02T00:00:00Z', abandonata: true, abandonata_la: '2026-12-02T01:00:00Z' }
+    expect(abandonExpirat({ ...i, abandonata: false }, t0 + 100 * H, P)).toBe(false)
+    expect(abandonExpirat(i, t0 + 24 * H + 1000, P)).toBe(false)
+    expect(abandonExpirat(i, t0 + 25 * H + 1000, P)).toBe(true)
+    // o retrimitere la 23 h (scrisă înaintea apelului) mută pragul la 47 h
+    const j = { ...i, ultima_incercare: '2026-12-02T23:00:00Z' }
+    expect(abandonExpirat(j, t0 + 46 * H, P)).toBe(false)
+    expect(abandonExpirat(j, t0 + 47 * H + 1000, P)).toBe(true)
+    // fără niciun moment citibil = nu expiră
+    expect(abandonExpirat({ abandonata: true, la: 'x' }, t0 + 1000 * H, P)).toBe(false)
   })
   it('storage care nu scrie / nu păstrează = refuz ÎNAINTE de apel; ștergerea neconfirmată = false', () => {
     expect(() => creeazaRegistruIntentii(storageFals({ arunca: true })).adauga({ cheie: 'k', operatie: 'emite', carte: 1, cont: 'A', payload: {} })).toThrow(/nu trimit/)
