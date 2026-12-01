@@ -36,7 +36,7 @@ const DRY = citeste(F_DRY)
 let MIG = citeste(F_MIG), REV = citeste(F_REV)
 const F_CONC = `supabase/tests/${NUME}_concurenta.sh`, CONC = existsSync(join(ROOT, F_CONC)) ? citeste(F_CONC) : ''
 const M0114 = citeste('supabase/migrations/20270114a_izometrie_buletine_ndt.sql'), M0914 = citeste('supabase/migrations/20260914_executie_probe_presiune.sql')
-const M1209 = citeste('supabase/migrations/20261209a_executie_acces_proiect.sql')
+const M1209 = citeste('supabase/migrations/20261209a_executie_acces_proiect.sql'), M1029 = citeste('supabase/migrations/20261029a_executie_pachete_rls_strans.sql')
 // funcțiile fn_ctc_ străine, EXACT după nume: autorizațiile (5), rubrica S2b (2), scheletul S0a (21)
 const STRAINE = ['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
   'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage',
@@ -72,18 +72,22 @@ const garda = (nume, plafon, final) => execFileSync('bash', ['-c', '. "$1"; lm_f
 const U = {
   OWNER: '00000000-0000-0000-0000-0000000000b1', VIEWER: '00000000-0000-0000-0000-0000000000b2', EDITOR: '00000000-0000-0000-0000-0000000000b3',
   RESTRANS: '00000000-0000-0000-0000-0000000000b4', NIMIC: '00000000-0000-0000-0000-0000000000b5', VECHI: '00000000-0000-0000-0000-0000000000b6',
+  SUBMP: '00000000-0000-0000-0000-0000000000b7',
 }
+// SUBMP = editor pe sub-modulul 'ctc.carti' și MP-ul proiectului A (aceeași fișă ca EDITOR): scrierea pe buletine DA (MP), citirea fișierelor NU
+// (fn_executie_pachete_acces cere modulul 'ctc' exact) → legarea unui buletin = 42501 (Jakarinos r1 P2)
 // conturile probei (constrângerile producției din scheletul S0a: profiles.id → auth.users, rolul explicit, modulele în app_modules); RESTRANS = editor CTC
 // restrâns în Execuție la proiectul B (executie_acces_proiect). Angajații 3–4 NU au cont (fixtura dry-run-ului își alege MP-ul dintre ei).
 // Rândurile vechi ale cărții A (upload + arhiva comenzilor) arată că aplicarea nu schimbă date existente.
 const DATE = `
-INSERT INTO auth.users (id) VALUES ('${U.OWNER}'), ('${U.VIEWER}'), ('${U.EDITOR}'), ('${U.RESTRANS}'), ('${U.NIMIC}'), ('${U.VECHI}');
+INSERT INTO auth.users (id) VALUES ('${U.OWNER}'), ('${U.VIEWER}'), ('${U.EDITOR}'), ('${U.RESTRANS}'), ('${U.NIMIC}'), ('${U.VECHI}'), ('${U.SUBMP}');
+INSERT INTO public.app_modules (key, parent_key, name, is_active) VALUES ('ctc.carti', 'ctc', 'CTC cărți (sintetic)', true);
 INSERT INTO public.employees (name) VALUES ('ANGAJAT UNU'), ('ANGAJAT DOI'), ('ANGAJAT TREI'), ('ANGAJAT PATRU');
 INSERT INTO public.profiles (id, name, role, is_owner, can_access_ctc, employee_id) VALUES ('${U.OWNER}', 'OWNER', 'teren', true, false, NULL),
   ('${U.VIEWER}', 'VIEWER', 'teren', false, true, NULL), ('${U.EDITOR}', 'EDITOR', 'teren', false, true, 1), ('${U.RESTRANS}', 'RESTRANS', 'teren', false, true, 2),
-  ('${U.NIMIC}', 'NIMIC', 'teren', false, false, NULL), ('${U.VECHI}', 'VECHI', 'teren', false, true, NULL);
+  ('${U.NIMIC}', 'NIMIC', 'teren', false, false, NULL), ('${U.VECHI}', 'VECHI', 'teren', false, true, NULL), ('${U.SUBMP}', 'SUBMP', 'teren', false, true, 1);
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${U.VIEWER}', 'ctc', 'viewer'), ('${U.EDITOR}', 'ctc', 'editor'),
-  ('${U.RESTRANS}', 'ctc', 'editor'), ('${U.NIMIC}', 'executie', 'admin');
+  ('${U.RESTRANS}', 'ctc', 'editor'), ('${U.NIMIC}', 'executie', 'admin'), ('${U.SUBMP}', 'ctc.carti', 'editor');
 INSERT INTO public.executie_proiecte (cod_intern, nume, beneficiar, mp_employee_id) VALUES ('PA', 'Proiect A', 'Transgaz', 1), ('PB', 'Proiect B', 'Transgaz', 2);
 INSERT INTO public.executie_tronsoane (proiect_id, cod, km_start_m, km_end_m) VALUES (1, 'T1', 0, 12500), (2, 'T9', 0, 1000);
 INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('${U.RESTRANS}', 2, 'editor');
@@ -91,7 +95,10 @@ INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (1, 'Cartea 
 INSERT INTO public.comenzi_furnizor_documente (fisier_path) VALUES ('cf/1.pdf');
 INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, fisier_path) VALUES (1, 'A', 'upload vechi', 10, 'c/1.pdf');
 INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, fisier_path, cfd_id) VALUES (1, 'B', 'din comenzi', 20, 'arhiva_comenzi', 'comenzi-furnizor', 'cf/1.pdf', 1);
-INSERT INTO public.executie_probe_presiune (proiect_id, denumire, fisier_path, fisier_nume) VALUES (1, 'proba A', 'probe-presiune/1/a.pdf', 'a.pdf'), (2, 'proba B', 'probe-presiune/2/b.pdf', 'b.pdf');`
+INSERT INTO public.executie_probe_presiune (proiect_id, denumire, fisier_path, fisier_nume) VALUES (1, 'proba A', 'probe-presiune/1/a.pdf', 'a.pdf'), (2, 'proba B', 'probe-presiune/2/b.pdf', 'b.pdf');
+INSERT INTO public.executie_probe_tronsoane (proiect_id, cod, km_de_la_m, km_pana_la_m) VALUES (1, 'P1', 0, 1000);
+INSERT INTO public.sud_buletine (proiect_id, tronson_id, metoda, numar, numar_cheie, data_buletin, fisier_path, fisier_nume, fisier_sha256, stare, incarcat_de, confirmat_de, confirmat_la)
+  VALUES (1, 1, 'PM', 'B-1', 'B1', DATE '2026-11-02', '1/1/b1.pdf', 'b1.pdf', repeat('d', 64), 'confirmat', '${U.EDITOR}', '${U.EDITOR}', now());`
 const randuriVechi = async db => (await db.query(`SELECT md5(jsonb_agg(to_jsonb(d) - 'referinta_id' ORDER BY d.id)::text) AS m, count(*)::int AS n FROM public.ctc_documente_carte d`)).rows[0]
 
 async function livreaza(db, text, { nume = NUME, plafon = PLAFON_LIVRARE, marcajPlafon = plafon, ag = true, marcaj = true, aprobat = '-', manifest = null, final = 'COMMIT' } = {}) {
@@ -136,11 +143,15 @@ const stare = async db => (await db.query(`SELECT
     (SELECT string_agg(conname || '=' || md5(pg_get_constraintdef(oid)), ',' ORDER BY conname) FROM pg_constraint WHERE conrelid = 'public.ctc_documente_carte'::regclass AND contype = 'c') AS checkuri,
     (SELECT string_agg(attname::text, ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'public.ctc_documente_carte'::regclass AND attnum > 0 AND NOT attisdropped) AS coloane,
     (SELECT string_agg(tgname::text, ',' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_documente_carte'::regclass AND NOT tgisinternal) AS tg_doc,
+    (SELECT string_agg(polname::text, ',' ORDER BY polname::text) FROM pg_policy WHERE polrelid = 'public.ctc_documente_carte'::regclass) AS pol_doc,
     (SELECT count(*)::int FROM public.ctc_documente_carte) AS documente`)).rows[0]
+const POL_VECHI = 'ctc_documente_carte_delete,ctc_documente_carte_insert,ctc_documente_carte_select,ctc_documente_carte_update'
 const eVeche = s => s.relatii === null && s.functii === null && s.triggere === null && s.politici === 0 && s.tg_doc === 'ctc_documente_carte_updated_at' && !s.coloane.includes('referinta_id')
+  && s.pol_doc === POL_VECHI
 // 4 tabele + view; 21 funcții; 13 trigger-e (12 pe tabelele noi + garda surselor); 4 politici
 const eNoua = s => s.relatii && s.relatii.split(',').length === 5 && s.functii && s.functii.split(',').length === 21 && s.triggere && s.triggere.split(',').length === 13
   && s.politici === 4 && s.tg_doc === 'ctc_documente_carte_updated_at,trg_ctc_doc_sursa_garda' && s.coloane.endsWith(',referinta_id')
+  && s.pol_doc === 'ctc_documente_carte_delete,ctc_documente_carte_insert,ctc_documente_carte_select,ctc_documente_carte_surse_noi_r,ctc_documente_carte_update'
 
 async function ca(db, cont, sql, params = [], { rol = 'authenticated' } = {}) {
   const uid = cont ? U[cont] : null
@@ -165,6 +176,8 @@ const SETARI = JSON.stringify({ plansa_pvla: 'plansa_unitatii', forma_tabel_sudu
   inchidere_dupa_proba_finala: 'da', locul_etalonarilor: 'langa_proba', isc_pe_fd: 'dupa_program_avizat', informare_autoritati: 'ceruta', pachet_proba: 'cerut', pachet_lansare: 'cerut',
   numerotare: { pvrc: 'serie_comuna_proiect_volum', pvla: 'serie_comuna_proiect_volum', pv_proba: 'serie_comuna_proiect_volum', fd_proba: 'registrul_constructorului', pvv: 'fara_numar',
     tabel_sudura: 'numerotare_proprie', buletin_vt: 'numerotare_proprie', decizie: 'dezactivat' }, volume: ['conducta'] })
+// doar configurația cărții 1 (fără nimic în registru): legarea surselor noi o cere
+const CONFIG_SOLO = `SELECT set_config('request.jwt.claim.sub', '${U.EDITOR}', false); SELECT public.fn_ctc_config_noua(1, 1, '${SETARI}'::jsonb, 'x'); SELECT set_config('request.jwt.claim.sub', '', false);`
 // configurația cărții 1 (ca editorul) + un document emis = date de proiect în registru
 const CONFIG_SI_DOC = `SELECT set_config('request.jwt.claim.sub', '${U.EDITOR}', false);
   SELECT public.fn_ctc_config_noua(1, 1, '${SETARI}'::jsonb, 'x');
@@ -205,6 +218,9 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
   const s1209 = intre(SCHELET, '-- PARITATE_20261209A_INCEPUT\n', '\n-- PARITATE_20261209A_SFARSIT')
   const a1209 = M1209.indexOf('CREATE FUNCTION public.fn_executie_acces_e_owner()'), b1209 = M1209.indexOf('-- un rând-copil: proiectul vine din părinte.')
   ok(s1209 && s1209.trimEnd() === M1209.slice(a1209, b1209).trimEnd(), 'scheletul reproduce verbatim 20261209a: fn_executie_acces_e_owner … fn_executie_proiect_permis')
+  const s1029 = intre(SCHELET, '-- PARITATE_20261029A_INCEPUT\n', '\n-- PARITATE_20261029A_SFARSIT')
+  const m1029 = M1029.slice(M1029.indexOf('CREATE OR REPLACE FUNCTION public.fn_executie_pachete_acces(p_scriere boolean)'), M1029.indexOf('REVOKE EXECUTE ON FUNCTION public.fn_executie_pachete_acces'))
+  ok(s1029 && s1029.trimEnd() === m1029.trimEnd(), 'scheletul reproduce verbatim 20261029a: fn_executie_pachete_acces (modulul ctc = citirea pe buletine)')
   // amprentele S0a din $pre$ = corp_md5 din blocul DETALII al revenirii 20270122a (sursă independentă de baza de probă)
   const ampPre = Object.fromEntries([...MIG.matchAll(/\('public\.(fn_\w+)\(([^)]*)\)', '([0-9a-f]{32})'/g)].map(m => [m[1], m[3]]))
   const detS0a = Object.fromEntries([...REV_S0A.matchAll(/\('(fn_ctc_\w+)\([^)]*\)', '(fn_ctc_\w+)', jsonb_build_object\([^\n]*'corp_md5', '([0-9a-f]{32})'\)\)/g)].map(m => [m[2], m[3]]))
@@ -212,8 +228,8 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
     '$pre$ cere pentru funcțiile S0a EXACT corp_md5 din revenirea 20270122a (fn_ctc_drept / fn_ctc_carte_drept / fn_ctc_config_optiuni)')
   const db = await bazaNoua()
   const md5Baza = Object.fromEntries((await db.query(`SELECT p.proname AS n, md5(replace(p.prosrc, chr(13), '')) AS m FROM pg_proc p
-      WHERE p.proname IN ('fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_sud_drept_buletine', 'fn_executie_proiect_permis')`)).rows.map(r => [r.n, r.m]))
-  ok(Object.keys(md5Baza).length === 5 && Object.entries(md5Baza).every(([f, m]) => ampPre[f] === m), 'cele 5 amprente din $pre$ = corpurile din bază (S0a prin runner, S2b / 20261209a verbatim)')
+      WHERE p.proname IN ('fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_sud_drept_buletine', 'fn_sud_drept', 'fn_executie_proiect_permis')`)).rows.map(r => [r.n, r.m]))
+  ok(Object.keys(md5Baza).length === 6 && Object.entries(md5Baza).every(([f, m]) => ampPre[f] === m), 'cele 6 amprente din $pre$ = corpurile din bază (S0a prin runner, S2b / 20270114a / 20261209a verbatim)')
   // listele exacte: v_straine identică în $pre$ / $post$ și = proprii S0a ∪ străinele S0a; v_proprii din revenire = funcțiile create
   const listaIn = (t, nume) => [...t.matchAll(new RegExp(`${nume} constant text\\[\\] := ARRAY\\[([^\\]]*)\\]`, 'g'))].map(m => m[1].replace(/\s+/g, ' ').trim())
   const asteptStr = STRAINE.map(n => `'${n}'`).join(', ')
@@ -242,6 +258,21 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
   if (process.argv.includes('--scrie-detalii')) { REV = REV.slice(0, ia) + asteptat + REV.slice(ib); writeFileSync(join(ROOT, F_REV), REV); console.log('     (detaliile rescrise în ' + F_REV + ')') }
   const blocActual = () => { const a = REV.indexOf(A) + A.length; return REV.slice(a, REV.indexOf(B)) }
   ok(ia > A.length && ib > ia && blocActual() === asteptat, 'blocul DETALII din revenire = detaliul calculat al celor 21 de funcții')
+  // definițiile exacte (Jakarinos r1 P2): amprenta view-ului (postcondiția migrării + revenirea) și indexurile (revenirea), calculate din baza aplicată
+  const viewMd5 = (await db.query(`SELECT md5(pg_get_viewdef('public.v_ctc_registru'::regclass)) AS m`)).rows[0].m
+  const indexuri = (await db.query(`SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY pg_get_indexdef(i.indexrelid) COLLATE "C") AS s FROM pg_index i
+      WHERE i.indrelid = ANY (ARRAY['public.ctc_registru_serii'::regclass, 'public.ctc_registru_documente'::regclass, 'public.ctc_registru_semnaturi'::regclass, 'public.ctc_registru_intentii'::regclass])
+         OR i.indexrelid = to_regclass('public.ctc_documente_carte_referinta_idx')`)).rows[0].s
+  const RE_VIEW = /IS DISTINCT FROM '([^'\n]*)' THEN {2}-- VIEW_MD5_20270123a/g, RE_IDX = /IS DISTINCT FROM '((?:[^'\n]|'')*)' THEN {2}-- INDEXURI_20270123a/g
+  if (process.argv.includes('--scrie-detalii')) {
+    MIG = MIG.replace(RE_VIEW, `IS DISTINCT FROM '${viewMd5}' THEN  -- VIEW_MD5_20270123a`)
+    REV = REV.replace(RE_VIEW, `IS DISTINCT FROM '${viewMd5}' THEN  -- VIEW_MD5_20270123a`).replace(RE_IDX, () => `IS DISTINCT FROM '${indexuri.replace(/'/g, "''")}' THEN  -- INDEXURI_20270123a`)
+    writeFileSync(join(ROOT, F_MIG), MIG); writeFileSync(join(ROOT, F_REV), REV); console.log('     (amprenta view-ului și indexurile rescrise în migrare / revenire)')
+  }
+  const vIn = t => [...t.matchAll(RE_VIEW)].map(m => m[1]), iIn = t => [...t.matchAll(RE_IDX)].map(m => m[1].replace(/''/g, "'"))
+  ok(vIn(MIG).length === 1 && vIn(MIG)[0] === viewMd5 && vIn(REV).length === 1 && vIn(REV)[0] === viewMd5 && iIn(REV).length === 1 && iIn(REV)[0] === indexuri
+    && indexuri.split(' | ').length === 13,
+  `amprenta view-ului ${viewMd5} (migrare + revenire) și cele 13 indexuri (revenire) = calculate din baza aplicată`)
   ok(!CONC || (CONC.includes("'\\nEND $stare$;\\n'") && MIG.split('\nEND $stare$;\n').length === 2 && MIG.split('\n-- ─── 10. Postcondi').length === 2),
     'proba de concurență extrage secțiunea DDL a migrării după marcaje unice')
   await db.close()
@@ -288,15 +319,23 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + verific
   const r1 = await ca(db, 'RESTRANS', `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'P', 'x', 50, 'probe', 'executie-contracte', 1) RETURNING id`)
   const r2 = await ca(db, 'EDITOR', `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'P', 'x', 51, 'probe', 'executie-contracte', 1) RETURNING fisier_path`)
   ok(r1.code === '42501' && r2.rows?.[0]?.fisier_path === 'probe-presiune/1/a.pdf', `contul restrâns în Execuție = 42501 pe proba proiectului nepermis; editorul nerestrâns o leagă (${r1.code} / ${JSON.stringify(r2.rows || r2.code)})`)
+  // Jakarinos r1 P1: proba legată la EMITERE (p_proba) cere și ea accesul la proiect în Execuție
+  const e1 = await ca(db, 'RESTRANS', `SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p3_pv_rezistenta', NULL, 1, NULL, false)).id`)
+  const e2 = await ca(db, 'EDITOR', `SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p3_pv_rezistenta', NULL, 1, NULL, false)).proba_id AS p`)
+  ok(e1.code === '42501' && e2.rows?.[0]?.p === 1, `emiterea cu proba proiectului nepermis = 42501 pentru contul restrâns; editorul nerestrâns o emite (${e1.code} / ${JSON.stringify(e2.rows || e2.code)})`)
+  // Jakarinos r1 P2: MP-ul cu sub-modulul ctc.carti (scrie pe buletine, dar nu citește fișierele izo-ndt) nu leagă buletinul; editorul ctc da
+  const b1 = await ca(db, 'SUBMP', `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'N', 'x', 52, 'buletin_ndt', 'izo-ndt', 1) RETURNING id`)
+  const b2 = await ca(db, 'EDITOR', `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'N', 'x', 53, 'buletin_ndt', 'izo-ndt', 1) RETURNING fisier_path`)
+  ok(b1.code === '42501' && b2.rows?.[0]?.fisier_path === '1/1/b1.pdf', `MP fără citirea fișierelor izo-ndt = 42501 la legarea buletinului; editorul ctc îl leagă (${b1.code} / ${JSON.stringify(b2.rows || b2.code)})`)
   // fără JWT nu se citește nimic; owner-ul (fără modul) citește prin dreptul S0a
   const fara = await ca(db, null, `SELECT count(*)::int AS n FROM public.v_ctc_registru`)
   const own = await ca(db, 'OWNER', `SELECT count(*)::int AS n FROM public.v_ctc_registru`)
-  ok(!fara.code && fara.rows[0].n === 0 && own.rows?.[0]?.n === 1, 'view-ul: 0 rânduri fără JWT; owner-ul vede documentul')
+  ok(!fara.code && fara.rows[0].n === 0 && own.rows?.[0]?.n === 2, 'view-ul: 0 rânduri fără JWT; owner-ul vede cele 2 documente')
   const re = await livreaza(db, MIG)
   ok(!re.ok && /reaplicare/.test(re.eroare), 'reaplicarea = refuz: ' + (re.eroare || 'APLICAT').slice(0, 100))
   const s0 = await stare(db)
   const v = await revino(db)
-  ok(!v.ok && /exista 3 randuri in registru/.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s0), 'revenirea cu date în registru = refuz, nimic schimbat: ' + (v.eroare || 'APLICAT').slice(0, 110))
+  ok(!v.ok && /exista 5 randuri in registru/.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s0), 'revenirea cu date în registru = refuz, nimic schimbat: ' + (v.eroare || 'APLICAT').slice(0, 110))
   // revenirea S0a nu trece cât S0b e aplicată (aici o oprește deja configurația scrisă; fără date, FK-urile registrului — vezi „revenirea S0a peste S0b fără date”)
   const vs0a = await livreaza(db, REV_S0A, { nume: NUME_S0A + '_ROLLBACK', plafon: PLAFON_REVENIRE, ag: false })
   ok(!vs0a.ok, 'revenirea S0a cât S0b e aplicată (cu date S0a) = refuz: ' + (vs0a.eroare || 'APLICAT').slice(0, 110))
@@ -443,6 +482,7 @@ for (const [nume, pregatire, re] of [
 {
   const db = await bazaNoua()
   await livreaza(db, MIG)
+  await db.exec(CONFIG_SOLO)
   await db.exec(`SELECT set_config('request.jwt.claim.sub', '${U.EDITOR}', false);
     INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'P', 'x', 60, 'probe', 'executie-contracte', 1);
     SELECT set_config('request.jwt.claim.sub', '', false);`)
@@ -492,19 +532,25 @@ const MUTANTI = [
   // (fără mutant „coliziunea numără versiunile aceluiași document”: cu o.stare <> 'anulat', indexul ctc_registru_documente_curent_uq lasă o singură
   //  versiune vie pe document, deci condiția document_uid e redundantă — mutantul ar fi echivalent; plasa reală e indexul, verificat exact de postcondiții)
   ['M18 coliziunea numără documentele anulate', [["AND o.document_uid <> d.document_uid AND o.stare <> 'anulat'", 'AND o.document_uid <> d.document_uid']]],
-  ['M19 buletinul altui proiect acceptat', [['    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect OR NOT public.fn_sud_drept_buletine(v_b.proiect_id) THEN', '    IF v_b.proiect_id IS NULL OR NOT public.fn_sud_drept_buletine(v_b.proiect_id) THEN']]],
-  ['M20 legarea buletinului fără dreptul pe buletine', [['    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect OR NOT public.fn_sud_drept_buletine(v_b.proiect_id) THEN', '    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect THEN']]],
+  ['M19 buletinul altui proiect acceptat', [['    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect OR NOT public.fn_sud_drept_buletine(v_b.proiect_id)\n', '    IF v_b.proiect_id IS NULL OR NOT public.fn_sud_drept_buletine(v_b.proiect_id)\n']]],
+  ['M20 legarea buletinului fără dreptul pe buletine', [['    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect OR NOT public.fn_sud_drept_buletine(v_b.proiect_id)\n', '    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect\n']]],
   ['M21 buletinul ciornă acceptat', [["    IF v_b.stare <> 'confirmat' THEN RAISE EXCEPTION", '    IF false THEN RAISE EXCEPTION']]],
   ['M22 calea buletinului lăsată clientului', [["    NEW.fisier_bucket := 'izo-ndt'; NEW.fisier_path := v_b.fisier_path; NEW.fisier_nume := v_b.fisier_nume;", "    NEW.fisier_bucket := 'izo-ndt';"]]],
   ['M23 proba altui proiect acceptată', [['    IF v_p.proiect_id IS NULL OR v_proiect IS NULL OR v_p.proiect_id <> v_proiect OR NOT public.fn_executie_proiect_permis(v_p.proiect_id, false) THEN', '    IF v_p.proiect_id IS NULL THEN']]],
   ['M24 proba fără fișier acceptată', [["    IF v_p.fisier_path IS NULL THEN RAISE EXCEPTION 'ctc: proba de presiune nu are fișier' USING ERRCODE = '23514'; END IF;\n", '']]],
   ['M25 documentul registrului tipărit (nesemnat) acceptat', [["    IF v_r.stare NOT IN ('semnat', 'in_carte') OR v_r.sursa_fisier IS NULL THEN", '    IF v_r.sursa_fisier IS NULL AND false THEN']]],
-  ['M26 sursele noi fără dreptul de modul (contul doar cu steagul vechi trece)', [["  IF auth.uid() IS NULL OR NOT public.fn_ctc_carte_drept(NEW.carte_id, true) THEN\n    RAISE EXCEPTION 'ctc: legarea unei surse din arhive", "  IF auth.uid() IS NULL THEN\n    RAISE EXCEPTION 'ctc: legarea unei surse din arhive"]]],
+  ['M26 sursele noi fără dreptul de modul (contul doar cu steagul vechi trece)', [["  IF auth.uid() IS NULL OR (v_vechi_nou AND NOT public.fn_ctc_carte_drept(OLD.carte_id, true))\n     OR (TG_OP <> 'DELETE' AND NOT public.fn_ctc_carte_drept(NEW.carte_id, true)) THEN", '  IF auth.uid() IS NULL THEN']]],
+  // Jakarinos r1
+  ['M40 ciorna nu se poate anula (CHECK-ul formei vechi)', [["(origine = 'emis' AND stare IN ('ciorna', 'anulat') AND versiune = 1", "(origine = 'emis' AND stare = 'ciorna' AND versiune = 1"]]],
+  ['M41 garda ignoră rândul vechi (ștergerea unei legături fără drept)', [["  v_vechi_nou := TG_OP IN ('UPDATE', 'DELETE') AND OLD.sursa NOT IN ('upload', 'arhiva_comenzi');", '  v_vechi_nou := false;']]],
+  ['M42 fără politica RESTRICTIVE (contul doar cu steagul vede legăturile)', [["CREATE POLICY ctc_documente_carte_surse_noi_r ON public.ctc_documente_carte AS RESTRICTIVE FOR SELECT TO authenticated\n  USING (sursa IN ('upload', 'arhiva_comenzi') OR public.fn_ctc_carte_drept(carte_id, false));\n", '']]],
+  ['M43 întoarcerea pe o sursă veche nu golește referința', [['  IF NOT v_nou THEN\n    NEW.referinta_id := NULL;\n    RETURN NEW;', '  IF NOT v_nou THEN\n    RETURN NEW;']]],
+  ['M44 legarea fără configurația cărții', [["  IF NOT EXISTS (SELECT 1 FROM public.ctc_carte_configuratii k WHERE k.carte_id = NEW.carte_id) THEN\n    RAISE EXCEPTION", "  IF false THEN\n    RAISE EXCEPTION"]]],
   ['M27 numărul se poate schimba după tipărire (garda)', [["     AND NOT (OLD.stare = 'ciorna' AND NEW.stare = 'tiparit') THEN\n    RAISE EXCEPTION 'ctc: numărul unui document se alocă o singură dată, la tipărire'", "     AND false THEN\n    RAISE EXCEPTION 'ctc: numărul unui document se alocă o singură dată, la tipărire'"]]],
   ['M28 seria se poate rescrie (garda)', [['  IF to_jsonb(NEW) - \'ultimul_numar\' IS DISTINCT FROM to_jsonb(OLD) - \'ultimul_numar\' OR NEW.ultimul_numar IS DISTINCT FROM OLD.ultimul_numar + 1 THEN', '  IF false THEN']]],
   ['M29 documentele se pot șterge', [['CREATE TRIGGER trg_ctc_registru_documente_fara_stergere BEFORE DELETE ON public.ctc_registru_documente FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_registru_refuz_stergere();\n', '']]],
   ['M30 unitatea altei cărți acceptată', [["    PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = p_carte AND u.stare = 'activa' AND u.volum = v_poz.volum FOR KEY SHARE;", '    PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate FOR KEY SHARE;']]],
-  ['M31 proba altui proiect acceptată la emitere', [['  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN\n    RAISE EXCEPTION \'ctc: proba nu există sau nu e a proiectului cărții\' USING ERRCODE = \'23514\';\n  END IF;\n  v_roluri', '  v_roluri']]],
+  ['M31 proba altui proiect acceptată la emitere / import', [["  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN\n    RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';\n  END IF;\n  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis", '  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis']]],
   ['M32 rolurile în plus nevalidate (CHECK-ul le prinde cu alt cod)', [['  IF p_roluri_extra IS NOT NULL AND (array_position(p_roluri_extra, NULL) IS NOT NULL\n     OR NOT (p_roluri_extra <@ ARRAY(SELECT jsonb_array_elements_text(public.fn_ctc_registru_optiuni() -> \'roluri\')))) THEN', '  IF false THEN']]],
   ['M33 politica documentelor deschisă', [['CREATE POLICY ctc_registru_documente_select ON public.ctc_registru_documente FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));', 'CREATE POLICY ctc_registru_documente_select ON public.ctc_registru_documente FOR SELECT TO authenticated USING (true);']]],
   ['M34 serie_pe_tip_proiect pe volum (cheia altei politici)', [["      THEN jsonb_build_object('volum', NULL, 'tip', p_tip, 'cheie', 'tip:' || p_tip)", "      THEN jsonb_build_object('volum', p_volum, 'tip', p_tip, 'cheie', 'tip:' || p_tip)"]]],
@@ -537,7 +583,8 @@ for (const [nume, inl, re] of [
   ['S8 o funcție nouă cheamă altceva (fn_ctc_autorizatii_drept)', [["  IF NOT public.fn_ctc_carte_drept(p_carte, true) THEN\n    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';\n  END IF;\n  IF p_tipareste IS NULL",
     "  IF NOT public.fn_ctc_carte_drept(p_carte, true) OR public.fn_ctc_autorizatii_drept() IS NULL THEN\n    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';\n  END IF;\n  IF p_tipareste IS NULL"]], /cheama in afara .*: (public\.)?fn_ctc_autorizatii_drept\(\)/],
   ['S9 indexul versiunii curente fără filtrul „neanulat”', [["CREATE UNIQUE INDEX ctc_registru_documente_numar_uq ON public.ctc_registru_documente (serie_id, numar) WHERE numar IS NOT NULL AND versiune = 1;", 'CREATE UNIQUE INDEX ctc_registru_documente_numar_uq ON public.ctc_registru_documente (serie_id, numar) WHERE numar IS NOT NULL;']], /postconditie: indexul unic ctc_registru_documente_numar_uq/],
-  ['S10 garda surselor pe toate coloanele', [['CREATE TRIGGER trg_ctc_doc_sursa_garda BEFORE INSERT OR UPDATE OF sursa, fisier_bucket, fisier_path, fisier_nume, referinta_id, carte_id\n  ON public.ctc_documente_carte', 'CREATE TRIGGER trg_ctc_doc_sursa_garda BEFORE INSERT OR UPDATE\n  ON public.ctc_documente_carte']], /postconditie: trigger-ul ctc_documente_carte\.trg_ctc_doc_sursa_garda/],
+  ['S10 garda surselor fără DELETE', [['CREATE TRIGGER trg_ctc_doc_sursa_garda BEFORE INSERT OR UPDATE OR DELETE\n  ON public.ctc_documente_carte', 'CREATE TRIGGER trg_ctc_doc_sursa_garda BEFORE INSERT OR UPDATE\n  ON public.ctc_documente_carte']], /postconditie: trigger-ul ctc_documente_carte\.trg_ctc_doc_sursa_garda/],
+  ['S14 fără politica RESTRICTIVE pe sursele noi', MUTANTI.find(m => m[0].startsWith('M42'))[1], /postconditie: politicile ctc_documente_carte/],
   ['S11 CHECK-ul coerenței fără referinta_id pe upload', [["  (sursa = 'upload' AND fisier_bucket = 'ctc-documente' AND referinta_id IS NULL)", "  (sursa = 'upload' AND fisier_bucket = 'ctc-documente')"]], /postconditie: CHECK-ul ctc_documente_carte\.ctc_doc_sursa_coerenta/],
   ['S12 o poziție emisă care nu e în profil', [["'p2_pvv', 'pvv', 'p2_tabel_sudura'", "'p2_pvv', 'pvv', 'p2_zz', 'pvv', 'p2_tabel_sudura'"]], /postconditie: listele registrului/],
   ['S13 rolurile registrului diferite de S0a', [["'controlor', 'subcontractor'),\n    'pozitii_tip'", "'controlor', 'subcontractor', 'rtz'),\n    'pozitii_tip'"]], /postconditie: listele registrului/],
@@ -562,26 +609,52 @@ const SCEN = {
   revDate: async (db, t) => { await livreaza(db, MIG); await db.exec(CONFIG_SI_DOC); return revino(db, t) },
   revSursa: async (db, t) => {
     await livreaza(db, MIG)
+    await db.exec(CONFIG_SOLO)
     await db.exec(`SELECT set_config('request.jwt.claim.sub', '${U.EDITOR}', false); INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'P', 'x', 60, 'probe', 'executie-contracte', 1); SELECT set_config('request.jwt.claim.sub', '', false);`)
     return revino(db, t)
   },
   revCorp: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_registru_cheie_serie(p_politica text, p_tip text, p_volum text) RETURNS jsonb LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$ SELECT NULL::jsonb $f$;`); return revino(db, t) },
   revTrigger: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_documente_carte DISABLE TRIGGER trg_ctc_doc_sursa_garda'); return revino(db, t) },
   revDep: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_registru_optiuni() $f$;`); return revino(db, t) },
+  // Jakarinos r1: scenariile pe care dry-run-ul de clonă nu le poate construi (sub-modulul ctc.carti / restricția din Execuție)
+  subMp: async (db, t) => {
+    const a = await livreaza(db, t); if (!a.ok) return a
+    await db.exec(CONFIG_SI_DOC)
+    const r = await ca(db, 'SUBMP', `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'N', 'x', 52, 'buletin_ndt', 'izo-ndt', 1) RETURNING id`)
+    return r.code ? { ok: false, eroare: 'cod ' + r.code } : { ok: true }
+  },
+  restransProba: async (db, t) => {
+    const a = await livreaza(db, t); if (!a.ok) return a
+    await db.exec(CONFIG_SI_DOC)
+    const r = await ca(db, 'RESTRANS', `SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p3_pv_rezistenta', NULL, 1, NULL, false)).id`)
+    return r.code ? { ok: false, eroare: 'cod ' + r.code } : { ok: true }
+  },
+  revView: async (db, t) => {
+    await livreaza(db, MIG)
+    const def = (await db.query(`SELECT pg_get_viewdef('public.v_ctc_registru'::regclass) AS d`)).rows[0].d
+    await db.exec(`CREATE OR REPLACE VIEW public.v_ctc_registru WITH (security_invoker = on) AS SELECT * FROM (${def.replace(/;\s*$/, '')}) x WHERE x.stare <> 'zz'`)
+    return revino(db, t)
+  },
+  revIndex: async (db, t) => { await livreaza(db, MIG); await db.exec('DROP INDEX public.ctc_registru_documente_carte_ix'); return revino(db, t) },
   revCheck: async (db, t) => { await livreaza(db, MIG); await db.exec("ALTER TABLE public.ctc_documente_carte DROP CONSTRAINT ctc_documente_carte_fisier_bucket_check; ALTER TABLE public.ctc_documente_carte ADD CONSTRAINT ctc_documente_carte_fisier_bucket_check CHECK (fisier_bucket <> '')"); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270123a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
-  ['P2 migrare: fără cererea amprentelor S0a', 'mig', [["    RAISE EXCEPTION '20270123a: 20270122a (CTC S0a) / fn_sud_drept_buletine / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; S0b se aplica DUPA S0a; nimic schimbat';\n", '']], 's0aCorp'],
+  ['P2 migrare: fără cererea amprentelor S0a', 'mig', [["    RAISE EXCEPTION '20270123a: 20270122a (CTC S0a) / fn_sud_drept_buletine / fn_sud_drept / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; S0b se aplica DUPA S0a; nimic schimbat';\n", '']], 's0aCorp'],
   ['P3 migrare: fără refuzul fn_ctc_ străine necunoscute', 'mig', [['  IF v_necunoscute IS NOT NULL THEN\n', '  IF false THEN\n']], 'strainNecunoscut'],
   ['P4 migrare: fără verificarea trigger-elor ctc_documente_carte', 'mig', [["  IF v_rau IS DISTINCT FROM 'ctc_documente_carte_updated_at' THEN\n    RAISE EXCEPTION '20270123a: triggerele ctc_documente_carte difera de 20260930h: %', coalesce(v_rau, '(niciunul)');\n  END IF;\n", '']], 'triggerStrain'],
   ['P5 migrare: fără verificarea CHECK-urilor 20260930h', 'mig', [["      RAISE EXCEPTION '20270123a: CHECK-ul %.% nu are definitia din 20260930h', 'ctc_documente_carte', r.nume;", '      NULL;']], 'checkSchimbat'],
   ['R1 revenire: fără refuzul pe date în registru', 'rev', [["  IF v_date > 0 THEN\n    RAISE EXCEPTION '20270123a revenire: exista % randuri in registru", "  IF false THEN\n    RAISE EXCEPTION '20270123a revenire: exista % randuri in registru"]], 'revDate'],
   ['R2 revenire: fără refuzul pe sursele noi', 'rev', [["  IF v_date > 0 THEN\n    RAISE EXCEPTION '20270123a revenire: exista % documente ale cartilor", "  IF false THEN\n    RAISE EXCEPTION '20270123a revenire: exista % documente ale cartilor"]], 'revSursa'],
   ['R3 revenire: fără corp_md5', 'rev', [['     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);', "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);"]], 'revCorp'],
-  ['R4 revenire: fără starea trigger-ului', 'rev', [["                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270123a revenire: trigger-ul", "                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN\n      RAISE EXCEPTION '20270123a revenire: trigger-ul"]], 'revTrigger'],
+  ['R4 revenire: fără starea trigger-ului', 'rev', [["                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0\n                     AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN\n      RAISE EXCEPTION '20270123a revenire: trigger-ul", "                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgqual IS NULL AND tg.tgnargs = 0\n                     AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN\n      RAISE EXCEPTION '20270123a revenire: trigger-ul"]], 'revTrigger'],
   ['R5 revenire: fără verificarea dependențelor textuale', 'rev', [["                     AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN", '                     AND false) THEN']], 'revDep'],
   ['R6 revenire: fără verificarea CHECK-urilor extinse', 'rev', [["      RAISE EXCEPTION '20270123a revenire: CHECK-ul ctc_documente_carte.% nu e cel din 20270123a', r.nume;", '      NULL;']], 'revCheck'],
+  // Jakarinos r1
+  ['P6 migrare: legarea buletinului fără citirea fișierelor (MP cu sub-modulul ctc.carti)', 'mig', [["\n       OR NOT public.fn_sud_drept(v_b.proiect_id, 'citire') THEN", ' THEN']], 'subMp'],
+  ['P7 migrare: proba la emitere fără accesul la proiect în Execuție', 'mig', [["  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN\n    RAISE EXCEPTION 'ctc: legarea probei cere accesul la proiectul ei în Execuție' USING ERRCODE = '42501';\n  END IF;\n  v_roluri", '  v_roluri']], 'restransProba'],
+  ['R7 revenire: fără definiția view-ului', 'rev', [["    RAISE EXCEPTION '20270123a revenire: v_ctc_registru nu are definitia livrata';", '    NULL;']], 'revView'],
+  ['R8 revenire: fără definițiile indexurilor', 'rev', [["    RAISE EXCEPTION '20270123a revenire: indexurile registrului / ctc_documente_carte_referinta_idx nu sunt cele livrate';", '    NULL;']], 'revIndex'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

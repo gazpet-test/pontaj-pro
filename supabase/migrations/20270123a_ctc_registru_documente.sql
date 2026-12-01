@@ -115,6 +115,7 @@ BEGIN
           ('public.fn_ctc_carte_drept(bigint, boolean)', '789f7a6b36a3743a8784fc5ced610583', 'sql', 's', true),
           ('public.fn_ctc_config_optiuni()', 'caacf05cf59061a2beae3fd6907bd7fa', 'sql', 'i', false),
           ('public.fn_sud_drept_buletine(bigint)', '8c722a84c21eef3321683e8c42df2899', 'sql', 's', true),
+          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', 's', true),
           ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155', 'sql', 's', true)) a(semnatura, amprenta, limbaj, vol, definer)
         LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
         WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM a.limbaj
@@ -122,7 +123,7 @@ BEGIN
            OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres'
            OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
            OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE')) THEN
-    RAISE EXCEPTION '20270123a: 20270122a (CTC S0a) / fn_sud_drept_buletine / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; S0b se aplica DUPA S0a; nimic schimbat';
+    RAISE EXCEPTION '20270123a: 20270122a (CTC S0a) / fn_sud_drept_buletine / fn_sud_drept / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; S0b se aplica DUPA S0a; nimic schimbat';
   END IF;
   -- în afara obiectelor noi (refuzate mai sus), singurele fn_ctc_% sunt cele 28 străine, după nume (nu după prefix)
   SELECT string_agg(p.proname::text, ', ' ORDER BY p.proname::text) INTO v_necunoscute FROM pg_proc p
@@ -191,6 +192,12 @@ BEGIN
    WHERE tgrelid = 'public.ctc_documente_carte'::regclass AND NOT tgisinternal;
   IF v_rau IS DISTINCT FROM 'ctc_documente_carte_updated_at' THEN
     RAISE EXCEPTION '20270123a: triggerele ctc_documente_carte difera de 20260930h: %', coalesce(v_rau, '(niciunul)');
+  END IF;
+  -- politicile: EXACT cele 4 permisive din 20260930h (se adaugă una RESTRICTIVE pe sursele noi)
+  SELECT string_agg(polname::text || ':' || polcmd::text || ':' || CASE WHEN polpermissive THEN 'p' ELSE 'r' END, ', ' ORDER BY polname::text) INTO v_rau
+    FROM pg_policy WHERE polrelid = 'public.ctc_documente_carte'::regclass;
+  IF v_rau IS DISTINCT FROM 'ctc_documente_carte_delete:d:p, ctc_documente_carte_insert:a:p, ctc_documente_carte_select:r:p, ctc_documente_carte_update:w:p' THEN
+    RAISE EXCEPTION '20270123a: politicile ctc_documente_carte difera de 20260930h: %', coalesce(v_rau, '(niciuna)');
   END IF;
   FOR r IN SELECT * FROM (VALUES
       ('ctc_documente_carte_sursa_check', 'CHECK ((sursa = ANY (ARRAY[''upload''::text, ''arhiva_comenzi''::text])))'),
@@ -337,10 +344,10 @@ CREATE TABLE public.ctc_registru_documente (
   actualizat_de           uuid NOT NULL,
   actualizat_la           timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT ctc_registru_documente_serie_fk FOREIGN KEY (serie_id, carte_id) REFERENCES public.ctc_registru_serii(id, carte_id),
-  -- forma pe origine și stare (ciorna emisă: nimic alocat; emis tipărit: politica + configurația, serie + număr exact când politica are serie;
-  -- import istoric: serie istorică + numărul tipărit și canonic, fără număr alocat)
+  -- forma pe origine și stare (ciorna emisă — vie sau anulată înainte de tipărire: nimic alocat; emis tipărit: politica + configurația, serie + număr
+  -- exact când politica are serie; import istoric: serie istorică + numărul tipărit și canonic, fără număr alocat). Jakarinos r1 P1: ciorna se anulează.
   CONSTRAINT ctc_registru_documente_forma_ck CHECK (
-    (origine = 'emis' AND stare = 'ciorna' AND versiune = 1 AND politica IS NULL AND configuratie_id IS NULL AND serie_id IS NULL AND numar IS NULL
+    (origine = 'emis' AND stare IN ('ciorna', 'anulat') AND versiune = 1 AND politica IS NULL AND configuratie_id IS NULL AND serie_id IS NULL AND numar IS NULL
        AND numar_tiparit IS NULL AND numar_canonic IS NULL)
     OR (origine = 'emis' AND stare <> 'ciorna' AND politica IS NOT NULL AND configuratie_id IS NOT NULL AND numar_tiparit IS NULL AND numar_canonic IS NULL
        AND ((politica = 'fara_numar') = (serie_id IS NULL)) AND ((serie_id IS NULL) = (numar IS NULL)))
@@ -545,7 +552,7 @@ CREATE POLICY ctc_registru_intentii_select ON public.ctc_registru_intentii FOR S
 -- ─── 6. Uneltele interne ale RPC-urilor (EXECUTE doar proprietarul; chemate din RPC-urile DEFINER) ─────────────────────────────────────────────
 -- cheia intenției (L04): revendicare atomică ÎNAINTEA oricărui lock (INSERT … ON CONFLICT DO NOTHING; o cerere concurentă cu aceeași cheie așteaptă
 -- commit-ul celeilalte). Întoarce NULL = cerere nouă (RPC-ul continuă și scrie rezultatul), altfel id-ul rezultatului deja scris.
--- Aceeași cheie cu altă operație / altă amprentă / alt cont = 22023 (nu se execută nimic).
+-- Aceeași cheie cu altă operație / altă amprentă / alt cont = CT409 (apelul nu execută nimic; cheia există deja pe server).
 CREATE FUNCTION public.fn_ctc_registru_intentie(p_cheie uuid, p_operatie text, p_amprenta text) RETURNS bigint
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_n integer; v_i public.ctc_registru_intentii%ROWTYPE;
@@ -559,12 +566,14 @@ BEGIN
   IF v_n = 1 THEN RETURN NULL; END IF;
   SELECT i.* INTO v_i FROM public.ctc_registru_intentii i WHERE i.cheie = p_cheie;
   IF v_i.creat_de IS DISTINCT FROM auth.uid() OR v_i.operatie IS DISTINCT FROM p_operatie OR v_i.amprenta IS DISTINCT FROM p_amprenta OR v_i.rezultat_id IS NULL THEN
-    RAISE EXCEPTION 'ctc: cheia de intenție a fost folosită pentru altă cerere; nimic executat' USING ERRCODE = '22023';
+    -- cod PROPRIU (nu 22023): clientul trebuie să-l deosebească de un refuz de business — cheia EXISTĂ pe server (altă cerere / alt cont), deci
+    -- intenția locală nu e dovedit neexecutată (L05, Jakarinos ecran r1 P1)
+    RAISE EXCEPTION 'ctc: cheia de intenție a fost folosită pentru altă cerere; apelul acesta nu a executat nimic' USING ERRCODE = 'CT409';
   END IF;
   RETURN v_i.rezultat_id;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_registru_intentie(uuid, text, text) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_registru_intentie(uuid, text, text) IS 'CTC (intern): revendicarea cheii de intenție (L04); NULL = cerere nouă, altfel rezultatul deja scris; altă cerere pe aceeași cheie = 22023. 20270123a.';
+COMMENT ON FUNCTION public.fn_ctc_registru_intentie(uuid, text, text) IS 'CTC (intern): revendicarea cheii de intenție (L04); NULL = cerere nouă, altfel rezultatul deja scris; altă cerere pe aceeași cheie = CT409. 20270123a.';
 
 -- alocarea numărului unei ciorne (ciorna → tiparit). Apelantul ține deja: cartea FOR KEY SHARE, configurația activă FOR SHARE, documentul FOR UPDATE.
 -- Ordinea de aici: pg_advisory_xact_lock(carte, volum, cheie) → seria (creată la nevoie) FOR UPDATE → ultimul + 1.
@@ -661,10 +670,14 @@ BEGIN
     PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = p_carte AND u.stare = 'activa' AND u.volum = v_poz.volum FOR KEY SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'ctc: unitatea nu e o unitate activă a cărții, în volumul poziției' USING ERRCODE = '23514'; END IF;
   END IF;
+  -- proba: a proiectului cărții ȘI cu citirea proiectului în Execuție (contul restrâns pe proiecte nu leagă proiectele nepermise; Jakarinos r1 P1)
   IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN
     RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
   END IF;
-  v_roluri := ARRAY(SELECT DISTINCT r FROM unnest(v_poz.roluri_semnatari || coalesce(p_roluri_extra, '{}')) r ORDER BY r);
+  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
+    RAISE EXCEPTION 'ctc: legarea probei cere accesul la proiectul ei în Execuție' USING ERRCODE = '42501';
+  END IF;
+  v_roluri :=ARRAY(SELECT DISTINCT r FROM unnest(v_poz.roluri_semnatari || coalesce(p_roluri_extra, '{}')) r ORDER BY r);
   INSERT INTO public.ctc_registru_documente (document_uid, carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, versiune, stare,
                                              roluri_cerute, creat_de, actualizat_de)
   VALUES (gen_random_uuid(), p_carte, v_poz.volum, v_tip, v_poz.id, p_unitate, p_proba, 'emis', 1, 'ciorna', v_roluri, auth.uid(), auth.uid())
@@ -943,6 +956,9 @@ BEGIN
   IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN
     RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
   END IF;
+  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
+    RAISE EXCEPTION 'ctc: legarea probei cere accesul la proiectul ei în Execuție' USING ERRCODE = '42501';
+  END IF;
   INSERT INTO public.ctc_registru_documente (document_uid, carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, serie_id,
                                              numar_tiparit, numar_canonic, versiune, stare, roluri_cerute, creat_de, actualizat_de)
   VALUES (gen_random_uuid(), v_carte, v_s.volum, v_tip, v_poz.id, p_unitate, p_proba, 'import_istoric', v_s.id,
@@ -993,20 +1009,47 @@ ALTER TABLE public.ctc_documente_carte ADD CONSTRAINT ctc_doc_sursa_coerenta CHE
   OR (sursa = 'registru' AND fisier_bucket = 'ctc-documente' AND referinta_id IS NOT NULL AND cfd_id IS NULL));
 CREATE INDEX ctc_documente_carte_referinta_idx ON public.ctc_documente_carte (sursa, referinta_id) WHERE referinta_id IS NOT NULL;
 
--- garda surselor noi (L07 / L08 / L09): DEFINER — citește entitatea referită ca proprietar și verifică EXPLICIT dreptul apelantului pe ea (un cont
--- fără drept pe sursă și o sursă inexistentă dau același refuz generic, 42501). Sursele vechi (upload / arhiva_comenzi) trec neatinse.
+-- garda surselor noi (L07 / L08 / L09; Jakarinos r1 P1 / P2): DEFINER — citește entitatea referită ca proprietar și verifică EXPLICIT dreptul apelantului
+-- pe ea (un cont fără drept pe sursă și o sursă inexistentă dau același refuz generic, 42501). Rândurile EXCLUSIV pe sursele vechi (upload /
+-- arhiva_comenzi, înainte și după) trec neatinse (politicile 20260930h). ORICE scriere care atinge un rând pe o sursă nouă — inserarea, modificarea
+-- oricărei coloane, întoarcerea pe o sursă veche, ștergerea — cere contul logat și scrierea CTC pe carte (modulul, nu doar steagul vechi):
+--   * întoarcerea pe o sursă veche (acțiunile vechi ale ecranului: încarcă / atașează din arhivă / scoate fișierul) golește referinta_id (serverul);
+--   * pe o sursă nouă: cartea are configurație (S0a îi îngheață atunci proiectul: o legătură nu rămâne pe proiectul altei cărți la o mutare);
+--     sursa se revalidează și calea / bucket-ul se rescriu din ea la orice schimbare a coloanelor de sursă; o schimbare doar de metadate (status,
+--     observații, pagini) nu le atinge.
 CREATE FUNCTION public.fn_ctc_doc_sursa_garda() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_proiect bigint; v_b record; v_p record; v_r record;
+DECLARE v_proiect bigint; v_b record; v_p record; v_r record; v_vechi_nou boolean; v_nou boolean;
 BEGIN
-  IF NEW.sursa IN ('upload', 'arhiva_comenzi') THEN RETURN NEW; END IF;
-  IF auth.uid() IS NULL OR NOT public.fn_ctc_carte_drept(NEW.carte_id, true) THEN
+  v_vechi_nou := TG_OP IN ('UPDATE', 'DELETE') AND OLD.sursa NOT IN ('upload', 'arhiva_comenzi');
+  v_nou := TG_OP IN ('INSERT', 'UPDATE') AND NEW.sursa NOT IN ('upload', 'arhiva_comenzi');
+  IF NOT v_vechi_nou AND NOT v_nou THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  IF auth.uid() IS NULL OR (v_vechi_nou AND NOT public.fn_ctc_carte_drept(OLD.carte_id, true))
+     OR (TG_OP <> 'DELETE' AND NOT public.fn_ctc_carte_drept(NEW.carte_id, true)) THEN
     RAISE EXCEPTION 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  IF NOT v_nou THEN
+    NEW.referinta_id := NULL;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND v_vechi_nou AND NEW.sursa = OLD.sursa AND NEW.carte_id = OLD.carte_id AND NEW.referinta_id IS NOT DISTINCT FROM OLD.referinta_id
+     AND NEW.fisier_bucket = OLD.fisier_bucket AND NEW.fisier_path IS NOT DISTINCT FROM OLD.fisier_path AND NEW.fisier_nume IS NOT DISTINCT FROM OLD.fisier_nume
+     AND NEW.fisier_size_bytes IS NOT DISTINCT FROM OLD.fisier_size_bytes AND NEW.cfd_id IS NOT DISTINCT FROM OLD.cfd_id THEN
+    RETURN NEW;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ctc_carte_configuratii k WHERE k.carte_id = NEW.carte_id) THEN
+    RAISE EXCEPTION 'ctc: legarea unei surse din arhive cere configurația cărții (proiectul cărții se îngheață odată cu ea)' USING ERRCODE = '23514';
   END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = NEW.carte_id;
   IF NEW.sursa = 'buletin_ndt' THEN
     SELECT b.proiect_id, b.fisier_path, b.fisier_nume, b.stare INTO v_b FROM public.sud_buletine b WHERE b.id = NEW.referinta_id FOR SHARE;
-    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect OR NOT public.fn_sud_drept_buletine(v_b.proiect_id) THEN
+    -- dreptul pe buletine (S2b) ȘI citirea fișierului: politicile izo-ndt cer fn_sud_drept(proiect, 'citire'), pe care scrierea nu o implică
+    IF v_b.proiect_id IS NULL OR v_proiect IS NULL OR v_b.proiect_id <> v_proiect OR NOT public.fn_sud_drept_buletine(v_b.proiect_id)
+       OR NOT public.fn_sud_drept(v_b.proiect_id, 'citire') THEN
       RAISE EXCEPTION 'ctc: buletinul NDT nu există, nu e al proiectului cărții sau nu ai dreptul pe el' USING ERRCODE = '42501';
     END IF;
     IF v_b.stare <> 'confirmat' THEN RAISE EXCEPTION 'ctc: doar un buletin NDT confirmat intră în carte (acesta e %)', v_b.stare USING ERRCODE = '23514'; END IF;
@@ -1036,9 +1079,13 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_doc_sursa_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_doc_sursa_garda() IS 'CTC (trigger pe ctc_documente_carte): sursele buletin_ndt / probe / registru — contul logat cu dreptul de scriere CTC + dreptul pe entitatea referită, pe proiectul cărții; calea și bucket-ul scrise de server din sursă. Sursele vechi neatinse. 20270123a.';
-CREATE TRIGGER trg_ctc_doc_sursa_garda BEFORE INSERT OR UPDATE OF sursa, fisier_bucket, fisier_path, fisier_nume, referinta_id, carte_id
+COMMENT ON FUNCTION public.fn_ctc_doc_sursa_garda() IS 'CTC (trigger pe ctc_documente_carte): orice scriere / ștergere a unui rând pe sursele buletin_ndt / probe / registru — contul logat cu scrierea CTC (modulul) + configurația cărții + dreptul pe entitatea referită, pe proiectul cărții; calea și bucket-ul scrise de server; întoarcerea pe o sursă veche golește referința. Rândurile exclusiv pe sursele vechi neatinse. 20270123a.';
+CREATE TRIGGER trg_ctc_doc_sursa_garda BEFORE INSERT OR UPDATE OR DELETE
   ON public.ctc_documente_carte FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_doc_sursa_garda();
+-- citirea rândurilor pe sursele noi: DOAR cu dreptul CTC de modul (RESTRICTIVE, se adaugă la politicile 20260930h pe steagul vechi; rândurile pe
+-- sursele vechi rămân exact ca azi). SCHIMBARE DE POLITICĂ pe un tabel existent: cere „da”-ul owner-ului la aplicare (Jakarinos r1 P1).
+CREATE POLICY ctc_documente_carte_surse_noi_r ON public.ctc_documente_carte AS RESTRICTIVE FOR SELECT TO authenticated
+  USING (sursa IN ('upload', 'arhiva_comenzi') OR public.fn_ctc_carte_drept(carte_id, false));
 
 -- ─── 10. Postcondiții ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$
@@ -1051,7 +1098,7 @@ DECLARE r record; v_rau text; v_alt text; v_n integer;
                                      'fn_ctc_refuz_stergere', 'fn_ctc_config_noua', 'fn_ctc_unitate_adauga', 'fn_ctc_unitate_retrage', 'fn_ctc_pccvi_rand_salveaza',
                                      'fn_ctc_pccvi_amprenta', 'fn_ctc_pccvi_confirma'];
   -- funcțiile străine pe care cele noi AU VOIE să le cheme (EXACT după nume): dreptul / listele S0a, dreptul buletinelor (S2b), accesul pe proiect
-  v_permise constant text[] := ARRAY['fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_sud_drept_buletine', 'fn_executie_proiect_permis'];
+  v_permise constant text[] := ARRAY['fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_sud_drept_buletine', 'fn_sud_drept', 'fn_executie_proiect_permis'];
 BEGIN
   -- tabelele noi: RLS activ, fără FORCE, proprietar postgres, drepturile EXACTE (authenticated doar SELECT; anon / service_role nimic), o politică
   FOR r IN SELECT * FROM (VALUES
@@ -1160,14 +1207,22 @@ BEGIN
         to_regclass('public.ctc_registru_semnaturi'), to_regclass('public.ctc_registru_intentii'))) <> 12 THEN
     RAISE EXCEPTION '20270123a: postconditie: alte trigger-e pe tabelele noi';
   END IF;
-  -- ctc_documente_carte: EXACT trigger-ul vechi + garda surselor (BEFORE INSERT OR UPDATE OF <6 coloane>, ROW, tgtype 23, DEFINER)
+  -- ctc_documente_carte: EXACT trigger-ul vechi + garda surselor (BEFORE INSERT OR UPDATE OR DELETE, ROW, tgtype 31, toate coloanele, DEFINER)
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_documente_carte'::regclass AND NOT tgisinternal;
   IF v_rau IS DISTINCT FROM 'ctc_documente_carte_updated_at, trg_ctc_doc_sursa_garda' THEN RAISE EXCEPTION '20270123a: postconditie: triggerele ctc_documente_carte: %', v_rau; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.ctc_documente_carte'::regclass AND tg.tgname = 'trg_ctc_doc_sursa_garda' AND NOT tg.tgisinternal
-                   AND tg.tgfoid = to_regprocedure('public.fn_ctc_doc_sursa_garda()') AND tg.tgtype = 23 AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
-                   AND (SELECT string_agg(a.attname::text, ',' ORDER BY a.attname::text) FROM unnest(tg.tgattr::int2[]) k(n)
-                          JOIN pg_attribute a ON a.attrelid = tg.tgrelid AND a.attnum = k.n) = 'carte_id,fisier_bucket,fisier_nume,fisier_path,referinta_id,sursa') THEN
-    RAISE EXCEPTION '20270123a: postconditie: trigger-ul ctc_documente_carte.trg_ctc_doc_sursa_garda (functie / moment / coloane / stare)';
+                   AND tg.tgfoid = to_regprocedure('public.fn_ctc_doc_sursa_garda()') AND tg.tgtype = 31 AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
+                   AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN
+    RAISE EXCEPTION '20270123a: postconditie: trigger-ul ctc_documente_carte.trg_ctc_doc_sursa_garda (functie / moment / evenimente / coloane / stare)';
+  END IF;
+  -- ctc_documente_carte: cele 4 politici 20260930h + EXACT politica RESTRICTIVE de citire pe sursele noi
+  SELECT string_agg(polname::text || ':' || polcmd::text || ':' || CASE WHEN polpermissive THEN 'p' ELSE 'r' END, ', ' ORDER BY polname::text) INTO v_rau
+    FROM pg_policy WHERE polrelid = 'public.ctc_documente_carte'::regclass;
+  IF v_rau IS DISTINCT FROM 'ctc_documente_carte_delete:d:p, ctc_documente_carte_insert:a:p, ctc_documente_carte_select:r:p, ctc_documente_carte_surse_noi_r:r:r, ctc_documente_carte_update:w:p'
+     OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass AND p.polname = 'ctc_documente_carte_surse_noi_r'
+                      AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL
+                      AND pg_get_expr(p.polqual, p.polrelid) = '((sursa = ANY (ARRAY[''upload''::text, ''arhiva_comenzi''::text])) OR fn_ctc_carte_drept(carte_id, false))') THEN
+    RAISE EXCEPTION '20270123a: postconditie: politicile ctc_documente_carte: %', v_rau;
   END IF;
   -- ctc_documente_carte: CHECK-urile noi, exact; coloana nouă fără drepturi pe coloană; drepturile tabelului neschimbate de aici
   FOR r IN SELECT * FROM (VALUES
@@ -1196,7 +1251,10 @@ BEGIN
       RAISE EXCEPTION '20270123a: postconditie: indexul unic %', r.ix;
     END IF;
   END LOOP;
-  -- view-ul: security_invoker, drepturi exacte
+  -- view-ul: definiția livrată (aceeași constantă o cere revenirea), security_invoker, drepturi exacte
+  IF (SELECT md5(pg_get_viewdef('public.v_ctc_registru'::regclass))) IS DISTINCT FROM '369529008bce0a529222c76498a79886' THEN  -- VIEW_MD5_20270123a
+    RAISE EXCEPTION '20270123a: postconditie: v_ctc_registru nu are definitia livrata';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.v_ctc_registru') AND c.relkind = 'v' AND pg_get_userbyid(c.relowner) = 'postgres'
                    AND c.reloptions @> ARRAY['security_invoker=on']
                    AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (

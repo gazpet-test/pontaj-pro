@@ -191,7 +191,8 @@ nimic din S0a, S2b, Izometrie sau Execuție.
   Europe/Bucharest), `hr_decizie_id` rezervat S9a (CHECK: NULL până atunci), retragere cu motiv o singură dată. O bifă activă pe (document, rol).
 * **`ctc_registru_intentii`** (L04 / L05): cheia UUID a fiecărei scrieri, operația, amprenta cererii (md5), rezultatul. Contul își vede doar cheile
   proprii (după un răspuns necunoscut ecranul își caută cheia). Retry cu aceeași cheie = același rezultat (aceeași serie, același număr); aceeași cheie
-  cu altă cerere sau de alt cont = 22023, nimic executat.
+  cu altă cerere sau de alt cont = **CT409** (cod propriu: apelul nu execută nimic, dar cheia EXISTĂ pe server — clientul nu o tratează ca refuz
+  care dovedește neexecutarea, L05).
 * Fără DELETE / TRUNCATE pe niciun tabel al registrului (trigger-e de refuz); proveniența (`creat_de`, `actualizat_de`, `anulat_de`, `retrasa_de`,
   `confirmata_de`) o scriu gărzile BEFORE din `auth.uid()`; fără cont logat = 42501.
 
@@ -236,14 +237,21 @@ serializează cu emiterea, deci politica e cea a configurației active la tipăr
   `ctc_documente_carte_sursa_check` / `_fisier_bucket_check` / `ctc_doc_sursa_coerenta` înlocuite (aceleași nume) cu listele extinse; pe sursele
   vechi `referinta_id` e NULL. `$stare$` verifică definițiile 20260930h exacte și că toate rândurile existente sunt pe sursele vechi: **aplicarea nu
   modifică date** (preview-ul de producție numără rândurile pe sursă / bucket și pe cele respinse de noul CHECK, așteptat 0).
-* Garda `trg_ctc_doc_sursa_garda` (BEFORE INSERT OR UPDATE OF sursa, fisier_bucket, fisier_path, fisier_nume, referinta_id, carte_id; SECURITY DEFINER
-  cu verificări explicite): pe sursele noi cere contul logat + dreptul de scriere CTC pe carte (modulul) + dreptul pe entitatea referită, pe proiectul
-  cărții (L09): buletinul **confirmat** cu `fn_sud_drept_buletine` (owner / MP / responsabilul CTC din rubrică, S2b), proba de presiune **cu fișier**
-  cu `fn_executie_proiect_permis` (citire; contul restrâns în Execuție nu leagă proiectele nepermise), documentul registrului **semnat / în carte**
-  (cu scan) al aceleiași cărți. Calea, bucket-ul și numele fișierului le scrie SERVERUL din sursă (L08): un client nu poate alege alt fișier. Sursele
-  vechi trec neatinse (aceleași politici cu steagul `can_access_ctc`).
+* Garda `trg_ctc_doc_sursa_garda` (BEFORE INSERT OR UPDATE OR DELETE, ROW; SECURITY DEFINER cu verificări explicite; Jakarinos r1): rândurile EXCLUSIV pe
+  sursele vechi trec neatinse (politicile 20260930h cu steagul `can_access_ctc`). ORICE scriere care atinge un rând pe o sursă nouă — inserarea,
+  modificarea oricărei coloane, întoarcerea pe o sursă veche, ștergerea — cere contul logat + scrierea CTC pe carte (modulul). Pe sursa nouă: cartea are
+  **configurație** (S0a îi îngheață atunci proiectul, deci o legătură nu poate ajunge pe proiectul altei cărți), plus dreptul pe entitatea referită, pe
+  proiectul cărții (L09): buletinul **confirmat** cu `fn_sud_drept_buletine` (owner / MP / responsabilul CTC, S2b) ȘI `fn_sud_drept(proiect, 'citire')`
+  (citirea fișierului; un MP cu sub-modulul `ctc.carti` scrie pe buletine, dar nu le citește), proba de presiune **cu fișier** cu
+  `fn_executie_proiect_permis` (contul restrâns în Execuție nu leagă proiectele nepermise; aceeași regulă la `p_proba` în emitere / import), documentul
+  registrului **semnat / în carte** (cu scan) al aceleiași cărți. Calea, bucket-ul și numele fișierului le scrie SERVERUL din sursă (L08); o schimbare
+  doar de metadate (status, observații, pagini) nu le atinge. Întoarcerea pe o sursă veche (acțiunile vechi ale ecranului: încarcă / atașează din
+  arhivă / scoate fișierul, `src/ctc/ctcDb.js`) golește `referinta_id` pe server.
+* **Politica nouă `ctc_documente_carte_surse_noi_r`** (RESTRICTIVE, SELECT): rândurile pe sursele noi se văd DOAR cu dreptul CTC de modul (cele vechi exact
+  ca azi). E o schimbare de politică pe un tabel existent: intră la „da”-ul owner-ului la aplicare. Efect: un cont doar cu steagul vechi nu vede
+  legăturile din arhive (nici în progresul cărții).
 * **Fișierele din `izo-ndt` NU primesc politică nouă**: CTC le citește prin politicile existente ale Izometriei (`sud_ndt_citire` + restrictiva
-  `sud_ndt_r_sel` cer `fn_sud_drept(proiect, 'citire')`, pe care `fn_sud_drept_buletine` — cerut la legare — îl implică). Porțile Izometrie amprentează
+  `sud_ndt_r_sel` cer `fn_sud_drept(proiect, 'citire')`, verificat explicit la legare). Porțile Izometrie amprentează
   politicile `storage.objects`, deci S0b nu le atinge (`IZO_PORTI: neatins`).
 
 ### 3.5 Codurile de eroare pentru ecran
@@ -251,7 +259,8 @@ serializează cu emiterea, deci politica e cea a configurației active la tipăr
 | Cod | Când |
 |---|---|
 | 42501 | fără drept de scriere CTC (sau document / carte inexistente); sursa referită inexistentă / a altui proiect / fără drept pe ea; fără cont logat |
-| 22023 | cheie lipsă / refolosită pentru altă cerere; poziție care nu se emite din registru; motiv / etichetă / număr tipărit gol; bifă cu doi semnatari / niciunul / dată viitoare; scan în afara `registru/<carte>/<document>/` |
+| CT409 | cheia de intenție există deja pentru altă cerere / alt cont (apelul nu a executat nimic; intenția locală rămâne de lămurit) |
+| 22023 | cheie lipsă; poziție care nu se emite din registru; motiv / etichetă / număr tipărit gol; bifă cu doi semnatari / niciunul / dată viitoare; scan în afara `registru/<carte>/<document>/` |
 | 23505 | serie istorică cu aceeași etichetă pe volum; a doua bifă activă pe același rol |
 | 23514 | regulă de business: fără configurație activă, politica necunoscută / dezactivată, tipul `decizie`, tranziție nepermisă, a doua tipărire, unitate / probă străină, rol necerut, „semnat” fără scan sau fără toate bifele, buletin neconfirmat, probă fără fișier, document din registru nesemnat |
 | 42P01 / PGRST202 | migrarea neaplicată → ecranul arată „registrul nu e încă activ”, fără scrieri |

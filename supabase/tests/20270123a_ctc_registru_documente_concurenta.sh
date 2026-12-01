@@ -28,7 +28,7 @@
 #   c_retry_commit       A: emite cu cheia K NECOMIS. B: aceeași cheie, aceeași cerere → AȘTEAPTĂ (cheia necomisă de sub PK). A COMMIT → B: 00000, ACELAȘI
 #                        document și număr; un singur document pe cheie.
 #   c_retry_rollback     A: cheia K2 NECOMIS. B: aceeași cheie → așteaptă. A ROLLBACK → B: 00000, documentul lui B (numărul următor; cel al lui A nu există).
-#   c_retry_alta_cerere  A: cheia K3 NECOMIS. B: aceeași cheie, ALTĂ poziție → așteaptă. A COMMIT → B: 22023 (cheia folosită pentru altă cerere).
+#   c_retry_alta_cerere  A: cheia K3 NECOMIS. B: aceeași cheie, ALTĂ poziție → așteaptă. A COMMIT → B: CT409 (cheia folosită pentru altă cerere).
 #   c_config_apoi_emitere A: fn_ctc_config_noua (PVLA → necunoscut) NECOMIS (cartea FOR UPDATE). B: emite PVLA → AȘTEAPTĂ (cartea FOR KEY SHARE). A COMMIT →
 #                        B: 23514 (B citește configurația ACTIVĂ după commit: politica necunoscută).
 #   c_emitere_apoi_config A: emite PV probă NECOMIS (configurația FOR SHARE). B: fn_ctc_config_noua → AȘTEAPTĂ. A COMMIT → B: 00000 (versiunea nouă); documentul
@@ -276,14 +276,14 @@ echo "c_retry_rollback: A cheia K2 NECOMIS; B aceeasi cheie → asteapta; A ROLL
 }
 
 # ── c_retry_alta_cerere ──
-echo "c_retry_alta_cerere: A cheia K3 NECOMIS; B aceeasi cheie, alta pozitie → asteapta; A COMMIT → B 22023"
+echo "c_retry_alta_cerere: A cheia K3 NECOMIS; B aceeasi cheie, alta pozitie → asteapta; A COMMIT → B CT409"
 {
   deschideA
   pasA K3a "BEGIN;" "$(ca $U_ED2)" "$(emite_sql $K3 p2_pvla)"; astept 00000 "$A_STARE" "A: cheia K3, NECOMIS"
   pornesteB k3 "$(ca $U_ED2)" "$(emite_sql $K3 p1_pvrc_material)"
   bariera 1
   pasA K3b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaBtoate; rezB k3; astept 22023 "$B_STARE" "B: cheia folosita pentru alta cerere → 22023"
+  asteaptaBtoate; rezB k3; astept CT409 "$B_STARE" "B: cheia folosita pentru alta cerere → CT409"
   contine 'folosită pentru altă cerere' "$B_MSG" "B: mesajul exact"
   inchideA
 }

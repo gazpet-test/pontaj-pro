@@ -170,6 +170,7 @@ functie	functie public.fn_ctc_registru_serie_istorica(uuid,bigint,text,text,text
 functie	functie public.fn_ctc_registru_tipareste(uuid,bigint)	creat
 functie	functie public.fn_ctc_registru_tranzitie_permisa(text,text)	creat
 functie	functie public.fn_ctc_registru_versiune_noua(uuid,bigint,text)	creat
+politica	politica public.ctc_documente_carte.ctc_documente_carte_surse_noi_r	creat
 politica	politica public.ctc_registru_documente.ctc_registru_documente_select	creat
 politica	politica public.ctc_registru_intentii.ctc_registru_intentii_select	creat
 politica	politica public.ctc_registru_semnaturi.ctc_registru_semnaturi_select	creat

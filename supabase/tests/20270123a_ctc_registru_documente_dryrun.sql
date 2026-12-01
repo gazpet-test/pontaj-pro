@@ -9,7 +9,7 @@
 --              PVLA constructii = 1 (alt volum); FD proba = 1 (registrul constructorului, pe proiect); tabel sudura 1 / buletin VT 1 (numerotare proprie,
 --              pe tip); PVV = fara numar; decizie = 23514; politica necunoscut / dezactivat = 23514; serie_pe_tip_proiect = cheie tip:<tip>, volum NULL;
 --              ciorna -> tipareste = urmatorul numar; ciorna tiparita a doua oara = 23514; retry cu aceeasi cheie = acelasi document si numar, fara serie noua;
---              aceeasi cheie cu alta cerere = 22023; anularea NU elibereaza numarul; pozitie neemisa = 22023; unitate / proba straine = 23514
+--              aceeasi cheie cu alta cerere / de alt cont = CT409 (codul propriu al conflictului de cheie); anularea NU elibereaza numarul; pozitie neemisa = 22023; unitate / proba straine = 23514
 --   t_versiuni versiune noua: acelasi numar, v1 anulata cu motivul care trimite la v2; versiune noua pe anulat = 23514; anulare + a doua anulare = 23514;
 --              motiv gol = 22023; UPDATE / DELETE direct (ca postgres, cu JWT) = 23514; fara JWT = 42501
 --   t_semnare  bifa pe rol cerut ok; rol necerut = 23514; rol dublu = 23505; angajat inexistent = 23514; doi semnatari / niciunul / data viitoare = 22023;
@@ -58,6 +58,13 @@ BEGIN
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v_p2, 'DRY-B-T9') RETURNING id INTO v_t9;
   INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (v_p1, 'DRY S0B carte unu') RETURNING id INTO v_c1;
   INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (v_p2, 'DRY S0B carte doi') RETURNING id INTO v_c2;
+  -- cartea trei (proiectul trei, u_ed MP): FARA configuratie — legarea surselor noi o cere (proiectul se ingheata odata cu ea)
+  INSERT INTO public.executie_proiecte (cod_intern, nume, mp_employee_id) VALUES ('DRY-S0B-P3', 'DRY S0B PROIECT TREI', v_emp) RETURNING id INTO v_x;
+  PERFORM set_config('dry.p3', v_x::text, true);
+  INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (v_x, 'DRY S0B carte trei (fara configuratie)') RETURNING id INTO v_x;
+  PERFORM set_config('dry.c3', v_x::text, true);
+  INSERT INTO public.executie_probe_presiune (proiect_id, denumire, fisier_path, fisier_nume) VALUES (current_setting('dry.p3')::bigint, 'DRY proba 3', 'probe-presiune/' || current_setting('dry.p3') || '/dry_p3.pdf', 'dry_p3.pdf') RETURNING id INTO v_x;
+  PERFORM set_config('dry.pp3', v_x::text, true);
   PERFORM set_config('dry.emp', v_emp::text, true);
   PERFORM set_config('dry.p1', v_p1::text, true); PERFORM set_config('dry.p2', v_p2::text, true);
   PERFORM set_config('dry.t1', v_t1::text, true); PERFORM set_config('dry.c1', v_c1::text, true); PERFORM set_config('dry.c2', v_c2::text, true);
@@ -252,7 +259,7 @@ BEGIN
   IF NOT pg_temp.rd_refuza('ed', format('SELECT public.fn_ctc_registru_emite(gen_random_uuid(), %s, ''p1_decizie_ctc'', NULL, NULL, ARRAY[''ctc'']::text[], true)', pg_temp.rd_v('c1')), '23514') THEN
     RAISE EXCEPTION 't_alocare FAIL: decizia s-a numerotat';
   END IF;
-  -- retry cu aceeasi cheie: acelasi document, acelasi numar, nicio serie noua; aceeasi cheie cu alta cerere = 22023
+  -- retry cu aceeasi cheie: acelasi document, acelasi numar, nicio serie noua; aceeasi cheie cu alta cerere = CT409
   v := pg_temp.rd_emite('ed', 'p2_pvla', true, v_c);
   SELECT count(*) INTO v_n FROM public.ctc_registru_serii WHERE carte_id = pg_temp.rd_v('c1');
   v2 := pg_temp.rd_emite('ed', 'p2_pvla', true, v_c);
@@ -260,8 +267,8 @@ BEGIN
      OR (SELECT count(*) FROM public.ctc_registru_documente WHERE carte_id = pg_temp.rd_v('c1') AND tip_document = 'pvla' AND volum = 'conducta') <> 2 THEN
     RAISE EXCEPTION 't_alocare FAIL: retry cu aceeasi cheie (% / %, numar % / %)', v.id, v2.id, v.numar, v2.numar;
   END IF;
-  IF NOT pg_temp.rd_refuza('ed', format('SELECT public.fn_ctc_registru_emite(%L::uuid, %s, ''p2_pvla'', NULL, NULL, NULL, false)', v_c, pg_temp.rd_v('c1')), '22023')
-     OR NOT pg_temp.rd_refuza('e2', format('SELECT public.fn_ctc_registru_emite(%L::uuid, %s, ''p2_pvla'', NULL, NULL, NULL, true)', v_c, pg_temp.rd_v('c1')), '22023') THEN
+  IF NOT pg_temp.rd_refuza('ed', format('SELECT public.fn_ctc_registru_emite(%L::uuid, %s, ''p2_pvla'', NULL, NULL, NULL, false)', v_c, pg_temp.rd_v('c1')), 'CT409')
+     OR NOT pg_temp.rd_refuza('e2', format('SELECT public.fn_ctc_registru_emite(%L::uuid, %s, ''p2_pvla'', NULL, NULL, NULL, true)', v_c, pg_temp.rd_v('c1')), 'CT409') THEN
     RAISE EXCEPTION 't_alocare FAIL: cheia refolosita cu alta cerere / de alt cont';
   END IF;
   -- ciorna -> tipareste: urmatorul numar; a doua tiparire = 23514; retry al tiparirii = acelasi numar
@@ -340,6 +347,19 @@ BEGIN
   IF NOT pg_temp.rd_refuza('ed', format('SELECT public.fn_ctc_registru_versiune_noua(gen_random_uuid(), %s, ''x'')', v.id), '23514') THEN
     RAISE EXCEPTION 't_versiuni FAIL: versiune noua pe ciorna';
   END IF;
+  -- ciorna se anuleaza (fara numar, seriile neatinse); retry cu aceeasi cheie = acelasi rand (Jakarinos r1 P1)
+  DECLARE v_c uuid := gen_random_uuid(); v_a public.ctc_registru_documente%ROWTYPE; v_b public.ctc_registru_documente%ROWTYPE; v_ser text;
+  BEGIN
+    SELECT string_agg(id || ':' || ultimul_numar, ',' ORDER BY id) INTO v_ser FROM public.ctc_registru_serii WHERE carte_id = pg_temp.rd_v('c1');
+    PERFORM pg_temp.rd_ca('ed');
+    SELECT * INTO v_a FROM public.fn_ctc_registru_anuleaza(v_c, v.id, 'DRY ciorna gresita');
+    SELECT * INTO v_b FROM public.fn_ctc_registru_anuleaza(v_c, v.id, 'DRY ciorna gresita');
+    PERFORM pg_temp.rd_postgres();
+    IF v_a.stare <> 'anulat' OR v_a.numar IS NOT NULL OR v_a.politica IS NOT NULL OR v_b.id <> v_a.id OR v_b.stare <> 'anulat'
+       OR (SELECT string_agg(id || ':' || ultimul_numar, ',' ORDER BY id) FROM public.ctc_registru_serii WHERE carte_id = pg_temp.rd_v('c1')) IS DISTINCT FROM v_ser THEN
+      RAISE EXCEPTION 't_versiuni FAIL: anularea ciornei (stare %, numar %, retry %)', v_a.stare, v_a.numar, v_b.id;
+    END IF;
+  END;
   PERFORM pg_temp.rd_ca('ed');
   PERFORM public.fn_ctc_registru_anuleaza(gen_random_uuid(), v2.id, 'DRY anulare v2');
   PERFORM pg_temp.rd_postgres();
@@ -543,6 +563,47 @@ BEGIN
   IF NOT pg_temp.rd_refuza('fl', format('UPDATE public.ctc_documente_carte SET referinta_id = 1 WHERE id = %s', v_id), '23514')
      OR NOT pg_temp.rd_refuza('fl', format('UPDATE public.ctc_documente_carte SET fisier_bucket = ''izo-ndt'' WHERE id = %s', v_id), '23514') THEN
     RAISE EXCEPTION 't_surse FAIL: referinta / bucket strain pe upload';
+  END IF;
+  -- protectia randurilor pe sursele noi (Jakarinos r1 P1 / P2): contul doar cu steagul vechi nu le vede (politica RESTRICTIVE) si nu le poate
+  -- schimba / sterge (0 randuri); viewer-ul CTC cu steag le vede, dar orice scriere = 42501; editorul le intoarce pe o sursa veche cu payload-ul
+  -- EXACT al ecranului vechi (src/ctc/ctcDb.js scoateFisier) si serverul goleste referinta
+  DECLARE v_leg bigint; v_n integer; v_reg bigint;
+  BEGIN
+    SELECT id INTO v_leg FROM public.ctc_documente_carte WHERE carte_id = pg_temp.rd_v('c1') AND sursa = 'probe' ORDER BY id LIMIT 1;
+    SELECT id INTO v_reg FROM public.ctc_documente_carte WHERE carte_id = pg_temp.rd_v('c1') AND sursa = 'registru' ORDER BY id LIMIT 1;
+    PERFORM pg_temp.rd_ca('fl');
+    SELECT count(*) INTO v_n FROM public.ctc_documente_carte WHERE carte_id = pg_temp.rd_v('c1') AND sursa NOT IN ('upload', 'arhiva_comenzi');
+    IF v_n <> 0 THEN RAISE EXCEPTION 't_surse FAIL: contul doar cu steagul vede % randuri pe sursele noi', v_n; END IF;
+    UPDATE public.ctc_documente_carte SET status = 'verificat' WHERE id = v_leg;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 0 THEN RAISE EXCEPTION 't_surse FAIL: contul doar cu steagul a modificat un rand pe o sursa noua'; END IF;
+    DELETE FROM public.ctc_documente_carte WHERE id = v_leg;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 0 THEN RAISE EXCEPTION 't_surse FAIL: contul doar cu steagul a sters un rand pe o sursa noua'; END IF;
+    PERFORM pg_temp.rd_postgres();
+    PERFORM pg_temp.rd_ca('vw');
+    SELECT count(*) INTO v_n FROM public.ctc_documente_carte WHERE id = v_leg;
+    PERFORM pg_temp.rd_postgres();
+    IF v_n <> 1 THEN RAISE EXCEPTION 't_surse FAIL: viewer-ul CTC nu vede legatura'; END IF;
+    IF NOT pg_temp.rd_refuza('vw', format('UPDATE public.ctc_documente_carte SET status = ''verificat'' WHERE id = %s', v_leg), '42501')
+       OR NOT pg_temp.rd_refuza('vw', format('DELETE FROM public.ctc_documente_carte WHERE id = %s', v_leg), '42501') THEN
+      RAISE EXCEPTION 't_surse FAIL: viewer-ul a scris pe o legatura';
+    END IF;
+    -- editorul: o schimbare doar de metadate pastreaza legatura; „scoate fisierul” (payload-ul vechi) o intoarce pe upload, cu referinta golita
+    PERFORM pg_temp.rd_ca('ed');
+    UPDATE public.ctc_documente_carte SET status = 'verificat', observatii = 'DRY verificat' WHERE id = v_reg;
+    UPDATE public.ctc_documente_carte SET fisier_path = NULL, fisier_nume = NULL, fisier_size_bytes = NULL, cfd_id = NULL, sursa = 'upload', fisier_bucket = 'ctc-documente',
+      nr_pagini = NULL, nr_pagina_start = NULL, nr_pagina_end = NULL, status = 'lipsa', verificat_de = NULL, verificat_la = NULL, uploadat_de = NULL, uploadat_la = NULL
+     WHERE id = v_leg;
+    PERFORM pg_temp.rd_postgres();
+    IF (SELECT sursa || '|' || coalesce(referinta_id::text, '-') || '|' || coalesce(fisier_path, '-') FROM public.ctc_documente_carte WHERE id = v_leg) <> 'upload|-|-'
+       OR (SELECT sursa || '|' || status || '|' || (fisier_path LIKE 'registru/%')::text FROM public.ctc_documente_carte WHERE id = v_reg) <> 'registru|verificat|true' THEN
+      RAISE EXCEPTION 't_surse FAIL: scoaterea fisierului / schimbarea de metadate pe o legatura';
+    END IF;
+  END;
+  -- cartea fara configuratie: legarea unei surse noi = 23514 (proiectul cartii nu e inca inghetat)
+  IF NOT pg_temp.rd_refuza('ed', format('INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (%s, ''P'', ''x'', 70, ''probe'', ''executie-contracte'', %s)', pg_temp.rd_v('c3'), pg_temp.rd_v('pp3')), '23514') THEN
+    RAISE EXCEPTION 't_surse FAIL: legare pe o carte fara configuratie';
   END IF;
   RAISE NOTICE 'DRY 20270123a t_surse OK';
 END $t$;

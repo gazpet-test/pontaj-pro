@@ -126,8 +126,23 @@ REVOKE ALL ON FUNCTION public.fn_executie_acces_e_owner(), public.fn_executie_ac
 GRANT EXECUTE ON FUNCTION public.fn_executie_proiect_permis(bigint, boolean) TO authenticated;
 
 -- ── fn_sud_drept: corpul 20270114a VERBATIM (scheletul S0a îl ținea „fals”): owner / MP-ul proiectului (scriere) — calea pe care o folosește dry-run-ul,
---    identică pe clonă; înlocuitor DOAR pentru fn_executie_pachete_acces (modulul pachete, aici fals: citirea pe buletine o au doar owner-ul și MP-ul) ──
-CREATE FUNCTION public.fn_executie_pachete_acces(p_scriere boolean) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT false $f$;
+--    identică pe clonă; fn_executie_pachete_acces = corpul 20261029a VERBATIM (citirea pe buletine: owner / modulul executie / modulul ctc EXACT) ──
+-- PARITATE_20261029A_INCEPUT
+CREATE OR REPLACE FUNCTION public.fn_executie_pachete_acces(p_scriere boolean)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT auth.uid() IS NOT NULL AND (
+    EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner = true)
+    OR EXISTS (SELECT 1 FROM public.user_module_access u
+               WHERE u.profile_id = auth.uid()
+                 AND u.module = ANY (CASE WHEN p_scriere THEN ARRAY['executie'] ELSE ARRAY['executie', 'ctc'] END))
+  )
+$$;
+-- PARITATE_20261029A_SFARSIT
 -- PARITATE_20270114A_DREPT_INCEPUT
 CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$

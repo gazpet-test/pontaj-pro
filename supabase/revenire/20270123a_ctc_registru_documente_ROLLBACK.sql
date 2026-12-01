@@ -111,10 +111,11 @@ BEGIN
       ('ctc_registru_semnaturi', 'trg_ctc_registru_semnaturi_fara_truncate', 'public.fn_ctc_registru_refuz_stergere()', 34),
       ('ctc_registru_intentii', 'trg_ctc_registru_intentii_fara_stergere', 'public.fn_ctc_registru_refuz_stergere()', 11),
       ('ctc_registru_intentii', 'trg_ctc_registru_intentii_fara_truncate', 'public.fn_ctc_registru_refuz_stergere()', 34),
-      ('ctc_documente_carte', 'trg_ctc_doc_sursa_garda', 'public.fn_ctc_doc_sursa_garda()', 23)
+      ('ctc_documente_carte', 'trg_ctc_doc_sursa_garda', 'public.fn_ctc_doc_sursa_garda()', 31)
     ) v(t, tg, fn, tip) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = to_regclass('public.' || r.t) AND tg.tgname = r.tg AND NOT tg.tgisinternal
-                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0) THEN
+                     AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
+                     AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN
       RAISE EXCEPTION '20270123a revenire: trigger-ul %.% nu e cel din 20270123a', r.t, r.tg;
     END IF;
   END LOOP;
@@ -134,6 +135,23 @@ BEGIN
       RAISE EXCEPTION '20270123a revenire: CHECK-ul ctc_documente_carte.% nu e cel din 20270123a', r.nume;
     END IF;
   END LOOP;
+  -- definițiile EXACTE (Jakarinos r1 P2): view-ul (amprenta textului deparsat, aceeași constantă în postcondiția migrării), toate indexurile tabelelor
+  -- registrului + indexul nou de pe ctc_documente_carte, politica RESTRICTIVE de pe ctc_documente_carte
+  IF (SELECT md5(pg_get_viewdef('public.v_ctc_registru'::regclass))) IS DISTINCT FROM '369529008bce0a529222c76498a79886' THEN  -- VIEW_MD5_20270123a
+    RAISE EXCEPTION '20270123a revenire: v_ctc_registru nu are definitia livrata';
+  END IF;
+  IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY pg_get_indexdef(i.indexrelid) COLLATE "C") FROM pg_index i
+       WHERE i.indrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t)) OR i.indexrelid = to_regclass('public.ctc_documente_carte_referinta_idx'))
+     IS DISTINCT FROM 'CREATE INDEX ctc_documente_carte_referinta_idx ON public.ctc_documente_carte USING btree (sursa, referinta_id) WHERE (referinta_id IS NOT NULL) | CREATE INDEX ctc_registru_documente_carte_ix ON public.ctc_registru_documente USING btree (carte_id, tip_document, id) | CREATE INDEX ctc_registru_documente_istoric_ix ON public.ctc_registru_documente USING btree (serie_id, numar_canonic) WHERE (numar_canonic IS NOT NULL) | CREATE UNIQUE INDEX ctc_registru_documente_curent_uq ON public.ctc_registru_documente USING btree (document_uid) WHERE (stare <> ''anulat''::text) | CREATE UNIQUE INDEX ctc_registru_documente_numar_uq ON public.ctc_registru_documente USING btree (serie_id, numar) WHERE ((numar IS NOT NULL) AND (versiune = 1)) | CREATE UNIQUE INDEX ctc_registru_documente_pkey ON public.ctc_registru_documente USING btree (id) | CREATE UNIQUE INDEX ctc_registru_documente_versiune_uq ON public.ctc_registru_documente USING btree (document_uid, versiune) | CREATE UNIQUE INDEX ctc_registru_intentii_pkey ON public.ctc_registru_intentii USING btree (cheie) | CREATE UNIQUE INDEX ctc_registru_semnaturi_pkey ON public.ctc_registru_semnaturi USING btree (id) | CREATE UNIQUE INDEX ctc_registru_semnaturi_rol_uq ON public.ctc_registru_semnaturi USING btree (document_id, rol) WHERE (stare = ''activa''::text) | CREATE UNIQUE INDEX ctc_registru_serii_cheie_uq ON public.ctc_registru_serii USING btree (carte_id, volum, cheie) NULLS NOT DISTINCT | CREATE UNIQUE INDEX ctc_registru_serii_id_carte_uq ON public.ctc_registru_serii USING btree (id, carte_id) | CREATE UNIQUE INDEX ctc_registru_serii_pkey ON public.ctc_registru_serii USING btree (id)' THEN  -- INDEXURI_20270123a
+    RAISE EXCEPTION '20270123a revenire: indexurile registrului / ctc_documente_carte_referinta_idx nu sunt cele livrate';
+  END IF;
+  IF (SELECT string_agg(polname::text || ':' || polcmd::text || ':' || CASE WHEN polpermissive THEN 'p' ELSE 'r' END, ', ' ORDER BY polname::text) FROM pg_policy WHERE polrelid = 'public.ctc_documente_carte'::regclass)
+       IS DISTINCT FROM 'ctc_documente_carte_delete:d:p, ctc_documente_carte_insert:a:p, ctc_documente_carte_select:r:p, ctc_documente_carte_surse_noi_r:r:r, ctc_documente_carte_update:w:p'
+     OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass AND p.polname = 'ctc_documente_carte_surse_noi_r'
+                      AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL
+                      AND pg_get_expr(p.polqual, p.polrelid) = '((sursa = ANY (ARRAY[''upload''::text, ''arhiva_comenzi''::text])) OR fn_ctc_carte_drept(carte_id, false))') THEN
+    RAISE EXCEPTION '20270123a revenire: politicile ctc_documente_carte nu sunt cele din 20270123a';
+  END IF;
   -- coloana referinta_id: doar CHECK-ul coerenței și indexul livrat o folosesc
   IF EXISTS (SELECT 1 FROM pg_depend d JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
               WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = 'public.ctc_documente_carte'::regclass AND a.attname = 'referinta_id'
@@ -153,9 +171,9 @@ BEGIN
       ('fn_ctc_registru_semn_garda()', 'fn_ctc_registru_semn_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '13871eea784fdda12ba4744450f5f1e5')),
       ('fn_ctc_registru_intentie_garda()', 'fn_ctc_registru_intentie_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '8e305b4bb530e00ebeff82ff4f981db3')),
       ('fn_ctc_registru_refuz_stergere()', 'fn_ctc_registru_refuz_stergere', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '73011c81a32edcc2529ce454f1754e0d')),
-      ('fn_ctc_registru_intentie(uuid,text,text)', 'fn_ctc_registru_intentie', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'bigint', 'acl', 'postgres:EXECUTE', 'corp_md5', 'f78465f72ec09bda20d22468cc172977')),
+      ('fn_ctc_registru_intentie(uuid,text,text)', 'fn_ctc_registru_intentie', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'bigint', 'acl', 'postgres:EXECUTE', 'corp_md5', 'cee67bdc916dbfc014a8bc5a5c99893a')),
       ('fn_ctc_registru_aloca(bigint,bigint)', 'fn_ctc_registru_aloca', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'postgres:EXECUTE', 'corp_md5', 'b13411659824602f68c16beddf739cc5')),
-      ('fn_ctc_registru_emite(uuid,bigint,text,bigint,bigint,text[],boolean)', 'fn_ctc_registru_emite', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '3028e1d1229e91b2ba541a11ac3a0d2a')),
+      ('fn_ctc_registru_emite(uuid,bigint,text,bigint,bigint,text[],boolean)', 'fn_ctc_registru_emite', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '9e8caa7f73025432c6e27945bbbe8ddd')),
       ('fn_ctc_registru_tipareste(uuid,bigint)', 'fn_ctc_registru_tipareste', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '19b5f32b8912bba4b375df26b8bd896d')),
       ('fn_ctc_registru_versiune_noua(uuid,bigint,text)', 'fn_ctc_registru_versiune_noua', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '21908a42a5b3ab02d910acba6322b0c5')),
       ('fn_ctc_registru_anuleaza(uuid,bigint,text)', 'fn_ctc_registru_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '26b7e058fdf8256bf55475e87764d869')),
@@ -164,8 +182,8 @@ BEGIN
       ('fn_ctc_registru_bifa(uuid,bigint,text,integer,text,date)', 'fn_ctc_registru_bifa', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_semnaturi', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '2cdc7288e22a62ecf410d54ba22ff296')),
       ('fn_ctc_registru_bifa_retrage(uuid,bigint,text)', 'fn_ctc_registru_bifa_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_semnaturi', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '8daf657cecd4be64037861a6a7cee511')),
       ('fn_ctc_registru_serie_istorica(uuid,bigint,text,text,text)', 'fn_ctc_registru_serie_istorica', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_serii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '789064109a3b024e9ae29c1729f1a8b0')),
-      ('fn_ctc_registru_import_istoric(uuid,bigint,text,bigint,bigint,text,text)', 'fn_ctc_registru_import_istoric', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '3b0042b68498ebfec4c3bba8dfa5814a')),
-      ('fn_ctc_doc_sursa_garda()', 'fn_ctc_doc_sursa_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'c125761766ec10da8198fee744f4e6aa'))
+      ('fn_ctc_registru_import_istoric(uuid,bigint,text,bigint,bigint,text,text)', 'fn_ctc_registru_import_istoric', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'e81ec4f3e4548938125c5da854645e88')),
+      ('fn_ctc_doc_sursa_garda()', 'fn_ctc_doc_sursa_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'bf50869744311117b0eb7f0d473bfb64'))
       -- <<< DETALII 20270123a
     ) v(fn, nume, livrat) LOOP
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = r.nume) <> 1
@@ -211,6 +229,7 @@ END $stare$;
 
 -- ordinea inversă a migrării: garda surselor și coloana de pe ctc_documente_carte (CHECK-urile 20260930h refăcute), view-ul, RPC-urile care întorc
 -- tipul-rând al unui tabel nou, tabelele (copiii întâi), apoi restul funcțiilor
+DROP POLICY ctc_documente_carte_surse_noi_r ON public.ctc_documente_carte;
 DROP TRIGGER trg_ctc_doc_sursa_garda ON public.ctc_documente_carte;
 DROP FUNCTION public.fn_ctc_doc_sursa_garda();
 DROP INDEX public.ctc_documente_carte_referinta_idx;
@@ -273,6 +292,11 @@ BEGIN
   END LOOP;
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_documente_carte'::regclass AND NOT tgisinternal;
   IF v_rau IS DISTINCT FROM 'ctc_documente_carte_updated_at' THEN RAISE EXCEPTION '20270123a revenire post: triggerele ctc_documente_carte: %', v_rau; END IF;
+  SELECT string_agg(polname::text || ':' || polcmd::text || ':' || CASE WHEN polpermissive THEN 'p' ELSE 'r' END, ', ' ORDER BY polname::text) INTO v_rau
+    FROM pg_policy WHERE polrelid = 'public.ctc_documente_carte'::regclass;
+  IF v_rau IS DISTINCT FROM 'ctc_documente_carte_delete:d:p, ctc_documente_carte_insert:a:p, ctc_documente_carte_select:r:p, ctc_documente_carte_update:w:p' THEN
+    RAISE EXCEPTION '20270123a revenire post: politicile ctc_documente_carte: %', v_rau;
+  END IF;
   -- S0a (20270122a) e încă acolo, neatinsă: tabelele ei și funcțiile chemate de registru
   IF to_regclass('public.ctc_carte_configuratii') IS NULL OR to_regclass('public.ctc_profil_pozitii') IS NULL
      OR to_regprocedure('public.fn_ctc_carte_drept(bigint, boolean)') IS NULL OR to_regprocedure('public.fn_ctc_config_optiuni()') IS NULL THEN
