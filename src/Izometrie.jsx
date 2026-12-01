@@ -139,10 +139,12 @@ export default function IzometriePage({ initialProiectId } = {}) {
   const [vedere, setVedere] = useState('pachete')
   const gardaNdt = useRef(null)   // ecranul NDT înregistrează aici „poate pleca?” (citire nesalvată → confirmare la schimbarea vederii)
   const gardaDosar = useRef(null) // importul din dosar: aplicare în curs / cu rezultat necunoscut → confirmare (cererea rămâne salvată și reluată)
+  const gardaCoord = useRef(null) // coordonate & clase: panou deschis (încărcare / clase nesalvate) → confirmare
   const schimbaVedere = k => {
     if (k === vedere) return
     if (vedere === 'ndt' && gardaNdt.current && !gardaNdt.current()) return
     if (vedere === 'dosar' && gardaDosar.current && !gardaDosar.current()) return
+    if (vedere === 'coord' && gardaCoord.current && !gardaCoord.current()) return
     setVedere(k)
   }
   const { toast, show } = useToast()
@@ -285,7 +287,7 @@ export default function IzometriePage({ initialProiectId } = {}) {
 
   if (vedere === 'dosar') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă importul…</p>}><IzoImportSuduriDosar key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaDosar.current = f }} /></Suspense></div>
 
-  if (vedere === 'coord') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă coordonatele…</p>}><IzoCoordonateClase key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} /></Suspense></div>
+  if (vedere === 'coord') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă coordonatele…</p>}><IzoCoordonateClase key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaCoord.current = f }} /></Suspense></div>
 
   if (vedere === 'aprobare' || vedere === 'depozit') {
     const Birou = vedere === 'aprobare' ? IzometrieAprobare : IzometrieGestionar

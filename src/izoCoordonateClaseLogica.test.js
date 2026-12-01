@@ -322,6 +322,44 @@ describe('clasele de locație: km, clasa, tabelul lipit (§15, fn_sud_clasa_inte
     expect(valideazaIntervale(r.randuri).intervale).toEqual(v.intervale)
     expect(citesteFisierClase('# gol\n').ok).toBe(false)
   })
+  it('dus-întors pe TOT domeniul acceptat la validare (Jak PR4 r1 P2): ce trece validarea se recitește din fișier la aceleași intervale', () => {
+    const dusIntors = randuri => {
+      const v = valideazaIntervale(randuri)
+      expect(v.erori).toEqual([])
+      expect(v.ok).toBe(true)
+      const text = textFisierClase({ id: 50, cod: 'T10' }, v.intervale)
+      const r = citesteFisierClase(text)
+      expect(r.ok).toBe(true)
+      const v2 = valideazaIntervale(r.randuri)
+      expect(v2.erori).toEqual([])
+      expect(v2.intervale).toEqual(v.intervale)
+      return { intervale: v.intervale, text }
+    }
+    // granițele: 0, cel mai mic pas (1 mm), 999+999 și maximul acceptat 999+999.999 (în forma km+metri și în metri)
+    const a = dusIntors([{ de: '0', pana: '0+000.001', clasa: '1' }, { de: '0+000.001', pana: '999+999', clasa: '2' }, { de: '999999', pana: '999+999.999', clasa: '3' }])
+    expect(a.intervale).toEqual([{ km_de: 0, km_pana: 0.001, clasa: '1' }, { km_de: 0.001, km_pana: 999999, clasa: '2' }, { km_de: 999999, km_pana: 999999.999, clasa: '3' }])
+    expect(a.text).toBe('# clase de locatie - tronson T10 (id 50)\n# km_de\tkm_pana\tclasa\n0+000\t0+000.001\t1\n0+000.001\t999+999\t2\n999+999\t999+999.999\t3\n')
+    expect(dusIntors([{ de: '999999,99', pana: '999+999.999', clasa: '4' }]).intervale).toEqual([{ km_de: 999999.99, km_pana: 999999.999, clasa: '4' }])
+    // baleiere deterministă: capete scrise independent de fmtKm (km+metri cu 3 zecimale mereu), toate sub 1.000 km
+    let s = 12345
+    const urm = () => { s = (s * 1103515245 + 12345) % 2147483648; return s }
+    const scrie = mm => `${Math.floor(mm / 1000000)}+${String(Math.floor(mm / 1000) % 1000).padStart(3, '0')}.${String(mm % 1000).padStart(3, '0')}`
+    for (let i = 0; i < 200; i++) {
+      const x = urm() % 999999999, y = urm() % 999999999
+      const de = Math.min(x, y), pana = Math.max(x, y) === de ? de + 1 : Math.max(x, y)
+      const r = dusIntors([{ de: scrie(de), pana: scrie(pana), clasa: '1' }])
+      expect(r.intervale).toEqual([{ km_de: de / 1000, km_pana: pana / 1000, clasa: '1' }])
+    }
+    // peste maxim: refuz la validare (nu o ciornă pe care n-o mai poate reciti nimeni), în orice formă
+    for (const pana of ['1000000', '1000000,5', '1000000.001', '9999999', '1000+000', '1000+000.000']) {
+      const v = valideazaIntervale([{ de: '0', pana, clasa: '1' }])
+      expect(v.ok).toBe(false)
+      expect(v.intervale).toEqual([])
+      expect(v.erori).toHaveLength(1)
+    }
+    expect(valideazaIntervale([{ de: '0', pana: '1000000', clasa: '1' }]).erori[0].mesaj).toBe('în afara domeniului (cel mult 999+999.999, sub 1.000 km)')
+    expect(valideazaIntervale([{ de: '999999.999', pana: '1000000', clasa: '1' }]).ok).toBe(false)
+  })
   it('acoperirea sudurilor = regula exportului INVENTAR (intervale închise; granița o decide omul)', () => {
     const suduri = lantSuduri(PACHETE.map(p => ({ ...p, tronson: 10, tevi: TEVI })), {}).suduri
     const a = acoperireSuduri(suduri, [{ km_de: 0, km_pana: 24, clasa: '1B' }, { km_de: 24, km_pana: 50, clasa: '3' }])

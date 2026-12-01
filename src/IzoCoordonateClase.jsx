@@ -72,7 +72,7 @@ async function urcaText(proiectId, tronsonId, tip, octeti, contentType) {
   return path
 }
 
-export default function IzoCoordonateClase({ proiectId, tronsoane, initialTronsonId }) {
+export default function IzoCoordonateClase({ proiectId, tronsoane, initialTronsonId, onGarda }) {
   const [tronsonId, setTronsonId] = useState(initialTronsonId || tronsoane?.[0]?.id || null)
   const [date, setDate] = useState(null)         // { tronsonId, incarcari, active, surse, intervale, eliminate }
   const [ctx, setCtx] = useState(null)           // { tronsonId, pachete, tevi } | { tronsonId, eroare } — lanțul de suduri pentru verificări
@@ -89,6 +89,12 @@ export default function IzoCoordonateClase({ proiectId, tronsoane, initialTronso
   const tronson = useMemo(() => (tronsoane || []).find(t => t.id === tronsonId) || null, [tronsoane, tronsonId])
   const reincarca = () => setReloadKey(k => k + 1)
   const anunta = (msg, c = G.green) => { setToast({ msg, c }); setTimeout(() => setToast(null), 5000) }
+
+  // garda la schimbarea vederii din comutatorul Izometrie (ca la NDT): un panou deschis (încărcare / clase) = lucru nesalvat → confirmare
+  const panouRef = useRef(null)
+  panouRef.current = panou
+  const poatePleca = () => !panouRef.current || window.confirm('Panoul deschis (încărcare / clase) se închide; ce n-ai salvat se pierde. Pleci din ecran?')
+  useEffect(() => { if (!onGarda) return; onGarda(poatePleca); return () => onGarda(null) }, [onGarda])
 
   useEffect(() => { if (!tronsonId && tronsoane?.length) setTronsonId(tronsoane[0].id) }, [tronsoane, tronsonId])
   // alt tronson / proiect: panourile se închid (rezultatele vechi nu se aplică pe tronsonul nou, L24)
@@ -300,9 +306,13 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
   const [rez, setRez] = useState(null)
   const tok = useRef(0)
   const urcat = useRef(null)                     // { path, sha } — refolosit la reîncercare (L05), nou după „fișier expirat”
+  // salvarea în curs (upload + RPC): se ține și în ref, sincron, ca nicio decizie / sursă nouă să nu intre între click și randarea cu butoanele
+  // dezactivate (Jak PR4 r1 P2): ce se trimite e exact ce se vedea la click
+  const blocat = useRef(false)
   useEffect(() => () => { tok.current++ }, [])
 
   const alege = async file => {
+    if (blocat.current) return
     const t = ++tok.current
     setSursa(null); setDecizii({}); setVazut(false); setRez(null); setEroareFisier(null); urcat.current = null
     if (!file) return
@@ -317,6 +327,7 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
     } catch (e) { if (t === tok.current) setEroareFisier(e?.message || String(e)) }
   }
   const folosesteLipit = async () => {
+    if (blocat.current) return
     const t = ++tok.current
     setSursa(null); setDecizii({}); setVazut(false); setRez(null); setEroareFisier(null); urcat.current = null
     if (!lipit.trim()) { setEroareFisier('Lipește rândurile „cod X Y Z”.'); return }
@@ -336,12 +347,13 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
   // la o schimbare a deciziilor bifa de avertismente se cere din nou (omul confirmă ce vede acum)
   useEffect(() => { setVazut(false) }, [decizii, analiza])
 
-  const decide = (linie, d) => setDecizii(x => ({ ...x, [linie]: d }))
+  // deciziile se schimbă doar cât nu se salvează (blocat = ref, verificat la click, nu doar butoane dezactivate)
+  const decide = (linie, d) => { if (blocat.current) return false; setDecizii(x => ({ ...x, [linie]: d })); return true }
   // de decis: orice rând cu problemă, orice rând deja decis de om și rândurile „ok” ale căror suduri nu sunt în pachete (omul le poate scoate)
   const faraPachet = useMemo(() => new Set((rezolvat?.verificari.inFisierNuInPachete || []).map(x => x.linie)), [rezolvat])
   const deDecis = analiza && !analiza.eroare ? analiza.randuri.filter(r => r.stare !== 'ok' || r.valoare || decizii[r.linie] || faraPachet.has(r.linie)) : []
-  const scoateToate = pred => setDecizii(x => { const n = { ...x }; for (const r of analiza.randuri) if (pred(r)) n[r.linie] = { act: 'exclude' }; return n })
-  const acceptaPropuneri = () => setDecizii(x => {
+  const scoateToate = pred => { if (!blocat.current) setDecizii(x => { const n = { ...x }; for (const r of analiza.randuri) if (pred(r)) n[r.linie] = { act: 'exclude' }; return n }) }
+  const acceptaPropuneri = () => !blocat.current && setDecizii(x => {
     const n = { ...x }
     for (const r of analiza.randuri) {
       const p = analiza.propuneri.get(r.linie)
@@ -351,27 +363,30 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
   })
 
   const trimite = async () => {
-    if (!rezolvat?.poateIncarca || lucru) return
+    if (!rezolvat?.poateIncarca || lucru || blocat.current) return
     if (rezolvat.avertismente > 0 && !vazut) { setRez({ tip: 'validare', mesaj: 'Bifează că ai văzut avertismentele.' }); return }
     const t = ++tok.current
+    blocat.current = true
+    // fotografia de la click (înaintea primului await): rândurile și rezumatul trimise = cele afișate când omul a apăsat
+    const s0 = sursa, randuriTrimise = rezolvat.randuri, rezumatTrimis = rezumatIncarcare(analiza, rezolvat, { sursa: s0.tip })
     setLucru(true); setRez(null)
     try {
-      let path = urcat.current && urcat.current.sha === sursa.sha ? urcat.current.path : null
+      let path = urcat.current && urcat.current.sha === s0.sha ? urcat.current.path : null
       if (!path) {
-        path = await urcaText(proiectId, tronson.id, 'coord', sursa.octeti, sursa.contentType)
+        path = await urcaText(proiectId, tronson.id, 'coord', s0.octeti, s0.contentType)
         if (t !== tok.current) return
-        urcat.current = { path, sha: sursa.sha }
+        urcat.current = { path, sha: s0.sha }
       }
       const { data, error, status } = await supabase.rpc('fn_sud_coord_incarca', {
-        p_tronson: tronson.id, p_fisier_path: path, p_fisier_nume: sursa.nume, p_sha256: sursa.sha,
-        p_randuri: rezolvat.randuri, p_rezumat: rezumatIncarcare(analiza, rezolvat, { sursa: sursa.tip }),
+        p_tronson: tronson.id, p_fisier_path: path, p_fisier_nume: s0.nume, p_sha256: s0.sha,
+        p_randuri: randuriTrimise, p_rezumat: rezumatTrimis,
       })
       if (t !== tok.current) return
       if (!error && data != null) { onIncarcat(Number(data)); return }
       const m = mapeazaEroareSud(error || { message: 'răspuns gol' }, status)
       if (m.tip === 'necunoscut') {
         // L05: nu se știe dacă înregistrarea a trecut → se recitește după amprentă, nu se reîncearcă orbește
-        const r = await supabase.from('sud_coordonate_incarcari').select('id').eq('proiect_id', proiectId).eq('fisier_sha256', sursa.sha).neq('stare', 'anulat').limit(1)
+        const r = await supabase.from('sud_coordonate_incarcari').select('id').eq('proiect_id', proiectId).eq('fisier_sha256', s0.sha).neq('stare', 'anulat').limit(1)
         if (t !== tok.current) return
         if (!r.error && r.data?.length) { onIncarcat(r.data[0].id); return }
         m.mesaj += r.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Încărcarea nu apare în bază: poți reîncerca (același fișier).'
@@ -382,7 +397,7 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
     } catch (e) {
       if (t === tok.current) setRez({ tip: 'eroare', mesaj: e?.message || String(e) })
     } finally {
-      if (t === tok.current) setLucru(false)
+      if (t === tok.current) { blocat.current = false; setLucru(false) }
     }
   }
 
@@ -419,14 +434,14 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
             <div>
               <div style={{ display:'flex', flexWrap:'wrap', gap:6, alignItems:'center', marginBottom:6 }}>
                 <b style={{ fontSize:13 }}>Rânduri de decis</b>
-                <button style={S.btnM} onClick={acceptaPropuneri}>Acceptă propunerile fără conflict</button>
-                <button style={S.btnM} onClick={() => scoateToate(r => r.stare === 'ilizibil' || r.stare === 'nepotrivit' || !!r.valoare)}>Scoate ilizibilele / din alt tronson / cu valori greșite</button>
+                <button style={S.btnM} onClick={acceptaPropuneri} disabled={lucru}>Acceptă propunerile fără conflict</button>
+                <button style={S.btnM} onClick={() => scoateToate(r => r.stare === 'ilizibil' || r.stare === 'nepotrivit' || !!r.valoare)} disabled={lucru}>Scoate ilizibilele / din alt tronson / cu valori greșite</button>
               </div>
               <div style={{ overflow:'auto', maxHeight:'35vh' }}>
                 <table style={{ width:'100%', borderCollapse:'collapse' }}>
                   <thead><tr>{['Linia', 'Cod în fișier', 'X / Y / Z', 'Problema', 'Decizia'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
                   <tbody>
-                    {deDecis.map(r => <RandDecizie key={r.linie} r={r} d={decizii[r.linie] || decizieImplicita(r)} prop={analiza.propuneri.get(r.linie)} nota={faraPachet.has(r.linie) ? 'sudura nu e în pachetele tronsonului' : null} onDecide={d => decide(r.linie, d)} />)}
+                    {deDecis.map(r => <RandDecizie key={r.linie} r={r} d={decizii[r.linie] || decizieImplicita(r)} prop={analiza.propuneri.get(r.linie)} nota={faraPachet.has(r.linie) ? 'sudura nu e în pachetele tronsonului' : null} blocat={lucru} onDecide={d => decide(r.linie, d)} />)}
                   </tbody>
                 </table>
               </div>
@@ -463,7 +478,7 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
 
           {rezolvat.avertismente > 0 && (
             <label style={{ fontSize:12, display:'flex', gap:6, alignItems:'center' }}>
-              <input type="checkbox" checked={vazut} onChange={e => setVazut(e.target.checked)} aria-label="Am văzut avertismentele" />
+              <input type="checkbox" checked={vazut} onChange={e => { if (!blocat.current) setVazut(e.target.checked) }} disabled={lucru} aria-label="Am văzut avertismentele" />
               Am văzut avertismentele de mai sus și trimit rândurile așa.
             </label>
           )}
@@ -482,7 +497,7 @@ function IncarcareCoordPanel({ proiectId, tronson, ctx, date, onInchide, onIncar
 }
 
 const ETICHETA_STARE_RAND = { ok: 'ok', repetata: 'repetată', dublura: 'dublură', nesigur: 'cod nesigur', nepotrivit: 'alt tronson', ilizibil: 'ilizibil' }
-function RandDecizie({ r, d, prop, nota, onDecide }) {
+function RandDecizie({ r, d, prop, nota, blocat = false, onDecide }) {
   const [cod, setCod] = useState(d?.act === 'cod' ? d.cod : '')
   const opt = optiuniRand(r)
   const coord = r.x === null ? '—' : `${r.x} / ${r.y} / ${r.z}`
@@ -495,12 +510,13 @@ function RandDecizie({ r, d, prop, nota, onDecide }) {
         {prop?.cheie && <div style={{ color:G.blue }}>propunere: {codAfisat(prop.cheie)} ({prop.distanta.toFixed(2)} m{prop.urmatoarea ? `; apoi ${codAfisat(prop.urmatoarea.cheie)} ${prop.urmatoarea.distanta.toFixed(2)} m` : ''}){prop.conflict && <span style={{ color:G.orange }}> · aceeași sudură propusă și altui rând</span>}</div>}
       </td>
       <td style={{ ...S.td, whiteSpace:'nowrap' }}>
-        {opt.includes('include') && <button style={{ ...S.btnM, borderColor: d?.act === 'include' ? G.green : G.border }} onClick={() => onDecide({ act: 'include' })}>păstrez</button>}{' '}
+        {opt.includes('include') && <button style={{ ...S.btnM, borderColor: d?.act === 'include' ? G.green : G.border }} disabled={blocat} onClick={() => onDecide({ act: 'include' })}>păstrez</button>}{' '}
         {opt.includes('cod') && <>
-          {prop?.cheie && <button style={{ ...S.btnM, borderColor: d?.act === 'cod' && d.cod === codServerDinCheie(prop.cheie) ? G.green : G.border }} onClick={() => { setCod(codServerDinCheie(prop.cheie)); onDecide({ act: 'cod', cod: codServerDinCheie(prop.cheie) }) }}>acceptă {codAfisat(prop.cheie)}</button>}{' '}
-          <input style={{ ...S.cell, width:110 }} value={cod} placeholder="alt cod" onChange={e => { const v = e.target.value; setCod(v); onDecide(v.trim() ? { act: 'cod', cod: v } : undefined) }} aria-label={`Cod linia ${r.linie}`} />{' '}
+          {/* câmpul local se schimbă doar dacă decizia a fost primită (onDecide → false cât se salvează): ce se vede = ce se trimite */}
+          {prop?.cheie && <button style={{ ...S.btnM, borderColor: d?.act === 'cod' && d.cod === codServerDinCheie(prop.cheie) ? G.green : G.border }} disabled={blocat} onClick={() => { const c = codServerDinCheie(prop.cheie); if (!blocat && onDecide({ act: 'cod', cod: c }) !== false) setCod(c) }}>acceptă {codAfisat(prop.cheie)}</button>}{' '}
+          <input style={{ ...S.cell, width:110 }} value={cod} placeholder="alt cod" disabled={blocat} onChange={e => { const v = e.target.value; if (!blocat && onDecide(v.trim() ? { act: 'cod', cod: v } : undefined) !== false) setCod(v) }} aria-label={`Cod linia ${r.linie}`} />{' '}
         </>}
-        {opt.includes('exclude') && <button style={{ ...S.btnM, borderColor: d?.act === 'exclude' ? G.red : G.border }} onClick={() => onDecide({ act: 'exclude' })}>scot rândul</button>}
+        {opt.includes('exclude') && <button style={{ ...S.btnM, borderColor: d?.act === 'exclude' ? G.red : G.border }} disabled={blocat} onClick={() => onDecide({ act: 'exclude' })}>scot rândul</button>}
         {d?.auto && <span style={{ color:G.muted }}> (scos automat)</span>}
       </td>
     </tr>

@@ -80,7 +80,7 @@ const TABELE = () => ({
 const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 
-async function monteaza({ scriere = true, clase = null, rpc = {}, tabele = null, erori = {}, intarzieri = {}, fisiere = {} } = {}) {
+async function monteaza({ scriere = true, clase = null, rpc = {}, tabele = null, erori = {}, intarzieri = {}, fisiere = {}, onGarda } = {}) {
   st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.rpc = []; st.urcari = []; st.fisiere = { ...fisiere }; st.erori = erori; st.intarzieri = intarzieri
   st.rpcRaspuns = {
     fn_sud_drept: { data: scriere, error: null },
@@ -96,7 +96,7 @@ async function monteaza({ scriere = true, clase = null, rpc = {}, tabele = null,
   const { act } = await import('react')
   const root = createRoot(j.window.document.getElementById('r'))
   const asteapta = async () => { await act(async () => { for (let i = 0; i < 80; i++) await Promise.resolve() }); await act(async () => { await new Promise(r => setTimeout(r, 5)) }) }
-  await act(async () => { root.render(<IzoCoordonateClase proiectId={1} tronsoane={TRONSOANE} initialTronsonId={50} />) })
+  await act(async () => { root.render(<IzoCoordonateClase proiectId={1} tronsoane={TRONSOANE} initialTronsonId={50} onGarda={onGarda} />) })
   await asteapta()
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   const d = j.window.document
@@ -202,6 +202,91 @@ dom(numeDom('IzoCoordonateClase — încărcare nouă: verificări → ciornă')
     expect(apel.p_rezumat.excluse).toEqual([{ linie: 5, cod_raw: 'T11S1', motiv: 'tronson_11', auto: false }])
     // ciorna se deschide pentru confirmare
     expect(e.text()).toContain('Încărcarea #30')
+  })
+  it('cât se salvează (RPC ținut): deciziile și acțiunile de pe rânduri sunt blocate, se trimite exact ce se vedea (Jak PR4 r1 P2)', async () => {
+    const tinut = amanat()
+    const e = await monteaza({ rpc: { fn_sud_coord_incarca: a => tinut.p.then(() => {
+      st.tabele.sud_coordonate_incarcari.push(INC(30, { stare: 'ciorna', versiune: 1, fisier_path: a.p_fisier_path, fisier_sha256: a.p_sha256, nr_randuri: a.p_randuri.length, confirmat_de: null, confirmat_la: null }))
+      return { data: 30, error: null }
+    }) } })
+    await e.click(e.buton('Încărcare nouă'))
+    await e.scrie(e.camp('Coordonate lipite'), LIPIT)
+    await e.click(e.buton('Verifică textul lipit'))
+    await e.click(e.buton('acceptă T10 SA4'))
+    await e.click([...e.randCu('T11S1').querySelectorAll('button')].find(b => b.textContent.includes('scot rândul')))
+    await e.click(e.camp('Am văzut avertismentele'))
+    const rezumatVazut = e.text().match(/De trimis: \d+ · scoase: \d+ · nerezolvate: \d+/)[0]
+    expect(rezumatVazut).toBe('De trimis: 4 · scoase: 1 · nerezolvate: 0')
+    const codVazut = e.camp('Cod linia 4').value
+    await e.click(e.buton('Salvează ca ciornă (4 rânduri)'))
+    // salvarea a pornit (fișierul e urcat, RPC-ul așteaptă): totul ce schimbă trimiterea e dezactivat
+    expect(st.urcari).toHaveLength(1)
+    expect(e.buton('Se salvează').disabled).toBe(true)
+    const rand4 = e.randCu('T10S?4')
+    for (const b of rand4.querySelectorAll('button')) expect(b.disabled).toBe(true)
+    for (const b of e.randCu('T11S1').querySelectorAll('button')) expect(b.disabled).toBe(true)
+    expect(e.camp('Cod linia 4').disabled).toBe(true)
+    expect(e.buton('Acceptă propunerile fără conflict').disabled).toBe(true)
+    expect(e.buton('Scoate ilizibilele').disabled).toBe(true)
+    expect(e.camp('Am văzut avertismentele').disabled).toBe(true)
+    expect(e.camp('Coordonate lipite').disabled).toBe(true)
+    expect(e.camp('Fișier coordonate').disabled).toBe(true)
+    // încercările (și pe câmpul de cod, unde evenimentul ajunge oricum) nu schimbă nimic
+    await e.click([...rand4.querySelectorAll('button')].find(b => b.textContent.includes('scot rândul')))
+    await e.click([...e.randCu('T11S1').querySelectorAll('button')].find(b => b.textContent.includes('păstrez') || b.textContent.includes('scot rândul')))
+    await e.scrie(e.camp('Cod linia 4'), 'T10S9')
+    await e.click(e.buton('Scoate ilizibilele'))
+    expect(e.camp('Cod linia 4').value).toBe(codVazut)
+    expect(e.text()).toContain(rezumatVazut)
+    expect(e.camp('Am văzut avertismentele').checked).toBe(true)
+    tinut.rezolva()
+    await e.asteapta()
+    const apeluri = st.rpc.filter(([n]) => n === 'fn_sud_coord_incarca')
+    expect(apeluri).toHaveLength(1)
+    expect(apeluri[0][1].p_randuri.map(r => [r.linie, r.cod])).toEqual([[1, 'T10S1'], [2, 'T10S2'], [3, 'T10S3'], [4, 'T10S4#SA']])
+    expect(apeluri[0][1].p_rezumat.excluse).toEqual([{ linie: 5, cod_raw: 'T11S1', motiv: 'tronson_11', auto: false }])
+    expect(e.text()).toContain('Încărcarea #30')
+  })
+  it('un al doilea click pe salvare în același tic nu pornește a doua trimitere, iar o decizie din același tic nu intră', async () => {
+    const tinut = amanat()
+    const e = await monteaza({ rpc: { fn_sud_coord_incarca: () => tinut.p.then(() => ({ data: 30, error: null })) } })
+    await e.click(e.buton('Încărcare nouă'))
+    await e.scrie(e.camp('Coordonate lipite'), 'T10S2 1012 2000 50\nT11S1 1 2 3')
+    await e.click(e.buton('Verifică textul lipit'))
+    await e.click([...e.randCu('T11S1').querySelectorAll('button')].find(b => b.textContent.includes('scot rândul')))
+    await e.click(e.camp('Am văzut avertismentele'))
+    const salv = e.buton('Salvează ca ciornă (1 rânduri)')
+    const pastrez = [...e.randCu('T11S1').querySelectorAll('button')].find(b => b.textContent.includes('păstrez'))
+    // ambele click-uri înaintea oricărei randări (butoanele încă active în DOM): garda e ref-ul, nu atributul disabled
+    await e.act(async () => { salv.click(); salv.click(); if (pastrez) pastrez.click() })
+    await e.asteapta()
+    expect(e.text()).toContain('De trimis: 1 · scoase: 1')
+    tinut.rezolva()
+    await e.asteapta()
+    expect(st.urcari).toHaveLength(1)
+    expect(st.rpc.filter(([n]) => n === 'fn_sud_coord_incarca')).toHaveLength(1)
+  })
+  it('garda la schimbarea vederii: fără panou pleacă liber; cu panou deschis cere confirmare (ca la NDT)', async () => {
+    let garda = null
+    const e = await monteaza({ onGarda: f => { garda = f } })
+    const intrebari = []
+    e.j.window.confirm = m => { intrebari.push(m); return false }
+    expect(typeof garda).toBe('function')
+    expect(garda()).toBe(true)
+    expect(intrebari).toEqual([])
+    await e.click(e.buton('Încărcare nouă'))
+    expect(garda()).toBe(false)
+    expect(intrebari).toHaveLength(1)
+    expect(intrebari[0]).toMatch(/nesalvat|n-ai salvat/)
+    e.j.window.confirm = () => true
+    expect(garda()).toBe(true)
+    await e.click(e.buton('Închide'))
+    e.j.window.confirm = () => { throw new Error('nu trebuia întrebat') }
+    expect(garda()).toBe(true)
+    // panoul claselor = tot lucru nesalvat
+    await e.click(e.buton('Introdu clasele'))
+    e.j.window.confirm = () => false
+    expect(garda()).toBe(false)
   })
   it('L05: răspuns pierdut la înregistrare → se recitește după amprentă și se deschide încărcarea găsită', async () => {
     const e = await monteaza({ rpc: { fn_sud_coord_incarca: a => { st.tabele.sud_coordonate_incarcari.push(INC(31, { stare: 'ciorna', versiune: 1, fisier_sha256: a.p_sha256, confirmat_de: null, confirmat_la: null })); return { data: null, error: { message: 'Failed to fetch' }, status: 0 } } } })

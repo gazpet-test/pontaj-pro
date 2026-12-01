@@ -316,6 +316,8 @@ export function pregatesteConfirmareCoord(propuse = [], active = []) {
 // km: „12+350”, „12+350.125” (helperul existent kmInMm, conductaTronsonLogica.js) sau metri simpli („12350”, „12350,5”).
 // Un număr cu UN separator urmat de exact 3 cifre („1.250”, „1,250”) e AMBIGUU (mii sau zecimale?) → refuz cu sugestie (L17), nu se ghicește.
 const RE_METRI = /^(\d+)(?:[.,](\d{1,3}))?$/
+/** Cel mai mare km acceptat la validare = cel mai mare pe care kmInMm îl recitește din forma km+metri (3 cifre de km): 999+999.999. */
+export const KM_MAX_MM = 999999999
 /** Text → { mm } (milimetri întregi, ca să nu apară erori de virgulă mobilă) sau { eroare }. */
 export function kmTextInMm(v) {
   const s = txt(v).replace(/\s+/g, '')
@@ -387,7 +389,9 @@ export function valideazaIntervale(randuri = []) {
       if (!cl) e.push(txt(r.clasa) ? `clasa „${txt(r.clasa)}”: 1–10 caractere din cifre, litere, . / + - (fără spații)` : 'clasa lipsește')
       if (!de.eroare && !pana.eroare) {
         if (pana.mm <= de.mm) e.push('„până” trebuie să fie după „de”')
-        if (pana.mm >= 10000000000) e.push('în afara domeniului (sub 10.000 km)')
+        // domeniul = ce recitește kmInMm din fișierul sursei (km+metri, cel mult 3 cifre de km): altfel o ciornă neconfirmată n-ar mai putea fi
+        // recitită (Jak PR4 r1 P2). Serverul acceptă până la 10.000 km; ecranul e mai strict, deci tot ce trimite se poate reciti.
+        if (pana.mm > KM_MAX_MM) e.push(`în afara domeniului (cel mult ${fmtKm(KM_MAX_MM)}, sub 1.000 km)`)
       }
       if (!e.length) valide.push({ poz: r.poz, linie: r.linie ?? r.poz, de_mm: de.mm, pana_mm: pana.mm, clasa: cl })
     }
