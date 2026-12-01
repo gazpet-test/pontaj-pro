@@ -58,6 +58,19 @@ export function mesajRefuz(error) {
   if (cod === '23505') return error?.message?.includes('identică') ? 'Configurația e identică cu versiunea activă: nu s-a creat o versiune nouă.' : (error?.message || 'Există deja o înregistrare activă cu aceeași cheie.')
   return error?.message || 'Serverul a refuzat scrierea.'
 }
+// Rezultatul unei scrieri care a dat eroare (L05): DOAR un răspuns 4xx al serverului (fără 408) e un refuz sigur. Rețea / timeout / 5xx /
+// status lipsă = rezultat NECUNOSCUT (scrierea a putut reuși) → starea se recitește, draftul rămâne. 23505 / 23514 sunt refuzuri sigure, dar
+// pot veni din ce a scris alt tab între timp (cod dublu, configurație deja identică, volum cu unități) → și ele recitesc starea, cu draftul deschis.
+export function clasificaRefuz(error) {
+  const status = Number(error?.status)
+  const sigur = Number.isInteger(status) && status >= 400 && status < 500 && status !== 408
+  if (!sigur) {
+    return { tip: 'necunoscut', reconciliaza: true, mesaj: 'Rezultatul scrierii e necunoscut (rețea / server): starea cărții se recitește; verifică ce s-a schimbat înainte să repeți.' + (error?.message ? ' (' + error.message + ')' : '') }
+  }
+  const cod = error?.code || ''
+  if (cod === '23505' || cod === '23514') return { tip: 'conflict', reconciliaza: true, mesaj: mesajRefuz(error) + ' Starea cărții s-a recitit; ce ai scris a rămas în formular.' }
+  return { tip: 'refuz', reconciliaza: false, mesaj: mesajRefuz(error) }
+}
 
 // ── opțiunile din BD (fn_ctc_config_optiuni): forma minimă așteptată; lipsa oricărei liste = ecran blocat (nu inventăm valori) ──
 export function optiuniValide(o) {
@@ -197,6 +210,22 @@ export function parseSegmente(text) {
   }
   return { segmente: seg }
 }
+// ACEEAȘI regulă ca fn_ctc_segmente_valide (BD, 20270121a; paritatea pe tabelul comun supabase/tests/20270121a_ctc_carte_schelet_cazuri.json):
+// listă nevidă (≤ 200) de obiecte cu EXACT cheile de_la_m / pana_la_m, numere întregi de 1–9 cifre, de_la < pana_la, în ordine, fără suprapuneri
+export function segmenteValide(p) {
+  if (!Array.isArray(p) || p.length === 0 || p.length > 200) return false
+  let prev = -1
+  for (const e of p) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return false
+    if (Object.keys(e).sort().join(',') !== 'de_la_m,pana_la_m') return false
+    const de = e.de_la_m, pana = e.pana_la_m
+    if (typeof de !== 'number' || typeof pana !== 'number') return false
+    if (!/^[0-9]{1,9}$/.test(String(de)) || !/^[0-9]{1,9}$/.test(String(pana))) return false
+    if (de >= pana || de < prev) return false
+    prev = pana
+  }
+  return true
+}
 export const segmenteText = (seg) => (Array.isArray(seg) ? seg.map(s => `${kmText(s.de_la_m)}-${kmText(s.pana_la_m)}`).join('; ') : '—')
 export const localizareText = (u) => (!u ? '—' : u.localizare === 'interval_km' ? `${kmText(u.km_start_m)} – ${kmText(u.km_end_m)}`
   : u.localizare === 'segmente_km' ? segmenteText(u.segmente) : 'fără km')
@@ -218,7 +247,9 @@ export function pregatesteUnitate(f, { volumeConfig = [], optiuni = null } = {})
     else if (km_start_m > km_end_m) erori.push('km de la > km până la')
   } else if (f.localizare === 'segmente_km') {
     const r = parseSegmente(f.segmente_text)
-    if (r.eroare) erori.push(r.eroare); else segmente = r.segmente
+    if (r.eroare) erori.push(r.eroare)
+    else if (!segmenteValide(r.segmente)) erori.push('segmentele nu respectă regula bazei de date (întregi de cel mult 9 cifre, în ordine, fără suprapuneri, cel mult 200)')
+    else segmente = r.segmente
   } else if (f.localizare !== 'fara_km') erori.push('localizarea lipsește')
   const tronson_id = f.tronson_id ? Number(f.tronson_id) : null
   if (f.tronson_id && !Number.isInteger(tronson_id)) erori.push('tronsonul ales nu e valid')

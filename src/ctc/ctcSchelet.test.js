@@ -4,8 +4,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
 import {
-  clasificaEroare, mesajRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
-  grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteText, localizareText, pregatesteUnitate,
+  clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
+  grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
   ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC,
 } from './ctcSchelet.js'
 
@@ -58,7 +58,49 @@ cuMigrare(existsSync(F_MIG) ? 'listele din test = fn_ctc_config_optiuni din migr
   })
 })
 
+// Tabelul COMUN de cazuri (L19): aceleași așteptări, scrise de mână din contract, le rulează PR-BD în PGlite pe fn_ctc_config_setari_valide /
+// fn_ctc_segmente_valide și acest test pe valideazaSetari / segmenteValide. Fără PR-BD în checkout tabelul lipsește → SĂRIT VIZIBIL (nu trecut).
+const F_CAZURI = new URL('../../supabase/tests/20270121a_ctc_carte_schelet_cazuri.json', import.meta.url)
+const MOTIV_CAZURI = 'SĂRIT: tabelul comun de cazuri 20270121a_ctc_carte_schelet_cazuri.json nu e în checkout (e în PR-BD); paritatea regulilor se verifică după merge-ul lui'
+if (!existsSync(F_CAZURI)) console.warn(`[ctcSchelet.test] ${MOTIV_CAZURI}`)
+const cuCazuri = existsSync(F_CAZURI) ? describe : describe.skip
+cuCazuri(existsSync(F_CAZURI) ? 'paritatea regulilor cu BD pe tabelul comun de cazuri (setări + segmente)' : `paritatea regulilor — ${MOTIV_CAZURI}`, () => {
+  it('fiecare caz dă în JS exact așteptarea scrisă de mână (aceeași pe care o verifică PGlite în SQL)', () => {
+    const T = JSON.parse(readFileSync(F_CAZURI, 'utf8'))
+    expect(T.setari.length).toBeGreaterThanOrEqual(20); expect(T.segmente.length).toBeGreaterThanOrEqual(20)
+    const abateri = []
+    for (const c of T.setari) {
+      const s = JSON.parse(JSON.stringify(T._baza))
+      for (const [k, v] of Object.entries(c.schimba || {})) s[k] = v
+      for (const k of c.sterge || []) delete s[k]
+      const valid = valideazaSetari(s, OPT).length === 0
+      if (valid !== c.valid) abateri.push(`setări „${c.nume}”: JS ${valid}, așteptat ${c.valid}`)
+    }
+    for (const c of T.segmente) {
+      const valid = segmenteValide(c.segmente)
+      if (valid !== c.valid) abateri.push(`segmente „${c.nume}”: JS ${valid}, așteptat ${c.valid}`)
+    }
+    expect(abateri).toEqual([])
+    // tabelul chiar deosebește: are și cazuri valide, și invalide, pe ambele părți
+    expect(T.setari.some(c => c.valid) && T.setari.some(c => !c.valid)).toBe(true)
+    expect(T.segmente.some(c => c.valid) && T.segmente.some(c => !c.valid)).toBe(true)
+  })
+})
+
 describe('erori', () => {
+  it('rezultatul unei scrieri (L05): doar 4xx = refuz sigur; 23505 / 23514 recitesc starea; rețea / 5xx / fără status = necunoscut + recitire', () => {
+    expect(clasificaRefuz({ code: '42501', status: 403 })).toEqual({ tip: 'refuz', reconciliaza: false, mesaj: 'Nu ai dreptul de scriere în modulul CTC (sau cartea nu există).' })
+    expect(clasificaRefuz({ code: '22023', status: 400, message: 'ctc: motivul e obligatoriu' })).toMatchObject({ tip: 'refuz', reconciliaza: false, mesaj: 'ctc: motivul e obligatoriu' })
+    expect(clasificaRefuz({ code: '23505', status: 409, message: 'ctc: configurația e identică cu versiunea activă 2' })).toMatchObject({ tip: 'conflict', reconciliaza: true })
+    expect(clasificaRefuz({ code: '23505', status: 409, message: 'ctc: configurația e identică cu versiunea activă 2' }).mesaj).toMatch(/identică.*rămas în formular/)
+    expect(clasificaRefuz({ code: '23514', status: 400, message: 'ctc: volumul are unități active' })).toMatchObject({ tip: 'conflict', reconciliaza: true })
+    expect(clasificaRefuz({ code: 'FetchError', status: 0, message: 'TypeError: Failed to fetch' })).toMatchObject({ tip: 'necunoscut', reconciliaza: true })
+    expect(clasificaRefuz({ code: '42501', status: 503 })).toMatchObject({ tip: 'necunoscut', reconciliaza: true })   // 5xx cu cod = tot necunoscut
+    expect(clasificaRefuz({ code: '42501', status: 408 })).toMatchObject({ tip: 'necunoscut' })
+    expect(clasificaRefuz({ code: '42501' })).toMatchObject({ tip: 'necunoscut' })                                 // fără status = nu e refuz sigur
+    expect(clasificaRefuz(new Error('rețea'))).toMatchObject({ tip: 'necunoscut', reconciliaza: true })
+    expect(clasificaRefuz(new Error('rețea')).mesaj).toMatch(/necunoscut.*\(rețea\)/)
+  })
   it('clasificarea la citire: neactivat / fără drept / eroare', () => {
     expect(clasificaEroare({ code: '42P01' }).tip).toBe('neactivat')
     expect(clasificaEroare({ code: 'PGRST202' }).tip).toBe('neactivat')
@@ -161,6 +203,17 @@ describe('unitățile', () => {
     expect(parseSegmente('500-500').eroare).toMatch(/≥/)
     expect(parseSegmente('abc').eroare).toMatch(/neînțeles/)
     expect(parseSegmente('').eroare).toMatch(/cel puțin un segment/)
+    // regula BD (fn_ctc_segmente_valide), scrisă de mână: chei exacte, întregi 1–9 cifre, de_la < pana_la, în ordine, fără suprapuneri, ≤ 200
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 500 }, { de_la_m: 500, pana_la_m: 900 }])).toBe(true)
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 999999999 }])).toBe(true)
+    expect(segmenteValide([])).toBe(false); expect(segmenteValide(null)).toBe(false); expect(segmenteValide({ de_la_m: 0, pana_la_m: 5 })).toBe(false)
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 500 }, { de_la_m: 400, pana_la_m: 900 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: 5, pana_la_m: 5 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 5, x: 1 }])).toBe(false); expect(segmenteValide([{ de_la_m: 0 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: '0', pana_la_m: '5' }])).toBe(false); expect(segmenteValide([{ de_la_m: -5, pana_la_m: 5 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: 0.5, pana_la_m: 5 }])).toBe(false); expect(segmenteValide([{ de_la_m: 0, pana_la_m: 1000000000 }])).toBe(false)
+    expect(segmenteValide([5])).toBe(false); expect(segmenteValide([null])).toBe(false); expect(segmenteValide([[0, 5]])).toBe(false)
+    expect(segmenteValide(Array.from({ length: 201 }, (_, i) => ({ de_la_m: i * 10, pana_la_m: i * 10 + 5 })))).toBe(false)
     expect(segmenteText([{ de_la_m: 0, pana_la_m: 500 }])).toBe('0+000-0+500')
     expect(localizareText({ localizare: 'interval_km', km_start_m: 0, km_end_m: 12500 })).toBe('0+000 – 12+500')
     expect(localizareText({ localizare: 'fara_km' })).toBe('fără km')
