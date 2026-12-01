@@ -434,8 +434,11 @@ console.log('0. validatorul runnerului, forma fișierelor, detectorul porților,
     && (REVc.match(/ALTER POLICY /g) || []).length === 2 && !/CREATE POLICY|DROP POLICY/.test(REVc),
   'exact două ALTER POLICY + o CREATE POLICY (rubrica) în migrare; două ALTER POLICY în revenire, niciun CREATE / DROP POLICY (tabelul pleacă cu DROP TABLE)')
   ok(/DROP TABLE public\.ctc_responsabili;/.test(REVc) && REVc.indexOf('DROP FUNCTION public.fn_ctc_responsabil_retrage(bigint, text);') < REVc.indexOf('DROP TABLE public.ctc_responsabili;')
-    && /LOCK TABLE public\.ctc_responsabili IN ACCESS EXCLUSIVE MODE;/.test(REVc) && !/DELETE FROM public\.ctc_responsabili|TRUNCATE/.test(REVc),
-  'revenirea: RPC-urile înaintea tabelului, LOCK înaintea numărării rândurilor (L14), fără DELETE / TRUNCATE pe rubrică')
+    && /LOCK TABLE public\.ctc_responsabili IN ACCESS EXCLUSIVE MODE;/.test(REVc) && !/DELETE FROM public\.ctc_responsabili|TRUNCATE/.test(REVc)
+    && REVc.split('LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;').length === 2
+    && REVc.indexOf('LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;') < REVc.indexOf('v_rau := CASE')
+    && REVc.indexOf('v_rau := CASE') < REVc.indexOf('FROM public.ctc_responsabili;'),
+  'revenirea: RPC-urile înaintea tabelului, LOCK (o dată) înaintea verificării formei rubricii și a numărării rândurilor (L14, Jakarinos r3 P1), fără DELETE / TRUNCATE pe rubrică')
   // scheletul: _hr_azi verbatim din 20261018a; fără registrul HR
   ok(bloc(SCHELET, '-- PARITATE_20261018A_INCEPUT\n', '\n-- PARITATE_20261018A_SFARSIT') === MIG18.slice(MIG18.indexOf('CREATE FUNCTION public._hr_azi()'), MIG18.indexOf('$f$;', MIG18.indexOf('CREATE FUNCTION public._hr_azi()')) + 4),
     'scheletul: _hr_azi = textul 20261018a (verbatim)')
@@ -667,6 +670,51 @@ for (const [nume, pregatire, re] of [
   ok(!v.ok && re.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s), `revenirea refuză (${nume}), nimic schimbat: ${(v.eroare || 'APLICAT').slice(0, 110)}`)
   await db.close()
 }
+// Jakarinos r3 P1: configurația rubricii schimbată SUB ACELAȘI NUME sau adăugată după migrare (rubrica goală, deci refuzul pe rânduri nu ajută) =
+// REFUZ cu motivul exact, iar schimbarea RĂMÂNE pe loc (martorul o citește după refuz) + restul stării neschimbat
+const T_RUB = "'public.ctc_responsabili'::regclass"
+const TRIGGER_ZZ = 'CREATE FUNCTION public.zz_trg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$;\n'
+  + 'CREATE TRIGGER zz_trg BEFORE INSERT ON public.ctc_responsabili FOR EACH ROW EXECUTE FUNCTION public.zz_trg();'
+for (const [nume, pregatire, motiv, martor] of [
+  ['politica de citire USING (false), același nume', 'ALTER POLICY ctc_responsabili_citire ON public.ctc_responsabili USING (false)', 'politica de citire',
+    `SELECT pg_get_expr(polqual, polrelid) = 'false' AS ok FROM pg_policy WHERE polrelid = ${T_RUB} AND polname = 'ctc_responsabili_citire'`],
+  ['politica de citire cu rolul anon în plus', 'ALTER POLICY ctc_responsabili_citire ON public.ctc_responsabili TO authenticated, anon', 'politica de citire',
+    `SELECT cardinality(polroles) = 2 AS ok FROM pg_policy WHERE polrelid = ${T_RUB} AND polname = 'ctc_responsabili_citire'`],
+  ['un trigger al utilizatorului pe rubrică', TRIGGER_ZZ, 'triggere', `SELECT count(*) = 1 AS ok FROM pg_trigger WHERE tgrelid = ${T_RUB} AND tgname = 'zz_trg'`],
+  ['triggerele cheii străine dezactivate', 'ALTER TABLE public.ctc_responsabili DISABLE TRIGGER ALL', 'triggere',
+    `SELECT bool_and(tgenabled = 'D') AS ok FROM pg_trigger WHERE tgrelid = ${T_RUB}`],
+  ['RLS dezactivat', 'ALTER TABLE public.ctc_responsabili DISABLE ROW LEVEL SECURITY', 'tabelul: proprietar / RLS', `SELECT NOT relrowsecurity AS ok FROM pg_class WHERE oid = ${T_RUB}`],
+  ['FORCE RLS', 'ALTER TABLE public.ctc_responsabili FORCE ROW LEVEL SECURITY', 'tabelul: proprietar / RLS', `SELECT relforcerowsecurity AS ok FROM pg_class WHERE oid = ${T_RUB}`],
+  ['INSERT pentru authenticated', 'GRANT INSERT ON public.ctc_responsabili TO authenticated', 'drepturile tabelului', `SELECT has_table_privilege('authenticated', ${T_RUB}, 'INSERT') AS ok`],
+  ['drept pe o coloană', 'GRANT UPDATE (motiv) ON public.ctc_responsabili TO authenticated', 'coloanele', `SELECT has_column_privilege('authenticated', ${T_RUB}, 'motiv', 'UPDATE') AS ok`],
+  ['valoarea implicită a motivului schimbată', "ALTER TABLE public.ctc_responsabili ALTER COLUMN motiv SET DEFAULT 'x'", 'coloanele',
+    `SELECT pg_get_expr(adbin, adrelid) = '''x''::text' AS ok FROM pg_attrdef WHERE adrelid = ${T_RUB} AND adnum = 6`],
+  ['CHECK-ul perioadei redefinit sub același nume', 'ALTER TABLE public.ctc_responsabili DROP CONSTRAINT ctc_responsabili_perioada_ck, ADD CONSTRAINT ctc_responsabili_perioada_ck CHECK (true)', 'constrangerile',
+    `SELECT pg_get_constraintdef(oid) = 'CHECK (true)' AS ok FROM pg_constraint WHERE conrelid = ${T_RUB} AND conname = 'ctc_responsabili_perioada_ck'`],
+  ['indexul unic redefinit sub același nume', 'DROP INDEX public.ctc_responsabili_activ_uq; CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili (employee_id, de_la) WHERE activ', 'indexurile',
+    "SELECT pg_get_indexdef('public.ctc_responsabili_activ_uq'::regclass) LIKE '%(employee_id, de_la)%' AS ok"],
+  ['comentariu pe tabel', "COMMENT ON TABLE public.ctc_responsabili IS 'nota'", 'comentarii', `SELECT obj_description(${T_RUB}, 'pg_class') = 'nota' AS ok`],
+  ['secvența cu USAGE pentru authenticated', 'GRANT USAGE ON SEQUENCE public.ctc_responsabili_id_seq TO authenticated', 'secventa',
+    "SELECT has_sequence_privilege('authenticated', 'public.ctc_responsabili_id_seq', 'USAGE') AS ok"],
+  ['tabelul cu alt proprietar', 'ALTER TABLE public.ctc_responsabili OWNER TO authenticated', 'tabelul: proprietar', `SELECT pg_get_userbyid(relowner) = 'authenticated' AS ok FROM pg_class WHERE oid = ${T_RUB}`],
+  ['statistici extinse pe rubrică', 'CREATE STATISTICS public.zz_stat ON employee_id, de_la FROM public.ctc_responsabili', 'dependente noi',
+    "SELECT count(*) = 1 AS ok FROM pg_statistic_ext WHERE stxname = 'zz_stat'"],
+  ['rubrica într-o publicație', 'CREATE PUBLICATION zz_pub FOR TABLE public.ctc_responsabili', 'dependente noi', "SELECT count(*) = 1 AS ok FROM pg_publication_rel pr JOIN pg_publication p ON p.oid = pr.prpubid WHERE p.pubname = 'zz_pub'"],
+  ['o politică a altui tabel care citește rubrica', 'CREATE POLICY zz_pol ON public.employees FOR SELECT TO authenticated USING (EXISTS (SELECT 1 FROM public.ctc_responsabili))', 'dependente noi',
+    "SELECT count(*) = 1 AS ok FROM pg_policy WHERE polname = 'zz_pol'"],
+  ['o regulă pe rubrică', 'CREATE RULE zz_reg AS ON DELETE TO public.ctc_responsabili DO INSTEAD NOTHING', 'reguli', "SELECT count(*) = 1 AS ok FROM pg_rewrite WHERE rulename = 'zz_reg'"],
+]) {
+  const db = await bazaNoua()
+  await livreaza(db, MIG)
+  let r = null
+  try { await db.exec(pregatire) } catch (e) { r = 'pregătirea a picat: ' + e.message }
+  const s = await stare(db)
+  const v = r ? { ok: false, eroare: r } : await revino(db)
+  const m = r ? false : (await db.query(martor)).rows[0]?.ok === true
+  ok(!v.ok && v.eroare.includes('tabelul ctc_responsabili nu are forma pusa de migrare') && v.eroare.includes(`(${motiv}`) && m && JSON.stringify(await stare(db)) === JSON.stringify(s),
+    `revenirea refuză (${nume}) cu motivul „${motiv}”, schimbarea rămâne, nimic altceva schimbat: ${(v.eroare || 'APLICAT').slice(0, 150)}`)
+  await db.close()
+}
 
 console.log('4. mutanți')
 const FARA_POST = t => { const a = t.indexOf('DO $post$'), b = t.indexOf('END $post$;') + 'END $post$;'.length; return t.slice(0, a) + "DO $post$ BEGIN RAISE NOTICE 'postconditii scoase (mutant)'; END $post$;" + t.slice(b) }
@@ -761,6 +809,13 @@ const SCEN = {
   revInvoker: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER FUNCTION public.fn_sud_buletin_confirma(bigint, integer, jsonb) SECURITY INVOKER'); return revino(db, t) },
   revCuRanduri: async (db, t) => { await livreaza(db, MIG); const p = await populeazaRubrica(db); if (p.ab.length) throw new Error(p.ab[0]); return revino(db, t) },
   revColoanaInPlus: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili ADD COLUMN nota text'); return revino(db, t) },
+  // Jakarinos r3 P1: schimbări sub același nume / adăugate după migrare
+  revPoliticaRubricii: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER POLICY ctc_responsabili_citire ON public.ctc_responsabili USING (false)'); return revino(db, t) },
+  revTrigger: async (db, t) => { await livreaza(db, MIG); await db.exec(TRIGGER_ZZ); return revino(db, t) },
+  revImplicit: async (db, t) => { await livreaza(db, MIG); await db.exec("ALTER TABLE public.ctc_responsabili ALTER COLUMN motiv SET DEFAULT 'x'"); return revino(db, t) },
+  revGrant: async (db, t) => { await livreaza(db, MIG); await db.exec('GRANT INSERT ON public.ctc_responsabili TO authenticated'); return revino(db, t) },
+  revCheck: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili DROP CONSTRAINT ctc_responsabili_perioada_ck, ADD CONSTRAINT ctc_responsabili_perioada_ck CHECK (true)'); return revino(db, t) },
+  revStatistici: async (db, t) => { await livreaza(db, MIG); await db.exec('CREATE STATISTICS public.zz_stat ON employee_id, de_la FROM public.ctc_responsabili'); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără amprenta lui fn_sud_drept', 'mig', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's', true),\n", '']], 'dreptDeriva'],
@@ -778,7 +833,14 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R5 revenire: fără DEFINER-ul corpurilor în pre și post', 'rev', [["           OR p.prosecdef IS DISTINCT FROM a.definer OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']\n", "           OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']\n"]], 'revInvoker'],
   // L14: fără refuzul pe rânduri, revenirea ar șterge rubrica populată (cu istoricul ei)
   ['R6 revenire: fără refuzul „rubrica are rânduri” (L14)', 'rev', [["  IF v_n <> 0 THEN\n    RAISE EXCEPTION '20270121a revenire: rubrica ctc_responsabili are % randuri (% active): tabelul s-ar pierde cu istoricul lui; golirea rubricii e decizie umana (DELETE ca postgres, dupa „da”), apoi revenirea; nimic schimbat', v_n, v_c;\n  END IF;\n", '']], 'revCuRanduri'],
-  ['R7 revenire: fără forma exactă a tabelului (o coloană adăugată după migrare s-ar pierde)', 'rev', [["  IF v_rau IS DISTINCT FROM 'id:bigint:true,employee_id:integer:true,activ:boolean:true,de_la:date:true,pana_la:date:false,motiv:text:true,creat_de:uuid:true,creat_la:timestamp with time zone:true,retras_de:uuid:false,retras_la:timestamp with time zone:false,retras_motiv:text:false'\n     OR (SELECT string_agg(c.conname", "  IF (SELECT string_agg(c.conname"]], 'revColoanaInPlus'],
+  ['R7 revenire: fără forma exactă a coloanelor (o coloană adăugată după migrare s-ar pierde)', 'rev', [["         IS DISTINCT FROM 'id:bigint:true:a:-:-:-,", "         IS NULL AND 'x' IS DISTINCT FROM 'id:bigint:true:a:-:-:-,"]], 'revColoanaInPlus'],
+  // Jakarinos r3 P1: fiecare gardă nouă prinde singură scenariul ei (mutantul o scoate; unde garda generică l-ar prinde și ea, mutantul o lărgește și pe ea)
+  ['R8 revenire: politica rubricii verificată doar pe nume (USING false sub același nume)', 'rev', [["p.polpermissive::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-')", "p.polpermissive::text || ':' || '(auth.uid() IS NOT NULL)'"]], 'revPoliticaRubricii'],
+  ['R9 revenire: fără verificarea triggerelor (și garda generică lărgită la orice trigger)', 'rev', [["                   AND (NOT t.tgisinternal OR t.tgenabled <> 'O')) THEN 'triggere'", "                   AND false) THEN 'triggere'"], ["(SELECT t.oid FROM pg_trigger t WHERE t.tgisinternal))", '(SELECT t.oid FROM pg_trigger t))']], 'revTrigger'],
+  ['R10 revenire: fără valorile implicite ale coloanelor', 'rev', [["coalesce(pg_get_expr(d.adbin, d.adrelid), '-')", "CASE a.attname WHEN 'activ' THEN 'true' WHEN 'motiv' THEN '''''::text' WHEN 'creat_la' THEN 'now()' ELSE '-' END"]], 'revImplicit'],
+  ['R11 revenire: fără drepturile tabelului', 'rev', [["         IS DISTINCT FROM 'authenticated=SELECT,service_role=SELECT' THEN 'drepturile tabelului'", "         IS NULL AND false THEN 'drepturile tabelului'"]], 'revGrant'],
+  ['R12 revenire: constrângerile verificate doar pe nume (CHECK true sub același nume)', 'rev', [["string_agg(c.conname || '=' || pg_get_constraintdef(c.oid), '; ' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n')\n         IS DISTINCT FROM", "string_agg(c.conname || '=' || CASE c.conname WHEN 'ctc_responsabili_perioada_ck' THEN 'CHECK (((pana_la IS NULL) OR (pana_la >= de_la)))' ELSE pg_get_constraintdef(c.oid) END, '; ' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n')\n         IS DISTINCT FROM"]], 'revCheck'],
+  ['R13 revenire: fără garda generică pe dependențe (statistici extinse)', 'rev', [["    WHEN EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass\n"]], 'revStatistici'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

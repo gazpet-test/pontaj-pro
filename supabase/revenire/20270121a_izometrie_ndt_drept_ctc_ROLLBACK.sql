@@ -6,7 +6,8 @@
 --   20270114a + 20270115b + 20270116a + 20270120a (12 tabele sud_ / 26 funcții fn_sud_; fn_sud_drept neatinsă).
 -- Refuză (nimic schimbat) dacă: RUBRICA ARE RÂNDURI (L14: tabelul s-ar pierde cu istoricul lui; golirea rubricii e decizie umană — DELETE ca postgres
 --   după „da”, apoi revenirea; numărul rândurilor se citește după LOCK TABLE … ACCESS EXCLUSIVE, ca o adăugare concurentă să nu scape), starea nu e
---   cea lăsată de migrare (funcțiile noi lipsă sau cu alt corp / alte atribute; tabelul cu altă formă; corpurile noi schimbate SAU cu alt proprietar /
+--   cea lăsată de migrare (funcțiile noi lipsă sau cu alt corp / alte atribute; tabelul cu altă formă — verificată sub LOCK, pe DEFINIȚII: coloane cu
+--   valori implicite, constrângeri, indexuri, politică, RLS / drepturi, triggere, secvență, comentarii, orice dependență nouă —; corpurile noi schimbate SAU cu alt proprietar /
 --   DEFINER / limbaj / volatilitate / EXECUTE — CREATE OR REPLACE le-ar păstra; politicile cu alte definiții; obiecte sud_ în plus sau lipsă), porțile
 --   Izometrie nu sunt verzi. Postcondițiile verifică aceleași atribute pe corpurile refăcute și lipsa oricărui obiect ctc_responsabili / fn_ctc_responsabil_.
 -- Datele: buletinele încărcate / confirmate și cererile de citire pornite de un responsabil CTC rămân — sunt rânduri valide și în modelul vechi (autorul
@@ -68,23 +69,83 @@ BEGIN
         IS DISTINCT FROM '((bucket_id IS DISTINCT FROM ''izo-ndt''::text) OR ((auth.uid() IS NOT NULL) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (auth.uid())::text) AND fn_sud_drept_buletine((split_part(name, ''/''::text, 1))::bigint) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint))))))' THEN
     RAISE EXCEPTION '20270121a revenire: starea nu e cea pusa de migrare (fn_sud_drept_buletine / RPC-urile rubricii / tabelul ctc_responsabili / corpurile noi / politicile de incarcare / 12 tabele sud_ si 27 functii fn_sud_, fn_sud_drept neatinsa); nimic schimbat';
   END IF;
-  -- rubrica: forma EXACTĂ pusă de migrare (coloanele, constrângerile, indexurile, politica), altfel nu e tabelul nostru
-  SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text, ',' ORDER BY a.attnum) INTO v_rau
-    FROM pg_attribute a WHERE a.attrelid = 'public.ctc_responsabili'::regclass AND a.attnum > 0 AND NOT a.attisdropped;
-  IF v_rau IS DISTINCT FROM 'id:bigint:true,employee_id:integer:true,activ:boolean:true,de_la:date:true,pana_la:date:false,motiv:text:true,creat_de:uuid:true,creat_la:timestamp with time zone:true,retras_de:uuid:false,retras_la:timestamp with time zone:false,retras_motiv:text:false'
-     OR (SELECT string_agg(c.conname, ',' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n')
-        IS DISTINCT FROM 'ctc_responsabili_activ_ck,ctc_responsabili_employee_id_fkey,ctc_responsabili_motiv_ck,ctc_responsabili_perioada_ck,ctc_responsabili_pkey'
-     OR (SELECT string_agg(i.indexrelid::regclass::text, ',' ORDER BY i.indexrelid::regclass::text) FROM pg_index i WHERE i.indrelid = 'public.ctc_responsabili'::regclass)
-        IS DISTINCT FROM 'ctc_responsabili_activ_uq,ctc_responsabili_pkey'
-     OR (SELECT string_agg(p.polname, ',') FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass) IS DISTINCT FROM 'ctc_responsabili_citire'
-     OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = 'public.ctc_responsabili'::regclass
-                  AND d.classid = 'pg_class'::regclass AND d.objid NOT IN ('public.ctc_responsabili_activ_uq'::regclass, 'public.ctc_responsabili_pkey'::regclass, 'public.ctc_responsabili_id_seq'::regclass)
-                  AND d.deptype IN ('n', 'a'))
-     OR EXISTS (SELECT 1 FROM pg_depend d JOIN pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_rewrite'::regclass AND d.refobjid = 'public.ctc_responsabili'::regclass AND r.ev_class <> 'public.ctc_responsabili'::regclass) THEN
-    RAISE EXCEPTION '20270121a revenire: tabelul ctc_responsabili nu are forma pusa de migrare sau are dependente noi (vederi / indexuri): %', coalesce(v_rau, '-');
-  END IF;
-  -- L14: LOCK înaintea verificării „fără date” (o adăugare concurentă nu scapă); rânduri = refuz, golirea rubricii e decizie umană
+  -- rubrica: LOCK ÎNAINTEA verificărilor (L14 + Jakarinos r3 P1: o schimbare concurentă — ALTER TABLE / POLICY, CREATE TRIGGER / VIEW / INDEX,
+  -- GRANT, o adăugare prin RPC — așteaptă după revenire, nu se strecoară între verificare și DROP TABLE), apoi forma EXACTĂ pusă de migrare pe
+  -- DEFINIȚII, nu pe nume: tot ce DROP TABLE ar lua cu el (coloane cu valori implicite / identity / drepturi pe coloană, constrângeri, indexuri,
+  -- politica, RLS, drepturile tabelului / secvenței / tipului, triggere, reguli, comentarii, orice altă dependență: vederi, publicații,
+  -- statistici) trebuie să fie exact ce a pus migrarea; altfel o configurație adăugată sau schimbată după migrare s-ar pierde în tăcere → refuz
   LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;
+  v_rau := CASE
+    WHEN (SELECT pg_get_userbyid(c.relowner) || ':' || c.relkind::text || ':' || c.relpersistence::text || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text
+                 || ':' || coalesce(c.reloptions::text, '-') || ':' || c.relreplident::text || ':' || c.relispartition::text || ':' || c.relhassubclass::text
+            FROM pg_class c WHERE c.oid = 'public.ctc_responsabili'::regclass)
+         IS DISTINCT FROM 'postgres:r:p:true:false:-:d:false:false' THEN 'tabelul: proprietar / RLS / optiuni'
+    WHEN (SELECT string_agg(x.d, ',' ORDER BY x.d) FROM (
+            SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || '=' || e.privilege_type || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
+              FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) e WHERE c.oid = 'public.ctc_responsabili'::regclass AND e.grantee <> c.relowner) x)
+         IS DISTINCT FROM 'authenticated=SELECT,service_role=SELECT' THEN 'drepturile tabelului'
+    WHEN (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || a.attidentity::text || a.attgenerated::text
+                            || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') || ':' || coalesce(a.attacl::text, '-') || ':' || coalesce(co.collname::text, '-'), ',' ORDER BY a.attnum)
+            FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum LEFT JOIN pg_collation co ON co.oid = a.attcollation
+           WHERE a.attrelid = 'public.ctc_responsabili'::regclass AND a.attnum > 0 AND NOT a.attisdropped)
+         IS DISTINCT FROM 'id:bigint:true:a:-:-:-,employee_id:integer:true::-:-:-,activ:boolean:true::true:-:-,de_la:date:true::-:-:-,pana_la:date:false::-:-:-,'
+                       || 'motiv:text:true::''''::text:-:default,creat_de:uuid:true::-:-:-,creat_la:timestamp with time zone:true::now():-:-,retras_de:uuid:false::-:-:-,'
+                       || 'retras_la:timestamp with time zone:false::-:-:-,retras_motiv:text:false::-:-:default' THEN 'coloanele: tip / NOT NULL / identity / valoare implicita / drepturi pe coloana'
+    -- (fără constrângerile NOT NULL din catalogul PG18 — contype 'n' —, ca pe PG17 / producție; NOT NULL e verificat pe coloane)
+    WHEN (SELECT string_agg(c.conname || '=' || pg_get_constraintdef(c.oid), '; ' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n')
+         IS DISTINCT FROM 'ctc_responsabili_activ_ck=CHECK (((activ = (pana_la IS NULL)) AND (activ = (retras_la IS NULL)) AND (activ = (retras_de IS NULL)) AND (activ = (retras_motiv IS NULL)))); '
+                       || 'ctc_responsabili_employee_id_fkey=FOREIGN KEY (employee_id) REFERENCES employees(id); '
+                       || 'ctc_responsabili_motiv_ck=CHECK (((length(motiv) <= 500) AND ((retras_motiv IS NULL) OR ((retras_motiv ~ ''[^[:space:]]''::text) AND (length(retras_motiv) <= 500))))); '
+                       || 'ctc_responsabili_perioada_ck=CHECK (((pana_la IS NULL) OR (pana_la >= de_la))); '
+                       || 'ctc_responsabili_pkey=PRIMARY KEY (id)'
+      OR EXISTS (SELECT 1 FROM pg_constraint c WHERE c.confrelid = 'public.ctc_responsabili'::regclass AND c.conrelid <> 'public.ctc_responsabili'::regclass) THEN 'constrangerile'
+    WHEN (SELECT string_agg(i.indexrelid::regclass::text || '=' || pg_get_indexdef(i.indexrelid) || ':' || (i.indisvalid AND i.indisready AND i.indislive)::text, '; ' ORDER BY i.indexrelid::regclass::text)
+            FROM pg_index i WHERE i.indrelid = 'public.ctc_responsabili'::regclass)
+         IS DISTINCT FROM 'ctc_responsabili_activ_uq=CREATE UNIQUE INDEX ctc_responsabili_activ_uq ON public.ctc_responsabili USING btree (employee_id) WHERE activ:true; '
+                       || 'ctc_responsabili_pkey=CREATE UNIQUE INDEX ctc_responsabili_pkey ON public.ctc_responsabili USING btree (id):true' THEN 'indexurile'
+    WHEN (SELECT string_agg(p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-')
+                            || ':' || (SELECT string_agg(pg_get_userbyid(r), ',' ORDER BY pg_get_userbyid(r)) FROM unnest(p.polroles) r), '; ' ORDER BY p.polname)
+            FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass)
+         IS DISTINCT FROM 'ctc_responsabili_citire:r:true:(auth.uid() IS NOT NULL):-:authenticated' THEN 'politica de citire'
+    -- triggerele: doar cele interne ale cheii străine (RI), active; niciun trigger al utilizatorului pe rubrică sau legat de ea
+    WHEN EXISTS (SELECT 1 FROM pg_trigger t WHERE (t.tgrelid = 'public.ctc_responsabili'::regclass OR t.tgconstrrelid = 'public.ctc_responsabili'::regclass)
+                   AND (NOT t.tgisinternal OR t.tgenabled <> 'O')) THEN 'triggere'
+    WHEN EXISTS (SELECT 1 FROM pg_rewrite r WHERE r.ev_class = 'public.ctc_responsabili'::regclass) THEN 'reguli'
+    -- secvența identity: a coloanei id, proprietar postgres, fără drepturi pentru clienți, parametrii impliciți
+    WHEN pg_get_serial_sequence('public.ctc_responsabili', 'id') IS DISTINCT FROM 'public.ctc_responsabili_id_seq'
+      OR (SELECT pg_get_userbyid(c.relowner) || ':' || s.seqtypid::regtype::text || ':' || s.seqstart || ':' || s.seqincrement || ':' || s.seqmax || ':' || s.seqmin || ':' || s.seqcache || ':' || s.seqcycle::text
+            FROM pg_class c JOIN pg_sequence s ON s.seqrelid = c.oid WHERE c.oid = 'public.ctc_responsabili_id_seq'::regclass)
+         IS DISTINCT FROM 'postgres:bigint:1:1:9223372036854775807:1:1:false'
+      OR EXISTS (SELECT 1 FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('S', c.relowner))) e
+                  WHERE c.oid = 'public.ctc_responsabili_id_seq'::regclass AND e.grantee <> c.relowner) THEN 'secventa'
+    -- tipul rândului: fără drepturi date după migrare
+    WHEN (SELECT t.typacl FROM pg_type t JOIN pg_class c ON c.reltype = t.oid WHERE c.oid = 'public.ctc_responsabili'::regclass) IS NOT NULL THEN 'drepturile tipului'
+    -- comentarii / etichete de securitate pe tabel (și coloane), secvență, indexuri, constrângeri, politică, triggere (migrarea nu pune niciunul)
+    WHEN EXISTS (SELECT 1 FROM pg_description d
+                  WHERE (d.classoid = 'pg_class'::regclass AND d.objoid IN ('public.ctc_responsabili'::regclass, 'public.ctc_responsabili_id_seq'::regclass,
+                                                                         'public.ctc_responsabili_activ_uq'::regclass, 'public.ctc_responsabili_pkey'::regclass))
+                     OR (d.classoid = 'pg_constraint'::regclass AND d.objoid IN (SELECT c.oid FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass))
+                     OR (d.classoid = 'pg_policy'::regclass AND d.objoid IN (SELECT p.oid FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass))
+                     OR (d.classoid = 'pg_trigger'::regclass AND d.objoid IN (SELECT t.oid FROM pg_trigger t WHERE t.tgrelid = 'public.ctc_responsabili'::regclass)))
+      OR EXISTS (SELECT 1 FROM pg_seclabel l WHERE l.classoid = 'pg_class'::regclass
+                    AND l.objoid IN ('public.ctc_responsabili'::regclass, 'public.ctc_responsabili_id_seq'::regclass)) THEN 'comentarii / etichete'
+    -- ORICE altă dependență de tabel / secvență în afara celor puse de migrare (vederi = pg_rewrite, publicații, statistici extinse, valori implicite
+    -- ale altor tabele pe secvență, politici ale altor tabele, triggere ale utilizatorului): DROP TABLE le-ar lua cu el sau ar pica
+    WHEN EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass
+                    AND d.refobjid IN ('public.ctc_responsabili'::regclass, 'public.ctc_responsabili_id_seq'::regclass)
+                    AND NOT ((d.classid = 'pg_class'::regclass AND d.objid IN ('public.ctc_responsabili_activ_uq'::regclass, 'public.ctc_responsabili_pkey'::regclass, 'public.ctc_responsabili_id_seq'::regclass))
+                          -- tabela TOAST a rubricii (internă, a coloanelor text)
+                          OR (d.classid = 'pg_class'::regclass AND d.deptype = 'i' AND d.objid = (SELECT c.reltoastrelid FROM pg_class c WHERE c.oid = 'public.ctc_responsabili'::regclass))
+                          OR (d.classid = 'pg_constraint'::regclass AND d.objid IN (SELECT c.oid FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass))
+                          OR (d.classid = 'pg_attrdef'::regclass AND d.objid IN (SELECT a.oid FROM pg_attrdef a WHERE a.adrelid = 'public.ctc_responsabili'::regclass))
+                          OR (d.classid = 'pg_policy'::regclass AND d.objid IN (SELECT p.oid FROM pg_policy p WHERE p.polrelid = 'public.ctc_responsabili'::regclass))
+                          OR (d.classid = 'pg_trigger'::regclass AND d.objid IN (SELECT t.oid FROM pg_trigger t WHERE t.tgisinternal))
+                          OR (d.classid = 'pg_type'::regclass AND d.objid = (SELECT c.reltype FROM pg_class c WHERE c.oid = 'public.ctc_responsabili'::regclass)))) THEN 'dependente noi (vederi / publicatii / statistici / alte obiecte)'
+  END;
+  IF v_rau IS NOT NULL THEN
+    RAISE EXCEPTION '20270121a revenire: tabelul ctc_responsabili nu are forma pusa de migrare sau are dependente noi (%); nimic schimbat', v_rau;
+  END IF;
+  -- L14: numărul rândurilor după LOCK (o adăugare concurentă nu scapă); rânduri = refuz, golirea rubricii e decizie umană
   SELECT count(*), count(*) FILTER (WHERE activ) INTO v_n, v_c FROM public.ctc_responsabili;
   IF v_n <> 0 THEN
     RAISE EXCEPTION '20270121a revenire: rubrica ctc_responsabili are % randuri (% active): tabelul s-ar pierde cu istoricul lui; golirea rubricii e decizie umana (DELETE ca postgres, dupa „da”), apoi revenirea; nimic schimbat', v_n, v_c;
