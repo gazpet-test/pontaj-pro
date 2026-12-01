@@ -96,7 +96,10 @@ BEGIN
   --   nimănui, deci un GRANT / REVOKE concurent pe tabel sau secvență așteaptă după revenire și pică, iar unul comis înainte apare în verificare.
   GRANT SELECT ON public.ctc_responsabili TO postgres;
   GRANT SELECT ON SEQUENCE public.ctc_responsabili_id_seq TO postgres;
-  -- INGHETARE_SFARSIT (tipul rândului nu se poate îngheța fără să-l schimbi → reverificat lipit de DROP TABLE, blocul $tip$)
+  --   La fel pe tipul rândului (GRANT ON TYPE rescrie rândul din pg_type; array-ul nu poate primi drepturi).
+  GRANT USAGE ON TYPE public.ctc_responsabili TO postgres;
+  -- INGHETARE_SFARSIT. Comentariile / etichetele obiectelor pe care doar DROP TABLE le blochează (tipul rândului, triggerele RI de pe employees) NU se
+  -- îngheață: le prinde numărătoarea ștergerilor din jurul lui DROP TABLE (blocurile $numar$ / $sterse$, Jakarinos r6)
   -- tipul rândului și tipul lui array (comentariile / etichetele / drepturile lor pleacă și ele cu DROP TABLE)
   SELECT t.oid, t.typarray INTO v_tip, v_tip_arr FROM pg_type t JOIN pg_class c ON c.reltype = t.oid WHERE c.oid = 'public.ctc_responsabili'::regclass;
   v_rau := CASE
@@ -159,8 +162,13 @@ BEGIN
          IS DISTINCT FROM 'postgres:p:0:bigint:1:1:9223372036854775807:1:1:false'
       OR EXISTS (SELECT 1 FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('S', c.relowner))) e
                   WHERE c.oid = 'public.ctc_responsabili_id_seq'::regclass AND e.grantee <> c.relowner) THEN 'secventa'
-    -- tipul rândului și array-ul lui: fără drepturi date după migrare
-    WHEN EXISTS (SELECT 1 FROM pg_type t WHERE t.oid IN (v_tip, v_tip_arr) AND t.typacl IS NOT NULL) THEN 'drepturile tipului'
+    -- tipul rândului: drepturile altora decât proprietarul = cele implicite (USAGE pentru PUBLIC; GRANT-ul de mai sus către proprietar nu le schimbă);
+    -- array-ul nu poate primi drepturi
+    WHEN (SELECT string_agg(x.d, ',' ORDER BY x.d) FROM (
+            SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || '=' || e.privilege_type || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
+              FROM pg_type t, aclexplode(coalesce(t.typacl, acldefault('T', t.typowner))) e WHERE t.oid = v_tip AND e.grantee <> t.typowner) x)
+         IS DISTINCT FROM 'PUBLIC=USAGE'
+      OR (SELECT t.typacl FROM pg_type t WHERE t.oid = v_tip_arr) IS NOT NULL THEN 'drepturile tipului'
     -- comentarii / etichete de securitate pe tabel (și coloane), secvență, indexuri, constrângeri, politică, triggere, tipul rândului și array-ul lui
     -- (Jakarinos r4 P2: COMMENT ON TYPE); migrarea nu pune niciunul
     WHEN EXISTS (SELECT 1 FROM pg_description d
@@ -415,19 +423,27 @@ END $f$;
 DROP FUNCTION public.fn_sud_drept_buletine(bigint);
 DROP FUNCTION public.fn_ctc_responsabil_adauga(integer, date, text);
 DROP FUNCTION public.fn_ctc_responsabil_retrage(bigint, text);
--- Jakarinos r5: tipul rândului și array-ul lui nu se pot îngheța fără să le schimbi (COMMENT / SECURITY LABEL / GRANT pe tip iau doar lock-ul obiectului
--- tip, pe care îl ia abia DROP TABLE) → aceeași verificare ca în $pre$, repetată imediat înaintea lui DROP TABLE (restul e înghețat de la $pre$)
-DO $tip$
-DECLARE v_tip oid; v_tip_arr oid;
+-- Jakarinos r5 / r6: comentariile și etichetele obiectelor pe care DROP TABLE le șterge iau doar lock-ul obiectului lor (tipul rândului, triggerele RI de
+-- pe employees …), pe care îl ia abia DROP TABLE → nu se pot îngheța înaintea verificării fără să le schimbi. În loc de o reverificare (care lasă o
+-- fereastră), se numără EXACT ce șterge DROP TABLE din pg_description / pg_seclabel în această tranzacție: migrarea nu pune niciun comentariu / nicio
+-- etichetă pe obiectele rubricii, deci orice rând șters = configurație nouă (comisă oricând înainte de DROP, și după verificări) → refuz, iar
+-- ROLLBACK-ul tranzacției o păstrează. Numărătoarea cere track_counts activ.
+DO $numar$
 BEGIN
-  SELECT t.oid, t.typarray INTO v_tip, v_tip_arr FROM pg_type t JOIN pg_class c ON c.reltype = t.oid WHERE c.oid = 'public.ctc_responsabili'::regclass;
-  IF EXISTS (SELECT 1 FROM pg_type t WHERE t.oid IN (v_tip, v_tip_arr) AND t.typacl IS NOT NULL)
-     OR EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))
-     OR EXISTS (SELECT 1 FROM pg_seclabel l WHERE l.classoid = 'pg_type'::regclass AND l.objoid IN (v_tip, v_tip_arr)) THEN
-    RAISE EXCEPTION '20270121a revenire: tipul randului ctc_responsabili are drepturi / comentarii / etichete noi (verificat lipit de DROP TABLE); nimic schimbat';
+  IF current_setting('track_counts') IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION '20270121a revenire: track_counts oprit, stergerile lui DROP TABLE nu se pot numara; nimic schimbat';
   END IF;
-END $tip$;
+  PERFORM set_config('revenire_20270121a.sterse', pg_stat_get_xact_tuples_deleted('pg_description'::regclass) || ':' || pg_stat_get_xact_tuples_deleted('pg_seclabel'::regclass), true);
+END $numar$;
 DROP TABLE public.ctc_responsabili;
+DO $sterse$
+DECLARE v_dupa text := pg_stat_get_xact_tuples_deleted('pg_description'::regclass) || ':' || pg_stat_get_xact_tuples_deleted('pg_seclabel'::regclass);
+BEGIN
+  IF current_setting('revenire_20270121a.sterse', true) IS DISTINCT FROM v_dupa THEN
+    RAISE EXCEPTION '20270121a revenire: DROP TABLE ar fi sters comentarii / etichete puse dupa migrare pe obiectele rubricii (sterse pg_description:pg_seclabel inainte %, dupa %); nimic schimbat',
+      current_setting('revenire_20270121a.sterse', true), v_dupa;
+  END IF;
+END $sterse$;
 
 DO $post$
 BEGIN

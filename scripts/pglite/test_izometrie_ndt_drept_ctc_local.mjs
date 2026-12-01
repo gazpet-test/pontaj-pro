@@ -443,10 +443,11 @@ console.log('0. validatorul runnerului, forma fișierelor, detectorul porților,
     && (() => { const p = ['LOCK TABLE public.ctc_responsabili IN ACCESS EXCLUSIVE MODE;', 'LOCK TABLE public.employees IN SHARE ROW EXCLUSIVE MODE;',
         'ALTER SEQUENCE public.ctc_responsabili_id_seq OWNER TO postgres;', 'ALTER INDEX public.ctc_responsabili_pkey OWNER TO postgres;',
         'ALTER INDEX public.ctc_responsabili_activ_uq OWNER TO postgres;', 'GRANT SELECT ON public.ctc_responsabili TO postgres;',
-        'GRANT SELECT ON SEQUENCE public.ctc_responsabili_id_seq TO postgres;', 'v_rau := CASE'].map(s => [REVc.split(s).length, REVc.indexOf(s)])
+        'GRANT SELECT ON SEQUENCE public.ctc_responsabili_id_seq TO postgres;', 'GRANT USAGE ON TYPE public.ctc_responsabili TO postgres;', 'v_rau := CASE'].map(s => [REVc.split(s).length, REVc.indexOf(s)])
       return p.every(([n]) => n === 2) && p.every(([, i], k) => k === 0 || i > p[k - 1][1]) })()
-    && /END \$tip\$;\nDROP TABLE public\.ctc_responsabili;/.test(REV),
-  'revenirea: RPC-urile înaintea tabelului; LOCK → înghețarea employees / secvenței / indexurilor / rândurilor pg_class → verificarea formei → numărarea (L14, Jakarinos r3 P1 + r5 P1); $tip$ lipit de DROP TABLE; fără DELETE / TRUNCATE pe rubrică')
+    // Jakarinos r6: numărătoarea ștergerilor din pg_description / pg_seclabel ÎNCADREAZĂ DROP TABLE (nicio instrucțiune între)
+    && /END \$numar\$;\nDROP TABLE public\.ctc_responsabili;\nDO \$sterse\$/.test(REV) && REVc.split('DROP TABLE public.ctc_responsabili;').length === 2,
+  'revenirea: RPC-urile înaintea tabelului; LOCK → înghețarea employees / secvenței / indexurilor / rândurilor pg_class și pg_type → verificarea formei → numărarea (L14, Jakarinos r3 P1 + r5 P1); DROP TABLE încadrat de $numar$ / $sterse$ (r6); fără DELETE / TRUNCATE pe rubrică')
   // scheletul: _hr_azi verbatim din 20261018a; fără registrul HR
   ok(bloc(SCHELET, '-- PARITATE_20261018A_INCEPUT\n', '\n-- PARITATE_20261018A_SFARSIT') === MIG18.slice(MIG18.indexOf('CREATE FUNCTION public._hr_azi()'), MIG18.indexOf('$f$;', MIG18.indexOf('CREATE FUNCTION public._hr_azi()')) + 4),
     'scheletul: _hr_azi = textul 20261018a (verbatim)')
@@ -737,6 +738,8 @@ for (const [nume, pregatire, motiv, martor] of [
   ['comentariu pe un trigger al cheii străine de pe employees', `DO $c$ BEGIN EXECUTE format('COMMENT ON TRIGGER %I ON public.employees IS %L',
       (SELECT tgname FROM pg_trigger WHERE tgrelid = 'public.employees'::regclass AND tgconstrrelid = 'public.ctc_responsabili'::regclass ORDER BY tgname LIMIT 1), 'nota'); END $c$`, 'comentarii',
     `SELECT count(*) = 1 AS ok FROM pg_description d JOIN pg_trigger t ON t.oid = d.objoid AND d.classoid = 'pg_trigger'::regclass WHERE t.tgconstrrelid = ${T_RUB} AND d.description = 'nota'`],
+  ['USAGE pe tipul rândului pentru anon', 'GRANT USAGE ON TYPE public.ctc_responsabili TO anon', 'drepturile tipului',
+    "SELECT has_type_privilege('anon', 'public.ctc_responsabili'::regtype, 'USAGE') AND array_to_string((SELECT typacl FROM pg_type WHERE oid = 'public.ctc_responsabili'::regtype), ',') LIKE '%anon=U%' AS ok"],
 ]) {
   const db = await bazaNoua()
   await livreaza(db, MIG)
@@ -747,6 +750,29 @@ for (const [nume, pregatire, motiv, martor] of [
   const m = r ? false : (await db.query(martor)).rows[0]?.ok === true
   ok(!v.ok && v.eroare.includes('tabelul ctc_responsabili nu are forma pusa de migrare') && v.eroare.includes(`(${motiv}`) && m && JSON.stringify(await stare(db)) === JSON.stringify(s),
     `revenirea refuză (${nume}) cu motivul „${motiv}”, schimbarea rămâne, nimic altceva schimbat: ${(v.eroare || 'APLICAT').slice(0, 150)}`)
+  await db.close()
+}
+// Jakarinos r6: numărătoarea ștergerilor din jurul lui DROP TABLE prinde comentariile pe care verificarea din $pre$ nu le vede pentru că apar DUPĂ
+// verificare. O conexiune nu poate intercala o altă sesiune: echivalentul e revenirea FĂRĂ verificarea comentariilor în $pre$ (tipul / triggerul RI de
+// pe employees), cu comentariul pus înainte → refuzul vine din $sterse$, după DROP TABLE, iar ROLLBACK-ul păstrează totul. (Intercalarea reală cu
+// două sesiuni pe PG17: claude-tasks/s2b_clona/concurenta_revenire.sh, partea II.)
+const REV_FARA_TIP_PRE = aplica(REV, [["                     OR (d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", '']])
+const REV_FARA_TRG_PRE = aplica(REV, [["\n                                                                                OR t.tgconstrrelid = 'public.ctc_responsabili'::regclass)))", ')))']])
+for (const [nume, pregatire, text, martor] of [
+  ['comentariu pe tip, nevăzut de $pre$ (= comis după verificare)', "COMMENT ON TYPE public.ctc_responsabili IS 'dupa verificare'", REV_FARA_TIP_PRE,
+    "SELECT obj_description('public.ctc_responsabili'::regtype, 'pg_type') = 'dupa verificare' AS ok"],
+  ['comentariu pe triggerul RI de pe employees, nevăzut de $pre$ (= comis după verificare)', `DO $c$ BEGIN EXECUTE format('COMMENT ON TRIGGER %I ON public.employees IS %L',
+      (SELECT tgname FROM pg_trigger WHERE tgrelid = 'public.employees'::regclass AND tgconstrrelid = 'public.ctc_responsabili'::regclass ORDER BY tgname LIMIT 1), 'dupa verificare'); END $c$`, REV_FARA_TRG_PRE,
+    `SELECT count(*) = 1 AS ok FROM pg_description d JOIN pg_trigger t ON t.oid = d.objoid AND d.classoid = 'pg_trigger'::regclass WHERE t.tgconstrrelid = ${T_RUB} AND d.description = 'dupa verificare'`],
+]) {
+  const db = await bazaNoua()
+  await livreaza(db, MIG)
+  await db.exec(pregatire)
+  const s = await stare(db)
+  const v = await revino(db, text)
+  const m = (await db.query(martor)).rows[0]?.ok === true
+  ok(!v.ok && /DROP TABLE ar fi sters comentarii \/ etichete puse dupa migrare/.test(v.eroare) && m && JSON.stringify(await stare(db)) === JSON.stringify(s),
+    `revenirea refuză din numărătoarea lui DROP TABLE (${nume}), schimbarea rămâne: ${(v.eroare || 'APLICAT').slice(0, 170)}`)
   await db.close()
 }
 
@@ -887,12 +913,15 @@ for (const [nume, fisier, inl, scenariu] of [
     ["    WHEN EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass\n"]], 'revMostenire'],
   ['R15 revenire: fără atributele configurabile ale coloanelor (SET STATISTICS)', 'rev', [["    WHEN EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n"]], 'revStatColoana'],
   ['R16 revenire: fără CLUSTER ON pe indexuri', 'rev', [["|| ':' || i.indisclustered::text || ':' || i.indisreplident::text", "|| ':' || 'false' || ':' || i.indisreplident::text"]], 'revCluster'],
-  // r5: comentariile tipului le verifică $pre$ ȘI blocul $tip$ lipit de DROP TABLE → mutantul le scoate din amândouă
-  ['R17 revenire: fără comentariile tipului rândului ($pre$ + $tip$)', 'rev', [["                     OR (d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", ''],
-    ["     OR EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", '']], 'revComentariuTip'],
-  ['R18 revenire: comentariile triggerelor doar pe rubrică (nu și cele RI de pe employees)', 'rev', [["\n                                                                                OR t.tgconstrrelid = 'public.ctc_responsabili'::regclass)))", ')))']], 'revComentariuTriggerFk'],
+  // r6: comentariile tipului le prind $pre$ ȘI numărătoarea din jurul lui DROP TABLE → mutantul le scoate pe amândouă
+  ['R17 revenire: fără comentariile tipului rândului ($pre$ + numărătoarea)', 'rev', [["                     OR (d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", ''],
+    ["  IF current_setting('revenire_20270121a.sterse', true) IS DISTINCT FROM v_dupa THEN", '  IF false THEN']], 'revComentariuTip'],
+  // R19: pe revenirea fără verificarea comentariilor tipului în $pre$ (= comentariu comis după verificare), doar numărătoarea mai refuză
+  ['R19 revenire: fără numărătoarea ștergerilor din jurul lui DROP TABLE (comentariu pe tip după verificare)', 'rev_fara_tip_pre', [["  IF current_setting('revenire_20270121a.sterse', true) IS DISTINCT FROM v_dupa THEN", '  IF false THEN']], 'revComentariuTip'],
+  ['R18 revenire: comentariile triggerelor doar pe rubrică (nu și cele RI de pe employees) + fără numărătoare', 'rev', [["\n                                                                                OR t.tgconstrrelid = 'public.ctc_responsabili'::regclass)))", ')))'],
+    ["  IF current_setting('revenire_20270121a.sterse', true) IS DISTINCT FROM v_dupa THEN", '  IF false THEN']], 'revComentariuTriggerFk'],
 ]) {
-  const orig = fisier === 'mig' ? MIG : REV
+  const orig = fisier === 'mig' ? MIG : fisier === 'rev_fara_tip_pre' ? REV_FARA_TIP_PRE : REV
   let ro, rm
   try { ro = await rezultat(SCEN[scenariu], orig); rm = await rezultat(SCEN[scenariu], aplicaN(orig, inl, arguments_n(nume))) } catch (e) { ro = 'x'; rm = 'x: ' + e.message; console.log('     ' + e.message) }
   ok(ro !== rm && /^REFUZ/.test(ro) && /^APLICAT/.test(rm), `${nume} prins: original «${ro.slice(0, 90)}» / mutant «${rm.slice(0, 90)}»`)
