@@ -1,7 +1,7 @@
 # Replica Python a normalizatorului de cod de sudură din server (fn_sud_cod_normalizeaza + fn_sud_tronson_nr,
-# migrarea 20270114a, cu remedierea numerotată din 20270120a). Aceeași formă de ieșire ca jsonb-ul SQL. Paritatea se dovedește pe
-# cazurile din cazuri_cod_sql.json, care sunt ieșirea REALĂ a funcției SQL (verificată cu PGlite de
-# scripts/pglite/test_ndt_import_cod_local.mjs) și pe care le folosesc și testele JS.
+# migrarea 20270114a, cu remedierea numerotată din 20270120a și seriile / BIS / NOU din 20270124a). Aceeași formă de ieșire ca jsonb-ul SQL.
+# Paritatea se dovedește pe cazurile din cazuri_cod_sql.json, care sunt ieșirea REALĂ a funcției SQL (verificată cu PGlite de
+# scripts/pglite/test_ndt_import_cod_local.mjs, care compară și un set generat SQL / JS / Python) și pe care le folosesc și testele JS.
 #
 # Detalii păstrate intenționat ca în SQL:
 #   * btrim() din Postgres taie DOAR spațiile (nu TAB / rând nou), deci un TAB în față împiedică tăierea
@@ -9,6 +9,12 @@
 #   * \s din regex-urile SQL = spațiile albe ASCII; aici clasa e scrisă explicit (Python ar prinde și NBSP).
 #   * Remedierea (spec CTC v1.3, D1): „R” final = prima remediere (remediere = 1); „R<cifră>” final (R2…R9) = a n-a remediere a ACELEIAȘI
 #     suduri (cheia fără sufixul de remediere); „R0” / „R1” nu sunt în convenția laboratorului → 'nepotrivit', motiv 'remediere_ambigua'.
+#   * v3 (20270124a, decizia proprietarului 01.12.2026), încercat DOAR când formele v1 / v2 nu se potrivesc (codurile de azi ies identic):
+#     seriile SA / SW / SR înaintea numărului (T10SA1, T7SSR20 = „S” + SR + 20) intră în sufix ca „#S?” (cheia T10S1#SA ≠ T10S1), cheia canonică
+#     se citește înapoi (T10S1#SA), BIS / NOU = sudură nouă care o înlocuiește pe cea tăiată („inlocuieste”); „TD…” = 'prefix_td_neclar',
+#     „#” în afara formei canonice = 'serie_ambigua'. Ieșirea are mereu 'serie' și 'inlocuieste' pe 'ok' și 'alt_tronson'.
+#   * v3 r3: sufixul rămas terminat în „R” după scoaterea remedierii (T10SA1RR, T10SA1RR2, T10S1RR, T10S1/RR) = 'remediere_ambigua' pe TOATE ramurile
+#     (cheia s-ar reciti ca altă remediere); singura abatere de la „v2 neschimbat”. Cheia canonică a oricărui cod acceptat se recitește identic.
 import re
 
 _S = r'[ \t\n\r\f\v]'
@@ -19,6 +25,12 @@ _COMPLET = re.compile(r'^T(?:R)?' + _S + r'*-?' + _S + r'*([0-9]{1,3})' + _S + r
 _SCURT = re.compile(r'^(?:S' + _S + r'*-?' + _S + r'*)?([0-9]{1,5})' + _S + r'*((?:/' + _S + r'*)?[A-Z]{1,2}[0-9]?)?$')
 _TRONSON = re.compile(r'^' + _S + r'*T(?:R)?' + _S + r'*([0-9]{1,3})(?:' + _S + r'|$)')
 _REMEDIERE = re.compile(r'^(.*)R([0-9])$')
+# v3: restul sufixului = BIS / NOU (+ remediere) sau sufixul v1; grupurile ca în SQL
+_REST = r'((?:BIS|NOU)(?:' + _S + r'*R[0-9]?)?|(?:/' + _S + r'*)?[A-Z]{1,2}[0-9]?)?$'
+_SEP = _S + r'*-?' + _S + r'*'
+_V3_COMPLET = re.compile(r'^T(?:R)?' + _SEP + r'([0-9]{1,3})' + _SEP + r'(?:(?:S' + _SEP + r')?S([AWR])' + _SEP + r'([0-9]{1,5})|S' + _SEP
+                         + r'([0-9]{1,5})(?:#S([AWR]))?)' + _S + r'*' + _REST)
+_V3_SCURT = re.compile(r'^(?:(?:S' + _SEP + r')?S([AWR])' + _SEP + r'([0-9]{1,5})|(?:S' + _SEP + r')?([0-9]{1,5})(?:#S([AWR]))?)' + _S + r'*' + _REST)
 
 
 def _btrim(s):
@@ -31,16 +43,32 @@ def normalizeaza_cod(raw, tronson):
     s = _btrim(_SPATII.sub(' ', _PREFIX.sub('', _btrim('' if raw is None else str(raw)).upper(), count=1)))
     if s == '':
         return {'stare': 'nepotrivit', 'motiv': 'gol'}
+    ser = 'S'
     m = _COMPLET.match(s)
     if m:
         t, nr, suf = int(m.group(1)), int(m.group(2)), m.group(3) or ''
     else:
         m = _SCURT.match(s)
-        if not m:
-            return {'stare': 'nepotrivit', 'motiv': 'format'}
-        if tronson is None:
-            return {'stare': 'nepotrivit', 'motiv': 'fara_tronson'}
-        t, nr, suf = tronson, int(m.group(1)), m.group(2) or ''
+        if m:
+            if tronson is None:
+                return {'stare': 'nepotrivit', 'motiv': 'fara_tronson'}
+            t, nr, suf = tronson, int(m.group(1)), m.group(2) or ''
+        else:
+            m = _V3_COMPLET.match(s)
+            if m:
+                t, g = int(m.group(1)), m.groups()[1:]
+            else:
+                m = _V3_SCURT.match(s)
+                if not m:
+                    motiv = 'prefix_td_neclar' if s.startswith('TD') else 'serie_ambigua' if '#' in s else 'format'
+                    return {'stare': 'nepotrivit', 'motiv': motiv}
+                if tronson is None:
+                    return {'stare': 'nepotrivit', 'motiv': 'fara_tronson'}
+                t, g = tronson, m.groups()
+            # g = (litera seriei înainte, nr, nr, litera după „#”, restul)
+            ser = 'S' + (g[0] or g[3] or '')
+            nr = int(g[1] if g[1] is not None else g[2])
+            suf = g[4] or ''
     if t <= 0:
         return {'stare': 'nepotrivit', 'motiv': 'tronson'}
     if nr <= 0:
@@ -60,10 +88,26 @@ def normalizeaza_cod(raw, tronson):
         rem = 1
         ref = True
         suf = re.sub(r'/$', '', suf[:-1])
+    # v3: după scoaterea remedierii sufixul NU poate rămâne terminat în „R” (RR, RR2, /RR): cheia s-ar reciti ca altă remediere → instabilă, refuz
+    if suf[-1:] == 'R':
+        return {'stare': 'nepotrivit', 'motiv': 'remediere_ambigua'}
+    # BIS / NOU = sudură nouă care o înlocuiește pe cea tăiată (aceeași serie, același număr); seria ≠ S intră în sufix ca „#S?”
+    inl = None
+    if suf in ('BIS', 'NOU'):
+        inl = 'T%dS%d%s' % (t, nr, '#' + ser if ser != 'S' else '')
+    if ser != 'S':
+        suf = '#' + ser + suf
     if tronson is not None and t != tronson:
-        return {'stare': 'nepotrivit', 'motiv': 'alt_tronson', 'tronson': t, 'nr': nr, 'sufix': suf, 'refacuta': ref, 'remediere': rem}
+        return {'stare': 'nepotrivit', 'motiv': 'alt_tronson', 'tronson': t, 'nr': nr, 'sufix': suf, 'refacuta': ref, 'remediere': rem,
+                'serie': ser, 'inlocuieste': inl}
     return {'stare': 'ok', 'motiv': None, 'tronson': t, 'nr': nr, 'sufix': suf, 'refacuta': ref, 'remediere': rem,
-            'cheie': 'T%dS%d%s' % (t, nr, suf)}
+            'serie': ser, 'inlocuieste': inl, 'cheie': 'T%dS%d%s' % (t, nr, suf)}
+
+
+def afisare_cod(cod):
+    """Forma pentru om a cheii (doar afișare, niciodată cheie): „T10S1#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”; seria S rămâne „T10S1”."""
+    m = re.match(r'^T([0-9]{1,3})S([0-9]{1,5})#(S[AWR])(.*)$', cod or '')
+    return 'T%s %s%s%s' % (m.group(1), m.group(3), m.group(2), m.group(4)) if m else (cod or '')
 
 
 def tronson_nr(cod):

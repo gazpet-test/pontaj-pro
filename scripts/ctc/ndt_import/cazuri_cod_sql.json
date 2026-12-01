@@ -1,5 +1,5 @@
 {
- "descriere": "Normalizarea codului de sudură din buletinele NDT: cazurile comune pentru replica Python (scripts/ctc/ndt_import/cod_sudura.py), ecranul de import (JS, src/lib/izoNdt.js) și funcția SQL fn_sud_cod_normalizeaza (20270114a, cu remedierea numerotată R2… din 20270120a). Câmpul «asteptat» este ieșirea REALĂ a funcției SQL, verificată cu PGlite de scripts/pglite/test_ndt_import_cod_local.mjs (regenerare: --genereaza). Coduri inventate sau din anexele NDT (fără date personale).",
+ "descriere": "Normalizarea codului de sudură din buletinele NDT: cazurile comune pentru replica Python (scripts/ctc/ndt_import/cod_sudura.py), ecranul de import (JS, src/lib/izoNdt.js) și funcția SQL fn_sud_cod_normalizeaza (20270114a, cu remedierea numerotată R2… din 20270120a și seriile SA / SW / SR + BIS / NOU din 20270124a). Câmpul «asteptat» este ieșirea REALĂ a funcției SQL, verificată cu PGlite de scripts/pglite/test_ndt_import_cod_local.mjs (regenerare: --genereaza). Coduri inventate sau din anexele NDT (fără date personale).",
  "cazuri": [
   {
    "in": "GAZPET TR1 S148",
@@ -8,11 +8,13 @@
     "nr": 148,
     "cheie": "T1S148",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -22,11 +24,13 @@
     "nr": 163,
     "cheie": "T1S163",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -36,11 +40,13 @@
     "nr": 127,
     "cheie": "T12S127",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -50,11 +56,13 @@
     "nr": 126,
     "cheie": "T12S126",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -64,11 +72,13 @@
     "nr": 128,
     "cheie": "T12S128",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -78,11 +88,13 @@
     "nr": 127,
     "cheie": "T12S127",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -92,11 +104,13 @@
     "nr": 148,
     "cheie": "T1S148",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -122,11 +136,13 @@
     "nr": 148,
     "cheie": "T1S148",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -136,11 +152,13 @@
     "nr": 148,
     "cheie": "T1S148",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -150,11 +168,13 @@
     "nr": 148,
     "cheie": "T1S148",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -172,11 +192,13 @@
     "nr": 148,
     "cheie": "T1S148",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 1,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -186,11 +208,13 @@
     "nr": 50,
     "cheie": "T17S50A",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "A",
     "tronson": 17,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -200,11 +224,13 @@
     "nr": 50,
     "cheie": "T17S50H",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "H",
     "tronson": 17,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -214,11 +240,13 @@
     "nr": 50,
     "cheie": "T17S50A",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "A",
     "tronson": 17,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -228,11 +256,13 @@
     "nr": 5,
     "cheie": "T12S5/A",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "/A",
     "tronson": 12,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -242,11 +272,13 @@
     "nr": 5,
     "cheie": "T12S5",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -256,11 +288,13 @@
     "nr": 5,
     "cheie": "T12S5A1",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "A1",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -286,11 +320,13 @@
     "nr": 129,
     "cheie": "T12S129",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -300,11 +336,13 @@
     "nr": 129,
     "cheie": "T12S129",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -321,11 +359,13 @@
    "asteptat": {
     "nr": 5,
     "motiv": "alt_tronson",
+    "serie": "S",
     "stare": "nepotrivit",
     "sufix": "",
     "tronson": 13,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -334,11 +374,13 @@
    "asteptat": {
     "nr": 5,
     "motiv": "alt_tronson",
+    "serie": "S",
     "stare": "nepotrivit",
     "sufix": "",
     "tronson": 13,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -348,11 +390,13 @@
     "nr": 127,
     "cheie": "T12S127",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -442,11 +486,13 @@
     "nr": 438,
     "cheie": "T9S438",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 9,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
    }
   },
   {
@@ -456,11 +502,13 @@
     "nr": 438,
     "cheie": "T9S438",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 9,
     "refacuta": true,
-    "remediere": 1
+    "remediere": 1,
+    "inlocuieste": null
    }
   },
   {
@@ -470,11 +518,13 @@
     "nr": 438,
     "cheie": "T9S438",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 9,
     "refacuta": true,
-    "remediere": 2
+    "remediere": 2,
+    "inlocuieste": null
    }
   },
   {
@@ -484,11 +534,13 @@
     "nr": 438,
     "cheie": "T9S438",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 9,
     "refacuta": true,
-    "remediere": 3
+    "remediere": 3,
+    "inlocuieste": null
    }
   },
   {
@@ -498,11 +550,13 @@
     "nr": 438,
     "cheie": "T9S438",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 9,
     "refacuta": true,
-    "remediere": 9
+    "remediere": 9,
+    "inlocuieste": null
    }
   },
   {
@@ -512,11 +566,13 @@
     "nr": 438,
     "cheie": "T9S438",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 9,
     "refacuta": true,
-    "remediere": 2
+    "remediere": 2,
+    "inlocuieste": null
    }
   },
   {
@@ -526,11 +582,13 @@
     "nr": 438,
     "cheie": "T9S438",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 9,
     "refacuta": true,
-    "remediere": 2
+    "remediere": 2,
+    "inlocuieste": null
    }
   },
   {
@@ -540,11 +598,13 @@
     "nr": 5,
     "cheie": "T12S5/A",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "/A",
     "tronson": 12,
     "refacuta": true,
-    "remediere": 2
+    "remediere": 2,
+    "inlocuieste": null
    }
   },
   {
@@ -554,11 +614,13 @@
     "nr": 5,
     "cheie": "T12S5A",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "A",
     "tronson": 12,
     "refacuta": true,
-    "remediere": 2
+    "remediere": 2,
+    "inlocuieste": null
    }
   },
   {
@@ -599,11 +661,13 @@
    "asteptat": {
     "nr": 5,
     "motiv": "alt_tronson",
+    "serie": "S",
     "stare": "nepotrivit",
     "sufix": "",
     "tronson": 13,
     "refacuta": true,
-    "remediere": 2
+    "remediere": 2,
+    "inlocuieste": null
    }
   },
   {
@@ -621,11 +685,13 @@
     "nr": 5,
     "cheie": "T12S5",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "",
     "tronson": 12,
     "refacuta": true,
-    "remediere": 2
+    "remediere": 2,
+    "inlocuieste": null
    }
   },
   {
@@ -635,11 +701,978 @@
     "nr": 5,
     "cheie": "T12S5A2",
     "motiv": null,
+    "serie": "S",
     "stare": "ok",
     "sufix": "A2",
     "tronson": 12,
     "refacuta": false,
-    "remediere": 0
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10 SA 6",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 6,
+    "cheie": "T10S6#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR10 SA1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 SW33",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 33,
+    "cheie": "T10S33#SW",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TD10SW5",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "prefix_td_neclar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TD 10 SW 5",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "prefix_td_neclar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T7SSR20",
+   "tronson": 7,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T7S20#SR",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR",
+    "tronson": 7,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR7 SSR21",
+   "tronson": 7,
+   "asteptat": {
+    "nr": 21,
+    "cheie": "T7S21#SR",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR",
+    "tronson": 7,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T7SR20",
+   "tronson": 7,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T7S20#SR",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR",
+    "tronson": 7,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "SA1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "SA 6",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 6,
+    "cheie": "T10S6#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "SSR20",
+   "tronson": 7,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T7S20#SR",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR",
+    "tronson": 7,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "SW 12",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 12,
+    "cheie": "T10S12#SW",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S1#SA",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S1#SAA",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SAA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SAA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T7S20#SR",
+   "tronson": 7,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T7S20#SR",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR",
+    "tronson": 7,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1A",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SAA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SAA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1/A1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA/A1",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA/A1",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1R",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1R2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 2,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1AR3",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SAA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SAA",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 3,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1R1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SA1R0",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T7SSR20R",
+   "tronson": 7,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T7S20#SR",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR",
+    "tronson": 7,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T7SSR20R2",
+   "tronson": 7,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T7S20#SR",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR",
+    "tronson": 7,
+    "refacuta": true,
+    "remediere": 2,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T3S191BIS",
+   "tronson": 3,
+   "asteptat": {
+    "nr": 191,
+    "cheie": "T3S191BIS",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "BIS",
+    "tronson": 3,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T3S191"
+   }
+  },
+  {
+   "in": "GAZPET TR3 S191BIS",
+   "tronson": 3,
+   "asteptat": {
+    "nr": 191,
+    "cheie": "T3S191BIS",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "BIS",
+    "tronson": 3,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T3S191"
+   }
+  },
+  {
+   "in": "TR9 S210NOU",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 210,
+    "cheie": "T9S210NOU",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "NOU",
+    "tronson": 9,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T9S210"
+   }
+  },
+  {
+   "in": "GAZPET TR10 S476NOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 476,
+    "cheie": "T10S476NOU",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "NOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S476"
+   }
+  },
+  {
+   "in": "GAZPET TR9 S210 NOU",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 210,
+    "cheie": "T9S210NOU",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "NOU",
+    "tronson": 9,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T9S210"
+   }
+  },
+  {
+   "in": "S191BISR2",
+   "tronson": 3,
+   "asteptat": {
+    "nr": 191,
+    "cheie": "T3S191BIS",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "BIS",
+    "tronson": 3,
+    "refacuta": true,
+    "remediere": 2,
+    "inlocuieste": "T3S191"
+   }
+  },
+  {
+   "in": "S191BISR",
+   "tronson": 3,
+   "asteptat": {
+    "nr": 191,
+    "cheie": "T3S191BIS",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "BIS",
+    "tronson": 3,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": "T3S191"
+   }
+  },
+  {
+   "in": "S191BISR1",
+   "tronson": 3,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "191BIS",
+   "tronson": 3,
+   "asteptat": {
+    "nr": 191,
+    "cheie": "T3S191BIS",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "BIS",
+    "tronson": 3,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T3S191"
+   }
+  },
+  {
+   "in": "T10SA1BIS",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SABIS",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SABIS",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S1#SA"
+   }
+  },
+  {
+   "in": "T10S1#SABIS",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SABIS",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SABIS",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S1#SA"
+   }
+  },
+  {
+   "in": "T3S191BIS R",
+   "tronson": 3,
+   "asteptat": {
+    "nr": 191,
+    "cheie": "T3S191BIS",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "BIS",
+    "tronson": 3,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": "T3S191"
+   }
+  },
+  {
+   "in": "T10SA1#SA",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "serie_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1 #SA",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "serie_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1#SX",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "serie_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1#",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "serie_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T11SA1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "motiv": "alt_tronson",
+    "serie": "SA",
+    "stare": "nepotrivit",
+    "sufix": "#SA",
+    "tronson": 11,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T11SA1R2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "motiv": "alt_tronson",
+    "serie": "SA",
+    "stare": "nepotrivit",
+    "sufix": "#SA",
+    "tronson": 11,
+    "refacuta": true,
+    "remediere": 2,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR4 S191BIS",
+   "tronson": 3,
+   "asteptat": {
+    "nr": 191,
+    "motiv": "alt_tronson",
+    "serie": "S",
+    "stare": "nepotrivit",
+    "sufix": "BIS",
+    "tronson": 4,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T4S191"
+   }
+  },
+  {
+   "in": "T10SA1",
+   "tronson": null,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "SA1",
+   "tronson": null,
+   "asteptat": {
+    "motiv": "fara_tronson",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "191BIS",
+   "tronson": null,
+   "asteptat": {
+    "motiv": "fara_tronson",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1BIS2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SA0",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T0SA1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "tronson",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T3S191/BIS",
+   "tronson": 3,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SA",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10 S A1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SX1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T3S191ABIS",
+   "tronson": 3,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T3S191BISA",
+   "tronson": 3,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T12S5SA",
+   "tronson": 12,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T12S5SA",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "SA",
+    "tronson": 12,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T12S5BI",
+   "tronson": 12,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T12S5BI",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "BI",
+    "tronson": 12,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SA1RR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SA1RR2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SA1ARR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1RR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1RR2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1/RR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1/RR3",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "GAZPET TR9 S438RR",
+   "tronson": 9,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SA1RR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "1RR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1#SARR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1#SAR",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SA",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10SR1RR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T7SSR20RR",
+   "tronson": 7,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1R",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S1/R",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S1AR",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1A",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "A",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T9S210NOU",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 210,
+    "cheie": "T9S210NOU",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "NOU",
+    "tronson": 9,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T9S210"
    }
   }
  ],

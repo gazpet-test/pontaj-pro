@@ -14,6 +14,7 @@
 // S1 citește fișierul local; sursa (fisier_sha256 + foaie) e înregistrată pe import ca să fie recunoscută la o încărcare ulterioară a aceluiași fișier.
 import { normalizeazaSudura } from './izoSudura.js'
 import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
+import { normalizeazaRandBuletin, afisareCodSudura } from './izoNdt.js'
 
 export const FORMATE = ['centralizator_intern', 'centralizator_dwg']
 export const MAX_RANDURI = 5000
@@ -366,7 +367,19 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     // altfel „poate merge la server” ar fi contrazis de constructorul payload-ului (aceeași regulă în ambele locuri)
     if (r.km_m && typeof r.km_m === 'object') blocante.push({ cod: 'km_necitit', rand: r.rand, detaliu: r.km_m.invalid })
     if (r.lungime_m && typeof r.lungime_m === 'object') blocante.push({ cod: 'lungime_necitita', rand: r.rand, detaliu: r.lungime_m.invalid })
-    const n = normalizeazaSudura(r.indicativ, { mod: 'legacy', tronson: tnr ?? undefined })
+    let n = normalizeazaSudura(r.indicativ, { mod: 'legacy', tronson: tnr ?? undefined })
+    // v3 (fn_sud_cod_normalizeaza din 20270124a): seriile SA / SW / SR și BIS / NOU — formele pe care regula legacy nu le citește ('format') — prin
+    // replica normalizatorului serverului (normalizeazaRandBuletin, paritate SQL dovedită); adusă la forma legacy (remedierea numerotată rămâne în sufix,
+    // ca mai jos), cu cheia serverului: „T10SA1” → „T10S1#SA” (≠ T10S1), „T3S191BIS” → „T3S191BIS”. Motivele v3 (TD, serie ambiguă, R1) = necitit.
+    let inlocuieste = null
+    if (n.stare !== 'ok' && n.motiv === 'format' && tnr !== null) {
+      const v = normalizeazaRandBuletin(r.indicativ, tnr)
+      if (v.stare === 'ok' || v.motiv === 'alt_tronson') {
+        n = { stare: 'ok', motiv: null, tronson: v.tronson, nr: v.nr, sufix: v.sufix + (v.remediere >= 2 ? `R${v.remediere}` : ''), refacuta: v.remediere === 1,
+          altTronson: v.motiv === 'alt_tronson' }
+        inlocuieste = v.inlocuieste
+      } else n = { stare: 'cod_ilizibil', motiv: v.motiv }
+    }
     const x = { ...r, cheie: null, nr: null, sufix: '', refacuta: false, remediere: 0, stare: 'ok' }
     if (n.stare !== 'ok') { x.stare = 'necitit'; blocante.push({ cod: 'indicativ_necitit', rand: r.rand, detaliu: `${r.indicativ} (${n.motiv})` }); randuri.push(x); continue }
     if (n.altTronson) { x.stare = 'racord'; racorduri++; avertismente.push({ cod: 'racord_alt_tronson', rand: r.rand, detaliu: r.indicativ }); randuri.push(x); continue }
@@ -383,6 +396,8 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     if (vazute.has(x.cheie)) { x.stare = 'dublat'; blocante.push({ cod: 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (și pe rândul ${vazute.get(x.cheie)})` }) }
     else vazute.set(x.cheie, r.rand)
     if (!r.serie) avertismente.push({ cod: 'fara_serie', rand: r.rand, detaliu: x.cheie })
+    // BIS / NOU: sudură nouă care o înlocuiește pe cea tăiată — importul NU elimină nimic; omul o marchează eliminată (Buletine NDT → suduri eliminate)
+    if (inlocuieste) avertismente.push({ cod: 'inlocuieste', rand: r.rand, detaliu: `${afisareCodSudura(x.cheie)} înlocuiește sudura tăiată ${afisareCodSudura(inlocuieste)}: marcheaz-o eliminată dacă nu e deja` })
     randuri.push(x)
   }
   if (racorduri > 2) blocante.push({ cod: 'foaie_alt_tronson', detaliu: `${racorduri} indicative ale altui tronson (cel mult 2 racorduri)` })

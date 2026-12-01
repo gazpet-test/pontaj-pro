@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx-js-style'
 import { supabase } from './lib/supabase.js'
 import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
 import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie, OPTIUNI_CITIRE, etichetaRemediere } from './lib/izoImportSuduriDosar.js'
+import { afisareCodSudura } from './lib/izoNdt.js'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
 const S = {
@@ -262,7 +263,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
               <thead><tr>{['Rând', 'Indicativ', 'Cheie', 'R', 'Serie', 'Șarjă', 'Lungime', 'Km schemă', 'Km pachet', 'Poanson', 'Legătură', 'Operație', 'Schimbări'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
               <tbody>{randuriAfisate.map(r => (
                 <tr key={r.rand}>
-                  <td style={S.td}>{r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{r.cheie}</td><td style={S.td}>{etichetaRemediere(r.remediere)}</td>
+                  <td style={S.td}>{r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{afisareCodSudura(r.cheie)}</td><td style={S.td}>{etichetaRemediere(r.remediere)}</td>
                   <td style={S.td}>{r.serie || '—'}</td><td style={S.td}>{r.sarja || '—'}</td><td style={S.td}>{r.lungime_m ?? '—'}</td><td style={S.td}>{r.km_m ?? '—'}</td>
                   <td style={S.td}>{r.poz_km_m ?? '—'}</td>
                   <td style={S.td}>{r.poanson || '—'}</td>

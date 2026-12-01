@@ -23,7 +23,7 @@ import re
 from cod_sudura import normalizeaza_cod
 from tabel_html import parseaza, tabele
 
-VERSIUNE = '1.2.0'
+VERSIUNE = '1.3.0'   # 1.3.0: numărătorul / ancorele recunosc seriile SA / SW / SR, „TD…” și seriile necunoscute (normalizatorul v3, 20270124a)
 FORMAT = 'gazpet-ndt-import-dosar'
 CITITORI = ('lighton', 'mineru')
 METODA_ERP = {'PAUT': 'PA-UT', 'MT': 'PM'}   # MT (particule magnetice) = PM în ERP
@@ -42,9 +42,14 @@ LABORATOR_EXCLUS = ('GAZPET',)
 
 RE_ANEXA = re.compile(r'Annex\s*no\.?\s*\d+\s*to\s*Report\s*no\.?\s*(\d{1,6})\s*/\s*(\d{1,2})\s*[./]\s*(\d{1,2})\s*[./]\s*(\d{4})'
                       r'(?:\s*\(\s*page\s*(\d{1,3})\s*/\s*(\d{1,3})\s*\))?', re.I)
+# Familia de forme a codului (aceeași ca normalizatorul v3, cod_sudura.py; Jakarinos r3 P1 pe #1246): T / TR / TD (TD = refuzat explicit de normalizator,
+# dar tot cod), tronsonul, „S”, apoi până la DOUĂ litere de serie (SA / SW / SR / „S”+SR — sau o serie necunoscută: un cod necunoscut trebuie să fie
+# ancoră, ca pagina să meargă la ai_necesar, nu să-l piardă tăcut) și numărul. BIS / NOU / „#S?” vin DUPĂ număr, deci nu schimbă numărătoarea.
+_COD_T_S = r'T[ \t]*[RD]?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S'
+_COD_SERIE_NR = r'(?:[ \t]*-?[ \t]*[A-Z]){0,2}[ \t]*-?[ \t]*\d'
 # celula codului de sudură: ÎNCEPE cu „GAZPET” sau cu „T<nr>…S” (seria țevii, „Acc. Gazpet pipe book”, nu e cod).
 # Ancora e .match() (de la începutul celulei), nu .search().
-RE_COD = re.compile(r'(?:GAZPET\b|T[ \t]*R?[ \t]*\d{1,3}[ \t]*-?[ \t]*S)', re.I)
+RE_COD = re.compile(r'(?:GAZPET\b|' + _COD_T_S + ')', re.I)
 RE_DATA = re.compile(r'^(\d{1,2})\s*[./]\s*(\d{1,2})\s*[./]\s*(\d{4})$')
 RE_NR_CRT = re.compile(r'^(\d{1,4})\s*\.?$')
 RE_NUMAR = re.compile(r'^-?\d+(?:[.,]\d+)?$')
@@ -215,7 +220,7 @@ def _e_antet(rand):
 
 
 RE_REZ_APROX = re.compile(r'^(?:acc|rej|adm|resp|neadm)[a-z]{0,8}\.?$', re.I)
-RE_COD_APROX = re.compile(r'^(?:G\S{3,7}[ \t]*T|T[ \t]*R?[ \t]*\d{1,3}[ \t]*-?[ \t]*S|S[ \t]*\d{1,5}\b)', re.I)
+RE_COD_APROX = re.compile(r'^(?:G\S{3,7}[ \t]*T|' + _COD_T_S + r'|S[ \t]*\d{1,5}\b|S[ \t]*S?[AWR][ \t]*-?[ \t]*\d{1,5}\b)', re.I)
 
 
 def _pare_rand_de_date(texte):
@@ -290,8 +295,9 @@ RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
 
 
 RE_VALOARE = re.compile(r'^[\d\s.,/\-–]+$')
-# apariție de cod de sudură oriunde în text (pentru numărare): „TR1 S11”, „T1S11”, „T 1 - S 11”, și cu litere citite greșit înainte
-RE_COD_LIBER = re.compile(r'(?<![A-Z0-9])T[ \t]*R?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S[ \t]*-?[ \t]*\d{1,5}', re.I)
+# apariție de cod de sudură oriunde în text (pentru numărare): „TR1 S11”, „T1S11”, „T 1 - S 11”, și cu litere citite greșit înainte;
+# v3: și cu seria înaintea numărului („T1SA77”, „T10 SA 6”, „T7SSR20”, o serie necunoscută „T10SX1”) și „TD10SW5”
+RE_COD_LIBER = re.compile(r'(?<![A-Z0-9])' + _COD_T_S + _COD_SERIE_NR + r'\d{0,4}', re.I)
 def numara_coduri(text):
     """Numitorul independent (Jakarinos r7–r10 P1): aparițiile de tip cod de sudură din TOT textul, numărate o singură dată, pe părțile
     DISJUNCTE pe care le produce CHIAR parserul HTML (aceeași normalizare și aceeași delimitare HTML ca extragerea):
@@ -305,7 +311,7 @@ def numara_coduri(text):
 
 
 # ancore de date în text liber: orice formă de cod pe care normalizatorul o acceptă („TR1 S11”, „T1S11”, „T 1 - S 11”) sau un cuvânt de rezultat
-RE_ANCORA_AFARA = re.compile(r'\bT[ \t]*R?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S[ \t]*-?[ \t]*\d|\b(?:accept|reject|respins|admis|neadmis)', re.I)
+RE_ANCORA_AFARA = re.compile(r'\b' + _COD_T_S + _COD_SERIE_NR + r'|\b(?:accept|reject|respins|admis|neadmis)', re.I)
 
 
 def _e_rand_auxiliar(texte):

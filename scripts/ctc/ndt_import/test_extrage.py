@@ -830,6 +830,71 @@ class TestTabelHtml(unittest.TestCase):
             self.assertIsNone(extrage.RE_ANCORA_AFARA.search(s), s)
 
 
+class TestCoduriV3InNumarator(unittest.TestCase):
+    """Jakarinos r3 P1 (#1246): numărătorul (numara_coduri) și ancora din textul liber (RE_ANCORA_AFARA) recunosc ACEEAȘI familie de coduri ca
+    normalizatorul v3 (seriile SA / SW / SR, „S”+SR, BIS / NOU, „TD…”, o serie necunoscută): un cod în plus nu se mai pierde tăcut."""
+
+    def pagina(self, text):
+        return extrage.compara_pagina({'pagina': 1, 'cititori': {r: {'ok': True, 'text': text} for r in extrage.CITITORI}}, 1)
+
+    def test_cod_de_serie_in_plus_in_text_liber_sau_comentariu_merge_la_ai(self):
+        baza = anexa_mt('1', '01.10.2025', [('T1S1', 'Accepted', '01.10.2025', '')])
+        self.assertEqual(self.pagina(baza)['stare'], 'local_sigur')
+        for extra in ('<!-- T1S77 -->', '<!-- T1SA77 -->', ' T1SA77 ', '<!-- T1SW5 -->', '<!-- T1 SA 7 -->', '<!-- T1SSR20 -->', ' T1SR20 ',
+                      '<!-- GAZPET TR1 SA77 Rejected -->', '<!-- TD1SW5 -->', '<!-- T1SX3 -->', '<!-- T1S77BIS -->', '<!-- T1S77NOU -->',
+                      '<!-- T1S77#SA -->', '<span title="T1SA77"></span>', '<T1SA77 Rejected>'):
+            p = self.pagina(baza + extra)
+            self.assertEqual(p['stare'], 'ai_necesar', extra)
+            # în comentariu / atribut / etichetă: numărătorul; în textul liber: ancora „date în afara tabelului” (care se numără și ea ca rând)
+            motiv = 'date_in_afara_tabelului' if extra.startswith(' ') else 'ancore_cod_2_peste_randuri_1'
+            self.assertTrue(any(motiv in m for m in p['motive']), (extra, p['motive']))
+        # ancora singură, fără numărător: codul de serie din textul liber e văzut direct
+        for s in ('T1SA77', 'T1 SA 7', 'T1SSR20', 'TD1SW5', 'T1SX3'):
+            self.assertIsNotNone(extrage.RE_ANCORA_AFARA.search('vezi ' + s), s)
+
+    def test_randurile_cu_serie_sunt_numarate_o_data_si_raman_sigure(self):
+        # pozitiv (L13): o anexă cu S1, SA1, SW1, SSR20, BIS și NOU pe rânduri — fiecare cod e un rând, nimic în plus → local_sigur
+        randuri = [(c, 'Accepted', '01.10.2025', '') for c in ('GAZPET TR1 S1', 'GAZPET TR1 SA1', 'T1SW1', 'T1SSR20', 'T1 SA 6', 'T1S191BIS', 'T1S210NOU')]
+        text = anexa_mt('1', '01.10.2025', randuri)
+        self.assertEqual(extrage.numara_coduri(text), len(randuri))
+        p = self.pagina(text)
+        self.assertEqual(p['stare'], 'local_sigur', p['motive'])
+        # un rând „TD…” e citit ca rând (nu sărit) și refuzat explicit
+        r = extrage.citeste_anexa(anexa_mt('1', '01.10.2025', [('TD1SW5', 'Accepted', '01.10.2025', '')]), 1)
+        self.assertEqual([x['eroare'] for x in r['randuri']], ['cod_prefix_td_neclar'])
+
+    def test_familia_numaratorului_acopera_tot_ce_accepta_normalizatorul(self):
+        # „aceeași regulă” (L19): orice cod COMPLET acceptat de normalizatorul v3 (tabelul comun SQL / JS / Python + un set generat) e văzut
+        # exact o dată de numărător, e ancoră în textul liber și începe o celulă de cod
+        from cod_sudura import normalizeaza_cod
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cazuri_cod_sql.json'), encoding='utf-8') as f:
+            coduri = [c['in'] for c in json.load(f)['cazuri'] if c['in']]
+        prefixe, tronsoane, sep = ('', 'GAZPET ', 'GAZPET INSTAL '), ('T10', 'TR10', 'T 10', 'T-10', 'T7'), ('', ' ', '-', ' - ')
+        serii, nr, rest = ('S', 'SA', 'SW', 'SR', 'SSA', 'SSR', 'S SA', 'S-SW'), ('1', '20', '191', '00191'), ('', 'A', '/A1', 'BIS', 'NOU', 'R', 'R2', 'AR3', 'BISR2', '#SA', '#SR')
+        coduri += [p + t + s1 + s + s2 + n + r for p in prefixe for t in tronsoane for s1 in sep for s in serii for s2 in sep for n in nr for r in rest]
+        vazute = 0
+        for c in coduri:
+            if normalizeaza_cod(c, None)['stare'] != 'ok':
+                continue
+            vazute += 1
+            self.assertEqual(len(extrage.RE_COD_LIBER.findall(c)), 1, c)
+            self.assertIsNotNone(extrage.RE_ANCORA_AFARA.search(c), c)
+            self.assertIsNotNone(extrage.RE_COD.match(c.strip()), c)
+        self.assertGreater(vazute, 3000)
+        # și codurile refuzate care arată a cod (necunoscute / ambigue) sunt ancore: nu dispar tăcut
+        for c in ('TD10SW5', 'TD 10 SW 5', 'T10SX1', 'T10 S A1', 'T10SA1#SA', 'T10S1 #SA', 'T10SA1RR', 'T3S191/BIS', 'T12S88?1'):
+            self.assertNotEqual(normalizeaza_cod(c, 10)['stare'], 'ok', c)
+            self.assertEqual(len(extrage.RE_COD_LIBER.findall(c)), 1, c)
+            self.assertIsNotNone(extrage.RE_ANCORA_AFARA.search(c), c)
+
+    def test_textul_obisnuit_nu_devine_ancora(self):
+        # negativ (L13): fără tronson + „S” + cifră nu e cod
+        for s in ('UT/PA-UT/TOFD-UT-Ed.1 AUT. NR. 4023/12.05.2023 ISIM CERT UT2-level II', 'SR EN ISO 17640', 'Acc. Gazpet pipe book',
+                  'TS 12 SEE', 'STAS 2 SR', 'This report is only for the welds listed in it'):
+            self.assertEqual(extrage.RE_COD_LIBER.findall(s), [], s)
+            self.assertIsNone(extrage.RE_COD.match(s), s)
+
+
 class TestPautPm(unittest.TestCase):
     def buletin(self, metoda, randuri):
         return {'metoda': metoda, 'numar': '1', 'randuri': [{'cod': c, 'refacuta': bool(r), 'remediere': int(r), 'rezultat': z, 'data_inspectie': d} for c, r, z, d in randuri]}
