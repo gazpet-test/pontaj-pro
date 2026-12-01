@@ -196,8 +196,12 @@ BEGIN
   -- politicile: EXACT cele 4 permisive din 20260930h (se adaugă una RESTRICTIVE pe sursele noi)
   SELECT string_agg(polname::text || ':' || polcmd::text || ':' || CASE WHEN polpermissive THEN 'p' ELSE 'r' END, ', ' ORDER BY polname::text) INTO v_rau
     FROM pg_policy WHERE polrelid = 'public.ctc_documente_carte'::regclass;
-  IF v_rau IS DISTINCT FROM 'ctc_documente_carte_delete:d:p, ctc_documente_carte_insert:a:p, ctc_documente_carte_select:r:p, ctc_documente_carte_update:w:p' THEN
-    RAISE EXCEPTION '20270123a: politicile ctc_documente_carte difera de 20260930h: %', coalesce(v_rau, '(niciuna)');
+  IF v_rau IS DISTINCT FROM 'ctc_documente_carte_delete:d:p, ctc_documente_carte_insert:a:p, ctc_documente_carte_select:r:p, ctc_documente_carte_update:w:p'
+     OR (SELECT md5(string_agg(p.polname::text || '|' || p.polcmd::text || '|' || p.polpermissive::text || '|'
+                               || coalesce((SELECT string_agg(x::regrole::text, ',' ORDER BY x::regrole::text) FROM unnest(p.polroles) x), '') || '|'
+                               || coalesce(pg_get_expr(p.polqual, p.polrelid), '') || '|' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), chr(10) ORDER BY p.polname::text))
+           FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass) IS DISTINCT FROM '940e0b2f6c176c9188792baec41bb6df' THEN  -- POLITICI_DOC_VECHI_MD5_20270123a
+    RAISE EXCEPTION '20270123a: politicile ctc_documente_carte difera de 20260930h (nume / roluri / expresii): %', coalesce(v_rau, '(niciuna)');
   END IF;
   FOR r IN SELECT * FROM (VALUES
       ('ctc_documente_carte_sursa_check', 'CHECK ((sursa = ANY (ARRAY[''upload''::text, ''arhiva_comenzi''::text])))'),
@@ -670,14 +674,15 @@ BEGIN
     PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = p_carte AND u.stare = 'activa' AND u.volum = v_poz.volum FOR KEY SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'ctc: unitatea nu e o unitate activă a cărții, în volumul poziției' USING ERRCODE = '23514'; END IF;
   END IF;
-  -- proba: a proiectului cărții ȘI cu citirea proiectului în Execuție (contul restrâns pe proiecte nu leagă proiectele nepermise; Jakarinos r1 P1)
+  -- proba: ÎNTÂI accesul la proiectul cărții în Execuție (refuz generic, independent de id: fără oracol pe existența probelor unui proiect nepermis;
+  -- Jakarinos r1 P1 / r2 P1), APOI apartenența probei la proiect (contul vede deja proiectul, deci 23514 nu dezvăluie nimic)
+  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
+    RAISE EXCEPTION 'ctc: legarea unei probe cere accesul la proiectul cărții în Execuție' USING ERRCODE = '42501';
+  END IF;
   IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN
     RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
   END IF;
-  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
-    RAISE EXCEPTION 'ctc: legarea probei cere accesul la proiectul ei în Execuție' USING ERRCODE = '42501';
-  END IF;
-  v_roluri :=ARRAY(SELECT DISTINCT r FROM unnest(v_poz.roluri_semnatari || coalesce(p_roluri_extra, '{}')) r ORDER BY r);
+  v_roluri := ARRAY(SELECT DISTINCT r FROM unnest(v_poz.roluri_semnatari || coalesce(p_roluri_extra, '{}')) r ORDER BY r);
   INSERT INTO public.ctc_registru_documente (document_uid, carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, versiune, stare,
                                              roluri_cerute, creat_de, actualizat_de)
   VALUES (gen_random_uuid(), p_carte, v_poz.volum, v_tip, v_poz.id, p_unitate, p_proba, 'emis', 1, 'ciorna', v_roluri, auth.uid(), auth.uid())
@@ -953,11 +958,11 @@ BEGIN
     PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = v_carte AND u.stare = 'activa' AND u.volum = v_s.volum FOR KEY SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'ctc: unitatea nu e o unitate activă a cărții, în volumul seriei' USING ERRCODE = '23514'; END IF;
   END IF;
+  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
+    RAISE EXCEPTION 'ctc: legarea unei probe cere accesul la proiectul cărții în Execuție' USING ERRCODE = '42501';
+  END IF;
   IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN
     RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
-  END IF;
-  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
-    RAISE EXCEPTION 'ctc: legarea probei cere accesul la proiectul ei în Execuție' USING ERRCODE = '42501';
   END IF;
   INSERT INTO public.ctc_registru_documente (document_uid, carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, serie_id,
                                              numar_tiparit, numar_canonic, versiune, stare, roluri_cerute, creat_de, actualizat_de)
@@ -1223,6 +1228,12 @@ BEGIN
                       AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL
                       AND pg_get_expr(p.polqual, p.polrelid) = '((sursa = ANY (ARRAY[''upload''::text, ''arhiva_comenzi''::text])) OR fn_ctc_carte_drept(carte_id, false))') THEN
     RAISE EXCEPTION '20270123a: postconditie: politicile ctc_documente_carte: %', v_rau;
+  END IF;
+  IF (SELECT md5(string_agg(p.polname::text || '|' || p.polcmd::text || '|' || p.polpermissive::text || '|'
+                            || coalesce((SELECT string_agg(x::regrole::text, ',' ORDER BY x::regrole::text) FROM unnest(p.polroles) x), '') || '|'
+                            || coalesce(pg_get_expr(p.polqual, p.polrelid), '') || '|' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), chr(10) ORDER BY p.polname::text))
+        FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass) IS DISTINCT FROM '523412f8c95fd03d671ec58b5c768a7f' THEN  -- POLITICI_DOC_MD5_20270123a
+    RAISE EXCEPTION '20270123a: postconditie: politicile ctc_documente_carte (roluri / expresii) nu au amprenta livrata';
   END IF;
   -- ctc_documente_carte: CHECK-urile noi, exact; coloana nouă fără drepturi pe coloană; drepturile tabelului neschimbate de aici
   FOR r IN SELECT * FROM (VALUES

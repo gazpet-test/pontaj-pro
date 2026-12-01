@@ -238,8 +238,27 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
   ok(listaIn(MIG, 'v_straine').length === 2 && listaIn(MIG, 'v_straine').every(x => x === asteptStr)
     && JSON.stringify([...s0aStraine, ...s0aProprii].sort()) === JSON.stringify([...STRAINE].sort()),
   `lista v_straine (28 de nume) e identică în $pre$ / $post$ și = străinele + proprii din revenirea 20270122a`)
-  const ap = await livreaza(db, FARA_POST(MIG))
+  // Jakarinos r2 P2: amprenta COMPLETĂ a politicilor ctc_documente_carte (nume / comandă / permisiv / roluri / USING / WITH CHECK), înainte (cele 4 din
+  // 20260930h, verbatim în schelet) și după (+ cea RESTRICTIVE); constantele intră în migrare ($stare$ / $post$) și în revenire ($stare$ / $post$)
+  const POL_EXPR = `SELECT md5(string_agg(p.polname::text || '|' || p.polcmd::text || '|' || p.polpermissive::text || '|'
+      || coalesce((SELECT string_agg(x::regrole::text, ',' ORDER BY x::regrole::text) FROM unnest(p.polroles) x), '') || '|'
+      || coalesce(pg_get_expr(p.polqual, p.polrelid), '') || '|' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), chr(10) ORDER BY p.polname::text)) AS m
+    FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass`
+  const RE_PV = /IS DISTINCT FROM '([^'\n]*)' THEN {2}-- POLITICI_DOC_VECHI_MD5_20270123a/g, RE_PD = /IS DISTINCT FROM '([^'\n]*)' THEN {2}-- POLITICI_DOC_MD5_20270123a/g
+  const polVechi = (await db.query(POL_EXPR)).rows[0].m
+  const cuVechi = t => t.replace(RE_PV, `IS DISTINCT FROM '${polVechi}' THEN  -- POLITICI_DOC_VECHI_MD5_20270123a`)
+  const ap = await livreaza(db, FARA_POST(cuVechi(MIG)))
   ok(ap.ok, 'aplicarea fără postcondiții (pentru detalii)' + (ap.ok ? '' : ': ' + ap.eroare))
+  const polDupa = (await db.query(POL_EXPR)).rows[0].m
+  if (process.argv.includes('--scrie-detalii')) {
+    MIG = cuVechi(MIG).replace(RE_PD, `IS DISTINCT FROM '${polDupa}' THEN  -- POLITICI_DOC_MD5_20270123a`)
+    REV = cuVechi(REV).replace(RE_PD, `IS DISTINCT FROM '${polDupa}' THEN  -- POLITICI_DOC_MD5_20270123a`)
+    writeFileSync(join(ROOT, F_MIG), MIG); writeFileSync(join(ROOT, F_REV), REV); console.log('     (amprentele politicilor ctc_documente_carte rescrise în migrare / revenire)')
+  }
+  const pIn = (t, re) => [...t.matchAll(re)].map(m => m[1])
+  ok(polVechi !== polDupa && JSON.stringify(pIn(MIG, RE_PV)) === JSON.stringify([polVechi]) && JSON.stringify(pIn(REV, RE_PV)) === JSON.stringify([polVechi])
+    && JSON.stringify(pIn(MIG, RE_PD)) === JSON.stringify([polDupa]) && JSON.stringify(pIn(REV, RE_PD)) === JSON.stringify([polDupa]),
+  `amprentele complete ale politicilor ctc_documente_carte: înainte ${polVechi} (migrare $stare$ + revenire $post$), după ${polDupa} (migrare $post$ + revenire $stare$)`)
   const det = (await db.query(`SELECT p.oid::regprocedure::text AS fn, p.proname AS nume, jsonb_build_object(
       'tip', p.prokind::text, 'limbaj', l.lanname::text, 'definer', p.prosecdef::text, 'volatil', p.provolatile::text, 'strict', p.proisstrict::text, 'leakproof', p.proleakproof::text,
       'proprietar', pg_get_userbyid(p.proowner)::text, 'config', coalesce(array_to_string(p.proconfig, '; '), '(mostenit)'), 'intoarce', coalesce(pg_get_function_result(p.oid), '-'),
@@ -323,6 +342,14 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + verific
   const e1 = await ca(db, 'RESTRANS', `SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p3_pv_rezistenta', NULL, 1, NULL, false)).id`)
   const e2 = await ca(db, 'EDITOR', `SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p3_pv_rezistenta', NULL, 1, NULL, false)).proba_id AS p`)
   ok(e1.code === '42501' && e2.rows?.[0]?.p === 1, `emiterea cu proba proiectului nepermis = 42501 pentru contul restrâns; editorul nerestrâns o emite (${e1.code} / ${JSON.stringify(e2.rows || e2.code)})`)
+  // Jakarinos r2 P1: fără oracol — pentru contul restrâns, proba EXISTENTĂ și una INEXISTENTĂ dau același cod și același mesaj (emitere și import)
+  const e3 = await ca(db, 'RESTRANS', `SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p3_pv_rezistenta', NULL, 999999, NULL, false)).id`)
+  ok(e3.code === e1.code && e3.message === e1.message, `emiterea: proba existentă / inexistentă = același refuz (${e1.code} «${(e1.message || '').slice(0, 60)}» / ${e3.code})`)
+  await db.exec(`SELECT set_config('request.jwt.claim.sub', '${U.EDITOR}', false);
+    SELECT public.fn_ctc_registru_serie_istorica(gen_random_uuid(), 1, 'conducta', 'H', 'serie istorica de proba'); SELECT set_config('request.jwt.claim.sub', '', false);`)
+  const i1 = await ca(db, 'RESTRANS', `SELECT (public.fn_ctc_registru_import_istoric(gen_random_uuid(), (SELECT id FROM public.ctc_registru_serii WHERE istorica), 'p3_pv_rezistenta', NULL, 1, '5H', '5')).id`)
+  const i2 = await ca(db, 'RESTRANS', `SELECT (public.fn_ctc_registru_import_istoric(gen_random_uuid(), (SELECT id FROM public.ctc_registru_serii WHERE istorica), 'p3_pv_rezistenta', NULL, 999999, '5H', '5')).id`)
+  ok(i1.code === '42501' && i2.code === i1.code && i2.message === i1.message, `importul: proba existentă / inexistentă = același refuz pentru contul restrâns (${i1.code} / ${i2.code})`)
   // Jakarinos r1 P2: MP-ul cu sub-modulul ctc.carti (scrie pe buletine, dar nu citește fișierele izo-ndt) nu leagă buletinul; editorul ctc da
   const b1 = await ca(db, 'SUBMP', `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'N', 'x', 52, 'buletin_ndt', 'izo-ndt', 1) RETURNING id`)
   const b2 = await ca(db, 'EDITOR', `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (1, 'N', 'x', 53, 'buletin_ndt', 'izo-ndt', 1) RETURNING fisier_path`)
@@ -335,7 +362,7 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + verific
   ok(!re.ok && /reaplicare/.test(re.eroare), 'reaplicarea = refuz: ' + (re.eroare || 'APLICAT').slice(0, 100))
   const s0 = await stare(db)
   const v = await revino(db)
-  ok(!v.ok && /exista 5 randuri in registru/.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s0), 'revenirea cu date în registru = refuz, nimic schimbat: ' + (v.eroare || 'APLICAT').slice(0, 110))
+  ok(!v.ok && /exista 7 randuri in registru/.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s0), 'revenirea cu date în registru = refuz, nimic schimbat: ' + (v.eroare || 'APLICAT').slice(0, 110))
   // revenirea S0a nu trece cât S0b e aplicată (aici o oprește deja configurația scrisă; fără date, FK-urile registrului — vezi „revenirea S0a peste S0b fără date”)
   const vs0a = await livreaza(db, REV_S0A, { nume: NUME_S0A + '_ROLLBACK', plafon: PLAFON_REVENIRE, ag: false })
   ok(!vs0a.ok, 'revenirea S0a cât S0b e aplicată (cu date S0a) = refuz: ' + (vs0a.eroare || 'APLICAT').slice(0, 110))
@@ -411,6 +438,7 @@ for (const [eticheta, opt, motiv, pregatire, s0a] of [
   ['CHECK-ul coerenței surselor schimbat', {}, /CHECK-ul ctc_documente_carte\.ctc_doc_sursa_coerenta nu are definitia din 20260930h/,
     "ALTER TABLE public.ctc_documente_carte DROP CONSTRAINT ctc_doc_sursa_coerenta; ALTER TABLE public.ctc_documente_carte ADD CONSTRAINT ctc_doc_sursa_coerenta CHECK (sursa <> 'x')"],
   ['un CHECK în plus pe sursă', {}, /alte CHECK-uri pe sursa \/ fisier_bucket/, "ALTER TABLE public.ctc_documente_carte ADD CONSTRAINT zz_ck CHECK (sursa <> 'zz')"],
+  ['o politică veche ctc_documente_carte cu altă expresie', {}, /politicile ctc_documente_carte difera de 20260930h/, 'ALTER POLICY ctc_documente_carte_update ON public.ctc_documente_carte USING (true)'],
   ['coloană citită lipsă', {}, /coloana sud_buletine\.fisier_nume lipseste/, 'ALTER TABLE public.sud_buletine DROP COLUMN fisier_nume'],
 ]) {
   const b = await bazaNoua({ s0a: s0a !== false })
@@ -550,7 +578,7 @@ const MUTANTI = [
   ['M28 seria se poate rescrie (garda)', [['  IF to_jsonb(NEW) - \'ultimul_numar\' IS DISTINCT FROM to_jsonb(OLD) - \'ultimul_numar\' OR NEW.ultimul_numar IS DISTINCT FROM OLD.ultimul_numar + 1 THEN', '  IF false THEN']]],
   ['M29 documentele se pot șterge', [['CREATE TRIGGER trg_ctc_registru_documente_fara_stergere BEFORE DELETE ON public.ctc_registru_documente FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_registru_refuz_stergere();\n', '']]],
   ['M30 unitatea altei cărți acceptată', [["    PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = p_carte AND u.stare = 'activa' AND u.volum = v_poz.volum FOR KEY SHARE;", '    PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate FOR KEY SHARE;']]],
-  ['M31 proba altui proiect acceptată la emitere / import', [["  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN\n    RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';\n  END IF;\n  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis", '  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis']]],
+  ['M31 proba altui proiect acceptată la emitere / import', [["  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN\n    RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';\n  END IF;\n", '']]],
   ['M32 rolurile în plus nevalidate (CHECK-ul le prinde cu alt cod)', [['  IF p_roluri_extra IS NOT NULL AND (array_position(p_roluri_extra, NULL) IS NOT NULL\n     OR NOT (p_roluri_extra <@ ARRAY(SELECT jsonb_array_elements_text(public.fn_ctc_registru_optiuni() -> \'roluri\')))) THEN', '  IF false THEN']]],
   ['M33 politica documentelor deschisă', [['CREATE POLICY ctc_registru_documente_select ON public.ctc_registru_documente FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));', 'CREATE POLICY ctc_registru_documente_select ON public.ctc_registru_documente FOR SELECT TO authenticated USING (true);']]],
   ['M34 serie_pe_tip_proiect pe volum (cheia altei politici)', [["      THEN jsonb_build_object('volum', NULL, 'tip', p_tip, 'cheie', 'tip:' || p_tip)", "      THEN jsonb_build_object('volum', p_volum, 'tip', p_tip, 'cheie', 'tip:' || p_tip)"]]],
@@ -635,6 +663,14 @@ const SCEN = {
     await db.exec(`CREATE OR REPLACE VIEW public.v_ctc_registru WITH (security_invoker = on) AS SELECT * FROM (${def.replace(/;\s*$/, '')}) x WHERE x.stare <> 'zz'`)
     return revino(db, t)
   },
+  restransOracol: async (db, t) => {
+    const a = await livreaza(db, t); if (!a.ok) return a
+    await db.exec(CONFIG_SOLO)
+    const r = await ca(db, 'RESTRANS', `SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p3_pv_rezistenta', NULL, 999999, NULL, false)).id`)
+    return r.code ? { ok: false, eroare: 'cod ' + r.code } : { ok: true }
+  },
+  revPolRol: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER POLICY ctc_registru_documente_select ON public.ctc_registru_documente TO authenticated, anon'); return revino(db, t) },
+  revPolVeche: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER POLICY ctc_documente_carte_update ON public.ctc_documente_carte USING (true)'); return revino(db, t) },
   revIndex: async (db, t) => { await livreaza(db, MIG); await db.exec('DROP INDEX public.ctc_registru_documente_carte_ix'); return revino(db, t) },
   revCheck: async (db, t) => { await livreaza(db, MIG); await db.exec("ALTER TABLE public.ctc_documente_carte DROP CONSTRAINT ctc_documente_carte_fisier_bucket_check; ALTER TABLE public.ctc_documente_carte ADD CONSTRAINT ctc_documente_carte_fisier_bucket_check CHECK (fisier_bucket <> '')"); return revino(db, t) },
 }
@@ -652,8 +688,13 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R6 revenire: fără verificarea CHECK-urilor extinse', 'rev', [["      RAISE EXCEPTION '20270123a revenire: CHECK-ul ctc_documente_carte.% nu e cel din 20270123a', r.nume;", '      NULL;']], 'revCheck'],
   // Jakarinos r1
   ['P6 migrare: legarea buletinului fără citirea fișierelor (MP cu sub-modulul ctc.carti)', 'mig', [["\n       OR NOT public.fn_sud_drept(v_b.proiect_id, 'citire') THEN", ' THEN']], 'subMp'],
-  ['P7 migrare: proba la emitere fără accesul la proiect în Execuție', 'mig', [["  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN\n    RAISE EXCEPTION 'ctc: legarea probei cere accesul la proiectul ei în Execuție' USING ERRCODE = '42501';\n  END IF;\n  v_roluri", '  v_roluri']], 'restransProba'],
+  ['P7 migrare: proba la emitere fără accesul la proiect în Execuție', 'mig', [["  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN\n    RAISE EXCEPTION 'ctc: legarea unei probe cere accesul la proiectul cărții în Execuție' USING ERRCODE = '42501';\n  END IF;\n", '']], 'restransProba'],
   ['R7 revenire: fără definiția view-ului', 'rev', [["    RAISE EXCEPTION '20270123a revenire: v_ctc_registru nu are definitia livrata';", '    NULL;']], 'revView'],
+  // Jakarinos r2
+  ['P8 migrare: existența probei verificată înaintea accesului (oracol)', 'mig', [["  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN\n    RAISE EXCEPTION 'ctc: legarea unei probe cere accesul la proiectul cărții în Execuție' USING ERRCODE = '42501';\n  END IF;\n  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN\n    RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';\n  END IF;",
+    "  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN\n    RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';\n  END IF;\n  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN\n    RAISE EXCEPTION 'ctc: legarea unei probe cere accesul la proiectul cărții în Execuție' USING ERRCODE = '42501';\n  END IF;"]], 'restransOracol'],
+  ['R9 revenire: fără rolurile / permisivitatea politicilor registrului', 'rev', [['                        AND p.polpermissive AND p.polroles = ARRAY[\'authenticated\'::regrole::oid] AND p.polwithcheck IS NULL\n                        AND pg_get_expr(p.polqual, p.polrelid) = r.pol) THEN', '                        AND pg_get_expr(p.polqual, p.polrelid) = r.pol) THEN']], 'revPolRol'],
+  ['R10 revenire: fără amprenta completă a politicilor ctc_documente_carte', 'rev', [["    RAISE EXCEPTION '20270123a revenire: politicile ctc_documente_carte (roluri / expresii) nu sunt cele livrate';", '    NULL;']], 'revPolVeche'],
   ['R8 revenire: fără definițiile indexurilor', 'rev', [["    RAISE EXCEPTION '20270123a revenire: indexurile registrului / ctc_documente_carte_referinta_idx nu sunt cele livrate';", '    NULL;']], 'revIndex'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV

@@ -51,6 +51,12 @@ SELECT (SELECT string_agg(tgname::text || ' (' || tgenabled || ')', ', ' ORDER B
        (SELECT relrowsecurity::text || '/' || relforcerowsecurity::text || '/' || pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.ctc_documente_carte'::regclass) AS rls_force_proprietar,
        pg_size_pretty(pg_total_relation_size('public.ctc_documente_carte')) AS marime;
 SELECT p.polname, p.polcmd, (SELECT string_agg(pg_get_userbyid(x), ',') FROM unnest(p.polroles) x) AS roluri FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass ORDER BY 1;
+-- amprenta COMPLETA a politicilor (aceeasi expresie ca in $stare$ al migrarii; astepta egal = t, altfel migrarea refuza)
+SELECT a.md5 AS politici_md5, a.md5 = '940e0b2f6c176c9188792baec41bb6df' AS egal
+  FROM (SELECT md5(string_agg(p.polname::text || '|' || p.polcmd::text || '|' || p.polpermissive::text || '|'
+                              || coalesce((SELECT string_agg(x::regrole::text, ',' ORDER BY x::regrole::text) FROM unnest(p.polroles) x), '') || '|'
+                              || coalesce(pg_get_expr(p.polqual, p.polrelid), '') || '|' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), chr(10) ORDER BY p.polname::text)) AS md5
+          FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass) a;
 \echo === 1c. randurile existente pe sursa / bucket si cate RESPINGE noul CHECK al coerentei (cu referinta_id NULL pe toate; astepta respinse = 0)
 SELECT d.sursa, d.fisier_bucket, count(*) AS randuri, count(*) FILTER (WHERE d.cfd_id IS NOT NULL) AS cu_cfd, count(*) FILTER (WHERE d.fisier_path IS NOT NULL) AS cu_fisier,
        count(*) FILTER (WHERE NOT (
