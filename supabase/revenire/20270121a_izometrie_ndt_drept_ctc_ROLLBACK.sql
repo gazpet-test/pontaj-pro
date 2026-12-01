@@ -3,13 +3,14 @@
 --   20270120a, fn_sud_citire_rezerva / fn_sud_citire_salveaza cu corpurile 20270115b (aceleași semnături, ACL păstrat de CREATE OR REPLACE) și cele două
 --   politici de încărcare (sud_ndt_incarcare, sud_ndt_r_ins) pe fn_sud_drept 'scriere' (ALTER POLICY, aceeași formă ca 20270114a). Starea refăcută =
 --   20270114a + 20270115b + 20270116a + 20270120a (12 tabele sud_ / 26 funcții fn_sud_; fn_sud_drept neatinsă).
--- Refuză (nimic schimbat) dacă: starea nu e cea lăsată de migrare (funcția nouă lipsă sau cu alt corp / alte atribute, corpurile noi schimbate, politicile
---   cu alte definiții, obiecte sud_ în plus sau lipsă), porțile Izometrie nu sunt verzi.
+-- Refuză (nimic schimbat) dacă: starea nu e cea lăsată de migrare (funcția nouă lipsă sau cu alt corp / alte atribute; corpurile noi schimbate SAU cu
+--   alt proprietar / DEFINER / limbaj / volatilitate / EXECUTE — CREATE OR REPLACE le-ar păstra; politicile cu alte definiții; obiecte sud_ în plus sau
+--   lipsă), porțile Izometrie nu sunt verzi. Postcondițiile verifică aceleași atribute pe corpurile refăcute.
 -- Datele: buletinele încărcate / confirmate și cererile de citire pornite de un responsabil CTC rămân — sunt rânduri valide și în modelul vechi (autorul
 --   e un uuid; o ciornă a lui o confirmă în continuare MP-ul / owner-ul, o cerere de citire in_curs a lui expiră ca orice cerere) — se ANUNȚĂ numărul lor
 --   (NOTICE), nu se refuză. Nicio politică de SELECT nu s-a schimbat, deci nimic de recitit.
 DO $pre$
-DECLARE v_plafon text; v_n bigint; v_c bigint;
+DECLARE v_plafon text; v_n bigint; v_c bigint; v_l bigint;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270121a_izometrie_ndt_drept_ctc_ROLLBACK:' || txid_current() THEN
@@ -32,17 +33,22 @@ BEGIN
                        AND l.lanname = 'sql' AND p.prosecdef AND p.provolatile = 's' AND p.proconfig = ARRAY['search_path=public, pg_temp']
                        AND pg_get_userbyid(p.proowner) = 'postgres' AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
                        AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE'))
-     -- corpurile puse de migrare + straturile neatinse (fn_sud_drept 20270114a, exportul 20270116a, normalizatorul 20270120a)
+     -- corpurile puse de migrare + straturile neatinse (fn_sud_drept 20270114a, exportul 20270116a, normalizatorul 20270120a), cu TOATE atributele
+     -- (Jakarinos r1 P1: un proprietar / DEFINER / limbaj / volatilitate derivate după migrare ar fi păstrate de CREATE OR REPLACE): limbaj, DEFINER,
+     -- volatilitate, cale, proprietar postgres, EXECUTE doar pentru authenticated
      OR EXISTS (SELECT 1 FROM (VALUES
-          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', '7bf3e77774e2bcea0b664f171fb40c68'),
-          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'b1909f4f3b28c60578f1e65e3c32b35a'),
-          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'a8de7f10b5e9ae3fc8e6d4dade7d9f78'),
-          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', '5e286d783881f9928893c3f27b69b274'),
-          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),
-          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca'),
-          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d')) a(semnatura, amprenta)
-        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
-        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'])
+          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', '7bf3e77774e2bcea0b664f171fb40c68', 'plpgsql', true, 'v'),
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'b1909f4f3b28c60578f1e65e3c32b35a', 'plpgsql', true, 'v'),
+          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'a8de7f10b5e9ae3fc8e6d4dade7d9f78', 'plpgsql', true, 'v'),
+          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', '5e286d783881f9928893c3f27b69b274', 'plpgsql', true, 'v'),
+          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's'),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca', 'plpgsql', true, 'v'),
+          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d', 'plpgsql', false, 'i')) a(semnatura, amprenta, limbaj, definer, vol)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM a.limbaj
+           OR p.prosecdef IS DISTINCT FROM a.definer OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres' OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+           OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE'))
      -- politicile de încărcare = definițiile puse de migrare (deparsate, spațiile albe reduse, parantezele păstrate); 8 politici sud_ndt_
      OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname LIKE 'sud\_ndt\_%') <> 8
      OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_incarcare'
@@ -60,7 +66,12 @@ BEGIN
     CROSS JOIN LATERAL (SELECT
       EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = b.incarcat_de AND (p.is_owner IS TRUE OR (p.employee_id IS NOT NULL AND p.employee_id::bigint = e.mp_employee_id::bigint))) AS mp_sau_owner_inc,
       EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = b.confirmat_de AND (p.is_owner IS TRUE OR (p.employee_id IS NOT NULL AND p.employee_id::bigint = e.mp_employee_id::bigint))) AS mp_sau_owner_conf) x;
-  RAISE NOTICE '20270121a revenire: % buletine incarcate si % confirmate de alt cont decat owner / MP-ul de azi al proiectului (raman; ciornele lor le confirma MP-ul / owner-ul)', v_n, v_c;
+  -- cererile de citire AI in_curs ale altor conturi decât owner / MP: după revenire autorul lor nu le mai poate închide (fn_sud_citire_salveaza cere
+  -- dreptul de scriere) → rămân „în lucru” și expiră ca necunoscute (L05: cost necunoscut, nicio reluare automată; plafonul rezervat rămâne consumat)
+  SELECT count(*) INTO v_l FROM public.sud_citiri c LEFT JOIN public.executie_proiecte e ON e.id = c.proiect_id
+   WHERE c.stare = 'in_curs'
+     AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = c.creat_de AND (p.is_owner IS TRUE OR (p.employee_id IS NOT NULL AND p.employee_id::bigint = e.mp_employee_id::bigint)));
+  RAISE NOTICE '20270121a revenire: % buletine incarcate si % confirmate de alt cont decat owner / MP-ul de azi al proiectului (raman; ciornele lor le confirma MP-ul / owner-ul); % cereri de citire AI in lucru ale lor raman necunoscute (L05)', v_n, v_c, v_l;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
     RAISE EXCEPTION '20270121a revenire: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
   END IF;
@@ -257,18 +268,20 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine')
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%') <> 26
+     -- corpurile vechi refăcute + straturile neatinse, cu TOATE atributele (ca în $pre$): limbaj, DEFINER, volatilitate, cale, proprietar, EXECUTE
      OR EXISTS (SELECT 1 FROM (VALUES
-          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', 'cc3783e692d3c827a185fbbc55e0d9a4'),
-          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'a066787a2333d60ce4188d03bcc8956d'),
-          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'b02ca480e3272ec1f6b31cd3964e8ce1'),
-          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', 'c899369a9f972c9bd96b0558dc580092'),
-          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),
-          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca'),
-          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d')) a(semnatura, amprenta)
-        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
-        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
-           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE')
-           OR has_function_privilege('service_role', p.oid, 'EXECUTE'))
+          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', 'cc3783e692d3c827a185fbbc55e0d9a4', 'plpgsql', true, 'v'),
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'a066787a2333d60ce4188d03bcc8956d', 'plpgsql', true, 'v'),
+          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'b02ca480e3272ec1f6b31cd3964e8ce1', 'plpgsql', true, 'v'),
+          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', 'c899369a9f972c9bd96b0558dc580092', 'plpgsql', true, 'v'),
+          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's'),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca', 'plpgsql', true, 'v'),
+          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d', 'plpgsql', false, 'i')) a(semnatura, amprenta, limbaj, definer, vol)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM a.limbaj
+           OR p.prosecdef IS DISTINCT FROM a.definer OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres' OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+           OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE'))
      OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname LIKE 'sud\_ndt\_%') <> 8
      OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_incarcare' AND p.polqual IS NULL)
         IS DISTINCT FROM '((bucket_id = ''izo-ndt''::text) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (( SELECT auth.uid() AS uid))::text) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint)))) AND ( SELECT fn_sud_drept((split_part(objects.name, ''/''::text, 1))::bigint, ''scriere''::text) AS fn_sud_drept))'

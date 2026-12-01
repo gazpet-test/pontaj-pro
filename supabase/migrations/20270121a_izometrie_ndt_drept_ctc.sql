@@ -402,21 +402,22 @@ BEGIN
   -- corpurile: cele 5 noi (md5 din acest fișier) + cele NEATINSE (fn_sud_drept 20270114a și toți ceilalți apelanți ai nivelului 'scriere' — dovada că
   -- nimic din ce folosește azi 'scriere' nu s-a lărgit; exportul = 20270116a; normalizatorul = 20270120a)
   IF EXISTS (SELECT 1 FROM (VALUES
-          ('public.fn_sud_drept_buletine(bigint)', '8a5fba8309c986f903298dd55dbfd9ac'),
-          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', '7bf3e77774e2bcea0b664f171fb40c68'),
-          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'b1909f4f3b28c60578f1e65e3c32b35a'),
-          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'a8de7f10b5e9ae3fc8e6d4dade7d9f78'),
-          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', '5e286d783881f9928893c3f27b69b274'),
-          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),
-          ('public.fn_sud_buletin_anuleaza(bigint, text)', 'ff29b2cb08bb1fecfd51efed31e5f153'),
-          ('public.fn_sud_metode_seteaza(bigint, text[])', '3e702e5611f3b266cdfce511be9ab5f5'),
-          ('public.fn_sud_sudura_elimina(bigint, text, text, text[])', 'f34081f489f84ab604edcfe710720f6e'),
-          ('public.fn_sud_sudura_eliminare_retrage(bigint, text)', '33e42f1951bc81352b92e35987a89a1a'),
-          ('public.fn_sud_export_deblocheaza(bigint, text, text, jsonb)', '200393e36cb62efef45efff41dae173f'),
-          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca'),
-          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d')) a(semnatura, amprenta)
-        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
-        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta) THEN
+          ('public.fn_sud_drept_buletine(bigint)', '8a5fba8309c986f903298dd55dbfd9ac', 'sql', 's'),
+          ('public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text)', '7bf3e77774e2bcea0b664f171fb40c68', 'plpgsql', 'v'),
+          ('public.fn_sud_buletin_confirma(bigint, integer, jsonb)', 'b1909f4f3b28c60578f1e65e3c32b35a', 'plpgsql', 'v'),
+          ('public.fn_sud_citire_rezerva(bigint, text, text, uuid)', 'a8de7f10b5e9ae3fc8e6d4dade7d9f78', 'plpgsql', 'v'),
+          ('public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text)', '5e286d783881f9928893c3f27b69b274', 'plpgsql', 'v'),
+          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', 's'),
+          ('public.fn_sud_buletin_anuleaza(bigint, text)', 'ff29b2cb08bb1fecfd51efed31e5f153', 'plpgsql', 'v'),
+          ('public.fn_sud_metode_seteaza(bigint, text[])', '3e702e5611f3b266cdfce511be9ab5f5', 'plpgsql', 'v'),
+          ('public.fn_sud_sudura_elimina(bigint, text, text, text[])', 'f34081f489f84ab604edcfe710720f6e', 'plpgsql', 'v'),
+          ('public.fn_sud_sudura_eliminare_retrage(bigint, text)', '33e42f1951bc81352b92e35987a89a1a', 'plpgsql', 'v'),
+          ('public.fn_sud_export_deblocheaza(bigint, text, text, jsonb)', '200393e36cb62efef45efff41dae173f', 'plpgsql', 'v'),
+          ('public.fn_sud_export_inregistreaza(bigint, text, jsonb, bigint, text)', '027413e5b45bd549c4e626e1839a01ca', 'plpgsql', 'v'),
+          ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d', 'plpgsql', 'i')) a(semnatura, amprenta, limbaj, vol)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM a.limbaj
+           OR p.provolatile IS DISTINCT FROM a.vol) THEN
     RAISE EXCEPTION '20270121a post: corpurile noi nu sunt cele din aceasta migrare sau un corp neatins (fn_sud_drept, anulare, metode, eliminari, deblocare, export, normalizator) s-a schimbat';
   END IF;
   -- fără identitate: niciodată NULL, fals pe NULL / proiect inexistent (apelul ca postgres, fără JWT, = auth.uid() NULL)

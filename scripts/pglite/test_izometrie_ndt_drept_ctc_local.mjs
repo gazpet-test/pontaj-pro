@@ -279,15 +279,16 @@ async function verifica(db, fotografieVeche) {
 }
 
 // ── dry-run-ul (clona) pe baza curentă: blocurile ok + TOTUL OK, nimic rămas ──
-async function dryRun(db) {
+// ok = toate blocurile + TOTUL OK + NICIO urmă (starea obiectelor și a rândurilor identică; Jakarinos r1 P2: urmele intră în verdict, nu doar în afișare)
+async function dryRun(db, dry = DRY) {
   const s0 = await stare(db)
   const note = []; let eroare = null
-  const text = DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')
-  if (text === DRY) throw new Error('dry-run: BEGIN negăsit')
+  const text = dry.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')
+  if (text === dry) throw new Error('dry-run: BEGIN negăsit')
   try { await db.exec(text, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
   const blocuri = note.filter(n => /^DRY 20270121a \S+ ok/.test(n))
   const ramas = JSON.stringify(await stare(db)) !== JSON.stringify(s0)
-  return { ok: !eroare && note.includes('DRY 20270121a TOTUL OK') && blocuri.length === 8, eroare, blocuri: blocuri.length, ramas }
+  return { ok: !eroare && note.includes('DRY 20270121a TOTUL OK') && blocuri.length === 8 && !ramas, eroare, blocuri: blocuri.length, ramas }
 }
 
 const faraComentarii = t => t.replace(/--[^\n]*/g, '')
@@ -487,6 +488,13 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   try { await fara.exec(DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')) } catch (e) { ef = e.message; try { await fara.exec('ROLLBACK') } catch { /* închisă */ } }
   ok(/t_migrare FAIL/.test(ef || ''), 'dry-run pe baza fără 20270121a = eșec (t_migrare): ' + (ef || 'TRECE').slice(0, 100))
   await fara.close(); await b.close()
+  // mutantul dry-run-ului (Jakarinos r1 P2): același fișier cu COMMIT în loc de ROLLBACK la final = toate blocurile trec, dar rămân urme → verdict NEGATIV
+  const cu = await bazaNoua()
+  await livreaza(cu, MIG)
+  const DRY_COMMIT = DRY.replace(/\nROLLBACK;\n$/, '\nCOMMIT;\n')
+  const dc = await dryRun(cu, DRY_COMMIT)
+  ok(DRY_COMMIT !== DRY && !dc.ok && dc.ramas && dc.blocuri === 8 && !dc.eroare, `dry-run cu COMMIT (mutant): 8 blocuri ok, dar urme rămase → verdict negativ (ramas ${dc.ramas})`)
+  await cu.close()
 }
 
 console.log('3. revenirea: aplicare → revenire → reaplicare; cu buletine ale CTC-ului; refuzurile revenirii (nimic schimbat)')
@@ -516,8 +524,16 @@ console.log('3. revenirea: aplicare → revenire → reaplicare; cu buletine ale
   await urca(db, 'CTC', `${PA}/${TA12}/r1.pdf`); const i1 = await incarca(db, 'CTC', 'R-1', `${PA}/${TA12}/r1.pdf`, sha('r1'))
   await confirma(db, 'CTC', Number(i1.rows[0].id), [R('T12S9')])
   await urca(db, 'CTC', `${PA}/${TA12}/r2.pdf`); const i2 = await incarca(db, 'CTC', 'R-2', `${PA}/${TA12}/r2.pdf`, sha('r2'))
+  // o cerere de citire AI a CTC-ului rămasă în lucru: după revenire n-o mai poate închide (cost necunoscut, L05) — anunțată, nu refuzată
+  const cheieL = '00000000-0000-4000-8000-00000000c1de'
+  const rz = await ca(db, 'CTC', `SELECT public.fn_sud_citire_rezerva($1, 'principal', 'claude-sonnet-5-5', $2::uuid) AS r`, [Number(i2.rows[0].id), cheieL], { commit: true })
+  ok(rz.rows?.[0]?.r?.rezultat === 'nou', 'CTC pornește o citire AI pe ciorna lui înaintea revenirii', rz)
   const v = await revino(db)
-  ok(v.ok && v.note.some(m => /^20270121a revenire: 2 buletine incarcate si 1 confirmate de alt cont decat owner \/ MP/.test(m)), 'revenirea cu buletine ale CTC-ului: trece, anunță 2 încărcate / 1 confirmat' + (v.ok ? '' : ': ' + v.eroare))
+  ok(v.ok && v.note.some(m => /^20270121a revenire: 2 buletine incarcate si 1 confirmate de alt cont decat owner \/ MP.*; 1 cereri de citire AI in lucru ale lor raman necunoscute \(L05\)$/.test(m)),
+    'revenirea cu buletine ale CTC-ului: trece, anunță 2 încărcate / 1 confirmat / 1 citire în lucru' + (v.ok ? '' : ': ' + v.eroare))
+  const inch = await ca(db, 'CTC', `SELECT public.fn_sud_citire_salveaza($1::uuid, NULL, 0, true, 'proba')`, [cheieL])
+  ok(inch.code === '42501', 'după revenire CTC nu mai poate închide cererea lui (42501): rămâne în lucru → necunoscut (L05)', inch)
+  const st = await q(db, `SELECT stare FROM public.sud_citiri WHERE cheie_idempotenta = $1`, [cheieL]); ok(st[0]?.stare === 'in_curs', 'cererea rămâne in_curs', st)
   const r = await ca(db, 'CTC', `SELECT public.fn_sud_buletin_confirma($1, 1, $2::jsonb)`, [Number(i2.rows[0].id), JSON.stringify([R('T12S8')])])
   ok(r.code === '42501' && /doar managerul de proiect/.test(r.message), 'după revenire CTC nu mai confirmă ciorna lui (42501, mesajul vechi)', r)
   const r2 = await confirma(db, 'MPA', Number(i2.rows[0].id), [R('T12S8')])
@@ -531,6 +547,13 @@ for (const [nume, pregatire, re] of [
   ['funcția nouă INVOKER', async db => db.exec('ALTER FUNCTION public.fn_sud_drept_buletine(bigint) SECURITY INVOKER'), /starea nu e cea pusa de migrare/],
   ['funcția nouă cu EXECUTE pentru anon', async db => db.exec('GRANT EXECUTE ON FUNCTION public.fn_sud_drept_buletine(bigint) TO anon'), /starea nu e cea pusa de migrare/],
   ['corpul confirmării schimbat după migrare', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_buletin_confirma(p_id bigint, p_versiune integer, p_randuri jsonb) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$`), /starea nu e cea pusa de migrare/],
+  // Jakarinos r1 P1: derivele de ATRIBUTE ale corpurilor înlocuite (CREATE OR REPLACE le-ar păstra) = refuz
+  ['proprietarul încărcării schimbat după migrare', async db => db.exec('ALTER FUNCTION public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text) OWNER TO authenticated'), /starea nu e cea pusa de migrare/],
+  ['încărcarea SECURITY INVOKER după migrare', async db => db.exec('ALTER FUNCTION public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text) SECURITY INVOKER'), /starea nu e cea pusa de migrare/],
+  ['confirmarea STABLE după migrare', async db => db.exec('ALTER FUNCTION public.fn_sud_buletin_confirma(bigint, integer, jsonb) STABLE'), /starea nu e cea pusa de migrare/],
+  ['rezervarea citirii cu EXECUTE pentru anon după migrare', async db => db.exec('GRANT EXECUTE ON FUNCTION public.fn_sud_citire_rezerva(bigint, text, text, uuid) TO anon'), /starea nu e cea pusa de migrare/],
+  ['salvarea citirii fără EXECUTE pentru authenticated după migrare', async db => db.exec('REVOKE EXECUTE ON FUNCTION public.fn_sud_citire_salveaza(uuid, jsonb, numeric, boolean, text) FROM authenticated'), /starea nu e cea pusa de migrare/],
+  ['fn_sud_drept cu alt proprietar după migrare', async db => db.exec('ALTER FUNCTION public.fn_sud_drept(bigint, text) OWNER TO authenticated'), /starea nu e cea pusa de migrare/],
   ['politica de încărcare schimbată după migrare', async db => db.exec(`ALTER POLICY sud_ndt_incarcare ON storage.objects WITH CHECK (true)`), /starea nu e cea pusa de migrare/],
   ['politica restrictivă schimbată după migrare', async db => db.exec(`ALTER POLICY sud_ndt_r_ins ON storage.objects WITH CHECK (true)`), /starea nu e cea pusa de migrare/],
   ['fn_sud_drept schimbată după migrare', async db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`), /starea nu e cea pusa de migrare/],
@@ -622,6 +645,8 @@ const SCEN = {
   revCorpSchimbat: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`); return revino(db, t) },
   revPoliticaSchimbata: async (db, t) => { await livreaza(db, MIG); await db.exec(`ALTER POLICY sud_ndt_incarcare ON storage.objects WITH CHECK (true)`); return revino(db, t) },
   revDreptSchimbat: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`); return revino(db, t) },
+  revProprietar: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER FUNCTION public.fn_sud_buletin_incarca(bigint, text, text, date, text, text, text, text, jsonb, text) OWNER TO authenticated'); return revino(db, t) },
+  revInvoker: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER FUNCTION public.fn_sud_buletin_confirma(bigint, integer, jsonb) SECURITY INVOKER'); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără amprenta lui fn_sud_drept', 'mig', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's', true),\n", '']], 'dreptDeriva'],
@@ -632,11 +657,14 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R1 revenire: fără amprenta corpului funcției noi', 'rev', [["WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)') AND md5(replace(p.prosrc, chr(13), '')) = '8a5fba8309c986f903298dd55dbfd9ac'", "WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)')"]], 'revCorpSchimbat'],
   ['R2 revenire: fără definiția exactă a politicii permisive', 'rev', [["        IS DISTINCT FROM '((bucket_id = ''izo-ndt''::text) AND (name ~ ''^[0-9]{1,18}/[0-9]{1,18}/[^/]+$''::text) AND (owner_id = (( SELECT auth.uid() AS uid))::text) AND (EXISTS ( SELECT 1 FROM executie_tronsoane t WHERE ((t.id = (split_part(objects.name, ''/''::text, 2))::bigint) AND (t.proiect_id = (split_part(objects.name, ''/''::text, 1))::bigint)))) AND ( SELECT fn_sud_drept_buletine((split_part(objects.name, ''/''::text, 1))::bigint) AS fn_sud_drept_buletine))'\n     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_r_ins'", "        IS NULL\n     OR (SELECT regexp_replace(pg_get_expr(p.polwithcheck, p.polrelid), '\\s+', ' ', 'g') FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND p.polname = 'sud_ndt_r_ins'"]], 'revPoliticaSchimbata'],
   // R3: amprenta lui fn_sud_drept apare în pre ȘI în post ale revenirii (ambele o cer) → mutantul o scoate din AMBELE (de două ori), altfel post o prinde
-  ['R3 revenire: fără amprenta lui fn_sud_drept (neatinsă) în pre și post', 'rev', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),\n", '']], 'revDreptSchimbat', 2],
+  ['R3 revenire: fără amprenta lui fn_sud_drept (neatinsă) în pre și post', 'rev', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's'),\n", '']], 'revDreptSchimbat'],
+  // Jakarinos r1 P1: fără proprietar / DEFINER în pre ȘI post, revenirea ar „reface” o funcție cu alt proprietar sau INVOKER
+  ['R4 revenire: fără proprietarul corpurilor în pre și post', 'rev', [["           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres' OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')\n", "           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')\n"]], 'revProprietar'],
+  ['R5 revenire: fără DEFINER-ul corpurilor în pre și post', 'rev', [["           OR p.prosecdef IS DISTINCT FROM a.definer OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']\n", "           OR p.provolatile IS DISTINCT FROM a.vol OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']\n"]], 'revInvoker'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm
-  try { ro = await rezultat(SCEN[scenariu], orig); rm = await rezultat(SCEN[scenariu], aplicaN(orig, inl, arguments_n(nume))) } catch (e) { ro = 'x'; rm = 'x'; console.log('     ' + e.message) }
+  try { ro = await rezultat(SCEN[scenariu], orig); rm = await rezultat(SCEN[scenariu], aplicaN(orig, inl, arguments_n(nume))) } catch (e) { ro = 'x'; rm = 'x: ' + e.message; console.log('     ' + e.message) }
   ok(ro !== rm && /^REFUZ/.test(ro) && /^APLICAT/.test(rm), `${nume} prins: original «${ro.slice(0, 90)}» / mutant «${rm.slice(0, 90)}»`)
 }
 
