@@ -1,0 +1,257 @@
+# 20270123a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ctc_documente_carte.referinta_id	creat
+coloana	coloana public.ctc_registru_documente.actualizat_de	creat
+coloana	coloana public.ctc_registru_documente.actualizat_la	creat
+coloana	coloana public.ctc_registru_documente.anulat_de	creat
+coloana	coloana public.ctc_registru_documente.anulat_la	creat
+coloana	coloana public.ctc_registru_documente.carte_id	creat
+coloana	coloana public.ctc_registru_documente.configuratie_id	creat
+coloana	coloana public.ctc_registru_documente.creat_de	creat
+coloana	coloana public.ctc_registru_documente.creat_la	creat
+coloana	coloana public.ctc_registru_documente.document_uid	creat
+coloana	coloana public.ctc_registru_documente.id	creat
+coloana	coloana public.ctc_registru_documente.motiv_anulare	creat
+coloana	coloana public.ctc_registru_documente.motiv_versiune	creat
+coloana	coloana public.ctc_registru_documente.numar	creat
+coloana	coloana public.ctc_registru_documente.numar_canonic	creat
+coloana	coloana public.ctc_registru_documente.numar_tiparit	creat
+coloana	coloana public.ctc_registru_documente.origine	creat
+coloana	coloana public.ctc_registru_documente.politica	creat
+coloana	coloana public.ctc_registru_documente.pozitie_id	creat
+coloana	coloana public.ctc_registru_documente.proba_id	creat
+coloana	coloana public.ctc_registru_documente.roluri_cerute	creat
+coloana	coloana public.ctc_registru_documente.serie_id	creat
+coloana	coloana public.ctc_registru_documente.stare	creat
+coloana	coloana public.ctc_registru_documente.sursa_fisier	creat
+coloana	coloana public.ctc_registru_documente.tip_document	creat
+coloana	coloana public.ctc_registru_documente.unitate_id	creat
+coloana	coloana public.ctc_registru_documente.versiune	creat
+coloana	coloana public.ctc_registru_documente.versiune_precedenta_id	creat
+coloana	coloana public.ctc_registru_documente.volum	creat
+coloana	coloana public.ctc_registru_intentii.amprenta	creat
+coloana	coloana public.ctc_registru_intentii.cheie	creat
+coloana	coloana public.ctc_registru_intentii.creat_de	creat
+coloana	coloana public.ctc_registru_intentii.creat_la	creat
+coloana	coloana public.ctc_registru_intentii.operatie	creat
+coloana	coloana public.ctc_registru_intentii.rezultat_id	creat
+coloana	coloana public.ctc_registru_semnaturi.carte_id	creat
+coloana	coloana public.ctc_registru_semnaturi.creat_de	creat
+coloana	coloana public.ctc_registru_semnaturi.creat_la	creat
+coloana	coloana public.ctc_registru_semnaturi.data_semnare	creat
+coloana	coloana public.ctc_registru_semnaturi.document_id	creat
+coloana	coloana public.ctc_registru_semnaturi.employee_id	creat
+coloana	coloana public.ctc_registru_semnaturi.extern_nume	creat
+coloana	coloana public.ctc_registru_semnaturi.hr_decizie_id	creat
+coloana	coloana public.ctc_registru_semnaturi.id	creat
+coloana	coloana public.ctc_registru_semnaturi.motiv_retragere	creat
+coloana	coloana public.ctc_registru_semnaturi.retrasa_de	creat
+coloana	coloana public.ctc_registru_semnaturi.retrasa_la	creat
+coloana	coloana public.ctc_registru_semnaturi.rol	creat
+coloana	coloana public.ctc_registru_semnaturi.stare	creat
+coloana	coloana public.ctc_registru_serii.carte_id	creat
+coloana	coloana public.ctc_registru_serii.cheie	creat
+coloana	coloana public.ctc_registru_serii.confirmata_de	creat
+coloana	coloana public.ctc_registru_serii.confirmata_la	creat
+coloana	coloana public.ctc_registru_serii.creat_de	creat
+coloana	coloana public.ctc_registru_serii.creat_la	creat
+coloana	coloana public.ctc_registru_serii.descriere	creat
+coloana	coloana public.ctc_registru_serii.eticheta	creat
+coloana	coloana public.ctc_registru_serii.id	creat
+coloana	coloana public.ctc_registru_serii.istorica	creat
+coloana	coloana public.ctc_registru_serii.politica	creat
+coloana	coloana public.ctc_registru_serii.tip_document	creat
+coloana	coloana public.ctc_registru_serii.ultimul_numar	creat
+coloana	coloana public.ctc_registru_serii.volum	creat
+coloana	coloana public.v_ctc_registru.actualizat_la	creat
+coloana	coloana public.v_ctc_registru.anulat_la	creat
+coloana	coloana public.v_ctc_registru.bife_active	creat
+coloana	coloana public.v_ctc_registru.carte_id	creat
+coloana	coloana public.v_ctc_registru.coliziune_istorica	creat
+coloana	coloana public.v_ctc_registru.configuratie_id	creat
+coloana	coloana public.v_ctc_registru.creat_la	creat
+coloana	coloana public.v_ctc_registru.curent	creat
+coloana	coloana public.v_ctc_registru.document_uid	creat
+coloana	coloana public.v_ctc_registru.id	creat
+coloana	coloana public.v_ctc_registru.motiv_anulare	creat
+coloana	coloana public.v_ctc_registru.motiv_versiune	creat
+coloana	coloana public.v_ctc_registru.numar	creat
+coloana	coloana public.v_ctc_registru.numar_canonic	creat
+coloana	coloana public.v_ctc_registru.numar_tiparit	creat
+coloana	coloana public.v_ctc_registru.origine	creat
+coloana	coloana public.v_ctc_registru.politica	creat
+coloana	coloana public.v_ctc_registru.pozitie_cod	creat
+coloana	coloana public.v_ctc_registru.pozitie_denumire	creat
+coloana	coloana public.v_ctc_registru.pozitie_id	creat
+coloana	coloana public.v_ctc_registru.proba_id	creat
+coloana	coloana public.v_ctc_registru.roluri_cerute	creat
+coloana	coloana public.v_ctc_registru.roluri_lipsa	creat
+coloana	coloana public.v_ctc_registru.serie_cheie	creat
+coloana	coloana public.v_ctc_registru.serie_eticheta	creat
+coloana	coloana public.v_ctc_registru.serie_id	creat
+coloana	coloana public.v_ctc_registru.serie_istorica	creat
+coloana	coloana public.v_ctc_registru.stare	creat
+coloana	coloana public.v_ctc_registru.sursa_fisier	creat
+coloana	coloana public.v_ctc_registru.tip_document	creat
+coloana	coloana public.v_ctc_registru.unitate_id	creat
+coloana	coloana public.v_ctc_registru.versiune	creat
+coloana	coloana public.v_ctc_registru.versiune_precedenta_id	creat
+coloana	coloana public.v_ctc_registru.volum	creat
+constrangere	constrangere tabel public.ctc_documente_carte.ctc_doc_sursa_coerenta	schimbat
+constrangere	constrangere tabel public.ctc_documente_carte.ctc_documente_carte_fisier_bucket_check	schimbat
+constrangere	constrangere tabel public.ctc_documente_carte.ctc_documente_carte_sursa_check	schimbat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_anulat_ck	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_configuratie_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_forma_ck	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_motiv_anulare_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_motiv_versiune_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_numar_canonic_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_numar_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_numar_tiparit_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_origine_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_pkey	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_politica_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_pozitie_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_roluri_cerute_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_scan_ck	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_serie_fk	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_stare_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_sursa_fisier_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_tip_document_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_unitate_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_versiune_check	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_versiune_ck	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_versiune_precedenta_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_versiune_uq	creat
+constrangere	constrangere tabel public.ctc_registru_documente.ctc_registru_documente_volum_check	creat
+constrangere	constrangere tabel public.ctc_registru_intentii.ctc_registru_intentii_amprenta_check	creat
+constrangere	constrangere tabel public.ctc_registru_intentii.ctc_registru_intentii_operatie_check	creat
+constrangere	constrangere tabel public.ctc_registru_intentii.ctc_registru_intentii_pkey	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_document_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_extern_nume_check	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_hr_decizie_s9a_ck	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_motiv_retragere_check	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_pkey	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_retrasa_ck	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_rol_check	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_semnatar_ck	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_stare_check	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_cheie_check	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_cheie_uq	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_descriere_check	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_eticheta_check	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_forma_ck	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_id_carte_uq	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_pkey	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_politica_check	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_tip_document_check	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_ultimul_numar_check	creat
+constrangere	constrangere tabel public.ctc_registru_serii.ctc_registru_serii_volum_check	creat
+functie	functie public.fn_ctc_doc_sursa_garda()	creat
+functie	functie public.fn_ctc_registru_aloca(bigint,bigint)	creat
+functie	functie public.fn_ctc_registru_anuleaza(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_registru_avanseaza(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_registru_bifa(uuid,bigint,text,integer,text,date)	creat
+functie	functie public.fn_ctc_registru_bifa_retrage(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_registru_cheie_serie(text,text,text)	creat
+functie	functie public.fn_ctc_registru_doc_garda()	creat
+functie	functie public.fn_ctc_registru_emite(uuid,bigint,text,bigint,bigint,text[],boolean)	creat
+functie	functie public.fn_ctc_registru_import_istoric(uuid,bigint,text,bigint,bigint,text,text)	creat
+functie	functie public.fn_ctc_registru_intentie(uuid,text,text)	creat
+functie	functie public.fn_ctc_registru_intentie_garda()	creat
+functie	functie public.fn_ctc_registru_optiuni()	creat
+functie	functie public.fn_ctc_registru_refuz_stergere()	creat
+functie	functie public.fn_ctc_registru_scan(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_registru_semn_garda()	creat
+functie	functie public.fn_ctc_registru_serie_garda()	creat
+functie	functie public.fn_ctc_registru_serie_istorica(uuid,bigint,text,text,text)	creat
+functie	functie public.fn_ctc_registru_tipareste(uuid,bigint)	creat
+functie	functie public.fn_ctc_registru_tranzitie_permisa(text,text)	creat
+functie	functie public.fn_ctc_registru_versiune_noua(uuid,bigint,text)	creat
+politica	politica public.ctc_registru_documente.ctc_registru_documente_select	creat
+politica	politica public.ctc_registru_intentii.ctc_registru_intentii_select	creat
+politica	politica public.ctc_registru_semnaturi.ctc_registru_semnaturi_select	creat
+politica	politica public.ctc_registru_serii.ctc_registru_serii_select	creat
+regula	regula public.v_ctc_registru."_RETURN"	creat
+relatie	relatie public.ctc_documente_carte_referinta_idx	creat
+relatie	relatie public.ctc_registru_documente	creat
+relatie	relatie public.ctc_registru_documente_carte_ix	creat
+relatie	relatie public.ctc_registru_documente_curent_uq	creat
+relatie	relatie public.ctc_registru_documente_id_seq	creat
+relatie	relatie public.ctc_registru_documente_istoric_ix	creat
+relatie	relatie public.ctc_registru_documente_numar_uq	creat
+relatie	relatie public.ctc_registru_documente_pkey	creat
+relatie	relatie public.ctc_registru_documente_versiune_uq	creat
+relatie	relatie public.ctc_registru_intentii	creat
+relatie	relatie public.ctc_registru_intentii_pkey	creat
+relatie	relatie public.ctc_registru_semnaturi	creat
+relatie	relatie public.ctc_registru_semnaturi_id_seq	creat
+relatie	relatie public.ctc_registru_semnaturi_pkey	creat
+relatie	relatie public.ctc_registru_semnaturi_rol_uq	creat
+relatie	relatie public.ctc_registru_serii	creat
+relatie	relatie public.ctc_registru_serii_cheie_uq	creat
+relatie	relatie public.ctc_registru_serii_id_carte_uq	creat
+relatie	relatie public.ctc_registru_serii_id_seq	creat
+relatie	relatie public.ctc_registru_serii_pkey	creat
+relatie	relatie public.v_ctc_registru	creat
+tip	tip public.ctc_registru_documente	creat
+tip	tip public.ctc_registru_documente[]	creat
+tip	tip public.ctc_registru_intentii	creat
+tip	tip public.ctc_registru_intentii[]	creat
+tip	tip public.ctc_registru_semnaturi	creat
+tip	tip public.ctc_registru_semnaturi[]	creat
+tip	tip public.ctc_registru_serii	creat
+tip	tip public.ctc_registru_serii[]	creat
+tip	tip public.v_ctc_registru	creat
+tip	tip public.v_ctc_registru[]	creat
+trigger	trigger public.ctc_carte_configuratii intern ctc_registru_documente_configuratie_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carte_configuratii intern ctc_registru_documente_configuratie_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carte_unitati intern ctc_registru_documente_unitate_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carte_unitati intern ctc_registru_documente_unitate_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_registru_documente_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_registru_documente_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_registru_semnaturi_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_registru_semnaturi_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_registru_serii_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_registru_serii_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_documente_carte.trg_ctc_doc_sursa_garda	creat
+trigger	trigger public.ctc_profil_pozitii intern ctc_registru_documente_pozitie_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_pozitii intern ctc_registru_documente_pozitie_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_configuratie_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_configuratie_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_pozitie_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_pozitie_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_serie_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_serie_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_unitate_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_unitate_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_versiune_precedenta_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_versiune_precedenta_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_versiune_precedenta_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_documente_versiune_precedenta_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_semnaturi_document_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_registru_documente intern ctc_registru_semnaturi_document_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_registru_documente.trg_ctc_registru_doc_garda	creat
+trigger	trigger public.ctc_registru_documente.trg_ctc_registru_documente_fara_stergere	creat
+trigger	trigger public.ctc_registru_documente.trg_ctc_registru_documente_fara_truncate	creat
+trigger	trigger public.ctc_registru_intentii.trg_ctc_registru_intentie_garda	creat
+trigger	trigger public.ctc_registru_intentii.trg_ctc_registru_intentii_fara_stergere	creat
+trigger	trigger public.ctc_registru_intentii.trg_ctc_registru_intentii_fara_truncate	creat
+trigger	trigger public.ctc_registru_semnaturi intern ctc_registru_semnaturi_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_semnaturi intern ctc_registru_semnaturi_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_semnaturi intern ctc_registru_semnaturi_document_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_semnaturi intern ctc_registru_semnaturi_document_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_semnaturi.trg_ctc_registru_semn_garda	creat
+trigger	trigger public.ctc_registru_semnaturi.trg_ctc_registru_semnaturi_fara_stergere	creat
+trigger	trigger public.ctc_registru_semnaturi.trg_ctc_registru_semnaturi_fara_truncate	creat
+trigger	trigger public.ctc_registru_serii intern ctc_registru_documente_serie_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_registru_serii intern ctc_registru_documente_serie_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_registru_serii intern ctc_registru_serii_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_registru_serii intern ctc_registru_serii_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_registru_serii.trg_ctc_registru_serie_garda	creat
+trigger	trigger public.ctc_registru_serii.trg_ctc_registru_serii_fara_stergere	creat
+trigger	trigger public.ctc_registru_serii.trg_ctc_registru_serii_fara_truncate	creat

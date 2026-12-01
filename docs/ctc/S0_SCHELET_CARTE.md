@@ -1,15 +1,15 @@
 # CTC S0 — scheletul cărții tehnice: profil, configurație, unități, PCCVI, registru (contractul BD ↔ ecran)
 
 Data: 01.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 (§1 D2 / D13 / D14 / D15 + S0-1…S0-5, §2, §4 rândul S0, §5 regula
-comună, §6, §7) · Stare: **S0a** = PR-BD (migrarea `20270122a_ctc_carte_schelet`, NEAPLICATĂ) + PR-ecran; **S0b** = felie următoare (registrul
-comun + sursele extinse), proiectată aici, fără cod încă.
+comună, §6, §7) · Stare: **S0a** = migrarea `20270122a_ctc_carte_schelet` APLICATĂ pe producție (01.12.2026) + ecranul „Schelet carte” (#1242,
+#1243); **S0b** = PR-BD (migrarea `20270123a_ctc_registru_documente`, NEAPLICATĂ; contractul în §3 / §3b) + PR-ecran (fila „Registru”).
 
 ## 0. Împărțirea feliei S0 și ordinea
 
 | Felie | Conținut | Migrare | De ce separat |
 |---|---|---|---|
 | **S0a** (acest PR) | profilul cărții (versionat, seed Transgaz v1), configurația cărții pe proiect (versionată, valori enumerate), unitățile cărții cu tip, PCCVI structurat + confirmarea listei, view-ul de stare, ecranul minimal | `20270122a_ctc_carte_schelet` | fundația pe care se sprijină tot restul; fără scrieri pe tabelele existente |
-| **S0b** (următorul PR-BD) | registrul comun al documentelor emise (serii, numere, versiuni D13, anulări, bife pe rol D14; seriile S0-1 / S0-2), extinderea surselor din `ctc_documente_carte` (`izo-ndt`, probe, documentele generate) | `20270123a` (propus) | atinge un tabel existent (`ctc_documente_carte`: CHECK-urile `sursa` / `fisier_bucket` din 20260930h) și bucket-ul `izo-ndt` (porțile Izometrie, ritual propriu); registrul cere configurația activă din S0a (politica de numerotare pe tip de document) |
+| **S0b** (PR-BD + PR-ecran) | registrul comun al documentelor emise (serii, numere, versiuni D13, anulări, bife pe rol D14; seriile S0-1 / S0-2; importul istoric §5.10), extinderea surselor din `ctc_documente_carte` (`izo-ndt`, probe, documentele generate) | `20270123a_ctc_registru_documente` | atinge un tabel existent (`ctc_documente_carte`: CHECK-urile `sursa` / `fisier_bucket` din 20260930h) și bucket-ul `izo-ndt` (porțile Izometrie, ritual propriu); registrul cere configurația activă din S0a (politica de numerotare pe tip de document) |
 
 Ordinea: 20270121a (S2b, dreptul CTC pe buletinele NDT, APLICATĂ pe producție 01.12.2026) → 20270122a → merge PR-ecran S0a → 20270123a (S0b) → S9a → S6 → S4 (§4 din spec).
 Versiunea S0a a fost renumerotată din 20270121a în 20270122a (01.12.2026): 20270121a e a feliei S2b (`izometrie_ndt_drept_ctc`, PR #1241 + #1244), aplicată înainte.
@@ -155,21 +155,115 @@ Fila nouă în `src/CTC.jsx`, componenta `src/ctc/CtcScheletCarte.jsx`, logica p
 6. **Registrul** (citire): rezervat pentru S0b — fila arată „registrul comun vine cu S0b”.
 Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 
-## 3. S0b — registrul comun al documentelor emise + sursele (proiectare; migrarea `20270123a`, PR separat)
+## 3. S0b — registrul comun al documentelor emise + sursele (migrarea `20270123a_ctc_registru_documente`, NEAPLICATĂ; PR-BD + PR-ecran)
 
-* `ctc_registru_serii` (carte, volum, `cheie_serie` = politica aplicată: `tip × proiect`, `comun × proiect × volum`, `registrul_constructorului`;
-  ultimul număr alocat; serii istorice importate ca atare, cu `istorica = true`) și `ctc_registru_documente` (carte, volum, unitate / probă /
-  lot opțional, tip de document (aceeași listă ca `numerotare`), serie, număr alocat de server (sau NULL = identitate internă, pentru PVV),
-  `versiune` cu motiv (D13: numărul rămâne, versiunea veche `anulata`), `stare` (ciorna / tiparit / semnat / in_carte / anulat), `bife`
-  pe rol (D14: `ctc_registru_semnaturi`: rol, employee / extern, data, din `hr_decizii` prin S9a), `sursa_fisier` (scanul)).
-* Alocarea numărului: RPC cu `pg_advisory_xact_lock` pe seria (carte, volum, cheie) → `SELECT … FOR UPDATE` pe rândul seriei → număr = ultimul + 1
-  (L01, L04: cheie UUID per intenție, retry cu aceeași cheie = același număr); anularea cu motiv nu eliberează numărul.
-* Politica tipului vine din `ctc_carte_configuratii.numerotare` (configurația activă la emitere); `necunoscut` = refuz de emitere („configurația
-  nu spune cum se numerotează acest tip”). `decizie` rămâne `dezactivat` până la decizia owner-ului (propunerea din §7).
-* Importul istoric (§5.10): numărul tipărit ca text, seria istorică confirmată de CTC; coliziunile se judecă pe seria istorică, nu pe politica nouă.
-* Sursele `ctc_documente_carte`: `sursa` ∈ upload / arhiva_comenzi / **izo_ndt** (bucket `izo-ndt`, `sud_buletine.id`) / **probe**
-  (`executie_probe_presiune`) / **registru** (documentul generat din `ctc_registru_documente`), cu CHECK-ul de coerență extins și o coloană
-  `referinta_id` pe tip. Atinge CHECK-urile din 20260930h și bucket-ul `izo-ndt` (porțile Izometrie: ritualul PRE / ștampile / POST).
+S0b vine după S0a (aplicată) și o cere în `$pre$`: tabelele ei cu RLS și funcțiile chemate de registru (`fn_ctc_drept`, `fn_ctc_carte_drept`,
+`fn_ctc_config_optiuni`) cu amprentele corpurilor livrate (= blocul DETALII al revenirii 20270122a), plus `fn_sud_drept_buletine` (S2b) și
+`fn_executie_proiect_permis` (20261209a). Funcțiile `fn_ctc_` străine = EXACT 28 de nume (5 autorizații, 2 rubrica S2b, 21 S0a); S0b nu schimbă
+nimic din S0a, S2b, Izometrie sau Execuție.
+
+### 3.1 Tabelele (toate noi; clienții doar CITESC, prin `fn_ctc_carte_drept(carte, false)`; scrierile doar prin RPC-uri)
+
+* **`ctc_registru_serii`**: carte, `volum` (NULL = pe proiect), `cheie`, `istorica`, `politica` / `tip_document` (seriile emiterilor noi) sau
+  `eticheta` + `descriere` (seriile istorice, confirmate de contul CTC care le creează: `confirmata_de` / `_la`), `ultimul_numar`. Unicitate
+  `UNIQUE NULLS NOT DISTINCT (carte_id, volum, cheie)` (L16). Cheia unei serii noi = EXACT `fn_ctc_registru_cheie_serie(politica, tip, volum)` (aceeași
+  funcție la alocare și în CHECK, L19):
+
+| Politica (configurația activă) | Seria | `volum` | `cheie` |
+|---|---|---|---|
+| `serie_pe_tip_proiect` | carte × tip | NULL | `tip:<tip>` |
+| `serie_comuna_proiect_volum` (S0-1: PVRC + PVLA + PV probă) | carte × volum | volumul | `comuna` |
+| `numerotare_proprie` (tabel de sudură, buletin VT: n = 1..k) | carte × volum × tip | volumul | `proprie:<tip>` |
+| `registrul_constructorului` (S0-2: FD-ul de probă) | carte (= proiect) | NULL | `constructor` |
+| `fara_numar` (PVV) | — (identitate internă: `document_uid` / `id`) | — | — |
+| `necunoscut` / `dezactivat` | refuz 23514 la tipărire | | |
+
+* **`ctc_registru_documente`**: o **versiune** pe rând. Identitatea documentului `document_uid` (comună versiunilor), carte, `pozitie_id` (o piesă
+  GENERATĂ a profilului configurației; poziția dă tipul de document și volumul, lista `fn_ctc_registru_optiuni()->pozitii_tip`), `unitate_id`
+  (unitate activă a cărții, în volumul poziției) și `proba_id` (`executie_probe_tronsoane` al proiectului cărții) opționale, `origine` (emis /
+  import_istoric), `politica` + `configuratie_id` (fixate la tipărire), `serie_id` + `numar` (sau NULL pe fara_numar), `numar_tiparit` +
+  `numar_canonic` (doar import istoric), `versiune` + `versiune_precedenta_id` + `motiv_versiune`, `stare`, `roluri_cerute` (= semnatarii poziției
+  ∪ rolurile în plus date la emitere, ex. `isc` pe FD-urile cu participare), `sursa_fisier` (scanul, în `ctc-documente`, sub
+  `registru/<carte>/<document>/`), anularea (`motiv_anulare`, `anulat_de` / `_la`). Indexuri unice (L16): `(document_uid, versiune)`; O SINGURĂ versiune
+  vie pe document (`document_uid WHERE stare <> 'anulat'`); numărul ținut pe versiunea 1 pentru totdeauna (`(serie_id, numar) WHERE numar IS NOT NULL
+  AND versiune = 1`) — **anularea nu eliberează numărul**.
+* **`ctc_registru_semnaturi`** (D14): document, rol (lista rolurilor din profil), `employee_id` SAU `extern_nume`, `data_semnare` (nu în viitor,
+  Europe/Bucharest), `hr_decizie_id` rezervat S9a (CHECK: NULL până atunci), retragere cu motiv o singură dată. O bifă activă pe (document, rol).
+* **`ctc_registru_intentii`** (L04 / L05): cheia UUID a fiecărei scrieri, operația, amprenta cererii (md5), rezultatul. Contul își vede doar cheile
+  proprii (după un răspuns necunoscut ecranul își caută cheia). Retry cu aceeași cheie = același rezultat (aceeași serie, același număr); aceeași cheie
+  cu altă cerere sau de alt cont = 22023, nimic executat.
+* Fără DELETE / TRUNCATE pe niciun tabel al registrului (trigger-e de refuz); proveniența (`creat_de`, `actualizat_de`, `anulat_de`, `retrasa_de`,
+  `confirmata_de`) o scriu gărzile BEFORE din `auth.uid()`; fără cont logat = 42501.
+
+### 3.2 Stările și tranzițiile (o singură definiție: `fn_ctc_registru_optiuni()->tranzitii`, citită de gardă și de RPC-uri, L20)
+
+`ciorna → tiparit | anulat`, `tiparit → semnat | anulat`, `semnat → in_carte | anulat`, `in_carte → anulat`, `anulat` = final. Numărul se alocă O DATĂ,
+la `ciorna → tiparit`; scanul se pune doar pe `tiparit`; „semnat” cere scanul ȘI bifa activă pe FIECARE rol cerut (§5.11); corectura unui document
+tipărit / semnat / în carte = **versiune nouă cu motiv** (D13): același număr, versiunea veche devine `anulat` cu motivul „Înlocuit de versiunea N: …”,
+versiunea nouă pornește `tiparit` (se semnează din nou).
+
+### 3.3 RPC-urile (SECURITY DEFINER, `search_path = public, pg_temp`, EXECUTE doar `authenticated`; toate cer `p_cheie uuid`)
+
+| RPC | Ce face |
+|---|---|
+| `fn_ctc_registru_emite(cheie, carte, pozitie_cod, unitate, proba, roluri_extra[], tipareste)` | ciornă pe o poziție generată; cu `tipareste` = și numărul |
+| `fn_ctc_registru_tipareste(cheie, document)` | ciorna → tipărit: numărul după politica configurației ACTIVE de acum |
+| `fn_ctc_registru_versiune_noua(cheie, document, motiv)` | D13 |
+| `fn_ctc_registru_anuleaza(cheie, document, motiv)` | anulare cu motiv (numărul rămâne ocupat) |
+| `fn_ctc_registru_scan(cheie, document, cale)` | scanul unui document tipărit (fișierul există în `ctc-documente`, sub `registru/<carte>/<document>/`) |
+| `fn_ctc_registru_avanseaza(cheie, document, stare)` | `semnat` (scan + toate bifele) / `in_carte` |
+| `fn_ctc_registru_bifa(cheie, document, rol, employee, extern, data)` / `fn_ctc_registru_bifa_retrage(cheie, semnatura, motiv)` | D14, doar pe `tiparit` |
+| `fn_ctc_registru_serie_istorica(cheie, carte, volum, eticheta, descriere)` | seria istorică observată + semnificația ei, confirmate de contul CTC |
+| `fn_ctc_registru_import_istoric(cheie, serie, pozitie_cod, unitate, proba, numar_tiparit, numar_canonic)` | §5.10: numărul tipărit ca text; coliziunile NU se refuză |
+
+Alocarea (`fn_ctc_registru_aloca`, internă): politica din configurația activă; `necunoscut` / `dezactivat` = 23514; **tipul `decizie` e refuzat mereu**
+(la emitere și la alocare), oricare ar fi configurația — întrebarea 1 din §4 rămâne deschisă la owner. Altfel `pg_advisory_xact_lock(carte, volum,
+cheie)` → seria creată la nevoie (`INSERT … ON CONFLICT DO NOTHING`) → `SELECT … FOR UPDATE` pe rândul seriei → `ultimul_numar + 1`.
+**Ordinea lock-urilor** (L06, scrisă în fiecare RPC): cheia intenției (înaintea oricărui lock) → `ctc_carti FOR KEY SHARE` → configurația activă
+`FOR SHARE` → documentul `FOR UPDATE` → advisory-ul seriei → seria `FOR UPDATE`; unitatea legată `FOR KEY SHARE`. Cartea e luată `FOR KEY SHARE`
+(nu `FOR UPDATE`): emiterile pe serii diferite ale aceleiași cărți nu se așteaptă; o schimbare de configurație (S0a, cartea `FOR UPDATE`) se
+serializează cu emiterea, deci politica e cea a configurației active la tipărire (proba de concurență: ambele ordini).
+
+**Coliziunea istorică** (`v_ctc_registru.coliziune_istorica`): aceeași serie istorică + același `numar_canonic` pe documente DISTINCTE, vii (§5.10:
+„neconcordanță”, fără „reparare”; versiunile aceluiași document și documentele anulate nu se numără). `v_ctc_registru` (security_invoker) mai dă
+`roluri_lipsa` (rolurile cerute fără bifă activă) și `bife_active`.
+
+### 3.4 Sursele din `ctc_documente_carte` (tabelul 20260930h)
+
+* `sursa` ∈ upload / arhiva_comenzi / **buletin_ndt** (`sud_buletine.id`, bucket `izo-ndt`; numele NU începe cu `izo_`: poarta E2 a Izometriei
+  citește corpurile funcțiilor textual și ar trata un `'izo_…'` dintr-o funcție DEFINER ca citire a registrului ei) / **probe** (`executie_probe_presiune.id`, bucket
+  `executie-contracte`) / **registru** (`ctc_registru_documente.id`, bucket `ctc-documente`); coloana nouă `referinta_id`; CHECK-urile
+  `ctc_documente_carte_sursa_check` / `_fisier_bucket_check` / `ctc_doc_sursa_coerenta` înlocuite (aceleași nume) cu listele extinse; pe sursele
+  vechi `referinta_id` e NULL. `$stare$` verifică definițiile 20260930h exacte și că toate rândurile existente sunt pe sursele vechi: **aplicarea nu
+  modifică date** (preview-ul de producție numără rândurile pe sursă / bucket și pe cele respinse de noul CHECK, așteptat 0).
+* Garda `trg_ctc_doc_sursa_garda` (BEFORE INSERT OR UPDATE OF sursa, fisier_bucket, fisier_path, fisier_nume, referinta_id, carte_id; SECURITY DEFINER
+  cu verificări explicite): pe sursele noi cere contul logat + dreptul de scriere CTC pe carte (modulul) + dreptul pe entitatea referită, pe proiectul
+  cărții (L09): buletinul **confirmat** cu `fn_sud_drept_buletine` (owner / MP / responsabilul CTC din rubrică, S2b), proba de presiune **cu fișier**
+  cu `fn_executie_proiect_permis` (citire; contul restrâns în Execuție nu leagă proiectele nepermise), documentul registrului **semnat / în carte**
+  (cu scan) al aceleiași cărți. Calea, bucket-ul și numele fișierului le scrie SERVERUL din sursă (L08): un client nu poate alege alt fișier. Sursele
+  vechi trec neatinse (aceleași politici cu steagul `can_access_ctc`).
+* **Fișierele din `izo-ndt` NU primesc politică nouă**: CTC le citește prin politicile existente ale Izometriei (`sud_ndt_citire` + restrictiva
+  `sud_ndt_r_sel` cer `fn_sud_drept(proiect, 'citire')`, pe care `fn_sud_drept_buletine` — cerut la legare — îl implică). Porțile Izometrie amprentează
+  politicile `storage.objects`, deci S0b nu le atinge (`IZO_PORTI: neatins`).
+
+### 3.5 Codurile de eroare pentru ecran
+
+| Cod | Când |
+|---|---|
+| 42501 | fără drept de scriere CTC (sau document / carte inexistente); sursa referită inexistentă / a altui proiect / fără drept pe ea; fără cont logat |
+| 22023 | cheie lipsă / refolosită pentru altă cerere; poziție care nu se emite din registru; motiv / etichetă / număr tipărit gol; bifă cu doi semnatari / niciunul / dată viitoare; scan în afara `registru/<carte>/<document>/` |
+| 23505 | serie istorică cu aceeași etichetă pe volum; a doua bifă activă pe același rol |
+| 23514 | regulă de business: fără configurație activă, politica necunoscută / dezactivată, tipul `decizie`, tranziție nepermisă, a doua tipărire, unitate / probă străină, rol necerut, „semnat” fără scan sau fără toate bifele, buletin neconfirmat, probă fără fișier, document din registru nesemnat |
+| 42P01 / PGRST202 | migrarea neaplicată → ecranul arată „registrul nu e încă activ”, fără scrieri |
+
+### 3.6 Ce NU intră în S0b
+
+* Proba DOCX → PDF pe un formular (D12) rămâne în **S4**, pe PVLA (`il_029_001`), primul formular generat (decizia 6 din §4 se mută acolo).
+* Lotul de examinare (S3) nu are încă tabel: legătura documentului cu lotul vine în S3, cu FK-ul ei.
+* Legătura bifei cu titularul din `hr_decizii` (D5) = S9a (coloana `hr_decizie_id` e rezervată, NULL).
+* Încărcarea scanului din ecran cere scrierea în bucket-ul `ctc-documente`, a cărui politică e azi pe steagul vechi `can_access_ctc` (întrebarea 2
+  din §4): RPC-ul scanului verifică doar că fișierul există sub calea documentului. Fila „Registru” din S0b doar listează, emite numere de probă
+  și anulează; bifele / scanul / semnarea din ecran vin cu S4.
 
 ## 4. Decizii luate aici și întrebări deschise pentru owner
 
@@ -182,8 +276,16 @@ Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 5. PCCVI: în S0a rândurile se introduc manual; **extragerea automată din PT** rămâne felie separată (cititor PDF + confirmare om, după modelul S2).
 6. Șablonul DOCX și calea DOCX → PDF: decizia e `completeazaDocx()` (JSZip, `src/redari/docx.js`) pentru DOCX și **Edge cu pdf-lib** pentru
    PDF (precedentul `merge-declaratie-anexe`); proba pe un formular NU încape în S0a (nu există încă un registru care să dea numărul și nici
-   șablonul aprobat al unui formular, D12) — se face în S0b sau în S4, pe PVLA (`il_029_001`), primul formular generat.
+   șablonul aprobat al unui formular, D12) — se face în **S4**, pe PVLA (`il_029_001`), primul formular generat (S0b aduce registrul care dă
+   numărul, dar nu și șablonul aprobat).
 7. Ștergerea unei cărți cu schelet e refuzată (istoricul rămâne); cartea se închide prin `status`.
+8. (S0b) Un document din registru = o **poziție generată a profilului**; poziția dă tipul de document, volumul și semnatarii ceruți (D14). Lista
+   pozițiilor emise (`pozitii_tip`) e legată de codurile profilului Transgaz v1; o versiune de profil cu alte coduri = migrare care schimbă lista.
+9. (S0b) Seriile: `numerotare_proprie` = pe carte × volum × tip (tabelul n și buletinul VT n au serii separate, numerotate la fel de S3 pe același
+   lot); `serie_pe_tip_proiect` și `registrul_constructorului` = pe carte (= proiect), fără volum; registrul constructorului e comun tuturor tipurilor
+   care îl folosesc (azi doar FD-ul de probă). Sufixele „nA” pe obiecte (Bentu) nu sunt modelate: numerotarea istorică se importă ca text.
+10. (S0b) Coliziunile istorice nu se refuză și nu se repară: se arată (§5.10); CTC le rezolvă prin anulare / versiune.
+11. (S0b) Tipul `decizie` nu intră în registru (refuz la emitere și la alocare) până la răspunsul la întrebarea 1.
 
 **Întrebări pentru owner (nu blochează S0a):**
 1. Registrul comun să acopere și deciziile de numire (propunerea din §7)? Până la răspuns `decizie` = `dezactivat` în politica de numerotare.
@@ -193,6 +295,10 @@ Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 3. Obligativitatea PVRC-ului unității și a pachetului de lansare validat (§7 pct. 17 / 23): confirmarea CTC schimbă `de_confirmat` → `cerut` /
    `optional` printr-o versiune nouă de profil (migrare).
 4. Toleranța de lungime pe proiect (§5.3) și fereastra orară a FD / PV față de sfârșitul fazei (§5.9): setări de configurație în S4 / S7, nu în S0a.
+5. (S0b) Numerotarea proprie a tabelului de sudură / buletinului VT: o serie pe volum (decizia 9) sau o singură serie pe carte, indiferent de volum?
+   Azi pe volum (doar Conducta are tabele de sudură în profil).
+6. (S0b) Încărcarea scanurilor registrului din ecran: bucket-ul `ctc-documente` cere azi steagul vechi `can_access_ctc` (întrebarea 2). Până la
+   alinierea dreptului, scanul și semnarea din ecran (S4) merg doar pentru conturile care au ȘI modulul ȘI steagul.
 
 ## 5. Probe
 
@@ -213,6 +319,14 @@ Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
   migrării): o versiune / poziție adăugată sau modificată ulterior nu se pierde în tăcute (Jakarinos r1 P1).
 * Pe clonă (coordonatorul): `C:\Users\Gazpet-Ai\claude-tasks\s0_clona\` după tiparul `s1_clona` (citire → manifest → aplicare → dry-run →
   revenire → istoric → reaplicare; concurența din WSL pe clusterul dispensabil).
+* **S0b**: `scripts/pglite/test_ctc_registru_local.mjs` (baza = scheletul S0a + `supabase/tests/20270123a_ctc_registru_documente_schelet.sql` + migrarea
+  S0a REALĂ prin pașii runnerului): validatorul (5000 / 2000), blocurile verbatim (20270114a `sud_buletine` + `fn_sud_drept`, 20260914, 20261209a),
+  amprentele din `$pre$` = blocul DETALII al revenirii 20270122a, dry-run-ul de pe clonă (`supabase/tests/20270123a_ctc_registru_documente_dryrun.sql`,
+  6 blocuri: t_drept, t_alocare, t_versiuni, t_semnare, t_istoric, t_surse), rândurile vechi `ctc_documente_carte` identice după aplicare și după
+  revenire, manifestul L15 = lista revizuită (`…l15.obiecte.tsv`), refuzurile migrării / revenirii, lanțul S0b → S0a desfăcut în ordine, mutanți
+  comportamentali / structurali / pe gărzi. Concurența: `supabase/tests/20270123a_ctc_registru_documente_concurenta.sh` (8 emiteri paralele pe aceeași
+  serie, retry cu aceeași cheie după commit / rollback / altă cerere, configurație ↔ emitere în ambele ordini, versiune ↔ anulare, revenirea ținută
+  deschisă / refuzată NOWAIT). Preview pe producție: `supabase/tests/20270123a_ctc_registru_documente_preview.sql` (doar citire).
 * Limite declarate: PGlite = o conexiune, superuser; concurența reală se probează cu scriptul de mai sus pe clusterul dispensabil; RPC-urile iau lock pe
   rândul cărții, deci cererile se serializează pe carte; postcondiția „funcțiile noi cheamă doar auth.uid() și funcții proprii” e un diagnostic textual
   (regex pe apeluri), nu garanția L15 — aceea e amprenta globală a runnerului.
