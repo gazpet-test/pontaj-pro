@@ -14,6 +14,7 @@ import { supabase } from './lib/supabase.js'
 import CtcCarti from './ctc/CtcCarti.jsx'
 import CtcTemplate from './ctc/CtcTemplate.jsx'
 import CtcAutorizatii from './ctc/CtcAutorizatii.jsx'
+import CtcScheletCarte from './ctc/CtcScheletCarte.jsx'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card2:'#1C2128', border:'#30363D',
@@ -204,7 +205,8 @@ function ArhivaComenzi() {
 
 // ─── Pagina modulului: taburi ───────────────────────────────────
 // TKT-2026-0389: „🪪 Autorizații” — autorizațiile sudorilor pentru cartea tehnică, doar citire, fără acces HR (20261222b)
-const TABURI = [['carti', '📑 Cărți tehnice'], ['template', '🧩 Template-uri'], ['arhiva', '🗄 Arhivă comenzi'], ['autorizatii', '🪪 Autorizații']]
+// CTC S0a (20270121a): „🧱 Schelet carte” — profilul, configurația, unitățile și PCCVI-ul cărții generate (docs/ctc/S0_SCHELET_CARTE.md)
+const TABURI = [['carti', '📑 Cărți tehnice'], ['schelet', '🧱 Schelet carte'], ['template', '🧩 Template-uri'], ['arhiva', '🗄 Arhivă comenzi'], ['autorizatii', '🪪 Autorizații']]
 
 export default function CTCPage() {
   const [tab, setTab] = useState(() => { try { return localStorage.getItem('ctc_tab') || 'carti' } catch (_) { return 'carti' } })
@@ -237,7 +239,7 @@ export default function CTCPage() {
           </div>
         </div>
       </div>
-      {tab === 'carti' ? <CtcCarti profile={profile} /> : tab === 'template' ? <CtcTemplate /> : tab === 'autorizatii' ? <CtcAutorizatii /> : <ArhivaComenzi />}
+      {tab === 'carti' ? <CtcCarti profile={profile} /> : tab === 'schelet' ? <CtcScheletCarte /> : tab === 'template' ? <CtcTemplate /> : tab === 'autorizatii' ? <CtcAutorizatii /> : <ArhivaComenzi />}
     </div>
   )
 }
