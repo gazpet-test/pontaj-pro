@@ -1179,6 +1179,9 @@ BEGIN
     JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine)
      AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+     -- numele care există în pg_catalog se rezolvă acolo (pg_catalog e căutat implicit înaintea lui public, search_path = public, pg_temp):
+     -- ex. gen_random_uuid() are și o copie în extensions (pgcrypto) pe Supabase / clonă, pe care potrivirea după nume o prindea greșit
+     AND NOT EXISTS (SELECT 1 FROM pg_proc pc WHERE pc.pronamespace = 'pg_catalog'::regnamespace AND lower(pc.proname) = lower(w[1]))
      AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()')
      AND NOT (p2.pronamespace = 'public'::regnamespace AND p2.proname LIKE 'fn\_ctc\_%' AND p2.proname <> ALL (v_straine))
      AND NOT (p2.pronamespace = 'public'::regnamespace AND p2.proname = ANY (v_permise));
