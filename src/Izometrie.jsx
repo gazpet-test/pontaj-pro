@@ -26,6 +26,8 @@ import { generateCentralizatorXlsx } from './exportCentralizatorXlsx.js'
 import { citesteArhivaNdt, executaExportIzo, descarcaExportIstoric, stergeExportIstoric, esteLivrareSeparata } from './izoExportIzoBd.js'
 import { evalueazaExportIzo, grupeazaLipsuri, cereMetode, stareButonExport, coloaneAfisate, METODA_CAMP, diferenteFotografie, numeExportIzo, codDocumentAfisat, MOTIV_DEBLOCARE_MIN } from './lib/izoExportIzo.js'
 import { normalizeazaRandBuletin, stareMetoda } from './lib/izoNdt.js'
+import IzoExportInventarModal from './IzoExportInventarModal.jsx'   // PR5 „Export INVENTAR după lansare” (BULETINE_NDT_SPEC §16, R6–R8)
+import { pachetPermiteInventar } from './lib/izoExportInventar.js'
 import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
@@ -639,6 +641,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   const [showExport, setShowExport] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportHistory, setExportHistory] = useState([]) // documente generate anterior
+  const [showInventar, setShowInventar] = useState(false) // PR5: fereastra „Export INVENTAR după lansare”
   // Sub-faza Y: Upload PDF aprobat Transgaz
   const [showAprobat, setShowAprobat] = useState(false)
   const [uploadingAprobat, setUploadingAprobat] = useState(false)
@@ -1673,6 +1676,21 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
           {exporting ? '⏳ Generez...' : '📤 Export IZO înainte de lansare'}
         </button>
         <button
+          onClick={() => setShowInventar(true)}
+          disabled={!pachetPermiteInventar(pachet) || !tevi.length}
+          style={{
+            ...S.btnS, padding:'6px 12px',
+            borderColor: pachetPermiteInventar(pachet) && tevi.length ? G.blue : G.border,
+            color: pachetPermiteInventar(pachet) && tevi.length ? G.blue : G.muted,
+            background: pachetPermiteInventar(pachet) && tevi.length ? G.blue+'14' : 'transparent',
+            opacity: pachetPermiteInventar(pachet) && tevi.length ? 1 : 0.5,
+            cursor: pachetPermiteInventar(pachet) && tevi.length ? 'pointer' : 'not-allowed',
+          }}
+          title={pachetPermiteInventar(pachet) ? 'Inventarul sudurilor pachetului: coordonate, clasa de locație, elementele amonte / aval' : 'Doar pentru pachetele aprobate / lansate'}
+        >
+          📋 Export INVENTAR după lansare
+        </button>
+        <button
           onClick={() => setShowAprobat(true)}
           style={{
             ...S.btnS, padding:'6px 12px',
@@ -1823,6 +1841,21 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
           onDeleteHistory={deleteHistory}
           onSalt={saltLaRand}
           onDeschideBuletine={onDeschideBuletine}
+        />
+      )}
+
+      {/* MODAL: Export INVENTAR după lansare (PR5): fereastra își citește singură fotografia tronsonului */}
+      {showInventar && pachetPermiteInventar(pachet) && (
+        <IzoExportInventarModal
+          key={pachet.id}
+          pachet={pachet}
+          tronson={tronson}
+          onClose={() => setShowInventar(false)}
+          onSuccess={onSuccess}
+          onError={onError}
+          onWarn={onWarn}
+          onSalt={poz => { setShowInventar(false); saltLaRand(poz) }}
+          onSurseSchimbate={id => { if (pachetIdRef.current === id) { refetchPachet(); refetchTevi() } }}
         />
       )}
 
