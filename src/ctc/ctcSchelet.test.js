@@ -1,0 +1,275 @@
+// Testele logicii pure a ecranului „🧱 Schelet carte” (CTC S0a). Valorile așteptate sunt scrise de mână din contract
+// (docs/ctc/S0_SCHELET_CARTE.md §1.2–1.4), nu din codul testat (L25). Listele „din BD” sunt copia exactă a fn_ctc_config_optiuni din
+// migrarea 20270122a (verificată textual mai jos, ca să nu divergă tăcut).
+import { describe, it, expect } from 'vitest'
+import { readFileSync, existsSync } from 'node:fs'
+import {
+  clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
+  grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
+  ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
+} from './ctcSchelet.js'
+
+// lista tipurilor de cerință PCCVI vine din RPC fn_ctc_pccvi_tipuri (13 valori, inclusiv 'alta'); copia de aici e verificată textual cu migrarea
+const TIPURI_PCCVI = ['faza_determinanta', 'proba_presiune', 'control_ndt', 'examinare_vizuala', 'verificare_izolatie', 'lucrare_ascunsa', 'receptie_material',
+  'trasare', 'calificare_personal', 'procedura_sudare', 'etalonare_aparat', 'documentatie_as_built', 'alta']
+
+const OPT = {
+  setari: {
+    plansa_pvla: ['plansa_unitatii', 'plansele_traseului_dupa_km', 'necunoscut'],
+    forma_tabel_sudura: ['grupat_pe_echipe', 'un_rand_pe_sudura', 'necunoscut'],
+    locul_probelor: ['grupate', 'intercalate', 'necunoscut'],
+    cuplari_dupa_proba_finala: ['da', 'nu', 'necunoscut'],
+    inchidere_dupa_proba_finala: ['da', 'nu', 'necunoscut'],
+    locul_etalonarilor: ['langa_proba', 'o_data_partea_I', 'necunoscut'],
+    isc_pe_fd: ['dupa_program_avizat', 'fara_participare', 'necunoscut'],
+    informare_autoritati: ['ceruta', 'neceruta', 'necunoscut'],
+    pachet_proba: ['cerut', 'necerut', 'necunoscut'],
+    pachet_lansare: ['cerut', 'necerut', 'necunoscut'],
+  },
+  numerotare: {
+    tipuri: ['pvrc', 'pvla', 'pv_proba', 'fd_proba', 'pvv', 'tabel_sudura', 'buletin_vt', 'decizie'],
+    politici: ['serie_pe_tip_proiect', 'serie_comuna_proiect_volum', 'numerotare_proprie', 'registrul_constructorului', 'fara_numar', 'dezactivat', 'necunoscut'],
+  },
+  volume: ['conducta', 'constructii', 'fibra_optica', 'electrice'],
+  unitati: { tipuri: ['tronson', 'etapa_montaj', 'subtraversare', 'robinet', 'statie_dn', 'obiect', 'portiune_probata'], localizari: ['interval_km', 'fara_km', 'segmente_km'], pozitii: ['normala', 'bloc_final_cuplare'] },
+  pccvi_stari: ['extras', 'confirmat', 'respins'],
+}
+
+// migrarea e în PR-BD (ctc/s0-schelet-bd); pe un checkout fără ea (PR-ecran singur) paritatea e SĂRITĂ VIZIBIL, nu trecută
+const F_MIG = new URL('../../supabase/migrations/20270122a_ctc_carte_schelet.sql', import.meta.url)
+const MOTIV_SARIT = 'SĂRIT: migrarea 20270122a nu e în checkout (e în PR-BD); paritatea listelor se verifică după merge-ul lui'
+if (!existsSync(F_MIG)) console.warn(`[ctcSchelet.test] ${MOTIV_SARIT}`)
+const cuMigrare = existsSync(F_MIG) ? describe : describe.skip
+cuMigrare(existsSync(F_MIG) ? 'listele din test = fn_ctc_config_optiuni din migrarea 20270122a (paritate textuală)' : `paritate textuală — ${MOTIV_SARIT}`, () => {
+  it('setările, numerotarea, volumele, unitățile, stările PCCVI', () => {
+    // citirea stă în test (describe.skip tot colectează corpul blocului)
+    const mig = readFileSync(F_MIG, 'utf8')
+    const corp = mig.slice(mig.indexOf('CREATE FUNCTION public.fn_ctc_config_optiuni()'), mig.indexOf('REVOKE ALL ON FUNCTION public.fn_ctc_config_optiuni()'))
+    const lista = (nume) => { const m = corp.match(new RegExp(`'${nume}',\\s*jsonb_build_array\\(([^)]*)\\)`)); return m ? [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]) : null }
+    for (const [k, v] of Object.entries(OPT.setari)) expect(lista(k), k).toEqual(v)
+    expect(lista('tipuri')).toEqual(OPT.numerotare.tipuri)
+    expect(lista('politici')).toEqual(OPT.numerotare.politici)
+    expect(lista('volume')).toEqual(OPT.volume)
+    expect(lista('localizari')).toEqual(OPT.unitati.localizari)
+    expect(lista('pozitii')).toEqual(OPT.unitati.pozitii)
+    expect(lista('pccvi_stari')).toEqual(OPT.pccvi_stari)
+    // 'tipuri' apare de două ori în corp (numerotare și unități): a doua listă
+    const toate = [...corp.matchAll(/'tipuri',\s*jsonb_build_array\(([^)]*)\)/g)].map(m => [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]))
+    expect(toate[1]).toEqual(OPT.unitati.tipuri)
+    // etichetele acoperă toate setările și tipurile de document (altfel ecranul arată codul brut)
+    expect(Object.keys(ETICHETE_SETARI).sort()).toEqual(Object.keys(OPT.setari).sort())
+    expect(Object.keys(ETICHETE_TIPURI_DOC).sort()).toEqual([...OPT.numerotare.tipuri].sort())
+    // tipurile de cerință PCCVI (fn_ctc_pccvi_tipuri, 13 valori cu 'alta') = copia din test; stările finale (lista albă) = pccvi_stari fără 'extras'
+    const corpTipuri = mig.slice(mig.indexOf('CREATE FUNCTION public.fn_ctc_pccvi_tipuri()'), mig.indexOf('REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_tipuri()'))
+    expect([...corpTipuri.slice(corpTipuri.indexOf('ARRAY['), corpTipuri.indexOf(']::text[]')).matchAll(/'([^']+)'/g)].map(x => x[1])).toEqual(TIPURI_PCCVI)
+    expect(TIPURI_PCCVI).toHaveLength(13)
+    expect(STARI_PCCVI_FINALE).toEqual(OPT.pccvi_stari.filter(s => s !== 'extras'))
+  })
+})
+
+// Tabelul COMUN de cazuri (L19): aceleași așteptări, scrise de mână din contract, le rulează PR-BD în PGlite pe fn_ctc_config_setari_valide /
+// fn_ctc_segmente_valide și acest test pe valideazaSetari / segmenteValide. Fără PR-BD în checkout tabelul lipsește → SĂRIT VIZIBIL (nu trecut).
+const F_CAZURI = new URL('../../supabase/tests/20270122a_ctc_carte_schelet_cazuri.json', import.meta.url)
+const MOTIV_CAZURI = 'SĂRIT: tabelul comun de cazuri 20270122a_ctc_carte_schelet_cazuri.json nu e în checkout (e în PR-BD); paritatea regulilor se verifică după merge-ul lui'
+if (!existsSync(F_CAZURI)) console.warn(`[ctcSchelet.test] ${MOTIV_CAZURI}`)
+const cuCazuri = existsSync(F_CAZURI) ? describe : describe.skip
+cuCazuri(existsSync(F_CAZURI) ? 'paritatea regulilor cu BD pe tabelul comun de cazuri (setări + segmente)' : `paritatea regulilor — ${MOTIV_CAZURI}`, () => {
+  it('fiecare caz dă în JS exact așteptarea scrisă de mână (aceeași pe care o verifică PGlite în SQL)', () => {
+    const T = JSON.parse(readFileSync(F_CAZURI, 'utf8'))
+    expect(T.setari.length).toBeGreaterThanOrEqual(20); expect(T.segmente.length).toBeGreaterThanOrEqual(20)
+    const abateri = []
+    for (const c of T.setari) {
+      const s = JSON.parse(JSON.stringify(T._baza))
+      for (const [k, v] of Object.entries(c.schimba || {})) s[k] = v
+      for (const k of c.sterge || []) delete s[k]
+      const valid = valideazaSetari(s, OPT).length === 0
+      if (valid !== c.valid) abateri.push(`setări „${c.nume}”: JS ${valid}, așteptat ${c.valid}`)
+    }
+    for (const c of T.segmente) {
+      const valid = segmenteValide(c.segmente)
+      if (valid !== c.valid) abateri.push(`segmente „${c.nume}”: JS ${valid}, așteptat ${c.valid}`)
+    }
+    expect(abateri).toEqual([])
+    // tabelul chiar deosebește: are și cazuri valide, și invalide, pe ambele părți
+    expect(T.setari.some(c => c.valid) && T.setari.some(c => !c.valid)).toBe(true)
+    expect(T.segmente.some(c => c.valid) && T.segmente.some(c => !c.valid)).toBe(true)
+  })
+})
+
+describe('erori', () => {
+  it('rezultatul unei scrieri (L05): doar 4xx = refuz sigur; 23505 / 23514 recitesc starea; rețea / 5xx / fără status = necunoscut + recitire', () => {
+    expect(clasificaRefuz({ code: '42501', status: 403 })).toEqual({ tip: 'refuz', reconciliaza: false, mesaj: 'Nu ai dreptul de scriere în modulul CTC (sau cartea nu există).' })
+    expect(clasificaRefuz({ code: '22023', status: 400, message: 'ctc: motivul e obligatoriu' })).toMatchObject({ tip: 'refuz', reconciliaza: false, mesaj: 'ctc: motivul e obligatoriu' })
+    expect(clasificaRefuz({ code: '23505', status: 409, message: 'ctc: configurația e identică cu versiunea activă 2' })).toMatchObject({ tip: 'conflict', reconciliaza: true })
+    expect(clasificaRefuz({ code: '23505', status: 409, message: 'ctc: configurația e identică cu versiunea activă 2' }).mesaj).toMatch(/identică.*se recitește.*rămâne în formular/)
+    expect(clasificaRefuz({ code: '23514', status: 400, message: 'ctc: volumul are unități active' })).toMatchObject({ tip: 'conflict', reconciliaza: true })
+    expect(clasificaRefuz({ code: 'FetchError', status: 0, message: 'TypeError: Failed to fetch' })).toMatchObject({ tip: 'necunoscut', reconciliaza: true })
+    expect(clasificaRefuz({ code: '42501', status: 503 })).toMatchObject({ tip: 'necunoscut', reconciliaza: true })   // 5xx cu cod = tot necunoscut
+    expect(clasificaRefuz({ code: '42501', status: 408 })).toMatchObject({ tip: 'necunoscut' })
+    expect(clasificaRefuz({ code: '42501' })).toMatchObject({ tip: 'necunoscut' })                                 // fără status = nu e refuz sigur
+    expect(clasificaRefuz(new Error('rețea'))).toMatchObject({ tip: 'necunoscut', reconciliaza: true })
+    expect(clasificaRefuz(new Error('rețea')).mesaj).toMatch(/necunoscut.*\(rețea\)/)
+  })
+  it('clasificarea la citire: neactivat / fără drept / eroare', () => {
+    expect(clasificaEroare({ code: '42P01' }).tip).toBe('neactivat')
+    expect(clasificaEroare({ code: 'PGRST202' }).tip).toBe('neactivat')
+    expect(clasificaEroare({ code: '42501' }).tip).toBe('fara_drept')
+    expect(clasificaEroare({ code: 'XX000', message: 'boom' })).toEqual({ tip: 'eroare', mesaj: 'Scheletul cărții nu a putut fi încărcat: boom' })
+    expect(clasificaEroare(null).tip).toBe('eroare')
+  })
+  it('refuzurile la scriere', () => {
+    expect(mesajRefuz({ code: '42501' })).toMatch(/dreptul de scriere/)
+    expect(mesajRefuz({ code: '23505', message: 'ctc: configurația e identică cu versiunea activă 2' })).toMatch(/identică/)
+    expect(mesajRefuz({ code: '23505', message: 'duplicate key' })).toBe('duplicate key')
+    expect(mesajRefuz({ code: '23514', message: 'ctc: volumul nu e în configurația activă a cărții' })).toMatch(/volumul/)
+  })
+})
+
+describe('configurația', () => {
+  it('opțiunile valide / invalide', () => {
+    expect(optiuniValide(OPT)).toBe(true)
+    expect(optiuniValide({ ...OPT, volume: ['constructii'] })).toBe(false)
+    expect(optiuniValide({ ...OPT, setari: {} })).toBe(false)
+    expect(optiuniValide(null)).toBe(false)
+  })
+  it('implicitul Transgaz (S0-1 / S0-2): serie comună pe proiect × volum pentru PVRC / PVLA / PV probă; FD = registrul constructorului; PVV fără număr; tabel / VT proprii; decizie dezactivat', () => {
+    const c = configImplicita(OPT)
+    expect(c.numerotare).toEqual({ pvrc: 'serie_comuna_proiect_volum', pvla: 'serie_comuna_proiect_volum', pv_proba: 'serie_comuna_proiect_volum', fd_proba: 'registrul_constructorului',
+      pvv: 'fara_numar', tabel_sudura: 'numerotare_proprie', buletin_vt: 'numerotare_proprie', decizie: 'dezactivat' })
+    expect(c.volume).toEqual(['conducta'])
+    expect(c.locul_probelor).toBe('intercalate')
+    expect(c.informare_autoritati).toBe('necunoscut')
+    expect(valideazaSetari(c, OPT)).toEqual([])
+    expect(numarNecunoscute(c)).toBe(3)
+  })
+  it('implicitul cu o listă care nu mai are valoarea → necunoscut, nu o valoare inventată', () => {
+    const o = { ...OPT, setari: { ...OPT.setari, locul_probelor: ['grupate', 'necunoscut'] } }
+    expect(configImplicita(o).locul_probelor).toBe('necunoscut')
+    expect(configImplicita(null)).toBeNull()
+  })
+  it('alt profil decât Transgaz: totul necunoscut', () => {
+    const c = configImplicita(OPT, 'romgaz')
+    expect(numarNecunoscute(c)).toBe(18)
+  })
+  it('validarea de confort prinde valorile din afara listei, cheile lipsă / în plus, numerotarea incompletă, volumele fără Conductă', () => {
+    const c = configImplicita(OPT)
+    expect(valideazaSetari({ ...c, locul_probelor: 'oriunde' }, OPT)).toEqual(['Locul probelor în carte: valoare lipsă sau în afara listei'])
+    const faraCheie = { ...c }; delete faraCheie.isc_pe_fd
+    expect(valideazaSetari(faraCheie, OPT)).toEqual(['Participarea ISC la fazele determinante: valoare lipsă sau în afara listei'])
+    expect(valideazaSetari({ ...c, culoare: 'rosu' }, OPT)).toEqual(['setare necunoscută „culoare”'])
+    expect(valideazaSetari({ ...c, numerotare: { ...c.numerotare, pvv: undefined } }, OPT)).toEqual(['numerotare PVV: politică lipsă sau în afara listei'])
+    expect(valideazaSetari({ ...c, numerotare: { ...c.numerotare, nota: 'x' } }, OPT)).toEqual(['numerotare: tip de document necunoscut „nota”'])
+    expect(valideazaSetari({ ...c, volume: ['constructii'] }, OPT)).toEqual(['volumul Conductă e obligatoriu'])
+    expect(valideazaSetari({ ...c, volume: ['conducta', 'conducta'] }, OPT)).toEqual(['volumele au dubluri'])
+    expect(valideazaSetari(c, null)).toEqual(['listele de valori nu sunt disponibile'])
+  })
+  it('configurația identică cu rândul activ (aceeași regulă ca RPC-ul: profil, setări, numerotare, volume în ordine)', () => {
+    const c = configImplicita(OPT)
+    const rand = { ...c, profil_versiune_id: 7, numerotare: { ...c.numerotare }, volume: ['conducta'] }
+    expect(configIdentica(c, 7, rand)).toBe(true)
+    expect(configIdentica(c, 8, rand)).toBe(false)
+    expect(configIdentica({ ...c, locul_probelor: 'grupate' }, 7, rand)).toBe(false)
+    expect(configIdentica({ ...c, numerotare: { ...c.numerotare, pvv: 'necunoscut' } }, 7, rand)).toBe(false)
+    expect(configIdentica({ ...c, volume: ['conducta', 'constructii'] }, 7, rand)).toBe(false)
+    expect(configIdentica(c, 7, null)).toBe(false)
+    expect(configDinRand(rand, OPT)).toEqual(c)
+  })
+})
+
+describe('profilul', () => {
+  const P = [
+    { id: 3, ordine: 420, volum: 'conducta', partea: 'II', tip: 'generat', obligativitate: 'cerut', conditie: null },
+    { id: 1, ordine: 120, volum: 'conducta', partea: 'I', tip: 'atasat', obligativitate: 'cerut', conditie: null },
+    { id: 5, ordine: 800, volum: 'constructii', partea: 'II', tip: 'generat', obligativitate: 'conditionat', conditie: 'volum_contractat' },
+    { id: 2, ordine: 190, volum: 'conducta', partea: 'I', tip: 'atasat', obligativitate: 'conditionat', conditie: 'ordin_sistare_emis' },
+    { id: 4, ordine: 630, volum: 'conducta', partea: 'III', tip: 'generat', obligativitate: 'de_confirmat', conditie: null },
+    { id: 6, ordine: 900, volum: 'fibra_optica', partea: 'II', tip: 'comun', obligativitate: 'optional', conditie: null },
+  ]
+  it('grupare pe volum → parte, în ordinea profilului', () => {
+    const g = grupeazaPozitii(P)
+    expect(g.map(x => `${x.volum}/${x.partea}`)).toEqual(['conducta/I', 'conducta/II', 'conducta/III', 'constructii/II', 'fibra_optica/II'])
+    expect(g[0].pozitii.map(p => p.id)).toEqual([1, 2])
+  })
+  it('rezumatul și descrierea obligativității', () => {
+    expect(rezumatPozitii(P)).toEqual({ total: 6, generate: 3, atasate: 2, comune: 1, conditionate: 2, deConfirmat: 1 })
+    expect(descriereObligativitate(P[2])).toBe('condiționat: volum_contractat')
+    expect(descriereObligativitate(P[4])).toBe('de confirmat (necunoscut)')
+    expect(descriereObligativitate(null)).toBe('—')
+    expect(eticheta('bloc_final_cuplare')).toMatch(/blocul final/)
+    expect(eticheta('ceva_nou')).toBe('ceva_nou')
+  })
+})
+
+describe('unitățile', () => {
+  it('km: text și parsare fără ghicit', () => {
+    expect(kmText(12500)).toBe('12+500'); expect(kmText(0)).toBe('0+000'); expect(kmText(null)).toBe('—'); expect(kmText(-1)).toBe('—')
+    expect(parseKm('12+500')).toBe(12500); expect(parseKm('12500')).toBe(12500); expect(parseKm(' 0+000 ')).toBe(0)
+    expect(parseKm('12,5')).toBeNull(); expect(parseKm('12+50')).toBeNull(); expect(parseKm('')).toBeNull(); expect(parseKm(null)).toBeNull()
+  })
+  it('segmentele: ordonate, fără suprapuneri', () => {
+    expect(parseSegmente('0+000-0+500; 500-900')).toEqual({ segmente: [{ de_la_m: 0, pana_la_m: 500 }, { de_la_m: 500, pana_la_m: 900 }] })
+    expect(parseSegmente('0-500; 400-900').eroare).toMatch(/suprapune/)
+    expect(parseSegmente('500-500').eroare).toMatch(/≥/)
+    expect(parseSegmente('abc').eroare).toMatch(/neînțeles/)
+    expect(parseSegmente('').eroare).toMatch(/cel puțin un segment/)
+    // regula BD (fn_ctc_segmente_valide), scrisă de mână: chei exacte, întregi 1–9 cifre, de_la < pana_la, în ordine, fără suprapuneri, ≤ 200
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 500 }, { de_la_m: 500, pana_la_m: 900 }])).toBe(true)
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 999999999 }])).toBe(true)
+    expect(segmenteValide([])).toBe(false); expect(segmenteValide(null)).toBe(false); expect(segmenteValide({ de_la_m: 0, pana_la_m: 5 })).toBe(false)
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 500 }, { de_la_m: 400, pana_la_m: 900 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: 5, pana_la_m: 5 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: 0, pana_la_m: 5, x: 1 }])).toBe(false); expect(segmenteValide([{ de_la_m: 0 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: '0', pana_la_m: '5' }])).toBe(false); expect(segmenteValide([{ de_la_m: -5, pana_la_m: 5 }])).toBe(false)
+    expect(segmenteValide([{ de_la_m: 0.5, pana_la_m: 5 }])).toBe(false); expect(segmenteValide([{ de_la_m: 0, pana_la_m: 1000000000 }])).toBe(false)
+    expect(segmenteValide([5])).toBe(false); expect(segmenteValide([null])).toBe(false); expect(segmenteValide([[0, 5]])).toBe(false)
+    expect(segmenteValide(Array.from({ length: 201 }, (_, i) => ({ de_la_m: i * 10, pana_la_m: i * 10 + 5 })))).toBe(false)
+    expect(segmenteText([{ de_la_m: 0, pana_la_m: 500 }])).toBe('0+000-0+500')
+    expect(localizareText({ localizare: 'interval_km', km_start_m: 0, km_end_m: 12500 })).toBe('0+000 – 12+500')
+    expect(localizareText({ localizare: 'fara_km' })).toBe('fără km')
+  })
+  it('formularul → argumentele RPC-ului (aceleași reguli ca CHECK-urile)', () => {
+    const baza = { carte_id: '5', tip: 'tronson', cod: ' T3 ', denumire: 'Tronsonul 3', volum: 'conducta', localizare: 'interval_km', km_start: '12+500', km_end: '20000', tronson_id: '9', pozitie_in_carte: '' }
+    expect(pregatesteUnitate(baza, { volumeConfig: ['conducta'], optiuni: OPT })).toEqual({ args: { p_carte: 5, p_tip: 'tronson', p_cod: 'T3', p_denumire: 'Tronsonul 3', p_volum: 'conducta',
+      p_localizare: 'interval_km', p_km_start_m: 12500, p_km_end_m: 20000, p_segmente: null, p_tronson_id: 9, p_pozitie_in_carte: 'normala' } })
+    expect(pregatesteUnitate({ ...baza, tip: 'tronson', localizare: 'fara_km' }, { volumeConfig: ['conducta'], optiuni: OPT }).erori).toEqual(['o unitate de tip „tronson” are km (interval sau segmente)'])
+    expect(pregatesteUnitate({ ...baza, volum: 'electrice' }, { volumeConfig: ['conducta'], optiuni: OPT }).erori).toEqual(['volumul trebuie să fie unul din configurația activă a cărții'])
+    expect(pregatesteUnitate({ ...baza, km_start: '30000' }, { volumeConfig: ['conducta'], optiuni: OPT }).erori).toEqual(['km de la > km până la'])
+    expect(pregatesteUnitate({ ...baza, cod: 'T3 (vechi)' }, { volumeConfig: ['conducta'], optiuni: OPT }).erori[0]).toMatch(/codul:/)
+    const seg = pregatesteUnitate({ ...baza, tip: 'obiect', localizare: 'segmente_km', segmente_text: '0-500', tronson_id: '', pozitie_in_carte: 'bloc_final_cuplare' }, { volumeConfig: ['conducta'], optiuni: OPT })
+    expect(seg.args.p_segmente).toEqual([{ de_la_m: 0, pana_la_m: 500 }]); expect(seg.args.p_tronson_id).toBeNull(); expect(seg.args.p_pozitie_in_carte).toBe('bloc_final_cuplare')
+    const rob = pregatesteUnitate({ ...baza, tip: 'robinet', localizare: 'fara_km', tronson_id: '' }, { volumeConfig: ['conducta'], optiuni: OPT })
+    expect(rob.args.p_km_start_m).toBeNull(); expect(rob.args.p_segmente).toBeNull()
+  })
+  it('ordinea: active întâi, apoi ordinea, apoi id', () => {
+    expect(ordoneazaUnitati([{ id: 1, stare: 'retrasa', ordine: 10 }, { id: 2, stare: 'activa', ordine: 30 }, { id: 3, stare: 'activa', ordine: 20 }]).map(u => u.id)).toEqual([3, 2, 1])
+  })
+})
+
+describe('PCCVI', () => {
+  it('formularul → argumentele RPC-ului', () => {
+    expect(pregatestePccvi({ carte_id: 5, identificator: ' 3.1 ', tip_cerinta: 'proba_presiune', descriere: 'Proba de rezistență', faza_determinanta: true, piesa_ceruta: ' PV FD ', stare: 'extras' }, OPT))
+      .toEqual({ args: { p_carte: 5, p_identificator: '3.1', p_tip_cerinta: 'proba_presiune', p_descriere: 'Proba de rezistență', p_faza_determinanta: true, p_piesa_ceruta: 'PV FD', p_stare: 'extras' } })
+    expect(pregatestePccvi({ carte_id: 5, identificator: '', tip_cerinta: '', descriere: '', stare: 'x' }, OPT).erori).toEqual([
+      'identificatorul (nr. crt. din PT) e obligatoriu', 'descrierea e obligatorie', 'tipul cerinței e obligatoriu', 'starea lipsește'])
+    expect(pregatestePccvi({ carte_id: 5, identificator: '3.1', tip_cerinta: 'alta', descriere: 'x', stare: 'confirmat', piesa_ceruta: '' }, OPT).args.p_piesa_ceruta).toBeNull()
+  })
+  it('tipul cerinței vine din lista RPC fn_ctc_pccvi_tipuri: „alta” e legitim (L20), un tip din afara listei e refuzat în client (L19)', () => {
+    const f = { carte_id: 5, identificator: '7', tip_cerinta: 'alta', descriere: 'Cerință care nu intră în celelalte tipuri', stare: 'extras' }
+    expect(pregatestePccvi(f, OPT, TIPURI_PCCVI).args).toMatchObject({ p_tip_cerinta: 'alta', p_stare: 'extras' })
+    expect(pregatestePccvi({ ...f, tip_cerinta: 'inventat' }, OPT, TIPURI_PCCVI).erori).toEqual(['tipul cerinței nu e în lista din baza de date'])
+    expect(pregatestePccvi({ ...f, tip_cerinta: 'inventat' }, OPT).erori).toBeUndefined()   // fără listă: serverul decide (CHECK-ul coloanei)
+  })
+  it('ordinea identificatorilor pe bucăți numerice (3.1 < 3.2 < 3.10 < 10)', () => {
+    expect(ordoneazaPccvi([{ id: 1, identificator: '10' }, { id: 2, identificator: '3.10' }, { id: 3, identificator: '3.2' }, { id: 4, identificator: '3.1' }]).map(r => r.identificator)).toEqual(['3.1', '3.2', '3.10', '10'])
+  })
+  it('confirmarea se poate cere doar cu rânduri, TOATE în stările finale (lista albă confirmat / respins, L18): „extras” sau o stare necunoscută o blochează; starea din view are etichetă', () => {
+    expect(poateConfirmaPccvi([])).toBe(false); expect(poateConfirmaPccvi(null)).toBe(false)
+    expect(poateConfirmaPccvi([{ stare: 'confirmat' }, { stare: 'extras' }])).toBe(false)
+    expect(poateConfirmaPccvi([{ stare: 'confirmat' }, { stare: 'respins' }])).toBe(true)
+    expect(poateConfirmaPccvi([{ stare: 'confirmat' }, { stare: 'verificat' }])).toBe(false)   // stare necunoscută ≠ finală (nu „≠ extras”)
+    expect(poateConfirmaPccvi([{ stare: 'confirmat' }, {}])).toBe(false); expect(poateConfirmaPccvi([{ stare: 'confirmat' }, null])).toBe(false)
+    expect(STARI_PCCVI_FINALE).toEqual(['confirmat', 'respins'])
+    expect(stareaPccvi({ pccvi_stare: 'schimbat' }).culoare).toBe('orange')
+    expect(stareaPccvi({ pccvi_stare: 'altceva' }).text).toMatch(/necunoscută/)
+  })
+})

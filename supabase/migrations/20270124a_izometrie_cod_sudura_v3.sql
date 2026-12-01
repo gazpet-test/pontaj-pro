@@ -5,8 +5,12 @@
 --   Numărul: 20270121a (CTC S2b, #1241), 20270122a (CTC S0a) și 20270123a (CTC S0b, rezervat) sunt luate pe branch-urile origin → 20270124a.
 -- ORDINEA pe producție: DUPĂ 20270117a, 20270120a, 20270121a și 20270122a. Preflight-urile 20270117a și 20270121a cer amprenta normalizatorului
 --   v1 / v2 (32a36281… / 0e6d9be4…) și ar refuza după această migrare (fail-closed, nimic stricat, dar ar trebui re-bazate). 20270122a nu atinge
---   normalizatorul. Aici: normalizatorul trebuie să fie EXACT v2 (20270120a); fn_sud_drept_buletine (20270121a) e singura funcție fn_sud_ acceptată
---   peste cele 26 ale stării 20270116a + 20270120a (prezența ei se anunță; corpul ei nu e citit de această migrare).
+--   normalizatorul. Aici: normalizatorul trebuie să fie EXACT v2 (20270120a; neschimbat de 20270121a / 20270122a).
+--   Starea cerută = producția din 01.12.2026 (20270114a + 20270115b + 20270116a + 20270117a + 20270118a + 20270120a + 20270121a + 20270122a aplicate):
+--   20270121a e OBLIGATORIE (aplicată pe producție): fn_sud_drept_buletine cu amprenta livrată (8c722a84…, aceeași constantă ca preflight-ul
+--   20270122a) și rubrica ctc_responsabili → EXACT 27 de funcții fn_sud_ (26 + ea). 20270122a NU e o dependență: obiectele ei sunt doar ctc_* /
+--   fn_ctc_* / trg_ctc_* / v_ctc_* (nimic sud_ / fn_sud_ / izo_), deci numărătorile de aici (fn\_sud\_%, sud\_%) NU le văd; prezența ei se
+--   anunță, nu se cere (lista ei e exclusă explicit: niciun prefix numărat aici nu începe cu ctc_).
 -- 20270124a_izometrie_cod_sudura_v3 — Izometrie / CTC: normalizatorul codului de sudură v3 (decizia proprietarului 01.12.2026, Lot 1; varianta D a chat-ului,
 --   convenită cu sesiunea CTC S1 / S2). Regulile v1 (20270114a) și v2 (20270120a, remedierea numerotată) rămân neschimbate; v3 adaugă DOAR forme
 --   care azi ies 'nepotrivit' / 'format' (ramura nouă se încearcă numai când formele v1 / v2 nu se potrivesc → orice cod recunoscut azi dă exact
@@ -39,10 +43,11 @@
 --   nicio confirmare nu poate scrie între preflight și re-normalizare. Celelalte tabele se citesc doar.
 -- Revenire: supabase/revenire/20270124a_izometrie_cod_sudura_v3_ROLLBACK.sql (repune corpul v2 VERBATIM; refuză cât timp există chei v3: rânduri 'ok'
 --   cu serie / BIS / NOU, marcaje de eliminare, coordonate sau suduri Izometrie cu astfel de chei).
--- Probe: scripts/pglite/test_izometrie_cod_sudura_v3_local.mjs (pe 20270114a + 20270115b + 20270116a + 20270120a aplicate); paritatea replicilor:
+-- Probe: scripts/pglite/test_izometrie_cod_sudura_v3_local.mjs (pe 20270114a + 20270115b + 20270116a + 20270120a + 20270121a + 20270122a aplicate
+--   ca runnerul); paritatea replicilor:
 --   scripts/pglite/test_ndt_import_cod_local.mjs; importul din dosar sub v3: scripts/pglite/test_izometrie_suduri_dosar_local.mjs (secțiunea 3c).
 DO $pre$
-DECLARE v_plafon text; v_n bigint; v_f bigint; v_s21 boolean;
+DECLARE v_plafon text; v_n bigint; v_f bigint; v_s22 boolean;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270124a_izometrie_cod_sudura_v3:' || txid_current() THEN
@@ -72,21 +77,33 @@ BEGIN
      OR to_regclass('public.sud_coordonate') IS NULL OR to_regclass('public.sud_suduri_eliminate') IS NULL OR to_regprocedure('auth.uid()') IS NULL THEN
     RAISE EXCEPTION '20270124a: dependente lipsa (sud_buletine, sud_buletin_randuri, sud_coordonate, sud_suduri_eliminate, executie_tronsoane, auth.uid)';
   END IF;
-  -- starea 20270114a + 20270115b + 20270116a + 20270120a (+ opțional 20270121a): cele 12 tabele sud_, 26 funcții fn_sud_ (+ fn_sud_drept_buletine din
-  -- 20270121a, singura acceptată în plus), bucket-ul izo-sud-doc; numărul funcțiilor se ține minte pentru postcondiție
-  v_s21 := to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL;
+  -- starea 20270114a + 20270115b + 20270116a + 20270120a + 20270121a: cele 12 tabele sud_ (listă + LIKE), EXACT 27 de funcții fn_sud_ (cele 26 ale
+  -- stării 20270116a + 20270120a + fn_sud_drept_buletine din 20270121a, singura în plus), bucket-ul izo-sud-doc; numărul se ține minte pentru postcondiție.
+  -- Prefixele numărate (sud\_%, fn\_sud\_%) NU prind obiectele 20270122a (ctc_* / fn_ctc_* / trg_ctc_*): ea nu e cerută, doar anunțată.
+  v_s22 := to_regprocedure('public.fn_ctc_drept(boolean)') IS NOT NULL;
   SELECT count(*) INTO v_f FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%';
   IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname IN
         ('sud_metode_proiect', 'sud_buletine', 'sud_buletin_randuri', 'sud_suduri_eliminate', 'sud_export_deblocari', 'sud_exporturi', 'sud_citiri',
          'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor')) <> 12
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
-     OR v_f <> 26 + (CASE WHEN v_s21 THEN 1 ELSE 0 END)
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') > 1
+     OR v_f <> 27
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') <> 1
      OR NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'izo-sud-doc') THEN
-    RAISE EXCEPTION '20270124a: starea 20270114a + 20270115b + 20270116a + 20270120a lipseste sau are obiecte sud_ in plus (12 tabele / 26 functii fn_sud_ + fn_sud_drept_buletine din 20270121a; reaplicare?)';
+    RAISE EXCEPTION '20270124a: starea 20270114a + 20270115b + 20270116a + 20270120a + 20270121a lipseste sau are obiecte sud_ in plus (12 tabele / 27 functii fn_sud_ = 26 + fn_sud_drept_buletine; 20270121a neaplicata? reaplicare?)';
+  END IF;
+  -- 20270121a aplicată EXACT (constanta postcondiției ei, aceeași ca în preflight-ul 20270122a): fn_sud_drept_buletine (corp, sql, STABLE, DEFINER,
+  -- cale, proprietar postgres, EXECUTE doar authenticated) + rubrica ctc_responsabili cu RLS
+  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.ctc_responsabili') AND c.relkind = 'r' AND c.relrowsecurity)
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+                     WHERE p.oid = to_regprocedure('public.fn_sud_drept_buletine(bigint)')
+                       AND md5(replace(p.prosrc, chr(13), '')) = '8c722a84c21eef3321683e8c42df2899' AND l.lanname = 'sql' AND p.provolatile = 's'
+                       AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND pg_get_userbyid(p.proowner) = 'postgres'
+                       AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION '20270124a: 20270121a (fn_sud_drept_buletine + ctc_responsabili) lipseste sau nu are amprenta livrata (8c722a84...); nimic schimbat';
   END IF;
   PERFORM set_config('gazpet.v3_nr_fn_sud', v_f::text, true);
-  RAISE NOTICE '20270124a: % functii fn_sud_; 20270121a (fn_sud_drept_buletine) %', v_f, CASE WHEN v_s21 THEN 'aplicata' ELSE 'NEaplicata' END;
+  RAISE NOTICE '20270124a: % functii fn_sud_ (26 + fn_sud_drept_buletine 20270121a); 20270122a (ctc_*, independenta) %', v_f, CASE WHEN v_s22 THEN 'aplicata' ELSE 'NEaplicata' END;
   -- normalizatorul = EXACT v2 (20270120a; md5 pe prosrc fără CR) cu atributele lui; fn_sud_tronson_nr (20270114a), pe care se sprijină re-normalizarea
   IF EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_sud_cod_normalizeaza(text, integer)', '0e6d9be4ce3ad2a7be23c0860e5d3e3d', 'plpgsql'),

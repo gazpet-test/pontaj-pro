@@ -25,7 +25,8 @@ BEGIN
   SELECT count(*) INTO v_f FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%';
   IF to_regclass('public.sud_buletin_randuri') IS NULL OR to_regclass('public.sud_coordonate') IS NULL OR to_regclass('public.sud_suduri_eliminate') IS NULL
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
-     OR v_f <> 26 + (CASE WHEN to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL THEN 1 ELSE 0 END)
+     -- EXACT 27 de funcții fn_sud_: cele 26 ale stării 20270120a + fn_sud_drept_buletine (20270121a, cerută de migrare; obiectele 20270122a sunt ctc_*, nenumărate)
+     OR v_f <> 27 OR to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NULL
      OR (SELECT count(*) FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.contype = 'c') <> 6
      -- normalizatorul = EXACT corpul v3 al migrării, cu atributele lui (INVOKER, IMMUTABLE, plpgsql, cale, proprietar, EXECUTE doar authenticated)
      OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
@@ -35,7 +36,7 @@ BEGIN
                        AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE'))
      -- fn_sud_tronson_nr (20270114a), cu care se re-normalizează
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_sud_tronson_nr(text)')) IS DISTINCT FROM '98b53b0b9a5285bf189e7f4dec9c0d5e' THEN
-    RAISE EXCEPTION '20270124a revenire: starea nu e cea pusa de migrare (normalizatorul v3 lipseste / s-a schimbat / alte atribute, fn_sud_tronson_nr schimbata, obiecte sud_ in plus sau lipsa fata de 12 tabele / 26 functii (+ fn_sud_drept_buletine), CHECK-uri <> 6); nimic schimbat';
+    RAISE EXCEPTION '20270124a revenire: starea nu e cea pusa de migrare (normalizatorul v3 lipseste / s-a schimbat / alte atribute, fn_sud_tronson_nr schimbata, obiecte sud_ in plus sau lipsa fata de 12 tabele / 27 functii = 26 + fn_sud_drept_buletine, CHECK-uri <> 6); nimic schimbat';
   END IF;
   PERFORM set_config('gazpet.v3_nr_fn_sud', v_f::text, true);
   -- L14 / L06: lock-urile ÎNAINTEA verificării „fără chei v3”, în ordinea din antet; ocupat = refuz (NOWAIT)

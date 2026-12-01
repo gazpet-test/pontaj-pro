@@ -145,7 +145,7 @@ export function mapeazaEroareRpc(error, status = null) {
   }
   if (cod === '23505') return { tip: 'dublura', mesaj: curat(msg) || 'Înregistrarea există deja.' }
   if (cod === '40001') return { tip: 'versiune', mesaj: 'Buletinul s-a schimbat între timp. Se reîncarcă; verifică din nou și confirmă.' }
-  if (cod === '42501') return { tip: 'drept', mesaj: `Nu ai drept pentru această acțiune (doar managerul de proiect sau owner-ul). ${curat(msg)}`.trim() }
+  if (cod === '42501') return { tip: 'drept', mesaj: `Nu ai drept pentru această acțiune. ${curat(msg)}`.trim() }
   if (cod === '55000') return { tip: 'stare', mesaj: `Buletinul nu mai e în starea așteptată: ${curat(msg)}. Se reîncarcă.` }
   if (cod === '22023' && /mai vechi de o ora/.test(msg)) {
     return { tip: 'fisier_expirat', mesaj: 'Fișierul încărcat a depășit ora în care se poate înregistra. Alege din nou fișierul (se încarcă o copie nouă).' }
@@ -157,6 +157,29 @@ export function mapeazaEroareRpc(error, status = null) {
     return { tip: 'necunoscut', mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă operația a trecut: lista se recitește din bază.' }
   }
   return { tip: 'eroare', mesaj: curat(msg) || `Eroare ${cod}` }
+}
+
+// ── drepturile ecranului (R9: aceleași funcții ca serverul, L19) ──────────
+/**
+ * Drepturile pe proiect, dintr-un singur loc: `buletine` = încarcă / importă / confirmă buletine (owner, MP sau un responsabil CTC din rubrica firmei, ctc_responsabili, pe orice proiect la care are citire —
+ * fn_sud_drept_buletine, migrarea 20270121a, decizia S0-4 / 4A) și `scriere` = anulare, metode obligatorii, suduri eliminate (owner / MP —
+ * fn_sud_drept 'scriere'). Cele două RPC-uri se cer împreună.
+ * Până la aplicarea 20270121a RPC-ul nou lipsește pe server (PGRST202 / 42883): dreptul buletinelor cade pe cel de scriere (comportamentul de azi);
+ * după aplicare „buletine” îl cuprinde pe „scriere”, deci rezerva nu se mai atinge. Orice ALTĂ eroare a unui RPC = NECUNOSCUT (L18): nu „n-ai
+ * drept”, ci `eroare` cu mesajul, iar butoanele rămân pe ce s-a putut dovedi.
+ * @param {{rpc: Function}} sb clientul Supabase
+ * @returns {Promise<{buletine:boolean, scriere:boolean, eroare:string|null}>}
+ */
+export async function citesteDrepturi(sb, proiectId) {
+  const [s, b] = await Promise.all([
+    sb.rpc('fn_sud_drept', { p_proiect: proiectId, p_nivel: 'scriere' }),
+    sb.rpc('fn_sud_drept_buletine', { p_proiect: proiectId }),
+  ])
+  const mesaj = r => mapeazaEroareRpc(r.error, r.status)?.mesaj || String(r.error?.message ?? 'eroare')
+  if (s.error) return { buletine: false, scriere: false, eroare: mesaj(s) }
+  const scriere = s.data === true
+  const lipsaRpc = b.error ? mapeazaEroareRpc(b.error, b.status)?.tip === 'lipsa_rpc' : false
+  return { buletine: scriere || b.data === true, scriere, eroare: b.error && !lipsaRpc ? mesaj(b) : null }
 }
 
 // ── citirea cu AI (funcția edge izo-ndt-citeste) ─────────────────────────
@@ -213,7 +236,10 @@ export function mapeazaRaspunsEdge({ data = null, error = null, status = null, c
   if (error || b) {
     const numeErr = String(error?.name ?? '')
     if (st === 404 || /not.?found/i.test(codB)) return { tip: 'nepublicat', mesaj: 'Funcția de citire cu AI nu e publicată încă. Introdu rândurile manual (sau lipește-le din Excel).' }
-    if (st === 401 || st === 403 || /drept|forbidden|neautoriz/i.test(codB)) return { tip: 'drept', mesaj: 'Citirea cu AI o pornesc doar managerul de proiect sau owner-ul.' }
+    // verificarea dreptului a PICAT pe server (503 drept_indisponibil, înaintea oricărei rezervări / plăți) ≠ „fără drept” (L18; Jakarinos #1244 r1 P1):
+    // explicit, ÎNAINTEA matcher-ului de drept, care altfel ar prinde „drept” din cod
+    if (codB === 'drept_indisponibil') return { tip: 'eroare', mesaj: 'Dreptul nu s-a putut verifica pe server (eroare la citirea dreptului, nu lipsă de drept). Nimic consumat; încearcă din nou sau introdu rândurile manual.' }
+    if (codB === 'fara_drept' || st === 401 || st === 403 || /forbidden|neautoriz/i.test(codB)) return { tip: 'drept', mesaj: 'Citirea cu AI o pornesc doar managerul de proiect, responsabilul CTC sau owner-ul.' }
     if (/ciorna|stare/i.test(codB)) return { tip: 'stare', mesaj: msgB || 'Buletinul nu mai e ciornă.' }
     if (/invalid|json|schema/i.test(codB)) return { tip: 'invalid', mesaj: `Citirea AI nu a trecut validarea${msgB ? `: ${msgB}` : ''}. Încearcă „Citește din nou” sau introdu manual.` }
     if (numeErr === 'FunctionsFetchError' || numeErr === 'FunctionsRelayError' || st === 0 || st >= 500) {

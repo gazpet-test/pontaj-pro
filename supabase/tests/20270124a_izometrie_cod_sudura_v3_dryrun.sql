@@ -1,4 +1,4 @@
--- DRY 20270124a_izometrie_cod_sudura_v3: se ruleaza DUPA aplicarea migrarii (pe 20270114a + 20270115b + 20270116a + 20270120a [+ 20270121a]), intr-o singura
+-- DRY 20270124a_izometrie_cod_sudura_v3: se ruleaza DUPA aplicarea migrarii (pe 20270114a + 20270115b + 20270116a + 20270120a + 20270121a [+ 20270122a]), intr-o singura
 -- tranzactie cu ROLLBACK la final (nimic ramane), pe clona PG17 (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite (scripts/pglite/test_izometrie_cod_sudura_v3_local.mjs).
 -- Fiecare bloc scrie NOTICE 'DRY 20270124a <bloc> ok …'; orice abatere = exceptie. Valorile asteptate vin din decizia proprietarului (01.12.2026: SA / SW / SR = serii
 -- separate pe tronson, BIS / NOU = sudura noua care o inlocuieste pe cea taiata) si din forma cheii aleasa (varianta D: seria in sufix ca „#S?”), scrise de mana
@@ -16,8 +16,8 @@ DO $t$
 BEGIN
   IF to_regclass('public.sud_buletin_randuri') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped)
-     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_sud\_%')
-        <> 26 + (CASE WHEN to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NOT NULL THEN 1 ELSE 0 END)
+     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_sud\_%') <> 27
+     OR to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NULL
      OR public.fn_sud_cod_normalizeaza('T1SA1', 1)->>'cheie' IS DISTINCT FROM 'T1S1#SA' THEN
     RAISE EXCEPTION 't_migrare FAIL: migrarea 20270124a nu e aplicata';
   END IF;

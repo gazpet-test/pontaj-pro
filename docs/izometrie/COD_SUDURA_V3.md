@@ -75,8 +75,14 @@ decizie umană) dacă există deja astfel de chei în `sud_buletin_randuri` (`ok
   `sud_buletin_randuri` pe care v3 le citește altfel; rândurile `ok` nu se ating. Preflight: toate rândurile = v2 (altfel refuz, decizie umană);
   postcondiții: toate = v3, cheile coordonatelor / sudurilor eliminate identice v2 → v3 (amprentă pe id).
 - **Ordinea**: după 20270117a, 20270120a, 20270121a, 20270122a (preflight-urile 0117a / 0121a cer amprenta v1 / v2 și ar refuza după v3).
+- **Starea cerută (01.12.2026, după merge-ul cu main 1634e0a3)** = producția de azi: 20270121a e OBLIGATORIE (`fn_sud_drept_buletine` cu amprenta
+  livrată 8c722a84…, aceeași constantă ca preflight-ul 20270122a, + rubrica `ctc_responsabili` cu RLS) → exact 27 de funcții `fn_sud_`; 20270122a
+  NU e o dependență (obiectele ei sunt doar `ctc_*` / `fn_ctc_*` / `trg_ctc_*` / `v_ctc_*`, nenumărate de prefixele `sud_` / `fn_sud_`), doar se anunță.
+  Revenirea și dry-run-ul cer la fel 27 de funcții cu `fn_sud_drept_buletine`.
 - Revenirea repune v2 verbatim; refuză cât timp există chei v3 (rânduri `ok`, marcaje de eliminare, coordonate, `izo_suduri`).
-- Probe: `scripts/pglite/test_izometrie_cod_sudura_v3_local.mjs`, dry-run-ul de clonă `supabase/tests/20270124a_izometrie_cod_sudura_v3_dryrun.sql`.
+- Probe: `scripts/pglite/test_izometrie_cod_sudura_v3_local.mjs` (baza = 20270114a + 20270115b + 20270116a + 20270120a + 20270121a + 20270122a
+  livrate ca runnerul; scheletul `supabase/tests/20270124a_izometrie_cod_sudura_v3_schelet.sql` + blocul 20260930h luat verbatim din scheletul
+  20270122a), dry-run-ul de clonă `supabase/tests/20270124a_izometrie_cod_sudura_v3_dryrun.sql`.
 
 ## Ce NU face
 - Nu elimină automat sudura tăiată (BIS / NOU): ecranul / importul arată `inlocuieste`, omul marchează eliminarea (`fn_sud_sudura_elimina`).

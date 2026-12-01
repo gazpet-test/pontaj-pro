@@ -1,0 +1,294 @@
+# 20270122a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ctc_carte_configuratii.carte_id	creat
+coloana	coloana public.ctc_carte_configuratii.creat_de	creat
+coloana	coloana public.ctc_carte_configuratii.creat_la	creat
+coloana	coloana public.ctc_carte_configuratii.cuplari_dupa_proba_finala	creat
+coloana	coloana public.ctc_carte_configuratii.forma_tabel_sudura	creat
+coloana	coloana public.ctc_carte_configuratii.id	creat
+coloana	coloana public.ctc_carte_configuratii.inchidere_dupa_proba_finala	creat
+coloana	coloana public.ctc_carte_configuratii.informare_autoritati	creat
+coloana	coloana public.ctc_carte_configuratii.inlocuita_la	creat
+coloana	coloana public.ctc_carte_configuratii.isc_pe_fd	creat
+coloana	coloana public.ctc_carte_configuratii.locul_etalonarilor	creat
+coloana	coloana public.ctc_carte_configuratii.locul_probelor	creat
+coloana	coloana public.ctc_carte_configuratii.motiv	creat
+coloana	coloana public.ctc_carte_configuratii.numerotare	creat
+coloana	coloana public.ctc_carte_configuratii.pachet_lansare	creat
+coloana	coloana public.ctc_carte_configuratii.pachet_proba	creat
+coloana	coloana public.ctc_carte_configuratii.plansa_pvla	creat
+coloana	coloana public.ctc_carte_configuratii.profil_versiune_id	creat
+coloana	coloana public.ctc_carte_configuratii.stare	creat
+coloana	coloana public.ctc_carte_configuratii.versiune	creat
+coloana	coloana public.ctc_carte_configuratii.volume	creat
+coloana	coloana public.ctc_carte_unitati.carte_id	creat
+coloana	coloana public.ctc_carte_unitati.cod	creat
+coloana	coloana public.ctc_carte_unitati.creat_de	creat
+coloana	coloana public.ctc_carte_unitati.creat_la	creat
+coloana	coloana public.ctc_carte_unitati.denumire	creat
+coloana	coloana public.ctc_carte_unitati.id	creat
+coloana	coloana public.ctc_carte_unitati.km_end_m	creat
+coloana	coloana public.ctc_carte_unitati.km_start_m	creat
+coloana	coloana public.ctc_carte_unitati.localizare	creat
+coloana	coloana public.ctc_carte_unitati.motiv_retragere	creat
+coloana	coloana public.ctc_carte_unitati.ordine	creat
+coloana	coloana public.ctc_carte_unitati.pozitie_in_carte	creat
+coloana	coloana public.ctc_carte_unitati.retrasa_de	creat
+coloana	coloana public.ctc_carte_unitati.retrasa_la	creat
+coloana	coloana public.ctc_carte_unitati.segmente	creat
+coloana	coloana public.ctc_carte_unitati.stare	creat
+coloana	coloana public.ctc_carte_unitati.tip	creat
+coloana	coloana public.ctc_carte_unitati.tronson_id	creat
+coloana	coloana public.ctc_carte_unitati.volum	creat
+coloana	coloana public.ctc_pccvi_confirmari.amprenta	creat
+coloana	coloana public.ctc_pccvi_confirmari.carte_id	creat
+coloana	coloana public.ctc_pccvi_confirmari.confirmat_de	creat
+coloana	coloana public.ctc_pccvi_confirmari.confirmat_la	creat
+coloana	coloana public.ctc_pccvi_confirmari.nr_randuri	creat
+coloana	coloana public.ctc_pccvi_confirmari.observatii	creat
+coloana	coloana public.ctc_pccvi_randuri.actualizat_de	creat
+coloana	coloana public.ctc_pccvi_randuri.actualizat_la	creat
+coloana	coloana public.ctc_pccvi_randuri.carte_id	creat
+coloana	coloana public.ctc_pccvi_randuri.creat_de	creat
+coloana	coloana public.ctc_pccvi_randuri.creat_la	creat
+coloana	coloana public.ctc_pccvi_randuri.descriere	creat
+coloana	coloana public.ctc_pccvi_randuri.faza_determinanta	creat
+coloana	coloana public.ctc_pccvi_randuri.id	creat
+coloana	coloana public.ctc_pccvi_randuri.identificator	creat
+coloana	coloana public.ctc_pccvi_randuri.piesa_ceruta	creat
+coloana	coloana public.ctc_pccvi_randuri.stare	creat
+coloana	coloana public.ctc_pccvi_randuri.sursa	creat
+coloana	coloana public.ctc_pccvi_randuri.tip_cerinta	creat
+coloana	coloana public.ctc_profil_pozitii.cod	creat
+coloana	coloana public.ctc_profil_pozitii.cod_formular	creat
+coloana	coloana public.ctc_profil_pozitii.conditie	creat
+coloana	coloana public.ctc_profil_pozitii.denumire	creat
+coloana	coloana public.ctc_profil_pozitii.granularitate	creat
+coloana	coloana public.ctc_profil_pozitii.id	creat
+coloana	coloana public.ctc_profil_pozitii.obligativitate	creat
+coloana	coloana public.ctc_profil_pozitii.observatii	creat
+coloana	coloana public.ctc_profil_pozitii.ordine	creat
+coloana	coloana public.ctc_profil_pozitii.ordonare	creat
+coloana	coloana public.ctc_profil_pozitii.partea	creat
+coloana	coloana public.ctc_profil_pozitii.pccvi_tip_cerinta	creat
+coloana	coloana public.ctc_profil_pozitii.profil_versiune_id	creat
+coloana	coloana public.ctc_profil_pozitii.roluri_semnatari	creat
+coloana	coloana public.ctc_profil_pozitii.tip	creat
+coloana	coloana public.ctc_profil_pozitii.volum	creat
+coloana	coloana public.ctc_profil_versiuni.creat_la	creat
+coloana	coloana public.ctc_profil_versiuni.id	creat
+coloana	coloana public.ctc_profil_versiuni.profil_id	creat
+coloana	coloana public.ctc_profil_versiuni.stare	creat
+coloana	coloana public.ctc_profil_versiuni.sursa	creat
+coloana	coloana public.ctc_profil_versiuni.versiune	creat
+coloana	coloana public.ctc_profiluri.activ	creat
+coloana	coloana public.ctc_profiluri.cod	creat
+coloana	coloana public.ctc_profiluri.creat_la	creat
+coloana	coloana public.ctc_profiluri.denumire	creat
+coloana	coloana public.ctc_profiluri.id	creat
+coloana	coloana public.v_ctc_carte_schelet.carte_id	creat
+coloana	coloana public.v_ctc_carte_schelet.configuratie_id	creat
+coloana	coloana public.v_ctc_carte_schelet.configuratie_la	creat
+coloana	coloana public.v_ctc_carte_schelet.configuratie_versiune	creat
+coloana	coloana public.v_ctc_carte_schelet.pccvi_confirmat_la	creat
+coloana	coloana public.v_ctc_carte_schelet.pccvi_extrase	creat
+coloana	coloana public.v_ctc_carte_schelet.pccvi_randuri	creat
+coloana	coloana public.v_ctc_carte_schelet.pccvi_stare	creat
+coloana	coloana public.v_ctc_carte_schelet.profil_cod	creat
+coloana	coloana public.v_ctc_carte_schelet.profil_denumire	creat
+coloana	coloana public.v_ctc_carte_schelet.profil_versiune	creat
+coloana	coloana public.v_ctc_carte_schelet.profil_versiune_id	creat
+coloana	coloana public.v_ctc_carte_schelet.setari_necunoscute	creat
+coloana	coloana public.v_ctc_carte_schelet.unitati_active	creat
+coloana	coloana public.v_ctc_carte_schelet.volume	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_cuplari_dupa_proba_finala_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_forma_tabel_sudura_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_inchidere_dupa_proba_finala_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_informare_autoritati_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_inlocuita_ck	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_isc_pe_fd_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_locul_etalonarilor_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_locul_probelor_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_motiv_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_numerotare_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_pachet_lansare_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_pachet_proba_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_pkey	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_plansa_pvla_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_profil_versiune_id_fkey	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_stare_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_versiune_check	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_versiune_uq	creat
+constrangere	constrangere tabel public.ctc_carte_configuratii.ctc_carte_configuratii_volume_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_cod_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_denumire_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_km_end_m_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_km_start_m_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_localizare_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_localizare_ck	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_motiv_retragere_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_ordine_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_pkey	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_pozitie_in_carte_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_retrasa_ck	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_stare_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_tip_check	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_tip_km_ck	creat
+constrangere	constrangere tabel public.ctc_carte_unitati.ctc_carte_unitati_volum_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_confirmari.ctc_pccvi_confirmari_amprenta_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_confirmari.ctc_pccvi_confirmari_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_confirmari.ctc_pccvi_confirmari_nr_randuri_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_confirmari.ctc_pccvi_confirmari_observatii_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_confirmari.ctc_pccvi_confirmari_pkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_descriere_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_identificator_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_piesa_ceruta_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_pkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_stare_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_sursa_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_tip_cerinta_check	creat
+constrangere	constrangere tabel public.ctc_pccvi_randuri.ctc_pccvi_randuri_uq	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_cod_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_cod_formular_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_cod_uq	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_conditie_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_conditie_ck	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_denumire_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_granularitate_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_obligativitate_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_ordine_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_ordine_uq	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_ordonare_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_partea_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_pccvi_tip_cerinta_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_pkey	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_profil_versiune_id_fkey	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_roluri_semnatari_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_tip_check	creat
+constrangere	constrangere tabel public.ctc_profil_pozitii.ctc_profil_pozitii_volum_check	creat
+constrangere	constrangere tabel public.ctc_profil_versiuni.ctc_profil_versiuni_pkey	creat
+constrangere	constrangere tabel public.ctc_profil_versiuni.ctc_profil_versiuni_profil_id_fkey	creat
+constrangere	constrangere tabel public.ctc_profil_versiuni.ctc_profil_versiuni_stare_check	creat
+constrangere	constrangere tabel public.ctc_profil_versiuni.ctc_profil_versiuni_sursa_check	creat
+constrangere	constrangere tabel public.ctc_profil_versiuni.ctc_profil_versiuni_uq	creat
+constrangere	constrangere tabel public.ctc_profil_versiuni.ctc_profil_versiuni_versiune_check	creat
+constrangere	constrangere tabel public.ctc_profiluri.ctc_profiluri_cod_check	creat
+constrangere	constrangere tabel public.ctc_profiluri.ctc_profiluri_cod_uq	creat
+constrangere	constrangere tabel public.ctc_profiluri.ctc_profiluri_denumire_check	creat
+constrangere	constrangere tabel public.ctc_profiluri.ctc_profiluri_pkey	creat
+functie	functie public.fn_ctc_carte_drept(bigint,boolean)	creat
+functie	functie public.fn_ctc_carti_proiect_inghetat()	creat
+functie	functie public.fn_ctc_config_garda()	creat
+functie	functie public.fn_ctc_config_noua(bigint,bigint,jsonb,text)	creat
+functie	functie public.fn_ctc_config_optiuni()	creat
+functie	functie public.fn_ctc_config_setari_valide(jsonb)	creat
+functie	functie public.fn_ctc_config_valori(text)	creat
+functie	functie public.fn_ctc_confirmare_garda()	creat
+functie	functie public.fn_ctc_drept(boolean)	creat
+functie	functie public.fn_ctc_numerotare_valida(jsonb)	creat
+functie	functie public.fn_ctc_pccvi_amprenta(bigint)	creat
+functie	functie public.fn_ctc_pccvi_confirma(bigint,text)	creat
+functie	functie public.fn_ctc_pccvi_garda()	creat
+functie	functie public.fn_ctc_pccvi_rand_salveaza(bigint,text,text,text,boolean,text,text)	creat
+functie	functie public.fn_ctc_pccvi_tipuri()	creat
+functie	functie public.fn_ctc_refuz_stergere()	creat
+functie	functie public.fn_ctc_segmente_valide(jsonb)	creat
+functie	functie public.fn_ctc_unitate_adauga(bigint,text,text,text,text,text,integer,integer,jsonb,bigint,text)	creat
+functie	functie public.fn_ctc_unitate_garda()	creat
+functie	functie public.fn_ctc_unitate_retrage(bigint,text)	creat
+functie	functie public.fn_ctc_volume_valide(text[])	creat
+politica	politica public.ctc_carte_configuratii.ctc_carte_configuratii_select	creat
+politica	politica public.ctc_carte_unitati.ctc_carte_unitati_select	creat
+politica	politica public.ctc_pccvi_confirmari.ctc_pccvi_confirmari_select	creat
+politica	politica public.ctc_pccvi_randuri.ctc_pccvi_randuri_select	creat
+politica	politica public.ctc_profil_pozitii.ctc_profil_pozitii_select	creat
+politica	politica public.ctc_profil_versiuni.ctc_profil_versiuni_select	creat
+politica	politica public.ctc_profiluri.ctc_profiluri_select	creat
+regula	regula public.v_ctc_carte_schelet."_RETURN"	creat
+relatie	relatie public.ctc_carte_configuratii	creat
+relatie	relatie public.ctc_carte_configuratii_activa_uq	creat
+relatie	relatie public.ctc_carte_configuratii_id_seq	creat
+relatie	relatie public.ctc_carte_configuratii_pkey	creat
+relatie	relatie public.ctc_carte_configuratii_versiune_uq	creat
+relatie	relatie public.ctc_carte_unitati	creat
+relatie	relatie public.ctc_carte_unitati_carte_ix	creat
+relatie	relatie public.ctc_carte_unitati_cod_uq	creat
+relatie	relatie public.ctc_carte_unitati_id_seq	creat
+relatie	relatie public.ctc_carte_unitati_pkey	creat
+relatie	relatie public.ctc_pccvi_confirmari	creat
+relatie	relatie public.ctc_pccvi_confirmari_pkey	creat
+relatie	relatie public.ctc_pccvi_randuri	creat
+relatie	relatie public.ctc_pccvi_randuri_id_seq	creat
+relatie	relatie public.ctc_pccvi_randuri_pkey	creat
+relatie	relatie public.ctc_pccvi_randuri_uq	creat
+relatie	relatie public.ctc_profil_pozitii	creat
+relatie	relatie public.ctc_profil_pozitii_cod_uq	creat
+relatie	relatie public.ctc_profil_pozitii_id_seq	creat
+relatie	relatie public.ctc_profil_pozitii_ordine_uq	creat
+relatie	relatie public.ctc_profil_pozitii_pkey	creat
+relatie	relatie public.ctc_profil_versiuni	creat
+relatie	relatie public.ctc_profil_versiuni_id_seq	creat
+relatie	relatie public.ctc_profil_versiuni_pkey	creat
+relatie	relatie public.ctc_profil_versiuni_uq	creat
+relatie	relatie public.ctc_profiluri	creat
+relatie	relatie public.ctc_profiluri_cod_uq	creat
+relatie	relatie public.ctc_profiluri_id_seq	creat
+relatie	relatie public.ctc_profiluri_pkey	creat
+relatie	relatie public.v_ctc_carte_schelet	creat
+tip	tip public.ctc_carte_configuratii	creat
+tip	tip public.ctc_carte_configuratii[]	creat
+tip	tip public.ctc_carte_unitati	creat
+tip	tip public.ctc_carte_unitati[]	creat
+tip	tip public.ctc_pccvi_confirmari	creat
+tip	tip public.ctc_pccvi_confirmari[]	creat
+tip	tip public.ctc_pccvi_randuri	creat
+tip	tip public.ctc_pccvi_randuri[]	creat
+tip	tip public.ctc_profil_pozitii	creat
+tip	tip public.ctc_profil_pozitii[]	creat
+tip	tip public.ctc_profil_versiuni	creat
+tip	tip public.ctc_profil_versiuni[]	creat
+tip	tip public.ctc_profiluri	creat
+tip	tip public.ctc_profiluri[]	creat
+tip	tip public.v_ctc_carte_schelet	creat
+tip	tip public.v_ctc_carte_schelet[]	creat
+trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_carte_configuratii intern ctc_carte_configuratii_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_carte_configuratii.trg_ctc_config_garda	creat
+trigger	trigger public.ctc_carte_configuratii.trg_ctc_configuratii_fara_stergere	creat
+trigger	trigger public.ctc_carte_configuratii.trg_ctc_configuratii_fara_truncate	creat
+trigger	trigger public.ctc_carte_unitati intern ctc_carte_unitati_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_carte_unitati intern ctc_carte_unitati_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_carte_unitati.trg_ctc_unitate_garda	creat
+trigger	trigger public.ctc_carte_unitati.trg_ctc_unitati_fara_stergere	creat
+trigger	trigger public.ctc_carte_unitati.trg_ctc_unitati_fara_truncate	creat
+trigger	trigger public.ctc_carti intern ctc_carte_configuratii_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_carte_configuratii_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_carte_unitati_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_carte_unitati_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_pccvi_confirmari_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_pccvi_confirmari_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti.trg_ctc_carti_proiect_inghetat	creat
+trigger	trigger public.ctc_pccvi_confirmari intern ctc_pccvi_confirmari_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pccvi_confirmari intern ctc_pccvi_confirmari_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_confirmari.trg_ctc_confirmare_garda	creat
+trigger	trigger public.ctc_pccvi_randuri intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pccvi_randuri intern ctc_pccvi_randuri_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_randuri.trg_ctc_pccvi_fara_stergere	creat
+trigger	trigger public.ctc_pccvi_randuri.trg_ctc_pccvi_fara_truncate	creat
+trigger	trigger public.ctc_pccvi_randuri.trg_ctc_pccvi_garda	creat
+trigger	trigger public.ctc_profil_pozitii intern ctc_profil_pozitii_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_profil_pozitii intern ctc_profil_pozitii_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_carte_configuratii_profil_versiune_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_carte_configuratii_profil_versiune_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_profil_pozitii_profil_versiune_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_profil_pozitii_profil_versiune_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_profil_versiuni_profil_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_profil_versiuni_profil_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_profiluri intern ctc_profil_versiuni_profil_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profiluri intern ctc_profil_versiuni_profil_id_fkey "RI_FKey_noaction_upd"() 17	creat
