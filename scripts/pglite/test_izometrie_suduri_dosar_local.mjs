@@ -825,6 +825,37 @@ console.log('3b. ordinea inversă (20270120a aplicată ÎNAINTE): migrarea se ap
   ok(ab.length === 0, `remedierea numerotată pe baza cu v2 dinainte (${ab.length} abateri${ab.length ? ':\n      ' + ab.join('\n      ') : ''})`)
   await db.close()
 }
+console.log('3c. normalizatorul v3 (20270124a, aplicată DUPĂ 20270117a): seriile SA / SW / SR și BIS / NOU intră ca suduri distincte, fără amestec cu seria S')
+{
+  // ordinea producției: 20270120a (v2) → 20270117a → 20270124a (v3, corpul copiat din migrare + ștampilele recalculate, ca acolo)
+  const MIG24 = citeste('supabase/migrations/20270124a_izometrie_cod_sudura_v3.sql')
+  const capV3 = 'CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza('
+  const NORM_V3 = MIG24.slice(MIG24.indexOf(capV3), MIG24.indexOf('END $f$;', MIG24.indexOf(capV3)) + 'END $f$;'.length)
+  const db = await bazaNoua()
+  await db.exec(`${NORM_V2} ${RESTAMP}`)
+  const a = await livreaza(db, MIG)
+  ok(a.ok, '20270117a se aplică pe v2 (înaintea lui 20270124a)' + (a.ok ? '' : ': ' + a.eroare))
+  await db.exec(`${NORM_V3} ${RESTAMP}`)
+  ok(md5(corp(NORM_V3, capV3)) === md5(corp(MIG24, capV3)) && JSON.stringify((await q(db, 'SELECT public.fn_sud_cod_normalizeaza($1, 1) AS n', ['T1SA1']))[0].n?.cheie) === '"T1S1#SA"'
+    && JSON.stringify((await q(db, 'SELECT public.fn_izo_porti_lipsa() AS p'))[0].p) === '[]', 'normalizatorul v3 instalat (corpul 20270124a), porțile verzi')
+  const PV3 = payload('fv3', 'T1', [rand(1, 'T1S1', null), rand(2, 'T1SA1', null), rand(3, 'T1 SW 1', null), rand(4, 'T1SSR1', null), rand(5, 'T1S191BIS', null), rand(6, 'T1SA2R2', null)])
+  let r = await plan(db, 'MPA', PA, TA1, PV3)
+  const v = r.rows?.[0]?.p
+  ok(v?.aplicabil === true && v.randuri.map(x => `${x.cheie}:${x.nr}:${x.sufix}:${x.remediere}:${x.operatie}`).join(',')
+    === 'T1S1:1::0:adaugata,T1S1#SA:1:#SA:0:adaugata,T1S1#SW:1:#SW:0:adaugata,T1S1#SR:1:#SR:0:adaugata,T1S191BIS:191:BIS:0:adaugata,T1S2#SA:2:#SA:2:adaugata',
+  'planul v3: S1 / SA1 / SW1 / SR1 = patru suduri (nr 1, sufixe distincte), S191BIS distinctă, SA2R2 = remedierea 2 a lui SA2', v && (v.randuri || []).map(x => [x.cheie, x.sufix, x.remediere]))
+  r = await aplicaRpc(db, 'MPA', PA, TA1, 'imp-v3', PV3, 'serii v3')
+  ok(!r.code && r.rows[0].r.numar.adaugate === 6, 'aplicarea v3: 6 suduri adăugate' + (r.code ? ': ' + r.message : ''))
+  r = await q(db, `SELECT string_agg(s.nr || ':' || s.sufix, ',' ORDER BY s.nr, s.sufix) AS l FROM public.izo_suduri s WHERE s.tronson_id = ${TA1} AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'`)
+  ok(r[0]?.l === '1:,1:#SA,1:#SR,1:#SW,2:#SA,191:BIS', 'izo_suduri: (nr, sufix) distincte pe serie, unicitatea (proiect, tronson, nr, sufix) le ține separat: ' + r[0]?.l)
+  // reimportul aceleiași surse = nimic schimbat, nimic „dispărut” (cheia T + tronson + S + nr + sufix refăcută de plan = cheia normalizatorului)
+  r = await plan(db, 'MPA', PA, TA1, PV3)
+  ok(r.rows?.[0]?.p?.numar?.neschimbate === 6 && r.rows[0].p.numar.disparute === 0, 'reimportul: 6 neschimbate, 0 dispărute', r.rows?.[0]?.p?.numar)
+  // S1 dispare din sursă → doar S1 e „dispărută”, nu și SA1 / SW1 / SR1
+  r = await plan(db, 'MPA', PA, TA1, payload('fv3b', 'T1', PV3.randuri.slice(1)))
+  ok((r.rows?.[0]?.p?.disparute || []).map(x => x.cheie).join() === 'T1S1', 'fără S1 în sursă: dispare DOAR T1S1 (nu SA1 / SW1 / SR1)', r.rows?.[0]?.p?.disparute)
+  await db.close()
+}
 
 console.log('4. revenirea: aplicare → revenire → reaplicare; refuzurile revenirii (nimic schimbat)')
 {

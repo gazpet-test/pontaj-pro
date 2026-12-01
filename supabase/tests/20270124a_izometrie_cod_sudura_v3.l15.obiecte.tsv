@@ -1,0 +1,2 @@
+# 20270124a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+functie	functie public.fn_sud_cod_normalizeaza(text,integer)	schimbat

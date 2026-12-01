@@ -8,7 +8,7 @@
 // fn_sud_buletin_confirma și verificările automate de pe ecranul de confirmare (§23).
 // Conținutul buletinului (citit cu AI sau lipit din Excel) e DATE: nimic de aici nu declanșează altă acțiune.
 
-import { normalizeazaRandBuletin, normalizeazaRezultat, normalizeazaMetoda, dataIso, dataRo, starePeSudura, stareMetoda, comparaMetode, etichetaRemediere } from './lib/izoNdt.js'
+import { normalizeazaRandBuletin, normalizeazaRezultat, normalizeazaMetoda, dataIso, dataRo, starePeSudura, stareMetoda, comparaMetode, etichetaRemediere, afisareCodSudura } from './lib/izoNdt.js'
 import { cheieSudura } from './lib/izoSudura.js'
 import { parseNumar } from './izoDocumenteLogica.js'
 
@@ -40,15 +40,14 @@ export function tronsonNrDinCod(cod) {
   return m ? Number(m[1]) : null
 }
 
-/** Cheia ERP a serverului („T12S126”, coloana `cheie` din sud_*) → cheia din izoNdt („12|126|”); altceva → null. */
+/** Cheia ERP a serverului („T12S126”, „T10S1#SA” cu serie — 20270124a; coloana `cheie` din sud_*) → cheia din izoNdt („12|126|”, „10|1|#SA”); altceva → null. */
 export function cheieDinServer(c) {
-  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})([A-Z0-9/]*)$/) : null
+  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S[AWR])?[A-Z0-9/]*)$/) : null
   return m ? cheieSudura({ tronson: Number(m[1]), nr: Number(m[2]), sufix: m[3] }) : null
 }
-/** „12|126|A” → „T12S126A” (forma afișată pe LOT 1 și cheia serverului). */
+/** „12|126|A” → „T12S126A” (forma afișată pe LOT 1); cu serie „10|1|#SA” → „T10 SA1” (afisareCodSudura: doar pentru om, nu cheie). */
 export function codDinCheie(k) {
-  const m = typeof k === 'string' ? k.match(/^(\d{1,3})\|(\d{1,5})\|([A-Z0-9/]*)$/) : null
-  return m ? `T${m[1]}S${m[2]}${m[3]}` : String(k ?? '')
+  return afisareCodSudura(k)
 }
 
 // ── timp (L17: Europe/Bucharest, fără offset fix) ───────────────────────
@@ -617,11 +616,11 @@ export function calculeazaVerificari({ randuri, citire = null, buletin, tronsonC
       return n
     }
     const k = `${n.cheie}|${n.remediere}`
-    if (vazut.has(k)) probleme.push(P('cod_dublat', 'atentie', `Sudura ${n.cod}${n.refacuta ? ` (remedierea ${etichetaRemediere(n.remediere)})` : ''} apare de două ori (și la rândul ${vazut.get(k) + 1}).`, i))
+    if (vazut.has(k)) probleme.push(P('cod_dublat', 'atentie', `Sudura ${afisareCodSudura(n.cod)}${n.refacuta ? ` (remedierea ${etichetaRemediere(n.remediere)})` : ''} apare de două ori (și la rândul ${vazut.get(k) + 1}).`, i))
     else vazut.set(k, i)
-    if (coduriPachete && !coduriPachete.has(n.cheie)) probleme.push(P('cod_lipsa_pachet', 'atentie', `Sudura ${n.cod} nu există în pachetele tronsonului.`, i))
-    if (elim.has(n.cheie)) probleme.push(P('sudura_eliminata', 'info', `Sudura ${n.cod} e marcată eliminată prin tăiere.`, i))
-    if (dataSauNull(r.data_inspectie) === null) probleme.push(P('data_inspectie_lipsa', 'atentie', `Sudura ${n.cod} n-are dată de inspecție validă: rezultatul nu se poate ordona față de alte buletine.`, i))
+    if (coduriPachete && !coduriPachete.has(n.cheie)) probleme.push(P('cod_lipsa_pachet', 'atentie', `Sudura ${afisareCodSudura(n.cod)} nu există în pachetele tronsonului.`, i))
+    if (elim.has(n.cheie)) probleme.push(P('sudura_eliminata', 'info', `Sudura ${afisareCodSudura(n.cod)} e marcată eliminată prin tăiere.`, i))
+    if (dataSauNull(r.data_inspectie) === null) probleme.push(P('data_inspectie_lipsa', 'atentie', `Sudura ${afisareCodSudura(n.cod)} n-are dată de inspecție validă: rezultatul nu se poate ordona față de alte buletine.`, i))
     return n
   })
 
