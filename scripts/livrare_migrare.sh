@@ -46,7 +46,8 @@
 #   bash scripts/livrare_migrare.sh --migrare supabase/migrations/<nume>.sql --sha256 <hex64> \
 #        --versiune <AAAALLZZHHMMSS> --tinta-db <baza> --tinta-sistem <system_identifier> \
 #        --tinta-host <H> --tinta-port <P> [--tinta-proiect <marcaj>] [--user U] [--plafon-tranzactie-ms N]
-#        [--genereaza-in <dir_nou>]
+#        [--genereaza-in <dir_nou>] [--amprenta-globala <md5> --diferente-globale <NUME>.l15.tsv [--plafon-extins
+#        [--zi-cu-acord-owner "<data + cine>" [--zi-relatii schema.a,schema.b] [--zi-tranzactie-veche-s N]]]]
 #   Runda 7: aprobarea țintei = db + system_identifier + ENDPOINTUL DE SCRIERE (host:port) [+ proiect]. Pre-verificarea,
 #   tranzacția principală și reconcilierea cer în plus pg_is_in_recovery() = false (o replică fizică are același
 #   system_identifier) ⇒ altfel 22 / refuz. (Runda 9: servicii libpq refuzate, vezi mai jos.)
@@ -213,6 +214,17 @@
 #     printr-o SINGURĂ funcție din bibliotecă, ag_plafon_garda <plafon> <extins> <conectat>, apelată identic de runner și de generatorul de
 #     manifest în ORICE mod (--iesire și --compara-cu), înaintea oricărei conexiuni. Ținta (clonă sau producție) nu schimbă nimic: plafonul
 #     extins pe o cale conectată = doar în fereastră. Ora se sare DOAR fără conexiune (--genereaza-in aici, --doar-genereaza la generator).
+#   Runda 20 (01.12.2026, decizia proprietarului, varianta C; docs/LIVRARE_L15_V2.md §9 „Ziua, cu acordul owner-ului”): --zi-cu-acord-owner
+#     "<referința acordului: data + cine>" (DOAR cu --plafon-extins; forma referinței: ag_zi_acord_ok). Cu ea, plafonul extins (același 15000,
+#     aceleași gărzi: amprentă globală, manifest, mesaj unic, 0e) e acceptat și în afara ferestrei 21–06: fereastra NU se verifică (nici local, nici
+#     pe server), iar în locul lui 1a_fereastra.sql intră 1b_zi_acord.sql (ag_zi_sql), în ACELAȘI mesaj, după verificarea „un mesaj” și înaintea
+#     lock-ului consultativ / a oricărui lock puternic: refuz (nimic comis) dacă ALTĂ sesiune ține sau așteaptă un lock (orice mod, orice stare) pe
+#     o relație din setul migrării (ZI_SESIUNI_ACTIVE) sau dacă o tranzacție a altui client backend e mai veche de N s (implicit
+#     AG_ZI_TRANZACTIE_VECHE_S = 5; --zi-tranzactie-veche-s 1..30) și ține / așteaptă un lock pe o relație din afara cataloagelor
+#     (ZI_TRANZACTII_VECHI); rolul trebuie să vadă sesiunile altora (ZI_FARA_DREPT_STATS altfel). Setul relațiilor (ag_zi_relatii, fail-closed):
+#     LOCK TABLE din artefact ∪ relațiile din manifest ∪ --zi-relatii "schema.a,schema.b" (opțional); gol = refuz 3. Urma: NOTICE
+#     „ZI_CU_ACORD <referința> | ora serverului | verificare: ok” în jurnalul psql + linia runnerului; istoricul (schema_migrations) nu are coloană
+#     pentru referință, deci ea rămâne în jurnalul livrării. Fără opțiune: NIMIC schimbat (fereastra rămâne; 5000 neschimbat).
 # Orice altă opțiune (-v, -f, -c, --set, -d URI, …) ⇒ refuz înainte de conexiune. Nu se acceptă URI-uri de conexiune.
 # Variabile respinse (pot schimba execuția/ținta pe ascuns): PGPASSWORD, PGOPTIONS, PGDATABASE, PSQLRC, PGHOSTADDR,
 # PGTARGETSESSIONATTRS, PGLOADBALANCEHOSTS, PGSERVICE, PGSERVICEFILE, PGSYSCONFDIR. PGHOST/PGPORT: eliminate explicit (unset)
@@ -228,7 +240,7 @@ umask 077
 refuz() { echo "REFUZ (neaplicat, fără conexiune): $2" >&2; exit "$1"; }
 
 MIG="" SHA="" APROBARE="" VERSIUNE="" TINTA_DB="" TINTA_SIS="" TINTA_PROI="" C_HOST="" C_PORT="" C_USER="" PLAFON_MS="" GENEREAZA=""
-AG_MD5="" AG_MAN="" EXTINS=0
+AG_MD5="" AG_MAN="" EXTINS=0 ZI_ACORD="" ZI_RELATII="" ZI_VECHI=""
 while [ $# -gt 0 ]; do
   # Runda 18: --plafon-extins e singura opțiune fără valoare (o singură dată)
   if [ "$1" = --plafon-extins ]; then [ "$EXTINS" = 0 ] || refuz 2 "opțiunea --plafon-extins se dă o singură dată"; EXTINS=1; shift; continue; fi
@@ -241,8 +253,10 @@ while [ $# -gt 0 ]; do
     --plafon-tranzactie-ms) PLAFON_MS="$2" ;;
     --genereaza-in) GENEREAZA="$2" ;;
     --amprenta-globala) AG_MD5="$2" ;; --diferente-globale) AG_MAN="$2" ;;
+    --zi-cu-acord-owner) [ -z "$ZI_ACORD" ] || refuz 2 "opțiunea --zi-cu-acord-owner se dă o singură dată"; ZI_ACORD="$2" ;;   # runda 20
+    --zi-relatii) ZI_RELATII="$2" ;; --zi-tranzactie-veche-s) ZI_VECHI="$2" ;;
     --service) refuz 2 "--service nu mai e acceptat (Runda 9: suport retras — endpoint explicit --tinta-host/--tinta-port + ~/.pgpass/PGPASSFILE)" ;;
-    *) refuz 2 "opțiune nepermisă: $1 (doar --migrare --sha256|--aprobare --versiune --tinta-db --tinta-sistem --tinta-host --tinta-port [--tinta-proiect --user --plafon-tranzactie-ms --genereaza-in --amprenta-globala --diferente-globale --plafon-extins])" ;;
+    *) refuz 2 "opțiune nepermisă: $1 (doar --migrare --sha256|--aprobare --versiune --tinta-db --tinta-sistem --tinta-host --tinta-port [--tinta-proiect --user --plafon-tranzactie-ms --genereaza-in --amprenta-globala --diferente-globale --plafon-extins --zi-cu-acord-owner --zi-relatii --zi-tranzactie-veche-s])" ;;
   esac
   shift 2
 done
@@ -288,16 +302,21 @@ fi
 # (excepție: --genereaza-in fără opțiunile L15 — generatorul de manifest, scripts/livrare_l15_manifest.sh, care adaugă singur pașii amprentei
 # în modul tipărire și cere runnerului doar fișierele; nicio conexiune)
 [ "$EXTINS" = 0 ] || [ -n "$AG_MD5" ] || [ -n "$GENEREAZA" ] || refuz 2 "--plafon-extins se folosește DOAR la livrările cu amprentă globală (--amprenta-globala + --diferente-globale, L15 v2)"
-if [ -n "$AG_MD5" ] || [ "$EXTINS" = 1 ]; then
+# Runda 20: --zi-relatii / --zi-tranzactie-veche-s au sens DOAR cu --zi-cu-acord-owner (o opțiune fără efect ar ascunde o greșeală); --zi-cu-acord-owner
+# DOAR cu --plafon-extins — impus de garda UNICĂ a bibliotecii (o singură definiție, L19), de aceea biblioteca se încarcă și când e dată doar ea.
+[ -n "$ZI_ACORD" ] || [ -z "$ZI_RELATII$ZI_VECHI" ] || refuz 2 "--zi-relatii / --zi-tranzactie-veche-s se folosesc DOAR împreună cu --zi-cu-acord-owner"
+if [ -n "$AG_MD5" ] || [ "$EXTINS" = 1 ] || [ -n "$ZI_ACORD" ]; then
   LIB_AG="$(dirname "${BASH_SOURCE[0]}")/livrare_amprenta.sh"
   [ -f "$LIB_AG" ] || refuz 3 "biblioteca L15 v2 lipsește: $LIB_AG"
   # shellcheck source=livrare_amprenta.sh
   . "$LIB_AG"
   # Runda 19 (verdictul Jakarinos pe PR #1169, r2): garda UNICĂ din bibliotecă (aceeași în generatorul de manifest, în orice mod):
   # valoarea plafonului + fereastra pe orice cale care se conectează; „neconectat” DOAR cu --genereaza-in (iese cu 40 înaintea oricărui psql).
+  # Runda 20: al patrulea argument = referința acordului owner-ului (goală = fereastra, ca până acum); forma ei e verificată în gardă.
   CONECTAT=1; [ -z "$GENEREAZA" ] || CONECTAT=0
-  AG_PL_MSG="$(ag_plafon_garda "$PLAFON_MS" "$EXTINS" "$CONECTAT" 2>&1)" || refuz 2 "$AG_PL_MSG"
-  [ -z "$AG_PL_MSG" ] || echo "→ $AG_PL_MSG (verificată local; pe server o reverifică 1a_fereastra.sql, în tranzacție)"
+  AG_PL_MSG="$(ag_plafon_garda "$PLAFON_MS" "$EXTINS" "$CONECTAT" "$ZI_ACORD" 2>&1)" || refuz 2 "$AG_PL_MSG"
+  [ -z "$AG_PL_MSG" ] || echo "→ $AG_PL_MSG (verificată local; pe server o reverifică $([ -z "$ZI_ACORD" ] && echo 1a_fereastra.sql || echo 1b_zi_acord.sql), în tranzacție)"
+  ZI_MSG="$(ag_zi_vechi_ok "$ZI_VECHI" 2>&1)" || refuz 2 "$ZI_MSG"
 fi
 if [ -n "$APROBARE" ]; then
   [ -z "$SHA" ] || refuz 2 "--sha256 și --aprobare se exclud"
@@ -405,7 +424,18 @@ if [ -n "$AG_MD5" ]; then
 fi
 # Runda 18: fereastra orară verificată și pe server (primul pas din restul mesajului, înaintea lock-ului consultativ); și la --genereaza-in
 # fără opțiunile L15 (generatorul de manifest o pune în proba pe țintă)
-[ "$EXTINS" = 0 ] || ag_fereastra_sql "$NUME" > "$DIR/1a_fereastra.sql" || refuz 3 "L15 v2: generarea verificării ferestrei a eșuat"
+# Runda 20: cu --zi-cu-acord-owner, în locul ferestrei intră verificarea de ZI (1b_zi_acord.sql) pe setul de relații derivat fail-closed din copia
+# protejată (LOCK TABLE) + copia manifestului (dacă e) + --zi-relatii; setul se tipărește (face parte din jurnalul livrării).
+PAS_1=""
+if [ "$EXTINS" = 1 ] && [ -z "$ZI_ACORD" ]; then
+  PAS_1="$DIR/1a_fereastra.sql"
+  ag_fereastra_sql "$NUME" > "$PAS_1" || refuz 3 "L15 v2: generarea verificării ferestrei a eșuat"
+elif [ -n "$ZI_ACORD" ]; then
+  PAS_1="$DIR/1b_zi_acord.sql"
+  ZI_REL="$(ag_zi_relatii "$COPIE" "${AG_COPIE:--}" "$ZI_RELATII")" || refuz 3 "L15 v2: setul de relații pentru verificarea de zi nu se poate stabili (vezi mai sus)"
+  printf '%s\n' "$ZI_REL" | ag_zi_sql "$NUME" "$ZI_ACORD" "${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S}" > "$PAS_1" || refuz 3 "L15 v2: generarea verificării de zi a eșuat"
+  echo "→ ZI_CU_ACORD ($ZI_ACORD): pe server, înaintea lock-urilor, nicio altă sesiune pe relațiile: $(printf '%s' "$ZI_REL" | tr '\n' ' ')(LOCK TABLE din artefact$([ -n "$AG_MD5" ] && echo ' + manifest')$([ -n "$ZI_RELATII" ] && echo ' + --zi-relatii')); nicio tranzacție străină > ${ZI_VECHI:-$AG_ZI_TRANZACTIE_VECHE_S} s cu lock-uri pe relații ale aplicației"
+fi
 # Runda 11: cu plafon, începutul și sfârșitul tranzacției sunt fișiere ale runnerului (psql fără --single-transaction).
 # SESIUNE_0 = prefixul conexiunilor fără plafon (pre-verificare, reconciliere, gate 0e), doar cu opțiunea.
 SESIUNE_0=""
@@ -419,9 +449,9 @@ if [ -n "$PLAFON_MS" ]; then
   # shellcheck source=livrare_mesaj.sh
   . "$LIB_MESAJ"
   printf 'SET transaction_timeout = %s;\n' "$PLAFON_MS" > "$DIR/00_sesiune.sql"
-  # restul mesajului (după verificarea „un mesaj”): [1a_fereastra, runda 18, doar cu --plafon-extins], 1_pre, COPIA (poziția ei,
-  # pentru verificare), despărțitorul, 3_inreg, timpul, garda finală + COMMIT
-  { [ "$EXTINS" = 0 ] || cat "$DIR/1a_fereastra.sql"; cat "$DIR/1_pre.sql"; } > "$DIR/m_rest.sql"
+  # restul mesajului (după verificarea „un mesaj”): [1a_fereastra, runda 18, doar cu --plafon-extins; SAU 1b_zi_acord, runda 20, cu
+  # --zi-cu-acord-owner], 1_pre, COPIA (poziția ei, pentru verificare), despărțitorul, 3_inreg, timpul, garda finală + COMMIT
+  { [ -z "$PAS_1" ] || cat "$PAS_1"; cat "$DIR/1_pre.sql"; } > "$DIR/m_rest.sql"
   [ -z "$AG_MD5" ] || cat "$DIR/2_ag_inainte.sql" >> "$DIR/m_rest.sql"   # runda 15: înaintea copiei
   POZ_COPIE="$(lm_octeti "$DIR/m_rest.sql")"
   # runda 16: cu amprenta globală garda finală raportează și cât au fost ținute lock-urile puternice ale migrării (LOCK_TINUT)
@@ -470,7 +500,7 @@ P0E
 chmod 400 "$DIR/0_prolog.sql" "$DIR/1_pre.sql" "$DIR/3_inreg.sql" "$DIR/reconc.sql" "$DIR/control_0e.sql"
 [ -z "$PLAFON_MS" ] || chmod 400 "$DIR/00_sesiune.sql" "$DIR/m_rest.sql" "$DIR/m_mesaj.sql" "$DIR/5_mesaj.sql" "$DIR/9_reset.sql"
 [ -z "$AG_MD5" ] || chmod 400 "$DIR/2_ag_inainte.sql" "$DIR/4_ag_dupa.sql"
-[ "$EXTINS" = 0 ] || chmod 400 "$DIR/1a_fereastra.sql"
+[ -z "$PAS_1" ] || chmod 400 "$PAS_1"
 # Runda 14: --genereaza-in = doar fișierele (copia + cele generate), fără nicio conexiune; cod 40.
 if [ -n "$GENEREAZA" ]; then
   mkdir -- "$GENEREAZA" && cp -p -- "$DIR"/*.sql "$GENEREAZA"/ || refuz 3 "--genereaza-in: copierea în $GENEREAZA a eșuat"
@@ -550,7 +580,7 @@ elif [ -z "$PLAFON_MS" ]; then
   RC_PSQL=$?
 else
   # Runda 14: o singură conexiune; SET de sesiune, apoi TOATĂ tranzacția într-un singur mesaj (\gexec), apoi RESET.
-  echo "→ livrare $NUME (versiune $VERSIUNE) pe ținta $TINTA_DB/$TINTA_SIS @ $C_HOST:$C_PORT: psql [SET transaction_timeout = $PLAFON_MS] + UN SINGUR mesaj [BEGIN + prolog + verificare mesaj unic$([ "$EXTINS" = 0 ] || echo ' + fereastra orară (server)') + lock + țintă + istoric + marcaj$([ -z "$AG_MD5" ] || echo ' + AMPRENTA_GLOBALA înainte') + copie + înregistrare$([ -z "$AG_MD5" ] || echo ' + AMPRENTA_GLOBALA după = manifest') + gardă finală + COMMIT] + [RESET]; plafon$([ "$EXTINS" = 0 ] || echo ' EXTINS') ~$PLAFON_MS ms de la BEGIN până la intrarea în COMMIT, 0 drumuri client-server între ele (SET de sesiune înainte de BEGIN; COMMIT-ul propriu-zis neplafonat)"
+  echo "→ livrare $NUME (versiune $VERSIUNE) pe ținta $TINTA_DB/$TINTA_SIS @ $C_HOST:$C_PORT: psql [SET transaction_timeout = $PLAFON_MS] + UN SINGUR mesaj [BEGIN + prolog + verificare mesaj unic$([ -z "$PAS_1" ] || { [ -n "$ZI_ACORD" ] && echo ' + verificarea de ZI cu acordul owner-ului (server: sesiuni / tranzacții vechi)' || echo ' + fereastra orară (server)'; }) + lock + țintă + istoric + marcaj$([ -z "$AG_MD5" ] || echo ' + AMPRENTA_GLOBALA înainte') + copie + înregistrare$([ -z "$AG_MD5" ] || echo ' + AMPRENTA_GLOBALA după = manifest') + gardă finală + COMMIT] + [RESET]; plafon$([ "$EXTINS" = 0 ] || echo ' EXTINS') ~$PLAFON_MS ms de la BEGIN până la intrarea în COMMIT, 0 drumuri client-server între ele (SET de sesiune înainte de BEGIN; COMMIT-ul propriu-zis neplafonat)"
   "$PSQL" -X -q -v ON_ERROR_STOP=1 -f "$DIR/00_sesiune.sql" -f "$DIR/5_mesaj.sql" -f "$DIR/9_reset.sql" "${CONN[@]}"
   RC_PSQL=$?
 fi

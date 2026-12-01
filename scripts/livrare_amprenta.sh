@@ -45,6 +45,27 @@ AG_PLAFON_EXTINS_MS=15000
 AG_FEREASTRA_DE=21:00:00      # fereastra = [DE, PANA) pe ora Europe/Bucharest; trece peste miezul noptii (L17)
 AG_FEREASTRA_PANA=06:00:00
 AG_FEREASTRA_FUS=Europe/Bucharest
+# Runda 20 (decizia proprietarului, 01.12.2026, varianta C; docs/LIVRARE_L15_V2.md §9 „Ziua, cu acordul owner-ului”): plafonul extins e acceptat si
+# in afara ferestrei DOAR cu optiunea explicita --zi-cu-acord-owner "<referinta: data + cine>" (runner + generatorul de manifest), cu ACELASI plafon
+# si ACELEASI garzi; in locul ferestrei, pe server, in acelasi mesaj, inaintea lock-urilor puternice: nicio alta sesiune nu tine / asteapta lock pe
+# relatiile pe care migrarea le blocheaza (LOCK TABLE din artefact + relatiile din manifest + --zi-relatii) si nicio tranzactie a altei sesiuni mai
+# veche de AG_ZI_TRANZACTIE_VECHE_S secunde care tine / asteapta un lock pe o relatie a aplicatiei (ZI_SESIUNI_ACTIVE / ZI_TRANZACTII_VECHI, nimic
+# comis). Fara optiune: NIMIC schimbat (fereastra 21-06 ramane). O SINGURA definitie (L19).
+AG_ZI_TRANZACTIE_VECHE_S=5        # implicit; --zi-tranzactie-veche-s 1..AG_ZI_TRANZACTIE_VECHE_MAX_S
+AG_ZI_TRANZACTIE_VECHE_MAX_S=30
+# ag_zi_acord_ok <referinta> - forma referintei acordului: 8..120 de caractere din lista [A-Za-z0-9 ._,:/()+-], cu o DATA (ZZ.LL.AAAA sau AAAA-LL-ZZ)
+# si cel putin o litera (cine a dat acordul); fara ghilimele / apostrof / backslash / $ (intra intr-un literal SQL si in mesajul unic). 0 / 2.
+ag_zi_acord_ok() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9\ ._,:/()+-]{8,120}$ ]] || { echo "L15 v2: --zi-cu-acord-owner: referinta acordului are 8..120 de caractere din [A-Za-z0-9 ._,:/()+-] (fara ghilimele, apostrof, backslash, \$): '${1:-}'" >&2; return 2; }
+  [[ "$1" =~ [0-9]{2}\.[0-9]{2}\.[0-9]{4} ]] || [[ "$1" =~ [0-9]{4}-[0-9]{2}-[0-9]{2} ]] \
+    || { echo "L15 v2: --zi-cu-acord-owner: referinta acordului trebuie sa contina data acordului (ZZ.LL.AAAA sau AAAA-LL-ZZ): '$1'" >&2; return 2; }   # M_ZI_DATA
+  [[ "$1" =~ [A-Za-z] ]] || { echo "L15 v2: --zi-cu-acord-owner: referinta acordului trebuie sa spuna si CINE l-a dat (cel putin o litera): '$1'" >&2; return 2; }
+}
+# ag_zi_vechi_ok <secunde|""> - pragul tranzactiilor vechi: "" (implicitul) sau un intreg 1..AG_ZI_TRANZACTIE_VECHE_MAX_S. 0 / 2.
+ag_zi_vechi_ok() {
+  [ -z "${1:-}" ] || { [[ "$1" =~ ^[1-9][0-9]?$ ]] && [ "$1" -le "$AG_ZI_TRANZACTIE_VECHE_MAX_S" ]; } \
+    || { echo "L15 v2: --zi-tranzactie-veche-s: intreg 1..$AG_ZI_TRANZACTIE_VECHE_MAX_S secunde (implicit $AG_ZI_TRANZACTIE_VECHE_S): '${1:-}'" >&2; return 2; }   # M_ZI_VECHI
+}
 # ag_plafon_ok <plafon_ms|""> [extins] - cu amprenta globala, plafonul (daca e dat) trebuie sa fie EXACT AG_PLAFON_MS; cu „extins” (optiunea
 # --plafon-extins) trebuie sa fie EXACT AG_PLAFON_EXTINS_MS (optiunea nu e un „oricat”, iar fara ea valoarea extinsa e refuzata).
 ag_plafon_ok() {
@@ -94,12 +115,137 @@ ag_fereastra_ok() {
 # Valoarea = ag_plafon_ok; cu plafonul extins pe o cale care se CONECTEAZA, si fereastra orara (ag_fereastra_ok), oricare ar fi tinta: clona
 # nu se deosebeste local de productie (identificatorul e dat de operator), deci nicio tinta nu primeste plafonul extins in afara ferestrei.
 # Ora se sare DOAR pe caile fara conexiune (runnerul --genereaza-in, generatorul --doar-genereaza). Argumente in afara listei = refuz (fail-closed).
-# Iesire: 0 (pe stdout mesajul ferestrei, doar daca s-a verificat) / 2 (motivul pe stderr).
+# Runda 20: al patrulea argument, <zi_acord: ""|referinta> (optiunea --zi-cu-acord-owner). Nevid DOAR cu extins = 1 (altfel refuz: o optiune
+# fara efect ar ascunde o greseala); forma referintei = ag_zi_acord_ok. Cu referinta, ora NU se verifica (nici local, nici pe server: 1a_fereastra.sql
+# e inlocuit de 1b_zi_acord.sql, verificarea sesiunilor) - la orice ora, si noaptea (o singura forma a livrarii cu optiunea).
+# Iesire: 0 (pe stdout mesajul ferestrei / al acordului, doar daca s-a verificat) / 2 (motivul pe stderr).
 ag_plafon_garda() {
   case "${2:-}:${3:-}" in 0:0|0:1|1:0|1:1) ;; *) echo "L15 v2: ag_plafon_garda: argumente invalide (extins '${2:-}', conectat '${3:-}') - refuz" >&2; return 2 ;; esac
   ag_plafon_ok "$1" $([ "$2" = 0 ] || echo extins) || return 2
+  if [ -n "${4:-}" ]; then
+    [ "$2" = 1 ] || { echo "L15 v2: --zi-cu-acord-owner se foloseste DOAR cu --plafon-extins (fara plafonul extins nu exista fereastra de sarit) - refuz" >&2; return 2; }   # M_ZI_FARA_EXTINS
+    ag_zi_acord_ok "$4" || return 2
+    [ "$3" = 1 ] || return 0
+    echo "L15 v2: plafon EXTINS $AG_PLAFON_EXTINS_MS ms ZIUA, cu acordul owner-ului ($4): fereastra $AG_FEREASTRA_DE-$AG_FEREASTRA_PANA nu se verifica; pe server, in acelasi mesaj, inaintea lock-urilor: nicio alta sesiune pe relatiile migrarii, nicio tranzactie veche (ZI_CU_ACORD)"
+    return 0
+  fi
   [ "$2" = 1 ] && [ "$3" = 1 ] || return 0   # M_GARDA_CONECTAT
   ag_fereastra_ok || return 2
+}
+# ag_zi_relatii <copie artefact> <manifest|-> [<relatii explicite, separate cu virgula>] - setul de relatii pe care migrarea le blocheaza puternic,
+# una pe linie (stdout), sortat, fara dubluri; fail-closed la orice forma nerecunoscuta (refuz 3 cu motivul pe stderr). Trei surse, reunite:
+#   (A) instructiunile LOCK TABLE din artefact (sablonul blocului de lock, docs/LIVRARE_L15_V2.md §9): EXACT „LOCK TABLE [ONLY] <schema>.<nume> IN
+#       <MOD> MODE NOWAIT;” pe o linie (fara comentariu dupa); orice alta linie care incepe cu LOCK TABLE (mai multe tabele, fara NOWAIT, fara schema,
+#       identificator citat) = refuz (nu ghicim ce blocheaza);
+#   (B) relatiile numite in manifest (obiectele create / schimbate / sterse: DDL-ul pe ele ia lock-uri puternice): familiile relatie, coloana,
+#       constrangere tabel, trigger, regula, politica - identificatorul <schema>.<nume> simplu (litere mici / cifre / _); o eticheta a acestor familii cu
+#       identificator citat (ghilimele) = refuz (dati relatia explicit); familiile fara relatie (functie, tip, rol, ...) nu intra;
+#   (C) relatiile date explicit de operator (--zi-relatii), <schema>.<nume> simplu, separate cu virgula (ex. tabelele referite de cheile straine).
+# Setul gol = refuz (nimic de verificat inseamna, de obicei, o derivare gresita: dati --zi-relatii sau livrati in fereastra).
+ag_zi_relatii() {
+  local copie="$1" man="${2:-}" expl="${3:-}" l rel re_id='[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*' re_lock set="" n=0
+  local sp='[[:space:]]' mod='(ACCESS[[:space:]]+EXCLUSIVE|EXCLUSIVE|SHARE[[:space:]]+ROW[[:space:]]+EXCLUSIVE|SHARE|SHARE[[:space:]]+UPDATE[[:space:]]+EXCLUSIVE|ROW[[:space:]]+EXCLUSIVE|ROW[[:space:]]+SHARE|ACCESS[[:space:]]+SHARE)'
+  re_lock="^$sp*LOCK$sp+TABLE$sp+(ONLY$sp+)?($re_id)$sp+IN$sp+$mod$sp+MODE$sp+NOWAIT;$sp*\$"
+  [ -f "$copie" ] || { echo "ag_zi_relatii: artefactul lipseste: $copie" >&2; return 3; }
+  while IFS= read -r l || [ -n "$l" ]; do
+    l="${l%$'\r'}"
+    [[ "$l" =~ ^[[:space:]]*LOCK[[:space:]]+TABLE ]] || continue
+    if [[ "$l" =~ $re_lock ]]; then
+      set="$set${BASH_REMATCH[2]}"$'\n'
+    else
+      echo "ag_zi_relatii: LOCK TABLE in forma nerecunoscuta (asteptat „LOCK TABLE [ONLY] schema.nume IN <MOD> MODE NOWAIT;” pe o linie): $l" >&2; return 3   # M_ZI_LOCK_FORMA
+    fi
+  done <"$copie"
+  if [ -n "$man" ] && [ "$man" != - ]; then
+    [ -f "$man" ] || { echo "ag_zi_relatii: manifestul lipseste: $man" >&2; return 3; }
+    while IFS= read -r l || [ -n "$l" ]; do
+      l="${l%$'\r'}"
+      [ -z "$l" ] || [ "${l:0:1}" = '#' ] && continue
+      rel="$(printf '%s' "$l" | cut -f2)"
+      case "$rel" in
+        "relatie "*|"coloana "*|"constrangere tabel "*|"trigger "*|"regula "*|"politica "*) ;;
+        *) continue ;;   # M_ZI_MAN_FAMILII
+      esac
+      rel="${rel#relatie }"; rel="${rel#coloana }"; rel="${rel#constrangere tabel }"; rel="${rel#trigger }"; rel="${rel#regula }"; rel="${rel#politica }"
+      if [[ "$rel" =~ ^($re_id)([.\ ]|$) ]]; then set="$set${BASH_REMATCH[1]}"$'\n'
+      else echo "ag_zi_relatii: eticheta din manifest cu identificator nerecunoscut (citat / cu majuscule): $l - dati relatia explicit cu --zi-relatii" >&2; return 3; fi
+    done <"$man"
+  fi
+  if [ -n "$expl" ]; then
+    [[ "$expl" =~ ^$re_id(,$re_id)*$ ]] || { echo "ag_zi_relatii: --zi-relatii: lista de relatii schema.nume (litere mici / cifre / _) separate cu virgula, fara spatii / virgula finala: '$expl'" >&2; return 3; }
+    local IFS=,
+    for rel in $expl; do set="$set$rel"$'\n'; done
+  fi
+  set="$(printf '%s' "$set" | LC_ALL=C sort -u)"
+  n="$(printf '%s\n' "$set" | grep -c . || true)"
+  [ "$n" -gt 0 ] || { echo "ag_zi_relatii: niciun LOCK TABLE in artefact, nicio relatie in manifest si nimic in --zi-relatii - setul de verificat e gol; dati --zi-relatii sau livrati in fereastra" >&2; return 3; }   # M_ZI_GOL
+  printf '%s\n' "$set"
+}
+# ag_zi_sql <NUME> <referinta> <secunde> <relatii, una pe linie (stdin)> - fisierul 1b_zi_acord.sql (stdout): verificarea de ZI pe server, pe ceasul lui,
+# in acelasi mesaj (dupa verificarea „un mesaj”, in locul lui 1a_fereastra.sql, inaintea lock-ului consultativ si a oricarui lock puternic):
+#   0. rolul vede sesiunile altora (pg_read_all_stats / superuser) - altfel pg_stat_activity ascunde xact_start si lock-urile n-ar fi atribuite:
+#      ZI_FARA_DREPT_STATS (fail-closed);
+#   1. relatiile din set care exista (to_regclass; cele inexistente sunt create de migrare si nu pot avea lock-uri - se tiparesc separat);
+#   2. ZI_SESIUNI_ACTIVE: orice lock pe relatie (pg_locks, tinut SAU asteptat, orice mod, orice stare a sesiunii) al ALTUI pid, pe relatiile din set,
+#      in baza curenta;
+#   3. ZI_TRANZACTII_VECHI: orice tranzactie a altui client backend din baza curenta, mai veche de <secunde>, care tine / asteapta un lock pe o
+#      relatie din afara cataloagelor (pg_catalog / pg_toast / information_schema): o tranzactie care tine doar cataloage (ex. observatorul
+#      doar-citire al lock-urilor, cerut de procedura) nu poate opri lock-urile migrarii; una cu o relatie a aplicatiei ar fi asteptata de ele;
+#   4. NOTICE ZI_CU_ACORD <referinta> | ora serverului (Europe/Bucharest) | verificare: ok (relatiile verificate / inexistente, pragul).
+# Fara backslash, ASCII, functii si operatori calificati (search_path-ul sesiunii nu e inca fixat aici). Referinta si relatiile sunt deja validate
+# (ag_zi_acord_ok / ag_zi_relatii), deci intra ca literale fara escape.
+ag_zi_sql() {
+  local NUME="$1" ref="$2" sec="$3" rel lit="" n=0
+  [[ "$NUME" =~ ^[0-9]{8}[a-z]?_[A-Za-z0-9_]+$ ]] || { echo "ag_zi_sql: nume invalid" >&2; return 2; }
+  ag_zi_acord_ok "$ref" || return 2
+  [[ "$sec" =~ ^[1-9][0-9]?$ ]] && [ "$sec" -le "$AG_ZI_TRANZACTIE_VECHE_MAX_S" ] || { echo "ag_zi_sql: secunde invalide: $sec" >&2; return 2; }
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    [[ "$rel" =~ ^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$ ]] || { echo "ag_zi_sql: relatie invalida: $rel" >&2; return 2; }
+    lit="$lit${lit:+, }'$rel'"; n=$((n + 1))
+  done
+  [ "$n" -gt 0 ] || { echo "ag_zi_sql: nicio relatie" >&2; return 2; }
+  cat <<SQL
+DO \$zi_cu_acord\$ DECLARE
+  v_ref pg_catalog.text := '$ref';
+  v_sec pg_catalog.int4 := $sec;
+  v_rel pg_catalog.text[] := ARRAY[$lit]::pg_catalog.text[];
+  v_oid pg_catalog.oid[] := '{}'; v_ok pg_catalog.text[] := '{}'; v_lipsa pg_catalog.text[] := '{}'; v_e pg_catalog.text; v_o pg_catalog.oid;
+  v_db pg_catalog.oid := (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database());
+  v_ora pg_catalog.text := pg_catalog.to_char(pg_catalog.transaction_timestamp() AT TIME ZONE '$AG_FEREASTRA_FUS', 'YYYY-MM-DD HH24:MI:SS');
+  v_nr pg_catalog.int8; v_lista pg_catalog.text;
+BEGIN
+  IF NOT (pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
+          OR (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)) THEN
+    RAISE EXCEPTION 'Livrare $NUME: ZI_FARA_DREPT_STATS: rolul % nu vede sesiunile altora (pg_read_all_stats) - verificarea de zi nu se poate face; refuz, nimic comis', current_user; END IF;
+  FOREACH v_e IN ARRAY v_rel LOOP
+    v_o := pg_catalog.to_regclass(v_e);
+    IF v_o IS NULL THEN v_lipsa := v_lipsa OPERATOR(pg_catalog.||) v_e; ELSE v_oid := v_oid OPERATOR(pg_catalog.||) v_o; v_ok := v_ok OPERATOR(pg_catalog.||) v_e; END IF;
+  END LOOP;
+  SELECT pg_catalog.count(*), pg_catalog.string_agg(pg_catalog.format('pid %s %s %s %s', l.pid, l.relation::pg_catalog.regclass::pg_catalog.text, l.mode, CASE WHEN l.granted THEN 'tinut' ELSE 'asteptat' END), '; ' ORDER BY l.pid, l.relation::pg_catalog.regclass::pg_catalog.text)
+    INTO v_nr, v_lista
+    FROM pg_catalog.pg_locks l
+   WHERE l.locktype OPERATOR(pg_catalog.=) 'relation' AND l.database OPERATOR(pg_catalog.=) v_db AND l.relation OPERATOR(pg_catalog.=) ANY (v_oid)
+     AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid();
+  IF v_nr OPERATOR(pg_catalog.>) 0 THEN
+    RAISE EXCEPTION 'Livrare $NUME: ZI_SESIUNI_ACTIVE: % lock-uri ale altor sesiuni pe relatiile migrarii (%) - refuz inaintea lock-urilor puternice, nimic comis', v_nr, v_lista; END IF;
+  SELECT pg_catalog.count(*), pg_catalog.string_agg(pg_catalog.format('pid %s %s de %s s (%s)', a.pid, a.state, pg_catalog.round(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) a.xact_start)), a.application_name), '; ' ORDER BY a.xact_start)
+    INTO v_nr, v_lista
+    FROM pg_catalog.pg_stat_activity a
+   WHERE a.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() AND a.pid IS DISTINCT FROM pg_catalog.pg_backend_pid()
+     AND a.backend_type OPERATOR(pg_catalog.=) 'client backend' AND a.xact_start IS NOT NULL
+     AND a.xact_start OPERATOR(pg_catalog.<) (pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) pg_catalog.make_interval(secs => v_sec))
+     AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks k JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) k.relation
+                   JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+                  WHERE k.pid OPERATOR(pg_catalog.=) a.pid AND k.locktype OPERATOR(pg_catalog.=) 'relation' AND k.database OPERATOR(pg_catalog.=) v_db
+                    AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) ALL (ARRAY['pg_catalog', 'pg_toast', 'information_schema']::pg_catalog.text[]));
+  IF v_nr OPERATOR(pg_catalog.>) 0 THEN
+    RAISE EXCEPTION 'Livrare $NUME: ZI_TRANZACTII_VECHI: % tranzactii ale altor sesiuni mai vechi de % s cu lock-uri pe relatii ale aplicatiei (%) - refuz inaintea lock-urilor puternice, nimic comis', v_nr, v_sec, v_lista; END IF;
+  RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok (relatii verificate: %; inexistente, create de migrare: %; nicio alta sesiune pe ele, nicio tranzactie straina mai veche de % s cu lock-uri pe relatii ale aplicatiei)',
+    v_ref, v_ora, CASE WHEN pg_catalog.cardinality(v_ok) OPERATOR(pg_catalog.=) 0 THEN '- (toate create de migrare)' ELSE pg_catalog.array_to_string(v_ok, ', ') END,
+    CASE WHEN pg_catalog.cardinality(v_lipsa) OPERATOR(pg_catalog.=) 0 THEN '-' ELSE pg_catalog.array_to_string(v_lipsa, ', ') END, v_sec;
+END \$zi_cu_acord\$;
+SQL
 }
 # ag_fereastra_sql <NUME> - fisierul 1a_fereastra.sql (stdout): aceeasi fereastra verificata PE SERVER, pe ceasul lui, in tranzactie (dupa
 # verificarea „un mesaj”, inaintea lock-ului consultativ); in afara ferestrei = exceptie, nimic comis. Fara backslash, ASCII, functii si

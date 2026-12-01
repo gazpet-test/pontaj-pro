@@ -11,6 +11,17 @@
 //   3. nimic nu ramane dupa pas (niciun obiect, nicio setare de sesiune), iar exceptia anuleaza tranzactia (nimic comis dupa ea);
 //   4. MUTANTI pe text (fiecare inlocuire exact o data): OR -> AND (21:30 refuzat), >= -> > (21:00:00 refuzat), < -> <= (06:00:00 acceptat),
 //      fusul UTC in loc de Europe/Bucharest (21:30 EEST devine 18:30, refuzat), granita de inceput 20:00:00 (20:59:59 acceptat) — toti prinsi.
+//   5. Runda 20 (01.12.2026, ziua cu acordul owner-ului): pasul de ZI (1b_zi_acord.sql, ag_zi_sql) pe PGlite. PGlite are O SINGURA sesiune, deci
+//      pg_locks / pg_stat_activity nu pot arata alta sesiune: in text, `pg_catalog.pg_locks` (exact 2 aparitii) si `pg_catalog.pg_stat_activity`
+//      (exact 1) se inlocuiesc cu tabele temporare false, cu aceleasi coloane folosite; pg_class / pg_namespace / to_regclass / pg_has_role raman
+//      reale. Expected scris de mana, din cerere: liber => NOTICE ZI_CU_ACORD cu referinta, ora, relatiile verificate si cele inexistente; lock tinut
+//      de ALT pid pe o relatie din set (orice mod) => ZI_SESIUNI_ACTIVE „tinut”; lock ASTEPTAT (granted = false) => ZI_SESIUNI_ACTIVE „asteptat”; lock
+//      al PROPRIULUI pid => ok; lock pe aceeasi relatie in ALTA baza => ok; tranzactie straina de 10 s cu lock pe o relatie a aplicatiei din AFARA
+//      setului => ZI_TRANZACTII_VECHI (si „idle in transaction”); aceeasi tranzactie cu lock DOAR pe pg_catalog (observatorul doar-citire) => ok;
+//      tranzactie de 2 s => ok (pragul 5); tranzactie veche in alta baza => ok; backend care nu e „client backend” (autovacuum) => ok la pragul vechi;
+//      rol fara pg_read_all_stats => ZI_FARA_DREPT_STATS (SET ROLE), rol cu pg_read_all_stats => ok; exceptia anuleaza tranzactia; nimic ramas.
+//      MUTANTI pe text (fiecare exact o data): fara excluderea propriului pid; doar lock-urile tinute; pragul inversat; fara excluderea cataloagelor;
+//      fara filtrul „client backend”; fara filtrul bazei la sesiuni; fara filtrul bazei la lock-uri; dreptul neverificat; pragul 1 in loc de 5 — toti prinsi.
 // Rulare: node scripts/pglite/test_plafon_extins_local.mjs   (cere bash in PATH si @electric-sql/pglite in node_modules)
 import { PGlite } from '@electric-sql/pglite'
 import { execFileSync } from 'node:child_process'
@@ -111,6 +122,89 @@ for (const [et, din, in_, m, asteptatOriginal] of MUT) {
   if (SQL.split(din).length !== 2) { ok(false, `mutantul „${et}”: textul '${din}' nu apare exact o data`); continue }
   const r0 = await pas(db, cuMoment(SQL, m)), r1 = await pas(db, cuMoment(SQL.replace(din, in_), m))
   ok(r0.in === asteptatOriginal && r1.in !== r0.in, `mutantul „${et}” PRINS la ${m}: original ${r0.in ? 'in' : 'afara'}, mutant ${r1.in ? 'in' : 'afara'}`)
+}
+
+// 5. runda 20: pasul de ZI (ag_zi_sql) cu pg_locks / pg_stat_activity false
+console.log('--- 5. pasul de zi (ZI_CU_ACORD), pg_locks / pg_stat_activity inlocuite cu tabele false ---')
+const bashIn = (cmd, input, ...a) => execFileSync('bash', ['-c', `. "$1"; shift; ${cmd} "$@"`, '_', LIB, ...a], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
+const REF = '01.12.2026 Razvan (chat)'
+const ZI_SQL = bashIn(`ag_zi_sql 20990101a_zi "${REF}" 5`, 'public.zi_a\npublic.zi_b\npublic.zi_noua\n')
+ok(ZI_SQL.includes('DO $zi_cu_acord$') && ZI_SQL.includes(`v_ref pg_catalog.text := '${REF}';`), 'textul pasului de zi generat de biblioteca')
+const L_DIN = 'pg_catalog.pg_locks', A_DIN = 'pg_catalog.pg_stat_activity'
+ok(ZI_SQL.split(L_DIN).length === 3 && ZI_SQL.split(A_DIN).length === 2, 'pg_locks apare exact de 2 ori, pg_stat_activity exact o data (inlocuirea e fara ambiguitate)')
+const cuFalse = t => t.split(L_DIN).join('pg_temp.f_locks').split(A_DIN).join('pg_temp.f_activity')
+await db.exec(`CREATE TABLE public.zi_a (id int); CREATE TABLE public.zi_b (id int); CREATE TABLE public.zi_alt (id int);
+  CREATE TEMP TABLE f_locks (locktype text, database oid, relation oid, pid int, mode text, granted boolean);
+  CREATE TEMP TABLE f_activity (datname name, pid int, backend_type text, xact_start timestamptz, state text, application_name text);
+  CREATE ROLE zi_rol_fara NOSUPERUSER; CREATE ROLE zi_rol_stats NOSUPERUSER; GRANT pg_read_all_stats TO zi_rol_stats;
+  GRANT SELECT ON pg_temp.f_locks, pg_temp.f_activity TO zi_rol_fara, zi_rol_stats; GRANT USAGE ON SCHEMA public TO zi_rol_fara, zi_rol_stats;`)
+const EU = (await db.query('SELECT pg_backend_pid()::int AS p, (SELECT oid FROM pg_database WHERE datname = current_database()) AS db')).rows[0]
+const OID = async r => (await db.query(`SELECT '${r}'::regclass::oid AS o`)).rows[0].o
+const O = { a: await OID('public.zi_a'), b: await OID('public.zi_b'), alt: await OID('public.zi_alt'), cat: await OID('pg_catalog.pg_authid') }
+const ALT = EU.p + 1, ALT2 = EU.p + 2, ALTA_DB = Number(EU.db) + 1000
+// scenariul: randuri in f_locks ([database, relation, pid, mode, granted]) si f_activity ([datname|null = alta baza, pid, backend_type, varsta s, state])
+async function pasZi(text, locks, act, rol) {
+  await db.exec('TRUNCATE pg_temp.f_locks, pg_temp.f_activity')
+  for (const [dbo, rel, pid, mode, granted] of locks)
+    await db.query('INSERT INTO pg_temp.f_locks VALUES ($1, $2, $3, $4, $5, $6)', ['relation', dbo, rel, pid, mode, granted])
+  for (const [dn, pid, bt, varsta, state] of act)
+    await db.query(`INSERT INTO pg_temp.f_activity VALUES (${dn === null ? "'alta_baza'" : 'current_database()'}, $1, $2, clock_timestamp() - make_interval(secs => $3), $4, 'proba')`, [pid, bt, varsta, state])
+  const jurnal = []; let eroare = null
+  await db.exec('BEGIN')
+  if (rol) await db.exec(`SET LOCAL ROLE ${rol}`)
+  try { await db.exec(text, { onNotice: n => jurnal.push(n.message) }) } catch (e) { eroare = e.message }
+  let scris = null
+  try { await db.exec('CREATE TEMP TABLE t_dupa_zi (x int)'); scris = 'ok' } catch (e) { scris = e.message }
+  await db.exec('ROLLBACK')
+  const n = jurnal.find(m => m.startsWith('ZI_CU_ACORD '))
+  return { in: !eroare, eroare, notice: n || null, scris }
+}
+const CAZ = [
+  ['liber', [], [], null, true, null],
+  ['lock tinut de alt pid pe zi_a (ACCESS SHARE)', [[EU.db, O.a, ALT, 'AccessShareLock', true]], [], null, false, /ZI_SESIUNI_ACTIVE: 1 lock-uri .*tinut/],
+  ['lock ASTEPTAT de alt pid pe zi_b', [[EU.db, O.b, ALT, 'AccessExclusiveLock', false]], [], null, false, /ZI_SESIUNI_ACTIVE: 1 lock-uri .*asteptat/],
+  ['lock al propriului pid pe zi_a', [[EU.db, O.a, EU.p, 'AccessExclusiveLock', true]], [], null, true, null],
+  ['lock pe zi_a in ALTA baza', [[ALTA_DB, O.a, ALT, 'AccessShareLock', true]], [], null, true, null],
+  ['tranzactie straina de 10 s cu lock pe zi_alt (afara setului)', [[EU.db, O.alt, ALT, 'RowExclusiveLock', true]], [[1, ALT, 'client backend', 10, 'active']], null, false, /ZI_TRANZACTII_VECHI: 1 tranzactii .*mai vechi de 5 s/],
+  ['tranzactie straina de 10 s, idle in transaction, lock pe zi_alt', [[EU.db, O.alt, ALT2, 'AccessShareLock', true]], [[1, ALT2, 'client backend', 10, 'idle in transaction']], null, false, /ZI_TRANZACTII_VECHI/],
+  ['tranzactie straina de 10 s DOAR cu lock pe pg_catalog (observatorul)', [[EU.db, O.cat, ALT, 'AccessShareLock', true]], [[1, ALT, 'client backend', 10, 'active']], null, true, null],
+  ['tranzactie straina de 2 s cu lock pe zi_alt (sub prag)', [[EU.db, O.alt, ALT, 'RowExclusiveLock', true]], [[1, ALT, 'client backend', 2, 'active']], null, true, null],
+  // sesiunea in ALTA baza (datname), lock-ul ei vazut pe o relatie cu acelasi oid in baza curenta (filtrul bazei la sesiuni e cel care o exclude)
+  ['tranzactie veche in ALTA baza', [[EU.db, O.alt, ALT, 'RowExclusiveLock', true]], [[null, ALT, 'client backend', 10, 'active']], null, true, null],
+  ['autovacuum worker de 10 s cu lock pe zi_alt', [[EU.db, O.alt, ALT, 'ShareUpdateExclusiveLock', true]], [[1, ALT, 'autovacuum worker', 10, 'active']], null, true, null],
+  ['rol fara pg_read_all_stats', [], [], 'zi_rol_fara', false, /ZI_FARA_DREPT_STATS: rolul zi_rol_fara/],
+  ['rol cu pg_read_all_stats', [], [], 'zi_rol_stats', true, null],
+]
+const ZI_F = cuFalse(ZI_SQL)
+for (const [et, locks, act, rol, inA, rx] of CAZ) {
+  const r = await pasZi(ZI_F, locks, act, rol)
+  ok(r.in === inA && (!rx || rx.test(r.eroare || '')), `${et}: ${r.in ? 'ok' : 'REFUZ'} (asteptat ${inA ? 'ok' : 'REFUZ'})${r.eroare ? ' — ' + r.eroare.slice(0, 160) : ''}`)
+  if (inA) ok(r.notice && r.notice.startsWith(`ZI_CU_ACORD ${REF} | ora serverului in Europe/Bucharest 20`) && r.notice.includes('| verificare: ok (relatii verificate: public.zi_a, public.zi_b; inexistente, create de migrare: public.zi_noua;'), `  NOTICE ZI_CU_ACORD cu referinta, ora, relatiile verificate / inexistente`)
+  ok(r.in ? r.scris === 'ok' : /current transaction is aborted/.test(r.scris), `  ${r.in ? 'pasul nu lasa tranzactia anulata' : 'exceptia anuleaza tranzactia (nimic comis dupa ea)'}`)
+}
+{
+  const inainte = (await db.query("SELECT count(*)::int AS n FROM pg_class WHERE relnamespace IN (pg_my_temp_schema(), 'public'::regnamespace)")).rows[0].n
+  await pasZi(ZI_F, [], [], null)
+  const dupa = (await db.query("SELECT count(*)::int AS n FROM pg_class WHERE relnamespace IN (pg_my_temp_schema(), 'public'::regnamespace)")).rows[0].n
+  ok(inainte === dupa, `nimic ramas dupa pasul de zi (obiecte ${inainte} -> ${dupa})`)
+}
+// mutantii pasului de zi: fiecare inlocuire exact o data; verdictul se schimba pe cazul care il deosebeste
+const MUT_ZI = [
+  ['fara excluderea propriului pid', '\n     AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid();', ';', 3],
+  ['doar lock-urile tinute', 'AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid();', 'AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid() AND l.granted;', 2],
+  ['pragul inversat (tranzactiile vechi scapa)', 'a.xact_start OPERATOR(pg_catalog.<) (', 'a.xact_start OPERATOR(pg_catalog.>) (', 5],
+  ['fara excluderea cataloagelor (observatorul refuzat)', "\n                    AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) ALL (ARRAY['pg_catalog', 'pg_toast', 'information_schema']::pg_catalog.text[])", '', 7],
+  ['fara filtrul client backend', "\n     AND a.backend_type OPERATOR(pg_catalog.=) 'client backend'", '', 10],
+  ['fara filtrul bazei la sesiuni', 'a.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() AND ', '', 9],
+  ['fara filtrul bazei la lock-uri', 'l.database OPERATOR(pg_catalog.=) v_db AND ', '', 4],
+  ['dreptul neverificat', "pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')", 'true', 11],
+  ['pragul 1 in loc de 5', 'v_sec pg_catalog.int4 := 5;', 'v_sec pg_catalog.int4 := 1;', 8],
+]
+for (const [et, din, in_, k] of MUT_ZI) {
+  if (ZI_SQL.split(din).length !== 2) { ok(false, `mutantul de zi „${et}”: textul '${din}' nu apare exact o data`); continue }
+  const [cet, locks, act, rol, inA] = CAZ[k]
+  const r0 = await pasZi(ZI_F, locks, act, rol), r1 = await pasZi(cuFalse(ZI_SQL.replace(din, in_)), locks, act, rol)
+  ok(r0.in === inA && r1.in !== r0.in, `mutantul de zi „${et}” PRINS pe „${cet}”: original ${r0.in ? 'ok' : 'REFUZ'}, mutant ${r1.in ? 'ok' : 'REFUZ'}${r1.eroare ? ' — ' + r1.eroare.slice(0, 120) : ''}`)
 }
 await db.close()
 if (esecuri) { console.log(`ESEC: ${esecuri} verificari picate`); process.exit(1) }

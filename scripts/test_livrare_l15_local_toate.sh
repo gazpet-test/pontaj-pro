@@ -12,6 +12,8 @@
 #   PASS pglite_meteo: TOTUL OK
 #   (runda 18, 22.11.2026, plafonul extins) PASS plafon_extins: PASS test_livrare_plafon_extins; PASS pglite_plafon_extins: TOTUL OK test_plafon_extins_local
 #   (runda 19, verdictul Jakarinos pe PR #1169 r2) PASS plafon_garda: PASS test_livrare_plafon_garda
+#   (runda 20, 01.12.2026, ziua cu acordul owner-ului: cazurile noi sunt in plafon_extins / pglite_plafon_extins / plafon_garda / l15_forma; proba pe
+#    clona cu doua sesiuni, supabase/tests/l15_zi_cu_acord_concurenta.sh, NU e aici: cere PostgreSQL)
 #   PASS test_livrare_l15_local_toate (9/9)     => cod 0; altfel ESEC cu ultimele 20 de linii ale pasului si cod 1.
 # Probele pe PostgreSQL 17 real (test_livrare_l15_v2.sh <slot>, test_livrare_plafon.sh <slot>, test_portal_e1.sh) si cele pe clona
 # (supabase/tests/l15_aplicare_concurenta.sh, 20261225a_executie_uscare_doua_sesiuni.sh) NU sunt aici: cer un cluster / clona.
