@@ -7,7 +7,12 @@
 -- Tabelul ctc_responsabili NU e aici: îl creează migrarea (proba verifică că nu există înainte). employees (id integer, name) și profiles
 -- (id uuid, is_owner, employee_id bigint) sunt în scheletul 20270114a cu tipurile din producție; constrângerile suplimentare ale producției
 -- (employees.department NOT NULL, profiles.role, o fișă = un cont, app_modules) le pune dry-run-ul din scripts/pglite/fixturi/.
--- Neaduse (limite declarate): registrul deciziilor HR (20261018a) — 20270121a r3 nu îl mai citește (varianta r1–r2 cu decizia CTC_QC e înlocuită de rubrică).
+--   * executie_pachete_lansare aliniat la PRODUCȚIE (dumpul schemei clonei; proba clonei din 01.12.2026 a picat pe fixtura dry-run-ului, care scria
+--     coloana „cod” a scheletului 20270114a, inexistentă pe producție): fără „cod”, proiect_id / tronson_id NOT NULL, km_start_m integer, revizie
+--     NOT NULL DEFAULT 0, updated_at NOT NULL, coloanele lipsă cu tipurile / valorile implicite / CHECK-urile / FK-urile producției, indexul unic
+--     (proiect_id, numar_document, revizie). Proba verifică lista coloanelor față de lista scrisă de mână din dump.
+-- Neaduse (limite declarate): registrul deciziilor HR (20261018a) — 20270121a r3 nu îl mai citește (varianta r1–r2 cu decizia CTC_QC e înlocuită de rubrică);
+-- triggerele producției pe executie_pachete_lansare (numerotarea documentului, gărzile Izometrie, garda accesului) — dry-run-ul nu citește coloanele derivate.
 DO $s$
 BEGIN
   IF to_regclass('public.sud_buletine') IS NOT NULL OR to_regclass('public.ctc_responsabili') IS NOT NULL OR to_regprocedure('public._hr_azi()') IS NOT NULL
@@ -23,3 +28,19 @@ AS $f$ SELECT (now() AT TIME ZONE 'Europe/Bucharest')::date $f$;
 -- PARITATE_20261018A_SFARSIT
 REVOKE ALL ON FUNCTION public._hr_azi() FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public._hr_azi() TO authenticated;
+
+-- PARITATE_PACHETE_INCEPUT (executie_pachete_lansare ca pe producție; scheletul 20270114a + 20270115b îl lasă cu „cod” și km_start_m numeric)
+ALTER TABLE public.executie_pachete_lansare DROP COLUMN cod;
+ALTER TABLE public.executie_pachete_lansare ALTER COLUMN proiect_id SET NOT NULL, ALTER COLUMN tronson_id SET NOT NULL,
+  ALTER COLUMN km_start_m TYPE integer, ALTER COLUMN revizie SET DEFAULT 0, ALTER COLUMN revizie SET NOT NULL, ALTER COLUMN updated_at SET NOT NULL,
+  ADD COLUMN numar_document integer, ADD COLUMN parent_pachet_id bigint REFERENCES public.executie_pachete_lansare(id),
+  ADD COLUMN legare_de_pachet_id bigint REFERENCES public.executie_pachete_lansare(id), ADD COLUMN data_lansare date,
+  ADD COLUMN respins_la timestamptz, ADD COLUMN respins_motiv text, ADD COLUMN nr_tevi integer NOT NULL DEFAULT 0,
+  ADD COLUMN total_lungime_m numeric(10,2) NOT NULL DEFAULT 0, ADD COLUMN nr_pending_sant integer NOT NULL DEFAULT 0, ADD COLUMN observatii text,
+  ADD COLUMN created_at timestamptz NOT NULL DEFAULT now(), ADD COLUMN tip_pachet text NOT NULL DEFAULT 'lansare_conducta',
+  ADD COLUMN status text NOT NULL DEFAULT 'draft', ADD COLUMN trimis_aprobare_la timestamptz, ADD COLUMN aprobat_la timestamptz,
+  ADD COLUMN aprobat_de text, ADD COLUMN pdf_aprobare_path text, ADD COLUMN pdf_aprobare_nume text,
+  ADD CONSTRAINT executie_pachete_lansare_status_check CHECK (status = ANY (ARRAY['draft', 'trimis_aprobare', 'aprobat', 'respins', 'lansat', 'finalizat'])),
+  ADD CONSTRAINT executie_pachete_lansare_tip_pachet_check CHECK (tip_pachet = ANY (ARRAY['lansare_conducta', 'lansare_sant', 'final_tronson']));
+CREATE UNIQUE INDEX uq_pachete_lansare_doc ON public.executie_pachete_lansare (proiect_id, numar_document, revizie);
+-- PARITATE_PACHETE_SFARSIT

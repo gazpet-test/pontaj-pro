@@ -86,6 +86,14 @@ const U = {
 }
 const E = { CTC: 9005, CTCB: 9011, RETRAS: 9012, VIITOR: 9013, FARAMOD: 9014, RESTRANS: 9015, EXEMOD: 9016, LIBER: 9017 }
 const PA = 101, PB = 102, TA12 = 1201, TB12 = 2201, KA = 5001, KB = 5002
+// executie_pachete_lansare pe PRODUCȚIE (scris de mână din dumpul schemei clonei, CREATE TABLE public.executie_pachete_lansare): [coloană, tip, NOT NULL]
+const PACHETE_PROD = [['id', 'bigint', true], ['proiect_id', 'bigint', true], ['tronson_id', 'bigint', true], ['numar_document', 'integer', false],
+  ['cod_document_full', 'text', false], ['revizie', 'integer', true], ['parent_pachet_id', 'bigint', false], ['legare_de_pachet_id', 'bigint', false],
+  ['km_start_m', 'integer', false], ['data_lansare', 'date', false], ['respins_la', 'timestamp with time zone', false], ['respins_motiv', 'text', false],
+  ['nr_tevi', 'integer', true], ['total_lungime_m', 'numeric(10,2)', true], ['nr_pending_sant', 'integer', true], ['observatii', 'text', false],
+  ['created_at', 'timestamp with time zone', true], ['updated_at', 'timestamp with time zone', true], ['tip_pachet', 'text', true], ['status', 'text', true],
+  ['trimis_aprobare_la', 'timestamp with time zone', false], ['aprobat_la', 'timestamp with time zone', false], ['aprobat_de', 'text', false],
+  ['pdf_aprobare_path', 'text', false], ['pdf_aprobare_nume', 'text', false]]
 const SEED = `
 INSERT INTO public.employees (id, name) VALUES (9001, 'MP UNU'), (9002, 'MP DOI'), (${E.CTC}, 'CTC UNU'), (${E.CTCB}, 'CTC DOI'), (${E.RETRAS}, 'CTC RETRAS'),
   (${E.VIITOR}, 'CTC VIITOR'), (${E.FARAMOD}, 'CTC FARA MODUL'), (${E.RESTRANS}, 'CTC RESTRANS'), (${E.EXEMOD}, 'CTC EXECUTIE'), (${E.LIBER}, 'FARA CONT');
@@ -99,8 +107,8 @@ INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES 
   ('${U.RESTRANS}', 'ctc', 'editor'), ('${U.EXEMOD}', 'executie', 'editor'), ('${U.FARAFISA}', 'ctc', 'editor');
 INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (${PA}, 'TEST-A', 'Proiect A', 9001), (${PB}, 'TEST-B', 'Proiect B', 9002);
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod) VALUES (${TA12}, ${PA}, 'TR12'), (${TB12}, ${PB}, 'TR12');
-INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod, km_start_m, revizie, cod_document_full, updated_at)
-  VALUES (${KA}, ${PA}, ${TA12}, 'PL-A', 1200.5, 1, 'DOC-A', '2026-11-20 10:00:00+02'), (${KB}, ${PB}, ${TB12}, 'PL-B', 0, 0, 'DOC-B', '2026-11-20 10:00:00+02');
+INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, km_start_m, revizie, cod_document_full, updated_at)
+  VALUES (${KA}, ${PA}, ${TA12}, 1200, 1, 'DOC-A', '2026-11-20 10:00:00+02'), (${KB}, ${PB}, ${TB12}, 0, 0, 'DOC-B', '2026-11-20 10:00:00+02');
 INSERT INTO public.executie_tevi (id, pachet_id, poz_in_pachet, tip_rand, serie_unica, sudura_cod, lungime_m, tip, sarja)
   VALUES (71, ${KA}, 1, 'teava', 'S-1', 'T12S1', 12.5, 'T', 'SJ1'), (72, ${KA}, 2, 'teava', 'S-2', 'T12S2', 11.75, 'T', 'SJ1');
 -- RESTRANS: accesul la proiecte (20261209a) doar pe A
@@ -452,6 +460,10 @@ console.log('0. validatorul runnerului, forma fișierelor, detectorul porților,
   ok(bloc(SCHELET, '-- PARITATE_20261018A_INCEPUT\n', '\n-- PARITATE_20261018A_SFARSIT') === MIG18.slice(MIG18.indexOf('CREATE FUNCTION public._hr_azi()'), MIG18.indexOf('$f$;', MIG18.indexOf('CREATE FUNCTION public._hr_azi()')) + 4),
     'scheletul: _hr_azi = textul 20261018a (verbatim)')
   ok(!/CREATE TABLE/.test(faraComentarii(SCHELET)), 'scheletul nu creează tabele (ctc_responsabili o creează migrarea; employees / profiles sunt în 20270114a)')
+  // fixtura dry-run-ului scrie în executie_pachete_lansare DOAR coloane ale producției (clona 01.12.2026: „cod” nu există)
+  const insPachet = (faraComentarii(DRY).match(/INSERT INTO public\.executie_pachete_lansare \(([^)]*)\)/g) || []).map(s => s.match(/\(([^)]*)\)/)[1].split(/,\s*/))
+  ok(insPachet.length === 1 && insPachet.every(c => c.every(x => PACHETE_PROD.some(([n]) => n === x))),
+    'dry-run-ul scrie în executie_pachete_lansare doar coloane ale producției: ' + JSON.stringify(insPachet))
   // lista albă --plafon-extins din testul amprentei globale
   ok(/'20270121a_izometrie_ndt_drept_ctc'/.test(citeste('src/amprentaGlobalaL15v2.test.js')) && /20270121a\)_\//.test(citeste('src/amprentaGlobalaL15v2.test.js')), 'migrarea e în lista albă --plafon-extins (src/amprentaGlobalaL15v2.test.js)')
 }
@@ -582,6 +594,23 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   try { await fara.exec(DRY.replace('\nBEGIN;\n', '\nBEGIN;\n' + FIXTURI + '\n')) } catch (e) { ef = e.message; try { await fara.exec('ROLLBACK') } catch { /* închisă */ } }
   ok(/t_migrare FAIL/.test(ef || ''), 'dry-run pe baza fără 20270121a = eșec (t_migrare): ' + (ef || 'TRECE').slice(0, 100))
   await fara.close(); await b.close()
+  // scheletul = producția pe executie_pachete_lansare (coloane, tipuri, NOT NULL în ordine; CHECK-urile status / tip_pachet), apoi mutantul fixturii
+  // de dinaintea reparației (coloana „cod”): pe scheletul aliniat pică EXACT ca pe clona din 01.12.2026, în blocul FIXTURI
+  const pc = await bazaNoua()
+  const col = (await pc.query(`SELECT a.attname AS n, format_type(a.atttypid, a.atttypmod) AS t, a.attnotnull AS nn FROM pg_attribute a
+    WHERE a.attrelid = 'public.executie_pachete_lansare'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`)).rows.map(r => [r.n, r.t, r.nn])
+  const ordProd = PACHETE_PROD.slice().sort((x, y) => x[0].localeCompare(y[0])), ordSch = col.slice().sort((x, y) => x[0].localeCompare(y[0]))
+  ok(JSON.stringify(ordSch) === JSON.stringify(ordProd), `scheletul: executie_pachete_lansare = producția (${col.length} coloane, tipuri, NOT NULL)` +
+    (JSON.stringify(ordSch) === JSON.stringify(ordProd) ? '' : ': ' + JSON.stringify(ordSch.filter(c => !ordProd.some(p => JSON.stringify(p) === JSON.stringify(c))))))
+  const ck = (await pc.query(`SELECT conname FROM pg_constraint WHERE conrelid = 'public.executie_pachete_lansare'::regclass AND contype = 'c' ORDER BY 1`)).rows.map(r => r.conname)
+  ok(JSON.stringify(ck) === '["executie_pachete_lansare_status_check","executie_pachete_lansare_tip_pachet_check"]', 'scheletul: CHECK-urile status / tip_pachet ale producției: ' + JSON.stringify(ck))
+  await livreaza(pc, MIG)
+  const DRY_COD = aplica(DRY, [['INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id) VALUES (v1, t1) RETURNING id INTO k1;',
+    "INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, cod) VALUES (v1, t1, 'PL-DRY') RETURNING id INTO k1;"]])
+  const dcod = await dryRun(pc, DRY_COD)
+  ok(!dcod.ok && /column "cod" of relation "executie_pachete_lansare" does not exist/.test(dcod.eroare || '') && dcod.blocuri === 1 && !dcod.ramas,
+    `fixtura veche (coloana „cod”) pe scheletul aliniat = eroarea clonei, în FIXTURI (${dcod.blocuri} bloc ok, nimic rămas): ` + (dcod.eroare || 'TRECE').slice(0, 120))
+  await pc.close()
   // mutantul dry-run-ului (Jakarinos r1 P2): același fișier cu COMMIT în loc de ROLLBACK la final = toate blocurile trec, dar rămân urme → verdict NEGATIV
   const cu = await bazaNoua()
   await livreaza(cu, MIG)

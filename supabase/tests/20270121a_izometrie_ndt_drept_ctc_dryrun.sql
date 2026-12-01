@@ -12,6 +12,8 @@
 -- ca Storage API.
 -- FIXTURI: pe clona, daca employees / profiles / executie_tronsoane cer alte coloane NOT NULL, se completeaza DOAR blocul FIXTURI.
 -- Constrangerile productiei cunoscute (22.11.2026): employees.department NOT NULL, profiles.role explicit, o fisa = un cont, user_module_access.module → app_modules(key).
+-- Coloanele scrise aici sunt cele din schema PRODUCTIEI (dumpul schemei clonei), nu din scheletul PGlite: executie_pachete_lansare NU are „cod”
+-- (proba clonei 01.12.2026 a picat pe ea); scheletul 20270121a aliniaza tabelul la productie, ca proba locala sa prinda aceeasi clasa.
 BEGIN;
 SET LOCAL search_path = public, pg_temp;
 CREATE TEMP TABLE dc_fix (k text PRIMARY KEY, id bigint) ON COMMIT DROP;
@@ -37,7 +39,7 @@ END $t$;
 
 -- ── FIXTURI (identitati sintetice; id-urile proiectelor / tronsoanelor vin din RETURNING) ──
 DO $fix$
-DECLARE v1 bigint; v2 bigint; t1 bigint; t2 bigint;
+DECLARE v1 bigint; v2 bigint; t1 bigint; t2 bigint; k1 bigint;
 BEGIN
   INSERT INTO public.employees (id, name, department) VALUES
     (9331, 'DRY CTC MP UNU', 'Executie'), (9332, 'DRY CTC RESP UNU', 'CTC'), (9333, 'DRY CTC EXEC', 'Executie'), (9334, 'DRY CTC RETRAS', 'CTC'),
@@ -68,8 +70,10 @@ BEGIN
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v1, 'TR12') RETURNING id INTO t1;
   INSERT INTO public.executie_tronsoane (proiect_id, cod) VALUES (v2, 'TR12') RETURNING id INTO t2;
   INSERT INTO dc_fix VALUES ('t1', t1), ('t2', t2);
-  INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, cod) VALUES (v1, t1, 'PL-DRY') RETURNING id INTO t2;
-  INSERT INTO dc_fix VALUES ('k1', t2);
+  -- pachetul: DOAR coloanele obligatorii ale productiei (proiect_id, tronson_id; tabelul NU are coloana „cod”: numar_document / cod_document_full le
+  -- pune triggerul productiei), ca in fixtura 20270114a trecuta pe clona
+  INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id) VALUES (v1, t1) RETURNING id INTO k1;
+  INSERT INTO dc_fix VALUES ('k1', k1);
   -- h: acces restrans la proiecte (20261209a) — doar P1
   INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('f3000000-0000-4000-8000-000000000081', v1, 'viewer');
   RAISE NOTICE 'DRY 20270121a fixturi ok: P1 % P2 % azi %', v1, v2, public._hr_azi();
