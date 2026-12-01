@@ -225,6 +225,12 @@ CAZURI
     rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
     [ "$rc" = 3 ] && { [[ "$m" == *"SQL dinamic"* ]] || [[ "$m" == *"forma nerecunoscuta"* ]]; } || { echo "ag_zi_relatii pe forma r5 '$l': cod $rc '$m' (asteptat 3)" >&2; exit 1; }
   done
+  # r6 (Jakarinos r5): continuarea peste form feed / vertical tab (octetii 0x0C / 0x0B) => segmentele reunite => refuz
+  for sep in $'\f' $'\v' $' \f\v\t '; do
+    printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\nDO %sBEGIN LO%s\n%s%sCK TABLE public.b IN SHARE MODE NOWAIT; END;%s;\n' "'" "'" "$sep" "'" "'" >"$Z/rau.sql"
+    rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+    [ "$rc" = 3 ] && [[ "$m" == *"SQL dinamic"* ]] || { echo "ag_zi_relatii pe continuare cu separator $(printf '%s' "$sep" | od -An -tx1): cod $rc '$m' (asteptat 3, SQL dinamic)" >&2; exit 1; }
+  done
   # acceptate in r4: mesaje cu lock-ul / apostrof dublat / ghilimele neinchise, format cu %L, VALUES pe doua linii
   printf '%s\n' "RAISE EXCEPTION 'lock-ul nu s-a luat pe %', x;" "RAISE EXCEPTION 'nu s''a putut: valoarea \"x', x;" \
     "RAISE NOTICE '20990101a: lock la % ms de la BEGIN', 5;" "RAISE NOTICE 'lock pe tabel';" \
@@ -338,6 +344,7 @@ escape-urile numerice din E-literal acceptate (r3)~{ DEC_RAU = 1; return "" }~{ 
 escape-ul tab nedecodat (r4, LOCK\tTABLE)~(c == "t" || c == "f" ? " "~(c == "f" ? " "
 U-amp la nivelul artefactului ignorat (r5)~== DQ)) printf~== DQ) && 0) printf
 U-amp in SQL interior ignorat (r5)~== DQ)) return 1~== DQ) && 0) return 1
+FF / VT nu continua literalul (r6)~ch == TAB || ch == FF || ch == VT) { act~ch == TAB) { act
 etichete dolar doar ASCII (r5)~TAGRE = "^([A-Za-z_" HI "][A-Za-z0-9_" HI "]*)?[$]"~TAGRE = "^([A-Za-z_][A-Za-z0-9_]*)?[$]"
 continuarea literalelor nereunita (r4)~if (ch == SQ) { st = "s"; i++;~if (0) { st = "s"; i++;
 continuarea literalelor interioare nereunita (r4)~{ i += RLENGTH; continue }~{ k = 1; break }

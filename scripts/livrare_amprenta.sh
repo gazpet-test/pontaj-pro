@@ -229,7 +229,7 @@ ag_zi_lex() {
   function lit_gata() { litacc = litacc lit; lit = ""; pend = 1 }
   function lit_final() { if (lit_rau(litacc, esc, uesc, 1)) printf "S\t%d\t-\t%s\n", NR, line; litacc = ""; pend = 0 }   # M_ZI_LIT_GATA
   BEGIN { SQ = sprintf("%c", 39); DQ = sprintf("%c", 34); BS = sprintf("%c", 92); CR = sprintf("%c", 13); TAB = sprintf("%c", 9); NL = sprintf("%c", 10)
-          BKS = sprintf("%c", 8); CONTRE = "^([[:space:]]|--[^" NL CR "]*)*" SQ
+          BKS = sprintf("%c", 8); FF = sprintf("%c", 12); VT = sprintf("%c", 11); CONTRE = "^([[:space:]]|--[^" NL CR "]*)*" SQ
           # „lock” in textul activ interior care POATE incepe o instructiune LOCK: urmat de sfarsit / ; % $ * ghilimele, de TABLE / ONLY, sau de
           # un nume urmat de sfarsit / . , ; * / IN / NOWAIT (identificatorii citati devin numele „q”; octetii non-ASCII sunt litere de nume).
           # „lock la % ms de la BEGIN”, „lock-ul ...”, „lock pe tabel” nu pot fi o instructiune LOCK valida => trec.
@@ -257,7 +257,7 @@ ag_zi_lex() {
         # dupa un literal inchis: doar spatii / comentarii -- pana la urmatorul apostrof = continuare de literal (PostgreSQL reuneste
         # segmentele) => segmentul urmator se adauga la acelasi literal; orice alt caracter termina literalul => analiza lui (lit_final)
         if (pend) {
-          if (ch == " " || ch == TAB) { act = act " "; i++; continue }
+          if (ch == " " || ch == TAB || ch == FF || ch == VT) { act = act " "; i++; continue }   # M_ZI_CONT_SPATIU (r6: FF / VT sunt spatiu la PostgreSQL)
           if (two == "--") { st = "l"; i += 2; continue }
           if (ch == SQ) { st = "s"; i++; act = act " "; continue }   # M_ZI_LIT_CONT
           lit_final()
