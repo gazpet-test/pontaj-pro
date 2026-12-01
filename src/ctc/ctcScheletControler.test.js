@@ -2,7 +2,7 @@
 // L05 (draftul supraviețuiește unei recitiri eșuate), schimbarea cărții, refuzurile. Fără React: controlerul e cel folosit EFECTIV de
 // CtcScheletCarte.jsx. Așteptările sunt scrise de mână din contract (docs/ctc/S0_SCHELET_CARTE.md §1.5) și din review, nu din cod (L25).
 import { describe, it, expect } from 'vitest'
-import { creeazaControlerSchelet, MESAJ_SALVARE_VECHE, MESAJ_RECITIT, MESAJ_FARA_DREPT_SCHELET } from './ctcScheletControler.js'
+import { creeazaControlerSchelet, MESAJ_SALVARE_VECHE, MESAJ_RECITIT, MESAJ_FARA_DREPT_SCHELET, MESAJ_EDITAT_IN_TIMPUL_SALVARII } from './ctcScheletControler.js'
 
 // promisiune controlată din test
 const amanata = () => { let ok, nu; const p = new Promise((a, b) => { ok = a; nu = b }); return { p, ok, nu } }
@@ -149,6 +149,44 @@ describe('L24 — sesiunea modalului', () => {
     m.setSchelet(async (id) => schelet(id, 5))
     expect(await m.ctrl.reincearcaRecitirea()).toBe('gata')
     expect(m.toasturi.at(-1)).toEqual({ m: MESAJ_RECITIT, t: 'warn' }); expect(m.ctrl.stare().reconciliere).toEqual({ stare: 'recitita' })
+  })
+  it('CITIRI suprapuse: încărcarea completă a lui B, depășită de reconcilierea lui A care EȘUEAZĂ → ecranul rămâne vizibil („gata”, datele vechi), nu „Se încarcă…” la nesfârșit (Jakarinos r4 P2-1)', async () => {
+    const m = mediu(); await m.ctrl.incarca()
+    const dateVechi = m.ctrl.stare().date
+    m.ctrl.deschideModal({ tip: 'unitate', cheie: 'unitate:3' })
+    const a = amanata(); const rezA = m.ctrl.ruleaza(() => a.p, 'A ok', { cheieDraft: 'unitate:3' })   // A în așteptare
+    m.ctrl.inchideModal(); m.ctrl.deschideModal({ tip: 'pccvi', cheie: 'pccvi:3:nou' })
+    // B reușește → încărcare COMPLETĂ (stareInc = 'incarc'), a cărei citire a scheletului rămâne în așteptare
+    const citireB = amanata(); let citiriUrmatoare = 0
+    m.setSchelet(() => { citiriUrmatoare++; return citiriUrmatoare === 1 ? citireB.p : Promise.reject(new Error('offline')) })
+    const rezB = m.ctrl.ruleaza(async () => ({}), 'B ok')
+    await asteapta(); expect(m.ctrl.stare().stareInc).toBe('incarc')
+    // A reușește → reconciliere (pastreazaModal) care depășește citirea lui B și EȘUEAZĂ
+    a.ok({}); expect(await rezA).toEqual({ efect: 'succes_sesiune_schimbata' })
+    // citirea lui B se termină abia acum: e depășită, nu mai atinge starea
+    citireB.ok(schelet(3, 9)); expect(await rezB).toEqual({ efect: 'succes' })
+    await asteapta()
+    const s = m.ctrl.stare()
+    expect(s.stareInc).toBe('gata'); expect(s.date).toBe(dateVechi)                                 // vizibil, cu datele vechi (nu 'incarc', nu datele depășite)
+    expect(s.reconciliere).toMatchObject({ stare: 'esuata' })
+    m.setSchelet(async (id) => schelet(id, 4))
+    expect(await m.ctrl.reincearcaRecitirea()).toBe('gata'); expect(m.ctrl.stare().date.view.unitati_active).toBe(4)
+  })
+  it('EDITARE în același formular cât salvarea rulează: ce s-a trimis e salvat, ce s-a tastat după RĂMÂNE în formularul deschis, starea se recitește (Jakarinos r4 P2-2)', async () => {
+    const m = mediu(); await m.ctrl.incarca()
+    m.ctrl.deschideModal({ tip: 'unitate', cheie: 'unitate:3' }); m.ctrl.setDraft('unitate:3', { cod: 'T1' })
+    const rpc = amanata(); const rez = m.ctrl.ruleaza(() => rpc.p, '✓ Unitate adăugată.', { cheieDraft: 'unitate:3' })
+    m.ctrl.setDraft('unitate:3', f => ({ ...f, cod: 'T2' }))                                        // tastează în timpul salvării (câmpurile sunt editabile)
+    const c = m.citiri.length
+    rpc.ok({}); expect(await rez).toEqual({ efect: 'succes_draft_editat' })
+    const s = m.ctrl.stare()
+    expect(s.modal).toEqual({ tip: 'unitate', cheie: 'unitate:3' })                                  // formularul NU se închide
+    expect(s.drafturi['unitate:3']).toEqual({ cod: 'T2' })                                           // T2 rămâne
+    expect(m.toasturi.at(-1).m).toBe('✓ Unitate adăugată.' + MESAJ_EDITAT_IN_TIMPUL_SALVARII); expect(m.toasturi.at(-1).t).toBe('warn')
+    expect(m.citiri.length).toBe(c + 1); expect(s.reconciliere).toEqual({ stare: 'recitita' })      // starea s-a recitit (fără al doilea toast)
+    // fără editare în timpul salvării: comportamentul normal (închide, șterge draftul)
+    expect(await m.ctrl.ruleaza(async () => ({}), '✓ Unitate adăugată.', { cheieDraft: 'unitate:3' })).toEqual({ efect: 'succes' })
+    expect(m.ctrl.stare().modal).toBeNull(); expect(m.ctrl.stare().drafturi).toEqual({})
   })
   it('demontarea invalidează acțiunile în curs', async () => {
     const m = mediu(); await m.ctrl.incarca()
