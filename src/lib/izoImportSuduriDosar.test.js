@@ -301,6 +301,81 @@ describe('centralizatorul DWG (format beneficiar)', () => {
   })
 })
 
+// formatul de km al centralizatoarelor beneficiarului (DWG_00145, T2): celula = metri, afișată „2+009.03”; valorile așteptate sunt scrise de mână (L25)
+describe('formatul numeric de km „0\\+000.00” (coloana POZ. KM)', () => {
+  const KM = '0\\+000.00'
+  const scrieCiteste = async ws => {
+    const XLSX = await import('xlsx-js-style')
+    const { OPTIUNI_CITIRE } = await import('./izoImportSuduriDosar.js')
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'CENTRALIZATOR')
+    return randuriDinFoaie(XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', ...OPTIUNI_CITIRE }).Sheets.CENTRALIZATOR, XLSX.utils, XLSX.SSF)
+  }
+  it('registru construit în memorie ca DWG_00145 (POZ. KM cu formatul km, formule cumulative cu rezultat): km citit în metri, previzualizarea fără blocante', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const ws = XLSX.utils.aoa_to_sheet(dwg([
+      rd(1, 'S1', 'A', 9.03, 'TRONSON 2', '2+000', 'T2S1'), rd(2, 'S2', 'A', 12.34, 'TRONSON 2', 2009.03, 'T2S2'),
+      rd(3, 'S3', 'A', 7.99, 'TRONSON 2', 2017.02, 'T2S3'), rd(4, 'S4', 'A', 12.3, 'TRONSON 2', 48.97, 'T2S4R'),
+    ]))
+    ws.I14.z = KM; ws.I15.z = KM; ws.I16.z = KM; ws.I17.z = KM; ws.I16.f = 'I15+G16'   // I14 e text „2+000” (ca în fișier), I16 formulă cu rezultat memorat
+    const rows = await scrieCiteste(ws)
+    expect(rows[13][8]).toBe('2+000')
+    expect(rows[14][8]).toEqual({ numar: 2009.03, text: '2+009.03', km: true })
+    expect(rows[15][8]).toEqual({ numar: 2017.02, text: '2+017.02', km: true })
+    expect(rows[16][8]).toEqual({ numar: 48.97, text: '0+048.97', km: true })   // sub 1 000 m: redarea Excel „0+048.97” (biblioteca afișează „+48.97”)
+    const c = citesteWorkbook({ fisier: '30_GAZ_CTG1_DWG_00145_Pachet de probe Tronson 2.xlsx', foi: [{ nume: 'CENTRALIZATOR', rows }] })
+    expect(c.probleme).toEqual([]); expect(c.tronson_text).toBe('T2')
+    expect(c.randuri.map(r => [r.rand, r.indicativ, r.lungime_m, r.km_m])).toEqual([[14, 'T2S1', 9.03, 2000], [15, 'T2S2', 12.34, 2009.03], [16, 'T2S3', 7.99, 2017.02], [17, 'T2S4R', 12.3, 48.97]])
+    const p = previzualizeazaLocal(c, { tronsonCod: 'T2' })
+    expect(p.blocante).toEqual([]); expect(p.aplicabil).toBe(true); expect(p.numar).toMatchObject({ total: 4, refaceri: 1 })
+    expect(construiestePayload(c, { fisierSha256: SHA }).randuri.map(r => r.km_m)).toEqual([2000, 2009.03, 2017.02, 48.97])
+  })
+  it('variantele „0\\+000”, „0\\+000.0”, „0"+"000.00”: acceptate doar când afișarea arată exact valoarea; negativ / zecimale ascunse = eroare', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const ws = XLSX.utils.aoa_to_sheet([[2009, 2009.03, 2009.5, 2009.03, 12345.6, 2009.035, -5, 2017.0200000000002, 0]])
+    ws.A1.z = '0\\+000'; ws.B1.z = '0\\+000'; ws.C1.z = '0\\+000.0'; ws.D1.z = '0\\+000.0'; ws.E1.z = '0"+"000.00'; ws.F1.z = KM; ws.G1.z = KM; ws.H1.z = KM; ws.I1.z = KM
+    const r = randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]
+    expect(r[0]).toEqual({ numar: 2009, text: '2+009', km: true })
+    expect(r[1]).toEqual({ eroare: 'format km „0\\+000”: valoarea 2009.03 are mai multe zecimale decât afișează formatul' })
+    expect(r[2]).toEqual({ numar: 2009.5, text: '2+009.5', km: true })
+    expect(r[3]).toEqual({ eroare: 'format km „0\\+000.0”: valoarea 2009.03 are mai multe zecimale decât afișează formatul' })
+    expect(r[4]).toEqual({ numar: 12345.6, text: '12+345.60', km: true })
+    expect(r[5]).toEqual({ eroare: 'format km „0\\+000.00”: valoarea 2009.035 are mai multe zecimale decât afișează formatul' })
+    expect(r[6]).toEqual({ eroare: 'format km „0\\+000.00”: valoare negativă sau nenumerică' })
+    expect(r[7]).toEqual({ numar: 2017.0200000000002, text: '2+017.02', km: true }); expect(kmDinText(r[7])).toBe(2017.02)   // zgomotul de virgulă mobilă al formulelor
+    expect(r[8]).toEqual({ numar: 0, text: '0+000.00', km: true }); expect(kmDinText(r[8])).toBe(null)   // 0 = necompletat (convenția formularului)
+    // după scriere + recitire, cu textul afișat regenerat de bibliotecă: același rezultat
+    const re = await scrieCiteste(ws)
+    expect(re[0][0]).toEqual(r[0]); expect(re[0][2]).toEqual(r[2]); expect(re[0][4]).toEqual(r[4]); expect(re[0][7]).toEqual(r[7])
+    expect(re[0][1].eroare).toBe('format km „0\\+000” (afișat 2+009): valoarea 2009.03 are mai multe zecimale decât afișează formatul')
+    expect(re[0][5].eroare).toBe('format km „0\\+000.00” (afișat 2+009.04): valoarea 2009.035 are mai multe zecimale decât afișează formatul')
+  })
+  it('afișarea care nu corespunde valorii = eroare; formula fără rezultat rămâne eroare; formele vecine (3 zecimale, secțiuni, culori, unități) rămân refuzate', async () => {
+    const XLSX = await import('xlsx-js-style')
+    const ws = XLSX.utils.aoa_to_sheet([[2009.03, 2009.03, 2009.03, 2009.03, 2009.03, 2009.03, 2009.03]])
+    ws.A1.w = '2+009.04'; ws.A1.z = KM
+    ws.B1 = { t: 'z', f: 'I15+G16', z: KM }
+    ws.C1.z = '0\\+000.000'; ws.D1.z = '00\\+000.00'; ws.E1.z = '0\\+000.00;'; ws.F1.z = '[Red]0\\+000.00'; ws.G1.z = '0\\+000.00" m"'
+    const r = randuriDinFoaie(ws, XLSX.utils, XLSX.SSF)[0]
+    expect(r[0]).toEqual({ eroare: 'format km „0\\+000.00” (afișat 2+009.04): afișarea nu corespunde valorii 2009.03' })
+    expect(r[1]).toEqual({ eroare: 'formulă fără rezultat (=I15+G16)' })
+    expect(r.slice(2).map(x => x.eroare)).toEqual(['format „0\\+000.000”', 'format „00\\+000.00”', 'format „0\\+000.00;”', 'format „[Red]0\\+000.00”', 'format „0\\+000.00" m"”'])
+  })
+  it('celula cu format de km în ORICE altă coloană citită (CANT., SERIE, TRONSON, lungimea schemei interne) = eroare pe rând, ca înainte', () => {
+    const kmc = (numar, text) => ({ numar, text, km: true })
+    const c = citesteCentralizatorDwg({ fisier: 'x', foaie: 'y', rows: dwg([rd(1, 'S1', 'A', kmc(12.37, '0+012.37'), 'T2', kmc(2009.03, '2+009.03'), 'T2S1'), rd(2, kmc(123, '0+123'), 'A', 12, 'T2', 0, 'T2S2'), rd(3, 'S3', 'A', 12, kmc(2, '0+002'), 0, 'T2S3')]) })
+    expect(c.randuri).toEqual([])
+    expect(c.probleme).toEqual([
+      'rândul 14: eroare Excel în cant (G14: format km (afișat 0+012.37) în afara coloanei POZ. KM)',
+      'rândul 15: eroare Excel în serie (C15: format km (afișat 0+123) în afara coloanei POZ. KM)',
+      'rândul 16: eroare Excel în tronson (H16: format km (afișat 0+002) în afara coloanei POZ. KM)',
+      'coloana TRONSON e goală: tronsonul fișierului nu se poate citi'])
+    expect(previzualizeazaLocal(c, { tronsonCod: 'T2' }).aplicabil).toBe(false)
+    const i = citesteCentralizatorIntern({ fisier: 'x', foaie: 'y', rows: intern([['T1S1', 'S1', 'A', kmc(12.37, '0+012.37'), 'P']]) })
+    expect(i.randuri).toEqual([]); expect(i.probleme).toEqual(['rândul 5: eroare Excel în lungime (D5: format km (afișat 0+012.37) în afara coloanei POZ. KM)'])
+    expect(numar2(kmc(12.37, '0+012.37'))).toEqual({ invalid: 'format km 0+012.37' })   // plasa: o poziție km nu e o lungime
+  })
+})
+
 describe('previzualizarea locală (aceleași reguli ca serverul, fără bază)', () => {
   const citire = () => citesteCentralizatorIntern({ fisier: 'schema.xlsx', foaie: 'Centralizator', rows: intern([
     ['T1S108', '254CA00001', 'SA00001', 12.37, 'P1'], ['T1S78R', '254CA00003', 'SA00002', 12.3, 'P2'], ['T1S77', null, 'SA00002', 12.3, 'P2'], ['T2S223', '254CA00004', 'SA00002', 12.34]]) })

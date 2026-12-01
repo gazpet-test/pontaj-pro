@@ -11,9 +11,16 @@ Un **import** = un fișier (o foaie), un tronson, o aplicare. Două formate citi
 | Format | Fișier | Coloane citite | Km (doar comparat, nu stocat) |
 |---|---|---|---|
 | `centralizator_intern` | schema de montaj internă, foaia „Centralizator” (antet pe rândul 3: Indicativ sudura, Serie unica de identificare, Sarja, Lungime teava, Poanson sudor; Nr.WPS și Procedeu goale) | indicativ, serie, șarjă, lungime, poanson | lipsă (NULL) |
-| `centralizator_dwg` | centralizatorul beneficiarului „înainte de lansare”, foaia CENTRALIZATOR (antet cu POZ., SERIE UNICĂ…, ȘARJĂ, CANT., TRONSON, POZ. KM, SUDURĂ) | indicativ (SUDURĂ), serie, șarjă, lungime (CANT.), km (POZ. KM) | `a+bbb.cc` → metri; `0` / gol = necunoscut |
+| `centralizator_dwg` | centralizatorul beneficiarului „înainte de lansare”, foaia CENTRALIZATOR (antet cu POZ., SERIE UNICĂ…, ȘARJĂ, CANT., TRONSON, POZ. KM, SUDURĂ) | indicativ (SUDURĂ), serie, șarjă, lungime (CANT.), km (POZ. KM) | `a+bbb.cc` → metri; număr cu formatul de km (mai jos) → metri; `0` / gol = necunoscut |
 
 Rândurile fără indicativ și fără serie se sar (rândurile goale ale formularului). Rândurile cu serie dar fără indicativ sunt raportate (nu intră).
+
+**Formatul numeric de km (01.12.2026, DWG_00145 T2).** Centralizatoarele pot ține POZ. KM ca NUMĂR (metri, adesea formulă cumulativă `I15+G16`) cu formatul
+Excel `0\+000.00` (afișat „2+009.03”). Se acceptă exact variantele `0\+000`, `0\+000.0`, `0\+000.00`, cu „+” scăpat sau între ghilimele (`0"+"000.00`), și
+DOAR dacă afișarea arată exact valoarea: număr finit ≥ 0 cu cel mult atâtea zecimale câte arată formatul (2009,035 cu `.00` sau 2009,03 cu `0\+000` = eroare
+pe rând). Textul afișat se calculează din valoare (în .xlsx nu e scris în fișier; biblioteca îl regenerează greșit sub 1 000 m: „+48.97” în loc de „0+048.97”)
+și se compară pe cifre cu cel al bibliotecii. O celulă cu formatul de km în ORICE altă coloană citită (CANT., SERIE, TRONSON, lungimea schemei interne) rămâne
+eroare pe rând, ca înainte. Orice altă formă (3 zecimale, secțiuni `;`, culori, unități, `00\+000`) rămâne refuzată de lista albă a formatelor numerice.
 
 **Un singur km pe sudură (decizia owner-ului, 28.11.2026, runda 2).** Poziția sudurii în ERP este `executie_tevi.poz_km_m` (întreg, metri) a țevii legate, din
 pachetele de lansare. Km-ul citit din schemă / POZ. KM rămâne **doar în payload și în previzualizare**: planul îl compară cu `poz_km_m` al țevii legate
