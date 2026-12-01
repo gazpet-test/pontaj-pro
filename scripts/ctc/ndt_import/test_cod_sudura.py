@@ -63,6 +63,26 @@ class TestParitateSql(unittest.TestCase):
         self.assertEqual(afisare_cod('T10S1#SAA'), 'T10 SA1A')
         self.assertEqual(afisare_cod('T3S191BIS'), 'T3S191BIS')
 
+    def test_rr_refuzat_si_cheia_canonica_idempotenta(self):
+        # Jakarinos r3 P2: T10SA1RR / T10SA1RR2 dădeau cheia T10S1#SAR, recitită T10S1#SA → refuz explicit, pe serii și pe seria S
+        for c in ('T10SA1RR', 'T10SA1RR2', 'T10S1RR', 'T10S1RR2', 'T10S1/RR', 'SA1RR', 'T10S1#SARR', 'T7SSR20RR'):
+            self.assertEqual(normalizeaza_cod(c, 10 if not c.startswith('T7') else 7), {'stare': 'nepotrivit', 'motiv': 'remediere_ambigua'}, c)
+        # forme vecine care rămân acceptate (R în interior / prima remediere)
+        self.assertEqual(normalizeaza_cod('T10S1#SAR', 10)['cheie'], 'T10S1#SA')
+        self.assertEqual(normalizeaza_cod('T10S1RA', 10)['cheie'], 'T10S1RA')
+        # idempotența: pentru TOATE codurile acceptate din tabelul comun, cheia canonică recitită dă aceeași cheie, fără remediere
+        n = 0
+        for c in CAZURI['cazuri']:
+            a = c['asteptat']
+            if a.get('stare') != 'ok':
+                continue
+            n += 1
+            b = normalizeaza_cod(a['cheie'], a['tronson'])
+            with self.subTest(raw=c['in'], cheie=a['cheie']):
+                self.assertEqual((b['stare'], b['cheie'], b['nr'], b['serie'], b['inlocuieste'], b['remediere']),
+                                 ('ok', a['cheie'], a['nr'], a['serie'], a['inlocuieste'], 0))
+        self.assertGreater(n, 50)
+
     def test_nbsp_nu_e_spatiu_pentru_regex(self):
         # \s din SQL = spațiile ASCII; extractorul curăță NBSP înainte (tabel_html.curata), replica nu-l ghicește
         self.assertEqual(normalizeaza_cod('GAZPET\u00a0TR1 S5', 1)['stare'], 'nepotrivit')

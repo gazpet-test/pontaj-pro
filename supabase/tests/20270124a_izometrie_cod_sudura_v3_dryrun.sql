@@ -93,7 +93,10 @@ BEGIN
       ('TD10SW5', 10, 'nepotrivit|prefix_td_neclar'), ('T10SA1#SA', 10, 'nepotrivit|serie_ambigua'), ('T10S1 #SA', 10, 'nepotrivit|serie_ambigua'),
       ('T10SA1R1', 10, 'nepotrivit|remediere_ambigua'), ('S191BISR1', 3, 'nepotrivit|remediere_ambigua'), ('T10 S A1', 10, 'nepotrivit|format'),
       ('T3S191/BIS', 3, 'nepotrivit|format'), ('T10SX1', 10, 'nepotrivit|format'), ('SA1', NULL, 'nepotrivit|fara_tronson'),
-      ('T11SA1', 10, 'nepotrivit|alt_tronson'), ('T12S88?1', 12, 'nepotrivit|format')) x(raw, t, ast) LOOP
+      ('T11SA1', 10, 'nepotrivit|alt_tronson'), ('T12S88?1', 12, 'nepotrivit|format'),
+      -- r3: sufixul ramas terminat in R dupa scoaterea remedierii (cheie instabila) = remediere_ambigua, pe serii si pe seria S
+      ('T10SA1RR', 10, 'nepotrivit|remediere_ambigua'), ('T10SA1RR2', 10, 'nepotrivit|remediere_ambigua'), ('T10S1RR', 10, 'nepotrivit|remediere_ambigua'),
+      ('T10S1/RR', 10, 'nepotrivit|remediere_ambigua'), ('SA1RR', 10, 'nepotrivit|remediere_ambigua'), ('T10S1#SAR', 10, 'ok|T10S1#SA|#SA|SA|-|1')) x(raw, t, ast) LOOP
     n := public.fn_sud_cod_normalizeaza(r.raw, r.t);
     v_got := CASE WHEN n->>'stare' = 'ok' THEN concat_ws('|', 'ok', n->>'cheie', n->>'sufix', n->>'serie', coalesce(n->>'inlocuieste', '-'), n->>'remediere')
                   ELSE concat_ws('|', n->>'stare', n->>'motiv') END;
@@ -105,6 +108,14 @@ BEGIN
      OR public.fn_sud_cod_normalizeaza(public.fn_sud_cod_normalizeaza('T7SSR20R2', 7)->>'cheie', 7)->>'cheie' IS DISTINCT FROM 'T7S20#SR' THEN
     RAISE EXCEPTION 't_normalizeaza FAIL: seria se amesteca sau cheia nu se citeste inapoi';
   END IF;
+  -- idempotenta (r3): pentru TOATE codurile acceptate din lista de mai sus, cheia canonica recitita da aceeasi cheie, fara remediere
+  SELECT string_agg(x.raw, ', ') INTO v_got
+    FROM (VALUES ('T10SA1'), ('T10 SA 6'), ('T7SSR20R'), ('T10SA1AR3'), ('S191BISR2'), ('T10SA1BIS'), ('T12S5/AR2'), ('T12S5SA'), ('GAZPET TR9 S438R2'),
+                 ('T10S1#SAR'), ('T10S1AR'), ('T10S1/R')) x(raw)
+    CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(x.raw, coalesce(public.fn_sud_tronson_nr(x.raw), CASE WHEN x.raw LIKE 'S191%' THEN 3 END)) AS n) a
+    CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(a.n->>'cheie', (a.n->>'tronson')::integer) AS n) b
+   WHERE a.n->>'stare' IS DISTINCT FROM 'ok' OR b.n->>'cheie' IS DISTINCT FROM a.n->>'cheie' OR b.n->>'remediere' IS DISTINCT FROM '0';
+  IF v_got IS NOT NULL THEN RAISE EXCEPTION 't_normalizeaza FAIL: cheia canonica nu se reciteste identic: %', v_got; END IF;
   RAISE NOTICE 'DRY 20270124a t_normalizeaza ok (33 cazuri)';
 END $t$;
 

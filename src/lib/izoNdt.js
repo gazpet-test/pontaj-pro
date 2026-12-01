@@ -124,6 +124,8 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
     if (m[2] === '0' || m[2] === '1') { rez.motiv = 'remediere_ambigua'; return rez }
     remediere = Number(m[2]); refacuta = true; sufix = m[1].replace(/\/$/, '')
   }
+  // v3 (r3): după scoaterea remedierii sufixul NU poate rămâne terminat în „R” (RR, RR2, /RR): cheia s-ar reciti ca altă remediere → instabilă, refuz
+  if (/R$/.test(sufix)) { rez.motiv = 'remediere_ambigua'; return rez }
   // BIS / NOU = sudură NOUĂ care o înlocuiește pe cea tăiată (aceeași serie, același număr); seria ≠ S intră în sufix ca „#S?”
   const marcaj = serie === 'S' ? '' : `#${serie}`
   rez.inlocuieste = sufix === 'BIS' || sufix === 'NOU' ? `T${tronson}S${nr}${marcaj}` : null

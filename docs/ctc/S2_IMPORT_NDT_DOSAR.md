@@ -88,6 +88,8 @@ Decizia proprietarului (01.12.2026, Lot 1) și forma cheii (varianta D): detalii
 `docs/izometrie/COD_SUDURA_V3.md`. Pe scurt: `T10SA1` → cheia `T10S1#SA` (≠ `T10S1`), `T7SSR20` → `T7S20#SR`, `T3S191BIS` → `T3S191BIS` cu
 `inlocuieste = T3S191`; `TD…` = `nepotrivit` / `prefix_td_neclar`. Extractorul, ecranul și serverul au aceeași regulă (paritate pe
 `cazuri_cod_sql.json` + 30000 de coduri generate). Afișarea pentru om: `afisareCodSudura` („T10 SA1”).
+Extractorul v1.3.0: numărătorul independent și ancora din textul liber recunosc și seriile (`T1SA77`, `T10 SA 6`, `T7SSR20`), „TD…” și o serie
+necunoscută — un cod în plus (comentariu, atribut, text liber) duce pagina la `ai_necesar`. Forma „RR” (`T10SA1RR`) = `remediere_ambigua`.
 
 ## 4. Rularea extractorului
 

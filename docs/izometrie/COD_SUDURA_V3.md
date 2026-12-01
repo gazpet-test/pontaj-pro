@@ -35,13 +35,18 @@ neambiguu. Ieșirea funcției primește mereu `serie` și `inlocuieste` (pe `ok`
 | `TD10SW5`, `TD 10 SW 5` | `prefix_td_neclar` — sensul lui „TD” nu e confirmat (tronson? altceva?) |
 | `T10SA1#SA`, `T10S1 #SA`, `T10S1#SX`, `T10S1#` | `serie_ambigua` — „#” în afara formei canonice |
 | `T10SA1R1`, `S191BISR1` | `remediere_ambigua` (ca în v2) |
+| `T10SA1RR`, `T10SA1RR2`, `T10S1RR`, `T10S1/RR` | `remediere_ambigua` (r3): după scoaterea remedierii sufixul ar rămâne terminat în „R”, iar cheia (`T10S1#SAR`) s-ar reciti ca altă remediere (`T10S1#SA`) — cheie instabilă |
 | `T10 S A1`, `T10SX1`, `T3S191/BIS`, `T3S191ABIS`, `T3S191BISA`, `T10S1BIS2` | `format` |
 
 ## Regula de construcție (paritate)
 Formele v1 / v2 se încearcă **întâi**, cu exact regexurile de azi; ramura v3 doar când ambele lipsesc (azi `format`). Deci orice cod recunoscut
-azi dă aceeași cheie și aceleași câmpuri (plus `serie = 'S'`, `inlocuieste = null`). Dovezi:
-- `scripts/pglite/test_ndt_import_cod_local.mjs`: funcția SQL reală (din migrare) pe `cazuri_cod_sql.json` (114 cazuri) + **30000 de coduri generate**:
-  SQL = Python (`cod_sudura.py`) = JS (`src/lib/izoNdt.js`), v3 = v2 pe tot ce v2 citește, cheia canonică se citește înapoi identic;
+azi dă aceeași cheie și aceleași câmpuri (plus `serie = 'S'`, `inlocuieste = null`), cu **o singură abatere** (r3): forma „RR” (`T10S1RR`, `T10S1RR2`,
+`T10S1/RR`), pe care v2 o citea `ok` cu cheia instabilă `T10S1R`, e acum `remediere_ambigua` pe toate ramurile. Migrarea refuză explicit (nimic schimbat,
+decizie umană) dacă există deja astfel de chei în `sud_buletin_randuri` (`ok`), `sud_coordonate` sau `sud_suduri_eliminate`.
+**Idempotența**: pentru orice cod acceptat, normalizarea cheii canonice dă aceeași cheie (fără remediere). Dovezi:
+- `scripts/pglite/test_ndt_import_cod_local.mjs`: funcția SQL reală (din migrare) pe `cazuri_cod_sql.json` (132 de cazuri) + **30000 de coduri generate**:
+  SQL = Python (`cod_sudura.py`) = JS (`src/lib/izoNdt.js`), v3 = v2 pe tot ce v2 citește (în afara „RR”), cheia canonică a TUTUROR codurilor acceptate
+  (v1 / v2 / v3) se recitește identic în SQL, Python și JS, fiecare pe propria ieșire;
 - `scripts/ctc/ndt_import/test_cod_sudura.py`, `src/izoNdtImportDosar.test.js`, `src/izoCodSudurav3.test.js`.
 
 ## Consumatorii verificați (SA1 ≠ S1 în fiecare)
@@ -50,6 +55,19 @@ azi dă aceeași cheie și aceleași câmpuri (plus `serie = 'S'`, `inlocuieste 
 - importul din dosar: previzualizarea locală (`previzualizeazaLocal`) + serverul `fn_izo_dosar_plan` / `aplica` (secțiunea 3c din
   `scripts/pglite/test_izometrie_suduri_dosar_local.mjs`: S1 / SA1 / SW1 / SR1 = patru rânduri `izo_suduri` distincte);
 - `sud_coordonate` (`fn_sud_coord_incarca` / `confirma`), `sud_suduri_eliminate` (`fn_sud_sudura_elimina`, BIS ca înlocuitoare).
+- (r3) fișierul de coordonate citit în ecran (`parseazaCoordonate`, `src/lib/izoCoordonate.js`) și lanțul inventarului (`lantSuduri` →
+  `construiesteRanduriInventar` / exportul Excel, `src/exportInventarXlsx.js`) folosesc acum `normalizeazaRandBuletin` (v3), nu regula veche:
+  `T10SA1`, `T10 SA1` (cod scris cu spațiu, lipit înapoi doar dacă niciun câmp al codului nu e număr) și `T10S1#SA` → cheia `10|1|#SA` / codul `T10S1#SA`;
+  S1 și SA1 sunt suduri separate în lanț, cu vecinii lor; eticheta din inventar = „T10 SA1” (`etichetaSudura`). Consecință aliniată cu serverul:
+  `R2…R9` = aceeași sudură ca originalul (înainte, în inventar, `T10S1R2` era altă sudură), iar `R1` / `RR` / `TD…` apar ca `cod_sudura_nevalid`
+  cu motivul în `detaliu` (sau `nesigur` / `cod_<motiv>` în fișierul de coordonate) — nimic nu dispare.
+- (r3) extractorul fără AI (`scripts/ctc/ndt_import/extrage.py`, v1.3.0): numărătorul de coduri și ancora din textul liber recunosc aceeași familie
+  (seriile, „S”+SR, „TD…”, o serie necunoscută); un cod în plus într-un comentariu / atribut / text liber face pagina `ai_necesar`, nu se pierde.
+  Testul de familie: orice cod complet acceptat de normalizator (tabelul comun + un set generat) e văzut exact o dată.
+
+## Decizii rămase deschise la proprietar (NU sunt schimbate de r3)
+- `TD…` (ex. `TD10SW5`): refuzat explicit, `prefix_td_neclar`, până la confirmarea sensului lui „TD”.
+- `T7SR20` = aceeași serie SR ca `T7SSR20` (cheia `T7S20#SR`); dacă proprietarul decide altfel, se schimbă gramatica în toate trei replicile.
 - Afișarea pentru om: `afisareCodSudura` (`src/lib/izoNdt.js`, `afisare_cod` în Python): `T10S1#SA` → „T10 SA1”; doar afișare, niciodată cheie.
 
 ## Migrarea 20270124a

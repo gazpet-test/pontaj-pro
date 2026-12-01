@@ -17,6 +17,10 @@
 --     sud_coordonate.cheie (CHECK '^T[0-9]+S[0-9]+') o acceptă. Cheia canonică se citește și înapoi (T10S1#SA → aceeași cheie).
 --     Combinații: SA1A → sufix '#SAA' (seria are mereu 2 litere, deci '#' + 2 litere + restul e neambiguu); remedierile rămân în afara cheii ca în v2
 --     (SA1R → remediere 1, SA1R2 → 2, SA1AR3 → sufix '#SAA', 3; SA1R1 / R0 → 'remediere_ambigua').
+--   * „RR” (r3, Jakarinos P2): sufixul care după scoaterea remedierii rămâne terminat în „R” (T10SA1RR, T10SA1RR2, și pe seria S: T10S1RR, T10S1/RR)
+--     dădea o cheie care se recitea ca altă remediere (T10S1#SAR → T10S1#SA) → 'nepotrivit', motiv 'remediere_ambigua', pe TOATE ramurile.
+--     E SINGURA abatere de la „v2 neschimbat”: v2 citea T10S1RR 'ok' cu cheia instabilă T10S1R; preflight-ul refuză dacă există deja astfel de chei.
+--     Proba: pe toate cazurile acceptate (tabelul + setul generat) normalizarea cheii canonice dă aceeași cheie (idempotență).
 --   * BIS / NOU (sudura tăiată și refăcută: cupon de probă, sau tăiată după 3 reparații): T3S191BIS → sufix 'BIS', cheie 'T3S191BIS',
 --     „inlocuieste” = 'T3S191' (cheia sudurii tăiate, ca ecranul să propună fn_sud_sudura_elimina — migrarea NU elimină nimic). Cu remediere: S191BISR2
 --     → sufix 'BIS', remediere 2. Pe o serie: SA1BIS → sufix '#SABIS', inlocuieste 'T10S1#SA'.
@@ -128,6 +132,15 @@ BEGIN
   IF v_n > 0 THEN
     RAISE EXCEPTION '20270124a: % randuri din sud_buletin_randuri nu corespund normalizatorului v2 (tronson redenumit / date scrise altfel); decizie umana inainte; nimic schimbat', v_n;
   END IF;
+  -- singura formă pe care v2 o citea 'ok' și v3 o refuză: sufixul rămas terminat în „R” după scoaterea remedierii (T10S1RR → cheia T10S1R, recitită
+  -- T10S1 + remediere: instabilă; v3 = 'remediere_ambigua'). Dacă există deja astfel de chei (rânduri 'ok', coordonate, suduri eliminate), refuz explicit
+  SELECT (SELECT count(*) FROM public.sud_buletin_randuri WHERE stare_cod = 'ok' AND right(sufix, 1) = 'R')
+       + (SELECT count(*) FROM public.sud_coordonate WHERE right(cheie, 1) = 'R')
+       + (SELECT count(*) FROM public.sud_suduri_eliminate e
+           WHERE right(e.cheie, 1) = 'R' OR EXISTS (SELECT 1 FROM unnest(e.inlocuita_de) k WHERE right(k, 1) = 'R')) INTO v_n;
+  IF v_n > 0 THEN
+    RAISE EXCEPTION '20270124a: % chei v2 terminate in R (forma RR, refuzata de v3 ca remediere_ambigua) in sud_buletin_randuri / sud_coordonate / sud_suduri_eliminate; decizie umana inainte; nimic schimbat', v_n;
+  END IF;
   SELECT count(*) INTO v_n FROM public.sud_buletin_randuri WHERE stare_cod = 'nepotrivit';
   RAISE NOTICE '20270124a: % randuri nepotrivite verificate cu normalizatorul v3 (re-normalizate doar cele pe care v3 le citeste altfel)', v_n;
   -- cheile din celelalte două tabele care țin chei derivate, citite ACUM cu v2 (amprentă pe id → cheia recalculată; rândurile existente la preflight):
@@ -190,6 +203,8 @@ BEGIN
     v_rem := v_m[2]::integer; v_ref := true; v_suf := regexp_replace(v_m[1], '/$', '');
   ELSIF right(v_suf, 1) = 'R' THEN v_rem := 1; v_ref := true; v_suf := regexp_replace(left(v_suf, length(v_suf) - 1), '/$', '');
   END IF;
+  -- v3: după scoaterea remedierii, sufixul NU poate rămâne terminat în „R” (RR, RR2, /RR): cheia s-ar reciti ca altă remediere → instabilă, refuz
+  IF right(v_suf, 1) = 'R' THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'remediere_ambigua'); END IF;
   -- BIS / NOU = sudură NOUĂ care o înlocuiește pe cea tăiată (același tronson, aceeași serie, același număr); seria ≠ S intră în sufix ca „#S?”
   IF v_suf IN ('BIS', 'NOU') THEN v_inl := 'T' || v_t || 'S' || v_nr || CASE WHEN v_ser <> 'S' THEN '#' || v_ser ELSE '' END; END IF;
   IF v_ser <> 'S' THEN v_suf := '#' || v_ser || v_suf; END IF;
@@ -260,7 +275,7 @@ BEGIN
   END IF;
   -- normalizatorul = corpul acestei migrări, INVOKER, IMMUTABLE, plpgsql (ACL-ul e verificat mai sus, împreună cu celelalte)
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-                  WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)') AND md5(replace(p.prosrc, chr(13), '')) = 'e049371f4894e34d5ce93a671612a9b0'
+                  WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)') AND md5(replace(p.prosrc, chr(13), '')) = '63b33ad0eec37e1548c62632622671b4'
                     AND NOT p.prosecdef AND p.provolatile = 'i' AND l.lanname = 'plpgsql') THEN
     RAISE EXCEPTION '20270124a post: normalizatorul nu e corpul din aceasta migrare (sau nu e INVOKER / IMMUTABLE / plpgsql)';
   END IF;
@@ -307,6 +322,9 @@ BEGIN
      OR public.fn_sud_cod_normalizeaza('TD10SW5', 10)->>'motiv' IS DISTINCT FROM 'prefix_td_neclar'
      OR public.fn_sud_cod_normalizeaza('T10SA1#SA', 10)->>'motiv' IS DISTINCT FROM 'serie_ambigua'
      OR public.fn_sud_cod_normalizeaza('T10SA1R1', 10)->>'motiv' IS DISTINCT FROM 'remediere_ambigua'
+     OR public.fn_sud_cod_normalizeaza('T10SA1RR', 10)->>'motiv' IS DISTINCT FROM 'remediere_ambigua'
+     OR public.fn_sud_cod_normalizeaza('T10SA1RR2', 10)->>'motiv' IS DISTINCT FROM 'remediere_ambigua'
+     OR public.fn_sud_cod_normalizeaza('T10S1RR', 10)->>'motiv' IS DISTINCT FROM 'remediere_ambigua'
      OR public.fn_sud_cod_normalizeaza('T17S50A', 17)->>'cheie' IS DISTINCT FROM 'T17S50A'
      OR public.fn_sud_cod_normalizeaza('T12S88?1', 12)->>'motiv' IS DISTINCT FROM 'format' THEN
     RAISE EXCEPTION '20270124a post: normalizatorul nu da rezultatele asteptate pe cazurile de baza';

@@ -17,8 +17,20 @@
 //
 // Unitățile: coordonatele și lungimile în metri (Stereo 70 / lungime_m din pachet).
 
-import { normalizeazaSudura, cheieSudura, formatSudura, tronsonNr } from './izoSudura.js'
+import { cheieSudura, formatSudura, tronsonNr } from './izoSudura.js'
+import { normalizeazaRandBuletin } from './izoNdt.js'
 import { parseNumar } from '../izoDocumenteLogica.js'
+
+// Codul de sudură se citește cu normalizatorul v3 (normalizeazaRandBuletin = aceeași regulă ca fn_sud_cod_normalizeaza din 20270124a, pe care
+// serverul o aplică la coordonate — fn_sud_coord_incarca — și la buletine): seriile SA / SW / SR intră în sufix ca „#S?” (T10SA1 → cheia „10|1|#SA”,
+// ≠ „10|1|” a lui T10S1), BIS / NOU sunt suduri noi, R / R2…R9 sunt remedieri ale ACELEIAȘI suduri (aceeași cheie), iar formele ambigue
+// (R1, RR, „TD…”, „#” în afara formei canonice) sunt refuzate cu motiv — nu se ghicesc.
+/** Eticheta pentru om: seria înaintea numărului („T10 SA1”, „TR10 SA1A”); seria S ca înainte („T10S1”). Doar afișare, niciodată cheie. */
+export function etichetaSudura(n, prefix = 'T') {
+  const marcaj = n?.serie && n.serie !== 'S' ? `#${n.serie}` : ''
+  if (!marcaj || !String(n.sufix || '').startsWith(marcaj)) return formatSudura(n, { prefix })
+  return `${prefix}${n.tronson} ${n.serie}${n.nr}${n.sufix.slice(marcaj.length)}`
+}
 
 export const STARI_COORDONATE = ['ok', 'repetata', 'dublura', 'nesigur', 'nepotrivit', 'ilizibil']
 
@@ -61,8 +73,16 @@ export function parseazaCoordonate(text, tronsonCtx) {
   linii.forEach((brut, i) => {
     const t = brut.trim()
     if (!t) return
-    const campuri = t.split(RE_SEPARATOR_CAMPURI)
-    const r = { linie: i + 1, codRaw: campuri[0], x: null, y: null, z: null, stare: 'ilizibil', cheie: null, motiv: null, canon: null, refacuta: false }
+    let campuri = t.split(RE_SEPARATOR_CAMPURI)
+    // codul scris cu spații („T10 SA1”, „GAZPET TR10 SA1”): ultimele 3 câmpuri sunt coordonatele, cele dinainte se lipesc înapoi în cod DOAR dacă
+    // niciunul nu arată a număr (un câmp numeric e coordonată sau o coloană în plus → rândul rămâne „campuri_N”, nu se ghicește) și codul lipit e
+    // citit de normalizator; altfel rândul rămâne cum era (ilizibil, cu numărul câmpurilor)
+    if (campuri.length > 4) {
+      const cod = campuri.slice(0, -3)
+      const n = normalizeazaRandBuletin(cod.join(' '), tCtx)
+      if (cod.every(c => !RE_NUMAR_COORD.test(c)) && (n.stare === 'ok' || n.motiv === 'alt_tronson')) campuri = [cod.join(' '), ...campuri.slice(-3)]
+    }
+    const r = { linie: i + 1, codRaw: campuri[0], x: null, y: null, z: null, stare: 'ilizibil', cheie: null, motiv: null, canon: null, refacuta: false, remediere: 0 }
     randuri.push(r)
     if (campuri.length !== 4) { r.motiv = `campuri_${campuri.length}`; return }
     const [x, y, z] = campuri.slice(1).map(numarCoordonata)
@@ -71,12 +91,14 @@ export function parseazaCoordonate(text, tronsonCtx) {
     // codul: coordonatele sunt bune, deci rândul nu e ilizibil; un cod pe care nu-l recunoaștem e „nesigur”
     if (r.codRaw.includes('?')) { r.stare = 'nesigur'; r.motiv = 'semn_intrebare'; return }
     if (RE_DOAR_CIFRE.test(r.codRaw)) { r.stare = 'nesigur'; r.motiv = 'doar_numar'; return }
-    const n = normalizeazaSudura(r.codRaw, { tronson: tCtx, mod: 'legacy' })
-    if (n.stare !== 'ok') { r.stare = 'nesigur'; r.motiv = `cod_${n.motiv || n.stare}`; return }
+    const n = normalizeazaRandBuletin(r.codRaw, tCtx)
+    if (n.stare !== 'ok' && n.motiv !== 'alt_tronson') { r.stare = 'nesigur'; r.motiv = `cod_${n.motiv || n.stare}`; return }
+    // cheia (forma JS „10|1|#SA”) și codul canonic al serverului („T10S1#SA”, aceeași cheie ca fn_sud_cod_normalizeaza)
     r.cheie = cheieSudura(n)
-    r.canon = n.canon
+    r.canon = `T${n.tronson}S${n.nr}${n.sufix}`
     r.refacuta = n.refacuta
-    if (n.altTronson) { r.stare = 'nepotrivit'; r.motiv = `tronson_${n.tronson}`; return }
+    r.remediere = n.remediere
+    if (n.motiv === 'alt_tronson') { r.stare = 'nepotrivit'; r.motiv = `tronson_${n.tronson}`; return }
     r.stare = 'ok'
   })
   // dublurile: pe cheie, doar între rândurile cu cod și coordonate valide
@@ -379,9 +401,11 @@ export function lantSuduri(pachete = [], opt = {}) {
           if (rand.tip_rand === 'legare') probleme.push({ motiv: 'legare_fara_cod', pachetIdx, pachet: codPachet(p), poz: rand.poz_in_pachet })
           continue
         }
-        const n = normalizeazaSudura(cod, { tronson, mod: 'legacy' })
-        if (n.stare !== 'ok' || n.altTronson) {
-          probleme.push({ motiv: n.altTronson ? 'cod_alt_tronson' : 'cod_sudura_nevalid', cod, pachetIdx, pachet: codPachet(p), poz: rand.poz_in_pachet })
+        // normalizatorul v3 (aceeași cheie ca serverul): S1 și SA1 sunt chei DIFERITE; un cod refuzat apare cu motivul lui (detaliu), nu dispare
+        const n = normalizeazaRandBuletin(cod, tronson)
+        if (n.stare !== 'ok') {
+          const alt = n.motiv === 'alt_tronson'
+          probleme.push({ motiv: alt ? 'cod_alt_tronson' : 'cod_sudura_nevalid', cod, pachetIdx, pachet: codPachet(p), poz: rand.poz_in_pachet, ...(alt ? {} : { detaliu: n.motiv }) })
           continue
         }
         jetoane.push({ tip: 'W', rand, pachetIdx, p, n, cheie: cheieSudura(n), rev, km, ordine: jetoane.length })
@@ -392,9 +416,9 @@ export function lantSuduri(pachete = [], opt = {}) {
     for (const j of jetoane) {
       if (j.tip !== 'W' || !eliminateSet.has(j.cheie)) continue
       scoase.add(j)
-      eliminate.push({ cheie: j.cheie, nrSudura: formatSudura(j.n, { prefix }), tronson, pachet: codPachet(j.p), pachetIdx: j.pachetIdx, poz: j.rand.poz_in_pachet })
+      eliminate.push({ cheie: j.cheie, nrSudura: etichetaSudura(j.n, prefix), tronson, pachet: codPachet(j.p), pachetIdx: j.pachetIdx, poz: j.rand.poz_in_pachet })
     }
-    // aceeași cheie (originalul și refacerea „R” sunt aceeași cheie, §22) în mai multe locuri: rămâne o apariție (R7),
+    // aceeași cheie (originalul și refacerea „R” / „R2”… sunt aceeași cheie, §22 + v1.3 D1; seria SA / SW / SR e altă cheie) în mai multe locuri: rămâne o apariție (R7),
     // celelalte ies din lanț și se listează; niciodată nu dispar toate
     const peCheie = new Map()
     for (const j of jetoane) {
@@ -408,7 +432,7 @@ export function lantSuduri(pachete = [], opt = {}) {
       const [castig, ...restul] = ordonat
       for (const j of restul) scoase.add(j)
       const loc = j => ({ pachet: codPachet(j.p), pachetIdx: j.pachetIdx, poz: j.rand.poz_in_pachet, cod: String(j.rand.sudura_cod).trim() })
-      conflicte.push({ motiv: 'sudura_dublata_in_pachete', cheie: castig.cheie, nrSudura: formatSudura(castig.n, { prefix }), tronson,
+      conflicte.push({ motiv: 'sudura_dublata_in_pachete', cheie: castig.cheie, nrSudura: etichetaSudura(castig.n, prefix), tronson,
         pastrata: loc(castig), ignorate: restul.map(loc) })
     }
     const lant = jetoane.filter(j => !scoase.has(j))
@@ -426,7 +450,7 @@ export function lantSuduri(pachete = [], opt = {}) {
       }
       const poz = parseNumar(j.rand.poz_km_m)
       suduriTronson.push({
-        cheie: j.cheie, nrSudura: formatSudura(j.n, { prefix }), tronson, refacuta: !!j.rand.sudura_refacuta || !!j.n.refacuta,
+        cheie: j.cheie, nrSudura: etichetaSudura(j.n, prefix), tronson, refacuta: !!j.rand.sudura_refacuta || !!j.n.refacuta,
         pachet: codPachet(j.p), pachetIdx: j.pachetIdx, rand: j.rand, pozKm: esteNr(poz) ? poz : null,
         amonte, aval, intreUrmatoarea: urmatoarea ? intre : null,
         urmatoareaCheie: urmatoarea ? urmatoarea.cheie : null,

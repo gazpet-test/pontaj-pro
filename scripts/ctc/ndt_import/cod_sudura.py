@@ -13,6 +13,8 @@
 #     seriile SA / SW / SR înaintea numărului (T10SA1, T7SSR20 = „S” + SR + 20) intră în sufix ca „#S?” (cheia T10S1#SA ≠ T10S1), cheia canonică
 #     se citește înapoi (T10S1#SA), BIS / NOU = sudură nouă care o înlocuiește pe cea tăiată („inlocuieste”); „TD…” = 'prefix_td_neclar',
 #     „#” în afara formei canonice = 'serie_ambigua'. Ieșirea are mereu 'serie' și 'inlocuieste' pe 'ok' și 'alt_tronson'.
+#   * v3 r3: sufixul rămas terminat în „R” după scoaterea remedierii (T10SA1RR, T10SA1RR2, T10S1RR, T10S1/RR) = 'remediere_ambigua' pe TOATE ramurile
+#     (cheia s-ar reciti ca altă remediere); singura abatere de la „v2 neschimbat”. Cheia canonică a oricărui cod acceptat se recitește identic.
 import re
 
 _S = r'[ \t\n\r\f\v]'
@@ -86,6 +88,9 @@ def normalizeaza_cod(raw, tronson):
         rem = 1
         ref = True
         suf = re.sub(r'/$', '', suf[:-1])
+    # v3: după scoaterea remedierii sufixul NU poate rămâne terminat în „R” (RR, RR2, /RR): cheia s-ar reciti ca altă remediere → instabilă, refuz
+    if suf[-1:] == 'R':
+        return {'stare': 'nepotrivit', 'motiv': 'remediere_ambigua'}
     # BIS / NOU = sudură nouă care o înlocuiește pe cea tăiată (aceeași serie, același număr); seria ≠ S intră în sufix ca „#S?”
     inl = None
     if suf in ('BIS', 'NOU'):

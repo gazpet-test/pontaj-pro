@@ -375,6 +375,33 @@ for (const [eticheta, opt, motiv, pregatire] of [
     'tronson redenumit după confirmare (rândurile ok nu mai = v2) = refuz cu numărul lor, nimic schimbat: ' + (r.eroare || 'APLICAT').slice(0, 130))
   await b.close()
 }
+// r3 (Jakarinos P2): forma „RR” — v2 o citea 'ok' cu cheia instabilă T12S7R, v3 o refuză ('remediere_ambigua') → dacă există deja astfel de chei
+// (rând 'ok', coordonată, marcaj de eliminare / înlocuitoare), migrarea refuză explicit, nimic schimbat
+for (const [eticheta, pregateste] of [
+  ['un rând de buletin „T12S7RR” confirmat cu v2', async b => {
+    let r = await urca(b, 'MPA', `${PA}/${TA12}/rr.pdf`); if (r.code) throw new Error('urcare: ' + r.message)
+    r = await incarca(b, 'MPA', 'F-RR', `${PA}/${TA12}/rr.pdf`, sha('rr')); if (r.code) throw new Error('incarca: ' + r.message)
+    r = await confirma(b, 'MPA', Number(r.rows[0].id), [R('GAZPET TR12 S1'), R('T12S7RR')]); if (r.code) throw new Error('confirma: ' + r.message)
+    return (await q(b, `SELECT cheie FROM public.sud_buletin_randuri WHERE cod_raw = 'T12S7RR'`))[0]?.cheie
+  }],
+  ['o coordonată „T12S7RR” încărcată cu v2', async b => {
+    const c = await coordIncarca(b, 'MPA', 'crr', [crand(1, 'T12S1'), crand(2, 'T12S7RR')]); if (c.code) throw new Error('coord: ' + c.message)
+    return (await q(b, `SELECT cheie FROM public.sud_coordonate WHERE cod = 'T12S7RR'`))[0]?.cheie
+  }],
+  ['o înlocuitoare „T12S7RR” la o sudură eliminată cu v2', async b => {
+    const e = await elimina(b, 'MPA', 'T12S7', 'cupon', ['T12S7RR']); if (e.code) throw new Error('elimina: ' + e.message)
+    return (await q(b, `SELECT inlocuita_de[1] AS k FROM public.sud_suduri_eliminate WHERE cheie = 'T12S7'`))[0]?.k
+  }],
+]) {
+  const b = await bazaNoua()
+  let cheieV2
+  try { cheieV2 = await pregateste(b) } catch (e) { cheieV2 = 'EROARE ' + e.message }
+  const s = await stare(b)
+  const r = await livreaza(b, MIG)
+  ok(cheieV2 === 'T12S7R' && !r.ok && /1 chei v2 terminate in R \(forma RR/.test(r.eroare) && JSON.stringify(s) === JSON.stringify(await stare(b)),
+    `${eticheta} (cheia v2 ${cheieV2}) = refuz explicit, nimic schimbat: ` + (r.eroare || 'APLICAT').slice(0, 130))
+  await b.close()
+}
 {
   // cu 20270121a (fn_sud_drept_buletine, 27 de funcții) migrarea se aplică și anunță
   const b = await bazaNoua()
@@ -544,6 +571,7 @@ const MUTANTI = [
   ['M5 „TD…” ghicit ca format (fără motivul explicit)', [["CASE WHEN v_s ~ '^TD' THEN 'prefix_td_neclar' WHEN", "CASE WHEN"]]],
   ['M6 „#” ambiguu fără motivul explicit', [["WHEN strpos(v_s, '#') > 0 THEN 'serie_ambigua' ", '']]],
   ['M7 fără re-normalizarea rândurilor vechi', [["           WHERE r2.stare_cod = 'nepotrivit') x", '           WHERE false) x']]],
+  ['M10 fără refuzul „RR” (cheia T10S1#SAR, recitită T10S1#SA)', [["  IF right(v_suf, 1) = 'R' THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'remediere_ambigua'); END IF;\n", '']]],
   ['M9 BIS / NOU acceptate și cu „/” (forma neconfirmată)', [["((?:BIS|NOU)(?:\\s*R[0-9]?)?|(?:/\\s*)?[A-Z]{1,2}[0-9]?)?$');\n      IF v_m IS NOT NULL THEN\n", "((?:/\\s*)?(?:BIS|NOU)(?:\\s*R[0-9]?)?|(?:/\\s*)?[A-Z]{1,2}[0-9]?)?$');\n      IF v_m IS NOT NULL THEN\n"]]],
 ]
 for (const [nume, inl] of MUTANTI) {
@@ -579,6 +607,8 @@ const SCEN = {
   normDeriva: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_tronson integer) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $f$ BEGIN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'format'); END $f$`); return livreaza(db, FARA_POST(t)) },
   trDeriva: async (db, t) => { await seedInainte(db); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_tronson_nr(p_cod text) RETURNS integer LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $f$ SELECT 12 $f$`); return livreaza(db, FARA_POST(t)) },
   decalat: async (db, t) => { await seedInainte(db); await db.exec(`UPDATE public.executie_tronsoane SET cod = 'TR13' WHERE id = ${TA12}`); return livreaza(db, FARA_POST(t)) },
+  // r3: o coordonată „RR” încărcată cu v2 (cheia T12S7R); fără postcondiții, doar preflight-ul explicit o oprește
+  rr: async (db, t) => { const c = await coordIncarca(db, 'MPA', 'crr', [crand(1, 'T12S7RR')]); if (c.code) throw new Error('coord: ' + c.message); return livreaza(db, FARA_POST(t)) },
   // o coordonată / un marcaj pe care v2 nu-l citea și v3 îl citește altfel (scris direct, ca postgres): postcondiția compară amprentele v2 / v3
   coordV3: async (db, t) => { await db.exec(`INSERT INTO public.sud_coordonate_incarcari (id, proiect_id, tronson_id, fisier_path, fisier_nume, fisier_sha256, nr_randuri, incarcat_de) OVERRIDING SYSTEM VALUE VALUES (77, ${PA}, ${TA12}, '${PA}/${TA12}/x.txt', 'x.txt', '${'a'.repeat(64)}', 1, '${U.MPA}');
     INSERT INTO public.sud_coordonate (incarcare_id, proiect_id, tronson_id, linie, cod_raw, cod, cheie, cod_corectat, x, y, z) VALUES (77, ${PA}, ${TA12}, 1, 'T12S1#SA', 'T12S1#SA', 'T12S1', false, 1, 2, 3)`); return livreaza(db, t) },
@@ -593,9 +623,10 @@ for (const [nume, fisier, inl, scenariu] of [
   ['P3 migrare: fără preflight-ul „toate rândurile = v2”', 'mig', [["  IF v_n > 0 THEN\n    RAISE EXCEPTION '20270124a: % randuri din sud_buletin_randuri nu corespund normalizatorului v2", "  IF false THEN\n    RAISE EXCEPTION '20270124a: % randuri din sud_buletin_randuri nu corespund normalizatorului v2"]], 'decalat'],
   ['P4 migrare: fără amprenta v2 / v3 a coordonatelor', 'mig', [["       WHERE c.id <= split_part(current_setting('gazpet.v3_coord', true), '/', 1)::bigint) IS DISTINCT FROM current_setting('gazpet.v3_coord', true) THEN", "       WHERE c.id <= split_part(current_setting('gazpet.v3_coord', true), '/', 1)::bigint) IS NULL THEN"]], 'coordV3'],
   ['P5 migrare: fără amprenta v2 / v3 a sudurilor eliminate', 'mig', [["       WHERE e.id <= split_part(current_setting('gazpet.v3_elim', true), '/', 1)::bigint) IS DISTINCT FROM current_setting('gazpet.v3_elim', true) THEN", "       WHERE e.id <= split_part(current_setting('gazpet.v3_elim', true), '/', 1)::bigint) IS NULL THEN"]], 'elimV3'],
+  ['P6 migrare: fără refuzul cheilor v2 „RR”', 'mig', [["  IF v_n > 0 THEN\n    RAISE EXCEPTION '20270124a: % chei v2 terminate in R", "  IF false THEN\n    RAISE EXCEPTION '20270124a: % chei v2 terminate in R"]], 'rr'],
   ['R1 revenire: fără numărarea marcajelor de eliminare', 'rev', [['  IF v_n + v_e + v_c + v_i > 0 THEN', '  IF v_n + v_c + v_i > 0 THEN']], 'revElim'],
   ['R2 revenire: fără numărarea coordonatelor', 'rev', [['  IF v_n + v_e + v_c + v_i > 0 THEN', '  IF v_n + v_e + v_i > 0 THEN']], 'revCoord'],
-  ['R3 revenire: fără amprenta corpului v3', 'rev', [["WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)') AND md5(replace(p.prosrc, chr(13), '')) = 'e049371f4894e34d5ce93a671612a9b0'", "WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')"]], 'revCorp'],
+  ['R3 revenire: fără amprenta corpului v3', 'rev', [["WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)') AND md5(replace(p.prosrc, chr(13), '')) = '63b33ad0eec37e1548c62632622671b4'", "WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')"]], 'revCorp'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm
