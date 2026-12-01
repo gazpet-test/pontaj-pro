@@ -26,7 +26,7 @@
 //      virtualxid sau AccessShareLock TINUT pe pg_catalog / pg_toast / information_schema, din baza curenta sau partajate cu database 0) => ok;
 //      advisory fara relatii / doar virtualxid (BEGIN deschis) / cataloage + advisory / RowExclusiveLock pe catalog / AccessShareLock asteptat /
 //      cataloage + transactionid => ZI_TRANZACTII_VECHI; lock pe DESCENDENTUL (INHERITS) unei relatii din set => ZI_SESIUNI_ACTIVE, NOTICE cu
-//      „descendenti inclusi: 1”. Mutanti noi: fara exceptie, fara cataloagele partajate, advisory acceptat, fara cerinta lock-ului de relatie,
+//      „relatii derivate incluse: 2” (copilul + sursa vederii zi_v; r3: lock pe zi_vb => refuz). Mutanti noi: fara exceptie, fara cataloagele partajate, advisory acceptat, fara cerinta lock-ului de relatie,
 //      orice mod, si asteptate, transactionid acceptat, fara descendenti — fiecare legat de cazul care il deosebeste (dupa eticheta).
 // Rulare: node scripts/pglite/test_plafon_extins_local.mjs   (cere bash in PATH si @electric-sql/pglite in node_modules)
 import { PGlite } from '@electric-sql/pglite'
@@ -134,12 +134,13 @@ for (const [et, din, in_, m, asteptatOriginal] of MUT) {
 console.log('--- 5. pasul de zi (ZI_CU_ACORD), pg_locks / pg_stat_activity inlocuite cu tabele false ---')
 const bashIn = (cmd, input, ...a) => execFileSync('bash', ['-c', `. "$1"; shift; ${cmd} "$@"`, '_', LIB, ...a], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
 const REF = '01.12.2026 Razvan (chat)'
-const ZI_SQL = bashIn(`ag_zi_sql 20990101a_zi "${REF}" 5`, 'public.zi_a\npublic.zi_b\npublic.zi_noua\n')
+const ZI_SQL = bashIn(`ag_zi_sql 20990101a_zi "${REF}" 5`, 'public.zi_a\npublic.zi_b\npublic.zi_noua\npublic.zi_v\n')
 ok(ZI_SQL.includes('DO $zi_cu_acord$') && ZI_SQL.includes(`v_ref pg_catalog.text := '${REF}';`), 'textul pasului de zi generat de biblioteca')
 const L_DIN = 'pg_catalog.pg_locks', A_DIN = 'pg_catalog.pg_stat_activity'
 ok(ZI_SQL.split(L_DIN).length === 4 && ZI_SQL.split(A_DIN).length === 2, 'pg_locks apare exact de 3 ori, pg_stat_activity exact o data (inlocuirea e fara ambiguitate)')
 const cuFalse = t => t.split(L_DIN).join('pg_temp.f_locks').split(A_DIN).join('pg_temp.f_activity')
 await db.exec(`CREATE TABLE public.zi_a (id int); CREATE TABLE public.zi_b (id int); CREATE TABLE public.zi_alt (id int); CREATE TABLE public.zi_a_copil () INHERITS (public.zi_a); CREATE TABLE public.zi_text (t text);
+  CREATE TABLE public.zi_vb (id int); CREATE VIEW public.zi_v AS SELECT id FROM public.zi_vb;
   CREATE TEMP TABLE f_locks (locktype text, database oid, relation oid, pid int, mode text, granted boolean);
   CREATE TEMP TABLE f_activity (datname name, pid int, backend_type text, xact_start timestamptz, state text, application_name text);
   CREATE ROLE zi_rol_fara NOSUPERUSER; CREATE ROLE zi_rol_stats NOSUPERUSER; GRANT pg_read_all_stats TO zi_rol_stats;
@@ -147,7 +148,7 @@ await db.exec(`CREATE TABLE public.zi_a (id int); CREATE TABLE public.zi_b (id i
 const EU = (await db.query('SELECT pg_backend_pid()::int AS p, (SELECT oid FROM pg_database WHERE datname = current_database()) AS db')).rows[0]
 const OID = async r => (await db.query(`SELECT '${r}'::regclass::oid AS o`)).rows[0].o
 const O = { a: await OID('public.zi_a'), b: await OID('public.zi_b'), alt: await OID('public.zi_alt'), cat: await OID('pg_catalog.pg_authid'),
-  cls: await OID('pg_catalog.pg_class'), copil: await OID('public.zi_a_copil'),
+  cls: await OID('pg_catalog.pg_class'), copil: await OID('public.zi_a_copil'), vb: await OID('public.zi_vb'),
   toast: (await db.query("SELECT reltoastrelid AS o FROM pg_class WHERE oid = 'public.zi_text'::regclass")).rows[0].o }
 ok(Number(O.toast) > 0, 'tabela toast a unei relatii a aplicatiei exista (pg_toast)')
 const ALT = EU.p + 1, ALT2 = EU.p + 2, ALTA_DB = Number(EU.db) + 1000
@@ -193,6 +194,8 @@ const CAZ = [
   ['cititor de cataloage care a si scris (transactionid)', [[EU.db, O.cls, ALT, 'AccessShareLock', true], [null, null, ALT, 'ExclusiveLock', true, 'transactionid']], [[1, ALT, 'client backend', 10, 'active']], null, false, /ZI_TRANZACTII_VECHI/],
   ['tranzactie veche cu AccessShareLock pe toast-ul unei relatii a aplicatiei (pg_toast)', [[EU.db, O.toast, ALT, 'AccessShareLock', true]], [[1, ALT, 'client backend', 10, 'active']], null, false, /ZI_TRANZACTII_VECHI/],
   // r2 (P1-2): descendentii relatiilor din set (LOCK TABLE fara ONLY ii blocheaza) - lock pe COPIL, nu pe parinte
+  // r3 (Jakarinos r2 P1-3): LOCK pe o vedere blocheaza si relatiile ei sursa
+  ['lock tinut de alt pid pe SURSA vederii zi_v (zi_vb)', [[EU.db, O.vb, ALT, 'RowExclusiveLock', true]], [], null, false, /ZI_SESIUNI_ACTIVE: 1 lock-uri .*zi_vb/],
   ['lock tinut de alt pid pe DESCENDENTUL lui zi_a', [[EU.db, O.copil, ALT, 'RowExclusiveLock', true]], [], null, false, /ZI_SESIUNI_ACTIVE: 1 lock-uri .*zi_a_copil/],
 ]
 const caz = et => CAZ.findIndex(c => c[0] === et)
@@ -200,7 +203,7 @@ const ZI_F = cuFalse(ZI_SQL)
 for (const [et, locks, act, rol, inA, rx] of CAZ) {
   const r = await pasZi(ZI_F, locks, act, rol)
   ok(r.in === inA && (!rx || rx.test(r.eroare || '')), `${et}: ${r.in ? 'ok' : 'REFUZ'} (asteptat ${inA ? 'ok' : 'REFUZ'})${r.eroare ? ' — ' + r.eroare.slice(0, 160) : ''}`)
-  if (inA) ok(r.notice && r.notice.startsWith(`ZI_CU_ACORD ${REF} | ora serverului in Europe/Bucharest 20`) && r.notice.includes('| verificare: ok (relatii verificate: public.zi_a, public.zi_b; descendenti inclusi: 1; inexistente, create de migrare: public.zi_noua;'), `  NOTICE ZI_CU_ACORD cu referinta, ora, relatiile verificate / inexistente`)
+  if (inA) ok(r.notice && r.notice.startsWith(`ZI_CU_ACORD ${REF} | ora serverului in Europe/Bucharest 20`) && r.notice.includes('| verificare: ok (relatii verificate: public.zi_a, public.zi_b, public.zi_v; relatii derivate incluse (descendenti, surse ale vederilor): 2; inexistente, create de migrare: public.zi_noua;'), `  NOTICE ZI_CU_ACORD cu referinta, ora, relatiile verificate / inexistente`)
   ok(r.in ? r.scris === 'ok' : /current transaction is aborted/.test(r.scris), `  ${r.in ? 'pasul nu lasa tranzactia anulata' : 'exceptia anuleaza tranzactia (nimic comis dupa ea)'}`)
 }
 {
@@ -228,7 +231,8 @@ const MUT_ZI = [
   ['si lock-urile asteptate pe cataloage', "'AccessShareLock' AND k.granted", "'AccessShareLock'", 'tranzactie veche cu AccessShareLock ASTEPTAT pe pg_catalog'],
   ['orice tip de lock pe cataloage (transactionid)', "OR (k.locktype OPERATOR(pg_catalog.=) 'relation' AND k.mode", "OR k.locktype OPERATOR(pg_catalog.=) 'transactionid' OR (k.locktype OPERATOR(pg_catalog.=) 'relation' AND k.mode", 'cititor de cataloage care a si scris (transactionid)'],
   ['pg_toast in exceptie', "ANY (ARRAY['pg_catalog', 'information_schema']", "ANY (ARRAY['pg_catalog', 'pg_toast', 'information_schema']", 'tranzactie veche cu AccessShareLock pe toast-ul unei relatii a aplicatiei (pg_toast)'],
-  ['fara descendenti','i.inhparent OPERATOR(pg_catalog.=) d.oid', 'FALSE', 'lock tinut de alt pid pe DESCENDENTUL lui zi_a'],
+  ['fara sursele vederilor', 'r.ev_class OPERATOR(pg_catalog.=) d.oid', 'FALSE', 'lock tinut de alt pid pe SURSA vederii zi_v (zi_vb)'],
+  ['fara descendenti', 'i.inhparent OPERATOR(pg_catalog.=) d.oid', 'FALSE', 'lock tinut de alt pid pe DESCENDENTUL lui zi_a'],
 ]
 for (const [et, din, in_, ce] of MUT_ZI) {
   if (ZI_SQL.split(din).length !== 2) { ok(false, `mutantul de zi „${et}”: textul '${din}' nu apare exact o data`); continue }

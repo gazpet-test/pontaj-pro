@@ -197,6 +197,20 @@ CAZURI
     rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
     [ "$rc" = 3 ] && [[ "$m" == *"SQL dinamic"* ]] || { echo "ag_zi_relatii pe SQL dinamic '$l': cod $rc '$m' (asteptat 3, SQL dinamic)" >&2; exit 1; }
   done
+  # r3 (Jakarinos r2 P1-2): SQL complet in literal, cu comentarii intre cuvinte sau cu escape-uri care nu se decodeaza => refuz
+  for l in "DO 'BEGIN LOCK/**/TABLE public.b IN SHARE MODE NOWAIT; END';" "EXECUTE 'LOCK/* x */TABLE public.b IN SHARE MODE';" \
+           $'EXECUTE \'LOCK -- x\n  TABLE public.b IN SHARE MODE\';' "EXECUTE E'\\114OCK TABLE public.b IN SHARE MODE';" \
+           "EXECUTE E'LOCK\\x20TABLE public.b';" "EXECUTE U&'\\004COCK TABLE public.b IN SHARE MODE';"; do
+    printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\nDO $p$ BEGIN %s END $p$;\n' "$l" >"$Z/rau.sql"
+    rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+    [ "$rc" = 3 ] && [[ "$m" == *"SQL dinamic"* ]] || { echo "ag_zi_relatii pe literal '$l': cod $rc '$m' (asteptat 3, SQL dinamic)" >&2; exit 1; }
+  done
+  # r3 (Jakarinos r2 P1-1): CR izolat (PostgreSQL inchide comentariul -- si la CR) => refuz
+  printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n-- comentariu\rLOCK TABLE public.b IN SHARE MODE NOWAIT;\n' >"$Z/rau.sql"
+  rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+  [ "$rc" = 3 ] && [[ "$m" == *"CR izolat"* ]] || { echo "ag_zi_relatii pe CR izolat: cod $rc '$m' (asteptat 3, CR izolat)" >&2; exit 1; }
+  printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\r\n-- lock-ul\r\nSELECT 1;\r\n' >"$Z/crlf.sql"
+  r="$(ag_zi_relatii "$Z/crlf.sql" - 2>&1)" && [ "$r" = public.ok_t ] || { echo "ag_zi_relatii pe CRLF (permis): $r" >&2; exit 1; }
   # fisier terminat in interiorul unui comentariu / literal / corp / identificator => refuz (lexarea nesigura)
   for l in '/* neinchis' 'DO $x$ BEGIN' "SELECT 'neinchis" 'SELECT "neinchis'; do
     printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n%s\n' "$l" >"$Z/rau.sql"
@@ -216,7 +230,7 @@ DO $p$ BEGIN
   LOCK TABLE public.zi_m1, ONLY public.zi_m2 IN ACCESS EXCLUSIVE MODE NOWAIT;   -- r4: lock pe doua tabele
 	LOCK TABLE ONLY storage.zi_m3 IN SHARE MODE NOWAIT ;
 END $p$;
-SELECT E'it\'s lock-ul', 'a''b';
+SELECT E'it\'s lock-ul', 'a''b', E'linia\n', U&'fara escape', 'a /* lock */ b';
 SQLBUN
   r="$(ag_zi_relatii "$Z/bun.sql" - 2>&1)" && [ "$r" = $'public.zi_m1\npublic.zi_m2\nstorage.zi_m3' ] || { echo "ag_zi_relatii pe formele acceptate: $r" >&2; exit 1; }
   printf 'relatie\trelatie public."Odd Name"\tcreat\t%s\n' "$(printf a%.0s {1..32})" >"$Z/citat.tsv"
@@ -243,7 +257,8 @@ SQLBUN
   ! LC_ALL=C printf '%s' "$s" | grep -q '[^ -~]' || { echo "ag_zi_sql: caractere non-ASCII" >&2; exit 1; }
   [ "$(printf '%s' "$s" | grep -c 'pg_catalog.pg_locks')" = 3 ] && [ "$(printf '%s' "$s" | grep -c 'pg_catalog.pg_stat_activity')" = 1 ] \
     || { echo "ag_zi_sql: pg_locks trebuie sa apara de 3 ori (r2: setul + profilul cititorului de cataloage), pg_stat_activity o data (inlocuirea din proba PGlite)" >&2; exit 1; }
-  [[ "$s" == *"pg_catalog.pg_inherits i JOIN d ON i.inhparent"* ]] || { echo "ag_zi_sql: descendentii (pg_inherits) lipsesc" >&2; exit 1; }
+  [[ "$s" == *"FROM pg_catalog.pg_inherits i WHERE i.inhparent OPERATOR(pg_catalog.=) d.oid"* ]] || { echo "ag_zi_sql: descendentii (pg_inherits) lipsesc" >&2; exit 1; }
+  [[ "$s" == *"WHERE r.ev_class OPERATOR(pg_catalog.=) d.oid AND dep.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_rewrite'::pg_catalog.regclass"* ]] || { echo "ag_zi_sql: sursele vederilor (pg_rewrite / pg_depend) lipsesc" >&2; exit 1; }
   ! printf 'public.zi_a\n' | ag_zi_sql 20990101a_proba 'Razvan' 5 >/dev/null 2>&1 || { echo "ag_zi_sql cu referinta invalida trebuie refuzat" >&2; exit 1; }
   ! printf 'public.zi_a\n' | ag_zi_sql 20990101a_proba '01.12.2026 Razvan' 31 >/dev/null 2>&1 || { echo "ag_zi_sql cu pragul 31 trebuie refuzat" >&2; exit 1; }
   ! printf 'public.Zi\n' | ag_zi_sql 20990101a_proba '01.12.2026 Razvan' 5 >/dev/null 2>&1 || { echo "ag_zi_sql cu relatie invalida trebuie refuzat" >&2; exit 1; }
@@ -252,7 +267,7 @@ SQLBUN
 )
 
 verifica "$LIB" || fail 'biblioteca reala nu trece verificarile'
-echo "PLX_LIB: constante (5000 / 15000, 21:00:00-06:00:00 Europe/Bucharest), ag_plafon_ok, $(grep -c . <<<"$MOMENTE") momente fixe (iarna / vara / trecerile 2026 + 2027), granitele ferestrei, acum ($(bash -c '. "$1"; ag_ora_bucuresti' _ "$LIB")), textul serverului; runda 20: garda cu acordul de zi (12 cazuri), ag_zi_acord_ok, ag_zi_vechi_ok, ag_zi_relatii (artefact + manifest + explicite; r2: lexer SQL - 13 forme LOCK refuzate, 8 SQL dinamic, 4 finaluri neinchise, formele acceptate cu lista / ONLY / comentarii; eticheta citata, set gol), ag_zi_sql"
+echo "PLX_LIB: constante (5000 / 15000, 21:00:00-06:00:00 Europe/Bucharest), ag_plafon_ok, $(grep -c . <<<"$MOMENTE") momente fixe (iarna / vara / trecerile 2026 + 2027), granitele ferestrei, acum ($(bash -c '. "$1"; ag_ora_bucuresti' _ "$LIB")), textul serverului; runda 20: garda cu acordul de zi (12 cazuri), ag_zi_acord_ok, ag_zi_vechi_ok, ag_zi_relatii (artefact + manifest + explicite; r2: lexer SQL - 13 forme LOCK refuzate, 8 SQL dinamic, 4 finaluri neinchise; r3: 6 literale cu comentarii / escape-uri, CR izolat refuzat, CRLF permis; formele acceptate cu lista / ONLY / comentarii; eticheta citata, set gol), ag_zi_sql"
 
 # mutantii: pe o copie, fiecare inlocuire exact o data (separatorul campurilor e „~”: textele contin „|” si „||”)
 n=0
@@ -290,7 +305,12 @@ pragul tranzactiilor vechi fara plafon (runda 20)~return 2; }   # M_ZI_VECHI~tru
 lexerul nu mai semnaleaza cuvantul LOCK (r2)~/[^a-z0-9_$]lock[^a-z0-9_$]/) printf~/[^a-z0-9_$]lock[^a-z0-9_$]/ && 0) printf
 literalele nu mai sunt lexate (-- / /* din literal ascund LOCK, r2)~if (ch == SQ) {   # M_ZI_LEX_LIT~if (0) {   # M_ZI_LEX_LIT
 eticheta de inchidere doar in starea cod (corp $d$ cu apostrof, r2)~if (hit) {~if (hit && st == "c") {
-SQL dinamic nesemnalat (r2)~if (tolower(lit)~if (0 && tolower(lit)
+SQL dinamic nesemnalat (r2)~if (f || tolower(s)~if (0 && tolower(s)
+comentariile din literal nescoase (LOCK/**/TABLE, r3)~gsub(BCRE, " ", s); gsub(CMRE, " ", s)~s = s
+escape-urile numerice din E-literal ignorate (r3)~{ f = 1; break }~{ f = 0; break }
+U&-literal cu backslash ignorat (r3)~if (uesc && index(s, BS)) f = 1~if (0) f = 1
+CR izolat nesemnalat (r3)~if (index(line, CR)) printf~if (0) printf
+CR izolat semnalat dar acceptat (r3)~return 3 ;;   # M_ZI_CR_REFUZ~;;   # M_ZI_CR_REFUZ
 SQL dinamic semnalat dar acceptat (r2)~return 3 ;;   # M_ZI_LIT~;;   # M_ZI_LIT
 final neinchis acceptat (r2)~return 3 ;;   # M_ZI_LEX_FINAL~;;   # M_ZI_LEX_FINAL
 EOF

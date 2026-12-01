@@ -841,7 +841,8 @@ cu opțiunea livrarea are **o singură formă**, la orice oră (și noaptea tot 
    `pg_stat_activity` ascunde `xact_start` pentru alții și verificarea ar fi oarbă ⇒ **`ZI_FARA_DREPT_STATS`**, refuz (nu „trece pentru că nu vede”);
 1. **relațiile pe care migrarea le blochează** (setul, mai jos): cele care există se verifică, **împreună cu toți descendenții lor**
    (`pg_inherits`, recursiv: partiții și moștenire — `LOCK TABLE` fără `ONLY` și DDL-ul pe părinte îi blochează și pe ei; r2, verdictul
-   Jakarinos r1 P1-2; NOTICE-ul spune câți descendenți s-au adăugat); cele inexistente sunt create de migrare (nu pot avea lock-uri) și se
+   Jakarinos r1 P1-2) **și relațiile sursă ale vederilor** (`pg_rewrite` → `pg_depend`, recursiv: `LOCK TABLE` pe o vedere le blochează și pe
+   ele; r3, verdictul Jakarinos r2 P1-3) — NOTICE-ul spune câte relații derivate s-au adăugat; cele inexistente sunt create de migrare (nu pot avea lock-uri) și se
    tipăresc separat;
 2. **`ZI_SESIUNI_ACTIVE`**: orice lock de relație (`pg_locks`, **ținut SAU așteptat**, orice mod, orice stare a sesiunii — `active`, `idle in
    transaction`, autovacuum, oricine) al **altui** `pid`, pe o relație din set, în baza curentă ⇒ refuz, cu lista `pid relație mod ținut/așteptat`;
@@ -873,7 +874,10 @@ stare interioară, ca la PostgreSQL. Orice linie al cărei text activ conține c
 `LOCK` fără `TABLE`, `BEGIN LOCK …`, fără `NOWAIT`, fără schemă, identificator citat, instrucțiune pe mai multe linii, altă instrucțiune pe aceeași
 linie, un `LOCK` ascuns după un literal care conține `--` / `/*` — e refuzată (3), nu ghicită. **SQL dinamic**: un literal cu `lock` urmat de
 `table` / `only` / `%` / ghilimele / `schema.nume`, sau terminat în `lock` (concatenare), e refuzat (3); mesajele obișnuite („lock-ul …”) trec.
-Un fișier terminat în interiorul unui comentariu / literal / corp e refuzat (3). Consecința: și un `LOCK` fără `NOWAIT` din corpul unei funcții
+**r3 (verdictul Jakarinos r2):** comentariile din conținutul unui literal devin spațiu înainte de verificare (`DO 'BEGIN LOCK/**/TABLE …'`,
+`EXECUTE 'LOCK -- …⏎TABLE …'`); un `E'…'` cu escape numeric / unicode (`\NNN`, `\x`, `\u`, `\U`) sau un `U&'…'` cu backslash e refuzat (3) —
+nu le decodăm; un **CR izolat** într-o linie (nu înaintea LF-ului) e refuzat (3), pentru că PostgreSQL termină comentariul `--` și la CR
+(fișierele CRLF trec). Un fișier terminat în interiorul unui comentariu / literal / corp e refuzat (3). Consecința: și un `LOCK` fără `NOWAIT` din corpul unei funcții
 create de migrare refuză ziua (lexerul nu deosebește un corp executat de unul doar creat) — se livrează în fereastră. Pe migrările din repo
 (informativ, 01.12.2026, 356 de fișiere): 34 trec cu set nevid, 279 fără `LOCK` (set din manifest / `--zi-relatii`), 41 refuzate pe formă (de
 regulă `LOCK` fără `NOWAIT`, în funcții sau migrări mai vechi decât șablonul), 2 pe SQL dinamic; (B) relațiilor numite în
@@ -913,12 +917,12 @@ se dă cu `--zi-relatii` (procedural, ca la (2)).
 **Probe (secțiunea 11):** `scripts/test_livrare_plafon_extins.sh` (biblioteca: garda cu al patrulea argument pe 12 cazuri cu ceas fals, `ag_zi_acord_ok`,
 `ag_zi_vechi_ok`, `ag_zi_relatii` pe artefact + manifest + explicite; r2: lexerul — 13 forme `LOCK` refuzate (litere mici, fără `TABLE`, după
 `BEGIN`, după un literal cu `--` / `/*`, după `E'…\'…'`, pe două linii, după un corp `$d$` cu apostrof …), 8 de SQL dinamic, 4 finaluri neînchise,
-formele acceptate (listă cu virgulă, `ONLY`, comentariu după, cuvântul în comentarii / mesaje / identificatori); `ag_zi_sql`; 12 mutanți ai rundei 20,
-23 în total), `scripts/pglite/test_plafon_extins_local.mjs` secțiunea 5 (pasul de zi pe PGlite cu `pg_locks` / `pg_stat_activity` înlocuite de tabele
-false: 20 de cazuri — lock ținut / așteptat / propriu / altă bază, pe DESCENDENTUL unei relații din set, tranzacție veche cu lock pe relație a
+formele acceptate (listă cu virgulă, `ONLY`, comentariu după, cuvântul în comentarii / mesaje / identificatori); r3: 6 literale cu comentarii /
+escape-uri, CR izolat refuzat, CRLF permis; `ag_zi_sql`; 17 mutanți ai rundei 20, 28 în total), `scripts/pglite/test_plafon_extins_local.mjs` secțiunea 5 (pasul de zi pe PGlite cu `pg_locks` / `pg_stat_activity` înlocuite de tabele
+false: 22 de cazuri — lock ținut / așteptat / propriu / altă bază, pe DESCENDENTUL unei relații din set, pe SURSA unei vederi din set, pe toast, tranzacție veche cu lock pe relație a
 aplicației / tânără / altă bază / autovacuum, cititorul de cataloage (cu catalog partajat, `database = 0`) ⇒ ok, advisory / doar `virtualxid` /
 cataloage + advisory / `RowExclusiveLock` pe catalog / `AccessShareLock` așteptat / cataloage + `transactionid` ⇒ refuz, rol fără și cu
-`pg_read_all_stats` — și 16 mutanți pe text, toți prinși), `scripts/test_livrare_plafon_garda.sh` (runner și generator cu psql fals
+`pg_read_all_stats` — și 18 mutanți pe text, toți prinși), `scripts/test_livrare_plafon_garda.sh` (runner și generator cu psql fals
 și ceas fals la 12:00: livrare cu pasul de zi, setul și pragul din mesaj, refuzurile fără psql, set gol ⇒ 3, r2: `--compara-cu` cu set doar din
 manifest ⇒ psql; 71 de scenarii pe două ținte, 8 mutanți noi pe runner / generator / bibliotecă, 14 în total), secțiunea 7 din `scripts/test_livrare_l15_forma.sh` (verificatorul independent `test_livrare_mesaj_unic.py --zi-acord`: acceptă mesajul
 de zi, refuză cu `--fereastra` / fără flag / ambele; mesajul din fereastră refuzat cu `--zi-acord`), testul static `src/amprentaGlobalaL15v2.test.js`;

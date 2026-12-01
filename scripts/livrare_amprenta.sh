@@ -144,7 +144,10 @@ ag_plafon_garda() {
 #       mici, LOCK fara TABLE, BEGIN LOCK ..., fara NOWAIT, fara schema, identificator citat, instructiune pe mai multe linii, alta instructiune
 #       pe aceeasi linie) = refuz 3 (nu ghicim ce blocheaza). „lock” ca parte a unui identificator (lock_timeout, pg_advisory_xact_lock, BUGET_LOCK)
 #       nu e cuvant intreg si nu conteaza. SQL DINAMIC: un literal (inclusiv in corpuri) cu „lock” urmat de table / only / % / ghilimele /
-#       schema.nume, sau terminat in „lock” (concatenare) = refuz 3 (M_ZI_LIT); mesajele obisnuite („lock-ul ...”) trec. Un comentariu / literal /
+#       schema.nume, sau terminat in „lock” (concatenare) = refuz 3 (M_ZI_LIT); mesajele obisnuite („lock-ul ...”) trec. r3 (Jakarinos r2):
+#       comentariile din continutul literalului devin spatiu inainte (LOCK/**/TABLE intr-un DO '...' / EXECUTE '...'); un E'...' cu escape
+#       numeric / unicode (\NNN, \x, \u, \U) sau un U&'...' cu backslash = refuz 3 (nu decodam); un CR izolat in linie = refuz 3 (PostgreSQL
+#       termina comentariul -- si la CR). Un comentariu / literal /
 #       corp neinchis la sfarsitul fisierului = refuz 3 (M_ZI_LEX_FINAL). Ce nu se vede in text (numele tabelei intr-o variabila) ramane in
 #       sarcina lui --zi-relatii (limita declarata, docs/LIVRARE_L15_V2.md §9). Descendentii (partitii / mostenire) ai unei relatii din set se
 #       adauga PE SERVER (ag_zi_sql): LOCK TABLE fara ONLY ii blocheaza si pe ei (r2, P1-2), iar DDL-ul pe parinte la fel;
@@ -160,15 +163,27 @@ ag_plafon_garda() {
 # Fara apostrof / ghilimele / backslash in program (vin din sprintf), ca textul sa stea intre apostrofuri in bash.
 ag_zi_lex() {
   LC_ALL=C awk '
-  function lit_gata() { if (tolower(lit) ~ LITRE) printf "S\t%d\t-\t%s\n", NR, line; lit = "" }   # M_ZI_LIT_RE
-  BEGIN { SQ = sprintf("%c", 39); DQ = sprintf("%c", 34); BS = sprintf("%c", 92); CR = sprintf("%c", 13); TAB = sprintf("%c", 9); ID = "[A-Za-z0-9_$]"
+  # literalul inchis: (r3) un E-literal cu escape numeric / unicode sau un U&-literal cu backslash nu se poate clasifica fara decodare => S;
+  # comentariile din continut (/* */, -- pana la capat de linie) devin spatiu inainte de LITRE (corpurile DO / EXECUTE sunt SQL: LOCK/**/TABLE)
+  function lit_gata(   s, p, c, f) {
+    f = 0; s = lit
+    if (uesc && index(s, BS)) f = 1
+    if (esc) { while ((p = index(s, BS)) > 0) { c = substr(s, p + 1, 1); if (c ~ /[0-7xuU]/) { f = 1; break } s = substr(s, p + 2) } s = lit }
+    gsub(BCRE, " ", s); gsub(CMRE, " ", s)
+    if (f || tolower(s) ~ LITRE) printf "S\t%d\t-\t%s\n", NR, line   # M_ZI_LIT_RE
+    lit = ""
+  }
+  BEGIN { SQ = sprintf("%c", 39); DQ = sprintf("%c", 34); BS = sprintf("%c", 92); CR = sprintf("%c", 13); TAB = sprintf("%c", 9); NL = sprintf("%c", 10)
+          ID = "[A-Za-z0-9_$]"; CMRE = "--[^" NL "]*"; BCRE = "[/][*]([^*]|[*]+[^*/])*[*]+[/]"
           LITRE = "(^|[^a-z0-9_$])lock([[:space:]]+(table|only)([^a-z0-9_$]|$)|[[:space:]]*$|[[:space:]]+(%|" DQ "|[a-z_][a-z0-9_$]*[.]))"
-          st = "c"; ad = 0; nd = 0; lit = ""; esc = 0 }
+          st = "c"; ad = 0; nd = 0; lit = ""; esc = 0; uesc = 0 }
   {
     line = $0; if (substr(line, length(line)) == CR) line = substr(line, 1, length(line) - 1)
+    # r3 (Jakarinos r2 P1-1): PostgreSQL termina un comentariu -- si la CR; un CR izolat (nu inaintea LF-ului) = refuz, nu ghicim
+    if (index(line, CR)) printf "R\t%d\tCR izolat\t%s\n", NR, line   # M_ZI_CR
     n = length(line); i = 1; act = ""
     if (st == "l") st = "c"
-    if (st == "s") lit = lit " "
+    if (st == "s") lit = lit NL
     while (i <= n) {
       ch = substr(line, i, 1)
       if (nd > 0 && ch == "$") {
@@ -182,6 +197,7 @@ ag_zi_lex() {
         if (two == "/*") { st = "b"; ad = 1; i += 2; act = act " "; continue }
         if (ch == SQ) {   # M_ZI_LEX_LIT
           p1 = substr(line, i - 1, 1); esc = ((p1 == "E" || p1 == "e") && substr(line, i - 2, 1) !~ ID)
+          uesc = (p1 == "&" && (substr(line, i - 2, 1) == "U" || substr(line, i - 2, 1) == "u") && substr(line, i - 3, 1) !~ ID)
           st = "s"; lit = ""; i++; act = act " "; continue
         }
         if (ch == DQ) { st = "i"; i++; act = act " "; continue }
@@ -230,7 +246,8 @@ ag_zi_relatii() {
          else
            echo "ag_zi_relatii: instructiune cu LOCK in forma nerecunoscuta, linia $nr (asteptat EXACT „LOCK TABLE [ONLY] schema.a[, [ONLY] schema.b ...] IN <MOD> MODE NOWAIT;” pe o linie, cu majuscule): $l" >&2; return 3   # M_ZI_LOCK_FORMA
          fi ;;
-      S) echo "ag_zi_relatii: LOCK in SQL dinamic (literal), linia $nr - relatia nu se poate stabili din text; livrati in fereastra: $l" >&2; return 3 ;;   # M_ZI_LIT
+      S) echo "ag_zi_relatii: LOCK in SQL dinamic (literal; sau literal cu escape-uri care nu se pot clasifica), linia $nr - relatia nu se poate stabili din text; livrati in fereastra: $l" >&2; return 3 ;;   # M_ZI_LIT
+      R) echo "ag_zi_relatii: CR izolat in linia $nr (PostgreSQL inchide comentariul -- si la CR) - lexarea nu e sigura; normalizati finalurile de linie" >&2; return 3 ;;   # M_ZI_CR_REFUZ
       *) echo "ag_zi_relatii: artefactul se termina in interiorul unui $act (comentariu / literal / corp neinchis) - lexarea nu e sigura" >&2; return 3 ;;   # M_ZI_LEX_FINAL
     esac
   done <<<"$lex"
@@ -265,7 +282,8 @@ ag_zi_relatii() {
 #      ZI_FARA_DREPT_STATS (fail-closed);
 #   1. relatiile din set care exista (to_regclass; cele inexistente sunt create de migrare si nu pot avea lock-uri - se tiparesc separat), PLUS
 #      toti descendentii lor (pg_inherits, recursiv: partitii si mostenire) - LOCK TABLE fara ONLY si DDL-ul pe parinte ii blocheaza si pe ei
-#      (r2, verdictul Jakarinos r1 P1-2);
+#      (r2, verdictul Jakarinos r1 P1-2) - si, recursiv, relatiile din definitia vederilor (pg_rewrite -> pg_depend): LOCK TABLE pe o vedere
+#      blocheaza si relatiile ei sursa (r3, verdictul Jakarinos r2 P1-3); supra-aproximare (reguli pe tabele, ONLY) = mai mult verificat;
 #   2. ZI_SESIUNI_ACTIVE: orice lock pe relatie (pg_locks, tinut SAU asteptat, orice mod, orice stare a sesiunii) al ALTUI pid, pe relatiile din set,
 #      in baza curenta;
 #   3. ZI_TRANZACTII_VECHI: orice tranzactie a altui client backend din baza curenta, mai veche de <secunde>, cu O SINGURA exceptie, verificata
@@ -309,7 +327,13 @@ BEGIN
   END LOOP;
   IF pg_catalog.cardinality(v_oid) OPERATOR(pg_catalog.>) 0 THEN
     WITH RECURSIVE d(oid) AS (SELECT u.o FROM pg_catalog.unnest(v_oid) AS u(o)
-                              UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN d ON i.inhparent OPERATOR(pg_catalog.=) d.oid)
+                              UNION SELECT x.o FROM d CROSS JOIN LATERAL (
+                                      SELECT i.inhrelid FROM pg_catalog.pg_inherits i WHERE i.inhparent OPERATOR(pg_catalog.=) d.oid
+                                      UNION ALL
+                                      SELECT dep.refobjid FROM pg_catalog.pg_rewrite r JOIN pg_catalog.pg_depend dep ON dep.objid OPERATOR(pg_catalog.=) r.oid
+                                       WHERE r.ev_class OPERATOR(pg_catalog.=) d.oid AND dep.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_rewrite'::pg_catalog.regclass
+                                         AND dep.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+                                         AND dep.refobjid OPERATOR(pg_catalog.<>) d.oid) AS x(o))
     SELECT pg_catalog.array_agg(d.oid), pg_catalog.count(*)::pg_catalog.int4 OPERATOR(pg_catalog.-) pg_catalog.cardinality(v_oid) INTO v_oid, v_nd FROM d;
   END IF;
   SELECT pg_catalog.count(*), pg_catalog.string_agg(pg_catalog.format('pid %s %s %s %s', l.pid, l.relation::pg_catalog.regclass::pg_catalog.text, l.mode, CASE WHEN l.granted THEN 'tinut' ELSE 'asteptat' END), '; ' ORDER BY l.pid, l.relation::pg_catalog.regclass::pg_catalog.text)
@@ -336,7 +360,7 @@ BEGIN
                                               AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) ANY (ARRAY['pg_catalog', 'information_schema']::pg_catalog.text[])))));
   IF v_nr OPERATOR(pg_catalog.>) 0 THEN
     RAISE EXCEPTION 'Livrare $NUME: ZI_TRANZACTII_VECHI: % tranzactii ale altor sesiuni mai vechi de % s (%) - singura exceptie e cititorul de cataloage (doar AccessShareLock pe pg_catalog); refuz inaintea lock-urilor puternice, nimic comis', v_nr, v_sec, v_lista; END IF;
-  RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok (relatii verificate: %; descendenti inclusi: %; inexistente, create de migrare: %; nicio alta sesiune pe ele, nicio tranzactie straina mai veche de % s in afara cititorilor de cataloage)',
+  RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok (relatii verificate: %; relatii derivate incluse (descendenti, surse ale vederilor): %; inexistente, create de migrare: %; nicio alta sesiune pe ele, nicio tranzactie straina mai veche de % s in afara cititorilor de cataloage)',
     v_ref, v_ora, CASE WHEN pg_catalog.cardinality(v_ok) OPERATOR(pg_catalog.=) 0 THEN '- (toate create de migrare)' ELSE pg_catalog.array_to_string(v_ok, ', ') END, v_nd,
     CASE WHEN pg_catalog.cardinality(v_lipsa) OPERATOR(pg_catalog.=) 0 THEN '-' ELSE pg_catalog.array_to_string(v_lipsa, ', ') END, v_sec;
 END \$zi_cu_acord\$;
