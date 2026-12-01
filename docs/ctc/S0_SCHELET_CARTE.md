@@ -13,7 +13,8 @@ comun + sursele extinse), proiectată aici, fără cod încă.
 
 Ordinea: 20270121a (S2b, dreptul CTC pe buletinele NDT, independentă) → 20270122a → merge PR-ecran S0a → 20270123a (S0b) → S9a → S6 → S4 (§4 din spec).
 Versiunea S0a a fost renumerotată din 20270121a în 20270122a (01.12.2026): 20270121a e a feliei S2b (`izometrie_ndt_drept_ctc`, PR #1241), aplicată înainte; S0a nu
-depinde de ea (atinge doar `fn_sud_*` și politicile storage `sud_ndt_*`, niciun obiect citit sau creat aici). Generatoarele (S4, S5, S3, S7) citesc profilul + configurația +
+depinde de ea (atinge doar `fn_sud_*`, politicile storage `sud_ndt_*` și comentariile-ștampilă ale celor 5 `fn_izo_porti_*_definitii`; niciun obiect citit sau creat aici).
+Amprenta globală L15 v2 „înainte” a livrării S0a se citește pe starea de după 20270121a (runnerul o citește în aceeași tranzacție cu livrarea; o amprentă citită înainte de S2b nu se refolosește). Generatoarele (S4, S5, S3, S7) citesc profilul + configurația +
 unitățile din S0a și alocă numere din registrul S0b.
 
 ## 1. Ce intră în BD (S0a)

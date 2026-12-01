@@ -58,8 +58,10 @@
 -- Ordinea livrării: (1) această migrare, (2) merge PR-ului de ecran (CTC → „🧱 Schelet carte”). Ecranul înaintea BD-ului arată „încă neactiv”
 --   (42P01 / PGRST202), fără scrieri. Revenire: supabase/revenire/20270122a_ctc_carte_schelet_ROLLBACK.sql (refuză cu date de proiect în tabelele noi).
 -- Versiunea: 20270122a (renumerotată din 20270121a, 01.12.2026: 20270121a e felia S2b, izometrie_ndt_drept_ctc, care se aplică ÎNAINTE). Nu depinde
---   de ea și nu atinge nimic din ce schimbă ea (fn_sud_*, politicile storage sud_ndt_*): precondițiile de aici privesc doar ctc_carti (20260930h),
---   executie_tronsoane / executie_proiecte / profiles / user_module_access (citite) și fn_ctc_autorizatii_drept (20261222b, paritatea dreptului).
+--   de ea și nu atinge nimic din ce schimbă ea (fn_sud_*, politicile storage sud_ndt_*, comentariile-ștampilă ale celor 5 fn_izo_porti_*_definitii):
+--   precondițiile de aici privesc doar ctc_carti (20260930h), executie_tronsoane / executie_proiecte / profiles / user_module_access (citite) și
+--   fn_ctc_autorizatii_drept (20261222b, paritatea dreptului). Amprenta globală L15 v2 „înainte” se citește pe starea DE DUPĂ 20270121a (la livrare,
+--   runnerul o citește în aceeași tranzacție; o amprentă citită înaintea lui S2b nu se refolosește).
 DO $pre$
 DECLARE v_plafon text; r record; v_tip text;
 BEGIN

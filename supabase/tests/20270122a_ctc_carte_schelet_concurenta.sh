@@ -15,7 +15,10 @@
 #
 # CUM SE RULEAZĂ (coordonatorul; cere bash ≥ 4 (coproc), psql ≥ 13, python3, conectare ca superuser `postgres`):
 #     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270122a_ctc_carte_schelet_concurenta.sh <nume_baza_noua>
-#   Ieșire: 0 = toate așteptările se țin (ultima linie TOTUL OK) și curățenia a reușit; 1 = cel puțin o așteptare nu se ține; 2 = refuz / folosire greșită.
+#   Ieșire: 0 = toate așteptările se țin (linia `TOTUL OK` în jurnal) ȘI curățenia a reușit; 1 = cel puțin o așteptare nu se ține (`ESEC: …`)
+#   sau o curățenie a eșuat; 2 = refuz / folosire greșită. ATENȚIE: curățenia (trap EXIT: DROP DATABASE / DROP ROLE) se scrie DUPĂ `TOTUL OK`,
+#   deci ultima linie a jurnalului e „OK curatenie: …”, nu `TOTUL OK`. Verdictul corect al unui wrapper: exit 0 + `grep -qx 'TOTUL OK'` +
+#   nicio linie `  NU ` (inclusiv la curățenie) — nu „ultima linie = TOTUL OK” (așa a raportat greșit EXIT=1 wrapper-ul probei 20270117a, 30.11.2026).
 #
 # SCENARII (așteptările scrise de mână din docs/ctc/S0_SCHELET_CARTE.md §1.2–1.5):
 #   c_config_simultan   A: fn_ctc_config_noua(C1, S_A) NECOMIS (cartea FOR UPDATE). B: fn_ctc_config_noua(C1, S_B ≠ S_A) → AȘTEAPTĂ cartea (bariera:
