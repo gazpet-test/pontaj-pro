@@ -58,8 +58,10 @@ describe('L24 — sesiunea modalului', () => {
     expect(s.drafturi['pccvi:3:nou']).toEqual({ identificator: '2.4', descriere: 'draft nou' })   // cu draftul lui neatins
     expect(s.drafturi['unitate:3']).toBeUndefined()                                               // draftul salvării încheiate s-a șters
     expect(m.citiri.length).toBe(citiriInainte + 1)                                               // datele s-au recitit (scrierea a reușit)
-    expect(m.toasturi.at(-1)).toEqual({ m: MESAJ_SALVARE_VECHE, t: 'warn' })
-    expect(s.reconciliere).toEqual({ stare: 'recitita' }); expect(s.stareInc).toBe('gata')          // „recitit” doar după citirea reușită
+    expect(m.toasturi.at(-2)).toEqual({ m: MESAJ_SALVARE_VECHE, t: 'warn' })                       // înaintea recitirii: doar „a reușit; se recitește”
+    expect(MESAJ_SALVARE_VECHE).toMatch(/se recitește/); expect(MESAJ_SALVARE_VECHE).not.toMatch(/s-au recitit|s-a recitit/)
+    expect(m.toasturi.at(-1)).toEqual({ m: MESAJ_RECITIT, t: 'warn' })                             // „recitit” ABIA după citirea reușită
+    expect(s.reconciliere).toEqual({ stare: 'recitita' }); expect(s.stareInc).toBe('gata')
   })
   it('înlocuirea modalului (alt formular deschis direct peste cel care salvează) = aceeași protecție', async () => {
     const m = mediu(); await m.ctrl.incarca()
@@ -98,6 +100,55 @@ describe('L24 — sesiunea modalului', () => {
     const n = m.toasturi.length, c = m.citiri.length
     rpc.ok({}); expect(await rez).toEqual({ efect: 'ignorat' })
     expect(m.toasturi.length).toBe(n); expect(m.citiri.length).toBe(c)
+  })
+  it('ACELAȘI formular redeschis (aceeași cheie) și retastat: răspunsul vechi nu-i șterge draftul nou (Jakarinos r3 P2-1)', async () => {
+    const m = mediu(); await m.ctrl.incarca()
+    m.ctrl.deschideModal({ tip: 'unitate', cheie: 'unitate:3' }); m.ctrl.setDraft('unitate:3', { cod: 'T1' })
+    const rpc = amanata(); const rez = m.ctrl.ruleaza(() => rpc.p, 'ok', { cheieDraft: 'unitate:3' })
+    m.ctrl.inchideModal()                                                                        // ✕ (aruncă draftul T1)
+    m.ctrl.deschideModal({ tip: 'unitate', cheie: 'unitate:3' }); m.ctrl.setDraft('unitate:3', { cod: 'T2', denumire: 'a doua' })   // aceeași cheie
+    rpc.ok({}); expect(await rez).toEqual({ efect: 'succes_sesiune_schimbata' })
+    expect(m.ctrl.stare().modal).toEqual({ tip: 'unitate', cheie: 'unitate:3' })
+    expect(m.ctrl.stare().drafturi['unitate:3']).toEqual({ cod: 'T2', denumire: 'a doua' })        // T2 rămâne, nu revine la valorile inițiale
+    // varianta cu înlocuire directă (fără ✕): draftul sesiunii vechi se șterge, cel retastat în sesiunea nouă rămâne
+    const rpc2 = amanata(); const rez2 = m.ctrl.ruleaza(() => rpc2.p, 'ok', { cheieDraft: 'unitate:3' })
+    m.ctrl.deschideModal({ tip: 'unitate', cheie: 'unitate:3' })                                  // redeschis, încă netastat
+    rpc2.ok({}); await rez2
+    expect(m.ctrl.stare().drafturi['unitate:3']).toBeUndefined()                                   // draftul salvării încheiate (sesiunea veche) s-a șters
+    expect(m.ctrl.stare().modal).toEqual({ tip: 'unitate', cheie: 'unitate:3' })
+  })
+  it('două scrieri suprapuse pe aceeași carte nu se invalidează una pe alta: succesul / rezultatul incert al primei își face recitirea și după a doua (Jakarinos r3 P2-2)', async () => {
+    const m = mediu(); await m.ctrl.incarca()
+    m.ctrl.deschideModal({ tip: 'unitate', cheie: 'unitate:3' })
+    const a = amanata(); const rezA = m.ctrl.ruleaza(() => a.p, 'A ok', { cheieDraft: 'unitate:3' })   // A în așteptare
+    m.ctrl.inchideModal(); m.ctrl.deschideModal({ tip: 'pccvi', cheie: 'pccvi:3:nou' })
+    expect(await m.ctrl.ruleaza(async () => { throw eroare('42501', 403) }, 'B ok')).toEqual({ efect: 'refuz' })   // B: refuz determinist, fără recitire
+    const c = m.citiri.length
+    a.ok({}); expect(await rezA).toEqual({ efect: 'succes_sesiune_schimbata' })                   // A NU e „ignorat”
+    expect(m.citiri.length).toBe(c + 1)                                                            // recitirea lui A a avut loc
+    expect(m.ctrl.stare().modal).toEqual({ tip: 'pccvi', cheie: 'pccvi:3:nou' })
+    // și rezultatul INCERT al primei, după a doua: tot recitire
+    const a2 = amanata(); const rezA2 = m.ctrl.ruleaza(() => a2.p, 'A2 ok')
+    expect(await m.ctrl.ruleaza(async () => ({}), 'B2 ok')).toEqual({ efect: 'succes' })         // B2 reușește (închide modalul, reîncarcă)
+    const c2 = m.citiri.length
+    a2.nu(new Error('rețea')); expect(await rezA2).toEqual({ efect: 'sesiune_schimbata', clasificare: 'necunoscut' })
+    expect(m.citiri.length).toBe(c2 + 1)
+  })
+  it('succesul orfan + recitirea EȘUATĂ: niciun mesaj nu afirmă „recitit”; reconcilierea e „esuata” cu reîncercare (Jakarinos r3 P2-3)', async () => {
+    const m = mediu(); await m.ctrl.incarca()
+    m.ctrl.deschideModal({ tip: 'unitate', cheie: 'unitate:3' })
+    const rpc = amanata(); const rez = m.ctrl.ruleaza(() => rpc.p, 'ok', { cheieDraft: 'unitate:3' })
+    m.ctrl.inchideModal(); m.ctrl.deschideModal({ tip: 'pccvi', cheie: 'pccvi:3:nou' }); m.ctrl.setDraft('pccvi:3:nou', { descriere: 'keep' })
+    m.setSchelet(async () => { throw new Error('offline') })
+    rpc.ok({}); await rez
+    const s = m.ctrl.stare()
+    expect(s.reconciliere).toMatchObject({ stare: 'esuata' })
+    expect(m.toasturi.at(-1)).toEqual({ m: MESAJ_SALVARE_VECHE, t: 'warn' })
+    expect(m.toasturi.some(t => /s-au recitit|s-a recitit/.test(t.m))).toBe(false)
+    expect(s.modal).toEqual({ tip: 'pccvi', cheie: 'pccvi:3:nou' }); expect(s.drafturi['pccvi:3:nou']).toEqual({ descriere: 'keep' })
+    m.setSchelet(async (id) => schelet(id, 5))
+    expect(await m.ctrl.reincearcaRecitirea()).toBe('gata')
+    expect(m.toasturi.at(-1)).toEqual({ m: MESAJ_RECITIT, t: 'warn' }); expect(m.ctrl.stare().reconciliere).toEqual({ stare: 'recitita' })
   })
   it('demontarea invalidează acțiunile în curs', async () => {
     const m = mediu(); await m.ctrl.incarca()
