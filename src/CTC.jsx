@@ -205,7 +205,7 @@ function ArhivaComenzi() {
 
 // ─── Pagina modulului: taburi ───────────────────────────────────
 // TKT-2026-0389: „🪪 Autorizații” — autorizațiile sudorilor pentru cartea tehnică, doar citire, fără acces HR (20261222b)
-// CTC S0a (20270121a): „🧱 Schelet carte” — profilul, configurația, unitățile și PCCVI-ul cărții generate (docs/ctc/S0_SCHELET_CARTE.md)
+// CTC S0a (20270122a): „🧱 Schelet carte” — profilul, configurația, unitățile și PCCVI-ul cărții generate (docs/ctc/S0_SCHELET_CARTE.md)
 const TABURI = [['carti', '📑 Cărți tehnice'], ['schelet', '🧱 Schelet carte'], ['template', '🧩 Template-uri'], ['arhiva', '🗄 Arhivă comenzi'], ['autorizatii', '🪪 Autorizații']]
 
 export default function CTCPage() {

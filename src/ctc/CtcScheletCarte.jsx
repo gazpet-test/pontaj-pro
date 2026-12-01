@@ -1,4 +1,4 @@
-// CtcScheletCarte.jsx — CTC · „🧱 Schelet carte” (S0a, migrarea 20270121a; contractul: docs/ctc/S0_SCHELET_CARTE.md).
+// CtcScheletCarte.jsx — CTC · „🧱 Schelet carte” (S0a, migrarea 20270122a; contractul: docs/ctc/S0_SCHELET_CARTE.md).
 // Pe o carte: profilul cărții (citire), configurația pe proiect (versiune nouă cu motiv), unitățile (adăugare / retragere cu motiv),
 // PCCVI-ul structurat (rânduri + confirmarea listei), starea din v_ctc_carte_schelet. Registrul comun vine cu S0b (fila e doar anunțată).
 // Toate scrierile trec prin RPC-urile serverului (dreptul, listele enumerate și regulile se verifică în BD; aici doar validare de confort).
@@ -226,7 +226,7 @@ function PccviModal({ carte, optiuni, tipuri, rand, onClose, ruleaza, showToast 
   const [busy, setBusy] = useState(false)
   const set = (k, v) => setF(p => ({ ...p, [k]: v }))
   const salveaza = async () => {
-    const r = pregatestePccvi(f, optiuni)
+    const r = pregatestePccvi(f, optiuni, tipuri)
     if (r.erori) { showToast(r.erori[0], 'error'); return }
     setBusy(true)
     try { await ruleaza(async () => ok(await supabase.rpc('fn_ctc_pccvi_rand_salveaza', r.args), 'Rândul PCCVI'), '✓ Rând PCCVI salvat.') } finally { setBusy(false) }

@@ -1,4 +1,4 @@
-// ctcSchelet.js — logica PURĂ a ecranului „🧱 Schelet carte” (CTC S0a, migrarea 20270121a; contractul: docs/ctc/S0_SCHELET_CARTE.md).
+// ctcSchelet.js — logica PURĂ a ecranului „🧱 Schelet carte” (CTC S0a, migrarea 20270122a; contractul: docs/ctc/S0_SCHELET_CARTE.md).
 // Fără React / Supabase, ca să se poată testa. Listele de valori NU sunt scrise aici: vin din BD (RPC fn_ctc_config_optiuni, o singură
 // definiție, L19); aici stau doar etichetele românești (cu fallback pe valoarea brută) și validarea de confort din client — serverul rămâne
 // singurul care decide (RPC-urile refuză cu 22023 / 23514 / 23505 / 42501).
@@ -44,11 +44,11 @@ export const eticheta = (v, dict = ETICHETE_VALORI) => (v == null ? '—' : (dic
 export function clasificaEroare(error) {
   const cod = error?.code || ''
   if (cod === '42P01' || cod === 'PGRST202' || cod === '42883' || cod === 'PGRST205') {
-    return { tip: 'neactivat', mesaj: 'Scheletul cărții nu e încă activ în baza de date (se activează odată cu migrarea 20270121a).' }
+    return { tip: 'neactivat', mesaj: 'Scheletul cărții nu e încă activ în baza de date (se activează odată cu migrarea 20270122a).' }
   }
   const c = clasificaEroareAutorizatii(error)
   if (c.tip === 'fara_drept') return c
-  if (c.tip === 'neactivat') return { tip: 'neactivat', mesaj: 'Scheletul cărții nu e încă activ în baza de date (se activează odată cu migrarea 20270121a).' }
+  if (c.tip === 'neactivat') return { tip: 'neactivat', mesaj: 'Scheletul cărții nu e încă activ în baza de date (se activează odată cu migrarea 20270122a).' }
   return { tip: 'eroare', mesaj: 'Scheletul cărții nu a putut fi încărcat: ' + (error?.message || 'eroare necunoscută') }
 }
 // mesajul unui refuz al serverului la scriere (codurile din contract); altceva = textul serverului
@@ -210,7 +210,7 @@ export function parseSegmente(text) {
   }
   return { segmente: seg }
 }
-// ACEEAȘI regulă ca fn_ctc_segmente_valide (BD, 20270121a; paritatea pe tabelul comun supabase/tests/20270121a_ctc_carte_schelet_cazuri.json):
+// ACEEAȘI regulă ca fn_ctc_segmente_valide (BD, 20270122a; paritatea pe tabelul comun supabase/tests/20270122a_ctc_carte_schelet_cazuri.json):
 // listă nevidă (≤ 200) de obiecte cu EXACT cheile de_la_m / pana_la_m, numere întregi de 1–9 cifre, de_la < pana_la, în ordine, fără suprapuneri
 export function segmenteValide(p) {
   if (!Array.isArray(p) || p.length === 0 || p.length > 200) return false
@@ -263,7 +263,8 @@ export function ordoneazaUnitati(rows) {
 }
 
 // ── PCCVI ──
-export function pregatestePccvi(f, optiuni) {
+// tipuri = lista din RPC fn_ctc_pccvi_tipuri (13 valori, inclusiv 'alta'); dată → tipul trebuie să fie din ea (același CHECK ca pe coloană)
+export function pregatestePccvi(f, optiuni, tipuri = null) {
   const erori = []
   const identificator = String(f.identificator ?? '').trim(), descriere = String(f.descriere ?? '').trim()
   if (!identificator) erori.push('identificatorul (nr. crt. din PT) e obligatoriu')
@@ -271,6 +272,7 @@ export function pregatestePccvi(f, optiuni) {
   if (!descriere) erori.push('descrierea e obligatorie')
   else if (descriere.length > 2000) erori.push('descrierea depășește 2000 de caractere')
   if (!f.tip_cerinta) erori.push('tipul cerinței e obligatoriu')
+  else if (Array.isArray(tipuri) && !tipuri.includes(f.tip_cerinta)) erori.push('tipul cerinței nu e în lista din baza de date')
   if (optiuni && !optiuni.pccvi_stari.includes(f.stare)) erori.push('starea lipsește')
   const piesa = String(f.piesa_ceruta ?? '').trim()
   if (piesa.length > 300) erori.push('piesa cerută depășește 300 de caractere')
@@ -293,5 +295,10 @@ export function ordoneazaPccvi(rows) {
     return Number(a.id) - Number(b.id)
   })
 }
-export const poateConfirmaPccvi = (rows) => Array.isArray(rows) && rows.length > 0 && rows.every(r => r.stare !== 'extras')
+// stările FINALE ale unui rând PCCVI (lista albă, L18): confirmarea listei se poate cere doar când TOATE rândurile sunt într-una din ele.
+// Aceeași regulă ca fn_ctc_pccvi_confirma (≥ 1 rând, niciun 'extras'; CHECK-ul coloanei nu lasă alte stări), scrisă ca listă albă, nu ca
+// „≠ extras”: o stare necunoscută pe ecran (date vechi / altă versiune a listei) NU trece drept finală. Paritatea cu fn_ctc_config_optiuni
+// (pccvi_stari fără 'extras') e verificată textual în test.
+export const STARI_PCCVI_FINALE = ['confirmat', 'respins']
+export const poateConfirmaPccvi = (rows) => Array.isArray(rows) && rows.length > 0 && rows.every(r => STARI_PCCVI_FINALE.includes(r?.stare))
 export const stareaPccvi = (view) => ETICHETE_PCCVI_STARE[view?.pccvi_stare] || { text: 'stare PCCVI necunoscută', culoare: 'yellow' }

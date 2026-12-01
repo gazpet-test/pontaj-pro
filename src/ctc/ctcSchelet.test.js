@@ -1,13 +1,17 @@
 // Testele logicii pure a ecranului „🧱 Schelet carte” (CTC S0a). Valorile așteptate sunt scrise de mână din contract
 // (docs/ctc/S0_SCHELET_CARTE.md §1.2–1.4), nu din codul testat (L25). Listele „din BD” sunt copia exactă a fn_ctc_config_optiuni din
-// migrarea 20270121a (verificată textual mai jos, ca să nu divergă tăcut).
+// migrarea 20270122a (verificată textual mai jos, ca să nu divergă tăcut).
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
 import {
   clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
-  ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC,
+  ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
 } from './ctcSchelet.js'
+
+// lista tipurilor de cerință PCCVI vine din RPC fn_ctc_pccvi_tipuri (13 valori, inclusiv 'alta'); copia de aici e verificată textual cu migrarea
+const TIPURI_PCCVI = ['faza_determinanta', 'proba_presiune', 'control_ndt', 'examinare_vizuala', 'verificare_izolatie', 'lucrare_ascunsa', 'receptie_material',
+  'trasare', 'calificare_personal', 'procedura_sudare', 'etalonare_aparat', 'documentatie_as_built', 'alta']
 
 const OPT = {
   setari: {
@@ -32,11 +36,11 @@ const OPT = {
 }
 
 // migrarea e în PR-BD (ctc/s0-schelet-bd); pe un checkout fără ea (PR-ecran singur) paritatea e SĂRITĂ VIZIBIL, nu trecută
-const F_MIG = new URL('../../supabase/migrations/20270121a_ctc_carte_schelet.sql', import.meta.url)
-const MOTIV_SARIT = 'SĂRIT: migrarea 20270121a nu e în checkout (e în PR-BD); paritatea listelor se verifică după merge-ul lui'
+const F_MIG = new URL('../../supabase/migrations/20270122a_ctc_carte_schelet.sql', import.meta.url)
+const MOTIV_SARIT = 'SĂRIT: migrarea 20270122a nu e în checkout (e în PR-BD); paritatea listelor se verifică după merge-ul lui'
 if (!existsSync(F_MIG)) console.warn(`[ctcSchelet.test] ${MOTIV_SARIT}`)
 const cuMigrare = existsSync(F_MIG) ? describe : describe.skip
-cuMigrare(existsSync(F_MIG) ? 'listele din test = fn_ctc_config_optiuni din migrarea 20270121a (paritate textuală)' : `paritate textuală — ${MOTIV_SARIT}`, () => {
+cuMigrare(existsSync(F_MIG) ? 'listele din test = fn_ctc_config_optiuni din migrarea 20270122a (paritate textuală)' : `paritate textuală — ${MOTIV_SARIT}`, () => {
   it('setările, numerotarea, volumele, unitățile, stările PCCVI', () => {
     // citirea stă în test (describe.skip tot colectează corpul blocului)
     const mig = readFileSync(F_MIG, 'utf8')
@@ -55,13 +59,18 @@ cuMigrare(existsSync(F_MIG) ? 'listele din test = fn_ctc_config_optiuni din migr
     // etichetele acoperă toate setările și tipurile de document (altfel ecranul arată codul brut)
     expect(Object.keys(ETICHETE_SETARI).sort()).toEqual(Object.keys(OPT.setari).sort())
     expect(Object.keys(ETICHETE_TIPURI_DOC).sort()).toEqual([...OPT.numerotare.tipuri].sort())
+    // tipurile de cerință PCCVI (fn_ctc_pccvi_tipuri, 13 valori cu 'alta') = copia din test; stările finale (lista albă) = pccvi_stari fără 'extras'
+    const corpTipuri = mig.slice(mig.indexOf('CREATE FUNCTION public.fn_ctc_pccvi_tipuri()'), mig.indexOf('REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_tipuri()'))
+    expect([...corpTipuri.slice(corpTipuri.indexOf('ARRAY['), corpTipuri.indexOf(']::text[]')).matchAll(/'([^']+)'/g)].map(x => x[1])).toEqual(TIPURI_PCCVI)
+    expect(TIPURI_PCCVI).toHaveLength(13)
+    expect(STARI_PCCVI_FINALE).toEqual(OPT.pccvi_stari.filter(s => s !== 'extras'))
   })
 })
 
 // Tabelul COMUN de cazuri (L19): aceleași așteptări, scrise de mână din contract, le rulează PR-BD în PGlite pe fn_ctc_config_setari_valide /
 // fn_ctc_segmente_valide și acest test pe valideazaSetari / segmenteValide. Fără PR-BD în checkout tabelul lipsește → SĂRIT VIZIBIL (nu trecut).
-const F_CAZURI = new URL('../../supabase/tests/20270121a_ctc_carte_schelet_cazuri.json', import.meta.url)
-const MOTIV_CAZURI = 'SĂRIT: tabelul comun de cazuri 20270121a_ctc_carte_schelet_cazuri.json nu e în checkout (e în PR-BD); paritatea regulilor se verifică după merge-ul lui'
+const F_CAZURI = new URL('../../supabase/tests/20270122a_ctc_carte_schelet_cazuri.json', import.meta.url)
+const MOTIV_CAZURI = 'SĂRIT: tabelul comun de cazuri 20270122a_ctc_carte_schelet_cazuri.json nu e în checkout (e în PR-BD); paritatea regulilor se verifică după merge-ul lui'
 if (!existsSync(F_CAZURI)) console.warn(`[ctcSchelet.test] ${MOTIV_CAZURI}`)
 const cuCazuri = existsSync(F_CAZURI) ? describe : describe.skip
 cuCazuri(existsSync(F_CAZURI) ? 'paritatea regulilor cu BD pe tabelul comun de cazuri (setări + segmente)' : `paritatea regulilor — ${MOTIV_CAZURI}`, () => {
@@ -244,13 +253,22 @@ describe('PCCVI', () => {
       'identificatorul (nr. crt. din PT) e obligatoriu', 'descrierea e obligatorie', 'tipul cerinței e obligatoriu', 'starea lipsește'])
     expect(pregatestePccvi({ carte_id: 5, identificator: '3.1', tip_cerinta: 'alta', descriere: 'x', stare: 'confirmat', piesa_ceruta: '' }, OPT).args.p_piesa_ceruta).toBeNull()
   })
+  it('tipul cerinței vine din lista RPC fn_ctc_pccvi_tipuri: „alta” e legitim (L20), un tip din afara listei e refuzat în client (L19)', () => {
+    const f = { carte_id: 5, identificator: '7', tip_cerinta: 'alta', descriere: 'Cerință care nu intră în celelalte tipuri', stare: 'extras' }
+    expect(pregatestePccvi(f, OPT, TIPURI_PCCVI).args).toMatchObject({ p_tip_cerinta: 'alta', p_stare: 'extras' })
+    expect(pregatestePccvi({ ...f, tip_cerinta: 'inventat' }, OPT, TIPURI_PCCVI).erori).toEqual(['tipul cerinței nu e în lista din baza de date'])
+    expect(pregatestePccvi({ ...f, tip_cerinta: 'inventat' }, OPT).erori).toBeUndefined()   // fără listă: serverul decide (CHECK-ul coloanei)
+  })
   it('ordinea identificatorilor pe bucăți numerice (3.1 < 3.2 < 3.10 < 10)', () => {
     expect(ordoneazaPccvi([{ id: 1, identificator: '10' }, { id: 2, identificator: '3.10' }, { id: 3, identificator: '3.2' }, { id: 4, identificator: '3.1' }]).map(r => r.identificator)).toEqual(['3.1', '3.2', '3.10', '10'])
   })
-  it('confirmarea se poate cere doar cu rânduri și fără „extras”; starea din view are etichetă', () => {
-    expect(poateConfirmaPccvi([])).toBe(false)
+  it('confirmarea se poate cere doar cu rânduri, TOATE în stările finale (lista albă confirmat / respins, L18): „extras” sau o stare necunoscută o blochează; starea din view are etichetă', () => {
+    expect(poateConfirmaPccvi([])).toBe(false); expect(poateConfirmaPccvi(null)).toBe(false)
     expect(poateConfirmaPccvi([{ stare: 'confirmat' }, { stare: 'extras' }])).toBe(false)
     expect(poateConfirmaPccvi([{ stare: 'confirmat' }, { stare: 'respins' }])).toBe(true)
+    expect(poateConfirmaPccvi([{ stare: 'confirmat' }, { stare: 'verificat' }])).toBe(false)   // stare necunoscută ≠ finală (nu „≠ extras”)
+    expect(poateConfirmaPccvi([{ stare: 'confirmat' }, {}])).toBe(false); expect(poateConfirmaPccvi([{ stare: 'confirmat' }, null])).toBe(false)
+    expect(STARI_PCCVI_FINALE).toEqual(['confirmat', 'respins'])
     expect(stareaPccvi({ pccvi_stare: 'schimbat' }).culoare).toBe('orange')
     expect(stareaPccvi({ pccvi_stare: 'altceva' }).text).toMatch(/necunoscută/)
   })
