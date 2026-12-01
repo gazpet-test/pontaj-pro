@@ -2,8 +2,11 @@
 // 01.12.2026: dreptul pe buletinele NDT vine din rubrică, pe TOATE proiectele). Vizibilă tuturor celor cu acces la modulul CTC; editabilă DOAR de
 // owner (profile.is_owner — butoanele; regula e impusă în BD de RPC-urile fn_ctc_responsabil_adauga / _retrage). Scrierea trece doar prin RPC-uri.
 // L24: încărcarea și acțiunile au tokenuri de generație, invalidate la demontare; după orice acțiune (reușită, duplicat, stare veche sau răspuns
-// necunoscut) lista se recitește din bază (L05). `client` doar pentru teste (implicit supabase).
-import { useEffect, useMemo, useRef, useState } from 'react'
+// necunoscut) lista se recitește din bază (L05). `client` / `ceas` doar pentru teste (implicit supabase / ora sistemului).
+// Jakarinos r3 P2: (1) reconcilierea unei acțiuni stă în PĂRINTE — dacă modalul se închide (✕ sau fundal; „Renunță” e dezactivat) cât RPC-ul e în zbor, la terminarea
+// lui (orice rezultat, inclusiv o eroare de rețea după un commit) lista se recitește oricum; (2) ziua de business Europe/Bucharest se recalculează cu
+// tabul deschis (la 30 s, la revenirea în tab, la deschiderea formularului), iar data implicită a formularului, neatinsă, se ia la trimitere.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
 import { G, inputSt, btn, btnMic, Camp, Modal } from './ctcUi.jsx'
 import { STARI, MAX_MOTIV, aziBucuresti, stareRand, ordoneaza, angajatiDisponibili, valideazaAdaugare, valideazaRetragere, clasificaEroare,
@@ -12,7 +15,9 @@ import { STARI, MAX_MOTIV, aziBucuresti, stareRand, ordoneaza, angajatiDisponibi
 const th = { textAlign: 'left', padding: '7px 8px', fontSize: 11, color: G.muted, fontWeight: 700, borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
 const td = { padding: '7px 8px', fontSize: 12, borderBottom: `1px solid ${G.border}`, verticalAlign: 'top' }
 
-export default function CtcResponsabili({ profile, client = supabase }) {
+const ceasSistem = () => new Date()
+
+export default function CtcResponsabili({ profile, client = supabase, ceas = ceasSistem }) {
   const esteOwner = profile?.is_owner === true
   const [rows, setRows] = useState([])
   const [nume, setNume] = useState({})
@@ -25,24 +30,44 @@ export default function CtcResponsabili({ profile, client = supabase }) {
   const [anunt, setAnunt] = useState(null)              // { text, c } după o acțiune
   const gen = useRef(null)
   if (!gen.current) gen.current = generatii()
-  const azi = useMemo(() => aziBucuresti(), [reload])
+  // ziua de business: stare, nu calcul la montare (un tab lăsat deschis peste miezul nopții ar păstra ziua veche: „Din viitor” greșit,
+  // numărătoarea greșită, formularul precompletat cu ieri — Jakarinos r3 P2); `ziCurenta()` o recitește din ceas și o întoarce
+  const ceasRef = useRef(ceas)
+  ceasRef.current = ceas
+  const [azi, setAzi] = useState(() => aziBucuresti(ceas()))
+  const ziCurenta = useCallback(() => { const n = aziBucuresti(ceasRef.current()); setAzi(a => (a === n ? a : n)); return n }, [])
+  useEffect(() => {
+    const id = setInterval(ziCurenta, 30000)
+    const laVizibil = () => { if (document.visibilityState !== 'hidden') ziCurenta() }
+    window.addEventListener('focus', ziCurenta)
+    document.addEventListener('visibilitychange', laVizibil)
+    return () => { clearInterval(id); window.removeEventListener('focus', ziCurenta); document.removeEventListener('visibilitychange', laVizibil) }
+  }, [ziCurenta])
+  // L05 / L24: fiecare acțiune pornită dintr-un modal e urmărită AICI, nu în modal; la terminare (reușită, refuz, necunoscut) lista se recitește,
+  // chiar dacă modalul a fost închis între timp (generația lui e invalidată și nu mai raportează nimic)
+  const montat = useRef(true)
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
+  const urmareste = useCallback(p => {
+    Promise.resolve(p).catch(() => null).then(() => { if (montat.current) setReload(x => x + 1) })
+  }, [])
 
   useEffect(() => {
     const g = gen.current, t = g.nou()
+    ziCurenta()
     setStareInc('incarc'); setMesaj('')
     incarcaRubrica(client)
       .then(r => { if (!g.eCurent(t)) return; setRows(r.rows); setNume(r.nume); setStareInc('gata') })
       .catch(e => { if (!g.eCurent(t)) return; const c = clasificaEroare(e); setRows([]); setNume({}); setStareInc(c.tip === 'neactivat' ? 'neactivat' : 'eroare'); setMesaj(c.mesaj) })
     return () => { g.invalideaza() }
-  }, [reload, client])
+  }, [reload, client, ziCurenta])
 
   const ordonate = useMemo(() => ordoneaza(rows, nume, azi), [rows, nume, azi])
   const vizibile = useMemo(() => ordonate.filter(r => istoric || stareRand(r, azi) !== 'retras'), [ordonate, istoric, azi])
   const nr = useMemo(() => ({ activ: rows.filter(r => stareRand(r, azi) === 'activ').length, viitor: rows.filter(r => stareRand(r, azi) === 'viitor').length,
     retras: rows.filter(r => stareRand(r, azi) === 'retras').length }), [rows, azi])
   const anunta = (text, c = G.green) => { setAnunt({ text, c }); setTimeout(() => setAnunt(null), 5000) }
-  // după orice acțiune lista se recitește: și la succes (rândul nou / retras), și la duplicat / stare veche / necunoscut (L05)
-  const dupaActiune = (text, c) => { if (text) anunta(text, c); setReload(x => x + 1) }
+  // mesajul acțiunii (modalul încă deschis); recitirea o face `urmareste`, la terminarea RPC-ului, oricare ar fi rezultatul (L05)
+  const dupaActiune = (text, c) => { if (text) anunta(text, c) }
 
   return (
     <div style={{ padding: '18px 28px' }}>
@@ -51,7 +76,7 @@ export default function CtcResponsabili({ profile, client = supabase }) {
           <h3 style={{ margin: 0, color: G.ctc }}>🧪 Responsabili CTC</h3>
           <span style={{ fontSize: 12, color: G.muted }}>rubrica firmei · valabilă pe toate proiectele</span>
           <span style={{ flex: 1 }} />
-          {esteOwner && stareInc === 'gata' && <button onClick={() => setAdaug(true)} style={btn(G.ctc, true)}>+ Adaugă responsabil</button>}
+          {esteOwner && stareInc === 'gata' && <button onClick={() => { ziCurenta(); setAdaug(true) }} style={btn(G.ctc, true)}>+ Adaugă responsabil</button>}
         </div>
         <div style={{ fontSize: 12, color: G.muted, marginBottom: 12, lineHeight: 1.5 }}>
           Cine e aici (activ, cu modulul CTC sau Execuție) poate încărca și confirma buletinele NDT pe orice proiect la care are acces, la fel ca managerul
@@ -106,19 +131,22 @@ export default function CtcResponsabili({ profile, client = supabase }) {
         )}
       </section>
 
-      {adaug && <ModalAdauga client={client} rows={rows} azi={azi} onClose={() => setAdaug(false)}
+      {adaug && <ModalAdauga client={client} rows={rows} azi={azi} ziCurenta={ziCurenta} urmareste={urmareste} onClose={() => setAdaug(false)}
         onGata={(text, c) => { setAdaug(false); dupaActiune(text, c) }} />}
-      {retrag && <ModalRetrage client={client} rand={retrag} nume={nume[retrag.employee_id] || `angajat #${retrag.employee_id}`} onClose={() => setRetrag(null)}
+      {retrag && <ModalRetrage client={client} rand={retrag} nume={nume[retrag.employee_id] || `angajat #${retrag.employee_id}`} urmareste={urmareste} onClose={() => setRetrag(null)}
         onGata={(text, c) => { setRetrag(null); dupaActiune(text, c) }} />}
     </div>
   )
 }
 
 // „Adaugă responsabil”: alegerea angajatului (fără cei deja activi), de la (implicit azi), motiv (opțional). RPC-ul reimpune totul în BD.
-function ModalAdauga({ client, rows, azi, onClose, onGata }) {
+// `deLaAtins` = omul a ales data; altfel data urmează ziua de business (și peste miezul nopții, cu modalul deschis) și se ia din ceas la trimitere.
+function ModalAdauga({ client, rows, azi, ziCurenta, urmareste, onClose, onGata }) {
   const [angajati, setAngajati] = useState(null)       // null = se încarcă
   const [eroareLista, setEroareLista] = useState('')
   const [f, setF] = useState({ employeeId: '', deLa: azi, motiv: '' })
+  const [deLaAtins, setDeLaAtins] = useState(false)
+  useEffect(() => { if (!deLaAtins) setF(x => (x.deLa === azi ? x : { ...x, deLa: azi })) }, [azi, deLaAtins])
   const [erori, setErori] = useState({})
   const [eroare, setEroare] = useState('')
   const [busy, setBusy] = useState(false)
@@ -132,15 +160,18 @@ function ModalAdauga({ client, rows, azi, onClose, onGata }) {
   }, [client])
   const disponibili = useMemo(() => angajatiDisponibili(angajati || [], rows), [angajati, rows])
   const trimite = async () => {
-    const v = valideazaAdaugare(f, azi)
+    const zi = ziCurenta()
+    const v = valideazaAdaugare(deLaAtins ? f : { ...f, deLa: zi }, zi)
     setErori(v.erori); setEroare('')
     if (!v.ok) return
     const g = gen.current, t = g.nou()
     setBusy(true)
     try {
-      await adaugaResponsabil(client, v.valori)
+      const p = adaugaResponsabil(client, v.valori)
+      urmareste(p)
+      await p
       if (!g.eCurent(t)) return
-      onGata(`${(angajati || []).find(a => Number(a.id) === v.valori.employeeId)?.name || 'Angajatul'} e în rubrica responsabililor CTC${v.valori.deLa > azi ? ` din ${fmtZi(v.valori.deLa)}` : ''}.`, G.green)
+      onGata(`${(angajati || []).find(a => Number(a.id) === v.valori.employeeId)?.name || 'Angajatul'} e în rubrica responsabililor CTC${v.valori.deLa > zi ? ` din ${fmtZi(v.valori.deLa)}` : ''}.`, G.green)
     } catch (e) {
       if (!g.eCurent(t)) return
       const c = e.clasificare || clasificaEroare(e)
@@ -162,7 +193,7 @@ function ModalAdauga({ client, rows, azi, onClose, onGata }) {
         {erori.employeeId && <div role="alert" style={{ color: G.red, fontSize: 12 }}>{erori.employeeId}</div>}
       </Camp>
       <Camp label="De la" hint="Implicit azi; o dată viitoare înseamnă că dreptul apare din ziua aceea.">
-        <input type="date" value={f.deLa} onChange={e => setF({ ...f, deLa: e.target.value })} style={inputSt} aria-label="De la" />
+        <input type="date" value={f.deLa} onChange={e => { setDeLaAtins(true); setF({ ...f, deLa: e.target.value }) }} style={inputSt} aria-label="De la" />
         {erori.deLa && <div role="alert" style={{ color: G.red, fontSize: 12 }}>{erori.deLa}</div>}
       </Camp>
       <Camp label="Motiv (opțional)">
@@ -179,7 +210,7 @@ function ModalAdauga({ client, rows, azi, onClose, onGata }) {
 }
 
 // „Retrage”: motivul e obligatoriu (RPC-ul refuză fără el); dreptul se pierde imediat; rândul rămâne în istoric.
-function ModalRetrage({ client, rand, nume, onClose, onGata }) {
+function ModalRetrage({ client, rand, nume, urmareste, onClose, onGata }) {
   const [motiv, setMotiv] = useState('')
   const [eroare, setEroare] = useState('')
   const [busy, setBusy] = useState(false)
@@ -192,7 +223,9 @@ function ModalRetrage({ client, rand, nume, onClose, onGata }) {
     const g = gen.current, t = g.nou()
     setBusy(true); setEroare('')
     try {
-      await retrageResponsabil(client, { id: rand.id, motiv: v.motiv })
+      const p = retrageResponsabil(client, { id: rand.id, motiv: v.motiv })
+      urmareste(p)
+      await p
       if (!g.eCurent(t)) return
       onGata(`${nume} a fost retras din rubrica responsabililor CTC (dreptul pe buletine s-a pierdut imediat).`, G.green)
     } catch (e) {

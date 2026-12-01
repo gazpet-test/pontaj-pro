@@ -67,7 +67,7 @@ const rpcServer = (sb, { owner = true } = {}) => ({
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = [] })
 
-async function monteaza({ owner = true, tabele = TABELE(), rpc, erori } = {}) {
+async function monteaza({ owner = true, tabele = TABELE(), rpc, erori, ceas } = {}) {
   const sb = clientFals({ tabele, erori })
   Object.assign(sb, { rpcDef: rpc ?? rpcServer(sb, { owner }) })
   sb.rpc = (nume, args) => { sb.apeluri.push([nume, args]); const r = sb.rpcDef[nume]; return Promise.resolve(typeof r === 'function' ? r(args) : r ?? { data: null, error: { code: 'PGRST202', message: 'lipsa' }, status: 404 }) }
@@ -80,7 +80,7 @@ async function monteaza({ owner = true, tabele = TABELE(), rpc, erori } = {}) {
   const d = j.window.document
   const root = createRoot(d.getElementById('r'))
   const asteapta = async () => { await act(async () => { for (let i = 0; i < 60; i++) await Promise.resolve() }) }
-  await act(async () => { root.render(<CtcResponsabili profile={{ id: 'o', is_owner: owner }} client={sb} />) })
+  await act(async () => { root.render(<CtcResponsabili profile={{ id: 'o', is_owner: owner }} client={sb} {...(ceas ? { ceas } : {})} />) })
   await asteapta()
   const inchide = () => { act(() => root.unmount()); Object.assign(globalThis, vechi) }
   curata.push(inchide)
@@ -94,7 +94,7 @@ async function monteaza({ owner = true, tabele = TABELE(), rpc, erori } = {}) {
     await asteapta()
   }
   const randuri = () => [...d.querySelectorAll('tbody tr')].map(tr => tr.textContent)
-  return { d, sb, text, buton, click, scrie, randuri, asteapta }
+  return { d, j, act, sb, text, buton, click, scrie, randuri, asteapta }
 }
 
 dom(numeDom('CtcResponsabili — lista'), () => {
@@ -209,5 +209,92 @@ dom(numeDom('CtcResponsabili — adăugare și retragere (owner, prin RPC-uri)')
     expect(e.text()).toContain('Nu se știe dacă operația a trecut')
     expect(e.text()).not.toContain('Doar owner-ul poate')
     expect(e.sb.apeluri.filter(a => a[0] === 'ctc_responsabili').length).toBeGreaterThanOrEqual(2)   // recitire după
+  })
+})
+
+// Jakarinos r3 P2 (1): modalul închis (✕ / fundal) cât RPC-ul e în zbor nu pierde reconcilierea — părintele recitește lista la terminare
+dom(numeDom('CtcResponsabili — închiderea modalului cât RPC-ul e în zbor (L05 / L24)'), () => {
+  it('adăugare: ✕ cât RPC-ul așteaptă → la commit lista se recitește și arată noul responsabil', async () => {
+    const e = await monteaza()
+    const srv = rpcServer(e.sb)
+    let elibereaza = null
+    e.sb.rpcDef = { ...srv, fn_ctc_responsabil_adauga: args => new Promise(res => { elibereaza = () => res(srv.fn_ctc_responsabil_adauga(args)) }) }
+    await e.click(e.buton('+ Adaugă responsabil'))
+    await e.scrie(e.d.querySelector('select[aria-label="Angajat"]'), '104')
+    await e.click(e.buton('Adaugă'))
+    expect(e.text()).toContain('Se salvează…')
+    expect(typeof elibereaza).toBe('function')
+    const citiri = e.sb.apeluri.filter(a => a[0] === 'ctc_responsabili').length
+    await e.click(e.buton('✕'))
+    expect(e.text()).not.toContain('Adaugă responsabil CTC')   // modalul s-a închis
+    expect(e.randuri().length).toBe(2)
+    elibereaza(); await e.asteapta()                            // serverul face commit după închidere
+    expect(e.sb.apeluri.filter(a => a[0] === 'ctc_responsabili').length).toBeGreaterThan(citiri)
+    expect(e.randuri().length).toBe(3)
+    expect(e.text()).toContain('BARBU IOANA')
+    expect(e.text()).toContain('3 activi')
+  })
+  it('retragere: închis din fundal, răspunsul se pierde după commit (rețea) → lista se recitește și arată retragerea', async () => {
+    const e = await monteaza()
+    const srv = rpcServer(e.sb)
+    let elibereaza = null
+    e.sb.rpcDef = { ...srv, fn_ctc_responsabil_retrage: args => new Promise(res => { elibereaza = () => { srv.fn_ctc_responsabil_retrage(args); res({ data: null, error: { message: 'Failed to fetch' }, status: 0 }) } }) }
+    await e.click([...e.d.querySelectorAll('button')].find(b => b.textContent === 'Retrage'))
+    await e.scrie(e.d.querySelector('textarea[aria-label="Motivul retragerii"]'), 'a plecat din firmă')
+    await e.click(e.buton('Retrage'))
+    expect(e.text()).toContain('Se salvează…')
+    const fundal = [...e.d.querySelectorAll('div')].find(x => x.style.position === 'fixed')
+    await e.act(async () => { fundal.dispatchEvent(new e.j.window.MouseEvent('mousedown', { bubbles: true })) }); await e.asteapta()
+    expect(e.text()).not.toContain('Retrage: ANDREI ANA')
+    expect(e.text()).toContain('2 activi')
+    elibereaza(); await e.asteapta()
+    expect(e.text()).toContain('1 activi')
+    expect(e.randuri().length).toBe(1)
+    expect(e.d.querySelector('[role="alert"]')).toBeFalsy()
+  })
+})
+
+// Jakarinos r3 P2 (2): ziua de business Europe/Bucharest urmărită cu tabul deschis (decembrie = UTC+2); ceasul e injectat, intervalul e fals
+dom(numeDom('CtcResponsabili — ziua de business peste miezul nopții, cu tabul deschis (L17)'), () => {
+  it('„Din viitor” devine activ la miezul nopții; formularul deschis urmează ziua nouă; data neatinsă se ia din ceas la trimitere', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      let acum = new Date('2026-12-01T21:59:00Z')   // 01.12 23:59 în București
+      const tab = TABELE(); tab.ctc_responsabili.push(R(4, 104, { de_la: '2026-12-02' }))
+      const e = await monteaza({ tabele: tab, ceas: () => acum })
+      expect(e.text()).toContain('2 activi · 1 din viitor')
+      expect(e.randuri().some(r => r.includes('BARBU IOANA') && r.includes('Din viitor'))).toBe(true)
+      // 1. intervalul: 02.12 00:00:30, fără nicio acțiune a omului
+      acum = new Date('2026-12-01T22:00:30Z')
+      await e.act(async () => { vi.advanceTimersByTime(30000) }); await e.asteapta()
+      expect(e.text()).toContain('3 activi')
+      expect(e.text()).not.toContain('din viitor')
+      // 2. formularul pornește de la ziua nouă; cu el deschis, revenirea în tab (focus) după încă o zi mută data neatinsă
+      await e.click(e.buton('+ Adaugă responsabil'))
+      expect(e.d.querySelector('input[aria-label="De la"]').value).toBe('2026-12-02')
+      acum = new Date('2026-12-02T22:00:30Z')     // 03.12 00:00:30
+      await e.act(async () => { e.j.window.dispatchEvent(new e.j.window.Event('focus')) }); await e.asteapta()
+      expect(e.d.querySelector('input[aria-label="De la"]').value).toBe('2026-12-03')
+      // 3. fără niciun eveniment trece încă o zi: data neatinsă se ia din ceas la trimitere, nu ziua rămasă pe ecran
+      acum = new Date('2026-12-03T22:00:30Z')     // 04.12 00:00:30
+      await e.scrie(e.d.querySelector('select[aria-label="Angajat"]'), '103')
+      await e.click(e.buton('Adaugă'))
+      expect(e.sb.apeluri.find(a => a[0] === 'fn_ctc_responsabil_adauga')[1]).toEqual({ p_employee: 103, p_de_la: '2026-12-04', p_motiv: null })
+    } finally { vi.useRealTimers() }
+  })
+  it('data aleasă de om rămâne cea aleasă, și peste miezul nopții', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      let acum = new Date('2026-12-01T21:59:00Z')
+      const e = await monteaza({ ceas: () => acum })
+      await e.click(e.buton('+ Adaugă responsabil'))
+      await e.scrie(e.d.querySelector('input[aria-label="De la"]'), '2026-12-10')
+      acum = new Date('2026-12-01T22:00:30Z')
+      await e.act(async () => { vi.advanceTimersByTime(30000) }); await e.asteapta()
+      expect(e.d.querySelector('input[aria-label="De la"]').value).toBe('2026-12-10')
+      await e.scrie(e.d.querySelector('select[aria-label="Angajat"]'), '104')
+      await e.click(e.buton('Adaugă'))
+      expect(e.sb.apeluri.find(a => a[0] === 'fn_ctc_responsabil_adauga')[1]).toEqual({ p_employee: 104, p_de_la: '2026-12-10', p_motiv: null })
+    } finally { vi.useRealTimers() }
   })
 })
