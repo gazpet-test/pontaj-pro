@@ -392,9 +392,12 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
       .select('id,proiect_id,tronson_id,stare,versiune,fisier_path,fisier_sha256').eq('id', b.buletin_id).maybeSingle()
     if (be) return eroare(503, 'citire_indisponibila')
     if (!bul) return eroare(403, 'fara_drept')
-    // 3. Poarta (CLAUDE.md pct. 7 d): fn_sud_drept(proiect, 'scriere') = owner sau MP, chemată CU JWT-ul apelantului.
-    //    Eroarea RPC-ului nu e „fără drept” (L18): se raportează separat.
-    const { data: drept, error: de } = await caller.rpc('fn_sud_drept', { p_proiect: bul.proiect_id, p_nivel: 'scriere' })
+    // 3. Poarta (CLAUDE.md pct. 7 d): dreptul buletinelor — fn_sud_drept_buletine(proiect) = owner, MP sau responsabilul CTC al proiectului
+    //    (migrarea 20270121a, decizia S0-4 / 4A), chemată CU JWT-ul apelantului. Până la aplicarea migrării RPC-ul lipsește (PGRST202 / 42883):
+    //    se cade pe fn_sud_drept(proiect, 'scriere') = owner sau MP (comportamentul de azi); după aplicare „buletine” îl cuprinde pe „scriere”.
+    //    Orice altă eroare a RPC-ului nu e „fără drept” (L18): se raportează separat.
+    let { data: drept, error: de } = await caller.rpc('fn_sud_drept_buletine', { p_proiect: bul.proiect_id })
+    if (de && (de.code === 'PGRST202' || de.code === '42883')) ({ data: drept, error: de } = await caller.rpc('fn_sud_drept', { p_proiect: bul.proiect_id, p_nivel: 'scriere' }))
     if (de) return eroare(503, 'drept_indisponibil')
     if (drept !== true) return eroare(403, 'fara_drept')
     if (bul.stare !== 'ciorna') return eroare(409, 'buletin_nu_e_ciorna', { stare: bul.stare })
