@@ -68,7 +68,7 @@ export function clasificaRefuz(error) {
     return { tip: 'necunoscut', reconciliaza: true, mesaj: 'Rezultatul scrierii e necunoscut (rețea / server): starea cărții se recitește; verifică ce s-a schimbat înainte să repeți.' + (error?.message ? ' (' + error.message + ')' : '') }
   }
   const cod = error?.code || ''
-  if (cod === '23505' || cod === '23514') return { tip: 'conflict', reconciliaza: true, mesaj: mesajRefuz(error) + ' Starea cărții s-a recitit; ce ai scris a rămas în formular.' }
+  if (cod === '23505' || cod === '23514') return { tip: 'conflict', reconciliaza: true, mesaj: mesajRefuz(error) + ' Starea cărții se recitește; ce ai scris rămâne în formular.' }
   return { tip: 'refuz', reconciliaza: false, mesaj: mesajRefuz(error) }
 }
 

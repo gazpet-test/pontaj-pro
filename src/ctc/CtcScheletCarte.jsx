@@ -5,18 +5,22 @@
 // Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 // Dreptul scheletului = modulul ctc (nu steagul vechi can_access_ctc): cartea vizibilă fără rând în v_ctc_carte_schelet = „fără drept”, explicit.
 // L23: toate listele se citesc keyset pe id până la pagina goală (paginareKeyset), nu cu .limit(1000) tăcut; pozițiile doar pentru versiunea
-//   de profil relevantă. L24: tokenuri de generație și pe ÎNCĂRCARE și pe fiecare ACȚIUNE (salvare / retragere / confirmare): un răspuns întârziat
-//   pentru altă carte sau alt modal nu mai atinge ecranul; modalul se închide la schimbarea cărții. L05: refuzul determinist (42501 / 22023) se
-//   afișează; 23505 / 23514 (starea s-a putut schimba din alt tab) și rezultatul necunoscut (rețea / 5xx) RECITESC starea, păstrând draftul deschis.
+//   de profil relevantă.
+// Starea ecranului (cartea, datele, modalul + SESIUNEA lui, DRAFTURILE formularelor, reconcilierea) stă în controlerul FĂRĂ React
+//   ctcScheletControler.js (testat cu vitest pe tranzițiile L24 / L05); componenta doar îi redă fotografia și îi trimite acțiunile:
+//   L24: un răspuns întârziat pentru altă carte sau pentru un modal închis / înlocuit nu atinge formularul deschis acum (datele se recitesc).
+//   L05: refuzul determinist (42501 / 22023) se afișează; 23505 / 23514 și rezultatul necunoscut (rețea / 5xx) RECITESC starea cu draftul
+//   păstrat; dacă recitirea pică, draftul și datele vechi rămân, cu „Reîncearcă recitirea” — „recitit” se spune doar după o citire reușită.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
 import { paginareKeyset } from '../hrDeciziiUtil.js'
 import { G, inputSt, btn, btnMic, Modal, Camp, fmtData, useToast } from './ctcUi.jsx'
 import {
-  generatii, clasificaEroare, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
+  optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, localizareText, pregatesteUnitate, ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi,
   poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM,
 } from './ctcSchelet.js'
+import { creeazaControlerSchelet } from './ctcScheletControler.js'
 
 const th = { textAlign: 'left', padding: '6px 8px', fontSize: 11, color: G.muted, fontWeight: 700, borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
 const td = { padding: '6px 8px', fontSize: 12, borderBottom: `1px solid ${G.border}`, verticalAlign: 'top' }
@@ -25,6 +29,8 @@ const Chip = ({ text, c }) => <span style={{ background: culoare(c) + '22', colo
 const sel = () => ({ ...inputSt, padding: '6px 8px' })
 // răspunsul unui RPC de scriere: eroarea poartă codul ȘI statusul HTTP (clasificaRefuz: doar 4xx = refuz sigur; rețea / 5xx = necunoscut)
 const ok = (res, ctx) => { if (res.error) { const e = new Error(`${ctx}: ${res.error.message}`); e.code = res.error.code; e.status = res.status; throw e } return res.data }
+// draftul unui formular din fotografia controlerului (cheia modalului), altfel valoarea inițială
+const draftul = (drafturi, cheie, initial) => (Object.prototype.hasOwnProperty.call(drafturi, cheie) ? drafturi[cheie] : initial)
 
 // TOATE rândurile unui tabel, keyset pe id până la pagina goală (L23); filtrele se pun pe cerere
 const toate = (sb, tabel, select, filtre = (q => q)) => paginareKeyset((ultim, n) => {
@@ -61,35 +67,56 @@ export async function incarcaSchelet(sb, carteId) {
   return { optiuni: opt.data, tipuri: tipuri.data, view: view.data, profiluri, versiuni, versiuniAfisate, pozitii, configuratii, unitati, pccvi, carte: cart.data, tronsoane, tronsoaneEroare }
 }
 
-function ConfigModal({ carte, optiuni, profiluri, versiuni, activa, onClose, ruleaza, showToast }) {
+// starea reconcilierii (după un rezultat incert / conflict): în curs · eșuată (cu reîncercare) · recitită — vizibilă în modal și pe pagină
+function BannerReconciliere({ reconciliere, onReincearca }) {
+  if (!reconciliere) return null
+  const r = reconciliere
+  const c = r.stare === 'esuata' ? G.red : r.stare === 'recitita' ? G.green : G.yellow
+  return (
+    <div style={{ fontSize: 12.5, color: c, background: c + '14', border: `1px solid ${c}55`, borderRadius: 8, padding: '8px 12px', marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+      {r.stare === 'in_curs' && <span>⏳ Se recitește starea cărții din baza de date… Ce ai scris rămâne în formular.</span>}
+      {r.stare === 'esuata' && <><span>⚠ Recitirea stării a eșuat ({r.mesaj}). Ce ai scris e păstrat; nu repeta salvarea până nu vezi starea recitită.</span><button onClick={onReincearca} style={btnMic(G.red)}>↻ Reîncearcă recitirea</button></>}
+      {r.stare === 'recitita' && <span>✓ Starea cărții s-a recitit: verifică ce s-a schimbat înainte să repeți.</span>}
+    </div>
+  )
+}
+
+function ConfigModal({ carte, optiuni, profiluri, versiuni, activa, cheie, drafturi, reconciliere, ctrl, showToast }) {
   const versiuniActive = versiuni.filter(v => v.stare === 'activa' && profiluri.find(p => p.id === v.profil_id)?.activ)
   const profilCod = (vid) => profiluri.find(p => p.id === versiuni.find(v => v.id === vid)?.profil_id)?.cod
-  const [profilVersiuneId, setPV] = useState(activa?.profil_versiune_id ?? versiuniActive[0]?.id ?? '')
-  const [setari, setSetari] = useState(() => (activa ? configDinRand(activa, optiuni) : configImplicita(optiuni, profilCod(versiuniActive[0]?.id))))
-  const [motiv, setMotiv] = useState('')
+  const initial = useMemo(() => ({
+    profilVersiuneId: activa?.profil_versiune_id ?? versiuniActive[0]?.id ?? '',
+    setari: activa ? configDinRand(activa, optiuni) : configImplicita(optiuni, profilCod(versiuniActive[0]?.id)),
+    motiv: '',
+  }), [])  // eslint-disable-line react-hooks/exhaustive-deps
+  const f = draftul(drafturi, cheie, initial)
+  const { profilVersiuneId, setari, motiv } = f
+  const setF = (patch) => ctrl.setDraft(cheie, p => ({ ...(p ?? initial), ...patch }))
   const [busy, setBusy] = useState(false)
   const probleme = useMemo(() => valideazaSetari(setari, optiuni), [setari, optiuni])
   const identica = useMemo(() => configIdentica(setari, profilVersiuneId, activa), [setari, profilVersiuneId, activa])
-  const set = (k, v) => setSetari(s => ({ ...s, [k]: v }))
-  const setNr = (t, v) => setSetari(s => ({ ...s, numerotare: { ...s.numerotare, [t]: v } }))
-  const comutaVolum = (v) => setSetari(s => ({ ...s, volume: s.volume.includes(v) ? s.volume.filter(x => x !== v) : [...optiuni.volume.filter(x => s.volume.includes(x) || x === v)] }))
+  const set = (k, v) => setF({ setari: { ...setari, [k]: v } })
+  const setNr = (t, v) => setF({ setari: { ...setari, numerotare: { ...setari.numerotare, [t]: v } } })
+  const comutaVolum = (v) => setF({ setari: { ...setari, volume: setari.volume.includes(v) ? setari.volume.filter(x => x !== v) : [...optiuni.volume.filter(x => setari.volume.includes(x) || x === v)] } })
+  const alegeProfil = (vid) => setF(activa ? { profilVersiuneId: vid } : { profilVersiuneId: vid, setari: configImplicita(optiuni, profilCod(vid)) })
   const salveaza = async () => {
     if (probleme.length) { showToast(probleme[0], 'error'); return }
     if (!motiv.trim()) { showToast('Motivul schimbării e obligatoriu (configurarea inițială se scrie și ea).', 'error'); return }
     setBusy(true)
     try {
-      await ruleaza(async () => ok(await supabase.rpc('fn_ctc_config_noua', { p_carte: carte.id, p_profil_versiune_id: Number(profilVersiuneId), p_setari: setari, p_motiv: motiv.trim() }), 'Configurația'),
-        '✓ Configurația cărții a primit o versiune nouă.')
+      await ctrl.ruleaza(async () => ok(await supabase.rpc('fn_ctc_config_noua', { p_carte: carte.id, p_profil_versiune_id: Number(profilVersiuneId), p_setari: setari, p_motiv: motiv.trim() }), 'Configurația'),
+        '✓ Configurația cărții a primit o versiune nouă.', { cheieDraft: cheie })
     } finally { setBusy(false) }
   }
   return (
-    <Modal titlu={activa ? `⚙️ Configurație nouă (după versiunea ${activa.versiune})` : '⚙️ Configurarea cărții'} onClose={onClose} latime={820}>
+    <Modal titlu={activa ? `⚙️ Configurație nouă (după versiunea ${activa.versiune})` : '⚙️ Configurarea cărții'} onClose={() => ctrl.inchideModal()} latime={820}>
+      <BannerReconciliere reconciliere={reconciliere} onReincearca={ctrl.reincearcaRecitirea} />
       <div style={{ fontSize: 12, color: G.muted, marginBottom: 12, lineHeight: 1.5 }}>
         Toate valorile sunt din liste închise. <b>Necunoscut</b> nu înseamnă „nu se aplică”: piesele care depind de setare rămân „necunoscut” până se alege o valoare.
         O schimbare = versiune nouă cu motiv; versiunea veche rămâne în istoric. Documentele deja emise nu se schimbă. Un volum cu unități active nu se poate scoate.
       </div>
       <Camp label="Profilul cărții (beneficiar) și versiunea lui">
-        <select value={profilVersiuneId} onChange={e => { setPV(Number(e.target.value)); if (!activa) setSetari(configImplicita(optiuni, profilCod(Number(e.target.value)))) }} style={inputSt}>
+        <select value={profilVersiuneId} onChange={e => alegeProfil(Number(e.target.value))} style={inputSt}>
           {!versiuniActive.length && <option value="">— niciun profil activ —</option>}
           {versiuniActive.map(v => { const p = profiluri.find(x => x.id === v.profil_id); return <option key={v.id} value={v.id}>{p?.denumire || p?.cod} — v{v.versiune}</option> })}
         </select>
@@ -125,24 +152,26 @@ function ConfigModal({ carte, optiuni, profiluri, versiuni, activa, onClose, rul
         </div>
       </Camp>
       <Camp label="Motivul schimbării *" hint="ex. „configurare inițială din contract”, „probele grupate, cerința beneficiarului”">
-        <input value={motiv} onChange={e => setMotiv(e.target.value)} style={inputSt} maxLength={500} />
+        <input value={motiv} onChange={e => setF({ motiv: e.target.value })} style={inputSt} maxLength={500} />
       </Camp>
       <div style={{ fontSize: 12, color: identica ? G.orange : G.muted, marginBottom: 10 }}>
         {identica ? '⚠ Configurația e identică cu versiunea activă: serverul nu va crea o versiune nouă.' : `Setări necunoscute: ${numarNecunoscute(setari)}`}
         {probleme.length ? <div style={{ color: G.red }}>{probleme.join(' · ')}</div> : null}
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-        <button onClick={onClose} disabled={busy} style={btn(G.muted)}>Anulează</button>
+        <button onClick={() => ctrl.inchideModal()} disabled={busy} style={btn(G.muted)}>Anulează</button>
         <button onClick={salveaza} disabled={busy || identica || !!probleme.length || !versiuniActive.length} style={btn(G.ctc, true)}>{busy ? 'Se salvează…' : 'Salvează versiunea'}</button>
       </div>
     </Modal>
   )
 }
 
-function UnitateModal({ carte, optiuni, activa, tronsoane, tronsoaneEroare, onClose, ruleaza, showToast }) {
-  const [f, setF] = useState({ carte_id: carte.id, tip: 'tronson', cod: '', denumire: '', volum: activa.volume[0] || 'conducta', localizare: 'interval_km', km_start: '', km_end: '', segmente_text: '', tronson_id: '', pozitie_in_carte: 'normala' })
-  const [busy, setBusy] = useState(false)
+function UnitateModal({ carte, optiuni, activa, tronsoane, tronsoaneEroare, cheie, drafturi, reconciliere, ctrl, showToast }) {
+  const initial = useMemo(() => ({ carte_id: carte.id, tip: 'tronson', cod: '', denumire: '', volum: activa.volume[0] || 'conducta', localizare: 'interval_km', km_start: '', km_end: '', segmente_text: '', tronson_id: '', pozitie_in_carte: 'normala' }), [])  // eslint-disable-line react-hooks/exhaustive-deps
+  const f = draftul(drafturi, cheie, initial)
+  const setF = (fn) => ctrl.setDraft(cheie, p => fn(p ?? initial))
   const set = (k, v) => setF(p => ({ ...p, [k]: v }))
+  const [busy, setBusy] = useState(false)
   const alegeTronson = (id) => {
     const t = (tronsoane || []).find(x => String(x.id) === String(id))
     setF(p => ({ ...p, tronson_id: id, cod: p.cod || t?.cod || '', denumire: p.denumire || (t ? 'Tronsonul ' + t.cod : ''),
@@ -152,10 +181,11 @@ function UnitateModal({ carte, optiuni, activa, tronsoane, tronsoaneEroare, onCl
     const r = pregatesteUnitate(f, { volumeConfig: activa.volume, optiuni })
     if (r.erori) { showToast(r.erori[0], 'error'); return }
     setBusy(true)
-    try { await ruleaza(async () => ok(await supabase.rpc('fn_ctc_unitate_adauga', r.args), 'Unitatea'), '✓ Unitate adăugată.') } finally { setBusy(false) }
+    try { await ctrl.ruleaza(async () => ok(await supabase.rpc('fn_ctc_unitate_adauga', r.args), 'Unitatea'), '✓ Unitate adăugată.', { cheieDraft: cheie }) } finally { setBusy(false) }
   }
   return (
-    <Modal titlu="➕ Unitate a cărții" onClose={onClose} latime={640}>
+    <Modal titlu="➕ Unitate a cărții" onClose={() => ctrl.inchideModal()} latime={640}>
+      <BannerReconciliere reconciliere={reconciliere} onReincearca={ctrl.reincearcaRecitirea} />
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 14px' }}>
         <Camp label="Tip">
           <select value={f.tip} onChange={e => { const tip = e.target.value; setF(p => ({ ...p, tip, localizare: TIPURI_CU_KM.includes(tip) && p.localizare === 'fara_km' ? 'interval_km' : p.localizare })) }} style={inputSt}>
@@ -198,41 +228,44 @@ function UnitateModal({ carte, optiuni, activa, tronsoane, tronsoaneEroare, onCl
         </div>
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-        <button onClick={onClose} disabled={busy} style={btn(G.muted)}>Anulează</button>
+        <button onClick={() => ctrl.inchideModal()} disabled={busy} style={btn(G.muted)}>Anulează</button>
         <button onClick={salveaza} disabled={busy} style={btn(G.ctc, true)}>{busy ? 'Se salvează…' : 'Adaugă'}</button>
       </div>
     </Modal>
   )
 }
 
-function MotivModal({ titlu, text, onClose, onConfirma }) {
-  const [motiv, setMotiv] = useState('')
+function MotivModal({ titlu, text, cheie, drafturi, reconciliere, ctrl, onConfirma }) {
+  const f = draftul(drafturi, cheie, { motiv: '' })
   const [busy, setBusy] = useState(false)
   return (
-    <Modal titlu={titlu} onClose={onClose} latime={520}>
+    <Modal titlu={titlu} onClose={() => ctrl.inchideModal()} latime={520}>
+      <BannerReconciliere reconciliere={reconciliere} onReincearca={ctrl.reincearcaRecitirea} />
       <div style={{ fontSize: 12.5, color: G.muted, marginBottom: 10 }}>{text}</div>
-      <Camp label="Motiv *"><input value={motiv} onChange={e => setMotiv(e.target.value)} style={inputSt} maxLength={500} autoFocus /></Camp>
+      <Camp label="Motiv *"><input value={f.motiv} onChange={e => ctrl.setDraft(cheie, { motiv: e.target.value })} style={inputSt} maxLength={500} autoFocus /></Camp>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-        <button onClick={onClose} disabled={busy} style={btn(G.muted)}>Anulează</button>
-        <button onClick={async () => { if (!motiv.trim()) return; setBusy(true); try { await onConfirma(motiv.trim()) } finally { setBusy(false) } }} disabled={busy || !motiv.trim()} style={btn(G.red, true)}>{busy ? '…' : 'Confirmă'}</button>
+        <button onClick={() => ctrl.inchideModal()} disabled={busy} style={btn(G.muted)}>Anulează</button>
+        <button onClick={async () => { if (!f.motiv.trim()) return; setBusy(true); try { await onConfirma(f.motiv.trim()) } finally { setBusy(false) } }} disabled={busy || !f.motiv.trim()} style={btn(G.red, true)}>{busy ? '…' : 'Confirmă'}</button>
       </div>
     </Modal>
   )
 }
 
-function PccviModal({ carte, optiuni, tipuri, rand, onClose, ruleaza, showToast }) {
-  const [f, setF] = useState({ carte_id: carte.id, identificator: rand?.identificator || '', tip_cerinta: rand?.tip_cerinta || tipuri[0] || '', descriere: rand?.descriere || '',
-    faza_determinanta: !!rand?.faza_determinanta, piesa_ceruta: rand?.piesa_ceruta || '', stare: rand?.stare || 'extras' })
+function PccviModal({ carte, optiuni, tipuri, rand, cheie, drafturi, reconciliere, ctrl, showToast }) {
+  const initial = useMemo(() => ({ carte_id: carte.id, identificator: rand?.identificator || '', tip_cerinta: rand?.tip_cerinta || tipuri[0] || '', descriere: rand?.descriere || '',
+    faza_determinanta: !!rand?.faza_determinanta, piesa_ceruta: rand?.piesa_ceruta || '', stare: rand?.stare || 'extras' }), [])  // eslint-disable-line react-hooks/exhaustive-deps
+  const f = draftul(drafturi, cheie, initial)
+  const set = (k, v) => ctrl.setDraft(cheie, p => ({ ...(p ?? initial), [k]: v }))
   const [busy, setBusy] = useState(false)
-  const set = (k, v) => setF(p => ({ ...p, [k]: v }))
   const salveaza = async () => {
     const r = pregatestePccvi(f, optiuni, tipuri)
     if (r.erori) { showToast(r.erori[0], 'error'); return }
     setBusy(true)
-    try { await ruleaza(async () => ok(await supabase.rpc('fn_ctc_pccvi_rand_salveaza', r.args), 'Rândul PCCVI'), '✓ Rând PCCVI salvat.') } finally { setBusy(false) }
+    try { await ctrl.ruleaza(async () => ok(await supabase.rpc('fn_ctc_pccvi_rand_salveaza', r.args), 'Rândul PCCVI'), '✓ Rând PCCVI salvat.', { cheieDraft: cheie }) } finally { setBusy(false) }
   }
   return (
-    <Modal titlu={rand ? `✏️ Rând PCCVI ${rand.identificator}` : '➕ Rând PCCVI'} onClose={onClose} latime={640}>
+    <Modal titlu={rand ? `✏️ Rând PCCVI ${rand.identificator}` : '➕ Rând PCCVI'} onClose={() => ctrl.inchideModal()} latime={640}>
+      <BannerReconciliere reconciliere={reconciliere} onReincearca={ctrl.reincearcaRecitirea} />
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 14px' }}>
         <Camp label="Identificator (nr. crt. din PT) *"><input value={f.identificator} onChange={e => set('identificator', e.target.value)} style={inputSt} maxLength={30} disabled={!!rand} /></Camp>
         <Camp label="Tipul cerinței (lista din BD)">
@@ -250,79 +283,35 @@ function PccviModal({ carte, optiuni, tipuri, rand, onClose, ruleaza, showToast 
         <input type="checkbox" checked={f.faza_determinanta} onChange={e => set('faza_determinanta', e.target.checked)} /> fază determinantă
       </label>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-        <button onClick={onClose} disabled={busy} style={btn(G.muted)}>Anulează</button>
+        <button onClick={() => ctrl.inchideModal()} disabled={busy} style={btn(G.muted)}>Anulează</button>
         <button onClick={salveaza} disabled={busy} style={btn(G.ctc, true)}>{busy ? 'Se salvează…' : 'Salvează'}</button>
       </div>
     </Modal>
   )
 }
 
+const carteDinStorage = () => { try { return Number(localStorage.getItem('ctc_schelet_carte')) || null } catch (_) { return null } }
+
 export default function CtcScheletCarte() {
   const { showToast, ToastEl } = useToast()
-  const [carti, setCarti] = useState([])
-  const [carteId, setCarteId] = useState(() => { try { return Number(localStorage.getItem('ctc_schelet_carte')) || null } catch (_) { return null } })
-  const [date, setDate] = useState(null)
-  const [stareInc, setStareInc] = useState('incarc')   // incarc | gata | fara_drept | neactivat | eroare | fara_carte
-  const [mesaj, setMesaj] = useState('')
-  const [sectiune, setSectiune] = useState('configuratie')
-  const [modal, setModal] = useState(null)
-  const [reload, setReload] = useState(0)
-  const gen = useRef(null)      // L24: încărcarea
-  const genAct = useRef(null)   // L24: acțiunile (salvare / retragere / confirmare), invalidate la schimbarea cărții și la demontare
-  const carteRef = useRef(carteId)   // cartea CURENTĂ (nu cea capturată în closure-ul acțiunii)
-  carteRef.current = carteId
-  if (!gen.current) { gen.current = generatii(); genAct.current = generatii() }
-  useEffect(() => { try { if (carteId) localStorage.setItem('ctc_schelet_carte', String(carteId)) } catch (_) { /* fără storage */ } }, [carteId])
-  // schimbarea cărții închide orice modal și invalidează acțiunile în curs (un răspuns întârziat pentru cartea veche nu mai atinge ecranul)
-  useEffect(() => { setModal(null); genAct.current.invalideaza() }, [carteId])
-  useEffect(() => () => { genAct.current.invalideaza() }, [])
-
-  useEffect(() => {
-    const g = gen.current, t = g.nou()
-    setStareInc('incarc'); setMesaj('')
-    ;(async () => {
-      let lista
-      try { lista = await toate(supabase, 'ctc_carti', 'id, denumire_obiectiv, beneficiar_nume, proiect_id, status') }
-      catch (e) { if (!g.eCurent(t)) return; const c = clasificaEroare(e); setStareInc(c.tip); setMesaj(c.mesaj); return }
-      if (!g.eCurent(t)) return
-      lista.sort((a, b) => String(a.denumire_obiectiv || '').localeCompare(String(b.denumire_obiectiv || ''), 'ro') || a.id - b.id)
-      setCarti(lista)
-      const ales = lista.find(c => c.id === carteId)?.id ?? lista[0]?.id ?? null
-      if (ales !== carteId) { setCarteId(ales); return }
-      if (!ales) { setStareInc('fara_carte'); return }
-      try {
-        const d = await incarcaSchelet(supabase, ales)
-        if (!g.eCurent(t)) return
-        // cartea se vede (politicile vechi, steagul can_access_ctc), dar view-ul scheletului dă rânduri doar cu dreptul de modul ctc:
-        // fără rând = fără drept pe schelet (nu „fără configurație”)
-        if (d.carte && !d.view) { setDate(null); setStareInc('fara_drept'); setMesaj('Contul vede cartea, dar nu are dreptul pe scheletul ei: cere modulul CTC (viewer / editor) în loc de steagul vechi de acces.'); return }
-        setDate(d); setStareInc('gata')
-      } catch (e) {
-        if (!g.eCurent(t)) return
-        const c = clasificaEroare(e); setDate(null); setStareInc(c.tip); setMesaj(c.mesaj)
-      }
-    })()
-    return () => { g.invalideaza() }
-  }, [carteId, reload])
-
-  const reincarca = ({ pastreazaModal = false } = {}) => { if (!pastreazaModal) setModal(null); setReload(x => x + 1) }
-  // O acțiune (L24 + L05): tokenul și cartea se capturează la pornire; după răspuns, un token vechi sau altă carte = fără efecte pe ecran.
-  //   Succes → mesaj + reîncărcare (modalul se închide). Refuz determinist → mesaj, draftul rămâne. 23505 / 23514 sau rezultat necunoscut (rețea /
-  //   5xx) → mesaj + RECITIREA stării din BD, cu draftul deschis (utilizatorul vede ce s-a schimbat înainte să repete).
-  const ruleaza = async (fn, succes) => {
-    const ga = genAct.current, t = ga.nou(), carteLaPornire = carteId
-    try {
-      await fn()
-      if (!ga.eCurent(t) || carteLaPornire !== carteRef.current) return
-      showToast(succes)
-      reincarca()
-    } catch (e) {
-      if (!ga.eCurent(t) || carteLaPornire !== carteRef.current) return
-      const c = clasificaRefuz(e)
-      showToast(c.mesaj, c.tip === 'necunoscut' ? 'warn' : 'error')
-      if (c.reconciliaza) reincarca({ pastreazaModal: true })
-    }
+  const [st, setSt] = useState(null)
+  const ctrlRef = useRef(null)
+  if (!ctrlRef.current) {
+    ctrlRef.current = creeazaControlerSchelet({
+      citesteCarti: () => toate(supabase, 'ctc_carti', 'id, denumire_obiectiv, beneficiar_nume, proiect_id, status'),
+      citesteSchelet: (id) => incarcaSchelet(supabase, id),
+      peToast: (m, t) => showToast(m, t),
+      peSchimbare: setSt,
+      carteInitiala: carteDinStorage(),
+    })
   }
+  const ctrl = ctrlRef.current
+  const s = st || ctrl.stare()
+  const { carti, carteId, date, stareInc, mesaj, modal, drafturi, reconciliere } = s
+  const [sectiune, setSectiune] = useState('configuratie')
+  useEffect(() => { ctrl.incarca(); return () => { ctrl.demonteaza() } }, [ctrl])
+  useEffect(() => { try { if (carteId) localStorage.setItem('ctc_schelet_carte', String(carteId)) } catch (_) { /* fără storage */ } }, [carteId])
+
   const activa = useMemo(() => date?.configuratii.find(k => k.stare === 'activa') || null, [date])
   const grupeProfil = useMemo(() => (date ? date.versiuniAfisate.map(v => ({ versiune: v, profil: date.profiluri.find(p => p.id === v.profil_id), grupe: grupeazaPozitii(date.pozitii.filter(p => p.profil_versiune_id === v.id)) })) : []), [date])
   const rezumat = useMemo(() => rezumatPozitii(date?.pozitii), [date])
@@ -330,8 +319,10 @@ export default function CtcScheletCarte() {
   const pccvi = useMemo(() => ordoneazaPccvi(date?.pccvi), [date])
   const stPccvi = stareaPccvi(date?.view)
 
-  const retrage = (u, motiv) => ruleaza(async () => ok(await supabase.rpc('fn_ctc_unitate_retrage', { p_unitate: u.id, p_motiv: motiv }), 'Retragerea'), '✓ Unitate retrasă (rămâne în istoric).')
-  const confirmaPccvi = () => ruleaza(async () => ok(await supabase.rpc('fn_ctc_pccvi_confirma', { p_carte: carteId, p_observatii: null }), 'Confirmarea PCCVI'), '✓ Lista PCCVI confirmată.')
+  // acțiunile de pe pagină (fără formular lung): trec prin același controler (token + carte + sesiune)
+  const retrage = (u, motiv) => ctrl.ruleaza(async () => ok(await supabase.rpc('fn_ctc_unitate_retrage', { p_unitate: u.id, p_motiv: motiv }), 'Retragerea'), '✓ Unitate retrasă (rămâne în istoric).', { cheieDraft: `retrage:${u.id}` })
+  const confirmaPccvi = () => ctrl.ruleaza(async () => ok(await supabase.rpc('fn_ctc_pccvi_confirma', { p_carte: carteId, p_observatii: null }), 'Confirmarea PCCVI'), '✓ Lista PCCVI confirmată.')
+  const deschide = (tip, extra = {}) => ctrl.deschideModal({ tip, cheie: tip === 'retrage' ? `retrage:${extra.u.id}` : tip === 'pccvi' ? `pccvi:${carteId}:${extra.rand?.id || 'nou'}` : `${tip}:${carteId}`, ...extra })
 
   const SECTIUNI = [['configuratie', '⚙️ Configurație'], ['unitati', '📍 Unități'], ['pccvi', '📋 PCCVI'], ['profil', '📐 Profil'], ['registru', '🔢 Registru']]
   return (
@@ -347,7 +338,7 @@ export default function CtcScheletCarte() {
           și blochează închiderea cărții, nu se presupune.
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <select value={carteId ?? ''} onChange={e => setCarteId(Number(e.target.value) || null)} style={{ ...inputSt, width: 420 }}>
+          <select value={carteId ?? ''} onChange={e => ctrl.alegeCarte(Number(e.target.value) || null)} style={{ ...inputSt, width: 420 }}>
             {!carti.length && <option value="">— nicio carte tehnică —</option>}
             {carti.map(c => <option key={c.id} value={c.id}>{c.denumire_obiectiv}{c.beneficiar_nume ? ' · ' + c.beneficiar_nume : ''}</option>)}
           </select>
@@ -360,6 +351,7 @@ export default function CtcScheletCarte() {
             </>
           )}
         </div>
+        {!modal && <div style={{ marginTop: 10 }}><BannerReconciliere reconciliere={reconciliere} onReincearca={ctrl.reincearcaRecitirea} /></div>}
       </section>
 
       {stareInc === 'incarc' && <div style={{ padding: 30, textAlign: 'center', color: G.muted }}>Se încarcă…</div>}
@@ -381,7 +373,7 @@ export default function CtcScheletCarte() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                 <h4 style={{ margin: 0 }}>⚙️ Configurația cărții pe proiect</h4>
                 <div style={{ flex: 1 }} />
-                <button onClick={() => setModal({ tip: 'config' })} style={btn(G.ctc, true)}>{activa ? '✏️ Versiune nouă' : '⚙️ Configurează cartea'}</button>
+                <button onClick={() => deschide('config')} style={btn(G.ctc, true)}>{activa ? '✏️ Versiune nouă' : '⚙️ Configurează cartea'}</button>
               </div>
               {!activa && <div style={{ fontSize: 12.5, color: G.yellow, marginBottom: 10 }}>Cartea nu are configurație: profilul, numerotarea și regulile de ordonare sunt necunoscute. Unitățile se adaugă după configurare.</div>}
               {activa && (
@@ -423,7 +415,7 @@ export default function CtcScheletCarte() {
                 <h4 style={{ margin: 0 }}>📍 Unitățile cărții</h4>
                 <span style={{ fontSize: 12, color: G.muted }}>tronsoane, etape de montaj, subtraversări, robinete, stații, obiecte, porțiuni probate</span>
                 <div style={{ flex: 1 }} />
-                <button onClick={() => setModal({ tip: 'unitate' })} disabled={!activa} title={activa ? '' : 'Configurează cartea întâi'} style={{ ...btn(G.ctc, true), opacity: activa ? 1 : 0.5 }}>➕ Unitate</button>
+                <button onClick={() => deschide('unitate')} disabled={!activa} title={activa ? '' : 'Configurează cartea întâi'} style={{ ...btn(G.ctc, true), opacity: activa ? 1 : 0.5 }}>➕ Unitate</button>
               </div>
               {date.tronsoane === null && <div style={{ fontSize: 12, color: G.yellow, marginBottom: 8 }}>⚠ Lista tronsoanelor din Execuție nu s-a putut citi ({date.tronsoaneEroare}): legăturile nu se pot verifica pe ecran acum.</div>}
               {!unitati.length && <div style={{ fontSize: 12.5, color: G.muted }}>Nicio unitate încă.</div>}
@@ -439,7 +431,7 @@ export default function CtcScheletCarte() {
                         <td style={td}>{!u.tronson_id ? '—' : t ? t.cod : date.tronsoane === null ? <span style={{ color: G.muted }}>#{u.tronson_id} (lista indisponibilă)</span> : <span style={{ color: G.yellow }}>tronson negăsit (#{u.tronson_id})</span>}</td>
                         <td style={td}>{u.pozitie_in_carte === 'bloc_final_cuplare' ? <Chip text="bloc final (cuplare)" c="orange" /> : 'normală'}</td>
                         <td style={td}>{u.stare === 'retrasa' ? <span title={u.motiv_retragere}>retrasă · {fmtData(u.retrasa_la)}</span> : <Chip text="activă" c="green" />}</td>
-                        <td style={td}>{u.stare === 'activa' && <button onClick={() => setModal({ tip: 'retrage', u })} style={btnMic(G.red)} title="Retrage unitatea (rămâne în istoric)">↩ Retrage</button>}</td>
+                        <td style={td}>{u.stare === 'activa' && <button onClick={() => deschide('retrage', { u })} style={btnMic(G.red)} title="Retrage unitatea (rămâne în istoric)">↩ Retrage</button>}</td>
                       </tr>
                     )
                   })}</tbody>
@@ -455,7 +447,7 @@ export default function CtcScheletCarte() {
                 <Chip text={stPccvi.text} c={stPccvi.culoare} />
                 {date.view?.pccvi_confirmat_la && <span style={{ fontSize: 11.5, color: G.muted }}>confirmat {fmtData(date.view.pccvi_confirmat_la)}</span>}
                 <div style={{ flex: 1 }} />
-                <button onClick={() => setModal({ tip: 'pccvi' })} style={btn(G.ctc)}>➕ Rând</button>
+                <button onClick={() => deschide('pccvi', { rand: null })} style={btn(G.ctc)}>➕ Rând</button>
                 <button onClick={confirmaPccvi} disabled={!poateConfirmaPccvi(pccvi) || date.view?.pccvi_stare === 'confirmat'} style={{ ...btn(G.green, true), opacity: poateConfirmaPccvi(pccvi) && date.view?.pccvi_stare !== 'confirmat' ? 1 : 0.5 }}
                   title="Toate rândurile trebuie confirmate sau respinse">✅ Confirmă lista</button>
               </div>
@@ -469,7 +461,7 @@ export default function CtcScheletCarte() {
                       <td style={{ ...td, fontWeight: 700 }}>{r.identificator}</td><td style={td}>{r.tip_cerinta}</td><td style={td}>{r.descriere}</td>
                       <td style={td}>{r.faza_determinanta ? 'da' : '—'}</td><td style={td}>{r.piesa_ceruta || '—'}</td><td style={td}>{r.sursa}</td>
                       <td style={td}><Chip text={eticheta(r.stare)} c={r.stare === 'confirmat' ? 'green' : r.stare === 'respins' ? 'red' : 'yellow'} /></td>
-                      <td style={td}><button onClick={() => setModal({ tip: 'pccvi', rand: r })} style={btnMic(G.muted)}>✏️</button></td>
+                      <td style={td}><button onClick={() => deschide('pccvi', { rand: r })} style={btnMic(G.muted)}>✏️</button></td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -519,10 +511,11 @@ export default function CtcScheletCarte() {
         </>
       )}
 
-      {modal?.tip === 'config' && date && <ConfigModal key={'config:' + carteId} carte={date.carte} optiuni={date.optiuni} profiluri={date.profiluri} versiuni={date.versiuni} activa={activa} showToast={showToast} ruleaza={ruleaza} onClose={() => setModal(null)} />}
-      {modal?.tip === 'unitate' && date && activa && <UnitateModal key={'unitate:' + carteId} carte={date.carte} optiuni={date.optiuni} activa={activa} tronsoane={date.tronsoane} tronsoaneEroare={date.tronsoaneEroare} showToast={showToast} ruleaza={ruleaza} onClose={() => setModal(null)} />}
-      {modal?.tip === 'retrage' && <MotivModal key={'retrage:' + modal.u.id} titlu={`↩ Retrage unitatea ${modal.u.cod}`} text="Unitatea rămâne în istoric ca retrasă; codul ei se poate refolosi pentru o unitate corectată." onClose={() => setModal(null)} onConfirma={m => retrage(modal.u, m)} />}
-      {modal?.tip === 'pccvi' && date && <PccviModal key={'pccvi:' + carteId + ':' + (modal.rand?.id || 'nou')} carte={date.carte} optiuni={date.optiuni} tipuri={date.tipuri} rand={modal.rand} showToast={showToast} ruleaza={ruleaza} onClose={() => setModal(null)} />}
+      {/* modalele: cheia = sesiunea formularului (controlerul o schimbă la deschidere / înlocuire / închidere); draftul stă în controler */}
+      {modal?.tip === 'config' && date && <ConfigModal key={modal.cheie} carte={date.carte} optiuni={date.optiuni} profiluri={date.profiluri} versiuni={date.versiuni} activa={activa} cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} showToast={showToast} />}
+      {modal?.tip === 'unitate' && date && activa && <UnitateModal key={modal.cheie} carte={date.carte} optiuni={date.optiuni} activa={activa} tronsoane={date.tronsoane} tronsoaneEroare={date.tronsoaneEroare} cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} showToast={showToast} />}
+      {modal?.tip === 'retrage' && <MotivModal key={modal.cheie} titlu={`↩ Retrage unitatea ${modal.u.cod}`} text="Unitatea rămâne în istoric ca retrasă; codul ei se poate refolosi pentru o unitate corectată." cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} onConfirma={m => retrage(modal.u, m)} />}
+      {modal?.tip === 'pccvi' && date && <PccviModal key={modal.cheie} carte={date.carte} optiuni={date.optiuni} tipuri={date.tipuri} rand={modal.rand} cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} showToast={showToast} />}
     </div>
   )
 }

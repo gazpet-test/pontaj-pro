@@ -101,7 +101,7 @@ describe('erori', () => {
     expect(clasificaRefuz({ code: '42501', status: 403 })).toEqual({ tip: 'refuz', reconciliaza: false, mesaj: 'Nu ai dreptul de scriere în modulul CTC (sau cartea nu există).' })
     expect(clasificaRefuz({ code: '22023', status: 400, message: 'ctc: motivul e obligatoriu' })).toMatchObject({ tip: 'refuz', reconciliaza: false, mesaj: 'ctc: motivul e obligatoriu' })
     expect(clasificaRefuz({ code: '23505', status: 409, message: 'ctc: configurația e identică cu versiunea activă 2' })).toMatchObject({ tip: 'conflict', reconciliaza: true })
-    expect(clasificaRefuz({ code: '23505', status: 409, message: 'ctc: configurația e identică cu versiunea activă 2' }).mesaj).toMatch(/identică.*rămas în formular/)
+    expect(clasificaRefuz({ code: '23505', status: 409, message: 'ctc: configurația e identică cu versiunea activă 2' }).mesaj).toMatch(/identică.*se recitește.*rămâne în formular/)
     expect(clasificaRefuz({ code: '23514', status: 400, message: 'ctc: volumul are unități active' })).toMatchObject({ tip: 'conflict', reconciliaza: true })
     expect(clasificaRefuz({ code: 'FetchError', status: 0, message: 'TypeError: Failed to fetch' })).toMatchObject({ tip: 'necunoscut', reconciliaza: true })
     expect(clasificaRefuz({ code: '42501', status: 503 })).toMatchObject({ tip: 'necunoscut', reconciliaza: true })   // 5xx cu cod = tot necunoscut
