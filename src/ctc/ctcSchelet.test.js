@@ -2,7 +2,7 @@
 // (docs/ctc/S0_SCHELET_CARTE.md §1.2–1.4), nu din codul testat (L25). Listele „din BD” sunt copia exactă a fn_ctc_config_optiuni din
 // migrarea 20270121a (verificată textual mai jos, ca să nu divergă tăcut).
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import {
   clasificaEroare, mesajRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteText, localizareText, pregatesteUnitate,
@@ -31,11 +31,17 @@ const OPT = {
   pccvi_stari: ['extras', 'confirmat', 'respins'],
 }
 
-describe('listele din test = fn_ctc_config_optiuni din migrarea 20270121a (paritate textuală)', () => {
-  const mig = readFileSync(new URL('../../supabase/migrations/20270121a_ctc_carte_schelet.sql', import.meta.url), 'utf8')
-  const corp = mig.slice(mig.indexOf('CREATE FUNCTION public.fn_ctc_config_optiuni()'), mig.indexOf('REVOKE ALL ON FUNCTION public.fn_ctc_config_optiuni()'))
-  const lista = (nume) => { const m = corp.match(new RegExp(`'${nume}',\\s*jsonb_build_array\\(([^)]*)\\)`)); return m ? [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]) : null }
+// migrarea e în PR-BD (ctc/s0-schelet-bd); pe un checkout fără ea (PR-ecran singur) paritatea e SĂRITĂ VIZIBIL, nu trecută
+const F_MIG = new URL('../../supabase/migrations/20270121a_ctc_carte_schelet.sql', import.meta.url)
+const MOTIV_SARIT = 'SĂRIT: migrarea 20270121a nu e în checkout (e în PR-BD); paritatea listelor se verifică după merge-ul lui'
+if (!existsSync(F_MIG)) console.warn(`[ctcSchelet.test] ${MOTIV_SARIT}`)
+const cuMigrare = existsSync(F_MIG) ? describe : describe.skip
+cuMigrare(existsSync(F_MIG) ? 'listele din test = fn_ctc_config_optiuni din migrarea 20270121a (paritate textuală)' : `paritate textuală — ${MOTIV_SARIT}`, () => {
   it('setările, numerotarea, volumele, unitățile, stările PCCVI', () => {
+    // citirea stă în test (describe.skip tot colectează corpul blocului)
+    const mig = readFileSync(F_MIG, 'utf8')
+    const corp = mig.slice(mig.indexOf('CREATE FUNCTION public.fn_ctc_config_optiuni()'), mig.indexOf('REVOKE ALL ON FUNCTION public.fn_ctc_config_optiuni()'))
+    const lista = (nume) => { const m = corp.match(new RegExp(`'${nume}',\\s*jsonb_build_array\\(([^)]*)\\)`)); return m ? [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]) : null }
     for (const [k, v] of Object.entries(OPT.setari)) expect(lista(k), k).toEqual(v)
     expect(lista('tipuri')).toEqual(OPT.numerotare.tipuri)
     expect(lista('politici')).toEqual(OPT.numerotare.politici)
