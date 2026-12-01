@@ -205,6 +205,24 @@ CAZURI
     rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
     [ "$rc" = 3 ] && [[ "$m" == *"SQL dinamic"* ]] || { echo "ag_zi_relatii pe literal '$l': cod $rc '$m' (asteptat 3, SQL dinamic)" >&2; exit 1; }
   done
+  # r4 (Jakarinos r3): escape nenumeric in E-literal, continuarea literalelor (si in interior), /* */ in mesajele unui corp-literal => refuz
+  for l in "DO E'BEGIN LO\\CK TABLE public.b IN SHARE MODE NOWAIT; END;';" "DO E'BEGIN LOCK\\tTABLE public.b IN SHARE MODE NOWAIT; END;';" \
+           $'DO \'BEGIN LO\'\n\'CK TABLE public.b IN SHARE MODE NOWAIT; END;\';' $'DO \'BEGIN LO\' -- x\n  \'CK TABLE public.b IN SHARE MODE NOWAIT; END;\';' \
+           $'DO \'BEGIN\n  RAISE NOTICE \'\'/*\'\';\n  LOCK TABLE public.b IN SHARE MODE NOWAIT;\n  RAISE NOTICE \'\'*/\'\';\nEND;\';' \
+           $'DO \'BEGIN EXECUTE \'\'LO\'\'\n\'\'CK TABLE public.b\'\'; END\';' "DO 'BEGIN EXECUTE E''LO\\CK TABLE public.b''; END';" \
+           "DO 'BEGIN EXECUTE ''LOCK \"b\" IN SHARE MODE''; END';" "DO 'BEGIN EXECUTE ''LOCK țeavă IN SHARE MODE''; END';" \
+           "DO 'BEGIN EXECUTE ''LOCK b''; END';" "DO 'BEGIN EXECUTE ''LOCK b, c''; END';" "DO 'BEGIN EXECUTE ''lock b nowait''; END';"; do
+    printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n%s\n' "$l" >"$Z/rau.sql"
+    rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
+    [ "$rc" = 3 ] && [[ "$m" == *"SQL dinamic"* ]] || { echo "ag_zi_relatii pe literal r4 '$l': cod $rc '$m' (asteptat 3, SQL dinamic)" >&2; exit 1; }
+  done
+  # acceptate in r4: mesaje cu lock-ul / apostrof dublat / ghilimele neinchise, format cu %L, VALUES pe doua linii
+  printf '%s\n' "RAISE EXCEPTION 'lock-ul nu s-a luat pe %', x;" "RAISE EXCEPTION 'nu s''a putut: valoarea \"x', x;" \
+    "RAISE NOTICE '20990101a: lock la % ms de la BEGIN', 5;" "RAISE NOTICE 'lock pe tabel';" \
+    "COMMENT ON TABLE public.t IS 'Lock pe proiect (RD003 daca se schimba sub lock), '" "  'recitire sub lock (FOR SHARE).';" \
+    "DO \$f\$ BEGIN EXECUTE format('SELECT %L', 'lock-ul'); END \$f\$;" "INSERT INTO public.t VALUES ('a'," "  'b');" \
+    "LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;" >"$Z/bun4.sql"
+  r="$(ag_zi_relatii "$Z/bun4.sql" - 2>&1)" && [ "$r" = public.ok_t ] || { echo "ag_zi_relatii pe formele acceptate r4: $r" >&2; exit 1; }
   # r3 (Jakarinos r2 P1-1): CR izolat (PostgreSQL inchide comentariul -- si la CR) => refuz
   printf 'LOCK TABLE public.ok_t IN ACCESS SHARE MODE NOWAIT;\n-- comentariu\rLOCK TABLE public.b IN SHARE MODE NOWAIT;\n' >"$Z/rau.sql"
   rc=0; m="$(ag_zi_relatii "$Z/rau.sql" - 2>&1)" || rc=$?
@@ -305,10 +323,15 @@ pragul tranzactiilor vechi fara plafon (runda 20)~return 2; }   # M_ZI_VECHI~tru
 lexerul nu mai semnaleaza cuvantul LOCK (r2)~/[^a-z0-9_$]lock[^a-z0-9_$]/) printf~/[^a-z0-9_$]lock[^a-z0-9_$]/ && 0) printf
 literalele nu mai sunt lexate (-- / /* din literal ascund LOCK, r2)~if (ch == SQ) {   # M_ZI_LEX_LIT~if (0) {   # M_ZI_LEX_LIT
 eticheta de inchidere doar in starea cod (corp $d$ cu apostrof, r2)~if (hit) {~if (hit && st == "c") {
-SQL dinamic nesemnalat (r2)~if (f || tolower(s)~if (0 && tolower(s)
-comentariile din literal nescoase (LOCK/**/TABLE, r3)~gsub(BCRE, " ", s); gsub(CMRE, " ", s)~s = s
-escape-urile numerice din E-literal ignorate (r3)~{ f = 1; break }~{ f = 0; break }
-U&-literal cu backslash ignorat (r3)~if (uesc && index(s, BS)) f = 1~if (0) f = 1
+SQL dinamic nesemnalat: lock in textul activ interior ignorat (r4)~return (tolower(act2 " ")~return 0 && (tolower(act2 " ")
+literalele interioare nelexate (r4, /* din mesaj ascunde LOCK)~if (ch == SQ) {   # M_ZI_SC_LIT~if (0) {   # M_ZI_SC_LIT
+escape-urile numerice din E-literal acceptate (r3)~{ DEC_RAU = 1; return "" }~{ DEC_RAU = 0 }
+escape-ul tab nedecodat (r4, LOCK\tTABLE)~(c == "t" || c == "f" ? " "~(c == "f" ? " "
+U&-literal cu backslash ignorat (r3)~if (u && index(lt, BS)) return 1~if (0) return 1
+continuarea literalelor nereunita (r4)~if (ch == SQ) { st = "s"; i++;~if (0) { st = "s"; i++;
+continuarea literalelor interioare nereunita (r4)~{ i += RLENGTH; continue }~{ k = 1; break }
+identificatorul citat interior pierdut (r4, LOCK "b" IN)~st2 = "c"; act2 = act2 " q "~st2 = "c"; act2 = act2 " "
+numele non-ASCII nerecunoscut (r4, LOCK teava IN)~[[:space:]]+[a-z_" HI "]~[[:space:]]+[a-z_]
 CR izolat nesemnalat (r3)~if (index(line, CR)) printf~if (0) printf
 CR izolat semnalat dar acceptat (r3)~return 3 ;;   # M_ZI_CR_REFUZ~;;   # M_ZI_CR_REFUZ
 SQL dinamic semnalat dar acceptat (r2)~return 3 ;;   # M_ZI_LIT~;;   # M_ZI_LIT

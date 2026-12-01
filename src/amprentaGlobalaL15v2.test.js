@@ -550,7 +550,8 @@ describe('runnerul — runda 20 (01.12.2026, varianta C): plafonul extins ZIUA, 
     expect(LIB.match(/^AG_ZI_TRANZACTIE_VECHE_MAX_S=(\d+)$/m)[1]).toBe('30')
     for (const f of ['ag_zi_acord_ok() {', 'ag_zi_vechi_ok() {', 'ag_zi_relatii() {', 'ag_zi_sql() {']) expect(LIB).toContain(f)
     for (const m of ['# M_ZI_DATA', '# M_ZI_VECHI', '# M_ZI_FARA_EXTINS', '# M_ZI_LOCK_FORMA', '# M_ZI_MAN_FAMILII', '# M_ZI_GOL',
-      '# M_ZI_LOCK_CUVANT', '# M_ZI_LEX_LIT', '# M_ZI_LIT', '# M_ZI_LEX_FINAL', '# M_ZI_CR', '# M_ZI_CR_REFUZ', '# M_ZI_LIT_RE']) expect(LIB).toContain(m)
+      '# M_ZI_LOCK_CUVANT', '# M_ZI_LEX_LIT', '# M_ZI_LIT', '# M_ZI_LEX_FINAL', '# M_ZI_CR', '# M_ZI_CR_REFUZ',
+      '# M_ZI_LIT_ESC', '# M_ZI_LIT_U', '# M_ZI_SC_LIT', '# M_ZI_SC_CONT', '# M_ZI_SC_LOCK', '# M_ZI_LIT_CONT']) expect(LIB).toContain(m)
     // r2 (P1-1): setul din artefact vine din lexerul SQL (textul activ), nu dintr-un filtru pe inceputul liniei
     expect(LIB).toContain('ag_zi_lex() {')
     expect(LIB).toContain('lex="$(ag_zi_lex <"$copie")"')

@@ -143,11 +143,13 @@ ag_plafon_garda() {
 #       interioara (ca la PostgreSQL). Orice linie al carei text activ contine cuvantul si care nu e EXACT forma acceptata (lock table cu litere
 #       mici, LOCK fara TABLE, BEGIN LOCK ..., fara NOWAIT, fara schema, identificator citat, instructiune pe mai multe linii, alta instructiune
 #       pe aceeasi linie) = refuz 3 (nu ghicim ce blocheaza). „lock” ca parte a unui identificator (lock_timeout, pg_advisory_xact_lock, BUGET_LOCK)
-#       nu e cuvant intreg si nu conteaza. SQL DINAMIC: un literal (inclusiv in corpuri) cu „lock” urmat de table / only / % / ghilimele /
-#       schema.nume, sau terminat in „lock” (concatenare) = refuz 3 (M_ZI_LIT); mesajele obisnuite („lock-ul ...”) trec. r3 (Jakarinos r2):
-#       comentariile din continutul literalului devin spatiu inainte (LOCK/**/TABLE intr-un DO '...' / EXECUTE '...'); un E'...' cu escape
-#       numeric / unicode (\NNN, \x, \u, \U) sau un U&'...' cu backslash = refuz 3 (nu decodam); un CR izolat in linie = refuz 3 (PostgreSQL
-#       termina comentariul -- si la CR). Un comentariu / literal /
+#       nu e cuvant intreg si nu conteaza. SQL DINAMIC (r4, verdictele Jakarinos r2-r3): continutul fiecarui literal (inclusiv in corpuri) se
+#       decodeaza (E'...': \n \t ... si \X = X; escape numeric / unicode \NNN \x \u \U = refuz; U&'...' cu backslash = refuz) si se LEXEAZA
+#       RECURSIV ca SQL (comentarii, literale interioare, identificatori, corpuri $tag$); un „lock” in textul activ interior care poate
+#       incepe o instructiune LOCK (urmat de sfarsit / ; % $ * ghilimele, de TABLE / ONLY, sau de un nume urmat de sfarsit / . , ; * / IN /
+#       NOWAIT) = refuz 3 (M_ZI_LIT; „lock la % ms de la BEGIN”, „lock-ul ...”, „lock pe tabel” trec). Doua literale despartite doar de spatii / comentarii
+#       -- (continuare: PostgreSQL le reuneste) = refuz 3, si in interior. Un CR izolat in linie = refuz 3 (PostgreSQL termina comentariul
+#       -- si la CR). Un comentariu / literal /
 #       corp neinchis la sfarsitul fisierului = refuz 3 (M_ZI_LEX_FINAL). Ce nu se vede in text (numele tabelei intr-o variabila) ramane in
 #       sarcina lui --zi-relatii (limita declarata, docs/LIVRARE_L15_V2.md §9). Descendentii (partitii / mostenire) ai unei relatii din set se
 #       adauga PE SERVER (ag_zi_sql): LOCK TABLE fara ONLY ii blocheaza si pe ei (r2, P1-2), iar DDL-ul pe parinte la fel;
@@ -163,20 +165,77 @@ ag_plafon_garda() {
 # Fara apostrof / ghilimele / backslash in program (vin din sprintf), ca textul sa stea intre apostrofuri in bash.
 ag_zi_lex() {
   LC_ALL=C awk '
-  # literalul inchis: (r3) un E-literal cu escape numeric / unicode sau un U&-literal cu backslash nu se poate clasifica fara decodare => S;
-  # comentariile din continut (/* */, -- pana la capat de linie) devin spatiu inainte de LITRE (corpurile DO / EXECUTE sunt SQL: LOCK/**/TABLE)
-  function lit_gata(   s, p, c, f) {
-    f = 0; s = lit
-    if (uesc && index(s, BS)) f = 1
-    if (esc) { while ((p = index(s, BS)) > 0) { c = substr(s, p + 1, 1); if (c ~ /[0-7xuU]/) { f = 1; break } s = substr(s, p + 2) } s = lit }
-    gsub(BCRE, " ", s); gsub(CMRE, " ", s)
-    if (f || tolower(s) ~ LITRE) printf "S\t%d\t-\t%s\n", NR, line   # M_ZI_LIT_RE
-    lit = ""
+  # r4 (Jakarinos r3): continutul unui literal poate fi SQL executat (corpul unui DO, textul unui EXECUTE) => se decodeaza (literalul E) si se LEXEAZA RECURSIV
+  # ca SQL (sc): comentariile, literalele interioare (apostroful dublat = unul), identificatorii, corpurile $tag$; orice „lock” in textul activ interior urmat
+  # de altceva decat „-” (mesajele „lock-ul ...” trec), un literal interior suspect sau o continuare de literal (doua literale despartite doar
+  # de spatii / comentarii --) => S. Un continut care nu se inchide lexical nu e SQL valid (PostgreSQL il respinge inainte sa execute ceva).
+  # dec: decodarea E-literalului (\b \f \n \r \t, \\ \x27, orice alt \X = X); escape numeric / unicode (\NNN, \x, \u, \U) => DEC_RAU (refuz)
+  function dec(s,   o, p, c) {
+    o = ""
+    while ((p = index(s, BS)) > 0) {
+      c = substr(s, p + 1, 1)
+      if (c ~ /[0-7xuU]/) { DEC_RAU = 1; return "" }   # M_ZI_LIT_ESC
+      o = o substr(s, 1, p - 1) (c == "n" || c == "r" ? NL : (c == "t" || c == "f" ? " " : (c == "b" ? BKS : c)))
+      s = substr(s, p + 2)
+    }
+    return o s
   }
+  function lit_rau(lt, e, u, d,   s) {
+    if (u && index(lt, BS)) return 1   # M_ZI_LIT_U
+    DEC_RAU = 0; s = (e ? dec(lt) : lt); if (DEC_RAU) return 1
+    return sc(s, d)
+  }
+  function sc(s, d,   n, i, ch, two, st2, ad2, act2, lt, e, u, p, t, k, rest) {
+    if (d > 5) return 1   # M_ZI_LIT_ADANC
+    n = length(s); i = 1; st2 = "c"; ad2 = 0; act2 = " "
+    while (i <= n) {
+      ch = substr(s, i, 1); two = substr(s, i, 2)
+      if (st2 == "l") { if (ch == NL || ch == CR) { st2 = "c"; act2 = act2 " " } i++; continue }
+      if (st2 == "b") { if (two == "/*") { ad2++; i += 2; continue } if (two == "*/") { ad2--; i += 2; if (ad2 == 0) { st2 = "c"; act2 = act2 " " } continue } i++; continue }
+      if (st2 == "i") { if (ch == DQ) { if (substr(s, i + 1, 1) == DQ) { i += 2; continue } st2 = "c"; act2 = act2 " q " } i++; continue }   # M_ZI_SC_IDENT
+      if (two == "--") { st2 = "l"; i += 2; continue }
+      if (two == "/*") { st2 = "b"; ad2 = 1; i += 2; continue }
+      if (ch == DQ) { st2 = "i"; i++; continue }
+      if (ch == "$" && substr(s, i - 1, 1) !~ ID && match(substr(s, i + 1), /^([A-Za-z_][A-Za-z0-9_]*)?[$]/)) {
+        t = "$" substr(s, i + 1, RLENGTH); rest = substr(s, i + length(t)); k = index(rest, t)
+        if (k == 0) break
+        if (sc(substr(rest, 1, k - 1), d + 1)) return 1
+        i += 2 * length(t) + k - 1; act2 = act2 " "; continue
+      }
+      if (ch == SQ) {   # M_ZI_SC_LIT
+        p = substr(s, i - 1, 1); e = ((p == "E" || p == "e") && substr(s, i - 2, 1) !~ ID)
+        u = (p == "&" && (substr(s, i - 2, 1) == "U" || substr(s, i - 2, 1) == "u"))
+        lt = ""; i++; k = 0
+        while (i <= n) {
+          ch = substr(s, i, 1)
+          if (e && ch == BS) { lt = lt substr(s, i, 2); i += 2; continue }
+          if (ch == SQ) {
+            if (substr(s, i + 1, 1) == SQ) { lt = lt SQ; i += 2; continue }
+            i++
+            if (match(substr(s, i), CONTRE)) { i += RLENGTH; continue }   # M_ZI_SC_CONT continuarea: segmentul urmator se adauga
+            k = 1; break
+          }
+          lt = lt ch; i++
+        }
+        if (!k) break
+        if (lit_rau(lt, e, u, d + 1)) return 1
+        act2 = act2 " "; continue
+      }
+      act2 = act2 ch; i++
+    }
+    return (tolower(act2 " ") ~ NESTRE)   # M_ZI_SC_LOCK
+  }
+  # un segment inchis se adauga la literalul curent (continuarea il poate prelungi); analiza se face cand literalul s-a terminat de tot
+  function lit_gata() { litacc = litacc lit; lit = ""; pend = 1 }
+  function lit_final() { if (lit_rau(litacc, esc, uesc, 1)) printf "S\t%d\t-\t%s\n", NR, line; litacc = ""; pend = 0 }   # M_ZI_LIT_GATA
   BEGIN { SQ = sprintf("%c", 39); DQ = sprintf("%c", 34); BS = sprintf("%c", 92); CR = sprintf("%c", 13); TAB = sprintf("%c", 9); NL = sprintf("%c", 10)
-          ID = "[A-Za-z0-9_$]"; CMRE = "--[^" NL "]*"; BCRE = "[/][*]([^*]|[*]+[^*/])*[*]+[/]"
-          LITRE = "(^|[^a-z0-9_$])lock([[:space:]]+(table|only)([^a-z0-9_$]|$)|[[:space:]]*$|[[:space:]]+(%|" DQ "|[a-z_][a-z0-9_$]*[.]))"
-          st = "c"; ad = 0; nd = 0; lit = ""; esc = 0; uesc = 0 }
+          BKS = sprintf("%c", 8); ID = "[A-Za-z0-9_$]"; CONTRE = "^([[:space:]]|--[^" NL CR "]*)*" SQ
+          # „lock” in textul activ interior care POATE incepe o instructiune LOCK: urmat de sfarsit / ; % $ * ghilimele, de TABLE / ONLY, sau de
+          # un nume urmat de sfarsit / . , ; * / IN / NOWAIT (identificatorii citati devin numele „q”; octetii non-ASCII sunt litere de nume).
+          # „lock la % ms de la BEGIN”, „lock-ul ...”, „lock pe tabel” nu pot fi o instructiune LOCK valida => trec.
+          HI = sprintf("%c", 128) "-" sprintf("%c", 255); W = "a-z0-9_$" HI
+          NESTRE = "[^" W "]lock([[:space:]]*$|[[:space:]]*[;%$*" DQ "]|[[:space:]]+(table|only)([^" W "]|$)|[[:space:]]+[a-z_" HI "][" W "]*([[:space:]]*$|[[:space:]]*[.,;*]|[[:space:]]+(in|nowait)([^" W "]|$)))"
+          st = "c"; ad = 0; nd = 0; lit = ""; litacc = ""; esc = 0; uesc = 0; pend = 0 }
   {
     line = $0; if (substr(line, length(line)) == CR) line = substr(line, 1, length(line) - 1)
     # r3 (Jakarinos r2 P1-1): PostgreSQL termina un comentariu -- si la CR; un CR izolat (nu inaintea LF-ului) = refuz, nu ghicim
@@ -189,10 +248,18 @@ ag_zi_lex() {
       if (nd > 0 && ch == "$") {
         hit = 0
         for (k = 1; k <= nd; k++) if (substr(line, i, length(tag[k])) == tag[k]) { hit = k; break }
-        if (hit) { if (st == "s") lit_gata(); i += length(tag[hit]); nd = hit - 1; st = "c"; ad = 0; act = act " "; continue }   # M_ZI_LEX_CORP
+        if (hit) { if (st == "s") lit_gata(); if (pend) lit_final(); i += length(tag[hit]); nd = hit - 1; st = "c"; ad = 0; act = act " "; continue }   # M_ZI_LEX_CORP
       }
       if (st == "c") {
         two = substr(line, i, 2)
+        # dupa un literal inchis: doar spatii / comentarii -- pana la urmatorul apostrof = continuare de literal (PostgreSQL reuneste
+        # segmentele) => segmentul urmator se adauga la acelasi literal; orice alt caracter termina literalul => analiza lui (lit_final)
+        if (pend) {
+          if (ch == " " || ch == TAB) { act = act " "; i++; continue }
+          if (two == "--") { st = "l"; i += 2; continue }
+          if (ch == SQ) { st = "s"; i++; act = act " "; continue }   # M_ZI_LIT_CONT
+          lit_final()
+        }
         if (two == "--") { st = "l"; i += 2; continue }   # pana la capatul liniei (dar o eticheta de inchidere tot termina corpul)
         if (two == "/*") { st = "b"; ad = 1; i += 2; act = act " "; continue }
         if (ch == SQ) {   # M_ZI_LEX_LIT
@@ -223,6 +290,7 @@ ag_zi_lex() {
     if (tolower(" " act " ") ~ /[^a-z0-9_$]lock[^a-z0-9_$]/) printf "C\t%d\t%s\t%s\n", NR, act, line   # M_ZI_LOCK_CUVANT
   }
   END {
+    if (pend) lit_final()
     if (nd > 0) printf "E\t%d\tcorp intre etichete dolar (%s)\t-\n", NR, tag[1]
     else if (st == "b") printf "E\t%d\tcomentariu bloc\t-\n", NR
     else if (st == "s") printf "E\t%d\tliteral\t-\n", NR
