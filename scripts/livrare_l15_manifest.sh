@@ -49,8 +49,9 @@
 # Runda 20 (01.12.2026, decizia proprietarului, varianta C; docs/LIVRARE_L15_V2.md §9 „Ziua, cu acordul owner-ului”): --zi-cu-acord-owner "<data + cine>"
 #   (DOAR cu --plafon-extins) = ca la runner: fereastra nu se verifica (nici local, nici pe server), iar in locul lui 1a_fereastra.sql mesajul poarta
 #   1b_zi_acord.sql (verificarea de zi: nicio alta sesiune pe relatiile migrarii, nicio tranzactie straina veche; ZI_SESIUNI_ACTIVE / ZI_TRANZACTII_VECHI,
-#   nimic comis), construit AICI din copia migrarii (LOCK TABLE) + manifestul dat la --compara-cu (la --iesire nu exista inca) + --zi-relatii. Optiunea
-#   se transmite si runnerului (--genereaza-in), ca fisierele lui sa fie aceleasi cu ale livrarii. [--zi-relatii schema.a,schema.b] [--zi-tranzactie-veche-s N].
+#   nimic comis), construit AICI din copia migrarii (LOCK TABLE) + manifestul dat la --compara-cu (la --iesire nu exista inca) + --zi-relatii, cu
+#   functia bibliotecii pe care o foloseste si runnerul la livrare (acelasi set); optiunile de zi NU se transmit runnerului intern (r2: el n-are
+#   manifestul si ar refuza setul venit doar din manifest). [--zi-relatii schema.a,schema.b] [--zi-tranzactie-veche-s N].
 # ============================================================================
 set -Eeuo pipefail
 umask 077
@@ -114,9 +115,9 @@ if [ -n "$CMP" ]; then
 fi
 PL=(); [ -z "$PLAFON_MS" ] || PL=(--plafon-tranzactie-ms "$PLAFON_MS")
 [ "$EXTINS" = 0 ] || PL+=(--plafon-extins)
-[ -z "$ZI_ACORD" ] || PL+=(--zi-cu-acord-owner "$ZI_ACORD")   # runda 20: transmis runnerului (aceleasi verificari, aceleasi fisiere)
-[ -z "$ZI_RELATII" ] || PL+=(--zi-relatii "$ZI_RELATII")
-[ -z "$ZI_VECHI" ] || PL+=(--zi-tranzactie-veche-s "$ZI_VECHI")
+# runda 20 (r2, verdictul Jakarinos r1 P2): optiunile de zi NU se transmit runnerului intern (--genereaza-in): el n-ar avea manifestul (--compara-cu),
+# deci ar refuza un set care vine doar din manifest; pasul de zi se construieste AICI (mai jos), din copie + manifestul dat + --zi-relatii, cu aceeasi
+# functie a bibliotecii ca runnerul la livrare. Fisierul 1a_fereastra.sql generat de runnerul intern nu intra in mesaj cu acordul.
 rc=0
 PSQL_BIN=/nu/se/foloseste bash "$ROOT/scripts/livrare_migrare.sh" --migrare "$MIG" --sha256 "$SHA" --versiune "$V" \
   --tinta-db "$D" --tinta-sistem "$SIS" --tinta-host "$H" --tinta-port "$P" --user "$U" ${PL[@]+"${PL[@]}"} \

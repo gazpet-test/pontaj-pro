@@ -135,8 +135,14 @@ ag_plafon_garda() {
 # ag_zi_relatii <copie artefact> <manifest|-> [<relatii explicite, separate cu virgula>] - setul de relatii pe care migrarea le blocheaza puternic,
 # una pe linie (stdout), sortat, fara dubluri; fail-closed la orice forma nerecunoscuta (refuz 3 cu motivul pe stderr). Trei surse, reunite:
 #   (A) instructiunile LOCK TABLE din artefact (sablonul blocului de lock, docs/LIVRARE_L15_V2.md §9): EXACT „LOCK TABLE [ONLY] <schema>.<nume> IN
-#       <MOD> MODE NOWAIT;” pe o linie (fara comentariu dupa); orice alta linie care incepe cu LOCK TABLE (mai multe tabele, fara NOWAIT, fara schema,
-#       identificator citat) = refuz (nu ghicim ce blocheaza);
+#       <MOD> MODE NOWAIT;” pe o linie (fara comentariu dupa). Detectarea (r2, verdictul Jakarinos r1 P1-1) e pe CUVANTUL „lock”, indiferent de
+#       majuscule, dupa scoaterea comentariilor (-- si /* */) si a literalelor '...' din linie: orice linie care contine cuvantul si nu e EXACT
+#       forma acceptata (lock table cu litere mici, LOCK fara TABLE, doua tabele, fara NOWAIT, fara schema, identificator citat, instructiune pe
+#       mai multe linii, comentariu dupa) = refuz 3 (nu ghicim ce blocheaza). „lock” ca parte a unui identificator (lock_timeout,
+#       pg_advisory_xact_lock, gazpet.lock_puternic_la, BUGET_LOCK) nu e cuvant intreg si nu conteaza; in comentarii / literale e scos inainte.
+#       Un literal '...' neinchis pe linie lasa restul liniei neacoperit (poate da un refuz in plus, niciodata un lock sarit).
+#       Descendentii (partitii / mostenire) ai unei relatii din set se adauga PE SERVER (ag_zi_sql): LOCK TABLE fara ONLY ii blocheaza si pe ei
+#       (r2, P1-2), iar DDL-ul pe parinte la fel;
 #   (B) relatiile numite in manifest (obiectele create / schimbate / sterse: DDL-ul pe ele ia lock-uri puternice): familiile relatie, coloana,
 #       constrangere tabel, trigger, regula, politica - identificatorul <schema>.<nume> simplu (litere mici / cifre / _); o eticheta a acestor familii cu
 #       identificator citat (ghilimele) = refuz (dati relatia explicit); familiile fara relatie (functie, tip, rol, ...) nu intra;
@@ -147,13 +153,25 @@ ag_zi_relatii() {
   local sp='[[:space:]]' mod='(ACCESS[[:space:]]+EXCLUSIVE|EXCLUSIVE|SHARE[[:space:]]+ROW[[:space:]]+EXCLUSIVE|SHARE|SHARE[[:space:]]+UPDATE[[:space:]]+EXCLUSIVE|ROW[[:space:]]+EXCLUSIVE|ROW[[:space:]]+SHARE|ACCESS[[:space:]]+SHARE)'
   re_lock="^$sp*LOCK$sp+TABLE$sp+(ONLY$sp+)?($re_id)$sp+IN$sp+$mod$sp+MODE$sp+NOWAIT;$sp*\$"
   [ -f "$copie" ] || { echo "ag_zi_relatii: artefactul lipseste: $copie" >&2; return 3; }
+  local curat bloc=0 a b
   while IFS= read -r l || [ -n "$l" ]; do
     l="${l%$'\r'}"
-    [[ "$l" =~ ^[[:space:]]*LOCK[[:space:]]+TABLE ]] || continue
+    # textul „activ” al liniei: fara comentarii (-- pana la capat; /* ... */ si peste linii) si fara literale '...'
+    curat="$l"
+    if [ "$bloc" = 1 ]; then
+      if [[ "$curat" == *'*/'* ]]; then curat="${curat#*\*/}"; bloc=0; else continue; fi
+    fi
+    while [[ "$curat" == *'/*'* ]]; do
+      a="${curat%%/\**}"; b="${curat#*/\*}"
+      if [[ "$b" == *'*/'* ]]; then curat="$a ${b#*\*/}"; else curat="$a"; bloc=1; fi
+    done
+    curat="${curat%%--*}"
+    while [[ "$curat" =~ ^([^\']*)\'[^\']*\'(.*)$ ]]; do curat="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"; done
+    [[ " $curat " =~ [^A-Za-z0-9_][Ll][Oo][Cc][Kk][^A-Za-z0-9_] ]] || continue   # M_ZI_LOCK_CUVANT
     if [[ "$l" =~ $re_lock ]]; then
       set="$set${BASH_REMATCH[2]}"$'\n'
     else
-      echo "ag_zi_relatii: LOCK TABLE in forma nerecunoscuta (asteptat „LOCK TABLE [ONLY] schema.nume IN <MOD> MODE NOWAIT;” pe o linie): $l" >&2; return 3   # M_ZI_LOCK_FORMA
+      echo "ag_zi_relatii: instructiune cu LOCK in forma nerecunoscuta (asteptat EXACT „LOCK TABLE [ONLY] schema.nume IN <MOD> MODE NOWAIT;” pe o linie, cu majuscule, fara comentariu dupa): $l" >&2; return 3   # M_ZI_LOCK_FORMA
     fi
   done <"$copie"
   if [ -n "$man" ] && [ "$man" != - ]; then
@@ -185,13 +203,18 @@ ag_zi_relatii() {
 # in acelasi mesaj (dupa verificarea „un mesaj”, in locul lui 1a_fereastra.sql, inaintea lock-ului consultativ si a oricarui lock puternic):
 #   0. rolul vede sesiunile altora (pg_read_all_stats / superuser) - altfel pg_stat_activity ascunde xact_start si lock-urile n-ar fi atribuite:
 #      ZI_FARA_DREPT_STATS (fail-closed);
-#   1. relatiile din set care exista (to_regclass; cele inexistente sunt create de migrare si nu pot avea lock-uri - se tiparesc separat);
+#   1. relatiile din set care exista (to_regclass; cele inexistente sunt create de migrare si nu pot avea lock-uri - se tiparesc separat), PLUS
+#      toti descendentii lor (pg_inherits, recursiv: partitii si mostenire) - LOCK TABLE fara ONLY si DDL-ul pe parinte ii blocheaza si pe ei
+#      (r2, verdictul Jakarinos r1 P1-2);
 #   2. ZI_SESIUNI_ACTIVE: orice lock pe relatie (pg_locks, tinut SAU asteptat, orice mod, orice stare a sesiunii) al ALTUI pid, pe relatiile din set,
 #      in baza curenta;
-#   3. ZI_TRANZACTII_VECHI: orice tranzactie a altui client backend din baza curenta, mai veche de <secunde>, care tine / asteapta un lock pe o
-#      relatie din afara cataloagelor (pg_catalog / pg_toast / information_schema): o tranzactie care tine doar cataloage (ex. observatorul
-#      doar-citire al lock-urilor, cerut de procedura) nu poate opri lock-urile migrarii; una cu o relatie a aplicatiei ar fi asteptata de ele;
-#   4. NOTICE ZI_CU_ACORD <referinta> | ora serverului (Europe/Bucharest) | verificare: ok (relatiile verificate / inexistente, pragul).
+#   3. ZI_TRANZACTII_VECHI: orice tranzactie a altui client backend din baza curenta, mai veche de <secunde>, cu O SINGURA exceptie, verificata
+#      explicit pe lock-urile ei (r2, P1-3; nu pe application_name): „cititorul de cataloage” = tranzactia care tine CEL PUTIN un lock de relatie
+#      si ale carei lock-uri sunt TOATE fie virtualxid-ul propriu, fie AccessShareLock pe relatii din pg_catalog / pg_toast / information_schema
+#      (observatorul doar-citire al lock-urilor, cerut de procedura: citeste pg_locks / pg_stat_activity intr-un DO lung). Orice alt lock al unei
+#      tranzactii vechi - advisory, transactionid / tuple (scrieri), orice relatie a aplicatiei, orice alt mod pe cataloage - sau nicio relatie
+#      (BEGIN lasat deschis) = refuz: nu se presupune ca „nu poate bloca” decat ce se vede ca nu poate;
+#   4. NOTICE ZI_CU_ACORD <referinta> | ora serverului (Europe/Bucharest) | verificare: ok (relatiile verificate / descendentii / inexistente, pragul).
 # Fara backslash, ASCII, functii si operatori calificati (search_path-ul sesiunii nu e inca fixat aici). Referinta si relatiile sunt deja validate
 # (ag_zi_acord_ok / ag_zi_relatii), deci intra ca literale fara escape.
 ag_zi_sql() {
@@ -213,7 +236,7 @@ DO \$zi_cu_acord\$ DECLARE
   v_oid pg_catalog.oid[] := '{}'; v_ok pg_catalog.text[] := '{}'; v_lipsa pg_catalog.text[] := '{}'; v_e pg_catalog.text; v_o pg_catalog.oid;
   v_db pg_catalog.oid := (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database());
   v_ora pg_catalog.text := pg_catalog.to_char(pg_catalog.transaction_timestamp() AT TIME ZONE '$AG_FEREASTRA_FUS', 'YYYY-MM-DD HH24:MI:SS');
-  v_nr pg_catalog.int8; v_lista pg_catalog.text;
+  v_nr pg_catalog.int8; v_lista pg_catalog.text; v_nd pg_catalog.int4 := 0;
 BEGIN
   IF NOT (pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
           OR (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)) THEN
@@ -222,6 +245,11 @@ BEGIN
     v_o := pg_catalog.to_regclass(v_e);
     IF v_o IS NULL THEN v_lipsa := v_lipsa OPERATOR(pg_catalog.||) v_e; ELSE v_oid := v_oid OPERATOR(pg_catalog.||) v_o; v_ok := v_ok OPERATOR(pg_catalog.||) v_e; END IF;
   END LOOP;
+  IF pg_catalog.cardinality(v_oid) OPERATOR(pg_catalog.>) 0 THEN
+    WITH RECURSIVE d(oid) AS (SELECT u.o FROM pg_catalog.unnest(v_oid) AS u(o)
+                              UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN d ON i.inhparent OPERATOR(pg_catalog.=) d.oid)
+    SELECT pg_catalog.array_agg(d.oid), pg_catalog.count(*)::pg_catalog.int4 OPERATOR(pg_catalog.-) pg_catalog.cardinality(v_oid) INTO v_oid, v_nd FROM d;
+  END IF;
   SELECT pg_catalog.count(*), pg_catalog.string_agg(pg_catalog.format('pid %s %s %s %s', l.pid, l.relation::pg_catalog.regclass::pg_catalog.text, l.mode, CASE WHEN l.granted THEN 'tinut' ELSE 'asteptat' END), '; ' ORDER BY l.pid, l.relation::pg_catalog.regclass::pg_catalog.text)
     INTO v_nr, v_lista
     FROM pg_catalog.pg_locks l
@@ -235,14 +263,19 @@ BEGIN
    WHERE a.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() AND a.pid IS DISTINCT FROM pg_catalog.pg_backend_pid()
      AND a.backend_type OPERATOR(pg_catalog.=) 'client backend' AND a.xact_start IS NOT NULL
      AND a.xact_start OPERATOR(pg_catalog.<) (pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) pg_catalog.make_interval(secs => v_sec))
-     AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks k JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) k.relation
-                   JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
-                  WHERE k.pid OPERATOR(pg_catalog.=) a.pid AND k.locktype OPERATOR(pg_catalog.=) 'relation' AND k.database OPERATOR(pg_catalog.=) v_db
-                    AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) ALL (ARRAY['pg_catalog', 'pg_toast', 'information_schema']::pg_catalog.text[]));
+     AND NOT (EXISTS (SELECT 1 FROM pg_catalog.pg_locks k WHERE k.pid OPERATOR(pg_catalog.=) a.pid AND k.locktype OPERATOR(pg_catalog.=) 'relation')
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks k
+                                LEFT JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) k.relation
+                                LEFT JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+                               WHERE k.pid OPERATOR(pg_catalog.=) a.pid
+                                 AND NOT (k.locktype OPERATOR(pg_catalog.=) 'virtualxid'
+                                          OR (k.locktype OPERATOR(pg_catalog.=) 'relation' AND k.mode OPERATOR(pg_catalog.=) 'AccessShareLock' AND k.granted
+                                              AND k.database OPERATOR(pg_catalog.=) v_db
+                                              AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) ANY (ARRAY['pg_catalog', 'pg_toast', 'information_schema']::pg_catalog.text[])))));
   IF v_nr OPERATOR(pg_catalog.>) 0 THEN
-    RAISE EXCEPTION 'Livrare $NUME: ZI_TRANZACTII_VECHI: % tranzactii ale altor sesiuni mai vechi de % s cu lock-uri pe relatii ale aplicatiei (%) - refuz inaintea lock-urilor puternice, nimic comis', v_nr, v_sec, v_lista; END IF;
-  RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok (relatii verificate: %; inexistente, create de migrare: %; nicio alta sesiune pe ele, nicio tranzactie straina mai veche de % s cu lock-uri pe relatii ale aplicatiei)',
-    v_ref, v_ora, CASE WHEN pg_catalog.cardinality(v_ok) OPERATOR(pg_catalog.=) 0 THEN '- (toate create de migrare)' ELSE pg_catalog.array_to_string(v_ok, ', ') END,
+    RAISE EXCEPTION 'Livrare $NUME: ZI_TRANZACTII_VECHI: % tranzactii ale altor sesiuni mai vechi de % s (%) - singura exceptie e cititorul de cataloage (doar AccessShareLock pe pg_catalog); refuz inaintea lock-urilor puternice, nimic comis', v_nr, v_sec, v_lista; END IF;
+  RAISE NOTICE 'ZI_CU_ACORD % | ora serverului in $AG_FEREASTRA_FUS % | verificare: ok (relatii verificate: %; descendenti inclusi: %; inexistente, create de migrare: %; nicio alta sesiune pe ele, nicio tranzactie straina mai veche de % s in afara cititorilor de cataloage)',
+    v_ref, v_ora, CASE WHEN pg_catalog.cardinality(v_ok) OPERATOR(pg_catalog.=) 0 THEN '- (toate create de migrare)' ELSE pg_catalog.array_to_string(v_ok, ', ') END, v_nd,
     CASE WHEN pg_catalog.cardinality(v_lipsa) OPERATOR(pg_catalog.=) 0 THEN '-' ELSE pg_catalog.array_to_string(v_lipsa, ', ') END, v_sec;
 END \$zi_cu_acord\$;
 SQL
