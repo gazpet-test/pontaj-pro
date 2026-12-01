@@ -7,7 +7,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const st = vi.hoisted(() => ({ tabele: {}, cereri: [], rpc: [], rpcRaspuns: {}, urcari: [], scoase: [], inserari: [] }))
+const st = vi.hoisted(() => ({ tabele: {}, cereri: [], rpc: [], rpcRaspuns: {}, urcari: [], scoase: [], inserari: [], fisiere: [], erori: {} }))
 vi.mock('./lib/supabase.js', () => {
   const potriveste = (r, f) => f.eq.every(([c, v]) => String(r[c]) === String(v)) && (!f.in || f.in[1].map(String).includes(String(r[f.in[0]])))
     && (f.gt == null || r.id > f.gt) && (!f.like || String(r[f.like[0]] ?? '').startsWith(f.like[1].replace(/%$/, '')))
@@ -17,6 +17,7 @@ vi.mock('./lib/supabase.js', () => {
         const f = { eq: [], in: null, gt: null, like: null, lim: Infinity, single: false }
         const rezultat = () => {
           st.cereri.push(tabel)
+          if (st.erori?.[tabel] > 0) { st.erori[tabel]--; return { data: null, error: { message: 'retea' } } }
           const rows = (st.tabele[tabel] || []).filter(r => potriveste(r, f)).sort((a, b) => a.id - b.id).slice(0, Math.min(f.lim, 1000)).map(r => ({ ...r }))
           return f.single ? { data: rows[0] || null, error: null } : { data: rows, error: null }
         }
@@ -25,7 +26,11 @@ vi.mock('./lib/supabase.js', () => {
           eq: (c, v) => { f.eq.push([c, v]); return q }, in: (c, v) => { f.in = [c, v]; return q },
           gt: (_c, v) => { f.gt = v; return q }, like: (c, v) => { f.like = [c, v]; return q },
           limit: n => { f.lim = n; return q }, maybeSingle: () => { f.single = true; return q },
-          insert: row => { st.inserari.push([tabel, row]); return Promise.resolve({ data: null, error: null }) },
+          insert: row => {
+            st.inserari.push([tabel, row])
+            ;(st.tabele[tabel] = st.tabele[tabel] || []).push({ id: 5000 + st.inserari.length, uploadat_la: '2026-12-02T12:00:00Z', ...row })
+            return Promise.resolve({ data: null, error: null })
+          },
           then: (res, rej) => Promise.resolve(rezultat()).then(res, rej),
         }
         return q
@@ -40,6 +45,8 @@ vi.mock('./lib/supabase.js', () => {
           upload: (p, _b, o) => { st.urcari.push([p, o]); return Promise.resolve({ data: { path: p }, error: null }) },
           remove: l => { st.scoase.push(l); return Promise.resolve({ data: l, error: null }) },
           createSignedUrl: p => Promise.resolve({ data: { signedUrl: `https://fals.invalid/${p}` }, error: null }),
+          list: (dir, o) => Promise.resolve({ data: (st.fisiere || []).filter(p => p.startsWith(dir + '/')).map(p => ({ name: p.slice(dir.length + 1), metadata: { size: 99 } }))
+            .filter(x => x.name.includes(o?.search || '')), error: null }),
         }),
       },
       auth: { getUser: () => Promise.resolve({ data: { user: { id: 'u-mp' } } }) },
@@ -80,7 +87,7 @@ const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 
 async function monteaza({ drept = { citire: true, scriere: true, export: true }, tabele = null, rpc = {} } = {}) {
-  st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.scoase = []; st.inserari = []
+  st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.scoase = []; st.inserari = []; st.erori = {}
   st.rpcRaspuns = {
     fn_sud_drept: a => ({ data: drept[a.p_nivel], error: null }),
     fn_sud_amprenta_pachet: a => ({ data: { 21: A('a'), 22: A('b') }[a.p_pachet], error: null }),
@@ -122,8 +129,9 @@ dom('IzoExportInventarModal', () => {
     const u = await monteaza()
     expect(u.text()).toContain('Nicio lipsă: inventarul e complet.')
     expect(u.text()).toContain('DOC-A_rev0_Inventar.xlsx')
-    // o singură citire a fotografiei (ultimul export se citește o dată pe citire; listele = keyset, deci pagina + pagina goală)
-    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(1)
+    // o singură citire a fotografiei (ultimul export se citește o dată pe citire; listele = keyset, deci pagina + pagina goală);
+    // sud_exporturi = ultimul export (1) + exporturile fără document din istoric (1: keyset pe tabel gol)
+    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(2)
     expect(st.cereri.filter(t => t === 'executie_tevi')).toHaveLength(2)
     expect(genereaza(u).disabled).toBe(false)
     await u.click(genereaza(u))
@@ -174,9 +182,9 @@ dom('IzoExportInventarModal', () => {
     expect(st.scoase).toHaveLength(1)
     expect(u.ev.onSurseSchimbate).toHaveBeenCalledWith(21)
     expect(u.ev.onClose).not.toHaveBeenCalled()
-    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(1)
+    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(2)   // ultimul export + istoricul (vezi primul test)
     await u.click(u.buton('Redeschide verificarea'))
-    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(2)
+    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(4)
     expect(u.text()).not.toContain('Sursele s-au schimbat — redeschide')
   })
   it('export depășit: ultimul export are alte poziții confirmate → lista diferențelor', async () => {
@@ -185,5 +193,32 @@ dom('IzoExportInventarModal', () => {
     const u = await monteaza({ tabele: t => ({ ...t, sud_exporturi: [{ id: 1, pachet_id: 21, tip: 'inventar', fotografie: vechi, creat_la: '2026-11-30T10:00:00Z' }] }) })
     expect(u.text()).toContain('Export depășit')
     expect(u.text()).toContain('Coordonatele confirmate s-au schimbat după export (2 poziții noi, 0 ieșite).')
+  })
+  it('export înregistrat fără rând în istoric: apare separat, „Trece în istoric” scrie rândul o dată și lista se reîncarcă (#1251 r1 P2)', async () => {
+    const cale = '21/2026-12-02_k7_DOC-A_rev0_Inventar.xlsx'
+    st.fisiere = [cale]
+    const u = await monteaza({ tabele: t => ({ ...t, sud_exporturi: [{ id: 70, pachet_id: 21, tip: 'inventar', incomplet: false, fisier_path: cale, fotografie: {}, creat_la: '2026-12-02T10:00:00Z' }] }) })
+    expect(u.text()).toContain('Exporturi înregistrate fără rând în istoric (1)')
+    expect(u.text()).toContain('export #70')
+    await u.click(u.buton('Trece în istoric'))
+    expect(st.inserari).toEqual([['executie_pachete_documente', expect.objectContaining({ pachet_id: 21, tip_document: 'altul', fisier_path: cale, fisier_nume: 'DOC-A_rev0_Inventar.xlsx' })]])
+    expect(u.ev.onSuccess).toHaveBeenCalledWith(expect.stringContaining('#70'))
+    expect(u.text()).not.toContain('Exporturi înregistrate fără rând în istoric')
+    expect(u.text()).toContain('Istoric exporturi inventar (1)')
+    expect(st.urcari).toEqual([])
+    expect(st.scoase).toEqual([])
+    st.fisiere = []
+  })
+  it('export cu înregistrare necunoscută (rețea): istoricul se reîncarcă și arată exportul ajuns totuși în BD', async () => {
+    const u = await monteaza({ rpc: { fn_sud_export_inregistreaza: a => {
+      // înregistrarea ajunge în BD, dar răspunsul se pierde, iar recitirea imediată după cale cade și ea (rețea)
+      st.tabele.sud_exporturi.push({ id: 80, pachet_id: 21, tip: 'inventar', incomplet: false, fisier_path: a.p_fisier_path, creat_la: '2026-12-02T10:00:00Z' })
+      st.erori.sud_exporturi = 1
+      return { data: null, error: { message: 'Failed to fetch' } }
+    } } })
+    await u.click(genereaza(u))
+    expect(u.text()).toContain('Verifică istoricul înainte de a reîncerca')
+    expect(u.text()).toContain('Exporturi înregistrate fără rând în istoric (1)')
+    expect(u.ev.onClose).not.toHaveBeenCalled()
   })
 })

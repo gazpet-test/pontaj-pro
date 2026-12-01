@@ -21,6 +21,9 @@ const BUCATA_IN = 100   // id-uri pe bucăți în .in() (URL scurt)
 const mesaj = e => (e && (e.message || e.error_description)) || String(e)
 const bucati = (l, n) => { const o = []; for (let i = 0; i < l.length; i += n) o.push(l.slice(i, i + n)); return o }
 const acelasi = (a, b) => String(a) === String(b)
+// antetul pachetului folosit la evaluare (ordinea pe tronson, revizia activă, codul din nume, starea)
+const COLOANE_ANTET = 'id, proiect_id, tronson_id, cod_document_full, revizie, km_start_m, total_lungime_m, status, updated_at'
+const cheieAntet = p => JSON.stringify(COLOANE_ANTET.split(', ').map(c => (p?.[c] === undefined ? null : p[c])))
 
 /** Ultimul export INVENTAR înregistrat pe pachet (sud_exporturi), sau null. */
 export async function citesteUltimExportInventar(sb, pachetId) {
@@ -33,8 +36,8 @@ export async function citesteUltimExportInventar(sb, pachetId) {
 
 /**
  * Fotografia exportului INVENTAR, citită O DATĂ la deschiderea ferestrei (R6): dreptul, TOATE pachetele tronsonului (și reviziile vechi:
- * serverul le compară pe toate), amprenta fiecăruia de pe server (ÎNAINTEA rândurilor: o schimbare după ea = 40001 la înregistrare),
- * rândurile lor, buletinele confirmate (id + versiune), sudurile eliminate active, metodele, pozițiile confirmate active, sursa claselor
+ * serverul le compară pe toate), amprenta fiecăruia de pe server (ÎNAINTEA antetelor și rândurilor folosite: o schimbare după ea = 40001
+ * la înregistrare; antetele se recitesc după amprente și se compară cu lista inițială — diferență = ok:false, surseSchimbate), rândurile lor, buletinele confirmate (id + versiune), sudurile eliminate active, metodele, pozițiile confirmate active, sursa claselor
  * confirmată + intervalele ei (sursa recitită după intervale) și ultimul export inventar. Listele = keyset până la pagina goală (L23).
  * O eroare pe o sursă = ok:false (necunoscut ≠ gol, L18); amprentele lipsă = eroareAmprente (exportul rămâne blocat).
  * @returns {Promise<{ok:boolean, eroare?:string, drept, pachete, amprente, eroareAmprente?, buletine, eliminate, metode, coordonate,
@@ -46,25 +49,36 @@ export async function citesteFotografieInventar(sb, { proiectId, tronsonId, pach
   if (dr.citire === false) return { ...baza, ok: false, eroare: 'nu ai drept de citire pe pachetele proiectului' }
   if (dr.citire !== true) return { ...baza, ok: false, eroare: 'dreptul de citire nu s-a putut verifica' }
   try {
-    // 1. pachetele tronsonului (toate reviziile; serverul compară mulțimea întreagă)
-    const capete = await paginareKeyset((ultim, pas) => {
-      let q = sb.from('executie_pachete_lansare')
-        .select('id, proiect_id, tronson_id, cod_document_full, revizie, km_start_m, total_lungime_m, status, updated_at')
-        .eq('tronson_id', tronsonId).eq('proiect_id', proiectId)
-      if (ultim != null) q = q.gt('id', ultim)
-      return q.order('id').limit(pas)
-    })
-    for (const p of capete) if (!acelasi(p.tronson_id, tronsonId) || !acelasi(p.proiect_id, proiectId)) throw new Error(`pachetul ${p.id} nu e pe acest tronson`)
-    // 2. amprentele serverului, înaintea rândurilor (doar cu drept de export: fn_sud_amprenta_pachet îl cere)
+    // 1. pachetele tronsonului (toate reviziile; serverul compară mulțimea întreagă) — doar lista pentru amprente
+    const citesteCapete = async () => {
+      const l = await paginareKeyset((ultim, pas) => {
+        let q = sb.from('executie_pachete_lansare')
+          .select(COLOANE_ANTET)
+          .eq('tronson_id', tronsonId).eq('proiect_id', proiectId)
+        if (ultim != null) q = q.gt('id', ultim)
+        return q.order('id').limit(pas)
+      })
+      for (const p of l) if (!acelasi(p.tronson_id, tronsonId) || !acelasi(p.proiect_id, proiectId)) throw new Error(`pachetul ${p.id} nu e pe acest tronson`)
+      return l
+    }
+    const lista = await citesteCapete()
+    // 2. amprentele serverului, înaintea antetelor și rândurilor folosite (doar cu drept de export: fn_sud_amprenta_pachet îl cere)
     const amprente = {}
     let eroareAmprente
     if (dr.export === true) {
-      for (const p of capete) {
+      for (const p of lista) {
         const a = await amprentaPachetServer(sb, p.id)
         if (a.amprenta) amprente[String(p.id)] = a.amprenta
         else { eroareAmprente = a.eroare; break }
       }
     } else eroareAmprente = dr.export === false ? 'fără drept de export' : 'dreptul de export nu s-a putut verifica'
+    // 2b. antetele recitite DUPĂ amprente (Jakarinos #1251 r1 P1): evaluarea folosește DOAR această citire. O schimbare (km start, revizie,
+    //     cod, pachet nou / scos) între lista de la pasul 1 și ea = sursele s-au schimbat (echivalentul local al lui 40001); una de după
+    //     ea face amprenta veche → serverul dă 40001 la înregistrare. Așa evaluarea și fotografia trimisă descriu aceeași stare.
+    const capete = await citesteCapete()
+    if (capete.length !== lista.length || capete.some((p, i) => cheieAntet(p) !== cheieAntet(lista[i]))) {
+      return { ...baza, ok: false, surseSchimbate: true, cod: '40001', eroare: 'pachetele tronsonului s-au schimbat în timpul citirii (antet, revizie sau km start) — redeschide fereastra' }
+    }
     // 3. rândurile tuturor pachetelor (elementul aval vine și din pachetul următor, R7)
     const tevi = []
     for (const ids of bucati(capete.map(p => p.id), BUCATA_IN)) {
@@ -139,16 +153,103 @@ export async function citesteFotografieInventar(sb, { proiectId, tronsonId, pach
   }
 }
 
+// numele afișat al fișierului din calea lui („<pachet>/<zi>_<cheie>_<nume>”, scrisă de executaExportInventar)
+export const numeDinCale = cale => {
+  const baza = String(cale || '').split('/').pop() || ''
+  const m = /^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9a-z]+_(.+)$/.exec(baza)
+  return m ? m[1] : baza
+}
+const dataDesc = (a, b) => String(b.la || '').localeCompare(String(a.la || '')) || (Number(b.id) - Number(a.id))
+
 /**
- * Istoricul exporturilor INVENTAR ale pachetului (executie_pachete_documente, tip „altul” + observația exportului).
- * @returns {Promise<{data:object[]} | {eroare:string}>}
+ * Istoricul exporturilor INVENTAR ale pachetului: rândurile din executie_pachete_documente (tip „altul” + observația exportului) ȘI
+ * exporturile înregistrate în sud_exporturi (tip 'inventar') care n-au rând de document pe aceeași cale (Jakarinos #1251 r1 P2: rândul
+ * de istoric n-a fost scris / înregistrarea s-a confirmat abia la reconciliere) — acestea apar „fără document”, cu descărcare și
+ * recuperare (recupereazaDocumentInventar). Ambele liste = keyset până la pagina goală (L23); documentele dublate pe aceeași cale
+ * apar o singură dată (cel mai nou). Exporturile necitite = eroareExporturi separată (necunoscut ≠ „toate au document”, L18).
+ * @returns {Promise<{data:object[], faraDocument:object[], eroareExporturi?:string} | {eroare:string}>}
  */
 export async function citesteIstoricInventar(sb, pachetId) {
-  const { data, error } = await sb.from('executie_pachete_documente').select('*')
-    .eq('pachet_id', pachetId).eq('tip_document', TIP_DOCUMENT_INVENTAR).like('observatii', `${OBSERVATII_INVENTAR}%`)
-    .order('uploadat_la', { ascending: false }).order('id', { ascending: false }).limit(200)
-  if (error) return { eroare: mesaj(error) }
-  return { data: data || [] }
+  let docs
+  try {
+    docs = await paginareKeyset((ultim, pas) => {
+      let q = sb.from('executie_pachete_documente').select('*')
+        .eq('pachet_id', pachetId).eq('tip_document', TIP_DOCUMENT_INVENTAR).like('observatii', `${OBSERVATII_INVENTAR}%`)
+      if (ultim != null) q = q.gt('id', ultim)
+      return q.order('id').limit(pas)
+    })
+  } catch (e) { return { eroare: mesaj(e) } }
+  const caiDoc = new Set()
+  const data = docs.filter(d => acelasi(d.pachet_id, pachetId))
+    .sort((a, b) => dataDesc({ la: a.uploadat_la, id: a.id }, { la: b.uploadat_la, id: b.id }))
+    .filter(d => { if (!d.fisier_path) return true; if (caiDoc.has(d.fisier_path)) return false; caiDoc.add(d.fisier_path); return true })
+  let exporturi
+  try {
+    exporturi = await paginareKeyset((ultim, pas) => {
+      let q = sb.from('sud_exporturi').select('id, pachet_id, tip, incomplet, fisier_path, creat_la')
+        .eq('pachet_id', pachetId).eq('tip', TIP_EXPORT_INVENTAR)
+      if (ultim != null) q = q.gt('id', ultim)
+      return q.order('id').limit(pas)
+    })
+  } catch (e) { return { data, faraDocument: [], eroareExporturi: mesaj(e) } }
+  const faraDocument = exporturi
+    .filter(x => acelasi(x.pachet_id, pachetId) && x.tip === TIP_EXPORT_INVENTAR && !caiDoc.has(x.fisier_path))
+    .map(x => ({ exportId: x.id, id: x.id, pachet_id: x.pachet_id, fisier_path: x.fisier_path || null, fisier_nume: x.fisier_path ? numeDinCale(x.fisier_path) : null,
+      incomplet: x.incomplet === true, creat_la: x.creat_la, recuperabil: caleExportValida(x.fisier_path, pachetId) }))
+    .sort((a, b) => dataDesc({ la: a.creat_la, id: a.id }, { la: b.creat_la, id: b.id }))
+  return { data, faraDocument }
+}
+
+// calea unui export inventar: un singur fișier direct în dosarul pachetului, .xlsx, fără segmente goale / „..”
+const caleExportValida = (cale, pachetId) => typeof cale === 'string' && cale.length <= 500 && /\.xlsx$/i.test(cale)
+  && cale.split('/').length === 2 && cale.startsWith(`${pachetId}/`) && !cale.split('/').some(s => !s || s === '.' || s === '..')
+
+/** Fișierul din Storage: { exista, marime } ; listare eșuată = { exista: null } (necunoscut). */
+async function fisierInStorage(st, cale) {
+  const i = cale.lastIndexOf('/')
+  const dir = cale.slice(0, i), baza = cale.slice(i + 1)
+  try {
+    const { data, error } = await st.list(dir, { search: baza, limit: 100 })
+    if (error || !Array.isArray(data)) return { exista: null }
+    const o = data.find(x => x?.name === baza)
+    return o ? { exista: true, marime: Number.isFinite(Number(o.metadata?.size)) ? Number(o.metadata.size) : null } : { exista: false }
+  } catch { return { exista: null } }
+}
+
+/**
+ * Recuperarea unui export inventar înregistrat fără rând în istoric: re-scrie rândul din executie_pachete_documente pentru fișierul DEJA
+ * urcat și înregistrat (nimic nou generat, nimic șters). Pași: exportul recitit din sud_exporturi (al pachetului, tip inventar, aceeași
+ * cale) → rândul de istoric pe cale încă lipsă (altfel = deja recuperat, fără dublură) → fișierul există în Storage → insert.
+ * @param {object} exp  rândul „faraDocument” din citesteIstoricInventar
+ * @returns {Promise<{ok:true, deja?:boolean} | {ok:false, eroare:string}>}
+ */
+export async function recupereazaDocumentInventar(sb, exp) {
+  const pachetId = exp?.pachet_id
+  if (!caleExportValida(exp?.fisier_path, pachetId)) return { ok: false, eroare: 'Exportul nu are o cale de fișier validă: nu se poate recupera.' }
+  const x = await sb.from('sud_exporturi').select('id, pachet_id, tip, incomplet, fisier_path')
+    .eq('id', exp.exportId).eq('pachet_id', pachetId).eq('tip', TIP_EXPORT_INVENTAR).limit(2)
+  if (x.error) return { ok: false, eroare: 'Exportul nu s-a putut reciti: ' + mesaj(x.error) }
+  const e = (x.data || [])[0]
+  if ((x.data || []).length !== 1 || !acelasi(e.pachet_id, pachetId) || e.fisier_path !== exp.fisier_path) return { ok: false, eroare: 'Exportul nu mai corespunde (alt pachet / altă cale): redeschide fereastra.' }
+  const d = await sb.from('executie_pachete_documente').select('id').eq('pachet_id', pachetId).eq('fisier_path', e.fisier_path).limit(1)
+  if (d.error) return { ok: false, eroare: 'Istoricul nu s-a putut verifica: ' + mesaj(d.error) }
+  if (d.data?.length) return { ok: true, deja: true }
+  const f = await fisierInStorage(sb.storage.from(BUCKET_PACHETE), e.fisier_path)
+  if (f.exista === null) return { ok: false, eroare: 'Fișierul exportului nu s-a putut verifica în Storage: nu s-a scris nimic, reîncearcă.' }
+  if (!f.exista) return { ok: false, eroare: 'Fișierul exportului nu mai există în Storage: nu se poate recupera.' }
+  const { data: auth } = await sb.auth.getUser()
+  const ins = await sb.from('executie_pachete_documente').insert({
+    pachet_id: pachetId, tip_document: TIP_DOCUMENT_INVENTAR, fisier_path: e.fisier_path, fisier_nume: numeDinCale(e.fisier_path),
+    fisier_size_bytes: f.marime ?? null, mime_type: MIME_XLSX,
+    observatii: `${OBSERVATII_INVENTAR}${e.incomplet === true ? ' — cu deblocare MP' : ''}: recuperat din exportul înregistrat #${e.id}`,
+    uploadat_de: auth?.user?.id || null,
+  })
+  if (ins.error) {
+    if (definitiva(ins.error)) return { ok: false, eroare: 'Rândul din istoric a fost refuzat: ' + mesaj(ins.error) }
+    // rețea / 5xx = necunoscut (L05): reîncercarea verifică întâi rândul pe cale, deci nu-l dublează
+    return { ok: false, eroare: 'Rândul din istoric nu s-a putut confirma (' + mesaj(ins.error) + '): reîncarcă istoricul.' }
+  }
+  return { ok: true }
 }
 
 /**
@@ -210,7 +311,7 @@ export async function executaExportInventar(sb, { pachet, evaluare, incomplet, m
     // rețea / 5xx = necunoscut (L05): fișierul rămâne; recitesc dacă exportul a ajuns totuși în BD (calea e unică)
     const u = await sb.from('sud_exporturi').select('id').eq('pachet_id', pachet.id).eq('fisier_path', storagePath).limit(1)
     if (!u.error && u.data?.length) exportId = u.data[0].id
-    else return { ok: false, eroare: 'Înregistrarea exportului nu s-a putut confirma (' + mesaj(reg.error) + '). Verifică istoricul înainte de a reîncerca.' }
+    else return { ok: false, eroare: 'Înregistrarea exportului nu s-a putut confirma (' + mesaj(reg.error) + '). Verifică istoricul înainte de a reîncerca: un export înregistrat apare acolo, și fără document.' }
   }
 
   // 5. istoricul documentelor pachetului
@@ -223,6 +324,6 @@ export async function executaExportInventar(sb, { pachet, evaluare, incomplet, m
     observatii: `${OBSERVATII_INVENTAR}${incomplet ? ' — cu deblocare MP' : ''}: ${nr} suduri`,
     uploadat_de: auth?.user?.id || null,
   })
-  if (ins.error) avertisment = 'Exportul e înregistrat, dar rândul din istoric n-a fost scris (' + mesaj(ins.error) + ')'
+  if (ins.error) avertisment = 'Exportul e înregistrat, dar rândul din istoric n-a fost scris (' + mesaj(ins.error) + '): apare în istoricul ferestrei „fără document”, de unde se descarcă sau se recuperează.'
   return { ok: true, bytes, nume, storagePath, exportId, avertisment }
 }

@@ -2,7 +2,8 @@
 // Date inventate: proiect 1, tronson 5 = „T10”, pachetele 21 / 22.
 import { describe, it, expect } from 'vitest'
 import XLSX from 'xlsx-js-style'
-import { citesteFotografieInventar, executaExportInventar, citesteIstoricInventar, MIME_INVENTAR_STORAGE } from './izoExportInventarBd.js'
+import { citesteFotografieInventar, executaExportInventar, citesteIstoricInventar, recupereazaDocumentInventar, MIME_INVENTAR_STORAGE } from './izoExportInventarBd.js'
+import { descarcaExportIstoric } from './izoExportIzoBd.js'
 import { evalueazaExportInventar, TIP_DOCUMENT_INVENTAR, OBSERVATII_INVENTAR } from './lib/izoExportInventar.js'
 
 const A = c => c.repeat(32)
@@ -36,7 +37,7 @@ function tabeleBaza() {
 }
 
 // clientul fals: filtrele PostgREST folosite de cod, plafon max-rows (L23), jurnalul ordinii apelurilor
-function clientFals({ tabele = tabeleBaza(), rpc = {}, maxRows = 1000, drept = { citire: true, scriere: true, export: true }, amprente = { 21: A('a'), 22: A('b') }, storage = {}, laSelect } = {}) {
+function clientFals({ tabele = tabeleBaza(), rpc = {}, maxRows = 1000, drept = { citire: true, scriere: true, export: true }, amprente = { 21: A('a'), 22: A('b') }, storage = {}, laSelect, laRpc } = {}) {
   const jurnal = { ordine: [], rpc: [], upload: [], remove: [], insert: [] }
   const filtru = (rows, f) => rows.filter(r => f.every(([op, c, v]) => {
     if (op === 'eq') return String(r[c]) === String(v)
@@ -53,7 +54,12 @@ function clientFals({ tabele = tabeleBaza(), rpc = {}, maxRows = 1000, drept = {
       in(c, v) { st.f.push(['in', c, v]); return q }, like(c, v) { st.f.push(['like', c, v]); return q },
       order(c, o = {}) { st.ord.push([c, o.ascending !== false]); return q }, limit(n) { st.lim = n; return q },
       maybeSingle() { st.single = 'maybe'; return q },
-      insert(row) { jurnal.insert.push({ t, row }); return Promise.resolve(tabele[`${t}:insert`] || { data: null, error: null }) },
+      insert(row) {
+        jurnal.insert.push({ t, row })
+        const r = tabele[`${t}:insert`] || { data: null, error: null }
+        if (!r.error) (tabele[t] = tabele[t] || []).push({ id: 1000 + jurnal.insert.length, uploadat_la: '2026-12-02T12:00:00Z', ...row })
+        return Promise.resolve(r)
+      },
       then(res, rej) {
         jurnal.ordine.push(`select:${t}`)
         if (laSelect) laSelect(t, tabele)
@@ -70,6 +76,7 @@ function clientFals({ tabele = tabeleBaza(), rpc = {}, maxRows = 1000, drept = {
     jurnal, from,
     rpc: async (n, a) => {
       jurnal.ordine.push(`rpc:${n}`)
+      if (laRpc) laRpc(n, a, tabele, amprente)
       if (n === 'fn_sud_drept') return { data: drept[a.p_nivel], error: null }
       if (n === 'fn_sud_amprenta_pachet') return amprente[a.p_pachet] ? { data: amprente[a.p_pachet], error: null } : { data: null, error: { message: 'fara drept', code: '42501' } }
       jurnal.rpc.push([n, a])
@@ -81,6 +88,12 @@ function clientFals({ tabele = tabeleBaza(), rpc = {}, maxRows = 1000, drept = {
         upload: async (p, blob, o) => { jurnal.ordine.push('upload'); jurnal.upload.push({ b, p, o, marime: blob.size, tip: blob.type }); return storage.uploadEroare ? { error: { message: 'plin' } } : { data: { path: p }, error: null } },
         remove: async (l) => { jurnal.ordine.push('remove'); jurnal.remove.push({ b, l }); return { data: l, error: null } },
         createSignedUrl: async (p) => ({ data: { signedUrl: `https://fals/${b}/${p}` }, error: null }),
+        list: async (dir, o) => {
+          jurnal.ordine.push('list')
+          if (storage.listEroare) return { data: null, error: { message: 'list' } }
+          const toate = [...(storage.fisiere || []), ...jurnal.upload.map(u => u.p)].filter(p => p.startsWith(dir + '/'))
+          return { data: toate.map(p => p.slice(dir.length + 1)).filter(n => n.includes(o?.search || '')).map(name => ({ name, metadata: { size: 1234 } })), error: null }
+        },
       }),
     },
     auth: { getUser: async () => ({ data: { user: { id: 'u-mp' } } }) },
@@ -122,6 +135,41 @@ describe('citesteFotografieInventar — o singură citire', () => {
     expect(d.amprente).toEqual({})
     expect(d.eroareAmprente).toBe('fără drept de export')
     expect(evalueazaExportInventar({ pachet: P1, tronson: TRONSON, date: d }).fotografie).toBeNull()
+  })
+  it('antetele folosite = citirea de DUPĂ amprente (Jakarinos #1251 r1 P1)', async () => {
+    const sb = clientFals()
+    await citeste(sb)
+    const o = sb.jurnal.ordine
+    expect(o.filter(x => x === 'select:executie_pachete_lansare')).toHaveLength(4)   // 2 citiri × (pagina + pagina goală)
+    const dupa = o.slice(o.lastIndexOf('rpc:fn_sud_amprenta_pachet'))
+    expect(dupa.filter(x => x === 'select:executie_pachete_lansare')).toHaveLength(2)
+    expect(o.lastIndexOf('select:executie_pachete_lansare')).toBeGreaterThan(o.lastIndexOf('rpc:fn_sud_amprenta_pachet'))
+    expect(o.lastIndexOf('select:executie_pachete_lansare')).toBeLessThan(o.indexOf('select:executie_tevi'))
+  })
+  it('km start / revizie / cod schimbate între listă și amprente: ok:false, surseSchimbate — nu antet vechi cu amprentă nouă (#1251 r1 P1)', async () => {
+    for (const schimbare of [{ km_start_m: 45 }, { revizie: 1 }, { cod_document_full: 'DOC-A2' }]) {
+      let facut = false
+      // „serverul”: pachetul 21 se schimbă exact când se cere prima amprentă → amprenta e deja a stării noi
+      const sb = clientFals({ laRpc: (n, a, tab, ampr) => {
+        if (n !== 'fn_sud_amprenta_pachet' || facut) return
+        facut = true
+        tab.executie_pachete_lansare = tab.executie_pachete_lansare.map(p => (p.id === 21 ? { ...p, ...schimbare, updated_at: 'u2' } : p))
+        ampr[21] = A('c')
+      } })
+      const d = await citeste(sb)
+      expect(d).toMatchObject({ ok: false, surseSchimbate: true, eroare: expect.stringContaining('s-au schimbat') })
+      expect(evalueazaExportInventar({ pachet: P1, tronson: TRONSON, date: d }).fotografie).toBeNull()
+      expect(sb.jurnal.ordine).not.toContain('select:executie_tevi')
+    }
+  })
+  it('pachet nou pe tronson apărut după listă (fără amprentă): ok:false, surseSchimbate', async () => {
+    let facut = false
+    const sb = clientFals({ laRpc: (n, a, tab) => {
+      if (n !== 'fn_sud_amprenta_pachet' || facut) return
+      facut = true
+      tab.executie_pachete_lansare = [...tab.executie_pachete_lansare, { ...P2, id: 23, cod_document_full: 'DOC-C', km_start_m: 80 }]
+    } })
+    expect(await citeste(sb)).toMatchObject({ ok: false, surseSchimbate: true })
   })
   it('sursa claselor schimbată în timpul citirii = eroare (redeschide)', async () => {
     let n = 0
@@ -241,7 +289,79 @@ describe('istoricul exporturilor inventar', () => {
     ]
     const r = await citesteIstoricInventar(clientFals({ tabele: t }), 21)
     expect(r.data.map(d => d.id)).toEqual([1])
+    expect(r.faraDocument).toEqual([])
     const t2 = tabeleBaza(); t2['executie_pachete_documente:eroare'] = { message: 'x' }
     expect(await citesteIstoricInventar(clientFals({ tabele: t2 }), 21)).toEqual({ eroare: 'x' })
+  })
+  it('exporturile din sud_exporturi fără rând de document apar „fără document”; cele cu document, de tip izo sau ale altui pachet nu (#1251 r1 P2)', async () => {
+    const t = tabeleBaza()
+    const cale = n => `21/2026-12-0${n}_k${n}_DOC-A_rev0_Inventar.xlsx`
+    t.executie_pachete_documente = [{ id: 1, pachet_id: 21, tip_document: 'altul', observatii: `${OBSERVATII_INVENTAR}: 3 suduri`, fisier_path: cale(1), uploadat_la: '2026-12-01' }]
+    t.sud_exporturi = [
+      { id: 61, pachet_id: 21, tip: 'inventar', incomplet: false, fisier_path: cale(1), creat_la: '2026-12-01T09:00:00Z' },
+      { id: 62, pachet_id: 21, tip: 'inventar', incomplet: true, fisier_path: cale(2), creat_la: '2026-12-02T09:00:00Z' },
+      { id: 63, pachet_id: 21, tip: 'izo', incomplet: false, fisier_path: '21/2026-12-02_k3_DOC-A_rev0.zip', creat_la: '2026-12-02T09:00:00Z' },
+      { id: 64, pachet_id: 22, tip: 'inventar', incomplet: false, fisier_path: '22/2026-12-02_k4_DOC-B_rev0_Inventar.xlsx', creat_la: '2026-12-02T09:00:00Z' },
+      { id: 65, pachet_id: 21, tip: 'inventar', incomplet: false, fisier_path: '22/2026-12-03_k5_x_Inventar.xlsx', creat_la: '2026-12-03T09:00:00Z' },
+    ]
+    const r = await citesteIstoricInventar(clientFals({ tabele: t }), 21)
+    expect(r.data.map(d => d.id)).toEqual([1])
+    expect(r.faraDocument.map(x => [x.exportId, x.fisier_nume, x.incomplet, x.recuperabil])).toEqual([
+      [65, 'x_Inventar.xlsx', false, false], [62, 'DOC-A_rev0_Inventar.xlsx', true, true]])
+    // exporturile necitite = eroare separată, documentele rămân (necunoscut ≠ „toate au document”, L18)
+    t['sud_exporturi:eroare'] = { message: 'rls' }
+    expect(await citesteIstoricInventar(clientFals({ tabele: t }), 21)).toMatchObject({ data: [expect.objectContaining({ id: 1 })], faraDocument: [], eroareExporturi: 'rls' })
+  })
+  it('rândul din istoric eșuat după înregistrare: exportul apare „fără document”, se descarcă și se recuperează o singură dată (#1251 r1 P2)', async () => {
+    const t = tabeleBaza()
+    t['executie_pachete_documente:insert'] = { data: null, error: { message: 'Failed to fetch' } }
+    const { sb, evaluare } = await pregatit({ tabele: t, rpc: { fn_sud_export_inregistreaza: a => {
+      t.sud_exporturi.push({ id: 77, pachet_id: 21, tip: 'inventar', incomplet: false, fisier_path: a.p_fisier_path, creat_la: '2026-12-02T10:00:00Z' })
+      return { data: 77, error: null }
+    } } })
+    const r = await executaExportInventar(sb, { pachet: P1, evaluare, incomplet: false, acum: new Date('2026-12-02T10:00:00Z'), uniq: 'k9' })
+    expect(r).toMatchObject({ ok: true, exportId: 77, avertisment: expect.stringContaining('fără document') })
+    const ist = await citesteIstoricInventar(sb, 21)
+    expect(ist.data).toEqual([])
+    expect(ist.faraDocument).toEqual([expect.objectContaining({ exportId: 77, pachet_id: 21, fisier_path: r.storagePath, fisier_nume: r.nume, recuperabil: true })])
+    // descărcarea fișierului urcat (aceeași funcție ca istoricul obișnuit)
+    expect(await descarcaExportIstoric(sb, ist.faraDocument[0])).toEqual({ ok: true, url: `https://fals/executie-pachete-pdf/${r.storagePath}` })
+    // recuperarea: rândul de istoric pe aceeași cale, fără fișier nou și fără ștergeri
+    delete t['executie_pachete_documente:insert']
+    expect(await recupereazaDocumentInventar(sb, ist.faraDocument[0])).toEqual({ ok: true })
+    expect(sb.jurnal.insert.at(-1)).toEqual({ t: 'executie_pachete_documente', row: {
+      pachet_id: 21, tip_document: TIP_DOCUMENT_INVENTAR, fisier_path: r.storagePath, fisier_nume: 'DOC-A_rev0_Inventar.xlsx', fisier_size_bytes: 1234,
+      mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', observatii: `${OBSERVATII_INVENTAR}: recuperat din exportul înregistrat #77`, uploadat_de: 'u-mp' } })
+    const ist2 = await citesteIstoricInventar(sb, 21)
+    expect(ist2.faraDocument).toEqual([])
+    expect(ist2.data.map(d => d.fisier_path)).toEqual([r.storagePath])
+    // a doua recuperare (alt tab, listă veche): fără dublură
+    expect(await recupereazaDocumentInventar(sb, ist.faraDocument[0])).toEqual({ ok: true, deja: true })
+    expect(sb.jurnal.insert.filter(x => x.t === 'executie_pachete_documente')).toHaveLength(2)   // cel eșuat + recuperarea
+    expect(sb.jurnal.upload).toHaveLength(1)
+    expect(sb.jurnal.remove).toEqual([])
+  })
+  it('recuperarea refuză fără să scrie: cale nevalidă, export care nu mai corespunde, fișier lipsă / neverificabil în Storage', async () => {
+    const t = tabeleBaza()
+    const cale = '21/2026-12-02_k1_DOC-A_rev0_Inventar.xlsx'
+    t.sud_exporturi = [{ id: 70, pachet_id: 21, tip: 'inventar', incomplet: false, fisier_path: cale, creat_la: '2026-12-02T09:00:00Z' }]
+    const exp = { exportId: 70, pachet_id: 21, fisier_path: cale }
+    const cazuri = [
+      [clientFals({ tabele: t, storage: { fisiere: [cale] } }), { ...exp, fisier_path: '22/2026-12-02_k1_DOC-A_rev0_Inventar.xlsx' }, 'cale de fișier validă'],
+      [clientFals({ tabele: t, storage: { fisiere: [cale] } }), { ...exp, fisier_path: '21/../x_Inventar.xlsx' }, 'cale de fișier validă'],
+      [clientFals({ tabele: t, storage: { fisiere: [cale] } }), { ...exp, exportId: 71 }, 'nu mai corespunde'],
+      [clientFals({ tabele: t, storage: { fisiere: [] } }), exp, 'nu mai există'],
+      [clientFals({ tabele: t, storage: { fisiere: [cale], listEroare: true } }), exp, 'nu s-a putut verifica'],
+    ]
+    for (const [sb, e, text] of cazuri) {
+      expect(await recupereazaDocumentInventar(sb, e)).toMatchObject({ ok: false, eroare: expect.stringContaining(text) })
+      expect(sb.jurnal.insert).toEqual([])
+    }
+    // insert refuzat (RLS) ≠ necunoscut (rețea)
+    const t2 = tabeleBaza(); t2.sud_exporturi = t.sud_exporturi
+    t2['executie_pachete_documente:insert'] = { data: null, error: { code: '42501', message: 'rls' } }
+    expect(await recupereazaDocumentInventar(clientFals({ tabele: t2, storage: { fisiere: [cale] } }), exp)).toMatchObject({ ok: false, eroare: expect.stringContaining('refuzat') })
+    t2['executie_pachete_documente:insert'] = { data: null, error: { message: 'Failed to fetch' } }
+    expect(await recupereazaDocumentInventar(clientFals({ tabele: t2, storage: { fisiere: [cale] } }), exp)).toMatchObject({ ok: false, eroare: expect.stringContaining('reîncarcă istoricul') })
   })
 })

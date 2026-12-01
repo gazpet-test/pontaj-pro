@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
-import { citesteFotografieInventar, executaExportInventar, citesteIstoricInventar } from './izoExportInventarBd.js'
+import { citesteFotografieInventar, executaExportInventar, citesteIstoricInventar, recupereazaDocumentInventar } from './izoExportInventarBd.js'
 import { descarcaExportIstoric } from './izoExportIzoBd.js'
 import { evalueazaExportInventar, diferenteFotografieInventar, numeExportInventar, lipsuriNerezolvate } from './lib/izoExportInventar.js'
 import { grupeazaLipsuri, stareButonExport, codDocumentAfisat, MOTIV_DEBLOCARE_MIN } from './lib/izoExportIzo.js'
@@ -56,8 +56,10 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
   const [motiv, setMotiv] = useState('')
   const [eroare, setEroare] = useState(null)       // { text, surseSchimbate }
   const [exporting, setExporting] = useState(false)
-  const [istoric, setIstoric] = useState(null)     // null = se citește; { eroare } / { data }
+  const [istoric, setIstoric] = useState(null)     // null = se citește; { eroare } / { data, faraDocument, eroareExporturi? }
+  const [recuperez, setRecuperez] = useState(null) // id-ul exportului fără document în recuperare
   const cerere = useRef(0)
+  const cerereIst = useRef(0)
   const viu = useRef(true)
   // L24: rezultatele async se aplică doar cât fereastra e montată (repus la montare: StrictMode montează de două ori)
   useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
@@ -69,11 +71,18 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
     citesteFotografieInventar(supabase, { proiectId: p.proiect_id ?? inghetat.tronson?.proiect_id, tronsonId: p.tronson_id, pachetId: p.id })
       .then(d => { if (viu.current && cheie === cerere.current) setDate(d) },
         e => { if (viu.current && cheie === cerere.current) setDate({ ok: false, eroare: e?.message || String(e), drept: {} }) })
-    citesteIstoricInventar(supabase, p.id)
-      .then(r => { if (viu.current && cheie === cerere.current) setIstoric(r) },
-        e => { if (viu.current && cheie === cerere.current) setIstoric({ eroare: e?.message || String(e) }) })
+    incarcaIstoric()
   }, [citire]) // eslint-disable-line
   function reincarca() { setEroare(null); setBifa(false); setAlegeri({}); setInghetat(copie()); setCitire(x => x + 1) }
+  // istoricul (documente + exporturi înregistrate fără document): reîncărcat și după un export eșuat / necunoscut și după o recuperare
+  function incarcaIstoric() {
+    const cheie = ++cerereIst.current
+    const id = inghetat.pachet.id
+    setIstoric(null)
+    citesteIstoricInventar(supabase, id)
+      .then(r => { if (viu.current && cheie === cerereIst.current) setIstoric(r) },
+        e => { if (viu.current && cheie === cerereIst.current) setIstoric({ eroare: e?.message || String(e) }) })
+  }
 
   const evaluare = useMemo(() => (date ? evalueazaExportInventar({ pachet: inghetat.pachet, tronson: inghetat.tronson, date, alegeri }) : null), [date, inghetat, alegeri])
   const grupe = useMemo(() => grupeazaLipsuri(evaluare?.verificare), [evaluare])
@@ -102,6 +111,7 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
       if (!r.ok) {
         setEroare({ text: r.eroare, surseSchimbate: !!r.surseSchimbate })
         if (r.surseSchimbate && onSurseSchimbate) onSurseSchimbate(idLaStart)
+        else incarcaIstoric()   // necunoscut (L05): exportul poate fi totuși înregistrat → apare în istoric „fără document”
         return
       }
       // descărcare locală (exportul e deja înregistrat)
@@ -127,6 +137,23 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
     const r = await descarcaExportIstoric(supabase, doc)
     if (!r.ok) { onError && onError(r.eroare); return }
     if (r.url) window.open(r.url, '_blank')
+  }
+
+  // export înregistrat fără rând în istoric: re-scrie rândul pentru fișierul deja urcat (nimic generat din nou)
+  async function recupereaza(exp) {
+    if (recuperez != null) return
+    setRecuperez(exp.exportId)
+    try {
+      const r = await recupereazaDocumentInventar(supabase, exp)
+      if (!viu.current) return
+      if (!r.ok) onError && onError(r.eroare)
+      else onSuccess && onSuccess(r.deja ? 'Exportul avea deja rândul în istoric.' : `✓ Exportul #${exp.exportId} e din nou în istoric.`)
+      incarcaIstoric()
+    } catch (e) {
+      if (viu.current) { onError && onError('Recuperare: ' + (e?.message || String(e))); incarcaIstoric() }
+    } finally {
+      if (viu.current) setRecuperez(null)
+    }
   }
 
   const nrPachete = date?.pachete?.length ?? null
@@ -259,6 +286,29 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
 
           {/* ISTORIC (doar descărcare: exportul vechi rămâne, R6) */}
           {istoric?.eroare && <div style={{ fontSize:12, color:G.orange, marginBottom:10 }}>Istoricul exporturilor inventar nu s-a putut citi ({istoric.eroare}).</div>}
+          {istoric?.eroareExporturi && <div style={{ fontSize:12, color:G.orange, marginBottom:10 }}>Exporturile înregistrate nu s-au putut citi ({istoric.eroareExporturi}): un export fără rând în istoric nu se vede aici.</div>}
+          {istoric?.faraDocument?.length > 0 && (
+            <div style={{ marginBottom:14 }}>
+              <div style={{ fontSize:13, fontWeight:600, marginBottom:8, color:G.orange }}>⚠ Exporturi înregistrate fără rând în istoric ({istoric.faraDocument.length})</div>
+              <div style={{ background:G.bg, border:`1px solid ${G.orange}55`, borderRadius:8, maxHeight:180, overflowY:'auto' }}>
+                {istoric.faraDocument.map(exp => (
+                  <div key={'e' + exp.exportId} style={{ padding:'8px 12px', borderBottom:`1px solid ${G.border2}`, display:'flex', justifyContent:'space-between', alignItems:'center', gap:6 }}>
+                    <div style={{ minWidth:0, flex:1 }}>
+                      <div style={{ fontSize:12, fontFamily:'monospace', color:G.text, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{exp.fisier_nume || '— fără fișier —'}</div>
+                      <div style={{ fontSize:10, color:G.muted, marginTop:2 }}>{fmtDate(exp.creat_la)} · export #{exp.exportId}{exp.incomplet ? ' · cu deblocare MP' : ''}{exp.recuperabil ? '' : ' · cale de fișier nevalidă, nu se poate recupera'}</div>
+                    </div>
+                    {exp.recuperabil && <>
+                      <button onClick={() => descarca(exp)} style={{ ...S.btnS, padding:'4px 10px', fontSize:11, borderColor:G.blue, color:G.blue }}>⬇ Descarcă</button>
+                      <button onClick={() => recupereaza(exp)} disabled={recuperez != null}
+                        style={{ ...S.btnS, padding:'4px 10px', fontSize:11, borderColor:G.orange, color:G.orange, opacity: recuperez != null ? 0.5 : 1 }}>
+                        {recuperez === exp.exportId ? '⏳' : '↺ Trece în istoric'}
+                      </button>
+                    </>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {istoric?.data?.length > 0 && (
             <div style={{ marginBottom:14 }}>
               <div style={{ fontSize:13, fontWeight:600, marginBottom:8, color:G.muted }}>📜 Istoric exporturi inventar ({istoric.data.length})</div>

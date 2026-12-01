@@ -118,7 +118,7 @@ describe('lipsurile (R8) → fereastra', () => {
     expect(ales.randuri.find(r => r.nrSudura === 'T10 SA1').clasaLocatie).toBe('2')
     expect(ales.verificare.blocajeDeblocabile).toEqual([expect.objectContaining({ cod: 'clasa_la_granita', alegere: '2', rand: 2 })])
     expect(lipsuriNerezolvate(ales.verificare)).toEqual([])
-    // alegerea intră în lista deblocată (o confirmă MP-ul), iar mesajul rămâne același ca fără alegere („export depășit” nu se schimbă)
+    // alegerea intră în lista deblocată (o confirmă MP-ul); mesajul rămâne același ca fără alegere („export depășit” compară alegerea separat)
     expect(ales.fotografie.lipsuri_blocante).toEqual([{ cod: 'clasa_la_granita', rand: 2, mesaj: fara.fotografie.lipsuri_blocante[0].mesaj, alegere: '2' }])
     // o valoare din afara celor două clase nu se aplică
     expect(evalueaza({ clase }, { '10|1|#SA': '3' }).randuri.find(r => r.nrSudura === 'T10 SA1').clasaLocatie).toBeNull()
@@ -200,6 +200,21 @@ describe('„export depășit” (R6)', () => {
     expect(diferenteFotografieInventar(f0, f2)).toEqual(['Clasele de locație ale tronsonului s-au schimbat după export.'])
     const f3 = evalueaza({ amprente: { 21: A('a'), 22: A('d') } }).fotografie
     expect(diferenteFotografieInventar(f0, f3, { 22: 'DOC-B' })).toEqual(['Pachetul DOC-B sau rândurile lui s-au schimbat după export.'])
+  })
+  it('alegerea clasei la graniță (și lipsa ei) intră în comparație: altă celulă în Excel = export depășit (Jakarinos #1251 r1 P2)', () => {
+    const clase = { sursa: { id: 7, versiune: 2 }, intervale: [{ km_de: 0, km_pana: 20, clasa: '1' }, { km_de: 20, km_pana: 100, clasa: '2' }] }
+    const cu1 = evalueaza({ clase }, { '10|1|#SA': '1' }).fotografie
+    const cu2 = evalueaza({ clase }, { '10|1|#SA': '2' }).fotografie
+    const fara = evalueaza({ clase }).fotografie
+    // sursa independentă: celula „clasă” a lui SA1 în rândurile Excel diferă între cele trei evaluări
+    const clasaSA1 = al => evalueaza({ clase }, al).randuri.find(r => r.nrSudura === 'T10 SA1').clasaLocatie
+    expect([clasaSA1({ '10|1|#SA': '1' }), clasaSA1({ '10|1|#SA': '2' }), clasaSA1({})]).toEqual(['1', '2', null])
+    expect(diferenteFotografieInventar(cu1, cu2)).toEqual([expect.stringMatching(/^Clasa aleasă la graniță s-a schimbat: .*SA1.*\(1 → 2\)\.$/)])
+    expect(diferenteFotografieInventar(cu1, fara)).toEqual([expect.stringContaining('(1 → fără alegere)')])
+    expect(diferenteFotografieInventar(fara, cu2)).toEqual([expect.stringContaining('(fără alegere → 2)')])
+    // aceeași alegere = la zi
+    expect(diferenteFotografieInventar(cu1, evalueaza({ clase }, { '10|1|#SA': '1' }).fotografie)).toEqual([])
+    expect(diferenteFotografieInventar(fara, evalueaza({ clase }).fotografie)).toEqual([])
   })
   it('fotografie veche fără sursele inventarului / curentă necunoscută = diferență explicită (L18)', () => {
     const { coordonate, ...fara } = f0

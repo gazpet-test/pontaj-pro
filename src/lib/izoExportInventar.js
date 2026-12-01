@@ -211,9 +211,22 @@ export const lipsuriNerezolvate = verificare => (verificare?.blocajeDeblocabile 
 
 // ── „export depășit” (R6) ────────────────────────────────────────────────
 const multimeNr = l => new Set((Array.isArray(l) ? l : []).map(x => String(x)))
+// lipsurile „clasa_la_granita” ale unei fotografii: „rând|mesaj” → alegerile (null = fără alegere), sortate
+function alegeriLaGranita(f) {
+  const m = new Map()
+  for (const x of Array.isArray(f?.lipsuri_blocante) ? f.lipsuri_blocante : []) {
+    if (x?.cod !== 'clasa_la_granita') continue
+    const k = `${x.rand ?? ''}|${x.mesaj}`
+    if (!m.has(k)) m.set(k, [])
+    m.get(k).push(typeof x.alegere === 'string' && x.alegere ? x.alegere : null)
+  }
+  for (const l of m.values()) l.sort((a, b) => String(a ?? '').localeCompare(String(b ?? '')))
+  return m
+}
+const afisAlegeri = l => l.map(x => x ?? 'fără alegere').join(', ')
 /**
  * Diferențele dintre fotografia ultimului export INVENTAR și cea curentă: sursele exportului IZO (buletine, eliminate, metode,
- * lipsuri, pachet) + pozițiile confirmate, sursa claselor și amprentele pachetelor tronsonului. [] = la zi.
+ * lipsuri, pachet) + pozițiile confirmate, sursa claselor, alegerea clasei la graniță și amprentele pachetelor tronsonului. [] = la zi.
  * Fotografie veche fără o sursă a inventarului / curentă necunoscută = diferență explicită (L18).
  * @param {Object<string,string>} [coduri]  id pachet → cod afișat (doar pentru mesaje)
  */
@@ -228,6 +241,14 @@ export function diferenteFotografieInventar(veche, curenta, coduri = {}) {
   const noi = [...cc].filter(x => !cv.has(x)).length, scoase = [...cv].filter(x => !cc.has(x)).length
   if (noi || scoase) dif.push(`Coordonatele confirmate s-au schimbat după export (${noi} poziții noi, ${scoase} ieșite).`)
   if (JSON.stringify(veche.clase ?? null) !== JSON.stringify(curenta.clase ?? null)) dif.push('Clasele de locație ale tronsonului s-au schimbat după export.')
+  // alegerea clasei la graniță (și lipsa ei): aceeași lipsă cu altă alegere dă altă celulă în Excel, dar cheia lipsurilor
+  // din diferenteFotografie (cod | rând | mesaj) n-o conține → se compară separat, pe lipsurile prezente în ambele fotografii
+  const av = alegeriLaGranita(veche), ac = alegeriLaGranita(curenta)
+  for (const [k, lc] of ac) {
+    const lv = av.get(k)
+    if (!lv || lv.length !== lc.length) continue   // lipsă nouă / rezolvată: o raportează deja diferenteFotografie
+    if (lv.some((x, i) => x !== lc[i])) dif.push(`Clasa aleasă la graniță s-a schimbat: ${k.slice(k.indexOf('|') + 1)} (${afisAlegeri(lv)} → ${afisAlegeri(lc)}).`)
+  }
   const pv = new Map(veche.pachete.map(p => [String(p.id), p.amprenta])), pc = new Map((curenta.pachete || []).map(p => [String(p.id), p.amprenta]))
   const cod = id => coduri[id] || `#${id}`
   for (const [id, a] of pc) {
