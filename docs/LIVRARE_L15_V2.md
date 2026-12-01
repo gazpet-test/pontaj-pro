@@ -900,8 +900,10 @@ nu sunt în set decât dacă apar în manifest / `LOCK TABLE` / `--zi-relatii` �
 sursa pentru `--zi-relatii`. (3) `pg_stat_activity.state` poate fi `NULL` pentru un backend în curs de conectare; verificarea nu depinde de `state`
 (lock-urile vin din `pg_locks`, vârsta din `xact_start`). (4) Un operator care ocolește runnerul nu e oprit (gardă de PROTOCOL). (5) Rolul de livrare
 de pe producție (`postgres`) vede sesiunile altora; pe o țintă unde nu le vede, verificarea refuză (fail-closed), nu trece. (6) Lexerul vede doar
-textul: un `LOCK` construit din variabile fără cuvântul în literal (ex. `EXECUTE v_sql`, cu `v_sql` venit din altă funcție) nu e văzut — relația
-se dă cu `--zi-relatii` (procedural, ca la (2)).
+textul: un `LOCK` **construit la execuție** din fragmente — variabile (`EXECUTE v_sql`), concatenare (`'LO' || 'CK TABLE …'`), `format` cu
+cuvântul în argumente (`format('%sCK …', 'LO')`), funcții care execută text — nu e văzut; fiecare literal e verificat separat, deci un
+fragment care conține singur un început de `LOCK` („LOCK”, „LOCK %I”, „LOCK TABLE ”) e refuzat, dar nu și cuvântul tăiat în două. Relațiile
+blocate așa se dau cu `--zi-relatii` (procedural, ca lock-urile implicite de la (2)); review-ul migrării le vede în cod.
 
 **Cum se cheamă din scripturile de producție ale coordonatorului** (`C:\Users\Gazpet-Ai\claude-tasks\prod_generic.sh`, derivat din
 `pr1b_clona/prod_20270116a.sh`; scripturile NU sunt în repo — notă pentru chat):
