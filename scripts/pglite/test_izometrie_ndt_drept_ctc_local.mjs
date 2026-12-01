@@ -703,6 +703,28 @@ for (const [nume, pregatire, motiv, martor] of [
   ['o politică a altui tabel care citește rubrica', 'CREATE POLICY zz_pol ON public.employees FOR SELECT TO authenticated USING (EXISTS (SELECT 1 FROM public.ctc_responsabili))', 'dependente noi',
     "SELECT count(*) = 1 AS ok FROM pg_policy WHERE polname = 'zz_pol'"],
   ['o regulă pe rubrică', 'CREATE RULE zz_reg AS ON DELETE TO public.ctc_responsabili DO INSTEAD NOTHING', 'reguli', "SELECT count(*) = 1 AS ok FROM pg_rewrite WHERE rulename = 'zz_reg'"],
+  // Jakarinos r4: moștenirea în ambele sensuri, atributele configurabile ale coloanelor / indexurilor, comentariul pe tipul rândului
+  ['rubrica moștenește alt tabel (exemplul r4)', 'CREATE TABLE public.zz_parent (employee_id integer NOT NULL); ALTER TABLE public.ctc_responsabili INHERIT public.zz_parent', 'mostenire',
+    `SELECT count(*) = 1 AS ok FROM pg_inherits WHERE inhrelid = ${T_RUB}`],
+  ['rubrica moștenește un tabel fără coloane', 'CREATE TABLE public.zz_parent0 (); ALTER TABLE public.ctc_responsabili INHERIT public.zz_parent0', 'mostenire',
+    `SELECT count(*) = 1 AS ok FROM pg_inherits WHERE inhrelid = ${T_RUB}`],
+  ['un tabel care moștenește rubrica', 'CREATE TABLE public.zz_copil () INHERITS (public.ctc_responsabili)', 'tabelul: proprietar',
+    `SELECT count(*) = 1 AS ok FROM pg_inherits WHERE inhparent = ${T_RUB}`],
+  ['ținta de statistici a unei coloane', 'ALTER TABLE public.ctc_responsabili ALTER COLUMN motiv SET STATISTICS 1000', 'coloanele: statistici',
+    `SELECT attstattarget = 1000 AS ok FROM pg_attribute WHERE attrelid = ${T_RUB} AND attname = 'motiv'`],
+  ['stocarea unei coloane', 'ALTER TABLE public.ctc_responsabili ALTER COLUMN motiv SET STORAGE EXTERNAL', 'coloanele: statistici',
+    `SELECT attstorage = 'e' AS ok FROM pg_attribute WHERE attrelid = ${T_RUB} AND attname = 'motiv'`],
+  ['compresia unei coloane', 'ALTER TABLE public.ctc_responsabili ALTER COLUMN motiv SET COMPRESSION pglz', 'coloanele: statistici',
+    `SELECT attcompression = 'p' AS ok FROM pg_attribute WHERE attrelid = ${T_RUB} AND attname = 'motiv'`],
+  ['opțiuni pe o coloană (n_distinct)', 'ALTER TABLE public.ctc_responsabili ALTER COLUMN employee_id SET (n_distinct = 5)', 'coloanele: statistici',
+    `SELECT array_to_string(attoptions, ',') LIKE '%n_distinct=5%' AS ok FROM pg_attribute WHERE attrelid = ${T_RUB} AND attname = 'employee_id'`],
+  ['CLUSTER ON pe cheia primară', 'ALTER TABLE public.ctc_responsabili CLUSTER ON ctc_responsabili_pkey', 'indexurile',
+    "SELECT indisclustered AS ok FROM pg_index WHERE indexrelid = 'public.ctc_responsabili_pkey'::regclass"],
+  ['opțiuni pe tabela TOAST', 'ALTER TABLE public.ctc_responsabili SET (toast.autovacuum_enabled = false)', 'tabelul: proprietar',
+    `SELECT t.reloptions IS NOT NULL AS ok FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid WHERE c.oid = ${T_RUB}`],
+  ['comentariu pe tipul rândului (exemplul r4)', "COMMENT ON TYPE public.ctc_responsabili IS 'config nou'", 'comentarii',
+    "SELECT obj_description('public.ctc_responsabili'::regtype, 'pg_type') = 'config nou' AS ok"],
+  ['comentariu pe o coloană', "COMMENT ON COLUMN public.ctc_responsabili.motiv IS 'nota'", 'comentarii', `SELECT col_description(${T_RUB}, 6) = 'nota' AS ok`],
 ]) {
   const db = await bazaNoua()
   await livreaza(db, MIG)
@@ -816,6 +838,11 @@ const SCEN = {
   revGrant: async (db, t) => { await livreaza(db, MIG); await db.exec('GRANT INSERT ON public.ctc_responsabili TO authenticated'); return revino(db, t) },
   revCheck: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili DROP CONSTRAINT ctc_responsabili_perioada_ck, ADD CONSTRAINT ctc_responsabili_perioada_ck CHECK (true)'); return revino(db, t) },
   revStatistici: async (db, t) => { await livreaza(db, MIG); await db.exec('CREATE STATISTICS public.zz_stat ON employee_id, de_la FROM public.ctc_responsabili'); return revino(db, t) },
+  // Jakarinos r4
+  revMostenire: async (db, t) => { await livreaza(db, MIG); await db.exec('CREATE TABLE public.zz_parent0 (); ALTER TABLE public.ctc_responsabili INHERIT public.zz_parent0'); return revino(db, t) },
+  revStatColoana: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili ALTER COLUMN motiv SET STATISTICS 1000'); return revino(db, t) },
+  revCluster: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_responsabili CLUSTER ON ctc_responsabili_pkey'); return revino(db, t) },
+  revComentariuTip: async (db, t) => { await livreaza(db, MIG); await db.exec("COMMENT ON TYPE public.ctc_responsabili IS 'config nou'"); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără amprenta lui fn_sud_drept', 'mig', [["          ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349', 'sql', true, 's', true),\n", '']], 'dreptDeriva'],
@@ -841,6 +868,12 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R11 revenire: fără drepturile tabelului', 'rev', [["         IS DISTINCT FROM 'authenticated=SELECT,service_role=SELECT' THEN 'drepturile tabelului'", "         IS NULL AND false THEN 'drepturile tabelului'"]], 'revGrant'],
   ['R12 revenire: constrângerile verificate doar pe nume (CHECK true sub același nume)', 'rev', [["string_agg(c.conname || '=' || pg_get_constraintdef(c.oid), '; ' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n')\n         IS DISTINCT FROM", "string_agg(c.conname || '=' || CASE c.conname WHEN 'ctc_responsabili_perioada_ck' THEN 'CHECK (((pana_la IS NULL) OR (pana_la >= de_la)))' ELSE pg_get_constraintdef(c.oid) END, '; ' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = 'public.ctc_responsabili'::regclass AND c.contype <> 'n')\n         IS DISTINCT FROM"]], 'revCheck'],
   ['R13 revenire: fără garda generică pe dependențe (statistici extinse)', 'rev', [["    WHEN EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass\n"]], 'revStatistici'],
+  // Jakarinos r4: moștenirea o prind DOUĂ gărzi (pg_inherits și garda inversă pe pg_depend) → mutantul le scoate pe amândouă
+  ['R14 revenire: fără moștenire (pg_inherits + garda inversă)', 'rev', [["    WHEN EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = 'public.ctc_responsabili'::regclass OR i.inhparent = 'public.ctc_responsabili'::regclass) THEN 'mostenire'", "    WHEN false THEN 'mostenire'"],
+    ["    WHEN EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass\n"]], 'revMostenire'],
+  ['R15 revenire: fără atributele configurabile ale coloanelor (SET STATISTICS)', 'rev', [["    WHEN EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n", "    WHEN false AND EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n"]], 'revStatColoana'],
+  ['R16 revenire: fără CLUSTER ON pe indexuri', 'rev', [["|| ':' || i.indisclustered::text || ':' || i.indisreplident::text", "|| ':' || 'false' || ':' || i.indisreplident::text"]], 'revCluster'],
+  ['R17 revenire: fără comentariile tipului rândului', 'rev', [["                     OR (d.classoid = 'pg_type'::regclass AND d.objoid IN (v_tip, v_tip_arr))\n", '']], 'revComentariuTip'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm
