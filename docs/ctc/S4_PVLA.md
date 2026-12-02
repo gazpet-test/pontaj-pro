@@ -26,9 +26,12 @@ I = ISC · BM = buletin de măsurare · „sondaj” = P semnează doar dacă pa
    subsolul formularului), cu numele semnatarilor luate din ERP la data PV-ului (D5). PDF-ul din carte = scanul semnat.
 4. **Importul istoric** citește originalele „la SL” (nu tabelul de lucru), creează câte un document pe PV distinct (702 din 716 rânduri), leagă
    scanurile semnate și nu inventează nimic: tot ce lipsește e „necunoscut” până confirmă CTC (regula comună §5).
-5. Toate cele cinci decizii ale owner-ului (§4) sunt **parametri** ai cărții (tabelul `ctc_pvla_reguli`, versionat) sau ai unei serii; niciuna
-   nu schimbă arhitectura. Trei dintre ele cer însă o extindere mică a registrului S0b (§2.9), marcată la fiecare decizie.
-6. Feliile (§5): **S4a** catalog + reguli (PR-BD + ecran) → **S4b** registrul PVLA (PR-BD) → **S4c** emitere + DOCX (ecran) ∥ **S4d** import istoric
+5. Deciziile owner-ului (§4) sunt **parametri** ai cărții (tabelul `ctc_pvla_reguli`, versionat) sau ai unei serii, ori capabilități cu schemă
+   proprie, cu varianta fără ele descrisă; niciuna nu schimbă arhitectura. Registrul S0b cere oricum două extinderi mici (istoricul fără număr,
+   rolurile condiționate), iar decizia 1A încă una (§2.9).
+6. Ce se află ulterior despre un act (sectorul real, lista sudurilor, echivalarea, varianta aleasă) e **interpretare versionată cu dovadă**, nu
+   modificarea actului; raportul numără **instanțele așteptate** (§2.11), nu PV-urile găsite.
+7. Feliile (§5): **S4a** catalog + reguli (PR-BD + ecran) → **S4b** registrul PVLA (PR-BD) → **S4c** emitere + DOCX (ecran) ∥ **S4d** import istoric
    → **S4e** raportul de acoperire + lista săptămânală a verificărilor. Parserul importului și șablonul DOCX pot porni imediat, în paralel.
 
 ---
@@ -138,9 +141,7 @@ Toate obiectele sunt noi (`ctc_pvla_*`, `fn_ctc_pvla_*`, `v_ctc_pvla_*`), cu reg
 `fn_ctc_carte_drept(carte, false)` ȘI `fn_executie_proiect_permis(proiect, false)`), scrierile doar prin RPC-uri SECURITY DEFINER cu
 `search_path = public, pg_temp`, EXECUTE doar `authenticated`; proveniența (`creat_de`, `actualizat_de`, `aprobat_de`…) din `auth.uid()` în gărzi
 BEFORE (L08); fără DELETE / TRUNCATE (trigger-e de refuz); cheie de intenție UUID pe fiecare scriere (L04 / L05, CT409 ca la S0b / S6);
-ordinea lock-urilor scrisă în fiecare RPC (L06): cheia → `ctc_carti FOR KEY SHARE` → configurația activă `FOR SHARE` → regulile S4 active
-`FOR SHARE` → unitatea / subtraversarea `FOR SHARE` → pachetul `FOR UPDATE` → PV-urile pachetului `ORDER BY id FOR UPDATE` → (registrul S0b, în
-ordinea lui: documentul, advisory-ul seriei, seria). Nimic pe `izo_*` / `executie_*` / `hr_*` (doar citiri, în ecran sau în funcții cu dreptul
+ordinea lock-urilor scrisă în fiecare RPC (L06; ordinea completă, cu apelurile S0b incluse, în §2.6). Nimic pe `izo_*` / `executie_*` / `hr_*` (doar citiri, în ecran sau în funcții cu dreptul
 modulului citit).
 
 ### 2.1 Catalogul (S4a, scris doar prin migrare; clienții citesc)
@@ -152,8 +153,12 @@ modulului citit).
   `rugozitate`, `aderenta`, `izolatie_tub`, `anozi`, `contact_tub`), `obligativitate` (`cerut` / `conditionat` / `optional` / `de_confirmat`, ca
   la profil) + `conditie` enumerată, `istoric_doar` (fază care se importă, dar nu se mai emite — ex. `MONTAJ_FIR` dacă owner-ul o retrage).
 * **`ctc_pvla_lanturi`**: (lanț, cod fază, `ordine`, `succesor_real`, obligativitate pe lanț). Lanțurile: `fir_curent`, `subtr_lest`, `subtr_tub`,
-  `traversare_utilitate`, `alte`. Lanțul unei subtraversări vine din S6 (`tip`: `lest` → L, `tub_protectie` → T; `fir_curent` → F; `necunoscut` →
-  lanțul „necunoscut”, deci cerințele ei sunt „necunoscut”).
+  `traversare_utilitate`, `alte`. Lanțul unei subtraversări se derivă din **tip + metodă** S6 (o singură funcție, L19):
+  `lest` + `sapatura_deschisa` → L; `tub_protectie` + `sapatura_deschisa` → T; `fir_curent` + `sapatura_deschisa` → F pe intervalul ei; orice
+  combinație cu `foraj_orizontal` (lanțul prin foraj nu e încă modelat) sau cu `necunoscut` → **nicio cerință aplicată automat**, rezultat
+  „necunoscut” cu motivul „lanț nemodelat / tip sau metodă necunoscute”. Lanțul F nu se aplică niciodată implicit.
+* **Obiectul verificat** (`conducta` / `tub_protectie`) face parte din identitatea fazei pe lanțul T (curățarea și izolarea sudurilor tubului ≠
+  ale conductei): catalogul spune pe fiecare (lanț, fază) obiectele permise, iar PV-ul, sudurile și acoperirea se cheie pe (fază, obiect).
 * O schimbare a catalogului = migrare (ca profilul S0a). Lista e o singură definiție (`fn_ctc_pvla_optiuni()`), citită de CHECK-uri, RPC-uri și ecran (L19).
 
 ### 2.2 Textele fixe, versionate (S4a; D12)
@@ -173,13 +178,15 @@ modulului citit).
 
 | Setare | Valori | Decizia |
 |---|---|---|
-| `montaj_echivalat_lansare` | `da_pana_la` + data / `nu` / `necunoscut` | 2 |
-| `pat_cerut` | `fir_si_subtraversari` / `doar_subtraversari_l` / `nu` / `necunoscut` | 3 |
+| `montaj_echivalat_lansare` | `permis_pana_la` + data / `interzis` / `necunoscut` — **doar permisiunea**; fiecare echivalare e o confirmare individuală cu dovadă (§2.5, `ctc_pvla_interpretari`) | 2 |
+| `pat_cerut` | `F_si_L` (fir curent + subtraversări cu lest; lanțul T nu are pat) / `doar_L` / `nu` / `necunoscut` | 3 |
 | `restante_ciorne` | `erp` / `ctc` / `necunoscut` (cine întocmește ciornele restanțelor; doar afișare și flux, nu blochează) | 3, 4 |
-| `acoperire_fara_sector` | `necunoscut_pana_la_sector` / `accepta_tronsonul` | §4.6 |
 | `toleranta_lungime_pct` | număr ≥ 0 sau `necunoscut` (§5.3: nu se inventează în cod) | §5.3 |
 | `anunt_10_zile` | `verificat` / `neverificat` / `necunoscut` | 5b |
-| `participare_proiectant_implicita` | `necunoscut` (mereu; câmpul se completează pe PV) | 1.1 |
+
+Nu există setare care să dea acoperire fără dovadă: PV-urile fără sector rămân „necunoscut” până la o interpretare confirmată cu sursă (§4.6).
+**Capabilitățile care cer schemă** (decizia 5: coloanele PCCVI, registrul traversărilor de utilități) nu sunt setări: se activează prin migrarea
+lor; varianta fără ele e descrisă la decizie.
 
 Plus legăturile cu PCCVI pe carte (**`ctc_pvla_pccvi`**: cod fază → rândul `ctc_pccvi_randuri` al cărții), propuse din §1.2 pentru Lot 1 și
 confirmate de CTC (numerele de ordine diferă de la un program la altul, deci legătura nu poate sta în catalogul profilului).
@@ -193,61 +200,117 @@ confirmate de CTC (numerele de ordine diferă de la un program la altul, deci le
 | `id`, `carte_id`, `proiect_id` (scris de gardă din carte) | — |
 | `document_id` | `ctc_registru_documente.id` (poziția `p2_pvla` / `c_pvla`), NULL doar cât PV-ul e ciornă; 1:1 cu versiunea din registru |
 | `unitate_id` | unitatea cărții (tronson / subtraversare / obiect), activă la emitere |
-| `lant`, `faza_cod` | din catalog; lanțul trebuie să conțină faza |
+| `lant`, `faza_cod`, `obiect` | din catalog; lanțul conține faza; obiectul (`conducta` / `tub_protectie`) e permis pe (lanț, fază) |
+| `corecteaza_document_id` | doar la ciorna de corecție (§2.4.1): versiunea curentă pe care o va înlocui |
 | `subtraversare_id` + `subtraversare_fotografie` (jsonb) | S6 prin `id`; la tipărire se fixează fotografia (cod, denumire, km, lungimi, tip, planșă, **versiune și stare**) — regula S6 §2.6 |
 | `pachet_id` | pachetul zilei (§2.6), opțional |
-| `data_inceput`, `data_sfarsit` | interval de zile (30 % din istoric); `data_sfarsit` ≥ `data_inceput`; nu în viitor (Europe/Bucharest) |
-| `localizare` | `interval` (unul sau mai multe segmente `[{de_la_m, pana_la_m}]`, ordonate, fără suprapuneri) / `punct` (`km_m`) / `obiect` (fără km) / `fara_sector` (doar la import: PV-ul scrie capetele tronsonului) |
+| `data_planificata` | doar pe ciornă, poate fi în viitor (lista de 10 zile, decizia 5b); nu apare în document |
+| `data_inceput`, `data_sfarsit` | data execuției / verificării, interval de zile (30 % din istoric); `data_sfarsit` ≥ `data_inceput`; nu în viitor (Europe/Bucharest); NULL permis pe ciornă, obligatorie la verificare și tipărire |
+| `localizare` | `interval` (unul sau mai multe segmente `[{de_la_m, pana_la_m}]`, ordonate, fără suprapuneri) / `punct` (`km_m`) / `obiect` (fără km) / `ca_in_document` (doar la import: PV-ul scrie capetele tronsonului — se păstrează textul, sectorul real vine dintr-o interpretare, §2.5) |
 | `cantitati` (jsonb) | validate față de `ctc_pvla_faze.cantitati` (chei exacte, tipuri, cel mult 2 zecimale — refuz, nu rotunjire); necunoscut = cheie absentă, nu 0 |
 | `teava` (jsonb) | `{dn, de_mm, grosimi_mm[], marca}`; pentru tub separat `{dn_tub}` |
 | `planse` | text[] (1–5), din regula `plansa_pvla` + S6 |
 | `dispozitie_santier` | `{nr, data}` sau NULL |
 | `text_id` | versiunea de text folosită (aprobată la tipărire) |
+| `sablon_id`, `sablon_sha256` | versiunea șablonului DOCX folosită (§3.1), fixată la tipărire |
+| `semnatari_fotografie` (jsonb) | la verificare: pe fiecare rol, data de referință, sursa (`ctc_responsabili` / decizia HR / semnatarul extern), id-ul ales, numele tipărit; regenerarea documentului folosește doar fotografia (§2.8) |
+| `reguli_id` | versiunea `ctc_pvla_reguli` activă la verificare |
+| `docx_sha256` | sha256 al fișierului tipărit (dovada că regenerarea reproduce documentul emis) |
 | `titlu`, `concluzie`, `se_poate_trece_la` | textul **redat** (cu valori), înghețat la tipărire — ce s-a tipărit rămâne citibil chiar dacă textul catalogului se schimbă |
 | `proiectant_participare` | `a_participat` / `absent_sondaj` / `nu_se_aplica` (faza fără P) / `necunoscut`; la tipărire nu poate fi `necunoscut` pe faze cu P |
 | `anunt` | `{data, document_id sau fisier}` sau NULL (decizia 5b; lipsa = „necunoscut” la verificarea anunțului, nu blochează) |
 | `origine` | `emis` / `restanta` (întocmit ulterior pentru o fază trecută; decizia 4) / `import_istoric` |
-| `provenienta` (doar import) | fișier + sha256, nr. crt., paragrafele sursă, textele originale întregi (titlu, km, concluzie, „se poate trece la”), marcajele importului (§6) |
+| `import_rand_id` (doar import) | rândul din zona de import (§2.10) din care a fost promovat; textele originale întregi stau acolo |
 | `observatii`, `versiune` (CAS), `creat_de` / `actualizat_de` | — |
 
-* **Imuabil după tipărire**: tot rândul (inclusiv sudurile și textele redate). Corectura = **versiune nouă cu motiv** (D13): RPC-ul S4 cheamă
-  `fn_ctc_registru_versiune_noua` (același număr, versiunea veche `anulat` cu „Înlocuit de versiunea N: …”) și creează rândul S4 al versiunii noi,
-  copiat și modificat. PV nou doar pentru altă fază sau alt sector (D13).
+* **Imuabil după tipărire / import**: tot rândul (inclusiv sudurile și textele redate) = **conținutul actului**. Ce se află ulterior despre un act
+  (sectorul real, lista sudurilor, subtraversarea confirmată, echivalarea, BM-urile) NU îl modifică: stă în interpretări versionate (§2.5).
 * **Ciorna** (fără document): se editează liber (CAS pe `versiune`), se poate abandona (stare `abandonata`, cu motiv; nu se șterge).
 * **Proiectantul pe faze „sondaj”**: participarea se decide **înainte de tipărire**; tipărirea emite documentul S0b cu `p_roluri_extra = {proiectant}`
-  doar la `a_participat` (deci fără schimbări în S0b). Dacă se află ulterior că a participat → versiune nouă (D13) — vezi §2.9 (c).
+  doar la `a_participat`. Corectarea participării = versiune nouă (§2.4.1) cu rolurile recalculate (§2.9 c).
 * **Starea afișată** = starea registrului (`ciorna` S4 / `tiparit` / `semnat` / `in_carte` / `anulat`) + „verificat de CTC” (§2.7).
+
+#### 2.4.1 Corectura unui PV tipărit (D13), fără să ocolească verificarea
+
+1. `fn_ctc_pvla_corectie_deschide(cheie, document)` creează o **ciornă de corecție** (`corecteaza_document_id` = versiunea curentă, conținutul copiat);
+   documentul vechi **rămâne curent** (tipărit / semnat / în carte) cât timp corecția e ciornă. O singură ciornă de corecție vie pe document (index unic).
+2. Ciorna se editează și se verifică de CTC exact ca orice ciornă (§2.7), pe conținutul final.
+3. `fn_ctc_pvla_tipareste` pe ciorna de corecție, **atomic**: lock pe document (ordinea §2.6) → verifică că `corecteaza_document_id` e încă versiunea
+   vie (altfel 40001) și că amprenta verificată e cea curentă → `fn_ctc_registru_versiune_noua` (cu motivul ciornei și rolurile recalculate, §2.9 c)
+   → leagă rândul S4 de versiunea nouă. Eșec la orice pas = nimic schimbat. Ciorna de corecție se poate abandona; documentul vechi rămâne neatins.
 
 ### 2.5 Sudurile și anexele
 
-* **`ctc_pvla_suduri`**: (pvla, `sudura_id` = `izo_suduri.id` fără FK — porțile Izometrie, ca la S9a —, `remediere` 0 / 1 / 2 …) = execuția (D1);
-  propusă din S1 după km-ul țevii (pachetul de lansare) și confirmată de CTC; identificatorul tipărit = forma canonică („T5S12R”). La import:
-  `n_declarat` + textul intervalului („S109 ÷ S146 – 37 buc”), fără listă (§6).
-  Unicitatea „o execuție într-un singur PV curent pe fază” (§5.4) e **validare**, nu constrângere: istoricul are deja dubluri reale, care trebuie
-  arătate, nu refuzate.
-* **`ctc_pvla_anexe`**: legătura n:m PV ↔ buletin de măsurare / document (`ctc_documente_carte` cu sursa `upload` sau `registru`), cu `tip_bm`
-  din `bm_cerute`. Un BM de rugozitate (10 suduri) sau de aderență (50 de suduri) poate acoperi mai multe PV-uri.
+* **`ctc_pvla_suduri`** (parte a actului emis, înghețată la tipărire): (pvla, `sudura_id` = `izo_suduri.id` fără FK — porțile Izometrie, ca la
+  S9a —, `remediere` 0 / 1 / 2 …) = execuția (D1), plus `obiect`; propusă din S1 după km-ul țevii (pachetul de lansare) și confirmată de CTC;
+  identificatorul tipărit = forma canonică („T5S12R”). La import: doar `n_declarat` + textul intervalului („S109 ÷ S146 – 37 buc”), în rândul de import.
+  Unicitatea „o execuție într-un singur PV curent pe fază și obiect” (§5.4) e **validare**, nu constrângere: istoricul are deja dubluri reale, care
+  trebuie arătate, nu refuzate.
+* **`ctc_pvla_interpretari`** — ce se confirmă DESPRE un act existent, fără să-l schimbe: (document_uid, `tip` ∈ `sector` / `suduri` /
+  `subtraversare` / `lant_obiect` / `echivalare_lansare` / `varianta_aleasa`, `valoare` jsonb validată pe tip, `sursa` ∈ `jurnal_santier` /
+  `pachet_lansare` / `schema_S1` / `scan` / `confirmare_ctc`, `dovada` (document sau text ≤ 500), motiv, `versiune`, `stare` `activa` / `inlocuita`,
+  confirmat de / la). O interpretare activă pe (document, tip); schimbarea = versiune nouă cu motiv, istoricul rămâne. Validările folosesc
+  conținutul actului + interpretarea activă; fără interpretare, câmpul lipsă al actului = „necunoscut”. O interpretare nu poate contrazice textul
+  actului (de ex. un sector în afara km-ilor scriși, când actul are sector): contradicția cere corectura actului (D13), nu o interpretare.
+  **Echivalarea montaj → lansare** (decizia 2) e o interpretare pe un PV `MONTAJ_FIR`, permisă doar dacă regula o permite și data PV-ului ≤ data
+  limită, cu dovada că țeava a fost pusă în poziția definitivă (jurnal: lansare / astupare în aceeași zi sau imediat după); efect: PV-ul acoperă
+  cerința `LANSARE` pe sectorul lui ca **trecut pe dovadă** (nu derogare). Fără dovadă = „necunoscut”.
+* **`ctc_pvla_anexe`**: legătura n:m PV ↔ buletin de măsurare (`ctc_documente_carte` cu sursa `upload` sau `registru`), cu `tip_bm` din
+  `bm_cerute`, `stare` `activa` / `retrasa` (cu motiv). BM-ul e document separat, nu parte din textul PV-ului: legătura se poate adăuga și după
+  tipărire / import, fără versiune nouă a PV-ului. Un BM de rugozitate (10 suduri) sau de aderență (50 de suduri) poate acoperi mai multe PV-uri.
 
 ### 2.6 Pachetul zilei
 
-**`ctc_pvla_pachete`**: (carte, unitate, data, sector sau subtraversare, `stare` `deschis` / `tiparit` / `abandonat`). Din 09.2026 actele se scriu
-„pe zi și sector” (3–5 PV pe fir, 5–10 la o subtraversare), cu **numere consecutive în ordinea fazelor**. RPC-ul `fn_ctc_pvla_pachet_tipareste`
-tipărește toate ciornele pachetului într-o singură tranzacție, în ordinea `ctc_pvla_lanturi.ordine`, ținând lock-ul seriei între alocări → numerele
-ies consecutive (nicio altă emitere nu se poate intercala). Pentru fiecare PV, RPC-ul cheamă `fn_ctc_registru_emite(…, p_tipareste => true)` cu o
-cheie de intenție **derivată determinist** din cheia pachetului și id-ul PV-ului (reîncercarea pachetului cu aceeași cheie dă aceleași documente și
-aceleași numere, L04); amprenta pachetului cuprinde lista PV-urilor și amprentele lor verificate (§2.7). Un PV se poate tipări și singur.
+**`ctc_pvla_pachete`**: (carte, unitate, volum, data, sector sau subtraversare, `stare` `deschis` / `tiparit` / `abandonat`, `manifest` jsonb).
+Din 09.2026 actele se scriu „pe zi și sector” (3–5 PV pe fir, 5–10 la o subtraversare), cu **numere consecutive în ordinea fazelor**.
+
+* **Apartenența**: adăugarea / scoaterea unui PV din pachet ia lock-ul pachetului (`FOR UPDATE`) și e refuzată pe pachet tipărit. Toate PV-urile unui
+  pachet sunt pe **aceeași serie** (același volum, aceeași poziție / tip de document); amestecul = refuz la adăugare.
+* **Tipărirea** (`fn_ctc_pvla_pachet_tipareste(cheie, pachet)`), un singur RPC, o singură tranzacție:
+  1. cheia de intenție a pachetului (`ctc_pvla_intentii`): dacă există pentru aceeași cerere → **întoarce manifestul deja comis**, înaintea oricărui
+     refuz de stare; altă cerere pe aceeași cheie = CT409;
+  2. lock-urile în ordinea de mai jos; verifică fiecare PV (amprenta curentă = cea verificată, recalculată sub lock, §2.7);
+  3. pentru fiecare PV, în **ordinea totală `(ordine_faza_in_lant, ctc_pvla.id)`**: `fn_ctc_registru_emite(cheie_derivata, …, p_tipareste => true)`,
+     cu `cheie_derivata` = UUID determinist din (cheia pachetului, id-ul PV-ului) (L04: reîncercarea dă aceleași documente și numere);
+  4. scrie `manifest` = lista ordonată (pv, document, număr, versiune) și starea `tiparit`.
+  Lock-ul consultativ și rândul seriei, luate la primul PV, rămân ținute până la COMMIT → niciun număr al aceleiași serii nu se poate intercala,
+  deci numerele ies consecutive. Un PV se poate tipări și singur (`fn_ctc_pvla_tipareste`, același drum cu un manifest de un element).
+
+**Ordinea efectivă a lock-urilor pe toate căile S4** (L06; scrisă în fiecare RPC): cheia de intenție S4 → `ctc_carti FOR KEY SHARE` → configurația
+activă `FOR SHARE` → `ctc_pvla_reguli` activă `FOR SHARE` → unitatea, apoi subtraversarea `FOR SHARE` → pachetul `FOR UPDATE` → PV-urile
+`ORDER BY id FOR UPDATE` → (documentul vechi la corecție `FOR UPDATE`) → **pe fiecare apel S0b, în ordinea lui**: cheia de intenție S0b (derivată) →
+cartea `FOR KEY SHARE` și configurația `FOR SHARE` (deja ținute, reintrante) → documentul → advisory-ul seriei → seria `FOR UPDATE` (la al doilea PV
+deja ținute). Nicio cale S4 nu ia un lock S0b înaintea celor S4 de mai sus; căile S0b singure (ecranul „Registru”) nu iau lock-uri S4, deci nu există
+ciclu. Proba de concurență: două pachete pe aceeași serie, pachet ↔ corecție pe același document, pachet ↔ configurație S0a nouă, adăugare ↔ tipărire.
 
 ### 2.7 „Verificat de CTC”
 
 Între ciornă și tipărire: **`fn_ctc_pvla_verifica`** (rolul CTC: editor / admin `ctc` și responsabil CTC activ, S2b) rulează validările de emitere
-(§3.4) și fixează amprenta conținutului (md5 pe serializarea jsonb, ca la S0a). Tipărirea cere amprenta curentă = cea verificată (orice editare
-după verificare o anulează). Așa „ciornă → verificat de CTC → tipărit → semnat (scan + bife) → în carte” e un singur flux, fără o stare nouă în S0b.
+(§3.4), alege semnatarii (§2.8) și fixează **amprenta canonică** = md5 pe o serializare jsonb structurată (o singură funcție, L19; tablouri ordonate,
+NULL păstrat, ca la S0a) a:
+* rândului PV (toate câmpurile de conținut din §2.4, inclusiv textele redate, cantitățile, țeava, planșele, participarea proiectantului, `obiect`);
+* sudurilor lui, ordonate după (`sudura_id`, `remediere`);
+* versiunii textului (`text_id` + starea lui), a regulilor (`reguli_id`), a șablonului (`sablon_id` + `sablon_sha256`);
+* fotografiei semnatarilor (rol, sursă, id, nume, data de referință);
+* fotografiei S6 (id, **versiune, stare**, câmpurile tipărite) și a unității (id, stare, localizare);
+* la corecție, `corecteaza_document_id` + versiunea lui.
+
+Tipărirea **recalculează** amprenta sub lock (sursele pot fi schimbat fără să se editeze PV-ul: un text înlocuit, o subtraversare modificată, un
+titular nou) și refuză orice diferență (40001: „reverifică”). Anexele BM nu intră în amprentă (§2.5). Așa „ciornă → verificat de CTC → tipărit →
+semnat (scan + bife) → în carte” e un singur flux, fără o stare nouă în S0b; documentul tipărit se poate regenera identic din rândul înghețat +
+șablonul fixat (`docx_sha256` dovedește).
 
 ### 2.8 Semnatarii externi
 
-**`ctc_carte_semnatari_externi`**: (carte, rol ∈ {`diriginte`, `proiectant`, `isc`}, nume, `de_la` / `pana_la`, istoric cu motiv). Sursa numelor
-din subsol pentru rolurile fără decizie HR (S9a, decizia 7). Numele stau în BD, nu în repo. Bifa S0b se pune în continuare cu `extern_nume`;
-verificarea §5.12 compară bifa cu titularul extern la data PV-ului.
+**`ctc_carte_semnatari_externi`**: (carte, rol ∈ {`diriginte`, `proiectant`, `isc`}, **volum** (domeniul dirigintelui: conductă / construcții /
+…), nume, `de_la` / `pana_la`, istoric cu motiv). Sursa numelor din subsol pentru rolurile fără decizie HR (S9a, decizia 7). Numele stau în BD, nu
+în repo. Bifa S0b se pune în continuare cu `extern_nume`.
+
+**Alegerea semnatarilor** (o singură regulă, la verificare): **data de referință = `data_sfarsit`** a PV-ului (verificarea se încheie atunci); pe fiecare
+rol, titularii eligibili la acea dată, filtrați pe volumul PV-ului acolo unde sursa are volum (externi; pentru `rte` deciziile RTE / RTE_MEC după
+volum, S9a). Exact un titular sigur → ales automat; mai mulți → **alegere explicită** a CTC dintre ei; zero, perioadă nesigură sau eligibilitate
+neclară → refuz la verificare (nu se tipărește). Alegerea intră în `semnatari_fotografie` și în amprentă. Verificarea §5.12 compară bifa cu
+semnatarul fotografiat.
 
 ### 2.9 Ce cere S4 din registrul S0b (extinderi mici, în PR-BD S4b; fiecare legată de o decizie)
 
@@ -257,17 +320,68 @@ Registrul S0b e aplicat; trei lucruri nu încap în el azi (verificat pe `202701
   număr. Extindere: `import_istoric` cu `serie_id`, `numar_tiparit`, `numar_canonic` toate NULL (identitate doar internă, spec §4 S4); funcția
   de import primește atunci cartea și ia volumul din poziție (azi le ia din seria istorică), iar coliziunea istorică le ignoră. **Necesară
   oricare ar fi deciziile.**
-* **(b) Seria nouă care continuă seria istorică „A”** (doar la decizia 1A) — garda seriei pornește `ultimul_numar` de la 0 și îl crește doar cu 1,
-  iar numărul tipărit e întreg, fără sufix. Extindere: `fn_ctc_registru_serie_pornire(cheie, carte, volum, ultimul_numar, sufix)`, permisă o singură
-  dată, înaintea primei alocări, cu `ultimul_numar` ≥ cel mai mare număr canonic confirmat din seria istorică legată; `sufix_tiparit` pe serie;
-  coliziunea (`v_ctc_registru.coliziune_istorica`) compară și numerele emise noi cu seria istorică continuată. La 1B nu trebuie nimic.
-* **(c) Rolurile la versiunea nouă** — `fn_ctc_registru_versiune_noua` copiază `roluri_cerute`; pentru „proiectantul a participat, dar nu s-a
-  consemnat” trebuie un parametru opțional `p_roluri_extra` (doar adăugare de roluri ale poziției / din `roluri_sondaj`). Mică; se poate amâna
-  (alternativa: anulare + PV nou cu motiv, contrară D13).
+* **(b) Seria nouă care continuă seria istorică „A”** (doar la decizia 1A) — garda seriei pornește `ultimul_numar` de la 0 și îl crește doar cu 1;
+  documentele `emis` nu pot avea `numar_tiparit` (CHECK-ul de formă), iar numărul canonic istoric e text. Extinderea:
+  1. pe seria istorică: **forma canonică confirmată** de CTC (o expresie ancorată din lista albă, de ex. „cifre + A”) → componenta numerică a fiecărui
+     număr canonic, calculată de o singură funcție (L19); numerele care nu se potrivesc formei rămân „necunoscut” și blochează pornirea;
+  2. pe seria nouă: `continua_serie_id` (seria istorică, aceeași carte și volum) + `sufix_tiparit`, puse de
+     `fn_ctc_registru_serie_pornire(cheie, carte, volum, serie_istorica, ultimul_numar)`: o singură dată, sub **același lock consultativ ca
+     alocarea**, doar cât `ultimul_numar = 0` și niciun document nu e emis pe serie, cu `ultimul_numar` ≥ max(componenta numerică a documentelor
+     vii din seria istorică) și ≥ numărul dat de CTC (ultimul de pe hârtie);
+  3. `numar` rămâne întreg; afișarea / tipărirea / exporturile folosesc o singură funcție `fn_ctc_registru_numar_afisat(serie, numar)` („721A”);
+     `numar_tiparit` rămâne NULL pe `emis` (CHECK neschimbat);
+  4. coliziunea compară și numerele emise pe seria nouă cu componentele numerice ale seriei istorice continuate.
+  Trecerea „numere doar din ERP” privește toate tipurile seriei comune S0-1 (PVLA, PV de probă, PVRC). La 1B nu trebuie nimic din (b).
+* **(c) Rolurile condiționate** — azi `fn_ctc_registru_import_istoric` pune exact rolurile poziției, iar `fn_ctc_registru_versiune_noua` le copiază.
+  Extinderea: rolurile unui document = rolurile de bază ale poziției (**mereu obligatorii**) ∪ rolurile condiționate declarate (azi doar `proiectant`,
+  din `roluri_sondaj`), atât la import (proiectantul a semnat actul vechi) cât și la versiunea nouă, unde se **recalculează** din participarea
+  corectată (adăugare SAU scoatere a rolului condiționat; rolurile de bază nu se pot scoate). Versiunea nouă pornește `tiparit` și se semnează din
+  nou (S0b), deci bifele versiunii vechi rămân pe ea, în istoric. **Nu se amână** (alternativa „anulare + PV nou” contrazice D13).
 
 Fiecare extindere = funcții S0b înlocuite → amprentele S0b din `$pre$`, revenirea care pune corpurile vechi verbatim, proba PGlite pe tot lanțul
 S0a → S0b → S9a → S6 → S4 (L14 / L15).
 
+### 2.10 Zona de import (S4b; folosită de S4d)
+
+Importul nu scrie direct în registru: tot ce citește parserul intră întâi aici, cu valori nule acolo unde nu e dovadă, și se **promovează** doar ce
+îndeplinește condițiile. Nicio incertitudine nu devine valoare inventată ca să treacă un CHECK.
+
+* **`ctc_pvla_import_surse`**: (carte, fișier, **sha256**, tip sursă `la_sl` / `scan` / `compilat`, `numitor` = numărul de PV declarat de sursă —
+  nr. crt. la „la SL”, numărul de pagini la scan —, stare). Unic pe (carte, sha256): același fișier încărcat a doua oară, cu orice cheie de intenție,
+  **refolosește** intrările existente (L16).
+* **`ctc_pvla_import_randuri`**: o **ancoră** pe PV din sursă = (sursa, ancora: indexul primului paragraf + nr. crt. la „la SL”, pagina / grupul de
+  pagini la scan), unic pe (sursa, ancora). Textele brute întregi (titlu, nr., dată, km, planșe, dispoziție, concluzie, „se poate trece la”),
+  valorile citite **nullable** (dată început / sfârșit, km, L, N, tip fază, lanț, obiect, subtraversare, nr. canonic), `incertitudini` (listă:
+  cod + fragment, ex. „km în afara tronsonului”, „interval de suduri ≠ N”, „fără «se poate trece la»”, „dată înaintea blocului”), **cheia semantică**
+  (md5 pe textele brute normalizate: spații, liniuțe, majuscule; nu pe valorile interpretate), `grup_varianta`, `stare` (`citit` / `confirmat` /
+  `promovat` / `dublura_identica` → ancora promovată / `varianta` → grupul / `respins` cu motiv).
+* **Reconcilierea** (L12): pe fiecare sursă, numărul de ancore = numitorul; fiecare ancoră are exact o stare finală; la scan, fiecare pagină e
+  `document` (ancora unui PV, cu id-ul documentului confirmat — nu doar numărul), `dublura`, `pagina_fara_pv` (copertă, verso) sau `incerta`.
+  Un deficit sau o ancoră „citit” rămasă = sursa e „incompletă” și raportul o arată.
+* **Condițiile promovării** în registru + `ctc_pvla` (RPC `fn_ctc_pvla_import_promoveaza`, pe ancoră confirmată): tipul fazei din catalog și
+  unitatea rezolvate; numărul fie absent (extinderea §2.9 a), fie prezent **cu seria istorică și forma canonică confirmate** de CTC; datele citite
+  sigur (altfel rândul rămâne în zonă). Ce nu se poate promova rămâne în zonă și contează în raport ca „act existent, neînregistrat” → „necunoscut”
+  pe cerințele lui, nu „lipsă”.
+
+### 2.11 Inventarul cerințelor (numitorul raportului, S4e)
+
+Raportul de acoperire nu numără PV-uri; numără **instanțele așteptate**, construite independent de PV-urile găsite, fiecare cu o cheie și o sursă:
+
+| Cerința | Instanța așteptată (cheia) | Sursa inventarului | Inventar incomplet → |
+|---|---|---|---|
+| fazele pe sector ale firului (culoar, șanț, pat, lansare, astupare, redare; curățare / izolare pe km) | (unitate, fază, obiect) × **mulțimea de km** = intervalul unității minus intervalele subtraversărilor | `ctc_carte_unitati` + S6 (km) | km-ul unității sau al unei subtraversări lipsă → „necunoscut” pe toată unitatea |
+| `LANSARE` „pe fiecare porțiune lansată” | aceeași mulțime de km (fiecare metru de fir lansat o dată) | idem | idem |
+| `MONTAJ_CURBA` | fiecare curbă | rândurile de curbă din pachetele de lansare / S1 | pachetul lipsă → „necunoscut” |
+| lanțul unei subtraversări | (subtraversare, fază, obiect) pentru fazele lanțului derivat (tip + metodă, §2.1) | S6, doar `stare = activa` și `executie = executat` | tip / metodă necunoscute → „necunoscut” |
+| traversare de utilitate | (traversare) | registrul S6-TU (decizia 5c) | fără registru → „necunoscut” (nu există inventar) |
+| curățare / izolare pe sudură (§5.4) | (execuția sudurii, fază, obiect) | S1 (sudurile unității) | S1 incomplet / suduri fără km → „necunoscut” |
+| BM | (PV curent care cere BM, tip BM) | PV-urile curente + `bm_cerute` | — |
+
+* **Regulile între coduri** sunt ȘI, niciodată SAU: cerința PCCVI 4.15 e „trecut” doar dacă instanțele `LANSARE`, `MONTAJ_CURBA`, `SUBTR_MONTAJ`,
+  `SUBTR_INTRODUCERE` aplicabile unității sunt toate „trecut”; un PV de curbe nu acoperă lansarea. La fel 4.25 (astupare ȘI redare).
+* Fiecare calcul poartă **versiunea inventarului** = amprenta surselor lui (catalog, reguli, unitate, subtraversările, S1 pe unitate).
+* **`ctc_pvla_lipsuri`** (absența confirmată de CTC): legată de cheia instanței (și, pe km, de intervalul exact) + versiunea inventarului la
+  confirmare, cu motiv. Dacă inventarul se schimbă, confirmarea rămâne în istoric, dar instanța redevine „necunoscut” până la o confirmare nouă.
 ---
 
 ## 3. Generarea documentului
@@ -327,30 +441,34 @@ Fiecare e **parametru**: modelul de mai sus merge cu oricare variantă. Recomand
 * **Recomand A.** Seria „A” e deja, de fapt, seria comună cerută de S0-1: o folosesc și PVLA-urile, și PV-urile de probă (524A–527A); o carte cu o
   singură serie continuă e mai ușor de citit la recepție. La B, cartea ar avea două numere „1”… și FD-urile au și ele numere simple (registrul
   constructorului), deci confuzia e reală.
-* **Condiții la A**: din ziua trecerii, numerele PVLA / PV de probă se dau DOAR din ERP (altfel două foi cu același număr); CTC confirmă ultimul
-  număr pe hârtie și semnificația literei (pe redările T1–T3 apar și „B”, „C”).
-* **Ce se schimbă în model**: A cere extinderea (b) din §2.9 (pornirea seriei + sufixul tipărit); B nu cere nimic (politica S0-1 așa cum e).
+* **Condiții la A**: din ziua trecerii, numerele seriei comune (PVLA, PV de probă, PVRC — S0-1) se dau DOAR din ERP (altfel două foi cu același
+  număr); CTC confirmă ultimul număr pe hârtie, forma canonică a seriei („cifre + A”) și semnificația literei (pe redările T1–T3 apar și „B”, „C”).
+* **Ce se schimbă în model**: A cere extinderea (b) din §2.9 (legătura cu seria istorică, componenta numerică, pornirea sub lock, afișarea „721A”
+  dintr-o singură funcție); B nu cere nimic (politica S0-1 așa cum e; numerele se afișează simple).
 
 ### 4.2 Istoricul: „montarea pe culoar” (până în ian. 2026) ține loc de „lansare” (din feb. 2026)?
 
-* **A) da**: la istoric, un PV de montaj pe culoar acoperă cerința „lansare” (4.15) pe sectorul lui, marcat vizibil „echivalat”, nu „trecut” curat;
-  pentru PV-urile noi se cer lansare (și, unde CTC o cere, montaj) pe fiecare porțiune lansată.
-* **B) nu**: lipsa lansării se raportează separat pe fiecare sector montat până în ianuarie 2026.
-* **Recomand A**, limitat la datele ≤ 31.01.2026 și pe sectoarele confirmate de CTC. Motive: cele două PV-uri nu apar niciodată în aceeași perioadă (e
-  aceeași hârtie, redenumită); în ianuarie 2026 PV-ul de montaj e urmat direct de astupare; PV-urile sunt semnate de diriginte. B ar cere PV-uri de
-  lansare datate în 2025, întocmite acum.
-* **Ce se schimbă**: setarea `montaj_echivalat_lansare` (data limită ca valoare). La B, sectoarele apar „lipsă lansare” și intră în lista de la 4.4.
-  Atenție: chiar la A, programul cere lansarea, nu montajul; echivalarea e o decizie a noastră, de spus dirigintelui dacă întreabă.
+* **A) da, cu dovadă pe fiecare PV**: un PV de montaj pe culoar datat ≤ 31.01.2026 poate acoperi cerința „lansare” (4.15) pe sectorul lui, dacă CTC
+  confirmă pe acel PV, cu sursa (jurnalul: lansare / astupare în aceeași zi sau imediat după), că țeava a ajuns în poziția definitivă. Fără
+  confirmare → „necunoscut”. Pentru PV-urile noi se cer lansare (și, unde CTC o cere, montaj) pe fiecare porțiune lansată.
+* **B) nu**: lipsa lansării se raportează pe fiecare sector montat până în ianuarie 2026.
+* **Recomand A.** Motive: cele două PV-uri nu apar niciodată în aceeași perioadă (e aceeași hârtie, redenumită); în ianuarie 2026 PV-ul de montaj e
+  urmat direct de astupare; PV-urile sunt semnate de diriginte. B ar cere PV-uri de lansare datate în 2025, întocmite acum.
+* **Ce înseamnă „trecut” aici**: echivalarea nu e o derogare (spec-mama nu le definește); e o interpretare confirmată cu dovadă (§2.5) că actul
+  existent documentează lansarea. Fără dovadă nu se acceptă nimic global.
+* **Ce se schimbă**: A = setarea `montaj_echivalat_lansare = permis_pana_la 31.01.2026` + confirmările pe PV; B = `interzis`: sectoarele apar
+  „necunoscut — PV de lansare negăsit”, apoi „lipsă” după confirmarea CTC, și intră în lista de la 4.4.
 
 ### 4.3 Patul: lipsă pe tot firul? Cine întocmește ciornele lipsă?
 
 * Situația: 8 PV de pat în tot istoricul (T1–T3, ultimul din 21.01.2026); lipsește la 8 din 15 subtraversări în șanț deschis și pe aproape tot firul.
-* **A) se raportează lipsă pe fir și la subtraversări** (setarea `fir_si_subtraversari`); **B) se cere doar la subtraversările în șanț deschis**.
+* **A) se cere pe fir și la subtraversările cu lest** (setarea `F_si_L`; lanțul cu tub nu are pat); **B) se cere doar la subtraversările cu lest**
+  (`doar_L`). În ambele variante, „lipsă” apare doar după confirmarea CTC (până atunci „necunoscut — PV negăsit”).
 * **Recomand A**, cu o precizare importantă: un PV de pat se întocmește **doar unde patul s-a executat** (jurnalul de șantier sau CTC o confirmă). Acolo
   unde nu s-a executat, lipsa e o problemă tehnică (de discutat cu dirigintele / proiectantul), nu una de hârtie, și nu se rezolvă cu un PV.
 * **Ciornele**: le pregătim noi (ca ciornele de montaj de acum), doar pe lista confirmată de CTC; CTC verifică și semnează. Textul „Se poate trece la”
   propus: „lansarea conductei” pe fir, „montarea conductei” la subtraversări (aprobat de CTC + RTE, D12).
-* **Ce se schimbă**: B = setarea `doar_subtraversari_l` (firul nu mai cere pat); `restante_ciorne` = `ctc` dacă ciornele rămân la CTC.
+* **Ce se schimbă**: B = setarea `doar_L` (inventarul firului nu mai are faza „pat”); `restante_ciorne` = `ctc` dacă ciornele rămân la CTC.
 
 ### 4.4 PV-urile de lansare care lipsesc (T1 / T2, T11 decembrie 2025, T10 585 m)
 
@@ -365,20 +483,23 @@ Fiecare e **parametru**: modelul de mai sus merge cu oricare variantă. Recomand
 ### 4.5 Propunerile din raportul PCCVI
 
 * **(a) Programul (PCCVI) pe coloane în ERP**: formularul cerut, semnatarii, „sondaj P”, FD, „ISC participă”, granularitatea, BM-urile.
-  **Recomand da** (în S4a). Fără ele, raportul nu poate spune ce semnătură sau ce BM lipsește. Coloanele trebuie să intre în amprenta confirmării
-  PCCVI (altfel „confirmat” n-ar acoperi ce folosește validarea), deci migrarea atinge funcția de amprentă a S0a — mică, dar pe un obiect aplicat.
-  Dacă nu: legăturile §2.3 rămân doar text, iar raportul dă „necunoscut” la semnatari și BM.
-* **(b) Lista săptămânală pentru anunțul de 10 zile**: ERP-ul generează documentul (fazele planificate pe sectoare, subtraversările planificate din S6,
-  ciornele cu dată viitoare); omul îl trimite. **ERP-ul nu trimite nimic.** **Recomand da**, ca felie mică după S4c (S4e). Pe fiecare PV se poate
-  consemna anunțul (dată + document); lipsa dă „necunoscut”, nu blocaj. Dacă nu: câmpul `anunt` rămâne, setarea `anunt_10_zile` = `neverificat`.
+  **Recomand da** (în S4a). Fără ele, raportul nu poate spune ce semnătură sau ce BM lipsește. E o **capabilitate cu schemă**, nu o setare: coloanele
+  trebuie să intre în amprenta confirmării PCCVI (altfel „confirmat” n-ar acoperi ce folosește validarea), deci migrarea atinge funcția de amprentă a
+  S0a — mică, dar pe un obiect aplicat. Dacă nu: semnatarii și BM-urile cerute vin doar din catalogul profilului (§1.2), legătura cu programul
+  rămâne cea din `ctc_pvla_pccvi`, iar validarea „ce cere programul” dă „necunoscut” la semnatari și BM.
+* **(b) Lista săptămânală pentru anunțul de 10 zile**: ERP-ul generează documentul din ciornele cu `data_planificata` (poate fi în viitor; data
+  execuției rămâne separată și nu poate fi în viitor, §2.4) și din subtraversările S6 `planificat`; omul îl trimite. **ERP-ul nu trimite nimic.**
+  **Recomand da**, ca felie mică (S4e). Pe fiecare PV se poate consemna anunțul (dată + document); lipsa dă „necunoscut”, nu blocaj. Dacă nu: câmpurile
+  `data_planificata` și `anunt` rămân, setarea `anunt_10_zile` = `neverificat`, fără document generat.
 * **(c) Traversările de utilități în registrul S6**: categorie nouă (propunere `TU`), cu tipul utilității (gaz / alte fluide / apă / canal / cablu
-  electric / telecomunicații) și distanțele măsurate față de proiect (4.20). **Recomand da**, ca PR-BD mic separat (după aplicarea S6). Dacă nu:
-  faza `TRAVERSARE_UTILITATE` se leagă de unitate + punct de km, fără registru, și nu se poate verifica completitudinea pe traversare.
+  electric / telecomunicații) și distanțele măsurate față de proiect (4.20). **Recomand da**, ca PR-BD mic separat (capabilitate cu schemă, după
+  aplicarea S6). Dacă nu: faza `TRAVERSARE_UTILITATE` se emite pe unitate + punct de km + o denumire text (fără `subtraversare_id`); nu există
+  inventar al traversărilor, deci cerința 4.27–4.29 rămâne „necunoscut” pe unitate (§2.11), niciodată „trecut” din simpla existență a unor PV-uri.
 
-### 4.6 (Implicit, nu cere răspuns acum) PV-urile care scriu capetele tronsonului în loc de sector
+### 4.6 (Nu e o decizie) PV-urile care scriu capetele tronsonului în loc de sector
 
-425 din 716 PV (59 %). Implicit: **acoperirea sectorului rămâne „necunoscut”** până când CTC completează sectorul (din jurnal / pachet). Alternativa
-(acceptă intervalul tronsonului) ar da „trecut” fără dovadă, contrar regulii comune. Setarea `acoperire_fara_sector`.
+425 din 716 PV (59 %). Regula comună nu lasă altă variantă: **acoperirea rămâne „necunoscut”** până când CTC confirmă sectorul real ca interpretare cu
+sursă (jurnal / pachet de lansare, §2.5). Nu există setare care să accepte intervalul tronsonului fără dovadă.
 
 ### 4.7 De confirmat de CTC (nu de owner; nu blochează feliile)
 
@@ -395,10 +516,10 @@ la T5); lista de suduri pe PV-urile istorice de curățare / izolare (azi doar N
 |---|---|---|---|---|
 | 1 | **S4a PR-BD** | — (fundația) | `ctc_pvla_faze`, `ctc_pvla_lanturi`, `ctc_pvla_texte`, `ctc_pvla_reguli`, `ctc_pvla_pccvi`, `fn_ctc_pvla_optiuni`; seed catalog Transgaz (§1.2) + texte propuse Lot 1; (dacă 4.5a) coloanele PCCVI + amprenta | M (ca S6) |
 | 2 | **S4a PR-ecran** | CTC vede catalogul, aprobă textele (CTC → RTE → MP), setează regulile cărții (deciziile 2–4) | fila „📑 Catalog PVLA” | M |
-| 3 | **S4b PR-BD** | — | `ctc_pvla`, `ctc_pvla_suduri`, `ctc_pvla_anexe`, `ctc_pvla_pachete`, `ctc_carte_semnatari_externi`, intențiile, istoricul; RPC-uri ciornă / verifică / tipărește (singur și pachet) / versiune nouă / anexă / import; extinderile S0b (a) + (b dacă 1A) + (c) | **L** (ca S0b; atinge funcții aplicate) |
+| 3 | **S4b PR-BD** | — | `ctc_pvla`, `ctc_pvla_suduri`, `ctc_pvla_interpretari`, `ctc_pvla_anexe`, `ctc_pvla_pachete`, `ctc_carte_semnatari_externi`, zona de import (§2.10), intențiile, istoricul; RPC-uri ciornă / verifică / tipărește (singur și pachet) / corecție (§2.4.1) / interpretare / anexă / import + promovare; extinderile S0b (a) + (c) + (b dacă 1A) | **L** (ca S0b; atinge funcții aplicate) |
 | 4 | **S4c PR-ecran** | **șeful de șantier și CTC emit PV-urile din ERP în ziua fazei (D4)**: pachetul zilei, sectorul propus din pachetul de lansare, sudurile propuse din S1, DOCX ciornă / tipărit, scan, bife | fila „📝 PVLA” + generatorul DOCX | L |
 | 5 | **S4d import istoric** | cele 702 PV istorice în ERP, cu scanurile semnate legate și lista de lucru pentru CTC (dubluri, variante, km în afara tronsonului, fără sector) | parser local (Python, ca S1 / S2) → JSON pe tronson → ecran „Import PVLA din dosar” (previzualizare → confirmare CTC) → RPC-ul de import din S4b | L |
-| 6 | **S4e** | raportul de acoperire pe unitate × lanț × fază (trecut / neconcordanță / necunoscut, cu motiv) și lista săptămânală a verificărilor (4.5b) | funcții de citire (PR-BD mic) + ecran | M |
+| 6 | **S4e** | raportul de acoperire pe instanțele așteptate (§2.11: trecut / neconcordanță / necunoscut, cu motiv), confirmarea lipsurilor și lista săptămânală a verificărilor (4.5b) | inventarul + `ctc_pvla_lipsuri` + funcții de citire (PR-BD) + ecran | M |
 | 7 | **S6-TU** (dacă 4.5c) | traversările de utilități în registru | PR-BD mic + ecran mic | S |
 
 * **În paralel, de acum**: parserul „la SL” (fără BD: JSON + raport de numărători, verificat pe 716 / 702 / 695); șablonul DOCX cu câmpuri, pregătit
@@ -430,9 +551,9 @@ la T5); lista de suduri pe PV-urile istorice de curățare / izolare (azi doar N
    de caractere pe 276 de rânduri și goală pe 26), determinist, fără AI. Numitor: numărul de PV pe fișier (nr. crt.); orice paragraf nerecunoscut =
    „incert”, nu dispare (L12).
 2. **Scanurile semnate** din dosarul CTC (95 de fișiere PVLA + 17 compilații lunare): compilațiile se taie pe pagini (un PV = o pagină / un grup de
-   pagini), fiecare PV devine un PDF propriu (`registru/<carte>/<document>/…`, cerința S0b). Potrivirea scan ↔ PV: după numărul tipărit, altfel după
-   (tronson, dată, fază, km), **propusă și confirmată de CTC**. Scanurile fără strat de text se citesc cu doi cititori independenți; cifrele în
-   dezacord merg la om.
+   pagini), fiecare PV devine un PDF propriu (`registru/<carte>/<document>/…`, cerința S0b). Potrivirea scan ↔ PV se propune după (tronson, dată,
+   fază, km, număr) — **niciodată doar după număr** (numerele se repetă) — și CTC o confirmă pe **documentul distinct** (id), nu pe număr. Fiecare
+   pagină primește o stare (§2.10). Scanurile fără strat de text se citesc cu doi cititori independenți; cifrele în dezacord merg la om.
 3. **Varianta compilată „PVLA – tronson n”**: se atașează ca document istoric pe unitate (fișierul întreg), **fără PV-uri în registru** și fără
    validări (S0-5).
 4. **Ciornele restante deja întocmite de mână** (montaj T5, T7, T10, T11 etc.): cele care au primit număr pe hârtie și semnături intră ca
@@ -441,22 +562,30 @@ la T5); lista de suduri pe PV-urile istorice de curățare / izolare (azi doar N
 
 ### 6.2 Cum intră în model
 
-* Fiecare PV distinct = un document `import_istoric` în registru (cu extinderea §2.9 a pentru cele fără număr) + rândul lui `ctc_pvla` cu
-  `origine = 'import_istoric'`, provenienta completă și textele originale întregi. Câmpurile se completează **așa cum sunt scrise**: km-ul greșit,
-  data suspectă, grosimea copiată greșit rămân, cu marcaj; nimic nu se corectează automat.
+* **Întâi zona de import** (§2.10): fiecare ancoră (PV din sursă) cu textele brute, valorile citite nullable și incertitudinile. **Apoi promovarea**:
+  fiecare PV distinct confirmat = un document `import_istoric` în registru (cu extinderea §2.9 a pentru cele fără număr; cu §2.9 c dacă proiectantul
+  a semnat) + rândul lui `ctc_pvla` cu `origine = 'import_istoric'` și `import_rand_id`. Conținutul actului se scrie **așa cum e scris**: km-ul greșit,
+  data suspectă, grosimea copiată greșit rămân, cu marcaj; nimic nu se corectează automat. Ce nu se poate promova rămâne în zonă (vizibil în raport).
+* **Identitatea și reimportul**: sursa = sha256-ul fișierului, PV-ul = (sursa, ancora); reîncărcarea aceluiași fișier refolosește ancorele și
+  documentele deja promovate (nu creează altele, oricare ar fi cheia de intenție).
 * **Numerele**: seria istorică „A” (pe proiect × volumul Conductă) e creată de CTC, cu semnificația confirmată (S0b, `fn_ctc_registru_serie_istorica`);
   numărul tipărit se păstrează integral („Nr……635A…..” → tipărit „635A”, canonic „635A”). Coliziunile reale (54A, 55A, 673A, 674A pe PV diferite;
   65A pe o dublură) se arată, nu se repară (§5.10). PV-urile de probă cu „…A” intră în aceeași serie istorică la S7 → coliziunile între tipuri devin vizibile.
-* **Dublurile**: cele 14 PV identice de două ori în același fișier → **un singur document**, cu ambele rânduri sursă în proveniență; cele 7 perechi cu
-  cantități diferite → **două documente** marcate „variantă nerezolvată”, ambele „necunoscut” în validări până când CTC păstrează una și o anulează
-  pe cealaltă cu motiv. Rezultat: 702 documente (695 după alegerea variantelor).
-* **Lanțul și subtraversarea**: deduse din titlu sau din poziția în fișier (80 de PV de subtraversare nu o numesc) → marcate „dedus”, confirmate de CTC.
-  Cele 26 de subtraversări trebuie să fie în S6 **înainte** de import (cu codurile lipsă din proiect: TA4, TD14–TD17…), altfel PV-urile lor rămân
-  „subtraversare negăsită”.
-* **Km**: `interval` / `punct` când PV-ul are sector; `fara_sector` la cele 425 care scriu capetele tronsonului; marcaj „în afara tronsonului” la 10;
-  km-ul căii ferate din titlu nu se ia drept km al conductei.
-* **Sudurile**: doar `n_declarat` + textul intervalului (10 perechi au interval; 3 nu ies la numărătoare → marcaj). Lista se completează doar dacă CTC o
-  cere (§4.7); până atunci §5.4 și §5.13 dau „necunoscut” pe sudură, iar totalurile pe tronson se arată doar informativ față de S1.
+* **Dublurile identice**: aceeași cheie semantică (§2.10: textele brute normalizate, inclusiv numărul) în aceeași unitate → **un singur document**;
+  ancora a doua = `dublura_identica` → ancora promovată (14 cazuri). Excepția din istoric (aceeași dublură, o copie cu număr și una fără, cu alt
+  „se poate trece la”) NU e identică: e variantă.
+* **Variantele**: aceeași (unitate, fază, dată, km brut) cu altă cheie semantică → un `grup_varianta`, câte un document pe variantă (7 perechi),
+  toate „necunoscut” în validări până când CTC alege (interpretarea `varianta_aleasa`) și le anulează pe celelalte cu motiv (S0b). Rezultat
+  așteptat (de verificat de parser, nu impus): 702 documente, 695 vii după alegerea variantelor.
+* **Lanțul, obiectul și subtraversarea**: deduse din titlu sau din poziția în fișier (80 de PV de subtraversare nu o numesc) → în zona de import ca
+  „dedus”; după promovare, valoarea confirmată e o interpretare (§2.5). Cele 26 de subtraversări trebuie să fie în S6 **înainte** de import (cu
+  codurile lipsă din proiect: TA4, TD14–TD17…), altfel PV-urile lor rămân „subtraversare negăsită”.
+* **Km**: `interval` / `punct` când PV-ul are sector; `ca_in_document` la cele 425 care scriu capetele tronsonului (sectorul real = interpretare cu
+  sursă); marcaj „în afara tronsonului” la 10; km-ul căii ferate din titlu nu se ia drept km al conductei.
+* **Sudurile**: doar `n_declarat` + textul intervalului în rândul de import (10 perechi au interval; 3 nu ies la numărătoare → marcaj). Lista, dacă CTC o
+  completează (§4.7), e o interpretare `suduri` cu sursă; până atunci §5.4 și §5.13 dau „necunoscut” pe sudură, iar totalurile pe tronson se arată
+  doar informativ față de S1.
+* **BM-urile** găsite ulterior se leagă prin `ctc_pvla_anexe`, fără versiune nouă a PV-ului (§2.5).
 * **Semnăturile istorice**: bifele se pun din scan (CTC le consemnează, cu `extern_nume` pentru diriginte); fără scan, PV-ul rămâne `tiparit` (text
   cunoscut, semnătura nedovedită).
 
@@ -464,10 +593,13 @@ la T5); lista de suduri pe PV-urile istorice de curățare / izolare (azi doar N
 
 Ca să nu mintă în niciun sens:
 
-* **Nimic nu e „trecut” fără dovadă**: PV fără sector, fără scan semnat, cu variantă nerezolvată sau cu subtraversare dedusă neconfirmată = „necunoscut”.
-* **Nimic nu e „lipsă” până confirmă CTC**: o fază cerută fără PV găsit e „necunoscut — PV negăsit”; parserul propune lista absențelor probabile
-  (pat pe fir, lansare T1 / T2, curățare / izolare la TD5, redări pe 5 tronsoane, fazele 15–19), iar CTC o confirmă în bloc (**`ctc_pvla_lipsuri`**:
-  unitate, lanț, fază, sector / subtraversare, motiv, confirmat de) → abia atunci „neconcordanță — piesă lipsă”.
+* **Numitorul e inventarul cerințelor** (§2.11), nu numărul de PV-uri: fiecare instanță așteptată (km de fir pe fază, curbă, fază a unei subtraversări,
+  sudură pe fază) are un rezultat; inventarul incomplet = „necunoscut”.
+* **Nimic nu e „trecut” fără dovadă**: PV fără sector confirmat, fără scan semnat, cu variantă nerezolvată, cu subtraversare dedusă neconfirmată,
+  rămas în zona de import, sau echivalare fără dovadă = „necunoscut”.
+* **Nimic nu e „lipsă” până confirmă CTC**: o instanță fără PV găsit e „necunoscut — PV negăsit”; parserul propune lista absențelor probabile
+  (pat pe fir, lansare T1 / T2, curățare / izolare la TD5, redări pe 5 tronsoane, fazele 15–19), iar CTC o confirmă în bloc (**`ctc_pvla_lipsuri`**,
+  pe cheia instanței + versiunea inventarului, §2.11) → abia atunci „neconcordanță — piesă lipsă”.
 * Regulile owner-ului (§4) se aplică la calcul, nu la import: schimbarea unei decizii recalculează raportul fără reimport.
 * **Ordinea de pornire**: unitățile T1–T11 în S0a → subtraversările în S6 → regulile S4 (deciziile) → importul → confirmarea CTC a listelor de lucru →
   raportul (S4e).
@@ -476,9 +608,10 @@ Ca să nu mintă în niciun sens:
 
 ## 7. Cum respectă documentul lecțiile din review-uri (`docs/paw/LECTII_REVIEW.md`)
 
-Document fără cod: regulile se aplică la felii, aici e doar contractul. L01 / L06: ordinea lock-urilor în §2 (cheie → carte → configurație → reguli →
-unitate → pachet → PV-uri `ORDER BY id` → registrul în ordinea lui); tipărirea pachetului ține lock-ul seriei. L02: tipărirea pachetului și versiunea
-nouă = un singur RPC fiecare. L03: tipărirea cere amprenta verificată curentă (§2.7). L04 / L05: cheie UUID pe orice scriere, CT409, eroarea de rețea =
+Document fără cod: regulile se aplică la felii, aici e doar contractul. L01 / L06: ordinea efectivă a lock-urilor pe toate căile, cu apelurile S0b
+incluse (§2.6); apartenența la pachet sub lock-ul pachetului; tipărirea pachetului ține lock-ul seriei până la COMMIT. L02: tipărirea pachetului și
+corectura (§2.4.1) = un singur RPC fiecare. L03: tipărirea recalculează sub lock amprenta canonică (cu sursele: text, reguli, șablon, semnatari, S6)
+și refuză diferența (§2.7); retry-ul pachetului întoarce manifestul comis. L04 / L05: cheie UUID pe orice scriere, CT409, eroarea de rețea =
 necunoscut. L07 / L08: scrieri doar prin RPC DEFINER, proveniența din `auth.uid()`. L09: dreptul pe proiectul fiecărei ținte (unitate, subtraversare,
 document, sudură, scan). L11 / L12: parserul de import cu numitor (nr. crt.), dovadă pe rând, „incert” vizibil. L14 / L15: extinderile S0b cu revenire
 verbatim și amprente. L16: o versiune vie pe document (S0b); unicitatea sudurii pe fază e validare (istoricul are dubluri). L17: date în
