@@ -69,6 +69,8 @@ export function normalizeazaText(s) {
 }
 
 const spatii = s => String(s ?? '').replace(/\s+/g, ' ').trim()
+// o rubrică are conținut doar dacă are măcar o literă sau o cifră (punctele / liniuțele formularului = necompletat)
+const areContinut = s => /[\p{L}\p{N}]/u.test(String(s ?? ''))
 const fragment = (s, n = 80) => { const t = spatii(s); return t.length > n ? t.slice(0, n - 1) + '…' : t }
 
 const unescapeXml = s => String(s ?? '')
@@ -520,24 +522,26 @@ export function citesteBloc(bloc, ctx) {
     const nv = normalizeazaText(v)   // aceeași lungime ca `v`: indicii grupurilor (flag d) taie textul brut
     const felie = (m, g) => spatii(v.slice(m.indices[g][0], m.indices[g][1]))
     const mp = /\bPROIECTULUI\s+NR\.?\s*([^\s]+)/d.exec(nv)
-    if (mp) proiect_nr = felie(mp, 1)
+    if (mp && areContinut(felie(mp, 1))) proiect_nr = felie(mp, 1)
     const ms = /\bPLANSE(?:LOR)?\s+NR\.?\s*:?/.exec(nv)
     const md = /SAU\s+A\s+DISPOZITIEI\b/.exec(nv)   // fără \b la stânga: în formular apare și „km 2sau a dispozitiei”
     if (ms) planse = spatii(v.slice(ms.index + ms[0].length, md && md.index > ms.index ? md.index : undefined)) || null
+    if (planse !== null && !areContinut(planse)) planse = null   // doar punctele formularului = necompletat
     const mds = /\bDISPOZITIEI\s+DE\s+SANTIER\s+NR\.?\s*([\s\S]*?)(?:\s*DIN\s+DATA\s*([\s\S]*))?$/d.exec(nv)
     if (mds) {
       const nrD = felie(mds, 1), dataD = mds.indices[2] ? felie(mds, 2) : ''
       if (/\d/.test(nrD) || /\d/.test(dataD)) dispozitie = { nr_brut: nrD, data_brut: dataD }   // punctele formularului = necompletat
     }
-    if (!planse) motive.push(motiv('planse_negasite'))
+    if (!planse) motive.push(motiv(ms ? 'planse_necompletate' : 'planse_negasite'))
+    if (!proiect_nr) motive.push(motiv(mp ? 'proiect_necompletat' : 'proiect_negasit'))
   }
 
   const concluzii = campuri.concluzii !== undefined ? campuri.concluzii.replace(/^[\s:]+/, '').trim() : null
   if (concluzii === null) motive.push(motiv('concluzii_negasite'))
-  else if (!/[A-Za-z0-9ăâîșşțţĂÂÎȘŞȚŢ]/.test(concluzii)) motive.push(motiv('concluzii_necompletate'))
+  else if (!areContinut(concluzii)) motive.push(motiv('concluzii_necompletate'))
   const sePoate = campuri.se_poate !== undefined ? spatii(campuri.se_poate).replace(/^:\s*/, '') : null
   const observatii = []
-  if (sePoate === null || sePoate === '') observatii.push('fără „Se poate trece la”')
+  if (sePoate === null || !areContinut(sePoate)) observatii.push('fără „Se poate trece la”')
   if (faza?.cod?.startsWith('SUBTR_') && !subtraversare) observatii.push('subtraversarea nu e numită în text')
   if (localizare?.segmente?.some(s => s.inversat)) observatii.push('km scriși descrescător')
 

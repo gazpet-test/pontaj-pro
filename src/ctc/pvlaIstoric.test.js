@@ -453,6 +453,15 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(textCheieSemantica(x)).not.toBe(textCheieSemantica(y))
     expect(x.texte_brute.data).toBe('01.10.2025')
   })
+  it('r8: „Verificările” doar cu punctele formularului = planșe și proiect necompletate (de verificat)', async () => {
+    const a = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' })
+      .replace('proiectului nr. 9999/2020', 'proiectului nr. ....').replace('Ds. nr. X-01 Plan sintetic', '....')
+    const d = await citesteDocx(await docx(a))
+    const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
+    expect(x.planse_brut).toBeNull()
+    expect(x.proiect_nr).toBeNull()
+    expect(x.motive.map(m => m.cod)).toEqual(['planse_necompletate', 'proiect_necompletat'])
+  })
   it('„Concluzii :” fără text = de verificat', async () => {
     const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100', concluzii: '…….' })))
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
