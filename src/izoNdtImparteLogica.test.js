@@ -8,6 +8,7 @@ import {
   PREFIX_RESTANTA_IMPARTIRE, restantaImpartire, scrieRestantaImpartire, stergeRestantaImpartire, restanteImpartire,
   PREFIX_CERERE_IMPARTIRE, cerereTrimisa, scrieCerereTrimisa, stergeCerereTrimisa, cereriTrimise, decizieCerereTrimisa,
   dupaVerificare, stariImpartiri, decizieReconciliere, stergereLaImpartireNoua, COLOANE_IMPARTIRI, PRAG_IN_DRUM_MS, PRAG_IN_LUCRU_MS,
+  stergeIntrareNecunoscuta,
 } from './izoNdtImparteLogica.js'
 import { canonNumar, metodaDinCamp } from './lib/ndtAntet.js'
 import { citireLocalaDinServer } from './izoNdtImportDosar.js'
@@ -199,6 +200,28 @@ describe('cererea trimisă păstrată în browser ÎNAINTEA trimiterii (review P
     expect(cereriTrimise(s, { proiectId: 1, tronsonId: 50, sha: 'b'.repeat(64) }).intrari).toEqual([])
     expect(cereriTrimise(s, { proiectId: 1, tronsonId: 51, sha: SHA }).intrari).toEqual([])
     expect(cereriTrimise({ get length() { throw new Error('SecurityError') } }, { proiectId: 1, tronsonId: 50, sha: SHA })).toMatchObject({ intrari: [], eroare: 'SecurityError' })
+  })
+  it('r7 P1-2: intrările nerecunoscute (formă veche v:1, JSON rupt, cheie ≠ nume) se întorc pe NUME în `necunoscute`, oricare ar fi PDF-ul; doar prefixele împărțirii', () => {
+    const v1 = { ...X(), v: 1 }
+    const s = stocare({ [PREFIX_CERERE_IMPARTIRE + K]: JSON.stringify(v1), [PREFIX_CERERE_IMPARTIRE + K2]: '{stricat',
+      [PREFIX_CERERE_IMPARTIRE + 'alta']: JSON.stringify(X()), [PREFIX_RESTANTA_IMPARTIRE + 'z']: '{}', 'izoNdtCitire:x': '{}', 'izoNdtImpartire.proba': '1' })
+    // aceeași listă pentru orice sursă: forma lor nu spune a cui sunt
+    for (const sha of [SHA, 'b'.repeat(64)]) {
+      const r = cereriTrimise(s, { proiectId: 1, tronsonId: 50, sha })
+      expect(r.intrari).toEqual([])
+      expect(r.necunoscute.sort()).toEqual([PREFIX_CERERE_IMPARTIRE + K, PREFIX_CERERE_IMPARTIRE + K2, PREFIX_CERERE_IMPARTIRE + 'alta'].sort())
+      expect(r.invalide).toBe(3)
+    }
+    expect(restanteImpartire(s, { proiectId: 1, tronsonId: 50, sha: SHA }).necunoscute).toEqual([PREFIX_RESTANTA_IMPARTIRE + 'z'])
+    expect(cereriTrimise(stocare({ [PREFIX_CERERE_IMPARTIRE + K]: JSON.stringify(X()) }), { proiectId: 1, tronsonId: 50, sha: SHA }).necunoscute).toEqual([])
+    // ștergerea explicită: doar cheile cu prefixele împărțirii
+    expect(stergeIntrareNecunoscuta(s, 'izoNdtCitire:x')).toBe(false)
+    expect(s._m.has('izoNdtCitire:x')).toBe(true)
+    expect(stergeIntrareNecunoscuta(s, 'izoNdtImpartire.proba')).toBe(false)
+    expect(stergeIntrareNecunoscuta(s, PREFIX_CERERE_IMPARTIRE + K)).toBe(true)
+    expect(stergeIntrareNecunoscuta(s, PREFIX_RESTANTA_IMPARTIRE + 'z')).toBe(true)
+    expect(stergeIntrareNecunoscuta(null, PREFIX_CERERE_IMPARTIRE + K2)).toBe(false)
+    expect([...s._m.keys()].sort()).toEqual([PREFIX_CERERE_IMPARTIRE + K2, PREFIX_CERERE_IMPARTIRE + 'alta', 'izoNdtCitire:x', 'izoNdtImpartire.proba'].sort())
   })
   it('decizia după răspuns (r6): `ok` NU scoate intrarea; răspunsul „nimic consumat” cere verificarea rândului; fără AI pe cheie = iese', () => {
     const cer = { sha: SHA, cheie: K, atinsa: false, ai: true }

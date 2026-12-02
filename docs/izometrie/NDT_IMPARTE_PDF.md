@@ -86,7 +86,11 @@ răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazi
   cerere care poate costa**. La alegerea aceluiași PDF (și la «Verifică din nou») starea cheilor păstrate se citește din `sud_impartiri`
   (SELECT prin RLS `fn_sud_drept_buletine`, coloanele `COLOANE_IMPARTIRI`, fără `rezultat`), fără funcția edge, fără cost:
   * `gata` → rezultatul se preia pe **aceeași cheie** (funcția edge răspunde `gata` din tabel, fără apel AI și fără plafon) — singurul
-    apel făcut singur, și doar după ce rândul a fost citit `gata`;
+    apel făcut singur, și doar după ce rândul a fost citit `gata`. **Runda 7 (review r6 P1-1)**: apelul automat poartă ca parametru cheia
+    (și fișierul) citite `gata` în acea verificare, nu cheia curentă a panoului; gărzile pot înlocui cheia panoului (alt tab a scos-o din
+    registru după înregistrare), deci după fiecare gardă, după o recitire GRATUITĂ a rândului chiar înaintea trimiterii (tot `gata`, aceeași
+    cheie, aceeași sursă) și încă o dată imediat înaintea apelului se compară cu cheia verificată — orice diferență = abandon, nimic trimis,
+    nimic urcat, mesaj și «Verifică din nou»;
   * `rezervat` mai nou de 10 minute → „încă în lucru, așteaptă”: nicio cerere (butoanele dezactivate, garda din cod refuză și „Încarcă”),
     doar «Verifică din nou»; `rezervat` mai vechi (cost necunoscut) → mesaj, nimic automat;
   * **rând absent** → nimic automat: omul apasă explicit «Trimite din nou aceeași cerere» (aceeași cheie: dacă prima n-a ajuns, se plătește
@@ -94,6 +98,12 @@ răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazi
   * `esuat` → mesajul cu codul; o împărțire nouă e permisă (explicit);
   * citirea picată (rețea, RLS, rând al altei cereri / altă formă) = necunoscut = blocaj pentru o cheie nouă (L05 / L18), nu „absent”.
   Intrările fără AI și fără rând ies la alegere (pe ele nu se putea plăti nimic);
+* **registru local necunoscut (runda 7, review r6 P1-2; L12 / L18)**: o intrare cu prefixul registrelor împărțirii (`izoNdtImpCerere:`,
+  `izoNdtImpartire:`) care nu trece validarea formei curente (formă veche `v: 1`, JSON stricat, cheie ≠ nume) nu se mai sare tăcut: forma
+  ei nu spune a cărui PDF e, nici dacă pe ea s-a plătit, deci blochează orice cheie NOUĂ (butoane + garda din cod + „Pornește o împărțire
+  nouă”, nimic șters) cu mesajul „Registru local necunoscut”, până când omul apasă „Renunță la ele” (confirmare: „se plătește din nou”;
+  intrările ies din browser, cele care nu se pot șterge rămân acceptate în panou). Reluarea pe o cheie existentă nu e blocată (aceeași
+  cheie nu plătește de două ori). Intrările `v: 1` veneau doar din runda 5, nelivrată (PR draft), deci nu există la utilizatori;
 * **când iese intrarea (runda 6, review r5 P1-2)**: DOAR (a) după ce buletinele rezultate s-au înregistrat (`fn_sud_buletin_incarca`
   reușit pe formular, sau pe TOATE fișele la mai multe buletine; și la recitirea după amprentă care găsește buletinul) sau omul renunță
   explicit; (b) când serverul arată cert că pe cheie nu s-a consumat nimic: un răspuns „nimic consumat” (`cheiaDupaRaspuns` = null) e

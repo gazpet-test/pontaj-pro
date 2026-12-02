@@ -16,14 +16,15 @@ vi.mock('./lib/supabase.js', () => {
     supabase: {
       from: tabel => {
         const f = { eq: [], neq: [], in: null, gt: null, lim: Infinity, head: false, single: false }
-        const rezultat = () => {
-          st.cereri.push(tabel)
+        const calc = () => {
           if (st.erori[tabel]) return { data: null, error: st.erori[tabel] }
           const rows = (st.tabele[tabel] || []).filter(r => potriveste(r, f)).sort((a, b) => a.id - b.id).slice(0, Math.min(f.lim, 1000)).map(r => ({ ...r }))
           if (f.head) return { count: rows.length, data: null, error: null }
           if (f.single) return { data: rows[0] || null, error: null }
           return { data: rows, error: null }
         }
+        // `laCitire` (r7): ce se întâmplă în altă parte (alt tab, serverul) DUPĂ ce această citire și-a luat răspunsul
+        const rezultat = () => { st.cereri.push(tabel); const r = calc(); if (st.laCitire) st.laCitire(tabel); return r }
         const q = {
           select: (_c, o) => { if (o?.head) f.head = true; return q },
           order: () => q,
@@ -88,7 +89,7 @@ afterEach(() => { while (curata.length) curata.pop()() })
 // scriere = fn_sud_drept 'scriere' (owner / MP); buletine = fn_sud_drept_buletine (20270121a: + responsabilul CTC; implicit = scriere);
 // buletineLipsa = migrarea neaplicată (RPC-ul lipsește: PGRST202) → ecranul cade pe nivelul scriere
 async function monteaza({ scriere = true, buletine = scriere, buletineLipsa = false, rpc = {}, edge = null, tronsoane = [TRONSON], tabele = null, onGarda, erori = {}, stocare = {}, stocareRupta = false } = {}) {
-  st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.edgeApeluri = []; st.edge = edge; st.erori = erori
+  st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.edgeApeluri = []; st.edge = edge; st.erori = erori; st.laCitire = null
   st.rpcRaspuns = {
     fn_sud_drept: { data: scriere, error: null },
     fn_sud_drept_buletine: buletineLipsa ? { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.fn_sud_drept_buletine' }, status: 404 } : { data: buletine, error: null },
@@ -1636,6 +1637,164 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     await e.click(e.buton('Citește din nou antetul'))
     expect(st.edgeApeluri.map(a => a[1].cerere)).toEqual([CHEIE_ALTA, CHEIE_ALTA])
     expect(srv.plati).toEqual([CHEIE_ALTA])
+  })
+
+  // r7 P1-1: două cereri trimise pe același PDF — A (rândul `gata`, plătită) și B (fără rând pe server, cu AI)
+  const CHEIE_B = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
+  const CALE_B = '1/50/1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d.pdf'
+  const DOUA_TRIMISE = () => ({ [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA({ creat_la: inUrma(3), trimis_la: inUrma(3) }),
+    [`izoNdtImpCerere:${CHEIE_B}`]: TRIMISA({ cheie: CHEIE_B, path: CALE_B, creat_la: inUrma(2), trimis_la: inUrma(2) }) })
+
+  it('r7 P1-1 (succesiunea din review): A gata + B absentă; alt tab scoate A după verificare → preluarea automată NU trimite B (pe a30e16d4: B plătită, zero confirmări)', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: DOUA_TRIMISE(), tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv.rand(CHEIE_ALTA)                                         // A: gata (plătită); B: niciun rând
+    // alt tab înregistrează buletinul lui A și îi scoate intrarea imediat după ce acest panou a citit starea (evenimentul încă n-a sosit)
+    let n = 0
+    st.laCitire = tabel => { if (tabel === 'sud_impartiri' && ++n === 1) e.j.window.localStorage.removeItem(`izoNdtImpCerere:${CHEIE_ALTA}`) }
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(st.edgeApeluri).toHaveLength(0)                       // pe a30e16d4: [[CHEIE_B, CALE_B, ai:true]] → o plată
+    expect(srv.plati).toEqual([])
+    expect(st.urcari).toHaveLength(0)
+    expect(e.j.window.confirm).not.toHaveBeenCalled()
+    expect(e.text()).toContain('cererea anterioară s-a schimbat după verificare')
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${CHEIE_B}`])
+    // «Verifică din nou» (gratuit) arată starea reală a lui B: absentă → nimic automat, doar apăsarea explicită a omului
+    await e.click(e.buton('Verifică din nou'))
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(e.text()).toContain('nu apare pe server')
+  })
+
+  it('r7 P1-1: rândul cheii verificate se RECITEȘTE chiar înaintea preluării — citirea picată / rândul dispărut / legat de alt fișier = nimic trimis', async () => {
+    const cazuri = [
+      ['citire picată', () => { st.erori.sud_impartiri = { message: 'Failed to fetch' } }],
+      ['rând dispărut', () => { st.tabele.sud_impartiri.length = 0 }],
+      ['alt fișier', () => { st.tabele.sud_impartiri[0].fisier_path = CALE_B }],
+      ['nu mai e gata', () => { Object.assign(st.tabele.sud_impartiri[0], { stare: 'esuat', eroare_cod: 'x' }) }],
+    ]
+    for (const [nume, schimba] of cazuri) {
+      const srv = SERVER_BD()
+      const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA() }, tabele: t => ({ ...t, sud_impartiri: [] }) })
+      srv.rand(CHEIE_ALTA)
+      let n = 0
+      st.laCitire = tabel => { if (tabel === 'sud_impartiri' && ++n === 1) schimba() }
+      await e.click(e.buton('Încarcă buletin'))
+      await e.alegeFisier()
+      expect(citiriImp(), nume).toBe(2)                           // reconcilierea + recitirea dinaintea trimiterii
+      expect(st.edgeApeluri, nume).toHaveLength(0)
+      expect(srv.plati, nume).toEqual([])
+      expect(e.text(), nume).toContain('cererea anterioară s-a schimbat după verificare')
+      expect(trimise(e), nume).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])
+    }
+  })
+
+  it('r7 P1-1: alt tab scoate A CHIAR în timpul recitirii dinaintea trimiterii (rândul lui A tot gata) → cheia panoului devine B → nimic trimis', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: DOUA_TRIMISE(), tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv.rand(CHEIE_ALTA)
+    let n = 0
+    st.laCitire = tabel => {
+      if (tabel !== 'sud_impartiri' || ++n !== 2) return
+      const k = `izoNdtImpCerere:${CHEIE_ALTA}`
+      e.j.window.localStorage.removeItem(k)
+      e.j.window.dispatchEvent(new e.j.window.StorageEvent('storage', { key: k }))   // evenimentul celuilalt tab ajunge cât recitirea e în drum
+    }
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(citiriImp()).toBe(2)
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(srv.plati).toEqual([])
+    expect(e.text()).toContain('cererea anterioară s-a schimbat după verificare')
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${CHEIE_B}`])
+  })
+
+  it('r7 P1-1: fără interferențe, preluarea automată pleacă pe cheia verificată, după recitirea rândului (tot gata), o singură dată, fără plată', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: DOUA_TRIMISE(), tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv.rand(CHEIE_ALTA)
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path, a[1].ai])).toEqual([[CHEIE_ALTA, CALE_ALTA, true]])
+    expect(srv.citiriLaApel).toEqual([2])                         // reconcilierea + recitirea chiar înaintea apelului
+    expect(srv.plati).toEqual([])
+    expect(e.text()).toContain('Antet: PA-UT 331')
+  })
+
+  it('r7 P1-2 (L12 / L18): o intrare a registrului cu formă veche (v:1) pe același PDF = blocaj pentru o cheie nouă, „Renunță la ele” explicit (pe a30e16d4: ignorată, cheie nouă plătită)', async () => {
+    const srv = SERVER_BD()
+    const veche = { ...TRIMISA(), v: 1 }
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: veche }, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv.rand(CHEIE_ALTA)                                         // pe server cheia veche e chiar `gata` (plătită)
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(e.text()).toContain('Registru local necunoscut')
+    const citeste = e.buton('Citește antetul')
+    expect(citeste.disabled).toBe(true)
+    await apasaOricum(e, citeste)                                // garda e în cod, nu doar în buton
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(srv.plati).toEqual([])
+    expect(st.urcari).toHaveLength(0)
+    expect(inc()).toHaveLength(0)
+    // refuzul confirmării = nimic șters, tot blocat
+    const renunta = () => e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Renunță la ele'))
+    e.j.window.confirm.mockReturnValue(false)
+    await renunta()
+    expect(e.j.window.localStorage.getItem(`izoNdtImpCerere:${CHEIE_ALTA}`)).not.toBeNull()
+    expect(e.buton('Citește antetul').disabled).toBe(true)
+    // renunțarea explicită → intrarea iese, abia apoi pleacă o cheie nouă (o plată, cu știrea omului)
+    e.j.window.confirm.mockReturnValue(true)
+    await renunta()
+    expect(e.j.window.confirm.mock.calls.at(-1)[0]).toContain('se plătește din nou')
+    expect(e.j.window.localStorage.getItem(`izoNdtImpCerere:${CHEIE_ALTA}`)).toBeNull()
+    expect(e.text()).not.toContain('Registru local necunoscut')
+    await e.click(e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(st.edgeApeluri[0][1].cerere).not.toBe(CHEIE_ALTA)
+    expect(st.edgeApeluri[0][1].cerere).toMatch(UUID)
+  })
+
+  it('r7 P1-2: orice intrare stricată cu prefixele împărțirii (JSON rupt, cheie ≠ nume, restanță de altă formă) blochează o cheie nouă; reluarea pe cheia existentă rămâne', async () => {
+    const stricate = [
+      ['JSON rupt', { 'izoNdtImpCerere:abc': '{nu e json' }],
+      ['cheie ≠ nume', { [`izoNdtImpCerere:${CHEIE_B}`]: TRIMISA() }],
+      ['restanță stricată', { 'izoNdtImpartire:xyz': { v: 9 } }],
+      ['alt PDF, formă veche', { [`izoNdtImpCerere:${CHEIE_B}`]: { ...TRIMISA({ cheie: CHEIE_B, path: CALE_B, sha: 'e'.repeat(64) }), v: 1 } }],
+    ]
+    for (const [nume, stocare] of stricate) {
+      const srv = SERVER_BD()
+      const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare })
+      await e.click(e.buton('Încarcă buletin'))
+      await e.alegeFisier()
+      expect(e.text(), nume).toContain('Registru local necunoscut')
+      await apasaOricum(e, e.buton('Citește antetul'))
+      expect(st.edgeApeluri, nume).toHaveLength(0)
+      expect(st.urcari, nume).toHaveLength(0)
+      expect(Object.keys(e.j.window.localStorage).length, nume).toBe(1)   // nimic șters fără omul
+    }
+    // o cheie existentă (rând absent) + o intrare stricată: «Trimite din nou aceeași cerere» rămâne (aceeași cheie nu plătește de două ori)
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA(), 'izoNdtImpCerere:abc': '{nu e json' } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(e.text()).toContain('Registru local necunoscut')
+    await e.click(e.buton('Trimite din nou aceeași cerere'))
+    expect(st.edgeApeluri.map(a => a[1].cerere)).toEqual([CHEIE_ALTA])
+    expect(srv.plati).toEqual([CHEIE_ALTA])
+    // „Pornește o împărțire nouă” (cheie nouă) după o cerere eșuată: blocată, nimic șters, nimic trimis
+    const srv2 = SERVER_BD()
+    const d = await monteaza({ edge: srv2.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA(), 'izoNdtImpCerere:abc': '{nu e json' }, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv2.rand(CHEIE_ALTA, { stare: 'esuat', eroare_cod: 'plafon_depasit' })
+    await d.click(d.buton('Încarcă buletin'))
+    await d.alegeFisier()
+    expect(d.text()).toContain('s-a încheiat cu eroare')
+    await d.click(linkNou(d))
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(st.urcari).toHaveLength(0)
+    expect(Object.keys(d.j.window.localStorage).sort()).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`, 'izoNdtImpCerere:abc'])
+    expect(d.text()).toContain('Registru local necunoscut')
   })
 
   it('r6: reconcilierea e gratuită — la alegerea fișierului niciun apel plătit, oricare ar fi starea; doar `gata` cheamă funcția (fără plată)', async () => {

@@ -184,26 +184,38 @@ export function stergeRestantaImpartire(stocare, cheie) {
 }
 
 /**
- * Salvările restante păstrate pentru PDF-ul ales (proiect + tronson + amprentă), cele mai noi întâi. Intrările cu altă formă se numără, nu
- * dispar tăcut (L12); eroarea de citire a stocării = { eroare } (L18: nu „nimic restant”).
- * @returns {{intrari: object[], invalide: number, eroare: string|null}}
+ * Salvările restante păstrate pentru PDF-ul ales (proiect + tronson + amprentă), cele mai noi întâi. Intrările cu altă formă nu dispar tăcut
+ * (L12): `necunoscute` = cheile lor din stocare (r7 P1-2: blochează o cheie NOUĂ până la renunțarea explicită a omului); eroarea de citire a
+ * stocării = { eroare } (L18: nu „nimic restant”).
+ * @returns {{intrari: object[], invalide: number, necunoscute: string[], eroare: string|null}}
  */
 export function restanteImpartire(stocare, { proiectId, tronsonId, sha }) {
-  if (!stocare) return { intrari: [], invalide: 0, eroare: null }
-  const intrari = []
-  let invalide = 0
+  return citesteRegistru(stocare, PREFIX_RESTANTA_IMPARTIRE, restantaValida, { proiectId, tronsonId, sha })
+}
+
+// citirea comună a unui registru din browser (o intrare pe cheie, prefixul lui): o intrare care nu trece validarea formei curente (formă
+// veche, JSON stricat, cheie ≠ nume) = „necunoscută” — nu se știe a cărui PDF e, nici dacă pe ea s-a plătit (r7 P1-2, L12 / L18)
+function citesteRegistru(stocare, prefix, valida, { proiectId, tronsonId, sha }) {
+  if (!stocare) return { intrari: [], invalide: 0, necunoscute: [], eroare: null }
+  const intrari = [], necunoscute = []
   try {
     for (let i = 0; i < stocare.length; i++) {
       const k = stocare.key(i)
-      if (typeof k !== 'string' || !k.startsWith(PREFIX_RESTANTA_IMPARTIRE)) continue
+      if (typeof k !== 'string' || !k.startsWith(prefix)) continue
       let x = null
       try { x = JSON.parse(stocare.getItem(k)) } catch { x = null }
-      if (!restantaValida(x) || PREFIX_RESTANTA_IMPARTIRE + x.cheie !== k) { invalide++; continue }
+      if (!valida(x) || prefix + x.cheie !== k) { necunoscute.push(k); continue }
       if (x.proiect_id === proiectId && x.tronson_id === tronsonId && x.sha === sha) intrari.push(x)
     }
-  } catch (e) { return { intrari: [], invalide, eroare: e?.message || String(e) } }
+  } catch (e) { return { intrari: [], invalide: necunoscute.length, necunoscute, eroare: e?.message || String(e) } }
   intrari.sort((a, b) => (a.creat_la < b.creat_la ? 1 : a.creat_la > b.creat_la ? -1 : 0))
-  return { intrari, invalide, eroare: null }
+  return { intrari, invalide: necunoscute.length, necunoscute, eroare: null }
+}
+
+/** Scoate o intrare necunoscută a registrelor împărțirii (doar cu prefixele lor); true dacă după ștergere nu mai există. */
+export function stergeIntrareNecunoscuta(stocare, k) {
+  if (!stocare || typeof k !== 'string' || !(k.startsWith(PREFIX_RESTANTA_IMPARTIRE) || k.startsWith(PREFIX_CERERE_IMPARTIRE))) return false
+  try { stocare.removeItem(k); return stocare.getItem(k) === null } catch { return false }
 }
 
 // ── cererea TRIMISĂ, păstrată în browser ÎNAINTEA trimiterii (review PR #1255 r4 P1, reconcilierea fără cost r6) ──────────────
@@ -271,26 +283,12 @@ export function stergeCerereTrimisa(stocare, cheie) {
 }
 
 /**
- * Cererile trimise ale PDF-ului ales (proiect + tronson + amprentă), cele mai noi întâi; intrările stricate se numără (L12), eroarea de citire
- * a stocării = { eroare } (L18: nu „nimic trimis”).
- * @returns {{intrari: object[], invalide: number, eroare: string|null}}
+ * Cererile trimise ale PDF-ului ales (proiect + tronson + amprentă), cele mai noi întâi; intrările stricate / cu altă formă (ex. `v:1`) =
+ * `necunoscute` (L12, r7 P1-2: blochează o cheie nouă, nu se sar), eroarea de citire a stocării = { eroare } (L18: nu „nimic trimis”).
+ * @returns {{intrari: object[], invalide: number, necunoscute: string[], eroare: string|null}}
  */
 export function cereriTrimise(stocare, { proiectId, tronsonId, sha }) {
-  if (!stocare) return { intrari: [], invalide: 0, eroare: null }
-  const intrari = []
-  let invalide = 0
-  try {
-    for (let i = 0; i < stocare.length; i++) {
-      const k = stocare.key(i)
-      if (typeof k !== 'string' || !k.startsWith(PREFIX_CERERE_IMPARTIRE)) continue
-      let x = null
-      try { x = JSON.parse(stocare.getItem(k)) } catch { x = null }
-      if (!cerereTrimisaValida(x) || PREFIX_CERERE_IMPARTIRE + x.cheie !== k) { invalide++; continue }
-      if (x.proiect_id === proiectId && x.tronson_id === tronsonId && x.sha === sha) intrari.push(x)
-    }
-  } catch (e) { return { intrari: [], invalide, eroare: e?.message || String(e) } }
-  intrari.sort((a, b) => (a.creat_la < b.creat_la ? 1 : a.creat_la > b.creat_la ? -1 : 0))
-  return { intrari, invalide, eroare: null }
+  return citesteRegistru(stocare, PREFIX_CERERE_IMPARTIRE, cerereTrimisaValida, { proiectId, tronsonId, sha })
 }
 
 /**
