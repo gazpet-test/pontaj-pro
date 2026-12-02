@@ -172,6 +172,31 @@ absente din sursa nouă. `poz_km_m` = km-ul țevii legate (NULL fără țeavă),
   o stabilește serverul, singura definiție) și le trimite în payload; planul serverului e autoritatea (blocant sau remediere). Coloana „R” a tabelului arată
   `R` / `R2` / … din `remediere`; forma planului cere câmpul `remediere` prezent (întreg 0..9) pe fiecare rând.
 
+## 5b. Mai multe fișiere pe același tronson (02.12.2026, fără migrare)
+Pachetul final al unui tronson poate fi împărțit în două sau mai multe xlsx („… FINAL 1” + „… FINAL 2”, fiecare cu foaia lui). Ecranul acceptă 1..9 fișiere
+pentru același tronson, în **ordinea aleasă** (afișată ca F1, F2 …, cu ↑ / ↓ / ✕ și „+ încă un fișier”). Fiecare fișier se citește cu regulile de mai sus,
+apoi citirile se compun (`compuneCitiri`, `src/lib/izoImportSuduriDosar.js`) într-o singură citire → o singură previzualizare, un singur plan, o singură aplicare.
+**Un singur fișier = citirea lui neschimbată** (payload identic cu cel de dinainte).
+* **Reguli la compunere** (probleme = blocante locale, nimic nu ajunge la server): același format în toate fișierele; fiecare fișier spune tronsonul și e
+  același în toate (`fișierele sunt ale unor tronsoane diferite: F1 T3, F2 T4`); același conținut ales de două ori = refuz; un fișier fără niciun rând de
+  sudură = refuz; cel mult 9 fișiere.
+* **Aceeași sudură (aceeași cheie normalizată) în două fișiere** = blocant `sudura_in_doua_fisiere` cu ambele poziții (`T3S12 (F1:322 și F2:97)`) — nu se
+  alege tacit una. În același fișier rămâne `indicativ_dublat` (cu pozițiile `Fk:rând`). Și remedierile numerotate: identitatea de bază a unui `R2…` vine
+  din normalizatorul aliniat cu serverul (`T3S5R2` → `T3S5`), deci `T3S5` în F1 + `T3S5R2` în F2 (sau R2 în ambele) = tot `sudura_in_doua_fisiere`; o
+  pereche sudură + R2 în ACELAȘI fișier o decide serverul, ca la un singur fișier. Tabelul pe fișier arată separat sudurile și remedierile R2….
+* **Racordurile și rândurile sărite** se raportează pe fișierul lor (avertismentele au `Fk:rând`, tabelul fișierelor are numărătorile pe fișier). Plafonul
+  de racorduri (cel mult 2) rămâne pe tot importul, ca la server.
+* **`rand` în payload** = `k·100000 + rândul din fișierul k` (F2:97 → 200097; încape în 1..1000000 pentru k ≤ 9 și rânduri ≤ 99 999). Rămâne decodabil
+  și din `izo_dosar_suduri.rand`, cu lista fișierelor din `fisier`.
+* **Proveniența în coloanele de azi**: `fisier` = numele fișierelor în ordinea aleasă, separate de ` | ` (≤ 300 caractere, altfel refuz, nu tăiere);
+  `foaie` = foile, sortate, separate de ` | ` (≤ 200); `fisier_sha256` = **amprenta compusă** = SHA-256 al manifestului canonic
+  `izo_dosar_compus_v1` + câte o linie `<sha256 fișier>\t<foaie>` pe fișier, liniile sortate. Același set de fișiere în altă ordine = aceeași sursă
+  (refuz `sursa_deja_importata` la reimport); un set diferit (ex. doar F1, apoi F1 + F2) = altă sursă.
+* **Ce NU încape fără migrare**: amprenta fiecărui fișier în parte (BD are un singur `fisier_sha256`), deci legătura „același fișier” cu încărcarea comună
+  a schemei (§1, PR #1224) se pierde pentru importurile compuse. Propunere separată (neinclusă, versiune de cerut): o coloană `surse jsonb` pe
+  `izo_dosar_importuri` (`[{ fisier, foaie, fisier_sha256, randuri }]`, CHECK pe formă), scrisă de `fn_izo_dosar_aplica` din payload, cu serverul
+  recalculând amprenta compusă din ea.
+
 ## 6. Ce rămâne pentru alte felii
 * Data sudurii (nu e în nicio sursă): rămâne NULL = marcaj; S3 / S4 o cer sau o completează din PVLA.
 * Poanson → sudor / echipă: S9a. Capetele (amonte / aval) și banda de montaj: S11. Stocul de țevi al Lotului 1: importul de stoc (`izoImportStoc.js`).
