@@ -10,8 +10,8 @@
 #   * ROLURI la nivel de CLUSTER: anon, authenticated (NOLOGIN NOINHERIT), service_role (NOLOGIN NOINHERIT BYPASSRLS) — create DOAR dacă lipsesc și ȘTERSE la
 #     final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
-# CE APLICĂ: scheletele S0a + S0b + S9a (supabase/tests/2027012{2,3,6}a_…_schelet.sql) + schimbările migrărilor S0a / S0b / S9a (de după „END $stare$;” până la
-#   „-- ─── 13. / 10. / 10. Postcondiții”), extrase EXACT, FĂRĂ gărzile runnerului. Revenirea S9a: de la primul „LOCK TABLE” până la final, cu marcajul
+# CE APLICĂ: scheletele S0a + S0b + S9a (supabase/tests/2027012{2,3,6}a_…_schelet.sql) + schimbările migrărilor S0a / S0b (de după „END $stare$;”) și S9a
+#   (de după „END $pre$;”: S9a nu schimbă obiecte existente, deci nu are bloc de lock / stare) până la „-- ─── 13. / 10. / 10. Postcondiții”), extrase EXACT, FĂRĂ gărzile runnerului. Revenirea S9a: de la primul „LOCK TABLE” până la final, cu marcajul
 #   runnerului pus de probă (fără $pre$, care cere plafonul de sesiune 2000). Aplicarea completă prin runner e pasul SEPARAT al coordonatorului.
 #
 # CUM SE RULEAZĂ (coordonatorul; cere bash ≥ 4 (coproc), psql ≥ 13, python3, conectare ca superuser `postgres`):
@@ -27,7 +27,7 @@
 #                        AȘTEAPTĂ. A COMMIT → B 23505 (suprapunere văzută de garda lui B după commit); un singur rând PC1.
 #   c_poanson_disjunct   A: PC2 [2025-01-01, 2025-12-31] NECOMIS. B: PC2 de la 2026-01-01 → AȘTEAPTĂ. A COMMIT → B 00000; două rânduri, fără suprapunere.
 #   c_executie_dubla     A: execuția inițială a sudurii S NECOMISĂ. B: aceeași execuție, altă cheie → AȘTEAPTĂ. A COMMIT → B 40001; o singură execuție vie.
-#   c_executie_cas       A: corectura v1 → v2 NECOMISĂ. B: corectura tot pe v1 → AȘTEAPTĂ. A COMMIT → B 40001; versiunea 2, un rând de istoric.
+#   c_executie_cas       A: corectura (execuția E, v1) → v2 NECOMISĂ. B: corectura tot pe (E, v1) → AȘTEAPTĂ. A COMMIT → B 40001; versiunea 2, un rând de istoric.
 #   c_domeniu_cas        A: prima confirmare a domeniului autorizației NECOMISĂ. B: tot „prima” → AȘTEAPTĂ. A COMMIT → B 40001; o singură versiune vie.
 #   c_sudor_vs_retragere A: sudor pe execuția E NECOMIS. B: retragerea execuției E → AȘTEAPTĂ. A COMMIT → B 23514 (are sudori activi).
 #   c_retry_commit       A: sudor cu cheia K1 NECOMIS. B: aceeași cheie, aceeași cerere → AȘTEAPTĂ (PK). A COMMIT → B: ACELAȘI rând; un singur sudor.
@@ -106,7 +106,8 @@ K1=11111111-1111-4111-8111-111111111126; K2=22222222-2222-4222-8222-222222222226
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 poanson_sql() { printf "SELECT (p).id FROM (SELECT public.fn_ctc_poanson_adauga('%s'::uuid, '%s', %s, NULL, DATE '%s', %s) AS p) x;" "$1" "$2" "$3" "$4" "$5"; }
-executie_sql() { printf "SELECT (e).id || '|' || (e).versiune FROM (SELECT public.fn_ctc_executie_salveaza('%s'::uuid, %s, 0, DATE '2026-03-10', NULL, %s, NULL, NULL, NULL, %s, %s) AS e) x;" "$1" "$S1" "$2" "$3" "$4"; }
+# <cheie> <procedee> <executia citita> <versiunea citita> <motiv> (creare: NULL NULL NULL NULL)
+executie_sql() { printf "SELECT (e).id || '|' || (e).versiune FROM (SELECT public.fn_ctc_executie_salveaza('%s'::uuid, %s, 0, DATE '2026-03-10', NULL, %s, NULL, NULL, NULL, %s, %s, %s) AS e) x;" "$1" "$S1" "$2" "$3" "$4" "$5"; }
 
 # ── 0. rolurile (doar cele care lipsesc), baza, scheletele, schimbările S0a + S0b + S9a ──
 echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a (fara garzile runnerului)"
@@ -129,13 +130,14 @@ def sectiune(t, inc, sf, nume):
     return t[t.index(inc) + len(inc):t.index(sf) + 1]
 ddl_a = sectiune(MA, '\nEND $stare$;\n', '\n-- ─── 13. Postcondi', '20270122a')
 ddl_b = sectiune(MB, '\nEND $stare$;\n', '\n-- ─── 10. Postcondi', '20270123a')
-ddl_c = sectiune(MC, '\nEND $stare$;\n', '\n-- ─── 10. Postcondi', '20270126a')
+ddl_c = sectiune(MC, '\nEND $pre$;\n', '\n-- ─── 10. Postcondi', '20270126a')
 for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a')):
     for interzis in ('DO $pre$', 'DO $lock$', 'DO $stare$', 'DO $post$', "current_setting('gazpet.livrare_migrare'", "current_setting('gazpet.plafon_tranzactie'", 'ag_ina_'):
         if interzis in ddl: sys.exit(nume + ': sectiunea extrasa contine o garda a runnerului: ' + interzis)
 for obligatoriu in ('CREATE FUNCTION public.fn_ctc_poanson_adauga(', 'CREATE FUNCTION public.fn_ctc_executie_salveaza(', 'pg_advisory_xact_lock(',
-                    'CREATE TRIGGER trg_ctc_sudare_poanson_garda', 'CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq', 'CREATE TRIGGER trg_ctc_semnatari_titular'):
+                    'CREATE TRIGGER trg_ctc_sudare_poanson_garda', 'CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq'):
     if obligatoriu not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine: ' + obligatoriu)
+if 'ctc_registru_semnaturi' in ddl_c.replace('-- ─── 9. Registrul S0b (ctc_registru_semnaturi)', ''): sys.exit('sectiunea S9a extrasa atinge registrul S0b')
 if RC.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')
 rev = RC[RC.index('\nLOCK TABLE ') + 1:]
 if 'DO $pre$' in rev or 'DROP TABLE public.ctc_sudura_executii;' not in rev: sys.exit('revenirea extrasa: forma neasteptata')
@@ -151,8 +153,8 @@ psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; 
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/ddl_a.sql" > /dev/null; ok $? "schimbarea S0a 20270122a (o tranzactie)"
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/ddl_b.sql" > /dev/null; ok $? "schimbarea S0b 20270123a (o tranzactie)"
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/ddl_c.sql" > /dev/null; ok $? "schimbarea S9a 20270126a (o tranzactie)"
-NUMAR_S9A="SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname IN ('ctc_proceduri_sudare', 'ctc_wps_wpqr', 'ctc_poansoane', 'ctc_autorizatii_domeniu', 'ctc_sudura_executii', 'ctc_sudura_sudori', 'ctc_sudare_intentii', 'ctc_sudare_istoric')) || '|' || (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND (tgname LIKE 'trg\_ctc\_sudare%' OR tgname = 'trg_ctc_semnatari_titular'))"
-astept '8|28' "$(q "$NUMAR_S9A")" "obiectele S9a: 8 tabele | 28 trigger-e"
+NUMAR_S9A="SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname IN ('ctc_proceduri_sudare', 'ctc_wps_wpqr', 'ctc_poansoane', 'ctc_autorizatii_domeniu', 'ctc_sudura_executii', 'ctc_sudura_sudori', 'ctc_sudare_intentii', 'ctc_sudare_istoric')) || '|' || (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND (tgname LIKE 'trg\_ctc\_sudare%' OR tgname LIKE 'trg\_ctc\_semnatari%'))"
+astept '8|27' "$(q "$NUMAR_S9A")" "obiectele S9a: 8 tabele | 27 trigger-e"
 [ "$esec" = 0 ] || exit 1
 
 # ── fixturile (ca postgres): doi editori CTC, un proiect cu un tronson, o carte, doi angajati, o sudura canonica, o autorizatie de sudor ──
@@ -214,7 +216,7 @@ echo "c_revenire_rollback: A ruleaza revenirea S9a NECOMISA; B adauga un poanson
   pasA R1b "ROLLBACK;"; astept 00000 "$A_STARE" "A: ROLLBACK"
   asteaptaBtoate; rezB r1; astept 00000 "$B_STARE" "B: poansonul dupa ROLLBACK-ul revenirii → trece"
   inchideA
-  astept '8|28' "$(q "$NUMAR_S9A")" "obiectele S9a intacte: 8 tabele | 28 trigger-e"
+  astept '8|27' "$(q "$NUMAR_S9A")" "obiectele S9a intacte: 8 tabele | 27 trigger-e"
 }
 
 # ── c_revenire_nowait ──
@@ -231,7 +233,7 @@ echo "c_revenire_nowait: A adauga un poanson NECOMIS; B ruleaza revenirea → 55
   astept 1 "$(( (T1 - T0) / 1000000 < 5000 ? 1 : 0 ))" "B: refuzul vine in sub 5 s (nu asteapta poansonul)"
   pasA R2b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   inchideA
-  astept '8|28' "$(q "$NUMAR_S9A")" "obiectele S9a intacte dupa revenirea refuzata"
+  astept '8|27' "$(q "$NUMAR_S9A")" "obiectele S9a intacte dupa revenirea refuzata"
 }
 
 # ── c_poanson_suprapus ──
@@ -265,8 +267,8 @@ echo "c_poanson_disjunct: A PC2 [2025-01-01, 2025-12-31] NECOMIS; B PC2 de la 20
 echo "c_executie_dubla: A creeaza executia initiala NECOMISA; B aceeasi executie, alta cheie → asteapta; A COMMIT → B 40001"
 {
   deschideA
-  pasA X1a "BEGIN;" "$(ca $U_ED)" "$(executie_sql "$(uuid)" NULL NULL NULL)"; astept 00000 "$A_STARE" "A: executia initiala NECOMISA (lock-ul consultativ al sudurii)"
-  pornesteB x1 "$(ca $U_ED2)" "$(executie_sql "$(uuid)" NULL NULL NULL)"
+  pasA X1a "BEGIN;" "$(ca $U_ED)" "$(executie_sql "$(uuid)" NULL NULL NULL NULL)"; astept 00000 "$A_STARE" "A: executia initiala NECOMISA (lock-ul consultativ al sudurii)"
+  pornesteB x1 "$(ca $U_ED2)" "$(executie_sql "$(uuid)" NULL NULL NULL NULL)"
   bariera 1
   pasA X1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaBtoate; rezB x1; astept 40001 "$B_STARE" "B: executia exista deja (CAS: versiunea vie 1, ceruta NULL) → 40001"
@@ -277,9 +279,10 @@ echo "c_executie_dubla: A creeaza executia initiala NECOMISA; B aceeasi executie
 # ── c_executie_cas ──
 echo "c_executie_cas: A corecteaza v1 → v2 NECOMIS; B corecteaza tot v1 → asteapta; A COMMIT → B 40001; un rand de istoric"
 {
+  X_ID="$(q "SELECT id FROM public.ctc_sudura_executii WHERE sudura_id = $S1 AND remediere = 0 AND stare = 'activa'")"
   deschideA
-  pasA X2a "BEGIN;" "$(ca $U_ED)" "$(executie_sql "$(uuid)" "ARRAY['135']" 1 "'corectura A'")"; astept 00000 "$A_STARE" "A: corectura NECOMISA"
-  pornesteB x2 "$(ca $U_ED2)" "$(executie_sql "$(uuid)" "ARRAY['141']" 1 "'corectura B'")"
+  pasA X2a "BEGIN;" "$(ca $U_ED)" "$(executie_sql "$(uuid)" "ARRAY['135']" "$X_ID" 1 "'corectura A'")"; astept 00000 "$A_STARE" "A: corectura NECOMISA"
+  pornesteB x2 "$(ca $U_ED2)" "$(executie_sql "$(uuid)" "ARRAY['141']" "$X_ID" 1 "'corectura B'")"
   bariera 1
   pasA X2b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaBtoate; rezB x2; astept 40001 "$B_STARE" "B: versiunea citita (1) nu mai e cea vie → 40001"

@@ -1,19 +1,18 @@
 -- Revenire 20270126a_ctc_wps_sudori. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
 -- Scoate EXACT ce a pus migrarea: cele 8 tabele ctc_proceduri_sudare / ctc_wps_wpqr / ctc_poansoane / ctc_autorizatii_domeniu / ctc_sudura_executii /
---   ctc_sudura_sudori / ctc_sudare_intentii / ctc_sudare_istoric (cu politicile, trigger-ele, indexurile și secvențele lor), cele 32 de funcții (v_proprii),
---   iar pe ctc_registru_semnaturi (S0b, 20270123a): trigger-ul trg_ctc_semnatari_titular și CHECK-ul ctc_registru_semnaturi_hr_decizie_ck — refăcând EXACT
---   CHECK-ul rezervat din 20270123a (ctc_registru_semnaturi_hr_decizie_s9a_ck: hr_decizie_id IS NULL). NU atinge S0a / S0b în rest, S2b, HR, Izometria.
--- Refuz pe date (L14): orice rând în tabelele S9a SAU orice bifă din registru cu hr_decizie_id completat = refuz, nimic schimbat (CHECK-ul S0b nu le-ar
---   accepta; golirea e o decizie separată).
--- Starea EXACTĂ a migrării e verificată sub lock: tabelele (RLS, proprietar, drepturi, politica), detaliul celor 32 de funcții, trigger-ele exacte, indexurile,
---   CHECK-ul nou pe ctc_registru_semnaturi și că nimic din afara migrării nu depinde de obiectele ei; altă stare = refuz cu câmpul care diferă.
+--   ctc_sudura_sudori / ctc_sudare_intentii / ctc_sudare_istoric (cu politicile, trigger-ele, indexurile și secvențele lor) și cele 31 de funcții
+--   (v_proprii). Migrarea nu a atins obiecte existente (registrul S0b ctc_registru_semnaturi rămâne neatins); revenirea nu atinge S0a / S0b, S2b, HR,
+--   Izometria.
+-- Refuz pe date (L14): orice rând în tabelele S9a = refuz, nimic schimbat (golirea e o decizie separată).
+-- Starea EXACTĂ a migrării e verificată sub lock: tabelele (RLS, proprietar, drepturi, politica), detaliul celor 31 de funcții, trigger-ele exacte, indexurile
+--   și că nimic din afara migrării nu depinde de obiectele ei; altă stare = refuz cu câmpul care diferă.
 -- Porțile Izometriei: ritualul docs/izometrie/PORTI_REGULA.md (PRE verde = starea lăsată de migrare, schimbarea, ștampilele calculate, POST).
 -- ORDINEA: întâi UI-ul (filele „WPS și sudori” și „Semnatari”; fără BD ecranul arată „încă neactiv”), apoi această revenire. S0b se poate reveni DOAR după.
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270126a_ctc_wps_sudori_ROLLBACK.sql --sha256 <sha256 al fișierului>
 --        --versiune 20270126120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
 --        --plafon-tranzactie-ms 2000
--- Lock-uri: ACCESS EXCLUSIVE NOWAIT pe cele 8 tabele noi și pe ctc_registru_semnaturi; ocupat = 55P03 imediat, nimic schimbat; ÎNAINTEA verificărilor de
+-- Lock-uri: ACCESS EXCLUSIVE NOWAIT pe cele 8 tabele noi; ocupat = 55P03 imediat, nimic schimbat; ÎNAINTEA verificărilor de
 --   date (L14). Probe: scripts/pglite/test_ctc_wps_sudori_local.mjs.
 DO $pre$
 DECLARE v_plafon text;
@@ -39,9 +38,8 @@ BEGIN
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF to_regclass('public.ctc_proceduri_sudare') IS NULL OR to_regclass('public.ctc_wps_wpqr') IS NULL OR to_regclass('public.ctc_poansoane') IS NULL
      OR to_regclass('public.ctc_autorizatii_domeniu') IS NULL OR to_regclass('public.ctc_sudura_executii') IS NULL OR to_regclass('public.ctc_sudura_sudori') IS NULL
-     OR to_regclass('public.ctc_sudare_intentii') IS NULL OR to_regclass('public.ctc_sudare_istoric') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.conname = 'ctc_registru_semnaturi_hr_decizie_ck') THEN
-    RAISE EXCEPTION '20270126a revenire: lipseste un tabel al migrarii / CHECK-ul nou de pe ctc_registru_semnaturi; nimic schimbat';
+     OR to_regclass('public.ctc_sudare_intentii') IS NULL OR to_regclass('public.ctc_sudare_istoric') IS NULL THEN
+    RAISE EXCEPTION '20270126a revenire: lipseste un tabel al migrarii; nimic schimbat';
   END IF;
   -- IZO PRE (docs/izometrie/PORTI_REGULA.md): porțile verzi înaintea primei schimbări
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
@@ -50,7 +48,7 @@ BEGIN
 END $pre$;
 
 LOCK TABLE public.ctc_proceduri_sudare, public.ctc_wps_wpqr, public.ctc_poansoane, public.ctc_autorizatii_domeniu, public.ctc_sudura_executii, public.ctc_sudura_sudori,
-  public.ctc_sudare_intentii, public.ctc_sudare_istoric, public.ctc_registru_semnaturi IN ACCESS EXCLUSIVE MODE NOWAIT;
+  public.ctc_sudare_intentii, public.ctc_sudare_istoric IN ACCESS EXCLUSIVE MODE NOWAIT;
 
 DO $stare$
 DECLARE v_rau text; v_date bigint; r record; v_are jsonb;
@@ -61,8 +59,7 @@ DECLARE v_rau text; v_date bigint; r record; v_are jsonb;
                                      'fn_ctc_titulari_perioade_interne', 'fn_ctc_titulari_interne', 'fn_ctc_procedura_adauga', 'fn_ctc_procedura_scan',
                                      'fn_ctc_procedura_retrage', 'fn_ctc_poanson_adauga', 'fn_ctc_poanson_inchide', 'fn_ctc_poanson_retrage', 'fn_ctc_domeniu_confirma',
                                      'fn_ctc_executie_salveaza', 'fn_ctc_executie_retrage', 'fn_ctc_sudor_adauga', 'fn_ctc_sudor_retrage', 'fn_ctc_sudori_persoane',
-                                     'fn_ctc_sudori_propune', 'fn_ctc_sudori_verificare', 'fn_ctc_titulari', 'fn_ctc_semnatari_perioade', 'fn_ctc_semnatari_verifica',
-                                     'fn_ctc_semnatari_titular_garda'];
+                                     'fn_ctc_sudori_propune', 'fn_ctc_sudori_verificare', 'fn_ctc_titulari', 'fn_ctc_semnatari_perioade', 'fn_ctc_semnatari_verifica'];
   v_tabele constant text[] := ARRAY['ctc_proceduri_sudare', 'ctc_wps_wpqr', 'ctc_poansoane', 'ctc_autorizatii_domeniu', 'ctc_sudura_executii', 'ctc_sudura_sudori',
                                     'ctc_sudare_intentii', 'ctc_sudare_istoric'];
 BEGIN
@@ -72,10 +69,6 @@ BEGIN
        + (SELECT count(*) FROM public.ctc_sudare_intentii) + (SELECT count(*) FROM public.ctc_sudare_istoric) INTO v_date;
   IF v_date > 0 THEN
     RAISE EXCEPTION '20270126a revenire: exista % randuri in tabelele S9a (proceduri / poansoane / domenii / executii / sudori / chei / istoric); golirea lor e o decizie separata; nimic schimbat', v_date;
-  END IF;
-  SELECT count(*) INTO v_date FROM public.ctc_registru_semnaturi WHERE hr_decizie_id IS NOT NULL;
-  IF v_date > 0 THEN
-    RAISE EXCEPTION '20270126a revenire: exista % bife in registru cu hr_decizie_id; CHECK-ul S0b nu le accepta; nimic schimbat', v_date;
   END IF;
   -- tabelele: RLS, proprietar, drepturi, politica (ca postcondiția migrării)
   FOR r IN SELECT * FROM (VALUES
@@ -106,7 +99,7 @@ BEGIN
                  WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))) THEN
     RAISE EXCEPTION '20270126a revenire: alte obiecte (FK / view) depind de tabelele migrarii; nimic schimbat';
   END IF;
-  -- trigger-ele exacte (tabelele noi + garda titularului de pe ctc_registru_semnaturi)
+  -- trigger-ele exacte ale tabelelor noi
   FOR r IN SELECT * FROM (VALUES
       ('ctc_proceduri_sudare', 'trg_ctc_sudare_procedura_garda', 'public.fn_ctc_sudare_procedura_garda()', 23),
       ('ctc_wps_wpqr', 'trg_ctc_sudare_wps_wpqr_garda', 'public.fn_ctc_sudare_wps_wpqr_garda()', 23),
@@ -134,8 +127,7 @@ BEGIN
       ('ctc_sudare_intentii', 'trg_ctc_sudare_intentii_fara_stergere', 'public.fn_ctc_sudare_refuz_stergere()', 11),
       ('ctc_sudare_intentii', 'trg_ctc_sudare_intentii_fara_truncate', 'public.fn_ctc_sudare_refuz_stergere()', 34),
       ('ctc_sudare_istoric', 'trg_ctc_sudare_istoric_fara_modificare', 'public.fn_ctc_sudare_refuz_stergere()', 27),
-      ('ctc_sudare_istoric', 'trg_ctc_sudare_istoric_fara_truncate', 'public.fn_ctc_sudare_refuz_stergere()', 34),
-      ('ctc_registru_semnaturi', 'trg_ctc_semnatari_titular', 'public.fn_ctc_semnatari_titular_garda()', 7)
+      ('ctc_sudare_istoric', 'trg_ctc_sudare_istoric_fara_truncate', 'public.fn_ctc_sudare_refuz_stergere()', 34)
     ) v(t, tg, fn, tip) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = to_regclass('public.' || r.t) AND tg.tgname = r.tg AND NOT tg.tgisinternal
                      AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled::text = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
@@ -143,16 +135,8 @@ BEGIN
       RAISE EXCEPTION '20270126a revenire: trigger-ul %.% nu e cel din 20270126a', r.t, r.tg;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))) <> 27
-     OR (SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_registru_semnaturi'::regclass AND NOT tgisinternal)
-        IS DISTINCT FROM 'trg_ctc_registru_semn_garda, trg_ctc_registru_semnaturi_fara_stergere, trg_ctc_registru_semnaturi_fara_truncate, trg_ctc_semnatari_titular' THEN
-    RAISE EXCEPTION '20270126a revenire: alte trigger-e pe tabelele migrarii / pe ctc_registru_semnaturi';
-  END IF;
-  -- CHECK-ul nou de pe ctc_registru_semnaturi e EXACT cel livrat, iar cel rezervat S0b lipsește (altfel revenirea ar reface peste altă stare)
-  IF (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.conname = 'ctc_registru_semnaturi_hr_decizie_ck' AND k.contype = 'c')
-       IS DISTINCT FROM 'CHECK (((hr_decizie_id IS NULL) OR ((employee_id IS NOT NULL) AND (rol = ANY (ARRAY[''rte''::text, ''rts''::text, ''sef_santier''::text])))))'
-     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.conname = 'ctc_registru_semnaturi_hr_decizie_s9a_ck') THEN
-    RAISE EXCEPTION '20270126a revenire: CHECK-ul ctc_registru_semnaturi.ctc_registru_semnaturi_hr_decizie_ck nu e cel din 20270126a';
+  IF (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))) <> 27 THEN
+    RAISE EXCEPTION '20270126a revenire: alte trigger-e pe tabelele migrarii';
   END IF;
   -- indexurile EXACTE ale tabelelor noi
   IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY pg_get_indexdef(i.indexrelid) COLLATE "C") FROM pg_index i
@@ -184,17 +168,16 @@ BEGIN
       ('fn_ctc_poanson_inchide(uuid,bigint,date)', 'fn_ctc_poanson_inchide', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_poansoane', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '3a3bfe0eb9ab50f6c611f558b3e80cbf')),
       ('fn_ctc_poanson_retrage(uuid,bigint,text)', 'fn_ctc_poanson_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_poansoane', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'e625773fda939ce4c67089d394d5b4be')),
       ('fn_ctc_domeniu_confirma(uuid,bigint,text[],numeric,numeric,numeric,numeric,integer,text,text)', 'fn_ctc_domeniu_confirma', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_autorizatii_domeniu', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '7851d7acf68432c3879b6f55b6105a22')),
-      ('fn_ctc_executie_salveaza(uuid,bigint,integer,date,bigint,text[],numeric,numeric,text,integer,text)', 'fn_ctc_executie_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_sudura_executii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'b1c0ce15b1f4fbad37b3f15be7611455')),
+      ('fn_ctc_executie_salveaza(uuid,bigint,integer,date,bigint,text[],numeric,numeric,text,bigint,integer,text)', 'fn_ctc_executie_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_sudura_executii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'd72e70cee78f24f8dc2e73ec9e6f34b9')),
       ('fn_ctc_executie_retrage(uuid,bigint,text)', 'fn_ctc_executie_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_sudura_executii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'aafcc4b7e64451c45d8925e84782e3af')),
       ('fn_ctc_sudor_adauga(uuid,bigint,integer,bigint,bigint,bigint)', 'fn_ctc_sudor_adauga', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_sudura_sudori', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '3fa376bac721907e3d8cf7fed907a456')),
       ('fn_ctc_sudor_retrage(uuid,bigint,text)', 'fn_ctc_sudor_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_sudura_sudori', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '98e52ba3db1528e522f2f3380e5472f9')),
       ('fn_ctc_sudori_persoane()', 'fn_ctc_sudori_persoane', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(employee_id integer, extern_id bigint, nume text, firma text, autorizatii jsonb, poansoane jsonb)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '395cc90fcc51fb85ea2b530ba01528fa')),
       ('fn_ctc_sudori_propune(bigint,bigint,bigint,integer)', 'fn_ctc_sudori_propune', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(sudura_id bigint, tronson_id bigint, nr integer, sufix text, stare_sudura text, data_sudura date, poanson_brut text, coduri text[], executie_id bigint, remediere smallint, data_referinta date, propuneri jsonb)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'edbfb92344d2b056a1f9adc0e42f1f5c')),
-      ('fn_ctc_sudori_verificare(bigint,bigint,bigint,integer)', 'fn_ctc_sudori_verificare', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(executie_id bigint, sudura_id bigint, tronson_id bigint, nr integer, sufix text, remediere smallint, data_executie date, sudor_id bigint, employee_id integer, extern_id bigint, titular text, autorizatie_id bigint, verificari jsonb, rezultat text)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'f7f83095f3152f98116f043052de86bf')),
+      ('fn_ctc_sudori_verificare(bigint,bigint,bigint,bigint,integer)', 'fn_ctc_sudori_verificare', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(executie_id bigint, sudura_id bigint, tronson_id bigint, nr integer, sufix text, remediere smallint, data_executie date, sudor_id bigint, cheie_sudor bigint, employee_id integer, extern_id bigint, titular text, autorizatie_id bigint, verificari jsonb, rezultat text)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '9fc7b3d9a72bd2167504c63e9d2bcb43')),
       ('fn_ctc_titulari(bigint,text,date)', 'fn_ctc_titulari', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(rol text, sursa text, employee_id integer, nume text, hr_decizie_id bigint, tip_cod text, de_la date, pana_la date, perioada_sigura boolean)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'd3c6b20868cc99099964d730ade4dddb')),
       ('fn_ctc_semnatari_perioade(bigint)', 'fn_ctc_semnatari_perioade', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(rol text, sursa text, employee_id integer, nume text, hr_decizie_id bigint, tip_cod text, de_la date, pana_la date, perioada_sigura boolean)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'e24022ffc46c55c8cb1ca924b4279998')),
-      ('fn_ctc_semnatari_verifica(bigint)', 'fn_ctc_semnatari_verifica', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(semnatura_id bigint, document_id bigint, rol text, employee_id integer, extern_nume text, data_semnare date, hr_decizie_id bigint, rezultat text, motiv text, titulari jsonb)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '0a6262c41e781ba85c40b3fc93b35e71')),
-      ('fn_ctc_semnatari_titular_garda()', 'fn_ctc_semnatari_titular_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '4d9d4df87a65c7c529084d7280e5e795'))
+      ('fn_ctc_semnatari_verifica(bigint)', 'fn_ctc_semnatari_verifica', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'TABLE(semnatura_id bigint, document_id bigint, rol text, employee_id integer, extern_nume text, data_semnare date, rezultat text, motiv text, titulari jsonb)', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'de7a34645e2962c08693e62a319dfdd4'))
       -- <<< DETALII 20270126a
     ) v(fn, nume, livrat) LOOP
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = r.nume) <> 1
@@ -221,8 +204,7 @@ BEGIN
     END IF;
     -- nimic din afara migrării nu depinde de funcție (catalog: doar obiectele migrării; apeluri textuale în alte funcții)
     IF EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = to_regprocedure(r.fn) AND d.deptype = 'n'
-                 AND NOT (d.classid = 'pg_trigger'::regclass AND d.objid IN (SELECT tg.oid FROM pg_trigger tg WHERE tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))
-                            OR (tg.tgrelid = 'public.ctc_registru_semnaturi'::regclass AND tg.tgname = 'trg_ctc_semnatari_titular')))
+                 AND NOT (d.classid = 'pg_trigger'::regclass AND d.objid IN (SELECT tg.oid FROM pg_trigger tg WHERE tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))
                  AND NOT (d.classid = 'pg_constraint'::regclass AND d.objid IN (SELECT k.oid FROM pg_constraint k WHERE k.conrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))
                  AND NOT (d.classid = 'pg_policy'::regclass AND d.objid IN (SELECT p.oid FROM pg_policy p WHERE p.polrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))
                  AND NOT (d.classid = 'pg_proc'::regclass AND d.objid IN (SELECT p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_proprii))))
@@ -235,24 +217,19 @@ BEGIN
   END LOOP;
 END $stare$;
 
--- ordinea inversă a migrării: garda titularului și CHECK-ul de pe ctc_registru_semnaturi (CHECK-ul S0b refăcut), RPC-urile care întorc tipul-rând al unui
--- tabel nou, tabelele (copiii întâi), apoi restul funcțiilor (listele CHECK-urilor la urmă)
-DROP TRIGGER trg_ctc_semnatari_titular ON public.ctc_registru_semnaturi;
-DROP FUNCTION public.fn_ctc_semnatari_titular_garda();
-ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_ck;
-ALTER TABLE public.ctc_registru_semnaturi ADD CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck CHECK (hr_decizie_id IS NULL);
+-- ordinea inversă a migrării: RPC-urile care întorc tipul-rând al unui tabel nou, tabelele (copiii întâi), apoi restul funcțiilor (listele CHECK-urilor la urmă)
 DROP FUNCTION public.fn_ctc_semnatari_verifica(bigint);
 DROP FUNCTION public.fn_ctc_semnatari_perioade(bigint);
 DROP FUNCTION public.fn_ctc_titulari(bigint, text, date);
 DROP FUNCTION public.fn_ctc_titulari_interne(bigint, text, date);
 DROP FUNCTION public.fn_ctc_titulari_perioade_interne(bigint);
-DROP FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, integer);
+DROP FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, bigint, integer);
 DROP FUNCTION public.fn_ctc_sudori_propune(bigint, bigint, bigint, integer);
 DROP FUNCTION public.fn_ctc_sudori_persoane();
 DROP FUNCTION public.fn_ctc_sudor_retrage(uuid, bigint, text);
 DROP FUNCTION public.fn_ctc_sudor_adauga(uuid, bigint, integer, bigint, bigint, bigint);
 DROP FUNCTION public.fn_ctc_executie_retrage(uuid, bigint, text);
-DROP FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, integer, text);
+DROP FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, bigint, integer, text);
 DROP FUNCTION public.fn_ctc_domeniu_confirma(uuid, bigint, text[], numeric, numeric, numeric, numeric, integer, text, text);
 DROP FUNCTION public.fn_ctc_poanson_retrage(uuid, bigint, text);
 DROP FUNCTION public.fn_ctc_poanson_inchide(uuid, bigint, date);
@@ -291,11 +268,10 @@ BEGIN
                  AND (p.proname LIKE 'fn\_ctc\_sudare\_%' OR p.proname LIKE 'fn\_ctc\_sudori\_%' OR p.proname LIKE 'fn\_ctc\_procedura\_%'
                       OR p.proname LIKE 'fn\_ctc\_poans%' OR p.proname LIKE 'fn\_ctc\_domeniu\_%' OR p.proname LIKE 'fn\_ctc\_executie\_%'
                       OR p.proname LIKE 'fn\_ctc\_sudor\_%' OR p.proname LIKE 'fn\_ctc\_titulari%' OR p.proname LIKE 'fn\_ctc\_semnatari\_%'))
-     OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_sudare\_%' OR tg.tgname = 'trg_ctc_semnatari_titular')
-     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conname = 'ctc_registru_semnaturi_hr_decizie_ck') THEN
+     OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_sudare\_%' OR tg.tgname LIKE 'trg\_ctc\_semnatari%') THEN
     RAISE EXCEPTION '20270126a revenire post: au ramas obiecte';
   END IF;
-  -- ctc_registru_semnaturi: EXACT ca în 20270123a (trigger-ele, CHECK-ul rezervat S9a)
+  -- ctc_registru_semnaturi: EXACT ca în 20270123a (trigger-ele, CHECK-ul rezervat S9a) — neatins de migrare și de revenire
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_registru_semnaturi'::regclass AND NOT tgisinternal;
   IF v_rau IS DISTINCT FROM 'trg_ctc_registru_semn_garda, trg_ctc_registru_semnaturi_fara_stergere, trg_ctc_registru_semnaturi_fara_truncate' THEN
     RAISE EXCEPTION '20270126a revenire post: triggerele ctc_registru_semnaturi: %', v_rau;

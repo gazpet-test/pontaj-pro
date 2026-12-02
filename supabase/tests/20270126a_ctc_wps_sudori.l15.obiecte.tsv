@@ -152,8 +152,6 @@ constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare
 constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_stare_check	creat
 constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_tip_check	creat
 constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_tip_imbinare_check	creat
-constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_hr_decizie_ck	creat
-constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_hr_decizie_s9a_ck	sters
 constrangere	constrangere tabel public.ctc_sudare_intentii.ctc_sudare_intentii_amprenta_check	creat
 constrangere	constrangere tabel public.ctc_sudare_intentii.ctc_sudare_intentii_operatie_check	creat
 constrangere	constrangere tabel public.ctc_sudare_intentii.ctc_sudare_intentii_pkey	creat
@@ -189,7 +187,7 @@ constrangere	constrangere tabel public.ctc_wps_wpqr.ctc_wps_wpqr_wps_fk	creat
 constrangere	constrangere tabel public.ctc_wps_wpqr.ctc_wps_wpqr_wps_tip_check	creat
 functie	functie public.fn_ctc_domeniu_confirma(uuid,bigint,text[],numeric,numeric,numeric,numeric,integer,text,text)	creat
 functie	functie public.fn_ctc_executie_retrage(uuid,bigint,text)	creat
-functie	functie public.fn_ctc_executie_salveaza(uuid,bigint,integer,date,bigint,text[],numeric,numeric,text,integer,text)	creat
+functie	functie public.fn_ctc_executie_salveaza(uuid,bigint,integer,date,bigint,text[],numeric,numeric,text,bigint,integer,text)	creat
 functie	functie public.fn_ctc_poansoane_parseaza(text)	creat
 functie	functie public.fn_ctc_poanson_adauga(uuid,text,integer,bigint,date,date)	creat
 functie	functie public.fn_ctc_poanson_inchide(uuid,bigint,date)	creat
@@ -198,7 +196,6 @@ functie	functie public.fn_ctc_procedura_adauga(uuid,text,text,text,date,date,boo
 functie	functie public.fn_ctc_procedura_retrage(uuid,bigint,text)	creat
 functie	functie public.fn_ctc_procedura_scan(uuid,bigint,text)	creat
 functie	functie public.fn_ctc_semnatari_perioade(bigint)	creat
-functie	functie public.fn_ctc_semnatari_titular_garda()	creat
 functie	functie public.fn_ctc_semnatari_verifica(bigint)	creat
 functie	functie public.fn_ctc_sudare_domeniu_garda()	creat
 functie	functie public.fn_ctc_sudare_executie_garda()	creat
@@ -215,7 +212,7 @@ functie	functie public.fn_ctc_sudor_adauga(uuid,bigint,integer,bigint,bigint,big
 functie	functie public.fn_ctc_sudor_retrage(uuid,bigint,text)	creat
 functie	functie public.fn_ctc_sudori_persoane()	creat
 functie	functie public.fn_ctc_sudori_propune(bigint,bigint,bigint,integer)	creat
-functie	functie public.fn_ctc_sudori_verificare(bigint,bigint,bigint,integer)	creat
+functie	functie public.fn_ctc_sudori_verificare(bigint,bigint,bigint,bigint,integer)	creat
 functie	functie public.fn_ctc_titulari(bigint,text,date)	creat
 functie	functie public.fn_ctc_titulari_interne(bigint,text,date)	creat
 functie	functie public.fn_ctc_titulari_perioade_interne(bigint)	creat
@@ -294,7 +291,6 @@ trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_istoric_procedura	cre
 trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_procedura_garda	creat
 trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_proceduri_fara_stergere	creat
 trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_proceduri_fara_truncate	creat
-trigger	trigger public.ctc_registru_semnaturi.trg_ctc_semnatari_titular	creat
 trigger	trigger public.ctc_sudare_intentii.trg_ctc_sudare_intentie_garda	creat
 trigger	trigger public.ctc_sudare_intentii.trg_ctc_sudare_intentii_fara_stergere	creat
 trigger	trigger public.ctc_sudare_intentii.trg_ctc_sudare_intentii_fara_truncate	creat

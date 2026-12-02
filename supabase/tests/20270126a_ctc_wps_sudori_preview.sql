@@ -1,10 +1,10 @@
 -- PREVIEW READ-ONLY pentru PRODUCTIE inaintea migrarii 20270126a (CTC S9a: WPS / WPQR, poansoane, sudorii pe executie, semnatarii pe rol). NIMIC scris:
 -- o tranzactie REPEATABLE READ READ ONLY cu ROLLBACK. Il ruleaza chat-ul (psql -X -v ON_ERROR_STOP=1 -f <fisier> > ...), iesirea merge in raportul probei.
--- Ce arata: (0) istoricul recent, ca S0a / S0b sunt aplicate si ca nu exista obiecte 20270126a; amprentele cerute de $pre$ (5 corpuri); portile Izometrie;
--- (1) ctc_registru_semnaturi: trigger-ele (astepta EXACT cele 3 din S0b), CHECK-urile (astepta cele 7, cu cel rezervat S9a), politica, bifele existente;
+-- Ce arata: (0) istoricul recent, ca S0a / S0b sunt aplicate si ca nu exista obiecte 20270126a; amprentele cerute de $pre$ (3 corpuri); portile Izometrie;
+-- (1) ctc_registru_semnaturi (S0b; migrarea NU il schimba, postconditia cere starea de azi): trigger-ele (EXACT cele 3 din S0b), CHECK-urile (cele 7), politica;
 -- (2) coloanele citite de migrare (tipuri; astepta 0 randuri) + coloanele NOT NULL fara implicit ale tabelelor in care scrie fixtura dry-run-ului (pentru FIXTURI);
 -- (3) datele citite (numarate): autorizatiile de sudor, deciziile HR pe tipurile cu rol de semnatura (pe stare / fara data), rubrica CTC, sudurile
---     Izometriei si cate celule de poanson se desfac dupa regula deciziei 2 (formele separatoarelor); (4) lock-urile si sesiunile.
+--     Izometriei si cate celule de poanson se desfac dupa regula deciziei 2 (formele separatoarelor); (4) sesiunile active (migrarea nu ia lock-uri puternice).
 -- Nu contine date personale: persoanele / documentele apar doar numarate, proiectele prin id. Toate coloanele „char” sunt convertite explicit ::text.
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path = public, pg_temp;
@@ -42,16 +42,14 @@ SELECT p.proname::text AS fn_ctc_necunoscuta FROM pg_proc p WHERE p.pronamespace
 SELECT a.semnatura, md5(replace(p.prosrc, chr(13), '')) AS md5_corp, a.amprenta AS md5_asteptat, md5(replace(p.prosrc, chr(13), '')) = a.amprenta AS egal,
        p.prosecdef AS definer, p.provolatile::text AS volatil, p.proconfig::text AS config, pg_get_userbyid(p.proowner) AS proprietar, coalesce(p.proacl::text, '-') AS acl
   FROM (VALUES ('public.fn_ctc_drept(boolean)', '124242759e54cc879530f250ad86f561'), ('public.fn_ctc_carte_drept(bigint, boolean)', '789f7a6b36a3743a8784fc5ced610583'),
-               ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155'),
-               ('public.fn_ctc_registru_semn_garda()', '13871eea784fdda12ba4744450f5f1e5'),
-               ('public.fn_ctc_registru_bifa(uuid, bigint, text, integer, text, date)', '2cdc7288e22a62ecf410d54ba22ff296')) a(semnatura, amprenta)
+               ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155')) a(semnatura, amprenta)
   LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) ORDER BY 1;
 \echo === 0c. portile Izometrie (astepta {} = verzi) si stampilele lor
 SELECT public.fn_izo_porti_lipsa()::text AS porti_lipsa;
 SELECT f AS functie, obj_description(to_regprocedure('public.' || f || '()'), 'pg_proc') AS stampila
   FROM unnest(ARRAY['fn_izo_porti_definitii', 'fn_izo_porti_e3_definitii', 'fn_izo_porti_e3b_definitii', 'fn_izo_porti_e4_definitii', 'fn_izo_porti_e4b_definitii']) f ORDER BY 1;
 
-\echo === 1. ctc_registru_semnaturi (S0b): trigger-ele (astepta EXACT 3), CHECK-urile (astepta 7, cu hr_decizie_s9a_ck = CHECK ((hr_decizie_id IS NULL))), politica, bifele
+\echo === 1. ctc_registru_semnaturi (S0b, NEATINS de migrare): trigger-ele (astepta EXACT 3), CHECK-urile (astepta 7, cu hr_decizie_s9a_ck = CHECK ((hr_decizie_id IS NULL))), politica, bifele
 SELECT (SELECT string_agg(tgname::text || ' (' || tgenabled::text || ')', ', ' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_registru_semnaturi'::regclass AND NOT tgisinternal) AS triggere,
        (SELECT relrowsecurity::text || '/' || relforcerowsecurity::text || '/' || pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.ctc_registru_semnaturi'::regclass) AS rls_force_proprietar;
 SELECT k.conname::text, pg_get_constraintdef(k.oid) AS definitie, k.convalidated FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.contype::text = 'c' ORDER BY 1;
@@ -66,7 +64,7 @@ SELECT c.t, c.col, c.tipuri AS tip_asteptat, i.data_type AS tip_real
           ('ctc_carti', 'id', 'bigint'), ('ctc_carti', 'proiect_id', 'bigint'),
           ('ctc_registru_semnaturi', 'id', 'bigint'), ('ctc_registru_semnaturi', 'document_id', 'bigint'), ('ctc_registru_semnaturi', 'carte_id', 'bigint'),
           ('ctc_registru_semnaturi', 'rol', 'text'), ('ctc_registru_semnaturi', 'employee_id', 'integer'), ('ctc_registru_semnaturi', 'extern_nume', 'text'),
-          ('ctc_registru_semnaturi', 'data_semnare', 'date'), ('ctc_registru_semnaturi', 'hr_decizie_id', 'bigint'), ('ctc_registru_semnaturi', 'stare', 'text'),
+          ('ctc_registru_semnaturi', 'data_semnare', 'date'), ('ctc_registru_semnaturi', 'stare', 'text'),
           ('ctc_responsabili', 'employee_id', 'integer'), ('ctc_responsabili', 'de_la', 'date'), ('ctc_responsabili', 'pana_la', 'date'),
           ('hr_decizii', 'id', 'bigint'), ('hr_decizii', 'tip_cod', 'text'), ('hr_decizii', 'nivel', 'text'), ('hr_decizii', 'proiect_id', 'bigint'),
           ('hr_decizii', 'employee_id', 'integer'), ('hr_decizii', 'data_efect', 'date'), ('hr_decizii', 'data_efect_pana', 'date'), ('hr_decizii', 'stare', 'text'),
@@ -119,10 +117,7 @@ SELECT count(*) AS suduri, count(*) FILTER (WHERE s.poanson IS NULL OR btrim(s.p
   FROM public.izo_suduri s WHERE s.stare <> 'anulata';
 SELECT s.proiect_id, count(*) AS suduri FROM public.izo_suduri s WHERE s.stare <> 'anulata' GROUP BY 1 ORDER BY 1;
 
-\echo === 4. lock-uri tinute acum pe tabelul blocat de migrare (NOWAIT, bugetul 1 s) si sesiunile active
-SELECT l.relation::regclass::text AS tabel, l.locktype::text, l.mode::text, l.granted, a.application_name, a.state, left(a.query, 80) AS query
-  FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
- WHERE l.relation = 'public.ctc_registru_semnaturi'::regclass AND l.pid <> pg_backend_pid();
+\echo === 4. sesiunile active (migrarea creeaza doar obiecte noi: fara lock-uri puternice pe tabele existente)
 SELECT count(*) AS sesiuni_active_altele, count(*) FILTER (WHERE state = 'active') AS in_executie
   FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend';
 

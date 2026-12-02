@@ -143,7 +143,7 @@ const stare = async db => (await db.query(`SELECT
        AND relname = ANY (ARRAY[${TABELE.map(t => `'${t}'`).join(', ')}])) AS relatii,
     (SELECT string_agg(proname::text, ',' ORDER BY proname::text) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%' AND proname <> ALL (${STRAINE_SQL})) AS functii,
     (SELECT count(*)::int FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = ANY (${STRAINE_SQL})) AS straine,
-    (SELECT string_agg(tgname::text, ',' ORDER BY tgname::text) FROM pg_trigger WHERE NOT tgisinternal AND (tgname LIKE 'trg\\_ctc\\_sudare%' OR tgname = 'trg_ctc_semnatari_titular')) AS triggere,
+    (SELECT string_agg(tgname::text, ',' ORDER BY tgname::text) FROM pg_trigger WHERE NOT tgisinternal AND (tgname LIKE 'trg\\_ctc\\_sudare%' OR tgname LIKE 'trg\\_ctc\\_semnatari%')) AS triggere,
     (SELECT count(*)::int FROM pg_policy WHERE polrelid IN (SELECT oid FROM pg_class WHERE relname = ANY (ARRAY[${TABELE.map(t => `'${t}'`).join(', ')}]))) AS politici,
     (SELECT string_agg(conname || '=' || md5(pg_get_constraintdef(oid)), ',' ORDER BY conname) FROM pg_constraint WHERE conrelid = 'public.ctc_registru_semnaturi'::regclass AND contype = 'c') AS checkuri,
     (SELECT string_agg(tgname::text, ',' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_registru_semnaturi'::regclass AND NOT tgisinternal) AS tg_semn,
@@ -152,8 +152,9 @@ const stare = async db => (await db.query(`SELECT
     (SELECT count(*)::int FROM public.ctc_registru_semnaturi) AS bife`)).rows[0]
 const TG_SEMN_VECHI = 'trg_ctc_registru_semn_garda,trg_ctc_registru_semnaturi_fara_stergere,trg_ctc_registru_semnaturi_fara_truncate'
 const eVeche = s => s.relatii === null && s.functii === null && s.triggere === null && s.politici === 0 && s.tg_semn === TG_SEMN_VECHI && /hr_decizie_s9a_ck/.test(s.checkuri)
-const eNoua = s => s.relatii && s.relatii.split(',').length === 8 && s.functii && s.functii.split(',').length === 32 && s.triggere && s.triggere.split(',').length === 28
-  && s.politici === 8 && s.tg_semn === TG_SEMN_VECHI + ',trg_ctc_semnatari_titular' && /hr_decizie_ck=/.test(s.checkuri) && !/hr_decizie_s9a_ck/.test(s.checkuri)
+// registrul S0b (ctc_registru_semnaturi) e NEATINS și după migrare: aceleași trigger-e și CHECK-ul rezervat hr_decizie_id IS NULL
+const eNoua = s => s.relatii && s.relatii.split(',').length === 8 && s.functii && s.functii.split(',').length === 31 && s.triggere && s.triggere.split(',').length === 27
+  && s.politici === 8 && s.tg_semn === TG_SEMN_VECHI && /hr_decizie_s9a_ck/.test(s.checkuri) && !/hr_decizie_ck=/.test(s.checkuri)
 
 async function ca(db, cont, sql, params = [], { rol = 'authenticated' } = {}) {
   const uid = cont ? U[cont] : null
@@ -179,6 +180,13 @@ async function dry(db, text = DRY) {
 const cuJwt = (cont, sql) => `SELECT set_config('request.jwt.claim.sub', '${U[cont]}', false); ${sql}; SELECT set_config('request.jwt.claim.sub', '', false);`
 // date S9a scrise ca editorul (pentru refuzurile revenirii)
 const DATE_S9A = cuJwt('EDITOR', `SELECT public.fn_ctc_poanson_adauga(gen_random_uuid(), 'ZZ1', 3, NULL, DATE '2025-01-01', NULL)`)
+// o bifă S0b pe rte a titularului RTE (angajatul 6) — S9a nu trebuie să-i completeze hr_decizie_id
+const BIFA_TITULAR = cuJwt('EDITOR', `SELECT public.fn_ctc_config_noua(1, (SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1),
+    '{"plansa_pvla": "plansa_unitatii", "forma_tabel_sudura": "grupat_pe_echipe", "locul_probelor": "intercalate", "cuplari_dupa_proba_finala": "da", "inchidere_dupa_proba_finala": "da",
+      "locul_etalonarilor": "langa_proba", "isc_pe_fd": "dupa_program_avizat", "informare_autoritati": "ceruta", "pachet_proba": "cerut", "pachet_lansare": "cerut",
+      "numerotare": {"pvrc": "serie_comuna_proiect_volum", "pvla": "serie_comuna_proiect_volum", "pv_proba": "serie_comuna_proiect_volum", "fd_proba": "registrul_constructorului",
+                     "pvv": "fara_numar", "tabel_sudura": "numerotare_proprie", "buletin_vt": "numerotare_proprie", "decizie": "dezactivat"}, "volume": ["conducta"]}'::jsonb, 'x');
+  SELECT public.fn_ctc_registru_bifa(gen_random_uuid(), (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p2_pvla', NULL, NULL, NULL, true)).id, 'rte', 6, NULL, DATE '2026-03-01')`)
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 console.log('0. validatorul runnerului, fișierele, detectorul porților')
@@ -223,14 +231,13 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
   const asteptat = {
     fn_ctc_drept: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_drept(')), fn_ctc_carte_drept: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_carte_drept(')),
     fn_executie_proiect_permis: md5(corp(SCHELET_S0B, 'CREATE FUNCTION public.fn_executie_proiect_permis(')),
-    fn_ctc_registru_semn_garda: md5(corp(MIG_S0B, 'CREATE FUNCTION public.fn_ctc_registru_semn_garda()')), fn_ctc_registru_bifa: md5(corp(MIG_S0B, 'CREATE FUNCTION public.fn_ctc_registru_bifa(')),
   }
   ok(Object.keys(asteptat).length === Object.keys(ampPre).length && Object.entries(asteptat).every(([f, m]) => ampPre[f] === m),
     `$pre$ cere EXACT corpurile din migrările S0a / S0b / 20261209a (${Object.keys(ampPre).length} amprente)`)
   const db = await bazaNoua()
   const md5Baza = Object.fromEntries((await db.query(`SELECT p.proname AS n, md5(replace(p.prosrc, chr(13), '')) AS m FROM pg_proc p
-      WHERE p.proname IN ('fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_executie_proiect_permis', 'fn_ctc_registru_semn_garda', 'fn_ctc_registru_bifa')`)).rows.map(r => [r.n, r.m]))
-  ok(Object.keys(md5Baza).length === 5 && Object.entries(md5Baza).every(([f, m]) => ampPre[f] === m), 'cele 5 amprente din $pre$ = corpurile din bază')
+      WHERE p.proname IN ('fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_executie_proiect_permis')`)).rows.map(r => [r.n, r.m]))
+  ok(Object.keys(md5Baza).length === 3 && Object.entries(md5Baza).every(([f, m]) => ampPre[f] === m), 'cele 3 amprente din $pre$ = corpurile din bază')
   const listaIn = (t, nume) => [...t.matchAll(new RegExp(`${nume} constant text\\[\\] := ARRAY\\[([^\\]]*)\\]`, 'g'))].map(m => m[1].replace(/\s+/g, ' ').trim())
   const asteptStr = STRAINE.map(n => `'${n}'`).join(', ')
   ok(PROPRII_S0B.length === 21 && listaIn(MIG, 'v_straine').length === 2 && listaIn(MIG, 'v_straine').every(x => x === asteptStr),
@@ -247,9 +254,9 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
       'corp_md5', md5(replace(p.prosrc, chr(13), ''))) AS d
     FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\\_ctc\\_%' AND p.proname <> ALL (${STRAINE_SQL})
     ORDER BY p.oid`)).rows
-  ok(det.length === 32, `32 de funcții noi în bază (${det.length})`)
+  ok(det.length === 31, `31 de funcții noi în bază (${det.length})`)
   const proprii = (listaIn(REV, 'v_proprii')[0] || '').split(',').map(x => x.trim().replace(/'/g, '')).sort()
-  ok(listaIn(REV, 'v_proprii').length === 1 && JSON.stringify(proprii) === JSON.stringify(det.map(r => r.nume).sort()), `revenirea: v_proprii = EXACT cele 32 de funcții create (${proprii.length})`)
+  ok(listaIn(REV, 'v_proprii').length === 1 && JSON.stringify(proprii) === JSON.stringify(det.map(r => r.nume).sort()), `revenirea: v_proprii = EXACT cele 31 de funcții create (${proprii.length})`)
   const linie = r => `      ('${r.fn}', '${r.nume}', jsonb_build_object(${['tip', 'limbaj', 'definer', 'volatil', 'strict', 'leakproof', 'proprietar', 'config', 'intoarce', 'acl', 'corp_md5'].map(k => `'${k}', '${r.d[k].replace(/'/g, "''")}'`).join(', ')}))`
   const A = '-- >>> DETALII 20270126a (generate de scripts/pglite/test_ctc_wps_sudori_local.mjs --scrie-detalii; corp_md5 = textul migrării)\n', B = '\n      -- <<< DETALII 20270126a'
   const asteptatDet = det.map(linie).join(',\n')
@@ -263,11 +270,12 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
     writeFileSync(join(ROOT, F_REV), REV); console.log('     (detaliile + indexurile rescrise în ' + F_REV + ')')
   }
   const blocActual = () => { const a = REV.indexOf(A) + A.length; return REV.slice(a, REV.indexOf(B)) }
-  ok(REV.indexOf(A) > 0 && blocActual() === asteptatDet, 'blocul DETALII din revenire = detaliul calculat al celor 32 de funcții')
+  ok(REV.indexOf(A) > 0 && blocActual() === asteptatDet, 'blocul DETALII din revenire = detaliul calculat al celor 31 de funcții')
   const iIn = [...REV.matchAll(RE_IDX)].map(m => m[1].replace(/''/g, "'"))
   // 18 = 8 chei primare + 6 unice (proceduri id_tip / cheie, domeniu activa / versiune, execuții, 2 × sudori … ) + 4 simple (poansoane, execuții, istoric) — scrise de mână
   ok(iIn.length === 1 && iIn[0] === indexuri && indexuri.split(' | ').length === 18, `indexurile din revenire = calculate din baza aplicată (${indexuri.split(' | ').length})`)
-  ok(MIG.split('\nEND $stare$;\n').length === 2 && MIG.split('\n-- ─── 10. Postcondi').length === 2, 'marcajele unice ale secțiunilor (proba de concurență extrage DDL-ul)')
+  ok(MIG.split('\nEND $pre$;\n').length === 2 && MIG.split('\n-- ─── 10. Postcondi').length === 2 && !MIG.includes('$stare$') && !MIG.includes('$lock$'),
+    'marcajele unice ale secțiunilor (proba de concurență extrage DDL-ul dintre $pre$ și postcondiții); fără bloc de lock / stare (niciun obiect existent schimbat)')
   await db.close()
 }
 
@@ -275,9 +283,13 @@ console.log('2. comportamentul după aplicare: dry-run-ul de pe clonă + verific
 {
   const db = await bazaNoua()
   const a = await livreaza(db, MIG)
-  ok(a.ok && a.note.some(n => /^AMPRENTA_GLOBALA_CITITA inainte: [0-9a-f]{32}/.test(n)) && a.note.some(n => /^20270126a: lock la \d+ ms de la BEGIN \(1 incercari/.test(n))
-    && a.note.some(n => /bife existente in registru .*: 0$/.test(n)), 'migrarea se aplică (pasul „înainte” real; lock din prima; 0 bife existente)' + (a.ok ? '' : ': ' + a.eroare))
-  ok(eNoua(await stare(db)), 'starea nouă: 8 tabele, 32 funcții, 28 trigger-e, 8 politici, CHECK-ul nou + garda titularului pe ctc_registru_semnaturi')
+  ok(a.ok && a.note.some(n => /^AMPRENTA_GLOBALA_CITITA inainte: [0-9a-f]{32}/.test(n)) && a.note.some(n => /^20270126a: inceputul schimbarilor la \d+ ms de la BEGIN/.test(n)),
+    'migrarea se aplică (pasul „înainte” real; momentul schimbărilor declarat)' + (a.ok ? '' : ': ' + a.eroare))
+  ok(eNoua(await stare(db)), 'starea nouă: 8 tabele, 31 funcții, 27 trigger-e, 8 politici; ctc_registru_semnaturi neatins (trigger-ele + CHECK-ul rezervat S0b)')
+  // registrul S0b nu e scris de S9a: bifa pe rte a titularului (angajatul 6, RTE pe A) rămâne cu hr_decizie_id NULL (r1 P1: nicio cale de scriere / întoarcere nouă)
+  await db.exec(BIFA_TITULAR)
+  const bife = (await db.query('SELECT count(*)::int AS n, count(hr_decizie_id)::int AS h FROM public.ctc_registru_semnaturi')).rows[0]
+  ok(bife.n === 1 && bife.h === 0, `bifa S0b pe rte: hr_decizie_id rămâne NULL (${JSON.stringify(bife)})`)
   const d = await dry(db)
   d.lipsa.forEach(x => console.log('     lipsă: ' + x)); if (d.eroare) console.log('     ' + d.eroare)
   ok(d.ok, `dry-run: ${BLOCURI_DRY.length} blocuri OK, ROLLBACK, nimic rămas`)
@@ -341,9 +353,9 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   const numeRel = revizuit.filter(x => x.startsWith('relatie\t')).map(x => x.split('\t')[1])
   const numeFn = revizuit.filter(x => x.startsWith('functie\t')).map(x => x.split('\t')[1])
   const schimbate = revizuit.filter(x => /\tschimbat$/.test(x)), sterse = revizuit.filter(x => /\tsters$/.test(x))
-  ok(TABELE.every(t => numeRel.includes(`relatie public.${t}`)) && numeFn.length === 32, `lista revizuită: cele 8 tabele + cele 32 de funcții noi (${revizuit.length} rânduri)`)
-  ok([...schimbate, ...sterse].every(x => /public\.ctc_registru_semnaturi\b/.test(x)) && !revizuit.some(x => /public\.(hr_|izo_|ctc_carte_|ctc_profil|executie_)/.test(x) && /\t(schimbat|sters)$/.test(x)),
-    `doar ctc_registru_semnaturi apare „schimbat” / „sters” (${schimbate.length} / ${sterse.length}); HR, Izometria, S0a nu: ${[...schimbate, ...sterse].join(' | ').slice(0, 200)}`)
+  ok(TABELE.every(t => numeRel.includes(`relatie public.${t}`)) && numeFn.length === 31, `lista revizuită: cele 8 tabele + cele 31 de funcții noi (${revizuit.length} rânduri)`)
+  ok(schimbate.length === 0 && sterse.length === 0 && revizuit.every(x => /\tcreat$/.test(x)),
+    `niciun obiect existent „schimbat” / „sters” (registrul S0b, HR, Izometria, S0a neatinse): ${[...schimbate, ...sterse].join(' | ').slice(0, 200)}`)
   const fManifest = join(TMP, `${NUME}.l15.tsv`)
   writeFileSync(fManifest, manifest)
   const gr = await livreaza(b, MIG, { aprobat: 'f'.repeat(32), manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
@@ -370,7 +382,7 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
 }
 
 console.log('4. refuzurile migrării (pe bază nouă, nimic schimbat) și revenirea')
-const S0B_GARDA_SCHIMBATA = `CREATE OR REPLACE FUNCTION public.fn_ctc_registru_semn_garda() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$`
+const S0A_DREPT_SCHIMBAT = `CREATE OR REPLACE FUNCTION public.fn_ctc_carte_drept(p_carte bigint, p_scriere boolean) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT public.fn_ctc_drept(p_scriere) $f$`
 for (const [eticheta, opt, motiv, pregatire, s0b] of [
   ['fără marcajul runnerului', { marcaj: false }, /garda start invalida/],
   ['fără plafonul tranzacției', { plafon: null, marcajPlafon: null }, /PLAFON_TRANZACTIE lipsa/],
@@ -378,14 +390,14 @@ for (const [eticheta, opt, motiv, pregatire, s0b] of [
   ['fără pasul „înainte” L15 v2', { ag: false }, /AMPRENTA_GLOBALA_LIPSA/],
   ['porțile Izometrie roșii', {}, /portile Izometrie nu sunt verzi inainte/, `CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e2}'::text[] $f$`],
   ['S0b neaplicată', {}, /lipseste ctc_carti \/ ctc_registru_semnaturi/, null, false],
-  ['garda bifelor S0b schimbată', {}, /\(S0b\) \/ fn_executie_proiect_permis lipsesc sau nu au amprentele livrate/, S0B_GARDA_SCHIMBATA],
+  ['dreptul pe carte S0a schimbat', {}, /\(S0b\) \/ fn_executie_proiect_permis lipsesc sau nu au amprentele livrate/, S0A_DREPT_SCHIMBAT],
   ['fn_executie_proiect_permis cu EXECUTE pentru anon', {}, /lipsesc sau nu au amprentele livrate/, 'GRANT EXECUTE ON FUNCTION public.fn_executie_proiect_permis(bigint, boolean) TO anon'],
   ['o fn_ctc_ străină necunoscută', {}, /functii fn_ctc_ straine necunoscute .*: fn_ctc_zz/, `CREATE FUNCTION public.fn_ctc_zz() RETURNS boolean LANGUAGE sql AS $f$ SELECT true $f$`],
   ['un obiect al migrării există deja (tabel cu prefixul)', {}, /obiectele exista deja/, 'CREATE TABLE public.ctc_sudura_vechi (id int)'],
-  ['alt trigger pe ctc_registru_semnaturi', {}, /triggerele ctc_registru_semnaturi difera de 20270123a/, 'CREATE TRIGGER trg_zz BEFORE INSERT ON public.ctc_registru_semnaturi FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()'],
-  ['CHECK-ul rezervat S0b schimbat', {}, /CHECK-urile ctc_registru_semnaturi difera de 20270123a/,
+  ['alt trigger pe ctc_registru_semnaturi', {}, /postconditie: triggerele ctc_registru_semnaturi/, 'CREATE TRIGGER trg_zz BEFORE INSERT ON public.ctc_registru_semnaturi FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()'],
+  ['CHECK-ul rezervat S0b schimbat', {}, /postconditie: CHECK-urile \/ politica ctc_registru_semnaturi/,
     'ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck; ALTER TABLE public.ctc_registru_semnaturi ADD CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck CHECK (hr_decizie_id IS NULL OR hr_decizie_id > 0)'],
-  ['politica bifelor deschisă', {}, /politicile ctc_registru_semnaturi difera/, 'ALTER POLICY ctc_registru_semnaturi_select ON public.ctc_registru_semnaturi USING (true)'],
+  ['politica bifelor deschisă', {}, /postconditie: CHECK-urile \/ politica ctc_registru_semnaturi/, 'ALTER POLICY ctc_registru_semnaturi_select ON public.ctc_registru_semnaturi USING (true)'],
   ['coloană citită cu alt tip', {}, /coloana izo_suduri\.poanson lipseste sau are alt tip/, 'ALTER TABLE public.izo_suduri ALTER COLUMN poanson TYPE varchar(50)'],
   ['coloană citită lipsă (HR)', {}, /coloana hr_decizii\.data_efect_pana lipseste/, 'ALTER TABLE public.hr_decizii DROP COLUMN data_efect_pana'],
 ]) {
@@ -420,27 +432,18 @@ for (const [eticheta, opt, motiv, pregatire, s0b] of [
   ok(v3.ok && vs0b.ok, 'revenirea S9a, apoi a S0b: lanțul se desface în ordine' + (vs0b.ok ? '' : ': ' + vs0b.eroare))
   await db.close()
 }
-const BIFA_TITULAR = cuJwt('EDITOR', `SELECT public.fn_ctc_config_noua(1, (SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1),
-    '{"plansa_pvla": "plansa_unitatii", "forma_tabel_sudura": "grupat_pe_echipe", "locul_probelor": "intercalate", "cuplari_dupa_proba_finala": "da", "inchidere_dupa_proba_finala": "da",
-      "locul_etalonarilor": "langa_proba", "isc_pe_fd": "dupa_program_avizat", "informare_autoritati": "ceruta", "pachet_proba": "cerut", "pachet_lansare": "cerut",
-      "numerotare": {"pvrc": "serie_comuna_proiect_volum", "pvla": "serie_comuna_proiect_volum", "pv_proba": "serie_comuna_proiect_volum", "fd_proba": "registrul_constructorului",
-                     "pvv": "fara_numar", "tabel_sudura": "numerotare_proprie", "buletin_vt": "numerotare_proprie", "decizie": "dezactivat"}, "volume": ["conducta"]}'::jsonb, 'x');
-  SELECT public.fn_ctc_registru_bifa(gen_random_uuid(), (public.fn_ctc_registru_emite(gen_random_uuid(), 1, 'p2_pvla', NULL, NULL, NULL, true)).id, 'rte', 6, NULL, DATE '2026-03-01')`)
 // deriva după livrare / datele: revenirea refuză cu câmpul numit, nimic șters
 for (const [nume, pregatire, re] of [
   ['funcție schimbată', `CREATE OR REPLACE FUNCTION public.fn_ctc_poansoane_parseaza(p_celula text) RETURNS text[] LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$ SELECT NULL::text[] $f$;`,
     /\(fn_ctc_poansoane_parseaza\): corp_md5: are [0-9a-f]{32}, livrat [0-9a-f]{32}$/],
   ['GRANT în plus către service_role', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_sudori_persoane() TO service_role;', /\(fn_ctc_sudori_persoane\): acl: are authenticated:EXECUTE, postgres:EXECUTE, service_role:EXECUTE/],
   ['unealta internă cu EXECUTE pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_titulari_interne(bigint, text, date) TO authenticated;', /\(fn_ctc_titulari_interne\): acl: are authenticated:EXECUTE, postgres:EXECUTE, livrat postgres:EXECUTE$/],
-  ['garda titularului dezactivată', 'ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER trg_ctc_semnatari_titular;', /trigger-ul ctc_registru_semnaturi\.trg_ctc_semnatari_titular nu e cel din 20270126a/],
+  ['garda poansoanelor dezactivată', 'ALTER TABLE public.ctc_poansoane DISABLE TRIGGER trg_ctc_sudare_poanson_garda;', /trigger-ul ctc_poansoane\.trg_ctc_sudare_poanson_garda nu e cel din 20270126a/],
   ['alt obiect depinde de o funcție', `CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_sudare_optiuni() $f$;`, /alte obiecte depind de functia fn_ctc_sudare_optiuni/],
   ['alt view peste un tabel nou', `CREATE VIEW public.zz_v AS SELECT id FROM public.ctc_poansoane;`, /alte obiecte \(FK \/ view\) depind de tabelele migrarii/],
   ['politica schimbată', `DROP POLICY ctc_poansoane_select ON public.ctc_poansoane; CREATE POLICY ctc_poansoane_select ON public.ctc_poansoane FOR SELECT TO authenticated USING (true);`, /tabelul ctc_poansoane: RLS \/ proprietar \/ drepturi \/ politica/],
-  ['CHECK-ul nou schimbat', `ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_ck; ALTER TABLE public.ctc_registru_semnaturi ADD CONSTRAINT ctc_registru_semnaturi_hr_decizie_ck CHECK (hr_decizie_id IS NULL OR hr_decizie_id > 0)`,
-    /CHECK-ul ctc_registru_semnaturi\.ctc_registru_semnaturi_hr_decizie_ck nu e cel din 20270126a/],
   ['un index lipsă', 'DROP INDEX public.ctc_poansoane_cod_ix', /indexurile tabelelor S9a nu sunt cele livrate/],
   ['date S9a', DATE_S9A, /exista 2 randuri in tabelele S9a/],
-  ['o bifă legată de o decizie HR', BIFA_TITULAR, /exista 1 bife in registru cu hr_decizie_id/],
 ]) {
   const db = await bazaNoua()
   await livreaza(db, MIG)
@@ -474,20 +477,24 @@ const MUTANTI = [
   ['M5 reîncercarea cu aceeași cheie = cerere nouă', [['  IF v_n = 1 THEN RETURN NULL; END IF;', '  RETURN NULL;']]],
   ['M6 aceeași cheie cu altă cerere acceptată', [['v_i.operatie IS DISTINCT FROM p_operatie OR v_i.amprenta IS DISTINCT FROM p_amprenta OR', 'v_i.operatie IS DISTINCT FROM p_operatie OR']]],
   ['M7 domeniul corectat fără CAS', [["  IF v_v.versiune IS DISTINCT FROM p_versiune_curenta THEN\n    RAISE EXCEPTION 'ctc: domeniul", "  IF false THEN\n    RAISE EXCEPTION 'ctc: domeniul"]]],
-  ['M8 execuția creată de două ori (CAS scos)', [["  IF v_e.versiune IS DISTINCT FROM p_versiune THEN\n    RAISE EXCEPTION 'ctc: execuția", "  IF false THEN\n    RAISE EXCEPTION 'ctc: execuția"]]],
+  ['M8 execuția creată de două ori (CAS scos)', [["  IF v_e.id IS DISTINCT FROM p_executie OR v_e.versiune IS DISTINCT FROM p_versiune THEN\n    RAISE EXCEPTION 'ctc: execuția", "  IF false THEN\n    RAISE EXCEPTION 'ctc: execuția"]]],
+  ['M8b CAS doar pe versiune (corectura întârziată scrie peste execuția recreată)', [["  IF v_e.id IS DISTINCT FROM p_executie OR v_e.versiune IS DISTINCT FROM p_versiune THEN\n    RAISE EXCEPTION 'ctc: execuția",
+    "  IF (p_versiune IS NULL AND v_e.id IS NOT NULL) OR v_e.versiune IS DISTINCT FROM p_versiune THEN\n    RAISE EXCEPTION 'ctc: execuția"]]],
   ['M9 sudura altui proiect / restrâns acceptată', [["  IF v_proiect IS NULL OR NOT public.fn_executie_proiect_permis(v_proiect, false) THEN\n    RAISE EXCEPTION 'ctc: execuțiile cer", "  IF v_proiect IS NULL THEN\n    RAISE EXCEPTION 'ctc: execuțiile cer"]]],
   ['M10 autorizația altei persoane acceptată', [['          AND a.employee_id::bigint IS NOT DISTINCT FROM p_employee::bigint AND a.extern_id::bigint IS NOT DISTINCT FROM p_extern) THEN', ') THEN']]],
   ['M11 poansonul altei persoane acceptat', [["    PERFORM 1 FROM public.ctc_poansoane x WHERE x.id = p_poanson AND x.stare = 'activa'\n       AND x.employee_id IS NOT DISTINCT FROM p_employee AND x.extern_id IS NOT DISTINCT FROM p_extern FOR KEY SHARE;",
     "    PERFORM 1 FROM public.ctc_poansoane x WHERE x.id = p_poanson AND x.stare = 'activa' FOR KEY SHARE;"]]],
-  ['M12 valabilitatea fără expirare (expirata = trecut)', [["                             WHEN sd.a_exp < sd.data_executie THEN jsonb_build_array('neconcordanta', 'expirata_la_executie')\n", '']]],
+  ['M12 valabilitatea fără expirare (expirata = trecut)', [["                             WHEN NOT sd.a_fara AND sd.a_exp IS NOT NULL AND sd.a_exp < sd.data_executie THEN jsonb_build_array('neconcordanta', 'expirata_la_executie')\n", '']]],
   ['M13 procesul necomparat (orice proces acoperit)', [["                       WHEN sd.w_proc <@ sd.d_proc THEN jsonb_build_array('trecut', 'proces_acoperit')", "                       WHEN true THEN jsonb_build_array('trecut', 'proces_acoperit')"]]],
   ['M14 corectura CTC ignorată (doar procedura)', [['           coalesce(ex.procedee_ctc, pr.procedee) AS w_proc,', '           pr.procedee AS w_proc,']]],
   ['M15 data lipsă = trecut', [["                             WHEN sd.data_executie IS NULL THEN jsonb_build_array('necunoscut', 'data_executie_lipsa')\n", "                             WHEN sd.data_executie IS NULL THEN jsonb_build_array('trecut', 'data_executie_lipsa')\n"]]],
   ['M16 sfârșitul deciziei înlocuite nederivat', [['least(d.data_efect_pana, d.succ_efect - 1),\n', 'd.data_efect_pana,\n']]],
   ['M17 ctc din decizia HR CTC_QC (nu din rubrică)', [["'roluri_hr', jsonb_build_object('rte', jsonb_build_array('RTE', 'RTE_MEC'), 'rts', jsonb_build_array('RTS'), 'sef_santier', jsonb_build_array('SEF_SANTIER')),",
     "'roluri_hr', jsonb_build_object('rte', jsonb_build_array('RTE', 'RTE_MEC'), 'rts', jsonb_build_array('RTS'), 'sef_santier', jsonb_build_array('SEF_SANTIER'), 'ctc', jsonb_build_array('CTC_QC')),"]]],
-  ['M18 hr_decizie_id ales de client', [['  NEW.hr_decizie_id := NULL;\n', '']]],
-  ['M19 hr_decizie_id pentru oricine are decizia pe rol', [['     WHERE t.sursa = \'hr_decizie\' AND t.employee_id = NEW.employee_id AND t.perioada_sigura;', "     WHERE t.sursa = 'hr_decizie' AND t.perioada_sigura;"]]],
+  ['M18 procedura „fără expirare” fără emitere = trecut (ordinea veche)', [["                WHEN pr.data_emitere IS NULL THEN jsonb_build_array('necunoscut', 'procedura_emitere_lipsa')\n                WHEN pr.fara_expirare THEN jsonb_build_array('trecut', 'procedura_fara_expirare')\n",
+    "                WHEN pr.fara_expirare THEN jsonb_build_array('trecut', 'procedura_fara_expirare')\n                WHEN pr.data_emitere IS NULL THEN jsonb_build_array('necunoscut', 'procedura_emitere_lipsa')\n"]]],
+  ['M19 cursorul verificării doar pe execuție (sudorii rămași se pierd)', [['   WHERE p_dupa IS NULL OR (vf.id, coalesce(vf.sudor_id, 0)) > (p_dupa, p_dupa_sudor)', '   WHERE p_dupa IS NULL OR vf.id > p_dupa']]],
+  ['M19b plafonul paginii pe execuții, nu pe rânduri', [['   ORDER BY vf.id, coalesce(vf.sudor_id, 0) LIMIT p_limita;', '   ORDER BY vf.id, coalesce(vf.sudor_id, 0);']]],
   ['M20 execuția pe o sudură anulată', [["    IF v_s.proiect_id IS NULL OR v_s.stare = 'anulata' THEN", '    IF v_s.proiect_id IS NULL THEN']]],
   ['M21 retragerea execuției cu sudori activi', [["  IF EXISTS (SELECT 1 FROM public.ctc_sudura_sudori z WHERE z.executie_id = p_executie AND z.stare = 'activa') THEN\n    RAISE EXCEPTION", "  IF false THEN\n    RAISE EXCEPTION"]]],
   ['M22 istoricul nu se scrie la corectură', [['CREATE TRIGGER trg_ctc_sudare_istoric_executie AFTER UPDATE ON public.ctc_sudura_executii FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_sudare_istoric_scrie();\n', '']]],
@@ -524,8 +531,8 @@ for (const [nume, inl, re] of [
   ['S8 o funcție nouă cheamă fn_izo_ (închiderea porții E2)', [["  IF NOT public.fn_ctc_drept(false) THEN\n    RAISE EXCEPTION 'ctc: sudorii cer acces la modulul CTC' USING ERRCODE = '42501';",
     "  IF NOT public.fn_ctc_drept(false) OR 'fn_izo_x' IS NULL THEN\n    RAISE EXCEPTION 'ctc: sudorii cer acces la modulul CTC' USING ERRCODE = '42501';"]], /cod dinamic \/ fn_izo_/],
   ['S9 indexul execuțiilor fără filtrul „activa”', [["CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq ON public.ctc_sudura_executii (sudura_id, remediere) WHERE stare = 'activa';", 'CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq ON public.ctc_sudura_executii (sudura_id, remediere);']], /postconditie: indexul unic ctc_sudura_executii_cheie_uq/],
-  ['S10 garda titularului și pe UPDATE', [['CREATE TRIGGER trg_ctc_semnatari_titular BEFORE INSERT ON public.ctc_registru_semnaturi', 'CREATE TRIGGER trg_ctc_semnatari_titular BEFORE INSERT OR UPDATE ON public.ctc_registru_semnaturi']], /postconditie: trigger-ul ctc_registru_semnaturi\.trg_ctc_semnatari_titular/],
-  ['S11 CHECK-ul nou fără restricția pe rol', [["  CHECK (hr_decizie_id IS NULL OR (employee_id IS NOT NULL AND rol IN ('rte', 'rts', 'sef_santier')));", '  CHECK (hr_decizie_id IS NULL OR employee_id IS NOT NULL);']], /postconditie: CHECK-urile \/ politica \/ datele ctc_registru_semnaturi/],
+  ['S10 un trigger nou pe registrul S0b', [['-- ─── 10. Postcondiții', 'CREATE TRIGGER trg_zz BEFORE INSERT ON public.ctc_registru_semnaturi FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();\n-- ─── 10. Postcondiții']], /postconditie: triggerele ctc_registru_semnaturi/],
+  ['S11 CHECK-ul rezervat S0b relaxat', [['-- ─── 10. Postcondiții', 'ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck;\nALTER TABLE public.ctc_registru_semnaturi ADD CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck CHECK (hr_decizie_id IS NULL OR hr_decizie_id > 0);\n-- ─── 10. Postcondiții']], /postconditie: CHECK-urile \/ politica ctc_registru_semnaturi/],
   ['S12 un rol în plus în listă', [["'roluri', jsonb_build_array('ctc', 'sef_santier', 'rte', 'rts', 'diriginte', 'proiectant', 'isc', 'examinator_vt', 'controlor', 'subcontractor'),\n    'roluri_hr'",
     "'roluri', jsonb_build_array('ctc', 'sef_santier', 'rte', 'rts', 'diriginte', 'proiectant', 'isc', 'examinator_vt', 'controlor', 'subcontractor', 'rtz'),\n    'roluri_hr'"]], /postconditie: listele rolurilor/],
   ['S13 ștampila porții scrisă literal (nu calculată)', [["  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());\n  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());\n  -- IZO POST",
@@ -546,34 +553,28 @@ const rezultat = async (scenariu, text) => {
 const SCEN = {
   faraL15: (db, t) => livreaza(db, t, { ag: false }),
   portiRosii: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e2}'::text[] $f$`); return livreaza(db, t) },
-  gardaS0b: async (db, t) => { await db.exec(S0B_GARDA_SCHIMBATA); return livreaza(db, t) },
+  dreptS0a: async (db, t) => { await db.exec(S0A_DREPT_SCHIMBAT); return livreaza(db, t) },
   strainNecunoscut: async (db, t) => { await db.exec(`CREATE FUNCTION public.fn_ctc_zz() RETURNS boolean LANGUAGE sql AS $f$ SELECT true $f$`); return livreaza(db, t) },
   triggerStrain: async (db, t) => { await db.exec('CREATE TRIGGER trg_zz BEFORE INSERT ON public.ctc_registru_semnaturi FOR EACH ROW EXECUTE FUNCTION public.set_updated_at()'); return livreaza(db, t) },
-  checkSchimbat: async (db, t) => { await db.exec('ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck; ALTER TABLE public.ctc_registru_semnaturi ADD CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck CHECK (hr_decizie_id IS NULL OR hr_decizie_id > 0)'); return livreaza(db, t) },
   revDate: async (db, t) => { await livreaza(db, MIG); await db.exec(DATE_S9A); return revino(db, t) },
-  revBifa: async (db, t) => { await livreaza(db, MIG); await db.exec(BIFA_TITULAR); return revino(db, t) },
   revCorp: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_poansoane_parseaza(p_celula text) RETURNS text[] LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$ SELECT NULL::text[] $f$;`); return revino(db, t) },
-  revTrigger: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER trg_ctc_semnatari_titular'); return revino(db, t) },
+  revTrigger: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_poansoane DISABLE TRIGGER trg_ctc_sudare_poanson_garda'); return revino(db, t) },
   revDep: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_sudare_optiuni() $f$;`); return revino(db, t) },
   revIndex: async (db, t) => { await livreaza(db, MIG); await db.exec('DROP INDEX public.ctc_poansoane_cod_ix'); return revino(db, t) },
-  revCheck: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_ck; ALTER TABLE public.ctc_registru_semnaturi ADD CONSTRAINT ctc_registru_semnaturi_hr_decizie_ck CHECK (hr_decizie_id IS NULL OR hr_decizie_id > 0)'); return revino(db, t) },
   revPortiRosii: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e2}'::text[] $f$`); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270126a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
   ['P2 migrare: fără PRE-ul porților', 'mig', [["  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN\n    RAISE EXCEPTION '20270126a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();\n  END IF;\n", '']], 'portiRosii'],
-  ['P3 migrare: fără cererea amprentelor S0a / S0b', 'mig', [["    RAISE EXCEPTION '20270126a: 20270122a (S0a) / 20270123a (S0b) / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; S9a se aplica DUPA S0b; nimic schimbat';\n", '']], 'gardaS0b'],
+  ['P3 migrare: fără cererea amprentelor S0a / S0b', 'mig', [["    RAISE EXCEPTION '20270126a: 20270122a (S0a) / 20270123a (S0b) / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; S9a se aplica DUPA S0b; nimic schimbat';\n", '']], 'dreptS0a'],
   ['P4 migrare: fără refuzul fn_ctc_ străine necunoscute', 'mig', [['  IF v_necunoscute IS NOT NULL THEN\n', '  IF false THEN\n']], 'strainNecunoscut'],
-  ['P5 migrare: fără verificarea trigger-elor ctc_registru_semnaturi', 'mig', [["    RAISE EXCEPTION '20270126a: triggerele ctc_registru_semnaturi difera de 20270123a: %', coalesce(v_rau, '(niciunul)');\n", '']], 'triggerStrain'],
-  ['P6 migrare: fără verificarea CHECK-ului rezervat S0b', 'mig', [["    RAISE EXCEPTION '20270126a: CHECK-urile ctc_registru_semnaturi difera de 20270123a: %', coalesce(v_rau, '(niciunul)');\n", '']], 'checkSchimbat'],
+  ['P5 migrare: fără postcondiția „registrul S0b neatins”', 'mig', [["    RAISE EXCEPTION '20270126a: postconditie: triggerele ctc_registru_semnaturi: %', v_rau;\n", '']], 'triggerStrain'],
   ['R1 revenire: fără refuzul pe date S9a', 'rev', [["  IF v_date > 0 THEN\n    RAISE EXCEPTION '20270126a revenire: exista % randuri in tabelele S9a", "  IF false THEN\n    RAISE EXCEPTION '20270126a revenire: exista % randuri in tabelele S9a"]], 'revDate'],
-  ['R2 revenire: fără refuzul pe bifele legate', 'rev', [["  IF v_date > 0 THEN\n    RAISE EXCEPTION '20270126a revenire: exista % bife", "  IF false THEN\n    RAISE EXCEPTION '20270126a revenire: exista % bife"]], 'revBifa'],
   ['R3 revenire: fără corp_md5', 'rev', [['     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);', "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);"]], 'revCorp'],
   ['R4 revenire: fără starea trigger-ului', 'rev', [["AND tg.tgtype = r.tip AND tg.tgenabled::text = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0\n                     AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN\n      RAISE EXCEPTION '20270126a revenire: trigger-ul",
     "AND tg.tgtype = r.tip AND tg.tgqual IS NULL AND tg.tgnargs = 0\n                     AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN\n      RAISE EXCEPTION '20270126a revenire: trigger-ul"]], 'revTrigger'],
   ['R5 revenire: fără verificarea dependențelor textuale', 'rev', [["                     AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN", '                     AND false) THEN']], 'revDep'],
   ['R6 revenire: fără definițiile indexurilor', 'rev', [["    RAISE EXCEPTION '20270126a revenire: indexurile tabelelor S9a nu sunt cele livrate';", '    NULL;']], 'revIndex'],
-  ['R7 revenire: fără verificarea CHECK-ului nou', 'rev', [["    RAISE EXCEPTION '20270126a revenire: CHECK-ul ctc_registru_semnaturi.ctc_registru_semnaturi_hr_decizie_ck nu e cel din 20270126a';", '    NULL;']], 'revCheck'],
   ['R8 revenire: fără PRE-ul porților', 'rev', [["  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN\n    RAISE EXCEPTION '20270126a revenire: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();\n  END IF;\n", '']], 'revPortiRosii'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
@@ -586,7 +587,7 @@ console.log('6. porțile REALE: poarta E2 a Izometriei cu funcțiile S9a')
 {
   const { construiestePortiReale } = await import(pathToFileURL(join(ROOT, 'scripts/pglite/fixturi/porti_reale_e2.mjs')).href)
   const fnS9a = [...MIG.matchAll(/^CREATE FUNCTION public\.fn_ctc_[\s\S]*?\$f\$;$/gm)].map(m => m[0])
-  ok(fnS9a.length === 32, `cele 32 de funcții S9a extrase din migrare (${fnS9a.length})`)
+  ok(fnS9a.length === 31, `cele 31 de funcții S9a extrase din migrare (${fnS9a.length})`)
   // tabelele citite (izo_suduri, ca pe producție) și tipurile-rând întoarse de RPC-uri există ÎNAINTEA ștampilelor fixture-ului
   const TIPURI = `CREATE TABLE public.izo_suduri (id bigint PRIMARY KEY, proiect_id bigint, tronson_id bigint, nr int, sufix text, stare text, poanson text, data_sudura date);
     ${['ctc_proceduri_sudare', 'ctc_poansoane', 'ctc_autorizatii_domeniu', 'ctc_sudura_executii', 'ctc_sudura_sudori'].map(t => `CREATE TABLE public.${t} (id bigint);`).join(' ')}`
@@ -600,7 +601,7 @@ console.log('6. porțile REALE: poarta E2 a Izometriei cu funcțiile S9a')
   for (const f of fnS9a) await db.exec(f)
   await db.exec(STAMPEAZA)
   const dupa = await lipsa()
-  ok(dupa.length === 0, 'poarta E2 REALĂ rămâne verde cu cele 32 de funcții S9a + ștampilele recalculate (DEFINER-ele care citesc izo_suduri nu intră în închiderea citirilor): ' + JSON.stringify(dupa).slice(0, 200))
+  ok(dupa.length === 0, 'poarta E2 REALĂ rămâne verde cu cele 31 de funcții S9a + ștampilele recalculate (DEFINER-ele care citesc izo_suduri nu intră în închiderea citirilor): ' + JSON.stringify(dupa).slice(0, 200))
   await db.exec(`CREATE FUNCTION public.fn_ctc_zz_mutant() RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT count(*) FROM public.izo_importuri $f$`)
   await db.exec(STAMPEAZA)
   const rosu = await lipsa()

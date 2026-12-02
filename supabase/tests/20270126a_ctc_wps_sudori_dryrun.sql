@@ -15,7 +15,7 @@
 --                 poansonul altuia = 23514, persoana dubla = 23505; retragerea executiei cu sudori = 23514; corectura CAS + istoric
 --   t_propune     coduri + titularii activi la data de referinta (gasit / cod_necunoscut / fara_data); celula nedesfacuta = coduri NULL; paginare keyset
 --   t_verificare  trecut / neconcordanta (expirata, proces neacoperit, grosime) / necunoscut (data lipsa, domeniu neconfirmat, fara sudori) cu motivele
---   t_semnatari   RTE inlocuit (perioada derivata), rubrica CTC, rol fara sursa; bifa -> hr_decizie_id doar pentru titularul sigur; verificarea bifelor
+--   t_semnatari   RTE inlocuit (perioada derivata), rubrica CTC, rol fara sursa; verificarea bifelor (decizia HR a titularului la citire; registrul S0b nescris)
 -- FIXTURI: coloanele si constrangerile PRODUCTIEI cunoscute (employees.department NOT NULL, profiles.role explicit, app_modules, cod_intern UNIQUE, hr_decizii
 --   CHECK-urile 20261018a: origine 'import' fara titlu / semnatar, numar + an; izo_suduri: sursa 'dosar' cere randul de import 20270117a). Daca pe clona apare
 --   alta constrangere (preview-ul listeaza coloanele NOT NULL fara implicit), se completeaza DOAR blocul FIXTURI.
@@ -29,7 +29,7 @@ BEGIN
   IF nullif(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL OR nullif(current_setting('request.jwt.claims', true), '') IS NOT NULL THEN
     RAISE EXCEPTION 'DRY 20270126a PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
   END IF;
-  IF to_regprocedure('public.fn_ctc_sudori_verificare(bigint, bigint, bigint, integer)') IS NULL OR to_regclass('public.ctc_sudura_executii') IS NULL THEN
+  IF to_regprocedure('public.fn_ctc_sudori_verificare(bigint, bigint, bigint, bigint, integer)') IS NULL OR to_regclass('public.ctc_sudura_executii') IS NULL THEN
     RAISE EXCEPTION 't_drept FAIL: migrarea 20270126a nu e aplicata (RPC-urile / tabelele lipsesc)';
   END IF;
   INSERT INTO public.app_modules (key, parent_key, name, is_active, show_on_homepage) VALUES ('ctc', NULL, 'CTC', true, true), ('executie', NULL, 'Executie', true, true)
@@ -195,7 +195,7 @@ BEGIN
      OR NOT pg_temp.sw_refuza('ni', format('SELECT * FROM public.fn_ctc_sudori_propune(%s, NULL, NULL, 10)', pg_temp.sw_v('c1')), '42501')
      OR NOT pg_temp.sw_refuza('ni', 'SELECT * FROM public.fn_ctc_sudori_persoane()', '42501')
      OR NOT pg_temp.sw_refuza('ni', format('SELECT * FROM public.fn_ctc_semnatari_perioade(%s)', pg_temp.sw_v('c1')), '42501')
-     OR NOT pg_temp.sw_refuza('rs', format('SELECT * FROM public.fn_ctc_sudori_verificare(%s, NULL, NULL, 10)', pg_temp.sw_v('c1')), '42501')
+     OR NOT pg_temp.sw_refuza('rs', format('SELECT * FROM public.fn_ctc_sudori_verificare(%s, NULL, NULL, NULL, 10)', pg_temp.sw_v('c1')), '42501')
      OR NOT pg_temp.sw_refuza('rs', format('SELECT * FROM public.fn_ctc_sudori_propune(%s, NULL, NULL, 10)', pg_temp.sw_v('c1')), '42501')
      OR NOT pg_temp.sw_refuza('rs', format('SELECT * FROM public.fn_ctc_semnatari_perioade(%s)', pg_temp.sw_v('c1')), '42501')
      OR NOT pg_temp.sw_refuza('rs', format('SELECT * FROM public.fn_ctc_semnatari_verifica(%s)', pg_temp.sw_v('c1')), '42501')
@@ -208,8 +208,8 @@ BEGIN
   PERFORM pg_temp.sw_ca('rs');
   PERFORM 1 FROM public.fn_ctc_sudori_propune(pg_temp.sw_v('c2'), NULL, NULL, 10);
   PERFORM pg_temp.sw_postgres();
-  v_m1 := pg_temp.sw_mesaj('rs', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w1')));
-  v_m2 := pg_temp.sw_mesaj('rs', 'SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), 999999999, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)');
+  v_m1 := pg_temp.sw_mesaj('rs', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w1')));
+  v_m2 := pg_temp.sw_mesaj('rs', 'SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), 999999999, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)');
   IF v_m1 NOT LIKE '42501:%' OR v_m1 IS DISTINCT FROM v_m2 THEN RAISE EXCEPTION 't_drept FAIL: oracol / refuz rs (% | %)', v_m1, v_m2; END IF;
   -- fara JWT (rolul authenticated fara sub) = 42501
   BEGIN
@@ -219,7 +219,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   PERFORM pg_temp.sw_postgres();
-  IF has_function_privilege('anon', 'public.fn_ctc_sudori_persoane()', 'EXECUTE') OR has_function_privilege('anon', 'public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, integer, text)', 'EXECUTE') THEN
+  IF has_function_privilege('anon', 'public.fn_ctc_sudori_persoane()', 'EXECUTE') OR has_function_privilege('anon', 'public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, bigint, integer, text)', 'EXECUTE') THEN
     RAISE EXCEPTION 't_drept FAIL: anon are EXECUTE';
   END IF;
   RAISE NOTICE 'DRY 20270126a t_drept OK';
@@ -390,25 +390,45 @@ DO $t$
 DECLARE e public.ctc_sudura_executii%ROWTYPE; z public.ctc_sudura_sudori%ROWTYPE; v_k uuid := 'a0000000-0000-4000-8000-000000000021';
 BEGIN
   PERFORM pg_temp.sw_ca('ed');
-  e := public.fn_ctc_executie_salveaza(v_k, pg_temp.sw_v('w1'), 0, DATE '2026-03-10', pg_temp.sw_v('wps'), NULL, NULL, NULL, NULL, NULL, NULL);
+  e := public.fn_ctc_executie_salveaza(v_k, pg_temp.sw_v('w1'), 0, DATE '2026-03-10', pg_temp.sw_v('wps'), NULL, NULL, NULL, NULL, NULL, NULL, NULL);
   IF e.proiect_id <> pg_temp.sw_v('p1') OR e.tronson_id <> pg_temp.sw_v('t1') OR e.versiune <> 1 OR e.remediere <> 0 THEN RAISE EXCEPTION 't_executii FAIL: initiala %', to_jsonb(e); END IF;
   PERFORM set_config('dry.x0', e.id::text, true);
-  IF (public.fn_ctc_executie_salveaza(v_k, pg_temp.sw_v('w1'), 0, DATE '2026-03-10', pg_temp.sw_v('wps'), NULL, NULL, NULL, NULL, NULL, NULL)).id <> e.id THEN
+  IF (public.fn_ctc_executie_salveaza(v_k, pg_temp.sw_v('w1'), 0, DATE '2026-03-10', pg_temp.sw_v('wps'), NULL, NULL, NULL, NULL, NULL, NULL, NULL)).id <> e.id THEN
     RAISE EXCEPTION 't_executii FAIL: retry';
   END IF;
-  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w1'), 1, NULL, pg_temp.sw_v('wps'), NULL, NULL, NULL, NULL, NULL, NULL);
+  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w1'), 1, NULL, pg_temp.sw_v('wps'), NULL, NULL, NULL, NULL, NULL, NULL, NULL);
   PERFORM set_config('dry.x1r', e.id::text, true);
-  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w4'), 0, DATE '2026-03-11', NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w4'), 0, DATE '2026-03-11', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
   PERFORM set_config('dry.x4', e.id::text, true);
   PERFORM pg_temp.sw_postgres();
-  IF NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w1')), '40001')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, current_date + 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w2')), '22023')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 10, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w2')), '22023')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w3')), '23514')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, %s, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w2'), pg_temp.sw_v('wpqr_retras')), '23514')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL)', pg_temp.sw_v('w1')), '22023')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, 5, ''x'')', pg_temp.sw_v('w1')), '40001') THEN
+  IF NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w1')), '40001')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, current_date + 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w2')), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 10, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w2')), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w3')), '23514')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, %s, NULL, NULL, NULL, NULL, NULL, NULL, NULL)', pg_temp.sw_v('w2'), pg_temp.sw_v('wpqr_retras')), '23514')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL)', pg_temp.sw_v('w1')), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 5, ''x'')', pg_temp.sw_v('w1')), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, %s, NULL, ''x'')', pg_temp.sw_v('w1'), pg_temp.sw_v('x0')), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, %s, 5, ''x'')', pg_temp.sw_v('w1'), pg_temp.sw_v('x0')), '40001')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, NULL, NULL, NULL, NULL, NULL, NULL, %s, 1, ''x'')', pg_temp.sw_v('w1'), pg_temp.sw_v('x1r')), '40001') THEN
     RAISE EXCEPTION 't_executii FAIL: refuzurile';
+  END IF;
+  -- retragere → recreare pe aceeași (sudură, remediere) → corectura întârziată a execuției VECHI (aceeași versiune 1) = 40001, cea nouă neatinsă (r1 P1)
+  PERFORM pg_temp.sw_ca('ed');
+  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w2'), 0, DATE '2026-03-12', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+  PERFORM set_config('dry.xv', e.id::text, true);
+  e := public.fn_ctc_executie_retrage(gen_random_uuid(), e.id, 'introdusa gresit');
+  -- execuția nouă: WPS activ, „fără expirare”, FĂRĂ data emiterii (verificarea trebuie să dea „necunoscut”, nu „trecut”)
+  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w2'), 0, DATE '2026-03-10',
+         (public.fn_ctc_procedura_adauga(gen_random_uuid(), 'wps', 'DRY-WPS-FE', '', NULL, NULL, true, ARRAY['135', '136'], ARRAY['1.2'], 6.30, 12.50, 219.1, 711.0,
+                                         ARRAY['H-L045'], ARRAY['BW'], NULL, NULL)).id, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+  PERFORM set_config('dry.xn', e.id::text, true);
+  PERFORM pg_temp.sw_postgres();
+  IF e.versiune <> 1 OR e.id = pg_temp.sw_v('xv')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_executie_salveaza(gen_random_uuid(), %s, 0, DATE ''2026-01-05'', NULL, NULL, NULL, NULL, NULL, %s, 1, ''corectura tarzie'')',
+                                           pg_temp.sw_v('w2'), pg_temp.sw_v('xv')), '40001')
+     OR (SELECT x.versiune::text || ':' || x.data_executie FROM public.ctc_sudura_executii x WHERE x.id = pg_temp.sw_v('xn')) IS DISTINCT FROM '1:2026-03-10' THEN
+    RAISE EXCEPTION 't_executii FAIL: CAS pe identitatea executiei (retrasa % / noua %)', pg_temp.sw_v('xv'), pg_temp.sw_v('xn');
   END IF;
   -- sudorii: s1 cu autorizatia lui si poansonul AB1; s2 cu autorizatia expirata; extern-ul pe R; refuzurile
   PERFORM pg_temp.sw_ca('ed');
@@ -417,6 +437,7 @@ BEGIN
   z := public.fn_ctc_sudor_adauga(gen_random_uuid(), pg_temp.sw_v('x0'), pg_temp.sw_v('e_s2')::integer, NULL, pg_temp.sw_v('a2'), NULL);
   IF z.sursa <> 'manual' THEN RAISE EXCEPTION 't_executii FAIL: sudor s2 %', to_jsonb(z); END IF;
   z := public.fn_ctc_sudor_adauga(gen_random_uuid(), pg_temp.sw_v('x1r'), NULL, pg_temp.sw_v('x1'), pg_temp.sw_v('a3'), pg_temp.sw_v('pCD2b'));
+  z := public.fn_ctc_sudor_adauga(gen_random_uuid(), pg_temp.sw_v('xn'), pg_temp.sw_v('e_s1')::integer, NULL, pg_temp.sw_v('a1'), NULL);
   PERFORM pg_temp.sw_postgres();
   IF NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_sudor_adauga(gen_random_uuid(), %s, %s, NULL, %s, NULL)', pg_temp.sw_v('x0'), pg_temp.sw_v('e_s1'), pg_temp.sw_v('a1')), '23505')
      OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_sudor_adauga(gen_random_uuid(), %s, %s, NULL, %s, NULL)', pg_temp.sw_v('x1r'), pg_temp.sw_v('e_s1'), pg_temp.sw_v('a2')), '23514')
@@ -440,13 +461,43 @@ END $t$;
 -- ── t_verificare ──
 CREATE FUNCTION pg_temp.sw_ver(p_executie bigint, p_emp bigint, p_ext bigint) RETURNS jsonb LANGUAGE sql AS $f$
   SELECT jsonb_build_object('r', v.rezultat, 'v', (SELECT jsonb_object_agg(q.key, (q.value ->> 0) || ':' || (q.value ->> 1)) FROM jsonb_each(v.verificari) q))
-    FROM public.fn_ctc_sudori_verificare(pg_temp.sw_v('c1'), NULL, NULL, 500) v
+    FROM public.fn_ctc_sudori_verificare(pg_temp.sw_v('c1'), NULL, NULL, NULL, 500) v
    WHERE v.executie_id = p_executie AND v.employee_id IS NOT DISTINCT FROM p_emp::integer AND v.extern_id IS NOT DISTINCT FROM p_ext $f$;
 GRANT EXECUTE ON FUNCTION pg_temp.sw_ver(bigint, bigint, bigint) TO authenticated;
 DO $t$
-DECLARE j jsonb; e public.ctc_sudura_executii%ROWTYPE;
+DECLARE j jsonb; e public.ctc_sudura_executii%ROWTYPE; v_toate text; v_pag text := ''; v_d bigint; v_ds bigint; v_n integer; v_pagini integer := 0; rr record;
 BEGIN
   PERFORM pg_temp.sw_ca('ed');
+  -- paginarea pe RÂNDURI (keyset execuție + sudor), pagini de 1 rând: aceleași rânduri, în aceeași ordine, ca o singură pagină mare (r1 P1)
+  SELECT string_agg(v.executie_id || ':' || v.cheie_sudor, ',' ORDER BY v.executie_id, v.cheie_sudor), count(*) INTO v_toate, v_n
+    FROM public.fn_ctc_sudori_verificare(pg_temp.sw_v('c1'), NULL, NULL, NULL, 500) v;
+  IF v_n <> 5 OR (SELECT count(DISTINCT v.executie_id) FROM public.fn_ctc_sudori_verificare(pg_temp.sw_v('c1'), NULL, NULL, NULL, 500) v) <> 4 THEN
+    RAISE EXCEPTION 't_verificare FAIL: randurile (% randuri: %)', v_n, v_toate;
+  END IF;
+  LOOP
+    v_n := 0;
+    FOR rr IN SELECT v.executie_id, v.cheie_sudor FROM public.fn_ctc_sudori_verificare(pg_temp.sw_v('c1'), NULL, v_d, v_ds, 1) v LOOP
+      v_pag := v_pag || CASE WHEN v_pag = '' THEN '' ELSE ',' END || rr.executie_id || ':' || rr.cheie_sudor;
+      v_d := rr.executie_id; v_ds := rr.cheie_sudor; v_n := v_n + 1;
+    END LOOP;
+    EXIT WHEN v_n = 0;
+    v_pagini := v_pagini + 1;
+    IF v_pagini > 50 THEN RAISE EXCEPTION 't_verificare FAIL: paginarea nu se termina'; END IF;
+  END LOOP;
+  IF v_pag IS DISTINCT FROM v_toate OR v_pagini <> 5 THEN RAISE EXCEPTION 't_verificare FAIL: paginarea pe randuri (% pagini: % / %)', v_pagini, v_pag, v_toate; END IF;
+  PERFORM pg_temp.sw_postgres();
+  IF NOT pg_temp.sw_refuza('ed', format('SELECT * FROM public.fn_ctc_sudori_verificare(%s, NULL, %s, NULL, 10)', pg_temp.sw_v('c1'), pg_temp.sw_v('x0')), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT * FROM public.fn_ctc_sudori_verificare(%s, NULL, %s, -1, 10)', pg_temp.sw_v('c1'), pg_temp.sw_v('x0')), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT * FROM public.fn_ctc_sudori_verificare(%s, NULL, NULL, NULL, 501)', pg_temp.sw_v('c1')), '22023') THEN
+    RAISE EXCEPTION 't_verificare FAIL: cursorul invalid';
+  END IF;
+  PERFORM pg_temp.sw_ca('ed');
+  -- WPS activ „fără expirare” dar FĂRĂ data emiterii: procedura = necunoscut (nu trecut), restul trece → rezultatul general necunoscut (r1 P1)
+  j := pg_temp.sw_ver(pg_temp.sw_v('xn'), pg_temp.sw_v('e_s1'), NULL);
+  IF j IS DISTINCT FROM jsonb_build_object('r', 'necunoscut', 'v', jsonb_build_object('procedura', 'necunoscut:procedura_emitere_lipsa', 'autorizatie', 'trecut:autorizatie_a_titularului',
+       'valabilitate', 'trecut:valabila_la_executie', 'proces', 'trecut:proces_acoperit', 'grosime', 'trecut:grosime_acoperita', 'diametru', 'trecut:diametru_acoperit')) THEN
+    RAISE EXCEPTION 't_verificare FAIL: procedura fara emitere = %', j;
+  END IF;
   -- fiecare criteriu = „rezultat:motiv”, comparat INTEGRAL (un rezultat schimbat cu același motiv e prins)
   j := pg_temp.sw_ver(pg_temp.sw_v('x0'), pg_temp.sw_v('e_s1'), NULL);
   IF j IS DISTINCT FROM jsonb_build_object('r', 'trecut', 'v', jsonb_build_object('procedura', 'trecut:procedura_fara_expirare', 'autorizatie', 'trecut:autorizatie_a_titularului',
@@ -471,7 +522,7 @@ BEGIN
     RAISE EXCEPTION 't_verificare FAIL: fara sudori = %', j;
   END IF;
   -- corectura CTC (CAS + motiv): procesul 141 si grosimea 31 -> s1 neconcordanta pe proces si grosime; istoricul pastreaza randul vechi
-  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w1'), 0, DATE '2026-03-10', pg_temp.sw_v('wps'), ARRAY['141'], 31.00, NULL, NULL, 1, 'procesul real din tabelul sudorilor');
+  e := public.fn_ctc_executie_salveaza(gen_random_uuid(), pg_temp.sw_v('w1'), 0, DATE '2026-03-10', pg_temp.sw_v('wps'), ARRAY['141'], 31.00, NULL, NULL, pg_temp.sw_v('x0'), 1, 'procesul real din tabelul sudorilor');
   IF e.versiune <> 2 OR e.motiv_modificare IS NULL THEN RAISE EXCEPTION 't_verificare FAIL: corectura %', to_jsonb(e); END IF;
   j := pg_temp.sw_ver(pg_temp.sw_v('x0'), pg_temp.sw_v('e_s1'), NULL);
   IF j IS DISTINCT FROM jsonb_build_object('r', 'neconcordanta', 'v', jsonb_build_object('procedura', 'trecut:procedura_fara_expirare', 'autorizatie', 'trecut:autorizatie_a_titularului',
@@ -544,13 +595,11 @@ BEGIN
      OR (SELECT string_agg(t.sursa, ',') FROM public.fn_ctc_titulari(pg_temp.sw_v('p1'), 'isc', DATE '2026-03-01') t) IS DISTINCT FROM 'fara_sursa' THEN
     RAISE EXCEPTION 't_semnatari FAIL: inainte de prima decizie / isc';
   END IF;
-  -- bifele: a semneaza rte pe doc1 in perioada lui -> hr_decizie_id = d1; b semneaza rte pe doc2 in perioada lui a -> NULL (nu e titular); c ctc; diriginte extern
+  -- bifele (RPC-ul S0b, neschimbat): a semneaza rte pe doc1 in perioada lui; b semneaza rte pe doc2 in perioada lui a (nu e titular); c ctc; diriginte extern.
+  -- S9a NU scrie in registru: hr_decizie_id ramane NULL pe toate; decizia HR a titularului apare la CITIRE, in verificare (cu dreptul pe proiect)
   z := public.fn_ctc_registru_bifa(gen_random_uuid(), v_doc1, 'rte', pg_temp.sw_v('e_a')::integer, NULL, DATE '2026-03-01');
-  IF z.hr_decizie_id IS DISTINCT FROM pg_temp.sw_v('d1') THEN RAISE EXCEPTION 't_semnatari FAIL: hr_decizie_id titular = %', z.hr_decizie_id; END IF;
   z := public.fn_ctc_registru_bifa(gen_random_uuid(), v_doc2, 'rte', pg_temp.sw_v('e_b')::integer, NULL, DATE '2026-03-01');
-  IF z.hr_decizie_id IS NOT NULL THEN RAISE EXCEPTION 't_semnatari FAIL: hr_decizie_id pentru netitular = %', z.hr_decizie_id; END IF;
   z := public.fn_ctc_registru_bifa(gen_random_uuid(), v_doc1, 'ctc', pg_temp.sw_v('e_c')::integer, NULL, DATE '2026-03-01');
-  IF z.hr_decizie_id IS NOT NULL THEN RAISE EXCEPTION 't_semnatari FAIL: hr_decizie_id pe ctc'; END IF;
   z := public.fn_ctc_registru_bifa(gen_random_uuid(), v_doc1, 'diriginte', NULL, 'ZZDRY DIRIGINTE', DATE '2026-03-01');
   z := public.fn_ctc_registru_bifa(gen_random_uuid(), v_doc1, 'sef_santier', pg_temp.sw_v('e_s1')::integer, NULL, DATE '2026-03-01');
   SELECT string_agg(v.rol || ':' || v.rezultat || ':' || v.motiv, ',' ORDER BY v.document_id, v.rol) INTO s FROM public.fn_ctc_semnatari_verifica(pg_temp.sw_v('c1')) v;
@@ -558,16 +607,17 @@ BEGIN
                         || 'rte:neconcordanta:semneaza_altcineva' THEN
     RAISE EXCEPTION 't_semnatari FAIL: verificarea bifelor = %', s;
   END IF;
-  PERFORM pg_temp.sw_postgres();
-  -- hr_decizie_id NU se alege din client: un INSERT direct (ca proprietarul, cu JWT) cu alta decizie primeste valoarea serverului; UPDATE-ul = 23514 (garda S0b)
-  PERFORM set_config('request.jwt.claim.sub', pg_temp.sw_u('ed')::text, true);
-  IF NOT pg_temp.sw_refuza(NULL, format('UPDATE public.ctc_registru_semnaturi SET hr_decizie_id = %s WHERE document_id = %s AND rol = ''rte''', pg_temp.sw_v('d2'), v_doc2), '23514') THEN
-    RAISE EXCEPTION 't_semnatari FAIL: hr_decizie_id modificabil';
+  -- decizia HR a titularului = la citire: bifa rte a lui a (titular sigur) poarta in „titulari” decizia d1; la b (netitular) titularul afisat e tot a / d1
+  IF (SELECT string_agg(v.employee_id || ':' || (q ->> 'employee_id') || ':' || (q ->> 'hr_decizie_id'), ',' ORDER BY v.document_id)
+        FROM public.fn_ctc_semnatari_verifica(pg_temp.sw_v('c1')) v CROSS JOIN LATERAL jsonb_array_elements(v.titulari) q WHERE v.rol = 'rte')
+     IS DISTINCT FROM pg_temp.sw_v('e_a') || ':' || pg_temp.sw_v('e_a') || ':' || pg_temp.sw_v('d1') || ',' || pg_temp.sw_v('e_b') || ':' || pg_temp.sw_v('e_a') || ':' || pg_temp.sw_v('d1') THEN
+    RAISE EXCEPTION 't_semnatari FAIL: decizia HR a titularului la citire';
   END IF;
-  INSERT INTO public.ctc_registru_semnaturi (document_id, carte_id, rol, employee_id, data_semnare, hr_decizie_id, creat_de)
-  VALUES (v_doc2, pg_temp.sw_v('c1'), 'ctc', pg_temp.sw_v('e_c')::integer, DATE '2026-03-01', pg_temp.sw_v('d2'), pg_temp.sw_u('ed')) RETURNING * INTO z;
-  IF z.hr_decizie_id IS NOT NULL THEN RAISE EXCEPTION 't_semnatari FAIL: hr_decizie_id ales din client = %', z.hr_decizie_id; END IF;
-  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM pg_temp.sw_postgres();
+  IF EXISTS (SELECT 1 FROM public.ctc_registru_semnaturi g WHERE g.carte_id = pg_temp.sw_v('c1') AND g.hr_decizie_id IS NOT NULL)
+     OR (SELECT count(*) FROM public.ctc_registru_semnaturi g WHERE g.carte_id = pg_temp.sw_v('c1')) <> 5 THEN
+    RAISE EXCEPTION 't_semnatari FAIL: registrul S0b scris de S9a (hr_decizie_id completat)';
+  END IF;
   RAISE NOTICE 'DRY 20270126a t_semnatari OK';
 END $t$;
 

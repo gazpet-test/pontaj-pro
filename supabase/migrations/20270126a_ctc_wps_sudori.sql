@@ -27,10 +27,9 @@
 --   6. SEMNATARII PE ROL + PERIOADĂ (D5; deciziile 6 + 7): rte / rts / sef_santier din hr_decizii (tipurile RTE + RTE_MEC / RTS / SEF_SANTIER, pe
 --      proiect; sfârșitul unei decizii înlocuite / revocate = data efectului celei care o înlocuiește − 1 zi), ctc din rubrica ctc_responsabili (S2b) pe
 --      TOATE proiectele, fără decizie HR; diriginte / proiectant / isc / examinator_vt / controlor / subcontractor = „fără sursă în ERP” (necunoscut).
---      O singură definiție internă (fn_ctc_titulari_perioade_interne / fn_ctc_titulari_interne), citită de fn_ctc_titulari, fn_ctc_semnatari_perioade,
---      fn_ctc_semnatari_verifica și de garda nouă pe ctc_registru_semnaturi (S0b): la o bifă pe rte / rts / sef_santier, hr_decizie_id = decizia
---      semnatarului valabilă sigur la data semnării (una singură), altfel NULL (= necunoscut, fără refuz). CHECK-ul S0b „hr_decizie_id IS NULL” se
---      înlocuiește cu „NULL sau angajat pe un rol cu decizie HR”; corpurile RPC-urilor S0b rămân neatinse.
+--      O singură definiție internă (fn_ctc_titulari_perioade_interne / fn_ctc_titulari_interne), citită de fn_ctc_titulari, fn_ctc_semnatari_perioade
+--      și fn_ctc_semnatari_verifica (bifele registrului S0b față de titulari, cu decizia HR a fiecărui titular — calculat la citire, cu dreptul CTC +
+--      accesul pe proiect). Registrul S0b (ctc_registru_semnaturi) rămâne NEATINS: nimic nu se scrie în el, coloana rezervată hr_decizie_id rămâne NULL.
 -- Dreptul: citirea = fn_ctc_drept(false) (S0a: owner / modulul ctc / ctc.*), scrierea = fn_ctc_drept(true) (editor / admin); pe datele unui proiect
 --   (execuții, sudori, propuneri, semnatari) și accesul pe proiect al Execuției fn_executie_proiect_permis(proiect, false) (L09). Refuz generic 42501.
 --   Clienții (authenticated) doar CITESC tabelele noi (RLS); scrierile trec prin RPC-uri SECURITY DEFINER (proprietar postgres, search_path fix,
@@ -38,15 +37,14 @@
 --   auth.uid() (L08). Fără DELETE / TRUNCATE (retrageri / versiuni). Datele personale ale sudorilor NU intră în tabelele CTC: doar referințe (employees.id,
 --   hr_personal_extern.id, hr_autorizatii.id); numele le dau funcțiile de citire (ca 20261222b).
 -- Lock-uri (L01 / L06): cheia intenției (INSERT … ON CONFLICT, înaintea oricărui lock) → lock-ul consultativ al obiectului (codul poansonului /
---   sudura / autorizația) → rândul părinte FOR UPDATE / FOR KEY SHARE → rândurile copil. Migrarea: ACCESS EXCLUSIVE pe ctc_registru_semnaturi (CHECK +
---   trigger), NOWAIT, bugetul de 1 s de la prima încercare; ocupat = 55P03, nimic schimbat.
--- Date: nicio dată existentă nu e schimbată (rândurile existente din ctc_registru_semnaturi au hr_decizie_id NULL și trec noul CHECK).
+--   sudura / autorizația) → rândul părinte FOR UPDATE / FOR KEY SHARE → rândurile copil. Migrarea creează doar obiecte noi (fără FK spre tabele existente,
+--   fără ALTER pe tabele existente): niciun lock puternic pe obiecte existente.
+-- Date: nicio dată existentă nu e schimbată; niciun obiect existent nu e schimbat (în afara ștampilelor porților Izometriei, recalculate identic).
 -- Porțile Izometriei: funcțiile noi CITESC izo_suduri ca proprietar (DEFINER) și nu cheamă nimic fn_izo_; nimic nu se creează / schimbă pe obiecte izo_*.
 --   Ritualul docs/izometrie/PORTI_REGULA.md: PRE (porțile verzi) în $pre$, ștampilele calculate + POST în $post$ (amprentele nu se schimbă, deci
 --   ștampilele recalculate ies identice).
 -- Ordinea livrării: (1) această migrare, (2) merge PR-ului de ecran (filele „WPS și sudori” și „Semnatari”). Ecranul înaintea BD-ului arată „încă
---   neactiv” (42P01 / PGRST202), fără scrieri. Revenire: supabase/revenire/20270126a_ctc_wps_sudori_ROLLBACK.sql (refuză cu date în tabelele noi sau cu
---   hr_decizie_id completat în registru).
+--   neactiv” (42P01 / PGRST202), fără scrieri. Revenire: supabase/revenire/20270126a_ctc_wps_sudori_ROLLBACK.sql (refuză cu date în tabelele noi).
 -- Funcțiile fn_ctc_ STRĂINE (existente, neatinse) sunt EXACT 49, după nume: autorizațiile (5), rubrica S2b (2), scheletul S0a (21), registrul S0b (21);
 --   lista v_straine (aceeași în $pre$, $post$ și în revenire); orice altă fn_ctc_% = refuz în $pre$.
 DO $pre$
@@ -110,20 +108,17 @@ BEGIN
                  AND (p.proname LIKE 'fn\_ctc\_sudare\_%' OR p.proname LIKE 'fn\_ctc\_sudori\_%' OR p.proname LIKE 'fn\_ctc\_procedura\_%'
                       OR p.proname LIKE 'fn\_ctc\_poans%' OR p.proname LIKE 'fn\_ctc\_domeniu\_%' OR p.proname LIKE 'fn\_ctc\_executie\_%'
                       OR p.proname LIKE 'fn\_ctc\_sudor\_%' OR p.proname LIKE 'fn\_ctc\_titulari%' OR p.proname LIKE 'fn\_ctc\_semnatari\_%'))
-     OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_sudare\_%' OR tg.tgname = 'trg_ctc_semnatari_titular')
-     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conname = 'ctc_registru_semnaturi_hr_decizie_ck') THEN
+     OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_sudare\_%' OR tg.tgname LIKE 'trg\_ctc\_semnatari%') THEN
     RAISE EXCEPTION '20270126a: obiectele exista deja (reaplicare)';
   END IF;
-  -- S0a (20270122a) + S0b (20270123a) aplicate ÎNAINTE: tabelele lor cu RLS + funcțiile chemate de aici / de care depinde garda nouă, cu corpurile livrate
+  -- S0a (20270122a) + S0b (20270123a) aplicate ÎNAINTE: tabelele lor cu RLS + funcțiile chemate de cele noi, cu corpurile livrate
   -- (md5 pe prosrc fără CR), DEFINER / volatilitatea / calea / proprietarul / EXECUTE; fn_executie_proiect_permis (20261209a) — accesul pe proiect.
   IF EXISTS (SELECT 1 FROM unnest(ARRAY['ctc_carte_configuratii', 'ctc_registru_documente', 'ctc_registru_semnaturi', 'ctc_responsabili']) t
               WHERE NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.' || t) AND c.relkind = 'r' AND c.relrowsecurity))
      OR EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_ctc_drept(boolean)', '124242759e54cc879530f250ad86f561', 'sql', 's', true, true),
           ('public.fn_ctc_carte_drept(bigint, boolean)', '789f7a6b36a3743a8784fc5ced610583', 'sql', 's', true, true),
-          ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155', 'sql', 's', true, true),
-          ('public.fn_ctc_registru_semn_garda()', '13871eea784fdda12ba4744450f5f1e5', 'plpgsql', 'v', false, false),
-          ('public.fn_ctc_registru_bifa(uuid, bigint, text, integer, text, date)', '2cdc7288e22a62ecf410d54ba22ff296', 'plpgsql', 'v', true, true)
+          ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155', 'sql', 's', true, true)
         ) a(semnatura, amprenta, limbaj, vol, definer, exec_auth)
         LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
         WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM a.limbaj
@@ -144,7 +139,7 @@ BEGIN
       ('ctc_carti', 'id', 'bigint'), ('ctc_carti', 'proiect_id', 'bigint'),
       ('ctc_registru_semnaturi', 'id', 'bigint'), ('ctc_registru_semnaturi', 'document_id', 'bigint'), ('ctc_registru_semnaturi', 'carte_id', 'bigint'),
       ('ctc_registru_semnaturi', 'rol', 'text'), ('ctc_registru_semnaturi', 'employee_id', 'integer'), ('ctc_registru_semnaturi', 'extern_nume', 'text'),
-      ('ctc_registru_semnaturi', 'data_semnare', 'date'), ('ctc_registru_semnaturi', 'hr_decizie_id', 'bigint'), ('ctc_registru_semnaturi', 'stare', 'text'),
+      ('ctc_registru_semnaturi', 'data_semnare', 'date'), ('ctc_registru_semnaturi', 'stare', 'text'),
       ('ctc_responsabili', 'employee_id', 'integer'), ('ctc_responsabili', 'de_la', 'date'), ('ctc_responsabili', 'pana_la', 'date'),
       ('hr_decizii', 'id', 'bigint'), ('hr_decizii', 'tip_cod', 'text'), ('hr_decizii', 'nivel', 'text'), ('hr_decizii', 'proiect_id', 'bigint'),
       ('hr_decizii', 'employee_id', 'integer'), ('hr_decizii', 'data_efect', 'date'), ('hr_decizii', 'data_efect_pana', 'date'), ('hr_decizii', 'stare', 'text'),
@@ -167,62 +162,12 @@ BEGIN
       RAISE EXCEPTION '20270126a: coloana %.% lipseste sau are alt tip (%; asteptat %)', r.t, r.c, coalesce(v_tip, 'lipsa'), r.tipuri;
     END IF;
   END LOOP;
-END $pre$;
-
--- ─── 0. Lock-ul pe ctc_registru_semnaturi (CHECK înlocuit + trigger nou), ÎNAINTEA verificărilor de stare (L14): ACCESS EXCLUSIVE NOWAIT, bugetul 1 s de
---     la PRIMA încercare (șablonul 20270122a / 20270123a). Tabelele noi nu au FK spre tabele existente. ─────────────────────────────────────────────
-DO $lock$
-DECLARE v_incercari integer := 0; v_t0 timestamptz := clock_timestamp(); v_buget constant interval := interval '1 second';
-BEGIN
-  LOOP
-    IF clock_timestamp() >= v_t0 + v_buget THEN
-      RAISE EXCEPTION '20270126a: BUGET_LOCK: ctc_registru_semnaturi ocupat; % incercari, % ms de la prima incercare (bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
-        v_incercari, round(extract(epoch FROM clock_timestamp() - v_t0) * 1000), round(extract(epoch FROM clock_timestamp() - now()) * 1000) USING ERRCODE = '55P03';
-    END IF;
-    v_incercari := v_incercari + 1;
-    BEGIN
-      LOCK TABLE public.ctc_registru_semnaturi IN ACCESS EXCLUSIVE MODE NOWAIT;
-      EXIT;
-    EXCEPTION WHEN lock_not_available THEN
-      PERFORM pg_sleep(0.05);
-    END;
-  END LOOP;
-  IF clock_timestamp() >= v_t0 + v_buget THEN
-    RAISE EXCEPTION '20270126a: BUGET_LOCK: lock-ul obtinut abia la % ms de la prima incercare (% incercari; bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
-      round(extract(epoch FROM clock_timestamp() - v_t0) * 1000), v_incercari, round(extract(epoch FROM clock_timestamp() - now()) * 1000) USING ERRCODE = '55P03';
-  END IF;
+  -- nicio schimbare pe obiecte existente (doar obiecte noi + ștampilele porților): fără lock-uri puternice; momentul declarat pentru diagnosticul
+  -- runnerului (LOCK_TINUT) = începutul schimbărilor
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
-  RAISE NOTICE '20270126a: lock la % ms de la BEGIN (% incercari, % ms de la prima incercare)',
-    round(extract(epoch FROM clock_timestamp() - now()) * 1000), v_incercari, round(extract(epoch FROM clock_timestamp() - v_t0) * 1000);
-END $lock$;
-
--- ─── 1. Starea de dinainte (sub lock): ctc_registru_semnaturi EXACT ca în 20270123a (trigger-ele, CHECK-ul rezervat S9a, politica), fără hr_decizie_id ──
-DO $stare$
-DECLARE v_rau text; v_n bigint;
-BEGIN
-  SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_registru_semnaturi'::regclass AND NOT tgisinternal;
-  IF v_rau IS DISTINCT FROM 'trg_ctc_registru_semn_garda, trg_ctc_registru_semnaturi_fara_stergere, trg_ctc_registru_semnaturi_fara_truncate' THEN
-    RAISE EXCEPTION '20270126a: triggerele ctc_registru_semnaturi difera de 20270123a: %', coalesce(v_rau, '(niciunul)');
-  END IF;
-  -- CHECK-urile: EXACT cele 7 din 20270123a, după nume; cel rezervat S9a (singurul înlocuit) cu definiția lui exactă
-  SELECT string_agg(k.conname::text, ', ' ORDER BY k.conname::text) INTO v_rau
-    FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.contype = 'c';
-  IF v_rau IS DISTINCT FROM 'ctc_registru_semnaturi_extern_nume_check, ctc_registru_semnaturi_hr_decizie_s9a_ck, ctc_registru_semnaturi_motiv_retragere_check, '
-                            || 'ctc_registru_semnaturi_retrasa_ck, ctc_registru_semnaturi_rol_check, ctc_registru_semnaturi_semnatar_ck, ctc_registru_semnaturi_stare_check'
-     OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass
-           AND k.conname = 'ctc_registru_semnaturi_hr_decizie_s9a_ck' AND k.contype = 'c' AND k.convalidated) IS DISTINCT FROM 'CHECK ((hr_decizie_id IS NULL))' THEN
-    RAISE EXCEPTION '20270126a: CHECK-urile ctc_registru_semnaturi difera de 20270123a: %', coalesce(v_rau, '(niciunul)');
-  END IF;
-  SELECT string_agg(polname::text || ':' || polcmd::text || ':' || CASE WHEN polpermissive THEN 'p' ELSE 'r' END || ':' || coalesce(pg_get_expr(polqual, polrelid), ''), ', ' ORDER BY polname::text)
-    INTO v_rau FROM pg_policy WHERE polrelid = 'public.ctc_registru_semnaturi'::regclass;
-  IF v_rau IS DISTINCT FROM 'ctc_registru_semnaturi_select:r:p:fn_ctc_carte_drept(carte_id, false)' THEN
-    RAISE EXCEPTION '20270126a: politicile ctc_registru_semnaturi difera de 20270123a: %', coalesce(v_rau, '(niciuna)');
-  END IF;
-  SELECT count(*) INTO v_n FROM public.ctc_registru_semnaturi WHERE hr_decizie_id IS NOT NULL;
-  IF v_n > 0 THEN RAISE EXCEPTION '20270126a: % bife cu hr_decizie_id (CHECK-ul S0b il tine NULL); nimic schimbat', v_n; END IF;
-  SELECT count(*) INTO v_n FROM public.ctc_registru_semnaturi;
-  RAISE NOTICE '20270126a: bife existente in registru (neatinse; hr_decizie_id NULL trece noul CHECK): %', v_n;
-END $stare$;
+  RAISE NOTICE '20270126a: inceputul schimbarilor la % ms de la BEGIN (fara lock-uri puternice pe obiecte existente)',
+    round(extract(epoch FROM clock_timestamp() - now()) * 1000);
+END $pre$;
 
 -- ─── 2. Listele: O SINGURĂ definiție (L19) pentru CHECK-uri, gărzi, RPC-uri și ecran ────────────────────────────────────────────────────────
 -- procedee = ISO 4063 (procesele întâlnite la conductele de oțel); material_grupe = ISO/TR 15608; pozitii = ISO 6947 (țeavă: PH / PJ / H-L045 / J-L045);
@@ -1024,10 +969,12 @@ REVOKE ALL ON FUNCTION public.fn_ctc_domeniu_confirma(uuid, bigint, text[], nume
 GRANT EXECUTE ON FUNCTION public.fn_ctc_domeniu_confirma(uuid, bigint, text[], numeric, numeric, numeric, numeric, integer, text, text) TO authenticated;
 COMMENT ON FUNCTION public.fn_ctc_domeniu_confirma(uuid, bigint, text[], numeric, numeric, numeric, numeric, integer, text, text) IS 'CTC (S9a): confirmarea de pe scan a domeniului unei autorizații de sudor (procese, grosime, diametru; NULL = necunoscut); corectura = CAS pe versiune (40001) + motiv. Fără drept = 42501. 20270126a.';
 
--- execuția unei suduri (deciziile 3 + 5): creare (p_versiune NULL; una vie pe (sudură, remediere), altfel 40001) sau corectură (CAS pe versiune + motiv).
+-- execuția unei suduri (deciziile 3 + 5): creare (p_executie + p_versiune NULL; una vie pe (sudură, remediere), altfel 40001) sau corectură: CAS pe
+-- IDENTITATEA execuției citite (p_executie) ȘI pe versiunea ei, + motiv (o execuție retrasă și recreată pe aceeași (sudură, remediere) începe tot cu
+-- versiunea 1: fără id-ul citit, o corectură întârziată ar scrie peste cea nouă → 40001).
 -- Dreptul: scrierea CTC + accesul pe proiectul sudurii în Execuție (o sudură inexistentă și una pe un proiect nepermis dau același 42501, fără oracol).
 CREATE FUNCTION public.fn_ctc_executie_salveaza(p_cheie uuid, p_sudura bigint, p_remediere integer, p_data date, p_procedura bigint, p_procedee text[],
-  p_grosime numeric, p_diametru numeric, p_observatii text, p_versiune integer, p_motiv text)
+  p_grosime numeric, p_diametru numeric, p_observatii text, p_executie bigint, p_versiune integer, p_motiv text)
 RETURNS public.ctc_sudura_executii
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_rez bigint; v_proiect bigint; v_e public.ctc_sudura_executii%ROWTYPE; v_motiv text := nullif(btrim(coalesce(p_motiv, '')), '');
@@ -1049,12 +996,12 @@ BEGIN
   IF cardinality(p_procedee) = 0 OR p_grosime <> round(p_grosime, 2) OR p_diametru <> round(p_diametru, 1) THEN
     RAISE EXCEPTION 'ctc: lista proceselor nu e goală (lipsa = NULL); grosimea are cel mult 2 zecimale, diametrul cel mult 1' USING ERRCODE = '22023';
   END IF;
-  IF (p_versiune IS NULL) <> (v_motiv IS NULL) OR length(v_motiv) > 500 THEN
-    RAISE EXCEPTION 'ctc: crearea nu are motiv; o corectură cere versiunea citită și motivul (max. 500)' USING ERRCODE = '22023';
+  IF (p_versiune IS NULL) <> (v_motiv IS NULL) OR (p_versiune IS NULL) <> (p_executie IS NULL) OR length(v_motiv) > 500 THEN
+    RAISE EXCEPTION 'ctc: crearea nu are motiv; o corectură cere execuția și versiunea citite și motivul (max. 500)' USING ERRCODE = '22023';
   END IF;
   v_procedee := CASE WHEN p_procedee IS NULL THEN NULL ELSE ARRAY(SELECT DISTINCT x FROM unnest(p_procedee) AS x ORDER BY x) END;
   v_rez := public.fn_ctc_sudare_intentie(p_cheie, 'executie_salveaza', md5(jsonb_build_array(p_sudura, p_remediere, p_data, p_procedura, v_procedee, p_grosime,
-             p_diametru, v_obs, p_versiune, v_motiv)::text));
+             p_diametru, v_obs, p_executie, p_versiune, v_motiv)::text));
   IF v_rez IS NOT NULL THEN SELECT x.* INTO v_e FROM public.ctc_sudura_executii x WHERE x.id = v_rez; RETURN v_e; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('ctc_sudura:' || p_sudura, 0));
   IF p_procedura IS NOT NULL THEN
@@ -1062,8 +1009,8 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'ctc: procedura aleasă nu există sau e retrasă' USING ERRCODE = '23514'; END IF;
   END IF;
   SELECT x.* INTO v_e FROM public.ctc_sudura_executii x WHERE x.sudura_id = p_sudura AND x.remediere = p_remediere AND x.stare = 'activa' FOR UPDATE;
-  IF v_e.versiune IS DISTINCT FROM p_versiune THEN
-    RAISE EXCEPTION 'ctc: execuția s-a schimbat între timp (versiunea vie e %); reîncarcă', coalesce(v_e.versiune::text, 'niciuna') USING ERRCODE = '40001';
+  IF v_e.id IS DISTINCT FROM p_executie OR v_e.versiune IS DISTINCT FROM p_versiune THEN
+    RAISE EXCEPTION 'ctc: execuția s-a schimbat între timp (cea vie: %); reîncarcă', coalesce('#' || v_e.id || ' v' || v_e.versiune, 'niciuna') USING ERRCODE = '40001';
   END IF;
   IF v_e.id IS NULL THEN
     INSERT INTO public.ctc_sudura_executii (sudura_id, proiect_id, tronson_id, remediere, data_executie, procedura_id, procedee_ctc, grosime_ctc_mm, diametru_ctc_mm,
@@ -1078,9 +1025,9 @@ BEGIN
   UPDATE public.ctc_sudare_intentii i SET rezultat_id = v_e.id WHERE i.cheie = p_cheie;
   RETURN v_e;
 END $f$;
-REVOKE ALL ON FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, integer, text) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, integer, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, integer, text) IS 'CTC (S9a): execuția unei suduri (inițiala / remedierea): creare sau corectură cu CAS pe versiune (40001) și motiv; data, procedura, corecturile procesului / grosimii / diametrului. Fără drept = 42501. 20270126a.';
+REVOKE ALL ON FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, bigint, integer, text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, bigint, integer, text) TO authenticated;
+COMMENT ON FUNCTION public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, bigint, integer, text) IS 'CTC (S9a): execuția unei suduri (inițiala / remedierea): creare sau corectură cu CAS pe execuția citită + versiune (40001) și motiv; data, procedura, corecturile procesului / grosimii / diametrului. Fără drept = 42501. 20270126a.';
 
 -- retragerea unei execuții: doar fără sudori activi (se retrag întâi, explicit)
 CREATE FUNCTION public.fn_ctc_executie_retrage(p_cheie uuid, p_executie bigint, p_motiv text) RETURNS public.ctc_sudura_executii
@@ -1272,18 +1219,21 @@ REVOKE ALL ON FUNCTION public.fn_ctc_sudori_propune(bigint, bigint, bigint, inte
 GRANT EXECUTE ON FUNCTION public.fn_ctc_sudori_propune(bigint, bigint, bigint, integer) TO authenticated;
 COMMENT ON FUNCTION public.fn_ctc_sudori_propune(bigint, bigint, bigint, integer) IS 'CTC (S9a): sudurile proiectului cărții, pe pagini (keyset pe id), cu propunerea din poanson (codurile desfăcute, titularii activi la data de referință; nimic scris). Fără drept = 42501. 20270126a.';
 
--- VERIFICAREA la data execuției (regula comună §5; O SINGURĂ definiție, L19), pe execuțiile active ale cărții (opțional un tronson), pe pagini (keyset pe
--- id-ul execuției, p_limita ≤ 500 execuții): un rând pe (execuție, sudor activ); execuția fără sudori = un rând „necunoscut / fara_sudori”.
---   procedura:    aleasă, activă, valabilă la dată (emisă ≤ dată ≤ valabil_pana sau fără expirare)     | retrasă / în afara valabilității | lipsă / dată lipsă / valabilitate necunoscută
+-- VERIFICAREA la data execuției (regula comună §5; O SINGURĂ definiție, L19), pe execuțiile active ale cărții (opțional un tronson): un rând pe (execuție,
+-- sudor activ); execuția fără sudori = un rând „necunoscut / fara_sudori” (cheia lui de sudor = 0). Pagini pe RÂNDURI (L23), keyset pe cheia completă a
+-- rândului (executie_id, cheie_sudor = coalesce(sudor_id, 0)): p_dupa / p_dupa_sudor = cheia ultimului rând primit (amândouă sau niciuna), p_limita ≤ 500
+-- rânduri (sub plafonul API de 1000) — o execuție cu mulți sudori se poate rupe între pagini fără să piardă rânduri.
+--   procedura:    aleasă, activă, valabilă la dată (emisă ≤ dată ≤ valabil_pana sau fără expirare)     | retrasă / în afara valabilității | lipsă / dată lipsă / emitere sau valabilitate necunoscută
+--   (dovezile de neconcordanță — retrasă, emisă după, expirată — înaintea lipsurilor; o emitere lipsă dă „necunoscut” și la „fără expirare”)
 --   autorizatie:  a titularului, de sudor, neștearsă                                                    | ștearsă / alt tip / alt titular   | lipsă
 --   valabilitate: emisă ≤ data execuției ≤ expirare (sau fără expirare)                                 | emisă după / expirată             | data execuției / emiterii / expirării lipsă
 --   proces:       procesele execuției ⊆ procesele confirmate ale autorizației                           | proces neacoperit                 | proces / domeniu lipsă
 --   grosime / diametru: intervalul execuției ⊆ intervalul confirmat                                     | în afara                          | valoare lipsă
 -- Procesul / grosimea / diametrul execuției = corectura CTC, altfel procedura aleasă (grosimea / diametrul ca interval min–max). Rezultatul = cel mai rău
 -- (neconcordanta > necunoscut > trecut).
-CREATE FUNCTION public.fn_ctc_sudori_verificare(p_carte bigint, p_tronson bigint, p_dupa bigint, p_limita integer)
+CREATE FUNCTION public.fn_ctc_sudori_verificare(p_carte bigint, p_tronson bigint, p_dupa bigint, p_dupa_sudor bigint, p_limita integer)
 RETURNS TABLE (executie_id bigint, sudura_id bigint, tronson_id bigint, nr integer, sufix text, remediere smallint, data_executie date, sudor_id bigint,
-               employee_id integer, extern_id bigint, titular text, autorizatie_id bigint, verificari jsonb, rezultat text)
+               cheie_sudor bigint, employee_id integer, extern_id bigint, titular text, autorizatie_id bigint, verificari jsonb, rezultat text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_proiect bigint;
 BEGIN
@@ -1291,12 +1241,16 @@ BEGIN
   IF NOT public.fn_ctc_carte_drept(p_carte, false) OR v_proiect IS NULL OR NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
     RAISE EXCEPTION 'ctc: verificarea sudorilor cere acces la modulul CTC și la proiect' USING ERRCODE = '42501';
   END IF;
-  IF p_limita IS NULL OR p_limita < 1 OR p_limita > 500 THEN RAISE EXCEPTION 'ctc: pagina are între 1 și 500 de execuții' USING ERRCODE = '22023'; END IF;
+  IF p_limita IS NULL OR p_limita < 1 OR p_limita > 500 THEN RAISE EXCEPTION 'ctc: pagina are între 1 și 500 de rânduri' USING ERRCODE = '22023'; END IF;
+  IF (p_dupa IS NULL) <> (p_dupa_sudor IS NULL) OR p_dupa_sudor < 0 THEN
+    RAISE EXCEPTION 'ctc: cursorul paginii = cheia ultimului rând (execuția și sudorul, 0 = fără sudori), amândouă sau niciuna' USING ERRCODE = '22023';
+  END IF;
   RETURN QUERY
   WITH ex AS (
+    -- execuția cursorului (poate avea rânduri rămase) + încă p_limita: fiecare execuție dă ≥ 1 rând, deci pagina se umple dacă rândurile există
     SELECT x.* FROM public.ctc_sudura_executii x
-     WHERE x.proiect_id = v_proiect AND x.stare = 'activa' AND (p_tronson IS NULL OR x.tronson_id = p_tronson) AND x.id > coalesce(p_dupa, 0)
-     ORDER BY x.id LIMIT p_limita),
+     WHERE x.proiect_id = v_proiect AND x.stare = 'activa' AND (p_tronson IS NULL OR x.tronson_id = p_tronson) AND x.id >= coalesce(p_dupa, 0)
+     ORDER BY x.id LIMIT p_limita + 1),
   ev AS (
     SELECT ex.id, ex.sudura_id, ex.tronson_id, ex.remediere, ex.data_executie, s.nr, s.sufix,
            coalesce(ex.procedee_ctc, pr.procedee) AS w_proc,
@@ -1306,10 +1260,10 @@ BEGIN
                 WHEN pr.stare = 'retrasa' THEN jsonb_build_array('neconcordanta', 'procedura_retrasa')
                 WHEN ex.data_executie IS NULL THEN jsonb_build_array('necunoscut', 'data_executie_lipsa')
                 WHEN pr.data_emitere IS NOT NULL AND pr.data_emitere > ex.data_executie THEN jsonb_build_array('neconcordanta', 'procedura_emisa_dupa')
+                WHEN NOT pr.fara_expirare AND pr.valabil_pana IS NOT NULL AND pr.valabil_pana < ex.data_executie THEN jsonb_build_array('neconcordanta', 'procedura_expirata')
+                WHEN pr.data_emitere IS NULL THEN jsonb_build_array('necunoscut', 'procedura_emitere_lipsa')
                 WHEN pr.fara_expirare THEN jsonb_build_array('trecut', 'procedura_fara_expirare')
                 WHEN pr.valabil_pana IS NULL THEN jsonb_build_array('necunoscut', 'procedura_valabilitate_lipsa')
-                WHEN pr.valabil_pana < ex.data_executie THEN jsonb_build_array('neconcordanta', 'procedura_expirata')
-                WHEN pr.data_emitere IS NULL THEN jsonb_build_array('necunoscut', 'procedura_emitere_lipsa')
                 ELSE jsonb_build_array('trecut', 'procedura_valabila') END AS v_proc
       FROM ex JOIN public.izo_suduri s ON s.id = ex.sudura_id
       LEFT JOIN public.ctc_proceduri_sudare pr ON pr.id = ex.procedura_id),
@@ -1338,11 +1292,11 @@ BEGIN
                             ELSE jsonb_build_array('trecut', 'autorizatie_a_titularului') END,
         'valabilitate', CASE WHEN sd.sudor_id IS NULL OR sd.a_id IS NULL THEN jsonb_build_array('necunoscut', 'autorizatie_lipsa')
                              WHEN sd.data_executie IS NULL THEN jsonb_build_array('necunoscut', 'data_executie_lipsa')
+                             WHEN sd.a_emis IS NOT NULL AND sd.a_emis > sd.data_executie THEN jsonb_build_array('neconcordanta', 'emisa_dupa_executie')
+                             WHEN NOT sd.a_fara AND sd.a_exp IS NOT NULL AND sd.a_exp < sd.data_executie THEN jsonb_build_array('neconcordanta', 'expirata_la_executie')
                              WHEN sd.a_emis IS NULL THEN jsonb_build_array('necunoscut', 'emitere_lipsa')
-                             WHEN sd.a_emis > sd.data_executie THEN jsonb_build_array('neconcordanta', 'emisa_dupa_executie')
                              WHEN sd.a_fara THEN jsonb_build_array('trecut', 'fara_expirare')
                              WHEN sd.a_exp IS NULL THEN jsonb_build_array('necunoscut', 'expirare_lipsa')
-                             WHEN sd.a_exp < sd.data_executie THEN jsonb_build_array('neconcordanta', 'expirata_la_executie')
                              ELSE jsonb_build_array('trecut', 'valabila_la_executie') END,
         'proces', CASE WHEN sd.sudor_id IS NULL OR sd.a_id IS NULL THEN jsonb_build_array('necunoscut', 'autorizatie_lipsa')
                        WHEN sd.w_proc IS NULL THEN jsonb_build_array('necunoscut', 'proces_executie_lipsa')
@@ -1360,15 +1314,18 @@ BEGIN
                          WHEN sd.d_dmin <= sd.w_dmin AND sd.w_dmax <= sd.d_dmax THEN jsonb_build_array('trecut', 'diametru_acoperit')
                          ELSE jsonb_build_array('neconcordanta', 'diametru_neacoperit') END) AS ver
       FROM sd)
-  SELECT vf.id, vf.sudura_id, vf.tronson_id, vf.nr, vf.sufix, vf.remediere, vf.data_executie, vf.sudor_id, vf.z_emp, vf.z_ext, vf.nume, vf.z_aut, vf.ver,
+  SELECT vf.id, vf.sudura_id, vf.tronson_id, vf.nr, vf.sufix, vf.remediere, vf.data_executie, vf.sudor_id, coalesce(vf.sudor_id, 0), vf.z_emp, vf.z_ext, vf.nume,
+         vf.z_aut, vf.ver,
          CASE WHEN EXISTS (SELECT 1 FROM jsonb_each(vf.ver) AS q WHERE q.value ->> 0 = 'neconcordanta') THEN 'neconcordanta'
               WHEN EXISTS (SELECT 1 FROM jsonb_each(vf.ver) AS q WHERE q.value ->> 0 = 'necunoscut') THEN 'necunoscut'
               ELSE 'trecut' END
-    FROM vf ORDER BY vf.id, vf.sudor_id NULLS FIRST;
+    FROM vf
+   WHERE p_dupa IS NULL OR (vf.id, coalesce(vf.sudor_id, 0)) > (p_dupa, p_dupa_sudor)
+   ORDER BY vf.id, coalesce(vf.sudor_id, 0) LIMIT p_limita;
 END $f$;
-REVOKE ALL ON FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, integer) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, integer) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, integer) IS 'CTC (S9a): verificarea la data execuției (procedura, autorizația, valabilitatea, procesul, grosimea, diametrul) → trecut / neconcordanta / necunoscut cu motive, pe (execuție, sudor), pe pagini. Singura definiție. Fără drept = 42501. 20270126a.';
+REVOKE ALL ON FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, bigint, integer) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, bigint, integer) TO authenticated;
+COMMENT ON FUNCTION public.fn_ctc_sudori_verificare(bigint, bigint, bigint, bigint, integer) IS 'CTC (S9a): verificarea la data execuției (procedura, autorizația, valabilitatea, procesul, grosimea, diametrul) → trecut / neconcordanta / necunoscut cu motive, pe (execuție, sudor), pe pagini de rânduri (keyset pe execuție + sudor). Singura definiție. Fără drept = 42501. 20270126a.';
 
 -- titularii unui rol pe proiect la o dată (D5): perioadele care conțin data; rolurile fără sursă = un rând „fara_sursa”
 CREATE FUNCTION public.fn_ctc_titulari(p_proiect bigint, p_rol text, p_data date)
@@ -1419,7 +1376,7 @@ COMMENT ON FUNCTION public.fn_ctc_semnatari_perioade(bigint) IS 'CTC (S9a): peri
 -- verificarea bifelor active ale cărții (§5.12): semnatarul = un titular sigur la data semnării → trecut; titularii siguri și niciunul nu e semnatarul →
 -- neconcordanta; rol fără sursă / fără titular / perioadă nesigură / semnatar extern → necunoscut (cu motivul)
 CREATE FUNCTION public.fn_ctc_semnatari_verifica(p_carte bigint)
-RETURNS TABLE (semnatura_id bigint, document_id bigint, rol text, employee_id integer, extern_nume text, data_semnare date, hr_decizie_id bigint,
+RETURNS TABLE (semnatura_id bigint, document_id bigint, rol text, employee_id integer, extern_nume text, data_semnare date,
                rezultat text, motiv text, titulari jsonb)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_proiect bigint;
@@ -1430,13 +1387,13 @@ BEGIN
   END IF;
   RETURN QUERY
   WITH b AS (
-    SELECT g.id, g.document_id, g.rol, g.employee_id, g.extern_nume, g.data_semnare, g.hr_decizie_id,
+    SELECT g.id, g.document_id, g.rol, g.employee_id, g.extern_nume, g.data_semnare,
            (public.fn_ctc_sudare_optiuni() -> 'roluri_fara_sursa' ? g.rol) AS fara_sursa,
            (SELECT coalesce(jsonb_agg(jsonb_build_object('employee_id', t.employee_id, 'hr_decizie_id', t.hr_decizie_id, 'de_la', t.de_la, 'pana_la', t.pana_la,
                                                          'sigura', t.perioada_sigura) ORDER BY t.employee_id), '[]'::jsonb)
               FROM public.fn_ctc_titulari_interne(v_proiect, g.rol, g.data_semnare) t) AS tit
       FROM public.ctc_registru_semnaturi g WHERE g.carte_id = p_carte AND g.stare = 'activa')
-  SELECT b.id, b.document_id, b.rol, b.employee_id, b.extern_nume, b.data_semnare, b.hr_decizie_id,
+  SELECT b.id, b.document_id, b.rol, b.employee_id, b.extern_nume, b.data_semnare,
          CASE WHEN b.fara_sursa THEN 'necunoscut'
               WHEN b.employee_id IS NULL THEN 'necunoscut'
               WHEN jsonb_array_length(b.tit) = 0 THEN 'necunoscut'
@@ -1456,29 +1413,8 @@ REVOKE ALL ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) FROM PUBLIC, ano
 GRANT EXECUTE ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) TO authenticated;
 COMMENT ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) IS 'CTC (S9a): bifele active ale cărții față de titularii rolului la data semnării → trecut / neconcordanta / necunoscut cu motiv (§5.12). Fără drept = 42501. 20270126a.';
 
--- ─── 9. Legătura cu registrul S0b (ctc_registru_semnaturi, 20270123a): CHECK-ul rezervat înlocuit + garda titularului (BEFORE INSERT, după garda S0b) ──
--- hr_decizie_id = decizia HR a SEMNATARULUI pe rolul bifei, sigură la data semnării, dacă e UNA singură; altfel NULL (= necunoscut, fără refuz). Coloana o
--- scrie doar garda (orice valoare trimisă e suprascrisă; UPDATE-ul o ține înghețată prin garda S0b). Rândurile existente rămân cu NULL.
-ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck;
-ALTER TABLE public.ctc_registru_semnaturi ADD CONSTRAINT ctc_registru_semnaturi_hr_decizie_ck
-  CHECK (hr_decizie_id IS NULL OR (employee_id IS NOT NULL AND rol IN ('rte', 'rts', 'sef_santier')));
-CREATE FUNCTION public.fn_ctc_semnatari_titular_garda() RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$
-DECLARE v_proiect bigint; v_id bigint; v_n integer;
-BEGIN
-  NEW.hr_decizie_id := NULL;
-  IF NEW.employee_id IS NOT NULL AND public.fn_ctc_sudare_optiuni() -> 'roluri_hr' ? NEW.rol THEN
-    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = NEW.carte_id;
-    SELECT min(t.hr_decizie_id), count(DISTINCT t.hr_decizie_id) INTO v_id, v_n
-      FROM public.fn_ctc_titulari_interne(v_proiect, NEW.rol, NEW.data_semnare) t
-     WHERE t.sursa = 'hr_decizie' AND t.employee_id = NEW.employee_id AND t.perioada_sigura;
-    IF v_n = 1 THEN NEW.hr_decizie_id := v_id; END IF;
-  END IF;
-  RETURN NEW;
-END $f$;
-REVOKE ALL ON FUNCTION public.fn_ctc_semnatari_titular_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_semnatari_titular_garda() IS 'CTC (trigger S9a pe ctc_registru_semnaturi, BEFORE INSERT): hr_decizie_id = decizia HR sigură a semnatarului pe rolul bifei la data semnării (una singură), altfel NULL. Scrisă doar de server. 20270126a.';
-CREATE TRIGGER trg_ctc_semnatari_titular BEFORE INSERT ON public.ctc_registru_semnaturi FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_semnatari_titular_garda();
+-- ─── 9. Registrul S0b (ctc_registru_semnaturi) rămâne NEATINS: legătura bifă → decizia HR se CALCULEAZĂ la citire (fn_ctc_semnatari_verifica, cu
+--     dreptul CTC + accesul pe proiect), nu se scrie în registru; coloana rezervată hr_decizie_id rămâne NULL (CHECK-ul S0b). ──────────────────────
 
 -- ─── 10. Postcondiții + ritualul porților Izometrie ─────────────────────────────────────────────────────────────────────────────────────
 DO $post$
@@ -1558,17 +1494,16 @@ BEGIN
       ('public.fn_ctc_poanson_inchide(uuid, bigint, date)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_poanson_retrage(uuid, bigint, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_domeniu_confirma(uuid, bigint, text[], numeric, numeric, numeric, numeric, integer, text, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, integer, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, bigint, integer, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_executie_retrage(uuid, bigint, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_sudor_adauga(uuid, bigint, integer, bigint, bigint, bigint)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_sudor_retrage(uuid, bigint, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_sudori_persoane()', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_sudori_propune(bigint, bigint, bigint, integer)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ctc_sudori_verificare(bigint, bigint, bigint, integer)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ctc_sudori_verificare(bigint, bigint, bigint, bigint, integer)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_titulari(bigint, text, date)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_semnatari_perioade(bigint)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ctc_semnatari_verifica(bigint)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ctc_semnatari_titular_garda()', 'plpgsql', false, 'v', 'postgres:EXECUTE')
+      ('public.fn_ctc_semnatari_verifica(bigint)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE')
     ) v(fn, limbaj, definer, volatil, acl) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
                     WHERE p.oid = to_regprocedure(r.fn) AND l.lanname = r.limbaj AND p.prosecdef = r.definer AND p.provolatile::text = r.volatil
@@ -1583,9 +1518,9 @@ BEGIN
       RAISE EXCEPTION '20270126a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
-  -- în afara celor 49 străine (după nume), fn_ctc_% = EXACT cele 32 de aici
+  -- în afara celor 49 străine (după nume), fn_ctc_% = EXACT cele 31 de aici
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
-  IF v_n <> 32 THEN RAISE EXCEPTION '20270126a: postconditie: % functii fn_ctc_ noi (asteptat 32)', v_n; END IF;
+  IF v_n <> 31 THEN RAISE EXCEPTION '20270126a: postconditie: % functii fn_ctc_ noi (asteptat 31)', v_n; END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR auth.uid(), funcțiile lor și cele 3 permise (v_permise, după nume); nimic dinamic.
   -- Perimetru: verificare LEXICALĂ a formei nume"?<spații>( (după nume, în orice schemă). Fără excepții textuale (S0b r5–r7): UUID-urile vin din
   -- valori implicite / din client, niciun apel de generator. Riscuri reziduale declarate: un comentariu între nume și „(”, apelurile prin casturi / operatori.
@@ -1603,7 +1538,7 @@ BEGIN
     RAISE EXCEPTION '20270126a: postconditie: functiile noi cheama in afara auth.uid(), a functiilor proprii si a celor permise: %', coalesce(v_alt, 'cod dinamic / fn_izo_');
   END IF;
   -- trigger-ele EXACTE: gărzile BEFORE INSERT OR UPDATE ROW (23), istoricul AFTER UPDATE ROW (17), refuzurile BEFORE DELETE ROW (11) / BEFORE UPDATE OR
-  -- DELETE ROW (27) / BEFORE TRUNCATE STATEMENT (34), garda titularului BEFORE INSERT ROW (7); fără WHEN / argumente / coloane
+  -- DELETE ROW (27) / BEFORE TRUNCATE STATEMENT (34); fără WHEN / argumente / coloane
   FOR r IN SELECT * FROM (VALUES
       ('ctc_proceduri_sudare', 'trg_ctc_sudare_procedura_garda', 'public.fn_ctc_sudare_procedura_garda()', 23),
       ('ctc_wps_wpqr', 'trg_ctc_sudare_wps_wpqr_garda', 'public.fn_ctc_sudare_wps_wpqr_garda()', 23),
@@ -1631,8 +1566,7 @@ BEGIN
       ('ctc_sudare_intentii', 'trg_ctc_sudare_intentii_fara_stergere', 'public.fn_ctc_sudare_refuz_stergere()', 11),
       ('ctc_sudare_intentii', 'trg_ctc_sudare_intentii_fara_truncate', 'public.fn_ctc_sudare_refuz_stergere()', 34),
       ('ctc_sudare_istoric', 'trg_ctc_sudare_istoric_fara_modificare', 'public.fn_ctc_sudare_refuz_stergere()', 27),
-      ('ctc_sudare_istoric', 'trg_ctc_sudare_istoric_fara_truncate', 'public.fn_ctc_sudare_refuz_stergere()', 34),
-      ('ctc_registru_semnaturi', 'trg_ctc_semnatari_titular', 'public.fn_ctc_semnatari_titular_garda()', 7)
+      ('ctc_sudare_istoric', 'trg_ctc_sudare_istoric_fara_truncate', 'public.fn_ctc_sudare_refuz_stergere()', 34)
     ) v(t, tg, fn, tip) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = to_regclass('public.' || r.t) AND tg.tgname = r.tg AND NOT tg.tgisinternal
                      AND tg.tgfoid = to_regprocedure(r.fn) AND tg.tgtype = r.tip AND tg.tgenabled::text = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0
@@ -1645,20 +1579,17 @@ BEGIN
         to_regclass('public.ctc_sudura_sudori'), to_regclass('public.ctc_sudare_intentii'), to_regclass('public.ctc_sudare_istoric'))) <> 27 THEN
     RAISE EXCEPTION '20270126a: postconditie: alte trigger-e pe tabelele noi';
   END IF;
-  -- ctc_registru_semnaturi: EXACT trigger-ele S0b + garda titularului; CHECK-ul nou exact, cel rezervat scos; politica neschimbată
+  -- ctc_registru_semnaturi (S0b) NEATINS: EXACT trigger-ele S0b, CHECK-ul rezervat hr_decizie_id IS NULL, cele 7 CHECK-uri, politica
   SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) INTO v_rau FROM pg_trigger WHERE tgrelid = 'public.ctc_registru_semnaturi'::regclass AND NOT tgisinternal;
-  IF v_rau IS DISTINCT FROM 'trg_ctc_registru_semn_garda, trg_ctc_registru_semnaturi_fara_stergere, trg_ctc_registru_semnaturi_fara_truncate, trg_ctc_semnatari_titular' THEN
+  IF v_rau IS DISTINCT FROM 'trg_ctc_registru_semn_garda, trg_ctc_registru_semnaturi_fara_stergere, trg_ctc_registru_semnaturi_fara_truncate' THEN
     RAISE EXCEPTION '20270126a: postconditie: triggerele ctc_registru_semnaturi: %', v_rau;
   END IF;
-  IF (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.conname = 'ctc_registru_semnaturi_hr_decizie_ck'
-        AND k.contype = 'c' AND k.convalidated)
-     IS DISTINCT FROM 'CHECK (((hr_decizie_id IS NULL) OR ((employee_id IS NOT NULL) AND (rol = ANY (ARRAY[''rte''::text, ''rts''::text, ''sef_santier''::text])))))'
-     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.conname = 'ctc_registru_semnaturi_hr_decizie_s9a_ck')
+  IF (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.conname = 'ctc_registru_semnaturi_hr_decizie_s9a_ck'
+        AND k.contype = 'c' AND k.convalidated) IS DISTINCT FROM 'CHECK ((hr_decizie_id IS NULL))'
      OR (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_semnaturi'::regclass AND k.contype = 'c') <> 7
      OR (SELECT string_agg(polname::text || ':' || coalesce(pg_get_expr(polqual, polrelid), ''), ', ') FROM pg_policy WHERE polrelid = 'public.ctc_registru_semnaturi'::regclass)
-        IS DISTINCT FROM 'ctc_registru_semnaturi_select:fn_ctc_carte_drept(carte_id, false)'
-     OR EXISTS (SELECT 1 FROM public.ctc_registru_semnaturi WHERE hr_decizie_id IS NOT NULL) THEN
-    RAISE EXCEPTION '20270126a: postconditie: CHECK-urile / politica / datele ctc_registru_semnaturi';
+        IS DISTINCT FROM 'ctc_registru_semnaturi_select:fn_ctc_carte_drept(carte_id, false)' THEN
+    RAISE EXCEPTION '20270126a: postconditie: CHECK-urile / politica ctc_registru_semnaturi (S0b trebuie sa ramana neatins)';
   END IF;
   -- indexurile unice EXACTE (L16)
   FOR r IN SELECT * FROM (VALUES
@@ -1683,7 +1614,7 @@ BEGIN
             UNION ALL SELECT jsonb_array_elements_text(public.fn_ctc_sudare_optiuni() -> 'roluri_fara_sursa')) q)
      OR (SELECT array_agg(x ORDER BY x COLLATE "C") FROM jsonb_object_keys(public.fn_ctc_sudare_optiuni() -> 'roluri_hr') x)
        IS DISTINCT FROM ARRAY['rte', 'rts', 'sef_santier'] THEN
-    RAISE EXCEPTION '20270126a: postconditie: listele rolurilor nu se potrivesc cu registrul S0b / CHECK-ul hr_decizie_ck';
+    RAISE EXCEPTION '20270126a: postconditie: listele rolurilor nu se potrivesc cu registrul S0b';
   END IF;
   -- nicio dată în tabelele noi
   IF (SELECT count(*) FROM public.ctc_proceduri_sudare) + (SELECT count(*) FROM public.ctc_wps_wpqr) + (SELECT count(*) FROM public.ctc_poansoane)
@@ -1704,6 +1635,6 @@ BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270126a_ctc_wps_sudori:' || txid_current() THEN
     RAISE EXCEPTION '20270126a: garda final invalida';
   END IF;
-  RAISE NOTICE '20270126a: sfarsit la % ms de la BEGIN, lock-uri puternice tinute de % ms', round(extract(epoch FROM clock_timestamp() - now()) * 1000),
+  RAISE NOTICE '20270126a: sfarsit la % ms de la BEGIN, % ms de la inceputul schimbarilor', round(extract(epoch FROM clock_timestamp() - now()) * 1000),
     round(extract(epoch FROM clock_timestamp()) * 1000 - current_setting('gazpet.lock_puternic_la')::numeric / 1000);
 END $post$;

@@ -24,7 +24,7 @@ Data: 02.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 
 | Deciziile de numire | `hr_decizii` (20261018a) | `tip_cod` (RTE, RTE_MEC, RTS, SEF_SANTIER, CTC_QC, MP …), nivel, proiect, angajat, `data_efect` / `data_efect_pana`, stare, `inlocuieste_id` / `revoca_id` | perioada reală a unei decizii înlocuite / revocate (HR nu scrie `data_efect_pana`) → derivată în S9a |
 | Rubrica responsabililor CTC | `ctc_responsabili` (S2b) | angajat, `de_la` / `pana_la`, istoric; pe firmă | — (sursa rolului `ctc`) |
 | Sudurile | `izo_suduri` (canonica; `poanson` text, `data_sudura` NULL la importul din dosar) | un rând pe sudura canonică; remedierile sunt atribut, nu rânduri (D1) | sudorii, autorizația folosită, data fiecărei execuții |
-| Registrul documentelor | `ctc_registru_semnaturi` (S0b) | bifa pe rol, `hr_decizie_id` rezervat S9a | legătura bifei cu titularul (D5) |
+| Registrul documentelor | `ctc_registru_semnaturi` (S0b) | bifa pe rol, `hr_decizie_id` rezervat (rămâne NULL în S9a) | legătura bifei cu titularul (D5) → calculată la citire |
 | WPS / WPQR, poansoane | nicăieri în BD | — | entitățile întregi |
 
 ## 2. Modelul (migrarea 20270126a; obiecte noi `ctc_` / `fn_ctc_`; nimic pe `izo_*` / `hr_*`)
@@ -49,14 +49,17 @@ Data: 02.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 
 ### 2.4 Execuțiile și sudorii — `ctc_sudura_executii` + `ctc_sudura_sudori`
 * **Execuția** = `sudura_id` (`izo_suduri.id`, fără FK) + `remediere` (0 = inițiala, 1 = R, 2 = R2 … 9); proiectul și tronsonul le scrie SERVERUL din sudură;
   o sudură anulată = refuz. `data_executie` (NULL = necunoscut), `procedura_id` (WPS / WPQR activ), corecturile CTC (`procedee_ctc`, `grosime_ctc_mm`,
-  `diametru_ctc_mm`). Creare (o execuție vie pe (sudură, remediere): a doua = `40001`) sau corectură cu CAS pe versiune + motiv; fiecare modificare scrie
+  `diametru_ctc_mm`). Creare (o execuție vie pe (sudură, remediere): a doua = `40001`) sau corectură cu CAS pe IDENTITATEA execuției citite ȘI pe versiunea
+  ei + motiv (o execuție retrasă și recreată începe tot cu versiunea 1: o corectură întârziată a celei vechi = `40001`); fiecare modificare scrie
   rândul de dinainte / de după în `ctc_sudare_istoric`. Retragerea cere întâi retragerea sudorilor.
 * **Sudorii**: titularul (angajat / extern), `autorizatie_id` (opțională; dacă e dată: de sudor, neștearsă, A TITULARULUI), `poanson_id` (opțional, activ, al
   titularului → sursa „poanson”, altfel „manual”). O persoană o singură dată pe execuție. Doar referințe: nicio dată personală în tabelele CTC.
 
-### 2.5 Verificarea la data execuției — `fn_ctc_sudori_verificare(carte, tronson, după, limită)`
+### 2.5 Verificarea la data execuției — `fn_ctc_sudori_verificare(carte, tronson, după_execuție, după_sudor, limită)`
 Regula comună §5: **trecut / neconcordanta / necunoscut**, cu motiv pe fiecare criteriu; un rând pe (execuție, sudor activ); execuția fără sudori = un rând
-„necunoscut / fara_sudori”. Rezultatul = cel mai rău (neconcordanta > necunoscut > trecut). Nu blochează nimic.
+„necunoscut / fara_sudori”. Rezultatul = cel mai rău (neconcordanta > necunoscut > trecut). Nu blochează nimic. Paginile sunt pe RÂNDURI (≤ 500, sub
+plafonul API), keyset pe cheia completă a rândului (execuția, `cheie_sudor` = sudorul sau 0): o execuție cu mulți sudori se poate rupe între pagini fără pierderi.
+Dovezile de neconcordanță (retrasă, emisă după, expirată) au întâietate față de lipsuri; o procedură „fără expirare” cu emiterea lipsă = necunoscut.
 
 | Criteriu | trecut | neconcordanta | necunoscut |
 |---|---|---|---|
@@ -81,20 +84,21 @@ CTC confirmă prin `fn_ctc_sudor_adauga` — nimic nu se leagă automat.
   * restul rolurilor = „fara_sursa”.
 * Citiri: `fn_ctc_titulari(proiect, rol, data)`, `fn_ctc_semnatari_perioade(carte)` (fila „Semnatari”), `fn_ctc_semnatari_verifica(carte)` (bifele active:
   semnatarul = titular sigur → trecut; titulari siguri, alt semnatar → neconcordanta; fără sursă / fără titular / perioadă nesigură / extern → necunoscut).
-* **Legătura cu S0b**: garda nouă `trg_ctc_semnatari_titular` (BEFORE INSERT pe `ctc_registru_semnaturi`, după garda S0b) pune `hr_decizie_id` = decizia
-  sigură a SEMNATARULUI pe rol la data semnării (una singură), altfel NULL; orice valoare trimisă e suprascrisă; UPDATE-ul o ține înghețată (garda S0b).
-  CHECK-ul S0b „hr_decizie_id IS NULL” devine „NULL sau angajat pe rte / rts / sef_santier”. Corpurile RPC-urilor S0b rămân neatinse (amprentate în `$pre$`).
+* **Legătura cu S0b**: registrul S0b (`ctc_registru_semnaturi`) rămâne NEATINS — S9a nu scrie în el (coloana rezervată `hr_decizie_id` rămâne NULL, CHECK-ul
+  S0b neschimbat). Decizia HR a fiecărui titular apare la CITIRE, în `fn_ctc_semnatari_verifica` (câmpul `titulari`), cu dreptul CTC + accesul pe proiect.
+  (Review r1: legătura cu decizia HR se arată doar împreună cu accesul pe proiect, deci se calculează la citire, nu se stochează.)
 
 ### 2.8 Dreptul și scrierile
 Citire: `fn_ctc_drept(false)`; scriere: `fn_ctc_drept(true)` (editor / admin `ctc`); pe datele unui proiect, și `fn_executie_proiect_permis(proiect, false)`
 (contul restrâns în Execuție nu vede / nu scrie proiectele nepermise; o sudură inexistentă și una nepermisă dau același 42501). RPC-uri DEFINER cu `p_cheie
 uuid` (L04 / L05, `ctc_sudare_intentii`: retry = același rezultat, altă cerere = `CT409`), proveniența din `auth.uid()`, fără DELETE / TRUNCATE, RLS pe toate
 tabelele, `anon` / `service_role` fără drepturi. Ordinea lock-urilor: cheia → lock-ul consultativ (codul / sudura / autorizația) → părintele → copiii.
+Migrarea creează doar obiecte noi: niciun lock puternic pe obiecte existente.
 
 ### 2.9 Porțile Izometriei
 Funcțiile S9a citesc `izo_suduri` ca proprietar (DEFINER) și nu cheamă nimic `fn_izo_`; nimic nu se schimbă pe `izo_*`. Detectorul CI cere ritualul
 (`docs/izometrie/PORTI_REGULA.md`): PRE verde în `$pre$`, ștampilele calculate + POST în `$post$` (ies identice). Proba PGlite rulează poarta E2 REALĂ:
-verde cu cele 32 de funcții, roșie pe un DEFINER care citește registrul Izometriei / cheamă `fn_izo_*`.
+verde cu cele 31 de funcții, roșie pe un DEFINER care citește registrul Izometriei / cheamă `fn_izo_*`.
 
 ## 3. Ecranul (PR-ecran, după PR-BD)
 CTC → **„🔥 WPS și sudori”** (proceduri cu domeniul și valabilitatea; poansoanele; domeniul confirmat al autorizațiilor; pe carte / tronson: sudurile,
@@ -107,7 +111,7 @@ editor / admin `ctc`. Fără migrare aplicată: „încă neactiv”, fără scr
   poarta E2 reală.
 * `supabase/tests/20270126a_ctc_wps_sudori_dryrun.sql` (clonă, ROLLBACK), `_preview.sql` (producție, doar citire), `_concurenta.sh` (cluster dispensabil:
   revenirea sub concurență, poanson suprapus / disjunct, execuție dublă, CAS execuție / domeniu, sudor vs retragere, cheia de intenție).
-* Scripturile clonei: `C:\Users\Gazpet-Ai\claude-tasks\s9a_clona\` (le rulează chat-ul).
+* Scripturile pentru clonă stau în afara depozitului (le rulează coordonatorul).
 
 ## 5. Întrebări deschise (nu blochează PR-BD)
 * În datele S1 (import din dosar) apar celule ca „PAA;WGP”: „;” NU e separator după decizia 2 → celula e „necunoscută”. Se adaugă „;” la separatoare? (o linie
