@@ -326,6 +326,22 @@ Deno.test(`peste ${MAX_RANDURI} de rânduri: refuz; exact ${MAX_RANDURI} trece (
   assert.throws(() => valideazaCitireNdt(mult(MAX_RANDURI + 1)), (e: { cod: string; detaliu: string }) => e.cod === 'raspuns_ai_invalid' && e.detaliu === `randuri: peste ${MAX_RANDURI}`)
 })
 
+Deno.test('antet.metoda: denumirea lungă din buletinele 2025 → codul scurt; nerecunoscută = null + incert; peste 450 = refuz', () => {
+  const cu = (metoda: string) => valideazaCitireNdt(JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, metoda } }))
+  assert.equal(cu('Examinare nedistructivă cu pulberi magnetice — metoda umedă').antet.metoda, 'PM')
+  assert.equal(cu('Examinare cu ultrasunete phased array (PAUT) conform SR EN ISO 13588').antet.metoda, 'PA-UT')
+  assert.equal(cu('Examinare nedistructivă cu ultrasunete conform SR EN ISO 17640').antet.metoda, 'UT')
+  assert.equal(cu('Examinare cu lichide penetrante conform SR EN ISO 3452-1').antet.metoda, 'PT')
+  assert.equal(cu('PA-UT').antet.metoda, 'PA-UT')
+  const n = cu('Control nedistructiv conform caietului de sarcini al beneficiarului')
+  assert.equal(n.antet.metoda, null)
+  assert.ok(n.incerte.some((x: string) => x.includes('Control nedistructiv conform caietului')))
+  const amb = cu('Examinare cu pulberi magnetice și lichide penetrante, procedura internă')
+  assert.equal(amb.antet.metoda, null)
+  assert.throws(() => cu('x'.repeat(451)), (e: { cod: string; detaliu: string }) => e.cod === 'raspuns_ai_invalid' && e.detaliu === 'antet.metoda: peste 450 de caractere')
+  assert.throws(() => valideazaCitireNdt(JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, metoda: 7 } })), (e: { detaliu: string }) => e.detaliu === 'antet.metoda: trebuie text')
+})
+
 Deno.test('validarea: rezultat ilizibil = null (omul alege), dată inexistentă refuzată, citire parțială semnalată sus', () => {
   const v = valideazaCitireNdt('```json\n' + JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, partial: true, pagini_necitite: [3] },
     randuri: [{ cod_raw: '  T12S5 ', rezultat: null }], incerte: ['Rând 1: rezultat ilizibil', '  '] }) + '\n```')
