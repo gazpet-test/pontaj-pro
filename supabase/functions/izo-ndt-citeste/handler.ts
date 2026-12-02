@@ -179,25 +179,37 @@ function rezultatOpt(v: unknown, cale: string): 'acceptat' | 'respins' | null {
   if (r === undefined) return refuz(`${cale}: rezultat necunoscut`)
   return r
 }
-// Denumirea lungă → codul scurt (ordinea contează: „phased array” înaintea ultrasunetelor simple).
-const METODE_LUNGI: ReadonlyArray<[RegExp, string]> = [
-  [/phased\s*array|\bpa[\s-]*ut\b/i, 'PA-UT'],
-  [/pulberi\s+magnetic|particul\w*\s+magnetic|magnetic\s+particle|magnetoscop/i, 'PM'],
-  [/lichid\w*\s+penetrant|penetrant/i, 'PT'],
-  [/radiograf|radiographic/i, 'RT'],
-  [/ultrason|ultrasun|ultrasonic/i, 'UT'],
-  [/vizual|visual/i, 'VT'],
+// Denumirea lungă → codul scurt. Strict (Jakarinos #1258 r1): se mapează DOAR când textul indică o singură metodă;
+// negație („fără”, „nu”, „exclus”), două metode, „convențional” lângă phased array sau un text necunoscut = null + incert.
+const FAMILII_METODA: ReadonlyArray<[string, RegExp]> = [
+  ['PM', /pulberi\s+magnetic|particul\w*\s+magnetic|magnetic\s+particle|magnetoscop|\b(?:PM|MT|MPI)\b/i],
+  ['PT', /lichid\w*\s+penetrant|penetrant|\b(?:PT|LP)\b/i],
+  ['RT', /radiograf|radiographic|\bRT\b/i],
+  ['VT', /vizual|visual|\bVT\b/i],
 ]
+const PAUT_RE = /phased\s*array|\bPA[\s-]*UT\b/i
+const UT_RE = /ultrason|ultrasun|ultrasonic|\bUT\b/i
+const NEGATIE_RE = /\b(?:f[aă]r[aă]|nu|exclus\w*|except\w*|without|not)\b/i
 export function metodaDinAntet(v: unknown): { metoda: string | null; incert: string | null } {
   if (v === undefined || v === null) return { metoda: null, incert: null }
   if (typeof v !== 'string') return refuz('antet.metoda: trebuie text')
   const t = v.trim()
   if (t.length <= 40) return { metoda: t || null, incert: null }
   if (t.length > 450) return refuz('antet.metoda: peste 450 de caractere')
-  const gasite = [...new Set(METODE_LUNGI.filter(([re]) => re.test(t)).map(([, c]) => c))]
-  // „phased array” conține și „ultrasunete”: PA-UT câștigă; altă combinație = ambiguu → null + incert
-  const cod = gasite.length === 1 ? gasite[0] : gasite.length === 2 && gasite.includes('PA-UT') && gasite.includes('UT') ? 'PA-UT' : null
-  return cod ? { metoda: cod, incert: null } : { metoda: null, incert: `Antet: metoda tipărită nerecunoscută ca cod: „${t}”` }
+  const incert = { metoda: null, incert: `Antet: metoda tipărită nerecunoscută ca un singur cod: „${t}”` }
+  if (NEGATIE_RE.test(t)) return incert
+  const gasite = FAMILII_METODA.filter(([, re]) => re.test(t)).map(([c]) => c)
+  const paut = PAUT_RE.test(t)
+  // „PA-UT” / „PAUT” scoase înaintea căutării ultrasunetelor simple: altfel „UT” din „PA-UT” ar număra a doua metodă
+  const faraPaut = t.replace(/phased\s*array|\bPA[\s-]*UT\b/gi, ' ')
+  const ut = UT_RE.test(faraPaut)
+  if (paut) {
+    // phased array e o tehnică de ultrasunete: „ultrasunete … phased array” = PA-UT, dar nu lângă „convențional” sau codul UT separat
+    if (gasite.length || /conven/i.test(t) || /\bUT\b/i.test(faraPaut)) return incert
+    return { metoda: 'PA-UT', incert: null }
+  }
+  if (ut) gasite.push('UT')
+  return gasite.length === 1 ? { metoda: gasite[0], incert: null } : incert
 }
 export const CHEI_ANTET = ['firma', 'metoda', 'numar', 'data', 'tronson', 'nr_randuri_tiparit', 'partial', 'pagini_necitite']
 export const CHEI_RAND = ['cod_raw', 'rezultat', 'data_inspectie', 'start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm', 'observatii']

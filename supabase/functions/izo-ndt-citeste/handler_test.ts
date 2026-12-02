@@ -338,6 +338,16 @@ Deno.test('antet.metoda: denumirea lungă din buletinele 2025 → codul scurt; n
   assert.ok(n.incerte.some((x: string) => x.includes('Control nedistructiv conform caietului')))
   const amb = cu('Examinare cu pulberi magnetice și lichide penetrante, procedura internă')
   assert.equal(amb.antet.metoda, null)
+  // contraexemplele review-ului: negație, două metode, convențional + phased array = null + incert, niciodată un cod
+  for (const x of ['Examinare cu ultrasunete conventionale, fara phased array', 'Examinare UT si cu pulberi magnetice conform procedurii interne',
+    'Examinare cu ultrasunete conventionale si phased array', 'Examinare vizuala si radiografica conform SR EN ISO 17636',
+    'Examinare cu lichide penetrante, nu cu pulberi magnetice', 'Examinare nedistructiva PA-UT si UT conform SR EN ISO 13588']) {
+    const r = cu(x)
+    assert.equal(r.antet.metoda, null, x)
+    assert.ok(r.incerte.some((y: string) => y.includes(x)), x)
+  }
+  assert.equal(cu('Examinare nedistructiva cu ultrasunete in tehnica phased array, SR EN ISO 13588').antet.metoda, 'PA-UT')
+  assert.equal(cu('Examinare nedistructiva prin metoda MT conform SR EN ISO 17638').antet.metoda, 'PM')
   assert.throws(() => cu('x'.repeat(451)), (e: { cod: string; detaliu: string }) => e.cod === 'raspuns_ai_invalid' && e.detaliu === 'antet.metoda: peste 450 de caractere')
   assert.throws(() => valideazaCitireNdt(JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, metoda: 7 } })), (e: { detaliu: string }) => e.detaliu === 'antet.metoda: trebuie text')
 })
