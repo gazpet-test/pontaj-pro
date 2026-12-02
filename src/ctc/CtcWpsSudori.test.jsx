@@ -135,7 +135,7 @@ dom('CtcWpsSudori (S9a)', () => {
     fals.tabele.ctc_sudura_executii = exec
     const randuri = exec.flatMap(e => [1, 2].map(k => ({ executie_id: e.id, sudura_id: e.sudura_id, tronson_id: 30, nr: e.id, sufix: '', remediere: 0, data_executie: '2026-03-10',
       sudor_id: e.id * 10 + k, cheie_sudor: e.id * 10 + k, employee_id: k, extern_id: null, titular: 'SUDOR ' + k, autorizatie_id: null,
-      verificari: { procedura: ['trecut', 'procedura_fara_expirare'] }, rezultat: 'trecut' })))
+      verificari: Object.fromEntries(['procedura', 'autorizatie', 'valabilitate', 'proces', 'grosime', 'diametru'].map(c => [c, ['trecut', c + '_ok']])), rezultat: 'trecut' })))
     const suduri = exec.map(e => ({ sudura_id: e.sudura_id, tronson_id: 30, nr: e.id, sufix: '', stare_sudura: 'aprobata', data_sudura: null, poanson_brut: null, coduri: null,
       executie_id: e.id, remediere: 0, data_referinta: '2026-03-10', propuneri: [] }))
     const b = baza()
@@ -213,7 +213,7 @@ const CARTI_DOUA = () => {
 }
 const optiuniCarti = (m) => [...m.d.querySelectorAll('select')[0].querySelectorAll('option')].map(o => o.textContent).join(' | ')
 // o sudură cu două execuții (inițiala id 1, R id 2); propunerea serverului e la data execuției R (executie_id 2): poansonul → angajatul 2
-function suduriDouaExecutii(verificari = { procedura: ['trecut', 'procedura_fara_expirare'] }) {
+function suduriDouaExecutii(verificari = { procedura: ['trecut', 'procedura_fara_expirare'] }, rezultatServer = 'necunoscut') {
   fals.tabele.ctc_sudura_executii = [
     { id: 1, sudura_id: 500, proiect_id: 3, tronson_id: 30, remediere: 0, data_executie: '2026-01-10', procedura_id: 1, versiune: 1, stare: 'activa' },
     { id: 2, sudura_id: 500, proiect_id: 3, tronson_id: 30, remediere: 1, data_executie: '2026-06-10', procedura_id: 1, versiune: 1, stare: 'activa' }]
@@ -225,7 +225,7 @@ function suduriDouaExecutii(verificari = { procedura: ['trecut', 'procedura_fara
       poanson_brut: 'AB1', coduri: ['AB1'], executie_id: 2, remediere: 1, data_referinta: '2026-06-10',
       propuneri: [{ cod: 'AB1', stare: 'gasit', titulari: [{ poanson_id: 9, employee_id: 2, extern_id: null }] }] }] : [], error: null, status: 200 }
     if (nume === 'fn_ctc_sudori_verificare') return { data: a.p_dupa == null ? [1, 2].map(e => ({ executie_id: e, sudura_id: 500, tronson_id: 30, nr: 5, sufix: '', remediere: e - 1,
-      data_executie: null, sudor_id: e * 10, cheie_sudor: e * 10, employee_id: 1, extern_id: null, titular: 'SUDOR IAN', autorizatie_id: null, verificari, rezultat: 'necunoscut' })) : [],
+      data_executie: null, sudor_id: e * 10, cheie_sudor: e * 10, employee_id: 1, extern_id: null, titular: 'SUDOR IAN', autorizatie_id: null, verificari, rezultat: rezultatServer })) : [],
       error: null, status: 200 }
     return b(nume, a)
   }
@@ -263,6 +263,15 @@ dom('review ecran r1', () => {
     await m.alege(m.d.querySelectorAll('select')[0], '7')
     expect(m.text()).toContain('criteriul lipsește din răspunsul serverului')
     expect(m.text()).not.toContain('toate criteriile trecute')
+  })
+  it(numeDom('serverul spune „trecut” dar răspunsul e incomplet → insignele și rezumatul arată „necunoscut” (review ecran r2)'), async () => {
+    pregateste(); CARTI_DOUA(); suduriDouaExecutii({ procedura: ['trecut', 'procedura_fara_expirare'] }, 'trecut')
+    const m = await monteaza(<CtcWpsSudori />, 'suduri')
+    await m.alege(m.d.querySelectorAll('select')[0], '7')
+    expect(m.text()).toContain('0 trecut')
+    expect(m.text()).toContain('2 necunoscut')
+    const insigne = [...m.d.querySelectorAll('span')].map(s => s.textContent)
+    expect(insigne.filter(t => t === 'trecut').length).toBe(0)
   })
   it(numeDom('Semnatari: contul se schimbă cât o citire a contului vechi e în zbor → datele vechi nu se afișează, lista se reface pentru noul cont'), async () => {
     pregateste(); CARTI_DOUA()

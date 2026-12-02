@@ -387,6 +387,7 @@ export function useCarti(cont) {
         // pe fiecare proiect) și vizibile lui: o carte a unui proiect nepermis nu apare deloc (nici denumirea, nici id-ul) — review ecran r1, L09
         const permise = new Set()
         for (const id of ids) {
+          if (!viu) return   // componenta demontată (alt cont / altă filă): nu mai întreabă
           const r = await supabase.rpc('fn_executie_proiect_permis', { p_proiect: id, p_scriere: false })
           if (r.error) throw r.error
           if (r.data === true) permise.add(id)

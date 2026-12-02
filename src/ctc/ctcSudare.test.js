@@ -1,7 +1,7 @@
 // Testele logicii pure a filelor S9a („WPS și sudori”, „Semnatari”). Așteptările sunt scrise de mână din contract (docs/ctc/S9A_WPS_SUDORI.md), L25.
 import { describe, it, expect } from 'vitest'
 import {
-  optiuniSudareValide, grupeazaVerificare, rezumatVerificare, criterii, toateTrecute, etichetaMotiv, etichetaRemediere, numarOptional, payloadProcedura, payloadPoanson,
+  optiuniSudareValide, grupeazaVerificare, rezumatVerificare, criterii, toateTrecute, rezultatEfectiv, etichetaMotiv, etichetaRemediere, numarOptional, payloadProcedura, payloadPoanson,
   payloadDomeniu, payloadExecutie, payloadSudor, OPERATII, argumenteOperatie, decizieSudare, mesajRefuzSudare, codSudura,
 } from './ctcSudare.js'
 
@@ -17,13 +17,32 @@ describe('listele din BD', () => {
   })
 })
 
+const TOT_TRECUT = Object.fromEntries(['procedura', 'autorizatie', 'valabilitate', 'proces', 'grosime', 'diametru'].map(k => [k, ['trecut', k + '_ok']]))
 describe('verificarea (calculată de server): grupare și rezumat', () => {
   const R = [
-    { executie_id: 1, sudura_id: 11, nr: 5, sufix: '', remediere: 0, rezultat: 'trecut', verificari: { proces: ['trecut', 'proces_acoperit'] } },
-    { executie_id: 1, sudura_id: 11, nr: 5, sufix: '', remediere: 0, rezultat: 'neconcordanta', verificari: {} },
-    { executie_id: 2, sudura_id: 12, nr: 6, sufix: 'A', remediere: 1, rezultat: 'necunoscut', verificari: {} },
-    { executie_id: 3, sudura_id: 13, nr: 7, sufix: '', remediere: 0, rezultat: 'trecut', verificari: {} },
+    { executie_id: 1, sudura_id: 11, nr: 5, sufix: '', remediere: 0, rezultat: 'trecut', verificari: TOT_TRECUT },
+    { executie_id: 1, sudura_id: 11, nr: 5, sufix: '', remediere: 0, rezultat: 'neconcordanta', verificari: { ...TOT_TRECUT, proces: ['neconcordanta', 'proces_neacoperit'] } },
+    { executie_id: 2, sudura_id: 12, nr: 6, sufix: 'A', remediere: 1, rezultat: 'necunoscut', verificari: { ...TOT_TRECUT, procedura: ['necunoscut', 'procedura_lipsa'] } },
+    { executie_id: 3, sudura_id: 13, nr: 7, sufix: '', remediere: 0, rezultat: 'trecut', verificari: TOT_TRECUT },
   ]
+  it('răspuns incomplet (criterii lipsă / fără motiv / rezultat necunoscut) nu apare „trecut” nici pe rând, nici în rezumat (review ecran r2)', () => {
+    const inc = [
+      { executie_id: 1, rezultat: 'trecut', verificari: { procedura: ['trecut', 'procedura_valabila'] } },
+      { executie_id: 2, rezultat: 'trecut', verificari: Object.fromEntries(Object.keys(TOT_TRECUT).map(k => [k, ['trecut']])) },
+      { executie_id: 3, rezultat: 'ok', verificari: TOT_TRECUT },
+      { executie_id: 4, rezultat: 'trecut', verificari: { ...TOT_TRECUT, grosime: ['neconcordanta', 'grosime_neacoperita'] } },
+    ]
+    expect(inc.map(rezultatEfectiv)).toEqual(['necunoscut', 'necunoscut', 'necunoscut', 'neconcordanta'])
+    const g = grupeazaVerificare(inc)
+    expect(g.map(x => [x.executie_id, x.rezultat, x.sudori[0].rezultat, x.sudori[0].rezultat_server])).toEqual([[1, 'necunoscut', 'necunoscut', 'trecut'],
+      [2, 'necunoscut', 'necunoscut', 'trecut'], [3, 'necunoscut', 'necunoscut', 'ok'], [4, 'neconcordanta', 'neconcordanta', 'trecut']])
+    expect(rezumatVerificare(g)).toEqual({ executii: 4, trecut: 0, neconcordanta: 1, necunoscut: 3 })
+    expect(toateTrecute(inc[1].verificari)).toBe(false)
+    // motivul gol / lipsă (perechea are 2 elemente) = tot necunoscut
+    expect(rezultatEfectiv({ rezultat: 'trecut', verificari: { ...TOT_TRECUT, proces: ['trecut', ' '] } })).toBe('necunoscut')
+    expect(rezultatEfectiv({ rezultat: 'trecut', verificari: { ...TOT_TRECUT, grosime: ['trecut', null] } })).toBe('necunoscut')
+    expect(rezultatEfectiv({ rezultat: 'trecut', verificari: TOT_TRECUT })).toBe('trecut')
+  })
   it('execuția = cel mai rău dintre sudori (neconcordanta > necunoscut > trecut)', () => {
     const g = grupeazaVerificare(R)
     expect(g.map(x => [x.executie_id, x.rezultat, x.sudori.length])).toEqual([[1, 'neconcordanta', 2], [2, 'necunoscut', 1], [3, 'trecut', 1]])

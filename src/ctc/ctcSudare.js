@@ -56,8 +56,11 @@ export function grupeazaVerificare(randuri) {
     if (!m.has(r.executie_id)) m.set(r.executie_id, { executie_id: r.executie_id, sudura_id: r.sudura_id, tronson_id: r.tronson_id, nr: r.nr, sufix: r.sufix,
       remediere: r.remediere, data_executie: r.data_executie, sudori: [], rezultat: 'trecut' })
     const g = m.get(r.executie_id)
-    g.sudori.push(r)
-    if ((RANG[r.rezultat] ?? 1) > (RANG[g.rezultat] ?? 0)) g.rezultat = r.rezultat
+    // rezultatul AFIȘAT al rândului = cel mai rău dintre al serverului (necunoscut dacă nu e unul din cele trei) și al criteriilor (un criteriu lipsă /
+    // incomplet = necunoscut): un răspuns incomplet nu apare „trecut” nici în insigne, nici în rezumat (review ecran r2)
+    const rez = rezultatEfectiv(r)
+    g.sudori.push({ ...r, rezultat: rez, rezultat_server: r.rezultat })
+    if (RANG[rez] > RANG[g.rezultat]) g.rezultat = rez
   }
   return [...m.values()]
 }
@@ -73,11 +76,17 @@ const REZULTATE = ['trecut', 'neconcordanta', 'necunoscut']
 export function criterii(verificari) {
   return ORDINE_CRITERII.map(k => {
     const v = verificari?.[k]
-    return Array.isArray(v) && REZULTATE.includes(v[0]) ? [k, v[0], v[1]] : [k, 'necunoscut', 'criteriu_lipsa']
+    return Array.isArray(v) && v.length === 2 && REZULTATE.includes(v[0]) && typeof v[1] === 'string' && v[1].trim() !== ''
+      ? [k, v[0], v[1]] : [k, 'necunoscut', 'criteriu_lipsa']
   })
 }
 // „toate criteriile trecute” doar când TOATE cele șase sunt prezente și trecute
 export const toateTrecute = (verificari) => criterii(verificari).every(([, r]) => r === 'trecut')
+// rezultatul unui rând de verificare, pentru afișare: cel mai rău dintre al serverului și al celor șase criterii validate (nimic „trecut” din date incomplete)
+export function rezultatEfectiv(rand) {
+  const server = REZULTATE.includes(rand?.rezultat) ? rand.rezultat : 'necunoscut'
+  return criterii(rand?.verificari).reduce((rau, [, r]) => (RANG[r] > RANG[rau] ? r : rau), server)
+}
 export const codSudura = (s) => `${s?.nr ?? '?'}${s?.sufix || ''}`
 
 // ── numerele (L17: helper-ul existent; gol = NULL; text nenumeric / zecimale în plus = eroare, nu rotunjire) ──
