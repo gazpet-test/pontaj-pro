@@ -137,13 +137,50 @@ for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a
 for obligatoriu in ('CREATE FUNCTION public.fn_ctc_poanson_adauga(', 'CREATE FUNCTION public.fn_ctc_executie_salveaza(', 'pg_advisory_xact_lock(',
                     'CREATE TRIGGER trg_ctc_sudare_poanson_garda', 'CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq'):
     if obligatoriu not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine: ' + obligatoriu)
-# registrul S0b e doar CITIT de S9a (fn_ctc_semnatari_verifica: FROM ... ctc_registru_semnaturi); nicio instructiune care il schimba / blocheaza (review r2-r3).
-# Pe textul FARA comentarii (-- si /* */) si fara literali '...': cuvantul-cheie, TABLE optional, ONLY / IF EXISTS, apoi o LISTA de relatii (cu sau fara schema)
-# care contine registrul. Ce ramane permis: citirea (FROM / JOIN).
-fara_comentarii = re.sub(r"'(?:[^']|'')*'", "''", re.sub(r'--[^\n]*', '', re.sub(r'/\*.*?\*/', '', ddl_c, flags=re.S)))
+# registrul S0b e doar CITIT de S9a (fn_ctc_semnatari_verifica: FROM ... ctc_registru_semnaturi); nicio instructiune care il schimba / blocheaza (review r2-r4).
+# 1) O SINGURA trecere lexicala: comentariile (-- si /* */ imbricate) dispar, literalii '...' (si E'...') devin '', identificatorii "..." se scot din ghilimele
+#    (un literal care contine „--” nu mai ascunde ce urmeaza, o schema intre ghilimele e recunoscuta). Corpurile $f$...$f$ raman cod (se verifica si ele).
+# 2) Cuvantul-cheie, TABLE optional, ONLY / IF EXISTS, apoi o LISTA de relatii (ONLY si schema optionale la FIECARE) care contine registrul. Permis: FROM / JOIN.
+def lexical(s):
+    out, i, n = [], 0, len(s)
+    while i < n:
+        if s.startswith('--', i):
+            j = s.find('\n', i); i = n if j < 0 else j; continue
+        if s.startswith('/*', i):
+            adanc = 0
+            while i < n:
+                if s.startswith('/*', i): adanc += 1; i += 2
+                elif s.startswith('*/', i):
+                    adanc -= 1; i += 2
+                    if adanc == 0: break
+                else: i += 1
+            out.append(' '); continue
+        c = s[i]
+        if c == "'":
+            esc = i > 0 and s[i - 1] in 'eE' and (i < 2 or not (s[i - 2].isalnum() or s[i - 2] == '_'))
+            i += 1
+            while i < n:
+                if esc and s[i] == '\\': i += 2; continue
+                if s[i] == "'":
+                    if i + 1 < n and s[i + 1] == "'": i += 2; continue
+                    i += 1; break
+                i += 1
+            out.append("''"); continue
+        if c == '"':
+            j, buf = i + 1, []
+            while j < n:
+                if s[j] == '"':
+                    if j + 1 < n and s[j + 1] == '"': buf.append('"'); j += 2; continue
+                    break
+                buf.append(s[j]); j += 1
+            ident = ''.join(buf)
+            out.append(ident if re.fullmatch(r'\w+', ident) else '_ident_'); i = j + 1; continue
+        out.append(c); i += 1
+    return ''.join(out)
+REL = r'(ONLY\s+)?(\w+\s*\.\s*)?'
 SCHIMBA_S0B = (r'\b(ALTER\s+TABLE|LOCK(\s+TABLE)?|TRUNCATE(\s+TABLE)?|INSERT\s+INTO|UPDATE|DELETE\s+FROM|ON(\s+TABLE)?|DROP\s+\w+|COMMENT\s+ON\s+\w+)'
-               r'\s+(ONLY\s+)?(IF\s+EXISTS\s+)?((public\.)?"?\w+"?\s*,\s*)*(public\.)?"?ctc_registru_semnaturi\b')
-if re.search(SCHIMBA_S0B, fara_comentarii, re.I):
+               r'\s+(ONLY\s+)?(IF\s+EXISTS\s+)?(' + REL + r'\w+\s*,\s*)*' + REL + r'ctc_registru_semnaturi\b')
+if re.search(SCHIMBA_S0B, lexical(ddl_c), re.I):
     sys.exit('sectiunea S9a extrasa schimba registrul S0b')
 if 'FROM public.ctc_registru_semnaturi g' not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine citirea registrului S0b (fn_ctc_semnatari_verifica)')
 if RC.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')
