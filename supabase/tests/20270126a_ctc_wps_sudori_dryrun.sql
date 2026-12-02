@@ -101,6 +101,12 @@ BEGIN
   INSERT INTO public.hr_autorizatii (tip_id, employee_id, numar_autorizatie, emitent, data_emitere, data_expirare, fara_expirare)
   VALUES (v_tip_n, v_emp[4], 'DRY-N1', 'DRY', DATE '2024-01-01', DATE '2030-01-01', false) RETURNING id INTO v_x; PERFORM set_config('dry.an', v_x::text, true);
   -- deciziile HR pe P1 (importate, ca proprietarul): a = RTE de la 2026-01-01, INLOCUITA de b de la 2026-06-01 (perioada lui a se inchide la 2026-05-31)
+  -- clona cu nomenclatoare goale (identitati sintetice): tipurile de decizie folosite, cu valorile de pe productie (ROLLBACK la final)
+  INSERT INTO public.hr_decizii_tipuri (cod, denumire, eticheta_functie, nivel, autorizatie_ceruta, rol_cod, unic_activ, camp_efect)
+  VALUES ('RTE', 'DRY RTE', 'RTE', 'proiect', 'obligatorie', 'rte', true, 'rte_employee_id'),
+         ('RTS', 'DRY RTS', 'Responsabil Tehnic cu Sudura', 'proiect', 'obligatorie', NULL, true, 'rts_employee_id'),
+         ('CTC_QC', 'DRY CTC', 'Responsabil CTC', 'proiect', 'nu', 'responsabil_cq', true, NULL)
+  ON CONFLICT (cod) DO NOTHING;
   INSERT INTO public.hr_decizii (origine, tip_cod, eticheta_functie, nivel, employee_id, proiect_id, an, numar, data_efect, stare, creat_de)
   VALUES ('import', 'RTE', 'RTE', 'proiect', v_emp[1], v_p1, 2099, 99261, DATE '2026-01-01', 'inlocuita', 'f0000000-0000-4000-8000-0000000126a1') RETURNING id INTO v_d1;
   PERFORM set_config('dry.d1', v_d1::text, true);
