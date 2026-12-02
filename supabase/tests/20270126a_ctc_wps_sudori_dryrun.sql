@@ -89,9 +89,9 @@ BEGIN
   PERFORM set_config('dry.w9', v_x::text, true);
   -- autorizatiile: un tip de sudor si unul de alta categorie (existente pe productie; altfel create aici)
   SELECT t.id INTO v_tip_s FROM public.hr_autorizatii_tipuri t WHERE t.categorie = 'sudura' ORDER BY t.id LIMIT 1;
-  IF v_tip_s IS NULL THEN INSERT INTO public.hr_autorizatii_tipuri (denumire, categorie) VALUES ('DRY sudor', 'sudura') RETURNING id INTO v_tip_s; END IF;
+  IF v_tip_s IS NULL THEN INSERT INTO public.hr_autorizatii_tipuri (cod, denumire, categorie) VALUES ('DRY_SUDOR_126A', 'DRY sudor', 'sudura') RETURNING id INTO v_tip_s; END IF;
   SELECT t.id INTO v_tip_n FROM public.hr_autorizatii_tipuri t WHERE t.categorie IS DISTINCT FROM 'sudura' ORDER BY t.id LIMIT 1;
-  IF v_tip_n IS NULL THEN INSERT INTO public.hr_autorizatii_tipuri (denumire, categorie) VALUES ('DRY altceva', 'profesional') RETURNING id INTO v_tip_n; END IF;
+  IF v_tip_n IS NULL THEN INSERT INTO public.hr_autorizatii_tipuri (cod, denumire, categorie) VALUES ('DRY_ALTCEVA_126A', 'DRY altceva', 'profesional') RETURNING id INTO v_tip_n; END IF;
   INSERT INTO public.hr_autorizatii (tip_id, employee_id, numar_autorizatie, emitent, data_emitere, data_expirare, fara_expirare, procedeu_sudura)
   VALUES (v_tip_s, v_emp[4], 'DRY-A1', 'DRY ISCIR', DATE '2025-01-01', DATE '2027-01-01', false, '135') RETURNING id INTO v_x; PERFORM set_config('dry.a1', v_x::text, true);
   INSERT INTO public.hr_autorizatii (tip_id, employee_id, numar_autorizatie, emitent, data_emitere, data_expirare, fara_expirare, procedeu_sudura)
