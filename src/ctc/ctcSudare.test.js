@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   optiuniSudareValide, grupeazaVerificare, rezumatVerificare, criterii, toateTrecute, rezultatEfectiv, etichetaMotiv, etichetaRemediere, numarOptional, payloadProcedura, payloadPoanson,
-  payloadDomeniu, payloadExecutie, payloadSudor, OPERATII, argumenteOperatie, decizieSudare, mesajRefuzSudare, codSudura,
+  payloadDomeniu, payloadExecutie, payloadSudor, OPERATII, argumenteOperatie, decizieSudare, mesajRefuzSudare, codSudura, separatoarePoanson, textSeparatoarePoanson,
 } from './ctcSudare.js'
 
 const OPT = { tipuri_procedura: ['wps', 'wpqr'], procedee: ['111', '135', '136', '141'], material_grupe: ['1.2'], pozitii: ['H-L045'], tip_imbinare: ['BW'],
@@ -14,6 +14,22 @@ describe('listele din BD', () => {
     expect(optiuniSudareValide({ ...OPT, procedee: [] })).toBe(false)
     expect(optiuniSudareValide({ ...OPT, remediere_max: '9' })).toBe(false)
     expect(optiuniSudareValide(null)).toBe(false)
+  })
+  // valorile cheii poanson_separatori din 20270126a și 20270127a, scrise de mână (decizia owner-ului din 02.12.2026: „;” separă poansoane)
+  it('separatoarele poansonului: citite din listele BD, nu inventate (înainte și după 20270127a)', () => {
+    expect(separatoarePoanson({ ...OPT, poanson_separatori: '[/,+[:space:]]+' })).toEqual(['„/”', '„,”', '„+”', 'spațiu'])
+    expect(separatoarePoanson({ ...OPT, poanson_separatori: '[/,+;[:space:]]+' })).toEqual(['„/”', '„,”', '„+”', '„;”', 'spațiu'])
+    expect(textSeparatoarePoanson({ ...OPT, poanson_separatori: '[/,+[:space:]]+' })).toBe('„/”, „,”, „+” și spațiu')
+    expect(textSeparatoarePoanson({ ...OPT, poanson_separatori: '[/,+;[:space:]]+' })).toBe('„/”, „,”, „+”, „;” și spațiu')
+    expect(textSeparatoarePoanson({ ...OPT, poanson_separatori: '[;]+' })).toBe('„;”')
+    // altă formă (lipsă, fără „+”, escape, alte clase POSIX, goală) = null → textul generic, nu o listă ghicită
+    for (const re of [undefined, null, 7, '', '[/,+;[:space:]]', '/|;', '[\\s;]+', '[/;[:alpha:]]+', '[]+', '[/,]+x']) {
+      expect(separatoarePoanson({ ...OPT, poanson_separatori: re }), String(re)).toBe(null)
+      expect(textSeparatoarePoanson({ ...OPT, poanson_separatori: re })).toBe('separatoarele din server')
+    }
+    expect(textSeparatoarePoanson(null)).toBe('separatoarele din server')
+    // listele vechi (fără cheie) rămân valide: cheia nu e cerută de forma minimă
+    expect(optiuniSudareValide(OPT)).toBe(true)
   })
 })
 

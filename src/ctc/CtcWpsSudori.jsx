@@ -13,7 +13,7 @@ import { cheieNoua, creeazaRegistruIntentii, bucatiChei } from './ctcRegistru.js
 import {
   PREFIX_SUDARE, DOMENIU_FIRMA, optiuniSudareValide, grupeazaVerificare, rezumatVerificare, criterii, etichetaMotiv, etichetaRemediere, codSudura,
   ETICHETE_REZULTAT, CULOARE_REZULTAT, ETICHETE_CRITERIU, ETICHETE_STARE_PROPUNERE, payloadProcedura, payloadPoanson, payloadDomeniu, payloadExecutie,
-  payloadSudor, valideazaMotiv, OPERATII,
+  payloadSudor, valideazaMotiv, OPERATII, textSeparatoarePoanson,
 } from './ctcSudare.js'
 import { creeazaControlerSudare, lacatBrowser } from './ctcSudareControler.js'
 
@@ -317,7 +317,7 @@ function SectiuneFirma({ parte, cont, showToast }) {
             {poateScrie && <button onClick={() => ctrl.deschide('poanson_adauga')} disabled={st.ocupat} style={btn(G.ctc, true)}>➕ Poanson</button>}
           </Antet>
           <DeLamurit st={st} ctrl={ctrl} poateScrie={poateScrie} />
-          <div style={{ fontSize: 12, color: G.muted, marginBottom: 8 }}>Celula din schemă se desface după „/”, „,”, „+” și spațiu; un fragment care nu e cod face celula „necunoscută” (textul rămâne).</div>
+          <div style={{ fontSize: 12, color: G.muted, marginBottom: 8 }}>Celula din schemă se desface după {textSeparatoarePoanson(d.optiuni)}; un fragment care nu e cod face celula „necunoscută” (textul rămâne).</div>
           {!d.poansoane.length ? <div style={{ fontSize: 12.5, color: G.muted }}>Niciun poanson încă.</div> : (
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead><tr>{['Cod', 'Titular', 'De la', 'Până la', 'Stare', ''].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
