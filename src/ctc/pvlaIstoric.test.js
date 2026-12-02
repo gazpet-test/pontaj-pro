@@ -460,7 +460,22 @@ describe('regresii review r1 (Jakarinos)', () => {
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
     expect(x.planse_brut).toBeNull()
     expect(x.proiect_nr).toBeNull()
-    expect(x.motive.map(m => m.cod)).toEqual(['planse_necompletate', 'proiect_necompletat'])
+    expect(x.motive.map(m => m.cod)).toEqual(['proiect_necompletat', 'planse_necompletate'])
+  })
+  it('r9: „Verificările” pe structura fixă: proiect gol, proiect repetat, altă formă = semnalate', async () => {
+    const baza = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' })
+    const citeste = async x => { const d = await citesteDocx(await docx(x)); return citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol }).pv[0] }
+    const a = await citeste(baza.replace('proiectului nr. 9999/2020  si', 'proiectului nr.   si'))
+    expect(a.proiect_nr).toBeNull()
+    expect(a.motive.map(m => m.cod)).toEqual(['proiect_necompletat'])
+    const b = await citeste(baza.replace('proiectului nr. 9999/2020', 'proiectului nr. P1 si proiectului nr. P2'))
+    expect(b.proiect_nr).toBeNull()
+    expect(b.motive).toEqual([{ cod: 'verificari_forma_neasteptata', detaliu: 'etichetă repetată' }])
+    const c = await citeste(baza.replace('proiectului nr. 9999/2020', 'proiectului nr. 9999/2020 si 8888/2021'))
+    expect(c.proiect_nr).toBeNull()
+    expect(c.motive.map(m => m.cod)).toEqual(['proiect_ilizibil'])
+    const e = await citeste(baza)
+    expect(e).toMatchObject({ proiect_nr: '9999/2020', planse_brut: 'Ds. nr. X-01 Plan sintetic', dispozitie: null, stare: 'sigur' })
   })
   it('„Concluzii :” fără text = de verificat', async () => {
     const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100', concluzii: '…….' })))

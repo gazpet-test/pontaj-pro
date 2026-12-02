@@ -520,20 +520,26 @@ export function citesteBloc(bloc, ctx) {
   else {
     const v = campuri.verificari
     const nv = normalizeazaText(v)   // aceeași lungime ca `v`: indicii grupurilor (flag d) taie textul brut
-    const felie = (m, g) => spatii(v.slice(m.indices[g][0], m.indices[g][1]))
-    const mp = /\bPROIECTULUI\s+NR\.?\s*([^\s]+)/d.exec(nv)
-    if (mp && areContinut(felie(mp, 1))) proiect_nr = felie(mp, 1)
-    const ms = /\bPLANSE(?:LOR)?\s+NR\.?\s*:?/.exec(nv)
-    const md = /SAU\s+A\s+DISPOZITIEI\b/.exec(nv)   // fără \b la stânga: în formular apare și „km 2sau a dispozitiei”
-    if (ms) planse = spatii(v.slice(ms.index + ms[0].length, md && md.index > ms.index ? md.index : undefined)) || null
-    if (planse !== null && !areContinut(planse)) planse = null   // doar punctele formularului = necompletat
-    const mds = /\bDISPOZITIEI\s+DE\s+SANTIER\s+NR\.?\s*([\s\S]*?)(?:\s*DIN\s+DATA\s*([\s\S]*))?$/d.exec(nv)
-    if (mds) {
-      const nrD = felie(mds, 1), dataD = mds.indices[2] ? felie(mds, 2) : ''
+    const felie = (m, g) => (m.indices[g] ? spatii(v.slice(m.indices[g][0], m.indices[g][1])) : '')
+    // Structura FIXĂ a rubricii din formular, fiecare valoare delimitată de eticheta următoare:
+    //   „[pe baza prevederilor] proiectului nr. <P> si a planselor nr. : <PL> [sau a dispozitiei de santier nr. <D> [din data <DD>]]”
+    //   (textul rubricii începe după eticheta „Verificările s-au făcut”)
+    // („sau a dispozitiei” poate fi lipit de planșe: „km 2sau a dispozitiei”). Fiecare etichetă trebuie să apară o singură dată.
+    const numara = rx => (nv.match(rx) || []).length
+    const repetata = numara(/\bPROIECTULUI\s+NR\b/g) > 1 || numara(/\bPLANSE(?:LOR)?\s+NR\b/g) > 1 || numara(/DISPOZITIEI\s+DE\s+SANTIER/g) > 1
+    const m = repetata ? null : /^\s*(?:PE\s+BAZA\s+(?:PREVEDERILOR\s+)?)?PROIECTULUI\s+NR\.?\s*([\s\S]*?)\s+SI\s+A\s+PLANSE(?:LOR)?\s+NR\.?\s*:?\s*([\s\S]*?)(?:\s*SAU\s+A\s+DISPOZITIEI\s+DE\s+SANTIER\s+NR\.?\s*([\s\S]*?)(?:\s*DIN\s+DATA\s*([\s\S]*?))?)?\s*$/d.exec(nv)
+    if (!m) motive.push(motiv('verificari_forma_neasteptata', repetata ? 'etichetă repetată' : fragment(v, 60)))
+    else {
+      // proiectul = UN cod (ex. „1413/2020”), cu cifre; altceva = necompletat / ilizibil
+      const p = felie(m, 1)
+      if (/^[\p{L}\p{N}][\p{L}\p{N}/.\-]*$/u.test(p) && /\d/.test(p)) proiect_nr = p
+      else motive.push(motiv(areContinut(p) ? 'proiect_ilizibil' : 'proiect_necompletat', p ? fragment(p, 40) : undefined))
+      const pl = felie(m, 2)
+      if (areContinut(pl)) planse = pl
+      else motive.push(motiv('planse_necompletate'))
+      const nrD = felie(m, 3), dataD = felie(m, 4)
       if (/\d/.test(nrD) || /\d/.test(dataD)) dispozitie = { nr_brut: nrD, data_brut: dataD }   // punctele formularului = necompletat
     }
-    if (!planse) motive.push(motiv(ms ? 'planse_necompletate' : 'planse_negasite'))
-    if (!proiect_nr) motive.push(motiv(mp ? 'proiect_necompletat' : 'proiect_negasit'))
   }
 
   const concluzii = campuri.concluzii !== undefined ? campuri.concluzii.replace(/^[\s:]+/, '').trim() : null
