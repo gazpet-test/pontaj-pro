@@ -114,6 +114,13 @@ BEGIN
   IF (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))) <> 9 THEN
     RAISE EXCEPTION '20270130a revenire: alte trigger-e pe tabelele S6';
   END IF;
+  -- review r2 P2: indexurile EXACTE ale tabelelor S6 (cele 2 unice parțiale sunt garanția L16 a codului / unității; 20270130a nu le schimbă)
+  IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY pg_get_indexdef(i.indexrelid) COLLATE "C") FROM pg_index i
+       WHERE i.indrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t)))
+     IS DISTINCT FROM 'CREATE INDEX ctc_subtraversari_carte_ix ON public.ctc_subtraversari USING btree (carte_id, km_start_m, id) | CREATE INDEX ctc_subtraversari_istoric_rand_ix ON public.ctc_subtraversari_istoric USING btree (subtraversare_id, id) | CREATE UNIQUE INDEX ctc_subtraversari_cod_uq ON public.ctc_subtraversari USING btree (carte_id, cod) WHERE (stare = ''activa''::text) | CREATE UNIQUE INDEX ctc_subtraversari_intentii_pkey ON public.ctc_subtraversari_intentii USING btree (cheie) | CREATE UNIQUE INDEX ctc_subtraversari_istoric_pkey ON public.ctc_subtraversari_istoric USING btree (id) | CREATE UNIQUE INDEX ctc_subtraversari_pkey ON public.ctc_subtraversari USING btree (id) | CREATE UNIQUE INDEX ctc_subtraversari_unitate_uq ON public.ctc_subtraversari USING btree (unitate_id) WHERE ((stare = ''activa''::text) AND (unitate_id IS NOT NULL))'
+     OR EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t)) AND NOT (i.indisvalid AND i.indisready AND i.indislive)) THEN
+    RAISE EXCEPTION '20270130a revenire: indexurile tabelelor S6 nu sunt cele livrate (20270129a / 20270130a); nimic schimbat';
+  END IF;
   -- detaliul livrat al funcțiilor S6, câmp cu câmp
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270130a (generate de scripts/pglite/test_ctc_subtraversari_tcf_planse_local.mjs --scrie-detalii; corp_md5 = textul migrării)

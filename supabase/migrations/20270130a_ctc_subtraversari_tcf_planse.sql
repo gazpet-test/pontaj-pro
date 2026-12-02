@@ -178,6 +178,14 @@ BEGIN
         'public.ctc_subtraversari_istoric'::regclass)) <> 9 THEN
     RAISE EXCEPTION '20270130a: alte trigger-e pe tabelele S6; nimic schimbat';
   END IF;
+  -- indexurile EXACTE din 20270129a (unicitatea codului / unității, L16), valide (review r2 P2, simetric cu revenirea)
+  IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY pg_get_indexdef(i.indexrelid) COLLATE "C") FROM pg_index i
+       WHERE i.indrelid IN ('public.ctc_subtraversari'::regclass, 'public.ctc_subtraversari_intentii'::regclass, 'public.ctc_subtraversari_istoric'::regclass))
+     IS DISTINCT FROM 'CREATE INDEX ctc_subtraversari_carte_ix ON public.ctc_subtraversari USING btree (carte_id, km_start_m, id) | CREATE INDEX ctc_subtraversari_istoric_rand_ix ON public.ctc_subtraversari_istoric USING btree (subtraversare_id, id) | CREATE UNIQUE INDEX ctc_subtraversari_cod_uq ON public.ctc_subtraversari USING btree (carte_id, cod) WHERE (stare = ''activa''::text) | CREATE UNIQUE INDEX ctc_subtraversari_intentii_pkey ON public.ctc_subtraversari_intentii USING btree (cheie) | CREATE UNIQUE INDEX ctc_subtraversari_istoric_pkey ON public.ctc_subtraversari_istoric USING btree (id) | CREATE UNIQUE INDEX ctc_subtraversari_pkey ON public.ctc_subtraversari USING btree (id) | CREATE UNIQUE INDEX ctc_subtraversari_unitate_uq ON public.ctc_subtraversari USING btree (unitate_id) WHERE ((stare = ''activa''::text) AND (unitate_id IS NOT NULL))'
+     OR EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid IN ('public.ctc_subtraversari'::regclass, 'public.ctc_subtraversari_intentii'::regclass, 'public.ctc_subtraversari_istoric'::regclass)
+                  AND NOT (i.indisvalid AND i.indisready AND i.indislive)) THEN
+    RAISE EXCEPTION '20270130a: indexurile tabelelor S6 nu sunt cele din 20270129a; nimic schimbat';
+  END IF;
   -- review r1 P2-2: securitatea tabelelor S6 EXACT ca în 20270129a (RLS activ, fără FORCE, proprietar, drepturile exacte, fără drepturi pe coloane, o politică)
   FOR r IN SELECT * FROM (VALUES
       ('ctc_subtraversari', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
