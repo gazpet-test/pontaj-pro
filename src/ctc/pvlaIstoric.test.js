@@ -362,6 +362,30 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(c.probleme).toEqual(['număr de curbe scris de 2 ori'])
     expect(citesteCantitati('montare curba 10° = 2 buc ; 30° = 1 buc', 'MONTAJ_CURBA')).toEqual({ cantitati: {}, probleme: [] })
   })
+  it('r3: numere cu spațiu luate întregi (ilizibile), „L ≈” nu e valoare, „L =” fără număr semnalat', () => {
+    const a = citesteCantitati('curatare - 1 000 buc suduri', 'CURATARE_SUDURI')
+    expect(a.cantitati.n_suduri).toBeUndefined()
+    expect(a.probleme).toEqual(['număr de suduri ilizibil: 1 000'])
+    const b = citesteCantitati('montare teava L= 1 068m')
+    expect(b.cantitati.lungimi_m).toEqual([])
+    expect(b.probleme[0]).toMatch(/ambiguă/)
+    expect(citesteCantitati('lansare L ≈ 500m').probleme).toEqual(['lungime aproximativă („L ≈”): nu se ia ca valoare'])
+    expect(citesteCantitati('lansare L= ...m').probleme).toEqual(['lungime ilizibilă (1 × „L =” fără număr + m)'])
+    expect(citesteCantitati('TRONSON 6 – 84 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(84)
+  })
+  it('r3: PDF — rândurile de după concluzii se lipesc doar dacă urmează o rubrică; lângă subsol se numără (fără nume)', () => {
+    const baza = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
+      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …']
+    const a = citesteSursa([...baza, 'Concluzii : Lucrarea este conforma', 'Popescu Sintetic', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
+    expect(a.concluzii).toBe('Lucrarea este conforma')
+    expect(a.stare).toBe('de_verificat')
+    expect(a.motive.map(m => m.cod)).toContain('text_neatribuit')
+    expect(JSON.stringify(a)).not.toContain('Popescu')
+    const b = citesteSursa([...baza, 'Concluzii : Lucrarea este', 'conforma cu proiectul.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
+    expect(b.concluzii).toBe('Lucrarea este\nconforma cu proiectul.')
+    expect(b.motive).toEqual([])
+  })
   it('r2: antet de pagină neînchis până la sfârșitul PV-ului = semnalat (textul nu dispare tacit)', () => {
     const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
       'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',

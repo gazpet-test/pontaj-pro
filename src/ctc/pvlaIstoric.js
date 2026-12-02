@@ -278,12 +278,16 @@ export function citesteCantitati(text, cod = null) {
   const n = normalizeazaText(b)
   const r = {}
   const probleme = []
-  const lung = [...n.matchAll(/\bL\s*=\s*(\d[\d.,]*?)\s*(?:ML|M)\b/g)]
+  const lung = [...n.matchAll(/\bL\s*=\s*(\d(?:[\d.,]|\s+(?=\d))*)\s*(?:ML|M)\b/g)]
+  // „L =” urmat de altceva decât un număr + „m” nu se ignoră tacit; „L ≈” e o aproximare, nu o valoare
+  const lFara = (n.match(/\bL\s*=/g) || []).length - lung.length
+  if (lFara > 0) probleme.push(`lungime ilizibilă (${lFara} × „L =” fără număr + m)`)
+  if (/\bL\s*≈/.test(n)) probleme.push('lungime aproximativă („L ≈”): nu se ia ca valoare')
   if (lung.length) {
     r.lungimi_m = []
     for (const m of lung) {
       const brutL = b.slice(m.index, m.index + m[0].length)
-      if (/^\d{1,3}[.,]\d{3}$/.test(m[1])) { probleme.push(`lungime ambiguă (separator de mii sau zecimale?): ${spatii(brutL)}`); continue }
+      if (/\s/.test(m[1]) || /^\d{1,3}[.,]\d{3}$/.test(m[1])) { probleme.push(`lungime ambiguă (separator de mii sau zecimale?): ${spatii(brutL)}`); continue }
       const x = parseNumar(m[1])
       if (!Number.isFinite(x)) { probleme.push(`lungime ilizibilă: ${spatii(brutL)}`); continue }
       r.lungimi_m.push(x)
@@ -291,7 +295,8 @@ export function citesteCantitati(text, cod = null) {
   }
   // TOATE aparițiile „<număr> buc”, cu numărul întreg (orice cifre / puncte / virgule lipite: „2,5”, „1.000,5”), clasificate
   // după ce urmează: suduri, curbe sau nimic. Valoarea se ia doar dacă e UNA singură pe tip și are forma unui întreg.
-  const buc = [...n.matchAll(/(?<![\d.,])(\d[\d.,]*)\s*BUC(?:ATI|\.)?\b\.?(\s*SUDURI\b|\s*CURB\w*)?/g)]
+  // (cifrele despărțite de spațiu — „1 000” — fac parte din același număr, ca să nu se citească doar „000”)
+  const buc = [...n.matchAll(/(?<![\d.,]\s*)(\d(?:[\d.,]|\s+(?=\d))*)\s*BUC(?:ATI|\.)?\b\.?(\s*SUDURI\b|\s*CURB\w*)?/g)]
   const sud = buc.filter(m => /SUDURI/.test(m[2] || '') || (!m[2] && FAZE_PE_SUDURI.has(cod)))
   if (sud.length === 1) {
     if (/^\d{1,4}$/.test(sud[0][1])) r.n_suduri = Number(sud[0][1])
@@ -373,7 +378,19 @@ export function citesteBloc(bloc, ctx) {
   let zona = null
   let necunoscuteDupa = 0, neatribuite = 0
   let paginaZona = null, liniiAntet = 0
-  let reluare = false   // primul rând de conținut de pe pagina următoare (după subsol + antet) reia PV-ul
+  // PDF: rândurile de după „Concluzii”, ținute până se vede ce urmează. Rubrică → se lipesc, dar doar cât continuă o frază
+  // ruptă (textul de până atunci nu se încheie cu . ! ?) sau e primul rând de pe pagina nouă, după antet; restul se numără.
+  // Subsol / sfârșitul PV-ului → toate se numără. Nimic numărat nu se copiază (poate fi un nume).
+  let tampon = []
+  let reluareUrm = false
+  const aruncaTampon = () => { neatribuite += tampon.length; tampon = [] }
+  const lipesteTampon = () => {
+    for (let k = 0; k < tampon.length; k++) {
+      if (!tampon[k].reia && /[.!?]["”]?\s*$/.test(campuri.concluzii)) { neatribuite += tampon.length - k; break }
+      campuri.concluzii += '\n' + tampon[k].t
+    }
+    tampon = []
+  }
   const textSubsol = []
   const pag = i => (ctx.pagini ? ctx.pagini[i] ?? null : null)
   for (let i = bloc.titlu_pana + 1; i < bloc.sfarsit; i++) {
@@ -385,11 +402,11 @@ export function citesteBloc(bloc, ctx) {
     if (ctx.continuare && zona === 'subsol' && pag(i) !== null && paginaZona !== null && pag(i) > paginaZona) {
       zona = RX_ANTET.test(n) ? 'antet' : null
       paginaZona = pag(i); liniiAntet = 0
-      reluare = zona === null
+      reluareUrm = zona === null
     }
     if (zona === 'antet') {
       liniiAntet++
-      if (/[”"»]\s*$/.test(brut.trim())) { zona = null; reluare = true; continue }
+      if (/[”"»]\s*$/.test(brut.trim())) { zona = null; reluareUrm = true; continue }
       else if (liniiAntet >= 6) { zona = null; motive.push(motiv('antet_pagina_neinchis', `pagina ${pag(i)}`)) }
       continue
     }
@@ -400,31 +417,34 @@ export function citesteBloc(bloc, ctx) {
     // PDF pe mai multe pagini: după subsolul și antetul paginii, o rubrică încă necitită reia PV-ul
     if (zona && ctx.continuare && rubrica && campuri[rubrica[0]] === undefined) zona = null
     if (zona === 'subsol') { textSubsol.push(brut); continue }
-    if (eSubsol) { zona = 'subsol'; paginaZona = pag(i); textSubsol.push(brut); continue }
+    if (eSubsol) { aruncaTampon(); zona = 'subsol'; paginaZona = pag(i); textSubsol.push(brut); continue }
     if (zona === 'dupa') { necunoscuteDupa++; continue }
     if (rubrica) {
+      lipesteTampon()   // între două rubrici
+      reluareUrm = false
       const [cheie, rx] = rubrica
       const m = rx.exec(normalizeazaText(brut.trimStart()))
       const valoare = brut.trimStart().slice(m[0].length)
       if (campuri[cheie] !== undefined) repetate.add(cheie)
       else campuri[cheie] = valoare
       curent = cheie
-      reluare = false
       if (cheie === 'se_poate' && !ctx.continuare) zona = 'dupa'   // după ultima rubrică urmează doar subsolul / pagina următoare
       continue
     }
-    // PDF: un rând fără etichetă continuă rubrica precedentă (rândurile sunt doar așezarea în pagină). Excepții, lângă subsol
-    // (un rând fără etichetă de acolo poate fi un nume → se numără, nu se copiază):
-    //  • „Se poate trece la” (ultima rubrică) nu primește niciun rând în plus;
-    //  • „Concluzii” continuă DOAR o frază ruptă: rândul precedent nu se încheie cu . ! ?
-    const reia = reluare
-    reluare = false
-    if (ctx.continuare && (curent === 'se_poate' || (curent === 'concluzii' && !reia && /[.!?]["”]?\s*$/.test(campuri[curent])))) { neatribuite++; continue }
+    // PDF: un rând fără etichetă continuă rubrica precedentă (rândurile sunt doar așezarea în pagină), cu excepția celor două
+    // rubrici de lângă subsol, unde un rând fără etichetă poate fi un NUME (nu se poate deosebi după text):
+    //  • „Se poate trece la” (ultima rubrică) nu primește niciun rând în plus — se numără, nu se copiază;
+    //  • „Concluzii”: rândurile se țin deoparte și se lipesc DOAR dacă urmează o rubrică (sunt între două rubrici); dacă
+    //    urmează subsolul sau sfârșitul PV-ului, se numără, nu se copiază.
+    if (ctx.continuare && curent === 'se_poate') { neatribuite++; continue }
+    if (ctx.continuare && curent === 'concluzii') { tampon.push({ t: brut, reia: reluareUrm }); reluareUrm = false; continue }
+    reluareUrm = false
     if (curent === 'concluzii' || (ctx.continuare && curent && curent !== 'nr')) { campuri[curent] += '\n' + brut; continue }
     motive.push(motiv('paragraf_nerecunoscut', fragment(brut, 60)))
   }
+  aruncaTampon()
   if (necunoscuteDupa) motive.push(motiv('text_dupa_ultima_rubrica', `${necunoscuteDupa} rânduri înaintea subsolului (textul nu se copiază: poate conține nume)`))
-  if (neatribuite) motive.push(motiv('text_neatribuit', `${neatribuite} rânduri fără etichetă după o frază încheiată (textul nu se copiază: poate conține nume)`))
+  if (neatribuite) motive.push(motiv('text_neatribuit', `${neatribuite} rânduri fără etichetă lângă subsol (textul nu se copiază: poate conține nume)`))
   if (zona === 'antet') motive.push(motiv('antet_pagina_neinchis', `${liniiAntet} rânduri de antet neînchis până la sfârșitul PV-ului`))
 
   // Nr. + Data (pe același rând în formular: „Nr. ……… Data 17.07.2025 – 19.07.2025”) sau pe rânduri separate
