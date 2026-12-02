@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import {
   optiuniSubtraversariValide, normalizeazaCod, categorieCod, fmtKm, parseKm, stareTub, aziBucuresti, payloadSubtraversare, formularDin, payloadAnulare,
   marcajIzometrie, sudurePeTraversare, OPERATII, argumenteOperatie, decizieSubtraversare, mesajRefuzSubtraversare,
-  optiuniS6Vechi, etichetaCategorie, normalizeazaPlanse, fmtPlansa, esteIntentieVeche,
+  optiuniS6Vechi, etichetaCategorie, normalizeazaPlanse, fmtPlansa, esteIntentieVeche, nrCaractere,
 } from './ctcSubtraversari.js'
 
 // = fn_ctc_subtraversari_optiuni() din 20270130a (S6+, scris de mână din contract §8)
@@ -125,6 +125,17 @@ describe('formularul → payload', () => {
     expect(normalizeazaPlanse(Array.from({ length: 20 }, (_, i) => ({ numar: 'P' + i, fel: 'altul' })), O).valoare.length).toBe(20)
     expect(normalizeazaPlanse([{ numar: 'y'.repeat(60), fel: 'altul' }], O).valoare.length).toBe(1)
     expect(fmtPlansa({ numar: 'PS-1', fel: 'plan_situatie' })).toBe('PS-1 (plan de situație)')
+  })
+  it('limitele în CARACTERE ca length(text) din PostgreSQL, nu în unități UTF-16 (review ecran r1 P2)', () => {
+    const A = String.fromCodePoint(0x1D400)   // „𝐀”: 1 caracter, 2 unități UTF-16
+    expect(nrCaractere(A)).toBe(1)
+    expect(normalizeazaPlanse([{ numar: 'A'.repeat(59) + A, fel: 'altul' }], O).valoare.length).toBe(1)
+    expect(normalizeazaPlanse([{ numar: 'A'.repeat(60) + A, fel: 'altul' }], O).eroare).toMatch(/60/)
+    expect(payloadSubtraversare(F({ denumire: 'D'.repeat(199) + A }), O, null, AZI).payload.denumire.length).toBe(201)
+    expect(payloadSubtraversare(F({ denumire: 'D'.repeat(200) + A }), O, null, AZI).eroare).toMatch(/200/)
+    expect(payloadSubtraversare(F({ observatii: 'o'.repeat(499) + A }), O, null, AZI).eroare).toBeUndefined()
+    expect(payloadAnulare({ id: 41, versiune: 2 }, 'm'.repeat(499) + A).payload.motiv).toBeTruthy()
+    expect(payloadAnulare({ id: 41, versiune: 2 }, 'm'.repeat(500) + A).eroare).toMatch(/500/)
   })
   it('intenția ecranului vechi (payload cu planșa unică) se recunoaște; cele noi și anulările nu', () => {
     expect(esteIntentieVeche({ operatie: 'salveaza', payload: { cod: 'TA4', plansa: 'PL-1' } })).toBe(true)

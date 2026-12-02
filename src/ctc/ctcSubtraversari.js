@@ -85,7 +85,7 @@ export function normalizeazaPlanse(lista, optiuni) {
   for (let i = 0; i < p.length; i++) {
     const numar = String(p[i]?.numar ?? '').trim(), fel = p[i]?.fel
     if (!numar) return { eroare: `Planșa ${i + 1} nu are număr (completează-l sau scoate rândul).` }
-    if (numar.length > optiuni.plansa_max_caractere) return { eroare: `Numărul planșei ${i + 1} are peste ${optiuni.plansa_max_caractere} de caractere.` }
+    if (nrCaractere(numar) > optiuni.plansa_max_caractere) return { eroare: `Numărul planșei ${i + 1} are peste ${optiuni.plansa_max_caractere} de caractere.` }
     if (!optiuni.planse_feluri.includes(fel)) return { eroare: `Alege felul planșei ${i + 1} (sau „fel necunoscut”).` }
     const k = numar.toLowerCase()
     if (vazute.has(k)) return { eroare: `Planșa „${numar}” apare de două ori.` }
@@ -93,6 +93,8 @@ export function normalizeazaPlanse(lista, optiuni) {
   }
   return { valoare: rez }
 }
+// lungimea în CARACTERE (puncte de cod), ca length(text) din PostgreSQL — nu în unități UTF-16 (review ecran r1 P2: „𝐀” = 1 caracter, nu 2)
+export const nrCaractere = (s) => [...String(s ?? '')].length
 export const fmtPlansa = (p) => `${p.numar} (${ETICHETE_FEL_PLANSA[p.fel] || p.fel})`
 // o intenție scrisă de ecranul de dinainte de 20270130a (payload cu planșa unică): semnătura ei nu mai există → doar lămurire din jurnal, fără retrimitere
 export const esteIntentieVeche = (i) => i?.operatie === 'salveaza' && !!i.payload && typeof i.payload === 'object' && !Object.prototype.hasOwnProperty.call(i.payload, 'planse')
@@ -103,7 +105,7 @@ export function payloadSubtraversare(f, optiuni, existenta = null, azi = aziBucu
   const cod = normalizeazaCod(f?.cod)
   if (!categorieCod(cod, optiuni)) return { eroare: `Codul = ${optiuni.categorii.join(' / ')} + numărul (1…999, fără zerouri în față, fără literă la final), ex. TA4, TD14, TCF2, THC.` }
   const denumire = String(f.denumire ?? '').trim()
-  if (!denumire || denumire.length > 200) return { eroare: 'Denumirea e obligatorie (max. 200).' }
+  if (!denumire || nrCaractere(denumire) > 200) return { eroare: 'Denumirea e obligatorie (max. 200).' }
   const k1 = parseKm(f.km_start), k2 = parseKm(f.km_end)
   if (k1.eroare || k2.eroare) return { eroare: k1.eroare || k2.eroare }
   if ((k1.valoare == null) !== (k2.valoare == null)) return { eroare: 'Km: ambele capete sau niciunul (necunoscut).' }
@@ -121,10 +123,10 @@ export function payloadSubtraversare(f, optiuni, existenta = null, azi = aziBucu
   const planse = normalizeazaPlanse(f.planse, optiuni)
   if (planse.eroare) return { eroare: planse.eroare }
   const observatii = String(f.observatii ?? '').trim() || null
-  if (observatii && observatii.length > 500) return { eroare: 'Observațiile au cel mult 500 de caractere.' }
+  if (observatii && nrCaractere(observatii) > 500) return { eroare: 'Observațiile au cel mult 500 de caractere.' }
   const motiv = String(f.motiv ?? '').trim()
   if (existenta && !motiv) return { eroare: 'Modificarea cere motivul (rămâne în istoric).' }
-  if (motiv.length > 500) return { eroare: 'Motivul are peste 500 de caractere.' }
+  if (nrCaractere(motiv) > 500) return { eroare: 'Motivul are peste 500 de caractere.' }
   return { payload: { carte: Number(f.carte), cod, denumire, unitate: f.unitate ? Number(f.unitate) : null, tronson: f.tronson ? Number(f.tronson) : null,
     km_start_m: k1.valoare, km_end_m: k2.valoare, lungime_teava_m: teava.valoare, tip: f.tip, lungime_tub_m: tub.valoare, metoda: f.metoda, planse: planse.valoare,
     executie: f.executie, data_executie: data, observatii,
@@ -145,7 +147,7 @@ export function formularDin(s, carte) {
 export function payloadAnulare(s, motiv) {
   const m = String(motiv ?? '').trim()
   if (!m) return { eroare: 'Motivul anulării e obligatoriu.' }
-  if (m.length > 500) return { eroare: 'Motivul are peste 500 de caractere.' }
+  if (nrCaractere(m) > 500) return { eroare: 'Motivul are peste 500 de caractere.' }
   return { payload: { subtraversare: s.id, versiune: s.versiune, motiv: m } }
 }
 
