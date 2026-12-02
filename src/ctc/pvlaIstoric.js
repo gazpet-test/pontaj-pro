@@ -528,7 +528,12 @@ export function citesteBloc(bloc, ctx) {
     const numara = rx => (nv.match(rx) || []).length
     const repetata = numara(/\bPROIECTULUI\s+NR\b/g) > 1 || numara(/\bPLANSE(?:LOR)?\s+NR\b/g) > 1 || numara(/DISPOZITIEI\s+DE\s+SANTIER/g) > 1
     const m = repetata ? null : /^\s*(?:PE\s+BAZA\s+(?:PREVEDERILOR\s+)?)?PROIECTULUI\s+NR\.?\s*([\s\S]*?)\s+SI\s+A\s+PLANSE(?:LOR)?\s+NR\.?\s*:?\s*([\s\S]*?)(?:\s*SAU\s+A\s+DISPOZITIEI\s+DE\s+SANTIER\s+NR\.?\s*([\s\S]*?)(?:\s*DIN\s+DATA\s*([\s\S]*?))?)?\s*$/d.exec(nv)
-    if (!m) motive.push(motiv('verificari_forma_neasteptata', repetata ? 'etichetă repetată' : fragment(v, 60)))
+    // valorile extrase nu au voie să conțină cuvintele-etichetă ale rubricii (altfel o etichetă incompletă — „dispozitiei de santier 7”
+    // fără „nr.” — ar fi înghițită de câmpul dinainte); „dispoziție” pomenită fără structura ei = formă neașteptată
+    const ETICHETE = /PROIECT|PLANSE|DISPOZITI|SANTIER|\bDIN\s+DATA\b/
+    const strica = m && ([1, 2, 3, 4].some(g => ETICHETE.test(m.indices[g] ? nv.slice(m.indices[g][0], m.indices[g][1]) : '')) ||
+      (/DISPOZITI/.test(nv) && !m.indices[3]))
+    if (!m || strica) motive.push(motiv('verificari_forma_neasteptata', repetata ? 'etichetă repetată' : fragment(v, 60)))
     else {
       // proiectul = UN cod (ex. „1413/2020”), cu cifre; altceva = necompletat / ilizibil
       const p = felie(m, 1)
