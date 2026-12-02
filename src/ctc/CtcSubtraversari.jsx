@@ -1,5 +1,6 @@
-// CtcSubtraversari.jsx — fila „🛣️ Subtraversări” din CTC (S6, migrarea 20270129a; contractul: docs/ctc/S6_SUBTRAVERSARI.md).
-// Pe carte (= proiect): lista subtraversărilor (cod TA / TD / THC / CF, denumire, km, lungimi, tip, metodă, planșă, execuție, unitatea / tronsonul legate),
+// CtcSubtraversari.jsx — fila „🛣️ Subtraversări” din CTC (S6, migrarea 20270129a + S6+ 20270130a; contractul: docs/ctc/S6_SUBTRAVERSARI.md §8).
+// S6+: codurile TA / TD / THC / TCF cu denumirile lor din BD (THC = Traversare canal hidrografic), lista de planșe {număr, fel} pe subtraversare.
+// Pe carte (= proiect): lista subtraversărilor (cod, denumire, km, lungimi, tip, metodă, planșe, execuție, unitatea / tronsonul legate),
 // adăugare, editare cu motiv (istoric), anulare cu motiv (fără ștergere), istoricul pe rând; la TD, numărul sudurilor din Izometrie cu traversarea în cheie
 // (DOAR citire, pe dreptul Izometriei: fără drept = „fără drept”, nu „0”). Editarea doar editor / admin CTC (serverul verifică oricum, inclusiv accesul pe
 // proiect al Execuției). Fără migrare aplicată fila arată „încă neactiv” și nu scrie nimic (42P01 / PGRST202 / PGRST205).
@@ -12,8 +13,8 @@ import { G, inputSt, btn, btnMic, Modal, Camp, fmtData, useToast } from './ctcUi
 import { cheieNoua, creeazaRegistruIntentii, bucatiChei } from './ctcRegistru.js'
 import { Chip, th, td, useCarti, AlegeCarte, useContSesiune } from './CtcWpsSudori.jsx'
 import {
-  PREFIX_SUBTRAVERSARI, optiuniSubtraversariValide, ETICHETE_CATEGORIE, ETICHETE_TIP, ETICHETE_METODA, ETICHETE_EXECUTIE, eticheta, categorieCod, fmtKm, fmtLungime,
-  stareTub, payloadSubtraversare, formularDin, payloadAnulare, marcajIzometrie, sudurePeTraversare,
+  PREFIX_SUBTRAVERSARI, optiuniSubtraversariValide, optiuniS6Vechi, etichetaCategorie, ETICHETE_TIP, ETICHETE_METODA, ETICHETE_EXECUTIE, ETICHETE_FEL_PLANSA, eticheta,
+  categorieCod, fmtKm, fmtLungime, fmtPlansa, stareTub, payloadSubtraversare, formularDin, payloadAnulare, marcajIzometrie, sudurePeTraversare,
 } from './ctcSubtraversari.js'
 import { creeazaControlerSubtraversari, lacatBrowser } from './ctcSubtraversariControler.js'
 
@@ -40,7 +41,12 @@ async function jurnalIntentii(chei) {
 async function listeSiDrept() {
   const [opt, citire, scriere] = await Promise.all([supabase.rpc('fn_ctc_subtraversari_optiuni'), supabase.rpc('fn_ctc_drept', { p_scriere: false }), supabase.rpc('fn_ctc_drept', { p_scriere: true })])
   if (opt.error) throw opt.error
-  if (!optiuniSubtraversariValide(opt.data)) throw new Error('listele S6 din baza de date nu au forma așteptată')
+  if (!optiuniSubtraversariValide(opt.data)) {
+    const e = new Error('listele S6 din baza de date nu au forma așteptată')
+    // listele de dinainte de 20270130a (fără lista de planșe) = migrarea neaplicată: „încă neactiv”, fără scrieri (L18: nu ghicim forma veche)
+    if (optiuniS6Vechi(opt.data)) e.code = 'PGRST202'
+    throw e
+  }
   if (citire.error) throw citire.error
   if (citire.data !== true) { const e = new Error('fără drept de citire în CTC'); e.code = '42501'; throw e }
   return { optiuni: opt.data, poateScrie: scriere.error ? null : scriere.data === true, dreptEroare: scriere.error?.message || null }
@@ -82,11 +88,31 @@ function DeLamurit({ st, ctrl, poateScrie }) {
       <div style={{ fontWeight: 700, marginBottom: 4 }}>⏳ Acțiuni de lămurit (trimise din acest browser de contul tău, rezultat necunoscut; nu apar încă în jurnalul serverului)</div>
       {st.deLamurit.map(i => (
         <div key={i.cheie} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4, opacity: i.abandonata ? 0.6 : 1 }}>
-          <span>{i.operatie === 'anuleaza' ? 'anulare' : 'salvare'} {i.payload?.cod || ''} · {fmtData(i.la)}{i.abandonata ? ' · renunțat (se verifică în continuare)' : ''}{i.terminala ? ' · rezultat aflat, urma locală nu s-a putut șterge' : ''}</span>
-          {poateScrie && !i.abandonata && !i.terminala && <button onClick={() => ctrl.retrimite(i.cheie)} disabled={st.ocupat} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere">↻ Retrimite identic</button>}
+          <span>{i.operatie === 'anuleaza' ? 'anulare' : 'salvare'} {i.payload?.cod || ''} · {fmtData(i.la)}{i.abandonata ? ' · renunțat (se verifică în continuare)' : ''}{i.terminala ? ' · rezultat aflat, urma locală nu s-a putut șterge' : ''}{i.veche && !i.abandonata ? ' · din versiunea veche a ecranului: nu se retrimite; se lămurește din jurnalul serverului (altfel n-a fost executată)' : ''}</span>
+          {poateScrie && !i.abandonata && !i.terminala && !i.veche && <button onClick={() => ctrl.retrimite(i.cheie)} disabled={st.ocupat} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere">↻ Retrimite identic</button>}
           {!i.abandonata && !i.terminala && <button onClick={() => ctrl.renunta(i.cheie)} disabled={st.ocupat} style={btnMic(G.muted)}>✕ Renunță</button>}
         </div>
       ))}
+    </div>
+  )
+}
+
+// lista de planșe a formularului: număr + fel pe rând, ordinea păstrată; „+ Planșă” până la plafonul din BD (planse_max)
+function PlanseEditor({ optiuni, planse, blocat, onChange }) {
+  const seteaza = (i, k, v) => onChange(planse.map((p, j) => (j === i ? { ...p, [k]: v } : p)))
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: G.muted, marginBottom: 4 }}>Planșele (număr / cod + fel; nicio planșă = necunoscute)</div>
+      {!planse.length && <div style={{ fontSize: 12, color: G.yellow, marginBottom: 6 }}>Nicio planșă trecută (necunoscute).</div>}
+      {planse.map((p, i) => (
+        <div key={i} style={{ display: 'grid', gridTemplateColumns: '2fr 1.4fr auto', gap: 8, marginBottom: 6 }}>
+          <input value={p.numar} disabled={blocat} onChange={e => seteaza(i, 'numar', e.target.value)} placeholder={`Planșa ${i + 1} (nr. desen)`} aria-label={`Numărul planșei ${i + 1}`} style={inputSt} />
+          <select value={p.fel} disabled={blocat} onChange={e => seteaza(i, 'fel', e.target.value)} aria-label={`Felul planșei ${i + 1}`} style={inputSt}>
+            {optiuni.planse_feluri.map(x => <option key={x} value={x}>{eticheta(ETICHETE_FEL_PLANSA, x)}</option>)}</select>
+          <button onClick={() => onChange(planse.filter((_, j) => j !== i))} disabled={blocat} style={btnMic(G.red)} title="Scoate planșa din listă">✕</button>
+        </div>
+      ))}
+      <button onClick={() => onChange([...planse, { numar: '', fel: 'necunoscut' }])} disabled={blocat || planse.length >= optiuni.planse_max} style={btnMic(G.ctc)}>+ Planșă</button>
     </div>
   )
 }
@@ -103,17 +129,18 @@ function SubtraversareModal({ optiuni, carteId, existenta, unitati, tronsoane, f
   return (
     <Modal titlu={existenta ? `🛣️ Modifică ${existenta.cod} (versiunea ${existenta.versiune} → ${existenta.versiune + 1})` : '🛣️ Subtraversare nouă'} onClose={onClose} latime={760}>
       <div style={{ fontSize: 12.5, color: G.muted, marginBottom: 10, lineHeight: 1.5 }}>Un câmp lăsat gol înseamnă „necunoscut”. Km ca pe planșă (14+355). Lungimea tubului se dă doar la „tub de protecție” (la lest / fir curent nu se aplică). Fiecare modificare cere motiv și rămâne în istoric.</div>
+      <div style={{ fontSize: 12, color: G.muted, marginBottom: 10, lineHeight: 1.5 }}>Codurile: {optiuni.categorii.map(c => `${c} = ${etichetaCategorie(c, optiuni)}`).join(' · ')}. Codul nu are literă la final (litera ține de numele drumului, ex. „DJ 607A” → codul TD4).</div>
       <NotaFaza faza={faza} />
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 3fr', gap: 10 }}>
-        <Camp label="Codul" hint={cat ? `categoria: ${eticheta(ETICHETE_CATEGORIE, cat)}` : 'TA / TD / THC / CF + nr.'}><input value={f.cod} disabled={b} onChange={set('cod')} placeholder="TD14" style={inputSt} /></Camp>
+        <Camp label="Codul" hint={cat ? etichetaCategorie(cat, optiuni) : `${optiuni.categorii.join(' / ')} + nr.`}><input value={f.cod} disabled={b} onChange={set('cod')} placeholder="TD14" style={inputSt} /></Camp>
         <Camp label="Denumirea (ce se traversează)"><input value={f.denumire} disabled={b} onChange={set('denumire')} style={inputSt} /></Camp>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
         <Camp label="Km de la"><input value={f.km_start} disabled={b} onChange={set('km_start')} placeholder="14+355" style={inputSt} /></Camp>
         <Camp label="Km până la"><input value={f.km_end} disabled={b} onChange={set('km_end')} placeholder="14+387" style={inputSt} /></Camp>
         <Camp label="Lungimea țevii (m)"><input value={f.lungime_teava} disabled={b} onChange={set('lungime_teava')} style={inputSt} /></Camp>
-        <Camp label="Planșa (nr. desen)"><input value={f.plansa} disabled={b} onChange={set('plansa')} style={inputSt} /></Camp>
       </div>
+      <PlanseEditor optiuni={optiuni} planse={f.planse} blocat={b} onChange={planse => setF(x => ({ ...x, planse }))} />
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
         <Camp label="Tipul"><select value={f.tip} disabled={b} onChange={e => setF(x => ({ ...x, tip: e.target.value, lungime_tub: optiuni.tipuri_cu_tub.includes(e.target.value) ? x.lungime_tub : '' }))} style={inputSt}>
           {optiuni.tipuri.map(t => <option key={t} value={t}>{eticheta(ETICHETE_TIP, t)}</option>)}</select></Camp>
@@ -148,7 +175,9 @@ function AnulareModal({ s, faza, onClose, onTrimite }) {
     </Modal>
   )
 }
-const CAMPURI_ISTORIC = ['cod', 'denumire', 'unitate_id', 'tronson_id', 'km_start_m', 'km_end_m', 'lungime_teava_m', 'tip', 'lungime_tub_m', 'metoda', 'plansa', 'executie', 'data_executie', 'observatii', 'stare']
+// „plansa” = rândurile de istoric scrise înainte de 20270130a; „planse” = lista de după
+const CAMPURI_ISTORIC = ['cod', 'denumire', 'unitate_id', 'tronson_id', 'km_start_m', 'km_end_m', 'lungime_teava_m', 'tip', 'lungime_tub_m', 'metoda', 'plansa', 'planse', 'executie', 'data_executie', 'observatii', 'stare']
+const valIstoric = (v) => (Array.isArray(v) ? (v.length ? v.map(fmtPlansa).join('; ') : 'nicio planșă') : String(v ?? '—'))
 function IstoricModal({ s, onClose }) {
   const [r, setR] = useState({ stare: 'incarc', randuri: [] })
   useEffect(() => {
@@ -167,7 +196,7 @@ function IstoricModal({ s, onClose }) {
               <div key={h.id} style={{ borderBottom: `1px solid ${G.border}`, padding: '6px 0', fontSize: 12.5 }}>
                 <div><b>{h.operatie === 'anulare' ? 'anulare' : `v${h.inainte?.versiune} → v${h.dupa?.versiune}`}</b> · {fmtData(h.la)} · motiv: {h.motiv}</div>
                 {CAMPURI_ISTORIC.filter(k => JSON.stringify(h.inainte?.[k]) !== JSON.stringify(h.dupa?.[k])).map(k => (
-                  <div key={k} style={{ color: G.muted }}>{k}: {String(h.inainte?.[k] ?? '—')} → {String(h.dupa?.[k] ?? '—')}</div>
+                  <div key={k} style={{ color: G.muted }}>{k}: {valIstoric(h.inainte?.[k])} → {valIstoric(h.dupa?.[k])}</div>
                 ))}
               </div>
             ))}
@@ -245,20 +274,22 @@ function SubtraversariCarte({ cont, showToast, carte }) {
       {!lista.length ? <div style={{ fontSize: 12.5, color: G.muted }}>Nicio subtraversare{tronson ? ' pe tronsonul ales' : ''}.</div> : (
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead><tr>{['Cod', 'Denumire', 'Km', 'Țeavă', 'Tip', 'Tub', 'Metoda', 'Planșa', 'Execuția', 'Unitatea', 'Tronson', 'Suduri (Izometrie)', 'Ver.', ''].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+            <thead><tr>{['Cod', 'Denumire', 'Km', 'Țeavă', 'Tip', 'Tub', 'Metoda', 'Planșe', 'Execuția', 'Unitatea', 'Tronson', 'Suduri (Izometrie)', 'Ver.', ''].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
             <tbody>
               {lista.map(s => {
                 const u = s.unitate_id ? unit.get(s.unitate_id) : null, t = s.tronson_id ? tr.get(s.tronson_id) : null, tb = stareTub(s, o)
                 return (
                   <tr key={s.id} style={{ opacity: s.stare === 'anulata' ? 0.55 : 1 }}>
-                    <td style={td}><b>{s.cod}</b><div style={{ fontSize: 11, color: G.muted }}>{eticheta(ETICHETE_CATEGORIE, s.categorie)}</div></td>
+                    <td style={td}><b>{s.cod}</b><div style={{ fontSize: 11, color: G.muted }}>{etichetaCategorie(s.categorie, o)}</div></td>
                     <td style={td}>{s.denumire}{s.stare === 'anulata' && <div style={{ fontSize: 11, color: G.red }} title={s.motiv_anulare}>anulată · {s.motiv_anulare}</div>}</td>
                     <td style={td}>{s.km_start_m == null ? <span style={{ color: G.yellow }}>necunoscut</span> : `${fmtKm(s.km_start_m)} – ${fmtKm(s.km_end_m)}`}</td>
                     <td style={td}>{fmtLungime(s.lungime_teava_m) || <span style={{ color: G.yellow }}>necunoscută</span>}</td>
                     <td style={td}><span style={{ color: s.tip === 'necunoscut' ? G.yellow : G.text }}>{eticheta(ETICHETE_TIP, s.tip)}</span></td>
                     <td style={td}><Chip text={tb.text} c={tb.c} /></td>
                     <td style={td}>{eticheta(ETICHETE_METODA, s.metoda)}</td>
-                    <td style={td}>{s.plansa || <span style={{ color: G.yellow }}>necunoscută</span>}</td>
+                    <td style={td}>{Array.isArray(s.planse) && s.planse.length
+                      ? s.planse.map((p, i) => <div key={i} style={{ whiteSpace: 'nowrap' }}>{p.numar}<span style={{ fontSize: 11, color: p.fel === 'necunoscut' ? G.yellow : G.muted }}> · {eticheta(ETICHETE_FEL_PLANSA, p.fel)}</span></div>)
+                      : <span style={{ color: G.yellow }}>necunoscute</span>}</td>
                     <td style={td}>{eticheta(ETICHETE_EXECUTIE, s.executie)}{s.executie === 'executat' && <div style={{ fontSize: 11, color: s.data_executie ? G.muted : G.yellow }}>{s.data_executie ? fmtData(s.data_executie) : 'data necunoscută'}</div>}</td>
                     <td style={td}>{!s.unitate_id ? '—' : !u ? <span style={{ color: G.red }}>negăsită</span> : <>{u.cod}{u.stare !== 'activa' && <div style={{ fontSize: 11, color: G.yellow }}>retrasă</div>}</>}</td>
                     <td style={td}>{!s.tronson_id ? '—' : t ? t.cod : <span style={{ color: G.red }}>negăsit</span>}</td>
