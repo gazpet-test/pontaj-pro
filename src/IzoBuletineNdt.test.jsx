@@ -921,7 +921,11 @@ const EDGE_IMP = (propuneri, o = {}) => body => (body.mod !== 'imparte' ? { data
     propuneri: (typeof propuneri === 'function' ? propuneri(body) : propuneri).map(p => (p.intreg ? { ...p, fisier_path: body.fisier_path, sha256: body.sha256 } : p)), avertismente: [] },
   error: null,
 })
-const EDGE_IMP_ERR = (status, eroare, mesaj = 'mesajul serverului') => () => ({ data: null, error: { name: 'FunctionsHttpError', message: 'x', context: { status, clone: () => ({ json: () => Promise.resolve({ success: false, eroare, mesaj }) }), json: () => Promise.resolve({}) } } })
+const EDGE_IMP_ERR = (status, eroare, mesaj = 'mesajul serverului', extra = {}) => () => ({ data: null, error: { name: 'FunctionsHttpError', message: 'x', context: { status, clone: () => ({ json: () => Promise.resolve({ success: false, eroare, mesaj, ...extra }) }), json: () => Promise.resolve({}) } } })
+// rezultatul plătit nesalvat (503): datele reluării pe cheia trimisă (body.cerere)
+const PAGINI_SALVATE = [{ pagina: 1, tip: 'raport', metoda: 'PA-UT', metoda_document: 'PAUT', numar: '331', data: '2026-11-12', anexa_pagina: null, anexa_din: null, sursa: 'ai', motiv: null }]
+const EDGE_NESALVAT = body => EDGE_IMP_ERR(503, 'rezultat_nesalvat', 'Antetele au fost citite, dar rezultatul nu s-a putut salva.', {
+  reluare: { p_cheie: body.cerere, p_rezultat: { versiune: 1, pagini: PAGINI_SALVATE }, p_cost_usd: 0.0014, p_cost_cunoscut: true, p_eroare: null } })()
 const DOUA = [PROPUNERE({ fisier_path: PARTE(1), pagini: [1, 2] }), PROPUNERE({ fisier_path: PARTE(2), pagini: [3, 4], sha256: 'd'.repeat(64), metoda_citita: 'PM', metoda_document: 'MT', numar_citit: '332' })]
 const INTREG = (o = {}) => [PROPUNERE({ intreg: true, pagini: [1, 2, 3, 4], ...o })]
 const INC_OK = { fn_sud_buletin_incarca: () => ({ data: 90, error: null }) }
@@ -1019,7 +1023,7 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     expect(inc()[0][1].p_citiri).toBeNull()
   })
 
-  it('L05: răspuns necunoscut (rețea) → „Citește din nou” trimite ACEEAȘI cheie; după un refuz cert (nimic consumat) cheie nouă', async () => {
+  it('L05: răspuns necunoscut (rețea) → „Citește din nou” trimite ACEEAȘI cheie; arhiva picată DUPĂ o posibilă plată NU schimbă cheia (r1 P1)', async () => {
     let n = 0
     const e = await monteaza({ edge: body => (++n === 1 ? { data: null, error: { name: 'FunctionsFetchError', message: 'Failed to fetch' } }
       : n === 2 ? EDGE_IMP_ERR(503, 'stocare_indisponibila')() : EDGE_IMP(INTREG())(body)), rpc: INC_OK })
@@ -1031,9 +1035,111 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     await e.click(e.buton('Citește din nou antetul'))
     const chei = st.edgeApeluri.map(a => a[1].cerere)
     expect(chei.every(c => UUID.test(c))).toBe(true)
+    // cheia a putut fi plătită la primul apel (răspuns pierdut): nici „arhiva nu a răspuns” de la reluare nu o mai schimbă
     expect(chei[1]).toBe(chei[0])
-    expect(chei[2]).not.toBe(chei[1])
+    expect(chei[2]).toBe(chei[1])
     expect(st.urcari).toHaveLength(1)
+  })
+
+  it('r1 P1 (reprodus): succes plătit → arhiva picată la reluare → ACEEAȘI cheie (nu „cheie nouă”), deci reluarea nu plătește din nou', async () => {
+    let n = 0
+    const e = await monteaza({ edge: body => (++n === 2 ? EDGE_IMP_ERR(503, 'stocare_indisponibila')() : EDGE_IMP(INTREG(), { citire: 'ai' })(body)), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    expect(e.text()).toContain('Antet: PA-UT 331')
+    await e.click(e.buton('Citește din nou antetul'))
+    expect(e.text()).toContain('Antetul nu s-a putut citi: mesajul serverului')
+    await e.click(e.buton('Citește din nou antetul'))
+    const chei = st.edgeApeluri.map(a => a[1].cerere)
+    expect(chei).toHaveLength(3)
+    expect(new Set(chei).size).toBe(1)
+  })
+
+  it('cheie proaspătă + refuz cert înaintea cererii (arhiva picată) sau plafon = cheie nouă la apăsarea următoare', async () => {
+    let n = 0
+    const e = await monteaza({ edge: body => (++n === 1 ? EDGE_IMP_ERR(503, 'stocare_indisponibila')() : n === 2 ? EDGE_IMP_ERR(429, 'plafon_depasit')()
+      : EDGE_IMP(INTREG())(body)), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    await e.click(e.buton('Citește din nou antetul'))
+    await e.click(e.buton('Citește din nou antetul'))
+    const chei = st.edgeApeluri.map(a => a[1].cerere)
+    expect(chei).toHaveLength(3)
+    expect(new Set(chei).size).toBe(3)
+  })
+
+  it('r1 P1: rezultatul plătit NESALVAT → avertisment „Rezultat nesalvat” + «Reia salvarea»: RPC-ul cu datele primite pe ACEEAȘI cheie, apoi cererea cu aceeași cheie', async () => {
+    let n = 0
+    const salv = []
+    const e = await monteaza({ edge: body => (++n === 1 ? EDGE_NESALVAT(body) : EDGE_IMP(INTREG(), { citire: 'ai' })(body)),
+      rpc: { ...INC_OK, fn_sud_impartire_salveaza: a => { salv.push(a); return salv.length === 1 ? { data: null, error: { code: '', message: 'Failed to fetch' } } : { data: 12, error: null } } } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    expect(e.text()).toContain('⚠ Rezultat nesalvat')
+    expect(e.text()).not.toContain('Antet: PA-UT 331')
+    const cheie = st.edgeApeluri[0][1].cerere
+    // „Încarcă” nu pleacă fără rezultatul salvat
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(e.text()).toContain('apasă întâi „Reia salvarea”')
+    expect(inc()).toHaveLength(0)
+    // prima reluare: rețea → mesaj, cheia și butonul rămân, nicio cerere nouă la edge
+    await e.click(e.buton('Reia salvarea'))
+    expect(e.text()).toContain('Reia salvarea din nou: nu se plătește')
+    expect(st.edgeApeluri).toHaveLength(1)
+    // a doua: salvată → cererea cu ACEEAȘI cheie → propunerea
+    await e.click(e.buton('Reia salvarea'))
+    expect(salv).toEqual([
+      { p_cheie: cheie, p_rezultat: { versiune: 1, pagini: PAGINI_SALVATE }, p_cost_usd: 0.0014, p_cost_cunoscut: true, p_eroare: null },
+      { p_cheie: cheie, p_rezultat: { versiune: 1, pagini: PAGINI_SALVATE }, p_cost_usd: 0.0014, p_cost_cunoscut: true, p_eroare: null },
+    ])
+    expect(st.edgeApeluri).toHaveLength(2)
+    expect(st.edgeApeluri[1][1].cerere).toBe(cheie)
+    expect(e.text()).not.toContain('⚠ Rezultat nesalvat')
+    expect(e.text()).toContain('Antet: PA-UT 331')
+  })
+
+  it('reluarea salvării refuzată (55000) = mesaj; „în curs” / „necunoscută” → «Pornește o împărțire nouă» = cheie NOUĂ doar la cererea omului', async () => {
+    let n = 0
+    const e = await monteaza({ edge: body => (++n === 1 ? EDGE_NESALVAT(body) : n === 2 ? EDGE_IMP_ERR(409, 'impartire_in_curs')() : EDGE_IMP(INTREG())(body)),
+      rpc: { ...INC_OK, fn_sud_impartire_salveaza: () => ({ data: null, error: { code: '55000', message: 'deja incheiata' } }) } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    await e.click(e.buton('Reia salvarea'))
+    expect(e.text()).toContain('Rezultatul nu mai poate fi salvat')
+    expect(st.edgeApeluri).toHaveLength(1)
+    await e.click(e.buton('Citește din nou antetul'))
+    expect(st.edgeApeluri[1][1].cerere).toBe(st.edgeApeluri[0][1].cerere)
+    expect(e.text()).toContain('se plătește din nou citirea antetelor')
+    await e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Pornește o împărțire nouă'))
+    expect(st.edgeApeluri).toHaveLength(3)
+    expect(st.edgeApeluri[2][1].cerere).not.toBe(st.edgeApeluri[1][1].cerere)
+  })
+
+  it('r1 P1 garda: PDF-ul se contrazice (raport PM 331 + anexă 332) → blocaj chiar dacă omul scrie exact antetul; CTC nu deblochează, MP da', async () => {
+    const SCAZ = INTREG({ metoda_citita: 'PM', metoda_document: 'MT', numar_citit: '332', incredere: 'scazuta', motive: ['numar_raport_diferit_de_anexa'] })
+    const c = await monteaza({ scriere: false, buletine: true, edge: EDGE_IMP(SCAZ), rpc: INC_OK })
+    await c.click(c.buton('Încarcă buletin'))
+    await c.alegeFisier()
+    await c.click(c.buton('Citește antetul'))
+    expect(c.text()).toContain('încredere scăzută — PDF-ul se contrazice')
+    expect(c.text()).toContain('PDF-ul se contrazice: numărul de pe raport diferă de cel de pe anexă')
+    await incarca(c)
+    expect(inc()).toHaveLength(0)
+    expect(c.text()).toContain('doar managerul de proiect sau owner-ul pot încărca oricum')
+    const m = await monteaza({ edge: EDGE_IMP(SCAZ), rpc: INC_OK })
+    await m.click(m.buton('Încarcă buletin'))
+    await m.alegeFisier()
+    await m.click(m.buton('Citește antetul'))
+    await m.click([...m.d.querySelectorAll('label')].find(l => l.textContent.includes('Încarc oricum (managerul de proiect / owner)')).querySelector('input'))
+    await m.scrie(m.d.querySelector('[aria-label="Motivul deblocării"]'), 'verificat pe PDF: anexa 332 e corectă')
+    await incarca(m)
+    expect(inc()).toHaveLength(1)
+    expect(inc()[0][1].p_citiri).toMatchObject({ antet_citit: { incredere: 'scazuta', motive: ['numar_raport_diferit_de_anexa'] }, garda: { nivel: 'blocaj', deblocata: true } })
   })
 
   it('PDF cu PA-UT + PM: fișe separate, precompletate; fiecare parte se înregistrează cu calea, amprenta și paginile ei', async () => {

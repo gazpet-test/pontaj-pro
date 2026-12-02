@@ -35,33 +35,75 @@ două ori, iar numerele s-au inversat între PM și PA-UT. Corectura datelor exi
    bifa / motivul deblocării, paginile părții și amprenta sursei) se păstrează în `sud_buletine.citiri` (parametrul `p_citiri`, format
    `gazpet-ndt-garda-antet` v1), fără migrare.
 
-## Idempotența fără migrare
+## Idempotența în tabel: `sud_impartiri` (migrarea 20270128a, runda 2 — varianta A, decizia lui Răzvan)
 
-Nu există un tabel pentru cererile de împărțire, așa că cererea se ține în Storage, unde unicitatea (bucket, cale) e atomică:
+Review r1 (Jakarinos, NO-GO, 4 × P1): obiectele cerere / rezultat din Storage puteau fi șterse ca orfani după 2 ore (a doua plată cu aceeași
+cheie), rezultatul nesalvat era raportat ca succes 200 (iar reluarea rămânea blocată „în curs”), ecranul ștergea cheia la „arhiva nu a
+răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazis de raport. Acum:
 
-* ecranul generează o cheie (UUID) pe intenție și o păstrează la reluare (L05); o cheie nouă doar după un refuz cert „nimic consumat”;
-* înaintea apelului plătit funcția creează obiectul-cerere `<uuid(cerere,'cerere')>.pdf` (`upsert: false`); există deja = aceeași cerere
-  a pornit → 409 `impartire_in_curs`, **nu se plătește a doua oară** (omul poate porni explicit o citire nouă);
-* după citirea validă se salvează obiectul-rezultat `<uuid(cerere,'rezultat')>.pdf` (citirea paginilor în metadatele unui PDF minim —
-  bucket-ul primește doar `application/pdf`), ÎNAINTEA urcării părților; reluarea cu aceeași cheie îl refolosește fără AI;
-* părțile au căi derivate din (cerere, amprenta sursei, pagini): reluarea găsește partea existentă și îi verifică amprenta;
-* aceeași cheie cu alt fișier = 409 `cheie_alta_cerere`.
+* **tabelul `sud_impartiri`** (prefix `sud_`, fără FK / ALTER pe `executie_*` / `izo_*`): un rând pe cererea plătită, cheia (UUID-ul
+  ecranului) UNIQUE; legătura cererii = proiectul / tronsonul (din cale), fișierul + amprenta SHA-256, numărul de pagini, modelul; stările
+  `rezervat` → `gata` (rezultatul = citirea paginilor, validată) | `esuat` (cod + cost). Clienții au doar SELECT (RLS:
+  `fn_sud_drept_buletine`); scrierile doar prin RPC-uri DEFINER cu `auth.uid()`:
+  * `fn_sud_impartire_rezerva(cheie, cale, amprentă, pagini, model)` — ÎNAINTEA plafonului și a apelului AI; cheia existentă = aceeași
+    cerere: `gata` (rezultatul salvat, fără AI și fără plafon), `in_curs` (rezervată, < 5 min), `necunoscut` (rezervată, > 5 min: costul
+    rămâne necunoscut, nu se reia orbește), `esuat` (cu costul; „nimic consumat” doar la 0 cunoscut); altă legătură pe aceeași cheie = 22023
+    `cheie_alta_cerere`; altă cerere rezervată pe aceeași sursă = 55006; cel mult **3 cereri care costă pe sursă** = 54000. Lock consultativ
+    pe sursă (proiect + amprentă) înaintea rândului (L01 / L06);
+  * `fn_sud_impartire_salveaza(cheie, rezultat, cost, cost_cunoscut, eroare)` — închide cererea proprie: `gata` (rezultatul trece
+    `fn_sud_impartire_valida`, paritate cu `valideazaRezultatImpartire` din edge pe `supabase/tests/20270128a_impartiri_cazuri.json`) sau
+    `esuat`; repetarea identică = același id; altă închidere = 55000;
+* **rezultatul plătit nesalvat NU e 200**: funcția răspunde 503 `rezultat_nesalvat` cu datele salvării (`reluare`: cheie, rezultat, cost);
+  ecranul arată „⚠ Rezultat nesalvat” cu **„Reia salvarea”** (RPC-ul, aceeași cheie), apoi cere din nou împărțirea cu aceeași cheie → `gata`,
+  fără plată nouă; „Încarcă” nu pleacă până atunci;
+* **cheia în ecran** (`cheiaDupaRaspuns`): se șterge DOAR când e sigur că pe ea nu s-a plătit nimic, niciodată (refuzurile de după ce
+  rezervarea a creat rândul în același apel: plafon, numărare; altă cerere pe sursă; limita; migrarea lipsă; `esuat` cu 0 cunoscut), sau la
+  refuzurile de dinaintea cererii (arhiva, dreptul, fișierul, granițele) DOAR dacă cheia n-a mai fost folosită; orice posibilă plată (rețea,
+  5xx, termen, în curs, necunoscută, eșuată cu cost, nesalvat, succes) o păstrează. O cerere nouă după „necunoscută” / „eșuată” / „în curs”
+  o pornește omul, explicit („Pornește o împărțire nouă”, avertizat că se plătește din nou);
+* părțile au căi derivate din (cerere, amprenta sursei, pagini): reluarea găsește partea existentă și îi verifică amprenta; o parte ștearsă
+  ca orfan se reface din rezultatul salvat, **fără plată**; granițele date de om pe aceeași cheie refolosesc citirea salvată;
+* granițele omului se verifică pe numărul de pagini ÎNAINTEA oricărui cost (o formă greșită nu consumă o citire plătită);
+* împărțirea din **stratul de text** (gratuită) nu atinge tabelul și merge și fără migrare.
+
+## Garda „număr de raport ↔ număr de anexă” (r1 P1)
+
+Pagina de raport poartă și ea numărul („Report no. 331”, „TESTING REPORT nr. 331”, „Raport … nr. 331”): `numarRaport` îl citește din
+text (o singură valoare distinctă; două = `numar_raport_ambiguu`), citirea AI îl dă pe raport. Comparat cu numărul anexei:
+
+* diferit → motivul `numar_raport_diferit_de_anexa`, **încredere `scazuta`**, iar garda ecranului **blochează** înregistrarea (deblocare
+  doar MP / owner, cu motiv), chiar dacă omul scrie exact antetul citit (ex. raport PM 331 + anexă 332 → „PDF-ul se contrazice …”);
+* necitit → motivul explicit `numar_raport_necitit` (neverificat): textul nu mai „ajunge” → citirea AI a antetelor; fără AI, propunerea
+  rămâne cu motivul, iar garda dă avertisment („verifică pe PDF că raportul și anexa au același număr”);
+* aceeași regulă de blocaj pentru numerele / metodele contradictorii între paginile aceluiași buletin (`MOTIVE_BLOCANTE`, o singură listă,
+  paritate edge ↔ ecran în `cazuri_antet.json`). Niciodată „text, fără motive” pe o contradicție.
+
+## Ordinea de livrare (ca la #1222)
+
+1. **funcția edge `izo-ndt-citeste` nouă** (deploy de chat, cu „da”-ul lui Răzvan): fără migrare, modul `imparte` dă 503
+   `actualizare_in_curs` la PRIMUL apel cu efect (rezervarea cererii) — nimic rezervat, niciun apel AI (fail-closed, fără cost); împărțirea
+   din text merge; citirea buletinelor de până acum e neschimbată;
+2. **migrarea 20270128a** (runnerul, plafonul extins 15000 ms în fereastra de noapte, amprenta globală L15 v2 + manifestul generat pe
+   clonă); dry-run-ul `supabase/tests/20270128a_izometrie_ndt_impartiri_dryrun.sql` pe clonă (cu și fără 20270125a); revenirea
+   `supabase/revenire/20270128a_izometrie_ndt_impartiri_ROLLBACK.sql` (refuză cu rânduri în tabel);
+3. **merge-ul ecranului** (același PR; ecranul vechi nu are modul `imparte`, deci ordinea 1 → 2 → 3 nu lasă o fereastră cu plată fără
+   idempotență).
 
 ## Fișierele orfane
 
-Rămân neînregistrate în `izo-ndt`: sursa unui PDF împărțit, părțile respinse de om, obiectele cerere / rezultat (câțiva KB). Politica
-existentă `sud_ndt_sterge_orfan` (20270114a) permite ștergerea lor doar după 2 ore, doar de cel care le-a urcat și doar cât nu sunt într-un
-buletin; `fn_sud_buletin_incarca` primește un fișier doar în prima oră de la urcare (o parte mai veche se împarte din nou, cu o cerere nouă).
-**În depozit nu am găsit un job care să șteargă orfanii automat** (ecranul spune „se curăță automat”) — de confirmat de chat.
+Rămân neînregistrate în `izo-ndt`: sursa unui PDF împărțit și părțile respinse de om. Politica existentă `sud_ndt_sterge_orfan`
+(20270114a) permite ștergerea lor doar după 2 ore, doar de cel care le-a urcat și doar cât nu sunt într-un buletin; `fn_sud_buletin_incarca`
+primește un fișier doar în prima oră de la urcare. Ștergerea lor NU mai atinge idempotența (cererea stă în `sud_impartiri`; o parte ștearsă
+se reface din rezultatul salvat, fără plată). **În depozit nu am găsit un job care să șteargă orfanii automat** — de confirmat de chat.
 
 ## Fișa de securitate (CLAUDE.md pct. 7)
 
 * **(a) conținut extern:** PDF-ul scanat al laboratorului — text extras și imaginea trimisă la AI. Tratat ca DATE: promptul o spune,
   ieșirea AI e validată strict (chei, tipuri, lungimi, toate paginile exact o dată, în ordine), valorile doar propun și verifică.
-* **(b) ce scrie:** obiecte noi în `izo-ndt` (părțile, cererea / rezultatul), registrul de cost `ai_plafon_*`. Nu scrie buletine, nu
-  trimite nimic, nu atinge bani reali sau drepturi.
-* **(c) identitate:** JWT-ul apelantului pentru drept și Storage (RLS); `service_role` DOAR pentru `fn_ai_plafon_rezerva` /
-  `_deconteaza` și citirea plafonului (au EXECUTE doar pentru `service_role`).
+* **(b) ce scrie:** obiecte noi în `izo-ndt` (părțile), cererea din `sud_impartiri` (doar prin `fn_sud_impartire_rezerva` /
+  `_salveaza`), registrul de cost `ai_plafon_*`. Nu scrie buletine, nu trimite nimic, nu atinge bani reali sau drepturi.
+* **(c) identitate:** JWT-ul apelantului pentru drept, Storage și `sud_impartiri` (RLS / DEFINER cu `auth.uid()`); `service_role` DOAR
+  pentru `fn_ai_plafon_rezerva` / `_deconteaza` și citirea plafonului (au EXECUTE doar pentru `service_role`).
 * **(d) cine o pornește:** utilizator autentificat (cheia anon nu are utilizator → 403) cu dreptul buletinelor pe proiectul din cale
   (owner / MP / responsabil CTC), verificat în cod.
 * **(e) confirmarea umană:** fiecare propunere o confirmă / corectează omul înainte de înregistrare; deblocarea gărzii doar MP / owner,
@@ -88,8 +130,6 @@ buletin; `fn_sud_buletin_incarca` primește un fișier doar în prima oră de la
 1. **Garda în BD (L07):** `fn_sud_buletin_incarca` primește antetul citit + motivul deblocării ca parametri separați; refuză (42501)
    metoda / numărul diferite de antet dacă apelantul nu e owner / MP sau motivul lipsește; `citiri` cu format `gazpet-ndt-garda-antet`
    validat pe server (imuabil, L08).
-2. **Registrul cererilor de împărțire:** tabel `sud_impartiri` (cheie UUID UNIQUE, proiect, tronson, amprenta sursei, stare
-   in_curs / gata / esuat, citirea paginilor, cost, creat_de = `auth.uid()`), cu `fn_sud_impartire_rezerva` / `_salveaza` (CAS, ca
-   `sud_citiri` din 20270115b) — înlocuiește obiectele cerere / rezultat din Storage și dă „în curs” vs „necunoscut” după timp.
+2. ~~Registrul cererilor de împărțire~~ — făcut în runda 2: migrarea **20270128a** (secțiunea de mai sus), NEAPLICATĂ.
 3. **Curățenia orfanilor:** un job (cron) care șterge din `izo-ndt` obiectele neînregistrate mai vechi de 24 h (azi doar politica de 2 ore
    o permite, manual).

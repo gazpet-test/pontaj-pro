@@ -5,7 +5,9 @@
 // Secrete (doar numele): ANTHROPIC_API_KEY, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY (ultimul DOAR pentru ai_plafon_*).
 // Opționale: IZO_NDT_MODEL_PRINCIPAL / IZO_NDT_MODEL_ALTERNATIV (doar din lista permisă din handler.ts).
 // Al doilea mod (02.12.2026): POST { mod: 'imparte', fisier_path, sha256, cerere, ai?, parti? } = împărțirea unui PDF cu mai multe buletine
-// (imparte.ts; aceleași secrete, același plafon izo_ndt_citire; nu înregistrează buletine). Documentația: docs/izometrie/NDT_IMPARTE_PDF.md.
+// (imparte.ts; aceleași secrete, același plafon izo_ndt_citire; nu înregistrează buletine). Citirea AI a antetelor cere migrarea 20270128a
+// (sud_impartiri: fn_sud_impartire_rezerva / _salveaza, cu JWT-ul apelantului); fără ea = 503 „actualizare_in_curs”, nimic consumat.
+// Documentația: docs/izometrie/NDT_IMPARTE_PDF.md.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { modeleNdt } from './handler.ts'

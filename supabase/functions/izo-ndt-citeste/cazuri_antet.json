@@ -1,5 +1,6 @@
 {
   "_": "Cazuri comune edge (antet.ts) ↔ ecran (src/lib/ndtAntet.js). Așteptările sunt scrise de mână din regula de business (MT = PM, PAUT = PA-UT, zerourile din față nu contează, ambiguu = null), nu din cod.",
+  "motive_blocante": ["numar_raport_diferit_de_anexa", "numar_raport_ambiguu", "numar_contradictoriu", "metoda_contradictorie"],
   "metoda": [
     ["PAUT", "PA-UT"],
     ["PA-UT", "PA-UT"],

@@ -21,6 +21,7 @@ import {
 } from './izoBuletineNdtLogica.js'
 import {
   mapeazaRaspunsImparte, gardaAntet, poateInregistra, citiriGarda, parseazaParti, valoriDinPropunere, numeParte, descrieMotiveImparte,
+  cheiaDupaRaspuns, mapeazaReluareSalvare,
 } from './izoNdtImparteLogica.js'
 import ImportDosarPanel from './IzoNdtImportDosar.jsx'
 import { citireLocalaDinServer, citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
@@ -349,23 +350,25 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
     return path
   }
 
-  // citirea antetului / împărțirea (funcția edge): cheia cererii se păstrează până la un rezultat cert (L05); nimic consumat sigur = cheie nouă
+  // citirea antetului / împărțirea (funcția edge): cheia cererii se păstrează după ORICE răspuns care poate urma unei plăți (L05, review
+  // PR #1255 r1 P1); se șterge doar la rezultat cert „nimic consumat” pe ea (cheiaDupaRaspuns), sau explicit de om („împărțire nouă”)
   const citesteAntet = async (t, { parti = null, precompleteaza = false } = {}) => {
     const path = await urcaSursa(t)
     if (!path) return null
-    if (!cerere.current || cerere.current.sha !== sha) cerere.current = { sha, cheie: crypto.randomUUID() }
+    if (!cerere.current || cerere.current.sha !== sha) cerere.current = { sha, cheie: crypto.randomUUID(), atinsa: false }
+    const cer = cerere.current
     const cuAi = !parti || imp?.rez?.tip === 'ok'   // granițe date de om după o citire picată: fără o nouă citire plătită
     let r
     try {
       const { data, error } = await supabase.functions.invoke('izo-ndt-citeste', {
-        body: { mod: 'imparte', fisier_path: path, sha256: sha, cerere: cerere.current.cheie, ai: cuAi, ...(parti ? { parti } : {}) },
+        body: { mod: 'imparte', fisier_path: path, sha256: sha, cerere: cer.cheie, ai: cuAi, ...(parti ? { parti } : {}) },
       })
-      r = mapeazaRaspunsImparte({ data, error, corp: error ? await corpEroareEdge(error) : null }, path)
+      r = mapeazaRaspunsImparte({ data, error, corp: error ? await corpEroareEdge(error) : null }, path, cer.cheie)
     } catch (e) {
-      r = mapeazaRaspunsImparte({ error: { name: 'FunctionsFetchError', message: e?.message || String(e) } }, path)
+      r = mapeazaRaspunsImparte({ error: { name: 'FunctionsFetchError', message: e?.message || String(e) } }, path, cer.cheie)
     }
     if (t !== tok.current) return null
-    if (r.tip !== 'ok' && r.cheieNoua) cerere.current = null
+    if (cerere.current === cer) cerere.current = cheiaDupaRaspuns(cer, r)
     setImp({ sha, path, rez: r })
     setVerificat(false); setDebl({ bifat: false, motiv: '' })
     if (r.tip === 'ok' && r.propuneri.length > 1) { setFise(r.propuneri.map(FISA_GOALA)); setMulti(true) }
@@ -384,6 +387,20 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
     try { await fn(t) } catch (e) { if (t === tok.current) setRez({ tip: 'eroare', mesaj: e?.message || String(e) }) } finally { if (t === tok.current) setLucru(false) }
   }
   const citeste = () => actiune(t => citesteAntet(t, { precompleteaza: !multi }))
+  // „Pornește o împărțire nouă” (după în curs / necunoscută / eșuată): intenție NOUĂ a omului, avertizat că citirea antetelor se plătește din nou
+  const imparteNou = () => { cerere.current = null; citeste() }
+  // „Reia salvarea” (rezultatul plătit nu s-a salvat): DOAR salvarea, cu aceeași cheie și datele primite (fn_sud_impartire_salveaza e
+  // idempotentă), apoi cererea cu aceeași cheie → rezultatul salvat (gata), fără plată nouă
+  const reiaSalvarea = () => actiune(async t => {
+    const r = imp?.sha === sha ? imp.rez : null
+    if (r?.tip !== 'nesalvat' || !cerere.current || r.reluare.p_cheie !== cerere.current.cheie) return
+    let m
+    try { m = mapeazaReluareSalvare(await supabase.rpc('fn_sud_impartire_salveaza', r.reluare)) }
+    catch { m = mapeazaReluareSalvare({ error: { code: 'retea' } }) }
+    if (t !== tok.current) return
+    if (m.tip !== 'ok') { setRez({ tip: m.tip === 'refuz' ? 'eroare' : 'necunoscut', mesaj: m.mesaj }); return }
+    await citesteAntet(t, { precompleteaza: !multi })
+  })
   const imparteManual = () => {
     const p = parseazaParti(partiText, imp?.rez?.tip === 'ok' ? imp.rez.pagini : undefined)
     setEroareParti(p.eroare || null)
@@ -408,6 +425,8 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
         if (!c) return
         r = c.r; path = c.path
       }
+      // citirea plătită nesalvată: întâi reluarea salvării (altfel garda ar lucra fără antetul deja plătit)
+      if (r.tip === 'nesalvat') { setRez({ tip: 'garda', mesaj: 'Rezultatul citirii antetului nu e salvat: apasă întâi „Reia salvarea”.' }); return }
       // 2. mai multe buletine: se confirmă pe fișe, formularul nu se înregistrează
       if (r.tip === 'ok' && r.propuneri.length > 1) { setRez({ tip: 'impartit', mesaj: `PDF-ul are ${r.propuneri.length} buletine: confirmă fiecare fișă de mai jos.` }); return }
       // 3. garda (metodă / număr față de antet)
@@ -498,7 +517,7 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
   )
   const camp = (k, eticheta, props = {}) => campIn(f, (kk, v) => setF(x => ({ ...x, [kk]: v })), k, eticheta, erori[k], props)
   const orfan = urcat && rez && rez.tip !== 'necunoscut' && rez.tip !== 'garda' && rez.tip !== 'impartit'
-  const etichetaIncredere = { text: 'din textul PDF-ului', ai: 'citit cu AI — verifică pe previzualizare', necitit: 'antet necitit' }
+  const etichetaIncredere = { text: 'din textul PDF-ului', ai: 'citit cu AI — verifică pe previzualizare', scazuta: 'încredere scăzută — PDF-ul se contrazice', necitit: 'antet necitit' }
   // garda afișată (un buletin sau o fișă), cu deblocarea / bifa — funcție de randare, nu componentă (altfel câmpul motivului s-ar remonta la fiecare tastă)
   const panouGarda = (garda, d, sd, ver, sv) => {
     if (!garda || garda.nivel === 'ok') return garda?.mesaje?.length ? <Mesaj c={G.muted}>{garda.mesaje.join(' ')}</Mesaj> : null
@@ -556,8 +575,11 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
       {dublura && (dublura.eroare
         ? <Mesaj c={G.yellow}>Verificarea dublurii nu s-a putut face ({dublura.eroare}); serverul o face oricum la înregistrare.</Mesaj>
         : <Mesaj c={G.yellow}>Fișierul e deja încărcat: <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); onDeschide(dublura.id, dublura.tronson_id) }}>buletinul {dublura.metoda} {dublura.numar} din {fmtData(dublura.data_buletin)} ({ETICHETA_STARE[dublura.stare]}){dublura.tronson_id !== tronson.id ? `, pe tronsonul ${codTronson(dublura.tronson_id)}` : ''}</a>. Nu e nevoie să-l încarci din nou.</Mesaj>)}
-      {rezImp && rezImp.tip !== 'ok' && rezImp.tip !== 'nepublicat' && (
-        <Mesaj c={G.yellow}>Antetul nu s-a putut citi: {rezImp.mesaj}{rezImp.tip === 'in_curs' && <> <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); cerere.current = null; citeste() }}>Pornește o citire nouă</a> (se plătește din nou citirea antetelor).</>}</Mesaj>
+      {rezImp?.tip === 'nesalvat' && (
+        <Mesaj c={G.yellow}>⚠ Rezultat nesalvat: {rezImp.mesaj} <button style={{ ...S.btnS, padding:'2px 8px', fontSize:12 }} onClick={reiaSalvarea} disabled={lucru}>Reia salvarea</button></Mesaj>
+      )}
+      {rezImp && rezImp.tip !== 'ok' && rezImp.tip !== 'nepublicat' && rezImp.tip !== 'nesalvat' && (
+        <Mesaj c={G.yellow}>Antetul nu s-a putut citi: {rezImp.mesaj}{['in_curs', 'necunoscuta', 'esuata'].includes(rezImp.tip) && <> <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); if (!lucru) imparteNou() }}>Pornește o împărțire nouă</a> (se plătește din nou citirea antetelor).</>}</Mesaj>
       )}
       {rezImp?.tip === 'ok' && unic && !multi && (
         <Mesaj c={G.muted}>Antet: {unic.metoda_citita || '?'} {unic.numar_citit || '?'}{unic.data_citita ? ` din ${fmtData(unic.data_citita)}` : ''} ({etichetaIncredere[unic.incredere]}){unic.motive.length ? ` · ${descrieMotiveImparte(unic.motive).join('; ')}` : ''}.</Mesaj>

@@ -7,30 +7,35 @@
 // Ieșire: propunerile [{ fisier_path, sha256, pagini, metoda_citita, numar_citit, data_citita, incredere, motive }] — NU înregistrează
 //   buletine (le înregistrează omul din ecran, prin fn_sud_buletin_incarca, cu amprenta părții).
 //
-// Pașii: dreptul buletinelor (ca la încărcare) → PDF-ul sursei, cu JWT-ul apelantului (RLS Storage), amprenta = cea declarată →
-//   antetele din STRATUL DE TEXT (gratuit) → dacă textul nu ajunge și `ai`: citirea AI ieftină (Haiku 5.5) DOAR a antetelor, cu plafonul
-//   existent `izo_ndt_citire` → granițele (antet.ts) → câte un PDF pe buletin, cu paginile COPIATE (pdf-lib, fără re-scanare), determinist →
-//   urcate cu JWT-ul apelantului în izo-ndt/<proiect>/<tronson>/<uuid>.pdf, uuid derivat din (cerere, amprenta sursei, pagini).
-//   Un singur buletin pe tot PDF-ul = propunerea e chiar fișierul sursă (nicio copie).
+// Pașii: dreptul buletinelor (ca la încărcare) → PDF-ul sursei, cu JWT-ul apelantului (RLS Storage), amprenta = cea declarată; granițele
+//   date de om verificate pe numărul de pagini (înaintea oricărui cost) → antetele din STRATUL DE TEXT (gratuit) → dacă textul nu ajunge și
+//   `ai`: cererea din sud_impartiri (fn_sud_impartire_rezerva) → plafonul existent `izo_ndt_citire` → citirea AI ieftină (Haiku 5.5) DOAR a
+//   antetelor → rezultatul salvat (fn_sud_impartire_salveaza) → granițele (antet.ts) → câte un PDF pe buletin, cu paginile COPIATE (pdf-lib,
+//   fără re-scanare), determinist → urcate cu JWT-ul apelantului în izo-ndt/<proiect>/<tronson>/<uuid>.pdf, uuid derivat din (cerere,
+//   amprenta sursei, pagini). Un singur buletin pe tot PDF-ul = propunerea e chiar fișierul sursă (nicio copie).
 //
-// Idempotența fără migrare (L04 / L05 / L22): nu există un tabel pentru cererile de împărțire, așa că cererea se ține în Storage, unde
-//   unicitatea (bucket, cale) e atomică: înaintea apelului plătit se creează obiectul-cerere <uuid(cerere,'cerere')>.pdf (upsert: false);
-//   există deja = aceeași cerere a pornit (409, NU se plătește a doua oară); după citirea validă se salvează obiectul-rezultat
-//   <uuid(cerere,'rezultat')>.pdf (citirea paginilor, în metadatele unui PDF minim — bucket-ul primește doar application/pdf). Reluarea cu
-//   aceeași cheie refolosește rezultatul (fără AI), iar părțile au aceleași căi (existente = se verifică amprenta). Aceeași cheie cu alt
-//   fișier = 409 cheie_alta_cerere. Propunerea de tabel propriu (registru cu CAS) e în raport — necesită aprobarea lui Răzvan.
+// Idempotența (migrarea 20270128a, review PR #1255 r1 P1; tiparul sud_citiri din 20270115b): cererea plătită are un rând în sud_impartiri,
+//   cu cheia unică, rezervat ÎNAINTEA plafonului și a apelului AI, prin RPC-uri DEFINER chemate cu JWT-ul apelantului (nu service_role).
+//   Aceeași cheie = aceeași cerere: rezultatul salvat (gata) se refolosește fără AI și fără plafon; rezervat = 409 (în lucru; după 5 minute
+//   „necunoscut”, costul rămâne necunoscut, nu se reia orbește, L05); esuat = 409 cu „nimic_consumat” doar dacă costul cunoscut e 0. Rândul nu
+//   poate fi șters de client (doar SELECT), deci idempotența nu expiră ca obiectele Storage de dinainte (orfanii șterși după 2 ore).
+//   Rezultatul plătit care NU s-a putut salva (rețea / termen la salvare) NU e 200: răspuns 503 „rezultat_nesalvat” cu datele salvării
+//   (cheie, rezultat, cost); ecranul reia DOAR salvarea (fn_sud_impartire_salveaza e idempotentă), apoi cererea cu aceeași cheie → gata,
+//   fără plată nouă. Migrarea lipsă (PGRST202 / 42883 la rezervare, primul apel cu efect) = 503 „actualizare_in_curs”, nimic consumat;
+//   împărțirea din stratul de text (gratuită) merge și fără migrare.
 //
-// Fișierele rămase neînregistrate (sursa unui PDF împărțit, părțile respinse de om, obiectele cerere / rezultat) sunt orfani: politica
-//   sud_ndt_sterge_orfan (20270114a) permite ștergerea lor doar după 2 ore, doar de cel care le-a urcat și doar cât nu sunt într-un buletin;
-//   fn_sud_buletin_incarca primește un fișier doar în prima oră de la urcare (deci o parte veche se urcă din nou, cu o cerere nouă).
+// Fișierele rămase neînregistrate (sursa unui PDF împărțit, părțile respinse de om) sunt orfani: politica sud_ndt_sterge_orfan (20270114a)
+//   permite ștergerea lor doar după 2 ore, doar de cel care le-a urcat și doar cât nu sunt într-un buletin; o parte ștearsă se reface din
+//   rezultatul salvat, fără plată (căile sunt deterministe); fn_sud_buletin_incarca primește un fișier doar în prima oră de la urcare.
 //
 // Fișa de securitate (CLAUDE.md pct. 7): (a) citește conținut EXTERN — PDF-ul scanat al laboratorului (text + imagine trimisă la AI), tratat ca
 //   DATE: promptul o spune, ieșirea AI e validată strict (chei, tipuri, toate paginile exact o dată) și folosită doar ca propunere;
-//   (b) scrie: obiecte noi în izo-ndt (părțile + cererea / rezultatul) și registrul de cost ai_plafon_*; nu scrie buletine, nu trimite nimic,
-//   nu atinge bani / drepturi; (c) identitate: JWT-ul apelantului pentru Storage și drept (RLS), service_role DOAR pentru ai_plafon_*
-//   (fn_ai_plafon_rezerva / _deconteaza au EXECUTE doar pentru service_role); (d) cine pornește: un utilizator cu dreptul buletinelor pe
-//   proiect (fn_sud_drept_buletine = owner / MP / responsabil CTC), verificat în cod cu JWT-ul lui — cheia anon nu trece (getUser);
-//   (e) confirmarea umană: fiecare propunere o confirmă / corectează omul înainte de înregistrare; cheltuiala AI e plafonată lunar.
+//   (b) scrie: obiecte noi în izo-ndt (părțile), cererea din sud_impartiri (doar prin RPC-urile ei, cu JWT-ul apelantului) și registrul de
+//   cost ai_plafon_*; nu scrie buletine, nu trimite nimic, nu atinge bani / drepturi; (c) identitate: JWT-ul apelantului pentru Storage,
+//   drept și sud_impartiri (RLS / DEFINER cu auth.uid()), service_role DOAR pentru ai_plafon_* (fn_ai_plafon_rezerva / _deconteaza au EXECUTE
+//   doar pentru service_role); (d) cine pornește: un utilizator cu dreptul buletinelor pe proiect (fn_sud_drept_buletine = owner / MP /
+//   responsabil CTC), verificat în cod și în rezervare cu JWT-ul lui — cheia anon nu trece (getUser); (e) confirmarea umană: fiecare
+//   propunere o confirmă / corectează omul înainte de înregistrare; cheltuiala AI e plafonată lunar și pe sursă (3 citiri care costă).
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { PDFDocument } from 'npm:pdf-lib@1.17.1'
 import { HAIKU_55, costApel, jsonDinText, mesajRefuz, textRaspuns } from '../_shared/haiku55.ts'
@@ -45,37 +50,45 @@ import { type Buletin, type Pagina, clasificaPaginaText, dataIsoValida, grupeaza
 // ── limite și cost (impuse ÎNAINTEA apelului plătit) ─────────────────────────────────────────────────────────────────────────
 export const MODEL_IMPARTE = HAIKU_55
 export const MAX_PDF_IMPARTE = 20 * 1024 * 1024      // cererea către API are 32 MB; base64 adaugă o treime
-export const MAX_PAGINI_IMPARTE = 40                  // un PDF de dosar cu 2–3 buletine are 4–15 pagini
+export const MAX_PAGINI_IMPARTE = 40                  // un PDF de dosar cu 2–3 buletine are 4–15 pagini (= CHECK-ul nr_pagini din 20270128a)
 export const MAX_INPUT_IMPARTE = 90_000               // tokeni de intrare (PDF + prompt), din numărarea gratuită; sub pragul de 100K al Haiku 5.5
 export const MAX_TOKENS_IMPARTE = 4_000               // ieșirea: ~60 de tokeni pe pagină × 40 + marjă
-export const VERSIUNE_IMPARTE = 1                     // forma obiectelor cerere / rezultat și a derivării căilor
+export const VERSIUNE_IMPARTE = 2                     // derivarea căilor părților (v2 = idempotența în sud_impartiri, 20270128a)
+export const VERSIUNE_REZULTAT = 1                    // forma rezultatului salvat (fn_sud_impartire_valida)
 export const costImparte = (u: Parameters<typeof costApel>[1]) => costApel(MODEL_IMPARTE, u)
 // Rezerva = costul maxim (intrarea la limită + 2.000 marjă numărare ↔ usage, ieșirea la max_tokens), rotunjit în sus la cent.
 export const rezervaImparte = () =>
   Math.ceil(Math.round(costImparte({ input_tokens: MAX_INPUT_IMPARTE + 2000, output_tokens: MAX_TOKENS_IMPARTE }) * 1e6) / 1e4) / 100
-export type TermeneImparte = Readonly<Record<'total' | 'marja' | 'minApel' | 'numarare' | 'decontare' | 'stocare' | 'informativ', number>>
-export const TERMENE_IMPARTE: TermeneImparte = Object.freeze({ total: 135000, marja: 25000, minApel: 20000, numarare: 20000, decontare: 8000, stocare: 10000, informativ: 3000 })
+export type TermeneImparte = Readonly<Record<'total' | 'marja' | 'minApel' | 'numarare' | 'decontare' | 'stocare' | 'salvare', number>>
+export const TERMENE_IMPARTE: TermeneImparte = Object.freeze({ total: 135000, marja: 25000, minApel: 20000, numarare: 20000, decontare: 8000, stocare: 10000, salvare: 6000 })
 
 export const MESAJE_IMPARTE: Record<string, string> = {
   metoda_invalida: 'Doar POST.',
   cerere_invalida: 'Cerere invalidă: { mod: "imparte", fisier_path, sha256, cerere: UUID, ai?, parti? }.',
   fara_drept: 'Doar managerul de proiect, responsabilul CTC sau proprietarul pot împărți buletinele.',
-  drept_indisponibil: 'Dreptul nu a putut fi verificat acum. Nimic consumat; reîncearcă.',
-  stocare_indisponibila: 'Arhiva de fișiere nu a răspuns. Nimic consumat; reîncearcă.',
+  drept_indisponibil: 'Dreptul nu a putut fi verificat acum. Reîncearcă (cu aceeași cerere nu se plătește din nou).',
+  stocare_indisponibila: 'Arhiva de fișiere nu a răspuns. Reîncearcă (cu aceeași cerere nu se plătește din nou).',
   fisier_inaccesibil: 'Fișierul urcat nu a putut fi descărcat.',
   pdf_invalid: 'Fișierul nu este un PDF care se poate deschide (sau e criptat).',
   pdf_prea_mare: 'PDF prea mare pentru împărțirea automată (maxim 20 MB).',
   prea_multe_pagini: 'PDF-ul are prea multe pagini pentru împărțirea automată (maxim 40).',
   amprenta_diferita: 'Fișierul din arhivă nu are amprenta calculată la alegere; alege din nou fișierul.',
   parti_invalide: 'Granițele date nu acoperă exact toate paginile, în ordine (de ex. 1-3, 4-6).',
+  actualizare_in_curs: 'Citirea antetelor cu AI e oprită cât se face actualizarea serverului. Nimic consumat; încearcă din nou peste câteva minute sau scrie paginile fiecărui buletin de mână.',
+  cerere_indisponibila: 'Cererea de împărțire nu a putut fi înregistrată (rețea / server). Reîncearcă cu aceeași cerere: nu se plătește de două ori.',
+  cerere_respinsa: 'Cererea de împărțire a fost refuzată (tronsonul nu e al proiectului din cale). Alege din nou fișierul.',
   cheie_alta_cerere: 'Cheia cererii a fost folosită pentru alt fișier. Pornește din nou împărțirea.',
-  impartire_in_curs: 'O împărțire cu această cerere a pornit deja și nu are încă rezultat (în lucru sau întreruptă). Reîncearcă peste un minut; dacă rămâne așa, pornește o împărțire nouă (citirea antetelor se plătește din nou).',
+  impartire_in_curs: 'O împărțire cu această cerere a pornit deja și nu are încă rezultat. Reîncearcă peste un minut (nu se plătește din nou).',
+  alta_impartire_in_curs: 'O altă împărțire a aceluiași PDF e în lucru (alt tab sau alt click). Așteaptă un minut și reîncearcă.',
+  impartire_necunoscuta: 'Împărțirea pornită anterior nu s-a încheiat (rezultat și cost necunoscute). Pornește o împărțire nouă doar dacă e nevoie (citirea antetelor se plătește din nou).',
+  impartire_esuata: 'Împărțirea pornită cu această cerere s-a încheiat cu eroare. Pornește o împărțire nouă.',
+  prea_multe_impartiri: 'Limita de citiri AI ale antetelor pentru același PDF (3) e atinsă. Scrie paginile fiecărui buletin de mână.',
   rezultat_invalid: 'Rezultatul salvat al acestei cereri nu are forma așteptată. Pornește o împărțire nouă.',
   ai_neconfigurat: 'Citirea cu AI nu e configurată pe server.',
-  plafon_indisponibil: 'Plafonul AI nu a putut fi citit. Reîncearcă.',
+  plafon_indisponibil: 'Plafonul AI nu a putut fi citit. Nimic consumat; reîncearcă.',
   plafon_neconfigurat: 'Plafonul AI lunar pentru buletinele NDT nu e configurat; cere-l proprietarului.',
   plafon_depasit: 'Plafonul AI lunar pentru buletinele NDT e atins.',
-  rezervare_indisponibila: 'Rezervarea costului AI nu a reușit. Reîncearcă.',
+  rezervare_indisponibila: 'Rezervarea costului AI nu a reușit. Nimic consumat; reîncearcă.',
   numarare_indisponibila: 'Serviciul AI nu a putut măsura documentul. Nimic consumat; reîncearcă.',
   pdf_neacceptat: 'Serviciul AI a respins PDF-ul. Nimic consumat.',
   pdf_prea_multi_tokeni: 'PDF-ul e prea mare pentru citirea antetelor. Nimic consumat.',
@@ -85,15 +98,17 @@ export const MESAJE_IMPARTE: Record<string, string> = {
   refuz_ai: 'Modelul AI a refuzat documentul. Nu se reîncearcă automat.',
   raspuns_ai_invalid: 'Răspunsul AI nu respectă formatul cerut. Nu se folosește.',
   decontare_indisponibila: 'Costul AI nu a putut fi decontat; citirea nu se folosește.',
+  rezultat_nesalvat: 'Antetele au fost citite (cu cost), dar rezultatul nu s-a putut salva pe server. Reia salvarea: nu se plătește din nou.',
+  salvare_refuzata: 'Rezultatul citirii a fost refuzat la salvare; nu se folosește. Pornește o împărțire nouă.',
   urcare_refuzata: 'Arhiva a refuzat salvarea unei părți (drept sau tronson). Nimic înregistrat.',
-  urcare_neconfirmata: 'Salvarea părților nu a fost confirmată (rețea / timp). Reîncearcă cu aceeași cerere: părțile deja urcate se refolosesc.',
+  urcare_neconfirmata: 'Salvarea părților nu a fost confirmată (rețea / timp). Reîncearcă cu aceeași cerere: părțile deja urcate se refolosesc, fără plată nouă.',
   parte_diferita: 'Există deja o parte cu aceeași cale și alt conținut. Pornește o împărțire nouă.',
   serviciu_indisponibil: 'Eroare internă.',
 }
 
 // ── cererea ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const obiect = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
-// calea sursei: exact forma ecranului (caleFisier): <proiect>/<tronson>/<uuid>.pdf
+// calea sursei: exact forma ecranului (caleFisier): <proiect>/<tronson>/<uuid>.pdf (= CHECK-ul sud_impartiri_cale_ck din 20270128a)
 export const RE_CALE_SURSA = /^([1-9][0-9]{0,17})\/([1-9][0-9]{0,17})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.pdf$/
 export type CerereImparte = { fisier_path: string; proiect: number; tronson: number; sha256: string; cerere: string; ai: boolean; parti: [number, number][] | null }
 export class EroareImparte extends EroareE3 {}
@@ -120,7 +135,14 @@ export function valideazaCerereImparte(b: unknown): CerereImparte {
   return { fisier_path: b.fisier_path as string, proiect, tronson, sha256: b.sha256, cerere: b.cerere.toLowerCase(), ai: b.ai !== false, parti }
 }
 
-// ── căile derivate (deterministe): uuid v8 din SHA-256 (cerere + rol / amprentă + pagini) ─────────────────────────────────────
+/** Granițele omului acoperă exact 1..n, consecutiv (aceeași regulă ca imparteManual), verificat ÎNAINTEA oricărui cost. */
+export function partiAcopera(parti: [number, number][], n: number): boolean {
+  let urm = 1
+  for (const [a, b] of parti) { if (a !== urm || b < a || b > n) return false; urm = b + 1 }
+  return urm === n + 1
+}
+
+// ── căile derivate ale părților (deterministe): uuid v8 din SHA-256 (cerere + amprentă + pagini) ─────────────────────────────
 export async function uuidDerivat(...parti: (string | number)[]): Promise<string> {
   const h = await sha256Hex(['izo-ndt-imparte', VERSIUNE_IMPARTE, ...parti].join('|'))
   const b = h.slice(0, 32).split('')
@@ -130,21 +152,6 @@ export async function uuidDerivat(...parti: (string | number)[]): Promise<string
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`
 }
 export const caleDerivata = async (c: CerereImparte, ...parti: (string | number)[]) => `${c.proiect}/${c.tronson}/${await uuidDerivat(c.cerere, ...parti)}.pdf`
-
-// ── PDF-urile minime ale obiectelor cerere / rezultat (JSON-ul în Subject; bucket-ul primește doar application/pdf) ───────────
-export async function pdfCuJson(date: Record<string, unknown>): Promise<Uint8Array> {
-  const d = await PDFDocument.create({ updateMetadata: false })
-  d.addPage([10, 10])
-  d.setSubject(JSON.stringify(date))
-  return await d.save({ useObjectStreams: false })
-}
-export async function jsonDinPdf(octeti: Uint8Array): Promise<Record<string, unknown> | null> {
-  try {
-    const d = await PDFDocument.load(octeti, { updateMetadata: false })
-    const v = JSON.parse(d.getSubject() ?? '')
-    return obiect(v) ? v : null
-  } catch { return null }
-}
 
 // ── împărțirea deterministă (paginile copiate, fără metadate noi: aceleași pagini = aceeași amprentă) ────────────────────────
 export async function copiazaPagini(sursa: PDFDocument, pagini: number[]): Promise<Uint8Array> {
@@ -163,7 +170,7 @@ Reguli:
 - Exact un element pentru fiecare pagină a PDF-ului, cu "pagina" = numărul paginii în PDF (1, 2, 3 …), fără să sari sau să repeți pagini.
 - tip: "raport" = pagina de raport / buletin (titlul cu metoda, datele lucrării, concluzia, semnăturile); "anexa" = pagina de anexă / tabelul sudurilor (de exemplu „Annex no. 1 to Report no. 331 / 12.11.2026 (page 1/2)”); "alta" = altă pagină (certificat, schiță, pagină goală); "ilizibila" = nu se poate citi.
 - metoda_tiparita = metoda exact cum e tipărită în titlu sau în antet (de exemplu „PAUT”, „Phased Array”, „MT”, „Magnetic particle”); cel mult 60 de caractere; dacă nu e tipărită pe pagină: null.
-- numar = numărul raportului / buletinului tipărit pe pagină (pe anexă: cel din „to Report no. …”), copiat exact, caracter cu caracter, cel mult 30 de caractere; altfel null. Cifrele se citesc caracter cu caracter; o cifră nesigură = null.
+- numar = numărul raportului / buletinului tipărit pe pagină (pe raport: cel din titlu / „Report no. …”; pe anexă: cel din „to Report no. …”), copiat exact, caracter cu caracter, cel mult 30 de caractere; altfel null. Cifrele se citesc caracter cu caracter; o cifră nesigură = null.
 - data = data raportului tipărită în antet, în formatul AAAA-LL-ZZ; o dată ambiguă sau lipsă = null. Nu data inspecției de pe rânduri.
 - anexa_pagina / anexa_din = „page a/b” din antetul anexei (a și b); altfel null.
 - Nu inventa valori: ce nu e tipărit sau nu se poate citi = null.`
@@ -202,16 +209,83 @@ export function valideazaPaginiAi(raw: string, n: number): Pagina[] {
       anexa_pagina: intreg(x.anexa_pagina), anexa_din: intreg(x.anexa_din), sursa: 'ai', motiv: x.tip === 'ilizibila' ? 'ilizibila' : null }
   })
 }
-const PAGINA_SALVATA = ['pagina', 'tip', 'metoda', 'metoda_document', 'numar', 'data', 'anexa_pagina', 'anexa_din', 'sursa', 'motiv']
-/** Paginile din obiectul-rezultat salvat (al nostru, dar trecut prin Storage): aceeași formă strictă, altfel nefolosit. */
+
+// ── rezultatul salvat în sud_impartiri: O SINGURĂ regulă de formă, cu dublura SQL fn_sud_impartire_valida (20270128a) ──────────
+// Paritatea (L19): supabase/tests/20270128a_impartiri_cazuri.json, rulat aici (imparte_test.ts) și pe SQL (proba PGlite). NULL = valid.
+const CHEI_PAGINA = ['pagina', 'tip', 'metoda', 'metoda_document', 'numar', 'data', 'anexa_pagina', 'anexa_din', 'sursa', 'motiv']
+const METODE_SALVATE = ['PM', 'PA-UT', 'UT', 'PT', 'RT', 'VT']
+const nevid = (s: string) => /[^ \t\n\r]/.test(s)                  // = SQL '[^ ' || chr(9) || chr(10) || chr(13) || ']'
+const lungime = (s: string) => [...s].length                         // puncte de cod (= length() din PostgreSQL)
+export function valideazaRezultatImpartire(v: unknown, n: number): string | null {
+  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_PAGINI_IMPARTE) return 'nr_pagini'
+  if (!obiect(v)) return 'rezultatul nu e obiect'
+  if (new TextEncoder().encode(JSON.stringify(v)).length > 200_000) return 'rezultatul are peste 200 KB'
+  const k = Object.keys(v)
+  if (k.length !== 2 || !k.includes('versiune') || !k.includes('pagini')) return 'cheile rezultatului'
+  if (typeof v.versiune !== 'number' || v.versiune !== VERSIUNE_REZULTAT) return 'versiune'
+  if (!Array.isArray(v.pagini) || v.pagini.length !== n) return 'pagini: altul decat numarul de pagini al sursei'
+  for (let i = 0; i < v.pagini.length; i++) {
+    const x = v.pagini[i], nr = i + 1
+    if (!obiect(x)) return `pagina ${nr} nu e obiect`
+    const kx = Object.keys(x)
+    if (kx.length !== CHEI_PAGINA.length || !CHEI_PAGINA.every(c => kx.includes(c))) return `pagina ${nr}: chei`
+    if (x.pagina !== nr) return `pagina ${nr}: ordine`
+    if (typeof x.tip !== 'string' || !['raport', 'anexa', 'alta', 'fara_text'].includes(x.tip)) return `pagina ${nr}: tip`
+    if (x.sursa !== 'ai') return `pagina ${nr}: sursa`
+    if (x.tip === 'fara_text' ? x.motiv !== 'ilizibila' : x.motiv !== null) return `pagina ${nr}: motiv`
+    if (x.metoda !== null && (typeof x.metoda !== 'string' || !METODE_SALVATE.includes(x.metoda))) return `pagina ${nr}: metoda`
+    for (const [c, max] of [['metoda_document', 60], ['numar', 30]] as const) {
+      const t = x[c]
+      if (t !== null && (typeof t !== 'string' || lungime(t) < 1 || lungime(t) > max || !nevid(t))) return `pagina ${nr}: text de alt tip, gol sau prea lung`
+    }
+    if (x.data !== null) {
+      const m = typeof x.data === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(x.data) : null
+      if (!m || !dataIsoValida(Number(m[3]), Number(m[2]), Number(m[1]))) return `pagina ${nr}: data`
+    }
+    for (const c of ['anexa_pagina', 'anexa_din']) {
+      const a = x[c]
+      if (a !== null && (typeof a !== 'number' || !Number.isInteger(a) || a < 1 || a > 999)) return `pagina ${nr}: anexa_pagina / anexa_din`
+    }
+  }
+  return null
+}
+/** Paginile din rezultatul salvat (al nostru, dar trecut prin BD): aceeași regulă strictă, altfel nefolosit. */
 export function paginiDinRezultat(v: unknown, n: number): Pagina[] | null {
-  if (!Array.isArray(v) || v.length !== n) return null
-  const ok = v.every((x, i) => obiect(x) && Object.keys(x).every(k => PAGINA_SALVATA.includes(k)) && x.pagina === i + 1
-    && ['raport', 'anexa', 'alta', 'fara_text'].includes(x.tip as string) && (x.sursa === 'ai' || x.sursa === 'text')
-    && (x.metoda === null || metodaDinCamp(x.metoda) === x.metoda)
-    && ['metoda_document', 'numar', 'data', 'motiv'].every(k => x[k] === null || (typeof x[k] === 'string' && (x[k] as string).length <= 60))
-    && ['anexa_pagina', 'anexa_din'].every(k => x[k] === null || (Number.isSafeInteger(x[k]) && (x[k] as number) >= 1 && (x[k] as number) <= 999)))
-  return ok ? v as Pagina[] : null
+  return valideazaRezultatImpartire(v, n) === null ? (v as { pagini: Pagina[] }).pagini : null
+}
+
+// Răspunsul fn_sud_impartire_rezerva → acțiunea edge-ului. Orice altă formă = indisponibil (503). Eroarea RPC-ului: SQLSTATE-urile funcției
+// (refuzuri de reguli); funcția lipsă (migrarea 20270128a neaplicată / revenită, sau cache-ul de schemă vechi) = „actualizare_in_curs”:
+// e PRIMUL apel cu efect al cererii, deci nimic nu e rezervat și niciun apel AI nu pornește (fail-closed, fără cost).
+export type RezervareImpartire = { tip: 'nou'; id: number } | { tip: 'gata'; date: unknown; id: number }
+  | { tip: 'refuz'; status: number; cod: string; extra?: Record<string, unknown> }
+export function clasificaRezervareImpartire(data: unknown, error: { code?: string; message?: string } | null): RezervareImpartire {
+  if (error) {
+    const c = String(error.code || ''), m = String(error.message || '')
+    if (c === 'PGRST202' || c === '42883') return { tip: 'refuz', status: 503, cod: 'actualizare_in_curs' }
+    if (c === '42501') return { tip: 'refuz', status: 403, cod: 'fara_drept' }
+    if (c === '55006') return { tip: 'refuz', status: 409, cod: 'alta_impartire_in_curs' }
+    if (c === '54000') return { tip: 'refuz', status: 429, cod: 'prea_multe_impartiri' }
+    if (c === '22023' && m.includes('cheie_alta_cerere')) return { tip: 'refuz', status: 409, cod: 'cheie_alta_cerere' }
+    if (c === '22023') return { tip: 'refuz', status: 422, cod: 'cerere_respinsa' }
+    return { tip: 'refuz', status: 503, cod: 'cerere_indisponibila' }
+  }
+  if (!obiect(data)) return { tip: 'refuz', status: 503, cod: 'cerere_indisponibila' }
+  const id = Number(data.id)
+  if (!Number.isSafeInteger(id) || id <= 0) return { tip: 'refuz', status: 503, cod: 'cerere_indisponibila' }
+  switch (data.rezultat) {
+    case 'nou': return { tip: 'nou', id }
+    case 'gata': return { tip: 'gata', date: data.date, id }
+    case 'in_curs': return { tip: 'refuz', status: 409, cod: 'impartire_in_curs', extra: { impartire_id: id } }
+    case 'necunoscut': return { tip: 'refuz', status: 409, cod: 'impartire_necunoscuta', extra: { impartire_id: id } }
+    case 'esuat': {
+      const cost = typeof data.cost_usd === 'number' ? data.cost_usd : typeof data.cost_usd === 'string' && data.cost_usd.trim() !== '' ? Number(data.cost_usd) : NaN
+      // „nimic consumat” DOAR cu certitudine: costul cunoscut și exact 0 (cerere închisă înaintea apelului plătit)
+      return { tip: 'refuz', status: 409, cod: 'impartire_esuata', extra: { impartire_id: id, nimic_consumat: data.cost_cunoscut === true && cost === 0,
+        eroare_initiala: typeof data.eroare_cod === 'string' ? data.eroare_cod.slice(0, 60) : null } }
+    }
+    default: return { tip: 'refuz', status: 503, cod: 'cerere_indisponibila' }
+  }
 }
 
 // ── Storage cu JWT-ul apelantului, cu termen; erorile clasificate (L05: rețea / 5xx / termen = necunoscut) ─────────────────────
@@ -271,6 +345,7 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
     raspuns(status, { success: false, eroare: cod, mesaj: MESAJE_IMPARTE[cod] ?? MESAJE_IMPARTE.serviciu_indisponibil, ...extra })
   let rezervare: number | null = null
   let cost: number | null = 0          // 0 până la apelul plătit; null = cost necunoscut după pornirea generării
+  let sumaRezerva = 0
   let decontare: Promise<boolean> | null = null
   // Decontarea: o singură încercare, cu termen, memorată; nu aruncă. Nedecontat = rezerva rămâne consumată (fail-closed, L22).
   const deconteaza = (): Promise<boolean> => {
@@ -284,9 +359,27 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
     })()
     return decontare
   }
-  // Ieșirea pe o eroare previzibilă de după rezervarea plafonului: decontare explicită, apoi răspunsul (fără throw, anti-bug Edge).
+  // Cererea din sud_impartiri rezervată de ACEST apel (null = nimic de închis: nerezervată, refolosită „gata” sau deja salvată).
+  let cheieCerere: string | null = null
+  let inchidereCerere: Promise<void> | null = null
+  // Fiecare RPC al cererii are termenul lui (T.salvare); depășirea = TimeoutError (rezultat necunoscut, niciodată succes).
+  const rpcCerere = (fn: string, args: Record<string, unknown>) => cuTermenBd(T.salvare, s => caller.rpc(fn, args).abortSignal(s))
+  // Închiderea cererii pe o ieșire cu eroare: esuat + costul (0 cunoscut înaintea rezervării de plafon; costul decontat; rezerva întreagă,
+  // necunoscut, dacă costul sau decontarea nu sunt cunoscute). O singură dată, cu termen, fără excepții. Eșecul ei lasă cererea rezervată:
+  // devine „necunoscut” după 5 minute (L05), iar ecranul primește oricum eroarea inițială.
+  const inchideCerere = (cod: string, decontat: boolean): Promise<void> => {
+    if (cheieCerere === null) return Promise.resolve()
+    const cunoscut = rezervare === null || (decontat && cost !== null)
+    const suma = rezervare === null ? 0 : cunoscut ? (cost as number) : sumaRezerva
+    const args = { p_cheie: cheieCerere, p_rezultat: null, p_cost_usd: suma, p_cost_cunoscut: cunoscut, p_eroare: cod }
+    inchidereCerere ??= (async () => { try { await rpcCerere('fn_sud_impartire_salveaza', args) } catch { /* rămâne rezervată (L05) */ } })()
+    return inchidereCerere
+  }
+  // Ieșirea pe o eroare previzibilă de după rezervarea cererii: decontare explicită (dacă s-a rezervat plafon), închiderea cererii, apoi
+  // răspunsul (fără throw, anti-bug Edge). Decontarea picată acoperă codul inițial (503).
   const inchide = async (status: number, cod: string, extra: Record<string, unknown> = {}) => {
     const ok = await deconteaza()
+    await inchideCerere(ok ? cod : 'decontare_indisponibila', ok)
     return ok ? eroare(status, cod, extra) : eroare(503, 'decontare_indisponibila')
   }
   try {
@@ -301,9 +394,6 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
     if (de) return eroare(503, 'drept_indisponibil')
     if (drept !== true) return eroare(403, 'fara_drept')
     const st = caller.storage.from(BUCKET)
-    const caleCerere = await caleDerivata(c, 'cerere'), caleRezultat = await caleDerivata(c, 'rezultat')
-    const legatura = { v: VERSIUNE_IMPARTE, cerere: c.cerere, fisier_path: c.fisier_path, sha256: c.sha256 }
-    const aceeasiLegatura = (j: Record<string, unknown> | null) => !!j && j.v === legatura.v && j.cerere === legatura.cerere && j.fisier_path === legatura.fisier_path && j.sha256 === legatura.sha256
 
     // 2. PDF-ul sursei, sub RLS-ul Storage al apelantului; amprenta = cea declarată de ecran (L03)
     const src = await descarca(st, c.fisier_path, T.stocare)
@@ -321,38 +411,34 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
     const n = pdf.getPageCount()
     if (n < 1) return eroare(422, 'pdf_invalid')
     if (n > MAX_PAGINI_IMPARTE) return eroare(422, 'prea_multe_pagini', { pagini: n })
+    // granițele omului, verificate pe numărul de pagini ÎNAINTEA oricărui cost (o formă greșită nu consumă o citire plătită)
+    if (c.parti && !partiAcopera(c.parti, n)) return eroare(422, 'parti_invalide', { pagini: n })
 
-    // 3. Rezultatul salvat al ACESTEI cereri (reluare): refolosit fără AI; aceeași cheie pe alt fișier = refuz (L04)
-    let pagini: Pagina[] | null = null, sursaCitire: 'text' | 'ai' | 'nimic' = 'nimic', idempotent = false
+    // 3. Stratul de text (gratuit). Ajunge = granițele din text, fără cerere în sud_impartiri.
+    let pagini: Pagina[] | null = null, sursaCitire: 'text' | 'ai' | 'nimic' = 'nimic', idempotent = false, costLivrat = 0
     const avertismente: string[] = []
-    const rez = await descarca(st, caleRezultat, T.stocare)
-    if (rez.stare === 'necunoscut' || rez.stare === 'refuz') return eroare(503, 'stocare_indisponibila')
-    if (rez.stare === 'ok') {
-      const j = await jsonDinPdf(rez.octeti)
-      if (!aceeasiLegatura(j)) return eroare(409, j ? 'cheie_alta_cerere' : 'rezultat_invalid')
-      pagini = paginiDinRezultat(j!.pagini, n)
-      if (!pagini) return eroare(409, 'rezultat_invalid')
-      sursaCitire = 'ai'; idempotent = true
-    }
+    const dinText = textPagini(pdf).map(clasificaPaginaText)
+    if (textSuficient(dinText)) { pagini = dinText; sursaCitire = 'text' }
+    else if (!c.ai) { pagini = dinText; avertismente.push('antete_necitite_fara_ai') }
+    else if (!cfg.apiKey) { pagini = dinText; avertismente.push('ai_neconfigurat') }
+    else {
+      // 4. Cererea din sud_impartiri, ÎNAINTEA oricărui cost (L04 / L22): aceeași cheie = rezultatul salvat (fără AI, fără plafon);
+      //    rezervată / necunoscută / eșuată = 409; altă cerere pe aceeași sursă în lucru = 409; eroare / termen = nimic consumat (503).
+      let rc: RezervareImpartire
+      try {
+        const { data, error } = await rpcCerere('fn_sud_impartire_rezerva',
+          { p_cheie: c.cerere, p_fisier_path: c.fisier_path, p_sha256: c.sha256, p_nr_pagini: n, p_model: MODEL_IMPARTE })
+        rc = clasificaRezervareImpartire(data, error)
+      } catch { rc = { tip: 'refuz', status: 503, cod: 'cerere_indisponibila' } }
+      if (rc.tip === 'refuz') return eroare(rc.status, rc.cod, rc.extra ?? {})
+      if (rc.tip === 'gata') {
+        const p = paginiDinRezultat(rc.date, n)
+        if (!p) return eroare(409, 'rezultat_invalid', { impartire_id: rc.id })
+        pagini = p; sursaCitire = 'ai'; idempotent = true
+      } else {
+        cheieCerere = c.cerere
 
-    // 4. Stratul de text (gratuit). Ajunge = granițele din text.
-    if (!pagini) {
-      const dinText = textPagini(pdf).map(clasificaPaginaText)
-      if (textSuficient(dinText)) { pagini = dinText; sursaCitire = 'text' }
-      else if (!c.ai) { pagini = dinText; avertismente.push('antete_necitite_fara_ai') }
-      else if (!cfg.apiKey) { pagini = dinText; avertismente.push('ai_neconfigurat') }
-      else {
-        // 5. Citirea AI a antetelor. ÎNTÂI cererea (obiect nou, atomic): există = aceeași cerere a pornit deja → 409, nu se plătește a doua oară.
-        const cer = await urca(st, caleCerere, await pdfCuJson(legatura), T.stocare)
-        if (cer.stare === 'exista') {
-          const alt = await descarca(st, caleCerere, T.stocare)
-          if (alt.stare === 'ok' && !aceeasiLegatura(await jsonDinPdf(alt.octeti))) return eroare(409, 'cheie_alta_cerere')
-          return eroare(409, 'impartire_in_curs')
-        }
-        if (cer.stare === 'refuz') return eroare(403, 'fara_drept')
-        if (cer.stare !== 'ok') return eroare(503, 'stocare_indisponibila')
-
-        // corpul cererii AI se construiește înaintea rezervării (local, fără cost)
+        // corpul cererii AI se construiește înaintea rezervării de plafon (local, fără cost)
         const payload = {
           model: MODEL_IMPARTE, system: PROMPT_IMPARTE, thinking: faraGandire(MODEL_IMPARTE),
           messages: [{ role: 'user', content: [
@@ -364,27 +450,29 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
         const corpNumarare = JSON.stringify(payload)
         const corpApel = JSON.stringify({ ...payload, max_tokens: MAX_TOKENS_IMPARTE })
 
-        // plafonul lunar existent (izo_ndt_citire), fail-closed: fără plafon fixat vreodată = 0 → refuz „neconfigurat”
+        // 5. Plafonul lunar existent (izo_ndt_citire), fail-closed: fără plafon fixat vreodată = 0 → refuz „neconfigurat”.
+        //    Refuzurile închid cererea cu cost 0 cunoscut (nimic consumat).
         const { data: ultim, error: ue } = await ledger.from('ai_plafon_lunar').select('luna,plafon_usd')
           .eq('cheie', CHEIE_PLAFON).order('luna', { ascending: false }).limit(1).maybeSingle()
-        if (ue) return eroare(503, 'plafon_indisponibil')
+        if (ue) return await inchide(503, 'plafon_indisponibil')
         const implicitBrut = ultim ? numarDinBd(ultim.plafon_usd) : 0
         const implicit = Number.isFinite(implicitBrut) && implicitBrut >= 0 ? implicitBrut : 0
         const suma = rezervaImparte()
+        sumaRezerva = suma
         const { data: id, error: re } = await ledger.rpc('fn_ai_plafon_rezerva', { p_cheie: CHEIE_PLAFON, p_suma: suma, p_plafon_implicit: implicit, p_user: user })
         if (re) {
           if (re.code === 'P0001' && String(re.message || '').includes('plafon_depasit')) {
             let plafon: Record<string, unknown> | null = null
             try { const d = JSON.parse(String(re.details)); plafon = obiect(d) ? d : null } catch { /* detaliu lipsă */ }
             const fixat = plafon ? numarDinBd(plafon.plafon_usd) : NaN
-            return eroare(429, Number.isFinite(fixat) && fixat > 0 ? 'plafon_depasit' : 'plafon_neconfigurat', { plafon, rezerva_usd: suma })
+            return await inchide(429, Number.isFinite(fixat) && fixat > 0 ? 'plafon_depasit' : 'plafon_neconfigurat', { plafon, rezerva_usd: suma })
           }
-          return eroare(503, 'rezervare_indisponibila')
+          return await inchide(503, 'rezervare_indisponibila')
         }
-        if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) return eroare(503, 'rezervare_indisponibila')
+        if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) return await inchide(503, 'rezervare_indisponibila')
         rezervare = Number(id)
 
-        // ── FAZA PLĂTITĂ: fiecare ieșire previzibilă trece prin `return await inchide(...)` (decontare explicită, fără throw) ──
+        // ── FAZA PLĂTITĂ: fiecare ieșire previzibilă trece prin `return await inchide(...)` (decontare explicită + cererea închisă, fără throw) ──
         let count: Response
         try {
           count = await transport('https://api.anthropic.com/v1/messages/count_tokens', { method: 'POST', headers, body: corpNumarare,
@@ -422,14 +510,29 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
         let dinAi: Pagina[]
         try { dinAi = valideazaPaginiAi(textRaspuns(result), n) } catch { return await inchide(422, 'raspuns_ai_invalid') }
         // ── SFÂRȘIT FAZA PLĂTITĂ (decontat) ──
-        pagini = dinAi; sursaCitire = 'ai'
-        // rezultatul se salvează ÎNAINTEA urcării părților: o reluare cu aceeași cheie îl refolosește fără al doilea apel plătit
-        const salv = await urca(st, caleRezultat, await pdfCuJson({ ...legatura, model: MODEL_IMPARTE, pagini, cost_usd: cost ?? suma, cost_cunoscut: cost !== null }), T.stocare)
-        if (salv.stare !== 'ok') avertismente.push('rezultat_nesalvat')
+
+        // 6. Salvarea rezultatului (gata), ÎNAINTEA părților, cu JWT-ul apelantului. Forma trece întâi validatorul local (paritate cu SQL):
+        //    altfel e un defect al nostru (cererea se închide), nu un „rezultat nesalvat”. Refuz de reguli la salvare = cererea se închide
+        //    („salvare_refuzata”, cu costul), citirea nu se folosește. Rețea / termen = necunoscut (L05): NU 200 — „rezultat_nesalvat” cu datele
+        //    salvării; ecranul reia salvarea cu aceeași cheie (fără plată nouă), apoi cererea → gata.
+        const rezultat = { versiune: VERSIUNE_REZULTAT, pagini: dinAi }
+        if (valideazaRezultatImpartire(rezultat, n) !== null) return await inchide(502, 'serviciu_indisponibil')
+        const costSalvat = cost ?? suma, cunoscut = cost !== null
+        const reluare = { p_cheie: c.cerere, p_rezultat: rezultat, p_cost_usd: costSalvat, p_cost_cunoscut: cunoscut, p_eroare: null }
+        let salvat: 'da' | 'refuz' | 'necunoscut'
+        try {
+          const { data: idc, error: ec } = await rpcCerere('fn_sud_impartire_salveaza', reluare)
+          salvat = !ec && Number.isSafeInteger(Number(idc)) && Number(idc) > 0 ? 'da'
+            : ec && /^(?:22|23|42|55)/.test(String(ec.code || '')) ? 'refuz' : 'necunoscut'
+        } catch { salvat = 'necunoscut' }
+        if (salvat === 'refuz') return await inchide(502, 'salvare_refuzata')
+        if (salvat === 'necunoscut') return eroare(503, 'rezultat_nesalvat', { cerere: c.cerere, reluare, cost_usd: costSalvat, cost_cunoscut: cunoscut })
+        cheieCerere = null   // salvată: nimic de închis de aici încolo
+        pagini = dinAi; sursaCitire = 'ai'; costLivrat = costSalvat
       }
     }
 
-    // 6. Granițele (propuse sau date de om) și părțile
+    // 7. Granițele (propuse sau date de om) și părțile
     if (!pagini) return await inchide(502, 'serviciu_indisponibil')
     let buletine: Buletin[]
     if (c.parti) {
@@ -457,14 +560,13 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
     }
     return raspuns(200, {
       success: true, idempotent, sursa: { fisier_path: c.fisier_path, sha256: c.sha256, pagini: n }, citire: sursaCitire,
-      model: sursaCitire === 'ai' ? MODEL_IMPARTE : null, cost_usd: sursaCitire === 'ai' && !idempotent ? (cost ?? rezervaImparte()) : 0,
-      cost_cunoscut: cost !== null, propuneri, avertismente,
+      model: sursaCitire === 'ai' ? MODEL_IMPARTE : null, cost_usd: costLivrat, cost_cunoscut: cost !== null, propuneri, avertismente,
       pagini: pagini.map(p => ({ pagina: p.pagina, tip: p.tip, metoda: p.metoda, numar: p.numar, data: p.data, sursa: p.sursa })),
     })
   } catch (e) {
     // Înaintea rezervării: refuzurile de cerere / identitate (EroareE3) ajung aici, fără cost. După rezervare nimic previzibil nu aruncă;
-    // un defect neprevăzut trece prin aceeași decontare explicită (memorată, nu aruncă), apoi 5xx.
-    if (rezervare !== null) return await inchide(502, 'serviciu_indisponibil')
+    // un defect neprevăzut trece prin aceeași decontare explicită + închiderea cererii (memorate, nu aruncă), apoi 5xx.
+    if (rezervare !== null || cheieCerere !== null) return await inchide(502, 'serviciu_indisponibil')
     if (e instanceof EroareE3) return eroare(e.status, e.cod)
     return eroare(502, 'serviciu_indisponibil')
   }

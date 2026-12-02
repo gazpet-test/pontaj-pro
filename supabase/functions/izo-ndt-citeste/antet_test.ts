@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert'
-import { antetAnexa, canonNumar, clasificaPaginaText, grupeazaBuletine, imparteManual, metodaDinCamp, metodaDinPagina, type Pagina, textSuficient } from './antet.ts'
+import { MOTIVE_BLOCANTE, antetAnexa, canonNumar, clasificaPaginaText, grupeazaBuletine, imparteManual, metodaDinCamp, metodaDinPagina, numarRaport, type Pagina, textSuficient } from './antet.ts'
 // copia ecranului (L19): aceleași cazuri trebuie să dea aceleași rezultate
 import { canonNumar as canonNumarEcran, metodaDinCamp as metodaDinCampEcran } from '../../../src/lib/ndtAntet.js'
+import { MOTIVE_BLOCANTE as MOTIVE_BLOCANTE_ECRAN } from '../../../src/izoNdtImparteLogica.js'
 
 const CAZURI = JSON.parse(await Deno.readTextFile(new URL('./cazuri_antet.json', import.meta.url)))
 
@@ -18,6 +19,25 @@ Deno.test('paritate edge ↔ ecran: forma canonică a numărului', () => {
     assert.equal(canonNumarEcran(intrare), asteptat, `ecran: ${intrare}`)
   }
   assert.equal(canonNumar(null), null); assert.equal(canonNumar({}), null)
+})
+
+Deno.test('paritate edge ↔ ecran: motivele care blochează garda (contradicțiile din PDF)', () => {
+  assert.deepEqual([...MOTIVE_BLOCANTE], CAZURI.motive_blocante)
+  assert.deepEqual(MOTIVE_BLOCANTE_ECRAN, CAZURI.motive_blocante)
+})
+
+Deno.test('numărul raportului din textul paginii (P1 r1): forme EN / RO, zerourile din față, un singur număr distinct; două = ambiguu; negative', () => {
+  assert.equal(numarRaport('MAGNETIC PARTICLE TESTING REPORT Report no. 331'), '331')
+  assert.equal(numarRaport('PHASED ARRAY ULTRASONIC TESTING REPORT nr. 0331 / 12.11.2026'), '331')
+  assert.equal(numarRaport('RAPORT DE EXAMINARE CU PARTICULE MAGNETICE NR: 45'), '45')
+  assert.equal(numarRaport('Buletinul nr.7 din 12.11.2026'), '7')
+  assert.equal(numarRaport('Report Number 12'), '12')
+  assert.equal(numarRaport('Report no. 331 ... Report no. 331'), '331')                 // același număr de două ori = o apariție distinctă
+  assert.equal(numarRaport('Report no. 331 ... conform Raport nr. 12'), 'ambiguu')       // două numere diferite = nedecis (L11)
+  assert.equal(numarRaport('REPORT 2026 NONDESTRUCTIVE'), null)                          // fără NO / NR: nu se ghicește
+  assert.equal(numarRaport('REPORTNO. 5'), null)                                         // cuvinte întregi
+  assert.equal(numarRaport('Report no. 1234567'), null)                                  // peste 6 cifre = nu e un număr de buletin
+  assert.equal(numarRaport(''), null)
 })
 
 Deno.test('antetul anexei: forma completă, fără pagină, ambiguu, dată inexistentă, negative', () => {
@@ -48,7 +68,7 @@ const RAP = (pagina: number, metoda: Pagina['metoda'], o: Partial<Pagina> = {}) 
 const ANX = (pagina: number, numar: string, a: number, din: number, o: Partial<Pagina> = {}) => P(pagina, { tip: 'anexa', numar, data: '2026-11-12', anexa_pagina: a, anexa_din: din, ...o })
 
 Deno.test('granițe: PA-UT (raport + 2 anexe) + PM (raport + 1 anexă) = două buletine, cu metoda și numărul fiecăruia', () => {
-  const b = grupeazaBuletine([RAP(1, 'PA-UT'), ANX(2, '331', 1, 2), ANX(3, '331', 2, 2), RAP(4, 'PM'), ANX(5, '332', 1, 1)])
+  const b = grupeazaBuletine([RAP(1, 'PA-UT', { numar: '331' }), ANX(2, '331', 1, 2), ANX(3, '331', 2, 2), RAP(4, 'PM', { numar: '0332' }), ANX(5, '332', 1, 1)])
   assert.deepEqual(b.map(x => [x.pagini, x.metoda, x.numar, x.data, x.incredere, x.motive]), [
     [[1, 2, 3], 'PA-UT', '331', '2026-11-12', 'text', []],
     [[4, 5], 'PM', '332', '2026-11-12', 'text', []],
@@ -74,7 +94,19 @@ Deno.test('granițe: metode contradictorii, număr diferit pe raport, anexă inc
   assert.ok(b[0].motive.includes('metoda_contradictorie'))
   assert.ok(b[0].motive.includes('numar_raport_diferit_de_anexa'))
   assert.ok(b[0].motive.includes('pagini_anexa_incomplete'))
-  assert.equal(b[0].incredere, 'ai')
+  assert.equal(b[0].incredere, 'scazuta')   // contradicția primează: niciodată „ai / text” fără blocaj
+})
+
+Deno.test('P1 r1: raport PM 331 + anexă 332 → numărul anexei, încredere scăzută, motiv explicit; raport fără număr = „numar_raport_necitit”', () => {
+  const b = grupeazaBuletine([RAP(1, 'PM', { numar: '331' }), ANX(2, '332', 1, 1)])
+  assert.deepEqual(b.map(x => [x.metoda, x.numar, x.incredere, x.motive]), [['PM', '332', 'scazuta', ['numar_raport_diferit_de_anexa']]])
+  const n = grupeazaBuletine([RAP(1, 'PM'), ANX(2, '332', 1, 1)])
+  assert.deepEqual(n.map(x => [x.numar, x.incredere, x.motive]), [['332', 'text', ['numar_raport_necitit']]])
+  const a = grupeazaBuletine([RAP(1, 'PM', { motiv: 'numar_raport_ambiguu' }), ANX(2, '332', 1, 1)])
+  assert.deepEqual(a.map(x => [x.incredere, x.motive]), [['scazuta', ['numar_raport_ambiguu']]])
+  // fără anexe (citire AI): numerele diferite pe paginile aceluiași raport rămân contradicție, nu se aleg
+  const c = imparteManual([RAP(1, 'PM', { numar: '5', sursa: 'ai' }), RAP(2, 'PM', { numar: '6', sursa: 'ai' })], [[1, 2]])!
+  assert.deepEqual(c.map(x => [x.numar, x.incredere, x.motive.includes('numar_contradictoriu')]), [[null, 'scazuta', true]])
 })
 
 Deno.test('granițe fără anexe (citire AI): fiecare raport cu număr nou începe un buletin; nimic recunoscut = un singur buletin necitit', () => {
@@ -87,7 +119,11 @@ Deno.test('granițe fără anexe (citire AI): fiecare raport cu număr nou înce
 })
 
 Deno.test('textul ajunge doar cu text pe TOATE paginile și cel puțin o anexă cu număr + dată', () => {
-  assert.equal(textSuficient([RAP(1, 'PA-UT'), ANX(2, '331', 1, 1)]), true)
+  assert.equal(textSuficient([RAP(1, 'PA-UT', { numar: '331' }), ANX(2, '331', 1, 1)]), true)
+  assert.equal(textSuficient([RAP(1, 'PA-UT', { numar: '330' }), ANX(2, '331', 1, 1)]), true)          // contradicția certă: fără AI, blocaj în gardă
+  assert.equal(textSuficient([RAP(1, 'PA-UT'), ANX(2, '331', 1, 1)]), false)                            // numărul raportului necitit → AI
+  assert.equal(textSuficient([RAP(1, 'PA-UT', { motiv: 'numar_raport_ambiguu' }), ANX(2, '331', 1, 1)]), false)
+  assert.equal(textSuficient([ANX(1, '331', 1, 1)]), true)                                               // fără pagină de raport: nimic de comparat
   assert.equal(textSuficient([RAP(1, 'PA-UT'), ANX(2, '331', 1, 1), P(3, { tip: 'fara_text' })]), false)
   assert.equal(textSuficient([RAP(1, 'PA-UT'), P(2)]), false)
   assert.equal(textSuficient([]), false)
@@ -95,7 +131,10 @@ Deno.test('textul ajunge doar cu text pe TOATE paginile și cel puțin o anexă 
 
 Deno.test('clasificarea din text: anexă, raport, pagină scurtă = fără text, eroare de parsare = fără text cu motiv', () => {
   assert.equal(clasificaPaginaText({ pagina: 1, text: 'Annex no. 1 to Report no. 331 / 12.11.2026 (page 1/1) T12S1 Accepted', eroare: null }).tip, 'anexa')
-  assert.equal(clasificaPaginaText({ pagina: 1, text: 'PHASED ARRAY ULTRASONIC TESTING REPORT nr. 331', eroare: null }).metoda, 'PA-UT')
+  const r = clasificaPaginaText({ pagina: 1, text: 'PHASED ARRAY ULTRASONIC TESTING REPORT nr. 331', eroare: null })
+  assert.deepEqual([r.tip, r.metoda, r.numar, r.motiv], ['raport', 'PA-UT', '331', null])
+  const ra = clasificaPaginaText({ pagina: 1, text: 'MAGNETIC PARTICLE TESTING REPORT no. 331, vezi și Report no. 12', eroare: null })
+  assert.deepEqual([ra.tip, ra.numar, ra.motiv], ['raport', null, 'numar_raport_ambiguu'])
   assert.equal(clasificaPaginaText({ pagina: 1, text: '  12  ', eroare: null }).tip, 'fara_text')
   const e = clasificaPaginaText({ pagina: 1, text: '', eroare: 'continut_ilizibil' })
   assert.deepEqual([e.tip, e.motiv], ['fara_text', 'continut_ilizibil'])

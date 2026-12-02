@@ -14,15 +14,40 @@ import { METODE } from './izoBuletineNdtLogica.js'
 export const FORMAT_GARDA = 'gazpet-ndt-garda-antet'
 const RE_UUID_CALE = /^([1-9][0-9]{0,17})\/([1-9][0-9]{0,17})\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$/
 const RE_ISO = /^\d{4}-\d{2}-\d{2}$/
-const INCREDERI = ['text', 'ai', 'necitit']
+const INCREDERI = ['text', 'ai', 'scazuta', 'necitit']
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
 const esteObiect = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-// Erorile edge-ului la care NIMIC nu s-a consumat sigur (înaintea apelului plătit, sau refuz determinist): o încercare nouă poate porni cu o
-// cheie nouă. Orice altceva (termen, rețea, 5xx fără corp, „în curs”) păstrează cheia (L05): reluarea cu aceeași cheie nu plătește a doua oară.
-export const ERORI_FARA_CONSUM = new Set(['cerere_invalida', 'fara_drept', 'drept_indisponibil', 'stocare_indisponibila', 'fisier_inaccesibil',
-  'pdf_invalid', 'pdf_prea_mare', 'prea_multe_pagini', 'amprenta_diferita', 'parti_invalide', 'ai_neconfigurat', 'plafon_indisponibil',
-  'plafon_neconfigurat', 'plafon_depasit', 'numarare_indisponibila', 'pdf_neacceptat', 'pdf_prea_multi_tokeni', 'cheie_alta_cerere', 'rezultat_invalid'])
+// Soarta cheii cererii după un răspuns (L05, review PR #1255 r1 P1). Cheia se șterge DOAR la rezultat cert „nimic consumat” pe ea:
+//  * ERORI_CHEIE_NEFOLOSITA — dovedesc că pe cheie nu s-a plătit nimic, niciodată: refuzurile de după ce rezervarea a creat rândul ÎN ACEST apel
+//    (plafon, numărare, PDF refuzat la numărare: cererea e închisă cu cost 0 cunoscut), cele care dovedesc că rândul nu există (altă cerere în
+//    lucru pe sursă, limita pe sursă, migrarea lipsă, cheia legată de alt fișier);
+//  * ERORI_INAINTEA_CERERII — înaintea rezervării: încercarea ASTA n-a consumat nimic, dar o încercare ANTERIOARĂ cu aceeași cheie poate fi
+//    plătită (ex. arhiva picată la reluarea unei cereri gata) → cheia se șterge doar dacă n-a mai fost folosită (atinsa: false);
+//  * orice altceva (rețea, 5xx, termen, în curs, rezultat nesalvat, eșec după apelul plătit) păstrează cheia: reluarea cu aceeași cheie nu
+//    plătește a doua oară. O cerere nouă după „necunoscut” / „eșuat” se pornește doar explicit, de om (avertizat că se plătește din nou).
+export const ERORI_CHEIE_NEFOLOSITA = new Set(['actualizare_in_curs', 'alta_impartire_in_curs', 'prea_multe_impartiri', 'cheie_alta_cerere',
+  'plafon_indisponibil', 'plafon_neconfigurat', 'plafon_depasit', 'rezervare_indisponibila', 'numarare_indisponibila', 'pdf_neacceptat', 'pdf_prea_multi_tokeni'])
+export const ERORI_INAINTEA_CERERII = new Set(['cerere_invalida', 'fara_drept', 'drept_indisponibil', 'stocare_indisponibila', 'fisier_inaccesibil',
+  'pdf_invalid', 'pdf_prea_mare', 'prea_multe_pagini', 'amprenta_diferita', 'parti_invalide', 'cerere_respinsa'])
+
+/** Cheia cererii după un răspuns mapat: null = se poate porni cu o cheie nouă (sigur nimic consumat pe ea); altfel aceeași cheie, „atinsă”. */
+export function cheiaDupaRaspuns(cerere, r) {
+  if (!cerere) return null
+  if (r?.consum === 'niciodata') return null
+  if (r?.consum === 'nu_acum' && cerere.atinsa !== true) return null
+  return { ...cerere, atinsa: true }
+}
+
+/** Datele reluării salvării (răspunsul „rezultat_nesalvat”), verificate strict: aceeași cheie, rezultatul obiect cu pagini, cost valid. */
+export function valideazaReluare(v, cheie) {
+  if (!esteObiect(v) || Object.keys(v).sort().join(',') !== 'p_cheie,p_cost_cunoscut,p_cost_usd,p_eroare,p_rezultat') return null
+  if (typeof v.p_cheie !== 'string' || !RE_UUID.test(v.p_cheie) || v.p_cheie !== cheie || v.p_eroare !== null) return null
+  if (!esteObiect(v.p_rezultat) || v.p_rezultat.versiune !== 1 || !Array.isArray(v.p_rezultat.pagini) || !v.p_rezultat.pagini.length) return null
+  if (typeof v.p_cost_usd !== 'number' || !Number.isFinite(v.p_cost_usd) || v.p_cost_usd < 0 || v.p_cost_usd > 1000 || typeof v.p_cost_cunoscut !== 'boolean') return null
+  return { p_cheie: v.p_cheie, p_rezultat: v.p_rezultat, p_cost_usd: v.p_cost_usd, p_cost_cunoscut: v.p_cost_cunoscut, p_eroare: null }
+}
 
 /**
  * Propunerile primite de la edge, verificate strict (L12 / L18): fiecare cale în arhiva ACELUIAȘI proiect și tronson ca sursa, amprentă
@@ -55,31 +80,59 @@ export function valideazaPropuneri(data, sursaPath) {
 }
 
 /**
- * Răspunsul `functions.invoke('izo-ndt-citeste', { mod: 'imparte' })` → { tip:'ok', propuneri, citire, cost } sau { tip, mesaj, cod, cheieNoua }.
- * tip ∈ ok | nepublicat | plafon | drept | in_curs | invalid | necunoscut | eroare. `cheieNoua` = sigur nimic consumat → încercarea următoare
- * poate avea cheie nouă; altfel (L05) se păstrează cheia.
+ * Răspunsul `functions.invoke('izo-ndt-citeste', { mod: 'imparte' })` → { tip:'ok', propuneri, citire, cost } sau { tip, mesaj, cod, consum }.
+ * tip ∈ ok | nepublicat | plafon | drept | in_curs | necunoscuta | esuata | nesalvat | invalid | necunoscut | eroare.
+ * consum ∈ niciodata | nu_acum | posibil (vezi cheiaDupaRaspuns). `nesalvat` are `reluare` (datele salvării, pentru „Reia salvarea”).
+ * `cheie` = cheia trimisă (reluarea trebuie să fie pe aceeași cheie).
  */
-export function mapeazaRaspunsImparte({ data = null, error = null, status = null, corp = null } = {}, sursaPath) {
+export function mapeazaRaspunsImparte({ data = null, error = null, status = null, corp = null } = {}, sursaPath, cheie = null) {
   const b = esteObiect(corp) ? corp : esteObiect(data) && data.success === false ? data : null
   const st = Number(status ?? error?.context?.status ?? 0)
   const cod = txt(b?.eroare ?? b?.cod ?? '')
   const msg = txt(b?.mesaj ?? '')
-  const rez = (tip, mesaj, extra = {}) => ({ tip, mesaj, cod: cod || null, cheieNoua: ERORI_FARA_CONSUM.has(cod), ...extra })
+  const consum = ERORI_CHEIE_NEFOLOSITA.has(cod) || (cod === 'impartire_esuata' && b?.nimic_consumat === true) ? 'niciodata'
+    : ERORI_INAINTEA_CERERII.has(cod) ? 'nu_acum' : 'posibil'
+  const rez = (tip, mesaj, extra = {}) => ({ tip, mesaj, cod: cod || null, consum, ...extra })
   if (error || b) {
-    if (cod === 'impartire_in_curs') return rez('in_curs', msg || 'O împărțire cu această cerere a pornit deja.')
+    if (cod === 'rezultat_nesalvat') {
+      const reluare = valideazaReluare(b?.reluare, cheie)
+      return reluare
+        ? rez('nesalvat', msg || 'Antetele au fost citite, dar rezultatul nu s-a salvat. Reia salvarea: nu se plătește din nou.', { reluare })
+        : rez('eroare', 'Rezultatul citirii nu s-a salvat, iar datele reluării nu au forma așteptată. Reîncearcă peste un minut cu aceeași cerere.')
+    }
+    if (cod === 'impartire_in_curs' || cod === 'alta_impartire_in_curs') return rez('in_curs', msg || 'O împărțire a acestui PDF e deja în lucru.')
+    if (cod === 'impartire_necunoscuta') return rez('necunoscuta', msg || 'Împărțirea pornită anterior nu s-a încheiat (cost necunoscut).')
+    if (cod === 'impartire_esuata') return rez('esuata', msg || 'Împărțirea pornită cu această cerere s-a încheiat cu eroare.')
     if (cod === 'fara_drept' || (!cod && (st === 401 || st === 403))) return rez('drept', msg || 'Împărțirea o pornesc doar managerul de proiect, responsabilul CTC sau owner-ul.')
     if (/plafon/.test(cod)) return rez('plafon', msg || 'Plafonul AI pentru buletinele NDT nu permite citirea antetelor acum.')
-    // funcția nepublicată (404 fără corp JSON al nostru): ecranul lucrează ca până acum (ordinea livrării)
-    if (!cod && st === 404) return { tip: 'nepublicat', mesaj: 'Citirea antetului nu e încă publicată pe server.', cod: null, cheieNoua: true }
+    // funcția nepublicată (404 fără corp JSON al nostru): ecranul lucrează ca până acum (ordinea livrării); nimic nu a putut consuma
+    if (!cod && st === 404) return { tip: 'nepublicat', mesaj: 'Citirea antetului nu e încă publicată pe server.', cod: null, consum: 'niciodata' }
     if (cod) return rez('eroare', msg || `Eroare: ${cod}.`)
-    return { tip: 'necunoscut', mesaj: 'Funcția de împărțire nu a răspuns (rețea sau eroare de server). Reîncearcă: aceeași cerere nu se plătește de două ori.', cod: null, cheieNoua: false }
+    return { tip: 'necunoscut', mesaj: 'Funcția de împărțire nu a răspuns (rețea sau eroare de server). Reîncearcă: aceeași cerere nu se plătește de două ori.', cod: null, consum: 'posibil' }
   }
   const propuneri = valideazaPropuneri(data, sursaPath)
-  if (!propuneri) return { tip: 'invalid', mesaj: 'Răspunsul împărțirii nu are forma așteptată. Nu se folosește.', cod: null, cheieNoua: false }
+  if (!propuneri) return { tip: 'invalid', mesaj: 'Răspunsul împărțirii nu are forma așteptată. Nu se folosește.', cod: null, consum: 'posibil' }
   const avertismente = Array.isArray(data.avertismente) ? data.avertismente.filter(x => typeof x === 'string') : []
   const cost = Number.isFinite(data.cost_usd) ? data.cost_usd : null
-  return { tip: 'ok', propuneri, pagini: data.sursa.pagini, citire: ['text', 'ai', 'nimic'].includes(data.citire) ? data.citire : 'nimic', avertismente, cost, idempotent: data.idempotent === true }
+  return { tip: 'ok', propuneri, pagini: data.sursa.pagini, citire: ['text', 'ai', 'nimic'].includes(data.citire) ? data.citire : 'nimic', avertismente, cost,
+    idempotent: data.idempotent === true, consum: 'posibil' }
 }
+
+/**
+ * Eroarea RPC-ului fn_sud_impartire_salveaza la „Reia salvarea” → ce urmează. ok = salvată (sau deja salvată identic) → cererea se reia cu
+ * aceeași cheie; refuz (22 / 42 / 55: altă formă, alt autor, deja încheiată altfel) = rezultatul nu se mai poate salva; altceva = necunoscut
+ * (rețea / 5xx: se poate relua din nou, tot fără plată).
+ */
+export function mapeazaReluareSalvare({ data = null, error = null } = {}) {
+  if (!error && Number.isSafeInteger(Number(data)) && Number(data) > 0) return { tip: 'ok' }
+  const c = String(error?.code || '')
+  if (/^(?:22|23|42|55)/.test(c)) return { tip: 'refuz', mesaj: 'Rezultatul nu mai poate fi salvat (refuzat de server). Pornește o împărțire nouă (se plătește din nou citirea antetelor).' }
+  return { tip: 'necunoscut', mesaj: 'Salvarea nu a fost confirmată (rețea / server). Reia salvarea din nou: nu se plătește.' }
+}
+
+// O SINGURĂ listă (L19): copia lui MOTIVE_BLOCANTE din supabase/functions/izo-ndt-citeste/antet.ts; paritatea e în cazuri_antet.json.
+// Paginile aceluiași buletin se contrazic → garda BLOCHEAZĂ (deblocare doar MP / owner, cu motiv), oricât ar părea de citit restul.
+export const MOTIVE_BLOCANTE = ['numar_raport_diferit_de_anexa', 'numar_raport_ambiguu', 'numar_contradictoriu', 'metoda_contradictorie']
 
 const ETICHETA_MOTIV = {
   metoda_contradictorie: 'paginile spun metode diferite',
@@ -89,6 +142,8 @@ const ETICHETA_MOTIV = {
   data_contradictorie: 'paginile au date diferite',
   data_necitita: 'data nu s-a putut citi',
   numar_raport_diferit_de_anexa: 'numărul de pe raport diferă de cel de pe anexă',
+  numar_raport_ambiguu: 'pagina de raport are mai multe numere diferite',
+  numar_raport_necitit: 'numărul de pe pagina de raport nu s-a putut citi (neverificat față de anexă)',
   pagini_anexa_incomplete: 'paginile anexei nu sunt complete (page a/b)',
   impartire_manuala: 'granițe date de mână',
 }
@@ -109,6 +164,12 @@ export function descrieMotiveImparte(motive) {
  */
 export function gardaAntet({ metoda, numar, data } = {}, propunere = null) {
   const mesaje = []
+  // PDF-ul se contrazice singur (ex. raportul PM 331 + anexa 332): BLOCAJ cu motivul explicit, înaintea oricărei comparații cu ce a scris omul
+  const contrad = (propunere?.motive || []).filter(m => MOTIVE_BLOCANTE.includes(m))
+  if (propunere && (propunere.incredere === 'scazuta' || contrad.length)) {
+    const motive = contrad.length ? descrieMotiveImparte(contrad).join('; ') : 'paginile se contrazic'
+    return { nivel: 'blocaj', mesaje: [`PDF-ul se contrazice: ${motive} (antet: ${propunere.metoda_citita || '?'} ${txt(propunere.numar_citit) || '?'}). Verifică pe PDF care e corect.`] }
+  }
   if (!propunere || propunere.incredere === 'necitit' || (!propunere.metoda_citita && !canonNumar(propunere.numar_citit))) {
     return { nivel: 'avertisment', mesaje: ['Antetul PDF-ului nu s-a putut citi: verifică singur pe PDF metoda și numărul înainte de încărcare.'] }
   }
@@ -122,6 +183,7 @@ export function gardaAntet({ metoda, numar, data } = {}, propunere = null) {
   }
   if (!metCit) mesaje.push('Metoda nu s-a putut citi din antet: verifică-o pe PDF.')
   if (!nrCit) mesaje.push('Numărul nu s-a putut citi din antet: verifică-l pe PDF.')
+  if ((propunere.motive || []).includes('numar_raport_necitit')) mesaje.push('Numărul de pe pagina de raport nu s-a putut citi: verifică pe PDF că raportul și anexa au același număr.')
   const d = typeof data === 'string' ? dataIso(data) : null
   if (propunere.data_citita && typeof d === 'string' && d !== propunere.data_citita) mesaje.push(`În antet data e ${dataRo(propunere.data_citita)}, ai scris ${dataRo(d)}: verifică.`)
   if (propunere.incredere === 'ai' && !mesaje.length) return { nivel: 'ok', mesaje: ['Antet citit cu AI (un singur cititor): verifică pe previzualizare.'] }
@@ -135,8 +197,8 @@ export function gardaAntet({ metoda, numar, data } = {}, propunere = null) {
 export function poateInregistra(garda, { poateDebloca = false, deblocat = false, motiv = '', verificat = false } = {}) {
   if (!garda) return { ok: false, eroare: 'Antetul nu e verificat încă.' }
   if (garda.nivel === 'blocaj') {
-    if (!poateDebloca) return { ok: false, eroare: 'Metoda / numărul nu corespund antetului. Corectează-le; doar managerul de proiect sau owner-ul pot încărca oricum, cu motiv.' }
-    if (!deblocat) return { ok: false, eroare: 'Metoda / numărul nu corespund antetului. Corectează-le sau bifează „încarc oricum” și scrie motivul.' }
+    if (!poateDebloca) return { ok: false, eroare: 'Metoda / numărul nu corespund antetului (sau PDF-ul se contrazice). Corectează-le; doar managerul de proiect sau owner-ul pot încărca oricum, cu motiv.' }
+    if (!deblocat) return { ok: false, eroare: 'Metoda / numărul nu corespund antetului (sau PDF-ul se contrazice). Corectează-le sau bifează „încarc oricum” și scrie motivul.' }
     const m = txt(motiv)
     if (m.length < 3) return { ok: false, eroare: 'Motivul deblocării e obligatoriu (cel puțin 3 caractere).' }
     if (m.length > 500) return { ok: false, eroare: 'Motivul deblocării are peste 500 de caractere.' }

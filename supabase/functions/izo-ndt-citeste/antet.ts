@@ -57,6 +57,20 @@ export function dataIsoValida(z: number, l: number, a: number): string | null {
   return `${a}-${String(l).padStart(2, '0')}-${String(z).padStart(2, '0')}`
 }
 
+// Numărul tipărit pe pagina de RAPORT (review PR #1255 r1 P1: raportul PM 331 + anexa 332 trecea drept „PM 332, text, fără motive”):
+// „Report no. 331”, „TESTING REPORT nr. 331”, „Raport de examinare nr. 331”, „Buletin nr: 331”. Cuvântul REPORT / RAPORT / BULETIN, cel mult
+// 40 de litere / spații până la NO / NR / NUMBER (cuvinte întregi), apoi numărul (1–6 cifre, întreg). Se caută doar pe paginile fără antet de
+// anexă (pe anexă „to Report no.” e identitatea anexei).
+const RE_NR_RAPORT = /(?<![A-Z])(?:REPORT|RAPORT(?:UL)?|BULETIN(?:UL)?)(?![A-Z])[A-Z ]{0,40}?(?<![A-Z])(?:NO|NR|NUMBER)(?![A-Z])\s*\.?\s*:?\s*(\d{1,6})(?!\d)/g
+/** Numărul raportului din textul paginii: EXACT o valoare distinctă (L11: două numere diferite = 'ambiguu', nu „primul”); niciunul = null. */
+export function numarRaport(text: string): string | 'ambiguu' | null {
+  const s = (text || '').toUpperCase().replace(/[ \t\f\r\n]+/g, ' ')
+  const gasite = new Set<string>()
+  for (const m of s.matchAll(RE_NR_RAPORT)) gasite.add(m[1].replace(/^0+(?=\d)/, ''))
+  if (gasite.size === 0) return null
+  return gasite.size === 1 ? [...gasite][0] : 'ambiguu'
+}
+
 export type AntetAnexa = { numar: string; data: string; pagina: number | null; din: number | null }
 /** Antetul anexei din textul paginii: EXACT o apariție distinctă (L11: două antete diferite pe pagină = nedecis, nu „primul”). */
 export function antetAnexa(text: string): AntetAnexa | 'ambiguu' | null {
@@ -98,17 +112,30 @@ export function clasificaPaginaText(p: { pagina: number; text: string; eroare: s
   if (a === 'ambiguu') return { ...baza, tip: 'alta', motiv: 'antet_anexa_ambiguu' }
   if (a) return { ...baza, tip: 'anexa', numar: a.numar, data: a.data, anexa_pagina: a.pagina, anexa_din: a.din, metoda: metodaDinPagina(t), motiv: null }
   const m = metodaDinPagina(t)
-  if (m) return { ...baza, tip: 'raport', metoda: m, metoda_document: m === 'PA-UT' ? 'PAUT' : 'MT', motiv: null }
+  if (m) {
+    // pagina de raport: metoda din titlu ȘI numărul tipărit pe ea (comparat apoi cu al anexei); două numere diferite = motiv explicit
+    const nr = numarRaport(t)
+    return { ...baza, tip: 'raport', metoda: m, metoda_document: m === 'PA-UT' ? 'PAUT' : 'MT', numar: nr === 'ambiguu' ? null : nr,
+      motiv: nr === 'ambiguu' ? 'numar_raport_ambiguu' : null }
+  }
   return { ...baza, tip: 'alta', motiv: null }
 }
 
-/** Textul ajunge pentru granițe: fiecare pagină are text și există cel puțin o anexă cu antet complet (numărul + data). */
+/**
+ * Textul ajunge pentru granițe: fiecare pagină are text, există cel puțin o anexă cu antet complet (numărul + data) și fiecare buletin propus
+ * care are pagini de raport are numărul raportului citit (altfel numărul raportului n-ar fi verificat față de anexă → citirea AI, sau
+ * propunerea cu motivul „numar_raport_necitit” când AI-ul nu e permis).
+ */
 export function textSuficient(pagini: Pagina[]): boolean {
-  return pagini.length > 0 && pagini.every(p => p.tip !== 'fara_text') && pagini.some(p => p.tip === 'anexa' && p.numar && p.data)
+  if (!(pagini.length > 0 && pagini.every(p => p.tip !== 'fara_text') && pagini.some(p => p.tip === 'anexa' && p.numar && p.data))) return false
+  return grupeazaBuletine(pagini).every(b => !b.motive.includes('numar_raport_necitit') && !b.motive.includes('numar_raport_ambiguu'))
 }
 
 // ── granițele ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-export type Incredere = 'text' | 'ai' | 'necitit'
+// 'scazuta' = paginile aceluiași buletin se contrazic (numărul raportului ≠ numărul anexei, numere / metode diferite): motivul e explicit,
+// iar garda ecranului blochează înregistrarea (deblocare doar MP / owner, cu motiv). Niciodată „text, fără motive” pe o contradicție.
+export const MOTIVE_BLOCANTE = ['numar_raport_diferit_de_anexa', 'numar_raport_ambiguu', 'numar_contradictoriu', 'metoda_contradictorie'] as const
+export type Incredere = 'text' | 'ai' | 'scazuta' | 'necitit'
 export type Buletin = {
   start: number; sfarsit: number; pagini: number[]
   metoda: MetodaErp | null; metoda_document: string | null; numar: string | null; data: string | null
@@ -143,10 +170,12 @@ function identitate(pagini: Pagina[], start: number, sfarsit: number): Omit<Bule
   const data = dt === 'conflict' ? null : dt
   if (numar === null && nr !== 'conflict') motive.push('numar_necitit')
   if (data === null && dt !== 'conflict') motive.push('data_necitita')
-  // numărul tipărit pe pagina de raport (citirea AI) trebuie să fie același cu al anexei
-  if (anexe.length && numar) {
+  // numărul tipărit pe pagina de raport (din text sau citirea AI) trebuie să fie același cu al anexei; necitit = marcat explicit (neverificat)
+  if (anexe.length && numar && rapoarte.length) {
     const nrRap = unic(rapoarte.map(p => canonNumar(p.numar)))
-    if (nrRap === 'conflict' || (nrRap && nrRap !== numar)) motive.push('numar_raport_diferit_de_anexa')
+    if (rapoarte.some(p => p.motiv === 'numar_raport_ambiguu')) motive.push('numar_raport_ambiguu')
+    else if (nrRap === 'conflict' || (nrRap && nrRap !== numar)) motive.push('numar_raport_diferit_de_anexa')
+    else if (!nrRap) motive.push('numar_raport_necitit')
   }
   // paginile anexei: 1..y, toate, același y (ca extrage.py)
   if (anexe.length) {
@@ -157,7 +186,9 @@ function identitate(pagini: Pagina[], start: number, sfarsit: number): Omit<Bule
   const fara = din.filter(p => p.tip === 'fara_text').map(p => p.pagina)
   if (fara.length) motive.push(`pagini_fara_text:${fara.join(',')}`)
   const surseCitire = new Set(din.filter(p => p.tip !== 'fara_text').map(p => p.sursa))
-  const incredere: Incredere = numar === null && metoda === null ? 'necitit' : surseCitire.has('ai') ? 'ai' : 'text'
+  // o contradicție între pagini primează (chiar dacă din ea n-a rămas nici metoda, nici numărul): încredere scăzută, garda blochează
+  const incredere: Incredere = motive.some(m => (MOTIVE_BLOCANTE as readonly string[]).includes(m)) ? 'scazuta'
+    : numar === null && metoda === null ? 'necitit' : surseCitire.has('ai') ? 'ai' : 'text'
   return { metoda, metoda_document: md === 'conflict' ? null : md, numar, data, incredere, motive }
 }
 

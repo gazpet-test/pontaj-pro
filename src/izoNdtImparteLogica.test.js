@@ -3,7 +3,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  ERORI_FARA_CONSUM, FORMAT_GARDA, citiriGarda, gardaAntet, mapeazaRaspunsImparte, numeParte, parseazaParti, poateInregistra, valideazaPropuneri, valoriDinPropunere,
+  ERORI_CHEIE_NEFOLOSITA, ERORI_INAINTEA_CERERII, FORMAT_GARDA, MOTIVE_BLOCANTE, cheiaDupaRaspuns, citiriGarda, gardaAntet, mapeazaRaspunsImparte, mapeazaReluareSalvare,
+  numeParte, parseazaParti, poateInregistra, valideazaPropuneri, valideazaReluare, valoriDinPropunere,
 } from './izoNdtImparteLogica.js'
 import { canonNumar, metodaDinCamp } from './lib/ndtAntet.js'
 import { citireLocalaDinServer } from './izoNdtImportDosar.js'
@@ -48,26 +49,64 @@ describe('propunerile primite de la edge', () => {
   })
 })
 
-describe('erorile edge-ului → mesaj + soarta cheii (L05)', () => {
-  const ERR = (status, eroare, mesaj = 'm') => ({ error: { name: 'FunctionsHttpError', context: { status } }, corp: { success: false, eroare, mesaj } })
-  it('nimic consumat sigur (plafon, drept, fișier, numărare) = cheie nouă; în curs / termen / rețea = aceeași cheie', () => {
-    expect(mapeazaRaspunsImparte(ERR(429, 'plafon_depasit'), SURSA)).toMatchObject({ tip: 'plafon', cheieNoua: true })
-    expect(mapeazaRaspunsImparte(ERR(403, 'fara_drept'), SURSA)).toMatchObject({ tip: 'drept', cheieNoua: true })
-    expect(mapeazaRaspunsImparte(ERR(503, 'drept_indisponibil'), SURSA)).toMatchObject({ tip: 'eroare', cheieNoua: true })
-    expect(mapeazaRaspunsImparte(ERR(409, 'impartire_in_curs'), SURSA)).toMatchObject({ tip: 'in_curs', cheieNoua: false })
-    expect(mapeazaRaspunsImparte(ERR(504, 'termen_depasit'), SURSA)).toMatchObject({ tip: 'eroare', cheieNoua: false })
-    expect(mapeazaRaspunsImparte(ERR(422, 'raspuns_ai_invalid'), SURSA)).toMatchObject({ tip: 'eroare', cheieNoua: false })
-    expect(mapeazaRaspunsImparte({ error: { name: 'FunctionsFetchError', message: 'Failed to fetch' } }, SURSA)).toMatchObject({ tip: 'necunoscut', cheieNoua: false })
-    expect(mapeazaRaspunsImparte({ error: { name: 'FunctionsHttpError', context: { status: 502 } } }, SURSA)).toMatchObject({ tip: 'necunoscut', cheieNoua: false })
-  })
-  it('404 fără corpul nostru = funcție nepublicată (încărcarea de până acum); 404 cu cod = eroarea codului', () => {
-    expect(mapeazaRaspunsImparte({ error: { name: 'FunctionsHttpError', context: { status: 404 } } }, SURSA).tip).toBe('nepublicat')
-    expect(mapeazaRaspunsImparte(ERR(404, 'fisier_inaccesibil'), SURSA)).toMatchObject({ tip: 'eroare', cheieNoua: true })
-  })
-  it('lista „fără consum” nu conține erorile de după pornirea apelului plătit', () => {
-    for (const c of ['termen_depasit', 'apel_ai_esuat', 'raspuns_ai_incomplet', 'raspuns_ai_invalid', 'refuz_ai', 'decontare_indisponibila', 'impartire_in_curs', 'urcare_neconfirmata', 'serviciu_indisponibil']) {
-      expect(ERORI_FARA_CONSUM.has(c), c).toBe(false)
+describe('erorile edge-ului → mesaj + soarta cheii (L05, review PR #1255 r1 P1)', () => {
+  const ERR = (status, eroare, mesaj = 'm', extra = {}) => ({ error: { name: 'FunctionsHttpError', context: { status } }, corp: { success: false, eroare, mesaj, ...extra } })
+  const K = '1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
+  const NOUA = { sha: 'a', cheie: K, atinsa: false }, FOLOSITA = { sha: 'a', cheie: K, atinsa: true }
+  const dupa = (cer, r) => cheiaDupaRaspuns(cer, mapeazaRaspunsImparte(r, SURSA, K))
+  it('cheia nefolosită dovedit (plafon, numărare, migrare lipsă, altă cerere pe sursă, limita, cheie străină, esuat cu 0 cunoscut) = cheie nouă, oricare ar fi istoria', () => {
+    for (const c of ['plafon_depasit', 'plafon_neconfigurat', 'plafon_indisponibil', 'rezervare_indisponibila', 'numarare_indisponibila', 'pdf_neacceptat',
+      'pdf_prea_multi_tokeni', 'actualizare_in_curs', 'alta_impartire_in_curs', 'prea_multe_impartiri', 'cheie_alta_cerere']) {
+      expect(dupa(FOLOSITA, ERR(429, c)), c).toBeNull()
     }
+    expect(dupa(FOLOSITA, ERR(409, 'impartire_esuata', 'm', { nimic_consumat: true }))).toBeNull()
+    expect(mapeazaRaspunsImparte(ERR(429, 'plafon_depasit'), SURSA)).toMatchObject({ tip: 'plafon', consum: 'niciodata' })
+  })
+  it('refuz ÎNAINTEA cererii (arhiva, dreptul, fișierul, granițele) = cheie nouă DOAR dacă cheia n-a mai fost folosită (r1: arhiva picată la reluarea unei cereri plătite)', () => {
+    for (const c of ['stocare_indisponibila', 'drept_indisponibil', 'fara_drept', 'fisier_inaccesibil', 'amprenta_diferita', 'parti_invalide', 'cerere_respinsa']) {
+      expect(dupa(NOUA, ERR(503, c)), c).toBeNull()
+      expect(dupa(FOLOSITA, ERR(503, c)), c).toEqual(FOLOSITA)
+    }
+  })
+  it('orice posibilă plată păstrează cheia (și o marchează folosită): rețea, 5xx, termen, AI, în curs, necunoscută, eșuată cu cost, nesalvat, urcare, succes', () => {
+    const pastrate = [ERR(504, 'termen_depasit'), ERR(502, 'apel_ai_esuat'), ERR(422, 'raspuns_ai_invalid'), ERR(422, 'refuz_ai'), ERR(503, 'decontare_indisponibila'),
+      ERR(409, 'impartire_in_curs'), ERR(409, 'impartire_necunoscuta'), ERR(409, 'impartire_esuata', 'm', { nimic_consumat: false }), ERR(409, 'impartire_esuata'),
+      ERR(503, 'cerere_indisponibila'), ERR(503, 'urcare_neconfirmata'), ERR(502, 'salvare_refuzata'), ERR(503, 'rezultat_nesalvat'), ERR(502, 'serviciu_indisponibil'),
+      { error: { name: 'FunctionsFetchError', message: 'Failed to fetch' } }, { error: { name: 'FunctionsHttpError', context: { status: 502 } } },
+      OK([PROP({ fisier_path: SURSA, pagini: [1, 2, 3, 4], intreg: true })])]
+    for (const r of pastrate) expect(dupa(NOUA, r), JSON.stringify(r).slice(0, 80)).toEqual(FOLOSITA)
+    expect(mapeazaRaspunsImparte({ error: { name: 'FunctionsFetchError', message: 'x' } }, SURSA)).toMatchObject({ tip: 'necunoscut', consum: 'posibil' })
+    expect(mapeazaRaspunsImparte(ERR(409, 'impartire_necunoscuta'), SURSA).tip).toBe('necunoscuta')
+    expect(mapeazaRaspunsImparte(ERR(409, 'impartire_esuata'), SURSA).tip).toBe('esuata')
+    expect(mapeazaRaspunsImparte(ERR(409, 'alta_impartire_in_curs'), SURSA).tip).toBe('in_curs')
+  })
+  it('listele sunt disjuncte și nu conțin erorile de după pornirea apelului plătit', () => {
+    for (const c of ERORI_CHEIE_NEFOLOSITA) expect(ERORI_INAINTEA_CERERII.has(c), c).toBe(false)
+    for (const c of ['termen_depasit', 'apel_ai_esuat', 'raspuns_ai_incomplet', 'raspuns_ai_invalid', 'refuz_ai', 'decontare_indisponibila', 'impartire_in_curs',
+      'impartire_necunoscuta', 'impartire_esuata', 'urcare_neconfirmata', 'urcare_refuzata', 'parte_diferita', 'rezultat_nesalvat', 'salvare_refuzata', 'rezultat_invalid',
+      'cerere_indisponibila', 'serviciu_indisponibil']) {
+      expect(ERORI_CHEIE_NEFOLOSITA.has(c) || ERORI_INAINTEA_CERERII.has(c), c).toBe(false)
+    }
+  })
+  it('404 fără corpul nostru = funcție nepublicată (nimic consumat); 404 cu cod = eroarea codului', () => {
+    expect(mapeazaRaspunsImparte({ error: { name: 'FunctionsHttpError', context: { status: 404 } } }, SURSA)).toMatchObject({ tip: 'nepublicat', consum: 'niciodata' })
+    expect(mapeazaRaspunsImparte(ERR(404, 'fisier_inaccesibil'), SURSA)).toMatchObject({ tip: 'eroare', consum: 'nu_acum' })
+  })
+  it('„rezultat_nesalvat”: datele reluării doar pe ACEEAȘI cheie și cu forma exactă; altfel eroare (cheia rămâne)', () => {
+    const rel = { p_cheie: K, p_rezultat: { versiune: 1, pagini: [{ pagina: 1 }] }, p_cost_usd: 0.0014, p_cost_cunoscut: true, p_eroare: null }
+    const r = mapeazaRaspunsImparte(ERR(503, 'rezultat_nesalvat', 'm', { reluare: rel }), SURSA, K)
+    expect(r).toMatchObject({ tip: 'nesalvat', consum: 'posibil', reluare: rel })
+    expect(mapeazaRaspunsImparte(ERR(503, 'rezultat_nesalvat', 'm', { reluare: { ...rel, p_cheie: '2e3f4051-6b7c-4d8e-9fa0-1b2c3d4e5f60' } }), SURSA, K)).toMatchObject({ tip: 'eroare', consum: 'posibil' })
+    for (const rau of [{ ...rel, x: 1 }, { ...rel, p_cost_usd: -1 }, { ...rel, p_cost_usd: '0.01' }, { ...rel, p_cost_cunoscut: null }, { ...rel, p_eroare: 'x' },
+      { ...rel, p_rezultat: { versiune: 2, pagini: [{}] } }, { ...rel, p_rezultat: { versiune: 1, pagini: [] } }, null]) {
+      expect(valideazaReluare(rau, K), JSON.stringify(rau)).toBeNull()
+    }
+  })
+  it('reluarea salvării: id = ok; 22 / 42 / 55 = refuz; rețea / 5xx = necunoscut (se poate relua, fără plată)', () => {
+    expect(mapeazaReluareSalvare({ data: 12, error: null }).tip).toBe('ok')
+    for (const c of ['22023', '42501', '55000']) expect(mapeazaReluareSalvare({ data: null, error: { code: c } }).tip, c).toBe('refuz')
+    for (const c of ['', '57014', 'PGRST301']) expect(mapeazaReluareSalvare({ data: null, error: { code: c } }).tip, c).toBe('necunoscut')
+    expect(mapeazaReluareSalvare({ data: null, error: null }).tip).toBe('necunoscut')
   })
 })
 
@@ -88,6 +127,27 @@ describe('garda metodă ↔ număr', () => {
     expect(g.nivel).toBe('avertisment'); expect(g.mesaje.join(' ')).toContain('Metoda nu s-a putut citi')
     // numărul citit diferă chiar dacă metoda lipsește = blocaj
     expect(gardaAntet({ metoda: 'PM', numar: '330' }, PROP({ metoda_citita: null })).nivel).toBe('blocaj')
+  })
+  it('r1 P1: PDF-ul se contrazice (raport PM 331 + anexă 332) → BLOCAJ cu motivul explicit, chiar dacă omul scrie exact ce s-a citit', () => {
+    const p = PROP({ metoda_citita: 'PM', numar_citit: '332', incredere: 'scazuta', motive: ['numar_raport_diferit_de_anexa'] })
+    const g = gardaAntet({ metoda: 'PM', numar: '332', data: '12.11.2026' }, p)
+    expect(g.nivel).toBe('blocaj')
+    expect(g.mesaje[0]).toBe('PDF-ul se contrazice: numărul de pe raport diferă de cel de pe anexă (antet: PM 332). Verifică pe PDF care e corect.')
+    // fiecare motiv blocant blochează și fără „scazuta”; contradicția primează și când antetul pare necitit
+    for (const m of MOTIVE_BLOCANTE) expect(gardaAntet({ metoda: 'PM', numar: '332' }, PROP({ motive: [m] })).nivel, m).toBe('blocaj')
+    expect(gardaAntet({ metoda: 'PM', numar: '1' }, PROP({ incredere: 'scazuta', metoda_citita: null, numar_citit: null, motive: ['numar_contradictoriu'] })).nivel).toBe('blocaj')
+    // CTC (fără deblocare) nu trece; MP cu motiv da
+    expect(poateInregistra(g, { poateDebloca: false, deblocat: true, motiv: 'x'.repeat(10) }).ok).toBe(false)
+    expect(poateInregistra(g, { poateDebloca: true, deblocat: true, motiv: 'anexa 332 verificată' }).ok).toBe(true)
+  })
+  it('numărul raportului necitit = avertisment explicit (neverificat față de anexă), nu „ok”', () => {
+    const g = gardaAntet({ metoda: 'PA-UT', numar: '331', data: '12.11.2026' }, PROP({ motive: ['numar_raport_necitit'] }))
+    expect(g.nivel).toBe('avertisment')
+    expect(g.mesaje.join(' ')).toContain('raportul și anexa au același număr')
+  })
+  it('încrederea „scazuta” e acceptată în propuneri; altă valoare nu', () => {
+    expect(mapeazaRaspunsImparte(OK([PROP({ fisier_path: SURSA, pagini: [1, 2, 3, 4], intreg: true, incredere: 'scazuta', motive: ['numar_raport_diferit_de_anexa'] })]), SURSA).tip).toBe('ok')
+    expect(mapeazaRaspunsImparte(OK([PROP({ fisier_path: SURSA, pagini: [1, 2, 3, 4], intreg: true, incredere: 'mare' })]), SURSA).tip).toBe('invalid')
   })
   it('data diferită = avertisment (nu blocaj); citirea AI egală = ok cu nota de verificare', () => {
     const g = gardaAntet({ metoda: 'PA-UT', numar: '331', data: '13.11.2026' }, PROP())
