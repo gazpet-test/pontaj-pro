@@ -251,6 +251,20 @@ confirmate de CTC (numerele de ordine diferă de la un program la altul, deci le
    la corectura unui import). Fotografia S6 se ia la verificare, din subtraversarea completată / existentă.
    **Interpretările reconfirmate pe ciornă** (lista `interpretari_reconfirmate`, în amprentă) se creează pe noul `document_id` **în aceeași
    tranzacție** cu tipărirea (pasul 4); celelalte rămân pe versiunea veche, ca istoric.
+   **Profilul de validare al corecturii unui import** (`profil_validare = corectura_import`, scris pe ciornă, în amprentă, aplicat identic la
+   verificare și la tipărire; ciornele emise au `profil_validare = emitere`, cu toate regulile din §3.4):
+
+   | Regula de emitere | La corectura unui import |
+   |---|---|
+   | text aprobat din catalog | nu se aplică: textele sunt ale actului, corectate cu motiv (`text_id` NULL) |
+   | date, sector, lanț, obiect, subtraversare obligatorii | pot rămâne NULL (necunoscute în act); se completează doar din interpretarea confirmată reconfirmată; niciodată prin presupunere |
+   | faza compatibilă cu lanțul | verificată doar dacă lanțul e cunoscut; altfel validarea dependentă = „necunoscut” |
+   | fotografia S6 | doar dacă subtraversarea e cunoscută; altfel NULL |
+   | semnatarii aleși la `data_sfarsit` | dacă data e cunoscută: regula §2.8; dacă e NULL: fotografia ține **numele din actul original** (textele de import / scanul), cu `sursa = act_original` și fără identitate afirmată → criteriile §2.8 dau „necunoscut” până la asocieri confirmate |
+   | obligatorii mereu | motivul, identitatea înghețată (faza, unitatea, valorile cunoscute), versiunea curentă încă vie, amprenta verificată |
+
+   Proba: corectura unei cantități pe un import cu data, lanțul și obiectul necunoscute, fără text de catalog → versiune nouă tipărită, aceleași
+   necunoscute păstrate, rezultatele dependente „necunoscut”.
 3. Ciorna se editează și se verifică de CTC exact ca orice ciornă (§2.7), pe conținutul final.
 4. `fn_ctc_pvla_tipareste` pe ciorna de corecție (o corecție nu intră în pachet: pachetul o refuză la adăugare), **atomic**: lock pe document (ordinea §2.6) → verifică că `corecteaza_document_id` e încă versiunea
    vie (altfel 40001) și că amprenta verificată e cea curentă → `fn_ctc_registru_versiune_noua` (cu motivul ciornei și rolurile recalculate, §2.9 c)
@@ -347,14 +361,21 @@ neclară → refuz la verificare (nu se tipărește). Alegerea intră în `semna
 **Verificarea semnatarilor pe PVLA (§5.11 / §5.12) e proprie S4**, `fn_ctc_pvla_semnatari_verifica(carte, …)` (doar citire, keyset): verificarea S9a
 existentă (`fn_ctc_semnatari_verifica`) judecă după data semnării și dă „necunoscut” pe rolurile externe, deci nu se folosește pentru PVLA. Pe fiecare
 PV curent și rol cerut, două criterii, fiecare trecut / neconcordanță / necunoscut, rezultatul = cel mai rău:
-1. **bifa ↔ fotografia**: bifa activă e a persoanei fotografiate (angajat = același `employee_id`; extern = același semnatar extern); altă persoană →
-   neconcordanță; fără bifă → necunoscut (și „semnat” nu e posibil oricum, S0b);
+1. **bifa ↔ fotografia**: bifa activă e a persoanei fotografiate (angajat = același `employee_id`; extern = același **`semnatar_extern_id`**, prin
+   asocierea de mai jos); altă persoană → neconcordanță; fără bifă → necunoscut (și „semnat” nu e posibil oricum, S0b);
 2. **fotografia ↔ sursele curente la `data_sfarsit`**: persoana fotografiată e titular sigur și eligibil la data de referință a PV-ului, pe volumul
    lui, recitit din sursele curente (S9a `fn_ctc_titulari_interne` pentru `ctc` / `sef_santier` / `rte`; `ctc_carte_semnatari_externi` pentru
    diriginte / proiectant) → trecut; titulari siguri, dar alții → neconcordanță; perioadă nesigură / fără titular → necunoscut. `data_semnare` nu
    intră în această regulă.
 La actele importate (fără fotografie): criteriul 1 lipsește, criteriul 2 se aplică direct bifei; `data_sfarsit` NULL → necunoscut. Proba: titularul
 de RTE schimbat între execuție și semnare (bifa pusă de titularul nou → neconcordanță la criteriul 1 și 2).
+
+**Identitatea semnatarilor externi.** Bifa S0b păstrează doar `extern_nume` (text). Fotografia S4 ține `semnatar_extern_id`
+(`ctc_carte_semnatari_externi.id`). Legătura dintre ele = **`ctc_pvla_bife_externe`**: (`semnatura_id` S0b, `semnatar_extern_id`, confirmat de / la,
+motiv), o asociere activă pe bifă, confirmată explicit de CTC (ecranul o propune când bifa se pune din fila PVLA, dar nu o scrie fără confirmare);
+numele consemnat în bifă rămâne doar dovadă. **Egalitatea numelor nu dovedește nimic**: bifă externă fără asociere confirmată, sau asociată cu o
+persoană din altă carte / alt rol → „necunoscut” la ambele criterii, niciodată „trecut”. La import, aceeași regulă. Proba: doi semnatari externi
+omonimi pe aceeași carte; bifa asociată celuilalt → neconcordanță la criteriul 1; bifa fără asociere → necunoscut.
 
 ### 2.9 Ce cere S4 din registrul S0b (extinderi mici, în PR-BD S4b; fiecare legată de o decizie)
 
@@ -439,8 +460,17 @@ Raportul de acoperire nu numără PV-uri; numără **instanțele așteptate**, c
 | curățare / izolare pe sudură (§5.4) | (execuția sudurii, fază, obiect) | S1 (sudurile unității) | S1 incomplet / suduri fără km → „necunoscut” |
 | BM | (PV curent care cere BM, tip BM) | PV-urile curente + `bm_cerute` | — |
 
-* **Partiția fără pierderi a unei unități**: intervalul unității se împarte în segmente disjuncte a căror reuniune e exact intervalul unității.
-  **O singură funcție de clasificare** (L19) dă clasa fiecărei subtraversări S6 de pe unitate, folosită identic de partiție și de instanțe:
+* **Atribuirea spațială a subtraversărilor** (o singură funcție, L19, folosită de partiție și de inventar): **poziția = km-ii S6**
+  (`km_start_m` / `km_end_m`), nu legăturile. Unitățile partiționate sunt **unitățile de fir** (tip `tronson` / `etapa_montaj`, cu km); unitatea
+  S0a de tip `subtraversare` legată în S6 e unitatea subtraversării, nu una de fir. O subtraversare activă se atribuie **fiecărei** unități de fir
+  al cărei interval îl intersectează (peste limita dintre două unități → câte o bucată în fiecare). `tronson_id` / `unitate_id` din S6 sunt doar
+  verificări: tronsonul legat al cărui interval nu conține km-ii, sau unitatea legată cu km diferiți → instanță „atribuire contradictorie”
+  („necunoscut”) pe unitățile atinse. **Subtraversare activă fără km**: dacă are `tronson_id`, toate unitățile de fir ale tronsonului sunt
+  „posibil afectate” (rezultatele lor pe faze F nu pot fi „trecut”: plafon „necunoscut”, cu motivul „subtraversare fără poziție”); fără km și fără
+  tronson, plafonul se aplică întregului domeniu al cărții (completitudinea cărții = „necunoscut”). Rezultatele individuale se arată, dar nimic
+  nu se declară complet pe domeniul posibil afectat.
+* **Partiția fără pierderi a unei unități de fir**: intervalul unității se împarte în segmente disjuncte a căror reuniune e exact intervalul unității.
+  **O singură funcție de clasificare** (L19) dă clasa fiecărei subtraversări atribuite unității, folosită identic de partiție și de instanțe:
 
   | Subtraversarea S6 | Segmentul ei | Instanțe |
   |---|---|---|
@@ -450,8 +480,10 @@ Raportul de acoperire nu numără PV-uri; numără **instanțele așteptate**, c
   | `activa`, `planificat` (oricare lanț) | segment „subtraversare neexecutată” | o instanță explicită „necunoscut — subtraversare planificată” pe fiecare fază a lanțului ei (sau a firului, dacă lanțul e F / necunoscut) — nici F, nici „trecut” |
   | `activa`, lanț nemodelat / tip sau metodă necunoscute, km lipsă, suprapusă cu alta | segment „necunoscut” | instanță explicită „necunoscut” pe toate fazele firului |
 
-  Un interval scos din F produce mereu instanțe proprii; nimic nu dispare. Restul unității → F. Proba: o subtraversare L planificată în interiorul
-  unei unități (nici acoperire F falsă, nici instanțe pierdute), apoi aceeași trecută la `executat`.
+  Un interval scos din F produce mereu instanțe proprii; nimic nu dispare. Restul unității → F. Probe: (1) o subtraversare L planificată în
+  interiorul unei unități (nici acoperire F falsă, nici instanțe pierdute), apoi aceeași trecută la `executat`; (2) unitate de fir acoperită integral de
+  PV-uri F + o subtraversare L planificată fără km și fără legături → unitatea nu e „trecut” (plafon), cartea nu e completă; (3) aceeași
+  subtraversare primește km peste limita dintre două unități → câte un segment în fiecare, nimic pierdut.
 * **Traseul de referință, independent de unități**: **`ctc_pvla_traseu`** = domeniul cărții, confirmat de CTC: lista TUTUROR tronsoanelor proiectului
   din `executie_tronsoane` (citite, nu legate de unități), fiecare `in_carte` sau `exclus` (motiv + dovadă), cu versiune și istoric. Domeniu
   neconfirmat sau un tronson al proiectului neclasificat → instanța „domeniu” e „necunoscut”. Fiecare interval al unui tronson `in_carte` neacoperit de
@@ -603,7 +635,7 @@ la T5); lista de suduri pe PV-urile istorice de curățare / izolare (azi doar N
 |---|---|---|---|---|
 | 1 | **S4a PR-BD** | — (fundația) | `ctc_pvla_faze`, `ctc_pvla_lanturi`, `ctc_pvla_texte`, `ctc_pvla_reguli`, `ctc_pvla_pccvi`, `fn_ctc_pvla_optiuni`; seed catalog Transgaz (§1.2) + texte propuse Lot 1; (dacă 4.5a) coloanele PCCVI + amprenta | M (ca S6) |
 | 2 | **S4a PR-ecran** | CTC vede catalogul, aprobă textele (CTC → RTE → MP), setează regulile cărții (deciziile 2–4) | fila „📑 Catalog PVLA” | M |
-| 3 | **S4b PR-BD** | — | `ctc_pvla`, `ctc_pvla_suduri`, `ctc_pvla_interpretari`, `ctc_pvla_anexe`, `ctc_pvla_pachete`, `ctc_carte_semnatari_externi`, zona de import (§2.10), intențiile, istoricul; RPC-uri ciornă / verifică / tipărește (singur și pachet) / corecție (§2.4.1) / interpretare / anexă / import + promovare; extinderile S0b (a) + (c) + (b dacă 1A) | **L** (ca S0b; atinge funcții aplicate) |
+| 3 | **S4b PR-BD** | — | `ctc_pvla`, `ctc_pvla_suduri`, `ctc_pvla_interpretari`, `ctc_pvla_anexe`, `ctc_pvla_pachete`, `ctc_carte_semnatari_externi`, `ctc_pvla_bife_externe`, `ctc_pvla_artefacte`, zona de import (§2.10), intențiile, istoricul; RPC-uri ciornă / verifică / tipărește (singur și pachet) / corecție (§2.4.1) / interpretare / anexă / import + promovare; extinderile S0b (a) + (c) + (b dacă 1A) | **L** (ca S0b; atinge funcții aplicate) |
 | 4 | **S4c PR-ecran** | **șeful de șantier și CTC emit PV-urile din ERP în ziua fazei (D4)**: pachetul zilei, sectorul propus din pachetul de lansare, sudurile propuse din S1, DOCX ciornă / tipărit, scan, bife | fila „📝 PVLA” + generatorul DOCX | L |
 | 5 | **S4d import istoric** | cele 702 PV istorice în ERP, cu scanurile semnate legate și lista de lucru pentru CTC (dubluri, variante, km în afara tronsonului, fără sector) | parser local (Python, ca S1 / S2) → JSON pe tronson → ecran „Import PVLA din dosar” (previzualizare → confirmare CTC) → RPC-ul de import din S4b | L |
 | 6 | **S4e** | raportul de acoperire pe instanțele așteptate (§2.11: trecut / neconcordanță / necunoscut, cu motiv), confirmarea lipsurilor și lista săptămânală a verificărilor (4.5b) | inventarul + `ctc_pvla_traseu` + `ctc_pvla_lipsuri` + verificarea semnatarilor PVLA + funcții de citire (PR-BD) + ecran | M |
