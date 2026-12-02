@@ -104,6 +104,13 @@ răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazi
   nouă”, nimic șters) cu mesajul „Registru local necunoscut”, până când omul apasă „Renunță la ele” (confirmare: „se plătește din nou”;
   intrările ies din browser, cele care nu se pot șterge rămân acceptate în panou). Reluarea pe o cheie existentă nu e blocată (aceeași
   cheie nu plătește de două ori). Intrările `v: 1` veneau doar din runda 5, nelivrată (PR draft), deci nu există la utilizatori;
+* **starea explicită a cheii: `alocata` / `trimisa` (runda 8, review r7 P1)**: „reluare” înseamnă DOAR o cheie `trimisa` — cel puțin o
+  cerere a plecat cu ea, sau e preluată din registrul browserului / dintr-o salvare restantă. O cheie nouă se generează `alocata` și stă
+  doar în pasul de trimitere, nu în panou; devine `trimisa` și intră în panou abia în momentul în care cererea pleacă. Dacă nu pleacă
+  (omul refuză „Știu că pot plăti din nou”, orice gardă oprește), cheia se aruncă: nu a costat nimic, iar intrarea ei din browser (scrisă
+  poate fără să se fi putut reciti) se șterge, ca să nu reapară ca „cerere trimisă”. Toate gărzile care lasă reluarea să treacă de un
+  blocaj (registru necitibil, registru local necunoscut, butoanele, preluarea automată `gata`, cheile de verificat la „împărțire nouă”)
+  întreabă starea `trimisa`, nu simpla existență a unei chei;
 * **când iese intrarea (runda 6, review r5 P1-2)**: DOAR (a) după ce buletinele rezultate s-au înregistrat (`fn_sud_buletin_incarca`
   reușit pe formular, sau pe TOATE fișele la mai multe buletine; și la recitirea după amprentă care găsește buletinul) sau omul renunță
   explicit; (b) când serverul arată cert că pe cheie nu s-a consumat nimic: un răspuns „nimic consumat” (`cheiaDupaRaspuns` = null) e

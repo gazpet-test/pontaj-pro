@@ -1797,6 +1797,137 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     expect(d.text()).toContain('Registru local necunoscut')
   })
 
+  // r8 P1: cheia ALOCATĂ (nimic trimis) nu e o reluare. Stocarea cererilor se strică doar cât vrea testul (`repara` o readuce).
+  const stocareStricata = (e, fel = 'arunca') => {
+    const P = e.j.window.Storage.prototype, setOrig = P.setItem
+    P.setItem = function (k, v) {
+      if (!String(k).startsWith('izoNdtImpCerere:')) return setOrig.call(this, k, v)
+      if (fel === 'arunca') throw new e.j.window.DOMException('plin', 'QuotaExceededError')
+      return setOrig.call(this, k, `${v} `)           // scrisă, dar recitirea nu e identică (JSON-ul rămâne valid): „nepăstrată”
+    }
+    const repara = () => { P.setItem = setOrig }
+    curata.push(repara)
+    return repara
+  }
+  // intrarea JSON deteriorată a ALTEI chei a aceluiași PDF (pe server chiar `gata`, plătită), apărută după refuz (alt tab)
+  const apareIntrareStricata = async e => {
+    const k = `izoNdtImpCerere:${CHEIE_ALTA}`
+    e.j.window.localStorage.setItem(k, '{"v":2,"cheie":')
+    await e.act(async () => { e.j.window.dispatchEvent(new e.j.window.StorageEvent('storage', { key: k })) })
+    await e.asteapta()
+  }
+
+  it('r8 P1 (succesiunea din review): cheia nescrisă + refuzul trimiterii → stocarea revine + intrare deteriorată (gata pe server) → „Citește antetul” blocat (pe 5ee002f0: cheia netrimisă pleca, o plată)', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv.rand(CHEIE_ALTA)
+    const repara = stocareStricata(e)
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Citește antetul'))                   // cheia nu se poate scrie → omul refuză trimiterea
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('Știu că pot plăti din nou')
+    expect(e.text()).toContain('Cererea nu a plecat')
+    expect(st.edgeApeluri).toHaveLength(0)
+    repara()
+    await apareIntrareStricata(e)
+    expect(e.text()).toContain('Registru local necunoscut')
+    const citeste = e.buton('Citește antetul')
+    expect(citeste.disabled).toBe(true)                         // pe 5ee002f0: activ (cheia alocată trecea drept „reluare”)
+    await apasaOricum(e, citeste)
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(srv.plati).toEqual([])
+    expect(e.text()).toContain('Nu pornesc o cerere nouă')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)         // nicio confirmare nouă cerută, nimic trimis
+    // abia renunțarea explicită a omului deblochează: pleacă o cheie NOUĂ (cea refuzată nu a costat nimic)
+    e.j.window.confirm.mockReturnValue(true)
+    await e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Renunță la ele'))
+    await e.click(e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(st.edgeApeluri[0][1].cerere).toMatch(UUID)
+    expect(st.edgeApeluri[0][1].cerere).not.toBe(CHEIE_ALTA)
+    expect(srv.plati).toHaveLength(1)
+  })
+
+  it('r8 P1: cheia alocată și refuzată nu trece nici de blocajul „registru necitibil” (L18)', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { altceva: 'x' } })   // o intrare oarecare: registrul se parcurge
+    const repara = stocareStricata(e)
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Citește antetul'))
+    expect(e.text()).toContain('Cererea nu a plecat')
+    repara()
+    const P = e.j.window.Storage.prototype, keyOrig = P.key
+    P.key = function () { throw new e.j.window.DOMException('acces refuzat', 'SecurityError') }
+    curata.push(() => { P.key = keyOrig })
+    await e.act(async () => { e.j.window.dispatchEvent(new e.j.window.StorageEvent('storage', { key: null })) })
+    await e.asteapta()
+    expect(e.text()).toContain('nu s-au putut citi')
+    expect(e.buton('Citește antetul').disabled).toBe(true)
+    await apasaOricum(e, e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(srv.plati).toEqual([])
+    expect(e.text()).toContain('o citire nouă a antetelor poate plăti din nou una deja făcută')
+  })
+
+  it('r8 P1: intrarea scrisă dar nerecitită a cheii refuzate iese din browser (nu devine o „cerere trimisă” care ocolește gărzile)', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv.rand(CHEIE_ALTA)
+    const repara = stocareStricata(e, 'nerecitita')
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Citește antetul'))
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('Știu că pot plăti din nou')
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(trimise(e)).toEqual([])                              // intrarea cheii netrimise a fost scoasă
+    repara()
+    await apareIntrareStricata(e)
+    expect(e.buton('Citește antetul').disabled).toBe(true)
+    await apasaOricum(e, e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(srv.plati).toEqual([])
+    expect(e.text()).toContain('Registru local necunoscut')
+  })
+
+  it('r8 P1: cheia TRIMISĂ (confirmată de om, răspuns pierdut pe rețea) rămâne reluare: cu intrarea deteriorată apărută, reluarea pe ea pleacă, fără a doua plată', async () => {
+    const srv = SERVER_BD((b, n) => (n === 1 ? 'retea_dupa' : 'normal'))
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    const repara = stocareStricata(e)
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    e.j.window.confirm.mockReturnValue(true)
+    await e.click(e.buton('Citește antetul'))                   // trimisă cu știrea omului; serverul plătește, răspunsul se pierde
+    expect(srv.plati).toHaveLength(1)
+    const cheie = st.edgeApeluri[0][1].cerere
+    repara()
+    await apareIntrareStricata(e)
+    expect(e.text()).toContain('Registru local necunoscut')
+    expect(e.buton('Citește din nou antetul').disabled).toBe(false)
+    await e.click(e.buton('Citește din nou antetul'))
+    expect(st.edgeApeluri.map(a => a[1].cerere)).toEqual([cheie, cheie])
+    expect(srv.plati).toEqual([cheie])
+    expect(e.text()).toContain('Antet: PA-UT 331')
+  })
+
+  it('r8 P1: cererea trimisă de alt tab DUPĂ alegerea fișierului (preluată doar de recitirea registrului) e `trimisa`: următoarea cerere pleacă pe cheia și fișierul ei, nimic urcat', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    const k = `izoNdtImpCerere:${CHEIE_ALTA}`
+    e.j.window.localStorage.setItem(k, JSON.stringify(TRIMISA()))
+    await e.act(async () => { e.j.window.dispatchEvent(new e.j.window.StorageEvent('storage', { key: k })) })
+    await e.asteapta()
+    await e.click(e.buton('Citește antetul'))
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[CHEIE_ALTA, CALE_ALTA]])
+    expect(st.urcari).toHaveLength(0)
+    expect(srv.plati).toEqual([CHEIE_ALTA])
+  })
+
   it('r6: reconcilierea e gratuită — la alegerea fișierului niciun apel plătit, oricare ar fi starea; doar `gata` cheamă funcția (fără plată)', async () => {
     const cazuri = [
       ['absent', null, 0, 'nu apare pe server'],
