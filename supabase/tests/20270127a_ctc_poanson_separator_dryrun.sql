@@ -90,7 +90,7 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       ('PAA;WGP', ARRAY['PAA', 'WGP']), ('PAA; WGP', ARRAY['PAA', 'WGP']), ('PAA;;WGP', ARRAY['PAA', 'WGP']), (';PAA;', ARRAY['PAA']),
       ('paa;wgp', ARRAY['PAA', 'WGP']), ('WGP ; PAA / PAA', ARRAY['PAA', 'WGP']), ('PAA;WGP+X1,Y2', ARRAY['PAA', 'WGP', 'X1', 'Y2']), ('PAA;' || chr(9) || 'WGP', ARRAY['PAA', 'WGP']),
-      ('AB1;?', NULL), (';', NULL), (' ; / ', NULL), ('PAA;' || repeat('A', 21), NULL), ('PAA;-X', NULL),
+      ('AB1;?', NULL), (';', NULL), (' ; / ', NULL), ('PAA;' || repeat('A', 21), NULL), ('PAA;-X', NULL), ('PAA:WGP', NULL), ('PAA|WGP', NULL),
       -- 20270126a, neschimbate
       ('AB1/CD2', ARRAY['AB1', 'CD2']), (' ab1 + cd2 ', ARRAY['AB1', 'CD2']), ('CD2, AB1 AB1', ARRAY['AB1', 'CD2']), ('/AB1/', ARRAY['AB1']), ('AB1/', ARRAY['AB1']),
       ('AB1 / ?', NULL), ('', NULL), (NULL, NULL), (' / ', NULL), ('P-1.2', ARRAY['P-1.2']), (repeat('A', 21), NULL), ('-AB', NULL), ('AB1//CD2', ARRAY['AB1', 'CD2'])
@@ -143,7 +143,7 @@ END $t$;
 
 -- ── t_propune: capat la capat, ca editorul CTC ──
 DO $t$
-DECLARE r record; p public.ctc_poansoane%ROWTYPE;
+DECLARE r record; p public.ctc_poansoane%ROWTYPE; n integer := 0;
 BEGIN
   PERFORM pg_temp.sw_ca();
   p := public.fn_ctc_poanson_adauga(gen_random_uuid(), 'DRYPAA', pg_temp.sw_v('e_s1')::integer, NULL, DATE '2025-01-01', NULL);
@@ -156,7 +156,9 @@ BEGIN
           IS DISTINCT FROM pg_temp.sw_v('e_s1') || ',' || pg_temp.sw_v('e_s2') THEN
       RAISE EXCEPTION 't_propune FAIL: celula % -> %', r.poanson_brut, to_jsonb(r);
     END IF;
+    n := n + 1;
   END LOOP;
+  IF n <> 3 THEN RAISE EXCEPTION 't_propune FAIL: % suduri cu „;” / „/” verificate (asteptat 3)', n; END IF;
   SELECT * INTO r FROM public.fn_ctc_sudori_propune(pg_temp.sw_v('c1'), pg_temp.sw_v('t1'), NULL, 50) WHERE sudura_id = pg_temp.sw_v('w3');
   IF r.coduri IS NOT NULL OR r.poanson_brut IS DISTINCT FROM 'DRYPAA;?' OR r.propuneri <> '[]'::jsonb THEN
     RAISE EXCEPTION 't_propune FAIL: celula cu fragment invalid %', to_jsonb(r);

@@ -21,8 +21,10 @@
 --   ('PAA;WGP' → {PAA,WGP}, 'PAA; WGP' → 2, 'PAA;;WGP' → 2, ';PAA;' → {PAA}); un fragment invalid lasă în continuare TOATĂ celula necunoscută ('AB1;?').
 --   Nimic nu e scris în tabele: rezultatul desfacerii nu e stocat nicăieri (îl calculează la citire fn_ctc_sudori_propune); CTC confirmă sudorii tot prin
 --   RPC. CHECK-urile tabelelor S9a care cheamă fn_ctc_sudare_optiuni() citesc alte chei (neschimbate; dovedit mai sus), deci rândurile existente rămân valide.
--- Siguranța funcțiilor IMMUTABLE schimbate: $pre$ refuză dacă de oricare dintre cele două depinde altceva decât un CHECK al tabelelor S9a (index,
---   coloană generată / implicită, view, politică, trigger) sau dacă vreun CHECK citește 'poanson_separatori'.
+-- Siguranța funcțiilor IMMUTABLE schimbate (review r1 P1-1 / P1-2): $pre$ calculează ÎNCHIDEREA textuală tranzitivă a funcțiilor care le cheamă (orice
+--   schemă) și cere EXACT căile revizuite: 8 RPC-uri S9a (semnătură + amprenta corpului) și, drept consumatori persistenți ai închiderii, EXACT cele 9
+--   CHECK-uri S9a (tabel + nume + amprenta definiției). Un CHECK nou, un index / o coloană generată / un view / o politică / un trigger / statistici pe
+--   oricare funcție din închidere (direct sau printr-un wrapper) = refuz. Limita declarată: numele construit dinamic într-un EXECUTE nu e văzut.
 -- Fără lock-uri puternice: nicio relație existentă schimbată (doar corpurile din pg_proc); izo_suduri doar citit. Momentul declarat pentru diagnosticul
 --   runnerului = începutul schimbărilor.
 -- IZO_PORTI: neatins — doar două funcții fn_ctc_ INVOKER, fără SQL dinamic, fără fn_izo_*; izo_suduri doar citit în preflight
@@ -31,7 +33,7 @@
 -- Revenire: supabase/revenire/20270127a_ctc_poanson_separator_ROLLBACK.sql (repune corpurile și comentariul de azi VERBATIM). Revenirea 20270126a
 --   refuză cât timp 20270127a e aplicată (amprentele celor două corpuri diferă): ordinea revenirilor = 20270127a, apoi 20270126a.
 DO $pre$
-DECLARE v_plafon text; v_n bigint; v_m bigint; v_rau text;
+DECLARE v_plafon text; v_n bigint; v_m bigint; v_rau text; v_inch oid[]; v_nou oid[]; v_re text; v_amp text; v_et constant text := '20270127a';
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270127a_ctc_poanson_separator:' || txid_current() THEN
@@ -82,22 +84,47 @@ BEGIN
   IF v_rau IS NOT NULL THEN
     RAISE EXCEPTION '20270127a: functiile nu sunt cele din 20270126a (corp / limbaj / INVOKER / IMMUTABLE / PARALLEL SAFE / cale / proprietar / tip / drepturi): %; nimic schimbat', v_rau;
   END IF;
-  -- funcțiile sunt IMMUTABLE: nimic nu are voie să le fi „înghețat” rezultatul (index, coloană generată / implicită, view, politică, trigger);
-  -- singurele dependențe permise = CHECK-urile tabelelor S9a, iar niciunul nu citește separatoarele
-  SELECT string_agg(pg_describe_object(d.classid, d.objid, d.objsubid), '; ') INTO v_rau FROM pg_depend d
-   WHERE d.refclassid = 'pg_proc'::regclass
-     AND d.refobjid IN (to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)'))
-     AND NOT (d.classid = 'pg_constraint'::regclass AND EXISTS (
-               SELECT 1 FROM pg_constraint k WHERE k.oid = d.objid AND k.contype = 'c'
-                  AND k.conrelid IN ('public.ctc_proceduri_sudare'::regclass, 'public.ctc_poansoane'::regclass, 'public.ctc_autorizatii_domeniu'::regclass,
-                                     'public.ctc_sudura_executii'::regclass, 'public.ctc_sudare_intentii'::regclass)
-                  AND pg_get_constraintdef(k.oid) !~ 'poanson_separatori|fn_ctc_poansoane_parseaza'));
-  IF v_rau IS NOT NULL THEN
-    RAISE EXCEPTION '20270127a: alte obiecte depind de functiile IMMUTABLE schimbate (permise doar CHECK-urile S9a fara separatoare): %; nimic schimbat', v_rau;
+  -- >>> CONSUMATORI (bloc identic în migrare și în revenire; review r1 P1-1 / P1-2)
+  -- Funcțiile sunt IMMUTABLE și citite de CHECK-uri: nimic nu are voie să le fi „înghețat” rezultatul în afara căilor REVIZUITE. (1) ÎNCHIDEREA: cele
+  -- două funcții + orice funcție (orice schemă) al cărei corp numește una din închidere (textual, \m…\M, tranzitiv) sau depinde de ea în pg_depend
+  -- (corpuri BEGIN ATOMIC). Închiderea revizuită (20270126a) = EXACT 8 RPC-uri S9a, fixate pe semnătură + amprenta corpului. (2) CONSUMATORII persistenți
+  -- (orice obiect din pg_depend în afara funcțiilor: CHECK, index, expresie, coloană generată / implicită, view, politică, trigger, statistici, partiționare)
+  -- ai ÎNCHIDERII = EXACT cele 9 CHECK-uri S9a, fixate pe tabel + nume + amprenta definiției (citesc doar chei neschimbate, verificat în postcondiție).
+  -- Orice altceva = refuz. Limita (declarată): un corp care construiește numele dinamic (EXECUTE pe text concatenat) nu intră în închiderea textuală.
+  v_inch := ARRAY[to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)')];
+  IF array_position(v_inch, NULL) IS NOT NULL THEN RAISE EXCEPTION '%: functiile S9a lipsesc', v_et; END IF;
+  LOOP
+    SELECT '\m(' || string_agg(DISTINCT regexp_replace(q.proname::text, '([^A-Za-z0-9_])', '\\\1', 'g'), '|') || ')\M' INTO v_re FROM pg_proc q WHERE q.oid = ANY (v_inch);
+    SELECT array_agg(p.oid) INTO v_nou FROM pg_proc p
+     WHERE p.oid <> ALL (v_inch)
+       AND (p.prosrc ~ v_re OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+                                          AND d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch)));
+    EXIT WHEN v_nou IS NULL;
+    v_inch := v_inch || v_nou;
+  END LOOP;
+  SELECT count(*) || ':' || md5(string_agg(x.s, ',' ORDER BY x.s COLLATE "C")) INTO v_amp FROM (
+    SELECT p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), '')) AS s
+      FROM pg_proc p WHERE p.oid = ANY (v_inch) AND p.oid NOT IN (to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)'))) x;
+  IF v_amp IS DISTINCT FROM '8:17d31863da19447ba6d4d5382c2da967' THEN
+    RAISE EXCEPTION '%: inchiderea functiilor care cheama listele / desfacerea nu e cea revizuita (8 RPC-uri S9a): % = %; nimic schimbat', v_et, v_amp,
+      (SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text COLLATE "C") FROM pg_proc p WHERE p.oid = ANY (v_inch));
   END IF;
-  -- L14, pe datele live (o singură instrucțiune = o fotografie): o celulă FĂRĂ „;” se desface cu regula nouă exact ca azi (funcția de azi față de regula
-  -- nouă scrisă aici independent: separatoarele + capetele cu „;”). Altfel refuz, decizie umană.
-  SELECT count(*) FILTER (WHERE strpos(coalesce(s.poanson, ''), ';') = 0 AND public.fn_ctc_poansoane_parseaza(s.poanson) IS DISTINCT FROM n.nou),
+  SELECT count(*) || ':' || md5(coalesce(string_agg(x.s, ',' ORDER BY x.s COLLATE "C"), '')) INTO v_amp FROM (
+    SELECT CASE WHEN d.classid = 'pg_constraint'::regclass
+                THEN coalesce((SELECT n.nspname || '.' || c.relname || '.' || k.conname || '=' || k.contype::text || ':' || md5(pg_get_constraintdef(k.oid))
+                                 FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE k.oid = d.objid), 'constrangere:' || d.objid)
+                ELSE d.classid::regclass::text || ':' || d.objid || ':' || d.objsubid END || '>' || d.refobjid::regproc::text || ':' || d.deptype::text AS s
+      FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch) AND d.classid <> 'pg_proc'::regclass) x;
+  IF v_amp IS DISTINCT FROM '9:dea4f270e8440d84507cde53f9c5b9d1' THEN
+    RAISE EXCEPTION '%: consumatorii persistenti ai functiilor IMMUTABLE nu sunt cei revizuiti (EXACT cele 9 CHECK-uri S9a): % = %; nimic schimbat', v_et, v_amp,
+      (SELECT string_agg(pg_describe_object(d.classid, d.objid, d.objsubid), '; ' ORDER BY 1) FROM pg_depend d
+        WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch) AND d.classid <> 'pg_proc'::regclass);
+  END IF;
+  -- <<< CONSUMATORI
+  -- L14, pe datele live (o singură instrucțiune = o fotografie): o celulă FĂRĂ „;” și orice celulă desfăcută azi se desfac cu regula nouă exact ca azi
+  -- (funcția de azi față de regula nouă scrisă aici independent: separatoarele + capetele cu „;”). Altfel refuz, decizie umană.
+  SELECT count(*) FILTER (WHERE (strpos(coalesce(s.poanson, ''), ';') = 0 OR public.fn_ctc_poansoane_parseaza(s.poanson) IS NOT NULL)
+                            AND public.fn_ctc_poansoane_parseaza(s.poanson) IS DISTINCT FROM n.nou),
          count(*) FILTER (WHERE strpos(coalesce(s.poanson, ''), ';') > 0)
     INTO v_n, v_m
     FROM public.izo_suduri s
@@ -106,7 +133,7 @@ BEGIN
                                     WHEN EXISTS (SELECT 1 FROM regexp_split_to_table(c.t, '[/,+;[:space:]]+') v WHERE v !~ '^[A-Z0-9][A-Z0-9.-]{0,19}$') THEN NULL
                                     ELSE ARRAY(SELECT DISTINCT v FROM regexp_split_to_table(c.t, '[/,+;[:space:]]+') v ORDER BY v) END AS nou) n;
   IF v_n > 0 THEN
-    RAISE EXCEPTION '20270127a: % celule de poanson fara „;” s-ar desface altfel decat azi; decizie umana inainte; nimic schimbat', v_n;
+    RAISE EXCEPTION '20270127a: % celule de poanson (fara „;” sau desfacute azi) s-ar desface altfel decat azi; decizie umana inainte; nimic schimbat', v_n;
   END IF;
   PERFORM set_config('gazpet.s9apv_nr_fn_ctc', (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%')::text, true);
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);

@@ -3,7 +3,8 @@
 -- Ce arata: (0) istoricul, ca 20270126a e aplicata si versiunea 20270127 e libera; (1) cele doua functii = EXACT starea ceruta de $pre$ (corp, atribute,
 -- drepturi, comentarii; coloana „egal” = t peste tot) si dependentele lor (doar CHECK-urile S9a); (2) celulele de poanson din izo_suduri: cate contin „;”,
 -- cate se desfac azi / dupa migrare, si ca nicio celula FARA „;” nu se schimba (astepta 0); (3) formele distincte ale celulelor cu „;” si cum ar iesi
--- desfacute (codurile de poanson nu sunt date personale: titularii apar doar prin registru, nu aici); (4) sesiunile active.
+-- desfacute (codurile de poanson nu sunt date personale: titularii apar doar prin registru, nu aici; iesirea merge DOAR in raportul intern din paw-data,
+-- nu in repo); (4) sesiunile active. Sectiunea 1b = inchiderea si consumatorii, acelasi calcul ca blocul CONSUMATORI din migrare.
 -- Regula de dupa migrare e scrisa aici INLINE (separatoarele '[/,+;[:space:]]+', capetele E'/,+; \t\r\n'), identic cu corpul livrat; functia de azi da „azi”.
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path = public, pg_temp;
@@ -28,17 +29,34 @@ SELECT a.semnatura,
   LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang;
 SELECT md5(public.fn_ctc_sudare_optiuni()::text) = '214ba0e2588f376d3c63298de0b201c1' AS listele_egal,
        public.fn_ctc_sudare_optiuni() ->> 'poanson_separatori' AS separatori_azi;
-\echo === 1b. dependentele celor doua functii (astepta DOAR CHECK-uri pe tabelele S9a; permis_de_pre = t pe fiecare rand)
-SELECT pg_describe_object(d.classid, d.objid, d.objsubid) AS obiect, d.deptype::text AS tip,
-       (d.classid = 'pg_constraint'::regclass AND EXISTS (
-          SELECT 1 FROM pg_constraint k WHERE k.oid = d.objid AND k.contype = 'c'
-             AND k.conrelid IN ('public.ctc_proceduri_sudare'::regclass, 'public.ctc_poansoane'::regclass, 'public.ctc_autorizatii_domeniu'::regclass,
-                                'public.ctc_sudura_executii'::regclass, 'public.ctc_sudare_intentii'::regclass)
-             AND pg_get_constraintdef(k.oid) !~ 'poanson_separatori|fn_ctc_poansoane_parseaza')) AS permis_de_pre
-  FROM pg_depend d
- WHERE d.refclassid = 'pg_proc'::regclass
-   AND d.refobjid IN (to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)'))
- ORDER BY 1;
+\echo === 1b. inchiderea (functiile care cheama listele / desfacerea, tranzitiv) si consumatorii persistenti = cele revizuite de $pre$ (inchidere_egal = t, consumatori_egal = t)
+-- acelasi calcul ca blocul CONSUMATORI din migrare, doar citire (DO fara scrieri, in tranzactia READ ONLY); listele complete in NOTICE
+DO $c$
+DECLARE v_inch oid[] := ARRAY[to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)')]; v_nou oid[]; v_re text; v_a text; v_b text;
+BEGIN
+  LOOP
+    SELECT '\m(' || string_agg(DISTINCT regexp_replace(q.proname::text, '([^A-Za-z0-9_])', '\\\1', 'g'), '|') || ')\M' INTO v_re FROM pg_proc q WHERE q.oid = ANY (v_inch);
+    SELECT array_agg(p.oid) INTO v_nou FROM pg_proc p
+     WHERE p.oid <> ALL (v_inch)
+       AND (p.prosrc ~ v_re OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+                                          AND d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch)));
+    EXIT WHEN v_nou IS NULL;
+    v_inch := v_inch || v_nou;
+  END LOOP;
+  SELECT count(*) || ':' || md5(string_agg(x.s, ',' ORDER BY x.s COLLATE "C")) INTO v_a FROM (
+    SELECT p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), '')) AS s
+      FROM pg_proc p WHERE p.oid = ANY (v_inch) AND p.oid NOT IN (to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)'))) x;
+  SELECT count(*) || ':' || md5(coalesce(string_agg(x.s, ',' ORDER BY x.s COLLATE "C"), '')) INTO v_b FROM (
+    SELECT CASE WHEN d.classid = 'pg_constraint'::regclass
+                THEN coalesce((SELECT n.nspname || '.' || c.relname || '.' || k.conname || '=' || k.contype::text || ':' || md5(pg_get_constraintdef(k.oid))
+                                 FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE k.oid = d.objid), 'constrangere:' || d.objid)
+                ELSE d.classid::regclass::text || ':' || d.objid || ':' || d.objsubid END || '>' || d.refobjid::regproc::text || ':' || d.deptype::text AS s
+      FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch) AND d.classid <> 'pg_proc'::regclass) x;
+  RAISE NOTICE 'inchidere % inchidere_egal=% | consumatori % consumatori_egal=%', v_a, v_a = '8:17d31863da19447ba6d4d5382c2da967', v_b, v_b = '9:dea4f270e8440d84507cde53f9c5b9d1';
+  RAISE NOTICE 'inchiderea: %', (SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text COLLATE "C") FROM pg_proc p WHERE p.oid = ANY (v_inch));
+  RAISE NOTICE 'consumatorii: %', (SELECT string_agg(pg_describe_object(d.classid, d.objid, d.objsubid), '; ' ORDER BY 1) FROM pg_depend d
+                                    WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch) AND d.classid <> 'pg_proc'::regclass);
+END $c$;
 
 \echo === 2. celulele de poanson: azi (functia de azi) fata de dupa migrare (regula noua inline); schimbate_fara_punct_si_virgula astepta 0
 WITH s AS (
@@ -72,12 +90,16 @@ WITH s AS (
 SELECT poanson AS celula, coalesce(dupa::text, 'NULL (necunoscuta)') AS dupa_migrare, count(*) AS suduri,
        string_agg(DISTINCT proiect_id::text, ',') AS proiecte
   FROM s GROUP BY poanson, dupa ORDER BY count(*) DESC, poanson LIMIT 200;
-\echo === 3b. codurile noi aparute din celulele cu „;”: cate sunt deja in registrul ctc_poansoane (activ)
-WITH c AS (
-  SELECT DISTINCT v AS cod
+\echo === 3b. codurile care apar DOAR din celulele cu „;” desfacute complet dupa migrare (o celula cu un fragment invalid ramane necunoscuta si nu da niciun cod; review r1 P2): cate sunt deja in registrul ctc_poansoane (activ)
+WITH s AS (
+  SELECT n.dupa
     FROM public.izo_suduri x
-    CROSS JOIN LATERAL regexp_split_to_table(btrim(upper(x.poanson), E'/,+; \t\r\n'), '[/,+;[:space:]]+') v
-   WHERE strpos(coalesce(x.poanson, ''), ';') > 0 AND v ~ '^[A-Z0-9][A-Z0-9.-]{0,19}$')
+    CROSS JOIN LATERAL (SELECT btrim(upper(coalesce(x.poanson, '')), E'/,+; \t\r\n') AS t) c
+    CROSS JOIN LATERAL (SELECT CASE WHEN c.t = '' THEN NULL
+                                    WHEN EXISTS (SELECT 1 FROM regexp_split_to_table(c.t, '[/,+;[:space:]]+') v WHERE v !~ '^[A-Z0-9][A-Z0-9.-]{0,19}$') THEN NULL
+                                    ELSE ARRAY(SELECT DISTINCT v FROM regexp_split_to_table(c.t, '[/,+;[:space:]]+') v ORDER BY v) END AS dupa) n
+   WHERE strpos(coalesce(x.poanson, ''), ';') > 0),
+     c AS (SELECT DISTINCT u AS cod FROM s CROSS JOIN LATERAL unnest(s.dupa) u WHERE s.dupa IS NOT NULL)
 SELECT count(*) AS coduri_distincte, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM public.ctc_poansoane p WHERE p.cod = c.cod AND p.stare = 'activa')) AS in_registru
   FROM c;
 

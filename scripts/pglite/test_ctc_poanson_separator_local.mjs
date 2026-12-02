@@ -11,8 +11,12 @@
 // 4. Refuzurile migrării și ale revenirii (nimic schimbat); aplicare → revenire (= starea 20270126a, inclusiv dry-run-ul 20270126a) → reaplicare → revenire
 //    → revenirea 20270126a.
 // 5. MUTANȚI: structurali (postcondițiile îi prind), comportamentali (postcondițiile scoase: dry-run-ul îi prinde), pe preflight-ul pe date și pe revenire.
+// 1b (review r1 P1-1 / P1-2 / P2): blocul CONSUMATORI identic în migrare / revenire; constantele = 8 RPC-uri + 9 CHECK-uri S9a scrise de mână (corpurile din
+//    revenirea 20270126a); contraexemplele (CHECK pe md5-ul listelor, wrapper + index parțial, wrapper pe două niveluri, BEGIN ATOMIC, RPC schimbat) =
+//    refuz, și pe revenire; preview-ul rulat pe bază (fără \echo).
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_ctc_poanson_separator_local.mjs
-//   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite; --scrie-obiecte rescrie lista L15)
+//   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite; --scrie-obiecte rescrie lista L15; --diag-inchidere tipărește
+//    amprentele închiderii / consumatorilor calculate pe bază, pentru actualizarea constantelor)
 import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { randomBytes, createHash } from 'node:crypto'
@@ -152,6 +156,18 @@ async function ca(db, cont, sql, params = []) {
   catch (e) { await db.exec('ROLLBACK'); return { code: e.code, message: e.message } }
 }
 
+if (process.argv.includes('--diag-inchidere')) {
+  const db = await bazaNoua()
+  let t = MIG
+  for (let i = 0; i < 3; i++) {
+    const r = await livreaza(db, t, { final: 'ROLLBACK' })
+    console.log(r.ok ? 'OK' : r.eroare)
+    const m = /: (\d+:[0-9a-f]{32}) = /.exec(r.eroare || '')
+    if (!m) break
+    t = t.includes("'__INCHIDERE__'") ? t.replace("'__INCHIDERE__'", `'${m[1]}'`) : t.replace("'__CONSUMATORI__'", `'${m[1]}'`)
+  }
+  process.exit(0)
+}
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 console.log('0. validatorul runnerului, fișierele, detectorul porților')
 {
@@ -205,6 +221,55 @@ const C27 = { o: corp(MIG, 'CREATE OR REPLACE FUNCTION public.fn_ctc_sudare_opti
     && linie(REV, 'COMMENT ON FUNCTION public.fn_ctc_poansoane_parseaza(text)') === linie(MIG_S9A, 'COMMENT ON FUNCTION public.fn_ctc_poansoane_parseaza(text)')
     && !REV.includes('COMMENT ON FUNCTION public.fn_ctc_sudare_optiuni') && !MIG.includes('COMMENT ON FUNCTION public.fn_ctc_sudare_optiuni'),
   'revenirea: blocurile CREATE + comentariul desfacerii = 20270126a VERBATIM; comentariul listelor neatins de ambele')
+}
+
+console.log('1b. garda consumatorilor (review r1 P1-1 / P1-2): blocul identic în migrare / revenire / preview; constantele = căile revizuite din 20270126a')
+const BLOC = t => intre(t, '  -- >>> CONSUMATORI', '  -- <<< CONSUMATORI')
+const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.length); return i < 0 || j < 0 ? null : t.slice(i, j) }
+{
+  ok(BLOC(MIG) && BLOC(MIG) === BLOC(REV) && MIG.split('-- >>> CONSUMATORI').length === 2 && REV.split('-- >>> CONSUMATORI').length === 2,
+    'blocul CONSUMATORI e identic (octet cu octet) în migrare și în revenire, o singură dată în fiecare')
+  const PRE = citeste(F_PREVIEW)
+  const C_INCH = (/IS DISTINCT FROM '(\d+:[0-9a-f]{32})' THEN\n    RAISE EXCEPTION '%: inchiderea/.exec(BLOC(MIG)) || [])[1]
+  const C_CONS = (/IS DISTINCT FROM '(\d+:[0-9a-f]{32})' THEN\n    RAISE EXCEPTION '%: consumatorii/.exec(BLOC(MIG)) || [])[1]
+  ok(C_INCH && C_CONS && PRE.includes(`v_a = '${C_INCH}'`) && PRE.includes(`v_b = '${C_CONS}'`), `preview-ul compară cu aceleași constante (${C_INCH} / ${C_CONS})`)
+  // închiderea revizuită, scrisă de mână: RPC-urile S9a care numesc listele sau desfacerea; corpurile = corp_md5 din detaliul revenirii 20270126a (sursă
+  // independentă de baza probei); argumentele de identitate citite din bază
+  const RPC = ['fn_ctc_executie_salveaza', 'fn_ctc_poanson_adauga', 'fn_ctc_semnatari_perioade', 'fn_ctc_semnatari_verifica', 'fn_ctc_sudori_propune',
+    'fn_ctc_titulari', 'fn_ctc_titulari_interne', 'fn_ctc_titulari_perioade_interne']
+  const corpRev = Object.fromEntries([...REV_S9A.matchAll(/\('[^']+', '(fn_ctc_\w+)', jsonb_build_object\([^\n]*'corp_md5', '([0-9a-f]{32})'\)\)/g)].map(m => [m[1], m[2]]))
+  const db = await bazaNoua()
+  const arg = Object.fromEntries((await db.query(`SELECT proname AS n, pg_get_function_identity_arguments(oid) AS a FROM pg_proc WHERE proname = ANY ($1)`, [RPC])).rows.map(r => [r.n, r.a]))
+  const s = RPC.map(n => `public.${n}(${arg[n]})=${corpRev[n]}`).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  ok(RPC.every(n => corpRev[n] && arg[n] !== undefined) && C_INCH === `8:${md5(s.join(','))}`, `închiderea = cele 8 RPC-uri S9a scrise de mână, cu corpurile din revenirea 20270126a (${C_INCH})`)
+  // consumatorii: cele 9 CHECK-uri S9a scrise de mână (tabel.nume), definiția deparsată din bază
+  const CHK = ['ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_procedee_check', 'ctc_poansoane.ctc_poansoane_cod_check', 'ctc_proceduri_sudare.ctc_proceduri_sudare_material_grupe_check',
+    'ctc_proceduri_sudare.ctc_proceduri_sudare_pozitii_check', 'ctc_proceduri_sudare.ctc_proceduri_sudare_procedee_check', 'ctc_proceduri_sudare.ctc_proceduri_sudare_tip_check',
+    'ctc_proceduri_sudare.ctc_proceduri_sudare_tip_imbinare_check', 'ctc_sudare_intentii.ctc_sudare_intentii_operatie_check', 'ctc_sudura_executii.ctc_sudura_executii_procedee_ctc_check']
+  const defs = Object.fromEntries((await db.query(`SELECT c.relname || '.' || k.conname AS n, md5(pg_get_constraintdef(k.oid)) AS m FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid WHERE c.relname || '.' || k.conname = ANY ($1)`, [CHK])).rows.map(r => [r.n, r.m]))
+  const sc = CHK.map(n => `public.${n}=c:${defs[n]}>fn_ctc_sudare_optiuni:n`).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  ok(CHK.every(n => defs[n]) && C_CONS === `9:${md5(sc.join(','))}`, `consumatorii = cele 9 CHECK-uri S9a scrise de mână, pe definiția din bază (${C_CONS})`)
+  // CHECK-urile citesc DOAR chei neschimbate (sursa: textul definițiilor)
+  const txt = (await db.query(`SELECT string_agg(pg_get_constraintdef(k.oid), ' ') AS t FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid WHERE c.relname || '.' || k.conname = ANY ($1)`, [CHK])).rows[0].t
+  const chei = [...new Set([...txt.matchAll(/fn_ctc_sudare_optiuni\(\) ->>? '(\w+)'/g)].map(m => m[1]))].sort()
+  ok(JSON.stringify(chei) === JSON.stringify(['material_grupe', 'operatii', 'poanson_re', 'pozitii', 'procedee', 'tip_imbinare', 'tipuri_procedura']),
+    'cele 9 CHECK-uri citesc doar chei neschimbate de 20270127a: ' + chei.join(', '))
+  // preview-ul (fără \\echo) rulează pe bază, doar citire: constantele egale, nicio celulă desfăcută azi schimbată; 3b nu numără fragmentele unei celule
+  // care rămâne necunoscută (review r1 P2: „QQ1;?” nu dă QQ1)
+  await db.exec(`INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa) VALUES (1, 1, 9, 'linie', 'aprobata', 'QQ1;?', 'dosar');
+    CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (version text PRIMARY KEY, name text, statements text[]);
+    INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('20270126120000', '20270126a_ctc_wps_sudori') ON CONFLICT DO NOTHING`)
+  const note = []
+  const rez = await db.exec(PRE.split('\n').filter(l => !l.startsWith('\\echo')).join('\n'), { onNotice: n => note.push(n.message) })
+  const rand = c => rez.map(r => r.rows?.[0]).find(r => r && c in r)
+  const r2 = rand('schimbate_fara_punct_si_virgula'), r3b = rand('coduri_distincte'), r1 = rand('corp_egal')
+  ok(note.some(n => /inchidere_egal=(t|true) \| consumatori .* consumatori_egal=(t|true)$/.test(n)), 'preview 1b: închiderea și consumatorii egali cu cei revizuiți: ' + (note.find(n => /^inchidere /.test(n)) || '-').slice(0, 120))
+  ok(r1 && rez.filter(r => r.rows?.[0] && 'corp_egal' in r.rows[0]).flatMap(r => r.rows).every(x => x.corp_egal && x.atribute_egal && x.drepturi_egal && x.comentariu_egal),
+    'preview 1: corp / atribute / drepturi / comentariu egale pe ambele funcții')
+  ok(r2 && Number(r2.cu_punct_si_virgula) === 2 && Number(r2.castigate) === 1 && Number(r2.schimbate_fara_punct_si_virgula) === 0 && Number(r2.desfacute_azi_altfel_dupa) === 0
+    && Number(r2.cu_punct_si_virgula_tot_necunoscute) === 1, 'preview 2: 2 celule cu „;”, 1 câștigată (AB1;X9), 1 tot necunoscută (QQ1;?), nimic altceva schimbat: ' + JSON.stringify(r2))
+  ok(r3b && Number(r3b.coduri_distincte) === 2 && Number(r3b.in_registru) === 0, 'preview 3b: doar AB1 + X9 (QQ1 din celula necunoscută nu e numărat): ' + JSON.stringify(r3b))
+  await db.close()
 }
 
 console.log('2. comportamentul după aplicare: cazurile, dry-run-ul de clonă, propunerea')
@@ -314,9 +379,20 @@ console.log('4. refuzurile migrării și ale revenirii (nimic schimbat)')
     ['corpul listelor schimbat', `CREATE OR REPLACE FUNCTION public.fn_ctc_sudare_optiuni() RETURNS jsonb LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$ SELECT '{}'::jsonb $f$`, /functiile nu sunt cele din 20270126a/],
     ['EXECUTE dat lui anon', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_poansoane_parseaza(text) TO anon', /functiile nu sunt cele din 20270126a/],
     ['desfacerea VOLATILE', 'ALTER FUNCTION public.fn_ctc_poansoane_parseaza(text) VOLATILE', /functiile nu sunt cele din 20270126a/],
-    ['un index pe rezultatul desfacerii', 'CREATE INDEX zz_poanson_ix ON public.izo_suduri ((public.fn_ctc_poansoane_parseaza(poanson)))', /alte obiecte depind/],
-    ['un CHECK care citește separatoarele', `ALTER TABLE public.ctc_poansoane ADD CONSTRAINT zz_sep_ck CHECK (cod !~ (public.fn_ctc_sudare_optiuni() ->> 'poanson_separatori'))`, /alte obiecte depind/],
-    ['o coloană generată pe listă', `ALTER TABLE public.izo_suduri ADD COLUMN zz_c text GENERATED ALWAYS AS (public.fn_ctc_sudare_optiuni() ->> 'poanson_re') STORED`, /alte obiecte depind/]]) {
+    ['un index pe rezultatul desfacerii', 'CREATE INDEX zz_poanson_ix ON public.izo_suduri ((public.fn_ctc_poansoane_parseaza(poanson)))', /consumatorii persistenti/],
+    ['un CHECK care citește separatoarele', `ALTER TABLE public.ctc_poansoane ADD CONSTRAINT zz_sep_ck CHECK (cod !~ (public.fn_ctc_sudare_optiuni() ->> 'poanson_separatori'))`, /consumatorii persistenti/],
+    ['o coloană generată pe listă', `ALTER TABLE public.izo_suduri ADD COLUMN zz_c text GENERATED ALWAYS AS (public.fn_ctc_sudare_optiuni() ->> 'poanson_re') STORED`, /consumatorii persistenti/],
+    // review r1 P1-1: un CHECK pe TOATĂ valoarea listelor (nu numește separatoarele) trecea filtrul vechi
+    ['un CHECK pe md5-ul listelor (r1 P1-1)', `ALTER TABLE public.ctc_poansoane ADD CONSTRAINT zz_md5_ck CHECK (md5(public.fn_ctc_sudare_optiuni()::text) = '214ba0e2588f376d3c63298de0b201c1')`, /consumatorii persistenti/],
+    ['un CHECK S9a redefinit sub același nume', `ALTER TABLE public.ctc_poansoane DROP CONSTRAINT ctc_poansoane_cod_check, ADD CONSTRAINT ctc_poansoane_cod_check CHECK (cod ~ (public.fn_ctc_sudare_optiuni() ->> 'poanson_separatori') OR true)`, /consumatorii persistenti/],
+    // review r1 P1-2: consumatori INDIRECȚI (wrapper fără dependență în pg_depend)
+    ['wrapper IMMUTABLE + index parțial (r1 P1-2)', `CREATE FUNCTION public.zz_wrap(text) RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $z$ SELECT public.fn_ctc_poansoane_parseaza($1) $z$;
+      CREATE INDEX zz_partial ON public.izo_suduri (id) WHERE public.zz_wrap(poanson) IS NOT NULL`, /inchiderea functiilor/],
+    ['wrapper pe două niveluri + CHECK', `CREATE FUNCTION public.zz_w1() RETURNS jsonb LANGUAGE sql STABLE AS $z$ SELECT public.fn_ctc_sudare_optiuni() $z$;
+      CREATE FUNCTION zz_w2() RETURNS text LANGUAGE sql STABLE AS $z$ SELECT public.zz_w1() ->> 'poanson_separatori' $z$;
+      ALTER TABLE public.ctc_carti ADD CONSTRAINT zz_w_ck CHECK (zz_w2() IS NOT NULL)`, /inchiderea functiilor/],
+    ['wrapper BEGIN ATOMIC în altă schemă', `CREATE SCHEMA zz; CREATE FUNCTION zz.w(t text) RETURNS text[] LANGUAGE sql IMMUTABLE BEGIN ATOMIC SELECT public.fn_ctc_poansoane_parseaza(t); END`, /inchiderea functiilor/],
+    ['un RPC din închidere schimbat (doar un comentariu în corp)', `DO $d$ BEGIN EXECUTE replace(pg_get_functiondef('public.fn_ctc_titulari(bigint, text, date)'::regprocedure), 'BEGIN', E'BEGIN\\n  -- schimbat'); END $d$`, /inchiderea functiilor/]]) {
     const d2 = await bazaNoua()
     await d2.exec(sql)
     const r = await livreaza(d2, MIG)
@@ -340,8 +416,18 @@ console.log('4. refuzurile migrării și ale revenirii (nimic schimbat)')
   await db.exec(`COMMENT ON FUNCTION public.fn_ctc_poansoane_parseaza(text) IS ${"'" + linie(MIG, 'COMMENT ON FUNCTION public.fn_ctc_poansoane_parseaza(text) IS ').split(" IS '")[1]}`)
   await db.exec('CREATE INDEX zz_poanson_ix ON public.izo_suduri ((public.fn_ctc_poansoane_parseaza(poanson)))')
   const ri = await revino(db)
-  ok(!ri.ok && /alte obiecte depind/.test(ri.eroare), 'revenirea cu un index pe desfacere = refuz: ' + (ri.eroare || 'APLICAT').slice(0, 100))
+  ok(!ri.ok && /consumatorii persistenti/.test(ri.eroare), 'revenirea cu un index pe desfacere = refuz: ' + (ri.eroare || 'APLICAT').slice(0, 100))
   await db.exec('DROP INDEX public.zz_poanson_ix')
+  // review r1 P1-2 și pe revenire: un wrapper + index parțial creat între timp = refuz
+  await db.exec(`CREATE FUNCTION public.zz_wrap(text) RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $z$ SELECT public.fn_ctc_poansoane_parseaza($1) $z$;
+    CREATE INDEX zz_partial ON public.izo_suduri (id) WHERE public.zz_wrap(poanson) IS NOT NULL`)
+  const rw = await revino(db)
+  ok(!rw.ok && /inchiderea functiilor/.test(rw.eroare) && await foto(db) === s1, 'revenirea cu wrapper + index parțial = refuz, nimic schimbat: ' + (rw.eroare || 'APLICAT').slice(0, 100))
+  await db.exec('DROP INDEX public.zz_partial; DROP FUNCTION public.zz_wrap(text)')
+  await db.exec(`ALTER TABLE public.ctc_poansoane ADD CONSTRAINT zz_md5_ck CHECK (md5(public.fn_ctc_sudare_optiuni()::text) = '38c9473bcd78a25bcd886a5b0a184c8b')`)
+  const rk = await revino(db)
+  ok(!rk.ok && /consumatorii persistenti/.test(rk.eroare) && await foto(db) === s1, 'revenirea cu un CHECK pe md5-ul listelor = refuz: ' + (rk.eroare || 'APLICAT').slice(0, 100))
+  await db.exec('ALTER TABLE public.ctc_poansoane DROP CONSTRAINT zz_md5_ck')
   const rok = await revino(db)
   ok(rok.ok && await foto(db) === s0, 'revenirea după curățare = starea 20270126a' + (rok.ok ? '' : ': ' + rok.eroare))
   await db.close()
@@ -396,7 +482,7 @@ console.log('5. MUTANȚI')
     const db = await bazaNoua()
     const s0 = await foto(db)
     const r = await livreaza(db, aplica(MIG, [["(SELECT btrim(upper(coalesce(s.poanson, '')), E'/,+; \\t\\r\\n') AS t) c", "(SELECT btrim(upper(coalesce(s.poanson, '')), E',+; \\t\\r\\n') AS t) c"]]))
-    ok(!r.ok && /1 celule de poanson fara „;” s-ar desface altfel/.test(r.eroare || '') && await foto(db) === s0, 'preflight-ul pe date: o regulă care schimbă o celulă fără „;” = refuz: ' + (r.eroare || 'APLICAT').slice(0, 100))
+    ok(!r.ok && /1 celule de poanson \(fara „;” sau desfacute azi\) s-ar desface altfel/.test(r.eroare || '') && await foto(db) === s0, 'preflight-ul pe date: o regulă care schimbă o celulă fără „;” = refuz: ' + (r.eroare || 'APLICAT').slice(0, 100))
     await db.close()
   }
   // revenirea: un corp vechi alterat (păstrează „;”) = prins de postcondiția revenirii; nimic schimbat
