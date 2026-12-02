@@ -206,14 +206,27 @@ export function restanteImpartire(stocare, { proiectId, tronsonId, sha }) {
   return { intrari, invalide, eroare: null }
 }
 
-// ── cererea TRIMISĂ, păstrată în browser ÎNAINTEA trimiterii (review PR #1255 r4 P1) ──────────────
-// Cheia cererii de împărțire nu mai trăiește doar în memoria panoului: înaintea fiecărei trimiteri se scrie (și se recitește) intrarea
-// „trimisa” = cheia + sursa (proiect, tronson, amprenta, calea urcată) + corpul cererii (ai, granițe). Un panou închis / o pagină reîncărcată
-// cât răspunsul era în drum nu mai pierde cheia: la alegerea aceluiași PDF intrarea se preia și cererea se REPETĂ pe aceeași cheie
-// (serverul: `gata` = același rezultat, fără plată; rezervată = „în curs”), nicio cheie nouă cât intrarea există (L05). O intrare pe cheie
-// (nu listă comună), prefix propriu, separat de salvările restante (`izoNdtImpartire:`). Iese DOAR la rezultat cert (decizieCerereTrimisa)
-// sau la „Pornește o împărțire nouă” (intenția nouă, explicită, a omului).
+// ── cererea TRIMISĂ, păstrată în browser ÎNAINTEA trimiterii (review PR #1255 r4 P1, reconcilierea fără cost r6) ──────────────
+// Cheia cererii de împărțire nu trăiește doar în memoria panoului: înaintea fiecărei trimiteri se scrie (și se recitește) intrarea
+// „trimisa” = cheia + sursa (proiect, tronson, amprenta, calea urcată) + corpul cererii (ai, granițe) + momentul trimiterii. Nescrisă =
+// cererea care poate costa NU pleacă fără confirmarea explicită a omului (r6 P1-1). O intrare pe cheie (nu listă comună), prefix propriu,
+// separat de salvările restante (`izoNdtImpartire:`).
+// r6 (principiul): ecranul NU mai repetă niciodată singur o cerere care poate costa. Starea cheii se află GRATUIT din sud_impartiri (SELECT
+// prin RLS fn_sud_drept_buletine, 20270128a): gata → rezultatul se preia pe aceeași cheie (serverul răspunde `gata` fără plată); rezervat →
+// „în lucru, așteaptă”; esuat → o împărțire nouă e permisă; rând absent → nimic automat, omul apasă explicit (aceeași cheie, cel mult o
+// plată); citirea picată = necunoscut = blocaj pentru o cheie nouă (L05 / L18). Intrarea iese DOAR când buletinele rezultate s-au înregistrat,
+// când omul renunță explicit, sau când serverul arată cert că pe cheie nu s-a consumat nimic (rând absent / eșuat după un răspuns cert).
 export const PREFIX_CERERE_IMPARTIRE = 'izoNdtImpCerere:'
+// Pragurile reconcilierii: funcția edge se oprește la ~150 s, iar rezervarea e primul ei apel cu efect → la 5 minute după ULTIMA trimitere
+// (ceasul browserului, ambele momente) nicio cerere a cheii nu mai poate crea rândul; un rând `rezervat` mai nou de 10 minute (creat_la al
+// serverului față de ceasul browserului, cu marjă pentru diferența de ceas; serverul zice „necunoscut” după 5) e tratat ca încă în lucru.
+export const PRAG_IN_DRUM_MS = 5 * 60 * 1000
+export const PRAG_IN_LUCRU_MS = 10 * 60 * 1000
+// coloanele citite din sud_impartiri (verificate în 20270128a: CREATE TABLE public.sud_impartiri); rezultatul (jsonb mare) NU se citește:
+// părțile le face funcția edge pe aceeași cheie, fără plată
+export const COLOANE_IMPARTIRI = 'cheie_idempotenta, proiect_id, tronson_id, fisier_path, fisier_sha256, stare, eroare_cod, cost_cunoscut, creat_la, incheiat_la'
+const STARI_RAND = ['rezervat', 'gata', 'esuat']
+const momentValid = v => typeof v === 'string' && Number.isFinite(Date.parse(v))
 
 // granițele trimise: intervale [a, b] consecutive de la pagina 1 (forma lui parseazaParti), cel mult 40 (limita edge-ului)
 function partiValide(p) {
@@ -227,16 +240,20 @@ function partiValide(p) {
 }
 
 function cerereTrimisaValida(x) {
-  return esteObiect(x) && x.v === 1 && x.faza === 'trimisa' && typeof x.cheie === 'string' && RE_UUID.test(x.cheie)
+  return esteObiect(x) && x.v === 2 && x.faza === 'trimisa' && typeof x.cheie === 'string' && RE_UUID.test(x.cheie)
     && Number.isSafeInteger(x.proiect_id) && x.proiect_id > 0 && Number.isSafeInteger(x.tronson_id) && x.tronson_id > 0
     && typeof x.sha === 'string' && RE_SHA.test(x.sha) && typeof x.path === 'string' && RE_UUID_CALE.test(x.path)
     && x.path.split('/')[0] === String(x.proiect_id) && x.path.split('/')[1] === String(x.tronson_id)
-    && typeof x.ai === 'boolean' && (x.parti === null || partiValide(x.parti)) && typeof x.creat_la === 'string'
+    && typeof x.ai === 'boolean' && (x.parti === null || partiValide(x.parti)) && momentValid(x.creat_la) && momentValid(x.trimis_la)
 }
 
-/** Intrarea „cerere trimisă” (forma păstrată în browser); null dacă datele nu au forma așteptată. */
-export function cerereTrimisa({ cheie, proiectId, tronsonId, sha, path, ai, parti = null, creatLa = new Date().toISOString() }) {
-  const x = { v: 1, faza: 'trimisa', cheie, proiect_id: proiectId, tronson_id: tronsonId, sha, path, ai, parti: parti ?? null, creat_la: creatLa }
+/**
+ * Intrarea „cerere trimisă” (forma păstrată în browser); null dacă datele nu au forma așteptată. `creatLa` = prima trimitere a cheii,
+ * `trimisLa` = trimiterea de acum (rescrisă înaintea fiecărei trimiteri; pragul „poate încă în drum” se socotește de la ea).
+ */
+export function cerereTrimisa({ cheie, proiectId, tronsonId, sha, path, ai, parti = null, creatLa, trimisLa = new Date().toISOString() }) {
+  const x = { v: 2, faza: 'trimisa', cheie, proiect_id: proiectId, tronson_id: tronsonId, sha, path, ai, parti: parti ?? null,
+    creat_la: creatLa ?? trimisLa, trimis_la: trimisLa }
   return cerereTrimisaValida(x) ? x : null
 }
 
@@ -277,19 +294,94 @@ export function cereriTrimise(stocare, { proiectId, tronsonId, sha }) {
 }
 
 /**
- * Iese intrarea „trimisa” după acest răspuns? (L05: doar la rezultat cert)
- *  * da — cheia e dovedit nefolosită (cheiaDupaRaspuns = null: nimic consumat pe ea, niciodată);
- *  * da — rezultatul `ok` a ajuns în panoul deschis (`aplicat`) și cererea l-a cerut cu AI dacă vreo trimitere pe cheie a cerut AI
- *    (`aiTrimis`; altfel rezervarea unei trimiteri anterioare cu AI rămâne de reconciliat);
- *  * nu — orice altceva: rețea / 5xx / în curs / necunoscută / eșuată cu cost / nesalvat (salvarea restantă are cheia ei) / succes întârziat
- *    după închiderea panoului (nimeni nu l-a văzut: la redeschidere se cere din nou pe ACEEAȘI cheie → `gata`, fără plată).
- * @param {{ai?: boolean}} cer  cererea (cheia) din panou; `ai` = vreo trimitere pe cheie a cerut AI
+ * Ce se face cu intrarea „trimisa” după un răspuns (r6, L05). Rezultatul `ok` NU o mai scoate (r5 P1-2): intrarea iese abia la înregistrarea
+ * buletinelor sau la renunțarea omului.
+ *  * 'sterge'   — nicio trimitere pe cheie n-a cerut AI (`ai` false): pe cheie nu se poate plăti nimic (funcția edge rezervă doar cu AI);
+ *  * 'verifica' — răspunsul dovedește că ACEASTĂ trimitere n-a consumat nimic (cheiaDupaRaspuns = null) → se citește rândul cheii din
+ *                 sud_impartiri (gratuit) și decide dupaVerificare (absent / eșuat = iese; altfel rămâne);
+ *  * 'pastreaza' — orice altceva: succes, rețea / 5xx / în curs / necunoscută / eșuată cu cost / nesalvat.
+ * @param {{ai?: boolean, atinsa?: boolean}} cer  cererea din panou; `ai` = vreo trimitere pe cheie a cerut AI, `atinsa` = cheia mai fusese trimisă
  */
-export function decizieCerereTrimisa(cer, r, { aplicat = false, aiTrimis = false } = {}) {
+export function decizieCerereTrimisa(cer, r) {
   if (!cer) return 'pastreaza'
-  if (cheiaDupaRaspuns(cer, r) === null) return 'sterge'
-  if (r?.tip === 'ok' && aplicat === true && (aiTrimis === true || cer.ai !== true)) return 'sterge'
+  if (cer.ai !== true) return 'sterge'
+  if (cheiaDupaRaspuns(cer, r) === null) return 'verifica'
   return 'pastreaza'
+}
+
+/**
+ * După 'verifica': iese intrarea? Rândul `esuat` = cererea încheiată (o reluare pe cheie răspunde „eșuată”, fără plată) → da. Rândul absent →
+ * da DOAR la prima trimitere a cheii (răspunsul ei a sosit, deci nicio altă trimitere a cheii nu mai e în drum); o cheie trimisă și înainte
+ * poate avea o trimitere încă în drum care să rezerve mai târziu → rămâne (iese la „împărțire nouă”, după PRAG_IN_DRUM_MS). Citirea picată
+ * (`stare` null) / rezervat / gata = rămâne (L18).
+ */
+export function dupaVerificare(stare, { primaTrimitere = false } = {}) {
+  if (stare === 'esuat') return 'sterge'
+  if (stare === 'absent' && primaTrimitere === true) return 'sterge'
+  return 'pastreaza'
+}
+
+/**
+ * Rândurile citite din sud_impartiri pentru cheile intrărilor → { eroare } sau { stari: Map(cheie → { stare: rezervat|gata|esuat|absent,
+ * rand }) }. Eroarea de citire (rețea, RLS, tabel lipsă) = necunoscut (L05 / L18), NU „absent”. Un rând care nu e al cererii (altă cale /
+ * amprentă / proiect / tronson), cu altă stare decât cele trei, fără creat_la sau dublat = eroare, nu se folosește parțial (L12).
+ */
+export function stariImpartiri({ data = null, error = null } = {}, intrari = []) {
+  if (error) return { eroare: txt(error.message || error.code || 'eroare la citire') || 'eroare la citire', stari: null }
+  if (!Array.isArray(data)) return { eroare: 'răspunsul serverului nu are forma așteptată', stari: null }
+  const dupaCheie = new Map(intrari.map(x => [String(x.cheie).toLowerCase(), x]))
+  const randuri = new Map()
+  for (const r of data) {
+    const k = esteObiect(r) && typeof r.cheie_idempotenta === 'string' ? r.cheie_idempotenta.toLowerCase() : null
+    const x = k ? dupaCheie.get(k) : null
+    if (!x || randuri.has(k)) return { eroare: 'serverul a întors un rând neașteptat', stari: null }
+    if (Number(r.proiect_id) !== x.proiect_id || Number(r.tronson_id) !== x.tronson_id || r.fisier_path !== x.path || r.fisier_sha256 !== x.sha) {
+      return { eroare: 'cererea de pe server e legată de alt fișier (cheie folosită pentru altă cerere)', stari: null }
+    }
+    if (!STARI_RAND.includes(r.stare) || !momentValid(r.creat_la)) return { eroare: 'rândul serverului nu are forma așteptată', stari: null }
+    randuri.set(k, r)
+  }
+  const stari = new Map()
+  for (const [k, x] of dupaCheie) { const r = randuri.get(k) || null; stari.set(x.cheie, { stare: r ? r.stare : 'absent', rand: r }) }
+  return { eroare: null, stari }
+}
+
+const proaspat = (moment, acum, prag) => { const t = Date.parse(moment); return !Number.isFinite(t) || acum - t < prag }
+
+/**
+ * Starea de reconciliere a PDF-ului ales, din intrările lui (cele mai noi întâi) și stările citite → { tip, intrare }:
+ *  in_lucru (vreun rând rezervat proaspăt: nicio cerere, se așteaptă) > gata (rezultatul se preia pe cheie, fără plată) > necunoscuta
+ *  (rezervat vechi: costul ei e necunoscut) > absent (nimic automat: omul apasă explicit, aceeași cheie) > esuat (o împărțire nouă e permisă).
+ *  Intrările fără AI și fără rând nu contează (pe ele nu se plătește nimic). null = nimic de reconciliat.
+ */
+export function decizieReconciliere(intrari, stari, { acum = Date.now() } = {}) {
+  const cu = intrari.map(x => ({ x, s: stari.get(x.cheie) })).filter(o => o.s && !(o.s.stare === 'absent' && o.x.ai !== true))
+  const prima = f => cu.find(f)
+  let o = prima(({ s }) => s.stare === 'rezervat' && proaspat(s.rand.creat_la, acum, PRAG_IN_LUCRU_MS))
+  if (o) return { tip: 'in_lucru', intrare: o.x, rand: o.s.rand }
+  if ((o = prima(({ s }) => s.stare === 'gata'))) return { tip: 'gata', intrare: o.x, rand: o.s.rand }
+  if ((o = prima(({ s }) => s.stare === 'rezervat'))) return { tip: 'necunoscuta', intrare: o.x, rand: o.s.rand }
+  if ((o = prima(({ s }) => s.stare === 'absent'))) return { tip: 'absent', intrare: o.x, rand: null }
+  if ((o = prima(({ s }) => s.stare === 'esuat'))) return { tip: 'esuat', intrare: o.x, rand: o.s.rand }
+  return null
+}
+
+/**
+ * „Pornește o împărțire nouă” (r6 P1-3): poate ieși intrarea cheii vechi?
+ *  'sterge'               — rândul eșuat; sau absent CERT: fără AI pe cheie, ori ultima trimitere e mai veche de PRAG_IN_DRUM_MS și nicio
+ *                           trimitere a cheii nu e în drum în acest tab;
+ *  'confirma_gata'        — rezultat plătit, buletinele neînregistrate: iese doar dacă omul renunță explicit (o împărțire nouă plătește din nou);
+ *  'confirma_necunoscuta' — rezervat vechi (funcția edge s-a oprit fără să închidă cererea, costul necunoscut): doar renunțarea explicită;
+ *  'in_lucru'             — rezervat proaspăt: nu (se așteaptă);
+ *  'poate_in_drum'        — absent, dar o trimitere a cheii poate încă rezerva: nu (se reverifică peste câteva minute).
+ */
+export function stergereLaImpartireNoua(intrare, stare, { acum = Date.now(), inDrum = false } = {}) {
+  const s = stare?.stare
+  if (s === 'esuat') return 'sterge'
+  if (s === 'gata') return 'confirma_gata'
+  if (s === 'rezervat') return proaspat(stare.rand?.creat_la, acum, PRAG_IN_LUCRU_MS) ? 'in_lucru' : 'confirma_necunoscuta'
+  if (s === 'absent' && !inDrum && (intrare?.ai !== true || !proaspat(intrare?.trimis_la, acum, PRAG_IN_DRUM_MS))) return 'sterge'
+  return 'poate_in_drum'
 }
 
 // O SINGURĂ listă (L19): copia lui MOTIVE_BLOCANTE din supabase/functions/izo-ndt-citeste/antet.ts; paritatea e în cazuri_antet.json.

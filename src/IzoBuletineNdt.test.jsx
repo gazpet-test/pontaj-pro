@@ -1102,10 +1102,10 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     expect(e.text()).toContain('Antet: PA-UT 331')
   })
 
-  it('reluarea salvării refuzată (55000) = mesaj; „în curs” / „necunoscută” → «Pornește o împărțire nouă» = cheie NOUĂ doar la cererea omului', async () => {
+  it('reluarea salvării refuzată (55000) = mesaj; „în curs” → «Pornește o împărțire nouă» = cheie NOUĂ doar la cererea omului și doar după ce serverul arată cererea veche încheiată (r6)', async () => {
     let n = 0
     const e = await monteaza({ edge: body => (++n === 1 ? EDGE_NESALVAT(body) : n === 2 ? EDGE_IMP_ERR(409, 'impartire_in_curs')() : EDGE_IMP(INTREG())(body)),
-      rpc: { ...INC_OK, fn_sud_impartire_salveaza: () => ({ data: null, error: { code: '55000', message: 'deja incheiata' } }) } })
+      rpc: { ...INC_OK, fn_sud_impartire_salveaza: () => ({ data: null, error: { code: '55000', message: 'deja incheiata' } }) }, tabele: t => ({ ...t, sud_impartiri: [] }) })
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
@@ -1115,7 +1115,15 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     await e.click(e.buton('Citește din nou antetul'))
     expect(st.edgeApeluri[1][1].cerere).toBe(st.edgeApeluri[0][1].cerere)
     expect(e.text()).toContain('se plătește din nou citirea antetelor')
-    await e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Pornește o împărțire nouă'))
+    const nou = () => e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Pornește o împărțire nouă'))
+    // rândul cheii vechi nu apare încă pe server, iar ultima ei trimitere e de acum: poate încă rezerva → nimic nou
+    await nou()
+    expect(st.edgeApeluri).toHaveLength(2)
+    expect(e.text()).toContain('Împărțirea anterioară e încă în lucru')
+    // serverul o arată încheiată (eșuată) → abia acum cheie NOUĂ
+    st.tabele.sud_impartiri.push({ id: 1, cheie_idempotenta: st.edgeApeluri[0][1].cerere, proiect_id: 1, tronson_id: 50, fisier_path: st.edgeApeluri[0][1].fisier_path,
+      fisier_sha256: st.edgeApeluri[0][1].sha256, stare: 'esuat', eroare_cod: 'salvare_esuata', cost_cunoscut: true, creat_la: '2026-12-02T10:00:00Z', incheiat_la: '2026-12-02T10:01:00Z' })
+    await nou()
     expect(st.edgeApeluri).toHaveLength(3)
     expect(st.edgeApeluri[2][1].cerere).not.toBe(st.edgeApeluri[1][1].cerere)
   })
@@ -1212,14 +1220,16 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
     expect(e.text()).toContain('browserul nu le-a putut păstra')
+    // r6 P1-1: browserul nu putea păstra nici cheia → trimiterea a cerut întâi „știu că pot plăti din nou”
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
     e.j.window.confirm.mockReturnValue(false)
     await e.click(e.buton('Închide'))
     expect(e.text()).toContain('⚠ Rezultat nesalvat')                 // panoul a rămas deschis
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
     const renunta = () => e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Renunță la el'))
     await renunta()                                                     // omul răspunde „nu” → rămâne
     expect(e.text()).toContain('⚠ Rezultat nesalvat')
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
     e.j.window.confirm.mockReturnValue(true)
     await renunta()
     expect(e.text()).not.toContain('⚠ Rezultat nesalvat')
@@ -1251,10 +1261,11 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     expect(e.text()).not.toContain('Rezultat nesalvat')     // încă nimic în browser
-    // r4 P1: cheia a fost scrisă în browser ÎNAINTEA trimiterii → panoul nou o preia și repetă cererea pe ACEEAȘI cheie (serverul: „în curs”)
-    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[cheie, cale], [cheie, cale]])
-    expect(e.text()).toContain('trimisă anterior')
-    expect(e.buton('Citește din nou antetul').disabled).toBe(false)
+    // r4 P1: cheia a fost scrisă în browser ÎNAINTEA trimiterii → panoul nou o preia; r6: starea ei se citește gratuit (rândul nu apare încă),
+    // cererea NU se repetă singură
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[cheie, cale]])
+    expect(e.text()).toContain('nu apare pe server')
+    expect(e.buton('Citește antetul').disabled).toBe(false)
     // răspunsul întârziat ajunge acum (panoul vechi e demontat): scrie în browser și anunță → panoul nou îl preia fără nicio acțiune
     await e.act(async () => { intarziat.rezolva() })
     for (let i = 0; i < 3; i++) await e.asteapta()
@@ -1267,15 +1278,15 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     expect(e.text()).toContain('apasă întâi „Reia salvarea”')
     await formular(e, 'PA-UT', '331')
     await incarca(e)
-    expect(st.edgeApeluri).toHaveLength(2)                  // NICIO cerere în plus, nicio cheie nouă
+    expect(st.edgeApeluri).toHaveLength(1)                  // NICIO cerere în plus, nicio cheie nouă
     expect(inc()).toHaveLength(0)
     await e.click(e.buton('Reia salvarea'))
     expect(srv.salvari.map(a => a.p_cheie)).toEqual([cheie])
-    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[cheie, cale], [cheie, cale], [cheie, cale]])
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[cheie, cale], [cheie, cale]])
     expect(st.urcari).toHaveLength(1)
     expect(e.text()).toContain('Antet: PA-UT 331')
     expect(restante(e)).toEqual([])
-    expect(trimise(e)).toEqual([])                          // rezultatul a ajuns în panou: intrarea „trimisa” iese
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])   // r6: iese abia la înregistrare
   })
 
   it('r3 P1: restanța scrisă în browser DUPĂ alegerea fișierului (fără niciun eveniment) e găsită de recitirea dinaintea cererii: nimic urcat, nicio cheie nouă', async () => {
@@ -1386,17 +1397,18 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     await e.click(e.buton('Citește antetul'))
     expect(e.text()).toContain('browserul nu le-a putut păstra')
     expect(restante(e)).toEqual([])
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)                // r6 P1-1: „știu că pot plăti din nou” înaintea trimiterii
     const selTronson = e.d.querySelector('[aria-label="Tronson"]')
     e.j.window.confirm.mockReturnValue(false)
     await e.scrie(selTronson, '51')
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
-    expect(e.j.window.confirm.mock.calls[0][0]).toContain('browserul nu l-a putut păstra')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
+    expect(e.j.window.confirm.mock.calls[1][0]).toContain('browserul nu l-a putut păstra')
     expect(selTronson.value).toBe('50')
     expect(e.text()).toContain('⚠ Rezultat nesalvat')
     expect(e.buton('Reia salvarea')).toBeDefined()
     // navigarea internă din Izometrie (garda dată părintelui) și închiderea paginii
     expect(garda()).toBe(false)
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
     const ev = new e.j.window.Event('beforeunload', { cancelable: true })
     e.j.window.dispatchEvent(ev)
     expect(ev.defaultPrevented).toBe(true)
@@ -1404,12 +1416,12 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     // omul confirmă → abia atunci se schimbă tronsonul
     e.j.window.confirm.mockReturnValue(true)
     await e.scrie(selTronson, '51')
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(4)
     expect(e.d.querySelector('[aria-label="Tronson"]').value).toBe('51')
     expect(e.text()).not.toContain('Rezultat nesalvat')
     // după demontare garda panoului nu mai cere nimic
     expect(garda()).toBe(true)
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(4)
   })
 
   it('r3 P1: cerere plătită în drum + browserul nu poate păstra răspunsul → schimbarea tronsonului cere confirmare; cu stocare, nu', async () => {
@@ -1419,10 +1431,11 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
     expect(st.edgeApeluri).toHaveLength(1)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)                // r6 P1-1: confirmarea dinaintea trimiterii
     e.j.window.confirm.mockReturnValue(false)
     await e.scrie(e.d.querySelector('[aria-label="Tronson"]'), '51')
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
-    expect(e.j.window.confirm.mock.calls[0][0]).toContain('e în curs')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
+    expect(e.j.window.confirm.mock.calls[1][0]).toContain('e în curs')
     expect(e.d.querySelector('[aria-label="Tronson"]').value).toBe('50')
     await e.act(async () => { intarziat.rezolva() })
     for (let i = 0; i < 3; i++) await e.asteapta()
@@ -1441,163 +1454,457 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     expect(restante(f)).toHaveLength(1)                              // păstrat în browser: revine la alegerea aceluiași PDF pe T12
   })
 
-  // ── Review r4 (P1 ecran): cheia cererii scrisă în browser ÎNAINTEA trimiterii, reconciliată la redeschidere pe ACEEAȘI cheie ──────────────
-  // Serverul fals urmează 20270128a: o cheie nouă = o rezervare = o plată; aceeași cheie, după ce cererea s-a încheiat = `gata` (același
-  // rezultat, fără plată). `raspuns(body, n)` decide ce primește ecranul la apelul n (o promisiune care nu se rezolvă = răspuns pierdut).
-  const SERVER_PLATA = (raspuns = () => null) => {
-    const s = { plati: [], n: 0 }
+  // ── Review r4 + r6 (P1 ecran): cheia scrisă în browser ÎNAINTEA trimiterii; reconcilierea GRATUITĂ din sud_impartiri, fără repetări singure ──
+  // Serverul fals urmează 20270128a + funcția edge: rândul din sud_impartiri (st.tabele, citit de ecran prin from('sud_impartiri')) e adevărul;
+  // o rezervare nouă pe cheie = o plată (s.plati); aceeași cheie `gata` = același rezultat fără plată; `rezervat` = în curs (după 5 minute
+  // „necunoscută”); `esuat` = eșuată; o altă cerere proaspătă pe sursă = „alta în curs”. Fără AI = text, nimic rezervat.
+  // mod(body, n, s) → 'normal' | 'pierdut' (serverul termină, răspunsul nu mai ajunge) | 'in_lucru' (rezervă, rămâne în lucru, fără răspuns)
+  //   | 'in_lucru_retea' (rezervă, rămâne în lucru, ecranul primește eroare de rețea) | 'retea_dupa' (serverul termină, ecranul primește eroare
+  //   de rețea) | 'neajuns' (rețea, nimic pe server) | 'neajuns_pierdut' (nimic pe server, niciun răspuns) | { dupa: Promise } | răspuns direct
+  const inUrma = m => new Date(Date.now() - m * 60000).toISOString()
+  const SERVER_BD = (mod = () => 'normal', { propuneri = INTREG() } = {}) => {
+    const s = { plati: [], n: 0, citiriLaApel: [] }
+    const randuri = () => (st.tabele.sud_impartiri ||= [])
+    s.rand = (cheie, o = {}) => { randuri().push({ id: randuri().length + 1, cheie_idempotenta: cheie, proiect_id: 1, tronson_id: 50, fisier_path: CALE_ALTA,
+      fisier_sha256: SHA_TEST, stare: 'gata', eroare_cod: null, cost_cunoscut: true, creat_la: inUrma(3), incheiat_la: inUrma(2), ...o }) }
+    s.stare = cheie => randuri().find(r => r.cheie_idempotenta === cheie)?.stare ?? 'absent'
+    const proceseaza = (body, ramane) => {
+      if (!body.ai) return EDGE_IMP(propuneri, { citire: 'text' })(body)
+      const x = randuri().find(r => r.cheie_idempotenta === body.cerere)
+      if (x) {
+        if (x.stare === 'gata') return EDGE_IMP(propuneri, { citire: 'ai' })(body)
+        if (x.stare === 'rezervat') return EDGE_IMP_ERR(409, Date.now() - Date.parse(x.creat_la) > 5 * 60000 ? 'impartire_necunoscuta' : 'impartire_in_curs')()
+        return EDGE_IMP_ERR(409, 'impartire_esuata', 'Împărțirea s-a încheiat cu eroare.', { nimic_consumat: false })()
+      }
+      if (randuri().some(r => r.fisier_sha256 === body.sha256 && r.stare === 'rezervat' && Date.now() - Date.parse(r.creat_la) < 5 * 60000)) return EDGE_IMP_ERR(409, 'alta_impartire_in_curs')()
+      const rand = { id: randuri().length + 1, cheie_idempotenta: body.cerere, proiect_id: 1, tronson_id: 50, fisier_path: body.fisier_path, fisier_sha256: body.sha256,
+        stare: 'rezervat', eroare_cod: null, cost_cunoscut: null, creat_la: new Date().toISOString(), incheiat_la: null }
+      randuri().push(rand)
+      s.plati.push(body.cerere)                       // rezervarea nouă = apelul AI plătit
+      if (ramane) return null
+      Object.assign(rand, { stare: 'gata', cost_cunoscut: true, incheiat_la: new Date().toISOString() })
+      return EDGE_IMP(propuneri, { citire: 'ai' })(body)
+    }
     s.edge = body => {
       s.n++
-      if (!s.plati.includes(body.cerere)) s.plati.push(body.cerere)       // rezervare nouă pe cheie = plată
-      const r = raspuns(body, s.n)
-      return r || EDGE_IMP(INTREG(), { citire: 'ai' })(body)
+      s.citiriLaApel.push(st.cereri.filter(t => t === 'sud_impartiri').length)
+      const m = mod(body, s.n, s)
+      if (m && typeof m === 'object' && !m.dupa) return m
+      if (m === 'neajuns') return { data: null, error: { name: 'FunctionsFetchError', message: 'Failed to fetch' } }
+      if (m === 'neajuns_pierdut') return new Promise(() => {})
+      const r = proceseaza(body, m === 'in_lucru' || m === 'in_lucru_retea')
+      if (m === 'pierdut' || m === 'in_lucru') return new Promise(() => {})
+      if (m === 'retea_dupa' || m === 'in_lucru_retea') return { data: null, error: { name: 'FunctionsFetchError', message: 'Failed to fetch' } }
+      if (m?.dupa) return m.dupa.then(() => r)
+      return r
     }
     return s
   }
   const intrareTrimisa = (e, k) => JSON.parse(e.j.window.localStorage.getItem(`izoNdtImpCerere:${k}`))
+  // intrarea „trimisa” scrisă de alt panou / altă pagină (forma ecranului: izoNdtImparteLogica.cerereTrimisa, v2)
+  const TRIMISA = (o = {}) => ({ v: 2, faza: 'trimisa', cheie: CHEIE_ALTA, proiect_id: 1, tronson_id: 50, sha: SHA_TEST, path: CALE_ALTA, ai: true, parti: null,
+    creat_la: inUrma(1), trimis_la: inUrma(1), ...o })
+  const citiriImp = () => st.cereri.filter(t => t === 'sud_impartiri').length
+  const linkNou = e => [...e.d.querySelectorAll('a')].find(a => a.textContent === 'Pornește o împărțire nouă')
+  const cheieRupta = e => {
+    const P = e.j.window.Storage.prototype, setOrig = P.setItem
+    P.setItem = function (k, v) { if (String(k).startsWith('izoNdtImpCerere:')) throw new e.j.window.DOMException('plin', 'QuotaExceededError'); return setOrig.call(this, k, v) }
+    curata.push(() => { P.setItem = setOrig })
+  }
 
-  it('r4 P1 (succesiunea din review): răspuns PIERDUT + panou închis → redeschis, același PDF → cererea se repetă pe ACEEAȘI cheie (gata), o singură plată', async () => {
-    const pierdut = new Promise(() => {})
-    const srv = SERVER_PLATA((body, n) => (n === 1 ? pierdut : null))
+  it('r4 P1: răspuns PIERDUT (serverul a terminat) + panou închis → redeschis: starea citită GRATUIT (gata) → rezultatul pe ACEEAȘI cheie, o singură plată', async () => {
+    const srv = SERVER_BD((b, n) => (n === 1 ? 'pierdut' : 'normal'))
     const e = await monteaza({ edge: srv.edge, rpc: INC_OK })
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
     const cheie = st.edgeApeluri[0][1].cerere, cale = st.urcari[0][0]
-    // cheia + sursa sunt în browser din momentul trimiterii (faza „trimisa”)
+    // cheia + sursa + momentul sunt în browser din momentul trimiterii (faza „trimisa”)
     expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])
-    expect(intrareTrimisa(e, cheie)).toMatchObject({ v: 1, faza: 'trimisa', cheie, proiect_id: 1, tronson_id: 50, sha: SHA_TEST, path: cale, ai: true, parti: null })
-    await e.click(e.buton('Închide'))                       // stocarea merge, cheia e păstrată → închiderea nu întreabă
+    expect(intrareTrimisa(e, cheie)).toMatchObject({ v: 2, faza: 'trimisa', cheie, proiect_id: 1, tronson_id: 50, sha: SHA_TEST, path: cale, ai: true, parti: null })
+    expect(Date.parse(intrareTrimisa(e, cheie).trimis_la)).toBeGreaterThan(Date.now() - 60000)
+    await e.click(e.buton('Închide'))                       // cheia e păstrată → închiderea nu întreabă
     expect(e.j.window.confirm).not.toHaveBeenCalled()
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
-    // reconcilierea: aceeași cheie, același fișier urcat (nicio urcare nouă), corpul cererii identic; serverul: gata → rezultatul
+    // rândul s-a citit ÎNAINTEA apelului; apelul pleacă doar pentru că rândul e `gata` (fără plată), pe aceeași cheie și același fișier
+    expect(srv.citiriLaApel[1]).toBeGreaterThanOrEqual(1)
     expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path, a[1].ai])).toEqual([[cheie, cale, true], [cheie, cale, true]])
     expect(st.urcari).toHaveLength(1)
     expect(e.text()).toContain('Antet: PA-UT 331')
     expect(srv.plati).toEqual([cheie])
-    expect(trimise(e)).toEqual([])                          // rezultat cert, ajuns în panou → intrarea iese
-    // apăsările următoare nu pornesc o plată nouă (cheia rămâne a panoului)
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])   // r6: succesul afișat NU scoate intrarea (abia înregistrarea)
     await e.click(e.buton('Citește din nou antetul'))
     expect(srv.plati).toEqual([cheie])
   })
 
-  it('r4 P1 (succesiunea din review): succes ÎNTÂRZIAT ajuns după închiderea panoului → intrarea rămâne; redeschis → același rezultat pe aceeași cheie, fără a doua plată', async () => {
-    const intarziat = amanat()
-    const srv = SERVER_PLATA((body, n) => (n === 1 ? intarziat.p.then(() => EDGE_IMP(INTREG(), { citire: 'ai' })(body)) : null))
+  it('r6 P1-2 (succesiunea din review): succes afișat → închidere → același PDF → ACEEAȘI cheie (gata, fără plată); intrarea iese abia la înregistrarea buletinului', async () => {
+    const srv = SERVER_BD()
     const e = await monteaza({ edge: srv.edge, rpc: INC_OK })
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
+    expect(e.text()).toContain('Antet: PA-UT 331')
     const cheie = st.edgeApeluri[0][1].cerere, cale = st.urcari[0][0]
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])   // pe fcd1bc0e intrarea ieșea aici (:291 / :518)
     await e.click(e.buton('Închide'))
     expect(e.j.window.confirm).not.toHaveBeenCalled()
-    // succesul ajunge cu panoul închis: nimeni nu l-a văzut → cheia NU iese din browser
-    await e.act(async () => { intarziat.rezolva() })
-    for (let i = 0; i < 3; i++) await e.asteapta()
-    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[cheie, cale], [cheie, cale]])
-    expect(e.text()).toContain('Antet: PA-UT 331')
     expect(srv.plati).toEqual([cheie])
+    expect(st.urcari).toHaveLength(1)
+    expect(e.text()).toContain('Antet: PA-UT 331')
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])
+    // „Încarcă” (formularul precompletat din antet): înregistrarea pe fișierul cheii → abia acum intrarea iese
+    await incarca(e)
+    expect(inc().map(r => r[1].p_fisier_path)).toEqual([cale])
     expect(trimise(e)).toEqual([])
-    // „Încarcă” cu antetul deja primit: înregistrarea pe fișierul cheii, fără încă o cerere
-    await e.scrie(e.d.querySelectorAll('select')[3], 'PA-UT')
-    await e.click([...e.d.querySelectorAll('button')].find(b => b.textContent === 'Încarcă'))
-    expect(st.rpc.filter(r => r[0] === 'fn_sud_buletin_incarca').map(r => r[1].p_fisier_path)).toEqual([cale])
     expect(st.edgeApeluri).toHaveLength(2)
+  })
+
+  it('r6 P1-1 (succesiunea din review): cheia nu se poate scrie → cererea NU pleacă fără „știu că pot plăti din nou”; după rețea picată, închiderea întreabă', async () => {
+    const srv = SERVER_BD((b, n) => (n === 1 ? 'retea_dupa' : 'normal'))
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK })
+    cheieRupta(e)
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Citește antetul'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('Știu că pot plăti din nou')
+    expect(st.edgeApeluri).toHaveLength(0)                      // pe fcd1bc0e cererea pleca oricum (:501)
+    expect(e.text()).toContain('Cererea nu a plecat')
+    // omul confirmă explicit → pleacă; serverul plătește, răspunsul se pierde pe rețea
+    e.j.window.confirm.mockReturnValue(true)
+    await e.click(e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(srv.plati).toHaveLength(1)
+    expect(e.text()).toContain('nu a răspuns')
+    expect(trimise(e)).toEqual([])
+    // închiderea: cheia (poate plătită) e doar în memorie → întreabă; „nu” = panoul rămâne
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Închide'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
+    expect(e.j.window.confirm.mock.calls[2][0]).toContain('nu e păstrată în acest browser')
+    expect(e.d.querySelector('input[type="file"]')).not.toBeNull()
+    // reluarea pe ACEEAȘI cheie (cu confirmarea, browserul tot nu o poate scrie) → gata, fără a doua plată
+    e.j.window.confirm.mockReturnValue(true)
+    await e.click(e.buton('Citește din nou antetul'))
+    expect(st.edgeApeluri.map(a => a[1].cerere)).toEqual([st.edgeApeluri[0][1].cerere, st.edgeApeluri[0][1].cerere])
+    expect(srv.plati).toHaveLength(1)
+    expect(e.text()).toContain('Antet: PA-UT 331')
+  })
+
+  it('r6 P1-4 (succesiunea din review): cererea n-a ajuns pe server + panou închis → redeschis: alegerea PDF-ului NU trimite nimic (pe fcd1bc0e: apel cu AI = plată)', async () => {
+    const srv = SERVER_BD((b, n) => (n === 1 ? 'neajuns_pierdut' : 'normal'))
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))                  // cererea nu ajunge pe server, răspunsul nu vine
+    const cheie = st.edgeApeluri[0][1].cerere, cale = st.urcari[0][0]
+    await e.click(e.buton('Închide'))
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(st.edgeApeluri).toHaveLength(1)                     // nicio cerere singură la alegerea fișierului
+    expect(srv.plati).toEqual([])
+    expect(citiriImp()).toBeGreaterThanOrEqual(1)               // starea s-a aflat gratuit
+    expect(e.text()).toContain('nu apare pe server')
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])
+    // abia apăsarea explicită: aceeași cheie, același fișier, o singură plată
+    await e.click(e.buton('Trimite din nou aceeași cerere'))
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path, a[1].ai])).toEqual([[cheie, cale, true], [cheie, cale, true]])
+    expect(srv.plati).toEqual([cheie])
     expect(st.urcari).toHaveLength(1)
   })
 
-  it('r4 P1: cererea trimisă din alt panou / pagină reîncărcată (în browser) + server „necunoscută” → nicio cheie nouă la Citește / Încarcă; doar «Pornește o împărțire nouă»', async () => {
-    const vechi = { v: 1, faza: 'trimisa', cheie: CHEIE_ALTA, proiect_id: 1, tronson_id: 50, sha: SHA_TEST, path: CALE_ALTA, ai: true, parti: null, creat_la: '2026-12-02T18:00:00.000Z' }
-    const srv = SERVER_PLATA(body => (body.cerere === CHEIE_ALTA ? EDGE_IMP_ERR(409, 'impartire_necunoscuta', 'Împărțirea pornită anterior nu s-a încheiat.')() : null))
-    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: vechi } })
+  it('r6 P1-4: intrarea scrisă de alt panou / altă pagină, rând absent → nimic trimis la alegere; «Trimite din nou aceeași cerere» = aceeași cheie, o plată', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA() } })
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
-    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[CHEIE_ALTA, CALE_ALTA]])
+    expect(citiriImp()).toBe(1)                                 // starea s-a citit din sud_impartiri (gratuit)
+    expect(st.edgeApeluri).toHaveLength(0)                      // pe fcd1bc0e: un apel cu ai:true la simpla alegere (:557)
+    expect(srv.plati).toEqual([])
+    expect(e.text()).toContain('nu apare pe server')
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])
+    await e.click(e.buton('Trimite din nou aceeași cerere'))
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path, a[1].ai])).toEqual([[CHEIE_ALTA, CALE_ALTA, true]])
     expect(st.urcari).toHaveLength(0)
-    expect(e.text()).toContain('Împărțirea pornită anterior nu s-a încheiat.')
+    expect(srv.plati).toEqual([CHEIE_ALTA])
+    expect(e.text()).toContain('Antet: PA-UT 331')
     await e.click(e.buton('Citește din nou antetul'))
-    await formular(e, 'PA-UT', '331')
-    await incarca(e)
     expect(st.edgeApeluri.map(a => a[1].cerere)).toEqual([CHEIE_ALTA, CHEIE_ALTA])
     expect(srv.plati).toEqual([CHEIE_ALTA])
-    expect(trimise(e)).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])   // rezultat necert → rămâne
-    // omul alege explicit: cheia veche iese, pleacă o cheie nouă, pe un fișier urcat nou
-    await e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Pornește o împărțire nouă'))
-    const noua = st.edgeApeluri[2][1].cerere
-    expect(UUID.test(noua) && noua !== CHEIE_ALTA).toBe(true)
-    expect(st.urcari).toHaveLength(1)
-    expect(st.edgeApeluri[2][1].fisier_path).toBe(st.urcari[0][0])
-    expect(trimise(e)).toEqual([])                                   // cheia veche ieșită, cea nouă încheiată cu succes
   })
 
-  it('r4 P1: cererea preluată se repetă cu CORPUL ei (granițe de mână, fără AI): nicio citire AI pe care omul n-a cerut-o', async () => {
-    const vechi = { v: 1, faza: 'trimisa', cheie: CHEIE_ALTA, proiect_id: 1, tronson_id: 50, sha: SHA_TEST, path: CALE_ALTA, ai: false, parti: [[1, 2], [3, 4]], creat_la: '2026-12-02T18:00:00.000Z' }
-    const e = await monteaza({ edge: EDGE_IMP(DOUA), rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: vechi } })
+  it('r6: reconcilierea e gratuită — la alegerea fișierului niciun apel plătit, oricare ar fi starea; doar `gata` cheamă funcția (fără plată)', async () => {
+    const cazuri = [
+      ['absent', null, 0, 'nu apare pe server'],
+      ['rezervat proaspăt', { stare: 'rezervat', cost_cunoscut: null, incheiat_la: null, creat_la: inUrma(1) }, 0, 'e încă în lucru pe server'],
+      ['rezervat vechi', { stare: 'rezervat', cost_cunoscut: null, incheiat_la: null, creat_la: inUrma(30) }, 0, 'costul ei e necunoscut'],
+      ['esuat', { stare: 'esuat', eroare_cod: 'plafon_depasit', cost_cunoscut: true }, 0, 's-a încheiat cu eroare (plafon_depasit)'],
+      ['gata', {}, 1, 'Antet: PA-UT 331'],
+      ['citire picată', 'eroare', 0, 'nu s-a putut verifica pe server (Failed to fetch)'],
+    ]
+    for (const [nume, rand, apeluri, mesaj] of cazuri) {
+      const srv = SERVER_BD()
+      const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA() },
+        tabele: rand && rand !== 'eroare' ? t => ({ ...t, sud_impartiri: [] }) : null,
+        erori: rand === 'eroare' ? { sud_impartiri: { message: 'Failed to fetch' } } : {} })
+      if (rand && rand !== 'eroare') srv.rand(CHEIE_ALTA, rand)
+      await e.click(e.buton('Încarcă buletin'))
+      await e.alegeFisier()
+      expect(srv.plati, nume).toEqual([])
+      expect(st.edgeApeluri.length, nume).toBe(apeluri)
+      if (apeluri) expect(st.edgeApeluri[0][1], nume).toMatchObject({ cerere: CHEIE_ALTA, fisier_path: CALE_ALTA, ai: true })
+      expect(e.text(), nume).toContain(mesaj)
+      expect(trimise(e), nume).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])   // nimic nu iese din browser la simpla alegere
+      expect(st.urcari, nume).toHaveLength(0)
+    }
+  })
+
+  it('r6: rândul `rezervat` = „în lucru, așteaptă”: nicio cerere (nici forțată, nici prin „Încarcă”); «Verifică din nou» (gratuit) → gata → rezultatul pe aceeași cheie', async () => {
+    const srv = SERVER_BD()
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA() }, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv.rand(CHEIE_ALTA, { stare: 'rezervat', cost_cunoscut: null, incheiat_la: null, creat_la: inUrma(1) })
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
-    expect(st.edgeApeluri.map(a => a[1])).toEqual([expect.objectContaining({ cerere: CHEIE_ALTA, fisier_path: CALE_ALTA, ai: false, parti: [[1, 2], [3, 4]] })])
-    expect(trimise(e)).toEqual([])
+    expect(e.text()).toContain('e încă în lucru pe server')
+    const citeste = e.buton('Citește antetul')
+    expect(citeste.disabled).toBe(true)
+    await apasaOricum(e, citeste)                                // garda e în cod, nu doar în buton
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(e.text()).toContain('Împărțirea anterioară e încă în lucru')
+    expect(inc()).toHaveLength(0)
+    // tot în lucru → tot nimic
+    const citiri = citiriImp()
+    await e.click(e.buton('Verifică din nou'))
+    expect(citiriImp()).toBe(citiri + 1)
+    expect(st.edgeApeluri).toHaveLength(0)
+    // serverul a terminat între timp → preluarea pe aceeași cheie, fără plată
+    Object.assign(st.tabele.sud_impartiri[0], { stare: 'gata', cost_cunoscut: true, incheiat_la: inUrma(0) })
+    await e.click(e.buton('Verifică din nou'))
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[CHEIE_ALTA, CALE_ALTA]])
+    expect(srv.plati).toEqual([])
+    expect(e.text()).toContain('Antet: PA-UT 331')
   })
 
-  it('r4 P1: intrarea „trimisa” există ÎNAINTEA apelului; cheie dovedit nefolosită (plafon) → iese, apăsarea următoare = cheie nouă', async () => {
-    const vazute = []
-    let n = 0
-    const e = await monteaza({ edge: body => {
-      vazute.push(globalThis.window.localStorage.getItem(`izoNdtImpCerere:${body.cerere}`))
-      return ++n === 1 ? EDGE_IMP_ERR(429, 'plafon_depasit')() : EDGE_IMP(INTREG())(body)
-    }, rpc: INC_OK })
+  it('r6 P1-3 (succesiunea din review): cheia veche răspunde „în curs” → «Pornește o împărțire nouă» NU șterge cheia și nu pornește alta (pe fcd1bc0e: „alta în curs” + registrul gol)', async () => {
+    // prima trimitere rezervă pe server (rămâne în lucru) și pierde răspunsul; reluarea pe aceeași cheie → „în curs”
+    const srv = SERVER_BD((b, n) => (n === 1 ? 'in_lucru_retea' : 'normal'))
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK })
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
-    expect(JSON.parse(vazute[0])).toMatchObject({ faza: 'trimisa', cheie: st.edgeApeluri[0][1].cerere, path: st.urcari[0][0] })
-    expect(trimise(e)).toEqual([])
+    const cheie = st.edgeApeluri[0][1].cerere
     await e.click(e.buton('Citește din nou antetul'))
-    expect(st.edgeApeluri[1][1].cerere).not.toBe(st.edgeApeluri[0][1].cerere)
-    expect(vazute[1]).not.toBeNull()
+    expect(st.edgeApeluri[1][1].cerere).toBe(cheie)
+    expect(e.text()).toContain('mesajul serverului')            // „în curs”
+    await e.click(linkNou(e))
+    expect(st.edgeApeluri).toHaveLength(2)                      // nicio cerere nouă
+    expect(e.text()).toContain('Împărțirea anterioară e încă în lucru')
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])   // cheia rămâne (rezultatul ei poate veni)
+    expect(srv.plati).toEqual([cheie])
+    // serverul termină cererea veche → «Verifică din nou» (gratuit) → rezultatul ei, fără a doua plată
+    Object.assign(st.tabele.sud_impartiri[0], { stare: 'gata', cost_cunoscut: true, incheiat_la: inUrma(0) })
+    await e.click(e.buton('Verifică din nou'))
+    expect(e.text()).toContain('Antet: PA-UT 331')
+    expect(st.edgeApeluri.map(a => a[1].cerere)).toEqual([cheie, cheie, cheie])
+    expect(srv.plati).toEqual([cheie])
   })
 
-  it('r4 P1: browserul nu poate scrie cheia → cererea pleacă, dar închiderea panoului în timpul ei cere confirmare (refuz = panoul rămâne)', async () => {
+  it('r6 P1-3: rezervarea veche rămasă „în lucru” peste prag (cost necunoscut) → cheie nouă doar cu renunțarea explicită a omului', async () => {
+    // alt tab a trimis aceeași cerere, care ajunge pe server chiar înaintea apăsării de aici → serverul răspunde „în curs”
+    const srv = SERVER_BD((b, n, s) => { if (n === 1) s.rand(b.cerere, { stare: 'rezervat', cost_cunoscut: null, incheiat_la: null, creat_la: inUrma(0) }); return 'normal' })
+    const e = await monteaza({ edge: srv.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA() } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Trimite din nou aceeași cerere'))
+    expect(e.text()).toContain('Antetul nu s-a putut citi')
+    expect(linkNou(e)).toBeDefined()
+    await e.click(linkNou(e))
+    // pe fcd1bc0e: cheile ștergeau, cererea nouă era refuzată „alta în curs” și registrul rămânea gol (:568)
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(e.text()).toContain('Împărțirea anterioară e încă în lucru')
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])
+    expect(e.j.window.confirm).not.toHaveBeenCalled()
+    // 30 de minute mai târziu, cererea veche tot rezervată (funcția s-a oprit fără s-o închidă): doar renunțarea explicită a omului
+    st.tabele.sud_impartiri[0].creat_la = inUrma(30)
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Verifică din nou'))
+    expect(e.text()).toContain('costul ei e necunoscut')
+    await e.click(linkNou(e))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('nu s-a încheiat pe server')
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])
+    e.j.window.confirm.mockReturnValue(true)
+    await e.click(linkNou(e))
+    const noua = st.edgeApeluri[1][1].cerere
+    expect(UUID.test(noua) && noua !== CHEIE_ALTA).toBe(true)
+    expect(st.urcari).toHaveLength(1)                            // fișier urcat nou pentru cheia nouă
+    expect(st.edgeApeluri[1][1].fisier_path).toBe(st.urcari[0][0])
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${noua}`])
+    expect(srv.plati).toEqual([noua])
+  })
+
+  it('r6 P1-3: «Pornește o împărțire nouă» — citirea serverului picată / absent recent = blocaj; absent vechi / eșuat = cheie nouă; gata neînregistrat = doar cu renunțarea omului', async () => {
+    // fișierul cheii nu mai e accesibil (eroare pe cheie, cu linkul „împărțire nouă”); rândul absent.
+    // absent recent: ultima trimitere acum un minut → poate încă rezerva → blocaj
+    const b = await monteaza({ edge: EDGE_IMP_ERR(404, 'fisier_inaccesibil', 'Fișierul nu mai e accesibil.'), rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA() } })
+    await b.click(b.buton('Încarcă buletin'))
+    await b.alegeFisier()
+    await b.click(b.buton('Trimite din nou aceeași cerere'))
+    expect(b.text()).toContain('Fișierul nu mai e accesibil.')
+    b.j.window.localStorage.setItem(`izoNdtImpCerere:${CHEIE_ALTA}`, JSON.stringify(TRIMISA({ trimis_la: inUrma(1) })))
+    await b.click(linkNou(b))
+    expect(b.text()).toContain('Împărțirea anterioară e încă în lucru')
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(trimise(b)).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])
+    // citirea serverului picată → blocaj, nimic șters
+    st.erori.sud_impartiri = { message: 'Failed to fetch' }
+    b.j.window.localStorage.setItem(`izoNdtImpCerere:${CHEIE_ALTA}`, JSON.stringify(TRIMISA({ trimis_la: inUrma(10) })))
+    await b.click(linkNou(b))
+    expect(b.text()).toContain('nu s-a putut verifica pe server (Failed to fetch)')
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(trimise(b)).toEqual([`izoNdtImpCerere:${CHEIE_ALTA}`])
+    // citirea merge, rândul absent și ultima trimitere de acum 10 minute → absent cert → cheie nouă, fără confirmare
+    st.erori.sud_impartiri = null
+    st.edge = SERVER_BD().edge
+    await b.click(linkNou(b))
+    expect(b.j.window.confirm).not.toHaveBeenCalled()
+    expect(st.edgeApeluri).toHaveLength(2)
+    expect(st.edgeApeluri[1][1].cerere).not.toBe(CHEIE_ALTA)
+    expect(trimise(b)).toEqual([`izoNdtImpCerere:${st.edgeApeluri[1][1].cerere}`])
+    // gata neînregistrat (fișierul cheii expirat la înregistrare) → renunțarea explicită; eșuat → fără confirmare
+    const srv = SERVER_BD()
+    const c = await monteaza({ edge: srv.edge, rpc: { fn_sud_buletin_incarca: () => ({ data: null, error: { code: '22023',
+      message: 'sud: fisierul nu e in arhiva tronsonului, nu e incarcat de tine sau e mai vechi de o ora (reincarca-l)' } }) } })
+    await c.click(c.buton('Încarcă buletin'))
+    await c.alegeFisier()
+    await c.click(c.buton('Citește antetul'))
+    const veche = st.edgeApeluri[0][1].cerere
+    await incarca(c)
+    expect(inc()).toHaveLength(1)
+    expect(trimise(c)).toEqual([`izoNdtImpCerere:${veche}`])       // înregistrarea n-a reușit: intrarea rămâne (r5 o scotea singură)
+    expect(linkNou(c)).toBeDefined()
+    c.j.window.confirm.mockReturnValue(false)
+    await c.click(linkNou(c))
+    expect(c.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(c.j.window.confirm.mock.calls[0][0]).toContain('e gata (plătită), dar buletinele ei nu sunt înregistrate')
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(trimise(c)).toEqual([`izoNdtImpCerere:${veche}`])
+    c.j.window.confirm.mockReturnValue(true)
+    await c.click(linkNou(c))
+    expect(st.edgeApeluri).toHaveLength(2)
+    expect(st.edgeApeluri[1][1].cerere).not.toBe(veche)
+    expect(srv.plati).toHaveLength(2)
+    expect(trimise(c)).toEqual([`izoNdtImpCerere:${st.edgeApeluri[1][1].cerere}`])
+    // eșuat: iese fără confirmare
+    const srv2 = SERVER_BD()
+    const d = await monteaza({ edge: srv2.edge, rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA() }, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    srv2.rand(CHEIE_ALTA, { stare: 'esuat', eroare_cod: 'apel_ai_esuat', cost_cunoscut: false })
+    await d.click(d.buton('Încarcă buletin'))
+    await d.alegeFisier()
+    expect(st.edgeApeluri).toHaveLength(0)
+    await d.click(linkNou(d))
+    expect(d.j.window.confirm).not.toHaveBeenCalled()
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(st.edgeApeluri[0][1].cerere).not.toBe(CHEIE_ALTA)
+    expect(trimise(d)).toEqual([`izoNdtImpCerere:${st.edgeApeluri[0][1].cerere}`])
+  })
+
+  it('r6: cheie dovedit nefolosită (plafon, prima trimitere) → rândul verificat pe server: eșuat / absent → iese; citirea picată → rămâne (aceeași cheie, L18)', async () => {
+    let n = 0
+    const e = await monteaza({ edge: body => (++n <= 2 ? EDGE_IMP_ERR(429, 'plafon_depasit')() : EDGE_IMP(INTREG())(body)), rpc: INC_OK, tabele: t => ({ ...t, sud_impartiri: [] }) })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    // serverul a închis cererea „eșuat”, cost 0 (ca fn_sud_impartire_rezerva + inchide în edge)
+    st.edge = body => { st.tabele.sud_impartiri.push({ id: 1, cheie_idempotenta: body.cerere, proiect_id: 1, tronson_id: 50, fisier_path: body.fisier_path, fisier_sha256: body.sha256,
+      stare: 'esuat', eroare_cod: 'plafon_depasit', cost_cunoscut: true, creat_la: inUrma(0), incheiat_la: inUrma(0) }); n++; return EDGE_IMP_ERR(429, 'plafon_depasit')() }
+    await e.click(e.buton('Citește antetul'))
+    expect(trimise(e)).toEqual([])
+    // a doua: citirea rândului picată după răspuns → intrarea rămâne, apăsarea următoare = ACEEAȘI cheie
+    st.edge = () => { n++; st.erori.sud_impartiri = { message: 'Failed to fetch' }; return EDGE_IMP_ERR(429, 'plafon_depasit')() }
+    await e.click(e.buton('Citește din nou antetul'))
+    const k2 = st.edgeApeluri[1][1].cerere
+    expect(k2).not.toBe(st.edgeApeluri[0][1].cerere)
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${k2}`])
+    st.erori.sud_impartiri = null
+    st.edge = EDGE_IMP(INTREG())
+    await e.click(e.buton('Citește din nou antetul'))
+    expect(st.edgeApeluri[2][1].cerere).toBe(k2)
+  })
+
+  it('r6: PDF cu mai multe buletine — intrarea iese abia după ce TOATE fișele sunt înregistrate', async () => {
+    let id = 90
+    const srv = SERVER_BD(undefined, { propuneri: DOUA })
+    const e = await monteaza({ edge: srv.edge, rpc: { fn_sud_buletin_incarca: () => ({ data: ++id, error: null }) } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click([...e.d.querySelectorAll('label')].find(l => l.textContent.includes('PDF cu mai multe buletine')).querySelector('input'))
+    await e.click(e.buton('Împarte PDF-ul pe buletine'))
+    const cheie = st.edgeApeluri[0][1].cerere
+    expect(e.text()).toContain('2 buletine găsite în PDF')
+    await e.click(e.buton('Înregistrează buletinul 1'))
+    expect(inc()).toHaveLength(1)
+    expect(trimise(e)).toEqual([`izoNdtImpCerere:${cheie}`])
+    await e.click(e.buton('Înregistrează buletinul 2'))
+    expect(inc()).toHaveLength(2)
+    expect(trimise(e)).toEqual([])
+  })
+
+  it('r6: cererea preluată FĂRĂ AI (granițe de mână) nu poate costa: la alegere iese din browser, nimic trimis singur', async () => {
+    const e = await monteaza({ edge: EDGE_IMP(DOUA), rpc: INC_OK, stocare: { [`izoNdtImpCerere:${CHEIE_ALTA}`]: TRIMISA({ ai: false, parti: [[1, 2], [3, 4]] }) } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(trimise(e)).toEqual([])
+  })
+
+  it('r4 P1: browserul nu poate scrie cheia → trimiterea cere întâi confirmarea; în timpul cererii închiderea tot întreabă (refuz = panoul rămâne)', async () => {
     const intarziat = amanat()
     const e = await monteaza({ edge: body => intarziat.p.then(() => EDGE_IMP(INTREG())(body)), rpc: INC_OK, stocareRupta: true })
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)                // „știu că pot plăti din nou”
     expect(st.edgeApeluri).toHaveLength(1)
     e.j.window.confirm.mockReturnValue(false)
     await e.click(e.buton('Închide'))
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
-    expect(e.j.window.confirm.mock.calls[0][0]).toContain('e în curs')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
+    expect(e.j.window.confirm.mock.calls[1][0]).toContain('e în curs')
     expect(e.d.querySelector('input[type="file"]')).not.toBeNull()   // panoul a rămas deschis
     await e.act(async () => { intarziat.rezolva() })
     for (let i = 0; i < 3; i++) await e.asteapta()
     expect(e.text()).toContain('Antet: PA-UT 331')
   })
 
-  it('r4 P1: proba de stocare trece, dar CHEIA nu încape (plin doar pentru intrare) → închiderea în timpul cererii tot cere confirmare', async () => {
+  it('r4 P1: proba de stocare trece, dar CHEIA nu încape → confirmare înainte; în timpul cererii și după ea (cheia doar în memorie) închiderea întreabă', async () => {
     const intarziat = amanat()
     const e = await monteaza({ edge: body => intarziat.p.then(() => EDGE_IMP(INTREG())(body)), rpc: INC_OK })
-    const P = e.j.window.Storage.prototype, setOrig = P.setItem
-    P.setItem = function (k, v) { if (String(k).startsWith('izoNdtImpCerere:')) throw new e.j.window.DOMException('plin', 'QuotaExceededError'); return setOrig.call(this, k, v) }
-    curata.push(() => { P.setItem = setOrig })
+    cheieRupta(e)
     await e.click(e.buton('Încarcă buletin'))
     await e.alegeFisier()
     await e.click(e.buton('Citește antetul'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
     expect(st.edgeApeluri).toHaveLength(1)
     expect(trimise(e)).toEqual([])
     e.j.window.confirm.mockReturnValue(false)
     await e.click(e.buton('Închide'))
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
-    expect(e.j.window.confirm.mock.calls[0][0]).toContain('e în curs')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
+    expect(e.j.window.confirm.mock.calls[1][0]).toContain('e în curs')
     expect(e.d.querySelector('input[type="file"]')).not.toBeNull()
     await e.act(async () => { intarziat.rezolva() })
     for (let i = 0; i < 3; i++) await e.asteapta()
-    // răspunsul a ajuns: nimic în drum → închiderea nu mai întreabă
+    // răspunsul a ajuns, dar cheia (cu AI) nu e în browser: închiderea întreabă din nou (r6 P1-1); „da” = se închide
+    e.j.window.confirm.mockReturnValue(true)
     await e.click(e.buton('Închide'))
-    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
+    expect(e.j.window.confirm.mock.calls[2][0]).toContain('nu e păstrată în acest browser')
     expect(e.d.querySelector('input[type="file"]')).toBeNull()
   })
 

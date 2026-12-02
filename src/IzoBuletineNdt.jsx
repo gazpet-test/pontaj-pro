@@ -24,6 +24,7 @@ import {
   cheiaDupaRaspuns, mapeazaReluareSalvare, restantaImpartire, scrieRestantaImpartire, stergeRestantaImpartire, restanteImpartire,
   PREFIX_RESTANTA_IMPARTIRE, EVENIMENT_RESTANTE, stocareScriibila,
   PREFIX_CERERE_IMPARTIRE, cerereTrimisa, scrieCerereTrimisa, stergeCerereTrimisa, cereriTrimise, decizieCerereTrimisa,
+  dupaVerificare, stariImpartiri, decizieReconciliere, stergereLaImpartireNoua, COLOANE_IMPARTIRI,
 } from './izoNdtImparteLogica.js'
 import ImportDosarPanel from './IzoNdtImportDosar.jsx'
 import { citireLocalaDinServer, citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
@@ -303,6 +304,22 @@ const MESAJ_RESTANTA = 'Rezultatul citirii antetului nu e salvat: apasă întâi
 const MESAJ_STOCARE = 'Salvările restante din acest browser nu s-au putut citi: o citire nouă a antetelor poate plăti din nou una deja făcută. Reîncearcă citirea sau confirmă explicit că pornești o citire nouă.'
 const MESAJ_PIERDE_RESTANTA = 'Rezultatul citirii antetelor NU e salvat, iar browserul nu l-a putut păstra: dacă mergi mai departe fără «Reia salvarea», o citire nouă se plătește din nou. Continui?'
 const MESAJ_PIERDE_IN_DRUM = 'O citire a antetelor (plătită) e în curs. Dacă pleci acum, răspunsul ei se poate pierde (browserul nu îl poate păstra) și o citire nouă se plătește din nou. Pleci oricum?'
+// r6 P1-1: cheia unei cereri care poate costa nu s-a putut păstra în browser → nu pleacă fără „știu că pot plăti din nou”; închiderea întreabă
+const MESAJ_TRIMITE_NEPASTRAT = 'Browserul nu poate păstra această cerere înainte de trimitere: dacă răspunsul se pierde sau închizi panoul, nu se mai poate afla dacă s-a plătit, iar o citire nouă a antetelor se plătește din nou. Știu că pot plăti din nou: trimit cererea?'
+const MESAJ_NETRIMIS = 'Cererea nu a plecat: browserul nu o poate păstra (stocare plină sau blocată). Eliberează spațiu / permite stocarea și reîncearcă, sau confirmă că știi că poți plăti din nou.'
+const MESAJ_PIERDE_CHEIE = 'Cererea de citire a antetelor (posibil plătită) nu e păstrată în acest browser: dacă închizi acum, nu se mai poate afla ce s-a plătit, iar o citire nouă se plătește din nou. Închizi oricum?'
+const MESAJ_IN_LUCRU = 'Împărțirea anterioară e încă în lucru (sau poate fi încă în drum spre server): așteaptă câteva minute și apasă «Verifică din nou» (nu costă). Nu pornesc o cerere nouă: s-ar putea plăti de două ori.'
+// cererile de împărțire în drum în ACEST tab, pe cheie (supraviețuiesc închiderii panoului): o cheie absentă pe server, cu o trimitere în drum,
+// nu e „absentă cert” (trimiterea poate încă rezerva)
+const CHEI_IN_DRUM = new Map()
+const inDrumCheie = k => (CHEI_IN_DRUM.get(k) || 0) > 0
+// starea cheilor din sud_impartiri (SELECT prin RLS, gratuit, fără funcția edge); excepția = eroare (L18: necunoscut, nu „absent”)
+async function citesteStariImpartiri(intrari) {
+  try {
+    const { data, error } = await supabase.from('sud_impartiri').select(COLOANE_IMPARTIRI).in('cheie_idempotenta', intrari.map(x => x.cheie))
+    return stariImpartiri({ data, error }, intrari)
+  } catch (e) { return { eroare: e?.message || String(e), stari: null } }
+}
 const FISA_GOALA = p => ({ p, f: valoriDinPropunere(p), erori: {}, verificat: false, debl: { bifat: false, motiv: '' }, cuForteaza: false, rez: null, id: null, previz: null })
 function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, onInchide, onDeschide, onReincarca, onGarda }) {
   const [fisier, setFisier] = useState(null)
@@ -322,13 +339,18 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
   const [fise, setFise] = useState([])               // mai multe buletine: o fișă pe propunere
   const [partiText, setPartiText] = useState('')
   const [eroareParti, setEroareParti] = useState(null)
-  // { sha, cheie, atinsa, path, ai, parti } — cheia cererii de împărțire, refolosită la reluare (L05); `path` = fișierul urcat legat de cheie
-  // (serverul refuză aceeași cheie pe altă cale), `ai` = vreo trimitere pe cheie a cerut AI. Copia durabilă: registrul „trimisa” din browser.
+  // { sha, cheie, atinsa, path, ai, parti, creat_la, trimis_la, pastrata } — cheia cererii de împărțire, refolosită la reluare (L05); `path` =
+  // fișierul urcat legat de cheie (serverul refuză aceeași cheie pe altă cale), `ai` = vreo trimitere pe cheie a cerut AI, `pastrata` = intrarea
+  // „trimisa” a ultimei trimiteri e în browser. Copia durabilă: registrul „trimisa” din browser.
   const cerere = useRef(null)
   const nepastrate = useRef(0)                       // cereri în drum a căror intrare „trimisa” browserul n-a putut-o scrie
   const cheiInchise = useRef(new Set())              // chei cu rezultat cert a căror intrare n-a putut fi ștearsă: nu se mai preiau în acest panou
-  const [preluata, setPreluata] = useState(null)     // { sha, cheie }: cererea trimisă anterior (panou închis / pagină reîncărcată), preluată din browser
-  const [reconcilie, setReconcilie] = useState(null) // amprenta pentru care cererea preluată se repetă automat pe aceeași cheie
+  // reconcilierea cererii trimise anterior pe acest PDF (r6): { sha, tip: verific | in_lucru | gata | necunoscuta | absent | esuat | necitit,
+  // cheie, rand, mesaj } — starea citită GRATUIT din sud_impartiri; nimic nu se repetă singur, în afară de preluarea `gata` (fără plată)
+  const [recon, setReconS] = useState(null)
+  const reconRef = useRef(null)
+  const puneRecon = v => { reconRef.current = v; setReconS(v) }
+  const [reconcilie, setReconcilie] = useState(null) // amprenta pentru care rezultatul `gata` se preia pe aceeași cheie (serverul: fără plată)
   // salvarea restantă (503 „rezultat_nesalvat”): { x: intrarea (cheie, sha, cale, datele reluării), pastrata: e și în browser } — SEPARAT de
   // rezultatul afișat (imp), ca niciun răspuns ulterior să n-o poată înlocui (review PR #1255 r2 P1); ref-ul = valoarea curentă pentru gărzi
   const [restanta, setRestantaS] = useState(null)
@@ -349,10 +371,13 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
   // Ce s-ar pierde dacă panoul dispare acum (null = nimic): salvarea restantă pe care browserul n-a putut-o păstra; o cerere plătită încă în
   // drum a cărei cheie browserul n-a putut-o scrie înaintea trimiterii, sau al cărei răspuns n-ar avea unde ajunge (stocarea nescriibilă acum;
   // închiderea paginii). Citește doar ref-uri: aceeași funcție o folosește și garda părintelui (alt tronson / alt panou / alt tab) — review
-  // PR #1255 r3 + r4 P1. Cu cheia păstrată („trimisa”), închiderea panoului nu pierde nimic: redeschis, cererea se repetă pe aceeași cheie.
+  // PR #1255 r3 + r4 P1. Cu cheia păstrată („trimisa”), închiderea panoului nu pierde nimic: redeschis, starea ei se citește din sud_impartiri.
+  // r6 P1-1: o cheie cu AI, deja trimisă, pe care browserul n-a putut-o păstra (omul a confirmat trimiterea) = se pierde la închidere → întreabă.
   const riscPierdere = ({ pagina = false } = {}) => {
     if (restantaRef.current && !restantaRef.current.pastrata) return MESAJ_PIERDE_RESTANTA
     if (inDrum.current > 0 && (pagina || nepastrate.current > 0 || !stocareScriibila(stocareLocala()))) return MESAJ_PIERDE_IN_DRUM
+    const c = cerere.current
+    if (c && c.ai === true && c.atinsa === true && c.pastrata === false) return MESAJ_PIERDE_CHEIE
     return null
   }
   const poatePiardeRestanta = () => { const m = riscPierdere(); return !m || window.confirm(m) }
@@ -362,7 +387,8 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
   // alt tab) → 'restanta' | 'eroare' (registrul nu s-a putut citi) | 'trimisa' | 'ok'. `ignora` = cheia tocmai salvată de «Reia salvarea»
   // (dacă ștergerea ei din browser a eșuat, intrarea veche nu mai blochează reluarea pe aceeași cheie).
   // 'trimisa' (review r4 P1): o cerere trimisă pe acest PDF, fără rezultat cert → cheia ei (cu calea și corpul ei) devine cheia panoului,
-  // deci următoarea cerere o repetă pe ACEEAȘI cheie; cheia deja ținută de panou rămâne dacă e și ea în registru.
+  // deci următoarea cerere APĂSATĂ de om pleacă pe ACEEAȘI cheie (r6: nimic nu se repetă singur); cheia deja ținută de panou rămâne dacă e și
+  // ea în registru sau dacă e o cheie trimisă pe care browserul n-a putut-o păstra (altfel s-ar pierde din memorie).
   const sincronizeaza = (h, ignora = null) => {
     if (!h) return 'ok'
     const rs = restanteImpartire(stocareLocala(), { proiectId, tronsonId: tronson.id, sha: h })
@@ -379,11 +405,10 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
       const trimise = rt.intrari.filter(x => !cheiInchise.current.has(x.cheie))
       if (!trimise.length) return 'ok'
       const c = cerere.current
-      if (!(c && c.sha === h && trimise.some(x => x.cheie === c.cheie))) {
+      if (!(c && c.sha === h && (trimise.some(x => x.cheie === c.cheie) || (c.atinsa && c.ai === true && c.pastrata === false)))) {
         const x = trimise[0]
-        cerere.current = { sha: h, cheie: x.cheie, atinsa: true, path: x.path, ai: x.ai, parti: x.parti }
+        cerere.current = { sha: h, cheie: x.cheie, atinsa: true, path: x.path, ai: x.ai, parti: x.parti, creat_la: x.creat_la, trimis_la: x.trimis_la, pastrata: true }
         setUrcat({ path: x.path, sha: h })
-        setPreluata({ sha: h, cheie: x.cheie })
       }
       return 'trimisa'
     }
@@ -392,7 +417,7 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
     if (!cur || cur.x.sha !== h || (cur.pastrata && !intrari.some(x => x.cheie === cur.x.cheie))) {
       const x = intrari[0]
       puneRestanta({ x, pastrata: true })
-      cerere.current = { sha: h, cheie: x.cheie, atinsa: true, path: x.path, ai: true, parti: null }
+      cerere.current = { sha: h, cheie: x.cheie, atinsa: true, path: x.path, ai: true, parti: null, creat_la: x.creat_la, trimis_la: null, pastrata: true }
       setUrcat({ path: x.path, sha: h })
     }
     return 'restanta'
@@ -418,12 +443,49 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
     setRez(null)
   }
 
+  // intrarea durabilă a unei chei ținute doar în memorie (forma registrului, pentru citirea stării și deciziile comune)
+  const intrareDin = c => ({ cheie: c.cheie, proiect_id: proiectId, tronson_id: tronson.id, sha: c.sha, path: c.path, ai: c.ai === true,
+    parti: c.parti ?? null, creat_la: c.creat_la || null, trimis_la: c.trimis_la || null })
+  const scoateIntrarea = k => { if (!stergeCerereTrimisa(stocareLocala(), k)) cheiInchise.current.add(k) }
+  // Reconcilierea GRATUITĂ a cererilor trimise anterior pe PDF-ul h (r6 P1-4): starea fiecărei chei se citește din sud_impartiri (SELECT, fără
+  // funcția edge, fără cost). gata → rezultatul se preia pe aceeași cheie (serverul răspunde `gata` fără plată); rezervat → „în lucru,
+  // așteaptă”; absent → NIMIC automat (omul apasă explicit: aceeași cheie, cel mult o plată); esuat → o împărțire nouă e permisă; citirea
+  // picată = necunoscut = blocaj pentru o cheie nouă (L05 / L18). Rulează la alegerea fișierului și la «Verifică din nou».
+  const reconciliaza = async (h, t) => {
+    if (sincronizeaza(h) !== 'trimisa') { puneRecon(null); return }
+    const rt = cereriTrimise(stocareLocala(), { proiectId, tronsonId: tronson.id, sha: h })
+    if (rt.eroare) { puneRecon({ sha: h, tip: 'necitit', mesaj: rt.eroare }); return }
+    const intrari = rt.intrari.filter(x => !cheiInchise.current.has(x.cheie))
+    if (!intrari.length) { puneRecon(null); return }
+    puneRecon({ sha: h, tip: 'verific', cheie: cerere.current?.cheie ?? null })
+    const s = await citesteStariImpartiri(intrari)
+    if (t !== tok.current) return
+    if (s.eroare) { puneRecon({ sha: h, tip: 'necitit', cheie: cerere.current?.cheie ?? null, mesaj: s.eroare }); return }
+    // fără AI pe cheie și fără rând: pe ea nu se putea plăti nimic → iese (cert), dacă nu e chiar acum în drum
+    const ramase = []
+    for (const x of intrari) {
+      if (x.ai !== true && s.stari.get(x.cheie)?.stare === 'absent' && !inDrumCheie(x.cheie)) {
+        scoateIntrarea(x.cheie)
+        if (cerere.current && cerere.current.cheie === x.cheie) cerere.current = null
+      } else ramase.push(x)
+    }
+    const d = decizieReconciliere(ramase, s.stari, { acum: Date.now() })
+    if (!d) { puneRecon(null); return }
+    const x = d.intrare
+    if (!cerere.current || cerere.current.sha !== h || cerere.current.cheie !== x.cheie) {
+      cerere.current = { sha: h, cheie: x.cheie, atinsa: true, path: x.path, ai: x.ai, parti: x.parti, creat_la: x.creat_la, trimis_la: x.trimis_la, pastrata: true }
+      setUrcat({ path: x.path, sha: h })
+    }
+    puneRecon({ sha: h, tip: d.tip, cheie: x.cheie, rand: d.rand })
+    if (d.tip === 'gata') setReconcilie(h)
+  }
+
   const alege = async (file) => {
     if (!poatePiardeRestanta()) return
     const t = ++tok.current
     setFisier(null); setSha(null); setDublura(null); setRez(null); setEroareFisier(null); setCuForteaza(false)
     setImp(null); setFise([]); setVerificat(false); setDebl({ bifat: false, motiv: '' }); setPartiText(''); setEroareParti(null); cerere.current = null
-    puneRestanta(null); puneStocareEr(null); shaRef.current = null; setPreluata(null); setReconcilie(null)
+    puneRestanta(null); puneStocareEr(null); shaRef.current = null; puneRecon(null); setReconcilie(null)
     if (!file) return
     const e1 = valideazaFisier(file)
     if (e1) { setEroareFisier(e1); return }
@@ -439,16 +501,22 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
       // «Reia salvarea» să salveze rezultatul deja plătit și să reia cererea pe aceeași cheie și același fișier urcat (fără o nouă plată).
       // Registrul se recitește și înaintea FIECĂREI cereri și la fiecare scriere (răspuns întârziat, alt tab); eroarea de citire blochează.
       // O cerere TRIMISĂ pe acest PDF fără rezultat cert (panoul închis / pagina reîncărcată cât era în drum) se preia și se reconciliază
-      // cu serverul repetând-o pe ACEEAȘI cheie (review r4 P1): `gata` = același rezultat fără plată, „în curs” = se așteaptă.
-      const deReconciliat = sincronizeaza(h) === 'trimisa'
+      // GRATUIT: starea cheii se citește din sud_impartiri (r6 P1-4: alegerea fișierului nu mai trimite nicio cerere care poate costa).
+      // până la citirea stării: „se verifică”, butoanele de cerere blocate (gardaCerere)
+      if (sincronizeaza(h) === 'trimisa') puneRecon({ sha: h, tip: 'verific', cheie: cerere.current?.cheie ?? null })
       // dublura pe amprentă, ÎNAINTE de orice urcare sau cost (§6 pct. 2); serverul o verifică oricum la înregistrare
       const { data, error } = await supabase.from('sud_buletine').select('id, tronson_id, metoda, numar, data_buletin, stare')
         .eq('proiect_id', proiectId).eq('fisier_sha256', h).neq('stare', 'anulat').limit(1)
       if (t !== tok.current) return
       if (error) setDublura({ eroare: error.message })
       else if (data?.length) setDublura(data[0])
-      if (deReconciliat) setReconcilie(h)
-    } catch (e) { if (t === tok.current) setEroareFisier(e?.message || String(e)) }
+      await reconciliaza(h, t)
+    } catch (e) {
+      if (t !== tok.current) return
+      setEroareFisier(e?.message || String(e))
+      // starea cererii anterioare a rămas nedovedită: necunoscut (L18), nu „nimic de reconciliat”
+      if (reconRef.current?.tip === 'verific') puneRecon({ ...reconRef.current, tip: 'necitit', mesaj: e?.message || String(e) })
+    }
   }
 
   // urcarea PDF-ului ales (o dată; refolosit în fereastra de o oră) → calea, sau null cu eroarea afișată
@@ -468,8 +536,11 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
   // salvarea»; (2) registrul din browser se RECITEȘTE chiar acum (un răspuns întârziat al unui panou închis sau alt tab l-a putut scrie după
   // alegerea fișierului) și o restanță găsită e preluată; (3) registrul necitibil (L18) → o cheie NOUĂ nu pleacă până nu confirmă omul
   // (reluarea pe cheia deja trimisă nu poate plăti a doua oară). `reluata` = cheia salvată chiar acum de «Reia salvarea».
+  // (4, r6) reconcilierea în curs sau o împărțire anterioară încă în lucru pe server → nicio cerere (se așteaptă, «Verifică din nou»).
   const gardaCerere = (reluata = null) => {
     if (areRestanta()) { setRez({ tip: 'garda', mesaj: MESAJ_RESTANTA }); return false }
+    const rc = reconRef.current
+    if (rc && rc.sha === sha && (rc.tip === 'verific' || rc.tip === 'in_lucru')) { setRez({ tip: 'garda', mesaj: MESAJ_IN_LUCRU }); return false }
     const s = sincronizeaza(sha, reluata)
     if (s === 'restanta') { setRez({ tip: 'garda', mesaj: MESAJ_RESTANTA }); return false }
     const cheieNoua = !cerere.current || cerere.current.sha !== sha
@@ -493,15 +564,19 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
     if (!cerere.current || cerere.current.sha !== sha) cerere.current = { sha, cheie: crypto.randomUUID(), atinsa: false, path, ai: false, parti: null }
     const cuAi = reconciliere ? cerere.current.ai === true : (!parti || imp?.rez?.tip === 'ok')   // granițe date de om după o citire picată: fără o nouă citire plătită
     const partiTrimise = reconciliere ? cerere.current.parti : parti
-    const cer = { ...cerere.current, path, ai: cerere.current.ai === true || cuAi, parti: partiTrimise }
-    cerere.current = cer
-    // faza „trimisa” (review r4 P1): cheia + sursa + corpul ajung în browser ÎNAINTEA trimiterii. Nescrisă (stocare plină / refuzată) =
-    // cererea pleacă oricum, dar închiderea panoului cere confirmare cât e în drum (riscPierdere), ca până acum.
-    const intrare = cerereTrimisa({ cheie: cer.cheie, proiectId, tronsonId: tronson.id, sha, path, ai: cer.ai, parti: partiTrimise })
+    const acum = new Date().toISOString()
+    const cer = { ...cerere.current, path, ai: cerere.current.ai === true || cuAi, parti: partiTrimise, creat_la: cerere.current.creat_la || acum, trimis_la: acum }
+    // faza „trimisa” (review r4 P1): cheia + sursa + corpul + momentul ajung în browser ÎNAINTEA trimiterii. r6 P1-1: nescrisă / nerecitită =
+    // o cerere care poate costa (cu AI) NU pleacă fără confirmarea explicită a omului („știu că pot plăti din nou”); refuz = nimic trimis.
+    const intrare = cerereTrimisa({ cheie: cer.cheie, proiectId, tronsonId: tronson.id, sha, path, ai: cer.ai, parti: partiTrimise, creatLa: cer.creat_la, trimisLa: acum })
     const pastrata = !!intrare && scrieCerereTrimisa(stocareLocala(), intrare)
+    if (!pastrata && cuAi && !window.confirm(MESAJ_TRIMITE_NEPASTRAT)) { setRez({ tip: 'garda', mesaj: MESAJ_NETRIMIS }); return null }
+    cer.pastrata = pastrata
+    cerere.current = cer
     let r
     inDrum.current++
     if (!pastrata) nepastrate.current++
+    CHEI_IN_DRUM.set(cer.cheie, (CHEI_IN_DRUM.get(cer.cheie) || 0) + 1)
     try {
       const { data, error } = await supabase.functions.invoke('izo-ndt-citeste', {
         body: { mod: 'imparte', fisier_path: path, sha256: sha, cerere: cer.cheie, ai: cuAi, ...(partiTrimise ? { parti: partiTrimise } : {}) },
@@ -512,12 +587,19 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
     } finally {
       inDrum.current--
       if (!pastrata) nepastrate.current--
+      const n = (CHEI_IN_DRUM.get(cer.cheie) || 1) - 1
+      if (n > 0) CHEI_IN_DRUM.set(cer.cheie, n); else CHEI_IN_DRUM.delete(cer.cheie)
     }
-    // intrarea „trimisa” iese DOAR la rezultat cert (decizia ÎNAINTEA verificării tokenului): cheie dovedit nefolosită, sau rezultatul `ok`
-    // ajuns în panoul deschis. Succesul întârziat după închiderea panoului NU o scoate: redeschis, cererea se repetă pe cheie → `gata`.
-    if (decizieCerereTrimisa(cer, r, { aplicat: t === tok.current, aiTrimis: cuAi }) === 'sterge' && !stergeCerereTrimisa(stocareLocala(), cer.cheie)) {
-      cheiInchise.current.add(cer.cheie)
+    // intrarea „trimisa” (decizia ÎNAINTEA verificării tokenului, deci și după închiderea panoului): r6 P1-2 — rezultatul `ok` NU o scoate
+    // (iese la înregistrarea buletinelor sau la renunțarea omului); un răspuns care dovedește că trimiterea n-a consumat nimic se verifică pe
+    // server (rândul cheii: absent la prima trimitere / eșuat = iese; citirea picată sau altă stare = rămâne, L18).
+    let dec = decizieCerereTrimisa(cer, r)
+    if (dec === 'verifica') {
+      const s = await citesteStariImpartiri([intrareDin(cer)])
+      dec = s.eroare ? 'pastreaza' : dupaVerificare(s.stari.get(cer.cheie)?.stare, { primaTrimitere: cer.atinsa !== true })
     }
+    if (dec === 'sterge') scoateIntrarea(cer.cheie)
+    const urmatoarea = dec === 'sterge' ? (cer.ai === true ? null : cheiaDupaRaspuns(cer, r)) : { ...cer, atinsa: true }
     // rezultatul plătit nesalvat: datele reluării ajung în browser ÎNAINTEA verificării tokenului, iar scrierea se anunță (EVENIMENT_RESTANTE):
     // un panou redeschis cât răspunsul era în drum o preia imediat, nu doar la alegerea fișierului (review r3 P1)
     let rest = null
@@ -528,7 +610,9 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
       if (rest.pastrata) { try { window.dispatchEvent(new window.Event(EVENIMENT_RESTANTE)) } catch { /* anunțul e doar grăbire; garda recitește oricum */ } }
     }
     if (t !== tok.current) return null
-    if (cerere.current === cer) cerere.current = cheiaDupaRaspuns(cer, r)
+    if (cerere.current === cer) cerere.current = urmatoarea
+    // răspunsul serverului pe cheie înlocuiește starea de reconciliere afișată (mesajul lui e cel de mai jos)
+    if (reconRef.current && reconRef.current.sha === sha) puneRecon(null)
     if (rest) puneRestanta(rest)
     setImp({ sha, path, rez: r })
     setVerificat(false); setDebl({ bifat: false, motiv: '' })
@@ -548,26 +632,59 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
     try { await fn(t) } catch (e) { if (t === tok.current) setRez({ tip: 'eroare', mesaj: e?.message || String(e) }) } finally { if (t === tok.current) setLucru(false) }
   }
   const citeste = () => actiune(t => citesteAntet(t, { precompleteaza: !multi }))
-  // reconcilierea cererii preluate din browser (review r4 P1): o singură dată după alegerea fișierului, pe aceeași cheie, cu corpul ei
-  // (`gata` = rezultatul fără plată; „în curs” = se așteaptă; necunoscută / eșuată = omul decide). Rulează după randare, cu starea nouă.
+  // preluarea rezultatului `gata` (r6): DOAR când rândul cheii a fost citit `gata` în sud_impartiri — funcția edge răspunde pe aceeași cheie
+  // cu rezultatul salvat, fără apel AI și fără plafon (20270128a: rezervarea întoarce `gata`); corpul cererii = cel păstrat. Nicio altă stare
+  // nu trimite singură nimic (r5 P1-4). Rulează după randare, cu starea nouă.
   useEffect(() => {
     if (!reconcilie || reconcilie !== sha || !fisier || lucru) return
     setReconcilie(null)
-    if (!cerere.current || cerere.current.sha !== sha) return
+    const c = cerere.current, rc = reconRef.current
+    if (!c || c.sha !== sha || !rc || rc.sha !== sha || rc.tip !== 'gata' || rc.cheie !== c.cheie || c.ai !== true) return
     actiune(t => citesteAntet(t, { precompleteaza: !multi, reconciliere: true }))
   }, [reconcilie, sha, fisier, lucru])
-  // „Pornește o împărțire nouă” (după în curs / necunoscută / eșuată): intenție NOUĂ a omului, avertizat că citirea antetelor se plătește din nou.
-  // Cu o salvare restantă NU (cheia ei ar dispărea): întâi «Reia salvarea» sau «Renunță la el».
-  // Cererile trimise ale acestui PDF ies din registru (altfel recitirea dinaintea cererii le-ar prelua din nou); cele care nu se pot șterge
-  // nu se mai preiau în acest panou. Fără `lucru`: nicio cerere a panoului în drum.
-  const imparteNou = () => {
-    if (lucru) return
+  // «Verifică din nou»: recitirea GRATUITĂ a stării (sud_impartiri), fără nicio cerere către funcția edge (în afară de preluarea `gata`)
+  const verificaDinNou = () => actiune(t => reconciliaza(sha, t))
+  // «Trimite din nou aceeași cerere» (rândul cheii absent pe server): apăsarea EXPLICITĂ a omului, pe aceeași cheie și cu corpul ei —
+  // dacă prima trimitere n-a ajuns, se plătește o singură dată (L04: aceeași cheie nu plătește de două ori)
+  const trimiteAceeasi = () => actiune(t => citesteAntet(t, { precompleteaza: !multi, reconciliere: true }))
+  // „Pornește o împărțire nouă”: intenție NOUĂ a omului, avertizat că citirea antetelor se plătește din nou. r6 P1-3: cheile vechi ale PDF-ului
+  // ies DOAR după ce starea lor e citită pe server: eșuat / absent cert (stergereLaImpartireNoua) — ies; gata neînregistrat sau rezervat vechi
+  // (cost necunoscut) — doar cu renunțarea explicită a omului; rezervat proaspăt / absent care poate fi încă în drum / citirea picată (L18) —
+  // NU: „Împărțirea anterioară e încă în lucru”, nimic șters, nimic trimis. Cu o salvare restantă NU (cheia ei ar dispărea).
+  const imparteNou = () => actiune(async t => {
     if (areRestanta()) { setRez({ tip: 'garda', mesaj: MESAJ_RESTANTA }); return }
-    const vechi = cereriTrimise(stocareLocala(), { proiectId, tronsonId: tronson.id, sha }).intrari.map(x => x.cheie)
-    if (cerere.current && cerere.current.sha === sha) vechi.push(cerere.current.cheie)
-    for (const k of vechi) if (!stergeCerereTrimisa(stocareLocala(), k)) cheiInchise.current.add(k)
-    cerere.current = null; setPreluata(null)
-    actiune(t => citesteAntet(t, { precompleteaza: !multi, urcaNou: true }))
+    const rt = cereriTrimise(stocareLocala(), { proiectId, tronsonId: tronson.id, sha })
+    if (rt.eroare) { setRez({ tip: 'garda', mesaj: `Cererile anterioare din acest browser nu s-au putut citi (${rt.eroare}): nu pornesc o împărțire nouă (s-ar putea plăti de două ori).` }); return }
+    const intrari = rt.intrari.slice()
+    const c = cerere.current
+    if (c && c.sha === sha && !intrari.some(x => x.cheie === c.cheie)) intrari.push(intrareDin(c))
+    if (intrari.length) {
+      const s = await citesteStariImpartiri(intrari)
+      if (t !== tok.current) return
+      if (s.eroare) { setRez({ tip: 'garda', mesaj: `Starea împărțirii anterioare nu s-a putut verifica pe server (${s.eroare}): nu pornesc una nouă (s-ar putea plăti de două ori). Reîncearcă.` }); return }
+      const acum = Date.now()
+      const dec = intrari.map(x => ({ x, d: stergereLaImpartireNoua(x, s.stari.get(x.cheie), { acum, inDrum: inDrumCheie(x.cheie) }) }))
+      if (dec.some(o => o.d === 'in_lucru' || o.d === 'poate_in_drum')) {
+        setRez({ tip: 'garda', mesaj: MESAJ_IN_LUCRU })
+        const o = dec.find(y => y.d === 'in_lucru')
+        if (o) puneRecon({ sha, tip: 'in_lucru', cheie: o.x.cheie, rand: s.stari.get(o.x.cheie).rand })
+        return
+      }
+      const mesaje = []
+      if (dec.some(o => o.d === 'confirma_gata')) mesaje.push('Împărțirea anterioară a acestui PDF e gata (plătită), dar buletinele ei nu sunt înregistrate.')
+      if (dec.some(o => o.d === 'confirma_necunoscuta')) mesaje.push('Împărțirea anterioară nu s-a încheiat pe server (costul ei e necunoscut).')
+      if (mesaje.length && !window.confirm(`${mesaje.join(' ')} Renunți la ea și pornești una nouă? Citirea antetelor se plătește din nou.`)) return
+      for (const o of dec) scoateIntrarea(o.x.cheie)
+    }
+    cerere.current = null; puneRecon(null)
+    await citesteAntet(t, { precompleteaza: !multi, urcaNou: true })
+  })
+  // înregistrarea a reușit pentru toate buletinele rezultate din cererea panoului (r6, regula de ieșire a): cheia ei iese din browser
+  const inchideCheiaInregistrata = () => {
+    const c = cerere.current
+    if (!c || c.sha !== sha) return
+    scoateIntrarea(c.cheie)
+    cerere.current = null
   }
   // „Reia salvarea” (rezultatul plătit nu s-a salvat): DOAR salvarea, cu aceeași cheie și datele primite (fn_sud_impartire_salveaza e
   // idempotentă), apoi cererea cu aceeași cheie → rezultatul salvat (gata), fără plată nouă. Salvarea restantă iese doar la un rezultat
@@ -606,6 +723,11 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
   // butoanele care pornesc o cerere: dezactivate doar când cererea ar purta o cheie NOUĂ (reluarea pe cheia trimisă nu poate plăti din nou);
   // garda din cod (gardaCerere) e cea care decide, butonul doar o arată
   const cheieNouaBlocata = !!stocareAici && !stocareAici.acceptata && (!cerere.current || cerere.current.sha !== sha)
+  const reconAici = recon && recon.sha === sha ? recon : null
+  // starea serverului încă necitită sau împărțirea anterioară încă în lucru: nicio cerere (gardaCerere decide, butoanele doar o arată)
+  const asteaptaServer = !!reconAici && (reconAici.tip === 'verific' || reconAici.tip === 'in_lucru')
+  const blocatCerere = !!restantaAici || cheieNouaBlocata || asteaptaServer
+  const titluBlocat = restantaAici ? MESAJ_RESTANTA : cheieNouaBlocata ? MESAJ_STOCARE : asteaptaServer ? MESAJ_IN_LUCRU : undefined
   const unic = rezImp?.tip === 'ok' && rezImp.propuneri.length === 1 ? rezImp.propuneri[0] : null
   // garda formularului (un buletin): calculată din ce e scris acum; null = funcția nepublicată (încărcarea de până acum)
   const gardaUnic = rezImp && rezImp.tip !== 'nepublicat' ? gardaAntet(valideazaIncarcare({ ...f, cuForteaza }).valori, unic) : null
@@ -643,19 +765,22 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
         p_forteaza_motiv: v.valori.forteazaMotiv,
       })
       if (t !== tok.current) return
-      if (!error && data != null) { onDeschide(Number(data), tronson.id); return }
+      if (!error && data != null) { inchideCheiaInregistrata(); onDeschide(Number(data), tronson.id); return }
       const m = mapeazaEroareRpc(error || { message: 'răspuns gol' }, status)
       if (m.tip === 'necunoscut') {
         // L05: nu se știe dacă înregistrarea a trecut → se recitește din bază după amprentă, nu se reîncearcă orbește
         const rr = await supabase.from('sud_buletine').select('id, tronson_id').eq('proiect_id', proiectId).eq('fisier_sha256', sha).neq('stare', 'anulat').limit(1)
         if (t !== tok.current) return
-        if (!rr.error && rr.data?.length) { onDeschide(rr.data[0].id, rr.data[0].tronson_id); return }
+        if (!rr.error && rr.data?.length) { inchideCheiaInregistrata(); onDeschide(rr.data[0].id, rr.data[0].tronson_id); return }
         m.mesaj += rr.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Buletinul nu apare în bază: poți reîncerca.'
       }
-      // fișierul urcat a ieșit din fereastra înregistrării: cheia lui (legată de cale) nu mai ajută → iese și din registrul din browser
+      // fișierul urcat a ieșit din fereastra înregistrării: rezultatul cheii (legat de cale) nu se mai poate folosi, dar cheia NU iese singură
+      // (r6: doar înregistrarea sau renunțarea omului) → «Pornește o împărțire nouă» verifică starea ei și cere renunțarea explicită
       if (m.tip === 'fisier_expirat') {
-        if (cerere.current && !stergeCerereTrimisa(stocareLocala(), cerere.current.cheie)) cheiInchise.current.add(cerere.current.cheie)
-        setUrcat(null); setImp(null); cerere.current = null; setPreluata(null)
+        setUrcat(null)
+        if (cerere.current && cerere.current.sha === sha) {
+          setImp({ sha, path, rez: { tip: 'eroare', mesaj: 'Fișierul urcat a depășit ora în care se poate înregistra: pornește o împărțire nouă.', cod: null, consum: 'posibil' } })
+        } else setImp(null)
       }
       if (m.tip === 'buletin_dublura') setCuForteaza(true)
       setRez(m)
@@ -688,12 +813,14 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
         p_forteaza_motiv: v.valori.forteazaMotiv,
       })
       if (t !== tok.current) return
-      if (!error && data != null) { schimbaFisa(i, { id: Number(data), rez: null }); onReincarca(); return }
+      // toate fișele înregistrate (cu aceasta) = buletinele cererii sunt în bază → cheia ei iese din browser (r6, regula de ieșire a)
+      const gataToate = () => { if (fise.every((x, k) => k === i || !!x.id)) inchideCheiaInregistrata() }
+      if (!error && data != null) { schimbaFisa(i, { id: Number(data), rez: null }); gataToate(); onReincarca(); return }
       const m = mapeazaEroareRpc(error || { message: 'răspuns gol' }, status)
       if (m.tip === 'necunoscut') {
         const rr = await supabase.from('sud_buletine').select('id').eq('proiect_id', proiectId).eq('fisier_sha256', fisa.p.sha256).neq('stare', 'anulat').limit(1)
         if (t !== tok.current) return
-        if (!rr.error && rr.data?.length) { schimbaFisa(i, { id: rr.data[0].id, rez: null }); onReincarca(); return }
+        if (!rr.error && rr.data?.length) { schimbaFisa(i, { id: rr.data[0].id, rez: null }); gataToate(); onReincarca(); return }
         m.mesaj += rr.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Buletinul nu apare în bază: poți reîncerca.'
       }
       if (m.tip === 'fisier_expirat') m.mesaj = 'Partea împărțită a depășit ora în care se poate înregistra: alege din nou fișierul și împarte-l din nou.'
@@ -788,9 +915,23 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
           <a href="#" style={{ color:G.muted, fontSize:12 }} onClick={e => { e.preventDefault(); renuntaRestanta() }}>Renunță la el</a>
         </Mesaj>
       )}
-      {preluata && preluata.sha === sha && !restantaAici && rezImp?.tip !== 'ok' && (
-        <Mesaj c={G.muted}>↻ Pentru acest PDF există o citire a antetelor trimisă anterior (panou închis sau pagină reîncărcată înainte de răspuns): se verifică pe server pe aceeași cerere, fără plată nouă.</Mesaj>
-      )}
+      {reconAici && !restantaAici && (() => {
+        const btn = (et, fn) => <button style={{ ...S.btnS, padding:'2px 8px', fontSize:12 }} onClick={fn} disabled={lucru}>{et}</button>
+        const nou = <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); if (!lucru) imparteNou() }}>Pornește o împărțire nouă</a>
+        const pornita = reconAici.rand?.creat_la ? ` (pornită ${fmtMoment(reconAici.rand.creat_la)})` : ''
+        const t = reconAici.tip
+        return (
+          <Mesaj c={t === 'necitit' ? G.red : t === 'gata' || t === 'verific' ? G.muted : G.yellow}>
+            {t === 'verific' && '↻ Pentru acest PDF există o citire a antetelor trimisă anterior: se verifică starea ei pe server (nu costă)…'}
+            {t === 'in_lucru' && <>⏳ Împărțirea anterioară a acestui PDF e încă în lucru pe server{pornita}. Așteaptă, apoi {btn('Verifică din nou', verificaDinNou)} (nu costă). Nu se pornește nicio cerere nouă.</>}
+            {t === 'gata' && '↻ Împărțirea anterioară a acestui PDF e gata pe server: rezultatul se preia pe aceeași cerere, fără plată.'}
+            {t === 'necunoscuta' && <>⚠ Împărțirea anterioară nu s-a încheiat pe server{pornita}; costul ei e necunoscut și nu se repetă singură. {btn('Verifică din nou', verificaDinNou)} {nou} (se plătește din nou citirea antetelor).</>}
+            {t === 'absent' && <>↻ Pentru acest PDF există o citire a antetelor trimisă anterior care nu apare pe server (n-a ajuns, sau e încă în drum). Nu se repetă singură: {btn('Trimite din nou aceeași cerere', trimiteAceeasi)} (dacă n-a ajuns, se plătește o singură dată) sau {btn('Verifică din nou', verificaDinNou)} (nu costă).</>}
+            {t === 'esuat' && <>Împărțirea anterioară a acestui PDF s-a încheiat cu eroare{reconAici.rand?.eroare_cod ? ` (${reconAici.rand.eroare_cod})` : ''}. {nou} (se plătește din nou citirea antetelor).</>}
+            {t === 'necitit' && <>⛔ Starea citirii anterioare a antetelor nu s-a putut verifica pe server ({reconAici.mesaj}): nu se poate porni o împărțire nouă până nu se verifică (o apăsare pe „Citește” trimite aceeași cerere). {btn('Verifică din nou', verificaDinNou)}</>}
+          </Mesaj>
+        )
+      })()}
       {stocareAici && (
         <Mesaj c={stocareAici.acceptata ? G.yellow : G.red}>
           {stocareAici.acceptata
@@ -824,7 +965,7 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
       {orfan && rez.tip !== 'buletin_dublura' && <Mesaj c={G.muted}>Fișierul urcat rămâne în arhivă neînregistrat și se curăță automat (nu se poate șterge în primele 2 ore).</Mesaj>}
       {!multi && (
         <div style={{ display:'flex', gap:8, marginTop:12, flexWrap:'wrap' }}>
-          <button style={S.btnS} onClick={citeste} disabled={lucru || !fisier || !sha || !!restantaAici || cheieNouaBlocata} title={restantaAici ? MESAJ_RESTANTA : cheieNouaBlocata ? MESAJ_STOCARE : undefined}>{rezImp || restantaAici ? '🔍 Citește din nou antetul' : '🔍 Citește antetul'}</button>
+          <button style={S.btnS} onClick={citeste} disabled={lucru || !fisier || !sha || blocatCerere} title={titluBlocat}>{rezImp || restantaAici ? '🔍 Citește din nou antetul' : '🔍 Citește antetul'}</button>
           <button style={S.btnP} onClick={trimite} disabled={lucru || !fisier || !sha}>{lucru ? 'Se încarcă…' : cuForteaza ? 'Încarcă oricum' : 'Încarcă'}</button>
           <span style={{ fontSize:12, color:G.muted, alignSelf:'center' }}>După încărcare buletinul e ciornă: citești rândurile (AI sau manual) și confirmi.</span>
         </div>
@@ -833,7 +974,7 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
         <div style={{ marginTop:12 }}>
           {!fise.length && (
             <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
-              <button style={S.btnP} onClick={citeste} disabled={lucru || !fisier || !sha || !!restantaAici || cheieNouaBlocata} title={restantaAici ? MESAJ_RESTANTA : cheieNouaBlocata ? MESAJ_STOCARE : undefined}>{lucru ? 'Se împarte…' : '✂ Împarte PDF-ul pe buletine'}</button>
+              <button style={S.btnP} onClick={citeste} disabled={lucru || !fisier || !sha || blocatCerere} title={titluBlocat}>{lucru ? 'Se împarte…' : '✂ Împarte PDF-ul pe buletine'}</button>
               {rezImp?.tip === 'ok' && rezImp.propuneri.length === 1 && <span style={{ fontSize:12, color:G.yellow }}>S-a găsit un singur buletin în PDF. Dacă sunt mai multe, scrie paginile fiecăruia mai jos; altfel debifează „mai multe buletine”.</span>}
               {rezImp?.tip === 'nepublicat' && <span style={{ fontSize:12, color:G.yellow }}>Împărțirea nu e încă publicată pe server: încarcă buletinele ca fișiere separate.</span>}
             </div>
@@ -891,7 +1032,7 @@ function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, 
                 <input style={S.input} aria-label="Paginile fiecărui buletin" placeholder="ex. 1-3, 4-6" value={partiText} onChange={e => setPartiText(e.target.value)} />
                 {eroareParti && <span style={{ color:G.red }}>{eroareParti}</span>}
               </label>
-              <button style={S.btnS} onClick={imparteManual} disabled={lucru || !partiText.trim() || !!restantaAici || cheieNouaBlocata}>Împarte pe aceste pagini</button>
+              <button style={S.btnS} onClick={imparteManual} disabled={lucru || !partiText.trim() || blocatCerere}>Împarte pe aceste pagini</button>
             </div>
           )}
         </div>

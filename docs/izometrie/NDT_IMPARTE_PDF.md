@@ -76,22 +76,39 @@ răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazi
   tronsonului, alt panou, „Deschide buletinul”, alt tab din Izometrie și închiderea paginii cer confirmare cât există o salvare restantă
   NEpăstrată în browser sau o cerere plătită în drum al cărei răspuns browserul nu l-ar putea păstra (la închiderea paginii: orice cerere
   în drum);
-* **cheia cererii păstrată în browser ÎNAINTEA trimiterii (runda 5, review r4 P1)**: înaintea fiecărei trimiteri, ecranul scrie (și
-  recitește) intrarea `trimisa` (prefix `izoNdtImpCerere:`, o intrare pe cheie): cheia + sursa (proiect, tronson, amprentă, calea urcată)
-  + corpul cererii (`ai`, granițe). Panoul închis / pagina reîncărcată cât răspunsul era în drum nu mai pierd cheia: la alegerea aceluiași
-  PDF intrarea se preia (cheie, fișier urcat, corp) și cererea se **repetă automat pe aceeași cheie** (`gata` = același rezultat, fără
-  plată; „în curs” = se așteaptă; „necunoscută” / eșuată = decide omul). Cât intrarea există, „Citește” / „Încarcă” / granițele pleacă tot pe
-  ea, nicio cheie nouă; garda dinaintea fiecărei cereri o recitește (și alte taburi se aud prin `storage`). Iese DOAR la rezultat cert
-  (`decizieCerereTrimisa`): cheie dovedit nefolosită (`cheiaDupaRaspuns` = null) sau rezultatul `ok` ajuns în panoul deschis (cu AI, dacă
-  vreo trimitere pe cheie a cerut AI); succesul ajuns după închiderea panoului o lasă pe loc. „Pornește o împărțire nouă” (explicit, apare
-  și la o eroare care se repetă pe cheia păstrată) scoate intrările sursei și urcă o copie nouă a fișierului. Stocarea nescriibilă: cererea
-  pleacă, iar închiderea panoului / alt tronson / alt tab cer confirmare cât e în drum (garda existentă). Citirea registrului picată =
-  același blocaj ca la salvările restante (L18);
-* **cheia în ecran** (`cheiaDupaRaspuns`): se șterge DOAR când e sigur că pe ea nu s-a plătit nimic, niciodată (refuzurile de după ce
-  rezervarea a creat rândul în același apel: plafon, numărare; altă cerere pe sursă; limita; migrarea lipsă; `esuat` cu 0 cunoscut), sau la
-  refuzurile de dinaintea cererii (arhiva, dreptul, fișierul, granițele) DOAR dacă cheia n-a mai fost folosită; orice posibilă plată (rețea,
-  5xx, termen, în curs, necunoscută, eșuată cu cost, nesalvat, succes) o păstrează. O cerere nouă după „necunoscută” / „eșuată” / „în curs”
-  o pornește omul, explicit („Pornește o împărțire nouă”, avertizat că se plătește din nou);
+* **cheia cererii păstrată în browser ÎNAINTEA trimiterii (runda 5, review r4 P1; runda 6, review r5 P1-1)**: înaintea fiecărei
+  trimiteri, ecranul scrie (și recitește) intrarea `trimisa` (prefix `izoNdtImpCerere:`, o intrare pe cheie, `v: 2`): cheia + sursa
+  (proiect, tronson, amprentă, calea urcată) + corpul cererii (`ai`, granițe) + `creat_la` / `trimis_la`. **Nescrisă sau nerecitită
+  (stocare plină / blocată) = o cerere cu AI NU pleacă** fără confirmarea explicită „Știu că pot plăti din nou” (refuz = nimic trimis,
+  mesaj). Cu confirmarea, cheia trăiește doar în memorie, iar închiderea panoului / alt tronson / alt tab / închiderea paginii întreabă
+  (și după răspuns, nu doar cât e în drum). Granițele de mână fără AI nu pot costa: pleacă fără confirmare;
+* **reconcilierea GRATUITĂ din `sud_impartiri` (runda 6, review r5 P1-4)**: principiul — ecranul **nu mai repetă niciodată singur o
+  cerere care poate costa**. La alegerea aceluiași PDF (și la «Verifică din nou») starea cheilor păstrate se citește din `sud_impartiri`
+  (SELECT prin RLS `fn_sud_drept_buletine`, coloanele `COLOANE_IMPARTIRI`, fără `rezultat`), fără funcția edge, fără cost:
+  * `gata` → rezultatul se preia pe **aceeași cheie** (funcția edge răspunde `gata` din tabel, fără apel AI și fără plafon) — singurul
+    apel făcut singur, și doar după ce rândul a fost citit `gata`;
+  * `rezervat` mai nou de 10 minute → „încă în lucru, așteaptă”: nicio cerere (butoanele dezactivate, garda din cod refuză și „Încarcă”),
+    doar «Verifică din nou»; `rezervat` mai vechi (cost necunoscut) → mesaj, nimic automat;
+  * **rând absent** → nimic automat: omul apasă explicit «Trimite din nou aceeași cerere» (aceeași cheie: dacă prima n-a ajuns, se plătește
+    o singură dată) sau «Verifică din nou» (gratuit);
+  * `esuat` → mesajul cu codul; o împărțire nouă e permisă (explicit);
+  * citirea picată (rețea, RLS, rând al altei cereri / altă formă) = necunoscut = blocaj pentru o cheie nouă (L05 / L18), nu „absent”.
+  Intrările fără AI și fără rând ies la alegere (pe ele nu se putea plăti nimic);
+* **când iese intrarea (runda 6, review r5 P1-2)**: DOAR (a) după ce buletinele rezultate s-au înregistrat (`fn_sud_buletin_incarca`
+  reușit pe formular, sau pe TOATE fișele la mai multe buletine; și la recitirea după amprentă care găsește buletinul) sau omul renunță
+  explicit; (b) când serverul arată cert că pe cheie nu s-a consumat nimic: un răspuns „nimic consumat” (`cheiaDupaRaspuns` = null) e
+  urmat de citirea rândului — `esuat` iese, rând absent iese doar la PRIMA trimitere a cheii (altfel o trimitere anterioară poate fi încă în
+  drum), citirea picată = rămâne. Rezultatul `ok` afișat NU mai scoate intrarea; nici fișierul expirat la înregistrare (rezultatul rămâne
+  legat de cheie, iar ieșirea e prin „Pornește o împărțire nouă”);
+* **„Pornește o împărțire nouă” (runda 6, review r5 P1-3)**: citește întâi starea cheilor vechi ale PDF-ului. `esuat` și absent CERT
+  (ultima trimitere mai veche de 5 minute și nimic în drum în acest tab, sau cheie fără AI) ies; `gata` neînregistrat și `rezervat` vechi
+  (cost necunoscut) ies DOAR cu renunțarea explicită a omului (confirmare: „se plătește din nou”); `rezervat` proaspăt, absent cu
+  trimitere recentă sau citirea picată → „Împărțirea anterioară e încă în lucru”: nimic șters, nimic trimis. Abia apoi cheie nouă și o
+  copie nouă a fișierului. Pragurile (`PRAG_IN_DRUM_MS` 5 min: funcția edge se oprește la ~150 s, rezervarea e primul ei apel cu efect;
+  `PRAG_IN_LUCRU_MS` 10 min: serverul zice „necunoscută” după 5, plus marjă pentru diferența de ceas) sunt în `izoNdtImparteLogica.js`;
+* **cheia în ecran** (`cheiaDupaRaspuns`): rămâne după orice posibilă plată (rețea, 5xx, termen, în curs, necunoscută, eșuată cu cost,
+  nesalvat, succes); după un răspuns „nimic consumat” devine cheie nouă doar dacă verificarea de mai sus a scos intrarea. O cerere nouă
+  după „necunoscută” / „eșuată” / „în curs” o pornește omul, explicit („Pornește o împărțire nouă”, cu regulile de mai sus);
 * părțile au căi derivate din (cerere, amprenta sursei, pagini): reluarea găsește partea existentă și îi verifică amprenta; o parte ștearsă
   ca orfan se reface din rezultatul salvat, **fără plată**; granițele date de om pe aceeași cheie refolosesc citirea salvată;
 * granițele omului se verifică pe numărul de pagini ÎNAINTEA oricărui cost (o formă greșită nu consumă o citire plătită);

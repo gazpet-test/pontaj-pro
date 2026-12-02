@@ -7,6 +7,7 @@ import {
   numeParte, parseazaParti, poateInregistra, valideazaPropuneri, valideazaReluare, valoriDinPropunere,
   PREFIX_RESTANTA_IMPARTIRE, restantaImpartire, scrieRestantaImpartire, stergeRestantaImpartire, restanteImpartire,
   PREFIX_CERERE_IMPARTIRE, cerereTrimisa, scrieCerereTrimisa, stergeCerereTrimisa, cereriTrimise, decizieCerereTrimisa,
+  dupaVerificare, stariImpartiri, decizieReconciliere, stergereLaImpartireNoua, COLOANE_IMPARTIRI, PRAG_IN_DRUM_MS, PRAG_IN_LUCRU_MS,
 } from './izoNdtImparteLogica.js'
 import { canonNumar, metodaDinCamp } from './lib/ndtAntet.js'
 import { citireLocalaDinServer } from './izoNdtImportDosar.js'
@@ -156,15 +157,20 @@ describe('salvarea restantă păstrată în browser (review PR #1255 r2 P1)', ()
 
 describe('cererea trimisă păstrată în browser ÎNAINTEA trimiterii (review PR #1255 r4 P1)', () => {
   const K = '1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f', K2 = '2e3f4051-6b7c-4d8e-9fa0-1b2c3d4e5f60', SHA = 'a'.repeat(64)
-  const X = (o = {}) => cerereTrimisa({ cheie: K, proiectId: 1, tronsonId: 50, sha: SHA, path: SURSA, ai: true, parti: null, creatLa: '2026-12-02T10:00:00Z', ...o })
+  const X = (o = {}) => cerereTrimisa({ cheie: K, proiectId: 1, tronsonId: 50, sha: SHA, path: SURSA, ai: true, parti: null, creatLa: '2026-12-02T10:00:00Z', trimisLa: '2026-12-02T10:05:00Z', ...o })
   const stocare = (init = {}, { rupta = false } = {}) => {
     const m = new Map(Object.entries(init))
     return { get length() { return m.size }, key: i => [...m.keys()][i] ?? null, getItem: k => (m.has(k) ? m.get(k) : null),
       setItem: (k, v) => { if (rupta) throw new Error('QuotaExceededError'); m.set(k, String(v)) }, removeItem: k => { m.delete(k) }, _m: m }
   }
   it('intrarea: faza „trimisa”, cheie UUID, calea în proiectul + tronsonul ei, ai boolean, granițe consecutive de la 1; altfel null', () => {
-    expect(X()).toEqual({ v: 1, faza: 'trimisa', cheie: K, proiect_id: 1, tronson_id: 50, sha: SHA, path: SURSA, ai: true, parti: null, creat_la: '2026-12-02T10:00:00Z' })
+    expect(X()).toEqual({ v: 2, faza: 'trimisa', cheie: K, proiect_id: 1, tronson_id: 50, sha: SHA, path: SURSA, ai: true, parti: null,
+      creat_la: '2026-12-02T10:00:00Z', trimis_la: '2026-12-02T10:05:00Z' })
     expect(X({ parti: [[1, 2], [3, 4]], ai: false })).toMatchObject({ parti: [[1, 2], [3, 4]], ai: false })
+    // fără creatLa = prima trimitere chiar acum; momentele nevalide = null (pragul „încă în drum” se socotește de la trimis_la)
+    expect(X({ creatLa: undefined })).toMatchObject({ creat_la: '2026-12-02T10:05:00Z', trimis_la: '2026-12-02T10:05:00Z' })
+    expect(X({ trimisLa: 'ieri' })).toBeNull()
+    expect(X({ creatLa: '' })).toBeNull()
     expect(X({ cheie: 'x' })).toBeNull()
     expect(X({ tronsonId: 51 })).toBeNull()                        // calea e în tronsonul 50
     expect(X({ sha: 'x' })).toBeNull()
@@ -194,29 +200,114 @@ describe('cererea trimisă păstrată în browser ÎNAINTEA trimiterii (review P
     expect(cereriTrimise(s, { proiectId: 1, tronsonId: 51, sha: SHA }).intrari).toEqual([])
     expect(cereriTrimise({ get length() { throw new Error('SecurityError') } }, { proiectId: 1, tronsonId: 50, sha: SHA })).toMatchObject({ intrari: [], eroare: 'SecurityError' })
   })
-  it('decizia: iese DOAR la rezultat cert — cheie dovedit nefolosită, sau `ok` ajuns în panou (cu AI dacă vreo trimitere a cerut AI)', () => {
+  it('decizia după răspuns (r6): `ok` NU scoate intrarea; răspunsul „nimic consumat” cere verificarea rândului; fără AI pe cheie = iese', () => {
     const cer = { sha: SHA, cheie: K, atinsa: false, ai: true }
     const R = (status, eroare, extra = {}) => mapeazaRaspunsImparte({ error: { context: { status } }, corp: { success: false, eroare, ...extra } }, SURSA, K)
     const ok = mapeazaRaspunsImparte(OK([PROP({ intreg: true, fisier_path: SURSA, pagini: [1, 2, 3, 4] })]), SURSA, K)
     expect(ok.tip).toBe('ok')
-    // rezultat cert
-    expect(decizieCerereTrimisa(cer, R(429, 'plafon_depasit'))).toBe('sterge')
-    expect(decizieCerereTrimisa(cer, R(409, 'alta_impartire_in_curs'))).toBe('sterge')
-    expect(decizieCerereTrimisa(cer, R(409, 'impartire_esuata', { nimic_consumat: true }))).toBe('sterge')
-    expect(decizieCerereTrimisa(cer, R(503, 'stocare_indisponibila'))).toBe('sterge')                     // cheie neatinsă, înaintea cererii
-    expect(decizieCerereTrimisa(cer, ok, { aplicat: true, aiTrimis: true })).toBe('sterge')
-    expect(decizieCerereTrimisa({ ...cer, ai: false }, ok, { aplicat: true, aiTrimis: false })).toBe('sterge')
+    // răspuns cert „nimic consumat” de ACEASTĂ trimitere → se verifică rândul pe server (nu se șterge direct)
+    expect(decizieCerereTrimisa(cer, R(429, 'plafon_depasit'))).toBe('verifica')
+    expect(decizieCerereTrimisa(cer, R(409, 'alta_impartire_in_curs'))).toBe('verifica')
+    expect(decizieCerereTrimisa(cer, R(409, 'impartire_esuata', { nimic_consumat: true }))).toBe('verifica')
+    expect(decizieCerereTrimisa(cer, R(503, 'stocare_indisponibila'))).toBe('verifica')                    // cheie neatinsă, înaintea cererii
+    // r5 P1-2: succesul afișat NU scoate intrarea (iese la înregistrare / renunțare)
+    expect(decizieCerereTrimisa(cer, ok)).toBe('pastreaza')
+    expect(decizieCerereTrimisa({ ...cer, atinsa: true }, ok)).toBe('pastreaza')
+    // nicio trimitere pe cheie n-a cerut AI → pe ea nu se poate plăti nimic
+    expect(decizieCerereTrimisa({ ...cer, ai: false }, ok)).toBe('sterge')
+    expect(decizieCerereTrimisa({ ...cer, ai: false }, mapeazaRaspunsImparte({ error: { name: 'FunctionsFetchError', message: 'x' } }, SURSA, K))).toBe('sterge')
     // necert: rămâne
     expect(decizieCerereTrimisa({ ...cer, atinsa: true }, R(503, 'stocare_indisponibila'))).toBe('pastreaza')
-    expect(decizieCerereTrimisa(cer, ok, { aplicat: false, aiTrimis: true })).toBe('pastreaza')              // succes după închiderea panoului
-    expect(decizieCerereTrimisa(cer, ok, { aplicat: true, aiTrimis: false })).toBe('pastreaza')              // rezervarea cu AI de dinainte
-    expect(decizieCerereTrimisa(cer, ok)).toBe('pastreaza')
     for (const [st, c, x] of [[409, 'impartire_in_curs'], [409, 'impartire_necunoscuta'], [409, 'impartire_esuata', { nimic_consumat: false }], [502, 'apel_ai_esuat'], [504, 'termen_depasit']]) {
       expect(decizieCerereTrimisa(cer, R(st, c, x)), c).toBe('pastreaza')
     }
     expect(decizieCerereTrimisa(cer, mapeazaRaspunsImparte({ error: { name: 'FunctionsFetchError', message: 'Failed to fetch' } }, SURSA, K))).toBe('pastreaza')
-    expect(decizieCerereTrimisa(cer, mapeazaRaspunsImparte({ data: { success: true }, error: null }, SURSA, K), { aplicat: true, aiTrimis: true })).toBe('pastreaza')   // formă greșită
-    expect(decizieCerereTrimisa(null, ok, { aplicat: true, aiTrimis: true })).toBe('pastreaza')
+    expect(decizieCerereTrimisa(cer, mapeazaRaspunsImparte({ data: { success: true }, error: null }, SURSA, K))).toBe('pastreaza')   // formă greșită
+    expect(decizieCerereTrimisa(null, ok)).toBe('pastreaza')
+  })
+  it('după verificare: eșuat = iese; absent iese DOAR la prima trimitere (altă trimitere a cheii poate fi în drum); necitit / rezervat / gata = rămâne', () => {
+    expect(dupaVerificare('esuat')).toBe('sterge')
+    expect(dupaVerificare('absent', { primaTrimitere: true })).toBe('sterge')
+    expect(dupaVerificare('absent', { primaTrimitere: false })).toBe('pastreaza')
+    expect(dupaVerificare('absent')).toBe('pastreaza')
+    for (const s of ['rezervat', 'gata', undefined, null, 'altceva']) expect(dupaVerificare(s, { primaTrimitere: true }), String(s)).toBe('pastreaza')
+  })
+})
+
+// ── r6: reconcilierea GRATUITĂ din sud_impartiri (fără funcția edge) ──────────────
+describe('reconcilierea din sud_impartiri (review PR #1255 r5 → r6)', () => {
+  const K = '1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f', K2 = '2e3f4051-6b7c-4d8e-9fa0-1b2c3d4e5f60', SHA = 'a'.repeat(64)
+  const ACUM = Date.parse('2026-12-02T12:00:00Z')
+  const min = m => new Date(ACUM - m * 60000).toISOString()
+  const I = (o = {}) => cerereTrimisa({ cheie: K, proiectId: 1, tronsonId: 50, sha: SHA, path: SURSA, ai: true, creatLa: min(30), trimisLa: min(1), ...o })
+  // rândul exact ca în 20270128a (coloanele COLOANE_IMPARTIRI)
+  const RAND = (o = {}) => ({ cheie_idempotenta: K, proiect_id: 1, tronson_id: 50, fisier_path: SURSA, fisier_sha256: SHA, stare: 'gata', eroare_cod: null,
+    cost_cunoscut: true, creat_la: min(2), incheiat_la: min(1), ...o })
+
+  it('coloanele citite sunt cele ale tabelului din migrare (fără `rezultat`, jsonb mare)', () => {
+    const sql = readFileSync(new URL('../supabase/migrations/20270128a_izometrie_ndt_impartiri.sql', import.meta.url), 'utf8')
+    const tabel = /CREATE TABLE public\.sud_impartiri \(([\s\S]*?)\n\);/.exec(sql)[1]
+    const coloane = [...tabel.matchAll(/^\s+([a-z0-9_]+) (?:bigint|uuid|text|integer|jsonb|numeric|boolean|timestamptz)/gm)].map(m => m[1])
+    const citite = COLOANE_IMPARTIRI.split(',').map(s => s.trim())
+    expect(citite.every(c => coloane.includes(c)), citite.filter(c => !coloane.includes(c)).join(',')).toBe(true)
+    expect(citite).not.toContain('rezultat')
+    // politica de citire a clienților = dreptul buletinelor pe proiect (RLS), deci SELECT-ul ecranului nu costă și nu ocolește dreptul
+    expect(sql).toMatch(/CREATE POLICY sud_impartiri_citire ON public\.sud_impartiri FOR SELECT TO authenticated\s+USING \(\(SELECT public\.fn_sud_drept_buletine\(proiect_id\)\)\);/)
+  })
+
+  it('stările: rând → starea lui; lipsă → absent; eroarea de citire = eroare (L18), nu absent', () => {
+    const s = stariImpartiri({ data: [RAND()], error: null }, [I(), I({ cheie: K2 })])
+    expect(s.eroare).toBeNull()
+    expect(s.stari.get(K)).toMatchObject({ stare: 'gata' })
+    expect(s.stari.get(K2)).toEqual({ stare: 'absent', rand: null })
+    expect(stariImpartiri({ data: null, error: { message: 'Failed to fetch' } }, [I()])).toEqual({ eroare: 'Failed to fetch', stari: null })
+    expect(stariImpartiri({ data: null, error: { code: '42P01' } }, [I()]).eroare).toBe('42P01')
+    expect(stariImpartiri({ data: null, error: null }, [I()]).eroare).toMatch(/forma/)
+    // cheia întoarsă cu majuscule (uuid) se potrivește
+    expect(stariImpartiri({ data: [RAND({ cheie_idempotenta: K.toUpperCase() })], error: null }, [I()]).stari.get(K).stare).toBe('gata')
+  })
+
+  it('rândul altei cereri (cale / amprentă / proiect / tronson), altă stare, fără creat_la, dublat sau necerut = eroare, nu folosit parțial (L12)', () => {
+    for (const [nume, r] of [['cale', RAND({ fisier_path: '1/50/9b2d3c4e-5f60-4718-8a9b-0c1d2e3f4a5b.pdf' })], ['amprenta', RAND({ fisier_sha256: 'b'.repeat(64) })],
+      ['proiect', RAND({ proiect_id: 2 })], ['tronson', RAND({ tronson_id: 51 })], ['stare', RAND({ stare: 'anulat' })], ['creat_la', RAND({ creat_la: null })],
+      ['necerut', RAND({ cheie_idempotenta: K2 })], ['nu e obiect', 'x']]) {
+      expect(stariImpartiri({ data: [r], error: null }, [I()]).eroare, nume).toBeTruthy()
+    }
+    expect(stariImpartiri({ data: [RAND(), RAND()], error: null }, [I()]).eroare).toBeTruthy()
+  })
+
+  it('decizia de reconciliere: rezervat proaspăt > gata > rezervat vechi > absent > eșuat; intrările fără AI și fără rând nu contează', () => {
+    const st = (...p) => new Map(p)
+    const a = I(), b = I({ cheie: K2 })
+    const D = (stari, intr = [a, b]) => decizieReconciliere(intr, stari, { acum: ACUM })
+    expect(D(st([K, { stare: 'gata', rand: RAND() }], [K2, { stare: 'rezervat', rand: RAND({ cheie_idempotenta: K2, stare: 'rezervat', creat_la: min(2) }) }]))).toMatchObject({ tip: 'in_lucru', intrare: b })
+    expect(D(st([K, { stare: 'gata', rand: RAND() }], [K2, { stare: 'rezervat', rand: RAND({ stare: 'rezervat', creat_la: min(11) }) }]))).toMatchObject({ tip: 'gata', intrare: a })
+    expect(D(st([K, { stare: 'esuat', rand: RAND({ stare: 'esuat' }) }], [K2, { stare: 'rezervat', rand: RAND({ stare: 'rezervat', creat_la: min(11) }) }]))).toMatchObject({ tip: 'necunoscuta', intrare: b })
+    expect(D(st([K, { stare: 'esuat', rand: RAND({ stare: 'esuat' }) }], [K2, { stare: 'absent', rand: null }]))).toMatchObject({ tip: 'absent', intrare: b })
+    expect(D(st([K, { stare: 'esuat', rand: RAND({ stare: 'esuat' }) }], [K2, { stare: 'esuat', rand: RAND({ stare: 'esuat' }) }]))).toMatchObject({ tip: 'esuat', intrare: a })
+    // un creat_la de neînțeles = tratat ca proaspăt (în lucru), nu ca vechi
+    expect(D(st([K, { stare: 'rezervat', rand: { creat_la: 'x' } }]), [a])).toMatchObject({ tip: 'in_lucru' })
+    // fără AI pe cheie și fără rând: nimic de reconciliat
+    expect(D(st([K, { stare: 'absent', rand: null }]), [I({ ai: false })])).toBeNull()
+    expect(D(new Map(), [a])).toBeNull()
+  })
+
+  it('„împărțire nouă”: eșuat / absent cert ies; gata și rezervat vechi doar cu renunțarea omului; rezervat proaspăt / absent recent / în drum / necitit NU', () => {
+    const S = (stare, o = {}) => ({ stare, rand: stare === 'absent' ? null : RAND({ stare, ...o }) })
+    const Z = (x, s, o = {}) => stergereLaImpartireNoua(x, s, { acum: ACUM, ...o })
+    expect(Z(I(), S('esuat'))).toBe('sterge')
+    expect(Z(I(), S('gata'))).toBe('confirma_gata')
+    expect(Z(I(), S('rezervat', { creat_la: min(9) }))).toBe('in_lucru')
+    expect(Z(I(), S('rezervat', { creat_la: min(11) }))).toBe('confirma_necunoscuta')
+    expect(Z(I({ trimisLa: min(1) }), S('absent'))).toBe('poate_in_drum')            // ultima trimitere acum un minut: poate încă rezerva
+    expect(Z(I({ trimisLa: min(6) }), S('absent'))).toBe('sterge')                    // > 5 minute: nicio trimitere nu mai poate crea rândul
+    expect(Z(I({ trimisLa: min(6) }), S('absent'), { inDrum: true })).toBe('poate_in_drum')
+    expect(Z(I({ ai: false }), S('absent'))).toBe('sterge')                           // fără AI: nimic de plătit
+    expect(Z(I({ ai: false }), S('absent'), { inDrum: true })).toBe('poate_in_drum')
+    expect(Z({ ...I(), trimis_la: null }, S('absent'))).toBe('poate_in_drum')         // moment necunoscut = recent
+    expect(Z(I(), undefined)).toBe('poate_in_drum')                                     // starea necitită (L18)
+    expect(PRAG_IN_DRUM_MS).toBe(5 * 60 * 1000)
+    expect(PRAG_IN_LUCRU_MS).toBe(10 * 60 * 1000)
   })
 })
 
