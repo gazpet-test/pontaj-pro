@@ -45,6 +45,10 @@ const INTERZISE = [
   /\bAI\b/, /\bERP\b/, /generat\s+automat/i, /preg[aă]tit\s+de/i, /paw-data/i, /\bintelig\w*\s+artificial/i,
 ]
 
+// orice element de text ascuns (<w:vanish/>, <w:vanish></w:vanish>, <w:vanish w:val="1"/>, <w:specVanish/>), cu excepția celor
+// dezactivate explicit (w:val="false" / "0" / "off")
+const TEXT_ASCUNS = /<w:(?:vanish|specVanish)\b(?![^>]*\bw:val="(?:false|0|off)")[^>]*>/
+
 export const escapeXml = s => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
 const unescapeXml = s => String(s ?? '')
@@ -95,13 +99,16 @@ async function analizeazaZip(zip) {
   if (!docF) throw new EroareSablon('Fișierul nu e DOCX (lipsește word/document.xml)')
   if (zip.file('word/comments.xml')) throw new EroareSablon('Șablonul are comentarii: se scot înainte de aprobare')
   const doc = await docF.async('string')
+  // text ascuns și prin stiluri (un stil cu „ascuns” aplicat unui paragraf / run)
+  const stiluri = zip.file('word/styles.xml') ? await zip.file('word/styles.xml').async('string') : ''
+  if (TEXT_ASCUNS.test(stiluri)) throw new EroareSablon('Șablonul are un stil cu text ascuns (word/styles.xml)')
   const parti = Object.keys(zip.files).filter(p => /^word\/(header|footer)\d*\.xml$/.test(p)).sort()
   const xmlParti = { 'word/document.xml': doc }
   for (const p of parti) xmlParti[p] = await zip.file(p).async('string')
   for (const [p, x] of Object.entries(xmlParti)) {
     if (/<w:(?:ins|del|moveFrom|moveTo)[\s>]/.test(x)) throw new EroareSablon(`Șablonul are modificări urmărite (${p}): se acceptă sau se resping înainte`)
     if (/<w:commentRangeStart[\s/>]|<w:commentReference[\s/>]/.test(x)) throw new EroareSablon(`Șablonul are comentarii (${p})`)
-    if (/<w:vanish\s*\/>|<w:vanish\s+w:val="(?:true|1|on)"/.test(x)) throw new EroareSablon(`Șablonul are text ascuns (${p})`)
+    if (TEXT_ASCUNS.test(x)) throw new EroareSablon(`Șablonul are text ascuns (${p})`)
     if (/<w:highlight[\s/>]/.test(x)) throw new EroareSablon(`Șablonul are text evidențiat (${p}): documentul tipărit nu are galben`)
     // fiecare câmp {{…}} trebuie să stea întreg într-un singur <w:t> (altfel nu se poate înlocui fără să strice formatarea)
     const vizibile = campuriInText(textVizibil(x))

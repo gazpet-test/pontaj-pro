@@ -243,6 +243,13 @@ describe('fișierele unui pachet', () => {
     expect(doc).toContain('<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">[necunoscut]</w:t></w:r>')
     for (const r of doc.match(/<w:r(?:\s[^>]*)?>(?:(?!<w:r[\s>])[\s\S])*?<\/w:r>/g)) expect((r.match(/<w:rPr[\s/>]/g) || []).length).toBeLessThanOrEqual(1)
   })
+  it('r6: text ascuns în orice formă (și prin stil) = șablon refuzat; „vanish” dezactivat explicit e permis', async () => {
+    for (const v of ['<w:vanish></w:vanish>', '<w:vanish w:val="true"/>', '<w:vanish w:val="1"></w:vanish>', '<w:specVanish/>']) {
+      await expect(analizeazaSablon(await sablon({ corp: CORP.replace('<w:lang w:val="ro-RO"/>', v + '<w:lang w:val="ro-RO"/>') })), v).rejects.toThrow(/ascuns/)
+    }
+    await expect(analizeazaSablon(await sablon({ extra: { 'word/styles.xml': `<w:styles ${W}><w:style w:styleId="X"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>` } }))).rejects.toThrow(/stil cu text ascuns/)
+    expect((await analizeazaSablon(await sablon({ corp: CORP.replace('<w:lang w:val="ro-RO"/>', '<w:vanish w:val="false"/><w:lang w:val="ro-RO"/>') }))).cu_proiectant).toBe(false)
+  })
   it('șablon cu mai multe secțiuni = refuzat', async () => {
     const corp = CORP + '<w:p><w:pPr><w:sectPr/></w:pPr></w:p>'
     await expect(genereazaPvlaDocx(await sablon({ corp }), DATE())).rejects.toThrow(EroareSablon)

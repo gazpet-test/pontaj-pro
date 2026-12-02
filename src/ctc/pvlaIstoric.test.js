@@ -396,6 +396,16 @@ describe('regresii review r1 (Jakarinos)', () => {
     const c = citesteSursa([...baza, 'Concluzii : Conform.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
     expect(c.stare).toBe('sigur')
   })
+  it('r6: localizarea doar în forma „(între) km a – km b” / „(la) km a” (listă albă)', () => {
+    for (const t of ['km1+000 sau km1+100', 'intre km1+000 ori km1+100', 'aprox. km1+000', 'km1+000 (traversare drum)', 'intre km1+000 – km1+100 – km1+200',
+      'zona podului', 'intre km1+000 si zona podului']) {
+      expect(citesteLocalizare(t).ilizibil, t).toBe(true)
+    }
+    expect(citesteLocalizare('intre km1+000 ÷ km1+100').segmente).toEqual([{ de_la_m: 1000, pana_la_m: 1100 }])
+    expect(citesteLocalizare('de la km1+000 pana la km1+100').segmente).toEqual([{ de_la_m: 1000, pana_la_m: 1100 }])
+    expect(citesteLocalizare('la km1+000.').segmente).toEqual([{ km_m: 1000 }])
+    expect(citesteLocalizare('intre km0+000 – km0+834 si km1+584 - km1+850 ;').segmente).toHaveLength(2)
+  })
   it('r5: cantitatea se ia doar în forma formularului „– N buc” (listă albă)', () => {
     for (const t of ['curatare intre 2 si 5 buc suduri - TRONSON 1', 'curatare ≤ 5 buc suduri - TRONSON 1', 'curatare max. 5 buc suduri',
       'curatare aprox – 5 buc', 'curatare –5 buc', 'curatare – 10845 buc', 'curatare (5 buc)']) {

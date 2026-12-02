@@ -210,8 +210,17 @@ export function citesteLocalizare(brut, limite = null) {
     const toks = [...buc.matchAll(RX_KM)]
     // ce rămâne după scoaterea km-ilor recunoscuți nu are voie să mai conțină un „a+b” (km fără prefix, ex. „km1+000 - 1+100”)
     if (RX_KM_FARA_PREFIX.test(buc.replace(RX_KM, ' '))) { probleme.push(`km fără prefix „km”: ${fragment(buc, 40)}`); continue }
-    if (!toks.length) continue
-    if (toks.length > 2) { probleme.push(`mai mult de doi km într-un segment: ${fragment(buc, 40)}`); continue }
+    // LISTĂ ALBĂ a cuvintelor din jurul km-ilor: înainte doar „între” / „de la” / „la” / „din”; între doi km doar „–”, „÷”,
+    // „până la”; altfel („sau”, „ori”, „aprox.”, paranteze, text) segmentul e ilizibil — nu se inventează un interval / punct.
+    const rest = buc.replace(RX_KM, ' # ').replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '').trim()
+    if (!toks.length) {
+      if (rest && !/^[\s.,:;()-]*$/.test(rest)) probleme.push(`text fără km: ${fragment(buc, 40)}`)
+      continue
+    }
+    const PREFIX = String.raw`(?:(?:INTRE|DE LA|LA|DIN|ZONA) )?`
+    const formaPunct = new RegExp(String.raw`^${PREFIX}#$`)
+    const formaInterval = new RegExp(String.raw`^${PREFIX}# ?(?:-|÷|PANA LA|LA) ?#$`)
+    if (!(toks.length === 1 ? formaPunct : formaInterval).test(rest)) { probleme.push(`altă formă decât „între km a – km b”: ${fragment(buc, 50)}`); continue }
     const mm = toks.map(t => (t[4] ? NaN : kmInMm(`${t[1]}+${t[2]}${t[3] ? '.' + t[3] : ''}`)))
     if (mm.some(x => !Number.isFinite(x))) { probleme.push(`km ilizibil: ${fragment(toks.map(t => t[0]).join(' / '), 40)}`); continue }
     const m = mm.map(x => x / 1000)
