@@ -20,6 +20,28 @@ export function optiuniSudareValide(o) {
   return true
 }
 
+// separatoarele celulei de poanson, pentru textul de ajutor: citite din listele BD (fn_ctc_sudare_optiuni().poanson_separatori — aceeași valoare pe care
+// o folosește desfacerea din server, L19; „;” intră de la 20270127a). Forma acceptată: o clasă de caractere „[...]+” cu caractere simple și [:space:];
+// orice altă formă (lipsă, escape, alte clase POSIX) = null, iar ecranul nu inventează lista.
+export function separatoarePoanson(optiuni) {
+  const re = optiuni?.poanson_separatori
+  if (typeof re !== 'string') return null
+  const m = /^\[((?:\[:[a-z]+:\]|[^\]\\[])+)\]\+$/.exec(re)
+  if (!m) return null
+  const rez = []
+  for (const t of m[1].match(/\[:[a-z]+:\]|[^]/gu)) {
+    if (t === '[:space:]') rez.push('spațiu')
+    else if (t.length > 1) return null
+    else rez.push(`„${t}”`)
+  }
+  return rez
+}
+export function textSeparatoarePoanson(optiuni) {
+  const s = separatoarePoanson(optiuni)
+  if (!s?.length) return 'separatoarele din server'
+  return s.length === 1 ? s[0] : `${s.slice(0, -1).join(', ')} și ${s[s.length - 1]}`
+}
+
 export const ETICHETE_REZULTAT = { trecut: 'trecut', neconcordanta: 'neconcordanță', necunoscut: 'necunoscut' }
 export const CULOARE_REZULTAT = { trecut: 'green', neconcordanta: 'red', necunoscut: 'yellow' }
 export const ETICHETE_CRITERIU = { procedura: 'procedura', autorizatie: 'autorizația', valabilitate: 'valabilitatea', proces: 'procesul', grosime: 'grosimea', diametru: 'diametrul' }
