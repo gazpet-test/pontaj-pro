@@ -1174,8 +1174,9 @@ BEGIN
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
   IF v_n <> 21 THEN RAISE EXCEPTION '20270123a: postconditie: % functii fn_ctc_ noi (asteptat 21)', v_n; END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR auth.uid(), funcțiile lor și cele 5 permise (v_permise, după nume); nimic dinamic
-  -- Perimetru: verificare LEXICALĂ, conservatoare (după nume, în orice schemă: comentariile / șirurile pot da alarme false, nu ocoliri);
-  -- funcțiile chemate prin casturi / operatori NU sunt acoperite (risc rezidual declarat). Fără excepții: și gen_random_uuid() ar fi prinsă
+  -- Perimetru: verificare LEXICALĂ a formei nume"?<spații>( (după nume, în orice schemă; comentariile / șirurile pot da și alarme false).
+  -- Riscuri reziduale declarate, neacoperite: un comentariu între nume și „(” (ex. f/**/()), funcțiile chemate prin casturi / operatori.
+  -- Corpurile de aici nu au astfel de forme (review + regresia supabase/tests/…_postconditie_apeluri.sql). Fără excepții: și gen_random_uuid() ar fi prinsă
   -- (pgcrypto o dublează în extensions), de aceea document_uid ia valoarea implicită a coloanei. Jakarinos r5–r7.
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
     FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
