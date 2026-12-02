@@ -263,8 +263,13 @@ confirmate de CTC (numerele de ordine diferă de la un program la altul, deci le
    | semnatarii aleși la `data_sfarsit` | dacă data e cunoscută: regula §2.8; dacă e NULL: fotografia ține **numele din actul original** (textele de import / scanul), cu `sursa = act_original` și fără identitate afirmată → criteriile §2.8 dau „necunoscut” până la asocieri confirmate |
    | obligatorii mereu | motivul, identitatea înghețată (faza, unitatea, valorile cunoscute), versiunea curentă încă vie, amprenta verificată |
 
-   Proba: corectura unei cantități pe un import cu data, lanțul și obiectul necunoscute, fără text de catalog → versiune nouă tipărită, aceleași
-   necunoscute păstrate, rezultatele dependente „necunoscut”.
+   **Redarea în document** (manifestul `campuri`, §2.6) la corectura unui import: o rubrică cu valoare necunoscută primește textul brut al actului
+   original pentru acea rubrică, dacă există (ex. data scrisă „17.07 – 19.07.2025” necitită sigur, km-ul „capetele tronsonului”, numele din subsol);
+   dacă nici textul brut nu există, rubrica rămâne **necompletată ca în formular** (punctele formularului), exact cum era în actul original. Nicio
+   valoare și nicio identitate nu se inventează. Lista rubricilor care admit `text_act` / `necompletat_formular` face parte din profil.
+   Proba (până la fișier): corectura unei cantități pe un import cu data, lanțul și obiectul necunoscute, fără text de catalog → versiune nouă
+   tipărită, aceleași necunoscute păstrate, rezultatele dependente „necunoscut”; DOCX generat din manifest, apoi regenerat din același manifest cu
+   același sha256.
 3. Ciorna se editează și se verifică de CTC exact ca orice ciornă (§2.7), pe conținutul final.
 4. `fn_ctc_pvla_tipareste` pe ciorna de corecție (o corecție nu intră în pachet: pachetul o refuză la adăugare), **atomic**: lock pe document (ordinea §2.6) → verifică că `corecteaza_document_id` e încă versiunea
    vie (altfel 40001) și că amprenta verificată e cea curentă → `fn_ctc_registru_versiune_noua` (cu motivul ciornei și rolurile recalculate, §2.9 c)
@@ -307,7 +312,12 @@ Din 09.2026 actele se scriu „pe zi și sector” (3–5 PV pe fir, 5–10 la o
   3. pentru fiecare PV, în **ordinea totală `(ordine_faza_in_lant, ctc_pvla.id)`**: `fn_ctc_registru_emite(cheie_derivata, …, p_tipareste => true)`,
      cu `cheie_derivata` = UUID determinist din (cheia pachetului, id-ul PV-ului) (L04: reîncercarea dă aceleași documente și numere);
   4. scrie `manifest` (**imuabil**) = lista ordonată (pv, document, număr afișat, versiune, amprenta, `sablon_id` + sha256, fotografia
-     semnatarilor) și starea `tiparit`. Fișierul DOCX se generează DUPĂ commit, din manifest (§3.1).
+     semnatarilor, **`campuri`**) și starea `tiparit`. Fișierul DOCX se generează DUPĂ commit, din manifest (§3.1).
+  **`campuri`** = valoarea finală, deja redată, a **fiecărui** câmp `{{…}}` al șablonului fixat, calculată în BD de o singură funcție (L19), înainte de
+  COMMIT. Fiecare câmp are exact una dintre formele: `valoare` (din conținutul PV-ului), `text_act` (textul brut al actului original, doar la
+  corectura unui import) sau `necompletat_formular` (rubrica lăsată goală ca în formular — punctele „…………” ale formularului —, permisă DOAR pe
+  câmpurile pe care profilul de validare o admite, §2.4.1). Un câmp al șablonului fără formă admisă = refuz la tipărire (nimic alocat). Generatorul
+  doar substituie `campuri` (strict: niciun câmp lipsă, niciun câmp în plus), deci nu poate eșua din lipsă de date după COMMIT.
   Lock-ul consultativ și rândul seriei, luate la primul PV, rămân ținute până la COMMIT → niciun număr al aceleiași serii nu se poate intercala,
   deci numerele ies consecutive. Un PV se poate tipări și singur (`fn_ctc_pvla_tipareste`, același drum cu un manifest de un element).
 
@@ -460,6 +470,12 @@ Raportul de acoperire nu numără PV-uri; numără **instanțele așteptate**, c
 | curățare / izolare pe sudură (§5.4) | (execuția sudurii, fază, obiect) | S1 (sudurile unității) | S1 incomplet / suduri fără km → „necunoscut” |
 | BM | (PV curent care cere BM, tip BM) | PV-urile curente + `bm_cerute` | — |
 
+* **Clasificarea întâi, pe TOATE subtraversările active ale cărții** (înaintea intersectării cu unitățile): fiecare primește exact o stare de
+  atribuire — `atribuita` (≥ 1 unitate de fir intersectată), `fara_pozitie` (km lipsă), `neatribuita` (km cunoscuți, **zero intersecții** cu unitățile
+  de fir, de ex. în afara oricărei unități sau într-un gol) sau `exclusa` (doar prin excluderea explicită a CTC, cu motiv și dovadă, versionată, ca
+  la `ctc_pvla_traseu`). `neatribuita` și `fara_pozitie` creează **obligatoriu** o instanță „subtraversare neatribuită / poziție contradictorie”
+  („necunoscut”) și plafonează la „necunoscut”: tronsonul legat (toate unitățile lui de fir) dacă `tronson_id` există, altfel tronsonul domeniului
+  care conține km-ii, altfel întreaga carte. Nicio subtraversare activă nu iese din inventar fără o stare finală.
 * **Atribuirea spațială a subtraversărilor** (o singură funcție, L19, folosită de partiție și de inventar): **poziția = km-ii S6**
   (`km_start_m` / `km_end_m`), nu legăturile. Unitățile partiționate sunt **unitățile de fir** (tip `tronson` / `etapa_montaj`, cu km); unitatea
   S0a de tip `subtraversare` legată în S6 e unitatea subtraversării, nu una de fir. O subtraversare activă se atribuie **fiecărei** unități de fir
@@ -483,7 +499,9 @@ Raportul de acoperire nu numără PV-uri; numără **instanțele așteptate**, c
   Un interval scos din F produce mereu instanțe proprii; nimic nu dispare. Restul unității → F. Probe: (1) o subtraversare L planificată în
   interiorul unei unități (nici acoperire F falsă, nici instanțe pierdute), apoi aceeași trecută la `executat`; (2) unitate de fir acoperită integral de
   PV-uri F + o subtraversare L planificată fără km și fără legături → unitatea nu e „trecut” (plafon), cartea nu e completă; (3) aceeași
-  subtraversare primește km peste limita dintre două unități → câte un segment în fiecare, nimic pierdut.
+  subtraversare primește km peste limita dintre două unități → câte un segment în fiecare, nimic pierdut; (4) tronsonul T acoperit de unitatea
+  [0, 1000] cu toate fazele F acoperite, plus o subtraversare activă legată de T cu km [1100, 1120] (zero intersecții) → instanța „neatribuită”,
+  T plafonat la „necunoscut”, cartea nu e completă.
 * **Traseul de referință, independent de unități**: **`ctc_pvla_traseu`** = domeniul cărții, confirmat de CTC: lista TUTUROR tronsoanelor proiectului
   din `executie_tronsoane` (citite, nu legate de unități), fiecare `in_carte` sau `exclus` (motiv + dovadă), cu versiune și istoric. Domeniu
   neconfirmat sau un tronson al proiectului neclasificat → instanța „domeniu” e „necunoscut”. Fiecare interval al unui tronson `in_carte` neacoperit de
@@ -523,8 +541,9 @@ Raportul de acoperire nu numără PV-uri; numără **instanțele așteptate**, c
 * Nicio mențiune despre unelte, despre ERP ca autor sau despre cine l-a pregătit: autorul / „ultima modificare” din proprietățile fișierului =
   numele firmei; titlul = „PV <fază> <tronson> <data>”; fără comentarii, fără câmpuri ascunse; proprietățile personalizate ale șablonului se șterg.
 * Ciorna (necesară doar la restanțe și la previzualizare) are pe galben valorile deduse sau lipsă și un rând de avertizare la început
-  („CIORNĂ – de verificat de CTC; se șterge la tipărire”). **Documentul tipărit nu are galben și nici câmpuri necompletate**: completarea strictă
-  (`strict: true`) refuză orice câmp rămas.
+  („CIORNĂ – de verificat de CTC; se șterge la tipărire”). **Documentul tipărit nu are galben**; fiecare câmp vine din manifestul
+  `campuri` (§2.6) și completarea strictă (`strict: true`) refuză orice câmp rămas. Rubricile goale apar doar ca `necompletat_formular`, unde
+  profilul le admite (azi: doar la corectura unui import, pentru rubricile goale și în actul original; la emitere niciuna).
 * Numărul apare în locul punctelor din formular („Nr. 721A” sau „Nr. 1”, după decizia 1); ciorna păstrează punctele.
 
 ### 3.3 Exemplu sintetic (valori inventate)
