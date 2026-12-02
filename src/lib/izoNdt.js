@@ -74,20 +74,39 @@ const RE_REMEDIERE_NUMEROTATA = /^(.*)R([0-9])$/
 //   Grupurile ca în SQL: complet = 1 tronson, 2 litera seriei înainte, 3 / 4 numărul, 5 litera după „#”, 6 restul; scurt = aceleași fără tronson.
 const RE_V3_COMPLET = /^T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|S\s*-?\s*([0-9]{1,5})(?:#S([AWR]))?)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|(?:\/\s*)?[A-Z]{1,2}[0-9]?)?$/
 const RE_V3_SCURT = /^(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|(?:S\s*-?\s*)?([0-9]{1,5})(?:#S([AWR]))?)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|(?:\/\s*)?[A-Z]{1,2}[0-9]?)?$/
+// v3.1 (20270125a, traversarea de drum „TD<n>”, răspunsul CTC 01.12.2026), încercat DOAR unde v3 refuză; grupurile ca în SQL:
+//   A) localizarea înaintea sudurii (TR10 TD14 SW1, TR10 TD14 S5, scurt TD14 SW1): 1 tronson (opțional), 2 TD, 3 seria, 4 / 5 numărul, 6 restul
+//   B) cheia canonică citită înapoi (T10S1#SW@TD14, T10S5@TD14A, scurt S1#SW@TD14): 1 tronson (opțional), 2 numărul, 3 seria, 4 TD, 5 restul
+const RE_TD_INAINTE = /^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*)?TD\s*-?\s*([0-9]+)\s*-?\s*(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|S\s*-?\s*([0-9]{1,5}))\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|(?:\/\s*)?[A-Z]{1,2}[0-9]?)?$/
+const RE_TD_CANONIC = /^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*S\s*-?\s*|(?:S\s*-?\s*)?)([0-9]{1,5})(?:#S([AWR]))?@TD([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|(?:\/\s*)?[A-Z]{1,2}[0-9]?)?$/
 // aceeași curățare ca normalizeazaSudura (izoSudura.js) înaintea regexurilor
 const RE_PREFIX_FIRMA_NDT = /^(?:GAZPET\s+INSTAL|GAZPET)\s+/i
 
-/** Ramura v3 pe codul pe care regula legacy (v1 / v2) nu-l citește: { motiv } sau { tronson, nr, serie, rest }. */
+/** Motivul refuzului unui cod pe care nici v3, nici v3.1 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format. */
+function motivRefuzV31(s) {
+  if (s.includes('TD')) return /TD\s*-?\s*(?:[0-9]{4}|[0-9]+[.,][0-9])/.test(s) ? 'td_numar' : /TD\s*-?\s*[0-9]/.test(s) ? 'td_format' : 'td_fara_numar'
+  return s.includes('@') ? 'localizare_ambigua' : s.includes('#') ? 'serie_ambigua' : 'format'
+}
+
+/** Ramura v3 / v3.1 pe codul pe care regula legacy (v1 / v2) nu-l citește: { motiv } sau { tronson, nr, serie, rest, localizare }. */
 function citesteV3(codRaw, tCtx) {
   const s = String(codRaw ?? '').trim().toUpperCase().replace(RE_PREFIX_FIRMA_NDT, '').replace(/\s+/g, ' ').trim()
-  let m = s.match(RE_V3_COMPLET), tronson
+  let m = s.match(RE_V3_COMPLET), tronson, localizare = null
   if (m) { tronson = Number(m[1]); m = m.slice(2) }
+  else if ((m = s.match(RE_V3_SCURT))) { tronson = tCtx; m = m.slice(1) }
   else {
-    m = s.match(RE_V3_SCURT)
-    if (!m) return { motiv: /^TD/.test(s) ? 'prefix_td_neclar' : s.includes('#') ? 'serie_ambigua' : 'format' }
-    tronson = tCtx; m = m.slice(1)
+    // v3.1: aduse la tabloul [tronson?, seria înainte, nr, nr, seria după „#”, rest, TD] (ca SQL-ul)
+    const a = s.match(RE_TD_INAINTE)
+    const b = a ? null : s.match(RE_TD_CANONIC)
+    const t = a ? [a[1], a[3], a[4], a[5], undefined, a[6], a[2]] : b ? [b[1], undefined, undefined, b[2], b[3], b[5], b[4]] : null
+    if (!t) return { motiv: motivRefuzV31(s) }
+    // numărul traversării: cel mult 3 cifre scrise, nenul (TD014 = TD14)
+    if (t[6].length > 3 || Number(t[6]) === 0) return { motiv: 'td_numar' }
+    localizare = `TD${Number(t[6])}`
+    tronson = t[0] !== undefined ? Number(t[0]) : tCtx
+    m = t.slice(1, 6)
   }
-  return { tronson, nr: Number(m[1] ?? m[2]), serie: 'S' + (m[0] ?? m[3] ?? ''), rest: m[4] ?? '' }
+  return { tronson, nr: Number(m[1] ?? m[2]), serie: 'S' + (m[0] ?? m[3] ?? ''), rest: m[4] ?? '', localizare }
 }
 
 /**
@@ -96,15 +115,18 @@ function citesteV3(codRaw, tCtx) {
  * Nu aruncă: un cod gol / ilizibil / din alt tronson întoarce stare 'nepotrivit' cu motiv. Aceeași regulă ca fn_sud_cod_normalizeaza
  * (paritate: scripts/ctc/ndt_import/cazuri_cod_sql.json, verificată în src/izoNdtImportDosar.test.js + setul generat din scripts/pglite/test_ndt_import_cod_local.mjs).
  * @returns {{stare:'ok'|'nepotrivit', cheie:string|null, cod:string|null, tronson:number|null, nr:number|null, sufix:string, serie:string|null,
- *            inlocuieste:string|null, refacuta:boolean, remediere:number, motiv:string|null, original:string}}
+ *            inlocuieste:string|null, localizare?:string, refacuta:boolean, remediere:number, motiv:string|null, original:string}}
+ *   v3.1 (20270125a): traversarea de drum „TR10 TD14 SW1” → sufix '#SW@TD14', cheie T10S1#SW@TD14 (≠ T10S1#SW), localizare 'TD14';
+ *   câmpul 'localizare' există DOAR pe codurile cu traversare (ok / alt_tronson) — pe tot ce citea v3 obiectul are exact câmpurile v3.
  */
 export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   const original = codRaw === null || codRaw === undefined ? '' : String(codRaw)
+  // câmpurile v3 exact (r2, Jakarinos P2); 'localizare' se adaugă DOAR pe codurile cu traversare, ca în SQL / Python
   const rez = { stare: 'nepotrivit', cheie: null, cod: null, tronson: null, nr: null, sufix: '', serie: null, inlocuieste: null, refacuta: false, remediere: 0, motiv: null, original }
   const tCtx = tronsonNr(tronsonCtx)
   if (tCtx === null) { rez.motiv = 'fara_tronson_context'; return rez }
   const n = normalizeazaSudura(codRaw, { tronson: tCtx, mod: 'legacy' })
-  let tronson, nr, sufix, serie = 'S', refacuta, remediere
+  let tronson, nr, sufix, serie = 'S', refacuta, remediere, localizare = null
   if (n.stare === 'ok') {
     // regula legacy a scos deja „R” simplu (refacuta); remedierea numerotată rămâne în sufix („R2”, „AR2”, „/AR2”) și se scoate mai jos
     ;({ tronson, nr, sufix, refacuta } = n)
@@ -112,7 +134,7 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   } else if (n.motiv === 'format') {
     const v = citesteV3(codRaw, tCtx)
     if (v.motiv) { rez.motiv = v.motiv; return rez }
-    ;({ tronson, nr, serie } = v)
+    ;({ tronson, nr, serie, localizare } = v)
     if (tronson <= 0) { rez.motiv = 'tronson'; return rez }
     if (nr <= 0) { rez.motiv = 'numar'; return rez }
     sufix = v.rest.replace(/\s/g, ''); refacuta = false; remediere = 0
@@ -126,14 +148,16 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   }
   // v3 (r3): după scoaterea remedierii sufixul NU poate rămâne terminat în „R” (RR, RR2, /RR): cheia s-ar reciti ca altă remediere → instabilă, refuz
   if (/R$/.test(sufix)) { rez.motiv = 'remediere_ambigua'; return rez }
-  // BIS / NOU = sudură NOUĂ care o înlocuiește pe cea tăiată (aceeași serie, același număr); seria ≠ S intră în sufix ca „#S?”
-  const marcaj = serie === 'S' ? '' : `#${serie}`
+  // BIS / NOU = sudură NOUĂ care o înlocuiește pe cea tăiată (aceeași serie, aceeași traversare, același număr); seria ≠ S intră în sufix ca „#S?”,
+  // traversarea (v3.1) ca „@TD<n>” — după serie, înaintea restului
+  const marcaj = (serie === 'S' ? '' : `#${serie}`) + (localizare ? `@${localizare}` : '')
   rez.inlocuieste = sufix === 'BIS' || sufix === 'NOU' ? `T${tronson}S${nr}${marcaj}` : null
   sufix = marcaj + sufix
   rez.tronson = tronson
   rez.nr = nr
   rez.sufix = sufix
   rez.serie = serie
+  if (localizare) rez.localizare = localizare
   rez.refacuta = refacuta
   rez.remediere = remediere
   if (tronson !== tCtx) { rez.motiv = 'alt_tronson'; return rez }
@@ -143,18 +167,20 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   return rez
 }
 
-// cheia internă cu serie: „T10S1#SA…” (serverul) sau „10|1|#SA…” (ecranul)
-const RE_COD_SERIE = /^T(\d{1,3})S(\d{1,5})#(S[AWR])(.*)$/
-const RE_CHEIE_SERIE = /^(\d{1,3})\|(\d{1,5})\|#(S[AWR])(.*)$/
-const RE_CHEIE_JS = /^(\d{1,3})\|(\d{1,5})\|((?:#S[AWR])?[A-Z0-9/]*)$/
+// cheia internă cu serie și / sau traversare: „T10S1#SA…”, „T10S1#SW@TD14…”, „T10S5@TD14” (serverul) sau „10|1|#SA…” (ecranul)
+const RE_COD_MARCAT = /^T(\d{1,3})S(\d{1,5})(?:#(S[AWR]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
+const RE_CHEIE_MARCATA = /^(\d{1,3})\|(\d{1,5})\|(?:#(S[AWR]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
+const RE_CHEIE_JS = /^(\d{1,3})\|(\d{1,5})\|((?:#S[AWR])?(?:@TD[1-9]\d{0,2})?[A-Z0-9/]*)$/
 /**
- * Forma pentru OM a codului unei suduri (doar afișare, niciodată cheie): seria din sufixul intern se pune înaintea numărului —
- * „T10S1#SA” / „10|1|#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”; seria S rămâne „T10S1” (cheia „12|126|A” → „T12S126A”); altceva rămâne cum e.
+ * Forma pentru OM a codului unei suduri (doar afișare, niciodată cheie): traversarea și seria din sufixul intern se pun înaintea numărului —
+ * „T10S1#SA” / „10|1|#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”, „T7S20#SR” → „T7 SR20”; v3.1: „T10S1#SW@TD14” → „T10 TD14 SW1”,
+ * „T10S1#SW@TD14A” → „T10 TD14 SW1A”, „T10S5@TD14” → „T10 TD14 S5”; seria S fără traversare rămâne „T10S1” (cheia „12|126|A” → „T12S126A”);
+ * altceva rămâne cum e. Forma afișată se recitește cu normalizatorul în aceeași cheie.
  */
 export function afisareCodSudura(cod) {
   const s = cod === null || cod === undefined ? '' : String(cod)
-  const m = s.match(RE_COD_SERIE) || s.match(RE_CHEIE_SERIE)
-  if (m) return `T${m[1]} ${m[3]}${m[2]}${m[4]}`
+  const m = s.match(RE_COD_MARCAT) || s.match(RE_CHEIE_MARCATA)
+  if (m && (m[3] || m[4])) return `T${m[1]} ${m[4] ? `${m[4]} ` : ''}${m[3] || 'S'}${m[2]}${m[5]}`
   const k = s.match(RE_CHEIE_JS)
   return k ? `T${k[1]}S${k[2]}${k[3]}` : s
 }
@@ -163,6 +189,20 @@ export function afisareCodSudura(cod) {
 export function etichetaRemediere(remediere) {
   const r = Number.isInteger(remediere) ? remediere : 0
   return r <= 0 ? '' : r === 1 ? 'R' : `R${r}`
+}
+
+/**
+ * Codul sudurii așa cum îl tipăresc EXPORTURILE (centralizatorul / IZOMETRIE / tabela, r2 — decizia: „SSR” a fost o greșeală de scriere, forma e „SR”):
+ * pe codurile cu serie SA / SW / SR sau cu traversare, forma canonică pentru om, cu remedierea păstrată la coadă — „T7SSR20” → „T7 SR20”,
+ * „T7SSR20R2” → „T7 SR20R2”, „GAZPET TR10 TD14 SW1” → „T10 TD14 SW1”; restul (seria S, v1 / v2, cod necitit, fără tronson) rămâne EXACT cum
+ * e scris în pachet (documentele deja trimise nu se schimbă). Forma întoarsă se recitește cu normalizatorul în aceeași cheie și remediere.
+ */
+export function codSuduraExport(codRaw, tronsonCtx) {
+  const s = codRaw === null || codRaw === undefined ? '' : String(codRaw)
+  const n = normalizeazaRandBuletin(s, tronsonCtx)
+  // alt_tronson: codul își poartă singur tronsonul (cheia e completă); restul refuzurilor rămân cum sunt scrise
+  if (!(n.stare === 'ok' || n.motiv === 'alt_tronson') || (n.serie === 'S' && !n.localizare)) return s
+  return afisareCodSudura(`T${n.tronson}S${n.nr}${n.sufix}`) + etichetaRemediere(n.remediere)
 }
 
 // ── 2. comparația a două citiri AI ──────────────────────────────────────
@@ -573,15 +613,16 @@ export function verificaExport({ pachet, randuri, stare, metodeObligatorii, pach
       blocajeDeblocabile.push(el('sudura_cod_nerecunoscut', poz, `Codul de sudură „${txt(r.sudura_cod)}” nu se poate lega de buletine (${n.motiv}).`))
       continue
     }
-    if (vazutSudura.has(n.cheie)) blocaje.push(el('sudura_dublata', poz, `Sudura ${n.cod} apare și la rândul ${vazutSudura.get(n.cheie) ?? '?'}.`))
+    // mesajele (ecranul + foaia BULETINE a exportului) arată codul pentru om (r2): „T7 SR20”, „T10 TD14 SW1”; seria S rămâne „T7S2”
+    if (vazutSudura.has(n.cheie)) blocaje.push(el('sudura_dublata', poz, `Sudura ${afisareCodSudura(n.cod)} apare și la rândul ${vazutSudura.get(n.cheie) ?? '?'}.`))
     else vazutSudura.set(n.cheie, poz)
     if (elim.chei.has(n.cheie)) {
       // R4: eliminată prin tăiere → nu se mai cer buletine; se spune, ca să nu dispară tăcut (L12)
-      avertismente.push(el('sudura_eliminata', poz, `Sudura ${n.cod} e eliminată prin tăiere: buletinele ei nu se mai cer.`))
+      avertismente.push(el('sudura_eliminata', poz, `Sudura ${afisareCodSudura(n.cod)} e eliminată prin tăiere: buletinele ei nu se mai cer.`))
       continue
     }
     const inSant = r.sudura_sant_pending === true
-    if (inSant) avertismente.push(el('sudura_in_sant', poz, `Sudura ${n.cod} e marcată „în șanț”: lipsurile de buletin sunt doar avertismente.`))
+    if (inSant) avertismente.push(el('sudura_in_sant', poz, `Sudura ${afisareCodSudura(n.cod)} e marcată „în șanț”: lipsurile de buletin sunt doar avertismente.`))
     if (!areStare) continue
     // în șanț: aceleași coduri, dar în avertismente (nu cer deblocare)
     const deblocabil = inSant ? avertismente : blocajeDeblocabile
@@ -591,14 +632,14 @@ export function verificaExport({ pachet, randuri, stare, metodeObligatorii, pach
       const s = stareMetoda(stare, n.cheie, m)
       const oblig = obligatorii.includes(m)
       if (s.stare === 'respins_fara_refacere') {
-        deblocabil.push(el('respins_fara_refacere', poz, `Sudura ${n.cod}: ultimul rezultat ${m} e „respins”, fără refacere acceptată.`))
+        deblocabil.push(el('respins_fara_refacere', poz, `Sudura ${afisareCodSudura(n.cod)}: ultimul rezultat ${m} e „respins”, fără refacere acceptată.`))
       } else if (s.stare === 'conflict') {
-        const t = `Sudura ${n.cod}: buletinele ${m} nu se pot ordona (${s.motiv}); alege omul.`
+        const t = `Sudura ${afisareCodSudura(n.cod)}: buletinele ${m} nu se pot ordona (${s.motiv}); alege omul.`
         if (oblig) deblocabil.push(el('buletin_conflict', poz, t))
         else avertismente.push(el('buletin_conflict', poz, t))
       } else if (s.stare === 'lipsa') {
-        if (oblig) deblocabil.push(el('buletin_lipsa', poz, `Sudura ${n.cod} n-are buletin ${m} acceptat (metodă obligatorie).`))
-        else if (METODE_CENTRALIZATOR.includes(m)) avertismente.push(el('metoda_neobligatorie_lipsa', poz, `Sudura ${n.cod} n-are buletin ${m}.`))
+        if (oblig) deblocabil.push(el('buletin_lipsa', poz, `Sudura ${afisareCodSudura(n.cod)} n-are buletin ${m} acceptat (metodă obligatorie).`))
+        else if (METODE_CENTRALIZATOR.includes(m)) avertismente.push(el('metoda_neobligatorie_lipsa', poz, `Sudura ${afisareCodSudura(n.cod)} n-are buletin ${m}.`))
       }
       if (s.valabil) {
         const id = `${m}|${identitateBuletin(s.valabil)}`
@@ -638,8 +679,8 @@ function cheiEliminate(eliminate, tCtx) {
       // sufixul cheii nu poartă refacerea (D18: R final = refacere, nu parte din cod)
       // și forma canonică (fără zerouri în față), altfel n-ar potrivi nicio sudură
       const canon = cheieSudura({ tronson: Number(m[1]), nr: Number(m[2]), sufix: m[3] }) === x
-      // (seria „#SR” nu e refacere: „R”-ul se caută doar în restul sufixului, după marcajul seriei)
-      if (!canon || /R$/.test(m[3].replace(/^#S[AWR]/, '')) || (tNr !== null && Number(m[1]) !== tNr)) out.invalide.push(x)
+      // (seria „#SR” nu e refacere: „R”-ul se caută doar în restul sufixului, după marcajul seriei și al traversării „@TD<n>”, v3.1)
+      if (!canon || /R$/.test(m[3].replace(/^(?:#S[AWR])?(?:@TD\d+)?/, '')) || (tNr !== null && Number(m[1]) !== tNr)) out.invalide.push(x)
       else out.chei.add(x)
       continue
     }

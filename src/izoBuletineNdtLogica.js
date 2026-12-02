@@ -40,12 +40,14 @@ export function tronsonNrDinCod(cod) {
   return m ? Number(m[1]) : null
 }
 
-/** Cheia ERP a serverului („T12S126”, „T10S1#SA” cu serie — 20270124a; coloana `cheie` din sud_*) → cheia din izoNdt („12|126|”, „10|1|#SA”); altceva → null. */
+/** Cheia ERP a serverului („T12S126”, „T10S1#SA” cu serie — 20270124a; „T10S1#SW@TD14” cu traversare — 20270125a; coloana `cheie` din sud_*)
+ *  → cheia din izoNdt („12|126|”, „10|1|#SA”, „10|1|#SW@TD14”); altceva → null. */
 export function cheieDinServer(c) {
-  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S[AWR])?[A-Z0-9/]*)$/) : null
+  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S[AWR])?(?:@TD[1-9][0-9]{0,2})?[A-Z0-9/]*)$/) : null
   return m ? cheieSudura({ tronson: Number(m[1]), nr: Number(m[2]), sufix: m[3] }) : null
 }
-/** „12|126|A” → „T12S126A” (forma afișată pe LOT 1); cu serie „10|1|#SA” → „T10 SA1” (afisareCodSudura: doar pentru om, nu cheie). */
+/** „12|126|A” → „T12S126A” (forma afișată pe LOT 1); cu serie „10|1|#SA” → „T10 SA1”, cu traversare „10|1|#SW@TD14” → „T10 TD14 SW1”
+ *  (afisareCodSudura: doar pentru om, nu cheie). */
 export function codDinCheie(k) {
   return afisareCodSudura(k)
 }
@@ -721,6 +723,17 @@ export function coduriDinPachete(tevi, tronsonCod) {
   return { chei, nerecunoscute }
 }
 
+// v3.1 (r2): forma completă cu traversare scrisă cu spații, EXACT trei bucăți — tronsonul („TR10” / „T10”), traversarea („TD14”) și sudura
+// („SW1BIS”, „S5NOU”, „SW1A”) —, opțional după „GAZPET” / „GAZPET INSTAL”. Tronsonul și traversarea nu sunt numere de sudură, deci lipirea
+// nu pune niciodată două numere de sudură într-o cheie; orice altă formă cu spații („S1 S2”, „T10S1 S2”, „TR10 TD14 SW1 S2”, „TD14 SW1BIS”)
+// se desparte la spații.
+const RE_TRAVERSARE_CU_SPATII = /^(?:GAZPET(?:\s+INSTAL)?\s+)?TR?[0-9]{1,3}\s+TD[0-9]{1,3}\s+[^\s]+$/i
+function esteTraversareCuSpatii(b, tNr) {
+  if (!RE_TRAVERSARE_CU_SPATII.test(b)) return false
+  const n = normalizeazaRandBuletin(b, tNr)
+  return n.stare === 'ok' && !!n.localizare
+}
+
 /** Formularul „Marchează eliminată” (aceleași reguli ca fn_sud_sudura_elimina, verificate și pe server). */
 export function valideazaEliminare({ cod, motiv, inlocuitaDe }, tronsonCod) {
   const erori = {}
@@ -730,7 +743,10 @@ export function valideazaEliminare({ cod, motiv, inlocuitaDe }, tronsonCod) {
   else if (n.stare !== 'ok') erori.cod = `Codul nu e o sudură a tronsonului (${n.motiv}).`
   else if (n.refacuta) erori.cod = 'Codul sudurii eliminate se scrie fără „R” (refacerea e aceeași sudură).'
   if (txt(motiv).length < 3) erori.motiv = 'Motivul e obligatoriu (cel puțin 3 caractere).'
-  const noi = String(inlocuitaDe ?? '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
+  // lista se desparte la „,” „;” și rând nou, apoi la spații, ca înainte de v3.1 („S1 S2”, „T10S1 S2” = DOUĂ suduri). Singura bucată care rămâne
+  // lipită e forma completă cu traversare scrisă cu spații (r2, Jakarinos P1): vezi esteTraversareCuSpatii — o bucată greșită apare în erori, nu dispare
+  const noi = String(inlocuitaDe ?? '').split(/[,;\r\n]+/).map(s => s.trim()).filter(Boolean)
+    .flatMap(b => (esteTraversareCuSpatii(b, tNr) ? [b] : b.split(/\s+/))).filter(Boolean)
   const rele = noi.filter(x => normalizeazaRandBuletin(x, tNr).stare !== 'ok')
   if (rele.length) erori.inlocuitaDe = `Coduri invalide: ${rele.join(', ')}.`
   return { ok: !Object.keys(erori).length, erori, valori: { cod: n.cod, motiv: txt(motiv), inlocuitaDe: noi } }

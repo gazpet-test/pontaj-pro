@@ -242,14 +242,21 @@ async function verifica(db, idInainte, okInainte) {
     asteapta(rr === ASTEPTAT_V3, 'confirmarea sub v3 = aceleași rânduri ca re-normalizarea', rr)
     r = await q(db, `SELECT count(*)::int AS n FROM public.sud_buletin_randuri WHERE buletin_id = $1 AND stare_cod = 'ok' AND cheie IS DISTINCT FROM 'T' || tronson_nr || 'S' || nr || sufix`, [b1])
     asteapta(r[0].n === 0, 'cheia fiecărui rând ok = T + tronson_nr + S + nr + sufix', r)
-    // 3. paritatea cu cazurile replicilor (Python / JS): ieșirea SQL = „asteptat” din cazuri_cod_sql.json
-    let dif = 0
+    // 3. paritatea cu cazurile replicilor (Python / JS): ieșirea SQL = „asteptat” din cazuri_cod_sql.json. De la v3.1 (20270125a) tabelul comun e
+    //    ieșirea v3.1, care diferă de v3 DOAR pe codurile cu „TD” / „@” (traversarea de drum); acolo v3 refuză (TD…: prefix_td_neclar / format)
+    let dif = 0, nV3 = 0, nTd = 0
     for (const c of CAZURI.cazuri) {
       const s = (await q(db, 'SELECT public.fn_sud_cod_normalizeaza($1, $2::int) AS n', [c.in, c.tronson]))[0].n
+      if (/TD|@/.test(String(c.in ?? '').toUpperCase())) {
+        nTd++
+        if (s.stare !== 'nepotrivit' || !['prefix_td_neclar', 'format', 'serie_ambigua', 'remediere_ambigua', 'fara_tronson'].includes(s.motiv)) { dif++; ab.push(`v3 pe un cod TD / @ ${JSON.stringify(c.in)}: ${JSON.stringify(s)}`) }
+        continue
+      }
+      nV3++
       if (JSON.stringify(sort(s)) !== JSON.stringify(sort(c.asteptat))) { dif++; if (dif <= 3) ab.push(`paritate ${JSON.stringify(c.in)}/${c.tronson}: SQL ${JSON.stringify(s)} ≠ ${JSON.stringify(c.asteptat)}`) }
     }
-    asteapta(dif === 0 && ['SA', 'SW', 'SR'].every(x => CAZURI.cazuri.some(c => c.asteptat?.serie === x)) && CAZURI.cazuri.some(c => c.asteptat?.inlocuieste)
-      && CAZURI.cazuri.some(c => c.asteptat?.motiv === 'prefix_td_neclar'), `paritatea cu cazuri_cod_sql.json (${CAZURI.cazuri.length} cazuri; serii, BIS / NOU, TD)`, dif)
+    asteapta(dif === 0 && nV3 >= 130 && nTd > 0 && ['SA', 'SW', 'SR'].every(x => CAZURI.cazuri.some(c => c.asteptat?.serie === x)) && CAZURI.cazuri.some(c => c.asteptat?.inlocuieste),
+      `paritatea cu cazuri_cod_sql.json (${nV3} cazuri fără TD / @ = v3; ${nTd} cu TD / @ refuzate de v3)`, dif)
     // 4. eliminarea: SA1 și S1 sunt marcaje diferite; codul remediat și cel TD refuzate; BIS ca înlocuitoare
     r = await elimina(db, 'MPA', 'T12SA1R', 'x', null, {}); asteapta(r.code === '22023', 'eliminarea cu SA1R = 22023', r)
     r = await elimina(db, 'MPA', 'TD12SW5', 'x', null, {}); asteapta(r.code === '22023', 'eliminarea cu TD12SW5 = 22023', r)
@@ -340,9 +347,10 @@ const aV2 = md5(corp(MIG20, CAP_NORM)), aV3 = md5(corp(MIG, CAP_NORM)), aTr = md
   const iR3 = REVc.indexOf('LOCK TABLE public.izo_suduri IN SHARE MODE NOWAIT;'), iRn = REVc.indexOf('SELECT count(*) INTO v_n FROM public.sud_buletin_randuri')
   ok(iR1 > REVc.indexOf('starea nu e cea pusa de migrare') && iR1 < iR2 && iR2 < iR3 && iR3 < iRn && iRn < REVc.indexOf('END $pre$;'),
     'revenirea: verificarea stării → LOCK-uri NOWAIT (sud_buletin_randuri → eliminate / coordonate → izo_suduri) → numărarea cheilor v3, în $pre$ (L14 / L06)')
-  // regula replicilor: aceleași motive noi în Python și JS ca în SQL
+  // regula replicilor: aceleași motive noi în Python și JS ca în SQL (de la v3.1, 20270125a, replicile urmează v3.1: „prefix_td_neclar” nu mai e
+  // produs — TD e traversarea de drum —, restul regulilor v3 rămân; proba lor: scripts/pglite/test_izometrie_cod_sudura_v31_local.mjs)
   const py = citeste('scripts/ctc/ndt_import/cod_sudura.py'), js = citeste('src/lib/izoNdt.js')
-  ok(['prefix_td_neclar', 'serie_ambigua', 'inlocuieste', '#S([AWR])'].every(x => py.includes(x) && js.includes(x) && MIG.includes(x)),
+  ok(['serie_ambigua', 'inlocuieste', '#S([AWR])'].every(x => py.includes(x) && js.includes(x) && MIG.includes(x)) && MIG.includes('prefix_td_neclar'),
     'replicile Python / JS au aceleași motive noi, câmpul inlocuieste și marcajul seriei „#S([AWR])” ca SQL-ul')
 }
 

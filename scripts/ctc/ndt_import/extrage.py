@@ -23,7 +23,8 @@ import re
 from cod_sudura import normalizeaza_cod
 from tabel_html import parseaza, tabele
 
-VERSIUNE = '1.3.0'   # 1.3.0: numărătorul / ancorele recunosc seriile SA / SW / SR, „TD…” și seriile necunoscute (normalizatorul v3, 20270124a)
+VERSIUNE = '1.4.0'   # 1.3.0: numărătorul / ancorele recunosc seriile SA / SW / SR, „TD…” și seriile necunoscute (normalizatorul v3, 20270124a)
+#                      1.4.0: traversarea de drum după tronson („TR10 TD14 SW1”, normalizatorul v3.1, 20270125a) e un singur cod, și fără „GAZPET”
 FORMAT = 'gazpet-ndt-import-dosar'
 CITITORI = ('lighton', 'mineru')
 METODA_ERP = {'PAUT': 'PA-UT', 'MT': 'PM'}   # MT (particule magnetice) = PM în ERP
@@ -45,7 +46,10 @@ RE_ANEXA = re.compile(r'Annex\s*no\.?\s*\d+\s*to\s*Report\s*no\.?\s*(\d{1,6})\s*
 # Familia de forme a codului (aceeași ca normalizatorul v3, cod_sudura.py; Jakarinos r3 P1 pe #1246): T / TR / TD (TD = refuzat explicit de normalizator,
 # dar tot cod), tronsonul, „S”, apoi până la DOUĂ litere de serie (SA / SW / SR / „S”+SR — sau o serie necunoscută: un cod necunoscut trebuie să fie
 # ancoră, ca pagina să meargă la ai_necesar, nu să-l piardă tăcut) și numărul. BIS / NOU / „#S?” vin DUPĂ număr, deci nu schimbă numărătoarea.
-_COD_T_S = r'T[ \t]*[RD]?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*S'
+# v3.1 (20270125a): traversarea de drum poate sta între tronson și sudură („TR10 TD14 SW1” = UN cod, nu „TR10” + „TD14 SW1”); în cheia canonică
+# („T10S1#SW@TD14”) ea vine după număr, iar „@” din fața ei nu poate începe alt cod (RE_COD_LIBER). Și formele TD refuzate de normalizator („TR10 TD SW1”,
+# „TR10 TD0 SW1”, „TR10 TD14.5 SW1”) sunt UN cod: rândul lor e citit și refuzat cu motiv, nu pierdut.
+_COD_T_S = r'T[ \t]*[RD]?[ \t]*-?[ \t]*\d{1,3}[ \t]*-?[ \t]*(?:TD[ \t]*-?[ \t]*(?:\d{1,6}(?:[.,]\d{1,3})?)?[ \t]*-?[ \t]*)?S'
 _COD_SERIE_NR = r'(?:[ \t]*-?[ \t]*[A-Z]){0,2}[ \t]*-?[ \t]*\d'
 # celula codului de sudură: ÎNCEPE cu „GAZPET” sau cu „T<nr>…S” (seria țevii, „Acc. Gazpet pipe book”, nu e cod).
 # Ancora e .match() (de la începutul celulei), nu .search().
@@ -296,8 +300,8 @@ RE_TITLU_PERSOANA = re.compile(r'^(?:ENG|ING|PHYS|FIZ|DR)\.\s', re.I)
 
 RE_VALOARE = re.compile(r'^[\d\s.,/\-–]+$')
 # apariție de cod de sudură oriunde în text (pentru numărare): „TR1 S11”, „T1S11”, „T 1 - S 11”, și cu litere citite greșit înainte;
-# v3: și cu seria înaintea numărului („T1SA77”, „T10 SA 6”, „T7SSR20”, o serie necunoscută „T10SX1”) și „TD10SW5”
-RE_COD_LIBER = re.compile(r'(?<![A-Z0-9])' + _COD_T_S + _COD_SERIE_NR + r'\d{0,4}', re.I)
+# v3: și cu seria înaintea numărului („T1SA77”, „T10 SA 6”, „T7SSR20”, o serie necunoscută „T10SX1”) și „TD10SW5”; v3.1: „TR10 TD14 SW1” (un cod)
+RE_COD_LIBER = re.compile(r'(?<![A-Z0-9@])' + _COD_T_S + _COD_SERIE_NR + r'\d{0,4}', re.I)
 def numara_coduri(text):
     """Numitorul independent (Jakarinos r7–r10 P1): aparițiile de tip cod de sudură din TOT textul, numărate o singură dată, pe părțile
     DISJUNCTE pe care le produce CHIAR parserul HTML (aceeași normalizare și aceeași delimitare HTML ca extragerea):

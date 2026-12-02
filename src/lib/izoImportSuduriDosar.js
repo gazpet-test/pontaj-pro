@@ -370,7 +370,8 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     let n = normalizeazaSudura(r.indicativ, { mod: 'legacy', tronson: tnr ?? undefined })
     // v3 (fn_sud_cod_normalizeaza din 20270124a): seriile SA / SW / SR și BIS / NOU — formele pe care regula legacy nu le citește ('format') — prin
     // replica normalizatorului serverului (normalizeazaRandBuletin, paritate SQL dovedită); adusă la forma legacy (remedierea numerotată rămâne în sufix,
-    // ca mai jos), cu cheia serverului: „T10SA1” → „T10S1#SA” (≠ T10S1), „T3S191BIS” → „T3S191BIS”. Motivele v3 (TD, serie ambiguă, R1) = necitit.
+    // ca mai jos), cu cheia serverului: „T10SA1” → „T10S1#SA” (≠ T10S1), „T3S191BIS” → „T3S191BIS”; v3.1 (20270125a): „TR10 TD14 SW1” → „T10S1#SW@TD14”
+    // (≠ T10S1#SW de pe traseu). Motivele de refuz (TD fără număr / ciudat, serie / localizare ambiguă, R1, RR) = necitit.
     let inlocuieste = null
     if (n.stare !== 'ok' && n.motiv === 'format' && tnr !== null) {
       const v = normalizeazaRandBuletin(r.indicativ, tnr)

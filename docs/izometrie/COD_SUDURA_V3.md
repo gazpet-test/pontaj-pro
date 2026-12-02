@@ -66,7 +66,8 @@ decizie umană) dacă există deja astfel de chei în `sud_buletin_randuri` (`ok
   Testul de familie: orice cod complet acceptat de normalizator (tabelul comun + un set generat) e văzut exact o dată.
 
 ## Decizii rămase deschise la proprietar (NU sunt schimbate de r3)
-- `TD…` (ex. `TD10SW5`): refuzat explicit, `prefix_td_neclar`, până la confirmarea sensului lui „TD”.
+- `TD…` (ex. `TD10SW5`): refuzat explicit, `prefix_td_neclar`, până la confirmarea sensului lui „TD”. **Rezolvat în v3.1** (20270125a,
+  `docs/izometrie/COD_SUDURA_V31.md`): TD = traversare de drum, intră în sufix ca `@TD<n>` (`TR10 TD14 SW1` → `T10S1#SW@TD14`).
 - `T7SR20` = aceeași serie SR ca `T7SSR20` (cheia `T7S20#SR`); dacă proprietarul decide altfel, se schimbă gramatica în toate trei replicile.
 - Afișarea pentru om: `afisareCodSudura` (`src/lib/izoNdt.js`, `afisare_cod` în Python): `T10S1#SA` → „T10 SA1”; doar afișare, niciodată cheie.
 

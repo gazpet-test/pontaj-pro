@@ -1,5 +1,5 @@
 {
- "descriere": "Normalizarea codului de sudură din buletinele NDT: cazurile comune pentru replica Python (scripts/ctc/ndt_import/cod_sudura.py), ecranul de import (JS, src/lib/izoNdt.js) și funcția SQL fn_sud_cod_normalizeaza (20270114a, cu remedierea numerotată R2… din 20270120a și seriile SA / SW / SR + BIS / NOU din 20270124a). Câmpul «asteptat» este ieșirea REALĂ a funcției SQL, verificată cu PGlite de scripts/pglite/test_ndt_import_cod_local.mjs (regenerare: --genereaza). Coduri inventate sau din anexele NDT (fără date personale).",
+ "descriere": "Normalizarea codului de sudură din buletinele NDT: cazurile comune pentru replica Python (scripts/ctc/ndt_import/cod_sudura.py), ecranul de import (JS, src/lib/izoNdt.js) și funcția SQL fn_sud_cod_normalizeaza (20270114a, cu remedierea numerotată R2… din 20270120a seriile SA / SW / SR + BIS / NOU din 20270124a și traversarea de drum „TD<n>” din 20270125a). Câmpul «asteptat» este ieșirea REALĂ a funcției SQL, verificată cu PGlite de scripts/pglite/test_ndt_import_cod_local.mjs (regenerare: --genereaza). Coduri inventate sau din anexele NDT (fără date personale).",
  "cazuri": [
   {
    "in": "GAZPET TR1 S148",
@@ -794,16 +794,34 @@
    "in": "TD10SW5",
    "tronson": 10,
    "asteptat": {
-    "motiv": "prefix_td_neclar",
-    "stare": "nepotrivit"
+    "nr": 5,
+    "cheie": "T10S5#SW@TD10",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD10",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD10",
+    "inlocuieste": null
    }
   },
   {
    "in": "TD 10 SW 5",
    "tronson": 10,
    "asteptat": {
-    "motiv": "prefix_td_neclar",
-    "stare": "nepotrivit"
+    "nr": 5,
+    "cheie": "T10S5#SW@TD10",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD10",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD10",
+    "inlocuieste": null
    }
   },
   {
@@ -1673,6 +1691,730 @@
     "refacuta": false,
     "remediere": 0,
     "inlocuieste": "T9S210"
+   }
+  },
+  {
+   "in": "GAZPET TR10 TD14 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR10 TD14 SW10",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 10,
+    "cheie": "T10S10#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR10 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR10 SW10",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 10,
+    "cheie": "T10S10#SW",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR10 SW61",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 61,
+    "cheie": "T10S61#SW",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10TD14SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR 10 - TD 14 - SW 1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TD14 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TD14 SW1",
+   "tronson": null,
+   "asteptat": {
+    "motiv": "fara_tronson",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14 S5",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T10S5@TD14",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TD14 S5",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T10S5@TD14",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SSR20",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T10S20#SR@TD14",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SR20",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 20,
+    "cheie": "T10S20#SR@TD14",
+    "motiv": null,
+    "serie": "SR",
+    "stare": "ok",
+    "sufix": "#SR@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SA2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 2,
+    "cheie": "T10S2#SA@TD14",
+    "motiv": null,
+    "serie": "SA",
+    "stare": "ok",
+    "sufix": "#SA@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1A",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14A",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14A",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1/A1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14/A1",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14/A1",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD014 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD999 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD999",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD999",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD999",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1R",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 1,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1R2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 2,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1AR3",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14A",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14A",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 3,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1BIS",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14BIS",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14BIS",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": "T10S1#SW@TD14"
+   }
+  },
+  {
+   "in": "TR10 TD14 S5NOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T10S5@TD14NOU",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "@TD14NOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": "T10S5@TD14"
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1BISR2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14BIS",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14BIS",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 2,
+    "localizare": "TD14",
+    "inlocuieste": "T10S1#SW@TD14"
+   }
+  },
+  {
+   "in": "T10S1#SW@TD14",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S1#SW@TD14A",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14A",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14A",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S5@TD14",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 5,
+    "cheie": "T10S5@TD14",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S1#SW@TD14BIS",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14BIS",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14BIS",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": "T10S1#SW@TD14"
+   }
+  },
+  {
+   "in": "S1#SW@TD14",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "1@TD14",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1@TD14",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10S1#SW@TD14R2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": true,
+    "remediere": 2,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR11 TD14 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "motiv": "alt_tronson",
+    "serie": "SW",
+    "stare": "nepotrivit",
+    "sufix": "#SW@TD14",
+    "tronson": 11,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR11 TD14 SW1R2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "motiv": "alt_tronson",
+    "serie": "SW",
+    "stare": "nepotrivit",
+    "sufix": "#SW@TD14",
+    "tronson": 11,
+    "refacuta": true,
+    "remediere": 2,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR0 TD14 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "tronson",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14 SW0",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD SW1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_fara_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD0 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD000 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD1234 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14.5 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 SW1 TD14",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TD14",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1RR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14 SW1R1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14 SX1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1#SW@",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "localizare_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1@TD",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_fara_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1@TD0",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1@TD14@TD14",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1#SW@TD14#SA",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1 @TD14",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S1@SW",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "localizare_ambigua",
+    "stare": "nepotrivit"
    }
   }
  ],

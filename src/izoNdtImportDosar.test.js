@@ -36,14 +36,16 @@ describe('normalizarea codului: ecranul (JS) = funcția SQL, pe cazurile comune 
       n++
       const js = normalizeazaRandBuletin(c.in, c.tronson)
       const s = c.asteptat
+      // r2 (Jakarinos P2): câmpul „localizare” EXISTĂ în JS exact când există în ieșirea SQL (doar pe codurile cu traversare), nu ca null
+      expect({ in: c.in, areLocalizare: 'localizare' in js }).toEqual({ in: c.in, areLocalizare: 'localizare' in s })
       if (s.stare === 'ok') {
-        // (v3, 20270124a: și seria și sudura înlocuită — BIS / NOU)
-        expect({ in: c.in, stare: js.stare, cod: js.cod, refacuta: js.refacuta, remediere: js.remediere, serie: js.serie, inlocuieste: js.inlocuieste })
-          .toEqual({ in: c.in, stare: 'ok', cod: s.cheie, refacuta: s.refacuta, remediere: s.remediere, serie: s.serie, inlocuieste: s.inlocuieste })
+        // (v3, 20270124a: și seria și sudura înlocuită — BIS / NOU; v3.1, 20270125a: și traversarea de drum — localizare)
+        expect({ in: c.in, stare: js.stare, cod: js.cod, refacuta: js.refacuta, remediere: js.remediere, serie: js.serie, inlocuieste: js.inlocuieste, localizare: js.localizare })
+          .toEqual({ in: c.in, stare: 'ok', cod: s.cheie, refacuta: s.refacuta, remediere: s.remediere, serie: s.serie, inlocuieste: s.inlocuieste, localizare: s.localizare })
       } else {
         expect({ in: c.in, stare: js.stare }).toEqual({ in: c.in, stare: 'nepotrivit' })
-        if (s.motiv === 'alt_tronson') expect({ in: c.in, motiv: js.motiv, remediere: js.remediere, sufix: js.sufix }).toEqual({ in: c.in, motiv: 'alt_tronson', remediere: s.remediere, sufix: s.sufix })
-        if (['remediere_ambigua', 'prefix_td_neclar', 'serie_ambigua'].includes(s.motiv)) expect({ in: c.in, motiv: js.motiv }).toEqual({ in: c.in, motiv: s.motiv })
+        if (s.motiv === 'alt_tronson') expect({ in: c.in, motiv: js.motiv, remediere: js.remediere, sufix: js.sufix, localizare: js.localizare }).toEqual({ in: c.in, motiv: 'alt_tronson', remediere: s.remediere, sufix: s.sufix, localizare: s.localizare })
+        if (['remediere_ambigua', 'serie_ambigua', 'td_fara_numar', 'td_numar', 'td_format', 'localizare_ambigua'].includes(s.motiv)) expect({ in: c.in, motiv: js.motiv }).toEqual({ in: c.in, motiv: s.motiv })
       }
     }
     expect(n).toBeGreaterThanOrEqual(40)
