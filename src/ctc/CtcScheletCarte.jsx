@@ -1,6 +1,7 @@
 // CtcScheletCarte.jsx — CTC · „🧱 Schelet carte” (S0a, migrarea 20270122a; contractul: docs/ctc/S0_SCHELET_CARTE.md).
 // Pe o carte: profilul cărții (citire), configurația pe proiect (versiune nouă cu motiv), unitățile (adăugare / retragere cu motiv),
-// PCCVI-ul structurat (rânduri + confirmarea listei), starea din v_ctc_carte_schelet. Registrul comun vine cu S0b (fila e doar anunțată).
+// PCCVI-ul structurat (rânduri + confirmarea listei), starea din v_ctc_carte_schelet. Registrul comun (S0b, 20270123a): fila „🔢 Registru” =
+// componenta CtcRegistru.jsx (încărcarea, jetoanele și intențiile ei proprii; fără migrare arată „încă neactiv”).
 // Toate scrierile trec prin RPC-urile serverului (dreptul, listele enumerate și regulile se verifică în BD; aici doar validare de confort).
 // Fără migrare aplicată ecranul arată „încă neactiv” și nu scrie nimic.
 // Dreptul scheletului = modulul ctc (nu steagul vechi can_access_ctc): cartea vizibilă fără rând în v_ctc_carte_schelet = „fără drept”, explicit.
@@ -21,6 +22,7 @@ import {
   poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM,
 } from './ctcSchelet.js'
 import { creeazaControlerSchelet } from './ctcScheletControler.js'
+import CtcRegistru from './CtcRegistru.jsx'
 
 const th = { textAlign: 'left', padding: '6px 8px', fontSize: 11, color: G.muted, fontWeight: 700, borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
 const td = { padding: '6px 8px', fontSize: 12, borderBottom: `1px solid ${G.border}`, verticalAlign: 'top' }
@@ -504,9 +506,7 @@ export default function CtcScheletCarte() {
           )}
 
           {sectiune === 'registru' && (
-            <section style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, padding: 16, color: G.muted, fontSize: 12.5 }}>
-              🔢 Registrul comun al documentelor emise (serii, numere, versiuni, bife pe rol) vine cu felia S0b. Politica de numerotare pe tip de document e deja fixată în configurație.
-            </section>
+            <CtcRegistru key={carteId} carte={date.carte} activa={activa} pozitii={date.pozitii} unitati={date.unitati} showToast={showToast} />
           )}
         </>
       )}
