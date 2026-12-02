@@ -120,7 +120,7 @@ done
 echo "     roluri de cluster create (si sterse la final): ${ROLURI_CREATE[*]:-niciunul}"
 if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\"" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
 python3 - "$SCH_A" "$SCH_B" "$SCH_C" "$MIG_A" "$MIG_B" "$MIG_C" "$REV_C" "$D" <<'PY'
-import sys
+import re, sys
 sch_a, sch_b, sch_c, mig_a, mig_b, mig_c, rev_c, d = sys.argv[1:9]
 citeste = lambda p: open(p, encoding='utf-8').read().replace('\r', '')
 SA, SB, SC, MA, MB, MC, RC = map(citeste, (sch_a, sch_b, sch_c, mig_a, mig_b, mig_c, rev_c))
@@ -137,7 +137,10 @@ for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a
 for obligatoriu in ('CREATE FUNCTION public.fn_ctc_poanson_adauga(', 'CREATE FUNCTION public.fn_ctc_executie_salveaza(', 'pg_advisory_xact_lock(',
                     'CREATE TRIGGER trg_ctc_sudare_poanson_garda', 'CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq'):
     if obligatoriu not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine: ' + obligatoriu)
-if 'ctc_registru_semnaturi' in ddl_c.replace('-- ─── 9. Registrul S0b (ctc_registru_semnaturi)', ''): sys.exit('sectiunea S9a extrasa atinge registrul S0b')
+# registrul S0b e doar CITIT de S9a (fn_ctc_semnatari_verifica: FROM ... ctc_registru_semnaturi); nicio instructiune care il schimba / blocheaza (review r2)
+if re.search(r'(ALTER\s+TABLE|LOCK\s+TABLE|TRUNCATE|INSERT\s+INTO|UPDATE|DELETE\s+FROM|\bON|DROP\s+\w+)\s+(ONLY\s+)?(IF\s+EXISTS\s+)?public\.ctc_registru_semnaturi\b', ddl_c, re.I):
+    sys.exit('sectiunea S9a extrasa schimba registrul S0b')
+if 'FROM public.ctc_registru_semnaturi g' not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine citirea registrului S0b (fn_ctc_semnatari_verifica)')
 if RC.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')
 rev = RC[RC.index('\nLOCK TABLE ') + 1:]
 if 'DO $pre$' in rev or 'DROP TABLE public.ctc_sudura_executii;' not in rev: sys.exit('revenirea extrasa: forma neasteptata')

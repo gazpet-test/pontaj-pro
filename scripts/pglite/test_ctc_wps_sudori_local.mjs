@@ -276,6 +276,22 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
   ok(iIn.length === 1 && iIn[0] === indexuri && indexuri.split(' | ').length === 18, `indexurile din revenire = calculate din baza aplicată (${indexuri.split(' | ').length})`)
   ok(MIG.split('\nEND $pre$;\n').length === 2 && MIG.split('\n-- ─── 10. Postcondi').length === 2 && !MIG.includes('$stare$') && !MIG.includes('$lock$'),
     'marcajele unice ale secțiunilor (proba de concurență extrage DDL-ul dintre $pre$ și postcondiții); fără bloc de lock / stare (niciun obiect existent schimbat)')
+  // extractorul REAL al probei de concurență (blocul Python din script) acceptă DDL-ul livrat și refuză un DDL care schimbă registrul S0b (review r2)
+  const pyConc = (() => { const t = citeste(F_CONC); return t.slice(t.indexOf("<<'PY'\n") + 7, t.indexOf('\nPY\n')) })()
+  const extrage = (migS9a) => {
+    const d = mkdtempSync(join(TMP, 'conc_')).split('\\').join('/')
+    writeFileSync(d + '/x.py', pyConc); writeFileSync(d + '/mig.sql', migS9a)
+    const arg = ['supabase/tests/20270122a_ctc_carte_schelet_schelet.sql', `supabase/tests/${NUME_S0B}_schelet.sql`, F_SCHELET, `supabase/migrations/${NUME_S0A}.sql`,
+      `supabase/migrations/${NUME_S0B}.sql`].map(f => join(ROOT, f).split('\\').join('/'))
+    try {
+      const o = execFileSync('bash', ['-c', 'exec python3 -X utf8 "$@"', '_', d + '/x.py', ...arg, d + '/mig.sql', join(ROOT, F_REV).split('\\').join('/'), d],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      return { ok: existsSync(d + '/ddl_c.sql'), out: o.trim() }
+    } catch (e) { return { ok: false, out: String(e.stderr || e.stdout || e.message).trim() } }
+  }
+  const ex1 = extrage(MIG), ex2 = extrage(MIG.replace('\n-- ─── 10. Postcondi', '\nALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck;\n-- ─── 10. Postcondi'))
+  ok(ex1.ok && ex1.out.startsWith('extras:') && !ex2.ok && /schimba registrul S0b/.test(ex2.out),
+    `extractorul probei de concurență: DDL-ul livrat acceptat (${ex1.out.slice(0, 60)}); un DDL care schimbă registrul S0b refuzat (${ex2.out.slice(0, 60)})`)
   await db.close()
 }
 
@@ -493,6 +509,8 @@ const MUTANTI = [
     "'roluri_hr', jsonb_build_object('rte', jsonb_build_array('RTE', 'RTE_MEC'), 'rts', jsonb_build_array('RTS'), 'sef_santier', jsonb_build_array('SEF_SANTIER'), 'ctc', jsonb_build_array('CTC_QC')),"]]],
   ['M18 procedura „fără expirare” fără emitere = trecut (ordinea veche)', [["                WHEN pr.data_emitere IS NULL THEN jsonb_build_array('necunoscut', 'procedura_emitere_lipsa')\n                WHEN pr.fara_expirare THEN jsonb_build_array('trecut', 'procedura_fara_expirare')\n",
     "                WHEN pr.fara_expirare THEN jsonb_build_array('trecut', 'procedura_fara_expirare')\n                WHEN pr.data_emitere IS NULL THEN jsonb_build_array('necunoscut', 'procedura_emitere_lipsa')\n"]]],
+  ['M31 închiderea poansonului fără CAS (o cerere veche suprascrie sfârșitul)', [["  IF v_x.pana_la IS DISTINCT FROM p_pana_la_citit THEN", '  IF false THEN']]],
+  ['M32 scanul procedurii fără CAS (o cerere veche înlocuiește scanul)', [["  IF v_p.fisier_path IS DISTINCT FROM p_cale_citita THEN", '  IF false THEN']]],
   ['M19 cursorul verificării doar pe execuție (sudorii rămași se pierd)', [['   WHERE p_dupa IS NULL OR (vf.id, coalesce(vf.sudor_id, 0)) > (p_dupa, p_dupa_sudor)', '   WHERE p_dupa IS NULL OR vf.id > p_dupa']]],
   ['M19b plafonul paginii pe execuții, nu pe rânduri', [['   ORDER BY vf.id, coalesce(vf.sudor_id, 0) LIMIT p_limita;', '   ORDER BY vf.id, coalesce(vf.sudor_id, 0);']]],
   ['M20 execuția pe o sudură anulată', [["    IF v_s.proiect_id IS NULL OR v_s.stare = 'anulata' THEN", '    IF v_s.proiect_id IS NULL THEN']]],

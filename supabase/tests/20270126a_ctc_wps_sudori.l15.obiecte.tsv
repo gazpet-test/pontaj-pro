@@ -190,11 +190,11 @@ functie	functie public.fn_ctc_executie_retrage(uuid,bigint,text)	creat
 functie	functie public.fn_ctc_executie_salveaza(uuid,bigint,integer,date,bigint,text[],numeric,numeric,text,bigint,integer,text)	creat
 functie	functie public.fn_ctc_poansoane_parseaza(text)	creat
 functie	functie public.fn_ctc_poanson_adauga(uuid,text,integer,bigint,date,date)	creat
-functie	functie public.fn_ctc_poanson_inchide(uuid,bigint,date)	creat
+functie	functie public.fn_ctc_poanson_inchide(uuid,bigint,date,date)	creat
 functie	functie public.fn_ctc_poanson_retrage(uuid,bigint,text)	creat
 functie	functie public.fn_ctc_procedura_adauga(uuid,text,text,text,date,date,boolean,text[],text[],numeric,numeric,numeric,numeric,text[],text[],bigint[],text)	creat
 functie	functie public.fn_ctc_procedura_retrage(uuid,bigint,text)	creat
-functie	functie public.fn_ctc_procedura_scan(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_procedura_scan(uuid,bigint,text,text)	creat
 functie	functie public.fn_ctc_semnatari_perioade(bigint)	creat
 functie	functie public.fn_ctc_semnatari_verifica(bigint)	creat
 functie	functie public.fn_ctc_sudare_domeniu_garda()	creat

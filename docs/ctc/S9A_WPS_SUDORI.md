@@ -31,7 +31,8 @@ Data: 02.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 
 
 ### 2.1 Procedurile — `ctc_proceduri_sudare` + `ctc_wps_wpqr`
 * `tip` (wps / wpqr), `numar`, `revizie`, `data_emitere`, `valabil_pana` / `fara_expirare` (ambele lipsă = valabilitate necunoscută), observații, scanul
-  (`ctc-documente`, sub `proceduri/<id>/`, înregistrat de `fn_ctc_procedura_scan` doar dacă fișierul există), `stare` activa / retrasa (cu motiv, fără ștergere).
+  (`ctc-documente`, sub `proceduri/<id>/`, înregistrat de `fn_ctc_procedura_scan` doar dacă fișierul există; CAS pe calea citită de apelant: o cerere
+  bazată pe o stare veche = `40001`), `stare` activa / retrasa (cu motiv, fără ștergere).
 * **Domeniul enumerat** (o singură definiție: `fn_ctc_sudare_optiuni()`): `procedee` (ISO 4063), `material_grupe` (ISO/TR 15608), `grosime_min/max_mm`,
   `diametru_min/max_mm`, `pozitii` (ISO 6947), `tip_imbinare` (BW / FW). Lipsa = NULL = necunoscut, nu „orice”; o listă goală e refuzată.
 * Identitatea, domeniul și datele sunt înghețate după creare; corectura = retragere + revizie nouă. O procedură vie pe (tip, număr fără majuscule, revizie).
@@ -39,7 +40,8 @@ Data: 02.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 
 
 ### 2.2 Poansoanele — `ctc_poansoane` (decizia 2)
 * `cod` (majuscule, `^[A-Z0-9][A-Z0-9.-]{0,19}$`), titularul (`employee_id` SAU `extern_id`), `de_la` / `pana_la`, retragere cu motiv. Un cod are cel mult
-  un titular pe zi: garda refuză suprapunerea (23505); RPC-urile țin lock-ul consultativ al codului înaintea scrierii. Închiderea perioadei = `fn_ctc_poanson_inchide`.
+  un titular pe zi: garda refuză suprapunerea (23505); RPC-urile țin lock-ul consultativ al codului înaintea scrierii. Închiderea perioadei = `fn_ctc_poanson_inchide`
+  (CAS pe sfârșitul citit de apelant: o închidere bazată pe o stare veche = `40001`).
 * Celula din schemă → coduri: `fn_ctc_poansoane_parseaza(text)` (separatoarele de la capete se ignoră; un fragment invalid = toată celula NULL).
 
 ### 2.3 Domeniul confirmat al autorizației — `ctc_autorizatii_domeniu` (decizia 4)

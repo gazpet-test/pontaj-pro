@@ -251,15 +251,27 @@ BEGIN
      OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_adauga(gen_random_uuid(), ''wps'', ''DRY-X'', '''', NULL, NULL, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ARRAY[%s], NULL)', w.id), '23514')
      OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_adauga(gen_random_uuid(), ''wpqr'', ''DRY-X'', '''', NULL, NULL, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ARRAY[%s], NULL)', q.id), '22023')
      OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_adauga(gen_random_uuid(), ''wps'', ''DRY-X'', '''', DATE ''2025-01-01'', DATE ''2024-01-01'', false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)'), '23514')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_scan(gen_random_uuid(), %s, ''proceduri/%s/x.pdf'')', w.id, q.id), '22023')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_scan(gen_random_uuid(), %s, ''proceduri/%s/lipsa.pdf'')', w.id, w.id), '23514') THEN
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_scan(gen_random_uuid(), %s, ''proceduri/%s/x.pdf'', NULL)', w.id, q.id), '22023')
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_scan(gen_random_uuid(), %s, ''proceduri/%s/lipsa.pdf'', NULL)', w.id, w.id), '23514') THEN
     RAISE EXCEPTION 't_proceduri FAIL: refuzurile';
   END IF;
-  INSERT INTO storage.objects (bucket_id, name) VALUES ('ctc-documente', 'proceduri/' || w.id || '/dry_wps.pdf');
+  INSERT INTO storage.objects (bucket_id, name) VALUES ('ctc-documente', 'proceduri/' || w.id || '/dry_wps.pdf'), ('ctc-documente', 'proceduri/' || w.id || '/dry_wps_2.pdf');
   PERFORM pg_temp.sw_ca('ed');
-  r := public.fn_ctc_procedura_scan(gen_random_uuid(), w.id, 'proceduri/' || w.id || '/dry_wps.pdf');
+  r := public.fn_ctc_procedura_scan(gen_random_uuid(), w.id, 'proceduri/' || w.id || '/dry_wps.pdf', NULL);
   PERFORM pg_temp.sw_postgres();
   IF r.fisier_path IS DISTINCT FROM 'proceduri/' || w.id || '/dry_wps.pdf' THEN RAISE EXCEPTION 't_proceduri FAIL: scan %', r.fisier_path; END IF;
+  -- CAS pe calea citită (review r2): o a doua cerere bazată pe starea veche (fără scan) = 40001, scanul pus rămâne; cu calea citită corect = înlocuire
+  IF NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_scan(gen_random_uuid(), %s, ''proceduri/%s/dry_wps_2.pdf'', NULL)', w.id, w.id), '40001')
+     OR (SELECT x.fisier_path FROM public.ctc_proceduri_sudare x WHERE x.id = w.id) IS DISTINCT FROM 'proceduri/' || w.id || '/dry_wps.pdf' THEN
+    RAISE EXCEPTION 't_proceduri FAIL: scanul fara CAS';
+  END IF;
+  PERFORM pg_temp.sw_ca('ed');
+  r := public.fn_ctc_procedura_scan(gen_random_uuid(), w.id, 'proceduri/' || w.id || '/dry_wps_2.pdf', 'proceduri/' || w.id || '/dry_wps.pdf');
+  PERFORM pg_temp.sw_postgres();
+  IF r.fisier_path IS DISTINCT FROM 'proceduri/' || w.id || '/dry_wps_2.pdf'
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_procedura_scan(gen_random_uuid(), %s, ''proceduri/%s/dry_wps.pdf'', ''proceduri/%s/dry_wps.pdf'')', w.id, w.id, w.id), '40001') THEN
+    RAISE EXCEPTION 't_proceduri FAIL: inlocuirea scanului cu CAS (%)', r.fisier_path;
+  END IF;
   -- garda: domeniul unei proceduri e inghetat si pe calea directa (ca proprietarul, cu JWT)
   PERFORM set_config('request.jwt.claim.sub', pg_temp.sw_u('ed')::text, true);
   IF NOT pg_temp.sw_refuza(NULL, format('UPDATE public.ctc_proceduri_sudare SET grosime_max_mm = 30 WHERE id = %s', w.id), '23514')
@@ -305,16 +317,22 @@ BEGIN
      OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_poanson_adauga(gen_random_uuid(), ''C D'', %s, NULL, DATE ''2026-01-01'', NULL)', pg_temp.sw_v('e_s2')), '22023')
      OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_poanson_adauga(gen_random_uuid(), ''ZZ'', %s, %s, DATE ''2026-01-01'', NULL)', pg_temp.sw_v('e_s2'), pg_temp.sw_v('x1')), '22023')
      OR NOT pg_temp.sw_refuza('ed', 'SELECT public.fn_ctc_poanson_adauga(gen_random_uuid(), ''ZZ'', 999999999, NULL, DATE ''2026-01-01'', NULL)', '23514')
-     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_poanson_inchide(gen_random_uuid(), %s, DATE ''2024-12-31'')', pg_temp.sw_v('pCD2a')), '22023') THEN
+     OR NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_poanson_inchide(gen_random_uuid(), %s, DATE ''2024-12-31'', NULL)', pg_temp.sw_v('pCD2a')), '22023') THEN
     RAISE EXCEPTION 't_poansoane FAIL: refuzurile';
   END IF;
   -- s2 preda codul la 2025-12-31; extern-ul il primeste de la 2026-01-01; prelungirea lui s2 peste extern = 23505
   PERFORM pg_temp.sw_ca('ed');
-  p := public.fn_ctc_poanson_inchide(gen_random_uuid(), pg_temp.sw_v('pCD2a'), DATE '2025-12-31');
+  p := public.fn_ctc_poanson_inchide(gen_random_uuid(), pg_temp.sw_v('pCD2a'), DATE '2025-12-31', NULL);
   p := public.fn_ctc_poanson_adauga(gen_random_uuid(), 'CD2', NULL, pg_temp.sw_v('x1'), DATE '2026-01-01', NULL);
   PERFORM set_config('dry.pCD2b', p.id::text, true);
   PERFORM pg_temp.sw_postgres();
-  IF NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_poanson_inchide(gen_random_uuid(), %s, DATE ''2026-02-01'')', pg_temp.sw_v('pCD2a')), '23505') THEN
+  -- CAS pe sfârșitul citit (review r2): o a doua închidere bazată pe starea veche (deschis) = 40001, sfârșitul rămâne 2025-12-31; cu sfârșitul citit corect,
+  -- o prelungire peste alt titular = 23505 (garda)
+  IF NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_poanson_inchide(gen_random_uuid(), %s, DATE ''2025-06-30'', NULL)', pg_temp.sw_v('pCD2a')), '40001')
+     OR (SELECT x.pana_la FROM public.ctc_poansoane x WHERE x.id = pg_temp.sw_v('pCD2a')) IS DISTINCT FROM DATE '2025-12-31' THEN
+    RAISE EXCEPTION 't_poansoane FAIL: inchiderea fara CAS';
+  END IF;
+  IF NOT pg_temp.sw_refuza('ed', format('SELECT public.fn_ctc_poanson_inchide(gen_random_uuid(), %s, DATE ''2026-02-01'', DATE ''2025-12-31'')', pg_temp.sw_v('pCD2a')), '23505') THEN
     RAISE EXCEPTION 't_poansoane FAIL: prelungirea peste alt titular';
   END IF;
   IF (SELECT pana_la FROM public.ctc_poansoane WHERE id = pg_temp.sw_v('pCD2a')) IS DISTINCT FROM DATE '2025-12-31'

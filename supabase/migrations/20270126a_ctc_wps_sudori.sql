@@ -793,8 +793,9 @@ GRANT EXECUTE ON FUNCTION public.fn_ctc_procedura_adauga(uuid, text, text, text,
 COMMENT ON FUNCTION public.fn_ctc_procedura_adauga(uuid, text, text, text, date, date, boolean, text[], text[], numeric, numeric, numeric, numeric, text[], text[], bigint[], text)
   IS 'CTC (S9a): WPS / WPQR nou al firmei, cu domeniul enumerat (NULL = necunoscut) și, la WPS, WPQR-urile active pe care se sprijină. Procedură vie dublă = 23505; fără drept = 42501. 20270126a.';
 
--- scanul unei proceduri active: fișierul există deja în ctc-documente, sub proceduri/<id>/ (calea e a procedurii, L09)
-CREATE FUNCTION public.fn_ctc_procedura_scan(p_cheie uuid, p_procedura bigint, p_cale text) RETURNS public.ctc_proceduri_sudare
+-- scanul unei proceduri active: fișierul există deja în ctc-documente, sub proceduri/<id>/ (calea e a procedurii, L09). CAS pe calea CITITĂ de apelant
+-- (p_cale_citita, NULL = fără scan): o cerere bazată pe o stare veche nu înlocuiește scanul pus între timp de altcineva (40001; review r2).
+CREATE FUNCTION public.fn_ctc_procedura_scan(p_cheie uuid, p_procedura bigint, p_cale text, p_cale_citita text) RETURNS public.ctc_proceduri_sudare
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_rez bigint; v_p public.ctc_proceduri_sudare%ROWTYPE;
 BEGIN
@@ -804,10 +805,13 @@ BEGIN
   IF p_procedura IS NULL OR p_cale IS NULL OR left(p_cale, length('proceduri/' || p_procedura || '/')) <> 'proceduri/' || p_procedura || '/' THEN
     RAISE EXCEPTION 'ctc: scanul stă sub proceduri/<procedură>/' USING ERRCODE = '22023';
   END IF;
-  v_rez := public.fn_ctc_sudare_intentie(p_cheie, 'procedura_scan', md5(jsonb_build_array(p_procedura, p_cale)::text));
+  v_rez := public.fn_ctc_sudare_intentie(p_cheie, 'procedura_scan', md5(jsonb_build_array(p_procedura, p_cale, p_cale_citita)::text));
   IF v_rez IS NOT NULL THEN SELECT x.* INTO v_p FROM public.ctc_proceduri_sudare x WHERE x.id = v_rez; RETURN v_p; END IF;
   SELECT x.* INTO v_p FROM public.ctc_proceduri_sudare x WHERE x.id = p_procedura FOR UPDATE;
   IF v_p.id IS NULL OR v_p.stare <> 'activa' THEN RAISE EXCEPTION 'ctc: procedura nu există sau e retrasă' USING ERRCODE = '23514'; END IF;
+  IF v_p.fisier_path IS DISTINCT FROM p_cale_citita THEN
+    RAISE EXCEPTION 'ctc: scanul procedurii s-a schimbat între timp; reîncarcă' USING ERRCODE = '40001';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'ctc-documente' AND o.name = p_cale) THEN
     RAISE EXCEPTION 'ctc: fișierul scanului nu există în arhiva CTC' USING ERRCODE = '23514';
   END IF;
@@ -815,9 +819,9 @@ BEGIN
   UPDATE public.ctc_sudare_intentii i SET rezultat_id = v_p.id WHERE i.cheie = p_cheie;
   RETURN v_p;
 END $f$;
-REVOKE ALL ON FUNCTION public.fn_ctc_procedura_scan(uuid, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.fn_ctc_procedura_scan(uuid, bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_procedura_scan(uuid, bigint, text) IS 'CTC (S9a): scanul unei proceduri active (fișier existent în ctc-documente, sub proceduri/<id>/). Fără drept = 42501. 20270126a.';
+REVOKE ALL ON FUNCTION public.fn_ctc_procedura_scan(uuid, bigint, text, text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_procedura_scan(uuid, bigint, text, text) TO authenticated;
+COMMENT ON FUNCTION public.fn_ctc_procedura_scan(uuid, bigint, text, text) IS 'CTC (S9a): scanul unei proceduri active (fișier existent în ctc-documente, sub proceduri/<id>/); CAS pe calea citită (40001). Fără drept = 42501. 20270126a.';
 
 CREATE FUNCTION public.fn_ctc_procedura_retrage(p_cheie uuid, p_procedura bigint, p_motiv text) RETURNS public.ctc_proceduri_sudare
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -873,8 +877,9 @@ REVOKE ALL ON FUNCTION public.fn_ctc_poanson_adauga(uuid, text, integer, bigint,
 GRANT EXECUTE ON FUNCTION public.fn_ctc_poanson_adauga(uuid, text, integer, bigint, date, date) TO authenticated;
 COMMENT ON FUNCTION public.fn_ctc_poanson_adauga(uuid, text, integer, bigint, date, date) IS 'CTC (S9a): poanson nou în registrul firmei (cod, titular angajat sau extern, perioadă). Același cod cu alt titular în aceeași perioadă = 23505; fără drept = 42501. 20270126a.';
 
--- sfârșitul perioadei unui poanson activ (cel puțin începutul); garda reverifică suprapunerea (o prelungire nu poate acoperi alt titular)
-CREATE FUNCTION public.fn_ctc_poanson_inchide(p_cheie uuid, p_poanson bigint, p_pana_la date) RETURNS public.ctc_poansoane
+-- sfârșitul perioadei unui poanson activ (cel puțin începutul); garda reverifică suprapunerea (o prelungire nu poate acoperi alt titular). CAS pe
+-- sfârșitul CITIT de apelant (p_pana_la_citit, NULL = deschis): o cerere bazată pe o stare veche nu suprascrie închiderea făcută între timp (40001; review r2).
+CREATE FUNCTION public.fn_ctc_poanson_inchide(p_cheie uuid, p_poanson bigint, p_pana_la date, p_pana_la_citit date) RETURNS public.ctc_poansoane
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_rez bigint; v_cod text; v_x public.ctc_poansoane%ROWTYPE;
 BEGIN
@@ -882,21 +887,24 @@ BEGIN
     RAISE EXCEPTION 'ctc: registrul poansoanelor cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
   IF p_poanson IS NULL OR p_pana_la IS NULL THEN RAISE EXCEPTION 'ctc: închiderea cere poansonul și data de sfârșit' USING ERRCODE = '22023'; END IF;
-  v_rez := public.fn_ctc_sudare_intentie(p_cheie, 'poanson_inchide', md5(jsonb_build_array(p_poanson, p_pana_la)::text));
+  v_rez := public.fn_ctc_sudare_intentie(p_cheie, 'poanson_inchide', md5(jsonb_build_array(p_poanson, p_pana_la, p_pana_la_citit)::text));
   IF v_rez IS NOT NULL THEN SELECT x.* INTO v_x FROM public.ctc_poansoane x WHERE x.id = v_rez; RETURN v_x; END IF;
   SELECT x.cod INTO v_cod FROM public.ctc_poansoane x WHERE x.id = p_poanson;
   IF v_cod IS NULL THEN RAISE EXCEPTION 'ctc: poansonul nu există' USING ERRCODE = '23514'; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('ctc_poanson:' || v_cod, 0));
   SELECT x.* INTO v_x FROM public.ctc_poansoane x WHERE x.id = p_poanson FOR UPDATE;
   IF v_x.stare <> 'activa' THEN RAISE EXCEPTION 'ctc: poansonul e retras' USING ERRCODE = '23514'; END IF;
+  IF v_x.pana_la IS DISTINCT FROM p_pana_la_citit THEN
+    RAISE EXCEPTION 'ctc: perioada poansonului s-a schimbat între timp (sfârșitul de acum: %); reîncarcă', coalesce(v_x.pana_la::text, 'deschis') USING ERRCODE = '40001';
+  END IF;
   IF p_pana_la < v_x.de_la THEN RAISE EXCEPTION 'ctc: sfârșitul e înaintea începutului (%)', v_x.de_la USING ERRCODE = '22023'; END IF;
   UPDATE public.ctc_poansoane x SET pana_la = p_pana_la WHERE x.id = p_poanson RETURNING * INTO v_x;
   UPDATE public.ctc_sudare_intentii i SET rezultat_id = v_x.id WHERE i.cheie = p_cheie;
   RETURN v_x;
 END $f$;
-REVOKE ALL ON FUNCTION public.fn_ctc_poanson_inchide(uuid, bigint, date) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.fn_ctc_poanson_inchide(uuid, bigint, date) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_poanson_inchide(uuid, bigint, date) IS 'CTC (S9a): sfârșitul perioadei unui poanson activ (istoric în ctc_sudare_istoric); suprapunerea cu alt titular = 23505. Fără drept = 42501. 20270126a.';
+REVOKE ALL ON FUNCTION public.fn_ctc_poanson_inchide(uuid, bigint, date, date) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ctc_poanson_inchide(uuid, bigint, date, date) TO authenticated;
+COMMENT ON FUNCTION public.fn_ctc_poanson_inchide(uuid, bigint, date, date) IS 'CTC (S9a): sfârșitul perioadei unui poanson activ (istoric în ctc_sudare_istoric); CAS pe sfârșitul citit (40001); suprapunerea cu alt titular = 23505. Fără drept = 42501. 20270126a.';
 
 CREATE FUNCTION public.fn_ctc_poanson_retrage(p_cheie uuid, p_poanson bigint, p_motiv text) RETURNS public.ctc_poansoane
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -1488,10 +1496,10 @@ BEGIN
       ('public.fn_ctc_titulari_interne(bigint, text, date)', 'sql', false, 's', 'postgres:EXECUTE'),
       ('public.fn_ctc_procedura_adauga(uuid, text, text, text, date, date, boolean, text[], text[], numeric, numeric, numeric, numeric, text[], text[], bigint[], text)',
        'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ctc_procedura_scan(uuid, bigint, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ctc_procedura_scan(uuid, bigint, text, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_procedura_retrage(uuid, bigint, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_poanson_adauga(uuid, text, integer, bigint, date, date)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ctc_poanson_inchide(uuid, bigint, date)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ctc_poanson_inchide(uuid, bigint, date, date)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_poanson_retrage(uuid, bigint, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_domeniu_confirma(uuid, bigint, text[], numeric, numeric, numeric, numeric, integer, text, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ctc_executie_salveaza(uuid, bigint, integer, date, bigint, text[], numeric, numeric, text, bigint, integer, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
