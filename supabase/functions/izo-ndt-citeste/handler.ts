@@ -207,8 +207,7 @@ export function valideazaCitireNdt(raw: string) {
   if (!Array.isArray(a.pagini_necitite) || a.pagini_necitite.length > 1000) refuz('antet.pagini_necitite: trebuie listă (cel mult 1000)')
   const pagini = (a.pagini_necitite as unknown[]).map((x, i) => intregOpt(x, 1, 10000, `antet.pagini_necitite[${i}]`) ?? refuz(`antet.pagini_necitite[${i}]: lipsă`))
   // Buletinele din 2025 tipăresc denumirea lungă a metodei (sud_citiri 18–21: „antet.metoda: peste 40”). Plafonul de 40 e și în BD
-  // (fn_sud_citire_valida, 20270115b), deci nu se ridică aici: denumirea lungă recunoscută devine codul scurt; nerecunoscută = null
-  // + textul tipărit în „incerte” (L12: nu dispare tăcut; peste 450 de caractere = refuz, nu tăiere).
+  // (fn_sud_citire_valida, 20270115b), deci nu se ridică aici: peste 40 = null + textul întreg în „incerte” (metodaDinAntet).
   const metodaAntet = metodaDinAntet(a.metoda)
   const antet = {
     firma: textOpt(a.firma, 200, 'antet.firma'),
