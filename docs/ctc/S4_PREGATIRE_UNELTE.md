@@ -27,8 +27,9 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
 | `subtraversare` / `subtraversare_dedusa` | doar codul scris explicit (TA / TD / THC / CF); dedusa = între două PV-uri ale aceleiași subtraversări, aceeași zi (de confirmat) |
 | `obiect`, `cantitati` | doar ce scrie: tub de protecție / conductă; lungimi, număr de suduri, intervalul de suduri (text), număr de curbe |
 | `planse_brut`, `proiect_nr`, `dispozitie`, `concluzii`, `se_poate_trece_la` | textele actului, întregi |
+| `texte_brute` | textul brut întreg al fiecărei rubrici (nr, data, faza, identificare, verificari, concluzii, se_poate), oricum s-ar fi citit valorile — pentru zona de import și cheia semantică |
 | `semnatari_roluri` | DOAR rolurile (ctc, sef_santier, diriginte, rte, proiectant); numele din subsol nu se citesc și nu ies nicăieri |
-| `stare` + `motive` | `sigur` / `de_verificat` (cu motivele: cod + fragment) / `necitit` (fără faza și fără km — ex. strat OCR stricat) |
+| `stare` + `motive` | `sigur` / `de_verificat` (cu motivele: cod + fragment) / `necitit` (fără faza și fără km — ex. strat OCR stricat); textul de după ultima rubrică, înaintea subsolului, se numără fără să fie copiat (poate fi un nume) |
 | `observatii` | fapte despre conținut care nu schimbă starea („fără «Se poate trece la»”, „subtraversarea nu e numită”) |
 | `cheie_semantica`, `dublura_identica_a`, `grup_varianta` | dublurile identice (aceleași texte normalizate) și variantele (aceeași fază + dată + km, alt text) — nimic șters |
 

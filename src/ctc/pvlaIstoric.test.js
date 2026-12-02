@@ -281,12 +281,21 @@ describe('PDF cu text (rânduri, continuare pe rânduri rupte)', () => {
     const tot = JSON.stringify(x)
     for (const n of ['Zzsintetic', 'Aasintetic', 'Kkimaginar']) expect(tot).not.toContain(n)
   })
-  it('PDF: rând cu majusculă după „Se poate trece la”, care nu e subsolul = numărat, nu copiat; rândul rupt cu literă mică continuă', () => {
-    const l = linii.slice(0, 17).concat(['Se poate trece la : montajul tevilor', 'si executia santului.', 'Zzsintetic Qqfictiv', ...linii.slice(18)])
+  it('PDF: niciun rând fără etichetă nu se lipește la „Se poate trece la” (numărat, necopiat), nici cu literă mică', () => {
+    for (const rand of ['Zzsintetic Qqfictiv', 'zzsintetic qqfictiv', 'si executia santului.']) {
+      const l = linii.slice(0, 17).concat(['Se poate trece la : montajul tevilor', rand, ...linii.slice(18)])
+      const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true })
+      expect(x.se_poate_trece_la).toBe('montajul tevilor')
+      expect(x.motive.map(m => m.cod)).toEqual(['text_neatribuit'])
+      expect(JSON.stringify(x).toLowerCase()).not.toContain('zzsintetic')
+    }
+  })
+  it('PDF: după o frază încheiată în concluzii, un rând fără etichetă nu se lipește (poate fi un nume)', () => {
+    const l = linii.slice(0, 15).concat(['Concluzii : Lucrarea s-a facut.', 'popescu sintetic', ...linii.slice(17)])
     const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true })
-    expect(x.se_poate_trece_la).toBe('montajul tevilor si executia santului.')
-    expect(x.motive.map(m => m.cod)).toEqual(['text_dupa_ultima_rubrica'])
-    expect(JSON.stringify(x)).not.toContain('Zzsintetic')
+    expect(x.concluzii).toBe('Lucrarea s-a facut.')
+    expect(x.motive.map(m => m.cod)).toEqual(['text_neatribuit'])
+    expect(JSON.stringify(x)).not.toContain('popescu')
   })
   it('text OCR stricat: PV necitit, fișierul semnalat', () => {
     const rau = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. 5A Data 1.1.2025', 'Fa1.a din lucrarc supusa vcrilicarii : curntarc', 'Elcmcntc de idcntificarc km2-H00O']
@@ -338,6 +347,29 @@ describe('regresii review r1 (Jakarinos)', () => {
       'Cod il_000_001', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']
     const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true, pagini: l.map((_, i) => (i < 6 ? 1 : 2)) })
     expect(x.motive.map(m => m.cod)).toContain('antet_pagina_neinchis')
+  })
+  it('r2: km cu coadă numerică lipită; cantități repetate / ambigue semnalate', () => {
+    expect(citesteLocalizare('intre km1+000.12.34 - km1+100').ilizibil).toBe(true)
+    expect(citesteLocalizare('km1+000,5,1 - km1+100').ilizibil).toBe(true)
+    const a = citesteCantitati('curatare - 2 buc suduri si 3 buc', 'CURATARE_SUDURI')
+    expect(a.cantitati.n_suduri).toBeUndefined()
+    expect(a.probleme).toEqual(['număr de suduri scris de 2 ori'])
+    const b = citesteCantitati('1.000,5 buc suduri')
+    expect(b.cantitati.n_suduri).toBeUndefined()
+    expect(b.probleme).toEqual(['număr de suduri ilizibil: 1.000,5'])
+    const c = citesteCantitati('2 buc curbe si 3 buc curbe')
+    expect(c.cantitati.nr_curbe).toBeUndefined()
+    expect(c.probleme).toEqual(['număr de curbe scris de 2 ori'])
+    expect(citesteCantitati('montare curba 10° = 2 buc ; 30° = 1 buc', 'MONTAJ_CURBA')).toEqual({ cantitati: {}, probleme: [] })
+  })
+  it('r2: antet de pagină neînchis până la sfârșitul PV-ului = semnalat (textul nu dispare tacit)', () => {
+    const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
+      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …',
+      'Concluzii : a.', 'Se poate trece la : b.', 'CTC', 'Cod il_000_001', 'OBIECTIVUL fara inchidere', 'Lucrarea necesita refacere.']
+    const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true, pagini: l.map((_, i) => (i < 9 ? 1 : 2)) })
+    expect(x.stare).toBe('de_verificat')
+    expect(x.motive).toContainEqual({ cod: 'antet_pagina_neinchis', detaliu: '3 rânduri de antet neînchis până la sfârșitul PV-ului' })
   })
   it('cheia semantică ține toată rubrica „Verificările” (alt proiect = alt document)', async () => {
     const a = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 2', km: 'km2+000 – km2+390' })
