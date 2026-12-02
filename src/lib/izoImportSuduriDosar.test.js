@@ -4,7 +4,9 @@ import { describe, it, expect } from 'vitest'
 import {
   eticheta, tronsonDinText, tronsonDinNumeFisier, kmDinText, recunoasteFoaie, citesteCentralizatorIntern, citesteCentralizatorDwg, citesteWorkbook,
   previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, numar2, randuriDinFoaie, MAX_RANDURI, etichetaRemediere,
+  compuneCitiri, amprentaCompusa, manifestCompus, pozitieRand,
 } from './izoImportSuduriDosar.js'
+import { createHash } from 'node:crypto'
 
 const SHA = 'a'.repeat(64)
 // foaia „Centralizator” internă: titlul pe rândul 1, antetul pe rândul 3, datele de la rândul 5 (ca în fișierele reale)
@@ -548,5 +550,123 @@ describe('erorile RPC', () => {
     expect(planAreForma({ ...p, randuri: [{ ...rand, operatie: 'stearsa' }] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, legatura: '__proto__' }] })).toBe(false)
     expect(planAreForma({ ...p, randuri: [{ ...rand, legatura: 'fara_serie' }] })).toBe(true)
+  })
+})
+
+// ════ mai multe fișiere pe același tronson (02.12.2026): forme SINTETICE (coduri inventate); valorile așteptate sunt scrise de mână din regula de
+// compunere (rândul din payload = k·100000 + rândul din fișierul k; sursa = SHA-256 al manifestului canonic, calculat aici independent cu node:crypto)
+describe('mai multe fișiere pe același tronson (compuneCitiri)', () => {
+  const SHA1 = '1'.repeat(64), SHA2 = '2'.repeat(64), SHA3 = '3'.repeat(64)
+  // un rând al centralizatorului intern: indicativ, serie, șarjă, lungime, poanson
+  const ri = (ind, serie = 'S-' + ind) => [ind, serie, 'SA1', 12.3, 'P1', '', '']
+  // datele încep pe rândul 5 al foii (intern): primul rând de date = rândul 5
+  const fis = (nume, sha, randuri, titlu = 'Situatie teava montata - Tronson 3 Lot 1', foaie = 'CENTRALIZATOR') =>
+    ({ nume, sha256: sha, citire: citesteWorkbook({ fisier: nume, foi: [{ nume: foaie, rows: intern(randuri, titlu) }] }) })
+  const asteptatSursa = linii => createHash('sha256').update(['izo_dosar_compus_v1', ...[...linii].sort()].join('\n'), 'utf8').digest('hex')
+
+  it('un singur fișier: citirea lui NEATINSĂ (același obiect), previzualizarea fără poziții „Fk” și fără numărători pe fișier', () => {
+    const a = fis('a.xlsx', SHA1, [ri('T3S1'), ri('T3S2')])
+    expect(compuneCitiri([a])).toBe(a.citire)
+    const p = previzualizeazaLocal(compuneCitiri([a]), { tronsonCod: 'T3' })
+    expect(p.aplicabil).toBe(true); expect(p.numar.pe_fisier).toBeUndefined(); expect(p.avertismente.some(m => 'poz' in m)).toBe(false)
+    expect(construiestePayload(compuneCitiri([a]), { fisierSha256: SHA1 }).randuri.map(r => r.rand)).toEqual([5, 6])
+    expect(() => compuneCitiri([])).toThrow(/niciun fișier/)
+  })
+
+  it('două fișiere fără suprapunere: o singură citire, rândurile F1:r / F2:r, sursa compusă, payload-ul contractului', async () => {
+    const a = fis('T3 FINAL 1.xlsx', SHA1, [ri('T3S1'), ri('T3S2')]), b = fis('T3 FINAL 2.xlsx', SHA2, [ri('T3S3'), ri('T3S4', null)])
+    const c = compuneCitiri([a, b])
+    expect(c.probleme).toEqual([]); expect(c.format).toBe('centralizator_intern'); expect(c.tronson_text).toBe('T3')
+    expect(c.fisier).toBe('T3 FINAL 1.xlsx | T3 FINAL 2.xlsx'); expect(c.foaie).toBe('CENTRALIZATOR | CENTRALIZATOR')
+    expect(c.randuri.map(r => [r.rand, r.fisier_k, r.rand_fisier, r.indicativ])).toEqual([[100005, 1, 5, 'T3S1'], [100006, 1, 6, 'T3S2'], [200005, 2, 5, 'T3S3'], [200006, 2, 6, 'T3S4']])
+    expect(c.compus.fisiere.map(f => [f.k, f.nume, f.sha256, f.randuri])).toEqual([[1, 'T3 FINAL 1.xlsx', SHA1, 2], [2, 'T3 FINAL 2.xlsx', SHA2, 2]])
+    const p = previzualizeazaLocal(c, { tronsonCod: 'T3' })
+    expect(p.aplicabil).toBe(true); expect(p.numar.total).toBe(4)
+    expect(p.numar.pe_fisier).toEqual([{ k: 1, nume: 'T3 FINAL 1.xlsx', suduri: 2, racorduri: 0, sarite: 0, blocante: 0 }, { k: 2, nume: 'T3 FINAL 2.xlsx', suduri: 2, racorduri: 0, sarite: 0, blocante: 0 }])
+    expect(p.avertismente).toEqual([{ cod: 'fara_serie', rand: 200006, detaliu: 'T3S4', poz: 'F2:6' }])
+    const sursa = await amprentaCompusa([a, b])
+    expect(sursa).toBe(asteptatSursa([`${SHA1}\tCENTRALIZATOR`, `${SHA2}\tCENTRALIZATOR`]))
+    const pl = construiestePayload(c, { fisierSha256: sursa })
+    expect(pl).toEqual({ format: 'centralizator_intern', fisier: 'T3 FINAL 1.xlsx | T3 FINAL 2.xlsx', foaie: 'CENTRALIZATOR | CENTRALIZATOR', fisier_sha256: sursa, tronson_text: 'T3', randuri: [
+      { rand: 100005, indicativ: 'T3S1', serie: 'S-T3S1', sarja: 'SA1', lungime_m: 12.3, poanson: 'P1', km_m: null, data_sudura: null },
+      { rand: 100006, indicativ: 'T3S2', serie: 'S-T3S2', sarja: 'SA1', lungime_m: 12.3, poanson: 'P1', km_m: null, data_sudura: null },
+      { rand: 200005, indicativ: 'T3S3', serie: 'S-T3S3', sarja: 'SA1', lungime_m: 12.3, poanson: 'P1', km_m: null, data_sudura: null },
+      { rand: 200006, indicativ: 'T3S4', serie: null, sarja: 'SA1', lungime_m: 12.3, poanson: 'P1', km_m: null, data_sudura: null }] })
+    // tronsonul ales diferit: blocantul la plural (urmat, ca la un singur fișier, de racordurile peste plafon și „niciun indicativ al tronsonului”)
+    expect(previzualizeazaLocal(c, { tronsonCod: 'T4' }).blocante.map(b => b.cod)).toEqual(['tronson_fisier_diferit', 'foaie_alt_tronson', 'fara_randuri'])
+    expect(previzualizeazaLocal(c, { tronsonCod: 'T4' }).blocante[0]).toEqual({ cod: 'tronson_fisier_diferit', detaliu: 'fișierele sunt ale tronsonului 3, ales 4' })
+  })
+
+  it('aceeași sudură în două fișiere = BLOCANT cu ambele poziții (nu „prima găsită”); dublura în același fișier rămâne indicativ_dublat', () => {
+    const a = fis('a.xlsx', SHA1, [ri('T3S519'), ri('T3S520'), ri('T3S521')]), b = fis('b.xlsx', SHA2, [ri('T3S521'), ri('T3S522')])
+    const p = previzualizeazaLocal(compuneCitiri([a, b]), { tronsonCod: 'T3' })
+    expect(p.aplicabil).toBe(false)
+    expect(p.blocante).toEqual([{ cod: 'sudura_in_doua_fisiere', rand: 200005, detaliu: 'T3S521 (F1:7 și F2:5)', poz: 'F2:5' }])
+    expect(p.numar.pe_fisier.map(f => f.blocante)).toEqual([0, 1])
+    // aceeași cheie normalizată, scrisă altfel („T3 S521” / „T3S521”) = tot aceeași sudură
+    const b2 = fis('b.xlsx', SHA2, [ri('T3 S521')])
+    expect(previzualizeazaLocal(compuneCitiri([a, b2]), { tronsonCod: 'T3' }).blocante.map(x => x.cod)).toEqual(['sudura_in_doua_fisiere'])
+    const dublaInterna = fis('b.xlsx', SHA2, [ri('T3S600'), ri('T3S600')])
+    expect(previzualizeazaLocal(compuneCitiri([a, dublaInterna]), { tronsonCod: 'T3' }).blocante).toEqual([{ cod: 'indicativ_dublat', rand: 200006, detaliu: 'T3S600 (F2:5 și F2:6)', poz: 'F2:6' }])
+    // plasa: payload-ul nu se construiește pe o compunere cu probleme
+    expect(() => construiestePayload(compuneCitiri([a, a]), { fisierSha256: SHA3 })).toThrow(/compunerea fișierelor are probleme/)
+  })
+
+  it('tronsoane diferite / tronson nespus / formate diferite / același fișier de două ori = probleme pe fișier (blocante), fără „fișierul nu spune” repetat', () => {
+    const a = fis('a.xlsx', SHA1, [ri('T3S1')]), b4 = fis('b.xlsx', SHA2, [ri('T4S1')], 'Situatie - Tronson 4 Lot 1')
+    const c = compuneCitiri([a, b4])
+    expect(c.tronson_text).toBe(null)
+    expect(c.probleme).toEqual(['fișierele sunt ale unor tronsoane diferite: F1 T3, F2 T4'])
+    const p = previzualizeazaLocal(c, { tronsonCod: 'T3' })
+    expect(p.blocante.map(x => x.cod)).toEqual(expect.arrayContaining(['fisier'])); expect(p.blocante.some(x => x.cod === 'tronson_fisier_lipsa')).toBe(false)
+    expect(p.aplicabil).toBe(false)
+    const fara = fis('b.xlsx', SHA2, [ri('T3S2')], 'Situatie teava montata')
+    expect(compuneCitiri([a, fara]).probleme).toEqual(['F2 „b.xlsx”: fișierul nu spune (fără ambiguitate) cărui tronson îi aparține'])
+    const d = { nume: 'lansare.xlsx', sha256: SHA2, citire: citesteWorkbook({ fisier: 'lansare.xlsx', foi: [{ nume: 'CENTRALIZATOR', rows: dwg([rd(1, 'S9', 'A', 12, 'T3', '0+010.00', 'T3S9')]) }] }) }
+    expect(compuneCitiri([a, d]).probleme).toEqual(['fișierele au formate diferite (F1 schemă internă, F2 centralizator beneficiar): nu se comasează'])
+    expect(compuneCitiri([a, { ...a, nume: 'copie.xlsx' }]).probleme).toEqual(['F1 și F2 sunt același fișier (același conținut, SHA-256 identic)'])
+    // o foaie nerecunoscută într-unul din fișiere: problema lui, cu numele lui
+    const x = { nume: 'x.xlsx', sha256: SHA2, citire: citesteWorkbook({ fisier: 'x.xlsx', foi: [{ nume: 'Foaie1', rows: [['nimic']] }] }) }
+    expect(compuneCitiri([a, x]).probleme).toEqual(['F2 „x.xlsx”: nicio foaie recunoscută (Centralizator intern sau CENTRALIZATOR DWG)'])
+    expect(previzualizeazaLocal(compuneCitiri([a, x]), { tronsonCod: 'T3' }).aplicabil).toBe(false)
+    // fișier fără niciun rând de sudură = problemă (nu „contribuie zero” tăcut)
+    expect(compuneCitiri([a, fis('gol.xlsx', SHA2, [])]).probleme).toEqual(['F2 „gol.xlsx”: niciun rând de sudură în foaia „CENTRALIZATOR”'])
+    // proveniența nu se taie: numele prea lungi = problemă
+    expect(compuneCitiri([a, fis('n'.repeat(300) + '.xlsx', SHA2, [ri('T3S2')])]).probleme).toEqual([expect.stringMatching(/^numele fișierelor puse împreună au 314 caractere \(cel mult 300/)])
+    const multe = Array.from({ length: 10 }, (_, i) => fis(`f${i}.xlsx`, String(i).repeat(64), [ri(`T3S${i + 1}`)]))
+    expect(compuneCitiri(multe).probleme).toEqual(['10 fișiere (cel mult 9 pe un import)'])
+  })
+
+  it('ordinea inversă: aceleași suduri, pozițiile urmează ordinea aleasă, sursa e ACEEAȘI (același set de fișiere)', async () => {
+    const a = fis('a.xlsx', SHA1, [ri('T3S1'), ri('T3S521')]), b = fis('b.xlsx', SHA2, [ri('T3S521'), ri('T3S3')], undefined, 'CENTRALIZATOR 2')
+    const ab = compuneCitiri([a, b]), ba = compuneCitiri([b, a])
+    expect(ba.fisier).toBe('b.xlsx | a.xlsx'); expect(ba.foaie).toBe(ab.foaie); expect(ab.foaie).toBe('CENTRALIZATOR | CENTRALIZATOR 2')
+    expect(ba.randuri.map(r => [r.rand, r.indicativ])).toEqual([[100005, 'T3S521'], [100006, 'T3S3'], [200005, 'T3S1'], [200006, 'T3S521']])
+    expect(previzualizeazaLocal(ba, { tronsonCod: 'T3' }).blocante).toEqual([{ cod: 'sudura_in_doua_fisiere', rand: 200006, detaliu: 'T3S521 (F1:5 și F2:6)', poz: 'F2:6' }])
+    expect(previzualizeazaLocal(ab, { tronsonCod: 'T3' }).blocante).toEqual([{ cod: 'sudura_in_doua_fisiere', rand: 200005, detaliu: 'T3S521 (F1:6 și F2:5)', poz: 'F2:5' }])
+    const s1 = await amprentaCompusa([a, b]), s2 = await amprentaCompusa([b, a])
+    expect(s1).toBe(s2); expect(s1).toBe(asteptatSursa([`${SHA1}\tCENTRALIZATOR`, `${SHA2}\tCENTRALIZATOR 2`]))
+    // altă foaie a aceluiași fișier = altă sursă; un fișier fără amprentă = fără sursă compusă
+    expect(await amprentaCompusa([a, { ...b, citire: { ...b.citire, foaie: 'ALTA' } }])).not.toBe(s1)
+    expect(await amprentaCompusa([a, { ...b, sha256: null }])).toBe(null)
+    expect(manifestCompus([b, a])).toBe(manifestCompus([a, b]))
+  })
+
+  it('3 fișiere: F3:r, racordurile și rândurile sărite raportate pe fișierul lor; plafonul de racorduri rămâne pe tot importul (ca serverul)', () => {
+    const a = fis('a.xlsx', SHA1, [ri('T3S1'), ri('T3S2')])
+    const b = fis('b.xlsx', SHA2, [ri('T3S3'), [null, 'S-ORFAN', 'SA1', 12.3, 'P1', '', '']])
+    const c3 = fis('c.xlsx', SHA3, [ri('T3S4'), ri('T4S1')])
+    const c = compuneCitiri([a, b, c3])
+    expect(c.probleme).toEqual([]); expect(c.fisier).toBe('a.xlsx | b.xlsx | c.xlsx')
+    expect(c.randuri.map(r => r.rand)).toEqual([100005, 100006, 200005, 300005, 300006])
+    const p = previzualizeazaLocal(c, { tronsonCod: 'T3' })
+    expect(p.aplicabil).toBe(true)
+    expect(p.numar.pe_fisier.map(f => [f.k, f.suduri, f.racorduri, f.sarite])).toEqual([[1, 2, 0, 0], [2, 1, 0, 1], [3, 1, 1, 0]])
+    expect(p.avertismente).toEqual(expect.arrayContaining([{ cod: 'racord_alt_tronson', rand: 300006, detaliu: 'T4S1', poz: 'F3:6' }, { cod: 'rand_sarit', rand: 200006, detaliu: 'fără indicativ (seria S-ORFAN)', poz: 'F2:6' }]))
+    expect(pozitieRand(300006, 3)).toBe('F3:6'); expect(pozitieRand(200097, 2)).toBe('F2:97'); expect(pozitieRand(97, 2)).toBe(null); expect(pozitieRand(300001, 2)).toBe(null)
+    expect(pozitieRand(200097, 1)).toBe(null); expect(pozitieRand(200000, 2)).toBe(null); expect(pozitieRand('200097', 2)).toBe(null)
+    // 3 racorduri în total (câte unul pe fișier) = peste plafonul importului (cel mult 2), ca la server
+    const r = (n, s, t) => fis(n, s, [ri('T3S' + t), ri('T4S' + t)])
+    expect(previzualizeazaLocal(compuneCitiri([r('a.xlsx', SHA1, 1), r('b.xlsx', SHA2, 2), r('c.xlsx', SHA3, 3)]), { tronsonCod: 'T3' }).blocante.map(x => x.cod)).toEqual(['foaie_alt_tronson'])
   })
 })

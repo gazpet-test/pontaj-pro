@@ -5,6 +5,7 @@ import React from 'react'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 
 const st = vi.hoisted(() => ({ rpc: [], rpcRaspuns: {} }))
 vi.mock('./lib/supabase.js', () => ({
@@ -48,7 +49,7 @@ const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
 
-async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA, depozit, cititorReal = false } = {}) {
+async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA, depozit, cititorReal = false, cititor = null } = {}) {
   st.rpc = []; st.rpcRaspuns = { fn_sud_drept: { data: scriere, error: null }, ...rpc }
   const j = new JSDOM('<!doctype html><div id="r"></div>', { url: 'http://localhost/' })   // cu origine: sessionStorage există (depozitul cererii)
   j.window.confirm = vi.fn(() => true)
@@ -62,7 +63,8 @@ async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA
   const h = { root: createRoot(j.window.document.getElementById('r')) }
   const { citesteFisierXlsx } = await import('./IzoImportSuduriDosar.jsx')
   // cititorul: injectat (citire dată) sau cel REAL al ecranului (xlsx-js-style pe octeții fișierului)
-  const citesteFisier = vi.fn(cititorReal ? citesteFisierXlsx : async f => ({ fisier_sha256: sha, citire: { ...citire, fisier: f.name } }))
+  // (`cititor` = cititor injectat pe nume de fișier, pentru testele cu mai multe fișiere)
+  const citesteFisier = vi.fn(cititor || (cititorReal ? citesteFisierXlsx : async f => ({ fisier_sha256: sha, citire: { ...citire, fisier: f.name } })))
   const garda = { f: null }
   const randeaza = async () => { await act(async () => { h.root.render(<IzoImportSuduriDosar proiectId={1} tronsoane={TRONSOANE} initialTronsonId={50} citesteFisier={citesteFisier} onGarda={f => { garda.f = f }} {...(depozit ? { depozit } : {})} />) }); await act(async () => { await tick(5) }) }
   await randeaza()
@@ -80,13 +82,21 @@ async function monteaza({ scriere = true, rpc = {}, citire = CITIRE(), sha = SHA
     await act(async () => { input.dispatchEvent(new j.window.Event('change', { bubbles: true })) })
     await act(async () => { await tick(5) })
   }
+  // mai multe fișiere deodată, în câmpul dat (principal = înlocuiește lista; „încă un fișier” = adaugă la final)
+  const alegeFisiere = async (nume, testid = 'dosar-fisier') => {
+    const input = q(`[data-testid="${testid}"]`)
+    const fs = nume.map(n => new j.window.File(['x'], n))
+    Object.defineProperty(input, 'files', { value: fs, configurable: true })
+    await act(async () => { input.dispatchEvent(new j.window.Event('change', { bubbles: true })) })
+    await act(async () => { await tick(20) })
+  }
   const click = async sel => { await act(async () => { q(sel).dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await act(async () => { await tick(5) }) }
   const scrie = async (sel, text) => {
     const el = q(sel)
     const setter = Object.getOwnPropertyDescriptor(j.window.HTMLInputElement.prototype, 'value').set
     await act(async () => { setter.call(el, text); el.dispatchEvent(new j.window.Event('input', { bubbles: true })) })
   }
-  return { doc, q, alegeFisier, click, scrie, text: () => doc.body.textContent, confirm: j.window.confirm, citesteFisier, remonteaza, garda, storage: j.window.sessionStorage }
+  return { doc, q, alegeFisier, alegeFisiere, click, scrie, text: () => doc.body.textContent, confirm: j.window.confirm, citesteFisier, remonteaza, garda, storage: j.window.sessionStorage }
 }
 
 dom('IzoImportSuduriDosar', () => {
@@ -425,6 +435,87 @@ dom('IzoImportSuduriDosar', () => {
     await act(async () => { elibereaza(); await tick(5) })
     expect(m.text()).not.toMatch(/Se citește/)
     expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/tronson_fisier_diferit/)   // fișierul citit e păstrat, pe tronsonul nou
+  })
+})
+
+// ════ mai multe fișiere pe același tronson (02.12.2026): cititor injectat pe NUME, forme sintetice; amprenta sursei compuse calculată aici independent
+const RD = (rand, indicativ, serie = 'S' + indicativ) => ({ rand, indicativ, serie, sarja: 'SA1', lungime_m: 12.3, poanson: 'P1', km_m: null, data_sudura: null })
+const CITIRE_F = (nume, tr, randuri) => ({ format: 'centralizator_intern', fisier: nume, foaie: 'CENTRALIZATOR', tronson_text: tr, tronson_sursa: 'foaie', note: [], probleme: [], sarite: [], randuri })
+const MULTI = {
+  'F1.xlsx': { sha: '1'.repeat(64), citire: CITIRE_F('F1.xlsx', 'T1', [RD(5, 'T1S1'), RD(6, 'T1S2')]) },
+  'F2.xlsx': { sha: '2'.repeat(64), citire: CITIRE_F('F2.xlsx', 'T1', [RD(5, 'T1S3'), RD(7, 'T1S4')]) },
+  'F2dublu.xlsx': { sha: '3'.repeat(64), citire: CITIRE_F('F2dublu.xlsx', 'T1', [RD(9, 'T1S2')]) },
+  'T2.xlsx': { sha: '4'.repeat(64), citire: CITIRE_F('T2.xlsx', 'T2', [RD(5, 'T2S1')]) },
+}
+const cititorMulti = async f => ({ fisier_sha256: MULTI[f.name].sha, citire: structuredClone(MULTI[f.name].citire) })
+const sursaCompusa = (...nume) => createHash('sha256').update(['izo_dosar_compus_v1', ...nume.map(n => `${MULTI[n].sha}\tCENTRALIZATOR`).sort()].join('\n'), 'utf8').digest('hex')
+const PLAN_MULTI = () => ({ ...PLAN(), avertismente: [{ cod: 'km_diferit_pachet', rand: 200007, detaliu: 'T1S4: km' }],
+  randuri: PLAN().randuri.map((r, i) => ({ ...r, rand: [100005, 100006, 200007][i] })) })
+const planTrimis = () => st.rpc.filter(([n]) => n === 'fn_izo_dosar_plan').at(-1)?.[1]
+
+dom('IzoImportSuduriDosar — mai multe fișiere pe același tronson', () => {
+  it('două fișiere alese deodată: o singură previzualizare / un singur plan / o singură aplicare, rândurile „Fk:rând”, sursa compusă', async () => {
+    const m = await monteaza({ cititor: cititorMulti, rpc: { fn_izo_dosar_plan: { data: PLAN_MULTI(), error: null },
+      fn_izo_dosar_aplica: { data: { import_id: 9, duplicat: false, numar: { total: 3, adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0 } }, error: null } } })
+    await m.alegeFisiere(['F1.xlsx', 'F2.xlsx'])
+    expect(m.citesteFisier).toHaveBeenCalledTimes(2)
+    expect([...m.doc.querySelectorAll('[data-testid="dosar-fisier-rand"]')].map(tr => tr.querySelectorAll('td')[1].textContent)).toEqual(['F1.xlsx', 'F2.xlsx'])
+    const local = m.q('[data-testid="dosar-local"]').textContent
+    expect(local).toMatch(/2 fișiere comasate/); expect(local).toMatch(/4 suduri/); expect(local).toMatch(/poate merge la server/)
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(st.rpc.filter(([n]) => n === 'fn_izo_dosar_plan')).toHaveLength(1)
+    const p = planTrimis().p_payload
+    expect(p).toMatchObject({ format: 'centralizator_intern', fisier: 'F1.xlsx | F2.xlsx', foaie: 'CENTRALIZATOR | CENTRALIZATOR', fisier_sha256: sursaCompusa('F1.xlsx', 'F2.xlsx'), tronson_text: 'T1' })
+    expect(p.randuri.map(r => [r.rand, r.indicativ])).toEqual([[100005, 'T1S1'], [100006, 'T1S2'], [200005, 'T1S3'], [200007, 'T1S4']])
+    // planul serverului: coloana „Rând” și avertismentele cu poziția decodată
+    expect([...m.doc.querySelectorAll('[data-testid="dosar-plan"] tbody tr')].map(tr => tr.querySelectorAll('td')[0].textContent)).toEqual(['F1:5', 'F1:6', 'F2:7'])
+    expect(m.q('[data-testid="dosar-plan"]').textContent).toMatch(/km_diferit_pachet \(F2:7\): T1S4: km/)
+    await m.scrie('[data-testid="dosar-motiv"]', 'pachet final in doua fisiere')
+    await m.click('[data-testid="dosar-aplica"]')
+    expect(m.confirm.mock.calls.at(-1)[0]).toMatch(/2 fișiere comasate/)
+    const ap = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
+    expect(ap).toHaveLength(1); expect(ap[0][1].p_payload).toEqual(p)
+    expect(m.q('[data-testid="dosar-rezultat"]').textContent).toMatch(/import #9/)
+  })
+
+  it('aceeași sudură în două fișiere = blocant local cu ambele poziții; fără apel la server', async () => {
+    const m = await monteaza({ cititor: cititorMulti })
+    await m.alegeFisiere(['F1.xlsx', 'F2dublu.xlsx'])
+    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/sudura_in_doua_fisiere \(F2:9\): T1S2 \(F1:6 și F2:9\)/)
+    expect(m.q('[data-testid="dosar-previzualizeaza"]').disabled).toBe(true)
+    expect(st.rpc.filter(([n]) => n === 'fn_izo_dosar_plan')).toHaveLength(0)
+  })
+
+  it('tronsoane diferite între fișiere = blocant (nu se alege unul)', async () => {
+    const m = await monteaza({ cititor: cititorMulti })
+    await m.alegeFisiere(['F1.xlsx', 'T2.xlsx'])
+    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/fișierele sunt ale unor tronsoane diferite: F1 T1, F2 T2/)
+    expect(m.q('[data-testid="dosar-previzualizeaza"]').disabled).toBe(true)
+  })
+
+  it('„încă un fișier” adaugă la final; ↓ inversează ordinea (aceeași sursă, alte poziții) și scoate planul; ✕ revine la un singur fișier, exact ca înainte', async () => {
+    const m = await monteaza({ cititor: cititorMulti, rpc: { fn_izo_dosar_plan: { data: PLAN_MULTI(), error: null } } })
+    await m.alegeFisier('F1.xlsx')
+    expect(m.q('[data-testid="dosar-fisiere"]')).toBe(null)
+    await m.alegeFisiere(['F2.xlsx'], 'dosar-fisier-adauga')
+    expect([...m.doc.querySelectorAll('[data-testid="dosar-fisier-rand"]')].map(tr => tr.querySelectorAll('td')[1].textContent)).toEqual(['F1.xlsx', 'F2.xlsx'])
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    const inainte = planTrimis().p_payload
+    expect(m.q('[data-testid="dosar-plan"]')).not.toBe(null)
+    await m.click('[data-testid="dosar-fisier-jos"]')   // primul rând coboară
+    expect(m.q('[data-testid="dosar-plan"]')).toBe(null)   // planul vechi nu mai e valabil
+    expect([...m.doc.querySelectorAll('[data-testid="dosar-fisier-rand"]')].map(tr => tr.querySelectorAll('td')[1].textContent)).toEqual(['F2.xlsx', 'F1.xlsx'])
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    const dupa = planTrimis().p_payload
+    expect(dupa.fisier).toBe('F2.xlsx | F1.xlsx'); expect(dupa.fisier_sha256).toBe(inainte.fisier_sha256); expect(dupa.foaie).toBe(inainte.foaie)
+    expect(dupa.randuri.map(r => [r.rand, r.indicativ])).toEqual([[100005, 'T1S3'], [100007, 'T1S4'], [200005, 'T1S1'], [200006, 'T1S2']])
+    await m.click('[data-testid="dosar-fisier-scoate"]')   // scoate F2 (primul)
+    expect(m.q('[data-testid="dosar-fisiere"]')).toBe(null)
+    expect(m.q('[data-testid="dosar-local"]').textContent).toMatch(/1\. Citirea fișierului · F1\.xlsx/)
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    expect(planTrimis().p_payload).toEqual({ format: 'centralizator_intern', fisier: 'F1.xlsx', foaie: 'CENTRALIZATOR', fisier_sha256: '1'.repeat(64), tronson_text: 'T1',
+      randuri: [RD(5, 'T1S1'), RD(6, 'T1S2')] })
+    expect(m.citesteFisier).toHaveBeenCalledTimes(2)   // reordonarea / scoaterea nu recitesc fișierele
   })
 })
 

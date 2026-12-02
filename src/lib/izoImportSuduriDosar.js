@@ -13,7 +13,7 @@
 // Schema de montaj se încarcă o singură dată, de MP, pe tronson (încărcarea comună cu clasa de locație, Izometrie D17 / PR #1224): până la ecranul comun
 // S1 citește fișierul local; sursa (fisier_sha256 + foaie) e înregistrată pe import ca să fie recunoscută la o încărcare ulterioară a aceluiași fișier.
 import { normalizeazaSudura } from './izoSudura.js'
-import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
+import { tronsonNrDinCod, sha256Hex } from '../izoBuletineNdtLogica.js'
 import { normalizeazaRandBuletin, afisareCodSudura } from './izoNdt.js'
 
 export const FORMATE = ['centralizator_intern', 'centralizator_dwg']
@@ -338,6 +338,89 @@ export function citesteWorkbook({ fisier, foi }) {
   return { fisier, necunoscuta: true, foi: foi.map(f => f.nume), randuri: [], sarite: [], probleme: ['nicio foaie recunoscută (Centralizator intern sau CENTRALIZATOR DWG)'] }
 }
 
+// ════════════════════════════════════════════════════════════════════════
+// MAI MULTE FIȘIERE PE ACELAȘI TRONSON (02.12.2026): pachetul final al unui tronson poate fi împărțit în „… FINAL 1.xlsx” + „… FINAL 2.xlsx”. Fiecare
+// fișier se citește cu regulile de mai sus (citesteWorkbook), apoi citirile se COMPUN într-o singură citire (aceeași formă) → o singură previzualizare,
+// un singur plan, o singură aplicare. UN singur fișier = citirea lui neschimbată (exact ca înainte). Reguli: același format și același tronson în toate
+// fișierele (altfel problemă = blocant); aceeași sudură în două fișiere = blocant cu ambele poziții (previzualizeazaLocal), nu „prima găsită” (L13);
+// nimic nu dispare tăcut: rândurile sărite, racordurile și problemele rămân pe fișierul lor (L12).
+// Rândul din payload (serverul cere un întreg 1..1000000, fără alt câmp) = k·100000 + rândul din fișierul k (k = poziția aleasă, 1..9): „F2:97” → 200097,
+// decodabil și din BD (izo_dosar_suduri.rand), cu lista fișierelor din `fisier` în aceeași ordine.
+// Sursa (cheia anti-reimport a serverului = fisier_sha256 + foaie): amprenta COMPUSĂ = SHA-256 al manifestului canonic (sha256 + foaia fiecărui fișier,
+// sortate: același set de fișiere în altă ordine = aceeași sursă, L16) și foile sortate; `fisier` = numele în ordinea aleasă. Amprentele individuale NU
+// încap în coloanele de azi (un singur fisier_sha256): coloana pentru lista lor e o migrare separată (propusă, neinclusă).
+// ════════════════════════════════════════════════════════════════════════
+export const MAX_FISIERE = 9
+export const PAS_RAND = 100000
+const SEP_COMPUS = ' | '
+const LUNGIME_FISIER = 300, LUNGIME_FOAIE = 200   // CHECK-urile izo_dosar_importuri.fisier / foaie (20270117a): peste = refuz, nu tăiere
+const etichetaFormat = f => (f === 'centralizator_dwg' ? 'centralizator beneficiar' : f === 'centralizator_intern' ? 'schemă internă' : 'nerecunoscut')
+/** Poziția „Fk:rând” a unui rând din payload-ul compus (k·100000 + rând), sau null când citirea are un singur fișier / rândul nu e compus. */
+export function pozitieRand(rand, nFisiere) {
+  if (!(nFisiere >= 2) || !Number.isInteger(rand)) return null
+  const k = Math.floor(rand / PAS_RAND), r = rand % PAS_RAND
+  return k >= 1 && k <= nFisiere && r >= 1 ? `F${k}:${r}` : null
+}
+/** Manifestul canonic al sursei compuse (intrarea amprentei compuse): o linie „sha256 TAB foaie” pe fișier, sortate (ordinea aleasă nu schimbă sursa). */
+export function manifestCompus(fisiere) {
+  const linii = fisiere.map(f => `${f.sha256 ?? ''}\t${f.citire?.foaie ?? ''}`).sort()
+  return ['izo_dosar_compus_v1', ...linii].join('\n')
+}
+/** Amprenta sursei compuse (hex 64) = SHA-256 pe octeții UTF-8 ai manifestului canonic; null dacă vreun fișier n-are amprentă (compunerea e oricum blocată). */
+export async function amprentaCompusa(fisiere, subtle) {
+  if (!fisiere.every(f => /^[0-9a-f]{64}$/.test(f.sha256 || ''))) return null
+  return sha256Hex(new TextEncoder().encode(manifestCompus(fisiere)), subtle)
+}
+/**
+ * Compune citirile fișierelor alese (în ordinea aleasă): [{ nume, sha256, citire }] → o citire cu forma lui citesteWorkbook, plus `compus`
+ * ({ fisiere: [{ k, nume, sha256, foaie, format, tronson_text, tronson_sursa, randuri, sarite }], tronson_raportat }). Un singur fișier → citirea lui, neatinsă.
+ */
+export function compuneCitiri(fisiere) {
+  if (!Array.isArray(fisiere) || fisiere.length === 0) throw new Error('compunere: niciun fișier')
+  if (fisiere.length === 1) return fisiere[0].citire
+  const probleme = [], note = [], randuri = [], sarite = [], formate = new Set(), tronsoane = new Map()
+  let tronson_raportat = false
+  const eticheta = (k, f) => `F${k} „${f.nume}”`
+  if (fisiere.length > MAX_FISIERE) probleme.push(`${fisiere.length} fișiere (cel mult ${MAX_FISIERE} pe un import)`)
+  // același conținut ales de două ori = același fișier (sudurile ar apărea dublate): problemă pe perechea de poziții
+  const dupaSha = new Map()
+  fisiere.forEach((f, i) => { if (f.sha256) { if (dupaSha.has(f.sha256)) probleme.push(`F${dupaSha.get(f.sha256)} și F${i + 1} sunt același fișier (același conținut, SHA-256 identic)`); else dupaSha.set(f.sha256, i + 1) } })
+  const sumar = fisiere.map((f, i) => {
+    const k = i + 1, c = f.citire || { necunoscuta: true, probleme: ['citire lipsă'], randuri: [], sarite: [] }
+    const et = eticheta(k, f)
+    if (!/^[0-9a-f]{64}$/.test(f.sha256 || '')) probleme.push(`${et}: amprenta SHA-256 a fișierului lipsește`)
+    for (const p of c.probleme || []) probleme.push(`${et}: ${p}`)
+    for (const n of c.note || []) note.push(`${et}: ${n}`)
+    if (!c.necunoscuta) {
+      formate.add(c.format)
+      const t = tronsonDinText(c.tronson_text)
+      if (typeof t === 'number') tronsoane.set(k, t)
+      else { tronson_raportat = true; probleme.push(`${et}: fișierul nu spune (fără ambiguitate) cărui tronson îi aparține`) }
+      if (!(c.randuri || []).length && !(c.probleme || []).length) probleme.push(`${et}: niciun rând de sudură în foaia „${c.foaie}”`)
+    }
+    for (const r of c.randuri || []) {
+      if (!Number.isInteger(r.rand) || r.rand < 1 || r.rand >= PAS_RAND) { probleme.push(`${et}: rândul ${r.rand} nu încape în numerotarea compusă (cel mult ${PAS_RAND - 1})`); continue }
+      randuri.push({ ...r, rand: k * PAS_RAND + r.rand, fisier_k: k, rand_fisier: r.rand })
+    }
+    for (const s of c.sarite || []) sarite.push({ ...s, rand: Number.isInteger(s.rand) && s.rand >= 1 && s.rand < PAS_RAND ? k * PAS_RAND + s.rand : s.rand, fisier_k: k, rand_fisier: s.rand })
+    return { k, nume: f.nume, sha256: f.sha256 ?? null, foaie: c.foaie ?? null, format: c.necunoscuta ? null : c.format, tronson_text: c.tronson_text ?? null,
+      tronson_sursa: c.tronson_sursa ?? null, randuri: (c.randuri || []).length, sarite: (c.sarite || []).length, necunoscuta: !!c.necunoscuta }
+  })
+  if (formate.size > 1) probleme.push(`fișierele au formate diferite (${sumar.filter(s => s.format).map(s => `F${s.k} ${etichetaFormat(s.format)}`).join(', ')}): nu se comasează`)
+  const nrTronsoane = new Set(tronsoane.values())
+  if (nrTronsoane.size > 1) { tronson_raportat = true; probleme.push(`fișierele sunt ale unor tronsoane diferite: ${[...tronsoane].map(([k, t]) => `F${k} T${t}`).join(', ')}`) }
+  const toateCuTronson = sumar.every(s => s.necunoscuta || tronsoane.has(s.k))
+  const tronson_text = nrTronsoane.size === 1 && toateCuTronson && !sumar.some(s => s.necunoscuta) ? 'T' + [...nrTronsoane][0] : null
+  if (sumar.some(s => s.necunoscuta)) tronson_raportat = true
+  const fisier = fisiere.map(f => String(f.nume ?? '').trim()).join(SEP_COMPUS)
+  const foaie = sumar.map(s => String(s.foaie ?? '').trim()).sort().join(SEP_COMPUS)
+  if (fisier.length > LUNGIME_FISIER) probleme.push(`numele fișierelor puse împreună au ${fisier.length} caractere (cel mult ${LUNGIME_FISIER} în proveniență): scurtează numele fișierelor`)
+  if (foaie.length > LUNGIME_FOAIE) probleme.push(`numele foilor puse împreună au ${foaie.length} caractere (cel mult ${LUNGIME_FOAIE})`)
+  return { format: formate.size === 1 ? [...formate][0] : null, fisier, foaie, tronson_text,
+    tronson_sursa: tronson_text ? (sumar.some(s => s.tronson_sursa === 'nume_fisier') ? 'nume_fisier' : 'foaie') : null,
+    randuri, sarite, probleme, note, compus: { fisiere: sumar, tronson_raportat } }
+}
+
 // sufixul de remediere NUMEROTATĂ după normalizarea legacy (care scoate doar „R” simplu): același predicat ca în S2 (src/izoNdtImportDosar.js)
 const RE_REMEDIERE_NUMEROTATA = /R[0-9]$/
 /** Eticheta remedierii pentru om: '' / 'R' / 'R2'… (aceeași formă ca etichetaRemediere din #1239, src/lib/izoNdt.js; de unificat după merge-ul lui). */
@@ -356,17 +439,21 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
   for (const p of citire.probleme || []) if (!citire.necunoscuta) blocante.push({ cod: 'fisier', detaliu: p })
   if (tnr === null) blocante.push({ cod: 'tronson_fara_numar', detaliu: `codul tronsonului ales nu are număr: ${tronsonCod ?? '—'}` })
   const tText = tronsonDinText(citire.tronson_text)
+  // citirea COMPUSĂ din mai multe fișiere (compuneCitiri): mesajele pe rând poartă și poziția „Fk:rând”; la un singur fișier nu se schimbă nimic
+  const compus = citire.compus || null
+  const cuPoz = (m, r) => (compus && r && r.fisier_k ? { ...m, poz: `F${r.fisier_k}:${r.rand_fisier}` } : m)
   if (!citire.necunoscuta) {
-    if (typeof tText !== 'number') blocante.push({ cod: 'tronson_fisier_lipsa', detaliu: 'fișierul nu spune (fără ambiguitate) cărui tronson îi aparține' })
-    else if (tnr !== null && tText !== tnr) blocante.push({ cod: 'tronson_fisier_diferit', detaliu: `fișierul este al tronsonului ${tText}, ales ${tnr}` })
+    // (la compunere, tronsonul lipsă / diferit între fișiere e deja o problemă pe fișierul lui: nu se repetă ca „fișierul nu spune”)
+    if (typeof tText !== 'number') { if (!compus?.tronson_raportat) blocante.push({ cod: 'tronson_fisier_lipsa', detaliu: compus ? 'fișierele nu spun (fără ambiguitate) cărui tronson îi aparțin' : 'fișierul nu spune (fără ambiguitate) cărui tronson îi aparține' }) }
+    else if (tnr !== null && tText !== tnr) blocante.push({ cod: 'tronson_fisier_diferit', detaliu: compus ? `fișierele sunt ale tronsonului ${tText}, ales ${tnr}` : `fișierul este al tronsonului ${tText}, ales ${tnr}` })
   }
   const vazute = new Map()
   let racorduri = 0
   for (const r of citire.randuri) {
     // valorile necitite se verifică pe TOATE rândurile (și pe racorduri, și pe indicativele necitite): tot ce intră în payload trebuie să fie citibil —
     // altfel „poate merge la server” ar fi contrazis de constructorul payload-ului (aceeași regulă în ambele locuri)
-    if (r.km_m && typeof r.km_m === 'object') blocante.push({ cod: 'km_necitit', rand: r.rand, detaliu: r.km_m.invalid })
-    if (r.lungime_m && typeof r.lungime_m === 'object') blocante.push({ cod: 'lungime_necitita', rand: r.rand, detaliu: r.lungime_m.invalid })
+    if (r.km_m && typeof r.km_m === 'object') blocante.push(cuPoz({ cod: 'km_necitit', rand: r.rand, detaliu: r.km_m.invalid }, r))
+    if (r.lungime_m && typeof r.lungime_m === 'object') blocante.push(cuPoz({ cod: 'lungime_necitita', rand: r.rand, detaliu: r.lungime_m.invalid }, r))
     let n = normalizeazaSudura(r.indicativ, { mod: 'legacy', tronson: tnr ?? undefined })
     // v3 (fn_sud_cod_normalizeaza din 20270124a): seriile SA / SW / SR și BIS / NOU — formele pe care regula legacy nu le citește ('format') — prin
     // replica normalizatorului serverului (normalizeazaRandBuletin, paritate SQL dovedită); adusă la forma legacy (remedierea numerotată rămâne în sufix,
@@ -382,33 +469,44 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
       } else n = { stare: 'cod_ilizibil', motiv: v.motiv }
     }
     const x = { ...r, cheie: null, nr: null, sufix: '', refacuta: false, remediere: 0, stare: 'ok' }
-    if (n.stare !== 'ok') { x.stare = 'necitit'; blocante.push({ cod: 'indicativ_necitit', rand: r.rand, detaliu: `${r.indicativ} (${n.motiv})` }); randuri.push(x); continue }
-    if (n.altTronson) { x.stare = 'racord'; racorduri++; avertismente.push({ cod: 'racord_alt_tronson', rand: r.rand, detaliu: r.indicativ }); randuri.push(x); continue }
+    if (n.stare !== 'ok') { x.stare = 'necitit'; blocante.push(cuPoz({ cod: 'indicativ_necitit', rand: r.rand, detaliu: `${r.indicativ} (${n.motiv})` }, r)); randuri.push(x); continue }
+    if (n.altTronson) { x.stare = 'racord'; racorduri++; avertismente.push(cuPoz({ cod: 'racord_alt_tronson', rand: r.rand, detaliu: r.indicativ }, r)); randuri.push(x); continue }
     // remedierea NUMEROTATĂ (spec v1.3 D1: R2, R3… = a n-a remediere a ACELEIAȘI suduri): „R<cifră>” la finalul sufixului („R2”, „/R2”, „AR3”, și „R1”) nu e
     // sufix de cod. Identitatea și numărul le stabilește SERVERUL (fn_sud_cod_normalizeaza — singura definiție, L19): rândul merge în payload și apare în
     // planul serverului ca remediere (cu 20270120a aplicată) sau ca blocant 'remediere_numerotata' (înainte). Local: stare 'remediere', avertisment, fără
     // cheie (nu intră în dedup-ul local — serverul îl face cu regula reală: T1S5 + T1S5R2 = indicativ_dublat)
     if (RE_REMEDIERE_NUMEROTATA.test(n.sufix)) {
       x.stare = 'remediere'; x.nr = n.nr; x.sufix = n.sufix
-      avertismente.push({ cod: 'remediere_numerotata', rand: r.rand, detaliu: `${r.indicativ}: remediere numerotată (R2, R3…) — identitatea și numărul le decide serverul (cu migrarea 20270120a aplicată: a n-a remediere a aceleiași suduri; înainte, serverul refuză rândul)` })
+      avertismente.push(cuPoz({ cod: 'remediere_numerotata', rand: r.rand, detaliu: `${r.indicativ}: remediere numerotată (R2, R3…) — identitatea și numărul le decide serverul (cu migrarea 20270120a aplicată: a n-a remediere a aceleiași suduri; înainte, serverul refuză rândul)` }, r))
       randuri.push(x); continue
     }
     x.nr = n.nr; x.sufix = n.sufix; x.refacuta = n.refacuta; x.remediere = n.refacuta ? 1 : 0; x.cheie = `T${n.tronson}S${n.nr}${n.sufix}`
-    if (vazute.has(x.cheie)) { x.stare = 'dublat'; blocante.push({ cod: 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (și pe rândul ${vazute.get(x.cheie)})` }) }
-    else vazute.set(x.cheie, r.rand)
-    if (!r.serie) avertismente.push({ cod: 'fara_serie', rand: r.rand, detaliu: x.cheie })
+    if (vazute.has(x.cheie)) {
+      x.stare = 'dublat'
+      const prima = vazute.get(x.cheie)
+      // la compunere: aceeași sudură în DOUĂ fișiere = blocant cu ambele poziții (nu se alege tacit una); în același fișier rămâne indicativ_dublat
+      if (compus) blocante.push(cuPoz({ cod: prima.fisier_k !== r.fisier_k ? 'sudura_in_doua_fisiere' : 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (F${prima.fisier_k}:${prima.rand_fisier} și F${r.fisier_k}:${r.rand_fisier})` }, r))
+      else blocante.push({ cod: 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (și pe rândul ${prima.rand})` })
+    }
+    else vazute.set(x.cheie, r)
+    if (!r.serie) avertismente.push(cuPoz({ cod: 'fara_serie', rand: r.rand, detaliu: x.cheie }, r))
     // BIS / NOU: sudură nouă care o înlocuiește pe cea tăiată — importul NU elimină nimic; omul o marchează eliminată (Buletine NDT → suduri eliminate)
-    if (inlocuieste) avertismente.push({ cod: 'inlocuieste', rand: r.rand, detaliu: `${afisareCodSudura(x.cheie)} înlocuiește sudura tăiată ${afisareCodSudura(inlocuieste)}: marcheaz-o eliminată dacă nu e deja` })
+    if (inlocuieste) avertismente.push(cuPoz({ cod: 'inlocuieste', rand: r.rand, detaliu: `${afisareCodSudura(x.cheie)} înlocuiește sudura tăiată ${afisareCodSudura(inlocuieste)}: marcheaz-o eliminată dacă nu e deja` }, r))
     randuri.push(x)
   }
   if (racorduri > 2) blocante.push({ cod: 'foaie_alt_tronson', detaliu: `${racorduri} indicative ale altui tronson (cel mult 2 racorduri)` })
   if (!citire.necunoscuta && !(citire.probleme || []).length && randuri.filter(x => x.stare === 'ok' || x.stare === 'dublat' || x.stare === 'remediere').length === 0) blocante.push({ cod: 'fara_randuri', detaliu: 'niciun indicativ al tronsonului' })
   if (citire.randuri.length > MAX_RANDURI) blocante.push({ cod: 'prea_multe_randuri', detaliu: `${citire.randuri.length} rânduri (plafon ${MAX_RANDURI})` })
-  for (const s of citire.sarite || []) avertismente.push({ cod: 'rand_sarit', rand: s.rand, detaliu: s.motiv + (s.serie ? ` (seria ${s.serie})` : '') })
+  for (const s of citire.sarite || []) avertismente.push(cuPoz({ cod: 'rand_sarit', rand: s.rand, detaliu: s.motiv + (s.serie ? ` (seria ${s.serie})` : '') }, s))
   for (const n of citire.note || []) avertismente.push({ cod: 'tronson_din_nume_fisier', detaliu: n })
   const numar = { total: randuri.filter(x => x.stare === 'ok').length, refaceri: randuri.filter(x => x.refacuta && x.stare === 'ok').length, racorduri,
     remedieri_numerotate: randuri.filter(x => x.stare === 'remediere').length,
     fara_serie: randuri.filter(x => x.stare === 'ok' && !x.serie).length, sarite: (citire.sarite || []).length, blocante: blocante.length }
+  // la compunere: numărătorile PE FIȘIER (suduri, racorduri spre alt tronson, rânduri sărite), în ordinea aleasă — afișate lângă fiecare fișier
+  if (compus) numar.pe_fisier = compus.fisiere.map(f => ({ k: f.k, nume: f.nume,
+    suduri: randuri.filter(x => x.fisier_k === f.k && x.stare === 'ok').length, racorduri: randuri.filter(x => x.fisier_k === f.k && x.stare === 'racord').length,
+    sarite: (citire.sarite || []).filter(s => s.fisier_k === f.k).length,
+    blocante: blocante.filter(b => (b.poz && b.poz.startsWith(`F${f.k}:`)) || (b.cod === 'fisier' && typeof b.detaliu === 'string' && b.detaliu.startsWith(`F${f.k} „`))).length }))
   return { aplicabil: blocante.length === 0, tronson_nr: tnr, blocante, avertismente, numar, randuri }
 }
 
@@ -416,6 +514,8 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
 export function construiestePayload(citire, { fisierSha256 }) {
   if (citire.necunoscuta) throw new Error('payload: foaia nu e recunoscută')
   if (!/^[0-9a-f]{64}$/.test(fisierSha256 || '')) throw new Error('payload: amprenta SHA-256 a fișierului lipsește')
+  // citirea compusă cu probleme (format / tronson / dublură de fișier / nume prea lungi) nu ajunge la server (plasă: previzualizarea locală o blochează deja)
+  if (citire.compus && ((citire.probleme || []).length || !citire.format)) throw new Error('payload: compunerea fișierelor are probleme')
   const randuri = citire.randuri.map(r => {
     if ((r.km_m && typeof r.km_m === 'object') || (r.lungime_m && typeof r.lungime_m === 'object')) throw new Error(`payload: rândul ${r.rand} are valori necitite`)
     return { rand: r.rand, indicativ: r.indicativ, serie: r.serie ?? null, sarja: r.sarja ?? null, lungime_m: r.lungime_m ?? null, poanson: r.poanson ?? null, km_m: r.km_m ?? null, data_sudura: r.data_sudura ?? null }

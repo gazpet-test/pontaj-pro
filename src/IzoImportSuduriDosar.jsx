@@ -1,6 +1,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // IzoImportSuduriDosar.jsx — Izometrie → „📥 Import suduri (dosar)” (CTC S1, docs/ctc/S1_IMPORT_SUDURI_DOSAR.md)
-// Încarci schema de montaj internă (foaia „Centralizator”) sau centralizatorul beneficiarului (format DWG), alegi tronsonul, vezi
+// Încarci schema de montaj internă (foaia „Centralizator”) sau centralizatorul beneficiarului (format DWG) — unul sau MAI MULTE fișiere ale aceluiași
+// tronson (pachet final împărțit în „FINAL 1” + „FINAL 2”, 02.12.2026), comasate într-un singur import, în ordinea aleasă —, alegi tronsonul, vezi
 // previzualizarea locală (identitate, validarea 1, duplicate, racorduri), apoi cea de pe server (fn_izo_dosar_plan: drept, reconciliere
 // cu pachetele / stocul, diff față de importurile anterioare) și abia apoi „Aplică” (fn_izo_dosar_aplica, totul-sau-nimic, idempotent pe
 // cheia per intenție). Planul serverului vine cu AMPRENTA stării previzualizate; aplicarea o trimite înapoi neschimbată, iar serverul refuză
@@ -11,7 +12,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx-js-style'
 import { supabase } from './lib/supabase.js'
 import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
-import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie, OPTIUNI_CITIRE, etichetaRemediere } from './lib/izoImportSuduriDosar.js'
+import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie, OPTIUNI_CITIRE, etichetaRemediere,
+  compuneCitiri, amprentaCompusa, pozitieRand } from './lib/izoImportSuduriDosar.js'
 import { afisareCodSudura } from './lib/izoNdt.js'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
@@ -62,8 +64,11 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
   const pendinta0 = useMemo(() => citesteCererePendinta(depozit, proiectId), [depozit, proiectId])
   const [tronsonId, setTronsonId] = useState(pendinta0?.tronsonId || initialTronsonId || tronsoane?.[0]?.id || null)
   const [drept, setDrept] = useState({ scriere: false, eroare: null })
-  const [fisier, setFisier] = useState(null)         // { nume, sha256, citire, local }
+  const [fisier, setFisier] = useState(null)         // citirea care merge mai departe: { nume, sha256, citire } (un fișier) sau compusă (+ fisiere)
+  const [fisiere, setFisiere] = useState([])          // fișierele alese, în ORDINEA ALEASĂ: [{ id, nume, sha256, citire }] (citite o singură dată)
+  const idFisier = useRef(0)
   const [citind, setCitind] = useState(false)
+  const citindRef = useRef(false); citindRef.current = citind
   const [plan, setPlan] = useState(null)             // răspunsul serverului (fn_izo_dosar_plan)
   const [planStare, setPlanStare] = useState({ incarc: false, eroare: null })
   const [motiv, setMotiv] = useState('')
@@ -113,23 +118,53 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
   // alt tronson: planul și aplicarea nu mai sunt valabile (L24) — dar nu cât o cerere e în curs / necunoscută (selectorul e blocat; reluarea nu atinge nimic)
   useEffect(() => { if (blocatRef.current) return; gen.current++; setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); cheie.current = null; cerere.current = null }, [tronsonId, proiectId])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  const alegeFisier = async f => {
-    if (!f || blocat) return
+  // orice schimbare a listei de fișiere: planul, aplicarea și cheia de dinainte nu mai sunt valabile (L24)
+  const reseteazaCererea = () => { gen.current++; setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); setPendinta(null); cheie.current = null; cerere.current = null }
+  // un fișier: octeți → amprentă + citire; eșecul = citire necunoscută cu motivul (ca înainte), nu fișier pierdut
+  const citesteUnul = async f => {
+    try { const { fisier_sha256, citire } = await citesteFisier(f); return { id: ++idFisier.current, nume: f.name, sha256: fisier_sha256, citire } }
+    catch (e) { return { id: ++idFisier.current, nume: f.name, sha256: null, citire: { necunoscuta: true, probleme: [`fișierul nu s-a putut citi: ${e?.message || e}`], randuri: [], sarite: [] } } }
+  }
+  // lista (în ordinea aleasă) → citirea care merge mai departe: UN fișier = citirea lui, exact ca înainte; mai multe = compunerea + amprenta compusă
+  const aplicaLista = async (lista, g) => {
+    if (lista.length === 0) { setFisiere([]); setFisier(null); return }
+    if (lista.length === 1) { setFisiere(lista); setFisier({ nume: lista[0].nume, sha256: lista[0].sha256, citire: lista[0].citire }); return }
+    const citire = compuneCitiri(lista)
+    let sha = null
+    try { sha = await amprentaCompusa(lista) } catch (e) { citire.probleme.push(`amprenta sursei compuse nu s-a putut calcula: ${e?.message || e}`) }
+    if (g !== genFisier.current) return
+    // (un plan cerut cât se calcula amprenta ar fi al compunerii vechi: se invalidează aici, odată cu noua citire — L24)
+    reseteazaCererea()
+    setFisiere(lista); setFisier({ nume: citire.fisier, sha256: sha, citire, fisiere: lista })
+  }
+  // alegerea din câmpul principal ÎNLOCUIEȘTE lista (unul sau mai multe fișiere deodată); „încă un fișier” o COMPLETEAZĂ la final
+  const citesteSiAplica = async (fs, baza) => {
     const g = ++genFisier.current
-    gen.current++
-    setCitind(true); setFisier(null); setPlan(null); setPlanStare({ incarc: false, eroare: null }); setAplicare(APLICARE_GOALA); setPendinta(null); cheie.current = null; cerere.current = null
+    reseteazaCererea(); setCitind(true)
+    if (!baza.length) { setFisier(null); setFisiere([]) }
     try {
-      const { fisier_sha256, citire } = await citesteFisier(f)
-      if (g !== genFisier.current) return
-      setFisier({ nume: f.name, sha256: fisier_sha256, citire })
-    } catch (e) {
-      if (g !== genFisier.current) return
-      setFisier({ nume: f.name, sha256: null, citire: { necunoscuta: true, probleme: [`fișierul nu s-a putut citi: ${e?.message || e}`], randuri: [], sarite: [] } })
+      const noi = []
+      for (const f of fs) { noi.push(await citesteUnul(f)); if (g !== genFisier.current) return }
+      await aplicaLista([...baza, ...noi], g)
     } finally { if (g === genFisier.current) setCitind(false) }
   }
+  const alegeFisiere = async lista => { const fs = [...(lista || [])]; if (!fs.length || blocat) return; await citesteSiAplica(fs, []) }
+  const adaugaFisiere = async lista => { const fs = [...(lista || [])]; if (!fs.length || blocat || citindRef.current) return; await citesteSiAplica(fs, fisiere) }
+  // reordonare / scoatere: fără recitire (fișierele sunt deja citite), doar compunerea din nou
+  const schimbaLista = async lista => {
+    if (blocat || citindRef.current) return
+    const g = ++genFisier.current
+    reseteazaCererea(); setCitind(true)   // „Se citește…” cât se recompune (previzualizarea e blocată până la citirea nouă)
+    try { await aplicaLista(lista, g) } finally { if (g === genFisier.current) setCitind(false) }
+  }
+  const muta = (i, d) => { const l = [...fisiere], j = i + d; if (j < 0 || j >= l.length) return; [l[i], l[j]] = [l[j], l[i]]; schimbaLista(l) }
+  const scoate = i => schimbaLista(fisiere.filter((_, k) => k !== i))
+  const nFisiere = fisier?.fisiere?.length || 0
+  // eticheta poziției unui mesaj: „Fk:rând” la compunere (local: `poz`; serverul: decodat din rândul compus), altfel „rândul N” ca înainte
+  const pozMesaj = m => { const p = m.poz || pozitieRand(m.rand, nFisiere); return p ? ` (${p})` : (m.rand ? ` (rândul ${m.rand})` : '') }
   const payload = () => construiestePayload(fisier.citire, { fisierSha256: fisier.sha256 })
   const previzualizeaza = async () => {
-    if (!fisier || !local?.aplicabil || !tronsonId || blocat) return
+    if (!fisier || !local?.aplicabil || !tronsonId || blocat || citindRef.current) return
     const g = ++gen.current
     setPlanStare({ incarc: true, eroare: null }); setPlan(null); setAplicare(APLICARE_GOALA); setPendinta(null); cheie.current = null; cerere.current = null
     try {
@@ -147,7 +182,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
     if (!cerere.current) {
       if (!plan?.aplicabil || !cheie.current || motiv.trim().length < 3) return
       const n = plan.numar
-      if (!window.confirm(`Aplici importul pe ${tronson?.cod || 'tronson'}: ${n.adaugate} suduri noi, ${n.modificate} modificate, ${n.disparute} dispărute (se anulează). Sudurile de teren nu sunt atinse. Continui?`)) return
+      if (!window.confirm(`Aplici importul pe ${tronson?.cod || 'tronson'}${nFisiere ? ` (${nFisiere} fișiere comasate)` : ''}: ${n.adaugate} suduri noi, ${n.modificate} modificate, ${n.disparute} dispărute (se anulează). Sudurile de teren nu sunt atinse. Continui?`)) return
       cerere.current = { p_proiect: proiectId, p_tronson: tronsonId, p_import_id: cheie.current, p_payload: payload(), p_motiv: motiv.trim(), p_amprenta: plan.amprenta }
     }
     const g = gen.current
@@ -195,8 +230,14 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             </select>
           </label>
           <label style={{ fontSize:13, color:G.muted }}>Fișier (.xlsx)
-            <input type="file" accept=".xlsx,.xlsm,.xls" onChange={e => alegeFisier(e.target.files?.[0])} disabled={blocat} style={{ ...S.input, marginLeft:8 }} data-testid="dosar-fisier" />
+            <input type="file" multiple accept=".xlsx,.xlsm,.xls" onChange={e => alegeFisiere(e.target.files)} disabled={blocat} style={{ ...S.input, marginLeft:8 }} data-testid="dosar-fisier" />
           </label>
+          {/* pachetul unui tronson împărțit în mai multe fișiere: se adaugă la final; ordinea se poate schimba din lista de mai jos */}
+          {fisiere.length > 0 && (
+            <label style={{ fontSize:13, color:G.muted }}>+ încă un fișier (același tronson)
+              <input type="file" multiple accept=".xlsx,.xlsm,.xls" onChange={e => { adaugaFisiere(e.target.files); e.target.value = '' }} disabled={blocat || citind} style={{ ...S.input, marginLeft:8 }} data-testid="dosar-fisier-adauga" />
+            </label>
+          )}
           {citind && <span style={{ fontSize:12, color:G.muted }}>Se citește…</span>}
         </div>
         <Mesaj c={G.yellow}>{drept.eroare ? `Dreptul de import nu s-a putut verifica: ${drept.eroare}` : (!drept.scriere ? 'Nu ai drept de import pe acest proiect (doar managerul de proiect sau owner-ul). Poți doar previzualiza local.' : null)}</Mesaj>
@@ -224,7 +265,34 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
 
       {fisier && local && (
         <div style={S.card} data-testid="dosar-local">
-          <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>1. Citirea fișierului <span style={{ color:G.muted, fontWeight:400 }}>· {fisier.nume} · {fisier.citire.foaie ? `foaia „${fisier.citire.foaie}” (${fisier.citire.format === 'centralizator_dwg' ? 'centralizator beneficiar' : 'schemă internă'})` : 'foaie nerecunoscută'} · tronsonul din fișier: {fisier.citire.tronson_text || '—'}{fisier.citire.tronson_sursa === 'nume_fisier' ? ' (din numele fișierului)' : ''}</span></div>
+          {!nFisiere && <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>1. Citirea fișierului <span style={{ color:G.muted, fontWeight:400 }}>· {fisier.nume} · {fisier.citire.foaie ? `foaia „${fisier.citire.foaie}” (${fisier.citire.format === 'centralizator_dwg' ? 'centralizator beneficiar' : 'schemă internă'})` : 'foaie nerecunoscută'} · tronsonul din fișier: {fisier.citire.tronson_text || '—'}{fisier.citire.tronson_sursa === 'nume_fisier' ? ' (din numele fișierului)' : ''}</span></div>}
+          {nFisiere > 0 && (
+            <div data-testid="dosar-fisiere">
+              <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>1. Citirea fișierelor <span style={{ color:G.muted, fontWeight:400 }}>· {nFisiere} fișiere comasate într-un singur import, în ordinea de mai jos · tronsonul din fișiere: {fisier.citire.tronson_text || '—'}</span></div>
+              <div style={{ overflow:'auto', border:`1px solid ${G.border2}`, borderRadius:8, marginBottom:6 }}>
+                <table style={{ width:'100%', borderCollapse:'collapse' }}>
+                  <thead><tr>{['', 'Fișier', 'Foaie', 'Tronson', 'Suduri', 'Racorduri', 'Sărite', 'Blocante', 'Amprentă', ''].map((h, i) => <th key={i} style={S.th}>{h}</th>)}</tr></thead>
+                  <tbody>{fisier.citire.compus.fisiere.map((f, i) => {
+                    const pf = local.numar.pe_fisier?.[i] || {}
+                    return (
+                      <tr key={fisier.fisiere[i]?.id ?? i} data-testid="dosar-fisier-rand">
+                        <td style={S.td}><b>F{f.k}</b></td><td style={S.td}>{f.nume}</td>
+                        <td style={S.td}>{f.foaie ? `„${f.foaie}” (${f.format === 'centralizator_dwg' ? 'centralizator beneficiar' : 'schemă internă'})` : 'nerecunoscută'}</td>
+                        <td style={S.td}>{f.tronson_text || '—'}{f.tronson_sursa === 'nume_fisier' ? ' (din nume)' : ''}</td>
+                        <td style={S.td}>{pf.suduri ?? 0}</td><td style={S.td}>{pf.racorduri ?? 0}</td><td style={S.td}>{pf.sarite ?? 0}</td><td style={{ ...S.td, color: pf.blocante ? G.red : G.text }}>{pf.blocante ?? 0}</td>
+                        <td style={{ ...S.td, fontFamily:'monospace', fontSize:11 }}>{f.sha256 ? f.sha256.slice(0, 12) : '—'}</td>
+                        <td style={{ ...S.td, whiteSpace:'nowrap' }}>
+                          <button style={{ ...S.btnS, padding:'2px 8px' }} disabled={blocat || citind || i === 0} onClick={() => muta(i, -1)} title="mai sus" data-testid="dosar-fisier-sus">↑</button>{' '}
+                          <button style={{ ...S.btnS, padding:'2px 8px' }} disabled={blocat || citind || i === nFisiere - 1} onClick={() => muta(i, 1)} title="mai jos" data-testid="dosar-fisier-jos">↓</button>{' '}
+                          <button style={{ ...S.btnS, padding:'2px 8px' }} disabled={blocat || citind} onClick={() => scoate(i)} title="scoate din import" data-testid="dosar-fisier-scoate">✕</button>
+                        </td>
+                      </tr>)
+                  })}</tbody>
+                </table>
+              </div>
+              <Mesaj c={G.muted}>Rândurile se numerotează „F2:97” (fișierul F2, rândul 97). Sursa importului = amprenta compusă {fisier.sha256 ? fisier.sha256.slice(0, 12) : '—'} (din amprentele fișierelor; aceleași fișiere în altă ordine = aceeași sursă).</Mesaj>
+            </div>
+          )}
           <div style={{ marginBottom:6 }}>
             <Badge c={G.blue}>{local.numar.total} suduri</Badge><Badge c={G.purple}>{local.numar.refaceri} refaceri (R)</Badge>
             {/* remedierile numerotate (R2, R3…): identitatea și numărul le stabilește serverul (spec v1.3 D1); înainte de migrarea 20270120a serverul le refuză */}
@@ -232,11 +300,11 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             <Badge c={G.yellow}>{local.numar.fara_serie} fără serie</Badge><Badge c={G.dim}>{local.numar.sarite} rânduri sărite</Badge>
             <Badge c={local.aplicabil ? G.green : G.red}>{local.aplicabil ? 'poate merge la server' : `${local.blocante.length} blocante`}</Badge>
           </div>
-          {local.blocante.map((b, i) => <Mesaj key={i}>⛔ {b.cod}{b.rand ? ` (rândul ${b.rand})` : ''}: {b.detaliu}</Mesaj>)}
+          {local.blocante.map((b, i) => <Mesaj key={i}>⛔ {b.cod}{pozMesaj(b)}: {b.detaliu}</Mesaj>)}
           {local.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{local.avertismente.length} avertismente locale (toate)</summary>
-            <div style={{ maxHeight:260, overflow:'auto' }}>{local.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.rand ? ` (rândul ${a.rand})` : ''}: {a.detaliu}</Mesaj>)}</div></details>}
+            <div style={{ maxHeight:260, overflow:'auto' }}>{local.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{pozMesaj(a)}: {a.detaliu}</Mesaj>)}</div></details>}
           <div style={{ marginTop:10 }}>
-            <button style={{ ...S.btnS, opacity: local.aplicabil && !planStare.incarc && !blocat ? 1 : .5 }} disabled={!local.aplicabil || planStare.incarc || blocat} onClick={previzualizeaza} data-testid="dosar-previzualizeaza">
+            <button style={{ ...S.btnS, opacity: local.aplicabil && !planStare.incarc && !blocat && !citind ? 1 : .5 }} disabled={!local.aplicabil || planStare.incarc || blocat || citind} onClick={previzualizeaza} data-testid="dosar-previzualizeaza">
               {planStare.incarc ? 'Se verifică pe server…' : '2. Previzualizează pe server'}
             </button>
           </div>
@@ -252,9 +320,9 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             <Badge c={G.red}>{plan.numar.disparute} dispărute (se anulează)</Badge><Badge c={G.orange}>{plan.numar.nerezolvate} nereconciliate</Badge><Badge c={G.dim}>{plan.numar.racorduri} racorduri</Badge>
             <Badge c={plan.aplicabil ? G.green : G.red}>{plan.aplicabil ? 'aplicabil' : `${plan.numar.blocante} blocante`}</Badge>
           </div>
-          {(plan.blocante || []).map((b, i) => <Mesaj key={i}>⛔ {b.cod}{b.rand ? ` (rândul ${b.rand})` : ''}: {b.detaliu}</Mesaj>)}
+          {(plan.blocante || []).map((b, i) => <Mesaj key={i}>⛔ {b.cod}{pozMesaj(b)}: {b.detaliu}</Mesaj>)}
           {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente ale serverului (codul din pachet diferit, km diferit de pachet, racorduri, serii ambigue) — toate</summary>
-            <div style={{ maxHeight:260, overflow:'auto' }}>{plan.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.rand ? ` (rândul ${a.rand})` : ''}: {a.detaliu}</Mesaj>)}</div></details>}
+            <div style={{ maxHeight:260, overflow:'auto' }}>{plan.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{pozMesaj(a)}: {a.detaliu}</Mesaj>)}</div></details>}
           {(plan.disparute || []).length > 0 && <Mesaj c={G.red}>Dispar din schemă (vor fi anulate, cu istoric): {plan.disparute.map(d => d.cheie).join(', ')}</Mesaj>}
           {/* un singur km pe sudură (decizia owner-ului 28.11): poziția rămâne cea a țevii din pachet (poz_km_m); km-ul din schemă se compară (±1 m) și nu se stochează */}
           <Mesaj c={G.muted} data-testid="dosar-km-nota">Km-ul din schemă nu se salvează: poziția sudurii rămâne cea a țevii din pachetul de lansare („Km pachet”). O diferență peste 1 m apare ca avertisment (km_diferit_pachet), nu oprește importul.</Mesaj>
@@ -263,7 +331,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
               <thead><tr>{['Rând', 'Indicativ', 'Cheie', 'R', 'Serie', 'Șarjă', 'Lungime', 'Km schemă', 'Km pachet', 'Poanson', 'Legătură', 'Operație', 'Schimbări'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
               <tbody>{randuriAfisate.map(r => (
                 <tr key={r.rand}>
-                  <td style={S.td}>{r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{afisareCodSudura(r.cheie)}</td><td style={S.td}>{etichetaRemediere(r.remediere)}</td>
+                  <td style={S.td}>{pozitieRand(r.rand, nFisiere) ?? r.rand}</td><td style={S.td}>{r.indicativ}</td><td style={S.td}>{afisareCodSudura(r.cheie)}</td><td style={S.td}>{etichetaRemediere(r.remediere)}</td>
                   <td style={S.td}>{r.serie || '—'}</td><td style={S.td}>{r.sarja || '—'}</td><td style={S.td}>{r.lungime_m ?? '—'}</td><td style={S.td}>{r.km_m ?? '—'}</td>
                   <td style={S.td}>{r.poz_km_m ?? '—'}</td>
                   <td style={S.td}>{r.poanson || '—'}</td>
