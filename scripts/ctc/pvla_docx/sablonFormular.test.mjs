@@ -77,6 +77,13 @@ describe('șablonul din formular', () => {
     await expect(sablonDinFormular(await y.generateAsync({ type: 'uint8array' }), { firma: 'F' })).rejects.toThrow(/neprevăzut|identificare/)
   })
 
+  it('un nume rămas în alt tabel (blocul de remediere) = refuz (regresie r1)', async () => {
+    const z = await JSZip.loadAsync(await formular())
+    const f = (await z.file('word/footer1.xml').async('string')).replace(/<w:t xml:space="preserve">-<\/w:t>/, '<w:t xml:space="preserve">Zzsintetic</w:t>')
+    z.file('word/footer1.xml', f)
+    await expect(sablonDinFormular(await z.generateAsync({ type: 'uint8array' }), { firma: 'F' })).rejects.toThrow(/posibil un nume/)
+  })
+
   it('șablonul pregătit generează; PV-urile cu semnatari diferiți ies în fișiere separate', async () => {
     const { patru } = await sablonDinFormular(await formular(), { firma: 'FIRMA SINTETICA' })
     const campuri = { nr: '5A', data: '01.02.2027', faza: 'execuție șanț – TRONSON 1', identificare: 'între km1+000 – km1+100', proiect_nr: '0000/2020', planse: 'Plan', dispozitie_nr: { forma: 'necompletat_formular' }, dispozitie_data: { forma: 'necompletat_formular' }, concluzii: 'Conform.', se_poate_trece_la: 'pat.' }

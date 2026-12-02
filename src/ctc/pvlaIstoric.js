@@ -129,7 +129,10 @@ const RUBRICI = [
 ]
 // subsolul formularului (tabelul semnatarilor, blocul de remediere) și antetul, când apar în textul paginii (PDF) sau în corp:
 // zona lor nu se citește ca rubrică și NU iese în rezultat (conține nume); din ea se iau doar rolurile.
-const RX_SUBSOL = /^(?:C\.?T\.?C\.?\b.*\bR\.?T\.?E\.?\b|NUMELE\b|PRENUMELE\b|SEMNATURA\b|ATESTAM\s+REFACEREA\b|CONSTRUCTOR\b.*\bBENEFICIAR\b|DATA\s*\.{3,})/
+// Un rând e subsol dacă: începe cu eticheta unui rând din tabel (Numele / Prenumele / Semnătura), cu blocul de remediere,
+// ori e format DOAR din etichete de rol (în PDF celulele capului de tabel pot ieși pe rânduri separate: „CTC”, „RTE”).
+const ETICHETA_ROL = String.raw`(?:C\.?\s?T\.?\s?C\.?|SEF(?:UL)?\s+(?:DE\s+)?SANTIER|DIRIGINTE(?:\s+DE\s+SANTIER)?|R\.?\s?T\.?\s?E\.?|PROIECTANT|CONSTRUCTOR|BENEFICIAR)`
+const RX_SUBSOL = new RegExp(String.raw`^(?:NUMELE\b|PRENUMELE\b|SEMNATURA\b|ATESTAM\s+REFACEREA\b|DATA\s*\.{3,}|(?:${ETICHETA_ROL}[\s,;/|-]*)+$)`)
 const RX_ANTET = /^(?:COD\s+IL[_ ]?\d|S\.?\s*C\.?\s+\S+.*\bS\.?R\.?L\b|OBIECTIVUL\b)/
 
 /** Rolurile semnatarilor scrise într-un text (subsol / zona de semnături). Niciodată numele. */
@@ -186,8 +189,9 @@ export function citesteData(brut) {
 
 // km în textul „Elemente de identificare”: „km1+584”, „km 0 + 834”, cu zecimale opționale. Forma metrilor (3 cifre) o
 // judecă helperul existent `kmInMm`; altceva („km1+50”, „km14+3550”) = ilizibil, nu reparat.
-const RX_KM = /\bKM\s*(\d{1,3})\s*\+\s*(\d{1,4})(?:[.,](\d{1,3}))?/g
-const RX_KM_FARA_PREFIX = /(?:^|[^\w+])(\d{1,3})\s*\+\s*(\d{3})\b/
+// Tokenul se ia ÎNTREG (toate cifrele, toate zecimalele), ca validarea `kmInMm` să vadă forma scrisă, nu un prefix al ei.
+const RX_KM = /\bKM\s*(\d+)\s*\+\s*(\d+)(?:[.,](\d+))?/g
+const RX_KM_FARA_PREFIX = /\d\s*\+\s*\d/
 
 /**
  * Localizarea scrisă → { tip: 'interval'|'punct'|'ca_in_document', segmente: [{de_la_m, pana_la_m, inversat?}|{km_m}], brut }
@@ -203,10 +207,9 @@ export function citesteLocalizare(brut, limite = null) {
   const probleme = []
   for (const buc of bucati) {
     const toks = [...buc.matchAll(RX_KM)]
-    if (!toks.length) {
-      if (RX_KM_FARA_PREFIX.test(buc)) probleme.push(`km fără prefix „km”: ${fragment(buc, 40)}`)
-      continue
-    }
+    // ce rămâne după scoaterea km-ilor recunoscuți nu are voie să mai conțină un „a+b” (km fără prefix, ex. „km1+000 - 1+100”)
+    if (RX_KM_FARA_PREFIX.test(buc.replace(RX_KM, ' '))) { probleme.push(`km fără prefix „km”: ${fragment(buc, 40)}`); continue }
+    if (!toks.length) continue
     if (toks.length > 2) { probleme.push(`mai mult de doi km într-un segment: ${fragment(buc, 40)}`); continue }
     const mm = toks.map(t => kmInMm(`${t[1]}+${t[2]}${t[3] ? '.' + t[3] : ''}`))
     if (mm.some(x => !Number.isFinite(x))) { probleme.push(`km ilizibil: ${fragment(toks.map(t => t[0]).join(' / '), 40)}`); continue }
@@ -285,14 +288,20 @@ export function citesteCantitati(text, cod = null) {
       r.lungimi_m.push(x)
     }
   }
-  let sud = [...n.matchAll(/\b(\d{1,4})\s*BUC(?:ATI|\.)?\s*SUDURI\b/g)]
-  if (!sud.length && FAZE_PE_SUDURI.has(cod)) sud = [...n.matchAll(/\b(\d{1,4})\s*BUC(?:ATI)?\b\.?(?!\s*CURB)/g)]
-  if (sud.length === 1) r.n_suduri = Number(sud[0][1])
-  else if (sud.length > 1) probleme.push('număr de suduri scris de mai multe ori')
+  // numărul întreg, nu coada unui număr zecimal („2,5 buc” nu e „5 buc”): înainte nu are voie cifră, virgulă sau punct
+  let sud = [...n.matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*BUC(?:ATI|\.)?\s*SUDURI\b/g)]
+  if (!sud.length && FAZE_PE_SUDURI.has(cod)) sud = [...n.matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*BUC(?:ATI)?\b\.?(?!\s*CURB)/g)]
+  if (sud.length === 1) {
+    if (/^\d{1,4}$/.test(sud[0][1])) r.n_suduri = Number(sud[0][1])
+    else probleme.push(`număr de suduri ilizibil: ${sud[0][1]}`)
+  } else if (sud.length > 1) probleme.push('număr de suduri scris de mai multe ori')
   const interval = /\b(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\s*(?:÷|-)\s*(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\b/.exec(n)
   if (interval) r.interval_suduri_brut = spatii(b.slice(interval.index, interval.index + interval[0].length))
-  const curbe = [...n.matchAll(/\b(\d{1,3})\s*BUC(?:ATI|\.)?\s*CURB/g)]
-  if (curbe.length === 1) r.nr_curbe = Number(curbe[0][1])
+  const curbe = [...n.matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*BUC(?:ATI|\.)?\s*CURB/g)]
+  if (curbe.length === 1) {
+    if (/^\d{1,3}$/.test(curbe[0][1])) r.nr_curbe = Number(curbe[0][1])
+    else probleme.push(`număr de curbe ilizibil: ${curbe[0][1]}`)
+  }
   return { cantitati: r, probleme }
 }
 
@@ -361,11 +370,25 @@ export function citesteBloc(bloc, ctx) {
   // (de aici se iau doar rolurile)
   let zona = null
   let necunoscuteDupa = 0
+  let paginaZona = null, liniiAntet = 0
   const textSubsol = []
+  const pag = i => (ctx.pagini ? ctx.pagini[i] ?? null : null)
   for (let i = bloc.titlu_pana + 1; i < bloc.sfarsit; i++) {
     const brut = paragrafe[i]
     const n = spatii(normalizeazaText(brut))
     if (!n) continue
+    // PDF, PV pe mai multe pagini: după subsolul paginii, pe pagina următoare vine antetul formularului (cod, firmă, obiectiv —
+    // obiectivul se termină cu ghilimeaua de închidere), apoi continuarea PV-ului. Antetul se sare; restul se citește.
+    if (ctx.continuare && zona === 'subsol' && pag(i) !== null && paginaZona !== null && pag(i) > paginaZona) {
+      zona = RX_ANTET.test(n) ? 'antet' : null
+      paginaZona = pag(i); liniiAntet = 0
+    }
+    if (zona === 'antet') {
+      liniiAntet++
+      if (/[”"»]\s*$/.test(brut.trim())) zona = null
+      else if (liniiAntet >= 6) { zona = null; motive.push(motiv('antet_pagina_neinchis', `pagina ${pag(i)}`)) }
+      continue
+    }
     const eSubsol = RX_SUBSOL.test(n) || RX_ANTET.test(n)
     let rubrica = eSubsol ? null : RUBRICI.find(([, rx]) => rx.test(n))
     // PDF: „Nr.” / „Data” sunt rubrici doar la începutul PV-ului (un rând rupt poate începe cu „nr. :” din „planșelor nr.”)
@@ -373,7 +396,7 @@ export function citesteBloc(bloc, ctx) {
     // PDF pe mai multe pagini: după subsolul și antetul paginii, o rubrică încă necitită reia PV-ul
     if (zona && ctx.continuare && rubrica && campuri[rubrica[0]] === undefined) zona = null
     if (zona === 'subsol') { textSubsol.push(brut); continue }
-    if (eSubsol) { zona = 'subsol'; textSubsol.push(brut); continue }
+    if (eSubsol) { zona = 'subsol'; paginaZona = pag(i); textSubsol.push(brut); continue }
     if (zona === 'dupa') { necunoscuteDupa++; continue }
     if (rubrica) {
       const [cheie, rx] = rubrica
@@ -474,6 +497,7 @@ export function citesteBloc(bloc, ctx) {
 
   const concluzii = campuri.concluzii !== undefined ? campuri.concluzii.replace(/^[\s:]+/, '').trim() : null
   if (concluzii === null) motive.push(motiv('concluzii_negasite'))
+  else if (!/[A-Za-z0-9ăâîșşțţĂÂÎȘŞȚŢ]/.test(concluzii)) motive.push(motiv('concluzii_necompletate'))
   const sePoate = campuri.se_poate !== undefined ? spatii(campuri.se_poate).replace(/^:\s*/, '') : null
   const observatii = []
   if (sePoate === null || sePoate === '') observatii.push('fără „Se poate trece la”')
@@ -493,6 +517,9 @@ export function citesteBloc(bloc, ctx) {
     numar: numar ? (numar.fara_numar ? { fara_numar: true } : numar.ilizibil ? { ilizibil: true, brut: numar.brut } : { canonic: numar.canonic, serie: numar.serie, brut: numar.brut }) : null,
     data, localizare, cantitati,
     planse_brut: planse, proiect_nr, dispozitie,
+    // textele brute ÎNTREGI ale rubricilor, oricum s-ar fi citit valorile (zona de import, spec §2.10; cheia semantică)
+    // (data: și când e scrisă pe rândul „Nr.”)
+    texte_brute: { ...Object.fromEntries(RUBRICI.map(([k]) => [k, campuri[k] !== undefined ? spatii(campuri[k]) : null])), data: dataBrut !== null ? spatii(dataBrut) : null },
     concluzii, se_poate_trece_la: sePoate,
     semnatari_roluri: roluri,
     stare, motive: nimicCitit ? [motiv('pv_fara_rubrici', 'nici faza, nici elementele de identificare nu au forma formularului')] : motive, observatii,
@@ -563,11 +590,18 @@ export function citesteSursa(paragrafe, info = {}) {
 // ── dubluri și variante (spec §6.2) ──────────────────────────────────────────
 const normCheie = s => spatii(normalizeazaText(s ?? '')).replace(/\s*([:;,.()=])\s*/g, '$1').replace(/\.{2,}/g, '..')
 
-/** Textul canonic al cheii semantice: textele brute normalizate (spații, liniuțe, majuscule) + numărul canonic. */
+/**
+ * Textul canonic al cheii semantice: TOATE textele brute ale rubricilor, normalizate (spații, liniuțe, majuscule) + numărul
+ * canonic. Rubrica „Verificările” intră întreagă (proiectul, planșele, dispoziția), nu doar bucățile citite din ea.
+ * O rubrică lipsă și una goală se deosebesc (marcaj „∅” față de text gol).
+ */
 export function textCheieSemantica(pv) {
   const nr = pv.numar?.canonic ?? (pv.numar?.fara_numar ? 'FARA' : pv.numar?.brut ?? '')
-  return [nr, pv.data?.brut, pv.faza?.text, pv.localizare?.brut, pv.planse_brut, pv.dispozitie ? `${pv.dispozitie.nr_brut}|${pv.dispozitie.data_brut}` : '',
-    pv.concluzii, pv.se_poate_trece_la].map(normCheie).join(' || ')
+  const t = v => (v === null || v === undefined ? '∅' : normCheie(v))
+  const b = pv.texte_brute || {}
+  // „Nr.” se compară după numărul canonic (punctele formularului variază), restul după textul brut întreg
+  const nrText = pv.numar?.canonic || pv.numar?.fara_numar ? nr : b.nr
+  return [t(nrText), t(b.data), t(b.faza), t(b.identificare), t(b.verificari), t(b.concluzii), t(b.se_poate)].join(' || ')
 }
 
 /**
@@ -584,8 +618,8 @@ export function marcheazaDubluri(pvuri) {
     if (prime.has(k)) p.dublura_identica_a = prime.get(k)
     else {
       prime.set(k, p.id)
-      if (p.faza?.cod && p.data && p.localizare) {
-        const g = `${domeniu}|${p.faza.cod}|${normCheie(p.data.brut)}|${normCheie(p.localizare.brut)}`
+      if (p.faza?.cod && p.texte_brute?.data && p.texte_brute?.identificare) {
+        const g = `${domeniu}|${p.faza.cod}|${normCheie(p.texte_brute.data)}|${normCheie(p.texte_brute.identificare)}`
         if (!grupuri.has(g)) grupuri.set(g, [])
         grupuri.get(g).push(p)
       }

@@ -150,6 +150,21 @@ function subsolCuCampuri(xml, cuProiectant, jurnal) {
   return { xml: nou, gasit }
 }
 
+// După rescriere: în ORICE tabel din antet / subsol, rândurile „Numele” / „Prenumele” au doar câmpuri {{…}}, „-”, puncte sau
+// nimic (ex. blocul de remediere CONSTRUCTOR / BENEFICIAR). Altceva poate fi un nume rămas din formular → refuz.
+function verificaFaraNume(xml, parte) {
+  for (const tbl of xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g) || []) {
+    for (const rand of tbl.match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g) || []) {
+      const cs = rand.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || []
+      if (!/^(?:NUMELE|PRENUMELE)$/.test(textCel(cs[0] || ''))) continue
+      for (const c of cs.slice(1)) {
+        const t = textCel(c).replace(/\{\{[A-Za-z0-9_.]+\}\}/g, '')
+        if (!/^[-.\s…_]*$/.test(t)) throw new Error(`Formularul are text completat într-un rând „Numele / Prenumele” din ${parte} (posibil un nume): se golește în Word înainte`)
+      }
+    }
+  }
+}
+
 /**
  * Formularul (octeți DOCX) → { patru, cinci, jurnal }: cele două variante de șablon (4 / 5 roluri), verificate cu
  * analizeazaSablon. `firma` = autorul din proprietățile fișierului.
@@ -171,6 +186,7 @@ export async function sablonDinFormular(octeti, { firma, titlu = 'Formular PVLA'
       if (r.gasit) { semnatari = true; zip.file(p, faraGalben(r.xml), OPT) }
     }
     if (!semnatari) throw new Error('Subsolul formularului nu are tabelul semnatarilor (CTC / Șef șantier / Diriginte / RTE)')
+    for (const p of Object.keys(zip.files).filter(x => /^word\/(header|footer)\d*\.xml$/.test(x)).sort()) verificaFaraNume(await zip.file(p).async('string'), p)
     await curataProprietati(zip, titlu, firma)
     const final = new JSZip()
     for (const p of Object.keys(zip.files)) if (!zip.files[p].dir) final.file(p, await zip.files[p].async('uint8array'), OPT)

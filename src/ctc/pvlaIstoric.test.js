@@ -296,6 +296,66 @@ describe('PDF cu text (rânduri, continuare pe rânduri rupte)', () => {
   })
 })
 
+describe('regresii review r1 (Jakarinos)', () => {
+  it('numere luate întregi: „2,5 buc”, km cu 4 zecimale, al doilea km fără prefix', () => {
+    const a = citesteCantitati('curatare – 2,5 buc suduri', 'CURATARE_SUDURI')
+    expect(a.cantitati.n_suduri).toBeUndefined()
+    expect(a.probleme[0]).toMatch(/ilizibil: 2,5/)
+    expect(citesteCantitati('curatare – 2.5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
+    expect(citesteCantitati('curbe 1,5 buc curbe').cantitati.nr_curbe).toBeUndefined()
+    expect(citesteLocalizare('intre km1+000.1234 – km1+100').ilizibil).toBe(true)
+    expect(citesteLocalizare('intre km1+000 - 1+100')).toMatchObject({ ilizibil: true })
+    expect(citesteLocalizare('intre km1+000 - 1+100').motiv).toMatch(/fără prefix/)
+  })
+  it('PDF: capul tabelului de semnături pe rânduri separate nu intră în concluzii (fără nume în rezultat)', () => {
+    const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
+      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …',
+      'Concluzii: Conform.', 'CTC', 'Zzsintetic Aasintetic', 'RTE']
+    const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true })
+    expect(x.concluzii).toBe('Conform.')
+    expect(JSON.stringify(x)).not.toContain('Zzsintetic')
+    expect(x.semnatari_roluri).toEqual(['ctc', 'rte'])
+  })
+  it('PDF: concluziile continuate pe pagina următoare (după subsol + antet) nu se pierd', () => {
+    const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
+      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …',
+      'Concluzii : Prima parte.', 'CTC Sef Santier DIRIGINTE RTE', 'Numele Zzsintetic Qqfictiv', 'Semnatura',
+      'Cod il_000_001', 'S.C FIRMA SINTETICA SRL', 'OBIECTIVUL: „CONDUCTA SINTETICA', 'PE TRASEU INVENTAT”',
+      'Continuarea concluziilor: lucrarea necesita refacere.', 'Se poate trece la : pat.', 'CTC Sef Santier DIRIGINTE RTE', 'Numele Zzsintetic']
+    const pagini = l.map((_, i) => (i < 10 ? 1 : 2))
+    const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true, pagini })
+    expect(x.concluzii).toBe('Prima parte.\nContinuarea concluziilor: lucrarea necesita refacere.')
+    expect(x.se_poate_trece_la).toBe('pat.')
+    expect(x.ancora.pagini).toEqual([1, 2])
+    expect(x.stare).toBe('sigur')
+    expect(JSON.stringify(x)).not.toContain('Zzsintetic')
+  })
+  it('PDF: antetul paginii fără ghilimeaua de închidere = semnalat, nu înghițit tacit', () => {
+    const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
+      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Concluzii : a.', 'CTC Sef Santier DIRIGINTE RTE',
+      'Cod il_000_001', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']
+    const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true, pagini: l.map((_, i) => (i < 6 ? 1 : 2)) })
+    expect(x.motive.map(m => m.cod)).toContain('antet_pagina_neinchis')
+  })
+  it('cheia semantică ține toată rubrica „Verificările” (alt proiect = alt document)', async () => {
+    const a = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 2', km: 'km2+000 – km2+390' })
+    const b = a.replace('proiectului nr. 9999/2020', 'proiectului nr. 8888/2020')
+    const d = await citesteDocx(await docx(a + b))
+    const { pv: [x, y] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 2/f.docx', subsol: d.subsol })
+    expect(x.proiect_nr).toBe('9999/2020')
+    expect(y.proiect_nr).toBe('8888/2020')
+    expect(textCheieSemantica(x)).not.toBe(textCheieSemantica(y))
+    expect(x.texte_brute.data).toBe('01.10.2025')
+  })
+  it('„Concluzii :” fără text = de verificat', async () => {
+    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100', concluzii: '…….' })))
+    const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
+    expect(x.motive.map(m => m.cod)).toEqual(['concluzii_necompletate'])
+  })
+})
+
 describe('subtraversare dedusă din poziție, dubluri, variante, raport', () => {
   it('dedusă doar între două PV-uri ale aceleiași subtraversări, aceeași zi', async () => {
     const corp = [

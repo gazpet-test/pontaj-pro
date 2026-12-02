@@ -232,6 +232,17 @@ describe('fișierele unui pachet', () => {
     expect(() => redaCamp(undefined)).toThrow(EroareDate)
     expect(redaCamp(null, { ciorna: true })).toEqual({ forma: 'lipsa', text: TEXT_NECUNOSCUT, galben: true })
   })
+  it('regresii r1: acolade care nu formează un câmp; valoare cu acolade; <w:rPr/> scurt la galben', async () => {
+    await expect(analizeazaSablon(await sablon({ corp: CORP + '<w:p><w:r><w:t>{{ camp-gresit }}</w:t></w:r></w:p>' }))).rejects.toThrow(/nu formează un câmp valid/)
+    await expect(analizeazaSablon(await sablon({ corp: CORP + '<w:p><w:r><w:t>text {{ rătăcit</w:t></w:r></w:p>' }))).rejects.toThrow(EroareSablon)
+    await expect(genereazaPvlaDocx(await sablon(), DATE([{ campuri: { ...CAMPURI, concluzii: 'vezi {{nr}}' }, semnatari: SEMN }]))).rejects.toThrow(/acolade/)
+    const corp = CORP.replace(run('{{nr}}', true), '<w:r><w:rPr/><w:t>{{nr}}</w:t></w:r>')
+    const { nr, ...faraNr } = CAMPURI
+    const { octeti } = await genereazaPvlaDocx(await sablon({ corp }), DATE([{ campuri: faraNr, semnatari: SEMN }]), { ciorna: true })
+    const doc = (await deschide(octeti)).doc
+    expect(doc).toContain('<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve">[necunoscut]</w:t></w:r>')
+    for (const r of doc.match(/<w:r(?:\s[^>]*)?>(?:(?!<w:r[\s>])[\s\S])*?<\/w:r>/g)) expect((r.match(/<w:rPr[\s/>]/g) || []).length).toBeLessThanOrEqual(1)
+  })
   it('șablon cu mai multe secțiuni = refuzat', async () => {
     const corp = CORP + '<w:p><w:pPr><w:sectPr/></w:pPr></w:p>'
     await expect(genereazaPvlaDocx(await sablon({ corp }), DATE())).rejects.toThrow(EroareSablon)

@@ -107,6 +107,8 @@ async function analizeazaZip(zip) {
     const vizibile = campuriInText(textVizibil(x))
     const intregi = campuriInWt(x)
     if (vizibile.length !== intregi.length) throw new EroareSablon(`Șablonul are câmpuri {{…}} rupte între bucăți de text (${p}): rescrieți câmpul dintr-o bucată`)
+    // acolade duble care nu formează un câmp valid ({{ camp-gresit }}, „{{” rătăcit) ar rămâne literal în document
+    if (/\{\{|\}\}/.test(textVizibil(x).replace(RX_CAMP, ''))) throw new EroareSablon(`Șablonul are acolade {{ }} care nu formează un câmp valid (${p})`)
     for (const rx of INTERZISE) if (rx.test(textVizibil(x).replace(RX_CAMP, ''))) throw new EroareSablon(`Șablonul conține o mențiune nepermisă (${p})`)
   }
   const { corp } = imparteDocument(doc)
@@ -211,6 +213,8 @@ export function grupeazaPeFisiere(pvuri) {
 const ORDINE_RPR_DUPA_HIGHLIGHT = ['u', 'effect', 'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath']
 function adaugaGalben(runXml) {
   const hl = '<w:highlight w:val="yellow"/>'
+  // <w:rPr/> (gol, scurt) se înlocuiește; altfel ar ieși două <w:rPr> în același run (XML Word invalid)
+  if (/<w:rPr\s*\/>/.test(runXml)) return runXml.replace(/<w:rPr\s*\/>/, `<w:rPr>${hl}</w:rPr>`)
   const m = /<w:rPr>([\s\S]*?)<\/w:rPr>/.exec(runXml)
   if (!m) return runXml.replace(/^(<w:r(?:\s[^>]*)?>)/, `$1<w:rPr>${hl}</w:rPr>`)
   let interior = m[1]
@@ -361,7 +365,7 @@ export async function genereazaPvlaDocx(sablon, date, { ciorna = false } = {}) {
   for (const p of Object.keys(zip.files).filter(x => /^word\/(header|footer)\d*\.xml$/.test(x))) finale[p] = await zip.file(p).async('string')
   for (const [p, x] of Object.entries(finale)) {
     const t = textVizibil(x)
-    if (RX_CAMP.test(t)) { RX_CAMP.lastIndex = 0; throw new EroareSablon(`Au rămas câmpuri necompletate în ${p}`) }
+    if (/\{\{|\}\}/.test(t)) throw new EroareDate(`Au rămas acolade {{ }} în ${p} (câmp necompletat sau o valoare care le conține)`)
     for (const rx of INTERZISE) if (rx.test(t)) throw new EroareDate(`Documentul generat ar conține o mențiune nepermisă (${p})`)
   }
   if (!ciorna && Object.values(finale).some(x => /<w:highlight[\s/>]/.test(x))) throw new EroareSablon('Documentul tipărit nu poate avea text evidențiat')
