@@ -38,7 +38,8 @@ describe('normalizarea v3 în ecran (replica JS a lui fn_sud_cod_normalizeaza)',
     expect(normalizeazaRandBuletin('T10SA1BIS', 10).inlocuieste).toBe('T10S1#SA')
   })
   it('ce nu e clar = nepotrivit cu motiv explicit (nu se ghicește)', () => {
-    for (const [c, motiv] of [['TD10SW5', 'prefix_td_neclar'], ['T10SA1#SA', 'serie_ambigua'], ['T10S1 #SA', 'serie_ambigua'], ['T10SA1R1', 'remediere_ambigua'],
+    // (v3.1, 20270125a: „TD…” nu mai e refuzat în bloc — traversarea de drum are cheia ei, src/izoCodSudurav31.test.js; aici TD fără număr)
+    for (const [c, motiv] of [['TD SW5', 'td_fara_numar'], ['T10SA1#SA', 'serie_ambigua'], ['T10S1 #SA', 'serie_ambigua'], ['T10SA1R1', 'remediere_ambigua'],
       ['T10 S A1', 'format'], ['T3S191/BIS', 'format'], ['T11SA1', 'alt_tronson']]) {
       const n = normalizeazaRandBuletin(c, 10)
       expect([c, n.stare, n.motiv, n.cheie]).toEqual([c, 'nepotrivit', motiv, null])
@@ -130,8 +131,9 @@ describe('consumatorii cheii: SA1 nu se amestecă cu S1', () => {
     expect(p.randuri.map(x => `${x.stare}:${x.cheie}:${x.sufix}`)).toEqual(['ok:T10S1:', 'ok:T10S1#SA:#SA', 'ok:T10S191BIS:BIS', 'remediere:null:#SAR2', 'ok:T10S1#SW:#SW'])
     expect(p.avertismente.filter(a => a.cod === 'inlocuieste').map(a => a.rand)).toEqual([3])
     expect(p.avertismente.find(a => a.cod === 'inlocuieste').detaliu).toMatch(/T10S191BIS înlocuiește sudura tăiată T10S191/)
-    const td = previzualizeazaLocal({ necunoscuta: false, probleme: [], sarite: [], tronson_text: 'T10', randuri: [rand(1, 'TD10SW5'), rand(2, 'T10S1')] }, { tronsonCod: 'T10' })
-    expect(td.blocante).toEqual([{ cod: 'indicativ_necitit', rand: 1, detaliu: 'TD10SW5 (prefix_td_neclar)' }])
+    // (v3.1: TD cu număr = traversare citită; TD0 = refuz cu motivul lui)
+    const td = previzualizeazaLocal({ necunoscuta: false, probleme: [], sarite: [], tronson_text: 'T10', randuri: [rand(1, 'TD0SW5'), rand(2, 'T10S1')] }, { tronsonCod: 'T10' })
+    expect(td.blocante).toEqual([{ cod: 'indicativ_necitit', rand: 1, detaliu: 'TD0SW5 (td_numar)' }])
     // dublura reală pe aceeași serie rămâne dublură
     const dub = previzualizeazaLocal({ necunoscuta: false, probleme: [], sarite: [], tronson_text: 'T10', randuri: [rand(1, 'T10SA1'), rand(2, 'T10 SA 1')] }, { tronsonCod: 'T10' })
     expect(dub.blocante.map(b => b.cod)).toEqual(['indicativ_dublat'])
@@ -142,10 +144,10 @@ describe('consumatorii cheii: SA1 nu se amestecă cu S1', () => {
 describe('coordonatele și inventarul pe normalizatorul v3: S1 și SA1 rămân separate', () => {
   const linii = [
     'T10S1 584100 412300 120', 'T10SA1 584101 412300 120', 'T10 SA2 584102 412300 120', 'T10S2#SA 584102 412300 120', 'GAZPET TR10 SW3 584103 412300 120',
-    'T10SA4R2 584104 412300 120', 'T10SA5RR 584105 412300 120', 'TD10SW5 584106 412300 120', 'T10S6 584107 412300 120 9', 'T11SA1 584108 412300 120',
+    'T10SA4R2 584104 412300 120', 'T10SA5RR 584105 412300 120', 'TD0SW5 584106 412300 120', 'T10S6 584107 412300 120 9', 'T11SA1 584108 412300 120',
     'T10 SA 7 584109 412300 120',
   ]
-  it('fișierul de coordonate: T10SA1 / „T10 SA2” / T10S2#SA = cheia seriei; RR / TD refuzate cu motiv; o coloană numerică în plus nu se lipește', () => {
+  it('fișierul de coordonate: T10SA1 / „T10 SA2” / T10S2#SA = cheia seriei; RR / TD0 refuzate cu motiv; o coloană numerică în plus nu se lipește', () => {
     const r = parseazaCoordonate(linii.join('\n'), 'T10')
     expect(r.map(x => [x.linie, x.stare, x.cheie, x.canon, x.motiv])).toEqual([
       [1, 'ok', '10|1|', 'T10S1', null],
@@ -155,7 +157,7 @@ describe('coordonatele și inventarul pe normalizatorul v3: S1 și SA1 rămân s
       [5, 'ok', '10|3|#SW', 'T10S3#SW', null],
       [6, 'ok', '10|4|#SA', 'T10S4#SA', null],
       [7, 'nesigur', null, null, 'cod_remediere_ambigua'],
-      [8, 'nesigur', null, null, 'cod_prefix_td_neclar'],
+      [8, 'nesigur', null, null, 'cod_td_numar'],
       [9, 'ilizibil', null, null, 'campuri_5'],
       [10, 'nepotrivit', '11|1|#SA', 'T11S1#SA', 'tronson_11'],
       [11, 'ilizibil', null, null, 'campuri_6'],

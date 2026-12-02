@@ -47,7 +47,7 @@ SELECT k.conname, pg_get_constraintdef(k.oid) AS definitie, k.convalidated,
        END AS egal
   FROM pg_constraint k WHERE k.conrelid = 'public.ctc_documente_carte'::regclass AND k.contype = 'c' ORDER BY 1;
 \echo === 1b. ctc_documente_carte: trigger-ele (astepta DOAR ctc_documente_carte_updated_at), RLS / proprietar, politicile
-SELECT (SELECT string_agg(tgname::text || ' (' || tgenabled || ')', ', ' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_documente_carte'::regclass AND NOT tgisinternal) AS triggere,
+SELECT (SELECT string_agg(tgname::text || ' (' || tgenabled::text || ')', ', ' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_documente_carte'::regclass AND NOT tgisinternal) AS triggere,
        (SELECT relrowsecurity::text || '/' || relforcerowsecurity::text || '/' || pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.ctc_documente_carte'::regclass) AS rls_force_proprietar,
        pg_size_pretty(pg_total_relation_size('public.ctc_documente_carte')) AS marime;
 SELECT p.polname, p.polcmd, (SELECT string_agg(pg_get_userbyid(x), ',') FROM unnest(p.polroles) x) AS roluri FROM pg_policy p WHERE p.polrelid = 'public.ctc_documente_carte'::regclass ORDER BY 1;

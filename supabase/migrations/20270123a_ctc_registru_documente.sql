@@ -319,7 +319,7 @@ COMMENT ON TABLE public.ctc_registru_serii IS '[CTC S0b] Seriile registrului com
 
 CREATE TABLE public.ctc_registru_documente (
   id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  document_uid            uuid NOT NULL,
+  document_uid            uuid NOT NULL DEFAULT gen_random_uuid(),   -- valoarea implicită: funcțiile registrului nu cheamă gen_random_uuid() (postcondiția apelurilor)
   carte_id                bigint NOT NULL REFERENCES public.ctc_carti(id),
   volum                   text NOT NULL CHECK (public.fn_ctc_config_optiuni() -> 'volume' ? volum),
   tip_document            text NOT NULL CHECK (public.fn_ctc_config_optiuni() -> 'numerotare' -> 'tipuri' ? tip_document),
@@ -683,9 +683,9 @@ BEGIN
     RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
   END IF;
   v_roluri := ARRAY(SELECT DISTINCT r FROM unnest(v_poz.roluri_semnatari || coalesce(p_roluri_extra, '{}')) r ORDER BY r);
-  INSERT INTO public.ctc_registru_documente (document_uid, carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, versiune, stare,
+  INSERT INTO public.ctc_registru_documente (carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, versiune, stare,
                                              roluri_cerute, creat_de, actualizat_de)
-  VALUES (gen_random_uuid(), p_carte, v_poz.volum, v_tip, v_poz.id, p_unitate, p_proba, 'emis', 1, 'ciorna', v_roluri, auth.uid(), auth.uid())
+  VALUES (p_carte, v_poz.volum, v_tip, v_poz.id, p_unitate, p_proba, 'emis', 1, 'ciorna', v_roluri, auth.uid(), auth.uid())
   RETURNING * INTO v_d;
   IF p_tipareste THEN v_d := public.fn_ctc_registru_aloca(v_d.id, v_cfg.id); END IF;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
@@ -964,9 +964,9 @@ BEGIN
   IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN
     RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
   END IF;
-  INSERT INTO public.ctc_registru_documente (document_uid, carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, serie_id,
+  INSERT INTO public.ctc_registru_documente (carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, serie_id,
                                              numar_tiparit, numar_canonic, versiune, stare, roluri_cerute, creat_de, actualizat_de)
-  VALUES (gen_random_uuid(), v_carte, v_s.volum, v_tip, v_poz.id, p_unitate, p_proba, 'import_istoric', v_s.id,
+  VALUES (v_carte, v_s.volum, v_tip, v_poz.id, p_unitate, p_proba, 'import_istoric', v_s.id,
           p_numar_tiparit, btrim(p_numar_canonic), 1, 'tiparit', v_poz.roluri_semnatari, auth.uid(), auth.uid())
   RETURNING * INTO v_d;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
@@ -1174,6 +1174,10 @@ BEGIN
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
   IF v_n <> 21 THEN RAISE EXCEPTION '20270123a: postconditie: % functii fn_ctc_ noi (asteptat 21)', v_n; END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR auth.uid(), funcțiile lor și cele 5 permise (v_permise, după nume); nimic dinamic
+  -- Perimetru: verificare LEXICALĂ a formei nume"?<spații>( (după nume, în orice schemă; comentariile / șirurile pot da și alarme false).
+  -- Riscuri reziduale declarate, neacoperite: un comentariu între nume și „(” (ex. f/**/()), funcțiile chemate prin casturi / operatori.
+  -- Corpurile de aici nu au astfel de forme (review + regresia supabase/tests/…_postconditie_apeluri.sql). Fără excepții: și gen_random_uuid() ar fi prinsă
+  -- (pgcrypto o dublează în extensions), de aceea document_uid ia valoarea implicită a coloanei. Jakarinos r5–r7.
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
     FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
     JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid

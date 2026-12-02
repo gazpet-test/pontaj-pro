@@ -856,6 +856,42 @@ console.log('3c. normalizatorul v3 (20270124a, aplicată DUPĂ 20270117a): serii
   ok((r.rows?.[0]?.p?.disparute || []).map(x => x.cheie).join() === 'T1S1', 'fără S1 în sursă: dispare DOAR T1S1 (nu SA1 / SW1 / SR1)', r.rows?.[0]?.p?.disparute)
   await db.close()
 }
+console.log('3d. normalizatorul v3.1 (20270125a, după 20270124a): sudurile de pe traversarea de drum „TD14” sunt ALTE suduri decât cele de pe traseu cu același număr')
+{
+  // ordinea producției: 20270120a (v2) → 20270117a → 20270124a (v3) → 20270125a (v3.1, corpul copiat din migrare + ștampilele recalculate, ca acolo)
+  const MIG25 = citeste('supabase/migrations/20270125a_izometrie_cod_sudura_v31.sql')
+  const capV31 = 'CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza('
+  const NORM_V31 = MIG25.slice(MIG25.indexOf(capV31), MIG25.indexOf('END $f$;', MIG25.indexOf(capV31)) + 'END $f$;'.length)
+  const db = await bazaNoua()
+  await db.exec(`${NORM_V2} ${RESTAMP}`)
+  const a = await livreaza(db, MIG)
+  ok(a.ok, '20270117a se aplică pe v2 (înaintea lui 20270124a / 20270125a)' + (a.ok ? '' : ': ' + a.eroare))
+  await db.exec(`${NORM_V31} ${RESTAMP}`)
+  ok(md5(corp(NORM_V31, capV31)) === md5(corp(MIG25, capV31)) && JSON.stringify((await q(db, 'SELECT public.fn_sud_cod_normalizeaza($1, 1) AS n', ['TR1 TD14 SW1']))[0].n?.cheie) === '"T1S1#SW@TD14"'
+    && JSON.stringify((await q(db, 'SELECT public.fn_izo_porti_lipsa() AS p'))[0].p) === '[]', 'normalizatorul v3.1 instalat (corpul 20270125a), porțile verzi')
+  // cazul real Lot 1 (pe T1 aici): SW1 / SW2 pe traseu și SW1 / SW2 pe traversarea TD14, plus S5 pe traversare (seria S) și o remediere numerotată
+  const PV31 = payload('fv31', 'T1', [rand(1, 'GAZPET TR1 SW1', null), rand(2, 'GAZPET TR1 TD14 SW1', null), rand(3, 'TR1 SW2', null), rand(4, 'TR1 TD14 SW2', null),
+    rand(5, 'TR1 TD14 S5', null), rand(6, 'TR1 TD14 SW3R2', null)])
+  let r = await plan(db, 'MPA', PA, TA1, PV31)
+  const v = r.rows?.[0]?.p
+  ok(v?.aplicabil === true && v.randuri.map(x => `${x.cheie}:${x.nr}:${x.sufix}:${x.remediere}:${x.operatie}`).join(',')
+    === 'T1S1#SW:1:#SW:0:adaugata,T1S1#SW@TD14:1:#SW@TD14:0:adaugata,T1S2#SW:2:#SW:0:adaugata,T1S2#SW@TD14:2:#SW@TD14:0:adaugata,T1S5@TD14:5:@TD14:0:adaugata,T1S3#SW@TD14:3:#SW@TD14:2:adaugata',
+  'planul v3.1: SW1 / SW2 de pe traseu și de pe TD14 = patru suduri (fără „indicativ_dublat”), TD14 S5 distinctă, TD14 SW3R2 = remedierea 2', v && (v.randuri || []).map(x => [x.cheie, x.sufix, x.remediere]))
+  r = await aplicaRpc(db, 'MPA', PA, TA1, 'imp-v31', PV31, 'traversare v3.1')
+  ok(!r.code && r.rows[0].r.numar.adaugate === 6, 'aplicarea v3.1: 6 suduri adăugate' + (r.code ? ': ' + r.message : ''))
+  r = await q(db, `SELECT string_agg(s.nr || ':' || s.sufix, ',' ORDER BY s.nr, s.sufix) AS l FROM public.izo_suduri s WHERE s.tronson_id = ${TA1} AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'`)
+  ok(r[0]?.l === '1:#SW,1:#SW@TD14,2:#SW,2:#SW@TD14,3:#SW@TD14,5:@TD14', 'izo_suduri: (nr, sufix) distincte traseu / traversare, unicitatea (proiect, tronson, nr, sufix) le ține separat: ' + r[0]?.l)
+  // reimportul aceleiași surse = nimic schimbat, nimic „dispărut” (cheia T + tronson + S + nr + sufix refăcută de plan = cheia normalizatorului)
+  r = await plan(db, 'MPA', PA, TA1, PV31)
+  ok(r.rows?.[0]?.p?.numar?.neschimbate === 6 && r.rows[0].p.numar.disparute === 0, 'reimportul: 6 neschimbate, 0 dispărute', r.rows?.[0]?.p?.numar)
+  // TD14 SW1 dispare din sursă → doar ea e „dispărută”, nu și SW1 de pe traseu
+  r = await plan(db, 'MPA', PA, TA1, payload('fv31b', 'T1', PV31.randuri.filter(x => x.indicativ !== 'GAZPET TR1 TD14 SW1')))
+  ok((r.rows?.[0]?.p?.disparute || []).map(x => x.cheie).join() === 'T1S1#SW@TD14', 'fără TD14 SW1 în sursă: dispare DOAR T1S1#SW@TD14 (nu SW1 de pe traseu)', r.rows?.[0]?.p?.disparute)
+  // TD fără număr = rând refuzat cu motivul lui (blocant), nu ghicit
+  r = await plan(db, 'MPA', PA, TA1, payload('fv31c', 'T1', [rand(1, 'TR1 TD SW9', null), rand(2, 'T1S1', null)]))
+  ok(r.rows?.[0]?.p?.aplicabil === false && JSON.stringify(r.rows[0].p.blocante || []).includes('td_fara_numar'), 'TD fără număr: planul nu e aplicabil, motivul td_fara_numar apare', r.rows?.[0]?.p?.blocante)
+  await db.close()
+}
 
 console.log('4. revenirea: aplicare → revenire → reaplicare; refuzurile revenirii (nimic schimbat)')
 {

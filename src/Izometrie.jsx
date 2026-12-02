@@ -26,6 +26,8 @@ import { generateCentralizatorXlsx } from './exportCentralizatorXlsx.js'
 import { citesteArhivaNdt, executaExportIzo, descarcaExportIstoric, stergeExportIstoric, esteLivrareSeparata } from './izoExportIzoBd.js'
 import { evalueazaExportIzo, grupeazaLipsuri, cereMetode, stareButonExport, coloaneAfisate, METODA_CAMP, diferenteFotografie, numeExportIzo, codDocumentAfisat, MOTIV_DEBLOCARE_MIN } from './lib/izoExportIzo.js'
 import { normalizeazaRandBuletin, stareMetoda } from './lib/izoNdt.js'
+import IzoExportInventarModal from './IzoExportInventarModal.jsx'   // PR5 „Export INVENTAR după lansare” (BULETINE_NDT_SPEC §16, R6–R8)
+import { pachetPermiteInventar } from './lib/izoExportInventar.js'
 import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
@@ -35,6 +37,7 @@ const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m =
 const IzoBandaTronson = lazy(() => import('./IzoBandaTronson.jsx'))   // banda conductei pe km, doar citire (docs/izometrie/CONDUCTA_TRONSOANE_SPEC.md)
 const IzoBuletineNdt = lazy(() => import('./IzoBuletineNdt.jsx'))     // arhiva buletinelor NDT pe tronson (docs/izometrie/BULETINE_NDT_SPEC.md)
 const IzoImportSuduriDosar = lazy(() => import('./IzoImportSuduriDosar.jsx'))   // CTC S1: sudurile din dosar (schema la zi) → izo_suduri (docs/ctc/S1_IMPORT_SUDURI_DOSAR.md)
+const IzoCoordonateClase = lazy(() => import('./IzoCoordonateClase.jsx'))   // coordonatele sudurilor + clasele de locație pe tronson (BULETINE_NDT_SPEC §15, §16; PR4)
 
 // Theme — paletă G consistentă cu Logistica/HR/Admin
 const G = {
@@ -138,10 +141,12 @@ export default function IzometriePage({ initialProiectId } = {}) {
   const [vedere, setVedere] = useState('pachete')
   const gardaNdt = useRef(null)   // ecranul NDT înregistrează aici „poate pleca?” (citire nesalvată → confirmare la schimbarea vederii)
   const gardaDosar = useRef(null) // importul din dosar: aplicare în curs / cu rezultat necunoscut → confirmare (cererea rămâne salvată și reluată)
+  const gardaCoord = useRef(null) // coordonate & clase: panou deschis (încărcare / clase nesalvate) → confirmare
   const schimbaVedere = k => {
     if (k === vedere) return
     if (vedere === 'ndt' && gardaNdt.current && !gardaNdt.current()) return
     if (vedere === 'dosar' && gardaDosar.current && !gardaDosar.current()) return
+    if (vedere === 'coord' && gardaCoord.current && !gardaCoord.current()) return
     setVedere(k)
   }
   const { toast, show } = useToast()
@@ -266,7 +271,7 @@ export default function IzometriePage({ initialProiectId } = {}) {
   // comutatorul Pachete ↔ Stoc țeavă (registrul izometrie, doar citire)
   const comutator = (
     <div style={{ display:'flex', flexWrap:'wrap', gap:8, marginBottom:16 }}>
-      {[['pachete', '📐 Pachete lansare'], ['stoc', '🧱 Stoc țeavă (registru)'], ['teren', '👷 Teren (tabletă)'], ['aprobare', '✅ Aprobare teren (MP)'], ['depozit', '📦 Gestionar (depozit)'], ['banda', '📏 Bandă tronson (citire)'], ['ndt', '🧪 Buletine NDT'], ['dosar', '📥 Import suduri (dosar)']].map(([k, l]) => (
+      {[['pachete', '📐 Pachete lansare'], ['stoc', '🧱 Stoc țeavă (registru)'], ['teren', '👷 Teren (tabletă)'], ['aprobare', '✅ Aprobare teren (MP)'], ['depozit', '📦 Gestionar (depozit)'], ['banda', '📏 Bandă tronson (citire)'], ['ndt', '🧪 Buletine NDT'], ['dosar', '📥 Import suduri (dosar)'], ['coord', '📍 Coordonate & clase']].map(([k, l]) => (
         <button key={k} onClick={() => schimbaVedere(k)} style={{
           padding:'8px 16px', fontSize:13, fontWeight:700, cursor:'pointer', borderRadius:8, fontFamily:'inherit',
           background: vedere === k ? '#58A6FF22' : 'transparent', color: vedere === k ? '#58A6FF' : G.muted,
@@ -283,6 +288,8 @@ export default function IzometriePage({ initialProiectId } = {}) {
   if (vedere === 'ndt') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă buletinele…</p>}><IzoBuletineNdt key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaNdt.current = f }} /></Suspense></div>
 
   if (vedere === 'dosar') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă importul…</p>}><IzoImportSuduriDosar key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaDosar.current = f }} /></Suspense></div>
+
+  if (vedere === 'coord') return <div style={S.page}>{comutator}<Suspense fallback={<p>Se încarcă coordonatele…</p>}><IzoCoordonateClase key={proiectId} proiectId={proiectId} tronsoane={tronsoane} initialTronsonId={tronsonId} onGarda={f => { gardaCoord.current = f }} /></Suspense></div>
 
   if (vedere === 'aprobare' || vedere === 'depozit') {
     const Birou = vedere === 'aprobare' ? IzometrieAprobare : IzometrieGestionar
@@ -639,6 +646,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   const [showExport, setShowExport] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportHistory, setExportHistory] = useState([]) // documente generate anterior
+  const [showInventar, setShowInventar] = useState(false) // PR5: fereastra „Export INVENTAR după lansare”
   // Sub-faza Y: Upload PDF aprobat Transgaz
   const [showAprobat, setShowAprobat] = useState(false)
   const [uploadingAprobat, setUploadingAprobat] = useState(false)
@@ -1673,6 +1681,21 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
           {exporting ? '⏳ Generez...' : '📤 Export IZO înainte de lansare'}
         </button>
         <button
+          onClick={() => setShowInventar(true)}
+          disabled={!pachetPermiteInventar(pachet) || !tevi.length}
+          style={{
+            ...S.btnS, padding:'6px 12px',
+            borderColor: pachetPermiteInventar(pachet) && tevi.length ? G.blue : G.border,
+            color: pachetPermiteInventar(pachet) && tevi.length ? G.blue : G.muted,
+            background: pachetPermiteInventar(pachet) && tevi.length ? G.blue+'14' : 'transparent',
+            opacity: pachetPermiteInventar(pachet) && tevi.length ? 1 : 0.5,
+            cursor: pachetPermiteInventar(pachet) && tevi.length ? 'pointer' : 'not-allowed',
+          }}
+          title={pachetPermiteInventar(pachet) ? 'Inventarul sudurilor pachetului: coordonate, clasa de locație, elementele amonte / aval' : 'Doar pentru pachetele aprobate / lansate'}
+        >
+          📋 Export INVENTAR după lansare
+        </button>
+        <button
           onClick={() => setShowAprobat(true)}
           style={{
             ...S.btnS, padding:'6px 12px',
@@ -1823,6 +1846,21 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
           onDeleteHistory={deleteHistory}
           onSalt={saltLaRand}
           onDeschideBuletine={onDeschideBuletine}
+        />
+      )}
+
+      {/* MODAL: Export INVENTAR după lansare (PR5): fereastra își citește singură fotografia tronsonului */}
+      {showInventar && pachetPermiteInventar(pachet) && (
+        <IzoExportInventarModal
+          key={pachet.id}
+          pachet={pachet}
+          tronson={tronson}
+          onClose={() => setShowInventar(false)}
+          onSuccess={onSuccess}
+          onError={onError}
+          onWarn={onWarn}
+          onSalt={poz => { setShowInventar(false); saltLaRand(poz) }}
+          onSurseSchimbate={id => { if (pachetIdRef.current === id) { refetchPachet(); refetchTevi() } }}
         />
       )}
 

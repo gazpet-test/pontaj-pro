@@ -1,0 +1,325 @@
+# 20270126a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ctc_autorizatii_domeniu.autorizatie_id	creat
+coloana	coloana public.ctc_autorizatii_domeniu.creat_de	creat
+coloana	coloana public.ctc_autorizatii_domeniu.creat_la	creat
+coloana	coloana public.ctc_autorizatii_domeniu.diametru_max_mm	creat
+coloana	coloana public.ctc_autorizatii_domeniu.diametru_min_mm	creat
+coloana	coloana public.ctc_autorizatii_domeniu.grosime_max_mm	creat
+coloana	coloana public.ctc_autorizatii_domeniu.grosime_min_mm	creat
+coloana	coloana public.ctc_autorizatii_domeniu.id	creat
+coloana	coloana public.ctc_autorizatii_domeniu.inlocuita_de	creat
+coloana	coloana public.ctc_autorizatii_domeniu.inlocuita_la	creat
+coloana	coloana public.ctc_autorizatii_domeniu.motiv	creat
+coloana	coloana public.ctc_autorizatii_domeniu.observatii	creat
+coloana	coloana public.ctc_autorizatii_domeniu.procedee	creat
+coloana	coloana public.ctc_autorizatii_domeniu.stare	creat
+coloana	coloana public.ctc_autorizatii_domeniu.versiune	creat
+coloana	coloana public.ctc_poansoane.actualizat_de	creat
+coloana	coloana public.ctc_poansoane.actualizat_la	creat
+coloana	coloana public.ctc_poansoane.cod	creat
+coloana	coloana public.ctc_poansoane.creat_de	creat
+coloana	coloana public.ctc_poansoane.creat_la	creat
+coloana	coloana public.ctc_poansoane.de_la	creat
+coloana	coloana public.ctc_poansoane.employee_id	creat
+coloana	coloana public.ctc_poansoane.extern_id	creat
+coloana	coloana public.ctc_poansoane.id	creat
+coloana	coloana public.ctc_poansoane.motiv_retragere	creat
+coloana	coloana public.ctc_poansoane.pana_la	creat
+coloana	coloana public.ctc_poansoane.retrasa_de	creat
+coloana	coloana public.ctc_poansoane.retrasa_la	creat
+coloana	coloana public.ctc_poansoane.stare	creat
+coloana	coloana public.ctc_proceduri_sudare.creat_de	creat
+coloana	coloana public.ctc_proceduri_sudare.creat_la	creat
+coloana	coloana public.ctc_proceduri_sudare.data_emitere	creat
+coloana	coloana public.ctc_proceduri_sudare.diametru_max_mm	creat
+coloana	coloana public.ctc_proceduri_sudare.diametru_min_mm	creat
+coloana	coloana public.ctc_proceduri_sudare.fara_expirare	creat
+coloana	coloana public.ctc_proceduri_sudare.fisier_path	creat
+coloana	coloana public.ctc_proceduri_sudare.grosime_max_mm	creat
+coloana	coloana public.ctc_proceduri_sudare.grosime_min_mm	creat
+coloana	coloana public.ctc_proceduri_sudare.id	creat
+coloana	coloana public.ctc_proceduri_sudare.material_grupe	creat
+coloana	coloana public.ctc_proceduri_sudare.motiv_retragere	creat
+coloana	coloana public.ctc_proceduri_sudare.numar	creat
+coloana	coloana public.ctc_proceduri_sudare.observatii	creat
+coloana	coloana public.ctc_proceduri_sudare.pozitii	creat
+coloana	coloana public.ctc_proceduri_sudare.procedee	creat
+coloana	coloana public.ctc_proceduri_sudare.retrasa_de	creat
+coloana	coloana public.ctc_proceduri_sudare.retrasa_la	creat
+coloana	coloana public.ctc_proceduri_sudare.revizie	creat
+coloana	coloana public.ctc_proceduri_sudare.stare	creat
+coloana	coloana public.ctc_proceduri_sudare.tip	creat
+coloana	coloana public.ctc_proceduri_sudare.tip_imbinare	creat
+coloana	coloana public.ctc_proceduri_sudare.valabil_pana	creat
+coloana	coloana public.ctc_sudare_intentii.amprenta	creat
+coloana	coloana public.ctc_sudare_intentii.cheie	creat
+coloana	coloana public.ctc_sudare_intentii.creat_de	creat
+coloana	coloana public.ctc_sudare_intentii.creat_la	creat
+coloana	coloana public.ctc_sudare_intentii.operatie	creat
+coloana	coloana public.ctc_sudare_intentii.rezultat_id	creat
+coloana	coloana public.ctc_sudare_istoric.de	creat
+coloana	coloana public.ctc_sudare_istoric.dupa	creat
+coloana	coloana public.ctc_sudare_istoric.id	creat
+coloana	coloana public.ctc_sudare_istoric.inainte	creat
+coloana	coloana public.ctc_sudare_istoric.la	creat
+coloana	coloana public.ctc_sudare_istoric.motiv	creat
+coloana	coloana public.ctc_sudare_istoric.operatie	creat
+coloana	coloana public.ctc_sudare_istoric.proiect_id	creat
+coloana	coloana public.ctc_sudare_istoric.rand_id	creat
+coloana	coloana public.ctc_sudare_istoric.tabel	creat
+coloana	coloana public.ctc_sudura_executii.actualizat_de	creat
+coloana	coloana public.ctc_sudura_executii.actualizat_la	creat
+coloana	coloana public.ctc_sudura_executii.creat_de	creat
+coloana	coloana public.ctc_sudura_executii.creat_la	creat
+coloana	coloana public.ctc_sudura_executii.data_executie	creat
+coloana	coloana public.ctc_sudura_executii.diametru_ctc_mm	creat
+coloana	coloana public.ctc_sudura_executii.grosime_ctc_mm	creat
+coloana	coloana public.ctc_sudura_executii.id	creat
+coloana	coloana public.ctc_sudura_executii.motiv_modificare	creat
+coloana	coloana public.ctc_sudura_executii.motiv_retragere	creat
+coloana	coloana public.ctc_sudura_executii.observatii	creat
+coloana	coloana public.ctc_sudura_executii.procedee_ctc	creat
+coloana	coloana public.ctc_sudura_executii.procedura_id	creat
+coloana	coloana public.ctc_sudura_executii.proiect_id	creat
+coloana	coloana public.ctc_sudura_executii.remediere	creat
+coloana	coloana public.ctc_sudura_executii.retrasa_de	creat
+coloana	coloana public.ctc_sudura_executii.retrasa_la	creat
+coloana	coloana public.ctc_sudura_executii.stare	creat
+coloana	coloana public.ctc_sudura_executii.sudura_id	creat
+coloana	coloana public.ctc_sudura_executii.tronson_id	creat
+coloana	coloana public.ctc_sudura_executii.versiune	creat
+coloana	coloana public.ctc_sudura_sudori.autorizatie_id	creat
+coloana	coloana public.ctc_sudura_sudori.creat_de	creat
+coloana	coloana public.ctc_sudura_sudori.creat_la	creat
+coloana	coloana public.ctc_sudura_sudori.employee_id	creat
+coloana	coloana public.ctc_sudura_sudori.executie_id	creat
+coloana	coloana public.ctc_sudura_sudori.extern_id	creat
+coloana	coloana public.ctc_sudura_sudori.id	creat
+coloana	coloana public.ctc_sudura_sudori.motiv_retragere	creat
+coloana	coloana public.ctc_sudura_sudori.poanson_id	creat
+coloana	coloana public.ctc_sudura_sudori.proiect_id	creat
+coloana	coloana public.ctc_sudura_sudori.retrasa_de	creat
+coloana	coloana public.ctc_sudura_sudori.retrasa_la	creat
+coloana	coloana public.ctc_sudura_sudori.stare	creat
+coloana	coloana public.ctc_sudura_sudori.sursa	creat
+coloana	coloana public.ctc_wps_wpqr.creat_de	creat
+coloana	coloana public.ctc_wps_wpqr.creat_la	creat
+coloana	coloana public.ctc_wps_wpqr.wpqr_id	creat
+coloana	coloana public.ctc_wps_wpqr.wpqr_tip	creat
+coloana	coloana public.ctc_wps_wpqr.wps_id	creat
+coloana	coloana public.ctc_wps_wpqr.wps_tip	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_diametru_ck	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_diametru_max_mm_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_diametru_min_mm_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_grosime_ck	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_grosime_max_mm_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_grosime_min_mm_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_inlocuita_ck	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_motiv_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_motiv_ck	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_observatii_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_pkey	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_procedee_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_stare_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_versiune_check	creat
+constrangere	constrangere tabel public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_versiune_uq	creat
+constrangere	constrangere tabel public.ctc_poansoane.ctc_poansoane_cod_check	creat
+constrangere	constrangere tabel public.ctc_poansoane.ctc_poansoane_motiv_retragere_check	creat
+constrangere	constrangere tabel public.ctc_poansoane.ctc_poansoane_perioada_ck	creat
+constrangere	constrangere tabel public.ctc_poansoane.ctc_poansoane_pkey	creat
+constrangere	constrangere tabel public.ctc_poansoane.ctc_poansoane_retrasa_ck	creat
+constrangere	constrangere tabel public.ctc_poansoane.ctc_poansoane_stare_check	creat
+constrangere	constrangere tabel public.ctc_poansoane.ctc_poansoane_titular_ck	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_diametru_ck	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_diametru_max_mm_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_diametru_min_mm_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_expirare_ck	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_fisier_path_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_grosime_ck	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_grosime_max_mm_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_grosime_min_mm_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_id_tip_uq	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_material_grupe_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_motiv_retragere_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_numar_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_observatii_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_perioada_ck	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_pkey	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_pozitii_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_procedee_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_retrasa_ck	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_revizie_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_stare_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_tip_check	creat
+constrangere	constrangere tabel public.ctc_proceduri_sudare.ctc_proceduri_sudare_tip_imbinare_check	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_hr_decizie_ck	creat
+constrangere	constrangere tabel public.ctc_registru_semnaturi.ctc_registru_semnaturi_hr_decizie_s9a_ck	sters
+constrangere	constrangere tabel public.ctc_sudare_intentii.ctc_sudare_intentii_amprenta_check	creat
+constrangere	constrangere tabel public.ctc_sudare_intentii.ctc_sudare_intentii_operatie_check	creat
+constrangere	constrangere tabel public.ctc_sudare_intentii.ctc_sudare_intentii_pkey	creat
+constrangere	constrangere tabel public.ctc_sudare_istoric.ctc_sudare_istoric_operatie_check	creat
+constrangere	constrangere tabel public.ctc_sudare_istoric.ctc_sudare_istoric_pkey	creat
+constrangere	constrangere tabel public.ctc_sudare_istoric.ctc_sudare_istoric_tabel_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_diametru_ctc_mm_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_grosime_ctc_mm_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_motiv_modificare_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_motiv_retragere_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_observatii_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_pkey	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_procedee_ctc_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_procedura_id_fkey	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_remediere_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_retrasa_ck	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_stare_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_versiune_check	creat
+constrangere	constrangere tabel public.ctc_sudura_executii.ctc_sudura_executii_versiune_ck	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_executie_id_fkey	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_motiv_retragere_check	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_pkey	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_poanson_id_fkey	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_retrasa_ck	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_stare_check	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_sursa_check	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_sursa_ck	creat
+constrangere	constrangere tabel public.ctc_sudura_sudori.ctc_sudura_sudori_titular_ck	creat
+constrangere	constrangere tabel public.ctc_wps_wpqr.ctc_wps_wpqr_pk	creat
+constrangere	constrangere tabel public.ctc_wps_wpqr.ctc_wps_wpqr_wpqr_fk	creat
+constrangere	constrangere tabel public.ctc_wps_wpqr.ctc_wps_wpqr_wpqr_tip_check	creat
+constrangere	constrangere tabel public.ctc_wps_wpqr.ctc_wps_wpqr_wps_fk	creat
+constrangere	constrangere tabel public.ctc_wps_wpqr.ctc_wps_wpqr_wps_tip_check	creat
+functie	functie public.fn_ctc_domeniu_confirma(uuid,bigint,text[],numeric,numeric,numeric,numeric,integer,text,text)	creat
+functie	functie public.fn_ctc_executie_retrage(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_executie_salveaza(uuid,bigint,integer,date,bigint,text[],numeric,numeric,text,integer,text)	creat
+functie	functie public.fn_ctc_poansoane_parseaza(text)	creat
+functie	functie public.fn_ctc_poanson_adauga(uuid,text,integer,bigint,date,date)	creat
+functie	functie public.fn_ctc_poanson_inchide(uuid,bigint,date)	creat
+functie	functie public.fn_ctc_poanson_retrage(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_procedura_adauga(uuid,text,text,text,date,date,boolean,text[],text[],numeric,numeric,numeric,numeric,text[],text[],bigint[],text)	creat
+functie	functie public.fn_ctc_procedura_retrage(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_procedura_scan(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_semnatari_perioade(bigint)	creat
+functie	functie public.fn_ctc_semnatari_titular_garda()	creat
+functie	functie public.fn_ctc_semnatari_verifica(bigint)	creat
+functie	functie public.fn_ctc_sudare_domeniu_garda()	creat
+functie	functie public.fn_ctc_sudare_executie_garda()	creat
+functie	functie public.fn_ctc_sudare_intentie(uuid,text,text)	creat
+functie	functie public.fn_ctc_sudare_intentie_garda()	creat
+functie	functie public.fn_ctc_sudare_istoric_scrie()	creat
+functie	functie public.fn_ctc_sudare_optiuni()	creat
+functie	functie public.fn_ctc_sudare_poanson_garda()	creat
+functie	functie public.fn_ctc_sudare_procedura_garda()	creat
+functie	functie public.fn_ctc_sudare_refuz_stergere()	creat
+functie	functie public.fn_ctc_sudare_sudor_garda()	creat
+functie	functie public.fn_ctc_sudare_wps_wpqr_garda()	creat
+functie	functie public.fn_ctc_sudor_adauga(uuid,bigint,integer,bigint,bigint,bigint)	creat
+functie	functie public.fn_ctc_sudor_retrage(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_sudori_persoane()	creat
+functie	functie public.fn_ctc_sudori_propune(bigint,bigint,bigint,integer)	creat
+functie	functie public.fn_ctc_sudori_verificare(bigint,bigint,bigint,integer)	creat
+functie	functie public.fn_ctc_titulari(bigint,text,date)	creat
+functie	functie public.fn_ctc_titulari_interne(bigint,text,date)	creat
+functie	functie public.fn_ctc_titulari_perioade_interne(bigint)	creat
+politica	politica public.ctc_autorizatii_domeniu.ctc_autorizatii_domeniu_select	creat
+politica	politica public.ctc_poansoane.ctc_poansoane_select	creat
+politica	politica public.ctc_proceduri_sudare.ctc_proceduri_sudare_select	creat
+politica	politica public.ctc_sudare_intentii.ctc_sudare_intentii_select	creat
+politica	politica public.ctc_sudare_istoric.ctc_sudare_istoric_select	creat
+politica	politica public.ctc_sudura_executii.ctc_sudura_executii_select	creat
+politica	politica public.ctc_sudura_sudori.ctc_sudura_sudori_select	creat
+politica	politica public.ctc_wps_wpqr.ctc_wps_wpqr_select	creat
+relatie	relatie public.ctc_autorizatii_domeniu	creat
+relatie	relatie public.ctc_autorizatii_domeniu_activa_uq	creat
+relatie	relatie public.ctc_autorizatii_domeniu_id_seq	creat
+relatie	relatie public.ctc_autorizatii_domeniu_pkey	creat
+relatie	relatie public.ctc_autorizatii_domeniu_versiune_uq	creat
+relatie	relatie public.ctc_poansoane	creat
+relatie	relatie public.ctc_poansoane_cod_ix	creat
+relatie	relatie public.ctc_poansoane_id_seq	creat
+relatie	relatie public.ctc_poansoane_pkey	creat
+relatie	relatie public.ctc_proceduri_sudare	creat
+relatie	relatie public.ctc_proceduri_sudare_cheie_uq	creat
+relatie	relatie public.ctc_proceduri_sudare_id_seq	creat
+relatie	relatie public.ctc_proceduri_sudare_id_tip_uq	creat
+relatie	relatie public.ctc_proceduri_sudare_pkey	creat
+relatie	relatie public.ctc_sudare_intentii	creat
+relatie	relatie public.ctc_sudare_intentii_pkey	creat
+relatie	relatie public.ctc_sudare_istoric	creat
+relatie	relatie public.ctc_sudare_istoric_id_seq	creat
+relatie	relatie public.ctc_sudare_istoric_pkey	creat
+relatie	relatie public.ctc_sudare_istoric_rand_ix	creat
+relatie	relatie public.ctc_sudura_executii	creat
+relatie	relatie public.ctc_sudura_executii_cheie_uq	creat
+relatie	relatie public.ctc_sudura_executii_id_seq	creat
+relatie	relatie public.ctc_sudura_executii_pkey	creat
+relatie	relatie public.ctc_sudura_executii_tronson_ix	creat
+relatie	relatie public.ctc_sudura_sudori	creat
+relatie	relatie public.ctc_sudura_sudori_angajat_uq	creat
+relatie	relatie public.ctc_sudura_sudori_extern_uq	creat
+relatie	relatie public.ctc_sudura_sudori_id_seq	creat
+relatie	relatie public.ctc_sudura_sudori_pkey	creat
+relatie	relatie public.ctc_wps_wpqr	creat
+relatie	relatie public.ctc_wps_wpqr_pk	creat
+tip	tip public.ctc_autorizatii_domeniu	creat
+tip	tip public.ctc_autorizatii_domeniu[]	creat
+tip	tip public.ctc_poansoane	creat
+tip	tip public.ctc_poansoane[]	creat
+tip	tip public.ctc_proceduri_sudare	creat
+tip	tip public.ctc_proceduri_sudare[]	creat
+tip	tip public.ctc_sudare_intentii	creat
+tip	tip public.ctc_sudare_intentii[]	creat
+tip	tip public.ctc_sudare_istoric	creat
+tip	tip public.ctc_sudare_istoric[]	creat
+tip	tip public.ctc_sudura_executii	creat
+tip	tip public.ctc_sudura_executii[]	creat
+tip	tip public.ctc_sudura_sudori	creat
+tip	tip public.ctc_sudura_sudori[]	creat
+tip	tip public.ctc_wps_wpqr	creat
+tip	tip public.ctc_wps_wpqr[]	creat
+trigger	trigger public.ctc_autorizatii_domeniu.trg_ctc_sudare_domeniu_fara_stergere	creat
+trigger	trigger public.ctc_autorizatii_domeniu.trg_ctc_sudare_domeniu_fara_truncate	creat
+trigger	trigger public.ctc_autorizatii_domeniu.trg_ctc_sudare_domeniu_garda	creat
+trigger	trigger public.ctc_poansoane intern ctc_sudura_sudori_poanson_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_poansoane intern ctc_sudura_sudori_poanson_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_poansoane.trg_ctc_sudare_istoric_poanson	creat
+trigger	trigger public.ctc_poansoane.trg_ctc_sudare_poansoane_fara_stergere	creat
+trigger	trigger public.ctc_poansoane.trg_ctc_sudare_poansoane_fara_truncate	creat
+trigger	trigger public.ctc_poansoane.trg_ctc_sudare_poanson_garda	creat
+trigger	trigger public.ctc_proceduri_sudare intern ctc_sudura_executii_procedura_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_proceduri_sudare intern ctc_sudura_executii_procedura_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_proceduri_sudare intern ctc_wps_wpqr_wpqr_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_proceduri_sudare intern ctc_wps_wpqr_wpqr_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_proceduri_sudare intern ctc_wps_wpqr_wps_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_proceduri_sudare intern ctc_wps_wpqr_wps_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_istoric_procedura	creat
+trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_procedura_garda	creat
+trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_proceduri_fara_stergere	creat
+trigger	trigger public.ctc_proceduri_sudare.trg_ctc_sudare_proceduri_fara_truncate	creat
+trigger	trigger public.ctc_registru_semnaturi.trg_ctc_semnatari_titular	creat
+trigger	trigger public.ctc_sudare_intentii.trg_ctc_sudare_intentie_garda	creat
+trigger	trigger public.ctc_sudare_intentii.trg_ctc_sudare_intentii_fara_stergere	creat
+trigger	trigger public.ctc_sudare_intentii.trg_ctc_sudare_intentii_fara_truncate	creat
+trigger	trigger public.ctc_sudare_istoric.trg_ctc_sudare_istoric_fara_modificare	creat
+trigger	trigger public.ctc_sudare_istoric.trg_ctc_sudare_istoric_fara_truncate	creat
+trigger	trigger public.ctc_sudura_executii intern ctc_sudura_executii_procedura_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_sudura_executii intern ctc_sudura_executii_procedura_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_sudura_executii intern ctc_sudura_sudori_executie_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_sudura_executii intern ctc_sudura_sudori_executie_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_sudura_executii.trg_ctc_sudare_executie_garda	creat
+trigger	trigger public.ctc_sudura_executii.trg_ctc_sudare_executii_fara_stergere	creat
+trigger	trigger public.ctc_sudura_executii.trg_ctc_sudare_executii_fara_truncate	creat
+trigger	trigger public.ctc_sudura_executii.trg_ctc_sudare_istoric_executie	creat
+trigger	trigger public.ctc_sudura_sudori intern ctc_sudura_sudori_executie_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_sudura_sudori intern ctc_sudura_sudori_executie_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_sudura_sudori intern ctc_sudura_sudori_poanson_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_sudura_sudori intern ctc_sudura_sudori_poanson_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_sudura_sudori.trg_ctc_sudare_istoric_sudor	creat
+trigger	trigger public.ctc_sudura_sudori.trg_ctc_sudare_sudor_garda	creat
+trigger	trigger public.ctc_sudura_sudori.trg_ctc_sudare_sudori_fara_stergere	creat
+trigger	trigger public.ctc_sudura_sudori.trg_ctc_sudare_sudori_fara_truncate	creat
+trigger	trigger public.ctc_wps_wpqr intern ctc_wps_wpqr_wpqr_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_wps_wpqr intern ctc_wps_wpqr_wpqr_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_wps_wpqr intern ctc_wps_wpqr_wps_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_wps_wpqr intern ctc_wps_wpqr_wps_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_wps_wpqr.trg_ctc_sudare_wps_wpqr_fara_stergere	creat
+trigger	trigger public.ctc_wps_wpqr.trg_ctc_sudare_wps_wpqr_fara_truncate	creat
+trigger	trigger public.ctc_wps_wpqr.trg_ctc_sudare_wps_wpqr_garda	creat

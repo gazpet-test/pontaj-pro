@@ -23,8 +23,8 @@ const mb = n => (n / 1024 / 1024).toFixed(1).replace('.', ',')
 const mesaj = e => (e && (e.message || e.error_description)) || String(e)
 const bucati = (l, n) => { const o = []; for (let i = 0; i < l.length; i += n) o.push(l.slice(i, i + n)); return o }
 
-/** fn_sud_drept(proiect, nivel) → true / false; eroare → null (necunoscut ≠ fals, L18). */
-async function drept(sb, proiectId, nivel) {
+/** fn_sud_drept(proiect, nivel) → true / false; eroare → null (necunoscut ≠ fals, L18). Folosit și de exportul INVENTAR. */
+export async function drept(sb, proiectId, nivel) {
   try {
     const { data, error } = await sb.rpc('fn_sud_drept', { p_proiect: proiectId, p_nivel: nivel })
     if (error) return null
@@ -183,8 +183,8 @@ export async function construiesteZip({ numeXlsx, xlsx, pdfuri }) {
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
 }
 
-// eroare definitivă (refuz de reguli, nu rețea): 4xx PostgREST / SQLSTATE din funcție
-const definitiva = e => !!e && (/^(?:22|23|40|42|55|P0|PGRST)/.test(String(e.code || '')) || (Number(e.status) >= 400 && Number(e.status) < 500))
+// eroare definitivă (refuz de reguli, nu rețea): 4xx PostgREST / SQLSTATE din funcție (aceeași regulă la exportul INVENTAR)
+export const definitiva = e => !!e && (/^(?:22|23|40|42|55|P0|PGRST)/.test(String(e.code || '')) || (Number(e.status) >= 400 && Number(e.status) < 500))
 
 /**
  * Exportul: PDF-uri → pachetul recitit → Excel → ZIP → (deblocare) → Storage → pachetul recitit → fn_sud_export_inregistreaza

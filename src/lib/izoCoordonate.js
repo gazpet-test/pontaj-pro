@@ -24,12 +24,14 @@ import { parseNumar } from '../izoDocumenteLogica.js'
 // Codul de sudură se citește cu normalizatorul v3 (normalizeazaRandBuletin = aceeași regulă ca fn_sud_cod_normalizeaza din 20270124a, pe care
 // serverul o aplică la coordonate — fn_sud_coord_incarca — și la buletine): seriile SA / SW / SR intră în sufix ca „#S?” (T10SA1 → cheia „10|1|#SA”,
 // ≠ „10|1|” a lui T10S1), BIS / NOU sunt suduri noi, R / R2…R9 sunt remedieri ale ACELEIAȘI suduri (aceeași cheie), iar formele ambigue
-// (R1, RR, „TD…”, „#” în afara formei canonice) sunt refuzate cu motiv — nu se ghicesc.
-/** Eticheta pentru om: seria înaintea numărului („T10 SA1”, „TR10 SA1A”); seria S ca înainte („T10S1”). Doar afișare, niciodată cheie. */
+// (R1, RR, „#” / „@” în afara formei canonice, „TD” fără număr / cu număr ciudat) sunt refuzate cu motiv — nu se ghicesc.
+// v3.1 (20270125a): traversarea de drum intră în sufix după serie ca „@TD<n>” („TR10 TD14 SW1” → cheia „10|1|#SW@TD14”, ≠ „10|1|#SW” de pe traseu).
+/** Eticheta pentru om: traversarea și seria înaintea numărului („T10 SA1”, „TR10 SA1A”, „T10 TD14 SW1”, „T10 TD14 S5”); seria S fără traversare ca
+ *  înainte („T10S1”). Doar afișare, niciodată cheie. */
 export function etichetaSudura(n, prefix = 'T') {
-  const marcaj = n?.serie && n.serie !== 'S' ? `#${n.serie}` : ''
+  const marcaj = (n?.serie && n.serie !== 'S' ? `#${n.serie}` : '') + (n?.localizare ? `@${n.localizare}` : '')
   if (!marcaj || !String(n.sufix || '').startsWith(marcaj)) return formatSudura(n, { prefix })
-  return `${prefix}${n.tronson} ${n.serie}${n.nr}${n.sufix.slice(marcaj.length)}`
+  return `${prefix}${n.tronson} ${n.localizare ? `${n.localizare} ` : ''}${n.serie}${n.nr}${n.sufix.slice(marcaj.length)}`
 }
 
 export const STARI_COORDONATE = ['ok', 'repetata', 'dublura', 'nesigur', 'nepotrivit', 'ilizibil']
@@ -461,6 +463,19 @@ export function lantSuduri(pachete = [], opt = {}) {
     for (const s of suduriTronson) suduri.push(s) // fără push(...): tronsoanele mari dau RangeError
   }
   return { suduri, probleme, conflicte, eliminate, pacheteInactive }
+}
+
+// clasa de locație din POZ KM (§15): intervale închise [km_de, km_pana], în metri ca poz_km_m.
+// La granița dintre două clase diferite (ambele intervale o conțin) decide omul.
+// O singură definiție (L19): exportul INVENTAR (src/exportInventarXlsx.js) și ecranul „Coordonate & clase”.
+export function clasaLaPoz(pozKm, intervale) {
+  if (!esteNr(pozKm)) return { clasa: null, motiv: 'fara_poz_km' }
+  const potrivite = [...new Set(intervale
+    .filter(i => esteNr(parseNumar(i?.km_de)) && esteNr(parseNumar(i?.km_pana)) && parseNumar(i.km_de) <= pozKm && pozKm <= parseNumar(i.km_pana))
+    .map(i => text(i.clasa)).filter(Boolean))]
+  if (!potrivite.length) return { clasa: null, motiv: 'fara_clasa' }
+  if (potrivite.length > 1) return { clasa: null, motiv: 'clasa_la_granita', detaliu: potrivite.join(' / ') }
+  return { clasa: potrivite[0], motiv: null }
 }
 
 /** Codul pachetului cu revizia, ca în centralizator: „…-00040 rev.1” (revizia 0 nu se scrie). */

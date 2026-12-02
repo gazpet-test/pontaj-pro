@@ -40,7 +40,10 @@ BEGIN
   -- fisa MP-ului lui P1: un angajat existent FARA cont (profiles.employee_id), ca fixtura sa nu ciocneasca unicitatea fisei
   SELECT e.id INTO v_emp FROM public.employees e WHERE NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id IS NOT NULL AND p.employee_id::bigint = e.id::bigint)
    ORDER BY e.id LIMIT 1;
-  IF v_emp IS NULL THEN RAISE EXCEPTION 'DRY 20270123a PRECONDITIE: niciun angajat fara cont (fixtura MP-ului)'; END IF;
+  -- clona cu identitati sintetice poate avea employees gol: fisa sintetica in aceeasi tranzactie (anulata la final de ROLLBACK)
+  IF v_emp IS NULL THEN
+    INSERT INTO public.employees (name, department) VALUES ('ZZDRY0123A SINTETIC', 'dry-run 20270123a') RETURNING id INTO v_emp;
+  END IF;
   FOR u, m, n IN SELECT * FROM (VALUES ('f0000000-0000-4000-8000-0000000123a1'::uuid, 'ctc', 'editor'), ('f0000000-0000-4000-8000-0000000123a2'::uuid, 'ctc', 'viewer'),
                                        ('f0000000-0000-4000-8000-0000000123a3'::uuid, NULL, NULL), ('f0000000-0000-4000-8000-0000000123a5'::uuid, NULL, NULL),
                                        ('f0000000-0000-4000-8000-0000000123a6'::uuid, 'ctc', 'editor')) v LOOP
