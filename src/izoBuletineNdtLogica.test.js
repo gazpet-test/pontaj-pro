@@ -188,6 +188,14 @@ describe('mapeazaEroareRpc — mesajele exacte din 20270114a', () => {
 })
 
 describe('normalizeazaCitire / mapeazaRaspunsEdge', () => {
+  it('refuzul de validare arată și motivul exact trimis de edge (detaliu)', () => {
+    const corp = { success: false, eroare: 'raspuns_ai_invalid', mesaj: 'Răspunsul AI nu respectă formatul cerut.', detaliu: 'randuri[3].rezultat: rezultat necunoscut' }
+    const r = mapeazaRaspunsEdge({ error: { name: 'FunctionsHttpError', context: { status: 422 } }, corp })
+    expect(r.tip).toBe('invalid')
+    expect(r.mesaj).toContain('motiv: randuri[3].rezultat: rezultat necunoscut')
+    const fara = mapeazaRaspunsEdge({ error: { name: 'FunctionsHttpError', context: { status: 422 } }, corp: { ...corp, detaliu: undefined } })
+    expect(fara.mesaj).not.toContain('motiv:')
+  })
   const citireEdge = {
     ok: true, model: 'claude-sonnet-5-5',
     citire: { antet: { numar: '403', data: '2026-10-28', tronson: 'T12', nr_randuri_tiparit: 2, partial: true, pagini_necitite: [3] },
