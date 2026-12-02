@@ -1,0 +1,121 @@
+# 20270129a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ctc_subtraversari.actualizat_de	creat
+coloana	coloana public.ctc_subtraversari.actualizat_la	creat
+coloana	coloana public.ctc_subtraversari.anulata_de	creat
+coloana	coloana public.ctc_subtraversari.anulata_la	creat
+coloana	coloana public.ctc_subtraversari.carte_id	creat
+coloana	coloana public.ctc_subtraversari.categorie	creat
+coloana	coloana public.ctc_subtraversari.cod	creat
+coloana	coloana public.ctc_subtraversari.creat_de	creat
+coloana	coloana public.ctc_subtraversari.creat_la	creat
+coloana	coloana public.ctc_subtraversari.data_executie	creat
+coloana	coloana public.ctc_subtraversari.denumire	creat
+coloana	coloana public.ctc_subtraversari.executie	creat
+coloana	coloana public.ctc_subtraversari.id	creat
+coloana	coloana public.ctc_subtraversari.km_end_m	creat
+coloana	coloana public.ctc_subtraversari.km_start_m	creat
+coloana	coloana public.ctc_subtraversari.lungime_teava_m	creat
+coloana	coloana public.ctc_subtraversari.lungime_tub_m	creat
+coloana	coloana public.ctc_subtraversari.metoda	creat
+coloana	coloana public.ctc_subtraversari.motiv_anulare	creat
+coloana	coloana public.ctc_subtraversari.motiv_modificare	creat
+coloana	coloana public.ctc_subtraversari.observatii	creat
+coloana	coloana public.ctc_subtraversari.plansa	creat
+coloana	coloana public.ctc_subtraversari.proiect_id	creat
+coloana	coloana public.ctc_subtraversari.stare	creat
+coloana	coloana public.ctc_subtraversari.tip	creat
+coloana	coloana public.ctc_subtraversari.tronson_id	creat
+coloana	coloana public.ctc_subtraversari.unitate_id	creat
+coloana	coloana public.ctc_subtraversari.versiune	creat
+coloana	coloana public.ctc_subtraversari_intentii.amprenta	creat
+coloana	coloana public.ctc_subtraversari_intentii.cheie	creat
+coloana	coloana public.ctc_subtraversari_intentii.creat_de	creat
+coloana	coloana public.ctc_subtraversari_intentii.creat_la	creat
+coloana	coloana public.ctc_subtraversari_intentii.operatie	creat
+coloana	coloana public.ctc_subtraversari_intentii.rezultat_id	creat
+coloana	coloana public.ctc_subtraversari_istoric.carte_id	creat
+coloana	coloana public.ctc_subtraversari_istoric.de	creat
+coloana	coloana public.ctc_subtraversari_istoric.dupa	creat
+coloana	coloana public.ctc_subtraversari_istoric.id	creat
+coloana	coloana public.ctc_subtraversari_istoric.inainte	creat
+coloana	coloana public.ctc_subtraversari_istoric.la	creat
+coloana	coloana public.ctc_subtraversari_istoric.motiv	creat
+coloana	coloana public.ctc_subtraversari_istoric.operatie	creat
+coloana	coloana public.ctc_subtraversari_istoric.proiect_id	creat
+coloana	coloana public.ctc_subtraversari_istoric.subtraversare_id	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_anulata_ck	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_categorie_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_categorie_ck	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_cod_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_denumire_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_executie_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_executie_ck	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_km_ck	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_km_end_m_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_km_start_m_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_lungime_teava_m_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_lungime_tub_m_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_metoda_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_motiv_anulare_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_motiv_modificare_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_observatii_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_pkey	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_plansa_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_stare_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_tip_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_tub_ck	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_versiune_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_versiune_ck	creat
+constrangere	constrangere tabel public.ctc_subtraversari_intentii.ctc_subtraversari_intentii_amprenta_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari_intentii.ctc_subtraversari_intentii_operatie_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari_intentii.ctc_subtraversari_intentii_pkey	creat
+constrangere	constrangere tabel public.ctc_subtraversari_istoric.ctc_subtraversari_istoric_operatie_check	creat
+constrangere	constrangere tabel public.ctc_subtraversari_istoric.ctc_subtraversari_istoric_pkey	creat
+constrangere	constrangere tabel public.ctc_subtraversari_istoric.ctc_subtraversari_istoric_subtraversare_id_fkey	creat
+functie	functie public.fn_ctc_subtraversare_anuleaza(uuid,bigint,integer,text)	creat
+functie	functie public.fn_ctc_subtraversare_garda()	creat
+functie	functie public.fn_ctc_subtraversare_intentie(uuid,text,text)	creat
+functie	functie public.fn_ctc_subtraversare_intentie_garda()	creat
+functie	functie public.fn_ctc_subtraversare_istoric_scrie()	creat
+functie	functie public.fn_ctc_subtraversare_refuz_stergere()	creat
+functie	functie public.fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,text,text,date,text,text)	creat
+functie	functie public.fn_ctc_subtraversari_optiuni()	creat
+politica	politica public.ctc_subtraversari.ctc_subtraversari_select	creat
+politica	politica public.ctc_subtraversari_intentii.ctc_subtraversari_intentii_select	creat
+politica	politica public.ctc_subtraversari_istoric.ctc_subtraversari_istoric_select	creat
+relatie	relatie public.ctc_subtraversari	creat
+relatie	relatie public.ctc_subtraversari_carte_ix	creat
+relatie	relatie public.ctc_subtraversari_cod_uq	creat
+relatie	relatie public.ctc_subtraversari_id_seq	creat
+relatie	relatie public.ctc_subtraversari_intentii	creat
+relatie	relatie public.ctc_subtraversari_intentii_pkey	creat
+relatie	relatie public.ctc_subtraversari_istoric	creat
+relatie	relatie public.ctc_subtraversari_istoric_id_seq	creat
+relatie	relatie public.ctc_subtraversari_istoric_pkey	creat
+relatie	relatie public.ctc_subtraversari_istoric_rand_ix	creat
+relatie	relatie public.ctc_subtraversari_pkey	creat
+relatie	relatie public.ctc_subtraversari_unitate_uq	creat
+tip	tip public.ctc_subtraversari	creat
+tip	tip public.ctc_subtraversari[]	creat
+tip	tip public.ctc_subtraversari_intentii	creat
+tip	tip public.ctc_subtraversari_intentii[]	creat
+tip	tip public.ctc_subtraversari_istoric	creat
+tip	tip public.ctc_subtraversari_istoric[]	creat
+trigger	trigger public.ctc_carti intern ctc_subtraversari_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_subtraversari_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_subtraversari intern ctc_subtraversari_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_subtraversari intern ctc_subtraversari_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_subtraversari intern ctc_subtraversari_istoric_subtraversare_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_subtraversari intern ctc_subtraversari_istoric_subtraversare_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_subtraversari.trg_ctc_subtraversare_garda	creat
+trigger	trigger public.ctc_subtraversari.trg_ctc_subtraversare_istoric	creat
+trigger	trigger public.ctc_subtraversari.trg_ctc_subtraversari_fara_stergere	creat
+trigger	trigger public.ctc_subtraversari.trg_ctc_subtraversari_fara_truncate	creat
+trigger	trigger public.ctc_subtraversari_intentii.trg_ctc_subtraversare_intentie_garda	creat
+trigger	trigger public.ctc_subtraversari_intentii.trg_ctc_subtraversari_intentii_fara_stergere	creat
+trigger	trigger public.ctc_subtraversari_intentii.trg_ctc_subtraversari_intentii_fara_truncate	creat
+trigger	trigger public.ctc_subtraversari_istoric intern ctc_subtraversari_istoric_subtraversare_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_subtraversari_istoric intern ctc_subtraversari_istoric_subtraversare_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_subtraversari_istoric.trg_ctc_subtraversari_istoric_fara_modificare	creat
+trigger	trigger public.ctc_subtraversari_istoric.trg_ctc_subtraversari_istoric_fara_truncate	creat
