@@ -1,9 +1,9 @@
 // Proba LOCALĂ a migrării 20270126a (CTC S9a: WPS / WPQR, poansoane, sudorii pe execuție, semnatarii pe rol) pe PGlite — NU atinge nicio bază reală.
 // Baza = producția de azi (02.12.2026) pe felia citită: scheletul S0a (supabase/tests/20270122a_ctc_carte_schelet_schelet.sql) + scheletul S0b
 //   (supabase/tests/20270123a_ctc_registru_documente_schelet.sql) + scheletul S9a (supabase/tests/20270126a_ctc_wps_sudori_schelet.sql: HR, izo_suduri,
-//   stub-urile porților), apoi migrările 20270122a (S0a) și 20270123a (S0b) REALE, livrate prin pașii runnerului. 20270126a rulează ca runnerul: plafonul 5000 +
+//   stub-urile porților), apoi migrările 20270122a (S0a) și 20270123a (S0b) REALE, livrate prin pașii runnerului. 20270126a rulează ca runnerul: plafonul EXTINS 15000 +
 //   marcajele prologului + PAȘII REALI L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin); revenirea cu 2000.
-// 0. Validatorul runnerului (5000 / 2000), fișierele LF fără BOM, detectorul porților Izometrie (scripts/izometrie/porti_regula.mjs).
+// 0. Validatorul runnerului (15000 + --plafon-extins / 2000; S0a și S0b rămân pe plafonul standard 5000), fișierele LF fără BOM, detectorul porților Izometrie (scripts/izometrie/porti_regula.mjs).
 // 1. Scheletul reproduce VERBATIM blocurile citite (20261018a, porțile 20270114a); amprentele cerute în $pre$ = corpurile din bază și = textul migrărilor S0a /
 //    S0b; lista v_straine = cele 28 de străine S0b + cele 21 ale S0b; detaliul funcțiilor + indexurile din revenire = calculate (--scrie-detalii le rescrie).
 // 2. Comportamentul = dry-run-ul de pe clonă (blocurile + TOTUL OK, ROLLBACK, nimic rămas) + verificări proprii.
@@ -69,7 +69,9 @@ const validator = (fisier, ...opt) => {
     return { ok: true, out: o.trim() }
   } catch (e) { return { ok: false, out: String(e.stderr || e.message).trim() } }
 }
-const PLAFON_LIVRARE = Number(execFileSync('bash', ['-c', '. "$1"; printf %s "$AG_PLAFON_MS"', '_', join(ROOT, 'scripts/livrare_amprenta.sh')], { encoding: 'utf8' }))
+// r3 (02.12.2026): proba cu ROLLBACK pe producție a depășit 5000 ms → 20270126a se livrează cu plafonul EXTINS (--plafon-extins); S0a / S0b au fost livrate cu 5000
+const PLAFON_STANDARD = Number(execFileSync('bash', ['-c', '. "$1"; printf %s "$AG_PLAFON_MS"', '_', join(ROOT, 'scripts/livrare_amprenta.sh')], { encoding: 'utf8' }))
+const PLAFON_LIVRARE = Number(execFileSync('bash', ['-c', '. "$1"; printf %s "$AG_PLAFON_EXTINS_MS"', '_', join(ROOT, 'scripts/livrare_amprenta.sh')], { encoding: 'utf8' }))
 const PLAFON_REVENIRE = 2000
 const garda = (nume, plafon, final) => execFileSync('bash', ['-c', '. "$1"; lm_fin "$2" "$3" "$4" lock', '_', join(ROOT, 'scripts/livrare_mesaj.sh'), nume, String(plafon), final], { encoding: 'utf8' })
 
@@ -128,10 +130,10 @@ async function bazaNoua({ date = true, s0b = true } = {}) {
   await db.exec(SCHELET_S0B)
   await db.exec(SCHELET)
   if (date) await db.exec(DATE)
-  const a = await livreaza(db, MIG_S0A, { nume: NUME_S0A })
+  const a = await livreaza(db, MIG_S0A, { nume: NUME_S0A, plafon: PLAFON_STANDARD })
   if (!a.ok) throw new Error('S0a nu se aplică pe schelet: ' + a.eroare)
   if (s0b) {
-    const b = await livreaza(db, MIG_S0B, { nume: NUME_S0B })
+    const b = await livreaza(db, MIG_S0B, { nume: NUME_S0B, plafon: PLAFON_STANDARD })
     if (!b.ok) throw new Error('S0b nu se aplică pe schelet: ' + b.eroare)
   }
   return db
@@ -191,14 +193,20 @@ const BIFA_TITULAR = cuJwt('EDITOR', `SELECT public.fn_ctc_config_noua(1, (SELEC
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 console.log('0. validatorul runnerului, fișierele, detectorul porților')
 {
-  const vm = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', String(PLAFON_LIVRARE))
-  ok(PLAFON_LIVRARE === 5000 && vm.ok && /^OK \d+ /.test(vm.out), `migrarea trece validatorul cu ${PLAFON_LIVRARE}: ${vm.out}`)
+  const vm = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', String(PLAFON_LIVRARE), '--plafon-extins')
+  ok(PLAFON_LIVRARE === 15000 && PLAFON_STANDARD === 5000 && vm.ok && /^OK \d+ /.test(vm.out), `migrarea trece validatorul cu ${PLAFON_LIVRARE} + --plafon-extins: ${vm.out}`)
+  const vx = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', String(PLAFON_LIVRARE))
+  ok(!vx.ok && /PLAFON_EXTINS_DIFERIT/.test(vx.out), 'migrarea fără --plafon-extins = refuz PLAFON_EXTINS_DIFERIT: ' + vx.out.split('\n')[0].slice(0, 120))
+  const vs = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', String(PLAFON_STANDARD), '--plafon-extins')
+  ok(!vs.ok && /PLAFON_DIFERIT/.test(vs.out), 'migrarea cu runnerul la 5000 (plafonul standard) = refuz PLAFON_DIFERIT: ' + vs.out.split('\n')[0].slice(0, 120))
   const vm2 = validator(join(ROOT, F_MIG), '--plafon-tranzactie-ms', '2000')
   ok(!vm2.ok && /PLAFON_DIFERIT/.test(vm2.out), 'migrarea cu runnerul la 2000 = refuz: ' + vm2.out.split('\n')[0].slice(0, 120))
   const vr = validator(join(ROOT, F_REV), '--plafon-tranzactie-ms', String(PLAFON_REVENIRE))
   ok(vr.ok && /^OK \d+ /.test(vr.out), 'revenirea trece validatorul cu 2000: ' + vr.out)
   const vr2 = validator(join(ROOT, F_REV), '--plafon-tranzactie-ms', String(PLAFON_LIVRARE))
-  ok(!vr2.ok && /PLAFON_DIFERIT/.test(vr2.out), 'revenirea cu runnerul la 5000 = refuz: ' + vr2.out.split('\n')[0].slice(0, 120))
+  ok(!vr2.ok && /PLAFON_DIFERIT/.test(vr2.out), 'revenirea cu runnerul la 15000 = refuz: ' + vr2.out.split('\n')[0].slice(0, 120))
+  const vr3 = validator(join(ROOT, F_REV), '--plafon-tranzactie-ms', String(PLAFON_REVENIRE), '--plafon-extins')
+  ok(!vr3.ok && /PLAFON_EXTINS_DIFERIT/.test(vr3.out), 'revenirea cu --plafon-extins = refuz (nu declară opțiunea): ' + vr3.out.split('\n')[0].slice(0, 120))
   for (const f of [F_MIG, F_REV, F_DRY, F_SCHELET, F_OBIECTE, F_PREVIEW, F_CONC].filter(f => existsSync(join(ROOT, f)))) {
     const b = readFileSync(join(ROOT, f))
     ok(!b.includes(13) && !(b[0] === 0xef && b[1] === 0xbb), `${f}: LF, fără BOM`)
@@ -419,9 +427,9 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   ok(!gi.ok && /AMPRENTA_GLOBALA_DUPA/.test(gi.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0), 'manifest fără rândurile trigger-elor = refuz AMPRENTA_GLOBALA_DUPA, nimic schimbat')
   const j = await livreaza(b, MIG, { aprobat: G, manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
   ok(j.ok && j.note.some(m => /^AMPRENTA_GLOBALA dupa: \d+ diferente = manifestul/.test(m))
-    && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon 5000 ms\\)`).test(m))
+    && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon ${PLAFON_LIVRARE} ms\\)`).test(m))
     && j.note.some(m => new RegExp(`^LOCK_TINUT ${NUME}: `).test(m) && !/nedeclarat/.test(m)),
-  'livrarea aprobată: diferența = manifestul; PLAFON_TIMP (5000); LOCK_TINUT declarat' + (j.ok ? '' : ': ' + j.eroare))
+  `livrarea aprobată: diferența = manifestul; PLAFON_TIMP (${PLAFON_LIVRARE}); LOCK_TINUT declarat` + (j.ok ? '' : ': ' + j.eroare))
   ok(eNoua(await stare(b)), 'după livrarea aprobată: obiectele noi există')
   ok(JSON.stringify((await stare(b)).stampile) === JSON.stringify(s0.stampile), 'ștampilele porților recalculate = cele de dinainte (nimic izo_ schimbat)')
   const d = await dry(b)
@@ -439,6 +447,8 @@ for (const [eticheta, opt, motiv, pregatire, s0b] of [
   ['fără marcajul runnerului', { marcaj: false }, /garda start invalida/],
   ['fără plafonul tranzacției', { plafon: null, marcajPlafon: null }, /PLAFON_TRANZACTIE lipsa/],
   ['cu plafonul 2000', { plafon: 2000, marcajPlafon: 2000 }, /PLAFON_TRANZACTIE lipsa/],
+  ['cu plafonul standard 5000', { plafon: 5000, marcajPlafon: 5000 }, /PLAFON_TRANZACTIE lipsa: 5000\/session marcaj 5000:\d+ \(cerut 15000\/session/],
+  ['plafonul 15000 cu marcajul 5000', { plafon: 15000, marcajPlafon: 5000 }, /PLAFON_TRANZACTIE lipsa: 15000\/session marcaj 5000:\d+ /],
   ['fără pasul „înainte” L15 v2', { ag: false }, /AMPRENTA_GLOBALA_LIPSA/],
   ['porțile Izometrie roșii', {}, /portile Izometrie nu sunt verzi inainte/, `CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e2}'::text[] $f$`],
   ['S0b neaplicată', {}, /lipseste ctc_carti \/ ctc_registru_semnaturi/, null, false],
@@ -468,6 +478,7 @@ for (const [eticheta, opt, motiv, pregatire, s0b] of [
   ok(a.ok, 'aplicare pentru revenire')
   const s1 = await stare(db)
   ok(!(await revino(db, REV, { plafon: 5000 })).ok && JSON.stringify(await stare(db)) === JSON.stringify(s1), 'revenirea cu plafonul 5000 = refuz (cere 2000)')
+  ok(!(await revino(db, REV, { plafon: 15000 })).ok && JSON.stringify(await stare(db)) === JSON.stringify(s1), 'revenirea cu plafonul 15000 = refuz (cere 2000)')
   ok(!(await revino(db, REV, { nume: NUME })).ok, 'revenirea cu marcajul migrării = refuz')
   ok(!(await revino(db, REV, { marcaj: false })).ok, 'revenirea fără marcaj = refuz')
   const v = await revino(db)

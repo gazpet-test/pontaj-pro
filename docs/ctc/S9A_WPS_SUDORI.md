@@ -114,6 +114,10 @@ editor / admin `ctc`. Fără migrare aplicată: „încă neactiv”, fără scr
 * `supabase/tests/20270126a_ctc_wps_sudori_dryrun.sql` (clonă, ROLLBACK), `_preview.sql` (producție, doar citire), `_concurenta.sh` (cluster dispensabil:
   revenirea sub concurență, poanson suprapus / disjunct, execuție dublă, CAS execuție / domeniu, sudor vs retragere, cheia de intenție).
 * Scripturile pentru clonă stau în afara depozitului (le rulează coordonatorul).
+* **Plafonul (runda 3, 02.12.2026):** proba cu ROLLBACK pe producție a depășit de două ori plafonul standard de 5000 ms (amprenta globală singură
+  ~1,2–1,4 s, apoi corpul) → migrarea se livrează cu **plafonul extins** (`--plafon-tranzactie-ms 15000 --plafon-extins`, antetul + garda din `$pre$`),
+  după procedura din `docs/LIVRARE_L15_V2.md` §7 „Livrarea cu plafonul extins” (fereastra 21:00–06:00 sau ziua cu acordul owner-ului, observator,
+  oprire manuală). Revenirea rămâne la 2000. Nimic altceva nu se schimbă (corpul, lista obiectelor, dry-run-ul).
 
 ## 5. Întrebări deschise (nu blochează PR-BD)
 * În datele S1 (import din dosar) apar celule ca „PAA;WGP”: „;” NU e separator după decizia 2 → celula e „necunoscută”. Se adaugă „;” la separatoare? (o linie
