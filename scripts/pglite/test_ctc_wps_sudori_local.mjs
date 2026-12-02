@@ -316,7 +316,13 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
     "DO $x$\nDECLARE\n  function text := 'LOCK TABLE public.ctc_' ||\n                   'registru_semnaturi IN ACCESS EXCLUSIVE MODE';\nBEGIN\n  EXECUTE function;\nEND $x$;",
     "CREATE FUNCTION public.zz_x() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN EXECUTE 'TRUNCATE public.ctc_' || 'registru_semnaturi'; END $f$;",
     "CREATE FUNCTION public.zz_y() RETURNS void LANGUAGE plpgsql AS $f$ DECLARE procedure text := 'x'; BEGIN EXECUTE procedure; END $f$;",
-    'DO $x$ BEGIN PERFORM 1; END $x$;']
+    'DO $x$ BEGIN PERFORM 1; END $x$;',
+    // review r8: DO cu corpul ca literal E'…' și cuvântul scris cu escape; corp de funcție ca literal; escape octal / unicode într-un E'…'
+    "DO E'BEGIN \\x45XECUTE ''LOCK TABLE public.ctc_'' || ''registru_semnaturi IN ACCESS EXCLUSIVE MODE''; END';",
+    "DO 'BEGIN NULL; END';", "DO LANGUAGE plpgsql $x$ BEGIN NULL; END $x$;",
+    "CREATE FUNCTION public.zz_z() RETURNS void LANGUAGE plpgsql AS 'BEGIN NULL; END';",
+    "CREATE FUNCTION public.zz_w() RETURNS void LANGUAGE plpgsql AS E'BEGIN NULL; END';",
+    "SELECT E'\\105XECUTE', E'\\u0045XECUTE';"]
   const acceptate = ['-- ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER;', '/* TRUNCATE public.ctc_registru_semnaturi; */',
     "/* nested /* LOCK public.ctc_registru_semnaturi */ */ SELECT 1;"]
   const rauR = refuzate.filter(x => { const e = extrage(cu(x)); return e.ok || !/schimba registrul S0b/.test(e.out) })
