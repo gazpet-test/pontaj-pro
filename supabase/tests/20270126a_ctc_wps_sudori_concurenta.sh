@@ -179,7 +179,7 @@ def lexical(s):
     return ''.join(out)
 REL = r'(ONLY\s+)?(\w+\s*\.\s*)?'
 SCHIMBA_S0B = (r'\b(ALTER\s+TABLE|LOCK(\s+TABLE)?|TRUNCATE(\s+TABLE)?|INSERT\s+INTO|UPDATE|DELETE\s+FROM|ON(\s+TABLE)?|DROP\s+\w+|COMMENT\s+ON\s+\w+)'
-               r'\s+(ONLY\s+)?(IF\s+EXISTS\s+)?(' + REL + r'\w+\s*,\s*)*' + REL + r'ctc_registru_semnaturi\b')
+               r'\s+(ONLY\s+)?(IF\s+EXISTS\s+)?(' + REL + r'\w+\s*\*?\s*,\s*)*' + REL + r'ctc_registru_semnaturi\b')   # „rel *,” = cu moștenitorii (review r5)
 if re.search(SCHIMBA_S0B, lexical(ddl_c), re.I):
     sys.exit('sectiunea S9a extrasa schimba registrul S0b')
 if 'FROM public.ctc_registru_semnaturi g' not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine citirea registrului S0b (fn_ctc_semnatari_verifica)')

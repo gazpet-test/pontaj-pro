@@ -302,7 +302,10 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
     // review r4: schema între ghilimele, ONLY pe un element din listă, un literal cu „--” înaintea instrucțiunii, un E'…' cu apostrof scăpat
     'ALTER TABLE "public"."ctc_registru_semnaturi" DISABLE TRIGGER USER;', 'LOCK TABLE public.ctc_proceduri_sudare,\n  ONLY public.ctc_registru_semnaturi IN ACCESS EXCLUSIVE MODE;',
     "SELECT '--'; TRUNCATE TABLE public.ctc_registru_semnaturi;", "SELECT E'a\\'--'; TRUNCATE public.ctc_registru_semnaturi;",
-    "SELECT '/*'; DELETE FROM public.ctc_registru_semnaturi; SELECT '*/';"]
+    "SELECT '/*'; DELETE FROM public.ctc_registru_semnaturi; SELECT '*/';",
+    // review r5: relația precedentă cu „*” (moștenitorii) în listă
+    'LOCK TABLE public.ctc_proceduri_sudare *,\n           public.ctc_registru_semnaturi\nIN ACCESS EXCLUSIVE MODE;', 'TRUNCATE public.ctc_poansoane *, public.ctc_registru_semnaturi;',
+    'TRUNCATE TABLE ONLY public.ctc_poansoane, ONLY public.ctc_registru_semnaturi *;']
   const acceptate = ['-- ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER;', '/* TRUNCATE public.ctc_registru_semnaturi; */',
     "COMMENT ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) IS 'citeste; nu face UPDATE public.ctc_registru_semnaturi';"]
   const rauR = refuzate.filter(x => { const e = extrage(cu(x)); return e.ok || !/schimba registrul S0b/.test(e.out) })
