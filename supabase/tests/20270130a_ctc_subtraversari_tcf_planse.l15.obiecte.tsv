@@ -1,0 +1,9 @@
+# 20270130a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ctc_subtraversari.plansa	sters
+coloana	coloana public.ctc_subtraversari.planse	creat
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_plansa_check	sters
+constrangere	constrangere tabel public.ctc_subtraversari.ctc_subtraversari_planse_check	creat
+functie	functie public.fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,jsonb,text,date,text,text)	creat
+functie	functie public.fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,text,text,date,text,text)	sters
+functie	functie public.fn_ctc_subtraversari_optiuni()	schimbat
+functie	functie public.fn_ctc_subtraversari_planse_valide(jsonb)	creat
