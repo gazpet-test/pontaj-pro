@@ -396,12 +396,30 @@ describe('regresii review r1 (Jakarinos)', () => {
     const c = citesteSursa([...baza, 'Concluzii : Conform.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
     expect(c.stare).toBe('sigur')
   })
+  it('r12 (auto): tronsonul, codul subtraversării și obiectul se iau întregi / fără echivoc', () => {
+    expect(tronsonDinText('executie sant – TRONSON 12A')).toEqual({ ilizibil: true })
+    expect(tronsonDinText('executie sant – TRONSON 1-2')).toEqual({ ilizibil: true })
+    expect(tronsonDinText('executie sant – TRONSON 1/2')).toEqual({ ilizibil: true })
+    expect(tronsonDinText('executie sant – TRONSONUL')).toEqual({ ilizibil: true })
+    expect(tronsonDinText('executie sant – TRONSON 3.')).toEqual({ cod: 'T3' })
+    expect(subtraversareDinText('subtraversare TD5A')).toEqual({ ambiguu: ['TD5A'] })
+    expect(subtraversareDinText('subtraversare TD5/6')).toEqual({ ambiguu: ['TD5/6'] })
+    expect(subtraversareDinText('subtraversare drum TD6 DC16')).toEqual({ cod: 'TD6' })
+    expect(obiectDinText('IZOLARE_SUDURI', 'izolare suduri conducta si tub de protectie')).toBeNull()
+    expect(obiectDinText('IZOLARE_SUDURI', 'izolare suduri tubului de protectie')).toBe('tub_protectie')
+  })
   it('r11: toate intervalele de suduri se păstrează; un cod de sudură în afara lor = problemă', () => {
     const a = citesteCantitati('curatare suduri TR1 S1 - TR1 S5 si TR1 S8 - TR1 S12 - 10 buc - TRONSON 1', 'CURATARE_SUDURI')
     expect(a.cantitati.intervale_suduri_brut).toEqual(['TR1 S1 - TR1 S5', 'TR1 S8 - TR1 S12'])
     expect(a.probleme).toEqual([])
     const b = citesteCantitati('curatare suduri TR1 S1 - TR1 S5 si S9 - 6 buc', 'CURATARE_SUDURI')
     expect(b.probleme).toEqual(['cod de sudură în afara unui interval „S a ÷ S b”'])
+    // r12: capătul lipit de altceva nu se taie
+    for (const t of ['curatare suduri TR1 S1 - TR1 S5/1 - TRONSON 1', 'curatare TR1 S1 - TR1 S5.2 - 4 buc', 'curatare TR1 S1 - TR1 S5 / 1']) {
+      expect(citesteCantitati(t, 'CURATARE_SUDURI').probleme.some(p => p.startsWith('interval de suduri cu altă formă')), t).toBe(true)
+    }
+    expect(citesteCantitati('curatare TR1 S1 - TR1 S5 - 5 buc', 'CURATARE_SUDURI').probleme).toEqual([])
+    expect(citesteCantitati('curatare TR1 S1 - TR1 S5R - 5 buc', 'CURATARE_SUDURI').probleme).toEqual([])
   })
   it('r6: localizarea doar în forma „(între) km a – km b” / „(la) km a” (listă albă)', () => {
     for (const t of ['km1+000 sau km1+100', 'intre km1+000 ori km1+100', 'aprox. km1+000', 'km1+000 (traversare drum)', 'intre km1+000 – km1+100 – km1+200',

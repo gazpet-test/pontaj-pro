@@ -260,7 +260,11 @@ export function clasificaFaza(text) {
 /** Tronsonul scris în text („TRONSON 5”, „tronsonul nr. 5”); mai multe numere diferite = ambiguu. */
 export function tronsonDinText(text) {
   const n = normalizeazaText(text)
-  const nr = new Set([...n.matchAll(/\bTRONSON(?:UL|ULUI)?\s*(?:NR\.?\s*)?(\d{1,2})\b/g)].map(m => Number(m[1])))
+  // numărul se ia ÎNTREG: lipit de literă / cifră / „-” / „/” + cifră („TRONSON 12A”, „TRONSON 1-2”) = ilizibil, nu prefixul;
+  // fiecare „TRONSON” din text trebuie să dea un număr
+  const valide = [...n.matchAll(/\bTRONSON(?:UL|ULUI)?\s*(?:NR\.?\s*)?(\d{1,2})(?![\d\p{L}]|\s*[-/÷]\s*\d)/gu)]
+  if ((n.match(/\bTRONSON(?:UL|ULUI)?\b/g) || []).length !== valide.length) return { ilizibil: true }
+  const nr = new Set(valide.map(m => Number(m[1])))
   if (nr.size === 1) return { cod: `T${[...nr][0]}` }
   if (nr.size > 1) return { ambiguu: [...nr].sort((a, b) => a - b).map(x => `T${x}`) }
   return null
@@ -275,7 +279,11 @@ export function tronsonDinCale(cale) {
 /** Subtraversarea numită explicit în textul fazei: TA / TD / THC + număr, „CF” / „cale ferată”. */
 export function subtraversareDinText(text) {
   const n = normalizeazaText(text)
-  const coduri = new Set([...n.matchAll(/\b(THC|TA|TD)\s*-?\s*(\d{1,3})\b/g)].map(m => `${m[1]}${Number(m[2])}`))
+  // codul se ia ÎNTREG („TD5A”, „TD5/6” = ambiguu, nu „TD5”); fiecare apariție „TA|TD|THC + cifră” trebuie să fie un cod valid
+  const valide = [...n.matchAll(/\b(THC|TA|TD)\s*-?\s*(\d{1,3})(?![\d\p{L}]|\s*[-/÷]\s*\d)/gu)]
+  const toate = [...n.matchAll(/\b(THC|TA|TD)\s*-?\s*\d[\w/.-]*/g)].map(m => m[0].replace(/\s+/g, ''))
+  if (toate.length !== valide.length) return { ambiguu: toate }
+  const coduri = new Set(valide.map(m => `${m[1]}${Number(m[2])}`))
   if (/\bCF\b|\bCALE(?:A|II)?\s+FERAT[AE]\b/.test(n)) coduri.add('CF')
   if (coduri.size === 1) return { cod: [...coduri][0] }
   if (coduri.size > 1) return { ambiguu: [...coduri].sort() }
@@ -324,7 +332,7 @@ export function citesteCantitati(text, cod = null) {
     if (!tip) continue
     // după liniuță spațiul e obligatoriu („–5” arată a număr negativ); înaintea ei, după un cuvânt, poate lipsi („sudurilor– 32buc”);
     // după un cod de sudură (S146) e obligatoriu, altfel „S1-5” ar putea fi un interval
-    const m = /\b([A-Z]+)(\d*)\.?(\s*)-(\s+)(\d{1,4})\s*$/.exec(n.slice(0, o.index))
+    const m = /\b([A-Z]+)(\d*R?)\.?(\s*)-(\s+)(\d{1,4})\s*$/.exec(n.slice(0, o.index))   // (codul poate fi o remediere: „S5R”)
     const ok = m && !CALIFICATORI.has(m[1]) && (!m[2] || m[3])
     tip.push(ok ? m[5] : null)
   }
@@ -334,10 +342,15 @@ export function citesteCantitati(text, cod = null) {
     else if (lista.length === 1) r[cheie] = Number(lista[0])
   }
   // TOATE intervalele de suduri scrise („TR1 S1 ÷ TR1 S108”, și mai multe), ca text; un cod de sudură rămas în afara lor = problemă
-  const RX_INTERVAL = /\b(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\s*(?:÷|-)\s*(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\b/g
+  const RX_INTERVAL = /\b(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}R?\s*(?:÷|-)\s*(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}R?\b/g
   const intervale = [...n.matchAll(RX_INTERVAL)]
   if (intervale.length) r.intervale_suduri_brut = intervale.map(x => spatii(b.slice(x.index, x.index + x[0].length)))
   if (/\bS\s*\d/.test(n.replace(RX_INTERVAL, ' '))) probleme.push('cod de sudură în afara unui interval „S a ÷ S b”')
+  // intervalul se ia ÎNTREG: lipit de „/”, „.”, „,”, cifră sau literă la capete („S5/1”, „S5.2”) = altă formă, nu prefixul ei
+  for (const x of intervale) {
+    const dupa = n.slice(x.index + x[0].length), inainte = n.slice(0, x.index)
+    if (/^\s*[/.,]\s*\d|^[A-Z\d]/.test(dupa) || /[/\d]\s*$/.test(inainte)) probleme.push(`interval de suduri cu altă formă: ${spatii(b.slice(x.index, x.index + x[0].length + 4))}`)
+  }
   return { cantitati: r, probleme }
 }
 
@@ -345,9 +358,10 @@ export function citesteCantitati(text, cod = null) {
 export function obiectDinText(cod, text) {
   if (!['CURATARE_SUDURI', 'IZOLARE_SUDURI'].includes(cod)) return null
   const n = normalizeazaText(text)
-  if (/\bTUB(?:UL|ULUI)?\s+DE\s+PROTECTIE\b/.test(n)) return 'tub_protectie'
-  if (/\b(?:TEAV|TEVI|CONDUCT)/.test(n)) return 'conducta'
-  return null
+  const tub = /\bTUB(?:UL|ULUI)?\s+DE\s+PROTECTIE\b/.test(n)
+  const conducta = /\b(?:TEAV|TEVI|CONDUCT)/.test(n.replace(/\bTUB(?:UL|ULUI)?\s+DE\s+PROTECTIE\b/g, ' '))
+  if (tub && conducta) return null   // amândouă pomenite: obiectul nu e scris fără echivoc
+  return tub ? 'tub_protectie' : conducta ? 'conducta' : null
 }
 
 // ── împărțirea în PV-uri ─────────────────────────────────────────────────────
@@ -497,11 +511,13 @@ export function citesteBloc(bloc, ctx) {
     for (const p of c.probleme) motive.push(motiv('cantitate_ilizibila', p))
   }
   const tt = fazaText !== null ? tronsonDinText(fazaText) : null
+  // textul scrie tronsonul: el decide (ambiguu / ilizibil / contra dosarului = fără tronson, cu motiv); textul tace: dosarul
   if (tt?.ambiguu) motive.push(motiv('tronson_ambiguu', tt.ambiguu.join(', ')))
+  else if (tt?.ilizibil) motive.push(motiv('tronson_ilizibil', fragment(fazaText, 60)))
   else if (tt && ctx.tronson_cale && tt.cod !== ctx.tronson_cale) motive.push(motiv('tronson_contradictoriu', `text ${tt.cod}, dosar ${ctx.tronson_cale}`))
   else if (tt) tronson = { cod: tt.cod, sursa: 'text' }
   else if (ctx.tronson_cale) tronson = { cod: ctx.tronson_cale, sursa: 'dosar' }
-  if (!tronson && !tt?.ambiguu && !(tt && ctx.tronson_cale)) motive.push(motiv('tronson_necunoscut'))
+  else motive.push(motiv('tronson_necunoscut'))
 
   // localizarea (km), judecată față de limitele tronsonului când sunt date
   let localizare = null
