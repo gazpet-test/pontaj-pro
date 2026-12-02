@@ -127,9 +127,10 @@ const SETARI = `'{"plansa_pvla": "plansa_unitatii", "forma_tabel_sudura": "grupa
                  "pvv": "fara_numar", "tabel_sudura": "numerotare_proprie", "buletin_vt": "numerotare_proprie", "decizie": "dezactivat"}, "volume": ["conducta"]}'::jsonb`
 const CONFIG = carte => cuJwt('EDITOR', `SELECT public.fn_ctc_config_noua(${carte}, (SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1), ${SETARI}, 'x')`)
 // salvarea pe semnătura 20270129a (planșa text) și pe cea nouă (lista jsonb)
-const SALV29 = (cod, plansa, { id = 'NULL', vers = 'NULL', motiv = 'NULL' } = {}) => `SELECT public.fn_ctc_subtraversare_salveaza(gen_random_uuid(), 1, ${id}, ${vers}, '${cod}', 'Sintetic ${cod}', NULL, NULL, NULL, NULL, NULL, 'necunoscut', NULL,
+const K_SQL = cheie => (cheie ? `'${cheie}'::uuid` : 'gen_random_uuid()')
+const SALV29 = (cod, plansa, { id = 'NULL', vers = 'NULL', motiv = 'NULL', cheie = null } = {}) => `SELECT public.fn_ctc_subtraversare_salveaza(${K_SQL(cheie)}, 1, ${id}, ${vers}, '${cod}', 'Sintetic ${cod}', NULL, NULL, NULL, NULL, NULL, 'necunoscut', NULL,
   'necunoscut', ${plansa === null ? 'NULL::text' : `'${plansa}'::text`}, 'planificat', NULL, NULL, ${motiv})`
-const SALV30 = (cod, planse, { carte = 1, id = 'NULL', vers = 'NULL', motiv = 'NULL' } = {}) => `SELECT public.fn_ctc_subtraversare_salveaza(gen_random_uuid(), ${carte}, ${id}, ${vers}, '${cod}', 'Sintetic ${cod}', NULL, NULL, NULL, NULL, NULL, 'necunoscut', NULL,
+const SALV30 = (cod, planse, { carte = 1, id = 'NULL', vers = 'NULL', motiv = 'NULL', cheie = null } = {}) => `SELECT public.fn_ctc_subtraversare_salveaza(${K_SQL(cheie)}, ${carte}, ${id}, ${vers}, '${cod}', 'Sintetic ${cod}', NULL, NULL, NULL, NULL, NULL, 'necunoscut', NULL,
   'necunoscut', ${planse === null ? 'NULL' : `'${planse}'::jsonb`}, 'planificat', NULL, NULL, ${motiv})`
 // datele S6 de dinainte (scrise prin RPC-ul 20270129a): TA4 cu planșă, TD14 fără, TD15 cu planșă modificată (v2) apoi anulată → 3 rânduri, 2 de istoric
 const DATE_S6 = CONFIG(1) + cuJwt('EDITOR', SALV29('TA4', 'PL-SINT-1')) + cuJwt('EDITOR', SALV29('TD14', null)) + cuJwt('EDITOR', SALV29('TD15', 'PL-SINT-15'))
@@ -377,6 +378,22 @@ console.log('2. datele de dinainte → lista, fără pierdere; dry-run-ul de pe 
   ok(!re.ok && /reaplicare/.test(re.eroare), 'reaplicarea = refuz: ' + (re.eroare || 'APLICAT').slice(0, 100))
   await db.close()
 }
+{
+  // review r1 P2-3: cheia de intenție peste schimbarea de contract. O cerere VECHE comisă (cheia K, planșa NULL) cu răspunsul pierdut; după migrare, cererea
+  // „echivalentă” pe semnătura nouă cu ACEEAȘI cheie = CT409 (amprenta e pe forma nouă), nimic scris — iar jurnalul cheilor (citit de ecran) dă rezultatul
+  // cererii vechi: reconcilierea se face din jurnal, nu prin retrimitere (docs/ctc/S6_SUBTRAVERSARI.md §8.4).
+  const K = 'c0000000-0000-4000-8000-000000000130'
+  const db = await bazaNoua()
+  await db.exec(CONFIG(1) + cuJwt('EDITOR', SALV29('TA6', null, { cheie: K })))
+  const id6 = (await db.query(`SELECT id FROM public.ctc_subtraversari WHERE cod = 'TA6'`)).rows[0].id
+  const a = await livreaza(db, MIG)
+  const r = await ca(db, 'EDITOR', SALV30('TA6', '[]', { cheie: K }))
+  const j = await ca(db, 'EDITOR', `SELECT rezultat_id, operatie FROM public.ctc_subtraversari_intentii WHERE cheie = '${K}'`)
+  const n = (await db.query(`SELECT count(*)::int AS n FROM public.ctc_subtraversari WHERE cod = 'TA6'`)).rows[0].n
+  ok(a.ok && r.code === 'CT409' && JSON.stringify(j.rows) === JSON.stringify([{ rezultat_id: id6, operatie: 'salveaza' }]) && n === 1,
+    `cheia veche peste migrare: retrimiterea pe forma nouă = CT409, nimic scris; jurnalul (vizibil contului) dă rezultatul #${id6} (${r.code} / ${JSON.stringify(j.rows || j.code)})`)
+  await db.close()
+}
 
 console.log('3. livrarea L15 v2 completă: manifestul (ROLLBACK) = lista revizuită; livrarea aprobată + garda finală; refuzurile runnerului')
 const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 3).join('\t')).sort()
@@ -449,6 +466,14 @@ for (const [eticheta, opt, motiv, pregatire, s6 = true] of [
   ['validatorul există deja (reaplicare)', {}, /obiectele exista deja \(reaplicare\)/, `CREATE FUNCTION public.fn_ctc_subtraversari_planse_valide(p text) RETURNS boolean LANGUAGE sql AS $f$ SELECT true $f$`],
   ['CHECK-ul planșei schimbat', {}, /nu e in starea 20270129a \(coloana plansa text \/ CHECK-urile exacte\)/, 'ALTER TABLE public.ctc_subtraversari DROP CONSTRAINT ctc_subtraversari_plansa_check'],
   ['garda dezactivată', {}, /trigger-ul ctc_subtraversari\.trg_ctc_subtraversare_garda nu e cel din 20270129a/, 'ALTER TABLE public.ctc_subtraversari DISABLE TRIGGER trg_ctc_subtraversare_garda'],
+  // review r1 P2-1: cititorii tabelului din afara S6 (coloana plansa se schimbă)
+  ['o funcție străină citește coloana plansa', {}, /alte obiecte \(vederi \/ functii\) citesc tabelul ctc_subtraversari \(coloana plansa se schimba\)/, `CREATE FUNCTION public.raport_plansa() RETURNS text LANGUAGE sql STABLE AS $f$ SELECT plansa FROM public.ctc_subtraversari LIMIT 1 $f$`],
+  ['o funcție străină (altă schemă, majuscule) citește tabelul', {}, /citesc tabelul ctc_subtraversari/, `CREATE SCHEMA zz; CREATE FUNCTION zz.n() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT count(*) FROM PUBLIC.CTC_SUBTRAVERSARI $f$`],
+  ['o vedere peste tabel', {}, /citesc tabelul ctc_subtraversari/, 'CREATE VIEW public.zz_vw AS SELECT id, plansa FROM public.ctc_subtraversari'],
+  // review r1 P2-2: securitatea tabelelor S6
+  ['RLS dezactivat pe ctc_subtraversari', {}, /tabelul ctc_subtraversari nu e in starea 20270129a \(RLS \/ proprietar \/ drepturi \/ politica\)/, 'ALTER TABLE public.ctc_subtraversari DISABLE ROW LEVEL SECURITY'],
+  ['INSERT pentru authenticated pe istoric', {}, /tabelul ctc_subtraversari_istoric nu e in starea 20270129a/, 'GRANT INSERT ON public.ctc_subtraversari_istoric TO authenticated'],
+  ['o politică relaxată pe chei', {}, /tabelul ctc_subtraversari_intentii nu e in starea 20270129a/, 'DROP POLICY ctc_subtraversari_intentii_select ON public.ctc_subtraversari_intentii; CREATE POLICY ctc_subtraversari_intentii_select ON public.ctc_subtraversari_intentii FOR SELECT TO authenticated USING (true)'],
   ['o funcție străină cheamă salvarea (semnătura veche)', {}, /alte obiecte depind de fn_ctc_subtraversare_salveaza/, `CREATE FUNCTION public.zz_salv() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT (PUBLIC.FN_CTC_SUBTRAVERSARE_SALVEAZA(NULL, 1, NULL, NULL, 'TA1', 'x', NULL, NULL, NULL, NULL, NULL, 'lest', NULL, 'necunoscut', NULL::text, 'planificat', NULL, NULL, NULL)).id $f$`],
 ]) {
   const b = await bazaNoua({ s6 })
@@ -512,6 +537,12 @@ for (const [nume, pregatire, re] of [
   ['GRANT în plus pe validator', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_subtraversari_planse_valide(jsonb) TO service_role;', /\(fn_ctc_subtraversari_planse_valide\): acl: are authenticated:EXECUTE, postgres:EXECUTE, service_role:EXECUTE/],
   ['CHECK-ul listei scos', 'ALTER TABLE public.ctc_subtraversari DROP CONSTRAINT ctc_subtraversari_planse_check;', /coloana planse \/ CHECK-urile ctc_subtraversari/],
   ['garda dezactivată', 'ALTER TABLE public.ctc_subtraversari DISABLE TRIGGER trg_ctc_subtraversare_garda;', /trigger-ul ctc_subtraversari\.trg_ctc_subtraversare_garda nu e cel din 20270130a/],
+  // review r1 P2-2: securitatea tabelelor
+  ['RLS dezactivat', 'ALTER TABLE public.ctc_subtraversari DISABLE ROW LEVEL SECURITY;', /tabelul ctc_subtraversari: RLS \/ proprietar \/ drepturi \/ politica/],
+  ['RLS forțat', 'ALTER TABLE public.ctc_subtraversari FORCE ROW LEVEL SECURITY;', /tabelul ctc_subtraversari: RLS/],
+  ['INSERT pentru authenticated pe chei', 'GRANT INSERT ON public.ctc_subtraversari_intentii TO authenticated;', /tabelul ctc_subtraversari_intentii: RLS/],
+  ['drept pe o coloană', 'GRANT UPDATE (planse) ON public.ctc_subtraversari TO authenticated;', /tabelul ctc_subtraversari: RLS/],
+  ['politica istoricului relaxată', 'DROP POLICY ctc_subtraversari_istoric_select ON public.ctc_subtraversari_istoric; CREATE POLICY ctc_subtraversari_istoric_select ON public.ctc_subtraversari_istoric FOR SELECT TO authenticated USING (true);', /tabelul ctc_subtraversari_istoric: RLS/],
   ['alt obiect cheamă validatorul (majuscule)', `CREATE FUNCTION public.zz_v() RETURNS boolean LANGUAGE sql STABLE AS $f$ SELECT PUBLIC.FN_CTC_SUBTRAVERSARI_PLANSE_VALIDE('[]') $f$;`, /alte obiecte depind de functia fn_ctc_subtraversari_planse_valide/],
   ['alt obiect cheamă salvarea nouă', `CREATE FUNCTION public.zz_s() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT (public.fn_ctc_subtraversare_salveaza(NULL, 1, NULL, NULL, 'TA1', 'x', NULL, NULL, NULL, NULL, NULL, 'lest', NULL, 'necunoscut', '[]'::jsonb, 'planificat', NULL, NULL, NULL)).id $f$;`, /alte obiecte depind de functia fn_ctc_subtraversare_salveaza/],
   ['o vedere peste tabel', 'CREATE VIEW public.zz_vw AS SELECT id, planse FROM public.ctc_subtraversari;', /alte obiecte \(vederi \/ functii\) citesc tabelul ctc_subtraversari/],
@@ -583,6 +614,8 @@ for (const [nume, inl, re, date = false] of [
   ['S10 validatorul numește registrul Izometriei', [["    WHEN p_planse IS NULL OR jsonb_typeof(p_planse) IS DISTINCT FROM 'array' THEN false", "    WHEN p_planse IS NULL OR jsonb_typeof(p_planse) IS DISTINCT FROM 'array' OR 'izo_suduri' IS NULL THEN false"]], /cod dinamic sau nume din registrul Izometriei/],
   ['S11 garda atinsă (corpul 20270129a schimbat)', [['-- ─── 5. Postcondiții', "CREATE OR REPLACE FUNCTION public.fn_ctc_subtraversare_refuz_stergere() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$ BEGIN RETURN OLD; END $f$;\n-- ─── 5. Postcondiții"]], /postconditie: functia public\.fn_ctc_subtraversare_refuz_stergere/],
   ['S12 o politică relaxată', [['-- ─── 5. Postcondiții', 'DROP POLICY ctc_subtraversari_select ON public.ctc_subtraversari; CREATE POLICY ctc_subtraversari_select ON public.ctc_subtraversari FOR SELECT TO authenticated USING (true);\n-- ─── 5. Postcondiții']], /trigger-ele \/ politicile \/ indexurile \/ drepturile S6/],
+  ['S14 RLS oprit de migrare', [['-- ─── 5. Postcondiții', 'ALTER TABLE public.ctc_subtraversari DISABLE ROW LEVEL SECURITY;\n-- ─── 5. Postcondiții']], /postconditie: tabelul ctc_subtraversari \(RLS/],
+  ['S15 istoricul atins de migrare (conținut, nu număr)', [['-- ─── 5. Postcondiții', "ALTER TABLE public.ctc_subtraversari_istoric DISABLE TRIGGER trg_ctc_subtraversari_istoric_fara_modificare; UPDATE public.ctc_subtraversari_istoric SET motiv = motiv || '.'; ALTER TABLE public.ctc_subtraversari_istoric ENABLE TRIGGER trg_ctc_subtraversari_istoric_fara_modificare;\n-- ─── 5. Postcondiții"]], /postconditie: datele/, true],
   ['S13 SQL dinamic în salvare', [["  IF NOT public.fn_ctc_carte_drept(p_carte, true) THEN\n    RAISE EXCEPTION 'ctc: subtraversările cer", "  EXECUTE 'SELECT 1';\n  IF NOT public.fn_ctc_carte_drept(p_carte, true) THEN\n    RAISE EXCEPTION 'ctc: subtraversările cer"]], /cod dinamic/],
 ]) {
   const db = await bazaNoua({ date })
@@ -612,6 +645,10 @@ const SCEN = {
   revCheck: async (db, t) => { await dupaMig(db, 'ALTER TABLE public.ctc_subtraversari DROP CONSTRAINT ctc_subtraversari_planse_check'); return revino(db, t) },
   revDep: async (db, t) => { await dupaMig(db, `CREATE FUNCTION public.zz_v() RETURNS boolean LANGUAGE sql STABLE AS $f$ SELECT PUBLIC.FN_CTC_SUBTRAVERSARI_PLANSE_VALIDE('[]') $f$;`); return revino(db, t) },
   revVedere: async (db, t) => { await dupaMig(db, 'CREATE VIEW public.zz_vw AS SELECT id, planse FROM public.ctc_subtraversari;'); return revino(db, t) },
+  strainCiteste: async (db, t) => { await db.exec(`CREATE FUNCTION public.raport_plansa() RETURNS text LANGUAGE sql STABLE AS $f$ SELECT plansa FROM public.ctc_subtraversari LIMIT 1 $f$`); return livreaza(db, t) },
+  rlsOff: async (db, t) => { await db.exec('ALTER TABLE public.ctc_subtraversari DISABLE ROW LEVEL SECURITY'); return livreaza(db, t) },
+  grantIstoric: async (db, t) => { await db.exec('GRANT INSERT ON public.ctc_subtraversari_istoric TO authenticated'); return livreaza(db, t) },
+  revRls: async (db, t) => { await dupaMig(db, 'ALTER TABLE public.ctc_subtraversari DISABLE ROW LEVEL SECURITY;'); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270130a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
@@ -621,6 +658,10 @@ for (const [nume, fisier, inl, scenariu] of [
   ['P4 migrare: fără cererea amprentelor S0a', 'mig', [["    RAISE EXCEPTION '20270130a: 20270122a (S0a) / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; nimic schimbat';\n", '']], 'dreptS0a'],
   ['P5 migrare: fără CHECK-urile exacte 20270129a', 'mig', [["    RAISE EXCEPTION '20270130a: ctc_subtraversari nu e in starea 20270129a (coloana plansa text / CHECK-urile exacte); nimic schimbat';", '    NULL;']], 'checkPlansa'],
   ['P6 migrare: fără căutarea apelurilor străine ale salvării', 'mig', [["                   AND p.prosrc ~* '[[:<:]]fn_ctc_subtraversare_salveaza[[:>:]]') THEN", '                   AND false) THEN']], 'strainSalv'],
+  ['P7 migrare: fără căutarea cititorilor străini ai tabelului (review r1 P2-1)', 'mig', [["    RAISE EXCEPTION '20270130a: alte obiecte (vederi / functii) citesc tabelul ctc_subtraversari (coloana plansa se schimba); nimic schimbat';", '    NULL;']], 'strainCiteste'],
+  ['P8 migrare: fără securitatea tabelelor în $pre$ (RLS oprit)', 'mig', [["      RAISE EXCEPTION '20270130a: tabelul % nu e in starea 20270129a (RLS / proprietar / drepturi / politica); nimic schimbat', r.t;", '      NULL;']], 'rlsOff'],
+  ['P9 migrare: fără securitatea tabelelor în $pre$ (drept în plus)', 'mig', [["      RAISE EXCEPTION '20270130a: tabelul % nu e in starea 20270129a (RLS / proprietar / drepturi / politica); nimic schimbat', r.t;", '      NULL;']], 'grantIstoric'],
+  ['R8 revenire: fără securitatea tabelelor (review r1 P2-2)', 'rev', [["      RAISE EXCEPTION '20270130a revenire: starea nu e cea din 20270130a (tabelul %: RLS / proprietar / drepturi / politica); nimic schimbat', r.t;", '      NULL;']], 'revRls'],
   ['R1 revenire: fără refuzul TCF', 'rev', [["  IF v_n > 0 THEN\n    RAISE EXCEPTION '20270130a revenire: exista % subtraversari cu codul TCF", "  IF false THEN\n    RAISE EXCEPTION '20270130a revenire: exista % subtraversari cu codul TCF"]], 'revTcf'],
   ['R2 revenire: fără refuzul listelor cu mai multe planșe', 'rev', [['   WHERE jsonb_array_length(x.planse) > 1 OR (jsonb_array_length(x.planse) = 1', '   WHERE (jsonb_array_length(x.planse) = 1']], 'revDouaPlanse'],
   ['R3 revenire: felul cunoscut trecut ca planșă unică', 'rev', [["OR (jsonb_array_length(x.planse) = 1 AND x.planse -> 0 ->> 'fel' IS DISTINCT FROM 'necunoscut');", ';']], 'revFelCunoscut'],

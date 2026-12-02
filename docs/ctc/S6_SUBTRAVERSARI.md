@@ -135,7 +135,8 @@ istoricul pe rând. Scriere doar editor / admin `ctc`; cheia de intenție genera
 
 ## 8. S6+ — corecturile după răspunsurile inginerului CTC (migrarea `20270130a_ctc_subtraversari_tcf_planse`, NEAPLICATĂ; PR-BD + PR-ecran)
 Vine peste 20270129a (pe producție din 02.12.2026, registrul gol) și o cere EXACT în `$pre$` (detaliul celor 8 funcții = blocul DETALII din revenirea ei,
-CHECK-urile, trigger-ele). Plafonul extins din start (aceeași regulă ca 20270129a). Proba: `scripts/pglite/test_ctc_subtraversari_tcf_planse_local.mjs`.
+CHECK-urile, trigger-ele, securitatea tabelelor). Refuză și când un obiect din afara S6 citește tabelul (vedere sau funcție care îl numește în corp, orice
+schemă): coloana `plansa` se redenumește și își schimbă tipul, iar un astfel de cititor s-ar strica în tăcere (review r1 P2-1). Plafonul extins din start (aceeași regulă ca 20270129a). Proba: `scripts/pglite/test_ctc_subtraversari_tcf_planse_local.mjs`.
 
 ### 8.1 Ce se schimbă
 | Ce | Înainte (20270129a) | După (20270130a) |
@@ -172,10 +173,18 @@ CHECK-urile, trigger-ele). Plafonul extins din start (aceeași regulă ca 202701
 din jurnalul cheilor (`ctc_subtraversari_intentii`): găsită = rezultatul ei; negăsită = nu s-a executat și nici nu se mai poate executa (semnătura veche nu
 mai există), deci se renunță la ea cu mesaj. Un RPC vechi aflat în zbor în timpul migrării așteaptă lock-ul și pică la coloana `plansa` (42703, nimic scris).
 
+**Cheia de intenție peste schimbarea de contract (review r1 P2-3).** Amprenta cheii se calculează pe forma cererii din momentul scrierii (veche: planșa text;
+nouă: lista). O cerere veche COMISĂ cu răspunsul pierdut, retrimisă după migrare cu aceeași cheie pe forma nouă, primește **CT409** (nimic scris) — nu o
+dublură. Regula de lămurire peste migrare (și peste revenire, în sens invers) este: **jurnalul cheilor e sursa de adevăr**, nu retrimiterea. Cheia găsită
+în `ctc_subtraversari_intentii` cu `rezultat_id` = cererea s-a executat (rezultatul ei); negăsită = nu s-a executat și, cu semnătura veche scoasă, nici
+nu se mai poate executa. Ecranul S6+ aplică regula: o intenție de formă veche nu se mai retrimite, se lămurește doar din jurnal (CT409 lasă oricum
+intenția „de lămurit” până apare în jurnal). Proba: PGlite §2 („cheia veche peste migrare”), testele controlerului din PR-ul de ecran.
+
 ### 8.5 Revenirea (`supabase/revenire/20270130a_ctc_subtraversari_tcf_planse_ROLLBACK.sql`, plafon 2000)
 Repune 20270129a VERBATIM (corpurile + detaliul cerut de revenirea 20270129a, ca lanțul să se poată desface mai departe). Refuză, nimic schimbat: un cod TCF
 (activ sau anulat); o listă care nu încape în planșa unică (mai multe planșe sau o planșă cu felul cunoscut); derivă (detaliul celor 9 funcții, coloana și
-CHECK-urile, trigger-ele); obiecte din afara S6 care cheamă validatorul / salvarea / listele sau citesc tabelul (vederi, funcții). Lista reprezentabilă
+CHECK-urile, trigger-ele, securitatea celor 3 tabele: RLS activ fără FORCE, proprietar, drepturile exacte inclusiv pe coloane, politica exactă — review r1
+P2-2); obiecte din afara S6 care cheamă validatorul / salvarea / listele sau citesc tabelul (vederi, funcții). Lista reprezentabilă
 (`[]` / o planșă cu fel necunoscut) se întoarce exact.
 
 ### 8.6 Probe (PR-BD)

@@ -178,6 +178,35 @@ BEGIN
         'public.ctc_subtraversari_istoric'::regclass)) <> 9 THEN
     RAISE EXCEPTION '20270130a: alte trigger-e pe tabelele S6; nimic schimbat';
   END IF;
+  -- review r1 P2-2: securitatea tabelelor S6 EXACT ca în 20270129a (RLS activ, fără FORCE, proprietar, drepturile exacte, fără drepturi pe coloane, o politică)
+  FOR r IN SELECT * FROM (VALUES
+      ('ctc_subtraversari', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
+      ('ctc_subtraversari_intentii', '((creat_de = auth.uid()) AND fn_ctc_drept(false))'),
+      ('ctc_subtraversari_istoric', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))')) v(t, pol) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.' || r.t) AND c.relkind = 'r' AND c.relrowsecurity AND NOT c.relforcerowsecurity
+                     AND pg_get_userbyid(c.relowner) = 'postgres'
+                     AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
+                            SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
+                                   || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
+                              FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) e) a)
+                         = 'authenticated:SELECT, postgres:DELETE, postgres:INSERT, postgres:MAINTAIN, postgres:REFERENCES, postgres:SELECT, postgres:TRIGGER, postgres:TRUNCATE, postgres:UPDATE')
+       OR EXISTS (SELECT 1 FROM pg_attribute att WHERE att.attrelid = to_regclass('public.' || r.t) AND att.attnum > 0 AND NOT att.attisdropped AND att.attacl IS NOT NULL)
+       OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t)) <> 1
+       OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t) AND p.polname = r.t || '_select' AND p.polcmd::text = 'r' AND p.polpermissive
+                        AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL AND pg_get_expr(p.polqual, p.polrelid) = r.pol) THEN
+      RAISE EXCEPTION '20270130a: tabelul % nu e in starea 20270129a (RLS / proprietar / drepturi / politica); nimic schimbat', r.t;
+    END IF;
+  END LOOP;
+  -- review r1 P2-1: nimic din afara S6 nu CITEȘTE tabelul (coloana plansa se redenumește și își schimbă tipul): vederi (catalogul) și funcții care numesc
+  -- tabelul în corp (catalogul nu vede corpurile-text), în orice schemă, fără deosebire de majuscule
+  IF EXISTS (SELECT 1 FROM pg_depend d JOIN pg_rewrite rw ON rw.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
+              WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = 'public.ctc_subtraversari'::regclass)
+     OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast_)?temp_'
+                   AND NOT (n.nspname = 'public' AND p.proname = ANY (v_s6))
+                   AND p.prosrc ~* '[[:<:]]ctc_subtraversari[[:>:]]') THEN
+    RAISE EXCEPTION '20270130a: alte obiecte (vederi / functii) citesc tabelul ctc_subtraversari (coloana plansa se schimba); nimic schimbat';
+  END IF;
   -- nimic din afara S6 nu cheamă RPC-ul de salvare (semnătura veche se scoate): fără dependențe în catalog și fără apeluri textuale (fără deosebire de majuscule)
   IF EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass
                AND d.refobjid = to_regprocedure('public.fn_ctc_subtraversare_salveaza(uuid, bigint, bigint, integer, text, text, bigint, bigint, integer, integer, numeric, text, numeric, text, text, text, date, text, text)')
@@ -200,7 +229,9 @@ BEGIN
   -- amprenta datelor de dinainte (postcondiția dovedește „fără pierdere”: planșa unică → lista, rând cu rând; versiunile și istoricul neatinse)
   PERFORM set_config('gazpet.s6c_inainte', (SELECT count(*) || ':' || md5(coalesce(string_agg(jsonb_build_array(x.id, x.plansa, x.versiune, x.actualizat_la, x.stare)::text, '|' ORDER BY x.id), ''))
                                               FROM public.ctc_subtraversari x), true);
-  PERFORM set_config('gazpet.s6c_istoric', (SELECT count(*) || ':' || coalesce(max(h.id), 0) FROM public.ctc_subtraversari_istoric h)::text, true);
+  -- istoricul și cheile de intenție: conținutul COMPLET (review r1: nu doar numărul / ultimul id)
+  PERFORM set_config('gazpet.s6c_istoric', (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(h)::text, '|' ORDER BY h.id), '')) FROM public.ctc_subtraversari_istoric h)
+                                              || '#' || (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(i)::text, '|' ORDER BY i.cheie), '')) FROM public.ctc_subtraversari_intentii i), true);
   RAISE NOTICE '20270130a: % subtraversari (% cu plansa), % randuri de istoric; nicio subtraversare CF',
     (SELECT count(*) FROM public.ctc_subtraversari), (SELECT count(*) FROM public.ctc_subtraversari WHERE plansa IS NOT NULL), (SELECT count(*) FROM public.ctc_subtraversari_istoric);
 END $pre$;
@@ -497,6 +528,19 @@ BEGIN
      OR has_table_privilege('anon', 'public.ctc_subtraversari', 'SELECT') OR NOT has_table_privilege('authenticated', 'public.ctc_subtraversari', 'SELECT') THEN
     RAISE EXCEPTION '20270130a: postconditie: trigger-ele / politicile / indexurile / drepturile S6 nu mai sunt cele din 20270129a';
   END IF;
+  -- securitatea tabelelor S6 neschimbată: RLS activ, fără FORCE, proprietar postgres, drepturile EXACTE, fără drepturi pe coloane (review r1 P2-2)
+  FOR r IN SELECT * FROM unnest(ARRAY['ctc_subtraversari', 'ctc_subtraversari_intentii', 'ctc_subtraversari_istoric']) v(t) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.' || r.t) AND c.relkind = 'r' AND c.relrowsecurity AND NOT c.relforcerowsecurity
+                     AND pg_get_userbyid(c.relowner) = 'postgres'
+                     AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
+                            SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
+                                   || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
+                              FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) e) a)
+                         = 'authenticated:SELECT, postgres:DELETE, postgres:INSERT, postgres:MAINTAIN, postgres:REFERENCES, postgres:SELECT, postgres:TRIGGER, postgres:TRUNCATE, postgres:UPDATE')
+       OR EXISTS (SELECT 1 FROM pg_attribute att WHERE att.attrelid = to_regclass('public.' || r.t) AND att.attnum > 0 AND NOT att.attisdropped AND att.attacl IS NOT NULL) THEN
+      RAISE EXCEPTION '20270130a: postconditie: tabelul % (RLS / proprietar / drepturi exacte)', r.t;
+    END IF;
+  END LOOP;
   -- listele: categoriile = TA / TCF / TD / THC (fără CF), fiecare cu denumire; forma codului pe cazuri; felurile planșelor; tipul cu tub ∈ tipuri; TD ∈ categorii
   IF (SELECT array_agg(x ORDER BY x COLLATE "C") FROM jsonb_array_elements_text(public.fn_ctc_subtraversari_optiuni() -> 'categorii') x) IS DISTINCT FROM ARRAY['TA', 'TCF', 'TD', 'THC']
      OR (SELECT array_agg(x ORDER BY x COLLATE "C") FROM jsonb_object_keys(public.fn_ctc_subtraversari_optiuni() -> 'categorii_denumiri') x) IS DISTINCT FROM ARRAY['TA', 'TCF', 'TD', 'THC']
@@ -528,7 +572,9 @@ BEGIN
             x.versiune, x.actualizat_la, x.stare)::text, '|' ORDER BY x.id), ''))
         FROM public.ctc_subtraversari x) IS DISTINCT FROM current_setting('gazpet.s6c_inainte')
      OR EXISTS (SELECT 1 FROM public.ctc_subtraversari x WHERE jsonb_array_length(x.planse) > 1)
-     OR (SELECT count(*) || ':' || coalesce(max(h.id), 0) FROM public.ctc_subtraversari_istoric h)::text IS DISTINCT FROM current_setting('gazpet.s6c_istoric')
+     OR (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(h)::text, '|' ORDER BY h.id), '')) FROM public.ctc_subtraversari_istoric h)
+        || '#' || (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(i)::text, '|' ORDER BY i.cheie), '')) FROM public.ctc_subtraversari_intentii i)
+        IS DISTINCT FROM current_setting('gazpet.s6c_istoric')
      OR EXISTS (SELECT 1 FROM public.ctc_subtraversari x WHERE x.categorie = 'CF' OR x.cod LIKE 'CF%') THEN
     RAISE EXCEPTION '20270130a: postconditie: datele (plansa -> planse fara pierdere / versiuni / istoric neatins)';
   END IF;
