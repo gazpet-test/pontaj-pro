@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import {
   CHEIE_PLAFON, MAX_INPUT_NDT, MAX_RANDURI, MAX_TOKENS_NDT, OPUS_55, PROMPT_NDT, REZULTATE, TERMENE_NDT, citesteBuletinNdt, citireSigura,
-  clasificaRezervareCerere, costMaximNdt, cuTermenBd, modeleNdt, rezervaNdt, valideazaCitireNdt,
+  clasificaRezervareCerere, costMaximNdt, MAX_METODA_LUNGA, PREFIX_METODA_LUNGA, cuTermenBd, modeleNdt, rezervaNdt, valideazaCitireNdt,
 } from './handler.ts'
 import { sha256Hex } from '../_shared/ocrLocal.ts'
 
@@ -326,30 +326,19 @@ Deno.test(`peste ${MAX_RANDURI} de rânduri: refuz; exact ${MAX_RANDURI} trece (
   assert.throws(() => valideazaCitireNdt(mult(MAX_RANDURI + 1)), (e: { cod: string; detaliu: string }) => e.cod === 'raspuns_ai_invalid' && e.detaliu === `randuri: peste ${MAX_RANDURI}`)
 })
 
-Deno.test('antet.metoda: denumirea lungă din buletinele 2025 → codul scurt; nerecunoscută = null + incert; peste 450 = refuz', () => {
-  const cu = (metoda: string) => valideazaCitireNdt(JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, metoda } }))
-  assert.equal(cu('Examinare nedistructivă cu pulberi magnetice — metoda umedă').antet.metoda, 'PM')
-  assert.equal(cu('Examinare cu ultrasunete phased array (PAUT) conform SR EN ISO 13588').antet.metoda, 'PA-UT')
-  assert.equal(cu('Examinare nedistructivă cu ultrasunete conform SR EN ISO 17640').antet.metoda, 'UT')
-  assert.equal(cu('Examinare cu lichide penetrante conform SR EN ISO 3452-1').antet.metoda, 'PT')
+Deno.test('antet.metoda: peste 40 = null + textul întreg în incerte (fără ghicirea codului); ≤40 neschimbat; limita = 500 cu prefix', () => {
+  const cu = (metoda: unknown) => valideazaCitireNdt(JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, metoda } }))
   assert.equal(cu('PA-UT').antet.metoda, 'PA-UT')
-  const n = cu('Control nedistructiv conform caietului de sarcini al beneficiarului')
-  assert.equal(n.antet.metoda, null)
-  assert.ok(n.incerte.some((x: string) => x.includes('Control nedistructiv conform caietului')))
-  const amb = cu('Examinare cu pulberi magnetice și lichide penetrante, procedura internă')
-  assert.equal(amb.antet.metoda, null)
-  // contraexemplele review-ului: negație, două metode, convențional + phased array = null + incert, niciodată un cod
-  for (const x of ['Examinare cu ultrasunete conventionale, fara phased array', 'Examinare UT si cu pulberi magnetice conform procedurii interne',
-    'Examinare cu ultrasunete conventionale si phased array', 'Examinare vizuala si radiografica conform SR EN ISO 17636',
-    'Examinare cu lichide penetrante, nu cu pulberi magnetice', 'Examinare nedistructiva PA-UT si UT conform SR EN ISO 13588']) {
+  for (const x of ['Examinare nedistructivă cu pulberi magnetice — metoda umedă', 'Magnetic particle testing: N/A; eddy current examination of welds',
+    'Examinare cu ultrasunete conventionale si phased array']) {
     const r = cu(x)
     assert.equal(r.antet.metoda, null, x)
-    assert.ok(r.incerte.some((y: string) => y.includes(x)), x)
+    assert.ok(r.incerte.includes(`${PREFIX_METODA_LUNGA}„${x}”`), x)
   }
-  assert.equal(cu('Examinare nedistructiva cu ultrasunete in tehnica phased array, SR EN ISO 13588').antet.metoda, 'PA-UT')
-  assert.equal(cu('Examinare nedistructiva prin metoda MT conform SR EN ISO 17638').antet.metoda, 'PM')
-  assert.throws(() => cu('x'.repeat(451)), (e: { cod: string; detaliu: string }) => e.cod === 'raspuns_ai_invalid' && e.detaliu === 'antet.metoda: peste 450 de caractere')
-  assert.throws(() => valideazaCitireNdt(JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, metoda: 7 } })), (e: { detaliu: string }) => e.detaliu === 'antet.metoda: trebuie text')
+  const max = cu('m'.repeat(MAX_METODA_LUNGA))
+  assert.equal(max.incerte.at(-1)?.length, 500)
+  assert.throws(() => cu('m'.repeat(MAX_METODA_LUNGA + 1)), (e: { cod: string; detaliu: string }) => e.cod === 'raspuns_ai_invalid' && e.detaliu === `antet.metoda: peste ${MAX_METODA_LUNGA} de caractere`)
+  assert.throws(() => cu(7), (e: { detaliu: string }) => e.detaliu === 'antet.metoda: trebuie text')
 })
 
 Deno.test('validarea: rezultat ilizibil = null (omul alege), dată inexistentă refuzată, citire parțială semnalată sus', () => {

@@ -126,7 +126,7 @@ Reguli:
 - data_inspectie = data inspecției tipărită pe rând; dacă rândul nu are dată proprie, null (nu copia data buletinului). Format AAAA-LL-ZZ; o dată ambiguă = null + mențiune în "incerte".
 - start_mm, end_mm, lungime_mm, inaltime_mm, adancime_mm = indicațiile tipărite, în milimetri, ca numere JSON cu punct zecimal; fără indicație = null. Nu calcula nimic (nu deduce lungimea din start și end).
 - observatii = textul din coloana de observații / tipul defectului, copiat; cel mult 500 de caractere; altfel null.
-- antet: numar și data = numărul și data buletinului; tronson = tronsonul tipărit (de exemplu „TR12”); metoda = codul scurt al metodei (PM, PA-UT, UT, RT, VT, PT etc.), chiar dacă buletinul scrie denumirea lungă (de exemplu „Examinare cu pulberi magnetice” = PM); dacă nu recunoști codul, denumirea tipărită; firma = laboratorul emitent.
+- antet: numar și data = numărul și data buletinului; tronson = tronsonul tipărit (de exemplu „TR12”); metoda = codul scurt al metodei (PM, PA-UT, UT, RT, VT, PT etc.) când buletinul examinează o singură metodă, chiar dacă o scrie lung (de exemplu „Examinare cu pulberi magnetice” = PM); altfel null și o mențiune în "incerte"; firma = laboratorul emitent.
 - nr_randuri_tiparit = numărul de suduri / rânduri TIPĂRIT în document (ultimul nr. crt. sau un total „suduri examinate”), doar dacă e tipărit; altfel null. Nu îl calculezi.
 - partial = true dacă nu ai putut citi tot tabelul (pagini ilizibile, tabel tăiat, rânduri acoperite); pagini_necitite = numerele paginilor (de la 1) pe care nu le-ai putut citi.
 - incerte = câte un text scurt (cel mult 500 de caractere) pentru fiecare valoare nesigură, cu numărul rândului de la 1, de exemplu „Rând 12: cod_raw, cifra 6 sau 8”.
@@ -179,37 +179,18 @@ function rezultatOpt(v: unknown, cale: string): 'acceptat' | 'respins' | null {
   if (r === undefined) return refuz(`${cale}: rezultat necunoscut`)
   return r
 }
-// Denumirea lungă → codul scurt. Strict (Jakarinos #1258 r1): se mapează DOAR când textul indică o singură metodă;
-// negație („fără”, „nu”, „exclus”), două metode, „convențional” lângă phased array sau un text necunoscut = null + incert.
-const FAMILII_METODA: ReadonlyArray<[string, RegExp]> = [
-  ['PM', /pulberi\s+magnetic|particul\w*\s+magnetic|magnetic\s+particle|magnetoscop|\b(?:PM|MT|MPI)\b/i],
-  ['PT', /lichid\w*\s+penetrant|penetrant|\b(?:PT|LP)\b/i],
-  ['RT', /radiograf|radiographic|\bRT\b/i],
-  ['VT', /vizual|visual|\bVT\b/i],
-]
-const PAUT_RE = /phased\s*array|\bPA[\s-]*UT\b/i
-const UT_RE = /ultrason|ultrasun|ultrasonic|\bUT\b/i
-const NEGATIE_RE = /\b(?:f[aă]r[aă]|nu|exclus\w*|except\w*|without|not)\b/i
+// Metoda tipărită peste 40 de caractere (buletinele 2025 scriu denumirea lungă): NU se ghicește codul (Jakarinos #1258 r1–r2:
+// orice potrivire pe text dă și coduri greșite). Metoda = null, textul tipărit păstrat întreg în „incerte” (L12); omul alege metoda
+// la încărcare, iar garda antetului compară doar o metodă citită. Prefix + text ≤ 500 (limita din fn_sud_citire_valida); altfel refuz.
+export const PREFIX_METODA_LUNGA = 'Antet: metoda tipărită: '
+export const MAX_METODA_LUNGA = 500 - '„”'.length - PREFIX_METODA_LUNGA.length
 export function metodaDinAntet(v: unknown): { metoda: string | null; incert: string | null } {
   if (v === undefined || v === null) return { metoda: null, incert: null }
   if (typeof v !== 'string') return refuz('antet.metoda: trebuie text')
   const t = v.trim()
   if (t.length <= 40) return { metoda: t || null, incert: null }
-  if (t.length > 450) return refuz('antet.metoda: peste 450 de caractere')
-  const incert = { metoda: null, incert: `Antet: metoda tipărită nerecunoscută ca un singur cod: „${t}”` }
-  if (NEGATIE_RE.test(t)) return incert
-  const gasite = FAMILII_METODA.filter(([, re]) => re.test(t)).map(([c]) => c)
-  const paut = PAUT_RE.test(t)
-  // „PA-UT” / „PAUT” scoase înaintea căutării ultrasunetelor simple: altfel „UT” din „PA-UT” ar număra a doua metodă
-  const faraPaut = t.replace(/phased\s*array|\bPA[\s-]*UT\b/gi, ' ')
-  const ut = UT_RE.test(faraPaut)
-  if (paut) {
-    // phased array e o tehnică de ultrasunete: „ultrasunete … phased array” = PA-UT, dar nu lângă „convențional” sau codul UT separat
-    if (gasite.length || /conven/i.test(t) || /\bUT\b/i.test(faraPaut)) return incert
-    return { metoda: 'PA-UT', incert: null }
-  }
-  if (ut) gasite.push('UT')
-  return gasite.length === 1 ? { metoda: gasite[0], incert: null } : incert
+  if (t.length > MAX_METODA_LUNGA) return refuz(`antet.metoda: peste ${MAX_METODA_LUNGA} de caractere`)
+  return { metoda: null, incert: `${PREFIX_METODA_LUNGA}„${t}”` }
 }
 export const CHEI_ANTET = ['firma', 'metoda', 'numar', 'data', 'tronson', 'nr_randuri_tiparit', 'partial', 'pagini_necitite']
 export const CHEI_RAND = ['cod_raw', 'rezultat', 'data_inspectie', 'start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm', 'observatii']
