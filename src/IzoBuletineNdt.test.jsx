@@ -1226,6 +1226,216 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     expect(srv.salvari).toHaveLength(0)
   })
 
+  // ── Review r3 (P1 ecran): registrul din browser recitit înaintea fiecărei cereri, eroarea lui blochează, garda părintelui ──────────────
+  const SHA_TEST = createHash('sha256').update('%PDF-1.7 test').digest('hex')
+  const CHEIE_ALTA = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const CALE_ALTA = '1/50/9b2d3c4e-5f60-4718-8a9b-0c1d2e3f4a5b.pdf'
+  // intrarea scrisă de „alt panou / alt tab” (aceeași formă ca a ecranului: izoNdtImparteLogica.restantaImpartire)
+  const INTRARE_ALTA = () => ({ v: 1, cheie: CHEIE_ALTA, proiect_id: 1, tronson_id: 50, sha: SHA_TEST, path: CALE_ALTA, creat_la: '2026-12-02T18:00:00.000Z',
+    reluare: { p_cheie: CHEIE_ALTA, p_rezultat: { versiune: 1, pagini: PAGINI_SALVATE }, p_cost_usd: 0.0014, p_cost_cunoscut: true, p_eroare: null } })
+  const apasaOricum = async (e, el) => { const props = el[Object.keys(el).find(k => k.startsWith('__reactProps'))]; await e.act(async () => { props.onClick() }); await e.asteapta() }
+  const T13 = { id: 51, proiect_id: 1, cod: 'T13' }
+
+  it('r3 P1 (succesiunea din review): răspunsul 503 întârziat ajunge DUPĂ redeschiderea panoului → preluat imediat; nicio cheie nouă, «Reia salvarea» pe cheia lui', async () => {
+    const srv = SERVER_IMP()
+    const intarziat = amanat()
+    const e = await monteaza({ edge: body => (st.edgeApeluri.length === 1 ? intarziat.p.then(() => EDGE_NESALVAT(body)) : srv.edge(body)),
+      rpc: { ...INC_OK, fn_sud_impartire_salveaza: srv.salveaza() } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))               // cererea plătită pleacă; răspunsul întârzie
+    const cheie = st.edgeApeluri[0][1].cerere, cale = st.urcari[0][0]
+    await e.click(e.buton('Închide'))                       // stocarea merge: răspunsul va ajunge în browser → închiderea nu întreabă
+    expect(e.j.window.confirm).not.toHaveBeenCalled()
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(e.text()).not.toContain('Rezultat nesalvat')     // încă nimic în browser
+    expect(e.buton('Citește antetul').disabled).toBe(false)
+    // răspunsul întârziat ajunge acum (panoul vechi e demontat): scrie în browser și anunță → panoul nou îl preia fără nicio acțiune
+    await e.act(async () => { intarziat.rezolva() })
+    for (let i = 0; i < 3; i++) await e.asteapta()
+    expect(restante(e)).toEqual([`izoNdtImpartire:${cheie}`])
+    expect(e.text()).toContain('⚠ Rezultat nesalvat')
+    expect(e.text()).toContain('păstrate în acest browser')
+    const recitire = e.buton('Citește din nou antetul')
+    expect(recitire.disabled).toBe(true)
+    await apasaOricum(e, recitire)                          // garda e în cod, nu doar în buton
+    expect(e.text()).toContain('apasă întâi „Reia salvarea”')
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(st.edgeApeluri).toHaveLength(1)                  // NICIO cheie nouă
+    expect(inc()).toHaveLength(0)
+    await e.click(e.buton('Reia salvarea'))
+    expect(srv.salvari.map(a => a.p_cheie)).toEqual([cheie])
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[cheie, cale], [cheie, cale]])
+    expect(st.urcari).toHaveLength(1)
+    expect(e.text()).toContain('Antet: PA-UT 331')
+    expect(restante(e)).toEqual([])
+  })
+
+  it('r3 P1: restanța scrisă în browser DUPĂ alegerea fișierului (fără niciun eveniment) e găsită de recitirea dinaintea cererii: nimic urcat, nicio cheie nouă', async () => {
+    const srv = SERVER_IMP()
+    const e = await monteaza({ edge: srv.edge, rpc: { ...INC_OK, fn_sud_impartire_salveaza: srv.salveaza() } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(e.text()).not.toContain('Rezultat nesalvat')
+    e.j.window.localStorage.setItem(`izoNdtImpartire:${CHEIE_ALTA}`, JSON.stringify(INTRARE_ALTA()))
+    await e.click(e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(st.urcari).toHaveLength(0)
+    expect(e.text()).toContain('⚠ Rezultat nesalvat')
+    expect(e.text()).toContain('apasă întâi „Reia salvarea”')
+    // „Încarcă” cu formularul completat trece prin aceeași garda
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(st.edgeApeluri).toHaveLength(0)
+    await e.click(e.buton('Reia salvarea'))
+    expect(srv.salvari.map(a => a.p_cheie)).toEqual([CHEIE_ALTA])
+    // SERVER_IMP: primul apel la edge = 503; aici reluarea e primul apel → răspunde „nesalvat” din nou pe ACEEAȘI cheie (nicio cheie nouă)
+    expect(st.edgeApeluri.map(a => [a[1].cerere, a[1].fisier_path])).toEqual([[CHEIE_ALTA, CALE_ALTA]])
+    expect(st.urcari).toHaveLength(0)
+  })
+
+  it('r3 P1: scrierea din alt tab (evenimentul „storage”) e preluată imediat: butoanele de cerere se dezactivează fără click', async () => {
+    const e = await monteaza({ edge: EDGE_IMP(INTREG()), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(e.buton('Citește antetul').disabled).toBe(false)
+    await e.act(async () => {
+      e.j.window.localStorage.setItem(`izoNdtImpartire:${CHEIE_ALTA}`, JSON.stringify(INTRARE_ALTA()))
+      e.j.window.dispatchEvent(new e.j.window.StorageEvent('storage', { key: `izoNdtImpartire:${CHEIE_ALTA}` }))
+    })
+    await e.asteapta()
+    expect(e.text()).toContain('⚠ Rezultat nesalvat')
+    expect(e.buton('Citește din nou antetul').disabled).toBe(true)
+    expect(st.edgeApeluri).toHaveLength(0)
+  })
+
+  it('r3 P1 (L18): registrul din browser nu se poate citi → blocaj (nu doar avertisment) până la recitire reușită sau confirmarea explicită a omului', async () => {
+    const e = await monteaza({ edge: EDGE_IMP(INTREG()), rpc: INC_OK, stocare: { altceva: 'x' } })
+    const P = e.j.window.Storage.prototype, keyOrig = P.key
+    P.key = function () { throw new e.j.window.DOMException('acces refuzat', 'SecurityError') }
+    curata.push(() => { P.key = keyOrig })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(e.text()).toContain('⛔ Salvările restante din acest browser nu s-au putut citi (acces refuzat)')
+    const citeste = e.buton('Citește antetul')
+    expect(citeste.disabled).toBe(true)
+    await apasaOricum(e, citeste)
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(e.text()).toContain('o citire nouă a antetelor poate plăti din nou una deja făcută')
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(st.edgeApeluri).toHaveLength(0)
+    expect(st.urcari).toHaveLength(0)
+    expect(inc()).toHaveLength(0)
+    // recitirea tot nereușită → tot blocat
+    await e.click(e.buton('Reîncearcă citirea'))
+    expect(e.buton('Citește antetul').disabled).toBe(true)
+    // omul răspunde „nu” la confirmare → tot blocat
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Știu că pot plăti din nou'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    await apasaOricum(e, e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(0)
+    // registrul devine citibil și ARE o restanță pentru acest PDF: „Reîncearcă citirea” o preia (blocajul păzea o plată reală)
+    P.key = keyOrig
+    e.j.window.localStorage.setItem(`izoNdtImpartire:${CHEIE_ALTA}`, JSON.stringify(INTRARE_ALTA()))
+    await e.click(e.buton('Reîncearcă citirea'))
+    expect(e.text()).not.toContain('nu s-au putut citi')
+    expect(e.text()).toContain('⚠ Rezultat nesalvat')
+    expect(e.buton('Citește din nou antetul').disabled).toBe(true)
+    expect(st.edgeApeluri).toHaveLength(0)
+  })
+
+  it('r3 P1 (L18): registrul necitibil + confirmarea explicită „știu că pot plăti din nou” → abia atunci pleacă o cheie nouă', async () => {
+    const e = await monteaza({ edge: EDGE_IMP(INTREG()), rpc: INC_OK, stocare: { altceva: 'x' } })
+    const P = e.j.window.Storage.prototype, keyOrig = P.key
+    P.key = function () { throw new e.j.window.DOMException('acces refuzat', 'SecurityError') }
+    curata.push(() => { P.key = keyOrig })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click([...e.d.querySelectorAll('a')].find(a => a.textContent === 'Știu că pot plăti din nou'))
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.text()).toContain('ai ales să pornești totuși o citire nouă')
+    await e.click(e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(UUID.test(st.edgeApeluri[0][1].cerere)).toBe(true)
+    expect(e.text()).toContain('Antet: PA-UT 331')
+    // panoul redeschis (aceeași sursă): acceptarea nu se moștenește, omul confirmă din nou
+    await e.click(e.buton('Închide'))
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    expect(e.text()).toContain('⛔ Salvările restante din acest browser nu s-au putut citi')
+    expect(e.buton('Citește antetul').disabled).toBe(true)
+    expect(st.edgeApeluri).toHaveLength(1)
+  })
+
+  it('r3 P1 (succesiunea din review): fără stocare, schimbarea tronsonului / alt tab / închiderea paginii cer confirmare cât rezultatul nesalvat nu e păstrat', async () => {
+    const srv = SERVER_IMP()
+    let garda = null
+    const e = await monteaza({ edge: srv.edge, rpc: { ...INC_OK, fn_sud_impartire_salveaza: srv.salveaza() }, stocareRupta: true, tronsoane: [TRONSON, T13],
+      onGarda: f => { garda = f } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    expect(e.text()).toContain('browserul nu le-a putut păstra')
+    expect(restante(e)).toEqual([])
+    const selTronson = e.d.querySelector('[aria-label="Tronson"]')
+    e.j.window.confirm.mockReturnValue(false)
+    await e.scrie(selTronson, '51')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('browserul nu l-a putut păstra')
+    expect(selTronson.value).toBe('50')
+    expect(e.text()).toContain('⚠ Rezultat nesalvat')
+    expect(e.buton('Reia salvarea')).toBeDefined()
+    // navigarea internă din Izometrie (garda dată părintelui) și închiderea paginii
+    expect(garda()).toBe(false)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(2)
+    const ev = new e.j.window.Event('beforeunload', { cancelable: true })
+    e.j.window.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+    // linkul „Deschide buletinul” al panoului (demontează panoul) trece și el prin gardă
+    // omul confirmă → abia atunci se schimbă tronsonul
+    e.j.window.confirm.mockReturnValue(true)
+    await e.scrie(selTronson, '51')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
+    expect(e.d.querySelector('[aria-label="Tronson"]').value).toBe('51')
+    expect(e.text()).not.toContain('Rezultat nesalvat')
+    // după demontare garda panoului nu mai cere nimic
+    expect(garda()).toBe(true)
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(3)
+  })
+
+  it('r3 P1: cerere plătită în drum + browserul nu poate păstra răspunsul → schimbarea tronsonului cere confirmare; cu stocare, nu', async () => {
+    const intarziat = amanat()
+    const e = await monteaza({ edge: body => intarziat.p.then(() => EDGE_NESALVAT(body)), rpc: INC_OK, stocareRupta: true, tronsoane: [TRONSON, T13] })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    expect(st.edgeApeluri).toHaveLength(1)
+    e.j.window.confirm.mockReturnValue(false)
+    await e.scrie(e.d.querySelector('[aria-label="Tronson"]'), '51')
+    expect(e.j.window.confirm).toHaveBeenCalledTimes(1)
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('e în curs')
+    expect(e.d.querySelector('[aria-label="Tronson"]').value).toBe('50')
+    await e.act(async () => { intarziat.rezolva() })
+    for (let i = 0; i < 3; i++) await e.asteapta()
+    expect(e.text()).toContain('browserul nu le-a putut păstra')   // răspunsul a ajuns în panoul rămas deschis
+    // cu stocarea funcțională: răspunsul ar ajunge în browser → schimbarea nu întreabă
+    const amanat2 = amanat()
+    const f = await monteaza({ edge: body => amanat2.p.then(() => EDGE_NESALVAT(body)), rpc: INC_OK, tronsoane: [TRONSON, T13] })
+    await f.click(f.buton('Încarcă buletin'))
+    await f.alegeFisier()
+    await f.click(f.buton('Citește antetul'))
+    await f.scrie(f.d.querySelector('[aria-label="Tronson"]'), '51')
+    expect(f.j.window.confirm).not.toHaveBeenCalled()
+    expect(f.d.querySelector('[aria-label="Tronson"]').value).toBe('51')
+    await f.act(async () => { amanat2.rezolva() })
+    for (let i = 0; i < 3; i++) await f.asteapta()
+    expect(restante(f)).toHaveLength(1)                              // păstrat în browser: revine la alegerea aceluiași PDF pe T12
+  })
+
   it('r1 P1 garda: PDF-ul se contrazice (raport PM 331 + anexă 332) → blocaj chiar dacă omul scrie exact antetul; CTC nu deblochează, MP da', async () => {
     const SCAZ = INTREG({ metoda_citita: 'PM', metoda_document: 'MT', numar_citit: '332', incredere: 'scazuta', motive: ['numar_raport_diferit_de_anexa'] })
     const c = await monteaza({ scriere: false, buletine: true, edge: EDGE_IMP(SCAZ), rpc: INC_OK })

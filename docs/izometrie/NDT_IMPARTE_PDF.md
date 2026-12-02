@@ -65,6 +65,17 @@ răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazi
   (55000 deja încheiată altfel / 22023 inexistentă sau altă formă); **42501**, rețeaua, 5xx = necunoscut → rămâne (ca la `sud_citiri`). Sau
   când omul alege „Renunță la el” (confirmare; o împărțire nouă se plătește din nou). Dacă browserul n-o poate păstra: avertisment, iar
   închiderea panoului / alt fișier cer confirmare;
+* **registrul din browser recitit înaintea fiecărei cereri (runda 4, review r3 P1)**: garda (`gardaCerere`) recitește intrările
+  `izoNdtImpartire:` chiar înaintea fiecărei cereri (și încă o dată după urcare), nu doar la alegerea fișierului; o restanță apărută între
+  timp (răspunsul întârziat al unui panou închis, alt tab) e preluată cu cheia și fișierul ei, iar cererea nu pleacă. Scrierea restanței se
+  anunță în același tab (evenimentul `izoNdtImpartire:schimbat`), iar alte taburi se aud prin evenimentul `storage`: butoanele se
+  dezactivează imediat. **Registrul necitibil = blocaj (L18)**, nu avertisment: o cheie NOUĂ nu pleacă până nu reușește „Reîncearcă
+  citirea” sau omul confirmă explicit „Știu că pot plăti din nou” (doar pentru PDF-ul ales, nu se moștenește la redeschidere); reluarea pe
+  cheia deja trimisă rămâne permisă (nu poate plăti a doua oară);
+* **garda părintelui (runda 4, review r3 P1)**: panoul de încărcare îi dă ecranului „Buletine NDT” funcția lui de risc; schimbarea
+  tronsonului, alt panou, „Deschide buletinul”, alt tab din Izometrie și închiderea paginii cer confirmare cât există o salvare restantă
+  NEpăstrată în browser sau o cerere plătită în drum al cărei răspuns browserul nu l-ar putea păstra (la închiderea paginii: orice cerere
+  în drum);
 * **cheia în ecran** (`cheiaDupaRaspuns`): se șterge DOAR când e sigur că pe ea nu s-a plătit nimic, niciodată (refuzurile de după ce
   rezervarea a creat rândul în același apel: plafon, numărare; altă cerere pe sursă; limita; migrarea lipsă; `esuat` cu 0 cunoscut), sau la
   refuzurile de dinaintea cererii (arhiva, dreptul, fișierul, granițele) DOAR dacă cheia n-a mai fost folosită; orice posibilă plată (rețea,

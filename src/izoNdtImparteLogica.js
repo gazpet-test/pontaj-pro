@@ -161,6 +161,22 @@ export function scrieRestantaImpartire(stocare, x) {
   try { stocare.setItem(k, v); return stocare.getItem(k) === v } catch { return false }
 }
 
+// Evenimentul din ACELAȘI tab după scrierea unei salvări restante (evenimentul „storage” al browserului vine doar din alte taburi): un panou
+// redeschis cât răspunsul era în drum o preia imediat (review PR #1255 r3 P1).
+export const EVENIMENT_RESTANTE = 'izoNdtImpartire:schimbat'
+const CHEIE_PROBA = 'izoNdtImpartire.proba'     // fără „:” → nu e intrare de registru (restanteImpartire o sare)
+
+/** Poate browserul păstra acum o salvare restantă? Scriere + recitire + ștergere a unei chei de probă; orice eroare = false. */
+export function stocareScriibila(stocare) {
+  if (!stocare) return false
+  try {
+    stocare.setItem(CHEIE_PROBA, '1')
+    const ok = stocare.getItem(CHEIE_PROBA) === '1'
+    stocare.removeItem(CHEIE_PROBA)
+    return ok && stocare.getItem(CHEIE_PROBA) === null
+  } catch { return false }
+}
+
 /** Scoate intrarea cheii; true dacă după ștergere nu mai există. */
 export function stergeRestantaImpartire(stocare, cheie) {
   if (!stocare) return false
