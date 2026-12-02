@@ -272,8 +272,11 @@ describe('PDF cu text (rânduri, continuare pe rânduri rupte)', () => {
   it('rubricile pe mai multe rânduri se reunesc; subsolul nu iese în rezultat', () => {
     const { pv: [x], sursa } = citesteSursa(linii, { cale: 'X:/f.pdf', continuare: true, pagini: linii.map(() => 1), total_pagini: 1 })
     expect(sursa.incertitudini).toEqual([])
+    // concluziile din PDF = doar rândul rubricii; rândul al doilea se numără (nu se poate deosebi de un nume)
+    expect(x.concluzii).toBe('Realizarea culoarului s-a facut')
+    expect(x.motive).toEqual([{ cod: 'text_neatribuit', detaliu: '1 rânduri fără etichetă lângă subsol (textul nu se copiază: poate conține nume)' }])
     expect(x).toMatchObject({
-      stare: 'sigur', faza: { cod: 'CULOAR' }, tronson: { cod: 'T1', sursa: 'text' },
+      stare: 'de_verificat', faza: { cod: 'CULOAR' }, tronson: { cod: 'T1', sursa: 'text' },
       localizare: { segmente: [{ de_la_m: 0, pana_la_m: 750 }] }, planse_brut: 'Ds. nr. X-01 Plan sintetic',
       dispozitie: { nr_brut: '1 / Iulie 2025' }, se_poate_trece_la: 'montajul tevilor.', ancora: { pagini: [1] },
       semnatari_roluri: ['ctc', 'sef_santier', 'diriginte', 'rte'],
@@ -326,7 +329,7 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(JSON.stringify(x)).not.toContain('Zzsintetic')
     expect(x.semnatari_roluri).toEqual(['ctc', 'rte'])
   })
-  it('PDF: concluziile continuate pe pagina următoare (după subsol + antet) nu se pierd', () => {
+  it('PDF: PV pe două pagini — rubricile de pe pagina 2 (după subsol + antet) se citesc; continuarea concluziilor se numără', () => {
     const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
       'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
       'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …',
@@ -335,10 +338,11 @@ describe('regresii review r1 (Jakarinos)', () => {
       'Continuarea concluziilor: lucrarea necesita refacere.', 'Se poate trece la : pat.', 'CTC Sef Santier DIRIGINTE RTE', 'Numele Zzsintetic']
     const pagini = l.map((_, i) => (i < 10 ? 1 : 2))
     const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true, pagini })
-    expect(x.concluzii).toBe('Prima parte.\nContinuarea concluziilor: lucrarea necesita refacere.')
+    expect(x.concluzii).toBe('Prima parte.')
     expect(x.se_poate_trece_la).toBe('pat.')
     expect(x.ancora.pagini).toEqual([1, 2])
-    expect(x.stare).toBe('sigur')
+    expect(x.stare).toBe('de_verificat')
+    expect(x.motive.map(m => m.cod)).toEqual(['text_neatribuit'])
     expect(JSON.stringify(x)).not.toContain('Zzsintetic')
   })
   it('PDF: antetul paginii fără ghilimeaua de închidere = semnalat, nu înghițit tacit', () => {
@@ -371,7 +375,8 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(b.probleme[0]).toMatch(/ambiguă/)
     expect(citesteCantitati('lansare L ≈ 500m').probleme).toEqual(['lungime aproximativă („L ≈”): nu se ia ca valoare'])
     expect(citesteCantitati('lansare L= ...m').probleme).toEqual(['lungime ilizibilă (1 × „L =” fără număr + m)'])
-    expect(citesteCantitati('TRONSON 6 – 84 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(84)
+    expect(citesteCantitati('curatare din zona sudurilor – 84 buc – TRONSON 6', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(84)
+    expect(citesteCantitati('TRONSON 6 – 84 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()   // „6 – 84” = posibil interval
   })
   it('r3: PDF — rândurile de după concluzii se lipesc doar dacă urmează o rubrică; lângă subsol se numără (fără nume)', () => {
     const baza = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
@@ -382,9 +387,27 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(a.stare).toBe('de_verificat')
     expect(a.motive.map(m => m.cod)).toContain('text_neatribuit')
     expect(JSON.stringify(a)).not.toContain('Popescu')
-    const b = citesteSursa([...baza, 'Concluzii : Lucrarea este', 'conforma cu proiectul.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
-    expect(b.concluzii).toBe('Lucrarea este\nconforma cu proiectul.')
-    expect(b.motive).toEqual([])
+    // r4: și între două rubrici (urmat de „Se poate trece la”), rândul nu se copiază
+    const b = citesteSursa([...baza, 'Concluzii : Lucrarea este conforma', 'Popescu Sintetic', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
+    expect(b.concluzii).toBe('Lucrarea este conforma')
+    expect(b.se_poate_trece_la).toBe('pat.')
+    expect(b.stare).toBe('de_verificat')
+    expect(JSON.stringify(b)).not.toContain('Popescu')
+    const c = citesteSursa([...baza, 'Concluzii : Conform.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
+    expect(c.stare).toBe('sigur')
+  })
+  it('r4: interval în fața lui „buc” și km cu capăt necitit = semnalate, fără valoare', () => {
+    const a = citesteCantitati('curatare - 2-5 buc suduri - TRONSON 1', 'CURATARE_SUDURI')
+    expect(a.cantitati.n_suduri).toBeUndefined()
+    expect(a.probleme).toEqual(['1 × „buc” fără număr citibil (interval / altă formă)'])
+    expect(citesteCantitati('curatare 2 - 5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
+    expect(citesteCantitati('curatare din zona sudurilor TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1', 'CURATARE_SUDURI'))
+      .toEqual({ cantitati: { n_suduri: 108, interval_suduri_brut: 'TR1 S1 ÷ TR1 S108' }, probleme: [] })
+    const b = citesteCantitati('curatare 2-5 buc si 3 buc suduri', 'CURATARE_SUDURI')
+    expect(b.cantitati.n_suduri).toBeUndefined()
+    expect(citesteLocalizare('intre km1+000 - km?+100')).toMatchObject({ ilizibil: true })
+    expect(citesteLocalizare('intre km1+000 - km 1 + abc')).toMatchObject({ ilizibil: true })
+    expect(citesteLocalizare('intre km1+000 - km1+100')).toMatchObject({ tip: 'interval' })
   })
   it('r2: antet de pagină neînchis până la sfârșitul PV-ului = semnalat (textul nu dispare tacit)', () => {
     const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',

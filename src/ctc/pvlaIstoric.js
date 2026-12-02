@@ -218,6 +218,9 @@ export function citesteLocalizare(brut, limite = null) {
     if (m.length === 1) segmente.push({ km_m: m[0] })
     else segmente.push(m[0] <= m[1] ? { de_la_m: m[0], pana_la_m: m[1] } : { de_la_m: m[1], pana_la_m: m[0], inversat: true })
   }
+  // plasa de siguranță: fiecare „KM” și fiecare „+” din text trebuie să aparțină unui km citit (ex. „km?+100” nu dispare tacit)
+  const toti = [...n.matchAll(RX_KM)].length
+  if ((n.match(/\bKM/g) || []).length !== toti || (n.match(/\+/g) || []).length !== toti) probleme.push('„km” / „+” fără valoare citibilă')
   if (probleme.length) return { ilizibil: true, motiv: probleme.join('; '), brut: b }
   if (!segmente.length) return { ilizibil: true, motiv: 'fără km', brut: b }
   const intervale = segmente.filter(s => s.km_m === undefined)
@@ -296,7 +299,12 @@ export function citesteCantitati(text, cod = null) {
   // TOATE aparițiile „<număr> buc”, cu numărul întreg (orice cifre / puncte / virgule lipite: „2,5”, „1.000,5”), clasificate
   // după ce urmează: suduri, curbe sau nimic. Valoarea se ia doar dacă e UNA singură pe tip și are forma unui întreg.
   // (cifrele despărțite de spațiu — „1 000” — fac parte din același număr, ca să nu se citească doar „000”)
-  const buc = [...n.matchAll(/(?<![\d.,]\s*)(\d(?:[\d.,]|\s+(?=\d))*)\s*BUC(?:ATI|\.)?\b\.?(\s*SUDURI\b|\s*CURB\w*)?/g)]
+  // (un număr precedat de alt NUMĂR de sine stătător + „–” / „/” e capătul unui interval — „2-5 buc”, „6 – 84 buc” — și nu
+  // se ia; un cod de sudură lipit de literă nu e număr: „TR1 S1 ÷ TR1 S108 – 108 buc” dă 108)
+  const buc = [...n.matchAll(/(?<!(?:^|[^A-Z\d.,])\d[\d.,]*\s*(?:[-÷/]\s*)?)(\d(?:[\d.,]|\s+(?=\d))*)\s*BUC(?:ATI|\.)?\b\.?(\s*SUDURI\b|\s*CURB\w*)?/g)]
+  // plasa de siguranță: orice „buc” fără un număr citit în fața lui (interval, literă, semn) = semnalat, fără valoare
+  const bucNecitite = (n.match(/\bBUC/g) || []).length - buc.length
+  if (bucNecitite > 0) probleme.push(`${bucNecitite} × „buc” fără număr citibil (interval / altă formă)`)
   const sud = buc.filter(m => /SUDURI/.test(m[2] || '') || (!m[2] && FAZE_PE_SUDURI.has(cod)))
   if (sud.length === 1) {
     if (/^\d{1,4}$/.test(sud[0][1])) r.n_suduri = Number(sud[0][1])
@@ -309,6 +317,7 @@ export function citesteCantitati(text, cod = null) {
     if (/^\d{1,3}$/.test(curbe[0][1])) r.nr_curbe = Number(curbe[0][1])
     else probleme.push(`număr de curbe ilizibil: ${curbe[0][1]}`)
   } else if (curbe.length > 1) probleme.push(`număr de curbe scris de ${curbe.length} ori`)
+  if (bucNecitite > 0) { delete r.n_suduri; delete r.nr_curbe }   // un „buc” necitit poate fi chiar cel căutat: nicio valoare
   return { cantitati: r, probleme }
 }
 
@@ -378,19 +387,10 @@ export function citesteBloc(bloc, ctx) {
   let zona = null
   let necunoscuteDupa = 0, neatribuite = 0
   let paginaZona = null, liniiAntet = 0
-  // PDF: rândurile de după „Concluzii”, ținute până se vede ce urmează. Rubrică → se lipesc, dar doar cât continuă o frază
-  // ruptă (textul de până atunci nu se încheie cu . ! ?) sau e primul rând de pe pagina nouă, după antet; restul se numără.
-  // Subsol / sfârșitul PV-ului → toate se numără. Nimic numărat nu se copiază (poate fi un nume).
-  let tampon = []
-  let reluareUrm = false
-  const aruncaTampon = () => { neatribuite += tampon.length; tampon = [] }
-  const lipesteTampon = () => {
-    for (let k = 0; k < tampon.length; k++) {
-      if (!tampon[k].reia && /[.!?]["”]?\s*$/.test(campuri.concluzii)) { neatribuite += tampon.length - k; break }
-      campuri.concluzii += '\n' + tampon[k].t
-    }
-    tampon = []
-  }
+  // PDF: în textul paginii, un rând fără etichetă după „Concluzii” nu se poate deosebi de un nume (subsolul e alături, iar
+  // pagina se poate rupe în mijlocul concluziilor). Regula: concluziile din PDF = DOAR rândul rubricii; orice rând în plus se
+  // NUMĂRĂ (`text_neatribuit`) și nu se copiază → PV-ul iese „de verificat”. Textul întreg al concluziilor se ia din DOCX-ul
+  // oficial („la SL”), unde paragrafele sunt semantice. (PDF-urile sunt surse secundare: servesc la potrivirea cu scanurile.)
   const textSubsol = []
   const pag = i => (ctx.pagini ? ctx.pagini[i] ?? null : null)
   for (let i = bloc.titlu_pana + 1; i < bloc.sfarsit; i++) {
@@ -402,11 +402,10 @@ export function citesteBloc(bloc, ctx) {
     if (ctx.continuare && zona === 'subsol' && pag(i) !== null && paginaZona !== null && pag(i) > paginaZona) {
       zona = RX_ANTET.test(n) ? 'antet' : null
       paginaZona = pag(i); liniiAntet = 0
-      reluareUrm = zona === null
     }
     if (zona === 'antet') {
       liniiAntet++
-      if (/[”"»]\s*$/.test(brut.trim())) { zona = null; reluareUrm = true; continue }
+      if (/[”"»]\s*$/.test(brut.trim())) { zona = null; continue }
       else if (liniiAntet >= 6) { zona = null; motive.push(motiv('antet_pagina_neinchis', `pagina ${pag(i)}`)) }
       continue
     }
@@ -417,11 +416,9 @@ export function citesteBloc(bloc, ctx) {
     // PDF pe mai multe pagini: după subsolul și antetul paginii, o rubrică încă necitită reia PV-ul
     if (zona && ctx.continuare && rubrica && campuri[rubrica[0]] === undefined) zona = null
     if (zona === 'subsol') { textSubsol.push(brut); continue }
-    if (eSubsol) { aruncaTampon(); zona = 'subsol'; paginaZona = pag(i); textSubsol.push(brut); continue }
+    if (eSubsol) { zona = 'subsol'; paginaZona = pag(i); textSubsol.push(brut); continue }
     if (zona === 'dupa') { necunoscuteDupa++; continue }
     if (rubrica) {
-      lipesteTampon()   // între două rubrici
-      reluareUrm = false
       const [cheie, rx] = rubrica
       const m = rx.exec(normalizeazaText(brut.trimStart()))
       const valoare = brut.trimStart().slice(m[0].length)
@@ -432,17 +429,11 @@ export function citesteBloc(bloc, ctx) {
       continue
     }
     // PDF: un rând fără etichetă continuă rubrica precedentă (rândurile sunt doar așezarea în pagină), cu excepția celor două
-    // rubrici de lângă subsol, unde un rând fără etichetă poate fi un NUME (nu se poate deosebi după text):
-    //  • „Se poate trece la” (ultima rubrică) nu primește niciun rând în plus — se numără, nu se copiază;
-    //  • „Concluzii”: rândurile se țin deoparte și se lipesc DOAR dacă urmează o rubrică (sunt între două rubrici); dacă
-    //    urmează subsolul sau sfârșitul PV-ului, se numără, nu se copiază.
-    if (ctx.continuare && curent === 'se_poate') { neatribuite++; continue }
-    if (ctx.continuare && curent === 'concluzii') { tampon.push({ t: brut, reia: reluareUrm }); reluareUrm = false; continue }
-    reluareUrm = false
+    // rubrici de lângă subsol („Concluzii”, „Se poate trece la”): acolo nu primesc niciun rând în plus (vezi mai sus).
+    if (ctx.continuare && (curent === 'se_poate' || curent === 'concluzii')) { neatribuite++; continue }
     if (curent === 'concluzii' || (ctx.continuare && curent && curent !== 'nr')) { campuri[curent] += '\n' + brut; continue }
     motive.push(motiv('paragraf_nerecunoscut', fragment(brut, 60)))
   }
-  aruncaTampon()
   if (necunoscuteDupa) motive.push(motiv('text_dupa_ultima_rubrica', `${necunoscuteDupa} rânduri înaintea subsolului (textul nu se copiază: poate conține nume)`))
   if (neatribuite) motive.push(motiv('text_neatribuit', `${neatribuite} rânduri fără etichetă lângă subsol (textul nu se copiază: poate conține nume)`))
   if (zona === 'antet') motive.push(motiv('antet_pagina_neinchis', `${liniiAntet} rânduri de antet neînchis până la sfârșitul PV-ului`))
