@@ -238,6 +238,14 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
     expect(x.motive).toContainEqual({ cod: 'tronson_contradictoriu', detaliu: 'text T1, dosar T2' })
   })
 
+  it('text după „Se poate trece la”, înaintea subsolului: numărat și semnalat, necopiat (poate fi un nume)', async () => {
+    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' }) + p('Intocmit, Zzsintetic Aasintetic') + p('')))
+    const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
+    expect(x.stare).toBe('de_verificat')
+    expect(x.motive).toEqual([{ cod: 'text_dupa_ultima_rubrica', detaliu: '1 rânduri înaintea subsolului (textul nu se copiază: poate conține nume)' }])
+    expect(JSON.stringify(x)).not.toContain('Zzsintetic')
+  })
+
   it('fără subsol cu roluri = de verificat', async () => {
     const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' }), { subsol: null }))
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/f.docx', subsol: d.subsol })
@@ -272,6 +280,13 @@ describe('PDF cu text (rânduri, continuare pe rânduri rupte)', () => {
     })
     const tot = JSON.stringify(x)
     for (const n of ['Zzsintetic', 'Aasintetic', 'Kkimaginar']) expect(tot).not.toContain(n)
+  })
+  it('PDF: rând cu majusculă după „Se poate trece la”, care nu e subsolul = numărat, nu copiat; rândul rupt cu literă mică continuă', () => {
+    const l = linii.slice(0, 17).concat(['Se poate trece la : montajul tevilor', 'si executia santului.', 'Zzsintetic Qqfictiv', ...linii.slice(18)])
+    const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true })
+    expect(x.se_poate_trece_la).toBe('montajul tevilor si executia santului.')
+    expect(x.motive.map(m => m.cod)).toEqual(['text_dupa_ultima_rubrica'])
+    expect(JSON.stringify(x)).not.toContain('Zzsintetic')
   })
   it('text OCR stricat: PV necitit, fișierul semnalat', () => {
     const rau = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. 5A Data 1.1.2025', 'Fa1.a din lucrarc supusa vcrilicarii : curntarc', 'Elcmcntc de idcntificarc km2-H00O']

@@ -356,7 +356,11 @@ export function citesteBloc(bloc, ctx) {
   const motive = []
   const repetate = new Set()
   let curent = null
-  let zonaSubsol = false
+  // zona de după rubrici: null = în PV; 'dupa' = după „Se poate trece la”, înaintea subsolului (orice text de aici se
+  // NUMĂRĂ și se semnalează, fără să fie copiat: poate fi un nume); 'subsol' = tabelul semnatarilor / antetul paginii
+  // (de aici se iau doar rolurile)
+  let zona = null
+  let necunoscuteDupa = 0
   const textSubsol = []
   for (let i = bloc.titlu_pana + 1; i < bloc.sfarsit; i++) {
     const brut = paragrafe[i]
@@ -367,9 +371,10 @@ export function citesteBloc(bloc, ctx) {
     // PDF: „Nr.” / „Data” sunt rubrici doar la începutul PV-ului (un rând rupt poate începe cu „nr. :” din „planșelor nr.”)
     if (rubrica && ctx.continuare && ((rubrica[0] === 'nr' && curent !== null) || (rubrica[0] === 'data' && curent !== null && curent !== 'nr'))) rubrica = null
     // PDF pe mai multe pagini: după subsolul și antetul paginii, o rubrică încă necitită reia PV-ul
-    if (zonaSubsol && ctx.continuare && rubrica && campuri[rubrica[0]] === undefined) zonaSubsol = false
-    if (zonaSubsol) { textSubsol.push(brut); continue }
-    if (eSubsol) { zonaSubsol = true; textSubsol.push(brut); continue }
+    if (zona && ctx.continuare && rubrica && campuri[rubrica[0]] === undefined) zona = null
+    if (zona === 'subsol') { textSubsol.push(brut); continue }
+    if (eSubsol) { zona = 'subsol'; textSubsol.push(brut); continue }
+    if (zona === 'dupa') { necunoscuteDupa++; continue }
     if (rubrica) {
       const [cheie, rx] = rubrica
       const m = rx.exec(normalizeazaText(brut.trimStart()))
@@ -377,15 +382,16 @@ export function citesteBloc(bloc, ctx) {
       if (campuri[cheie] !== undefined) repetate.add(cheie)
       else campuri[cheie] = valoare
       curent = cheie
-      if (cheie === 'se_poate' && !ctx.continuare) zonaSubsol = true   // după ultima rubrică urmează doar subsolul / pagina următoare
+      if (cheie === 'se_poate' && !ctx.continuare) zona = 'dupa'   // după ultima rubrică urmează doar subsolul / pagina următoare
       continue
     }
     // PDF: un rând fără etichetă continuă rubrica precedentă (rândurile sunt doar așezarea în pagină). După „Se poate trece la”
-    // continuă doar un rând care începe cu literă mică (fraza ruptă); altceva = subsolul (poate avea nume → nu iese în rezultat).
-    if (ctx.continuare && curent === 'se_poate' && !/^[a-zăâîșşțţ]/.test(brut.trim())) { zonaSubsol = true; textSubsol.push(brut); continue }
+    // continuă doar un rând care începe cu literă mică (fraza ruptă); altceva se numără (vezi `zona`).
+    if (ctx.continuare && curent === 'se_poate' && !/^[a-zăâîșşțţ]/.test(brut.trim())) { zona = 'dupa'; necunoscuteDupa++; continue }
     if (curent === 'concluzii' || (ctx.continuare && curent && curent !== 'nr')) { campuri[curent] += '\n' + brut; continue }
     motive.push(motiv('paragraf_nerecunoscut', fragment(brut, 60)))
   }
+  if (necunoscuteDupa) motive.push(motiv('text_dupa_ultima_rubrica', `${necunoscuteDupa} rânduri înaintea subsolului (textul nu se copiază: poate conține nume)`))
 
   // Nr. + Data (pe același rând în formular: „Nr. ……… Data 17.07.2025 – 19.07.2025”) sau pe rânduri separate
   let numar = null, dataBrut = campuri.data ?? null
