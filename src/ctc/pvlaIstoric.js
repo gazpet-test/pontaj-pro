@@ -271,6 +271,9 @@ export function subtraversareDinText(text) {
 }
 
 const FAZE_PE_SUDURI = new Set(['CURATARE_SUDURI', 'IZOLARE_SUDURI'])
+// cuvinte care, înaintea „– N buc”, fac din N o aproximare / o limită / un capăt, nu o cantitate exactă
+const CALIFICATORI = new Set(['APROX', 'APROXIMATIV', 'CCA', 'CIRCA', 'MAX', 'MAXIM', 'MAXIMUM', 'MIN', 'MINIM', 'MINIMUM', 'PESTE', 'SUB',
+  'PANA', 'LA', 'DE', 'DIN', 'INTRE', 'SI', 'SAU', 'PUTIN', 'MULT', 'ESTIMAT', 'ESTIMATIV', 'PROBABIL', 'PARTIAL', 'RESTUL'])
 
 /**
  * Cantitățile scrise în textul fazei: lungimi (L = …m), număr de suduri, intervalul de suduri (text), număr de curbe.
@@ -296,28 +299,30 @@ export function citesteCantitati(text, cod = null) {
       r.lungimi_m.push(x)
     }
   }
-  // TOATE aparițiile „<număr> buc”, cu numărul întreg (orice cifre / puncte / virgule lipite: „2,5”, „1.000,5”), clasificate
-  // după ce urmează: suduri, curbe sau nimic. Valoarea se ia doar dacă e UNA singură pe tip și are forma unui întreg.
-  // (cifrele despărțite de spațiu — „1 000” — fac parte din același număr, ca să nu se citească doar „000”)
-  // (un număr precedat de alt NUMĂR de sine stătător + „–” / „/” e capătul unui interval — „2-5 buc”, „6 – 84 buc” — și nu
-  // se ia; un cod de sudură lipit de literă nu e număr: „TR1 S1 ÷ TR1 S108 – 108 buc” dă 108)
-  const buc = [...n.matchAll(/(?<!(?:^|[^A-Z\d.,])\d[\d.,]*\s*(?:[-÷/]\s*)?)(\d(?:[\d.,]|\s+(?=\d))*)\s*BUC(?:ATI|\.)?\b\.?(\s*SUDURI\b|\s*CURB\w*)?/g)]
-  // plasa de siguranță: orice „buc” fără un număr citit în fața lui (interval, literă, semn) = semnalat, fără valoare
-  const bucNecitite = (n.match(/\bBUC/g) || []).length - buc.length
-  if (bucNecitite > 0) probleme.push(`${bucNecitite} × „buc” fără număr citibil (interval / altă formă)`)
-  const sud = buc.filter(m => /SUDURI/.test(m[2] || '') || (!m[2] && FAZE_PE_SUDURI.has(cod)))
-  if (sud.length === 1) {
-    if (/^\d{1,4}$/.test(sud[0][1])) r.n_suduri = Number(sud[0][1])
-    else probleme.push(`număr de suduri ilizibil: ${sud[0][1]}`)
-  } else if (sud.length > 1) probleme.push(`număr de suduri scris de ${sud.length} ori`)
+  // Numărul de suduri / curbe — LISTĂ ALBĂ: se ia doar în forma formularului, „<cuvânt sau cod> – N buc”: înaintea lui N stă o
+  // liniuță cu spații, iar înaintea liniuței un cuvânt („sudurilor – 84 buc”, „culoar de lucru – 7 buc suduri”) sau un cod de
+  // sudură lipit de literă („TR1 S1 ÷ TR1 S108 – 108 buc”). Orice altă formă în fața unui „buc” care numără suduri / curbe
+  // („între 2 și 5 buc”, „≤ 5 buc”, „2-5 buc”, „6 – 84 buc”, „2,5 buc”, „1 000 buc”) = problemă, fără valoare.
+  // Un „buc” numără suduri dacă urmează „suduri” sau faza e curățare / izolare; curbe dacă urmează „curb…”; altfel (ex. unghiurile
+  // de la curbe, „10° = 2 buc”) nu se interpretează și nu se pretinde nicio valoare.
+  const sud = [], curbe = []
+  // „buc” poate fi lipit de număr („37buc”): înainte nu are voie doar o literă
+  for (const o of n.matchAll(/(?<![A-Z])BUC(?:ATI|\.)?(?![A-Z])\.?(\s*SUDURI\b|\s*CURB\w*)?/g)) {
+    const tip = /SUDURI/.test(o[1] || '') ? sud : /CURB/.test(o[1] || '') ? curbe : FAZE_PE_SUDURI.has(cod) ? sud : null
+    if (!tip) continue
+    // după liniuță spațiul e obligatoriu („–5” arată a număr negativ); înaintea ei, după un cuvânt, poate lipsi („sudurilor– 32buc”);
+    // după un cod de sudură (S146) e obligatoriu, altfel „S1-5” ar putea fi un interval
+    const m = /\b([A-Z]+)(\d*)\.?(\s*)-(\s+)(\d{1,4})\s*$/.exec(n.slice(0, o.index))
+    const ok = m && !CALIFICATORI.has(m[1]) && (!m[2] || m[3])
+    tip.push(ok ? m[5] : null)
+  }
+  for (const [lista, cheie, et] of [[sud, 'n_suduri', 'suduri'], [curbe, 'nr_curbe', 'curbe']]) {
+    if (lista.includes(null)) probleme.push(`număr de ${et} ilizibil (altă formă decât „– N buc”)`)
+    else if (lista.length > 1) probleme.push(`număr de ${et} scris de ${lista.length} ori`)
+    else if (lista.length === 1) r[cheie] = Number(lista[0])
+  }
   const interval = /\b(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\s*(?:÷|-)\s*(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\b/.exec(n)
   if (interval) r.interval_suduri_brut = spatii(b.slice(interval.index, interval.index + interval[0].length))
-  const curbe = buc.filter(m => /CURB/.test(m[2] || ''))
-  if (curbe.length === 1) {
-    if (/^\d{1,3}$/.test(curbe[0][1])) r.nr_curbe = Number(curbe[0][1])
-    else probleme.push(`număr de curbe ilizibil: ${curbe[0][1]}`)
-  } else if (curbe.length > 1) probleme.push(`număr de curbe scris de ${curbe.length} ori`)
-  if (bucNecitite > 0) { delete r.n_suduri; delete r.nr_curbe }   // un „buc” necitit poate fi chiar cel căutat: nicio valoare
   return { cantitati: r, probleme }
 }
 

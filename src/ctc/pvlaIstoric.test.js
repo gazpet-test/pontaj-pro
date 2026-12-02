@@ -312,7 +312,7 @@ describe('regresii review r1 (Jakarinos)', () => {
   it('numere luate întregi: „2,5 buc”, km cu 4 zecimale, al doilea km fără prefix', () => {
     const a = citesteCantitati('curatare – 2,5 buc suduri', 'CURATARE_SUDURI')
     expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme[0]).toMatch(/ilizibil: 2,5/)
+    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
     expect(citesteCantitati('curatare – 2.5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
     expect(citesteCantitati('curbe 1,5 buc curbe').cantitati.nr_curbe).toBeUndefined()
     expect(citesteLocalizare('intre km1+000.1234 – km1+100').ilizibil).toBe(true)
@@ -357,19 +357,19 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(citesteLocalizare('km1+000,5,1 - km1+100').ilizibil).toBe(true)
     const a = citesteCantitati('curatare - 2 buc suduri si 3 buc', 'CURATARE_SUDURI')
     expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme).toEqual(['număr de suduri scris de 2 ori'])
+    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
     const b = citesteCantitati('1.000,5 buc suduri')
     expect(b.cantitati.n_suduri).toBeUndefined()
-    expect(b.probleme).toEqual(['număr de suduri ilizibil: 1.000,5'])
+    expect(b.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
     const c = citesteCantitati('2 buc curbe si 3 buc curbe')
     expect(c.cantitati.nr_curbe).toBeUndefined()
-    expect(c.probleme).toEqual(['număr de curbe scris de 2 ori'])
+    expect(c.probleme).toEqual(['număr de curbe ilizibil (altă formă decât „– N buc”)'])
     expect(citesteCantitati('montare curba 10° = 2 buc ; 30° = 1 buc', 'MONTAJ_CURBA')).toEqual({ cantitati: {}, probleme: [] })
   })
   it('r3: numere cu spațiu luate întregi (ilizibile), „L ≈” nu e valoare, „L =” fără număr semnalat', () => {
     const a = citesteCantitati('curatare - 1 000 buc suduri', 'CURATARE_SUDURI')
     expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme).toEqual(['număr de suduri ilizibil: 1 000'])
+    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
     const b = citesteCantitati('montare teava L= 1 068m')
     expect(b.cantitati.lungimi_m).toEqual([])
     expect(b.probleme[0]).toMatch(/ambiguă/)
@@ -396,10 +396,25 @@ describe('regresii review r1 (Jakarinos)', () => {
     const c = citesteSursa([...baza, 'Concluzii : Conform.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
     expect(c.stare).toBe('sigur')
   })
+  it('r5: cantitatea se ia doar în forma formularului „– N buc” (listă albă)', () => {
+    for (const t of ['curatare intre 2 si 5 buc suduri - TRONSON 1', 'curatare ≤ 5 buc suduri - TRONSON 1', 'curatare max. 5 buc suduri',
+      'curatare aprox – 5 buc', 'curatare –5 buc', 'curatare – 10845 buc', 'curatare (5 buc)']) {
+      const r = citesteCantitati(t, 'CURATARE_SUDURI')
+      expect(r.cantitati.n_suduri, t).toBeUndefined()
+      expect(r.probleme, t).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
+    }
+    expect(citesteCantitati('montare teava L= 97.6m pe culoar de lucru – 7 buc suduri -TRONSON 1.', 'MONTAJ_FIR').cantitati).toEqual({ lungimi_m: [97.6], n_suduri: 7 })
+    expect(citesteCantitati('curba – 3 buc curbe').cantitati.nr_curbe).toBe(3)
+    // formele reale: „buc” lipit, liniuță lipită de cuvânt
+    expect(citesteCantitati('curatare din zona sudurilor TR1 S109 ÷ TR1 S146 – 37buc – TRONSON 1', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(37)
+    expect(citesteCantitati('curatare din zona sudurilor– 32buc – TRONSON 1', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(32)
+    expect(citesteCantitati('curatare TR1 S1-5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
+    expect(citesteCantitati('curatare 2-5buc', 'CURATARE_SUDURI').probleme).toHaveLength(1)
+  })
   it('r4: interval în fața lui „buc” și km cu capăt necitit = semnalate, fără valoare', () => {
     const a = citesteCantitati('curatare - 2-5 buc suduri - TRONSON 1', 'CURATARE_SUDURI')
     expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme).toEqual(['1 × „buc” fără număr citibil (interval / altă formă)'])
+    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
     expect(citesteCantitati('curatare 2 - 5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
     expect(citesteCantitati('curatare din zona sudurilor TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1', 'CURATARE_SUDURI'))
       .toEqual({ cantitati: { n_suduri: 108, interval_suduri_brut: 'TR1 S1 ÷ TR1 S108' }, probleme: [] })
