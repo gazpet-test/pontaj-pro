@@ -398,7 +398,7 @@ describe('regresii review r1 (Jakarinos)', () => {
   })
   it('r6: localizarea doar în forma „(între) km a – km b” / „(la) km a” (listă albă)', () => {
     for (const t of ['km1+000 sau km1+100', 'intre km1+000 ori km1+100', 'aprox. km1+000', 'km1+000 (traversare drum)', 'intre km1+000 – km1+100 – km1+200',
-      'zona podului', 'intre km1+000 si zona podului']) {
+      'zona podului', 'intre km1+000 si zona podului', 'intre km1+000 si km1+100', 'de la km1+000 si km1+100', 'intre km1+000', 'de la km1+000']) {
       expect(citesteLocalizare(t).ilizibil, t).toBe(true)
     }
     expect(citesteLocalizare('intre km1+000 ÷ km1+100').segmente).toEqual([{ de_la_m: 1000, pana_la_m: 1100 }])

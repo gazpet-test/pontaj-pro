@@ -217,9 +217,10 @@ export function citesteLocalizare(brut, limite = null) {
       if (rest && !/^[\s.,:;()-]*$/.test(rest)) probleme.push(`text fără km: ${fragment(buc, 40)}`)
       continue
     }
-    const PREFIX = String.raw`(?:(?:INTRE|DE LA|LA|DIN|ZONA) )?`
-    const formaPunct = new RegExp(String.raw`^${PREFIX}#$`)
-    const formaInterval = new RegExp(String.raw`^${PREFIX}# ?(?:-|÷|PANA LA|LA) ?#$`)
+    // „între” / „de la” cer DOUĂ capete în același segment („între km a și km b” se taie la „și” → „între a” singur = ilizibil,
+    // nu două puncte); un punct poate avea doar „la” / „din” / „zona”
+    const formaPunct = /^(?:(?:LA|DIN|ZONA) )?#$/
+    const formaInterval = /^(?:(?:INTRE|DE LA|LA|DIN|ZONA) )?# ?(?:-|÷|PANA LA|LA) ?#$/
     if (!(toks.length === 1 ? formaPunct : formaInterval).test(rest)) { probleme.push(`altă formă decât „între km a – km b”: ${fragment(buc, 50)}`); continue }
     const mm = toks.map(t => (t[4] ? NaN : kmInMm(`${t[1]}+${t[2]}${t[3] ? '.' + t[3] : ''}`)))
     if (mm.some(x => !Number.isFinite(x))) { probleme.push(`km ilizibil: ${fragment(toks.map(t => t[0]).join(' / '), 40)}`); continue }
