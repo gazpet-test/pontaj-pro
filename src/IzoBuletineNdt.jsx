@@ -19,6 +19,9 @@ import {
   semnaturaRanduri, alegeCitiriSalvate, stocareLocala, scrieCerereNdt, stergeCerereNdt, cereriNdtPastrate, decizieCheieNdt, raspunsDeSalvat,
   clasificaSalvareCitire, reconciliazaCereriNdt, citesteDrepturi,
 } from './izoBuletineNdtLogica.js'
+import {
+  mapeazaRaspunsImparte, gardaAntet, poateInregistra, citiriGarda, parseazaParti, valoriDinPropunere, numeParte, descrieMotiveImparte,
+} from './izoNdtImparteLogica.js'
 import ImportDosarPanel from './IzoNdtImportDosar.jsx'
 import { citireLocalaDinServer, citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
 
@@ -200,7 +203,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
       {eroare && <div style={{ ...S.card, borderColor:G.red, color:G.red }}>Nu s-au putut citi buletinele: {eroare}</div>}
 
       {incarcare && tronson && drept.buletine && (
-        <IncarcarePanel key={`inc-${tronson.id}`} proiectId={proiectId} tronson={tronson} codTronson={codTronson}
+        <IncarcarePanel key={`inc-${tronson.id}`} proiectId={proiectId} tronson={tronson} codTronson={codTronson} poateDebloca={drept.scriere}
           onInchide={() => setIncarcare(false)} onDeschide={deschideBuletin}
           onReincarca={reincarca} />
       )}
@@ -282,7 +285,13 @@ function LinkPdf({ buletin }) {
 }
 
 // ── încărcarea ──────────────────────────────────────────────────────────
-function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide, onReincarca }) {
+// Fluxul (02.12.2026, cererea lui Răzvan): alegi PDF-ul → „Citește antetul” (sau direct „Încarcă”) urcă PDF-ul și cere funcției edge
+// izo-ndt-citeste (modul „imparte”) antetele / granițele. Un buletin = formularul de mai jos, cu garda metodă ↔ număr; mai multe buletine
+// (de regulă PA-UT + PM în același PDF) = câte o fișă pe buletin, fiecare PDF-parte înregistrat separat, cu amprenta lui.
+// Garda: metoda / numărul diferite de antet = blocaj (deblocare doar MP / owner, cu motiv); antet necitit = avertisment (bifa „am verificat”).
+// Funcția edge nepublicată = încărcarea de până acum (fără gardă, p_citiri null) — ordinea livrării.
+const FISA_GOALA = p => ({ p, f: valoriDinPropunere(p), erori: {}, verificat: false, debl: { bifat: false, motiv: '' }, cuForteaza: false, rez: null, id: null, previz: null })
+function IncarcarePanel({ proiectId, tronson, codTronson, poateDebloca = false, onInchide, onDeschide, onReincarca }) {
   const [fisier, setFisier] = useState(null)
   const [sha, setSha] = useState(null)
   const [eroareFisier, setEroareFisier] = useState(null)
@@ -293,6 +302,14 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
   const [urcat, setUrcat] = useState(null)           // { path, sha } — fișierul deja urcat, refolosit la reîncercare (fereastra de o oră)
   const [rez, setRez] = useState(null)               // eroarea mapată a ultimei încercări
   const [lucru, setLucru] = useState(false)
+  const [multi, setMulti] = useState(false)          // „PDF cu mai multe buletine” (bifat de om sau găsit de împărțire)
+  const [imp, setImp] = useState(null)               // { sha, path, rez } — rezultatul citirii antetului / împărțirii pentru fișierul ales
+  const [verificat, setVerificat] = useState(false)  // avertisment: „am verificat singur pe PDF”
+  const [debl, setDebl] = useState({ bifat: false, motiv: '' })   // blocaj: deblocarea MP / owner
+  const [fise, setFise] = useState([])               // mai multe buletine: o fișă pe propunere
+  const [partiText, setPartiText] = useState('')
+  const [eroareParti, setEroareParti] = useState(null)
+  const cerere = useRef(null)                        // { sha, cheie } — cheia cererii de împărțire, refolosită la reluare (L05)
   const tok = useRef(0)
   // panoul închis / înlocuit de o încărcare nouă: răspunsurile vechi nu mai închid panoul nou și nu schimbă selecția (L24)
   useEffect(() => () => { tok.current++ }, [])
@@ -300,6 +317,7 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
   const alege = async (file) => {
     const t = ++tok.current
     setFisier(null); setSha(null); setDublura(null); setRez(null); setEroareFisier(null); setCuForteaza(false)
+    setImp(null); setFise([]); setVerificat(false); setDebl({ bifat: false, motiv: '' }); setPartiText(''); setEroareParti(null); cerere.current = null
     if (!file) return
     const e1 = valideazaFisier(file)
     if (e1) { setEroareFisier(e1); return }
@@ -320,6 +338,62 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
     } catch (e) { if (t === tok.current) setEroareFisier(e?.message || String(e)) }
   }
 
+  // urcarea PDF-ului ales (o dată; refolosit în fereastra de o oră) → calea, sau null cu eroarea afișată
+  const urcaSursa = async (t) => {
+    if (urcat && urcat.sha === sha) return urcat.path
+    const path = caleFisier(proiectId, tronson.id, crypto.randomUUID())
+    const up = await supabase.storage.from(BUCKET_NDT).upload(path, fisier, { contentType: 'application/pdf', upsert: false })
+    if (t !== tok.current) return null
+    if (up.error) { setRez({ tip: 'urcare', mesaj: `Fișierul nu s-a putut urca: ${up.error.message}` }); return null }
+    setUrcat({ path, sha })
+    return path
+  }
+
+  // citirea antetului / împărțirea (funcția edge): cheia cererii se păstrează până la un rezultat cert (L05); nimic consumat sigur = cheie nouă
+  const citesteAntet = async (t, { parti = null, precompleteaza = false } = {}) => {
+    const path = await urcaSursa(t)
+    if (!path) return null
+    if (!cerere.current || cerere.current.sha !== sha) cerere.current = { sha, cheie: crypto.randomUUID() }
+    const cuAi = !parti || imp?.rez?.tip === 'ok'   // granițe date de om după o citire picată: fără o nouă citire plătită
+    let r
+    try {
+      const { data, error } = await supabase.functions.invoke('izo-ndt-citeste', {
+        body: { mod: 'imparte', fisier_path: path, sha256: sha, cerere: cerere.current.cheie, ai: cuAi, ...(parti ? { parti } : {}) },
+      })
+      r = mapeazaRaspunsImparte({ data, error, corp: error ? await corpEroareEdge(error) : null }, path)
+    } catch (e) {
+      r = mapeazaRaspunsImparte({ error: { name: 'FunctionsFetchError', message: e?.message || String(e) } }, path)
+    }
+    if (t !== tok.current) return null
+    if (r.tip !== 'ok' && r.cheieNoua) cerere.current = null
+    setImp({ sha, path, rez: r })
+    setVerificat(false); setDebl({ bifat: false, motiv: '' })
+    if (r.tip === 'ok' && r.propuneri.length > 1) { setFise(r.propuneri.map(FISA_GOALA)); setMulti(true) }
+    else setFise([])
+    if (precompleteaza && r.tip === 'ok' && r.propuneri.length === 1) {
+      const v = valoriDinPropunere(r.propuneri[0])
+      setF(x => ({ ...x, metoda: x.metoda || v.metoda, numar: x.numar || v.numar, data: x.data || v.data }))
+    }
+    return { r, path }
+  }
+
+  const actiune = async (fn) => {
+    if (!fisier || !sha || lucru) return
+    const t = ++tok.current
+    setLucru(true); setRez(null)
+    try { await fn(t) } catch (e) { if (t === tok.current) setRez({ tip: 'eroare', mesaj: e?.message || String(e) }) } finally { if (t === tok.current) setLucru(false) }
+  }
+  const citeste = () => actiune(t => citesteAntet(t, { precompleteaza: !multi }))
+  const imparteManual = () => {
+    const p = parseazaParti(partiText, imp?.rez?.tip === 'ok' ? imp.rez.pagini : undefined)
+    setEroareParti(p.eroare || null)
+    if (p.parti) actiune(t => citesteAntet(t, { parti: p.parti }))
+  }
+  const rezImp = imp && imp.sha === sha ? imp.rez : null
+  const unic = rezImp?.tip === 'ok' && rezImp.propuneri.length === 1 ? rezImp.propuneri[0] : null
+  // garda formularului (un buletin): calculată din ce e scris acum; null = funcția nepublicată (încărcarea de până acum)
+  const gardaUnic = rezImp && rezImp.tip !== 'nepublicat' ? gardaAntet(valideazaIncarcare({ ...f, cuForteaza }).valori, unic) : null
+
   const trimite = async () => {
     const v = valideazaIncarcare({ ...f, cuForteaza })
     setErori(v.erori); setRez(null)
@@ -327,29 +401,40 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
     const t = ++tok.current
     setLucru(true)
     try {
-      let path = urcat && urcat.sha === sha ? urcat.path : null
-      if (!path) {
-        path = caleFisier(proiectId, tronson.id, crypto.randomUUID())
-        const up = await supabase.storage.from(BUCKET_NDT).upload(path, fisier, { contentType: 'application/pdf', upsert: false })
-        if (t !== tok.current) return
-        if (up.error) { setRez({ tip: 'urcare', mesaj: `Fișierul nu s-a putut urca: ${up.error.message}` }); return }
-        setUrcat({ path, sha })
+      // 1. antetul: o singură citire pe fișier (reluarea refolosește rezultatul; „Citește din nou” o repetă la cerere)
+      let r = rezImp, path = imp && imp.sha === sha ? imp.path : null
+      if (!r) {
+        const c = await citesteAntet(t)
+        if (!c) return
+        r = c.r; path = c.path
       }
+      // 2. mai multe buletine: se confirmă pe fișe, formularul nu se înregistrează
+      if (r.tip === 'ok' && r.propuneri.length > 1) { setRez({ tip: 'impartit', mesaj: `PDF-ul are ${r.propuneri.length} buletine: confirmă fiecare fișă de mai jos.` }); return }
+      // 3. garda (metodă / număr față de antet)
+      const prop = r.tip === 'ok' ? r.propuneri[0] : null
+      const garda = r.tip === 'nepublicat' ? null : gardaAntet(v.valori, prop)
+      if (garda) {
+        const ok = poateInregistra(garda, { poateDebloca, deblocat: debl.bifat, motiv: debl.motiv, verificat })
+        if (!ok.ok) { setRez({ tip: 'garda', mesaj: ok.eroare }); return }
+      }
+      if (!path) { path = await urcaSursa(t); if (!path) return }
       const { data, error, status } = await supabase.rpc('fn_sud_buletin_incarca', {
         p_tronson: tronson.id, p_metoda: v.valori.metoda, p_numar: v.valori.numar, p_data: v.valori.data, p_firma: v.valori.firma,
-        p_fisier_path: path, p_fisier_nume: fisier.name, p_sha256: sha, p_citiri: null, p_forteaza_motiv: v.valori.forteazaMotiv,
+        p_fisier_path: path, p_fisier_nume: fisier.name, p_sha256: sha,
+        p_citiri: citiriGarda({ propunere: prop, garda, valori: v.valori, deblocare: debl, verificat, citire: r.tip === 'ok' ? r.citire : null }),
+        p_forteaza_motiv: v.valori.forteazaMotiv,
       })
       if (t !== tok.current) return
       if (!error && data != null) { onDeschide(Number(data), tronson.id); return }
       const m = mapeazaEroareRpc(error || { message: 'răspuns gol' }, status)
       if (m.tip === 'necunoscut') {
         // L05: nu se știe dacă înregistrarea a trecut → se recitește din bază după amprentă, nu se reîncearcă orbește
-        const r = await supabase.from('sud_buletine').select('id, tronson_id').eq('proiect_id', proiectId).eq('fisier_sha256', sha).neq('stare', 'anulat').limit(1)
+        const rr = await supabase.from('sud_buletine').select('id, tronson_id').eq('proiect_id', proiectId).eq('fisier_sha256', sha).neq('stare', 'anulat').limit(1)
         if (t !== tok.current) return
-        if (!r.error && r.data?.length) { onDeschide(r.data[0].id, r.data[0].tronson_id); return }
-        m.mesaj += r.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Buletinul nu apare în bază: poți reîncerca.'
+        if (!rr.error && rr.data?.length) { onDeschide(rr.data[0].id, rr.data[0].tronson_id); return }
+        m.mesaj += rr.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Buletinul nu apare în bază: poți reîncerca.'
       }
-      if (m.tip === 'fisier_expirat') setUrcat(null)
+      if (m.tip === 'fisier_expirat') { setUrcat(null); setImp(null); cerere.current = null }
       if (m.tip === 'buletin_dublura') setCuForteaza(true)
       setRez(m)
       onReincarca()
@@ -360,14 +445,84 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
     }
   }
 
-  const camp = (k, eticheta, props = {}) => (
+  // ── fișele (mai multe buletine) ──
+  const schimbaFisa = (i, o) => setFise(xs => xs.map((x, k) => (k === i ? { ...x, ...(typeof o === 'function' ? o(x) : o) } : x)))
+  const inregistreazaFisa = async (i) => {
+    const fisa = fise[i]
+    if (!fisa || fisa.id || lucru) return
+    const v = valideazaIncarcare({ ...fisa.f, cuForteaza: fisa.cuForteaza })
+    schimbaFisa(i, { erori: v.erori, rez: null })
+    if (!v.ok) return
+    const garda = gardaAntet(v.valori, fisa.p)
+    const ok = poateInregistra(garda, { poateDebloca, deblocat: fisa.debl.bifat, motiv: fisa.debl.motiv, verificat: fisa.verificat })
+    if (!ok.ok) { schimbaFisa(i, { rez: { tip: 'garda', mesaj: ok.eroare } }); return }
+    const t = tok.current
+    setLucru(true)
+    try {
+      const { data, error, status } = await supabase.rpc('fn_sud_buletin_incarca', {
+        p_tronson: tronson.id, p_metoda: v.valori.metoda, p_numar: v.valori.numar, p_data: v.valori.data, p_firma: v.valori.firma,
+        p_fisier_path: fisa.p.fisier_path, p_fisier_nume: numeParte(fisier.name, fisa.p.pagini), p_sha256: fisa.p.sha256,
+        p_citiri: citiriGarda({ propunere: fisa.p, garda, valori: v.valori, deblocare: fisa.debl, verificat: fisa.verificat, sursa: { sha256: sha, nume: fisier.name }, citire: rezImp?.citire ?? null }),
+        p_forteaza_motiv: v.valori.forteazaMotiv,
+      })
+      if (t !== tok.current) return
+      if (!error && data != null) { schimbaFisa(i, { id: Number(data), rez: null }); onReincarca(); return }
+      const m = mapeazaEroareRpc(error || { message: 'răspuns gol' }, status)
+      if (m.tip === 'necunoscut') {
+        const rr = await supabase.from('sud_buletine').select('id').eq('proiect_id', proiectId).eq('fisier_sha256', fisa.p.sha256).neq('stare', 'anulat').limit(1)
+        if (t !== tok.current) return
+        if (!rr.error && rr.data?.length) { schimbaFisa(i, { id: rr.data[0].id, rez: null }); onReincarca(); return }
+        m.mesaj += rr.error ? ' Nici recitirea nu a mers: verifică lista înainte să reîncerci.' : ' Buletinul nu apare în bază: poți reîncerca.'
+      }
+      if (m.tip === 'fisier_expirat') m.mesaj = 'Partea împărțită a depășit ora în care se poate înregistra: alege din nou fișierul și împarte-l din nou.'
+      schimbaFisa(i, x => ({ rez: m, cuForteaza: m.tip === 'buletin_dublura' ? true : x.cuForteaza }))
+      onReincarca()
+    } catch (e) {
+      if (t === tok.current) schimbaFisa(i, { rez: { tip: 'eroare', mesaj: e?.message || String(e) } })
+    } finally {
+      if (t === tok.current) setLucru(false)
+    }
+  }
+  const previzualizeaza = async (i) => {
+    const fisa = fise[i]
+    if (fisa.previz) { schimbaFisa(i, { previz: null }); return }
+    try { const url = await urlSemnat(fisa.p.fisier_path); schimbaFisa(i, { previz: url }) } catch (e) { schimbaFisa(i, { rez: { tip: 'eroare', mesaj: e?.message || String(e) } }) }
+  }
+
+  const campIn = (val, setVal, k, eticheta, eroare, props = {}) => (
     <label style={{ display:'flex', flexDirection:'column', gap:4, fontSize:12, color:G.muted }}>
       {eticheta}
-      <input style={S.input} value={f[k]} onChange={e => setF(x => ({ ...x, [k]: e.target.value }))} {...props} />
-      {erori[k] && <span style={{ color:G.red }}>{erori[k]}</span>}
+      <input style={S.input} value={val[k]} onChange={e => setVal(k, e.target.value)} {...props} />
+      {eroare && <span style={{ color:G.red }}>{eroare}</span>}
     </label>
   )
-  const orfan = urcat && rez && rez.tip !== 'necunoscut'
+  const camp = (k, eticheta, props = {}) => campIn(f, (kk, v) => setF(x => ({ ...x, [kk]: v })), k, eticheta, erori[k], props)
+  const orfan = urcat && rez && rez.tip !== 'necunoscut' && rez.tip !== 'garda' && rez.tip !== 'impartit'
+  const etichetaIncredere = { text: 'din textul PDF-ului', ai: 'citit cu AI — verifică pe previzualizare', necitit: 'antet necitit' }
+  // garda afișată (un buletin sau o fișă), cu deblocarea / bifa — funcție de randare, nu componentă (altfel câmpul motivului s-ar remonta la fiecare tastă)
+  const panouGarda = (garda, d, sd, ver, sv) => {
+    if (!garda || garda.nivel === 'ok') return garda?.mesaje?.length ? <Mesaj c={G.muted}>{garda.mesaje.join(' ')}</Mesaj> : null
+    const c = garda.nivel === 'blocaj' ? G.red : G.yellow
+    return (
+      <div style={{ marginTop:8, padding:10, border:`1px solid ${c}66`, borderRadius:8 }}>
+        <div style={{ fontSize:12, color:c, lineHeight:1.5 }}>{garda.nivel === 'blocaj' ? '⛔ ' : '⚠ '}{garda.mesaje.join(' ')}</div>
+        {garda.nivel === 'avertisment' && (
+          <label style={{ fontSize:12, color:G.text, display:'flex', gap:6, marginTop:6 }}>
+            <input type="checkbox" checked={ver} onChange={e => sv(e.target.checked)} /> Am verificat singur pe PDF metoda și numărul.
+          </label>
+        )}
+        {garda.nivel === 'blocaj' && (poateDebloca
+          ? <div style={{ marginTop:6 }}>
+              <label style={{ fontSize:12, color:G.text, display:'flex', gap:6 }}>
+                <input type="checkbox" checked={d.bifat} onChange={e => sd({ ...d, bifat: e.target.checked })} /> Încarc oricum (managerul de proiect / owner), cu motiv:
+              </label>
+              {d.bifat && <input style={{ ...S.input, width:'100%', marginTop:4 }} aria-label="Motivul deblocării" maxLength={500} value={d.motiv} onChange={e => sd({ ...d, motiv: e.target.value })} />}
+            </div>
+          : <div style={{ fontSize:12, color:G.muted, marginTop:4 }}>Corectează metoda / numărul; doar managerul de proiect sau owner-ul pot încărca oricum.</div>)}
+      </div>
+    )
+  }
+  const unaInregistrata = fise.some(x => x.id)
   return (
     <div style={{ ...S.card, borderColor:G.purple + '88' }}>
       <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:10 }}>
@@ -381,38 +536,120 @@ function IncarcarePanel({ proiectId, tronson, codTronson, onInchide, onDeschide,
           {eroareFisier && <span style={{ color:G.red }}>{eroareFisier}</span>}
           {sha && <span title={sha}>amprentă {sha.slice(0, 12)}…</span>}
         </label>
-        <label style={{ display:'flex', flexDirection:'column', gap:4, fontSize:12, color:G.muted }}>
-          Metoda
-          <select style={S.input} value={f.metoda} onChange={e => setF(x => ({ ...x, metoda: e.target.value }))}>
-            <option value="">alege…</option>
-            {METODE.map(m => <option key={m} value={m}>{m}</option>)}
-          </select>
-          {erori.metoda && <span style={{ color:G.red }}>{erori.metoda}</span>}
+        <label style={{ display:'flex', gap:6, fontSize:12, color:G.text, alignSelf:'center' }}>
+          <input type="checkbox" checked={multi} disabled={lucru || unaInregistrata} onChange={e => setMulti(e.target.checked)} /> PDF cu mai multe buletine (ex. PA-UT + PM)
         </label>
-        {camp('numar', 'Număr buletin', { maxLength: 60 })}
-        {camp('data', 'Data buletinului (ZZ.LL.AAAA)', { placeholder: 'ZZ.LL.AAAA' })}
-        {camp('firma', 'Laborator (informativ)', { maxLength: 200 })}
+        {!multi && <>
+          <label style={{ display:'flex', flexDirection:'column', gap:4, fontSize:12, color:G.muted }}>
+            Metoda
+            <select style={S.input} value={f.metoda} onChange={e => setF(x => ({ ...x, metoda: e.target.value }))}>
+              <option value="">alege…</option>
+              {METODE.map(m => <option key={m} value={m}>{m}</option>)}
+            </select>
+            {erori.metoda && <span style={{ color:G.red }}>{erori.metoda}</span>}
+          </label>
+          {camp('numar', 'Număr buletin', { maxLength: 60 })}
+          {camp('data', 'Data buletinului (ZZ.LL.AAAA)', { placeholder: 'ZZ.LL.AAAA' })}
+          {camp('firma', 'Laborator (informativ)', { maxLength: 200 })}
+        </>}
       </div>
       {dublura && (dublura.eroare
         ? <Mesaj c={G.yellow}>Verificarea dublurii nu s-a putut face ({dublura.eroare}); serverul o face oricum la înregistrare.</Mesaj>
         : <Mesaj c={G.yellow}>Fișierul e deja încărcat: <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); onDeschide(dublura.id, dublura.tronson_id) }}>buletinul {dublura.metoda} {dublura.numar} din {fmtData(dublura.data_buletin)} ({ETICHETA_STARE[dublura.stare]}){dublura.tronson_id !== tronson.id ? `, pe tronsonul ${codTronson(dublura.tronson_id)}` : ''}</a>. Nu e nevoie să-l încarci din nou.</Mesaj>)}
-      {cuForteaza && (
+      {rezImp && rezImp.tip !== 'ok' && rezImp.tip !== 'nepublicat' && (
+        <Mesaj c={G.yellow}>Antetul nu s-a putut citi: {rezImp.mesaj}{rezImp.tip === 'in_curs' && <> <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); cerere.current = null; citeste() }}>Pornește o citire nouă</a> (se plătește din nou citirea antetelor).</>}</Mesaj>
+      )}
+      {rezImp?.tip === 'ok' && unic && !multi && (
+        <Mesaj c={G.muted}>Antet: {unic.metoda_citita || '?'} {unic.numar_citit || '?'}{unic.data_citita ? ` din ${fmtData(unic.data_citita)}` : ''} ({etichetaIncredere[unic.incredere]}){unic.motive.length ? ` · ${descrieMotiveImparte(unic.motive).join('; ')}` : ''}.</Mesaj>
+      )}
+      {!multi && panouGarda(gardaUnic, debl, setDebl, verificat, setVerificat)}
+      {!multi && cuForteaza && (
         <div style={{ marginTop:10, padding:10, border:`1px solid ${G.orange}66`, borderRadius:8 }}>
           <div style={{ fontSize:12, color:G.orange, marginBottom:6 }}>E alt laborator, cu același număr și aceeași dată? Poți încărca oricum, cu motiv (se înregistrează).</div>
           {camp('forteazaMotiv', 'Motivul (obligatoriu)', { maxLength: 500 })}
         </div>
       )}
       {rez && (
-        <Mesaj c={rez.tip === 'necunoscut' ? G.yellow : G.red}>
+        <Mesaj c={rez.tip === 'necunoscut' || rez.tip === 'impartit' ? G.yellow : G.red}>
           {rez.mesaj}
           {(rez.tip === 'fisier_dublura' || rez.tip === 'buletin_dublura') && rez.id && <> <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); onDeschide(rez.id, rez.tip === 'buletin_dublura' ? tronson.id : null) }}>Deschide buletinul #{rez.id}</a></>}
         </Mesaj>
       )}
       {orfan && rez.tip !== 'buletin_dublura' && <Mesaj c={G.muted}>Fișierul urcat rămâne în arhivă neînregistrat și se curăță automat (nu se poate șterge în primele 2 ore).</Mesaj>}
-      <div style={{ display:'flex', gap:8, marginTop:12 }}>
-        <button style={S.btnP} onClick={trimite} disabled={lucru || !fisier || !sha}>{lucru ? 'Se încarcă…' : cuForteaza ? 'Încarcă oricum' : 'Încarcă'}</button>
-        <span style={{ fontSize:12, color:G.muted, alignSelf:'center' }}>După încărcare buletinul e ciornă: citești rândurile (AI sau manual) și confirmi.</span>
-      </div>
+      {!multi && (
+        <div style={{ display:'flex', gap:8, marginTop:12, flexWrap:'wrap' }}>
+          <button style={S.btnS} onClick={citeste} disabled={lucru || !fisier || !sha}>{rezImp ? '🔍 Citește din nou antetul' : '🔍 Citește antetul'}</button>
+          <button style={S.btnP} onClick={trimite} disabled={lucru || !fisier || !sha}>{lucru ? 'Se încarcă…' : cuForteaza ? 'Încarcă oricum' : 'Încarcă'}</button>
+          <span style={{ fontSize:12, color:G.muted, alignSelf:'center' }}>După încărcare buletinul e ciornă: citești rândurile (AI sau manual) și confirmi.</span>
+        </div>
+      )}
+      {multi && (
+        <div style={{ marginTop:12 }}>
+          {!fise.length && (
+            <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
+              <button style={S.btnP} onClick={citeste} disabled={lucru || !fisier || !sha}>{lucru ? 'Se împarte…' : '✂ Împarte PDF-ul pe buletine'}</button>
+              {rezImp?.tip === 'ok' && rezImp.propuneri.length === 1 && <span style={{ fontSize:12, color:G.yellow }}>S-a găsit un singur buletin în PDF. Dacă sunt mai multe, scrie paginile fiecăruia mai jos; altfel debifează „mai multe buletine”.</span>}
+              {rezImp?.tip === 'nepublicat' && <span style={{ fontSize:12, color:G.yellow }}>Împărțirea nu e încă publicată pe server: încarcă buletinele ca fișiere separate.</span>}
+            </div>
+          )}
+          {fise.length > 0 && <div style={{ fontSize:12, color:G.muted, marginBottom:8 }}>{fise.length} buletine găsite în PDF ({rezImp?.citire === 'ai' ? 'antete citite cu AI' : rezImp?.citire === 'text' ? 'antete din textul PDF-ului' : 'antete necitite'}). Verifică fiecare pe previzualizare, corectează dacă e cazul și înregistrează-l.</div>}
+          {fise.map((x, i) => {
+            const vf = valideazaIncarcare({ ...x.f, cuForteaza: x.cuForteaza })
+            const gf = gardaAntet(vf.valori, x.p)
+            const setCamp = (k, v) => schimbaFisa(i, y => ({ f: { ...y.f, [k]: v } }))
+            const pg = x.p.pagini.length > 1 ? `paginile ${x.p.pagini[0]}–${x.p.pagini[x.p.pagini.length - 1]}` : `pagina ${x.p.pagini[0]}`
+            return (
+              <div key={x.p.fisier_path} style={{ border:`1px solid ${x.id ? G.green + '88' : G.border}`, borderRadius:8, padding:10, marginBottom:8 }} data-fisa={i + 1}>
+                <div style={{ display:'flex', justifyContent:'space-between', gap:8, flexWrap:'wrap', fontSize:13 }}>
+                  <b>Buletinul {i + 1}: {pg}</b>
+                  <span style={{ fontSize:12, color:G.muted }}>Antet: {x.p.metoda_citita || '?'} {x.p.numar_citit || '?'}{x.p.data_citita ? ` din ${fmtData(x.p.data_citita)}` : ''} ({etichetaIncredere[x.p.incredere]})</span>
+                </div>
+                {x.p.motive.length > 0 && <Mesaj c={G.yellow}>De verificat: {descrieMotiveImparte(x.p.motive).join('; ')}.</Mesaj>}
+                {x.id
+                  ? <Mesaj c={G.green}>Înregistrat ca ciornă. <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); onDeschide(x.id, tronson.id) }}>Deschide buletinul #{x.id}</a></Mesaj>
+                  : <>
+                      <div style={{ display:'flex', flexWrap:'wrap', gap:12, alignItems:'flex-start', marginTop:6 }}>
+                        <label style={{ display:'flex', flexDirection:'column', gap:4, fontSize:12, color:G.muted }}>
+                          Metoda
+                          <select style={S.input} value={x.f.metoda} aria-label={`Metoda buletinului ${i + 1}`} onChange={e => setCamp('metoda', e.target.value)}>
+                            <option value="">alege…</option>
+                            {METODE.map(m => <option key={m} value={m}>{m}</option>)}
+                          </select>
+                          {x.erori.metoda && <span style={{ color:G.red }}>{x.erori.metoda}</span>}
+                        </label>
+                        {campIn(x.f, setCamp, 'numar', 'Număr buletin', x.erori.numar, { maxLength: 60, 'aria-label': `Numărul buletinului ${i + 1}` })}
+                        {campIn(x.f, setCamp, 'data', 'Data (ZZ.LL.AAAA)', x.erori.data, { placeholder: 'ZZ.LL.AAAA', 'aria-label': `Data buletinului ${i + 1}` })}
+                        {campIn(x.f, setCamp, 'firma', 'Laborator (informativ)', x.erori.firma, { maxLength: 200 })}
+                      </div>
+                      {panouGarda(gf, x.debl, d => schimbaFisa(i, { debl: d }), x.verificat, v => schimbaFisa(i, { verificat: v }))}
+                      {x.cuForteaza && (
+                        <div style={{ marginTop:8 }}>
+                          <div style={{ fontSize:12, color:G.orange, marginBottom:4 }}>E alt laborator, cu același număr și aceeași dată? Poți încărca oricum, cu motiv.</div>
+                          {campIn(x.f, setCamp, 'forteazaMotiv', 'Motivul (obligatoriu)', x.erori.forteazaMotiv, { maxLength: 500 })}
+                        </div>
+                      )}
+                      {x.rez && <Mesaj c={x.rez.tip === 'necunoscut' ? G.yellow : G.red}>{x.rez.mesaj}{(x.rez.tip === 'fisier_dublura' || x.rez.tip === 'buletin_dublura') && x.rez.id && <> <a href="#" style={{ color:G.blue }} onClick={e => { e.preventDefault(); onDeschide(x.rez.id, x.rez.tip === 'buletin_dublura' ? tronson.id : null) }}>Deschide buletinul #{x.rez.id}</a></>}</Mesaj>}
+                      <div style={{ display:'flex', gap:8, marginTop:8 }}>
+                        <button style={S.btnS} onClick={() => previzualizeaza(i)}>{x.previz ? 'Ascunde PDF-ul' : '👁 Previzualizare'}</button>
+                        <button style={S.btnP} onClick={() => inregistreazaFisa(i)} disabled={lucru}>{x.cuForteaza ? 'Înregistrează oricum' : `Înregistrează buletinul ${i + 1}`}</button>
+                      </div>
+                    </>}
+                {x.previz && <iframe title={`Previzualizare buletin ${i + 1}`} src={x.previz} style={{ width:'100%', height:420, border:`1px solid ${G.border}`, borderRadius:6, marginTop:8, background:'#fff' }} />}
+              </div>
+            )
+          })}
+          {rezImp && rezImp.tip !== 'nepublicat' && !unaInregistrata && (
+            <div style={{ display:'flex', gap:8, alignItems:'flex-end', flexWrap:'wrap', marginTop:6 }}>
+              <label style={{ display:'flex', flexDirection:'column', gap:4, fontSize:12, color:G.muted }}>
+                Granițele greșite? Paginile fiecărui buletin
+                <input style={S.input} aria-label="Paginile fiecărui buletin" placeholder="ex. 1-3, 4-6" value={partiText} onChange={e => setPartiText(e.target.value)} />
+                {eroareParti && <span style={{ color:G.red }}>{eroareParti}</span>}
+              </label>
+              <button style={S.btnS} onClick={imparteManual} disabled={lucru || !partiText.trim()}>Împarte pe aceste pagini</button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

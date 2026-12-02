@@ -4,9 +4,14 @@
 // Nu confirmă și nu scrie rânduri: salvează citirea validată în sud_citiri și o întoarce; confirmarea o face MP-ul prin fn_sud_buletin_confirma.
 // Secrete (doar numele): ANTHROPIC_API_KEY, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY (ultimul DOAR pentru ai_plafon_*).
 // Opționale: IZO_NDT_MODEL_PRINCIPAL / IZO_NDT_MODEL_ALTERNATIV (doar din lista permisă din handler.ts).
+// Al doilea mod (02.12.2026): POST { mod: 'imparte', fisier_path, sha256, cerere, ai?, parti? } = împărțirea unui PDF cu mai multe buletine
+// (imparte.ts; aceleași secrete, același plafon izo_ndt_citire; nu înregistrează buletine). Documentația: docs/izometrie/NDT_IMPARTE_PDF.md.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { citesteBuletinNdt, modeleNdt } from './handler.ts'
+import { modeleNdt } from './handler.ts'
+// 02.12.2026: modul { mod: 'imparte', fisier_path, sha256, cerere, ai?, parti? } = împărțirea unui PDF cu mai multe buletine (imparte.ts);
+// fără `mod`, cererea merge neschimbată la citirea buletinului (ruta.ts).
+import { ruteazaNdt } from './ruta.ts'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -24,5 +29,5 @@ Deno.serve(async (req: Request) => {
   const caller = createClient(url, Deno.env.get('SUPABASE_ANON_KEY')!, { ...optiuni, global: { headers: { Authorization: req.headers.get('Authorization') || '' } } })
   // service_role EXCLUSIV pentru registrul de cost (fn_ai_plafon_rezerva / _deconteaza au EXECUTE doar pentru service_role).
   const ledger = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, optiuni)
-  return await citesteBuletinNdt(req, caller, ledger, { apiKey: Deno.env.get('ANTHROPIC_API_KEY'), modele: MODELE }, CORS)
+  return await ruteazaNdt(req, caller, ledger, { apiKey: Deno.env.get('ANTHROPIC_API_KEY'), modele: MODELE }, CORS)
 })

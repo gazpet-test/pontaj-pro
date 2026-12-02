@@ -911,3 +911,202 @@ dom(numeDom('IzoBuletineNdt — import în masă din dosar (CTC S2)'), () => {
     expect(e.buton('Import în masă din dosar')).toBeUndefined()
   })
 })
+
+// ── 02.12.2026: PDF cu mai multe buletine (împărțit de edge, modul „imparte”) + garda „metodă ↔ număr” ─────────────
+// Edge-ul fals întoarce propunerile pentru PDF-ul urcat (sursa = calea primită); părțile au căi proprii în același tronson.
+const PARTE = n => `1/50/aaaaaaaa-bbbb-8ccc-9ddd-${String(n).padStart(12, '0')}.pdf`
+const PROPUNERE = (o = {}) => ({ sha256: 'c'.repeat(64), intreg: false, metoda_citita: 'PA-UT', metoda_document: 'PAUT', numar_citit: '331', data_citita: '2026-11-12', incredere: 'text', motive: [], ...o })
+const EDGE_IMP = (propuneri, o = {}) => body => (body.mod !== 'imparte' ? { data: null, error: { name: 'FunctionsHttpError', context: { status: 404 } } } : {
+  data: { success: true, idempotent: false, sursa: { fisier_path: body.fisier_path, sha256: body.sha256, pagini: o.pagini ?? 4 }, citire: o.citire ?? 'text', cost_usd: 0, cost_cunoscut: true,
+    propuneri: (typeof propuneri === 'function' ? propuneri(body) : propuneri).map(p => (p.intreg ? { ...p, fisier_path: body.fisier_path, sha256: body.sha256 } : p)), avertismente: [] },
+  error: null,
+})
+const EDGE_IMP_ERR = (status, eroare, mesaj = 'mesajul serverului') => () => ({ data: null, error: { name: 'FunctionsHttpError', message: 'x', context: { status, clone: () => ({ json: () => Promise.resolve({ success: false, eroare, mesaj }) }), json: () => Promise.resolve({}) } } })
+const DOUA = [PROPUNERE({ fisier_path: PARTE(1), pagini: [1, 2] }), PROPUNERE({ fisier_path: PARTE(2), pagini: [3, 4], sha256: 'd'.repeat(64), metoda_citita: 'PM', metoda_document: 'MT', numar_citit: '332' })]
+const INTREG = (o = {}) => [PROPUNERE({ intreg: true, pagini: [1, 2, 3, 4], ...o })]
+const INC_OK = { fn_sud_buletin_incarca: () => ({ data: 90, error: null }) }
+
+dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ număr (02.12.2026)'), () => {
+  async function formular(e, metoda, numar, data = '12.11.2026') {
+    await e.scrie(e.d.querySelectorAll('select')[3], metoda)
+    const campuri = [...e.d.querySelectorAll('input:not([type])')]
+    await e.scrie(campuri[0], numar)
+    await e.scrie(campuri[1], data)
+  }
+  const incarca = e => e.click([...e.d.querySelectorAll('button')].find(b => b.textContent === 'Încarcă'))
+  const inc = () => st.rpc.filter(r => r[0] === 'fn_sud_buletin_incarca')
+
+  it('cazul Lot 2: în antet e PM 331, omul a ales PA-UT 331 → blocaj cu explicație; responsabilul CTC NU poate debloca', async () => {
+    const e = await monteaza({ scriere: false, buletine: true, edge: EDGE_IMP(INTREG({ metoda_citita: 'PM', metoda_document: 'MT' })), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(e.text()).toContain('În antet e PM 331, ai scris PA-UT 331.')
+    expect(e.text()).toContain('doar managerul de proiect sau owner-ul pot încărca oricum')
+    expect(e.text()).not.toContain('Încarc oricum (managerul de proiect / owner)')
+    expect(inc()).toHaveLength(0)
+    // corectat pe PM: trece, cu urma gărzii în p_citiri, pe fișierul urcat (o singură urcare, o singură citire a antetului)
+    await e.scrie(e.d.querySelectorAll('select')[3], 'PM')
+    await incarca(e)
+    expect(inc()).toHaveLength(1)
+    expect(st.urcari).toHaveLength(1)
+    expect(st.edgeApeluri).toHaveLength(1)
+    expect(inc()[0][1]).toMatchObject({ p_metoda: 'PM', p_numar: '331', p_fisier_path: st.urcari[0][0], p_citiri: { format: 'gazpet-ndt-garda-antet', garda: { nivel: 'ok', deblocata: false }, antet_citit: { metoda: 'PM', numar: '331' } } })
+    expect(st.edgeApeluri[0][1]).toMatchObject({ mod: 'imparte', fisier_path: st.urcari[0][0], ai: true })
+    expect(st.edgeApeluri[0][1].sha256).toBe(inc()[0][1].p_sha256)
+  })
+
+  it('MP / owner: deblocare explicită cu motiv obligatoriu; motivul ajunge în p_citiri', async () => {
+    const e = await monteaza({ edge: EDGE_IMP(INTREG({ metoda_citita: 'PM' })), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(e.text()).toContain('În antet e PM 331, ai scris PA-UT 331.')
+    const bifa = [...e.d.querySelectorAll('label')].find(l => l.textContent.includes('Încarc oricum (managerul de proiect / owner)')).querySelector('input')
+    await e.click(bifa)
+    await incarca(e)
+    expect(e.text()).toContain('Motivul deblocării e obligatoriu')
+    expect(inc()).toHaveLength(0)
+    await e.scrie(e.d.querySelector('[aria-label="Motivul deblocării"]'), 'laboratorul a tipărit greșit metoda')
+    await incarca(e)
+    expect(inc()).toHaveLength(1)
+    expect(inc()[0][1].p_citiri.garda).toMatchObject({ nivel: 'blocaj', deblocata: true, motiv_deblocare: 'laboratorul a tipărit greșit metoda' })
+    expect(inc()[0][1].p_forteaza_motiv).toBeNull()      // deblocarea gărzii NU e forțarea dublurii (alt sens în BD)
+  })
+
+  it('„Citește antetul” precompletează formularul; numărul schimbat apoi = blocaj', async () => {
+    const e = await monteaza({ edge: EDGE_IMP(INTREG()), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    expect(e.d.querySelectorAll('select')[3].value).toBe('PA-UT')
+    const campuri = [...e.d.querySelectorAll('input:not([type])')]
+    expect([campuri[0].value, campuri[1].value]).toEqual(['331', '12.11.2026'])
+    expect(e.text()).toContain('Antet: PA-UT 331 din 12.11.2026 (din textul PDF-ului)')
+    await e.scrie(campuri[0], '332')
+    expect(e.text()).toContain('În antet e PA-UT 331, ai scris PA-UT 332.')
+    await incarca(e)
+    expect(inc()).toHaveLength(0)
+    await e.scrie(campuri[0], '0331')
+    await incarca(e)
+    expect(inc()).toHaveLength(1)
+  })
+
+  it('antetul necitit (plafon atins) = avertisment, nu blocaj: se încarcă după bifa „am verificat pe PDF”', async () => {
+    const e = await monteaza({ scriere: false, buletine: true, edge: EDGE_IMP_ERR(429, 'plafon_depasit', 'Plafonul AI lunar e atins.'), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await formular(e, 'PM', '331')
+    await incarca(e)
+    expect(e.text()).toContain('Antetul nu s-a putut citi: Plafonul AI lunar e atins.')
+    expect(e.text()).toContain('Bifează „am verificat pe PDF”')
+    expect(inc()).toHaveLength(0)
+    await e.click([...e.d.querySelectorAll('label')].find(l => l.textContent.includes('Am verificat singur pe PDF')).querySelector('input'))
+    await incarca(e)
+    expect(inc()).toHaveLength(1)
+    expect(inc()[0][1].p_citiri).toMatchObject({ antet_citit: null, garda: { nivel: 'avertisment', verificat_pe_pdf: true } })
+  })
+
+  it('funcția edge nepublicată (404): încărcarea de până acum, fără gardă (p_citiri null), fără bifă', async () => {
+    const e = await monteaza({ rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(inc()).toHaveLength(1)
+    expect(inc()[0][1].p_citiri).toBeNull()
+  })
+
+  it('L05: răspuns necunoscut (rețea) → „Citește din nou” trimite ACEEAȘI cheie; după un refuz cert (nimic consumat) cheie nouă', async () => {
+    let n = 0
+    const e = await monteaza({ edge: body => (++n === 1 ? { data: null, error: { name: 'FunctionsFetchError', message: 'Failed to fetch' } }
+      : n === 2 ? EDGE_IMP_ERR(503, 'stocare_indisponibila')() : EDGE_IMP(INTREG())(body)), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click(e.buton('Citește antetul'))
+    expect(e.text()).toContain('nu a răspuns')
+    await e.click(e.buton('Citește din nou antetul'))
+    await e.click(e.buton('Citește din nou antetul'))
+    const chei = st.edgeApeluri.map(a => a[1].cerere)
+    expect(chei.every(c => UUID.test(c))).toBe(true)
+    expect(chei[1]).toBe(chei[0])
+    expect(chei[2]).not.toBe(chei[1])
+    expect(st.urcari).toHaveLength(1)
+  })
+
+  it('PDF cu PA-UT + PM: fișe separate, precompletate; fiecare parte se înregistrează cu calea, amprenta și paginile ei', async () => {
+    let id = 90
+    const e = await monteaza({ edge: EDGE_IMP(DOUA), rpc: { fn_sud_buletin_incarca: () => ({ data: ++id, error: null }) } })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click([...e.d.querySelectorAll('label')].find(l => l.textContent.includes('PDF cu mai multe buletine')).querySelector('input'))
+    await e.click(e.buton('Împarte PDF-ul pe buletine'))
+    expect(e.text()).toContain('2 buletine găsite în PDF')
+    expect(e.text()).toContain('Buletinul 1: paginile 1–2')
+    expect(e.text()).toContain('Buletinul 2: paginile 3–4')
+    expect(e.d.querySelector('[aria-label="Metoda buletinului 2"]').value).toBe('PM')
+    expect(e.d.querySelector('[aria-label="Numărul buletinului 2"]').value).toBe('332')
+    await e.click(e.buton('Înregistrează buletinul 1'))
+    expect(inc()).toHaveLength(1)
+    expect(inc()[0][1]).toMatchObject({ p_metoda: 'PA-UT', p_numar: '331', p_data: '2026-11-12', p_fisier_path: PARTE(1), p_sha256: 'c'.repeat(64), p_fisier_nume: 'buletin - pag 1-2.pdf' })
+    expect(inc()[0][1].p_citiri.impartire).toMatchObject({ pagini: [1, 2] })
+    expect(inc()[0][1].p_citiri.impartire.sursa_sha256).toBe(st.edgeApeluri[0][1].sha256)
+    expect(e.text()).toContain('Deschide buletinul #91')
+    // a doua fișă cu metoda inversată de om = blocaj; corectată = înregistrată
+    await e.scrie(e.d.querySelector('[aria-label="Metoda buletinului 2"]'), 'PA-UT')
+    expect(e.text()).toContain('În antet e PM 332, ai scris PA-UT 332.')
+    await e.click(e.buton('Înregistrează buletinul 2'))
+    expect(inc()).toHaveLength(1)
+    await e.scrie(e.d.querySelector('[aria-label="Metoda buletinului 2"]'), 'PM')
+    await e.click(e.buton('Înregistrează buletinul 2'))
+    expect(inc()).toHaveLength(2)
+    expect(inc()[1][1]).toMatchObject({ p_metoda: 'PM', p_fisier_path: PARTE(2), p_sha256: 'd'.repeat(64) })
+    expect(st.urcari).toHaveLength(1)         // doar sursa: părțile le urcă edge-ul
+    // previzualizarea părții (link semnat, nimic scris)
+    expect(e.buton('Previzualizare')).toBeUndefined()   // fișele înregistrate nu mai au butoanele
+  })
+
+  it('fără bifă, dar PDF-ul are două buletine: „Încarcă” NU înregistrează formularul, arată fișele', async () => {
+    const e = await monteaza({ edge: EDGE_IMP(DOUA), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(inc()).toHaveLength(0)
+    expect(e.text()).toContain('2 buletine găsite în PDF')
+    await e.click(e.buton('Previzualizare'))
+    expect(e.d.querySelector('iframe').getAttribute('src')).toContain(PARTE(1))
+  })
+
+  it('granițele corectate de om: aceeași cheie, intervalele trimise; o singură propunere găsită → mesaj și câmpul de pagini', async () => {
+    const e = await monteaza({ edge: body => EDGE_IMP(body.parti ? [PROPUNERE({ fisier_path: PARTE(5), pagini: [1, 2, 3] }), PROPUNERE({ fisier_path: PARTE(6), pagini: [4], metoda_citita: 'PM' })] : INTREG())(body), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await e.click([...e.d.querySelectorAll('label')].find(l => l.textContent.includes('PDF cu mai multe buletine')).querySelector('input'))
+    await e.click(e.buton('Împarte PDF-ul pe buletine'))
+    expect(e.text()).toContain('S-a găsit un singur buletin în PDF')
+    await e.scrie(e.d.querySelector('[aria-label="Paginile fiecărui buletin"]'), '1-3, 5')
+    await e.click(e.buton('Împarte pe aceste pagini'))
+    expect(e.text()).toContain('consecutive')
+    expect(st.edgeApeluri).toHaveLength(1)
+    await e.scrie(e.d.querySelector('[aria-label="Paginile fiecărui buletin"]'), '1-3, 4')
+    await e.click(e.buton('Împarte pe aceste pagini'))
+    expect(st.edgeApeluri).toHaveLength(2)
+    expect(st.edgeApeluri[1][1]).toMatchObject({ parti: [[1, 3], [4, 4]], ai: true })
+    expect(st.edgeApeluri[1][1].cerere).toBe(st.edgeApeluri[0][1].cerere)
+    expect(e.text()).toContain('Buletinul 2: pagina 4')
+  })
+
+  it('răspunsul împărțirii cu altă formă (o pagină lipsă) nu se folosește: mesaj, nicio fișă, nimic înregistrat', async () => {
+    const e = await monteaza({ edge: EDGE_IMP([PROPUNERE({ fisier_path: PARTE(1), pagini: [1, 2] }), PROPUNERE({ fisier_path: PARTE(2), pagini: [4] })]), rpc: INC_OK })
+    await e.click(e.buton('Încarcă buletin'))
+    await e.alegeFisier()
+    await formular(e, 'PA-UT', '331')
+    await incarca(e)
+    expect(e.text()).toContain('nu are forma așteptată')
+    expect(e.text()).not.toContain('buletine găsite')
+    expect(inc()).toHaveLength(0)
+  })
+})
