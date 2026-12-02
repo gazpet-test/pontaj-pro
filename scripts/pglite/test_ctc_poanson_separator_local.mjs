@@ -269,6 +269,11 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
   ok(r2 && Number(r2.cu_punct_si_virgula) === 2 && Number(r2.castigate) === 1 && Number(r2.schimbate_fara_punct_si_virgula) === 0 && Number(r2.desfacute_azi_altfel_dupa) === 0
     && Number(r2.cu_punct_si_virgula_tot_necunoscute) === 1, 'preview 2: 2 celule cu „;”, 1 câștigată (AB1;X9), 1 tot necunoscută (QQ1;?), nimic altceva schimbat: ' + JSON.stringify(r2))
   ok(r3b && Number(r3b.coduri_distincte) === 2 && Number(r3b.in_registru) === 0, 'preview 3b: doar AB1 + X9 (QQ1 din celula necunoscută nu e numărat): ' + JSON.stringify(r3b))
+  // review r2 P1 în preview: un wrapper cu MAJUSCULE face închiderea diferită (inchidere_egal = f)
+  await db.exec(`CREATE FUNCTION public.zz_wrap(text) RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $z$ SELECT public.FN_CTC_POANSOANE_PARSEAZA($1) $z$`)
+  const note2 = []
+  await db.exec(PRE.split('\n').filter(l => !l.startsWith('\\echo')).join('\n'), { onNotice: n => note2.push(n.message) })
+  ok(note2.some(n => /inchidere_egal=(f|false) \|/.test(n)) && note2.some(n => /^inchiderea: .*zz_wrap/.test(n)), 'preview 1b: wrapperul cu MAJUSCULE apare în închidere, inchidere_egal = f')
   await db.close()
 }
 
@@ -392,6 +397,11 @@ console.log('4. refuzurile migrării și ale revenirii (nimic schimbat)')
       CREATE FUNCTION zz_w2() RETURNS text LANGUAGE sql STABLE AS $z$ SELECT public.zz_w1() ->> 'poanson_separatori' $z$;
       ALTER TABLE public.ctc_carti ADD CONSTRAINT zz_w_ck CHECK (zz_w2() IS NOT NULL)`, /inchiderea functiilor/],
     ['wrapper BEGIN ATOMIC în altă schemă', `CREATE SCHEMA zz; CREATE FUNCTION zz.w(t text) RETURNS text[] LANGUAGE sql IMMUTABLE BEGIN ATOMIC SELECT public.fn_ctc_poansoane_parseaza(t); END`, /inchiderea functiilor/],
+    // review r2 P1: numele scris cu MAJUSCULE (identificator necitat normalizat de PostgreSQL) + index parțial
+    ['wrapper cu MAJUSCULE + index parțial (r2 P1)', `CREATE FUNCTION public.zz_wrap(text) RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $z$ SELECT public.FN_CTC_POANSOANE_PARSEAZA($1) $z$;
+      CREATE INDEX zz_partial ON public.izo_suduri (id) WHERE public.zz_wrap(poanson) IS NOT NULL`, /inchiderea functiilor/],
+    ['wrapper cu majuscule amestecate, fără schemă', `CREATE FUNCTION public.zz_w3() RETURNS jsonb LANGUAGE sql STABLE AS $z$ SELECT Fn_Ctc_Sudare_Optiuni() $z$`, /inchiderea functiilor/],
+    ['wrapper cu identificator Unicode U&"…" (fail-closed)', `CREATE FUNCTION public.zz_w4(text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $z$ SELECT public.U&"fn_ctc_poansoane_parseaz\\0061"($1) $z$`, /inchiderea functiilor/],
     ['un RPC din închidere schimbat (doar un comentariu în corp)', `DO $d$ BEGIN EXECUTE replace(pg_get_functiondef('public.fn_ctc_titulari(bigint, text, date)'::regprocedure), 'BEGIN', E'BEGIN\\n  -- schimbat'); END $d$`, /inchiderea functiilor/]]) {
     const d2 = await bazaNoua()
     await d2.exec(sql)
@@ -423,6 +433,12 @@ console.log('4. refuzurile migrării și ale revenirii (nimic schimbat)')
     CREATE INDEX zz_partial ON public.izo_suduri (id) WHERE public.zz_wrap(poanson) IS NOT NULL`)
   const rw = await revino(db)
   ok(!rw.ok && /inchiderea functiilor/.test(rw.eroare) && await foto(db) === s1, 'revenirea cu wrapper + index parțial = refuz, nimic schimbat: ' + (rw.eroare || 'APLICAT').slice(0, 100))
+  await db.exec('DROP INDEX public.zz_partial; DROP FUNCTION public.zz_wrap(text)')
+  // review r2 P1 și pe revenire: wrapperul cu MAJUSCULE + index parțial
+  await db.exec(`CREATE FUNCTION public.zz_wrap(text) RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $z$ SELECT public.FN_CTC_POANSOANE_PARSEAZA($1) $z$;
+    CREATE INDEX zz_partial ON public.izo_suduri (id) WHERE public.zz_wrap(poanson) IS NOT NULL`)
+  const rm = await revino(db)
+  ok(!rm.ok && /inchiderea functiilor/.test(rm.eroare) && await foto(db) === s1, 'revenirea cu wrapper cu MAJUSCULE + index parțial = refuz: ' + (rm.eroare || 'APLICAT').slice(0, 100))
   await db.exec('DROP INDEX public.zz_partial; DROP FUNCTION public.zz_wrap(text)')
   await db.exec(`ALTER TABLE public.ctc_poansoane ADD CONSTRAINT zz_md5_ck CHECK (md5(public.fn_ctc_sudare_optiuni()::text) = '38c9473bcd78a25bcd886a5b0a184c8b')`)
   const rk = await revino(db)

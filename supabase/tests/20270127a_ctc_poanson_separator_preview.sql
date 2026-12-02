@@ -38,10 +38,11 @@ BEGIN
     SELECT '\m(' || string_agg(DISTINCT regexp_replace(q.proname::text, '([^A-Za-z0-9_])', '\\\1', 'g'), '|') || ')\M' INTO v_re FROM pg_proc q WHERE q.oid = ANY (v_inch);
     SELECT array_agg(p.oid) INTO v_nou FROM pg_proc p
      WHERE p.oid <> ALL (v_inch)
-       AND (p.prosrc ~ v_re OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+       AND (p.prosrc ~* v_re OR p.prosrc ~* 'U&"' OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
                                           AND d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch)));
     EXIT WHEN v_nou IS NULL;
     v_inch := v_inch || v_nou;
+    EXIT WHEN cardinality(v_inch) > 40;
   END LOOP;
   SELECT count(*) || ':' || md5(string_agg(x.s, ',' ORDER BY x.s COLLATE "C")) INTO v_a FROM (
     SELECT p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), '')) AS s

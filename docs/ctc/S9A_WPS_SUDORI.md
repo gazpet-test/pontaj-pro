@@ -132,7 +132,7 @@ editor / admin `ctc`. Fără migrare aplicată: „încă neactiv”, fără scr
 * **Celulele vechi:** o celulă fără `;` se desface exact ca înainte (seturile diferă doar prin `;`; preflight-ul o dovedește pe datele live din `izo_suduri`,
   dry-run-ul o reverifică după aplicare, în sens invers). Cu `;`: `PAA;WGP`, `PAA; WGP`, `PAA;;WGP` → 2 coduri; `;PAA;` → 1; `AB1;?` → tot necunoscută.
 * **Siguranța funcțiilor IMMUTABLE schimbate (review r1):** `$pre$` și revenirea calculează închiderea textuală tranzitivă a funcțiilor care le cheamă
-  (orice schemă, inclusiv corpuri `BEGIN ATOMIC`) și cer EXACT căile revizuite: 8 RPC-uri S9a (semnătură + amprenta corpului) și, drept consumatori
+  (orice schemă, inclusiv corpuri `BEGIN ATOMIC`; numele căutat fără deosebire de majuscule, review r2; un corp cu `U&"…"` intră mereu) și cer EXACT căile revizuite: 8 RPC-uri S9a (semnătură + amprenta corpului) și, drept consumatori
   persistenți, EXACT cele 9 CHECK-uri S9a (tabel + nume + amprenta definiției; citesc doar chei neschimbate). Un CHECK nou (chiar pe toată valoarea
   listelor), un index / o coloană generată / un view / o politică / un trigger pe oricare funcție din închidere, direct sau printr-un wrapper = refuz.
   Limita declarată: un nume construit dinamic într-un `EXECUTE` nu intră în închiderea textuală.

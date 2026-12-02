@@ -86,7 +86,7 @@ BEGIN
   END IF;
   -- >>> CONSUMATORI (bloc identic în migrare și în revenire; review r1 P1-1 / P1-2)
   -- Funcțiile sunt IMMUTABLE și citite de CHECK-uri: nimic nu are voie să le fi „înghețat” rezultatul în afara căilor REVIZUITE. (1) ÎNCHIDEREA: cele
-  -- două funcții + orice funcție (orice schemă) al cărei corp numește una din închidere (textual, \m…\M, tranzitiv) sau depinde de ea în pg_depend
+  -- două funcții + orice funcție (orice schemă) al cărei corp numește una din închidere (textual, \m…\M, FĂRĂ deosebire de majuscule — identificatorii necitați se normalizează, review r2 P1; un corp cu U&"…" intră mereu, fail-closed; tranzitiv, cel mult 40) sau depinde de ea în pg_depend
   -- (corpuri BEGIN ATOMIC). Închiderea revizuită (20270126a) = EXACT 8 RPC-uri S9a, fixate pe semnătură + amprenta corpului. (2) CONSUMATORII persistenți
   -- (orice obiect din pg_depend în afara funcțiilor: CHECK, index, expresie, coloană generată / implicită, view, politică, trigger, statistici, partiționare)
   -- ai ÎNCHIDERII = EXACT cele 9 CHECK-uri S9a, fixate pe tabel + nume + amprenta definiției (citesc doar chei neschimbate, verificat în postcondiție).
@@ -97,10 +97,11 @@ BEGIN
     SELECT '\m(' || string_agg(DISTINCT regexp_replace(q.proname::text, '([^A-Za-z0-9_])', '\\\1', 'g'), '|') || ')\M' INTO v_re FROM pg_proc q WHERE q.oid = ANY (v_inch);
     SELECT array_agg(p.oid) INTO v_nou FROM pg_proc p
      WHERE p.oid <> ALL (v_inch)
-       AND (p.prosrc ~ v_re OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+       AND (p.prosrc ~* v_re OR p.prosrc ~* 'U&"' OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
                                           AND d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch)));
     EXIT WHEN v_nou IS NULL;
     v_inch := v_inch || v_nou;
+    IF cardinality(v_inch) > 40 THEN RAISE EXCEPTION '%: inchiderea depaseste 40 de functii (revizuit: 10); nimic schimbat', v_et; END IF;
   END LOOP;
   SELECT count(*) || ':' || md5(string_agg(x.s, ',' ORDER BY x.s COLLATE "C")) INTO v_amp FROM (
     SELECT p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), '')) AS s
