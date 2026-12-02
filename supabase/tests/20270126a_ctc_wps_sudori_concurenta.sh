@@ -182,8 +182,12 @@ def lexical(s):
 lex = lexical(ddl_c)
 aparitii = re.findall(r'ctc_registru_semnaturi', lex, re.I)
 citire = re.findall(r'\bFROM\s+public\.ctc_registru_semnaturi\s+g\s+WHERE\s+g\.carte_id\s*=\s*p_carte\b', lex)
+# EXECUTE e permis DOAR in formele exacte ale DDL-ului: clauza trigger-ului „FOR EACH ROW|STATEMENT EXECUTE FUNCTION public.fn_x()” si „GRANT EXECUTE ON
+# FUNCTION”; se scot intai acestea, iar orice EXECUTE ramas (SQL dinamic, si cu o variabila numita „function”) sau orice bloc DO = refuz (review r7)
+fara_permise = re.sub(r'\bFOR\s+EACH\s+(ROW|STATEMENT)\s+EXECUTE\s+FUNCTION\s+public\.\w+\s*\(\s*\)', ' ', lex, flags=re.I)
+fara_permise = re.sub(r'\bGRANT\s+EXECUTE\s+ON\s+FUNCTION\b', ' ', fara_permise, flags=re.I)
 if len(aparitii) != 1 or len(citire) != 1 or '_ident_' in lex or re.search(r'\bU&', lex, re.I) \
-   or re.search(r'\bEXECUTE\b(?!\s+(FUNCTION|PROCEDURE|ON)\b)', lex, re.I):
+   or re.search(r'\bEXECUTE\b', fara_permise, re.I) or re.search(r'\bDO\s*(\$|\'|LANGUAGE\b)', lex, re.I):
     sys.exit('sectiunea S9a extrasa schimba registrul S0b (lista alba: o singura aparitie, citirea din fn_ctc_semnatari_verifica; %d aparitii)' % len(aparitii))
 if 'FROM public.ctc_registru_semnaturi g' not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine citirea registrului S0b (fn_ctc_semnatari_verifica)')
 if RC.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')

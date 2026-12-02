@@ -311,7 +311,12 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
     "DO $x$ BEGIN EXECUTE 'ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER'; END $x$;",
     'ALTER TABLE public.U&"ctc_registru_semnatur\\0069" DISABLE TRIGGER USER;', "DO $x$ BEGIN EXECUTE 'TRUNCATE public.ctc_' || 'registru_semnaturi'; END $x$;",
     'CREATE VIEW public.zz AS SELECT * FROM public.ctc_registru_semnaturi;',
-    "COMMENT ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) IS 'citeste; nu face UPDATE public.ctc_registru_semnaturi';"]
+    "COMMENT ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) IS 'citeste; nu face UPDATE public.ctc_registru_semnaturi';",
+    // review r7: EXECUTE cu o variabilă numită „function” (numele concatenat), EXECUTE într-o funcție nouă, un bloc DO fără EXECUTE
+    "DO $x$\nDECLARE\n  function text := 'LOCK TABLE public.ctc_' ||\n                   'registru_semnaturi IN ACCESS EXCLUSIVE MODE';\nBEGIN\n  EXECUTE function;\nEND $x$;",
+    "CREATE FUNCTION public.zz_x() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN EXECUTE 'TRUNCATE public.ctc_' || 'registru_semnaturi'; END $f$;",
+    "CREATE FUNCTION public.zz_y() RETURNS void LANGUAGE plpgsql AS $f$ DECLARE procedure text := 'x'; BEGIN EXECUTE procedure; END $f$;",
+    'DO $x$ BEGIN PERFORM 1; END $x$;']
   const acceptate = ['-- ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER;', '/* TRUNCATE public.ctc_registru_semnaturi; */',
     "/* nested /* LOCK public.ctc_registru_semnaturi */ */ SELECT 1;"]
   const rauR = refuzate.filter(x => { const e = extrage(cu(x)); return e.ok || !/schimba registrul S0b/.test(e.out) })
