@@ -289,9 +289,21 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
       return { ok: existsSync(d + '/ddl_c.sql'), out: o.trim() }
     } catch (e) { return { ok: false, out: String(e.stderr || e.stdout || e.message).trim() } }
   }
-  const ex1 = extrage(MIG), ex2 = extrage(MIG.replace('\n-- ─── 10. Postcondi', '\nALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck;\n-- ─── 10. Postcondi'))
-  ok(ex1.ok && ex1.out.startsWith('extras:') && !ex2.ok && /schimba registrul S0b/.test(ex2.out),
-    `extractorul probei de concurență: DDL-ul livrat acceptat (${ex1.out.slice(0, 60)}); un DDL care schimbă registrul S0b refuzat (${ex2.out.slice(0, 60)})`)
+  const cu = (instr) => MIG.replace('\n-- ─── 10. Postcondi', '\n' + instr + '\n-- ─── 10. Postcondi')
+  const ex1 = extrage(MIG)
+  ok(ex1.ok && ex1.out.startsWith('extras:'), `extractorul probei de concurență: DDL-ul livrat acceptat (${ex1.out.slice(0, 60)})`)
+  // cazurile review r3, scrise de mână: instrucțiunile care schimbă / blochează registrul S0b = refuz; comentariile și literalii = acceptate
+  const refuzate = ['ALTER TABLE public.ctc_registru_semnaturi DROP CONSTRAINT ctc_registru_semnaturi_hr_decizie_s9a_ck;', 'TRUNCATE TABLE public.ctc_registru_semnaturi;',
+    'TRUNCATE public.ctc_registru_semnaturi;', 'LOCK TABLE public.ctc_proceduri_sudare, public.ctc_registru_semnaturi IN ACCESS EXCLUSIVE MODE;',
+    'LOCK public.ctc_registru_semnaturi;', 'ALTER TABLE ctc_registru_semnaturi DISABLE TRIGGER USER;', 'ALTER TABLE ONLY public.ctc_registru_semnaturi ADD COLUMN x int;',
+    'CREATE TRIGGER t BEFORE INSERT ON public.ctc_registru_semnaturi FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();',
+    'GRANT UPDATE ON TABLE public.ctc_registru_semnaturi TO authenticated;', 'DELETE FROM public.ctc_registru_semnaturi;',
+    'UPDATE public.ctc_registru_semnaturi SET hr_decizie_id = 1;', 'DROP TABLE IF EXISTS public.ctc_registru_semnaturi;', 'COMMENT ON TABLE public.ctc_registru_semnaturi IS NULL;']
+  const acceptate = ['-- ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER;', '/* TRUNCATE public.ctc_registru_semnaturi; */',
+    "COMMENT ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) IS 'citeste; nu face UPDATE public.ctc_registru_semnaturi';"]
+  const rauR = refuzate.filter(x => { const e = extrage(cu(x)); return e.ok || !/schimba registrul S0b/.test(e.out) })
+  const rauA = acceptate.filter(x => !extrage(cu(x)).ok)
+  ok(!rauR.length && !rauA.length, `extractorul: ${refuzate.length} instrucțiuni pe registrul S0b refuzate, ${acceptate.length} comentarii / literali acceptate; abateri: ${[...rauR, ...rauA].join(' | ').slice(0, 200)}`)
   await db.close()
 }
 

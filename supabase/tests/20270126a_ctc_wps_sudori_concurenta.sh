@@ -137,8 +137,13 @@ for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a
 for obligatoriu in ('CREATE FUNCTION public.fn_ctc_poanson_adauga(', 'CREATE FUNCTION public.fn_ctc_executie_salveaza(', 'pg_advisory_xact_lock(',
                     'CREATE TRIGGER trg_ctc_sudare_poanson_garda', 'CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq'):
     if obligatoriu not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine: ' + obligatoriu)
-# registrul S0b e doar CITIT de S9a (fn_ctc_semnatari_verifica: FROM ... ctc_registru_semnaturi); nicio instructiune care il schimba / blocheaza (review r2)
-if re.search(r'(ALTER\s+TABLE|LOCK\s+TABLE|TRUNCATE|INSERT\s+INTO|UPDATE|DELETE\s+FROM|\bON|DROP\s+\w+)\s+(ONLY\s+)?(IF\s+EXISTS\s+)?public\.ctc_registru_semnaturi\b', ddl_c, re.I):
+# registrul S0b e doar CITIT de S9a (fn_ctc_semnatari_verifica: FROM ... ctc_registru_semnaturi); nicio instructiune care il schimba / blocheaza (review r2-r3).
+# Pe textul FARA comentarii (-- si /* */) si fara literali '...': cuvantul-cheie, TABLE optional, ONLY / IF EXISTS, apoi o LISTA de relatii (cu sau fara schema)
+# care contine registrul. Ce ramane permis: citirea (FROM / JOIN).
+fara_comentarii = re.sub(r"'(?:[^']|'')*'", "''", re.sub(r'--[^\n]*', '', re.sub(r'/\*.*?\*/', '', ddl_c, flags=re.S)))
+SCHIMBA_S0B = (r'\b(ALTER\s+TABLE|LOCK(\s+TABLE)?|TRUNCATE(\s+TABLE)?|INSERT\s+INTO|UPDATE|DELETE\s+FROM|ON(\s+TABLE)?|DROP\s+\w+|COMMENT\s+ON\s+\w+)'
+               r'\s+(ONLY\s+)?(IF\s+EXISTS\s+)?((public\.)?"?\w+"?\s*,\s*)*(public\.)?"?ctc_registru_semnaturi\b')
+if re.search(SCHIMBA_S0B, fara_comentarii, re.I):
     sys.exit('sectiunea S9a extrasa schimba registrul S0b')
 if 'FROM public.ctc_registru_semnaturi g' not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine citirea registrului S0b (fn_ctc_semnatari_verifica)')
 if RC.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')
