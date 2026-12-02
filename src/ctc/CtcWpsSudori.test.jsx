@@ -117,6 +117,17 @@ dom('CtcWpsSudori (S9a)', () => {
     expect(m.butoane('➕ Procedură').length).toBe(0)
     expect(m.butoane('Retrage').length).toBe(0)
   })
+  it(numeDom('registrul poansoanelor: textul de ajutor spune separatoarele primite de la server (înainte și după 20270127a), nu o listă fixă'), async () => {
+    for (const [sep, asteptat] of [['[/,+[:space:]]+', 'se desface după „/”, „,”, „+” și spațiu;'], ['[/,+;[:space:]]+', 'se desface după „/”, „,”, „+”, „;” și spațiu;'],
+      [undefined, 'se desface după separatoarele din server;']]) {
+      pregateste()
+      const b = baza()
+      fals.rpcRaspuns = (n, a) => (n === 'fn_ctc_sudare_optiuni' ? { data: { ...OPT, poanson_separatori: sep }, error: null, status: 200 } : b(n, a))
+      const m = await monteaza(<CtcWpsSudori />, 'poansoane')
+      expect(m.text(), String(sep)).toContain(asteptat)
+      curata.forEach(f => f()); curata = []
+    }
+  })
   it(numeDom('lista persoanelor la plafonul serverului (1000) = eroare vizibilă, nu listă tăiată'), async () => {
     pregateste({ persoane: Array.from({ length: 1000 }, (_, i) => ({ employee_id: i + 1, extern_id: null, nume: 'P' + i, firma: null, autorizatii: [], poansoane: [] })) })
     const m = await monteaza(<CtcWpsSudori />, 'autorizatii')

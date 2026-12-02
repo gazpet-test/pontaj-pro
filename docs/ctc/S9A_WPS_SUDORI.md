@@ -7,7 +7,7 @@ Data: 02.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 
 ## 0. Deciziile owner-ului (02.12.2026: „A peste tot”)
 1. **WPS / WPQR** aparțin firmei, valabile pe toate proiectele; legătura cu proiectul = sudurile care le folosesc.
 2. **Poansonul** e personal, într-un registru al firmei cu perioadă (de_la / pana_la). Mai multe poansoane în aceeași celulă din schemă se desfac ca listă
-   (separatoare `/`, `,`, `+`, spațiu); ce nu se poate desface rămâne „necunoscut”, cu textul brut păstrat.
+   (separatoare `/`, `,`, `+`, spațiu; **`;` din 02.12.2026, migrarea `20270127a`**, §6); ce nu se poate desface rămâne „necunoscut”, cu textul brut păstrat.
 3. **Data remedierilor**: fiecare execuție (inițială, R, R2 …) are data ei, completată de CTC; lipsa ei = verificarea autorizației la acea execuție dă „necunoscut”.
 4. **Acoperirea autorizației**: CTC confirmă o dată, de pe scan, procesul, grosimea și diametrul fiecărei autorizații, într-un tabel CTC. HR nu se atinge.
    Fără confirmare = „necunoscut”.
@@ -43,6 +43,7 @@ Data: 02.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 
   un titular pe zi: garda refuză suprapunerea (23505); RPC-urile țin lock-ul consultativ al codului înaintea scrierii. Închiderea perioadei = `fn_ctc_poanson_inchide`
   (CAS pe sfârșitul citit de apelant: o închidere bazată pe o stare veche = `40001`).
 * Celula din schemă → coduri: `fn_ctc_poansoane_parseaza(text)` (separatoarele de la capete se ignoră; un fragment invalid = toată celula NULL).
+  Separatoarele = cheia `poanson_separatori` din `fn_ctc_sudare_optiuni()` (singura definiție; ecranul o citește pentru textul de ajutor); `;` intră cu `20270127a` (§6).
 
 ### 2.3 Domeniul confirmat al autorizației — `ctc_autorizatii_domeniu` (decizia 4)
 * Pe `hr_autorizatii.id` (fără FK: HR neatins): procesele, grosimea min–max, diametrul min–max (NULL = necunoscut). O versiune vie pe autorizație; corectura
@@ -120,5 +121,35 @@ editor / admin `ctc`. Fără migrare aplicată: „încă neactiv”, fără scr
   oprire manuală). Revenirea rămâne la 2000. Nimic altceva nu se schimbă (corpul, lista obiectelor, dry-run-ul).
 
 ## 5. Întrebări deschise (nu blochează PR-BD)
-* În datele S1 (import din dosar) apar celule ca „PAA;WGP”: „;” NU e separator după decizia 2 → celula e „necunoscută”. Se adaugă „;” la separatoare? (o linie
-  în `fn_ctc_sudare_optiuni`, migrare separată).
+* ~~În datele S1 (import din dosar) apar celule ca „PAA;WGP”: „;” NU e separator după decizia 2 → celula e „necunoscută”. Se adaugă „;” la separatoare?~~
+  **Închis 02.12.2026: da** (decizia owner-ului) → §6, migrarea `20270127a`.
+
+## 6. S9a+: „;” separator de poanson (migrarea `20270127a_ctc_poanson_separator`, NEAPLICATĂ)
+* **Decizia owner-ului (02.12.2026):** în celula de poanson din schemă, `;` separă poansoanele, ca `/`, `,`, `+` și spațiul („PAA;WGP” = două poansoane).
+* **Migrarea** (după `20270126a`, cerută în `$pre$` prin amprentele corpurilor): `CREATE OR REPLACE` pe exact două funcții, cu aceleași atribute / drepturi:
+  `fn_ctc_sudare_optiuni()` → `poanson_separatori` = `[/,+;[:space:]]+` (restul cheilor identice, verificat în postcondiție); `fn_ctc_poansoane_parseaza(text)`
+  → `;` ignorat și la capetele celulei. Nimic nu e scris în tabele (desfacerea se calculează la citire, în `fn_ctc_sudori_propune`).
+* **Celulele vechi:** o celulă fără `;` se desface exact ca înainte (seturile diferă doar prin `;`; preflight-ul o dovedește pe datele live din `izo_suduri`,
+  dry-run-ul o reverifică după aplicare, în sens invers). Cu `;`: `PAA;WGP`, `PAA; WGP`, `PAA;;WGP` → 2 coduri; `;PAA;` → 1; `AB1;?` → tot necunoscută.
+* **Siguranța funcțiilor IMMUTABLE schimbate (review r1):** `$pre$` și revenirea calculează închiderea textuală tranzitivă a funcțiilor care le cheamă
+  (orice schemă, inclusiv corpuri `BEGIN ATOMIC`; numele căutat fără deosebire de majuscule, review r2; un corp cu `U&"…"` intră mereu, cu excepția de mai jos) și cer EXACT căile revizuite: 8 RPC-uri S9a (semnătură + amprenta corpului) și, drept consumatori
+  persistenți, EXACT cele 9 CHECK-uri S9a (tabel + nume + amprenta definiției; citesc doar chei neschimbate). Un CHECK nou (chiar pe toată valoarea
+  listelor), un index / o coloană generată / un view / o politică / un trigger pe oricare funcție din închidere, direct sau printr-un wrapper = refuz.
+  Limita declarată: un nume construit dinamic într-un `EXECUTE` nu intră în închiderea textuală.
+* **Excepția `U&` (runda 2, după preview-ul producției din 02.12):** pe producție singurul corp cu `U&"` e poarta Izometriei `fn_izo_porti_lipsa()`
+  (20261230a), unde `U&"` apare doar ca text: într-un comentariu și în regex-ul cu care poarta caută ea însăși `U&"` în alte corpuri. Cu regula „intră mereu”, ea și cei 65 care o cheamă tranzitiv (porțile / RPC-urile Izometriei,
+  accesul Execuției) intrau în închidere: 76 de funcții, peste plafonul de 40 (preview-ul arăta 52 pentru că bucla lui se oprea la plafon). Niciuna nu
+  numește listele / desfacerea. Garda păstrează regula fail-closed, cu o singură excepție fixată pe semnătură + amprenta corpului (corpul revizuit al porții);
+  corpul porții schimbat, același corp sub alt nume / schemă sau orice alt corp cu `U&"` = intră în închidere (refuz). Cu excepția, închiderea producției =
+  EXACT cele 8 RPC-uri S9a (aceeași amprentă ca în probă), iar plafonul de 40 rămâne (10 funcții). Dacă o migrare a Izometriei schimbă corpul porții înainte
+  de aplicare, `20270127a` refuză și se actualizează amprenta excepției (după revizuirea noului corp).
+* **Plafonul:** standard (5000 ms); dacă proba cu ROLLBACK pe producție îl depășește (amprenta globală ~1,2–1,4 s pe calcul), se trece pe plafonul extins ca la 20270126a.
+* **Ordinea revenirilor:** `20270127a` întâi (repune corpurile și comentariul 20270126a verbatim), apoi, dacă e cazul, `20270126a` (care refuză cât timp
+  corpurile sunt cele noi). Sudorii confirmați între timp rămân valabili (legătura e spre registrul poansoanelor, nu spre celulă).
+* **Dry-run-ul 20270126a** e legat de regula veche (cere `AB1;X9` = necunoscut la `t_poansoane`): după `20270127a` pică exact acolo; pe clonă se rulează
+  dry-run-ul `20270127a` (blocurile `t_parseaza`, `t_optiuni`, `t_date`, `t_propune`).
+* **Ecranul** citește separatoarele din `fn_ctc_sudare_optiuni()` (`textSeparatoarePoanson` în `src/ctc/ctcSudare.js`), deci textul de ajutor e corect înainte
+  și după migrare; nu există altă replică JS a desfacerii (importul din dosar păstrează celula ca text).
+* **Probe:** `scripts/pglite/test_ctc_poanson_separator_local.mjs` (validatorul, constantele din textul 20270126a, cazurile, dry-run-ul, L15 v2 = lista
+  `supabase/tests/20270127a_ctc_poanson_separator.l15.obiecte.tsv` — exact cele două funcții „schimbat”, refuzurile, revenirea, mutanții);
+  `supabase/tests/20270127a_ctc_poanson_separator_dryrun.sql` (clonă) și `_preview.sql` (producție, doar citire: câte celule au `;` și cum ar ieși).
