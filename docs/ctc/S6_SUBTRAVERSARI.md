@@ -65,6 +65,13 @@ peste registru (nicio toleranță inventată în cod).
 `fn_ctc_carte_drept(carte, true)` (owner / editor / admin `ctc`) ȘI accesul pe proiect. O carte inexistentă și una a unui proiect nepermis dau același 42501
 (fără oracol). Fără cont logat = 42501 (și pentru o sesiune administrativă).
 
+**Proiectul efectiv (review r1 P1-1):** dreptul pe proiect se verifică o dată înaintea cheii (fără oracol) și **încă o dată după lock-ul cărții**, pe proiectul
+RECITIT: o carte fără schelet își poate schimba proiectul și primi prima configurație într-o tranzacție concurentă (S0a o ține `FOR UPDATE`); după ea,
+salvarea vede proiectul nou și refuză 42501 dacă nu e permis (cheia de intenție se anulează odată cu tranzacția). Proba: `_concurenta.sh` → `c_mutare_carte`.
+
+**Textele (review r1 P2-1):** denumirea, planșa, observațiile și motivele au cel puțin un caracter care nu e alb și nu încep / nu se termină cu alb (spațiu,
+tab, rând nou) — în RPC (normalizare) și în CHECK-uri; doar alb = gol.
+
 **Ordinea lock-urilor (L06, scrisă în RPC-uri):** cheia intenției → `ctc_carti FOR KEY SHARE` (se serializează cu RPC-urile S0a, care iau cartea
 `FOR UPDATE`: o configurație nouă / o retragere de unitate concurentă trece înainte sau după, niciodată la mijloc) → configurația activă `FOR SHARE` →
 unitatea legată `FOR SHARE` → subtraversarea `FOR UPDATE`. Unicitatea (cod, unitate) o garantează indexurile unice parțiale (pre-verificarea dă doar
@@ -106,7 +113,10 @@ istoricul pe rând. Scriere doar editor / admin `ctc`; cheia de intenție genera
   `supabase/tests/20270129a_ctc_subtraversari.l15.obiecte.tsv`), refuzurile migrării / revenirii, lanțul S6 → S9a+ → S9a desfăcut în ordine, mutanții
   (comportamentali, structurali, pe gărzi), poarta E2 reală a Izometriei verde cu funcțiile S6.
 * `supabase/tests/20270129a_ctc_subtraversari_dryrun.sql` (clonă, ROLLBACK), `_preview.sql` (producție, doar citire), `_concurenta.sh` (cluster dispensabil:
-  revenirea sub concurență, cod / unitate dublă, CAS modificare, anulare vs modificare, configurație S0a vs creare, retragere de unitate vs legare, cheia de intenție).
+  revenirea sub concurență, cod / unitate dublă, CAS modificare, anulare vs modificare, configurație S0a vs creare, retragere de unitate vs legare, cheia de intenție,
+  cartea mutată pe alt proiect cât salvarea așteaptă — review r1 P1-1).
+* Revenirea refuză (review r1 P2-2 / P2-3) și când FK-urile tabelelor noi nu au EXACT definițiile livrate (coloană, țintă, acțiuni, validare, deferrable) și când o
+  funcție din afara migrării numește un tabel S6 în corp (dependență pe care catalogul nu o vede).
 * Scripturile pentru clonă stau în afara depozitului (`claude-tasks\s6_clona\`, le rulează coordonatorul).
 * **Plafonul:** extins din start (`--plafon-tranzactie-ms 15000 --plafon-extins`; regula din brief după 20270126a: garda pe clonă ~1,9 s, producția a depășit
   5000 de două ori la S9a); fereastra 21:00–06:00 sau ziua cu acordul owner-ului (opțiune de rulare, nu fixă în scripturi). Revenirea: 2000.

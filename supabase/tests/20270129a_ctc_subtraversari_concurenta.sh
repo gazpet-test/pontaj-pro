@@ -32,6 +32,9 @@
 #   c_retragere_vs_legare A: retragerea unității U2 (S0a) NECOMISĂ. B: TD17 legată de U2 → AȘTEAPTĂ. A COMMIT → B 23514 (unitate retrasă); nicio legare.
 #   c_retry_commit       A: CF1 cu cheia K1 NECOMISĂ. B: aceeași cheie, aceeași cerere → AȘTEAPTĂ (PK). A COMMIT → B: ACELAȘI rând; o singură CF1.
 #   c_retry_alta_cerere  A: CF2 cu cheia K2 NECOMISĂ. B: aceeași cheie, alt cod → AȘTEAPTĂ. A COMMIT → B: CT409.
+#   c_mutare_carte       (review r1 P1-1) cartea C2 a proiectului PC, FĂRĂ schelet. A: mută C2 pe PB și îi creează prima configurație, NECOMIS. B (editor
+#                        CTC restrâns în Execuție la PC): subtraversare pe C2 → AȘTEAPTĂ (cartea). A COMMIT → B 42501 (proiectul efectiv PB, recitit după lock);
+#                        niciun rând pe C2, nicio cheie de intenție a lui B comisă.
 set -u
 set -o pipefail
 
@@ -101,8 +104,8 @@ ok() { if [ "$1" = 0 ]; then echo "  OK  $2"; else echo "  NU  $2"; esec=$((esec
 astept() { if [ "$2" = "$1" ]; then echo "      ok  $3 → $2"; else echo "      ABATERE  $3 → $2 (astepta $1)"; esec=$((esec + 1)); fi; }
 contine() { case "$2" in *"$1"*) echo "      ok  $3 → contine «$1»";; *) echo "      ABATERE  $3 → «$2» (astepta sa contina «$1»)"; esec=$((esec + 1));; esac; }
 q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "$1"; }
-U_ED=00000000-0000-4000-8000-0000000006f1; U_ED2=00000000-0000-4000-8000-0000000006f2
-PA=906; TA=9106; CA=96
+U_ED=00000000-0000-4000-8000-0000000006f1; U_ED2=00000000-0000-4000-8000-0000000006f2; U_RS=00000000-0000-4000-8000-0000000006f3
+PA=906; PB=907; PC=908; TA=9106; CA=96; C2=97
 K1=11111111-1111-4111-8111-111111111129; K2=22222222-2222-4222-8222-222222222229
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
@@ -161,13 +164,15 @@ astept '3|9' "$(q "$NUMAR_S6")" "obiectele S6: 3 tabele | 9 trigger-e"
 
 # ── fixturile: doi editori CTC, un proiect cu un tronson, o carte cu configurație (ca editorul A, prin RPC-ul S0a), două unități de tip subtraversare ──
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 <<SQL > /dev/null
-INSERT INTO auth.users (id) VALUES ('$U_ED'), ('$U_ED2');
-INSERT INTO public.profiles (id, name, role, is_owner, can_access_ctc) VALUES ('$U_ED', 'EDITOR A', 'manager_santier', false, true), ('$U_ED2', 'EDITOR B', 'manager_santier', false, true);
+INSERT INTO auth.users (id) VALUES ('$U_ED'), ('$U_ED2'), ('$U_RS');
+INSERT INTO public.profiles (id, name, role, is_owner, can_access_ctc) VALUES ('$U_ED', 'EDITOR A', 'manager_santier', false, true), ('$U_ED2', 'EDITOR B', 'manager_santier', false, true),
+  ('$U_RS', 'EDITOR RESTRANS', 'manager_santier', false, true);
 INSERT INTO public.app_modules (key, parent_key, name, is_active, show_on_homepage) VALUES ('ctc', NULL, 'CTC', true, true) ON CONFLICT (key) DO NOTHING;
-INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_ED', 'ctc', 'editor'), ('$U_ED2', 'ctc', 'editor');
-INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-S6-A', 'Proiect A');
+INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_ED', 'ctc', 'editor'), ('$U_ED2', 'ctc', 'editor'), ('$U_RS', 'ctc', 'editor');
+INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-S6-A', 'Proiect A'), ($PB, 'TEST-S6-B', 'Proiect B'), ($PC, 'TEST-S6-C', 'Proiect C');
+INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('$U_RS', $PC, 'editor');
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod) OVERRIDING SYSTEM VALUE VALUES ($TA, $PA, 'T1');
-INSERT INTO public.ctc_carti (id, proiect_id, denumire_obiectiv) OVERRIDING SYSTEM VALUE VALUES ($CA, $PA, 'Cartea A');
+INSERT INTO public.ctc_carti (id, proiect_id, denumire_obiectiv) OVERRIDING SYSTEM VALUE VALUES ($CA, $PA, 'Cartea A'), ($C2, $PC, 'Cartea 2 fara schelet');
 SELECT set_config('request.jwt.claim.sub', '$U_ED', true);
 SELECT public.fn_ctc_config_noua($CA, $PROFIL, $SETARI, 'concurenta S6');
 SELECT public.fn_ctc_unitate_adauga($CA, 'subtraversare', 'U1', 'Unitatea 1', 'conducta', 'interval_km', 1000, 1040, NULL, NULL, 'normala');
@@ -347,6 +352,21 @@ echo "c_retry_alta_cerere: A CF2 cu cheia K2 NECOMISA; B aceeasi cheie, alt cod 
   contine 'folosită pentru altă cerere' "$B_MSG" "B: mesajul exact"
   inchideA
   astept '1|0' "$(q "SELECT (SELECT count(*) FROM public.ctc_subtraversari WHERE cod = 'CF2') || '|' || (SELECT count(*) FROM public.ctc_subtraversari WHERE cod = 'CF3')")" "doar subtraversarea lui A"
+}
+
+# ── c_mutare_carte (review r1 P1-1) ──
+echo "c_mutare_carte: C2 (fara schelet) pe PC; A muta C2 pe PB + prima configuratie, NECOMIS; B (restrans la PC) salveaza pe C2 → asteapta; A COMMIT → B 42501"
+{
+  K3="$(uuid)"
+  deschideA
+  pasA T1a "BEGIN;" "UPDATE public.ctc_carti SET proiect_id = $PB WHERE id = $C2;" "SELECT set_config('request.jwt.claim.sub', '$U_ED', true);" "SELECT (public.fn_ctc_config_noua($C2, $PROFIL, $SETARI, 'prima configuratie')).versiune;"
+  astept 00000 "$A_STARE" "A: C2 mutata pe PB + prima configuratie, NECOMIS (cartea blocata)"
+  pornesteB t1 "$(ca $U_RS)" "SELECT (public.fn_ctc_subtraversare_salveaza('$K3'::uuid, $C2, NULL, NULL, 'TA1', 'Subtraversare sintetica', NULL, NULL, NULL, NULL, NULL, 'necunoscut', NULL, 'necunoscut', NULL, 'planificat', NULL, NULL, NULL)).id;"
+  bariera 1
+  pasA T1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaBtoate; rezB t1; astept 42501 "$B_STARE" "B: proiectul efectiv (PB) nu e permis contului restrans → 42501"
+  inchideA
+  astept "0|0|$PB" "$(q "SELECT (SELECT count(*) FROM public.ctc_subtraversari WHERE carte_id = $C2) || '|' || (SELECT count(*) FROM public.ctc_subtraversari_intentii WHERE cheie = '$K3') || '|' || (SELECT proiect_id FROM public.ctc_carti WHERE id = $C2)")" "niciun rand pe C2, nicio cheie a lui B; C2 e pe PB"
 }
 
 if [ "$esec" = 0 ]; then echo "TOTUL OK"; else echo "ESEC: $esec asteptari nu se tin"; fi

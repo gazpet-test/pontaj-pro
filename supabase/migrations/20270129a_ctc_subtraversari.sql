@@ -164,13 +164,14 @@ COMMENT ON FUNCTION public.fn_ctc_subtraversari_optiuni() IS 'CTC (S6): listele 
 
 -- ─── 3. Tabelele ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- O subtraversare a proiectului cărții. NULL = necunoscut (km, lungimi, planșa, data execuției); tipul / metoda au valoarea explicită „necunoscut”.
+-- Textele: cel puțin un caracter care nu e alb, fără alb (spațiu, tab, rând nou) la capete (review r1 P2-1: btrim() taie doar spațiul).
 CREATE TABLE public.ctc_subtraversari (
   id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   carte_id          bigint NOT NULL REFERENCES public.ctc_carti(id),
   proiect_id        bigint NOT NULL,   -- scris de gardă din carte (proiectul cărții, înghețat de S0a cât cartea are configurație)
   categorie         text NOT NULL CHECK (public.fn_ctc_subtraversari_optiuni() -> 'categorii' ? categorie),
   cod               text NOT NULL CHECK (cod ~ (public.fn_ctc_subtraversari_optiuni() ->> 'cod_re')),
-  denumire          text NOT NULL CHECK (denumire = btrim(denumire) AND denumire <> '' AND length(denumire) <= 200),
+  denumire          text NOT NULL CHECK (denumire ~ '[^[:space:]]' AND denumire !~ '^[[:space:]]|[[:space:]]$' AND length(denumire) <= 200),
   unitate_id        bigint,   -- ctc_carte_unitati.id (aceeași carte, tip subtraversare, activă la legare), verificat de gardă (fără FK: tabel S0a)
   tronson_id        bigint,   -- executie_tronsoane.id al proiectului, verificat de gardă (fără FK: porțile Izometriei)
   km_start_m        integer CHECK (km_start_m IS NULL OR km_start_m >= 0),
@@ -179,14 +180,14 @@ CREATE TABLE public.ctc_subtraversari (
   tip               text NOT NULL CHECK (public.fn_ctc_subtraversari_optiuni() -> 'tipuri' ? tip),
   lungime_tub_m     numeric(9,2) CHECK (lungime_tub_m IS NULL OR (lungime_tub_m > 0 AND lungime_tub_m <= 100000)),
   metoda            text NOT NULL CHECK (public.fn_ctc_subtraversari_optiuni() -> 'metode' ? metoda),
-  plansa            text CHECK (plansa IS NULL OR (plansa = btrim(plansa) AND plansa <> '' AND length(plansa) <= 60)),
+  plansa            text CHECK (plansa IS NULL OR (plansa ~ '[^[:space:]]' AND plansa !~ '^[[:space:]]|[[:space:]]$' AND length(plansa) <= 60)),
   executie          text NOT NULL CHECK (public.fn_ctc_subtraversari_optiuni() -> 'executie' ? executie),
   data_executie     date,
-  observatii        text CHECK (observatii IS NULL OR (btrim(observatii) <> '' AND length(observatii) <= 500)),
+  observatii        text CHECK (observatii IS NULL OR (observatii ~ '[^[:space:]]' AND observatii !~ '^[[:space:]]|[[:space:]]$' AND length(observatii) <= 500)),
   versiune          integer NOT NULL DEFAULT 1 CHECK (versiune >= 1),
-  motiv_modificare  text CHECK (motiv_modificare IS NULL OR (btrim(motiv_modificare) <> '' AND length(motiv_modificare) <= 500)),
+  motiv_modificare  text CHECK (motiv_modificare IS NULL OR (motiv_modificare ~ '[^[:space:]]' AND motiv_modificare !~ '^[[:space:]]|[[:space:]]$' AND length(motiv_modificare) <= 500)),
   stare             text NOT NULL DEFAULT 'activa' CHECK (stare IN ('activa', 'anulata')),
-  motiv_anulare     text CHECK (motiv_anulare IS NULL OR (btrim(motiv_anulare) <> '' AND length(motiv_anulare) <= 500)),
+  motiv_anulare     text CHECK (motiv_anulare IS NULL OR (motiv_anulare ~ '[^[:space:]]' AND motiv_anulare !~ '^[[:space:]]|[[:space:]]$' AND length(motiv_anulare) <= 500)),
   anulata_de        uuid,
   anulata_la        timestamptz,
   creat_de          uuid NOT NULL,
@@ -390,8 +391,9 @@ RETURNS public.ctc_subtraversari
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_rez bigint; v_proiect bigint; v_s public.ctc_subtraversari%ROWTYPE; v_o jsonb := public.fn_ctc_subtraversari_optiuni();
   v_cod text := upper(regexp_replace(coalesce(p_cod, ''), '[[:space:]]+', '', 'g')); v_categorie text;
-  v_den text := btrim(coalesce(p_denumire, '')); v_plansa text := nullif(btrim(coalesce(p_plansa, '')), '');
-  v_obs text := nullif(btrim(coalesce(p_observatii, '')), ''); v_motiv text := nullif(btrim(coalesce(p_motiv, '')), '');
+  -- textele fără alb (spațiu / tab / rând nou) la capete; doar alb = gol (review r1 P2-1)
+  v_den text := regexp_replace(coalesce(p_denumire, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'); v_plansa text := nullif(regexp_replace(coalesce(p_plansa, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
+  v_obs text := nullif(regexp_replace(coalesce(p_observatii, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), ''); v_motiv text := nullif(regexp_replace(coalesce(p_motiv, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
   v_teava numeric; v_tub numeric;
 BEGIN
   IF NOT public.fn_ctc_carte_drept(p_carte, true) THEN
@@ -436,10 +438,17 @@ BEGIN
   v_rez := public.fn_ctc_subtraversare_intentie(p_cheie, 'salveaza', md5(jsonb_build_array(p_carte, p_subtraversare, p_versiune, v_cod, v_den, p_unitate, p_tronson,
              p_km_start_m, p_km_end_m, v_teava, p_tip, v_tub, p_metoda, v_plansa, p_executie, p_data_executie, v_obs, v_motiv)::text));
   IF v_rez IS NOT NULL THEN SELECT x.* INTO v_s FROM public.ctc_subtraversari x WHERE x.id = v_rez; RETURN v_s; END IF;
-  PERFORM 1 FROM public.ctc_carti c WHERE c.id = p_carte FOR KEY SHARE;
+  -- review r1 P1-1: proiectul citit mai sus poate fi vechi (o carte FĂRĂ schelet își poate schimba proiectul și primi prima configurație într-o
+  -- tranzacție concurentă care ține cartea FOR UPDATE). După lock-ul cărții (FOR KEY SHARE: proiect_id e coloană a unei chei unice, deci o mutare ar
+  -- cere FOR UPDATE și ar aștepta după noi) și după configurația activă (care îngheață proiectul, S0a), proiectul se RECITEȘTE și dreptul se
+  -- REVERIFICĂ pe proiectul efectiv; refuzul anulează și cheia de intenție (aceeași tranzacție).
+  SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte FOR KEY SHARE;
   PERFORM 1 FROM public.ctc_carte_configuratii k WHERE k.carte_id = p_carte AND k.stare = 'activa' FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ctc: cartea nu are configurație activă (Schelet carte); subtraversările se adaugă după configurare' USING ERRCODE = '23514';
+  END IF;
+  IF v_proiect IS NULL OR NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
+    RAISE EXCEPTION 'ctc: subtraversările cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
   IF p_unitate IS NOT NULL THEN
     PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = p_carte FOR SHARE;
@@ -482,7 +491,7 @@ COMMENT ON FUNCTION public.fn_ctc_subtraversare_salveaza(uuid, bigint, bigint, i
 -- anularea (fără ștergere): CAS pe versiunea citită + motiv; o singură dată (anulata = finală)
 CREATE FUNCTION public.fn_ctc_subtraversare_anuleaza(p_cheie uuid, p_subtraversare bigint, p_versiune integer, p_motiv text) RETURNS public.ctc_subtraversari
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_rez bigint; v_s public.ctc_subtraversari%ROWTYPE; v_motiv text := nullif(btrim(coalesce(p_motiv, '')), '');
+DECLARE v_rez bigint; v_s public.ctc_subtraversari%ROWTYPE; v_motiv text := nullif(regexp_replace(coalesce(p_motiv, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
 BEGIN
   SELECT x.* INTO v_s FROM public.ctc_subtraversari x WHERE x.id = p_subtraversare;
   IF v_s.id IS NULL OR NOT public.fn_ctc_carte_drept(v_s.carte_id, true) OR NOT public.fn_executie_proiect_permis(v_s.proiect_id, false) THEN
@@ -632,8 +641,12 @@ BEGIN
   -- ctc_carti (existent): singura schimbare = trigger-ele INTERNE ale FK-ului nou; trigger-ele utilizator EXACT cele de dinainte (S0a: înghețarea proiectului)
   IF (SELECT string_agg(tgname::text, ', ' ORDER BY tgname::text) FROM pg_trigger WHERE tgrelid = 'public.ctc_carti'::regclass AND NOT tgisinternal AND tgname LIKE 'trg\_ctc\_%')
        IS DISTINCT FROM 'trg_ctc_carti_proiect_inghetat'
-     OR (SELECT count(*) FROM pg_constraint k WHERE k.contype = 'f' AND k.confrelid = 'public.ctc_carti'::regclass AND k.conrelid = 'public.ctc_subtraversari'::regclass) <> 1 THEN
-    RAISE EXCEPTION '20270129a: postconditie: ctc_carti (trigger-ele S0a / FK-ul nou)';
+     OR (SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname || ': ' || pg_get_constraintdef(k.oid) || ' ' || k.convalidated::text || '/' || k.condeferrable::text,
+                           ' | ' ORDER BY k.conname COLLATE "C") FROM pg_constraint k
+          WHERE k.contype = 'f' AND (k.conrelid::regclass::text LIKE 'ctc\_subtravers%' OR k.confrelid::regclass::text LIKE 'ctc\_subtravers%'))
+        IS DISTINCT FROM 'ctc_subtraversari.ctc_subtraversari_carte_id_fkey: FOREIGN KEY (carte_id) REFERENCES ctc_carti(id) true/false | '
+                         'ctc_subtraversari_istoric.ctc_subtraversari_istoric_subtraversare_id_fkey: FOREIGN KEY (subtraversare_id) REFERENCES ctc_subtraversari(id) true/false' THEN
+    RAISE EXCEPTION '20270129a: postconditie: ctc_carti (trigger-ele S0a) / FK-urile exacte ale tabelelor noi';
   END IF;
   -- indexurile unice EXACTE (L16)
   FOR r IN SELECT * FROM (VALUES

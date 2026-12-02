@@ -80,10 +80,21 @@ BEGIN
                AND NOT (k.conrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))
      OR EXISTS (SELECT 1 FROM pg_depend d JOIN pg_rewrite rw ON rw.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
                  WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t)))
-     OR (SELECT string_agg(k.conrelid::regclass::text || '>' || k.confrelid::regclass::text, ', ' ORDER BY k.conrelid::regclass::text COLLATE "C") FROM pg_constraint k
+     -- review r1 P2-2: definițiile COMPLETE (coloane, țintă, acțiuni, validare, deferrable), nu doar perechea de tabele
+     OR (SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname || ': ' || pg_get_constraintdef(k.oid) || ' ' || k.convalidated::text || '/' || k.condeferrable::text,
+                           ' | ' ORDER BY k.conname COLLATE "C") FROM pg_constraint k
           WHERE k.contype = 'f' AND k.conrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t)))
-        IS DISTINCT FROM 'ctc_subtraversari>ctc_carti, ctc_subtraversari_istoric>ctc_subtraversari' THEN
+        IS DISTINCT FROM 'ctc_subtraversari.ctc_subtraversari_carte_id_fkey: FOREIGN KEY (carte_id) REFERENCES ctc_carti(id) true/false | '
+                         'ctc_subtraversari_istoric.ctc_subtraversari_istoric_subtraversare_id_fkey: FOREIGN KEY (subtraversare_id) REFERENCES ctc_subtraversari(id) true/false' THEN
     RAISE EXCEPTION '20270129a revenire: alte obiecte (FK / view) depind de tabelele migrarii sau FK-urile lor nu sunt cele livrate; nimic schimbat';
+  END IF;
+  -- review r1 P2-3: o funcție străină care numește un tabel S6 în corp (dependență pe care catalogul nu o înregistrează) = refuz, nimic schimbat
+  SELECT string_agg(DISTINCT p.oid::regprocedure::text, ', ') INTO v_rau FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast_)?temp_'
+     AND NOT (n.nspname = 'public' AND p.proname = ANY (v_proprii))
+     AND p.prosrc ~* '[[:<:]]ctc_subtraversari(_intentii|_istoric)?[[:>:]]';
+  IF v_rau IS NOT NULL THEN
+    RAISE EXCEPTION '20270129a revenire: functii din afara migrarii numesc tabelele S6: %; nimic schimbat', v_rau;
   END IF;
   -- trigger-ele exacte ale tabelelor noi
   FOR r IN SELECT * FROM (VALUES
@@ -121,8 +132,8 @@ BEGIN
       ('fn_ctc_subtraversare_istoric_scrie()', 'fn_ctc_subtraversare_istoric_scrie', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '694edc21412339db2b6dd341e2db3491')),
       ('fn_ctc_subtraversare_refuz_stergere()', 'fn_ctc_subtraversare_refuz_stergere', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '063fd446d26625f313c6667de57b8833')),
       ('fn_ctc_subtraversare_intentie(uuid,text,text)', 'fn_ctc_subtraversare_intentie', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'bigint', 'acl', 'postgres:EXECUTE', 'corp_md5', 'eacbda5cad7ae27246c078f3ad9ddc40')),
-      ('fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,text,text,date,text,text)', 'fn_ctc_subtraversare_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'd885c64583be804cef23dcf29b2b6bdd')),
-      ('fn_ctc_subtraversare_anuleaza(uuid,bigint,integer,text)', 'fn_ctc_subtraversare_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'dd98c6c9219051d264f97475fe8295dd'))
+      ('fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,text,text,date,text,text)', 'fn_ctc_subtraversare_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '3dfcd63cdbfbcd9eab3ecde2ed12b323')),
+      ('fn_ctc_subtraversare_anuleaza(uuid,bigint,integer,text)', 'fn_ctc_subtraversare_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '583edc457c5946422dd4ea7ba1e9a618'))
       -- <<< DETALII 20270129a
     ) v(fn, nume, livrat) LOOP
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = r.nume) <> 1

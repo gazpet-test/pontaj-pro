@@ -217,6 +217,8 @@ BEGIN
      OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), NULL, NULL, 'td14', 'x', NULL, NULL, NULL, NULL, NULL, 'lest', NULL, 'necunoscut', NULL, 'planificat', NULL, NULL), '23505')
      -- denumirea goala; tubul la lest; data la planificat; data viitoare; 3 zecimale; km doar „de la”; km inversati; tip / metoda / executie in afara listei
      OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), NULL, NULL, 'TD16', '  ', NULL, NULL, NULL, NULL, NULL, 'lest', NULL, 'necunoscut', NULL, 'planificat', NULL, NULL), '22023')
+     -- doar alb (tab / rând nou) = gol (review r1 P2-1)
+     OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), NULL, NULL, 'TD16', chr(9) || chr(10), NULL, NULL, NULL, NULL, NULL, 'lest', NULL, 'necunoscut', NULL, 'planificat', NULL, NULL), '22023')
      OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), NULL, NULL, 'TD16', 'x', NULL, NULL, NULL, NULL, NULL, 'lest', '10', 'necunoscut', NULL, 'planificat', NULL, NULL), '22023')
      OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), NULL, NULL, 'TD16', 'x', NULL, NULL, NULL, NULL, NULL, 'necunoscut', '10', 'necunoscut', NULL, 'planificat', NULL, NULL), '22023')
      OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), NULL, NULL, 'TD16', 'x', NULL, NULL, NULL, NULL, NULL, 'lest', NULL, 'necunoscut', NULL, 'planificat', '2026-01-01', NULL), '22023')
@@ -283,6 +285,7 @@ BEGIN
   SELECT x.id INTO v_id FROM public.ctc_subtraversari x WHERE x.carte_id = pg_temp.st_v('c1') AND x.cod = 'TD14';
   PERFORM set_config('dry.s14', v_id::text, true);
   IF NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), v_id, 1, 'TD14', 'Drum sintetic DS 1', NULL, NULL, 42055, 42130, '75', 'tub_protectie', '70', 'foraj_orizontal', NULL, 'executat', NULL, NULL), '22023')
+     OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), v_id, 1, 'TD14', 'Drum sintetic DS 1', NULL, NULL, 42055, 42130, '75', 'tub_protectie', '70', 'foraj_orizontal', NULL, 'executat', NULL, chr(9)), '22023')
      OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c1'), v_id, 3, 'TD14', 'Drum sintetic DS 1', NULL, NULL, 42055, 42130, '75', 'tub_protectie', '70', 'foraj_orizontal', NULL, 'executat', NULL, 'm'), '40001')
      OR NOT pg_temp.st_refuza('ed', pg_temp.st_sql(NULL, pg_temp.st_v('c2'), v_id, 1, 'TD14', 'Drum sintetic DS 1', NULL, NULL, 42055, 42130, '75', 'tub_protectie', '70', 'foraj_orizontal', NULL, 'executat', NULL, 'm'), '23514') THEN
     RAISE EXCEPTION 't_modificare FAIL: refuzurile';
@@ -304,7 +307,9 @@ BEGIN
   IF NOT pg_temp.st_refuza(NULL, format('UPDATE public.ctc_subtraversari SET denumire = ''x'' WHERE id = %s', v_id), '23514')
      OR NOT pg_temp.st_refuza(NULL, format('UPDATE public.ctc_subtraversari SET carte_id = %s, versiune = versiune + 1, motiv_modificare = ''m'' WHERE id = %s', pg_temp.st_v('c2'), v_id), '23514')
      OR NOT pg_temp.st_refuza(NULL, format('UPDATE public.ctc_subtraversari SET proiect_id = %s, versiune = versiune + 1, motiv_modificare = ''m'' WHERE id = %s', pg_temp.st_v('p2'), v_id), '23514')
-     OR NOT pg_temp.st_refuza(NULL, format('UPDATE public.ctc_subtraversari SET creat_de = gen_random_uuid(), versiune = versiune + 1, motiv_modificare = ''m'' WHERE id = %s', v_id), '23514') THEN
+     OR NOT pg_temp.st_refuza(NULL, format('UPDATE public.ctc_subtraversari SET creat_de = gen_random_uuid(), versiune = versiune + 1, motiv_modificare = ''m'' WHERE id = %s', v_id), '23514')
+     OR NOT pg_temp.st_refuza(NULL, format('UPDATE public.ctc_subtraversari SET denumire = %L, versiune = versiune + 1, motiv_modificare = %L WHERE id = %s', 'x', chr(9), v_id), '23514')
+     OR NOT pg_temp.st_refuza(NULL, format('UPDATE public.ctc_subtraversari SET denumire = %L, versiune = versiune + 1, motiv_modificare = ''m'' WHERE id = %s', chr(9) || 'x', v_id), '23514') THEN
     PERFORM set_config('request.jwt.claim.sub', '', true);
     RAISE EXCEPTION 't_modificare FAIL: garda UPDATE direct';
   END IF;
@@ -334,6 +339,7 @@ DO $t$
 DECLARE s public.ctc_subtraversari%ROWTYPE; v_id bigint := pg_temp.st_v('s14');
 BEGIN
   IF NOT pg_temp.st_refuza('ed', format('SELECT public.fn_ctc_subtraversare_anuleaza(gen_random_uuid(), %s, 2, ''  '')', v_id), '22023')
+     OR NOT pg_temp.st_refuza('ed', format('SELECT public.fn_ctc_subtraversare_anuleaza(gen_random_uuid(), %s, 2, %L)', v_id, chr(9) || chr(10)), '22023')
      OR NOT pg_temp.st_refuza('ed', format('SELECT public.fn_ctc_subtraversare_anuleaza(gen_random_uuid(), %s, 1, ''dublura'')', v_id), '40001')
      OR NOT pg_temp.st_refuza('vw', format('SELECT public.fn_ctc_subtraversare_anuleaza(gen_random_uuid(), %s, 2, ''dublura'')', v_id), '42501')
      OR NOT pg_temp.st_refuza('rs', format('SELECT public.fn_ctc_subtraversare_anuleaza(gen_random_uuid(), %s, 2, ''dublura'')', v_id), '42501') THEN

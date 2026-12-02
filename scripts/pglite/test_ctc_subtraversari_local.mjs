@@ -430,6 +430,11 @@ for (const [nume, pregatire, re] of [
   ['alt obiect depinde de o funcție', `CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_subtraversari_optiuni() $f$;`, /alte obiecte depind de functia fn_ctc_subtraversari_optiuni/],
   ['alt view peste un tabel nou', `CREATE VIEW public.zz_v AS SELECT id FROM public.ctc_subtraversari;`, /alte obiecte \(FK \/ view\) depind de tabelele migrarii/],
   ['alt FK spre un tabel nou', `CREATE TABLE public.zz_f (id bigint REFERENCES public.ctc_subtraversari(id));`, /alte obiecte \(FK \/ view\) depind de tabelele migrarii/],
+  // review r1 P2-2: aceeași pereche de tabele, altă coloană / altă proprietate
+  ['FK-ul cărții mutat pe altă coloană (aceeași pereche de tabele)', 'ALTER TABLE public.ctc_subtraversari DROP CONSTRAINT ctc_subtraversari_carte_id_fkey; ALTER TABLE public.ctc_subtraversari ADD CONSTRAINT ctc_subtraversari_carte_id_fkey FOREIGN KEY (proiect_id) REFERENCES public.ctc_carti(id);', /FK-urile lor nu sunt cele livrate/],
+  ['FK-ul cărții DEFERRABLE', 'ALTER TABLE public.ctc_subtraversari ALTER CONSTRAINT ctc_subtraversari_carte_id_fkey DEFERRABLE;', /FK-urile lor nu sunt cele livrate/],
+  // review r1 P2-3: o funcție străină care citește un tabel S6 (dependență pe care catalogul nu o vede)
+  ['funcție străină care citește un tabel S6', `CREATE FUNCTION public.zz_numara() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT count(*) FROM public.ctc_subtraversari_istoric $f$;`, /functii din afara migrarii numesc tabelele S6: zz_numara\(\)/],
   ['politica schimbată', `DROP POLICY ctc_subtraversari_select ON public.ctc_subtraversari; CREATE POLICY ctc_subtraversari_select ON public.ctc_subtraversari FOR SELECT TO authenticated USING (true);`, /tabelul ctc_subtraversari: RLS \/ proprietar \/ drepturi \/ politica/],
   ['un index lipsă', 'DROP INDEX public.ctc_subtraversari_carte_ix', /indexurile tabelelor S6 nu sunt cele livrate/],
   ['date S6', DATE_S6, /exista 2 randuri in tabelele S6/],
@@ -485,6 +490,9 @@ const MUTANTI = [
   ['M22 cartea fără configurație acceptată', [["    IF NOT EXISTS (SELECT 1 FROM public.ctc_carte_configuratii k WHERE k.carte_id = NEW.carte_id AND k.stare = 'activa') THEN", '    IF false THEN'],
     ["  IF NOT FOUND THEN\n    RAISE EXCEPTION 'ctc: cartea nu are configurație activă", "  IF false THEN\n    RAISE EXCEPTION 'ctc: cartea nu are configurație activă"]]],
   ['M23 carte / proiect modificabile (garda)', [['    IF NEW.carte_id <> OLD.carte_id OR NEW.proiect_id <> OLD.proiect_id OR NEW.creat_de <> OLD.creat_de OR NEW.creat_la <> OLD.creat_la THEN', '    IF false THEN']]],
+  ['M25 denumirea cu alb la capete acceptată (CHECK relaxat; P2-1)', [["  denumire          text NOT NULL CHECK (denumire ~ '[^[:space:]]' AND denumire !~ '^[[:space:]]|[[:space:]]$' AND length(denumire) <= 200),", "  denumire          text NOT NULL CHECK (length(denumire) <= 200),"]]],
+  ['M26 textele normalizate doar cu btrim (tab / rând nou rămân; P2-1)', [["  v_den text := regexp_replace(coalesce(p_denumire, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g');", "  v_den text := btrim(coalesce(p_denumire, ''));"],
+    ["  denumire          text NOT NULL CHECK (denumire ~ '[^[:space:]]' AND denumire !~ '^[[:space:]]|[[:space:]]$' AND length(denumire) <= 200),", "  denumire          text NOT NULL CHECK (length(denumire) <= 200),"]]],
   ['M24 fără cont logat acceptat (garda)', [["  IF auth.uid() IS NULL THEN\n    RAISE EXCEPTION 'ctc: subtraversările se scriu doar de un cont logat'", "  IF false THEN\n    RAISE EXCEPTION 'ctc: subtraversările se scriu doar de un cont logat'"]]],
 ]
 for (const [nume, inl] of MUTANTI) {
@@ -509,6 +517,7 @@ for (const [nume, inl, re] of [
   ['S10 un trigger nou pe ctc_carti', [['-- ─── 8. Postcondiții', 'CREATE TRIGGER trg_ctc_zz BEFORE UPDATE ON public.ctc_carti FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_subtraversare_intentie_garda();\n-- ─── 8. Postcondiții']], /postconditie: ctc_carti/],
   ['S11 o categorie în plus', [["    'categorii', jsonb_build_array('TA', 'TD', 'THC', 'CF'),", "    'categorii', jsonb_build_array('TA', 'TD', 'THC', 'CF', 'TX'),"]], /postconditie: listele subtraversarilor/],
   ['S12 forma codului acceptă zerouri în față', [["    'cod_re', '^(TA|TD|THC|CF)([1-9][0-9]{0,2})?$',", "    'cod_re', '^(TA|TD|THC|CF)([0-9]{1,3})?$',"]], /postconditie: listele subtraversarilor/],
+  ['S14 FK-ul cărții DEFERRABLE (P2-2)', [['  carte_id          bigint NOT NULL REFERENCES public.ctc_carti(id),', '  carte_id          bigint NOT NULL REFERENCES public.ctc_carti(id) DEFERRABLE,']], /FK-urile exacte ale tabelelor noi/],
   ['S13 SQL dinamic într-o funcție nouă', [["  RAISE EXCEPTION 'ctc: % nu se șterge și nu se rescrie", "  EXECUTE 'SELECT 1';\n  RAISE EXCEPTION 'ctc: % nu se șterge și nu se rescrie"]], /cod dinamic/],
 ]) {
   const db = await bazaNoua()
@@ -534,6 +543,8 @@ const SCEN = {
   revDep: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_subtraversari_optiuni() $f$;`); return revino(db, t) },
   revIndex: async (db, t) => { await livreaza(db, MIG); await db.exec('DROP INDEX public.ctc_subtraversari_carte_ix'); return revino(db, t) },
   revFk: async (db, t) => { await livreaza(db, MIG); await db.exec('CREATE TABLE public.zz_f (id bigint REFERENCES public.ctc_subtraversari(id))'); return revino(db, t) },
+  revFkColoana: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_subtraversari DROP CONSTRAINT ctc_subtraversari_carte_id_fkey; ALTER TABLE public.ctc_subtraversari ADD CONSTRAINT ctc_subtraversari_carte_id_fkey FOREIGN KEY (proiect_id) REFERENCES public.ctc_carti(id)'); return revino(db, t) },
+  revFnTabel: async (db, t) => { await livreaza(db, MIG); await db.exec('CREATE FUNCTION public.zz_numara() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT count(*) FROM public.ctc_subtraversari $f$'); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270129a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
@@ -548,6 +559,9 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R6 revenire: fără definițiile indexurilor', 'rev', [["    RAISE EXCEPTION '20270129a revenire: indexurile tabelelor S6 nu sunt cele livrate';", '    NULL;']], 'revIndex'],
   ['R7 revenire: fără refuzul FK-urilor străine', 'rev', [["               AND NOT (k.conrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))\n     OR EXISTS (SELECT 1 FROM pg_depend d",
     "               AND false)\n     OR EXISTS (SELECT 1 FROM pg_depend d"]], 'revFk'],
+  ['R8 revenire: FK-urile comparate doar pe perechea de tabele (P2-2)', 'rev', [["     OR (SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname || ': ' || pg_get_constraintdef(k.oid) || ' ' || k.convalidated::text || '/' || k.condeferrable::text,",
+    "     OR (SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname || ': ' || 'FOREIGN KEY (' || CASE k.conrelid WHEN 'public.ctc_subtraversari'::regclass THEN 'carte_id' ELSE 'subtraversare_id' END || ') REFERENCES ' || k.confrelid::regclass::text || '(id) true/false',"]], 'revFkColoana'],
+  ['R9 revenire: fără căutarea tabelelor S6 în corpurile străine (P2-3)', 'rev', [["     AND p.prosrc ~* '[[:<:]]ctc_subtraversari(_intentii|_istoric)?[[:>:]]';", "     AND false;"]], 'revFnTabel'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm
