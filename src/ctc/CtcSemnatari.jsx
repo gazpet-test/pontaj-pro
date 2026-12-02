@@ -7,7 +7,7 @@ import { supabase } from '../lib/supabase.js'
 import { G, btnMic, fmtData } from './ctcUi.jsx'
 import { numarAfisat, bucatiChei } from './ctcRegistru.js'
 import { ETICHETE_SURSA, etichetaRolS9a, etichetaMotiv, ETICHETE_REZULTAT, CULOARE_REZULTAT } from './ctcSudare.js'
-import { th, td, Chip, useCarti, AlegeCarte } from './CtcWpsSudori.jsx'
+import { th, td, Chip, useCarti, AlegeCarte, useContSesiune } from './CtcWpsSudori.jsx'
 import { clasificaEroare } from './ctcSchelet.js'
 
 const PLAFON_SERVER = 1000
@@ -17,6 +17,7 @@ const lista = (r, ce) => {
   if ((r.data || []).length >= PLAFON_SERVER) throw new Error(`${ce}: lista a atins plafonul serverului (${PLAFON_SERVER}); se cere paginare`)
   return r.data || []
 }
+const contSesiune = async () => { try { const { data } = await supabase.auth.getSession(); return data?.session?.user?.id || null } catch (_) { return undefined } }
 const perioada = (p) => (p.sursa === 'fara_sursa' ? '—' : `${p.de_la ? fmtData(p.de_la) : 'început necunoscut'} → ${p.pana_la ? fmtData(p.pana_la) : 'în prezent'}`)
 
 async function citeste(carteId) {
@@ -34,13 +35,18 @@ async function citeste(carteId) {
   return { perioade, bife, docs }
 }
 
-function Semnatari({ carteId }) {
+function Semnatari({ carteId, cont }) {
   const [st, setSt] = useState({ stare: 'incarc' })
   const [epoca, setEpoca] = useState(0)
   useEffect(() => {
     let viu = true
     setSt({ stare: 'incarc' })
-    citeste(carteId).then(d => { if (viu) setSt({ stare: 'gata', ...d }) }).catch(e => {
+    citeste(carteId).then(async d => {
+      const acum = await contSesiune()
+      if (!viu) return
+      if (acum !== cont) { setSt({ stare: 'eroare', mesaj: 'Sesiunea s-a schimbat (alt cont): datele nu se afișează. Reîncarcă pagina.' }); return }
+      setSt({ stare: 'gata', ...d })
+    }).catch(e => {
       if (!viu) return
       const c = clasificaEroare(e).tip
       setSt({ stare: c === 'neactivat' ? 'neactiv' : 'eroare', mesaj: c === 'neactivat' ? 'Fila e încă neactivă (se activează odată cu migrarea 20270126a).'
@@ -103,14 +109,21 @@ function Semnatari({ carteId }) {
   )
 }
 
-export default function CtcSemnatari() {
-  const carti = useCarti()
+// pagina e legată de CONTUL sesiunii (review ecran r1): la schimbarea contului se demontează tot (lista cărților, cartea aleasă, semnatarii), iar o citire
+// pornită de contul vechi nu se mai publică (componenta demontată + contul reverificat înainte de afișare)
+function PaginaSemnatari({ cont }) {
+  const carti = useCarti(cont)
   const [carteId, setCarteId] = useState(null)
   return (
     <div style={{ display: 'grid', gap: 12, padding: '18px 28px' }}>
       {carti.stare === 'eroare' ? <span style={{ color: G.red, fontSize: 12.5 }}>Cărțile nu s-au putut citi: {carti.mesaj}</span>
         : <AlegeCarte carti={carti.carti} valoare={carteId} onChange={setCarteId} />}
-      {carteId ? <Semnatari key={carteId} carteId={carteId} /> : <div style={{ fontSize: 12.5, color: G.muted }}>Alege cartea tehnică a proiectului.</div>}
+      {carteId ? <Semnatari key={carteId} carteId={carteId} cont={cont} /> : <div style={{ fontSize: 12.5, color: G.muted }}>Alege cartea tehnică a proiectului.</div>}
     </div>
   )
+}
+export default function CtcSemnatari() {
+  const cont = useContSesiune()
+  if (cont === undefined) return <div style={{ padding: '18px 28px', color: G.muted, fontSize: 12.5 }}>Se încarcă…</div>
+  return <PaginaSemnatari key={cont || '-'} cont={cont} />
 }

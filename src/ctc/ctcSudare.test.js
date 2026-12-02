@@ -1,7 +1,7 @@
 // Testele logicii pure a filelor S9a („WPS și sudori”, „Semnatari”). Așteptările sunt scrise de mână din contract (docs/ctc/S9A_WPS_SUDORI.md), L25.
 import { describe, it, expect } from 'vitest'
 import {
-  optiuniSudareValide, grupeazaVerificare, rezumatVerificare, criterii, etichetaMotiv, etichetaRemediere, numarOptional, payloadProcedura, payloadPoanson,
+  optiuniSudareValide, grupeazaVerificare, rezumatVerificare, criterii, toateTrecute, etichetaMotiv, etichetaRemediere, numarOptional, payloadProcedura, payloadPoanson,
   payloadDomeniu, payloadExecutie, payloadSudor, OPERATII, argumenteOperatie, decizieSudare, mesajRefuzSudare, codSudura,
 } from './ctcSudare.js'
 
@@ -30,8 +30,13 @@ describe('verificarea (calculată de server): grupare și rezumat', () => {
     expect(rezumatVerificare(g)).toEqual({ executii: 3, trecut: 1, neconcordanta: 1, necunoscut: 1 })
   })
   it('criteriile în ordinea fixă; motivele etichetate; un motiv nou apare brut', () => {
-    expect(criterii({ diametru: ['trecut', 'diametru_acoperit'], procedura: ['necunoscut', 'procedura_lipsa'] }))
-      .toEqual([['procedura', 'necunoscut', 'procedura_lipsa'], ['diametru', 'trecut', 'diametru_acoperit']])
+    // toate cele șase, în ordinea fixă; un criteriu lipsă / cu altă formă = necunoscut (review ecran r1: nu „toate trecute”)
+    expect(criterii({ diametru: ['trecut', 'diametru_acoperit'], procedura: ['necunoscut', 'procedura_lipsa'], proces: ['ok', 'x'] }))
+      .toEqual([['procedura', 'necunoscut', 'procedura_lipsa'], ['autorizatie', 'necunoscut', 'criteriu_lipsa'], ['valabilitate', 'necunoscut', 'criteriu_lipsa'],
+        ['proces', 'necunoscut', 'criteriu_lipsa'], ['grosime', 'necunoscut', 'criteriu_lipsa'], ['diametru', 'trecut', 'diametru_acoperit']])
+    expect(toateTrecute({})).toBe(false)
+    expect(toateTrecute({ procedura: ['trecut', 'a'] })).toBe(false)
+    expect(toateTrecute(Object.fromEntries(['procedura', 'autorizatie', 'valabilitate', 'proces', 'grosime', 'diametru'].map(k => [k, ['trecut', 'm']])))).toBe(true)
     expect(etichetaMotiv('expirata_la_executie')).toBe('autorizația era expirată')
     expect(etichetaMotiv('motiv_nou_din_server')).toBe('motiv_nou_din_server')
     expect([0, 1, 2].map(etichetaRemediere)).toEqual(['inițială', 'R', 'R2'])

@@ -187,3 +187,41 @@ describe('L18: neactivat ≠ fără drept ≠ eroare', () => {
     expect(c.ctrl.stare().avertisment).toMatch(/pot fi vechi/)
   })
 })
+
+describe('review ecran r1: intenția scrisă dar nemarcată (a doua scriere în storage eșuează)', () => {
+  // storage care acceptă PRIMA scriere (adăugarea intenției) și le refuză pe următoarele; ștergerea merge sau nu, după caz
+  const storageFragil = (stergeMerge) => {
+    const s = storageFals(); let scrieri = 0
+    const set = s.setItem
+    s.setItem = (k, v) => { if (++scrieri > 1) throw new Error('QuotaExceededError'); set(k, v) }
+    if (!stergeMerge) s.removeItem = () => { throw new Error('storage blocat') }
+    return s
+  }
+  it('ștergerea reușește: nimic trimis, formularul se deblochează FĂRĂ intenție; trimiterea următoare = cheie nouă cu datele NOI', async () => {
+    const storage = storageFragil(true)
+    const { ctrl, ap } = cadru({ storage })
+    await ctrl.incarca()
+    ctrl.deschide('poanson_adauga')
+    expect((await ctrl.trimite({ ...P_POANSON, cod: 'OLD' })).efect).toBe('storage')
+    expect(ap.rpc).toEqual([])
+    expect(ctrl.stare().modal.faza).toBe('editare')
+    expect(ctrl.stare().modal.intentie).toBe(null)
+    expect(storage._m.has(PREFIX_SUDARE + 'k1')).toBe(false)
+    storage.setItem = (k, v) => storage._m.set(k, String(v))
+    expect((await ctrl.trimite({ ...P_POANSON, cod: 'NEW' })).efect).toBe('succes')
+    expect(ap.rpc.map(([, a]) => [a.p_cheie, a.p_cod])).toEqual([['k2', 'NEW']])
+  })
+  it('ștergerea eșuează: formularul rămâne ÎNGHEȚAT (doar retrimitere identică), datele noi nu pot pleca sub cheia veche', async () => {
+    const storage = storageFragil(false)
+    const { ctrl, ap } = cadru({ storage })
+    await ctrl.incarca()
+    ctrl.deschide('poanson_adauga')
+    expect((await ctrl.trimite({ ...P_POANSON, cod: 'OLD' })).efect).toBe('storage')
+    expect(ap.rpc).toEqual([])
+    expect(ctrl.stare().modal.faza).toBe('lamurire')
+    expect(ctrl.stare().modal.intentie.payload.cod).toBe('OLD')
+    storage.setItem = (k, v) => storage._m.set(k, String(v))
+    expect((await ctrl.trimite({ ...P_POANSON, cod: 'NEW' })).efect).toBe('succes')
+    expect(ap.rpc.map(([, a]) => [a.p_cheie, a.p_cod])).toEqual([['k1', 'OLD']])
+  })
+})

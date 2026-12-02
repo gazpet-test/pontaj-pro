@@ -8,7 +8,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const fals = vi.hoisted(() => ({ cont: 'cont-A', rpc: [], tabele: {}, rpcRaspuns: null }))
+const fals = vi.hoisted(() => ({ cont: 'cont-A', rpc: [], tabele: {}, rpcRaspuns: null, nepermise: [], ascultatori: [] }))
 vi.mock('../lib/supabase.js', () => {
   const constructor = (tabel) => {
     const f = []
@@ -30,9 +30,14 @@ vi.mock('../lib/supabase.js', () => {
   return { supabase: {
     auth: {
       getSession: async () => ({ data: { session: fals.cont ? { user: { id: fals.cont } } : null }, error: null }),
-      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
+      onAuthStateChange: (f) => { fals.ascultatori.push(f); return { data: { subscription: { unsubscribe: () => { fals.ascultatori = fals.ascultatori.filter(x => x !== f) } } } } },
     },
-    rpc: async (nume, args) => { fals.rpc.push([nume, args]); return fals.rpcRaspuns(nume, args) },
+    rpc: async (nume, args) => {
+      fals.rpc.push([nume, args])
+      // accesul pe proiect al Execuției (aceeași regulă ca serverul): proiectele din `nepermise` sunt refuzate contului
+      if (nume === 'fn_executie_proiect_permis') return { data: !fals.nepermise.includes(args.p_proiect), error: null, status: 200 }
+      return fals.rpcRaspuns(nume, args)
+    },
     from: (t) => constructor(t),
   } }
 })
@@ -87,7 +92,7 @@ const baza = ({ scriere = true, persoane = [] } = {}) => (nume, args) => {
   if (nume === 'fn_ctc_sudori_persoane') return { data: persoane, error: null, status: 200 }
   return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
 }
-const pregateste = (o) => { fals.cont = 'cont-A'; fals.rpc = []; fals.tabele = { ctc_proceduri_sudare: [PROC], ctc_poansoane: [], ctc_wps_wpqr: [], ctc_sudare_intentii: [] }; fals.rpcRaspuns = baza(o) }
+const pregateste = (o) => { fals.cont = 'cont-A'; fals.rpc = []; fals.nepermise = []; fals.ascultatori = []; fals.tabele = { ctc_proceduri_sudare: [PROC], ctc_poansoane: [], ctc_wps_wpqr: [], ctc_sudare_intentii: [] }; fals.rpcRaspuns = baza(o) }
 
 dom('CtcWpsSudori (S9a)', () => {
   it(numeDom('fără migrare: „încă neactiv”, nicio scriere, niciun buton de acțiune'), async () => {
@@ -192,10 +197,94 @@ dom('CtcSemnatari (S9a)', () => {
     curata.forEach(f => f()); curata = []
     pregateste()
     fals.tabele.ctc_carti = [{ id: 7, proiect_id: 3, denumire_obiectiv: 'Cartea test' }]
+    fals.tabele.executie_proiecte = [{ id: 3, cod_intern: 'TEST-S9A', nume: 'Proiect test' }]
     fals.rpcRaspuns = () => ({ data: null, error: { code: '42501', message: 'ctc: semnatarii cer acces la modulul CTC și la proiect' }, status: 403 })
     m = await monteaza(<CtcSemnatari />)
     await m.alege(m.d.querySelector('select'), '7')
     expect(m.text()).toContain('nu are acces')
     expect(m.text()).not.toContain('Nicio bifă')
+  })
+})
+
+// ── review ecran r1: proiectele nepermise, propunerea pe execuția potrivită, criteriile lipsă, schimbarea contului ──
+const CARTI_DOUA = () => {
+  fals.tabele.ctc_carti = [{ id: 7, proiect_id: 3, denumire_obiectiv: 'Cartea permisa' }, { id: 8, proiect_id: 4, denumire_obiectiv: 'Cartea interzisa' }]
+  fals.tabele.executie_proiecte = [{ id: 3, cod_intern: 'TEST-S9A', nume: 'Proiect test' }, { id: 4, cod_intern: 'ALT-PR', nume: 'Proiect nepermis' }]
+}
+const optiuniCarti = (m) => [...m.d.querySelectorAll('select')[0].querySelectorAll('option')].map(o => o.textContent).join(' | ')
+// o sudură cu două execuții (inițiala id 1, R id 2); propunerea serverului e la data execuției R (executie_id 2): poansonul → angajatul 2
+function suduriDouaExecutii(verificari = { procedura: ['trecut', 'procedura_fara_expirare'] }) {
+  fals.tabele.ctc_sudura_executii = [
+    { id: 1, sudura_id: 500, proiect_id: 3, tronson_id: 30, remediere: 0, data_executie: '2026-01-10', procedura_id: 1, versiune: 1, stare: 'activa' },
+    { id: 2, sudura_id: 500, proiect_id: 3, tronson_id: 30, remediere: 1, data_executie: '2026-06-10', procedura_id: 1, versiune: 1, stare: 'activa' }]
+  fals.tabele.executie_tronsoane = [{ id: 30, cod: 'T1', proiect_id: 3 }]
+  const b = baza({ persoane: [{ employee_id: 1, extern_id: null, nume: 'SUDOR IAN', firma: null, autorizatii: [], poansoane: [] },
+    { employee_id: 2, extern_id: null, nume: 'SUDOR IUN', firma: null, autorizatii: [], poansoane: [] }] })
+  fals.rpcRaspuns = (nume, a) => {
+    if (nume === 'fn_ctc_sudori_propune') return { data: a.p_dupa == null ? [{ sudura_id: 500, tronson_id: 30, nr: 5, sufix: '', stare_sudura: 'aprobata', data_sudura: null,
+      poanson_brut: 'AB1', coduri: ['AB1'], executie_id: 2, remediere: 1, data_referinta: '2026-06-10',
+      propuneri: [{ cod: 'AB1', stare: 'gasit', titulari: [{ poanson_id: 9, employee_id: 2, extern_id: null }] }] }] : [], error: null, status: 200 }
+    if (nume === 'fn_ctc_sudori_verificare') return { data: a.p_dupa == null ? [1, 2].map(e => ({ executie_id: e, sudura_id: 500, tronson_id: 30, nr: 5, sufix: '', remediere: e - 1,
+      data_executie: null, sudor_id: e * 10, cheie_sudor: e * 10, employee_id: 1, extern_id: null, titular: 'SUDOR IAN', autorizatie_id: null, verificari, rezultat: 'necunoscut' })) : [],
+      error: null, status: 200 }
+    return b(nume, a)
+  }
+}
+
+dom('review ecran r1', () => {
+  it(numeDom('selectorul de cărți: doar proiectele permise contului în Execuție (fără denumirea sau id-ul celorlalte)'), async () => {
+    pregateste(); CARTI_DOUA(); fals.nepermise = [4]
+    let m = await monteaza(<CtcWpsSudori />, 'suduri')
+    expect(optiuniCarti(m)).toContain('Cartea permisa')
+    expect(optiuniCarti(m)).not.toContain('Cartea interzisa')
+    expect(optiuniCarti(m)).not.toContain('#4')
+    curata.forEach(f => f()); curata = []
+    pregateste(); CARTI_DOUA(); fals.nepermise = [4]
+    fals.rpcRaspuns = () => ({ data: [], error: null, status: 200 })
+    m = await monteaza(<CtcSemnatari />)
+    expect(optiuniCarti(m)).toContain('Cartea permisa')
+    expect(optiuniCarti(m)).not.toContain('Cartea interzisa')
+  })
+  it(numeDom('propunerea din poanson se precompletează DOAR pe execuția pentru care a fost calculată'), async () => {
+    pregateste(); CARTI_DOUA(); suduriDouaExecutii()
+    const m = await monteaza(<CtcWpsSudori />, 'suduri')
+    await m.alege(m.d.querySelectorAll('select')[0], '7')
+    const sudor = () => [...m.d.querySelectorAll('select')].find(s => [...s.options].some(o => o.textContent.includes('SUDOR IUN')))
+    await m.apasa(m.butoane('+ sudor')[0])   // inițiala (ianuarie): fără propunere
+    expect(sudor().value).toBe('')
+    expect(m.text()).toContain('aici sudorul se alege manual')
+    await m.apasa(m.butoane('Renunță')[0])
+    await m.apasa(m.butoane('+ sudor')[1])   // R (iunie): propunerea serverului
+    expect(sudor().value).toBe('e:2')
+  })
+  it(numeDom('criteriile lipsă din răspuns = „necunoscut”, nu „toate criteriile trecute”'), async () => {
+    pregateste(); CARTI_DOUA(); suduriDouaExecutii({ procedura: ['trecut', 'procedura_fara_expirare'] })
+    const m = await monteaza(<CtcWpsSudori />, 'suduri')
+    await m.alege(m.d.querySelectorAll('select')[0], '7')
+    expect(m.text()).toContain('criteriul lipsește din răspunsul serverului')
+    expect(m.text()).not.toContain('toate criteriile trecute')
+  })
+  it(numeDom('Semnatari: contul se schimbă cât o citire a contului vechi e în zbor → datele vechi nu se afișează, lista se reface pentru noul cont'), async () => {
+    pregateste(); CARTI_DOUA()
+    let elibereaza
+    const intarziat = new Promise(r => { elibereaza = r })
+    fals.rpcRaspuns = async (nume) => {
+      if (nume === 'fn_ctc_semnatari_perioade') { await intarziat; return { data: [{ rol: 'rte', sursa: 'hr_decizie', employee_id: 5, nume: 'POPESCU ION', hr_decizie_id: 9,
+        tip_cod: 'RTE', de_la: '2026-01-01', pana_la: null, perioada_sigura: true }], error: null, status: 200 } }
+      if (nume === 'fn_ctc_semnatari_verifica') return { data: [], error: null, status: 200 }
+      return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
+    }
+    const m = await monteaza(<CtcSemnatari />)
+    await m.alege(m.d.querySelectorAll('select')[0], '7')
+    // sesiunea trece pe B (care nu vede proiectul 3), apoi sosește răspunsul cerut de A
+    fals.cont = 'cont-B'; fals.nepermise = [3]
+    elibereaza()
+    await m.asteapta()
+    expect(m.text()).not.toContain('POPESCU ION')
+    const { act } = React
+    await act(async () => { fals.ascultatori.forEach(f => f('SIGNED_IN', { user: { id: 'cont-B' } })) })
+    await m.asteapta()
+    expect(m.text()).not.toContain('POPESCU ION')
+    expect(optiuniCarti(m)).not.toContain('Cartea permisa')
   })
 })

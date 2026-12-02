@@ -26,6 +26,7 @@ export const ETICHETE_CRITERIU = { procedura: 'procedura', autorizatie: 'autoriz
 export const ORDINE_CRITERII = ['procedura', 'autorizatie', 'valabilitate', 'proces', 'grosime', 'diametru']
 // motivele întoarse de server (o etichetă pe motiv; un motiv nou apare brut, nu se pierde)
 export const ETICHETE_MOTIV = {
+  criteriu_lipsa: 'criteriul lipsește din răspunsul serverului',
   procedura_lipsa: 'nicio procedură aleasă', procedura_retrasa: 'procedura e retrasă', data_executie_lipsa: 'data execuției lipsește',
   procedura_emisa_dupa: 'procedura e emisă după execuție', procedura_fara_expirare: 'procedură fără expirare', procedura_valabilitate_lipsa: 'valabilitatea procedurii lipsește',
   procedura_expirata: 'procedura era expirată', procedura_emitere_lipsa: 'emiterea procedurii lipsește', procedura_valabila: 'procedura era valabilă',
@@ -66,9 +67,17 @@ export function rezumatVerificare(grupe) {
   return r
 }
 // criteriile unui rând, în ordinea fixă: [criteriu, rezultat, motiv]
+// TOATE cele șase criterii, în ordinea fixă: un criteriu lipsă sau cu altă formă din răspunsul serverului = „necunoscut / criteriu_lipsa” (nu se ascunde și
+// nu se socotește trecut — review ecran r1)
+const REZULTATE = ['trecut', 'neconcordanta', 'necunoscut']
 export function criterii(verificari) {
-  return ORDINE_CRITERII.filter(k => Array.isArray(verificari?.[k])).map(k => [k, verificari[k][0], verificari[k][1]])
+  return ORDINE_CRITERII.map(k => {
+    const v = verificari?.[k]
+    return Array.isArray(v) && REZULTATE.includes(v[0]) ? [k, v[0], v[1]] : [k, 'necunoscut', 'criteriu_lipsa']
+  })
 }
+// „toate criteriile trecute” doar când TOATE cele șase sunt prezente și trecute
+export const toateTrecute = (verificari) => criterii(verificari).every(([, r]) => r === 'trecut')
 export const codSudura = (s) => `${s?.nr ?? '?'}${s?.sufix || ''}`
 
 // ── numerele (L17: helper-ul existent; gol = NULL; text nenumeric / zecimale în plus = eroare, nu rotunjire) ──

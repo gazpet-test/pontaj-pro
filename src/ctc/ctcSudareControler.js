@@ -114,7 +114,9 @@ export function creeazaControlerSudare({ domeniu, cont, registru, rpc, citeste, 
       if (ep !== epoca) return { efect: 'ignorat' }
       st.ocupat = false
       if (sesiuneModal != null && st.modal?.sesiune === sesiuneModal) {
-        st.modal.faza = retrimitere ? 'lamurire' : 'editare'
+        // o intenție deja PERSISTATĂ și încă eligibilă îngheață formularul (doar retrimitere identică): altfel câmpurile s-ar putea schimba, iar
+        // următoarea trimitere ar pleca tot cu payload-ul vechi al intenției (review ecran r1)
+        st.modal.faza = retrimitere || (scrisa && durabila(intentie.cheie)) ? 'lamurire' : 'editare'
         if (!scrisa) st.modal.intentie = null
       }
       peToast(mesaj, tip); emite(); return { efect }
@@ -136,7 +138,11 @@ export function creeazaControlerSudare({ domeniu, cont, registru, rpc, citeste, 
         if (!durabila(intentie.cheie)) return { stop: 'fara_intentie' }
         let marcat = false
         try { marcat = registru.marcheazaIncercare(intentie.cheie, proprietar, iso()) } catch (_) { marcat = false }
-        if (!marcat) return { stop: durabila(intentie.cheie) ? 'storage' : 'fara_intentie' }
+        if (!marcat) {
+          // intenția NOUĂ, scrisă dar nemarcată (nimic trimis): se retrage sub lacăt; reușit = formularul se deblochează fără intenție, altfel rămâne înghețat
+          if (noua && scrisa && scoate(intentie.cheie)) { scrisa = false; return { stop: 'storage' } }
+          return { stop: durabila(intentie.cheie) ? 'storage' : 'fara_intentie' }
+        }
         if (ep !== epoca) return { stop: 'ignorat' }
         let res
         try { res = await rpc(OPERATII[intentie.operatie].rpc, argumenteOperatie(intentie)) } catch (e) { res = { error: { message: e?.message || 'rețea' } } }

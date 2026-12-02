@@ -372,7 +372,8 @@ function SectiuneFirma({ parte, cont, showToast }) {
 }
 
 // ── cartea + tronsonul: sudurile, execuțiile, sudorii, verificarea ──
-export function useCarti() {
+// lista cărților e a CONTULUI dat: componenta care o folosește e legată de cont (cheia), iar rezultatul se publică doar dacă sesiunea e încă a acelui cont
+export function useCarti(cont) {
   const [r, setR] = useState({ stare: 'incarc', carti: [] })
   useEffect(() => {
     let viu = true
@@ -382,8 +383,19 @@ export function useCarti() {
         const ids = [...new Set(carti.map(c => c.proiect_id).filter(Boolean))]
         const proiecte = []
         for (const buc of bucatiChei(ids, 100)) proiecte.push(...faraTrunchiere(await supabase.from('executie_proiecte').select('id, cod_intern, nume').in('id', buc), 'proiectele'))
-        const pr = new Map(proiecte.map(p => [p.id, p]))
-        if (viu) setR({ stare: 'gata', carti: carti.map(c => ({ ...c, proiect: pr.get(c.proiect_id) || null })) })
+        // DOAR cărțile proiectelor permise contului în Execuție (aceeași regulă ca serverul: fn_executie_proiect_permis(proiect, false), întrebată explicit
+        // pe fiecare proiect) și vizibile lui: o carte a unui proiect nepermis nu apare deloc (nici denumirea, nici id-ul) — review ecran r1, L09
+        const permise = new Set()
+        for (const id of ids) {
+          const r = await supabase.rpc('fn_executie_proiect_permis', { p_proiect: id, p_scriere: false })
+          if (r.error) throw r.error
+          if (r.data === true) permise.add(id)
+        }
+        const pr = new Map(proiecte.filter(p => permise.has(p.id)).map(p => [p.id, p]))
+        let acum
+        try { acum = await contCurent() } catch (_) { acum = undefined }
+        if (viu && acum !== cont) { setR({ stare: 'eroare', carti: [], mesaj: 'sesiunea s-a schimbat (alt cont); reîncarcă pagina' }); return }
+        if (viu) setR({ stare: 'gata', carti: carti.filter(c => pr.has(c.proiect_id)).map(c => ({ ...c, proiect: pr.get(c.proiect_id) })) })
       } catch (e) { if (viu) setR({ stare: 'eroare', carti: [], mesaj: e?.message || 'eroare' }) }
     })()
     return () => { viu = false }
@@ -394,7 +406,7 @@ export function AlegeCarte({ carti, valoare, onChange }) {
   return (
     <select value={valoare || ''} onChange={e => onChange(e.target.value ? Number(e.target.value) : null)} style={{ ...inputSt, width: 360, padding: '6px 8px' }}>
       <option value="">— alege cartea tehnică (proiectul) —</option>
-      {carti.map(c => <option key={c.id} value={c.id}>{c.proiect ? `${c.proiect.cod_intern} · ${c.proiect.nume}` : `proiect #${c.proiect_id}`} — {c.denumire_obiectiv || `cartea #${c.id}`}</option>)}
+      {carti.map(c => <option key={c.id} value={c.id}>{c.proiect.cod_intern} · {c.proiect.nume} —{c.denumire_obiectiv || `cartea #${c.id}`}</option>)}
     </select>
   )
 }
@@ -425,7 +437,7 @@ function ExecutieModal({ optiuni, sudura, existenta, proceduri, faza, onClose, o
     </Modal>
   )
 }
-function SudorModal({ executie, persoane, poansoane, propunere, faza, onClose, onTrimite }) {
+function SudorModal({ executie, persoane, poansoane, propunere, notaPropunere, faza, onClose, onTrimite }) {
   const [f, setF] = useState({ executie: executie.id, titular: propunere?.titular || '', autorizatie: '', poanson: propunere?.poanson_id ? String(propunere.poanson_id) : '' })
   const b = faza !== 'editare'
   const [tip, id] = String(f.titular).split(':')
@@ -434,7 +446,7 @@ function SudorModal({ executie, persoane, poansoane, propunere, faza, onClose, o
   const r = payloadSudor(f)
   return (
     <Modal titlu={`👷 Sudor pe execuția ${etichetaRemediere(executie.remediere)}`} onClose={onClose} latime={620}>
-      <div style={{ fontSize: 12.5, color: G.muted, marginBottom: 10, lineHeight: 1.5 }}>Autorizația aleasă trebuie să fie a sudorului (serverul refuză altfel). Fără autorizație, verificarea dă „necunoscut”.</div>
+      <div style={{ fontSize: 12.5, color: G.muted, marginBottom: 10, lineHeight: 1.5 }}>Autorizația aleasă trebuie să fie a sudorului (serverul refuză altfel). Fără autorizație, verificarea dă „necunoscut”.{notaPropunere ? ' ' + notaPropunere : ''}</div>
       <NotaFaza faza={faza} />
       <Camp label="Sudorul"><select value={f.titular} disabled={b} onChange={e => setF({ ...f, titular: e.target.value, autorizatie: '', poanson: '' })} style={inputSt}>
         <option value="">— alege —</option>
@@ -553,10 +565,15 @@ function SectiuneSuduri({ cont, showToast, carteId, carte }) {
       {m?.tip === 'executie_retrage' && <MotivModal key={m.sesiune} titlu={`⊘ Retrage execuția ${etichetaRemediere(m.context.remediere)}`} faza={m.faza} extra={{ executie: m.context.id }}
         text="Doar o execuție fără sudori activi se retrage (retrage întâi sudorii). Rămâne în istoric." onClose={ctrl.inchideModal} onConfirma={ctrl.trimite} />}
       {m?.tip === 'sudor_adauga' && (() => {
-        // propunerea din poanson: primul cod „găsit” al sudurii (CTC confirmă sau schimbă)
-        const g = (m.context.sudura.propuneri || []).find(p => p.stare === 'gasit')?.titulari?.[0]
+        // propunerea din poanson: serverul o calculează la data execuției CELEI MAI NOI a sudurii (executie_id din propunere); se precompletează DOAR pentru
+        // acea execuție (pe altă execuție titularul poansonului poate fi altul — review ecran r1); CTC confirmă sau schimbă
+        const s = m.context.sudura
+        const potrivita = s.executie_id != null && s.executie_id === m.context.executie.id
+        const g = potrivita ? (s.propuneri || []).find(p => p.stare === 'gasit')?.titulari?.[0] : null
         const prop = g ? { titular: g.employee_id != null ? `e:${g.employee_id}` : `x:${g.extern_id}`, poanson_id: g.poanson_id } : null
-        return <SudorModal key={m.sesiune} executie={m.context.executie} persoane={d.persoane} poansoane={d.poansoane} propunere={prop} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={ctrl.trimite} />
+        return <SudorModal key={m.sesiune} executie={m.context.executie} persoane={d.persoane} poansoane={d.poansoane} propunere={prop}
+          notaPropunere={potrivita ? null : 'Propunerea din poanson e calculată pentru cea mai nouă execuție a sudurii; aici sudorul se alege manual.'}
+          faza={m.faza} onClose={ctrl.inchideModal} onTrimite={ctrl.trimite} />
       })()}
       {m?.tip === 'sudor_retrage' && <MotivModal key={m.sesiune} titlu={`⊘ Retrage sudorul ${m.context.titular || ''}`} faza={m.faza} extra={{ sudor: m.context.sudor_id }}
         text="Pentru o legătură greșită; schimbarea autorizației = retragere + sudor nou. Rămâne în istoric." onClose={ctrl.inchideModal} onConfirma={ctrl.trimite} />}
@@ -567,7 +584,7 @@ function SectiuneSuduri({ cont, showToast, carteId, carte }) {
 function WpsSudori({ cont, showToast }) {
   const [parte, setParte] = useState(() => { try { return localStorage.getItem('ctc_s9a_parte') || 'proceduri' } catch (_) { return 'proceduri' } })
   useEffect(() => { try { localStorage.setItem('ctc_s9a_parte', parte) } catch (_) { /* fără storage: ok */ } }, [parte])
-  const carti = useCarti()
+  const carti = useCarti(cont)
   const [carteId, setCarteId] = useState(null)
   const carte = carti.carti.find(c => c.id === carteId) || null
   return (
