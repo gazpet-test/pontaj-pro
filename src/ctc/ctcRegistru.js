@@ -131,9 +131,10 @@ export function cheieNoua() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
   throw new Error('generatorul de chei UUID lipsește în acest browser; acțiunea nu pornește')
 }
-// storage = un obiect ca localStorage (getItem / setItem / removeItem / length / key(i))
-export function creeazaRegistruIntentii(storage) {
-  const k = (cheie) => PREFIX_INTENTIE + cheie
+// storage = un obiect ca localStorage (getItem / setItem / removeItem / length / key(i)); prefix = spațiul de chei (registrul S0b implicit;
+// fila „WPS și sudori” din S9a are spațiul ei, ca intențiile unei file să nu apară „de lămurit” în cealaltă)
+export function creeazaRegistruIntentii(storage, prefix = PREFIX_INTENTIE) {
+  const k = (cheie) => prefix + cheie
   const citeste = (cheie) => { try { const v = storage.getItem(k(cheie)); return v ? JSON.parse(v) : null } catch (_) { return null } }
   return {
     // scrisă și RECITITĂ înainte de apel; dacă nu se poate scrie, apelul NU pornește (L05: altfel un rezultat necunoscut n-ar mai putea fi lămurit)
@@ -171,7 +172,7 @@ export function creeazaRegistruIntentii(storage) {
       const rez = []
       for (let i = 0; i < storage.length; i++) {
         const cheie = storage.key(i)
-        if (!cheie || !cheie.startsWith(PREFIX_INTENTIE)) continue
+        if (!cheie || !cheie.startsWith(prefix)) continue
         try { const v = JSON.parse(storage.getItem(cheie)); if (v && Number(v.carte) === Number(carte) && v.cont === cont) rez.push(v) } catch (_) { /* intrare stricată: ignorată */ }
       }
       return rez.sort((a, b) => String(a.la).localeCompare(String(b.la)))
