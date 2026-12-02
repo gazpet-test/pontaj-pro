@@ -96,7 +96,8 @@ mesajul pentru ecran).
 * Nimic nu se scrie în Izometrie și nicio funcție SQL nouă nu citește `izo_*` (S6 nu intră în perimetrul porților: detectorul CI dă „nu atinge perimetrul”).
 
 ### 2.6 Ce NU intră în S6
-* Validările pe PVLA (§5.3 / §5.4 / §5.19): S4, pe registrul acesta.
+* Validările pe PVLA (§5.3 / §5.4 / §5.19): S4, pe registrul acesta. S4 referă subtraversarea prin `id` și citește și `stare` (anularea NU crește versiunea:
+  o legătură / un cache pe `(id, versiune)` nu vede anularea); documentele emise păstrează datele subtraversării ca fotografie la emitere (review r1).
 * Unitatea cărții nu se creează automat din subtraversare (și nici invers): CTC le leagă explicit (o unitate = o subtraversare vie).
 * Proba de presiune pe subtraversare: S7 (porțiunea probată, `proba_id`).
 * Seed / import din dosare: nimic. Registrul se completează din ecran, pe proiectele de test întâi.
