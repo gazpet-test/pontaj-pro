@@ -428,6 +428,8 @@ for (const [nume, pregatire, re] of [
   ['unealta internă cu EXECUTE pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_subtraversare_intentie(uuid, text, text) TO authenticated;', /\(fn_ctc_subtraversare_intentie\): acl: are authenticated:EXECUTE, postgres:EXECUTE, livrat postgres:EXECUTE$/],
   ['garda dezactivată', 'ALTER TABLE public.ctc_subtraversari DISABLE TRIGGER trg_ctc_subtraversare_garda;', /trigger-ul ctc_subtraversari\.trg_ctc_subtraversare_garda nu e cel din 20270129a/],
   ['alt obiect depinde de o funcție', `CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_subtraversari_optiuni() $f$;`, /alte obiecte depind de functia fn_ctc_subtraversari_optiuni/],
+  // review r2 P2: apelul scris cu MAJUSCULE (identificator fără ghilimele = același nume)
+  ['alt obiect cheamă o funcție cu majuscule', `CREATE FUNCTION public.zz_upper() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT PUBLIC.FN_CTC_SUBTRAVERSARI_OPTIUNI() $f$;`, /alte obiecte depind de functia fn_ctc_subtraversari_optiuni/],
   ['alt view peste un tabel nou', `CREATE VIEW public.zz_v AS SELECT id FROM public.ctc_subtraversari;`, /alte obiecte \(FK \/ view\) depind de tabelele migrarii/],
   ['alt FK spre un tabel nou', `CREATE TABLE public.zz_f (id bigint REFERENCES public.ctc_subtraversari(id));`, /alte obiecte \(FK \/ view\) depind de tabelele migrarii/],
   // review r1 P2-2: aceeași pereche de tabele, altă coloană / altă proprietate
@@ -543,6 +545,7 @@ const SCEN = {
   revDep: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ctc_subtraversari_optiuni() $f$;`); return revino(db, t) },
   revIndex: async (db, t) => { await livreaza(db, MIG); await db.exec('DROP INDEX public.ctc_subtraversari_carte_ix'); return revino(db, t) },
   revFk: async (db, t) => { await livreaza(db, MIG); await db.exec('CREATE TABLE public.zz_f (id bigint REFERENCES public.ctc_subtraversari(id))'); return revino(db, t) },
+  revDepMajuscule: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_upper() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT PUBLIC.FN_CTC_SUBTRAVERSARI_OPTIUNI() $f$;`); return revino(db, t) },
   revFkColoana: async (db, t) => { await livreaza(db, MIG); await db.exec('ALTER TABLE public.ctc_subtraversari DROP CONSTRAINT ctc_subtraversari_carte_id_fkey; ALTER TABLE public.ctc_subtraversari ADD CONSTRAINT ctc_subtraversari_carte_id_fkey FOREIGN KEY (proiect_id) REFERENCES public.ctc_carti(id)'); return revino(db, t) },
   revFnTabel: async (db, t) => { await livreaza(db, MIG); await db.exec('CREATE FUNCTION public.zz_numara() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT count(*) FROM public.ctc_subtraversari $f$'); return revino(db, t) },
 }
@@ -555,7 +558,8 @@ for (const [nume, fisier, inl, scenariu] of [
   ['R3 revenire: fără corp_md5', 'rev', [['     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);', "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);"]], 'revCorp'],
   ['R4 revenire: fără starea trigger-ului', 'rev', [["AND tg.tgtype = r.tip AND tg.tgenabled::text = 'O' AND tg.tgqual IS NULL AND tg.tgnargs = 0\n                     AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN\n      RAISE EXCEPTION '20270129a revenire: trigger-ul",
     "AND tg.tgtype = r.tip AND tg.tgqual IS NULL AND tg.tgnargs = 0\n                     AND coalesce(array_length(tg.tgattr::int2[], 1), 0) = 0) THEN\n      RAISE EXCEPTION '20270129a revenire: trigger-ul"]], 'revTrigger'],
-  ['R5 revenire: fără verificarea dependențelor textuale', 'rev', [["                     AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN", '                     AND false) THEN']], 'revDep'],
+  ['R5 revenire: fără verificarea dependențelor textuale', 'rev', [["                     AND p.prosrc ~* ('[[:<:]]' || r.nume || '[[:>:]]')) THEN", '                     AND false) THEN']], 'revDep'],
+  ['R10 revenire: dependențele textuale sensibile la majuscule (review r2 P2)', 'rev', [["                     AND p.prosrc ~* ('[[:<:]]' || r.nume || '[[:>:]]')) THEN", "                     AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN"]], 'revDepMajuscule'],
   ['R6 revenire: fără definițiile indexurilor', 'rev', [["    RAISE EXCEPTION '20270129a revenire: indexurile tabelelor S6 nu sunt cele livrate';", '    NULL;']], 'revIndex'],
   ['R7 revenire: fără refuzul FK-urilor străine', 'rev', [["               AND NOT (k.conrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))\n     OR EXISTS (SELECT 1 FROM pg_depend d",
     "               AND false)\n     OR EXISTS (SELECT 1 FROM pg_depend d"]], 'revFk'],

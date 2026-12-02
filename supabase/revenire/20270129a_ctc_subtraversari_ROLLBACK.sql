@@ -158,7 +158,8 @@ BEGIN
     IF v_rau IS NOT NULL THEN
       RAISE EXCEPTION '20270129a revenire: starea nu e cea din 20270129a (%): %', r.nume, v_rau;
     END IF;
-    -- nimic din afara migrării nu depinde de funcție (catalog: doar obiectele migrării; apeluri textuale în alte funcții)
+    -- nimic din afara migrării nu depinde de funcție (catalog: doar obiectele migrării; apeluri textuale în alte funcții, fără deosebire de majuscule —
+    -- identificatorii fără ghilimele se normalizează, deci PUBLIC.FN_CTC_… cheamă aceeași funcție; review r2 P2)
     IF EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass AND d.refobjid = to_regprocedure(r.fn) AND d.deptype = 'n'
                  AND NOT (d.classid = 'pg_trigger'::regclass AND d.objid IN (SELECT tg.oid FROM pg_trigger tg WHERE tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))
                  AND NOT (d.classid = 'pg_constraint'::regclass AND d.objid IN (SELECT k.oid FROM pg_constraint k WHERE k.conrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))))
@@ -167,7 +168,7 @@ BEGIN
        OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast_)?temp_'
                      AND NOT (n.nspname = 'public' AND p.proname = ANY (v_proprii))
-                     AND p.prosrc ~ ('[[:<:]]' || r.nume || '[[:>:]]')) THEN
+                     AND p.prosrc ~* ('[[:<:]]' || r.nume || '[[:>:]]')) THEN
       RAISE EXCEPTION '20270129a revenire: alte obiecte depind de functia %', r.nume;
     END IF;
   END LOOP;
