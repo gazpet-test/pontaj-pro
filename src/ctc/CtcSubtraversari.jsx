@@ -45,14 +45,19 @@ async function listeSiDrept() {
   if (citire.data !== true) { const e = new Error('fără drept de citire în CTC'); e.code = '42501'; throw e }
   return { optiuni: opt.data, poateScrie: scriere.error ? null : scriere.data === true, dreptEroare: scriere.error?.message || null }
 }
-// sudurile Izometriei cu o traversare în cheie (doar citire, pe dreptul Izometriei); eroarea NU oprește fila: se arată ca atare (L18: eroare ≠ 0)
+// sudurile Izometriei cu o traversare în cheie (doar citire, pe dreptul Izometriei); eroarea NU oprește fila: se arată ca atare (L18: eroare ≠ 0).
+// Review ecran r1 P1: RLS-ul Izometriei (fn_izo_citire pe proiect) FILTREAZĂ rândurile, nu dă eroare → un SELECT gol nu dovedește „0 suduri”. Dreptul se
+// întreabă EXPLICIT întâi (RPC-ul existent fn_izo_citire, ca IzoStocTeava.jsx): fals = „fără drept”, eroare = eroare, adevărat = abia atunci se citește.
 async function suduriCuTraversare(proiectId, optiuni) {
   const marcaje = Object.values(optiuni.izometrie_cheie || {})
   if (!marcaje.length) return { suduri: [], eroare: null }
   try {
+    const d = await supabase.rpc('fn_izo_citire', { p_proiect: proiectId })
+    if (d.error) return { suduri: null, eroare: ['PGRST202', '42883'].includes(d.error.code) ? 'Izometria nu e activă' : (d.error.code === '42501' ? 'fără drept de citire în Izometrie' : d.error.message || 'eroare') }
+    if (d.data !== true) return { suduri: null, eroare: 'fără drept de citire în Izometrie pe acest proiect' }
     const rez = []
     for (const mk of marcaje) rez.push(...await toate('izo_suduri', 'id, tronson_id, nr, sufix, stare', q => q.eq('proiect_id', proiectId).like('sufix', `%${mk}%`)))
-    return { suduri: rez, eroare: null }
+    return { suduri: [...new Map(rez.map(s => [s.id, s])).values()], eroare: null }
   } catch (e) { return { suduri: null, eroare: e?.code === '42501' ? 'fără drept de citire în Izometrie' : (e?.message || 'eroare') } }
 }
 

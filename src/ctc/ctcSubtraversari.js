@@ -148,7 +148,7 @@ export const decizieSubtraversare = decizieSudare
 export function mesajRefuzSubtraversare(error) {
   const cod = String(error?.code || '')
   if (cod === '42501') return 'Nu ai dreptul de scriere în modulul CTC (sau proiectul cărții nu e permis contului).'
-  if (cod === '40001') return 'Subtraversarea s-a schimbat între timp (alt utilizator): reîncarcă și reia, dacă mai e cazul.'
+  if (cod === '40001') return 'Subtraversarea s-a schimbat între timp (alt utilizator): formularul s-a închis și lista s-a recitit; deschide-l din nou pe versiunea nouă și reia modificarea, dacă mai e cazul.'
   if (cod === '23505') return error?.message || 'Codul sau unitatea sunt deja folosite de o subtraversare activă a cărții.'
   return error?.message || 'Serverul a refuzat scrierea.'
 }

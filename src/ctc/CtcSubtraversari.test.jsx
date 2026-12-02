@@ -103,8 +103,10 @@ const S_TA4 = { id: 41, carte_id: 7, proiect_id: 3, categorie: 'TA', cod: 'TA4',
   versiune: 2, stare: 'activa', creat_la: '2026-12-01T10:00:00Z' }
 const S_TD14 = { ...S_TA4, id: 42, categorie: 'TD', cod: 'TD14', denumire: 'Drum sintetic', km_start_m: 42055, km_end_m: 42130, lungime_teava_m: '75.00', tip: 'tub_protectie',
   lungime_tub_m: null, versiune: 1, executie: 'planificat', data_executie: null }
-const baza = ({ scriere = true } = {}) => (nume, args) => {
+const baza = ({ scriere = true, izo = true } = {}) => (nume, args) => {
   if (nume === 'fn_ctc_subtraversari_optiuni') return { data: OPT, error: null, status: 200 }
+  // dreptul de citire al Izometriei pe proiect (RPC-ul existent; RLS-ul ei FILTREAZĂ rândurile, nu dă eroare)
+  if (nume === 'fn_izo_citire') return { data: izo, error: null, status: 200 }
   if (nume === 'fn_ctc_drept') return { data: args.p_scriere ? scriere : true, error: null, status: 200 }
   if (nume === 'fn_ctc_subtraversare_salveaza') return { data: { id: 99, cod: args.p_cod, versiune: args.p_versiune ? args.p_versiune + 1 : 1 }, error: null, status: 200 }
   return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
@@ -135,6 +137,7 @@ dom('CtcSubtraversari (S6)', () => {
     expect(m.text()).toContain('migrarea 20270129a')
     expect(m.butoane('+ Subtraversare').length).toBe(0)
     expect(fals.rpc.every(([n]) => ['fn_ctc_subtraversari_optiuni', 'fn_ctc_drept', 'fn_executie_proiect_permis'].includes(n))).toBe(true)
+    expect(fals.rpc.some(([n]) => /salveaza|anuleaza/.test(n))).toBe(false)
   })
   it(numeDom('cartea unui proiect nepermis nu apare; editorul vede lista și acțiunile; cititorul doar citește'), async () => {
     pregateste()
@@ -178,6 +181,29 @@ dom('CtcSubtraversari (S6)', () => {
     await alegeCartea(m)
     expect(celule('TD14')[11]).toBe('?')
     expect(m.text()).toContain('fără drept de citire în Izometrie')
+    // review ecran r1 P1: fără drept, RLS-ul dă un SELECT GOL fără eroare → ecranul NU scrie „0”: dreptul se întreabă explicit (fn_izo_citire = false)
+    curata.forEach(f => f()); curata = []
+    pregateste({ izo: false })
+    fals.tabele.izo_suduri = []
+    m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    expect(celule('TD14')[11]).toBe('?')
+    expect(m.text()).toContain('fără drept de citire în Izometrie pe acest proiect')
+    expect(fals.rpc.some(([n, a]) => n === 'fn_izo_citire' && a.p_proiect === 3)).toBe(true)
+    // cu drept și fără suduri = „0” (zero real)
+    curata.forEach(f => f()); curata = []
+    pregateste()
+    fals.tabele.izo_suduri = []
+    m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    expect(celule('TD14')[11]).toBe('0')
+  })
+  it(numeDom('sudurile Izometriei se citesc pe pagini (keyset) până la pagina goală: 1001 suduri TD14 numărate toate'), async () => {
+    pregateste()
+    fals.tabele.izo_suduri = Array.from({ length: 1001 }, (_, i) => ({ id: i + 1, proiect_id: 3, tronson_id: 30, nr: i + 1, sufix: '#SW@TD14', stare: 'aprobata' }))
+    const m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    expect([...randul(m, 'TD14').querySelectorAll('td')][11].textContent).toBe('1001')
   })
   it(numeDom('crearea trimite forma canonică, o cheie, cu argumentele contractului'), async () => {
     pregateste()
@@ -208,5 +234,55 @@ dom('CtcSubtraversari (S6)', () => {
     await m.apasa(m.butoane('Salvează')[0])
     const a = fals.rpc.find(([n]) => n === 'fn_ctc_subtraversare_salveaza')[1]
     expect([a.p_subtraversare, a.p_versiune, a.p_motiv, a.p_plansa, a.p_cod, a.p_lungime_teava_m, a.p_km_start_m]).toEqual([41, 2, 'planșa corectată', 'PL-2', 'TA4', 32.5, 14355])
+  })
+  it(numeDom('40001 (altcineva a modificat între timp): formularul se ÎNCHIDE, lista se recitește; redeschis = versiunea nouă (nu trimite din nou versiunea veche)'), async () => {
+    pregateste()
+    const b = baza()
+    let prima = true
+    fals.rpcRaspuns = (n, a) => {
+      if (n === 'fn_ctc_subtraversare_salveaza' && prima) {
+        prima = false
+        fals.tabele.ctc_subtraversari = fals.tabele.ctc_subtraversari.map(s => (s.id === 41 ? { ...s, versiune: 3, plansa: 'PL-ALTCINEVA' } : s))
+        return { data: null, error: { code: '40001', message: 'ctc: subtraversarea s-a schimbat între timp (acum v3); reîncarcă' }, status: 409 }
+      }
+      return b(n, a)
+    }
+    const m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    await m.apasa(randul(m, 'TA4').querySelector('button:nth-of-type(2)'))
+    await m.scrie(m.camp('Motivul modificării'), 'planșa corectată')
+    await m.apasa(m.butoane('Salvează')[0])
+    expect(m.text()).not.toContain('Modifică TA4 (versiunea')
+    expect(randul(m, 'TA4').textContent).toContain('PL-ALTCINEVA')
+    expect(randul(m, 'TA4').textContent).toContain('v3')
+    const trimise = fals.rpc.filter(([n]) => n === 'fn_ctc_subtraversare_salveaza')
+    expect(trimise.length).toBe(1)
+    expect(trimise[0][1].p_versiune).toBe(2)
+    await m.apasa(randul(m, 'TA4').querySelector('button:nth-of-type(2)'))
+    expect(m.text()).toContain('Modifică TA4 (versiunea 3 → 4)')
+    expect(m.camp('Planșa').value).toBe('PL-ALTCINEVA')
+  })
+  it(numeDom('rezultat necunoscut (rețea): formularul ÎNGHEAȚĂ, câmpurile blocate; „Retrimite identic” = aceeași cheie, aceleași argumente'), async () => {
+    pregateste()
+    const b = baza()
+    let n0 = 0
+    fals.rpcRaspuns = (n, a) => {
+      if (n === 'fn_ctc_subtraversare_salveaza' && n0++ === 0) return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
+      return b(n, a)
+    }
+    const m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    await m.apasa(m.butoane('+ Subtraversare')[0])
+    await m.scrie(m.camp('Codul'), 'TD16')
+    await m.scrie(m.camp('Denumirea'), 'Drum sintetic')
+    await m.apasa(m.butoane('Salvează')[0])
+    expect(m.text()).toContain('Rezultat necunoscut')
+    expect(m.camp('Codul').disabled).toBe(true)
+    expect(m.text()).toContain('Acțiuni de lămurit')
+    await m.apasa(m.butoane('↻ Retrimite identic')[0])
+    const trimise = fals.rpc.filter(([n]) => n === 'fn_ctc_subtraversare_salveaza').map(([, a]) => a)
+    expect(trimise.length).toBe(2)
+    expect(trimise[1]).toEqual(trimise[0])
+    expect(m.text()).not.toContain('Subtraversare nouă')
   })
 })

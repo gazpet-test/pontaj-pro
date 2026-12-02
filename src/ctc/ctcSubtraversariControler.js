@@ -1,6 +1,7 @@
 // ctcSubtraversariControler.js — controlerul acțiunilor din fila „🛣️ Subtraversări” (CTC S6), FĂRĂ React, ca tranzițiile L05 / L24 să fie probate automat
 // (ctcSubtraversariControler.test.js, cu promisiuni controlabile) și folosite EFECTIV de componentă (CtcSubtraversari.jsx îi redă fotografia).
-// COPIA controlerului S9a (ctcSudareControler.js: doar importurile, mesajele și prefixul diferă; tranzițiile sunt identice), pe operațiile S6
+// COPIA controlerului S9a (ctcSudareControler.js: importurile, mesajele și prefixul diferă; O SINGURĂ tranziție diferă — refuzul 40001 ÎNCHIDE formularul,
+// review ecran S6 r1 P2), pe operațiile S6
 // (OPERATII din ctcSubtraversari.js):
 //   * o intenție = O cheie, pentru totdeauna: generată o dată pe formular, scrisă în registrul local (spațiul PREFIX_SUBTRAVERSARI) ÎNAINTE de apel, refolosită la
 //     orice retrimitere; înaintea FIECĂREI încercări se scrie momentul ei; tot drumul (contul, eligibilitatea, marcajul, apelul, rezultatul) sub un lacăt
@@ -175,7 +176,11 @@ export function creeazaControlerSubtraversari({ domeniu, cont, registru, rpc, ci
       emite(); await incarca(); return { efect: 'succes' }
     }
     if (dec.tip === 'refuz') {
-      if (acelasi) { st.modal.intentie = null; st.modal.faza = 'editare' }
+      // 40001 = rândul citit de formular nu mai e cel viu (review ecran S6 r1 P2): formularul se ÎNCHIDE (nu se poate retrimite pe versiunea veche și nici nu
+      // primește în tăcere versiunea nouă peste datele vechi); după recitire, utilizatorul îl redeschide pe rândul nou și reia deliberat modificarea.
+      // Celelalte refuzuri (22023 / 23505 / 23514 / 42501 la prima trimitere) lasă formularul deschis, deblocat, pentru corectură.
+      if (acelasi && String(err.code) === '40001') { st.modal = null; sesiune++ }
+      else if (acelasi) { st.modal.intentie = null; st.modal.faza = 'editare' }
       peToast(mesajRefuzSubtraversare(err) + avert, 'error')
       emite(); await incarca(); return { efect: 'refuz' }
     }

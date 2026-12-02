@@ -59,19 +59,31 @@ describe('L05: o intenție = o cheie, pentru totdeauna', () => {
     await ctrl.incarca()
     expect(ctrl.stare().deLamurit).toEqual([])
   })
-  it('40001 dovedit (HTTP 409) la o modificare = refuz: urma iese, formularul se deblochează, o nouă încercare primește cheie NOUĂ', async () => {
+  it('40001 dovedit (HTTP 409) = refuz: urma iese, formularul se ÎNCHIDE, lista se recitește; redeschis pe rândul nou = cheie NOUĂ, versiunea nouă', async () => {
     const rasp = [{ error: { code: '40001', message: 'ctc: subtraversarea s-a schimbat între timp (acum v2)' }, status: 409 }, { data: { id: 41, cod: 'TA4', versiune: 3 }, error: null, status: 200 }]
     const r = []
-    const { ctrl, storage } = cadru({ rpc: async (n, a) => { r.push(a); return rasp.shift() } })
+    let citiri = 0
+    const { ctrl, storage, ap } = cadru({ rpc: async (n, a) => { r.push(a); return rasp.shift() }, citeste: async () => { citiri++; return DATE() } })
     await ctrl.incarca()
-    ctrl.deschide('salveaza', { id: 41 })
+    ctrl.deschide('salveaza', { id: 41, versiune: 1 })
     expect((await ctrl.trimite(P_MOD)).efect).toBe('refuz')
     expect(storage._m.has(PREFIX_SUBTRAVERSARI + 'k1')).toBe(false)
+    expect(ctrl.stare().modal).toBe(null)
+    expect(citiri).toBe(2)
+    expect(ap.toast.some(([t, m]) => t === 'error' && /formularul s-a închis/.test(m))).toBe(true)
+    // un formular închis nu mai trimite nimic (nici versiunea veche)
+    expect((await ctrl.trimite(P_MOD)).efect).toBe('fara_formular')
+    ctrl.deschide('salveaza', { id: 41, versiune: 2 })
+    expect((await ctrl.trimite({ ...P_MOD, versiune: 2 })).efect).toBe('succes')
+    expect(r.map(a => [a.p_cheie, a.p_versiune])).toEqual([['k1', 1], ['k2', 2]])
+  })
+  it('alt refuz dovedit (23514) lasă formularul DESCHIS și deblocat, pentru corectură', async () => {
+    const { ctrl } = cadru({ rpc: async () => ({ error: { code: '23514', message: 'ctc: tronsonul legat nu e al proiectului cărții' }, status: 400 }) })
+    await ctrl.incarca()
+    ctrl.deschide('salveaza')
+    expect((await ctrl.trimite(P_NOU)).efect).toBe('refuz')
     expect(ctrl.stare().modal.faza).toBe('editare')
     expect(ctrl.stare().modal.intentie).toBe(null)
-    expect((await ctrl.trimite({ ...P_MOD, versiune: 2 })).efect).toBe('succes')
-    expect(r.map(a => a.p_cheie)).toEqual(['k1', 'k2'])
-    expect(r[1].p_versiune).toBe(2)
   })
   it('40001 fără status 4xx = NECUNOSCUT: urma rămâne, formularul înghețat', async () => {
     const { ctrl, storage } = cadru({ rpc: async () => ({ error: { code: '40001', message: 'x' }, status: 503 }) })
@@ -105,6 +117,76 @@ describe('L05: o intenție = o cheie, pentru totdeauna', () => {
     await ctrl.trimite({ subtraversare: 41, versiune: 2, motiv: 'dublură' })
     expect((await ctrl.trimite({ subtraversare: 41, versiune: 2, motiv: 'dublură' })).efect).toBe('necunoscut')
     expect(storage._m.has(PREFIX_SUBTRAVERSARI + 'k1')).toBe(true)
+  })
+})
+
+describe('L24: demontare, încărcări în ordine inversă, două taburi', () => {
+  it('demontarea în timpul apelului: rezultatul nu mai atinge ecranul (efect „ignorat”)', async () => {
+    const a = amanat()
+    const { ctrl } = cadru({ rpc: () => a.p })
+    await ctrl.incarca()
+    ctrl.deschide('salveaza')
+    const p = ctrl.trimite(P_NOU)
+    await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0))
+    ctrl.demonteaza()
+    a.rez({ data: { id: 41 }, error: null, status: 200 })
+    expect((await p).efect).toBe('ignorat')
+  })
+  it('două încărcări rezolvate în ordine inversă: câștigă ultima cerută, cea veche e „depășită”', async () => {
+    const x = amanat(), y = amanat()
+    const coada = [x, y]
+    const { ctrl } = cadru({ citeste: () => coada.shift().p })
+    const p1 = ctrl.incarca(), p2 = ctrl.incarca()
+    y.rez({ jurnal: [], semn: 'nou' }); expect(await p2).toBe('gata')
+    x.rez({ jurnal: [], semn: 'vechi' }); expect(await p1).toBe('depasit')
+    expect(ctrl.stare().date.semn).toBe('nou')
+  })
+  it('două taburi (același storage + același lacăt): B vede intenția lui A „de lămurit” și o retrimite IDENTIC; A nu o mai poate trimite după aceea', async () => {
+    const storage = storageFals(), lacat = lacate()
+    const r = []
+    const rasp = [{ error: { message: 'Failed to fetch' } }, { data: { id: 41, cod: 'TA4', versiune: 1 }, error: null, status: 200 }]
+    const rpc = async (n, a) => { r.push(a); return rasp.shift() }
+    const A = cadru({ storage, lacat, rpc }), B = cadru({ storage, lacat, rpc, chei: ['b1'] })
+    await A.ctrl.incarca(); A.ctrl.deschide('salveaza')
+    expect((await A.ctrl.trimite(P_NOU)).efect).toBe('necunoscut')
+    await B.ctrl.incarca()
+    expect(B.ctrl.stare().deLamurit.map(i => i.cheie)).toEqual(['k1'])
+    expect((await B.ctrl.retrimite('k1')).efect).toBe('succes')
+    expect(r.map(a => a.p_cheie)).toEqual(['k1', 'k1'])
+    expect((await A.ctrl.trimite(P_NOU)).efect).toBe('fara_intentie')
+    expect(r.length).toBe(2)
+  })
+})
+
+describe('intenția scrisă dar nemarcată (a doua scriere în storage eșuează)', () => {
+  const storageFragil = (stergeMerge) => {
+    const s = storageFals(); let scrieri = 0
+    const set = s.setItem
+    s.setItem = (k, v) => { if (++scrieri > 1) throw new Error('QuotaExceededError'); set(k, v) }
+    if (!stergeMerge) s.removeItem = () => { throw new Error('storage blocat') }
+    return s
+  }
+  it('ștergerea reușește: nimic trimis, formularul se deblochează fără intenție; trimiterea următoare = cheie nouă cu datele NOI', async () => {
+    const storage = storageFragil(true)
+    const { ctrl, ap } = cadru({ storage })
+    await ctrl.incarca(); ctrl.deschide('salveaza')
+    expect((await ctrl.trimite({ ...P_NOU, cod: 'TA1' })).efect).toBe('storage')
+    expect(ap.rpc).toEqual([])
+    expect(ctrl.stare().modal.faza).toBe('editare')
+    storage.setItem = (k, v) => storage._m.set(k, String(v))
+    expect((await ctrl.trimite({ ...P_NOU, cod: 'TA2' })).efect).toBe('succes')
+    expect(ap.rpc.map(([, a]) => [a.p_cheie, a.p_cod])).toEqual([['k2', 'TA2']])
+  })
+  it('ștergerea eșuează: formularul rămâne ÎNGHEȚAT (doar retrimitere identică); datele noi nu pleacă sub cheia veche', async () => {
+    const storage = storageFragil(false)
+    const { ctrl, ap } = cadru({ storage })
+    await ctrl.incarca(); ctrl.deschide('salveaza')
+    expect((await ctrl.trimite({ ...P_NOU, cod: 'TA1' })).efect).toBe('storage')
+    expect(ap.rpc).toEqual([])
+    expect(ctrl.stare().modal.faza).toBe('lamurire')
+    storage.setItem = (k, v) => storage._m.set(k, String(v))
+    expect((await ctrl.trimite({ ...P_NOU, cod: 'TA2' })).efect).toBe('succes')
+    expect(ap.rpc.map(([, a]) => [a.p_cheie, a.p_cod])).toEqual([['k1', 'TA1']])
   })
 })
 
