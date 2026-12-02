@@ -448,6 +448,11 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     else if (tnr !== null && tText !== tnr) blocante.push({ cod: 'tronson_fisier_diferit', detaliu: compus ? `fișierele sunt ale tronsonului ${tText}, ales ${tnr}` : `fișierul este al tronsonului ${tText}, ales ${tnr}` })
   }
   const vazute = new Map()
+  // (doar la compunere) remedierile numerotate văzute, pe identitatea de BAZĂ a sudurii (T3S5R2 → T3S5, normalizatorul aliniat cu serverul): aceeași
+  // sudură în două fișiere = blocant și când una din forme e R2…; în ACELAȘI fișier perechea o decide serverul, ca la un singur fișier (Jakarinos r1)
+  const vazuteRem = new Map()
+  const dublaFisiere = (r, cheie, prima) => cuPoz({ cod: 'sudura_in_doua_fisiere', rand: r.rand,
+    detaliu: `${cheie} (F${prima.fisier_k}:${prima.rand_fisier} și F${r.fisier_k}:${r.rand_fisier})${prima.indicativ !== r.indicativ ? ` — ${prima.indicativ} / ${r.indicativ}` : ''}` }, r)
   let racorduri = 0
   for (const r of citire.randuri) {
     // valorile necitite se verifică pe TOATE rândurile (și pe racorduri, și pe indicativele necitite): tot ce intră în payload trebuie să fie citibil —
@@ -478,17 +483,33 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
     if (RE_REMEDIERE_NUMEROTATA.test(n.sufix)) {
       x.stare = 'remediere'; x.nr = n.nr; x.sufix = n.sufix
       avertismente.push(cuPoz({ cod: 'remediere_numerotata', rand: r.rand, detaliu: `${r.indicativ}: remediere numerotată (R2, R3…) — identitatea și numărul le decide serverul (cu migrarea 20270120a aplicată: a n-a remediere a aceleiași suduri; înainte, serverul refuză rândul)` }, r))
+      if (compus && tnr !== null) {
+        // identitatea de bază (fără R<n>) prin normalizatorul aliniat cu serverul; o formă pe care nu o citește (R1, RR) rămâne doar a serverului
+        const v = normalizeazaRandBuletin(r.indicativ, tnr)
+        const baza = v.stare === 'ok' ? v.cod : null
+        if (baza) {
+          const prima = [vazute.get(baza), vazuteRem.get(baza)].find(p => p && p.fisier_k !== r.fisier_k)
+          if (prima) { x.stare = 'dublat'; blocante.push(dublaFisiere(r, baza, prima)) }
+          if (!vazuteRem.has(baza)) vazuteRem.set(baza, r)
+        }
+      }
       randuri.push(x); continue
     }
     x.nr = n.nr; x.sufix = n.sufix; x.refacuta = n.refacuta; x.remediere = n.refacuta ? 1 : 0; x.cheie = `T${n.tronson}S${n.nr}${n.sufix}`
+    const primaRem = compus ? vazuteRem.get(x.cheie) : null
     if (vazute.has(x.cheie)) {
       x.stare = 'dublat'
       const prima = vazute.get(x.cheie)
       // la compunere: aceeași sudură în DOUĂ fișiere = blocant cu ambele poziții (nu se alege tacit una); în același fișier rămâne indicativ_dublat
-      if (compus) blocante.push(cuPoz({ cod: prima.fisier_k !== r.fisier_k ? 'sudura_in_doua_fisiere' : 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (F${prima.fisier_k}:${prima.rand_fisier} și F${r.fisier_k}:${r.rand_fisier})` }, r))
+      if (compus) blocante.push(prima.fisier_k !== r.fisier_k ? dublaFisiere(r, x.cheie, prima)
+        : cuPoz({ cod: 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (F${prima.fisier_k}:${prima.rand_fisier} și F${r.fisier_k}:${r.rand_fisier})` }, r))
       else blocante.push({ cod: 'indicativ_dublat', rand: r.rand, detaliu: `${x.cheie} (și pe rândul ${prima.rand})` })
     }
-    else vazute.set(x.cheie, r)
+    else {
+      vazute.set(x.cheie, r)
+      // remedierea numerotată a aceleiași suduri într-un fișier ANTERIOR (F1: T3S5R2, F2: T3S5) = tot aceeași sudură în două fișiere
+      if (primaRem && primaRem.fisier_k !== r.fisier_k) { x.stare = 'dublat'; blocante.push(dublaFisiere(r, x.cheie, primaRem)) }
+    }
     if (!r.serie) avertismente.push(cuPoz({ cod: 'fara_serie', rand: r.rand, detaliu: x.cheie }, r))
     // BIS / NOU: sudură nouă care o înlocuiește pe cea tăiată — importul NU elimină nimic; omul o marchează eliminată (Buletine NDT → suduri eliminate)
     if (inlocuieste) avertismente.push(cuPoz({ cod: 'inlocuieste', rand: r.rand, detaliu: `${afisareCodSudura(x.cheie)} înlocuiește sudura tăiată ${afisareCodSudura(inlocuieste)}: marcheaz-o eliminată dacă nu e deja` }, r))
@@ -505,6 +526,8 @@ export function previzualizeazaLocal(citire, { tronsonCod }) {
   // la compunere: numărătorile PE FIȘIER (suduri, racorduri spre alt tronson, rânduri sărite), în ordinea aleasă — afișate lângă fiecare fișier
   if (compus) numar.pe_fisier = compus.fisiere.map(f => ({ k: f.k, nume: f.nume,
     suduri: randuri.filter(x => x.fisier_k === f.k && x.stare === 'ok').length, racorduri: randuri.filter(x => x.fisier_k === f.k && x.stare === 'racord').length,
+    // remedierile numerotate (R2…) intră în payload: se numără separat, ca fiecare fișier să-și arate contribuția (Jakarinos r1)
+    remedieri: randuri.filter(x => x.fisier_k === f.k && x.stare === 'remediere').length,
     sarite: (citire.sarite || []).filter(s => s.fisier_k === f.k).length,
     blocante: blocante.filter(b => (b.poz && b.poz.startsWith(`F${f.k}:`)) || (b.cod === 'fisier' && typeof b.detaliu === 'string' && b.detaliu.startsWith(`F${f.k} „`))).length }))
   return { aplicabil: blocante.length === 0, tronson_nr: tnr, blocante, avertismente, numar, randuri }

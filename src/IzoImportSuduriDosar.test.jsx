@@ -478,6 +478,39 @@ dom('IzoImportSuduriDosar — mai multe fișiere pe același tronson', () => {
     expect(m.q('[data-testid="dosar-rezultat"]').textContent).toMatch(/import #9/)
   })
 
+  it('rezultat NECUNOSCUT la aplicarea compusă: lista e blocată (↑ ↓ ✕, „încă un fișier”, alegerea nouă), reîncercarea trimite ACEEAȘI cerere; răspunsul întârziat al unui plan vechi e ignorat', async () => {
+    let apeluri = 0, elibereazaPlan
+    const m = await monteaza({ cititor: cititorMulti, rpc: {
+      fn_izo_dosar_plan: () => (apeluri === 0 ? new Promise(r => { elibereazaPlan = () => r({ data: PLAN_MULTI(), error: null }) }) : { data: PLAN_MULTI(), error: null }),
+      fn_izo_dosar_aplica: () => { apeluri++; return apeluri === 1 ? { data: null, error: { message: 'Failed to fetch' }, status: 0 } : { data: { import_id: 11, duplicat: true, numar: { total: 3, adaugate: 3, modificate: 0, neschimbate: 0, disparute: 0 } }, error: null } },
+    } })
+    await m.alegeFisiere(['F1.xlsx', 'F2.xlsx'])
+    // planul cerut pe ordinea F1, F2 rămâne în aer; între timp ordinea se schimbă → răspunsul lui întârziat nu mai are voie să apară
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    await m.click('[data-testid="dosar-fisier-jos"]')
+    const { act } = await import('react')
+    await act(async () => { elibereazaPlan(); await tick(5) })
+    expect(m.q('[data-testid="dosar-plan"]')).toBe(null)
+    apeluri = 0
+    st.rpcRaspuns.fn_izo_dosar_plan = { data: PLAN_MULTI(), error: null }
+    await m.click('[data-testid="dosar-previzualizeaza"]')
+    const payload = planTrimis().p_payload
+    expect(payload.fisier).toBe('F2.xlsx | F1.xlsx')
+    await m.scrie('[data-testid="dosar-motiv"]', 'pachet final in doua fisiere')
+    await m.click('[data-testid="dosar-aplica"]')
+    expect(m.q('[data-testid="dosar-aplica"]').textContent).toMatch(/Reîncearcă/)
+    for (const id of ['dosar-fisier-sus', 'dosar-fisier-jos', 'dosar-fisier-scoate', 'dosar-fisier-adauga', 'dosar-fisier']) {
+      expect([...m.doc.querySelectorAll(`[data-testid="${id}"]`)].every(b => b.disabled), id).toBe(true)
+    }
+    // chiar și un eveniment forțat pe câmpul principal nu schimbă lista cât rezultatul e necunoscut
+    await m.alegeFisiere(['F1.xlsx'])
+    expect(m.doc.querySelectorAll('[data-testid="dosar-fisier-rand"]')).toHaveLength(2)
+    await m.click('[data-testid="dosar-aplica"]')
+    const ap = st.rpc.filter(([n]) => n === 'fn_izo_dosar_aplica')
+    expect(ap).toHaveLength(2); expect(ap[1][1]).toEqual(ap[0][1]); expect(ap[0][1].p_payload).toEqual(payload)
+    expect(m.q('[data-testid="dosar-rezultat"]').textContent).toMatch(/import #11/)
+  })
+
   it('aceeași sudură în două fișiere = blocant local cu ambele poziții; fără apel la server', async () => {
     const m = await monteaza({ cititor: cititorMulti })
     await m.alegeFisiere(['F1.xlsx', 'F2dublu.xlsx'])

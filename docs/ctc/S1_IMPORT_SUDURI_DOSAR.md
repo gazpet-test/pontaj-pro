@@ -181,7 +181,9 @@ apoi citirile se compun (`compuneCitiri`, `src/lib/izoImportSuduriDosar.js`) în
   același în toate (`fișierele sunt ale unor tronsoane diferite: F1 T3, F2 T4`); același conținut ales de două ori = refuz; un fișier fără niciun rând de
   sudură = refuz; cel mult 9 fișiere.
 * **Aceeași sudură (aceeași cheie normalizată) în două fișiere** = blocant `sudura_in_doua_fisiere` cu ambele poziții (`T3S12 (F1:322 și F2:97)`) — nu se
-  alege tacit una. În același fișier rămâne `indicativ_dublat` (cu pozițiile `Fk:rând`).
+  alege tacit una. În același fișier rămâne `indicativ_dublat` (cu pozițiile `Fk:rând`). Și remedierile numerotate: identitatea de bază a unui `R2…` vine
+  din normalizatorul aliniat cu serverul (`T3S5R2` → `T3S5`), deci `T3S5` în F1 + `T3S5R2` în F2 (sau R2 în ambele) = tot `sudura_in_doua_fisiere`; o
+  pereche sudură + R2 în ACELAȘI fișier o decide serverul, ca la un singur fișier. Tabelul pe fișier arată separat sudurile și remedierile R2….
 * **Racordurile și rândurile sărite** se raportează pe fișierul lor (avertismentele au `Fk:rând`, tabelul fișierelor are numărătorile pe fișier). Plafonul
   de racorduri (cel mult 2) rămâne pe tot importul, ca la server.
 * **`rand` în payload** = `k·100000 + rândul din fișierul k` (F2:97 → 200097; încape în 1..1000000 pentru k ≤ 9 și rânduri ≤ 99 999). Rămâne decodabil

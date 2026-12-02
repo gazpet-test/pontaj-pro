@@ -271,7 +271,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
               <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>1. Citirea fișierelor <span style={{ color:G.muted, fontWeight:400 }}>· {nFisiere} fișiere comasate într-un singur import, în ordinea de mai jos · tronsonul din fișiere: {fisier.citire.tronson_text || '—'}</span></div>
               <div style={{ overflow:'auto', border:`1px solid ${G.border2}`, borderRadius:8, marginBottom:6 }}>
                 <table style={{ width:'100%', borderCollapse:'collapse' }}>
-                  <thead><tr>{['', 'Fișier', 'Foaie', 'Tronson', 'Suduri', 'Racorduri', 'Sărite', 'Blocante', 'Amprentă', ''].map((h, i) => <th key={i} style={S.th}>{h}</th>)}</tr></thead>
+                  <thead><tr>{['', 'Fișier', 'Foaie', 'Tronson', 'Suduri', 'R2…', 'Racorduri', 'Sărite', 'Blocante', 'Amprentă', ''].map((h, i) => <th key={i} style={S.th}>{h}</th>)}</tr></thead>
                   <tbody>{fisier.citire.compus.fisiere.map((f, i) => {
                     const pf = local.numar.pe_fisier?.[i] || {}
                     return (
@@ -279,7 +279,7 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
                         <td style={S.td}><b>F{f.k}</b></td><td style={S.td}>{f.nume}</td>
                         <td style={S.td}>{f.foaie ? `„${f.foaie}” (${f.format === 'centralizator_dwg' ? 'centralizator beneficiar' : 'schemă internă'})` : 'nerecunoscută'}</td>
                         <td style={S.td}>{f.tronson_text || '—'}{f.tronson_sursa === 'nume_fisier' ? ' (din nume)' : ''}</td>
-                        <td style={S.td}>{pf.suduri ?? 0}</td><td style={S.td}>{pf.racorduri ?? 0}</td><td style={S.td}>{pf.sarite ?? 0}</td><td style={{ ...S.td, color: pf.blocante ? G.red : G.text }}>{pf.blocante ?? 0}</td>
+                        <td style={S.td}>{pf.suduri ?? 0}</td><td style={S.td}>{pf.remedieri ?? 0}</td><td style={S.td}>{pf.racorduri ?? 0}</td><td style={S.td}>{pf.sarite ?? 0}</td><td style={{ ...S.td, color: pf.blocante ? G.red : G.text }}>{pf.blocante ?? 0}</td>
                         <td style={{ ...S.td, fontFamily:'monospace', fontSize:11 }}>{f.sha256 ? f.sha256.slice(0, 12) : '—'}</td>
                         <td style={{ ...S.td, whiteSpace:'nowrap' }}>
                           <button style={{ ...S.btnS, padding:'2px 8px' }} disabled={blocat || citind || i === 0} onClick={() => muta(i, -1)} title="mai sus" data-testid="dosar-fisier-sus">↑</button>{' '}
