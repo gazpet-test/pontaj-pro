@@ -243,7 +243,11 @@ export function mapeazaRaspunsEdge({ data = null, error = null, status = null, c
     if (codB === 'drept_indisponibil') return { tip: 'eroare', mesaj: 'Dreptul nu s-a putut verifica pe server (eroare la citirea dreptului, nu lipsă de drept). Nimic consumat; încearcă din nou sau introdu rândurile manual.' }
     if (codB === 'fara_drept' || st === 401 || st === 403 || /forbidden|neautoriz/i.test(codB)) return { tip: 'drept', mesaj: 'Citirea cu AI o pornesc doar managerul de proiect, responsabilul CTC sau owner-ul.' }
     if (/ciorna|stare/i.test(codB)) return { tip: 'stare', mesaj: msgB || 'Buletinul nu mai e ciornă.' }
-    if (/invalid|json|schema/i.test(codB)) return { tip: 'invalid', mesaj: `Citirea AI nu a trecut validarea${msgB ? `: ${msgB}` : ''}. Încearcă „Citește din nou” sau introdu manual.` }
+    // motivul exact al refuzului (ex. „randuri[12].rezultat: rezultat necunoscut”) — fără el, o citire plătită refuzată nu se poate diagnostica
+    if (/invalid|json|schema/i.test(codB)) {
+      const det = txt(b?.detaliu ?? '').slice(0, 300)
+      return { tip: 'invalid', mesaj: `Citirea AI nu a trecut validarea${msgB ? `: ${msgB}` : ''}${det ? ` (motiv: ${det})` : ''}. Încearcă „Citește din nou” sau introdu manual.` }
+    }
     if (numeErr === 'FunctionsFetchError' || numeErr === 'FunctionsRelayError' || st === 0 || st >= 500) {
       return { tip: 'necunoscut', mesaj: 'Funcția de citire nu a răspuns (nepublicată, rețea sau eroare de server). Dacă citirea a pornit, costul poate fi consumat: nu se reîncearcă automat. Poți introduce rândurile manual.' }
     }
