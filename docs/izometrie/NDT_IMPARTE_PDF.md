@@ -56,6 +56,15 @@ răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazi
 * **rezultatul plătit nesalvat NU e 200**: funcția răspunde 503 `rezultat_nesalvat` cu datele salvării (`reluare`: cheie, rezultat, cost);
   ecranul arată „⚠ Rezultat nesalvat” cu **„Reia salvarea”** (RPC-ul, aceeași cheie), apoi cere din nou împărțirea cu aceeași cheie → `gata`,
   fără plată nouă; „Încarcă” nu pleacă până atunci;
+* **salvarea restantă nu se pierde (runda 3, review r2 P1)**: datele reluării stau SEPARAT de rezultatul afișat (un răspuns ulterior, ex.
+  „în curs”, nu le mai poate înlocui) și în browser (localStorage, o intrare pe cheia cererii, prefix `izoNdtImpartire:`, scrisă și recitită;
+  scrisă înaintea verificării tokenului, deci și cu panoul închis cât răspunsul era în drum). Cât există, **nicio cerere nouă** pe acel PDF:
+  „Citește din nou antetul” / „Împarte PDF-ul” / granițele de mână sunt dezactivate, iar garda din cod (`citesteAntet`) refuză oricum,
+  „Încarcă” la fel, „Pornește o împărțire nouă” nu apare. Redeschis panoul și ales același PDF (proiect + tronson + amprentă), salvarea
+  restantă revine cu cheia și fișierul urcat ale ei. Iese DOAR la un rezultat dovedit al reluării: salvată (id) sau refuz cert al RPC-ului
+  (55000 deja încheiată altfel / 22023 inexistentă sau altă formă); **42501**, rețeaua, 5xx = necunoscut → rămâne (ca la `sud_citiri`). Sau
+  când omul alege „Renunță la el” (confirmare; o împărțire nouă se plătește din nou). Dacă browserul n-o poate păstra: avertisment, iar
+  închiderea panoului / alt fișier cer confirmare;
 * **cheia în ecran** (`cheiaDupaRaspuns`): se șterge DOAR când e sigur că pe ea nu s-a plătit nimic, niciodată (refuzurile de după ce
   rezervarea a creat rândul în același apel: plafon, numărare; altă cerere pe sursă; limita; migrarea lipsă; `esuat` cu 0 cunoscut), sau la
   refuzurile de dinaintea cererii (arhiva, dreptul, fișierul, granițele) DOAR dacă cheia n-a mai fost folosită; orice posibilă plată (rețea,

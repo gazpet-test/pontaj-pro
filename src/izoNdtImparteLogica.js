@@ -120,14 +120,74 @@ export function mapeazaRaspunsImparte({ data = null, error = null, status = null
 
 /**
  * Eroarea RPC-ului fn_sud_impartire_salveaza la „Reia salvarea” → ce urmează. ok = salvată (sau deja salvată identic) → cererea se reia cu
- * aceeași cheie; refuz (22 / 42 / 55: altă formă, alt autor, deja încheiată altfel) = rezultatul nu se mai poate salva; altceva = necunoscut
- * (rețea / 5xx: se poate relua din nou, tot fără plată).
+ * aceeași cheie; refuz = DOAR codurile de reguli ale funcției care dovedesc că salvarea nu mai poate reuși: 55000 (cererea e deja încheiată
+ * altfel), 22023 (cerere inexistentă / rezultat de altă formă). 42501 NU dovedește nimic (dreptul / sesiunea se verifică înaintea cheii, ca la
+ * sud_citiri, PR #1222): salvarea restantă rămâne. Altceva (rețea / 5xx / funcția lipsă) = necunoscut: se poate relua din nou, fără plată (L05).
  */
 export function mapeazaReluareSalvare({ data = null, error = null } = {}) {
-  if (!error && Number.isSafeInteger(Number(data)) && Number(data) > 0) return { tip: 'ok' }
+  if (!error && (typeof data === 'number' || typeof data === 'string') && Number.isSafeInteger(Number(data)) && Number(data) > 0) return { tip: 'ok' }
   const c = String(error?.code || '')
-  if (/^(?:22|23|42|55)/.test(c)) return { tip: 'refuz', mesaj: 'Rezultatul nu mai poate fi salvat (refuzat de server). Pornește o împărțire nouă (se plătește din nou citirea antetelor).' }
+  if (c === '55000' || c === '22023') return { tip: 'refuz', mesaj: 'Rezultatul nu mai poate fi salvat (refuzat de server). Pornește o împărțire nouă (se plătește din nou citirea antetelor).' }
+  if (c === '42501') return { tip: 'necunoscut', mesaj: 'Serverul nu a primit salvarea: dreptul / sesiunea nu au putut fi dovedite acum. Rezultatul rămâne păstrat: reia salvarea după ce te reconectezi (nu se plătește).' }
   return { tip: 'necunoscut', mesaj: 'Salvarea nu a fost confirmată (rețea / server). Reia salvarea din nou: nu se plătește.' }
+}
+
+// ── salvarea restantă a împărțirii, păstrată în browser (review PR #1255 r2 P1) ──────────────
+// După 503 „rezultat_nesalvat”, datele reluării (cheia, rezultatul plătit, costul) sunt SINGURA cale de a salva citirea fără o nouă plată.
+// Ele trăiesc separat de rezultatul afișat (un răspuns ulterior, ex. „în curs”, nu le poate înlocui) și în localStorage, o intrare pe CHEIA
+// cererii (nu o listă comună: două taburi nu-și suprascriu intrările), ca la sud_citiri (PR #1222). Intrarea se scrie la primirea
+// răspunsului și iese DOAR la un rezultat dovedit al reluării (salvată / refuz cert 55000 / 22023) sau când omul renunță explicit.
+export const PREFIX_RESTANTA_IMPARTIRE = 'izoNdtImpartire:'
+const RE_SHA = /^[0-9a-f]{64}$/
+
+function restantaValida(x) {
+  return esteObiect(x) && x.v === 1 && typeof x.cheie === 'string' && RE_UUID.test(x.cheie)
+    && Number.isSafeInteger(x.proiect_id) && x.proiect_id > 0 && Number.isSafeInteger(x.tronson_id) && x.tronson_id > 0
+    && typeof x.sha === 'string' && RE_SHA.test(x.sha) && typeof x.path === 'string' && RE_UUID_CALE.test(x.path)
+    && x.path.split('/')[0] === String(x.proiect_id) && x.path.split('/')[1] === String(x.tronson_id)
+    && valideazaReluare(x.reluare, x.cheie) !== null && typeof x.creat_la === 'string'
+}
+
+/** Intrarea salvării restante (forma păstrată în browser); null dacă datele nu au forma așteptată. */
+export function restantaImpartire({ cheie, proiectId, tronsonId, sha, path, reluare, creatLa = new Date().toISOString() }) {
+  const x = { v: 1, cheie, proiect_id: proiectId, tronson_id: tronsonId, sha, path, reluare, creat_la: creatLa }
+  return restantaValida(x) ? x : null
+}
+
+/** Scrie intrarea și o recitește; true doar dacă ce s-a citit e identic cu ce s-a scris (stocare lipsă / plină / refuzată = false). */
+export function scrieRestantaImpartire(stocare, x) {
+  if (!stocare || !restantaValida(x)) return false
+  const k = PREFIX_RESTANTA_IMPARTIRE + x.cheie, v = JSON.stringify(x)
+  try { stocare.setItem(k, v); return stocare.getItem(k) === v } catch { return false }
+}
+
+/** Scoate intrarea cheii; true dacă după ștergere nu mai există. */
+export function stergeRestantaImpartire(stocare, cheie) {
+  if (!stocare) return false
+  try { stocare.removeItem(PREFIX_RESTANTA_IMPARTIRE + cheie); return stocare.getItem(PREFIX_RESTANTA_IMPARTIRE + cheie) === null } catch { return false }
+}
+
+/**
+ * Salvările restante păstrate pentru PDF-ul ales (proiect + tronson + amprentă), cele mai noi întâi. Intrările cu altă formă se numără, nu
+ * dispar tăcut (L12); eroarea de citire a stocării = { eroare } (L18: nu „nimic restant”).
+ * @returns {{intrari: object[], invalide: number, eroare: string|null}}
+ */
+export function restanteImpartire(stocare, { proiectId, tronsonId, sha }) {
+  if (!stocare) return { intrari: [], invalide: 0, eroare: null }
+  const intrari = []
+  let invalide = 0
+  try {
+    for (let i = 0; i < stocare.length; i++) {
+      const k = stocare.key(i)
+      if (typeof k !== 'string' || !k.startsWith(PREFIX_RESTANTA_IMPARTIRE)) continue
+      let x = null
+      try { x = JSON.parse(stocare.getItem(k)) } catch { x = null }
+      if (!restantaValida(x) || PREFIX_RESTANTA_IMPARTIRE + x.cheie !== k) { invalide++; continue }
+      if (x.proiect_id === proiectId && x.tronson_id === tronsonId && x.sha === sha) intrari.push(x)
+    }
+  } catch (e) { return { intrari: [], invalide, eroare: e?.message || String(e) } }
+  intrari.sort((a, b) => (a.creat_la < b.creat_la ? 1 : a.creat_la > b.creat_la ? -1 : 0))
+  return { intrari, invalide, eroare: null }
 }
 
 // O SINGURĂ listă (L19): copia lui MOTIVE_BLOCANTE din supabase/functions/izo-ndt-citeste/antet.ts; paritatea e în cazuri_antet.json.

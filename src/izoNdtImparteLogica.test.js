@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import {
   ERORI_CHEIE_NEFOLOSITA, ERORI_INAINTEA_CERERII, FORMAT_GARDA, MOTIVE_BLOCANTE, cheiaDupaRaspuns, citiriGarda, gardaAntet, mapeazaRaspunsImparte, mapeazaReluareSalvare,
   numeParte, parseazaParti, poateInregistra, valideazaPropuneri, valideazaReluare, valoriDinPropunere,
+  PREFIX_RESTANTA_IMPARTIRE, restantaImpartire, scrieRestantaImpartire, stergeRestantaImpartire, restanteImpartire,
 } from './izoNdtImparteLogica.js'
 import { canonNumar, metodaDinCamp } from './lib/ndtAntet.js'
 import { citireLocalaDinServer } from './izoNdtImportDosar.js'
@@ -102,11 +103,53 @@ describe('erorile edge-ului → mesaj + soarta cheii (L05, review PR #1255 r1 P1
       expect(valideazaReluare(rau, K), JSON.stringify(rau)).toBeNull()
     }
   })
-  it('reluarea salvării: id = ok; 22 / 42 / 55 = refuz; rețea / 5xx = necunoscut (se poate relua, fără plată)', () => {
+  it('reluarea salvării: id = ok; DOAR 55000 / 22023 (codurile de reguli ale fn_sud_impartire_salveaza) = refuz cert; 42501 / rețea / 5xx = necunoscut (r3)', () => {
     expect(mapeazaReluareSalvare({ data: 12, error: null }).tip).toBe('ok')
-    for (const c of ['22023', '42501', '55000']) expect(mapeazaReluareSalvare({ data: null, error: { code: c } }).tip, c).toBe('refuz')
-    for (const c of ['', '57014', 'PGRST301']) expect(mapeazaReluareSalvare({ data: null, error: { code: c } }).tip, c).toBe('necunoscut')
-    expect(mapeazaReluareSalvare({ data: null, error: null }).tip).toBe('necunoscut')
+    expect(mapeazaReluareSalvare({ data: '12', error: null }).tip).toBe('ok')
+    for (const c of ['22023', '55000']) expect(mapeazaReluareSalvare({ data: null, error: { code: c } }).tip, c).toBe('refuz')
+    // 42501: dreptul / sesiunea se verifică înaintea cheii (ca la sud_citiri, PR #1222) → nu dovedește că salvarea nu mai poate reuși
+    for (const c of ['42501', '42883', '23505', '', '57014', 'PGRST301', '08006']) expect(mapeazaReluareSalvare({ data: null, error: { code: c } }).tip, c).toBe('necunoscut')
+    for (const d of [null, 0, -1, true, {}, 1.5]) expect(mapeazaReluareSalvare({ data: d, error: null }).tip, JSON.stringify(d)).toBe('necunoscut')
+  })
+})
+
+describe('salvarea restantă păstrată în browser (review PR #1255 r2 P1)', () => {
+  const K = '1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f', K2 = '2e3f4051-6b7c-4d8e-9fa0-1b2c3d4e5f60', SHA = 'a'.repeat(64)
+  const REL = (k = K) => ({ p_cheie: k, p_rezultat: { versiune: 1, pagini: [{ pagina: 1 }] }, p_cost_usd: 0.0014, p_cost_cunoscut: true, p_eroare: null })
+  const X = (o = {}) => restantaImpartire({ cheie: K, proiectId: 1, tronsonId: 50, sha: SHA, path: SURSA, reluare: REL(), creatLa: '2026-12-02T10:00:00Z', ...o })
+  // stocare în memorie cu interfața Storage (length / key / getItem / setItem / removeItem)
+  const stocare = (init = {}, { rupta = false } = {}) => {
+    const m = new Map(Object.entries(init))
+    return { get length() { return m.size }, key: i => [...m.keys()][i] ?? null, getItem: k => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => { if (rupta) throw new Error('QuotaExceededError'); m.set(k, String(v)) }, removeItem: k => { m.delete(k) }, _m: m }
+  }
+  it('intrarea: doar cu cheia reluării, calea în proiectul + tronsonul ei, amprenta hex; altfel null', () => {
+    expect(X()).toMatchObject({ v: 1, cheie: K, proiect_id: 1, tronson_id: 50, sha: SHA, path: SURSA })
+    expect(X({ reluare: REL(K2) })).toBeNull()                 // datele reluării pe altă cheie
+    expect(X({ tronsonId: 51 })).toBeNull()                    // calea e în tronsonul 50
+    expect(X({ sha: 'x' })).toBeNull()
+    expect(X({ path: '1/50/x.pdf' })).toBeNull()
+  })
+  it('o intrare pe CHEIE, scrisă și recitită; ștergerea scoate doar cheia ei; stocarea ruptă = false (nu „păstrată”)', () => {
+    const s = stocare()
+    expect(scrieRestantaImpartire(s, X())).toBe(true)
+    expect(scrieRestantaImpartire(s, X({ cheie: K2, reluare: REL(K2), creatLa: '2026-12-02T11:00:00Z' }))).toBe(true)
+    expect([...s._m.keys()].sort()).toEqual([PREFIX_RESTANTA_IMPARTIRE + K, PREFIX_RESTANTA_IMPARTIRE + K2])
+    expect(restanteImpartire(s, { proiectId: 1, tronsonId: 50, sha: SHA }).intrari.map(x => x.cheie)).toEqual([K2, K])   // cea mai nouă întâi
+    expect(stergeRestantaImpartire(s, K2)).toBe(true)
+    expect(restanteImpartire(s, { proiectId: 1, tronsonId: 50, sha: SHA }).intrari.map(x => x.cheie)).toEqual([K])
+    expect(scrieRestantaImpartire(stocare({}, { rupta: true }), X())).toBe(false)
+    expect(scrieRestantaImpartire(null, X())).toBe(false)
+    expect(scrieRestantaImpartire(s, { ...X(), reluare: null })).toBe(false)
+  })
+  it('căutarea: doar același proiect + tronson + amprentă; intrările stricate se numără (L12); stocarea care aruncă = eroare (L18)', () => {
+    const s = stocare({ [PREFIX_RESTANTA_IMPARTIRE + K]: JSON.stringify(X()), [PREFIX_RESTANTA_IMPARTIRE + K2]: '{stricat', 'izoNdtCitire:x': '{}',
+      [PREFIX_RESTANTA_IMPARTIRE + 'alta']: JSON.stringify(X()) })
+    expect(restanteImpartire(s, { proiectId: 1, tronsonId: 50, sha: SHA })).toMatchObject({ intrari: [expect.objectContaining({ cheie: K })], invalide: 2, eroare: null })
+    expect(restanteImpartire(s, { proiectId: 1, tronsonId: 50, sha: 'b'.repeat(64) }).intrari).toEqual([])
+    expect(restanteImpartire(s, { proiectId: 2, tronsonId: 50, sha: SHA }).intrari).toEqual([])
+    const rupta = { get length() { throw new Error('SecurityError') } }
+    expect(restanteImpartire(rupta, { proiectId: 1, tronsonId: 50, sha: SHA })).toMatchObject({ intrari: [], eroare: 'SecurityError' })
   })
 })
 
