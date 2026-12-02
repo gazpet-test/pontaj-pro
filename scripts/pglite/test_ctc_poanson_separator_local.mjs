@@ -14,6 +14,9 @@
 // 1b (review r1 P1-1 / P1-2 / P2): blocul CONSUMATORI identic în migrare / revenire; constantele = 8 RPC-uri + 9 CHECK-uri S9a scrise de mână (corpurile din
 //    revenirea 20270126a); contraexemplele (CHECK pe md5-ul listelor, wrapper + index parțial, wrapper pe două niveluri, BEGIN ATOMIC, RPC schimbat) =
 //    refuz, și pe revenire; preview-ul rulat pe bază (fără \echo).
+// 1c (runda 2, preview-ul producției 02.12 + clona: „închiderea depășește 40”): corpul REAL al porții fn_izo_porti_lipsa() din 20261230a (U&" doar ca text:
+//    comentariu + regex-ul porții) + 45 de apelanți: regula nouă (excepția revizuită) trece, regula veche reproduce refuzul; excepția e îngustă (corp / schemă / nume schimbate,
+//    alt corp cu U&" = refuz); preview-ul anunță corpurile cu U&" și trunchierea.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_ctc_poanson_separator_local.mjs
 //   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite; --scrie-obiecte rescrie lista L15; --diag-inchidere tipărește
 //    amprentele închiderii / consumatorilor calculate pe bază, pentru actualizarea constantelor)
@@ -189,8 +192,11 @@ console.log('0. validatorul runnerului, fișierele, detectorul porților')
   try { det = { ok: true, out: execFileSync('node', [join(ROOT, 'scripts/izometrie/porti_regula.mjs')], { encoding: 'utf8', cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] }) } }
   catch (e) { det = { ok: false, out: String(e.stdout || '') + String(e.stderr || e.message) } }
   ok(det.ok, 'detectorul porților Izometrie (CI izometrie-porti-regula) trece pe tot depozitul: ' + det.out.trim().split('\n').slice(-2).join(' | ').slice(0, 200))
-  ok(/^-- IZO_PORTI: neatins — .{10,}$/m.test(MIG) && /^-- IZO_PORTI: neatins — .{10,}$/m.test(REV) && !MIG.includes('fn_izo_porti') && !REV.includes('fn_izo_porti'),
-    'migrarea și revenirea: declarația „IZO_PORTI: neatins”, fără apeluri ale porților')
+  // runda 2: numele porții apare DOAR în comentarii și în literalul excepției U& (text comparat, niciodată chemat / executat)
+  const faraExc = t => t.replace(/^\s*--.*$/gm, '').split(`'public.fn_izo_porti_lipsa()=23da4c3c9e4639f3600197f3d7b88977'`).join("''")
+  ok(/^-- IZO_PORTI: neatins — .{10,}$/m.test(MIG) && /^-- IZO_PORTI: neatins — .{10,}$/m.test(REV) && !/fn_izo_/i.test(faraExc(MIG)) && !/fn_izo_/i.test(faraExc(REV))
+    && MIG.split('fn_izo_porti_lipsa()=').length === 2 && REV.split('fn_izo_porti_lipsa()=').length === 2,
+    'migrarea și revenirea: declarația „IZO_PORTI: neatins”, fără apeluri fn_izo_* (numele porții doar în comentarii + literalul excepției, o dată)')
 }
 
 console.log('1. constantele: amprentele din textul 20270126a; schimbările exacte; revenirea verbatim')
@@ -275,6 +281,80 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
   await db.exec(PRE.split('\n').filter(l => !l.startsWith('\\echo')).join('\n'), { onNotice: n => note2.push(n.message) })
   ok(note2.some(n => /inchidere_egal=(f|false) \|/.test(n)) && note2.some(n => /^inchiderea: .*zz_wrap/.test(n)), 'preview 1b: wrapperul cu MAJUSCULE apare în închidere, inchidere_egal = f')
   await db.close()
+}
+
+console.log('1c. runda 2 (preview-ul producției 02.12: închiderea > 40): excepția U& = corpul REAL al porții fn_izo_porti_lipsa(); închiderea = cele 8 RPC-uri')
+{
+  // Pe producție singurul corp cu U&" e poarta Izometriei (U&" doar ca text: comentariu + regex-ul porții); ea + cei 65 care o cheamă tranzitiv intrau în închidere (76 > 40).
+  // Aici: corpul REAL din 20261230a (amprenta recalculată din text = sursă independentă de constantă) + 45 de apelanți în trei niveluri.
+  const PORTI = citeste('supabase/migrations/20261230a_izometrie_porti_reconciliere.sql')
+  const EXC = 'public.fn_izo_porti_lipsa()=23da4c3c9e4639f3600197f3d7b88977'
+  const cPorti = corp(PORTI, 'CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[]')
+  const PRE = citeste(F_PREVIEW)
+  ok(cPorti && `public.fn_izo_porti_lipsa()=${md5(cPorti)}` === EXC && BLOC(MIG).split(`NOT IN ('${EXC}')`).length === 2 && PRE.split(`NOT IN ('${EXC}')`).length === 2
+    && PRE.includes(`v_u = '1:${EXC}'`), `excepția = amprenta corpului porții din TEXTUL 20261230a (${EXC.split('=')[1]}); aceeași constantă în migrare / revenire / preview`)
+  const liniiU = cPorti.split('\n').filter(l => /U&"/i.test(l))
+  // U&" apare doar ca TEXT: o linie de comentariu + literalul regex cu care poarta caută ea însăși U&" în alte corpuri (k.corp ~* ('u&"|…'))
+  ok(liniiU.length === 2 && liniiU.filter(l => /^\s*--/.test(l)).length === 1 && liniiU.filter(l => /~\* \('u&"\|/.test(l)).length === 1
+    && !/fn_ctc_|sudare_optiuni|poansoane_parseaza/i.test(cPorti),
+    'corpul porții: U&" doar ca text (1 comentariu + 1 literal regex al porții) și nu numește nicio funcție fn_ctc_ / listele / desfacerea')
+  // mutantul „regula veche” = excepția scoasă (constanta nu se mai potrivește cu nimic)
+  const FARA_EXC = t => aplica(t, [[`NOT IN ('${EXC}')`, `NOT IN ('-')`]])
+  const productie = async (db, { corpPorti = cPorti, apelanti = 45 } = {}) => {
+    await db.exec(`SET check_function_bodies = off;
+      CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $zzporti$${corpPorti}$zzporti$;
+      RESET check_function_bodies`)
+    for (let i = 0; i < apelanti; i++) {
+      await db.exec(`CREATE FUNCTION public.zz_izo_${i}() RETURNS text[] LANGUAGE sql STABLE AS $z$ SELECT ${i < 15 ? 'public.fn_izo_porti_lipsa()' : `public.zz_izo_${i - 15}()`} $z$`)
+    }
+  }
+  const preview = async (db, text) => {
+    await db.exec(`CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (version text PRIMARY KEY, name text, statements text[]);
+      INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('20270126120000', '20270126a_ctc_wps_sudori') ON CONFLICT DO NOTHING`)
+    const note = []
+    await db.exec(text.split('\n').filter(l => !l.startsWith('\\echo')).join('\n'), { onNotice: n => note.push(n.message) })
+    return note
+  }
+  {
+    const db = await bazaNoua()
+    await productie(db)
+    const s0 = await foto(db)
+    const r = await livreaza(db, MIG, { final: 'ROLLBACK' })
+    ok(r.ok && await foto(db) === s0, 'poarta reală + 45 de apelanți: $pre$ trece (închiderea = cele 8 RPC-uri, consumatorii = cele 9 CHECK-uri), ROLLBACK' + (r.ok ? '' : ': ' + r.eroare))
+    const rv = await livreaza(db, FARA_EXC(MIG), { final: 'ROLLBACK' })
+    ok(!rv.ok && /inchiderea depaseste 40 de functii/.test(rv.eroare || '') && await foto(db) === s0,
+      'regula veche (fără excepție) = refuzul văzut pe clonă / producție, reprodus: ' + (rv.eroare || 'APLICAT').slice(0, 100))
+    const n1 = await preview(db, PRE)
+    ok(n1.some(n => /inchidere_egal=(t|true) \| .*consumatori_egal=(t|true)$/.test(n)) && n1.some(n => /^corpuri cu U&: (.*) \| exceptie_egal=(t|true) \| inchidere_trunchiata=(f|false)$/.exec(n)?.[1] === `1:${EXC}`),
+      'preview 1b cu poarta reală: inchidere_egal = t, consumatori_egal = t, exceptie_egal = t, inchidere_trunchiata = f: ' + (n1.find(n => /^corpuri cu U&/.test(n)) || '-').slice(0, 130))
+    const n2 = await preview(db, FARA_EXC(PRE))
+    ok(n2.some(n => /inchidere_egal=(f|false) \|/.test(n)) && n2.some(n => /inchidere_trunchiata=(t|true)$/.test(n)),
+      'preview cu regula veche: inchidere_egal = f și inchidere_trunchiata = t (exact forma NOTICE-ului de pe producție, lista parțială anunțată)')
+    // revenirea are același bloc: trece cu poarta reală, regula veche o refuză
+    const a = await livreaza(db, MIG)
+    const s1 = await foto(db)
+    const vr = await revino(db, FARA_EXC(REV))
+    ok(a.ok && !vr.ok && /inchiderea depaseste 40 de functii/.test(vr.eroare || '') && await foto(db) === s1, 'revenirea cu regula veche = același refuz, nimic schimbat')
+    const v = await revino(db)
+    ok(v.ok && await foto(db) === s0, 'revenirea cu poarta reală + 45 de apelanți: trece, starea 20270126a' + (v.ok ? '' : ': ' + v.eroare))
+    await db.close()
+  }
+  // excepția e îngustă: corpul porții schimbat / același corp sub altă semnătură / alt corp cu U&" doar în comentariu = refuz (fail-closed ca înainte)
+  for (const [et, pregatire, re] of [
+    ['corpul porții schimbat (un comentariu în plus) + apelanții', db => productie(db, { corpPorti: cPorti + '\n-- schimbat\n' }), /inchiderea depaseste 40 de functii/],
+    ['corpul porții schimbat, fără apelanți', db => productie(db, { corpPorti: cPorti.replace('BEGIN', 'BEGIN\n  -- schimbat'), apelanti: 0 }), /inchiderea functiilor/],
+    ['același corp sub altă schemă', async db => { await productie(db, { apelanti: 0 }); await db.exec(`SET check_function_bodies = off; CREATE SCHEMA zz;
+      CREATE FUNCTION zz.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE plpgsql STABLE AS $zzporti$${cPorti}$zzporti$; RESET check_function_bodies`) }, /inchiderea functiilor/],
+    ['același corp sub alt nume', async db => { await productie(db, { apelanti: 0 }); await db.exec(`SET check_function_bodies = off;
+      CREATE FUNCTION public.fn_izo_porti_lipsa_2() RETURNS text[] LANGUAGE plpgsql STABLE AS $zzporti$${cPorti}$zzporti$; RESET check_function_bodies`) }, /inchiderea functiilor/],
+    ['alt corp cu U&" doar într-un comentariu', db => db.exec(`CREATE FUNCTION public.zz_c() RETURNS int LANGUAGE sql STABLE AS $z$ SELECT 1 -- U&"x"\n $z$`), /inchiderea functiilor/]]) {
+    const d2 = await bazaNoua()
+    await pregatire(d2)
+    const s0 = await foto(d2)
+    const r = await livreaza(d2, MIG)
+    ok(!r.ok && re.test(r.eroare || '') && await foto(d2) === s0, `${et} = refuz în $pre$, nimic schimbat: ${(r.eroare || 'APLICAT').slice(0, 110)}`)
+    await d2.close()
+  }
 }
 
 console.log('2. comportamentul după aplicare: cazurile, dry-run-ul de clonă, propunerea')

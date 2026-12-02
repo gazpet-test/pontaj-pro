@@ -31,19 +31,30 @@ SELECT md5(public.fn_ctc_sudare_optiuni()::text) = '214ba0e2588f376d3c63298de0b2
        public.fn_ctc_sudare_optiuni() ->> 'poanson_separatori' AS separatori_azi;
 \echo === 1b. inchiderea (functiile care cheama listele / desfacerea, tranzitiv) si consumatorii persistenti = cele revizuite de $pre$ (inchidere_egal = t, consumatori_egal = t)
 -- acelasi calcul ca blocul CONSUMATORI din migrare, doar citire (DO fara scrieri, in tranzactia READ ONLY); listele complete in NOTICE
+-- runda 2: exceptia U& revizuita (fn_izo_porti_lipsa(), U&" doar ca text: comentariu + regex-ul portii) ca in $pre$; NOTICE-ul „corpuri cu U&” arata toate corpurile cu U&"
+-- si daca exceptia se potriveste; inchidere_trunchiata = t daca bucla s-a oprit la plafonul de 40 (lista din NOTICE e atunci partiala)
 DO $c$
-DECLARE v_inch oid[] := ARRAY[to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)')]; v_nou oid[]; v_re text; v_a text; v_b text;
+DECLARE v_inch oid[] := ARRAY[to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)')]; v_nou oid[]; v_re text; v_a text; v_b text; v_u text; v_trunc boolean := false;
 BEGIN
   LOOP
     SELECT '\m(' || string_agg(DISTINCT regexp_replace(q.proname::text, '([^A-Za-z0-9_])', '\\\1', 'g'), '|') || ')\M' INTO v_re FROM pg_proc q WHERE q.oid = ANY (v_inch);
     SELECT array_agg(p.oid) INTO v_nou FROM pg_proc p
      WHERE p.oid <> ALL (v_inch)
-       AND (p.prosrc ~* v_re OR p.prosrc ~* 'U&"' OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+       AND (p.prosrc ~* v_re
+            OR (p.prosrc ~* 'U&"' AND p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), ''))
+                                      NOT IN ('public.fn_izo_porti_lipsa()=23da4c3c9e4639f3600197f3d7b88977'))
+            OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
                                           AND d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch)));
     EXIT WHEN v_nou IS NULL;
     v_inch := v_inch || v_nou;
-    EXIT WHEN cardinality(v_inch) > 40;
+    -- runda 2: același plafon ca $pre$; depășirea se ANUNȚĂ (inchidere_trunchiata = t), nu se mai confundă cu o închidere completă
+    IF cardinality(v_inch) > 40 THEN v_trunc := true; EXIT; END IF;
   END LOOP;
+  -- corpurile cu U&" (toate, orice schemă) și dacă excepția revizuită se potrivește (excepție_egal = t: exact fn_izo_porti_lipsa() cu corpul revizuit)
+  SELECT count(*) || ':' || coalesce(string_agg(x.s, ', ' ORDER BY x.s COLLATE "C"), '-') INTO v_u FROM (
+    SELECT p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), '')) AS s
+      FROM pg_proc p WHERE p.prosrc ~* 'U&"') x;
+  RAISE NOTICE 'corpuri cu U&: % | exceptie_egal=% | inchidere_trunchiata=%', v_u, v_u = '1:public.fn_izo_porti_lipsa()=23da4c3c9e4639f3600197f3d7b88977', v_trunc;
   SELECT count(*) || ':' || md5(string_agg(x.s, ',' ORDER BY x.s COLLATE "C")) INTO v_a FROM (
     SELECT p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), '')) AS s
       FROM pg_proc p WHERE p.oid = ANY (v_inch) AND p.oid NOT IN (to_regprocedure('public.fn_ctc_sudare_optiuni()'), to_regprocedure('public.fn_ctc_poansoane_parseaza(text)'))) x;

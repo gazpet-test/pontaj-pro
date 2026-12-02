@@ -25,9 +25,11 @@
 --   schemă) și cere EXACT căile revizuite: 8 RPC-uri S9a (semnătură + amprenta corpului) și, drept consumatori persistenți ai închiderii, EXACT cele 9
 --   CHECK-uri S9a (tabel + nume + amprenta definiției). Un CHECK nou, un index / o coloană generată / un view / o politică / un trigger / statistici pe
 --   oricare funcție din închidere (direct sau printr-un wrapper) = refuz. Limita declarată: numele construit dinamic într-un EXECUTE nu e văzut.
+--   Runda 2 (preview-ul producției 02.12: închiderea trecea de 40): un corp cu U&" intră fail-closed în închidere, CU EXCEPȚIA corpului revizuit al porții
+--   public.fn_izo_porti_lipsa() (U&" doar ca text: comentariu + regex-ul porții), fixat pe semnătură + amprentă; fără ea închiderea producției = EXACT cele 8 RPC-uri S9a.
 -- Fără lock-uri puternice: nicio relație existentă schimbată (doar corpurile din pg_proc); izo_suduri doar citit. Momentul declarat pentru diagnosticul
 --   runnerului = începutul schimbărilor.
--- IZO_PORTI: neatins — doar două funcții fn_ctc_ INVOKER, fără SQL dinamic, fără fn_izo_*; izo_suduri doar citit în preflight
+-- IZO_PORTI: neatins — doar două funcții fn_ctc_ INVOKER, fără SQL dinamic, fără apeluri fn_izo_* (numele porții e doar text comparat în excepția U&); izo_suduri doar citit în preflight
 -- Ordinea: DUPĂ 20270126a (aplicată pe producție 02.12.2026; cerută în $pre$ prin amprentele corpurilor). Ecranul (fila „WPS și sudori”) citește
 --   separatoarele din fn_ctc_sudare_optiuni(), deci textul de ajutor e corect înainte și după migrare (PR-ul de cod se poate face merge oricând).
 -- Revenire: supabase/revenire/20270127a_ctc_poanson_separator_ROLLBACK.sql (repune corpurile și comentariul de azi VERBATIM). Revenirea 20270126a
@@ -87,7 +89,12 @@ BEGIN
   -- >>> CONSUMATORI (bloc identic în migrare și în revenire; review r1 P1-1 / P1-2)
   -- Funcțiile sunt IMMUTABLE și citite de CHECK-uri: nimic nu are voie să le fi „înghețat” rezultatul în afara căilor REVIZUITE. (1) ÎNCHIDEREA: cele
   -- două funcții + orice funcție (orice schemă) al cărei corp numește una din închidere (textual, \m…\M, FĂRĂ deosebire de majuscule — identificatorii necitați se normalizează, review r2 P1; un corp cu U&"…" intră mereu, fail-closed; tranzitiv, cel mult 40) sau depinde de ea în pg_depend
-  -- (corpuri BEGIN ATOMIC). Închiderea revizuită (20270126a) = EXACT 8 RPC-uri S9a, fixate pe semnătură + amprenta corpului. (2) CONSUMATORII persistenți
+  -- (corpuri BEGIN ATOMIC). Excepția U& (runda 2, preview-ul producției 02.12): un corp REVIZUIT, fixat pe semnătură + amprentă, în care U&" e doar text — azi
+  -- public.fn_izo_porti_lipsa() (poarta Izometriei, 20261230a: U&" apare doar ca TEXT, într-un comentariu și în literalul regex cu care poarta caută ea
+  -- însăși U&" în alte corpuri; corpul nu numește listele / desfacerea). Fără excepție, el și
+  -- cei 65 care îl cheamă tranzitiv (porțile / RPC-urile Izometriei, accesul Execuției) intrau în închidere (76 > 40). Corpul lui schimbat sau orice alt corp
+  -- cu U&" = intră în închidere, ca înainte (refuz). Închiderea revizuită (20270126a) = EXACT 8 RPC-uri S9a, fixate pe semnătură + amprenta corpului; pe
+  -- producția din 02.12 închiderea calculată așa = aceleași 8 (aceeași amprentă). (2) CONSUMATORII persistenți
   -- (orice obiect din pg_depend în afara funcțiilor: CHECK, index, expresie, coloană generată / implicită, view, politică, trigger, statistici, partiționare)
   -- ai ÎNCHIDERII = EXACT cele 9 CHECK-uri S9a, fixate pe tabel + nume + amprenta definiției (citesc doar chei neschimbate, verificat în postcondiție).
   -- Orice altceva = refuz. Limita (declarată): un corp care construiește numele dinamic (EXECUTE pe text concatenat) nu intră în închiderea textuală.
@@ -97,7 +104,10 @@ BEGIN
     SELECT '\m(' || string_agg(DISTINCT regexp_replace(q.proname::text, '([^A-Za-z0-9_])', '\\\1', 'g'), '|') || ')\M' INTO v_re FROM pg_proc q WHERE q.oid = ANY (v_inch);
     SELECT array_agg(p.oid) INTO v_nou FROM pg_proc p
      WHERE p.oid <> ALL (v_inch)
-       AND (p.prosrc ~* v_re OR p.prosrc ~* 'U&"' OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+       AND (p.prosrc ~* v_re
+            OR (p.prosrc ~* 'U&"' AND p.pronamespace::regnamespace::text || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')=' || md5(replace(p.prosrc, chr(13), ''))
+                                      NOT IN ('public.fn_izo_porti_lipsa()=23da4c3c9e4639f3600197f3d7b88977'))
+            OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
                                           AND d.refclassid = 'pg_proc'::regclass AND d.refobjid = ANY (v_inch)));
     EXIT WHEN v_nou IS NULL;
     v_inch := v_inch || v_nou;
