@@ -76,6 +76,17 @@ răspuns” chiar după o cerere plătită, iar garda accepta un număr contrazi
   tronsonului, alt panou, „Deschide buletinul”, alt tab din Izometrie și închiderea paginii cer confirmare cât există o salvare restantă
   NEpăstrată în browser sau o cerere plătită în drum al cărei răspuns browserul nu l-ar putea păstra (la închiderea paginii: orice cerere
   în drum);
+* **cheia cererii păstrată în browser ÎNAINTEA trimiterii (runda 5, review r4 P1)**: înaintea fiecărei trimiteri, ecranul scrie (și
+  recitește) intrarea `trimisa` (prefix `izoNdtImpCerere:`, o intrare pe cheie): cheia + sursa (proiect, tronson, amprentă, calea urcată)
+  + corpul cererii (`ai`, granițe). Panoul închis / pagina reîncărcată cât răspunsul era în drum nu mai pierd cheia: la alegerea aceluiași
+  PDF intrarea se preia (cheie, fișier urcat, corp) și cererea se **repetă automat pe aceeași cheie** (`gata` = același rezultat, fără
+  plată; „în curs” = se așteaptă; „necunoscută” / eșuată = decide omul). Cât intrarea există, „Citește” / „Încarcă” / granițele pleacă tot pe
+  ea, nicio cheie nouă; garda dinaintea fiecărei cereri o recitește (și alte taburi se aud prin `storage`). Iese DOAR la rezultat cert
+  (`decizieCerereTrimisa`): cheie dovedit nefolosită (`cheiaDupaRaspuns` = null) sau rezultatul `ok` ajuns în panoul deschis (cu AI, dacă
+  vreo trimitere pe cheie a cerut AI); succesul ajuns după închiderea panoului o lasă pe loc. „Pornește o împărțire nouă” (explicit, apare
+  și la o eroare care se repetă pe cheia păstrată) scoate intrările sursei și urcă o copie nouă a fișierului. Stocarea nescriibilă: cererea
+  pleacă, iar închiderea panoului / alt tronson / alt tab cer confirmare cât e în drum (garda existentă). Citirea registrului picată =
+  același blocaj ca la salvările restante (L18);
 * **cheia în ecran** (`cheiaDupaRaspuns`): se șterge DOAR când e sigur că pe ea nu s-a plătit nimic, niciodată (refuzurile de după ce
   rezervarea a creat rândul în același apel: plafon, numărare; altă cerere pe sursă; limita; migrarea lipsă; `esuat` cu 0 cunoscut), sau la
   refuzurile de dinaintea cererii (arhiva, dreptul, fișierul, granițele) DOAR dacă cheia n-a mai fost folosită; orice posibilă plată (rețea,

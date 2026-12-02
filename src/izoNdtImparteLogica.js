@@ -206,6 +206,92 @@ export function restanteImpartire(stocare, { proiectId, tronsonId, sha }) {
   return { intrari, invalide, eroare: null }
 }
 
+// ── cererea TRIMISĂ, păstrată în browser ÎNAINTEA trimiterii (review PR #1255 r4 P1) ──────────────
+// Cheia cererii de împărțire nu mai trăiește doar în memoria panoului: înaintea fiecărei trimiteri se scrie (și se recitește) intrarea
+// „trimisa” = cheia + sursa (proiect, tronson, amprenta, calea urcată) + corpul cererii (ai, granițe). Un panou închis / o pagină reîncărcată
+// cât răspunsul era în drum nu mai pierde cheia: la alegerea aceluiași PDF intrarea se preia și cererea se REPETĂ pe aceeași cheie
+// (serverul: `gata` = același rezultat, fără plată; rezervată = „în curs”), nicio cheie nouă cât intrarea există (L05). O intrare pe cheie
+// (nu listă comună), prefix propriu, separat de salvările restante (`izoNdtImpartire:`). Iese DOAR la rezultat cert (decizieCerereTrimisa)
+// sau la „Pornește o împărțire nouă” (intenția nouă, explicită, a omului).
+export const PREFIX_CERERE_IMPARTIRE = 'izoNdtImpCerere:'
+
+// granițele trimise: intervale [a, b] consecutive de la pagina 1 (forma lui parseazaParti), cel mult 40 (limita edge-ului)
+function partiValide(p) {
+  if (!Array.isArray(p) || p.length < 1 || p.length > 40) return false
+  let urm = 1
+  for (const x of p) {
+    if (!Array.isArray(x) || x.length !== 2 || !Number.isSafeInteger(x[0]) || !Number.isSafeInteger(x[1]) || x[0] !== urm || x[1] < x[0] || x[1] > 999) return false
+    urm = x[1] + 1
+  }
+  return true
+}
+
+function cerereTrimisaValida(x) {
+  return esteObiect(x) && x.v === 1 && x.faza === 'trimisa' && typeof x.cheie === 'string' && RE_UUID.test(x.cheie)
+    && Number.isSafeInteger(x.proiect_id) && x.proiect_id > 0 && Number.isSafeInteger(x.tronson_id) && x.tronson_id > 0
+    && typeof x.sha === 'string' && RE_SHA.test(x.sha) && typeof x.path === 'string' && RE_UUID_CALE.test(x.path)
+    && x.path.split('/')[0] === String(x.proiect_id) && x.path.split('/')[1] === String(x.tronson_id)
+    && typeof x.ai === 'boolean' && (x.parti === null || partiValide(x.parti)) && typeof x.creat_la === 'string'
+}
+
+/** Intrarea „cerere trimisă” (forma păstrată în browser); null dacă datele nu au forma așteptată. */
+export function cerereTrimisa({ cheie, proiectId, tronsonId, sha, path, ai, parti = null, creatLa = new Date().toISOString() }) {
+  const x = { v: 1, faza: 'trimisa', cheie, proiect_id: proiectId, tronson_id: tronsonId, sha, path, ai, parti: parti ?? null, creat_la: creatLa }
+  return cerereTrimisaValida(x) ? x : null
+}
+
+/** Scrie intrarea și o recitește; true doar dacă ce s-a citit e identic cu ce s-a scris (stocare lipsă / plină / refuzată = false). */
+export function scrieCerereTrimisa(stocare, x) {
+  if (!stocare || !cerereTrimisaValida(x)) return false
+  const k = PREFIX_CERERE_IMPARTIRE + x.cheie, v = JSON.stringify(x)
+  try { stocare.setItem(k, v); return stocare.getItem(k) === v } catch { return false }
+}
+
+/** Scoate intrarea cheii; true dacă după ștergere nu mai există. */
+export function stergeCerereTrimisa(stocare, cheie) {
+  if (!stocare) return false
+  try { stocare.removeItem(PREFIX_CERERE_IMPARTIRE + cheie); return stocare.getItem(PREFIX_CERERE_IMPARTIRE + cheie) === null } catch { return false }
+}
+
+/**
+ * Cererile trimise ale PDF-ului ales (proiect + tronson + amprentă), cele mai noi întâi; intrările stricate se numără (L12), eroarea de citire
+ * a stocării = { eroare } (L18: nu „nimic trimis”).
+ * @returns {{intrari: object[], invalide: number, eroare: string|null}}
+ */
+export function cereriTrimise(stocare, { proiectId, tronsonId, sha }) {
+  if (!stocare) return { intrari: [], invalide: 0, eroare: null }
+  const intrari = []
+  let invalide = 0
+  try {
+    for (let i = 0; i < stocare.length; i++) {
+      const k = stocare.key(i)
+      if (typeof k !== 'string' || !k.startsWith(PREFIX_CERERE_IMPARTIRE)) continue
+      let x = null
+      try { x = JSON.parse(stocare.getItem(k)) } catch { x = null }
+      if (!cerereTrimisaValida(x) || PREFIX_CERERE_IMPARTIRE + x.cheie !== k) { invalide++; continue }
+      if (x.proiect_id === proiectId && x.tronson_id === tronsonId && x.sha === sha) intrari.push(x)
+    }
+  } catch (e) { return { intrari: [], invalide, eroare: e?.message || String(e) } }
+  intrari.sort((a, b) => (a.creat_la < b.creat_la ? 1 : a.creat_la > b.creat_la ? -1 : 0))
+  return { intrari, invalide, eroare: null }
+}
+
+/**
+ * Iese intrarea „trimisa” după acest răspuns? (L05: doar la rezultat cert)
+ *  * da — cheia e dovedit nefolosită (cheiaDupaRaspuns = null: nimic consumat pe ea, niciodată);
+ *  * da — rezultatul `ok` a ajuns în panoul deschis (`aplicat`) și cererea l-a cerut cu AI dacă vreo trimitere pe cheie a cerut AI
+ *    (`aiTrimis`; altfel rezervarea unei trimiteri anterioare cu AI rămâne de reconciliat);
+ *  * nu — orice altceva: rețea / 5xx / în curs / necunoscută / eșuată cu cost / nesalvat (salvarea restantă are cheia ei) / succes întârziat
+ *    după închiderea panoului (nimeni nu l-a văzut: la redeschidere se cere din nou pe ACEEAȘI cheie → `gata`, fără plată).
+ * @param {{ai?: boolean}} cer  cererea (cheia) din panou; `ai` = vreo trimitere pe cheie a cerut AI
+ */
+export function decizieCerereTrimisa(cer, r, { aplicat = false, aiTrimis = false } = {}) {
+  if (!cer) return 'pastreaza'
+  if (cheiaDupaRaspuns(cer, r) === null) return 'sterge'
+  if (r?.tip === 'ok' && aplicat === true && (aiTrimis === true || cer.ai !== true)) return 'sterge'
+  return 'pastreaza'
+}
+
 // O SINGURĂ listă (L19): copia lui MOTIVE_BLOCANTE din supabase/functions/izo-ndt-citeste/antet.ts; paritatea e în cazuri_antet.json.
 // Paginile aceluiași buletin se contrazic → garda BLOCHEAZĂ (deblocare doar MP / owner, cu motiv), oricât ar părea de citit restul.
 export const MOTIVE_BLOCANTE = ['numar_raport_diferit_de_anexa', 'numar_raport_ambiguu', 'numar_contradictoriu', 'metoda_contradictorie']
