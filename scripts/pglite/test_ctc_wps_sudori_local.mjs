@@ -305,9 +305,15 @@ const intre = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.leng
     "SELECT '/*'; DELETE FROM public.ctc_registru_semnaturi; SELECT '*/';",
     // review r5: relația precedentă cu „*” (moștenitorii) în listă
     'LOCK TABLE public.ctc_proceduri_sudare *,\n           public.ctc_registru_semnaturi\nIN ACCESS EXCLUSIVE MODE;', 'TRUNCATE public.ctc_poansoane *, public.ctc_registru_semnaturi;',
-    'TRUNCATE TABLE ONLY public.ctc_poansoane, ONLY public.ctc_registru_semnaturi *;']
-  const acceptate = ['-- ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER;', '/* TRUNCATE public.ctc_registru_semnaturi; */',
+    'TRUNCATE TABLE ONLY public.ctc_poansoane, ONLY public.ctc_registru_semnaturi *;',
+    // review r6 + lista albă: ONLY (rel), SQL dinamic (numele într-un literal executat), numele scris altfel (U&), o a doua citire, EXECUTE dinamic
+    'ALTER TABLE ONLY (public.ctc_registru_semnaturi)\n  DISABLE TRIGGER USER;', 'LOCK TABLE ONLY (public.ctc_poansoane),\n  public.ctc_registru_semnaturi IN ACCESS EXCLUSIVE MODE;',
+    "DO $x$ BEGIN EXECUTE 'ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER'; END $x$;",
+    'ALTER TABLE public.U&"ctc_registru_semnatur\\0069" DISABLE TRIGGER USER;', "DO $x$ BEGIN EXECUTE 'TRUNCATE public.ctc_' || 'registru_semnaturi'; END $x$;",
+    'CREATE VIEW public.zz AS SELECT * FROM public.ctc_registru_semnaturi;',
     "COMMENT ON FUNCTION public.fn_ctc_semnatari_verifica(bigint) IS 'citeste; nu face UPDATE public.ctc_registru_semnaturi';"]
+  const acceptate = ['-- ALTER TABLE public.ctc_registru_semnaturi DISABLE TRIGGER USER;', '/* TRUNCATE public.ctc_registru_semnaturi; */',
+    "/* nested /* LOCK public.ctc_registru_semnaturi */ */ SELECT 1;"]
   const rauR = refuzate.filter(x => { const e = extrage(cu(x)); return e.ok || !/schimba registrul S0b/.test(e.out) })
   const rauA = acceptate.filter(x => !extrage(cu(x)).ok)
   ok(!rauR.length && !rauA.length, `extractorul: ${refuzate.length} instrucțiuni pe registrul S0b refuzate, ${acceptate.length} comentarii / literali acceptate; abateri: ${[...rauR, ...rauA].join(' | ').slice(0, 200)}`)

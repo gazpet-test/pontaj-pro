@@ -137,10 +137,11 @@ for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a
 for obligatoriu in ('CREATE FUNCTION public.fn_ctc_poanson_adauga(', 'CREATE FUNCTION public.fn_ctc_executie_salveaza(', 'pg_advisory_xact_lock(',
                     'CREATE TRIGGER trg_ctc_sudare_poanson_garda', 'CREATE UNIQUE INDEX ctc_sudura_executii_cheie_uq'):
     if obligatoriu not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine: ' + obligatoriu)
-# registrul S0b e doar CITIT de S9a (fn_ctc_semnatari_verifica: FROM ... ctc_registru_semnaturi); nicio instructiune care il schimba / blocheaza (review r2-r4).
-# 1) O SINGURA trecere lexicala: comentariile (-- si /* */ imbricate) dispar, literalii '...' (si E'...') devin '', identificatorii "..." se scot din ghilimele
-#    (un literal care contine „--” nu mai ascunde ce urmeaza, o schema intre ghilimele e recunoscuta). Corpurile $f$...$f$ raman cod (se verifica si ele).
-# 2) Cuvantul-cheie, TABLE optional, ONLY / IF EXISTS, apoi o LISTA de relatii (ONLY si schema optionale la FIECARE) care contine registrul. Permis: FROM / JOIN.
+# registrul S0b e doar CITIT de S9a, intr-un SINGUR loc (fn_ctc_semnatari_verifica). LISTA ALBA (review r2-r6: o lista de forme interzise nu se inchide):
+# 1) O SINGURA trecere lexicala: comentariile (-- si /* */ imbricate) dispar; literalii '...' (si E'...') raman ca text (un EXECUTE '...' nu ascunde nimic),
+#    dar un „--” / „/*” din ei nu mai e comentariu; identificatorii "..." se scot din ghilimele (cei cu alte caractere devin _ident_).
+# 2) Numele registrului apare EXACT o data, in citirea cunoscuta; orice alta aparitie (ALTER, LOCK, ONLY (...), liste, *, GRANT, trigger, SQL dinamic ...) = refuz.
+#    In plus: niciun U&"..." / identificator ciudat (numele s-ar putea scrie altfel) si niciun EXECUTE dinamic (doar EXECUTE FUNCTION / GRANT EXECUTE ON).
 def lexical(s):
     out, i, n = [], 0, len(s)
     while i < n:
@@ -158,6 +159,7 @@ def lexical(s):
         c = s[i]
         if c == "'":
             esc = i > 0 and s[i - 1] in 'eE' and (i < 2 or not (s[i - 2].isalnum() or s[i - 2] == '_'))
+            inceput = i
             i += 1
             while i < n:
                 if esc and s[i] == '\\': i += 2; continue
@@ -165,7 +167,7 @@ def lexical(s):
                     if i + 1 < n and s[i + 1] == "'": i += 2; continue
                     i += 1; break
                 i += 1
-            out.append("''"); continue
+            out.append(s[inceput:i]); continue
         if c == '"':
             j, buf = i + 1, []
             while j < n:
@@ -177,11 +179,12 @@ def lexical(s):
             out.append(ident if re.fullmatch(r'\w+', ident) else '_ident_'); i = j + 1; continue
         out.append(c); i += 1
     return ''.join(out)
-REL = r'(ONLY\s+)?(\w+\s*\.\s*)?'
-SCHIMBA_S0B = (r'\b(ALTER\s+TABLE|LOCK(\s+TABLE)?|TRUNCATE(\s+TABLE)?|INSERT\s+INTO|UPDATE|DELETE\s+FROM|ON(\s+TABLE)?|DROP\s+\w+|COMMENT\s+ON\s+\w+)'
-               r'\s+(ONLY\s+)?(IF\s+EXISTS\s+)?(' + REL + r'\w+\s*\*?\s*,\s*)*' + REL + r'ctc_registru_semnaturi\b')   # „rel *,” = cu moștenitorii (review r5)
-if re.search(SCHIMBA_S0B, lexical(ddl_c), re.I):
-    sys.exit('sectiunea S9a extrasa schimba registrul S0b')
+lex = lexical(ddl_c)
+aparitii = re.findall(r'ctc_registru_semnaturi', lex, re.I)
+citire = re.findall(r'\bFROM\s+public\.ctc_registru_semnaturi\s+g\s+WHERE\s+g\.carte_id\s*=\s*p_carte\b', lex)
+if len(aparitii) != 1 or len(citire) != 1 or '_ident_' in lex or re.search(r'\bU&', lex, re.I) \
+   or re.search(r'\bEXECUTE\b(?!\s+(FUNCTION|PROCEDURE|ON)\b)', lex, re.I):
+    sys.exit('sectiunea S9a extrasa schimba registrul S0b (lista alba: o singura aparitie, citirea din fn_ctc_semnatari_verifica; %d aparitii)' % len(aparitii))
 if 'FROM public.ctc_registru_semnaturi g' not in ddl_c: sys.exit('sectiunea S9a extrasa nu contine citirea registrului S0b (fn_ctc_semnatari_verifica)')
 if RC.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')
 rev = RC[RC.index('\nLOCK TABLE ') + 1:]
