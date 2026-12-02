@@ -25,7 +25,7 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
 | `tronson` | `{ cod, sursa: 'text' | 'dosar' }`; text ≠ dosar = `null` + motiv „contradictoriu” |
 | `localizare` | `{ tip: interval | punct | ca_in_document, segmente, brut }`; `ca_in_document` = capetele exacte ale tronsonului (cu `--tronsoane`) |
 | `subtraversare` / `subtraversare_dedusa` | doar codul scris explicit (TA / TD / THC / CF); dedusa = între două PV-uri ale aceleiași subtraversări, aceeași zi (de confirmat) |
-| `obiect`, `cantitati` | doar ce scrie: tub de protecție / conductă; lungimi, număr de suduri, intervalul de suduri (text), număr de curbe |
+| `obiect`, `cantitati` | doar ce scrie: tub de protecție / conductă; lungimi (`L = …m`), număr de suduri / curbe DOAR în forma formularului „– N buc” (altă formă = problemă, fără valoare), toate intervalele de suduri (text) |
 | `planse_brut`, `proiect_nr`, `dispozitie`, `concluzii`, `se_poate_trece_la` | textele actului, întregi |
 | `texte_brute` | textul brut întreg al fiecărei rubrici (nr, data, faza, identificare, verificari, concluzii, se_poate), oricum s-ar fi citit valorile — pentru zona de import și cheia semantică |
 | `semnatari_roluri` | DOAR rolurile (ctc, sef_santier, diriginte, rte, proiectant); numele din subsol nu se citesc și nu ies nicăieri |

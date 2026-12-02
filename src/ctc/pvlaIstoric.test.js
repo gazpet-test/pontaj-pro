@@ -170,7 +170,7 @@ describe('tronson, subtraversare, cantități, obiect, roluri', () => {
     expect(citesteCantitati('curatare suprafete – 84 buc – TRONSON 6', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(84)
     expect(citesteCantitati('curatare suprafete – 84 buc – TRONSON 6').cantitati.n_suduri).toBeUndefined()
     expect(citesteCantitati('montare curba 10° = 3 buc curbe', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
-    expect(citesteCantitati('curatare TR2 S1 ÷ TR2 S121', 'CURATARE_SUDURI').cantitati.interval_suduri_brut).toBe('TR2 S1 ÷ TR2 S121')
+    expect(citesteCantitati('curatare TR2 S1 ÷ TR2 S121', 'CURATARE_SUDURI').cantitati.intervale_suduri_brut).toEqual(['TR2 S1 ÷ TR2 S121'])
   })
   it('obiectul doar când e scris', () => {
     expect(obiectDinText('CURATARE_SUDURI', 'curatare suduri tub de protectie DN800')).toBe('tub_protectie')
@@ -396,6 +396,13 @@ describe('regresii review r1 (Jakarinos)', () => {
     const c = citesteSursa([...baza, 'Concluzii : Conform.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
     expect(c.stare).toBe('sigur')
   })
+  it('r11: toate intervalele de suduri se păstrează; un cod de sudură în afara lor = problemă', () => {
+    const a = citesteCantitati('curatare suduri TR1 S1 - TR1 S5 si TR1 S8 - TR1 S12 - 10 buc - TRONSON 1', 'CURATARE_SUDURI')
+    expect(a.cantitati.intervale_suduri_brut).toEqual(['TR1 S1 - TR1 S5', 'TR1 S8 - TR1 S12'])
+    expect(a.probleme).toEqual([])
+    const b = citesteCantitati('curatare suduri TR1 S1 - TR1 S5 si S9 - 6 buc', 'CURATARE_SUDURI')
+    expect(b.probleme).toEqual(['cod de sudură în afara unui interval „S a ÷ S b”'])
+  })
   it('r6: localizarea doar în forma „(între) km a – km b” / „(la) km a” (listă albă)', () => {
     for (const t of ['km1+000 sau km1+100', 'intre km1+000 ori km1+100', 'aprox. km1+000', 'km1+000 (traversare drum)', 'intre km1+000 – km1+100 – km1+200',
       'zona podului', 'intre km1+000 si zona podului', 'intre km1+000 si km1+100', 'de la km1+000 si km1+100', 'intre km1+000', 'de la km1+000']) {
@@ -427,7 +434,7 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
     expect(citesteCantitati('curatare 2 - 5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
     expect(citesteCantitati('curatare din zona sudurilor TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1', 'CURATARE_SUDURI'))
-      .toEqual({ cantitati: { n_suduri: 108, interval_suduri_brut: 'TR1 S1 ÷ TR1 S108' }, probleme: [] })
+      .toEqual({ cantitati: { n_suduri: 108, intervale_suduri_brut: ['TR1 S1 ÷ TR1 S108'] }, probleme: [] })
     const b = citesteCantitati('curatare 2-5 buc si 3 buc suduri', 'CURATARE_SUDURI')
     expect(b.cantitati.n_suduri).toBeUndefined()
     expect(citesteLocalizare('intre km1+000 - km?+100')).toMatchObject({ ilizibil: true })

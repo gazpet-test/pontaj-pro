@@ -333,8 +333,11 @@ export function citesteCantitati(text, cod = null) {
     else if (lista.length > 1) probleme.push(`număr de ${et} scris de ${lista.length} ori`)
     else if (lista.length === 1) r[cheie] = Number(lista[0])
   }
-  const interval = /\b(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\s*(?:÷|-)\s*(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\b/.exec(n)
-  if (interval) r.interval_suduri_brut = spatii(b.slice(interval.index, interval.index + interval[0].length))
+  // TOATE intervalele de suduri scrise („TR1 S1 ÷ TR1 S108”, și mai multe), ca text; un cod de sudură rămas în afara lor = problemă
+  const RX_INTERVAL = /\b(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\s*(?:÷|-)\s*(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}\s*R?\b/g
+  const intervale = [...n.matchAll(RX_INTERVAL)]
+  if (intervale.length) r.intervale_suduri_brut = intervale.map(x => spatii(b.slice(x.index, x.index + x[0].length)))
+  if (/\bS\s*\d/.test(n.replace(RX_INTERVAL, ' '))) probleme.push('cod de sudură în afara unui interval „S a ÷ S b”')
   return { cantitati: r, probleme }
 }
 
