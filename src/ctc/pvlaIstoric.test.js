@@ -402,6 +402,13 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(tronsonDinText('executie sant – TRONSON 1/2')).toEqual({ ilizibil: true })
     expect(tronsonDinText('executie sant – TRONSONUL')).toEqual({ ilizibil: true })
     expect(tronsonDinText('executie sant – TRONSON 3.')).toEqual({ cod: 'T3' })
+    // r13
+    for (const t of ['TRONSON 1.2', 'TRONSON 1,2', 'TRONSON 1 - 2']) expect(tronsonDinText(t), t).toEqual({ ilizibil: true })
+    for (const t of ['subtraversare TD5.6', 'subtraversare TD5,6', 'subtraversare TD5 / 6']) expect(subtraversareDinText(t).ambiguu, t).toBeTruthy()
+    expect(tronsonDinText('astupat sant – TRONSON 11, km 3')).toEqual({ cod: 'T11' })
+    expect(citesteCantitati('curatare TR1 S1 - TR1 S5 R', 'CURATARE_SUDURI').probleme.some(p => p.startsWith('interval de suduri cu altă formă'))).toBe(true)
+    expect(citesteCantitati('curatare TR1 S1 - TR1 S5-6 - 4 buc', 'CURATARE_SUDURI').probleme.some(p => p.startsWith('interval de suduri cu altă formă'))).toBe(true)
+    expect(citesteCantitati('curatare din zona sudurilor TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1', 'CURATARE_SUDURI').probleme).toEqual([])
     expect(subtraversareDinText('subtraversare TD5A')).toEqual({ ambiguu: ['TD5A'] })
     expect(subtraversareDinText('subtraversare TD5/6')).toEqual({ ambiguu: ['TD5/6'] })
     expect(subtraversareDinText('subtraversare drum TD6 DC16')).toEqual({ cod: 'TD6' })

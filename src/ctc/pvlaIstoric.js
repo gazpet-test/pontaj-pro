@@ -69,6 +69,9 @@ export function normalizeazaText(s) {
 }
 
 const spatii = s => String(s ?? '').replace(/\s+/g, ' ').trim()
+// Un token (număr de tronson, cod de subtraversare, capăt de interval) se ia doar ÎNTREG: după el nu urmează literă / cifră și nici
+// „. , / ÷ -” urmat de cifră („TRONSON 1.2”, „TD5,6”, „S5/1”, „TRONSON 1-2”) — altfel e ilizibil, nu prefixul lui.
+const TOKEN_INTREG = String.raw`(?![\d\p{L}]|\s*[.,/÷-]\s*\d)`
 // o rubrică are conținut doar dacă are măcar o literă sau o cifră (punctele / liniuțele formularului = necompletat)
 const areContinut = s => /[\p{L}\p{N}]/u.test(String(s ?? ''))
 const fragment = (s, n = 80) => { const t = spatii(s); return t.length > n ? t.slice(0, n - 1) + '…' : t }
@@ -262,7 +265,7 @@ export function tronsonDinText(text) {
   const n = normalizeazaText(text)
   // numărul se ia ÎNTREG: lipit de literă / cifră / „-” / „/” + cifră („TRONSON 12A”, „TRONSON 1-2”) = ilizibil, nu prefixul;
   // fiecare „TRONSON” din text trebuie să dea un număr
-  const valide = [...n.matchAll(/\bTRONSON(?:UL|ULUI)?\s*(?:NR\.?\s*)?(\d{1,2})(?![\d\p{L}]|\s*[-/÷]\s*\d)/gu)]
+  const valide = [...n.matchAll(new RegExp(String.raw`\bTRONSON(?:UL|ULUI)?\s*(?:NR\.?\s*)?(\d{1,2})${TOKEN_INTREG}`, 'gu'))]
   if ((n.match(/\bTRONSON(?:UL|ULUI)?\b/g) || []).length !== valide.length) return { ilizibil: true }
   const nr = new Set(valide.map(m => Number(m[1])))
   if (nr.size === 1) return { cod: `T${[...nr][0]}` }
@@ -280,7 +283,7 @@ export function tronsonDinCale(cale) {
 export function subtraversareDinText(text) {
   const n = normalizeazaText(text)
   // codul se ia ÎNTREG („TD5A”, „TD5/6” = ambiguu, nu „TD5”); fiecare apariție „TA|TD|THC + cifră” trebuie să fie un cod valid
-  const valide = [...n.matchAll(/\b(THC|TA|TD)\s*-?\s*(\d{1,3})(?![\d\p{L}]|\s*[-/÷]\s*\d)/gu)]
+  const valide = [...n.matchAll(new RegExp(String.raw`\b(THC|TA|TD)\s*-?\s*(\d{1,3})${TOKEN_INTREG}`, 'gu'))]
   const toate = [...n.matchAll(/\b(THC|TA|TD)\s*-?\s*\d[\w/.-]*/g)].map(m => m[0].replace(/\s+/g, ''))
   if (toate.length !== valide.length) return { ambiguu: toate }
   const coduri = new Set(valide.map(m => `${m[1]}${Number(m[2])}`))
@@ -349,7 +352,9 @@ export function citesteCantitati(text, cod = null) {
   // intervalul se ia ÎNTREG: lipit de „/”, „.”, „,”, cifră sau literă la capete („S5/1”, „S5.2”) = altă formă, nu prefixul ei
   for (const x of intervale) {
     const dupa = n.slice(x.index + x[0].length), inainte = n.slice(0, x.index)
-    if (/^\s*[/.,]\s*\d|^[A-Z\d]/.test(dupa) || /[/\d]\s*$/.test(inainte)) probleme.push(`interval de suduri cu altă formă: ${spatii(b.slice(x.index, x.index + x[0].length + 4))}`)
+    // (sufixul de remediere se scrie lipit — „S5R”; „S5 R” separat nu e acceptat ca „S5”)
+    // (după interval, formularul scrie „ – N buc”: liniuța cu spațiu e permisă; lipită — „S5-6” — sau „/ ÷” oricum, nu)
+    if (/^(?:[\d\p{L}]|[.,/÷-]\s*\d|\s*[/÷]\s*\d|\s+R\b)/u.test(dupa) || /[/\d]\s*$/.test(inainte)) probleme.push(`interval de suduri cu altă formă: ${spatii(b.slice(x.index, x.index + x[0].length + 4))}`)
   }
   return { cantitati: r, probleme }
 }
