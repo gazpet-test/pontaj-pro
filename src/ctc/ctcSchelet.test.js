@@ -7,6 +7,7 @@ import {
   clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
   ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
+  cartiCitibile,
 } from './ctcSchelet.js'
 
 // lista tipurilor de cerință PCCVI vine din RPC fn_ctc_pccvi_tipuri (13 valori, inclusiv 'alta'); copia de aici e verificată textual cu migrarea
@@ -271,5 +272,42 @@ describe('PCCVI', () => {
     expect(STARI_PCCVI_FINALE).toEqual(['confirmat', 'respins'])
     expect(stareaPccvi({ pccvi_stare: 'schimbat' }).culoare).toBe('orange')
     expect(stareaPccvi({ pccvi_stare: 'altceva' }).text).toMatch(/necunoscută/)
+  })
+})
+
+describe('lista cărților: doar cele pe care contul le poate citi (fn_ctc_carte_citire, 20270201a)', () => {
+  const CARTI = [{ id: 1, denumire_obiectiv: 'A' }, { id: 2, denumire_obiectiv: 'B' }, { id: 3, denumire_obiectiv: 'C' }]
+  const rpcDin = (raspuns) => {
+    const apeluri = []
+    const rpc = async (nume, args) => { apeluri.push([nume, args]); return raspuns(args.p_carte) }
+    return { rpc, apeluri }
+  }
+  it('păstrează DOAR cărțile cu „da” de la server, în ordinea primită, cu o întrebare pe carte', async () => {
+    const { rpc, apeluri } = rpcDin(id => ({ data: id !== 2, error: null }))
+    expect((await cartiCitibile(CARTI, rpc)).map(c => c.id)).toEqual([1, 3])
+    expect(apeluri).toEqual([['fn_ctc_carte_citire', { p_carte: 1 }], ['fn_ctc_carte_citire', { p_carte: 2 }], ['fn_ctc_carte_citire', { p_carte: 3 }]])
+  })
+  it('niciun „da” = listă goală (nu eroare); nicio carte = nicio întrebare', async () => {
+    expect(await cartiCitibile(CARTI, rpcDin(() => ({ data: false, error: null })).rpc)).toEqual([])
+    const { rpc, apeluri } = rpcDin(() => ({ data: true, error: null }))
+    expect(await cartiCitibile([], rpc)).toEqual([])
+    expect(await cartiCitibile(null, rpc)).toEqual([])
+    expect(apeluri).toEqual([])
+  })
+  it('funcția lipsește pe server (migrarea neaplicată: PGRST202 / 42883) = lista de azi, neschimbată', async () => {
+    for (const code of ['PGRST202', '42883']) {
+      const l = await cartiCitibile(CARTI, rpcDin(() => ({ data: null, error: { code, message: 'lipsa' } })).rpc)
+      expect(l.map(c => c.id)).toEqual([1, 2, 3])
+    }
+  })
+  it('altă eroare = eroare (L18: nu „nicio carte”), inclusiv după cărți deja verificate', async () => {
+    await expect(cartiCitibile(CARTI, rpcDin(id => (id === 2 ? { data: null, error: { code: '42501', message: 'fara drept' } } : { data: true, error: null })).rpc))
+      .rejects.toMatchObject({ code: '42501' })
+    await expect(cartiCitibile(CARTI, rpcDin(() => ({ data: null, error: { code: '08006', message: 'retea' } })).rpc)).rejects.toMatchObject({ code: '08006' })
+  })
+  it('un răspuns care nu e boolean = eroare (nu „nu”)', async () => {
+    for (const data of [null, 'true', 1, undefined]) {
+      await expect(cartiCitibile(CARTI, rpcDin(() => ({ data, error: null })).rpc)).rejects.toThrow(/neașteptat/)
+    }
   })
 })

@@ -302,3 +302,24 @@ export function ordoneazaPccvi(rows) {
 export const STARI_PCCVI_FINALE = ['confirmat', 'respins']
 export const poateConfirmaPccvi = (rows) => Array.isArray(rows) && rows.length > 0 && rows.every(r => STARI_PCCVI_FINALE.includes(r?.stare))
 export const stareaPccvi = (view) => ETICHETE_PCCVI_STARE[view?.pccvi_stare] || { text: 'stare PCCVI necunoscută', culoare: 'yellow' }
+
+// ── lista cărților din selector: DOAR cele pe care contul le poate CITI (migrarea 20270201a) ──
+// Regula e a serverului (L19): fn_ctc_carte_citire(carte) = dreptul CTC de citire pe carte ȘI accesul la proiectul cărții în Execuție — aceeași funcție
+// ca politicile de citire S0a / S0b și vederea scheletului. O carte pe care contul n-o poate citi nu apare deloc (altfel ecranul ar arăta o carte „goală”
+// și ar oferi acțiuni pe care serverul le refuză). rpc(nume, args) → { data, error } (clientul Supabase). Fără funcția pe server (migrarea neaplicată:
+// PGRST202 / 42883) lista rămâne cea de azi; ORICE altă eroare = eroare (L18: nu „nicio carte”); un răspuns care nu e boolean = eroare (nu „nu”).
+export const RPC_CITIRE_LIPSA = ['PGRST202', '42883']
+export async function cartiCitibile (carti, rpc) {
+  const lista = [...(carti || [])]
+  const out = []
+  for (const c of lista) {
+    const r = await rpc('fn_ctc_carte_citire', { p_carte: c.id })
+    if (r?.error) {
+      if (RPC_CITIRE_LIPSA.includes(r.error.code)) return lista
+      throw r.error
+    }
+    if (typeof r?.data !== 'boolean') throw new Error('verificarea citirii cărții a întors un răspuns neașteptat')
+    if (r.data) out.push(c)
+  }
+  return out
+}

@@ -15,7 +15,7 @@
 // Draftul unui formular stă AICI (pe cheia modalului), nu în starea componentei: demontarea / remontarea modalului nu-l pierde.
 import { generatii, clasificaEroare, clasificaRefuz } from './ctcSchelet.js'
 
-export const MESAJ_FARA_DREPT_SCHELET = 'Contul vede cartea, dar nu are dreptul pe scheletul ei: cere modulul CTC (viewer / editor) în loc de steagul vechi de acces.'
+export const MESAJ_FARA_DREPT_SCHELET = 'Contul vede cartea, dar nu are dreptul pe scheletul ei: cere modulul CTC (viewer / editor) în loc de steagul vechi de acces și accesul la proiectul cărții în Execuție.'
 // înaintea recitirii: confirmă DOAR salvarea și anunță recitirea în curs (nu „s-au recitit”)
 export const MESAJ_SALVARE_VECHE = 'O salvare pornită mai devreme a reușit; starea cărții se recitește acum (formularul deschis rămâne neatins).'
 export const MESAJ_RECITIT = 'Starea cărții s-a recitit: verifică ce s-a schimbat înainte să repeți.'
