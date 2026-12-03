@@ -9,6 +9,7 @@
 -- FIXTURI: pe clona, daca employees / profiles / executie_* cer alte coloane NOT NULL, se completeaza DOAR blocurile FIXTURI.
 -- Constrangerile productiei cunoscute (22.11.2026): employees.department NOT NULL, profiles.role explicit, o fisa = un cont, user_module_access.module → app_modules(key).
 -- executie_tevi.poz_km_m NU se scrie de mana (il deriva cascada pachetului); re-legarea nu compara km (km-ul din schema nu e stocat).
+-- Concurenta (doua sesiuni) NU se proba aici: supabase/tests/20270133a_izometrie_dosar_relega_concurenta.sh (cluster dispensabil).
 BEGIN;
 SET LOCAL search_path = public, pg_temp;
 CREATE TEMP TABLE rl_fix (k text PRIMARY KEY, id bigint, t text) ON COMMIT DROP;
@@ -212,6 +213,12 @@ BEGIN
     RAISE EXCEPTION 't_relega FAIL: rezultatul = %', r;
   END IF;
   INSERT INTO rl_fix (k, id, t) VALUES ('relega', (r->>'relegare_id')::bigint, amp);
+  -- protocolul (Jakarinos r1 P1): aplicarea tine lock-ul consultativ EXCLUSIV (73010, proiect) pana la COMMIT — scriitorii pachetelor / tevilor / bucatilor
+  -- il cer PARTAJAT, deci sursele reconcilierii nu se schimba intre recalculare si COMMIT
+  IF NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.classid = 73010 AND l.objid = pg_temp.rl_id('p1')::integer AND l.objsubid = 2
+                   AND l.mode = 'ExclusiveLock' AND l.granted AND l.pid = pg_backend_pid()) THEN
+    RAISE EXCEPTION 't_relega FAIL: aplicarea nu tine lock-ul exclusiv (73010, proiect)';
+  END IF;
   -- idempotenta: a doua previzualizare = 0 schimbari; a doua aplicare = nimic scris; confirmarea veche (amprenta de dinainte) = 40001
   v := public.fn_izo_dosar_relega_plan(pg_temp.rl_id('p1'), pg_temp.rl_id('t4'));
   IF v->'numar' IS DISTINCT FROM '{"total": 6, "schimbate": 0, "neschimbate": 6}'::jsonb OR jsonb_array_length(v->'randuri') <> 0 THEN RAISE EXCEPTION 't_relega FAIL: a doua previzualizare = %', v->'numar'; END IF;

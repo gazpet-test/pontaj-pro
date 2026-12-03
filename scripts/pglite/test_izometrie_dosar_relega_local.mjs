@@ -61,6 +61,13 @@ const faraComentarii = t => t.replace(/--[^\n]*/g, '')
 // normalizatorul v3.1 = instrucțiunea din 20270125a, VERBATIM (CREATE OR REPLACE, aceeași semnătură / atribute)
 const CAP_NORM = 'CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_tronson integer) RETURNS jsonb'
 const NORM_V31 = functie(M25, CAP_NORM)
+// protocolul lock-ului pe proiect (20261102a, singura definiție; nu e în scheletul 20270117a): cele 3 funcții VERBATIM, cu ACL-ul producției (fără clienți)
+const M02a = citeste('supabase/migrations/20261102a_izometrie_e2a_registru.sql')
+const CAP_LOCK = ['  CREATE FUNCTION public.fn_izo_lock_proiect(p_proiect bigint, p_exclusiv boolean) RETURNS void', '  CREATE FUNCTION public.fn_izo_blocheaza_tabele() RETURNS void',
+  '  CREATE FUNCTION public.fn_izo_lock_partajat(VARIADIC p_proiecte bigint[]) RETURNS void']
+const PROTOCOL = CAP_LOCK.map(c => functie(M02a, c)).join('\n') + `
+REVOKE ALL ON FUNCTION public.fn_izo_lock_proiect(bigint, boolean), public.fn_izo_blocheaza_tabele(), public.fn_izo_lock_partajat(bigint[]) FROM PUBLIC, anon, authenticated, service_role;`
+const MD5_LOCK = ['bf540238a139f50a1e6774b1fcc8a43a', '9d2fcf1af2af8666a2fac892ebfef203', 'fdfe30011238e3c9b31c8c1fac3b4f7e']
 // v3.2 (20270132a, PR #1271 nefuzionat): din branch-ul lui, dacă e disponibil local (altfel cazul se sare, declarat)
 let NORM_V32 = null
 try { NORM_V32 = functie(execFileSync('git', ['-C', ROOT, 'show', 'origin/izometrie/cod-sudura-v32:supabase/migrations/20270132a_izometrie_cod_sudura_v32.sql'], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r/g, ''), CAP_NORM) } catch { /* indisponibil */ }
@@ -130,6 +137,7 @@ async function bazaNoua({ norm = 'v31' } = {}) {
   if (!a.ok) throw new Error('20270117a nu se aplică pe baza probei: ' + a.eroare)
   if (norm === 'v31') await db.exec(NORM_V31)
   else if (norm === 'v32') await db.exec(NORM_V32)
+  await db.exec(PROTOCOL + '\n' + RESTAMP)   // (stub-ul porții E4b amprentează funcțiile fn_izo_*: ștampilele refăcute, ca porțile să fie verzi ca pe producție)
   return db
 }
 
@@ -317,6 +325,22 @@ async function verificaRelega(db) {
       const sx = await stare(db)
       r = await relega(db, 'MPA', PA, TA4, mot, am, { pre })
       asteapta(r.code === cod && egalStare(sx, await stare(db)), `${de} = ${cod}, nimic scris`, r)
+    }
+    // (3b) protocolul (Jakarinos r1 P1): în tranzacția aplicării, după RPC, re-legarea ține lock-ul consultativ EXCLUSIV (73010, proiect) — cel pe care
+    // scriitorii pachetelor / țevilor / bucăților îl cer PARTAJAT — și ACCESS SHARE pe cele 4 tabele-sursă; nu ține tronsonul FOR UPDATE (nici un lock
+    // de rând vizibil: verificat static la §0). Tranzacția de probă se anulează (ROLLBACK), aplicarea reală vine mai jos.
+    {
+      await db.exec(`BEGIN; SET LOCAL ROLE authenticated; ${jwt(U.MPA, 'authenticated')}`)
+      let lk = null
+      try {
+        await db.query('SELECT public.fn_izo_dosar_relega($1::bigint, $2::bigint, $3, $4)', [PA, TA4, 'proba lock', amp])
+        lk = (await db.query(`SELECT (SELECT string_agg(l.mode || ':' || l.granted, ',') FROM pg_locks l WHERE l.locktype = 'advisory' AND l.classid = 73010 AND l.objid = $1 AND l.objsubid = 2 AND l.pid = pg_backend_pid()) AS adv,
+          (SELECT string_agg(c.relname, ',' ORDER BY c.relname) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE l.pid = pg_backend_pid() AND l.mode = 'AccessShareLock' AND l.granted
+             AND c.relname IN ('executie_pachete_lansare', 'executie_tevi', 'executie_tronsoane', 'magazie_bucati')) AS tab`, [PA])).rows[0]
+      } catch (e) { lk = { eroare: e.message } }
+      await db.exec('ROLLBACK')
+      asteapta(lk?.adv === 'ExclusiveLock:true' && lk?.tab === 'executie_pachete_lansare,executie_tevi,executie_tronsoane,magazie_bucati',
+        'aplicarea ține lock-ul exclusiv (73010, proiect) și ACCESS SHARE pe pachete / țevi / tronsoane / bucăți până la COMMIT', lk)
     }
     // (4) aplicarea
     const suduriInainte = await q(db, `SELECT md5(string_agg(to_jsonb(s)::text, ',' ORDER BY s.id)) AS m FROM public.izo_suduri s`)
@@ -512,10 +536,18 @@ console.log('0. validatorul runnerului, forma fișierelor, amprentele, planul no
   const iN = REVc.indexOf('SELECT count(*) INTO v_n FROM public.izo_dosar_relegari;'), iPre = REVc.indexOf('END $pre$;')
   ok(iS > 0 && REVc.indexOf('portile Izometrie nu sunt verzi inainte') < iS && iL > iS && iL < iN && iN < iPre && REVc.indexOf('DROP FUNCTION public.fn_izo_dosar_relega(') > iPre,
     'revenirea: porți → obiecte → LOCK NOWAIT → „fără date”, toate în $pre$; DROP-urile după (L14)')
-  // L06: ordinea lock-urilor din aplicare = cea a importului (fn_izo_dosar_blocheaza, apoi rândurile dosar ORDER BY id), înaintea planului și a amprentei
+  // L06: ordinea lock-urilor din aplicare (Jakarinos r1 P1): dreptul (ieftin) → rândurile (proiect FOR SHARE, tronson FOR SHARE, dosar FOR UPDATE) →
+  // protocolul 20261102a (tabele ACCESS SHARE → lock-ul exclusiv 73010) → planul sub lock → amprenta → scrieri; fără tronson FOR UPDATE / fn_izo_dosar_blocheaza
   const fa = faraComentarii(functie(MIG, 'CREATE FUNCTION public.fn_izo_dosar_relega('))
-  const jL = fa.indexOf('pg_advisory_xact_lock_shared'), jB = fa.indexOf('fn_izo_dosar_blocheaza(p_proiect, p_tronson)'), jF = fa.indexOf('ORDER BY x.id FOR UPDATE'), jP = fa.indexOf('fn_izo_dosar_relega_plan(p_proiect, p_tronson)'), jA = fa.indexOf("v_plan->>'amprenta' IS DISTINCT FROM p_amprenta")
-  ok(jL > 0 && jL < jB && jB < jF && jF < jP && jP < jA && fa.indexOf('UPDATE public.izo_dosar_suduri') > jA, 'aplicarea: advisory → fn_izo_dosar_blocheaza → rândurile dosar FOR UPDATE → planul sub lock → amprenta → scrieri (L01 / L06)')
+  const ord = ['pg_advisory_xact_lock_shared', "fn_sud_drept(p_proiect, 'scriere')", 'FROM public.executie_proiecte WHERE id = p_proiect FOR SHARE',
+    'FROM public.executie_tronsoane WHERE id = p_tronson AND proiect_id = p_proiect FOR SHARE', 'ORDER BY x.id FOR UPDATE', 'fn_izo_lock_proiect(p_proiect, true)',
+    'fn_izo_dosar_relega_plan(p_proiect, p_tronson)', "v_plan->>'amprenta' IS DISTINCT FROM p_amprenta", 'UPDATE public.izo_dosar_suduri'].map(s => fa.indexOf(s))
+  ok(ord.every((x, i) => x > 0 && (i === 0 || x > ord[i - 1])) && !/fn_izo_dosar_blocheaza|FOR UPDATE[^;]*executie_tronsoane|executie_tronsoane[^;]*FOR UPDATE/.test(fa),
+    'aplicarea: dreptul → proiect / tronson FOR SHARE → dosar FOR UPDATE → fn_izo_lock_proiect (exclusiv 73010) → planul → amprenta → scrieri; tronsonul niciodată FOR UPDATE (L01 / L06)')
+  const md5Lock = CAP_LOCK.map(c => md5(corp(M02a, c)))
+  ok(JSON.stringify(md5Lock) === JSON.stringify(MD5_LOCK) && MD5_LOCK.every(m => preMig.split(`'${m}'`).length === 2)
+    && M02a.split('pg_advisory_xact_lock(73010, p_proiect::integer)').length === 2 && M02a.split('pg_advisory_xact_lock_shared(73010, v::integer)').length === 2,
+  'protocolul lock-ului pe proiect: amprentele celor 3 funcții 20261102a (calculate din text) apar în precondiție; aceeași cheie 73010 la exclusiv și partajat')
 }
 
 console.log('1. refuzurile migrării (pe bază nouă, nimic schimbat)')
@@ -535,7 +567,9 @@ for (const [eticheta, opt, motiv, pregatire, norm] of [
   ['o funcție fn_izo_dosar_ în plus', {}, /starea 20270117a lipseste sau difera/, `CREATE FUNCTION public.fn_izo_dosar_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$; ${RESTAMP}`],
   ['fn_sud_drept cu alt corp', {}, /fn_sud_drept \/ fn_sud_tronson_nr .* nu sunt cele revizuite/, `CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`],
   ['fn_executie_proiect_permis (callee al dreptului) cu alt corp', {}, /lantul de drept/, `CREATE OR REPLACE FUNCTION public.fn_executie_proiect_permis(p_proiect bigint, p_scriere boolean DEFAULT false) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`],
-  ['izo_dosar_suduri.cod_pachet varchar', {}, /coloanele \/ constrangerile citite/, 'ALTER TABLE public.izo_dosar_suduri ALTER COLUMN cod_pachet TYPE varchar(80)'],
+  ['protocolul lock-ului: fn_izo_lock_partajat cu altă cheie', {}, /protocolul lock-ului pe proiect/, `CREATE OR REPLACE FUNCTION public.fn_izo_lock_partajat(VARIADIC p_proiecte bigint[]) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp AS $f$ BEGIN PERFORM pg_advisory_xact_lock_shared(73011, 1); END $f$; ${RESTAMP}`],
+  ['protocolul lock-ului: fn_izo_lock_proiect lipsă', {}, /protocolul lock-ului pe proiect/, `DROP FUNCTION public.fn_izo_lock_proiect(bigint, boolean); ${RESTAMP}`],
+  ['izo_dosar_suduri.cod_pachet varchar', {},/coloanele \/ constrangerile citite/, 'ALTER TABLE public.izo_dosar_suduri ALTER COLUMN cod_pachet TYPE varchar(80)'],
   ['CHECK-ul coerenței legăturii lipsă', {}, /coloanele \/ constrangerile citite/, 'ALTER TABLE public.izo_dosar_suduri DROP CONSTRAINT izo_dosar_suduri_coerenta_ck'],
   ['FORCE ROW LEVEL SECURITY pe izo_dosar_suduri', {}, /FORCE ROW LEVEL SECURITY/, 'ALTER TABLE public.izo_dosar_suduri FORCE ROW LEVEL SECURITY'],
   ['un tabel izo_dosar_relegari existent', {}, /exista deja \(reaplicare\)/, 'CREATE TABLE public.izo_dosar_relegari (id int)'],
@@ -697,10 +731,14 @@ const MUT_COMP = [
     "            WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'\n            ORDER BY x.id LOOP"]]],
   ['M6 aplicarea fără compararea amprentei', 'relega', [["  IF v_plan->>'amprenta' IS DISTINCT FROM p_amprenta THEN\n    RAISE EXCEPTION 'izo_dosar: starea tronsonului sau a pachetelor", "  IF false THEN\n    RAISE EXCEPTION 'izo_dosar: starea tronsonului sau a pachetelor"]]],
   ['M7 aplicarea scrie urmă și fără schimbări', 'relega', [["  IF (v_plan->'numar'->>'schimbate')::integer = 0 THEN\n    RETURN", "  IF false THEN\n    RETURN"]]],
-  ['M8 previzualizarea fără dreptul de scriere', 'drepturi', [["  IF public.fn_sud_drept(p_proiect, 'scriere') IS NOT TRUE THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface", "  IF false THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface"]]],
-  ['M9 previzualizarea pe dreptul de citire', 'drepturi', [["  IF public.fn_sud_drept(p_proiect, 'scriere') IS NOT TRUE THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface", "  IF public.fn_sud_drept(p_proiect, 'citire') IS NOT TRUE THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface"]]],
+  ['M8 previzualizarea fără dreptul de scriere', 'drepturi', [["  IF public.fn_sud_drept(p_proiect, 'scriere') IS NOT TRUE THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface legaturile sudurilor din dosar' USING ERRCODE = '42501';\n  END IF;\n  v_tnr :=",
+    "  IF false THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface legaturile sudurilor din dosar' USING ERRCODE = '42501';\n  END IF;\n  v_tnr :="]]],
+  ['M9 previzualizarea pe dreptul de citire', 'drepturi', [["  IF public.fn_sud_drept(p_proiect, 'scriere') IS NOT TRUE THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface legaturile sudurilor din dosar' USING ERRCODE = '42501';\n  END IF;\n  v_tnr :=",
+    "  IF public.fn_sud_drept(p_proiect, 'citire') IS NOT TRUE THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface legaturile sudurilor din dosar' USING ERRCODE = '42501';\n  END IF;\n  v_tnr :="]]],
   ['M10 aplicarea rescrie și poansonul din dosar', 'relega', [["           cod_pachet = r->'in'->>'cod_pachet', actualizat_la = now()", "           cod_pachet = r->'in'->>'cod_pachet', actualizat_la = now(), poanson = btrim(poanson) || ' '"]]],
-  ['M11 amprenta re-legării fără starea tronsonului', 'relega', [["  RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to('relega|' || v_rez::text || '|' || v_stare::text, 'UTF8')), 'hex'));",
+  ['M12 aplicarea fără lock-ul exclusiv pe proiect (Jakarinos r1 P1)', 'relega', [['  PERFORM public.fn_izo_lock_proiect(p_proiect, true);\n', '']]],
+  ['M13 aplicarea cu lock-ul pe proiect doar PARTAJAT', 'relega', [['  PERFORM public.fn_izo_lock_proiect(p_proiect, true);\n', '  PERFORM public.fn_izo_lock_proiect(p_proiect, false);\n']]],
+  ['M11 amprenta re-legării fără starea tronsonului', 'relega',[["  RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to('relega|' || v_rez::text || '|' || v_stare::text, 'UTF8')), 'hex'));",
     "  RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to('relega|' || v_rez::text, 'UTF8')), 'hex'));"]]],
 ]
 const POST = s => s.slice(0, s.indexOf('DO $post$')) + s.slice(s.indexOf('END $post$;') + 'END $post$;'.length)

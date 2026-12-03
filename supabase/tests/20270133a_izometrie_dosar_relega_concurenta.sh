@@ -21,8 +21,16 @@
 #                        tronsonul; A COMMIT → B 40001; nicio urmă pe T5.
 #   c_relega_vs_import   A aplică re-legarea T6 NECOMIS; B aplică un import pe T6 cu amprenta planului luată înainte → așteaptă tronsonul; A COMMIT →
 #                        B 40001 (planul de import recalculat vede legăturile noi: rândurile nu mai sunt „modificate”); un singur import pe T6.
-#   c_relega_vs_locuri   A aplică re-legarea T4 (a doua previzualizare: 0 schimbări → fără scriere, dar cu lock-urile) NECOMIS; B cheamă
-#                        fn_izo_blocheaza_locuri pe T4 → așteaptă; A COMMIT → B trece. Aceeași ordine (proiect → tronson → rânduri): fără ciclu.
+#   Sursele reconcilierii (Jakarinos r1 P1 / P2): scriitorul de pachet / țeavă = fn_izo_lock_partajat(proiect) + scrierea (apelul pe care îl fac gărzile din
+#   producție; gărzile nu sunt în schelet), intrarea E4b = fn_izo_blocheaza_locuri + fn_izo_lock_partajat:
+#   c_sursa_vs_relega    B previzualizează; A adaugă o țeavă cu seria unei suduri nerezolvate NECOMIS; B re-leagă → AȘTEAPTĂ lock-ul pe proiect; A COMMIT →
+#                        B 40001 (recalcularea vede țeava), nimic scris.
+#   c_relega_vs_sursa    A re-leagă NECOMIS; B corectează codul țevii → așteaptă; A COMMIT → B trece; codul scris de A = cel recalculat (sursa n-a putut
+#                        schimba între recalculare și COMMIT); previzualizarea nouă vede corectarea.
+#   c_pachet_nou_vs_relega  A inserează un pachet pe tronson NECOMIS (lock partajat + KEY SHARE pe tronson prin FK); B re-leagă → tronsonul FOR SHARE trece,
+#                        așteaptă lock-ul pe proiect; A COMMIT → B trece (fără deadlock: de aceea tronsonul NU e FOR UPDATE).
+#   c_e4b_vs_relega / c_relega_vs_e4b  intrarea E4b și re-legarea, în ambele ordini: serializare pe lock-ul pe proiect, fără ciclu.
+#   LIMITĂ: RPC-urile E4b publice complete și gărzile pachetelor nu sunt în schelet; pe clona cu datele reale, fluxul complet îl probează coordonatorul.
 set -u
 set -o pipefail
 
@@ -36,8 +44,9 @@ RADACINA="$(cd "$(dirname "$0")/../.." && pwd)"
 MIG17="$RADACINA/supabase/migrations/20270117a_izometrie_suduri_dosar.sql"
 MIG25="$RADACINA/supabase/migrations/20270125a_izometrie_cod_sudura_v31.sql"
 MIG="$RADACINA/supabase/migrations/20270133a_izometrie_dosar_relega.sql"
+MIG02="$RADACINA/supabase/migrations/20261102a_izometrie_e2a_registru.sql"
 SCHELET="$RADACINA/supabase/tests/20270117a_izometrie_suduri_dosar_schelet.sql"
-[ -r "$MIG17" ] && [ -r "$MIG25" ] && [ -r "$MIG" ] && [ -r "$SCHELET" ] || { echo "lipsesc migrarile / scheletul" >&2; exit 2; }
+[ -r "$MIG17" ] && [ -r "$MIG25" ] && [ -r "$MIG" ] && [ -r "$MIG02" ] && [ -r "$SCHELET" ] || { echo "lipsesc migrarile / scheletul" >&2; exit 2; }
 command -v python3 > /dev/null || { echo "refuz: python3 lipseste (extragerea SQL-ului)" >&2; exit 2; }
 export PGCLIENTENCODING=UTF8
 
@@ -101,9 +110,9 @@ for r in anon authenticated service_role authenticator izo_teren_editor izo_mont
 done
 echo "     roluri de cluster create (si sterse la final): ${ROLURI_CREATE[*]:-niciunul}"
 if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\"" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
-python3 - "$SCHELET" "$MIG17" "$MIG25" "$MIG" "$D" <<'PY'
+python3 - "$SCHELET" "$MIG17" "$MIG25" "$MIG" "$D" "$MIG02" <<'PY'
 import re, sys
-schelet_p, m17_p, m25_p, mig_p, d = sys.argv[1:6]
+schelet_p, m17_p, m25_p, mig_p, d, m02_p = sys.argv[1:7]
 citeste = lambda p: open(p, encoding='utf-8').read().replace('\r', '')
 SCH, M17, M25, MIG = citeste(schelet_p), citeste(m17_p), citeste(m25_p), citeste(mig_p)
 roluri = re.compile(r'^CREATE ROLE (izo_teren_editor|izo_montaj_writer) NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;\n', re.M)
@@ -124,13 +133,21 @@ cap = 'CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_t
 if M25.count(cap) != 1: sys.exit('20270125a: normalizatorul v3.1 negasit / dublu')
 i = M25.index(cap); j = M25.index('$f$;', M25.index('AS $f$', i) + 6) + 4
 open(d + '/norm_v31.sql', 'w', encoding='utf-8').write(M25[i:j] + '\n')
+M02 = citeste(m02_p)
+prot = []
+for cap in ('  CREATE FUNCTION public.fn_izo_lock_proiect(p_proiect bigint, p_exclusiv boolean) RETURNS void', '  CREATE FUNCTION public.fn_izo_blocheaza_tabele() RETURNS void',
+            '  CREATE FUNCTION public.fn_izo_lock_partajat(VARIADIC p_proiecte bigint[]) RETURNS void'):
+    if M02.count(cap) != 1: sys.exit('20261102a: ' + cap.strip() + ' negasita / dubla')
+    i = M02.index(cap); j = M02.index('$f$;', M02.index('AS $f$', i) + 6) + 4
+    prot.append(M02[i:j])
+open(d + '/protocol.sql', 'w', encoding='utf-8').write('\n'.join(prot) + '\nREVOKE ALL ON FUNCTION public.fn_izo_lock_proiect(bigint, boolean), public.fn_izo_blocheaza_tabele(), public.fn_izo_lock_partajat(bigint[]) FROM PUBLIC, anon, authenticated, service_role;\n')
 open(d + '/ddl33.sql', 'w', encoding='utf-8').write(schimbarea(MIG, '20270133a', ['CREATE FUNCTION public.fn_izo_dosar_reconciliaza(', 'CREATE OR REPLACE FUNCTION public.fn_izo_dosar_plan(',
     'CREATE FUNCTION public.fn_izo_dosar_relega_plan(', 'CREATE FUNCTION public.fn_izo_dosar_relega(', 'CREATE TABLE public.izo_dosar_relegari (']))
 print('     extras: scheletul, 20270117a, normalizatorul v3.1, 20270133a')
 PY
 ok $? "SQL-ul extras (scheletul, schimbarile migrarilor)"
 [ "$esec" = 0 ] || exit 1
-for f in schelet ddl17 norm_v31 ddl33; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/$f.sql" > /dev/null; ok $? "$f (o tranzactie)"; done
+for f in schelet ddl17 norm_v31 protocol ddl33; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/$f.sql" > /dev/null; ok $? "$f (o tranzactie)"; done
 astept '8|1' "$(q "SELECT (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_izo\_dosar\_%') || '|' || (SELECT count(*) FROM pg_class WHERE oid = to_regclass('public.izo_dosar_relegari'))")" "obiectele: 8 functii fn_izo_dosar_ | tabelul de urma"
 [ "$esec" = 0 ] || exit 1
 
@@ -245,18 +262,83 @@ echo "c_relega_vs_import (T6): A re-leaga NECOMIS; B aplica un import pe T6 cu a
   astept 1 "$(nrel $TA6)" "T6: o urma de re-legare"
 }
 
-# ── c_relega_vs_locuri ──
-echo "c_relega_vs_locuri (T4): A re-leaga (0 schimbari, cu lock-urile) NECOMIS; B cheama fn_izo_blocheaza_locuri pe T4 → asteapta; A COMMIT → B trece"
+# Scriitorii SURSELOR reconcilierii (Jakarinos r1 P1): în producție gărzile pachetelor / țevilor (fn_izo_flux_garda, trg_pachete_izo_mutare …) și ale bucăților
+# beneficiar cheamă fn_izo_lock_partajat(proiect) înaintea scrierii; gărzile nu sunt în schelet, deci scriitorul se simulează cu EXACT acel apel (funcția
+# verbatim din 20261102a) + scrierea, ca postgres. Intrarea E4b = fn_izo_blocheaza_locuri + fn_izo_lock_partajat (ordinea RPC-urilor E4b).
+sursa() { printf "SELECT public.fn_izo_lock_partajat(VARIADIC ARRAY[%s]::bigint[]); %s" "$PA" "$1"; }
+rschimbate() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_MPA) SELECT (public.fn_izo_dosar_relega_plan($PA, $TA4))->'numar'->>'schimbate'; ROLLBACK;" | tail -n 1; }
+
+# ── c_sursa_vs_relega ──
+echo "c_sursa_vs_relega (T4): B previzualizeaza; A (scriitor de pachet) adauga teava C4CA0002 NECOMIS (lock partajat pe proiect); B re-leaga → asteapta lock-ul pe proiect; A COMMIT → B 40001"
+{
+  AMP="$(ramprenta $PA $TA4)"; astept 0 "$(rschimbate)" "T4: nimic de schimbat inainte (S2 nerezolvata, seria nu e in pachete)"
+  deschideA
+  pasA S4a "BEGIN;" "$(sursa "INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES (5004, 2, 'teava', 'C4CA0002', 'SA00001', 12.00, 'T4S2');")"
+  astept 00000 "$A_STARE" "A: teava noua in pachetul T4, NECOMISA (fn_izo_lock_partajat tinut)"
+  pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'pachete dupa import' "$AMP")"
+  bariera
+  pasA S4b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 40001 "$B_STARE" "B: re-legarea dupa commit-ul sursei → 40001 (recalcularea sub lock vede teava noua: alta amprenta), nimic scris"
+  inchideA
+  astept 1 "$(nrel $TA4)" "T4: tot o singura urma"
+  astept 1 "$(rschimbate)" "previzualizarea noua: S2 → teava (1 schimbare)"
+}
+
+# ── c_relega_vs_sursa ──
+echo "c_relega_vs_sursa (T4): A re-leaga NECOMIS (lock exclusiv pe proiect); B corecteaza codul tevii C4CA0002 (lock partajat) → asteapta; A COMMIT → B trece"
 {
   AMP="$(ramprenta $PA $TA4)"
   deschideA
-  pasA S4a "BEGIN;" "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'a doua rulare' "$AMP")"; astept 00000 "$A_STARE" "A: re-legarea fara schimbari, NECOMISA (lock-urile tinute)"
-  pornesteB "" "SELECT public.fn_izo_blocheaza_locuri($PA, '{}'::integer[], ARRAY[$TA4]::bigint[]);"
+  pasA S5a "BEGIN;" "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'teava S2 incarcata' "$AMP")"; astept 00000 "$A_STARE" "A: re-legarea T4 (S2 → teava), NECOMISA"
+  pornesteB "" "$(sursa "UPDATE public.executie_tevi SET sudura_cod = 'T4S2X' WHERE pachet_id = 5004 AND serie_unica = 'C4CA0002';")"
   bariera
-  pasA S4b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 00000 "$B_STARE" "B: fn_izo_blocheaza_locuri dupa commit-ul lui A → trece (aceeasi ordine, fara ciclu)"
+  pasA S5b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: corectarea sursei dupa commit-ul re-legarii → trece"
   inchideA
-  astept 1 "$(nrel $TA4)" "T4: tot o singura urma (a doua rulare n-a scris nimic)"
+  astept '1:teava,2:teava,3:fara_serie' "$(leg $TA4)" "T4: S2 legata (de A)"
+  astept 'T4S2' "$(q "SELECT d.cod_pachet FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = $TA4 AND s.nr = 2")" "codul scris = cel de la recalcularea lui A (sursa n-a putut schimba intre recalculare si COMMIT)"
+  astept 1 "$(rschimbate)" "previzualizarea noua vede corectarea lui B (cod T4S2X): 1 schimbare"
+  astept 2 "$(nrel $TA4)" "T4: doua urme"
+}
+
+# ── c_pachet_nou_vs_relega (fara ciclu: inserarea unui pachet tine lock-ul partajat SI apoi KEY SHARE pe tronson prin FK) ──
+echo "c_pachet_nou_vs_relega (T4): A insereaza un pachet pe T4 NECOMIS (lock partajat + KEY SHARE pe tronson); B re-leaga → tronsonul FOR SHARE trece, asteapta lock-ul pe proiect; A COMMIT → B trece"
+{
+  AMP="$(ramprenta $PA $TA4)"
+  deschideA
+  pasA S6a "BEGIN;" "$(sursa "INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full, km_start_m) VALUES (5007, $PA, $TA4, 'PL-4b', 5500);")"
+  astept 00000 "$A_STARE" "A: pachet nou pe T4, NECOMIS"
+  pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'cod corectat' "$AMP")"
+  bariera
+  pasA S6b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT (fara deadlock: re-legarea nu tine tronsonul FOR UPDATE)"
+  asteaptaB; astept 00000 "$B_STARE" "B: re-legarea dupa pachetul gol → trece (rezultatul nu s-a schimbat)"
+  inchideA
+  astept 0 "$(rschimbate)" "T4: nimic de schimbat dupa"
+}
+
+# ── c_e4b_vs_relega / c_relega_vs_e4b (intrarea E4b: fn_izo_blocheaza_locuri, apoi lock-ul partajat pe proiect) ──
+echo "c_e4b_vs_relega (T4): A tine intrarea E4b (tronson FOR SHARE + lock partajat) NECOMISA; B re-leaga → asteapta; A COMMIT → B trece"
+{
+  AMP="$(ramprenta $PA $TA4)"
+  deschideA
+  pasA S7a "BEGIN;" "SELECT public.fn_izo_blocheaza_locuri($PA, '{}'::integer[], ARRAY[$TA4]::bigint[]);" "$(sursa "SELECT 1;")"; astept 00000 "$A_STARE" "A: intrarea E4b pe T4, NECOMISA"
+  pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'a doua rulare' "$AMP")"
+  bariera
+  pasA S7b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: re-legarea (0 schimbari) dupa intrarea E4b → trece"
+  inchideA
+}
+echo "c_relega_vs_e4b (T4): A re-leaga (0 schimbari, cu lock-urile) NECOMIS; B intra E4b (tronson FOR SHARE trece, lock-ul partajat asteapta); A COMMIT → B trece"
+{
+  AMP="$(ramprenta $PA $TA4)"
+  deschideA
+  pasA S8a "BEGIN;" "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'a treia rulare' "$AMP")"; astept 00000 "$A_STARE" "A: re-legarea fara schimbari, NECOMISA (lock-urile tinute)"
+  pornesteB "" "SELECT public.fn_izo_blocheaza_locuri($PA, '{}'::integer[], ARRAY[$TA4]::bigint[]); $(sursa "SELECT 1;")"
+  bariera
+  pasA S8b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: intrarea E4b dupa re-legare → trece (aceeasi ordine: randuri → lock pe proiect; fara ciclu)"
+  inchideA
+  astept 3 "$(nrel $TA4)" "T4: trei urme (relega_vs_relega, relega_vs_sursa, pachet_nou_vs_relega); rularile fara schimbari n-au scris"
 }
 astept "0" "$(q "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name IN ('cp_A', 'cp_B') AND state <> 'idle'")" "nicio sesiune ramasa"
 

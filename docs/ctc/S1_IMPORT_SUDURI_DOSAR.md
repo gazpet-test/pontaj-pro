@@ -218,8 +218,12 @@ pe 405 / 419 / 439 de suduri. Pachetele există acum; reimportul aceleiași foi 
   bucata_id, cod_pachet }, in: { … } }] (doar cele care se schimbă), avertismente: [{ cod, detaliu, rand, cheie, sudura_id }], amprenta }`. „Se schimbă” = oricare
   dintre legătură, țeavă, bucată, cod din pachet (aceleași câmpuri ca diff-urile `legatura` + `cod_pachet` ale importului). **Km-ul din schemă nu e stocat**
   (decizia 28.11.2026), deci re-legarea nu compară km-ul: `km_diferit_pachet` rămâne al importului.
-* **`fn_izo_dosar_relega(p_proiect, p_tronson, p_motiv, p_amprenta) → jsonb`** (DEFINER): lock-uri ca la aplicarea importului (`fn_izo_dosar_blocheaza`:
-  proiect FOR SHARE → tronson FOR UPDATE → sudurile tronsonului; apoi rândurile dosar ale tronsonului ORDER BY id FOR UPDATE) → planul recalculat sub lock →
+* **`fn_izo_dosar_relega(p_proiect, p_tronson, p_motiv, p_amprenta) → jsonb`** (DEFINER): dreptul (înaintea lock-urilor) → rândurile: proiect FOR SHARE →
+  tronson FOR SHARE (se exclude cu importul, care îl ia FOR UPDATE) → rândurile dosar ale tronsonului ORDER BY id FOR UPDATE → **protocolul lock-ului pe
+  proiect** (20261102a): `fn_izo_lock_proiect(proiect, true)` = ACCESS SHARE pe pachete / țevi / tronsoane / bucăți, apoi lock-ul consultativ EXCLUSIV
+  `(73010, proiect)`, pe care scriitorii surselor reconcilierii (gărzile pachetelor / țevilor, bucățile beneficiar, registrul, intrările E4b) îl iau
+  PARTAJAT → între recalculare și COMMIT sursele nu se mai schimbă (review Jakarinos r1 P1). Tronsonul e FOR SHARE, nu FOR UPDATE: inserarea unui pachet
+  ține lock-ul partajat și cere apoi KEY SHARE pe tronson (FK) — un FOR UPDATE aici ar face ciclu. → planul recalculat sub lock →
   amprenta confirmată (≠ = **40001**, nimic scris: un import, o scriere de teren sau o corectare în pachet între previzualizare și aplicare) → scrie DOAR
   `legatura`, `teava_id`, `bucata_id`, `cod_pachet`, `actualizat_la`. NU atinge `izo_suduri` (identitate, poanson, dată, server_ver), sursa importului,
   `izo_dosar_istoric`. Motivul 3..500 (22023). Întoarce `{ relegare_id, schimbate, numar: { …, inainte, dupa, tranzitii } }`.

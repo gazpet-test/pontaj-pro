@@ -36,11 +36,17 @@
 --   * Dreptul (O SINGURĂ definiție, aceeași cu importul): fn_sud_drept(proiect, 'scriere') = owner sau managerul proiectului (20270114a). Responsabilul CTC NU
 --     îl are: 20270121a i-a dat dreptul DOAR pe buletinele NDT (fn_sud_drept_buletine) și a lăsat explicit importul din dosar (fn_izo_dosar_*) pe 'scriere'.
 -- Identitate (L08): auth.uid() (NULL = 42501), niciun parametru de identitate; creat_de îl pune serverul.
--- Concurență / lock-uri (L01, L06), în fn_izo_dosar_relega, ÎNAINTEA oricărei verificări: pg_advisory_xact_lock_shared('gazpet.livrare_migrare') →
---   fn_izo_dosar_blocheaza (20270117a, NESCHIMBATĂ: executie_proiecte FOR SHARE → executie_tronsoane FOR UPDATE → izo_suduri ale tronsonului ORDER BY id
---   FOR UPDATE) → izo_dosar_suduri ale tronsonului ORDER BY id FOR UPDATE → planul recalculat sub lock + amprenta → scrieri. Aceeași ordine ca aplicarea
---   importului (care după fn_izo_dosar_blocheaza scrie izo_dosar_suduri): importul și re-legarea se serializează pe rândul tronsonului, fără ciclu.
---   executie_tevi / executie_pachete_lansare / magazie_bucati doar se citesc (ca la import); o schimbare a lor după previzualizare se vede în amprentă.
+-- Concurență / lock-uri (L01, L06), în fn_izo_dosar_relega, după verificarea ieftină a dreptului și ÎNAINTEA celorlalte verificări, rândurile întâi, apoi
+--   tabelele, apoi lock-ul consultativ (protocolul 20261102a, ca importul de stoc): pg_advisory_xact_lock_shared('gazpet.livrare_migrare') →
+--   executie_proiecte FOR SHARE → executie_tronsoane FOR SHARE → izo_dosar_suduri ale tronsonului ORDER BY id FOR UPDATE →
+--   fn_izo_lock_proiect(proiect, true) (ACCESS SHARE pe executie_pachete_lansare / executie_tevi / executie_tronsoane / magazie_bucati, apoi lock-ul
+--   consultativ EXCLUSIV (73010, proiect)) → planul recalculat + amprenta → scrieri.
+--   * Cu importul din dosar: tronsonul FOR UPDATE al importului ⟂ FOR SHARE-ul re-legării → serializare pe rândul tronsonului (importul nu ia 73010).
+--   * Cu SURSELE reconcilierii (Jakarinos r1 P1): scriitorii pachetelor / țevilor (gărzile fn_izo_flux_garda, trg_pachete_izo_mutare …), ai bucăților
+--     beneficiar și ai registrului țin (73010, proiect) PARTAJAT → nicio scriere în surse între recalculare și COMMIT; amprenta prinde ce s-a comis înainte.
+--   * Tronsonul e FOR SHARE (nu FOR UPDATE) tocmai pentru protocol: inserarea unui pachet ia lock-ul partajat și APOI KEY SHARE pe tronson (FK), intrările
+--     E4b iau tronsonul FOR SHARE și apoi lock-ul partajat — ambele compatibile cu FOR SHARE; un FOR UPDATE ținut în așteptarea lock-ului exclusiv ar face ciclu.
+--   * izo_suduri NU se blochează (re-legarea nu le scrie; scrierile de teren nu ating rândurile dosar); o scriere pe ele schimbă server_ver → amprenta.
 -- Plafon: extins (antetul), ca 20270117a. Revenire: supabase/revenire/20270133a_izometrie_dosar_relega_ROLLBACK.sql (refuză dacă există re-legări în
 --   izo_dosar_relegari; repune corpul 20270117a al planului VERBATIM). Probe: scripts/pglite/test_izometrie_dosar_relega_local.mjs
 --   (+ supabase/tests/20270133a_izometrie_dosar_relega_dryrun.sql pentru clonă, + lista L15 supabase/tests/20270133a_izometrie_dosar_relega.l15.obiecte.tsv,
@@ -166,6 +172,18 @@ BEGIN
            OR has_function_privilege('anon', p.oid, 'EXECUTE')
            OR has_function_privilege('authenticated', p.oid, 'EXECUTE') IS DISTINCT FROM a.cu_auth) THEN
     RAISE EXCEPTION '20270133a: lantul de drept (fn_executie_proiect_permis + callee 20261209a, fn_executie_pachete_acces 20261029a) lipseste sau nu e cel revizuit';
+  END IF;
+  -- protocolul lock-ului pe proiect (20261102a, singura definiție): fn_izo_lock_proiect (chemată de re-legare), fn_izo_blocheaza_tabele (callee-ul ei) și
+  -- fn_izo_lock_partajat (partea scriitorilor surselor: aceeași cheie 73010) — corpurile revizuite, proprietar postgres, DEFINER, cale
+  IF EXISTS (SELECT 1 FROM (VALUES
+          ('public.fn_izo_lock_proiect(bigint, boolean)', 'bf540238a139f50a1e6774b1fcc8a43a', false),
+          ('public.fn_izo_blocheaza_tabele()', '9d2fcf1af2af8666a2fac892ebfef203', true),
+          ('public.fn_izo_lock_partajat(bigint[])', 'fdfe30011238e3c9b31c8c1fac3b4f7e', false)) a(semnatura, amprenta, definer)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta
+           OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres' OR p.prosecdef IS DISTINCT FROM a.definer
+           OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR has_function_privilege('anon', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION '20270133a: protocolul lock-ului pe proiect (fn_izo_lock_proiect / fn_izo_blocheaza_tabele / fn_izo_lock_partajat, 20261102a) lipseste sau nu e cel revizuit';
   END IF;
   -- normalizatorul (callee al reconcilierii, pentru cod_diferit_pachet): v3.1 (20270125a, producția azi) sau v3.2 (20270132a), cu atributele lor; altfel refuz
   SELECT CASE md5(replace(p.prosrc, chr(13), '')) WHEN 'ee4d7801465449621adc859a79071fd5' THEN 'v3.1 (20270125a)'
@@ -487,13 +505,29 @@ BEGIN
   IF p_amprenta IS NULL OR p_amprenta !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'izo_dosar: amprenta previzualizarii lipseste (fn_izo_dosar_relega_plan -> amprenta)' USING ERRCODE = '22023';
   END IF;
-  -- lock-urile ÎNAINTEA verificărilor (L01, L06): proiect FOR SHARE → tronson FOR UPDATE → izo_suduri ale tronsonului (fn_izo_dosar_blocheaza, ca importul)
-  -- → rândurile dosar ale tronsonului ORDER BY id FOR UPDATE
-  PERFORM public.fn_izo_dosar_blocheaza(p_proiect, p_tronson);
+  -- dreptul și ÎNAINTEA lock-urilor: un cont fără drept nu ține nici o clipă lock-urile pe proiect (lock-ul exclusiv oprește scrierile pachetelor);
+  -- planul îl verifică din nou sub lock
+  IF public.fn_sud_drept(p_proiect, 'scriere') IS NOT TRUE THEN
+    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface legaturile sudurilor din dosar' USING ERRCODE = '42501';
+  END IF;
+  -- lock-urile ÎNAINTEA verificărilor (L01, L06), întâi rândurile, apoi tabelele, apoi lock-ul consultativ (protocolul 20261102a):
+  --   (1) proiect FOR SHARE → tronson FOR SHARE: se exclude cu importul din dosar (fn_izo_dosar_blocheaza ia tronsonul FOR UPDATE) și cu schimbările
+  --       tronsonului; NU cu KEY SHARE-ul unei inserări de pachet (FK) sau cu FOR SHARE-ul intrărilor E4b (fn_izo_blocheaza_locuri) — acelea țin lock-ul
+  --       partajat pe proiect și cer apoi tronsonul: un FOR UPDATE aici + lock-ul exclusiv de mai jos ar face ciclu;
+  --   (2) rândurile dosar ale tronsonului ORDER BY id FOR UPDATE (două re-legări pe același tronson se serializează aici);
+  --   (3) fn_izo_lock_proiect(proiect, true) = ACCESS SHARE pe pachete / țevi / tronsoane / bucăți (ordinea „tabel → advisory”, ca TRUNCATE-ul), apoi lock-ul
+  --       consultativ EXCLUSIV (73010, proiect). Scriitorii SURSELOR reconcilierii țin același lock PARTAJAT (fn_izo_lock_partajat: gărzile pachetelor /
+  --       țevilor / bucăților beneficiar, intrările registrului): unul în curs e așteptat (și văzut comis), unul nou așteaptă re-legarea. Între
+  --       recalcularea de mai jos și COMMIT sursele nu se mai schimbă (Jakarinos r1 P1). Același lock îl iau importul de stoc și storno-ul.
+  PERFORM 1 FROM public.executie_proiecte WHERE id = p_proiect FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'izo_dosar: proiect inexistent' USING ERRCODE = '22023'; END IF;
+  PERFORM 1 FROM public.executie_tronsoane WHERE id = p_tronson AND proiect_id = p_proiect FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'izo_dosar: tronsonul nu e al proiectului sau nu exista' USING ERRCODE = '22023'; END IF;
   PERFORM 1 FROM public.izo_dosar_suduri x
    WHERE x.sudura_id IN (SELECT s.id FROM public.izo_suduri s WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson)
    ORDER BY x.id FOR UPDATE;
-  -- planul verifică identitatea, dreptul (fn_sud_drept 'scriere'), tronsonul și reconcilierea, sub lock
+  PERFORM public.fn_izo_lock_proiect(p_proiect, true);
+  -- planul verifică identitatea, dreptul (fn_sud_drept 'scriere'), tronsonul și reconcilierea, sub lock (instrucțiune nouă = instantaneu după așteptări)
   v_plan := public.fn_izo_dosar_relega_plan(p_proiect, p_tronson);
   -- confirmarea veche (L03): starea tronsonului sau a pachetelor s-a schimbat de la previzualizare = nimic scris, previzualizare nouă
   IF v_plan->>'amprenta' IS DISTINCT FROM p_amprenta THEN
@@ -546,7 +580,7 @@ BEGIN
           ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', '66a14a465eb95bf3ca6e0ce71abcbf6b', 'postgres', true, 's', true, true),
           ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', '52f0ecf515c18cb3fa2b00349e10aeed', 'postgres', false, 's', false, false),
           ('public.fn_izo_dosar_relega_plan(bigint, bigint)', 'e7bcccfa4d03277101641fa1a3900db1', 'postgres', true, 's', true, false),
-          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', '59efc126651c398b8b9c923b3085a129', 'postgres', true, 'v', true, false),
+          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', 'c8d9b970794023d96eb01ef3891d22da', 'postgres', true, 'v', true, false),
           ('public.fn_izo_dosar_blocheaza(bigint, bigint)', '41acf1c1455a9ae1d4cbccf5f004e59c', 'postgres', true, 'v', false, true),
           ('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)', 'd13665e554485daa7393c4ca3ac609bf', 'izo_montaj_writer', true, 'v', true, true),
           ('public.fn_izo_dosar_garda()', '33e8b00fd280b28cea37ebdf92620b31', 'postgres', false, 'v', false, false),
