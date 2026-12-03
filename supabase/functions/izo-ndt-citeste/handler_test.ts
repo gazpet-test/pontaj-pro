@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import {
-  CHEIE_PLAFON, MAX_INPUT_NDT, MAX_RANDURI, MAX_TOKENS_NDT, OPUS_55, PROMPT_NDT, REZULTATE, TERMENE_NDT, citesteBuletinNdt, citireSigura,
+  CHEIE_PLAFON, CHEI_RAND, MAX_INPUT_NDT, MAX_RANDURI, MAX_TOKENS_NDT, OPUS_55, PROMPT_NDT, REZULTATE, TERMENE_NDT, citesteBuletinNdt, citireSigura,
   clasificaRezervareCerere, costMaximNdt, MAX_METODA_LUNGA, PREFIX_METODA_LUNGA, cuTermenBd, modeleNdt, rezervaNdt, valideazaCitireNdt,
 } from './handler.ts'
 import { sha256Hex } from '../_shared/ocrLocal.ts'
@@ -324,6 +324,17 @@ Deno.test(`peste ${MAX_RANDURI} de rânduri: refuz; exact ${MAX_RANDURI} trece (
   const mult = (n: number) => JSON.stringify({ ...CITIRE, randuri: Array.from({ length: n }, (_, i) => ({ ...RAND, cod_raw: `T12S${i + 1}` })) })
   assert.equal(valideazaCitireNdt(mult(MAX_RANDURI)).randuri.length, MAX_RANDURI)
   assert.throws(() => valideazaCitireNdt(mult(MAX_RANDURI + 1)), (e: { cod: string; detaliu: string }) => e.cod === 'raspuns_ai_invalid' && e.detaliu === `randuri: peste ${MAX_RANDURI}`)
+})
+
+Deno.test('rândurile cu cheile null omise (forma compactă cerută de prompt, 03.12.2026) = aceeași citire ca forma completă', () => {
+  const plin = { cod_raw: 'T9S12', rezultat: 'acceptat', data_inspectie: null, start_mm: null, end_mm: null, lungime_mm: null, inaltime_mm: null, adancime_mm: null, observatii: null }
+  const compact = { cod_raw: 'T9S12', rezultat: 'acceptat' }
+  const a = valideazaCitireNdt(JSON.stringify({ ...CITIRE, randuri: [plin] }))
+  const b = valideazaCitireNdt(JSON.stringify({ ...CITIRE, randuri: [compact] }))
+  assert.deepEqual(b, a)
+  assert.deepEqual(Object.keys(b.randuri[0]).sort(), [...CHEI_RAND].sort())
+  assert.ok(PROMPT_NDT.includes('OMITE cheile a căror valoare ar fi null'))
+  assert.throws(() => valideazaCitireNdt(JSON.stringify({ ...CITIRE, randuri: [{ rezultat: 'acceptat' }] })), (e: { detaliu: string }) => e.detaliu === 'randuri[0].cod_raw: lipsă')
 })
 
 Deno.test('antet.metoda: peste 40 = null + textul întreg în incerte (fără ghicirea codului); ≤40 neschimbat; limita = 500 cu prefix', () => {
