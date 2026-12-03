@@ -1,5 +1,5 @@
 -- DRY 20270132a_izometrie_cod_sudura_v32: se ruleaza DUPA aplicarea migrarii (pe 20270114a + 20270115b + 20270116a + 20270120a + 20270121a [+ 20270122a] + 20270124a
--- + 20270125a), intr-o singura tranzactie cu ROLLBACK la final (nimic ramane), pe clona PG17 (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite
+-- + 20270125a + 20270128a), intr-o singura tranzactie cu ROLLBACK la final (nimic ramane), pe clona PG17 (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite
 -- (scripts/pglite/test_izometrie_cod_sudura_v32_local.mjs). Fiecare bloc scrie NOTICE 'DRY 20270132a <bloc> ok …'; orice abatere = exceptie.
 -- Valorile asteptate vin din decizia proprietarului (03.12.2026, varianta B: pe T10 exista suduri suplimentare NORMALE „T10SW65/2”, „T10SW61/3”, „SW 65/2”,
 -- numite asa pe buletine si pe actele semnate; numele ramane exact ca pe acte) si din forma cheii aleasa („/k” in sufix dupa serie si traversare),
@@ -18,8 +18,15 @@ DO $t$
 BEGIN
   IF to_regclass('public.sud_buletin_randuri') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.sud_buletin_randuri'::regclass AND a.attname = 'remediere' AND NOT a.attisdropped)
-     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_sud\_%') <> 27
+     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_sud\_%') <> 30
+     OR (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname LIKE 'sud\_%') <> 13
      OR to_regprocedure('public.fn_sud_drept_buletine(bigint)') IS NULL
+     -- 20270128a prezentă și neatinsă de v3.2 (corpurile livrate, md5 pe prosrc fără CR)
+     OR to_regclass('public.sud_impartiri') IS NULL
+     OR (SELECT count(*) FROM (VALUES ('public.fn_sud_impartire_valida(jsonb, integer)', '2dc1d31488e658121f667bf423639cce'),
+           ('public.fn_sud_impartire_rezerva(uuid, text, text, integer, text)', '078069f31bdfff78727364e5fe07f0b9'),
+           ('public.fn_sud_impartire_salveaza(uuid, jsonb, numeric, boolean, text)', 'c63843ccfe0ec7a8bd33f1dd80cdd7fd')) a(s, m)
+           JOIN pg_proc p ON p.oid = to_regprocedure(a.s) WHERE md5(replace(p.prosrc, chr(13), '')) = a.m) <> 3
      OR public.fn_sud_cod_normalizeaza('TR1 TD14 SW1', 1)->>'cheie' IS DISTINCT FROM 'T1S1#SW@TD14'
      OR public.fn_sud_cod_normalizeaza('T1SW65/2', 1)->>'cheie' IS DISTINCT FROM 'T1S65#SW/2' THEN
     RAISE EXCEPTION 't_migrare FAIL: migrarea 20270132a nu e aplicata';

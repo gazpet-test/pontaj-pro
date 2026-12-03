@@ -1,8 +1,9 @@
 // Proba LOCALĂ a migrării 20270132a (normalizatorul codului de sudură v3.2: sudura suplimentară „/k” în sufix, după serie și traversare) pe PGlite — NU
 // atinge nicio bază reală. Baza = „producția din 03.12.2026” pe obiectele sud_ / fn_sud_ / izo_: scheletele 20270114a + 20270115b + 20270116a + 20270121a
 //   + 20270124a (+ blocul 20260930h verbatim din scheletul 20270122a), seed-ul sintetic, apoi 20270114a, 20270115b, 20270116a, 20270120a, 20270121a
-//   (plafonul extins), 20270122a (plafonul 5000), 20270124a (v3) și 20270125a (v3.1, ambele cu plafonul extins) livrate ca runnerul (marcajele, pasul
-//   L15 v2 real). 20270132a se livrează la fel; revenirea cu 2000. Migrările CTC aplicate pe producție după 20270124a (20270123a, 20270126a, 20270127a,
+//   (plafonul extins), 20270122a (plafonul 5000), 20270124a (v3), 20270125a (v3.1) și 20270128a (sud_impartiri + fn_sud_impartire_*, aplicată pe
+//   producție 03.12 15:28; toate cu plafonul extins) livrate ca runnerul (marcajele, pasul L15 v2 real) → 13 tabele sud_, 30 de funcții fn_sud_.
+//   20270132a se livrează la fel; revenirea cu 2000. Obiectele 20270128a (și rândurile sud_impartiri) rămân neatinse de migrare și de revenire. Migrările CTC aplicate pe producție după 20270124a (20270123a, 20270126a, 20270127a,
 //   20270129a) NU se rejoacă aici (scheletele lor dublează sud_buletine / storage / izo_suduri): pasul 0 dovedește din textul lor că nu creează /
 //   schimbă / șterg nimic sud_ / fn_sud_ / izo_ și nu cheamă normalizatorul, deci nu schimbă nimic din ce numără sau citește 20270132a.
 // 0. validatorul runnerului, fișiere LF fără BOM, detectorul porților, amprentele md5 calculate din texte (v3.1 din 20270125a, fn_sud_tronson_nr din
@@ -36,7 +37,7 @@ const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
 const NUME = '20270132a_izometrie_cod_sudura_v32', NUME_REV = NUME + '_ROLLBACK'
 const NUME14 = '20270114a_izometrie_buletine_ndt', NUME15 = '20270115b_izometrie_ndt_citiri', NUME16 = '20270116a_izometrie_coordonate_clase_subcontr'
 const NUME20 = '20270120a_izometrie_ndt_remediere', NUME21 = '20270121a_izometrie_ndt_drept_ctc', NUME22 = '20270122a_ctc_carte_schelet'
-const NUME24 = '20270124a_izometrie_cod_sudura_v3', NUME25 = '20270125a_izometrie_cod_sudura_v31'
+const NUME24 = '20270124a_izometrie_cod_sudura_v3', NUME25 = '20270125a_izometrie_cod_sudura_v31', NUME28 = '20270128a_izometrie_ndt_impartiri'
 // migrările CTC aplicate pe producție după 20270121a, NErejucate aici (independența lor e dovedită din text în pasul 0)
 const CTC_INDEPENDENTE = ['20270123a_ctc_registru_documente', '20270126a_ctc_wps_sudori', '20270127a_ctc_poanson_separator', '20270129a_ctc_subtraversari']
 // scheletul 20270124a acoperă și starea de aici (20270125a / 20270132a nu cer nimic în plus: nicio tabelă / coloană nouă)
@@ -53,6 +54,7 @@ const MIG20 = citeste(`supabase/migrations/${NUME20}.sql`)
 const MIG21 = citeste(`supabase/migrations/${NUME21}.sql`), SCHELET21 = citeste(`supabase/tests/${NUME21}_schelet.sql`)
 const MIG22 = citeste(`supabase/migrations/${NUME22}.sql`), SCHELET24 = citeste(F_SCHELET24)
 const MIG24 = citeste(`supabase/migrations/${NUME24}.sql`), MIG25 = citeste(`supabase/migrations/${NUME25}.sql`)
+const MIG28 = citeste(`supabase/migrations/${NUME28}.sql`)
 const BLOC_0930H = (() => {
   const s = citeste(`supabase/tests/${NUME22}_schelet.sql`), a = '-- PARITATE_20260930H_INCEPUT\n', b = '\n-- PARITATE_20260930H_SFARSIT'
   const i = s.indexOf(a), j = s.indexOf(b)
@@ -125,9 +127,9 @@ async function livreaza(db, text, { nume = NUME, plafon = PLAFON_LIVRARE, marcaj
 }
 const revino = (db, text = REV, o = {}) => livreaza(db, text, { nume: NUME_REV, plafon: PLAFON_REVENIRE, ag: false, ...o })
 // baza = producția din 03.12.2026 (obiectele sud_ / fn_sud_ / izo_): 20270114a + 20270115b + 20270116a + 20270120a + 20270121a + 20270122a + 20270124a
-// + 20270125a, livrate ca runnerul; { fara25: true } = fără 20270125a (normalizatorul v3); { fara24: true } = fără 20270124a / 20270125a (v2);
-// { fara21: true } = fără 20270121a (și fără 22a / 24a / 25a, care o cer); { fara22: true } = fără 20270122a
-async function bazaNoua({ fara21 = false, fara22 = fara21, fara24 = fara21, fara25 = fara24 } = {}) {
+// + 20270125a + 20270128a, livrate ca runnerul; { fara25: true } = fără 20270125a (normalizatorul v3); { fara24: true } = fără 20270124a / 20270125a (v2);
+// { fara21: true } = fără 20270121a (și fără 22a / 24a / 25a / 28a, care o cer); { fara22: true } = fără 20270122a; { fara28: true } = fără 20270128a
+async function bazaNoua({ fara21 = false, fara22 = fara21, fara24 = fara21, fara25 = fara24, fara28 = fara21 } = {}) {
   const db = await PGlite.create()
   await db.exec(SCHELET14)
   await db.exec(SCHELET15)
@@ -137,7 +139,7 @@ async function bazaNoua({ fara21 = false, fara22 = fara21, fara24 = fara21, fara
   await db.exec(BLOC_0930H)
   await db.exec(SEED)
   for (const [t, n, plafon] of [[MIG14, NUME14], [MIG15, NUME15], [MIG16, NUME16], [MIG20, NUME20], ...(fara21 ? [] : [[MIG21, NUME21]]),
-    ...(fara22 ? [] : [[MIG22, NUME22, PLAFON_22]]), ...(fara24 ? [] : [[MIG24, NUME24]]), ...(fara25 ? [] : [[MIG25, NUME25]])]) {
+    ...(fara22 ? [] : [[MIG22, NUME22, PLAFON_22]]), ...(fara24 ? [] : [[MIG24, NUME24]]), ...(fara25 ? [] : [[MIG25, NUME25]]), ...(fara28 ? [] : [[MIG28, NUME28]])]) {
     const a = await livreaza(db, t, { nume: n, ...(plafon ? { plafon } : {}) })
     if (!a.ok) throw new Error(`${n} nu se aplică pe baza probei: ` + a.eroare)
   }
@@ -147,7 +149,7 @@ async function bazaNoua({ fara21 = false, fara22 = fara21, fara24 = fara21, fara
 // starea obiectelor (pentru „nimic schimbat” / „starea exactă”): relațiile public + storage, funcțiile (corp, ACL, DEFINER, volatilitate), constrângerile,
 // coloanele, politicile, ștampilele porților, rândurile sud_ (număr + conținut)
 const TABELE = ['sud_metode_proiect', 'sud_buletine', 'sud_buletin_randuri', 'sud_suduri_eliminate', 'sud_export_deblocari', 'sud_exporturi', 'sud_citiri',
-  'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor']
+  'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor', 'sud_impartiri']
 const stare = async db => {
   const s = (await db.query(`SELECT
     (SELECT string_agg(c.relname::text || ':' || c.relkind::text || ':' || coalesce(c.relacl::text, '-') || ':' || c.relrowsecurity::text, ',' ORDER BY c.relname)
@@ -172,6 +174,25 @@ const stare = async db => {
 const sudOk = async db => (await db.query(`SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname LIKE 'sud\\_%' AND relkind = 'r')::int AS t,
   (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_sud\\_%')::int AS f,
   (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)')) AS n`)).rows[0]
+// starea obiectelor 20270128a, citită de probă independent de expresia din migrare (L25): funcțiile fn_sud_impartire_* (corp, atribute, ACL, comentariu),
+// relațiile sud_impartiri* (ACL, RLS), coloanele, constrângerile, indexurile, politicile, trigger-ele și RÂNDURILE tabelului
+const stare28 = async db => (await db.query(`SELECT
+  (SELECT string_agg(p.oid::regprocedure::text || ':' || md5(p.prosrc) || ':' || coalesce(p.proacl::text, '-') || ':' || p.prosecdef::text || ':' || p.provolatile::text
+     || ':' || coalesce(p.proconfig::text, '-') || ':' || pg_get_userbyid(p.proowner) || ':' || coalesce(obj_description(p.oid, 'pg_proc'), '-'), ',' ORDER BY p.oid::regprocedure::text)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\\_sud\\_impartire\\_%') AS fn,
+  (SELECT string_agg(c.relname::text || ':' || c.relkind::text || ':' || coalesce(c.relacl::text, '-') || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text, ',' ORDER BY c.relname)
+     FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'sud\\_impartiri%') AS rel,
+  (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(a.attacl::text, '-'), ',' ORDER BY a.attnum)
+     FROM pg_attribute a WHERE a.attrelid = to_regclass('public.sud_impartiri') AND a.attnum > 0 AND NOT a.attisdropped) AS col,
+  (SELECT string_agg(c.conname || ':' || pg_get_constraintdef(c.oid), ',' ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid = to_regclass('public.sud_impartiri')) AS con,
+  (SELECT string_agg(pg_get_indexdef(i.indexrelid), ',' ORDER BY 1) FROM pg_index i WHERE i.indrelid = to_regclass('public.sud_impartiri')) AS idx,
+  (SELECT string_agg(p.polname || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY p.polname)
+     FROM pg_policy p WHERE p.polrelid = to_regclass('public.sud_impartiri')) AS pol,
+  (SELECT count(*)::int FROM pg_trigger t WHERE t.tgrelid = to_regclass('public.sud_impartiri')) AS trg,
+  (SELECT count(*)::int || ':' || coalesce(md5(string_agg(to_jsonb(r)::text, ',' ORDER BY r.id)), '-') FROM public.sud_impartiri r) AS randuri`)).rows[0]
+// o cerere de împărțire rezervată (rândul sud_impartiri al probei: trebuie să rămână octet cu octet după migrare / revenire)
+const rezervaImp = db => ca(db, 'MPA', `SELECT public.fn_sud_impartire_rezerva($1::uuid, $2, $3, 2, 'claude-sonnet-5-5') AS r`,
+  ['00000000-0000-4000-8000-00000000aa01', `${PA}/${TA12}/00000000-0000-4000-8000-00000000bb01.pdf`, 'c'.repeat(64)], { commit: true })
 
 // ── rularea ca un cont: JWT-ul ca PostgREST, AMBELE surse; implicit ROLLBACK, cu { commit: true } rămâne ──
 const jwt = (uid, rol) => uid ? `SELECT set_config('request.jwt.claim.sub', '${uid}', true); SELECT set_config('request.jwt.claims', '{"sub": "${uid}", "role": "${rol}"}', true);`
@@ -350,12 +371,33 @@ const aV31 = md5(corp(MIG25, CAP_NORM)), aV32 = md5(corp(MIG, CAP_NORM)), aTr = 
   // corpul din revenire = textul 20270125a (verbatim), între marcaje
   const blocRev = REV.slice(REV.indexOf('-- CORP_20270125A_INCEPUT\n') + '-- CORP_20270125A_INCEPUT\n'.length, REV.indexOf('\n-- CORP_20270125A_SFARSIT'))
   ok(blocRev === defin(MIG25, CAP_NORM), 'corpul din revenire = textul 20270125a (verbatim)')
-  // starea cerută: 12 tabele sud_ (lista explicită + LIKE), EXACT 27 funcții fn_sud_ (26 + fn_sud_drept_buletine 20270121a, cu amprenta livrată), bucket-ul izo-sud-doc
+  // starea cerută: 13 tabele sud_ (lista explicită + LIKE, cu sud_impartiri), EXACT 30 funcții fn_sud_ (26 + fn_sud_drept_buletine 20270121a, cu amprenta
+  // livrată, + 3 fn_sud_impartire_* 20270128a), bucket-ul izo-sud-doc
   const aDb = md5(corp(MIG21, 'CREATE FUNCTION public.fn_sud_drept_buletine('))
-  ok(/'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor'\)\) <> 12/.test(MIGc)
-    && /OR v_f <> 27\n/.test(MIGc) && /izo-sud-doc/.test(MIGc) && /OR v_f <> 27 OR to_regprocedure\('public\.fn_sud_drept_buletine\(bigint\)'\) IS NULL/.test(REVc)
+  ok(/'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor', 'sud_impartiri'\)\) <> 13\n/.test(MIGc)
+    && /c\.relname LIKE 'sud\\_%'\) <> 13\n {5}OR v_f <> 30\n/.test(MIGc) && /izo-sud-doc/.test(MIGc)
+    && /<> 13\n {5}OR to_regclass\('public\.sud_impartiri'\) IS NULL\n/.test(REVc) && /OR v_f <> 30 OR to_regprocedure\('public\.fn_sud_drept_buletine\(bigint\)'\) IS NULL/.test(REVc)
+    && o(MIGc, ' <> 12') === 0 && o(REVc, ' <> 12') === 0 && o(MIGc, ' <> 27') === 0 && o(REVc, ' <> 27') === 0
     && aDb === '8c722a84c21eef3321683e8c42df2899' && o(MIGc, aDb) === 1,
-  `starea cerută: 12 tabele sud_ (listă + LIKE), 27 funcții fn_sud_ = 26 + fn_sud_drept_buletine (amprenta ${aDb.slice(0, 8)} calculată din 20270121a), bucket-ul izo-sud-doc`)
+  `starea cerută: 13 tabele sud_ (listă + LIKE), 30 funcții fn_sud_ = 26 + fn_sud_drept_buletine (amprenta ${aDb.slice(0, 8)} calculată din 20270121a) + 3 fn_sud_impartire_*; nicio urmă de 12 / 27; bucket-ul izo-sud-doc`)
+  // 20270128a: amprentele celor 3 funcții calculate din textul ei (= constantele postcondiției ei), o dată în preflight-ul migrării și o dată în dry-run;
+  // migrarea și revenirea NU scriu nimic pe obiectele ei (nicio instrucțiune DDL / DML / LOCK / GRANT / COMMENT care le numește)
+  const a28 = ['fn_sud_impartire_valida', 'fn_sud_impartire_rezerva', 'fn_sud_impartire_salveaza'].map(f => md5(corp(MIG28, `CREATE FUNCTION public.${f}(`)))
+  const DRYc = faraComentarii(DRY)
+  ok(a28.every(a => o(faraComentarii(MIG28), a) === 1 && o(MIGc, a) === 1 && o(DRYc, a) === 1 && o(REVc, a) === 0),
+    `amprentele 20270128a (${a28.map(a => a.slice(0, 8)).join(' / ')}) calculate din textul ei: o dată în preflight-ul migrării, o dată în dry-run`)
+  const scrie28 = t => t.match(/\b(?:CREATE|ALTER|DROP|COMMENT\s+ON|GRANT|REVOKE|LOCK|TRUNCATE|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^;]*?\b(?:sud_impartiri|fn_sud_impartire_)\w*/gi) || []
+  ok(!scrie28(MIGc).length && !scrie28(REVc).length, 'migrarea și revenirea nu scriu nimic pe sud_impartiri / fn_sud_impartire_* (doar le citesc): '
+    + ([...scrie28(MIGc), ...scrie28(REVc)].join(' | ').slice(0, 160) || 'nimic'))
+  // amprenta obiectelor 20270128a: ACEEAȘI expresie (text identic) în preflight + postcondiție, în migrare și în revenire (o singură definiție, L19)
+  const CAP_IMP = 'SELECT md5(string_agg(x, chr(10) ORDER BY x)) FROM (\n'
+  const expresii = t => t.split(CAP_IMP).slice(1).map(x => x.slice(0, x.indexOf(') s)')))
+  const eM = expresii(MIGc), eR = expresii(REVc), toate = [...eM, ...eR]
+  const iPre = t => t.indexOf(CAP_IMP) < t.indexOf('END $pre$;') && t.indexOf(CAP_IMP, t.indexOf('END $pre$;')) > t.indexOf('DO $post$')
+  ok(eM.length === 2 && eR.length === 2 && toate.every(x => x.length > 500 && x === toate[0]) && iPre(MIGc) && iPre(REVc)
+    && /'g\|' \|\| t\.tgname/.test(toate[0]) && /'p\|' \|\| p\.polname/.test(toate[0]) && /coalesce\(p\.proacl::text, '-'\)/.test(toate[0])
+    && o(MIGc, "current_setting('gazpet.v32_imp', true)") === 2 && o(REVc, "current_setting('gazpet.v32_imp', true)") === 2,
+    `amprenta obiectelor 20270128a: aceeași expresie (funcții, relații, coloane, constrângeri, indexuri, politici, trigger-e) în preflight și postcondiție, în migrare și în revenire (${toate[0] ? md5(toate[0]).slice(0, 8) : 'LIPSA'})`)
   // L01 / L06 / L14: în migrare LOCK ACCESS EXCLUSIVE NOWAIT ÎNAINTEA verificării pe date (după structură), în $pre$; postcondiția îl recitește;
   // în revenire lock-urile (în ordinea din antet) ÎNAINTEA numărării cheilor „@TD”
   const iL = MIGc.indexOf('LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;'), iD = MIGc.indexOf('nu corespund normalizatorului v3.1;')
@@ -389,10 +431,17 @@ for (const [eticheta, opt, motiv, pregatire] of [
   ['fn_sud_tronson_nr cu alt corp', {}, /fn_sud_tronson_nr nu e cea din 20270114a/, `CREATE OR REPLACE FUNCTION public.fn_sud_tronson_nr(p_cod text) RETURNS integer LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $f$ BEGIN RETURN 12; END $f$`],
   ['un CHECK în plus pe sud_buletin_randuri', {}, /CHECK-urile sud_buletin_randuri nu sunt cele din 20270120a/, 'ALTER TABLE public.sud_buletin_randuri ADD CONSTRAINT sud_buletin_randuri_zz_ck CHECK (ordine > 0)'],
   ['coloana sufix lipsă', {}, /coloanele citite de re-normalizare/, 'ALTER TABLE public.sud_buletin_randuri DROP COLUMN sufix'],
-  ['bucket-ul izo-sud-doc lipsă', {}, /starea 20270114a .*20270124a \+ 20270125a lipseste/, `SELECT set_config('storage.allow_delete_query', 'true', false); DELETE FROM storage.buckets WHERE id = 'izo-sud-doc'; SELECT set_config('storage.allow_delete_query', 'false', false)`],
-  ['un tabel sud_ în plus', {}, /lipseste sau are obiecte sud_ in plus/, 'CREATE TABLE public.sud_zz (id int)'],
-  ['o funcție fn_sud_ în plus (a 28-a)', {}, /lipseste sau are obiecte sud_ in plus/, `CREATE FUNCTION public.fn_sud_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$`],
-  ['fn_sud_drept_buletine scoasă + altă funcție fn_sud_ în locul ei (tot 27)', {}, /lipseste sau are obiecte sud_ in plus/, `DROP FUNCTION public.fn_sud_drept_buletine(bigint) CASCADE; CREATE FUNCTION public.fn_sud_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$`],
+  ['bucket-ul izo-sud-doc lipsă', {}, /starea 20270114a .*20270125a \+ 20270128a lipseste/, `SELECT set_config('storage.allow_delete_query', 'true', false); DELETE FROM storage.buckets WHERE id = 'izo-sud-doc'; SELECT set_config('storage.allow_delete_query', 'false', false)`],
+  ['un tabel sud_ în plus (al 14-lea)', {}, /lipseste sau are obiecte sud_ in plus \(13 tabele \/ 30 functii/, 'CREATE TABLE public.sud_zz (id int)'],
+  ['o funcție fn_sud_ în plus (a 31-a)', {}, /lipseste sau are obiecte sud_ in plus/, `CREATE FUNCTION public.fn_sud_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$`],
+  ['fn_sud_drept_buletine scoasă + altă funcție fn_sud_ în locul ei (tot 30)', {}, /lipseste sau are obiecte sud_ in plus/, `DROP FUNCTION public.fn_sud_drept_buletine(bigint) CASCADE; CREATE FUNCTION public.fn_sud_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$`],
+  ['sud_impartiri scoasă + alt tabel sud_ în locul ei (tot 13)', {}, /lipseste sau are obiecte sud_ in plus/, 'DROP TABLE public.sud_impartiri CASCADE; CREATE TABLE public.sud_zz (id int)'],
+  ['o fn_sud_impartire_* scoasă + altă funcție fn_sud_ în locul ei (tot 30)', {}, /lipseste sau are obiecte sud_ in plus/, `DROP FUNCTION public.fn_sud_impartire_valida(jsonb, integer); CREATE FUNCTION public.fn_sud_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$`],
+  ['fn_sud_impartire_salveaza cu alt corp (derivă față de 20270128a)', {}, /20270128a \(sud_impartiri \+ fn_sud_impartire_\*\) lipseste sau nu are amprentele livrate/,
+    `CREATE OR REPLACE FUNCTION public.fn_sud_impartire_salveaza(p_cheie uuid, p_rezultat jsonb, p_cost_usd numeric, p_cost_cunoscut boolean, p_eroare text) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$`],
+  ['fn_sud_impartire_rezerva cu EXECUTE pentru service_role', {}, /20270128a \(sud_impartiri \+ fn_sud_impartire_\*\) lipseste/, 'GRANT EXECUTE ON FUNCTION public.fn_sud_impartire_rezerva(uuid, text, text, integer, text) TO service_role'],
+  ['fn_sud_impartire_valida SECURITY DEFINER', {}, /20270128a \(sud_impartiri \+ fn_sud_impartire_\*\) lipseste/, 'ALTER FUNCTION public.fn_sud_impartire_valida(jsonb, integer) SECURITY DEFINER'],
+  ['sud_impartiri cu RLS forțat', {}, /20270128a \(sud_impartiri \+ fn_sud_impartire_\*\) lipseste/, 'ALTER TABLE public.sud_impartiri FORCE ROW LEVEL SECURITY'],
   ['fn_sud_drept_buletine cu alt corp (derivă față de 20270121a)', {}, /20270121a \(fn_sud_drept_buletine \+ ctc_responsabili\) lipseste sau nu are amprenta/,
     `CREATE OR REPLACE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`],
   ['rubrica ctc_responsabili fără RLS', {}, /20270121a \(fn_sud_drept_buletine \+ ctc_responsabili\) lipseste/, 'ALTER TABLE public.ctc_responsabili DISABLE ROW LEVEL SECURITY'],
@@ -416,7 +465,16 @@ for (const [eticheta, opt, motiv, pregatire] of [
   }
 }
 {
-  // fără 20270121a (și deci fără 20270122a / 20270124a / 20270125a): 26 de funcții fn_sud_ = refuz, nimic schimbat
+  // fără 20270128a (starea dinaintea producției de azi: 12 tabele / 27 de funcții) = refuz, nimic schimbat
+  const b = await bazaNoua({ fara28: true })
+  const s = await stare(b)
+  const r = await livreaza(b, MIG)
+  ok(!r.ok && /lipseste sau are obiecte sud_ in plus \(13 tabele \/ 30 functii/.test(r.eroare) && JSON.stringify(s) === JSON.stringify(await stare(b)),
+    'fără 20270128a (12 tabele / 27 de funcții) = refuz, nimic schimbat: ' + (r.eroare || 'APLICAT').slice(0, 130))
+  await b.close()
+}
+{
+  // fără 20270121a (și deci fără 20270122a / 20270124a / 20270125a / 20270128a): 26 de funcții fn_sud_ = refuz, nimic schimbat
   const b = await bazaNoua({ fara21: true })
   const s = await stare(b)
   const r = await livreaza(b, MIG)
@@ -439,17 +497,20 @@ for (const [eticheta, opt, motiv, pregatire] of [
   // fără 20270122a (independentă: nimic sud_ / fn_sud_ / izo_) migrarea se aplică, anunță „NEaplicata”, iar revenirea merge
   const b = await bazaNoua({ fara22: true })
   const r = await livreaza(b, MIG)
-  ok(r.ok && r.note.some(n => /^20270132a: 27 functii fn_sud_ \(26 \+ fn_sud_drept_buletine 20270121a\); 20270122a \(ctc_\*, independenta\) NEaplicata$/.test(n)),
-    'fără 20270122a (independentă): se aplică, 27 de funcții, 20270122a anunțată NEaplicata' + (r.ok ? '' : ': ' + r.eroare))
+  ok(r.ok && r.note.some(n => /^20270132a: 30 functii fn_sud_ \(26 \+ fn_sud_drept_buletine 20270121a \+ 3 fn_sud_impartire_\* 20270128a\); 20270122a \(ctc_\*, independenta\) NEaplicata$/.test(n)),
+    'fără 20270122a (independentă): se aplică, 30 de funcții, 20270122a anunțată NEaplicata' + (r.ok ? '' : ': ' + r.eroare))
   const v = await revino(b)
   ok(v.ok, 'și revenirea pe starea fără 20270122a' + (v.ok ? '' : ': ' + v.eroare))
   await b.close()
 }
 {
   const b = await bazaNoua()
+  const i28 = await stare28(b)
   const a = await livreaza(b, MIG)
-  ok(a.ok && a.note.some(n => /^20270132a: 27 functii fn_sud_ \(26 \+ fn_sud_drept_buletine 20270121a\); 20270122a \(ctc_\*, independenta\) aplicata$/.test(n)),
-    'pe starea producției (cu 20270121a + 20270122a + 20270124a + 20270125a): se aplică, 27 de funcții, 20270122a anunțată aplicata' + (a.ok ? '' : ': ' + a.eroare))
+  ok(a.ok && a.note.some(n => /^20270132a: 30 functii fn_sud_ \(26 \+ fn_sud_drept_buletine 20270121a \+ 3 fn_sud_impartire_\* 20270128a\); 20270122a \(ctc_\*, independenta\) aplicata$/.test(n)),
+    'pe starea producției (cu 20270121a + 20270122a + 20270124a + 20270125a + 20270128a): se aplică, 30 de funcții, 20270122a anunțată aplicata' + (a.ok ? '' : ': ' + a.eroare))
+  ok(i28.fn && i28.fn.split(',fn_sud_impartire').length === 3 && /sud_impartiri:r:/.test(i28.rel) && JSON.stringify(i28) === JSON.stringify(await stare28(b)),
+    'obiectele 20270128a (3 funcții, sud_impartiri cu coloanele / constrângerile / indexurile / politica) neatinse de migrare')
   const s = await stare(b)
   const r = await livreaza(b, MIG)
   ok(!r.ok && /normalizatorul nu e v3\.1/.test(r.eroare) && JSON.stringify(s) === JSON.stringify(await stare(b)), 'reaplicarea = refuz, nimic schimbat: ' + (r.eroare || '').slice(0, 100))
@@ -462,6 +523,9 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   const b = await bazaNoua()
   const idI = await seedInainte(b)
   await seedAlteTabele(b)
+  const ri = await rezervaImp(b)
+  if (ri.code) throw new Error('rezervare sud_impartiri: ' + ri.message)
+  const i28 = await stare28(b)
   const rv = rez(await randuri(b, idI))
   ok(rv === ASTEPTAT_V31, 'ÎNAINTE de migrare (v3.1): SW 65/2 / SW61/3R2 / S65/2BIS / alt tronson cu /k / /0 / „/” / A/2 / 65/66 = „format”, TD14 SW65/2 = td_format; SW65 / S5/AR3 / SA1 / TD14 SW1 ok' + (rv === ASTEPTAT_V31 ? '' : ': ' + rv))
   const okInainte = await randuriOk(b, idI)
@@ -503,7 +567,9 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
     && j.note.some(m => new RegExp(`^LOCK_TINUT ${NUME}: `).test(m) && !/nedeclarat/.test(m)),
   `livrarea aprobată: diferențele (${total}) = manifestul; PLAFON_TIMP (${PLAFON_LIVRARE}); lock-ul declarat (LOCK_TINUT); migrarea pe PGlite: ${ms} ms` + (j.ok ? '' : ': ' + j.eroare))
   const so = await sudOk(b)
-  ok(JSON.stringify(so) === JSON.stringify({ t: 12, f: 27, n: aV32 }), 'după livrarea aprobată: 12 tabele sud_, 27 funcții fn_sud_ (cu fn_sud_drept_buletine), normalizatorul = corpul v3.2: ' + JSON.stringify(so))
+  ok(JSON.stringify(so) === JSON.stringify({ t: 13, f: 30, n: aV32 }), 'după livrarea aprobată: 13 tabele sud_, 30 funcții fn_sud_ (cu fn_sud_drept_buletine + fn_sud_impartire_*), normalizatorul = corpul v3.2: ' + JSON.stringify(so))
+  ok(JSON.stringify(await stare28(b)) === JSON.stringify(i28) && /^1:/.test(i28.randuri),
+    'după livrarea aprobată: obiectele 20270128a și rândul sud_impartiri (cererea rezervată înainte) octet cu octet: ' + i28.randuri.slice(0, 12))
   const d = await dryRun(b)
   ok(d.ok, `dry-run: ${d.blocuri} blocuri ok + TOTUL OK, ROLLBACK (nimic rămas: ${!d.ramas})` + (d.eroare ? ': ' + d.eroare.slice(0, 300) : ''))
   const ab = await verifica(b, idI, okInainte)
@@ -533,7 +599,8 @@ console.log('4. revenirea: aplicare → revenire → reaplicare; refuzurile reve
   const idR = Number(r.rows[0].id)
   await confirma(db, 'MPA', idR, [R('T12S1'), R('T12SW65/0'), R('T12SW65A/2'), R('T12SW65/'), R('GAZPET TR13 SW65/2'), R('GAZPET TR12 SW1'), R('GAZPET TR12 TD14 SW1')])
   await seedAlteTabele(db)
-  const s0 = await stare(db)
+  if ((await rezervaImp(db)).code) throw new Error('rezervare sud_impartiri')
+  const s0 = await stare(db), i28 = await stare28(db)
   ok((await livreaza(db, MIG)).ok, 'aplicare pentru revenire')
   const s1 = await stare(db)
   ok(s1.sud_buletin_randuri.m !== s0.sud_buletin_randuri.m, 'migrarea a re-normalizat motivele rândurilor „/k” / alt tronson cu „/k”')
@@ -543,7 +610,8 @@ console.log('4. revenirea: aplicare → revenire → reaplicare; refuzurile reve
   }
   const v = await revino(db)
   ok(v.ok && JSON.stringify(await stare(db)) === JSON.stringify(s0) && v.note.some(m => /^20270132a revenire: 4 randuri nepotrivite readuse la iesirea v3\.1$/.test(m)),
-    'revenirea: starea EXACTĂ a producției de dinainte (20270125a: obiecte, corpuri, drepturi, ștampile, DATE: 4 rânduri readuse la v3.1)' + (v.ok ? '' : ': ' + v.eroare))
+    'revenirea: starea EXACTĂ a producției de dinainte (20270125a + 20270128a: obiecte, corpuri, drepturi, ștampile, DATE: 4 rânduri readuse la v3.1, rândul sud_impartiri neatins)' + (v.ok ? '' : ': ' + v.eroare))
+  ok(JSON.stringify(await stare28(db)) === JSON.stringify(i28) && /^1:/.test(i28.randuri), 'după aplicare + revenire: obiectele 20270128a și rândul sud_impartiri octet cu octet')
   const v2 = await revino(db)
   ok(!v2.ok && /starea nu e cea pusa de migrare/.test(v2.eroare), 'revenirea pe starea veche = refuz: ' + (v2.eroare || '').slice(0, 100))
   const a2 = await livreaza(db, MIG)
@@ -567,6 +635,8 @@ for (const [nume, pregatire, re] of [
   ['normalizatorul cu EXECUTE pentru anon', db => db.exec('GRANT EXECUTE ON FUNCTION public.fn_sud_cod_normalizeaza(text, integer) TO anon'), /starea nu e cea pusa de migrare/],
   ['un tabel sud_ în plus', db => db.exec('CREATE TABLE public.sud_zz (id int)'), /starea nu e cea pusa de migrare/],
   ['o funcție fn_sud_ în plus', db => db.exec('CREATE FUNCTION public.fn_sud_zz() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$'), /starea nu e cea pusa de migrare/],
+  ['sud_impartiri scoasă (12 tabele)', db => db.exec('DROP TABLE public.sud_impartiri CASCADE'), /starea nu e cea pusa de migrare/],
+  ['o fn_sud_impartire_* scoasă + altă funcție fn_sud_ (tot 30)', db => db.exec('DROP FUNCTION public.fn_sud_impartire_valida(jsonb, integer); CREATE FUNCTION public.fn_sud_zz() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$'), /starea nu e cea pusa de migrare/],
   ['porțile Izometrie roșii', db => db.exec(`CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT '{e4b}'::text[] $f$`), /portile Izometrie nu sunt verzi inainte/],
 ]) {
   const db = await bazaNoua()
@@ -642,6 +712,12 @@ for (const [nume, inl, re] of [
   ['S6 un CHECK nou pe sud_buletin_randuri', [['-- ─────────── postcondiții ───────────', "ALTER TABLE public.sud_buletin_randuri ADD CONSTRAINT sud_buletin_randuri_zz_ck CHECK (ordine > 0);\n-- ─────────── postcondiții ───────────"]], /numarul constrangerilor CHECK/],
   // (orice schimbare a CORPULUI normalizatorului — ex. „/k” scos din sufix — e oprită de amprenta v3.2 din postcondiție)
   ['S8 corpul normalizatorului schimbat („/k” scos din sufix)', [[L_K, '']], /normalizatorul nu e corpul din aceasta migrare/],
+  // obiectele 20270128a atinse de migrare: amprenta lor din preflight ≠ cea din postcondiție
+  ['S9 comentariu pe fn_sud_impartire_valida', [['-- ─────────── postcondiții ───────────', "COMMENT ON FUNCTION public.fn_sud_impartire_valida(jsonb, integer) IS 'x';\n-- ─────────── postcondiții ───────────"]], /obiectele 20270128a \(sud_impartiri \/ fn_sud_impartire_\*\) s-au schimbat/],
+  ['S10 politica sud_impartiri relaxată', [['-- ─────────── postcondiții ───────────', 'DROP POLICY sud_impartiri_citire ON public.sud_impartiri;\nCREATE POLICY sud_impartiri_citire ON public.sud_impartiri FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);\n-- ─────────── postcondiții ───────────']], /obiectele 20270128a .* s-au schimbat/],
+  ['S11 un index nou pe sud_impartiri', [['-- ─────────── postcondiții ───────────', 'CREATE INDEX sud_impartiri_zz_ix ON public.sud_impartiri (creat_la);\n-- ─────────── postcondiții ───────────']], /obiectele 20270128a .* s-au schimbat/],
+  ['S12 corpul fn_sud_impartire_salveaza înlocuit', [['-- ─────────── postcondiții ───────────', "CREATE OR REPLACE FUNCTION public.fn_sud_impartire_salveaza(p_cheie uuid, p_rezultat jsonb, p_cost_usd numeric, p_cost_cunoscut boolean, p_eroare text) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$;\n-- ─────────── postcondiții ───────────"]], /obiectele 20270128a .* s-au schimbat/],
+  ['S13 o coloană nouă pe sud_impartiri', [['-- ─────────── postcondiții ───────────', 'ALTER TABLE public.sud_impartiri ADD COLUMN zz text;\n-- ─────────── postcondiții ───────────']], /obiectele 20270128a .* s-au schimbat/],
 ]) {
   const db = await bazaNoua()
   await seedInainte(db)
@@ -650,6 +726,21 @@ for (const [nume, inl, re] of [
   try { r = await livreaza(db, aplica(MIG, inl)) } catch (e) { r = { ok: false, eroare: 'mutant inaplicabil: ' + e.message } }
   ok(!r.ok && re.test(r.eroare) && !/mutant inaplicabil/.test(r.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s), `${nume}: refuzat (${(r.eroare || 'APLICAT').slice(0, 130)})`)
   await db.close()
+}
+{
+  // revenirea care atinge obiectele 20270128a: postcondiția ei o oprește, nimic schimbat
+  const CAP_RP = 'DO $post$\nDECLARE v_n bigint;\n'
+  for (const [nume, sql] of [['comentariu pe fn_sud_impartire_rezerva', "COMMENT ON FUNCTION public.fn_sud_impartire_rezerva(uuid, text, text, integer, text) IS 'x';\n"],
+    ['EXECUTE pentru anon pe fn_sud_impartire_valida', 'GRANT EXECUTE ON FUNCTION public.fn_sud_impartire_valida(jsonb, integer) TO anon;\n']]) {
+    const db = await bazaNoua()
+    await livreaza(db, MIG)
+    const s = await stare(db)
+    let v
+    try { v = await revino(db, aplica(REV, [[CAP_RP, sql + CAP_RP]])) } catch (e) { v = { ok: false, eroare: 'mutant inaplicabil: ' + e.message } }
+    ok(!v.ok && /revenire post: obiectele 20270128a \(sud_impartiri \/ fn_sud_impartire_\*\) s-au schimbat/.test(v.eroare) && JSON.stringify(await stare(db)) === JSON.stringify(s),
+      `revenirea mutantă (${nume}): refuzată de postcondiție, nimic schimbat (${(v.eroare || 'APLICAT').slice(0, 110)})`)
+    await db.close()
+  }
 }
 console.log('   pe gărzile migrării și ale revenirii (același scenariu, alt rezultat)')
 const rezultat = async (scenariu, text) => {
@@ -667,6 +758,8 @@ const SCEN = {
   revElim: async (db, t) => { await livreaza(db, MIG); await elimina(db, 'MPA', 'T12SW65/2', 'cupon'); return revino(db, t) },
   revCoord: async (db, t) => { await livreaza(db, MIG); await coordIncarca(db, 'MPA', 'cr', [crand(1, 'T12SW65/2')]); return revino(db, t) },
   revCorp: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_tronson integer) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $f$ BEGIN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'format'); END $f$`); return revino(db, t) },
+  // 20270128a derivată (corpul salvării înlocuit, aceleași atribute): numărătorile trec, doar amprenta 20270128a o oprește
+  imp28Deriva: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_sud_impartire_salveaza(p_cheie uuid, p_rezultat jsonb, p_cost_usd numeric, p_cost_cunoscut boolean, p_eroare text) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$`); return livreaza(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără amprenta normalizatorului v3.1', 'mig', [["          ('public.fn_sud_cod_normalizeaza(text, integer)', 'ee4d7801465449621adc859a79071fd5', 'plpgsql'),\n", '']], 'normDeriva'],
@@ -674,6 +767,7 @@ for (const [nume, fisier, inl, scenariu] of [
   ['P3 migrare: fără preflight-ul „toate rândurile = v3.1”', 'mig', [["  IF v_n > 0 THEN\n    RAISE EXCEPTION '20270132a: % randuri din sud_buletin_randuri nu corespund normalizatorului v3.1;", "  IF false THEN\n    RAISE EXCEPTION '20270132a: % randuri din sud_buletin_randuri nu corespund normalizatorului v3.1;"]], 'decalat'],
   ['P4 migrare: fără amprenta v3.1 / v3.2 a coordonatelor', 'mig', [["       WHERE c.id <= split_part(current_setting('gazpet.v32_coord', true), '/', 1)::bigint) IS DISTINCT FROM current_setting('gazpet.v32_coord', true) THEN", "       WHERE c.id <= split_part(current_setting('gazpet.v32_coord', true), '/', 1)::bigint) IS NULL THEN"]], 'coordV32'],
   ['P5 migrare: fără amprenta v3.1 / v3.2 a sudurilor eliminate', 'mig', [["       WHERE e.id <= split_part(current_setting('gazpet.v32_elim', true), '/', 1)::bigint) IS DISTINCT FROM current_setting('gazpet.v32_elim', true) THEN", "       WHERE e.id <= split_part(current_setting('gazpet.v32_elim', true), '/', 1)::bigint) IS NULL THEN"]], 'elimV32'],
+  ['P6 migrare: fără amprenta corpului fn_sud_impartire_salveaza (20270128a)', 'mig', [["md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM 'plpgsql'\n", "l.lanname IS DISTINCT FROM 'plpgsql'\n"]], 'imp28Deriva'],
   ['R1 revenire: fără numărarea marcajelor de eliminare', 'rev', [['  IF v_n + v_e + v_c + v_i > 0 THEN', '  IF v_n + v_c + v_i > 0 THEN']], 'revElim'],
   ['R2 revenire: fără numărarea coordonatelor', 'rev', [['  IF v_n + v_e + v_c + v_i > 0 THEN', '  IF v_n + v_e + v_i > 0 THEN']], 'revCoord'],
   // (fără numărarea rândurilor de buletin, un rând 'ok' cu „/k” e oprit oricum de postcondiția revenirii „toate rândurile = v3.1”: plasa a doua)

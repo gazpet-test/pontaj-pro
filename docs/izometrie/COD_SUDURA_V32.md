@@ -83,11 +83,18 @@ seria S rămâne cum e (`T10S65/2`). Exporturile (`codSuduraExport`): codurile c
   ok”. Rândurile `ok` nu se ating. Preflight: normalizatorul = EXACT v3.1 (`ee4d7801…`), toate rândurile = v3.1 (altfel refuz, decizie umană);
   postcondiții: toate = v3.2, cheile coordonatelor / sudurilor eliminate identice v3.1 → v3.2 (amprentă pe id).
 - Tiparul 20270125a: gardă, porți, plafon extins 15000 + `--plafon-extins`, amprenta globală L15, lock ACCESS EXCLUSIVE NOWAIT pe
-  `sud_buletin_randuri` înaintea verificărilor pe date, starea producției cerută (12 tabele `sud_`, 27 de funcții `fn_sud_`; obiectele CTC nenumărate).
+  `sud_buletin_randuri` înaintea verificărilor pe date, starea producției cerută (13 tabele `sud_`, 30 de funcții `fn_sud_`; obiectele CTC nenumărate).
   Înscrisă în `src/amprentaGlobalaL15v2.test.js`.
+- **Rebazare pe producția din 03.12.2026 (runda 2):** 20270128a e aplicată (15:28: `sud_impartiri` + `fn_sud_impartire_valida` / `_rezerva` /
+  `_salveaza`), deci starea cerută = 13 tabele `sud_` (12 + `sud_impartiri`) și 30 de funcții `fn_sud_` (26 + `fn_sud_drept_buletine` + cele 3 ale
+  împărțirii). Preflight-ul cere 20270128a EXACT (amprentele corpurilor și atributele din postcondiția ei, `sud_impartiri` cu RLS nefortat); fără ea
+  = refuz. v3.2 NU atinge obiectele 20270128a: amprenta lor completă (corpuri, atribute, ACL, comentarii, coloane, constrângeri, indexuri, politici,
+  trigger-e) se calculează în preflight și postcondiția o cere identică — în migrare și în revenire (aceeași expresie, verificată în probă). Ordinea:
+  20270132a se aplică DUPĂ 20270128a.
 - Revenirea repune v3.1 VERBATIM; refuză cât timp există chei cu „/k” (rânduri `ok`, marcaje de eliminare — cheia sau înlocuitoarele —, coordonate,
   `izo_suduri` neanulate). „/” urmat de literă (`/A1`) nu e numărat.
-- Probe: `scripts/pglite/test_izometrie_cod_sudura_v32_local.mjs` (baza = 20270114a … 20270122a + 20270124a + 20270125a livrate ca runnerul; migrările
+- Probe: `scripts/pglite/test_izometrie_cod_sudura_v32_local.mjs` (baza = 20270114a … 20270122a + 20270124a + 20270125a + 20270128a livrate ca
+  runnerul, cu un rând `sud_impartiri` rezervat care rămâne octet cu octet după migrare și după revenire; migrările
   CTC 20270123a / 20270126a / 20270127a / 20270129a nu se rejoacă — scheletele lor dublează `sud_buletine` / `storage` / `izo_suduri` —, iar proba
   dovedește din textul lor că nu ating nimic `sud_` / `fn_sud_` / `izo_` și nu cheamă normalizatorul), dry-run-ul de clonă
   `supabase/tests/20270132a_izometrie_cod_sudura_v32_dryrun.sql`.

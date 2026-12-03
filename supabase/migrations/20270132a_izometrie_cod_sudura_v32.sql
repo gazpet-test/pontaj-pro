@@ -3,10 +3,13 @@
 --   20270114a / 20270115b / 20270116a / 20270120a / 20270121a / 20270124a / 20270125a, a cărei probă cu ROLLBACK pe producție a depășit plafonul standard.
 --   supabase/migrations/20270132a_izometrie_cod_sudura_v32.l15.tsv (manifestul îl generează coordonatorul pe clonă, docs/LIVRARE_L15_V2.md §5).
 --   Numărul: 20270130a / 20270130b / 20270131a sunt ocupate pe branch-urile CTC → 20270132a (liber pe toate branch-urile origin, 03.12.2026).
--- ORDINEA pe producție: DUPĂ 20270125a. Starea cerută = producția din 03.12.2026: 20270114a … 20270124a + 20270125a (v3.1) + 20270126a + 20270127a
---   + 20270129a aplicate. Aici: normalizatorul trebuie să fie EXACT v3.1 (20270125a, amprenta ee4d7801…), cu atributele lui; EXACT 27 de funcții fn_sud_
---   (26 + fn_sud_drept_buletine din 20270121a, cu amprenta livrată 8c722a84…); 20270122a / 20270123a / 20270126a / 20270127a / 20270129a (ctc_* / fn_ctc_*)
---   NU sunt numărate de prefixele de aici (sud\_%, fn\_sud\_%) și nu numesc nimic sud_ / fn_sud_; 20270122a se anunță.
+-- ORDINEA pe producție: DUPĂ 20270125a și 20270128a. Starea cerută = producția din 03.12.2026 (după 15:28): 20270114a … 20270124a + 20270125a (v3.1)
+--   + 20270126a + 20270127a + 20270128a (sud_impartiri + fn_sud_impartire_valida / _rezerva / _salveaza) + 20270129a aplicate. Aici: normalizatorul
+--   trebuie să fie EXACT v3.1 (20270125a, amprenta ee4d7801…), cu atributele lui; EXACT 13 tabele sud_ (12 + sud_impartiri) și EXACT 30 de funcții
+--   fn_sud_ (26 + fn_sud_drept_buletine din 20270121a, cu amprenta livrată 8c722a84… + cele 3 fn_sud_impartire_* din 20270128a, cu amprentele livrate);
+--   obiectele 20270128a NU sunt atinse: amprenta lor (corpuri, atribute, ACL, RLS, politici, constrângeri, trigger-e) se ține minte în preflight și
+--   postcondiția o cere identică. 20270122a / 20270123a / 20270126a / 20270127a / 20270129a (ctc_* / fn_ctc_*) NU sunt numărate de prefixele de aici
+--   (sud\_%, fn\_sud\_%) și nu numesc nimic sud_ / fn_sud_; 20270122a se anunță.
 -- 20270132a_izometrie_cod_sudura_v32 — Izometrie / CTC: normalizatorul codului de sudură v3.2 = SUDURA SUPLIMENTARĂ „/k” (decizia proprietarului
 --   03.12.2026, varianta B). În Lot 1, pe T10, există suduri suplimentare NORMALE (nu remedieri, confirmat de inginerul CTC), numite pe buletine și pe
 --   actele semnate „T10SW65/2”, „T10SW61/3”, „SW 65/2”. Numele rămâne exact ca pe acte (fără rescriere cu literă); forma va mai apărea (Lot 2).
@@ -38,7 +41,7 @@
 --   nicio confirmare nu poate scrie între preflight și re-normalizare. Celelalte tabele se citesc doar.
 -- Revenire: supabase/revenire/20270132a_izometrie_cod_sudura_v32_ROLLBACK.sql (repune corpul v3.1 VERBATIM; refuză cât timp există chei cu „/k”:
 --   rânduri 'ok', marcaje de eliminare, coordonate sau suduri Izometrie).
--- Probe: scripts/pglite/test_izometrie_cod_sudura_v32_local.mjs (pe 20270114a … 20270122a + 20270124a + 20270125a aplicate ca runnerul);
+-- Probe: scripts/pglite/test_izometrie_cod_sudura_v32_local.mjs (pe 20270114a … 20270122a + 20270124a + 20270125a + 20270128a aplicate ca runnerul);
 --   paritatea replicilor: scripts/pglite/test_ndt_import_cod_local.mjs; dry-run-ul de clonă: supabase/tests/20270132a_izometrie_cod_sudura_v32_dryrun.sql.
 DO $pre$
 DECLARE v_plafon text; v_n bigint; v_f bigint; v_s22 boolean;
@@ -71,19 +74,62 @@ BEGIN
      OR to_regclass('public.sud_coordonate') IS NULL OR to_regclass('public.sud_suduri_eliminate') IS NULL OR to_regprocedure('auth.uid()') IS NULL THEN
     RAISE EXCEPTION '20270132a: dependente lipsa (sud_buletine, sud_buletin_randuri, sud_coordonate, sud_suduri_eliminate, executie_tronsoane, auth.uid)';
   END IF;
-  -- starea producției: cele 12 tabele sud_ (listă + LIKE), EXACT 27 de funcții fn_sud_ (26 + fn_sud_drept_buletine din 20270121a; 20270124a / 20270125a
-  -- nu adaugă funcții), bucket-ul izo-sud-doc; numărul se ține minte pentru postcondiție. Prefixele numărate NU prind obiectele CTC (ctc_*): doar anunțate.
+  -- starea producției: cele 13 tabele sud_ (12 + sud_impartiri din 20270128a; listă + LIKE), EXACT 30 de funcții fn_sud_ (26 + fn_sud_drept_buletine din
+  -- 20270121a + fn_sud_impartire_valida / _rezerva / _salveaza din 20270128a; 20270124a / 20270125a nu adaugă funcții), bucket-ul izo-sud-doc; numărul
+  -- se ține minte pentru postcondiție. Prefixele numărate NU prind obiectele CTC (ctc_*): doar anunțate.
   v_s22 := to_regprocedure('public.fn_ctc_drept(boolean)') IS NOT NULL;
   SELECT count(*) INTO v_f FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%';
   IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname IN
         ('sud_metode_proiect', 'sud_buletine', 'sud_buletin_randuri', 'sud_suduri_eliminate', 'sud_export_deblocari', 'sud_exporturi', 'sud_citiri',
-         'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor')) <> 12
-     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12
-     OR v_f <> 27
+         'sud_coordonate_incarcari', 'sud_coordonate', 'sud_clase_surse', 'sud_clase_interval', 'sud_pachete_subcontractor', 'sud_impartiri')) <> 13
+     OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 13
+     OR v_f <> 30
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sud_drept_buletine') <> 1
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_impartire\_%') <> 3
      OR NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'izo-sud-doc') THEN
-    RAISE EXCEPTION '20270132a: starea 20270114a + 20270115b + 20270116a + 20270120a + 20270121a + 20270124a + 20270125a lipseste sau are obiecte sud_ in plus (12 tabele / 27 functii fn_sud_ = 26 + fn_sud_drept_buletine)';
+    RAISE EXCEPTION '20270132a: starea 20270114a + 20270115b + 20270116a + 20270120a + 20270121a + 20270124a + 20270125a + 20270128a lipseste sau are obiecte sud_ in plus (13 tabele / 30 functii fn_sud_ = 26 + fn_sud_drept_buletine + 3 fn_sud_impartire_*)';
   END IF;
+  -- 20270128a aplicată EXACT (constantele postcondiției ei: corpurile md5 fără CR, limbajul, volatilitatea, DEFINER, cale, proprietar, EXECUTE doar
+  -- authenticated; sud_impartiri cu RLS nefortat). Migrarea de aici NU o atinge: amprenta completă a obiectelor ei se ține minte pentru postcondiție.
+  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.sud_impartiri') AND c.relkind = 'r' AND c.relrowsecurity AND NOT c.relforcerowsecurity)
+     OR EXISTS (SELECT 1 FROM (VALUES
+          ('public.fn_sud_impartire_valida(jsonb, integer)', '2dc1d31488e658121f667bf423639cce', 'i', false),
+          ('public.fn_sud_impartire_rezerva(uuid, text, text, integer, text)', '078069f31bdfff78727364e5fe07f0b9', 'v', true),
+          ('public.fn_sud_impartire_salveaza(uuid, jsonb, numeric, boolean, text)', 'c63843ccfe0ec7a8bd33f1dd80cdd7fd', 'v', true)) a(semnatura, amprenta, vol, definer)
+        LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura) LEFT JOIN pg_language l ON l.oid = p.prolang
+        WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR l.lanname IS DISTINCT FROM 'plpgsql'
+           OR p.provolatile IS DISTINCT FROM a.vol OR p.prosecdef IS DISTINCT FROM a.definer
+           OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres'
+           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+           OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION '20270132a: 20270128a (sud_impartiri + fn_sud_impartire_*) lipseste sau nu are amprentele livrate; nimic schimbat';
+  END IF;
+  PERFORM set_config('gazpet.v32_imp', (
+    SELECT md5(string_agg(x, chr(10) ORDER BY x)) FROM (
+      SELECT 'f|' || p.oid::regprocedure::text || '|' || md5(replace(p.prosrc, chr(13), '')) || '|' || l.lanname || '|' || p.prosecdef::text || '|' || p.provolatile::text
+             || '|' || coalesce(array_to_string(p.proconfig, ';'), '-') || '|' || pg_get_userbyid(p.proowner) || '|' || coalesce(p.proacl::text, '-')
+             || '|' || coalesce(obj_description(p.oid, 'pg_proc'), '-') AS x
+        FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_impartire\_%'
+      UNION ALL
+      SELECT 'r|' || c.relname || '|' || c.relkind::text || '|' || c.relrowsecurity::text || '|' || c.relforcerowsecurity::text || '|' || pg_get_userbyid(c.relowner)
+             || '|' || coalesce(c.relacl::text, '-')
+        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'sud\_impartiri%'
+      UNION ALL
+      SELECT 'a|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|' || a.attnotnull::text || '|' || a.attidentity::text
+             || '|' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') || '|' || coalesce(a.attacl::text, '-')
+        FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE a.attrelid = 'public.sud_impartiri'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+      UNION ALL
+      SELECT 'c|' || c.conname || '|' || c.contype::text || '|' || pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid = 'public.sud_impartiri'::regclass
+      UNION ALL
+      SELECT 'i|' || pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid = 'public.sud_impartiri'::regclass
+      UNION ALL
+      SELECT 'p|' || p.polname || '|' || p.polcmd::text || '|' || p.polpermissive::text || '|' || p.polroles::text
+             || '|' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || '|' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-')
+        FROM pg_policy p WHERE p.polrelid = 'public.sud_impartiri'::regclass
+      UNION ALL
+      SELECT 'g|' || t.tgname || '|' || t.tgfoid::regprocedure::text || '|' || t.tgenabled::text || '|' || t.tgtype::text
+        FROM pg_trigger t WHERE t.tgrelid = 'public.sud_impartiri'::regclass) s), true);
   -- 20270121a aplicată EXACT (aceeași constantă ca preflight-urile 20270122a / 20270124a / 20270125a): fn_sud_drept_buletine + rubrica ctc_responsabili cu RLS
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.ctc_responsabili') AND c.relkind = 'r' AND c.relrowsecurity)
      OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
@@ -95,7 +141,7 @@ BEGIN
     RAISE EXCEPTION '20270132a: 20270121a (fn_sud_drept_buletine + ctc_responsabili) lipseste sau nu are amprenta livrata (8c722a84...); nimic schimbat';
   END IF;
   PERFORM set_config('gazpet.v32_nr_fn_sud', v_f::text, true);
-  RAISE NOTICE '20270132a: % functii fn_sud_ (26 + fn_sud_drept_buletine 20270121a); 20270122a (ctc_*, independenta) %', v_f, CASE WHEN v_s22 THEN 'aplicata' ELSE 'NEaplicata' END;
+  RAISE NOTICE '20270132a: % functii fn_sud_ (26 + fn_sud_drept_buletine 20270121a + 3 fn_sud_impartire_* 20270128a); 20270122a (ctc_*, independenta) %', v_f, CASE WHEN v_s22 THEN 'aplicata' ELSE 'NEaplicata' END;
   -- normalizatorul = EXACT v3.1 (20270125a; md5 pe prosrc fără CR) cu atributele lui; fn_sud_tronson_nr (20270114a), pe care se sprijină re-normalizarea
   IF EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_sud_cod_normalizeaza(text, integer)', 'ee4d7801465449621adc859a79071fd5', 'plpgsql'),
@@ -311,7 +357,7 @@ END $renorm$;
 DO $post$
 DECLARE v_rau text; v_n bigint;
 BEGIN
-  -- tabelele sud_: 12, RLS activ, nefortat, doar SELECT pentru authenticated / service_role (neschimbate)
+  -- tabelele sud_: 13 (cu sud_impartiri), RLS activ, nefortat, doar SELECT pentru authenticated / service_role (neschimbate)
   SELECT string_agg(c.relname || ':' || coalesce(a.d, '-'), '; ') INTO v_rau
     FROM pg_class c LEFT JOIN LATERAL (
       SELECT string_agg(x.d, ',' ORDER BY x.d) d FROM (
@@ -320,8 +366,8 @@ BEGIN
    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%'
      AND (NOT c.relrowsecurity OR c.relforcerowsecurity OR a.d IS DISTINCT FROM 'authenticated=SELECT,service_role=SELECT');
   IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270132a post: drepturile tabelelor sud_: %', v_rau; END IF;
-  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 12 THEN
-    RAISE EXCEPTION '20270132a post: numarul tabelelor sud_';
+  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'sud\_%') <> 13 THEN
+    RAISE EXCEPTION '20270132a post: numarul tabelelor sud_ (asteptat 13)';
   END IF;
   IF (SELECT count(*) FROM pg_constraint c WHERE c.conrelid = 'public.sud_buletin_randuri'::regclass AND c.contype = 'c') <> 6 THEN
     RAISE EXCEPTION '20270132a post: numarul constrangerilor CHECK pe sud_buletin_randuri (asteptat 6, neschimbat)';
@@ -332,7 +378,7 @@ BEGIN
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%'
      AND (p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR pg_get_userbyid(p.proowner) <> 'postgres'
           OR p.prosecdef <> (p.proname NOT IN ('fn_sud_cod_normalizeaza', 'fn_sud_tronson_nr', 'fn_sud_citire_valida', 'fn_sud_doc_fisier_ok',
-                                                'fn_sud_coord_rand_valid', 'fn_sud_clasa_interval_valid'))
+                                                'fn_sud_coord_rand_valid', 'fn_sud_clasa_interval_valid', 'fn_sud_impartire_valida'))
           OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
              <> (p.proname NOT IN ('fn_sud_doc_fisier_ok', 'fn_sud_coord_rand_valid', 'fn_sud_clasa_interval_valid'))
           OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e
@@ -340,6 +386,35 @@ BEGIN
   IF v_rau IS NOT NULL THEN RAISE EXCEPTION '20270132a post: functiile fn_sud_: %', v_rau; END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_%')::text IS DISTINCT FROM current_setting('gazpet.v32_nr_fn_sud', true) THEN
     RAISE EXCEPTION '20270132a post: numarul functiilor fn_sud_ s-a schimbat';
+  END IF;
+  -- obiectele 20270128a (sud_impartiri + fn_sud_impartire_*) NEATINSE: aceeași amprentă completă ca în preflight (aceeași expresie, text identic)
+  IF (SELECT md5(string_agg(x, chr(10) ORDER BY x)) FROM (
+      SELECT 'f|' || p.oid::regprocedure::text || '|' || md5(replace(p.prosrc, chr(13), '')) || '|' || l.lanname || '|' || p.prosecdef::text || '|' || p.provolatile::text
+             || '|' || coalesce(array_to_string(p.proconfig, ';'), '-') || '|' || pg_get_userbyid(p.proowner) || '|' || coalesce(p.proacl::text, '-')
+             || '|' || coalesce(obj_description(p.oid, 'pg_proc'), '-') AS x
+        FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_sud\_impartire\_%'
+      UNION ALL
+      SELECT 'r|' || c.relname || '|' || c.relkind::text || '|' || c.relrowsecurity::text || '|' || c.relforcerowsecurity::text || '|' || pg_get_userbyid(c.relowner)
+             || '|' || coalesce(c.relacl::text, '-')
+        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'sud\_impartiri%'
+      UNION ALL
+      SELECT 'a|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|' || a.attnotnull::text || '|' || a.attidentity::text
+             || '|' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') || '|' || coalesce(a.attacl::text, '-')
+        FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE a.attrelid = 'public.sud_impartiri'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+      UNION ALL
+      SELECT 'c|' || c.conname || '|' || c.contype::text || '|' || pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid = 'public.sud_impartiri'::regclass
+      UNION ALL
+      SELECT 'i|' || pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid = 'public.sud_impartiri'::regclass
+      UNION ALL
+      SELECT 'p|' || p.polname || '|' || p.polcmd::text || '|' || p.polpermissive::text || '|' || p.polroles::text
+             || '|' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || '|' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-')
+        FROM pg_policy p WHERE p.polrelid = 'public.sud_impartiri'::regclass
+      UNION ALL
+      SELECT 'g|' || t.tgname || '|' || t.tgfoid::regprocedure::text || '|' || t.tgenabled::text || '|' || t.tgtype::text
+        FROM pg_trigger t WHERE t.tgrelid = 'public.sud_impartiri'::regclass) s) IS DISTINCT FROM current_setting('gazpet.v32_imp', true)
+     OR coalesce(current_setting('gazpet.v32_imp', true), '') !~ '^[0-9a-f]{32}$' THEN
+    RAISE EXCEPTION '20270132a post: obiectele 20270128a (sud_impartiri / fn_sud_impartire_*) s-au schimbat';
   END IF;
   -- normalizatorul = corpul acestei migrări, INVOKER, IMMUTABLE, plpgsql (ACL-ul e verificat mai sus, împreună cu celelalte)
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
