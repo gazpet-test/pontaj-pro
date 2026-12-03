@@ -31,6 +31,9 @@
 #   c_versiune_acces    la fel cu versiunea nouă a unui document tipărit → 42501, nicio versiune nouă. (review r1 P1)
 #   c_garda_acces       A: ține documentul semnat FOR UPDATE. B (RV): leagă documentul ca sursă „registru” în ctc_documente_carte → AȘTEAPTĂ în gardă (FOR SHARE
 #                       pe document). C: accesul șters, COMIS. A COMMIT → B 42501 (garda reverifică înaintea rezultatului); nicio legătură. (review r1 P1)
+#   c_garda_mutare      o legătură „registru” pe cartea A (făcută de ED). A: ține cartea B FOR UPDATE. B (RV, acces la A și B): mută legătura pe cartea B ca sursă
+#                       veche (upload) → AȘTEAPTĂ în gardă (FOR KEY SHARE pe cartea nouă, ținta cheii străine). C: accesul lui RV la proiectul cărții VECHI (A)
+#                       șters, COMIS. A COMMIT → B 42501 (garda reverifică și cartea veche); legătura rămâne pe A. (review r2 P1-1 / P1-2)
 #   c_anuleaza_acces    A: ține documentul FOR UPDATE. B (RV): anularea → AȘTEAPTĂ la lock-ul documentului. C: accesul șters, COMIS. A COMMIT → B 42501; documentul
 #                       neanulat. (S0b, lock pe document)
 #   c_retry_acces       A (RV): emiterea cu cheia K1 NECOMISĂ. B (RV): aceeași cheie → AȘTEAPTĂ cheia lui A. C: accesul șters, COMIS. A COMMIT (A trecuse deja de
@@ -109,7 +112,7 @@ astept() { if [ "$2" = "$1" ]; then echo "      ok  $3 → $2"; else echo "     
 contine() { case "$2" in *"$1"*) echo "      ok  $3 → contine «$1»";; *) echo "      ABATERE  $3 → «$2» (astepta sa contina «$1»)"; esec=$((esec + 1));; esac; }
 q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "$1"; }
 U_ED=00000000-0000-4000-8000-0000000130f1; U_RV=00000000-0000-4000-8000-0000000130f2
-PA=917; PB=918; CA=107
+PA=917; PB=918; CA=107; CB=108
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 SETARI="'{\"plansa_pvla\": \"plansa_unitatii\", \"forma_tabel_sudura\": \"grupat_pe_echipe\", \"locul_probelor\": \"intercalate\", \"cuplari_dupa_proba_finala\": \"da\", \"inchidere_dupa_proba_finala\": \"da\", \"locul_etalonarilor\": \"langa_proba\", \"isc_pe_fd\": \"dupa_program_avizat\", \"informare_autoritati\": \"ceruta\", \"pachet_proba\": \"cerut\", \"pachet_lansare\": \"cerut\", \"numerotare\": {\"pvrc\": \"serie_comuna_proiect_volum\", \"pvla\": \"serie_comuna_proiect_volum\", \"pv_proba\": \"serie_comuna_proiect_volum\", \"fd_proba\": \"registrul_constructorului\", \"pvv\": \"fara_numar\", \"tabel_sudura\": \"numerotare_proprie\", \"buletin_vt\": \"numerotare_proprie\", \"decizie\": \"dezactivat\"}, \"volume\": [\"conducta\"]}'::jsonb"
@@ -152,7 +155,7 @@ ddl_f = ("SET LOCAL lock_timeout = '100ms';\n" + LOCK + '\n'
 for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a'), (ddl_d, '20270129a'), (ddl_e, '20270130a'), (ddl_f, '20270130b')):
     for interzis in ('DO $pre$', 'DO $stare$', 'DO $post$', "current_setting('gazpet.livrare_migrare'", "current_setting('gazpet.plafon_tranzactie'", 'ag_ina_'):
         if interzis in ddl: sys.exit(nume + ': sectiunea extrasa contine o garda a runnerului: ' + interzis)
-if ddl_f.count('CREATE OR REPLACE FUNCTION public.') != 16 or ddl_f.count('-- >>> 20270130b') != 43: sys.exit('20270130b extrasa: astepta 16 functii si 43 de blocuri (%d / %d)' % (ddl_f.count('CREATE OR REPLACE FUNCTION public.'), ddl_f.count('-- >>> 20270130b')))
+if ddl_f.count('CREATE OR REPLACE FUNCTION public.') != 16 or ddl_f.count('-- >>> 20270130b') != 45: sys.exit('20270130b extrasa: astepta 16 functii si 45 de blocuri (%d / %d)' % (ddl_f.count('CREATE OR REPLACE FUNCTION public.'), ddl_f.count('-- >>> 20270130b')))
 if RF.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')
 rev = RF[RF.index('\nLOCK TABLE ') + 1:]
 if 'DO $pre$' in rev or rev.count('CREATE OR REPLACE FUNCTION public.') != 16 or '20270130b:' in rev.split('DO $post$')[0].split('-- ─── Corpurile')[1]: sys.exit('revenirea extrasa: forma neasteptata')
@@ -176,7 +179,7 @@ INSERT INTO public.app_modules (key, parent_key, name, is_active, show_on_homepa
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_ED', 'ctc', 'editor'), ('$U_RV', 'ctc', 'editor');
 INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-ACC-A', 'Proiect A'), ($PB, 'TEST-ACC-B', 'Proiect B');
 INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('$U_RV', $PA, 'viewer'), ('$U_RV', $PB, 'viewer');
-INSERT INTO public.ctc_carti (id, proiect_id, denumire_obiectiv) OVERRIDING SYSTEM VALUE VALUES ($CA, $PA, 'Cartea A');
+INSERT INTO public.ctc_carti (id, proiect_id, denumire_obiectiv) OVERRIDING SYSTEM VALUE VALUES ($CA, $PA, 'Cartea A'), ($CB, $PB, 'Cartea B');
 SELECT set_config('request.jwt.claim.sub', '$U_ED', true);
 SELECT public.fn_ctc_config_noua($CA, $PROFIL, $SETARI, 'concurenta acces');
 SELECT public.fn_ctc_pccvi_rand_salveaza($CA, '1.1', 'alta', 'rand sintetic', false, NULL, 'confirmat');
@@ -309,6 +312,12 @@ acces_luat versiune "SELECT 1 FROM public.ctc_registru_documente WHERE id = $D2 
 echo "c_garda_acces: A tine documentul semnat FOR UPDATE; B (RV) il leaga ca sursa registru → asteapta in garda; C ia accesul; A COMMIT → B 42501, nicio legatura"
 acces_luat garda "SELECT 1 FROM public.ctc_registru_documente WHERE id = $DS FOR UPDATE;" "INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES ($CA, 'PVLA', 'RV', 900, 'registru', 'ctc-documente', $DS) RETURNING id;" "$IA_ACCES" \
   "SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $CA AND sursa = 'registru'" 0 "legarea sursei registru (garda, FOR SHARE pe document)"
+
+echo "c_garda_mutare: legatura registru pe A (ED); A tine cartea B FOR UPDATE; B (RV) muta legatura pe B → asteapta in garda; C ia accesul la A; A COMMIT → B 42501"
+q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES ($CA, 'PVLA', 'legat ED', 901, 'registru', 'ctc-documente', $DS) RETURNING 'ok';" > /dev/null
+ok $? "fixtura: legatura registru pe cartea A, facuta de ED"
+acces_luat garda_mutare "SELECT 1 FROM public.ctc_carti WHERE id = $CB FOR UPDATE;" "UPDATE public.ctc_documente_carte SET carte_id = $CB, sursa = 'upload', referinta_id = NULL WHERE carte_id = $CA AND sursa = 'registru' RETURNING id;" "$IA_ACCES" \
+  "SELECT carte_id || '|' || sursa FROM public.ctc_documente_carte WHERE denumire_document = 'legat ED'" "$CA|registru" "mutarea legaturii pe alta carte (garda, cartea veche reverificata)"
 
 echo "c_anuleaza_acces: A tine documentul FOR UPDATE; B (RV) anuleaza → asteapta; C ia accesul; A COMMIT → B 42501, documentul neanulat"
 acces_luat anuleaza "SELECT 1 FROM public.ctc_registru_documente WHERE id = $D1 FOR UPDATE;" "SELECT (public.fn_ctc_registru_anuleaza('$(uuid)'::uuid, $D1, 'RV')).id;" "$IA_ACCES" \

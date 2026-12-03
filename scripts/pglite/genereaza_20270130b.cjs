@@ -113,10 +113,23 @@ function garda (vechi) {
     '  END IF;']))
   const fin = L.length - 2
   if (L[fin + 1] !== 'END $f$;' || L[fin] !== '  RETURN NEW;') throw new Error('garda: nu se termină cu RETURN NEW')
-  L.splice(fin, 0, ...bloc('înaintea rezultatului, după lock-urile pe sursă: dreptul pe carte și accesul REVERIFICATE (retrase în timpul așteptării = 42501)', [
-    `  IF NOT coalesce(public.fn_ctc_carte_drept(NEW.carte_id, true), false) OR NOT ${acces('NEW.carte_id')} THEN`,
-    `    RAISE EXCEPTION '${M_SRS}' USING ERRCODE = '42501';`,
-    '  END IF;']))
+  // FINAL înaintea FIECĂREI ieșiri cu RETURN NEW de după PRE (review r2): trigger-ul e BEFORE, deci după el mai vin verificările cheilor străine ale
+  // rândului (FOR KEY SHARE pe țintele lor) — le ia AICI, ca ele să nu mai aștepte după reverificare (aceeași ordine ca verificarea FK de azi: sursa, apoi
+  // cartea); apoi dreptul și accesul pe cartea VECHE (la mutarea unei legături de pe o sursă nouă) și pe cea NOUĂ. Ieșirea pe DELETE (RETURN OLD) nu are
+  // nicio verificare FK după ea. Singura țintă FK nelocată aici: auth.users (uploadat_de / verificat_de, schema auth).
+  const iPre = L.findIndex(l => l.startsWith('  -- >>> 20270130b: și accesul'))
+  const iesiri = L.map((l, n) => [l, n]).filter(([l, n]) => n > iPre && /^ +RETURN NEW;$/.test(l)).map(([, n]) => n)
+  if (iesiri.length !== 3) throw new Error('garda: astepta 3 iesiri RETURN NEW dupa PRE, are ' + iesiri.length)
+  for (const n of iesiri.sort((a, b) => b - a)) {
+    L.splice(n, 0, ...bloc('înaintea ieșirii, după lock-urile pe sursă: țintele cheilor străine ale rândului FOR KEY SHARE (verificarea FK de după trigger nu mai așteaptă), apoi dreptul și accesul REVERIFICATE pe cartea veche și pe cea nouă', [
+      '  PERFORM 1 FROM public.ctc_carti c WHERE c.id = NEW.carte_id FOR KEY SHARE;',
+      '  PERFORM 1 FROM public.ctc_template_pozitii z WHERE z.id = NEW.template_pozitie_id FOR KEY SHARE;',
+      '  PERFORM 1 FROM public.comenzi_furnizor_documente f WHERE f.id = NEW.cfd_id FOR KEY SHARE;',
+      `  IF (v_vechi_nou AND (NOT coalesce(public.fn_ctc_carte_drept(OLD.carte_id, true), false) OR NOT ${acces('OLD.carte_id')}))`,
+      `     OR NOT coalesce(public.fn_ctc_carte_drept(NEW.carte_id, true), false) OR NOT ${acces('NEW.carte_id')} THEN`,
+      `    RAISE EXCEPTION '${M_SRS}' USING ERRCODE = '42501';`,
+      '  END IF;']))
+  }
   return L.join('\n')
 }
 const sauReplace = b => b.replace(/^CREATE FUNCTION /, 'CREATE OR REPLACE FUNCTION ')
