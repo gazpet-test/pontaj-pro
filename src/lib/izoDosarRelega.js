@@ -60,15 +60,17 @@ export function listaTranzitii(t) {
 
 /**
  * Mesajele erorilor re-legării, pe aceeași clasificare ca importul (mapeazaEroareDosar: transportul întâi; 4xx = refuz cert). Re-legarea nu are cheie per
- * intenție: un răspuns pierdut se lămurește cu o previzualizare nouă (dacă a trecut, arată 0 schimbări; o aplicare repetată cu amprenta veche = 40001).
+ * intenție: un răspuns pierdut se lămurește cu o previzualizare nouă (dacă a trecut, arată 0 schimbări; o aplicare repetată cu amprenta veche = PT412, HTTP 412).
  */
 export function mapeazaEroareRelega(error, status = null) {
   const m = mapeazaEroareDosar(error, status)
   if (!m) return null
   if (m.tip === 'necunoscut') return { ...m, mesaj: 'Răspunsul serverului nu a ajuns (rețea / timeout). Nu se știe dacă re-legarea a trecut: previzualizează din nou — dacă a trecut, previzualizarea arată 0 schimbări (nu se aplică de două ori).' }
-  if (m.tip === 'concurenta') return { ...m, mesaj: 'Starea tronsonului sau a pachetelor s-a schimbat de la previzualizare (alt import, o scriere de teren sau o corectare în pachet). Nimic nu s-a scris: previzualizează din nou și confirmă.' }
-  // 55P03: un rând al pachetelor / țevilor proiectului e ținut de o scriere în curs (NOWAIT): refuz cert, nimic scris
-  if (error.code === '55P03') return { tip: 'ocupat', mesaj: 'Pachetele de lansare ale proiectului au o modificare în curs. Nimic nu s-a scris: reîncearcă peste câteva secunde (previzualizează din nou și confirmă).' }
+  // PT412 (HTTP 412) = confirmarea veche a re-legării (40001 ar fi venit ca HTTP 500 = necunoscut; review r3)
+  if (m.tip === 'concurenta' || error.code === 'PT412') return { ...m, tip: 'concurenta', mesaj: 'Starea tronsonului sau a pachetelor s-a schimbat de la previzualizare (alt import, o scriere de teren sau o corectare în pachet). Nimic nu s-a scris: previzualizează din nou și confirmă.' }
+  // PT409 (HTTP 409): un rând al pachetelor / țevilor proiectului e ținut de o scriere în curs (NOWAIT): refuz cert, nimic scris. Serverul NU trimite
+  // 55P03 pentru asta: PostgREST dă clasei 55 HTTP 500, care aici înseamnă (prudent) răspuns pierdut — Jakarinos r3 P2
+  if (error.code === 'PT409') return { tip: 'ocupat', mesaj: 'Pachetele de lansare ale proiectului au o modificare în curs. Nimic nu s-a scris: reîncearcă peste câteva secunde (previzualizează din nou și confirmă).' }
   if (m.tip === 'drept') return { ...m, mesaj: 'Nu ai drept să refaci legăturile (doar managerul de proiect sau owner-ul).' }
   if (m.tip === 'lipsa_rpc') return { ...m, mesaj: 'Re-legarea nu există încă pe server (migrarea 20270133a nu e aplicată).' }
   return m

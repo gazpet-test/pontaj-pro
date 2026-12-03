@@ -225,12 +225,13 @@ pe 405 / 419 / 439 de suduri. Pachetele există acum; reimportul aceleiași foi 
   PARTAJAT → între recalculare și COMMIT sursele nu se mai schimbă (review Jakarinos r1 P1). Tronsonul e FOR SHARE, nu FOR UPDATE: inserarea unui pachet
   ține lock-ul partajat și cere apoi KEY SHARE pe tronson (FK) — un FOR UPDATE aici ar face ciclu. → pachetele proiectului FOR UPDATE NOWAIT și țevile lor
   FOR SHARE NOWAIT (review r2 P1: un scriitor care a citit proiectul VECHI al unui pachet mutat ține lock-ul partajat pe alt proiect; rândurile lui necomise
-  se văd aici → **55P03**, nimic scris, ecranul cere reîncercarea; NOWAIT nu așteaptă, deci nu face ciclu) → planul recalculat sub lock →
-  amprenta confirmată (≠ = **40001**, nimic scris: un import, o scriere de teren sau o corectare în pachet între previzualizare și aplicare) → scrie DOAR
+  se văd aici → refuz **PT409** (HTTP 409 prin PostgREST; 55P03 ar fi venit ca HTTP 500 = „necunoscut” în ecran — review r3), nimic scris, ecranul cere
+  reîncercarea; NOWAIT nu așteaptă, deci nu face ciclu) → planul recalculat sub lock →
+  amprenta confirmată (≠ = **PT412** = HTTP 412, refuz cert — 40001 ar ajunge ca HTTP 500 = „necunoscut” în ecran; nimic scris: un import, o scriere de teren sau o corectare în pachet între previzualizare și aplicare) → scrie DOAR
   `legatura`, `teava_id`, `bucata_id`, `cod_pachet`, `actualizat_la`. NU atinge `izo_suduri` (identitate, poanson, dată, server_ver), sursa importului,
   `izo_dosar_istoric`. Motivul 3..500 (22023). Întoarce `{ relegare_id, schimbate, numar: { …, inainte, dupa, tranzitii } }`.
 * **Idempotentă**: a doua rulare = 0 schimbări, **nimic scris** (`relegare_id: null`). Fără cheie per intenție (nu e cantitate / bani / mail): după un
-  răspuns pierdut, ecranul cere o previzualizare nouă — dacă a trecut, arată 0 schimbări; o reîncercare cu amprenta veche primește 40001.
+  răspuns pierdut, ecranul cere o previzualizare nouă — dacă a trecut, arată 0 schimbări; o reîncercare cu amprenta veche primește PT412.
 * **Dreptul** = cel al importului: `fn_sud_drept(proiect, 'scriere')` (owner sau managerul proiectului). Responsabilul CTC NU îl are (20270121a i-a dat
   doar buletinele NDT). Ecranul arată butonul doar cu dreptul; serverul verifică oricum (42501).
 * **Urma**: `izo_dosar_relegari` (append-only; UPDATE / DELETE / TRUNCATE refuzate de trigger): proiect, tronson, motivul, amprenta confirmată, `creat_de`

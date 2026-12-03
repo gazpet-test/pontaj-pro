@@ -15,23 +15,24 @@
 #
 # SCENARII (așteptările scrise de mână din docs/ctc/S1_IMPORT_SUDURI_DOSAR.md §7; ordinea lock-urilor din antetul migrării):
 #   c_relega_vs_relega   A și B previzualizează re-legarea T4 pe aceeași stare (aceeași amprentă). A aplică NECOMIS (tronsonul FOR UPDATE prin
-#                        fn_izo_dosar_blocheaza). B aplică cu aceeași amprentă → AȘTEAPTĂ tronsonul (bariera: blocat CHIAR de A). A COMMIT → B 40001
+#                        fn_izo_dosar_blocheaza). B aplică cu aceeași amprentă → AȘTEAPTĂ rândurile dosar (bariera: blocat CHIAR de A). A COMMIT → B PT412
 #                        (planul recalculat sub lock are 0 schimbări → altă amprentă); o singură urmă, legăturile ale lui A.
 #   c_import_vs_relega   B previzualizează re-legarea T5; A aplică un import NOU pe T5 NECOMIS (re-leagă singur rândurile). B aplică re-legarea → așteaptă
-#                        tronsonul; A COMMIT → B 40001; nicio urmă pe T5.
+#                        tronsonul; A COMMIT → B PT412; nicio urmă pe T5.
 #   c_relega_vs_import   A aplică re-legarea T6 NECOMIS; B aplică un import pe T6 cu amprenta planului luată înainte → așteaptă tronsonul; A COMMIT →
 #                        B 40001 (planul de import recalculat vede legăturile noi: rândurile nu mai sunt „modificate”); un singur import pe T6.
 #   Sursele reconcilierii (Jakarinos r1 P1 / P2): scriitorul de pachet / țeavă = fn_izo_lock_partajat(proiect) + scrierea (apelul pe care îl fac gărzile din
 #   producție; gărzile nu sunt în schelet), intrarea E4b = fn_izo_blocheaza_locuri + fn_izo_lock_partajat:
 #   c_sursa_vs_relega    B previzualizează; A adaugă o țeavă cu seria unei suduri nerezolvate NECOMIS; B re-leagă → AȘTEAPTĂ lock-ul pe proiect; A COMMIT →
-#                        B 40001 (recalcularea vede țeava), nimic scris.
+#                        B PT412 (recalcularea vede țeava), nimic scris.
 #   c_relega_vs_sursa    A re-leagă NECOMIS; B corectează codul țevii → așteaptă; A COMMIT → B trece; codul scris de A = cel recalculat (sursa n-a putut
 #                        schimba între recalculare și COMMIT); previzualizarea nouă vede corectarea.
 #   c_pachet_nou_vs_relega  A inserează un pachet pe tronson NECOMIS (lock partajat + KEY SHARE pe tronson prin FK); B re-leagă → tronsonul FOR SHARE trece,
 #                        așteaptă lock-ul pe proiect; A COMMIT → B trece (fără deadlock: de aceea tronsonul NU e FOR UPDATE).
 #   c_e4b_vs_relega / c_relega_vs_e4b  intrarea E4b și re-legarea, în ambele ordini: serializare pe lock-ul pe proiect, fără ciclu.
 #   c_mutare_corectare / c_mutare_inserare (review r2 P1)  pachetul mutat din P în Q (comis); scriitorul cu asocierea VECHE (lock partajat pe P) ține
-#                        rândul țevii (corectare) / KEY SHARE pe pachet (inserare) necomise; re-legarea pe Q → 55P03 imediat (NOWAIT), nimic scris;
+#                        rândul țevii (corectare) / KEY SHARE pe pachet (inserare) necomise; re-legarea pe Q → PT409 + mesajul „ocupat” în < 3 s
+#                        (NOWAIT; B are lock_timeout 20 s, deci varianta fără NOWAIT pică pe cod, mesaj și timp — review r3 P2), nimic scris;
 #                        după COMMIT-ul scriitorului re-legarea vede valoarea comisă.
 #   Bariera verifică și TIPUL lock-ului așteptat ('advisory' = lock-ul pe proiect) acolo unde dovada îl cere (review r2 P2).
 #   LIMITĂ: RPC-urile E4b publice complete și gărzile pachetelor nu sunt în schelet; pe clona cu datele reale, fluxul complet îl probează coordonatorul.
@@ -227,7 +228,7 @@ bariera() {
 }
 
 # ── c_relega_vs_relega ──
-echo "c_relega_vs_relega (T4): A si B previzualizeaza aceeasi stare; A re-leaga NECOMIS; B re-leaga cu aceeasi amprenta → asteapta tronsonul; A COMMIT → B 40001"
+echo "c_relega_vs_relega (T4): A si B previzualizeaza aceeasi stare; A re-leaga NECOMIS; B re-leaga cu aceeasi amprenta → asteapta randurile dosar; A COMMIT → B PT412"
 {
   AMP="$(ramprenta $PA $TA4)"; astept 64 "${#AMP}" "amprenta previzualizarii (hex 64)"
   astept '1:nerezolvata,2:nerezolvata,3:fara_serie' "$(leg $TA4)" "T4 inainte: nerezolvate (importul inaintea pachetelor)"
@@ -236,7 +237,7 @@ echo "c_relega_vs_relega (T4): A si B previzualizeaza aceeasi stare; A re-leaga 
   pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'pachete dupa import B' "$AMP")"
   bariera
   pasA S1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 40001 "$B_STARE" "B: dupa commit-ul lui A → 40001 (planul recalculat sub lock: 0 schimbari, alta amprenta)"
+  asteaptaB; astept PT412 "$B_STARE" "B: dupa commit-ul lui A → PT412 (planul recalculat sub lock: 0 schimbari, alta amprenta)"
   contine 'starea tronsonului sau a pachetelor s-a schimbat de la previzualizare' "$B_MSG" "B: mesajul exact"
   inchideA
   astept '1:teava,2:nerezolvata,3:fara_serie' "$(leg $TA4)" "T4 dupa: S1 legata de teava (o singura data)"
@@ -244,7 +245,7 @@ echo "c_relega_vs_relega (T4): A si B previzualizeaza aceeasi stare; A re-leaga 
 }
 
 # ── c_import_vs_relega ──
-echo "c_import_vs_relega (T5): B previzualizeaza re-legarea; A aplica un import NOU pe T5 NECOMIS; B re-leaga → asteapta tronsonul; A COMMIT → B 40001"
+echo "c_import_vs_relega (T5): B previzualizeaza re-legarea; A aplica un import NOU pe T5 NECOMIS; B re-leaga → asteapta tronsonul; A COMMIT → B PT412"
 {
   AMP="$(ramprenta $PA $TA5)"
   P5B="$(plT 5 4)"; AI="$(amprenta $PA $TA5 "$P5B")"
@@ -253,7 +254,7 @@ echo "c_import_vs_relega (T5): B previzualizeaza re-legarea; A aplica un import 
   pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA5 'pachete dupa import' "$AMP")"
   bariera
   pasA S2b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 40001 "$B_STARE" "B: re-legarea dupa importul lui A → 40001, nimic scris"
+  asteaptaB; astept PT412 "$B_STARE" "B: re-legarea dupa importul lui A → PT412, nimic scris"
   inchideA
   astept '1:teava,2:nerezolvata,3:fara_serie' "$(leg $TA5)" "T5: importul nou a re-legat singur (diff 'legatura')"
   astept 0 "$(nrel $TA5)" "T5: nicio urma de re-legare"
@@ -283,7 +284,7 @@ sursa() { printf "SELECT public.fn_izo_lock_partajat(VARIADIC ARRAY[%s]::bigint[
 rschimbate() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_MPA) SELECT (public.fn_izo_dosar_relega_plan($PA, $TA4))->'numar'->>'schimbate'; ROLLBACK;" | tail -n 1; }
 
 # ── c_sursa_vs_relega ──
-echo "c_sursa_vs_relega (T4): B previzualizeaza; A (scriitor de pachet) adauga teava C4CA0002 NECOMIS (lock partajat pe proiect); B re-leaga → asteapta lock-ul pe proiect; A COMMIT → B 40001"
+echo "c_sursa_vs_relega (T4): B previzualizeaza; A (scriitor de pachet) adauga teava C4CA0002 NECOMIS (lock partajat pe proiect); B re-leaga → asteapta lock-ul pe proiect; A COMMIT → B PT412"
 {
   AMP="$(ramprenta $PA $TA4)"; astept 0 "$(rschimbate)" "T4: nimic de schimbat inainte (S2 nerezolvata, seria nu e in pachete)"
   deschideA
@@ -292,7 +293,7 @@ echo "c_sursa_vs_relega (T4): B previzualizeaza; A (scriitor de pachet) adauga t
   pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'pachete dupa import' "$AMP")"
   bariera advisory
   pasA S4b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 40001 "$B_STARE" "B: re-legarea dupa commit-ul sursei → 40001 (recalcularea sub lock vede teava noua: alta amprenta), nimic scris"
+  asteaptaB; astept PT412 "$B_STARE" "B: re-legarea dupa commit-ul sursei → PT412 (recalcularea sub lock vede teava noua: alta amprenta), nimic scris"
   inchideA
   astept 1 "$(nrel $TA4)" "T4: tot o singura urma"
   astept 1 "$(rschimbate)" "previzualizarea noua: S2 → teava (1 schimbare)"
@@ -357,6 +358,13 @@ echo "c_relega_vs_e4b (T4): A re-leaga (0 schimbari, cu lock-urile) NECOMIS; B i
 # ── c_mutare_corectare / c_mutare_inserare (Jakarinos r2 P1): pachetul 5101 mutat din P în Q (COMIS); scriitorul W a citit asocierea VECHE (P) și ține
 #    lock-ul partajat pe P, deci lock-ul exclusiv pe Q nu-l așteaptă; rândurile lui (corectarea țevii / KEY SHARE-ul inserării pe pachet) le vede NOWAIT-ul
 #    re-legării → 55P03 imediat, nimic scris; după COMMIT-ul lui W re-legarea vede valoarea comisă. (Mutarea, ca postgres: gărzile nu sunt în schelet.) ──
+# refuzul NOWAIT (review r3 P2): codul PT409 (HTTP 409 prin PostgREST), mesajul „ocupat” al funcției și răspuns PROMPT. B are lock_timeout = 20 s: varianta
+# fără NOWAIT ar aștepta 20 s și ar primi 55P03 „canceling statement due to lock timeout” → pică toate cele trei asertări (cod, mesaj, timp < 3 s)
+refuz_nowait() {
+  astept PT409 "$B_STARE" "$2 → PT409 (refuzul NOWAIT, nu expirarea lock_timeout)"
+  contine 'izo_dosar: ocupat: pachetele proiectului au o modificare in curs' "$B_MSG" "$2: mesajul refuzului"
+  if [ "$1" -lt 3000 ]; then echo "      ok  $2: raspuns in $1 ms (< 3000, fara asteptare)"; else echo "      ABATERE  $2: raspuns in $1 ms (astepta < 3000: re-legarea a asteptat)"; esec=$((esec + 1)); fi
+}
 rq() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_MPA) SELECT (public.fn_izo_dosar_relega_plan(102, 1301))->>'amprenta'; ROLLBACK;" | tail -n 1; }
 echo "c_mutare_corectare (Q / T7): M muta pachetul 5101 din P in Q (comis); W (asocierea veche P) corecteaza codul tevii NECOMIS; R re-leaga T7 → 55P03, nimic scris; W COMMIT → R vede codul nou"
 {
@@ -365,8 +373,10 @@ echo "c_mutare_corectare (Q / T7): M muta pachetul 5101 din P in Q (comis); W (a
   pasA S9a "BEGIN;" "$(sursa "UPDATE public.executie_tevi SET sudura_cod = 'T7S1X' WHERE pachet_id = 5101 AND serie_unica = 'C7CA0001';")"
   astept 00000 "$A_STARE" "W: corectarea tevii, NECOMISA, cu lock-ul partajat pe P (asocierea veche)"
   AMP="$(rq)"
+  T0=$(date +%s%N)
   pornesteB "$(ca $U_MPA)" "$(relega_sql 102 1301 'pachet mutat' "$AMP")"
-  asteaptaB; astept 55P03 "$B_STARE" "R: re-legarea T7 → 55P03 imediat (teava tinuta de W), fara asteptare"
+  asteaptaB; MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+  refuz_nowait "$MS" "R: re-legarea T7 (teava tinuta de W)"
   astept 0 "$(nrel 1301)" "T7: nimic scris"
   pasA S9b "COMMIT;"; astept 00000 "$A_STARE" "W: COMMIT"
   inchideA
@@ -380,8 +390,10 @@ echo "c_mutare_inserare (Q / T7): W (asocierea veche P) adauga in pachetul mutat
   pasA S10a "BEGIN;" "$(sursa "INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES (5101, 2, 'teava', 'C7CA0002', 'SA00001', 12.00, 'T7S2');")"
   astept 00000 "$A_STARE" "W: teava noua in pachetul mutat, NECOMISA (KEY SHARE pe pachet, lock partajat pe P)"
   AMP="$(rq)"
+  T0=$(date +%s%N)
   pornesteB "$(ca $U_MPA)" "$(relega_sql 102 1301 'teava noua' "$AMP")"
-  asteaptaB; astept 55P03 "$B_STARE" "R: re-legarea T7 → 55P03 imediat (pachetul tinut de inserarea lui W)"
+  asteaptaB; MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+  refuz_nowait "$MS" "R: re-legarea T7 (pachetul tinut de inserarea lui W)"
   astept 1 "$(nrel 1301)" "T7: tot o singura urma"
   pasA S10b "COMMIT;"; astept 00000 "$A_STARE" "W: COMMIT"
   inchideA

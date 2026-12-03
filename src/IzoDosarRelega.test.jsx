@@ -116,8 +116,8 @@ dom('IzoDosarRelega — re-legarea la pachetele încărcate după import', () =>
     expect(h.q('[data-testid="relega-aplica"]')).toBe(null)
   })
 
-  it('40001 (starea s-a schimbat): mesaj de refuz cert, previzualizarea scoasă, nimic de aplicat până la una nouă', async () => {
-    const h = await monteaza({ rpc: { fn_izo_dosar_relega_plan: { data: PLAN(), error: null }, fn_izo_dosar_relega: { data: null, error: { code: '40001', message: 'izo_dosar: starea tronsonului' }, status: 409 } } })
+  it('PT412 cu HTTP 412 (starea s-a schimbat): mesaj de refuz cert, previzualizarea scoasă, nimic de aplicat până la una nouă', async () => {
+    const h = await monteaza({ rpc: { fn_izo_dosar_relega_plan: { data: PLAN(), error: null }, fn_izo_dosar_relega: { data: null, error: { code: 'PT412', message: 'izo_dosar: starea tronsonului sau a pachetelor s-a schimbat de la previzualizare; previzualizeaza si confirma din nou' }, status: 412 } } })
     await h.click('[data-testid="relega-previzualizeaza"]')
     await h.scrie('[data-testid="relega-motiv"]', 'motiv bun')
     await h.click('[data-testid="relega-aplica"]')
@@ -147,6 +147,16 @@ dom('IzoDosarRelega — re-legarea la pachetele încărcate după import', () =>
     await h.click('[data-testid="relega-previzualizeaza"]')
     expect(h.doc.body.textContent).toMatch(/nu are forma așteptată/)
     expect(h.q('[data-testid="relega-plan"]')).toBe(null)
+  })
+
+  it('PT409 cu HTTP 409 (pachetele au o modificare în curs): refuz cert „reîncearcă”, nu „necunoscut”', async () => {
+    const h = await monteaza({ rpc: { fn_izo_dosar_relega_plan: { data: PLAN(), error: null }, fn_izo_dosar_relega: { data: null, error: { code: 'PT409', message: 'izo_dosar: ocupat: pachetele proiectului au o modificare in curs; nimic scris, reincearca' }, status: 409 } } })
+    await h.click('[data-testid="relega-previzualizeaza"]')
+    await h.scrie('[data-testid="relega-motiv"]', 'motiv bun')
+    await h.click('[data-testid="relega-aplica"]')
+    const t = h.q('[data-testid="relega-eroare"]').textContent
+    expect(t).toMatch(/modificare în curs\. Nimic nu s-a scris: reîncearcă/)
+    expect(t).not.toMatch(/Nu se știe/)
   })
 
   it('rezultat fără forma contractului = nedovedit (nu „aplicat”)', async () => {

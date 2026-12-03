@@ -199,7 +199,7 @@ BEGIN
   RAISE NOTICE 'DRY 20270133a t_plan ok (paritate cu fn_izo_dosar_plan pe 6 randuri)';
 END $t$;
 
--- ── t_relega: validarile, confirmarea veche (40001, nimic scris), aplicarea, urma, idempotenta ──
+-- ── t_relega: validarile, confirmarea veche (PT412, nimic scris), aplicarea, urma, idempotenta ──
 DO $t$
 DECLARE v jsonb; r jsonb; amp text; s text;
 BEGIN
@@ -207,7 +207,7 @@ BEGIN
   amp := (public.fn_izo_dosar_relega_plan(pg_temp.rl_id('p1'), pg_temp.rl_id('t4')))->>'amprenta';
   PERFORM pg_temp.rl_astept('t_relega', 'motiv gol', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_relega(%s, %s, %L, %L)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), ' ', amp)), '22023');
   PERFORM pg_temp.rl_astept('t_relega', 'amprenta invalida', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_relega(%s, %s, %L, %L)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'pachete incarcate', 'abc')), '22023');
-  PERFORM pg_temp.rl_astept('t_relega', 'amprenta altei stari', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_relega(%s, %s, %L, %L)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'pachete incarcate', repeat('0', 64))), '40001');
+  PERFORM pg_temp.rl_astept('t_relega', 'amprenta altei stari', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_relega(%s, %s, %L, %L)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'pachete incarcate', repeat('0', 64))), 'PT412');
   r := public.fn_izo_dosar_relega(pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'pachetele de lansare incarcate dupa import', amp);
   IF (r->>'schimbate')::int IS DISTINCT FROM 4 OR r->>'relegare_id' IS NULL OR r->'numar'->'tranzitii' IS DISTINCT FROM '{"nerezolvata>teava": 3, "nerezolvata>ambigua": 1}'::jsonb THEN
     RAISE EXCEPTION 't_relega FAIL: rezultatul = %', r;
@@ -219,12 +219,12 @@ BEGIN
                    AND l.mode = 'ExclusiveLock' AND l.granted AND l.pid = pg_backend_pid()) THEN
     RAISE EXCEPTION 't_relega FAIL: aplicarea nu tine lock-ul exclusiv (73010, proiect)';
   END IF;
-  -- idempotenta: a doua previzualizare = 0 schimbari; a doua aplicare = nimic scris; confirmarea veche (amprenta de dinainte) = 40001
+  -- idempotenta: a doua previzualizare = 0 schimbari; a doua aplicare = nimic scris; confirmarea veche (amprenta de dinainte) = PT412
   v := public.fn_izo_dosar_relega_plan(pg_temp.rl_id('p1'), pg_temp.rl_id('t4'));
   IF v->'numar' IS DISTINCT FROM '{"total": 6, "schimbate": 0, "neschimbate": 6}'::jsonb OR jsonb_array_length(v->'randuri') <> 0 THEN RAISE EXCEPTION 't_relega FAIL: a doua previzualizare = %', v->'numar'; END IF;
   r := public.fn_izo_dosar_relega(pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'a doua rulare', v->>'amprenta');
   IF (r->>'schimbate')::int IS DISTINCT FROM 0 OR r->>'relegare_id' IS NOT NULL THEN RAISE EXCEPTION 't_relega FAIL: a doua aplicare = %', r; END IF;
-  PERFORM pg_temp.rl_astept('t_relega', 'reincercarea cu amprenta de dinainte', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_relega(%s, %s, %L, %L)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'pachetele de lansare incarcate dupa import', amp)), '40001');
+  PERFORM pg_temp.rl_astept('t_relega', 'reincercarea cu amprenta de dinainte', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_relega(%s, %s, %L, %L)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'pachetele de lansare incarcate dupa import', amp)), 'PT412');
   -- planul de import pe aceeasi foaie: acum totul 'neschimbata' (legatura persistata = cea calculata)
   v := public.fn_izo_dosar_plan(pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), pg_temp.rl_payload());
   IF v->'numar'->>'neschimbate' IS DISTINCT FROM '6' OR v->'numar'->>'modificate' IS DISTINCT FROM '0' THEN RAISE EXCEPTION 't_relega FAIL: planul de import dupa re-legare = %', v->'numar'; END IF;

@@ -25,8 +25,8 @@
 --   * fn_izo_dosar_relega(proiect, tronson, motiv, amprenta) — aplicarea (DEFINER): totul-sau-nimic; scrie DOAR coloanele reconcilierii din
 --     izo_dosar_suduri (legatura, teava_id, bucata_id, cod_pachet, actualizat_la). NU atinge izo_suduri (identitatea, poansonul, data, server_ver),
 --     nici izo_dosar_importuri / sursa importului, nici izo_dosar_istoric (care e al importurilor). Amprenta confirmată = CAS (L03): orice scriere pe
---     tronson sau în pachete care schimbă rezultatul între previzualizare și aplicare = 40001, nimic scris. Idempotentă: a doua rulare = 0 schimbări,
---     nimic scris (nici rând de urmă). Fără cheie per intenție (nu e cantitate / bani / mail, L04): o reîncercare după un răspuns pierdut primește 40001
+--     tronson sau în pachete care schimbă rezultatul între previzualizare și aplicare = PT412 (HTTP 412), nimic scris. Idempotentă: a doua rulare = 0 schimbări,
+--     nimic scris (nici rând de urmă). Fără cheie per intenție (nu e cantitate / bani / mail, L04): o reîncercare după un răspuns pierdut primește PT412
 --     (starea s-a schimbat, dacă prima a trecut) sau se aplică (dacă n-a trecut) — ecranul cere o previzualizare nouă (L05).
 --   * izo_dosar_relegari — tabel NOU, minimal, append-only: urma fiecărei re-legări cu schimbări (cine = creat_de din auth.uid(), când, motivul, amprenta
 --     confirmată, câte rânduri, numărătorile pe legătură înainte / după + tranzițiile, imaginile COMPLETE înainte / după ale rândurilor schimbate).
@@ -47,7 +47,8 @@
 --   * Tronsonul e FOR SHARE (nu FOR UPDATE) tocmai pentru protocol: inserarea unui pachet ia lock-ul partajat și APOI KEY SHARE pe tronson (FK), intrările
 --     E4b iau tronsonul FOR SHARE și apoi lock-ul partajat — ambele compatibile cu FOR SHARE; un FOR UPDATE ținut în așteptarea lock-ului exclusiv ar face ciclu.
 --   * Scriitorul cu asocierea VECHE pachet → proiect (pachet mutat între timp; Jakarinos r2 P1): după lock-ul exclusiv, pachetele proiectului FOR UPDATE
---     NOWAIT + țevile lor FOR SHARE NOWAIT; un rând ținut de o scriere necomisă = 55P03 (nimic scris, se reîncearcă), fără așteptare deci fără ciclu.
+--     NOWAIT + țevile lor FOR SHARE NOWAIT; un rând ținut de o scriere necomisă = refuz PT409 (HTTP 409; nimic scris, se reîncearcă), fără așteptare
+--     deci fără ciclu.
 --   * izo_suduri NU se blochează: re-legarea nu le scrie și nu depinde de ele decât prin rândurile dosar (blocate) și starea lor, pe care o schimbă doar
 --     importul (exclus prin tronson); garda a1 rezervă scrierile sudurilor dosar importului. Scrierile de teren nu ating rezultatul.
 -- Plafon: extins (antetul), ca 20270117a. Revenire: supabase/revenire/20270133a_izometrie_dosar_relega_ROLLBACK.sql (refuză dacă există re-legări în
@@ -494,7 +495,7 @@ END $f$;
 
 -- ─────────── aplicarea re-legării (DEFINER owner postgres) ───────────
 -- Totul-sau-nimic. Ordinea: lock-uri (antetul) → planul recalculat sub lock (identitatea, dreptul, tronsonul, reconcilierea) → amprenta confirmată
--- (≠ = 40001) → 0 schimbări = rezultat fără scriere → scrierea fiecărui rând (verificat din nou față de „din”) → rândul de urmă cu imaginile complete.
+-- (≠ = PT412) → 0 schimbări = rezultat fără scriere → scrierea fiecărui rând (verificat din nou față de „din”) → rândul de urmă cu imaginile complete.
 CREATE FUNCTION public.fn_izo_dosar_relega(p_proiect bigint, p_tronson bigint, p_motiv text, p_amprenta text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE
@@ -534,15 +535,23 @@ BEGIN
   --       proiect, deci (3) nu-l așteaptă; rândurile lui se văd însă pe pachetele / țevile de AZI ale proiectului (UPDATE / DELETE pe țeavă = rândul țevii;
   --       inserarea unei țevi = KEY SHARE pe pachet, prin FK). După lock-ul exclusiv (scriitorii corecți ai proiectului au terminat sau îl așteaptă):
   --       pachetele proiectului FOR UPDATE NOWAIT (FOR UPDATE, nu FOR NO KEY UPDATE: doar el se exclude cu KEY SHARE) și țevile lor FOR SHARE NOWAIT.
-  --       Un rând ținut = scriere în curs → 55P03, nimic scris (ecranul: „reîncearcă”). NOWAIT nu așteaptă niciodată → niciun ciclu cu ordinea
+  --       Un rând ținut = scriere în curs → refuz, nimic scris (ecranul: „reîncearcă”). NOWAIT nu așteaptă niciodată → niciun ciclu cu ordinea
   --       „rând → lock pe proiect” a scriitorilor. Ținute până la COMMIT, opresc și scrierile ulterioare pe ele (corectare, inserare, mutarea pachetului).
-  PERFORM 1 FROM public.executie_pachete_lansare k WHERE k.proiect_id = p_proiect ORDER BY k.id FOR UPDATE NOWAIT;
-  PERFORM 1 FROM public.executie_tevi t JOIN public.executie_pachete_lansare k ON k.id = t.pachet_id WHERE k.proiect_id = p_proiect ORDER BY t.id FOR SHARE OF t NOWAIT;
+  --       Codul refuzului = PT409 (Jakarinos r3 P2): PostgREST trimite clasa 55 (55P03) ca HTTP 500, pe care ecranul o tratează, prudent, ca răspuns pierdut;
+  --       PT409 = HTTP 409, refuz cert. Doar cele două instrucțiuni NOWAIT sunt în sub-bloc (ele nu așteaptă, deci aici lock_not_available = rând ocupat,
+  --       nu expirarea lock_timeout); lock-urile luate în el rămân până la COMMIT.
+  BEGIN
+    PERFORM 1 FROM public.executie_pachete_lansare k WHERE k.proiect_id = p_proiect ORDER BY k.id FOR UPDATE NOWAIT;
+    PERFORM 1 FROM public.executie_tevi t JOIN public.executie_pachete_lansare k ON k.id = t.pachet_id WHERE k.proiect_id = p_proiect ORDER BY t.id FOR SHARE OF t NOWAIT;
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'izo_dosar: ocupat: pachetele proiectului au o modificare in curs; nimic scris, reincearca' USING ERRCODE = 'PT409';
+  END;
   -- planul verifică identitatea, dreptul (fn_sud_drept 'scriere'), tronsonul și reconcilierea, sub lock (instrucțiune nouă = instantaneu după așteptări)
   v_plan := public.fn_izo_dosar_relega_plan(p_proiect, p_tronson);
   -- confirmarea veche (L03): starea tronsonului sau a pachetelor s-a schimbat de la previzualizare = nimic scris, previzualizare nouă
   IF v_plan->>'amprenta' IS DISTINCT FROM p_amprenta THEN
-    RAISE EXCEPTION 'izo_dosar: starea tronsonului sau a pachetelor s-a schimbat de la previzualizare; previzualizeaza si confirma din nou' USING ERRCODE = '40001';
+    -- PT412 (HTTP 412 prin PostgREST = refuz cert), nu 40001: clasa 40 ajunge ca HTTP 500, pe care ecranul o tratează ca răspuns pierdut (review r3)
+    RAISE EXCEPTION 'izo_dosar: starea tronsonului sau a pachetelor s-a schimbat de la previzualizare; previzualizeaza si confirma din nou' USING ERRCODE = 'PT412';
   END IF;
   v_numar := (v_plan->'numar') || jsonb_build_object('inainte', v_plan->'inainte', 'dupa', v_plan->'dupa', 'tranzitii', v_plan->'tranzitii');
   -- idempotența: nimic de schimbat = nimic scris (nici rând de urmă)
@@ -553,7 +562,7 @@ BEGIN
     SELECT * INTO STRICT v_d FROM public.izo_dosar_suduri WHERE id = (r->>'dosar_id')::bigint;
     IF v_d.legatura IS DISTINCT FROM r->'din'->>'legatura' OR v_d.teava_id IS DISTINCT FROM (r->'din'->>'teava_id')::bigint
        OR v_d.bucata_id IS DISTINCT FROM (r->'din'->>'bucata_id')::bigint OR v_d.cod_pachet IS DISTINCT FROM r->'din'->>'cod_pachet' THEN
-      RAISE EXCEPTION 'izo_dosar: randul dosar % s-a schimbat intre previzualizare si aplicare', v_d.id USING ERRCODE = '40001';
+      RAISE EXCEPTION 'izo_dosar: randul dosar % s-a schimbat intre previzualizare si aplicare', v_d.id USING ERRCODE = 'PT412';
     END IF;
     UPDATE public.izo_dosar_suduri SET legatura = r->'in'->>'legatura', teava_id = (r->'in'->>'teava_id')::bigint, bucata_id = (r->'in'->>'bucata_id')::bigint,
            cod_pachet = r->'in'->>'cod_pachet', actualizat_la = now()
@@ -591,7 +600,7 @@ BEGIN
           ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', '66a14a465eb95bf3ca6e0ce71abcbf6b', 'postgres', true, 's', true, true),
           ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', '52f0ecf515c18cb3fa2b00349e10aeed', 'postgres', false, 's', false, false),
           ('public.fn_izo_dosar_relega_plan(bigint, bigint)', 'e7bcccfa4d03277101641fa1a3900db1', 'postgres', true, 's', true, false),
-          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', '2152deed6f3ba41bd3e43020fbe1f055', 'postgres', true, 'v', true, false),
+          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', '210e81cdabc76793d5c9623d45757dc3', 'postgres', true, 'v', true, false),
           ('public.fn_izo_dosar_blocheaza(bigint, bigint)', '41acf1c1455a9ae1d4cbccf5f004e59c', 'postgres', true, 'v', false, true),
           ('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)', 'd13665e554485daa7393c4ca3ac609bf', 'izo_montaj_writer', true, 'v', true, true),
           ('public.fn_izo_dosar_garda()', '33e8b00fd280b28cea37ebdf92620b31', 'postgres', false, 'v', false, false),

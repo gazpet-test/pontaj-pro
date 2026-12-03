@@ -68,14 +68,19 @@ describe('mapeazaEroareRelega', () => {
     }
   })
   it('refuzurile certe (4xx): confirmarea veche, dreptul, funcția lipsă, validarea', () => {
-    expect(mapeazaEroareRelega({ code: '40001', message: 'izo_dosar: starea' }, 409)).toMatchObject({ tip: 'concurenta' })
-    expect(mapeazaEroareRelega({ code: '40001' }, 409).mesaj).toMatch(/Nimic nu s-a scris/)
+    // confirmarea veche a re-legării = PT412 (HTTP 412, statusul real al căii); 40001 (clasa 40) ar veni ca HTTP 500 → necunoscut
+    expect(mapeazaEroareRelega({ code: 'PT412', message: 'izo_dosar: starea' }, 412)).toMatchObject({ tip: 'concurenta' })
+    expect(mapeazaEroareRelega({ code: 'PT412' }, 412).mesaj).toMatch(/Nimic nu s-a scris/)
+    expect(mapeazaEroareRelega({ code: '40001' }, 500).tip).toBe('necunoscut')
     expect(mapeazaEroareRelega({ code: '42501' }, 403).mesaj).toMatch(/managerul de proiect sau owner-ul/)
     expect(mapeazaEroareRelega({ code: 'PGRST202' }, 404).mesaj).toMatch(/20270133a/)
-    // 55P03 (rând ținut de o scriere în curs, NOWAIT): refuz cert, distinct; fără status = tot necunoscut (transportul întâi)
-    expect(mapeazaEroareRelega({ code: '55P03', message: 'could not obtain lock on row in relation "executie_tevi"' }, 409)).toMatchObject({ tip: 'ocupat' })
-    expect(mapeazaEroareRelega({ code: '55P03' }, 409).mesaj).toMatch(/Nimic nu s-a scris: reîncearcă/)
-    expect(mapeazaEroareRelega({ code: '55P03' }, null).tip).toBe('necunoscut')
+    // refuzul NOWAIT (rând ținut de o scriere în curs): serverul ridică PT409, pe care PostgREST îl trimite cu HTTP 409 (statusul REAL al căii) →
+    // refuz cert, distinct. 55P03 vine de la PostgREST cu HTTP 500 (clasa 55) → rămâne necunoscut, ca orice 5xx; fără status = necunoscut (transportul întâi)
+    const OCUPAT = { code: 'PT409', message: 'izo_dosar: ocupat: pachetele proiectului au o modificare in curs; nimic scris, reincearca' }
+    expect(mapeazaEroareRelega(OCUPAT, 409)).toMatchObject({ tip: 'ocupat' })
+    expect(mapeazaEroareRelega(OCUPAT, 409).mesaj).toMatch(/Nimic nu s-a scris: reîncearcă/)
+    expect(mapeazaEroareRelega(OCUPAT, null).tip).toBe('necunoscut')
+    expect(mapeazaEroareRelega({ code: '55P03', message: 'canceling statement due to lock timeout' }, 500).tip).toBe('necunoscut')
     expect(mapeazaEroareRelega({ code: '22023', message: 'izo_dosar: motivul re-legarii e obligatoriu (3..500)' }, 400)).toEqual({ tip: 'validare', mesaj: 'motivul re-legarii e obligatoriu (3..500)' })
     expect(mapeazaEroareRelega(null)).toBe(null)
   })

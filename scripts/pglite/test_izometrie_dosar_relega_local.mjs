@@ -305,18 +305,18 @@ async function verificaRelega(db) {
     const neparitate = (pi?.randuri || []).filter(x => cheiePar(x) !== cheiePar(propus.get(x.cheie) || stocat.get(x.cheie) || {}))
     asteapta(pi && pi.randuri.length === 6 && neparitate.length === 0, 'paritatea plan de import ↔ re-legare pe aceeași foaie (6 rânduri: legătură, țeavă, bucată, cod pachet)', neparitate)
     asteapta(pi && pi.randuri.filter(x => (x.schimbari || []).includes('legatura')).map(x => x.cheie).sort().join(',') === 'T4S1,T4S2,T4S3,T4S4', 'planul de import vede aceleași 4 legături schimbate', pi?.randuri?.map(x => [x.cheie, x.schimbari]))
-    // (3) confirmarea veche: o corectare în pachet (codul sudurii) după previzualizare = 40001, nimic scris
+    // (3) confirmarea veche: o corectare în pachet (codul sudurii) după previzualizare = PT412 (HTTP 412), nimic scris
     const amp0 = v?.amprenta
     await db.exec(`UPDATE public.executie_tevi SET sudura_cod = 'T4S1X' WHERE id = ${tS1}`)
     const s0 = await stare(db)
     r = await relega(db, 'MPA', PA, TA4, 'pachetele incarcate dupa import', amp0)
-    asteapta(r.code === '40001' && egalStare(s0, await stare(db)), 'confirmarea veche (pachetul s-a schimbat după previzualizare) = 40001, nimic scris', r)
-    // o altă scriere pe sudurile tronsonului după previzualizare (server_ver schimbat, ca orice scriere E4b / import) = 40001
+    asteapta(r.code === 'PT412' && egalStare(s0, await stare(db)), 'confirmarea veche (pachetul s-a schimbat după previzualizare) = PT412, nimic scris', r)
+    // o altă scriere pe sudurile tronsonului după previzualizare (server_ver schimbat, ca orice scriere E4b / import) = PT412
     r = await rplan(db, 'MPA', PA, TA4); const amp1 = r.rows?.[0]?.p?.amprenta
     await db.exec(`UPDATE public.izo_suduri SET server_ver = nextval('public.izo_server_ver_seq') WHERE tronson_id = ${TA4} AND nr = 6`)
     const s1 = await stare(db)
     r = await relega(db, 'MPA', PA, TA4, 'pachetele incarcate dupa import', amp1)
-    asteapta(r.code === '40001' && egalStare(s1, await stare(db)), 'o scriere pe sudurile tronsonului după previzualizare = 40001, nimic scris', r)
+    asteapta(r.code === 'PT412' && egalStare(s1, await stare(db)), 'o scriere pe sudurile tronsonului după previzualizare = PT412, nimic scris', r)
     // validările (refuz, nimic scris)
     r = await rplan(db, 'MPA', PA, TA4); const amp = r.rows?.[0]?.p?.amprenta
     asteapta(r.rows?.[0]?.p?.numar?.total === 6 && r.rows[0].p.numar.schimbate === 4 && amp !== amp1 && amp !== amp0, 'după scrierea intermediară: tot 6 active / 4 schimbări, amprentă nouă', r.rows?.[0]?.p?.numar)
@@ -366,7 +366,7 @@ async function verificaRelega(db) {
       && JSON.stringify(Object.entries(g[0].numar.dupa).sort()) === JSON.stringify(Object.entries({ teava: 2, bucata: 1, nerezolvata: 1, ambigua: 1, fara_serie: 1 }).sort())
       && g[0].schimbari.length === 4 && g[0].schimbari.every(x => x.inainte?.legatura === 'nerezolvata' && x.dupa?.legatura && x.inainte.sudura_id === x.dupa.sudura_id && 'serie_teava' in x.inainte && 'actualizat_la' in x.dupa),
     'urma: un rând (MPA, motivul tăiat, 4 schimbări, amprenta confirmată, numărătorile după, imaginile complete înainte / după)', g.map(x => ({ ...x, schimbari: x.schimbari?.length })))
-    // (6) idempotența: a doua previzualizare = 0; a doua aplicare = nimic scris; reîncercarea cu amprenta veche = 40001
+    // (6) idempotența: a doua previzualizare = 0; a doua aplicare = nimic scris; reîncercarea cu amprenta veche = PT412
     r = await rplan(db, 'MPA', PA, TA4)
     const v2 = r.rows?.[0]?.p
     asteapta(v2 && v2.numar.schimbate === 0 && v2.randuri.length === 0 && v2.numar.total === 6, 'a doua previzualizare: 0 schimbări', v2?.numar)
@@ -374,7 +374,7 @@ async function verificaRelega(db) {
     r = await relega(db, 'MPA', PA, TA4, 'a doua rulare', v2?.amprenta)
     asteapta(r.rows?.[0]?.r?.schimbate === 0 && r.rows[0].r.relegare_id === null && egalStare(s2, await stare(db)), 'a doua aplicare: 0 schimbări, nimic scris (nici urmă)', r)
     r = await relega(db, 'MPA', PA, TA4, 'pachetele de lansare incarcate dupa import', amp)
-    asteapta(r.code === '40001' && egalStare(s2, await stare(db)), 'reîncercarea cu amprenta de dinainte = 40001, nimic scris', r)
+    asteapta(r.code === 'PT412' && egalStare(s2, await stare(db)), 'reîncercarea cu amprenta de dinainte = PT412, nimic scris', r)
     // (7) planul de import pe aceeași foaie: fără schimbare de legătură; garda sursei neocolită
     r = await plan(db, 'MPA', PA, TA4, PL2)
     asteapta(r.rows?.[0]?.p && r.rows[0].p.randuri.every(x => !(x.schimbari || []).includes('legatura') && !(x.schimbari || []).includes('cod_pachet')), 'planul de import după re-legare: nicio schimbare de legătură / cod pachet', r.rows?.[0]?.p?.randuri?.map(x => [x.cheie, x.schimbari]))
@@ -547,6 +547,12 @@ console.log('0. validatorul runnerului, forma fișierelor, amprentele, planul no
     'fn_izo_dosar_relega_plan(p_proiect, p_tronson)', "v_plan->>'amprenta' IS DISTINCT FROM p_amprenta", 'UPDATE public.izo_dosar_suduri'].map(s => fa.indexOf(s))
   ok(ord.every((x, i) => x > 0 && (i === 0 || x > ord[i - 1])) && !/fn_izo_dosar_blocheaza|FOR UPDATE[^;]*executie_tronsoane|executie_tronsoane[^;]*FOR UPDATE/.test(fa),
     'aplicarea: dreptul → proiect / tronson FOR SHARE → dosar FOR UPDATE → fn_izo_lock_proiect (exclusiv 73010) → planul → amprenta → scrieri; tronsonul niciodată FOR UPDATE (L01 / L06)')
+  // (Jakarinos r3 P2) refuzul NOWAIT = PT409 (HTTP 409 prin PostgREST), dintr-un sub-bloc care cuprinde EXACT cele două instrucțiuni NOWAIT (acolo
+  // lock_not_available nu poate fi expirarea lock_timeout); singurul EXCEPTION din funcție
+  const sub = fa.slice(fa.indexOf('  BEGIN\n    PERFORM 1 FROM public.executie_pachete_lansare k'), fa.indexOf('  END;', fa.indexOf('EXCEPTION WHEN lock_not_available')) + 6)
+  ok(sub.split('\n').filter(l => l.trim()).length === 6 && (sub.match(/NOWAIT;/g) || []).length === 2 && (fa.match(/EXCEPTION WHEN/g) || []).length === 1
+    && sub.includes("  EXCEPTION WHEN lock_not_available THEN\n    RAISE EXCEPTION 'izo_dosar: ocupat: pachetele proiectului au o modificare in curs; nimic scris, reincearca' USING ERRCODE = 'PT409';\n  END;"),
+  'refuzul NOWAIT: sub-blocul cu exact cele 2 instrucțiuni NOWAIT → PT409 (HTTP 409, refuz cert), singurul EXCEPTION al aplicării')
   const md5Lock = CAP_LOCK.map(c => md5(corp(M02a, c)))
   ok(JSON.stringify(md5Lock) === JSON.stringify(MD5_LOCK) && MD5_LOCK.every(m => preMig.split(`'${m}'`).length === 2)
     && M02a.split('pg_advisory_xact_lock(73010, p_proiect::integer)').length === 2 && M02a.split('pg_advisory_xact_lock_shared(73010, v::integer)').length === 2,
@@ -732,7 +738,7 @@ const MUT_COMP = [
   ['M4 funcția comună: bucata păstrată și când stocul e ambiguu', 'paritate', [['    IF v_bn <> 1 THEN v_bucata := NULL; END IF;\n    v_cod_pachet := v_tcod_pachet;', '    v_cod_pachet := v_tcod_pachet;']]],
   ['M5 previzualizarea re-legării ia și sudurile anulate', 'relega', [["            WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'\n            ORDER BY x.id LOOP",
     "            WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'\n            ORDER BY x.id LOOP"]]],
-  ['M6 aplicarea fără compararea amprentei', 'relega', [["  IF v_plan->>'amprenta' IS DISTINCT FROM p_amprenta THEN\n    RAISE EXCEPTION 'izo_dosar: starea tronsonului sau a pachetelor", "  IF false THEN\n    RAISE EXCEPTION 'izo_dosar: starea tronsonului sau a pachetelor"]]],
+  ['M6 aplicarea fără compararea amprentei', 'relega', [["  IF v_plan->>'amprenta' IS DISTINCT FROM p_amprenta THEN\n    -- PT412", "  IF false THEN\n    -- PT412"]]],
   ['M7 aplicarea scrie urmă și fără schimbări', 'relega', [["  IF (v_plan->'numar'->>'schimbate')::integer = 0 THEN\n    RETURN", "  IF false THEN\n    RETURN"]]],
   ['M8 previzualizarea fără dreptul de scriere', 'drepturi', [["  IF public.fn_sud_drept(p_proiect, 'scriere') IS NOT TRUE THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface legaturile sudurilor din dosar' USING ERRCODE = '42501';\n  END IF;\n  v_tnr :=",
     "  IF false THEN\n    RAISE EXCEPTION 'izo_dosar: doar managerul de proiect reface legaturile sudurilor din dosar' USING ERRCODE = '42501';\n  END IF;\n  v_tnr :="]]],
