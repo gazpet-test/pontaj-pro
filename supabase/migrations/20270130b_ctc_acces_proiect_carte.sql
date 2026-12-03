@@ -23,8 +23,12 @@
 --   corpul aplicat (VERBATIM) + blocuri inserate „-- >>> 20270130b … -- <<< 20270130b” (proba PGlite: corpul nou fără blocuri = corpul aplicat):
 --   (1) imediat după dreptul pe carte, ÎNAINTEA oricărui răspuns diferențiat (validări, cheia de intenție, stări): accesul la proiectul cărții, același
 --       42501 ca o carte inexistentă (fără oracol); (2) la reîncercarea cu o cheie deja scrisă (S0b): dreptul pe carte și accesul REVERIFICATE înainte să
---       se întoarcă rezultatul (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între timp); (3) după lock-ul cărții / al
---       documentului: dreptul și accesul REVERIFICATE pe proiectul efectiv (acces retras în timpul cererii = 42501, nimic scris). Nivelul accesului =
+--       se întoarcă rezultatul (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între timp); (3) FINAL, imediat înaintea
+--       RETURN-ului rezultatului (ultima instrucțiune, DUPĂ toate lock-urile, așteptările și scrierile funcției și ale celor chemate — r1 P1): dreptul și
+--       accesul REVERIFICATE pe proiectul efectiv; acces retras oricând în timpul cererii = 42501 și tot ce a scris cererea se anulează (garda surselor:
+--       la fel, după lock-urile pe sursă); (4) INCEPUT, doar la fn_ctc_unitate_retrage (singura care valida motivul înaintea dreptului — r1 P2): dreptul pe
+--       cartea unității și accesul înaintea oricărei validări. Nicio altă ieșire din funcții în afara rezultatului și a reîncercării (generatorul o
+--       verifică). Nivelul accesului =
 --       citire în Execuție (fn_executie_proiect_permis(proiect, false)), convenția S9a / S6 / S4a: scrierea CTC o dă modulul CTC, proiectul doar se vede.
 --   Owner-ul și conturile NErestrânse în Execuție (fără rânduri în executie_acces_proiect): neschimbat (fn_executie_proiect_permis = adevărat).
 --   Conturile restrânse: neschimbat pe proiectele lor; pe celelalte (și pe o carte fără proiect) = 42501.
@@ -216,11 +220,6 @@ BEGIN
   -- L01: cartea, apoi configurațiile ei
   SELECT c.* INTO v_carte FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: configurația cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501'; END IF;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: configurația cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   IF NOT EXISTS (SELECT 1 FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id
                   WHERE v.id = p_profil_versiune_id AND v.stare = 'activa' AND p.activ) THEN
     RAISE EXCEPTION 'ctc: versiunea de profil nu există sau nu e activă' USING ERRCODE = '22023';
@@ -253,6 +252,11 @@ BEGIN
       p_setari ->> 'cuplari_dupa_proba_finala', p_setari ->> 'inchidere_dupa_proba_finala', p_setari ->> 'locul_etalonarilor', p_setari ->> 'isc_pe_fd',
       p_setari ->> 'informare_autoritati', p_setari ->> 'pachet_proba', p_setari ->> 'pachet_lansare', v_volume, btrim(p_motiv), auth.uid())
   RETURNING * INTO v_noua;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: configurația cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_noua;
 END $f$;
 
@@ -272,11 +276,6 @@ BEGIN
   -- <<< 20270130b
   SELECT c.* INTO v_carte FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501'; END IF;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = p_carte AND k.stare = 'activa';
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ctc: cartea nu are configurație activă; configurația se fixează înaintea unităților' USING ERRCODE = '23514';
@@ -290,6 +289,11 @@ BEGIN
   VALUES (p_carte, p_tip, btrim(p_cod), btrim(p_denumire), p_volum, p_localizare, p_km_start_m, p_km_end_m, p_segmente, p_tronson_id,
           coalesce(p_pozitie_in_carte, 'normala'), v_ordine, auth.uid())
   RETURNING * INTO v_u;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_u;
 END $f$;
 
@@ -297,6 +301,11 @@ CREATE OR REPLACE FUNCTION public.fn_ctc_unitate_retrage(p_unitate bigint, p_mot
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_u public.ctc_carte_unitati%ROWTYPE; v_carte bigint;
 BEGIN
+  -- >>> 20270130b: la început, înaintea validărilor: dreptul pe cartea țintei și accesul la proiectul ei
+  IF NOT coalesce(public.fn_ctc_carte_drept((SELECT u.carte_id FROM public.ctc_carte_unitati u WHERE u.id = p_unitate), true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = (SELECT u.carte_id FROM public.ctc_carte_unitati u WHERE u.id = p_unitate)), false), false) THEN
+    RAISE EXCEPTION 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   IF p_motiv IS NULL OR btrim(p_motiv) = '' OR length(p_motiv) > 500 THEN
     RAISE EXCEPTION 'ctc: motivul retragerii lipsește sau e prea lung (max. 500)' USING ERRCODE = '22023';
   END IF;
@@ -310,14 +319,14 @@ BEGIN
   END IF;
   -- <<< 20270130b
   PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR UPDATE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
+  SELECT u.* INTO v_u FROM public.ctc_carte_unitati u WHERE u.id = p_unitate FOR UPDATE;
+  IF v_u.stare <> 'activa' THEN RAISE EXCEPTION 'ctc: unitatea e deja retrasă' USING ERRCODE = '23514'; END IF;
+  UPDATE public.ctc_carte_unitati u SET stare = 'retrasa', motiv_retragere = btrim(p_motiv) WHERE u.id = p_unitate RETURNING * INTO v_u;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
   IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
   -- <<< 20270130b
-  SELECT u.* INTO v_u FROM public.ctc_carte_unitati u WHERE u.id = p_unitate FOR UPDATE;
-  IF v_u.stare <> 'activa' THEN RAISE EXCEPTION 'ctc: unitatea e deja retrasă' USING ERRCODE = '23514'; END IF;
-  UPDATE public.ctc_carte_unitati u SET stare = 'retrasa', motiv_retragere = btrim(p_motiv) WHERE u.id = p_unitate RETURNING * INTO v_u;
   RETURN v_u;
 END $f$;
 
@@ -337,11 +346,6 @@ BEGIN
   -- <<< 20270130b
   PERFORM 1 FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501'; END IF;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   SELECT r.* INTO v_r FROM public.ctc_pccvi_randuri r WHERE r.carte_id = p_carte AND r.identificator = btrim(p_identificator) FOR UPDATE;
   IF FOUND THEN
     UPDATE public.ctc_pccvi_randuri r
@@ -354,6 +358,11 @@ BEGIN
             nullif(btrim(coalesce(p_piesa_ceruta, '')), ''), 'manual', p_stare, auth.uid(), auth.uid())
     RETURNING * INTO v_r;
   END IF;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_r;
 END $f$;
 
@@ -372,11 +381,6 @@ BEGIN
   IF p_observatii IS NOT NULL AND length(p_observatii) > 1000 THEN RAISE EXCEPTION 'ctc: observațiile depășesc 1000 de caractere' USING ERRCODE = '22023'; END IF;
   PERFORM 1 FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501'; END IF;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   PERFORM 1 FROM public.ctc_pccvi_randuri r WHERE r.carte_id = p_carte ORDER BY r.id FOR UPDATE;
   SELECT count(*), count(*) FILTER (WHERE r.stare = 'extras') INTO v_n, v_extrase FROM public.ctc_pccvi_randuri r WHERE r.carte_id = p_carte;
   IF v_n = 0 THEN RAISE EXCEPTION 'ctc: PCCVI-ul nu are rânduri; nu există ce confirma' USING ERRCODE = '23514'; END IF;
@@ -387,6 +391,11 @@ BEGIN
   ON CONFLICT (carte_id) DO UPDATE SET amprenta = EXCLUDED.amprenta, nr_randuri = EXCLUDED.nr_randuri, observatii = EXCLUDED.observatii,
     confirmat_de = EXCLUDED.confirmat_de, confirmat_la = EXCLUDED.confirmat_la
   RETURNING * INTO v_k;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_k;
 END $f$;
 
@@ -424,11 +433,6 @@ BEGIN
   END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501'; END IF;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = p_carte AND k.stare = 'activa' FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ctc: cartea nu are configurație activă; configurația se fixează înaintea registrului' USING ERRCODE = '23514';
@@ -463,6 +467,11 @@ BEGIN
   RETURNING * INTO v_d;
   IF p_tipareste THEN v_d := public.fn_ctc_registru_aloca(v_d.id, v_cfg.id); END IF;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_d;
 END $f$;
 
@@ -487,17 +496,17 @@ BEGIN
   -- <<< 20270130b
   IF v_rez IS NOT NULL THEN SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_d; END IF;
   PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = v_carte AND k.stare = 'activa' FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: cartea nu are configurație activă' USING ERRCODE = '23514'; END IF;
   SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
   IF v_d.stare <> 'ciorna' THEN RAISE EXCEPTION 'ctc: doar o ciornă se tipărește (documentul e %)', v_d.stare USING ERRCODE = '23514'; END IF;
   v_d := public.fn_ctc_registru_aloca(v_d.id, v_cfg.id);
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_d;
 END $f$;
 
@@ -525,11 +534,6 @@ BEGIN
   -- <<< 20270130b
   IF v_rez IS NOT NULL THEN SELECT d.* INTO v_n FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_n; END IF;
   PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   SELECT d.* INTO v_v FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
   IF v_v.stare NOT IN ('tiparit', 'semnat', 'in_carte') THEN
     RAISE EXCEPTION 'ctc: versiune nouă doar pentru versiunea curentă a unui document tipărit (documentul e %)', v_v.stare USING ERRCODE = '23514';
@@ -542,6 +546,11 @@ BEGIN
       v_v.serie_id, v_v.numar, v_v.numar_tiparit, v_v.numar_canonic, v_v.versiune + 1, v_v.id, btrim(p_motiv), 'tiparit', v_v.roluri_cerute, auth.uid(), auth.uid())
   RETURNING * INTO v_n;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_n.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_n;
 END $f$;
 
@@ -569,14 +578,14 @@ BEGIN
   -- <<< 20270130b
   IF v_rez IS NOT NULL THEN SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_d; END IF;
   SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
+  IF v_d.stare = 'anulat' THEN RAISE EXCEPTION 'ctc: documentul e deja anulat' USING ERRCODE = '23514'; END IF;
+  UPDATE public.ctc_registru_documente d SET stare = 'anulat', motiv_anulare = btrim(p_motiv) WHERE d.id = p_document RETURNING * INTO v_d;
+  UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
   IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
   -- <<< 20270130b
-  IF v_d.stare = 'anulat' THEN RAISE EXCEPTION 'ctc: documentul e deja anulat' USING ERRCODE = '23514'; END IF;
-  UPDATE public.ctc_registru_documente d SET stare = 'anulat', motiv_anulare = btrim(p_motiv) WHERE d.id = p_document RETURNING * INTO v_d;
-  UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
   RETURN v_d;
 END $f$;
 
@@ -604,17 +613,17 @@ BEGIN
   -- <<< 20270130b
   IF v_rez IS NOT NULL THEN SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_d; END IF;
   SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   IF v_d.stare <> 'tiparit' THEN RAISE EXCEPTION 'ctc: scanul se încarcă pe un document tipărit, înainte de semnare (documentul e %)', v_d.stare USING ERRCODE = '23514'; END IF;
   IF NOT EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'ctc-documente' AND o.name = p_cale) THEN
     RAISE EXCEPTION 'ctc: fișierul scanului nu există în arhiva CTC' USING ERRCODE = '23514';
   END IF;
   UPDATE public.ctc_registru_documente d SET sursa_fisier = p_cale WHERE d.id = p_document RETURNING * INTO v_d;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_d;
 END $f$;
 
@@ -642,11 +651,6 @@ BEGIN
   -- <<< 20270130b
   IF v_rez IS NOT NULL THEN SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_d; END IF;
   SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   IF NOT public.fn_ctc_registru_tranzitie_permisa(v_d.stare, p_stare) THEN
     RAISE EXCEPTION 'ctc: tranziția % → % nu e permisă în registru', v_d.stare, p_stare USING ERRCODE = '23514';
   END IF;
@@ -658,6 +662,11 @@ BEGIN
   END IF;
   UPDATE public.ctc_registru_documente d SET stare = p_stare WHERE d.id = p_document RETURNING * INTO v_d;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_d;
 END $f$;
 
@@ -689,11 +698,6 @@ BEGIN
   -- <<< 20270130b
   IF v_rez IS NOT NULL THEN SELECT z.* INTO v_z FROM public.ctc_registru_semnaturi z WHERE z.id = v_rez; RETURN v_z; END IF;
   SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   IF v_d.stare <> 'tiparit' THEN RAISE EXCEPTION 'ctc: bifele se pun pe un document tipărit (documentul e %)', v_d.stare USING ERRCODE = '23514'; END IF;
   IF NOT (p_rol = ANY (v_d.roluri_cerute)) THEN RAISE EXCEPTION 'ctc: rolul % nu e cerut pe acest document', p_rol USING ERRCODE = '23514'; END IF;
   IF p_employee IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.employees e WHERE e.id = p_employee) THEN
@@ -703,6 +707,11 @@ BEGIN
   VALUES (v_d.id, v_d.carte_id, p_rol, p_employee, nullif(btrim(coalesce(p_extern, '')), ''), p_data, auth.uid())
   RETURNING * INTO v_z;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_z.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_z;
 END $f$;
 
@@ -731,15 +740,15 @@ BEGIN
   IF v_rez IS NOT NULL THEN SELECT z.* INTO v_z FROM public.ctc_registru_semnaturi z WHERE z.id = v_rez; RETURN v_z; END IF;
   SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_doc FOR UPDATE;
   SELECT z.* INTO v_z FROM public.ctc_registru_semnaturi z WHERE z.id = p_semnatura FOR UPDATE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   IF v_d.stare <> 'tiparit' THEN RAISE EXCEPTION 'ctc: bifele se retrag doar cât documentul e tipărit (după semnare = versiune nouă, D13)' USING ERRCODE = '23514'; END IF;
   IF v_z.stare <> 'activa' THEN RAISE EXCEPTION 'ctc: bifa e deja retrasă' USING ERRCODE = '23514'; END IF;
   UPDATE public.ctc_registru_semnaturi z SET stare = 'retrasa', motiv_retragere = btrim(p_motiv) WHERE z.id = p_semnatura RETURNING * INTO v_z;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_z.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_z;
 END $f$;
 
@@ -769,11 +778,6 @@ BEGIN
   IF v_rez IS NOT NULL THEN SELECT s.* INTO v_s FROM public.ctc_registru_serii s WHERE s.id = v_rez; RETURN v_s; END IF;
   PERFORM 1 FROM public.ctc_carti c WHERE c.id = p_carte FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501'; END IF;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = p_carte AND k.stare = 'activa' FOR SHARE;
   IF NOT FOUND OR NOT (p_volum = ANY (v_cfg.volume)) THEN
     RAISE EXCEPTION 'ctc: volumul seriei istorice nu e în configurația activă a cărții' USING ERRCODE = '23514';
@@ -782,6 +786,11 @@ BEGIN
   VALUES (p_carte, p_volum, 'istorica:' || btrim(p_eticheta), true, btrim(p_eticheta), btrim(p_descriere), auth.uid(), auth.uid(), now())
   RETURNING * INTO v_s;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_s.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_s;
 END $f$;
 
@@ -813,11 +822,6 @@ BEGIN
   -- <<< 20270130b
   IF v_rez IS NOT NULL THEN SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_d; END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
-  -- >>> 20270130b: după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)
-  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
-    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
-  END IF;
-  -- <<< 20270130b
   SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = v_carte AND k.stare = 'activa' FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: cartea nu are configurație activă' USING ERRCODE = '23514'; END IF;
   SELECT s.* INTO v_s FROM public.ctc_registru_serii s WHERE s.id = p_serie FOR SHARE;
@@ -843,6 +847,11 @@ BEGIN
           p_numar_tiparit, btrim(p_numar_canonic), 1, 'tiparit', v_poz.roluri_semnatari, auth.uid(), auth.uid())
   RETURNING * INTO v_d;
   UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN v_d;
 END $f$;
 
@@ -911,6 +920,11 @@ BEGIN
     RAISE EXCEPTION 'ctc: sursă necunoscută' USING ERRCODE = '22023';
   END IF;
   NEW.fisier_size_bytes := NULL; NEW.cfd_id := NULL;
+  -- >>> 20270130b: înaintea rezultatului, după lock-urile pe sursă: dreptul pe carte și accesul REVERIFICATE (retrase în timpul așteptării = 42501)
+  IF NOT coalesce(public.fn_ctc_carte_drept(NEW.carte_id, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = NEW.carte_id), false), false) THEN
+    RAISE EXCEPTION 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
   RETURN NEW;
 END $f$;
 
@@ -944,22 +958,22 @@ BEGIN
   -- cele 16 funcții: detaliul NOU, câmp cu câmp (proprietar, drepturi, DEFINER, calea, volatilitatea = cele aplicate; doar corpul diferă)
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270130b (generate de scripts/pglite/genereaza_20270130b.cjs; corp_md5 = corpul generat, verificat de proba PGlite)
-      ('fn_ctc_config_noua(bigint,bigint,jsonb,text)', 'fn_ctc_config_noua', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_carte_configuratii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'dd4516732e14d8f0a7fac5529463b188')),
-      ('fn_ctc_unitate_adauga(bigint,text,text,text,text,text,integer,integer,jsonb,bigint,text)', 'fn_ctc_unitate_adauga', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_carte_unitati', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '97eada4f59f120183e9dc791ac0595b7')),
-      ('fn_ctc_unitate_retrage(bigint,text)', 'fn_ctc_unitate_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_carte_unitati', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '412cb56a55bc9583090b9f5d955436d3')),
-      ('fn_ctc_pccvi_rand_salveaza(bigint,text,text,text,boolean,text,text)', 'fn_ctc_pccvi_rand_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_randuri', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'c52de8d57c630aeb5f9f47656454cb42')),
-      ('fn_ctc_pccvi_confirma(bigint,text)', 'fn_ctc_pccvi_confirma', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_confirmari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '326487ef6101e59ead78b93768064c55')),
-      ('fn_ctc_registru_emite(uuid,bigint,text,bigint,bigint,text[],boolean)', 'fn_ctc_registru_emite', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'bb54d3604b1ec8da7b521c3ff7c706ca')),
-      ('fn_ctc_registru_tipareste(uuid,bigint)', 'fn_ctc_registru_tipareste', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'd6e4b159b01f9b2821c2120761cd883f')),
-      ('fn_ctc_registru_versiune_noua(uuid,bigint,text)', 'fn_ctc_registru_versiune_noua', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'bf84804f879f3bc0ea7b45bfe54b29a3')),
-      ('fn_ctc_registru_anuleaza(uuid,bigint,text)', 'fn_ctc_registru_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '6faba109f7733e861b01377f12a5eda7')),
-      ('fn_ctc_registru_scan(uuid,bigint,text)', 'fn_ctc_registru_scan', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '5aced8cba2605c743111cb477baf3923')),
-      ('fn_ctc_registru_avanseaza(uuid,bigint,text)', 'fn_ctc_registru_avanseaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'e627b6be12f44726e427276eb344700a')),
-      ('fn_ctc_registru_bifa(uuid,bigint,text,integer,text,date)', 'fn_ctc_registru_bifa', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_semnaturi', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '9f6b5f4d2cdbc146f61116e9ee467f6a')),
-      ('fn_ctc_registru_bifa_retrage(uuid,bigint,text)', 'fn_ctc_registru_bifa_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_semnaturi', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '8bc4ef537f1c010e2e0b3af9c24583be')),
-      ('fn_ctc_registru_serie_istorica(uuid,bigint,text,text,text)', 'fn_ctc_registru_serie_istorica', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_serii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '28778df6038b38b0d274e2ecdedfb417')),
-      ('fn_ctc_registru_import_istoric(uuid,bigint,text,bigint,bigint,text,text)', 'fn_ctc_registru_import_istoric', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'fbd833ef92fa0557db1b20a4166dd3d6')),
-      ('fn_ctc_doc_sursa_garda()', 'fn_ctc_doc_sursa_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '91b1662f2892226ae0f5541b86978076'))
+      ('fn_ctc_config_noua(bigint,bigint,jsonb,text)', 'fn_ctc_config_noua', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_carte_configuratii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'dd8cdc8707d73b6e8d699b71ce8c438e')),
+      ('fn_ctc_unitate_adauga(bigint,text,text,text,text,text,integer,integer,jsonb,bigint,text)', 'fn_ctc_unitate_adauga', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_carte_unitati', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'e29328cd7e4f24871fc3158454b5642a')),
+      ('fn_ctc_unitate_retrage(bigint,text)', 'fn_ctc_unitate_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_carte_unitati', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'ae02ab79ce289e6cb17ca9dc83a16192')),
+      ('fn_ctc_pccvi_rand_salveaza(bigint,text,text,text,boolean,text,text)', 'fn_ctc_pccvi_rand_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_randuri', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '21d0e0be0a59a41d1c8185e908afe50f')),
+      ('fn_ctc_pccvi_confirma(bigint,text)', 'fn_ctc_pccvi_confirma', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_confirmari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '18a0230f4e73a26b19fbc73d5c78755c')),
+      ('fn_ctc_registru_emite(uuid,bigint,text,bigint,bigint,text[],boolean)', 'fn_ctc_registru_emite', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '79237e262d0fd13799683dd18d99613f')),
+      ('fn_ctc_registru_tipareste(uuid,bigint)', 'fn_ctc_registru_tipareste', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '85be8b9838d021fc7a28b78c4f6812e2')),
+      ('fn_ctc_registru_versiune_noua(uuid,bigint,text)', 'fn_ctc_registru_versiune_noua', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'a4e38d9ab217b0037dbe6ee2e071e3ae')),
+      ('fn_ctc_registru_anuleaza(uuid,bigint,text)', 'fn_ctc_registru_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'fc2170e5476f73fd1d5a84e068b3cb50')),
+      ('fn_ctc_registru_scan(uuid,bigint,text)', 'fn_ctc_registru_scan', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '57bbec70394a49880df68df67460f343')),
+      ('fn_ctc_registru_avanseaza(uuid,bigint,text)', 'fn_ctc_registru_avanseaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '2ada3a6132c46b80fb3e178eed656f01')),
+      ('fn_ctc_registru_bifa(uuid,bigint,text,integer,text,date)', 'fn_ctc_registru_bifa', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_semnaturi', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'aec76107c4f858d004d8d68d011b11da')),
+      ('fn_ctc_registru_bifa_retrage(uuid,bigint,text)', 'fn_ctc_registru_bifa_retrage', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_semnaturi', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '64a177d7eef02ac5988961ae2ee87ed3')),
+      ('fn_ctc_registru_serie_istorica(uuid,bigint,text,text,text)', 'fn_ctc_registru_serie_istorica', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_serii', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '5b9f3136611707f65bcb1b2f427b8d2b')),
+      ('fn_ctc_registru_import_istoric(uuid,bigint,text,bigint,bigint,text,text)', 'fn_ctc_registru_import_istoric', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_registru_documente', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '1f5bdd149f1447560d3ba3d58443dd93')),
+      ('fn_ctc_doc_sursa_garda()', 'fn_ctc_doc_sursa_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'c182c325f3052e600b8437c57344d31f'))
       -- <<< DETALII 20270130b
     ) v(fn, nume, livrat) LOOP
     SELECT jsonb_build_object(

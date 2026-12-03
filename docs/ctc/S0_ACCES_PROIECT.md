@@ -30,8 +30,9 @@ proba verifică: corpul nou fără blocuri = corpul aplicat, octet cu octet):
    în Execuție, același 42501 ca o carte inexistentă.
 2. **RETRY** (cele 10 ale registrului, cu cheie de intenție): la reîncercarea cu o cheie deja scrisă, dreptul pe carte și accesul sunt reverificate înainte de
    rezultatul vechi.
-3. **POST** (cele 15 RPC-uri): după lock-ul cărții / documentului, dreptul și accesul reverificate pe proiectul efectiv — acces retras în timpul cererii = 42501,
-   nimic scris.
+3. **FINAL** (toate 16): imediat înaintea rezultatului (ultima instrucțiune, după toate lock-urile, așteptările și scrierile), dreptul și accesul reverificate
+   pe proiectul efectiv — acces retras oricând în timpul cererii = 42501, tot ce a scris cererea se anulează.
+4. **INCEPUT** (doar `fn_ctc_unitate_retrage`, singura care valida motivul înaintea dreptului): dreptul pe cartea unității și accesul, înaintea oricărei validări.
 
 Nivelul accesului = citire în Execuție: scrierea CTC o dă modulul CTC; proiectul trebuie doar să fie vizibil contului. Conturile nerestrânse (fără rânduri în
 `executie_acces_proiect`) și owner-ul: neschimbat. Conturile restrânse: neschimbat pe proiectele lor; pe celelalte (și pe o carte fără proiect) = 42501
@@ -45,9 +46,9 @@ de sus (se poate livra și ziua cu acordul owner-ului); nu blochează lock-urile
 - `scripts/pglite/test_ctc_acces_proiect_carte_local.mjs` (PGlite): validatorul runnerului, LOCK-ul static (verificarea de zi), sursele independente
   (corpurile, DETALII, STARE 20270130a, lista celor 89), aplicarea prin runner + dry-run, manifestul L15 = `supabase/tests/20270130b_ctc_acces_proiect_carte.l15.obiecte.tsv`,
   refuzurile migrării / revenirii, aplicare → revenire → reaplicare, **acces luat în timpul cererii** pe fiecare din cele 16 funcții (injecție pe funcția de
-  acces, doar în probă) + mutanți (fiecare bloc POST / RETRY / PRE scos), poarta E2 a Izometriei.
+  acces, doar în probă) + mutanți (fiecare bloc FINAL / RETRY / PRE / INCEPUT scos), poarta E2 a Izometriei.
 - `supabase/tests/20270130b_ctc_acces_proiect_carte_dryrun.sql` (clona, ROLLBACK): conturi sintetice nerestrâns / restrâns / restrâns căruia i se ia accesul;
   același refuz ca pentru un id inexistent, parametrii invalizi, reîncercarea după acces luat, acces luat în timpul cererii (trigger temporar pe jurnalul cheilor).
 - `supabase/tests/20270130b_ctc_acces_proiect_carte_concurenta.sh` (cluster dispensabil, două sesiuni reale): NOWAIT-ul migrării / revenirii, migrarea nu
-  blochează RPC-urile, acces luat în timpul confirmării / configurației / emiterii / anulării, acces / drept luat la reîncercare.
+  blochează RPC-urile, acces luat în timpul confirmării / configurației / emiterii / tipăririi / versiunii noi / anulării / legării sursei, acces / drept luat la reîncercare.
 - `supabase/tests/20270130b_ctc_acces_proiect_carte_preview.sql` (producția, doar citire): câte conturi / cărți sunt atinse, doar numărători.

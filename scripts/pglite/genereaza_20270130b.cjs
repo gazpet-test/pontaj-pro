@@ -24,32 +24,38 @@ const RETRY = (x, msg) => bloc('reîncercare (cheia există, poate după aștept
   `  IF v_rez IS NOT NULL AND (NOT coalesce(public.fn_ctc_carte_drept(${x}, true), false) OR NOT ${acces(x)}) THEN`,
   `    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`,
   '  END IF;'])
-const POST = (x, msg) => bloc('după lock, dreptul pe carte și accesul REVERIFICATE (retrase între timp = același 42501; nimic scris)', [
+// FINAL: imediat înaintea rezultatului, DUPĂ toate lock-urile, așteptările și scrierile funcției (și ale celor chemate): dreptul retras oricând în timpul
+// cererii = 42501 și tot ce a scris cererea se anulează (review r1 P1: un lock luat după o verificare intermediară lăsa o fereastră)
+const FINAL = (x, msg) => bloc('înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)', [
   `  IF NOT coalesce(public.fn_ctc_carte_drept(${x}, true), false) OR NOT ${acces(x)} THEN`,
+  `    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`,
+  '  END IF;'])
+// INCEPUT (doar unde o validare stă înaintea dreptului): dreptul pe cartea țintei și accesul, ÎNAINTEA oricărei validări (review r1 P2)
+const INCEPUT = (expr, msg) => bloc('la început, înaintea validărilor: dreptul pe cartea țintei și accesul la proiectul ei', [
+  `  IF NOT coalesce(public.fn_ctc_carte_drept(${expr}, true), false) OR NOT ${acces(expr)} THEN`,
   `    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`,
   '  END IF;'])
 
 const M_CFG = 'ctc: configurația cărții cere dreptul de scriere în modulul CTC', M_UNI = 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC'
 const M_PCC = 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC', M_REG = 'ctc: registrul cere dreptul de scriere în modulul CTC'
 const M_SRS = 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC'
-const DOC_LOCK = '  SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;'
-// [funcție, migrare, X, mesaj, ancora POST (linie exactă după care se inserează), cu cheie de intenție]
+// [funcție, migrare, X, mesaj, expresia cărții pentru blocul INCEPUT (sau null), cu cheie de intenție]
 const TINTE = [
-  ['fn_ctc_config_noua', M_S0A, 'p_carte', M_CFG, `  IF NOT FOUND THEN RAISE EXCEPTION '${M_CFG}' USING ERRCODE = '42501'; END IF;`, false],
-  ['fn_ctc_unitate_adauga', M_S0A, 'p_carte', M_UNI, `  IF NOT FOUND THEN RAISE EXCEPTION '${M_UNI}' USING ERRCODE = '42501'; END IF;`, false],
-  ['fn_ctc_unitate_retrage', M_S0A, 'v_carte', M_UNI, '  PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR UPDATE;', false],
-  ['fn_ctc_pccvi_rand_salveaza', M_S0A, 'p_carte', M_PCC, `  IF NOT FOUND THEN RAISE EXCEPTION '${M_PCC}' USING ERRCODE = '42501'; END IF;`, false],
-  ['fn_ctc_pccvi_confirma', M_S0A, 'p_carte', M_PCC, `  IF NOT FOUND THEN RAISE EXCEPTION '${M_PCC}' USING ERRCODE = '42501'; END IF;`, false],
-  ['fn_ctc_registru_emite', M_S0B, 'p_carte', M_REG, `  IF NOT FOUND THEN RAISE EXCEPTION '${M_REG}' USING ERRCODE = '42501'; END IF;`, true],
-  ['fn_ctc_registru_tipareste', M_S0B, 'v_carte', M_REG, '  PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;', true],
-  ['fn_ctc_registru_versiune_noua', M_S0B, 'v_carte', M_REG, '  PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;', true],
-  ['fn_ctc_registru_anuleaza', M_S0B, 'v_carte', M_REG, DOC_LOCK, true],
-  ['fn_ctc_registru_scan', M_S0B, 'v_carte', M_REG, DOC_LOCK, true],
-  ['fn_ctc_registru_avanseaza', M_S0B, 'v_carte', M_REG, DOC_LOCK, true],
-  ['fn_ctc_registru_bifa', M_S0B, 'v_carte', M_REG, DOC_LOCK, true],
-  ['fn_ctc_registru_bifa_retrage', M_S0B, 'v_carte', M_REG, '  SELECT z.* INTO v_z FROM public.ctc_registru_semnaturi z WHERE z.id = p_semnatura FOR UPDATE;', true],
-  ['fn_ctc_registru_serie_istorica', M_S0B, 'p_carte', M_REG, `  IF NOT FOUND THEN RAISE EXCEPTION '${M_REG}' USING ERRCODE = '42501'; END IF;`, true],
-  ['fn_ctc_registru_import_istoric', M_S0B, 'v_carte', M_REG, '  SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;', true],
+  ['fn_ctc_config_noua', M_S0A, 'p_carte', M_CFG, null, false],
+  ['fn_ctc_unitate_adauga', M_S0A, 'p_carte', M_UNI, null, false],
+  ['fn_ctc_unitate_retrage', M_S0A, 'v_carte', M_UNI, '(SELECT u.carte_id FROM public.ctc_carte_unitati u WHERE u.id = p_unitate)', false],
+  ['fn_ctc_pccvi_rand_salveaza', M_S0A, 'p_carte', M_PCC, null, false],
+  ['fn_ctc_pccvi_confirma', M_S0A, 'p_carte', M_PCC, null, false],
+  ['fn_ctc_registru_emite', M_S0B, 'p_carte', M_REG, null, true],
+  ['fn_ctc_registru_tipareste', M_S0B, 'v_carte', M_REG, null, true],
+  ['fn_ctc_registru_versiune_noua', M_S0B, 'v_carte', M_REG, null, true],
+  ['fn_ctc_registru_anuleaza', M_S0B, 'v_carte', M_REG, null, true],
+  ['fn_ctc_registru_scan', M_S0B, 'v_carte', M_REG, null, true],
+  ['fn_ctc_registru_avanseaza', M_S0B, 'v_carte', M_REG, null, true],
+  ['fn_ctc_registru_bifa', M_S0B, 'v_carte', M_REG, null, true],
+  ['fn_ctc_registru_bifa_retrage', M_S0B, 'v_carte', M_REG, null, true],
+  ['fn_ctc_registru_serie_istorica', M_S0B, 'p_carte', M_REG, null, true],
+  ['fn_ctc_registru_import_istoric', M_S0B, 'v_carte', M_REG, null, true],
 ]
 
 // blocul VERBATIM al funcției: de la „CREATE FUNCTION public.<fn>(” la „$f$;” + liniile REVOKE / GRANT / COMMENT de după (nu se repun: CREATE OR REPLACE
@@ -66,7 +72,7 @@ const unic = (linii, l, fn, ce) => {
   if (k.length !== 1) throw new Error(`${fn}: ancora ${ce} apare de ${k.length} ori: ${l}`)
   return k[0]
 }
-function corpNou (fn, vechi, x, msg, ancoraPost, cuCheie) {
+function corpNou (fn, vechi, x, msg, inceput, cuCheie) {
   const L = vechi.split('\n')
   const ins = [] // [după linia n, linii]
   // PRE: după „END IF;”-ul primului IF cu fn_ctc_carte_drept
@@ -80,7 +86,18 @@ function corpNou (fn, vechi, x, msg, ancoraPost, cuCheie) {
     if (v < 0 || f < 0 || !L[f + 1].startsWith('  IF v_rez IS NOT NULL THEN')) throw new Error(fn + ': cheia de intenție nu are forma așteptată')
     ins.push([f, RETRY(x, msg)])
   }
-  ins.push([unic(L, ancoraPost, fn, 'POST'), POST(x, msg)])
+  // FINAL: înaintea ULTIMEI instrucțiuni (RETURN-ul rezultatului); singurul alt RETURN permis = cel al reîncercării (imediat după IF v_rez IS NOT NULL)
+  const fin = L.length - 2
+  if (L[fin + 1] !== 'END $f$;' || !/^  RETURN v_\w+;$/.test(L[fin])) throw new Error(fn + ': corpul nu se termină cu RETURN-ul rezultatului')
+  const iRez = L.findIndex(l => l.startsWith('  IF v_rez IS NOT NULL THEN'))
+  const alte = L.map((l, n) => [l, n]).filter(([l, n]) => /\bRETURN\b/.test(l) && !/RETURNS|RETURNING/.test(l) && n !== fin && !(cuCheie && n >= iRez && n <= iRez + 2))
+  if (alte.length) throw new Error(fn + ': alt RETURN în afara rezultatului / reîncercării: ' + alte.map(a => a[0].trim()).join(' | '))
+  ins.push([fin - 1, FINAL(x, msg)])
+  if (inceput) {
+    const b0 = L.indexOf('BEGIN')
+    if (b0 < 0) throw new Error(fn + ': BEGIN')
+    ins.push([b0, INCEPUT(inceput, msg)])
+  }
   const ord = ins.sort((a, b) => b[0] - a[0])
   for (const [n, linii] of ord) L.splice(n + 1, 0, ...linii)
   return L.join('\n')
@@ -92,6 +109,12 @@ function garda (vechi) {
   L.splice(k + 2, 0, ...bloc('și accesul la proiectul cărții (rândul vechi și cel nou) în Execuție, pe orice scriere care atinge o sursă nouă', [
     `  IF (v_vechi_nou AND NOT ${acces('OLD.carte_id')})`,
     `     OR (TG_OP <> 'DELETE' AND NOT ${acces('NEW.carte_id')}) THEN`,
+    `    RAISE EXCEPTION '${M_SRS}' USING ERRCODE = '42501';`,
+    '  END IF;']))
+  const fin = L.length - 2
+  if (L[fin + 1] !== 'END $f$;' || L[fin] !== '  RETURN NEW;') throw new Error('garda: nu se termină cu RETURN NEW')
+  L.splice(fin, 0, ...bloc('înaintea rezultatului, după lock-urile pe sursă: dreptul pe carte și accesul REVERIFICATE (retrase în timpul așteptării = 42501)', [
+    `  IF NOT coalesce(public.fn_ctc_carte_drept(NEW.carte_id, true), false) OR NOT ${acces('NEW.carte_id')} THEN`,
     `    RAISE EXCEPTION '${M_SRS}' USING ERRCODE = '42501';`,
     '  END IF;']))
   return L.join('\n')
@@ -108,9 +131,9 @@ function randDetalii (mig, fn) {
 }
 let noi = [], vechi = [], detVechi = [], detNoi = []
 const TOATE = TINTE.concat([['fn_ctc_doc_sursa_garda', M_S0B]])
-for (const [fn, mig, x, msg, post, cheie] of TOATE) {
+for (const [fn, mig, x, msg, inceput, cheie] of TOATE) {
   const b = blocVechi(mig, fn)
-  const n = fn === 'fn_ctc_doc_sursa_garda' ? garda(b) : corpNou(fn, b, x, msg, post, cheie)
+  const n = fn === 'fn_ctc_doc_sursa_garda' ? garda(b) : corpNou(fn, b, x, msg, inceput, cheie)
   // invariantul generatorului: corpul nou fără blocurile 20270130b = corpul vechi; corpul vechi = amprenta din DETALII
   const fara = n.split('\n').reduce((a, l) => { if (l === '  -- <<< 20270130b') { a.in = false; return a } if (l.startsWith('  -- >>> 20270130b')) a.in = true; if (!a.in) a.l.push(l); return a }, { in: false, l: [] }).l.join('\n')
   if (fara !== b) throw new Error(fn + ': corpul nou fără blocuri ≠ corpul vechi')

@@ -204,7 +204,8 @@ BEGIN
                          format('SELECT public.fn_ctc_unitate_adauga(%s, ''robinet'', ''DRY-RS'', ''x'', ''volum_inexistent'', ''fara_km'', NULL, NULL, NULL, NULL, NULL)', pg_temp.dr_v('c1'))),
       ('unitate_retrage', format('SELECT public.fn_ctc_unitate_retrage(%s, ''DRY rs'')', pg_temp.dr_v('u1')),
                           'SELECT public.fn_ctc_unitate_retrage(999999999, ''DRY rs'')',
-                          format('SELECT public.fn_ctc_unitate_retrage(%s, ''DRY rs'')', pg_temp.dr_v('u1'))),
+                          -- motivul gol: validarea vine DUPĂ drept și acces (review r1 P2)
+                          format('SELECT public.fn_ctc_unitate_retrage(%s, '''')', pg_temp.dr_v('u1'))),
       ('pccvi_rand_salveaza', format('SELECT public.fn_ctc_pccvi_rand_salveaza(%s, ''9.9'', ''alta'', ''x'', false, NULL, ''confirmat'')', pg_temp.dr_v('c1')),
                               'SELECT public.fn_ctc_pccvi_rand_salveaza(999999999, ''9.9'', ''alta'', ''x'', false, NULL, ''confirmat'')',
                               format('SELECT public.fn_ctc_pccvi_rand_salveaza(%s, ''9.9'', ''inventat'', ''x'', false, NULL, ''verificat'')', pg_temp.dr_v('c1'))),
@@ -302,30 +303,59 @@ BEGIN
   RAISE NOTICE 'DRY 20270130b t_garda OK';
 END $t$;
 
+-- cele 10 cereri cu chei ale lui rv pe c1 (sabloane: %1$L = cheia); valide pe starea de acum (folosite intai „in timpul cererii”, cu ROLLBACK, apoi pentru
+-- reincercare). Ordinea conteaza doar pentru t_reincercare (bifa ctc pe d1, apoi retragerea bifei rte).
+DO $t$
+BEGIN
+  PERFORM set_config('dry.rv_tipare', jsonb_build_object(
+      'emite', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_emite(%1$L::uuid, ' || pg_temp.dr_v('c1') || ', ''p2_pvla'', NULL, NULL, NULL, false) x',
+      'tipareste', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_tipareste(%1$L::uuid, ' || pg_temp.dr_v('dc') || ') x',
+      'versiune_noua', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_versiune_noua(%1$L::uuid, ' || pg_temp.dr_v('d2') || ', ''DRY rv'') x',
+      'anuleaza', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_anuleaza(%1$L::uuid, ' || pg_temp.dr_v('d3') || ', ''DRY rv'') x',
+      'bifa', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_bifa(%1$L::uuid, ' || pg_temp.dr_v('d1') || ', ''ctc'', NULL, ''DRY rv'', current_date) x',
+      'bifa_retrage', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_bifa_retrage(%1$L::uuid, ' || pg_temp.dr_v('z1') || ', ''DRY rv'') x',
+      'scan', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_scan(%1$L::uuid, ' || pg_temp.dr_v('d1') || ', ''registru/' || pg_temp.dr_v('c1') || '/' || pg_temp.dr_v('d1') || '/scan.pdf'') x',
+      'avanseaza', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_avanseaza(%1$L::uuid, ' || pg_temp.dr_v('dA') || ', ''semnat'') x',
+      'serie_istorica', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_serie_istorica(%1$L::uuid, ' || pg_temp.dr_v('c1') || ', ''conducta'', ''C'', ''DRY rv'') x',
+      'import_istoric', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_import_istoric(%1$L::uuid, ' || pg_temp.dr_v('s1') || ', ''p2_pvla'', NULL, NULL, ''A 9'', ''A9'') x')::text, true);
+END $t$;
+
+-- ── t_in_timpul: acces luat IN TIMPUL cererii (injectie: accesul dispare imediat dupa revendicarea cheii, deci dupa verificarea de la inceput) ──
+-- Rulat INAINTEA t_reincercare, pe stari inca valide: fara verificarea finala cererea ar reusi (fiecare refuz e anulat cu tot ce a scris, deci starea
+-- ramane aceeasi pentru urmatoarea cerere).
+CREATE FUNCTION public.zz_dry_20270130b_retrage() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  DELETE FROM public.executie_acces_proiect WHERE profile_id = NEW.creat_de AND proiect_id = current_setting('dry.p1')::bigint;
+  RETURN NULL;
+END $f$;
+CREATE TRIGGER zz_dry_20270130b_retrage AFTER INSERT ON public.ctc_registru_intentii FOR EACH ROW
+  WHEN (NEW.creat_de = 'f0000000-0000-4000-8000-0000000130b3'::uuid) EXECUTE FUNCTION public.zz_dry_20270130b_retrage();
+DO $t$
+DECLARE r record; v_amp text := pg_temp.dr_amprenta();
+BEGIN
+  FOR r IN SELECT k, x FROM jsonb_each_text(current_setting('dry.rv_tipare')::jsonb) e(k, x) LOOP
+    PERFORM pg_temp.dr_cere('t_in_timpul ' || r.k, 'rv', format(r.x, gen_random_uuid()), '42501');
+  END LOOP;
+  IF pg_temp.dr_amprenta() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_in_timpul FAIL: cererile refuzate au lasat scrieri'; END IF;
+  -- martorul: fara injectie, o cerere noua a aceluiasi cont trece (rv are P1)
+  DROP TRIGGER zz_dry_20270130b_retrage ON public.ctc_registru_intentii;
+  PERFORM pg_temp.dr_cere('t_in_timpul martor', 'rv', format('SELECT public.fn_ctc_registru_emite(gen_random_uuid(), %s, ''p2_pvla'', NULL, NULL, NULL, false)', pg_temp.dr_v('c1')), 'ok');
+  RAISE NOTICE 'DRY 20270130b t_in_timpul OK';
+END $t$;
+DROP FUNCTION public.zz_dry_20270130b_retrage();
+
 -- ── t_reincercare: acces luat INTRE cerere si reincercare (rv) ──
 DO $t$
 DECLARE r record; v_rez jsonb := '{}'::jsonb; v text; v_cerere text;
 BEGIN
-  -- 10 cereri cu chei, pe c1, ca rv (are P1): toate reusesc; rezultatul (randul) se tine minte
-  FOR r IN SELECT * FROM (VALUES
-      ('emite', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_emite(%1$L::uuid, ' || pg_temp.dr_v('c1') || ', ''p2_pvla'', NULL, NULL, NULL, false) x'),
-      ('tipareste', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_tipareste(%1$L::uuid, ' || pg_temp.dr_v('dc') || ') x'),
-      ('versiune_noua', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_versiune_noua(%1$L::uuid, ' || pg_temp.dr_v('d2') || ', ''DRY rv'') x'),
-      ('anuleaza', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_anuleaza(%1$L::uuid, ' || pg_temp.dr_v('d3') || ', ''DRY rv'') x'),
-      ('bifa', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_bifa(%1$L::uuid, ' || pg_temp.dr_v('d1') || ', ''ctc'', NULL, ''DRY rv'', current_date) x'),
-      ('bifa_retrage', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_bifa_retrage(%1$L::uuid, ' || pg_temp.dr_v('z1') || ', ''DRY rv'') x'),
-      ('scan', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_scan(%1$L::uuid, ' || pg_temp.dr_v('d1') || ', ''registru/' || pg_temp.dr_v('c1') || '/' || pg_temp.dr_v('d1') || '/scan.pdf'') x'),
-      ('avanseaza', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_avanseaza(%1$L::uuid, ' || pg_temp.dr_v('dA') || ', ''semnat'') x'),
-      ('serie_istorica', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_serie_istorica(%1$L::uuid, ' || pg_temp.dr_v('c1') || ', ''conducta'', ''C'', ''DRY rv'') x'),
-      ('import_istoric', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_import_istoric(%1$L::uuid, ' || pg_temp.dr_v('s1') || ', ''p2_pvla'', NULL, NULL, ''A 9'', ''A9'') x')
-    ) v(fn, tipar) LOOP
-    v_cerere := format(r.tipar, gen_random_uuid());
+  -- cele 10 cereri cu chei, pe c1, ca rv (are P1): toate reusesc; rezultatul (randul) se tine minte
+  FOR r IN SELECT * FROM unnest(ARRAY['emite', 'tipareste', 'versiune_noua', 'anuleaza', 'bifa', 'bifa_retrage', 'scan', 'avanseaza', 'serie_istorica', 'import_istoric']) WITH ORDINALITY u(fn, o) ORDER BY o LOOP
+    v_cerere := format(current_setting('dry.rv_tipare')::jsonb ->> r.fn, gen_random_uuid());
     PERFORM pg_temp.dr_ca('rv');
     EXECUTE v_cerere INTO v;
     PERFORM pg_temp.dr_postgres();
     v_rez := v_rez || jsonb_build_object(r.fn, jsonb_build_object('sql', v_cerere, 'id', v::jsonb -> 'id'));
   END LOOP;
-  PERFORM set_config('dry.rv_cereri', v_rez::text, true);
   PERFORM set_config('dry.amp_rv', pg_temp.dr_amprenta(), true);
   -- accesul la P1 luat (rv ramane restrans, la P2): aceeasi cheie = 42501, nu rezultatul vechi; nimic scris
   DELETE FROM public.executie_acces_proiect WHERE profile_id = pg_temp.dr_u('rv') AND proiect_id = pg_temp.dr_v('p1');
@@ -350,28 +380,6 @@ BEGIN
   RAISE NOTICE 'DRY 20270130b t_reincercare OK';
 END $t$;
 
--- ── t_in_timpul: acces luat IN TIMPUL cererii (injectie dupa revendicarea cheii) ──
-CREATE FUNCTION public.zz_dry_20270130b_retrage() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-BEGIN
-  DELETE FROM public.executie_acces_proiect WHERE profile_id = NEW.creat_de AND proiect_id = current_setting('dry.p1')::bigint;
-  RETURN NULL;
-END $f$;
-CREATE TRIGGER zz_dry_20270130b_retrage AFTER INSERT ON public.ctc_registru_intentii FOR EACH ROW
-  WHEN (NEW.creat_de = 'f0000000-0000-4000-8000-0000000130b3'::uuid) EXECUTE FUNCTION public.zz_dry_20270130b_retrage();
-DO $t$
-DECLARE r record; v_tipar text;
-BEGIN
-  -- aceleasi 10 cereri, cu chei NOI (calea principala): verificarea de la inceput trece, accesul dispare imediat dupa cheie -> 42501, nimic scris
-  FOR r IN SELECT k, x FROM jsonb_each(current_setting('dry.rv_cereri')::jsonb) e(k, x) LOOP
-    v_tipar := regexp_replace(r.x ->> 'sql', '''[0-9a-f-]{36}''::uuid', '''' || gen_random_uuid() || '''::uuid');
-    PERFORM pg_temp.dr_cere('t_in_timpul ' || r.k, 'rv', v_tipar, '42501');
-  END LOOP;
-  -- martorul: fara injectie, o cerere noua a aceluiasi cont trece (rv are P1)
-  DROP TRIGGER zz_dry_20270130b_retrage ON public.ctc_registru_intentii;
-  PERFORM pg_temp.dr_cere('t_in_timpul martor', 'rv', format('SELECT public.fn_ctc_registru_emite(gen_random_uuid(), %s, ''p2_pvla'', NULL, NULL, NULL, false)', pg_temp.dr_v('c1')), 'ok');
-  RAISE NOTICE 'DRY 20270130b t_in_timpul OK';
-END $t$;
-DROP FUNCTION public.zz_dry_20270130b_retrage();
 
 DO $t$ BEGIN RAISE NOTICE 'DRY 20270130b TOTUL OK'; END $t$;
 ROLLBACK;

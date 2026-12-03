@@ -23,8 +23,12 @@
 --   corpul aplicat (VERBATIM) + blocuri inserate „-- >>> 20270130b … -- <<< 20270130b” (proba PGlite: corpul nou fără blocuri = corpul aplicat):
 --   (1) imediat după dreptul pe carte, ÎNAINTEA oricărui răspuns diferențiat (validări, cheia de intenție, stări): accesul la proiectul cărții, același
 --       42501 ca o carte inexistentă (fără oracol); (2) la reîncercarea cu o cheie deja scrisă (S0b): dreptul pe carte și accesul REVERIFICATE înainte să
---       se întoarcă rezultatul (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între timp); (3) după lock-ul cărții / al
---       documentului: dreptul și accesul REVERIFICATE pe proiectul efectiv (acces retras în timpul cererii = 42501, nimic scris). Nivelul accesului =
+--       se întoarcă rezultatul (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între timp); (3) FINAL, imediat înaintea
+--       RETURN-ului rezultatului (ultima instrucțiune, DUPĂ toate lock-urile, așteptările și scrierile funcției și ale celor chemate — r1 P1): dreptul și
+--       accesul REVERIFICATE pe proiectul efectiv; acces retras oricând în timpul cererii = 42501 și tot ce a scris cererea se anulează (garda surselor:
+--       la fel, după lock-urile pe sursă); (4) INCEPUT, doar la fn_ctc_unitate_retrage (singura care valida motivul înaintea dreptului — r1 P2): dreptul pe
+--       cartea unității și accesul înaintea oricărei validări. Nicio altă ieșire din funcții în afara rezultatului și a reîncercării (generatorul o
+--       verifică). Nivelul accesului =
 --       citire în Execuție (fn_executie_proiect_permis(proiect, false)), convenția S9a / S6 / S4a: scrierea CTC o dă modulul CTC, proiectul doar se vede.
 --   Owner-ul și conturile NErestrânse în Execuție (fără rânduri în executie_acces_proiect): neschimbat (fn_executie_proiect_permis = adevărat).
 --   Conturile restrânse: neschimbat pe proiectele lor; pe celelalte (și pe o carte fără proiect) = 42501.
