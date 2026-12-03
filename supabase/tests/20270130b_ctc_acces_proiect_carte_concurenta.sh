@@ -32,6 +32,16 @@
 #   (garda surselor fn_ctc_doc_sursa_garda NU e în 20270130b — decizia chat-ului 03.12.2026, varianta B; scenariile ei au ieșit odată cu ea)
 #   c_anuleaza_acces    A: ține documentul FOR UPDATE. B (RV): anularea → AȘTEAPTĂ la lock-ul documentului. C: accesul șters, COMIS. A COMMIT → B 42501; documentul
 #                       neanulat. (S0b, lock pe document)
+#   r6 P1, pe CLASĂ (ÎNCADRAREA): accesul luat cât B AȘTEAPTĂ, iar după lock B ar da un răspuns DIFERENȚIAT → EXACT 42501 + mesajul generic (nimic
+#   despre starea cărții); fiecare are MARTORUL lui (același scenariu, fără luarea accesului) = răspunsul diferențiat, ca proba să nu fie vacuă:
+#   c_config_identica   A: ține cartea FOR UPDATE. B (RV): configurația IDENTICĂ cu cea activă → AȘTEAPTĂ. C: accesul șters. A COMMIT → B 42501 (martor: 23505
+#                       „identică cu versiunea activă N”). (eroarea explicită de stare, cazul din review)
+#   c_anulat_deja       A (ED): anulează documentul, NECOMIS. B (RV): anulează același document → AȘTEAPTĂ. C: accesul șters. A COMMIT → B 42501 (martor pe alt
+#                       document: 23514 „deja anulat”). (starea scrisă de cererea concurentă)
+#   c_serie_dubla       A (ED): seria istorică „Z”, NECOMISĂ. B (RV): aceeași etichetă → AȘTEAPTĂ la indexul unic. C: accesul șters. A COMMIT → B 42501 (martor:
+#                       23505 din indexul unic). (eroarea ridicată de INSTRUCȚIUNEA însăși după așteptare)
+#   c_cheie_ct409       A (ED): emiterea cu cheia K, NECOMISĂ. B (RV): tipărirea cu ACEEAȘI cheie → AȘTEAPTĂ cheia. C: accesul șters. A COMMIT → B 42501 (martor:
+#                       CT409 „cheia … folosită pentru altă cerere”). (eroarea din funcția chemată, după așteptare)
 #   c_retry_acces       A (RV): emiterea cu cheia K1 NECOMISĂ. B (RV): aceeași cheie → AȘTEAPTĂ cheia lui A. C: accesul șters, COMIS. A COMMIT (A trecuse deja de
 #                       verificări) → B 42501 (reverificarea la reîncercare), nu documentul lui A.
 #   c_retry_drept       la fel, cu dreptul CTC al lui RV coborât la viewer (C, COMIS) → B 42501.
@@ -158,7 +168,7 @@ ddl_f = ("SET LOCAL lock_timeout = '100ms';\n" + LOCK + '\n'
 for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a'), (ddl_d, '20270129a'), (ddl_e, '20270130a'), (ddl_f, '20270130b')):
     for interzis in ('DO $pre$', 'DO $stare$', 'DO $post$', "current_setting('gazpet.livrare_migrare'", "current_setting('gazpet.plafon_tranzactie'", 'ag_ina_'):
         if interzis in ddl: sys.exit(nume + ': sectiunea extrasa contine o garda a runnerului: ' + interzis)
-if ddl_f.count('CREATE OR REPLACE FUNCTION public.') != 15 or ddl_f.count('-- >>> 20270130b') != 41 or 'fn_ctc_doc_sursa_garda' in ddl_f: sys.exit('20270130b extrasa: astepta 15 functii, 41 de blocuri, garda surselor neatinsa (%d / %d)' % (ddl_f.count('CREATE OR REPLACE FUNCTION public.'), ddl_f.count('-- >>> 20270130b')))
+if ddl_f.count('CREATE OR REPLACE FUNCTION public.') != 15 or ddl_f.count('-- >>> 20270130b') != 71 or ddl_f.count('  EXCEPTION WHEN OTHERS THEN\n') != 15 or 'fn_ctc_doc_sursa_garda' in ddl_f: sys.exit('20270130b extrasa: astepta 15 functii, 71 de blocuri (41 + 2 x 15 ale incadrarii), 15 handlere, garda surselor neatinsa (%d / %d)' % (ddl_f.count('CREATE OR REPLACE FUNCTION public.'), ddl_f.count('-- >>> 20270130b')))
 if RF.count('\nLOCK TABLE ') != 1: sys.exit('revenirea: LOCK TABLE nu apare exact o data')
 rev = RF[RF.index('\nLOCK TABLE ') + 1:]
 if 'DO $pre$' in rev or rev.count('CREATE OR REPLACE FUNCTION public.') != 15 or 'CREATE OR REPLACE FUNCTION public.fn_ctc_doc_sursa_garda' in rev or '20270130b:' in rev.split('DO $post$')[0].split('-- ─── Corpurile')[1]: sys.exit('revenirea extrasa: forma neasteptata')
@@ -265,18 +275,22 @@ echo "c_mig_lasa_rpc: A confirma PCCVI-ul (lock de rand pe carte) NECOMIS; B mig
 # ── aplicarea (o tranzactie) pentru scenariile urmatoare ──
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/mig_f.sql" > /dev/null; ok $? "20270130b aplicata (LOCK + corpurile)"
 astept 1 "$(q "$STARE_B")" "corpurile 20270130b active"
+# r6 P2: aplicarea picata = oprire IMEDIATA (altfel toate scenariile de mai jos ar da abateri in cascada, fara legatura cu migrarea)
+[ "$esec" = 0 ] || { echo "oprire: 20270130b nu s-a aplicat pe clusterul probei; scenariile de acces nu au sens"; exit 1; }
 
-# acces_luat <eticheta> <ce tine A> <apelul lui B (ca RV)> <ce ia C> <verificare: interogare> <asteptat> <descriere>
+# acces_luat <eticheta> <ce tine A> <apelul lui B (ca RV)> <ce ia C> <verificare: interogare> <asteptat> <descriere> [<codul lui B> [<mesajul EXACT al lui B>]]
+#   (implicit 42501; martorii r6 dau codul diferentiat, cu C = „SELECT 1”, nimic luat)
 acces_luat() {
-  local e="$1" tineA="$2" apelB="$3" iaC="$4" verif="$5" astept_v="$6" desc="$7"
+  local e="$1" tineA="$2" apelB="$3" iaC="$4" verif="$5" astept_v="$6" desc="$7" cod_b="${8:-42501}" msg_b="${9:-}"
   q "$REPUNE" > /dev/null
   deschideA
   pasA "${e}a" "BEGIN;" "$tineA"; astept 00000 "$A_STARE" "A: tine lock-ul ($e)"
   pornesteB "$e" "$(ca $U_RV)" "$apelB"
   bariera 1
-  q "$iaC" > /dev/null; ok $? "C: accesul / dreptul lui RV luat si COMIS cat B asteapta"
+  q "$iaC" > /dev/null; ok $? "C: accesul / dreptul lui RV luat si COMIS cat B asteapta (sau nimic, la martor)"
   pasA "${e}b" "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaBtoate; rezB "$e"; astept 42501 "$B_STARE" "B: $desc → 42501 (verificarea de dupa lock / la reincercare)"
+  asteaptaBtoate; rezB "$e"; astept "$cod_b" "$B_STARE" "B: $desc → $cod_b"
+  if [ -n "$msg_b" ]; then astept "$msg_b" "$B_MSG" "B: mesajul EXACT (generic: nimic despre starea cartii)"; fi
   inchideA
   astept "$astept_v" "$(q "$verif")" "nimic scris de B"
   q "$REPUNE" > /dev/null
@@ -306,6 +320,49 @@ acces_luat versiune "SELECT 1 FROM public.ctc_registru_documente WHERE id = $D2 
 echo "c_anuleaza_acces: A tine documentul FOR UPDATE; B (RV) anuleaza → asteapta; C ia accesul; A COMMIT → B 42501, documentul neanulat"
 acces_luat anuleaza "SELECT 1 FROM public.ctc_registru_documente WHERE id = $D1 FOR UPDATE;" "SELECT (public.fn_ctc_registru_anuleaza('$(uuid)'::uuid, $D1, 'RV')).id;" "$IA_ACCES" \
   "SELECT stare FROM public.ctc_registru_documente WHERE id = $D1" tiparit "anularea (S0b, lock pe document)"
+
+# ── r6 P1, pe CLASA: dupa lock B ar da un raspuns DIFERENTIAT; accesul luat cat astepta = EXACT 42501 + mesajul generic. Fiecare cu martorul lui
+#    (acelasi scenariu, C = „SELECT 1”, nimic luat) = raspunsul diferentiat, deci proba nu e vacua ──
+M_CFG='ctc: configurația cărții cere dreptul de scriere în modulul CTC'
+M_REG='ctc: registrul cere dreptul de scriere în modulul CTC'
+NIMIC="SELECT 1"
+echo "c_config_identica (martor): A tine cartea FOR UPDATE; B (RV) configuratia IDENTICA → asteapta; C nimic; A COMMIT → B 23505"
+acces_luat config_identica_m "SELECT 1 FROM public.ctc_carti WHERE id = $CA FOR UPDATE;" "SELECT (public.fn_ctc_config_noua($CA, $PROFIL, $SETARI, 'RV')).id;" "$NIMIC" \
+  "SELECT count(*) FROM public.ctc_carte_configuratii WHERE carte_id = $CA AND creat_de = '$U_RV'" 0 "configuratia identica, acces pastrat (martor)" 23505
+contine 'identică cu versiunea activă' "$B_MSG" "martor: mesajul diferentiat (configuratia identica + versiunea)"
+echo "c_config_identica: la fel, C ia accesul cat B asteapta → B EXACT 42501 + mesajul generic (nimic despre configuratie / versiune)"
+acces_luat config_identica "SELECT 1 FROM public.ctc_carti WHERE id = $CA FOR UPDATE;" "SELECT (public.fn_ctc_config_noua($CA, $PROFIL, $SETARI, 'RV')).id;" "$IA_ACCES" \
+  "SELECT count(*) FROM public.ctc_carte_configuratii WHERE carte_id = $CA AND creat_de = '$U_RV'" 0 "configuratia identica, acces luat" 42501 "$M_CFG"
+
+echo "c_anulat_deja (martor): A (ED) anuleaza D2 NECOMIS; B (RV) anuleaza D2 → asteapta; C nimic; A COMMIT → B 23514 „deja anulat”"
+acces_luat anulat_deja_m "$(ca $U_ED) SELECT (public.fn_ctc_registru_anuleaza('$(uuid)'::uuid, $D2, 'A')).id;" "SELECT (public.fn_ctc_registru_anuleaza('$(uuid)'::uuid, $D2, 'RV')).id;" "$NIMIC" \
+  "SELECT stare || '|' || motiv_anulare FROM public.ctc_registru_documente WHERE id = $D2" 'anulat|A' "anularea unui document anulat intre timp (martor)" 23514
+contine 'deja anulat' "$B_MSG" "martor: mesajul diferentiat (starea documentului)"
+echo "c_anulat_deja: A (ED) anuleaza D1 NECOMIS; B (RV) anuleaza D1 → asteapta; C ia accesul; A COMMIT → B EXACT 42501 + mesajul generic"
+acces_luat anulat_deja "$(ca $U_ED) SELECT (public.fn_ctc_registru_anuleaza('$(uuid)'::uuid, $D1, 'A')).id;" "SELECT (public.fn_ctc_registru_anuleaza('$(uuid)'::uuid, $D1, 'RV')).id;" "$IA_ACCES" \
+  "SELECT stare || '|' || motiv_anulare FROM public.ctc_registru_documente WHERE id = $D1" 'anulat|A' "anularea, acces luat" 42501 "$M_REG"
+
+echo "c_serie_dubla (martor): A (ED) seria istorica „Y” NECOMISA; B (RV) aceeasi eticheta → asteapta la indexul unic; C nimic; A COMMIT → B 23505"
+acces_luat serie_dubla_m "$(ca $U_ED) SELECT (public.fn_ctc_registru_serie_istorica('$(uuid)'::uuid, $CA, 'conducta', 'Y', 'A')).id;" \
+  "SELECT (public.fn_ctc_registru_serie_istorica('$(uuid)'::uuid, $CA, 'conducta', 'Y', 'RV')).id;" "$NIMIC" \
+  "SELECT count(*) FROM public.ctc_registru_serii WHERE carte_id = $CA AND eticheta = 'Y'" 1 "seria istorica dubla (martor)" 23505
+contine 'ctc_registru_serii_cheie_uq' "$B_MSG" "martor: eroarea indexului unic (a instructiunii insesi)"
+echo "c_serie_dubla: A (ED) seria „Z” NECOMISA; B (RV) aceeasi eticheta → asteapta; C ia accesul; A COMMIT → B EXACT 42501 + mesajul generic"
+acces_luat serie_dubla "$(ca $U_ED) SELECT (public.fn_ctc_registru_serie_istorica('$(uuid)'::uuid, $CA, 'conducta', 'Z', 'A')).id;" \
+  "SELECT (public.fn_ctc_registru_serie_istorica('$(uuid)'::uuid, $CA, 'conducta', 'Z', 'RV')).id;" "$IA_ACCES" \
+  "SELECT count(*) FROM public.ctc_registru_serii WHERE carte_id = $CA AND eticheta = 'Z'" 1 "seria istorica dubla, acces luat" 42501 "$M_REG"
+
+echo "c_cheie_ct409 (martor): A (ED) emite cu cheia K NECOMISA; B (RV) tipareste ciorna cu ACEEASI cheie → asteapta cheia; C nimic; A COMMIT → B CT409"
+K1="$(uuid)"
+acces_luat cheie_ct409_m "$(ca $U_ED) SELECT (public.fn_ctc_registru_emite('$K1'::uuid, $CA, 'p2_pvla', NULL, NULL, NULL, false)).id;" \
+  "SELECT (public.fn_ctc_registru_tipareste('$K1'::uuid, $DC)).id;" "$NIMIC" \
+  "SELECT stare || '|' || coalesce(numar::text, '-') FROM public.ctc_registru_documente WHERE id = $DC" 'ciorna|-' "cheia altei cereri (martor)" CT409
+contine 'cheia de intenție a fost folosită' "$B_MSG" "martor: CT409 din functia cheii (chemata dupa asteptare)"
+echo "c_cheie_ct409: la fel cu alta cheie, C ia accesul cat B asteapta → B EXACT 42501 + mesajul generic"
+K2="$(uuid)"
+acces_luat cheie_ct409 "$(ca $U_ED) SELECT (public.fn_ctc_registru_emite('$K2'::uuid, $CA, 'p2_pvla', NULL, NULL, NULL, false)).id;" \
+  "SELECT (public.fn_ctc_registru_tipareste('$K2'::uuid, $DC)).id;" "$IA_ACCES" \
+  "SELECT stare || '|' || coalesce(numar::text, '-') FROM public.ctc_registru_documente WHERE id = $DC" 'ciorna|-' "cheia altei cereri, acces luat" 42501 "$M_REG"
 
 # retry_luat <eticheta> <ce ia C> <descriere>
 retry_luat() {

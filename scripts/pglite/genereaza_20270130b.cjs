@@ -36,6 +36,23 @@ const INCEPUT = (expr, msg) => bloc('la început, înaintea validărilor: dreptu
   `    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`,
   '  END IF;'])
 
+// ÎNCADRARE (review r6 P1, pe CLASĂ): de imediat după PRE până la rezultat, corpul vechi stă într-un bloc cu handler. ORICE eroare apărută acolo
+// (validare, stare, cheia de intenție CT409, constrângere / index unic al instrucțiunii însăși, lock) — deci și una apărută DUPĂ așteptarea unui lock,
+// cât accesul a fost retras — se întoarce doar dacă dreptul pe carte și accesul sunt ÎNCĂ valabile în momentul erorii; altfel 42501 cu mesajul generic,
+// fără nimic din starea cărții. Ieșirile fără eroare (rezultatul, reîncercarea) au deja FINAL / RETRY imediat înainte. Clasa e închisă structural:
+// orice răspuns de după PRE = (a) RETURN precedat de FINAL / RETRY sau (b) o eroare prinsă de handler; înaintea PRE nu există niciun lock / scriere
+// (generatorul o verifică), iar cartea folosită de handler nu se mai schimbă după PRE (verificat).
+const INCADRARE_START = bloc('ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)', ['  BEGIN'])
+const INCADRARE_FINAL = (x, msg) => bloc('ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic', [
+  '  EXCEPTION WHEN OTHERS THEN',
+  `    IF NOT coalesce(public.fn_ctc_carte_drept(${x}, true), false) OR NOT ${acces(x)} THEN`,
+  `      RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`,
+  '    END IF;',
+  '    RAISE;',
+  '  END;'])
+// instrucțiunile care pot aștepta un lock / scrie / revendica o cheie: NU au voie înaintea începutului încadrării
+const POATE_ASTEPTA = /\bFOR (UPDATE|SHARE|KEY SHARE|NO KEY UPDATE)\b|^\s*(LOCK|INSERT|UPDATE|DELETE)\b|fn_ctc_registru_(intentie|aloca)\(|pg_advisory/
+
 const M_CFG = 'ctc: configurația cărții cere dreptul de scriere în modulul CTC', M_UNI = 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC'
 const M_PCC = 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC', M_REG = 'ctc: registrul cere dreptul de scriere în modulul CTC'
 // [funcție, migrare, X, mesaj, expresia cărții pentru blocul INCEPUT (sau null), cu cheie de intenție]
@@ -87,12 +104,25 @@ function corpNou (fn, vechi, x, msg, inceput, cuCheie) {
   const alte = L.map((l, n) => [l, n]).filter(([l, n]) => /\bRETURN\b/.test(l) && !/RETURNS|RETURNING/.test(l) && n !== fin && !(cuCheie && n >= iRez && n <= iRez + 2))
   if (alte.length) throw new Error(fn + ': alt RETURN în afara rezultatului / reîncercării: ' + alte.map(a => a[0].trim()).join(' | '))
   ins.push([fin - 1, FINAL(x, msg)])
+  // ÎNCADRAREA: începe imediat după PRE (după dreptul + accesul pe cartea X), se termină după RETURN-ul rezultatului, înaintea „END $f$;”
+  const inainte = L.slice(0, e + 1).filter(l => POATE_ASTEPTA.test(l.replace(/--.*$/, '')))
+  if (inainte.length) throw new Error(fn + ': instrucțiune care poate aștepta / scrie ÎNAINTEA încadrării: ' + inainte.map(l => l.trim()).join(' | '))
+  const tinte = l => ((l.match(/\bINTO\s+(\w+(?:\s*,\s*\w+)*)/i) || [])[1] || '').split(/\s*,\s*/).filter(Boolean)
+  const atribuie = l => new RegExp(`^\\s*${x}\\s*:=`).test(l) || tinte(l).includes(x)
+  const reat = L.slice(e + 1).filter(atribuie)
+  if (reat.length) throw new Error(fn + `: ${x} se schimbă după PRE (handlerul ar verifica altă carte): ` + reat.map(l => l.trim()).join(' | '))
+  if (x !== 'p_carte' && !L.slice(0, e + 1).some(atribuie)) throw new Error(fn + `: ${x} nu e citit înaintea PRE`)
+  const b0 = L.indexOf('BEGIN')
+  if (b0 < 0 || L.slice(b0 + 1).some(l => /^\s*(BEGIN|EXCEPTION|DECLARE)\b/.test(l))) throw new Error(fn + ': corpul vechi are deja blocuri imbricate / handler')
+  ins.push([e, INCADRARE_START])
+  ins.push([fin, INCADRARE_FINAL(x, msg)])
   if (inceput) {
     const b0 = L.indexOf('BEGIN')
     if (b0 < 0) throw new Error(fn + ': BEGIN')
     ins.push([b0, INCEPUT(inceput, msg)])
   }
-  const ord = ins.sort((a, b) => b[0] - a[0])
+  // de jos în sus; la același rând, ultimul adăugat se inserează primul (deci ajunge DUPĂ cele adăugate înaintea lui: PRE, apoi ÎNCADRAREA)
+  const ord = ins.map((x, i) => [...x, i]).sort((a, b) => b[0] - a[0] || b[2] - a[2])
   for (const [n, linii] of ord) L.splice(n + 1, 0, ...linii)
   return L.join('\n')
 }
