@@ -26,6 +26,8 @@ import { parseNumar } from '../izoDocumenteLogica.js'
 // ≠ „10|1|” a lui T10S1), BIS / NOU sunt suduri noi, R / R2…R9 sunt remedieri ale ACELEIAȘI suduri (aceeași cheie), iar formele ambigue
 // (R1, RR, „#” / „@” în afara formei canonice, „TD” fără număr / cu număr ciudat) sunt refuzate cu motiv — nu se ghicesc.
 // v3.1 (20270125a): traversarea de drum intră în sufix după serie ca „@TD<n>” („TR10 TD14 SW1” → cheia „10|1|#SW@TD14”, ≠ „10|1|#SW” de pe traseu).
+// v3.2 (20270132a): sudura suplimentară „/k” intră în sufix după serie și traversare („T10SW65/2” → cheia „10|65|#SW/2”, ≠ „10|65|#SW”); eticheta de mai
+// jos o afișează fără schimbări de cod („T10 SW65/2”), iar „T10SW65/2 x y z” e un rând cu 4 câmpuri (probat în src/izoCodSudurav32.test.js).
 /** Eticheta pentru om: traversarea și seria înaintea numărului („T10 SA1”, „TR10 SA1A”, „T10 TD14 SW1”, „T10 TD14 S5”); seria S fără traversare ca
  *  înainte („T10S1”). Doar afișare, niciodată cheie. */
 export function etichetaSudura(n, prefix = 'T') {

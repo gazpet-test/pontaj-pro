@@ -892,6 +892,48 @@ console.log('3d. normalizatorul v3.1 (20270125a, după 20270124a): sudurile de p
   ok(r.rows?.[0]?.p?.aplicabil === false && JSON.stringify(r.rows[0].p.blocante || []).includes('td_fara_numar'), 'TD fără număr: planul nu e aplicabil, motivul td_fara_numar apare', r.rows?.[0]?.p?.blocante)
   await db.close()
 }
+console.log('3e. normalizatorul v3.2 (20270132a, după 20270125a): sudurile suplimentare „/k” sunt ALTE suduri decât sudura de bază cu același număr')
+{
+  // ordinea producției: 20270120a (v2) → 20270117a → … → 20270132a (v3.2, corpul copiat din migrare + ștampilele recalculate, ca acolo)
+  const MIG32 = citeste('supabase/migrations/20270132a_izometrie_cod_sudura_v32.sql')
+  const REV32 = citeste('supabase/revenire/20270132a_izometrie_cod_sudura_v32_ROLLBACK.sql')
+  const capV32 = 'CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza('
+  const NORM_V32 = MIG32.slice(MIG32.indexOf(capV32), MIG32.indexOf('END $f$;', MIG32.indexOf(capV32)) + 'END $f$;'.length)
+  const db = await bazaNoua()
+  await db.exec(`${NORM_V2} ${RESTAMP}`)
+  const a = await livreaza(db, MIG)
+  ok(a.ok, '20270117a se aplică pe v2 (înaintea lui 20270124a / 20270125a / 20270132a)' + (a.ok ? '' : ': ' + a.eroare))
+  await db.exec(`${NORM_V32} ${RESTAMP}`)
+  ok(md5(corp(NORM_V32, capV32)) === md5(corp(MIG32, capV32)) && JSON.stringify((await q(db, 'SELECT public.fn_sud_cod_normalizeaza($1, 1) AS n', ['T1SW65/2']))[0].n?.cheie) === '"T1S65#SW/2"'
+    && JSON.stringify((await q(db, 'SELECT public.fn_izo_porti_lipsa() AS p'))[0].p) === '[]', 'normalizatorul v3.2 instalat (corpul 20270132a), porțile verzi')
+  // cazul real Lot 1 (pe T1 aici): SW65 de bază, SW65/2 și SW61/3 suplimentare, SW65/2 pe traversarea TD14, S65/2 pe seria S, o remediere numerotată pe „/k”
+  const PV32 = payload('fv32', 'T1', [rand(1, 'GAZPET TR1 SW65', null), rand(2, 'GAZPET TR1 SW 65/2', null), rand(3, 'T1SW61/3', null), rand(4, 'TR1 TD14 SW65/2', null),
+    rand(5, 'T1S65/2', null), rand(6, 'T1SW64/2R2', null)])
+  let r = await plan(db, 'MPA', PA, TA1, PV32)
+  const v = r.rows?.[0]?.p
+  ok(v?.aplicabil === true && v.randuri.map(x => `${x.cheie}:${x.nr}:${x.sufix}:${x.remediere}:${x.operatie}`).join(',')
+    === 'T1S65#SW:65:#SW:0:adaugata,T1S65#SW/2:65:#SW/2:0:adaugata,T1S61#SW/3:61:#SW/3:0:adaugata,T1S65#SW@TD14/2:65:#SW@TD14/2:0:adaugata,T1S65/2:65:/2:0:adaugata,T1S64#SW/2:64:#SW/2:2:adaugata',
+  'planul v3.2: SW65 și SW65/2 = două suduri (fără „indicativ_dublat”), SW61/3, TD14 SW65/2 și S65/2 distincte, SW64/2R2 = remedierea 2', v && (v.randuri || []).map(x => [x.cheie, x.sufix, x.remediere]))
+  r = await aplicaRpc(db, 'MPA', PA, TA1, 'imp-v32', PV32, 'suplimentare v3.2')
+  ok(!r.code && r.rows[0].r.numar.adaugate === 6, 'aplicarea v3.2: 6 suduri adăugate' + (r.code ? ': ' + r.message : ''))
+  r = await q(db, `SELECT string_agg(s.nr || ':' || s.sufix, ',' ORDER BY s.nr, s.sufix) AS l FROM public.izo_suduri s WHERE s.tronson_id = ${TA1} AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'`)
+  ok(r[0]?.l === '61:#SW/3,64:#SW/2,65:#SW,65:#SW/2,65:#SW@TD14/2,65:/2', 'izo_suduri: (nr, sufix) distincte bază / „/k” / traversare, unicitatea le ține separat: ' + r[0]?.l)
+  // reimportul aceleiași surse = nimic schimbat, nimic „dispărut”
+  r = await plan(db, 'MPA', PA, TA1, PV32)
+  ok(r.rows?.[0]?.p?.numar?.neschimbate === 6 && r.rows[0].p.numar.disparute === 0, 'reimportul: 6 neschimbate, 0 dispărute', r.rows?.[0]?.p?.numar)
+  // SW65/2 dispare din sursă → doar ea e „dispărută”, nu și SW65 de bază
+  r = await plan(db, 'MPA', PA, TA1, payload('fv32b', 'T1', PV32.randuri.filter(x => x.indicativ !== 'GAZPET TR1 SW 65/2')))
+  ok((r.rows?.[0]?.p?.disparute || []).map(x => x.cheie).join() === 'T1S65#SW/2', 'fără SW65/2 în sursă: dispare DOAR T1S65#SW/2 (nu SW65 de bază)', r.rows?.[0]?.p?.disparute)
+  // „/0” = rând refuzat cu motivul lui (blocant), nu ghicit
+  r = await plan(db, 'MPA', PA, TA1, payload('fv32c', 'T1', [rand(1, 'T1SW65/0', null), rand(2, 'T1S1', null)]))
+  ok(r.rows?.[0]?.p?.aplicabil === false && JSON.stringify(r.rows[0].p.blocante || []).includes('suplimentara_numar'), '„/0”: planul nu e aplicabil, motivul suplimentara_numar apare', r.rows?.[0]?.p?.blocante)
+  // revenirea 20270132a numără sudurile Izometrie cu „/k” (neanulate) cu EXACT regexul ei: cele 5 (SW65/2, SW61/3, TD14 SW65/2, S65/2 și SW64/2, a cărei
+  // remediere e pe aceeași cheie „/k”), nu și SW65 de bază
+  const reK = (REV32.match(/FROM public\.izo_suduri s WHERE s\.stare <> 'anulata' AND s\.sufix ~ '([^']+)'/) || [])[1]
+  r = reK ? await q(db, `SELECT count(*)::int AS n FROM public.izo_suduri s WHERE s.tronson_id = ${TA1} AND s.stare <> 'anulata' AND s.sufix ~ $1`, [reK]) : [{ n: -1 }]
+  ok(reK === '^(#S[AWR])?(@TD[0-9]+)?/[0-9]' && r[0]?.n === 5, `revenirea 20270132a vede cele 5 suduri Izometrie cu „/k” (regexul ei: ${reK})`, r)
+  await db.close()
+}
 
 console.log('4. revenirea: aplicare → revenire → reaplicare; refuzurile revenirii (nimic schimbat)')
 {

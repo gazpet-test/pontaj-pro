@@ -1,6 +1,10 @@
-// Paritatea normalizatorului de cod de sudură: funcția SQL REALĂ (fn_sud_cod_normalizeaza din migrarea 20270125a — v3.1: traversarea de drum
-// „TD<n>” în sufix ca „@TD<n>”, peste v3 din 20270124a: seriile SA / SW / SR, BIS / NOU, și remedierea numerotată din 20270120a — și
-// fn_sud_tronson_nr din 20270114a, copiate textual) rulată în PGlite pe cazurile din scripts/ctc/ndt_import/cazuri_cod_sql.json.
+// Paritatea normalizatorului de cod de sudură: funcția SQL REALĂ (fn_sud_cod_normalizeaza din migrarea 20270132a — v3.2: sudura suplimentară
+// „/k” în sufix, după serie și traversare, peste v3.1 din 20270125a: traversarea de drum „TD<n>” ca „@TD<n>”, peste v3 din 20270124a: seriile
+// SA / SW / SR, BIS / NOU, și remedierea numerotată din 20270120a — și fn_sud_tronson_nr din 20270114a, copiate textual) rulată în PGlite pe cazurile
+// din scripts/ctc/ndt_import/cazuri_cod_sql.json.
+// v3.2: „v3.2 = v3.1 EXACT (jsonb) pe tot ce v3.1 citește” (corpul v3.1 din 20270125a, sub alt nume), pe refuzurile v3.1 fără „/” același motiv, iar
+//   comparațiile v3 / v2 de mai jos rămân pe codurile fără „/” (setul v3 + v3.1 neschimbat) + un set nou de 22500 de coduri cu „/k” (sămânța 20270132:
+//   15000 amestecate, mai ales refuzuri, + 7500 de forme reale combinate).
 // Fără argumente: verifică „asteptat” din fișier = ieșirea SQL (cod de ieșire 1 la orice diferență), apoi un SET GENERAT determinist (combinații de
 //   prefix / tronson / traversare / serie / număr / marcaj / rest / tronson de context) pe care compară SQL = Python (cod_sudura.py) = JS
 //   (src/lib/izoNdt.js), „v3.1 = v3 EXACT (jsonb) pe tot ce v3 citește” (corpul v3 din 20270124a, în aceeași bază sub alt nume; ramura nouă doar
@@ -20,6 +24,7 @@ const MIG14 = join(ROOT, 'supabase/migrations/20270114a_izometrie_buletine_ndt.s
 const MIG20 = join(ROOT, 'supabase/migrations/20270120a_izometrie_ndt_remediere.sql')
 const MIG24 = join(ROOT, 'supabase/migrations/20270124a_izometrie_cod_sudura_v3.sql')
 const MIG25 = join(ROOT, 'supabase/migrations/20270125a_izometrie_cod_sudura_v31.sql')
+const MIG32 = join(ROOT, 'supabase/migrations/20270132a_izometrie_cod_sudura_v32.sql')
 const CAZURI = join(ROOT, 'scripts/ctc/ndt_import/cazuri_cod_sql.json')
 const { PGlite } = process.env.PGLITE_DIR
   ? await import(pathToFileURL(join(process.env.PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
@@ -37,13 +42,15 @@ function bloc(fisier, nume, sfarsit) {
   if (j < 0) throw new Error(`${nume}: terminatorul lipsește`)
   return sql.slice(i, j + sfarsit.length)
 }
-const fnCod = bloc(MIG25, 'fn_sud_cod_normalizeaza', 'END $f$;')
-const fnCodV3 = bloc(MIG24, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v3_cod_normalizeaza(')
+const fnCod = bloc(MIG32, 'fn_sud_cod_normalizeaza', 'END $f$;')
+const fnCodV31 = bloc(MIG25, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v31_cod_normalizeaza(')
+const fnCodV3 =bloc(MIG24, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v3_cod_normalizeaza(')
 const fnCodV2 = bloc(MIG20, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v2_cod_normalizeaza(')
 const fnTr = bloc(MIG14, 'fn_sud_tronson_nr', '$f$;\n')
 
 const db = new PGlite()
 await db.exec(fnCod)
+await db.exec(fnCodV31)
 await db.exec(fnCodV3)
 await db.exec(fnCodV2)
 await db.exec(fnTr)
@@ -102,6 +109,32 @@ while (gen.size < 45000) {
   const t = alege(CTX)
   gen.set(JSON.stringify([s, t]), [s, t])
 }
+// v3.2: sudura suplimentară „/k” după număr (forma de pe buletine / acte: „T10SW65/2”, „SW 65 / 2”) sau după marcaje (forma canonică „T10S65#SW@TD14/2”),
+// plus formele ciudate (k nul / cu zero / 3 cifre / zecimal, „/” gol, literă lângă „/k”, „/2/3”); numerele de sudură includ valori mai mici decât k
+const SUPL = ['/2', '/2', '/3', '/3', '/1', ' / 2', '/ 2', ' /2', '/9', '/10', '/65', '/99', '/0', '/00', '/07', '/100', '/2.5', '/', ' /', '/2/3', '/A2', '/2A', '/X', '/66']
+const NR_SUP = ['1', '6', '20', '61', '65', '65', '191', '438', '0', '00191', '5', '2']
+const TRAVERSARE_SUP = ['', '', '', '', '', '', 'TD14 ', 'TD 14 ', 'TD014 ', 'TD0 ', 'TD ', 'TD1234 ']
+const SERIE_SUP = ['S', 'SW', 'SW', 'SA', 'SR', 'SSR', 'S SW', 'S-SW', 'SX', 'SS', '']
+const MARCAJ_SUP = ['', '', '', '', '', '', '#SW', '#SA', '#SR', '#SX', '#', ' #SW']
+const LOCALIZARE_SUP = ['', '', '', '', '', '', '@TD14', '@TD014', '@TD0', '@', '@TD']
+const REST_SUP = ['', '', '', '', 'BIS', 'NOU', 'R', 'R2', 'R1', 'R0', 'RR', 'BISR2', 'NOUR', ' BIS', 'A', 'AR', 'B1', 'ABC', 'BISA', '?', 'BI']
+seed = 20270132
+while (gen.size < 60000) {
+  const dupaNr = rnd(2) === 0
+  const s = alege(PREFIX) + alege(TRONSON) + alege(SEP) + alege(TRAVERSARE_SUP) + alege(SERIE_SUP) + alege(SEP) + alege(NR_SUP) + (dupaNr ? alege(SUPL) : '')
+    + alege(MARCAJ_SUP) + alege(LOCALIZARE_SUP) + (dupaNr ? '' : alege(SUPL)) + alege(REST_SUP)
+  const t = alege(CTX)
+  gen.set(JSON.stringify([s, t]), [s, t])
+}
+// și o parte „curată” (forme reale, combinate), ca ramura acceptată să aibă destule cazuri (amestecul de mai sus e mai ales refuzuri)
+const PREFIX_OK = ['', '', 'GAZPET ', 'GAZPET INSTAL '], TRONSON_OK = ['T10', 'TR10', 'T 10', 'TR9', 'T7', '', ''], TRAV_OK = ['', '', '', 'TD14 ', 'TD 14 ', 'TD-014 ']
+const SERIE_OK = ['S', 'SW', 'SW', 'SA', 'SR', 'SSR', 'S SW'], NR_OK = ['20', '61', '65', '191', '438', '99', '7']
+const SUPL_OK = ['/2', '/3', ' / 2', '/ 2', '/1', '/10', '/19', '/7'], REST_OK = ['', '', '', 'BIS', 'NOU', 'R', 'R2', 'BISR2', ' R3', 'NOU R']
+while (gen.size < 67500) {
+  const s = alege(PREFIX_OK) + alege(TRONSON_OK) + alege(SEP) + alege(TRAV_OK) + alege(SERIE_OK) + alege(SEP) + alege(NR_OK) + alege(SUPL_OK) + alege(REST_OK)
+  const t = alege(CTX)
+  gen.set(JSON.stringify([s, t]), [s, t])
+}
 const lista = [...gen.values()]
 const T0 = Date.now(), pas = m => console.log(`  [${((Date.now() - T0) / 1000).toFixed(1)} s] ${m}`)
 pas(`setul generat: ${lista.length} coduri`)
@@ -115,6 +148,10 @@ const rezPy = JSON.parse(py.stdout)
 pas("Python gata")
 const abG = []
 let nOkV3 = 0, nSerie = 0, nBis = 0, nV2 = 0, nV3 = 0, nRefuzV3 = 0, nTdOk = 0, nTdAlt = 0, nTdMotiv = 0, nLocAmb = 0, nAmb = 0, nRR = 0, nInapoi = 0, nCampuri = 0
+let nV31 = 0, nRefuzV31 = 0, nSupOk = 0, nSupAlt = 0, nSupTd = 0, nSupBis = 0, nSupRem = 0
+const nSupMotiv = {}
+// marcajul „/k” la capătul sufixului (după serie / traversare), urmat doar de BIS / NOU
+const areK = suf => /\/[1-9][0-9]?(?:BIS|NOU)?$/.test(suf ?? '')
 // câmpurile obiectului JS v3 (normalizeazaRandBuletin din src/lib/izoNdt.js pe origin/main 50816b28), scrise de mână — r2: v3.1 adaugă DOAR 'localizare', doar pe traversări
 const CAMPURI_JS_V3 = ['stare', 'cheie', 'cod', 'tronson', 'nr', 'sufix', 'serie', 'inlocuieste', 'refacuta', 'remediere', 'motiv', 'original']
 // cheia canonică recitită: aceeași cheie, același număr / serie / traversare / înlocuită, fără remediere (cheia nu poartă remedierea)
@@ -122,7 +159,7 @@ const stabila = (n, inapoi) => !!inapoi && inapoi.stare === 'ok' && inapoi.cheie
   && inapoi.sufix === n.sufix && (inapoi.inlocuieste ?? null) === (n.inlocuieste ?? null) && (inapoi.localizare ?? null) === (n.localizare ?? null)
   && inapoi.remediere === 0 && inapoi.refacuta === false
 // tot setul într-o singură interogare (ieșirea v3.1 + v3 + v2 + cheia v3.1 citită înapoi), în ordinea listei
-const lot = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n, public.v3_cod_normalizeaza(x.s, x.t) AS v3,
+const lot = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n, public.v31_cod_normalizeaza(x.s, x.t) AS v31, public.v3_cod_normalizeaza(x.s, x.t) AS v3,
     public.v2_cod_normalizeaza(x.s, x.t) AS v2, public.fn_sud_cod_normalizeaza(public.fn_sud_cod_normalizeaza(x.s, x.t)->>'cheie', x.t) AS inapoi
   FROM unnest($1::text[], $2::int[]) WITH ORDINALITY x(s, t, i) ORDER BY x.i`, [lista.map(x => x[0]), lista.map(x => x[1])])).rows
 pas('SQL gata')
@@ -130,19 +167,44 @@ if (lot.length !== lista.length) { console.log('  ✗ lotul SQL are alt număr d
 const egal = (a, b) => JSON.stringify(sorteaza(a)) === JSON.stringify(sorteaza(b))
 for (let i = 0; i < lista.length; i++) {
   const [s, t] = lista[i]
-  const { n, v3, v2 } = lot[i]
+  const { n, v31, v3, v2 } = lot[i]
   const [py0, pyInapoi] = rezPy[i]
   if (!egal(n, py0)) abG.push(`Python ${JSON.stringify(s)} / ${t}: SQL ${JSON.stringify(n)} ≠ ${JSON.stringify(py0)}`)
+  // v3.2 = v3.1 EXACT (jsonb) pe tot ce v3.1 citește (ok / alt_tronson); pe refuzurile v3.1 fără „/” același refuz cu același motiv; doar codurile cu „/”
+  // se pot schimba: citite cu „/k” la capătul sufixului (după serie / traversare) sau refuzate cu motivul nou
+  const cuK = s.includes('/')
+  if (v31.stare === 'ok' || v31.motiv === 'alt_tronson') {
+    nV31++
+    if (!egal(n, v31)) abG.push(`v3.2 ≠ v3.1 pe un cod citit de v3.1: ${JSON.stringify(s)} / ${t}: v3.2 ${JSON.stringify(n)} ≠ v3.1 ${JSON.stringify(v31)}`)
+  } else {
+    nRefuzV31++
+    if (!cuK) {
+      if (!egal(n, v31)) abG.push(`v3.2 ≠ v3.1 pe un refuz fără „/”: ${JSON.stringify(s)} / ${t}: v3.2 ${JSON.stringify(n)} ≠ v3.1 ${JSON.stringify(v31)}`)
+    } else if (n.stare === 'ok' || n.motiv === 'alt_tronson') {
+      if (!areK(n.sufix)) abG.push(`cod nou citit fără „/k” în sufix: ${JSON.stringify(s)} / ${t} → ${JSON.stringify(n)}`)
+      if (n.stare === 'ok') nSupOk++; else nSupAlt++
+      if (n.localizare) nSupTd++
+      if (n.inlocuieste) nSupBis++
+      if (n.remediere > 0) nSupRem++
+      // BIS / NOU pe „/k” înlocuiesc EXACT cheia „/k” (fără BIS / NOU)
+      if (n.inlocuieste && n.inlocuieste !== `T${n.tronson}S${n.nr}${n.sufix.replace(/(?:BIS|NOU)$/, '')}`) abG.push(`inlocuieste greșit pe „/k”: ${JSON.stringify(s)} → ${JSON.stringify(n)}`)
+    } else if (!/^suplimentara_/.test(n.motiv) && n.motiv !== v31.motiv
+               && !['fara_tronson', 'tronson', 'numar', 'td_numar', 'remediere_ambigua'].includes(n.motiv)) {
+      abG.push(`refuz nou cu „/” și motiv neașteptat: ${JSON.stringify(s)} / ${t}: v3.2 ${n.motiv}, v3.1 ${v31.motiv}`)
+    }
+  }
+  if (/^suplimentara_/.test(n.motiv ?? '')) nSupMotiv[n.motiv] = (nSupMotiv[n.motiv] || 0) + 1
   // v3.1 = v3 EXACT (jsonb: aceeași cheie, aceleași câmpuri, fără 'localizare') pe tot ce v3 citește (ok / alt_tronson); pe refuzurile v3 fără „TD” / „@”
   // același refuz cu același motiv; doar codurile cu „TD” / „@” se pot schimba (citite cu 'localizare' sau refuzate cu motivul nou)
   if (v3.stare === 'ok' || v3.motiv === 'alt_tronson') {
     nV3++
-    if (!egal(n, v3)) abG.push(`v3.1 ≠ v3 pe un cod citit de v3: ${JSON.stringify(s)} / ${t}: v3.1 ${JSON.stringify(n)} ≠ v3 ${JSON.stringify(v3)}`)
+    if (!egal(n, v3)) abG.push(`v3.2 ≠ v3 pe un cod citit de v3: ${JSON.stringify(s)} / ${t}: v3.2 ${JSON.stringify(n)} ≠ v3 ${JSON.stringify(v3)}`)
   } else {
     nRefuzV3++
-    if (!/TD|@/.test(s.toUpperCase())) {
-      if (!egal(n, v3)) abG.push(`v3.1 ≠ v3 pe un refuz fără TD / @: ${JSON.stringify(s)} / ${t}: v3.1 ${JSON.stringify(n)} ≠ v3 ${JSON.stringify(v3)}`)
-    } else if ((n.stare === 'ok' || n.motiv === 'alt_tronson') && !/^TD[1-9][0-9]{0,2}$/.test(n.localizare ?? '')) {
+    // (v3.2: codurile cu „/” sunt comparate mai sus, cu v3.1)
+    if (!/TD|@|\//.test(s.toUpperCase())) {
+      if (!egal(n, v3)) abG.push(`v3.2 ≠ v3 pe un refuz fără TD / @ / „/”: ${JSON.stringify(s)} / ${t}: v3.2 ${JSON.stringify(n)} ≠ v3 ${JSON.stringify(v3)}`)
+    } else if (!cuK && (n.stare === 'ok' || n.motiv === 'alt_tronson') && !/^TD[1-9][0-9]{0,2}$/.test(n.localizare ?? '')) {
       abG.push(`cod nou citit fără localizare: ${JSON.stringify(s)} / ${t} → ${JSON.stringify(n)}`)
     }
   }
@@ -161,7 +223,7 @@ for (let i = 0; i < lista.length; i++) {
     if (n.serie !== 'S') nSerie++
     if (n.inlocuieste) nBis++
     // seria S fără BIS / NOU și fără traversare nu poate apărea pe ramurile v3 / v3.1 (v2 ar fi citit-o)
-    if (n.serie === 'S' && !n.inlocuieste && !n.localizare) abG.push(`seria S fără BIS / NOU / traversare pe ramura v3: ${JSON.stringify(s)} / ${t} → ${JSON.stringify(n)}`)
+    if (n.serie === 'S' && !n.inlocuieste && !n.localizare && !areK(n.sufix)) abG.push(`seria S fără BIS / NOU / traversare pe ramura v3: ${JSON.stringify(s)} / ${t} → ${JSON.stringify(n)}`)
   }
   if (n.localizare && n.stare === 'ok') nTdOk++
   if (n.localizare && n.motiv === 'alt_tronson') nTdAlt++
@@ -198,7 +260,8 @@ await db.close()
 console.log(`setul generat: ${lista.length} coduri (${nV3} citite de v3 = v3.1 EXACT, ${nRefuzV3} refuzate de v3; ${nV2} citite de v2 = v3.1, din care ${nRR} „RR” `
   + `refuzate explicit; ${nOkV3} ok doar pe v3 / v3.1: ${nSerie} cu serie, ${nBis} BIS / NOU; traversări: ${nTdOk} ok, ${nTdAlt} alt tronson, ${nTdMotiv} refuzate „td_*”, `
   + `${nLocAmb} localizare ambiguă; ${nAmb} serie ambiguă; ${nInapoi} chei recitite identic în SQL / Python / JS; ${nCampuri} cu câmpurile JS = v3 [+ localizare doar `
-  + `pe traversări]), ${abG.length} diferențe`)
+  + `pe traversări]; v3.2: ${nV31} citite de v3.1 = v3.2 EXACT, ${nRefuzV31} refuzate de v3.1; „/k”: ${nSupOk} ok, ${nSupAlt} alt tronson, ${nSupTd} cu traversare, `
+  + `${nSupBis} BIS / NOU, ${nSupRem} cu remediere; refuzuri ${JSON.stringify(nSupMotiv)}), ${abG.length} diferențe`)
 // idempotența și pe tabelul de cazuri (toate cele acceptate, după SQL)
 for (const c of date.cazuri) {
   if (c.asteptat?.stare !== 'ok') continue
@@ -210,7 +273,9 @@ for (const c of date.cazuri) {
 for (const x of [...ab, ...abG].slice(0, 25)) console.log('  ✗ ' + x)
 // acoperirea setului generat: fiecare ramură are cazuri, iar v3 / v2 sunt comparate pe un număr mare de coduri
 if (ab.length || abG.length || !date.cazuri.length || date.cazuri.some(c => c.asteptat === undefined) || nV3 < 5000 || nRefuzV3 < 5000 || nV2 < 2000
-    || nSerie < 1000 || nBis < 300 || nTdOk < 500 || nTdAlt < 100 || nTdMotiv < 500 || nLocAmb < 100 || nAmb < 100 || nRR < 100 || nInapoi < 2000 || nCampuri < 35000) {
+    || nSerie < 1000 || nBis < 300 || nTdOk < 500 || nTdAlt < 100 || nTdMotiv < 500 || nLocAmb < 100 || nAmb < 100 || nRR < 100 || nInapoi < 2000 || nCampuri < 45000
+    || nV31 < 5000 || nRefuzV31 < 5000 || nSupOk < 500 || nSupAlt < 100 || nSupTd < 50 || nSupBis < 50 || nSupRem < 50
+    || ['suplimentara_numar', 'suplimentara_fara_numar', 'suplimentara_litera', 'suplimentara_ambigua', 'suplimentara_format'].some(m => !(nSupMotiv[m] >= 20))) {
   console.log('PARITATE_SQL_ESEC'); process.exit(1)
 }
 console.log('PARITATE_SQL_OK')

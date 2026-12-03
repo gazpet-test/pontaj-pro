@@ -19,6 +19,13 @@
 #     „TR10 TD14 SW1” → sufix '#SW@TD14' (seria, apoi traversarea, apoi restul), cheie T10S1#SW@TD14 (≠ T10S1#SW de pe traseu), 'localizare' = 'TD14'
 #     (cheia apare DOAR pe codurile cu traversare); „TR10 TD14 S5” → '@TD14'; cheia canonică se citește înapoi; TD fără număr = 'td_fara_numar',
 #     TD0 / 4+ cifre / zecimal = 'td_numar', alt cod cu „TD” = 'td_format', „@” în afara formei canonice = 'localizare_ambigua'.
+#   * v3.2 (20270132a, sudura SUPLIMENTARĂ „/k”, decizia proprietarului 03.12.2026), încercat DOAR unde v3.1 refuză (codurile citite de v3.1 ies
+#     identic): „T10SW65/2”, „SW 65 / 2”, „TR10 TD14 SW65/2” → sufix '#SW/2' / '#SW@TD14/2' (seria, traversarea, apoi „/k”, apoi restul), cheie
+#     T10S65#SW/2 (≠ T10S65#SW, ≠ T10S65#SWB); k = 1…99 fără zero în față; seria S: „T10S65/2” → '/2'. Cheia canonică se citește înapoi.
+#     BIS / NOU pe „/k” → inlocuieste cheia „/k”; R / R2… rămân remedieri. Refuzuri explicite: k nul / cu zero în față / 3+ cifre / zecimal =
+#     'suplimentara_numar'; „/” fără număr = 'suplimentara_fara_numar'; literă lângă „/k” (SW65A/2, SW65/2A) = 'suplimentara_litera';
+#     k mai mare decât numărul sudurii („SW65/66” se poate citi și ca „65 și 66”) = 'suplimentara_ambigua'; alt cod cu „/<cifră>” =
+#     'suplimentara_format'. Motivele noi înlocuiesc DOAR motivele v3.1 'format' / 'td_format' ale codurilor cu „/”.
 import re
 
 _S = r'[ \t\n\r\f\v]'
@@ -43,13 +50,38 @@ _TD_CANONIC = re.compile(r'^(?:T(?:R)?' + _SEP + r'([0-9]{1,3})' + _SEP + r'S' +
                          + _S + r'*' + _REST)
 _TD_NUMAR_CIUDAT = re.compile(r'TD' + _SEP + r'(?:[0-9]{4}|[0-9]+[.,][0-9])')
 _TD_CU_NUMAR = re.compile(r'TD' + _SEP + r'[0-9]')
+# v3.2: restul după „/k” = BIS / NOU (+ remediere) sau litere (remedierea R / R2 se scoate mai jos; orice altă literă = refuz explicit)
+_REST_K = r'((?:BIS|NOU)(?:' + _S + r'*R[0-9]?)?|[A-Z]{1,3}[0-9]?)?$'
+_K = _S + r'*/' + _S + r'*([0-9]+)' + _S + r'*'
+# v3.2: A) forma scrisă (T10SW65/2, SW 65/2, TR10 TD14 SW65/2, T10S65/2): 1 tronson (opțional), 2 TD (opțional), 3 seria, 4 / 5 numărul, 6 k, 7 restul;
+#       B) cheia canonică citită înapoi (T10S65#SW/2, T10S65#SW@TD14/2, T10S5@TD14/2; scurt S65#SW/2): 1 tronson, 2 numărul, 3 seria, 4 TD, 5 k, 6 restul
+_SUP_SCRIS = re.compile(r'^(?:T(?:R)?' + _SEP + r'([0-9]{1,3})' + _SEP + r')?(?:TD' + _SEP + r'([0-9]+)' + _SEP + r')?(?:(?:S' + _SEP + r')?S([AWR])' + _SEP
+                        + r'([0-9]{1,5})|S' + _SEP + r'([0-9]{1,5}))' + _K + _REST_K)
+_SUP_CANONIC = re.compile(r'^(?:T(?:R)?' + _SEP + r'([0-9]{1,3})' + _SEP + r'S' + _SEP + r'|S' + _SEP + r')([0-9]{1,5})(?:#S([AWR]))?(?:@TD([0-9]+))?' + _K + _REST_K)
+_SUP_FARA_NUMAR = re.compile(r'/' + _S + r'*$')
+_SUP_NUMAR = re.compile(r'/' + _S + r'*(?:0|[0-9]{3}|[0-9]+[.,][0-9])')
+_SUP_LITERA = re.compile(r'S[AWR]?' + _SEP + r'[0-9]+' + _S + r'*[A-Z]+' + _S + r'*/' + _S + r'*[0-9]|/' + _S + r'*[0-9]+' + _S + r'*[A-Z]')
+_SUP_CIFRA = re.compile(r'/' + _S + r'*[0-9]')
+_K_VALID = re.compile(r'^[1-9][0-9]?$')
 
 
 def _motiv_refuz(s):
-    """Motivul unui cod pe care nici v3, nici v3.1 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format."""
+    """Motivul unui cod pe care nici v3, nici v3.1, nici v3.2 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format;
+    v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă), altfel rămâne motivul v3.1."""
     if 'TD' in s:
-        return 'td_numar' if _TD_NUMAR_CIUDAT.search(s) else 'td_format' if _TD_CU_NUMAR.search(s) else 'td_fara_numar'
-    return 'localizare_ambigua' if '@' in s else 'serie_ambigua' if '#' in s else 'format'
+        m = 'td_numar' if _TD_NUMAR_CIUDAT.search(s) else 'td_format' if _TD_CU_NUMAR.search(s) else 'td_fara_numar'
+    else:
+        m = 'localizare_ambigua' if '@' in s else 'serie_ambigua' if '#' in s else 'format'
+    if m in ('format', 'td_format') and '/' in s:
+        if _SUP_FARA_NUMAR.search(s):
+            return 'suplimentara_fara_numar'
+        if _SUP_NUMAR.search(s):
+            return 'suplimentara_numar'
+        if _SUP_LITERA.search(s):
+            return 'suplimentara_litera'
+        if _SUP_CIFRA.search(s):
+            return 'suplimentara_format'
+    return m
 
 
 def _btrim(s):
@@ -64,6 +96,7 @@ def normalizeaza_cod(raw, tronson):
         return {'stare': 'nepotrivit', 'motiv': 'gol'}
     ser = 'S'
     loc = None
+    k = None
     m = _COMPLET.match(s)
     if m:
         t, nr, suf = int(m.group(1)), int(m.group(2)), m.group(3) or ''
@@ -88,15 +121,27 @@ def normalizeaza_cod(raw, tronson):
                     a = _TD_INAINTE.match(s)
                     b = None if a else _TD_CANONIC.match(s)
                     if a:
-                        v = (a.group(1), a.group(3), a.group(4), a.group(5), None, a.group(6), a.group(2))
+                        v = (a.group(1), a.group(3), a.group(4), a.group(5), None, a.group(6), a.group(2), None)
                     elif b:
-                        v = (b.group(1), None, None, b.group(2), b.group(3), b.group(5), b.group(4))
+                        v = (b.group(1), None, None, b.group(2), b.group(3), b.group(5), b.group(4), None)
                     else:
-                        return {'stare': 'nepotrivit', 'motiv': _motiv_refuz(s)}
-                    # numărul traversării: cel mult 3 cifre scrise, nenul (TD014 = TD14)
-                    if len(v[6]) > 3 or int(v[6]) == 0:
+                        # v3.2: sudura suplimentară „/k”, încercată DOAR aici (unde v3.1 refuza); același tablou + 8 = k
+                        a = _SUP_SCRIS.match(s)
+                        b = None if a else _SUP_CANONIC.match(s)
+                        if a:
+                            v = (a.group(1), a.group(3), a.group(4), a.group(5), None, a.group(7), a.group(2), a.group(6))
+                        elif b:
+                            v = (b.group(1), None, None, b.group(2), b.group(3), b.group(6), b.group(4), b.group(5))
+                        else:
+                            return {'stare': 'nepotrivit', 'motiv': _motiv_refuz(s)}
+                        # k: 1…99, fără zero în față (/0, /07, /100 = refuz, nu se ghicește)
+                        if not _K_VALID.match(v[7]):
+                            return {'stare': 'nepotrivit', 'motiv': 'suplimentara_numar'}
+                        k = int(v[7])
+                    # numărul traversării: cel mult 3 cifre scrise, nenul (TD014 = TD14); v3.2: traversarea e opțională
+                    if v[6] is not None and (len(v[6]) > 3 or int(v[6]) == 0):
                         return {'stare': 'nepotrivit', 'motiv': 'td_numar'}
-                    loc = 'TD%d' % int(v[6])
+                    loc = 'TD%d' % int(v[6]) if v[6] is not None else None
                     if v[0] is not None:
                         t = int(v[0])
                     elif tronson is None:
@@ -112,6 +157,9 @@ def normalizeaza_cod(raw, tronson):
         return {'stare': 'nepotrivit', 'motiv': 'tronson'}
     if nr <= 0:
         return {'stare': 'nepotrivit', 'motiv': 'numar'}
+    # v3.2: „a/b” cu b mai mare decât numărul sudurii se citește și ca „suduri a și b” (SW65/66) → nu se ghicește
+    if k is not None and k > nr:
+        return {'stare': 'nepotrivit', 'motiv': 'suplimentara_ambigua'}
     suf = re.sub(_S, '', suf)
     ref = False
     rem = 0
@@ -130,9 +178,12 @@ def normalizeaza_cod(raw, tronson):
     # v3: după scoaterea remedierii sufixul NU poate rămâne terminat în „R” (RR, RR2, /RR): cheia s-ar reciti ca altă remediere → instabilă, refuz
     if suf[-1:] == 'R':
         return {'stare': 'nepotrivit', 'motiv': 'remediere_ambigua'}
+    # v3.2: după „/k” rămân doar BIS / NOU (literă + „/k” = refuz explicit: SW65/2A nu se ghicește)
+    if k is not None and suf not in ('', 'BIS', 'NOU'):
+        return {'stare': 'nepotrivit', 'motiv': 'suplimentara_litera'}
     # BIS / NOU = sudură nouă care o înlocuiește pe cea tăiată (aceeași serie, aceeași traversare, același număr); seria ≠ S intră în sufix
-    # ca „#S?”, traversarea (v3.1) ca „@TD<n>” — după serie, înaintea restului
-    marcaj = ('#' + ser if ser != 'S' else '') + ('@' + loc if loc else '')
+    # ca „#S?”, traversarea (v3.1) ca „@TD<n>”, sudura suplimentară (v3.2) ca „/k” — în ordinea asta, înaintea restului
+    marcaj = ('#' + ser if ser != 'S' else '') + ('@' + loc if loc else '') + ('/%d' % k if k is not None else '')
     inl = None
     if suf in ('BIS', 'NOU'):
         inl = 'T%dS%d%s' % (t, nr, marcaj)
@@ -148,7 +199,8 @@ def normalizeaza_cod(raw, tronson):
 
 def afisare_cod(cod):
     """Forma pentru om a cheii (doar afișare, niciodată cheie): „T10S1#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”; v3.1: „T10S1#SW@TD14” →
-    „T10 TD14 SW1”, „T10S5@TD14” → „T10 TD14 S5”; seria S fără traversare rămâne „T10S1”."""
+    „T10 TD14 SW1”, „T10S5@TD14” → „T10 TD14 S5”; v3.2: „T10S65#SW/2” → „T10 SW65/2”, „T10S65#SW@TD14/2” → „T10 TD14 SW65/2”;
+    seria S fără traversare rămâne „T10S1” / „T10S65/2”."""
     m = re.match(r'^T([0-9]{1,3})S([0-9]{1,5})(?:#(S[AWR]))?(?:@(TD[1-9][0-9]{0,2}))?(.*)$', cod or '')
     if not m or not (m.group(3) or m.group(4)):
         return cod or ''

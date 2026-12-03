@@ -243,11 +243,12 @@ async function verifica(db, idInainte, okInainte) {
     r = await q(db, `SELECT count(*)::int AS n FROM public.sud_buletin_randuri WHERE buletin_id = $1 AND stare_cod = 'ok' AND cheie IS DISTINCT FROM 'T' || tronson_nr || 'S' || nr || sufix`, [b1])
     asteapta(r[0].n === 0, 'cheia fiecărui rând ok = T + tronson_nr + S + nr + sufix', r)
     // 3. paritatea cu cazurile replicilor (Python / JS): ieșirea SQL = „asteptat” din cazuri_cod_sql.json. De la v3.1 (20270125a) tabelul comun e
-    //    ieșirea v3.1, care diferă de v3 DOAR pe codurile cu „TD” / „@” (traversarea de drum); acolo v3 refuză (TD…: prefix_td_neclar / format)
+    //    ieșirea v3.1, care diferă de v3 DOAR pe codurile cu „TD” / „@” (traversarea de drum); acolo v3 refuză (TD…: prefix_td_neclar / format).
+    //    De la v3.2 (20270132a) tabelul e ieșirea v3.2: în plus codurile cu „/” urmat de cifră sau la capăt (sudura suplimentară „/k”), refuzate de v3
     let dif = 0, nV3 = 0, nTd = 0
     for (const c of CAZURI.cazuri) {
       const s = (await q(db, 'SELECT public.fn_sud_cod_normalizeaza($1, $2::int) AS n', [c.in, c.tronson]))[0].n
-      if (/TD|@/.test(String(c.in ?? '').toUpperCase())) {
+      if (/TD|@|\/\s*(?:[0-9]|$)/.test(String(c.in ?? '').toUpperCase())) {
         nTd++
         if (s.stare !== 'nepotrivit' || !['prefix_td_neclar', 'format', 'serie_ambigua', 'remediere_ambigua', 'fara_tronson'].includes(s.motiv)) { dif++; ab.push(`v3 pe un cod TD / @ ${JSON.stringify(c.in)}: ${JSON.stringify(s)}`) }
         continue
