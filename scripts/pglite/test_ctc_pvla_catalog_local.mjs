@@ -562,7 +562,10 @@ const MUTANTI = [
   ['M10 CAS pe regulile active scos', [["  IF v_a.versiune IS DISTINCT FROM p_versiune_citita THEN", '  IF false THEN']]],
   ['M11 toleranța cu 3 zecimale acceptată', [['  RETURN v_t >= 0 AND v_t <= 100 AND v_t = round(v_t, 2);', '  RETURN v_t >= 0 AND v_t <= 100;']]],
   ['M12 data limitei acceptată la „interzis”', [["  ELSIF jsonb_typeof(p -> 'montaj_echivalat_pana_la') IS DISTINCT FROM 'null' THEN\n    RETURN false;", "  ELSIF false THEN\n    RETURN false;"]]],
-  ['M13 dreptul pe proiect nereverificat după lock (reguli)', [["  IF NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(p_carte, true) THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer", "  IF false THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer"]]],
+  // r3: verificarea timpurie (înaintea cheii) acoperă singură o sesiune; reverificarea de DUPĂ lock o probează scenariul c_acces_retras (două sesiuni, clona).
+  // Aici: dreptul pe proiect scos din AMBELE locuri (reguli) → cererea nouă a contului restrâns trece
+  ['M13 dreptul pe proiect neverificat nicăieri (reguli)', [["  IF NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(p_carte, true) THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer", "  IF false THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer"],
+    ["  IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer", "  IF false THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer"]]],
   ['M14 legătura spre rândul altei cărți', [["  PERFORM 1 FROM public.ctc_pccvi_randuri r WHERE r.id = p_rand AND r.carte_id = p_carte FOR UPDATE;\n  IF NOT FOUND THEN", "  PERFORM 1 FROM public.ctc_pccvi_randuri r WHERE r.id = p_rand FOR UPDATE;\n  IF NOT FOUND THEN"],
     ["    IF NOT EXISTS (SELECT 1 FROM public.ctc_pccvi_randuri r WHERE r.id = NEW.pccvi_rand_id AND r.carte_id = NEW.carte_id) THEN", "    IF NOT EXISTS (SELECT 1 FROM public.ctc_pccvi_randuri r WHERE r.id = NEW.pccvi_rand_id) THEN"]]],
   ['M15 coloanele PCCVI în afara amprentei', [["                       || CASE WHEN k.rand_id IS NULL THEN '[]'::jsonb\n", "                       || CASE WHEN true THEN '[]'::jsonb\n"]]],
@@ -571,24 +574,18 @@ const MUTANTI = [
   ['M18 cheile de intenție ale altora vizibile', [['CREATE POLICY ctc_pvla_intentii_select ON public.ctc_pvla_intentii FOR SELECT TO authenticated USING (creat_de = auth.uid() AND public.fn_ctc_drept(false));', 'CREATE POLICY ctc_pvla_intentii_select ON public.ctc_pvla_intentii FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));']]],
   ['M19 textele fără filtrul proiectului', [['CREATE POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte FOR SELECT TO authenticated\n  USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));', 'CREATE POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte FOR SELECT TO authenticated\n  USING (public.fn_ctc_carte_drept(carte_id, false));']]],
   ['M20 derivarea lanțului acceptă forajul', [["    WHEN p_metoda IS DISTINCT FROM 'sapatura_deschisa' THEN 'necunoscut'", "    WHEN p_metoda IS NULL THEN 'necunoscut'"]]],
-  // review r1 P1: reîncercarea fără accesul de azi la proiect (câte un mutant pe RPC; fiecare scoate DOAR verificarea din ramura de reîncercare)
-  ...[['reguli', 'FROM public.ctc_pvla_reguli x WHERE x.id = (v_rez'], ['coloane', 'FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand; RETURN v_k;'],
-      ['propune', 'FROM public.ctc_pvla_texte t WHERE t.id = (v_rez'], ['decide', 'FROM public.ctc_pvla_texte t WHERE t.id = p_text; RETURN v_t;'],
-      ['leagă', 'FROM public.ctc_pvla_pccvi x WHERE x.id = (v_rez'], ['retrage', 'FROM public.ctc_pvla_pccvi x WHERE x.id = p_legatura; RETURN v_l;'],
-      ['preia modelul', '    RETURN v_rez;\n']].map(([n, semn], i) => [`M${21 + i} reîncercarea (${n}) întoarce rezultatul fără accesul la proiect`, [[null, semn]]]),
+  // review r1 P1 / r2 P2: accesul la proiect verificat imediat după dreptul pe carte (înaintea validărilor, a cheii și a reîncercării); câte un mutant pe RPC
+  // scoate DOAR această verificare (reverificarea de după lock rămâne) → îl prind t_reincercare (rezultatul vechi întors) și testul de oracol
+  ...[['propune', 'p_carte', 'ctc: textele PVLA cer dreptul de scriere în modulul CTC'], ['decide', 'v_carte', 'ctc: decizia pe text cere acces la modulul CTC și la proiect'],
+      ['reguli', 'p_carte', 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC'], ['leagă', 'p_carte', 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC'],
+      ['retrage', 'v_carte', 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC'], ['preia modelul', 'p_carte', 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC'],
+      ['coloane', 'v_carte', 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC']].map(([n, carte, msg], i) => {
+    const din = `  IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = ${carte}), false), false) THEN\n    RAISE EXCEPTION '${msg}'`
+    return [`M${21 + i} accesul la proiect verificat abia după lock (${n}): reîncercarea / oracolul`, [[din, din.replace(/IF NOT coalesce\(.*\) THEN/, 'IF false THEN')]]]
+  }),
   // review r1 P2: preluarea modelului fără forma canonică a listelor
   ['M28 preluarea scrie listele modelului necanonic', [["            CASE WHEN m.semnatari IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_semnatari')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.semnatari) ORDER BY i) END,", '            m.semnatari,']]],
 ]
-// mutanții de reîncercare: verificarea din ramura de reîncercare a RPC-ului (prima apariție după „IF v_rez IS NOT NULL THEN”, cu mesajul RPC-ului) devine „false”
-for (const m of MUTANTI) {
-  if (m[1][0][0] !== null) continue
-  const semn = m[1][0][1]
-  const cap = '  IF v_rez IS NOT NULL THEN\n'
-  const linii = MIG.split(cap).slice(1).map(b => b.split('\n').slice(0, 6).join('\n') + '\n').filter(b => b.includes(semn))
-  if (linii.length !== 1) { m[1] = [['<mutant nedeterminat: ' + linii.length + ' ramuri>', '']]; continue }
-  const din = cap + linii[0]
-  m[1] = [[din, din.replace('IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN', 'IF false THEN')]]
-}
 for (const [nume, inl] of MUTANTI) {
   let text
   try { text = FARA_POST(aplica(MIG, inl)) } catch (e) { ok(false, `${nume}: mutantul nu se construiește (${e.message.slice(0, 120)})`); continue }

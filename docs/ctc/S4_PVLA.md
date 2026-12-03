@@ -782,6 +782,10 @@ regulilor cărții (ecranul le propune). Abaterile de la schița din §2, cu mot
 * **Derivarea lanțului unei subtraversări** (`fn_ctc_pvla_lant_subtraversare`) e scrisă pe listele S6 de tip / metodă, verificate la aplicare; nu cheamă
   funcții S6 la rulare (revenirea 20270130a rămâne posibilă după revenirea S4a).
 * Tranzițiile textelor sunt perechi ORDONATE „din>în” (un tablou de tablouri în jsonb se compară fără ordine: `@>` ar fi permis respins → propus).
+* **Accesul la proiect înaintea oricărui răspuns diferențiat** (review r1–r2): fiecare RPC verifică proiectul cărții imediat după dreptul pe carte, înaintea
+  validărilor, a cheii de intenție și a reîncercării (proiect inaccesibil = același 42501 ca un id inexistent; o reîncercare după retragerea accesului
+  nu mai întoarce rezultatul vechi), și îl reverifică după lock-ul cărții (retragerea cât cererea așteaptă). Preluarea modelului scrie listele în forma
+  canonică a salvării (salvarea identică imediat după preluare = 23505, amprenta neschimbată).
 
 Ce cere din `20270130a`: aplicarea exactă (detaliul celor 9 funcții S6 = blocul DETALII al revenirii ei; coloana `planse`) — inventarul funcțiilor
 `fn_ctc_` al S4a le cunoaște după nume și derivarea lanțului e scrisă pe listele S6. Nimic S6 nu se schimbă.

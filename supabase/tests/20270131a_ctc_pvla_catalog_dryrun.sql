@@ -487,7 +487,7 @@ END $t$;
 -- ─── t_reincercare (review r1 P1): cerere reusita → accesul la proiect retras → aceeasi cerere (aceeasi cheie) = 42501, nu rezultatul vechi ─────
 DO $t$
 DECLARE v jsonb; v2 jsonb; c bigint := pg_temp.pv_v('c1'); r bigint;
-  q_pre text; q_col text; q_lg text; q_rt text; q_reg text; q_tp text; q_td text;
+  q_pre text; q_col text; q_lg text; q_rt text; q_reg text; q_tp text; q_td text; q_a text; q_b text;
 BEGIN
   SELECT id INTO r FROM public.ctc_pccvi_randuri WHERE carte_id = c AND identificator = '4.15';
   q_pre := format('SELECT public.fn_ctc_pvla_pccvi_preia_model(%L::uuid, %s) AS r', 'd0000000-0000-4000-8000-000000013131', c);
@@ -515,6 +515,24 @@ BEGIN
   q_td := format('SELECT * FROM public.fn_ctc_pvla_text_decide(%L::uuid, %s, %L, %L, NULL)', 'd0000000-0000-4000-8000-000000013137', v ->> 'id', 'propus', 'confirma_rte');
   v2 := pg_temp.pv_j('rt', q_td);
   IF v2 ->> 'stare' <> 'aprobat_ctc_rte' OR pg_temp.pv_j('rt', q_td) ->> 'id' <> v2 ->> 'id' THEN RAISE EXCEPTION 't_reincercare FAIL: confirmarea %', v2; END IF;
+  -- (review r2 P2) fara oracol: rs (CTC editor, restrans la P2) cu parametri INVALIZI pe obiecte ale P1 primeste EXACT raspunsul unui id inexistent
+  FOR q_a, q_b IN SELECT * FROM (VALUES
+      (format('SELECT public.fn_ctc_pvla_text_decide(gen_random_uuid(), %s, %L, NULL, NULL)', (SELECT min(id) FROM public.ctc_pvla_texte WHERE carte_id = c), 'propus'),
+       format('SELECT public.fn_ctc_pvla_text_decide(gen_random_uuid(), %s, %L, NULL, NULL)', -1, 'propus')),
+      (format('SELECT public.fn_ctc_pvla_pccvi_retrage(gen_random_uuid(), %s, %L)', (SELECT min(id) FROM public.ctc_pvla_pccvi WHERE carte_id = c), ' '),
+       format('SELECT public.fn_ctc_pvla_pccvi_retrage(gen_random_uuid(), %s, %L)', -1, ' ')),
+      (format('SELECT public.fn_ctc_pccvi_coloane_salveaza(gen_random_uuid(), %s, 1, %L::jsonb)', r, '{}'),
+       format('SELECT public.fn_ctc_pccvi_coloane_salveaza(gen_random_uuid(), %s, 1, %L::jsonb)', -1, '{}')),
+      (format('SELECT public.fn_ctc_pvla_reguli_noua(gen_random_uuid(), %s, NULL, %L::jsonb, %L)', c, '{}', ''),
+       format('SELECT public.fn_ctc_pvla_reguli_noua(gen_random_uuid(), %s, NULL, %L::jsonb, %L)', -1, '{}', '')),
+      (format('SELECT public.fn_ctc_pvla_text_propune(gen_random_uuid(), %s, NULL, NULL, NULL, %L, %L, NULL, %L)', c, '', '', ''),
+       format('SELECT public.fn_ctc_pvla_text_propune(gen_random_uuid(), %s, NULL, NULL, NULL, %L, %L, NULL, %L)', -1, '', '', '')),
+      (format('SELECT public.fn_ctc_pvla_pccvi_leaga(gen_random_uuid(), %s, NULL, NULL, NULL, NULL)', c),
+       format('SELECT public.fn_ctc_pvla_pccvi_leaga(gen_random_uuid(), %s, NULL, NULL, NULL, NULL)', -1)),
+      (format('SELECT public.fn_ctc_pvla_pccvi_preia_model(NULL, %s)', c), format('SELECT public.fn_ctc_pvla_pccvi_preia_model(NULL, %s)', -1))) x LOOP
+    v := to_jsonb(ARRAY[pg_temp.pv_mesaj('rs', q_a), pg_temp.pv_mesaj('rs', q_b)]);
+    IF v ->> 0 IS DISTINCT FROM v ->> 1 OR v ->> 0 NOT LIKE '42501:%' THEN RAISE EXCEPTION 't_reincercare FAIL: oracol % (ascuns / inexistent)', v; END IF;
+  END LOOP;
   -- accesul la P1 retras (contul devine restrans la P3); dreptul pe modulul CTC ramane
   INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel)
   SELECT pg_temp.pv_u(k), (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'DRY-S4A-P3'), 'editor' FROM unnest(ARRAY['ed', 'ct', 'rt']) k;

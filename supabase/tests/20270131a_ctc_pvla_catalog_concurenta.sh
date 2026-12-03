@@ -31,6 +31,8 @@
 #   c_text_cas         A: RTE confirmă textul (propus → aprobat_ctc_rte) NECOMIS. B: CTC îl respinge cu starea citită „propus” → AȘTEAPTĂ. A COMMIT → B 40001.
 #   c_coloane_confirma A: coloanele unui rând PCCVI NECOMISE. B: confirmarea PCCVI (S0a) a cărții → AȘTEAPTĂ (rândul cărții). A COMMIT → B 00000; vederea =
 #                      „confirmat” (amprenta confirmării include coloanele lui A).
+#   c_acces_retras     A: rândul cărții FOR UPDATE. B (nerestrâns): reguli noi → trece de verificarea timpurie a proiectului, AȘTEAPTĂ. A restrânge contul B
+#                      la alt proiect + COMMIT → B 42501 (reverificarea de după lock), nimic scris (nici regulile, nici cheia).
 set -u
 set -o pipefail
 
@@ -358,6 +360,23 @@ echo "c_coloane_confirma: A coloanele randului 4.15 NECOMISE; B confirmarea PCCV
   asteaptaBtoate; rezB l1; astept 00000 "$B_STARE" "B: confirmarea trece dupa COMMIT-ul lui A"
   inchideA
   astept 'confirmat|1' "$(q "SELECT CASE WHEN k.amprenta = public.fn_ctc_pccvi_amprenta($CA) THEN 'confirmat' ELSE 'schimbat' END || '|' || (SELECT count(*) FROM public.ctc_pccvi_coloane WHERE carte_id = $CA) FROM public.ctc_pccvi_confirmari k WHERE k.carte_id = $CA")" "confirmarea lui B acopera coloanele lui A (amprenta egala)"
+}
+
+# ── c_acces_retras (review r2): verificarea proiectului de DUPĂ lock-ul cărții — singura care prinde o retragere a accesului cât RPC-ul așteaptă ──
+echo "c_acces_retras: A tine randul cartii; B (nerestrans) regulile noi → trece de verificarea timpurie, asteapta; A restrange contul B la alt proiect + COMMIT → B 42501, nimic scris"
+{
+  V_ACT="$(q "SELECT versiune FROM public.ctc_pvla_reguli WHERE carte_id = $CA AND stare = 'activa'")"
+  N_INAINTE="$(q "SELECT count(*) || '|' || (SELECT count(*) FROM public.ctc_pvla_intentii) FROM public.ctc_pvla_reguli WHERE carte_id = $CA")"
+  deschideA
+  pasA X1a "BEGIN;" "SELECT 1 FROM public.ctc_carti WHERE id = $CA FOR UPDATE;"; astept 00000 "$A_STARE" "A: randul cartii FOR UPDATE, NECOMIS"
+  pornesteB x1 "$(ca $U_ED2)" "$(reguli_sql "$(uuid)" "$V_ACT" nu 'regulile B, acces retras')"
+  bariera 1
+  pasA X1b "INSERT INTO public.executie_proiecte (id, cod_intern, nume) OVERRIDING SYSTEM VALUE VALUES ($((PA + 1)), 'TEST-S4A-B', 'Proiect B');" \
+    "INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('$U_ED2', $((PA + 1)), 'editor');" "COMMIT;"
+  astept 00000 "$A_STARE" "A: contul B restrans la proiectul B, COMMIT"
+  asteaptaBtoate; rezB x1; astept 42501 "$B_STARE" "B: accesul la proiectul cartii retras cat astepta lock-ul → 42501 (reverificarea de dupa lock)"
+  inchideA
+  astept "$N_INAINTE" "$(q "SELECT count(*) || '|' || (SELECT count(*) FROM public.ctc_pvla_intentii) FROM public.ctc_pvla_reguli WHERE carte_id = $CA")" "nimic scris (nici regulile, nici cheia)"
 }
 
 if [ "$esec" = 0 ]; then echo "TOTUL OK"; else echo "ESEC: $esec asteptari nu se tin"; fi
