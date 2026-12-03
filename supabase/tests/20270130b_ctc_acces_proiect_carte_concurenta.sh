@@ -112,7 +112,9 @@ PA=917; PB=918; CA=107; CB=108
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 SETARI="'{\"plansa_pvla\": \"plansa_unitatii\", \"forma_tabel_sudura\": \"grupat_pe_echipe\", \"locul_probelor\": \"intercalate\", \"cuplari_dupa_proba_finala\": \"da\", \"inchidere_dupa_proba_finala\": \"da\", \"locul_etalonarilor\": \"langa_proba\", \"isc_pe_fd\": \"dupa_program_avizat\", \"informare_autoritati\": \"ceruta\", \"pachet_proba\": \"cerut\", \"pachet_lansare\": \"cerut\", \"numerotare\": {\"pvrc\": \"serie_comuna_proiect_volum\", \"pvla\": \"serie_comuna_proiect_volum\", \"pv_proba\": \"serie_comuna_proiect_volum\", \"fd_proba\": \"registrul_constructorului\", \"pvv\": \"fara_numar\", \"tabel_sudura\": \"numerotare_proprie\", \"buletin_vt\": \"numerotare_proprie\", \"decizie\": \"dezactivat\"}, \"volume\": [\"conducta\"]}'::jsonb"
-SETARI2="$(printf '%s' "$SETARI" | sed 's/\[\\"conducta\\"\]/[\\"conducta\\", \\"constructii\\"]/')"
+SETARI2="$(printf '%s' "$SETARI" | sed 's/\["conducta"\]/["conducta", "constructii"]/')"
+# r6: in $SETARI ghilimelele sunt deja fara backslash; vechiul tipar (cu \\") nu schimba nimic → B trimitea configuratia IDENTICA si primea 23505
+case "$SETARI2" in *'"volume": ["conducta", "constructii"]'*) ;; *) echo "refuz: SETARI2 nu difera de SETARI (volumul constructii lipseste)" >&2; exit 2;; esac
 PROFIL="(SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1)"
 # starea: confirmarea PCCVI are blocurile 20270130b (1 = da)
 STARE_B="SELECT (position('20270130b' IN (SELECT prosrc FROM pg_proc WHERE oid = 'public.fn_ctc_pccvi_confirma(bigint, text)'::regprocedure)) > 0)::int"
@@ -138,7 +140,12 @@ SA, SB, SC, MA, MB, MC, MD, ME, MF, RF = map(citeste, (sch_a, sch_b, sch_c, mig_
 open(d + '/schelet.sql', 'w', encoding='utf-8').write(SA + '\n' + SB + '\n' + SC)
 def sectiune(t, inc, sf, nume):
     if t.count(inc) != 1 or t.count(sf) != 1: sys.exit(nume + ': marcajele nu apar exact o data')
-    return t[t.index(inc) + len(inc):t.index(sf) + 1]
+    i = t.index(inc) + len(inc)
+    # marcajul de inceput care e doar prefixul unui rand de titlu („-- ─── 2. Corpurile noi (generate): …”) → sectiunea incepe
+    # DUPA tot randul (altfel restul titlului, fara „--”, ajunge in SQL: eroare de sintaxa la aplicarea pe clusterul probei)
+    if not inc.endswith('\n'): i = t.index('\n', i) + 1
+    if t.index(sf) < i: sys.exit(nume + ': sfarsitul sectiunii e inaintea inceputului')
+    return t[i:t.index(sf) + 1]
 ddl_a = sectiune(MA, '\nEND $stare$;\n', '\n-- ─── 13. Postcondi', '20270122a')
 ddl_b = sectiune(MB, '\nEND $stare$;\n', '\n-- ─── 10. Postcondi', '20270123a')
 ddl_c = sectiune(MC, '\nEND $pre$;\n', '\n-- ─── 10. Postcondi', '20270126a')
