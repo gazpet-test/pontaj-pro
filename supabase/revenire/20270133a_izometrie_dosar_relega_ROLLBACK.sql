@@ -31,7 +31,7 @@ BEGIN
           ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', '66a14a465eb95bf3ca6e0ce71abcbf6b', 'postgres', true),
           ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', '52f0ecf515c18cb3fa2b00349e10aeed', 'postgres', false),
           ('public.fn_izo_dosar_relega_plan(bigint, bigint)', 'e7bcccfa4d03277101641fa1a3900db1', 'postgres', true),
-          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', 'c8d9b970794023d96eb01ef3891d22da', 'postgres', true),
+          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', '2152deed6f3ba41bd3e43020fbe1f055', 'postgres', true),
           ('public.fn_izo_dosar_blocheaza(bigint, bigint)', '41acf1c1455a9ae1d4cbccf5f004e59c', 'postgres', true),
           ('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)', 'd13665e554485daa7393c4ca3ac609bf', 'izo_montaj_writer', true),
           ('public.fn_izo_dosar_garda()', '33e8b00fd280b28cea37ebdf92620b31', 'postgres', false),

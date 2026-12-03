@@ -46,7 +46,10 @@
 --     beneficiar și ai registrului țin (73010, proiect) PARTAJAT → nicio scriere în surse între recalculare și COMMIT; amprenta prinde ce s-a comis înainte.
 --   * Tronsonul e FOR SHARE (nu FOR UPDATE) tocmai pentru protocol: inserarea unui pachet ia lock-ul partajat și APOI KEY SHARE pe tronson (FK), intrările
 --     E4b iau tronsonul FOR SHARE și apoi lock-ul partajat — ambele compatibile cu FOR SHARE; un FOR UPDATE ținut în așteptarea lock-ului exclusiv ar face ciclu.
---   * izo_suduri NU se blochează (re-legarea nu le scrie; scrierile de teren nu ating rândurile dosar); o scriere pe ele schimbă server_ver → amprenta.
+--   * Scriitorul cu asocierea VECHE pachet → proiect (pachet mutat între timp; Jakarinos r2 P1): după lock-ul exclusiv, pachetele proiectului FOR UPDATE
+--     NOWAIT + țevile lor FOR SHARE NOWAIT; un rând ținut de o scriere necomisă = 55P03 (nimic scris, se reîncearcă), fără așteptare deci fără ciclu.
+--   * izo_suduri NU se blochează: re-legarea nu le scrie și nu depinde de ele decât prin rândurile dosar (blocate) și starea lor, pe care o schimbă doar
+--     importul (exclus prin tronson); garda a1 rezervă scrierile sudurilor dosar importului. Scrierile de teren nu ating rezultatul.
 -- Plafon: extins (antetul), ca 20270117a. Revenire: supabase/revenire/20270133a_izometrie_dosar_relega_ROLLBACK.sql (refuză dacă există re-legări în
 --   izo_dosar_relegari; repune corpul 20270117a al planului VERBATIM). Probe: scripts/pglite/test_izometrie_dosar_relega_local.mjs
 --   (+ supabase/tests/20270133a_izometrie_dosar_relega_dryrun.sql pentru clonă, + lista L15 supabase/tests/20270133a_izometrie_dosar_relega.l15.obiecte.tsv,
@@ -527,6 +530,14 @@ BEGIN
    WHERE x.sudura_id IN (SELECT s.id FROM public.izo_suduri s WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson)
    ORDER BY x.id FOR UPDATE;
   PERFORM public.fn_izo_lock_proiect(p_proiect, true);
+  --   (4) asocierea pachet → proiect (Jakarinos r2 P1): un scriitor care a citit proiectul VECHI al unui pachet mutat între timp ține lock-ul partajat pe ALT
+  --       proiect, deci (3) nu-l așteaptă; rândurile lui se văd însă pe pachetele / țevile de AZI ale proiectului (UPDATE / DELETE pe țeavă = rândul țevii;
+  --       inserarea unei țevi = KEY SHARE pe pachet, prin FK). După lock-ul exclusiv (scriitorii corecți ai proiectului au terminat sau îl așteaptă):
+  --       pachetele proiectului FOR UPDATE NOWAIT (FOR UPDATE, nu FOR NO KEY UPDATE: doar el se exclude cu KEY SHARE) și țevile lor FOR SHARE NOWAIT.
+  --       Un rând ținut = scriere în curs → 55P03, nimic scris (ecranul: „reîncearcă”). NOWAIT nu așteaptă niciodată → niciun ciclu cu ordinea
+  --       „rând → lock pe proiect” a scriitorilor. Ținute până la COMMIT, opresc și scrierile ulterioare pe ele (corectare, inserare, mutarea pachetului).
+  PERFORM 1 FROM public.executie_pachete_lansare k WHERE k.proiect_id = p_proiect ORDER BY k.id FOR UPDATE NOWAIT;
+  PERFORM 1 FROM public.executie_tevi t JOIN public.executie_pachete_lansare k ON k.id = t.pachet_id WHERE k.proiect_id = p_proiect ORDER BY t.id FOR SHARE OF t NOWAIT;
   -- planul verifică identitatea, dreptul (fn_sud_drept 'scriere'), tronsonul și reconcilierea, sub lock (instrucțiune nouă = instantaneu după așteptări)
   v_plan := public.fn_izo_dosar_relega_plan(p_proiect, p_tronson);
   -- confirmarea veche (L03): starea tronsonului sau a pachetelor s-a schimbat de la previzualizare = nimic scris, previzualizare nouă
@@ -580,7 +591,7 @@ BEGIN
           ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', '66a14a465eb95bf3ca6e0ce71abcbf6b', 'postgres', true, 's', true, true),
           ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', '52f0ecf515c18cb3fa2b00349e10aeed', 'postgres', false, 's', false, false),
           ('public.fn_izo_dosar_relega_plan(bigint, bigint)', 'e7bcccfa4d03277101641fa1a3900db1', 'postgres', true, 's', true, false),
-          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', 'c8d9b970794023d96eb01ef3891d22da', 'postgres', true, 'v', true, false),
+          ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', '2152deed6f3ba41bd3e43020fbe1f055', 'postgres', true, 'v', true, false),
           ('public.fn_izo_dosar_blocheaza(bigint, bigint)', '41acf1c1455a9ae1d4cbccf5f004e59c', 'postgres', true, 'v', false, true),
           ('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)', 'd13665e554485daa7393c4ca3ac609bf', 'izo_montaj_writer', true, 'v', true, true),
           ('public.fn_izo_dosar_garda()', '33e8b00fd280b28cea37ebdf92620b31', 'postgres', false, 'v', false, false),

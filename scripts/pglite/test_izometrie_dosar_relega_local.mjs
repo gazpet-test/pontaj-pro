@@ -541,6 +541,9 @@ console.log('0. validatorul runnerului, forma fișierelor, amprentele, planul no
   const fa = faraComentarii(functie(MIG, 'CREATE FUNCTION public.fn_izo_dosar_relega('))
   const ord = ['pg_advisory_xact_lock_shared', "fn_sud_drept(p_proiect, 'scriere')", 'FROM public.executie_proiecte WHERE id = p_proiect FOR SHARE',
     'FROM public.executie_tronsoane WHERE id = p_tronson AND proiect_id = p_proiect FOR SHARE', 'ORDER BY x.id FOR UPDATE', 'fn_izo_lock_proiect(p_proiect, true)',
+    // (Jakarinos r2 P1) după lock-ul exclusiv: pachetele proiectului FOR UPDATE NOWAIT, apoi țevile lor FOR SHARE NOWAIT
+    'FROM public.executie_pachete_lansare k WHERE k.proiect_id = p_proiect ORDER BY k.id FOR UPDATE NOWAIT',
+    'WHERE k.proiect_id = p_proiect ORDER BY t.id FOR SHARE OF t NOWAIT',
     'fn_izo_dosar_relega_plan(p_proiect, p_tronson)', "v_plan->>'amprenta' IS DISTINCT FROM p_amprenta", 'UPDATE public.izo_dosar_suduri'].map(s => fa.indexOf(s))
   ok(ord.every((x, i) => x > 0 && (i === 0 || x > ord[i - 1])) && !/fn_izo_dosar_blocheaza|FOR UPDATE[^;]*executie_tronsoane|executie_tronsoane[^;]*FOR UPDATE/.test(fa),
     'aplicarea: dreptul → proiect / tronson FOR SHARE → dosar FOR UPDATE → fn_izo_lock_proiect (exclusiv 73010) → planul → amprenta → scrieri; tronsonul niciodată FOR UPDATE (L01 / L06)')

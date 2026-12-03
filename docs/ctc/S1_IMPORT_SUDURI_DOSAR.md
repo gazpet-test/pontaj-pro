@@ -223,7 +223,9 @@ pe 405 / 419 / 439 de suduri. Pachetele există acum; reimportul aceleiași foi 
   proiect** (20261102a): `fn_izo_lock_proiect(proiect, true)` = ACCESS SHARE pe pachete / țevi / tronsoane / bucăți, apoi lock-ul consultativ EXCLUSIV
   `(73010, proiect)`, pe care scriitorii surselor reconcilierii (gărzile pachetelor / țevilor, bucățile beneficiar, registrul, intrările E4b) îl iau
   PARTAJAT → între recalculare și COMMIT sursele nu se mai schimbă (review Jakarinos r1 P1). Tronsonul e FOR SHARE, nu FOR UPDATE: inserarea unui pachet
-  ține lock-ul partajat și cere apoi KEY SHARE pe tronson (FK) — un FOR UPDATE aici ar face ciclu. → planul recalculat sub lock →
+  ține lock-ul partajat și cere apoi KEY SHARE pe tronson (FK) — un FOR UPDATE aici ar face ciclu. → pachetele proiectului FOR UPDATE NOWAIT și țevile lor
+  FOR SHARE NOWAIT (review r2 P1: un scriitor care a citit proiectul VECHI al unui pachet mutat ține lock-ul partajat pe alt proiect; rândurile lui necomise
+  se văd aici → **55P03**, nimic scris, ecranul cere reîncercarea; NOWAIT nu așteaptă, deci nu face ciclu) → planul recalculat sub lock →
   amprenta confirmată (≠ = **40001**, nimic scris: un import, o scriere de teren sau o corectare în pachet între previzualizare și aplicare) → scrie DOAR
   `legatura`, `teava_id`, `bucata_id`, `cod_pachet`, `actualizat_la`. NU atinge `izo_suduri` (identitate, poanson, dată, server_ver), sursa importului,
   `izo_dosar_istoric`. Motivul 3..500 (22023). Întoarce `{ relegare_id, schimbate, numar: { …, inainte, dupa, tranzitii } }`.

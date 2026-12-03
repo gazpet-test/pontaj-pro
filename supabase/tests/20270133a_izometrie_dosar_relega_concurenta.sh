@@ -30,6 +30,10 @@
 #   c_pachet_nou_vs_relega  A inserează un pachet pe tronson NECOMIS (lock partajat + KEY SHARE pe tronson prin FK); B re-leagă → tronsonul FOR SHARE trece,
 #                        așteaptă lock-ul pe proiect; A COMMIT → B trece (fără deadlock: de aceea tronsonul NU e FOR UPDATE).
 #   c_e4b_vs_relega / c_relega_vs_e4b  intrarea E4b și re-legarea, în ambele ordini: serializare pe lock-ul pe proiect, fără ciclu.
+#   c_mutare_corectare / c_mutare_inserare (review r2 P1)  pachetul mutat din P în Q (comis); scriitorul cu asocierea VECHE (lock partajat pe P) ține
+#                        rândul țevii (corectare) / KEY SHARE pe pachet (inserare) necomise; re-legarea pe Q → 55P03 imediat (NOWAIT), nimic scris;
+#                        după COMMIT-ul scriitorului re-legarea vede valoarea comisă.
+#   Bariera verifică și TIPUL lock-ului așteptat ('advisory' = lock-ul pe proiect) acolo unde dovada îl cere (review r2 P2).
 #   LIMITĂ: RPC-urile E4b publice complete și gărzile pachetelor nu sunt în schelet; pe clona cu datele reale, fluxul complet îl probează coordonatorul.
 set -u
 set -o pipefail
@@ -158,6 +162,9 @@ INSERT INTO public.profiles (id, name, is_owner, employee_id) VALUES ('00000000-
 INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (101, 'TEST-A', 'Proiect A', 9001);
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) VALUES (1202, 101, 'T2', 2000, 5000), (1204, 101, 'T4', 5000, 6000),
   (1205, 101, 'T5', 6000, 7000), (1206, 101, 'T6', 7000, 8000);
+-- proiectul Q (același MP) cu tronsonul T7: ținta pachetului mutat din P (scenariile c_mutare_*, review r2 P1)
+INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (102, 'TEST-Q', 'Proiect Q', 9001);
+INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) VALUES (1301, 102, 'T7', 0, 1000);
 SQL
 ok $? "fixturile"
 [ "$esec" = 0 ] || exit 1
@@ -181,6 +188,11 @@ q "INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_
    INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES
      (5004, 1, 'teava', 'C4CA0001', 'SA00001', 12.00, 'T4S1'), (5005, 1, 'teava', 'C5CA0001', 'SA00001', 12.00, 'T5S1'), (5006, 1, 'teava', 'C6CA0001', 'SA00001', 12.00, 'T6S1');" > /dev/null
 ok $? "pachetele T4 / T5 / T6 (dupa importuri)"
+# Q / T7: importul înaintea pachetelor (S1 C7CA0001, S2 C7CA0002, S3 fără serie); pachetul 5101 stă în P (pe T2) cu țeava C7CA0001 — va fi mutat în Q
+R="$(importa 102 1301 imp-t7-1 "$(plT 7 6)")"; contine '"adaugate": 3' "$R" "importul T7 (proiectul Q) inaintea pachetelor"
+q "INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full, km_start_m) VALUES (5101, 101, 1202, 'PL-mutat', 2100);
+   INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES (5101, 1, 'teava', 'C7CA0001', 'SA00001', 12.00, 'T7S1');" > /dev/null
+ok $? "pachetul 5101 in P (cu teava C7CA0001)"
 nrel() { q "SELECT count(*) FROM public.izo_dosar_relegari WHERE tronson_id = $1"; }
 leg() { q "SELECT string_agg(s.nr || ':' || d.legatura, ',' ORDER BY s.nr) FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = $1 AND s.stare <> 'anulata'"; }
 
@@ -206,10 +218,12 @@ asteaptaB() {
   B_MSG="$(sed -n 's/^B_MSG //p' "$B_LOG" | tail -n 1)"
   B_REZULTAT="$(grep -v '^B_' "$B_LOG" | grep -v '^$' | tail -n 1)"
 }
+# bariera [wait_event]: B așteaptă pe un lock ținut CHIAR de A; cu argument, și TIPUL exact al lock-ului așteptat (ex. 'advisory' = lock-ul pe proiect,
+# nu rândul tronsonului — review r2 P2), citit în aceeași iterație
 bariera() {
-  local r
-  r="$(psql -X -q -w -d "$BAZA" -tAc "DO \$o\$ DECLARE i int := 0; BEGIN LOOP PERFORM pg_stat_clear_snapshot(); EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity b WHERE b.datname = current_database() AND b.application_name = 'cp_B' AND b.wait_event_type = 'Lock' AND EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.application_name = 'cp_A' AND a.pid = ANY (pg_blocking_pids(b.pid)))); i := i + 1; IF i > 1500 THEN RAISE EXCEPTION 'cp_B nu asteapta pe un lock tinut de cp_A (30 s)'; END IF; PERFORM pg_sleep(0.02); END LOOP; END \$o\$; SELECT 'BARIERA_OK';" 2>&1)"
-  astept BARIERA_OK "$r" "observatorul: B asteapta pe un lock tinut de A (wait_event_type = Lock, pg_blocking_pids)"
+  local r ev="${1:-}"
+  r="$(psql -X -q -w -d "$BAZA" -tAc "DO \$o\$ DECLARE i int := 0; BEGIN LOOP PERFORM pg_stat_clear_snapshot(); EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity b WHERE b.datname = current_database() AND b.application_name = 'cp_B' AND b.wait_event_type = 'Lock' AND ('$ev' = '' OR b.wait_event = '$ev') AND EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.application_name = 'cp_A' AND a.pid = ANY (pg_blocking_pids(b.pid)))); i := i + 1; IF i > 1500 THEN RAISE EXCEPTION 'cp_B nu asteapta pe un lock % tinut de cp_A (30 s): %', '$ev', (SELECT string_agg(coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-'), ',') FROM pg_stat_activity WHERE application_name = 'cp_B'); END IF; PERFORM pg_sleep(0.02); END LOOP; END \$o\$; SELECT 'BARIERA_OK';" 2>&1)"
+  astept BARIERA_OK "$r" "observatorul: B asteapta pe un lock ${ev:-oarecare} tinut de A (wait_event_type = Lock${ev:+, wait_event = $ev}, pg_blocking_pids)"
 }
 
 # ── c_relega_vs_relega ──
@@ -276,7 +290,7 @@ echo "c_sursa_vs_relega (T4): B previzualizeaza; A (scriitor de pachet) adauga t
   pasA S4a "BEGIN;" "$(sursa "INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES (5004, 2, 'teava', 'C4CA0002', 'SA00001', 12.00, 'T4S2');")"
   astept 00000 "$A_STARE" "A: teava noua in pachetul T4, NECOMISA (fn_izo_lock_partajat tinut)"
   pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'pachete dupa import' "$AMP")"
-  bariera
+  bariera advisory
   pasA S4b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaB; astept 40001 "$B_STARE" "B: re-legarea dupa commit-ul sursei → 40001 (recalcularea sub lock vede teava noua: alta amprenta), nimic scris"
   inchideA
@@ -291,7 +305,7 @@ echo "c_relega_vs_sursa (T4): A re-leaga NECOMIS (lock exclusiv pe proiect); B c
   deschideA
   pasA S5a "BEGIN;" "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'teava S2 incarcata' "$AMP")"; astept 00000 "$A_STARE" "A: re-legarea T4 (S2 → teava), NECOMISA"
   pornesteB "" "$(sursa "UPDATE public.executie_tevi SET sudura_cod = 'T4S2X' WHERE pachet_id = 5004 AND serie_unica = 'C4CA0002';")"
-  bariera
+  bariera advisory
   pasA S5b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaB; astept 00000 "$B_STARE" "B: corectarea sursei dupa commit-ul re-legarii → trece"
   inchideA
@@ -309,7 +323,7 @@ echo "c_pachet_nou_vs_relega (T4): A insereaza un pachet pe T4 NECOMIS (lock par
   pasA S6a "BEGIN;" "$(sursa "INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full, km_start_m) VALUES (5007, $PA, $TA4, 'PL-4b', 5500);")"
   astept 00000 "$A_STARE" "A: pachet nou pe T4, NECOMIS"
   pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'cod corectat' "$AMP")"
-  bariera
+  bariera advisory   # (r2 P2: așteaptă lock-ul pe proiect, NU rândul tronsonului — cu tronsonul FOR UPDATE ar fi așteptat KEY SHARE-ul lui A)
   pasA S6b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT (fara deadlock: re-legarea nu tine tronsonul FOR UPDATE)"
   asteaptaB; astept 00000 "$B_STARE" "B: re-legarea dupa pachetul gol → trece (rezultatul nu s-a schimbat)"
   inchideA
@@ -323,7 +337,7 @@ echo "c_e4b_vs_relega (T4): A tine intrarea E4b (tronson FOR SHARE + lock partaj
   deschideA
   pasA S7a "BEGIN;" "SELECT public.fn_izo_blocheaza_locuri($PA, '{}'::integer[], ARRAY[$TA4]::bigint[]);" "$(sursa "SELECT 1;")"; astept 00000 "$A_STARE" "A: intrarea E4b pe T4, NECOMISA"
   pornesteB "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'a doua rulare' "$AMP")"
-  bariera
+  bariera advisory
   pasA S7b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaB; astept 00000 "$B_STARE" "B: re-legarea (0 schimbari) dupa intrarea E4b → trece"
   inchideA
@@ -334,11 +348,46 @@ echo "c_relega_vs_e4b (T4): A re-leaga (0 schimbari, cu lock-urile) NECOMIS; B i
   deschideA
   pasA S8a "BEGIN;" "$(ca $U_MPA)" "$(relega_sql $PA $TA4 'a treia rulare' "$AMP")"; astept 00000 "$A_STARE" "A: re-legarea fara schimbari, NECOMISA (lock-urile tinute)"
   pornesteB "" "SELECT public.fn_izo_blocheaza_locuri($PA, '{}'::integer[], ARRAY[$TA4]::bigint[]); $(sursa "SELECT 1;")"
-  bariera
+  bariera advisory
   pasA S8b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaB; astept 00000 "$B_STARE" "B: intrarea E4b dupa re-legare → trece (aceeasi ordine: randuri → lock pe proiect; fara ciclu)"
   inchideA
   astept 3 "$(nrel $TA4)" "T4: trei urme (relega_vs_relega, relega_vs_sursa, pachet_nou_vs_relega); rularile fara schimbari n-au scris"
+}
+# ── c_mutare_corectare / c_mutare_inserare (Jakarinos r2 P1): pachetul 5101 mutat din P în Q (COMIS); scriitorul W a citit asocierea VECHE (P) și ține
+#    lock-ul partajat pe P, deci lock-ul exclusiv pe Q nu-l așteaptă; rândurile lui (corectarea țevii / KEY SHARE-ul inserării pe pachet) le vede NOWAIT-ul
+#    re-legării → 55P03 imediat, nimic scris; după COMMIT-ul lui W re-legarea vede valoarea comisă. (Mutarea, ca postgres: gărzile nu sunt în schelet.) ──
+rq() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_MPA) SELECT (public.fn_izo_dosar_relega_plan(102, 1301))->>'amprenta'; ROLLBACK;" | tail -n 1; }
+echo "c_mutare_corectare (Q / T7): M muta pachetul 5101 din P in Q (comis); W (asocierea veche P) corecteaza codul tevii NECOMIS; R re-leaga T7 → 55P03, nimic scris; W COMMIT → R vede codul nou"
+{
+  q "UPDATE public.executie_pachete_lansare SET proiect_id = 102, tronson_id = 1301 WHERE id = 5101;" > /dev/null; ok $? "M: pachetul 5101 mutat in Q / T7 (comis)"
+  deschideA
+  pasA S9a "BEGIN;" "$(sursa "UPDATE public.executie_tevi SET sudura_cod = 'T7S1X' WHERE pachet_id = 5101 AND serie_unica = 'C7CA0001';")"
+  astept 00000 "$A_STARE" "W: corectarea tevii, NECOMISA, cu lock-ul partajat pe P (asocierea veche)"
+  AMP="$(rq)"
+  pornesteB "$(ca $U_MPA)" "$(relega_sql 102 1301 'pachet mutat' "$AMP")"
+  asteaptaB; astept 55P03 "$B_STARE" "R: re-legarea T7 → 55P03 imediat (teava tinuta de W), fara asteptare"
+  astept 0 "$(nrel 1301)" "T7: nimic scris"
+  pasA S9b "COMMIT;"; astept 00000 "$A_STARE" "W: COMMIT"
+  inchideA
+  AMP="$(rq)"
+  R="$(psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_MPA) $(relega_sql 102 1301 'pachet mutat' "$AMP") COMMIT;" | tail -n 1)"; contine '"schimbate": 1' "$R" "R dupa COMMIT-ul lui W: S1 re-legata"
+  astept 'T7S1X' "$(q "SELECT d.cod_pachet FROM public.izo_dosar_suduri d JOIN public.izo_suduri s ON s.id = d.sudura_id WHERE s.tronson_id = 1301 AND s.nr = 1")" "codul scris = cel comis de W"
+}
+echo "c_mutare_inserare (Q / T7): W (asocierea veche P) adauga in pachetul mutat teava C7CA0002 NECOMIS (KEY SHARE pe pachet); R re-leaga → 55P03; W COMMIT → R leaga S2"
+{
+  deschideA
+  pasA S10a "BEGIN;" "$(sursa "INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES (5101, 2, 'teava', 'C7CA0002', 'SA00001', 12.00, 'T7S2');")"
+  astept 00000 "$A_STARE" "W: teava noua in pachetul mutat, NECOMISA (KEY SHARE pe pachet, lock partajat pe P)"
+  AMP="$(rq)"
+  pornesteB "$(ca $U_MPA)" "$(relega_sql 102 1301 'teava noua' "$AMP")"
+  asteaptaB; astept 55P03 "$B_STARE" "R: re-legarea T7 → 55P03 imediat (pachetul tinut de inserarea lui W)"
+  astept 1 "$(nrel 1301)" "T7: tot o singura urma"
+  pasA S10b "COMMIT;"; astept 00000 "$A_STARE" "W: COMMIT"
+  inchideA
+  AMP="$(rq)"
+  R="$(psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $(ca $U_MPA) $(relega_sql 102 1301 'teava noua' "$AMP") COMMIT;" | tail -n 1)"; contine '"schimbate": 1' "$R" "R dupa COMMIT-ul lui W: S2 re-legata"
+  astept '1:teava,2:teava,3:fara_serie' "$(leg 1301)" "T7: S1 si S2 legate"
 }
 astept "0" "$(q "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name IN ('cp_A', 'cp_B') AND state <> 'idle'")" "nicio sesiune ramasa"
 
