@@ -15,6 +15,7 @@ import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
 import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie, OPTIUNI_CITIRE, etichetaRemediere,
   compuneCitiri, amprentaCompusa, pozitieRand } from './lib/izoImportSuduriDosar.js'
 import { afisareCodSudura } from './lib/izoNdt.js'
+import IzoDosarRelega from './IzoDosarRelega.jsx'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
 const S = {
@@ -242,6 +243,9 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
         </div>
         <Mesaj c={G.yellow}>{drept.eroare ? `Dreptul de import nu s-a putut verifica: ${drept.eroare}` : (!drept.scriere ? 'Nu ai drept de import pe acest proiect (doar managerul de proiect sau owner-ul). Poți doar previzualiza local.' : null)}</Mesaj>
       </div>
+
+      {/* re-legarea la pachetele încărcate după import (20270133a): același drept ca importul; blocată cât o aplicare de import e în curs / necunoscută */}
+      {drept.scriere && tronson && <IzoDosarRelega proiectId={proiectId} tronson={tronson} blocat={blocat} />}
 
       {pendinta && !plan && (
         <div style={{ ...S.card, border:`1px solid ${G.yellow}66` }} data-testid="dosar-pendinta">

@@ -517,7 +517,8 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       '20270125a_izometrie_cod_sudura_v31',   // + 20270125a (normalizatorul v3.1: traversarea de drum „TD<n>”; aceeași amprentă globală, după 20270124a)
       '20270126a_ctc_wps_sudori',   // + 20270126a (CTC S9a, WPS / sudori: proba cu ROLLBACK pe producție din 02.12.2026 a depășit 5000 ms de două ori)
       '20270128a_izometrie_ndt_impartiri',   // + 20270128a (împărțirea PDF-urilor NDT, sud_impartiri, PR #1255 r2: aceeași amprentă globală Izometrie)
-      '20270129a_ctc_subtraversari']) {   // + 20270129a (CTC S6, subtraversările: plafonul extins din start, regula din brief după 20270126a)
+      '20270129a_ctc_subtraversari',   // + 20270129a (CTC S6, subtraversările: plafonul extins din start, regula din brief după 20270126a)
+      '20270133a_izometrie_dosar_relega']) {   // + 20270133a (CTC S1, re-legarea sudurilor din dosar: aceeași clasă Izometrie ca 20270117a)
       const t = citeste(`supabase/migrations/${m}.sql`)
       expect(t.split('\n')[0], m).toContain('--plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala')
       expect((t.match(/'15000\/session'/g) || []).length, m).toBe(1)
@@ -529,7 +530,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       expect(r, m + ' revenire').not.toContain('--plafon-extins')
     }
     // nicio alta migrare / revenire nu declara optiunea
-    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a)_/.test(f))
+    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270133a)_/.test(f))
     for (const f of toate) expect(citeste('supabase/migrations/' + f), f).not.toContain('--plafon-extins')
   })
   it('testele: forma (runda 18), biblioteca cu mutanti, PGlite pe textul serverului, in lista locala; documentul descrie decizia si limitele', () => {

@@ -202,3 +202,36 @@ apoi citirile se compun (`compuneCitiri`, `src/lib/izoImportSuduriDosar.js`) în
 * Poanson → sudor / echipă: S9a. Capetele (amonte / aval) și banda de montaj: S11. Stocul de țevi al Lotului 1: importul de stoc (`izoImportStoc.js`).
 * Km pentru schema internă: din antetul benzilor (nu e în „Centralizator”); S11 sau o versiune viitoare a cititorului. Oricum doar comparat cu `poz_km_m`.
 * Încărcarea comună a schemei de montaj (o dată, de MP, pe tronson; clasa de locație D17 din același fișier): PR #1224 / ecranul Izometrie; S1 se leagă prin `fisier_sha256`.
+
+## 7. Re-legarea la pachetele încărcate după import (20270133a, 03.12.2026)
+Cazul (Lot 1): importurile din dosar ale lui T5 / T6 / T9 au intrat **înaintea** pachetelor de lansare, deci `izo_dosar_suduri.legatura = 'nerezolvata'`
+pe 405 / 419 / 439 de suduri. Pachetele există acum; reimportul aceleiași foi e refuzat corect de garda sursei (`sursa_deja_importata`, 23505), iar garda
+**nu se ocolește**. Re-legarea reface DOAR legătura, din seria stocată la import, fără să reimporte nimic.
+* **O singură regulă** (L19): `fn_izo_dosar_reconciliaza(proiect, tronson, tronson_nr, cheie, serie, km)` — regula din §3 (serie canonică; pachetele
+  proiectului, același tronson are prioritate; rădăcinile active din stoc; avertismentele `cod_diferit_pachet`, `km_diferit_pachet` cu toleranța 1,00 m,
+  `serie_ambigua_pachete`, `serie_ambigua_stoc`), mutată din `fn_izo_dosar_plan` cu interogările neschimbate. Planul de import o cheamă pe fiecare rând;
+  **rezultatul lui e neschimbat octet cu octet, cu amprenta** (proba de paritate: `scripts/pglite/test_izometrie_dosar_relega_local.mjs`, 44 de payload-uri
+  înainte / după migrare și după revenire). INVOKER, fără EXECUTE pentru clienți.
+* **`fn_izo_dosar_relega_plan(p_proiect, p_tronson) → jsonb`** (DEFINER, STABLE, nu scrie): rândurile `izo_dosar_suduri` ale sudurilor dosar **neanulate**
+  ale tronsonului; cheia = `T<n>S<nr><sufix>` (ca „dispărutele”). Întoarce `{ tronson_nr, numar: { total, schimbate, neschimbate }, inainte: { teava, bucata,
+  nerezolvata, ambigua, fara_serie }, dupa: { … }, tranzitii: { "din>in": n }, randuri: [{ dosar_id, sudura_id, cheie, rand, serie, din: { legatura, teava_id,
+  bucata_id, cod_pachet }, in: { … } }] (doar cele care se schimbă), avertismente: [{ cod, detaliu, rand, cheie, sudura_id }], amprenta }`. „Se schimbă” = oricare
+  dintre legătură, țeavă, bucată, cod din pachet (aceleași câmpuri ca diff-urile `legatura` + `cod_pachet` ale importului). **Km-ul din schemă nu e stocat**
+  (decizia 28.11.2026), deci re-legarea nu compară km-ul: `km_diferit_pachet` rămâne al importului.
+* **`fn_izo_dosar_relega(p_proiect, p_tronson, p_motiv, p_amprenta) → jsonb`** (DEFINER): lock-uri ca la aplicarea importului (`fn_izo_dosar_blocheaza`:
+  proiect FOR SHARE → tronson FOR UPDATE → sudurile tronsonului; apoi rândurile dosar ale tronsonului ORDER BY id FOR UPDATE) → planul recalculat sub lock →
+  amprenta confirmată (≠ = **40001**, nimic scris: un import, o scriere de teren sau o corectare în pachet între previzualizare și aplicare) → scrie DOAR
+  `legatura`, `teava_id`, `bucata_id`, `cod_pachet`, `actualizat_la`. NU atinge `izo_suduri` (identitate, poanson, dată, server_ver), sursa importului,
+  `izo_dosar_istoric`. Motivul 3..500 (22023). Întoarce `{ relegare_id, schimbate, numar: { …, inainte, dupa, tranzitii } }`.
+* **Idempotentă**: a doua rulare = 0 schimbări, **nimic scris** (`relegare_id: null`). Fără cheie per intenție (nu e cantitate / bani / mail): după un
+  răspuns pierdut, ecranul cere o previzualizare nouă — dacă a trecut, arată 0 schimbări; o reîncercare cu amprenta veche primește 40001.
+* **Dreptul** = cel al importului: `fn_sud_drept(proiect, 'scriere')` (owner sau managerul proiectului). Responsabilul CTC NU îl are (20270121a i-a dat
+  doar buletinele NDT). Ecranul arată butonul doar cu dreptul; serverul verifică oricum (42501).
+* **Urma**: `izo_dosar_relegari` (append-only; UPDATE / DELETE / TRUNCATE refuzate de trigger): proiect, tronson, motivul, amprenta confirmată, `creat_de`
+  (din `auth.uid()`), `creat_la`, `n_schimbate`, `numar` (numărătorile înainte / după + tranzițiile) și `schimbari` = imaginile COMPLETE înainte / după ale
+  rândurilor schimbate. Citire ca importurile (`fn_izo_citire`); fără scriere pentru clienți. `izo_dosar_istoric` nu se folosește: cere un import (FK, NOT NULL).
+* **Ecranul**: în „📥 Import suduri (dosar)”, pe tronsonul ales, cardul „Legăturile cu pachetele de lansare” (`src/IzoDosarRelega.jsx`, logica în
+  `src/lib/izoDosarRelega.js`): „Recalculează legăturile cu pachetele” → tabelul „Acum / După” pe tip, tranzițiile, rândurile, avertismentele → motiv +
+  confirmare → „Aplică re-legarea (N)” → rezultatul. Blocat cât importul are o aplicare în curs / necunoscută.
+* **Revenirea** (`supabase/revenire/20270133a_izometrie_dosar_relega_ROLLBACK.sql`): refuză cât există rânduri în `izo_dosar_relegari`; repune planul
+  20270117a verbatim. Legăturile refăcute rămân (sunt cele pe care le-ar calcula și un import nou).
