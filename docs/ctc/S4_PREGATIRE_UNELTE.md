@@ -16,13 +16,17 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
   caracter și într-un singur fel, cu o formă din gramatica rubricii. Orice rest neconsumat, caracter în plus sau a doua
   potrivire posibilă → câmpul nu se citește, PV-ul iese „de verificat” cu motivul „text în afara formei: <restul>”.
   Nu se caută „cea mai bună potrivire” în text liber.
-  * Nr.: `[puncte] CIFRE[literă de serie] [puncte]` (fără zero în față, seria lipită). Data: cele 5 forme din `citesteData` (zi / interval de zile), nimic după an.
+  * Nr.: `[puncte] CIFRE[literă de serie] [puncte]` (fără zero în față, seria lipită). Data: cele 5 forme din `citesteData` (zi / interval de zile), ziua și luna cu exact
+    2 cifre, nimic după an. Etichetele rubricilor sunt cele exacte ale formularului (ex. „Elemente de identificare ( sector ,
+    portiune , ax , cota , etc. ) :”); tot textul de după etichetă intră în validare, nimic nu se înghite până la un „:”.
+    În gramatică, „…” = trei puncte (nu punctul final).
   * Elemente de identificare: `SEGMENT (( și | ; | , ) SEGMENT)* [.]`, cu `SEGMENT = [între] km a+bbb[.z] (– | ÷) km a+bbb[.z]`
     sau `[la] km a+bbb[.z]` (metri = exact 3 cifre, zecimale fără zero la coadă).
   * Faza: pe fiecare fază din catalog, o listă ÎNCHISĂ de forme (`GRAMATICA_FAZE`, scrisă după formularele reale „la SL”),
     plus coada `[– TRONSON n][.]`. Din ea vin tronsonul, subtraversarea (drum `TDn D…`, `TA/TD/THC n` + nume de apă / „DE”,
     `Pr. Nume TAn`, `CF …`), intervalul `TRa Sb ÷ TRc Sd`, „– N buc [suduri]”, lungimile `L= …m`, obiectul. Textul fazei în
-    afara formei: nimic din el; tronsonul rămâne cel al dosarului („TRONSON n”, sursa `dosar`).
+    afara formei: nimic din el; tronsonul rămâne cel al dosarului („TRONSON n”, sursa `dosar`) doar dacă textul nu pomenește
+    niciun tronson (altfel `null` + `tronson_necitit`).
   * Proprietatea verificată în teste: pentru fiecare formă acceptată, un afix din `[. , / ÷ - litere cifre]` pus lângă o
     valoare (cu și fără spații) nu mai dă „sigur” cu aceeași valoare; afixele cu spațiu sau fără literă / cifră nu mai dau
     „sigur” deloc. Rămân „sigure” doar literele / cifrele lipite care formează alt token complet (ex. „TRONSON 17”), cu valoarea
