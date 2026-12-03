@@ -28,9 +28,9 @@ BEGIN
      OR (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'izo\_dosar\_%' AND c.relkind IN ('r', 'v', 'm', 'p', 'f')) <> 4
      OR to_regclass('public.izo_dosar_relegari') IS NULL
      OR EXISTS (SELECT 1 FROM (VALUES
-          ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', '66a14a465eb95bf3ca6e0ce71abcbf6b', 'postgres', true),
-          ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', '52f0ecf515c18cb3fa2b00349e10aeed', 'postgres', false),
-          ('public.fn_izo_dosar_relega_plan(bigint, bigint)', 'e7bcccfa4d03277101641fa1a3900db1', 'postgres', true),
+          ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', 'bb8002b831a3a252b61fcfe59a884e15', 'postgres', true),
+          ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric)', '23d322074b624a58dd278cfb0e3d2057', 'postgres', false),
+          ('public.fn_izo_dosar_relega_plan(bigint, bigint)', '5fb0864d6803131ace7670ecd69768a0', 'postgres', true),
           ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', '210e81cdabc76793d5c9623d45757dc3', 'postgres', true),
           ('public.fn_izo_dosar_blocheaza(bigint, bigint)', '41acf1c1455a9ae1d4cbccf5f004e59c', 'postgres', true),
           ('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)', 'd13665e554485daa7393c4ca3ac609bf', 'izo_montaj_writer', true),
@@ -244,7 +244,7 @@ BEGIN
     FROM public.izo_suduri s WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson;
   RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to(v_rez::text || '|' || v_stare::text, 'UTF8')), 'hex'));
 END $f$;
-DROP FUNCTION public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric);
+DROP FUNCTION public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric);
 DROP TABLE public.izo_dosar_relegari;
 
 DO $post$

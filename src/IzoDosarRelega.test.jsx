@@ -88,6 +88,7 @@ dom('IzoDosarRelega — re-legarea la pachetele încărcate după import', () =>
     expect([...h.doc.querySelectorAll('[data-testid="relega-tranzitie"]')].map(e => e.textContent)).toEqual(['nerezolvată → serie ambiguă: 1', 'nerezolvată → țeavă (pachet): 1'])
     expect(h.doc.querySelectorAll('[data-testid="relega-rand"]').length).toBe(2)
     expect(plan.textContent).toMatch(/nu se compară km-ul/)
+    expect(h.q('[data-testid="relega-departajari"]')).toBe(null)   // (r5) fără departajări în plan: niciun mesaj
     // fără motiv: butonul e oprit și nu trimite nimic
     expect(h.q('[data-testid="relega-aplica"]').disabled).toBe(true)
     await h.scrie('[data-testid="relega-motiv"]', '  pachetele incarcate dupa import  ')
@@ -182,6 +183,22 @@ dom('IzoDosarRelega — re-legarea la pachetele încărcate după import', () =>
     expect(h.q('[data-testid="relega-plan"]')).not.toBe(null)
     await h.reda(T5)
     expect(h.q('[data-testid="relega-plan"]')).toBe(null)
+  })
+
+  it('(r5) departajările serverului: mesaj VIZIBIL (nu doar în lista pliată) cu câte după cod / după lungime și conflictele; fără ele, niciun mesaj', async () => {
+    const dep = PLAN({
+      tranzitii: { 'nerezolvata>teava': 2 }, dupa: { ...Z, teava: 2, nerezolvata: 1, fara_serie: 1 },
+      randuri: [PLAN().randuri[0], { ...PLAN().randuri[1], in: { legatura: 'teava', teava_id: 10, bucata_id: null, cod_pachet: null } }],
+      avertismente: [{ cod: 'departajat_sudura', detaliu: 'T5S1: seria 254CA00001 pe 2 pozitii; aleasa PL-1 pozitia 1 (teava 9) dupa codul sudurii din pachet T5S1', rand: 14, cheie: 'T5S1', sudura_id: 101 },
+        { cod: 'departajat_lungime', detaliu: 'T5S2: seria 254CA00004 pe 2 pozitii; aleasa PL-1 pozitia 3 (teava 10) dupa lungime: schema 4.20 m / pozitia 4.200 m (toleranta 0.01 m)', rand: 15, cheie: 'T5S2', sudura_id: 102 },
+        { cod: 'serie_ambigua_pachete', detaliu: '254CA00009', rand: 16, cheie: 'T5S3', sudura_id: 103 }, { cod: 'departajare_conflict', detaliu: 'T5S3: …', rand: 16, cheie: 'T5S3', sudura_id: 103 }] })
+    const h = await monteaza({ rpc: { fn_izo_dosar_relega_plan: { data: dep, error: null } } })
+    await h.click('[data-testid="relega-previzualizeaza"]')
+    const m = h.q('[data-testid="relega-departajari"]')
+    expect(m).not.toBe(null)
+    expect(m.closest('details')).toBe(null)
+    expect(m.textContent).toMatch(/2 suduri legate prin departajare .*: 1 după codul sudurii din pachet, 1 după lungime/)
+    expect(m.textContent).toMatch(/1 sudură rămâne ambiguă: codul din pachet și lungimea arată poziții diferite/)
   })
 
   it('blocată cât importul are o aplicare în curs / necunoscută', async () => {

@@ -7,7 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
-import { relegaPlanAreForma, relegaRezultatAreForma, mapeazaEroareRelega, listaTranzitii, etichetaLegatura } from './lib/izoDosarRelega.js'
+import { relegaPlanAreForma, relegaRezultatAreForma, mapeazaEroareRelega, listaTranzitii, etichetaLegatura, departajari } from './lib/izoDosarRelega.js'
 import { LEGATURI } from './lib/izoImportSuduriDosar.js'
 import { afisareCodSudura } from './lib/izoNdt.js'
 
@@ -80,6 +80,7 @@ export default function IzoDosarRelega({ proiectId, tronson, blocat = false }) {
 
   const tranzitii = plan ? listaTranzitii(plan.tranzitii) : []
   const randuri = plan ? plan.randuri.slice(0, MAX_AFISATE) : []
+  const dep = departajari(plan?.avertismente)
   return (
     <div style={S.card} data-testid="relega">
       <div style={{ display:'flex', gap:12, alignItems:'center', flexWrap:'wrap' }}>
@@ -104,7 +105,8 @@ export default function IzoDosarRelega({ proiectId, tronson, blocat = false }) {
                 <td style={{ ...S.td, color: plan.dupa[k] !== plan.inainte[k] ? G.yellow : G.text, fontWeight: plan.dupa[k] !== plan.inainte[k] ? 700 : 400 }}>{plan.dupa[k]}</td></tr>))}</tbody>
           </table>
           {tranzitii.map(t => <Mesaj key={t.din + '>' + t.in} c={G.text} data-testid="relega-tranzitie">{t.text}: <b>{t.n}</b></Mesaj>)}
-          {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente (codul din pachet diferit de schemă, serii ambigue) — toate</summary>
+          {dep.text && <Mesaj c={G.yellow} data-testid="relega-departajari">{dep.text}</Mesaj>}
+          {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente (departajări, codul din pachet diferit de schemă, serii ambigue) — toate</summary>
             <div style={{ maxHeight:260, overflow:'auto' }}>{plan.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{a.cheie ? ` (${afisareCodSudura(a.cheie)})` : ''}: {a.detaliu}</Mesaj>)}</div></details>}
           <Mesaj c={G.muted}>Km-ul din schemă nu e salvat la import, deci aici nu se compară km-ul: diferențele de km față de pachet apar doar la importul unei scheme.</Mesaj>
           {randuri.length > 0 && (

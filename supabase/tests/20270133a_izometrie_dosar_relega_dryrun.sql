@@ -21,8 +21,8 @@ DO $t$
 BEGIN
   IF to_regclass('public.izo_dosar_relegari') IS NULL
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_izo\_dosar\_%') <> 8
-     OR to_regprocedure('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)') IS NULL
-     OR has_function_privilege('authenticated', 'public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', 'EXECUTE')
+     OR to_regprocedure('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric)') IS NULL
+     OR has_function_privilege('authenticated', 'public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.fn_izo_dosar_relega(bigint, bigint, text, text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.fn_izo_dosar_relega_plan(bigint, bigint)', 'EXECUTE') THEN
     RAISE EXCEPTION 't_migrare FAIL: migrarea 20270133a nu e aplicata';
@@ -275,7 +275,7 @@ BEGIN
   PERFORM pg_temp.rl_astept('t_citire', 'INSERT direct', pg_temp.rl_cod(format('INSERT INTO public.izo_dosar_relegari (proiect_id, tronson_id, motiv, amprenta_plan, n_schimbate, numar, schimbari, creat_de) VALUES (%s, %s, %L, %L, 1, %L, %L, %L)',
     pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'fals', repeat('0', 64), '{}', '[{}]', pg_temp.rl_u('b'))), '42501');
   PERFORM pg_temp.rl_astept('t_citire', 'UPDATE direct pe izo_dosar_suduri', pg_temp.rl_cod(format('UPDATE public.izo_dosar_suduri SET legatura = %L WHERE id > 0', 'nerezolvata')), '42501');
-  PERFORM pg_temp.rl_astept('t_citire', 'functia comuna', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_reconciliaza(%s, %s, 4, %L, %L, NULL)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'T4S1', 'DRY4CA0001')), '42501');
+  PERFORM pg_temp.rl_astept('t_citire', 'functia comuna', pg_temp.rl_cod(format('SELECT public.fn_izo_dosar_reconciliaza(%s, %s, 4, %L, %L, NULL, 12.37)', pg_temp.rl_id('p1'), pg_temp.rl_id('t4'), 'T4S1', 'DRY4CA0001')), '42501');
   RAISE NOTICE 'DRY 20270133a t_citire ok';
 END $t$;
 RESET ROLE;
@@ -292,5 +292,46 @@ BEGIN
   RAISE NOTICE 'DRY 20270133a t_anon ok';
 END $t$;
 RESET ROLE;
+
+-- ── t_departajare (r5, cerinta 03.12.2026): seria pe MAI MULTE pozitii (teava taiata), functia comuna chemata direct ca postgres, pe tipurile clonei
+--    (executie_tevi.lungime_m, normalizatorul real). Asteptarile scrise de mana din regula: (1) codul sudurii decide intre doua bucati egale; (2) altfel
+--    lungimea, |delta| <= 0,01 m (0,010 da, 0,011 nu); (3) cod si lungime pe pozitii diferite = 'ambigua' + departajare_conflict; (4) pozitii identice
+--    (dublura de granita, fara cod) sau fara lungime = 'ambigua'. FIXTURI: pe clona se completeaza doar INSERT-urile, daca cer alte coloane. ──
+DO $fix$
+DECLARE v_t bigint; v_k bigint; v_k2 bigint;
+BEGIN
+  INSERT INTO public.executie_tronsoane (proiect_id, cod, km_start_m, km_end_m) VALUES (pg_temp.rl_id('p1'), 'T6', 9000, 12000) RETURNING id INTO v_t;
+  INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, km_start_m) VALUES (pg_temp.rl_id('p1'), v_t, 9100) RETURNING id INTO v_k;
+  INSERT INTO public.executie_pachete_lansare (proiect_id, tronson_id, km_start_m) VALUES (pg_temp.rl_id('p1'), v_t, 9200) RETURNING id INTO v_k2;
+  INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES
+    (v_k, 1, 'teava', 'DRY6CA0001', 'SA00001', 1.5, 'T6S1'), (v_k, 2, 'teava', 'DRY6CA0001', 'SA00001', 1.5, 'T6S2'),
+    (v_k, 3, 'teava', 'DRY6CA0002', 'SA00001', 4.2, NULL), (v_k, 4, 'teava', 'DRY6CA0002', 'SA00001', 6.011, NULL),
+    (v_k, 5, 'teava', 'DRY6CA0003', 'SA00001', 3.0, 'T6S5'), (v_k, 6, 'teava', 'DRY6CA0003', 'SA00001', 9.0, NULL),
+    (v_k, 7, 'teava', 'DRY6CA0004', 'SA00001', 12.0, 'T6S7'), (v_k2, 1, 'teava', 'DRY6CA0004', 'SA00001', 12.0, NULL);
+  INSERT INTO rl_fix (k, id) VALUES ('t6', v_t), ('k61', v_k), ('k62', v_k2);
+END $fix$;
+-- rezultatul functiei comune pe T6, ca text: legatura:pachet#pozitie:avertismentele
+CREATE FUNCTION pg_temp.rl_dep(p_cheie text, p_serie text, p_lung numeric) RETURNS text LANGUAGE plpgsql AS $f$
+DECLARE v jsonb := public.fn_izo_dosar_reconciliaza(pg_temp.rl_id('p1'), pg_temp.rl_id('t6'), 6, p_cheie, p_serie, NULL, p_lung);
+BEGIN
+  RETURN (v->>'legatura') || ':' || coalesce((SELECT CASE t.pachet_id WHEN pg_temp.rl_id('k61') THEN 'k61' WHEN pg_temp.rl_id('k62') THEN 'k62' END || '#' || t.poz_in_pachet
+                                                FROM public.executie_tevi t WHERE t.id = (v->>'teava_id')::bigint), '-')
+    || ':' || coalesce((SELECT string_agg(a->>'cod', ',' ORDER BY i) FROM jsonb_array_elements(v->'avertismente') WITH ORDINALITY x(a, i)), '');
+END $f$;
+DO $t$
+DECLARE c record; s text;
+BEGIN
+  FOR c IN SELECT * FROM (VALUES
+      ('T6S1', 'DRY6CA0001', 1.50, 'teava:k61#1:departajat_sudura'), ('T6S2', 'DRY6CA0001', 1.50, 'teava:k61#2:departajat_sudura'),
+      ('T6S3', 'DRY6CA0001', 1.50, 'ambigua:-:serie_ambigua_pachete'),
+      ('T6S3', 'DRY6CA0002', 4.21, 'teava:k61#3:departajat_lungime'), ('T6S3', 'DRY6CA0002', 6.00, 'ambigua:-:serie_ambigua_pachete'),
+      ('T6S3', 'DRY6CA0002', NULL, 'ambigua:-:serie_ambigua_pachete'),
+      ('T6S5', 'DRY6CA0003', 9.00, 'ambigua:-:serie_ambigua_pachete,departajare_conflict'), ('T6S5', 'DRY6CA0003', 3.00, 'teava:k61#5:departajat_sudura'),
+      ('T6S7', 'DRY6CA0004', 12.00, 'teava:k61#7:departajat_sudura'), ('T6S8', 'DRY6CA0004', 12.00, 'ambigua:-:serie_ambigua_pachete')) x(cheie, serie, lung, astept) LOOP
+    s := pg_temp.rl_dep(c.cheie, c.serie, c.lung);
+    IF s IS DISTINCT FROM c.astept THEN RAISE EXCEPTION 't_departajare FAIL: % / % / % = % (astepta %)', c.cheie, c.serie, c.lung, s, c.astept; END IF;
+  END LOOP;
+  RAISE NOTICE 'DRY 20270133a t_departajare ok';
+END $t$;
 DO $t$ BEGIN RAISE NOTICE 'DRY 20270133a TOTUL OK'; END $t$;
 ROLLBACK;

@@ -15,9 +15,14 @@
 --     ambigua / fara_serie), teava_id, bucata_id, cod_pachet, poz_km_m + avertismentele (cod_diferit_pachet, km_diferit_pachet, serie_ambigua_pachete,
 --     serie_ambigua_stoc). Corpul = EXACT regula din fn_izo_dosar_plan (20270117a), mutată (interogările verbatim, toleranța km 1,00 m mutată cu ea).
 --     INVOKER, owner postgres, FĂRĂ EXECUTE pentru clienți: o cheamă doar funcțiile DEFINER de mai jos (ca postgres).
+--     DEPARTAJAREA seriei pe mai multe poziții (r5, cerința 03.12.2026: țevi tăiate, 73 de suduri 'ambigua' pe Lot 1): codul sudurii din pachet (cheie
+--     normalizată) sau, altfel, lungimea (|Δ| ≤ 0,01 m) aleg O poziție; criterii în conflict sau poziții identice = tot 'ambigua'. Avertismente
+--     departajat_sudura / departajat_lungime / departajare_conflict. Schimbă rezultatul DOAR pe rândurile care ieșeau 'ambigua'; pe rest planul de import
+--     e neschimbat, octet cu octet (proba de paritate). Parametrul nou p_lung = lungimea din schemă (planul: din fișier; re-legarea: cea stocată la import).
 --   * fn_izo_dosar_plan — CREATE OR REPLACE, aceeași semnătură / DEFINER / STABLE / ACL / proprietar: singura schimbare = blocul de reconciliere înlocuit cu
 --     apelul funcției comune (avertismentele primesc rândul din fișier, în aceeași ordine). Rezultatul planului de import e NESCHIMBAT, octet cu octet,
---     inclusiv amprenta (proba de paritate: scripts/pglite/test_izometrie_dosar_relega_local.mjs, aceleași payload-uri înainte / după migrare).
+--     inclusiv amprenta, pe orice payload fără serii 'ambigua' departajabile (proba de paritate: scripts/pglite/test_izometrie_dosar_relega_local.mjs,
+--     aceleași payload-uri înainte / după migrare); pe rândurile 'ambigua' departajate se schimbă doar rândul, avertismentele lui și nerezolvate / amprenta.
 --   * fn_izo_dosar_relega_plan(proiect, tronson) — previzualizarea re-legării (DEFINER, STABLE, nu scrie): pentru rândurile izo_dosar_suduri ACTIVE ale
 --     tronsonului (sudura 'dosar' neanulată) recalculează legătura cu funcția comună, din seria stocată la import; întoarce numărătorile înainte / după
 --     pe tip de legătură, tranzițiile, rândurile care se schimbă (din / în), avertismentele și AMPRENTA stării previzualizate.
@@ -129,6 +134,9 @@ BEGIN
           ('izo_suduri', 'server_ver', 'bigint', 'NO'),
           ('executie_tevi', 'id', 'bigint', 'NO'), ('executie_tevi', 'pachet_id', 'bigint', 'NO'), ('executie_tevi', 'serie_unica', 'text', 'YES'),
           ('executie_tevi', 'sudura_cod', 'text', 'YES'), ('executie_tevi', 'poz_km_m', 'integer', 'YES'),
+          -- departajarea (r5): lungimea și poziția țevii, codul pachetului (în avertisment), lungimea stocată la import (re-legarea)
+          ('executie_tevi', 'lungime_m', 'numeric', 'YES'), ('executie_tevi', 'poz_in_pachet', 'integer', NULL),
+          ('executie_pachete_lansare', 'cod_document_full', 'text', NULL), ('izo_dosar_suduri', 'lungime_m', 'numeric', 'YES'),
           ('executie_pachete_lansare', 'id', 'bigint', 'NO'), ('executie_pachete_lansare', 'proiect_id', 'bigint', 'NO'), ('executie_pachete_lansare', 'tronson_id', 'bigint', 'NO'),
           ('executie_tronsoane', 'id', 'bigint', 'NO'), ('executie_tronsoane', 'proiect_id', 'bigint', 'NO'), ('executie_tronsoane', 'cod', 'text', 'NO'),
           ('executie_proiecte', 'id', 'bigint', 'NO'),
@@ -210,7 +218,17 @@ END $pre$;
 -- Corpul = regula din fn_izo_dosar_plan (20270117a), mutată: interogările verbatim, toleranța km cu ea. INVOKER, owner postgres, fără EXECUTE pentru clienți
 -- (o cheamă fn_izo_dosar_plan și fn_izo_dosar_relega_plan, DEFINER postgres). p_km NULL = fără comparație km (re-legarea: km-ul din schemă nu e stocat).
 -- Avertismentele NU au rândul din fișier: îl adaugă apelantul. Întoarce {legatura, teava_id, bucata_id, cod_pachet, poz_km_m, avertismente: [{cod, detaliu}]}.
-CREATE FUNCTION public.fn_izo_dosar_reconciliaza(p_proiect bigint, p_tronson bigint, p_tnr integer, p_cheie text, p_serie text, p_km numeric) RETURNS jsonb
+-- DEPARTAJAREA (r5, cerința 03.12.2026; date reale Lot 1: 73 de suduri 'ambigua' = țevi tăiate, aceeași serie pe mai multe poziții): când seria e pe MAI
+-- MULTE poziții candidate (exact cele numărate de regula de mai sus: același tronson are prioritate), în locul lui 'ambigua' direct:
+--   (1) exact O poziție are sudura_cod cu aceeași cheie normalizată (fn_sud_cod_normalizeaza(cod, tronson)->>'cheie' = p_cheie) → acea poziție;
+--   (2) altfel, exact O poziție are |lungime_m − p_lung| ≤ c_lung_toleranta_m (0,01 m) → acea poziție; fără lungime în schemă (p_lung NULL) sau pe poziție =
+--       criteriul nu se aplică pe ea; cu codul pe mai multe poziții, poziția aleasă de lungime trebuie să fie una DINTRE ele;
+--   (3) criteriile arată poziții DIFERITE → 'ambigua' (conflict, avertisment departajare_conflict); (4) altfel 'ambigua' (ex. două poziții identice,
+--       aceeași lungime, fără cod: nu se alege la întâmplare).
+--   Poziția aleasă se tratează EXACT ca o serie unică (bucata din stoc, cod_diferit_pachet, km_diferit_pachet) + avertismentul departajat_sudura /
+--   departajat_lungime (seria, numărul pozițiilor, pachetul + poziția aleasă), ca omul să vadă că nu e potrivire directă. Rezultatul se schimbă DOAR
+--   pe rândurile care înainte ieșeau 'ambigua' (proba: scripts/pglite/test_izometrie_dosar_relega_local.mjs, paritatea pe restul).
+CREATE FUNCTION public.fn_izo_dosar_reconciliaza(p_proiect bigint, p_tronson bigint, p_tnr integer, p_cheie text, p_serie text, p_km numeric, p_lung numeric) RETURNS jsonb
 LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $f$
 DECLARE
   -- toleranța km schemă ↔ pachet (metri): poz_km_m e întreg, documentele au centimetri; 1,00 m = ok, 1,01 m = avertisment
@@ -218,6 +236,10 @@ DECLARE
   v_serie text := nullif(btrim(coalesce(p_serie, '')), '');
   v_canon text; v_teava bigint; v_tn integer; v_tcod_pachet text; v_poz_km integer; v_bucata bigint; v_bn integer; v_leg text; v_cod_pachet text;
   v_avert jsonb := '[]';
+  -- departajarea: toleranța lungime schemă ↔ poziție (metri): 0,010 m = aceeași bucată, 0,011 m = alta
+  c_lung_toleranta_m CONSTANT numeric := 0.01;
+  v_n_cod integer; v_t_cod bigint; v_n_lung integer; v_t_lung bigint; v_n_cod_lung integer; v_ales bigint; v_crit text; v_conflict text;
+  v_lung_poz numeric; v_doc text; v_poz integer;
 BEGIN
   IF v_serie IS NULL THEN
     RETURN jsonb_build_object('legatura', 'fara_serie', 'teava_id', NULL, 'bucata_id', NULL, 'cod_pachet', NULL, 'poz_km_m', NULL, 'avertismente', '[]'::jsonb);
@@ -231,7 +253,41 @@ BEGIN
                                                       AND upper(regexp_replace(t2.serie_unica, '[[:space:]._/-]', '', 'g')) = v_canon));
   SELECT count(*), min(b.id) INTO v_bn, v_bucata FROM public.magazie_bucati b
    WHERE b.proiect_id = p_proiect AND b.serie_canon = v_canon AND b.tip_cod IN ('teava', 'curba') AND b.parinte_id IS NULL AND b.stare <> 'anulata';
-  IF v_tn = 1 THEN
+  -- departajarea (antetul funcției): candidații = EXACT pozițiile numărate mai sus (aceeași condiție, inclusiv prioritatea tronsonului)
+  IF v_tn > 1 THEN
+    SELECT count(*) FILTER (WHERE c.cod), min(c.id) FILTER (WHERE c.cod), count(*) FILTER (WHERE c.lung), min(c.id) FILTER (WHERE c.lung),
+           count(*) FILTER (WHERE c.cod AND c.lung)
+      INTO v_n_cod, v_t_cod, v_n_lung, v_t_lung, v_n_cod_lung
+      FROM (SELECT t.id,
+                   CASE WHEN t.sudura_cod IS NULL THEN false ELSE coalesce((public.fn_sud_cod_normalizeaza(t.sudura_cod, p_tnr)->>'cheie') = p_cheie, false) END AS cod,
+                   CASE WHEN p_lung IS NULL OR t.lungime_m IS NULL THEN false ELSE abs(t.lungime_m - p_lung) <= c_lung_toleranta_m END AS lung
+              FROM public.executie_tevi t JOIN public.executie_pachete_lansare k ON k.id = t.pachet_id
+             WHERE k.proiect_id = p_proiect AND t.serie_unica IS NOT NULL AND upper(regexp_replace(t.serie_unica, '[[:space:]._/-]', '', 'g')) = v_canon
+               AND (k.tronson_id = p_tronson OR NOT EXISTS (SELECT 1 FROM public.executie_tevi t2 JOIN public.executie_pachete_lansare k2 ON k2.id = t2.pachet_id
+                                                              WHERE k2.proiect_id = p_proiect AND k2.tronson_id = p_tronson AND t2.serie_unica IS NOT NULL
+                                                                AND upper(regexp_replace(t2.serie_unica, '[[:space:]._/-]', '', 'g')) = v_canon))) c;
+    IF v_n_cod = 1 AND v_n_lung = 1 AND v_t_lung <> v_t_cod THEN v_crit := 'conflict';           -- (3) codul și lungimea arată poziții diferite
+    ELSIF v_n_cod = 1 THEN v_ales := v_t_cod; v_crit := 'sudura';                                -- (1)
+    ELSIF v_n_lung = 1 AND v_n_cod = 0 THEN v_ales := v_t_lung; v_crit := 'lungime';             -- (2)
+    ELSIF v_n_lung = 1 AND v_n_cod_lung = 1 THEN v_ales := v_t_lung; v_crit := 'lungime';        -- (2) codul pe mai multe poziții, lungimea alege una dintre ele
+    ELSIF v_n_lung = 1 THEN v_crit := 'conflict';                                                -- (3) codul pe mai multe poziții, lungimea pe alta
+    END IF;                                                                                       -- (4) altfel: 'ambigua'
+    IF v_crit = 'conflict' THEN
+      v_conflict := format('%s: seria %s pe %s pozitii; codul sudurii din pachet arata %s pozitie(i) (teava %s), lungimea %s m alta (teava %s); nu se alege',
+                           p_cheie, v_serie, v_tn, v_n_cod, v_t_cod, p_lung, v_t_lung);
+    END IF;
+    IF v_ales IS NOT NULL THEN
+      SELECT t.sudura_cod, t.poz_km_m, t.lungime_m, coalesce(k.cod_document_full, 'pachetul ' || k.id), t.poz_in_pachet
+        INTO v_tcod_pachet, v_poz_km, v_lung_poz, v_doc, v_poz
+        FROM public.executie_tevi t JOIN public.executie_pachete_lansare k ON k.id = t.pachet_id WHERE t.id = v_ales;
+      v_teava := v_ales;
+      v_avert := v_avert || jsonb_build_object('cod', 'departajat_' || v_crit, 'detaliu',
+        format('%s: seria %s pe %s pozitii; aleasa %s pozitia %s (teava %s) dupa ', p_cheie, v_serie, v_tn, v_doc, v_poz, v_ales)
+        || CASE v_crit WHEN 'sudura' THEN format('codul sudurii din pachet %s', v_tcod_pachet)
+                       ELSE format('lungime: schema %s m / pozitia %s m (toleranta %s m)', p_lung, v_lung_poz, c_lung_toleranta_m) END);
+    END IF;
+  END IF;
+  IF v_tn = 1 OR v_ales IS NOT NULL THEN
     v_leg := 'teava';
     IF v_bn <> 1 THEN v_bucata := NULL; END IF;
     v_cod_pachet := v_tcod_pachet;
@@ -247,6 +303,7 @@ BEGIN
   ELSIF v_tn > 1 THEN
     v_leg := 'ambigua'; v_teava := NULL; v_bucata := NULL; v_poz_km := NULL;
     v_avert := v_avert || jsonb_build_object('cod', 'serie_ambigua_pachete', 'detaliu', v_serie);
+    IF v_conflict IS NOT NULL THEN v_avert := v_avert || jsonb_build_object('cod', 'departajare_conflict', 'detaliu', v_conflict); END IF;
   ELSIF v_bn = 1 THEN
     v_leg := 'bucata'; v_teava := NULL;
   ELSE
@@ -356,7 +413,7 @@ BEGIN
     -- (cod_diferit_pachet, km_diferit_pachet, serie_ambigua_pachete, serie_ambigua_stoc) primesc aici rândul din fișier, în aceeași ordine
     v_serie := nullif(btrim(coalesce(r->>'serie', '')), ''); v_sarja := nullif(btrim(coalesce(r->>'sarja', '')), '');
     v_poanson := nullif(btrim(coalesce(r->>'poanson', '')), '');
-    v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, v_serie, v_km);
+    v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, v_serie, v_km, v_lung);
     v_leg := v_rec->>'legatura'; v_teava := (v_rec->>'teava_id')::bigint; v_bucata := (v_rec->>'bucata_id')::bigint;
     v_cod_pachet := v_rec->>'cod_pachet'; v_poz_km := (v_rec->>'poz_km_m')::integer;
     SELECT v_avert || coalesce(jsonb_agg(a.x || jsonb_build_object('rand', (r->>'rand')::integer) ORDER BY a.i), '[]'::jsonb) INTO v_avert
@@ -443,7 +500,8 @@ ALTER TABLE public.izo_dosar_relegari ENABLE ALWAYS TRIGGER a0_izo_dosar_truncat
 -- Întoarce: {tronson_nr, numar: {total, schimbate, neschimbate}, inainte: {legatura: n}, dupa: {legatura: n}, tranzitii: {"din>in": n},
 --   randuri: [{dosar_id, sudura_id, cheie, rand, serie, din: {legatura, teava_id, bucata_id, cod_pachet}, in: {…}}] (doar cele care se schimbă),
 --   avertismente: [{cod, detaliu, rand, cheie, sudura_id}], amprenta}.
--- Amprenta = sha256(planul + (id, server_ver) ale TUTUROR sudurilor tronsonului + (id, import, legătură, referințe, serie) ale rândurilor dosar ale tronsonului).
+-- Amprenta = sha256(planul + (id, server_ver) ale TUTUROR sudurilor tronsonului + (id, import, legătură, referințe, serie, lungime) ale rândurilor dosar ale
+-- tronsonului). Lungimea stocată la import intră în departajare (r5), deci și în amprentă (L03).
 CREATE FUNCTION public.fn_izo_dosar_relega_plan(p_proiect bigint, p_tronson bigint) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE
@@ -460,13 +518,14 @@ BEGIN
   END IF;
   v_tnr := public.fn_sud_tronson_nr(v_tcod);
   IF v_tnr IS NULL THEN RAISE EXCEPTION 'izo_dosar: codul tronsonului din ERP nu are numar: %', v_tcod USING ERRCODE = '22023'; END IF;
-  FOR d IN SELECT x.id, x.sudura_id, x.rand, x.serie_teava, x.legatura, x.teava_id, x.bucata_id, x.cod_pachet, s.nr, s.sufix
+  FOR d IN SELECT x.id, x.sudura_id, x.rand, x.serie_teava, x.lungime_m, x.legatura, x.teava_id, x.bucata_id, x.cod_pachet, s.nr, s.sufix
              FROM public.izo_dosar_suduri x JOIN public.izo_suduri s ON s.id = x.sudura_id
             WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'
             ORDER BY x.id LOOP
     v_n := v_n + 1;
     v_cheie := 'T' || v_tnr || 'S' || d.nr || d.sufix;
-    v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, d.serie_teava, NULL);
+    -- lungimea din schemă E stocată la import (izo_dosar_suduri.lungime_m) → departajarea pe lungime se aplică și aici, ca în planul de import
+    v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, d.serie_teava, NULL, d.lungime_m);
     v_leg := v_rec->>'legatura'; v_teava := (v_rec->>'teava_id')::bigint; v_bucata := (v_rec->>'bucata_id')::bigint; v_cod_pachet := v_rec->>'cod_pachet';
     v_ina := jsonb_set(v_ina, ARRAY[d.legatura], to_jsonb((v_ina->>d.legatura)::integer + 1));
     v_dupa := jsonb_set(v_dupa, ARRAY[v_leg], to_jsonb((v_dupa->>v_leg)::integer + 1));
@@ -487,7 +546,7 @@ BEGIN
   SELECT jsonb_build_array(
            (SELECT coalesce(jsonb_agg(jsonb_build_array(s.id, s.server_ver) ORDER BY s.id), '[]'::jsonb)
               FROM public.izo_suduri s WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson),
-           (SELECT coalesce(jsonb_agg(jsonb_build_array(x.id, x.import_id, x.legatura, x.teava_id, x.bucata_id, x.cod_pachet, x.serie_teava) ORDER BY x.id), '[]'::jsonb)
+           (SELECT coalesce(jsonb_agg(jsonb_build_array(x.id, x.import_id, x.legatura, x.teava_id, x.bucata_id, x.cod_pachet, x.serie_teava, x.lungime_m) ORDER BY x.id), '[]'::jsonb)
               FROM public.izo_dosar_suduri x JOIN public.izo_suduri s ON s.id = x.sudura_id WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson))
     INTO v_stare;
   RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to('relega|' || v_rez::text || '|' || v_stare::text, 'UTF8')), 'hex'));
@@ -582,12 +641,12 @@ REVOKE ALL ON SEQUENCE public.izo_dosar_relegari_id_seq FROM PUBLIC, anon, authe
 GRANT SELECT ON public.izo_dosar_relegari TO authenticated;
 -- citirea = ca izo_dosar_importuri (owner sau atribuire activă pe proiect); nicio politică de scriere (scrie doar fn_izo_dosar_relega, ca proprietar)
 CREATE POLICY izo_dosar_relegari_api_sel ON public.izo_dosar_relegari FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL AND public.fn_izo_citire(proiect_id));
-REVOKE ALL ON FUNCTION public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric), public.fn_izo_dosar_relega_plan(bigint, bigint),
+REVOKE ALL ON FUNCTION public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric), public.fn_izo_dosar_relega_plan(bigint, bigint),
   public.fn_izo_dosar_relega(bigint, bigint, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_relega_plan(bigint, bigint), public.fn_izo_dosar_relega(bigint, bigint, text, text) TO authenticated;
 
 COMMENT ON TABLE public.izo_dosar_relegari IS 'CTC S1 (20270133a): urma re-legarilor sudurilor din dosar la pachetele de lansare incarcate dupa import (cine, cand, motiv, cate randuri, numaratorile pe legatura, imaginile inainte / dupa). Append-only.';
-COMMENT ON FUNCTION public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric) IS 'CTC S1 (20270133a): O SINGURA definitie a reconcilierii serie -> teava din pachete / bucata din stoc; chemata de fn_izo_dosar_plan si fn_izo_dosar_relega_plan.';
+COMMENT ON FUNCTION public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric) IS 'CTC S1 (20270133a): O SINGURA definitie a reconcilierii serie -> teava din pachete / bucata din stoc; chemata de fn_izo_dosar_plan si fn_izo_dosar_relega_plan.';
 
 -- ─────────── postcondiții ───────────
 DO $post$
@@ -597,9 +656,9 @@ BEGIN
   -- volatilitate, cale, EXECUTE exact (authenticated / izo_montaj_writer; nimic pentru anon / service_role / PUBLIC)
   SELECT string_agg(coalesce(a.semnatura, p.oid::regprocedure::text), ', ') INTO v_rau
     FROM (VALUES
-          ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', '66a14a465eb95bf3ca6e0ce71abcbf6b', 'postgres', true, 's', true, true),
-          ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', '52f0ecf515c18cb3fa2b00349e10aeed', 'postgres', false, 's', false, false),
-          ('public.fn_izo_dosar_relega_plan(bigint, bigint)', 'e7bcccfa4d03277101641fa1a3900db1', 'postgres', true, 's', true, false),
+          ('public.fn_izo_dosar_plan(bigint, bigint, jsonb)', 'bb8002b831a3a252b61fcfe59a884e15', 'postgres', true, 's', true, true),
+          ('public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric)', '23d322074b624a58dd278cfb0e3d2057', 'postgres', false, 's', false, false),
+          ('public.fn_izo_dosar_relega_plan(bigint, bigint)', '5fb0864d6803131ace7670ecd69768a0', 'postgres', true, 's', true, false),
           ('public.fn_izo_dosar_relega(bigint, bigint, text, text)', '210e81cdabc76793d5c9623d45757dc3', 'postgres', true, 'v', true, false),
           ('public.fn_izo_dosar_blocheaza(bigint, bigint)', '41acf1c1455a9ae1d4cbccf5f004e59c', 'postgres', true, 'v', false, true),
           ('public.fn_izo_dosar_aplica(bigint, bigint, text, jsonb, text, text)', 'd13665e554485daa7393c4ca3ac609bf', 'izo_montaj_writer', true, 'v', true, true),

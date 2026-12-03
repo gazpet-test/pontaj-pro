@@ -1,7 +1,7 @@
 // Teste pentru logica pură a re-legării (src/lib/izoDosarRelega.js): forma răspunsurilor (L18), tranzițiile, mesajele erorilor (L05).
 // Fixturile = contractul din docs/ctc/S1_IMPORT_SUDURI_DOSAR.md §7, scrise de mână (L25); date inventate (doar coduri).
 import { describe, it, expect } from 'vitest'
-import { relegaPlanAreForma, relegaRezultatAreForma, mapeazaEroareRelega, listaTranzitii, etichetaLegatura } from './lib/izoDosarRelega.js'
+import { relegaPlanAreForma, relegaRezultatAreForma, mapeazaEroareRelega, listaTranzitii, etichetaLegatura, departajari } from './lib/izoDosarRelega.js'
 
 const Z = { teava: 0, bucata: 0, nerezolvata: 0, ambigua: 0, fara_serie: 0 }
 const PLAN = () => ({
@@ -83,5 +83,21 @@ describe('mapeazaEroareRelega', () => {
     expect(mapeazaEroareRelega({ code: '55P03', message: 'canceling statement due to lock timeout' }, 500).tip).toBe('necunoscut')
     expect(mapeazaEroareRelega({ code: '22023', message: 'izo_dosar: motivul re-legarii e obligatoriu (3..500)' }, 400)).toEqual({ tip: 'validare', mesaj: 'motivul re-legarii e obligatoriu (3..500)' })
     expect(mapeazaEroareRelega(null)).toBe(null)
+  })
+})
+
+describe('departajari (r5: seria pe mai multe poziții = țeavă tăiată; regula e pe server)', () => {
+  const A = (cod, rand) => ({ cod, detaliu: 'x', rand, cheie: 'T2S' + rand, sudura_id: rand })
+  it('numără legăturile după cod / după lungime și conflictele; textul le spune pe toate', () => {
+    const d = departajari([A('departajat_sudura', 1), A('departajat_sudura', 2), A('departajat_lungime', 3), A('serie_ambigua_pachete', 4), A('departajare_conflict', 4), A('cod_diferit_pachet', 3)])
+    expect(d).toMatchObject({ sudura: 2, lungime: 1, conflict: 1 })
+    expect(d.text).toMatch(/^3 suduri legate prin departajare \(aceeași serie pe mai multe poziții — țeavă tăiată\): 2 după codul sudurii din pachet, 1 după lungime/)
+    expect(d.text).toMatch(/1 sudură rămâne ambiguă: codul din pachet și lungimea arată poziții diferite/)
+  })
+  it('singular; fără departajări = text null (nimic afișat); intrări nevalide ignorate', () => {
+    expect(departajari([A('departajat_lungime', 1)]).text).toMatch(/^1 sudură legată prin departajare/)
+    expect(departajari([A('serie_ambigua_pachete', 1), A('cod_diferit_pachet', 2)])).toEqual({ sudura: 0, lungime: 0, conflict: 0, text: null })
+    expect(departajari(null).text).toBe(null)
+    expect(departajari([null, 'x', { cod: 'departajat_sudura' }]).sudura).toBe(1)
   })
 })

@@ -100,7 +100,9 @@ deci ordinea 20270117a ↔ 20270120a nu e impusă de S1; 20270120a are propriile
 | `racord_alt_tronson` | avertisment (rând) | sudura de racord aparține tronsonului următor (§5.7); se raportează și se sare (cel mult 2) |
 | `cod_diferit_pachet` | avertisment (rând) | țeava din `executie_tevi` are alt `sudura_cod` decât indicativul din schemă (validarea 7; schema la zi câștigă, D12) |
 | `km_diferit_pachet` | avertisment (rând) | km-ul din schemă (`km_m`) diferă de `poz_km_m` al țevii legate cu mai mult de `c_km_toleranta_m` = 1,00 m (1,00 = ok, 1,01 = avertisment); detaliul dă cheia, ambii km și toleranța; doar la `legatura = 'teava'` cu `poz_km_m` nenul |
-| `serie_ambigua_pachete` / `serie_ambigua_stoc` | avertisment (rând) | aceeași serie pe mai multe țevi / bucăți |
+| `serie_ambigua_pachete` / `serie_ambigua_stoc` | avertisment (rând) | aceeași serie pe mai multe țevi / bucăți (rămasă nedepartajată, §7.1) |
+| `departajat_sudura` / `departajat_lungime` | avertisment (rând) | (20270133a) seria e pe mai multe poziții (țeavă tăiată) și a fost aleasă UNA după codul sudurii din pachet / după lungime (§7.1); detaliul dă cheia, seria, numărul pozițiilor, pachetul + poziția aleasă (și lungimile) |
+| `departajare_conflict` | avertisment (rând) | (20270133a) codul sudurii și lungimea arată poziții diferite → rămâne `ambigua` (§7.1) |
 
 `legatura`: `teava` (exact o țeavă cu seria în pachetele proiectului — același tronson are prioritate), altfel `bucata` (exact o rădăcină activă în
 `magazie_bucati`), altfel `nerezolvata` (serie absentă) / `ambigua` / `fara_serie`. Nu se creează bucăți fictive și nici rânduri în `izo_suduri_capete`
@@ -207,11 +209,24 @@ apoi citirile se compun (`compuneCitiri`, `src/lib/izoImportSuduriDosar.js`) în
 Cazul (Lot 1): importurile din dosar ale lui T5 / T6 / T9 au intrat **înaintea** pachetelor de lansare, deci `izo_dosar_suduri.legatura = 'nerezolvata'`
 pe 405 / 419 / 439 de suduri. Pachetele există acum; reimportul aceleiași foi e refuzat corect de garda sursei (`sursa_deja_importata`, 23505), iar garda
 **nu se ocolește**. Re-legarea reface DOAR legătura, din seria stocată la import, fără să reimporte nimic.
-* **O singură regulă** (L19): `fn_izo_dosar_reconciliaza(proiect, tronson, tronson_nr, cheie, serie, km)` — regula din §3 (serie canonică; pachetele
+* **O singură regulă** (L19): `fn_izo_dosar_reconciliaza(proiect, tronson, tronson_nr, cheie, serie, km, lungime)` — regula din §3 (serie canonică; pachetele
   proiectului, același tronson are prioritate; rădăcinile active din stoc; avertismentele `cod_diferit_pachet`, `km_diferit_pachet` cu toleranța 1,00 m,
-  `serie_ambigua_pachete`, `serie_ambigua_stoc`), mutată din `fn_izo_dosar_plan` cu interogările neschimbate. Planul de import o cheamă pe fiecare rând;
-  **rezultatul lui e neschimbat octet cu octet, cu amprenta** (proba de paritate: `scripts/pglite/test_izometrie_dosar_relega_local.mjs`, 44 de payload-uri
+  `serie_ambigua_pachete`, `serie_ambigua_stoc`), mutată din `fn_izo_dosar_plan` cu interogările neschimbate, + **departajarea** (§7.1). Planul de import o
+  cheamă pe fiecare rând (lungimea din fișier), re-legarea pe fiecare rând dosar (lungimea stocată la import). Pe tot ce nu e `ambigua`, **rezultatul
+  planului de import e neschimbat octet cu octet, cu amprenta** (proba de paritate: `scripts/pglite/test_izometrie_dosar_relega_local.mjs`, 44 de payload-uri
   înainte / după migrare și după revenire). INVOKER, fără EXECUTE pentru clienți.
+* **7.1 Departajarea seriei pe mai multe poziții** (cerința 03.12.2026; date reale Lot 1: 73 de suduri `ambigua` = țevi tăiate, T1 12, T2 18, T3 13, T4 27,
+  T5 2, T9 1): când seria apare pe MAI MULTE poziții candidate (aceeași condiție ca numărătoarea: același tronson are prioritate), în locul lui `ambigua`:
+  1. exact O poziție are `sudura_cod` cu aceeași **cheie normalizată** (`fn_sud_cod_normalizeaza(cod, tronson)->>'cheie'` = cheia rândului) → acea poziție
+     (`departajat_sudura`; ex. două bucăți egale de 1,50 m pe aceeași serie);
+  2. altfel, exact O poziție are `|lungime_m − lungimea din schemă| ≤ 0,01 m` (0,010 da, 0,011 nu) → acea poziție (`departajat_lungime`). Fără lungime în
+     schemă sau pe poziție = criteriul nu se aplică pe ea. Dacă codul se potrivește pe mai multe poziții, lungimea trebuie să aleagă una DINTRE ele;
+  3. codul și lungimea arată poziții diferite → `ambigua` + `departajare_conflict` (nu se alege);
+  4. altfel `ambigua` — ex. **dublura de graniță** (aceeași țeavă ca ultima poziție a unui pachet și prima a următorului, aceeași lungime, fără cod):
+     nu se alege la întâmplare între două poziții identice.
+  Poziția aleasă se tratează exact ca o serie unică (bucata din stoc, `cod_diferit_pachet`, `km_diferit_pachet`). Ecranele (importul și re-legarea) arată
+  vizibil câte suduri au fost departajate și câte au rămas în conflict (`departajari()` din `src/lib/izoDosarRelega.js`); regula e DOAR pe server.
+  Amprenta re-legării include și lungimea stocată a rândurilor dosar.
 * **`fn_izo_dosar_relega_plan(p_proiect, p_tronson) → jsonb`** (DEFINER, STABLE, nu scrie): rândurile `izo_dosar_suduri` ale sudurilor dosar **neanulate**
   ale tronsonului; cheia = `T<n>S<nr><sufix>` (ca „dispărutele”). Întoarce `{ tronson_nr, numar: { total, schimbate, neschimbate }, inainte: { teava, bucata,
   nerezolvata, ambigua, fara_serie }, dupa: { … }, tranzitii: { "din>in": n }, randuri: [{ dosar_id, sudura_id, cheie, rand, serie, din: { legatura, teava_id,
@@ -241,4 +256,5 @@ pe 405 / 419 / 439 de suduri. Pachetele există acum; reimportul aceleiași foi 
   `src/lib/izoDosarRelega.js`): „Recalculează legăturile cu pachetele” → tabelul „Acum / După” pe tip, tranzițiile, rândurile, avertismentele → motiv +
   confirmare → „Aplică re-legarea (N)” → rezultatul. Blocat cât importul are o aplicare în curs / necunoscută.
 * **Revenirea** (`supabase/revenire/20270133a_izometrie_dosar_relega_ROLLBACK.sql`): refuză cât există rânduri în `izo_dosar_relegari`; repune planul
-  20270117a verbatim. Legăturile refăcute rămân (sunt cele pe care le-ar calcula și un import nou).
+  20270117a verbatim. Legăturile refăcute rămân (sunt cele pe care le-ar calcula și un import nou). Excepție: legăturile **departajate** (§7.1) scrise de
+  un import după migrare rămân și ele `teava`, dar planul 20270117a repus le-ar calcula `ambigua` → un reimport după revenire le arată ca schimbare de legătură.

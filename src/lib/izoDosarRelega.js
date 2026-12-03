@@ -59,6 +59,25 @@ export function listaTranzitii(t) {
 }
 
 /**
+ * Departajările din avertismentele serverului (r5: seria pe mai multe poziții = țeavă tăiată; regula e DOAR pe server, fn_izo_dosar_reconciliaza):
+ * câte suduri au fost legate după codul sudurii din pachet / după lungime și câte au rămas ambigue pentru că cele două criterii arată poziții diferite.
+ * Ecranul le arată vizibil (nu doar în lista pliată), ca omul să știe că nu sunt potriviri directe. Text = null când nu e nimic de spus.
+ */
+export function departajari(avertismente) {
+  const n = { sudura: 0, lungime: 0, conflict: 0 }
+  for (const a of Array.isArray(avertismente) ? avertismente : []) {
+    if (a?.cod === 'departajat_sudura') n.sudura++
+    else if (a?.cod === 'departajat_lungime') n.lungime++
+    else if (a?.cod === 'departajare_conflict') n.conflict++
+  }
+  const legate = n.sudura + n.lungime
+  const parti = []
+  if (legate) parti.push(`${legate} ${legate === 1 ? 'sudură legată' : 'suduri legate'} prin departajare (aceeași serie pe mai multe poziții — țeavă tăiată): ${n.sudura} după codul sudurii din pachet, ${n.lungime} după lungime (±0,01 m). Verifică poziția aleasă în avertismente (departajat_…).`)
+  if (n.conflict) parti.push(`${n.conflict} ${n.conflict === 1 ? 'sudură rămâne ambiguă' : 'suduri rămân ambigue'}: codul din pachet și lungimea arată poziții diferite (departajare_conflict) — de lămurit în pachet.`)
+  return { ...n, text: parti.length ? parti.join(' ') : null }
+}
+
+/**
  * Mesajele erorilor re-legării, pe aceeași clasificare ca importul (mapeazaEroareDosar: transportul întâi; 4xx = refuz cert). Re-legarea nu are cheie per
  * intenție: un răspuns pierdut se lămurește cu o previzualizare nouă (dacă a trecut, arată 0 schimbări; o aplicare repetată cu amprenta veche = PT412, HTTP 412).
  */

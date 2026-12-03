@@ -252,6 +252,136 @@ const acoperire = o => {
   return c
 }
 
+// ── (r5) DEPARTAJAREA seriei pe mai multe poziții (țevi tăiate; cerința 03.12.2026): pachetele cu bucăți, inserate ÎNAINTEA ambelor rulări ale bateriei
+// (seriile D1CA… nu apar în bateria veche, deci rezultatul ei rămâne octet cu octet). Pe T1: PL-A6 (20 de poziții) + PL-A8 (dublura de graniță);
+// pe T2: PL-A7 (prioritatea tronsonului). Lungimile cu 3 zecimale (executie_tevi.lungime_m numeric(8,3)): 6,011 dă |Δ| = 0,011 față de 6,00.
+const KA6 = 5006, KA7 = 5007, KA8 = 5008
+const POZ_DEP = [
+  // [pachet, poziție, serie, lungime, cod sudură]
+  [KA6, 1, 'D1CA0001', 1.5, 'GAZPET TR1 S201'], [KA6, 2, 'D1CA0001', 1.5, 'T1S202'],   // două bucăți egale (1,50 + 1,50): doar codul decide (forma lungă a codului → cheia T1S201)
+  [KA6, 3, 'D1CA0002', 4.2, null], [KA6, 4, 'D1CA0002', 7.8, null],                    // lungimi diferite, fără cod
+  [KA6, 5, 'D1CA0003', 5.0, null], [KA6, 6, 'D1CA0003', 6.011, null],                  // toleranța 0,010 / 0,011
+  [KA6, 7, 'D1CA0004', 3.0, 'T1S220'], [KA6, 8, 'D1CA0004', 9.0, null],                // codul pe 7, lungimea pe 8 = conflict
+  [KA6, 9, 'D1CA0005', 3.0, 'T1S230'], [KA6, 10, 'D1CA0005', 9.0, 'T1S231'],          // codul și lungimea de acord / în conflict
+  [KA6, 11, 'D1CA0006', null, null], [KA6, 12, 'D1CA0006', 2.0, null],                 // poziție fără lungime
+  [KA6, 13, 'D1CA0008', 2.0, null], [KA6, 14, 'D1CA0008', 3.0, null],                  // + o poziție pe T2 (PL-A7) cu 4,00: nu e candidat pe T1
+  [KA6, 15, 'D1CA0010', 4.0, 'T1S998'], [KA6, 16, 'D1CA0010', 5.0, 'T1S997'],          // aleasă pe lungime, cu alt cod → și cod_diferit_pachet
+  [KA6, 17, 'D1CA0012', 2.0, 'T1S320'], [KA6, 18, 'D1CA0012', 3.0, 'T1S320'], [KA6, 19, 'D1CA0012', 5.0, null],  // același cod pe două poziții
+  [KA6, 20, 'D1CA0007', 12.0, 'T1S250'], [KA8, 1, 'D1CA0007', 12.0, null],             // dublura de graniță (ultima din PL-A6 = prima din PL-A8)
+  [KA7, 1, 'D1CA0008', 4.0, null], [KA7, 2, 'D1CA0009', 6.0, null], [KA7, 3, 'D1CA0009', 7.0, null]]   // pe T2
+const PACHETE_DEP = `
+INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full, km_start_m) VALUES (${KA6}, ${PA}, ${TA1}, 'PL-A6', 300), (${KA8}, ${PA}, ${TA1}, 'PL-A8', 900),
+  (${KA7}, ${PA}, ${TA2}, 'PL-A7', 2500);
+INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES
+  ${POZ_DEP.map(([k, p, s, l, c]) => `(${k}, ${p}, 'teava', '${s}', 'SA00009', ${l ?? 'NULL'}, ${c ? `'${c}'` : 'NULL'})`).join(',\n  ')};
+INSERT INTO public.magazie_bucati (proiect_id, serie, sarja, provenienta, stare, tip_cod) VALUES (${PA}, 'D1CA0002', 'SA00009', 'beneficiar', 'pe_tronson', 'teava');`
+// payload-urile departajării (T1) + rezultatul AȘTEPTAT, scris de mână din regula cerinței: legătura | poziția aleasă (pachet#poziție) | bucata | avertismentele rândului
+const dr = (r, ind, serie, lung, extra = {}) => rand(r, ind, serie, { lungime_m: lung, ...extra })
+const DEP = [
+  ['DEP1', payload('d1', 'T1', [
+    dr(1, 'T1S201', 'D1CA0001', 1.5, { km_m: 5000 }), dr(2, 'T1S202', 'D1CA0001', 1.5), dr(3, 'T1S203', 'D1CA0001', 1.5),
+    dr(4, 'T1S210', 'D1CA0002', 4.2), dr(5, 'T1S211', 'D1CA0002', 7.81), dr(6, 'T1S212', 'D1CA0002', 7.79), dr(7, 'T1S213', 'D1CA0003', 6.0), dr(8, 'T1S214', 'D1CA0003', 5.01),
+    dr(9, 'T1S220', 'D1CA0004', 9.0), dr(10, 'T1S230', 'D1CA0005', 3.0), dr(11, 'T1S231', 'D1CA0005', 3.0), dr(12, 'T1S240', 'D1CA0002', null),
+    dr(13, 'T1S241', 'D1CA0006', 5.0), dr(14, 'T1S242', 'D1CA0006', 2.0), dr(15, 'T1S260', 'D1CA0008', 4.0), dr(16, 'T1S261', 'D1CA0008', 3.0),
+    dr(17, 'T1S270', 'D1CA0009', 7.0), dr(18, 'T1S300', 'D1CA0010', 4.0), dr(19, 'T1S250', 'D1CA0007', 12.0), dr(20, 'T1S251', 'D1CA0007', 12.0),
+    // rânduri fără departajare (paritatea pe ce nu e 'ambigua'): țeava unică, bucata din stoc, seria ambiguă nedepartajabilă (254CA00013: două poziții 12,30 pe T2)
+    dr(21, 'T1S108', '254CA00001', 12.37, { km_m: 48.97 }), dr(22, 'T1S105', '254CA00004', 12.37), dr(23, 'T1S106', '254CA00013', 12.37), dr(24, 'T1S104', '254CA99999', 12.37)]), {
+    T1S201: 'teava|PL-A6#1|-|departajat_sudura,km_diferit_pachet', T1S202: 'teava|PL-A6#2|-|departajat_sudura', T1S203: 'ambigua|-|-|serie_ambigua_pachete',
+    T1S210: 'teava|PL-A6#3|bucata|departajat_lungime', T1S211: 'teava|PL-A6#4|bucata|departajat_lungime', T1S212: 'teava|PL-A6#4|bucata|departajat_lungime',
+    T1S213: 'ambigua|-|-|serie_ambigua_pachete', T1S214: 'teava|PL-A6#5|-|departajat_lungime',
+    T1S220: 'ambigua|-|-|serie_ambigua_pachete,departajare_conflict', T1S230: 'teava|PL-A6#9|-|departajat_sudura', T1S231: 'ambigua|-|-|serie_ambigua_pachete,departajare_conflict',
+    T1S240: 'ambigua|-|-|serie_ambigua_pachete', T1S241: 'ambigua|-|-|serie_ambigua_pachete', T1S242: 'teava|PL-A6#12|-|departajat_lungime',
+    T1S260: 'ambigua|-|-|serie_ambigua_pachete', T1S261: 'teava|PL-A6#14|-|departajat_lungime', T1S270: 'teava|PL-A7#3|-|departajat_lungime',
+    T1S300: 'teava|PL-A6#15|-|departajat_lungime,cod_diferit_pachet', T1S250: 'teava|PL-A6#20|-|departajat_sudura', T1S251: 'ambigua|-|-|serie_ambigua_pachete',
+    T1S108: 'teava|-|-|', T1S105: 'bucata|-|bucata|', T1S106: 'ambigua|-|-|serie_ambigua_pachete', T1S104: 'nerezolvata|-|-|' }],
+  // același cod pe DOUĂ poziții (17, 18): lungimea alege doar una DINTRE ele; altfel conflict / ambiguă
+  ['DEP2', payload('d2', 'T1', [dr(1, 'T1S320', 'D1CA0012', 3.0)]), { T1S320: 'teava|PL-A6#18|-|departajat_lungime' }],
+  ['DEP3', payload('d3', 'T1', [dr(1, 'T1S320', 'D1CA0012', 5.0)]), { T1S320: 'ambigua|-|-|serie_ambigua_pachete,departajare_conflict' }],
+  ['DEP4', payload('d4', 'T1', [dr(1, 'T1S320', 'D1CA0012', 2.0)]), { T1S320: 'teava|PL-A6#17|-|departajat_lungime' }],
+  ['DEP5', payload('d5', 'T1', [dr(1, 'T1S320', 'D1CA0012', null)]), { T1S320: 'ambigua|-|-|serie_ambigua_pachete' }]]
+// poziția (pachet#poziție) a fiecărei țevi, citită ca postgres (pentru „poziția aleasă”)
+const pozitii = async db => new Map((await q(db, `SELECT t.id::text AS id, k.cod_document_full || '#' || t.poz_in_pachet AS p FROM public.executie_tevi t JOIN public.executie_pachete_lansare k ON k.id = t.pachet_id`)).map(x => [x.id, x.p]))
+const descrie = (p, poz) => Object.fromEntries(p.randuri.map(x => [x.cheie, [x.legatura,
+  x.teava_id == null ? '-' : (/^D/.test(x.serie || '') ? poz.get(String(x.teava_id)) : '-'), x.bucata_id == null ? '-' : 'bucata',
+  p.avertismente.filter(a => a.rand === x.rand).map(a => a.cod).join(',')].join('|')]))
+// forma „neutră” a unui plan: rândurile care erau 'ambigua' în planul VECHI și avertismentele lor scoase, amprenta și numărul nerezolvatelor scoase
+// → pe tot restul, planul nou trebuie să fie IDENTIC cu cel vechi
+const neutru = (p, ambigue) => JSON.stringify({ ...p, amprenta: null, numar: { ...p.numar, nerezolvate: null },
+  randuri: p.randuri.map(x => ambigue.has(x.rand) ? { rand: x.rand, cheie: x.cheie } : x), avertismente: p.avertismente.filter(a => !ambigue.has(a.rand)) })
+async function verificaDepPlan(b, vechiDep) {
+  const ab = [], poz = await pozitii(b)
+  for (const [k, pl, asteptat] of DEP) {
+    const r = await planText(b, 'MPA', PA, TA1, pl)
+    if (r.code) { ab.push(`${k}: eroare ${r.code} ${r.message}`); continue }
+    const nou = JSON.parse(r.rows[0].t), vechi = JSON.parse(vechiDep[k])
+    const ambigue = new Set(vechi.randuri.filter(x => x.legatura === 'ambigua').map(x => x.rand))
+    // (a) înainte de migrare: toate seriile D1CA… erau 'ambigua' (doar pe ele are voie să se schimbe ceva)
+    const neambigueD = vechi.randuri.filter(x => /^D1CA/.test(x.serie || '') && x.legatura !== 'ambigua').map(x => x.cheie)
+    if (neambigueD.length) ab.push(`${k}: înainte, rânduri D1CA… ne-ambigue: ${neambigueD.join(',')}`)
+    // (b) paritatea pe tot ce NU era 'ambigua'
+    if (neutru(nou, ambigue) !== neutru(vechi, ambigue)) ab.push(`${k}: în afara rândurilor 'ambigua', planul nou ≠ planul vechi`)
+    // (c) rezultatul departajării = cel scris de mână
+    const d = descrie(nou, poz)
+    const dif = Object.keys(asteptat).filter(c => d[c] !== asteptat[c])
+    if (dif.length || Object.keys(d).length !== Object.keys(asteptat).length) ab.push(`${k}: departajarea ≠ așteptat: ${dif.map(c => `${c} = ${d[c]} (aștepta ${asteptat[c]})`).join('; ')}`)
+    // (d) nerezolvatele scad exact cu rândurile departajate; avertismentele departajării au seria + poziția în detaliu
+    const departajate = nou.randuri.filter(x => ambigue.has(x.rand) && x.legatura !== 'ambigua').length
+    if (nou.numar.nerezolvate !== vechi.numar.nerezolvate - departajate) ab.push(`${k}: nerezolvate ${nou.numar.nerezolvate} ≠ ${vechi.numar.nerezolvate} − ${departajate}`)
+    for (const a of nou.avertismente.filter(a => /^departajat_/.test(a.cod))) {
+      const x = nou.randuri.find(y => y.rand === a.rand)
+      if (!x || x.teava_id == null) { ab.push(`${k}: avertismentul ${a.cod} fără rândul lui legat (rand ${a.rand})`); continue }
+      if (!a.detaliu.startsWith(`${x.cheie}: seria ${x.serie} pe `) || !a.detaliu.includes(` ${poz.get(String(x.teava_id)).replace('#', ' pozitia ')} (teava ${x.teava_id}) dupa `)) ab.push(`${k}: detaliul ${a.cod} @${x.cheie}: ${a.detaliu}`)
+    }
+  }
+  return ab
+}
+
+// ── (r5) departajarea în RE-LEGARE (cazul real: importul înaintea pachetelor cu țevi tăiate), pe un tronson T5 nou; paritatea cu planul de import ──
+const TA5 = 1205, KA51 = 5051, KA52 = 5052
+const PL5 = payload('l5', 'T5', [dr(41, 'T5S1', 'D5CA0001', 1.5), dr(42, 'T5S2', 'D5CA0001', 1.5), dr(43, 'T5S3', 'D5CA0002', 4.2), dr(44, 'T5S4', 'D5CA0003', 12.0),
+  dr(45, 'T5S5', 'D5CA0003', 12.0), dr(46, 'T5S6', 'D5CA0004', 9.0), dr(47, 'T5S7', 'D5CA0002', null)])
+const PACHETE_T5 = `
+INSERT INTO public.executie_pachete_lansare (id, proiect_id, tronson_id, cod_document_full, km_start_m) VALUES (${KA51}, ${PA}, ${TA5}, 'PL-A51', 9100), (${KA52}, ${PA}, ${TA5}, 'PL-A52', 9200);
+INSERT INTO public.executie_tevi (pachet_id, poz_in_pachet, tip_rand, serie_unica, sarja, lungime_m, sudura_cod) VALUES
+  (${KA51}, 1, 'teava', 'D5CA0001', 'SA00005', 1.5, 'T5S1'), (${KA51}, 2, 'teava', 'D5CA0001', 'SA00005', 1.5, 'T5S2'), (${KA51}, 3, 'teava', 'D5CA0002', 'SA00005', 4.2, NULL),
+  (${KA51}, 4, 'teava', 'D5CA0002', 'SA00005', 7.8, NULL), (${KA51}, 5, 'teava', 'D5CA0004', 'SA00005', 3.0, 'T5S6'), (${KA51}, 6, 'teava', 'D5CA0004', 'SA00005', 9.0, NULL),
+  (${KA51}, 7, 'teava', 'D5CA0003', 'SA00005', 12.0, 'T5S4'), (${KA52}, 1, 'teava', 'D5CA0003', 'SA00005', 12.0, NULL);`
+async function verificaDepartajare(db) {
+  const ab = []
+  const asteapta = (cond, msg, r) => { if (!cond) ab.push(msg + (r === undefined ? '' : ': ' + JSON.stringify(r).slice(0, 300))) }
+  try {
+    await db.exec(`INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) VALUES (${TA5}, ${PA}, 'T5', 9000, 12000)`)
+    let r = await importa(db, 'MPA', PA, TA5, 't5-l1', PL5, 'dosar T5 inainte de pachete')
+    if (r.code) throw new Error('importul T5: ' + r.message)
+    await db.exec(PACHETE_T5)
+    const poz = await pozitii(db)
+    r = await rplan(db, 'MPA', PA, TA5)
+    const v = r.rows?.[0]?.p
+    const randuri = v ? v.randuri.map(x => `${x.cheie}:${x.din.legatura}>${x.in.legatura}:${x.in.teava_id == null ? '-' : poz.get(String(x.in.teava_id))}`).sort().join(',') : r
+    asteapta(randuri === 'T5S1:nerezolvata>teava:PL-A51#1,T5S2:nerezolvata>teava:PL-A51#2,T5S3:nerezolvata>teava:PL-A51#3,T5S4:nerezolvata>teava:PL-A51#7,'
+      + 'T5S5:nerezolvata>ambigua:-,T5S6:nerezolvata>ambigua:-,T5S7:nerezolvata>ambigua:-',
+    're-legarea departajează: S1 / S2 (1,50 + 1,50) pe cod, S3 pe lungime, S4 pe cod la dublura de graniță; S5 (graniță, fără cod), S6 (conflict), S7 (fără lungime) rămân ambigue', randuri)
+    asteapta(v && v.avertismente.map(a => `${a.cod}@${a.cheie}`).sort().join(',') === 'departajare_conflict@T5S6,departajat_lungime@T5S3,departajat_sudura@T5S1,departajat_sudura@T5S2,departajat_sudura@T5S4,'
+      + 'serie_ambigua_pachete@T5S5,serie_ambigua_pachete@T5S6,serie_ambigua_pachete@T5S7', 'avertismentele re-legării (cu cheia sudurii)', v?.avertismente)
+    // paritatea plan de import ↔ re-legare pe aceeași foaie (aceeași funcție comună, lungimea din fișier = cea stocată)
+    const p = (await plan(db, 'MPA', PA, TA5, PL5)).rows?.[0]?.p
+    const propus = new Map((v?.randuri || []).map(x => [x.cheie, x.in]))
+    const cheiePar = x => [x.legatura, x.teava_id == null ? null : Number(x.teava_id), x.bucata_id == null ? null : Number(x.bucata_id), x.cod_pachet ?? null].join('|')
+    const nep = (p?.randuri || []).filter(x => cheiePar(x) !== cheiePar(propus.get(x.cheie) || {}))
+    asteapta(p && p.randuri.length === 7 && nep.length === 0, 'paritatea plan de import ↔ re-legare pe departajare (7 rânduri)', nep)
+    asteapta(p && JSON.stringify(p.avertismente.map(a => `${a.cod}@${a.rand}`).sort()) === JSON.stringify(v.avertismente.map(a => `${a.cod}@${a.rand}`).sort()),
+      'aceleași avertismente în planul de import și în re-legare', [p?.avertismente, v?.avertismente])
+    // aplicarea + idempotența
+    r = await relega(db, 'MPA', PA, TA5, 'tevi taiate departajate', v?.amprenta)
+    asteapta(r.rows?.[0]?.r?.schimbate === 7, 'aplicarea re-leagă cele 7 rânduri (4 țevi departajate, 3 ambigue)', r)
+    asteapta(await legaturi(db, TA5) === `1:teava:true:false:T5S1,2:teava:true:false:T5S2,3:teava:true:false:-,4:teava:true:false:T5S4,5:ambigua:false:false:-,6:ambigua:false:false:-,7:ambigua:false:false:-`,
+      'legăturile persistate după departajare', await legaturi(db, TA5))
+    r = await rplan(db, 'MPA', PA, TA5)
+    asteapta(r.rows?.[0]?.p?.numar?.schimbate === 0, 'a doua previzualizare: 0 schimbări', r.rows?.[0]?.p?.numar)
+  } catch (e) { ab.push('excepție: ' + String(e.message).slice(0, 300)) }
+  return ab
+}
+
 // ── cazul real (Lot 1): importul T4 ÎNAINTEA pachetelor, apoi pachetele ──
 // T4S1 L4CA0001 (pachet T4, cod T4S1; aceeași serie și pe un pachet T1 → același tronson câștigă), T4S2 L4CA0002 (cod T4S99 ≠ schema), T4S3 L4CA0003
 // (bucată în stoc), T4S4 L4CA0004 (de două ori pe T2 = ambiguă), T4S5 fără serie, T4S6 L4CA0006 (nicăieri), T4S7 L4CA0007 (anulată de reimportul PL2)
@@ -405,7 +535,7 @@ async function verificaDrepturi(db) {
       await db.exec('ROLLBACK')
       asteapta(r.code === '42501' && /permission denied/.test(r.message), 'service_role: fără EXECUTE', r)
     }
-    r = await ca(db, 'MPA', `SELECT public.fn_izo_dosar_reconciliaza(${PA}, ${TA4}, 4, 'T4S1', 'L4CA0001', NULL) AS x`); asteapta(r.code === '42501', 'funcția comună: fără EXECUTE pentru authenticated', r)
+    r = await ca(db, 'MPA', `SELECT public.fn_izo_dosar_reconciliaza(${PA}, ${TA4}, 4, 'T4S1', 'L4CA0001', NULL, 12.00) AS x`); asteapta(r.code === '42501', 'funcția comună: fără EXECUTE pentru authenticated', r)
     r = await rplan(db, 'MPA', PA, TB1); asteapta(r.code === '22023', 'tronsonul altui proiect = 22023', r)
     r = await rplan(db, 'MPA', PA, TAX); asteapta(r.code === '22023' && /nu are numar/.test(r.message), 'tronsonul fără număr = 22023', r)
     r = await rplan(db, 'OWNER', PA, TA4); asteapta(!r.code && r.rows[0].p.numar.schimbate === 4, 'owner-ul previzualizează', r)
@@ -430,7 +560,10 @@ async function verificaDrepturi(db) {
     }
     // calea scriitorului după migrare: un import nou (fn_izo_dosar_aplica → planul nou → funcția comună, ca postgres) se aplică și leagă corect
     r = await importa(db, 'MPA', PA, TA2, 't2-nou', payload('t2n', 'T2', [rand(1, 'T2S1', '254CA00007'), rand(2, 'T2S2', '254CA00013'), rand(3, 'T2S3', null)]))
-    asteapta(r.rows?.[0]?.r?.numar?.adaugate === 3 && await legaturi(db, TA2) === '1:teava:true:false:T2S1,2:ambigua:false:false:-,3:fara_serie:false:false:-', 'importul după migrare (calea izo_montaj_writer) leagă prin funcția comună', [r, await legaturi(db, TA2)])
+    // (r5) T2S2 pe 254CA00013 (două poziții pe PL-A2, codurile T2S2 / T2S3, aceeași lungime 12,30): departajată pe codul sudurii → poziția cu T2S2
+    asteapta(r.rows?.[0]?.r?.numar?.adaugate === 3 && await legaturi(db, TA2) === '1:teava:true:false:T2S1,2:teava:true:false:T2S2,3:fara_serie:false:false:-'
+      && r.rows[0].r.avertismente.map(a => `${a.cod}@${a.rand}`).join(',') === 'departajat_sudura@2',
+    'importul după migrare (calea izo_montaj_writer) leagă prin funcția comună (T2S2 departajată pe cod)', [r, await legaturi(db, TA2)])
   } catch (e) { ab.push('excepție: ' + String(e.message).slice(0, 300)) }
   return ab
 }
@@ -441,18 +574,28 @@ async function verificaParitate(mig = MIG, { cuRevenire = false } = {}) {
   const b = await bazaNoua()
   try {
     await pregatesteParitate(b)
+    await b.exec(PACHETE_DEP)   // (r5) țevile tăiate: serii noi, nefolosite de bateria veche
     const vechi = await ruleazaBaterie(b)
+    const depText = async () => { const o = {}; for (const [k, pl] of DEP) { const r = await planText(b, 'MPA', PA, TA1, pl); o[k] = r.code ? `EROARE ${r.code}: ${r.message}` : r.rows[0].t } return o }
+    const vechiDep = await depText()
     const a = await livreaza(b, mig)
     if (!a.ok) { ab.push('migrarea nu se aplică: ' + a.eroare.slice(0, 200)); return { ab, vechi } }
     const nou = await ruleazaBaterie(b)
     const dif = Object.keys(vechi).filter(k => vechi[k] !== nou[k])
     if (dif.length) ab.push(`paritate: ${dif.length} payload-uri diferă după migrare (${dif.slice(0, 5).join(', ')}): ${String(vechi[dif[0]]).slice(0, 160)} ≠ ${String(nou[dif[0]]).slice(0, 160)}`)
+    // (r5) departajarea: schimbă DOAR rândurile 'ambigua' de dinainte, exact cum cere regula
+    const errDep = Object.entries(vechiDep).filter(([, t]) => t.startsWith('EROARE'))
+    if (errDep.length) ab.push('bateria departajării înainte de migrare: ' + errDep.map(([k, t]) => k + ' ' + t.slice(0, 120)).join('; '))
+    else ab.push(...(await verificaDepPlan(b, vechiDep)).map(x => 'departajare: ' + x))
     if (cuRevenire) {
       const rv = await revino(b)
       if (!rv.ok) ab.push('revenirea: ' + rv.eroare.slice(0, 200))
       const dupaRev = await ruleazaBaterie(b)
       const dif2 = Object.keys(vechi).filter(k => vechi[k] !== dupaRev[k])
       if (dif2.length) ab.push(`paritate după revenire: ${dif2.length} diferă`)
+      const depRev = await depText()
+      const dif3 = Object.keys(vechiDep).filter(k => vechiDep[k] !== depRev[k])
+      if (dif3.length) ab.push(`departajarea după revenire: ${dif3.length} payload-uri diferă de planul 20270117a`)
     }
     return { ab, vechi }
   } finally { await b.close() }
@@ -488,7 +631,7 @@ console.log('0. validatorul runnerului, forma fișierelor, amprentele, planul no
   ok(md5(corp(M25, CAP_NORM)) === MD5_V31 && preMig.includes(`'${MD5_V31}'`) && preMig.includes(`'${MD5_V32}'`) && (NORM_V32 === null || md5(corp(NORM_V32, CAP_NORM)) === MD5_V32),
     `normalizatorul: v3.1 = ${MD5_V31.slice(0, 8)} (20270125a), v3.2 = ${MD5_V32.slice(0, 8)} (20270132a${NORM_V32 === null ? ', branch-ul indisponibil local: nereverificat' : ', din branch'})`)
   // amprentele NOI (postcondiția migrării și precondiția revenirii) = corpurile din migrare
-  const NOI = [['fn_izo_dosar_plan(bigint, bigint, jsonb)', 'CREATE OR REPLACE FUNCTION public.fn_izo_dosar_plan('], ['fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric)', 'CREATE FUNCTION public.fn_izo_dosar_reconciliaza('],
+  const NOI = [['fn_izo_dosar_plan(bigint, bigint, jsonb)', 'CREATE OR REPLACE FUNCTION public.fn_izo_dosar_plan('], ['fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric)', 'CREATE FUNCTION public.fn_izo_dosar_reconciliaza('],
     ['fn_izo_dosar_relega_plan(bigint, bigint)', 'CREATE FUNCTION public.fn_izo_dosar_relega_plan('], ['fn_izo_dosar_relega(bigint, bigint, text, text)', 'CREATE FUNCTION public.fn_izo_dosar_relega(']]
   ok(NOI.every(([s, c]) => { const m = md5(corp(MIG, c)); return postMig.includes(`('public.${s}', '${m}'`) && REV.includes(`('public.${s}', '${m}'`) }),
     'amprentele celor 4 corpuri din migrare apar în postcondiție și în precondiția revenirii: ' + NOI.map(([, c]) => md5(corp(MIG, c)).slice(0, 8)).join(' '))
@@ -508,7 +651,7 @@ console.log('0. validatorul runnerului, forma fișierelor, amprentele, planul no
   const asteptatScoase = [...blocVechi, '  -- toleranța km schemă ↔ pachet (metri): poz_km_m e întreg, documentele au centimetri; 1,00 m = ok, 1,01 m = avertisment', '  c_km_toleranta_m CONSTANT numeric := 1.00;',
     '  v_serie text; v_canon text; v_teava bigint; v_tn integer; v_tcod_pachet text; v_poz_km integer; v_bucata bigint; v_bn integer; v_leg text;']
   ok(i0 > 0 && i1 > i0 && JSON.stringify([...scoase].sort()) === JSON.stringify([...asteptatScoase].sort()) && puse.length === 10
-    && puse.includes('    v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, v_serie, v_km);')
+    && puse.includes('    v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, v_serie, v_km, v_lung);')
     && puse.filter(l => !l.trimStart().startsWith('--')).every(l => /v_rec|v_avert|jsonb_array_elements\(v_rec|v_serie text; v_teava/.test(l)),
   `planul nou = planul 20270117a fără blocul reconcilierii (${scoase.length} linii scoase, exact cele ${i1 - i0} ale blocului + 3 din DECLARE) și cu ${puse.length} linii puse (apelul funcției comune)`)
   // funcția comună conține interogările reconcilierii VERBATIM (cele două SELECT-uri și regula ramurilor)
@@ -518,6 +661,18 @@ console.log('0. validatorul runnerului, forma fișierelor, amprentele, planul no
   const sel2 = plan17.slice(plan17.indexOf("      SELECT count(*), min(b.id)"), plan17.indexOf('      IF v_tn = 1 THEN')).replace(/^    /gm, '')
   ok(sel1.length > 400 && fc.includes(sel1) && sel2.length > 150 && fc.includes(sel2) && fc.includes("c_km_toleranta_m CONSTANT numeric := 1.00;")
     && fc.includes("upper(regexp_replace(v_serie, '[[:space:]._/-]', '', 'g'))"), 'funcția comună: interogările pachete / stoc verbatim din 20270117a, toleranța 1,00 m mutată cu ele')
+  // (r5) departajarea: candidații = EXACT condiția numărătorii (aceeași clauză FROM … WHERE, spațiile normalizate), toleranța 0,01 m, ordinea criteriilor
+  const spatii = s => s.replace(/\s+/g, ' ').trim()
+  const whereNum = sel1.slice(sel1.indexOf('FROM public.executie_tevi t JOIN'), sel1.lastIndexOf(';'))
+  const iDep = fc.indexOf('  IF v_tn > 1 THEN\n    SELECT count(*) FILTER (WHERE c.cod)')
+  const whereDep = iDep > 0 ? fc.slice(fc.indexOf('FROM public.executie_tevi t JOIN', iDep), fc.indexOf(') c;', iDep)) : ''
+  const decizie = ["IF v_n_cod = 1 AND v_n_lung = 1 AND v_t_lung <> v_t_cod THEN v_crit := 'conflict';", "ELSIF v_n_cod = 1 THEN v_ales := v_t_cod; v_crit := 'sudura';",
+    "ELSIF v_n_lung = 1 AND v_n_cod = 0 THEN v_ales := v_t_lung; v_crit := 'lungime';", "ELSIF v_n_lung = 1 AND v_n_cod_lung = 1 THEN v_ales := v_t_lung; v_crit := 'lungime';",
+    "ELSIF v_n_lung = 1 THEN v_crit := 'conflict';"].map(s => fc.indexOf(s))
+  ok(whereNum.length > 300 && spatii(whereDep) === spatii(whereNum) && fc.includes('c_lung_toleranta_m CONSTANT numeric := 0.01;')
+    && fc.includes('ELSE abs(t.lungime_m - p_lung) <= c_lung_toleranta_m END AS lung') && decizie.every((x, i) => x > iDep && (i === 0 || x > decizie[i - 1]))
+    && fc.indexOf('  IF v_tn = 1 OR v_ales IS NOT NULL THEN') > decizie[4],
+  'departajarea: aceeași condiție a candidaților ca numărătoarea (prioritatea tronsonului), toleranța 0,01 m (≤), conflictul verificat înaintea alegerii')
   // poarta 0e: funcțiile EXPUSE (EXECUTE pentru authenticated) fără cuvintele interzise, nici în comentarii
   for (const cap of ['CREATE OR REPLACE FUNCTION public.fn_izo_dosar_plan(', 'CREATE FUNCTION public.fn_izo_dosar_relega_plan(', 'CREATE FUNCTION public.fn_izo_dosar_relega(', 'CREATE FUNCTION public.fn_izo_dosar_reconciliaza(']) {
     const f = functie(MIG, cap).toLowerCase()
@@ -671,7 +826,8 @@ console.log('3. comportamentul, ca authenticated cu JWT-ul fiecărui cont sintet
   const { ab, vechi } = await verificaParitate(MIG, { cuRevenire: true })
   const c = acoperire(vechi)
   const erori = Object.entries(vechi).filter(([, t]) => t.startsWith('EROARE'))
-  ok(ab.length === 0, `(a) paritatea planului de import: ${BATERIE.length} payload-uri identice octet cu octet (cu amprenta) înainte / după migrare și după revenire` + (ab.length ? ': ' + ab.join(' | ') : ''))
+  ok(ab.length === 0, `(a) paritatea planului de import: ${BATERIE.length} payload-uri identice octet cu octet (cu amprenta) înainte / după migrare și după revenire;`
+    + ` departajarea (${DEP.length} payload-uri, ${DEP.reduce((n, [, , e]) => n + Object.keys(e).length, 0)} rânduri): schimbă doar rândurile 'ambigua', exact ca regula scrisă de mână; după revenire = planul vechi` + (ab.length ? ': ' + ab.join(' | ') : ''))
   ok(Object.values(c).every(n => n > 0) && erori.length === 0, '(a) bateria acoperă toate ramurile reconcilierii: ' + JSON.stringify(c) + (erori.length ? ' ERORI: ' + erori.map(([k, t]) => k + ' ' + t.slice(0, 80)).join('; ') : ''))
 }
 {
@@ -688,6 +844,14 @@ console.log('3. comportamentul, ca authenticated cu JWT-ul fiecărui cont sintet
   if (!a.ok) throw new Error('migrarea nu se aplică pentru drepturi: ' + a.eroare)
   const ab = await verificaDrepturi(b)
   ok(ab.length === 0, '(c) drepturile, citirea urmei, imuabilitatea, importul după migrare' + (ab.length ? ': ' + ab.join(' | ') : ''))
+  await b.close()
+}
+{
+  const b = await bazaNoua()
+  const a = await livreaza(b, MIG)
+  if (!a.ok) throw new Error('migrarea nu se aplică pentru departajare: ' + a.eroare)
+  const ab = await verificaDepartajare(b)
+  ok(ab.length === 0, '(d) departajarea în re-legare (țevi tăiate pe T5): cod, lungime, dublura de graniță, conflict, fără lungime; paritate cu planul de import; aplicare + idempotență' + (ab.length ? ': ' + ab.join(' | ') : ''))
   await b.close()
 }
 
@@ -717,7 +881,7 @@ console.log('4. revenirea: aplicare → revenire → starea exactă → reaplica
   await b.close()
   for (const [eticheta, pregatire] of [
     ['o funcție fn_izo_dosar_ în plus', `CREATE FUNCTION public.fn_izo_dosar_x() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$; ${RESTAMP}`],
-    ['funcția comună cu alt corp', `CREATE OR REPLACE FUNCTION public.fn_izo_dosar_reconciliaza(p_proiect bigint, p_tronson bigint, p_tnr integer, p_cheie text, p_serie text, p_km numeric) RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $f$ BEGIN RETURN '{}'::jsonb; END $f$; ${RESTAMP}`],
+    ['funcția comună cu alt corp', `CREATE OR REPLACE FUNCTION public.fn_izo_dosar_reconciliaza(p_proiect bigint, p_tronson bigint, p_tnr integer, p_cheie text, p_serie text, p_km numeric, p_lung numeric) RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $f$ BEGIN RETURN '{}'::jsonb; END $f$; ${RESTAMP}`],
     ['o vedere peste urmă', 'CREATE VIEW public.zz_v AS SELECT id FROM public.izo_dosar_relegari'],
   ]) {
     const c = await bazaNoua()
@@ -733,7 +897,7 @@ console.log('4. revenirea: aplicare → revenire → starea exactă → reaplica
 console.log('5. MUTANȚI: comportamentali (verificările de la 3 îi prind), structurali (postcondițiile îi prind), pe revenire')
 const MUT_COMP = [
   ['M1 funcția comună: toleranța km 1,00 → 1,01', 'paritate', [['  c_km_toleranta_m CONSTANT numeric := 1.00;\n  v_serie text := ', '  c_km_toleranta_m CONSTANT numeric := 1.01;\n  v_serie text := ']]],
-  ['M2 funcția comună: fără prioritatea aceluiași tronson', 'paritate', [['     AND (k.tronson_id = p_tronson OR NOT EXISTS (SELECT 1 FROM public.executie_tevi t2', '     AND (true OR NOT EXISTS (SELECT 1 FROM public.executie_tevi t2']]],
+  ['M2 funcția comună: fără prioritatea aceluiași tronson', 'paritate', [['\n     AND (k.tronson_id = p_tronson OR NOT EXISTS (SELECT 1 FROM public.executie_tevi t2', '\n     AND (true OR NOT EXISTS (SELECT 1 FROM public.executie_tevi t2']]],
   ['M3 planul nou: avertismentele fără rândul din fișier', 'paritate', [["a.x || jsonb_build_object('rand', (r->>'rand')::integer) ORDER BY a.i", 'a.x ORDER BY a.i']]],
   ['M4 funcția comună: bucata păstrată și când stocul e ambiguu', 'paritate', [['    IF v_bn <> 1 THEN v_bucata := NULL; END IF;\n    v_cod_pachet := v_tcod_pachet;', '    v_cod_pachet := v_tcod_pachet;']]],
   ['M5 previzualizarea re-legării ia și sudurile anulate', 'relega', [["            WHERE s.proiect_id = p_proiect AND s.tronson_id = p_tronson AND s.stare <> 'anulata' AND public.fn_izo_sudura_sursa(s.sursa) = 'dosar'\n            ORDER BY x.id LOOP",
@@ -749,6 +913,21 @@ const MUT_COMP = [
   ['M13 aplicarea cu lock-ul pe proiect doar PARTAJAT', 'relega', [['  PERFORM public.fn_izo_lock_proiect(p_proiect, true);\n', '  PERFORM public.fn_izo_lock_proiect(p_proiect, false);\n']]],
   ['M11 amprenta re-legării fără starea tronsonului', 'relega',[["  RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to('relega|' || v_rez::text || '|' || v_stare::text, 'UTF8')), 'hex'));",
     "  RETURN v_rez || jsonb_build_object('amprenta', encode(sha256(convert_to('relega|' || v_rez::text, 'UTF8')), 'hex'));"]]],
+  // (r5) departajarea: fiecare criteriu, toleranța, conflictul, unicitatea, candidații, avertismentul, cele două apeluri
+  ['D1 toleranța lungimii 0,01 → 0,011', 'paritate', [['c_lung_toleranta_m CONSTANT numeric := 0.01;', 'c_lung_toleranta_m CONSTANT numeric := 0.011;']]],
+  ['D2 toleranța lungimii 0,01 → 0,009', 'paritate', [['c_lung_toleranta_m CONSTANT numeric := 0.01;', 'c_lung_toleranta_m CONSTANT numeric := 0.009;']]],
+  ['D3 lungimea cu < în loc de ≤', 'paritate', [['abs(t.lungime_m - p_lung) <= c_lung_toleranta_m', 'abs(t.lungime_m - p_lung) < c_lung_toleranta_m']]],
+  ['D4 fără criteriul codului de sudură', 'paritate', [["ELSE coalesce((public.fn_sud_cod_normalizeaza(t.sudura_cod, p_tnr)->>'cheie') = p_cheie, false) END AS cod", 'ELSE false END AS cod']]],
+  ['D5 codul comparat brut (fără normalizator)', 'paritate', [["ELSE coalesce((public.fn_sud_cod_normalizeaza(t.sudura_cod, p_tnr)->>'cheie') = p_cheie, false) END AS cod", 'ELSE coalesce(t.sudura_cod = p_cheie, false) END AS cod']]],
+  ['D6 fără criteriul lungimii', 'paritate', [['ELSE abs(t.lungime_m - p_lung) <= c_lung_toleranta_m END AS lung', 'ELSE false END AS lung']]],
+  ['D7 fără verificarea conflictului (codul câștigă)', 'paritate', [["IF v_n_cod = 1 AND v_n_lung = 1 AND v_t_lung <> v_t_cod THEN v_crit := 'conflict';", "IF false THEN v_crit := 'conflict';"]]],
+  ['D8 lungimea alege și când sunt mai multe poziții (min id)', 'paritate', [["ELSIF v_n_lung = 1 AND v_n_cod = 0 THEN v_ales := v_t_lung;", "ELSIF v_n_lung >= 1 AND v_n_cod = 0 THEN v_ales := v_t_lung;"]]],
+  ['D9 codul pe mai multe poziții: lungimea alege fără să fie dintre ele', 'paritate', [["ELSIF v_n_lung = 1 AND v_n_cod_lung = 1 THEN v_ales", "ELSIF v_n_lung = 1 THEN v_ales"]]],
+  ['D10 candidații departajării fără prioritatea tronsonului', 'paritate', [['\n               AND (k.tronson_id = p_tronson OR NOT EXISTS', '\n               AND (true OR NOT EXISTS']]],
+  ['D11 departajat fără avertisment', 'paritate', [["      v_avert := v_avert || jsonb_build_object('cod', 'departajat_' || v_crit, 'detaliu',", "      PERFORM jsonb_build_object('cod', 'departajat_' || v_crit, 'detaliu',"]]],
+  ['D12 planul de import fără lungime', 'paritate', [['v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, v_serie, v_km, v_lung);', 'v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, v_serie, v_km, NULL);']]],
+  ['D13 re-legarea fără lungimea stocată', 'departajare', [['v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, d.serie_teava, NULL, d.lungime_m);', 'v_rec := public.fn_izo_dosar_reconciliaza(p_proiect, p_tronson, v_tnr, v_cheie, d.serie_teava, NULL, NULL);']]],
+  ['D14 conflictul fără avertismentul lui', 'paritate', [["    IF v_conflict IS NOT NULL THEN v_avert := v_avert || jsonb_build_object('cod', 'departajare_conflict', 'detaliu', v_conflict); END IF;\n", '']]],
 ]
 const POST = s => s.slice(0, s.indexOf('DO $post$')) + s.slice(s.indexOf('END $post$;') + 'END $post$;'.length)
 for (const [eticheta, tip, lista] of MUT_COMP) {
@@ -759,14 +938,14 @@ for (const [eticheta, tip, lista] of MUT_COMP) {
   else {
     const b = await bazaNoua()
     const a = await livreaza(b, m)
-    ab = a.ok ? (tip === 'relega' ? await verificaRelega(b) : await verificaDrepturi(b)) : ['nu se aplică: ' + a.eroare.slice(0, 100)]
+    ab = a.ok ? (tip === 'relega' ? await verificaRelega(b) : tip === 'departajare' ? await verificaDepartajare(b) : await verificaDrepturi(b)) : ['nu se aplică: ' + a.eroare.slice(0, 100)]
     await b.close()
   }
   ok(ab.length > 0 && !/nu se aplică/.test(ab[0]), `${eticheta}: prins de verificări (${tip}) — ${String(ab[0] || 'NEPRINS').slice(0, 140)}`)
 }
 for (const [eticheta, lista] of [
   ['S1 funcția comună cu EXECUTE pentru authenticated', [['GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_relega_plan(bigint, bigint), public.fn_izo_dosar_relega(bigint, bigint, text, text) TO authenticated;',
-    'GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_relega_plan(bigint, bigint), public.fn_izo_dosar_relega(bigint, bigint, text, text), public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric) TO authenticated;']]],
+    'GRANT EXECUTE ON FUNCTION public.fn_izo_dosar_relega_plan(bigint, bigint), public.fn_izo_dosar_relega(bigint, bigint, text, text), public.fn_izo_dosar_reconciliaza(bigint, bigint, integer, text, text, numeric, numeric) TO authenticated;']]],
   ['S2 politica urmei USING (true)', [['FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL AND public.fn_izo_citire(proiect_id));\nREVOKE ALL ON FUNCTION public.fn_izo_dosar_reconciliaza', 'FOR SELECT TO authenticated USING (true);\nREVOKE ALL ON FUNCTION public.fn_izo_dosar_reconciliaza']]],
   ['S3 INSERT pe urmă pentru authenticated', [['GRANT SELECT ON public.izo_dosar_relegari TO authenticated;', 'GRANT SELECT, INSERT ON public.izo_dosar_relegari TO authenticated;']]],
   ['S4 USAGE pe secvența urmei pentru scriitor', [['GRANT SELECT ON public.izo_dosar_relegari TO authenticated;', 'GRANT SELECT ON public.izo_dosar_relegari TO authenticated; GRANT USAGE ON SEQUENCE public.izo_dosar_relegari_id_seq TO izo_montaj_writer;']]],
