@@ -11,6 +11,22 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
 * Modul: `src/ctc/pvlaIstoric.js` — DOCX / rândurile unui PDF cu text → câte o înregistrare pe PV; regulile deterministe:
   regex ancorate pe rubricile formularului (Nr. / Data, Faza, Elemente de identificare, Verificările, Concluzii,
   Se poate trece la), „TRONSON n”, „km a+bbb”, numărul PV-ului. Numerele trec prin helperii existenți (`parseNumar`, `kmInMm`).
+* **Regula „sigur” (gramatică strictă, după runda 14 de review):** o valoare e sigură DOAR dacă TOT textul rubricii (după
+  normalizare: majuscule, fără diacritice, liniuțe „-”, spațiile reduse la unul) se potrivește, de la primul la ultimul
+  caracter și într-un singur fel, cu o formă din gramatica rubricii. Orice rest neconsumat, caracter în plus sau a doua
+  potrivire posibilă → câmpul nu se citește, PV-ul iese „de verificat” cu motivul „text în afara formei: <restul>”.
+  Nu se caută „cea mai bună potrivire” în text liber.
+  * Nr.: `[puncte] CIFRE[literă de serie] [puncte]` (fără zero în față, seria lipită). Data: cele 5 forme din `citesteData` (zi / interval de zile), nimic după an.
+  * Elemente de identificare: `SEGMENT (( și | ; | , ) SEGMENT)* [.]`, cu `SEGMENT = [între] km a+bbb[.z] (– | ÷) km a+bbb[.z]`
+    sau `[la] km a+bbb[.z]` (metri = exact 3 cifre, zecimale fără zero la coadă).
+  * Faza: pe fiecare fază din catalog, o listă ÎNCHISĂ de forme (`GRAMATICA_FAZE`, scrisă după formularele reale „la SL”),
+    plus coada `[– TRONSON n][.]`. Din ea vin tronsonul, subtraversarea (drum `TDn D…`, `TA/TD/THC n` + nume de apă / „DE”,
+    `Pr. Nume TAn`, `CF …`), intervalul `TRa Sb ÷ TRc Sd`, „– N buc [suduri]”, lungimile `L= …m`, obiectul. Textul fazei în
+    afara formei: nimic din el; tronsonul rămâne cel al dosarului („TRONSON n”, sursa `dosar`).
+  * Proprietatea verificată în teste: pentru fiecare formă acceptată, un afix din `[. , / ÷ - litere cifre]` pus lângă o
+    valoare (cu și fără spații) nu mai dă „sigur” cu aceeași valoare; afixele cu spațiu sau fără literă / cifră nu mai dau
+    „sigur” deloc. Rămân „sigure” doar literele / cifrele lipite care formează alt token complet (ex. „TRONSON 17”), cu valoarea
+    nouă, întreagă. Excepții scrise: punctele formularului din jurul numărului PV și punctul final al rubricii.
 * Unealtă: `node scripts/ctc/pvla_import/citeste.mjs --iesire <dir> [--tronsoane <limite.json>] [--fara <text>]… <fișiere / foldere>`.
   Sursele se citesc DOAR; ieșirea pe NAS / Drive (Y:, Z:, G:, UNC) e refuzată. Scrie `pvla_istoric.json`, `pvla_istoric_<Tn>.json`, `raport.md`.
 
@@ -25,7 +41,7 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
 | `tronson` | `{ cod, sursa: 'text' | 'dosar' }`; text ≠ dosar = `null` + motiv „contradictoriu” |
 | `localizare` | `{ tip: interval | punct | ca_in_document, segmente, brut }`; `ca_in_document` = capetele exacte ale tronsonului (cu `--tronsoane`) |
 | `subtraversare` / `subtraversare_dedusa` | doar codul scris explicit (TA / TD / THC / CF); dedusa = între două PV-uri ale aceleiași subtraversări, aceeași zi (de confirmat) |
-| `obiect`, `cantitati` | doar ce scrie: tub de protecție / conductă; lungimi (`L = …m`), număr de suduri / curbe DOAR în forma formularului „– N buc” (altă formă = problemă, fără valoare), toate intervalele de suduri (text) |
+| `obiect`, `cantitati` | doar din forma completă a fazei: tub de protecție / conductă; lungimi (`L= …m`), număr de suduri / curbe („– N buc”), intervalul de suduri (`TRa Sb ÷ TRc Sd`, text); faza în afara formei = `{}` + motiv `faza_in_afara_formei` |
 | `planse_brut`, `proiect_nr`, `dispozitie`, `concluzii`, `se_poate_trece_la` | textele actului, întregi |
 | `texte_brute` | textul brut întreg al fiecărei rubrici (nr, data, faza, identificare, verificari, concluzii, se_poate), oricum s-ar fi citit valorile — pentru zona de import și cheia semantică |
 | `semnatari_roluri` | DOAR rolurile (ctc, sef_santier, diriginte, rte, proiectant); numele din subsol nu se citesc și nu ies nicăieri |

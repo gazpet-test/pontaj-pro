@@ -4,8 +4,9 @@
 // (scripts/ctc/pvla_import/citeste.mjs) și, la S4d, ecranul „Import PVLA din dosar”.
 //
 // Reguli (spec §2.10 + regula comună §5):
-//  • nimic „probabil”: o valoare intră doar dacă textul o scrie explicit și forma e recunoscută (regex ancorate, L13);
-//    altfel câmpul rămâne NULL, iar PV-ul iese „de_verificat” cu motivul (cod + fragment);
+//  • nimic „probabil”: o valoare intră doar dacă TOT textul rubricii are o formă din gramatica ei (expresii ancorate ^…$,
+//    o singură potrivire — vezi „gramatica strictă a rubricilor” mai jos, L13); altfel câmpul rămâne NULL, iar PV-ul iese
+//    „de_verificat” cu motivul „text în afara formei: <restul>”;
 //  • nimic nu dispare (L12): fiecare paragraf al unui PV e citit ca rubrică sau marcat „nerecunoscut”; numitorul
 //    fișierului (aparițiile titlului „… ce devin ascunse”, numărate separat) se compară cu PV-urile găsite;
 //  • conținutul actului se păstrează așa cum e scris (km în afara tronsonului, data inversată, „fără număr”): se marchează,
@@ -18,7 +19,7 @@ import JSZip from 'jszip'
 import { kmInMm } from '../conductaTronsonLogica.js'
 import { parseNumar } from '../izoDocumenteLogica.js'
 
-export const VERSIUNE_CITITOR = 'pvla-istoric-v1'
+export const VERSIUNE_CITITOR = 'pvla-istoric-v2'   // v2: gramatica strictă a rubricilor („sigur” doar la potrivire completă)
 export const STARI_CITIRE = ['sigur', 'de_verificat', 'necitit']
 export const ROLURI = ['ctc', 'sef_santier', 'diriginte', 'rte', 'proiectant']
 
@@ -69,9 +70,6 @@ export function normalizeazaText(s) {
 }
 
 const spatii = s => String(s ?? '').replace(/\s+/g, ' ').trim()
-// Un token (număr de tronson, cod de subtraversare, capăt de interval) se ia doar ÎNTREG: după el nu urmează literă / cifră și nici
-// „. , / ÷ -” urmat de cifră („TRONSON 1.2”, „TD5,6”, „S5/1”, „TRONSON 1-2”) — altfel e ilizibil, nu prefixul lui.
-const TOKEN_INTREG = String.raw`(?![\d\p{L}]|\s*[.,/÷-]\s*\d)`
 // o rubrică are conținut doar dacă are măcar o literă sau o cifră (punctele / liniuțele formularului = necompletat)
 const areContinut = s => /[\p{L}\p{N}]/u.test(String(s ?? ''))
 const fragment = (s, n = 80) => { const t = spatii(s); return t.length > n ? t.slice(0, n - 1) + '…' : t }
@@ -152,12 +150,14 @@ export function rolurileDinText(text) {
   return r
 }
 
-/** Numărul PV-ului din textul dintre „Nr.” și „Data”. */
+/**
+ * Numărul PV-ului din textul dintre „Nr.” și „Data”. Gramatica: [punctele formularului] CIFRE[LITERĂ DE SERIE] [punctele
+ * formularului] — tot textul; punctele (și spațiile) de la capete sunt locul de completat din formular, nimic altceva nu se scoate.
+ */
 export function citesteNumar(brut) {
-  // se scot punctele formularului de la capete; în interior se acceptă doar „cifre” + cel mult un spațiu + o literă de serie
-  const r = String(brut ?? '').replace(/^[\s.…_:-]+|[\s.…_:-]+$/g, '')
+  const r = String(brut ?? '').replace(/^[\s.…]+|[\s.…]+$/g, '')
   if (!r) return { fara_numar: true, brut: spatii(brut) }
-  const m = /^(\d{1,4}) ?([A-Za-z]?)$/.exec(r)
+  const m = /^([1-9]\d{0,3})([A-Za-z]?)$/.exec(r)
   if (!m) return { ilizibil: true, brut: spatii(brut) }
   const serie = m[2].toUpperCase()
   return { canonic: `${Number(m[1])}${serie}`, serie: serie || null, brut: spatii(brut) }
@@ -169,13 +169,14 @@ const valida = (a, l, z) => l >= 1 && l <= 12 && z >= 1 && z <= zileInLuna(a, l)
 
 /**
  * Data (sau intervalul de zile) scrisă pe PV → { inceput, sfarsit } ISO, fără obiecte Date (L17).
- * Forme: „zz.ll.aaaa”, „zz.ll.aaaa – zz.ll.aaaa”, „zz.ll – zz.ll.aaaa”, „zz – zz.ll.aaaa”.
+ * Forme (TOT textul rubricii, fără nimic înainte / după): „zz.ll.aaaa”, „zz.ll.aaaa – zz.ll.aaaa”, „zz.ll – zz.ll.aaaa”,
+ * „zz.ll. – zz.ll.aaaa”, „zz – zz.ll.aaaa”. Un punct sau alt caracter după an = în afara formei (ilizibil).
  * Rezultat: { inceput, sfarsit, brut } | { lipsa: true } | { ilizibil: true } (+ `motiv` la inversare / an dedus).
  */
 export function citesteData(brut) {
   const b = spatii(brut)
-  const n = normalizeazaText(b).replace(/[.\s]+$/g, '').replace(/\s*[-÷]\s*/g, '-').replace(/\s+/g, ' ')
-  if (!n || /^[.\s-]*$/.test(n)) return { lipsa: true, brut: b }
+  const n = normalizeazaText(b).replace(/\s*[-÷]\s*/g, '-')
+  if (!n || /^[.…\s-]*$/.test(n)) return { lipsa: true, brut: b }
   let m, a1, l1, z1, a2, l2, z2, anDedus = false
   if ((m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(n))) { z1 = z2 = +m[1]; l1 = l2 = +m[2]; a1 = a2 = +m[3] }
   else if ((m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})-(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(n))) { z1 = +m[1]; l1 = +m[2]; a1 = +m[3]; z2 = +m[4]; l2 = +m[5]; a2 = +m[6] }
@@ -192,52 +193,56 @@ export function citesteData(brut) {
   return r
 }
 
-// km în textul „Elemente de identificare”: „km1+584”, „km 0 + 834”, cu zecimale opționale. Forma metrilor (3 cifre) o
-// judecă helperul existent `kmInMm`; altceva („km1+50”, „km14+3550”) = ilizibil, nu reparat.
-// Tokenul se ia ÎNTREG (toate cifrele, toate zecimalele), ca validarea `kmInMm` să vadă forma scrisă, nu un prefix al ei.
-// Grupul 4 = orice coadă numerică lipită după zecimale („km1+000.12.34”): tokenul e atunci ilizibil, nu se taie.
-const RX_KM = /\bKM\s*(\d+)\s*\+\s*(\d+)(?:[.,](\d+))?((?:[.,]\d+)+)?/g
-const RX_KM_FARA_PREFIX = /\d\s*\+\s*\d/
+// ── gramatica strictă a rubricilor ───────────────────────────────────────────
+// REGULA (după runda 14 de review): o valoare e „sigură” DOAR dacă TOT textul rubricii (după normalizare: majuscule, fără
+// diacritice, liniuțe „-”, spațiile reduse la unul) se potrivește cu o formă din gramatica rubricii, de la primul la ultimul
+// caracter, într-un singur fel. Orice rest neconsumat, orice caracter în plus sau o a doua potrivire posibilă → câmpul NU se
+// citește, iar PV-ul iese „de verificat” cu motivul „text în afara formei: <restul>”. Nu se caută „cea mai bună potrivire”
+// în text liber și nu se adaugă gărzi pe cazuri: ce nu e în gramatică, nu e sigur (îl verifică inginerul CTC).
+// Excepții scrise în gramatică (nu „reparații”): punctele formularului din jurul numărului PV și punctul final al rubricii.
+const T = String.raw
+const normRubrica = s => spatii(normalizeazaText(s))
+const restInAfara = (n, poz) => `text în afara formei: ${fragment(n.slice(poz), 50) || '(nimic)'}`
+
+// km în „Elemente de identificare”: „km1+584”, „km 0 + 834”, zecimale opționale (1–3 cifre). Metrii = EXACT 3 cifre
+// („km1+50”, „km36+8487” = în afara formei). Valoarea o dă helperul existent `kmInMm` (L17).
+const KM = g => T`KM ?(?<${g}a>0|[1-9]\d{0,2}) ?\+ ?(?<${g}b>\d{3})(?:[.,](?<${g}c>\d{0,2}[1-9]))?`
+// un segment: interval „[între] km a – km b” (liniuță sau „÷”) SAU punct „[la] km a”; segmentele se leagă prin „și”, „;”, „,”
+const RX_SEGMENT_KM = new RegExp(T`(?:(?:INTRE )?${KM('x')} ?[-÷] ?${KM('y')}|(?:LA )?${KM('p')})`, 'y')
+const RX_LEGATURA_KM = / SI | ?; ?|, /y
 
 /**
  * Localizarea scrisă → { tip: 'interval'|'punct'|'ca_in_document', segmente: [{de_la_m, pana_la_m, inversat?}|{km_m}], brut }
- * sau { lipsa } / { ilizibil, motiv }. `limite` = { de_la_m, pana_la_m } ale tronsonului (opțional): capetele exacte →
- * „ca_in_document”; km în afara lor → motiv separat (`in_afara`), segmentele rămân cum sunt scrise.
+ * sau { lipsa } / { ilizibil, motiv }. Gramatica: SEGMENT ( („ și ” | „;” | „, ”) SEGMENT )* [punct final], tot textul.
+ * `limite` = { de_la_m, pana_la_m } ale tronsonului (opțional): capetele exacte → „ca_in_document”; km în afara lor →
+ * motiv separat (`in_afara`), segmentele rămân cum sunt scrise.
  */
 export function citesteLocalizare(brut, limite = null) {
   const b = spatii(brut)
-  const n = normalizeazaText(b)
+  const n = normRubrica(b)
   if (!n || /^[.\s]*$/.test(n)) return { lipsa: true, brut: b }
-  const bucati = n.split(/;|\bSI\b|,(?!\d)/)
   const segmente = []
-  const probleme = []
-  for (const buc of bucati) {
-    const toks = [...buc.matchAll(RX_KM)]
-    // ce rămâne după scoaterea km-ilor recunoscuți nu are voie să mai conțină un „a+b” (km fără prefix, ex. „km1+000 - 1+100”)
-    if (RX_KM_FARA_PREFIX.test(buc.replace(RX_KM, ' '))) { probleme.push(`km fără prefix „km”: ${fragment(buc, 40)}`); continue }
-    // LISTĂ ALBĂ a cuvintelor din jurul km-ilor: înainte doar „între” / „de la” / „la” / „din”; între doi km doar „–”, „÷”,
-    // „până la”; altfel („sau”, „ori”, „aprox.”, paranteze, text) segmentul e ilizibil — nu se inventează un interval / punct.
-    const rest = buc.replace(RX_KM, ' # ').replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '').trim()
-    if (!toks.length) {
-      if (rest && !/^[\s.,:;()-]*$/.test(rest)) probleme.push(`text fără km: ${fragment(buc, 40)}`)
-      continue
-    }
-    // „între” / „de la” cer DOUĂ capete în același segment („între km a și km b” se taie la „și” → „între a” singur = ilizibil,
-    // nu două puncte); un punct poate avea doar „la” / „din” / „zona”
-    const formaPunct = /^(?:(?:LA|DIN|ZONA) )?#$/
-    const formaInterval = /^(?:(?:INTRE|DE LA|LA|DIN|ZONA) )?# ?(?:-|÷|PANA LA|LA) ?#$/
-    if (!(toks.length === 1 ? formaPunct : formaInterval).test(rest)) { probleme.push(`altă formă decât „între km a – km b”: ${fragment(buc, 50)}`); continue }
-    const mm = toks.map(t => (t[4] ? NaN : kmInMm(`${t[1]}+${t[2]}${t[3] ? '.' + t[3] : ''}`)))
-    if (mm.some(x => !Number.isFinite(x))) { probleme.push(`km ilizibil: ${fragment(toks.map(t => t[0]).join(' / '), 40)}`); continue }
-    const m = mm.map(x => x / 1000)
-    if (m.length === 1) segmente.push({ km_m: m[0] })
-    else segmente.push(m[0] <= m[1] ? { de_la_m: m[0], pana_la_m: m[1] } : { de_la_m: m[1], pana_la_m: m[0], inversat: true })
+  let poz = 0, dupaSegment = 0
+  for (;;) {
+    RX_SEGMENT_KM.lastIndex = poz
+    const m = RX_SEGMENT_KM.exec(n)
+    if (!m) break
+    const g = m.groups
+    const mm = p => kmInMm(`${g[p + 'a']}+${g[p + 'b']}${g[p + 'c'] !== undefined ? '.' + g[p + 'c'] : ''}`)
+    const vals = (g.pa !== undefined ? [mm('p')] : [mm('x'), mm('y')])
+    if (vals.some(x => !Number.isFinite(x))) return { ilizibil: true, motiv: `km ilizibil: ${fragment(m[0], 40)}`, brut: b }
+    const v = vals.map(x => x / 1000)
+    if (v.length === 1) segmente.push({ km_m: v[0] })
+    else segmente.push(v[0] <= v[1] ? { de_la_m: v[0], pana_la_m: v[1] } : { de_la_m: v[1], pana_la_m: v[0], inversat: true })
+    poz = dupaSegment = m.index + m[0].length
+    RX_LEGATURA_KM.lastIndex = poz
+    const s = RX_LEGATURA_KM.exec(n)
+    if (!s) break
+    poz += s[0].length
   }
-  // plasa de siguranță: fiecare „KM” și fiecare „+” din text trebuie să aparțină unui km citit (ex. „km?+100” nu dispare tacit)
-  const toti = [...n.matchAll(RX_KM)].length
-  if ((n.match(/\bKM/g) || []).length !== toti || (n.match(/\+/g) || []).length !== toti) probleme.push('„km” / „+” fără valoare citibilă')
-  if (probleme.length) return { ilizibil: true, motiv: probleme.join('; '), brut: b }
-  if (!segmente.length) return { ilizibil: true, motiv: 'fără km', brut: b }
+  // după ultimul segment citit poate urma doar punctul final al rubricii
+  const rest = n.slice(dupaSegment)
+  if (!segmente.length || (rest !== '' && rest !== '.')) return { ilizibil: true, motiv: restInAfara(n, segmente.length ? dupaSegment : 0), brut: b }
   const intervale = segmente.filter(s => s.km_m === undefined)
   const puncte = segmente.filter(s => s.km_m !== undefined)
   if (intervale.length && puncte.length) return { ilizibil: true, motiv: 'intervale și puncte amestecate', brut: b }
@@ -260,113 +265,121 @@ export function clasificaFaza(text) {
   return { cod: null, motiv: potriviri.length ? `ambiguă: ${potriviri.join(', ')}` : 'nerecunoscută' }
 }
 
-/** Tronsonul scris în text („TRONSON 5”, „tronsonul nr. 5”); mai multe numere diferite = ambiguu. */
-export function tronsonDinText(text) {
-  const n = normalizeazaText(text)
-  // numărul se ia ÎNTREG: lipit de literă / cifră / „-” / „/” + cifră („TRONSON 12A”, „TRONSON 1-2”) = ilizibil, nu prefixul;
-  // fiecare „TRONSON” din text trebuie să dea un număr
-  const valide = [...n.matchAll(new RegExp(String.raw`\bTRONSON(?:UL|ULUI)?\s*(?:NR\.?\s*)?(\d{1,2})${TOKEN_INTREG}`, 'gu'))]
-  if ((n.match(/\bTRONSON(?:UL|ULUI)?\b/g) || []).length !== valide.length) return { ilizibil: true }
-  const nr = new Set(valide.map(m => Number(m[1])))
-  if (nr.size === 1) return { cod: `T${[...nr][0]}` }
-  if (nr.size > 1) return { ambiguu: [...nr].sort((a, b) => a - b).map(x => `T${x}`) }
-  return null
-}
-
 /** Tronsonul din calea fișierului (dosarul „TRONSON n”). */
 export function tronsonDinCale(cale) {
   const m = /(?:^|[\\/])TRONSON\s*(\d{1,2})(?:[\\/]|$)/i.exec(String(cale ?? ''))
   return m ? `T${Number(m[1])}` : null
 }
 
-/** Subtraversarea numită explicit în textul fazei: TA / TD / THC + număr, „CF” / „cale ferată”. */
-export function subtraversareDinText(text) {
-  const n = normalizeazaText(text)
-  // codul se ia ÎNTREG („TD5A”, „TD5/6” = ambiguu, nu „TD5”); fiecare apariție „TA|TD|THC + cifră” trebuie să fie un cod valid
-  const valide = [...n.matchAll(new RegExp(String.raw`\b(THC|TA|TD)\s*-?\s*(\d{1,3})${TOKEN_INTREG}`, 'gu'))]
-  const toate = [...n.matchAll(/\b(THC|TA|TD)\s*-?\s*\d[\w/.-]*/g)].map(m => m[0].replace(/\s+/g, ''))
-  if (toate.length !== valide.length) return { ambiguu: toate }
-  const coduri = new Set(valide.map(m => `${m[1]}${Number(m[2])}`))
-  if (/\bCF\b|\bCALE(?:A|II)?\s+FERAT[AE]\b/.test(n)) coduri.add('CF')
-  if (coduri.size === 1) return { cod: [...coduri][0] }
-  if (coduri.size > 1) return { ambiguu: [...coduri].sort() }
-  return null
+// ── gramatica rubricii „Faza din lucrare supusă verificării” ──────────────────
+// Din rubrica fazei se citesc: tronsonul, subtraversarea (TA / TD / THC + număr sau CF), intervalul de suduri, numărul de
+// suduri / curbe, lungimile și obiectul (curățare / izolare). Rubrica are, pe fiecare fază din catalog, o listă ÎNCHISĂ de
+// forme (scrise după formularele reale); valorile vin doar din grupurile formei care a consumat TOT textul:
+//   FAZA := DESCRIERE [ SEP „TRONSON” n ] [ „.” ]
+// Piesele (fiecare cu forma ei exactă, fără variante „apropiate”):
+const CUV = T`(?!TRONSON\b|KM\b|SI\b|DRUM\b)[A-Z]{2,}`                    // un cuvânt dintr-un nume (≥ 2 litere)
+const DN = T`DN\d{3}`
+const SPEC = T`\(\d{3} X \d{1,2}\.\d{1,2} MM(?:, L\d{3}NE)?\)`           // „(610 x 7.10 mm, L360NE)”
+const LUNG = g => T`L= ?(?<${g}>(?:0|[1-9]\d{0,4})(?:[.,]\d?[1-9])?) ?M`              // „L= 561m”, „L= 97.6m”, „L= 475,8m”, „L= 972 m”
+const NR_BUC = g => T`(?: - | -|- )(?<${g}>[1-9]\d{0,3}) ?BUC`             // „– 84 buc”, „– 37buc”, „L360NE -2 buc”, „sudurilor– 32buc” (liniuța lipită de AMBELE părți, „X-2”, nu)
+const INTERVAL = T`(?: - | )TR(?<i1>[1-9]\d?) S(?<s1>[1-9]\d{0,3}) ÷ TR(?<i2>[1-9]\d?) S(?<s2>[1-9]\d{0,3})`   // „TR1 S1 ÷ TR1 S108”
+const COD_ST = T`(?<stc>THC|TA|TD) ?(?<stn>[1-9]\d{0,2})`
+const APA = T`PR?\. ${CUV}(?: ${CUV})*`                                   // „P. Husnita”, „Pr. Zegaia”, „P. Cosustea Mica”
+// subtraversarea: drum („drum TD6 DC16”, „drum TD4 DJ 607A”), cod + nume de apă / „DE”, nume de apă + cod, cale ferată
+const SUBTR = [
+  T`DRUM ${COD_ST} D[CJN](?: ?\d{1,4}[A-Z]?)?`,
+  T`${COD_ST}(?:(?: -)? ${APA}| DE)?`,
+  T`PR?\. ${CUV} ${COD_ST}`,          // numele ÎNAINTEA codului: un singur cuvânt („Pr. Zegaia TA1”), ca un cuvânt în plus lângă cod să nu treacă drept nume
+  T`(?<cf>CF) (?:${CUV}[ /])*${CUV}(?:, VARIANTA \d{1,2}(?: ${CUV})+)?(?:, LA KM \d{1,3}\+ ?\d{3})?`,
+]
+const SUBTRAV = T`SUBTRAVERSAREA? {S}`
+const SUDURI = T`DIN ZONA SUDURILOR(?<tub> TUBULUI DE PROTECTIE ${DN})?(?:${INTERVAL})?(?:${NR_BUC('ns')})?`
+const PENTRU_CURBE = T`PENTRU MONTAREA CONDUCTEI SI CURBELOR CARE FORMEAZA ${SUBTRAV}`
+const INTRODUCERE = T`INTRODUCERE TEAVA ${DN} ${SPEC} PROTEJATA MECANIC, ${LUNG('l1')} PRIN TUBUL DE PROTECTIE ${DN}, ${LUNG('l2')} IZOLAT SI PROTEJAT MECANIC`
+// (o formă cu subtraversare opțională se scrie ca DOUĂ forme — fără / cu {S} — altfel textul fără subtraversare s-ar potrivi
+// cu fiecare variantă a lui {S} și ar ieși „mai multe forme posibile”)
+export const GRAMATICA_FAZE = {
+  CULOAR: [T`REALIZAREA CULOARULUI DE LUCRU CU DECOPERTAREA STRATULUI VEGETAL PENTRU MONTAJUL CONDUCTEI DE TRANSPORT GAZE NATURALE CU DIAMETRUL ${DN}`],
+  MONTAJ_FIR: [T`MONTARE TEAVA ${DN} ${SPEC} PROTEJATA (?:ANTICOROZIV|MECANIC), ${LUNG('l1')} PE CULOAR DE LUCRU(?:${NR_BUC('ns')} SUDURI)?`],
+  SUBTR_MONTAJ: [T`MONTARE TEAVA ${DN} ${SPEC} PROTEJATA (?:ANTICOROZIV|MECANIC), ${LUNG('l1')}`],
+  LANSARE: [T`LANSARE TEAVA ${DN} ${SPEC} PROTEJATA ANTICOROZIV, ${LUNG('l1')}(?: PE CULOAR DE LUCRU)?`],
+  MONTAJ_CURBA: [T`MONTARE CURBA CMF Ø\d{3} X \d{1,2}\.\d{1,2} MM L\d{3}NE${NR_BUC('nc')}`],
+  CURATARE_SUDURI: [T`CURATARE SUPRAFETE METALICE ${SUDURI}`],
+  IZOLARE_SUDURI: [T`IZOLARE PORTIUNI DE CONDUCTA(?: ${DN} ${SPEC})? ${SUDURI}`],
+  SANT: [
+    T`EXECUTIE SANT CONDUCTA`,
+    T`EXECUTIE SANT CONDUCTA ${PENTRU_CURBE}`,
+    T`EXECUTIE SANT CONDUCTA PENTRU MONTAREA TUBULUI DE PROTECTIE ${DN} SI A CONDUCTEI ${DN} CARE FORMEAZA ${SUBTRAV}`,
+  ],
+  PAT: [T`EXECUTIE PAT DIN PAMANT MARUNTIT`, T`EXECUTIE PAT DIN PAMANT MARUNTIT LA SANT CONDUCTA ${PENTRU_CURBE}`],
+  ASTUPARE: [
+    T`ASTUPAT(?: SI COMPACTAT)? SANT CONDUCTA`,
+    T`ASTUPAT SANT CONDUCTA(?: LA SANT CONDUCTA)? ${PENTRU_CURBE}`,
+    T`ASTUPAT SANT CONDUCTA LA ${SUBTRAV}`,
+  ],
+  REDARE_TEREN: [T`(?:READUCERE|REDARE) TEREN LA STAREA INITIALA`],
+  SUBTR_GROPI_POZITIE: [T`EXECUTIE GROPI DE POZITIE LA ${SUBTRAV}`],
+  SUBTR_MONTAJ_TUB: [T`MONTARE TUB DE PROTECTIE ${DN}, ${LUNG('l1')} PENTRU ${SUBTRAV}`],
+  SUBTR_INTRODUCERE: [INTRODUCERE, T`${INTRODUCERE} ${SUBTRAV}`],
 }
-
-const FAZE_PE_SUDURI = new Set(['CURATARE_SUDURI', 'IZOLARE_SUDURI'])
-// cuvinte care, înaintea „– N buc”, fac din N o aproximare / o limită / un capăt, nu o cantitate exactă
-const CALIFICATORI = new Set(['APROX', 'APROXIMATIV', 'CCA', 'CIRCA', 'MAX', 'MAXIM', 'MAXIMUM', 'MIN', 'MINIM', 'MINIMUM', 'PESTE', 'SUB',
-  'PANA', 'LA', 'DE', 'DIN', 'INTRE', 'SI', 'SAU', 'PUTIN', 'MULT', 'ESTIMAT', 'ESTIMATIV', 'PROBABIL', 'PARTIAL', 'RESTUL'])
+// coada: tronsonul („– TRONSON 5”, „-TRONSON 10”, „ TRONSON 2”) și punctul final al rubricii
+const COADA = T`(?:(?: ?- ?| )TRONSON (?<tr>[1-9]\d?))?\.?`
+// Pentru MOTIV (nu pentru citire): cel mai lung început al textului care urmează forma, cuvânt cu cuvânt. Forma se taie la
+// spațiile de pe nivelul de sus (nu în paranteze / clase, nu înaintea unui cuantificator) și se pune în lanț opțional
+// „a(?: b(?: c)?)?”, ca restul raportat să înceapă exact unde textul iese din formă.
+function lantPrefix(src) {
+  const bucati = []
+  let ad = 0, clasa = false, start = 0
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]
+    if (c === '\\') { i++; continue }
+    if (clasa) { if (c === ']') clasa = false; continue }
+    if (c === '[') clasa = true
+    else if (c === '(') ad++
+    else if (c === ')') ad--
+    else if (c === ' ' && ad === 0 && !/[?*+{]/.test(src[i + 1] ?? '')) { bucati.push(src.slice(start, i)); start = i + 1 }
+  }
+  bucati.push(src.slice(start))
+  return bucati.reduceRight((acc, b, k) => (k === 0 ? `(?:${b}${acc})` : `(?: ${b}${acc})?`), '')
+}
+// formele complete (o formă cu {S} se desface în câte una pe fiecare formă de subtraversare), compilate o singură dată
+export const compileazaGramatica = gramatica => Object.fromEntries(Object.entries(gramatica).map(([cod, forme]) => [cod,
+  forme.flatMap(f => (f.includes('{S}') ? SUBTR.map(s => f.replace('{S}', s)) : [f]))
+    .map(f => ({ complet: new RegExp(T`^(?:${f})${COADA}$`, 'u'), inceput: new RegExp(T`^${lantPrefix(f)}`, 'u') }))]))
+const FORME_FAZE = compileazaGramatica(GRAMATICA_FAZE)
 
 /**
- * Cantitățile scrise în textul fazei: lungimi (L = …m), număr de suduri, intervalul de suduri (text), număr de curbe.
- * Numărul de suduri: „N buc suduri” oriunde; la curățare / izolare și „– N buc” simplu (formularul scrie așa), dar nu „N buc curbe”.
+ * Rubrica fazei, citită pe gramatica fazei `cod` (din `clasificaFaza`) →
+ * { tronson, subtraversare, obiect, cantitati } dacă TOT textul are exact o formă din gramatică, altfel { motiv }.
+ * `cantitati`: { lungimi_m?, n_suduri?, nr_curbe?, intervale_suduri_brut? } — doar ce scrie forma.
+ * `forme` (doar pentru teste): o gramatică compilată cu `compileazaGramatica`.
  */
-export function citesteCantitati(text, cod = null) {
-  const b = String(text ?? '')
-  const n = normalizeazaText(b)
-  const r = {}
-  const probleme = []
-  const lung = [...n.matchAll(/\bL\s*=\s*(\d(?:[\d.,]|\s+(?=\d))*)\s*(?:ML|M)\b/g)]
-  // „L =” urmat de altceva decât un număr + „m” nu se ignoră tacit; „L ≈” e o aproximare, nu o valoare
-  const lFara = (n.match(/\bL\s*=/g) || []).length - lung.length
-  if (lFara > 0) probleme.push(`lungime ilizibilă (${lFara} × „L =” fără număr + m)`)
-  if (/\bL\s*≈/.test(n)) probleme.push('lungime aproximativă („L ≈”): nu se ia ca valoare')
-  if (lung.length) {
-    r.lungimi_m = []
-    for (const m of lung) {
-      const brutL = b.slice(m.index, m.index + m[0].length)
-      if (/\s/.test(m[1]) || /^\d{1,3}[.,]\d{3}$/.test(m[1])) { probleme.push(`lungime ambiguă (separator de mii sau zecimale?): ${spatii(brutL)}`); continue }
-      const x = parseNumar(m[1])
-      if (!Number.isFinite(x)) { probleme.push(`lungime ilizibilă: ${spatii(brutL)}`); continue }
-      r.lungimi_m.push(x)
-    }
+export function citesteFaza(text, cod, formeFaze = FORME_FAZE) {
+  const n = normRubrica(text)
+  const forme = formeFaze[cod]
+  if (!forme) return { motiv: `faza ${cod ?? '?'} nu are gramatică` }
+  const potriviri = forme.map(f => f.complet.exec(n)).filter(Boolean)
+  if (potriviri.length !== 1) {
+    if (potriviri.length > 1) return { motiv: `${potriviri.length} forme posibile pentru același text` }
+    // restul: ce rămâne după cel mai lung început care are forma (doar pentru motiv; nu se citește nimic din el)
+    const consumat = Math.max(0, ...forme.map(f => f.inceput.exec(n)?.[0].length ?? 0))
+    return { motiv: restInAfara(n, consumat) }
   }
-  // Numărul de suduri / curbe — LISTĂ ALBĂ: se ia doar în forma formularului, „<cuvânt sau cod> – N buc”: înaintea lui N stă o
-  // liniuță cu spații, iar înaintea liniuței un cuvânt („sudurilor – 84 buc”, „culoar de lucru – 7 buc suduri”) sau un cod de
-  // sudură lipit de literă („TR1 S1 ÷ TR1 S108 – 108 buc”). Orice altă formă în fața unui „buc” care numără suduri / curbe
-  // („între 2 și 5 buc”, „≤ 5 buc”, „2-5 buc”, „6 – 84 buc”, „2,5 buc”, „1 000 buc”) = problemă, fără valoare.
-  // Un „buc” numără suduri dacă urmează „suduri” sau faza e curățare / izolare; curbe dacă urmează „curb…”; altfel (ex. unghiurile
-  // de la curbe, „10° = 2 buc”) nu se interpretează și nu se pretinde nicio valoare.
-  const sud = [], curbe = []
-  // „buc” poate fi lipit de număr („37buc”): înainte nu are voie doar o literă
-  for (const o of n.matchAll(/(?<![A-Z])BUC(?:ATI|\.)?(?![A-Z])\.?(\s*SUDURI\b|\s*CURB\w*)?/g)) {
-    const tip = /SUDURI/.test(o[1] || '') ? sud : /CURB/.test(o[1] || '') ? curbe : FAZE_PE_SUDURI.has(cod) ? sud : null
-    if (!tip) continue
-    // după liniuță spațiul e obligatoriu („–5” arată a număr negativ); înaintea ei, după un cuvânt, poate lipsi („sudurilor– 32buc”);
-    // după un cod de sudură (S146) e obligatoriu, altfel „S1-5” ar putea fi un interval
-    const m = /\b([A-Z]+)(\d*R?)\.?(\s*)-(\s+)(\d{1,4})\s*$/.exec(n.slice(0, o.index))   // (codul poate fi o remediere: „S5R”)
-    const ok = m && !CALIFICATORI.has(m[1]) && (!m[2] || m[3])
-    tip.push(ok ? m[5] : null)
-  }
-  for (const [lista, cheie, et] of [[sud, 'n_suduri', 'suduri'], [curbe, 'nr_curbe', 'curbe']]) {
-    if (lista.includes(null)) probleme.push(`număr de ${et} ilizibil (altă formă decât „– N buc”)`)
-    else if (lista.length > 1) probleme.push(`număr de ${et} scris de ${lista.length} ori`)
-    else if (lista.length === 1) r[cheie] = Number(lista[0])
-  }
-  // TOATE intervalele de suduri scrise („TR1 S1 ÷ TR1 S108”, și mai multe), ca text; un cod de sudură rămas în afara lor = problemă
-  const RX_INTERVAL = /\b(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}R?\s*(?:÷|-)\s*(?:TR\s*\d{1,2}\s*)?S\s*\d{1,4}R?\b/g
-  const intervale = [...n.matchAll(RX_INTERVAL)]
-  if (intervale.length) r.intervale_suduri_brut = intervale.map(x => spatii(b.slice(x.index, x.index + x[0].length)))
-  if (/\bS\s*\d/.test(n.replace(RX_INTERVAL, ' '))) probleme.push('cod de sudură în afara unui interval „S a ÷ S b”')
-  // intervalul se ia ÎNTREG: lipit de „/”, „.”, „,”, cifră sau literă la capete („S5/1”, „S5.2”) = altă formă, nu prefixul ei
-  for (const x of intervale) {
-    const dupa = n.slice(x.index + x[0].length), inainte = n.slice(0, x.index)
-    // (sufixul de remediere se scrie lipit — „S5R”; „S5 R” separat nu e acceptat ca „S5”)
-    // (după interval, formularul scrie „ – N buc”: liniuța cu spațiu e permisă; lipită — „S5-6” — sau „/ ÷” oricum, nu)
-    if (/^(?:[\d\p{L}]|[.,/÷-]\s*\d|\s*[/÷]\s*\d|\s+R\b)/u.test(dupa) || /[/\d]\s*$/.test(inainte)) probleme.push(`interval de suduri cu altă formă: ${spatii(b.slice(x.index, x.index + x[0].length + 4))}`)
-  }
-  return { cantitati: r, probleme }
-}
-
-/** Obiectul verificat, DOAR dacă e scris (curățare / izolare): tubul de protecție sau țeava / conducta. */
-export function obiectDinText(cod, text) {
-  if (!['CURATARE_SUDURI', 'IZOLARE_SUDURI'].includes(cod)) return null
-  const n = normalizeazaText(text)
-  const tub = /\bTUB(?:UL|ULUI)?\s+DE\s+PROTECTIE\b/.test(n)
-  const conducta = /\b(?:TEAV|TEVI|CONDUCT)/.test(n.replace(/\bTUB(?:UL|ULUI)?\s+DE\s+PROTECTIE\b/g, ' '))
-  if (tub && conducta) return null   // amândouă pomenite: obiectul nu e scris fără echivoc
-  return tub ? 'tub_protectie' : conducta ? 'conducta' : null
+  const g = potriviri[0].groups || {}
+  const cantitati = {}
+  const lungimi = [g.l1, g.l2].filter(x => x !== undefined).map(x => parseNumar(x))
+  if (lungimi.some(x => !Number.isFinite(x))) return { motiv: `lungime ilizibilă: ${[g.l1, g.l2].filter(Boolean).join(' / ')}` }
+  if (lungimi.length) cantitati.lungimi_m = lungimi
+  if (g.ns !== undefined) cantitati.n_suduri = Number(g.ns)
+  if (g.nc !== undefined) cantitati.nr_curbe = Number(g.nc)
+  if (g.i1 !== undefined) cantitati.intervale_suduri_brut = [`TR${g.i1} S${g.s1} ÷ TR${g.i2} S${g.s2}`]
+  const subtraversare = g.cf ? 'CF' : g.stc ? `${g.stc}${Number(g.stn)}` : null
+  // obiectul verificat la curățare / izolare: tubul de protecție doar când e scris; „izolare porțiuni de conductă … sudurilor
+  // tubului de protecție” pomenește amândouă → nescris fără echivoc
+  let obiect = null
+  if (cod === 'CURATARE_SUDURI') obiect = g.tub ? 'tub_protectie' : null
+  else if (cod === 'IZOLARE_SUDURI') obiect = g.tub ? null : 'conducta'
+  return { tronson: g.tr !== undefined ? `T${Number(g.tr)}` : null, subtraversare, obiect, cantitati }
 }
 
 // ── împărțirea în PV-uri ─────────────────────────────────────────────────────
@@ -501,26 +514,29 @@ export function citesteBloc(bloc, ctx) {
 
   // faza: codul din catalog, tronsonul, subtraversarea, obiectul, cantitățile
   const fazaText = campuri.faza !== undefined ? spatii(campuri.faza).replace(/^:\s*/, '') : null
-  let faza = null, tronson = null, subtraversare = null, obiect = null, cantitati = {}
+  let faza = null, tronson = null, tronsonText = null, subtraversare = null, obiect = null, cantitati = {}
   if (fazaText === null) motive.push(motiv('faza_negasita'))
   else {
     const f = clasificaFaza(fazaText)
     faza = { cod: f.cod, text: fazaText }
     if (!f.cod) motive.push(motiv('faza_' + (f.motiv.startsWith('ambigu') ? 'ambigua' : 'nerecunoscuta'), fragment(fazaText, 80)))
-    obiect = obiectDinText(f.cod, fazaText)
-    const st = subtraversareDinText(fazaText)
-    if (st?.ambiguu) motive.push(motiv('subtraversare_ambigua', st.ambiguu.join(', ')))
-    else if (st) subtraversare = { cod: st.cod, sursa: 'text' }
-    const c = citesteCantitati(fazaText, f.cod)
-    cantitati = c.cantitati
-    for (const p of c.probleme) motive.push(motiv('cantitate_ilizibila', p))
+    else {
+      // tronsonul, subtraversarea, obiectul și cantitățile vin DOAR dintr-o formă completă a rubricii (gramatica fazei);
+      // altfel nu se citește nimic din text (nicio „cea mai bună potrivire”) și PV-ul e de verificat
+      const g = citesteFaza(fazaText, f.cod)
+      if (g.motiv) motive.push(motiv('faza_in_afara_formei', g.motiv))
+      else {
+        tronsonText = g.tronson
+        if (g.subtraversare) subtraversare = { cod: g.subtraversare, sursa: 'text' }
+        obiect = g.obiect
+        cantitati = g.cantitati
+      }
+    }
   }
-  const tt = fazaText !== null ? tronsonDinText(fazaText) : null
-  // textul scrie tronsonul: el decide (ambiguu / ilizibil / contra dosarului = fără tronson, cu motiv); textul tace: dosarul
-  if (tt?.ambiguu) motive.push(motiv('tronson_ambiguu', tt.ambiguu.join(', ')))
-  else if (tt?.ilizibil) motive.push(motiv('tronson_ilizibil', fragment(fazaText, 60)))
-  else if (tt && ctx.tronson_cale && tt.cod !== ctx.tronson_cale) motive.push(motiv('tronson_contradictoriu', `text ${tt.cod}, dosar ${ctx.tronson_cale}`))
-  else if (tt) tronson = { cod: tt.cod, sursa: 'text' }
+  // textul (citit în formă completă) scrie tronsonul: el decide (contra dosarului = fără tronson, cu motiv); altfel: dosarul
+  // (sursa „dosar” — folderul „TRONSON n”, nu o citire din text)
+  if (tronsonText && ctx.tronson_cale && tronsonText !== ctx.tronson_cale) motive.push(motiv('tronson_contradictoriu', `text ${tronsonText}, dosar ${ctx.tronson_cale}`))
+  else if (tronsonText) tronson = { cod: tronsonText, sursa: 'text' }
   else if (ctx.tronson_cale) tronson = { cod: ctx.tronson_cale, sursa: 'dosar' }
   else motive.push(motiv('tronson_necunoscut'))
 

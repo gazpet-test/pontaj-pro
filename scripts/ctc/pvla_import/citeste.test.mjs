@@ -24,7 +24,7 @@ beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvla-'))
   const t3 = path.join(dir, 'sursa', 'TRONSON 3'); fs.mkdirSync(t3, { recursive: true })
   const copie = path.join(dir, 'sursa', 'copie'); fs.mkdirSync(copie)
-  const b = await docx(PV('01.10.2025', 'executie sant – TRONSON 3', 'km5+000 – km5+500') + PV('02.10.2025', 'executie sant – TRONSON 3', 'km5+000 – km10+000'))
+  const b = await docx(PV('01.10.2025', 'executie sant conducta – TRONSON 3', 'km5+000 – km5+500') + PV('02.10.2025', 'executie sant conducta – TRONSON 3', 'km5+000 – km10+000'))
   fs.writeFileSync(path.join(t3, 'PROCESE VERBALE LA SL.docx'), b)
   fs.writeFileSync(path.join(copie, 'PROCESE VERBALE LA SL.docx'), b)
   fs.writeFileSync(path.join(t3, 'PV vechi.doc'), Buffer.from('nu e docx'))

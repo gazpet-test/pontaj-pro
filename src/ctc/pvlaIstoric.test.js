@@ -3,10 +3,13 @@
 import { describe, it, expect } from 'vitest'
 import JSZip from 'jszip'
 import {
-  normalizeazaText, citesteData, citesteNumar, citesteLocalizare, clasificaFaza, tronsonDinText, tronsonDinCale,
-  subtraversareDinText, citesteCantitati, obiectDinText, rolurileDinText, citesteDocx, citesteSursa, paragrafeDinXml,
+  normalizeazaText, citesteData, citesteNumar, citesteLocalizare, clasificaFaza, citesteFaza, compileazaGramatica, tronsonDinCale,
+  rolurileDinText, citesteDocx, citesteSursa, paragrafeDinXml,
   marcheazaDubluri, textCheieSemantica, sha256Hex, raportMd, FAZE_CITIRE, numaratori,
 } from './pvlaIstoric.js'
+
+// rubrica fazei citită pe gramatica fazei din catalog (codul din clasificaFaza)
+const F = t => { const f = clasificaFaza(t); return f.cod ? citesteFaza(t, f.cod) : { motiv: `faza ${f.motiv}` } }
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -55,7 +58,8 @@ describe('numărul PV-ului', () => {
     expect(citesteNumar('61/62').ilizibil).toBe(true)
     expect(citesteNumar('6 3 A x').ilizibil).toBe(true)
     expect(citesteNumar('63AB').ilizibil).toBe(true)
-    expect(citesteNumar('63 A')).toMatchObject({ canonic: '63A' })
+    // r15 (gramatică strictă): seria se scrie lipită; „63 A”, „63A-”, „063A” = în afara formei
+    for (const t of ['63 A', '63A-', '-63A', '063A', '63A:']) expect(citesteNumar(t).ilizibil, t).toBe(true)
   })
 })
 
@@ -142,41 +146,87 @@ describe('faza din catalog', () => {
 })
 
 describe('tronson, subtraversare, cantități, obiect, roluri', () => {
-  it('tronsonul din text și din dosar', () => {
-    expect(tronsonDinText('executie sant – TRONSON 7')).toEqual({ cod: 'T7' })
-    expect(tronsonDinText('tronsonul nr. 3')).toEqual({ cod: 'T3' })
-    expect(tronsonDinText('TRONSON 1 si TRONSON 2')).toEqual({ ambiguu: ['T1', 'T2'] })
-    expect(tronsonDinText('suduri TR3 S1 ÷ TR3 S225')).toBeNull()
+  // formele REALE ale formularului (copiate din PV-urile „la SL”, fără nume): fiecare se citește complet, într-un singur fel
+  it('tronsonul din text (formă completă) și din dosar', () => {
+    expect(F('executie sant conducta – TRONSON 7').tronson).toBe('T7')
+    expect(F('astupat sant conducta TRONSON 2').tronson).toBe('T2')
+    expect(F('Realizarea culoarului de lucru cu decopertarea stratului vegetal pentru montajul conductei de transport gaze naturale cu diametrul Dn600-TRONSON 11.').tronson).toBe('T11')
+    expect(F('readucere teren la starea initiala – TRONSON 4')).toEqual({ tronson: 'T4', subtraversare: null, obiect: null, cantitati: {} })
+    expect(F('executie sant conducta').tronson).toBeNull()
+    // „TR3” din codul sudurii nu e tronsonul; tronsonul e doar „TRONSON n” de la capăt
+    expect(F('curatare suprafete metalice din zona sudurilor TR3 S1 ÷ TR3 S225 – 225 buc – TRONSON 3')).toEqual({
+      tronson: 'T3', subtraversare: null, obiect: null, cantitati: { n_suduri: 225, intervale_suduri_brut: ['TR3 S1 ÷ TR3 S225'] } })
+    expect(F('executie sant conducta – TRONSON 1 si TRONSON 2').motiv).toBe('text în afara formei: - TRONSON 1 SI TRONSON 2')
+    expect(F('executie sant conducta – tronsonul nr. 3').motiv).toMatch(/^text în afara formei: /)
     expect(tronsonDinCale('X:\\dosar\\TRONSON 10\\fisier.docx')).toBe('T10')
     expect(tronsonDinCale('X:/dosar/PVLA TRONSON 2.docx')).toBeNull()
   })
-  it('subtraversarea numită explicit', () => {
-    expect(subtraversareDinText('subtraversare drum TD6 DC16')).toEqual({ cod: 'TD6' })
-    expect(subtraversareDinText('subtraversare CF km 123+456')).toEqual({ cod: 'CF' })
-    expect(subtraversareDinText('THC 4')).toEqual({ cod: 'THC4' })
-    expect(subtraversareDinText('TA1 si TA2')).toEqual({ ambiguu: ['TA1', 'TA2'] })
-    expect(subtraversareDinText('executie sant conducta')).toBeNull()
+  it('subtraversarea numită explicit (drum, apă, THC, CF)', () => {
+    expect(F('Executie gropi de pozitie la subtraversare drum TD6 DC16 – TRONSON 4').subtraversare).toBe('TD6')
+    expect(F('montare tub de protectie Dn800, L= 14m pentru subtraversare drum TD4 DJ 607A – TRONSON 3')).toMatchObject({ subtraversare: 'TD4', cantitati: { lungimi_m: [14] } })
+    expect(F('executie sant conducta pentru montarea conductei si curbelor care formează subtraversarea THC 4 - TRONSON 8').subtraversare).toBe('THC4')
+    expect(F('executie sant conducta pentru montarea conductei si curbelor care formează subtraversarea Pr. Zegaia TA1 - TRONSON 1').subtraversare).toBe('TA1')
+    expect(F('astupat sant conducta pentru montarea conductei si curbelor care formează subtraversarea TA9 – P. Cosustea Mica - TRONSON 9').subtraversare).toBe('TA9')
+    expect(F('executie pat din pamant maruntit la sant conducta pentru montarea conductei si curbelor care formează subtraversarea TD1 DE - TRONSON 2').subtraversare).toBe('TD1')
+    expect(F('Executie gropi de pozitie la subtraversare CF Coridorul Orient/Est Meditaranean, varianta 3 de ocolire Balota, la km 336+ 160').subtraversare).toBe('CF')
+    expect(F('astupat sant conducta la subtraversare drum TD1 si TD2 – TRONSON 4').motiv).toMatch(/^text în afara formei: /)
+    expect(F('executie sant conducta – TRONSON 1').subtraversare).toBeNull()
   })
-  it('lungimi (RO/EN), două lungimi, separator ambiguu', () => {
-    expect(citesteCantitati('montare teava, L=  475,8m pe culoar').cantitati.lungimi_m).toEqual([475.8])
-    expect(citesteCantitati('L= 97.6m').cantitati.lungimi_m).toEqual([97.6])
-    expect(citesteCantitati('introducere teava L= 40m prin tub L= 34m').cantitati.lungimi_m).toEqual([40, 34])
-    const amb = citesteCantitati('L= 1.068m')
-    expect(amb.cantitati.lungimi_m).toEqual([])
-    expect(amb.probleme[0]).toMatch(/ambiguă/)
+  it('lungimi (RO/EN), două lungimi; separator ambiguu / aproximare / lipsă = în afara formei', () => {
+    expect(F('montare teava Dn600 (610 x 7.10 mm) protejata mecanic, L= 475,8m pe culoar de lucru – 39 buc suduri -TRONSON 1.').cantitati).toEqual({ lungimi_m: [475.8], n_suduri: 39 })
+    expect(F('montare teava Dn600 (610 x 7.10 mm) protejata mecanic, L= 972 m pe culoar de lucru – 80 buc suduri – TRONSON 7').cantitati).toEqual({ lungimi_m: [972], n_suduri: 80 })
+    expect(F('introducere teava Dn600 (610 x 7.10 mm) protejata mecanic, L= 27.2m prin tubul de protectie Dn800, L= 17m izolat si protejat mecanic subtraversare drum TD9 DJ671E – TRONSON 6.'))
+      .toEqual({ tronson: 'T6', subtraversare: 'TD9', obiect: null, cantitati: { lungimi_m: [27.2, 17] } })
+    for (const l of ['L= 1.068m', 'L= 1 068m', 'L ≈ 500m', 'L= ...m', 'L= m', 'L= 0561m', 'L= 97.60m']) {
+      const t = `lansare teava Dn600 (610 x 7.10 mm, L360NE) protejata anticoroziv, ${l} – TRONSON 10`
+      expect(F(t).motiv, l).toMatch(/^text în afara formei: L/)
+    }
   })
-  it('numărul de suduri: „N buc suduri”; la curățare / izolare și „– N buc”; nu curbele', () => {
-    expect(citesteCantitati('L= 97.6m pe culoar de lucru – 7 buc suduri').cantitati.n_suduri).toBe(7)
-    expect(citesteCantitati('curatare suprafete – 84 buc – TRONSON 6', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(84)
-    expect(citesteCantitati('curatare suprafete – 84 buc – TRONSON 6').cantitati.n_suduri).toBeUndefined()
-    expect(citesteCantitati('montare curba 10° = 3 buc curbe', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
-    expect(citesteCantitati('curatare TR2 S1 ÷ TR2 S121', 'CURATARE_SUDURI').cantitati.intervale_suduri_brut).toEqual(['TR2 S1 ÷ TR2 S121'])
+  it('numărul de suduri / curbe doar în forma formularului „– N buc”', () => {
+    const cur = x => `curatare suprafete metalice din zona sudurilor${x} – TRONSON 1`
+    expect(F(cur(' – 37buc')).cantitati).toEqual({ n_suduri: 37 })
+    expect(F('curatare suprafete metalice din zona sudurilor– 32buc – TRONSON 1').cantitati).toEqual({ n_suduri: 32 })
+    expect(F('montare curba CMF Ø610 x 8.0 mm L360NE -2 buc – TRONSON 11').cantitati).toEqual({ nr_curbe: 2 })
+    expect(F('montare curba CMF Ø610 x 8.0 mm L360NE-2 buc – TRONSON 11').motiv).toMatch(/^text în afara formei: /)   // „L360NE-2” lipit
+    expect(F('curatare suprafete metalice din zona sudurilor-8 buc').motiv).toMatch(/^text în afara formei: /)
+    for (const x of [' – 2,5 buc', ' – 2.5 buc', ' – 1 000 buc', ' – 2-5 buc', ' – 2 – 5 buc', ' intre 2 si 5 buc', ' ≤ 5 buc', ' max. 5 buc',
+      ' aprox – 5 buc', ' (5 buc)', ' – 10845 buc', ' – 2 buc suduri si 3 buc', ' – 0 buc', ' – 05 buc', ' – 5 buc curbe']) {
+      expect(F(cur(x)).motiv, x).toMatch(/^text în afara formei: /)
+    }
+    expect(F('montare curba CMF Ø610 x 8.0 mm L360NE 10° = 2 buc ; 30° = 1 buc - TRONSON 1').motiv).toMatch(/^text în afara formei: L360NE 10°/)
   })
-  it('obiectul doar când e scris', () => {
-    expect(obiectDinText('CURATARE_SUDURI', 'curatare suduri tub de protectie DN800')).toBe('tub_protectie')
-    expect(obiectDinText('IZOLARE_SUDURI', 'izolare portiuni de conducta')).toBe('conducta')
-    expect(obiectDinText('IZOLARE_SUDURI', 'izolare – 8 buc')).toBeNull()
-    expect(obiectDinText('SANT', 'executie sant conducta')).toBeNull()
+  it('obiectul doar când e scris fără echivoc', () => {
+    expect(F('curatare suprafete metalice din zona sudurilor tubului de protectie Dn800 – 4 buc').obiect).toBe('tub_protectie')
+    expect(F('izolare portiuni de conducta din zona sudurilor – 8 buc').obiect).toBe('conducta')
+    expect(F('izolare portiuni de conducta Dn600 (610 x 7.10 mm) din zona sudurilor – 5 buc').obiect).toBe('conducta')
+    expect(F('izolare portiuni de conducta din zona sudurilor tubului de protectie Dn800 – 4 buc').obiect).toBeNull()   // amândouă pomenite
+    expect(F('curatare suprafete metalice din zona sudurilor – 8 buc').obiect).toBeNull()
+    expect(F('executie sant conducta – TRONSON 1').obiect).toBeNull()
+  })
+  it('toate formele reale ale „la SL” (schelete) se citesc într-un singur fel', () => {
+    // un exemplu pe fiecare formă din gramatică; „mai multe forme posibile” ar fi tot în afara formei
+    const forme = [
+      'executie sant conducta – TRONSON 8', 'astupat si compactat sant conducta -TRONSON 10', 'astupat sant conducta - TRONSON 7',
+      'Realizarea culoarului de lucru cu decopertarea stratului vegetal pentru montajul conductei de transport gaze naturale cu diametrul Dn600 -TRONSON 10.',
+      'montare teava Dn600 (610 x 7.10 mm, L360NE) protejata anticoroziv, L= 561m pe culoar de lucru – TRONSON 2',
+      'montare teava Dn600 (610 x 7.10 mm, L360NE) protejata anticoroziv, L= 23m', 'montare teava Dn600 (610 x 8.80 mm, L360NE) protejata anticoroziv, L= 35m',
+      'lansare teava Dn600 (610 x 7.10 mm, L360NE) protejata anticoroziv, L= 631m pe culoar de lucru – TRONSON 11',
+      'izolare portiuni de conducta din zona sudurilor – TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1',
+      'executie pat din pamant maruntit TRONSON 2', 'redare teren la starea initiala – TRONSON 1',
+      'executie sant conducta pentru montarea tubului de protecție DN800 și a conductei Dn600 care formează subtraversare drum TD3 DC18',
+      'executie sant conducta pentru montarea conductei si curbelor care formează subtraversarea TA2 P. Husnita - TRONSON 1',
+      'astupat sant conducta la sant conducta pentru montarea conductei si curbelor care formează subtraversarea THC1 - TRONSON 2',
+      'astupat sant conducta la subtraversarea CF Coridorul Orient/Est Meditaranean, varianta 3 de ocolire Balota, la km 336+ 160',
+      'introducere teava Dn600 (610 x 7.10 mm) protejata mecanic, L= 69.7m prin tubul de protectie Dn800, L= 49m izolat si protejat mecanic.',
+      'Executie gropi de pozitie la subtraversare drum TD12 DC – TRONSON 9',
+    ]
+    for (const t of forme) expect(F(t).motiv, t).toBeUndefined()
+  })
+  it('un text care se potrivește cu DOUĂ forme nu e citit (nici cu prima)', () => {
+    const g = compileazaGramatica({ SANT: ['EXECUTIE SANT CONDUCTA(?: DESCHIS)?', 'EXECUTIE SANT CONDUCTA DESCHIS'] })
+    expect(citesteFaza('executie sant conducta deschis – TRONSON 2', 'SANT', g)).toEqual({ motiv: '2 forme posibile pentru același text' })
+    expect(citesteFaza('executie sant conducta – TRONSON 2', 'SANT', g).tronson).toBe('T2')
+    expect(citesteFaza('executie sant conducta – TRONSON 2', 'PAT', g)).toEqual({ motiv: 'faza PAT nu are gramatică' })
   })
   it('rolurile, niciodată numele', () => {
     expect(rolurileDinText('CTC Sef Santier DIRIGINTE RTE Numele Zzsintetic')).toEqual(['ctc', 'sef_santier', 'diriginte', 'rte'])
@@ -221,7 +271,7 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
   })
 
   it('un titlu rupt altfel decât împărțirea = numitor diferit (nimic nu dispare tacit)', async () => {
-    const rupt = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 3', km: 'km5+000 – km5+100' }) +
+    const rupt = pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 3', km: 'km5+000 – km5+100' }) +
       p('Text liber: PROCESE-VERBALE, apoi titlul vechi: LUCRARILOR CE DEVIN ASCUNSE fara antet')
     const d = await citesteDocx(await docx(rupt))
     const { sursa } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 3/f.docx', subsol: d.subsol })
@@ -232,14 +282,14 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
   })
 
   it('tronson din text contra dosar = contradictoriu, fără tronson ales', async () => {
-    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km5+000 – km5+100' })))
+    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 1', km: 'km5+000 – km5+100' })))
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 2/f.docx', subsol: d.subsol })
     expect(x.tronson).toBeNull()
     expect(x.motive).toContainEqual({ cod: 'tronson_contradictoriu', detaliu: 'text T1, dosar T2' })
   })
 
   it('text după „Se poate trece la”, înaintea subsolului: numărat și semnalat, necopiat (poate fi un nume)', async () => {
-    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' }) + p('Intocmit, Zzsintetic Aasintetic') + p('')))
+    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 1', km: 'km1+000 – km1+100' }) + p('Intocmit, Zzsintetic Aasintetic') + p('')))
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
     expect(x.stare).toBe('de_verificat')
     expect(x.motive).toEqual([{ cod: 'text_dupa_ultima_rubrica', detaliu: '1 rânduri înaintea subsolului (textul nu se copiază: poate conține nume)' }])
@@ -247,7 +297,7 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
   })
 
   it('fără subsol cu roluri = de verificat', async () => {
-    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' }), { subsol: null }))
+    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 1', km: 'km1+000 – km1+100' }), { subsol: null }))
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/f.docx', subsol: d.subsol })
     expect(x.motive.map(m => m.cod)).toEqual(['roluri_semnatari_negasite'])
   })
@@ -263,7 +313,7 @@ describe('PDF cu text (rânduri, continuare pe rânduri rupte)', () => {
   const linii = [
     'Cod il_000_001', 'S.C FIRMA SINTETICA SRL', 'OBIECTIVUL: „CONDUCTA SINTETICA', 'PE TRASEU INVENTAT”',
     'PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … …… . Data 19.07.2025',
-    'Faza din lucrare supusa verificarii : Realizarea culoarului de lucru cu decopertarea', 'stratului vegetal pentru montajul conductei', '-TRONSON 1.',
+    'Faza din lucrare supusa verificarii : Realizarea culoarului de lucru cu decopertarea', 'stratului vegetal pentru montajul conductei de transport gaze naturale', 'cu diametrul Dn600 -TRONSON 1.',
     'Elemente de identificare ( sector , portiune , ax , cota , etc. ) : intre km0+000 –', 'km0+750',
     'Verificarile s-au facut pe baza prevederilor proiectului nr. 9999/2020 si a planselor', 'nr. : Ds. nr. X-01 Plan sintetic sau a', 'dispozitiei de santier nr. 1 / Iulie 2025',
     'Concluzii : Realizarea culoarului s-a facut', 'conform proiectului.', 'Se poate trece la : montajul tevilor.',
@@ -310,18 +360,14 @@ describe('PDF cu text (rânduri, continuare pe rânduri rupte)', () => {
 
 describe('regresii review r1 (Jakarinos)', () => {
   it('numere luate întregi: „2,5 buc”, km cu 4 zecimale, al doilea km fără prefix', () => {
-    const a = citesteCantitati('curatare – 2,5 buc suduri', 'CURATARE_SUDURI')
-    expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
-    expect(citesteCantitati('curatare – 2.5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
-    expect(citesteCantitati('curbe 1,5 buc curbe').cantitati.nr_curbe).toBeUndefined()
+    expect(F('curatare suprafete metalice din zona sudurilor – 2,5 buc suduri').motiv).toBe('text în afara formei: - 2,5 BUC SUDURI')
+    expect(F('montare curba CMF Ø610 x 8.0 mm L360NE - 1,5 buc – TRONSON 3').motiv).toMatch(/^text în afara formei: /)
     expect(citesteLocalizare('intre km1+000.1234 – km1+100').ilizibil).toBe(true)
-    expect(citesteLocalizare('intre km1+000 - 1+100')).toMatchObject({ ilizibil: true })
-    expect(citesteLocalizare('intre km1+000 - 1+100').motiv).toMatch(/fără prefix/)
+    expect(citesteLocalizare('intre km1+000 - 1+100')).toEqual({ ilizibil: true, motiv: 'text în afara formei: INTRE KM1+000 - 1+100', brut: 'intre km1+000 - 1+100' })
   })
   it('PDF: capul tabelului de semnături pe rânduri separate nu intră în concluzii (fără nume în rezultat)', () => {
     const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
-      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Faza din lucrare supusa verificarii : executie sant conducta – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
       'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …',
       'Concluzii: Conform.', 'CTC', 'Zzsintetic Aasintetic', 'RTE']
     const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true })
@@ -331,7 +377,7 @@ describe('regresii review r1 (Jakarinos)', () => {
   })
   it('PDF: PV pe două pagini — rubricile de pe pagina 2 (după subsol + antet) se citesc; continuarea concluziilor se numără', () => {
     const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
-      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Faza din lucrare supusa verificarii : executie sant conducta – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
       'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …',
       'Concluzii : Prima parte.', 'CTC Sef Santier DIRIGINTE RTE', 'Numele Zzsintetic Qqfictiv', 'Semnatura',
       'Cod il_000_001', 'S.C FIRMA SINTETICA SRL', 'OBIECTIVUL: „CONDUCTA SINTETICA', 'PE TRASEU INVENTAT”',
@@ -347,7 +393,7 @@ describe('regresii review r1 (Jakarinos)', () => {
   })
   it('PDF: antetul paginii fără ghilimeaua de închidere = semnalat, nu înghițit tacit', () => {
     const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
-      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Concluzii : a.', 'CTC Sef Santier DIRIGINTE RTE',
+      'Faza din lucrare supusa verificarii : executie sant conducta – TRONSON 1', 'Concluzii : a.', 'CTC Sef Santier DIRIGINTE RTE',
       'Cod il_000_001', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']
     const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true, pagini: l.map((_, i) => (i < 6 ? 1 : 2)) })
     expect(x.motive.map(m => m.cod)).toContain('antet_pagina_neinchis')
@@ -355,32 +401,20 @@ describe('regresii review r1 (Jakarinos)', () => {
   it('r2: km cu coadă numerică lipită; cantități repetate / ambigue semnalate', () => {
     expect(citesteLocalizare('intre km1+000.12.34 - km1+100').ilizibil).toBe(true)
     expect(citesteLocalizare('km1+000,5,1 - km1+100').ilizibil).toBe(true)
-    const a = citesteCantitati('curatare - 2 buc suduri si 3 buc', 'CURATARE_SUDURI')
-    expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
-    const b = citesteCantitati('1.000,5 buc suduri')
-    expect(b.cantitati.n_suduri).toBeUndefined()
-    expect(b.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
-    const c = citesteCantitati('2 buc curbe si 3 buc curbe')
-    expect(c.cantitati.nr_curbe).toBeUndefined()
-    expect(c.probleme).toEqual(['număr de curbe ilizibil (altă formă decât „– N buc”)'])
-    expect(citesteCantitati('montare curba 10° = 2 buc ; 30° = 1 buc', 'MONTAJ_CURBA')).toEqual({ cantitati: {}, probleme: [] })
+    const cur = x => F(`curatare suprafete metalice din zona sudurilor${x}`)
+    expect(cur(' - 2 buc suduri si 3 buc').motiv).toBe('text în afara formei: SUDURI SI 3 BUC')
+    expect(cur(' - 1.000,5 buc').motiv).toMatch(/^text în afara formei: /)
+    expect(F('montare curba CMF Ø610 x 8.0 mm L360NE - 2 buc curbe si 3 buc curbe').motiv).toMatch(/^text în afara formei: /)
   })
   it('r3: numere cu spațiu luate întregi (ilizibile), „L ≈” nu e valoare, „L =” fără număr semnalat', () => {
-    const a = citesteCantitati('curatare - 1 000 buc suduri', 'CURATARE_SUDURI')
-    expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
-    const b = citesteCantitati('montare teava L= 1 068m')
-    expect(b.cantitati.lungimi_m).toEqual([])
-    expect(b.probleme[0]).toMatch(/ambiguă/)
-    expect(citesteCantitati('lansare L ≈ 500m').probleme).toEqual(['lungime aproximativă („L ≈”): nu se ia ca valoare'])
-    expect(citesteCantitati('lansare L= ...m').probleme).toEqual(['lungime ilizibilă (1 × „L =” fără număr + m)'])
-    expect(citesteCantitati('curatare din zona sudurilor – 84 buc – TRONSON 6', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(84)
-    expect(citesteCantitati('TRONSON 6 – 84 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()   // „6 – 84” = posibil interval
+    expect(F('curatare suprafete metalice din zona sudurilor - 1 000 buc').motiv).toMatch(/^text în afara formei: /)
+    expect(F('montare teava Dn600 (610 x 7.10 mm) protejata anticoroziv, L= 1 068m').motiv).toBe('text în afara formei: L= 1 068M')
+    expect(F('curatare suprafete metalice din zona sudurilor – 84 buc – TRONSON 6').cantitati.n_suduri).toBe(84)
+    expect(F('curatare suprafete metalice din zona sudurilor TRONSON 6 – 84 buc').motiv).toMatch(/^text în afara formei: /)   // „6 – 84” = posibil interval
   })
   it('r3: PDF — rândurile de după concluzii se lipesc doar dacă urmează o rubrică; lângă subsol se numără (fără nume)', () => {
     const baza = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
-      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Faza din lucrare supusa verificarii : executie sant conducta – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
       'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …']
     const a = citesteSursa([...baza, 'Concluzii : Lucrarea este conforma', 'Popescu Sintetic', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
     expect(a.concluzii).toBe('Lucrarea este conforma')
@@ -396,79 +430,67 @@ describe('regresii review r1 (Jakarinos)', () => {
     const c = citesteSursa([...baza, 'Concluzii : Conform.', 'Se poate trece la : pat.', 'CTC'], { cale: 'X:/f.pdf', continuare: true }).pv[0]
     expect(c.stare).toBe('sigur')
   })
-  it('r12 (auto): tronsonul, codul subtraversării și obiectul se iau întregi / fără echivoc', () => {
-    expect(tronsonDinText('executie sant – TRONSON 12A')).toEqual({ ilizibil: true })
-    expect(tronsonDinText('executie sant – TRONSON 1-2')).toEqual({ ilizibil: true })
-    expect(tronsonDinText('executie sant – TRONSON 1/2')).toEqual({ ilizibil: true })
-    expect(tronsonDinText('executie sant – TRONSONUL')).toEqual({ ilizibil: true })
-    expect(tronsonDinText('executie sant – TRONSON 3.')).toEqual({ cod: 'T3' })
-    // r13
-    for (const t of ['TRONSON 1.2', 'TRONSON 1,2', 'TRONSON 1 - 2']) expect(tronsonDinText(t), t).toEqual({ ilizibil: true })
-    for (const t of ['subtraversare TD5.6', 'subtraversare TD5,6', 'subtraversare TD5 / 6']) expect(subtraversareDinText(t).ambiguu, t).toBeTruthy()
-    expect(tronsonDinText('astupat sant – TRONSON 11, km 3')).toEqual({ cod: 'T11' })
-    expect(citesteCantitati('curatare TR1 S1 - TR1 S5 R', 'CURATARE_SUDURI').probleme.some(p => p.startsWith('interval de suduri cu altă formă'))).toBe(true)
-    expect(citesteCantitati('curatare TR1 S1 - TR1 S5-6 - 4 buc', 'CURATARE_SUDURI').probleme.some(p => p.startsWith('interval de suduri cu altă formă'))).toBe(true)
-    expect(citesteCantitati('curatare din zona sudurilor TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1', 'CURATARE_SUDURI').probleme).toEqual([])
-    expect(subtraversareDinText('subtraversare TD5A')).toEqual({ ambiguu: ['TD5A'] })
-    expect(subtraversareDinText('subtraversare TD5/6')).toEqual({ ambiguu: ['TD5/6'] })
-    expect(subtraversareDinText('subtraversare drum TD6 DC16')).toEqual({ cod: 'TD6' })
-    expect(obiectDinText('IZOLARE_SUDURI', 'izolare suduri conducta si tub de protectie')).toBeNull()
-    expect(obiectDinText('IZOLARE_SUDURI', 'izolare suduri tubului de protectie')).toBe('tub_protectie')
-  })
-  it('r11: toate intervalele de suduri se păstrează; un cod de sudură în afara lor = problemă', () => {
-    const a = citesteCantitati('curatare suduri TR1 S1 - TR1 S5 si TR1 S8 - TR1 S12 - 10 buc - TRONSON 1', 'CURATARE_SUDURI')
-    expect(a.cantitati.intervale_suduri_brut).toEqual(['TR1 S1 - TR1 S5', 'TR1 S8 - TR1 S12'])
-    expect(a.probleme).toEqual([])
-    const b = citesteCantitati('curatare suduri TR1 S1 - TR1 S5 si S9 - 6 buc', 'CURATARE_SUDURI')
-    expect(b.probleme).toEqual(['cod de sudură în afara unui interval „S a ÷ S b”'])
-    // r12: capătul lipit de altceva nu se taie
-    for (const t of ['curatare suduri TR1 S1 - TR1 S5/1 - TRONSON 1', 'curatare TR1 S1 - TR1 S5.2 - 4 buc', 'curatare TR1 S1 - TR1 S5 / 1']) {
-      expect(citesteCantitati(t, 'CURATARE_SUDURI').probleme.some(p => p.startsWith('interval de suduri cu altă formă')), t).toBe(true)
+  // r12–r14 (aceleași cazuri, acum pe gramatica strictă): orice formă care nu consumă TOT textul = în afara formei, fără valoare
+  it('r12–r14: tronsonul, codul subtraversării și intervalul de suduri se iau doar din forma completă', () => {
+    const sant = x => F(`executie sant conducta – ${x}`)
+    for (const x of ['TRONSON 12A', 'TRONSON 1-2', 'TRONSON 1/2', 'TRONSONUL', 'TRONSON 1.2', 'TRONSON 1,2', 'TRONSON 1 - 2', 'TRONSON 11, km 3',
+      'TRONSON 07', 'TRONSON 1 .', 'TRONSON 1..']) {
+      expect(sant(x).motiv, x).toMatch(/^text în afara formei: /)
     }
-    expect(citesteCantitati('curatare TR1 S1 - TR1 S5 - 5 buc', 'CURATARE_SUDURI').probleme).toEqual([])
-    expect(citesteCantitati('curatare TR1 S1 - TR1 S5R - 5 buc', 'CURATARE_SUDURI').probleme).toEqual([])
+    expect(sant('TRONSON 3.').tronson).toBe('T3')
+    const gropi = x => F(`Executie gropi de pozitie la subtraversare drum ${x} DC16 – TRONSON 4`)
+    for (const x of ['TD5.6', 'TD5,6', 'TD5 / 6', 'TD5A', 'TD5/6', 'TD5 R', 'TD05', 'TD5 6']) expect(gropi(x).motiv, x).toMatch(/^text în afara formei: /)
+    expect(gropi('TD5').subtraversare).toBe('TD5')
+    // runda 14: „S5 . 2” și „S5 - 6” nu mai sunt citite ca „S5”
+    const cur = x => F(`curatare suprafete metalice din zona sudurilor TR1 S1 ÷ ${x} – TRONSON 1`)
+    for (const x of ['TR1 S5 . 2', 'TR1 S5 - 6', 'TR1 S5/1', 'TR1 S5.2', 'TR1 S5 / 1', 'TR1 S5 R', 'TR1 S5R', 'TR1 S5-6', 'TR1 S5 - 6 - 4 buc', 'TR1 S05']) {
+      expect(cur(x).motiv, x).toMatch(/^text în afara formei: /)
+    }
+    expect(cur('TR1 S5 - 6 buc').cantitati).toEqual({ n_suduri: 6, intervale_suduri_brut: ['TR1 S1 ÷ TR1 S5'] })
+    expect(cur('TR1 S5 . 2').motiv).toBe('text în afara formei: . 2 - TRONSON 1')
+    expect(F('curatare suprafete metalice din zona sudurilor TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1').cantitati)
+      .toEqual({ n_suduri: 108, intervale_suduri_brut: ['TR1 S1 ÷ TR1 S108'] })
+    // două intervale, un cod de sudură în plus, liniuță în loc de „÷”: nu sunt în gramatică
+    for (const x of ['TR1 S1 ÷ TR1 S5 si TR1 S8 ÷ TR1 S12 – 10 buc', 'TR1 S1 ÷ TR1 S5 si S9 – 6 buc', 'TR1 S1 - TR1 S5 – 5 buc', 'S1 ÷ S5 – 5 buc']) {
+      expect(F(`curatare suprafete metalice din zona sudurilor ${x} – TRONSON 1`).motiv, x).toMatch(/^text în afara formei: /)
+    }
   })
-  it('r6: localizarea doar în forma „(între) km a – km b” / „(la) km a” (listă albă)', () => {
+  it('r14: în PV-ul întreg, forma incompletă dă „de verificat” fără valori citite din text', () => {
+    const baza = f => ['PROCES - VERBAL LUCRARILOR CE DEVIN ASCUNSE', 'Nr. 1 Data 01.02.2026', `Faza din lucrare supusa verificarii: ${f}`,
+      'Elemente de identificare: km1+000 - km1+100', 'Verificarile s-au facut pe baza proiectului nr. 1/2020 si a planselor nr. Plan X',
+      'Concluzii: Conform.', 'Se poate trece la: pat.']
+    for (const cap of ['S5 . 2', 'S5 - 6']) {
+      const r = citesteSursa(baza(`curatare suprafete metalice din zona sudurilor TR1 S1 ÷ TR1 ${cap} - TRONSON 1`), { subsol: 'CTC' }).pv[0]
+      expect(r.stare, cap).toBe('de_verificat')
+      expect(r.cantitati, cap).toEqual({})
+      expect(r.motive.map(m => m.cod), cap).toEqual(['faza_in_afara_formei', 'tronson_necunoscut'])
+    }
+    const ok = citesteSursa(baza('curatare suprafete metalice din zona sudurilor TR1 S1 ÷ TR1 S5 - 5 buc - TRONSON 1'), { subsol: 'CTC' }).pv[0]
+    expect(ok).toMatchObject({ stare: 'sigur', tronson: { cod: 'T1', sursa: 'text' }, cantitati: { n_suduri: 5, intervale_suduri_brut: ['TR1 S1 ÷ TR1 S5'] } })
+  })
+  it('r6: localizarea doar în forma „[între] km a – km b” / „[la] km a” (listă albă, tot textul)', () => {
     for (const t of ['km1+000 sau km1+100', 'intre km1+000 ori km1+100', 'aprox. km1+000', 'km1+000 (traversare drum)', 'intre km1+000 – km1+100 – km1+200',
-      'zona podului', 'intre km1+000 si zona podului', 'intre km1+000 si km1+100', 'de la km1+000 si km1+100', 'intre km1+000', 'de la km1+000']) {
+      'zona podului', 'intre km1+000 si zona podului', 'intre km1+000 si km1+100', 'de la km1+000 si km1+100', 'intre km1+000', 'de la km1+000',
+      // r15: forme rare scoase din gramatică (nu apar în „la SL”), separator / punct final în plus, zerouri în față
+      'de la km1+000 pana la km1+100', 'intre km0+000 – km0+834 si km1+584 - km1+850 ;', 'intre km1+000 - km1+100 .', 'intre km1+000 - km1+100..',
+      'intre km01+000 - km1+100', 'intre km1+000.50 - km1+100']) {
       expect(citesteLocalizare(t).ilizibil, t).toBe(true)
     }
     expect(citesteLocalizare('intre km1+000 ÷ km1+100').segmente).toEqual([{ de_la_m: 1000, pana_la_m: 1100 }])
-    expect(citesteLocalizare('de la km1+000 pana la km1+100').segmente).toEqual([{ de_la_m: 1000, pana_la_m: 1100 }])
     expect(citesteLocalizare('la km1+000.').segmente).toEqual([{ km_m: 1000 }])
-    expect(citesteLocalizare('intre km0+000 – km0+834 si km1+584 - km1+850 ;').segmente).toHaveLength(2)
+    expect(citesteLocalizare('km1+849').segmente).toEqual([{ km_m: 1849 }])
+    expect(citesteLocalizare('km1+006 ; km1+143 ; km1+207').segmente).toEqual([{ km_m: 1006 }, { km_m: 1143 }, { km_m: 1207 }])
+    expect(citesteLocalizare('intre km0+000 – km0+834 si km1+584 - km1+850').segmente).toHaveLength(2)
+    expect(citesteLocalizare('intre km1+000 – km1+100 si .')).toMatchObject({ ilizibil: true, motiv: 'text în afara formei: SI .' })
   })
-  it('r5: cantitatea se ia doar în forma formularului „– N buc” (listă albă)', () => {
-    for (const t of ['curatare intre 2 si 5 buc suduri - TRONSON 1', 'curatare ≤ 5 buc suduri - TRONSON 1', 'curatare max. 5 buc suduri',
-      'curatare aprox – 5 buc', 'curatare –5 buc', 'curatare – 10845 buc', 'curatare (5 buc)']) {
-      const r = citesteCantitati(t, 'CURATARE_SUDURI')
-      expect(r.cantitati.n_suduri, t).toBeUndefined()
-      expect(r.probleme, t).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
-    }
-    expect(citesteCantitati('montare teava L= 97.6m pe culoar de lucru – 7 buc suduri -TRONSON 1.', 'MONTAJ_FIR').cantitati).toEqual({ lungimi_m: [97.6], n_suduri: 7 })
-    expect(citesteCantitati('curba – 3 buc curbe').cantitati.nr_curbe).toBe(3)
-    // formele reale: „buc” lipit, liniuță lipită de cuvânt
-    expect(citesteCantitati('curatare din zona sudurilor TR1 S109 ÷ TR1 S146 – 37buc – TRONSON 1', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(37)
-    expect(citesteCantitati('curatare din zona sudurilor– 32buc – TRONSON 1', 'CURATARE_SUDURI').cantitati.n_suduri).toBe(32)
-    expect(citesteCantitati('curatare TR1 S1-5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
-    expect(citesteCantitati('curatare 2-5buc', 'CURATARE_SUDURI').probleme).toHaveLength(1)
-  })
-  it('r4: interval în fața lui „buc” și km cu capăt necitit = semnalate, fără valoare', () => {
-    const a = citesteCantitati('curatare - 2-5 buc suduri - TRONSON 1', 'CURATARE_SUDURI')
-    expect(a.cantitati.n_suduri).toBeUndefined()
-    expect(a.probleme).toEqual(['număr de suduri ilizibil (altă formă decât „– N buc”)'])
-    expect(citesteCantitati('curatare 2 - 5 buc', 'CURATARE_SUDURI').cantitati.n_suduri).toBeUndefined()
-    expect(citesteCantitati('curatare din zona sudurilor TR1 S1 ÷ TR1 S108 – 108 buc – TRONSON 1', 'CURATARE_SUDURI'))
-      .toEqual({ cantitati: { n_suduri: 108, intervale_suduri_brut: ['TR1 S1 ÷ TR1 S108'] }, probleme: [] })
-    const b = citesteCantitati('curatare 2-5 buc si 3 buc suduri', 'CURATARE_SUDURI')
-    expect(b.cantitati.n_suduri).toBeUndefined()
+  it('r4: km cu capăt necitit = semnalat, fără valoare', () => {
     expect(citesteLocalizare('intre km1+000 - km?+100')).toMatchObject({ ilizibil: true })
     expect(citesteLocalizare('intre km1+000 - km 1 + abc')).toMatchObject({ ilizibil: true })
     expect(citesteLocalizare('intre km1+000 - km1+100')).toMatchObject({ tip: 'interval' })
   })
   it('r2: antet de pagină neînchis până la sfârșitul PV-ului = semnalat (textul nu dispare tacit)', () => {
     const l = ['PROCES – VERBAL PENTRU VERIFICAREA CALITATII', 'LUCRARILOR CE DEVIN ASCUNSE', 'Nr. … Data 01.02.2026',
-      'Faza din lucrare supusa verificarii : executie sant – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
+      'Faza din lucrare supusa verificarii : executie sant conducta – TRONSON 1', 'Elemente de identificare : km1+000 – km1+100',
       'Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …',
       'Concluzii : a.', 'Se poate trece la : b.', 'CTC', 'Cod il_000_001', 'OBIECTIVUL fara inchidere', 'Lucrarea necesita refacere.']
     const { pv: [x] } = citesteSursa(l, { cale: 'X:/f.pdf', continuare: true, pagini: l.map((_, i) => (i < 9 ? 1 : 2)) })
@@ -476,7 +498,7 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(x.motive).toContainEqual({ cod: 'antet_pagina_neinchis', detaliu: '3 rânduri de antet neînchis până la sfârșitul PV-ului' })
   })
   it('cheia semantică ține toată rubrica „Verificările” (alt proiect = alt document)', async () => {
-    const a = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 2', km: 'km2+000 – km2+390' })
+    const a = pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 2', km: 'km2+000 – km2+390' })
     const b = a.replace('proiectului nr. 9999/2020', 'proiectului nr. 8888/2020')
     const d = await citesteDocx(await docx(a + b))
     const { pv: [x, y] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 2/f.docx', subsol: d.subsol })
@@ -486,7 +508,7 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(x.texte_brute.data).toBe('01.10.2025')
   })
   it('r8: „Verificările” doar cu punctele formularului = planșe și proiect necompletate (de verificat)', async () => {
-    const a = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' })
+    const a = pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 1', km: 'km1+000 – km1+100' })
       .replace('proiectului nr. 9999/2020', 'proiectului nr. ....').replace('Ds. nr. X-01 Plan sintetic', '....')
     const d = await citesteDocx(await docx(a))
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
@@ -495,7 +517,7 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(x.motive.map(m => m.cod)).toEqual(['proiect_necompletat', 'planse_necompletate'])
   })
   it('r9: „Verificările” pe structura fixă: proiect gol, proiect repetat, altă formă = semnalate', async () => {
-    const baza = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100' })
+    const baza = pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 1', km: 'km1+000 – km1+100' })
     const citeste = async x => { const d = await citesteDocx(await docx(x)); return citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol }).pv[0] }
     const a = await citeste(baza.replace('proiectului nr. 9999/2020  si', 'proiectului nr.   si'))
     expect(a.proiect_nr).toBeNull()
@@ -519,7 +541,7 @@ describe('regresii review r1 (Jakarinos)', () => {
     expect(e).toMatchObject({ proiect_nr: '9999/2020', planse_brut: 'Ds. nr. X-01 Plan sintetic', dispozitie: null, stare: 'sigur' })
   })
   it('„Concluzii :” fără text = de verificat', async () => {
-    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 1', km: 'km1+000 – km1+100', concluzii: '…….' })))
+    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 1', km: 'km1+000 – km1+100', concluzii: '…….' })))
     const { pv: [x] } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol })
     expect(x.motive.map(m => m.cod)).toEqual(['concluzii_necompletate'])
   })
@@ -528,9 +550,9 @@ describe('regresii review r1 (Jakarinos)', () => {
 describe('subtraversare dedusă din poziție, dubluri, variante, raport', () => {
   it('dedusă doar între două PV-uri ale aceleiași subtraversări, aceeași zi', async () => {
     const corp = [
-      pv({ data: '05.05.2026', faza: 'executie sant subtraversare drum TD9 – TRONSON 4', km: 'km11+000 – km11+030' }),
+      pv({ data: '05.05.2026', faza: 'executie sant conducta pentru montarea tubului de protecție DN800 și a conductei Dn600 care formează subtraversare drum TD9 DC16 – TRONSON 4', km: 'km11+000 – km11+030' }),
       pv({ data: '05.05.2026', faza: 'curatare suprafete metalice din zona sudurilor – 4 buc', km: 'km11+000 – km11+030' }),
-      pv({ data: '05.05.2026', faza: 'astupat sant subtraversare drum TD9 – TRONSON 4', km: 'km11+000 – km11+030' }),
+      pv({ data: '05.05.2026', faza: 'astupat sant conducta la subtraversare drum TD9 DC16 – TRONSON 4', km: 'km11+000 – km11+030' }),
       pv({ data: '06.05.2026', faza: 'curatare suprafete metalice din zona sudurilor – 4 buc', km: 'km11+000 – km11+030' }),
     ].join('')
     const d = await citesteDocx(await docx(corp))
@@ -542,8 +564,8 @@ describe('subtraversare dedusă din poziție, dubluri, variante, raport', () => 
   })
 
   it('dubluri identice și variante; nimic șters', async () => {
-    const a = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 2', km: 'km2+000 – km2+390', sePoate: 'montarea tevilor' })
-    const b = pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 2', km: 'km2+000 – km2+390', sePoate: 'montarea tevilor.' })
+    const a = pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 2', km: 'km2+000 – km2+390', sePoate: 'montarea tevilor' })
+    const b = pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 2', km: 'km2+000 – km2+390', sePoate: 'montarea tevilor.' })
     const d = await citesteDocx(await docx(a + a + b))
     const { pv: x } = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 2/f.docx', subsol: d.subsol })
     let i = 0
@@ -555,12 +577,74 @@ describe('subtraversare dedusă din poziție, dubluri, variante, raport', () => 
   })
 
   it('raportul numără pe tronson × stare', async () => {
-    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant – TRONSON 2', km: 'km2+000 – km2+390' }) + pv({ data: '0x.10.2025', faza: 'executie sant – TRONSON 2', km: 'km2+000 – km2+390' })))
+    const d = await citesteDocx(await docx(pv({ data: '01.10.2025', faza: 'executie sant conducta – TRONSON 2', km: 'km2+000 – km2+390' }) + pv({ data: '0x.10.2025', faza: 'executie sant conducta – TRONSON 2', km: 'km2+000 – km2+390' })))
     const r = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 2/f.docx', subsol: d.subsol, tip_sursa: 'la_sl' })
     const pvs = r.pv.map((q, k) => ({ ...q, id: `f#${k}`, tip_sursa: 'la_sl' }))
     expect(numaratori(pvs).peTronson.T2).toEqual({ sigur: 1, de_verificat: 1, necitit: 0, total: 2 })
     const md = raportMd({ versiune: 'v', surse: [r.sursa], pv: pvs })
     expect(md).toContain('| T2 | 1 | 1 | 0 | 2 | 0 | 0 |')
     expect(md).toContain('data_ilizibila: 0x.10.2025')
+  })
+})
+
+// r15 — PROPRIETATE (după runda 14): pentru fiecare formă acceptată și fiecare valoare citită din ea, un afix din
+// [. , / ÷ - litere cifre] pus înainte / după valoare, cu și fără spații, NU mai dă „sigur” cu aceeași valoare.
+// Mai mult: un afix despărțit prin spațiu, sau unul fără literă / cifră, nu mai dă „sigur” deloc. Singurul caz în care
+// rezultatul poate rămâne „sigur” e o literă / cifră LIPITĂ care formează alt token complet al gramaticii (ex. „TRONSON 7” →
+// „TRONSON 17”, „63A” → „263A”, „L= 561m” → „L= 561.5m”): atunci valoarea citită e cea nouă, întreagă, nu cea veche.
+// Formele de bază au deja cuvintele opționale ale gramaticii (ex. „– TR1 S1”, „între km a – km b”, punctul final), ca un
+// afix să nu poată completa doar o variantă opțională. La „Nr.” punctele sunt locul de completat al formularului (nu afix).
+describe('r15: proprietate — afix lângă o valoare citită', () => {
+  const faza = cheie => t => { const r = F(t); return r.motiv ? null : (r[cheie] ?? r.cantitati?.[cheie] ?? null) }
+  const km = t => { const l = citesteLocalizare(t); return l.segmente ?? null }
+  const nr = t => citesteNumar(t).canonic ?? null
+  const data = t => { const d = citesteData(t); return d.inceput ? [d.inceput, d.sfarsit] : null }
+  const CAZURI = [
+    ['tronson (număr)', 'executie sant conducta – TRONSON ⟦7⟧.', faza('tronson')],
+    ['tronson (cuvânt + număr)', 'executie sant conducta – ⟦TRONSON 7⟧.', faza('tronson')],
+    ['tronson după culoar', 'Realizarea culoarului de lucru cu decopertarea stratului vegetal pentru montajul conductei de transport gaze naturale cu diametrul Dn600 -TRONSON ⟦10⟧.', faza('tronson')],
+    ['subtraversare (drum)', 'Executie gropi de pozitie la subtraversare drum ⟦TD6⟧ DC16 – TRONSON 4.', faza('subtraversare')],
+    ['subtraversare (THC cu spațiu)', 'executie sant conducta pentru montarea conductei si curbelor care formează subtraversarea ⟦THC 4⟧ - TRONSON 8.', faza('subtraversare')],
+    ['subtraversare (apă)', 'astupat sant conducta pentru montarea conductei si curbelor care formează subtraversarea ⟦TA9⟧ – P. Cosustea Mica - TRONSON 9.', faza('subtraversare')],
+    ['subtraversare (nume + cod)', 'executie sant conducta pentru montarea conductei si curbelor care formează subtraversarea Pr. Zegaia ⟦TA1⟧ - TRONSON 1.', faza('subtraversare')],
+    ['interval suduri (început)', 'curatare suprafete metalice din zona sudurilor – ⟦TR1 S1⟧ ÷ TR1 S108 – 108 buc – TRONSON 1.', faza('intervale_suduri_brut')],
+    ['interval suduri (sfârșit)', 'curatare suprafete metalice din zona sudurilor – TR1 S1 ÷ ⟦TR1 S108⟧ – 108 buc – TRONSON 1.', faza('intervale_suduri_brut')],
+    ['interval suduri (număr sudură)', 'izolare portiuni de conducta din zona sudurilor – TR1 S1 ÷ TR1 S⟦5⟧ – 5 buc – TRONSON 1.', faza('intervale_suduri_brut')],
+    ['număr de suduri', 'curatare suprafete metalice din zona sudurilor – ⟦84⟧ buc – TRONSON 6.', faza('n_suduri')],
+    ['număr de suduri (montaj)', 'montare teava Dn600 (610 x 7.10 mm) protejata mecanic, L= 97.6m pe culoar de lucru – ⟦7⟧ buc suduri – TRONSON 1.', faza('n_suduri')],
+    ['număr de curbe', 'montare curba CMF Ø610 x 8.0 mm L360NE - ⟦2⟧ buc – TRONSON 11.', faza('nr_curbe')],
+    ['lungime', 'lansare teava Dn600 (610 x 7.10 mm, L360NE) protejata anticoroziv, L= ⟦561⟧m pe culoar de lucru – TRONSON 10.', faza('lungimi_m')],
+    ['lungime cu zecimale', 'montare teava Dn600 (610 x 7.10 mm) protejata mecanic, L= ⟦97.6⟧m pe culoar de lucru – 7 buc suduri – TRONSON 1.', faza('lungimi_m')],
+    ['km (început)', 'intre ⟦km1+000⟧ – km1+100.', km],
+    ['km (sfârșit)', 'intre km1+000 – ⟦km1+100⟧.', km],
+    ['km cu zecimale', 'intre ⟦km1+000.5⟧ – km1+100.', km],
+    ['km punct', 'la ⟦km1+849⟧.', km],
+    ['număr PV', '……⟦63A⟧……', nr],
+    ['număr PV fără serie', '……⟦635⟧……', nr],
+    ['data', '⟦28.07.2025⟧', data],
+    ['data (început de interval)', '⟦17.07.2025⟧ – 19.07.2025', data],
+    ['data (sfârșit de interval)', '17.07.2025 – ⟦19.07.2025⟧', data],
+  ]
+  const CARACTERE = ['.', ',', '/', '÷', '-', 'A', 'R', 'x', 'ș', '0', '2', '9']
+  const AFIXE = [...CARACTERE, '. 2', '.2', '- 6', '-6', '/1', ',5', '.5', '÷ 3', 'BIS', 'A2', '2A', '..', '--', 'S5', 'TR2']
+  const gol = /^[^\p{L}\p{N}]+$/u
+  it.each(CAZURI)('%s', (nume, sablon, citeste) => {
+    const [pre, rest] = sablon.split('⟦'), [tok, post] = rest.split('⟧')
+    const v0 = citeste(pre + tok + post)
+    expect(v0, 'forma de bază trebuie să fie acceptată').not.toBeNull()
+    let probe = 0
+    for (const a of AFIXE) {
+      if (citeste === nr && /^[.]+$/.test(a)) continue   // punctele formularului din jurul numărului
+      for (const [v, lipit] of [[a, true], [a + ' ', false], [' ' + a, null], [' ' + a + ' ', false]]) {
+        // înainte: lipit de valoare dacă nu se termină cu spațiu; după: lipit dacă nu începe cu spațiu
+        for (const [t, glued] of [[pre + v + tok + post, lipit !== false && !v.endsWith(' ')], [pre + tok + v + post, !v.startsWith(' ')]]) {
+          probe++
+          const r = citeste(t)
+          expect(r !== null && JSON.stringify(r) === JSON.stringify(v0), `${nume}: „${t}” citit sigur cu aceeași valoare`).toBe(false)
+          if (!glued || gol.test(a)) expect(r, `${nume}: „${t}” nu trebuia să fie sigur`).toBeNull()
+        }
+      }
+    }
+    expect(probe).toBeGreaterThan(100)
   })
 })
