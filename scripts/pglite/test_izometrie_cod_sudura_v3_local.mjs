@@ -248,7 +248,8 @@ async function verifica(db, idInainte, okInainte) {
     let dif = 0, nV3 = 0, nTd = 0
     for (const c of CAZURI.cazuri) {
       const s = (await q(db, 'SELECT public.fn_sud_cod_normalizeaza($1, $2::int) AS n', [c.in, c.tronson]))[0].n
-      if (/TD|@|\/\s*(?:[0-9]|$)/.test(String(c.in ?? '').toUpperCase())) {
+      // (v3.2 r3: și orice cod pe care v3.2 îl refuză cu un motiv „/k” — ex. „SW65/ſſſ2” = suplimentara_format —, după ieșirea v3.2 din tabel)
+      if (/TD|@|\/\s*(?:[0-9]|$)/.test(String(c.in ?? '').toUpperCase()) || /^suplimentara_/.test(c.asteptat?.motiv ?? '')) {
         nTd++
         if (s.stare !== 'nepotrivit' || !['prefix_td_neclar', 'format', 'serie_ambigua', 'remediere_ambigua', 'fara_tronson'].includes(s.motiv)) { dif++; ab.push(`v3 pe un cod TD / @ ${JSON.stringify(c.in)}: ${JSON.stringify(s)}`) }
         continue
