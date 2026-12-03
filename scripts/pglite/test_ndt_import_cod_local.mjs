@@ -70,11 +70,52 @@ for (const c of date.tronsoane) {
 }
 if (genereaza) {
   await db.close()
-  writeFileSync(CAZURI, JSON.stringify(date, null, 1) + '\n')
+  // spațiile Unicode și caracterele invizibile (NBSP, U+2009, U+3000, U+200B …) se scriu ca \uXXXX, ca fișierul să rămână lizibil și stabil la editare
+  writeFileSync(CAZURI, JSON.stringify(date, null, 1).replace(/\p{Zs}|\p{Cf}/gu, c => c === ' ' ? c : '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\n')
   console.log(`scris: ${date.cazuri.length} cazuri de cod + ${date.tronsoane.length} de tronson`)
   process.exit(0)
 }
 console.log(`${date.cazuri.length} cazuri de cod + ${date.tronsoane.length} de tronson, ${ab.length} diferențe față de SQL`)
+
+// ── r3 (Jakarinos P2): TOT tabelul comparat DIRECT pe cele trei replici — SQL (ieșirea de mai sus) = Python (jsonb întreg) = JS (starea, motivul,
+// cheia și câmpurile, inclusiv pe refuzuri). Singurele abateri admise = divergențele VECHI ale JS pe v3.1 (curățarea .trim() / \s din JS față de
+// btrim / \s din SQL, preexistente pe origin/main, NESCHIMBATE aici ca să nu se schimbe v3.1; docs/izometrie/COD_SUDURA_V32.md §r3): lista EXACTĂ
+// de mai jos (o abatere nouă sau una dispărută = eșec), toate fără „/” în cod. Tronsonul de context null: ecranul (JS) are mereu tronsonul
+// încărcării, deci JS întoarce 'fara_tronson_context' (contractul lui), iar SQL / Python se compară între ele.
+const DIVERGENTE_JS_V31 = new Map([
+  [JSON.stringify(['\tGAZPET TR1 S148', 1]), 'ok'],               // JS: .trim() scoate tabul, apoi prefixul firmei → T1S148; SQL / Python: format
+  [JSON.stringify(['TD' + String.fromCharCode(0xa0) + '14 SW1', 10]), 'ok'], // JS: \s prinde NBSP → TD14 SW1; SQL / Python: td_fara_numar
+])
+const proiectieJs = n => n.stare === 'ok'
+  ? { stare: 'ok', cod: n.cheie, sufix: n.sufix, refacuta: n.refacuta, remediere: n.remediere, serie: n.serie, inlocuieste: n.inlocuieste, localizare: n.localizare ?? null }
+  : { stare: 'nepotrivit', motiv: n.motiv, ...(n.motiv === 'alt_tronson' ? { sufix: n.sufix, remediere: n.remediere, serie: n.serie, inlocuieste: n.inlocuieste, localizare: n.localizare ?? null } : {}) }
+const dinJsPe = (j, a) => Object.fromEntries(Object.keys(a).map(k => [k, k === 'localizare' ? j[k] ?? null : j[k]]))
+const PY_TABEL = 'import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom cod_sudura import normalizeaza_cod\nprint(json.dumps([normalizeaza_cod(s, t) for s, t in json.load(sys.stdin)]))'
+const pyTab = spawnSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-c', PY_TABEL, join(ROOT, 'scripts/ctc/ndt_import')],
+  { input: JSON.stringify(date.cazuri.map(c => [c.in, c.tronson])), encoding: 'utf8', maxBuffer: 1 << 26 })
+if (pyTab.status !== 0) { console.log('  ✗ Python (tabel): ' + (pyTab.stderr || pyTab.error?.message)); process.exit(1) }
+const rezPyTab = JSON.parse(pyTab.stdout)
+const abTab = [], divGasite = new Set()
+let nTabPy = 0, nTabJs = 0, nTabJsRefuz = 0, nTabCtxNull = 0
+for (let i = 0; i < date.cazuri.length; i++) {
+  const c = date.cazuri[i], n = c.asteptat
+  if (JSON.stringify(sorteaza(rezPyTab[i])) === JSON.stringify(sorteaza(n))) nTabPy++
+  else abTab.push(`tabel Python ${JSON.stringify(c.in)} / ${c.tronson}: ${JSON.stringify(rezPyTab[i])} ≠ SQL ${JSON.stringify(n)}`)
+  const j = normalizeazaRandBuletin(c.in, c.tronson)
+  if (c.tronson === null) {
+    if (j.stare === 'nepotrivit' && j.motiv === 'fara_tronson_context') nTabCtxNull++
+    else abTab.push(`tabel JS fără tronson ${JSON.stringify(c.in)}: ${JSON.stringify(j)} (aștepta fara_tronson_context)`)
+    continue
+  }
+  const a = proiectieJs(n), dinJs = dinJsPe(j, a), cheie = JSON.stringify([c.in, c.tronson])
+  if (JSON.stringify(dinJs) === JSON.stringify(a)) { nTabJs++; if (n.stare !== 'ok') nTabJsRefuz++; continue }
+  if (DIVERGENTE_JS_V31.has(cheie) && j.stare === DIVERGENTE_JS_V31.get(cheie) && !String(c.in).includes('/')) { divGasite.add(cheie); continue }
+  abTab.push(`tabel JS ${JSON.stringify(c.in)} / ${c.tronson}: ${JSON.stringify(dinJs)} ≠ SQL ${JSON.stringify(a)}`)
+}
+for (const k of DIVERGENTE_JS_V31.keys()) if (!divGasite.has(k)) abTab.push(`divergența veche ${k} nu mai apare (lista trebuie să fie EXACTĂ)`)
+ab.push(...abTab)
+console.log(`tabelul pe trei replici: Python = SQL pe ${nTabPy}/${date.cazuri.length}; JS = SQL pe ${nTabJs} (din care ${nTabJsRefuz} refuzuri cu același motiv), `
+  + `${divGasite.size} divergențe vechi v3.1 documentate, ${nTabCtxNull} fără tronson (JS: fara_tronson_context); ${abTab.length} diferențe`)
 
 // ── setul generat: SQL (v3.1) = Python = JS; v3.1 = v3 pe tot ce v3 citește; v3.1 = v2 (+ serie 'S' / inlocuieste null) pe tot ce v2 nu lasă „format” ──
 // (1) setul v3 NESCHIMBAT (aceeași sămânță și aceleași liste ca la 20270124a: 30000 de coduri) — pe el v3.1 trebuie să dea EXACT ieșirea v3 / v2;
@@ -256,6 +297,66 @@ for (let i = 0; i < lista.length; i++) {
   }
 }
 pas("comparațiile gata")
+
+// ── r3 (Jakarinos P1): granițele de rând. Două seturi SEPARATE (setul de 67.500 rămâne neschimbat), cu un caracter „ciudat” (sfârșit de rând, CRLF,
+// tab, form feed, VT, NBSP, U+2009, U+3000, U+200B) pus într-o poziție aleatoare (inclusiv capete, lângă „/” și între „/k” și rest):
+//  (a) 5000 de coduri „/k” din formele reale combinate (toate citite de v3.2 fără caracterul ciudat): pe TOATE trei replicile EXACT
+//      { stare: 'nepotrivit', motiv: 'suplimentara_format' } — nicio formă „/k” nu se mai citește peste o graniță;
+//  (b) 5000 de coduri FĂRĂ „/” (formele v1 / v2 / v3 / v3.1): v3.2 = v3.1 EXACT (jsonb) în SQL și Python = SQL (comportamentul v3.1 neschimbat; JS
+//      nu se compară aici: divergențele lui vechi pe spațiile ciudate sunt documentate, iar ramura nouă nu le atinge)
+const CIUDAT = [10, 13, -1, 9, 12, 11, 0xa0, 0x2009, 0x3000, 0x200b].map(k => k === -1 ? '\r\n' : String.fromCharCode(k))
+const insereaza = s => { const p = rnd(s.length + 1); return s.slice(0, p) + alege(CIUDAT) + s.slice(p) }
+seed = 20270133
+const setK = new Map(), setFara = new Map()
+while (setK.size < 5000) {
+  const s = alege(PREFIX_OK) + alege(TRONSON_OK) + alege(SEP) + alege(TRAV_OK) + alege(SERIE_OK) + alege(SEP) + alege(NR_OK) + alege(SUPL_OK) + alege(REST_OK)
+  const t = alege(CTX)
+  setK.set(JSON.stringify([s, t]), [s, insereaza(s), t])
+}
+while (setFara.size < 5000) {
+  const s = alege(PREFIX) + alege(TRONSON) + alege(SEP) + alege(TRAVERSARE) + alege(SERIE) + alege(SEP) + alege(NR) + alege(MARCAJ) + alege(LOCALIZARE)
+    + alege(REST.filter(r => !r.includes('/')))
+  const t = alege(CTX)
+  if (!s.includes('/')) { const x = insereaza(s); setFara.set(JSON.stringify([x, t]), [x, t]) }
+}
+const lk = [...setK.values()], lf = [...setFara.values()]
+const toateSp = [...lk.map(([, x, t]) => [x, t]), ...lf]
+const pySp = spawnSync(PY, ['-X', 'utf8', '-c', PY_TABEL, join(ROOT, 'scripts/ctc/ndt_import')], { input: JSON.stringify(toateSp), encoding: 'utf8', maxBuffer: 1 << 26 })
+if (pySp.status !== 0) { console.log('  ✗ Python (spații): ' + (pySp.stderr || pySp.error?.message)); process.exit(1) }
+const rezPySp = JSON.parse(pySp.stdout)
+const lotSp = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n, public.v31_cod_normalizeaza(x.s, x.t) AS v31, public.fn_sud_cod_normalizeaza(x.c, x.t) AS curat
+  FROM unnest($1::text[], $2::int[], $3::text[]) WITH ORDINALITY x(s, t, c, i) ORDER BY x.i`,
+  [toateSp.map(x => x[0]), toateSp.map(x => x[1]), [...lk.map(([s]) => s), ...lf.map(() => null)]])).rows
+const abSp = []
+let nKCurat = 0, nKRefuz = 0, nFaraEgal = 0, nPyVechi = 0
+const REFUZ_K = { stare: 'nepotrivit', motiv: 'suplimentara_format' }
+// divergența VECHE SQL ↔ Python pe v3.1 (preexistentă pe origin/main, neschimbată aici): \s din Postgres prinde și spațiile Unicode U+0085, U+2000…
+// U+200A, U+2028 / U+2029, U+205F, U+3000 (nu și NBSP / U+2007 / U+202F), iar Python curăță doar spațiile ASCII. Pe codurile FĂRĂ „/” cu un astfel
+// de caracter, Python poate refuza ce SQL citește (sau alt motiv): se numără separat, NU se acceptă pe setul (a) și nici pe tabel.
+const SPATIU_UNICODE_PG = new RegExp('[' + [0x85, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x205f, 0x3000].map(k => String.fromCharCode(k)).join('') + ']')
+for (let i = 0; i < toateSp.length; i++) {
+  const [s, t] = toateSp[i], { n, v31, curat } = lotSp[i]
+  if (!egal(n, rezPySp[i])) {
+    if (i >= lk.length && SPATIU_UNICODE_PG.test(s)) nPyVechi++
+    else abSp.push(`spații Python ${JSON.stringify(s)} / ${t}: ${JSON.stringify(rezPySp[i])} ≠ SQL ${JSON.stringify(n)}`)
+  }
+  if (i < lk.length) {
+    // (forma curată poate fi și refuzată — ex. „7/10” = suplimentara_ambigua —; cu caracterul ciudat refuzul e oricum suplimentara_format)
+    if (curat.stare === 'ok' || curat.motiv === 'alt_tronson') nKCurat++
+    if (!egal(n, REFUZ_K)) abSp.push(`setul (a) SQL ${JSON.stringify(s)} / ${t}: ${JSON.stringify(n)} (aștepta suplimentara_format)`)
+    if (t !== null) {
+      const j = normalizeazaRandBuletin(s, t)
+      if (j.stare !== 'nepotrivit' || j.motiv !== 'suplimentara_format' || j.cheie !== null) abSp.push(`setul (a) JS ${JSON.stringify(s)} / ${t}: ${JSON.stringify(j)}`)
+    }
+    if (egal(n, REFUZ_K) && egal(rezPySp[i], REFUZ_K)) nKRefuz++
+  } else if (egal(n, v31)) nFaraEgal++
+  else abSp.push(`setul (b): v3.2 ≠ v3.1 pe un cod fără „/” ${JSON.stringify(s)} / ${t}: ${JSON.stringify(n)} ≠ ${JSON.stringify(v31)}`)
+}
+abG.push(...abSp)
+console.log(`granițele de rând: (a) ${lk.length} coduri „/k” cu un caracter ciudat (${nKCurat} citite fără el) → ${nKRefuz} suplimentara_format pe SQL / Python `
+  + `(+ JS); (b) ${lf.length} coduri fără „/” → ${nFaraEgal} cu v3.2 = v3.1 EXACT, Python = SQL în afară de ${nPyVechi} divergențe vechi v3.1 `
+  + `(spații Unicode prinse de \\s în Postgres); ${abSp.length} diferențe`)
+if (nKCurat < 3000 || nKRefuz !== lk.length || nFaraEgal !== lf.length) abG.push(`granițele de rând: acoperire incompletă (${nKCurat} citite fără caracterul ciudat, cerut ≥ 3000)`)
 await db.close()
 console.log(`setul generat: ${lista.length} coduri (${nV3} citite de v3 = v3.1 EXACT, ${nRefuzV3} refuzate de v3; ${nV2} citite de v2 = v3.1, din care ${nRR} „RR” `
   + `refuzate explicit; ${nOkV3} ok doar pe v3 / v3.1: ${nSerie} cu serie, ${nBis} BIS / NOU; traversări: ${nTdOk} ok, ${nTdAlt} alt tronson, ${nTdMotiv} refuzate „td_*”, `

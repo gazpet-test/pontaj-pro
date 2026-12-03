@@ -160,6 +160,26 @@ class TestParitateSql(unittest.TestCase):
                                  ('ok', a['cheie'], a['nr'], a['serie'], a['inlocuieste'], 0))
         self.assertGreater(n, 50)
 
+    def test_sudura_suplimentara_granite_de_rand_v32_r3(self):
+        # r3 (Jakarinos P1 / P2): „/k” se citește DOAR pe text ASCII tipăribil cu spații simple; sfârșit de rând / tab / NBSP / U+2009 / alt
+        # caracter non-ASCII oriunde în text + „/” urmat de cifră = suplimentara_format (nu se ghicește); fără „/<cifră>” rămâne motivul v3.1
+        nl, cr, tab, nbsp, thin = chr(10), chr(13), chr(9), chr(0xa0), chr(0x2009)
+        refuz = {'stare': 'nepotrivit', 'motiv': 'suplimentara_format'}
+        for c in ('SW65' + nl + '/2', 'SW65/2' + nl + 'R2', 'SW65' + nbsp + '/2', tab + 'GAZPET TR10 SW65/2', 'SW65' + cr + nl + '/2',
+                  'SW65/' + cr + nl + '2', 'SW65' + tab + '/2', 'SW65 /' + tab + '2', 'SW65/2' + tab + 'BIS', 'SW65' + thin + '/2', 'SW65/' + thin + '2',
+                  'T10SW65/2' + nl, nl + 'T10SW65/2', 'TR10 TD14' + tab + 'SW65/2', 'T10S65#SW' + nl + '/2', 'SW65' + nl + '/0', chr(0x17f) + 'W65/2'):
+            with self.subTest(cod=c):
+                self.assertEqual(normalizeaza_cod(c, 10), refuz)
+        self.assertEqual(normalizeaza_cod('SW65' + nl + '/2', None), refuz)
+        # fără „/<cifră>”: motivul v3.1 (rafinarea „/k” doar pe textul care trece garda)
+        self.assertEqual(normalizeaza_cod('SW65/' + nl, 10), {'stare': 'nepotrivit', 'motiv': 'format'})
+        self.assertEqual(normalizeaza_cod('SW65/', 10), {'stare': 'nepotrivit', 'motiv': 'suplimentara_fara_numar'})
+        # spațiile simple rămân citite (și literele mici, capetele cu spații)
+        for c in ('sw65/2', '  T10SW65/2  ', 'SW 65 / 2', 'T10 - SW - 65 / 2', 'GAZPET INSTAL T10SW65/2'):
+            with self.subTest(cod=c):
+                self.assertEqual(normalizeaza_cod(c, 10)['cheie'], 'T10S65#SW/2')
+        self.assertEqual(normalizeaza_cod('SW65/2 R2', 10)['remediere'], 2)
+
     def test_nbsp_nu_e_spatiu_pentru_regex(self):
         # \s din SQL = spațiile ASCII; extractorul curăță NBSP înainte (tabel_html.curata), replica nu-l ghicește
         self.assertEqual(normalizeaza_cod('GAZPET\u00a0TR1 S5', 1)['stare'], 'nepotrivit')

@@ -47,6 +47,38 @@ De ce așa:
 
 Motivele noi înlocuiesc DOAR motivele v3.1 `format` / `td_format` ale codurilor cu „/”; restul refuzurilor v3.1 rămân cum erau.
 
+## Granițele de rând (runda 3, review Jakarinos P1 / P2)
+Problema (runda 2): curățarea codului strânge ORICE spațiu alb (inclusiv sfârșitul de rând și tabul) într-un spațiu, așa că `SW65⏎/2` era citit
+`T10S65#SW/2`, iar `SW65/2⏎R2` remedierea 2 — „/k” se lipea peste granița de rând (L11 / L13). În plus, JS curăță cu `.trim()` / `\s` (care prind
+și NBSP / U+2009), iar SQL / Python nu: `SW65 NBSP /2` și `⇥GAZPET TR10 SW65/2` erau `ok` doar în ecran.
+
+Regula (aceeași în SQL / Python / JS, calculată pe textul **brut**, înaintea curățării, cu clase scrise explicit — nu `\s`, care diferă între replici și
+în Postgres depinde de locale: în PGlite prinde și U+0085, U+2000…U+200A, U+2028, U+205F, U+3000):
+- formele „/k” se încearcă DOAR dacă textul brut are numai caractere ASCII tipăribile și spațiul simplu (`^[ -~]*$`: U+0020 … U+007E). Spațiile
+  simple rămân permise oriunde (`SW 65 / 2`, `  T10SW65/2  `, `T10 - SW - 65 / 2`), ca și literele mici;
+- textul care NU trece garda și are „/” urmat de o cifră (orice în afară de litere / cifre între ele: `/[^A-Za-z0-9]*[0-9]`) = `suplimentara_format`
+  (nu se ghicește): tab, CR / LF / CRLF, form feed, NBSP, U+2009, U+3000, U+200B, `ſ` — oriunde în text, inclusiv la capete sau între „/k” și rest;
+- textul care nu trece garda și NU are „/<cifră>” primește motivul v3.1 (rafinarea „/k” a motivelor — `suplimentara_fara_numar` etc. — se face doar
+  pe textul care trece garda): `SW65/⏎` = `format`, ca în v3.1.
+- Ce r3 schimbă față de runda 2: DOAR textele care nu trec garda (dovedit pe 60.283 de coduri aleatoare + tabel, SQL / Python / JS): cele cu „/<cifră>”
+  devin `suplimentara_format`, celelalte revin la ieșirea v3.1. Față de v3.1 se schimbă tot doar coduri cu „/”. JS = SQL pe tot textul ASCII tipăribil.
+- Replica JS folosește pe ramura „/k” curățarea EXACTĂ a SQL-ului (`curataCaSql`: btrim pe spații, upper, prefixul firmei, spațiile ASCII).
+
+| Cod (⏎ = sfârșit de rând, ⇥ = tab) | runda 2 | runda 3 |
+|---|---|---|
+| `SW65⏎/2`, `SW65␍⏎/2` (CRLF), `SW65/⏎2`, `SW65⇥/2`, `T10SW65/2⏎`, `⏎T10SW65/2`, `TR10⏎TD14 SW65/2`, `T10S65#SW⏎/2` | `ok` `T10S65#SW/2` (…) | `suplimentara_format` |
+| `SW65/2⏎R2`, `SW65/2⇥BIS` | `ok` (remediere 2 / BIS) | `suplimentara_format` |
+| `SW65 NBSP /2`, `SW65 U+2009 /2`, `⇥GAZPET TR10 SW65/2` | `ok` doar în JS | `suplimentara_format` în toate trei |
+| `SW65⏎/0` | `suplimentara_numar` | `suplimentara_format` |
+| `SW65/⏎`, `SW65/ NBSP` | `suplimentara_fara_numar` (SQL) | `format` (= v3.1) |
+
+**Divergențe VECHI (v3.1, preexistente pe `main`, NESCHIMBATE ca să nu se schimbe v3.1)** — toate pe coduri FĂRĂ „/”, cu spații ciudate:
+- JS ↔ SQL / Python: `⇥GAZPET TR1 S148` (JS taie tabul cu `.trim()` → `T1S148`; SQL / Python: `format`) și `TD NBSP 14 SW1` (JS strânge NBSP → citit;
+  SQL / Python: `td_fara_numar`). Importul din dosar refuză oricum codurile cu tab / sfârșit de rând / NBSP / spații duble („spații albe”).
+- SQL ↔ Python: `\s` din Postgres prinde și spațiile Unicode de mai sus, Python doar spațiile ASCII (ex. `TD14 U+3000 S 00191A1`: SQL citește, Python
+  refuză). Pe ramura „/k” nu contează (garda le exclude); pe v3.1 rămân de decis separat (o aliniere ar schimba v3.1).
+Testul de paritate le ține într-o listă EXACTĂ (JS) / le numără separat (Python, doar fără „/<cifră>”); o abatere nouă pică testul.
+
 **Decizie de confirmat de proprietar**: regula `k > nr` → refuz. Pe datele reale k e mic (2, 3) față de nr (61, 65), deci nu le atinge; dar o sudură
 suplimentară la începutul tronsonului (`SW1/2`, `SW3/4`) ar fi refuzată și ar ajunge la om. Dacă se vrea altfel (ex. refuz doar pentru `k = nr + 1`),
 se schimbă o linie în cele trei replici + cazurile.
@@ -57,6 +89,10 @@ Formele v1 / v2 / v3 / v3.1 se încearcă **întâi**, cu exact regexurile de az
   **neschimbate**, + 62 noi) + **67500 de coduri generate** (setul v3 + v3.1 de 45000, neschimbat, + 22500 cu „/k”): SQL = Python = JS; **v3.2 = v3.1
   EXACT (jsonb)** pe tot ce v3.1 citește; pe refuzurile v3.1 fără „/” același motiv; câmpurile JS = v3 (fără câmp nou); cheia canonică a TUTUROR
   codurilor acceptate se recitește identic; BIS / NOU pe „/k” înlocuiesc exact cheia „/k”.
+- runda 3: tabelul are 287 de cazuri (+39: granițele de rând, CRLF, tab, NBSP, U+2009, U+3000, U+200B, litere non-ASCII care devin ASCII la majuscule: ſ, ı), comparate DIRECT pe toate trei replicile
+  (Python = SQL jsonb întreg; JS = SQL stare + motiv + cheie + câmpuri, și pe refuzuri), cu lista exactă a divergențelor vechi; plus două seturi
+  separate de câte 5000 (sămânța 20270133): coduri „/k” reale cu un caracter ciudat inserat (toate `suplimentara_format` pe SQL / Python / JS) și
+  coduri fără „/” cu un caracter ciudat (v3.2 = v3.1 EXACT). Setul de 67500 rămâne neschimbat.
 - `scripts/ctc/ndt_import/test_cod_sudura.py` (cazurile reale T10SW65/2, T10SW61/3, SW 65/2), `src/izoCodSudurav32.test.js`, `src/izoNdtImportDosar.test.js`.
 
 ## Consumatorii verificați (SW65/2 ≠ SW65 în fiecare)

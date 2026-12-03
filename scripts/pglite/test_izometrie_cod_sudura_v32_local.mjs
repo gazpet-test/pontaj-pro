@@ -228,7 +228,9 @@ const rez = r => r.map(x => [x.cod_raw, x.stare_cod, x.motiv_cod, x.cheie, x.nr,
 // care v3.1 îl lasă 'format' / 'td_format', refuzurile cu motivele noi, plus rânduri 'ok' de control (v1 / v2 / v3 / v3.1) ──
 const INAINTE = [R('GAZPET TR12 SW65', 'respins', '2026-10-01'), R('GAZPET TR12 SW 65/2'), R('T12SW61/3R2'), R('TR12 TD14 SW65/2'), R('T12S65/2BIS'),
   R('GAZPET TR13 SW65/2', 'respins'), R('T12SW65/0'), R('T12SW65/'), R('T12SW65A/2'), R('T12SW65/66'), R('T12S88?1'), R('T12S5/AR3'), R('T12SA1'),
-  R('GAZPET TR12 TD14 SW1')]
+  R('GAZPET TR12 TD14 SW1'),
+  // r3 (granițele de rând): „/k” peste un sfârșit de rând / NBSP rămâne refuzat (motivul nou suplimentara_format), „/” + sfârșit de rând fără cifră = v3.1
+  R('T12SW65\n/2'), R('T12SW65' + String.fromCharCode(0xa0) + '/2'), R('T12SW65/\n')]
 async function seedInainte(db, nume = 'f1', numar = 'F-1') {
   let r = await urca(db, 'MPA', `${PA}/${TA12}/${nume}.pdf`); if (r.code) throw new Error('urcare: ' + r.message)
   r = await incarca(db, 'MPA', numar, `${PA}/${TA12}/${nume}.pdf`, sha(nume)); if (r.code) throw new Error('incarca: ' + r.message)
@@ -241,13 +243,16 @@ const ASTEPTAT_V31 = 'GAZPET TR12 SW65:ok::T12S65#SW:65:#SW:false:0 | GAZPET TR1
   + 'TR12 TD14 SW65/2:nepotrivit:td_format::::false:0 | T12S65/2BIS:nepotrivit:format::::false:0 | GAZPET TR13 SW65/2:nepotrivit:format::::false:0 | '
   + 'T12SW65/0:nepotrivit:format::::false:0 | T12SW65/:nepotrivit:format::::false:0 | T12SW65A/2:nepotrivit:format::::false:0 | T12SW65/66:nepotrivit:format::::false:0 | '
   + 'T12S88?1:nepotrivit:format::::false:0 | T12S5/AR3:ok::T12S5/A:5:/A:true:3 | T12SA1:ok::T12S1#SA:1:#SA:false:0 | '
-  + 'GAZPET TR12 TD14 SW1:ok::T12S1#SW@TD14:1:#SW@TD14:false:0'
-const ASTEPTAT_V32 = 'GAZPET TR12 SW65:ok::T12S65#SW:65:#SW:false:0 | GAZPET TR12 SW 65/2:ok::T12S65#SW/2:65:#SW/2:false:0 | T12SW61/3R2:ok::T12S61#SW/3:61:#SW/3:true:2 | '
+  + 'GAZPET TR12 TD14 SW1:ok::T12S1#SW@TD14:1:#SW@TD14:false:0 | '
+  + 'T12SW65\n/2:nepotrivit:format::::false:0 | T12SW65' + String.fromCharCode(0xa0) + '/2:nepotrivit:format::::false:0 | T12SW65/\n:nepotrivit:format::::false:0'
+const ASTEPTAT_V32 ='GAZPET TR12 SW65:ok::T12S65#SW:65:#SW:false:0 | GAZPET TR12 SW 65/2:ok::T12S65#SW/2:65:#SW/2:false:0 | T12SW61/3R2:ok::T12S61#SW/3:61:#SW/3:true:2 | '
   + 'TR12 TD14 SW65/2:ok::T12S65#SW@TD14/2:65:#SW@TD14/2:false:0 | T12S65/2BIS:ok::T12S65/2BIS:65:/2BIS:false:0 | GAZPET TR13 SW65/2:nepotrivit:alt_tronson:::#SW/2:false:0 | '
   + 'T12SW65/0:nepotrivit:suplimentara_numar::::false:0 | T12SW65/:nepotrivit:suplimentara_fara_numar::::false:0 | T12SW65A/2:nepotrivit:suplimentara_litera::::false:0 | '
   + 'T12SW65/66:nepotrivit:suplimentara_ambigua::::false:0 | '
   + 'T12S88?1:nepotrivit:format::::false:0 | T12S5/AR3:ok::T12S5/A:5:/A:true:3 | T12SA1:ok::T12S1#SA:1:#SA:false:0 | '
-  + 'GAZPET TR12 TD14 SW1:ok::T12S1#SW@TD14:1:#SW@TD14:false:0'
+  + 'GAZPET TR12 TD14 SW1:ok::T12S1#SW@TD14:1:#SW@TD14:false:0 | '
+  + 'T12SW65\n/2:nepotrivit:suplimentara_format::::false:0 | T12SW65' + String.fromCharCode(0xa0) + '/2:nepotrivit:suplimentara_format::::false:0 | '
+  + 'T12SW65/\n:nepotrivit:format::::false:0'
 // rândurile 'ok' de dinainte (SW65 de bază, S5/AR3, SA1, TD14 SW1) rămân OCTET CU OCTET (cheia lor nu se schimbă); cele noi au „/” + cifră în sufix
 const randuriOk = async (db, id) => JSON.stringify(await q(db, `SELECT to_jsonb(r) AS j FROM public.sud_buletin_randuri r WHERE buletin_id = $1 AND stare_cod = 'ok' AND sufix !~ '/[0-9]' ORDER BY id`, [id]))
 // marcajul de eliminare + o încărcare de coordonate scrise ÎNAINTE (cu v3.1, inclusiv chei cu traversare): cheile lor trebuie să rămână aceleași sub v3.2
@@ -410,7 +415,10 @@ const aV31 = md5(corp(MIG25, CAP_NORM)), aV32 = md5(corp(MIG, CAP_NORM)), aTr = 
     'revenirea: verificarea stării → LOCK-uri NOWAIT (sud_buletin_randuri → eliminate / coordonate → izo_suduri) → numărarea cheilor „/k”, în $pre$ (L14 / L06)')
   // regula replicilor: aceleași motive noi și aceeași regulă pentru k în Python și JS ca în SQL; niciun câmp nou în ieșire (nimic „suplimentara” ca cheie jsonb)
   const py = citeste('scripts/ctc/ndt_import/cod_sudura.py'), js = citeste('src/lib/izoNdt.js')
-  ok(['suplimentara_numar', 'suplimentara_fara_numar', 'suplimentara_litera', 'suplimentara_ambigua', 'suplimentara_format', '^[1-9][0-9]?$'].every(x => py.includes(x) && js.includes(x) && MIG.includes(x))
+  // r3: și aceeași gardă pe textul brut (ASCII tipăribil + spațiu simplu) și același „/<cifră>” brut, cu clase explicite (paritatea comportamentală:
+  // scripts/pglite/test_ndt_import_cod_local.mjs)
+  ok(['suplimentara_numar', 'suplimentara_fara_numar', 'suplimentara_litera', 'suplimentara_ambigua', 'suplimentara_format', '^[1-9][0-9]?$',
+    '[ -~]*', '/[^A-Za-z0-9]*[0-9]'].every(x => py.includes(x) && js.includes(x) && MIG.includes(x))
     && !/jsonb_build_object\([^)]*'suplimentara'/.test(corp(MIG, CAP_NORM)),
     'replicile Python / JS au aceleași motive noi și regula lui k ca SQL-ul; ieșirea nu primește câmpuri noi')
 }
@@ -537,7 +545,8 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   const fara18 = listaObiecte(manifest).filter(x => !/_not_null\t/.test(x))
   ok(g.ok && G && total === listaObiecte(manifest).length && JSON.stringify(await stare(b)) === JSON.stringify(s0),
     `generatorul de manifest: GLOBAL ${G}, ${total} diferențe anunțate = rândurile tipărite; ROLLBACK, starea neschimbată` + (g.ok ? '' : ': ' + g.eroare))
-  ok(g.note.some(m => /^20270132a: 9 randuri nepotrivite re-normalizate cu v3\.2, din care 4 devenite ok /.test(m)), 'anunță 9 rânduri re-normalizate, din care 4 devenite ok (SW 65/2, SW61/3R2, TD14 SW65/2, S65/2BIS; alt tronson, /0, „/”, A/2, 65/66)')
+  // r3: + 2 rânduri cu „/k” peste o graniță (SW65⏎/2, SW65 NBSP /2: format → suplimentara_format); „SW65/⏎” rămâne format (= v3.1, neatins)
+  ok(g.note.some(m => /^20270132a: 11 randuri nepotrivite re-normalizate cu v3\.2, din care 4 devenite ok /.test(m)), 'anunță 11 rânduri re-normalizate, din care 4 devenite ok (SW 65/2, SW61/3R2, TD14 SW65/2, S65/2BIS; alt tronson, /0, „/”, A/2, 65/66, SW65⏎/2, SW65 NBSP /2)')
   if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OBIECTE),
     `# 20270132a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
@@ -690,7 +699,13 @@ const MUTANTI = [
   ['M6 fără refuzul „k > nr” (SW65/66 citit ca sudură suplimentară)', [["  IF v_k > v_nr THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'suplimentara_ambigua'); END IF;\n", '']]],
   ['M7 fără re-normalizarea rândurilor vechi', [["           WHERE r2.stare_cod = 'nepotrivit') x", '           WHERE false) x']]],
   ['M8 literă după „/k” acceptată (SW65/2A ghicit)', [["  IF v_k IS NOT NULL AND v_suf NOT IN ('', 'BIS', 'NOU') THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'suplimentara_litera'); END IF;\n", '']]],
-  ['M9 motivele „/k” ghicite ca format (fără motivul explicit)', [["              IF v_mot IN ('format', 'td_format') AND strpos(v_s, '/') > 0 THEN", '              IF false THEN']]],
+  ['M9 motivele „/k” ghicite ca format (fără motivul explicit)', [["              IF v_g AND v_mot IN ('format', 'td_format') AND strpos(v_s, '/') > 0 THEN", '              IF false THEN']]],
+  // r3 (granițele de rând, Jakarinos P1 / P2): garda pe textul brut și refuzul explicit
+  ['M12 fără gardă („SW65\\n/2” citit peste granița de rând)', [["            v_g := coalesce(p_raw, '') ~ '^[ -~]*$';", '            v_g := true;']]],
+  ['M13 garda cu \\s (tab / sfârșit de rând / U+2009 admise)', [["            v_g := coalesce(p_raw, '') ~ '^[ -~]*$';", "            v_g := coalesce(p_raw, '') ~ '^[ -~\\s]*$';"]]],
+  ['M14 fără refuzul suplimentara_format pe textul negardat (motivul v3.1 „format”)', [["              IF NOT v_g AND coalesce(p_raw, '') ~ '/[^A-Za-z0-9]*[0-9]' THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'suplimentara_format'); END IF;\n", '']]],
+  ['M15 rafinarea „/k” și pe textul negardat („SW65/\\n” = suplimentara_fara_numar)', [["              IF v_g AND v_mot IN ('format', 'td_format') AND strpos(v_s, '/') > 0 THEN", "              IF v_mot IN ('format', 'td_format') AND strpos(v_s, '/') > 0 THEN"]]],
+  ['M16 „/<cifră>” căutat pe textul curățat cu \\s (NBSP după „/” scapă)', [["IF NOT v_g AND coalesce(p_raw, '') ~ '/[^A-Za-z0-9]*[0-9]' THEN", "IF NOT v_g AND v_s ~ '/\\s*[0-9]' THEN"]]],
   ['M10 litera înaintea lui „/k” fără motivul ei', [["                              WHEN v_s ~ 'S[AWR]?\\s*-?\\s*[0-9]+\\s*[A-Z]+\\s*/\\s*[0-9]|/\\s*[0-9]+\\s*[A-Z]' THEN 'suplimentara_litera'\n", '']]],
   ['M11 seria pierdută pe ramura „/k” (SW65/2 = S65/2)', [["              v_m := ARRAY[v_m[1], v_m[3], v_m[4], v_m[5], NULL, v_m[7], v_m[2], v_m[6]];", "              v_m := ARRAY[v_m[1], NULL, v_m[4], v_m[5], NULL, v_m[7], v_m[2], v_m[6]];"]]],
 ]

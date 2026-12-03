@@ -24,6 +24,9 @@
 --     'suplimentara_fara_numar'; literă lângă „/k” (SW65A/2, SW65/2A, SW65BIS/2) → 'suplimentara_litera'; k mai mare decât numărul sudurii („SW65/66”,
 --     care se poate citi și „65 și 66”) → 'suplimentara_ambigua'; alt cod cu „/<cifră>” (fără serie, „/2/3”) → 'suplimentara_format'. Motivele noi
 --     înlocuiesc DOAR motivele v3.1 'format' / 'td_format' ale codurilor cu „/”; 'serie_ambigua' / 'localizare_ambigua' / 'td_*' rămân ca în v3.1.
+--   * GRANIȚELE DE RÂND (runda 3): „/k” se citește DOAR pe un text brut ASCII tipăribil cu spații simple (^[ -~]*$, clasă explicită, nu \s); textul
+--     cu tab / sfârșit de rând / NBSP / alt caracter non-ASCII și „/” urmat de cifră = 'suplimentara_format' („SW65⏎/2” nu devine T10S65#SW/2,
+--     „SW65/2⏎R2” nu devine remedierea 2); fără „/<cifră>” motivul v3.1. Aceeași regulă în Python / JS (docs/izometrie/COD_SUDURA_V32.md).
 --   * PARITATE: ramura nouă se încearcă DOAR unde v3.1 refuza (formele v1 / v2 / v3 / v3.1 întâi, cu exact regexurile de azi) → orice cod acceptat de
 --     v3.1 dă EXACT aceeași ieșire jsonb; niciun câmp nou. Probat pe cazuri_cod_sql.json + 67500 de coduri generate (SQL / Python / JS,
 --     scripts/pglite/test_ndt_import_cod_local.mjs).
@@ -211,7 +214,7 @@ END $pre$;
 CREATE OR REPLACE FUNCTION public.fn_sud_cod_normalizeaza(p_raw text, p_tronson integer) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $f$
 DECLARE v_s text; v_m text[]; v_t integer; v_nr integer; v_suf text := ''; v_ref boolean := false; v_rem integer := 0; v_ser text := 'S'; v_inl text; v_loc text;
-  v_k integer; v_mot text;
+  v_k integer; v_mot text; v_g boolean;
 BEGIN
   v_s := btrim(regexp_replace(regexp_replace(upper(btrim(coalesce(p_raw, ''))), '^(?:GAZPET\s+INSTAL|GAZPET)\s+', ''), '\s+', ' ', 'g'));
   IF v_s = '' THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'gol'); END IF;
@@ -247,22 +250,33 @@ BEGIN
             -- v3.2: sudura suplimentară „/k” (decizia proprietarului 03.12.2026), încercată DOAR aici (unde v3.1 refuza: „/” urmat de cifră nu e citit de
             -- nicio formă v1…v3.1). Același tablou + 8 = k. A) forma scrisă: T10SW65/2, SW 65 / 2, TR10 TD14 SW65/2, T10S65/2; grupurile: 1 tronson,
             -- 2 TD, 3 seria, 4 / 5 numărul, 6 k, 7 restul (BIS / NOU sau litere: remedierea se scoate mai jos, orice altă literă = refuz explicit)
-            v_m := regexp_match(v_s, '^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*)?(?:TD\s*-?\s*([0-9]+)\s*-?\s*)?(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|S\s*-?\s*([0-9]{1,5}))\s*/\s*([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|[A-Z]{1,3}[0-9]?)?$');
-            IF v_m IS NOT NULL THEN
-              v_m := ARRAY[v_m[1], v_m[3], v_m[4], v_m[5], NULL, v_m[7], v_m[2], v_m[6]];
-            ELSE
-              -- B) cheia canonică citită înapoi: T10S65#SW/2, T10S65#SW@TD14/2, T10S5@TD14/2, S65#SW/2 (scurt); grupurile: 1 tronson, 2 numărul, 3 seria,
-              -- 4 TD, 5 k, 6 restul
-              v_m := regexp_match(v_s, '^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*S\s*-?\s*|S\s*-?\s*)([0-9]{1,5})(?:#S([AWR]))?(?:@TD([0-9]+))?\s*/\s*([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|[A-Z]{1,3}[0-9]?)?$');
-              IF v_m IS NOT NULL THEN v_m := ARRAY[v_m[1], NULL, NULL, v_m[2], v_m[3], v_m[6], v_m[4], v_m[5]]; END IF;
+            -- r3 (granițele, L11 / L13): formele „/k” se încearcă DOAR pe un text scris pe UN rând, cu spații simple — textul BRUT (p_raw, înaintea
+            -- curățării) are numai caractere ASCII tipăribile și spațiul simplu (intervalul U+0020 „ ” … U+007E „~”). Clasa e scrisă explicit (nu \s,
+            -- care depinde de locale și diferă între replici): orice tab, sfârșit de rând, NBSP, U+2009 sau alt caracter non-ASCII = ramura „/k” nu se
+            -- încearcă (refuz mai jos)
+            v_g := coalesce(p_raw, '') ~ '^[ -~]*$';
+            IF v_g THEN
+              v_m := regexp_match(v_s, '^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*)?(?:TD\s*-?\s*([0-9]+)\s*-?\s*)?(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|S\s*-?\s*([0-9]{1,5}))\s*/\s*([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|[A-Z]{1,3}[0-9]?)?$');
+              IF v_m IS NOT NULL THEN
+                v_m := ARRAY[v_m[1], v_m[3], v_m[4], v_m[5], NULL, v_m[7], v_m[2], v_m[6]];
+              ELSE
+                -- B) cheia canonică citită înapoi: T10S65#SW/2, T10S65#SW@TD14/2, T10S5@TD14/2, S65#SW/2 (scurt); grupurile: 1 tronson, 2 numărul, 3 seria,
+                -- 4 TD, 5 k, 6 restul
+                v_m := regexp_match(v_s, '^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*S\s*-?\s*|S\s*-?\s*)([0-9]{1,5})(?:#S([AWR]))?(?:@TD([0-9]+))?\s*/\s*([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|[A-Z]{1,3}[0-9]?)?$');
+                IF v_m IS NOT NULL THEN v_m := ARRAY[v_m[1], NULL, NULL, v_m[2], v_m[3], v_m[6], v_m[4], v_m[5]]; END IF;
+              END IF;
             END IF;
             IF v_m IS NULL THEN
+              -- r3: textul care NU trece garda și are „/” urmat de o cifră (cu orice în afară de litere / cifre între ele: „SW65\n/2”, „SW65/\t2”,
+              -- „SW65 /<NBSP>2”) = 'suplimentara_format', calculat tot pe textul BRUT (aceeași decizie în SQL / Python / JS, oricum ar curăța fiecare spațiile)
+              IF NOT v_g AND coalesce(p_raw, '') ~ '/[^A-Za-z0-9]*[0-9]' THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'suplimentara_format'); END IF;
               -- motivul explicit: un cod cu „TD” pe care nu-l citim (fără număr / număr ciudat / altă formă), „@” sau „#” în afara formei canonice, altfel
-              -- formatul; v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă)
+              -- formatul; v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă) — r3: DOAR pe
+              -- textul care trece garda (altfel rămâne motivul v3.1)
               v_mot := CASE
                 WHEN strpos(v_s, 'TD') > 0 THEN CASE WHEN v_s ~ 'TD\s*-?\s*(?:[0-9]{4}|[0-9]+[.,][0-9])' THEN 'td_numar' WHEN v_s ~ 'TD\s*-?\s*[0-9]' THEN 'td_format' ELSE 'td_fara_numar' END
                 WHEN strpos(v_s, '@') > 0 THEN 'localizare_ambigua' WHEN strpos(v_s, '#') > 0 THEN 'serie_ambigua' ELSE 'format' END;
-              IF v_mot IN ('format', 'td_format') AND strpos(v_s, '/') > 0 THEN
+              IF v_g AND v_mot IN ('format', 'td_format') AND strpos(v_s, '/') > 0 THEN
                 v_mot := CASE WHEN v_s ~ '/\s*$' THEN 'suplimentara_fara_numar'
                               WHEN v_s ~ '/\s*(?:0|[0-9]{3}|[0-9]+[.,][0-9])' THEN 'suplimentara_numar'
                               WHEN v_s ~ 'S[AWR]?\s*-?\s*[0-9]+\s*[A-Z]+\s*/\s*[0-9]|/\s*[0-9]+\s*[A-Z]' THEN 'suplimentara_litera'
@@ -418,7 +432,7 @@ BEGIN
   END IF;
   -- normalizatorul = corpul acestei migrări, INVOKER, IMMUTABLE, plpgsql (ACL-ul e verificat mai sus, împreună cu celelalte)
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-                  WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)') AND md5(replace(p.prosrc, chr(13), '')) = 'c342c680b9ebe5f6e1e7617ff7423292'
+                  WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)') AND md5(replace(p.prosrc, chr(13), '')) = '528957e2e34eab5aa80dc5fe3a716a74'
                     AND NOT p.prosecdef AND p.provolatile = 'i' AND l.lanname = 'plpgsql') THEN
     RAISE EXCEPTION '20270132a post: normalizatorul nu e corpul din aceasta migrare (sau nu e INVOKER / IMMUTABLE / plpgsql)';
   END IF;

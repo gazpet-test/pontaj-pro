@@ -119,7 +119,16 @@ BEGIN
       ('65/2', 10, 'nepotrivit|suplimentara_format'), ('T10SW65/2/3', 10, 'nepotrivit|suplimentara_format'), ('T10SW/2', 10, 'nepotrivit|suplimentara_format'),
       ('T10SW65/2RR', 10, 'nepotrivit|remediere_ambigua'), ('T10SW65/2R1', 10, 'nepotrivit|remediere_ambigua'), ('TR10 TD0 SW65/2', 10, 'nepotrivit|td_numar'),
       ('T10SA65#SW/2', 10, 'nepotrivit|serie_ambigua'), ('SW65/2', NULL, 'nepotrivit|fara_tronson'), ('T11SW65/2', 10, 'nepotrivit|alt_tronson'),
-      ('T3S191/BIS', 3, 'nepotrivit|format'), ('T12S88?1', 12, 'nepotrivit|format')) x(raw, t, ast) LOOP
+      ('T3S191/BIS', 3, 'nepotrivit|format'), ('T12S88?1', 12, 'nepotrivit|format'),
+      -- r3 (granitele de rand): „/k” se citeste DOAR pe text ASCII tiparibil cu spatii simple; sfarsit de rand / tab / NBSP (chr 160) / U+2009 (chr 8201)
+      -- oriunde + „/” urmat de cifra = suplimentara_format; fara „/<cifra>” ramane motivul v3.1; spatiile simple se citesc ca inainte
+      ('T10SW65' || chr(10) || '/2', 10, 'nepotrivit|suplimentara_format'), ('T10SW65/2' || chr(10) || 'R2', 10, 'nepotrivit|suplimentara_format'),
+      ('SW65' || chr(160) || '/2', 10, 'nepotrivit|suplimentara_format'), (chr(9) || 'GAZPET TR10 SW65/2', 10, 'nepotrivit|suplimentara_format'),
+      ('SW65' || chr(13) || chr(10) || '/2', 10, 'nepotrivit|suplimentara_format'), ('SW65 /' || chr(9) || '2', 10, 'nepotrivit|suplimentara_format'),
+      ('SW65/' || chr(160) || '2', 10, 'nepotrivit|suplimentara_format'), ('SW65' || chr(8201) || '/2', 10, 'nepotrivit|suplimentara_format'),
+      ('T10SW65/2' || chr(10), 10, 'nepotrivit|suplimentara_format'), ('SW65' || chr(10) || '/0', 10, 'nepotrivit|suplimentara_format'),
+      ('SW65/' || chr(10), 10, 'nepotrivit|format'), ('  T10 - SW - 65 / 2  ', 10, 'ok|T10S65#SW/2|#SW/2|SW|-|-|0'),
+      ('sw65/2 r2', 10, 'ok|T10S65#SW/2|#SW/2|SW|-|-|2')) x(raw, t, ast) LOOP
     n := public.fn_sud_cod_normalizeaza(r.raw, r.t);
     v_got := CASE WHEN n->>'stare' = 'ok' THEN concat_ws('|', 'ok', n->>'cheie', n->>'sufix', n->>'serie', coalesce(n->>'localizare', '-'), coalesce(n->>'inlocuieste', '-'), n->>'remediere')
                   ELSE concat_ws('|', n->>'stare', n->>'motiv') END;

@@ -66,6 +66,21 @@ describe('normalizarea v3.2 în ecran (replica JS a lui fn_sud_cod_normalizeaza)
     expect(normalizeazaRandBuletin('T12S5/A1', 12).cod).toBe('T12S5/A1')
     expect(normalizeazaRandBuletin('T3S191/BIS', 3).motiv).toBe('format')
   })
+  it('r3 (granițele de rând): „/k” peste un sfârșit de rând / tab / NBSP / U+2009 = suplimentara_format în ecran, ca în SQL / Python', () => {
+    const C = String.fromCharCode, nl = C(10), cr = C(13), tab = C(9), nbsp = C(0xa0), thin = C(0x2009)
+    // Jakarinos r2: „SW65\n/2” dădea T10S65#SW/2, „SW65/2\nR2” remedierea 2; „SW65 NBSP /2” și „\tGAZPET TR10 SW65/2” erau ok doar în JS
+    for (const c of ['SW65' + nl + '/2', 'SW65/2' + nl + 'R2', 'SW65' + nbsp + '/2', tab + 'GAZPET TR10 SW65/2', 'SW65' + cr + nl + '/2', 'SW65/' + cr + nl + '2',
+      'SW65' + tab + '/2', 'SW65 /' + tab + '2', 'SW65/2' + tab + 'BIS', 'SW65/2' + nbsp + 'R', 'SW65' + thin + '/2', 'SW65/' + thin + '2', 'T10SW65/2' + nl,
+      nl + 'T10SW65/2', 'TR10 TD14' + tab + 'SW65/2', 'TR10' + nl + 'TD14 SW65/2', 'T10S65#SW' + nl + '/2', 'SW65' + nl + '/0', C(0x17f) + 'W65/2']) {
+      const n = normalizeazaRandBuletin(c, 10)
+      expect([JSON.stringify(c), n.stare, n.motiv, n.cheie, n.remediere]).toEqual([JSON.stringify(c), 'nepotrivit', 'suplimentara_format', null, 0])
+    }
+    // fără „/<cifră>” rămâne motivul v3.1; spațiile simple se citesc ca înainte
+    expect(normalizeazaRandBuletin('SW65/' + nl, 10).motiv).toBe('format')
+    expect(normalizeazaRandBuletin('SW65/', 10).motiv).toBe('suplimentara_fara_numar')
+    for (const c of ['sw65/2', '  T10SW65/2  ', 'SW 65 / 2', 'T10 - SW - 65 / 2', 'GAZPET INSTAL T10SW65/2']) expect([c, normalizeazaRandBuletin(c, 10).cod]).toEqual([c, 'T10S65#SW/2'])
+    expect(normalizeazaRandBuletin('SW65/2 R2', 10).remediere).toBe(2)
+  })
   it('afișarea pentru om: „T10 SW65/2”, „T10 TD14 SW65/2”; seria S „T10S65/2”; se recitește în aceeași cheie', () => {
     expect(afisareCodSudura('T10S65#SW/2')).toBe('T10 SW65/2')
     expect(afisareCodSudura('10|65|#SW/2')).toBe('T10 SW65/2')

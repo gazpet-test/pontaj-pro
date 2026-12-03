@@ -26,6 +26,8 @@
 #     'suplimentara_numar'; „/” fără număr = 'suplimentara_fara_numar'; literă lângă „/k” (SW65A/2, SW65/2A) = 'suplimentara_litera';
 #     k mai mare decât numărul sudurii („SW65/66” se poate citi și ca „65 și 66”) = 'suplimentara_ambigua'; alt cod cu „/<cifră>” =
 #     'suplimentara_format'. Motivele noi înlocuiesc DOAR motivele v3.1 'format' / 'td_format' ale codurilor cu „/”.
+#     Runda 3 (granițele de rând): „/k” DOAR pe textul brut ASCII tipăribil cu spații simple; tab / sfârșit de rând / NBSP / non-ASCII + „/<cifră>” =
+#     'suplimentara_format' („SW65⏎/2” nu se mai lipește peste rând); fără „/<cifră>” motivul v3.1 (garda _GARDA_K, ca SQL-ul).
 import re
 
 _S = r'[ \t\n\r\f\v]'
@@ -63,16 +65,23 @@ _SUP_NUMAR = re.compile(r'/' + _S + r'*(?:0|[0-9]{3}|[0-9]+[.,][0-9])')
 _SUP_LITERA = re.compile(r'S[AWR]?' + _SEP + r'[0-9]+' + _S + r'*[A-Z]+' + _S + r'*/' + _S + r'*[0-9]|/' + _S + r'*[0-9]+' + _S + r'*[A-Z]')
 _SUP_CIFRA = re.compile(r'/' + _S + r'*[0-9]')
 _K_VALID = re.compile(r'^[1-9][0-9]?$')
+# r3 (granițele de rând, Jakarinos P1 / P2): formele „/k” se încearcă DOAR dacă textul BRUT (înaintea curățării) are numai caractere ASCII
+# tipăribile și spațiul simplu (U+0020 … U+007E) — clasă explicită, aceeași în SQL / JS (nu \s): orice tab, sfârșit de rând, NBSP, U+2009 sau alt
+# caracter non-ASCII = refuz. Textul care nu trece garda și are „/” urmat de o cifră (orice în afară de litere / cifre între ele) =
+# 'suplimentara_format'; altfel motivul v3.1 neschimbat.
+_GARDA_K = re.compile(r'[ -~]*')
+_SLASH_CIFRA_BRUT = re.compile(r'/[^A-Za-z0-9]*[0-9]')
 
 
-def _motiv_refuz(s):
+def _motiv_refuz(s, g):
     """Motivul unui cod pe care nici v3, nici v3.1, nici v3.2 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format;
-    v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă), altfel rămâne motivul v3.1."""
+    v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă), altfel rămâne motivul v3.1;
+    r3: rafinarea „/k” DOAR pe textul care trece garda (g)."""
     if 'TD' in s:
         m = 'td_numar' if _TD_NUMAR_CIUDAT.search(s) else 'td_format' if _TD_CU_NUMAR.search(s) else 'td_fara_numar'
     else:
         m = 'localizare_ambigua' if '@' in s else 'serie_ambigua' if '#' in s else 'format'
-    if m in ('format', 'td_format') and '/' in s:
+    if g and m in ('format', 'td_format') and '/' in s:
         if _SUP_FARA_NUMAR.search(s):
             return 'suplimentara_fara_numar'
         if _SUP_NUMAR.search(s):
@@ -125,15 +134,20 @@ def normalizeaza_cod(raw, tronson):
                     elif b:
                         v = (b.group(1), None, None, b.group(2), b.group(3), b.group(5), b.group(4), None)
                     else:
-                        # v3.2: sudura suplimentară „/k”, încercată DOAR aici (unde v3.1 refuza); același tablou + 8 = k
-                        a = _SUP_SCRIS.match(s)
-                        b = None if a else _SUP_CANONIC.match(s)
+                        # v3.2: sudura suplimentară „/k”, încercată DOAR aici (unde v3.1 refuza); același tablou + 8 = k.
+                        # r3: DOAR pe textul BRUT dintr-un rând cu spații simple (garda _GARDA_K, ca SQL-ul)
+                        brut = '' if raw is None else str(raw)
+                        g = _GARDA_K.fullmatch(brut) is not None
+                        a = _SUP_SCRIS.match(s) if g else None
+                        b = None if a or not g else _SUP_CANONIC.match(s)
                         if a:
                             v = (a.group(1), a.group(3), a.group(4), a.group(5), None, a.group(7), a.group(2), a.group(6))
                         elif b:
                             v = (b.group(1), None, None, b.group(2), b.group(3), b.group(6), b.group(4), b.group(5))
+                        elif not g and _SLASH_CIFRA_BRUT.search(brut):
+                            return {'stare': 'nepotrivit', 'motiv': 'suplimentara_format'}
                         else:
-                            return {'stare': 'nepotrivit', 'motiv': _motiv_refuz(s)}
+                            return {'stare': 'nepotrivit', 'motiv': _motiv_refuz(s, g)}
                         # k: 1…99, fără zero în față (/0, /07, /100 = refuz, nu se ghicește)
                         if not _K_VALID.match(v[7]):
                             return {'stare': 'nepotrivit', 'motiv': 'suplimentara_numar'}

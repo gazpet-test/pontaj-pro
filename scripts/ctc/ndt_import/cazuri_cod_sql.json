@@ -3189,6 +3189,367 @@
     "motiv": "tronson",
     "stare": "nepotrivit"
    }
+  },
+  {
+   "in": "SW65\n/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/2\nR2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\u00a0/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "\tGAZPET TR10 SW65/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\r\n/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/\r\n2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\t/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65 /\t2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/2\tBIS",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/2\u00a0R",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\u2009/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/\u20092",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SW65/2\n",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "\nT10SW65/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/2\r",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10 TD14\tSW65/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "TR10\nTD14 SW65/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S65#SW\n/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW\u00a065/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "S65\u3000/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\u200b/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "ſW65/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\n/0",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\f/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "GAZPET\tT10SW65/2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/2\u00a0",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65\n/2",
+   "tronson": null,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/\n",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/\u00a0",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/\u2009",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "sw65/2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 65,
+    "cheie": "T10S65#SW/2",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW/2",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "  T10SW65/2  ",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 65,
+    "cheie": "T10S65#SW/2",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW/2",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T10 - SW - 65 / 2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 65,
+    "cheie": "T10S65#SW/2",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW/2",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR10\tTD14 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SW@TD14",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW@TD14",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "localizare": "TD14",
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TD\u00a014 SW1",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "td_fara_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/ſ2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 65,
+    "cheie": "T10S65#SW/S2",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW/S2",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "SW65/ı2",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 65,
+    "cheie": "T10S65#SW/I2",
+    "motiv": null,
+    "serie": "SW",
+    "stare": "ok",
+    "sufix": "#SW/I2",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "SW65/ſſſ2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SW65/ııı2",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_format",
+    "stare": "nepotrivit"
+   }
   }
  ],
  "tronsoane": [
