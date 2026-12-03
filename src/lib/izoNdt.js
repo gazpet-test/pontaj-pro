@@ -79,34 +79,73 @@ const RE_V3_SCURT = /^(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|(?:S\s*-?\s*
 //   B) cheia canonică citită înapoi (T10S1#SW@TD14, T10S5@TD14A, scurt S1#SW@TD14): 1 tronson (opțional), 2 numărul, 3 seria, 4 TD, 5 restul
 const RE_TD_INAINTE = /^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*)?TD\s*-?\s*([0-9]+)\s*-?\s*(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|S\s*-?\s*([0-9]{1,5}))\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|(?:\/\s*)?[A-Z]{1,2}[0-9]?)?$/
 const RE_TD_CANONIC = /^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*S\s*-?\s*|(?:S\s*-?\s*)?)([0-9]{1,5})(?:#S([AWR]))?@TD([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|(?:\/\s*)?[A-Z]{1,2}[0-9]?)?$/
+// v3.2 (20270132a, sudura SUPLIMENTARĂ „/k”, decizia proprietarului 03.12.2026), încercat DOAR unde v3.1 refuză; grupurile ca în SQL:
+//   A) forma scrisă (T10SW65/2, SW 65 / 2, TR10 TD14 SW65/2, T10S65/2): 1 tronson, 2 TD, 3 seria, 4 / 5 numărul, 6 k, 7 restul
+//   B) cheia canonică citită înapoi (T10S65#SW/2, T10S65#SW@TD14/2, T10S5@TD14/2, scurt S65#SW/2): 1 tronson, 2 numărul, 3 seria, 4 TD, 5 k, 6 restul
+const RE_SUP_SCRIS = /^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*)?(?:TD\s*-?\s*([0-9]+)\s*-?\s*)?(?:(?:S\s*-?\s*)?S([AWR])\s*-?\s*([0-9]{1,5})|S\s*-?\s*([0-9]{1,5}))\s*\/\s*([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|[A-Z]{1,3}[0-9]?)?$/
+const RE_SUP_CANONIC = /^(?:T(?:R)?\s*-?\s*([0-9]{1,3})\s*-?\s*S\s*-?\s*|S\s*-?\s*)([0-9]{1,5})(?:#S([AWR]))?(?:@TD([0-9]+))?\s*\/\s*([0-9]+)\s*((?:BIS|NOU)(?:\s*R[0-9]?)?|[A-Z]{1,3}[0-9]?)?$/
 // aceeași curățare ca normalizeazaSudura (izoSudura.js) înaintea regexurilor
 const RE_PREFIX_FIRMA_NDT = /^(?:GAZPET\s+INSTAL|GAZPET)\s+/i
+// r3 (granițele de rând, Jakarinos P1 / P2): formele „/k” se încearcă DOAR dacă textul BRUT (înaintea curățării) are numai caractere ASCII
+// tipăribile și spațiul simplu (U+0020 … U+007E) — clasă explicită, aceeași în SQL / Python (nu \s, care în JS prinde și NBSP / U+2009 / U+FEFF):
+// orice tab, sfârșit de rând sau caracter non-ASCII = refuz. Textul care nu trece garda și are „/” urmat de o cifră (orice în afară de litere /
+// cifre între ele) = 'suplimentara_format'.
+const RE_GARDA_K = /^[ -~]*$/
+const RE_SLASH_CIFRA_BRUT = /\/[^A-Za-z0-9]*[0-9]/
+// curățarea EXACTĂ a lui fn_sud_cod_normalizeaza (btrim doar pe spații → upper → prefixul firmei → spațiile ASCII [ \t\n\r\f\v] → un spațiu → btrim),
+// folosită pe ramura „/k” (pe textul care trece garda dă același rezultat ca `txt` de mai sus; aici e scrisă ca SQL-ul, fără .trim() / \s din JS)
+const SP_SQL = '[ \\t\\n\\r\\f\\v]'
+const RE_PREFIX_SQL = new RegExp(`^(?:GAZPET${SP_SQL}+INSTAL|GAZPET)${SP_SQL}+`)
+const RE_SPATII_SQL = new RegExp(`${SP_SQL}+`, 'g')
+const btrimSql = s => s.replace(/^ +| +$/g, '')
+const curataCaSql = brut => btrimSql(btrimSql(brut).toUpperCase().replace(RE_PREFIX_SQL, '').replace(RE_SPATII_SQL, ' '))
 
-/** Motivul refuzului unui cod pe care nici v3, nici v3.1 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format. */
-function motivRefuzV31(s) {
-  if (s.includes('TD')) return /TD\s*-?\s*(?:[0-9]{4}|[0-9]+[.,][0-9])/.test(s) ? 'td_numar' : /TD\s*-?\s*[0-9]/.test(s) ? 'td_format' : 'td_fara_numar'
-  return s.includes('@') ? 'localizare_ambigua' : s.includes('#') ? 'serie_ambigua' : 'format'
+/** Motivul refuzului unui cod pe care nici v3, nici v3.1, nici v3.2 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format;
+ *  v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă) — r3: DOAR pe textul care
+ *  trece garda (g; atunci `s` = curățarea SQL), altfel rămâne motivul v3.1. */
+function motivRefuzV31(s, g) {
+  const m = s.includes('TD') ? (/TD\s*-?\s*(?:[0-9]{4}|[0-9]+[.,][0-9])/.test(s) ? 'td_numar' : /TD\s*-?\s*[0-9]/.test(s) ? 'td_format' : 'td_fara_numar')
+    : s.includes('@') ? 'localizare_ambigua' : s.includes('#') ? 'serie_ambigua' : 'format'
+  if (g && (m === 'format' || m === 'td_format') && s.includes('/')) {
+    if (/\/\s*$/.test(s)) return 'suplimentara_fara_numar'
+    if (/\/\s*(?:0|[0-9]{3}|[0-9]+[.,][0-9])/.test(s)) return 'suplimentara_numar'
+    if (/S[AWR]?\s*-?\s*[0-9]+\s*[A-Z]+\s*\/\s*[0-9]|\/\s*[0-9]+\s*[A-Z]/.test(s)) return 'suplimentara_litera'
+    if (/\/\s*[0-9]/.test(s)) return 'suplimentara_format'
+  }
+  return m
 }
 
-/** Ramura v3 / v3.1 pe codul pe care regula legacy (v1 / v2) nu-l citește: { motiv } sau { tronson, nr, serie, rest, localizare }. */
+/** Ramura v3 / v3.1 / v3.2 pe codul pe care regula legacy (v1 / v2) nu-l citește: { motiv } sau { tronson, nr, serie, rest, localizare, k }. */
 function citesteV3(codRaw, tCtx) {
   const s = String(codRaw ?? '').trim().toUpperCase().replace(RE_PREFIX_FIRMA_NDT, '').replace(/\s+/g, ' ').trim()
-  let m = s.match(RE_V3_COMPLET), tronson, localizare = null
+  let m = s.match(RE_V3_COMPLET), tronson, localizare = null, k = null
   if (m) { tronson = Number(m[1]); m = m.slice(2) }
   else if ((m = s.match(RE_V3_SCURT))) { tronson = tCtx; m = m.slice(1) }
   else {
-    // v3.1: aduse la tabloul [tronson?, seria înainte, nr, nr, seria după „#”, rest, TD] (ca SQL-ul)
+    // v3.1: aduse la tabloul [tronson?, seria înainte, nr, nr, seria după „#”, rest, TD] (ca SQL-ul); v3.2: + 8 = k
     const a = s.match(RE_TD_INAINTE)
     const b = a ? null : s.match(RE_TD_CANONIC)
-    const t = a ? [a[1], a[3], a[4], a[5], undefined, a[6], a[2]] : b ? [b[1], undefined, undefined, b[2], b[3], b[5], b[4]] : null
-    if (!t) return { motiv: motivRefuzV31(s) }
-    // numărul traversării: cel mult 3 cifre scrise, nenul (TD014 = TD14)
-    if (t[6].length > 3 || Number(t[6]) === 0) return { motiv: 'td_numar' }
-    localizare = `TD${Number(t[6])}`
+    let t = a ? [a[1], a[3], a[4], a[5], undefined, a[6], a[2]] : b ? [b[1], undefined, undefined, b[2], b[3], b[5], b[4]] : null
+    if (!t) {
+      // v3.2: sudura suplimentară „/k”, încercată DOAR aici (unde v3.1 refuza); r3: DOAR pe textul BRUT care trece garda, curățat EXACT ca SQL-ul
+      const brut = String(codRaw ?? '')
+      const g = RE_GARDA_K.test(brut)
+      const sq = g ? curataCaSql(brut) : null
+      const c = g ? sq.match(RE_SUP_SCRIS) : null
+      const d = c || !g ? null : sq.match(RE_SUP_CANONIC)
+      t = c ? [c[1], c[3], c[4], c[5], undefined, c[7], c[2], c[6]] : d ? [d[1], undefined, undefined, d[2], d[3], d[6], d[4], d[5]] : null
+      if (!t) return { motiv: !g && RE_SLASH_CIFRA_BRUT.test(brut) ? 'suplimentara_format' : g ? motivRefuzV31(sq, true) : motivRefuzV31(s, false) }
+      // k: 1…99, fără zero în față (/0, /07, /100 = refuz, nu se ghicește)
+      if (!/^[1-9][0-9]?$/.test(t[7])) return { motiv: 'suplimentara_numar' }
+      k = Number(t[7])
+    }
+    // numărul traversării: cel mult 3 cifre scrise, nenul (TD014 = TD14); v3.2: traversarea e opțională
+    if (t[6] !== undefined && (t[6].length > 3 || Number(t[6]) === 0)) return { motiv: 'td_numar' }
+    localizare = t[6] !== undefined ? `TD${Number(t[6])}` : null
     tronson = t[0] !== undefined ? Number(t[0]) : tCtx
     m = t.slice(1, 6)
   }
-  return { tronson, nr: Number(m[1] ?? m[2]), serie: 'S' + (m[0] ?? m[3] ?? ''), rest: m[4] ?? '', localizare }
+  return { tronson, nr: Number(m[1] ?? m[2]), serie: 'S' + (m[0] ?? m[3] ?? ''), rest: m[4] ?? '', localizare, k }
 }
 
 /**
@@ -118,6 +157,10 @@ function citesteV3(codRaw, tCtx) {
  *            inlocuieste:string|null, localizare?:string, refacuta:boolean, remediere:number, motiv:string|null, original:string}}
  *   v3.1 (20270125a): traversarea de drum „TR10 TD14 SW1” → sufix '#SW@TD14', cheie T10S1#SW@TD14 (≠ T10S1#SW), localizare 'TD14';
  *   câmpul 'localizare' există DOAR pe codurile cu traversare (ok / alt_tronson) — pe tot ce citea v3 obiectul are exact câmpurile v3.
+ *   v3.2 (20270132a): sudura suplimentară „T10SW65/2” / „SW 65/2” → sufix '#SW/2', cheie T10S65#SW/2 (≠ T10S65#SW, ≠ T10S65#SWB); cu traversare
+ *   '#SW@TD14/2'; niciun câmp nou. Refuzuri: 'suplimentara_numar' / '_fara_numar' / '_litera' / '_ambigua' (k > nr) / '_format'.
+ *   Runda 3: „/k” DOAR pe textul brut ASCII tipăribil cu spații simple (RE_GARDA_K), curățat ca SQL-ul; tab / sfârșit de rând / NBSP / non-ASCII +
+ *   „/<cifră>” = 'suplimentara_format' (ca SQL / Python).
  */
 export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   const original = codRaw === null || codRaw === undefined ? '' : String(codRaw)
@@ -126,7 +169,7 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   const tCtx = tronsonNr(tronsonCtx)
   if (tCtx === null) { rez.motiv = 'fara_tronson_context'; return rez }
   const n = normalizeazaSudura(codRaw, { tronson: tCtx, mod: 'legacy' })
-  let tronson, nr, sufix, serie = 'S', refacuta, remediere, localizare = null
+  let tronson, nr, sufix, serie = 'S', refacuta, remediere, localizare = null, k = null
   if (n.stare === 'ok') {
     // regula legacy a scos deja „R” simplu (refacuta); remedierea numerotată rămâne în sufix („R2”, „AR2”, „/AR2”) și se scoate mai jos
     ;({ tronson, nr, sufix, refacuta } = n)
@@ -134,9 +177,11 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   } else if (n.motiv === 'format') {
     const v = citesteV3(codRaw, tCtx)
     if (v.motiv) { rez.motiv = v.motiv; return rez }
-    ;({ tronson, nr, serie, localizare } = v)
+    ;({ tronson, nr, serie, localizare, k } = v)
     if (tronson <= 0) { rez.motiv = 'tronson'; return rez }
     if (nr <= 0) { rez.motiv = 'numar'; return rez }
+    // v3.2: „a/b” cu b mai mare decât numărul sudurii se citește și ca „suduri a și b” (SW65/66) → nu se ghicește
+    if (k !== null && k > nr) { rez.motiv = 'suplimentara_ambigua'; return rez }
     sufix = v.rest.replace(/\s/g, ''); refacuta = false; remediere = 0
     // „R” simplu = prima remediere (ca regula legacy); „R<cifră>” se scoate mai jos, împreună cu ramura v1 / v2
     if (!RE_REMEDIERE_NUMEROTATA.test(sufix) && /R$/.test(sufix)) { refacuta = true; remediere = 1; sufix = sufix.slice(0, -1).replace(/\/$/, '') }
@@ -148,9 +193,11 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   }
   // v3 (r3): după scoaterea remedierii sufixul NU poate rămâne terminat în „R” (RR, RR2, /RR): cheia s-ar reciti ca altă remediere → instabilă, refuz
   if (/R$/.test(sufix)) { rez.motiv = 'remediere_ambigua'; return rez }
+  // v3.2: după „/k” rămân doar BIS / NOU (literă + „/k” = refuz explicit: SW65/2A nu se ghicește)
+  if (k !== null && !['', 'BIS', 'NOU'].includes(sufix)) { rez.motiv = 'suplimentara_litera'; return rez }
   // BIS / NOU = sudură NOUĂ care o înlocuiește pe cea tăiată (aceeași serie, aceeași traversare, același număr); seria ≠ S intră în sufix ca „#S?”,
-  // traversarea (v3.1) ca „@TD<n>” — după serie, înaintea restului
-  const marcaj = (serie === 'S' ? '' : `#${serie}`) + (localizare ? `@${localizare}` : '')
+  // traversarea (v3.1) ca „@TD<n>”, sudura suplimentară (v3.2) ca „/k” — în ordinea asta, înaintea restului
+  const marcaj = (serie === 'S' ? '' : `#${serie}`) + (localizare ? `@${localizare}` : '') + (k !== null ? `/${k}` : '')
   rez.inlocuieste = sufix === 'BIS' || sufix === 'NOU' ? `T${tronson}S${nr}${marcaj}` : null
   sufix = marcaj + sufix
   rez.tronson = tronson
@@ -174,7 +221,8 @@ const RE_CHEIE_JS = /^(\d{1,3})\|(\d{1,5})\|((?:#S[AWR])?(?:@TD[1-9]\d{0,2})?[A-
 /**
  * Forma pentru OM a codului unei suduri (doar afișare, niciodată cheie): traversarea și seria din sufixul intern se pun înaintea numărului —
  * „T10S1#SA” / „10|1|#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”, „T7S20#SR” → „T7 SR20”; v3.1: „T10S1#SW@TD14” → „T10 TD14 SW1”,
- * „T10S1#SW@TD14A” → „T10 TD14 SW1A”, „T10S5@TD14” → „T10 TD14 S5”; seria S fără traversare rămâne „T10S1” (cheia „12|126|A” → „T12S126A”);
+ * „T10S1#SW@TD14A” → „T10 TD14 SW1A”, „T10S5@TD14” → „T10 TD14 S5”; v3.2: „T10S65#SW/2” → „T10 SW65/2”, „T10S65#SW@TD14/2” → „T10 TD14 SW65/2”;
+ * seria S fără traversare rămâne „T10S1” / „T10S65/2” (cheia „12|126|A” → „T12S126A”);
  * altceva rămâne cum e. Forma afișată se recitește cu normalizatorul în aceeași cheie.
  */
 export function afisareCodSudura(cod) {
