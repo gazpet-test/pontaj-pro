@@ -546,7 +546,14 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   ok(g.ok && G && total === listaObiecte(manifest).length && JSON.stringify(await stare(b)) === JSON.stringify(s0),
     `generatorul de manifest: GLOBAL ${G}, ${total} diferențe anunțate = rândurile tipărite; ROLLBACK, starea neschimbată` + (g.ok ? '' : ': ' + g.eroare))
   // r3: + 2 rânduri cu „/k” peste o graniță (SW65⏎/2, SW65 NBSP /2: format → suplimentara_format); „SW65/⏎” rămâne format (= v3.1, neatins)
-  ok(g.note.some(m => /^20270132a: 11 randuri nepotrivite re-normalizate cu v3\.2, din care 4 devenite ok /.test(m)), 'anunță 11 rânduri re-normalizate, din care 4 devenite ok (SW 65/2, SW61/3R2, TD14 SW65/2, S65/2BIS; alt tronson, /0, „/”, A/2, 65/66, SW65⏎/2, SW65 NBSP /2)')
+  // r4: numărătorile SEPARATE (devenite ok / doar motivul / alt tronson) și tranzițiile, scrise de mână din INAINTE (L25): ok = SW 65/2, SW61/3R2,
+  // S65/2BIS (format) + TD14 SW65/2 (td_format); doar motivul = /0, „/” (excepția de compatibilitate), A/2, 65/66, SW65⏎/2, SW65 NBSP /2; alt tronson = TR13 /2
+  ok(g.note.some(m => /^20270132a: 11 randuri nepotrivite re-normalizate cu v3\.2: 4 devenite ok, 6 doar motivul \(stare nepotrivit neschimbata, restul coloanelor identice\), 1 alt tronson cu sufixul v3\.2$/.test(m)),
+    'anunță 11 rânduri re-normalizate: 4 devenite ok, 6 doar motivul (stare neschimbată), 1 alt tronson')
+  const TRANZITII = ['alte format -> alt_tronson: 1', 'motiv format -> suplimentara_ambigua: 1', 'motiv format -> suplimentara_fara_numar: 1', 'motiv format -> suplimentara_format: 2',
+    'motiv format -> suplimentara_litera: 1', 'motiv format -> suplimentara_numar: 1', 'ok format -> ok: 3', 'ok td_format -> ok: 1']
+  const tr = (g.note.map(m => m.match(/^20270132a: tranzitii \(clasa motiv_vechi -> motiv_nou: numar\): (.*)$/)).find(Boolean) || [])[1]
+  ok(tr && JSON.stringify(tr.split(', ').sort()) === JSON.stringify([...TRANZITII].sort()), 'tranzițiile anunțate = lista scrisă de mână: ' + tr)
   if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OBIECTE),
     `# 20270132a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
@@ -594,7 +601,8 @@ console.log('3. comportamentul pe o bază fără rânduri vechi (migrare „cura
 {
   const db = await bazaNoua()
   const a = await livreaza(db, MIG)
-  ok(a.ok && a.note.some(m => /^20270132a: 0 randuri nepotrivite re-normalizate cu v3\.2, din care 0 devenite ok /.test(m)), 'migrarea se aplică; 0 rânduri re-normalizate' + (a.ok ? '' : ': ' + a.eroare))
+  ok(a.ok && a.note.some(m => /^20270132a: 0 randuri nepotrivite re-normalizate cu v3\.2: 0 devenite ok, 0 doar motivul .*, 0 alt tronson /.test(m))
+    && a.note.some(m => m === '20270132a: tranzitii (clasa motiv_vechi -> motiv_nou: numar): niciuna'), 'migrarea se aplică; 0 rânduri re-normalizate, nicio tranziție' + (a.ok ? '' : ': ' + a.eroare))
   const ab = await verifica(db, null, null)
   ok(ab.length === 0, `verificările de comportament (${ab.length} abateri${ab.length ? ':\n      ' + ab.join('\n      ') : ''})`)
   await db.close()
@@ -697,7 +705,7 @@ const MUTANTI = [
   ['M4 BIS / NOU fără „/k” în „inlocuieste”', [[" || coalesce('@' || v_loc, '') || coalesce('/' || v_k, ''); END IF;", " || coalesce('@' || v_loc, ''); END IF;"]]],
   ['M5 k nul / cu zero în față acceptat', [["IF v_m[8] !~ '^[1-9][0-9]?$' THEN", "IF v_m[8] !~ '^[0-9]{1,2}$' THEN"]]],
   ['M6 fără refuzul „k > nr” (SW65/66 citit ca sudură suplimentară)', [["  IF v_k > v_nr THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'suplimentara_ambigua'); END IF;\n", '']]],
-  ['M7 fără re-normalizarea rândurilor vechi', [["           WHERE r2.stare_cod = 'nepotrivit') x", '           WHERE false) x']]],
+  // (M7 „fără re-normalizarea rândurilor vechi” e acum structural, S14: numărătoarea clasificării r4 o refuză la aplicare)
   ['M8 literă după „/k” acceptată (SW65/2A ghicit)', [["  IF v_k IS NOT NULL AND v_suf NOT IN ('', 'BIS', 'NOU') THEN RETURN jsonb_build_object('stare', 'nepotrivit', 'motiv', 'suplimentara_litera'); END IF;\n", '']]],
   ['M9 motivele „/k” ghicite ca format (fără motivul explicit)', [["              IF v_g AND v_mot IN ('format', 'td_format') AND strpos(v_s, '/') > 0 THEN", '              IF false THEN']]],
   // r3 (granițele de rând, Jakarinos P1 / P2): garda pe textul brut și refuzul explicit
@@ -733,6 +741,14 @@ for (const [nume, inl, re] of [
   ['S11 un index nou pe sud_impartiri', [['-- ─────────── postcondiții ───────────', 'CREATE INDEX sud_impartiri_zz_ix ON public.sud_impartiri (creat_la);\n-- ─────────── postcondiții ───────────']], /obiectele 20270128a .* s-au schimbat/],
   ['S12 corpul fn_sud_impartire_salveaza înlocuit', [['-- ─────────── postcondiții ───────────', "CREATE OR REPLACE FUNCTION public.fn_sud_impartire_salveaza(p_cheie uuid, p_rezultat jsonb, p_cost_usd numeric, p_cost_cunoscut boolean, p_eroare text) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN 1; END $f$;\n-- ─────────── postcondiții ───────────"]], /obiectele 20270128a .* s-au schimbat/],
   ['S13 o coloană nouă pe sud_impartiri', [['-- ─────────── postcondiții ───────────', 'ALTER TABLE public.sud_impartiri ADD COLUMN zz text;\n-- ─────────── postcondiții ───────────']], /obiectele 20270128a .* s-au schimbat/],
+  // r4: numărătoarea clasificării (fostul M7: re-normalizarea nu scrie nimic) și postcondiția „rândurile ok de dinainte octet cu octet, nerescrise”
+  ['S14 fără re-normalizarea rândurilor vechi', [["           WHERE r2.stare_cod = 'nepotrivit') x", '           WHERE false) x']], /re-normalizarea a scris 0 randuri, clasificarea a numarat 11 \(ok 4 \+ doar motivul 6 \+ alte coloane 1\)/],
+  // un rând 'ok' vechi atins pe o coloană nederivată (cod_raw cu un spațiu la final: aceeași cheie, deci „toate = v3.2” trece)
+  ['S15 un rând ok vechi atins (cod_raw + spațiu, aceeași cheie)', [['-- ─────────── postcondiții ───────────', "UPDATE public.sud_buletin_randuri SET cod_raw = cod_raw || ' ' WHERE cod_raw = 'T12SA1';\n-- ─────────── postcondiții ───────────"]], /randurile ok de dinainte nu mai sunt octet cu octet/],
+  // un rând 'ok' vechi rescris cu ACELEAȘI valori (octeții identici, dar rândul a fost atins de tranzacție)
+  ['S16 rândurile ok vechi rescrise identic', [['-- ─────────── postcondiții ───────────', "UPDATE public.sud_buletin_randuri SET stare_cod = stare_cod WHERE stare_cod = 'ok' AND sufix !~ '/[0-9]';\n-- ─────────── postcondiții ───────────"]], /randurile ok de dinainte nu mai sunt octet cu octet/],
+  // un rând 'nepotrivit' pe care v3.2 nu-l schimbă, rescris identic: rândurile scrise ≠ cele re-normalizate
+  ['S17 un rând nepotrivit neschimbat rescris', [['-- ─────────── postcondiții ───────────', "UPDATE public.sud_buletin_randuri SET motiv_cod = motiv_cod WHERE cod_raw = 'T12S88?1';\n-- ─────────── postcondiții ───────────"]], /randurile scrise de migrare nu sunt exact cele re-normalizate \(asteptat 11\/4\)/],
 ]) {
   const db = await bazaNoua()
   await seedInainte(db)

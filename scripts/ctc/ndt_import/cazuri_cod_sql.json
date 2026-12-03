@@ -3039,6 +3039,22 @@
    }
   },
   {
+   "in": "TR10 TD14 SW65/",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_fara_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S65#SW@TD14 /",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "suplimentara_fara_numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
    "in": "T10SW65A/2",
    "tronson": 10,
    "asteptat": {

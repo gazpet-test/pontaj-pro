@@ -24,6 +24,13 @@
 --     'suplimentara_fara_numar'; literă lângă „/k” (SW65A/2, SW65/2A, SW65BIS/2) → 'suplimentara_litera'; k mai mare decât numărul sudurii („SW65/66”,
 --     care se poate citi și „65 și 66”) → 'suplimentara_ambigua'; alt cod cu „/<cifră>” (fără serie, „/2/3”) → 'suplimentara_format'. Motivele noi
 --     înlocuiesc DOAR motivele v3.1 'format' / 'td_format' ale codurilor cu „/”; 'serie_ambigua' / 'localizare_ambigua' / 'td_*' rămân ca în v3.1.
+--   * EXCEPȚIA DE COMPATIBILITATE (runda 4, acceptată explicit de coordonator 03.12.2026; docs/izometrie/COD_SUDURA_V32.md §Compatibilitate):
+--     v3.2 = v3.1 EXACT pe orice cod fără „/”. Pe codurile CU „/” dar FĂRĂ „/<cifră>” („/” fără nicio cifră după el, nici după spații / semne:
+--     regula brută '/[^A-Za-z0-9]*[0-9]' nu se potrivește) starea, cheia și toate celelalte câmpuri rămân cele v3.1; se schimbă DOAR motivul, și
+--     numai pe textul gardat (ASCII tipăribil, spații simple) cu „/” la capăt („SW65/”, „T10SW65/”, „T10SW65 /”, „TR10 TD14 SW65/”), listă închisă:
+--     'format' -> 'suplimentara_fara_numar' și 'td_format' -> 'suplimentara_fara_numar' (a doua = aceeași formă pe un cod cu traversare, unde
+--     v3.1 dă 'td_format'). Starea rămâne 'nepotrivit', deci nicio sudură nu devine citită și nicio cheie nu se schimbă. Orice altă abatere
+--     pică proba de paritate (scripts/pglite/test_ndt_import_cod_local.mjs, EXCEPTII_COMPAT).
 --   * GRANIȚELE DE RÂND (runda 3): „/k” se citește DOAR pe un text brut ASCII tipăribil cu spații simple (^[ -~]*$, clasă explicită, nu \s); textul
 --     cu tab / sfârșit de rând / NBSP / alt caracter non-ASCII și „/” urmat de cifră = 'suplimentara_format' („SW65⏎/2” nu devine T10S65#SW/2,
 --     „SW65/2⏎R2” nu devine remedierea 2); fără „/<cifră>” motivul v3.1. Aceeași regulă în Python / JS (docs/izometrie/COD_SUDURA_V32.md).
@@ -32,7 +39,10 @@
 --     scripts/pglite/test_ndt_import_cod_local.mjs).
 -- Ce scrie: fn_sud_cod_normalizeaza CREATE OR REPLACE (aceeași semnătură, IMMUTABLE, INVOKER, ACL păstrat) + RE-NORMALIZAREA rândurilor din
 --   sud_buletin_randuri care azi sunt 'nepotrivit' și la care v3.2 dă alte coloane derivate (din cod_raw + tronsonul buletinului, aceeași atribuire ca
---   fn_sud_buletin_confirma); NOTICE cu numărul exact al celor re-normalizate și al celor devenite 'ok'. Rândurile 'ok' NU se ating. Dovada „cheile nu
+--   fn_sud_buletin_confirma); NOTICE cu numărul exact al celor re-normalizate, separat: devenite 'ok' / doar motivul (stare 'nepotrivit'
+--   neschimbată, restul coloanelor identice — ex. excepția de compatibilitate) / alt tronson cu sufixul v3.2, plus tranzițiile motiv vechi -> nou.
+--   Rândurile 'ok' NU se ating: postcondiția cere rândurile 'ok' de dinainte OCTET CU OCTET (to_jsonb pe rândul întreg, număr + md5 din preflight) și
+--   nerescrise de tranzacție (xmin), iar rândurile scrise de migrare = exact cele re-normalizate (r4). Dovada „cheile nu
 --   se schimbă” (L14): preflight-ul cere ca TOATE rândurile să fie egale cu normalizatorul v3.1 (altfel refuz, decizie umană), postcondiția cere ca TOATE
 --   să fie egale cu v3.2; cheile din sud_coordonate (recalculate din cod) și sud_suduri_eliminate (cheie + inlocuita_de, citite înapoi) rămân aceleași.
 -- Neschimbate: fn_sud_buletin_confirma, fn_sud_sudura_elimina, fn_izo_dosar_* (20270117a), drepturile, politicile, tabelele (nicio coloană, niciun CHECK
@@ -192,6 +202,10 @@ BEGIN
   END IF;
   SELECT count(*) INTO v_n FROM public.sud_buletin_randuri WHERE stare_cod = 'nepotrivit';
   RAISE NOTICE '20270132a: % randuri nepotrivite verificate cu normalizatorul v3.2 (re-normalizate doar cele pe care v3.2 le citeste altfel)', v_n;
+  -- r4: rândurile 'ok' de ACUM, RÂNDUL ÎNTREG (to_jsonb, toate coloanele), ținute minte pentru postcondiție: numărul + md5 în ordinea id-ului.
+  -- Re-normalizarea nu le atinge (doar 'nepotrivit'); postcondiția cere aceleași rânduri, octet cu octet, neatinse de tranzacția livrării
+  PERFORM set_config('gazpet.v32_ok', (SELECT count(*) || '/' || md5(coalesce(string_agg(to_jsonb(r)::text, chr(10) ORDER BY r.id), ''))
+                                         FROM public.sud_buletin_randuri r WHERE r.stare_cod = 'ok'), true);
   -- cheile din celelalte două tabele care țin chei derivate, citite ACUM cu v3.1 (amprentă pe id → cheia recalculată; rândurile existente la preflight):
   -- coordonatele (cheia din cod, ca fn_sud_coord_confirma) și sudurile eliminate (cheia + înlocuitoarele, citite înapoi). Postcondiția le recitește
   -- cu v3.2 și cere aceeași amprentă (orice schimbare adusă de v3.2 o oprește).
@@ -340,14 +354,34 @@ END $f$;
 
 -- ─────────── 2. re-normalizarea rândurilor 'nepotrivit' pe care v3.2 le citește altfel (din cod_raw + tronsonul buletinului, toate coloanele derivate) ───────────
 DO $renorm$
-DECLARE v_n bigint; v_ok bigint;
+DECLARE v_n bigint; v_ok bigint; v_mot bigint; v_alt bigint; v_tr text;
 BEGIN
-  -- câte rânduri 'nepotrivit' devin 'ok' sub v3.2 (numărate ÎNAINTE de UPDATE, sub lock-ul din $pre$: nimic nu se schimbă între cele două instrucțiuni)
-  SELECT count(*) INTO v_ok
-    FROM public.sud_buletin_randuri r2
-    JOIN public.sud_buletine b ON b.id = r2.buletin_id
-    JOIN public.executie_tronsoane t ON t.id = b.tronson_id
-   WHERE r2.stare_cod = 'nepotrivit' AND public.fn_sud_cod_normalizeaza(r2.cod_raw, public.fn_sud_tronson_nr(t.cod))->>'stare' = 'ok';
+  -- r4: clasificarea rândurilor care se schimbă, ÎNAINTE de UPDATE (sub lock-ul din $pre$: nimic nu se schimbă între cele două instrucțiuni):
+  --   'ok'    = devenite ok (sudurile suplimentare „/k” citite);
+  --   'motiv' = rămân 'nepotrivit' și se schimbă DOAR motiv_cod (toate celelalte coloane identice: ex. format → suplimentara_fara_numar, excepția de
+  --             compatibilitate acceptată, sau format → suplimentara_numar / _litera / _ambigua / _format pe codurile cu „/<cifră>”);
+  --   'alte'  = rămân 'nepotrivit' cu alte coloane schimbate (alt_tronson cu „/k”: sufixul / remedierea v3.2).
+  -- Tranzițiile motiv vechi -> motiv nou se anunță cu numărul lor.
+  WITH d AS (
+    SELECT r2.motiv_cod AS m0, x.n,
+           CASE WHEN x.n->>'stare' = 'ok' THEN 'ok'
+                WHEN (r2.stare_cod, r2.tronson_nr, r2.nr, r2.sufix, r2.refacuta, r2.remediere::integer, r2.cheie)
+                     IS NOT DISTINCT FROM (x.n->>'stare', NULL::integer, NULL::integer, coalesce(x.n->>'sufix', ''),
+                                           coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie') THEN 'motiv'
+                ELSE 'alte' END AS k
+      FROM public.sud_buletin_randuri r2
+      JOIN public.sud_buletine b ON b.id = r2.buletin_id
+      JOIN public.executie_tronsoane t ON t.id = b.tronson_id
+      CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(r2.cod_raw, public.fn_sud_tronson_nr(t.cod)) AS n) x
+     WHERE r2.stare_cod = 'nepotrivit'
+       AND (r2.stare_cod, r2.motiv_cod, r2.tronson_nr, r2.nr, r2.sufix, r2.refacuta, r2.remediere::integer, r2.cheie)
+           IS DISTINCT FROM (x.n->>'stare', x.n->>'motiv', CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'tronson')::integer END,
+                             CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
+                             coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie'))
+  SELECT coalesce(sum(g.c) FILTER (WHERE g.k = 'ok'), 0), coalesce(sum(g.c) FILTER (WHERE g.k = 'motiv'), 0), coalesce(sum(g.c) FILTER (WHERE g.k = 'alte'), 0),
+         coalesce(string_agg(g.k || ' ' || coalesce(g.m0, '-') || ' -> ' || coalesce(g.m1, 'ok') || ': ' || g.c, ', ' ORDER BY g.k, g.m0, g.m1), 'niciuna')
+    INTO v_ok, v_mot, v_alt, v_tr
+    FROM (SELECT d.k, d.m0, d.n->>'motiv' AS m1, count(*) AS c FROM d GROUP BY 1, 2, 3) g;
   UPDATE public.sud_buletin_randuri r
      SET stare_cod = x.n->>'stare', motiv_cod = x.n->>'motiv',
          tronson_nr = CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'tronson')::integer END, nr = CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END,
@@ -364,7 +398,13 @@ BEGIN
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  RAISE NOTICE '20270132a: % randuri nepotrivite re-normalizate cu v3.2, din care % devenite ok (sudurile suplimentare „/k” / motivele noi)', v_n, v_ok;
+  IF v_n IS DISTINCT FROM v_ok + v_mot + v_alt THEN
+    RAISE EXCEPTION '20270132a: re-normalizarea a scris % randuri, clasificarea a numarat % (ok % + doar motivul % + alte coloane %)', v_n, v_ok + v_mot + v_alt, v_ok, v_mot, v_alt;
+  END IF;
+  -- pentru postcondiție: câte rânduri a scris re-normalizarea și câte au devenit ok
+  PERFORM set_config('gazpet.v32_renorm', v_n || '/' || v_ok, true);
+  RAISE NOTICE '20270132a: % randuri nepotrivite re-normalizate cu v3.2: % devenite ok, % doar motivul (stare nepotrivit neschimbata, restul coloanelor identice), % alt tronson cu sufixul v3.2', v_n, v_ok, v_mot, v_alt;
+  RAISE NOTICE '20270132a: tranzitii (clasa motiv_vechi -> motiv_nou: numar): %', v_tr;
 END $renorm$;
 
 -- ─────────── postcondiții ───────────
@@ -447,6 +487,20 @@ BEGIN
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
   IF v_n > 0 THEN RAISE EXCEPTION '20270132a post: % randuri din sud_buletin_randuri nu corespund normalizatorului v3.2', v_n; END IF;
+  -- r4: rândurile 'ok' de DINAINTE rămân OCTET CU OCTET (rândul întreg, to_jsonb) și NEATINSE: cele nescrise de această tranzacție (xmin ≠ tranzacția
+  -- livrării) au exact numărul + md5 din preflight; cele scrise de ea sunt exact cele re-normalizate (număr), iar dintre ele 'ok' exact cele
+  -- devenite ok. Un rând 'ok' vechi rescris (chiar cu aceleași valori) iese din primul set → numărul / md5 diferă → refuz.
+  IF coalesce(current_setting('gazpet.v32_ok', true), '') !~ '^[0-9]+/[0-9a-f]{32}$'
+     OR coalesce(current_setting('gazpet.v32_renorm', true), '') !~ '^[0-9]+/[0-9]+$'
+     OR (SELECT count(*) || '/' || md5(coalesce(string_agg(to_jsonb(r)::text, chr(10) ORDER BY r.id), ''))
+           FROM public.sud_buletin_randuri r WHERE r.stare_cod = 'ok' AND r.xmin::text <> (txid_current() % 4294967296)::text)
+        IS DISTINCT FROM current_setting('gazpet.v32_ok', true) THEN
+    RAISE EXCEPTION '20270132a post: randurile ok de dinainte nu mai sunt octet cu octet cele din preflight (sau au fost rescrise)';
+  END IF;
+  IF (SELECT count(*) || '/' || count(*) FILTER (WHERE r.stare_cod = 'ok') FROM public.sud_buletin_randuri r WHERE r.xmin::text = (txid_current() % 4294967296)::text)
+     IS DISTINCT FROM current_setting('gazpet.v32_renorm', true) THEN
+    RAISE EXCEPTION '20270132a post: randurile scrise de migrare nu sunt exact cele re-normalizate (asteptat %)', current_setting('gazpet.v32_renorm', true);
+  END IF;
   -- cheile din celelalte tabele NU se schimbă sub v3.2: aceeași amprentă ca în preflight (calculată acolo cu v3.1), pe rândurile existente atunci
   IF (SELECT split_part(current_setting('gazpet.v32_coord', true), '/', 1) || '/' || md5(coalesce(string_agg(c.id || ':' || coalesce(public.fn_sud_cod_normalizeaza(c.cod, public.fn_sud_tronson_nr(t.cod))->>'cheie', '-'), ',' ORDER BY c.id), ''))
         FROM public.sud_coordonate c LEFT JOIN public.executie_tronsoane t ON t.id = c.tronson_id

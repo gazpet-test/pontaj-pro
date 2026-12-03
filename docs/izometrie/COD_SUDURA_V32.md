@@ -37,7 +37,7 @@ De ce așa:
 | Cod | motiv |
 |---|---|
 | `T10SW65/0`, `T10SW65/00`, `T10SW65/07`, `T10SW65/100`, `T10SW65/2.5` | `suplimentara_numar` — k nul, cu zero în față, prea lung sau zecimal |
-| `T10SW65/`, `T10SW65 /` | `suplimentara_fara_numar` — „/” fără număr |
+| `T10SW65/`, `T10SW65 /`, `TR10 TD14 SW65/` | `suplimentara_fara_numar` — „/” fără număr (v3.1: `format` / `td_format`; excepția de compatibilitate, mai jos) |
 | `T10SW65A/2`, `T10SW65BIS/2`, `T10SW65/2A`, `T10SW65/2AR` | `suplimentara_litera` — literă + „/k” (nu se ghicește care e sudura) |
 | `T10SW65/66`, `T10SW1/2`, `T10SW65/99` | `suplimentara_ambigua` — k mai mare decât numărul sudurii: „65/66” se citește și „sudurile 65 și 66” |
 | `65/2`, `T10SW65/2/3`, `T10SW/2` | `suplimentara_format` — alt cod cu „/<cifră>” (fără serie, două „/”, fără număr de sudură) |
@@ -46,6 +46,32 @@ De ce așa:
 | `T10SA65#SW/2` / `T10S65#SW@/2` | `serie_ambigua` / `localizare_ambigua` (ca în v3.1) |
 
 Motivele noi înlocuiesc DOAR motivele v3.1 `format` / `td_format` ale codurilor cu „/”; restul refuzurilor v3.1 rămân cum erau.
+
+## Compatibilitate cu v3.1 — excepția acceptată (runda 4, decizia coordonatorului 03.12.2026)
+Review-ul r3 (Jakarinos P2) a găsit că `SW65/`, `T10SW65/`, `T10SW65 /` (slash fără cifră după el) primeau în v3.1 motivul `format`, iar în v3.2
+`suplimentara_fara_numar`. Excepția se **acceptă**: starea rămâne `nepotrivit`, doar motivul e mai precis; **codul nu se schimbă**. Regula exactă:
+
+| Clasa codului | Ce cere proba față de v3.1 |
+|---|---|
+| fără „/” | **EXACT** aceeași ieșire (jsonb: stare, motiv, cheie, toate câmpurile) |
+| cu „/”, dar fără „/<cifră>” | stare + cheie + toate celelalte câmpuri **identice**; motivul e **același** sau una din perechile listei închise de mai jos |
+| cu „/<cifră>” | ramura nouă „/k” (citit cu „/k” în sufix sau refuzat cu motivul `suplimentara_*`) |
+
+„/<cifră>” = „/” urmat de o cifră, cu orice în afară de litere / cifre între ele (regex `/[^A-Za-z0-9]*[0-9]`, aceeași clasă ca regula brută din
+migrare): `SW65/2`, `SW65 / 2`, `SW65/⏎2` sunt „/<cifră>”; `SW65/`, `SW65 /`, `/A1`, `/RR`, `//` nu sunt.
+
+**Lista închisă** (singurele abateri admise, doar pe textul gardat — ASCII tipăribil cu spații simple — cu „/” la capăt):
+- `format` → `suplimentara_fara_numar`: `SW65/`, `T10SW65/`, `T10SW65 /`;
+- `td_format` → `suplimentara_fara_numar`: aceeași formă pe un cod cu traversare (`TR10 TD14 SW65/`, `T10S65#SW@TD14 /`), unde v3.1 dă `td_format`
+  în loc de `format`. Migrarea le rafinează pe amândouă în același `IF` (`v_mot IN ('format', 'td_format')`); proba r4 a găsit-o pe a doua
+  (82 de coduri din tabel + setul generat) — e aceeași excepție, scrisă explicit aici ca să rămână o listă închisă.
+
+Textul negardat (tab, sfârșit de rând, NBSP etc.) cu „/” fără cifră păstrează motivul v3.1 (`SW65/⏎` = `format`), deci acolo v3.2 = v3.1 EXACT.
+Orice altă abatere pe primele două clase pică proba (`EXCEPTII_COMPAT` în `scripts/pglite/test_ndt_import_cod_local.mjs`, aplicată pe tabel, pe
+setul generat de 67.500 și pe un set nou (c) de 5000 de coduri cu „/” fără cifră + un caracter ciudat). Dovada că regula prinde: trei mutanți ad-hoc
+pe migrare (alt motiv pe „/” fără număr; `serie_ambigua` schimbat; rafinarea extinsă la `localizare_ambigua`) pică toți proba cu „abatere în afara listei”.
+
+Pe datele reale: un rând `nepotrivit` cu „/” fără cifră își schimbă doar `motiv_cod`; migrarea îl numără separat („doar motivul”, vezi mai jos).
 
 ## Granițele de rând (runda 3, review Jakarinos P1 / P2)
 Problema (runda 2): curățarea codului strânge ORICE spațiu alb (inclusiv sfârșitul de rând și tabul) într-un spațiu, așa că `SW65⏎/2` era citit
@@ -93,6 +119,8 @@ Formele v1 / v2 / v3 / v3.1 se încearcă **întâi**, cu exact regexurile de az
   (Python = SQL jsonb întreg; JS = SQL stare + motiv + cheie + câmpuri, și pe refuzuri), cu lista exactă a divergențelor vechi; plus două seturi
   separate de câte 5000 (sămânța 20270133): coduri „/k” reale cu un caracter ciudat inserat (toate `suplimentara_format` pe SQL / Python / JS) și
   coduri fără „/” cu un caracter ciudat (v3.2 = v3.1 EXACT). Setul de 67500 rămâne neschimbat.
+- runda 4: regula de compatibilitate pe trei clase (secțiunea „Compatibilitate”), tabelul are 289 de cazuri (+2: „/” fără număr pe cod cu traversare),
+  plus setul (c) de 5000 de coduri cu „/” fără cifră și un caracter ciudat (v3.2 = v3.1 EXACT).
 - `scripts/ctc/ndt_import/test_cod_sudura.py` (cazurile reale T10SW65/2, T10SW61/3, SW 65/2), `src/izoCodSudurav32.test.js`, `src/izoNdtImportDosar.test.js`.
 
 ## Consumatorii verificați (SW65/2 ≠ SW65 în fiecare)
@@ -115,9 +143,16 @@ seria S rămâne cum e (`T10S65/2`). Exporturile (`codSuduraExport`): codurile c
 
 ## Migrarea 20270132a
 - `fn_sud_cod_normalizeaza` CREATE OR REPLACE (aceeași semnătură, IMMUTABLE, INVOKER, ACL păstrat) + re-normalizarea rândurilor `nepotrivit` din
-  `sud_buletin_randuri` pe care v3.2 le citește altfel; NOTICE cu numărul exact: „N randuri nepotrivite re-normalizate cu v3.2, din care M devenite
-  ok”. Rândurile `ok` nu se ating. Preflight: normalizatorul = EXACT v3.1 (`ee4d7801…`), toate rândurile = v3.1 (altfel refuz, decizie umană);
-  postcondiții: toate = v3.2, cheile coordonatelor / sudurilor eliminate identice v3.1 → v3.2 (amprentă pe id).
+  `sud_buletin_randuri` pe care v3.2 le citește altfel. NOTICE (r4) cu numerele SEPARATE: „N randuri nepotrivite re-normalizate cu v3.2: A devenite
+  ok, B doar motivul (stare nepotrivit neschimbata, restul coloanelor identice), C alt tronson cu sufixul v3.2” + un NOTICE cu tranzițiile
+  („motiv format -> suplimentara_fara_numar: 1, ok format -> ok: 3, …”); dacă UPDATE-ul scrie alt număr decât clasificarea, migrarea se oprește.
+  Preflight: normalizatorul = EXACT v3.1 (`ee4d7801…`), toate rândurile = v3.1 (altfel refuz, decizie umană); postcondiții: toate = v3.2, cheile
+  coordonatelor / sudurilor eliminate identice v3.1 → v3.2 (amprentă pe id).
+- **Rândurile `ok` de dinainte rămân octet cu octet (r4)**: preflight-ul ține minte numărul + md5 pe `to_jsonb` al RÂNDULUI ÎNTREG (toate coloanele,
+  în ordinea id-ului) pentru rândurile `ok`; postcondiția cere ca rândurile `ok` nescrise de tranzacția livrării (`xmin`) să aibă exact același număr
+  + md5, iar rândurile scrise de migrare să fie exact cele re-normalizate (număr total + câte au devenit ok). Un rând `ok` vechi atins — chiar rescris
+  cu aceleași valori — oprește migrarea. Mutanți în probă: S14 (re-normalizarea nu scrie nimic → numărătoarea), S15 (`cod_raw` + spațiu pe un rând
+  ok: aceeași cheie, dar alți octeți), S16 (rândurile ok rescrise identic), S17 (un rând nepotrivit neschimbat rescris).
 - Tiparul 20270125a: gardă, porți, plafon extins 15000 + `--plafon-extins`, amprenta globală L15, lock ACCESS EXCLUSIVE NOWAIT pe
   `sud_buletin_randuri` înaintea verificărilor pe date, starea producției cerută (13 tabele `sud_`, 30 de funcții `fn_sud_`; obiectele CTC nenumărate).
   Înscrisă în `src/amprentaGlobalaL15v2.test.js`.
