@@ -127,6 +127,36 @@ describe('citesteJsonImport', () => {
   })
 })
 
+describe('ordinea coloanelor din antet nestabilită (cazul PA-UT 184, T2, 02.12)', () => {
+  // extractorul: pe pagina cu antetul în altă ordine, rândurile au cod null + de_verificat „extragere:antet_ordine_coloane”
+  const cuOrdine = (n = 3) => modifica(d => {
+    const b = d.fisiere[2].buletine[0]
+    b.stare = 'ai_necesar'
+    b.motive = [...(b.motive || []), 'pagina_2:extragere:antet_ordine_coloane']
+    for (const r of b.randuri.slice(0, n)) { r.cod = null; r.refacuta = false; r.remediere = 0; r.pagina = 2; r.de_verificat = ['extragere:antet_ordine_coloane'] }
+    ;(b.pagini_stare || []).forEach(p => { if (p.pagina === 2) { p.stare = 'ai_necesar'; p.motive = [...(p.motive || []), 'extragere:antet_ordine_coloane'] } })
+  })
+  it('buletinul se blochează cu motivul real (pagina, ordinea coloanelor, numărul de rânduri), NU „normalizarea diferă”', () => {
+    const r = citesteJsonImport(cuOrdine(3))
+    expect(r.erori || []).toEqual([])
+    const p = planImport({ date: r.date, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
+    const b = p.buletine.find(x => /ordinea coloanelor/.test(x.motiv || ''))
+    expect(b).toBeTruthy()
+    expect(b.actiune).toBe('nimic')
+    expect(b.motiv).toMatch(/^Pagina 2: ordinea coloanelor din antet nu s-a putut stabili \(3 rânduri, ex\. „/)
+    expect(b.motiv).toMatch(/Verifică PDF-ul \/ încarcă-l manual\.$/)
+    expect(p.buletine.some(x => /Normalizarea codurilor diferă/.test(x.motiv || ''))).toBe(false)
+  })
+  it('textul pentru om la marcajul de rând', () => {
+    expect(textDeVerificat('extragere:antet_ordine_coloane')).toMatch(/ordinea coloanelor/i)
+  })
+  it('alte nepotriviri de normalizare rămân prinse (rândurile fără marcaj se compară în continuare)', () => {
+    const d = citesteJsonImport(modifica(x => { x.fisiere[2].buletine[0].randuri[2].remediere = 3 })).date
+    const p = planImport({ date: d, tronson: TRONSON, fisiere: toate(), existente: [], buletineTronson: [], azi: AZI })
+    expect(p.buletine.some(x => /Normalizarea codurilor diferă/.test(x.motiv || ''))).toBe(true)
+  })
+})
+
 describe('planImport — previzualizarea, nimic scris', () => {
   it('toate PDF-urile alese: 5 de încărcat (și cel cu S438R2: aceeași sudură, remedierea 2), numărătorile', () => {
     const p = plan()

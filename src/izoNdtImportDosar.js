@@ -211,9 +211,17 @@ export function planImport({ date, tronson, fisiere = [], existente = [], buleti
     // 1. identitatea buletinului (aceleași limite ca formularul manual și serverul): metodă + număr + dată (cu anul) + laboratorul (firma)
     const v = valideazaIncarcare({ metoda: b.metoda, numar: b.numar, data: b.data, firma: b.laborator }, azi)
     if (!b.metoda || !METODE.includes(b.metoda) || !v.ok) return bloc(`Metoda / numărul / data nu sunt clare în citire (${Object.values(v.erori).join(' ') || 'metodă necunoscută'}): încarcă-l manual.`)
-    // 2. codurile: extractorul și ecranul trebuie să normalizeze la fel (altfel JSON-ul e de altă versiune sau modificat)
+    // 2a. rândurile de pe o pagină cu ordinea coloanelor din antet nestabilită: extractorul nu le-a normalizat codul (cod null) și valorile lor
+    // sunt nesigure → buletinul se blochează cu motivul real (nu „normalizarea diferă”), iar aceste rânduri nu intră în comparația de la 2b
+    const fOrdine = r => (r.de_verificat || []).includes('extragere:antet_ordine_coloane')
+    const faraOrdine = b.randuri.filter(fOrdine)
+    if (faraOrdine.length) {
+      const pag = [...new Set(faraOrdine.map(r => r.pagina).filter(x => x != null))].sort((u, w) => u - w)
+      return bloc(`${pag.length ? `Pagina ${pag.join(', ')}` : 'O pagină'}: ordinea coloanelor din antet nu s-a putut stabili (${faraOrdine.length} ${faraOrdine.length === 1 ? 'rând' : 'rânduri'}, ex. „${faraOrdine[0].cod_raw}”). Verifică PDF-ul / încarcă-l manual.`)
+    }
+    // 2b. codurile: extractorul și ecranul trebuie să normalizeze la fel (altfel JSON-ul e de altă versiune sau modificat)
     if (tNr !== null) {
-      const dif = b.randuri.map(r => verificaCodRand(r, tNr)).filter(Boolean)
+      const dif = b.randuri.filter(r => !fOrdine(r)).map(r => verificaCodRand(r, tNr)).filter(Boolean)
       if (dif.length) return bloc(`Normalizarea codurilor diferă (${dif.length}): ${dif.slice(0, 3).join('; ')}. Reia extractorul.`)
     }
     x.eroriFormat = b.randuri.length ? pregatesteRanduriConfirmare(randuriPentruTabel(b.randuri)).erori.length : 0
@@ -332,6 +340,7 @@ const TEXT_DE_VERIFICAT = {
 }
 export function textDeVerificat(motiv) {
   if (TEXT_DE_VERIFICAT[motiv]) return TEXT_DE_VERIFICAT[motiv]
+  if (motiv === 'extragere:antet_ordine_coloane') return 'Ordinea coloanelor din antetul paginii nu s-a putut stabili: codul și valorile rândului sunt nesigure, verifică-le pe PDF.'
   if (motiv === 'extragere:cod_remediere_ambigua') return 'Sufixul „R0” / „R1” nu e în convenția laboratorului (prima remediere e „R”): codul rămâne „nepotrivit” până îl lămurește omul pe PDF.'
   if (/^extragere:/.test(motiv)) return 'Rândul nu s-a putut interpreta complet din citirea locală: verifică-l pe PDF.'
   return `De verificat pe PDF (${motiv}).`
