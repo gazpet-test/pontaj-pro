@@ -784,7 +784,8 @@ regulilor cărții (ecranul le propune). Abaterile de la schița din §2, cu mot
 * Tranzițiile textelor sunt perechi ORDONATE „din>în” (un tablou de tablouri în jsonb se compară fără ordine: `@>` ar fi permis respins → propus).
 * **Accesul la proiect înaintea oricărui răspuns diferențiat** (review r1–r2): fiecare RPC verifică proiectul cărții imediat după dreptul pe carte, înaintea
   validărilor, a cheii de intenție și a reîncercării (proiect inaccesibil = același 42501 ca un id inexistent; o reîncercare după retragerea accesului
-  nu mai întoarce rezultatul vechi), și îl reverifică după lock-ul cărții (retragerea cât cererea așteaptă). Preluarea modelului scrie listele în forma
+  nu mai întoarce rezultatul vechi), și îl reverifică după revendicarea cheii (reîncercarea care a așteptat cheia unei cereri necomise) și după lock-ul
+  cărții (retragerea cât cererea așteaptă) — ultimele două probate cu sesiuni reale (`c_retry_acces`, `c_acces_retras`). Preluarea modelului scrie listele în forma
   canonică a salvării (salvarea identică imediat după preluare = 23505, amprenta neschimbată).
 
 Ce cere din `20270130a`: aplicarea exactă (detaliul celor 9 funcții S6 = blocul DETALII al revenirii ei; coloana `planse`) — inventarul funcțiilor

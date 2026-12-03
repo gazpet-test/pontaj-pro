@@ -544,6 +544,15 @@ BEGIN
   PERFORM pg_temp.pv_refuza('ed', q_reg, '42501');
   PERFORM pg_temp.pv_refuza('ct', q_tp, '42501');
   PERFORM pg_temp.pv_refuza('rt', q_td, '42501');
+  -- (L20) accesul redat: aceeasi cheie intoarce rezultatul scris initial (refuzul nu a atins cheia), nimic scris in plus
+  DELETE FROM public.executie_acces_proiect WHERE profile_id IN (pg_temp.pv_u('ed'), pg_temp.pv_u('ct'), pg_temp.pv_u('rt'))
+    AND proiect_id = (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'DRY-S4A-P3');
+  v := pg_temp.pv_j('ed', q_reg);
+  IF v ->> 'versiune' <> '3' OR (SELECT count(*) FROM public.ctc_pvla_reguli WHERE carte_id = c) <> 3 THEN RAISE EXCEPTION 't_reincercare FAIL: reguli dupa redarea accesului %', v; END IF;
+  IF pg_temp.pv_j('ct', q_tp) ->> 'stare' <> 'aprobat_ctc_rte' OR pg_temp.pv_j('rt', q_td) ->> 'stare' <> 'aprobat_ctc_rte'
+     OR pg_temp.pv_j('ed', q_pre) -> 'r' IS DISTINCT FROM '{"inserate": 0, "existente": 47}'::jsonb THEN
+    RAISE EXCEPTION 't_reincercare FAIL: reincercarile dupa redarea accesului';
+  END IF;
   RAISE NOTICE 'DRY 20270131a t_reincercare OK';
   RAISE NOTICE 'DRY 20270131a TOTUL OK';
 END $t$;
