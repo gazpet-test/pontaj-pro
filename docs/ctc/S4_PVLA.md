@@ -775,7 +775,7 @@ regulilor cărții (ecranul le propune). Abaterile de la schița din §2, cu mot
 * **Programul pe coloane (decizia 5a) = tabel separat `ctc_pccvi_coloane`**, nu coloane noi pe `ctc_pccvi_randuri`: migrarea nu schimbă tabelul S0a
   (fără ALTER, fără schimbarea tipului rândului întors de RPC-urile S0a). Amprenta confirmării (`fn_ctc_pccvi_amprenta`) e înlocuită COMPATIBIL: un rând
   fără coloane are exact serializarea S0a (confirmările existente rămân „confirmat”, verificat în `$post$` pe fiecare carte), cu coloane ele intră în
-  amprentă (o schimbare = „schimbat”). Politica coloanelor = politica rândurilor (amprenta INVOKER vede aceleași rânduri).
+  amprentă (o schimbare = „schimbat”). Coloanele se văd cu dreptul pe carte ȘI accesul la proiect (ca textele / regulile / legăturile; amprenta INVOKER e aceeași pentru orice cont care poate confirma).
 * **Modelul PCCVI al Lotului 1** (varianta de execuție aprobată + avizul ISC; doar roluri) = `ctc_pccvi_model` pe profil; CTC îl preia în carte
   (`fn_ctc_pvla_pccvi_preia_model`: rânduri „extrase” + coloane; identificatorii existenți neatinși) și îl confirmă în „Schelet carte”. Granularitatea nu e
   scrisă în program → „necunoscut” (în afara probelor, din avizul ISC).

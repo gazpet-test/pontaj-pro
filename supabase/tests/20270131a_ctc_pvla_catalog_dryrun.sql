@@ -470,8 +470,10 @@ DO $t$
 DECLARE v jsonb; c1 bigint := pg_temp.pv_v('c1'); c2 bigint := pg_temp.pv_v('c2');
 BEGIN
   v := pg_temp.pv_j('rs', format('SELECT (SELECT count(*) FROM public.ctc_pvla_reguli WHERE carte_id IN (%s, %s)) AS r, (SELECT count(*) FROM public.ctc_pvla_reguli WHERE carte_id = %s) AS r2,
-                                         (SELECT count(*) FROM public.ctc_pvla_texte WHERE carte_id = %s) AS t1, (SELECT count(*) FROM public.ctc_pvla_pccvi WHERE carte_id = %s) AS l1', c1, c2, c2, c1, c1));
-  IF v IS DISTINCT FROM '{"r": 1, "l1": 0, "r2": 1, "t1": 0}'::jsonb THEN RAISE EXCEPTION 't_citire FAIL: contul restrans %', v; END IF;
+                                         (SELECT count(*) FROM public.ctc_pvla_texte WHERE carte_id = %s) AS t1, (SELECT count(*) FROM public.ctc_pvla_pccvi WHERE carte_id = %s) AS l1,
+                                         (SELECT count(*) FROM public.ctc_pccvi_coloane WHERE carte_id = %s) AS k1', c1, c2, c2, c1, c1, c1));
+  -- (review r5) coloanele PCCVI ale cartii P1: ascunse contului restrans la P2 (k1 = 0), ca textele / regulile / legaturile
+  IF v IS DISTINCT FROM '{"r": 1, "k1": 0, "l1": 0, "r2": 1, "t1": 0}'::jsonb THEN RAISE EXCEPTION 't_citire FAIL: contul restrans %', v; END IF;
   v := pg_temp.pv_j('vw', format('SELECT (SELECT count(*) FROM public.ctc_pvla_reguli WHERE carte_id IN (%s, %s)) AS r, (SELECT count(*) FROM public.ctc_pvla_texte WHERE carte_id = %s) AS t1,
                                          (SELECT count(*) FROM public.ctc_pvla_pccvi WHERE carte_id = %s) AS l1', c1, c2, c1, c1));
   IF v IS DISTINCT FROM '{"r": 3, "l1": 2, "t1": 4}'::jsonb THEN RAISE EXCEPTION 't_citire FAIL: viewer-ul %', v; END IF;

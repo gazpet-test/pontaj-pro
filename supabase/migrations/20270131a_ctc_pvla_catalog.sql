@@ -581,6 +581,7 @@ COMMENT ON TABLE public.ctc_pvla_pccvi IS '[CTC S4a] Legătura confirmată de CT
 CREATE TABLE public.ctc_pccvi_coloane (
   rand_id            bigint PRIMARY KEY REFERENCES public.ctc_pccvi_randuri(id),
   carte_id           bigint NOT NULL REFERENCES public.ctc_carti(id),
+  proiect_id         bigint NOT NULL,
   formular           text[] CONSTRAINT ctc_pccvi_coloane_formular_ck CHECK (formular IS NULL OR public.fn_ctc_pvla_submultime(formular, 'pccvi_formulare')),
   semnatari          text[] CONSTRAINT ctc_pccvi_coloane_semnatari_ck CHECK (semnatari IS NULL OR public.fn_ctc_pvla_submultime(semnatari, 'pccvi_semnatari')),
   sondaj_proiectant  text NOT NULL CONSTRAINT ctc_pccvi_coloane_sondaj_ck CHECK (sondaj_proiectant = ANY (public.fn_ctc_pvla_lista('pccvi_da_nu'))),
@@ -700,10 +701,11 @@ REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pccvi_garda() FROM PUBLIC, anon, authe
 COMMENT ON FUNCTION public.fn_ctc_pvla_pccvi_garda() IS 'CTC (trigger S4a): legăturile fază → rând PCCVI — rândul aceleiași cărți, proveniența și proiectul din server; doar retragerea o dată, cu motiv. 20270131a.';
 CREATE TRIGGER trg_ctc_pvla_pccvi_garda BEFORE INSERT OR UPDATE ON public.ctc_pvla_pccvi FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pvla_pccvi_garda();
 
--- coloanele PCCVI: cartea = cartea rândului (scrisă de server, înghețată), versiunea 1 la inserare / + 1 la fiecare schimbare, proveniența din auth.uid()
+-- coloanele PCCVI: cartea = cartea rândului și proiectul = proiectul cărții (scrise de server, înghețate), versiunea 1 la inserare / + 1 la fiecare
+-- schimbare, proveniența din auth.uid()
 CREATE FUNCTION public.fn_ctc_pccvi_coloane_garda() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$
-DECLARE v_carte bigint;
+DECLARE v_carte bigint; v_proiect bigint;
 BEGIN
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'ctc: coloanele PCCVI se scriu doar de un cont logat' USING ERRCODE = '42501';
@@ -711,10 +713,12 @@ BEGIN
   SELECT r.carte_id INTO v_carte FROM public.ctc_pccvi_randuri r WHERE r.id = NEW.rand_id;
   IF v_carte IS NULL THEN RAISE EXCEPTION 'ctc: rândul PCCVI nu există' USING ERRCODE = '23514'; END IF;
   IF TG_OP = 'INSERT' THEN
-    NEW.versiune := 1;
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte;
+    IF v_proiect IS NULL THEN RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect' USING ERRCODE = '23514'; END IF;
+    NEW.versiune := 1; NEW.proiect_id := v_proiect;
   ELSE
-    IF NEW.rand_id <> OLD.rand_id OR NEW.carte_id <> OLD.carte_id THEN
-      RAISE EXCEPTION 'ctc: coloanele rămân pe rândul și cartea lor' USING ERRCODE = '23514';
+    IF NEW.rand_id <> OLD.rand_id OR NEW.carte_id <> OLD.carte_id OR NEW.proiect_id IS DISTINCT FROM OLD.proiect_id THEN
+      RAISE EXCEPTION 'ctc: coloanele rămân pe rândul, cartea și proiectul lor' USING ERRCODE = '23514';
     END IF;
     IF NEW.versiune IS DISTINCT FROM OLD.versiune + 1 THEN
       RAISE EXCEPTION 'ctc: o schimbare a coloanelor crește versiunea cu 1' USING ERRCODE = '23514';
@@ -724,7 +728,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_coloane_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pccvi_coloane_garda() IS 'CTC (trigger S4a): coloanele PCCVI — cartea din rând (înghețată), versiunea 1 / + 1, proveniența din auth.uid(). 20270131a.';
+COMMENT ON FUNCTION public.fn_ctc_pccvi_coloane_garda() IS 'CTC (trigger S4a): coloanele PCCVI — cartea din rând și proiectul din carte (înghețate), versiunea 1 / + 1, proveniența din auth.uid(). 20270131a.';
 CREATE TRIGGER trg_ctc_pccvi_coloane_garda BEFORE INSERT OR UPDATE ON public.ctc_pccvi_coloane FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pccvi_coloane_garda();
 
 CREATE FUNCTION public.fn_ctc_pvla_intentie_garda() RETURNS trigger
@@ -800,8 +804,10 @@ CREATE POLICY ctc_pvla_reguli_select ON public.ctc_pvla_reguli FOR SELECT TO aut
   USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));
 CREATE POLICY ctc_pvla_pccvi_select ON public.ctc_pvla_pccvi FOR SELECT TO authenticated
   USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));
--- EXACT politica lui ctc_pccvi_randuri: amprenta (INVOKER) vede aceleași rânduri și aceleași coloane, deci aceeași amprentă pentru orice cont
-CREATE POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));
+-- ca textele / regulile / legăturile: dreptul pe carte ȘI accesul la proiect (review r5). Amprenta (INVOKER) e aceeași pentru orice cont cu acces la
+-- proiect (singurii care pot confirma); un cont fără acces la proiect nu vede coloanele.
+CREATE POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane FOR SELECT TO authenticated
+  USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));
 
 -- ─── 6. Uneltele interne (EXECUTE doar proprietarul; le cheamă RPC-urile DEFINER) ──────────────────────────────────────────────────────────
 -- cheia intenției (L04): revendicare atomică ÎNAINTEA oricărui alt pas; NULL = cerere nouă, altfel rezultatul deja scris; altă cerere pe cheie = CT409
@@ -1232,9 +1238,9 @@ BEGIN
     INSERT INTO public.ctc_pccvi_randuri (carte_id, identificator, tip_cerinta, descriere, faza_determinanta, piesa_ceruta, sursa, stare, creat_de, actualizat_de)
     VALUES (p_carte, m.identificator, m.tip_cerinta, m.descriere, m.faza_determinanta, NULL, 'pt', 'extras', auth.uid(), auth.uid())
     RETURNING id INTO v_id;
-    INSERT INTO public.ctc_pccvi_coloane (rand_id, carte_id, formular, semnatari, sondaj_proiectant, isc_participa, granularitate, bm_cerute, versiune, actualizat_de)
+    INSERT INTO public.ctc_pccvi_coloane (rand_id, carte_id, proiect_id, formular, semnatari, sondaj_proiectant, isc_participa, granularitate, bm_cerute, versiune, actualizat_de)
     -- listele în forma CANONICĂ a salvării (ordinea din listele S4a): salvarea identică imediat după preluare = 23505, amprenta PCCVI neschimbată
-    VALUES (v_id, p_carte,
+    VALUES (v_id, p_carte, v_proiect,
             CASE WHEN m.formular IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_formulare')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.formular) ORDER BY i) END,
             CASE WHEN m.semnatari IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_semnatari')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.semnatari) ORDER BY i) END,
             m.sondaj_proiectant, m.isc_participa, m.granularitate,
@@ -1299,8 +1305,8 @@ BEGIN
     RAISE EXCEPTION 'ctc: coloanele sunt identice cu cele salvate' USING ERRCODE = '23505';
   END IF;
   IF v_k.rand_id IS NULL THEN
-    INSERT INTO public.ctc_pccvi_coloane (rand_id, carte_id, formular, semnatari, sondaj_proiectant, isc_participa, granularitate, bm_cerute, versiune, actualizat_de)
-    VALUES (p_rand, v_carte, v_f, v_s, p_coloane ->> 'sondaj_proiectant', p_coloane ->> 'isc_participa', p_coloane ->> 'granularitate', v_b, 1, auth.uid())
+    INSERT INTO public.ctc_pccvi_coloane (rand_id, carte_id, proiect_id, formular, semnatari, sondaj_proiectant, isc_participa, granularitate, bm_cerute, versiune, actualizat_de)
+    VALUES (p_rand, v_carte, v_proiect, v_f, v_s, p_coloane ->> 'sondaj_proiectant', p_coloane ->> 'isc_participa', p_coloane ->> 'granularitate', v_b, 1, auth.uid())
     RETURNING * INTO v_k;
   ELSE
     UPDATE public.ctc_pccvi_coloane k SET formular = v_f, semnatari = v_s, sondaj_proiectant = p_coloane ->> 'sondaj_proiectant', isc_participa = p_coloane ->> 'isc_participa',
@@ -1315,7 +1321,7 @@ GRANT EXECUTE ON FUNCTION public.fn_ctc_pccvi_coloane_salveaza(uuid, bigint, int
 COMMENT ON FUNCTION public.fn_ctc_pccvi_coloane_salveaza(uuid, bigint, integer, jsonb) IS 'CTC (S4a): coloanele programului de control pe un rând PCCVI (formular, semnatari, sondaj P, ISC, granularitate, BM), CAS pe versiunea citită (40001); identice = 23505; fără drept = 42501. Schimbarea intră în amprenta confirmării PCCVI. 20270131a.';
 
 -- ─── 8. Amprenta PCCVI (S0a) ÎNLOCUITĂ COMPATIBIL: un rând fără coloane = EXACT tabloul de azi; cu coloane, tabloul primește un al 7-lea element
---     (obiectul coloanelor, cu versiunea). INVOKER ca în S0a (citirea trece prin RLS; politica coloanelor = politica rândurilor). ───────────────
+--     (obiectul coloanelor, cu versiunea). INVOKER ca în S0a (citirea trece prin RLS; contul cu acces la proiect vede toate coloanele cărții). ───────────────
 CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_amprenta(p_carte bigint) RETURNS text
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $f$
   SELECT md5(jsonb_agg(jsonb_build_array(r.identificator, r.tip_cerinta, r.descriere, r.faza_determinanta, r.piesa_ceruta, r.stare)
@@ -1680,7 +1686,7 @@ BEGIN
       ('ctc_pvla_texte', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
       ('ctc_pvla_reguli', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
       ('ctc_pvla_pccvi', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
-      ('ctc_pccvi_coloane', 'fn_ctc_carte_drept(carte_id, false)')) v(t, pol) LOOP
+      ('ctc_pccvi_coloane', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))')) v(t, pol) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.' || r.t) AND c.relkind = 'r' AND c.relrowsecurity AND NOT c.relforcerowsecurity
                      AND pg_get_userbyid(c.relowner) = 'postgres'
                      AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (

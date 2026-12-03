@@ -6,6 +6,7 @@ coloana	coloana public.ctc_pccvi_coloane.carte_id	creat
 coloana	coloana public.ctc_pccvi_coloane.formular	creat
 coloana	coloana public.ctc_pccvi_coloane.granularitate	creat
 coloana	coloana public.ctc_pccvi_coloane.isc_participa	creat
+coloana	coloana public.ctc_pccvi_coloane.proiect_id	creat
 coloana	coloana public.ctc_pccvi_coloane.rand_id	creat
 coloana	coloana public.ctc_pccvi_coloane.semnatari	creat
 coloana	coloana public.ctc_pccvi_coloane.sondaj_proiectant	creat

@@ -584,6 +584,8 @@ const MUTANTI = [
     return [`M${21 + i} accesul la proiect verificat abia după lock (${n}): reîncercarea / oracolul`, [[din, din.replace(/IF NOT coalesce\(.*\) THEN/, 'IF false THEN')]]]
   }),
   // review r1 P2: preluarea modelului fără forma canonică a listelor
+  // review r5 P1: coloanele PCCVI fără filtrul proiectului (contul restrâns la alt proiect le citește direct)
+  ['M29 coloanele PCCVI fără filtrul proiectului', [['  USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));\n\n-- ─── 6.', '  USING (public.fn_ctc_carte_drept(carte_id, false));\n\n-- ─── 6.']]],
   ['M28 preluarea scrie listele modelului necanonic', [["            CASE WHEN m.semnatari IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_semnatari')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.semnatari) ORDER BY i) END,", '            m.semnatari,']]],
 ]
 for (const [nume, inl] of MUTANTI) {
@@ -607,8 +609,8 @@ for (const [nume, inl, re, date = false] of [
   ['S8 SQL dinamic într-un RPC', [["  IF NOT public.fn_ctc_carte_drept(p_carte, true) THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer", "  EXECUTE 'SELECT 1';\n  IF NOT public.fn_ctc_carte_drept(p_carte, true) THEN\n    RAISE EXCEPTION 'ctc: regulile PVLA cer"]], /cod dinamic/],
   ['S9 o funcție nouă numește S6', [["    WHEN p_tip = 'lest' THEN 'subtr_lest'", "    WHEN p_tip = 'lest' AND 'ctc_subtraversari' IS NOT NULL THEN 'subtr_lest'"]], /cod dinamic sau nume din Izometrie \/ NDT \/ S6/],
   ['S10 RLS oprit pe coloane', [['-- ─── 10. Postcondiții', 'ALTER TABLE public.ctc_pccvi_coloane DISABLE ROW LEVEL SECURITY;\n-- ─── 10. Postcondiții']], /postconditie: tabelul ctc_pccvi_coloane/],
-  ['S11 politica coloanelor diferită de a rândurilor', [['CREATE POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));',
-    'CREATE POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));']], /postconditie: tabelul ctc_pccvi_coloane/],
+  ['S11 politica coloanelor fără filtrul proiectului', [["CREATE POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane FOR SELECT TO authenticated\n  USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));",
+    'CREATE POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));']], /postconditie: tabelul ctc_pccvi_coloane/],
   ['S12 un trigger de refuz lipsă', [['CREATE TRIGGER trg_ctc_pvla_reguli_fara_stergere BEFORE DELETE ON public.ctc_pvla_reguli FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pvla_refuz_stergere();\n', '']], /postconditie: trigger-ele S4a/],
   ['S13 datele PCCVI atinse de migrare', [['-- ─── 10. Postcondiții', "ALTER TABLE public.ctc_pccvi_confirmari DISABLE TRIGGER trg_ctc_confirmare_garda; UPDATE public.ctc_pccvi_confirmari SET observatii = 'x'; ALTER TABLE public.ctc_pccvi_confirmari ENABLE TRIGGER trg_ctc_confirmare_garda;\n-- ─── 10. Postcondiții"]], /postconditie: datele PCCVI/, true],
   ['S14 un rând de reguli scris de migrare', [['-- ─── 10. Postcondiții', "ALTER TABLE public.ctc_pvla_reguli DISABLE TRIGGER trg_ctc_pvla_reguli_garda; INSERT INTO public.ctc_pvla_reguli (carte_id, proiect_id, versiune, stare, montaj_echivalat_lansare, pat_cerut, restante_ciorne, anunt_10_zile, serie_pvla, motiv, creat_de) VALUES (1, 1, 1, 'activa', 'interzis', 'nu', 'erp', 'verificat', 'serie_noua', 'x', gen_random_uuid()); ALTER TABLE public.ctc_pvla_reguli ENABLE TRIGGER trg_ctc_pvla_reguli_garda;\n-- ─── 10. Postcondiții"]], /tabelele cartii nu sunt goale/],
