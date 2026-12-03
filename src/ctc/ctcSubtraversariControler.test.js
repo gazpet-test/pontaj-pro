@@ -1,7 +1,7 @@
 // Testele controlerului filei „🛣️ Subtraversări” (CTC S6): tranzițiile L05 / L24 pe operațiile S6, cu promisiuni controlabile (fără rețea, fără React).
 // Așteptările sunt scrise de mână din contract (docs/ctc/S6_SUBTRAVERSARI.md §2.4 + tabelul de decizie L05 al registrului S0b, extins cu 40001).
 import { describe, it, expect } from 'vitest'
-import { creeazaControlerSubtraversari, ABANDON_EXPIRA_MS, MESAJ_NEACTIV, MESAJ_FARA_DREPT, MESAJ_FARA_LACAT, MESAJ_ALT_CONT } from './ctcSubtraversariControler.js'
+import { creeazaControlerSubtraversari, ABANDON_EXPIRA_MS, MESAJ_NEACTIV, MESAJ_FARA_DREPT, MESAJ_FARA_LACAT, MESAJ_ALT_CONT, MESAJ_VECHE } from './ctcSubtraversariControler.js'
 import { creeazaRegistruIntentii } from './ctcRegistru.js'
 import { PREFIX_SUBTRAVERSARI } from './ctcSubtraversari.js'
 import { PREFIX_SUDARE } from './ctcSudare.js'
@@ -18,7 +18,7 @@ function lacate() {
   return (nume, fn) => { const p = (coada.get(nume) || Promise.resolve()).then(() => fn()); coada.set(nume, p.catch(() => {})); return p }
 }
 const P_NOU = { carte: 7, cod: 'TA4', denumire: 'Pârâu sintetic', unitate: null, tronson: null, km_start_m: 14355, km_end_m: 14387, lungime_teava_m: 32.5, tip: 'lest',
-  lungime_tub_m: null, metoda: 'sapatura_deschisa', plansa: null, executie: 'planificat', data_executie: null, observatii: null, subtraversare: null, versiune: null, motiv: null }
+  lungime_tub_m: null, metoda: 'sapatura_deschisa', planse: [], executie: 'planificat', data_executie: null, observatii: null, subtraversare: null, versiune: null, motiv: null }
 const P_MOD = { ...P_NOU, subtraversare: 41, versiune: 1, motiv: 'corectură' }
 function cadru({ domeniu = 7, cont = 'cont-A', storage = storageFals(), citeste, rpc, chei = ['k1', 'k2', 'k3'], lacat = lacate(), contCurent, acum } = {}) {
   const ap = { rpc: [], chei: 0, toast: [] }
@@ -264,6 +264,36 @@ describe('încărcarea: neactivat ≠ fără drept ≠ eroare (L18); reconcilier
     expect(storage._m.has(PREFIX_SUBTRAVERSARI + 'k1')).toBe(true)
     t += 2000; await ctrl.incarca()
     expect(storage._m.has(PREFIX_SUBTRAVERSARI + 'k1')).toBe(false)
+  })
+  it('S6+ §8.4: intenția ecranului vechi (planșa unică) NU se retrimite; se lămurește DOAR din jurnal (găsită cu rezultat = înregistrată, urma iese)', async () => {
+    const storage = storageFals()
+    // urma lăsată de ecranul de dinainte de 20270130a: aceeași formă a registrului, payload cu „plansa” (semnătura veche)
+    storage.setItem(PREFIX_SUBTRAVERSARI + 'kv', JSON.stringify({ cheie: 'kv', operatie: 'salveaza', carte: 7, cont: 'cont-A', la: '2026-12-02T20:00:00Z',
+      ultima_incercare: '2026-12-02T20:00:00Z', payload: { ...P_NOU, planse: undefined, plansa: 'PL-1' } }))
+    let jurnal = []
+    const { ctrl, ap } = cadru({ storage, citeste: async () => DATE(jurnal) })
+    await ctrl.incarca()
+    expect(ctrl.stare().deLamurit.map(i => [i.cheie, i.veche])).toEqual([['kv', true]])
+    expect((await ctrl.retrimite('kv')).efect).toBe('veche')
+    expect(ap.rpc).toEqual([])
+    expect(ap.toast.some(([t, m]) => t === 'warn' && m === MESAJ_VECHE)).toBe(true)
+    jurnal = [{ cheie: 'kv', operatie: 'salveaza', rezultat_id: 41 }]
+    await ctrl.incarca()
+    expect(storage._m.has(PREFIX_SUBTRAVERSARI + 'kv')).toBe(false)
+    expect(ctrl.stare().deLamurit).toEqual([])
+    expect(ap.toast.some(([t, m]) => t === 'warn' && /înregistrată pe server \(#41\)/.test(m))).toBe(true)
+  })
+  it('S6+ §8.4: intenția veche negăsită în jurnal: „Renunță” o scoate după 24 h, fără nicio trimitere', async () => {
+    let t = Date.parse('2026-12-03T10:00:00Z')
+    const storage = storageFals()
+    storage.setItem(PREFIX_SUBTRAVERSARI + 'kv', JSON.stringify({ cheie: 'kv', operatie: 'salveaza', carte: 7, cont: 'cont-A', la: '2026-12-03T09:00:00Z',
+      ultima_incercare: '2026-12-03T09:00:00Z', payload: { ...P_NOU, planse: undefined, plansa: null } }))
+    const { ctrl, ap } = cadru({ storage, acum: () => t })
+    await ctrl.incarca()
+    expect(await ctrl.renunta('kv')).toBe(true)
+    t += ABANDON_EXPIRA_MS + 1000; await ctrl.incarca()
+    expect(storage._m.has(PREFIX_SUBTRAVERSARI + 'kv')).toBe(false)
+    expect(ap.rpc).toEqual([])
   })
   it('intențiile sunt pe carte: alta carte nu le vede', async () => {
     const storage = storageFals()

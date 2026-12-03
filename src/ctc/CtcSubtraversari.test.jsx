@@ -95,14 +95,23 @@ async function monteaza(element) {
   return { j, d, butoane, apasa, alege, scrie, camp, asteapta, text: () => d.body.textContent }
 }
 
-const OPT = { categorii: ['TA', 'TD', 'THC', 'CF'], cod_re: '^(TA|TD|THC|CF)([1-9][0-9]{0,2})?$', tipuri: ['lest', 'tub_protectie', 'fir_curent', 'necunoscut'],
+// = fn_ctc_subtraversari_optiuni() din 20270130a (S6+, scris de mână din contract §8)
+const OPT = { categorii: ['TA', 'TD', 'THC', 'TCF'], cod_re: '^(TA|TD|THC|TCF)([1-9][0-9]{0,2})?$', tipuri: ['lest', 'tub_protectie', 'fir_curent', 'necunoscut'],
+  categorii_denumiri: { TA: 'Traversare apă', TD: 'Traversare drum', THC: 'Traversare canal hidrografic', TCF: 'Traversare cale ferată' },
   tipuri_cu_tub: ['tub_protectie'], metode: ['sapatura_deschisa', 'foraj_orizontal', 'necunoscut'], executie: ['planificat', 'executat'], lungime_max_m: 100000,
+  planse_feluri: ['detaliu_executie', 'plan_situatie', 'altul', 'necunoscut'], planse_max: 20, plansa_max_caractere: 60,
   izometrie_cheie: { TD: '@TD' }, operatii: ['salveaza', 'anuleaza'] }
+// = listele 20270129a (BD-ul fără S6+)
+const OPT_VECHI = { categorii: ['TA', 'TD', 'THC', 'CF'], cod_re: '^(TA|TD|THC|CF)([1-9][0-9]{0,2})?$', tipuri: OPT.tipuri, tipuri_cu_tub: OPT.tipuri_cu_tub, metode: OPT.metode,
+  executie: OPT.executie, lungime_max_m: 100000, izometrie_cheie: { TD: '@TD' }, operatii: ['salveaza', 'anuleaza'] }
 const S_TA4 = { id: 41, carte_id: 7, proiect_id: 3, categorie: 'TA', cod: 'TA4', denumire: 'Pârâu sintetic', unitate_id: null, tronson_id: 30, km_start_m: 14355, km_end_m: 14387,
-  lungime_teava_m: '32.50', tip: 'lest', lungime_tub_m: null, metoda: 'sapatura_deschisa', plansa: 'PL-1', executie: 'executat', data_executie: '2026-05-20', observatii: null,
+  lungime_teava_m: '32.50', tip: 'lest', lungime_tub_m: null, metoda: 'sapatura_deschisa', planse: [{ fel: 'detaliu_executie', numar: 'PL-1' }], executie: 'executat', data_executie: '2026-05-20', observatii: null,
   versiune: 2, stare: 'activa', creat_la: '2026-12-01T10:00:00Z' }
 const S_TD14 = { ...S_TA4, id: 42, categorie: 'TD', cod: 'TD14', denumire: 'Drum sintetic', km_start_m: 42055, km_end_m: 42130, lungime_teava_m: '75.00', tip: 'tub_protectie',
-  lungime_tub_m: null, versiune: 1, executie: 'planificat', data_executie: null }
+  lungime_tub_m: null, versiune: 1, executie: 'planificat', data_executie: null, planse: [] }
+const S_THC = { ...S_TA4, id: 43, categorie: 'THC', cod: 'THC', denumire: 'Canal sintetic', km_start_m: 28400, km_end_m: 28400, tip: 'necunoscut', versiune: 1, planse: [] }
+const nrPlansa = (m, i) => m.d.querySelector(`input[aria-label="Numărul planșei ${i}"]`)
+const felPlansa = (m, i) => m.d.querySelector(`select[aria-label="Felul planșei ${i}"]`)
 const baza = ({ scriere = true, izo = true } = {}) => (nume, args) => {
   if (nume === 'fn_ctc_subtraversari_optiuni') return { data: OPT, error: null, status: 200 }
   // dreptul de citire al Izometriei pe proiect (RPC-ul existent; RLS-ul ei FILTREAZĂ rândurile, nu dă eroare)
@@ -117,7 +126,7 @@ const pregateste = (o = {}) => {
     ctc_carti: [{ id: 7, proiect_id: 3, denumire_obiectiv: 'Cartea test' }, { id: 8, proiect_id: 4, denumire_obiectiv: 'Cartea interzisa' }],
     executie_proiecte: [{ id: 3, cod_intern: 'TEST', nume: 'Proiect test' }, { id: 4, cod_intern: 'ALT', nume: 'Proiect interzis' }],
     executie_tronsoane: [{ id: 30, cod: 'T10', proiect_id: 3 }],
-    ctc_subtraversari: [S_TA4, S_TD14], ctc_carte_unitati: [], ctc_subtraversari_intentii: [], ctc_subtraversari_istoric: [],
+    ctc_subtraversari: [S_TA4, S_TD14, S_THC], ctc_carte_unitati: [], ctc_subtraversari_intentii: [], ctc_subtraversari_istoric: [],
     ctc_carte_configuratii: o.faraConfig ? [] : [{ id: 1, carte_id: 7, versiune: 1, stare: 'activa' }],
     izo_suduri: [{ id: 1, proiect_id: 3, tronson_id: 30, nr: 1, sufix: '#SW@TD14', stare: 'aprobata' }, { id: 2, proiect_id: 3, tronson_id: 30, nr: 2, sufix: '#SW@TD14A', stare: 'aprobata' },
       { id: 3, proiect_id: 3, tronson_id: 30, nr: 3, sufix: '#SW@TD140', stare: 'aprobata' }, { id: 4, proiect_id: 3, tronson_id: 30, nr: 4, sufix: '@TD14', stare: 'anulata' }],
@@ -134,10 +143,29 @@ dom('CtcSubtraversari (S6)', () => {
     fals.rpcRaspuns = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' }, status: 404 })
     const m = await monteaza(<CtcSubtraversari />)
     await alegeCartea(m)
-    expect(m.text()).toContain('migrarea 20270129a')
+    expect(m.text()).toContain('migrarea 20270130a')
     expect(m.butoane('+ Subtraversare').length).toBe(0)
     expect(fals.rpc.every(([n]) => ['fn_ctc_subtraversari_optiuni', 'fn_ctc_drept', 'fn_executie_proiect_permis'].includes(n))).toBe(true)
     expect(fals.rpc.some(([n]) => /salveaza|anuleaza/.test(n))).toBe(false)
+  })
+  it(numeDom('BD cu 20270129a dar fără 20270130a (listele vechi, CF, planșa unică): tot „încă neactiv”, nicio scriere, nicio formă ghicită'), async () => {
+    pregateste()
+    const b = baza()
+    fals.rpcRaspuns = (n, a) => (n === 'fn_ctc_subtraversari_optiuni' ? { data: OPT_VECHI, error: null, status: 200 } : b(n, a))
+    const m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    expect(m.text()).toContain('migrarea 20270130a')
+    expect(m.butoane('+ Subtraversare').length).toBe(0)
+    expect(fals.rpc.some(([n]) => /salveaza|anuleaza/.test(n))).toBe(false)
+  })
+  it(numeDom('denumirile categoriilor din BD (THC = Traversare canal hidrografic) și planșele cu felul lor în listă'), async () => {
+    pregateste()
+    const m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    expect(randul(m, 'THC').textContent).toContain('Traversare canal hidrografic')
+    expect(randul(m, 'TA4').textContent).toContain('Traversare apă')
+    expect(randul(m, 'TA4').textContent).toContain('PL-1 · detaliu de execuție')
+    expect(randul(m, 'TD14').textContent).toContain('necunoscute')
   })
   it(numeDom('cartea unui proiect nepermis nu apare; editorul vede lista și acțiunile; cititorul doar citește'), async () => {
     pregateste()
@@ -151,7 +179,7 @@ dom('CtcSubtraversari (S6)', () => {
     expect(randul(m, 'TA4').textContent).toContain('nu se aplică')
     expect(randul(m, 'TD14').textContent).toContain('necunoscută')
     expect(m.butoane('+ Subtraversare').length).toBe(1)
-    expect(m.butoane('Modifică').length).toBe(2)
+    expect(m.butoane('Modifică').length).toBe(3)
     curata.forEach(f => f()); curata = []
     pregateste({ scriere: false })
     m = await monteaza(<CtcSubtraversari />)
@@ -214,13 +242,39 @@ dom('CtcSubtraversari (S6)', () => {
     await m.scrie(m.camp('Denumirea'), 'Drum comunal sintetic')
     await m.scrie(m.camp('Km de la'), '43+000')
     await m.scrie(m.camp('Km până la'), '43+012')
+    // două planșe: detaliul de execuție + planul de situație (răspunsul inginerului CTC)
+    await m.apasa(m.butoane('+ Planșă')[0])
+    await m.scrie(nrPlansa(m, 1), ' DE-15 ')
+    await m.alege(felPlansa(m, 1), 'detaliu_executie')
+    await m.apasa(m.butoane('+ Planșă')[0])
+    await m.scrie(nrPlansa(m, 2), 'PS-15')
+    await m.alege(felPlansa(m, 2), 'plan_situatie')
     await m.apasa(m.butoane('Salvează')[0])
     const apel = fals.rpc.find(([n]) => n === 'fn_ctc_subtraversare_salveaza')
     expect(apel).toBeTruthy()
     const a = apel[1]
     expect(typeof a.p_cheie).toBe('string')
-    expect([a.p_carte, a.p_cod, a.p_denumire, a.p_km_start_m, a.p_km_end_m, a.p_subtraversare, a.p_versiune, a.p_motiv, a.p_tip, a.p_metoda, a.p_executie])
-      .toEqual([7, 'TD15', 'Drum comunal sintetic', 43000, 43012, null, null, null, 'necunoscut', 'necunoscut', 'planificat'])
+    expect('p_plansa' in a).toBe(false)
+    expect([a.p_carte, a.p_cod, a.p_denumire, a.p_km_start_m, a.p_km_end_m, a.p_subtraversare, a.p_versiune, a.p_motiv, a.p_tip, a.p_metoda, a.p_executie, a.p_planse])
+      .toEqual([7, 'TD15', 'Drum comunal sintetic', 43000, 43012, null, null, null, 'necunoscut', 'necunoscut', 'planificat',
+        [{ numar: 'DE-15', fel: 'detaliu_executie' }, { numar: 'PS-15', fel: 'plan_situatie' }]])
+  })
+  it(numeDom('codul CF (vechiul prefix) și o planșă repetată blochează trimiterea, cu mesajul; nimic trimis'), async () => {
+    pregateste()
+    const m = await monteaza(<CtcSubtraversari />)
+    await alegeCartea(m)
+    await m.apasa(m.butoane('+ Subtraversare')[0])
+    await m.scrie(m.camp('Codul'), 'CF1')
+    await m.scrie(m.camp('Denumirea'), 'Cale ferată sintetică')
+    expect(m.butoane('Salvează')[0].disabled).toBe(true)
+    expect(m.text()).toContain('TA / TD / THC / TCF')
+    await m.scrie(m.camp('Codul'), 'TCF1')
+    expect(m.butoane('Salvează')[0].disabled).toBe(false)
+    await m.apasa(m.butoane('+ Planșă')[0]); await m.scrie(nrPlansa(m, 1), 'PL-1')
+    await m.apasa(m.butoane('+ Planșă')[0]); await m.scrie(nrPlansa(m, 2), 'pl-1')
+    expect(m.butoane('Salvează')[0].disabled).toBe(true)
+    expect(m.text()).toContain('apare de două ori')
+    expect(fals.rpc.some(([n]) => n === 'fn_ctc_subtraversare_salveaza')).toBe(false)
   })
   it(numeDom('modificarea trimite subtraversarea CITITĂ + versiunea ei (CAS) + motivul; fără motiv butonul e blocat'), async () => {
     pregateste()
@@ -230,10 +284,15 @@ dom('CtcSubtraversari (S6)', () => {
     expect(m.text()).toContain('Modifică TA4 (versiunea 2 → 3)')
     expect(m.butoane('Salvează')[0].disabled).toBe(true)
     await m.scrie(m.camp('Motivul modificării'), 'planșa corectată')
-    await m.scrie(m.camp('Planșa'), 'PL-2')
+    expect(nrPlansa(m, 1).value).toBe('PL-1')
+    await m.scrie(nrPlansa(m, 1), 'PL-2')
+    await m.apasa(m.butoane('+ Planșă')[0])
+    await m.scrie(nrPlansa(m, 2), 'PS-4')
+    await m.alege(felPlansa(m, 2), 'plan_situatie')
     await m.apasa(m.butoane('Salvează')[0])
     const a = fals.rpc.find(([n]) => n === 'fn_ctc_subtraversare_salveaza')[1]
-    expect([a.p_subtraversare, a.p_versiune, a.p_motiv, a.p_plansa, a.p_cod, a.p_lungime_teava_m, a.p_km_start_m]).toEqual([41, 2, 'planșa corectată', 'PL-2', 'TA4', 32.5, 14355])
+    expect([a.p_subtraversare, a.p_versiune, a.p_motiv, a.p_planse, a.p_cod, a.p_lungime_teava_m, a.p_km_start_m])
+      .toEqual([41, 2, 'planșa corectată', [{ numar: 'PL-2', fel: 'detaliu_executie' }, { numar: 'PS-4', fel: 'plan_situatie' }], 'TA4', 32.5, 14355])
   })
   it(numeDom('40001 (altcineva a modificat între timp): formularul se ÎNCHIDE, lista se recitește; redeschis = versiunea nouă (nu trimite din nou versiunea veche)'), async () => {
     pregateste()
@@ -242,7 +301,7 @@ dom('CtcSubtraversari (S6)', () => {
     fals.rpcRaspuns = (n, a) => {
       if (n === 'fn_ctc_subtraversare_salveaza' && prima) {
         prima = false
-        fals.tabele.ctc_subtraversari = fals.tabele.ctc_subtraversari.map(s => (s.id === 41 ? { ...s, versiune: 3, plansa: 'PL-ALTCINEVA' } : s))
+        fals.tabele.ctc_subtraversari = fals.tabele.ctc_subtraversari.map(s => (s.id === 41 ? { ...s, versiune: 3, planse: [{ fel: 'altul', numar: 'PL-ALTCINEVA' }] } : s))
         return { data: null, error: { code: '40001', message: 'ctc: subtraversarea s-a schimbat între timp (acum v3); reîncarcă' }, status: 409 }
       }
       return b(n, a)
@@ -260,7 +319,8 @@ dom('CtcSubtraversari (S6)', () => {
     expect(trimise[0][1].p_versiune).toBe(2)
     await m.apasa(randul(m, 'TA4').querySelector('button:nth-of-type(2)'))
     expect(m.text()).toContain('Modifică TA4 (versiunea 3 → 4)')
-    expect(m.camp('Planșa').value).toBe('PL-ALTCINEVA')
+    expect(nrPlansa(m, 1).value).toBe('PL-ALTCINEVA')
+    expect(felPlansa(m, 1).value).toBe('altul')
   })
   it(numeDom('rezultat necunoscut (rețea): formularul ÎNGHEAȚĂ, câmpurile blocate; „Retrimite identic” = aceeași cheie, aceleași argumente'), async () => {
     pregateste()
