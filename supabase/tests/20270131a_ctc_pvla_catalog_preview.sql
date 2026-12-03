@@ -55,8 +55,8 @@ SELECT a.semnatura, md5(replace(p.prosrc, chr(13), '')) AS md5_corp, a.amprenta 
           ('public.fn_ctc_pccvi_tipuri()', 'b21bcd9accdebd7ac28ad60880d57459'),
           ('public.fn_ctc_pccvi_amprenta(bigint)', 'eb78ad16a7725bed026049130b64a60f'),
           ('public.fn_ctc_pccvi_garda()', '70f1a21b7c6fcfa8ede21cce8d8f4623'),
-          ('public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', '21d0e0be0a59a41d1c8185e908afe50f'),
-          ('public.fn_ctc_pccvi_confirma(bigint, text)', '18a0230f4e73a26b19fbc73d5c78755c'),
+          ('public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', 'c2eff1c15f502a2f72bca02db6992c90'),
+          ('public.fn_ctc_pccvi_confirma(bigint, text)', 'bfb5cc4dfa1d478543b54c4056781401'),
           ('public.fn_ctc_sudare_optiuni()', '885a6bbdc49d92f9c8a2f4810e80ce02'),
           ('public.fn_ctc_titulari_perioade_interne(bigint)', '18032f811621875e2dcf5581bb413450'),
           ('public.fn_ctc_titulari_interne(bigint, text, date)', '0b234296ec408a5a6c7c41e9a92fa91b')
