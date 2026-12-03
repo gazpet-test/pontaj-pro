@@ -1,0 +1,17 @@
+# 20270130b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+functie	functie public.fn_ctc_config_noua(bigint,bigint,jsonb,text)	schimbat
+functie	functie public.fn_ctc_doc_sursa_garda()	schimbat
+functie	functie public.fn_ctc_pccvi_confirma(bigint,text)	schimbat
+functie	functie public.fn_ctc_pccvi_rand_salveaza(bigint,text,text,text,boolean,text,text)	schimbat
+functie	functie public.fn_ctc_registru_anuleaza(uuid,bigint,text)	schimbat
+functie	functie public.fn_ctc_registru_avanseaza(uuid,bigint,text)	schimbat
+functie	functie public.fn_ctc_registru_bifa(uuid,bigint,text,integer,text,date)	schimbat
+functie	functie public.fn_ctc_registru_bifa_retrage(uuid,bigint,text)	schimbat
+functie	functie public.fn_ctc_registru_emite(uuid,bigint,text,bigint,bigint,text[],boolean)	schimbat
+functie	functie public.fn_ctc_registru_import_istoric(uuid,bigint,text,bigint,bigint,text,text)	schimbat
+functie	functie public.fn_ctc_registru_scan(uuid,bigint,text)	schimbat
+functie	functie public.fn_ctc_registru_serie_istorica(uuid,bigint,text,text,text)	schimbat
+functie	functie public.fn_ctc_registru_tipareste(uuid,bigint)	schimbat
+functie	functie public.fn_ctc_registru_versiune_noua(uuid,bigint,text)	schimbat
+functie	functie public.fn_ctc_unitate_adauga(bigint,text,text,text,text,text,integer,integer,jsonb,bigint,text)	schimbat
+functie	functie public.fn_ctc_unitate_retrage(bigint,text)	schimbat

@@ -1,0 +1,140 @@
+-- Revenire 20270130b_ctc_acces_proiect_carte. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
+-- Repune EXACT corpurile 20270122a / 20270123a ale celor 16 funcții (VERBATIM, CREATE OR REPLACE: aceeași semnătură, același proprietar, aceleași drepturi
+--   și comentarii); amprentele = blocurile DETALII din revenirile 20270122a / 20270123a (verificat de proba PGlite). ATENȚIE: revenirea scoate din nou
+--   verificarea accesului pe proiect din cele 16 funcții (se cere explicit). Nu atinge date, politici, drepturi, alte funcții.
+-- Starea EXACTĂ a migrării e verificată sub lock: inventarul celor 89 de funcții fn_ctc_ (cu 20270131a aplicată = refuz: S4a cere corpurile de aici și
+--   se revine ÎNTÂI), detaliul celor 16 funcții = cel livrat de 20270130b; altă stare = refuz cu câmpul care diferă.
+-- IZO_PORTI: neatins — doar corpuri fn_ctc_*; nimic izo_* / sud_* / executie_*.
+-- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
+--   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270130b_ctc_acces_proiect_carte_ROLLBACK.sql --sha256 <sha256 al fișierului>
+--        --versiune 20270130130001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
+--        --plafon-tranzactie-ms 2000
+-- Lock-uri: SHARE ROW EXCLUSIVE NOWAIT pe ctc_carti (același ca la migrare), ÎNAINTEA verificărilor de stare; ocupat = 55P03 imediat, nimic schimbat.
+--   Probe: scripts/pglite/test_ctc_acces_proiect_carte_local.mjs. Fișierul e GENERAT: scripts/pglite/genereaza_20270130b.cjs.
+DO $pre$
+DECLARE v_plafon text;
+BEGIN
+  IF current_user IS DISTINCT FROM 'postgres'
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270130b_ctc_acces_proiect_carte_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270130b revenire: garda invalida (fara marcajul runnerului din aceasta tranzactie)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
+    RAISE EXCEPTION '20270130b revenire: armare persistenta refuzata';
+  END IF;
+  IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
+    RAISE EXCEPTION '20270130b revenire: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
+  END IF;
+  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270130b revenire: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
+  SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
+  IF v_plafon IS DISTINCT FROM '2000/session'
+     OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '2000:' || txid_current() THEN
+    RAISE EXCEPTION '20270130b revenire: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 2000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 2000)',
+      coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
+  END IF;
+  PERFORM set_config('lock_timeout', '100ms', true);
+  PERFORM set_config('search_path', 'public, pg_temp', true);
+  IF to_regclass('public.ctc_carti') IS NULL OR to_regprocedure('public.fn_ctc_pccvi_confirma(bigint, text)') IS NULL THEN
+    RAISE EXCEPTION '20270130b revenire: S0a nu e aplicata (ctc_carti / fn_ctc_pccvi_confirma lipsesc); nimic schimbat';
+  END IF;
+END $pre$;
+
+LOCK TABLE public.ctc_carti IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+
+DO $stare$
+DECLARE r record; v_are jsonb; v_rau text; v_necunoscute text;
+  v_straine constant text[] := ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
+                                     'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage',
+                                     'fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_ctc_config_valori', 'fn_ctc_pccvi_tipuri',
+                                     'fn_ctc_numerotare_valida', 'fn_ctc_volume_valide', 'fn_ctc_segmente_valide', 'fn_ctc_config_setari_valide',
+                                     'fn_ctc_unitate_garda', 'fn_ctc_pccvi_garda', 'fn_ctc_config_garda', 'fn_ctc_confirmare_garda', 'fn_ctc_carti_proiect_inghetat',
+                                     'fn_ctc_refuz_stergere', 'fn_ctc_config_noua', 'fn_ctc_unitate_adauga', 'fn_ctc_unitate_retrage', 'fn_ctc_pccvi_rand_salveaza',
+                                     'fn_ctc_pccvi_amprenta', 'fn_ctc_pccvi_confirma',
+                                     'fn_ctc_registru_optiuni', 'fn_ctc_registru_tranzitie_permisa', 'fn_ctc_registru_cheie_serie', 'fn_ctc_registru_serie_garda',
+                                     'fn_ctc_registru_doc_garda', 'fn_ctc_registru_semn_garda', 'fn_ctc_registru_intentie_garda', 'fn_ctc_registru_refuz_stergere',
+                                     'fn_ctc_registru_intentie', 'fn_ctc_registru_aloca', 'fn_ctc_registru_emite', 'fn_ctc_registru_tipareste',
+                                     'fn_ctc_registru_versiune_noua', 'fn_ctc_registru_anuleaza', 'fn_ctc_registru_scan', 'fn_ctc_registru_avanseaza',
+                                     'fn_ctc_registru_bifa', 'fn_ctc_registru_bifa_retrage', 'fn_ctc_registru_serie_istorica', 'fn_ctc_registru_import_istoric',
+                                     'fn_ctc_doc_sursa_garda',
+                                     'fn_ctc_sudare_optiuni', 'fn_ctc_poansoane_parseaza', 'fn_ctc_sudare_procedura_garda', 'fn_ctc_sudare_wps_wpqr_garda',
+                                     'fn_ctc_sudare_poanson_garda', 'fn_ctc_sudare_domeniu_garda', 'fn_ctc_sudare_executie_garda', 'fn_ctc_sudare_sudor_garda',
+                                     'fn_ctc_sudare_intentie_garda', 'fn_ctc_sudare_istoric_scrie', 'fn_ctc_sudare_refuz_stergere', 'fn_ctc_sudare_intentie',
+                                     'fn_ctc_titulari_perioade_interne', 'fn_ctc_titulari_interne', 'fn_ctc_procedura_adauga', 'fn_ctc_procedura_scan',
+                                     'fn_ctc_procedura_retrage', 'fn_ctc_poanson_adauga', 'fn_ctc_poanson_inchide', 'fn_ctc_poanson_retrage', 'fn_ctc_domeniu_confirma',
+                                     'fn_ctc_executie_salveaza', 'fn_ctc_executie_retrage', 'fn_ctc_sudor_adauga', 'fn_ctc_sudor_retrage', 'fn_ctc_sudori_persoane',
+                                     'fn_ctc_sudori_propune', 'fn_ctc_sudori_verificare', 'fn_ctc_titulari', 'fn_ctc_semnatari_perioade', 'fn_ctc_semnatari_verifica',
+                                     'fn_ctc_subtraversari_optiuni', 'fn_ctc_subtraversari_planse_valide', 'fn_ctc_subtraversare_garda',
+                                     'fn_ctc_subtraversare_intentie_garda', 'fn_ctc_subtraversare_istoric_scrie', 'fn_ctc_subtraversare_refuz_stergere',
+                                     'fn_ctc_subtraversare_intentie', 'fn_ctc_subtraversare_salveaza', 'fn_ctc_subtraversare_anuleaza'];
+BEGIN
+  -- doar funcții fn_ctc_ din lista celor 89 (cu S4a aplicată = refuz: se revine întâi 20270131a, care cere corpurile 20270130b)
+  SELECT string_agg(p.proname::text, ', ' ORDER BY p.proname::text) INTO v_necunoscute FROM pg_proc p
+   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
+  IF v_necunoscute IS NOT NULL THEN
+    RAISE EXCEPTION '20270130b revenire: functii fn_ctc_ necunoscute (in afara celor 89; 20270131a aplicata se revine intai): %; nimic schimbat', v_necunoscute;
+  END IF;
+  -- cele 16 funcții au detaliul LIVRAT de 20270130b
+  FOR r IN SELECT * FROM (VALUES
+      -- >>> DETALII 20270130b (aceleași ca în $post$-ul migrării; generate de scripts/pglite/genereaza_20270130b.cjs)
+-- @@DETALII_NOI@@
+      -- <<< DETALII 20270130b
+    ) v(fn, nume, livrat) LOOP
+    IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = r.nume) <> 1 OR to_regprocedure('public.' || r.fn) IS NULL THEN
+      RAISE EXCEPTION '20270130b revenire: starea nu e cea din 20270130b (%: lipseste sau are supraincarcari); nimic schimbat', r.nume;
+    END IF;
+    SELECT jsonb_build_object(
+             'tip', p.prokind::text, 'limbaj', l.lanname::text, 'definer', p.prosecdef::text, 'volatil', p.provolatile::text,
+             'strict', p.proisstrict::text, 'leakproof', p.proleakproof::text, 'proprietar', pg_get_userbyid(p.proowner)::text,
+             'config', coalesce(array_to_string(p.proconfig, '; '), '(mostenit)'), 'intoarce', coalesce(pg_get_function_result(p.oid), '-'),
+             'acl', coalesce((SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
+                      SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
+                             || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
+                        FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a), '(niciun drept)'),
+             'corp_md5', md5(replace(p.prosrc, chr(13), '')))
+      INTO v_are
+      FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.' || r.fn);
+    SELECT string_agg(k || ': are ' || coalesce(v_are ->> k, 'LIPSESTE') || ', livrat ' || coalesce(r.livrat ->> k, 'LIPSESTE'), '; ' ORDER BY k COLLATE "C")
+      INTO v_rau
+      FROM (SELECT jsonb_object_keys(v_are) AS k UNION SELECT jsonb_object_keys(r.livrat)) c
+     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);
+    IF v_rau IS NOT NULL THEN
+      RAISE EXCEPTION '20270130b revenire: starea nu e cea din 20270130b (%): %; nimic schimbat', r.nume, v_rau;
+    END IF;
+  END LOOP;
+END $stare$;
+
+-- ─── Corpurile 20270122a / 20270123a, VERBATIM ────────────────────────────────────────────────────────────────────────────────────────────
+-- @@FUNCTII@@
+
+DO $post$
+DECLARE r record; v_are jsonb; v_rau text;
+BEGIN
+  -- cele 16 funcții = detaliul 20270122a / 20270123a, câmp cu câmp (corpul VERBATIM, același proprietar / drepturi)
+  FOR r IN SELECT * FROM (VALUES
+      -- >>> DETALII APLICATE 20270122a / 20270123a (= blocurile DETALII din revenirile lor)
+-- @@DETALII_VECHI@@
+      -- <<< DETALII APLICATE
+    ) v(fn, nume, livrat) LOOP
+    SELECT jsonb_build_object(
+             'tip', p.prokind::text, 'limbaj', l.lanname::text, 'definer', p.prosecdef::text, 'volatil', p.provolatile::text,
+             'strict', p.proisstrict::text, 'leakproof', p.proleakproof::text, 'proprietar', pg_get_userbyid(p.proowner)::text,
+             'config', coalesce(array_to_string(p.proconfig, '; '), '(mostenit)'), 'intoarce', coalesce(pg_get_function_result(p.oid), '-'),
+             'acl', coalesce((SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
+                      SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
+                             || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
+                        FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a), '(niciun drept)'),
+             'corp_md5', md5(replace(p.prosrc, chr(13), '')))
+      INTO v_are
+      FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.' || r.fn);
+    SELECT string_agg(k || ': are ' || coalesce(v_are ->> k, 'LIPSESTE') || ', livrat ' || coalesce(r.livrat ->> k, 'LIPSESTE'), '; ' ORDER BY k COLLATE "C")
+      INTO v_rau
+      FROM (SELECT jsonb_object_keys(coalesce(v_are, '{}'::jsonb)) AS k UNION SELECT jsonb_object_keys(r.livrat)) c
+     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);
+    IF v_rau IS NOT NULL THEN
+      RAISE EXCEPTION '20270130b revenire: postconditie: functia % (%)', r.nume, v_rau;
+    END IF;
+  END LOOP;
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270130b_ctc_acces_proiect_carte_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270130b revenire: garda final invalida';
+  END IF;
+  RAISE NOTICE '20270130b revenire: corpurile 20270122a / 20270123a repuse (16 functii)';
+END $post$;
