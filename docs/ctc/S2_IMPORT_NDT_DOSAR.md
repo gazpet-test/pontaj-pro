@@ -98,6 +98,14 @@ sufix după serie: `TR10 TD14 SW1` → cheia `T10S1#SW@TD14`, localizare `TD14`;
 (`td_fara_numar` / `td_numar` / `td_format`). Detaliile: `docs/izometrie/COD_SUDURA_V31.md`. Extractorul v1.4.0: „TR10 TD14 SW1” e UN cod pentru
 numărător, ancoră și celula de cod (și fără prefixul „GAZPET”).
 
+## 3f. Sudura suplimentară „/k” — normalizatorul v3.2, migrarea 20270132a
+
+Decizia proprietarului (03.12.2026, varianta B): `T10SW65/2`, `T10SW61/3`, `SW 65/2` sunt suduri suplimentare normale (nu remedieri), numite așa pe
+buletine și pe acte. „/k” intră în sufix după serie și traversare: `T10SW65/2` → cheia `T10S65#SW/2` (≠ `T10S65#SW`, ≠ `T10S65#SWB`), cu traversare
+`T10S65#SW@TD14/2`; afișare „T10 SW65/2”. k = 1…99 fără zero în față; refuzuri cu motiv (`suplimentara_numar` / `_fara_numar` / `_litera` /
+`_ambigua` / `_format`). Detaliile: `docs/izometrie/COD_SUDURA_V32.md`. Extractorul (neschimbat, v1.4.0): „GAZPET TR10 SW 65/2” e UN cod pentru
+numărător și ancoră (probat în `test_extrage.py`); o celulă care începe direct cu „SW 65/2” (fără tronson) rămâne `cod_lipsa`, ca formele scurte v3.
+
 ## 4. Rularea extractorului
 
 ```

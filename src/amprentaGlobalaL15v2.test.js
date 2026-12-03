@@ -518,6 +518,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       '20270126a_ctc_wps_sudori',   // + 20270126a (CTC S9a, WPS / sudori: proba cu ROLLBACK pe producție din 02.12.2026 a depășit 5000 ms de două ori)
       '20270128a_izometrie_ndt_impartiri',   // + 20270128a (împărțirea PDF-urilor NDT, sud_impartiri, PR #1255 r2: aceeași amprentă globală Izometrie)
       '20270129a_ctc_subtraversari',   // + 20270129a (CTC S6, subtraversările: plafonul extins din start, regula din brief după 20270126a)
+      '20270132a_izometrie_cod_sudura_v32',   // + 20270132a (normalizatorul v3.2: sudura suplimentară „/k”; aceeași amprentă globală, după 20270125a)
       '20270130a_ctc_subtraversari_tcf_planse']) {   // + 20270130a (CTC S6+, TCF + lista de planșe: aceeași regulă ca 20270129a)
       const t = citeste(`supabase/migrations/${m}.sql`)
       expect(t.split('\n')[0], m).toContain('--plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala')
@@ -530,7 +531,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       expect(r, m + ' revenire').not.toContain('--plafon-extins')
     }
     // nicio alta migrare / revenire nu declara optiunea
-    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270130a)_/.test(f))
+    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270130a|20270132a)_/.test(f))
     for (const f of toate) expect(citeste('supabase/migrations/' + f), f).not.toContain('--plafon-extins')
   })
   it('testele: forma (runda 18), biblioteca cu mutanti, PGlite pe textul serverului, in lista locala; documentul descrie decizia si limitele', () => {

@@ -1,6 +1,7 @@
 # Codul de sudură, normalizatorul v3.1 — traversarea de drum „TD” (migrarea 20270125a)
 
 Stare: PR-BD + cod, migrarea **NEAPLICATĂ** (o aplică coordonatorul după „da”-ul proprietarului). Se aplică DUPĂ 20270124a (v3).
+Urmarea: v3.2 (sudura suplimentară „/k”, migrarea 20270132a) — `docs/izometrie/COD_SUDURA_V32.md`.
 
 ## Decizia (răspunsul CTC + proprietarul, 01.12.2026, Lot 1)
 - `TD` = **Traversare Drum**. În datele Lot 1, pe T10 apar `GAZPET TR10 TD14 SW1` … `SW10` (buletinele 442 / 443) **și** `TR10 SW1` … `SW61`
