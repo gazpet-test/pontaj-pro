@@ -407,10 +407,13 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
   const TPX = citeste('scripts/test_livrare_plafon_extins.sh')
   const PGX = citeste('scripts/pglite/test_plafon_extins_local.mjs')
   const TOATE = citeste('scripts/test_livrare_l15_local_toate.sh')
-  it('o singura definitie: AG_PLAFON_MS = 5000 (neschimbat), AG_PLAFON_EXTINS_MS = 15000, fereastra 21:00:00-06:00:00 Europe/Bucharest', () => {
+  it('o singura definitie: AG_PLAFON_MS = 5000 (neschimbat), AG_PLAFON_EXTINS_MS = 15000, fereastra 16:00:00-06:00:00 Europe/Bucharest (03.12.2026)', () => {
     expect(LIB.match(/^AG_PLAFON_MS=(\d+)$/m)[1]).toBe('5000')
     expect(LIB.match(/^AG_PLAFON_EXTINS_MS=(\d+)$/m)[1]).toBe('15000')
-    expect(LIB.match(/^AG_FEREASTRA_DE=(\S+)/m)[1]).toBe('21:00:00')
+    expect(LIB.match(/^AG_FEREASTRA_DE=(\S+)/m)[1]).toBe('16:00:00')
+    // L19: o singura definitie a capatului de inceput (nicio a doua atribuire, nici in alt script al livrarii)
+    expect(LIB.match(/^\s*AG_FEREASTRA_DE=/gm).length).toBe(1)
+    for (const [t, n] of [[RUN, 'runner'], [MAN, 'generator'], [VAL, 'validator']]) expect(/AG_FEREASTRA_DE=|\b16:00:00\b|\b21:00:00\b/.test(t.replace(/^\s*#.*$/gm, '')), n + ' fara ora ferestrei in cod').toBe(false)
     expect(LIB.match(/^AG_FEREASTRA_PANA=(\S+)/m)[1]).toBe('06:00:00')
     expect(LIB.match(/^AG_FEREASTRA_FUS=(\S+)$/m)[1]).toBe('Europe/Bucharest')
     // nicio alta definitie a valorilor in runner / generator / validator / verificator (valoarea vine din biblioteca)
@@ -418,7 +421,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
     // documentul spune aceleasi valori
     expect(DOC).toContain('AG_PLAFON_EXTINS_MS')
     expect(DOC).toMatch(/15\.?000 ms/)
-    expect(DOC).toContain('21:00')
+    expect(DOC).toContain('[16:00:00, 06:00:00)')
     expect(DOC).toContain('06:00')
     expect(DOC).toContain('Europe/Bucharest')
   })
