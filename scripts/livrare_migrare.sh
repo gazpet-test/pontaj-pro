@@ -216,7 +216,7 @@
 #     extins pe o cale conectată = doar în fereastră. Ora se sare DOAR fără conexiune (--genereaza-in aici, --doar-genereaza la generator).
 #   Runda 20 (01.12.2026, decizia proprietarului, varianta C; docs/LIVRARE_L15_V2.md §9 „Ziua, cu acordul owner-ului”): --zi-cu-acord-owner
 #     "<referința acordului: data + cine>" (DOAR cu --plafon-extins; forma referinței: ag_zi_acord_ok). Cu ea, plafonul extins (același 15000,
-#     aceleași gărzi: amprentă globală, manifest, mesaj unic, 0e) e acceptat și în afara ferestrei 21–06: fereastra NU se verifică (nici local, nici
+#     aceleași gărzi: amprentă globală, manifest, mesaj unic, 0e) e acceptat și în afara ferestrei (AG_FEREASTRA_DE–AG_FEREASTRA_PANA; 16–06 de la 03.12.2026): fereastra NU se verifică (nici local, nici
 #     pe server), iar în locul lui 1a_fereastra.sql intră 1b_zi_acord.sql (ag_zi_sql), în ACELAȘI mesaj, după verificarea „un mesaj” și înaintea
 #     lock-ului consultativ / a oricărui lock puternic: refuz (nimic comis) dacă ALTĂ sesiune ține sau așteaptă un lock (orice mod, orice stare) pe
 #     o relație din setul migrării (ZI_SESIUNI_ACTIVE) sau dacă o tranzacție a altui client backend e mai veche de N s (implicit

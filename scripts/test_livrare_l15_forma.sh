@@ -250,7 +250,7 @@ if [ "$ORA" = 23:00:00 ]; then
   echo "L15_FORMA_PLX_FEREASTRA: ora $ORA in fereastra => livrare un mesaj cu DO plafon_fereastra dupa verificarea un mesaj; $(cat "$X/liv/mu.log")"
 else
   cu_ceas "$ZI_E" livreaza_m "$X/liv_zi" 2 "$M5" --plafon-tranzactie-ms "$PLX" --amprenta-globala "$AG" --diferente-globale "$MAN5" --plafon-extins
-  [ ! -e "$X/liv_zi/apeluri" ] && grep -qF "PLAFON_EXTINS_FEREASTRA: ora Europe/Bucharest e 12:00:00" "$X/liv_zi/runner.log" && grep -qF "in afara ferestrei 21:00:00-06:00:00" "$X/liv_zi/runner.log" \
+  [ ! -e "$X/liv_zi/apeluri" ] && grep -qF "PLAFON_EXTINS_FEREASTRA: ora Europe/Bucharest e 12:00:00" "$X/liv_zi/runner.log" && grep -qF "in afara ferestrei 16:00:00-06:00:00" "$X/liv_zi/runner.log" \
     || { cat "$X/liv_zi/runner.log"; fail 'extins in afara ferestrei: asteptat refuz 2 PLAFON_EXTINS_FEREASTRA fara apel psql'; }
   echo "L15_FORMA_PLX_FEREASTRA: ora $ORA in afara ferestrei => 2 PLAFON_EXTINS_FEREASTRA, niciun apel psql"
 fi

@@ -4,7 +4,7 @@
 # de manifest (scripts/livrare_l15_manifest.sh --compara-cu, forma livrarii, --plafon-extins --zi-cu-acord-owner) => NIMIC comis.
 # NETESTAT local (serverul de cod nu are PostgreSQL): il ruleaza coordonatorul pe clona. Mecanica (H in fundal, bariera pe pg_locks, curatenie prin
 # trap, codurile pastrate) e cea din supabase/tests/l15_aplicare_concurenta.sh (runda 17-18).
-# Rulare (Git Bash sau WSL; parola din pgpass, niciodata pe linia de comanda), la ORICE ora (si in fereastra 21-06: optiunea e tot pasul de zi):
+# Rulare (Git Bash sau WSL; parola din pgpass, niciodata pe linia de comanda), la ORICE ora (si in fereastra 16-06: optiunea e tot pasul de zi):
 #   PSQL=/c/Users/Public/pgsql/bin/psql.exe bash supabase/tests/l15_zi_cu_acord_concurenta.sh --migrare supabase/migrations/<NUME>.sql \
 #     --versiune <AAAALLZZHHMMSS> --sistem <SIS clona> --host <H> --port <P> --user postgres --db postgres \
 #     --manifest <dosar>/<NUME>.l15.tsv --amprenta-globala <GLOBAL al clonei> --relatie <schema.tabel blocat de migrare> [--alta-relatie <schema.tabel al aplicatiei, in afara setului>]
@@ -18,7 +18,7 @@
 #   Z2  H tine o tranzactie de > 6 s cu ACCESS SHARE pe --alta-relatie (in AFARA setului; pragul implicit 5 s): bariera asteapta ca varsta tranzactiei
 #       lui H sa treaca de 6 s, apoi proba => cod 1, „ZI_TRANZACTII_VECHI: 1 tranzactii … mai vechi de 5 s”, nimic comis. (Fara --alta-relatie, Z2 e sarit.)
 #   Z3  aceeasi H ca la Z2, dar proba cu --zi-tranzactie-veche-s 30 (H e mai „tanara” decat pragul) => cod 0, IDENTIC: pragul e cel dat.
-#   Z4  fara --zi-cu-acord-owner, in afara ferestrei 21-06 (ora serverului) => cod 2, „PLAFON_EXTINS_FEREASTRA”, niciun backend al probei pe tinta
+#   Z4  fara --zi-cu-acord-owner, in afara ferestrei (ora serverului; ag_fereastra_in din scripts/livrare_amprenta.sh, 16-06 de la 03.12.2026) => cod 2, „PLAFON_EXTINS_FEREASTRA”, niciun backend al probei pe tinta
 #       (refuz local, nimic trimis); in fereastra Z4 e sarit (ar fi o livrare normala, nu e obiectul probei).
 #   r2 (verdictul Jakarinos r1):
 #   Z5  H tine o tranzactie de > 6 s care are DOAR un lock consultativ (pg_advisory_xact_lock, nicio relatie) => cod 1, „ZI_TRANZACTII_VECHI”,
@@ -188,8 +188,9 @@ astept_h; verifica "Z7 H a iesit cu $RC_H" [ "$RC_H" = 0 ]
 
 # ── Z4: fara acord, in afara ferestrei => refuz local 2, nimic trimis ──
 ORA="$(q "SELECT to_char(now() AT TIME ZONE 'Europe/Bucharest', 'HH24:MI:SS')")"
-if [[ "$ORA" > "21:00:00" || "$ORA" = "21:00:00" || "$ORA" < "06:00:00" ]]; then
-  echo "SKIP Z4 (ora serverului $ORA e in fereastra 21-06: fara acord livrarea ar fi cea normala)"
+# fereastra din biblioteca (o singura definitie, L19; de la 03.12.2026: 16:00-06:00), nu o ora scrisa aici
+if bash -c '. scripts/livrare_amprenta.sh; ag_fereastra_in "$1"' _ "$ORA"; then
+  echo "SKIP Z4 (ora serverului $ORA e in fereastra din scripts/livrare_amprenta.sh: fara acord livrarea ar fi cea normala)"
 else
   proba "$TMP/z4.log"
   c_z4() { [ "$RC_P" = 2 ] && grep -q 'PLAFON_EXTINS_FEREASTRA' "$TMP/z4.log" && curat; }

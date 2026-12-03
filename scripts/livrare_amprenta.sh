@@ -42,7 +42,8 @@ AG_PLAFON_MS=5000
 # de lucru), verificata local (inainte de orice conexiune) SI pe server, in tranzactie (DO $plafon_fereastra$, inaintea lock-ului
 # consultativ). Fara optiune, totul ramane exact ca inainte (5000). O SINGURA definitie pentru fiecare valoare (L19).
 AG_PLAFON_EXTINS_MS=15000
-AG_FEREASTRA_DE=21:00:00      # fereastra = [DE, PANA) pe ora Europe/Bucharest; trece peste miezul noptii (L17)
+# Inceputul ferestrei: 16:00 (decizia proprietarului, 03.12.2026 - programul in ERP e 08:00-16:00, dupa 16:00 nu se mai lucreaza; inainte 21:00).
+AG_FEREASTRA_DE=16:00:00      # fereastra = [DE, PANA) pe ora Europe/Bucharest; trece peste miezul noptii (L17)
 AG_FEREASTRA_PANA=06:00:00
 AG_FEREASTRA_FUS=Europe/Bucharest
 # Runda 20 (decizia proprietarului, 01.12.2026, varianta C; docs/LIVRARE_L15_V2.md §9 „Ziua, cu acordul owner-ului”): plafonul extins e acceptat si
@@ -50,7 +51,7 @@ AG_FEREASTRA_FUS=Europe/Bucharest
 # si ACELEASI garzi; in locul ferestrei, pe server, in acelasi mesaj, inaintea lock-urilor puternice: nicio alta sesiune nu tine / asteapta lock pe
 # relatiile pe care migrarea le blocheaza (LOCK TABLE din artefact + relatiile din manifest + --zi-relatii) si nicio tranzactie a altei sesiuni mai
 # veche de AG_ZI_TRANZACTIE_VECHE_S secunde care tine / asteapta un lock pe o relatie a aplicatiei (ZI_SESIUNI_ACTIVE / ZI_TRANZACTII_VECHI, nimic
-# comis). Fara optiune: NIMIC schimbat (fereastra 21-06 ramane). O SINGURA definitie (L19).
+# comis). Fara optiune: NIMIC schimbat (fereastra AG_FEREASTRA_DE-AG_FEREASTRA_PANA ramane). O SINGURA definitie (L19).
 AG_ZI_TRANZACTIE_VECHE_S=5        # implicit; --zi-tranzactie-veche-s 1..AG_ZI_TRANZACTIE_VECHE_MAX_S
 AG_ZI_TRANZACTIE_VECHE_MAX_S=30
 # ag_zi_acord_ok <referinta> - forma referintei acordului: 8..120 de caractere din lista [A-Za-z0-9 ._,:/()+-], cu o DATA (ZZ.LL.AAAA sau AAAA-LL-ZZ)
