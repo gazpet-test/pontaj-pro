@@ -18,9 +18,10 @@
 import JSZip from 'jszip'
 import { kmInMm } from '../conductaTronsonLogica.js'
 import { parseNumar } from '../izoDocumenteLogica.js'
-import { decodeazaTextXml, textCdata } from './pvlaXmlText.js'
+import { analizeazaParte, analizeazaFragmentXml, eWord, NS_MC } from './pvlaXmlCitire.js'
 
-export const VERSIUNE_CITITOR = 'pvla-istoric-v2'   // v2: gramatica strictă a rubricilor („sigur” doar la potrivire completă)
+// v2: gramatica strictă a rubricilor („sigur” doar la potrivire completă); v3: XML-ul din DOCX citit cu analizorul XML real
+export const VERSIUNE_CITITOR = 'pvla-istoric-v3'
 export const STARI_CITIRE = ['sigur', 'de_verificat', 'necitit']
 export const ROLURI = ['ctc', 'sef_santier', 'diriginte', 'rte', 'proiectant']
 
@@ -75,20 +76,21 @@ const spatii = s => String(s ?? '').replace(/\s+/g, ' ').trim()
 const areContinut = s => /[\p{L}\p{N}]/u.test(String(s ?? ''))
 const fragment = (s, n = 80) => { const t = spatii(s); return t.length > n ? t.slice(0, n - 1) + '…' : t }
 
-// Textul XML se decodează într-un singur pas, într-un singur loc (src/ctc/pvlaXmlText.js; review Jakarinos r18): „&amp;#49;”
-// rămâne textul „&#49;”, nu devine „1”. O referință invalidă rămâne literal și face paragraful „suspect” (de verificat).
-
-// Paragraf „frunză” (fără alt <w:p> înăuntru), citit pe STRUCTURĂ (listă albă), indiferent cum e scris elementul în XML
-// (`<w:tab/>`, `<w:tab />`, `<w:tab></w:tab>`, cu atribute): în rulaj (<w:r>) <w:t> → textul, <w:tab> → \t, <w:br> / <w:cr> → \n,
-// <w:noBreakHyphen> → „-”, <w:softHyphen> → U+00AD (caracterul lui; nu încape în nicio formă a rubricilor). Nu sunt text vizibil și
-// se sar cu tot conținutul: proprietățile (*Pr), <w:delText> (text șters), <w:instrText> / <w:delInstrText> (coduri de câmp),
-// <w:fldChar>, <w:lastRenderedPageBreak>, <w:commentReference> și marcajele de paragraf (semne de carte, corectură, comentarii).
-// Containerele transparente (hiperlegătură, câmp simplu, control de conținut, inserare / ștergere …) se citesc mai departe.
-// ORICE alt element (simbol <w:sym>, <w:ptab>, desen, obiect, casetă, formulă, element necunoscut, text în afara lui <w:t>, un
-// element de text cu conținut) NU se pierde tăcut: intră în `necunoscute` → paragraful e „suspect”, PV-ul iese de verificat.
-const RX_PARAGRAF = /<w:p(?:\s[^>]*)?>(?:(?!<w:p[\s>])[\s\S])*?<\/w:p\s*>/g
-const RX_DESCHIDERE_P = /<w:p(?=[\s>/])/g
-const RX_NOD_XML = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<(\/?)([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|<|[^<]+/g
+// ── citirea DOCX: arborele analizorului XML (src/ctc/pvlaXmlCitire.js) ──────
+// Decizia owner-ului (03.12.2026, varianta A): tot XML-ul din DOCX se citește cu un analizor XML real, în mod strict.
+// Entitățile, CDATA, comentariile, instrucțiunile de procesare, spațiile de nume le rezolvă analizorul; aici nu există
+// nicio expresie regulată pe XML brut și nicio decodare proprie. XML invalid = EroareXml → fișierul iese „necitit”.
+// Elementele se recunosc după SPAȚIUL DE NUME Word (oricare ar fi prefixul scris în fișier), nu după textul „w:”.
+//
+// Paragraf „frunză” (fără alt <w:p> înăuntru), citit pe STRUCTURĂ (listă albă): în rulaj (<w:r>) <w:t> → textul, <w:tab> → \t,
+// <w:br> / <w:cr> → \n, <w:noBreakHyphen> → „-”, <w:softHyphen> → U+00AD (caracterul lui; nu încape în nicio formă a
+// rubricilor). Nu sunt text vizibil și se sar cu tot conținutul: proprietățile (*Pr), <w:delText> (text șters), <w:instrText> /
+// <w:delInstrText> (coduri de câmp), <w:fldChar>, <w:lastRenderedPageBreak>, <w:commentReference> și marcajele de paragraf
+// (semne de carte, corectură, comentarii). Containerele transparente (hiperlegătură, câmp simplu, control de conținut,
+// inserare / ștergere …) se citesc mai departe. Comentariile XML nu sunt conținut (analizorul nu le dă).
+// ORICE alt nod (simbol <w:sym>, <w:ptab>, desen, obiect, casetă, formulă, element necunoscut sau din alt spațiu de nume,
+// text în afara lui <w:t>, un element de text cu conținut, instrucțiune de procesare) NU se pierde tăcut: intră în
+// `necunoscute` → PV-ul iese de verificat.
 const PROPRIETATI = new Set(['w:pPr', 'w:rPr', 'w:sdtPr', 'w:sdtEndPr', 'w:smartTagPr', 'w:customXmlPr', 'w:fldData'])
 const CONTAINERE = new Set(['w:hyperlink', 'w:smartTag', 'w:customXml', 'w:sdt', 'w:sdtContent', 'w:fldSimple', 'w:ins', 'w:del',
   'w:moveFrom', 'w:moveTo', 'w:bdo', 'w:dir'])
@@ -99,44 +101,122 @@ const MARCAJE = new Set(['w:bookmarkStart', 'w:bookmarkEnd', 'w:proofErr', 'w:co
 const SEMNE_RULAJ = { 'w:tab': '\t', 'w:br': '\n', 'w:cr': '\n', 'w:noBreakHyphen': '-', 'w:softHyphen': String.fromCharCode(0xAD) }
 const SARITE_RULAJ = new Set(['w:delText', 'w:instrText', 'w:delInstrText', 'w:fldChar'])   // fldChar: și datele câmpului de formular
 const GOALE_RULAJ = new Set(['w:lastRenderedPageBreak', 'w:commentReference'])
+// În afara paragrafelor (corpul, tabelele, antetul / subsolul): structura se parcurge, proprietățile se sar, marcajele sunt goale;
+// orice alt element („<w:altChunk>”, un element din alt spațiu de nume …) sau text = semn pe tot documentul.
+const STRUCTURA = new Set(['w:body', 'w:tbl', 'w:tr', 'w:tc', 'w:sdt', 'w:sdtContent', 'w:customXml'])
+const PROPRIETATI_STRUCTURA = new Set([...PROPRIETATI, 'w:sectPr', 'w:tblPr', 'w:tblGrid', 'w:trPr', 'w:tcPr', 'w:tblPrEx', 'w:background'])
+const RADACINI = { document: 'w:document', antet: 'w:hdr', subsol: 'w:ftr' }
 
-/** XML-ul unui paragraf „frunză” → { text, necunoscute: [ce nu s-a recunoscut, în ordine, fără dubluri] }. */
-export function analizaParagrafXml(pXml) {
+// cheia cu care cititorul recunoaște un element: „w:<nume>” pentru spațiul de nume Word (formatul obișnuit sau Strict, ORICE
+// prefix), altfel numele complet cu spațiul de nume (nu se poate confunda cu un element Word, chiar dacă e scris „w:…”)
+const cheie = el => (eWord(el.uri) ? `w:${el.local}` : `{${el.uri}}${el.local}`)
+const afisat = el => (eWord(el.uri) ? `w:${el.local}` : el.nume)
+// conținutul alternativ al casetelor (<mc:Fallback>) repetă conținutul ales (<mc:Choice>): nu se citește, ca textul să nu se dubleze
+const eFallback = el => el.uri === NS_MC && el.local === 'Fallback'
+
+/** Are elementul un <w:p> înăuntru (în afara conținutului alternativ)? */
+function areParagrafe(el) {
+  for (const c of el.copii) if (c.tip === 'el' && !eFallback(c) && (cheie(c) === 'w:p' || areParagrafe(c))) return true
+  return false
+}
+
+// Text care NU se vede în act așa cum e citit: text ascuns (<w:vanish/>, <w:specVanish/>, <w:webHidden/>, cu excepția celor
+// dezactivate explicit, w:val = false / 0 / off) și modificări urmărite (inserări / mutări / ștergeri încă neacceptate). Un
+// paragraf care le are nu se poate citi „sigur” (ce citim ≠ ce vede omul pe hârtie) → PV-ul iese „de verificat”.
+const ASCUNS = new Set(['w:vanish', 'w:specVanish', 'w:webHidden'])
+const REVIZIE = new Set(['w:ins', 'w:del', 'w:moveFrom', 'w:moveTo'])
+const OPRIT = new Set(['false', '0', 'off'])
+const val = el => el.atribute.find(a => eWord(a.uri) && a.local === 'val')?.valoare
+function areAscuns(el, cuRevizii) {
+  for (const c of el.copii) {
+    if (c.tip !== 'el' || eFallback(c)) continue
+    const k = cheie(c)
+    if (ASCUNS.has(k) && !OPRIT.has(val(c))) return true
+    if (cuRevizii && REVIZIE.has(k)) return true
+    if (areAscuns(c, cuRevizii)) return true
+  }
+  return false
+}
+
+/** Un element <w:p> „frunză” → { text, suspect, necunoscute: [ce nu s-a recunoscut, în ordine, fără dubluri] }. */
+function analizaParagraf(pEl) {
   let text = ''
   const necunoscute = []
   const necunoscut = n => { if (!necunoscute.includes(n)) necunoscute.push(n) }
-  // stiva: { nume, rol } — rol: 'p' (paragraf / container), 'r' (rulaj), 't' (text), 'semn' (element de text gol),
-  // 'sarit' (tot conținutul ignorat), 'necunoscut' (tot conținutul semnalat o singură dată, la deschidere)
-  const stiva = []
-  const varf = () => stiva[stiva.length - 1]
-  for (const m of String(pXml ?? '').matchAll(RX_NOD_XML)) {
-    const [tot, cdata, inchide, nume, , autoInchis] = m
-    const sus = varf()
-    if (tot.startsWith('<!--') || tot.startsWith('<?')) continue
-    if (cdata !== undefined || !tot.startsWith('<')) {   // text (sau CDATA) între elemente
-      const dec = cdata !== undefined ? { text: textCdata(cdata), invalide: [] } : decodeazaTextXml(tot)
-      const brut = dec.text
-      if (dec.invalide.length && sus?.rol !== 'sarit' && sus?.rol !== 'necunoscut') necunoscut('referință XML invalidă')
-      if (sus?.rol === 't') text += brut
-      else if (sus && (sus.rol === 'sarit' || sus.rol === 'necunoscut')) { /* deja ignorat / semnalat */ }
-      else if (/\S/.test(brut)) necunoscut(sus?.rol === 'semn' ? `${sus.nume} cu conținut` : 'text în afara lui <w:t>')
-      continue
+  // rol: 'p' (paragraf / container), 'r' (rulaj), 't' (text), 'semn' (element fără conținut)
+  const umbla = (el, rol) => {
+    for (const c of el.copii) {
+      if (c.tip === 'text') {
+        if (rol === 't') text += c.text
+        else if (/\S/.test(c.text)) necunoscut(rol === 'semn' ? `${afisat(el)} cu conținut` : 'text în afara lui <w:t>')
+        continue
+      }
+      if (c.tip === 'pi') { necunoscut(`instrucțiune de procesare <?${c.nume}?>`); continue }
+      if (rol === 't' || rol === 'semn') { necunoscut(`${afisat(el)} cu conținut`); continue }
+      const k = cheie(c)
+      if (PROPRIETATI.has(k)) continue
+      let nou = null
+      if (rol === 'p') nou = k === 'w:r' ? 'r' : CONTAINERE.has(k) ? 'p' : MARCAJE.has(k) ? 'semn' : null
+      else if (k === 'w:t') nou = 't'                                       // rol 'r'
+      else if (Object.hasOwn(SEMNE_RULAJ, k)) { text += SEMNE_RULAJ[k]; nou = 'semn' }
+      else if (SARITE_RULAJ.has(k)) continue
+      else if (GOALE_RULAJ.has(k)) nou = 'semn'
+      if (nou === null) { necunoscut(`<${afisat(c)}>`); continue }
+      umbla(c, nou)
     }
-    if (nume === undefined) { necunoscut('XML nerecunoscut'); continue }   // „<” care nu începe un element valid
-    if (inchide) { if (sus?.nume === nume) stiva.pop(); else necunoscut(`</${nume}> fără pereche`); continue }
-    let rol
-    if (!sus) rol = nume === 'w:p' ? 'p' : 'necunoscut'
-    else if (sus.rol === 'sarit' || sus.rol === 'necunoscut') rol = sus.rol
-    else if (sus.rol === 't' || sus.rol === 'semn') { necunoscut(`${sus.nume} cu conținut`); if (!autoInchis) stiva.push({ nume, rol: 'necunoscut' }); continue }
-    else if (PROPRIETATI.has(nume)) rol = 'sarit'
-    else if (sus.rol === 'p') rol = nume === 'w:r' ? 'r' : CONTAINERE.has(nume) ? 'p' : MARCAJE.has(nume) ? 'semn' : 'necunoscut'
-    else if (nume === 'w:t') rol = 't'                                       // sus.rol === 'r'
-    else if (Object.hasOwn(SEMNE_RULAJ, nume)) { text += SEMNE_RULAJ[nume]; rol = 'semn' }
-    else rol = SARITE_RULAJ.has(nume) ? 'sarit' : GOALE_RULAJ.has(nume) ? 'semn' : 'necunoscut'
-    if (rol === 'necunoscut' && sus?.rol !== 'necunoscut') necunoscut(`<${nume}>`)
-    if (!autoInchis) stiva.push({ nume, rol })
   }
-  if (stiva.length) necunoscut('XML neînchis')
+  umbla(pEl, 'p')
+  return { text, suspect: areAscuns(pEl, true), necunoscute }
+}
+
+/**
+ * Arborele unei părți Word → { paragrafe: [{ text, suspect, necunoscute }] (în ordinea documentului, inclusiv celulele
+ * tabelelor), semne: [ce nu se poate citi în afara paragrafelor] }. `radacina` = numele așteptat al rădăcinii („w:document”,
+ * „w:hdr”, „w:ftr”) sau null pentru un fragment (elementul care îl înconjoară nu se judecă).
+ */
+export function citesteArbore(rad, radacina = null) {
+  const paragrafe = []
+  const semne = []
+  const semn = s => { if (!semne.includes(s)) semne.push(s) }
+  let casete = 0
+  // tacut: în interiorul unui paragraf cu casetă sau al unui element necunoscut (deja semnalat) se iau doar paragrafele
+  const umbla = (el, tacut) => {
+    for (const c of el.copii) {
+      if (c.tip === 'text') { if (!tacut && /\S/.test(c.text)) semn('text în afara paragrafelor'); continue }
+      if (c.tip === 'pi') continue   // semnalate pe tot documentul, oriunde ar fi (citesteDocx, din lista analizorului)
+      if (eFallback(c)) continue
+      const k = cheie(c)
+      if (k === 'w:p') {
+        if (areParagrafe(c)) { casete++; umbla(c, true) }   // casetă de text: textul paragrafului din jur nu se citește
+        else paragrafe.push(analizaParagraf(c))
+        continue
+      }
+      if (tacut) { umbla(c, true); continue }
+      if (PROPRIETATI_STRUCTURA.has(k)) continue
+      if (STRUCTURA.has(k)) { umbla(c, false); continue }
+      if (MARCAJE.has(k)) { if (c.copii.some(x => x.tip !== 'text' || /\S/.test(x.text))) semn(`${afisat(c)} cu conținut`); continue }
+      semn(`<${afisat(c)}> în afara paragrafelor`)
+      umbla(c, true)
+    }
+  }
+  const altaRadacina = radacina !== null && cheie(rad) !== radacina
+  if (altaRadacina) semn(`rădăcina părții e <${rad.nume}> (${rad.uri || 'fără spațiu de nume'}), nu <${radacina}> din spațiul de nume Word`)
+  umbla(rad, altaRadacina)
+  if (casete) semne.unshift(`${casete} paragrafe cu casetă de text (textul lor nu se citește)`)
+  return { paragrafe, semne }
+}
+
+/** Fragment de XML Word (teste, unealta șablonului) → lista textelor de paragraf. Aruncă EroareXml dacă XML-ul e invalid. */
+export function paragrafeDinXml(xml) {
+  return citesteArbore(analizeazaFragmentXml(xml)).paragrafe.map(p => p.text)
+}
+
+/** Fragmentul unui singur paragraf (`<w:p>…</w:p>`) → { text, necunoscute }. Aruncă EroareXml dacă XML-ul e invalid. */
+export function analizaParagrafXml(pXml) {
+  const fr = analizeazaFragmentXml(pXml)
+  const el = fr.copii.filter(c => c.tip !== 'text' || /\S/.test(c.text))
+  if (el.length !== 1 || el[0].tip !== 'el' || cheie(el[0]) !== 'w:p') throw new Error('fragmentul nu e un singur <w:p>')
+  const { text, necunoscute } = analizaParagraf(el[0])
   return { text, necunoscute }
 }
 
@@ -144,78 +224,36 @@ export function textParagrafXml(pXml) {
   return analizaParagrafXml(pXml).text
 }
 
-// Text care NU se vede în act așa cum e citit: text ascuns (<w:vanish/>, <w:specVanish/>, <w:webHidden/>, cu excepția celor
-// dezactivate explicit) și modificări urmărite (inserări / mutări / ștergeri încă neacceptate). Un paragraf care le are nu se
-// poate citi „sigur” (ce citim ≠ ce vede omul pe hârtie) → PV-ul iese „de verificat”.
-const RX_ASCUNS = /<w:(?:vanish|specVanish|webHidden)\b(?![^>]*\bw:val="(?:false|0|off)")[^>]*>/
-const RX_REVIZIE = /<w:(?:ins|del|moveFrom|moveTo)\b[^>]*>/
-
-/** XML-ul unei părți Word → lista textelor de paragraf, în ordinea documentului (inclusiv celulele tabelelor). */
-export function paragrafeDinXml(xml) {
-  return paragrafeDinXmlCuSemne(xml).map(p => p.text)
-}
-
-const curataXml = xml => String(xml ?? '')
-  .replace(/<mc:Fallback(?:\s[^>]*)?\/>/g, '')
-  .replace(/<mc:Fallback(?:\s[^>]*)?>[\s\S]*?<\/mc:Fallback\s*>/g, '')   // conținutul alternativ al casetelor ar dubla textul
-  .replace(/<w:p(?:\s[^>]*)?\/>/g, '<w:p></w:p>')
-
-/**
- * Ca `paragrafeDinXml`, dar fiecare paragraf vine cu `suspect` (text ascuns sau modificări urmărite în el) și `necunoscute`
- * (elementele pe care cititorul nu le recunoaște — vezi `analizaParagrafXml`).
- */
-export function paragrafeDinXmlCuSemne(xml) {
-  return [...curataXml(xml).matchAll(RX_PARAGRAF)].map(m => {
-    const { text, necunoscute } = analizaParagrafXml(m[0])
-    return { text, suspect: RX_ASCUNS.test(m[0]) || RX_REVIZIE.test(m[0]), necunoscute }
-  })
-}
-
-// Ce din structura unei părți Word nu se poate citi pe paragrafe: paragrafe care conțin alte paragrafe (casetă de text — textul
-// paragrafului din jur nu ajunge în niciun paragraf „frunză”) și spațiul de nume Word legat de alt prefix decât „w:” (cititorul
-// recunoaște elementele după „w:”; Word scrie mereu „w:”, atât în formatul obișnuit, cât și în cel „Strict”).
-const NS_WORD = ['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main']
-export function semneStructuraXml(xml) {
-  const curat = curataXml(xml)
-  const semne = []
-  const deschise = (curat.match(RX_DESCHIDERE_P) || []).length
-  const frunze = (curat.match(RX_PARAGRAF) || []).length
-  if (deschise !== frunze) semne.push(`${deschise - frunze} paragrafe cu casetă de text sau neînchise (textul lor nu se citește)`)
-  for (const m of curat.matchAll(/\bxmlns(?::([\w.-]+))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-    const prefix = m[1] ?? '', uri = m[2] ?? m[3]
-    if (prefix === 'w' && !NS_WORD.includes(uri)) semne.push('prefixul „w:” legat de alt spațiu de nume')
-    else if (prefix !== 'w' && NS_WORD.includes(uri)) semne.push(`spațiul de nume Word legat de ${prefix ? `„${prefix}:”` : 'prefixul implicit'}`)
-  }
-  return [...new Set(semne)]
-}
-
 /**
  * DOCX (octeți) → { paragrafe: [text], subsol: text (antete + subsoluri), suspecte: [indici de paragrafe cu text ascuns /
  * modificări urmărite], stil_ascuns: bool (un stil din word/styles.xml ascunde textul), nerecunoscute: [[indice paragraf,
- * [semne]]] (elemente din paragraf pe care cititorul nu le recunoaște), semne_document: [texte] (ce nu se poate citi în tot
- * documentul: structură, antet / subsol) }. Aruncă dacă nu e DOCX.
+ * [semne]]] (noduri din paragraf pe care cititorul nu le recunoaște), semne_document: [texte] (ce nu se poate citi în tot
+ * documentul: structură, antet / subsol) }. Aruncă dacă nu e DOCX sau dacă oricare parte citită nu e XML valid (EroareXml).
  */
 export async function citesteDocx(octeti) {
   const zip = await JSZip.loadAsync(octeti, { createFolders: false })
-  const doc = zip.file('word/document.xml')
-  if (!doc) throw new Error('nu e DOCX (lipsește word/document.xml)')
-  const docXml = await doc.async('string')
-  const cuSemne = paragrafeDinXmlCuSemne(docXml)
-  const semne_document = semneStructuraXml(docXml)
+  const parte = async nume => analizeazaParte(await zip.file(nume).async('uint8array'), nume)
+  if (!zip.file('word/document.xml')) throw new Error('nu e DOCX (lipsește word/document.xml)')
+  const doc = await parte('word/document.xml')
+  const corp = citesteArbore(doc.radacina, RADACINI.document)
+  // instrucțiunile de procesare (oriunde: înaintea rădăcinii, în formatare, în paragrafe) nu sunt conținut Word cunoscut
+  const instructiuni = x => [...new Set(x.instructiuni.map(pi => `instrucțiune de procesare <?${pi.nume}?>`))]
+  const semne_document = [...corp.semne, ...instructiuni(doc)]
   const parti = Object.keys(zip.files).filter(p => /^word\/(header|footer)\d*\.xml$/.test(p)).sort()
   let subsol = ''
   for (const p of parti) {
-    const xml = await zip.file(p).async('string')
-    const par = paragrafeDinXmlCuSemne(xml)
-    subsol += par.map(x => x.text).join('\n') + '\n'
-    const nec = [...new Set(par.flatMap(x => x.necunoscute))]
+    const x = await parte(p)
+    const r = citesteArbore(x.radacina, p.startsWith('word/header') ? RADACINI.antet : RADACINI.subsol)
+    subsol += r.paragrafe.map(y => y.text).join('\n') + '\n'
+    const nec = [...new Set(r.paragrafe.flatMap(y => y.necunoscute))]
     if (nec.length) semne_document.push(`${nec.join(', ')} în ${p}`)
-    for (const s of semneStructuraXml(xml)) semne_document.push(`${s} în ${p}`)
+    for (const s of [...r.semne, ...instructiuni(x)]) semne_document.push(`${s} în ${p}`)
   }
-  const stiluri = zip.file('word/styles.xml') ? await zip.file('word/styles.xml').async('string') : ''
+  const stil_ascuns = zip.file('word/styles.xml') ? areAscuns((await parte('word/styles.xml')).radacina, false) : false
+  const cuSemne = corp.paragrafe
   return {
     paragrafe: cuSemne.map(p => p.text), subsol,
-    suspecte: cuSemne.flatMap((p, i) => (p.suspect ? [i] : [])), stil_ascuns: RX_ASCUNS.test(stiluri),
+    suspecte: cuSemne.flatMap((p, i) => (p.suspect ? [i] : [])), stil_ascuns,
     nerecunoscute: cuSemne.flatMap((p, i) => (p.necunoscute.length ? [[i, p.necunoscute]] : [])), semne_document,
   }
 }

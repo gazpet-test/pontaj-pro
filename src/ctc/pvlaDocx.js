@@ -19,7 +19,8 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import JSZip from 'jszip'
-import { codeazaTextXml, decodeazaTextXml } from './pvlaXmlText.js'
+import { codeazaTextXml } from './pvlaXmlText.js'
+import { textDinXml } from './pvlaXmlCitire.js'
 
 export const GENERATOR_PVLA_VERSIUNE = 'pvla-docx-v1'
 export const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -50,18 +51,16 @@ const INTERZISE = [
 // dezactivate explicit (w:val="false" / "0" / "off")
 const TEXT_ASCUNS = /<w:(?:vanish|specVanish)\b(?![^>]*\bw:val="(?:false|0|off)")[^>]*>/
 
-// Codarea / decodarea textului XML: într-un singur pas, într-un singur loc (src/ctc/pvlaXmlText.js; review Jakarinos r18).
-// Scriere: un caracter care nu poate exista în Word = EroareDate (nimic generat). Citirea șablonului: o referință invalidă în
-// text = EroareSablon (nu se ghicește ce voia să scrie).
+// Scrierea textului: codarea într-un singur pas (src/ctc/pvlaXmlText.js); un caracter care nu poate exista în Word = EroareDate
+// (nimic generat). Citirea textului din șablon: analizorul XML real (src/ctc/pvlaXmlCitire.js), ca la cititorul PV-urilor;
+// o referință invalidă sau alt marcaj în interiorul unui <w:t> = EroareSablon (nu se ghicește ce voia să scrie).
 export const escapeXml = s => {
   try { return codeazaTextXml(s) } catch (e) { if (e instanceof RangeError) throw new EroareDate(e.message); throw e }
 }
 const unescapeXml = s => {
   // „<” scris direct în interiorul unui <w:t> = alt marcaj (CDATA, comentariu, element), nu text: nu se reinterpretează
   if (String(s ?? '').includes('<')) throw new EroareSablon('Șablonul are marcaj XML în interiorul unui text (<w:t>)')
-  const { text, invalide } = decodeazaTextXml(s)
-  if (invalide.length) throw new EroareSablon(`Șablonul are o referință XML invalidă în text: ${invalide[0]}`)
-  return text
+  try { return textDinXml(s, 'textul unui <w:t> din șablon') } catch (e) { throw new EroareSablon(`Șablonul are text XML invalid: ${e.message}`) }
 }
 
 const textParagraf = p => { let t = ''; for (const m of p.matchAll(RX_WT)) t += unescapeXml(m[1] ?? ''); return t }

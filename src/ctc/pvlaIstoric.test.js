@@ -8,11 +8,14 @@ import {
   marcheazaDubluri, textCheieSemantica, sha256Hex, raportMd, FAZE_CITIRE, numaratori,
 } from './pvlaIstoric.js'
 import { codeazaTextXml } from './pvlaXmlText.js'
+import { PREFIXE_WORD, EroareXml } from './pvlaXmlCitire.js'
 
 // rubrica fazei citită pe gramatica fazei din catalog (codul din clasificaFaza)
 const F = t => { const f = clasificaFaza(t); return f.cod ? citesteFaza(t, f.cod) : { motiv: `faza ${f.motiv}` } }
 
-const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+// rădăcina unei părți declară prefixele, ca în fișierele scrise de Word (analizorul strict refuză un prefix nedeclarat)
+const NS_W = PREFIXE_WORD.w
+const W = Object.entries(PREFIXE_WORD).map(([k, v]) => `xmlns:${k}="${v}"`).join(' ')
 const esc = codeazaTextXml   // codarea comună (un singur pas), aceeași ca la generator
 // un paragraf; „\t” devine <w:tab/>, ca în formularul real
 const p = (...bucati) => `<w:p>${bucati.map(b => b.split('\t').map(x => `<w:r><w:t xml:space="preserve">${esc(x)}</w:t></w:r>`).join('<w:r><w:tab/></w:r>')).join('')}</w:p>`
@@ -441,15 +444,16 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
     expect([martor.stare, martor.numar?.canonic]).toEqual(['sigur', '21'])
   })
 
-  it('r19: referință XML invalidă (entitate necunoscută, „&” singur, cod nepermis) = de verificat, fără eroare și fără ghicit', async () => {
-    for (const x of ['&foo;', '&', '&#49', '&#0;', '&#xFFFE;', '&#xD800;', '&#1114112;', '&#x110000;', '&#99999999999;', '&nbsp;']) {
-      const a = analizaParagrafXml(`<w:p><w:r><w:t>A${x}B</w:t></w:r></w:p>`)
-      expect(a, x).toEqual({ text: `A${x}B`, necunoscute: ['referință XML invalidă'] })
-      const v = (await citesteNr(`<w:r><w:t>${x}</w:t></w:r>`)).pv[0]
-      expect(v.stare, x).toBe('de_verificat')
+  // r20 (decizia owner-ului, varianta A): o referință invalidă face XML-ul invalid → analizorul strict refuză fișierul întreg
+  // („necitit” cu motiv), în loc de „de verificat” cu textul ghicit pe jumătate.
+  it('r20: referință XML invalidă (entitate necunoscută, „&” singur, cod nepermis, majuscule) = XML invalid, fișier necitit', async () => {
+    for (const x of ['&foo;', '&', '&#49', '&#0;', '&#xFFFE;', '&#xD800;', '&#1114112;', '&#x110000;', '&#99999999999;', '&nbsp;', '&AMP;', '&Lt;', '&#X31;', '& amp;']) {
+      expect(() => analizaParagrafXml(`<w:p><w:r><w:t>A${x}B</w:t></w:r></w:p>`), x).toThrow(EroareXml)
+      await expect(citesteNr(`<w:r><w:t>${x}</w:t></w:r>`), x).rejects.toThrow(EroareXml)
     }
     // sfârșitul de rând literal se citește ca la orice cititor XML; CDATA nu se decodează
     expect(analizaParagrafXml('<w:p><w:r><w:t>A\r\nB\rC</w:t></w:r></w:p>').text).toBe('A\nB\nC')
+    expect(analizaParagrafXml('<w:p><w:r><w:t>A&#13;B</w:t></w:r></w:p>').text).toBe('A\rB')
     expect(analizaParagrafXml('<w:p><w:r><w:t><![CDATA[&#49;&amp;]]></w:t></w:r></w:p>')).toEqual({ text: '&#49;&amp;', necunoscute: [] })
   })
 
@@ -482,18 +486,215 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
     expect(a.sursa.stare).toBe('citit_incomplet')
     const caseta = `<w:p><w:r><w:t>Nota </w:t></w:r><w:r><w:pict><v:shape><v:textbox><w:txbxContent>${p('CASETA')}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>`
     const b = await citesteNr('', { document: `<w:document ${W}><w:body>${corpNr('')}${caseta}<w:sectPr/></w:body></w:document>` })
-    expect(b.pv[0].motive).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: 1 paragrafe cu casetă de text sau neînchise (textul lor nu se citește)' })
-    // alt prefix legat de spațiul de nume Word: nimic nu se citește pe „w:”, dar fișierul NU iese „fără PVLA”
-    const altPrefix = `<x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body>${corpNr('').replace(/w:/g, 'x:')}</x:body></x:document>`
+    expect(b.pv[0].motive).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: 1 paragrafe cu casetă de text (textul lor nu se citește)' })
+    // r20: elementele se recunosc după SPAȚIUL DE NUME, nu după textul „w:” — alt prefix legat de Word = citit normal
+    const altPrefix = `<x:document xmlns:x="${NS_W}"><x:body>${corpNr('').replace(/w:/g, 'x:')}</x:body></x:document>`
+    expect(altPrefix).not.toContain('<w:')
     const c = await citesteNr('', { document: altPrefix })
-    expect(c.pv).toEqual([])
-    expect(c.sursa.stare).toBe('citit_incomplet')
-    expect(c.sursa.incertitudini).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: spațiul de nume Word legat de „x:”' })
+    expect([c.sursa.stare, c.pv[0].stare, c.pv[0].numar?.canonic]).toEqual(['citit', 'sigur', '1'])
+    const implicit = `<document xmlns="${NS_W}"><body>${corpNr('').replace(/<(\/?)w:/g, '<$1').replace(/ xml:space="preserve"/g, '')}</body></document>`
+    expect(implicit).not.toContain('w:')
+    expect((await citesteNr('', { document: implicit })).pv[0].stare).toBe('sigur')   // spațiul de nume implicit (fără prefix)
     const strict = `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body>${corpNr('')}</w:body></w:document>`
-    expect((await citesteNr('', { document: strict })).pv[0].stare).toBe('sigur')   // formatul „Strict” scrie tot „w:”
+    expect((await citesteNr('', { document: strict })).pv[0].stare).toBe('sigur')   // formatul „Strict”
+    // „w:” legat de alt spațiu de nume: nimic nu e Word → niciun PV citit, dar fișierul NU iese „fără PVLA”
     const altSpatiu = `<w:document xmlns:w="urn:altceva"><w:body>${corpNr('')}</w:body></w:document>`
-    expect((await citesteNr('', { document: altSpatiu })).pv[0].motive).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: prefixul „w:” legat de alt spațiu de nume' })
+    const e = await citesteNr('', { document: altSpatiu })
+    expect(e.pv).toEqual([])
+    expect(e.sursa.stare).toBe('citit_incomplet')
+    expect(e.sursa.incertitudini).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: rădăcina părții e <w:document> (urn:altceva), nu <w:document> din spațiul de nume Word' })
   })
+
+  // ── r20: analizorul XML real (sax, mod strict) — clasele închise prin construcție ──
+  const DOC = corp => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W}><w:body>${corp}<w:sectPr/></w:body></w:document>`
+  const zipCu = async (docXml, extra = {}) => {
+    const z = new JSZip()
+    z.file('word/document.xml', docXml)
+    z.file('word/footer1.xml', SUBSOL)
+    for (const [k, v] of Object.entries(extra)) z.file(k, v)
+    return z.generateAsync({ type: 'uint8array' })
+  }
+  const citesteOcteti = async octeti => {
+    const d = await citesteDocx(octeti)
+    return citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol, suspecte: d.suspecte, stil_ascuns: d.stil_ascuns,
+      nerecunoscute: d.nerecunoscute, semne_document: d.semne_document })
+  }
+  // „Nr. ” + <XML> + „1 Data …” (XML-ul pus direct în primul <w:t>, nu ca text codat)
+  const docNr = x => DOC(corpNr('').replace('<w:t xml:space="preserve">Nr. </w:t>', `<w:t xml:space="preserve">Nr. ${x}</w:t>`))
+
+  it('r20: CDATA = text literal, oricât ar semăna cu marcajul (constatarea r19: <mc:Fallback> în CDATA nu mai dispare)', async () => {
+    const cazul = docNr('<![CDATA[<mc:Fallback>-</mc:Fallback>]]>')
+    expect(cazul).toContain('Nr. <![CDATA[<mc:Fallback>-</mc:Fallback>]]></w:t>')
+    const a = (await citesteNr('', { document: cazul })).pv[0]
+    expect(a.stare).toBe('de_verificat')
+    expect(a.numar).toEqual({ ilizibil: true, brut: 'Nr. <mc:Fallback>-</mc:Fallback>1'.slice(4) })
+    // forma exactă din constatare: tot rândul într-un singur CDATA
+    const exact = DOC(corpNr('').replace(/<w:p><w:r><w:t xml:space="preserve">Nr\. <\/w:t><\/w:r><w:r><w:t xml:space="preserve">1 Data 01\.10\.2025<\/w:t><\/w:r><\/w:p>/,
+      `<w:p><w:r><w:t><![CDATA[Nr. <mc:Fallback>-</mc:Fallback>1 Data 01.10.2025]]></w:t></w:r></w:p>`))
+    expect(exact).toContain('<![CDATA[Nr. <mc:Fallback>-</mc:Fallback>1 Data 01.10.2025]]>')
+    const b = (await citesteNr('', { document: exact })).pv[0]
+    expect(b.stare).toBe('de_verificat')
+    expect(b.numar?.canonic ?? null).not.toBe('1')
+    // CDATA cu marcaj de paragraf / rulaj înăuntru: rămâne text în același paragraf
+    expect(paragrafeDinXml('<w:p><w:r><w:t><![CDATA[A</w:t></w:r></w:p><w:p><w:r><w:t>B]]></w:t></w:r></w:p>'))
+      .toEqual(['A</w:t></w:r></w:p><w:p><w:r><w:t>B'])
+    // martorul: CDATA cu text obișnuit (și rupt în două secțiuni) se citește ca textul lui
+    const m = (await citesteNr('', { document: docNr('<![CDATA[]]><![CDATA[2]]>') })).pv[0]
+    expect([m.stare, m.numar?.canonic]).toEqual(['sigur', '21'])
+    // CDATA în afara lui <w:t> = text în afara locului lui (de verificat), CDATA în afara rădăcinii = XML invalid
+    expect(analizaParagrafXml('<w:p><w:r><![CDATA[9]]></w:r></w:p>').necunoscute).toEqual(['text în afara lui <w:t>'])
+    await expect(citesteOcteti(await zipCu(`${DOC('')}<![CDATA[x]]>`))).rejects.toThrow(/CDATA în afara elementului rădăcină/)
+  })
+
+  it('r20: comentariile nu sunt text (nici cele care conțin marcaj); instrucțiunile de procesare = semn nerecunoscut', async () => {
+    const a = (await citesteNr('', { document: docNr('<!-- <w:t>9</w:t> -->') })).pv[0]
+    expect([a.stare, a.numar?.canonic]).toEqual(['sigur', '1'])
+    const b = (await citesteNr('<!-- 9 --><w:r><!--x--><w:t>2</w:t></w:r>', {})).pv[0]
+    expect([b.stare, b.numar?.canonic]).toEqual(['sigur', '21'])
+    expect(analizaParagrafXml('<w:p><w:r><w:t>A<!--B-->C</w:t></w:r></w:p>')).toEqual({ text: 'AC', necunoscute: [] })
+    // instrucțiune de procesare: în paragraf, în formatare (pPr) sau înaintea rădăcinii → semn pe tot documentul
+    for (const doc of [docNr('<?x 9?>'), DOC(corpNr('').replace('<w:r>', '<w:r><w:rPr><?x?></w:rPr>')),
+      `<?xml version="1.0"?><?mso-application progid="Word.Document"?>${DOC('').replace(/^<\?xml[^>]*>/, '').replace('<w:sectPr/>', corpNr('') + '<w:sectPr/>')}`]) {
+      const r = await citesteNr('', { document: doc })
+      expect(r.pv[0].stare, doc.slice(0, 80)).toBe('de_verificat')
+      expect(r.sursa.stare).toBe('citit_incomplet')
+      expect(r.pv[0].motive.some(m => m.cod === 'semn_nerecunoscut' && m.detaliu.includes('instrucțiune de procesare'))).toBe(true)
+    }
+  })
+
+  it('r20: entități numerice / numite / codate de două ori — o singură decodare, de analizor', () => {
+    for (const [x, t] of [['&#49;', '1'], ['&#x31;', '1'], ['&#x0031;', '1'], ['&#0049;', '1'], ['&amp;#49;', '&#49;'], ['&#38;#49;', '&#49;'],
+      ['&#x26;amp;', '&amp;'], ['&amp;amp;amp;', '&amp;amp;'], ['&lt;w:t&gt;', '<w:t>'], ['&quot;&apos;', `"'`], ['&#x219;&#537;', 'șș'],
+      ['&#x1F600;', String.fromCodePoint(0x1F600)]]) {
+      expect(analizaParagrafXml(`<w:p><w:r><w:t>${x}</w:t></w:r></w:p>`), x).toEqual({ text: t, necunoscute: [] })
+    }
+  })
+
+  it('r20: alt prefix decât „w:” (amestecat în același paragraf), atribute în altă ordine / cu apostrof', async () => {
+    // un rulaj scris cu alt prefix legat de Word, în mijlocul unui paragraf „w:”
+    expect(analizaParagrafXml(`<w:p><w:r><w:t>A</w:t></w:r><x:r xmlns:x="${NS_W}"><x:tab/><x:t>B</x:t></x:r></w:p>`)).toEqual({ text: 'A\tB', necunoscute: [] })
+    // un element cu nume Word dar din ALT spațiu de nume nu e luat drept Word (nici text, nici semn)
+    expect(analizaParagrafXml('<w:p><w:r><y:t xmlns:y="urn:altceva">9</y:t></w:r></w:p>')).toEqual({ text: '', necunoscute: ['<y:t>'] })
+    expect(analizaParagrafXml('<w:p><w:r xmlns:w="urn:altceva"><w:t>9</w:t></w:r></w:p>')).toEqual({ text: '', necunoscute: ['<w:r>'] })
+    // atributele: ordinea, apostroful, spațiile din jurul „=”, prefixul atributului (după spațiul de nume)
+    const cu = vanish => DOC(corpNr('').replace('<w:r><w:t xml:space="preserve">1 Data', `<w:r><w:rPr>${vanish}</w:rPr><w:t xml:space="preserve">1 Data`))
+    for (const v of [`<w:vanish w:val='false'/>`, '<w:vanish  w:val = "0" />', '<w:vanish w14:x="1" w:val="off"/>', `<w:vanish q:val="false" xmlns:q="${NS_W}"/>`]) {
+      expect((await citesteNr('', { document: cu(v) })).pv[0].stare, v).toBe('sigur')
+    }
+    for (const v of ['<w:vanish w:val="1" w14:x="1"/>', '<w:vanish w14:val="false"/>', '<w:vanish w:val="False"/>', '<w:vanish></w:vanish>',
+      `<q:vanish xmlns:q="${NS_W}"/>`]) {
+      expect((await citesteNr('', { document: cu(v) })).pv[0].motive.map(m => m.cod), v).toContain('text_ascuns_sau_modificari')
+    }
+  })
+
+  it('r20: XML trunchiat — oricare început al documentului = XML invalid, niciodată citire parțială', async () => {
+    const doc = DOC(corpNr(''))
+    await expect(citesteOcteti(await zipCu(doc))).resolves.toBeTruthy()
+    let refuzate = 0
+    for (let k = 1; k < doc.length; k++) {
+      await expect(citesteOcteti(await zipCu(doc.slice(0, k))), String(k)).rejects.toThrow(EroareXml)
+      refuzate++
+    }
+    expect(refuzate).toBe(doc.length - 1)
+    // și un subsol trunchiat refuză tot fișierul
+    await expect(citesteOcteti(await zipCu(doc, { 'word/footer1.xml': SUBSOL.slice(0, -10) }))).rejects.toThrow(/footer1\.xml/)
+  }, 120000)
+
+  it('r20: BOM și codarea octeților (UTF-8 strict, UTF-16 cu BOM, declarația potrivită)', async () => {
+    const doc = DOC(corpNr(''))
+    const utf8 = new TextEncoder().encode(doc)
+    const cu = (...parti) => { const u = new Uint8Array(parti.reduce((n, x) => n + x.length, 0)); let o = 0; for (const x of parti) { u.set(x, o); o += x.length } return u }
+    const zipOcteti = async u8 => { const z = new JSZip(); z.file('word/document.xml', u8); z.file('word/footer1.xml', SUBSOL); return z.generateAsync({ type: 'uint8array' }) }
+    const BOM8 = new Uint8Array([0xEF, 0xBB, 0xBF])
+    expect((await citesteOcteti(await zipOcteti(cu(BOM8, utf8)))).pv[0].stare).toBe('sigur')
+    await expect(citesteOcteti(await zipOcteti(cu(BOM8, BOM8, utf8)))).rejects.toThrow(EroareXml)   // BOM dublu
+    // UTF-16 LE cu BOM: declarația trebuie să spună UTF-16
+    const utf16 = s => { const u = new Uint8Array(2 + s.length * 2); u[0] = 0xFF; u[1] = 0xFE; for (let i = 0; i < s.length; i++) { u[2 + 2 * i] = s.charCodeAt(i) & 255; u[3 + 2 * i] = s.charCodeAt(i) >> 8 } return u }
+    expect((await citesteOcteti(await zipOcteti(utf16(doc.replace('UTF-8', 'UTF-16'))))).pv[0].stare).toBe('sigur')
+    await expect(citesteOcteti(await zipOcteti(utf16(doc)))).rejects.toThrow(/codarea UTF-8/)
+    // octeți care nu sunt UTF-8 valid (în loc de „�” tăcut)
+    const stricat = utf8.slice()
+    stricat[doc.indexOf('Nr. ')] = 0xFF
+    await expect(citesteOcteti(await zipOcteti(stricat))).rejects.toThrow(/UTF-8 valid/)
+    await expect(citesteOcteti(await zipOcteti(new TextEncoder().encode(doc.replace('UTF-8', 'ISO-8859-2'))))).rejects.toThrow(EroareXml)
+  })
+
+  it('r20: XML invalid de orice fel = fișier necitit cu motiv (DOCTYPE, entitate proprie, rădăcini, nume, atribute, caractere)', async () => {
+    const corp = corpNr('')
+    const ctrl = String.fromCharCode(1), nonchar = String.fromCharCode(0xFFFF)
+    const cazuri = [
+      [`<!DOCTYPE d [<!ENTITY e "1">]>${DOC(corp).replace(/^<\?xml[^>]*>/, '').replace('Nr. </w:t>', 'Nr. &e;</w:t>')}`, /DOCTYPE/],
+      [DOC(corp).replace('<w:sectPr/>', '<!ELEMENT x ANY><w:sectPr/>'), /declarație/],
+      [DOC(corp) + `<w:document ${W}/>`, /al doilea element rădăcină/],
+      [DOC(corp) + 'text', EroareXml],
+      ['text' + DOC(corp), EroareXml],
+      [' ' + DOC(corp), /nu e la începutul/],
+      [DOC(corp).replace('?>', '?><!-- x --><?xml version="1.0"?>'), /nu e la începutul/],
+      [DOC(corp).replace('<w:body>', '<w:body><w:p:x/>'), /nume de element/],
+      [DOC(corp).replace('<w:body>', '<w:body><xmlns:p/>'), /nume de element/],
+      [DOC(corp).replace('<w:body>', '<w:body><zz:p/>'), EroareXml],                     // prefix nedeclarat
+      [DOC(corp).replace('<w:t xml:space="preserve">Nr. ', '<w:t xml:space="preserve" xml:space="default">Nr. '), /atribut dublu/],
+      [DOC(corp).replace('<w:sectPr/>', `<w:sectPr w:rsidR="1" q:rsidR="2" xmlns:q="${NS_W}"/>`), /atribut dublu/],
+      [DOC(corp).replace('</w:body>', '</w:Body>'), EroareXml],                         // închidere greșită
+      [DOC(corp).replace('<w:sectPr/>', '<w:sectPr a=1/>'), EroareXml],                 // atribut fără ghilimele
+      [DOC(corp).replace('Nr. ', `Nr. ${ctrl}`), /caracter nepermis/],
+      [DOC(corp).replace('Nr. ', `Nr. ${nonchar}`), /caracter nepermis/],
+      [DOC(corp).replace('Nr. ', `Nr. ${String.fromCharCode(0xD800)}`), EroareXml],      // surogat singur (TextEncoder îl face „�” → vezi mai jos)
+      [DOC(corp).replace('<w:sectPr/>', `<w:sectPr w:x="${ctrl}"/>`), /caracter nepermis/],
+      [DOC(corp).replace('<w:sectPr/>', `<!--${ctrl}--><w:sectPr/>`), /caracter nepermis/],
+      [DOC(corp).replace('<w:sectPr/>', '<!-- a -- b --><w:sectPr/>'), EroareXml],      // „--” în comentariu
+      ['<?xml version="1.0"?>', /fără element rădăcină|Unexpected end|rădăcină/],
+      ['', EroareXml],
+    ]
+    for (const [doc, eroare] of cazuri) {
+      if (doc.includes(String.fromCharCode(0xD800))) continue   // TextEncoder înlocuiește surogatul singur (nu ajunge în fișier)
+      await expect(citesteOcteti(await zipCu(doc)), doc.slice(0, 60)).rejects.toThrow(eroare)
+    }
+  })
+
+  it('r20: în afara paragrafelor — tabelele se citesc, orice alt element / text = semn pe tot documentul', async () => {
+    const corp = corpNr('')
+    const tabel = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1"/></w:tblGrid><w:tr><w:trPr/><w:tc><w:tcPr/>${p('Celula')}</w:tc></w:tr></w:tbl>`
+    const a = await citesteNr('', { document: DOC(corp + tabel) })
+    expect([a.sursa.stare, a.pv[0].stare]).toEqual(['citit', 'de_verificat'])   // „Celula” după „Se poate trece la” = text după ultima rubrică
+    expect(a.pv[0].motive.map(m => m.cod)).toEqual(['text_dupa_ultima_rubrica'])
+    for (const [x, semn] of [['text strain', 'text în afara paragrafelor'], ['<w:altChunk r:id="x"/>', '<w:altChunk> în afara paragrafelor'],
+      ['<w:zz><w:p><w:r><w:t>Q</w:t></w:r></w:p></w:zz>', '<w:zz> în afara paragrafelor'],
+      ['<mc:AlternateContent><mc:Choice Requires="w14"><w:p/></mc:Choice></mc:AlternateContent>', '<mc:AlternateContent> în afara paragrafelor'],
+      ['<w:bookmarkStart w:id="1" w:name="x">t</w:bookmarkStart>', 'w:bookmarkStart cu conținut']]) {
+      const r = await citesteNr('', { document: DOC(corp).replace('<w:body>', `<w:body>${x}`) })
+      expect(r.sursa.incertitudini, x).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: `semn nerecunoscut în fișier: ${semn}` })
+      expect(r.pv[0].stare, x).toBe('de_verificat')
+    }
+    // marcajele goale și proprietățile din afara paragrafelor nu schimbă nimic
+    const b = await citesteNr('', { document: DOC(corp).replace('<w:body>', '<w:body><w:bookmarkStart w:id="1" w:name="x"/><w:proofErr w:type="gramStart"/>') })
+    expect([b.sursa.stare, b.pv[0].stare]).toEqual(['citit', 'sigur'])
+  })
+
+  // PROPRIETATE pe XML: oriunde s-ar pune un comentariu între două marcaje, textul citit e același; oriunde s-ar pune o
+  // instrucțiune de procesare sau un element necunoscut în afara formatării, PV-ul NU mai iese „sigur”.
+  it('r20: proprietate — comentariu / instrucțiune / element necunoscut pus după fiecare marcaj al corpului', async () => {
+    const corp = corpNr('')
+    const baza = await citesteNr('', { document: DOC(corp) })
+    expect(baza.pv[0].stare).toBe('sigur')
+    const pozitii = [...corp.matchAll(/>/g)].map(m => m.index + 1)
+    // în interiorul formatării (*Pr) un element necunoscut nu e text vizibil: proprietățile se sar întregi (ca în Word)
+    const inFormatare = k => { const inainte = corp.slice(0, k); return /<w:(?:pPr|rPr)>(?:(?!<\/w:(?:pPr|rPr)>)[\s\S])*$/.test(inainte) }
+    let probe = 0
+    for (const k of pozitii) {
+      const pune = x => DOC(corp.slice(0, k) + x + corp.slice(k))
+      const c = await citesteNr('', { document: pune('<!--<w:t>9</w:t>-->') })
+      expect(JSON.stringify(c.pv), `comentariu la ${k}`).toBe(JSON.stringify(baza.pv))
+      const i = await citesteNr('', { document: pune('<?x 9?>') })
+      expect(i.pv[0].stare, `instrucțiune la ${k}`).toBe('de_verificat')
+      if (!inFormatare(k)) {
+        const e = await citesteNr('', { document: pune('<w:zz/>') })
+        expect(e.pv[0]?.stare ?? 'fara_pv', `element la ${k}: ${corp.slice(Math.max(0, k - 30), k)}`).not.toBe('sigur')
+      }
+      probe++
+    }
+    expect(probe).toBeGreaterThan(40)
+  }, 120000)
 })
 
 describe('PDF cu text (rânduri, continuare pe rânduri rupte)', () => {

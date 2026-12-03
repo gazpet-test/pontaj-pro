@@ -161,7 +161,7 @@ describe('generarea', () => {
 
   it('r19: caracter care nu poate exista în Word = eroare de date, nimic generat; șablon cu referință invalidă / marcaj în text = refuzat', async () => {
     await expect(genereazaPvlaDocx(await sablon(), DATE([{ campuri: { ...CAMPURI, concluzii: `a${String.fromCharCode(1)}b` }, semnatari: SEMN }]))).rejects.toThrow(EroareDate)
-    await expect(analizeazaSablon(await sablon({ corp: CORP.replace('LUCRĂRILOR CE DEVIN ASCUNSE', 'LUCRĂRILOR &foo; ASCUNSE') }))).rejects.toThrow(/referință XML invalidă/)
+    await expect(analizeazaSablon(await sablon({ corp: CORP.replace('LUCRĂRILOR CE DEVIN ASCUNSE', 'LUCRĂRILOR &foo; ASCUNSE') }))).rejects.toThrow(/text XML invalid/)
     await expect(analizeazaSablon(await sablon({ corp: CORP.replace(run('{{nr}}', true), run('<![CDATA[{{nr}}]]>', true)) }))).rejects.toThrow(EroareSablon)
     // o referință validă în textul fix al șablonului rămâne exact textul ei (o singură decodare)
     const s = await sablon({ corp: CORP.replace(run(' Data ', true), run(' &#x44;ata ', true)) })
