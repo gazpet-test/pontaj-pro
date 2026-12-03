@@ -31,6 +31,16 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
     valoare (cu și fără spații) nu mai dă „sigur” cu aceeași valoare; afixele cu spațiu sau fără literă / cifră nu mai dau
     „sigur” deloc. Rămân „sigure” doar literele / cifrele lipite care formează alt token complet (ex. „TRONSON 17”), cu valoarea
     nouă, întreagă. Excepții scrise: punctele formularului din jurul numărului PV și punctul final al rubricii.
+* **Textul din DOCX (după runda 17 de review):** paragrafele se citesc pe structură, cu o listă albă de elemente, indiferent cum
+  e scris elementul în XML (`<w:tab/>`, `<w:tab />`, `<w:tab></w:tab>`, cu atribute sau spații): `<w:t>` = textul, `<w:tab>` =
+  tab, `<w:br>` / `<w:cr>` = rând nou, `<w:noBreakHyphen>` = „-”, `<w:softHyphen>` = U+00AD (nu încape în nicio formă). Se sar,
+  fiind fără text vizibil: proprietățile (`*Pr`, inclusiv definițiile de tabulatori), textul șters, codurile de câmp,
+  semnele de carte / corectură / comentarii. **Orice alt element** (simbol `<w:sym>`, `<w:ptab>`, desen, obiect, formulă,
+  element necunoscut, text în afara lui `<w:t>`, element de text cu conținut) NU se pierde: PV-ul iese „de verificat” cu
+  motivul `semn_nerecunoscut` („semn nerecunoscut în fișier: <w:sym> (paragraful N)”). La fel, pe tot documentul: elemente
+  necunoscute în antet / subsol, paragrafe cu casetă de text (textul din jurul casetei nu se citește), spațiul de nume Word
+  legat de alt prefix decât „w:” — toate PV-urile de verificat, iar fișierul iese `citit_incomplet` (și când nu s-a găsit
+  niciun PV). Text ascuns, modificări urmărite sau un stil care ascunde text = `text_ascuns_sau_modificari` (runda 17).
 * Unealtă: `node scripts/ctc/pvla_import/citeste.mjs --iesire <dir> [--tronsoane <limite.json>] [--fara <text>]… <fișiere / foldere>`.
   Sursele se citesc DOAR; ieșirea pe NAS / Drive (Y:, Z:, G:, UNC) e refuzată. Scrie `pvla_istoric.json`, `pvla_istoric_<Tn>.json`, `raport.md`.
 

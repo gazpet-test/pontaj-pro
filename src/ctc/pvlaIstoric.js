@@ -80,21 +80,68 @@ const unescapeXml = s => String(s ?? '')
   .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
   .replace(/&amp;/g, '&')
 
-// paragraf „frunză” (fără alt <w:p> înăuntru); textul: <w:t>, <w:tab/> → \t, <w:br/> / <w:cr/> → \n, <w:noBreakHyphen/> → „-”.
-// <w:delText> (text șters cu urmărirea modificărilor) și <w:instrText> (coduri de câmp) NU sunt text vizibil.
-const RX_PARAGRAF = /<w:p(?:\s[^>]*)?>(?:(?!<w:p[\s>])[\s\S])*?<\/w:p>/g
-const RX_TOKEN = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:t(?:\s[^>]*)?\/>|<w:tab\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\/>|<w:noBreakHyphen\/>/g
+// Paragraf „frunză” (fără alt <w:p> înăuntru), citit pe STRUCTURĂ (listă albă), indiferent cum e scris elementul în XML
+// (`<w:tab/>`, `<w:tab />`, `<w:tab></w:tab>`, cu atribute): în rulaj (<w:r>) <w:t> → textul, <w:tab> → \t, <w:br> / <w:cr> → \n,
+// <w:noBreakHyphen> → „-”, <w:softHyphen> → U+00AD (caracterul lui; nu încape în nicio formă a rubricilor). Nu sunt text vizibil și
+// se sar cu tot conținutul: proprietățile (*Pr), <w:delText> (text șters), <w:instrText> / <w:delInstrText> (coduri de câmp),
+// <w:fldChar>, <w:lastRenderedPageBreak>, <w:commentReference> și marcajele de paragraf (semne de carte, corectură, comentarii).
+// Containerele transparente (hiperlegătură, câmp simplu, control de conținut, inserare / ștergere …) se citesc mai departe.
+// ORICE alt element (simbol <w:sym>, <w:ptab>, desen, obiect, casetă, formulă, element necunoscut, text în afara lui <w:t>, un
+// element de text cu conținut) NU se pierde tăcut: intră în `necunoscute` → paragraful e „suspect”, PV-ul iese de verificat.
+const RX_PARAGRAF = /<w:p(?:\s[^>]*)?>(?:(?!<w:p[\s>])[\s\S])*?<\/w:p\s*>/g
+const RX_DESCHIDERE_P = /<w:p(?=[\s>/])/g
+const RX_NOD_XML = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<(\/?)([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|<|[^<]+/g
+const PROPRIETATI = new Set(['w:pPr', 'w:rPr', 'w:sdtPr', 'w:sdtEndPr', 'w:smartTagPr', 'w:customXmlPr', 'w:fldData'])
+const CONTAINERE = new Set(['w:hyperlink', 'w:smartTag', 'w:customXml', 'w:sdt', 'w:sdtContent', 'w:fldSimple', 'w:ins', 'w:del',
+  'w:moveFrom', 'w:moveTo', 'w:bdo', 'w:dir'])
+const MARCAJE = new Set(['w:bookmarkStart', 'w:bookmarkEnd', 'w:proofErr', 'w:commentRangeStart', 'w:commentRangeEnd', 'w:permStart',
+  'w:permEnd', 'w:moveFromRangeStart', 'w:moveFromRangeEnd', 'w:moveToRangeStart', 'w:moveToRangeEnd', 'w:customXmlInsRangeStart',
+  'w:customXmlInsRangeEnd', 'w:customXmlDelRangeStart', 'w:customXmlDelRangeEnd', 'w:customXmlMoveFromRangeStart',
+  'w:customXmlMoveFromRangeEnd', 'w:customXmlMoveToRangeStart', 'w:customXmlMoveToRangeEnd'])
+const SEMNE_RULAJ = { 'w:tab': '\t', 'w:br': '\n', 'w:cr': '\n', 'w:noBreakHyphen': '-', 'w:softHyphen': String.fromCharCode(0xAD) }
+const SARITE_RULAJ = new Set(['w:delText', 'w:instrText', 'w:delInstrText', 'w:fldChar'])   // fldChar: și datele câmpului de formular
+const GOALE_RULAJ = new Set(['w:lastRenderedPageBreak', 'w:commentReference'])
+
+/** XML-ul unui paragraf „frunză” → { text, necunoscute: [ce nu s-a recunoscut, în ordine, fără dubluri] }. */
+export function analizaParagrafXml(pXml) {
+  let text = ''
+  const necunoscute = []
+  const necunoscut = n => { if (!necunoscute.includes(n)) necunoscute.push(n) }
+  // stiva: { nume, rol } — rol: 'p' (paragraf / container), 'r' (rulaj), 't' (text), 'semn' (element de text gol),
+  // 'sarit' (tot conținutul ignorat), 'necunoscut' (tot conținutul semnalat o singură dată, la deschidere)
+  const stiva = []
+  const varf = () => stiva[stiva.length - 1]
+  for (const m of String(pXml ?? '').matchAll(RX_NOD_XML)) {
+    const [tot, cdata, inchide, nume, , autoInchis] = m
+    const sus = varf()
+    if (tot.startsWith('<!--') || tot.startsWith('<?')) continue
+    if (cdata !== undefined || !tot.startsWith('<')) {   // text (sau CDATA) între elemente
+      const brut = cdata !== undefined ? cdata : unescapeXml(tot)
+      if (sus?.rol === 't') text += brut
+      else if (sus && (sus.rol === 'sarit' || sus.rol === 'necunoscut')) { /* deja ignorat / semnalat */ }
+      else if (/\S/.test(brut)) necunoscut(sus?.rol === 'semn' ? `${sus.nume} cu conținut` : 'text în afara lui <w:t>')
+      continue
+    }
+    if (nume === undefined) { necunoscut('XML nerecunoscut'); continue }   // „<” care nu începe un element valid
+    if (inchide) { if (sus?.nume === nume) stiva.pop(); else necunoscut(`</${nume}> fără pereche`); continue }
+    let rol
+    if (!sus) rol = nume === 'w:p' ? 'p' : 'necunoscut'
+    else if (sus.rol === 'sarit' || sus.rol === 'necunoscut') rol = sus.rol
+    else if (sus.rol === 't' || sus.rol === 'semn') { necunoscut(`${sus.nume} cu conținut`); if (!autoInchis) stiva.push({ nume, rol: 'necunoscut' }); continue }
+    else if (PROPRIETATI.has(nume)) rol = 'sarit'
+    else if (sus.rol === 'p') rol = nume === 'w:r' ? 'r' : CONTAINERE.has(nume) ? 'p' : MARCAJE.has(nume) ? 'semn' : 'necunoscut'
+    else if (nume === 'w:t') rol = 't'                                       // sus.rol === 'r'
+    else if (Object.hasOwn(SEMNE_RULAJ, nume)) { text += SEMNE_RULAJ[nume]; rol = 'semn' }
+    else rol = SARITE_RULAJ.has(nume) ? 'sarit' : GOALE_RULAJ.has(nume) ? 'semn' : 'necunoscut'
+    if (rol === 'necunoscut' && sus?.rol !== 'necunoscut') necunoscut(`<${nume}>`)
+    if (!autoInchis) stiva.push({ nume, rol })
+  }
+  if (stiva.length) necunoscut('XML neînchis')
+  return { text, necunoscute }
+}
 
 export function textParagrafXml(pXml) {
-  let t = ''
-  for (const m of pXml.matchAll(RX_TOKEN)) {
-    const tag = m[0]
-    if (m[1] !== undefined) t += unescapeXml(m[1])
-    else if (tag.startsWith('<w:tab')) t += '\t'
-    else if (tag.startsWith('<w:br') || tag.startsWith('<w:cr')) t += '\n'
-    else if (tag.startsWith('<w:noBreakHyphen')) t += '-'
-  }
-  return t
+  return analizaParagrafXml(pXml).text
 }
 
 // Text care NU se vede în act așa cum e citit: text ascuns (<w:vanish/>, <w:specVanish/>, <w:webHidden/>, cu excepția celor
@@ -108,30 +155,68 @@ export function paragrafeDinXml(xml) {
   return paragrafeDinXmlCuSemne(xml).map(p => p.text)
 }
 
-/** Ca `paragrafeDinXml`, dar fiecare paragraf vine cu semnul `suspect` (text ascuns sau modificări urmărite în el). */
+const curataXml = xml => String(xml ?? '')
+  .replace(/<mc:Fallback(?:\s[^>]*)?\/>/g, '')
+  .replace(/<mc:Fallback(?:\s[^>]*)?>[\s\S]*?<\/mc:Fallback\s*>/g, '')   // conținutul alternativ al casetelor ar dubla textul
+  .replace(/<w:p(?:\s[^>]*)?\/>/g, '<w:p></w:p>')
+
+/**
+ * Ca `paragrafeDinXml`, dar fiecare paragraf vine cu `suspect` (text ascuns sau modificări urmărite în el) și `necunoscute`
+ * (elementele pe care cititorul nu le recunoaște — vezi `analizaParagrafXml`).
+ */
 export function paragrafeDinXmlCuSemne(xml) {
-  const curat = String(xml ?? '')
-    .replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, '')   // conținutul alternativ al casetelor ar dubla textul
-    .replace(/<w:p(?:\s[^>]*)?\/>/g, '<w:p></w:p>')
-  return [...curat.matchAll(RX_PARAGRAF)].map(m => ({ text: textParagrafXml(m[0]), suspect: RX_ASCUNS.test(m[0]) || RX_REVIZIE.test(m[0]) }))
+  return [...curataXml(xml).matchAll(RX_PARAGRAF)].map(m => {
+    const { text, necunoscute } = analizaParagrafXml(m[0])
+    return { text, suspect: RX_ASCUNS.test(m[0]) || RX_REVIZIE.test(m[0]), necunoscute }
+  })
+}
+
+// Ce din structura unei părți Word nu se poate citi pe paragrafe: paragrafe care conțin alte paragrafe (casetă de text — textul
+// paragrafului din jur nu ajunge în niciun paragraf „frunză”) și spațiul de nume Word legat de alt prefix decât „w:” (cititorul
+// recunoaște elementele după „w:”; Word scrie mereu „w:”, atât în formatul obișnuit, cât și în cel „Strict”).
+const NS_WORD = ['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main']
+export function semneStructuraXml(xml) {
+  const curat = curataXml(xml)
+  const semne = []
+  const deschise = (curat.match(RX_DESCHIDERE_P) || []).length
+  const frunze = (curat.match(RX_PARAGRAF) || []).length
+  if (deschise !== frunze) semne.push(`${deschise - frunze} paragrafe cu casetă de text sau neînchise (textul lor nu se citește)`)
+  for (const m of curat.matchAll(/\bxmlns(?::([\w.-]+))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    const prefix = m[1] ?? '', uri = m[2] ?? m[3]
+    if (prefix === 'w' && !NS_WORD.includes(uri)) semne.push('prefixul „w:” legat de alt spațiu de nume')
+    else if (prefix !== 'w' && NS_WORD.includes(uri)) semne.push(`spațiul de nume Word legat de ${prefix ? `„${prefix}:”` : 'prefixul implicit'}`)
+  }
+  return [...new Set(semne)]
 }
 
 /**
  * DOCX (octeți) → { paragrafe: [text], subsol: text (antete + subsoluri), suspecte: [indici de paragrafe cu text ascuns /
- * modificări urmărite], stil_ascuns: bool (un stil din word/styles.xml ascunde textul) }. Aruncă dacă nu e DOCX.
+ * modificări urmărite], stil_ascuns: bool (un stil din word/styles.xml ascunde textul), nerecunoscute: [[indice paragraf,
+ * [semne]]] (elemente din paragraf pe care cititorul nu le recunoaște), semne_document: [texte] (ce nu se poate citi în tot
+ * documentul: structură, antet / subsol) }. Aruncă dacă nu e DOCX.
  */
 export async function citesteDocx(octeti) {
   const zip = await JSZip.loadAsync(octeti, { createFolders: false })
   const doc = zip.file('word/document.xml')
   if (!doc) throw new Error('nu e DOCX (lipsește word/document.xml)')
-  const cuSemne = paragrafeDinXmlCuSemne(await doc.async('string'))
+  const docXml = await doc.async('string')
+  const cuSemne = paragrafeDinXmlCuSemne(docXml)
+  const semne_document = semneStructuraXml(docXml)
   const parti = Object.keys(zip.files).filter(p => /^word\/(header|footer)\d*\.xml$/.test(p)).sort()
   let subsol = ''
-  for (const p of parti) subsol += paragrafeDinXml(await zip.file(p).async('string')).join('\n') + '\n'
+  for (const p of parti) {
+    const xml = await zip.file(p).async('string')
+    const par = paragrafeDinXmlCuSemne(xml)
+    subsol += par.map(x => x.text).join('\n') + '\n'
+    const nec = [...new Set(par.flatMap(x => x.necunoscute))]
+    if (nec.length) semne_document.push(`${nec.join(', ')} în ${p}`)
+    for (const s of semneStructuraXml(xml)) semne_document.push(`${s} în ${p}`)
+  }
   const stiluri = zip.file('word/styles.xml') ? await zip.file('word/styles.xml').async('string') : ''
   return {
     paragrafe: cuSemne.map(p => p.text), subsol,
     suspecte: cuSemne.flatMap((p, i) => (p.suspect ? [i] : [])), stil_ascuns: RX_ASCUNS.test(stiluri),
+    nerecunoscute: cuSemne.flatMap((p, i) => (p.necunoscute.length ? [[i, p.necunoscute]] : [])), semne_document,
   }
 }
 
@@ -517,6 +602,12 @@ export function citesteBloc(bloc, ctx) {
   for (let i = bloc.start; i < bloc.sfarsit; i++) if (ctx.suspecte?.has(i)) suspecte.push(i)
   if (suspecte.length) motive.push(motiv('text_ascuns_sau_modificari', `paragrafele ${suspecte.join(', ')}`))
   if (ctx.stil_ascuns) motive.push(motiv('text_ascuns_sau_modificari', 'un stil al documentului ascunde text'))
+  // DOCX: un element pe care cititorul nu îl recunoaște nu se pierde tăcut — PV-ul iese de verificat, cu elementul și paragraful
+  for (let i = bloc.start; i < bloc.sfarsit; i++) {
+    const semne = ctx.nerecunoscute?.get(i)
+    if (semne) motive.push(motiv('semn_nerecunoscut', `semn nerecunoscut în fișier: ${semne.join(', ')} (paragraful ${i})`))
+  }
+  for (const s of ctx.semne_document || []) motive.push(motiv('semn_nerecunoscut', `semn nerecunoscut în fișier: ${s}`))
 
   // Nr. + Data (pe același rând în formular: „Nr. ……… Data 17.07.2025 – 19.07.2025”) sau pe rânduri separate
   let numar = null, dataBrut = campuri.data ?? null
@@ -692,7 +783,8 @@ export function citesteSursa(paragrafe, info = {}) {
   const { blocuri, inainte } = imparteInBlocuri(paragrafe)
   const pvla = blocuri.filter(b => b.tip === 'pvla')
   const ctx = { paragrafe, tronson_cale, roluri_subsol, limite_tronsoane: info.limite_tronsoane || null, continuare: !!info.continuare, pagini: info.pagini || null,
-    suspecte: new Set(info.suspecte || []), stil_ascuns: !!info.stil_ascuns }
+    suspecte: new Set(info.suspecte || []), stil_ascuns: !!info.stil_ascuns,
+    nerecunoscute: new Map(info.nerecunoscute || []), semne_document: info.semne_document || [] }
   const pv = pvla.map((b, k) => ({ nr_ordine: k + 1, ...citesteBloc(b, ctx) }))
   deduceSubtraversari(pv)
   const incertitudini = []
@@ -701,6 +793,8 @@ export function citesteSursa(paragrafe, info = {}) {
   if (info.pagini_fara_text?.length) incertitudini.push(motiv('pagini_fara_text', info.pagini_fara_text.join(', ')))
   const necitite = pv.filter(p => p.stare === 'necitit').length
   if (pv.length && necitite * 2 >= pv.length) incertitudini.push(motiv('text_necitibil', `${necitite} din ${pv.length} PV-uri fără rubrici citibile (strat de text OCR slab?): de citit manual`))
+  // ce nu s-a putut citi în tot documentul: și un fișier în care nu s-a găsit niciun PV iese „citit incomplet”, nu „fără PVLA”
+  for (const s of info.semne_document || []) incertitudini.push(motiv('semn_nerecunoscut', `semn nerecunoscut în fișier: ${s}`))
   const sursa = {
     cale: info.cale ?? null, nume: info.nume ?? null, sha256: info.sha256 ?? null, tip_sursa: info.tip_sursa ?? null,
     tronson_dosar: tronson_cale, roluri_subsol,
@@ -708,7 +802,7 @@ export function citesteSursa(paragrafe, info = {}) {
     alte_documente: blocuri.filter(b => b.tip === 'alt').map(b => ({ paragraf: b.start, titlu: b.titlu })),
     total_pagini: info.total_pagini ?? null, pagini_fara_text: info.pagini_fara_text ?? [],
     incertitudini,
-    stare: pvla.length ? (incertitudini.length ? 'citit_incomplet' : 'citit') : 'fara_pvla',
+    stare: pvla.length || info.semne_document?.length ? (incertitudini.length ? 'citit_incomplet' : 'citit') : 'fara_pvla',
   }
   return { sursa, pv }
 }

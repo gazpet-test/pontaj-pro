@@ -138,7 +138,8 @@ export async function main(argv = process.argv.slice(2), { tacut = false } = {})
       if (ext === '.doc') rez = { sursa: { ...baza, stare: 'necitit', motiv: 'format .doc vechi: de citit manual sau de salvat ca .docx', incertitudini: [] }, pv: [] }
       else if (ext === '.docx') {
         const d = await citesteDocx(octeti)
-        rez = citesteSursa(d.paragrafe, { ...baza, subsol: d.subsol, limite_tronsoane: limite, suspecte: d.suspecte, stil_ascuns: d.stil_ascuns })
+        rez = citesteSursa(d.paragrafe, { ...baza, subsol: d.subsol, limite_tronsoane: limite, suspecte: d.suspecte, stil_ascuns: d.stil_ascuns,
+          nerecunoscute: d.nerecunoscute, semne_document: d.semne_document })
       } else {
         const p = await citestePdf(octeti)
         if (!p.linii.length) rez = { sursa: { ...baza, stare: 'necitit', motiv: 'scan fără strat de text: de citit manual', total_pagini: p.total, pagini_fara_text: p.faraText, incertitudini: [] }, pv: [] }

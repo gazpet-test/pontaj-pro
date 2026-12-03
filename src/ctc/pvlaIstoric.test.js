@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest'
 import JSZip from 'jszip'
 import {
   normalizeazaText, citesteData, citesteNumar, citesteLocalizare, clasificaFaza, citesteFaza, compileazaGramatica, tronsonDinCale,
-  rolurileDinText, citesteDocx, citesteSursa, paragrafeDinXml,
+  rolurileDinText, citesteDocx, citesteSursa, paragrafeDinXml, analizaParagrafXml,
   marcheazaDubluri, textCheieSemantica, sha256Hex, raportMd, FAZE_CITIRE, numaratori,
 } from './pvlaIstoric.js'
 
@@ -340,6 +340,120 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
     const x = `<w:body><w:p><w:r><w:t>A</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>B</w:t><w:br/><w:t>C</w:t></w:r><w:del><w:r><w:delText>STERS</w:delText></w:r></w:del></w:p>` +
       `<w:p><w:r><mc:AlternateContent><mc:Choice><w:txbxContent><w:p><w:r><w:t>CASETA</w:t></w:r></w:p></w:txbxContent></mc:Choice><mc:Fallback><w:txbxContent><w:p><w:r><w:t>CASETA</w:t></w:r></w:p></w:txbxContent></mc:Fallback></mc:AlternateContent></w:r></w:p><w:p w14:paraId="1"/></w:body>`
     expect(paragrafeDinXml(x)).toEqual(['A\tB\nC', 'CASETA', ''])
+  })
+
+  // r18 (constatarea r17): semnele speciale din Word se recunosc în ORICE formă de scriere XML, iar un element nerecunoscut nu se
+  // pierde tăcut — PV-ul iese de verificat cu motivul „semn nerecunoscut în fișier”.
+  const SOFT = String.fromCharCode(0xAD)
+  const FORME = (el, at = 'w14:x="1"') => [`<${el}/>`, `<${el} />`, `<${el}></${el}>`, `<${el} ></${el} >`, `<${el} ${at}/>`,
+    `<${el}\n/>`, `<${el}>\n  </${el}>`, `<${el} ${at}></${el}>`]
+  const SEMNE = [['w:tab', '\t'], ['w:br', '\n'], ['w:cr', '\n'], ['w:noBreakHyphen', '-'], ['w:softHyphen', SOFT]]
+  const runR = (t, rpr = '') => `<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}<w:t xml:space="preserve">${t}</w:t></w:r>`
+  // semnul stă între „Nr. ” și „1” sau (intre) între „1” și „2”: pierdut tăcut, „Nr. 1<semn>2” ar ieși „sigur” 12
+  const corpNr = (nrXml, intre = false) => [p('PROCES – VERBAL PENTRU VERIFICAREA CALITATII'), p('LUCRARILOR CE DEVIN ASCUNSE'),
+    `<w:p>${runR(intre ? 'Nr. 1' : 'Nr. ')}${nrXml}${runR(`${intre ? '2' : '1'} Data 01.10.2025`)}</w:p>`,
+    p('Faza din lucrare supusa verificarii : executie sant conducta – TRONSON 1'),
+    p('Elemente de identificare ( sector , portiune , ax , cota , etc. ) : km1+000 – km1+100'),
+    p('Verificarile s-au facut pe baza prevederilor proiectului nr. 9999/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …'),
+    p('Concluzii : Conform.'), p('Se poate trece la : pat.')].join('')
+  const citesteNr = async (nrXml, { document: docXml, subsol = SUBSOL, intre = false } = {}) => {
+    const z = new JSZip()
+    z.file('word/document.xml', docXml ?? `<?xml version="1.0" encoding="UTF-8"?><w:document ${W}><w:body>${corpNr(nrXml, intre)}<w:sectPr/></w:body></w:document>`)
+    z.file('word/footer1.xml', subsol)
+    const d = await citesteDocx(await z.generateAsync({ type: 'uint8array' }))
+    return citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol, suspecte: d.suspecte, stil_ascuns: d.stil_ascuns,
+      nerecunoscute: d.nerecunoscute, semne_document: d.semne_document })
+  }
+
+  it('r18: fiecare semn special e tradus în caracterul lui, în toate formele de scriere (gol, cu spațiu, deschis + închis, cu atribute)', () => {
+    for (const [el, car] of SEMNE) {
+      for (const f of FORME(el)) {
+        expect(analizaParagrafXml(`<w:p><w:r><w:t>A</w:t>${f}<w:t>B</w:t></w:r></w:p>`), f).toEqual({ text: `A${car}B`, necunoscute: [] })
+        expect(analizaParagrafXml(`<w:p ><w:r ><w:t>A</w:t>${f}<w:t>B</w:t></w:r ></w:p >`).text, f).toBe(`A${car}B`)
+      }
+    }
+    // textul: cu / fără atribute, gol, deschis + închis gol, CDATA, entități; spațiile de așezare între elemente nu contează
+    for (const [x, t] of [['<w:t>A</w:t>', 'A'], ['<w:t xml:space="preserve"> A </w:t>', ' A '], ['<w:t >A</w:t >', 'A'], ['<w:t/>', ''],
+      ['<w:t />', ''], ['<w:t></w:t>', ''], ['<w:t><![CDATA[A<B]]></w:t>', 'A<B'], ['<w:t>A&amp;B&#45;&#x2D;</w:t>', 'A&B--'],
+      ['\n  <w:t>A</w:t>\n', 'A']]) {
+      expect(analizaParagrafXml(`<w:p><w:r>${x}</w:r></w:p>`), x).toEqual({ text: t, necunoscute: [] })
+    }
+    // definițiile de tabulatori din formatarea paragrafului NU sunt text (o expresie tolerantă la scriere le-ar fi luat drept tab)
+    expect(analizaParagrafXml('<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/><w:tab w:val="clear" w:pos="1440" /></w:tabs>' +
+      '<w:rPr><w:b/></w:rPr></w:pPr><w:r><w:rPr><w:noProof/></w:rPr><w:t>A</w:t></w:r></w:p>')).toEqual({ text: 'A', necunoscute: [] })
+    // elemente cunoscute fără text vizibil: câmpuri (doar rezultatul se vede), semne de carte, corectură, comentarii, pagină
+    expect(analizaParagrafXml('<w:p><w:bookmarkStart w:id="0" w:name="x"/><w:proofErr w:type="spellStart"/><w:commentRangeStart w:id="1"/>' +
+      '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="T"/><w:textInput><w:default w:val="ZZ"/></w:textInput></w:ffData></w:fldChar></w:r>' +
+      '<w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+      '<w:r><w:lastRenderedPageBreak/><w:t>A</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:commentRangeEnd w:id="1"/>' +
+      '<w:r><w:commentReference w:id="1"/></w:r><w:bookmarkEnd w:id="0"/>' +
+      '<w:hyperlink r:id="x"><w:r><w:t>B</w:t></w:r></w:hyperlink><w:fldSimple w:instr="PAGE"><w:r><w:t>C</w:t></w:r></w:fldSimple>' +
+      '<w:sdt><w:sdtPr><w:alias w:val="Q"/></w:sdtPr><w:sdtContent><w:r><w:t>D</w:t></w:r></w:sdtContent></w:sdt><!-- nota --></w:p>'))
+      .toEqual({ text: 'ABCD', necunoscute: [] })
+    // și paragraful însuși poate fi închis cu spațiu („</w:p >”): nu se pierde, nu se lipește de următorul
+    expect(paragrafeDinXml('<w:body><w:p><w:r><w:t>A</w:t></w:r></w:p ><w:p ><w:r><w:t>B</w:t></w:r></w:p\n></w:body>')).toEqual(['A', 'B'])
+  })
+
+  it('r18: cratima nedespărțitoare / opțională, tab-ul și rândul nou în orice formă ajung în rubrică (Nr. -1 nu mai iese „sigur” 1)', async () => {
+    const baza = (await citesteNr('')).pv[0]
+    expect([baza.stare, baza.numar?.canonic]).toEqual(['sigur', '1'])
+    const lipit = (await citesteNr('', { intre: true })).pv[0]
+    expect([lipit.stare, lipit.numar?.canonic]).toEqual(['sigur', '12'])
+    for (const [el] of SEMNE) {
+      for (const f of FORME(el)) {
+        // între cifre: semnul tradus rupe numărul → nu mai e „sigur” (nici 12, nici 1)
+        const x = (await citesteNr(`<w:r>${f}</w:r>`, { intre: true })).pv[0]
+        expect(x.stare, f).toBe('de_verificat')
+        expect(x.motive.map(m => m.cod), f).not.toContain('semn_nerecunoscut')   // recunoscut: tradus, apoi refuzat de gramatică
+        // înaintea numărului: cratimele (nedespărțitoare / opțională) nu sunt spațiu → „Nr. -1” nu iese „sigur” 1 (constatarea r17);
+        // tab-ul / rândul nou sunt spațiu vizibil în act → „Nr. ⇥1” rămâne 1, citit sigur
+        const y = (await citesteNr(`<w:r>${f}</w:r>`)).pv[0]
+        if (['w:noBreakHyphen', 'w:softHyphen'].includes(el)) expect(y.stare, f).toBe('de_verificat')
+        else expect([y.stare, y.numar?.canonic], f).toEqual(['sigur', '1'])
+      }
+    }
+  })
+
+  it('r18: element nerecunoscut (simbol, element inventat, desen, formulă, text în afara lui <w:t>) = de verificat, „semn nerecunoscut în fișier”', async () => {
+    const cazuri = [
+      ['<w:r><w:sym w:font="Symbol" w:char="F02D"/></w:r>', '<w:sym>'],
+      ['<w:r><w:zzInventat /></w:r>', '<w:zzInventat>'],
+      ['<w:r><w:ptab w:relativeTo="margin" w:alignment="center" w:leader="none"/></w:r>', '<w:ptab>'],
+      ['<w:r><w:drawing><wp:inline><a:graphic/></wp:inline></w:drawing></w:r>', '<w:drawing>'],
+      ['<w:r><mc:AlternateContent><mc:Choice Requires="w14"><w14:x/></mc:Choice><mc:Fallback><w:t>-</w:t></mc:Fallback></mc:AlternateContent></w:r>', '<mc:AlternateContent>'],
+      ['<m:oMath><m:r><m:t>-</m:t></m:r></m:oMath>', '<m:oMath>'],
+      ['<w:r>-</w:r>', 'text în afara lui <w:t>'],
+      ['<w:r><w:tab>-</w:tab></w:r>', 'w:tab cu conținut'],
+      ['<w:r><w:noBreakHyphen><w:t>-</w:t></w:noBreakHyphen></w:r>', 'w:noBreakHyphen cu conținut'],
+      ['<w:zzNecunoscutInParagraf/>', '<w:zzNecunoscutInParagraf>'],
+    ]
+    for (const [xml, semn] of cazuri) {
+      const x = (await citesteNr(xml)).pv[0]
+      expect(x.stare, xml).toBe('de_verificat')
+      expect(x.motive, xml).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: `semn nerecunoscut în fișier: ${semn} (paragraful 2)` })
+    }
+  })
+
+  it('r18: ce nu se poate citi în tot documentul (antet / subsol, casetă de text, alt prefix Word) = PV-uri de verificat, sursa „citit incomplet”', async () => {
+    const subsolSym = SUBSOL.replace('<w:t xml:space="preserve">CTC</w:t>', '<w:t xml:space="preserve">C</w:t><w:sym w:char="F054"/><w:t xml:space="preserve">C</w:t>')
+    expect(subsolSym).not.toBe(SUBSOL)
+    const a = await citesteNr('', { subsol: subsolSym })
+    expect(a.pv[0].stare).toBe('de_verificat')
+    expect(a.pv[0].motive).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: <w:sym> în word/footer1.xml' })
+    expect(a.sursa.stare).toBe('citit_incomplet')
+    const caseta = `<w:p><w:r><w:t>Nota </w:t></w:r><w:r><w:pict><v:shape><v:textbox><w:txbxContent>${p('CASETA')}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>`
+    const b = await citesteNr('', { document: `<w:document ${W}><w:body>${corpNr('')}${caseta}<w:sectPr/></w:body></w:document>` })
+    expect(b.pv[0].motive).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: 1 paragrafe cu casetă de text sau neînchise (textul lor nu se citește)' })
+    // alt prefix legat de spațiul de nume Word: nimic nu se citește pe „w:”, dar fișierul NU iese „fără PVLA”
+    const altPrefix = `<x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body>${corpNr('').replace(/w:/g, 'x:')}</x:body></x:document>`
+    const c = await citesteNr('', { document: altPrefix })
+    expect(c.pv).toEqual([])
+    expect(c.sursa.stare).toBe('citit_incomplet')
+    expect(c.sursa.incertitudini).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: spațiul de nume Word legat de „x:”' })
+    const strict = `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body>${corpNr('')}</w:body></w:document>`
+    expect((await citesteNr('', { document: strict })).pv[0].stare).toBe('sigur')   // formatul „Strict” scrie tot „w:”
+    const altSpatiu = `<w:document xmlns:w="urn:altceva"><w:body>${corpNr('')}</w:body></w:document>`
+    expect((await citesteNr('', { document: altSpatiu })).pv[0].motive).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: prefixul „w:” legat de alt spațiu de nume' })
   })
 })
 
