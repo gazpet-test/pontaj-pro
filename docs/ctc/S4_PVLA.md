@@ -790,3 +790,6 @@ regulilor cărții (ecranul le propune). Abaterile de la schița din §2, cu mot
 
 Ce cere din `20270130a`: aplicarea exactă (detaliul celor 9 funcții S6 = blocul DETALII al revenirii ei; coloana `planse`) — inventarul funcțiilor
 `fn_ctc_` al S4a le cunoaște după nume și derivarea lanțului e scrisă pe listele S6. Nimic S6 nu se schimbă.
+
+Ce cere din `20270130b` (accesul la proiectul cărții în RPC-urile S0a / S0b, `docs/ctc/S0_ACCES_PROIECT.md`): rândul PCCVI și confirmarea PCCVI cu
+corpurile 20270130b (amprentele din `$pre$`). Ordinea livrării: 20270130a → 20270130b → 20270131a; revenirea: 20270131a întâi, apoi 20270130b.

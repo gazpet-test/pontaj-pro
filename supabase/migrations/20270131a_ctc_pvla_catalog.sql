@@ -12,7 +12,10 @@
 --   câmp cu câmp) și coloana planse — pentru că (a) inventarul funcțiilor fn_ctc_ al acestei migrări le cunoaște pe cele 9 după nume (orice altă fn_ctc_ =
 --   refuz) și (b) derivarea lanțului unei subtraversări (fn_ctc_pvla_lant_subtraversare, §2.1) e scrisă pe listele S6 de tip / metodă, citite din
 --   fn_ctc_subtraversari_optiuni() la aplicare (lista diferită = refuz). NU atinge niciun obiect S6 și nu cheamă la rulare nicio funcție S6 (revenirea
---   20270130a rămâne posibilă după revenirea acestei migrări). Ordinea livrării: 20270129a (aplicată) → 20270130a → 20270131a → PR-ul de ecran S4a.
+--   20270130a rămâne posibilă după revenirea acestei migrări). Ordinea livrării: 20270129a (aplicată) → 20270130a → 20270130b → 20270131a → PR-ul de ecran S4a.
+-- CE CERE din 20270130b (accesul la proiectul cărții în RPC-urile S0a / S0b, se aplică înaintea ei): rândul PCCVI și confirmarea PCCVI cu corpurile
+--   20270130b (blocul AMPRENTE DEPENDINTE de mai jos; corpurile S0a = refuz). Nu atinge nicio funcție 20270130b; revenirea 20270130b rămâne posibilă după
+--   revenirea acestei migrări.
 -- Ce face (obiecte NOI; o singură funcție existentă înlocuită, compatibil):
 --   1. fn_ctc_pvla_optiuni(): O SINGURĂ definiție a listelor S4 (lanțuri, formulare, granularități, obligativități + condiții, roluri, BM-uri, obiecte,
 --      cantități cu tip și unitate, câmpurile textelor, stările și tranzițiile textelor, setările regulilor cu valorile lor, coloanele PCCVI), citită de
@@ -166,7 +169,8 @@ BEGIN
     RAISE EXCEPTION '20270131a: listele S6 de tip / metoda difera de cele pe care e scrisa derivarea lantului; nimic schimbat';
   END IF;
   -- funcțiile chemate de funcțiile noi (L15: amprenta corpului fără CR, limbajul, volatilitatea, DEFINER, calea, proprietarul, EXECUTE): S0a, S2b-dependințe,
-  -- S9a (titularii), 20261018a (_hr_azi), 20270114a (fn_sud_drept), 20261209a (fn_executie_proiect_permis). Funcția S0a înlocuită (amprenta PCCVI) are corpul S0a.
+  -- S9a (titularii), 20261018a (_hr_azi), 20270114a (fn_sud_drept), 20261209a (fn_executie_proiect_permis). Funcția S0a înlocuită (amprenta PCCVI) are corpul S0a;
+  -- rândul PCCVI și confirmarea au corpurile 20270130b (accesul la proiectul cărții).
   -- >>> AMPRENTE DEPENDINTE (md5 = corpul livrat; generate / verificate de scripts/pglite/test_ctc_pvla_catalog_local.mjs)
   IF EXISTS (SELECT 1 FROM (VALUES
           ('public.fn_ctc_drept(boolean)', '124242759e54cc879530f250ad86f561', 'sql', 's', true, true),
@@ -178,8 +182,8 @@ BEGIN
           ('public.fn_ctc_pccvi_tipuri()', 'b21bcd9accdebd7ac28ad60880d57459', 'sql', 'i', false, true),
           ('public.fn_ctc_pccvi_amprenta(bigint)', 'eb78ad16a7725bed026049130b64a60f', 'sql', 's', false, true),
           ('public.fn_ctc_pccvi_garda()', '70f1a21b7c6fcfa8ede21cce8d8f4623', 'plpgsql', 'v', false, false),
-          ('public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', '5fc2dfe18d797c02b4de09dfc4ece97b', 'plpgsql', 'v', true, true),
-          ('public.fn_ctc_pccvi_confirma(bigint, text)', '2486f93588ec9505531a4780003ae5ba', 'plpgsql', 'v', true, true),
+          ('public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', '21d0e0be0a59a41d1c8185e908afe50f', 'plpgsql', 'v', true, true),
+          ('public.fn_ctc_pccvi_confirma(bigint, text)', '18a0230f4e73a26b19fbc73d5c78755c', 'plpgsql', 'v', true, true),
           ('public.fn_ctc_sudare_optiuni()', '885a6bbdc49d92f9c8a2f4810e80ce02', 'sql', 'i', false, true),
           ('public.fn_ctc_titulari_perioade_interne(bigint)', '18032f811621875e2dcf5581bb413450', 'sql', 's', false, false),
           ('public.fn_ctc_titulari_interne(bigint, text, date)', '0b234296ec408a5a6c7c41e9a92fa91b', 'sql', 's', false, false)
@@ -192,7 +196,7 @@ BEGIN
            OR has_function_privilege('authenticated', p.oid, 'EXECUTE') IS DISTINCT FROM a.exec_auth
            -- _hr_azi (20261018a) are EXECUTE și pentru alte roluri în producție (ca în verificarea de start a 20270121a): se verifică doar corpul / atributele
            OR (a.semnatura <> 'public._hr_azi()' AND (has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE')))) THEN
-    RAISE EXCEPTION '20270131a: functiile chemate (S0a / S9a / fn_sud_drept / fn_executie_proiect_permis / _hr_azi) lipsesc sau nu au amprentele livrate; nimic schimbat';
+    RAISE EXCEPTION '20270131a: functiile chemate (S0a / 20270130b / S9a / fn_sud_drept / fn_executie_proiect_permis / _hr_azi) lipsesc sau nu au amprentele livrate; nimic schimbat';
   END IF;
   -- ctc_pccvi_randuri (ținta FK-ului nou; amprenta o citește): coloanele, CHECK-urile și trigger-ele S0a EXACTE, RLS + politica + drepturile S0a
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text, ',' ORDER BY a.attnum) FROM pg_attribute a

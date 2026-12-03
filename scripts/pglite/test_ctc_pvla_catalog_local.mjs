@@ -1,5 +1,6 @@
 // Proba LOCALĂ a migrării 20270131a (CTC S4a: catalogul fazelor PVLA, textele fixe, regulile cărții, PCCVI pe coloane) pe PGlite — NU atinge nicio bază reală.
-// Baza = producția de diseară: scheletele S0a / S0b / S9a + migrările 20270122a, 20270123a, 20270126a, 20270127a, 20270129a și 20270130a (S6+) REALE, livrate
+// Baza = producția de diseară: scheletele S0a / S0b / S9a + migrările 20270122a, 20270123a, 20270126a, 20270127a, 20270129a, 20270130a (S6+) și 20270130b
+//   (accesul la proiectul cărții în RPC-urile S0a / S0b) REALE, livrate
 //   prin pașii runnerului (ca scripts/pglite/test_ctc_subtraversari_tcf_planse_local.mjs); _hr_azi cu corpul 20261018a VERBATIM (Europe/Bucharest).
 //   20270131a rulează ca runnerul: plafonul EXTINS 15000 + marcajele prologului + PAȘII REALI L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală
 //   (lm_fin); revenirea cu 2000.
@@ -30,7 +31,7 @@ const TMP = mkdtempSync(join(tmpdir(), 's4a_'))
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
 const NUME = '20270131a_ctc_pvla_catalog', NUME_REV = NUME + '_ROLLBACK'
-const NUME_S6 = '20270129a_ctc_subtraversari', NUME_S6C = '20270130a_ctc_subtraversari_tcf_planse'
+const NUME_S6 = '20270129a_ctc_subtraversari', NUME_S6C = '20270130a_ctc_subtraversari_tcf_planse', NUME_ACC = '20270130b_ctc_acces_proiect_carte'
 const NUME_S0A = '20270122a_ctc_carte_schelet', NUME_S0B = '20270123a_ctc_registru_documente', NUME_S9A = '20270126a_ctc_wps_sudori', NUME_S9AP = '20270127a_ctc_poanson_separator'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const F_DRY = `supabase/tests/${NUME}_dryrun.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`, F_PREVIEW = `supabase/tests/${NUME}_preview.sql`
@@ -40,6 +41,7 @@ const SCHELET_S9A = citeste(`supabase/tests/${NUME_S9A}_schelet.sql`)
 const MIG_S0A = citeste(`supabase/migrations/${NUME_S0A}.sql`), MIG_S0B = citeste(`supabase/migrations/${NUME_S0B}.sql`), MIG_S9A = citeste(`supabase/migrations/${NUME_S9A}.sql`)
 const MIG_S9AP = citeste(`supabase/migrations/${NUME_S9AP}.sql`), MIG_S6 = citeste(`supabase/migrations/${NUME_S6}.sql`), MIG_S6C = citeste(`supabase/migrations/${NUME_S6C}.sql`)
 const REV_S6C = citeste(`supabase/revenire/${NUME_S6C}_ROLLBACK.sql`), REV_S6 = citeste(`supabase/revenire/${NUME_S6}_ROLLBACK.sql`)
+const MIG_ACC = citeste(`supabase/migrations/${NUME_ACC}.sql`), REV_ACC = citeste(`supabase/revenire/${NUME_ACC}_ROLLBACK.sql`)
 const MIG_HR = citeste('supabase/migrations/20261018a_hr_decizii_registru.sql')
 const DRY = citeste(F_DRY)
 let MIG = citeste(F_MIG), REV = citeste(F_REV)
@@ -146,12 +148,12 @@ const DATE_PCCVI = CONFIG(1) + CONFIG(2)
   + cuJwt('EDITOR', `SELECT public.fn_ctc_pccvi_rand_salveaza(1, '4.15', 'lucrare_ascunsa', 'Lansarea | conductei', false, 'PVLA', 'confirmat')`)
   + cuJwt('EDITOR', `SELECT public.fn_ctc_pccvi_confirma(1, 'proba')`)
   + cuJwt('EDITOR', `SELECT public.fn_ctc_pccvi_rand_salveaza(2, '5', 'proba_presiune', 'Proba', true, NULL, 'extras')`)
-// baza = producția de diseară: S0a + S0b (5000) + S9a (15000) + S9a+ (5000) + S6 (15000) + S6+ (15000) aplicate prin runner; opțional datele PCCVI
-async function bazaNoua({ s6c = true, date = false } = {}) {
+// baza = producția de diseară: S0a + S0b (5000) + S9a (15000) + S9a+ (5000) + S6 (15000) + S6+ (15000) + 20270130b (15000) aplicate prin runner; opțional datele PCCVI
+async function bazaNoua({ s6c = true, acc = true, date = false } = {}) {
   const db = await PGlite.create()
   await db.exec(SCHELET_S0A); await db.exec(SCHELET_S0B); await db.exec(SCHELET_S9A); await db.exec(HR_AZI); await db.exec(DATE)
   const lant = [[NUME_S0A, MIG_S0A, PLAFON_STANDARD], [NUME_S0B, MIG_S0B, PLAFON_STANDARD], [NUME_S9A, MIG_S9A, PLAFON_LIVRARE], [NUME_S9AP, MIG_S9AP, PLAFON_STANDARD],
-    [NUME_S6, MIG_S6, PLAFON_LIVRARE], ...(s6c ? [[NUME_S6C, MIG_S6C, PLAFON_LIVRARE]] : [])]
+    [NUME_S6, MIG_S6, PLAFON_LIVRARE], ...(s6c ? [[NUME_S6C, MIG_S6C, PLAFON_LIVRARE]] : []), ...(s6c && acc ? [[NUME_ACC, MIG_ACC, PLAFON_LIVRARE]] : [])]
   for (const [n, t, p] of lant) {
     const a = await livreaza(db, t, { nume: n, plafon: p })
     if (!a.ok) throw new Error(`${n} nu se aplică pe schelet: ` + a.eroare)
@@ -251,7 +253,8 @@ console.log('1. sursele independente: starea 20270130a, străinele, amprentele d
     fn_ctc_drept: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_drept(')), fn_ctc_carte_drept: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_carte_drept(')),
     fn_ctc_config_optiuni: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_config_optiuni(')), fn_ctc_pccvi_tipuri: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_pccvi_tipuri(')),
     fn_ctc_pccvi_amprenta: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_pccvi_amprenta(')), fn_ctc_pccvi_garda: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_pccvi_garda(')),
-    fn_ctc_pccvi_rand_salveaza: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_pccvi_rand_salveaza(')), fn_ctc_pccvi_confirma: md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_pccvi_confirma(')),
+    // rândul PCCVI și confirmarea: corpurile 20270130b (accesul la proiectul cărții), nu cele S0a
+    fn_ctc_pccvi_rand_salveaza: md5(corp(MIG_ACC, 'CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_rand_salveaza(')), fn_ctc_pccvi_confirma: md5(corp(MIG_ACC, 'CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_confirma(')),
     fn_executie_proiect_permis: md5(corp(SCHELET_S0B, 'CREATE FUNCTION public.fn_executie_proiect_permis(')), fn_sud_drept: md5(corp(SCHELET_S0B, 'CREATE OR REPLACE FUNCTION public.fn_sud_drept(')),
     _hr_azi: md5(corp(MIG_HR, 'CREATE FUNCTION public._hr_azi()')), fn_ctc_sudare_optiuni: md5(ultimul(MIG_S9AP, 'CREATE OR REPLACE FUNCTION public.fn_ctc_sudare_optiuni()')),
     fn_ctc_titulari_perioade_interne: md5(corp(MIG_S9A, 'CREATE FUNCTION public.fn_ctc_titulari_perioade_interne(')),
@@ -260,6 +263,10 @@ console.log('1. sursele independente: starea 20270130a, străinele, amprentele d
   // constantele livrate de alte migrări (aceeași producție): fn_sud_drept / fn_ctc_config_optiuni din $pre$ 20270123a, _hr_azi din $pre$ 20270121a, S0a din $pre$ 20270130a
   const din = (t, f) => (t.match(new RegExp(`\\('public\\.${f}\\([^']*\\)', '([0-9a-f]{32})'`)) || [])[1]
   const MIG_S2B = citeste('supabase/migrations/20270121a_izometrie_ndt_drept_ctc.sql')
+  const detAcc = fn => (intre(MIG_ACC, '      -- >>> DETALII 20270130b', '      -- <<< DETALII 20270130b') || '').split('\n').map(l => (l.match(new RegExp(`^\\s*\\('${fn}\\(.*'corp_md5', '([0-9a-f]{32})'`)) || [])[1]).find(Boolean)
+  ok(asteptat.fn_ctc_pccvi_rand_salveaza === detAcc('fn_ctc_pccvi_rand_salveaza') && asteptat.fn_ctc_pccvi_confirma === detAcc('fn_ctc_pccvi_confirma')
+    && asteptat.fn_ctc_pccvi_confirma !== md5(corp(MIG_S0A, 'CREATE FUNCTION public.fn_ctc_pccvi_confirma(')),
+    'amprentele rândului PCCVI / confirmării = corpurile 20270130b (= DETALII livrate de 20270130b), nu cele S0a')
   ok(asteptat.fn_sud_drept === din(MIG_S0B, 'fn_sud_drept') && asteptat.fn_ctc_config_optiuni === din(MIG_S0B, 'fn_ctc_config_optiuni') && asteptat._hr_azi === din(MIG_S2B, '_hr_azi')
     && asteptat.fn_ctc_drept === din(MIG_S6C, 'fn_ctc_drept') && asteptat.fn_executie_proiect_permis === din(MIG_S6C, 'fn_executie_proiect_permis'),
     'amprentele din texte = constantele livrate de 20270121a / 20270123a / 20270130a (aceeași producție)')
@@ -442,6 +449,7 @@ for (const [eticheta, opt, motiv, pregatire, s6c = true] of [
   ['plafonul 15000 cu marcajul 5000', { plafon: 15000, marcajPlafon: 5000 }, /PLAFON_TRANZACTIE lipsa: 15000\/session marcaj 5000:\d+ /],
   ['fără pasul „înainte” L15 v2', { ag: false }, /AMPRENTA_GLOBALA_LIPSA/],
   ['20270130a neaplicată', {}, /20270130a \(S6\+\) nu e aplicata exact \(fn_ctc_subtraversare_salveaza: lipseste/, null, false],
+  ['20270130b neaplicată (corpurile PCCVI S0a)', {}, /functiile chemate .* lipsesc sau nu au amprentele livrate/, null, 'fara_20270130b'],
   ['anularea S6 schimbată', {}, /20270130a \(S6\+\) nu e aplicata exact \(fn_ctc_subtraversare_anuleaza\): corp_md5: are [0-9a-f]{32}, livrat 583edc45/, ANULEAZA_SCHIMBAT],
   ['listele S6 de tip schimbate', {}, /listele S6 de tip \/ metoda difera/, null, true, true],
   ['fn_sud_drept schimbată', {}, /functiile chemate .* lipsesc sau nu au amprentele livrate/, SUD_SCHIMBAT],
@@ -457,7 +465,7 @@ for (const [eticheta, opt, motiv, pregatire, s6c = true] of [
   ['INSERT pentru authenticated pe PCCVI', {}, /ctc_pccvi_randuri nu e in starea S0a/, 'GRANT INSERT ON public.ctc_pccvi_randuri TO authenticated'],
   ['profilul transgaz v1 retras', {}, /profilul transgaz v1 activ lipseste/, "UPDATE public.ctc_profil_versiuni SET stare = 'retrasa'"],
 ]) {
-  const b = await bazaNoua({ s6c })
+  const b = await bazaNoua(s6c === 'fara_20270130b' ? { acc: false } : { s6c })
   if (pregatire) await b.exec(pregatire)
   // listele S6: tipurile cu o valoare în plus (o funcție IMMUTABLE nouă cu același nume nu se poate: se rescrie corpul; detaliul S6 îl prinde întâi → scenariul își
   // ajustează și constanta STARE, ca refuzul să vină din verificarea listelor)
@@ -496,13 +504,14 @@ for (const [eticheta, opt, motiv, pregatire, s6c = true] of [
   await db.close()
 }
 {
-  // lanțul: S4a → S6+ → S6, desfăcut în ordine
+  // lanțul: S4a → 20270130b → S6+ → S6, desfăcut în ordine
   const db = await bazaNoua()
   const a = await livreaza(db, MIG)
   const v = await revino(db)
+  const vAcc = await livreaza(db, REV_ACC, { nume: NUME_ACC + '_ROLLBACK', plafon: PLAFON_REVENIRE, ag: false })
   const v6c = await livreaza(db, REV_S6C, { nume: NUME_S6C + '_ROLLBACK', plafon: PLAFON_REVENIRE, ag: false })
   const v6 = await livreaza(db, REV_S6, { nume: NUME_S6 + '_ROLLBACK', plafon: PLAFON_REVENIRE, ag: false })
-  ok(a.ok && v.ok && v6c.ok && v6.ok, 'lanțul: S4a aplicat, apoi revenirile S4a, S6+, S6 în ordine' + [a, v, v6c, v6].map(x => x.ok ? '' : ': ' + x.eroare).join(''))
+  ok(a.ok && v.ok && vAcc.ok && v6c.ok && v6.ok, 'lanțul: S4a aplicat, apoi revenirile S4a, 20270130b, S6+, S6 în ordine' + [a, v, vAcc, v6c, v6].map(x => x.ok ? '' : ': ' + x.eroare).join(''))
   await db.close()
 }
 // revenirea refuză cu câmpul numit, nimic schimbat: munca CTC din tabelele cărții, deriva după livrare
@@ -644,7 +653,7 @@ const SCEN = {
 }
 for (const [nume, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270131a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
-  ['P2 migrare: fără cererea amprentelor dependențelor', 'mig', [["    RAISE EXCEPTION '20270131a: functiile chemate (S0a / S9a / fn_sud_drept / fn_executie_proiect_permis / _hr_azi) lipsesc sau nu au amprentele livrate; nimic schimbat';\n", '']], 'sudSchimbat'],
+  ['P2 migrare: fără cererea amprentelor dependențelor', 'mig', [["    RAISE EXCEPTION '20270131a: functiile chemate (S0a / 20270130b / S9a / fn_sud_drept / fn_executie_proiect_permis / _hr_azi) lipsesc sau nu au amprentele livrate; nimic schimbat';\n", '']], 'sudSchimbat'],
   ['P3 migrare: fără corp_md5 în starea 20270130a', 'mig', [["     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);\n    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270131a: 20270130a (S6+) nu e aplicata exact (%): %; nimic schimbat', r.nume, v_rau;",
     "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);\n    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270131a: 20270130a (S6+) nu e aplicata exact (%): %; nimic schimbat', r.nume, v_rau;"]], 'anuleazaSchimbat'],
   ['P4 migrare: fără starea exactă a ctc_pccvi_randuri', 'mig', [["    RAISE EXCEPTION '20270131a: ctc_pccvi_randuri nu e in starea S0a (coloane / trigger-e / RLS / politica / drepturi); nimic schimbat';", '    NULL;']], 'pccviColoana'],

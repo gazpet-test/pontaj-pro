@@ -11,7 +11,7 @@
 #     final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
 # CE APLICĂ: scheletele S0a + S0b + S9a + schimbările migrărilor S0a / S0b (de după „END $stare$;”), S9a, S6 și S6+ (de după „END $pre$;”) până la
-#   postcondiții, extrase EXACT, FĂRĂ gărzile runnerului. 20270131a: partea de lock + citirea datelor din $pre$ (de la „-- L01 / L06 / L14: lock-ul” până la
+#   postcondiții, extrase EXACT, FĂRĂ gărzile runnerului; apoi 20270130b (LOCK-ul static + secțiunea „2. Corpurile noi”, ca proba ei de concurență). 20270131a: partea de lock + citirea datelor din $pre$ (de la „-- L01 / L06 / L14: lock-ul” până la
 #   „END $pre$;”, într-un DO propriu, cu lock_timeout 100ms ca $pre$) + schimbările până la postcondiții. Revenirea 20270131a: de la primul „LOCK TABLE”
 #   până la final, cu marcajul runnerului pus de probă. Aplicarea completă prin runner e pasul SEPARAT al coordonatorului.
 #
@@ -51,12 +51,13 @@ MIG_B="$RADACINA/supabase/migrations/20270123a_ctc_registru_documente.sql"
 MIG_C="$RADACINA/supabase/migrations/20270126a_ctc_wps_sudori.sql"
 MIG_D="$RADACINA/supabase/migrations/20270129a_ctc_subtraversari.sql"
 MIG_E="$RADACINA/supabase/migrations/20270130a_ctc_subtraversari_tcf_planse.sql"
+MIG_G="$RADACINA/supabase/migrations/20270130b_ctc_acces_proiect_carte.sql"
 MIG_F="$RADACINA/supabase/migrations/20270131a_ctc_pvla_catalog.sql"
 REV_F="$RADACINA/supabase/revenire/20270131a_ctc_pvla_catalog_ROLLBACK.sql"
 SCH_A="$RADACINA/supabase/tests/20270122a_ctc_carte_schelet_schelet.sql"
 SCH_B="$RADACINA/supabase/tests/20270123a_ctc_registru_documente_schelet.sql"
 SCH_C="$RADACINA/supabase/tests/20270126a_ctc_wps_sudori_schelet.sql"
-for f in "$MIG_A" "$MIG_B" "$MIG_C" "$MIG_D" "$MIG_E" "$MIG_F" "$REV_F" "$SCH_A" "$SCH_B" "$SCH_C"; do [ -r "$f" ] || { echo "lipseste $f" >&2; exit 2; }; done
+for f in "$MIG_A" "$MIG_B" "$MIG_C" "$MIG_D" "$MIG_E" "$MIG_G" "$MIG_F" "$REV_F" "$SCH_A" "$SCH_B" "$SCH_C"; do [ -r "$f" ] || { echo "lipseste $f" >&2; exit 2; }; done
 command -v python3 > /dev/null || { echo "refuz: python3 lipseste (extragerea SQL-ului)" >&2; exit 2; }
 export PGCLIENTENCODING=UTF8
 
@@ -132,11 +133,11 @@ for r in anon authenticated service_role; do
 done
 echo "     roluri de cluster create (si sterse la final): ${ROLURI_CREATE[*]:-niciunul}"
 if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\"" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
-python3 - "$SCH_A" "$SCH_B" "$SCH_C" "$MIG_A" "$MIG_B" "$MIG_C" "$MIG_D" "$MIG_E" "$MIG_F" "$REV_F" "$D" <<'PY'
+python3 - "$SCH_A" "$SCH_B" "$SCH_C" "$MIG_A" "$MIG_B" "$MIG_C" "$MIG_D" "$MIG_E" "$MIG_F" "$REV_F" "$D" "$MIG_G" <<'PY'
 import sys
-sch_a, sch_b, sch_c, mig_a, mig_b, mig_c, mig_d, mig_e, mig_f, rev_f, d = sys.argv[1:12]
+sch_a, sch_b, sch_c, mig_a, mig_b, mig_c, mig_d, mig_e, mig_f, rev_f, d, mig_g = sys.argv[1:13]
 citeste = lambda p: open(p, encoding='utf-8').read().replace('\r', '')
-SA, SB, SC, MA, MB, MC, MD, ME, MF, RF = map(citeste, (sch_a, sch_b, sch_c, mig_a, mig_b, mig_c, mig_d, mig_e, mig_f, rev_f))
+SA, SB, SC, MA, MB, MC, MD, ME, MF, RF, MG = map(citeste, (sch_a, sch_b, sch_c, mig_a, mig_b, mig_c, mig_d, mig_e, mig_f, rev_f, mig_g))
 open(d + '/schelet.sql', 'w', encoding='utf-8').write(SA + '\n' + SB + '\n' + SC)
 def sectiune(t, inc, sf, nume):
     if t.count(inc) != 1 or t.count(sf) != 1: sys.exit(nume + ': marcajele nu apar exact o data')
@@ -147,6 +148,11 @@ ddl_c = sectiune(MC, '\nEND $pre$;\n', '\n-- ─── 10. Postcondi', '20270126
 ddl_d = sectiune(MD, '\nEND $pre$;\n', '\n-- ─── 8. Postcondi', '20270129a')
 ddl_e = sectiune(ME, '\nEND $pre$;\n', '\n-- ─── 5. Postcondi', '20270130a')
 ddl_f = sectiune(MF, '\nEND $pre$;\n', '\n-- ─── 10. Postcondi', '20270131a')
+# 20270130b: LOCK-ul static + corpurile noi (aceeași extragere ca supabase/tests/20270130b_ctc_acces_proiect_carte_concurenta.sh)
+LOCK_G = 'LOCK TABLE public.ctc_carti IN SHARE ROW EXCLUSIVE MODE NOWAIT;'
+if MG.count('\n' + LOCK_G + '\n') != 1: sys.exit('20270130b: LOCK-ul static nu apare exact o data')
+ddl_g = "SET LOCAL lock_timeout = '100ms';\n" + LOCK_G + '\n' + sectiune(MG, '\n-- ─── 2. Corpurile noi', '\n-- ─── 3. Postcondi', '20270130b')
+if ddl_g.count('CREATE OR REPLACE FUNCTION public.') != 15: sys.exit('20270130b extrasa: astepta 15 functii')
 # lock-ul + citirea datelor din $pre$-ul 20270131a, EXACT, într-un DO propriu (aceleași setări ca $pre$: lock_timeout 100ms, search_path)
 INC_LOCK = '  -- L01 / L06 / L14: lock-ul'
 if MF.count(INC_LOCK) != 1: sys.exit('20270131a: marcajul lock-ului nu apare exact o data')
@@ -154,7 +160,7 @@ lock_f = MF[MF.index(INC_LOCK):MF.index('\nEND $pre$;\n') + 1]
 for obligatoriu in ('LOCK TABLE public.ctc_carti, public.ctc_profil_versiuni, public.ctc_pccvi_randuri IN SHARE ROW EXCLUSIVE MODE NOWAIT;', "set_config('gazpet.s4a_pccvi'"):
     if obligatoriu not in lock_f: sys.exit('lock-ul extras nu contine: ' + obligatoriu)
 lock_f = ("DO $lock$\nBEGIN\n  PERFORM set_config('lock_timeout', '100ms', true);\n  PERFORM set_config('search_path', 'public, pg_temp', true);\n" + lock_f + "END $lock$;\n")
-for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a'), (ddl_d, '20270129a'), (ddl_e, '20270130a'), (ddl_f, '20270131a'), (lock_f, '20270131a lock')):
+for ddl, nume in ((ddl_a, '20270122a'), (ddl_b, '20270123a'), (ddl_c, '20270126a'), (ddl_d, '20270129a'), (ddl_e, '20270130a'), (ddl_g, '20270130b'), (ddl_f, '20270131a'), (lock_f, '20270131a lock')):
     for interzis in ('DO $pre$', 'DO $stare$', 'DO $post$', "current_setting('gazpet.livrare_migrare'", "current_setting('gazpet.plafon_tranzactie'", 'ag_ina_'):
         if interzis in ddl: sys.exit(nume + ': sectiunea extrasa contine o garda a runnerului: ' + interzis)
 for obligatoriu in ('CREATE TABLE public.ctc_pvla_texte', 'CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_amprenta(', 'INSERT INTO public.ctc_pccvi_model'):
@@ -162,15 +168,15 @@ for obligatoriu in ('CREATE TABLE public.ctc_pvla_texte', 'CREATE OR REPLACE FUN
 if RF.count('\nLOCK TABLE ') != 2: sys.exit('revenirea: LOCK TABLE nu apare exact de doua ori')
 rev = RF[RF.index('\nLOCK TABLE ') + 1:]
 if 'DO $pre$' in rev or 'DROP TABLE public.ctc_pvla_texte;' not in rev: sys.exit('revenirea extrasa: forma neasteptata')
-for nume, text in (('ddl_a', ddl_a), ('ddl_b', ddl_b), ('ddl_c', ddl_c), ('ddl_d', ddl_d), ('ddl_e', ddl_e), ('mig_f', lock_f + ddl_f), ('rev_f', rev)):
+for nume, text in (('ddl_a', ddl_a), ('ddl_b', ddl_b), ('ddl_c', ddl_c), ('ddl_d', ddl_d), ('ddl_e', ddl_e), ('ddl_g', ddl_g), ('mig_f', lock_f + ddl_f), ('rev_f', rev)):
     open(d + '/' + nume + '.sql', 'w', encoding='utf-8').write(text)
-print('     extras: schelete, S0a %d, S0b %d, S9a %d, S6 %d, S6+ %d, S4a %d (lock %d), revenirea S4a %d caractere' % (len(ddl_a), len(ddl_b), len(ddl_c), len(ddl_d), len(ddl_e), len(ddl_f), len(lock_f), len(rev)))
+print('     extras: schelete, S0a %d, S0b %d, S9a %d, S6 %d, S6+ %d, 20270130b %d, S4a %d (lock %d), revenirea S4a %d caractere' % (len(ddl_a), len(ddl_b), len(ddl_c), len(ddl_d), len(ddl_e), len(ddl_g), len(ddl_f), len(lock_f), len(rev)))
 PY
 ok $? "SQL-ul extras (scheletele, schimbarile, 20270131a cu lock-ul, revenirea)"
 [ "$esec" = 0 ] || exit 1
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletele"
-for x in a b c d e; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/ddl_$x.sql" > /dev/null; ok $? "schimbarea ddl_$x (o tranzactie)"; done
-astept '0|0' "$(q "$STARE_31")" "starea de pornire = 20270130a (fara S4a)"
+for x in a b c d e g; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/ddl_$x.sql" > /dev/null; ok $? "schimbarea ddl_$x (o tranzactie)"; done
+astept '0|0' "$(q "$STARE_31")" "starea de pornire = 20270130a + 20270130b (fara S4a)"
 [ "$esec" = 0 ] || exit 1
 
 # ── fixturile: doi editori CTC (ED = responsabil CTC), un viewer RTE, un proiect, o carte cu configurație (prin RPC-ul S0a) și un rând PCCVI confirmat ──
