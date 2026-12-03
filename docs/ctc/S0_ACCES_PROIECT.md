@@ -87,7 +87,8 @@ Ordinea: 20270130a → 20270130b → 20270131a (S4a) → **20270201a** → PR-ul
    veche și pe cea nouă și, când legătura s-a schimbat, dreptul pe entitatea referită. **De ce nu la COMMIT** (cum spunea varianta A): runnerul L15 refuză
    obiectele amânabile într-o livrare cu plafon (`PLAFON_AMANABIL`: cod rulat la COMMIT, după garda de timp); o cerere a unui client (PostgREST) e o singură
    instrucțiune, iar nicio RPC nu scrie în `ctc_documente_carte`, deci sfârșitul instrucțiunii e ultimul pas înaintea COMMIT-ului. De ce pe instrucțiune și
-   nu pe rând: o verificare pe rând ar trece primul rând înaintea așteptării celui de-al doilea.
+   nu pe rând: o verificare pe rând ar trece primul rând înaintea așteptării celui de-al doilea. Rândurile UPDATE se împerechează după id: garda BEFORE
+   refuză (23514) schimbarea id-ului unui rând pe o sursă nouă (înainte sau după); pe sursele vechi id-ul se schimbă ca azi, fără nicio verificare nouă.
 4. **Reîncercarea S6** (`fn_ctc_subtraversare_salveaza` / `_anuleaza`): RETRY (dreptul + accesul reverificate când cheia există — poate după așteptarea
    unei cereri necomise) + FINAL (înaintea rezultatului, după toate lock-urile și scrierile).
 5. **Restul S4a** (`fn_ctc_pccvi_coloane_salveaza`): reîncercarea cu aceeași cheie întoarce rezultatul PRIMEI salvări (rândul scris atunci e păstrat în

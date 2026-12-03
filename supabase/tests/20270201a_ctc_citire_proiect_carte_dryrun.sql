@@ -318,6 +318,13 @@ BEGIN
     pg_temp.dr_v('c1'), v_d), '42501');
   PERFORM pg_temp.dr_cere('t_garda fara acces (sursa veche -> noua)', 'rv', format('UPDATE public.ctc_documente_carte SET sursa = ''registru'', fisier_bucket = ''ctc-documente'', referinta_id = %s WHERE carte_id = %s AND sursa = ''upload''', v_d, pg_temp.dr_v('c1')), '42501');
   INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES (pg_temp.dr_u('rv'), pg_temp.dr_v('p1'), 'viewer');
+  -- id-ul (review r1 P2): pe un rand pe SURSE VECHI, rs (restrans la P2, steagul vechi) schimba id-ul pe c1 = ca azi (ok); pe un rand pe o sursa NOUA,
+  -- chiar ed (nerestrans) = 23514 (id-ul legaturilor e imuabil: garda de la sfarsitul instructiunii le imperecheaza dupa id)
+  PERFORM pg_temp.dr_cere('t_garda id (sursa veche, alt proiect)', 'rs', format('UPDATE public.ctc_documente_carte SET id = id + 1000000 WHERE carte_id = %s AND sursa = ''upload''', pg_temp.dr_v('c1')), 'ok');
+  IF NOT EXISTS (SELECT 1 FROM public.ctc_documente_carte WHERE carte_id = pg_temp.dr_v('c1') AND sursa = 'upload' AND id > 1000000) THEN
+    RAISE EXCEPTION 't_garda FAIL: schimbarea id-ului unui rand pe sursa veche n-a avut loc (0 randuri)';
+  END IF;
+  PERFORM pg_temp.dr_cere('t_garda id (sursa noua)', 'ed', format('UPDATE public.ctc_documente_carte SET id = id + 2000000 WHERE carte_id = %s AND sursa = ''registru''', pg_temp.dr_v('c2')), '23514');
   PERFORM set_config('dry.amp', pg_temp.dr_amprenta(), true);
   RAISE NOTICE 'DRY 20270201a t_garda OK';
 END $t$;

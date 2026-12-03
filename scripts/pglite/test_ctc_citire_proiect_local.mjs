@@ -209,7 +209,7 @@ const undeDin = e => ((String(e.where || '').match(/PL\/pgSQL function (?:public
 async function ca (db, cont, sql, { proba = false } = {}) {
   await db.exec(`BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '${U[cont]}', true);`)
   let r, n
-  try { r = await db.query(sql); n = Number((await db.query(`SELECT current_setting('test.n', true) AS n`)).rows[0].n || 0) }
+  try { r = await db.query(sql); const c = (await db.query(`SELECT current_setting('test.n', true) AS n, current_setting('test.nb', true) AS nb`)).rows[0]; n = { a: Number(c.n || 0), b: Number(c.nb || 0) } }
   catch (e) { await db.exec('ROLLBACK'); return { code: e.code, message: e.message, unde: undeDin(e) } }
   try { await db.exec(proba ? 'ROLLBACK' : 'COMMIT'); return { rows: r.rows, n } } catch (e) { try { await db.exec('ROLLBACK') } catch { /* închisă */ } return { code: e.code, message: e.message, unde: 'commit' } }
 }
@@ -301,6 +301,13 @@ console.log('1. sursele independente: corpurile, blocurile, DETALII, STARE 20270
   const gN = bloc(MIG, 'fn_ctc_doc_sursa_garda').split('\n'), iP = gN.findIndex(l => l.startsWith('  -- >>> 20270201a: accesul'))
   ok(iP > 0 && gN[iP - 1] === '  END IF;' && /fn_ctc_carte_drept\(NEW\.carte_id, true\)\) THEN$/.test(gN[iP - 3]) && gN[iP + 1].includes("(v_vechi_nou AND NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = OLD.carte_id), false), false)) OR (TG_OP <> 'DELETE' AND NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = NEW.carte_id), false), false))"),
     'garda BEFORE: blocul de acces imediat după dreptul pe carte, pe cartea veche (sursă nouă înainte) și pe cea nouă (nu la ștergere)')
+  const gBloc = blocuriDin(bloc(MIG, 'fn_ctc_doc_sursa_garda'))[0]?.text || ''
+  ok(/IF TG_OP = 'UPDATE' AND NEW\.id IS DISTINCT FROM OLD\.id THEN\n\s+RAISE EXCEPTION '[^']+' USING ERRCODE = '23514';/.test(gBloc),
+    'garda BEFORE: id-ul unui rând pe o sursă nouă (înainte sau după) nu se schimbă (împerecherea gărzii de la sfârșitul instrucțiunii e exactă) — review r1 P2')
+  // S4a (review r1 P1): pe calea cheii vechi rândul de acum se citește O SINGURĂ dată și chiar rândul verificat se întoarce (fără o a doua citire)
+  const s4Bloc = (blocuriDin(bloc(MIG, 'fn_ctc_pccvi_coloane_salveaza')).find(b => b.titlu.startsWith('reîncercarea întoarce')) || {}).text || ''
+  ok((s4Bloc.match(/SELECT k\.\* INTO v_k/g) || []).length === 1 && /RAISE EXCEPTION [^\n]+ USING ERRCODE = '40001';\n\s+END IF;\n\s+RETURN v_k;$/.test(s4Bloc),
+    'S4a, cheia veche: o singură citire a rândului, verificat și întors în același bloc (review r1 P1)')
   // DETALII aplicate / noi, STARE 20270131a
   const randuri = (t, a, b) => (intre(t, a, b) || '').split('\n').slice(1).map(l => l.trim().replace(/,$/, '')).filter(Boolean)
   const asteptatVechi = TINTE.map(([fn, , rev]) => detaliiRev(rev, fn)[0])
@@ -478,8 +485,18 @@ BEGIN
   PERFORM set_config('test.n', n::text, false);
   IF n > coalesce(nullif(current_setting('test.limita', true), ''), '1000000')::integer THEN RETURN false; END IF;
   RETURN p_scriere IS NOT NULL AND (public.fn_executie_acces_nerestrans() OR (p_proiect IS NOT NULL AND p_proiect = ANY (public.fn_executie_acces_lista(p_scriere))));
-END $f$;`
-const lim = async (db, l) => db.exec(`SELECT set_config('test.n', '0', false), set_config('test.limita', '${l}', false)`)
+END $f$;
+-- dreptul pe buletinele NDT (S2b) cu numărătoare proprie: „da” la primele test.limita_b apeluri, „nu” după; citirea fișierului (fn_sud_drept) = „da”
+-- (regulile reale S2b nu se probează aici: proba privește DOAR reverificarea lor de către garda de la sfârșitul instrucțiunii)
+CREATE OR REPLACE FUNCTION public.fn_sud_drept_buletine(p_proiect bigint) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE n integer := coalesce(nullif(current_setting('test.nb', true), ''), '0')::integer + 1;
+BEGIN
+  PERFORM set_config('test.nb', n::text, false);
+  RETURN n <= coalesce(nullif(current_setting('test.limita_b', true), ''), '1000000')::integer;
+END $f$;
+CREATE OR REPLACE FUNCTION public.fn_sud_drept(p_proiect bigint, p_nivel text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$;`
+const lim = async (db, l, lb = 1000000) => db.exec(`SELECT set_config('test.n', '0', false), set_config('test.limita', '${l}', false), set_config('test.nb', '0', false), set_config('test.limita_b', '${lb}', false)`)
 const LEAGA_DOC = d => `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (2, 'PVLA', 'proba', 900, 'registru', 'ctc-documente', ${Number(d)})`
 // scenariile pe o bază (migrarea dată, injecția pusă), ca RESTRANS pe cartea B (proiectul lui): rezultatul fiecărui pas = „ok” / „cod@funcția care a
 // refuzat”. CALIBRAREA (pe migrarea ORIGINALĂ, apoi aceleași limite pe mutanți): martorul fiecărui scenariu numără apelurile funcției de acces (N); cu
@@ -495,15 +512,22 @@ async function injectie (text, L = null) {
     // de acces injectată) și ar schimba cererea, nu doar verificarea probată
     const ids = (await db.query(`SELECT (SELECT min(id) FROM public.ctc_registru_documente WHERE carte_id = 2) AS d, (SELECT min(id) FROM public.ctc_pccvi_randuri WHERE carte_id = 2) AS r`)).rows[0]
     const R_B = String(ids.r), LEAGA = LEAGA_DOC(ids.d)
+    // un buletin NDT confirmat pe proiectul cărții B (scris ca proprietar), legat ca sursă „buletin_ndt”
+    const idB = (await db.query(`INSERT INTO public.sud_buletine (proiect_id, tronson_id, metoda, numar, numar_cheie, data_buletin, fisier_path, fisier_nume, fisier_sha256, stare, incarcat_de, confirmat_de, confirmat_la)
+      VALUES (2, 2, 'PM', 'PB-1', 'PB1', DATE '2026-11-02', '2/2/pb1.pdf', 'pb1.pdf', repeat('b', 64), 'confirmat', '${U.EDITOR}', '${U.EDITOR}', now()) RETURNING id`)).rows[0].id
+    const LEAGA_NDT = `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (2, 'NDT', 'proba', 901, 'buletin_ndt', 'izo-ndt', ${Number(idB)})`
     const R = {}, N = {}
     const rez = r => r.code ? `${r.code}@${r.unde}` : 'ok'
     const pas = async (k, l, sql, o) => { await lim(db, l); const r = await ca(db, 'RESTRANS', sql, o); R[k] = rez(r); return r }
-    const martor = async (k, sql, o) => { await lim(db, 1000000); const r = await ca(db, 'RESTRANS', sql, o); R[k + '_martor'] = rez(r); N[k] = r.n; return r }
+    const martor = async (k, sql, o) => { await lim(db, 1000000); const r = await ca(db, 'RESTRANS', sql, o); R[k + '_martor'] = rez(r); N[k] = r.n?.a; return r }
     const lm = k => (L ? L[k] : N[k]) - 1
     // garda surselor: PRE (BEFORE, apelul 1) și garda de la sfârșitul instrucțiunii (ultimul apel)
     await martor('garda', LEAGA)
     await pas('garda_final', lm('garda'), LEAGA)
     await pas('garda_pre', 0, LEAGA)
+    // dreptul pe buletinul NDT retras DUPĂ garda BEFORE (ultimul apel al dreptului pe buletine = garda de la sfârșitul instrucțiunii); accesul rămâne
+    { await lim(db, 1000000); const r = await ca(db, 'RESTRANS', LEAGA_NDT); R.ndt_martor = rez(r); N.ndt = r.n?.b }
+    { await lim(db, 1000000, (L ? L.ndt : N.ndt) - 1); R.ndt_final = rez(await ca(db, 'RESTRANS', LEAGA_NDT)) }
     // S6 salvarea (FINAL = ultimul apel) și reîncercarea (RETRY = ultimul apel pe calea reîncercării)
     const k6 = '00000000-0000-4000-8000-00000000c601'
     await martor('s6', `SELECT (${SUB(globalThis.crypto.randomUUID(), 2, 'TA7')}).id`, { proba: true })
@@ -538,6 +562,7 @@ async function injectie (text, L = null) {
 }
 const ASTEPTAT = {
   garda_martor: 'ok', garda_final: '42501@fn_ctc_doc_sursa_garda_final', garda_pre: '42501@fn_ctc_doc_sursa_garda',
+  ndt_martor: 'ok', ndt_final: '42501@fn_ctc_doc_sursa_garda_final',
   s6_martor: 'ok', s6_final: '42501@fn_ctc_subtraversare_salveaza', s6_facut: 'ok', s6_retry_martor: 'ok', s6_retry: '42501@fn_ctc_subtraversare_salveaza',
   anul_martor: 'ok', anul_final: '42501@fn_ctc_subtraversare_anuleaza', anul_facut: 'ok', anul_retry_martor: 'ok', anul_retry: '42501@fn_ctc_subtraversare_anuleaza',
   s4a_martor: 'ok', s4a_final: '42501@fn_ctc_pccvi_coloane_salveaza', s4a_veche_aceeasi: 'ok', s4a_veche_depasita: '40001', s4a_noua_prima: 'ok',
@@ -565,6 +590,10 @@ for (const [eticheta, inl, cheie] of [
   ['garda fără PRE (accesul se verifică doar la sfârșitul instrucțiunii)', () => scoateBloc('fn_ctc_doc_sursa_garda', 'accesul la proiectul'), 'garda_pre'],
   ['garda de la sfârșitul instrucțiunii fără acces (inserare)', () => FINAL_FARA_ACCES, 'garda_final'],
   ['garda de la sfârșitul instrucțiunii lipsă la inserare', () => [['CREATE TRIGGER trg_ctc_doc_sursa_garda_final_ins AFTER INSERT ON public.ctc_documente_carte\n  REFERENCING NEW TABLE AS noi FOR EACH STATEMENT EXECUTE FUNCTION public.fn_ctc_doc_sursa_garda_final();', '']], 'garda_final'],
+  ['garda de la sfârșitul instrucțiunii fără verificarea buletinului NDT (inserare)', () => [["FROM noi n WHERE n.sursa NOT IN ('upload', 'arhiva_comenzi') AND n.sursa = 'buletin_ndt'",
+    "FROM noi n WHERE n.sursa NOT IN ('upload', 'arhiva_comenzi') AND n.sursa = 'buletin_ndt' AND false"]], 'ndt_final'],
+  ['garda de la sfârșitul instrucțiunii fără fn_sud_drept_buletine (rămâne doar citirea fișierului, inserare)', () => [["AND coalesce(public.fn_sud_drept_buletine(b.proiect_id), false) AND coalesce(public.fn_sud_drept(b.proiect_id, 'citire'), false))) THEN\n      RAISE EXCEPTION 'ctc: buletinul NDT nu există, nu e al proiectului cărții sau nu ai dreptul pe el' USING ERRCODE = '42501';\n    END IF;\n    IF EXISTS (SELECT 1 FROM noi n WHERE n.sursa NOT IN ('upload', 'arhiva_comenzi') AND n.sursa = 'probe'",
+    "AND coalesce(public.fn_sud_drept(b.proiect_id, 'citire'), false))) THEN\n      RAISE EXCEPTION 'ctc: buletinul NDT nu există, nu e al proiectului cărții sau nu ai dreptul pe el' USING ERRCODE = '42501';\n    END IF;\n    IF EXISTS (SELECT 1 FROM noi n WHERE n.sursa NOT IN ('upload', 'arhiva_comenzi') AND n.sursa = 'probe'"]], 'ndt_final'],
   ['S6 salvarea fără FINAL', () => scoateBloc('fn_ctc_subtraversare_salveaza', 'înaintea rezultatului'), 's6_final'],
   ['S6 salvarea fără RETRY', () => scoateBloc('fn_ctc_subtraversare_salveaza', 'reîncercare \\('), 's6_retry'],
   ['S6 anularea fără FINAL', () => scoateBloc('fn_ctc_subtraversare_anuleaza', 'înaintea rezultatului'), 'anul_final'],

@@ -62,9 +62,12 @@ const TINTE = [
     // PRE: imediat după IF-ul dreptului pe carte (cartea veche la mutare / întoarcere / ștergere, cartea nouă la scriere)
     const d = unic(L, l => l.startsWith('  IF auth.uid() IS NULL OR (v_vechi_nou AND NOT public.fn_ctc_carte_drept(OLD.carte_id, true))'), 'garda: IF-ul dreptului')
     const e = L.findIndex((l, n) => n > d && l === '  END IF;')
-    return [[e, bloc('  ', 'accesul la proiectul cărții (citire în Execuție), imediat după dreptul pe carte: cartea veche (mutare / întoarcere / ștergere) și cartea nouă', [
+    return [[e, bloc('  ', 'accesul la proiectul cărții (citire în Execuție), imediat după dreptul pe carte: cartea veche (mutare / întoarcere / ștergere) și cartea nouă; id-ul unui rând pe o sursă nouă (înainte sau după) nu se schimbă (garda de la sfârșitul instrucțiunii împerechează rândurile după id)', [
       `IF (v_vechi_nou AND NOT ${acces('OLD.carte_id')}) OR (TG_OP <> 'DELETE' AND NOT ${acces('NEW.carte_id')}) THEN`,
       `  RAISE EXCEPTION '${M_SURSA}' USING ERRCODE = '42501';`,
+      'END IF;',
+      "IF TG_OP = 'UPDATE' AND NEW.id IS DISTINCT FROM OLD.id THEN",
+      "  RAISE EXCEPTION 'ctc: id-ul unui rând legat de o sursă din arhive nu se schimbă' USING ERRCODE = '23514';",
       'END IF;'])]]
   }],
   ['fn_ctc_subtraversare_salveaza', M_S6C, `supabase/revenire/${M_S6C}_ROLLBACK.sql`, L => s6(L, 'public.fn_ctc_carte_drept(p_carte, true)', acces('p_carte'))],
@@ -74,7 +77,7 @@ const TINTE = [
     // reîncercarea: rezultatul PRIMEI salvări din jurnal (după reverificarea dreptului / accesului deja existentă în corpul S4a)
     const r = unic(L, l => l === '    SELECT k.* INTO v_k FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand; RETURN v_k;', 'S4a: întoarcerea reîncercării')
     if (L[r - 1] !== '    END IF;' || !/fn_executie_proiect_permis/.test(L[r - 3])) throw new Error('S4a: reîncercarea nu are reverificarea dreptului înainte')
-    ins.push([r - 1, bloc('    ', 'reîncercarea întoarce rezultatul PRIMEI salvări (rândul scris atunci, păstrat în jurnal), nu starea de acum; o cheie scrisă înainte de 20270201a (doar rand_id + versiune): rândul de acum DOAR dacă e aceeași versiune (deci același conținut), altfel 40001', [
+    ins.push([r - 1, bloc('    ', 'reîncercarea întoarce rezultatul PRIMEI salvări (rândul scris atunci, păstrat în jurnal), nu starea de acum; o cheie scrisă înainte de 20270201a (doar rand_id + versiune): rândul de acum, citit O SINGURĂ dată, DOAR dacă e aceeași versiune (deci același conținut), altfel 40001; rândul de după bloc nu mai e atins', [
       "IF v_rez ? 'rand' THEN",
       "  v_k := jsonb_populate_record(NULL::public.ctc_pccvi_coloane, v_rez -> 'rand');",
       '  RETURN v_k;',
@@ -82,7 +85,8 @@ const TINTE = [
       'SELECT k.* INTO v_k FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand;',
       "IF v_k.versiune IS DISTINCT FROM (v_rez ->> 'versiune')::integer THEN",
       "  RAISE EXCEPTION 'ctc: salvarea cu această cheie s-a făcut (v%), dar coloanele s-au schimbat după ea (acum %); reîncarcă', v_rez ->> 'versiune', coalesce('v' || v_k.versiune, 'fără coloane') USING ERRCODE = '40001';",
-      'END IF;'])])
+      'END IF;',
+      'RETURN v_k;'])])
     // rândul jurnalului ÎNLOCUIT: rezultatul păstrează și rândul scris
     const vechi = "  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('rand_id', v_k.rand_id, 'versiune', v_k.versiune), proiect_id = v_proiect WHERE i.cheie = p_cheie;"
     const j = unic(L, l => l === vechi, 'S4a: rândul jurnalului')
@@ -204,9 +208,10 @@ BEGIN
     END IF;
 ${SURSA(`FROM noi n WHERE n.sursa NOT IN ${SURSE_VECHI}`)}
   ELSIF TG_OP = 'UPDATE' THEN
-    -- cartea NOUĂ: rândul e pe o sursă nouă acum sau era înainte (fără pereche după id = cerut)
+    -- cartea NOUĂ: rândul e pe o sursă nouă acum sau era înainte. Împerecherea după id e exactă pe rândurile cu o sursă nouă (garda BEFORE refuză
+    -- schimbarea id-ului lor); un rând pe surse vechi cu id-ul schimbat rămâne fără pereche și NU e verificat (sursele vechi exact ca azi)
     IF EXISTS (SELECT 1 FROM noi n LEFT JOIN vechi o ON o.id = n.id
-                WHERE (n.sursa NOT IN ${SURSE_VECHI} OR o.id IS NULL OR o.sursa NOT IN ${SURSE_VECHI}) AND ${DREPT_ACCES('n.carte_id')}) THEN
+                WHERE (n.sursa NOT IN ${SURSE_VECHI} OR (o.id IS NOT NULL AND o.sursa NOT IN ${SURSE_VECHI})) AND ${DREPT_ACCES('n.carte_id')}) THEN
       RAISE EXCEPTION '${M_SURSA}' USING ERRCODE = '42501';
     END IF;
 ${SURSA(`FROM noi n LEFT JOIN vechi o ON o.id = n.id WHERE n.sursa NOT IN ${SURSE_VECHI}

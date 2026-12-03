@@ -316,9 +316,12 @@ BEGIN
      OR (TG_OP <> 'DELETE' AND NOT public.fn_ctc_carte_drept(NEW.carte_id, true)) THEN
     RAISE EXCEPTION 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
-  -- >>> 20270201a: accesul la proiectul cărții (citire în Execuție), imediat după dreptul pe carte: cartea veche (mutare / întoarcere / ștergere) și cartea nouă
+  -- >>> 20270201a: accesul la proiectul cărții (citire în Execuție), imediat după dreptul pe carte: cartea veche (mutare / întoarcere / ștergere) și cartea nouă; id-ul unui rând pe o sursă nouă (înainte sau după) nu se schimbă (garda de la sfârșitul instrucțiunii împerechează rândurile după id)
   IF (v_vechi_nou AND NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = OLD.carte_id), false), false)) OR (TG_OP <> 'DELETE' AND NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = NEW.carte_id), false), false)) THEN
     RAISE EXCEPTION 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.id IS DISTINCT FROM OLD.id THEN
+    RAISE EXCEPTION 'ctc: id-ul unui rând legat de o sursă din arhive nu se schimbă' USING ERRCODE = '23514';
   END IF;
   -- <<< 20270201a
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
@@ -555,7 +558,7 @@ BEGIN
        OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
-    -- >>> 20270201a: reîncercarea întoarce rezultatul PRIMEI salvări (rândul scris atunci, păstrat în jurnal), nu starea de acum; o cheie scrisă înainte de 20270201a (doar rand_id + versiune): rândul de acum DOAR dacă e aceeași versiune (deci același conținut), altfel 40001
+    -- >>> 20270201a: reîncercarea întoarce rezultatul PRIMEI salvări (rândul scris atunci, păstrat în jurnal), nu starea de acum; o cheie scrisă înainte de 20270201a (doar rand_id + versiune): rândul de acum, citit O SINGURĂ dată, DOAR dacă e aceeași versiune (deci același conținut), altfel 40001; rândul de după bloc nu mai e atins
     IF v_rez ? 'rand' THEN
       v_k := jsonb_populate_record(NULL::public.ctc_pccvi_coloane, v_rez -> 'rand');
       RETURN v_k;
@@ -564,6 +567,7 @@ BEGIN
     IF v_k.versiune IS DISTINCT FROM (v_rez ->> 'versiune')::integer THEN
       RAISE EXCEPTION 'ctc: salvarea cu această cheie s-a făcut (v%), dar coloanele s-au schimbat după ea (acum %); reîncarcă', v_rez ->> 'versiune', coalesce('v' || v_k.versiune, 'fără coloane') USING ERRCODE = '40001';
     END IF;
+    RETURN v_k;
     -- <<< 20270201a
     SELECT k.* INTO v_k FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand; RETURN v_k;
   END IF;
@@ -645,9 +649,10 @@ BEGIN
       RAISE EXCEPTION 'ctc: sursă necunoscută' USING ERRCODE = '22023';
     END IF;
   ELSIF TG_OP = 'UPDATE' THEN
-    -- cartea NOUĂ: rândul e pe o sursă nouă acum sau era înainte (fără pereche după id = cerut)
+    -- cartea NOUĂ: rândul e pe o sursă nouă acum sau era înainte. Împerecherea după id e exactă pe rândurile cu o sursă nouă (garda BEFORE refuză
+    -- schimbarea id-ului lor); un rând pe surse vechi cu id-ul schimbat rămâne fără pereche și NU e verificat (sursele vechi exact ca azi)
     IF EXISTS (SELECT 1 FROM noi n LEFT JOIN vechi o ON o.id = n.id
-                WHERE (n.sursa NOT IN ('upload', 'arhiva_comenzi') OR o.id IS NULL OR o.sursa NOT IN ('upload', 'arhiva_comenzi')) AND (auth.uid() IS NULL OR NOT coalesce(public.fn_ctc_carte_drept(n.carte_id, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = n.carte_id), false), false))) THEN
+                WHERE (n.sursa NOT IN ('upload', 'arhiva_comenzi') OR (o.id IS NOT NULL AND o.sursa NOT IN ('upload', 'arhiva_comenzi'))) AND (auth.uid() IS NULL OR NOT coalesce(public.fn_ctc_carte_drept(n.carte_id, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = n.carte_id), false), false))) THEN
       RAISE EXCEPTION 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
     IF EXISTS (SELECT 1 FROM noi n LEFT JOIN vechi o ON o.id = n.id WHERE n.sursa NOT IN ('upload', 'arhiva_comenzi')
@@ -696,12 +701,12 @@ BEGIN
   -- cele 4 funcții schimbate (doar corpul) + cele 2 noi: detaliul LIVRAT, câmp cu câmp
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270201a (generate de scripts/pglite/genereaza_20270201a.cjs; corp_md5 = corpul din acest fișier, verificat de proba PGlite)
-      ('fn_ctc_doc_sursa_garda()', 'fn_ctc_doc_sursa_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'd26c7f0b7ce5396b41c20e60e51feb94')),
+      ('fn_ctc_doc_sursa_garda()', 'fn_ctc_doc_sursa_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '3747f5aa4afdd38d01908c5b4b83cd70')),
       ('fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,jsonb,text,date,text,text)', 'fn_ctc_subtraversare_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'd576d79e1e1e2a4238d1b3f88a7f68b7')),
       ('fn_ctc_subtraversare_anuleaza(uuid,bigint,integer,text)', 'fn_ctc_subtraversare_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '347ca3a95ba9737ef44bbdbd3f59de35')),
-      ('fn_ctc_pccvi_coloane_salveaza(uuid,bigint,integer,jsonb)', 'fn_ctc_pccvi_coloane_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_coloane', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'c3a9842f64f3df36f92c7cc02230348b')),
+      ('fn_ctc_pccvi_coloane_salveaza(uuid,bigint,integer,jsonb)', 'fn_ctc_pccvi_coloane_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_coloane', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '61baf84e23d4f57a70df116d185c8b4f')),
       ('fn_ctc_carte_citire(bigint)', 'fn_ctc_carte_citire', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'boolean', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '4827d750a7732ec642c96f2739199c78')),
-      ('fn_ctc_doc_sursa_garda_final()', 'fn_ctc_doc_sursa_garda_final', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '2372591558d91c623a300484cd276c38'))
+      ('fn_ctc_doc_sursa_garda_final()', 'fn_ctc_doc_sursa_garda_final', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '97cff7980a45cdd6397db2d926b9c420'))
       -- <<< DETALII 20270201a
     ) v(fn, nume, livrat) LOOP
     SELECT jsonb_build_object(
