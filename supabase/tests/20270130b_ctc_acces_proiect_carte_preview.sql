@@ -44,7 +44,7 @@ SELECT a.semnatura, md5(replace(p.prosrc, chr(13), '')) = a.amprenta AS egal, p.
   LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
  ORDER BY a.semnatura;
 
-\\echo === 1. cine ar fi afectat (DOAR numaratori): conturile cu modulul CTC, fara owner
+\echo === 1. cine ar fi afectat (DOAR numaratori): conturile cu modulul CTC, fara owner
 WITH ctc AS (
   SELECT u.profile_id, bool_or(u.access_level IN ('editor', 'admin')) AS scrie
     FROM public.user_module_access u JOIN public.profiles p ON p.id = u.profile_id

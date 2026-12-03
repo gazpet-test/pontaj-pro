@@ -201,6 +201,14 @@ console.log('0. validatorul runnerului, fișierele, detectorul porților, LOCK-u
     const b = readFileSync(join(ROOT, f))
     ok(!b.includes(13) && !(b[0] === 0xef && b[1] === 0xbb) && ![...b].some(x => x < 32 && x !== 10 && !(x === 9 && f.endsWith('.tsv'))), `${f}: LF, fără BOM, fără caractere de control (tab doar în .tsv)`)
   }
+  // comenzile psql din preview / dry-run (r4 P2: un „\\echo” dublat oprea preview-ul înaintea numărătorilor): fiecare linie care începe cu „\” e EXACT
+  // „\echo <text>”, cu un singur backslash; preview-ul are cele 6 secțiuni (0, 0a, 1, 2, 3, 4)
+  for (const f of [F_PREVIEW, F_DRY]) {
+    const meta = citeste(f).split('\n').filter(l => l.startsWith('\\'))
+    const rele = meta.filter(l => !/^\\echo [^\\]/.test(l))
+    const sectiuni = meta.map(l => (l.match(/^\\echo === (\w+)\./) || [])[1]).filter(Boolean).join(',')
+    ok(!rele.length && (f !== F_PREVIEW || sectiuni === '0,0a,1,2,3,4'), `${f}: comenzile psql = doar „\\echo <text>” cu un backslash (${meta.length}; secțiuni ${sectiuni || '-'})${rele.length ? ' RELE: ' + rele.join(' | ').slice(0, 120) : ''}`)
+  }
   let det
   try { det = { ok: true, out: execFileSync('node', [join(ROOT, 'scripts/izometrie/porti_regula.mjs')], { encoding: 'utf8', cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] }) } }
   catch (e) { det = { ok: false, out: String(e.stdout || '') + String(e.stderr || e.message) } }
