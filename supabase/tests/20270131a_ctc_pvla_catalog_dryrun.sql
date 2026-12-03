@@ -415,6 +415,13 @@ BEGIN
   IF pg_temp.pv_j('ed', format('SELECT public.fn_ctc_pvla_pccvi_preia_model(%L::uuid, %s) AS r', k, c)) -> 'r' IS DISTINCT FROM v THEN RAISE EXCEPTION 't_pccvi FAIL: retry'; END IF;
   v := pg_temp.pv_j('ed', format('SELECT public.fn_ctc_pvla_pccvi_preia_model(gen_random_uuid(), %s) AS r', c)) -> 'r';
   IF v IS DISTINCT FROM '{"inserate": 0, "existente": 47}'::jsonb THEN RAISE EXCEPTION 't_pccvi FAIL: a doua preluare %', v; END IF;
+  -- (review r1 P2) preluarea scrie forma canonica: salvarea IDENTICA imediat dupa preluare = 23505 pe FIECARE rand (versiunea si amprenta neschimbate)
+  FOR r IN SELECT k.rand_id FROM public.ctc_pccvi_coloane k WHERE k.carte_id = c ORDER BY k.rand_id LOOP
+    PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pccvi_coloane_salveaza(gen_random_uuid(), %s, 1, %L::jsonb)', r,
+      (SELECT jsonb_build_object('formular', to_jsonb(k.formular), 'semnatari', to_jsonb(k.semnatari), 'sondaj_proiectant', k.sondaj_proiectant, 'isc_participa', k.isc_participa,
+                                 'granularitate', k.granularitate, 'bm_cerute', to_jsonb(k.bm_cerute)) FROM public.ctc_pccvi_coloane k WHERE k.rand_id = r)), '23505');
+  END LOOP;
+  IF (SELECT count(*) FROM public.ctc_pccvi_coloane WHERE carte_id = c AND versiune = 1) <> 47 THEN RAISE EXCEPTION 't_pccvi FAIL: salvarea identica a schimbat versiunea'; END IF;
   PERFORM pg_temp.pv_refuza('vw', format('SELECT public.fn_ctc_pvla_pccvi_preia_model(gen_random_uuid(), %s)', c), '42501');
   -- coloanele: CAS (randul din model are v1), invalide, identice
   SELECT id INTO r FROM public.ctc_pccvi_randuri WHERE carte_id = c AND identificator = '4.30a';
@@ -475,6 +482,51 @@ BEGIN
   v := pg_temp.pv_j('ni', format('SELECT (SELECT count(*) FROM public.ctc_pvla_reguli WHERE carte_id IN (%s, %s)) + (SELECT count(*) FROM public.ctc_pccvi_coloane WHERE carte_id = %s) AS n', c1, c2, c1));
   IF (v ->> 'n')::int <> 0 THEN RAISE EXCEPTION 't_citire FAIL: contul fara modul vede randuri %', v; END IF;
   RAISE NOTICE 'DRY 20270131a t_citire OK';
+END $t$;
+
+-- ─── t_reincercare (review r1 P1): cerere reusita → accesul la proiect retras → aceeasi cerere (aceeasi cheie) = 42501, nu rezultatul vechi ─────
+DO $t$
+DECLARE v jsonb; v2 jsonb; c bigint := pg_temp.pv_v('c1'); r bigint;
+  q_pre text; q_col text; q_lg text; q_rt text; q_reg text; q_tp text; q_td text;
+BEGIN
+  SELECT id INTO r FROM public.ctc_pccvi_randuri WHERE carte_id = c AND identificator = '4.15';
+  q_pre := format('SELECT public.fn_ctc_pvla_pccvi_preia_model(%L::uuid, %s) AS r', 'd0000000-0000-4000-8000-000000013131', c);
+  q_col := format('SELECT * FROM public.fn_ctc_pccvi_coloane_salveaza(%L::uuid, %s, 1, %L::jsonb)', 'd0000000-0000-4000-8000-000000013132', r,
+                  '{"formular": ["pvla", "bm"], "semnatari": ["B", "E", "P"], "sondaj_proiectant": "da", "isc_participa": "nu", "granularitate": "traversare", "bm_cerute": ["izolatie_tub"]}');
+  q_lg := format('SELECT * FROM public.fn_ctc_pvla_pccvi_leaga(%L::uuid, %s, %L, %L, %L, %s)', 'd0000000-0000-4000-8000-000000013133', c, 'fir_curent', 'CULOAR', 'conducta', r);
+  q_reg := format('SELECT * FROM public.fn_ctc_pvla_reguli_noua(%L::uuid, %s, 2, %L::jsonb, %L)', 'd0000000-0000-4000-8000-000000013135', c,
+                  pg_temp.pv_setari('interzis', NULL, 'nu', '"necunoscut"'), 'reincercare');
+  q_tp := format('SELECT * FROM public.fn_ctc_pvla_text_propune(%L::uuid, %s, %L, %L, %L, %L, %L, %L, %L)', 'd0000000-0000-4000-8000-000000013136', c, 'fir_curent', 'LANSARE', 'conducta',
+                 'lansare Dn{dn}, L = {L_m} m – TRONSON {tronson}', 'Lansarea s-a realizat.', 'astuparea santului', 'propunere lansare');
+  -- cu accesul: fiecare reuseste, iar reincercarea intoarce acelasi rezultat
+  v := pg_temp.pv_j('ed', q_pre) -> 'r';
+  IF v IS DISTINCT FROM '{"inserate": 0, "existente": 47}'::jsonb OR pg_temp.pv_j('ed', q_pre) -> 'r' IS DISTINCT FROM v THEN RAISE EXCEPTION 't_reincercare FAIL: preluarea %', v; END IF;
+  v := pg_temp.pv_j('ed', q_col);
+  IF v ->> 'versiune' <> '2' OR pg_temp.pv_j('ed', q_col) ->> 'versiune' <> '2' THEN RAISE EXCEPTION 't_reincercare FAIL: coloanele %', v; END IF;
+  v := pg_temp.pv_j('ed', q_lg);
+  IF v ->> 'stare' <> 'activa' OR pg_temp.pv_j('ed', q_lg) ->> 'id' <> v ->> 'id' THEN RAISE EXCEPTION 't_reincercare FAIL: legatura %', v; END IF;
+  q_rt := format('SELECT * FROM public.fn_ctc_pvla_pccvi_retrage(%L::uuid, %s, %L)', 'd0000000-0000-4000-8000-000000013134', v ->> 'id', 'reincercare');
+  v2 := pg_temp.pv_j('ed', q_rt);
+  IF v2 ->> 'stare' <> 'retrasa' OR pg_temp.pv_j('ed', q_rt) ->> 'id' <> v2 ->> 'id' THEN RAISE EXCEPTION 't_reincercare FAIL: retragerea %', v2; END IF;
+  v := pg_temp.pv_j('ed', q_reg);
+  IF v ->> 'versiune' <> '3' OR pg_temp.pv_j('ed', q_reg) ->> 'id' <> v ->> 'id' THEN RAISE EXCEPTION 't_reincercare FAIL: regulile %', v; END IF;
+  v := pg_temp.pv_j('ct', q_tp);
+  IF v ->> 'stare' <> 'propus' OR pg_temp.pv_j('ct', q_tp) ->> 'id' <> v ->> 'id' THEN RAISE EXCEPTION 't_reincercare FAIL: propunerea %', v; END IF;
+  q_td := format('SELECT * FROM public.fn_ctc_pvla_text_decide(%L::uuid, %s, %L, %L, NULL)', 'd0000000-0000-4000-8000-000000013137', v ->> 'id', 'propus', 'confirma_rte');
+  v2 := pg_temp.pv_j('rt', q_td);
+  IF v2 ->> 'stare' <> 'aprobat_ctc_rte' OR pg_temp.pv_j('rt', q_td) ->> 'id' <> v2 ->> 'id' THEN RAISE EXCEPTION 't_reincercare FAIL: confirmarea %', v2; END IF;
+  -- accesul la P1 retras (contul devine restrans la P3); dreptul pe modulul CTC ramane
+  INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel)
+  SELECT pg_temp.pv_u(k), (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'DRY-S4A-P3'), 'editor' FROM unnest(ARRAY['ed', 'ct', 'rt']) k;
+  IF NOT (pg_temp.pv_j('ed', format('SELECT public.fn_ctc_carte_drept(%s, true) AS d', c)) ->> 'd')::boolean THEN RAISE EXCEPTION 't_reincercare FAIL: dreptul CTC pierdut'; END IF;
+  PERFORM pg_temp.pv_refuza('ed', q_pre, '42501');
+  PERFORM pg_temp.pv_refuza('ed', q_col, '42501');
+  PERFORM pg_temp.pv_refuza('ed', q_lg, '42501');
+  PERFORM pg_temp.pv_refuza('ed', q_rt, '42501');
+  PERFORM pg_temp.pv_refuza('ed', q_reg, '42501');
+  PERFORM pg_temp.pv_refuza('ct', q_tp, '42501');
+  PERFORM pg_temp.pv_refuza('rt', q_td, '42501');
+  RAISE NOTICE 'DRY 20270131a t_reincercare OK';
   RAISE NOTICE 'DRY 20270131a TOTUL OK';
 END $t$;
 ROLLBACK;

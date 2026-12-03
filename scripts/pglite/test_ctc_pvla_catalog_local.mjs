@@ -183,7 +183,7 @@ async function ca(db, cont, sql, params = [], { rol = 'authenticated' } = {}) {
   try { const r = await db.query(sql, params); await db.exec('COMMIT'); return { rows: r.rows } }
   catch (e) { await db.exec('ROLLBACK'); return { code: e.code, message: e.message } }
 }
-const BLOCURI_DRY = ['t_drept OK', 't_catalog OK', 't_reguli OK', 't_texte OK', 't_pccvi OK', 't_citire OK', 'TOTUL OK']
+const BLOCURI_DRY = ['t_drept OK', 't_catalog OK', 't_reguli OK', 't_texte OK', 't_pccvi OK', 't_citire OK', 't_reincercare OK', 'TOTUL OK']
 const NUMARA = `SELECT (SELECT count(*) FROM public.profiles)::int AS p, (SELECT count(*) FROM public.ctc_carti)::int AS c, (SELECT count(*) FROM public.executie_proiecte)::int AS ep,
   (SELECT count(*) FROM public.employees)::int AS e, (SELECT count(*) FROM public.hr_decizii)::int AS hr, (SELECT count(*) FROM public.ctc_responsabili)::int AS r,
   (SELECT count(*) FROM public.ctc_carte_configuratii)::int AS k, (SELECT count(*) FROM public.ctc_pccvi_randuri)::int AS pr,
@@ -517,6 +517,9 @@ for (const [nume, pregatire, re] of [
   ['RLS oprit pe texte', 'ALTER TABLE public.ctc_pvla_texte DISABLE ROW LEVEL SECURITY;', /tabelele S4a nu sunt in starea livrata/],
   ['garda textelor dezactivată', 'ALTER TABLE public.ctc_pvla_texte DISABLE TRIGGER trg_ctc_pvla_text_garda;', /tabelele S4a nu sunt in starea livrata/],
   ['INSERT pentru authenticated pe reguli', 'GRANT INSERT ON public.ctc_pvla_reguli TO authenticated;', /tabelele S4a nu sunt in starea livrata/],
+  ['politica textelor fără filtrul proiectului (tot o politică)', 'DROP POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte; CREATE POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));', /tabelul ctc_pvla_texte nu e in starea livrata \(drepturi \/ politica exacta\)/],
+  ['politica coloanelor pentru PUBLIC (tot o politică)', 'DROP POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane; CREATE POLICY ctc_pccvi_coloane_select ON public.ctc_pccvi_coloane FOR SELECT USING (public.fn_ctc_carte_drept(carte_id, false));', /tabelul ctc_pccvi_coloane nu e in starea livrata/],
+  ['TRIGGER pentru authenticated pe faze', 'GRANT TRIGGER ON public.ctc_pvla_faze TO authenticated;', /tabelul ctc_pvla_faze nu e in starea livrata/],
   ['o funcție străină citește textele (majuscule)', `CREATE FUNCTION public.zz_t() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT count(*) FROM PUBLIC.CTC_PVLA_TEXTE $f$;`, /alte obiecte depind de tabelele \/ functiile S4a/],
   ['o vedere peste catalog', 'CREATE VIEW public.zz_vw AS SELECT id, cod FROM public.ctc_pvla_faze;', /alte obiecte depind de tabelele \/ functiile S4a/],
   ['un FK străin spre reguli', 'CREATE TABLE public.zz_fk (r bigint REFERENCES public.ctc_pvla_reguli(id));', /alte obiecte depind de tabelele \/ functiile S4a/],
@@ -568,7 +571,24 @@ const MUTANTI = [
   ['M18 cheile de intenție ale altora vizibile', [['CREATE POLICY ctc_pvla_intentii_select ON public.ctc_pvla_intentii FOR SELECT TO authenticated USING (creat_de = auth.uid() AND public.fn_ctc_drept(false));', 'CREATE POLICY ctc_pvla_intentii_select ON public.ctc_pvla_intentii FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));']]],
   ['M19 textele fără filtrul proiectului', [['CREATE POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte FOR SELECT TO authenticated\n  USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));', 'CREATE POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte FOR SELECT TO authenticated\n  USING (public.fn_ctc_carte_drept(carte_id, false));']]],
   ['M20 derivarea lanțului acceptă forajul', [["    WHEN p_metoda IS DISTINCT FROM 'sapatura_deschisa' THEN 'necunoscut'", "    WHEN p_metoda IS NULL THEN 'necunoscut'"]]],
+  // review r1 P1: reîncercarea fără accesul de azi la proiect (câte un mutant pe RPC; fiecare scoate DOAR verificarea din ramura de reîncercare)
+  ...[['reguli', 'FROM public.ctc_pvla_reguli x WHERE x.id = (v_rez'], ['coloane', 'FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand; RETURN v_k;'],
+      ['propune', 'FROM public.ctc_pvla_texte t WHERE t.id = (v_rez'], ['decide', 'FROM public.ctc_pvla_texte t WHERE t.id = p_text; RETURN v_t;'],
+      ['leagă', 'FROM public.ctc_pvla_pccvi x WHERE x.id = (v_rez'], ['retrage', 'FROM public.ctc_pvla_pccvi x WHERE x.id = p_legatura; RETURN v_l;'],
+      ['preia modelul', '    RETURN v_rez;\n']].map(([n, semn], i) => [`M${21 + i} reîncercarea (${n}) întoarce rezultatul fără accesul la proiect`, [[null, semn]]]),
+  // review r1 P2: preluarea modelului fără forma canonică a listelor
+  ['M28 preluarea scrie listele modelului necanonic', [["            CASE WHEN m.semnatari IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_semnatari')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.semnatari) ORDER BY i) END,", '            m.semnatari,']]],
 ]
+// mutanții de reîncercare: verificarea din ramura de reîncercare a RPC-ului (prima apariție după „IF v_rez IS NOT NULL THEN”, cu mesajul RPC-ului) devine „false”
+for (const m of MUTANTI) {
+  if (m[1][0][0] !== null) continue
+  const semn = m[1][0][1]
+  const cap = '  IF v_rez IS NOT NULL THEN\n'
+  const linii = MIG.split(cap).slice(1).map(b => b.split('\n').slice(0, 6).join('\n') + '\n').filter(b => b.includes(semn))
+  if (linii.length !== 1) { m[1] = [['<mutant nedeterminat: ' + linii.length + ' ramuri>', '']]; continue }
+  const din = cap + linii[0]
+  m[1] = [[din, din.replace('IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN', 'IF false THEN')]]
+}
 for (const [nume, inl] of MUTANTI) {
   let text
   try { text = FARA_POST(aplica(MIG, inl)) } catch (e) { ok(false, `${nume}: mutantul nu se construiește (${e.message.slice(0, 120)})`); continue }
@@ -618,6 +638,7 @@ const SCEN = {
   revReguli: async (db, t) => { await dupaMig(db, DUPA('EDITOR', `SELECT public.fn_ctc_pvla_reguli_noua(gen_random_uuid(), 1, NULL, '{"montaj_echivalat_lansare": "interzis", "montaj_echivalat_pana_la": null, "pat_cerut": "nu", "restante_ciorne": "ctc", "toleranta_lungime_pct": "necunoscut", "anunt_10_zile": "neverificat", "serie_pvla": "serie_noua"}'::jsonb, 'x')`)); return revino(db, t) },
   revCorp: async (db, t) => { await dupaMig(db, `CREATE OR REPLACE FUNCTION public.fn_ctc_pvla_lant_subtraversare(p_tip text, p_metoda text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$ SELECT 'fir_curent' $f$;`); return revino(db, t) },
   revDep: async (db, t) => { await dupaMig(db, `CREATE FUNCTION public.zz_t() RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT count(*) FROM PUBLIC.CTC_PVLA_TEXTE $f$;`); return revino(db, t) },
+  revPolitica: async (db, t) => { await dupaMig(db, 'DROP POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte; CREATE POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));'); return revino(db, t) },
   revTrigger: async (db, t) => { await dupaMig(db, 'ALTER TABLE public.ctc_pvla_texte DISABLE TRIGGER trg_ctc_pvla_text_garda;'); return revino(db, t) },
 }
 for (const [nume, fisier, inl, scenariu] of [
@@ -632,6 +653,7 @@ for (const [nume, fisier, inl, scenariu] of [
     "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);\n    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270131a revenire: starea nu e cea din 20270131a (%): %', r.nume, v_rau;"]], 'revCorp'],
   ['R3 revenire: dependențele textuale sensibile la majuscule', 'rev', [["                   AND p.prosrc ~* '[[:<:]](ctc_pvla_[a-z_]+|", "                   AND p.prosrc ~ '[[:<:]](ctc_pvla_[a-z_]+|"]], 'revDep'],
   ['R4 revenire: fără trigger-ele exacte', 'rev', [["    RAISE EXCEPTION '20270131a revenire: tabelele S4a nu sunt in starea livrata (RLS / drepturi / politici / trigger-e); nimic schimbat';", '    NULL;']], 'revTrigger'],
+  ['R5 revenire: fără politica exactă (doar numărătoarea)', 'rev', [["      RAISE EXCEPTION '20270131a revenire: tabelul % nu e in starea livrata (drepturi / politica exacta); nimic schimbat', r.t;", '      NULL;']], 'revPolitica'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

@@ -905,7 +905,14 @@ BEGIN
     RAISE EXCEPTION 'ctc: titlul (max. 500), concluzia (max. 2000) și motivul (max. 500) sunt obligatorii; „Se poate trece la” max. 300; fără caractere de control (rând nou doar în concluzie)' USING ERRCODE = '22023';
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'text_propune', md5(jsonb_build_array(p_carte, p_lant, p_faza, p_obiect, v_titlu, v_concl, v_se, v_motiv)::text));
-  IF v_rez IS NOT NULL THEN SELECT t.* INTO v_t FROM public.ctc_pvla_texte t WHERE t.id = (v_rez ->> 'id')::bigint; RETURN v_t; END IF;
+  IF v_rez IS NOT NULL THEN
+    -- reîncercarea întoarce rândul DOAR cu accesul de azi la proiect (dreptul pe carte e verificat mai sus): accesul retras = 42501, ca la cererea nouă
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte;
+    IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN
+      RAISE EXCEPTION 'ctc: textele PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    SELECT t.* INTO v_t FROM public.ctc_pvla_texte t WHERE t.id = (v_rez ->> 'id')::bigint; RETURN v_t;
+  END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF v_proiect IS NULL THEN RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect din Execuție' USING ERRCODE = '23514'; END IF;
   IF NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(p_carte, true) THEN
@@ -952,7 +959,13 @@ BEGIN
     RAISE EXCEPTION 'ctc: pasul e confirma_rte / aproba / respinge, cu starea citită; motivul (max. 500) doar și obligatoriu la respingere' USING ERRCODE = '22023';
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'text_decide', md5(jsonb_build_array(p_text, p_stare_citita, p_pas, v_motiv)::text));
-  IF v_rez IS NOT NULL THEN SELECT t.* INTO v_t FROM public.ctc_pvla_texte t WHERE t.id = p_text; RETURN v_t; END IF;
+  IF v_rez IS NOT NULL THEN
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte;
+    IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN
+      RAISE EXCEPTION 'ctc: decizia pe text cere acces la modulul CTC și la proiect' USING ERRCODE = '42501';
+    END IF;
+    SELECT t.* INTO v_t FROM public.ctc_pvla_texte t WHERE t.id = p_text; RETURN v_t;
+  END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte FOR UPDATE;
   IF v_proiect IS NULL OR NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(v_carte, false) THEN
     RAISE EXCEPTION 'ctc: decizia pe text cere acces la modulul CTC și la proiect' USING ERRCODE = '42501';
@@ -1022,7 +1035,13 @@ BEGIN
   v_data := (p_setari ->> 'montaj_echivalat_pana_la')::date;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'reguli_noua', md5(jsonb_build_array(p_carte, p_versiune_citita, p_setari ->> 'montaj_echivalat_lansare', v_data,
              p_setari ->> 'pat_cerut', p_setari ->> 'restante_ciorne', v_tol, p_setari ->> 'anunt_10_zile', p_setari ->> 'serie_pvla', v_motiv)::text));
-  IF v_rez IS NOT NULL THEN SELECT x.* INTO v_n FROM public.ctc_pvla_reguli x WHERE x.id = (v_rez ->> 'id')::bigint; RETURN v_n; END IF;
+  IF v_rez IS NOT NULL THEN
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte;
+    IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN
+      RAISE EXCEPTION 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    SELECT x.* INTO v_n FROM public.ctc_pvla_reguli x WHERE x.id = (v_rez ->> 'id')::bigint; RETURN v_n;
+  END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF v_proiect IS NULL THEN RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect din Execuție' USING ERRCODE = '23514'; END IF;
   IF NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(p_carte, true) THEN
@@ -1067,7 +1086,13 @@ BEGIN
     RAISE EXCEPTION 'ctc: legătura cere lanțul, faza, obiectul și rândul PCCVI' USING ERRCODE = '22023';
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_leaga', md5(jsonb_build_array(p_carte, p_lant, p_faza, p_obiect, p_rand)::text));
-  IF v_rez IS NOT NULL THEN SELECT x.* INTO v_l FROM public.ctc_pvla_pccvi x WHERE x.id = (v_rez ->> 'id')::bigint; RETURN v_l; END IF;
+  IF v_rez IS NOT NULL THEN
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte;
+    IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN
+      RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    SELECT x.* INTO v_l FROM public.ctc_pvla_pccvi x WHERE x.id = (v_rez ->> 'id')::bigint; RETURN v_l;
+  END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF v_proiect IS NULL THEN RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect din Execuție' USING ERRCODE = '23514'; END IF;
   IF NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(p_carte, true) THEN
@@ -1109,7 +1134,13 @@ BEGIN
     RAISE EXCEPTION 'ctc: retragerea cere motiv (max. 500)' USING ERRCODE = '22023';
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_retrage', md5(jsonb_build_array(p_legatura, v_motiv)::text));
-  IF v_rez IS NOT NULL THEN SELECT x.* INTO v_l FROM public.ctc_pvla_pccvi x WHERE x.id = p_legatura; RETURN v_l; END IF;
+  IF v_rez IS NOT NULL THEN
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte;
+    IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN
+      RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    SELECT x.* INTO v_l FROM public.ctc_pvla_pccvi x WHERE x.id = p_legatura; RETURN v_l;
+  END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte FOR UPDATE;
   IF v_proiect IS NULL OR NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(v_carte, true) THEN
     RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
@@ -1134,7 +1165,13 @@ BEGIN
     RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_preia_model', md5(jsonb_build_array(p_carte)::text));
-  IF v_rez IS NOT NULL THEN RETURN v_rez; END IF;
+  IF v_rez IS NOT NULL THEN
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte;
+    IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN
+      RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RETURN v_rez;
+  END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte FOR UPDATE;
   IF v_proiect IS NULL THEN RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect din Execuție' USING ERRCODE = '23514'; END IF;
   IF NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(p_carte, true) THEN
@@ -1155,7 +1192,13 @@ BEGIN
     VALUES (p_carte, m.identificator, m.tip_cerinta, m.descriere, m.faza_determinanta, NULL, 'pt', 'extras', auth.uid(), auth.uid())
     RETURNING id INTO v_id;
     INSERT INTO public.ctc_pccvi_coloane (rand_id, carte_id, formular, semnatari, sondaj_proiectant, isc_participa, granularitate, bm_cerute, versiune, actualizat_de)
-    VALUES (v_id, p_carte, m.formular, m.semnatari, m.sondaj_proiectant, m.isc_participa, m.granularitate, m.bm_cerute, 1, auth.uid());
+    -- listele în forma CANONICĂ a salvării (ordinea din listele S4a): salvarea identică imediat după preluare = 23505, amprenta PCCVI neschimbată
+    VALUES (v_id, p_carte,
+            CASE WHEN m.formular IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_formulare')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.formular) ORDER BY i) END,
+            CASE WHEN m.semnatari IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_semnatari')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.semnatari) ORDER BY i) END,
+            m.sondaj_proiectant, m.isc_participa, m.granularitate,
+            CASE WHEN m.bm_cerute IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('bm')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.bm_cerute) ORDER BY i) END,
+            1, auth.uid());
     v_ins := v_ins + 1;
   END LOOP;
   v_rez := jsonb_build_object('inserate', v_ins, 'existente', v_exist);
@@ -1186,7 +1229,13 @@ BEGIN
   v_b := CASE WHEN jsonb_typeof(p_coloane -> 'bm_cerute') = 'array' THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('bm')) WITH ORDINALITY o(x, i) WHERE p_coloane -> 'bm_cerute' ? x ORDER BY i) END;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_coloane', md5(jsonb_build_array(p_rand, p_versiune_citita, v_f, v_s, p_coloane ->> 'sondaj_proiectant',
              p_coloane ->> 'isc_participa', p_coloane ->> 'granularitate', v_b)::text));
-  IF v_rez IS NOT NULL THEN SELECT k.* INTO v_k FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand; RETURN v_k; END IF;
+  IF v_rez IS NOT NULL THEN
+    SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte;
+    IF v_proiect IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_proiect, false), false) THEN
+      RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    SELECT k.* INTO v_k FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand; RETURN v_k;
+  END IF;
   SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte FOR UPDATE;
   IF v_proiect IS NULL THEN RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect din Execuție' USING ERRCODE = '23514'; END IF;
   IF NOT public.fn_executie_proiect_permis(v_proiect, false) OR NOT public.fn_ctc_carte_drept(v_carte, true) THEN
