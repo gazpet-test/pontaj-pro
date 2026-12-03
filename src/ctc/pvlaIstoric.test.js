@@ -83,6 +83,9 @@ describe('data / intervalul de zile', () => {
     expect(citesteData('iulie 2025').ilizibil).toBe(true)
     // r16: ziua / luna cu exact 2 cifre; nimic după an
     for (const t of ['1.07.2025', '01.7.2025', '7 - 9.07.2025', '28.07.2025.', '28.07.2025…', '28.07.2025 2', '028.07.2025']) expect(citesteData(t).ilizibil, t).toBe(true)
+    // r17 (review r16): „…” = trei puncte și ÎNĂUNTRUL datei, nu un separator
+    for (const t of ['01…02…2026', '01.02…2026', '01…02.2026', '17…19.07.2025', '17.07…19.07.2025', '29.12… – 03.01.2026']) expect(citesteData(t).ilizibil, t).toBe(true)
+    expect(citesteData('……….').lipsa).toBe(true)
     expect(citesteData('…………….').lipsa).toBe(true)
   })
 })
@@ -306,6 +309,33 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
     expect(x.motive.map(m => m.cod)).toEqual(['roluri_semnatari_negasite'])
   })
 
+  it('r17: text ascuns / modificări urmărite / stil care ascunde = PV de verificat (ce citim poate să nu fie ce se vede)', async () => {
+    const run = (t, rpr = '') => `<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}<w:t xml:space="preserve">${t}</w:t></w:r>`
+    const corpCu = fazaXml => [p('PROCES – VERBAL PENTRU VERIFICAREA CALITATII'), p('LUCRARILOR CE DEVIN ASCUNSE'), p('Nr. 1A Data 01.10.2025'),
+      `<w:p>${run('Faza din lucrare supusa verificarii : executie sant conducta – TRONSON 1')}${fazaXml}</w:p>`,
+      p('Elemente de identificare ( sector , portiune , ax , cota , etc. ) : km1+000 – km1+100'),
+      p('Verificarile s-au facut pe baza prevederilor proiectului nr. 9999/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …'),
+      p('Concluzii : Conform.'), p('Se poate trece la : pat.')].join('')
+    const citeste = async (fazaXml, extra = {}) => {
+      const z = new JSZip()
+      z.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8"?><w:document ${W}><w:body>${corpCu(fazaXml)}<w:sectPr/></w:body></w:document>`)
+      z.file('word/footer1.xml', SUBSOL)
+      for (const [k, v] of Object.entries(extra)) z.file(k, v)
+      const d = await citesteDocx(await z.generateAsync({ type: 'uint8array' }))
+      return citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 1/f.docx', subsol: d.subsol, suspecte: d.suspecte, stil_ascuns: d.stil_ascuns }).pv[0]
+    }
+    expect((await citeste('')).stare).toBe('sigur')
+    for (const x of [run('2', '<w:vanish/>'), run('2', '<w:vanish w:val="1"/>'), run('2', '<w:specVanish/>'), run('2', '<w:webHidden/>'),
+      `<w:ins w:id="1" w:author="x">${run('2')}</w:ins>`, `<w:del w:id="1" w:author="x"><w:r><w:delText>2</w:delText></w:r></w:del>`,
+      `<w:moveFrom w:id="1" w:author="x">${run('2')}</w:moveFrom>`]) {
+      const r = await citeste(x)
+      expect(r.stare, x).toBe('de_verificat')
+      expect(r.motive.map(m => m.cod), x).toContain('text_ascuns_sau_modificari')
+    }
+    expect((await citeste(run('', '<w:vanish w:val="false"/>'))).stare).toBe('sigur')   // dezactivat explicit
+    const st = await citeste('', { 'word/styles.xml': `<w:styles ${W}><w:style w:styleId="X"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>` })
+    expect(st.motive).toContainEqual({ cod: 'text_ascuns_sau_modificari', detaliu: 'un stil al documentului ascunde text' })
+  })
   it('paragrafele: tab, rând nou, text șters ignorat, casete fără dublură', () => {
     const x = `<w:body><w:p><w:r><w:t>A</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>B</w:t><w:br/><w:t>C</w:t></w:r><w:del><w:r><w:delText>STERS</w:delText></w:r></w:del></w:p>` +
       `<w:p><w:r><mc:AlternateContent><mc:Choice><w:txbxContent><w:p><w:r><w:t>CASETA</w:t></w:r></w:p></w:txbxContent></mc:Choice><mc:Fallback><w:txbxContent><w:p><w:r><w:t>CASETA</w:t></w:r></w:p></w:txbxContent></mc:Fallback></mc:AlternateContent></w:r></w:p><w:p w14:paraId="1"/></w:body>`

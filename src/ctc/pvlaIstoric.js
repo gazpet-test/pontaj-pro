@@ -97,24 +97,42 @@ export function textParagrafXml(pXml) {
   return t
 }
 
+// Text care NU se vede în act așa cum e citit: text ascuns (<w:vanish/>, <w:specVanish/>, <w:webHidden/>, cu excepția celor
+// dezactivate explicit) și modificări urmărite (inserări / mutări / ștergeri încă neacceptate). Un paragraf care le are nu se
+// poate citi „sigur” (ce citim ≠ ce vede omul pe hârtie) → PV-ul iese „de verificat”.
+const RX_ASCUNS = /<w:(?:vanish|specVanish|webHidden)\b(?![^>]*\bw:val="(?:false|0|off)")[^>]*>/
+const RX_REVIZIE = /<w:(?:ins|del|moveFrom|moveTo)\b[^>]*>/
+
 /** XML-ul unei părți Word → lista textelor de paragraf, în ordinea documentului (inclusiv celulele tabelelor). */
 export function paragrafeDinXml(xml) {
+  return paragrafeDinXmlCuSemne(xml).map(p => p.text)
+}
+
+/** Ca `paragrafeDinXml`, dar fiecare paragraf vine cu semnul `suspect` (text ascuns sau modificări urmărite în el). */
+export function paragrafeDinXmlCuSemne(xml) {
   const curat = String(xml ?? '')
     .replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, '')   // conținutul alternativ al casetelor ar dubla textul
     .replace(/<w:p(?:\s[^>]*)?\/>/g, '<w:p></w:p>')
-  return [...curat.matchAll(RX_PARAGRAF)].map(m => textParagrafXml(m[0]))
+  return [...curat.matchAll(RX_PARAGRAF)].map(m => ({ text: textParagrafXml(m[0]), suspect: RX_ASCUNS.test(m[0]) || RX_REVIZIE.test(m[0]) }))
 }
 
-/** DOCX (octeți) → { paragrafe: [text], subsol: text (antete + subsoluri) }. Aruncă dacă nu e DOCX. */
+/**
+ * DOCX (octeți) → { paragrafe: [text], subsol: text (antete + subsoluri), suspecte: [indici de paragrafe cu text ascuns /
+ * modificări urmărite], stil_ascuns: bool (un stil din word/styles.xml ascunde textul) }. Aruncă dacă nu e DOCX.
+ */
 export async function citesteDocx(octeti) {
   const zip = await JSZip.loadAsync(octeti, { createFolders: false })
   const doc = zip.file('word/document.xml')
   if (!doc) throw new Error('nu e DOCX (lipsește word/document.xml)')
-  const paragrafe = paragrafeDinXml(await doc.async('string'))
+  const cuSemne = paragrafeDinXmlCuSemne(await doc.async('string'))
   const parti = Object.keys(zip.files).filter(p => /^word\/(header|footer)\d*\.xml$/.test(p)).sort()
   let subsol = ''
   for (const p of parti) subsol += paragrafeDinXml(await zip.file(p).async('string')).join('\n') + '\n'
-  return { paragrafe, subsol }
+  const stiluri = zip.file('word/styles.xml') ? await zip.file('word/styles.xml').async('string') : ''
+  return {
+    paragrafe: cuSemne.map(p => p.text), subsol,
+    suspecte: cuSemne.flatMap((p, i) => (p.suspect ? [i] : [])), stil_ascuns: RX_ASCUNS.test(stiluri),
+  }
 }
 
 // ── rubricile formularului ───────────────────────────────────────────────────
@@ -178,8 +196,9 @@ const valida = (a, l, z) => l >= 1 && l <= 12 && z >= 1 && z <= zileInLuna(a, l)
  */
 export function citesteData(brut) {
   const b = spatii(brut)
-  const n = normalizeazaText(b).replace(/\s*[-÷]\s*/g, '-')
-  if (!n || /^[.…\s-]*$/.test(n)) return { lipsa: true, brut: b }
+  // („…” = trei puncte, ca în toată gramatica: „01…02…2026” e în afara formei, nu „01.02.2026”)
+  const n = normalizeazaText(b.replace(/…/g, '...')).replace(/\s*[-÷]\s*/g, '-')
+  if (!n || /^[.\s-]*$/.test(n)) return { lipsa: true, brut: b }
   let m, a1, l1, z1, a2, l2, z2, anDedus = false
   if ((m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(n))) { z1 = z2 = +m[1]; l1 = l2 = +m[2]; a1 = a2 = +m[3] }
   else if ((m = /^(\d{2})\.(\d{2})\.(\d{4})-(\d{2})\.(\d{2})\.(\d{4})$/.exec(n))) { z1 = +m[1]; l1 = +m[2]; a1 = +m[3]; z2 = +m[4]; l2 = +m[5]; a2 = +m[6] }
@@ -493,6 +512,11 @@ export function citesteBloc(bloc, ctx) {
   if (necunoscuteDupa) motive.push(motiv('text_dupa_ultima_rubrica', `${necunoscuteDupa} rânduri înaintea subsolului (textul nu se copiază: poate conține nume)`))
   if (neatribuite) motive.push(motiv('text_neatribuit', `${neatribuite} rânduri fără etichetă lângă subsol (textul nu se copiază: poate conține nume)`))
   if (zona === 'antet') motive.push(motiv('antet_pagina_neinchis', `${liniiAntet} rânduri de antet neînchis până la sfârșitul PV-ului`))
+  // DOCX: text ascuns / modificări urmărite în PV (sau un stil care ascunde text): ce citim poate să nu fie ce se vede în act
+  const suspecte = []
+  for (let i = bloc.start; i < bloc.sfarsit; i++) if (ctx.suspecte?.has(i)) suspecte.push(i)
+  if (suspecte.length) motive.push(motiv('text_ascuns_sau_modificari', `paragrafele ${suspecte.join(', ')}`))
+  if (ctx.stil_ascuns) motive.push(motiv('text_ascuns_sau_modificari', 'un stil al documentului ascunde text'))
 
   // Nr. + Data (pe același rând în formular: „Nr. ……… Data 17.07.2025 – 19.07.2025”) sau pe rânduri separate
   let numar = null, dataBrut = campuri.data ?? null
@@ -667,7 +691,8 @@ export function citesteSursa(paragrafe, info = {}) {
   const numitor = numaraTitluri(paragrafe)
   const { blocuri, inainte } = imparteInBlocuri(paragrafe)
   const pvla = blocuri.filter(b => b.tip === 'pvla')
-  const ctx = { paragrafe, tronson_cale, roluri_subsol, limite_tronsoane: info.limite_tronsoane || null, continuare: !!info.continuare, pagini: info.pagini || null }
+  const ctx = { paragrafe, tronson_cale, roluri_subsol, limite_tronsoane: info.limite_tronsoane || null, continuare: !!info.continuare, pagini: info.pagini || null,
+    suspecte: new Set(info.suspecte || []), stil_ascuns: !!info.stil_ascuns }
   const pv = pvla.map((b, k) => ({ nr_ordine: k + 1, ...citesteBloc(b, ctx) }))
   deduceSubtraversari(pv)
   const incertitudini = []
