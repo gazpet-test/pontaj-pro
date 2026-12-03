@@ -60,7 +60,9 @@ describe('analizorul: spații de nume, nume, atribute', () => {
   it('abateri refuzate (sax în mod strict + verificările modulului)', () => {
     for (const [x, eroare] of [
       ['<a><b></a>', EroareXml], ['<a>', EroareXml], ['<a/><b/>', /al doilea element rădăcină/], ['<a/>x', EroareXml], ['x<a/>', EroareXml],
-      ['<a/><![CDATA[x]]>', /CDATA în afara/], ['<!DOCTYPE a><a/>', /DOCTYPE/], ['<a><!ELEMENT a ANY></a>', /declarație/],
+      ['<a/><![CDATA[x]]>', /CDATA în afara/], ['<a/><![CDATA[]]>', /CDATA în afara/],          // r21: și gol (sax nu dă oncdata)
+      ['<a></ a>', /spațiu după „<\/”/], ['<a></\na>', /spațiu după/], ['< a/>', /spațiu după „<”/], ['<a>< b/></a>', /spațiu după/],
+      ['<a><? x?></a>', /spațiu după „<\?”/], ['<a>< !-- x --></a>', /spațiu după/], ['<a>< !----></a>', /spațiu după/], ['<!DOCTYPE a><a/>', /DOCTYPE/], ['<a><!ELEMENT a ANY></a>', /declarație/],
       ['<a><!ENTITY e "x"></a>', EroareXml],   // (sax înghite restul după ghilimele: tot refuzat, cu „Unclosed root tag”)
       ['<a/><!ENTITY e "x">', EroareXml],
       ['<p:a/>', EroareXml], ['<a p:b="1"/>', EroareXml], ['<a b="1" b="2"/>', /atribut dublu/],
@@ -72,6 +74,10 @@ describe('analizorul: spații de nume, nume, atribute', () => {
       [`<a>${String.fromCharCode(0xB)}</a>`, /caracter nepermis/], [`<a b="${String.fromCharCode(0x1F)}"/>`, /caracter nepermis/],
       [`<a>${String.fromCharCode(0xDC00)}</a>`, /caracter nepermis/], ['<a><!-- x -- y --></a>', EroareXml], ['', /fără element rădăcină/],
     ]) expect(() => analizeazaXml(x), x).toThrow(eroare)
+    // „<” în text CDATA, comentariu, instrucțiune sau atribut-referință nu e început de marcaj: spațiul după el e permis
+    expect(textDinXml('<![CDATA[< a </ b <? c]]>')).toBe('< a </ b <? c')
+    const { radacina, comentarii } = analizeazaXml('<a b="&lt; x"><!-- < y --><?p < z?><c >t</c ></a >')
+    expect([radacina.atribute[0].valoare, comentarii, text(radacina)]).toEqual(['< x', 1, 't'])
   })
 
   it('octeții: UTF-8 strict, UTF-16 după BOM, BOM-ul UTF-8 scos', () => {

@@ -249,7 +249,12 @@ export async function citesteDocx(octeti) {
     if (nec.length) semne_document.push(`${nec.join(', ')} în ${p}`)
     for (const s of [...r.semne, ...instructiuni(x)]) semne_document.push(`${s} în ${p}`)
   }
-  const stil_ascuns = zip.file('word/styles.xml') ? areAscuns((await parte('word/styles.xml')).radacina, false) : false
+  let stil_ascuns = false
+  if (zip.file('word/styles.xml')) {
+    const st = await parte('word/styles.xml')
+    stil_ascuns = areAscuns(st.radacina, false)
+    for (const s of instructiuni(st)) semne_document.push(`${s} în word/styles.xml`)
+  }
   const cuSemne = corp.paragrafe
   return {
     paragrafe: cuSemne.map(p => p.text), subsol,

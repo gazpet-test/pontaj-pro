@@ -12,7 +12,8 @@
 //  • `sax` în mod strict NU verifică singur câteva reguli XML; le verifică acest modul, pe evenimentele analizorului:
 //    caracterele permise (Char) în text / atribute / comentarii, al doilea element rădăcină, CDATA în afara rădăcinii,
 //    DOCTYPE și declarațiile „<!…>” (refuzate: un DOCX nu le are, iar entitățile proprii nu se citesc), numele cu mai
-//    multe „:”, prefixul „xmlns” pe element, atributele duble (și după spațiul de nume), declarația „<?xml …?>” doar la
+//    multe „:”, prefixul „xmlns” pe element, spațiul după „<” / „</” / „<?” și CDATA deschis în afara rădăcinii (și gol),
+//    atributele duble (și după spațiul de nume), declarația „<?xml …?>” doar la
 //    început, cu codarea reală a octeților, referințele „&AMP;” / „&#X31;” (sax le acceptă fără să țină cont de
 //    majuscule; în XML sunt greșite);
 //  • octeții se decodează STRICT (UTF-8 sau UTF-16 după BOM; o secvență greșită = eroare, nu „�”), iar sfârșitul de rând
@@ -80,6 +81,7 @@ const RX_DECLARATIE = /^version\s*=\s*(["'])1\.\d+\1(?:\s+encoding\s*=\s*(["'])(
 const CODARI = { 'utf-8': ['UTF-8'], 'utf-16le': ['UTF-16', 'UTF-16LE'], 'utf-16be': ['UTF-16', 'UTF-16BE'] }
 const ENTITATI_XML = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 const RX_NUME_CALIFICAT = /^[^:]+(?::[^:]+)?$/
+const SPATII = new Set([' ', '\t', '\n', '\r'])   // spațiul alb din XML (S)
 
 function primaLinie(e) { return String(e?.message ?? e).split('\n')[0] }
 
@@ -160,14 +162,27 @@ export function analizeazaXml(textXml, { parte = 'XML', codare = 'utf-8' } = {})
     caractere(s, 'text')
     if (stiva.length) stiva[stiva.length - 1].copii.push({ tip: 'text', text: s, cdata: false })
   }
+  // la DESCHIDERE (și o secțiune goală, pentru care sax nu dă `oncdata`)
+  p.onopencdata = () => { if (!stiva.length) throw greseala(`secțiune CDATA în afara elementului rădăcină (${pozitie()})`) }
   p.oncdata = s => {
     evenimente++
     caractere(s, 'CDATA')
-    if (!stiva.length) throw greseala(`secțiune CDATA în afara elementului rădăcină (${pozitie()})`)
     stiva[stiva.length - 1].copii.push({ tip: 'text', text: s, cdata: true })
   }
   try {
-    p.write(intrare)
+    // Intrarea se dă analizorului până la fiecare „<” inclusiv: dacă analizorul l-a luat drept început de marcaj (starea
+    // OPEN_WAKA — nu în text CDATA, comentariu, instrucțiune sau valoare de atribut), după el nu poate urma spațiu, nici după
+    // „</” sau „<?” (sax le sare în tăcere: „< w:t>”, „</ w:t>”, „<? x?>”; în XML sunt greșite).
+    let i = 0
+    for (let j = intrare.indexOf('<'); j >= 0; j = intrare.indexOf('<', j + 1)) {
+      p.write(intrare.slice(i, j + 1))
+      i = j + 1
+      if (p.state === sax.STATE.OPEN_WAKA) {
+        const urm = intrare[j + 1]
+        if (SPATII.has(urm) || ((urm === '/' || urm === '?') && SPATII.has(intrare[j + 2]))) throw greseala(`spațiu după „<${urm === '/' || urm === '?' ? urm : ''}” (${pozitie()})`)
+      }
+    }
+    p.write(intrare.slice(i))
     p.close()
   } catch (e) {
     if (e instanceof EroareXml) throw e

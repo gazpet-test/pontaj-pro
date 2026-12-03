@@ -562,6 +562,11 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
       expect(r.sursa.stare).toBe('citit_incomplet')
       expect(r.pv[0].motive.some(m => m.cod === 'semn_nerecunoscut' && m.detaliu.includes('instrucțiune de procesare'))).toBe(true)
     }
+    // r21 (Jakarinos r20, P2): și în word/styles.xml
+    const st = await citesteOcteti(await zipCu(DOC(corpNr('')), { 'word/styles.xml': `<w:styles ${W}><?audit x?></w:styles>` }))
+    expect(st.pv[0].stare).toBe('de_verificat')
+    expect(st.sursa.incertitudini).toContainEqual({ cod: 'semn_nerecunoscut', detaliu: 'semn nerecunoscut în fișier: instrucțiune de procesare <?audit?> în word/styles.xml' })
+    expect((await citesteOcteti(await zipCu(DOC(corpNr('')), { 'word/styles.xml': `<w:styles ${W}/>` }))).pv[0].stare).toBe('sigur')
   })
 
   it('r20: entități numerice / numite / codate de două ori — o singură decodare, de analizor', () => {
@@ -646,6 +651,10 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
       [DOC(corp).replace('<w:sectPr/>', `<!--${ctrl}--><w:sectPr/>`), /caracter nepermis/],
       [DOC(corp).replace('<w:sectPr/>', '<!-- a -- b --><w:sectPr/>'), EroareXml],      // „--” în comentariu
       ['<?xml version="1.0"?>', /fără element rădăcină|Unexpected end|rădăcină/],
+      // r21 (Jakarinos r20, P2): spațiu după „<” / „</” și CDATA gol după rădăcină = XML invalid, nu „sigur”
+      [DOC(corp).replace('Nr. </w:t>', 'Nr. </ w:t>'), /spațiu după/],
+      [DOC(corp).replace('<w:sectPr/>', '< w:sectPr/>'), /spațiu după/],
+      [DOC(corp) + '<![CDATA[]]>', /CDATA în afara/],
       ['', EroareXml],
     ]
     for (const [doc, eroare] of cazuri) {
