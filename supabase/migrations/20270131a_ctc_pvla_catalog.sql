@@ -182,8 +182,8 @@ BEGIN
           ('public.fn_ctc_pccvi_tipuri()', 'b21bcd9accdebd7ac28ad60880d57459', 'sql', 'i', false, true),
           ('public.fn_ctc_pccvi_amprenta(bigint)', 'eb78ad16a7725bed026049130b64a60f', 'sql', 's', false, true),
           ('public.fn_ctc_pccvi_garda()', '70f1a21b7c6fcfa8ede21cce8d8f4623', 'plpgsql', 'v', false, false),
-          ('public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', '21d0e0be0a59a41d1c8185e908afe50f', 'plpgsql', 'v', true, true),
-          ('public.fn_ctc_pccvi_confirma(bigint, text)', '18a0230f4e73a26b19fbc73d5c78755c', 'plpgsql', 'v', true, true),
+          ('public.fn_ctc_pccvi_rand_salveaza(bigint, text, text, text, boolean, text, text)', 'c2eff1c15f502a2f72bca02db6992c90', 'plpgsql', 'v', true, true),
+          ('public.fn_ctc_pccvi_confirma(bigint, text)', 'bfb5cc4dfa1d478543b54c4056781401', 'plpgsql', 'v', true, true),
           ('public.fn_ctc_sudare_optiuni()', '885a6bbdc49d92f9c8a2f4810e80ce02', 'sql', 'i', false, true),
           ('public.fn_ctc_titulari_perioade_interne(bigint)', '18032f811621875e2dcf5581bb413450', 'sql', 's', false, false),
           ('public.fn_ctc_titulari_interne(bigint, text, date)', '0b234296ec408a5a6c7c41e9a92fa91b', 'sql', 's', false, false)
