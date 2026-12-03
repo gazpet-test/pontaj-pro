@@ -14,7 +14,8 @@
 // 5. „Acces luat ÎN TIMPUL cererii”, pe fiecare din cele 15 funcții: funcția de acces e înlocuită (DOAR în probă, după aplicare) cu una care răspunde „da”
 //    la primele N apeluri și „nu” după → verificarea finală (după toate lock-urile și scrierile) / de la reîncercare refuză (42501, tot anulat); martorul trece. MUTANȚI: fiecare bloc
 //    FINAL / RETRY scos → injecția îl prinde; INCEPUT scos → dry-run-ul; blocurile PRE scoase → dry-run-ul (oracol / parametri invalizi) le prinde acolo unde se văd din afară;
-//    structurali (postcondițiile îi prind); pe gărzile de stare ale migrării și ale revenirii.
+//    structurali (postcondițiile îi prind); pe gărzile de stare ale migrării și ale revenirii. r6 P1 (pe clasă): ÎNCADRAREA (BEGIN + handlerul) verificată
+//    structural (forma exactă, imediat după PRE, nimic care așteaptă înainte) și comportamental (dry-run t_in_timpul partea 1); scoasă → prinsă pe fiecare funcție.
 // 6. Poarta E2 REALĂ a Izometriei rămâne verde cu cele 15 funcții de după 20270130b (fără reștampilare).
 // Garda surselor (fn_ctc_doc_sursa_garda) NU e în 20270130b (decizia 03.12.2026, varianta B): proba cere că migrarea / revenirea n-o ating.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_ctc_acces_proiect_carte_local.mjs
@@ -239,9 +240,18 @@ console.log('1. sursele independente: corpurile vechi, blocurile inserate, DETAL
     const pre = bl.filter(b => b.titlu.startsWith('accesul la proiectul cărții în Execuție, imediat după'))
     const re = bl.filter(b => b.titlu.startsWith('reîncercare')), po = bl.filter(b => b.titlu.startsWith('înaintea rezultatului'))
     const ic = bl.filter(b => b.titlu.startsWith('la început'))
+    // ÎNCADRAREA (r6 P1, pe clasă): începutul = DOAR „  BEGIN”; handlerul = EXACT forma de mai jos (aceeași carte ca FINAL), fără alte instrucțiuni
+    const is = bl.filter(b => b.titlu.startsWith('ÎNCADRARE: ')), ih = bl.filter(b => b.titlu.startsWith('ÎNCADRARE, handlerul'))
+    const xF = ((po[0] || {}).text || '').match(/fn_ctc_carte_drept\((p_carte|v_carte), true\)/)?.[1]
+    const msgF = ((po[0] || {}).text || '').match(/RAISE EXCEPTION '([^']+)' USING ERRCODE = '42501'/)?.[1]
+    const handlerAsteptat = ['  EXCEPTION WHEN OTHERS THEN',
+      `    IF NOT coalesce(public.fn_ctc_carte_drept(${xF}, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = ${xF}), false), false) THEN`,
+      `      RAISE EXCEPTION '${msgF}' USING ERRCODE = '42501';`, '    END IF;', '    RAISE;', '  END;'].join('\n')
+    const incadrareOk = is.length === 1 && is[0].text === '  BEGIN' && ih.length === 1 && !!xF && !!msgF && ih[0].text === handlerAsteptat
     const toateAcces = bl.every(b => /fn_executie_proiect_permis\(\(SELECT c\.proiect_id FROM public\.ctc_carti c WHERE c\.id = (p_carte|v_carte)\), false\)/.test(b.text)
-      && /USING ERRCODE = '42501'/.test(b.text) && !/EXECUTE|izo_|sud_/i.test(b.text) || b.titlu.startsWith('la început'))
-    ok(pre.length === 1 && re.length === (cheie ? 1 : 0) && po.length === 1 && ic.length === (inc ? 1 : 0) && bl.length === pre.length + re.length + po.length + ic.length && toateAcces
+      && /USING ERRCODE = '42501'/.test(b.text) && !/EXECUTE|izo_|sud_/i.test(b.text) || b.titlu.startsWith('la început') || b.titlu.startsWith('ÎNCADRARE: '))
+    ok(incadrareOk, `${fn}: ÎNCADRAREA = „BEGIN” + handlerul EXACT (EXCEPTION WHEN OTHERS → drept + acces pe ${xF} → 42501 generic, altfel RAISE;)`)
+    ok(pre.length === 1 && re.length === (cheie ? 1 : 0) && po.length === 1 && ic.length === (inc ? 1 : 0) && bl.length === pre.length + re.length + po.length + ic.length + is.length + ih.length && toateAcces
       && re.concat(po).every(b => /fn_ctc_carte_drept\((p_carte|v_carte), true\)/.test(b.text))
       && ic.every(b => b.text.includes('fn_ctc_carte_drept((SELECT u.carte_id FROM public.ctc_carte_unitati u WHERE u.id = p_unitate), true)')
         && b.text.includes('fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = (SELECT u.carte_id FROM public.ctc_carte_unitati u WHERE u.id = p_unitate)), false)')),
@@ -257,10 +267,16 @@ console.log('1. sursele independente: corpurile vechi, blocurile inserate, DETAL
       const finale = L.map((l, n) => [l, n]).filter(([l]) => /^  -- >>> 20270130b: înaintea rezultatului/.test(l)).map(([, n]) => n)
       const dupa = finale.map(i => L[L.findIndex((l, n) => n > i && l === '  -- <<< 20270130b') + 1])
       const ultimul = L.findIndex((l, n) => n > finale[finale.length - 1] && l === '  -- <<< 20270130b')
+      // ÎNCADRAREA: începe IMEDIAT după PRE, handlerul IMEDIAT după RETURN-ul rezultatului și chiar înaintea „END $f$;”; înaintea începutului ei nicio
+      // instrucțiune care poate aștepta un lock / scrie / revendica o cheie (verificare independentă de generator)
+      const iIs = L.findIndex(l => l.startsWith('  -- >>> 20270130b: ÎNCADRARE: ')), iIh = L.findIndex(l => l.startsWith('  -- >>> 20270130b: ÎNCADRARE, handlerul'))
+      const iPreSf = L.findIndex((l, n) => n > iPre && l === '  -- <<< 20270130b'), iIhSf = L.findIndex((l, n) => n > iIh && l === '  -- <<< 20270130b')
+      const asteaptaInainte = L.slice(0, iIs).filter(l => /\bFOR (UPDATE|SHARE|KEY SHARE|NO KEY UPDATE)\b|^\s*(LOCK|INSERT|UPDATE|DELETE)\b|fn_ctc_registru_(intentie|aloca)\(|pg_advisory/i.test(l.replace(/--.*$/, '')))
       ok(L[iPre - 1] === '  END IF;' && /fn_ctc_carte_drept\(/.test(L[iPre - 3]) && (!cheie || (L[iRe + 5].startsWith('  IF v_rez IS NOT NULL THEN') && iRe > iPre))
-        && finale.length === 1 && dupa.every(l => /^  RETURN v_\w+;$/.test(l)) && L[ultimul + 2] === 'END $f$;' && finale[0] > Math.max(iPre, iRe)
+        && finale.length === 1 && dupa.every(l => /^  RETURN v_\w+;$/.test(l)) && L[ultimul + 2] === L[iIh] && L[iIhSf + 1] === 'END $f$;' && iIhSf + 2 === L.length
+        && iIs === iPreSf + 1 && asteaptaInainte.length === 0 && finale[0] > Math.max(iPre, iRe, iIs)
         && (!inc || (iIc > 0 && L[iIc - 1] === 'BEGIN')) && iesiri.length === 0,
-        `${fn}: ordinea — ${inc ? 'INCEPUT după BEGIN, ' : ''}PRE după dreptul pe carte, ${cheie ? 'RETRY înaintea rezultatului vechi, ' : ''}FINAL înaintea „${(dupa[0] || '').trim()}” (ultima instrucțiune); nicio altă ieșire`)
+        `${fn}: ordinea — ${inc ? 'INCEPUT după BEGIN, ' : ''}PRE după dreptul pe carte, ÎNCADRAREA imediat după PRE (nimic care așteaptă înainte), ${cheie ? 'RETRY înaintea rezultatului vechi, ' : ''}FINAL înaintea „${(dupa[0] || '').trim()}”, handlerul după el, la final; nicio altă ieșire`)
     }
   }
   // DETALII aplicate (migrare $stare$, revenire $post$) = rândurile revenirilor S0a / S0b; DETALII noi = md5-ul corpurilor din migrare
@@ -547,6 +563,13 @@ for (const [fn] of TINTE.filter(t => !PRE_NEVAZUT.includes(t[0]))) {
   let ab
   try { ab = await comport(FARA_POST(aplica(MIG, scoateBloc(fn, inceput)))) } catch (e) { ok(false, `${fn} fără PRE: ${e.message.slice(0, 100)}`); continue }
   ok(ab.length > 0 && !ab[0].startsWith('aplicare'), `mutant ${fn} fără PRE: prins de dry-run (${(ab[0] || 'NU a picat').slice(0, 140)})`)
+}
+// r6 P1 (pe clasă): ÎNCADRAREA scoasă (ambele blocuri) → răspunsul diferențiat de după lock iese la un cont căruia i s-a luat accesul; dry-run-ul
+// (t_in_timpul, partea 1: martor + injecție pe fiecare funcție) trebuie să-l prindă pe FIECARE din cele 15
+for (const [fn] of TINTE) {
+  let ab
+  try { ab = await comport(FARA_POST(aplica(MIG, scoateBloc(fn, 'ÎNCADRARE', true)))) } catch (e) { ok(false, `${fn} fără ÎNCADRARE: ${e.message.slice(0, 100)}`); continue }
+  ok(ab.length > 0 && !ab[0].startsWith('aplicare') && /t_in_timpul FAIL/.test(ab[0]), `mutant ${fn} fără ÎNCADRARE: prins de dry-run (${(ab[0] || 'NU a picat').slice(0, 160)})`)
 }
 console.log('   structurali (cu postcondiții: aplicarea e refuzată, nimic schimbat)')
 for (const [eticheta, inl, re] of [

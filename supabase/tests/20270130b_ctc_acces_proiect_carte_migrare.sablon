@@ -28,8 +28,11 @@
 --       se întoarcă rezultatul (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între timp); (3) FINAL, imediat înaintea
 --       RETURN-ului rezultatului (ultima instrucțiune, DUPĂ toate lock-urile, așteptările și scrierile funcției și ale celor chemate — r1 P1): dreptul și
 --       accesul REVERIFICATE pe proiectul efectiv; acces retras oricând în timpul cererii = 42501 și tot ce a scris cererea se anulează; (4) INCEPUT, doar la fn_ctc_unitate_retrage (singura care valida motivul înaintea dreptului — r1 P2): dreptul pe
---       cartea unității și accesul înaintea oricărei validări. Nicio altă ieșire din funcții în afara rezultatului și a reîncercării (generatorul o
---       verifică). Nivelul accesului =
+--       cartea unității și accesul înaintea oricărei validări; (5) ÎNCADRARE (review r6 P1, pe clasă): de imediat după (1) până la rezultat corpul stă
+--       într-un bloc cu handler — ORICE eroare de acolo (validare, stare, „configurația e identică cu versiunea N”, cheia CT409, index unic / constrângere
+--       a instrucțiunii însăși, lock), deci și una apărută DUPĂ așteptarea unui lock cât accesul a fost retras, se întoarce doar dacă dreptul pe carte și
+--       accesul sunt încă valabile în momentul erorii; altfel 42501 cu mesajul generic, fără nimic din starea cărții. Nicio altă ieșire din funcții în
+--       afara rezultatului (după FINAL) și a reîncercării (după RETRY); înaintea (1) niciun lock / scriere / cheie (generatorul le verifică). Nivelul accesului =
 --       citire în Execuție (fn_executie_proiect_permis(proiect, false)), convenția S9a / S6 / S4a: scrierea CTC o dă modulul CTC, proiectul doar se vede.
 --   Owner-ul și conturile NErestrânse în Execuție (fără rânduri în executie_acces_proiect): neschimbat (fn_executie_proiect_permis = adevărat).
 --   Conturile restrânse: neschimbat pe proiectele lor; pe celelalte (și pe o carte fără proiect) = 42501.

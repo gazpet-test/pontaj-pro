@@ -33,6 +33,34 @@ proba verifică: corpul nou fără blocuri = corpul aplicat, octet cu octet):
 3. **FINAL** (toate 15): imediat înaintea rezultatului (ultima instrucțiune, după toate lock-urile, așteptările și scrierile), dreptul și accesul reverificate
    pe proiectul efectiv — acces retras oricând în timpul cererii = 42501, tot ce a scris cererea se anulează.
 4. **INCEPUT** (doar `fn_ctc_unitate_retrage`, singura care valida motivul înaintea dreptului): dreptul pe cartea unității și accesul, înaintea oricărei validări.
+5. **ÎNCADRARE** (toate 15; review r6 P1, închis pe clasă): de imediat după PRE până la rezultat, corpul stă într-un bloc `BEGIN … EXCEPTION WHEN OTHERS`.
+   Orice eroare de acolo — validare, stare („configurația e identică cu versiunea activă N”, „deja anulat / retras”, starea documentului), cheia de intenție
+   (CT409), indexul unic / CHECK-ul instrucțiunii însăși, lock — se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile **în momentul erorii**,
+   deci după orice așteptare de lock care a precedat-o; altfel 42501 cu mesajul generic, fără nimic din starea cărții.
+
+### Ordinea verificărilor după lock (pentru fiecare funcție)
+
+Orice răspuns de după PRE e fie (a) un `RETURN` precedat imediat de FINAL / RETRY (dreptul + accesul reverificate), fie (b) o eroare, prinsă de handlerul
+ÎNCADRĂRII (dreptul + accesul reverificate, apoi răspunsul). Înaintea PRE nu există niciun lock, nicio scriere, nicio cheie (generatorul refuză altfel), iar
+cartea verificată de handler nu se mai schimbă după PRE (generatorul verifică). Proba PGlite verifică structura independent de generator.
+
+| Funcția | Lock-urile / așteptările după PRE (în ordine) | Răspunsuri diferențiate posibile după ele | După lock: întâi |
+|---|---|---|---|
+| `fn_ctc_config_noua` | carte FOR UPDATE; configurații FOR UPDATE; unități FOR SHARE; UPDATE + INSERT | „identică cu versiunea N” (23505), volum cu unități active (23514), profil (22023) | handler: drept + acces → 42501 / FINAL |
+| `fn_ctc_unitate_adauga` | carte FOR UPDATE; unități FOR UPDATE; INSERT | fără configurație / volum (23514), CHECK-uri | handler / FINAL |
+| `fn_ctc_unitate_retrage` | carte FOR UPDATE; unitate FOR UPDATE; UPDATE | „deja retrasă” (23514) | handler / FINAL |
+| `fn_ctc_pccvi_rand_salveaza` | carte FOR UPDATE; rând FOR UPDATE; UPDATE / INSERT | CHECK tip / stare (23514), garda | handler / FINAL |
+| `fn_ctc_pccvi_confirma` | carte FOR UPDATE; rânduri FOR UPDATE; INSERT … ON CONFLICT | fără rânduri / N extrase (23514) | handler / FINAL |
+| `fn_ctc_registru_emite` | cheia (INSERT … ON CONFLICT); carte FOR KEY SHARE; configurație FOR SHARE; unitate FOR KEY SHARE; INSERT; alocarea (advisory + serie FOR UPDATE) | CT409, poziția / volumul / unitatea / proba (22023 / 23514 / 42501), numerotarea | RETRY / handler / FINAL |
+| `fn_ctc_registru_tipareste` | cheia; carte FOR KEY SHARE; configurație FOR SHARE; document FOR UPDATE; alocarea | CT409, fără configurație, „doar o ciornă (documentul e …)” | RETRY / handler / FINAL |
+| `fn_ctc_registru_versiune_noua` | cheia; carte FOR KEY SHARE; document FOR UPDATE; UPDATE + INSERT | CT409, starea documentului | RETRY / handler / FINAL |
+| `fn_ctc_registru_anuleaza` | cheia; document FOR UPDATE; UPDATE | CT409, „deja anulat” | RETRY / handler / FINAL |
+| `fn_ctc_registru_scan` | cheia; document FOR UPDATE; UPDATE | CT409, starea documentului, fișierul lipsă | RETRY / handler / FINAL |
+| `fn_ctc_registru_avanseaza` | cheia; document FOR UPDATE; UPDATE | CT409, tranziția, scanul / bifele lipsă | RETRY / handler / FINAL |
+| `fn_ctc_registru_bifa` | cheia; document FOR UPDATE; INSERT | CT409, starea documentului, rolul, angajatul | RETRY / handler / FINAL |
+| `fn_ctc_registru_bifa_retrage` | cheia; document FOR UPDATE; semnătură FOR UPDATE; UPDATE | CT409, starea documentului, „deja retrasă” | RETRY / handler / FINAL |
+| `fn_ctc_registru_serie_istorica` | cheia; carte FOR KEY SHARE; configurație FOR SHARE; INSERT (index unic) | CT409, volumul, eticheta dublă (23505 din index) | RETRY / handler / FINAL |
+| `fn_ctc_registru_import_istoric` | cheia; carte FOR KEY SHARE; configurație FOR SHARE; serie FOR SHARE; unitate FOR KEY SHARE; INSERT | CT409, seria / poziția / unitatea / proba | RETRY / handler / FINAL |
 
 Nivelul accesului = citire în Execuție: scrierea CTC o dă modulul CTC; proiectul trebuie doar să fie vizibil contului. Conturile nerestrânse (fără rânduri în
 `executie_acces_proiect`) și owner-ul: neschimbat. Conturile restrânse: neschimbat pe proiectele lor; pe celelalte (și pe o carte fără proiect) = 42501
@@ -48,9 +76,12 @@ de sus (se poate livra și ziua cu acordul owner-ului); nu blochează lock-urile
   refuzurile migrării / revenirii, aplicare → revenire → reaplicare, **acces luat în timpul cererii** pe fiecare din cele 15 funcții (injecție pe funcția de
   acces, doar în probă) + mutanți (fiecare bloc FINAL / RETRY / PRE / INCEPUT scos), poarta E2 a Izometriei.
 - `supabase/tests/20270130b_ctc_acces_proiect_carte_dryrun.sql` (clona, ROLLBACK): conturi sintetice nerestrâns / restrâns / restrâns căruia i se ia accesul;
-  același refuz ca pentru un id inexistent, parametrii invalizi, reîncercarea după acces luat, acces luat în timpul cererii (trigger temporar pe jurnalul cheilor).
+  același refuz ca pentru un id inexistent, parametrii invalizi, reîncercarea după acces luat, acces luat în timpul cererii (trigger temporar pe jurnalul cheilor)
+  și, pe clasă (r6 P1), acces luat după verificarea de la început cu o cerere care ar da un răspuns diferențiat după lock, pe fiecare din cele 15 funcții
+  (martor = răspunsul diferențiat; cu injecție = EXACT 42501 + mesajul generic; injecția pe funcția de acces stă într-un SAVEPOINT întors la final).
 - `supabase/tests/20270130b_ctc_acces_proiect_carte_concurenta.sh` (cluster dispensabil, două sesiuni reale): NOWAIT-ul migrării / revenirii, migrarea nu
-  blochează RPC-urile, acces luat în timpul confirmării / configurației / emiterii / tipăririi / versiunii noi / anulării, acces / drept luat la reîncercare.
+  blochează RPC-urile, acces luat în timpul confirmării / configurației / emiterii / tipăririi / versiunii noi / anulării, acces / drept luat la reîncercare;
+  r6 P1: configurația identică, documentul anulat între timp, eticheta dublă (indexul unic), cheia altei cereri (CT409) — fiecare cu martor.
 - `supabase/tests/20270130b_ctc_acces_proiect_carte_preview.sql` (producția, doar citire): câte conturi / cărți sunt atinse, doar numărători.
 
 ## 5. Garda surselor (în afara acestei migrări)

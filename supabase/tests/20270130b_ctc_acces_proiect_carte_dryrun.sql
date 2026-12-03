@@ -16,7 +16,10 @@
 --                     trigger-ul activ, ed leaga sursa „registru” pe c1 ca azi (accesul pe proiect la legare = migrarea politicilor de citire)
 --   t_reincercare     acces luat INTRE cerere si reincercare: rv executa 10 cereri cu chei pe c1, i se ia P1; aceleasi chei = 42501 (nu rezultatul vechi);
 --                     accesul repus = acelasi rezultat (cheia nu s-a consumat); dreptul CTC luat (viewer) = 42501 la reincercare
---   t_in_timpul       acces luat IN TIMPUL cererii (injectie: un trigger temporar pe jurnalul cheilor sterge accesul lui rv la P1 imediat dupa revendicarea
+--   t_in_timpul       (1, review r6 P1, pe clasa) acces luat DUPA verificarea de la inceput, cu o cerere care ar da un raspuns DIFERENTIAT dupa lock
+--                     (configuratia identica cu versiunea N, „deja anulat / retras”, starea documentului, CHECK / index unic, cheia CT409): pentru cele 15
+--                     functii martorul = raspunsul diferentiat, injectia = EXACT 42501 + mesajul generic (injectie pe functia de acces, intr-un SAVEPOINT
+--                     intors la final; nimic ramas). (2) acces luat IN TIMPUL cererii (injectie: un trigger temporar pe jurnalul cheilor sterge accesul lui rv la P1 imediat dupa revendicarea
 --                     cheii, deci dupa verificarea de la inceput): cele 10 RPC-uri ale registrului = 42501, nimic scris. Pentru cele 5 RPC-uri S0a (fara cheie)
 --                     acelasi caz il proba proba de concurenta (doua sesiuni) si proba PGlite (injectie pe functia de acces).
 -- FIXTURI: coloanele si constrangerile PRODUCTIEI cunoscute (profiles.role explicit, app_modules, cod_intern UNIQUE, storage.objects pe ctc-documente).
@@ -320,7 +323,94 @@ BEGIN
       'import_istoric', 'SELECT to_jsonb(x) FROM public.fn_ctc_registru_import_istoric(%1$L::uuid, ' || pg_temp.dr_v('s1') || ', ''p2_pvla'', NULL, NULL, ''A 9'', ''A9'') x')::text, true);
 END $t$;
 
--- ── t_in_timpul: acces luat IN TIMPUL cererii (injectie: accesul dispare imediat dupa revendicarea cheii, deci dupa verificarea de la inceput) ──
+-- ── t_in_timpul, partea 1 (review r6 P1, pe CLASA): acces luat DUPA verificarea de la inceput, iar cererea ar da un raspuns DIFERENTIAT dupa lock
+--    (configuratia identica cu versiunea N, „deja anulat / retras”, starea documentului, index unic / CHECK al instructiunii insesi, cheia CT409).
+--    Injectie (DOAR aici, intr-un SAVEPOINT intors la final): functia de acces e inlocuita cu una care raspunde ca regula reala si, la apelul N al
+--    cererii (= verificarea de la inceput; 2 la retragerea unitatii: INCEPUT + PRE), sterge accesul lui rv la P1. Pentru fiecare din cele 15 functii:
+--    martorul (fara injectie) = codul diferentiat asteptat; cu injectie = EXACT „42501: <mesajul generic>” (nimic despre starea cartii).
+SAVEPOINT dry_dupa_lock;
+CREATE OR REPLACE FUNCTION public.fn_executie_proiect_permis(p_proiect bigint, p_scriere boolean DEFAULT false) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v boolean := p_scriere IS NOT NULL AND (public.fn_executie_acces_nerestrans() OR (p_proiect IS NOT NULL AND p_proiect = ANY (public.fn_executie_acces_lista(p_scriere))));
+        n integer := nullif(current_setting('dry.retrage_dupa', true), '')::integer;
+BEGIN
+  IF n IS NOT NULL THEN
+    IF n <= 1 THEN
+      PERFORM set_config('dry.retrage_dupa', '', true);
+      DELETE FROM public.executie_acces_proiect WHERE profile_id = auth.uid() AND proiect_id = current_setting('dry.p1')::bigint;
+    ELSE
+      PERFORM set_config('dry.retrage_dupa', (n - 1)::text, true);
+    END IF;
+  END IF;
+  RETURN v;
+END $f$;
+DO $t$
+DECLARE r record; v text; v_k uuid;
+  m_cfg constant text := 'ctc: configurația cărții cere dreptul de scriere în modulul CTC';
+  m_uni constant text := 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC';
+  m_pcc constant text := 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC';
+  m_reg constant text := 'ctc: registrul cere dreptul de scriere în modulul CTC';
+BEGIN
+  -- starea pregatita de ed (in SAVEPOINT): unitatea u1b retrasa, d3 anulat, bifa z1 retrasa, un rand PCCVI doar extras
+  PERFORM pg_temp.dr_cere('t_in_timpul pregatire', 'ed', format('SELECT public.fn_ctc_unitate_retrage(%s, ''DRY prep'')', pg_temp.dr_v('u1b')), 'ok');
+  PERFORM pg_temp.dr_cere('t_in_timpul pregatire', 'ed', format('SELECT public.fn_ctc_registru_anuleaza(gen_random_uuid(), %s, ''DRY prep'')', pg_temp.dr_v('d3')), 'ok');
+  PERFORM pg_temp.dr_cere('t_in_timpul pregatire', 'ed', format('SELECT public.fn_ctc_registru_bifa_retrage(gen_random_uuid(), %s, ''DRY prep'')', pg_temp.dr_v('z1')), 'ok');
+  PERFORM pg_temp.dr_cere('t_in_timpul pregatire', 'ed', format('SELECT public.fn_ctc_pccvi_rand_salveaza(%s, ''1.9'', ''alta'', ''DRY extras'', false, NULL, ''extras'')', pg_temp.dr_v('c1')), 'ok');
+  SELECT cheie INTO v_k FROM public.ctc_registru_intentii WHERE creat_de = pg_temp.dr_u('ed') ORDER BY cheie LIMIT 1;
+  FOR r IN SELECT * FROM (VALUES
+      ('config_noua identica', 1, '23505', '%identică cu versiunea activă 1%', m_cfg,
+       format('SELECT public.fn_ctc_config_noua(%s, %s, %L::jsonb, ''DRY rv'')', pg_temp.dr_v('c1'), pg_temp.dr_profil(), pg_temp.dr_setari())),
+      ('unitate_adauga volum', 1, '23514', '%volumul nu e în configurația activă%', m_uni,
+       format('SELECT public.fn_ctc_unitate_adauga(%s, ''robinet'', ''DRY-RV'', ''x'', ''constructii'', ''fara_km'', NULL, NULL, NULL, NULL, NULL)', pg_temp.dr_v('c1'))),
+      ('unitate_retrage deja', 2, '23514', '%deja retrasă%', m_uni,
+       format('SELECT public.fn_ctc_unitate_retrage(%s, ''DRY rv'')', pg_temp.dr_v('u1b'))),
+      ('pccvi_rand_salveaza CHECK', 1, '23514', '%', m_pcc,
+       format('SELECT public.fn_ctc_pccvi_rand_salveaza(%s, ''9.9'', ''inventat'', ''x'', false, NULL, ''confirmat'')', pg_temp.dr_v('c1'))),
+      ('pccvi_confirma extrase', 1, '23514', '%doar extrase%', m_pcc,
+       format('SELECT public.fn_ctc_pccvi_confirma(%s, NULL)', pg_temp.dr_v('c1'))),
+      ('emite pozitie', 1, '22023', '%nu e o piesă generată%', m_reg,
+       format('SELECT public.fn_ctc_registru_emite(gen_random_uuid(), %s, ''p_inexistent'', NULL, NULL, NULL, false)', pg_temp.dr_v('c1'))),
+      ('emite cheia altei cereri', 1, 'CT409', '%cheia de intenție a fost folosită%', m_reg,
+       format('SELECT public.fn_ctc_registru_emite(%L::uuid, %s, ''p2_pvla'', NULL, NULL, NULL, false)', v_k, pg_temp.dr_v('c1'))),
+      ('tipareste tiparit', 1, '23514', '%documentul e tiparit%', m_reg,
+       format('SELECT public.fn_ctc_registru_tipareste(gen_random_uuid(), %s)', pg_temp.dr_v('d2'))),
+      ('versiune_noua ciorna', 1, '23514', '%documentul e ciorna%', m_reg,
+       format('SELECT public.fn_ctc_registru_versiune_noua(gen_random_uuid(), %s, ''DRY rv'')', pg_temp.dr_v('dc'))),
+      ('anuleaza deja', 1, '23514', '%deja anulat%', m_reg,
+       format('SELECT public.fn_ctc_registru_anuleaza(gen_random_uuid(), %s, ''DRY rv'')', pg_temp.dr_v('d3'))),
+      ('scan semnat', 1, '23514', '%documentul e semnat%', m_reg,
+       format('SELECT public.fn_ctc_registru_scan(gen_random_uuid(), %s, ''registru/%s/%s/scan.pdf'')', pg_temp.dr_v('dS'), pg_temp.dr_v('c1'), pg_temp.dr_v('dS'))),
+      ('avanseaza fara scan', 1, '23514', '%cere scanul%', m_reg,
+       format('SELECT public.fn_ctc_registru_avanseaza(gen_random_uuid(), %s, ''semnat'')', pg_temp.dr_v('d2'))),
+      ('bifa semnat', 1, '23514', '%documentul e semnat%', m_reg,
+       format('SELECT public.fn_ctc_registru_bifa(gen_random_uuid(), %s, ''ctc'', NULL, ''DRY rv'', current_date)', pg_temp.dr_v('dS'))),
+      ('bifa_retrage deja', 1, '23514', '%deja retrasă%', m_reg,
+       format('SELECT public.fn_ctc_registru_bifa_retrage(gen_random_uuid(), %s, ''DRY rv'')', pg_temp.dr_v('z1'))),
+      ('serie_istorica index unic', 1, '23505', '%ctc_registru_serii_cheie_uq%', m_reg,
+       format('SELECT public.fn_ctc_registru_serie_istorica(gen_random_uuid(), %s, ''conducta'', ''A'', ''DRY rv'')', pg_temp.dr_v('c1'))),
+      ('import_istoric pozitie', 1, '22023', '%nu e o piesă generată%', m_reg,
+       format('SELECT public.fn_ctc_registru_import_istoric(gen_random_uuid(), %s, ''p_inexistent'', NULL, NULL, ''A 99'', ''A99'')', pg_temp.dr_v('s1')))
+    ) x(caz, n, cod_martor, msg_martor, msg_generic, sql) LOOP
+    -- martorul: fara injectie, raspunsul diferentiat (codul + textul cu starea)
+    PERFORM set_config('dry.retrage_dupa', '', true);
+    v := pg_temp.dr_cere('t_in_timpul dupa lock ' || r.caz || ' (martor)', 'rv', r.sql, r.cod_martor);
+    IF v NOT LIKE r.cod_martor || ': ' || r.msg_martor THEN RAISE EXCEPTION 't_in_timpul FAIL: % (martor) a dat „%”', r.caz, v; END IF;
+    -- accesul luat dupa verificarea de la inceput: EXACT 42501 + mesajul generic
+    PERFORM set_config('dry.retrage_dupa', r.n::text, true);
+    v := pg_temp.dr_rez('rv', r.sql);
+    PERFORM set_config('dry.retrage_dupa', '', true);
+    IF v IS DISTINCT FROM '42501: ' || r.msg_generic THEN
+      RAISE EXCEPTION 't_in_timpul FAIL: % — acces luat dupa verificarea de la inceput a dat „%” (astepta „42501: %”)', r.caz, v, r.msg_generic;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.executie_acces_proiect WHERE profile_id = pg_temp.dr_u('rv') AND proiect_id = pg_temp.dr_v('p1')) THEN
+      RAISE EXCEPTION 't_in_timpul FAIL: % — accesul lui rv a ramas sters (stergerea injectiei trebuia anulata odata cu cererea)', r.caz;
+    END IF;
+  END LOOP;
+END $t$;
+ROLLBACK TO SAVEPOINT dry_dupa_lock;
+RELEASE SAVEPOINT dry_dupa_lock;
+
+-- ── t_in_timpul, partea 2: acces luat IN TIMPUL cererii (injectie: accesul dispare imediat dupa revendicarea cheii, deci dupa verificarea de la inceput) ──
 -- Rulat INAINTEA t_reincercare, pe stari inca valide: fara verificarea finala cererea ar reusi (fiecare refuz e anulat cu tot ce a scris, deci starea
 -- ramane aceeasi pentru urmatoarea cerere).
 CREATE FUNCTION public.zz_dry_20270130b_retrage() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
