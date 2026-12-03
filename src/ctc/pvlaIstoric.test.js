@@ -552,6 +552,8 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
     const b = (await citesteNr('<!-- 9 --><w:r><!--x--><w:t>2</w:t></w:r>', {})).pv[0]
     expect([b.stare, b.numar?.canonic]).toEqual(['sigur', '21'])
     expect(analizaParagrafXml('<w:p><w:r><w:t>A<!--B-->C</w:t></w:r></w:p>')).toEqual({ text: 'AC', necunoscute: [] })
+    // în paragraf: motivul spune și unde (paragraful), pe lângă semnul pe tot documentul
+    expect(analizaParagrafXml('<w:p><w:r><w:t>A<?x B?>C</w:t></w:r><?y?></w:p>')).toEqual({ text: 'AC', necunoscute: ['instrucțiune de procesare <?x?>', 'instrucțiune de procesare <?y?>'] })
     // instrucțiune de procesare: în paragraf, în formatare (pPr) sau înaintea rădăcinii → semn pe tot documentul
     for (const doc of [docNr('<?x 9?>'), DOC(corpNr('').replace('<w:r>', '<w:r><w:rPr><?x?></w:rPr>')),
       `<?xml version="1.0"?><?mso-application progid="Word.Document"?>${DOC('').replace(/^<\?xml[^>]*>/, '').replace('<w:sectPr/>', corpNr('') + '<w:sectPr/>')}`]) {

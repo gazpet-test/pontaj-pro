@@ -3,8 +3,8 @@
 Data: 03.12.2026 · Spec: `docs/ctc/S4_PVLA.md` (§2.10, §3, §5 „în paralel, de acum”, §6) · Fără migrare, fără bază de date, fără date reale în repo.
 
 Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX). Ambele sunt **funcții pure** în `src/ctc/`
-(merg în browser și în Node, doar cu JSZip / pdfjs-dist deja în proiect, nicio librărie nouă) plus câte o unealtă locală în
-`scripts/ctc/`, pentru rulările de acum pe PC.
+(merg în browser și în Node, doar cu JSZip / pdfjs-dist / `sax` deja în proiect, nicio librărie descărcată în plus) plus
+câte o unealtă locală în `scripts/ctc/`, pentru rulările de acum pe PC.
 
 ## 1. Cititorul PV-urilor istorice (pentru S4d)
 
@@ -31,24 +31,44 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
     valoare (cu și fără spații) nu mai dă „sigur” cu aceeași valoare; afixele cu spațiu sau fără literă / cifră nu mai dau
     „sigur” deloc. Rămân „sigure” doar literele / cifrele lipite care formează alt token complet (ex. „TRONSON 17”), cu valoarea
     nouă, întreagă. Excepții scrise: punctele formularului din jurul numărului PV și punctul final al rubricii.
-* **Textul din DOCX (după runda 17 de review):** paragrafele se citesc pe structură, cu o listă albă de elemente, indiferent cum
-  e scris elementul în XML (`<w:tab/>`, `<w:tab />`, `<w:tab></w:tab>`, cu atribute sau spații): `<w:t>` = textul, `<w:tab>` =
-  tab, `<w:br>` / `<w:cr>` = rând nou, `<w:noBreakHyphen>` = „-”, `<w:softHyphen>` = U+00AD (nu încape în nicio formă). Se sar,
-  fiind fără text vizibil: proprietățile (`*Pr`, inclusiv definițiile de tabulatori), textul șters, codurile de câmp,
-  semnele de carte / corectură / comentarii. **Orice alt element** (simbol `<w:sym>`, `<w:ptab>`, desen, obiect, formulă,
-  element necunoscut, text în afara lui `<w:t>`, element de text cu conținut) NU se pierde: PV-ul iese „de verificat” cu
-  motivul `semn_nerecunoscut` („semn nerecunoscut în fișier: <w:sym> (paragraful N)”). La fel, pe tot documentul: elemente
-  necunoscute în antet / subsol, paragrafe cu casetă de text (textul din jurul casetei nu se citește), spațiul de nume Word
-  legat de alt prefix decât „w:” — toate PV-urile de verificat, iar fișierul iese `citit_incomplet` (și când nu s-a găsit
-  niciun PV). Text ascuns, modificări urmărite sau un stil care ascunde text = `text_ascuns_sau_modificari` (runda 17).
-* **Entitățile XML (după runda 18 de review):** textul din DOCX se decodează **într-un singur pas, într-un singur loc**
-  (`src/ctc/pvlaXmlText.js`, folosit de cititor, de generator și de unealta șablonului). Fiecare referință (`&lt;` `&gt;`
-  `&amp;` `&quot;` `&apos;` `&#NNN;` `&#xHH;`) se înlocuiește o dată, iar rezultatul nu se mai citește a doua oară: un act cu
-  textul literal „Nr. &#49;” rămâne „Nr. &#49;” (de verificat), nu devine numărul 1. O referință invalidă (entitate
-  necunoscută, „&” singur, cod nepermis în XML) rămâne literal → `semn_nerecunoscut` („referință XML invalidă”). CDATA nu se
-  decodează; CR / CR LF scris literal devine rând nou, ca la orice cititor XML. La scriere (generatorul), codarea e tot un singur
-  pas, simetrică: textul scris + recitit = același text; un caracter care nu poate exista în Word = eroare, nimic generat;
-  un șablon cu referință invalidă sau marcaj în interiorul unui `<w:t>` = refuzat.
+* **XML-ul din DOCX se citește cu un analizor XML real (decizia owner-ului 03.12.2026, varianta A, după rundele 17–19 de
+  review).** Modulul `src/ctc/pvlaXmlCitire.js` e singurul loc unde se citește XML: biblioteca `sax` 1.6.1 (era deja în
+  proiect prin `docx` → `xml-js` și deja în bundle-ul aplicației; acum declarată explicit în `package.json`), în **mod strict,
+  cu spații de nume** — același cod în browser și în Node. Analizorul rezolvă elementele, atributele, entitățile (o singură
+  decodare), CDATA, comentariile, instrucțiunile de procesare; cititorul lucrează doar pe arborele lui. Nu mai există
+  curățări / înlocuiri cu expresii regulate pe XML brut și nici decodare proprie a entităților la citire.
+  * Toate părțile citite (document, antete, subsoluri, stiluri) trec prin analizor. Octeții: UTF-8 strict (o secvență greșită =
+    eroare, nu „�”) sau UTF-16 cu BOM; declarația `<?xml … encoding=…?>` trebuie să spună aceeași codare; sfârșitul de rând se
+    normalizează înaintea analizei (XML 1.0 §2.11; o referință `&#13;` rămâne CR).
+  * Ce `sax` nu verifică singur în modul strict și verifică modulul, pe evenimentele analizorului: caracterele permise în
+    text / atribute / comentarii, al doilea element rădăcină, CDATA în afara rădăcinii, DOCTYPE și declarațiile `<!…>`
+    (refuzate: un DOCX nu le are, iar entitățile proprii nu se citesc), numele cu mai multe „:” și prefixul `xmlns` pe element,
+    atributele duble (și după spațiul de nume), declarația XML doar la început, referințele scrise cu majuscule (`&AMP;`,
+    `&#X31;` — `sax` le-ar accepta).
+  * **XML invalid → fișierul iese `necitit`**, cu motivul („fișier necitibil: XML invalid în word/document.xml: …”) — niciodată
+    citit pe jumătate. Asta include o referință greșită (`&foo;`, „&” singur, cod nepermis), XML trunchiat, prefix nedeclarat.
+  * Ce `sax` acceptă deși XML nu permite, fără efect asupra textului citit: „<” direct într-o valoare de atribut și „]]>”
+    direct în text (Word nu le scrie). Normalizarea spațiilor din valorile atributelor (§3.3.3) nu se face: cititorul folosește
+    doar `w:val` (ascuns / neascuns), unde un spațiu în plus scoate valoarea din forma cunoscută → „de verificat”.
+* **Textul din DOCX, pe arborele analizorului:** elementele se recunosc după **spațiul de nume Word** (formatul obișnuit sau
+  Strict), oricare ar fi prefixul scris în fișier (`w:`, alt prefix, spațiul implicit); un element cu nume Word dar din alt
+  spațiu de nume NU e luat drept Word. Paragrafele „frunză” se citesc pe o listă albă: `<w:t>` = textul, `<w:tab>` = tab,
+  `<w:br>` / `<w:cr>` = rând nou, `<w:noBreakHyphen>` = „-”, `<w:softHyphen>` = U+00AD (nu încape în nicio formă). Se sar,
+  fiind fără text vizibil: proprietățile (`*Pr`, inclusiv definițiile de tabulatori), textul șters, codurile de câmp, semnele
+  de carte / corectură / comentarii, comentariile XML. Conținutul alternativ al casetelor (`<mc:Fallback>`) nu se citește
+  (ar dubla textul). **Orice alt nod** (simbol `<w:sym>`, `<w:ptab>`, desen, obiect, formulă, element necunoscut sau din alt
+  spațiu de nume, text în afara lui `<w:t>`, element de text cu conținut, instrucțiune de procesare) NU se pierde: PV-ul iese
+  „de verificat” cu motivul `semn_nerecunoscut` („semn nerecunoscut în fișier: <w:sym> (paragraful N)”).
+* **În afara paragrafelor** (corp, tabele, antet / subsol): structura (`w:body`, `w:tbl`, `w:tr`, `w:tc`, `w:sdt`,
+  `w:customXml`) se parcurge, proprietățile (`w:sectPr`, `w:tblPr`, `w:tblGrid`, `w:trPr`, `w:tcPr` …) se sar, marcajele
+  trebuie să fie goale. Orice altceva — text, `<w:altChunk>`, element necunoscut, rădăcina părții alta decât `w:document` /
+  `w:hdr` / `w:ftr`, paragrafe cu casetă de text, instrucțiuni de procesare oriunde în fișier, semne necunoscute în antet /
+  subsol — = semn pe tot documentul: toate PV-urile de verificat, fișierul `citit_incomplet` (și când nu s-a găsit niciun PV).
+  Text ascuns, modificări urmărite sau un stil care ascunde text = `text_ascuns_sau_modificari` (runda 17).
+* **Scrierea** (generatorul, unealta șablonului) rămâne în `src/ctc/pvlaXmlText.js`: codarea într-un singur pas, simetrică;
+  un caracter care nu poate exista în Word = eroare, nimic generat. Textul fix al șablonului se citește tot prin analizor
+  (`textDinXml`); o referință invalidă sau marcaj în interiorul unui `<w:t>` = șablon refuzat. Dus-întors verificat:
+  `textDinXml(codeazaTextXml(t)) === t`.
 * Unealtă: `node scripts/ctc/pvla_import/citeste.mjs --iesire <dir> [--tronsoane <limite.json>] [--fara <text>]… <fișiere / foldere>`.
   Sursele se citesc DOAR; ieșirea pe NAS / Drive (Y:, Z:, G:, UNC) e refuzată. Scrie `pvla_istoric.json`, `pvla_istoric_<Tn>.json`, `raport.md`.
 
@@ -95,8 +115,12 @@ diferența, textul străin dinaintea primului PV, paginile fără text = `citit_
 
 ## 3. Teste
 
-`npx vitest run src/ctc/pvlaIstoric.test.js src/ctc/pvlaDocx.test.js scripts/ctc/pvla_import scripts/ctc/pvla_docx` —
-fixturi sintetice construite în teste (texte, km și nume inventate); valorile așteptate scrise de mână.
+`npx vitest run src/ctc/pvlaIstoric.test.js src/ctc/pvlaXmlCitire.test.js src/ctc/pvlaXmlText.test.js src/ctc/pvlaDocx.test.js scripts/ctc/pvla_import scripts/ctc/pvla_docx` —
+fixturi sintetice construite în teste (texte, km și nume inventate); valorile așteptate scrise de mână. Analizorul are teste
+pe CDATA (inclusiv cazul din runda 19), comentarii, instrucțiuni, entități numerice / numite / codate de două ori, prefixe și
+spațiul implicit, atribute în altă ordine, XML trunchiat (fiecare început al documentului = refuzat), BOM și codări, abateri
+XML; plus o proprietate pe XML: un comentariu pus după oricare marcaj nu schimbă nimic, iar o instrucțiune de procesare sau un
+element necunoscut pus oriunde (în afara formatării) scoate PV-ul din „sigur”.
 
 ## 4. Ce rămâne pentru felii
 
