@@ -19,6 +19,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import JSZip from 'jszip'
+import { codeazaTextXml, decodeazaTextXml } from './pvlaXmlText.js'
 
 export const GENERATOR_PVLA_VERSIUNE = 'pvla-docx-v1'
 export const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -49,13 +50,19 @@ const INTERZISE = [
 // dezactivate explicit (w:val="false" / "0" / "off")
 const TEXT_ASCUNS = /<w:(?:vanish|specVanish)\b(?![^>]*\bw:val="(?:false|0|off)")[^>]*>/
 
-export const escapeXml = s => String(s ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
-const unescapeXml = s => String(s ?? '')
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-  .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-  .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
-  .replace(/&amp;/g, '&')
+// Codarea / decodarea textului XML: într-un singur pas, într-un singur loc (src/ctc/pvlaXmlText.js; review Jakarinos r18).
+// Scriere: un caracter care nu poate exista în Word = EroareDate (nimic generat). Citirea șablonului: o referință invalidă în
+// text = EroareSablon (nu se ghicește ce voia să scrie).
+export const escapeXml = s => {
+  try { return codeazaTextXml(s) } catch (e) { if (e instanceof RangeError) throw new EroareDate(e.message); throw e }
+}
+const unescapeXml = s => {
+  // „<” scris direct în interiorul unui <w:t> = alt marcaj (CDATA, comentariu, element), nu text: nu se reinterpretează
+  if (String(s ?? '').includes('<')) throw new EroareSablon('Șablonul are marcaj XML în interiorul unui text (<w:t>)')
+  const { text, invalide } = decodeazaTextXml(s)
+  if (invalide.length) throw new EroareSablon(`Șablonul are o referință XML invalidă în text: ${invalide[0]}`)
+  return text
+}
 
 const textParagraf = p => { let t = ''; for (const m of p.matchAll(RX_WT)) t += unescapeXml(m[1] ?? ''); return t }
 const textVizibil = xml => [...String(xml).matchAll(RX_PARAGRAF)].map(m => textParagraf(m[0])).join('\n')

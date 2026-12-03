@@ -7,12 +7,13 @@ import {
   rolurileDinText, citesteDocx, citesteSursa, paragrafeDinXml, analizaParagrafXml,
   marcheazaDubluri, textCheieSemantica, sha256Hex, raportMd, FAZE_CITIRE, numaratori,
 } from './pvlaIstoric.js'
+import { codeazaTextXml } from './pvlaXmlText.js'
 
 // rubrica fazei citită pe gramatica fazei din catalog (codul din clasificaFaza)
 const F = t => { const f = clasificaFaza(t); return f.cod ? citesteFaza(t, f.cod) : { motiv: `faza ${f.motiv}` } }
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const esc = codeazaTextXml   // codarea comună (un singur pas), aceeași ca la generator
 // un paragraf; „\t” devine <w:tab/>, ca în formularul real
 const p = (...bucati) => `<w:p>${bucati.map(b => b.split('\t').map(x => `<w:r><w:t xml:space="preserve">${esc(x)}</w:t></w:r>`).join('<w:r><w:tab/></w:r>')).join('')}</w:p>`
 const pv = ({ nr = '………….', data, faza, km, planse = 'Ds. nr. X-01 Plan sintetic', concluzii = 'Lucrarea s-a executat conform proiect.', sePoate = 'urmatoarea faza', extra = [], strain = [] }) => [
@@ -412,6 +413,44 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
         else expect([y.stare, y.numar?.canonic], f).toEqual(['sigur', '1'])
       }
     }
+  })
+
+  // r19 (constatarea r18): entitățile XML se decodează O SINGURĂ DATĂ. Un act care are scris literal „Nr. &#49;” nu iese „sigur”
+  // cu numărul 1; o referință invalidă nu se ghicește (de verificat, semn nerecunoscut).
+  it('r19: text literal cu forme de entități rămâne literal (decodare într-un singur pas)', async () => {
+    const cazuri = [   // [XML-ul din <w:t>, textul pe care îl vede omul în Word]
+      ['&#x26;#49;', '&#49;'], ['&amp;#49;', '&#49;'], ['&#38;#x31;', '&#x31;'], ['&amp;amp;', '&amp;'], ['&amp;amp;#49;', '&amp;#49;'],
+      ['&amp;lt;w:t&amp;gt;', '&lt;w:t&gt;'], ['&lt;w:t&gt;', '<w:t>'], ['&#60;w:t&#62;', '<w:t>'], ['&#x3C;&#x2F;w:t&#x3E;', '</w:t>'],
+    ]
+    for (const [x, t] of cazuri) {
+      expect(analizaParagrafXml(`<w:p><w:r><w:t>A${x}B</w:t></w:r></w:p>`), x).toEqual({ text: `A${t}B`, necunoscute: [] })
+      // în PV: „Nr. <literal>” nu dă niciodată numărul 1 „sigur”
+      const v = (await citesteNr(`<w:r><w:t>${x}</w:t></w:r>`)).pv[0]
+      expect(v.stare, x).toBe('de_verificat')
+      expect(v.numar?.canonic ?? null, x).not.toBe('1')
+    }
+    // forma exactă din constatare: „Nr. &#x26;#49; Data …” într-un singur <w:t>
+    const doc = `<?xml version="1.0" encoding="UTF-8"?><w:document ${W}><w:body>` + corpNr('').replace('<w:t xml:space="preserve">Nr. </w:t></w:r><w:r><w:t xml:space="preserve">1 Data', '<w:t xml:space="preserve">Nr. &#x26;#49; Data') + '<w:sectPr/></w:body></w:document>'
+    expect(doc).toContain('Nr. &#x26;#49; Data 01.10.2025')
+    const exact = (await citesteNr('', { document: doc })).pv[0]
+    expect(exact.stare).toBe('de_verificat')
+    expect(exact.numar?.canonic ?? null).not.toBe('1')
+    // martorul: numărul scris ca referință validă (o singură dată) se citește normal
+    // („Nr. ” + „2” din referință + „1 Data …” = „Nr. 21”)
+    const martor = (await citesteNr('<w:r><w:t>&#50;</w:t></w:r>')).pv[0]
+    expect([martor.stare, martor.numar?.canonic]).toEqual(['sigur', '21'])
+  })
+
+  it('r19: referință XML invalidă (entitate necunoscută, „&” singur, cod nepermis) = de verificat, fără eroare și fără ghicit', async () => {
+    for (const x of ['&foo;', '&', '&#49', '&#0;', '&#xFFFE;', '&#xD800;', '&#1114112;', '&#x110000;', '&#99999999999;', '&nbsp;']) {
+      const a = analizaParagrafXml(`<w:p><w:r><w:t>A${x}B</w:t></w:r></w:p>`)
+      expect(a, x).toEqual({ text: `A${x}B`, necunoscute: ['referință XML invalidă'] })
+      const v = (await citesteNr(`<w:r><w:t>${x}</w:t></w:r>`)).pv[0]
+      expect(v.stare, x).toBe('de_verificat')
+    }
+    // sfârșitul de rând literal se citește ca la orice cititor XML; CDATA nu se decodează
+    expect(analizaParagrafXml('<w:p><w:r><w:t>A\r\nB\rC</w:t></w:r></w:p>').text).toBe('A\nB\nC')
+    expect(analizaParagrafXml('<w:p><w:r><w:t><![CDATA[&#49;&amp;]]></w:t></w:r></w:p>')).toEqual({ text: '&#49;&amp;', necunoscute: [] })
   })
 
   it('r18: element nerecunoscut (simbol, element inventat, desen, formulă, text în afara lui <w:t>) = de verificat, „semn nerecunoscut în fișier”', async () => {

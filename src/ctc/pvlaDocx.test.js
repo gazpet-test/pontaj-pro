@@ -5,6 +5,7 @@ import {
   genereazaPvlaDocx, analizeazaSablon, grupeazaPeFisiere, redaCamp, cheieSemnatari, CAMPURI_CORP,
   TEXT_NECUNOSCUT, TEXT_NECOMPLETAT, TEXT_PROIECTANT_ABSENT, AVERTIZARE_CIORNA, EroareDate, EroareSablon,
 } from './pvlaDocx.js'
+import { citesteDocx, citesteSursa } from './pvlaIstoric.js'
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
 const run = (t, b = false) => `<w:r><w:rPr>${b ? '<w:b/>' : ''}<w:lang w:val="ro-RO"/></w:rPr><w:t xml:space="preserve">${t}</w:t></w:r>`
@@ -133,6 +134,39 @@ describe('generarea', () => {
     expect(campuri[0].dispozitie_nr).toEqual({ forma: 'necompletat_formular', text: TEXT_NECOMPLETAT })
     expect(doc).not.toMatch(/<w:highlight/)
     expect(doc).not.toContain(AVERTIZARE_CIORNA)
+  })
+
+  // r19 (constatarea Jakarinos r18): codarea la scriere și decodarea la citire = un singur pas, în același modul (pvlaXmlText.js)
+  it('r19: text literal cu forme de entități iese neschimbat după generare + recitire (dus-întors)', async () => {
+    const LITERALE = ['&#49;', '&amp;#49;', '&amp;amp;', '&lt;w:t&gt;', '&#x26;#49;', '<w:t>', 'a & b', 'Nr. &#49; Data 01.10.2025']
+    const concluzii = LITERALE.join(' | ')
+    const { octeti, campuri } = await genereazaPvlaDocx(await sablon(), DATE([{ campuri: { ...CAMPURI, nr: '&#49;', concluzii }, semnatari: SEMN }]))
+    expect(campuri[0].concluzii.text).toBe(concluzii)
+    const { doc } = await deschide(octeti)
+    expect(bineFormat(doc)).toBe(true)
+    // în XML: fiecare „&” al textului devine „&amp;” o singură dată, niciun „<” al textului nu ajunge marcaj
+    expect(doc).toContain('&amp;#49; | &amp;amp;#49; | &amp;amp;amp; | &amp;lt;w:t&amp;gt; | &amp;#x26;#49; | &lt;w:t&gt; | a &amp; b | Nr. &amp;#49; Data 01.10.2025')
+    // recitit cu cititorul PV-urilor istorice: exact textul scris, fără nicio referință invalidă
+    const d = await citesteDocx(octeti)
+    expect(d.paragrafe).toContain(`Concluzii : ${concluzii}`)
+    expect(d.paragrafe).toContain('Nr. &#49; Data 14.05.2027')
+    expect(d.nerecunoscute).toEqual([])
+    // și citit ca PV: „Nr. &#49;” nu devine numărul 1 „sigur”
+    const s = citesteSursa(d.paragrafe, { cale: 'X:/TRONSON 7/f.docx', subsol: d.subsol, suspecte: d.suspecte, stil_ascuns: d.stil_ascuns,
+      nerecunoscute: d.nerecunoscute, semne_document: d.semne_document })
+    expect(s.pv).toHaveLength(1)
+    expect(s.pv[0].numar?.canonic ?? null).not.toBe('1')
+    expect(s.pv[0].stare).not.toBe('sigur')
+  })
+
+  it('r19: caracter care nu poate exista în Word = eroare de date, nimic generat; șablon cu referință invalidă / marcaj în text = refuzat', async () => {
+    await expect(genereazaPvlaDocx(await sablon(), DATE([{ campuri: { ...CAMPURI, concluzii: `a${String.fromCharCode(1)}b` }, semnatari: SEMN }]))).rejects.toThrow(EroareDate)
+    await expect(analizeazaSablon(await sablon({ corp: CORP.replace('LUCRĂRILOR CE DEVIN ASCUNSE', 'LUCRĂRILOR &foo; ASCUNSE') }))).rejects.toThrow(/referință XML invalidă/)
+    await expect(analizeazaSablon(await sablon({ corp: CORP.replace(run('{{nr}}', true), run('<![CDATA[{{nr}}]]>', true)) }))).rejects.toThrow(EroareSablon)
+    // o referință validă în textul fix al șablonului rămâne exact textul ei (o singură decodare)
+    const s = await sablon({ corp: CORP.replace(run(' Data ', true), run(' &#x44;ata ', true)) })
+    const { octeti } = await genereazaPvlaDocx(s, DATE())
+    expect((await citesteDocx(octeti)).paragrafe).toContain('Nr. 1042A Data 14.05.2027')
   })
 
   it('mai multe PV-uri: un PV pe pagină, fără identificatori dublați', async () => {

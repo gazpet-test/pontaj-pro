@@ -18,6 +18,7 @@
 import JSZip from 'jszip'
 import { kmInMm } from '../conductaTronsonLogica.js'
 import { parseNumar } from '../izoDocumenteLogica.js'
+import { decodeazaTextXml, textCdata } from './pvlaXmlText.js'
 
 export const VERSIUNE_CITITOR = 'pvla-istoric-v2'   // v2: gramatica strictă a rubricilor („sigur” doar la potrivire completă)
 export const STARI_CITIRE = ['sigur', 'de_verificat', 'necitit']
@@ -74,11 +75,8 @@ const spatii = s => String(s ?? '').replace(/\s+/g, ' ').trim()
 const areContinut = s => /[\p{L}\p{N}]/u.test(String(s ?? ''))
 const fragment = (s, n = 80) => { const t = spatii(s); return t.length > n ? t.slice(0, n - 1) + '…' : t }
 
-const unescapeXml = s => String(s ?? '')
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-  .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-  .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
-  .replace(/&amp;/g, '&')
+// Textul XML se decodează într-un singur pas, într-un singur loc (src/ctc/pvlaXmlText.js; review Jakarinos r18): „&amp;#49;”
+// rămâne textul „&#49;”, nu devine „1”. O referință invalidă rămâne literal și face paragraful „suspect” (de verificat).
 
 // Paragraf „frunză” (fără alt <w:p> înăuntru), citit pe STRUCTURĂ (listă albă), indiferent cum e scris elementul în XML
 // (`<w:tab/>`, `<w:tab />`, `<w:tab></w:tab>`, cu atribute): în rulaj (<w:r>) <w:t> → textul, <w:tab> → \t, <w:br> / <w:cr> → \n,
@@ -116,7 +114,9 @@ export function analizaParagrafXml(pXml) {
     const sus = varf()
     if (tot.startsWith('<!--') || tot.startsWith('<?')) continue
     if (cdata !== undefined || !tot.startsWith('<')) {   // text (sau CDATA) între elemente
-      const brut = cdata !== undefined ? cdata : unescapeXml(tot)
+      const dec = cdata !== undefined ? { text: textCdata(cdata), invalide: [] } : decodeazaTextXml(tot)
+      const brut = dec.text
+      if (dec.invalide.length && sus?.rol !== 'sarit' && sus?.rol !== 'necunoscut') necunoscut('referință XML invalidă')
       if (sus?.rol === 't') text += brut
       else if (sus && (sus.rol === 'sarit' || sus.rol === 'necunoscut')) { /* deja ignorat / semnalat */ }
       else if (/\S/.test(brut)) necunoscut(sus?.rol === 'semn' ? `${sus.nume} cu conținut` : 'text în afara lui <w:t>')

@@ -4,9 +4,9 @@ import JSZip from 'jszip'
 import { sablonDinFormular } from './sablonFormular.mjs'
 import { genereazaFisiere } from './genereaza.mjs'
 import { analizeazaSablon, CAMPURI_CORP } from '../../../src/ctc/pvlaDocx.js'
+import { codeazaTextXml as esc } from '../../../src/ctc/pvlaXmlText.js'   // codarea comună (un singur pas)
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 const r = (t, b) => `<w:r><w:rPr>${b ? '<w:b/><w:bCs/>' : ''}<w:lang w:val="fr-FR"/></w:rPr>${t.split('\t').map((x, i) => (i ? '<w:tab/>' : '') + (x ? `<w:t xml:space="preserve">${esc(x)}</w:t>` : '')).join('')}</w:r>`
 const p = (...runs) => `<w:p w14:paraId="1A2B3C4D"><w:pPr><w:jc w:val="both"/></w:pPr>${runs.join('')}</w:p>`
 const PV = (data, faza) => [

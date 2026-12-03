@@ -41,6 +41,14 @@ Două bucăți, gata pentru feliile S4d (import istoric) și S4c (emitere + DOCX
   necunoscute în antet / subsol, paragrafe cu casetă de text (textul din jurul casetei nu se citește), spațiul de nume Word
   legat de alt prefix decât „w:” — toate PV-urile de verificat, iar fișierul iese `citit_incomplet` (și când nu s-a găsit
   niciun PV). Text ascuns, modificări urmărite sau un stil care ascunde text = `text_ascuns_sau_modificari` (runda 17).
+* **Entitățile XML (după runda 18 de review):** textul din DOCX se decodează **într-un singur pas, într-un singur loc**
+  (`src/ctc/pvlaXmlText.js`, folosit de cititor, de generator și de unealta șablonului). Fiecare referință (`&lt;` `&gt;`
+  `&amp;` `&quot;` `&apos;` `&#NNN;` `&#xHH;`) se înlocuiește o dată, iar rezultatul nu se mai citește a doua oară: un act cu
+  textul literal „Nr. &#49;” rămâne „Nr. &#49;” (de verificat), nu devine numărul 1. O referință invalidă (entitate
+  necunoscută, „&” singur, cod nepermis în XML) rămâne literal → `semn_nerecunoscut` („referință XML invalidă”). CDATA nu se
+  decodează; CR / CR LF scris literal devine rând nou, ca la orice cititor XML. La scriere (generatorul), codarea e tot un singur
+  pas, simetrică: textul scris + recitit = același text; un caracter care nu poate exista în Word = eroare, nimic generat;
+  un șablon cu referință invalidă sau marcaj în interiorul unui `<w:t>` = refuzat.
 * Unealtă: `node scripts/ctc/pvla_import/citeste.mjs --iesire <dir> [--tronsoane <limite.json>] [--fara <text>]… <fișiere / foldere>`.
   Sursele se citesc DOAR; ieșirea pe NAS / Drive (Y:, Z:, G:, UNC) e refuzată. Scrie `pvla_istoric.json`, `pvla_istoric_<Tn>.json`, `raport.md`.
 
