@@ -43,8 +43,9 @@ câte o unealtă locală în `scripts/ctc/`, pentru rulările de acum pe PC.
   * Ce `sax` nu verifică singur în modul strict și verifică modulul, pe evenimentele analizorului: caracterele permise în
     text / atribute / comentarii, al doilea element rădăcină, CDATA în afara rădăcinii, DOCTYPE și declarațiile `<!…>`
     (refuzate: un DOCX nu le are, iar entitățile proprii nu se citesc), numele cu mai multe „:” și prefixul `xmlns` pe element,
-    atributele duble (și după spațiul de nume), declarația XML doar la început, referințele scrise cu majuscule (`&AMP;`,
-    `&#X31;` — `sax` le-ar accepta).
+    atributele duble (și după spațiul de nume), declarația XML doar la început și doar cu spațiul alb XML, referințele scrise
+    cu majuscule (`&AMP;`, `&#X31;` — `sax` le-ar accepta), spațiul după `<` / `</` / `<?`, CDATA în afara rădăcinii (și gol)
+    sau scris altfel decât `<![CDATA[`, declarațiile de spațiu de nume rezervate (`xml` / `xmlns`, prefix „dezlegat”).
   * **XML invalid → fișierul iese `necitit`**, cu motivul („fișier necitibil: XML invalid în word/document.xml: …”) — niciodată
     citit pe jumătate. Asta include o referință greșită (`&foo;`, „&” singur, cod nepermis), XML trunchiat, prefix nedeclarat.
   * Ce `sax` acceptă deși XML nu permite, fără efect asupra textului citit: „<” direct într-o valoare de atribut și „]]>”
