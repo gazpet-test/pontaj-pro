@@ -33,6 +33,12 @@ describe('normalizarea codului: ecranul (JS) = funcția SQL, pe cazurile comune 
         expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].randuri[0].cod_raw = c.in })).erori[0]).toMatch(/spații albe/)
         continue
       }
+      // a doua divergență veche v3.1 (v3.2 r3, documentată în docs/izometrie/COD_SUDURA_V32.md și în test_ndt_import_cod_local.mjs): NBSP în interiorul
+      // unui cod FĂRĂ „/” — JS îl strânge ca spațiu (TD14 SW1 citit), SQL / Python nu (td_fara_numar). Importul refuză codul (spații albe).
+      if (c.in === 'TD' + String.fromCharCode(0xa0) + '14 SW1') {
+        expect(citesteJsonImport(modifica(d => { d.fisiere[0].buletine[0].randuri[0].cod_raw = c.in })).erori[0]).toMatch(/spații albe/)
+        continue
+      }
       n++
       const js = normalizeazaRandBuletin(c.in, c.tronson)
       const s = c.asteptat

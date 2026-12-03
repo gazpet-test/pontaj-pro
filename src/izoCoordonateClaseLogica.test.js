@@ -39,6 +39,18 @@ describe('cheia sudurii: forma ecranului ↔ forma serverului', () => {
     expect(codServerDinCheie('T10S1')).toBeNull()
     expect(codServerDinCheie(null)).toBeNull()
   })
+  it('v3.1 / v3.2: cheile cu traversare și cu sudură suplimentară „/k” dau codul canonic citit înapoi la aceeași cheie', () => {
+    // valorile scrise de mână din decizii (01.12 TD, 03.12 „/k”), nu din codul testat
+    expect(codServerDinCheie('10|1|#SW@TD14')).toBe('T10S1#SW@TD14')
+    expect(codServerDinCheie('10|65|#SW/2')).toBe('T10S65#SW/2')
+    expect(codServerDinCheie('10|65|#SW@TD14/2')).toBe('T10S65#SW@TD14/2')
+    expect(codServerDinCheie('10|65|/2BIS')).toBe('T10S65/2BIS')
+    for (const [k, t] of [['10|1|#SW@TD14', 10], ['10|65|#SW/2', 10], ['10|65|#SW@TD14/2', 10], ['10|5|@TD14/2', 10], ['10|65|/2BIS', 10]]) {
+      expect(normalizeazaRandBuletin(codServerDinCheie(k), t).cheie).toBe(k)
+    }
+    expect(codAfisat('10|65|#SW/2')).toBe('T10 SW65/2')
+    expect(codServerDinCheie('10|65|@TD0/2')).toBeNull()
+  })
   it('afișarea pentru om pune seria înaintea numărului', () => {
     expect(codAfisat('T10S1#SA')).toBe('T10 SA1')
     expect(codAfisat('10|4|#SA')).toBe('T10 SA4')
