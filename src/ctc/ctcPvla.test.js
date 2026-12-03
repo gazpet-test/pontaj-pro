@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest'
 import {
   optiuniPvlaValide, campuriText, problemaText, payloadText, formularTextDin, pasiPermisi, payloadDecizie, formularReguliDin, payloadReguli, reguliIdentice,
   formularColoaneDin, payloadColoane, propuneriPccvi, payloadLegatura, payloadRetragere, grupeazaCatalog, OPERATII, argumenteOperatie, jurnalNormalizat,
-  mesajRefuzPvla, tranzitiePermisa, deciziePvla,
+  mesajRefuzPvla, tranzitiePermisa, deciziePvla, poateRetrimite,
 } from './ctcPvla.js'
 
 export const OPT = {
@@ -162,6 +162,17 @@ describe('L05: argumentele și jurnalul', () => {
     expect(Object.keys(OPERATII).sort()).toEqual([...OPT.operatii].sort())
     expect(argumenteOperatie({ cheie: 'k', operatie: 'text_decide', payload: { text: 3, stare_citita: 'propus', pas: 'confirma_rte', motiv: null } }))
       .toEqual({ p_cheie: 'k', p_text: 3, p_stare_citita: 'propus', p_pas: 'confirma_rte', p_motiv: null })
+  })
+  it('retrimiterea unei intenții de lămurit: pe operație (deciziile D12 după roluri, fără scrierea CTC; restul cu scrierea CTC)', () => {
+    const rte = { proiect: true, scriere: false, ctc: false, rte: true, mp: false }
+    expect(poateRetrimite('text_decide', { poateScrie: false, roluri: rte, cont: 'u' })).toBe(true)
+    expect(poateRetrimite('text_decide', { poateScrie: false, roluri: { ...rte, rte: false, mp: true }, cont: 'u' })).toBe(true)
+    expect(poateRetrimite('reguli_noua', { poateScrie: false, roluri: rte, cont: 'u' })).toBe(false)
+    expect(poateRetrimite('pccvi_coloane', { poateScrie: true, roluri: { ...rte, scriere: true }, cont: 'u' })).toBe(true)
+    expect(poateRetrimite('text_decide', { poateScrie: false, roluri: { ...rte, rte: false }, cont: 'u' })).toBe(false)
+    expect(poateRetrimite('text_decide', { poateScrie: false, roluri: { ...rte, proiect: false }, cont: 'u' })).toBe(false)
+    expect(poateRetrimite('text_decide', { poateScrie: false, roluri: rte, cont: null })).toBe(false)
+    expect(poateRetrimite('altceva', { poateScrie: true, roluri: rte, cont: 'u' })).toBe(false)
   })
   it('jurnalul serverului (rezultat jsonb) → rezultat_id; fără rezultat = nescris', () => {
     expect(jurnalNormalizat([{ cheie: 'a', operatie: 'reguli_noua', rezultat: { id: 4 } }, { cheie: 'b', operatie: 'pccvi_coloane', rezultat: { rand_id: 9, versiune: 2 } },

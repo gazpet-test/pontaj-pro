@@ -220,6 +220,14 @@ export const OPERATII = {
     succes: (d) => `✓ Coloanele rândului PCCVI au fost salvate (versiunea ${d?.versiune ?? '?'}); confirmarea PCCVI a cărții trebuie refăcută.`, eticheta: () => 'coloanele unui rând PCCVI' },
 }
 export const argumenteOperatie = (i) => OPERATII[i.operatie].args(i, i.payload)
+// cine retrimite IDENTIC o intenție rămasă de lămurit: dreptul ACELEI operații, cu rolurile calculate de server pe carte. Deciziile D12 (text_decide) le au
+// RTE-ul / MP-ul / CTC-ul titular și fără scrierea generică în CTC; restul cer scrierea CTC (poateScrie = scriere + proiect + configurație). Serverul
+// reverifică oricum (L19); ascunderea greșită ar lăsa intenția doar „de lămurit” (L05).
+export function poateRetrimite(operatie, { poateScrie, roluri, cont } = {}) {
+  if (!cont || !OPERATII[operatie] || roluri?.proiect !== true) return false
+  if (operatie === 'text_decide') return roluri.rte === true || roluri.mp === true || roluri.ctc === true
+  return poateScrie === true
+}
 export const deciziePvla = decizieSudare
 // jurnalul serverului (ctc_pvla_intentii.rezultat jsonb) → forma registrului comun (rezultat_id = id-ul scris, dacă există)
 export const jurnalNormalizat = (randuri) => (randuri || []).map(r => ({ cheie: r.cheie, operatie: r.operatie, creat_la: r.creat_la,

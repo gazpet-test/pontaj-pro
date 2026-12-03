@@ -136,7 +136,7 @@ const pregateste = (o = {}) => {
     ctc_carte_configuratii: o.faraConfig ? [] : [{ id: 1, carte_id: 7, versiune: 1, stare: 'activa', profil_versiune_id: 1 }],
     ctc_pvla_faze: FAZE, ctc_pvla_lanturi: PASI, ctc_pvla_reguli_implicite: [IMPL], ctc_pvla_texte: o.texte || [], ctc_pvla_reguli: o.reguli || [], ctc_pvla_pccvi: [],
     ctc_pccvi_randuri: [{ id: 5, carte_id: 7, identificator: '4.15', tip_cerinta: 'lucrare_ascunsa', descriere: 'Lansarea conductei', faza_determinanta: false, stare: 'extras', sursa: 'pt' }],
-    ctc_pccvi_coloane: [], ctc_pvla_intentii: [],
+    ctc_pccvi_coloane: o.coloane || [], ctc_pvla_intentii: [],
   }
   fals.rpcRaspuns = baza(o)
 }
@@ -215,6 +215,44 @@ dom('CtcCatalogPvla (S4a)', () => {
     await m.apasa(m.butoane('Salvează').filter(b => b.textContent.trim() === 'Salvează').pop())
     const c = fals.rpc.find(([n]) => n === 'fn_ctc_pccvi_coloane_salveaza')
     expect(c[1]).toMatchObject({ p_rand: 5, p_versiune_citita: null, p_coloane: { formular: null, semnatari: null, bm_cerute: null, granularitate: 'sector', sondaj_proiectant: 'necunoscut', isc_participa: 'necunoscut' } })
+  })
+  it(numeDom('coloanele: o recitire cât formularul e deschis NU schimbă versiunea trimisă (CAS pe coloanele de la deschidere; review r1 P1)'), async () => {
+    const v1 = { rand_id: 5, carte_id: 7, formular: ['pvla'], semnatari: ['B', 'E'], sondaj_proiectant: 'nu', isc_participa: 'nu', granularitate: 'lot', bm_cerute: [], versiune: 1 }
+    pregateste({ coloane: [v1] })
+    const m = await monteaza(<CtcCatalogPvla />)
+    await alegeCartea(m)
+    await m.apasa(m.butoane('Coloane')[0])
+    // un coleg salvează v2 între timp; recitirea (cu formularul deschis) o aduce
+    fals.tabele.ctc_pccvi_coloane = [{ ...v1, granularitate: 'sector', versiune: 2 }]
+    const citiri = fals.rpc.filter(([n]) => n === 'fn_ctc_pvla_optiuni').length
+    await m.apasa(m.butoane('Recitește')[0])
+    expect(fals.rpc.filter(([n]) => n === 'fn_ctc_pvla_optiuni').length).toBe(citiri + 1)
+    expect(m.butoane('Salvează').filter(b => b.textContent.trim() === 'Salvează').length).toBe(1)
+    await m.alege(m.camp('Proiectantul prin sondaj'), 'da')
+    await m.apasa(m.butoane('Salvează').filter(b => b.textContent.trim() === 'Salvează').pop())
+    const c = fals.rpc.find(([n]) => n === 'fn_ctc_pccvi_coloane_salveaza')
+    expect(c[1].p_versiune_citita).toBe(1)
+    expect(c[1].p_coloane).toMatchObject({ granularitate: 'lot', sondaj_proiectant: 'da', semnatari: ['B', 'E'] })
+  })
+  it(numeDom('RTE fără scriere CTC: decizia cu rezultat necunoscut, formularul închis → „Retrimite identic” din listă, aceeași cheie și aceeași cerere (review r1 P2)'), async () => {
+    pregateste({ texte: [TEXT_PROPUS], roluri: { proiect: true, scriere: false, ctc: false, rte: true, mp: false }, scriere: false })
+    const real = fals.rpcRaspuns
+    fals.rpcRaspuns = (n, a) => (n === 'fn_ctc_pvla_text_decide' ? { data: null, error: { message: 'Failed to fetch' }, status: 0 } : real(n, a))
+    const m = await monteaza(<CtcCatalogPvla />)
+    await alegeCartea(m)
+    await m.apasa(m.butoane('Decide')[0])
+    await m.apasa(m.butoane('Confirm ca RTE').pop())
+    await m.apasa(m.butoane('Închide (rămâne de lămurit)')[0])
+    expect(m.text()).toContain('Acțiuni de lămurit')
+    const prima = fals.rpc.filter(([n]) => n === 'fn_ctc_pvla_text_decide')
+    expect(prima.length).toBe(1)
+    fals.rpcRaspuns = real
+    const re = m.butoane('Retrimite identic')
+    expect(re.length).toBe(1)
+    await m.apasa(re[0])
+    const toate = fals.rpc.filter(([n]) => n === 'fn_ctc_pvla_text_decide')
+    expect(toate.length).toBe(2)
+    expect(toate[1][1]).toEqual(prima[0][1])
   })
   it(numeDom('cititorul (fără scriere CTC): nicio acțiune de scriere; cartea fără configurație: explicația, fără acțiuni'), async () => {
     pregateste({ scriere: false, roluri: { proiect: true, scriere: false, ctc: false, rte: false, mp: false } })

@@ -14,7 +14,7 @@ import { Chip, th, td, useCarti, AlegeCarte, useContSesiune } from './CtcWpsSudo
 import {
   PREFIX_PVLA, optiuniPvlaValide, ETICHETE_LANT, ETICHETE_OBIECT, ETICHETE_FORMULAR, ETICHETE_OBLIG, ETICHETE_CONDITIE, ETICHETE_STARE_TEXT, CULOARE_STARE_TEXT,
   ETICHETE_REGULI, ETICHETE_DA_NU, ETICHETE_ISC, eticheta, payloadText, formularTextDin, pasiPermisi, payloadDecizie, formularReguliDin, payloadReguli, reguliIdentice,
-  formularColoaneDin, payloadColoane, propuneriPccvi, payloadLegatura, payloadRetragere, grupeazaCatalog, jurnalNormalizat, OPERATII,
+  formularColoaneDin, payloadColoane, propuneriPccvi, payloadLegatura, payloadRetragere, grupeazaCatalog, jurnalNormalizat, OPERATII, poateRetrimite,
 } from './ctcPvla.js'
 import { creeazaControlerPvla, lacatBrowser } from './ctcPvlaControler.js'
 
@@ -80,7 +80,9 @@ function Butoane({ faza, eroare, onClose, onTrimite, eticheta: et = 'Salvează',
     </div>
   )
 }
-function DeLamurit({ st, ctrl, poateScrie }) {
+// poate(operatie) = dreptul ACELEI operații (deciziile D12 pe rolurile calculate de server, restul pe scrierea CTC): un RTE / MP fără scriere CTC își
+// retrimite identic decizia rămasă de lămurit (review r1 P2)
+function DeLamurit({ st, ctrl, poate }) {
   if (!st.deLamurit.length) return null
   return (
     <div style={{ fontSize: 12.5, color: G.yellow, background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 8, padding: '8px 12px', marginBottom: 12 }}>
@@ -88,7 +90,7 @@ function DeLamurit({ st, ctrl, poateScrie }) {
       {st.deLamurit.map(i => (
         <div key={i.cheie} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4, opacity: i.abandonata ? 0.6 : 1 }}>
           <span>{OPERATII[i.operatie]?.eticheta(i.payload) || i.operatie} · {fmtData(i.la)}{i.abandonata ? ' · renunțat (se verifică în continuare)' : ''}{i.terminala ? ' · rezultat aflat, urma locală nu s-a putut șterge' : ''}</span>
-          {poateScrie && !i.abandonata && !i.terminala && <button onClick={() => ctrl.retrimite(i.cheie)} disabled={st.ocupat} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere">↻ Retrimite identic</button>}
+          {poate(i.operatie) && !i.abandonata && !i.terminala && <button onClick={() => ctrl.retrimite(i.cheie)} disabled={st.ocupat} style={btnMic(G.ctc)} title="Aceeași cheie, aceeași cerere">↻ Retrimite identic</button>}
           {!i.abandonata && !i.terminala && <button onClick={() => ctrl.renunta(i.cheie)} disabled={st.ocupat} style={btnMic(G.muted)}>✕ Renunță</button>}
         </div>
       ))}
@@ -320,7 +322,7 @@ function CatalogCarte({ cont, showToast, carte }) {
         {d.poateScrie === null && <div style={{ fontSize: 12, color: G.yellow, marginTop: 8 }}>Dreptul de scriere nu s-a putut verifica ({d.dreptEroare}): acțiunile sunt ascunse până la recitire.</div>}
         {!d.areConfiguratie && <div style={{ fontSize: 12, color: G.yellow, marginTop: 8 }}>Cartea nu are încă o configurație activă (fila „Schelet carte”): catalogul vine din profilul configurației.</div>}
         {st.avertisment && <div style={{ fontSize: 12, color: G.red, marginTop: 8 }}>⚠ {st.avertisment}</div>}
-        <div style={{ marginTop: 10 }}><DeLamurit st={st} ctrl={ctrl} poateScrie={poateScrie} /></div>
+        <div style={{ marginTop: 10 }}><DeLamurit st={st} ctrl={ctrl} poate={(op) => poateRetrimite(op, { poateScrie, roluri: ro, cont })} /></div>
       </section>
 
       <section style={sectiune}>
@@ -425,7 +427,7 @@ function CatalogCarte({ cont, showToast, carte }) {
                         <td style={td}>{eticheta(ETICHETE_DA_NU, k.sondaj_proiectant)}</td><td style={td}>{eticheta(ETICHETE_ISC, k.isc_participa)}</td>
                         <td style={td}>{k.granularitate.replace(/_/g, ' ')}</td><td style={td}>{listaText(k.bm_cerute)}</td>
                       </> : <td style={{ ...td, color: G.yellow }} colSpan={6}>coloane necompletate (necunoscute)</td>}
-                      <td style={td}>{poateScrie && <button onClick={() => ctrl.deschide('pccvi_coloane', x)} disabled={ocupat} style={btnMic(G.ctc)}>✎ Coloane</button>}</td>
+                      <td style={td}>{poateScrie && <button onClick={() => ctrl.deschide('pccvi_coloane', { rand: x, coloane: k || null })} disabled={ocupat} style={btnMic(G.ctc)}>✎ Coloane</button>}</td>
                     </tr>
                   )
                 })}
@@ -440,7 +442,8 @@ function CatalogCarte({ cont, showToast, carte }) {
       {m?.tip === 'text_decide' && <DecizieModal key={m.sesiune} text={m.context} roluri={ro} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={(p) => ctrl.trimite(p)} />}
       {m?.tip === 'pccvi_leaga' && <LegaturaModal key={m.sesiune} carteId={carte.id} pas={m.context} randuri={d.randuri} legaturi={d.legaturi} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={(p) => ctrl.trimite(p)} />}
       {m?.tip === 'pccvi_retrage' && <RetragereModal key={m.sesiune} legatura={m.context} rand={randDupaId.get(m.context.pccvi_rand_id)} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={(p) => ctrl.trimite(p)} />}
-      {m?.tip === 'pccvi_coloane' && <ColoaneModal key={m.sesiune} optiuni={o} rand={m.context} coloane={coloaneDupaRand.get(m.context.id) || null} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={(p) => ctrl.trimite(p)} />}
+      {/* coloanele + versiunea lor (CAS) ÎNGHEȚATE la deschidere, împreună: o recitire cât formularul e deschis nu schimbă versiunea trimisă (review r1 P1) */}
+      {m?.tip === 'pccvi_coloane' && <ColoaneModal key={m.sesiune} optiuni={o} rand={m.context.rand} coloane={m.context.coloane} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={(p) => ctrl.trimite(p)} />}
       {m?.tip === 'pccvi_preia_model' && <PreiaModelModal key={m.sesiune} carteId={carte.id} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={(p) => ctrl.trimite(p)} />}
       {versiuni && <VersiuniModal pas={versiuni} onClose={() => setVersiuni(null)} />}
     </div>
