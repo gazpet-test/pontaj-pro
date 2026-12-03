@@ -12,7 +12,8 @@
 //  • `sax` în mod strict NU verifică singur câteva reguli XML; le verifică acest modul, pe evenimentele analizorului:
 //    caracterele permise (Char) în text / atribute / comentarii, al doilea element rădăcină, CDATA în afara rădăcinii,
 //    DOCTYPE și declarațiile „<!…>” (refuzate: un DOCX nu le are, iar entitățile proprii nu se citesc), numele cu mai
-//    multe „:”, prefixul „xmlns” pe element, spațiul după „<” / „</” / „<?” și CDATA deschis în afara rădăcinii (și gol),
+//    multe „:”, prefixul „xmlns” pe element, spațiul după „<” / „</” / „<?”, CDATA deschis în afara rădăcinii (și gol) sau
+//    scris altfel decât „<![CDATA[”, declarațiile de spațiu de nume rezervate (xml / xmlns, prefix „dezlegat”),
 //    atributele duble (și după spațiul de nume), declarația „<?xml …?>” doar la
 //    început, cu codarea reală a octeților, referințele „&AMP;” / „&#X31;” (sax le acceptă fără să țină cont de
 //    majuscule; în XML sunt greșite);
@@ -77,7 +78,11 @@ export function octetiInText(octeti, parte = 'XML') {
 const sfarsitDeRand = s => s.split('\r\n').join('\n').split('\r').join('\n')
 
 // declarația XML: version, apoi opțional encoding și standalone, în ordinea asta (XML 1.0 §2.8 / §4.3.3)
-const RX_DECLARATIE = /^version\s*=\s*(["'])1\.\d+\1(?:\s+encoding\s*=\s*(["'])([A-Za-z][A-Za-z0-9._-]*)\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\4)?\s*$/
+// (spațiile = doar spațiul alb XML, nu `\s` din JS, care ar primi și NBSP)
+const RX_DECLARATIE = /^version[ \t\n\r]*=[ \t\n\r]*(["'])1\.[0-9]+\1(?:[ \t\n\r]+encoding[ \t\n\r]*=[ \t\n\r]*(["'])([A-Za-z][A-Za-z0-9._-]*)\2)?(?:[ \t\n\r]+standalone[ \t\n\r]*=[ \t\n\r]*(["'])(?:yes|no)\4)?[ \t\n\r]*$/
+// spațiile de nume rezervate (Namespaces in XML 1.0 §3): „xml” doar cu URI-ul lui, „xmlns” niciodată declarat, niciun alt
+// prefix legat de ele; un prefix nu se „dezleagă” (xmlns:p="")
+const NS_XML = 'http://www.w3.org/XML/1998/namespace', NS_XMLNS = 'http://www.w3.org/2000/xmlns/'
 const CODARI = { 'utf-8': ['UTF-8'], 'utf-16le': ['UTF-16', 'UTF-16LE'], 'utf-16be': ['UTF-16', 'UTF-16BE'] }
 const ENTITATI_XML = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 const RX_NUME_CALIFICAT = /^[^:]+(?::[^:]+)?$/
@@ -141,6 +146,11 @@ export function analizeazaXml(textXml, { parte = 'XML', codare = 'utf-8' } = {})
   p.onattribute = a => {
     if (!RX_NUME_CALIFICAT.test(a.name)) throw greseala(`nume de atribut „${a.name}” (${pozitie()})`)
     caractere(a.value, `atributul ${a.name}`)
+    if (a.prefix === 'xmlns') {   // declarație de spațiu de nume (a.local = prefixul declarat; '' = spațiul implicit)
+      const p = a.local, v = a.value
+      const bun = p === 'xml' ? v === NS_XML : p === 'xmlns' ? false : p === '' ? v !== NS_XML && v !== NS_XMLNS : v !== '' && v !== NS_XML && v !== NS_XMLNS
+      if (!bun) throw greseala(`declarație de spațiu de nume nepermisă „${a.name}="${v.slice(0, 60)}"” (${pozitie()})`)
+    }
     const cheie = a.prefix && a.prefix !== 'xmlns' ? `{${a.uri}}${a.local}` : a.name
     if (atribute.some(x => x.cheie === cheie)) throw greseala(`atribut dublu „${a.name}” (${pozitie()})`)
     atribute.push({ cheie, nume: a.name, prefix: a.prefix, local: a.local, uri: a.uri, valoare: a.value })
@@ -163,7 +173,11 @@ export function analizeazaXml(textXml, { parte = 'XML', codare = 'utf-8' } = {})
     if (stiva.length) stiva[stiva.length - 1].copii.push({ tip: 'text', text: s, cdata: false })
   }
   // la DESCHIDERE (și o secțiune goală, pentru care sax nu dă `oncdata`)
-  p.onopencdata = () => { if (!stiva.length) throw greseala(`secțiune CDATA în afara elementului rădăcină (${pozitie()})`) }
+  // (sax recunoaște „<![cdata[” fără să țină cont de majuscule; în XML e exact „<![CDATA[”)
+  p.onopencdata = () => {
+    if (!stiva.length) throw greseala(`secțiune CDATA în afara elementului rădăcină (${pozitie()})`)
+    if (!intrare.startsWith('![CDATA[', p.startTagPosition)) throw greseala(`început de CDATA scris altfel decât „<![CDATA[” (${pozitie()})`)
+  }
   p.oncdata = s => {
     evenimente++
     caractere(s, 'CDATA')

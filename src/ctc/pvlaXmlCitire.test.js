@@ -62,6 +62,12 @@ describe('analizorul: spații de nume, nume, atribute', () => {
       ['<a><b></a>', EroareXml], ['<a>', EroareXml], ['<a/><b/>', /al doilea element rădăcină/], ['<a/>x', EroareXml], ['x<a/>', EroareXml],
       ['<a/><![CDATA[x]]>', /CDATA în afara/], ['<a/><![CDATA[]]>', /CDATA în afara/],          // r21: și gol (sax nu dă oncdata)
       ['<a></ a>', /spațiu după „<\/”/], ['<a></\na>', /spațiu după/], ['< a/>', /spațiu după „<”/], ['<a>< b/></a>', /spațiu după/],
+      // r22 (Jakarinos r21, P2): CDATA doar cu majuscule; spațiile de nume rezervate; declarația doar cu spațiul XML
+      ['<a><![cdata[x]]></a>', /CDATA scris altfel/], ['<a><![CData[]]></a>', /CDATA scris altfel/],
+      ['<a xmlns:q="http://www.w3.org/XML/1998/namespace"/>', /spațiu de nume nepermisă/],
+      ['<a xmlns:q="http://www.w3.org/2000/xmlns/"/>', /spațiu de nume nepermisă/], ['<a xmlns="http://www.w3.org/XML/1998/namespace"/>', /spațiu de nume nepermisă/],
+      ['<a xmlns:xmlns="http://www.w3.org/2000/xmlns/"/>', EroareXml], ['<a xmlns:xml="urn:x"/>', EroareXml], ['<a xmlns:q=""/>', /spațiu de nume nepermisă/],
+      [`<?xml version${String.fromCharCode(0xA0)}="1.0"?><a/>`, /nu are forma XML/], [`<?xml version="1.0"${String.fromCharCode(0x2003)}?><a/>`, /nu are forma XML/],
       ['<a><? x?></a>', /spațiu după „<\?”/], ['<a>< !-- x --></a>', /spațiu după/], ['<a>< !----></a>', /spațiu după/], ['<!DOCTYPE a><a/>', /DOCTYPE/], ['<a><!ELEMENT a ANY></a>', /declarație/],
       ['<a><!ENTITY e "x"></a>', EroareXml],   // (sax înghite restul după ghilimele: tot refuzat, cu „Unclosed root tag”)
       ['<a/><!ENTITY e "x">', EroareXml],
@@ -78,6 +84,10 @@ describe('analizorul: spații de nume, nume, atribute', () => {
     expect(textDinXml('<![CDATA[< a </ b <? c]]>')).toBe('< a </ b <? c')
     const { radacina, comentarii } = analizeazaXml('<a b="&lt; x"><!-- < y --><?p < z?><c >t</c ></a >')
     expect([radacina.atribute[0].valoare, comentarii, text(radacina)]).toEqual(['< x', 1, 't'])
+    // martori valizi: CDATA exact, „xml” legat de URI-ul lui, spațiul implicit „dezlegat”, declarația cu tab / rând nou
+    expect(textDinXml('<![CDATA[x]]>')).toBe('x')
+    expect(analizeazaXml('<a xmlns:xml="http://www.w3.org/XML/1998/namespace"><b xmlns=""/></a>').radacina.copii[0].uri).toBe('')
+    expect(analizeazaXml('<?xml version="1.0"\tencoding="UTF-8"\nstandalone="yes" ?><a/>').radacina.nume).toBe('a')
   })
 
   it('octeții: UTF-8 strict, UTF-16 după BOM, BOM-ul UTF-8 scos', () => {
