@@ -546,9 +546,19 @@ BEGIN
   PERFORM pg_temp.pv_refuza('ed', q_reg, '42501');
   PERFORM pg_temp.pv_refuza('ct', q_tp, '42501');
   PERFORM pg_temp.pv_refuza('rt', q_td, '42501');
+  -- (review r6) nici jurnalul propriu al cheilor (rezultatele) nu se mai citeste fara accesul la proiect; dupa redare, da
+  q_a := 'SELECT count(*) AS n FROM public.ctc_pvla_intentii WHERE cheie IN (''d0000000-0000-4000-8000-000000013131'', ''d0000000-0000-4000-8000-000000013132'','
+         || ' ''d0000000-0000-4000-8000-000000013133'', ''d0000000-0000-4000-8000-000000013134'', ''d0000000-0000-4000-8000-000000013135'')';
+  IF (pg_temp.pv_j('ed', q_a) ->> 'n')::int <> 0 OR (pg_temp.pv_j('ct', replace(q_a, '13131', '13136')) ->> 'n')::int <> 0 THEN
+    RAISE EXCEPTION 't_reincercare FAIL: jurnalul cheilor vizibil fara accesul la proiect';
+  END IF;
   -- (L20) accesul redat: aceeasi cheie intoarce rezultatul scris initial (refuzul nu a atins cheia), nimic scris in plus
   DELETE FROM public.executie_acces_proiect WHERE profile_id IN (pg_temp.pv_u('ed'), pg_temp.pv_u('ct'), pg_temp.pv_u('rt'))
     AND proiect_id = (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'DRY-S4A-P3');
+  IF (pg_temp.pv_j('ed', q_a) ->> 'n')::int <> 5 OR (SELECT count(*) FROM public.ctc_pvla_intentii WHERE proiect_id IS DISTINCT FROM pg_temp.pv_v('p1')
+                                                       AND cheie::text LIKE 'd0000000-0000-4000-8000-00000001313_') > 0 THEN
+    RAISE EXCEPTION 't_reincercare FAIL: jurnalul dupa redarea accesului / proiectul cheilor';
+  END IF;
   v := pg_temp.pv_j('ed', q_reg);
   IF v ->> 'versiune' <> '3' OR (SELECT count(*) FROM public.ctc_pvla_reguli WHERE carte_id = c) <> 3 THEN RAISE EXCEPTION 't_reincercare FAIL: reguli dupa redarea accesului %', v; END IF;
   IF pg_temp.pv_j('ct', q_tp) ->> 'stare' <> 'aprobat_ctc_rte' OR pg_temp.pv_j('rt', q_td) ->> 'stare' <> 'aprobat_ctc_rte'

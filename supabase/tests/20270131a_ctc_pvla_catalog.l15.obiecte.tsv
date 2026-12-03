@@ -44,6 +44,7 @@ coloana	coloana public.ctc_pvla_intentii.cheie	creat
 coloana	coloana public.ctc_pvla_intentii.creat_de	creat
 coloana	coloana public.ctc_pvla_intentii.creat_la	creat
 coloana	coloana public.ctc_pvla_intentii.operatie	creat
+coloana	coloana public.ctc_pvla_intentii.proiect_id	creat
 coloana	coloana public.ctc_pvla_intentii.rezultat	creat
 coloana	coloana public.ctc_pvla_lanturi.concluzie_model	creat
 coloana	coloana public.ctc_pvla_lanturi.conditie	creat

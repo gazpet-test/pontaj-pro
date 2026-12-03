@@ -487,10 +487,11 @@ CREATE TABLE public.ctc_pvla_intentii (
   operatie   text NOT NULL CONSTRAINT ctc_pvla_intentii_operatie_ck CHECK (operatie = ANY (public.fn_ctc_pvla_lista('operatii'))),
   amprenta   text NOT NULL CONSTRAINT ctc_pvla_intentii_amprenta_ck CHECK (amprenta ~ '^[0-9a-f]{32}$'),
   rezultat   jsonb,
+  proiect_id bigint,
   creat_de   uuid NOT NULL,
   creat_la   timestamptz NOT NULL DEFAULT now()
 );
-COMMENT ON TABLE public.ctc_pvla_intentii IS '[CTC S4a] Cheile de intenție ale scrierilor S4a (L04 / L05): operația, amprenta cererii, rezultatul. Retry cu aceeași cheie = același rezultat; altă cerere pe aceeași cheie = CT409. 20270131a.';
+COMMENT ON TABLE public.ctc_pvla_intentii IS '[CTC S4a] Cheile de intenție ale scrierilor S4a (L04 / L05): operația, amprenta cererii, rezultatul și proiectul cărții (scrise o dată, de RPC; citirea cere accesul la proiect). Retry cu aceeași cheie = același rezultat; altă cerere pe aceeași cheie = CT409. 20270131a.';
 
 CREATE TABLE public.ctc_pvla_texte (
   id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -738,16 +739,17 @@ BEGIN
     RAISE EXCEPTION 'ctc: cheile de intenție se scriu doar de un cont logat' USING ERRCODE = '42501';
   END IF;
   IF TG_OP = 'INSERT' THEN
-    NEW.creat_de := auth.uid(); NEW.creat_la := now(); NEW.rezultat := NULL;
+    NEW.creat_de := auth.uid(); NEW.creat_la := now(); NEW.rezultat := NULL; NEW.proiect_id := NULL;
     RETURN NEW;
   END IF;
-  IF to_jsonb(NEW) - 'rezultat' IS DISTINCT FROM to_jsonb(OLD) - 'rezultat' OR OLD.rezultat IS NOT NULL OR NEW.rezultat IS NULL OR OLD.creat_de <> auth.uid() THEN
-    RAISE EXCEPTION 'ctc: o cheie de intenție primește rezultatul o singură dată' USING ERRCODE = '23514';
+  IF to_jsonb(NEW) - 'rezultat' - 'proiect_id' IS DISTINCT FROM to_jsonb(OLD) - 'rezultat' - 'proiect_id' OR OLD.rezultat IS NOT NULL OR NEW.rezultat IS NULL
+     OR OLD.proiect_id IS NOT NULL OR NEW.proiect_id IS NULL OR OLD.creat_de <> auth.uid() THEN
+    RAISE EXCEPTION 'ctc: o cheie de intenție primește rezultatul și proiectul o singură dată' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_intentie_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_intentie_garda() IS 'CTC (trigger S4a): cheile de intenție — proveniența din auth.uid(); singura schimbare = rezultatul, o dată. 20270131a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_intentie_garda() IS 'CTC (trigger S4a): cheile de intenție — proveniența din auth.uid(); singura schimbare = rezultatul + proiectul, o dată. 20270131a.';
 CREATE TRIGGER trg_ctc_pvla_intentie_garda BEFORE INSERT OR UPDATE ON public.ctc_pvla_intentii FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pvla_intentie_garda();
 
 CREATE FUNCTION public.fn_ctc_pvla_refuz_stergere() RETURNS trigger
@@ -796,8 +798,9 @@ CREATE POLICY ctc_pvla_faze_select ON public.ctc_pvla_faze FOR SELECT TO authent
 CREATE POLICY ctc_pvla_lanturi_select ON public.ctc_pvla_lanturi FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));
 CREATE POLICY ctc_pvla_reguli_implicite_select ON public.ctc_pvla_reguli_implicite FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));
 CREATE POLICY ctc_pccvi_model_select ON public.ctc_pccvi_model FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));
--- cheile proprii (L05: după un răspuns necunoscut ecranul își caută cheia în jurnal), doar cu dreptul CTC
-CREATE POLICY ctc_pvla_intentii_select ON public.ctc_pvla_intentii FOR SELECT TO authenticated USING (creat_de = auth.uid() AND public.fn_ctc_drept(false));
+-- cheile proprii (L05: după un răspuns necunoscut ecranul își caută cheia în jurnal), doar cu dreptul CTC și accesul de AZI la proiectul cărții (review r6)
+CREATE POLICY ctc_pvla_intentii_select ON public.ctc_pvla_intentii FOR SELECT TO authenticated
+  USING (creat_de = auth.uid() AND public.fn_ctc_drept(false) AND public.fn_executie_proiect_permis(proiect_id, false));
 CREATE POLICY ctc_pvla_texte_select ON public.ctc_pvla_texte FOR SELECT TO authenticated
   USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));
 CREATE POLICY ctc_pvla_reguli_select ON public.ctc_pvla_reguli FOR SELECT TO authenticated
@@ -946,7 +949,7 @@ BEGIN
   INSERT INTO public.ctc_pvla_texte (carte_id, proiect_id, profil_versiune_id, lant, faza_cod, obiect, versiune, titlu, concluzie, se_poate_trece_la, campuri, stare, motiv, propus_de)
   VALUES (p_carte, v_proiect, v_pv, p_lant, p_faza, p_obiect, v_ver, v_titlu, v_concl, v_se, ARRAY[]::text[], 'propus', v_motiv, auth.uid())
   RETURNING * INTO v_t;
-  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_t.id) WHERE i.cheie = p_cheie;
+  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_t.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
   RETURN v_t;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_text_propune(uuid, bigint, text, text, text, text, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
@@ -1026,7 +1029,7 @@ BEGIN
     END IF;
     UPDATE public.ctc_pvla_texte t SET stare = 'respins', motiv_respingere = v_motiv WHERE t.id = v_t.id RETURNING * INTO v_t;
   END IF;
-  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_t.id, 'stare', v_t.stare) WHERE i.cheie = p_cheie;
+  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_t.id, 'stare', v_t.stare), proiect_id = v_proiect WHERE i.cheie = p_cheie;
   RETURN v_t;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_text_decide(uuid, bigint, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
@@ -1092,7 +1095,7 @@ BEGIN
   VALUES (p_carte, v_proiect, v_ver, 'activa', p_setari ->> 'montaj_echivalat_lansare', v_data, p_setari ->> 'pat_cerut', p_setari ->> 'restante_ciorne',
       v_tol, p_setari ->> 'anunt_10_zile', p_setari ->> 'serie_pvla', v_motiv, auth.uid())
   RETURNING * INTO v_n;
-  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_n.id) WHERE i.cheie = p_cheie;
+  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_n.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
   RETURN v_n;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reguli_noua(uuid, bigint, integer, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;
@@ -1146,7 +1149,7 @@ BEGIN
   INSERT INTO public.ctc_pvla_pccvi (carte_id, proiect_id, profil_versiune_id, lant, faza_cod, obiect, pccvi_rand_id, stare, creat_de)
   VALUES (p_carte, v_proiect, v_pv, p_lant, p_faza, p_obiect, p_rand, 'activa', auth.uid())
   RETURNING * INTO v_l;
-  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_l.id) WHERE i.cheie = p_cheie;
+  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_l.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
   RETURN v_l;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pccvi_leaga(uuid, bigint, text, text, text, bigint) FROM PUBLIC, anon, authenticated, service_role;
@@ -1188,7 +1191,7 @@ BEGIN
   SELECT x.* INTO v_l FROM public.ctc_pvla_pccvi x WHERE x.id = p_legatura FOR UPDATE;
   IF v_l.stare <> 'activa' THEN RAISE EXCEPTION 'ctc: legătura e deja retrasă' USING ERRCODE = '23514'; END IF;
   UPDATE public.ctc_pvla_pccvi x SET stare = 'retrasa', motiv_retragere = v_motiv WHERE x.id = p_legatura RETURNING * INTO v_l;
-  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_l.id) WHERE i.cheie = p_cheie;
+  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_l.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
   RETURN v_l;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pccvi_retrage(uuid, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
@@ -1249,7 +1252,7 @@ BEGIN
     v_ins := v_ins + 1;
   END LOOP;
   v_rez := jsonb_build_object('inserate', v_ins, 'existente', v_exist);
-  UPDATE public.ctc_pvla_intentii i SET rezultat = v_rez WHERE i.cheie = p_cheie;
+  UPDATE public.ctc_pvla_intentii i SET rezultat = v_rez, proiect_id = v_proiect WHERE i.cheie = p_cheie;
   RETURN v_rez;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pccvi_preia_model(uuid, bigint) FROM PUBLIC, anon, authenticated, service_role;
@@ -1313,7 +1316,7 @@ BEGIN
            granularitate = p_coloane ->> 'granularitate', bm_cerute = v_b, versiune = k.versiune + 1
      WHERE k.rand_id = p_rand RETURNING * INTO v_k;
   END IF;
-  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('rand_id', v_k.rand_id, 'versiune', v_k.versiune) WHERE i.cheie = p_cheie;
+  UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('rand_id', v_k.rand_id, 'versiune', v_k.versiune), proiect_id = v_proiect WHERE i.cheie = p_cheie;
   RETURN v_k;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pccvi_coloane_salveaza(uuid, bigint, integer, jsonb) FROM PUBLIC, anon, authenticated, service_role;
@@ -1682,7 +1685,7 @@ BEGIN
   -- tabelele noi: RLS activ, fără FORCE, proprietar postgres, drepturile EXACTE (authenticated doar SELECT), fără drepturi pe coloane, o politică exactă
   FOR r IN SELECT * FROM (VALUES
       ('ctc_pvla_faze', 'fn_ctc_drept(false)'), ('ctc_pvla_lanturi', 'fn_ctc_drept(false)'), ('ctc_pvla_reguli_implicite', 'fn_ctc_drept(false)'),
-      ('ctc_pccvi_model', 'fn_ctc_drept(false)'), ('ctc_pvla_intentii', '((creat_de = auth.uid()) AND fn_ctc_drept(false))'),
+      ('ctc_pccvi_model', 'fn_ctc_drept(false)'), ('ctc_pvla_intentii', '((creat_de = auth.uid()) AND fn_ctc_drept(false) AND fn_executie_proiect_permis(proiect_id, false))'),
       ('ctc_pvla_texte', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
       ('ctc_pvla_reguli', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
       ('ctc_pvla_pccvi', '(fn_ctc_carte_drept(carte_id, false) AND fn_executie_proiect_permis(proiect_id, false))'),
