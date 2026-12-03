@@ -41,6 +41,30 @@ describe('încărcarea', () => {
     const m3 = mediu(); m3.setSchelet(async () => { throw eroare('42501', 403) }); await m3.ctrl.incarca()
     expect(m3.ctrl.stare().stareInc).toBe('fara_drept')
   })
+  it('L24: citirea listei primește continua(); devine false la demontare și la o încărcare mai nouă', async () => {
+    const pasi = []
+    const ctrl = creeazaControlerSchelet({
+      citesteCarti: async (continua) => { pasi.push(continua); return new Promise(() => {}) },   // lista „atârnă”
+      citesteSchelet: async (id) => schelet(id), carteInitiala: 3,
+    })
+    ctrl.incarca(); await asteapta()
+    expect(typeof pasi[0]).toBe('function'); expect(pasi[0]()).toBe(true)
+    ctrl.incarca(); await asteapta()
+    expect(pasi[0]()).toBe(false); expect(pasi[1]()).toBe(true)                // încărcarea veche e depășită
+    ctrl.demonteaza()
+    expect(pasi[1]()).toBe(false)                                               // ecranul demontat: nicio cerere în plus
+  })
+  it('lista întoarsă null (citire oprită) după o încărcare mai nouă nu suprascrie nimic', async () => {
+    const a = amanata(); let n = 0
+    const ctrl = creeazaControlerSchelet({
+      citesteCarti: async () => (n++ === 0 ? a.p : CARTI),
+      citesteSchelet: async (id) => schelet(id), carteInitiala: 3,
+    })
+    const r1 = ctrl.incarca()
+    expect(await ctrl.incarca()).toBe('gata')
+    a.ok(null); expect(await r1).toBe('depasit')
+    expect(ctrl.stare()).toMatchObject({ carteId: 3, stareInc: 'gata' }); expect(ctrl.stare().carti.map(c => c.id)).toEqual([3, 7])
+  })
 })
 
 describe('L24 — sesiunea modalului', () => {

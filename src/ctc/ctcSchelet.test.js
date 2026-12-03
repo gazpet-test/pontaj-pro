@@ -310,4 +310,13 @@ describe('lista cărților: doar cele pe care contul le poate citi (fn_ctc_carte
       await expect(cartiCitibile(CARTI, rpcDin(() => ({ data, error: null })).rpc)).rejects.toThrow(/neașteptat/)
     }
   })
+  it('L24: continua() = false între pași → nicio întrebare în plus, rezultat null (nu o listă parțială)', async () => {
+    let viu = true
+    const { rpc, apeluri } = rpcDin(id => { if (id === 1) viu = false; return { data: true, error: null } })
+    expect(await cartiCitibile(CARTI, rpc, () => viu)).toBeNull()
+    expect(apeluri.map(a => a[1].p_carte)).toEqual([1])                     // după oprire nu mai pleacă nicio cerere
+    const r2 = rpcDin(() => ({ data: true, error: null }))
+    expect(await cartiCitibile(CARTI, r2.rpc, () => false)).toBeNull()      // oprit dinainte: nicio cerere
+    expect(r2.apeluri).toEqual([])
+  })
 })

@@ -301,7 +301,7 @@ export default function CtcScheletCarte() {
   if (!ctrlRef.current) {
     ctrlRef.current = creeazaControlerSchelet({
       // doar cărțile pe care contul le poate citi (dreptul CTC + accesul la proiectul cărții, regula serverului — 20270201a)
-      citesteCarti: async () => cartiCitibile(await toate(supabase, 'ctc_carti', 'id, denumire_obiectiv, beneficiar_nume, proiect_id, status'), (nume, args) => supabase.rpc(nume, args)),
+      citesteCarti: async (continua) => cartiCitibile(await toate(supabase, 'ctc_carti', 'id, denumire_obiectiv, beneficiar_nume, proiect_id, status'), (nume, args) => supabase.rpc(nume, args), continua),
       citesteSchelet: (id) => incarcaSchelet(supabase, id),
       peToast: (m, t) => showToast(m, t),
       peSchimbare: setSt,

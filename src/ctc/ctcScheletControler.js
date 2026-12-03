@@ -24,7 +24,7 @@ export const MESAJ_EDITAT_IN_TIMPUL_SALVARII = ' Ce ai modificat în timpul salv
 // reconciliere: null | { stare: 'in_curs', anunta? } | { stare: 'esuata', mesaj } | { stare: 'recitita' } (citire reușită după o stare incertă;
 // se șterge la următoarea deschidere / închidere de modal, la succes sau la schimbarea cărții). anunta = la citirea reușită se dă și toast
 // (reîncercare explicită, salvare „orfană” încheiată); la conflictul din formularul deschis bannerul ajunge.
-// citesteCarti(): Promise<rânduri ctc_carti> · citesteSchelet(carteId): Promise<datele scheletului (incarcaSchelet)> ·
+// citesteCarti(continua): Promise<rânduri ctc_carti> (continua() = false → încărcarea e depășită, rezultatul se aruncă) · citesteSchelet(carteId): Promise<datele scheletului (incarcaSchelet)> ·
 // peToast(mesaj, tip) · peSchimbare(fotografie) — apelat la ORICE schimbare de stare (componenta face setState cu fotografia)
 export function creeazaControlerSchelet({ citesteCarti, citesteSchelet, peToast = () => {}, peSchimbare = () => {}, carteInitiala = null }) {
   const st = { carti: [], carteId: carteInitiala, date: null, stareInc: 'incarc', mesaj: '', modal: null, sesiune: 0, epoca: 0, reconciliere: null, drafturi: {} }
@@ -41,7 +41,8 @@ export function creeazaControlerSchelet({ citesteCarti, citesteSchelet, peToast 
     const t = gen.nou()
     if (!pastreazaModal) { st.stareInc = 'incarc'; st.mesaj = ''; emite() }
     try {
-      const lista = [...(await citesteCarti() || [])]
+      // continua(): citirea listei se oprește între pași când încărcarea a fost depășită / ecranul demontat (L24)
+      const lista = [...(await citesteCarti(() => gen.eCurent(t)) || [])]
       if (!gen.eCurent(t)) return 'depasit'
       lista.sort((a, b) => String(a.denumire_obiectiv || '').localeCompare(String(b.denumire_obiectiv || ''), 'ro') || a.id - b.id)
       st.carti = lista

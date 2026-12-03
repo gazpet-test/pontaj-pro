@@ -308,11 +308,14 @@ export const stareaPccvi = (view) => ETICHETE_PCCVI_STARE[view?.pccvi_stare] || 
 // ca politicile de citire S0a / S0b și vederea scheletului. O carte pe care contul n-o poate citi nu apare deloc (altfel ecranul ar arăta o carte „goală”
 // și ar oferi acțiuni pe care serverul le refuză). rpc(nume, args) → { data, error } (clientul Supabase). Fără funcția pe server (migrarea neaplicată:
 // PGRST202 / 42883) lista rămâne cea de azi; ORICE altă eroare = eroare (L18: nu „nicio carte”); un răspuns care nu e boolean = eroare (nu „nu”).
+// continua() (opțional): verificată înaintea fiecărei întrebări; false = încărcarea a fost depășită / ecranul demontat → nicio întrebare în plus,
+// se întoarce null (apelantul aruncă rezultatul: controlerul verifică generația după citire).
 export const RPC_CITIRE_LIPSA = ['PGRST202', '42883']
-export async function cartiCitibile (carti, rpc) {
+export async function cartiCitibile (carti, rpc, continua = () => true) {
   const lista = [...(carti || [])]
   const out = []
   for (const c of lista) {
+    if (!continua()) return null
     const r = await rpc('fn_ctc_carte_citire', { p_carte: c.id })
     if (r?.error) {
       if (RPC_CITIRE_LIPSA.includes(r.error.code)) return lista
