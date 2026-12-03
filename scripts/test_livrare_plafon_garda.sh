@@ -9,7 +9,9 @@
 # PLAFON_EXTINS_FEREASTRA, INAINTE de conexiune (niciun apel psql, nimic scris), iar la 23:00 calea ajunge la psql cu pasul DO $plafon_fereastra$
 # intre verificarea „un mesaj” si lock-ul consultativ:
 #   runnerul: livrarea (cu --sha256 si cu --aprobare) => 2 ziua / 0 noaptea; la granitele ferestrei 16:00-06:00 (decizia proprietarului
-#     03.12.2026, programul 08:00-16:00): 15:59:59 => 2 fara psql, 16:00:00 => psql cu pasul; --genereaza-in (fara conexiune) => 40 si ziua;
+#     03.12.2026, programul 08:00-16:00): 15:59:59 => 2 fara psql, 16:00:00 => psql cu pasul - iarna, vara si in zilele trecerilor de ora
+#     2026, verdictele (cod + psql) INAINTEA textelor, iar mutantii pe ora cer motivul asteptat (r1 Jakarinos, P2);
+#     --genereaza-in (fara conexiune) => 40 si ziua;
 #   generatorul de manifest: --iesire, --iesire --detalii, --compara-cu, --compara-cu --amprenta-globala => 2 ziua / psql apelat noaptea;
 #     --doar-genereaza (fara conexiune) cu --iesire si cu --compara-cu => 40 si ziua, ambele cu pasul ferestrei in mesaj; niciun mod sau
 #     ambele moduri => 2 (argumente), niciun apel psql.
@@ -62,9 +64,15 @@ chmod +x "$TMP/ceas/date"
 ZI="$(date -u -d '2026-11-23 10:00:00' +%s)"       # 12:00:00 Europe/Bucharest (iarna, UTC+2) - in afara ferestrei
 NOAPTE="$(date -u -d '2026-11-23 21:00:00' +%s)"   # 23:00:00 Europe/Bucharest - in fereastra
 # granitele ferestrei 16:00-06:00 (decizia proprietarului 03.12.2026: programul 08:00-16:00) pe calea reala a runnerului
-G_AFARA="$(date -u -d '2026-11-23 13:59:59' +%s)"  # 15:59:59 Europe/Bucharest - in afara ferestrei
-G_IN="$(date -u -d '2026-11-23 14:00:00' +%s)"     # 16:00:00 Europe/Bucharest - in fereastra
-for p in "$ZI:12:00:00" "$NOAPTE:23:00:00" "$G_AFARA:15:59:59" "$G_IN:16:00:00"; do
+# perechi „eticheta|moment 15:59:59|moment 16:00:00” (UTC): iarna (EET), vara (EEST), ziua trecerii la ora de vara / de iarna 2026
+GRANITE="iarna|$(date -u -d '2026-11-23 13:59:59' +%s)|$(date -u -d '2026-11-23 14:00:00' +%s)
+vara|$(date -u -d '2026-07-15 12:59:59' +%s)|$(date -u -d '2026-07-15 13:00:00' +%s)
+29.03.2026|$(date -u -d '2026-03-29 12:59:59' +%s)|$(date -u -d '2026-03-29 13:00:00' +%s)
+25.10.2026|$(date -u -d '2026-10-25 13:59:59' +%s)|$(date -u -d '2026-10-25 14:00:00' +%s)"
+G_AFARA="$(cut -d'|' -f2 <<<"$GRANITE" | head -n 1)"; G_IN="$(cut -d'|' -f3 <<<"$GRANITE" | head -n 1)"   # iarna: pentru verificarile de text
+P_CEAS=("$ZI:12:00:00" "$NOAPTE:23:00:00")
+while IFS='|' read -r _ a b; do P_CEAS+=("$a:15:59:59" "$b:16:00:00"); done <<<"$GRANITE"
+for p in "${P_CEAS[@]}"; do
   h="$(PATH="$TMP/ceas:$PATH" FALS_ACUM="${p%%:*}" bash -c '. "$1"; ag_ora_bucuresti' _ "$ROOT/scripts/livrare_amprenta.sh")"
   [ "$h" = "${p#*:}" ] || fail "ceasul fals: @${p%%:*} da $h, asteptat ${p#*:} (proba nefunctionala)"
 done
@@ -128,8 +136,15 @@ PY
     # --- runnerul: livrarea (sha256 / aprobare) ---
     refuz_ora runner "$sis" --sha256 "$SHA" --amprenta-globala "$AG" --diferente-globale "$MAN" || exit 1
     refuz_ora runner "$sis" --aprobare "$TMP/aprobare" --amprenta-globala "$AG" --diferente-globale "$MAN" || exit 1
-    # granitele (inaintea verificarilor de text, ca mutantii pe ora sa fie prinsi de verdict, nu de mesaj): 15:59:59 => refuz 2 fara psql;
-    # 16:00:00 => psql cu pasul ferestrei
+    # granitele: INTAI verdictele (cod + psql apelat sau nu) pe toate perechile, abia apoi textele - mutantii pe ora sunt prinsi de verdict
+    # (r1 Jakarinos, P2): 15:59:59 => refuz 2 fara psql; 16:00:00 => cod 0 cu psql apelat
+    while IFS='|' read -r g a b; do
+      ruleaza "$a" 2 runner "$sis" --sha256 "$SHA" --amprenta-globala "$AG" --diferente-globale "$MAN" && [ ! -e "$D/apeluri" ] \
+        || { echo "VERDICT granita 15:59:59 $g (tinta $sis): asteptat refuz 2 fara psql" >&2; exit 1; }
+      ruleaza "$b" 0 runner "$sis" --sha256 "$SHA" --amprenta-globala "$AG" --diferente-globale "$MAN" && [ -e "$D/apeluri" ] \
+        || { echo "VERDICT granita 16:00:00 $g (tinta $sis): asteptat 0 cu psql apelat" >&2; exit 1; }
+    done <<<"$GRANITE"
+    # textele la granita de iarna
     ruleaza "$G_AFARA" 2 runner "$sis" --sha256 "$SHA" --amprenta-globala "$AG" --diferente-globale "$MAN" || exit 1
     [ ! -e "$D/apeluri" ] && grep -qF 'PLAFON_EXTINS_FEREASTRA: ora Europe/Bucharest e 15:59:59, in afara ferestrei 16:00:00-06:00:00' "$D/log" \
       || { echo "runner la 15:59:59 (tinta $sis): psql apelat sau refuzul ferestrei lipseste" >&2; exit 1; }
@@ -254,12 +269,13 @@ CAZURI
 
 # identificatori de tinta diferiti: garda nu-l citeste (o tinta „de productie” nu e tratata altfel decat o clona)
 r="$(verifica "$ROOT" 42 7000000000000000001)" || fail 'scripturile reale nu trec scenariile'
-echo "PLX_GARDA: runner (livrare cu sha256 / aprobare, --genereaza-in) + generator (--iesire, --iesire --detalii, --compara-cu, --compara-cu --amprenta-globala, --doar-genereaza in ambele moduri, niciun mod / ambele) pe 2 tinte: ziua => 2 PLAFON_EXTINS_FEREASTRA fara psql, noaptea => psql cu pasul ferestrei; granitele 15:59:59 => 2 fara psql / 16:00:00 => psql cu pasul; fara conexiune => 40 cu pasul; runda 20: ziua cu --zi-cu-acord-owner => psql cu pasul de zi (setul LOCK TABLE + manifest + --zi-relatii, pragul), fara fereastra, si noaptea; refuzuri fara psql; set gol => 3; $r"
+echo "PLX_GARDA: runner (livrare cu sha256 / aprobare, --genereaza-in) + generator (--iesire, --iesire --detalii, --compara-cu, --compara-cu --amprenta-globala, --doar-genereaza in ambele moduri, niciun mod / ambele) pe 2 tinte: ziua => 2 PLAFON_EXTINS_FEREASTRA fara psql, noaptea => psql cu pasul ferestrei; granitele 15:59:59 => 2 fara psql / 16:00:00 => psql cu pasul (iarna, vara, 29.03 si 25.10.2026; verdictele inaintea textelor); fara conexiune => 40 cu pasul; runda 20: ziua cu --zi-cu-acord-owner => psql cu pasul de zi (setul LOCK TABLE + manifest + --zi-relatii, pragul), fara fereastra, si noaptea; refuzuri fara psql; set gol => 3; $r"
 
 # mutantii: copia scripturilor folosite de cele doua cai, o inlocuire EXACT o data (separatorul campurilor e „~”)
 FIS="livrare_migrare.sh livrare_l15_manifest.sh livrare_amprenta.sh livrare_mesaj.sh livrare_validator.py control_0e.sql amprenta_globala_v2.sql"
 k=0
-while IFS='~' read -r et fis din in_; do
+# al 5-lea camp (optional) = motivul ASTEPTAT al esecului (fragment din ultima linie a jurnalului mutantului)
+while IFS='~' read -r et fis din in_ ast; do
   k=$((k + 1)); MR="$TMP/m$k"; mkdir -p "$MR/scripts"
   for f in $FIS; do cp -- "$ROOT/scripts/$f" "$MR/scripts/"; done
   [ "$(grep -cF -- "$din" "$ROOT/scripts/$fis")" = 1 ] || fail "mutantul $k ($et): textul '$din' nu apare exact o data in $fis (proba nefunctionala)"
@@ -272,6 +288,7 @@ open(out, "w", encoding="utf-8", newline="\n").write(t.replace(din, in_))
 PY
   cmp -s "$ROOT/scripts/$fis" "$MR/scripts/$fis" && fail "mutantul $k ($et) nu s-a aplicat"
   if verifica "$MR" 42 >"$TMP/m$k.log" 2>&1; then cat "$TMP/m$k.log"; fail "mutantul $k ($et) NU e prins"; fi
+  [ -z "$ast" ] || [[ "$(tail -n 1 "$TMP/m$k.log")" == *"$ast"* ]] || { cat "$TMP/m$k.log"; fail "mutantul $k ($et) e prins de alta verificare decat cea asteptata ('$ast')"; }
   echo "  mutant $k prins: $et -> $(tail -n 1 "$TMP/m$k.log")"
 done <<'EOF'
 garda fara ora (biblioteca)~livrare_amprenta.sh~[ "$2" = 1 ] && [ "$3" = 1 ] || return 0   # M_GARDA_CONECTAT~return 0   # M_GARDA_CONECTAT
@@ -286,8 +303,8 @@ generatorul cheama garda fara referinta (runda 20)~livrare_l15_manifest.sh~ag_pl
 generatorul pune fereastra in loc de pasul de zi (runda 20)~livrare_l15_manifest.sh~if [ "$EXTINS" = 1 ] && [ -z "$ZI_ACORD" ]; then PAS_1="$W/g/1a_fereastra.sql"~if [ "$EXTINS" = 1 ]; then PAS_1="$W/g/1a_fereastra.sql"
 generatorul fara manifest in setul de zi (runda 20)~livrare_l15_manifest.sh~ag_zi_relatii "$COPIE" "${CMP:--}" "$ZI_RELATII"~ag_zi_relatii "$COPIE" - "$ZI_RELATII"
 runnerul fara manifest in setul de zi (runda 20)~livrare_migrare.sh~ag_zi_relatii "$COPIE" "${AG_COPIE:--}" "$ZI_RELATII"~ag_zi_relatii "$COPIE" - "$ZI_RELATII"
-fereastra inapoi de la 21:00 (03.12.2026)~livrare_amprenta.sh~AG_FEREASTRA_DE=16:00:00~AG_FEREASTRA_DE=21:00:00
-fereastra de la 15:00 (03.12.2026)~livrare_amprenta.sh~AG_FEREASTRA_DE=16:00:00~AG_FEREASTRA_DE=15:00:00
+fereastra inapoi de la 21:00 (03.12.2026)~livrare_amprenta.sh~AG_FEREASTRA_DE=16:00:00~AG_FEREASTRA_DE=21:00:00~VERDICT granita 16:00:00 iarna
+fereastra de la 15:00 (03.12.2026)~livrare_amprenta.sh~AG_FEREASTRA_DE=16:00:00~AG_FEREASTRA_DE=15:00:00~VERDICT granita 15:59:59 iarna
 biblioteca accepta acordul fara extins (runda 20)~livrare_amprenta.sh~return 2; }   # M_ZI_FARA_EXTINS~return 0; }   # M_ZI_FARA_EXTINS
 generatorul transmite iar acordul runnerului intern (r2, P2)~livrare_l15_manifest.sh~PL=(); [ -z "$PLAFON_MS" ] || PL=(--plafon-tranzactie-ms "$PLAFON_MS")~PL=(); [ -z "$ZI_ACORD" ] || PL=(--zi-cu-acord-owner "$ZI_ACORD"); [ -z "$PLAFON_MS" ] || PL+=(--plafon-tranzactie-ms "$PLAFON_MS")
 EOF

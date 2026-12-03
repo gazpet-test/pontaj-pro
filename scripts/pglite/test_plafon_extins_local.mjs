@@ -7,7 +7,7 @@
 //   Fereastra = 16:00:00-06:00:00 Europe/Bucharest (decizia proprietarului 03.12.2026: programul in ERP e 08:00-16:00; inainte 21:00:00).
 //   2. momente FIXE: transaction_timestamp() inlocuit EXACT o data cu un literal timestamptz => in fereastra: 21:30 EEST (vara), 16:00:00 iarna /
 //      vara si 05:59:59 (granite), 20:59:59 / 21:00:00 (vechea granita), 02:59:59 / 04:00:00 in jurul trecerii la ora de vara (29.03.2026 01:00 UTC),
-//      03:59:59 / 03:00:00 la trecerea la ora de iarna (25.10.2026), 16:00:00 in zilele trecerilor; in afara ferestrei: 14:00 (22.11.2026 12:00 UTC),
+//      03:59:59 / 03:00:00 la trecerea la ora de iarna (25.10.2026), 16:00:00 in zilele trecerilor (2026 + 2027); in afara ferestrei: 14:00 (22.11.2026 12:00 UTC),
 //      06:00:00, 15:59:59 iarna / vara / in zilele trecerilor — exceptie cu ora in mesaj; pentru fiecare moment ora serverului (AT TIME ZONE, tzdata
 //      PostgreSQL) = ora bibliotecii (regula UE in bash) — doua implementari independente ale aceleiasi reguli;
 //   3. nimic nu ramane dupa pas (niciun obiect, nicio setare de sesiune), iar exceptia anuleaza tranzactia (nimic comis dupa ea);
@@ -97,6 +97,10 @@ const FIX = [
   ['2026-03-29 13:00:00+00', '16:00:00', true, 'ziua trecerii la ora de vara, granita de inceput'],
   ['2026-10-25 13:59:59+00', '15:59:59', false, 'ziua trecerii la ora de iarna, inaintea ferestrei'],
   ['2026-10-25 14:00:00+00', '16:00:00', true, 'ziua trecerii la ora de iarna, granita de inceput'],
+  ['2027-03-28 12:59:59+00', '15:59:59', false, 'ziua trecerii la ora de vara 2027, inaintea ferestrei'],
+  ['2027-03-28 13:00:00+00', '16:00:00', true, 'ziua trecerii la ora de vara 2027, granita de inceput'],
+  ['2027-10-31 13:59:59+00', '15:59:59', false, 'ziua trecerii la ora de iarna 2027, inaintea ferestrei'],
+  ['2027-10-31 14:00:00+00', '16:00:00', true, 'ziua trecerii la ora de iarna 2027, granita de inceput'],
   ['2026-01-15 03:59:59+00', '05:59:59', true, 'ultima secunda a ferestrei'],
   ['2026-01-15 04:00:00+00', '06:00:00', false, 'granita de sfarsit (exclusa)'],
   ['2026-11-22 12:00:00+00', '14:00:00', false, 'ziua de lucru (masuratoarea din 22.11)'],
