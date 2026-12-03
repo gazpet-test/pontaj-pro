@@ -81,6 +81,8 @@ describe('data / intervalul de zile', () => {
     expect(citesteData('31.02.2025').ilizibil).toBe(true)
     expect(citesteData('2025-07-28').ilizibil).toBe(true)
     expect(citesteData('iulie 2025').ilizibil).toBe(true)
+    // r16: ziua / luna cu exact 2 cifre; nimic după an
+    for (const t of ['1.07.2025', '01.7.2025', '7 - 9.07.2025', '28.07.2025.', '28.07.2025…', '28.07.2025 2', '028.07.2025']) expect(citesteData(t).ilizibil, t).toBe(true)
     expect(citesteData('…………….').lipsa).toBe(true)
   })
 })
@@ -652,6 +654,7 @@ describe('r15: proprietate — afix lângă o valoare citită', () => {
     ['număr PV', '……⟦63A⟧……', nr],
     ['număr PV fără serie', '……⟦635⟧……', nr],
     ['data', '⟦28.07.2025⟧', data],
+    ['data cu zero în față', '⟦07.07.2025⟧', data],
     ['data (început de interval)', '⟦17.07.2025⟧ – 19.07.2025', data],
     ['data (sfârșit de interval)', '17.07.2025 – ⟦19.07.2025⟧', data],
   ]

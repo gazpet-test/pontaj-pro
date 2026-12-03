@@ -172,7 +172,8 @@ const valida = (a, l, z) => l >= 1 && l <= 12 && z >= 1 && z <= zileInLuna(a, l)
 /**
  * Data (sau intervalul de zile) scrisă pe PV → { inceput, sfarsit } ISO, fără obiecte Date (L17).
  * Forme (TOT textul rubricii, fără nimic înainte / după): „zz.ll.aaaa”, „zz.ll.aaaa – zz.ll.aaaa”, „zz.ll – zz.ll.aaaa”,
- * „zz.ll. – zz.ll.aaaa”, „zz – zz.ll.aaaa”. Un punct sau alt caracter după an = în afara formei (ilizibil).
+ * „zz.ll. – zz.ll.aaaa”, „zz – zz.ll.aaaa”; ziua și luna cu EXACT 2 cifre (în acte apar doar așa: „1.07” / „01.07” ar fi două
+ * scrieri ale aceleiași date). Un punct sau alt caracter după an = în afara formei (ilizibil).
  * Rezultat: { inceput, sfarsit, brut } | { lipsa: true } | { ilizibil: true } (+ `motiv` la inversare / an dedus).
  */
 export function citesteData(brut) {
@@ -180,12 +181,12 @@ export function citesteData(brut) {
   const n = normalizeazaText(b).replace(/\s*[-÷]\s*/g, '-')
   if (!n || /^[.…\s-]*$/.test(n)) return { lipsa: true, brut: b }
   let m, a1, l1, z1, a2, l2, z2, anDedus = false
-  if ((m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(n))) { z1 = z2 = +m[1]; l1 = l2 = +m[2]; a1 = a2 = +m[3] }
-  else if ((m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})-(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(n))) { z1 = +m[1]; l1 = +m[2]; a1 = +m[3]; z2 = +m[4]; l2 = +m[5]; a2 = +m[6] }
-  else if ((m = /^(\d{1,2})\.(\d{1,2})\.?-(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(n))) {
+  if ((m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(n))) { z1 = z2 = +m[1]; l1 = l2 = +m[2]; a1 = a2 = +m[3] }
+  else if ((m = /^(\d{2})\.(\d{2})\.(\d{4})-(\d{2})\.(\d{2})\.(\d{4})$/.exec(n))) { z1 = +m[1]; l1 = +m[2]; a1 = +m[3]; z2 = +m[4]; l2 = +m[5]; a2 = +m[6] }
+  else if ((m = /^(\d{2})\.(\d{2})\.?-(\d{2})\.(\d{2})\.(\d{4})$/.exec(n))) {
     z1 = +m[1]; l1 = +m[2]; z2 = +m[3]; l2 = +m[4]; a2 = +m[5]; a1 = a2
     if (l1 > l2) { a1 = a2 - 1; anDedus = true }   // „29.12 – 03.01.2026”: anul începutului nu e scris
-  } else if ((m = /^(\d{1,2})-(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(n))) { z1 = +m[1]; z2 = +m[2]; l1 = l2 = +m[3]; a1 = a2 = +m[4] }
+  } else if ((m = /^(\d{2})-(\d{2})\.(\d{2})\.(\d{4})$/.exec(n))) { z1 = +m[1]; z2 = +m[2]; l1 = l2 = +m[3]; a1 = a2 = +m[4] }
   else return { ilizibil: true, brut: b }
   if (!valida(a1, l1, z1) || !valida(a2, l2, z2)) return { ilizibil: true, brut: b }
   const inceput = iso(a1, l1, z1), sfarsit = iso(a2, l2, z2)
