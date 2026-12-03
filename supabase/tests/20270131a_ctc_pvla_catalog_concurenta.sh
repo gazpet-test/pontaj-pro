@@ -141,7 +141,12 @@ SA, SB, SC, MA, MB, MC, MD, ME, MF, RF, MG = map(citeste, (sch_a, sch_b, sch_c, 
 open(d + '/schelet.sql', 'w', encoding='utf-8').write(SA + '\n' + SB + '\n' + SC)
 def sectiune(t, inc, sf, nume):
     if t.count(inc) != 1 or t.count(sf) != 1: sys.exit(nume + ': marcajele nu apar exact o data')
-    return t[t.index(inc) + len(inc):t.index(sf) + 1]
+    i = t.index(inc) + len(inc)
+    # marcajul de inceput care e doar prefixul unui rand de titlu („-- ─── 2. Corpurile noi (generate): …”) → sectiunea incepe
+    # DUPA tot randul (altfel restul titlului, fara „--”, ajunge in SQL: eroare de sintaxa la aplicarea pe clusterul probei)
+    if not inc.endswith('\n'): i = t.index('\n', i) + 1
+    if t.index(sf) < i: sys.exit(nume + ': sfarsitul sectiunii e inaintea inceputului')
+    return t[i:t.index(sf) + 1]
 ddl_a = sectiune(MA, '\nEND $stare$;\n', '\n-- ─── 13. Postcondi', '20270122a')
 ddl_b = sectiune(MB, '\nEND $stare$;\n', '\n-- ─── 10. Postcondi', '20270123a')
 ddl_c = sectiune(MC, '\nEND $pre$;\n', '\n-- ─── 10. Postcondi', '20270126a')
