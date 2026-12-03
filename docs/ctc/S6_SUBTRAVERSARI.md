@@ -1,5 +1,8 @@
 # CTC S6 — Subtraversările (registrul pe carte, contractul BD ↔ ecran)
 
+> **S6+ (02.12.2026, migrarea `20270130a`, NEAPLICATĂ):** codul de cale ferată e **TCF** (nu CF), THC = Traversare canal hidrografic, planșa devine o
+> **listă** `{numar, fel}`. Tabelele de mai jos descriu 20270129a; diferențele sunt în **§8**.
+
 Data: 02.12.2026 · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md` v1.3 (§0 unitățile cărții, §1 D12 / D15, §4 rândul S6, §5 regula comună + 3 / 4 / 19,
 §6, §7) · Depinde de: S0a (20270122a), S0b (20270123a), S9a (20270126a + 20270127a), **toate aplicate pe producție** · Migrarea:
 **`20270129a_ctc_subtraversari`** (NEAPLICATĂ, PR-BD) · Ecranul: PR separat (fila „🛣️ Subtraversări”), după PR-BD. Pregătește S4 (PVLA: lanțul fir curent /
@@ -122,9 +125,81 @@ istoricul pe rând. Scriere doar editor / admin `ctc`; cheia de intenție genera
 * **Plafonul:** extins din start (`--plafon-tranzactie-ms 15000 --plafon-extins`; regula din brief după 20270126a: garda pe clonă ~1,9 s, producția a depășit
   5000 de două ori la S9a); fereastra 21:00–06:00 sau ziua cu acordul owner-ului (opțiune de rulare, nu fixă în scripturi). Revenirea: 2000.
 
-## 5. Întrebări pentru owner (nu blochează PR-BD)
-1. **THC** — ce înseamnă exact în proiectele voastre (canal / lucrare hidrotehnică / altceva)? Codul e acceptat ca atare; eticheta din ecran rămâne „THC” până la răspuns.
-2. **Metoda** (săpătură deschisă / foraj orizontal) — am adăugat-o pentru S4 (spec: lanțuri PVLA diferite pe subtraversare deschisă / prin foraj și piesele
-   condiționate „obiect foraj”, §7 a–c). Dacă nu o vreți acum, rămâne „necunoscut” și nu încurcă nimic.
-3. **Mai multe planșe** pe o subtraversare: azi un singur număr de desen. Dacă sunt cazuri cu 2+ planșe, devine listă (migrare mică, separată).
-4. **Codul cu literă** (ex. „TD16A”) — azi refuzat (forma strictă, ca în cheia Izometriei). Dacă apare în dosare, se adaugă la formă.
+## 5. Întrebări pentru owner — RĂSPUNSE (inginerul CTC + owner-ul, 02.12.2026; puse în practică de S6+, §8)
+1. **THC** = Traversare Canal Hidrografic.
+2. **Metoda** (săpătură deschisă / foraj orizontal) — **se păstrează** (decizia owner-ului).
+3. **Mai multe planșe** pe o subtraversare: da (detaliul de execuție + planul de situație) → lista de planșe (§8).
+4. **Codul cu literă** — NU: codurile nu au literă la final; litera apare doar în numele drumului (ex. „DJ 607A TD4”: denumirea, codul rămâne TD4). Refuzul rămâne.
+5. **Calea ferată** se codifică **TCF** (nu „CF”): tipurile de cod sunt TD (traversare drum), TCF (traversare cale ferată), TA (traversare apă), THC (traversare
+   canal hidrografic).
+
+## 8. S6+ — corecturile după răspunsurile inginerului CTC (migrarea `20270130a_ctc_subtraversari_tcf_planse`, NEAPLICATĂ; PR-BD + PR-ecran)
+Vine peste 20270129a (pe producție din 02.12.2026, registrul gol) și o cere EXACT în `$pre$` (detaliul celor 8 funcții = blocul DETALII din revenirea ei,
+CHECK-urile, trigger-ele, securitatea tabelelor). Refuză și când un obiect din afara S6 citește tabelul (vedere sau funcție care îl numește în corp, orice
+schemă): coloana `plansa` se redenumește și își schimbă tipul, iar un astfel de cititor s-ar strica în tăcere (review r1 P2-1). Plafonul extins din start (aceeași regulă ca 20270129a). Proba: `scripts/pglite/test_ctc_subtraversari_tcf_planse_local.mjs`.
+
+### 8.1 Ce se schimbă
+| Ce | Înainte (20270129a) | După (20270130a) |
+|---|---|---|
+| categoriile codului | TA / TD / THC / **CF** | TA / TD / THC / **TCF**; „CF” refuzat (22023 în RPC, 23514 pe calea directă: CHECK-urile pe liste sunt REVALIDATE) |
+| textele de ajutor | — | `categorii_denumiri`: TA = Traversare apă, TD = Traversare drum, THC = Traversare canal hidrografic, TCF = Traversare cale ferată (ecranul le citește din BD, L19) |
+| planșa | `plansa text` (una, NULL = necunoscută) | `planse jsonb NOT NULL DEFAULT '[]'`: listă de `{numar, fel}` (§8.2); `[]` = nicio planșă cunoscută |
+| RPC-ul de salvare | `…, p_metoda text, p_plansa text, p_executie text, …` | `…, p_metoda text, p_planse jsonb, p_executie text, …` (aceeași poziție); semnătura veche SCOASĂ |
+| funcții noi | — | `fn_ctc_subtraversari_planse_valide(jsonb)` (IMMUTABLE, EXECUTE `authenticated`): singura definiție a formei listei (CHECK + RPC) |
+| neschimbate | garda, cheile de intenție, istoricul, refuzul ștergerii, anularea, politicile, drepturile, indexurile, trigger-ele, metoda | la fel (amprentele 20270129a cerute în `$post$`) |
+
+### 8.2 Lista de planșe
+* Element = EXACT `{"numar": text, "fel": text}`: numărul / codul planșei (1…60 de caractere, cel puțin unul care nu e alb, fără alb la capete — RPC-ul
+  taie albul de la capete), felul ∈ `detaliu_executie` / `plan_situatie` / `altul` / `necunoscut` („necunoscut” se alege explicit, ca la tip / metodă).
+* Cel mult 20 de planșe pe subtraversare; numerele unice **fără deosebire de majuscule** („PL-1” = „pl-1”); ordinea dată se păstrează; `NULL` la RPC = `[]`.
+* Refuzuri 22023 (RPC): obiect în loc de listă, element ne-obiect, cheie lipsă / în plus, număr ne-text / gol / doar alb / peste 60, fel în afara listei,
+  număr repetat, peste 20. Pe calea directă (UPDATE ca proprietar cu JWT) CHECK-ul dă 23514, `NULL` dă 23502.
+* Amprenta cheii de intenție conține lista CANONICĂ (jsonb, albul tăiat): aceeași listă scrisă altfel pe aceeași cheie = același rând; altă listă (inclusiv
+  altă ordine) pe aceeași cheie = CT409.
+* Orice schimbare a listei = modificare obișnuită: versiune + 1 cu motiv, istoricul păstrează lista de dinainte / de după (`inainte.planse` / `dupa.planse`).
+
+### 8.3 Datele existente și codurile CF (decizia „refuz, nu recodificare”)
+* Planșa unică trece în listă FĂRĂ PIERDERE prin `ALTER COLUMN … TYPE jsonb USING …` (aceeași coloană, aceeași poziție): `X` → `[{"numar": X, "fel":
+  "necunoscut"}]`, `NULL` → `[]`. E o schimbare de formă, nu de conținut: versiunea nu crește, nu se scrie istoric (`$post$` dovedește rând cu rând: același
+  număr, aceleași versiuni / stări / ore, istoricul neatins).
+* Un cod **CF** existent (activ SAU anulat) = **refuz** în `$pre$`, după `LOCK TABLE … NOWAIT`, nimic schimbat. De ce refuz și nu recodificare automată:
+  (1) o recodificare ar scrie un rând de istoric fără cont logat (proveniența ar fi inventată, L08); (2) ar rescrie și rândurile anulate, care sunt finale;
+  (3) codul apare pe planșe / documente: schimbarea lui e o decizie a omului. Pe producție registrul e gol (preview-ul numără); un CF apărut până la
+  aplicare îl vede preview-ul, iar chat-ul / owner-ul decide (ex. anulare + migrare manuală separată).
+
+### 8.4 Ordinea livrării și clientul vechi
+(1) migrarea 20270130a → (2) imediat merge-ul PR-ului de ecran S6+. Între ele, ecranul vechi: citirea merge (`select *`), salvarea dă „funcția nu există”
+(PGRST202 → „încă neactiv”), nimic scris. O intenție veche rămasă „de lămurit” în browser (cheia generată de ecranul vechi) se lămurește în ecranul nou DOAR
+din jurnalul cheilor (`ctc_subtraversari_intentii`): găsită = rezultatul ei; negăsită = nu s-a executat și nici nu se mai poate executa (semnătura veche nu
+mai există), deci se renunță la ea cu mesaj. Un RPC vechi aflat în zbor în timpul migrării așteaptă lock-ul și pică la coloana `plansa` (42703, nimic scris).
+
+**Cheia de intenție peste schimbarea de contract (review r1 P2-3).** Amprenta cheii se calculează pe forma cererii din momentul scrierii (veche: planșa text;
+nouă: lista). O cerere veche COMISĂ cu răspunsul pierdut, retrimisă după migrare cu aceeași cheie pe forma nouă, primește **CT409** (nimic scris) — nu o
+dublură. Regula de lămurire peste migrare (și peste revenire, în sens invers) este: **jurnalul cheilor e sursa de adevăr**, nu retrimiterea. Cheia găsită
+în `ctc_subtraversari_intentii` cu `rezultat_id` = cererea s-a executat (rezultatul ei); negăsită = nu s-a executat și, cu semnătura veche scoasă, nici
+nu se mai poate executa. Ecranul S6+ aplică regula: o intenție de formă veche nu se mai retrimite, se lămurește doar din jurnal (CT409 lasă oricum
+intenția „de lămurit” până apare în jurnal). Proba: PGlite §2 („cheia veche peste migrare”), testele controlerului din PR-ul de ecran.
+
+### 8.5 Revenirea (`supabase/revenire/20270130a_ctc_subtraversari_tcf_planse_ROLLBACK.sql`, plafon 2000)
+Repune 20270129a VERBATIM (corpurile + detaliul cerut de revenirea 20270129a, ca lanțul să se poată desface mai departe). Refuză, nimic schimbat: un cod TCF
+(activ sau anulat); o listă care nu încape în planșa unică (mai multe planșe sau o planșă cu felul cunoscut); derivă (detaliul celor 9 funcții, coloana și
+CHECK-urile, trigger-ele, securitatea celor 3 tabele: RLS activ fără FORCE, proprietar, drepturile exacte inclusiv pe coloane, politica exactă — review r1
+P2-2); obiecte din afara S6 care cheamă validatorul / salvarea / listele sau citesc tabelul (vederi, funcții). Lista reprezentabilă
+(`[]` / o planșă cu fel necunoscut) se întoarce exact.
+
+### 8.6 Probe (PR-BD)
+* PGlite (`test_ctc_subtraversari_tcf_planse_local.mjs`): validatorul runnerului; sursele independente (STARE 20270129a = DETALII din revenirea ei, corpurile
+  repuse = md5-urile 20270129a); datele de dinainte → listă; dry-run-ul (`…_dryrun.sql`, 7 blocuri, regresiile S6 rescrise pe semnătura nouă + `t_planse`);
+  L15 v2 (manifestul = `….l15.obiecte.tsv`); refuzurile migrării (CF activ / anulat, 20270129a lipsă / schimbată, …) și ale revenirii; aplicare → revenire
+  (starea 20270129a EXACT, cu datele) → reaplicare; lanțul S6+ → S6 → S9a+ → S9a; mutanți; poarta E2 reală a Izometriei.
+* Clonă: `…_preview.sql` (producție, doar citire), `…_dryrun.sql` (ROLLBACK), `…_concurenta.sh` (cluster dispensabil: migrarea / revenirea sub concurență,
+  CF văzut după lock, salvarea veche în zbor, CAS pe listă, cheia de intenție cu lista).
+
+### 8.7 Propunere (NU intră acum; așteaptă decizia owner-ului)
+* **Traversările de utilități** cerute de PCCVI (conducte, cabluri): s-ar așeza ca o **categorie nouă** în aceeași listă (ex. `TU` = traversare utilitate,
+  cu `fel_utilitate` conductă / cablu / altul ca câmp nou nullable) — aceeași tabelă, același RPC, aceeași regulă „necunoscut explicit”; sau, dacă PCCVI le
+  cere ca obiect separat, un tabel-copil al subtraversării. Decizia: dacă o traversare de utilitate are cod propriu pe planșe (atunci categorie) sau e doar o
+  intersecție notată pe o subtraversare existentă (atunci listă pe rândul subtraversării, ca planșele).
+* **Actele suplimentare la subtraversările cu tub** (anozi de zinc, contactul tub–conductă, fibra cu cameretele): aceeași formă ca planșele — o listă jsonb pe
+  rând, validată de o singură funcție (ex. `acte_tub`: `{tip, numar, data}`, tipul ∈ anozi / contact_tub_conducta / fibra_camerete / altul), cerută DOAR
+  la tipul `tub_protectie` (CHECK derivat din tip, ca lungimea tubului); S4 / PVLA le-ar citi ca „necunoscut” cât lipsesc. Fiecare = migrare mică, separată.
