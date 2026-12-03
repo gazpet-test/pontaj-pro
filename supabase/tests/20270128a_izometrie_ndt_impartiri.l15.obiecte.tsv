@@ -1,0 +1,38 @@
+# 20270128a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.sud_impartiri.cheie_idempotenta	creat
+coloana	coloana public.sud_impartiri.cost_cunoscut	creat
+coloana	coloana public.sud_impartiri.cost_usd	creat
+coloana	coloana public.sud_impartiri.creat_de	creat
+coloana	coloana public.sud_impartiri.creat_la	creat
+coloana	coloana public.sud_impartiri.eroare_cod	creat
+coloana	coloana public.sud_impartiri.fisier_path	creat
+coloana	coloana public.sud_impartiri.fisier_sha256	creat
+coloana	coloana public.sud_impartiri.id	creat
+coloana	coloana public.sud_impartiri.incheiat_la	creat
+coloana	coloana public.sud_impartiri.model	creat
+coloana	coloana public.sud_impartiri.nr_pagini	creat
+coloana	coloana public.sud_impartiri.proiect_id	creat
+coloana	coloana public.sud_impartiri.rezultat	creat
+coloana	coloana public.sud_impartiri.stare	creat
+coloana	coloana public.sud_impartiri.tronson_id	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_cale_ck	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_cheie_uq	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_cost_usd_check	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_eroare_cod_check	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_fisier_sha256_check	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_model_check	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_nr_pagini_check	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_pkey	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_stare_check	creat
+constrangere	constrangere tabel public.sud_impartiri.sud_impartiri_stare_ck	creat
+functie	functie public.fn_sud_impartire_rezerva(uuid,text,text,integer,text)	creat
+functie	functie public.fn_sud_impartire_salveaza(uuid,jsonb,numeric,boolean,text)	creat
+functie	functie public.fn_sud_impartire_valida(jsonb,integer)	creat
+politica	politica public.sud_impartiri.sud_impartiri_citire	creat
+relatie	relatie public.sud_impartiri	creat
+relatie	relatie public.sud_impartiri_cheie_uq	creat
+relatie	relatie public.sud_impartiri_id_seq	creat
+relatie	relatie public.sud_impartiri_pkey	creat
+relatie	relatie public.sud_impartiri_sursa_ix	creat
+tip	tip public.sud_impartiri	creat
+tip	tip public.sud_impartiri[]	creat
