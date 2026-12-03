@@ -756,3 +756,32 @@ verbatim și amprente. L16: o versiune vie pe document (S0b); unicitatea sudurii
 Europe/Bucharest, zecimale refuzate, nu rotunjite. L18: necunoscut ≠ 0 ≠ „nu se aplică” în toate setările. L19: o singură definiție a listelor
 (`fn_ctc_pvla_optiuni`). L20: stările derivate din tranzițiile S0b. L23: citirile ecranului (sute de PV, mii de suduri) pe keyset. L21 / L22 / L10 /
 L13 (regex ancorate în parser) / L24 / L25: la feliile de cod.
+
+---
+
+## 8. S4a — cum s-a implementat (migrarea `20270131a`, PR-BD + PR-ecran; 03.12.2026)
+
+Deciziile owner-ului din 03.12.2026 (toate ca recomandarea din §4) intră ca **implicitele profilului Transgaz** (`ctc_pvla_reguli_implicite`): seria „A”
+continuă (`serie_pvla = continua_serie_istorica`), montajul pe culoar ține loc de lansare până la 31.01.2026 doar cu confirmare pe fiecare PV
+(`permis_pana_la`), patul pe fir și la lest (`F_si_L`), ciornele restanțelor le pregătește ERP-ul (`erp`), anunțul de 10 zile se verifică
+(`verificat`); toleranța de lungime (§5.3) nu e decisă → „necunoscut”. O carte NU primește implicitele automat: CTC le salvează ca prima versiune a
+regulilor cărții (ecranul le propune). Abaterile de la schița din §2, cu motivul:
+
+* **Textele pe (lanț, fază, obiect)**, nu pe (fază, lanț): pe lanțul cu tub, curățarea / izolarea sudurilor tubului ≠ ale conductei (§2.1), deci obiectul
+  face parte din cheie. Catalogul (`ctc_pvla_lanturi`) ține câte un rând pe pas, cu textele PROPUSE (modelul); textele cărții (`ctc_pvla_texte`) sunt
+  versiuni cu fluxul D12: propune CTC-ul titular (rubrica S2b), confirmă RTE-ul titular (decizia HR, perioadă sigură), aprobă MP-ul / owner-ul
+  (`fn_sud_drept 'scriere'`); rolurile la ziua de business, dintr-o singură funcție (`fn_ctc_pvla_titular` peste S9a `fn_ctc_titulari_interne`).
+* **„P sondaj” și rândurile PCCVI propuse pe pasul de lanț**, nu pe fază: șanțul cere proiectantul prin sondaj doar la lest (4.26).
+* **Programul pe coloane (decizia 5a) = tabel separat `ctc_pccvi_coloane`**, nu coloane noi pe `ctc_pccvi_randuri`: migrarea nu schimbă tabelul S0a
+  (fără ALTER, fără schimbarea tipului rândului întors de RPC-urile S0a). Amprenta confirmării (`fn_ctc_pccvi_amprenta`) e înlocuită COMPATIBIL: un rând
+  fără coloane are exact serializarea S0a (confirmările existente rămân „confirmat”, verificat în `$post$` pe fiecare carte), cu coloane ele intră în
+  amprentă (o schimbare = „schimbat”). Politica coloanelor = politica rândurilor (amprenta INVOKER vede aceleași rânduri).
+* **Modelul PCCVI al Lotului 1** (varianta de execuție aprobată + avizul ISC; doar roluri) = `ctc_pccvi_model` pe profil; CTC îl preia în carte
+  (`fn_ctc_pvla_pccvi_preia_model`: rânduri „extrase” + coloane; identificatorii existenți neatinși) și îl confirmă în „Schelet carte”. Granularitatea nu e
+  scrisă în program → „necunoscut” (în afara probelor, din avizul ISC).
+* **Derivarea lanțului unei subtraversări** (`fn_ctc_pvla_lant_subtraversare`) e scrisă pe listele S6 de tip / metodă, verificate la aplicare; nu cheamă
+  funcții S6 la rulare (revenirea 20270130a rămâne posibilă după revenirea S4a).
+* Tranzițiile textelor sunt perechi ORDONATE „din>în” (un tablou de tablouri în jsonb se compară fără ordine: `@>` ar fi permis respins → propus).
+
+Ce cere din `20270130a`: aplicarea exactă (detaliul celor 9 funcții S6 = blocul DETALII al revenirii ei; coloana `planse`) — inventarul funcțiilor
+`fn_ctc_` al S4a le cunoaște după nume și derivarea lanțului e scrisă pe listele S6. Nimic S6 nu se schimbă.
