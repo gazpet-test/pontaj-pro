@@ -18,7 +18,8 @@ TABLE ag_ses_<T>, CREATE FUNCTION pg_temp.ag_inainte_<T> (cu md5-ul aprobat), DO
 (DO $verif$) CREATE FUNCTION pg_temp.ag_dupa_<T> (md5-ul aprobat), DO $ag_pas_<T>$ cu manifestul EXACT (octetii fisierului),
 DROP-urile, apoi DO $lm_timp$. Acelasi <T> in toti pasii.
 Runda 18 a runnerului (22.11.2026, plafonul EXTINS): optional „--fereastra” (oriunde la final) cere pasul DO $plafon_fereastra$ IMEDIAT dupa
-verificarea „un mesaj” si inaintea lock-ului consultativ, cu AT TIME ZONE 'Europe/Bucharest', fereastra 21:00:00-06:00:00 si refuzul
+verificarea „un mesaj” si inaintea lock-ului consultativ, cu AT TIME ZONE 'Europe/Bucharest', fereastra 16:00:00-06:00:00 (decizia
+proprietarului 03.12.2026, programul 08:00-16:00; inainte 21:00:00) si refuzul
 PLAFON_EXTINS_FEREASTRA; FARA „--fereastra” pasul NU are voie sa apara (un mesaj fara plafon extins nu are verificarea ferestrei).
 Runda 20 (01.12.2026, ziua cu acordul owner-ului): optional „--zi-acord” (oriunde la final; se EXCLUDE cu --fereastra) cere pasul DO $zi_cu_acord$
 IMEDIAT dupa verificarea „un mesaj” si inaintea lock-ului consultativ, cu refuzurile ZI_FARA_DREPT_STATS / ZI_SESIUNI_ACTIVE / ZI_TRANZACTII_VECHI pe
@@ -184,11 +185,11 @@ def verifica_fereastra(txt, poz_mu, fereastra):
     if not txt[k[0] + 1].startswith("SELECT pg_advisory_xact_lock(hashtext('gazpet.livrare_migrare'))"):
         esec("--fereastra: dupa pasul ferestrei trebuie sa vina lock-ul consultativ (1_pre)")
     g = txt[k[0]]
-    for x in ("pg_catalog.transaction_timestamp() AT TIME ZONE 'Europe/Bucharest'", "OPERATOR(pg_catalog.>=) '21:00:00'::pg_catalog.time",
+    for x in ("pg_catalog.transaction_timestamp() AT TIME ZONE 'Europe/Bucharest'", "OPERATOR(pg_catalog.>=) '16:00:00'::pg_catalog.time",
               "OR v_ora OPERATOR(pg_catalog.<) '06:00:00'::pg_catalog.time", "PLAFON_EXTINS_FEREASTRA", "RAISE EXCEPTION"):
         if x not in g:
             esec(f"--fereastra: pasul ferestrei nu contine {x!r}")
-    return "; fereastra orara verificata pe server (21:00:00-06:00:00 Europe/Bucharest) imediat dupa verificarea un mesaj"
+    return "; fereastra orara verificata pe server (16:00:00-06:00:00 Europe/Bucharest) imediat dupa verificarea un mesaj"
 
 
 def main(a):

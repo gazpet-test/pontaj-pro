@@ -4,13 +4,16 @@
 //   1. textul real (transaction_timestamp()) ruleaza pe PGlite (fusul Europe/Bucharest e cunoscut serverului) si da verdictul orei REALE:
 //      NOTICE PLAFON_EXTINS … in fereastra, sau exceptia PLAFON_EXTINS_FEREASTRA; ora tiparita de server = ora calculata de biblioteca (regula UE)
 //      pentru acelasi moment (transaction_timestamp = momentul BEGIN, luat din server);
-//   2. momente FIXE: transaction_timestamp() inlocuit EXACT o data cu un literal timestamptz => in fereastra: 21:30 EEST (vara), 21:00:00 si 05:59:59
-//      (granite), 02:59:59 / 04:00:00 in jurul trecerii la ora de vara (29.03.2026 01:00 UTC), 03:59:59 / 03:00:00 la trecerea la ora de iarna
-//      (25.10.2026); in afara ferestrei: 14:00 (22.11.2026 12:00 UTC), 06:00:00, 20:59:59 — exceptie cu ora in mesaj; pentru fiecare moment ora
-//      serverului (AT TIME ZONE, tzdata PostgreSQL) = ora bibliotecii (regula UE in bash) — doua implementari independente ale aceleiasi reguli;
+//   Fereastra = 16:00:00-06:00:00 Europe/Bucharest (decizia proprietarului 03.12.2026: programul in ERP e 08:00-16:00; inainte 21:00:00).
+//   2. momente FIXE: transaction_timestamp() inlocuit EXACT o data cu un literal timestamptz => in fereastra: 21:30 EEST (vara), 16:00:00 iarna /
+//      vara si 05:59:59 (granite), 20:59:59 / 21:00:00 (vechea granita), 02:59:59 / 04:00:00 in jurul trecerii la ora de vara (29.03.2026 01:00 UTC),
+//      03:59:59 / 03:00:00 la trecerea la ora de iarna (25.10.2026), 16:00:00 in zilele trecerilor (2026 + 2027); in afara ferestrei: 14:00 (22.11.2026 12:00 UTC),
+//      06:00:00, 15:59:59 iarna / vara / in zilele trecerilor — exceptie cu ora in mesaj; pentru fiecare moment ora serverului (AT TIME ZONE, tzdata
+//      PostgreSQL) = ora bibliotecii (regula UE in bash) — doua implementari independente ale aceleiasi reguli;
 //   3. nimic nu ramane dupa pas (niciun obiect, nicio setare de sesiune), iar exceptia anuleaza tranzactia (nimic comis dupa ea);
-//   4. MUTANTI pe text (fiecare inlocuire exact o data): OR -> AND (21:30 refuzat), >= -> > (21:00:00 refuzat), < -> <= (06:00:00 acceptat),
-//      fusul UTC in loc de Europe/Bucharest (21:30 EEST devine 18:30, refuzat), granita de inceput 20:00:00 (20:59:59 acceptat) — toti prinsi.
+//   4. MUTANTI pe text (fiecare inlocuire exact o data): OR -> AND (21:30 refuzat), >= -> > (16:00:00 refuzat), < -> <= (06:00:00 acceptat),
+//      fusul UTC in loc de Europe/Bucharest (21:30 EEST devine 18:30, ramane in fereastra => cazul deosebitor e 17:30 EEST, devine 14:30, refuzat),
+//      granita de inceput 15:00:00 (15:59:59 acceptat), granita de inceput 21:00:00 (vechea valoare: 16:00:00 refuzat) — toti prinsi.
 //   5. Runda 20 (01.12.2026, ziua cu acordul owner-ului): pasul de ZI (1b_zi_acord.sql, ag_zi_sql) pe PGlite. PGlite are O SINGURA sesiune, deci
 //      pg_locks / pg_stat_activity nu pot arata alta sesiune: in text, `pg_catalog.pg_locks` (exact 2 aparitii) si `pg_catalog.pg_stat_activity`
 //      (exact 1) se inlocuiesc cu tabele temporare false, cu aceleasi coloane folosite; pg_class / pg_namespace / to_regclass / pg_has_role raman
@@ -58,10 +61,10 @@ async function pas(db, text) {
   const n = jurnal.find(m => m.startsWith(`PLAFON_EXTINS ${NUME}: plafon ${PLX} ms; ora serverului in Europe/Bucharest `))
   // ora serverului e tip time (cu fractiuni de secunda la momentul real); se compara HH:MM:SS
   if (eroare) {
-    const m = /PLAFON_EXTINS_FEREASTRA: ora serverului in Europe\/Bucharest \((\d\d:\d\d:\d\d)(?:\.\d+)?\) e in afara ferestrei 21:00:00-06:00:00/.exec(eroare)
+    const m = /PLAFON_EXTINS_FEREASTRA: ora serverului in Europe\/Bucharest \((\d\d:\d\d:\d\d)(?:\.\d+)?\) e in afara ferestrei 16:00:00-06:00:00/.exec(eroare)
     return { in: false, ora: m ? m[1] : null, eroare, scris }
   }
-  const m = n ? /Europe\/Bucharest (\d\d:\d\d:\d\d)(?:\.\d+)? in fereastra 21:00:00-06:00:00$/.exec(n) : null
+  const m = n ? /Europe\/Bucharest (\d\d:\d\d:\d\d)(?:\.\d+)? in fereastra 16:00:00-06:00:00$/.exec(n) : null
   return { in: true, ora: m ? m[1] : null, notice: n, scris }
 }
 
@@ -83,8 +86,21 @@ const db = new PGlite()
 // 2. momente fixe: transaction_timestamp() inlocuit exact o data
 const FIX = [
   ['2026-07-15 18:30:00+00', '21:30:00', true, 'vara (EEST), in fereastra'],
-  ['2026-01-15 19:00:00+00', '21:00:00', true, 'granita de inceput, iarna (EET)'],
-  ['2026-01-15 18:59:59+00', '20:59:59', false, 'o secunda inaintea ferestrei'],
+  ['2026-07-15 14:30:00+00', '17:30:00', true, 'vara (EEST), dupa program (in UTC ar fi 14:30, in afara)'],
+  ['2026-01-15 14:00:00+00', '16:00:00', true, 'granita de inceput, iarna (EET)'],
+  ['2026-01-15 13:59:59+00', '15:59:59', false, 'o secunda inaintea ferestrei, iarna'],
+  ['2026-07-15 13:00:00+00', '16:00:00', true, 'granita de inceput, vara (EEST)'],
+  ['2026-07-15 12:59:59+00', '15:59:59', false, 'o secunda inaintea ferestrei, vara'],
+  ['2026-01-15 19:00:00+00', '21:00:00', true, 'vechea granita (21:00), acum in fereastra'],
+  ['2026-01-15 18:59:59+00', '20:59:59', true, 'o secunda inaintea vechii granite, acum in fereastra'],
+  ['2026-03-29 12:59:59+00', '15:59:59', false, 'ziua trecerii la ora de vara, inaintea ferestrei'],
+  ['2026-03-29 13:00:00+00', '16:00:00', true, 'ziua trecerii la ora de vara, granita de inceput'],
+  ['2026-10-25 13:59:59+00', '15:59:59', false, 'ziua trecerii la ora de iarna, inaintea ferestrei'],
+  ['2026-10-25 14:00:00+00', '16:00:00', true, 'ziua trecerii la ora de iarna, granita de inceput'],
+  ['2027-03-28 12:59:59+00', '15:59:59', false, 'ziua trecerii la ora de vara 2027, inaintea ferestrei'],
+  ['2027-03-28 13:00:00+00', '16:00:00', true, 'ziua trecerii la ora de vara 2027, granita de inceput'],
+  ['2027-10-31 13:59:59+00', '15:59:59', false, 'ziua trecerii la ora de iarna 2027, inaintea ferestrei'],
+  ['2027-10-31 14:00:00+00', '16:00:00', true, 'ziua trecerii la ora de iarna 2027, granita de inceput'],
   ['2026-01-15 03:59:59+00', '05:59:59', true, 'ultima secunda a ferestrei'],
   ['2026-01-15 04:00:00+00', '06:00:00', false, 'granita de sfarsit (exclusa)'],
   ['2026-11-22 12:00:00+00', '14:00:00', false, 'ziua de lucru (masuratoarea din 22.11)'],
@@ -119,10 +135,11 @@ for (const [m, ora, inF, et] of FIX) {
 // 4. mutantii textului (fiecare aplicat exact o data): verdictul se schimba pe cazul care il deosebeste
 const MUT = [
   ['OR -> AND (ambele conditii cerute)', '::pg_catalog.time OR v_ora OPERATOR', '::pg_catalog.time AND v_ora OPERATOR', '2026-07-15 18:30:00+00', true],
-  ['>= -> > (21:00:00 exclus)', "OPERATOR(pg_catalog.>=) '21:00:00'", "OPERATOR(pg_catalog.>) '21:00:00'", '2026-01-15 19:00:00+00', true],
+  ['>= -> > (16:00:00 exclus)', "OPERATOR(pg_catalog.>=) '16:00:00'", "OPERATOR(pg_catalog.>) '16:00:00'", '2026-01-15 14:00:00+00', true],
   ['< -> <= (06:00:00 inclus)', "OPERATOR(pg_catalog.<) '06:00:00'", "OPERATOR(pg_catalog.<=) '06:00:00'", '2026-01-15 04:00:00+00', false],
-  ['fusul UTC in loc de Europe/Bucharest', "AT TIME ZONE 'Europe/Bucharest'", "AT TIME ZONE 'UTC'", '2026-07-15 18:30:00+00', true],
-  ['granita de inceput 20:00:00', "'21:00:00'::pg_catalog.time", "'20:00:00'::pg_catalog.time", '2026-01-15 18:59:59+00', false],
+  ['fusul UTC in loc de Europe/Bucharest', "AT TIME ZONE 'Europe/Bucharest'", "AT TIME ZONE 'UTC'", '2026-07-15 14:30:00+00', true],
+  ['granita de inceput 15:00:00', "'16:00:00'::pg_catalog.time", "'15:00:00'::pg_catalog.time", '2026-01-15 13:59:59+00', false],
+  ['granita de inceput 21:00:00 (vechea valoare)', "'16:00:00'::pg_catalog.time", "'21:00:00'::pg_catalog.time", '2026-01-15 14:00:00+00', true],
 ]
 for (const [et, din, in_, m, asteptatOriginal] of MUT) {
   if (SQL.split(din).length !== 2) { ok(false, `mutantul „${et}”: textul '${din}' nu apare exact o data`); continue }

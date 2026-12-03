@@ -449,7 +449,7 @@ Celelalte **semnale** (EXECUTE dinamic, vederi, alt limbaj) nu sunt refuz automa
 
 Se aplică ORICĂREI rulări conectate cu `--plafon-extins` — manifestul pe clonă (pasul 3), proba cu ROLLBACK pe țintă (pasul 7) și aplicarea
 (pasul 8). Uneltele refuză singure în afara ferestrei (local și pe server, secțiunea 9); restul procedurii e al coordonatorului:
-1. **Doar în fereastra 21:00–06:00 Europe/Bucharest**, cu rezervă: tranzacția pornește cel târziu la ~05:55 (pasul serverului verifică
+1. **Doar în fereastra 16:00–06:00 Europe/Bucharest** (de la 03.12.2026; înainte 21:00–06:00 — secțiunea 9), cu rezervă: tranzacția pornește cel târziu la ~05:55 (pasul serverului verifică
    momentul BEGIN-ului, iar tranzacția poate dura până la ~15 s plus COMMIT-ul). **Ziua** (runda 20, secțiunea 9 „Ziua, cu acordul owner-ului”):
    DOAR cu acordul explicit al owner-ului pentru acea livrare, dat uneltelor prin `--zi-cu-acord-owner "<data + cine>"` (proba ȘI aplicarea), cu
    verificarea automată pe server (nicio altă sesiune pe relațiile migrării, nicio tranzacție străină veche) — refuz = nimic comis, se reîncearcă
@@ -712,7 +712,7 @@ sau cu diacritice, orice mențiune `variable_conflict` (chiar și într-un comen
 (ex. un cuvânt cu litera germană sharp-s, `ß`; citat e admis) — autorul unei migrări viitoare care primește un asemenea refuz rescrie forma
 (variabila necitată ASCII, fără mențiunea directivei, identificatorul citat), nu ocolește validatorul.
 
-### Plafonul EXTINS: 15000 ms, doar cu `--plafon-extins`, doar în fereastra 21:00–06:00 Europe/Bucharest (runda 18 a runnerului, decizia proprietarului din 22.11.2026, varianta A)
+### Plafonul EXTINS: 15000 ms, doar cu `--plafon-extins`, doar în fereastra 16:00–06:00 Europe/Bucharest (runda 18 a runnerului, decizia proprietarului din 22.11.2026, varianta A; începutul ferestrei mutat de la 21:00 la 16:00 prin decizia proprietarului din 03.12.2026)
 
 **Ce s-a măsurat pe producție (chat-ul, 22.11.2026; PostgreSQL 17.6 prin pooler):** `AMPRENTA_GLOBALA_CITITA inainte: … (28562 randuri), calcul
 1460 ms, la 1500 ms de la BEGIN`; manifestul lui `20270105a_executie_rest_decontat` (276 obiecte) a fost oprit de `transaction_timeout` = 5000
@@ -732,11 +732,15 @@ garda finală ≤ ~11.250 ms); 10000 ar fi avut rezervă zero dacă estimarea de
 mai lungă ține lock-urile mai mult (mai jos). **Cifra reală o dă proba cu ROLLBACK pe producție** (secțiunea 7, pasul 7, în fereastră); după
 măsurătoare valoarea se poate coborî printr-un PR (constanta + gărzile celor trei migrări), nu printr-o opțiune.
 
-**Fereastra orară: [21:00:00, 06:00:00) ora Europe/Bucharest, în fiecare zi** (`AG_FEREASTRA_DE` / `AG_FEREASTRA_PANA` / `AG_FEREASTRA_FUS`,
-aceeași bibliotecă). De ce: pe durata tranzacției lock-urile puternice ale migrării (ex. ACCESS EXCLUSIVE pe `executie_proiecte` la 20270105b,
-SHARE ROW EXCLUSIVE pe `executie_proiecte` → `employees` la 20270106a) sunt ținute până la COMMIT, deci cu plafonul extins pot fi ținute până
-la ~15 s — în orele de lucru asta ar opri pontajul / rapoartele; după 21:00 și înainte de 06:00 aplicația nu are utilizatori (echipele de
-șantier pornesc la 07:00, pontajul se închide seara). Fereastra trece peste miezul nopții (L17) și se verifică de DOUĂ ori:
+**Fereastra orară: [16:00:00, 06:00:00) ora Europe/Bucharest, în fiecare zi** (`AG_FEREASTRA_DE` / `AG_FEREASTRA_PANA` / `AG_FEREASTRA_FUS`,
+aceeași bibliotecă; o singură definiție, L19). De ce: pe durata tranzacției lock-urile puternice ale migrării (ex. ACCESS EXCLUSIVE pe
+`executie_proiecte` la 20270105b, SHARE ROW EXCLUSIVE pe `executie_proiecte` → `employees` la 20270106a) sunt ținute până la COMMIT, deci cu
+plafonul extins pot fi ținute până la ~15 s — în orele de lucru asta ar opri pontajul / rapoartele. **Programul în ERP e 08:00–16:00**: după
+16:00 nu se mai lucrează în aplicație, iar înainte de 06:00 nu a început (decizia proprietarului din 03.12.2026; până atunci începutul ferestrei
+era 21:00). Capătul 06:00 rămâne; regulile de zi (`--zi-cu-acord-owner`, `--zi-relatii`, mai jos) rămân neschimbate pentru intervalul 06:00–16:00.
+**Ce migrări sunt afectate:** runnerul se rulează din capul ramurii migrării, deci migrările revizuite înainte de schimbare (20270130a–20270201a)
+se livrează cu unealta din capul LOR (fereastra 21:00–06:00); fereastra 16:00–06:00 contează pentru ramurile pornite după merge.
+Fereastra trece peste miezul nopții (L17) și se verifică de DOUĂ ori:
 1. **local, înainte de orice conexiune** (`ag_fereastra_ok`, refuz 2 `PLAFON_EXTINS_FEREASTRA`, nimic trimis): ora Europe/Bucharest se
    calculează din **regula UE a orei de vară** (ultima duminică din martie 01:00 UTC → ultima duminică din octombrie 01:00 UTC = UTC+3; altfel
    UTC+2; `ag_ora_bucuresti`), fără baza de fusuri a mașinii — pe serverul de livrare (Git Bash pe Windows) `TZ=Europe/Bucharest date` dă
@@ -746,8 +750,8 @@ la ~15 s — în orele de lucru asta ar opri pontajul / rapoartele; după 21:00 
    consultativ ⇒ în afara ferestrei excepție `PLAFON_EXTINS_FEREASTRA`, nimic comis, niciun lock luat. Pasul e în mesajul verificat prin
    `current_query()` (octet cu octet) și e cerut de verificatorul independent (`scripts/test_livrare_mesaj_unic.py --fereastra`), care fără
    opțiune refuză un mesaj care l-ar conține.
-Ceasul local și cel al serverului dau același verdict la aceeași secundă (proba PGlite compară ora serverului cu regula din bash pe 13
-momente fixe, inclusiv trecerile la ora de vară / iarnă din 2026 și 2027). **Când se sare verificarea locală:** `--genereaza-in` (runnerul nu se
+Ceasul local și cel al serverului dau același verdict la aceeași secundă (proba PGlite compară ora serverului cu regula din bash pe 26
+momente fixe: trecerile la ora de vară / iarnă din 2026 și 2027, granițele 15:59:59 / 16:00:00 iarna, vara și în zilele trecerilor din 2026 și 2027). **Când se sare verificarea locală:** `--genereaza-in` (runnerul nu se
 conectează; fișierele poartă oricum pasul serverului) și, la generatorul de manifest, `--doar-genereaza`. Nicio altă excepție (runda 19, mai jos).
 
 **O singură gardă pe toate căile (runda 19, verdictul Jakarinos pe PR #1169, r2).** În runda 18 generarea manifestului (`--iesire`) era scutită
@@ -817,7 +821,7 @@ PGlite ale celor trei migrări (plafonul extins pus de runner; 5000 și 2000 ref
 
 ### Ziua, cu acordul owner-ului: `--zi-cu-acord-owner "<data + cine>"` + verificarea sesiunilor pe server (runda 20 a runnerului, decizia proprietarului din 01.12.2026, varianta C)
 
-**De ce.** Fereastra 21–06 rămâne regula, dar livrările cu plafonul extins s-au adunat (suntem în urmă) și owner-ul vrea să le putem aplica și ziua,
+**De ce.** Fereastra (azi 16–06; la decizie 21–06) rămâne regula, dar livrările cu plafonul extins s-au adunat (suntem în urmă) și owner-ul vrea să le putem aplica și ziua,
 cu acordul lui explicit, dat de fiecare dată. Varianta aleasă (C): nu se slăbește nimic din ce există — fereastra rămâne implicită, plafonul standard
 (5000) nu se schimbă, iar plafonul extins ziua cere o opțiune explicită ȘI o verificare automată, pe server, în același mesaj, înaintea lock-urilor.
 
@@ -1166,3 +1170,4 @@ bash scripts/livrare_migrare.sh --migrare supabase/migrations/20261221a_meteo_xw
 | **Runda 20, forma (secțiunea 7 a testului):** la 12:00 cu acord ⇒ livrare „un mesaj”; verificatorul independent cu `--zi-acord --l15` acceptă (citește referința din pas), cu `--fereastra` / fără flag / ambele refuză; mesajul din fereastră refuzat cu `--zi-acord`; `--genereaza-in` ⇒ `1b_zi_acord.sql` fără `1a`; fără opțiune nicio urmă a pasului de zi în fișierele trimise | `bash scripts/test_livrare_l15_forma.sh` | rulat la livrare (PASS) |
 | **Runda 20, pe clonă cu două sesiuni:** Z0 control cu acord ⇒ `IDENTIC` + `ZI_CU_ACORD`, fără fereastră; Z1 cititor (ACCESS SHARE) pe relația migrării ⇒ cod 1 `ZI_SESIUNI_ACTIVE`, fără `BUGET_LOCK` / lock-uri puternice, H încă activ, nimic comis; Z2 tranzacție de > 6 s pe altă relație a aplicației ⇒ `ZI_TRANZACTII_VECHI`; Z3 aceeași cu `--zi-tranzactie-veche-s 30` ⇒ `IDENTIC`; Z4 fără acord ziua ⇒ 2 `PLAFON_EXTINS_FEREASTRA`; după fiecare: neaplicată, niciun backend rămas | `bash supabase/tests/l15_zi_cu_acord_concurenta.sh --migrare … --relatie … [--alta-relatie …]` | coordonatorul pe clonă (NETESTAT local) |
 | **Runda 20, static (CI):** o singură definiție a pragului / referinței / setului / textului în bibliotecă, marcajele de mutant, garda cu al patrulea argument (acordul doar cu extins, ora sărită doar cu acord), textul serverului (dreptul, ținute SAU așteptate, pragul, cataloagele, NOTICE), runnerul și generatorul (opțiunile, combinațiile refuzate, `1b` în locul lui `1a`, setul din copie + manifest + explicite, transmiterea), verificatorul (`--zi-acord`, excluderea cu `--fereastra`), opțiunea nu apare în nicio migrare / revenire / validator, testele și documentul | `src/amprentaGlobalaL15v2.test.js` (vitest) | CI |
+| **03.12.2026, fereastra de la 16:00 (decizia proprietarului: programul în ERP 08:00–16:00):** `AG_FEREASTRA_DE=16:00:00` (o singură atribuire, nicio oră a ferestrei în runner / generator / validator — vitest); biblioteca: 32 de momente fixe (granițele 15:59:59 afară / 16:00:00 în iarna, vara și în toate cele patru zile cu trecere de oră 2026 + 2027; 20:59:59 / 21:00:00 = vechea graniță, acum în), `ag_fereastra_in` la 15:59:59 / 16:00:00 / 16:00:01, constantele comparate DUPĂ probele semantice, mutanții „fereastra de la 15:00” / „de la 16:00:01” / „înapoi de la 21:00” prinși de un moment fix (motivul așteptat cerut de test); căile reale (psql fals): runnerul la 15:59:59 ⇒ 2 fără psql, la 16:00:00 ⇒ psql cu `DO $plafon_fereastra$`, iarna, vara, 29.03 și 25.10.2026, verdictele înaintea textelor; mutanții „fereastra înapoi de la 21:00” și „de la 15:00” prinși de verdictul la graniță (motivul așteptat cerut); PGlite: 26 de momente (granițele iarna / vara / zilele trecerilor 2026 + 2027, 17:30 EEST în), mutanții `>=` → `>` la 16:00:00, fusul UTC la 17:30 EEST, granița 15:00:00 și 21:00:00; verificatorul independent cere `'16:00:00'` | `bash scripts/test_livrare_plafon_extins.sh`, `bash scripts/test_livrare_plafon_garda.sh`, `bash scripts/test_livrare_l15_forma.sh`, `node scripts/pglite/test_plafon_extins_local.mjs`, vitest | PR-ul schimbării (PASS local) |
