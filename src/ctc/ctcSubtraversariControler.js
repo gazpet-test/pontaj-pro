@@ -14,10 +14,13 @@
 // L18: neactivat ≠ fără drept ≠ eroare; recitirea eșuată păstrează datele vechi cu avertisment.
 import { reconciliazaIntentii, abandonExpirat } from './ctcRegistru.js'
 import { clasificaEroare } from './ctcSchelet.js'
-import { OPERATII, PREFIX_SUBTRAVERSARI, argumenteOperatie, decizieSubtraversare, mesajRefuzSubtraversare } from './ctcSubtraversari.js'
+import { OPERATII, PREFIX_SUBTRAVERSARI, argumenteOperatie, decizieSubtraversare, mesajRefuzSubtraversare, esteIntentieVeche } from './ctcSubtraversari.js'
 
 export const ABANDON_EXPIRA_MS = 24 * 3600 * 1000
-export const MESAJ_NEACTIV = 'Registrul subtraversărilor nu e încă activ în baza de date (se activează odată cu migrarea 20270129a). Nu se scrie nimic până atunci.'
+export const MESAJ_NEACTIV = 'Registrul subtraversărilor (cu lista de planșe și codul TCF) nu e încă activ în baza de date (se activează odată cu migrarea 20270130a). Nu se scrie nimic până atunci.'
+// S6+ (docs/ctc/S6_SUBTRAVERSARI.md §8.4): o intenție a ecranului de dinainte de 20270130a (planșa unică) nu se mai retrimite — semnătura ei nu mai există,
+// iar pe forma nouă cheia ar da CT409. Se lămurește DOAR din jurnalul cheilor (găsită cu rezultat = executată; negăsită = neexecutată, se poate renunța).
+export const MESAJ_VECHE = 'Acțiunea a fost trimisă din versiunea veche a ecranului (planșa unică): nu se mai retrimite. Se lămurește singură dacă apare pe server; altfel n-a fost executată — renunță la ea și reia modificarea.'
 export const MESAJ_FARA_DREPT = 'Contul nu are dreptul de citire în modulul CTC (sau pe proiectul cărții, în Execuție).'
 export const MESAJ_NECUNOSCUT = 'Rezultatul e necunoscut (rețea / server): acțiunea rămâne „de lămurit” cu ACEEAȘI cheie; datele se recitesc. Nu o repeta cu altă cerere.'
 export const MESAJ_CONFLICT = 'Cheia acestei acțiuni există deja pe server pentru altă cerere: nimic executat acum; acțiunea rămâne „de lămurit” până se vede pe server.'
@@ -91,7 +94,7 @@ export function creeazaControlerSubtraversari({ domeniu, cont, registru, rpc, ci
     if (ep !== epoca || t !== genIncarcare) return 'depasit'
     const dupaCheie = new Map(jurnal.map(j => [j.cheie, j]))
     st.deLamurit = locale().map(i => ({ ...i, rezultat: dupaCheie.get(i.cheie)?.rezultat_id != null ? 'inregistrata' : 'neconfirmata',
-      ...(blocate.has(i.cheie) ? { terminala: true } : {}) }))
+      ...(blocate.has(i.cheie) ? { terminala: true } : {}), ...(esteIntentieVeche(i) ? { veche: true } : {}) }))
     if (st.modal?.intentie && blocate.has(st.modal.intentie.cheie)) { st.modal = null; sesiune++ }
     st.date = d; st.stare = 'gata'; st.mesaj = ''; st.avertisment = ''
     for (const a of anunturi) peToast(a, 'warn')
@@ -106,6 +109,8 @@ export function creeazaControlerSubtraversari({ domeniu, cont, registru, rpc, ci
   const inchideModal = () => { st.modal = null; sesiune++; emite() }
 
   async function executa(intentie, { retrimitere, sesiuneModal, noua = false }) {
+    // o intenție de formă veche nu pleacă niciodată (nici retrimisă, nici din formular): doar jurnalul o lămurește
+    if (esteIntentieVeche(intentie)) { peToast(MESAJ_VECHE, 'warn'); return { efect: 'veche' } }
     const ep = epoca
     inZbor = true; st.ocupat = true
     if (sesiuneModal != null && st.modal?.sesiune === sesiuneModal) st.modal.faza = 'trimitere'
