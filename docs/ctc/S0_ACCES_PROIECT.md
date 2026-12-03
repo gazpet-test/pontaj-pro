@@ -36,13 +36,17 @@ proba verifică: corpul nou fără blocuri = corpul aplicat, octet cu octet):
 5. **ÎNCADRARE** (toate 15; review r6 P1, închis pe clasă): de imediat după PRE până la rezultat, corpul stă într-un bloc `BEGIN … EXCEPTION WHEN OTHERS`.
    Orice eroare de acolo — validare, stare („configurația e identică cu versiunea activă N”, „deja anulat / retras”, starea documentului), cheia de intenție
    (CT409), indexul unic / CHECK-ul instrucțiunii însăși, lock — se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile **în momentul erorii**,
-   deci după orice așteptare de lock care a precedat-o; altfel 42501 cu mesajul generic, fără nimic din starea cărții.
+   deci după orice așteptare de lock care a precedat-o; altfel 42501 cu mesajul generic, fără nimic din starea cărții (în afara `query_canceled` /
+   `assert_failure`, pe care `WHEN OTHERS` nu le prinde și care nu poartă stare).
 
 ### Ordinea verificărilor după lock (pentru fiecare funcție)
 
 Orice răspuns de după PRE e fie (a) un `RETURN` precedat imediat de FINAL / RETRY (dreptul + accesul reverificate), fie (b) o eroare, prinsă de handlerul
-ÎNCADRĂRII (dreptul + accesul reverificate, apoi răspunsul). Înaintea PRE nu există niciun lock, nicio scriere, nicio cheie (generatorul refuză altfel), iar
-cartea verificată de handler nu se mai schimbă după PRE (generatorul verifică). Proba PGlite verifică structura independent de generator.
+ÎNCADRĂRII (dreptul + accesul reverificate, apoi răspunsul). Excepțiile pe care `WHEN OTHERS` nu le prinde (`query_canceled` — anularea / plafonul de timp —
+și `assert_failure`, care nu apare în aceste corpuri) nu conțin stare a cărții. Înaintea PRE nu există nicio instrucțiune care poate aștepta un lock de rând
+sau de tabel luat explicit (`FOR UPDATE / SHARE / KEY SHARE`, `LOCK`), nicio scriere, nicio cheie de intenție și niciun lock consultativ (generatorul refuză
+altfel); citirile simple de acolo iau doar `ACCESS SHARE`, care nu așteaptă după scrierile de rând. Cartea verificată de handler nu se mai schimbă după PRE
+(generatorul verifică). Proba PGlite verifică structura independent de generator.
 
 | Funcția | Lock-urile / așteptările după PRE (în ordine) | Răspunsuri diferențiate posibile după ele | După lock: întâi |
 |---|---|---|---|
