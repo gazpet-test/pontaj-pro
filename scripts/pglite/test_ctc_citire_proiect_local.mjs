@@ -52,9 +52,9 @@ const GEN = createRequire(import.meta.url)(join(ROOT, F_GEN))
 // [funcție, migrarea care a creat corpul aplicat, revenirea cu DETALII, blocurile așteptate (titlurile, în ordine)]
 const TINTE = [
   ['fn_ctc_doc_sursa_garda', NUME_S0B, NUME_S0B, ['accesul la proiectul cărții']],
-  ['fn_ctc_subtraversare_salveaza', NUME_S6C, NUME_S6C, ['reîncercare', 'înaintea rezultatului']],
-  ['fn_ctc_subtraversare_anuleaza', NUME_S6, NUME_S6C, ['reîncercare', 'înaintea rezultatului']],
-  ['fn_ctc_pccvi_coloane_salveaza', NUME_S4A, NUME_S4A, ['reîncercarea întoarce rezultatul PRIMEI', 'înlocuiește rândul 20270131a', 'înaintea rezultatului']],
+  ['fn_ctc_subtraversare_salveaza', NUME_S6C, NUME_S6C, ['ÎNCADRARE: ', 'reîncercare', 'înaintea rezultatului', 'ÎNCADRARE, handlerul']],
+  ['fn_ctc_subtraversare_anuleaza', NUME_S6, NUME_S6C, ['ÎNCADRARE: ', 'reîncercare', 'înaintea rezultatului', 'ÎNCADRARE, handlerul']],
+  ['fn_ctc_pccvi_coloane_salveaza', NUME_S4A, NUME_S4A, ['ÎNCADRARE: ', 'reîncercarea întoarce rezultatul PRIMEI', 'înlocuiește rândul 20270131a', 'înaintea rezultatului', 'ÎNCADRARE, handlerul']],
 ]
 const NOI = ['fn_ctc_carte_citire', 'fn_ctc_doc_sursa_garda_final']
 
@@ -285,16 +285,25 @@ console.log('1. sursele independente: corpurile, blocurile, DETALII, STARE 20270
     ok(vechi && nou && repus && faraBlocuri(nou) === vechi.replace(/^CREATE FUNCTION /, 'CREATE OR REPLACE FUNCTION ') && repus === vechi.replace(/^CREATE FUNCTION /, 'CREATE OR REPLACE FUNCTION ')
       && rd.length === 1 && rd[0].includes(`'corp_md5', '${md5(corp(vechi))}'`),
       `${fn}: corpul nou fără blocuri (rândul vechi repus) = corpul ${mig.slice(0, 9)} octet cu octet; revenirea = corpul vechi VERBATIM; md5 vechi = DETALII ${rev.slice(0, 9)}`)
-    ok(bl.length === titluri.length && bl.every((b, i) => b.titlu.startsWith(titluri[i])) && bl.every(b => /USING ERRCODE = '(42501|40001)'|UPDATE public\.ctc_pvla_intentii/.test(b.text) && !/EXECUTE|izo_/i.test(b.text)),
+    ok(bl.length === titluri.length && bl.every((b, i) => b.titlu.startsWith(titluri[i]))
+      && bl.every(b => (b.titlu.startsWith('ÎNCADRARE: ') ? b.text === '  BEGIN' : /USING ERRCODE = '(42501|40001)'|UPDATE public\.ctc_pvla_intentii/.test(b.text)) && !/EXECUTE|izo_/i.test(b.text)),
       `${fn}: blocurile = ${titluri.join(' + ')} (în ordine)`)
-    // FINAL imediat înaintea ULTIMEI instrucțiuni (RETURN-ul rezultatului); RETRY imediat înaintea întoarcerii rezultatului vechi
+    // FINAL imediat înaintea RETURN-ului rezultatului; după el DOAR handlerul ÎNCADRĂRII, apoi „END $f$;”; RETRY imediat înaintea întoarcerii rezultatului vechi;
+    // handlerul = forma EXACTĂ (aceeași expresie ca FINAL); începutul încadrării = imediat după un „END IF;” și înaintea oricărei instrucțiuni care așteaptă
     if (nou) {
       const L = nou.split('\n')
       const iFin = L.findIndex(l => l.startsWith('  -- >>> 20270201a: înaintea rezultatului'))
       const iRe = L.findIndex(l => l.startsWith('  -- >>> 20270201a: reîncercare ('))
-      const finOk = iFin < 0 ? !titluri.includes('înaintea rezultatului') : L[L.findIndex((l, n) => n > iFin && l === '  -- <<< 20270201a') + 1] === L[L.length - 2] && /^  RETURN v_\w+;$/.test(L[L.length - 2]) && L[L.length - 1] === 'END $f$;'
+      const iIs = L.findIndex(l => l.startsWith('  -- >>> 20270201a: ÎNCADRARE: ')), iIh = L.findIndex(l => l.startsWith('  -- >>> 20270201a: ÎNCADRARE, handlerul'))
+      const finSf = L.findIndex((l, n) => n > iFin && l === '  -- <<< 20270201a'), ihSf = L.findIndex((l, n) => n > iIh && l === '  -- <<< 20270201a')
+      const finTxt = (bl.find(b => b.titlu.startsWith('înaintea rezultatului')) || {}).text || ''
+      const cond = (finTxt.match(/^  IF (.*) THEN$/m) || [])[1], msg = (finTxt.match(/RAISE EXCEPTION '([^']+)' USING ERRCODE = '42501'/) || [])[1]
+      const handlerAsteptat = ['  EXCEPTION WHEN OTHERS THEN', `    IF ${cond} THEN`, `      RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`, '    END IF;', '    RAISE;', '  END;'].join('\n')
+      const astInainte = L.slice(0, iIs).filter(l => /\bFOR (UPDATE|SHARE|KEY SHARE|NO KEY UPDATE)\b|^\s*(LOCK|INSERT|UPDATE|DELETE)\b|_intentie\(|pg_advisory/i.test(l.replace(/--.*$/, '')))
+      const finOk = iFin < 0 ? !titluri.includes('înaintea rezultatului') : /^  RETURN v_\w+;$/.test(L[finSf + 1]) && L[finSf + 2] === L[iIh] && L[ihSf + 1] === 'END $f$;' && ihSf + 2 === L.length
+      const incOk = !titluri.includes('ÎNCADRARE: ') ? iIs < 0 && iIh < 0 : iIs > 0 && L[iIs - 1] === '  END IF;' && astInainte.length === 0 && !!cond && !!msg && (bl.find(b => b.titlu.startsWith('ÎNCADRARE, handlerul')) || {}).text === handlerAsteptat && iIs < Math.min(...[iRe, iFin].filter(x => x >= 0))
       const reOk = iRe < 0 ? !titluri.includes('reîncercare') : L[L.findIndex((l, n) => n > iRe && l === '  -- <<< 20270201a') + 1].startsWith('  IF v_rez IS NOT NULL THEN')
-      ok(finOk && reOk, `${fn}: ordinea — ${iRe >= 0 ? 'RETRY înaintea rezultatului vechi, ' : ''}${iFin >= 0 ? 'FINAL înaintea RETURN-ului final' : 'fără FINAL'}`)
+      ok(finOk && reOk && incOk, `${fn}: ordinea — ÎNCADRAREA după verificarea de la început (nimic care așteaptă înainte), ${iRe >= 0 ? 'RETRY înaintea rezultatului vechi, ' : ''}${iFin >= 0 ? 'FINAL înaintea RETURN-ului final' : 'fără FINAL'}, handlerul EXACT (= condiția FINAL) chiar înaintea „END $f$;”`)
     }
   }
   // garda: PRE imediat după IF-ul dreptului; acces pe cartea veche (v_vechi_nou) și pe cea nouă (nu la DELETE)
@@ -622,6 +631,30 @@ for (const [eticheta, inl, cheie] of [
   try { text = FARA_POST(aplica(MIG, inl())) } catch (e) { ok(false, `mutant ${eticheta}: nu se construiește (${e.message.slice(0, 100)})`); continue }
   const { R, aplicare } = await injectie(text, CALIBRARE)
   ok(!aplicare && R && R[cheie] !== ASTEPTAT[cheie], `mutant ${eticheta}: prins (${aplicare ? 'aplicare: ' + aplicare.slice(0, 80) : `${cheie} = ${R[cheie]}`})`)
+}
+// ÎNCADRAREA scoasă (ambele blocuri: începutul + handlerul) pe fiecare din cele 3 funcții → dry-run-ul (secțiunea încadrării: martor + injecție) o prinde
+const faraIncadrare = fn => {
+  const b = bloc(MIG, fn), L = b.split('\n'), out = []
+  let sari = false, n = 0
+  for (const l of L) {
+    if (/^ *-- >>> 20270201a: ÎNCADRARE/.test(l)) { sari = true; n++; continue }
+    if (sari) { if (/^ *-- <<< 20270201a$/.test(l)) sari = false; continue }
+    out.push(l)
+  }
+  if (n !== 2) throw new Error(`${fn}: ÎNCADRAREA are ${n} blocuri (cerut 2)`)
+  return [[b, out.join('\n')]]
+}
+for (const fn of ['fn_ctc_subtraversare_salveaza', 'fn_ctc_subtraversare_anuleaza', 'fn_ctc_pccvi_coloane_salveaza']) {
+  let ab
+  try {
+    const db = await bazaNoua()
+    try {
+      const a = await livreaza(db, FARA_POST(aplica(MIG, faraIncadrare(fn))))
+      if (!a.ok) ab = 'aplicare: ' + a.eroare.slice(0, 120)
+      else { const d = await dry(db); ab = d.ok ? '' : 'dry: ' + (d.eroare || 'lipsă ' + d.lipsa.join(',')).slice(0, 160) }
+    } finally { await db.close() }
+  } catch (e) { ab = 'harness: ' + e.message.slice(0, 120) }
+  ok(ab && ab.startsWith('dry: ') && /incadrare/.test(ab), `mutant ${fn} fără ÎNCADRARE: prins de dry-run (${ab || 'NU a picat'})`)
 }
 console.log('   structurali (cu postcondiții: aplicarea e refuzată, nimic schimbat)')
 for (const [eticheta, inl, re] of [

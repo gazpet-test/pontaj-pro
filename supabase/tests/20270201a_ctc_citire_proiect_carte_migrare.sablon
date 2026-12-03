@@ -36,6 +36,10 @@
 --   5. Restul din GO-ul S4a (fn_ctc_pccvi_coloane_salveaza): reîncercarea cu aceeași cheie întoarce rezultatul PRIMEI salvări (rândul scris atunci,
 --      păstrat în jurnalul cheilor), nu starea de acum; o cheie scrisă înainte de această migrare (doar rand_id + versiune) primește rândul de acum DOAR
 --      dacă e aceeași versiune (deci același conținut), altfel 40001 explicit; + FINAL ca la 4.
+--   4–5, ÎNCADRAREA (aceeași clasă ca P1-ul 20270130b r6, Jakarinos #1268 r7): de imediat după verificarea de la început a dreptului + accesului până
+--      la rezultat, corpul stă într-un bloc cu handler; ORICE eroare de acolo (versiunea / starea după lock, codul deja folosit, indexul unic al
+--      instrucțiunii însăși, cheia CT409, lock) se întoarce doar dacă dreptul și accesul sunt încă valabile în momentul erorii; altfel 42501 generic,
+--      fără nimic din starea cărții. Expresia handlerului = cea a FINAL-ului; înaintea încadrării nicio așteptare / scriere / cheie (generatorul o verifică).
 --   Corpurile 3–5 = corpul aplicat (VERBATIM) + blocuri „-- >>> 20270201a … -- <<< 20270201a”; un singur rând ÎNLOCUIT (jurnalul S4a), cu rândul vechi
 --   păstrat în bloc, în comentariu (proba PGlite: corpul nou fără blocuri, cu rândul vechi repus = corpul aplicat, octet cu octet).
 --   NU aici (descrise în docs/ctc/S0_ACCES_PROIECT.md §7): RPC-urile S9a cu cheie (fn_ctc_executie_salveaza / _retrage, fn_ctc_sudor_adauga / _retrage)

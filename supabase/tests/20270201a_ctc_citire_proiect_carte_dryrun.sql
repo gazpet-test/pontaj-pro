@@ -19,6 +19,9 @@
 --                luat DUPA scriere (trigger de proba pe ctc_subtraversari) = 42501 la FINAL, nimic scris
 --   t_s4a        coloanele PCCVI: reincercarea cu cheia primei salvari dupa o salvare noua a altui cont = randul PRIMEI salvari (v1, nu v2); acces luat
 --                dupa scriere = 42501 la FINAL; reincercarea dupa acces luat = 42501
+--   (incadrarea) salvarea S6 cu versiune veche, anularea unei subtraversari deja anulate, coloanele cu versiune veche: martor = raspunsul diferentiat
+--                (40001 „acum vN” / 23514); acces luat dupa ultima verificare de dinaintea lock-ului = EXACT 42501 + mesajul generic (injectie pe functia
+--                de acces, in SAVEPOINT intors la final; fara notificare noua: un esec opreste dry-run-ul)
 -- FIXTURI: coloanele si constrangerile PRODUCTIEI cunoscute (profiles.role explicit, app_modules, cod_intern UNIQUE, storage.objects pe ctc-documente).
 --   Daca pe clona apare alta constrangere, se completeaza DOAR blocul FIXTURI.
 BEGIN;
@@ -406,6 +409,63 @@ BEGIN
   RAISE NOTICE 'DRY 20270201a t_s4a OK';
 END $t$;
 DROP FUNCTION public.zz_dry_20270201a_retrage_s4a();
+
+-- ── t_s6 / t_s4a, ÎNCADRAREA (clasa P1-ului 20270130b r6, Jakarinos #1268 r7): acces luat DUPA ultima verificare a accesului care precede o asteptare,
+--    iar cererea ar da un raspuns DIFERENTIAT dupa lock (versiunea „acum vN”, „deja anulata”). Injectie DOAR aici, intr-un SAVEPOINT intors la final:
+--    functia de acces raspunde ca regula reala la primele N apeluri ale cererii si „nu” dupa (= retragere COMISA de alt cont: numaratoarea sta intr-o
+--    secventa temporara, netranzactionala, deci NU se anuleaza odata cu subtranzactia blocului — o stergere in aceeasi tranzactie ar fi anulata inaintea
+--    handlerului). Martorul (fara limita) = codul diferentiat; cu limita = EXACT „42501: <mesajul generic>” si functia a fost chemata dupa limita.
+--    Nicio notificare noua (numele blocurilor dry-run raman aceleasi); un esec opreste dry-run-ul.
+SAVEPOINT dry_incadrare;
+CREATE TEMP SEQUENCE dry_incadrare_n;
+CREATE OR REPLACE FUNCTION public.fn_executie_proiect_permis(p_proiect bigint, p_scriere boolean DEFAULT false) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v boolean := p_scriere IS NOT NULL AND (public.fn_executie_acces_nerestrans() OR (p_proiect IS NOT NULL AND p_proiect = ANY (public.fn_executie_acces_lista(p_scriere))));
+        lim integer := nullif(current_setting('dry.limita_acces', true), '')::integer;
+BEGIN
+  IF lim IS NOT NULL AND nextval('pg_temp.dry_incadrare_n') > lim THEN RETURN false; END IF;
+  RETURN v;
+END $f$;
+DO $t$
+DECLARE r record; v text;
+  m_sub constant text := 'ctc: subtraversările cer dreptul de scriere în modulul CTC';
+  m_pcc constant text := 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC';
+  v_ta1 bigint := (SELECT id FROM public.ctc_subtraversari WHERE carte_id = pg_temp.dr_v('c1') AND cod = 'TA1');
+  v_ta2 bigint := (SELECT id FROM public.ctc_subtraversari WHERE carte_id = pg_temp.dr_v('c1') AND cod = 'TA2');
+BEGIN
+  IF v_ta1 IS NULL OR v_ta2 IS NULL OR (SELECT stare FROM public.ctc_subtraversari WHERE id = v_ta2) <> 'anulata' THEN
+    RAISE EXCEPTION 't_s6 FAIL (incadrare): fixturile (TA1 activa, TA2 anulata pe c1)';
+  END IF;
+  -- N = apelul functiei de acces dupa care dispare accesul: salvarea reverifica deja accesul dupa lock-ul cartii (apelul 2), iar versiunea se compara
+  -- dupa lock-ul subtraversarii, care vine DUPA acea reverificare; anularea are un singur apel inainte (verificarea de la inceput); coloanele reverifica
+  -- dupa lock-ul cartii (apelul 2), iar versiunea se compara dupa lock-ul randului, DUPA acea reverificare
+  FOR r IN SELECT * FROM (VALUES
+      ('s6 salvare: versiunea dupa lock', 2, '40001', '%acum v1%', m_sub,
+       format('SELECT public.fn_ctc_subtraversare_salveaza(gen_random_uuid(), %s, %s, 99, ''TA1'', ''DRY rv'', NULL, NULL, NULL, NULL, NULL, ''necunoscut'', NULL, ''necunoscut'', NULL, ''planificat'', NULL, NULL, ''DRY motiv'')',
+              pg_temp.dr_v('c1'), v_ta1)),
+      ('s6 anulare: deja anulata', 1, '23514', '%deja anulată%', m_sub,
+       format('SELECT public.fn_ctc_subtraversare_anuleaza(gen_random_uuid(), %s, 1, ''DRY rv'')', v_ta2)),
+      ('s4a coloane: versiunea dupa lock', 2, '40001', '%acum v3%', m_pcc,
+       pg_temp.dr_col(gen_random_uuid()::text, pg_temp.dr_v('r1'), 1, 'sector'))
+    ) x(caz, n, cod_martor, msg_martor, msg_generic, sql) LOOP
+    PERFORM set_config('dry.limita_acces', '', true);
+    v := pg_temp.dr_cere('t_s6 incadrare ' || r.caz || ' (martor)', 'rv', r.sql, r.cod_martor);
+    IF v NOT LIKE r.cod_martor || ': ' || r.msg_martor THEN RAISE EXCEPTION 't_s6 FAIL (incadrare): % (martor) a dat „%”', r.caz, v; END IF;
+    PERFORM setval('pg_temp.dry_incadrare_n', 1, false);
+    PERFORM set_config('dry.limita_acces', r.n::text, true);
+    v := pg_temp.dr_rez('rv', r.sql);
+    PERFORM set_config('dry.limita_acces', '', true);
+    IF v IS DISTINCT FROM '42501: ' || r.msg_generic THEN
+      RAISE EXCEPTION 't_s6 FAIL (incadrare): % — acces luat dupa ultima verificare a dat „%” (astepta „42501: %”)', r.caz, v, r.msg_generic;
+    END IF;
+    -- nevacuu: functia de acces a fost chemata si DUPA limita (refuzul vine dintr-o reverificare de dupa ultima verificare de dinaintea asteptarii)
+    IF (SELECT last_value FROM pg_temp.dry_incadrare_n) <= r.n THEN
+      RAISE EXCEPTION 't_s6 FAIL (incadrare): % — functia de acces nu a fost chemata dupa limita (% apeluri)', r.caz, (SELECT last_value FROM pg_temp.dry_incadrare_n);
+    END IF;
+  END LOOP;
+END $t$;
+ROLLBACK TO SAVEPOINT dry_incadrare;
+RELEASE SAVEPOINT dry_incadrare;
 
 DO $t$ BEGIN RAISE NOTICE 'DRY 20270201a TOTUL OK'; END $t$;
 ROLLBACK;

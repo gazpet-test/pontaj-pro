@@ -41,6 +41,32 @@ const FINAL = (drept, acc, msg) => bloc('  ', T_FINAL, [
   `IF NOT coalesce(${drept}, false) OR NOT ${acc} THEN`,
   `  RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`,
   'END IF;'])
+// ÎNCADRARE (Jakarinos #1268 r7: aceeași clasă ca P1 din 20270130b r6, aici P1 pentru S6 / coloanele S4a): de imediat după verificarea de la început a
+// dreptului + accesului până la rezultat, corpul stă într-un bloc cu handler; ORICE eroare de acolo (stare / versiune după lock, „deja anulată”, codul
+// deja folosit, indexul unic al instrucțiunii însăși, cheia CT409, lock) se întoarce doar dacă dreptul și accesul sunt încă valabile în momentul erorii,
+// altfel 42501 generic. Aceeași expresie ca FINAL. Înaintea începutului: nicio instrucțiune care poate aștepta / scrie / revendica o cheie (verificat).
+const T_INC_START = 'ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)'
+const T_INC_HANDLER = 'ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic'
+const INC_START = () => bloc('  ', T_INC_START, ['BEGIN'])
+const INC_HANDLER = (drept, acc, msg) => bloc('  ', T_INC_HANDLER, [
+  'EXCEPTION WHEN OTHERS THEN',
+  `  IF NOT coalesce(${drept}, false) OR NOT ${acc} THEN`,
+  `    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`,
+  '  END IF;',
+  '  RAISE;',
+  'END;'])
+const POATE_ASTEPTA = /\bFOR (UPDATE|SHARE|KEY SHARE|NO KEY UPDATE)\b|^\s*(LOCK|INSERT|UPDATE|DELETE)\b|_intentie\(|pg_advisory/
+// începutul (după rândul `dupa`, un „  END IF;” al verificării de la început) + handlerul (după RETURN-ul rezultatului, înaintea „END $f$;”)
+function incadrare (L, dupa, drept, acc, msg, fn) {
+  if (L[dupa] !== '  END IF;') throw new Error(fn + ': începutul încadrării nu e după un „END IF;” de nivel superior')
+  const inainte = L.slice(0, dupa + 1).filter(l => POATE_ASTEPTA.test(l.replace(/--.*$/, '')))
+  if (inainte.length) throw new Error(fn + ': instrucțiune care poate aștepta / scrie ÎNAINTEA încadrării: ' + inainte.map(l => l.trim()).join(' | '))
+  const b0 = L.indexOf('BEGIN')
+  if (b0 < 0 || L.slice(b0 + 1).some(l => /^\s*(BEGIN|EXCEPTION|DECLARE)\b/.test(l))) throw new Error(fn + ': corpul vechi are deja blocuri imbricate / handler')
+  const fin = L.length - 2
+  if (L[fin + 1] !== 'END $f$;' || !/^  RETURN v_\w+;$/.test(L[fin])) throw new Error(fn + ': corpul nu se termină cu RETURN-ul rezultatului')
+  return [[dupa, INC_START()], [fin, INC_HANDLER(drept, acc, msg)]]
+}
 const M_SUB = 'ctc: subtraversările cer dreptul de scriere în modulul CTC', M_PCC = 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC'
 const M_SURSA = 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC'
 
@@ -70,8 +96,20 @@ const TINTE = [
       "  RAISE EXCEPTION 'ctc: id-ul unui rând legat de o sursă din arhive nu se schimbă' USING ERRCODE = '23514';",
       'END IF;'])]]
   }],
-  ['fn_ctc_subtraversare_salveaza', M_S6C, `supabase/revenire/${M_S6C}_ROLLBACK.sql`, L => s6(L, 'public.fn_ctc_carte_drept(p_carte, true)', acces('p_carte'))],
-  ['fn_ctc_subtraversare_anuleaza', M_S6, `supabase/revenire/${M_S6C}_ROLLBACK.sql`, L => s6(L, 'public.fn_ctc_carte_drept(v_s.carte_id, true)', 'coalesce(public.fn_executie_proiect_permis(v_s.proiect_id, false), false)')],
+  ['fn_ctc_subtraversare_salveaza', M_S6C, `supabase/revenire/${M_S6C}_ROLLBACK.sql`, L => {
+    const drept = 'public.fn_ctc_carte_drept(p_carte, true)', acc = acces('p_carte')
+    // încadrarea: după dreptul + accesul de la început și după refuzul „carte fără proiect” (ambele înaintea oricărei așteptări)
+    const a = unic(L, l => l === "    RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect din Execuție' USING ERRCODE = '23514';", 'S6: cartea fără proiect')
+    if (L[a + 1] !== '  END IF;' || !/fn_executie_proiect_permis\(v_proiect, false\)/.test(L[a - 4])) throw new Error('S6 salveaza: verificarea de la început nu are forma așteptată')
+    if (L.some(l => /^\s*p_carte\s*:=/.test(l))) throw new Error('S6 salveaza: p_carte reatribuit')
+    return [...s6(L, drept, acc), ...incadrare(L, a + 1, drept, acc, M_SUB, 'fn_ctc_subtraversare_salveaza')]
+  }],
+  ['fn_ctc_subtraversare_anuleaza', M_S6, `supabase/revenire/${M_S6C}_ROLLBACK.sql`, L => {
+    const drept = 'public.fn_ctc_carte_drept(v_s.carte_id, true)', acc = 'coalesce(public.fn_executie_proiect_permis(v_s.proiect_id, false), false)'
+    // încadrarea: după verificarea de la început (subtraversarea + dreptul + accesul pe proiectul ei); handlerul = expresia FINAL-ului (v_s recitit sub lock)
+    const a = unic(L, l => l.startsWith('  IF v_s.id IS NULL OR NOT public.fn_ctc_carte_drept(v_s.carte_id, true) OR NOT public.fn_executie_proiect_permis(v_s.proiect_id, false) THEN'), 'S6 anuleaza: verificarea de la început')
+    return [...s6(L, drept, acc), ...incadrare(L, L.findIndex((l, n) => n > a && l === '  END IF;'), drept, acc, M_SUB, 'fn_ctc_subtraversare_anuleaza')]
+  }],
   ['fn_ctc_pccvi_coloane_salveaza', M_S4A, `supabase/revenire/${M_S4A}_ROLLBACK.sql`, L => {
     const ins = []
     // reîncercarea: rezultatul PRIMEI salvări din jurnal (după reverificarea dreptului / accesului deja existentă în corpul S4a)
@@ -94,6 +132,11 @@ const TINTE = [
       '-- 20270131a: ' + vechi.trim(),
       "UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('rand_id', v_k.rand_id, 'versiune', v_k.versiune, 'rand', to_jsonb(v_k)), proiect_id = v_proiect WHERE i.cheie = p_cheie;"]), true])
     ins.push(final(L, 'public.fn_ctc_carte_drept(v_carte, true)', acces('v_carte'), M_PCC, r))
+    // încadrarea: după accesul la proiect de la început (înaintea validărilor și a cheii); v_carte nu se mai schimbă după
+    const a = unic(L, l => l === "  IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN", 'S4a: accesul de la început')
+    const ea = L.findIndex((l, n) => n > a && l === '  END IF;')
+    if (L.slice(ea + 1).some(l => /^\s*v_carte\s*:=|\bINTO\s+v_carte\b/.test(l))) throw new Error('S4a: v_carte se schimbă după verificarea de la început')
+    ins.push(...incadrare(L, ea, 'public.fn_ctc_carte_drept(v_carte, true)', acces('v_carte'), M_PCC, 'fn_ctc_pccvi_coloane_salveaza'))
     return ins
   }],
 ]

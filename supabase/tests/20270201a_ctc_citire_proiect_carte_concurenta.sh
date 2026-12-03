@@ -34,6 +34,11 @@
 #                     lock-uri), AȘTEAPTĂ indexul unic al codului. C: accesul luat, COMIS. A ROLLBACK → B 42501 (FINAL, înaintea rezultatului); nicio TA5.
 #   c_s6_retry        A (RV): TA6 cu cheia K NECOMISĂ. B (RV): aceeași cheie → AȘTEAPTĂ cheia. C: accesul luat, COMIS. A COMMIT → B 42501 (RETRY), nu
 #                     subtraversarea lui A.
+#   ÎNCADRAREA (clasa P1-ului 20270130b r6), fiecare cu martor (fără C = răspunsul diferențiat):
+#   c_s6_unic         A (ED): TA7 NECOMISĂ. B (RV): TA7 → AȘTEAPTĂ indexul unic. C: accesul luat. A COMMIT → B EXACT 42501 + mesajul generic (martorul
+#                     c_s6_unic_m, TA8: 23505 ridicat de INSERT-ul însuși după așteptare).
+#   c_s6_anulata      A (ED): anulează TA6, NECOMIS. B (RV): anulează TA6 → AȘTEAPTĂ rândul. C: accesul luat. A COMMIT → B EXACT 42501 + mesajul generic
+#                     (martorul c_s6_anulata_m, TA8: 23514 „deja anulată”).
 #   c_s4a_final       A: rândul coloanelor PCCVI FOR UPDATE. B (RV): coloane noi pe v1 → trece de verificarea de după lock-ul cărții, AȘTEAPTĂ rândul. C:
 #                     accesul luat, COMIS. A COMMIT → B 42501 (FINAL); coloanele rămân v1.
 #   c_rev_nowait      A: o citire NECOMISĂ pe ctc_registru_documente. B: revenirea → 55P03 IMEDIAT, nimic schimbat.
@@ -333,6 +338,28 @@ echo "c_s6_retry: A (RV) TA6 cu cheia K NECOMISA; B (RV) aceeasi cheie → astea
 K6="$(uuid)"
 garda_luat s6_retry "$(ca $U_RV) $(sub_sql "$K6" TA6)" "$(sub_sql "$K6" TA6)" da COMMIT \
   "SELECT count(*) || '|' || (SELECT count(*) FROM public.ctc_subtraversari_intentii WHERE cheie = '$K6' AND rezultat_id IS NOT NULL) FROM public.ctc_subtraversari WHERE carte_id = $CA AND cod = 'TA6'" '1|1' 42501 00000 "reincercarea cu aceeasi cheie, acces luat cat astepta cheia (subtraversarea lui A ramane)"
+
+# ── INCADRAREA (clasa P1-ului 20270130b r6): dupa asteptare B ar da un raspuns DIFERENTIAT; fiecare cu martor (fara C = codul diferentiat) ──
+M_SUB='ctc: subtraversările cer dreptul de scriere în modulul CTC'
+echo "c_s6_unic_m (martor): A (ED) TA8 NECOMISA; B (RV) TA8 → asteapta indexul unic; fara C; A COMMIT → B 23505 (indexul unic al INSERT-ului)"
+garda_luat s6_unic_m "$(ca $U_ED) $(sub_sql "$(uuid)" TA8)" "$(sub_sql "$(uuid)" TA8)" nu COMMIT \
+  "SELECT count(*) FROM public.ctc_subtraversari WHERE carte_id = $CA AND cod = 'TA8'" 1 23505 00000 "martor: subtraversarea dubla dupa asteptare"
+echo "c_s6_unic: A (ED) TA7 NECOMISA; B (RV) TA7 → asteapta; C ia accesul; A COMMIT → B EXACT 42501 + mesajul generic (nu 23505 cu cheia)"
+garda_luat s6_unic "$(ca $U_ED) $(sub_sql "$(uuid)" TA7)" "$(sub_sql "$(uuid)" TA7)" da COMMIT \
+  "SELECT count(*) FROM public.ctc_subtraversari WHERE carte_id = $CA AND cod = 'TA7'" 1 42501 00000 "subtraversarea dubla, acces luat cat astepta indexul unic"
+astept "$M_SUB" "$B_MSG" "B: mesajul EXACT (generic, fara codul / cheia indexului)"
+TA6_ID="$(q "SELECT id FROM public.ctc_subtraversari WHERE carte_id = $CA AND cod = 'TA6'")"
+TA8_ID="$(q "SELECT id FROM public.ctc_subtraversari WHERE carte_id = $CA AND cod = 'TA8'")"
+[ -n "$TA6_ID" ] && [ -n "$TA8_ID" ]; ok $? "subtraversarile pentru anulare: TA6 $TA6_ID, TA8 $TA8_ID (v1)"
+anul_sql() { printf "SELECT (public.fn_ctc_subtraversare_anuleaza('%s'::uuid, %s, 1, '%s')).id;" "$(uuid)" "$1" "$2"; }
+echo "c_s6_anulata_m (martor): A (ED) anuleaza TA8 NECOMIS; B (RV) anuleaza TA8 → asteapta randul; fara C; A COMMIT → B 23514 „deja anulata”"
+garda_luat s6_anulata_m "$(ca $U_ED) $(anul_sql "$TA8_ID" A)" "$(anul_sql "$TA8_ID" RV)" nu COMMIT \
+  "SELECT stare || '|' || motiv_anulare FROM public.ctc_subtraversari WHERE id = $TA8_ID" 'anulata|A' 23514 00000 "martor: anularea unei subtraversari anulate intre timp"
+contine 'deja anulată' "$B_MSG" "martor: mesajul diferentiat (starea)"
+echo "c_s6_anulata: A (ED) anuleaza TA6 NECOMIS; B (RV) anuleaza TA6 → asteapta; C ia accesul; A COMMIT → B EXACT 42501 + mesajul generic"
+garda_luat s6_anulata "$(ca $U_ED) $(anul_sql "$TA6_ID" A)" "$(anul_sql "$TA6_ID" RV)" da COMMIT \
+  "SELECT stare || '|' || motiv_anulare FROM public.ctc_subtraversari WHERE id = $TA6_ID" 'anulata|A' 42501 00000 "anularea, acces luat cat astepta randul"
+astept "$M_SUB" "$B_MSG" "B: mesajul EXACT (generic, nimic despre starea subtraversarii)"
 
 echo "c_s4a_final: A tine randul coloanelor FOR UPDATE; B (RV) coloane noi pe v1 → asteapta; C ia accesul; A COMMIT → B 42501 (FINAL), coloanele raman v1"
 garda_luat s4a_final "SELECT 1 FROM public.ctc_pccvi_coloane WHERE rand_id = $R1 FOR UPDATE;" "$(col_sql "$(uuid)" "$R1" 1 obiect)" da COMMIT \

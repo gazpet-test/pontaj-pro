@@ -36,6 +36,10 @@
 --   5. Restul din GO-ul S4a (fn_ctc_pccvi_coloane_salveaza): reîncercarea cu aceeași cheie întoarce rezultatul PRIMEI salvări (rândul scris atunci,
 --      păstrat în jurnalul cheilor), nu starea de acum; o cheie scrisă înainte de această migrare (doar rand_id + versiune) primește rândul de acum DOAR
 --      dacă e aceeași versiune (deci același conținut), altfel 40001 explicit; + FINAL ca la 4.
+--   4–5, ÎNCADRAREA (aceeași clasă ca P1-ul 20270130b r6, Jakarinos #1268 r7): de imediat după verificarea de la început a dreptului + accesului până
+--      la rezultat, corpul stă într-un bloc cu handler; ORICE eroare de acolo (versiunea / starea după lock, codul deja folosit, indexul unic al
+--      instrucțiunii însăși, cheia CT409, lock) se întoarce doar dacă dreptul și accesul sunt încă valabile în momentul erorii; altfel 42501 generic,
+--      fără nimic din starea cărții. Expresia handlerului = cea a FINAL-ului; înaintea încadrării nicio așteptare / scriere / cheie (generatorul o verifică).
 --   Corpurile 3–5 = corpul aplicat (VERBATIM) + blocuri „-- >>> 20270201a … -- <<< 20270201a”; un singur rând ÎNLOCUIT (jurnalul S4a), cu rândul vechi
 --   păstrat în bloc, în comentariu (proba PGlite: corpul nou fără blocuri, cu rândul vechi repus = corpul aplicat, octet cu octet).
 --   NU aici (descrise în docs/ctc/S0_ACCES_PROIECT.md §7): RPC-urile S9a cu cheie (fn_ctc_executie_salveaza / _retrage, fn_ctc_sudor_adauga / _retrage)
@@ -394,6 +398,9 @@ BEGIN
   IF v_proiect IS NULL THEN
     RAISE EXCEPTION 'ctc: cartea nu e legată de un proiect din Execuție' USING ERRCODE = '23514';
   END IF;
+  -- >>> 20270201a: ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+  -- <<< 20270201a
   IF v_cod !~ (v_o ->> 'cod_re') THEN
     RAISE EXCEPTION 'ctc: codul subtraversării = TA / TD / THC / TCF + numărul (1…999, fără zerouri în față, fără literă la final), ex. TA4, TD14, TCF2, THC' USING ERRCODE = '22023';
   END IF;
@@ -491,6 +498,14 @@ BEGIN
   END IF;
   -- <<< 20270201a
   RETURN v_s;
+  -- >>> 20270201a: ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: subtraversările cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< 20270201a
 END $f$;
 
 CREATE OR REPLACE FUNCTION public.fn_ctc_subtraversare_anuleaza(p_cheie uuid, p_subtraversare bigint, p_versiune integer, p_motiv text) RETURNS public.ctc_subtraversari
@@ -501,6 +516,9 @@ BEGIN
   IF v_s.id IS NULL OR NOT public.fn_ctc_carte_drept(v_s.carte_id, true) OR NOT public.fn_executie_proiect_permis(v_s.proiect_id, false) THEN
     RAISE EXCEPTION 'ctc: subtraversările cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
+  -- >>> 20270201a: ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+  -- <<< 20270201a
   IF v_motiv IS NULL OR length(v_motiv) > 500 OR p_versiune IS NULL THEN
     RAISE EXCEPTION 'ctc: anularea cere versiunea citită și motivul (max. 500)' USING ERRCODE = '22023';
   END IF;
@@ -525,6 +543,14 @@ BEGIN
   END IF;
   -- <<< 20270201a
   RETURN v_s;
+  -- >>> 20270201a: ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_s.carte_id, true), false) OR NOT coalesce(public.fn_executie_proiect_permis(v_s.proiect_id, false), false) THEN
+      RAISE EXCEPTION 'ctc: subtraversările cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< 20270201a
 END $f$;
 
 CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_coloane_salveaza(p_cheie uuid, p_rand bigint, p_versiune_citita integer, p_coloane jsonb)
@@ -542,6 +568,9 @@ BEGIN
   IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
+  -- >>> 20270201a: ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+  -- <<< 20270201a
   IF NOT public.fn_ctc_pccvi_coloane_valide(p_coloane) THEN
     RAISE EXCEPTION 'ctc: coloanele = formular / semnatari / bm_cerute (listă fără dubluri sau null = necunoscut) și sondaj_proiectant / isc_participa / granularitate (din liste)' USING ERRCODE = '22023';
   END IF;
@@ -604,6 +633,14 @@ BEGIN
   END IF;
   -- <<< 20270201a
   RETURN v_k;
+  -- >>> 20270201a: ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< 20270201a
 END $f$;
 
 -- ─── 5. Garda surselor la sfârșitul instrucțiunii (varianta A): trigger-e AFTER … FOR EACH STATEMENT cu tabelele de tranziție ─────────────────────
@@ -702,9 +739,9 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270201a (generate de scripts/pglite/genereaza_20270201a.cjs; corp_md5 = corpul din acest fișier, verificat de proba PGlite)
       ('fn_ctc_doc_sursa_garda()', 'fn_ctc_doc_sursa_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '3747f5aa4afdd38d01908c5b4b83cd70')),
-      ('fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,jsonb,text,date,text,text)', 'fn_ctc_subtraversare_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'd576d79e1e1e2a4238d1b3f88a7f68b7')),
-      ('fn_ctc_subtraversare_anuleaza(uuid,bigint,integer,text)', 'fn_ctc_subtraversare_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '347ca3a95ba9737ef44bbdbd3f59de35')),
-      ('fn_ctc_pccvi_coloane_salveaza(uuid,bigint,integer,jsonb)', 'fn_ctc_pccvi_coloane_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_coloane', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '61baf84e23d4f57a70df116d185c8b4f')),
+      ('fn_ctc_subtraversare_salveaza(uuid,bigint,bigint,integer,text,text,bigint,bigint,integer,integer,numeric,text,numeric,text,jsonb,text,date,text,text)', 'fn_ctc_subtraversare_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'eefa43eec42de950623b6066f40afc04')),
+      ('fn_ctc_subtraversare_anuleaza(uuid,bigint,integer,text)', 'fn_ctc_subtraversare_anuleaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_subtraversari', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '19d07326bc0af2d7d581847605483646')),
+      ('fn_ctc_pccvi_coloane_salveaza(uuid,bigint,integer,jsonb)', 'fn_ctc_pccvi_coloane_salveaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'ctc_pccvi_coloane', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '2418bd124be35a6709a9355ba63985cd')),
       ('fn_ctc_carte_citire(bigint)', 'fn_ctc_carte_citire', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'boolean', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '4827d750a7732ec642c96f2739199c78')),
       ('fn_ctc_doc_sursa_garda_final()', 'fn_ctc_doc_sursa_garda_final', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', '97cff7980a45cdd6397db2d926b9c420'))
       -- <<< DETALII 20270201a

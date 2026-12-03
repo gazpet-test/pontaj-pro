@@ -129,6 +129,12 @@ Ordinea: 20270130a → 20270130b → 20270131a (S4a) → **20270201a** → PR-ul
 5. **Restul S4a** (`fn_ctc_pccvi_coloane_salveaza`): reîncercarea cu aceeași cheie întoarce rezultatul PRIMEI salvări (rândul scris atunci e păstrat în
    jurnalul cheilor), nu starea de acum; o cheie scrisă înainte de 20270201a (forma veche: rand_id + versiune) primește rândul de acum doar dacă e aceeași
    versiune, altfel 40001 explicit; + FINAL.
+6. **ÎNCADRAREA la 4–5** (aceeași clasă ca P1-ul 20270130b r6; Jakarinos #1268 r7: P1 pentru S6): de imediat după verificarea de la început a dreptului +
+   accesului până la rezultat, corpul stă într-un bloc cu handler (aceeași formă ca în 20270130b §3, expresia = cea a FINAL-ului). O eroare de după o
+   așteptare — versiunea „acum vN” / „deja anulată” citite sub lock, codul deja folosit, indexul unic ridicat de INSERT-ul însuși, cheia CT409 — se
+   întoarce doar dacă dreptul și accesul sunt încă valabile; altfel 42501 generic. Probe: dry-run (martor + acces refuzat după limita apelurilor, cu
+   numărătoarea într-o secvență temporară, netranzacțională: o ștergere în aceeași tranzacție s-ar anula odată cu blocul, înaintea handlerului) și
+   concurența (`c_s6_unic`, `c_s6_anulata`, fiecare cu martor).
 
 Corpurile 3–5 = corpul aplicat VERBATIM + blocuri `-- >>> 20270201a … -- <<< 20270201a`; un singur rând înlocuit (jurnalul S4a), cu rândul vechi păstrat în
 bloc, în comentariu (generatorul `scripts/pglite/genereaza_20270201a.cjs`; proba verifică: corpul nou fără blocuri, cu rândul vechi repus = corpul aplicat).
