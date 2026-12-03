@@ -911,9 +911,10 @@ BEGIN
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'text_propune', md5(jsonb_build_array(p_carte, p_lant, p_faza, p_obiect, v_titlu, v_concl, v_se, v_motiv)::text));
   IF v_rez IS NOT NULL THEN
-    -- reîncercare: accesul REVERIFICAT după revendicarea cheii (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între
-    -- timp); fără acces = 42501, rezultatul vechi nu se întoarce (review r3 P1)
-    IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
+    -- cât cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce (review r3 / r4 P1)
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: textele PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
     SELECT t.* INTO v_t FROM public.ctc_pvla_texte t WHERE t.id = (v_rez ->> 'id')::bigint; RETURN v_t;
@@ -970,9 +971,10 @@ BEGIN
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'text_decide', md5(jsonb_build_array(p_text, p_stare_citita, p_pas, v_motiv)::text));
   IF v_rez IS NOT NULL THEN
-    -- reîncercare: accesul REVERIFICAT după revendicarea cheii (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între
-    -- timp); fără acces = 42501, rezultatul vechi nu se întoarce (review r3 P1)
-    IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
+    -- cât cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce (review r3 / r4 P1)
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, false), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: decizia pe text cere acces la modulul CTC și la proiect' USING ERRCODE = '42501';
     END IF;
     SELECT t.* INTO v_t FROM public.ctc_pvla_texte t WHERE t.id = p_text; RETURN v_t;
@@ -1052,9 +1054,10 @@ BEGIN
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'reguli_noua', md5(jsonb_build_array(p_carte, p_versiune_citita, p_setari ->> 'montaj_echivalat_lansare', v_data,
              p_setari ->> 'pat_cerut', p_setari ->> 'restante_ciorne', v_tol, p_setari ->> 'anunt_10_zile', p_setari ->> 'serie_pvla', v_motiv)::text));
   IF v_rez IS NOT NULL THEN
-    -- reîncercare: accesul REVERIFICAT după revendicarea cheii (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între
-    -- timp); fără acces = 42501, rezultatul vechi nu se întoarce (review r3 P1)
-    IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
+    -- cât cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce (review r3 / r4 P1)
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
     SELECT x.* INTO v_n FROM public.ctc_pvla_reguli x WHERE x.id = (v_rez ->> 'id')::bigint; RETURN v_n;
@@ -1109,9 +1112,10 @@ BEGIN
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_leaga', md5(jsonb_build_array(p_carte, p_lant, p_faza, p_obiect, p_rand)::text));
   IF v_rez IS NOT NULL THEN
-    -- reîncercare: accesul REVERIFICAT după revendicarea cheii (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între
-    -- timp); fără acces = 42501, rezultatul vechi nu se întoarce (review r3 P1)
-    IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
+    -- cât cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce (review r3 / r4 P1)
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
     SELECT x.* INTO v_l FROM public.ctc_pvla_pccvi x WHERE x.id = (v_rez ->> 'id')::bigint; RETURN v_l;
@@ -1163,9 +1167,10 @@ BEGIN
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_retrage', md5(jsonb_build_array(p_legatura, v_motiv)::text));
   IF v_rez IS NOT NULL THEN
-    -- reîncercare: accesul REVERIFICAT după revendicarea cheii (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între
-    -- timp); fără acces = 42501, rezultatul vechi nu se întoarce (review r3 P1)
-    IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
+    -- cât cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce (review r3 / r4 P1)
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
     SELECT x.* INTO v_l FROM public.ctc_pvla_pccvi x WHERE x.id = p_legatura; RETURN v_l;
@@ -1200,9 +1205,10 @@ BEGIN
   END IF;
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_preia_model', md5(jsonb_build_array(p_carte)::text));
   IF v_rez IS NOT NULL THEN
-    -- reîncercare: accesul REVERIFICAT după revendicarea cheii (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între
-    -- timp); fără acces = 42501, rezultatul vechi nu se întoarce (review r3 P1)
-    IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
+    -- cât cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce (review r3 / r4 P1)
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
     RETURN v_rez;
@@ -1270,9 +1276,10 @@ BEGIN
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_coloane', md5(jsonb_build_array(p_rand, p_versiune_citita, v_f, v_s, p_coloane ->> 'sondaj_proiectant',
              p_coloane ->> 'isc_participa', p_coloane ->> 'granularitate', v_b)::text));
   IF v_rez IS NOT NULL THEN
-    -- reîncercare: accesul REVERIFICAT după revendicarea cheii (cheia poate fi așteptată cât cererea originală e necomisă, iar accesul retras între
-    -- timp); fără acces = 42501, rezultatul vechi nu se întoarce (review r3 P1)
-    IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
+    -- cât cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce (review r3 / r4 P1)
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
       RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
     END IF;
     SELECT k.* INTO v_k FROM public.ctc_pccvi_coloane k WHERE k.rand_id = p_rand; RETURN v_k;

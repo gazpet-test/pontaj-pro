@@ -33,6 +33,7 @@
 #                      „confirmat” (amprenta confirmării include coloanele lui A).
 #   c_acces_retras     A: rândul cărții FOR UPDATE. B (nerestrâns): reguli noi → trece de verificarea timpurie a proiectului, AȘTEAPTĂ. A restrânge contul B
 #                      la alt proiect + COMMIT → B 42501 (reverificarea de după lock), nimic scris (nici regulile, nici cheia).
+#   c_retry_drept      Ca c_retry_acces, dar C coboară contul la viewer CTC (rămâne nerestrâns pe proiecte) → B 42501, mesajul exact, niciun rând întors.
 #   c_retry_acces      A: reguli cu cheia K3 NECOMISE. B: același cont, aceeași cheie și cerere → AȘTEAPTĂ CHEIA (transactionid). C: contul restrâns la alt
 #                      proiect + COMMIT. A COMMIT → B 42501 cu mesajul exact, niciun rând întors (reverificarea de după revendicarea cheii); regulile lui A rămân.
 set -u
@@ -379,6 +380,26 @@ echo "c_acces_retras: A tine randul cartii; B (nerestrans) regulile noi → trec
   asteaptaBtoate; rezB x1; astept 42501 "$B_STARE" "B: accesul la proiectul cartii retras cat astepta lock-ul → 42501 (reverificarea de dupa lock)"
   inchideA
   astept "$N_INAINTE" "$(q "SELECT count(*) || '|' || (SELECT count(*) FROM public.ctc_pvla_intentii) FROM public.ctc_pvla_reguli WHERE carte_id = $CA")" "nimic scris (nici regulile, nici cheia)"
+}
+
+# ── c_retry_drept (review r4 P1): la fel, dar se retrage dreptul de SCRIERE pe modulul CTC (contul rămâne nerestrâns pe proiecte) ──
+echo "c_retry_drept: A regulile cu cheia K4 NECOMISE; B aceeasi cheie, aceeasi cerere → asteapta CHEIA; C coboara contul la viewer CTC + COMMIT; A COMMIT → B 42501"
+{
+  K4=44444444-4444-4444-8444-444444444431
+  V_ACT="$(q "SELECT versiune FROM public.ctc_pvla_reguli WHERE carte_id = $CA AND stare = 'activa'")"
+  deschideA
+  pasA W1a "BEGIN;" "$(ca $U_ED)" "$(reguli_sql $K4 "$V_ACT" doar_L 'regulile A, cheia K4')"; astept 00000 "$A_STARE" "A: regulile cu cheia K4, NECOMISE"
+  pornesteB w1 "$(ca $U_ED)" "$(reguli_sql $K4 "$V_ACT" doar_L 'regulile A, cheia K4')"
+  bariera 1
+  astept 1 "$(q "SELECT count(*) FROM pg_stat_activity b WHERE b.application_name = 'cp_B_w1' AND b.wait_event_type = 'Lock' AND b.wait_event = 'transactionid'")" "B asteapta pe tranzactia lui A (cheia de intentie)"
+  q "UPDATE public.user_module_access SET access_level = 'viewer' WHERE profile_id = '$U_ED' AND module = 'ctc';" > /dev/null; ok $? "C: contul coborat la viewer CTC (COMMIT, cat B asteapta)"
+  pasA W1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT (cererea originala, facuta cu drept)"
+  asteaptaBtoate; rezB w1; astept 42501 "$B_STARE" "B: reincercarea dupa retragerea dreptului CTC → 42501 (dreptul pe carte reverificat dupa cheie)"
+  contine 'regulile PVLA cer dreptul de scriere în modulul CTC' "$B_MSG" "B: mesajul exact al refuzului"
+  astept 1 "$([ -z "$B_REZULTAT" ] || ! [[ "$B_REZULTAT" =~ ^[0-9]+\|[0-9]+$ ]] && echo 1 || echo 0)" "B: niciun rand intors"
+  inchideA
+  astept "$((V_ACT + 1))|doar_L|regulile A, cheia K4" "$(q "SELECT versiune || '|' || pat_cerut || '|' || motiv FROM public.ctc_pvla_reguli WHERE carte_id = $CA AND stare = 'activa'")" "regulile lui A (scrise cu drept) raman"
+  q "UPDATE public.user_module_access SET access_level = 'editor' WHERE profile_id = '$U_ED' AND module = 'ctc';" > /dev/null; ok $? "dreptul CTC al contului redat (pentru scenariul urmator)"
 }
 
 # ── c_retry_acces (review r3 P1): reîncercarea care AȘTEAPTĂ cheia unei cereri necomise nu întoarce rezultatul dacă accesul a fost retras între timp ──
