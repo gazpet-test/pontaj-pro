@@ -4,7 +4,7 @@
 -- Conturile (toate cu modulul ctc editor + steagul vechi can_access_ctc): ed = NErestrans in Executie (ca owner-ul / contul fara restrictii: neschimbat);
 --   rs = restrans la P2 (nivel viewer: citirea proiectului ajunge); rv = restrans la P1 + P2, caruia i se ia P1 in timpul testelor.
 -- Fiecare pas ruleaza ca rolul authenticated cu JWT-ul contului (ambele surse), verificat la fiecare pas: auth.uid(), current_user, rol fara BYPASSRLS.
--- Valorile asteptate vin din contract (antetul migrarii: cele 16 functii), scrise de mana aici (L25).
+-- Valorile asteptate vin din contract (antetul migrarii: cele 15 functii), scrise de mana aici (L25).
 --   t_regresie        ed (nerestrans) lucreaza pe c1 / c0 (carte fara proiect) ca azi: configuratie, unitati, PCCVI + confirmare, tot registrul; rs pe c2
 --                     (proiectul lui) ca azi: configuratie noua, unitate adaugata / retrasa, rand PCCVI, confirmare, emitere, anulare
 --   t_s0a             rs pe c1 (P1, nepermis): cele 5 RPC-uri S0a = 42501, ACELASI mesaj ca o carte / unitate inexistenta (fara oracol), si cu parametri
@@ -12,7 +12,8 @@
 --   t_confirma        confirmarea PCCVI pe cartea altui proiect: rs nu confirma lista lui c1 (42501), confirmarea si amprenta raman cele ale lui ed
 --   t_s0b             rs pe c1: cele 10 RPC-uri ale registrului = 42501, acelasi mesaj ca un id inexistent, si cu parametri invalizi; cheia altui cont
 --                     (care ar da CT409 fara verificarea de dinainte) = tot 42501; nimic scris (registrul + cheile)
---   t_garda           sursa „registru” in ctc_documente_carte pe c1: rs = 42501 cu mesajul garzii (nu al RLS-ului); ed = legat ca azi
+--   t_garda_neatinsa  garda surselor (fn_ctc_doc_sursa_garda) NU e in 20270130b (decizia 03.12.2026, varianta B): corpul ei fara blocuri 20270130b,
+--                     trigger-ul activ, ed leaga sursa „registru” pe c1 ca azi (accesul pe proiect la legare = migrarea politicilor de citire)
 --   t_reincercare     acces luat INTRE cerere si reincercare: rv executa 10 cereri cu chei pe c1, i se ia P1; aceleasi chei = 42501 (nu rezultatul vechi);
 --                     accesul repus = acelasi rezultat (cheia nu s-a consumat); dreptul CTC luat (viewer) = 42501 la reincercare
 --   t_in_timpul       acces luat IN TIMPUL cererii (injectie: un trigger temporar pe jurnalul cheilor sterge accesul lui rv la P1 imediat dupa revendicarea
@@ -289,18 +290,17 @@ BEGIN
   RAISE NOTICE 'DRY 20270130b t_s0b OK';
 END $t$;
 
--- ── t_garda: sursa „registru” pe c1 ──
+-- ── t_garda_neatinsa: garda surselor NU e in 20270130b (varianta B): corpul ei fara blocuri 20270130b, trigger-ul acelasi; legarea sursei
+--    „registru” de catre ed (t_regresie) a mers ca azi ──
 DO $t$
-DECLARE v text;
 BEGIN
-  v := pg_temp.dr_cere('t_garda', 'rs', format('INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (%s, ''x'', ''DRY rs'', 901, ''registru'', ''ctc-documente'', %s)',
-                                           pg_temp.dr_v('c1'), pg_temp.dr_v('dS')), '42501');
-  IF v NOT LIKE '%legarea unei surse din arhive%' THEN RAISE EXCEPTION 't_garda FAIL: refuzul nu vine din garda (%)', v; END IF;
-  -- dezlegarea randului legat de ed (sursa noua -> stergere) = acelasi refuz pentru rs
-  v := pg_temp.dr_cere('t_garda', 'rs', format('DELETE FROM public.ctc_documente_carte WHERE carte_id = %s AND sursa = ''registru''', pg_temp.dr_v('c1')), '42501');
-  IF v NOT LIKE '%legarea unei surse din arhive%' THEN RAISE EXCEPTION 't_garda FAIL: stergerea nu e refuzata de garda (%)', v; END IF;
-  IF pg_temp.dr_amprenta() IS DISTINCT FROM current_setting('dry.amp') THEN RAISE EXCEPTION 't_garda FAIL: rs a atins sursele lui c1'; END IF;
-  RAISE NOTICE 'DRY 20270130b t_garda OK';
+  IF position('20270130b' IN (SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_ctc_doc_sursa_garda()'))) <> 0
+     OR (SELECT count(*) FROM pg_trigger tg WHERE tg.tgfoid = to_regprocedure('public.fn_ctc_doc_sursa_garda()') AND tg.tgname = 'trg_ctc_doc_sursa_garda'
+           AND tg.tgrelid = 'public.ctc_documente_carte'::regclass AND tg.tgenabled::text = 'O') <> 1
+     OR (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = pg_temp.dr_v('c1') AND sursa = 'registru' AND referinta_id = pg_temp.dr_v('dS')) <> 1 THEN
+    RAISE EXCEPTION 't_garda_neatinsa FAIL: garda surselor schimbata sau legarea de azi nu merge';
+  END IF;
+  RAISE NOTICE 'DRY 20270130b t_garda_neatinsa OK';
 END $t$;
 
 -- cele 10 cereri cu chei ale lui rv pe c1 (sabloane: %1$L = cheia); valide pe starea de acum (folosite intai „in timpul cererii”, cu ROLLBACK, apoi pentru

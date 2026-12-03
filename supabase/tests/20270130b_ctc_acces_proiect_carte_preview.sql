@@ -2,7 +2,7 @@
 -- REPEATABLE READ READ ONLY cu ROLLBACK. Il ruleaza chat-ul DUPA aplicarea 20270130a (psql -X -v ON_ERROR_STOP=1 -f <fisier> > ...); iesirea merge in raport.
 -- DOAR NUMARATORI: niciun nume, email, id de cont sau text de document.
 -- Ce arata: (0) istoricul, 20270130a aplicata, versiunea 20270130130000 libera; functiile fn_ctc_ in afara celor 89 (astepta 0); amprentele cerute de $stare$
--- (cele 16 functii cu corpurile 20270122a / 20270123a, functiile de drept si de acces: toate egal = t); trigger-ul garzii surselor;
+-- (cele 15 functii cu corpurile 20270122a / 20270123a, functiile de drept si de acces: toate egal = t); garda surselor nu e atinsa;
 -- (1) CINE AR FI AFECTAT: conturile cu modulul CTC (fara owner), cate sunt restranse in Executie, cate au scriere CTC si cel putin o carte pe un proiect
 --     nepermis (sau fara proiect) — acelea primesc 42501 dupa migrare pe cartile respective; perechi (cont, carte) afectate;
 -- (2) SCRIERI DEJA FACUTE de conturi care AZI nu au acces la proiectul cartii (pe tabel; informativ — migrarea nu atinge date; de decis separat daca se
@@ -20,7 +20,7 @@ SELECT (SELECT string_agg(version || ' ' || name, ', ' ORDER BY version) FROM su
        (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%') AS functii_fn_ctc_astepta_89,
        current_setting('server_version_num')::int AS server_version_num;
 
-\echo === 0a. amprentele cerute de $stare$ (astepta t pe fiecare rand): cele 16 functii cu corpurile aplicate + functiile de drept / acces
+\echo === 0a. amprentele cerute de $stare$ (astepta t pe fiecare rand): cele 15 functii cu corpurile aplicate + functiile de drept / acces
 SELECT a.semnatura, md5(replace(p.prosrc, chr(13), '')) = a.amprenta AS egal, p.prosecdef AS definer, pg_get_userbyid(p.proowner) AS proprietar
   FROM (VALUES
     ('public.fn_ctc_config_noua(bigint, bigint, jsonb, text)', 'd58f73d505183b51655745d70227f1ca'),
@@ -38,17 +38,13 @@ SELECT a.semnatura, md5(replace(p.prosrc, chr(13), '')) = a.amprenta AS egal, p.
     ('public.fn_ctc_registru_bifa_retrage(uuid, bigint, text)', '8daf657cecd4be64037861a6a7cee511'),
     ('public.fn_ctc_registru_serie_istorica(uuid, bigint, text, text, text)', '789064109a3b024e9ae29c1729f1a8b0'),
     ('public.fn_ctc_registru_import_istoric(uuid, bigint, text, bigint, bigint, text, text)', 'dc23079d3f647d3d7448fb07f45b905e'),
-    ('public.fn_ctc_doc_sursa_garda()', 'bf50869744311117b0eb7f0d473bfb64'),
     ('public.fn_ctc_drept(boolean)', '124242759e54cc879530f250ad86f561'),
     ('public.fn_ctc_carte_drept(bigint, boolean)', '789f7a6b36a3743a8784fc5ced610583'),
     ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155')) a(semnatura, amprenta)
   LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
  ORDER BY a.semnatura;
 
-\echo === 0b. trigger-ul garzii surselor (astepta 1 rand: trg_ctc_doc_sursa_garda, tip 31, O)
-SELECT tg.tgname, tg.tgtype, tg.tgenabled FROM pg_trigger tg WHERE tg.tgfoid = to_regprocedure('public.fn_ctc_doc_sursa_garda()');
-
-\echo === 1. cine ar fi afectat (DOAR numaratori): conturile cu modulul CTC, fara owner
+\\echo === 1. cine ar fi afectat (DOAR numaratori): conturile cu modulul CTC, fara owner
 WITH ctc AS (
   SELECT u.profile_id, bool_or(u.access_level IN ('editor', 'admin')) AS scrie
     FROM public.user_module_access u JOIN public.profiles p ON p.id = u.profile_id

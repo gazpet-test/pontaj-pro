@@ -1,9 +1,9 @@
 -- Revenire 20270130b_ctc_acces_proiect_carte. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
--- Repune EXACT corpurile 20270122a / 20270123a ale celor 16 funcții (VERBATIM, CREATE OR REPLACE: aceeași semnătură, același proprietar, aceleași drepturi
---   și comentarii); amprentele = blocurile DETALII din revenirile 20270122a / 20270123a (verificat de proba PGlite). ATENȚIE: revenirea scoate din nou
---   verificarea accesului pe proiect din cele 16 funcții (se cere explicit). Nu atinge date, politici, drepturi, alte funcții.
+-- Repune EXACT corpurile 20270122a / 20270123a ale celor 15 funcții (VERBATIM, CREATE OR REPLACE: aceeași semnătură, același proprietar, aceleași drepturi
+--   și comentarii; garda surselor fn_ctc_doc_sursa_garda nu e atinsă nici de migrare, nici de revenire); amprentele = blocurile DETALII din revenirile 20270122a / 20270123a (verificat de proba PGlite). ATENȚIE: revenirea scoate din nou
+--   verificarea accesului pe proiect din cele 15 funcții (se cere explicit). Nu atinge date, politici, drepturi, alte funcții.
 -- Starea EXACTĂ a migrării e verificată sub lock: inventarul celor 89 de funcții fn_ctc_ (cu 20270131a aplicată = refuz: S4a cere corpurile de aici și
---   se revine ÎNTÂI), detaliul celor 16 funcții = cel livrat de 20270130b; altă stare = refuz cu câmpul care diferă.
+--   se revine ÎNTÂI), detaliul celor 15 funcții = cel livrat de 20270130b; altă stare = refuz cu câmpul care diferă.
 -- IZO_PORTI: neatins — doar corpuri fn_ctc_*; nimic izo_* / sud_* / executie_*.
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270130b_ctc_acces_proiect_carte_ROLLBACK.sql --sha256 <sha256 al fișierului>
@@ -72,7 +72,7 @@ BEGIN
   IF v_necunoscute IS NOT NULL THEN
     RAISE EXCEPTION '20270130b revenire: functii fn_ctc_ necunoscute (in afara celor 89; 20270131a aplicata se revine intai): %; nimic schimbat', v_necunoscute;
   END IF;
-  -- cele 16 funcții au detaliul LIVRAT de 20270130b
+  -- cele 15 funcții au detaliul LIVRAT de 20270130b
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270130b (aceleași ca în $post$-ul migrării; generate de scripts/pglite/genereaza_20270130b.cjs)
 -- @@DETALII_NOI@@
@@ -108,7 +108,7 @@ END $stare$;
 DO $post$
 DECLARE r record; v_are jsonb; v_rau text;
 BEGIN
-  -- cele 16 funcții = detaliul 20270122a / 20270123a, câmp cu câmp (corpul VERBATIM, același proprietar / drepturi)
+  -- cele 15 funcții = detaliul 20270122a / 20270123a, câmp cu câmp (corpul VERBATIM, același proprietar / drepturi)
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII APLICATE 20270122a / 20270123a (= blocurile DETALII din revenirile lor)
 -- @@DETALII_VECHI@@
@@ -136,5 +136,5 @@ BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270130b_ctc_acces_proiect_carte_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270130b revenire: garda final invalida';
   END IF;
-  RAISE NOTICE '20270130b revenire: corpurile 20270122a / 20270123a repuse (16 functii)';
+  RAISE NOTICE '20270130b revenire: corpurile 20270122a / 20270123a repuse (15 functii)';
 END $post$;

@@ -11,11 +11,12 @@
 //    aprobată + garda finală.
 // 4. Refuzurile migrării (S4a aplicată înainte, 20270130a lipsă / schimbată, funcția de acces schimbată, reaplicare) și ale revenirii (plafon, marcaj, corp
 //    schimbat, funcție fn_ctc_ în plus); aplicare → revenire (= starea 20270130a EXACT) → reaplicare.
-// 5. „Acces luat ÎN TIMPUL cererii”, pe fiecare din cele 16 funcții: funcția de acces e înlocuită (DOAR în probă, după aplicare) cu una care răspunde „da”
+// 5. „Acces luat ÎN TIMPUL cererii”, pe fiecare din cele 15 funcții: funcția de acces e înlocuită (DOAR în probă, după aplicare) cu una care răspunde „da”
 //    la primele N apeluri și „nu” după → verificarea finală (după toate lock-urile și scrierile) / de la reîncercare refuză (42501, tot anulat); martorul trece. MUTANȚI: fiecare bloc
 //    FINAL / RETRY scos → injecția îl prinde; INCEPUT scos → dry-run-ul; blocurile PRE scoase → dry-run-ul (oracol / parametri invalizi) le prinde acolo unde se văd din afară;
 //    structurali (postcondițiile îi prind); pe gărzile de stare ale migrării și ale revenirii.
-// 6. Poarta E2 REALĂ a Izometriei rămâne verde cu cele 16 funcții de după 20270130b (fără reștampilare).
+// 6. Poarta E2 REALĂ a Izometriei rămâne verde cu cele 15 funcții de după 20270130b (fără reștampilare).
+// Garda surselor (fn_ctc_doc_sursa_garda) NU e în 20270130b (decizia 03.12.2026, varianta B): proba cere că migrarea / revenirea n-o ating.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_ctc_acces_proiect_carte_local.mjs
 //   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite; --scrie-obiecte rescrie lista obiectelor L15)
 import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync } from 'node:fs'
@@ -50,8 +51,7 @@ const S0A_FN = ['fn_ctc_config_noua', 'fn_ctc_unitate_adauga', 'fn_ctc_unitate_r
 const S0B_FN = ['fn_ctc_registru_emite', 'fn_ctc_registru_tipareste', 'fn_ctc_registru_versiune_noua', 'fn_ctc_registru_anuleaza', 'fn_ctc_registru_scan',
   'fn_ctc_registru_avanseaza', 'fn_ctc_registru_bifa', 'fn_ctc_registru_bifa_retrage', 'fn_ctc_registru_serie_istorica', 'fn_ctc_registru_import_istoric']
 // [nume, migrarea, revenirea, cheie de intenție, bloc FINAL (toate, review r1), bloc INCEPUT (doar retragerea unității, review r1 P2)]
-const TINTE = [...S0A_FN.map(f => [f, NUME_S0A, REV_S0A, false, true, f === 'fn_ctc_unitate_retrage']), ...S0B_FN.map(f => [f, NUME_S0B, REV_S0B, true, true, false]),
-  ['fn_ctc_doc_sursa_garda', NUME_S0B, REV_S0B, false, true, false]]
+const TINTE = [...S0A_FN.map(f => [f, NUME_S0A, REV_S0A, false, true, f === 'fn_ctc_unitate_retrage']), ...S0B_FN.map(f => [f, NUME_S0B, REV_S0B, true, true, false])]
 
 let esec = 0, nrOk = 0
 const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
@@ -170,7 +170,7 @@ async function ca (db, cont, sql, { proba = false } = {}) {
   try { const r = await db.query(sql); await db.exec(proba ? 'ROLLBACK' : 'COMMIT'); return { rows: r.rows } }
   catch (e) { await db.exec('ROLLBACK'); return { code: e.code, message: e.message } }
 }
-const BLOCURI_DRY = ['t_regresie OK', 't_s0a OK', 't_confirma OK', 't_s0b OK', 't_garda OK', 't_reincercare OK', 't_in_timpul OK', 'TOTUL OK']
+const BLOCURI_DRY = ['t_regresie OK', 't_s0a OK', 't_confirma OK', 't_s0b OK', 't_garda_neatinsa OK', 't_reincercare OK', 't_in_timpul OK', 'TOTUL OK']
 const NUMARA = `SELECT (SELECT count(*) FROM public.profiles)::int AS p, (SELECT count(*) FROM public.ctc_carti)::int AS c, (SELECT count(*) FROM public.executie_proiecte)::int AS ep,
   (SELECT count(*) FROM public.ctc_carte_configuratii)::int AS k, (SELECT count(*) FROM public.ctc_carte_unitati)::int AS u, (SELECT count(*) FROM public.ctc_pccvi_randuri)::int AS r,
   (SELECT count(*) FROM public.ctc_registru_documente)::int AS d, (SELECT count(*) FROM public.ctc_registru_intentii)::int AS i, (SELECT count(*) FROM public.executie_acces_proiect)::int AS a,
@@ -228,36 +228,31 @@ console.log('1. sursele independente: corpurile vechi, blocurile inserate, DETAL
     ok(vechi && nou && repus && faraBlocuri(nou) === vechi.replace(/^CREATE FUNCTION /, 'CREATE OR REPLACE FUNCTION ') && repus === vechi.replace(/^CREATE FUNCTION /, 'CREATE OR REPLACE FUNCTION ')
       && rd.length === 1 && vechiMd5 === md5(corp(vechi)),
       `${fn}: corpul nou fără blocuri = corpul ${mig.slice(0, 9)} (octet cu octet); revenirea = corpul vechi VERBATIM; md5 vechi = DETALII ${mig.slice(0, 9)}`)
-    const pre = bl.filter(b => b.titlu.startsWith('accesul la proiectul cărții în Execuție, imediat după') || b.titlu.startsWith('și accesul la proiectul cărții'))
-    const re = bl.filter(b => b.titlu.startsWith('reîncercare')), po = bl.filter(b => b.titlu.startsWith('înaintea rezultatului') || b.titlu.startsWith('înaintea ieșirii'))
+    const pre = bl.filter(b => b.titlu.startsWith('accesul la proiectul cărții în Execuție, imediat după'))
+    const re = bl.filter(b => b.titlu.startsWith('reîncercare')), po = bl.filter(b => b.titlu.startsWith('înaintea rezultatului'))
     const ic = bl.filter(b => b.titlu.startsWith('la început'))
-    const toateAcces = bl.every(b => /fn_executie_proiect_permis\(\(SELECT c\.proiect_id FROM public\.ctc_carti c WHERE c\.id = (p_carte|v_carte|OLD\.carte_id|NEW\.carte_id)\), false\)/.test(b.text)
+    const toateAcces = bl.every(b => /fn_executie_proiect_permis\(\(SELECT c\.proiect_id FROM public\.ctc_carti c WHERE c\.id = (p_carte|v_carte)\), false\)/.test(b.text)
       && /USING ERRCODE = '42501'/.test(b.text) && !/EXECUTE|izo_|sud_/i.test(b.text) || b.titlu.startsWith('la început'))
-    ok(pre.length === 1 && re.length === (cheie ? 1 : 0) && po.length === (fn === 'fn_ctc_doc_sursa_garda' ? 3 : 1) && ic.length === (inc ? 1 : 0) && bl.length === pre.length + re.length + po.length + ic.length && toateAcces
-      && re.concat(po).every(b => /fn_ctc_carte_drept\((p_carte|v_carte|NEW\.carte_id), true\)/.test(b.text))
+    ok(pre.length === 1 && re.length === (cheie ? 1 : 0) && po.length === 1 && ic.length === (inc ? 1 : 0) && bl.length === pre.length + re.length + po.length + ic.length && toateAcces
+      && re.concat(po).every(b => /fn_ctc_carte_drept\((p_carte|v_carte), true\)/.test(b.text))
       && ic.every(b => b.text.includes('fn_ctc_carte_drept((SELECT u.carte_id FROM public.ctc_carte_unitati u WHERE u.id = p_unitate), true)')
         && b.text.includes('fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = (SELECT u.carte_id FROM public.ctc_carte_unitati u WHERE u.id = p_unitate)), false)')),
       `${fn}: blocurile = ${inc ? 'INCEPUT + ' : ''}PRE${cheie ? ' + RETRY' : ''} + FINAL (accesul pe proiectul cărții, la citire; drept + acces la reîncercare / înaintea rezultatului; 42501)`)
     // PRE imediat după IF-ul dreptului; RETRY înaintea întoarcerii rezultatului vechi; FINAL imediat înaintea ULTIMEI instrucțiuni (RETURN-ul rezultatului),
     // deci după orice lock / așteptare / scriere; nicio altă ieșire din funcție în afara reîncercării; INCEPUT = primul lucru după BEGIN
     if (nou) {
-      const L = nou.split('\n'), iPre = L.findIndex(l => /^  -- >>> 20270130b: (accesul|și accesul)/.test(l))
+      const L = nou.split('\n'), iPre = L.findIndex(l => /^  -- >>> 20270130b: accesul/.test(l))
       const iRe = L.findIndex(l => l.startsWith('  -- >>> 20270130b: reîncercare')), iPo = L.findIndex(l => l.startsWith('  -- >>> 20270130b: înaintea rezultatului'))
       const iIc = L.findIndex(l => l.startsWith('  -- >>> 20270130b: la început'))
       const iRez = L.findIndex(l => l.startsWith('  IF v_rez IS NOT NULL THEN'))
       const iesiri = L.map((l, n) => [l, n]).filter(([l, n]) => /\bRETURN\b/.test(l) && !/RETURNS|RETURNING/.test(l) && n < iPo && !(cheie && n >= iRez && n <= iRez + 2))
-      const garda = fn === 'fn_ctc_doc_sursa_garda'
-      const finale = L.map((l, n) => [l, n]).filter(([l]) => /^  -- >>> 20270130b: înaintea (rezultatului|ieșirii)/.test(l)).map(([, n]) => n)
+      const finale = L.map((l, n) => [l, n]).filter(([l]) => /^  -- >>> 20270130b: înaintea rezultatului/.test(l)).map(([, n]) => n)
       const dupa = finale.map(i => L[L.findIndex((l, n) => n > i && l === '  -- <<< 20270130b') + 1])
       const ultimul = L.findIndex((l, n) => n > finale[finale.length - 1] && l === '  -- <<< 20270130b')
-      const returnNewDupaPre = L.map((l, n) => [l, n]).filter(([l, n]) => garda && n > iPre && /^ +RETURN NEW;$/.test(l)).map(([, n]) => n)
-      const blocGarda = garda ? L.slice(finale[0], L.findIndex((l, n) => n > finale[0] && l === '  -- <<< 20270130b')).join('\n') : ''
-      ok(L[iPre - 1] === '  END IF;' && /fn_ctc_carte_drept\(/.test(L[iPre - (garda ? 4 : 3)]) && (!cheie || (L[iRe + 5].startsWith('  IF v_rez IS NOT NULL THEN') && iRe > iPre))
-        && dupa.every(l => /^ +RETURN (v_\w+|NEW);$/.test(l)) && L[ultimul + 2] === 'END $f$;' && finale[0] > Math.max(iPre, iRe)
-        && (!garda || (returnNewDupaPre.length === 3 && returnNewDupaPre.every(n => L[n - 1] === '  -- <<< 20270130b')
-          && /FROM public\.ctc_carti c WHERE c\.id = NEW\.carte_id FOR KEY SHARE;[\s\S]*ctc_template_pozitii z WHERE z\.id = NEW\.template_pozitie_id FOR KEY SHARE;[\s\S]*comenzi_furnizor_documente f WHERE f\.id = NEW\.cfd_id FOR KEY SHARE;[\s\S]*fn_ctc_carte_drept\(OLD\.carte_id, true\)[\s\S]*c\.id = OLD\.carte_id/.test(blocGarda)))
-        && (!inc || (iIc > 0 && L[iIc - 1] === 'BEGIN')) && (garda || iesiri.length === 0),
-        `${fn}: ordinea — ${inc ? 'INCEPUT după BEGIN, ' : ''}PRE după dreptul pe carte, ${cheie ? 'RETRY înaintea rezultatului vechi, ' : ''}FINAL înaintea ${garda ? 'FIECĂRUI RETURN NEW de după PRE (țintele FK FOR KEY SHARE, cartea veche și cea nouă)' : '„' + (dupa[0] || '').trim() + '” (ultima instrucțiune); nicio altă ieșire'}`)
+      ok(L[iPre - 1] === '  END IF;' && /fn_ctc_carte_drept\(/.test(L[iPre - 3]) && (!cheie || (L[iRe + 5].startsWith('  IF v_rez IS NOT NULL THEN') && iRe > iPre))
+        && finale.length === 1 && dupa.every(l => /^  RETURN v_\w+;$/.test(l)) && L[ultimul + 2] === 'END $f$;' && finale[0] > Math.max(iPre, iRe)
+        && (!inc || (iIc > 0 && L[iIc - 1] === 'BEGIN')) && iesiri.length === 0,
+        `${fn}: ordinea — ${inc ? 'INCEPUT după BEGIN, ' : ''}PRE după dreptul pe carte, ${cheie ? 'RETRY înaintea rezultatului vechi, ' : ''}FINAL înaintea „${(dupa[0] || '').trim()}” (ultima instrucțiune); nicio altă ieșire`)
     }
   }
   // DETALII aplicate (migrare $stare$, revenire $post$) = rândurile revenirilor S0a / S0b; DETALII noi = md5-ul corpurilor din migrare
@@ -265,8 +260,8 @@ console.log('1. sursele independente: corpurile vechi, blocurile inserate, DETAL
   const randuri = (t, a, b) => (intre(t, a, b) || '').split('\n').slice(1).map(l => l.trim().replace(/,$/, '')).filter(Boolean)
   const asteptatVechi = TINTE.map(([fn, , rev]) => rev.split('\n').find(l => l.trimStart().startsWith(`('${fn}(`) && l.includes("'corp_md5', '")).trim().replace(/\),?$/, ')'))
   const asteptatNou = asteptatVechi.map((r, i) => r.replace(/'corp_md5', '[0-9a-f]{32}'/, `'corp_md5', '${md5(corp(bloc(MIG, TINTE[i][0])))}'`))
-  ok(JSON.stringify(randuri(MIG, VA, VB)) === JSON.stringify(asteptatVechi) && JSON.stringify(randuri(REV, VA, VB)) === JSON.stringify(asteptatVechi) && asteptatVechi.length === 16,
-    'DETALII APLICATE (migrare $stare$, revenire $post$) = rândurile DETALII din revenirile 20270122a / 20270123a (16 funcții)')
+  ok(JSON.stringify(randuri(MIG, VA, VB)) === JSON.stringify(asteptatVechi) && JSON.stringify(randuri(REV, VA, VB)) === JSON.stringify(asteptatVechi) && asteptatVechi.length === 15,
+    'DETALII APLICATE (migrare $stare$, revenire $post$) = rândurile DETALII din revenirile 20270122a / 20270123a (15 funcții)')
   ok(JSON.stringify(randuri(MIG, NA, NB)) === JSON.stringify(asteptatNou) && JSON.stringify(randuri(REV, NA, NB)) === JSON.stringify(asteptatNou)
     && asteptatNou.every((r, i) => r !== asteptatVechi[i]),
     'DETALII 20270130b (migrare $post$, revenire $stare$) = md5-ul corpurilor din migrare, restul atributelor = cele aplicate; fiecare corp diferă de cel vechi')
@@ -276,7 +271,10 @@ console.log('1. sursele independente: corpurile vechi, blocurile inserate, DETAL
   const S80 = nume(listaIn(MIGS[NUME_S6], 'v_straine')[0]), S9 = nume(listaIn(REV_S6C, 'v_proprii')[0]), L89 = [...S80, ...S9]
   const liste = [...listaIn(MIG, 'v_straine'), ...listaIn(REV, 'v_straine')].map(nume)
   ok(S80.length === 80 && S9.length === 9 && liste.length === 3 && liste.every(l => JSON.stringify([...l].sort()) === JSON.stringify([...L89].sort())) && TINTE.every(([f]) => L89.includes(f)),
-    'v_straine (migrare $stare$ / $post$, revenire) = cele 80 din 20270129a + cele 9 S6 (v_proprii din revenirea 20270130a); cele 16 ținte sunt printre ele')
+    'v_straine (migrare $stare$ / $post$, revenire) = cele 80 din 20270129a + cele 9 S6 (v_proprii din revenirea 20270130a); cele 15 ținte sunt printre ele')
+  ok(!/FUNCTION public\.fn_ctc_doc_sursa_garda|TRIGGER trg_ctc_doc_sursa_garda|trg_ctc_doc_sursa_garda'/.test(MIG) && !/fn_ctc_doc_sursa_garda|trg_ctc_doc_sursa_garda/.test(REV.replace(/^--.*$/gm, '').replace(/'fn_ctc_doc_sursa_garda',/g, ''))
+    && !TINTE.some(([f]) => f === 'fn_ctc_doc_sursa_garda') && !/fn_ctc_doc_sursa_garda/.test(citeste(F_OBIECTE)) && !/fn_ctc_doc_sursa_garda/.test(citeste(F_PREVIEW)),
+    'garda surselor (fn_ctc_doc_sursa_garda / trg_ctc_doc_sursa_garda) neatinsă: nici în migrare, revenire, lista obiectelor, preview (varianta B)')
   const amp = Object.fromEntries([...MIG.matchAll(/\('public\.(fn_\w+)\([^)]*\)', '([0-9a-f]{32})'/g)].map(m => [m[1], m[2]]))
   ok(amp.fn_ctc_drept === md5(corp(bloc(MIGS[NUME_S0A], 'fn_ctc_drept'))) && amp.fn_ctc_carte_drept === md5(corp(bloc(MIGS[NUME_S0A], 'fn_ctc_carte_drept')))
     && amp.fn_executie_proiect_permis === md5(corp(bloc(SCHELET_S0B, 'fn_executie_proiect_permis'))) && Object.keys(amp).length === 3,
@@ -295,8 +293,8 @@ console.log('2. aplicarea prin runner + dry-run')
   const d0 = Object.fromEntries(JSON.parse(s0).fn.map(r => [r.nume, r.d]))
   const schimbate = Object.keys(det).filter(f => JSON.stringify(det[f]) !== JSON.stringify(d0[f]))
   ok(Object.keys(det).length === Object.keys(d0).length && Object.keys(d0).length >= 82 && JSON.stringify(schimbate.sort()) === JSON.stringify(TINTE.map(t => t[0]).sort())
-    && schimbate.every(f => Object.keys(det[f]).every(k => k === 'corp_md5' || det[f][k] === d0[f][k])),
-    `după aplicare: aceleași funcții fn_ctc_ (${Object.keys(det).length}), schimbate EXACT cele 16, doar corpul (proprietar, drepturi, DEFINER, calea, comentariul neschimbate; ${schimbate.length})`)
+    && schimbate.every(f => Object.keys(det[f]).every(k => k === 'corp_md5' || det[f][k] === d0[f][k])) && d0.fn_ctc_doc_sursa_garda !== undefined && JSON.stringify(det.fn_ctc_doc_sursa_garda) === JSON.stringify(d0.fn_ctc_doc_sursa_garda),
+    `după aplicare: aceleași funcții fn_ctc_ (${Object.keys(det).length}), schimbate EXACT cele 15 (garda surselor neschimbată), doar corpul (proprietar, drepturi, DEFINER, calea, comentariul neschimbate; ${schimbate.length})`)
   const s1 = JSON.parse(await stare(db)), s0j = JSON.parse(s0)
   ok(s1.tg === s0j.tg && s1.pol === s0j.pol && s1.rel === s0j.rel, 'trigger-ele, politicile și drepturile pe tabelele ctc_ neschimbate')
   const d = await dry(db)
@@ -330,11 +328,11 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
   const lipsa = revizuit.filter(x => !fara18.includes(x)), plus = fara18.filter(x => !revizuit.includes(x))
   ok(!lipsa.length && !plus.length, `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}; lipsă [${lipsa.slice(0, 5).join(' | ')}] în plus [${plus.slice(0, 5).join(' | ')}]`)
-  // L25: forma așteptată, independent de fișier: EXACT cele 16 funcții, „schimbat”, nimic altceva
+  // L25: forma așteptată, independent de fișier: EXACT cele 15 funcții, „schimbat”, nimic altceva
   const asteptat = TINTE.map(([f]) => f).sort()
   const fn = revizuit.filter(x => x.startsWith('functie\t'))
-  ok(fn.length === 16 && revizuit.length === 16 && fn.every(x => /\tschimbat$/.test(x)) && JSON.stringify(fn.map(x => x.split('\t')[1].match(/public\.(fn_\w+)\(/)[1]).sort()) === JSON.stringify(asteptat),
-    `lista revizuită: EXACT cele 16 funcții, toate „schimbat”, nimic altceva (${revizuit.length})`)
+  ok(fn.length === 15 && revizuit.length === 15 && fn.every(x => /\tschimbat$/.test(x)) && JSON.stringify(fn.map(x => x.split('\t')[1].match(/public\.(fn_\w+)\(/)[1]).sort()) === JSON.stringify(asteptat),
+    `lista revizuită: EXACT cele 15 funcții, toate „schimbat”, nimic altceva (${revizuit.length})`)
   const fManifest = join(TMP, `${NUME}.l15.tsv`)
   writeFileSync(fManifest, manifest)
   const gr = await livreaza(b, MIG, { aprobat: 'f'.repeat(32), manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
@@ -370,7 +368,6 @@ await refuzMig('20270130a schimbată (corpul anulării S6)', `CREATE OR REPLACE 
 await refuzMig('corpul S0a al confirmării schimbat (altă stare decât cea aplicată)', `CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_confirma(p_carte bigint, p_observatii text) RETURNS public.ctc_pccvi_confirmari LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`, /starea nu e cea asteptata \(fn_ctc_pccvi_confirma\): corp_md5/)
 await refuzMig('drepturile unei funcții S0b schimbate (EXECUTE pentru anon)', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_registru_scan(uuid, bigint, text) TO anon;', /starea nu e cea asteptata \(fn_ctc_registru_scan\): acl/)
 await refuzMig('funcția de acces a Execuției schimbată', `CREATE OR REPLACE FUNCTION public.fn_executie_proiect_permis(p_proiect bigint, p_scriere boolean DEFAULT false) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$;`, /fn_executie_proiect_permis lipsesc sau nu au amprentele livrate/)
-await refuzMig('trigger-ul gărzii surselor dezactivat', 'ALTER TABLE public.ctc_documente_carte DISABLE TRIGGER trg_ctc_doc_sursa_garda;', /trigger-ul trg_ctc_doc_sursa_garda nu e cel din 20270123a/)
 {
   const db = await bazaNoua()
   const s0 = await stare(db)
@@ -386,7 +383,7 @@ await refuzMig('trigger-ul gărzii surselor dezactivat', 'ALTER TABLE public.ctc
   ok(!vS4.ok && /functii fn_ctc_ necunoscute .*fn_ctc_pvla_optiuni/.test(vS4.eroare), 'revenirea cu S4a (o funcție fn_ctc_ în plus) aplicată = refuz (se revine întâi 20270131a): ' + (vS4.eroare || 'APLICAT').slice(0, 100))
   await db.exec('DROP FUNCTION public.fn_ctc_pvla_optiuni()')
   const v = await revino(db)
-  ok(v.ok && await stare(db) === s0 && v.note.some(n => /corpurile 20270122a \/ 20270123a repuse \(16 functii\)/.test(n)),
+  ok(v.ok && await stare(db) === s0 && v.note.some(n => /corpurile 20270122a \/ 20270123a repuse \(15 functii\)/.test(n)),
     'revenirea: starea 20270130a EXACT (cele 89 de funcții: corpuri, drepturi, comentarii; trigger-e, politici, drepturi pe tabele)' + (v.ok ? '' : ': ' + v.eroare))
   const v2 = await revino(db)
   ok(!v2.ok && /starea nu e cea din 20270130b/.test(v2.eroare), 'revenirea pe starea veche = refuz: ' + (v2.eroare || '').slice(0, 100))
@@ -451,11 +448,10 @@ const APEL = {
   fn_ctc_registru_bifa_retrage: `SELECT (public.fn_ctc_registru_bifa_retrage(%K%, (SELECT min(id) FROM public.ctc_registru_semnaturi WHERE carte_id = 2), 'rs')).id`,
   fn_ctc_registru_serie_istorica: `SELECT (public.fn_ctc_registru_serie_istorica(%K%, 2, 'conducta', 'B', 'rs')).id`,
   fn_ctc_registru_import_istoric: `SELECT (public.fn_ctc_registru_import_istoric(%K%, (SELECT min(id) FROM public.ctc_registru_serii WHERE carte_id = 2 AND istorica), 'p2_pvla', NULL, NULL, 'A 1', 'A1')).id`,
-  fn_ctc_doc_sursa_garda: `INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (2, 'x', 'rs', 900, 'registru', 'ctc-documente', ${DOC(6)}) RETURNING id`,
 }
 const cuCheie = (sql, k) => sql.replace('%K%', `'${k}'::uuid`)
 // proba pe o bază (migrarea dată, injecția pusă): pentru fiecare funcție — martor (fără limită) = ok; limita 1 (doar verificarea de la început trece) = 42501;
-// cu cheie: cererea făcută (fără limită, COMMIT), reîncercarea cu limita 1 = 42501; garda: limita 0 = 42501 (o singură verificare)
+// cu cheie: cererea făcută (fără limită, COMMIT), reîncercarea cu limita 1 = 42501
 async function injectie (text, doar = null) {
   const db = await bazaNoua()
   try {
@@ -484,30 +480,6 @@ async function injectie (text, doar = null) {
     return { rez }
   } finally { await db.close() }
 }
-async function mutare (text) {
-  const db = await bazaNoua()
-  try {
-    const a = await livreaza(db, text)
-    if (!a.ok) return { aplicare: a.eroare }
-    await db.exec(PREG)
-    await db.exec(ED(`INSERT INTO public.ctc_documente_carte (carte_id, categorie, denumire_document, ordine, sursa, fisier_bucket, referinta_id) VALUES (2, 'PVLA', 'legat', 901, 'registru', 'ctc-documente', ${DOC(6)})`))
-    await db.exec(`INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('${U.RESTRANS}', 1, 'editor')`)
-    await db.exec(INJECTIE)
-    const sql = `UPDATE public.ctc_documente_carte SET carte_id = 1, sursa = 'upload', referinta_id = NULL WHERE carte_id = 2 AND sursa = 'registru' RETURNING id`
-    const lim = async (l, pr) => { await db.exec(`SELECT set_config('test.n', '0', false), set_config('test.limita', '${l}', false), set_config('test.proiect', '${pr}', false)`); return ca(db, 'RESTRANS', sql, { proba: true }) }
-    const martor = await lim(1000000, '')
-    const vechi = await lim(2, '2')
-    await db.exec(`SELECT set_config('test.proiect', '', false)`)
-    return { martor: martor.code || (martor.rows.length === 1 ? 'ok' : 'gol'), vechi: vechi.code || (vechi.rows.length === 1 ? 'ok' : 'gol') }
-  } finally { await db.close() }
-}
-const MUT_FARA_VECHE = t => t.split(`  IF (v_vechi_nou AND (NOT coalesce(public.fn_ctc_carte_drept(OLD.carte_id, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = OLD.carte_id), false), false)))\n     OR NOT`).join('  IF false\n     OR NOT')
-{
-  const m = await mutare(MIG)
-  ok(!m.aplicare && m.martor === 'ok' && m.vechi === '42501', `garda — mutarea unei legături de pe cartea B pe A: martor ok; accesul la cartea VECHE luat după verificarea de la început = 42501 (${JSON.stringify(m).slice(0, 120)})`)
-  const mm = await mutare(FARA_POST(MUT_FARA_VECHE(MIG)))
-  ok(MUT_FARA_VECHE(MIG) !== MIG && !mm.aplicare && mm.martor === 'ok' && mm.vechi !== '42501', `mutant: FINAL-ul gărzii fără cartea veche → prins (${JSON.stringify(mm).slice(0, 120)})`)
-}
 const injOk = (fn, r, cheie) => r && r.martor === 'ok' && r.post === '42501' && r.pre === '42501' && (!cheie || (r.facut === 'ok' && r.retry === '42501' && r.retryOk === 'ok'))
 {
   const { rez, aplicare } = await injectie(MIG)
@@ -530,7 +502,7 @@ const scoateBloc = (fn, inceput, toate = false) => {
   return [[b, L.join('\n')]]
 }
 for (const [fn, , , cheie, post] of TINTE.filter(t => t[4] || t[3])) {
-  for (const [tip, inceput] of [...(post ? [['FINAL', fn === 'fn_ctc_doc_sursa_garda' ? 'înaintea ieșirii' : 'înaintea rezultatului']] : []), ...(cheie ? [['RETRY', 'reîncercare']] : [])]) {
+  for (const [tip, inceput] of [...(post ? [['FINAL', 'înaintea rezultatului']] : []), ...(cheie ? [['RETRY', 'reîncercare']] : [])]) {
     let text
     try { text = FARA_POST(aplica(MIG, scoateBloc(fn, inceput, true))) } catch (e) { ok(false, `${fn} fără ${tip}: mutantul nu se construiește (${e.message.slice(0, 100)})`); continue }
     const { rez, aplicare } = await injectie(text, [fn])
@@ -563,7 +535,7 @@ const PRE_NEVAZUT = ['fn_ctc_unitate_adauga', 'fn_ctc_unitate_retrage', 'fn_ctc_
   ok(ab.length > 0 && !ab[0].startsWith('aplicare') && !ab[0].startsWith('harness'), `mutant fn_ctc_unitate_retrage fără INCEPUT: prins de dry-run (${(ab[0] || 'NU a picat').slice(0, 140)})`)
 }
 for (const [fn] of TINTE.filter(t => !PRE_NEVAZUT.includes(t[0]))) {
-  const inceput = fn === 'fn_ctc_doc_sursa_garda' ? 'și accesul' : 'accesul la proiectul'
+  const inceput = 'accesul la proiectul'
   let ab
   try { ab = await comport(FARA_POST(aplica(MIG, scoateBloc(fn, inceput)))) } catch (e) { ok(false, `${fn} fără PRE: ${e.message.slice(0, 100)}`); continue }
   ok(ab.length > 0 && !ab[0].startsWith('aplicare'), `mutant ${fn} fără PRE: prins de dry-run (${(ab[0] || 'NU a picat').slice(0, 140)})`)
@@ -574,8 +546,7 @@ for (const [eticheta, inl, re] of [
   ['S2 emiterea SECURITY INVOKER', [["RETURNS public.ctc_registru_documente\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$\nDECLARE v_rez bigint; v_proiect bigint; v_cfg", "RETURNS public.ctc_registru_documente\nLANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$\nDECLARE v_rez bigint; v_proiect bigint; v_cfg"]], /postconditie: functia fn_ctc_registru_emite \(definer/],
   ['S3 EXECUTE pentru anon pe scan', [['-- ─── 3. Postcondiții', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_registru_scan(uuid, bigint, text) TO anon;\n-- ─── 3. Postcondiții']], /postconditie: functia fn_ctc_registru_scan \(acl/],
   ['S4 o funcție fn_ctc_ nouă', [['-- ─── 3. Postcondiții', 'CREATE FUNCTION public.fn_ctc_zz() RETURNS integer LANGUAGE sql AS $f$ SELECT 1 $f$;\n-- ─── 3. Postcondiții']], /postconditie: \d+ functii fn_ctc_ \(asteptat \d+, ca inainte/],
-  ['S5 trigger-ul gărzii dezactivat', [['-- ─── 3. Postcondiții', 'ALTER TABLE public.ctc_documente_carte DISABLE TRIGGER trg_ctc_doc_sursa_garda;\n-- ─── 3. Postcondiții']], /postconditie: trigger-ul trg_ctc_doc_sursa_garda/],
-  ['S6 comentariul schimbat? (nu e în detalii: martor că detaliul nu-l cere) — calea de căutare a gărzii schimbată', [["CREATE OR REPLACE FUNCTION public.fn_ctc_doc_sursa_garda() RETURNS trigger\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$", "CREATE OR REPLACE FUNCTION public.fn_ctc_doc_sursa_garda() RETURNS trigger\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_temp, public AS $f$"]], /postconditie: functia fn_ctc_doc_sursa_garda \(config/],
+  ['S5 calea de căutare a scanării schimbată', [["CREATE OR REPLACE FUNCTION public.fn_ctc_registru_scan(p_cheie uuid, p_document bigint, p_cale text) RETURNS public.ctc_registru_documente\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$", "CREATE OR REPLACE FUNCTION public.fn_ctc_registru_scan(p_cheie uuid, p_document bigint, p_cale text) RETURNS public.ctc_registru_documente\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_temp, public AS $f$"]], /postconditie: functia fn_ctc_registru_scan \(config/],
 ]) {
   const db = await bazaNoua()
   const s = await stare(db)
@@ -594,7 +565,6 @@ const SCEN = {
   confirmaSchimbat: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_pccvi_confirma(p_carte bigint, p_observatii text) RETURNS public.ctc_pccvi_confirmari LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`); return livreaza(db, t) },
   strain: async (db, t) => { await db.exec(`CREATE FUNCTION public.fn_ctc_pvla_optiuni() RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$ SELECT '{}'::jsonb $f$;`); return livreaza(db, t) },
   permis: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_executie_proiect_permis(p_proiect bigint, p_scriere boolean DEFAULT false) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$;`); return livreaza(db, t) },
-  tg: async (db, t) => { await db.exec('ALTER TABLE public.ctc_documente_carte DISABLE TRIGGER trg_ctc_doc_sursa_garda;'); return livreaza(db, t) },
   revCorp: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_registru_bifa(p_cheie uuid, p_document bigint, p_rol text, p_employee integer, p_extern text, p_data date) RETURNS public.ctc_registru_semnaturi LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`); return revino(db, t) },
   revStrain: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.fn_ctc_pvla_optiuni() RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$ SELECT '{}'::jsonb $f$;`); return revino(db, t) },
 }
@@ -604,7 +574,6 @@ for (const [eticheta, fisier, inl, scenariu] of [
     "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);\n    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270130b: starea nu e cea asteptata (%): %; nimic schimbat', r.nume, v_rau;"]], 'confirmaSchimbat'],
   ['P3 migrare: fără inventarul celor 89', 'mig', [["    RAISE EXCEPTION '20270130b: functii fn_ctc_ necunoscute (in afara celor 80 din 20270129a si a celor 9 S6 de dupa 20270130a): %; nimic schimbat', v_necunoscute;", '    NULL;']], 'strain'],
   ['P4 migrare: fără amprenta funcției de acces', 'mig', [["    RAISE EXCEPTION '20270130b: fn_ctc_drept / fn_ctc_carte_drept / fn_executie_proiect_permis lipsesc sau nu au amprentele livrate; nimic schimbat';", '    NULL;']], 'permis'],
-  ['P5 migrare: fără verificarea trigger-ului gărzii', 'mig', [["    RAISE EXCEPTION '20270130b: trigger-ul trg_ctc_doc_sursa_garda nu e cel din 20270123a; nimic schimbat';", '    NULL;']], 'tg'],
   ['R1 revenire: fără corp_md5', 'rev', [["     WHERE (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);\n    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270130b revenire: starea nu e cea din 20270130b (%): %; nimic schimbat', r.nume, v_rau;",
     "     WHERE k <> 'corp_md5' AND (v_are ->> k) IS DISTINCT FROM (r.livrat ->> k);\n    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270130b revenire: starea nu e cea din 20270130b (%): %; nimic schimbat', r.nume, v_rau;"]], 'revCorp'],
   ['R2 revenire: fără inventarul celor 89 (S4a aplicată)', 'rev', [["    RAISE EXCEPTION '20270130b revenire: functii fn_ctc_ necunoscute (in afara celor 89; 20270131a aplicata se revine intai): %; nimic schimbat', v_necunoscute;", '    NULL;']], 'revStrain'],
@@ -615,11 +584,11 @@ for (const [eticheta, fisier, inl, scenariu] of [
   ok(ro !== rm && /^REFUZ/.test(ro), `${eticheta} prins: original «${ro.slice(0, 90)}» ≠ mutant «${rm.slice(0, 90)}»`)
 }
 
-console.log('6. poarta E2 REALĂ a Izometriei cu cele 16 funcții de după 20270130b')
+console.log('6. poarta E2 REALĂ a Izometriei cu cele 15 funcții de după 20270130b')
 {
   const { construiestePortiReale } = await import(pathToFileURL(join(ROOT, 'scripts/pglite/fixturi/porti_reale_e2.mjs')).href)
   const vechi = TINTE.map(([fn, mig]) => bloc(MIGS[mig], fn)), noi = TINTE.map(([fn]) => bloc(MIG, fn))
-  ok(vechi.every(Boolean) && noi.every(Boolean) && noi.length === 16, `funcțiile extrase: 16 vechi, 16 noi`)
+  ok(vechi.every(Boolean) && noi.every(Boolean) && noi.length === 15, `funcțiile extrase: 15 vechi, 15 noi`)
   const TIPURI = ['ctc_carte_configuratii', 'ctc_carte_unitati', 'ctc_pccvi_randuri', 'ctc_pccvi_confirmari', 'ctc_registru_documente', 'ctc_registru_semnaturi', 'ctc_registru_serii']
     .map(t => `CREATE TABLE IF NOT EXISTS public.${t} (id bigint);`).join(' ')
   const { db } = await construiestePortiReale(PGlite, ROOT, TIPURI)
@@ -629,11 +598,11 @@ console.log('6. poarta E2 REALĂ a Izometriei cu cele 16 funcții de după 20270
   await db.exec('SET check_function_bodies = off')
   for (const f of vechi) await db.exec(f.replace(/^CREATE FUNCTION /, 'CREATE OR REPLACE FUNCTION '))
   await db.exec(STAMPEAZA)
-  ok((await lipsa()).length === 0, 'fixture-ul porților reale cu cele 16 funcții vechi: verde')
+  ok((await lipsa()).length === 0, 'fixture-ul porților reale cu cele 15 funcții vechi: verde')
   const stInainte = (await db.query(`SELECT string_agg(coalesce(obj_description(p.oid, 'pg_proc'), '-'), ',' ORDER BY p.proname) AS s FROM pg_proc p WHERE p.proname LIKE 'fn\\_izo\\_porti\\_%definitii'`)).rows[0].s
   for (const f of noi) await db.exec(f)
   const dupa = await lipsa()
-  ok(dupa.length === 0, 'poarta E2 REALĂ rămâne verde cu cele 16 funcții de după 20270130b FĂRĂ reștampilare: ' + JSON.stringify(dupa).slice(0, 200))
+  ok(dupa.length === 0, 'poarta E2 REALĂ rămâne verde cu cele 15 funcții de după 20270130b FĂRĂ reștampilare: ' + JSON.stringify(dupa).slice(0, 200))
   await db.exec(STAMPEAZA)
   const stDupa = (await db.query(`SELECT string_agg(coalesce(obj_description(p.oid, 'pg_proc'), '-'), ',' ORDER BY p.proname) AS s FROM pg_proc p WHERE p.proname LIKE 'fn\\_izo\\_porti\\_%definitii'`)).rows[0].s
   ok(stDupa === stInainte, 'ștampilele recalculate cu funcțiile noi = cele de dinainte (20270130b nu atinge nimic amprentat)')

@@ -1,6 +1,5 @@
 # 20270130b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
 functie	functie public.fn_ctc_config_noua(bigint,bigint,jsonb,text)	schimbat
-functie	functie public.fn_ctc_doc_sursa_garda()	schimbat
 functie	functie public.fn_ctc_pccvi_confirma(bigint,text)	schimbat
 functie	functie public.fn_ctc_pccvi_rand_salveaza(bigint,text,text,text,boolean,text,text)	schimbat
 functie	functie public.fn_ctc_registru_anuleaza(uuid,bigint,text)	schimbat

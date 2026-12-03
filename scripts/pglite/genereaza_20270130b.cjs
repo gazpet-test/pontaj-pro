@@ -38,7 +38,6 @@ const INCEPUT = (expr, msg) => bloc('la început, înaintea validărilor: dreptu
 
 const M_CFG = 'ctc: configurația cărții cere dreptul de scriere în modulul CTC', M_UNI = 'ctc: unitățile cărții cer dreptul de scriere în modulul CTC'
 const M_PCC = 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC', M_REG = 'ctc: registrul cere dreptul de scriere în modulul CTC'
-const M_SRS = 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC'
 // [funcție, migrare, X, mesaj, expresia cărții pentru blocul INCEPUT (sau null), cu cheie de intenție]
 const TINTE = [
   ['fn_ctc_config_noua', M_S0A, 'p_carte', M_CFG, null, false],
@@ -66,11 +65,6 @@ function blocVechi (mig, fn) {
   if (i < 0 || t.indexOf(`CREATE FUNCTION public.${fn}(`, i + 1) >= 0) throw new Error(`${fn}: lipsește sau apare de două ori în ${mig}`)
   const j = t.indexOf('$f$;\n', t.indexOf('AS $f$', i))
   return t.slice(i, j + 4)
-}
-const unic = (linii, l, fn, ce) => {
-  const k = linii.reduce((a, x, n) => (x === l ? a.concat(n) : a), [])
-  if (k.length !== 1) throw new Error(`${fn}: ancora ${ce} apare de ${k.length} ori: ${l}`)
-  return k[0]
 }
 function corpNou (fn, vechi, x, msg, inceput, cuCheie) {
   const L = vechi.split('\n')
@@ -102,36 +96,8 @@ function corpNou (fn, vechi, x, msg, inceput, cuCheie) {
   for (const [n, linii] of ord) L.splice(n + 1, 0, ...linii)
   return L.join('\n')
 }
-function garda (vechi) {
-  const L = vechi.split('\n')
-  const k = unic(L, "    RAISE EXCEPTION 'ctc: legarea unei surse din arhive cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';", 'fn_ctc_doc_sursa_garda', 'drept')
-  if (L[k + 1] !== '  END IF;') throw new Error('garda: forma')
-  L.splice(k + 2, 0, ...bloc('și accesul la proiectul cărții (rândul vechi și cel nou) în Execuție, pe orice scriere care atinge o sursă nouă', [
-    `  IF (v_vechi_nou AND NOT ${acces('OLD.carte_id')})`,
-    `     OR (TG_OP <> 'DELETE' AND NOT ${acces('NEW.carte_id')}) THEN`,
-    `    RAISE EXCEPTION '${M_SRS}' USING ERRCODE = '42501';`,
-    '  END IF;']))
-  const fin = L.length - 2
-  if (L[fin + 1] !== 'END $f$;' || L[fin] !== '  RETURN NEW;') throw new Error('garda: nu se termină cu RETURN NEW')
-  // FINAL înaintea FIECĂREI ieșiri cu RETURN NEW de după PRE (review r2): trigger-ul e BEFORE, deci după el mai vin verificările cheilor străine ale
-  // rândului (FOR KEY SHARE pe țintele lor) — le ia AICI, ca ele să nu mai aștepte după reverificare (aceeași ordine ca verificarea FK de azi: sursa, apoi
-  // cartea); apoi dreptul și accesul pe cartea VECHE (la mutarea unei legături de pe o sursă nouă) și pe cea NOUĂ. Ieșirea pe DELETE (RETURN OLD) nu are
-  // nicio verificare FK după ea. Singura țintă FK nelocată aici: auth.users (uploadat_de / verificat_de, schema auth).
-  const iPre = L.findIndex(l => l.startsWith('  -- >>> 20270130b: și accesul'))
-  const iesiri = L.map((l, n) => [l, n]).filter(([l, n]) => n > iPre && /^ +RETURN NEW;$/.test(l)).map(([, n]) => n)
-  if (iesiri.length !== 3) throw new Error('garda: astepta 3 iesiri RETURN NEW dupa PRE, are ' + iesiri.length)
-  for (const n of iesiri.sort((a, b) => b - a)) {
-    L.splice(n, 0, ...bloc('înaintea ieșirii, după lock-urile pe sursă: țintele cheilor străine ale rândului FOR KEY SHARE (verificarea FK de după trigger nu mai așteaptă), apoi dreptul și accesul REVERIFICATE pe cartea veche și pe cea nouă', [
-      '  PERFORM 1 FROM public.ctc_carti c WHERE c.id = NEW.carte_id FOR KEY SHARE;',
-      '  PERFORM 1 FROM public.ctc_template_pozitii z WHERE z.id = NEW.template_pozitie_id FOR KEY SHARE;',
-      '  PERFORM 1 FROM public.comenzi_furnizor_documente f WHERE f.id = NEW.cfd_id FOR KEY SHARE;',
-      `  IF (v_vechi_nou AND (NOT coalesce(public.fn_ctc_carte_drept(OLD.carte_id, true), false) OR NOT ${acces('OLD.carte_id')}))`,
-      `     OR NOT coalesce(public.fn_ctc_carte_drept(NEW.carte_id, true), false) OR NOT ${acces('NEW.carte_id')} THEN`,
-      `    RAISE EXCEPTION '${M_SRS}' USING ERRCODE = '42501';`,
-      '  END IF;']))
-  }
-  return L.join('\n')
-}
+// Garda surselor (fn_ctc_doc_sursa_garda, trigger BEFORE pe ctc_documente_carte) NU e în această migrare (decizia chat-ului 03.12.2026, varianta B):
+// rămâne exact cum e azi; accesul pe proiect la legarea surselor intră în migrarea separată a politicilor de citire S0a / S0b (cu un trigger nou, la COMMIT).
 const sauReplace = b => b.replace(/^CREATE FUNCTION /, 'CREATE OR REPLACE FUNCTION ')
 const md5 = s => require('crypto').createHash('md5').update(s, 'utf8').digest('hex')
 const corpDin = b => b.slice(b.indexOf('AS $f$') + 'AS $f$'.length, b.lastIndexOf('$f$;'))
@@ -143,10 +109,9 @@ function randDetalii (mig, fn) {
   return k[0].trimStart().replace(/\),?$/, ')')
 }
 let noi = [], vechi = [], detVechi = [], detNoi = []
-const TOATE = TINTE.concat([['fn_ctc_doc_sursa_garda', M_S0B]])
-for (const [fn, mig, x, msg, inceput, cheie] of TOATE) {
+for (const [fn, mig, x, msg, inceput, cheie] of TINTE) {
   const b = blocVechi(mig, fn)
-  const n = fn === 'fn_ctc_doc_sursa_garda' ? garda(b) : corpNou(fn, b, x, msg, inceput, cheie)
+  const n = corpNou(fn, b, x, msg, inceput, cheie)
   // invariantul generatorului: corpul nou fără blocurile 20270130b = corpul vechi; corpul vechi = amprenta din DETALII
   const fara = n.split('\n').reduce((a, l) => { if (l === '  -- <<< 20270130b') { a.in = false; return a } if (l.startsWith('  -- >>> 20270130b')) a.in = true; if (!a.in) a.l.push(l); return a }, { in: false, l: [] }).l.join('\n')
   if (fara !== b) throw new Error(fn + ': corpul nou fără blocuri ≠ corpul vechi')
