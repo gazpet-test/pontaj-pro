@@ -1,0 +1,40 @@
+# 20270133a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.izo_dosar_relegari.amprenta_plan	creat
+coloana	coloana public.izo_dosar_relegari.creat_de	creat
+coloana	coloana public.izo_dosar_relegari.creat_la	creat
+coloana	coloana public.izo_dosar_relegari.id	creat
+coloana	coloana public.izo_dosar_relegari.motiv	creat
+coloana	coloana public.izo_dosar_relegari.n_schimbate	creat
+coloana	coloana public.izo_dosar_relegari.numar	creat
+coloana	coloana public.izo_dosar_relegari.proiect_id	creat
+coloana	coloana public.izo_dosar_relegari.schimbari	creat
+coloana	coloana public.izo_dosar_relegari.tronson_id	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_amprenta_ck	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_motiv_ck	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_n_ck	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_numar_ck	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_pkey	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_proiect_id_fkey	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_schimbari_ck	creat
+constrangere	constrangere tabel public.izo_dosar_relegari.izo_dosar_relegari_tronson_id_fkey	creat
+functie	functie public.fn_izo_dosar_plan(bigint,bigint,jsonb)	schimbat
+functie	functie public.fn_izo_dosar_reconciliaza(bigint,bigint,integer,text,text,numeric,numeric)	creat
+functie	functie public.fn_izo_dosar_relega(bigint,bigint,text,text)	creat
+functie	functie public.fn_izo_dosar_relega_plan(bigint,bigint)	creat
+politica	politica public.izo_dosar_relegari.izo_dosar_relegari_api_sel	creat
+relatie	relatie public.izo_dosar_relegari	creat
+relatie	relatie public.izo_dosar_relegari_id_seq	creat
+relatie	relatie public.izo_dosar_relegari_pkey	creat
+relatie	relatie public.izo_dosar_relegari_tronson_ix	creat
+tip	tip public.izo_dosar_relegari	creat
+tip	tip public.izo_dosar_relegari[]	creat
+trigger	trigger public.executie_proiecte intern izo_dosar_relegari_proiect_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.executie_proiecte intern izo_dosar_relegari_proiect_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.executie_tronsoane intern izo_dosar_relegari_tronson_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.executie_tronsoane intern izo_dosar_relegari_tronson_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.izo_dosar_relegari intern izo_dosar_relegari_proiect_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_relegari intern izo_dosar_relegari_proiect_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_relegari intern izo_dosar_relegari_tronson_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.izo_dosar_relegari intern izo_dosar_relegari_tronson_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.izo_dosar_relegari.a0_izo_dosar_imuabil	creat
+trigger	trigger public.izo_dosar_relegari.a0_izo_dosar_truncate	creat
