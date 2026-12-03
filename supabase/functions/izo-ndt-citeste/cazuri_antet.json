@@ -1,0 +1,41 @@
+{
+  "_": "Cazuri comune edge (antet.ts) ↔ ecran (src/lib/ndtAntet.js). Așteptările sunt scrise de mână din regula de business (MT = PM, PAUT = PA-UT, zerourile din față nu contează, ambiguu = null), nu din cod.",
+  "motive_blocante": ["numar_raport_diferit_de_anexa", "numar_raport_ambiguu", "numar_contradictoriu", "metoda_contradictorie"],
+  "metoda": [
+    ["PAUT", "PA-UT"],
+    ["PA-UT", "PA-UT"],
+    ["pa ut", "PA-UT"],
+    ["Phased Array", "PA-UT"],
+    ["Ultrasonic Phased Array (PAUT)", "PA-UT"],
+    ["UT", "UT"],
+    ["Ultrasunete", "UT"],
+    ["MT", "PM"],
+    ["PM", "PM"],
+    ["Magnetic particle", "PM"],
+    ["Particule magnetice", "PM"],
+    ["Pulberi magnetice", "PM"],
+    ["RT", "RT"],
+    ["Radiografie", "RT"],
+    ["PT", "PT"],
+    ["Lichide penetrante", "PT"],
+    ["VT", "VT"],
+    ["Visual", "VT"],
+    ["PAUT + MT", null],
+    ["Raport", null],
+    ["", null],
+    ["MTX", null],
+    ["OUT", null],
+    ["UTIL", null]
+  ],
+  "numar": [
+    ["331", "331"],
+    [" 331 ", "331"],
+    ["0331", "331"],
+    ["000", "0"],
+    ["331/A", "331/A"],
+    ["331 / a", "331/A"],
+    ["PM 331", "PM331"],
+    ["", null],
+    ["   ", null]
+  ]
+}

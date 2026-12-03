@@ -2,14 +2,18 @@
 # Runda 18 a runnerului (22.11.2026, plafonul EXTINS; docs/LIVRARE_L15_V2.md §9): biblioteca scripts/livrare_amprenta.sh, FARA PostgreSQL.
 #   bash scripts/test_livrare_plafon_extins.sh          (Git Bash sau Linux; cere `date` GNU)
 # Ce verifica (expected scris aici, de mana, din regula UE a orei de vara si din decizia proprietarului - L25):
-#   * constantele: AG_PLAFON_MS = 5000 (neschimbat), AG_PLAFON_EXTINS_MS = 15000, fereastra 21:00:00-06:00:00 Europe/Bucharest;
+#   * constantele: AG_PLAFON_MS = 5000 (neschimbat), AG_PLAFON_EXTINS_MS = 15000, fereastra 16:00:00-06:00:00 Europe/Bucharest
+#     (decizia proprietarului 03.12.2026: programul 08:00-16:00; inainte 21:00);
 #   * ag_plafon_ok: fara „extins” doar "" / 5000 (15000 refuzat, cu indicatia optiunii); cu „extins” DOAR 15000 ("" / 5000 / 14999 refuzate);
 #   * ag_ora_bucuresti pe momente FIXE (epoch din `date -u -d`, independent de functie): iarna UTC+2, vara UTC+3, trecerile la ora de vara /
-#     iarna din 2026 (29.03 / 25.10) si 2027 (28.03 / 31.10) exact la 01:00 UTC, momente la granitele ferestrei;
-#   * ag_fereastra_in la granite: 20:59:59 afara, 21:00:00 in, 05:59:59 in, 06:00:00 afara, 00:00:00 in, 12:00:00 afara; forma invalida = 2;
+#     iarna din 2026 (29.03 / 25.10) si 2027 (28.03 / 31.10) exact la 01:00 UTC, momente la granitele ferestrei (15:59:59 afara / 16:00:00 in
+#     iarna, vara si in fiecare zi cu trecere de ora; 20:59:59 = vechea granita, acum in);
+#   * ag_fereastra_in la granite: 15:59:59 afara, 16:00:00 in, 16:00:01 in, 20:59:59 / 21:00:00 in, 05:59:59 in, 06:00:00 afara, 00:00:00 in,
+#     12:00:00 afara; forma invalida = 2;
 #   * ag_fereastra_ok pe „acum” = acelasi verdict cu ag_fereastra_in(ag_ora_bucuresti) si mesajul PLAFON_EXTINS_FEREASTRA in afara ferestrei;
 #   * ag_fereastra_sql: textul serverului poarta ACELEASI constante (fusul, granitele, plafonul), fara backslash, ASCII, operatori calificati;
-#   * MUTANTI pe o copie a bibliotecii (fiecare inlocuire EXACT o data, altfel proba e nefunctionala): fara ora de vara; fereastra de la 20:00;
+#   * MUTANTI pe o copie a bibliotecii (fiecare inlocuire EXACT o data, altfel proba e nefunctionala): fara ora de vara; fereastra de la 15:00 / 16:00:01 / inapoi de la 21:00
+#     (03.12.2026: constantele ferestrei se compara DUPA probele semantice, iar acesti mutanti cer motivul asteptat - un moment fix);
 #     06:00:00 inclus; „extins” accepta orice valoare; ultima duminica din martie = mereu 31; granita orei de vara cu > in loc de >=;
 #     OR -> AND in textul serverului; fusul schimbat in text — fiecare trebuie PRINS de verificarile de mai sus.
 #   * runda 19 (verdictul Jakarinos pe PR #1169, r2): ag_plafon_garda (garda UNICA a runnerului si a generatorului de manifest) pe un tabel de
@@ -34,24 +38,36 @@ fail() { echo "ESEC: $*" >&2; exit 1; }
 
 # momente fixe: "AAAA-LL-ZZ HH:MM:SS UTC" => ora Europe/Bucharest asteptata + in/afara ferestrei (scrise de mana)
 MOMENTE='2026-01-15 20:30:00|22:30:00|in
-2026-01-15 18:59:59|20:59:59|afara
+2026-01-15 13:59:59|15:59:59|afara
+2026-01-15 14:00:00|16:00:00|in
+2026-01-15 18:59:59|20:59:59|in
 2026-01-15 19:00:00|21:00:00|in
 2026-01-15 03:59:59|05:59:59|in
 2026-01-15 04:00:00|06:00:00|afara
 2026-07-15 18:30:00|21:30:00|in
-2026-07-15 17:59:59|20:59:59|afara
+2026-07-15 12:59:59|15:59:59|afara
+2026-07-15 13:00:00|16:00:00|in
+2026-07-15 17:59:59|20:59:59|in
 2026-07-15 02:59:59|05:59:59|in
 2026-07-15 03:00:00|06:00:00|afara
 2026-03-28 23:30:00|01:30:00|in
 2026-03-29 00:59:59|02:59:59|in
 2026-03-29 01:00:00|04:00:00|in
+2026-03-29 12:59:59|15:59:59|afara
+2026-03-29 13:00:00|16:00:00|in
 2026-10-25 00:59:59|03:59:59|in
 2026-10-25 01:00:00|03:00:00|in
+2026-10-25 13:59:59|15:59:59|afara
+2026-10-25 14:00:00|16:00:00|in
 2026-11-22 12:00:00|14:00:00|afara
 2027-03-28 00:59:59|02:59:59|in
 2027-03-28 01:00:00|04:00:00|in
+2027-03-28 12:59:59|15:59:59|afara
+2027-03-28 13:00:00|16:00:00|in
 2027-10-31 00:59:59|03:59:59|in
 2027-10-31 01:00:00|03:00:00|in
+2027-10-31 13:59:59|15:59:59|afara
+2027-10-31 14:00:00|16:00:00|in
 2025-12-31 22:00:00|00:00:00|in'
 
 # verifica <biblioteca> — toate verificarile; iese cu 1 la prima abatere (mesajul pe stderr). Ruleaza intr-un subshell (sursa separata).
@@ -59,8 +75,7 @@ verifica() (
   . "$1"
   [ "$AG_PLAFON_MS" = 5000 ] || { echo "AG_PLAFON_MS = $AG_PLAFON_MS, asteptat 5000" >&2; exit 1; }
   [ "$AG_PLAFON_EXTINS_MS" = 15000 ] || { echo "AG_PLAFON_EXTINS_MS = $AG_PLAFON_EXTINS_MS, asteptat 15000" >&2; exit 1; }
-  [ "$AG_FEREASTRA_DE" = 21:00:00 ] && [ "$AG_FEREASTRA_PANA" = 06:00:00 ] && [ "$AG_FEREASTRA_FUS" = Europe/Bucharest ] \
-    || { echo "fereastra $AG_FEREASTRA_DE-$AG_FEREASTRA_PANA $AG_FEREASTRA_FUS, asteptat 21:00:00-06:00:00 Europe/Bucharest" >&2; exit 1; }
+  # (constantele ferestrei se compara DUPA probele semantice - momente fixe, granite -, ca mutantii pe ora sa fie prinsi de verdict, nu de text)
   # ag_plafon_ok
   ag_plafon_ok "" >/dev/null 2>&1 || { echo "ag_plafon_ok '' trebuie acceptat" >&2; exit 1; }
   ag_plafon_ok 5000 >/dev/null 2>&1 || { echo "ag_plafon_ok 5000 trebuie acceptat" >&2; exit 1; }
@@ -81,16 +96,19 @@ verifica() (
     [ "$f" = "$fer" ] || { echo "$utc UTC ($h): $f, asteptat $fer" >&2; exit 1; }
   done <<<"$MOMENTE"
   # granitele ferestrei direct pe ora
-  for p in 20:59:59:afara 21:00:00:in 23:59:59:in 00:00:00:in 05:59:59:in 06:00:00:afara 12:00:00:afara; do
+  for p in 15:59:59:afara 16:00:00:in 16:00:01:in 20:59:59:in 21:00:00:in 23:59:59:in 00:00:00:in 05:59:59:in 06:00:00:afara 12:00:00:afara; do
     h="${p%:*}"; fer="${p##*:}"
     if ag_fereastra_in "$h"; then f=in; else f=afara; fi
     [ "$f" = "$fer" ] || { echo "ag_fereastra_in $h: $f, asteptat $fer" >&2; exit 1; }
   done
-  for h in "" 7:00:00 "21:00" 24:00:00 "21:00:00 " abc; do
+  for h in "" 7:00:00 "16:00" 24:00:00 "16:00:00 " abc; do
     rc=0; ag_fereastra_in "$h" || rc=$?
     [ "$rc" = 2 ] || { echo "ag_fereastra_in '$h': cod $rc, asteptat 2 (forma invalida)" >&2; exit 1; }
   done
   ! ag_ora_bucuresti abc >/dev/null 2>&1 || { echo "ag_ora_bucuresti abc trebuie refuzat" >&2; exit 1; }
+  # constantele ferestrei (dupa probele semantice de mai sus)
+  [ "$AG_FEREASTRA_DE" = 16:00:00 ] && [ "$AG_FEREASTRA_PANA" = 06:00:00 ] && [ "$AG_FEREASTRA_FUS" = Europe/Bucharest ] \
+    || { echo "fereastra $AG_FEREASTRA_DE-$AG_FEREASTRA_PANA $AG_FEREASTRA_FUS, asteptat 16:00:00-06:00:00 Europe/Bucharest" >&2; exit 1; }
   # „acum”: ag_fereastra_ok = acelasi verdict
   h="$(ag_ora_bucuresti)"; rc=0; m="$(ag_fereastra_ok 2>&1)" || rc=$?
   if ag_fereastra_in "$h"; then
@@ -139,7 +157,7 @@ CAZURI
     if [ -z "$frag" ]; then ok=0; [ -z "$m" ] || ok=1; else ok=0; [[ "$m" == *"$frag"* ]] || ok=1; fi
     [ "$rc" = "$cod" ] && [ "$ok" = 0 ] || { echo "ag_plafon_garda '$pl' '$ex' '$co' '$ac' la $acum: cod $rc, '$m' (asteptat $cod, '${frag:-gol}')" >&2; exit 1; }
   done <<'CAZURI'
-15000|1|1|01.12.2026 Razvan (chat)|zi|0|plafon EXTINS 15000 ms ZIUA, cu acordul owner-ului (01.12.2026 Razvan (chat)): fereastra 21:00:00-06:00:00 nu se verifica
+15000|1|1|01.12.2026 Razvan (chat)|zi|0|plafon EXTINS 15000 ms ZIUA, cu acordul owner-ului (01.12.2026 Razvan (chat)): fereastra 16:00:00-06:00:00 nu se verifica
 15000|1|1|2026-12-01 Razvan, chat|noapte|0|ZIUA, cu acordul owner-ului
 15000|1|0|01.12.2026 Razvan|zi|0|
 15000|1|1||zi|2|PLAFON_EXTINS_FEREASTRA: ora Europe/Bucharest e 12:00:00
@@ -300,11 +318,12 @@ SQLBUN
 )
 
 verifica "$LIB" || fail 'biblioteca reala nu trece verificarile'
-echo "PLX_LIB: constante (5000 / 15000, 21:00:00-06:00:00 Europe/Bucharest), ag_plafon_ok, $(grep -c . <<<"$MOMENTE") momente fixe (iarna / vara / trecerile 2026 + 2027), granitele ferestrei, acum ($(bash -c '. "$1"; ag_ora_bucuresti' _ "$LIB")), textul serverului; runda 20: garda cu acordul de zi (12 cazuri), ag_zi_acord_ok, ag_zi_vechi_ok, ag_zi_relatii (artefact + manifest + explicite; r2: lexer SQL - 13 forme LOCK refuzate, 8 SQL dinamic, 4 finaluri neinchise; r3: 6 literale cu comentarii / escape-uri, CR izolat refuzat, CRLF permis; formele acceptate cu lista / ONLY / comentarii; eticheta citata, set gol), ag_zi_sql"
+echo "PLX_LIB: constante (5000 / 15000, 16:00:00-06:00:00 Europe/Bucharest), ag_plafon_ok, $(grep -c . <<<"$MOMENTE") momente fixe (iarna / vara / trecerile 2026 + 2027), granitele ferestrei, acum ($(bash -c '. "$1"; ag_ora_bucuresti' _ "$LIB")), textul serverului; runda 20: garda cu acordul de zi (12 cazuri), ag_zi_acord_ok, ag_zi_vechi_ok, ag_zi_relatii (artefact + manifest + explicite; r2: lexer SQL - 13 forme LOCK refuzate, 8 SQL dinamic, 4 finaluri neinchise; r3: 6 literale cu comentarii / escape-uri, CR izolat refuzat, CRLF permis; formele acceptate cu lista / ONLY / comentarii; eticheta citata, set gol), ag_zi_sql"
 
 # mutantii: pe o copie, fiecare inlocuire exact o data (separatorul campurilor e „~”: textele contin „|” si „||”)
 n=0
-while IFS='~' read -r et din in_; do
+# al 4-lea camp (optional) = motivul ASTEPTAT al esecului mutantului (fragment din ultima linie a jurnalului): mutantul trebuie prins de ACEA verificare
+while IFS='~' read -r et din in_ ast; do
   n=$((n + 1)); M="$TMP/m$n.sh"
   [ "$(grep -cF -- "$din" "$LIB")" = 1 ] || fail "mutantul $n ($et): textul '$din' nu apare exact o data in biblioteca (proba nefunctionala)"
   python3 - "$LIB" "$M" "$din" "$in_" <<'PY'
@@ -316,10 +335,13 @@ open(out, "w", encoding="utf-8", newline="\n").write(t.replace(din, in_))
 PY
   cmp -s "$LIB" "$M" && fail "mutantul $n ($et) nu s-a aplicat"
   if verifica "$M" >"$TMP/m$n.log" 2>&1; then cat "$TMP/m$n.log"; fail "mutantul $n ($et) NU e prins"; fi
+  [ -z "$ast" ] || [[ "$(tail -n 1 "$TMP/m$n.log")" == *"$ast"* ]] || { cat "$TMP/m$n.log"; fail "mutantul $n ($et) e prins de alta verificare decat cea asteptata ('$ast')"; }
   echo "  mutant $n prins: $et -> $(tail -n 1 "$TMP/m$n.log")"
 done <<'EOF'
 fara ora de vara~of=2; if [ "$e" -ge "$dst0" ] && [ "$e" -lt "$dst1" ]; then of=3; fi~of=2
-fereastra de la 20:00~AG_FEREASTRA_DE=21:00:00~AG_FEREASTRA_DE=20:00:00
+fereastra de la 15:00~AG_FEREASTRA_DE=16:00:00~AG_FEREASTRA_DE=15:00:00~2026-01-15 13:59:59 UTC (15:59:59): in, asteptat afara
+fereastra de la 16:00:01 (granita 16:00:00 exclusa)~AG_FEREASTRA_DE=16:00:00~AG_FEREASTRA_DE=16:00:01~2026-01-15 14:00:00 UTC (16:00:00): afara, asteptat in
+fereastra inapoi de la 21:00~AG_FEREASTRA_DE=16:00:00~AG_FEREASTRA_DE=21:00:00~2026-01-15 14:00:00 UTC (16:00:00): afara, asteptat in
 06:00:00 inclus in fereastra~[[ "$1" < "$AG_FEREASTRA_PANA" ]]~{ [[ "$1" < "$AG_FEREASTRA_PANA" ]] || [ "$1" = "$AG_FEREASTRA_PANA" ]; }
 extins accepta orice valoare~[ "$1" = "$AG_PLAFON_EXTINS_MS" ] || {~[ -n "$1" ] || {
 ultima duminica din martie = mereu 31~lu_m=$((31 - $(date -u -d "$an-03-31" +%u) % 7))~lu_m=31

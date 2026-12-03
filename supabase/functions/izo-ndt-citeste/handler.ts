@@ -126,7 +126,7 @@ Reguli:
 - data_inspectie = data inspecției tipărită pe rând; dacă rândul nu are dată proprie, null (nu copia data buletinului). Format AAAA-LL-ZZ; o dată ambiguă = null + mențiune în "incerte".
 - start_mm, end_mm, lungime_mm, inaltime_mm, adancime_mm = indicațiile tipărite, în milimetri, ca numere JSON cu punct zecimal; fără indicație = null. Nu calcula nimic (nu deduce lungimea din start și end).
 - observatii = textul din coloana de observații / tipul defectului, copiat; cel mult 500 de caractere; altfel null.
-- antet: numar și data = numărul și data buletinului; tronson = tronsonul tipărit (de exemplu „TR12”); metoda = metoda tipărită; firma = laboratorul emitent.
+- antet: numar și data = numărul și data buletinului; tronson = tronsonul tipărit (de exemplu „TR12”); metoda = codul scurt al metodei (PM, PA-UT, UT, RT, VT, PT etc.) când buletinul examinează o singură metodă, chiar dacă o scrie lung (de exemplu „Examinare cu pulberi magnetice” = PM); altfel null și o mențiune în "incerte"; firma = laboratorul emitent.
 - nr_randuri_tiparit = numărul de suduri / rânduri TIPĂRIT în document (ultimul nr. crt. sau un total „suduri examinate”), doar dacă e tipărit; altfel null. Nu îl calculezi.
 - partial = true dacă nu ai putut citi tot tabelul (pagini ilizibile, tabel tăiat, rânduri acoperite); pagini_necitite = numerele paginilor (de la 1) pe care nu le-ai putut citi.
 - incerte = câte un text scurt (cel mult 500 de caractere) pentru fiecare valoare nesigură, cu numărul rândului de la 1, de exemplu „Rând 12: cod_raw, cifra 6 sau 8”.
@@ -179,6 +179,19 @@ function rezultatOpt(v: unknown, cale: string): 'acceptat' | 'respins' | null {
   if (r === undefined) return refuz(`${cale}: rezultat necunoscut`)
   return r
 }
+// Metoda tipărită peste 40 de caractere (buletinele 2025 scriu denumirea lungă): NU se ghicește codul (Jakarinos #1258 r1–r2:
+// orice potrivire pe text dă și coduri greșite). Metoda = null, textul tipărit păstrat întreg în „incerte” (L12); omul alege metoda
+// la încărcare, iar garda antetului compară doar o metodă citită. Prefix + text ≤ 500 (limita din fn_sud_citire_valida); altfel refuz.
+export const PREFIX_METODA_LUNGA = 'Antet: metoda tipărită: '
+export const MAX_METODA_LUNGA = 500 - '„”'.length - PREFIX_METODA_LUNGA.length
+export function metodaDinAntet(v: unknown): { metoda: string | null; incert: string | null } {
+  if (v === undefined || v === null) return { metoda: null, incert: null }
+  if (typeof v !== 'string') return refuz('antet.metoda: trebuie text')
+  const t = v.trim()
+  if (t.length <= 40) return { metoda: t || null, incert: null }
+  if (t.length > MAX_METODA_LUNGA) return refuz(`antet.metoda: peste ${MAX_METODA_LUNGA} de caractere`)
+  return { metoda: null, incert: `${PREFIX_METODA_LUNGA}„${t}”` }
+}
 export const CHEI_ANTET = ['firma', 'metoda', 'numar', 'data', 'tronson', 'nr_randuri_tiparit', 'partial', 'pagini_necitite']
 export const CHEI_RAND = ['cod_raw', 'rezultat', 'data_inspectie', 'start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm', 'observatii']
 const INDICATII = ['start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm']
@@ -193,9 +206,12 @@ export function valideazaCitireNdt(raw: string) {
   if (typeof a.partial !== 'boolean') refuz('antet.partial: trebuie true / false')
   if (!Array.isArray(a.pagini_necitite) || a.pagini_necitite.length > 1000) refuz('antet.pagini_necitite: trebuie listă (cel mult 1000)')
   const pagini = (a.pagini_necitite as unknown[]).map((x, i) => intregOpt(x, 1, 10000, `antet.pagini_necitite[${i}]`) ?? refuz(`antet.pagini_necitite[${i}]: lipsă`))
+  // Buletinele din 2025 tipăresc denumirea lungă a metodei (sud_citiri 18–21: „antet.metoda: peste 40”). Plafonul de 40 e și în BD
+  // (fn_sud_citire_valida, 20270115b), deci nu se ridică aici: peste 40 = null + textul întreg în „incerte” (metodaDinAntet).
+  const metodaAntet = metodaDinAntet(a.metoda)
   const antet = {
     firma: textOpt(a.firma, 200, 'antet.firma'),
-    metoda: textOpt(a.metoda, 40, 'antet.metoda'),
+    metoda: metodaAntet.metoda,
     numar: textOpt(a.numar, 60, 'antet.numar'),
     data: dataOpt(a.data, 'antet.data'),
     tronson: textOpt(a.tronson, 60, 'antet.tronson'),
@@ -224,6 +240,7 @@ export function valideazaCitireNdt(raw: string) {
   if (!Array.isArray(p.incerte) || p.incerte.length > 2000) return refuz('incerte: trebuie listă (cel mult 2000)')
   // Un text gol nu poartă informație; orice alt element se păstrează întreg sau refuză citirea.
   const incerte = p.incerte.map((x: unknown, i: number) => textOpt(x, 500, `incerte[${i}]`)).filter((x): x is string => x !== null)
+  if (metodaAntet.incert) { if (incerte.length >= 2000) refuz('incerte: peste 2000'); incerte.push(metodaAntet.incert) }
   // Formatul consumat de src/lib/izoNdt.js (comparaCitiri / semnaleCitire citesc partial și pagini_necitite la nivelul de sus):
   // aceleași valori validate stau și în antet (formatul promptului), și sus — altfel o citire parțială ar părea completă (L12).
   return { antet, randuri, incerte, partial: antet.partial, pagini_necitite: [...pagini] }

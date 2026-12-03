@@ -407,10 +407,13 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
   const TPX = citeste('scripts/test_livrare_plafon_extins.sh')
   const PGX = citeste('scripts/pglite/test_plafon_extins_local.mjs')
   const TOATE = citeste('scripts/test_livrare_l15_local_toate.sh')
-  it('o singura definitie: AG_PLAFON_MS = 5000 (neschimbat), AG_PLAFON_EXTINS_MS = 15000, fereastra 21:00:00-06:00:00 Europe/Bucharest', () => {
+  it('o singura definitie: AG_PLAFON_MS = 5000 (neschimbat), AG_PLAFON_EXTINS_MS = 15000, fereastra 16:00:00-06:00:00 Europe/Bucharest (03.12.2026)', () => {
     expect(LIB.match(/^AG_PLAFON_MS=(\d+)$/m)[1]).toBe('5000')
     expect(LIB.match(/^AG_PLAFON_EXTINS_MS=(\d+)$/m)[1]).toBe('15000')
-    expect(LIB.match(/^AG_FEREASTRA_DE=(\S+)/m)[1]).toBe('21:00:00')
+    expect(LIB.match(/^AG_FEREASTRA_DE=(\S+)/m)[1]).toBe('16:00:00')
+    // L19: o singura definitie a capatului de inceput (nicio a doua atribuire, nici in alt script al livrarii)
+    expect(LIB.match(/^\s*AG_FEREASTRA_DE=/gm).length).toBe(1)
+    for (const [t, n] of [[RUN, 'runner'], [MAN, 'generator'], [VAL, 'validator']]) expect(/AG_FEREASTRA_DE=|\b16:00:00\b|\b21:00:00\b/.test(t.replace(/^\s*#.*$/gm, '')), n + ' fara ora ferestrei in cod').toBe(false)
     expect(LIB.match(/^AG_FEREASTRA_PANA=(\S+)/m)[1]).toBe('06:00:00')
     expect(LIB.match(/^AG_FEREASTRA_FUS=(\S+)$/m)[1]).toBe('Europe/Bucharest')
     // nicio alta definitie a valorilor in runner / generator / validator / verificator (valoarea vine din biblioteca)
@@ -418,7 +421,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
     // documentul spune aceleasi valori
     expect(DOC).toContain('AG_PLAFON_EXTINS_MS')
     expect(DOC).toMatch(/15\.?000 ms/)
-    expect(DOC).toContain('21:00')
+    expect(DOC).toContain('[16:00:00, 06:00:00)')
     expect(DOC).toContain('06:00')
     expect(DOC).toContain('Europe/Bucharest')
   })
@@ -513,6 +516,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       '20270124a_izometrie_cod_sudura_v3',   // + 20270124a (normalizatorul v3: seriile SA / SW / SR, BIS / NOU; aceeași amprentă globală, după 20270120a / 20270121a)
       '20270125a_izometrie_cod_sudura_v31',   // + 20270125a (normalizatorul v3.1: traversarea de drum „TD<n>”; aceeași amprentă globală, după 20270124a)
       '20270126a_ctc_wps_sudori',   // + 20270126a (CTC S9a, WPS / sudori: proba cu ROLLBACK pe producție din 02.12.2026 a depășit 5000 ms de două ori)
+      '20270128a_izometrie_ndt_impartiri',   // + 20270128a (împărțirea PDF-urilor NDT, sud_impartiri, PR #1255 r2: aceeași amprentă globală Izometrie)
       '20270129a_ctc_subtraversari',   // + 20270129a (CTC S6, subtraversările: plafonul extins din start, regula din brief după 20270126a)
       '20270130a_ctc_subtraversari_tcf_planse',   // + 20270130a (CTC S6+, TCF + lista de planșe: aceeași regulă ca 20270129a)
       '20270130b_ctc_acces_proiect_carte']) {   // + 20270130b (CTC: accesul la proiectul cărții în RPC-urile S0a / S0b: aceeași regulă ca 20270130a)
@@ -527,7 +531,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       expect(r, m + ' revenire').not.toContain('--plafon-extins')
     }
     // nicio alta migrare / revenire nu declara optiunea
-    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270129a|20270130a|20270130b)_/.test(f))
+    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270130a|20270130b)_/.test(f))
     for (const f of toate) expect(citeste('supabase/migrations/' + f), f).not.toContain('--plafon-extins')
   })
   it('testele: forma (runda 18), biblioteca cu mutanti, PGlite pe textul serverului, in lista locala; documentul descrie decizia si limitele', () => {
