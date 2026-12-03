@@ -257,8 +257,10 @@ describe('DOCX „la SL” sintetic → PV-uri', () => {
     })
     expect(pvs[1].numar).toEqual({ fara_numar: true })
     expect(pvs[1].motive).toEqual([{ cod: 'km_in_afara_tronsonului', detaliu: '35000 m, 40000 m' }])
-    expect(pvs[2].motive.map(m => m.cod).sort()).toEqual(['faza_nerecunoscuta', 'paragraf_nerecunoscut'])
-    expect(pvs[2].localizare.tip).toBe('ca_in_document')
+    // faza nerecunoscută care pomenește un tronson: nici textul, nici dosarul nu dau tronsonul (r16), deci km fără limite
+    expect(pvs[2].motive.map(m => m.cod).sort()).toEqual(['faza_nerecunoscuta', 'paragraf_nerecunoscut', 'tronson_necitit'])
+    expect(pvs[2].tronson).toBeNull()
+    expect(pvs[2].localizare.tip).toBe('interval')
     expect(pvs[2].observatii).toContain('fără „Se poate trece la”')
     expect(pvs[3]).toMatchObject({ faza: { cod: 'CURATARE_SUDURI' }, cantitati: { n_suduri: 12 }, concluzii: 'Prima fraza.\nA doua fraza a concluziilor.' })
   })
@@ -463,10 +465,38 @@ describe('regresii review r1 (Jakarinos)', () => {
       const r = citesteSursa(baza(`curatare suprafete metalice din zona sudurilor TR1 S1 ÷ TR1 ${cap} - TRONSON 1`), { subsol: 'CTC' }).pv[0]
       expect(r.stare, cap).toBe('de_verificat')
       expect(r.cantitati, cap).toEqual({})
-      expect(r.motive.map(m => m.cod), cap).toEqual(['faza_in_afara_formei', 'tronson_necunoscut'])
+      expect(r.motive.map(m => m.cod), cap).toEqual(['faza_in_afara_formei', 'tronson_necitit'])
+      expect(r.tronson, cap).toBeNull()
     }
     const ok = citesteSursa(baza('curatare suprafete metalice din zona sudurilor TR1 S1 ÷ TR1 S5 - 5 buc - TRONSON 1'), { subsol: 'CTC' }).pv[0]
     expect(ok).toMatchObject({ stare: 'sigur', tronson: { cod: 'T1', sursa: 'text' }, cantitati: { n_suduri: 5, intervale_suduri_brut: ['TR1 S1 ÷ TR1 S5'] } })
+  })
+  it('r16: eticheta „Elemente de identificare” e exactă (nu înghite text până la „:”); faza în afara formei nu ia tronsonul din dosar', () => {
+    const pvCu = (ident, faza = 'executie sant conducta - TRONSON 1') => citesteSursa(['PROCES - VERBAL LUCRARILOR CE DEVIN ASCUNSE', 'Nr. 1 Data 01.02.2026',
+      `Faza din lucrare supusa verificarii: ${faza}`, ident, 'Verificarile s-au facut pe baza proiectului nr. 1/2020 si a planselor nr. Plan X',
+      'Concluzii: Conform.', 'Se poate trece la: pat.'], { subsol: 'CTC', cale: 'X:/TRONSON 1/f.docx' }).pv[0]
+    const a = pvCu('Elemente de identificare km1+000 - km1+100: km2+000 - km2+100')
+    expect(a.stare).toBe('de_verificat')
+    expect(a.localizare).toBeNull()
+    expect(a.texte_brute.identificare).toBe('km1+000 - km1+100: km2+000 - km2+100')
+    expect(a.motive).toEqual([{ cod: 'km_ilizibili', detaliu: 'text în afara formei: : KM2+000 - KM2+100' }])
+    for (const e of ['Elemente de identificare ( sector , portiune , ax , cota , etc. ) : : km1+000 - km1+100', 'Elemente de identificare ( sector ) : km1+000 - km1+100',
+      'Elemente de identificare ( km0+500 ) : km1+000 - km1+100', 'Elemente de identificare sector 3: km1+000 - km1+100']) {
+      expect(pvCu(e).stare, e).toBe('de_verificat')
+    }
+    for (const e of ['Elemente de identificare ( sector , portiune , ax , cota , etc. ) : km1+000 - km1+100', 'Elemente de identificare: km1+000 - km1+100',
+      'Elementele de identificare (sector, portiune, ax, cota, etc.): km1+000 - km1+100', 'Elemente de identificare km1+000 - km1+100']) {
+      expect(pvCu(e), e).toMatchObject({ stare: 'sigur', localizare: { segmente: [{ de_la_m: 1000, pana_la_m: 1100 }] } })
+    }
+    const f = pvCu('Elemente de identificare: km1+000 - km1+100', 'executie sant conducta - TRONSON 2…')
+    expect(f.tronson).toBeNull()
+    expect(f.motive.map(m => m.cod)).toEqual(['faza_in_afara_formei', 'tronson_necitit'])
+    expect(f.motive[1].detaliu).toBe('faza pomenește un tronson în afara formei; dosarul: T1')
+    // „:” în plus după eticheta fazei nu se mai scoate: faza iese din formă
+    const g = pvCu('Elemente de identificare: km1+000 - km1+100', ': executie sant conducta - TRONSON 1')
+    expect(g.motive.map(m => m.cod)).toEqual(['faza_in_afara_formei', 'tronson_necitit'])
+    // faza în afara formei care NU pomenește tronsonul: rămâne dosarul (sursa „dosar”)
+    expect(pvCu('Elemente de identificare: km1+000 - km1+100', 'executie sant conducta X').tronson).toEqual({ cod: 'T1', sursa: 'dosar' })
   })
   it('r6: localizarea doar în forma „[între] km a – km b” / „[la] km a” (listă albă, tot textul)', () => {
     for (const t of ['km1+000 sau km1+100', 'intre km1+000 ori km1+100', 'aprox. km1+000', 'km1+000 (traversare drum)', 'intre km1+000 – km1+100 – km1+200',
@@ -626,7 +656,7 @@ describe('r15: proprietate — afix lângă o valoare citită', () => {
     ['data (sfârșit de interval)', '17.07.2025 – ⟦19.07.2025⟧', data],
   ]
   const CARACTERE = ['.', ',', '/', '÷', '-', 'A', 'R', 'x', 'ș', '0', '2', '9']
-  const AFIXE = [...CARACTERE, '. 2', '.2', '- 6', '-6', '/1', ',5', '.5', '÷ 3', 'BIS', 'A2', '2A', '..', '--', 'S5', 'TR2']
+  const AFIXE = [...CARACTERE, '. 2', '.2', '- 6', '-6', '/1', ',5', '.5', '÷ 3', 'BIS', 'A2', '2A', '..', '--', 'S5', 'TR2', '…', '–', '—']
   const gol = /^[^\p{L}\p{N}]+$/u
   it.each(CAZURI)('%s', (nume, sablon, citeste) => {
     const [pre, rest] = sablon.split('⟦'), [tok, post] = rest.split('⟧')
@@ -634,7 +664,7 @@ describe('r15: proprietate — afix lângă o valoare citită', () => {
     expect(v0, 'forma de bază trebuie să fie acceptată').not.toBeNull()
     let probe = 0
     for (const a of AFIXE) {
-      if (citeste === nr && /^[.]+$/.test(a)) continue   // punctele formularului din jurul numărului
+      if (citeste === nr && /^[.…]+$/.test(a)) continue   // punctele formularului din jurul numărului
       for (const [v, lipit] of [[a, true], [a + ' ', false], [' ' + a, null], [' ' + a + ' ', false]]) {
         // înainte: lipit de valoare dacă nu se termină cu spațiu; după: lipit dacă nu începe cu spațiu
         for (const [t, glued] of [[pre + v + tok + post, lipit !== false && !v.endsWith(' ')], [pre + tok + v + post, !v.startsWith(' ')]]) {

@@ -9,7 +9,7 @@ import { main, iesireInterzisa, indiciuNume } from './citeste.mjs'
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 const p = t => `<w:p><w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`
 const PV = (data, faza, km) => [p('PROCES – VERBAL PENTRU VERIFICAREA CALITATII'), p('LUCRARILOR CE DEVIN ASCUNSE'), p(`Nr. …………. Data ${data}`),
-  p(`Faza din lucrare supusa verificarii : ${faza}`), p(`Elemente de identificare ( sector ) : ${km}`),
+  p(`Faza din lucrare supusa verificarii : ${faza}`), p(`Elemente de identificare ( sector , portiune , ax , cota , etc. ) : ${km}`),
   p('Verificarile s-au facut pe baza prevederilor proiectului nr. 0/2020 si a planselor nr. : Plan sau a dispozitiei de santier nr. … din data …'),
   p('Concluzii : Conform.'), p('Se poate trece la : urmatoarea')].join('')
 async function docx(corp) {

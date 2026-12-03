@@ -125,7 +125,9 @@ const RUBRICI = [
   ['nr', /^NR\b\.?/],
   ['data', /^DATA\b\s*:?/],
   ['faza', /^FAZA\s+DIN\s+LUCRARE(?:A)?\s+SUPUSA\s+VERIFICARII\b\s*:?/],
-  ['identificare', /^ELEMENTE(?:LE)?\s+DE\s+IDENTIFICARE\b[^:]*:?/],
+  // eticheta EXACTĂ a formularului („Elemente de identificare ( sector , portiune , ax , cota , etc. ) :”); orice alt text
+  // înaintea „:” rămâne în valoare și o scoate din forma km-ilor (nu se înghite nimic până la primul „:”)
+  ['identificare', /^ELEMENTE(?:LE)?\s+DE\s+IDENTIFICARE(?:\s*\(\s*SECTOR\s*,\s*PORTIUNE\s*,\s*AX\s*,\s*COTA\s*,\s*ETC\.?\s*\))?\s*:?/],
   ['verificari', /^VERIFICARILE\s+S-?AU\s+FACUT\b/],
   ['concluzii', /^CONCLUZI(?:I|E)\b\s*:?/],
   ['se_poate', /^SE\s+POATE\s+TRECE\s+LA\b\s*:?/],
@@ -201,7 +203,8 @@ export function citesteData(brut) {
 // în text liber și nu se adaugă gărzi pe cazuri: ce nu e în gramatică, nu e sigur (îl verifică inginerul CTC).
 // Excepții scrise în gramatică (nu „reparații”): punctele formularului din jurul numărului PV și punctul final al rubricii.
 const T = String.raw
-const normRubrica = s => spatii(normalizeazaText(s))
+// („…” = trei puncte în gramatică, nu punctul final al rubricii: „TRONSON 2…” e în afara formei)
+const normRubrica = s => spatii(normalizeazaText(String(s ?? '').replace(/…/g, '...')))
 const restInAfara = (n, poz) => `text în afara formei: ${fragment(n.slice(poz), 50) || '(nimic)'}`
 
 // km în „Elemente de identificare”: „km1+584”, „km 0 + 834”, zecimale opționale (1–3 cifre). Metrii = EXACT 3 cifre
@@ -513,8 +516,9 @@ export function citesteBloc(bloc, ctx) {
   }
 
   // faza: codul din catalog, tronsonul, subtraversarea, obiectul, cantitățile
-  const fazaText = campuri.faza !== undefined ? spatii(campuri.faza).replace(/^:\s*/, '') : null
-  let faza = null, tronson = null, tronsonText = null, subtraversare = null, obiect = null, cantitati = {}
+  // (tot textul de după eticheta exactă intră în gramatică; un „:” în plus — „verificării : : …” — rămâne și scoate faza din formă)
+  const fazaText = campuri.faza !== undefined ? spatii(campuri.faza) : null
+  let faza = null, tronson = null, tronsonText = null, formaFaza = false, subtraversare = null, obiect = null, cantitati = {}
   if (fazaText === null) motive.push(motiv('faza_negasita'))
   else {
     const f = clasificaFaza(fazaText)
@@ -526,6 +530,7 @@ export function citesteBloc(bloc, ctx) {
       const g = citesteFaza(fazaText, f.cod)
       if (g.motiv) motive.push(motiv('faza_in_afara_formei', g.motiv))
       else {
+        formaFaza = true
         tronsonText = g.tronson
         if (g.subtraversare) subtraversare = { cod: g.subtraversare, sursa: 'text' }
         obiect = g.obiect
@@ -534,8 +539,11 @@ export function citesteBloc(bloc, ctx) {
     }
   }
   // textul (citit în formă completă) scrie tronsonul: el decide (contra dosarului = fără tronson, cu motiv); altfel: dosarul
-  // (sursa „dosar” — folderul „TRONSON n”, nu o citire din text)
+  // (sursa „dosar” — folderul „TRONSON n”, nu o citire din text). Dacă faza NU are forma completă dar pomenește un tronson,
+  // nu se poate dovedi că textul nu contrazice dosarul → fără tronson (nici din dosar), cu motiv.
+  const tronsonNecitit = fazaText !== null && !formaFaza && /TRONSON/.test(normalizeazaText(fazaText))
   if (tronsonText && ctx.tronson_cale && tronsonText !== ctx.tronson_cale) motive.push(motiv('tronson_contradictoriu', `text ${tronsonText}, dosar ${ctx.tronson_cale}`))
+  else if (tronsonNecitit) motive.push(motiv('tronson_necitit', `faza pomenește un tronson în afara formei${ctx.tronson_cale ? `; dosarul: ${ctx.tronson_cale}` : ''}`))
   else if (tronsonText) tronson = { cod: tronsonText, sursa: 'text' }
   else if (ctx.tronson_cale) tronson = { cod: ctx.tronson_cale, sursa: 'dosar' }
   else motive.push(motiv('tronson_necunoscut'))
