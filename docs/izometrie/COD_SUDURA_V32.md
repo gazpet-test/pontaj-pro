@@ -64,7 +64,18 @@ migrare): `SW65/2`, `SW65 / 2`, `SW65/⏎2` sunt „/<cifră>”; `SW65/`, `SW65
 - `format` → `suplimentara_fara_numar`: `SW65/`, `T10SW65/`, `T10SW65 /`;
 - `td_format` → `suplimentara_fara_numar`: aceeași formă pe un cod cu traversare (`TR10 TD14 SW65/`, `T10S65#SW@TD14 /`), unde v3.1 dă `td_format`
   în loc de `format`. Migrarea le rafinează pe amândouă în același `IF` (`v_mot IN ('format', 'td_format')`); proba r4 a găsit-o pe a doua
-  (82 de coduri din tabel + setul generat) — e aceeași excepție, scrisă explicit aici ca să rămână o listă închisă.
+  (82 de coduri din tabel + setul generat) — e aceeași excepție, scrisă explicit aici ca să rămână o listă închisă. **Perechea e acceptată
+  explicit de coordonator (decizia chat-ului din 03.12.2026, runda 5)**: aceeași natură ca prima — „/” fără cifră pe forma cu TD; starea, cheia
+  și restul câmpurilor rămân identice.
+
+**Forma excepției, impusă de probă (runda 5, Jakarinos P2 r4)**: o pereche din listă e acceptată DOAR dacă textul brut (1) trece garda
+normalizatorului — aceeași clasă ca `v_g` din migrare, `^[ -~]*$` (ASCII tipăribil și spațiul simplu; fără tab, sfârșit de rând, NBSP, U+2009
+sau alt caracter non-ASCII) —, (2) are „/” la capăt (după el doar spații simple) și (3) nu are „/<cifră>”. Aceeași schimbare de motiv pe orice
+alt text cu „/” fără cifră (`SW65/RR`, `SW65/A`, `SW65/A1`, `T10SW65 / R`, `SW65/-`, `SW65⇥/`, `SW65/<NBSP>`, `SW65/⏎`) pică proba. Predicatul
+e verificat înaintea parității pe perechi scrise de mână (7 pozitive = formele de mai sus; 20 de negative: rest după „/”, text negardat, altă
+stare, altă cheie, altă pereche, cod fără „/”), iar trei mutanți ai predicatului (forma r4 fără gardă și fără „/” la capăt; doar fără gardă;
+doar fără „/” la capăt) pică toți. Pe datele probei nimic nu se schimbă: cele 112 excepții găsite (30 + 82) sunt toate în forma gardată cu
+„/” la capăt.
 
 Textul negardat (tab, sfârșit de rând, NBSP etc.) cu „/” fără cifră păstrează motivul v3.1 (`SW65/⏎` = `format`), deci acolo v3.2 = v3.1 EXACT.
 Orice altă abatere pe primele două clase pică proba (`EXCEPTII_COMPAT` în `scripts/pglite/test_ndt_import_cod_local.mjs`, aplicată pe tabel, pe

@@ -4,6 +4,8 @@
 // din scripts/ctc/ndt_import/cazuri_cod_sql.json.
 // v3.2 r4 (compatibilitatea, excepția acceptată de coordonator 03.12.2026): fără „/” = v3.1 EXACT; cu „/” dar fără „/<cifră>” = stare + cheie + câmpuri
 //   v3.1, motivul același sau perechea din lista ÎNCHISĂ EXCEPTII_COMPAT („/” fără număr → 'suplimentara_fara_numar'); pe tabel, setul generat și setul (c).
+// v3.2 r5: perechile din listă se acceptă DOAR pe textul gardat (ASCII tipăribil, garda normalizatorului) cu „/” la capăt; proba predicatului pe
+//   perechi ipotetice (pozitive + negative: „SW65/RR”, „SW65/A”, tab / NBSP / sfârșit de rând) rulează înaintea parității.
 // v3.2: „v3.2 = v3.1 EXACT (jsonb) pe tot ce v3.1 citește” (corpul v3.1 din 20270125a, sub alt nume), pe refuzurile v3.1 fără „/” același motiv, iar
 //   comparațiile v3 / v2 de mai jos rămân pe codurile fără „/” (setul v3 + v3.1 neschimbat) + un set nou de 22500 de coduri cu „/k” (sămânța 20270132:
 //   15000 amestecate, mai ales refuzuri, + 7500 de forme reale combinate).
@@ -68,18 +70,56 @@ const egal = (a, b) => JSON.stringify(sorteaza(a)) === JSON.stringify(sorteaza(b
 // Orice altă abatere pe (1) / (2) = eșec. Se aplică pe tabel, pe setul generat și pe setul de granițe (c).
 const SLASH_CIFRA = /\/[^A-Za-z0-9]*[0-9]/
 // lista ÎNCHISĂ: „/” fără număr după el („SW65/”, „T10SW65 /”) primește motivul precis în locul celui general v3.1; a doua pereche e aceeași
-// excepție pe codurile cu traversare (v3.1 dă 'td_format' în loc de 'format': „TR10 TD14 SW65/”) — migrarea rafinează ambele (același IF)
+// excepție pe codurile cu traversare (v3.1 dă 'td_format' în loc de 'format': „TR10 TD14 SW65/”) — migrarea rafinează ambele (același IF).
+// Ambele perechi sunt acceptate explicit de coordonator (03.12.2026; 'td_format' în runda 5).
 const EXCEPTII_COMPAT = new Set(['format→suplimentara_fara_numar', 'td_format→suplimentara_fara_numar'])
+// r5 (Jakarinos P2 r4): excepția se aplică DOAR formei pe care o descrie — textul BRUT trece garda normalizatorului (aceeași clasă ca în migrare,
+// v_g := p_raw ~ '^[ -~]*$': ASCII tipăribil + spațiul simplu, fără tab / sfârșit de rând / NBSP / alt non-ASCII) ȘI „/” e la capăt (după el doar
+// spații simple), ȘI nu are „/<cifră>”. Altfel („SW65/RR”, „SW65/A”, „SW65⇥/”, „SW65/<NBSP>”) orice schimbare de motiv = abatere.
+const GARDAT = /^[ -~]*$/
+const SLASH_TERMINAL = /\/ *$/
+const formaExceptie = s => GARDAT.test(s) && SLASH_TERMINAL.test(s) && !SLASH_CIFRA.test(s)
 const faraMotiv = o => Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'motiv'))
 const exceptiiGasite = {}, abateriPerechi = {}
-// null = compatibil; 'exceptie' = abaterea din lista închisă; altfel textul abaterii
-const compatV31 = (s, n, v31) => {
+// predicatul PUR (fără numărători; folosit și de proba negativă de mai jos): null = compatibil; 'exceptie' = abaterea din lista închisă; altfel textul
+const clasaCompat = (s, n, v31) => {
   if (egal(n, v31)) return null
   if (!String(s).includes('/')) return 'v3.2 ≠ v3.1 pe un cod fără „/”'
   const pereche = `${v31.motiv}→${n.motiv}`
-  if (n.stare === v31.stare && egal(faraMotiv(n), faraMotiv(v31)) && EXCEPTII_COMPAT.has(pereche)) { exceptiiGasite[pereche] = (exceptiiGasite[pereche] || 0) + 1; return 'exceptie' }
-  abateriPerechi[pereche] = (abateriPerechi[pereche] || 0) + 1
-  return `v3.2 ≠ v3.1 pe un cod cu „/” fără „/<cifră>” (în afara listei închise; pereche ${pereche})`
+  if (n.stare === v31.stare && egal(faraMotiv(n), faraMotiv(v31)) && EXCEPTII_COMPAT.has(pereche) && formaExceptie(String(s))) return 'exceptie'
+  return `v3.2 ≠ v3.1 pe un cod cu „/” fără „/<cifră>” (în afara excepției închise: pereche ${pereche}, text gardat ${GARDAT.test(String(s))}, „/” la capăt ${SLASH_TERMINAL.test(String(s))})`
+}
+const compatV31 = (s, n, v31) => {
+  const v = clasaCompat(s, n, v31)
+  if (v === null) return null
+  const pereche = `${v31.motiv}→${n.motiv}`
+  if (v === 'exceptie') exceptiiGasite[pereche] = (exceptiiGasite[pereche] || 0) + 1
+  else abateriPerechi[pereche] = (abateriPerechi[pereche] || 0) + 1
+  return v
+}
+// r5: proba PREDICATULUI pe perechi ipotetice (independentă de migrare: ieșirea v3.2 e scrisă de mână). Pozitivele = formele documentate ale
+// excepției; negativele = aceeași schimbare de motiv pe un text care NU e forma excepției (rest după „/”, text negardat) sau altă schimbare
+// (altă stare, altă pereche, cod fără „/”) — fiecare TREBUIE să dea abatere. Predicatul r4 (fără gardă / „/” la capăt) le lăsa pe primele să treacă.
+{
+  const ch = k => String.fromCharCode(k), TAB = ch(9), LF = ch(10), CR = ch(13), NBSP = ch(0xa0), THIN = ch(0x2009)
+  const ref = motiv => ({ stare: 'nepotrivit', motiv }), NOU = ref('suplimentara_fara_numar')
+  const poz = [['SW65/', 'format'], ['T10SW65/', 'format'], ['T10SW65 /', 'format'], ['T10SW65/  ', 'format'], ['GAZPET T10SW65/', 'format'],
+    ['TR10 TD14 SW65/', 'td_format'], ['T10S65#SW@TD14 /', 'td_format']]
+  const neg = [['SW65/RR', 'format', NOU], ['SW65/A', 'format', NOU], ['SW65/A1', 'format', NOU], ['T10SW65 / R', 'format', NOU], ['SW65/-', 'format', NOU],
+    ['TR10 TD14 SW65/RR', 'td_format', NOU], ['TR10 TD14 SW65/A', 'td_format', NOU],
+    ['SW65' + TAB + '/', 'format', NOU], ['SW65/' + TAB, 'format', NOU], ['SW65/' + NBSP, 'format', NOU], ['SW65' + NBSP + '/', 'format', NOU],
+    ['SW65/' + LF, 'format', NOU], ['SW65/' + CR + LF, 'format', NOU], ['SW65 /' + THIN, 'format', NOU], [TAB + 'TR10 TD14 SW65/', 'td_format', NOU],
+    ['SW65/', 'format', { stare: 'ok', cheie: 'T10S65#SW' }], ['SW65/', 'format', { ...NOU, cheie: 'T10S65#SW' }],
+    ['SW65/', 'serie_ambigua', NOU], ['SW65/', 'format', ref('suplimentara_format')], ['SW65', 'format', NOU]]
+  const rauPoz = poz.filter(([s, m]) => clasaCompat(s, NOU, ref(m)) !== 'exceptie')
+  const rauNeg = neg.filter(([s, m, n]) => { const v = clasaCompat(s, n, ref(m)); return v === null || v === 'exceptie' })
+  console.log(`proba predicatului de compatibilitate (r5): ${poz.length - rauPoz.length}/${poz.length} pozitive = excepție, `
+    + `${neg.length - rauNeg.length}/${neg.length} negative = abatere`)
+  if (rauPoz.length || rauNeg.length) {
+    for (const [s, m] of rauPoz) console.log(`  ✗ pozitiv respins: ${JSON.stringify(s)} (${m} → suplimentara_fara_numar)`)
+    for (const [s, m, n] of rauNeg) console.log(`  ✗ negativ acceptat: ${JSON.stringify(s)} (${m} → ${JSON.stringify(n)})`)
+    console.log('PARITATE_SQL_ESEC'); process.exit(1)
+  }
 }
 const ab = []
 let nTabCompat = 0, nTabExceptie = 0, nTabK = 0
