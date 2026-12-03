@@ -39,9 +39,13 @@ function argumente(argv) {
   return a
 }
 
+// Ieșirea nu poate fi pe NAS (Y:, Z:), Drive (G:) sau o cale de rețea (\\server, //server, \\?\Z:\…).
+// Se verifică ȘI textul dat, ȘI calea rezolvată: în afara Windows (ex. CI pe Linux) path.resolve('Y:/x')
+// dă '<cwd>/Y:/x', deci litera de unitate se vede doar în textul brut; pe Windows, o cale relativă
+// pornită de pe Z: se vede doar în calea rezolvată.
 export function iesireInterzisa(dir) {
-  const p = path.resolve(dir)
-  return /^[YZG]:/i.test(p) || /^\\\\/.test(p) || /^\/\//.test(dir)
+  const brut = String(dir)
+  return [brut, path.resolve(brut)].some(p => /^[YZG]:/i.test(p) || /^[\\/]{2}/.test(p))
 }
 
 const RX_NUME_PV = /(^|[^A-Z])(P\.?\s?V|PROCES)/i

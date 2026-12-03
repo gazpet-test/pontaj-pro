@@ -58,6 +58,12 @@ describe('citeste.mjs', () => {
     expect(iesireInterzisa('Y:/x')).toBe(true)
     expect(iesireInterzisa('z:\\x')).toBe(true)
     expect(iesireInterzisa('\\\\nas\\x')).toBe(true)
+    // aceleași răspunsuri pe Windows și pe Linux (CI): litera de unitate / calea de rețea din textul brut
+    expect(iesireInterzisa('//nas/x')).toBe(true)
+    expect(iesireInterzisa('\\\\?\\Z:\\x')).toBe(true)
+    expect(iesireInterzisa('g:relativ')).toBe(true)
+    expect(iesireInterzisa('C:/x')).toBe(false)
+    expect(iesireInterzisa('iesire_locala')).toBe(false)
     expect(iesireInterzisa(path.join(dir, 'ok'))).toBe(false)
     await expect(main(['--iesire', 'Z:/oriunde', path.join(dir, 'sursa')], { tacut: true })).rejects.toThrow(/NAS/)
   })
