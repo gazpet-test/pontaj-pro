@@ -25,5 +25,11 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts
+      # jsdom nu e dependență a proiectului: testele de ecran îl caută în REDARI_JSDOM_DIR, iar
+      # suitele „Rest de decontat” PICĂ explicit fără el (nu se sar). Se instalează în afara proiectului.
+      - name: jsdom pentru testele de ecran (în afara proiectului)
+        run: npm install --prefix "$RUNNER_TEMP/jsdom" --no-audit --no-fund --ignore-scripts jsdom@24.1.3
       - run: npm test
+        env:
+          REDARI_JSDOM_DIR: ${{ runner.temp }}/jsdom
       - run: npm run build
