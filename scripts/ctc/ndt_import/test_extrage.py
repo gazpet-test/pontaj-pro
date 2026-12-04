@@ -760,6 +760,56 @@ class TestAiNecesar(Baza):
         self.assertIn('pagina_2:sudura_dublata:lighton:T1S10', mot)
 
 
+class TestContinuareOcr(Baza):
+    """Lot 1 / T3 262 (04.12.2026): anexa PAUT pe 2 pagini, pagina 1/2 citită de OCR „202 / 24.10.2020”, pagina 2/2 „262 / 24.10.2025”."""
+
+    def _pagini(self, nr1, data1, nr2='262', data2='24.10.2025'):
+        r1, r2 = PAUT_RANDURI[:2], PAUT_RANDURI[2:]
+        return [
+            {'lighton': raport_paut('262', '24.10.2025'), 'mineru': raport_paut('262', '24.10.2025')},
+            {'lighton': anexa_paut(nr1, data1, r1, pagina=(1, 2), final=False, stil='lighton'), 'mineru': anexa_paut(nr1, data1, r1, pagina=(1, 2), final=False)},
+            {'lighton': anexa_paut(nr2, data2, r2, pagina=(2, 2), stil='lighton'), 'mineru': anexa_paut(nr2, data2, r2, pagina=(2, 2))},
+            {'lighton': raport_mt('263', '24.10.2025'), 'mineru': raport_mt('263', '24.10.2025')},
+            {'lighton': anexa_mt('263', '24.10.2025', MT_RANDURI), 'mineru': anexa_mt('263', '24.10.2025', MT_RANDURI)},
+        ]
+
+    def test_aceeasi_anexa_cu_ocr_diferit_e_un_buletin_marcat(self):
+        f = self.pdf(self._pagini('202', '24.10.2020'), nume='T3 262 263 24.10.25.pdf')
+        self.assertEqual([(b['metoda'], b['pagini']) for b in f['buletine']], [('PA-UT', [1, 2, 3]), ('PM', [4, 5])])
+        b = f['buletine'][0]
+        self.assertEqual(b['numar'], '262')                       # singurul candidat scris în numele fișierului
+        self.assertTrue(any(m.startswith('antet_anexa_ocr_diferit:202|2020-10-24~262|2025-10-24') for m in b['motive']))
+        self.assertNotEqual(b['stare'], 'local_sigur')
+
+    def test_fara_numar_in_nume_numarul_ramane_nesigur(self):
+        f = self.pdf(self._pagini('202', '24.10.2020'), nume='PAUT si MT.pdf')
+        b = f['buletine'][0]
+        self.assertIsNone(b['numar'])
+        self.assertIn('numar_raport_nesigur', b['motive'])
+        self.assertNotEqual(b['stare'], 'local_sigur')
+
+    def test_numerotarea_paginii_2_necitita_de_un_cititor(self):
+        # review r1 P1 (forma reală T3 262): MinerU citește „(page 2/2)” ca „(page 212)” → pagina fără numerotare; tot continuare
+        pag = self._pagini('202', '24.10.2020')
+        pag[2]['mineru'] = pag[2]['mineru'].replace('(page 2/2)', '(page 212)')
+        pag[2]['lighton'] = pag[2]['lighton'].replace('(page 2/2)', '(page 212)')
+        f = self.pdf(pag, nume='T3 262 263 24.10.25.pdf')
+        self.assertEqual([(b['metoda'], b['pagini']) for b in f['buletine']], [('PA-UT', [1, 2, 3]), ('PM', [4, 5])])
+        self.assertNotEqual(f['buletine'][0]['stare'], 'local_sigur')
+
+    def test_data_din_numele_fisierului_nu_e_numar(self):
+        # review r1 P2: candidații 24 / 26, numele „scan 24.10.2025.pdf” → data nu alege numărul
+        f = self.pdf(self._pagini('24', '24.10.2025', nr2='26'), nume='scan 24.10.2025.pdf')
+        b = f['buletine'][0]
+        self.assertIsNone(b['numar'])
+        self.assertIn('numar_raport_nesigur', b['motive'])
+
+    def test_doua_cifre_diferite_sau_pagina_1_raman_buletine_separate(self):
+        # numere diferite pe două cifre: nu e confuzie OCR plauzibilă → grupuri separate (comportamentul vechi)
+        f = self.pdf(self._pagini('208', '24.10.2025', nr2='262'), nume='T3 262.pdf')
+        self.assertEqual(len([b for b in f['buletine'] if b['metoda'] == 'PA-UT']), 2)
+
+
 class TestRanduriDeVerificat(Baza):
     def test_randurile_ambelor_cititori_raman(self):
         p = pdf_standard()
