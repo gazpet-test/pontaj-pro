@@ -1,7 +1,7 @@
 # CTC S13 — tabelul de materiale pe lucrare și documentele de calitate obligatorii
 
 Data: 04.12.2026 (**v1.1, aceeași zi: review Jakarinos r1 = NO-GO pe document, 2 P1 + 6 P2, toate preluate; plus faptele verificate de
-coordonator pe exportul ME real, varianta finală a unei luni** — jurnalul în Anexa A) · Stare: **specificație, fără cod și fără migrare** ·
+coordonator pe exportul ME real, varianta finală a unei luni; **v1.2: review r2 = NO-GO, 2 P1 + 2 P2, preluate** — jurnalul în Anexa A) · Stare: **specificație, fără cod și fără migrare** ·
 Cererea: departamentul financiar (04.12.2026), pentru CTC-istul care întocmește cărțile tehnice · Spec-mamă: `docs/ctc/SPEC_CARTE_TEHNICA_TRONSOANE.md`
 v1.3 (§1 D8, D12, D13, D15; §2 Partea I; §4 rândurile S8 și S12; §5 regula comună + 18, 20; §6; §7 pct. 15 și tabelul „Sursa fiecărei piese”:
 „documentele de calitate ale materialelor: din arhivă sau corespondență; dacă lipsesc, cerute furnizorului pornind de la factură”) · Depinde de:
@@ -27,8 +27,9 @@ de o carte, de o factură sau de un document de calitate (§3.5).
    facturile din ME nu au comandă în ERP. Antetul facturii e unic; reconcilierea se face **pe linii** (§3.3).
 3. Lipsesc azi trei lucruri: **factura de achiziție ca entitate** (furnizor, număr, dată, PDF confidențial, unică), **documentele de calitate
    legate de linie** (azi sunt doar pe comandă, fără număr și dată, și **se pot șterge** — rândul și fișierul) și **jurnalul cererilor**.
-4. Protecția documentelor e pe **rând și fișier**: un document protejat nu se șterge, nu își schimbă fișierul sau calea, iar obiectul din
-   Storage se poate șterge doar când nu mai e referit de niciun rând viu (§3.5). PDF-ul facturii are politică proprie pe server (§3.6).
+4. Protecția documentelor e pe **rând și fișier**: un document protejat nu se șterge, nu își schimbă fișierul sau calea, iar fiecare obiect
+   din Storage are un rând într-un **registru** pe care se ordonează rezervarea, prima referire și ștergerea (§3.5). PDF-ul facturii are
+   politică proprie pe server, raportată la **toate lucrările din fișier** (§3.6).
 5. Exportul ME vine **automat, din mail** (flux separat al Financiarului, de două ori pe lună), fără cantitate, UM, CUI sau serie; numărul
    documentului arată ca numărul facturii furnizorului, dar poate fi gol sau trunchiat → „de verificat”, nu ghicit (§2.2, §3.2).
 6. Cererea automată: **un singur mail pe furnizor, către rolul de achiziții, intern**, cu tot ce lipsește; mesajul are stări explicite,
@@ -143,17 +144,34 @@ deci comanda rămâne o legătură **opțională** a liniei de factură.
 `factura_id`, `proiect_id` (lucrarea; **o factură poate avea linii pe mai multe lucrări**), `articol`, `articol_canon` (aceeași normalizare ca
 `nr_cheie`, L19), `um`, `cantitate` (**NULL = necunoscută**, afișat „necunoscut”, nu 0, L12 — liniile ME nu au cantitate), `valoare_me`
 (doar pentru potrivire, **niciodată afișată în tabelul CTC**), `comanda_linie_id` (opțional; doar linii ale comenzilor emise ale aceluiași
-furnizor și aceleiași lucrări, verificat de gardă), `origine` (`erp` / `mentor_expert`), `me_ocurenta` (doar la `mentor_expert`, §3.3.2),
-`categorie_material` (§5.3, poate fi `necunoscut`), `stare` (`activa` / `retrasa` cu motiv). Seria / șarja: `achizitii_facturi_linii_serii`
+furnizor și aceleiași lucrări, verificat de gardă), `origine` (`erp` / `mentor_expert`; corespondența cu rândurile sursă ME stă separat,
+§3.3.2), `categorie_material` (§5.3, poate fi `necunoscut`), `stare` (`activa` / `retrasa` cu motiv). Seria / șarja: `achizitii_facturi_linii_serii`
 (`linie_id`, `serie`, `sarja`, `lot`, `izo_rand_id` opțional spre `izo_documente_intrare_randuri`), propuse la țevi și curbe din recepția E3 a
 aceluiași furnizor cu `factura` = `nr_cheie` și confirmate de om; restul goale („—”, nu „lipsă”).
 
 #### 3.3.2 Identitatea unei linii ME
 
-Rândurile ME nu au cheie proprie stabilă între revizii (intermediar → final), iar rândurile identice sunt legitime. Identitatea unei linii
-`mentor_expert` = **(factura, lucrarea, `articol_canon`, `me_ocurenta`)**, unde `me_ocurenta` = a câta apariție a aceluiași articol pe aceeași
-factură și lucrare în snapshotul activ (1, 2, …, în ordinea `rand_fizic`). Reconcilierea compară **multiseturi** pe (factură, lucrare,
-`articol_canon`): numărul de rânduri din snapshotul activ vs. numărul de linii ERP active cu aceeași cheie.
+Rândurile ME nu au cheie proprie stabilă între revizii (intermediar → final): `nr_crt` și `rand_fizic` se schimbă, iar rândurile identice
+sunt legitime. **v1.2: nu mai există „a câta apariție”** (ordinea rândurilor se poate inversa între revizii, iar o ocurență ar indica alt
+rând fără nicio diferență semnalată). Identitatea liniei e entitatea ERP (`achizitii_facturi_linii.id`); legătura cu sursa e o
+**corespondență persistentă, pe snapshot**:
+
+* `achizitii_linii_me_corespondente` (`linie_id`, `import_id` = snapshotul ME, `rand_fizic`, `hash_continut`, `tip_potrivire` ∈ `creare` /
+  `exacta` / `confirmata`, `confirmat_de` / `_la` la cea confirmată). Doar INSERT (fără UPDATE / DELETE, trigger-e de refuz): istoricul tuturor
+  corespondențelor rămâne. Unicitate (L16): un rând sursă al unui snapshot ↔ cel mult o linie; o linie ↔ cel mult un rând sursă pe snapshot.
+* `hash_continut` = amprenta câmpurilor de business ale rândului (furnizorul mapat, `nr_cheie`, data, lucrarea, `articol_canon`, valoarea,
+  contul, contractul, tronsonul), **fără** `nr_crt` / `rand_fizic` (spre deosebire de `hash_linie` din `IMPORT_EXPERT_SPEC.md` §4.2, care îi
+  include); o singură funcție (L19).
+* **Trecerea pe un snapshot nou** (la prima reconciliere după activarea lui), pe fiecare grup (factură, lucrare, `articol_canon`):
+  1. **potrivire exactă**: rândurile noi cu același `hash_continut` ca rândul corespondent din snapshotul anterior → corespondență `exacta`,
+     automat. Rânduri identice în toate câmpurile sunt **indistinctibile**: se împerechează după număr (multiset pe `hash_continut`), iar
+     schimbarea între ele nu e observabilă (aceleași câmpuri);
+  2. **restul grupului** (valoare, cont sau dată schimbate; rânduri în plus sau în minus) → coada **„potriviri de confirmat”**: CTC-istul
+     împerechează (corespondență `confirmata`), declară rândul nou (linie nouă la verificare, §3.3.3 pct. 3) sau linia dispărută (pct. 4).
+     **Nimic nu se împerechează automat pe aproximare**; cât grupul are elemente neconfirmate, liniile lui arată „de confirmat după revizia
+     exportului”, iar deciziile și acoperirile lor rămân neatinse (stau pe linie, nu pe rândul sursă).
+* Reconcilierea compară apoi **rândurile snapshotului activ fără corespondență** cu **liniile ERP de origine ME fără corespondență în snapshotul
+  activ** — nu numărători pe articol.
 
 #### 3.3.3 Reconcilierea (S13c), pe linii, nu pe antet
 
@@ -161,16 +179,18 @@ Pentru lucrarea aleasă, din snapshotul ME **activ** (niciodată propus / înloc
 1. **Factură necunoscută** (furnizor mapat + `nr_cheie` + an fără antet activ) → rândurile ei apar la verificare; bifa creează antetul
    (`in_mentor_expert`) și liniile bifate; restul liniilor aceleiași facturi și lucrări primesc linii cu decizia `nu_intra` (§3.7).
 2. **Factură cunoscută, alte lucrări** (antetul există, de ex. din lucrarea A, iar lucrarea B are rânduri ME pe aceeași factură) → **apar la
-   verificarea lucrării B**: filtrul „deja în ERP” e pe **linie** (multiset pe lucrare + articol), nu pe antet.
-3. **Revizie ME cu articole în plus** pe o factură cunoscută (multisetul din snapshot > liniile din ERP) → doar diferența apare la verificare.
-4. **Revizie ME cu articole în minus** (linie ERP de origine ME fără corespondent în snapshotul activ) → linia **nu se șterge**: primește
+   verificarea lucrării B**: filtrul „deja în ERP” e pe **rândul sursă** (corespondență, §3.3.2), nu pe antet.
+3. **Revizie ME cu rânduri în plus** pe o factură cunoscută (rânduri fără corespondență după pasul exact și după coada de confirmat) → doar
+   acestea apar la verificare.
+4. **Revizie ME cu rânduri în minus** (linie ERP de origine ME fără corespondență în snapshotul activ) → linia **nu se șterge**: primește
    semnalarea „nu mai e în exportul activ”, vizibilă CTC, care o retrage cu motiv sau o păstrează (ex. corectură contabilă).
 5. **Factura ERP sosită după importul ME**: achizițiile introduc factura cu același furnizor + `nr_cheie` + an → RPC-ul găsește antetul existent
    și îl **completează** (`in_erp`, PDF, legătura cu comanda), fără al doilea antet; liniile ERP noi se propun în pereche cu liniile ME existente
    ale aceleiași lucrări după `articol_canon` (confirmate de om; perechea primește cantitatea și `comanda_linie_id`, decizia CTC rămâne). O linie
    ERP fără pereche = linie nouă; o linie ME fără pereche rămâne.
-6. **Factura ERP introdusă înainte de importul ME**: la reconciliere, liniile ME cu pereche în ERP (multiset) nu mai apar; perechea se notează
-   (`in_mentor_expert` pe antet), fără linie nouă.
+6. **Factura ERP introdusă înainte de importul ME**: la reconciliere, rândurile ME ale facturii se propun în pereche cu liniile ERP ale aceleiași
+   lucrări după `articol_canon`; perechea confirmată de om primește o corespondență `confirmata` (`in_mentor_expert` pe antet), fără linie nouă.
+   Fără confirmare rândul rămâne la verificare (nu se ascunde pe presupunere).
 7. **Partener nemapat** → „mapează furnizorul” (`achizitii_furnizor_alias`: partenerul ME canonic → `logistica_furnizori`, confirmat de om, fără
    fuzzy); **număr nevalid** (§3.2) → „de verificat”. Niciunul nu dispare: ambele liste au contor pe ecran (L12).
 
@@ -182,7 +202,7 @@ ecranul reîncarcă.
 * Documentul: `tip` ∈ `certificat_calitate` / `declaratie_conformitate` / `aviz_livrare` (listă închisă, L19), `nr`, `data_document`
   (opționale; fără dată, §5.20 dă „necunoscut”), `emitent` (producătorul emite CC-ul, nu neapărat furnizorul: **nu** se validează emitent =
   furnizor), fișierul (referință la un rând `comenzi_furnizor_documente`, fără copiere, sau încărcare nouă în același bucket sub
-  `calitate/<document>/…`), `stare` (`activ` / `retras` cu motiv, autor, `retras_la`), proveniența.
+  `calitate/<document>/…`, prin registrul obiectelor, §3.5.3), `stare` (`activ` / `retras` cu motiv, autor, `retras_la`), proveniența.
 * Acoperirea: `achizitii_documente_acoperire (document_id, linie_id, serie_id NULL)`, `UNIQUE NULLS NOT DISTINCT`; un document acoperă mai multe
   linii, o linie poate avea mai multe documente de același tip.
 * **Moștenirea**: documentele existente (calitate / declaratie / aviz pe comandă) nu se copiază și nu se mută; un RPC le „ridică” la document de
@@ -200,21 +220,34 @@ factură; un document de calitate activ care acoperă o linie; fișierul (obiect
    schimbarea `fisier_path` și `comanda_id`, iar pe cel protejat și a `tip`; un fișier nou = rând nou. Pe tabelele noi, calea o scrie
    **serverul** din sursă (L08); `ctc_documente_carte` pe `arhiva_comenzi` primește din gardă `fisier_path` = calea rândului `cfd_id` (copia
    din client nu mai e crezută).
-3. **Obiectul din Storage se șterge sau se suprascrie doar ca orfan**: politicile `storage.objects` ale bucket-urilor `comenzi-furnizor` și
-   `achizitii-facturi` pentru `DELETE` și `UPDATE` (suprascrierea cu `upsert` e UPDATE) se completează cu o politică **RESTRICTIVE** =
-   `NOT fn_achizitii_obiect_referit(bucket_id, name)`: obiectul referit de **orice rând viu** (cfd, document de calitate, factură) nu se șterge
-   și nu se suprascrie. Ordinea legitimă devine: întâi rândul (refuzat dacă e protejat), apoi obiectul (refuzat cât mai există un rând).
-   Ecranul Achiziții: butonul „șterge” rămâne doar pe documentele neprotejate; pe cele protejate devine „retrage”; ștergerea obiectului se
-   încearcă **numai** după ștergerea reușită a rândului (deja așa la `:1121-1123`).
-4. **Concurența atașare ↔ ștergere** (L01, L06): RPC-urile care creează o referință (atașare în carte, „ridicare”, acoperire, factură cu PDF din
-   arhivă) iau întâi `comenzi_furnizor_documente … FOR SHARE` pe rândul referit, apoi verifică existența obiectului în `storage.objects`, apoi
-   inserează. Ștergerea rândului ia lock-ul rândului înainte de garda `BEFORE DELETE`; garda (plpgsql, instantaneu nou pe interogare) vede
-   referința comisă. Deci: atașarea comisă prima → ștergerea e refuzată; ștergerea comisă prima → atașarea nu mai găsește rândul (refuz). Un
-   obiect încărcat fără rând încă (fereastra upload → inserare) e orfan și poate fi șters doar de cine are dreptul de ștergere în bucket;
-   inserarea care găsește obiectul lipsă e refuzată (fără referințe spre fișiere inexistente).
-5. **Limite declarate**: `service_role` sare peste RLS-ul Storage — inventarul funcțiilor edge care șterg din cele două bucket-uri se face la
-   S13b1 (azi: niciuna cunoscută, de verificat); ștergerile din dashboard de owner nu sunt acoperite. Rândurile `ctc_documente_carte` deja
-   orfane (`cfd_id` NULL cu cale `comenzi-furnizor`) se listează la preview și se tratează ca DML cu „da”.
+3. **Registrul obiectelor — un singur protocol pentru prima referire și pentru ștergere / suprascriere** (v1.2: verificarea „orfan” sau
+   „există” singură nu serializează nimic; fereastra upload → primul rând rămânea deschisă). Tabel nou `achizitii_obiecte` (`bucket`, `name`,
+   cheie primară pe ambele; `stare` ∈ `rezervat` / `incarcat` / `de_sters` / `sters` / `abandonat`; `rezervat_de`, `rezervat_la`;
+   `referinte` = câte rânduri vii îl referă, întreținut doar de RPC-uri). Toate operațiile pe un obiect iau **același lock: rândul lui din
+   registru `FOR UPDATE`** (L01, L06: registrul înaintea oricărui rând care îl referă):
+   * **rezervarea** (înaintea upload-ului): RPC-ul alege numele pe server (`documente/<comanda>/…`, `calitate/<document>/…`,
+     `<factura>/…`), inserează rândul `rezervat` și îl întoarce clientului;
+   * **upload-ul**: politica `INSERT` pe `storage.objects` (RESTRICTIVE, în ambele bucket-uri) cere un rând `rezervat` al **aceluiași cont**
+     pentru exact acel nume; orice alt nume = refuz;
+   * **prima referire** (și oricare alta): RPC-ul ia registrul `FOR UPDATE`, cere starea `rezervat` / `incarcat`, verifică obiectul în
+     `storage.objects`, trece `rezervat → incarcat`, mărește `referinte`, inserează rândul care referă — totul în aceeași tranzacție;
+   * **ștergerea**: clientul nu mai șterge direct. RPC-ul `fn_achizitii_obiect_sterge` ia registrul `FOR UPDATE`, cere `referinte = 0` (rândul
+     neprotejat se șterge în același RPC, cu garda de la pct. 1), trece obiectul în **`de_sters`** și comite; politica `DELETE` pe
+     `storage.objects` (RESTRICTIVE) permite ștergerea **doar** obiectelor `de_sters`; `de_sters` e **terminal pentru referiri** (orice referire
+     nouă e refuzată). Clientul șterge apoi obiectul; un RPC de curățenie trece `de_sters → sters` când obiectul nu mai există;
+   * **suprascrierea** (`UPDATE` pe `storage.objects`, inclusiv `upsert`) e **refuzată mereu** în cele două bucket-uri: un fișier nou = nume nou.
+   Rezultat: referirea și ștergerea se ordonează pe lock-ul registrului. Referirea comisă prima → cererea de ștergere vede `referinte > 0` și e
+   refuzată; ștergerea comisă prima → obiectul e `de_sters` și referirea e refuzată; Storage nu poate șterge nimic ce nu e `de_sters`.
+   Rezervările fără obiect mai vechi de T ore trec în `abandonat` (curățenie). Ecranul Achiziții: „șterge” doar pe documentele neprotejate
+   (prin RPC), „retrage” pe cele protejate.
+4. **Obiectele existente** (încărcate înainte de S13b1): migrarea completează registrul din `storage.objects` pentru cele două bucket-uri
+   (`incarcat`, `referinte` calculate din rândurile existente) — scriere doar în tabelul nou, cu preview (număr de obiecte, de referințe, de
+   obiecte fără rând). Un obiect fără rând în registru nu se poate șterge (fail-closed); orfanii istorici îi curăță owner-ul, cu „da”.
+5. **Limite declarate**: `service_role` sare peste RLS-ul Storage — inventarul funcțiilor edge care scriu sau șterg în cele două bucket-uri se
+   face la S13b1 (azi: niciuna cunoscută, de verificat) și fiecare trece prin același registru; ștergerile din dashboard de owner nu sunt
+   acoperite. Rândurile `ctc_documente_carte` deja orfane (`cfd_id` NULL cu cale `comenzi-furnizor`) se listează la preview și se tratează ca
+   DML cu „da”. Comportamentul exact al politicilor Storage la `upsert` și ordinea verificărilor din API-ul Storage se probează pe clonă (§8.1),
+   nu se presupun.
 
 ### 3.6 Confidențialitatea PDF-ului facturii (P1-2)
 
@@ -222,15 +255,27 @@ factură; un document de calitate activ care acoperă o linie; fișierul (obiect
   (inclusiv crearea URL-ului semnat, care trece prin politica `SELECT` a obiectului) = **politică pe server**, o singură funcție
   `fn_achizitii_factura_fisier_citire(name)`:
   * owner; sau dreptul de achiziții (`fn_cf_drept_achizitii_intern`, `20270110a…:432-440`); sau modulul Financiar;
-  * **CTC doar dacă financiarul răspunde „da” la F4** și doar dacă contul are acces (`fn_executie_proiect_permis`) **la toate lucrările liniilor
-    active ale facturii**: accesul la o linie nu dă acces la întregul PDF, care arată și celelalte lucrări și prețurile. Fără acces la toate:
-    coloana arată numărul și data, fără link.
+  * **CTC doar dacă financiarul răspunde „da” la F4** și doar dacă contul are acces (`fn_executie_proiect_permis`) **la toate lucrările din
+    perimetrul fișierului** (mai jos) **și** perimetrul e `confirmat`. Altfel coloana arată numărul și data, fără link.
+* **Perimetrul fișierului** (v1.2: liniile active nu descriu conținutul PDF-ului — retragerea liniei B nu scoate lucrarea B din fișier):
+  `achizitii_facturi_fisier_perimetru` (`fisier` = obiectul din registru, `proiect_id` sau `destinatie_nemapata` text, `sursa` ∈ `achizitii` /
+  `mentor_expert`, autor, dată) + starea perimetrului pe fișier (`neconfirmat` / `confirmat`, cine și când). Reguli:
+  * perimetrul = **toate lucrările reprezentate în fișier**, declarate de achiziții la încărcare / confirmare (cel care citește factura) și
+    completate automat cu lucrările tuturor rândurilor ME ale facturii (orice lucrare, din snapshotul activ și din cele anterioare);
+  * perimetrul **doar crește**: retragerea unei linii, schimbarea deciziei sau dispariția unui rând dintr-o revizie ME **nu** scot lucrarea din
+    perimetru. Scoaterea se face doar cu un fișier nou (alt obiect din registru, de ex. PDF-ul corectat) și motiv; fișierul vechi își păstrează
+    perimetrul;
+  * o destinație ME nemapată la o lucrare (contract fără proiect, „SEDIU”, gol) intră în perimetru ca `destinatie_nemapata` și **blochează
+    accesul CTC** (nu se poate verifica dreptul pe ea);
+  * un perimetru `neconfirmat` (de ex. factură creată doar din ME, încă nevăzută de achiziții) = **refuz pentru CTC**, nu „acces după ce se
+    știe”.
 * URL-ul semnat rămâne de 120 s (ca `urlSemnat`, `src/ctc/ctcDb.js:131-135`), creat doar la cerere, pe clic, niciodată pus în listă; e un token
   de purtător pe durata lui (limită declarată).
-* **Facturile vechi** (rândurile `tip = 'factura'` din `comenzi-furnizor`): politica de citire a bucket-ului se citește din BD la S13b2; dacă
-  azi CTC le poate citi (fila Arhivă comenzi le listează, §2.2 pct. 5), S13b2 adaugă o politică RESTRICTIVE `SELECT` pe obiectele referite de
-  rânduri `tip = 'factura'` cu aceeași funcție, iar fila Arhivă comenzi nu mai listează facturile pentru cine nu are dreptul. Mutarea fișierelor
-  vechi în bucket-ul nou nu e necesară (DML evitat).
+* **Facturile vechi** (rândurile `tip = 'factura'` din `comenzi-furnizor`, fără antet și fără perimetru reconciliat): **refuz explicit pentru
+  CTC** până când un antet cu perimetru `confirmat` referă fișierul. Politica de citire a bucket-ului se citește din BD la S13b2; dacă azi CTC le
+  poate citi (fila Arhivă comenzi le listează, §2.2 pct. 5), S13b2 adaugă o politică RESTRICTIVE `SELECT` pe obiectele referite de rânduri
+  `tip = 'factura'` cu aceeași funcție (fără perimetru confirmat → doar owner / achiziții / financiar), iar fila Arhivă comenzi nu le mai
+  listează pentru cine nu are dreptul. Mutarea fișierelor vechi în bucket-ul nou nu e necesară (DML evitat).
 * Tabelul CTC nu arată niciodată valori (nici `valoare_me`): coloanele cu bani nu sunt în vederea CTC.
 
 ### 3.7 Decizia CTC pe linie (`ctc_materiale_decizii`) și decizia inițială (P2-5)
@@ -262,7 +307,11 @@ O singură funcție pentru fiecare (L19), folosite de vedere, de cron și de car
 2. **Istoricul cererilor** pe (linie, tip) — lista mesajelor (§6.2) cu stare și dată; nu schimbă starea documentului. Coloana „Solicitare” =
    ultima cerere: „cerut 12.12.2026”, „în trimitere”, „necunoscut — de lămurit”.
 3. **Eligibilitatea pentru o cerere nouă** = linia `intra` ∧ starea `lipsa` ∧ termenul trecut (§6.1, zile calendaristice în `Europe/Bucharest`,
-   L17) ∧ **nicio cerere vie a elementului creată după `lipsa_din`** (vie = `revendicat`, `in_trimitere`, `trimis`, `necunoscut`). Consecințe:
+   L17) ∧ **nicio cerere a elementului în `revendicat`, `in_trimitere` sau `necunoscut`, din orice episod** ∧ **nicio cerere `trimis` creată
+   după `lipsa_din`**. Consecințe:
+   * **o cerere în curs sau ambiguă blochează elementul peste episoade** (v1.2): chiar dacă între timp documentul a fost încărcat și retras (episod
+     nou), nici cron-ul, nici „Cere din nou” nu pot crea altă cerere până când mesajul vechi ajunge în `trimis` / `esuat_sigur` / `eliberat`
+     (lămurit de owner, §6.2). Elementul apare „blocat — trimitere de lămurit”;
    * un element cerut și încă lipsă **nu se mai cere** („oprire după trimitere”);
    * după **retragerea** unui document, începe un episod nou (`lipsa_din` = momentul retragerii): cererea veche e din episodul trecut, deci
      elementul **redevine eligibil automat** la următoarea rulare (decizie: o retragere e un fapt nou, merită o cerere nouă);
@@ -323,8 +372,11 @@ nu e document de furnizor.
 
 Două tabele: `ctc_materiale_mesaje` (`id`, `trimitere_id` = cheia UUID a rulării, `furnizor_id`, `payload_hash` = md5 al (furnizor,
 destinatari, elementele sortate, versiunea șablonului), `stare`, `tentativa_la`, `trimis_la`, `rezultat`, `creat_de` = `cron` / owner) și
-`ctc_materiale_cereri` (elementele: `mesaj_id`, `linie_id`, `tip`, `stare`). `UNIQUE (trimitere_id, furnizor_id)`; **o singură cerere vie pe
-element în episodul curent**, impusă de RPC sub lock (`linie` FOR UPDATE, L01) și de un index unic parțial pe (`linie_id`, `tip`, `episod`).
+`ctc_materiale_cereri` (elementele: `mesaj_id`, `linie_id`, `tip`, `stare`, `lipsa_din` = episodul pentru care s-a cerut).
+`UNIQUE (trimitere_id, furnizor_id)`. Două unicități (L16), impuse și de RPC sub lock (`linie` FOR UPDATE, L01): **cel mult o cerere
+nerezolvată pe element, indiferent de episod** (index unic parțial pe (`linie_id`, `tip`) `WHERE stare IN ('revendicat', 'in_trimitere',
+'necunoscut')`) și **cel mult o cerere `trimis` vie pe episod** (pe (`linie_id`, `tip`, `lipsa_din`) `WHERE stare = 'trimis'`). Eligibilitatea
+(§3.8) și revendicarea folosesc aceeași funcție, deci calea automată (cron) și cea manuală („Cere din nou”) au aceeași blocare.
 
 **Tranzițiile** (o singură definiție, `fn_ctc_mat_tranzitii()`, citită de gardă și de RPC-uri, L20):
 
@@ -338,8 +390,9 @@ element în episodul curent**, impusă de RPC sub lock (`linie` FOR UPDATE, L01)
 | `in_trimitere` | `necunoscut` | timeout / 5xx / crash după `tentativa_la` (L05): **nu se retrimite automat**; owner-ul lămurește → `trimis` sau `esuat_sigur` |
 | `trimis` / `esuat_sigur` | `anulat` (doar elementul) | „Cere din nou” (CTC, motiv): elementul vechi devine `anulat`, iar elementul redevine eligibil la rularea următoare |
 
-* **„Cere din nou” e refuzat (23514) cât elementul e `revendicat`, `in_trimitere` sau `necunoscut`**: nu poate anula o trimitere în curs sau
-  ambiguă; mesajul explică „trimitere în curs / de lămurit de owner”.
+* **„Cere din nou” e refuzat (23514) cât elementul are o cerere `revendicat`, `in_trimitere` sau `necunoscut`, din orice episod**; la fel,
+  revendicarea automată sare elementul (nu creează a doua cerere nici după un episod nou de lipsă). Mesajul explică „trimitere în curs / de
+  lămurit de owner”. Lămurirea (`necunoscut → trimis / esuat_sigur`) deblochează elementul; după ea se aplică din nou regula episodului.
 * **Retry cu aceeași cheie** (L04): o rulare reluată cu același `trimitere_id` primește înapoi mesajele deja revendicate dacă `payload_hash` e
   același; alt `payload_hash` pe aceeași cheie = refuz (cod propriu, ca `CT409` din S0b: cheia există, nimic executat). Dacă serviciul de mail
   acceptă o cheie de idempotență (de verificat la implementare), cheia = `mesaj.id`; altfel rămâne regula `necunoscut` de mai sus.
@@ -374,10 +427,10 @@ prin politici (`auth.uid() IS NOT NULL` + dreptul); vederile `security_invoker =
 | # | Felie | Conținut | Tabele / funcții | Riscuri |
 |---|---|---|---|---|
 | **S13a** | Tabelul pe lucrare, doar citire | fila „📦 Materiale”; rândurile = liniile comenzilor emise, nu de servicii, ale lucrării; documentele pe comandă = „pe comandă”; fără link la facturi; Serie / Solicitare = „—” | doar citire; logica pură în `src/ctc/ctcMateriale.js` | RLS-ul tabelelor din afara repo-ului (L18) |
-| **S13b1** | Protecția documentelor existente (§3.5) | gărzile `BEFORE DELETE` / `BEFORE UPDATE` pe `comenzi_furnizor_documente`, calea din server pe `ctc_documente_carte` `arhiva_comenzi`, politica RESTRICTIVE „doar orfan” pe `comenzi-furnizor`; Achiziții: „retrage” în loc de „șterge” pe documentele protejate | `fn_achizitii_document_protejat`, `fn_achizitii_obiect_referit`, coloanele de retragere pe `comenzi_furnizor_documente` | tabel și bucket din afara migrărilor din repo (definițiile citite din BD, L15); inventarul `service_role` |
-| **S13b2** | Factura (§3.2, §3.3.1, §3.6) | antet + linii + serii, bucket `achizitii-facturi` cu politica de citire, restricția pe facturile vechi; Achiziții: „🧾 Factură” pe comanda emisă | `achizitii_facturi`, `_linii`, `_linii_serii`, `fn_achizitii_nr_*`, `fn_achizitii_factura_fisier_citire` | ordinea lock-urilor cu `20270110a` (factură → comandă FOR SHARE → linie, L06); F4, F6 înainte |
+| **S13b1** | Protecția documentelor existente (§3.5) | gărzile `BEFORE DELETE` / `BEFORE UPDATE` pe `comenzi_furnizor_documente`, calea din server pe `ctc_documente_carte` `arhiva_comenzi`, registrul obiectelor cu protocolul rezervare → upload → referire / ștergere (§3.5.3–4), politicile RESTRICTIVE INSERT / UPDATE / DELETE pe `comenzi-furnizor`; Achiziții: rezervarea înaintea upload-ului, ștergerea prin RPC, „retrage” pe documentele protejate | `achizitii_obiecte`, `fn_achizitii_obiect_rezerva` / `_refera` / `_sterge`, `fn_achizitii_document_protejat`, coloanele de retragere pe `comenzi_furnizor_documente` | tabel și bucket din afara migrărilor din repo (definițiile citite din BD, L15); inventarul `service_role` |
+| **S13b2** | Factura (§3.2, §3.3.1, §3.6) | antet + linii + serii, bucket `achizitii-facturi` (prin registrul obiectelor) cu politica de citire și perimetrul fișierului, refuzul pe facturile vechi fără perimetru; Achiziții: „🧾 Factură” pe comanda emisă, cu lucrările din fișier | `achizitii_facturi`, `_linii`, `_linii_serii`, `achizitii_facturi_fisier_perimetru`, `fn_achizitii_nr_*`, `fn_achizitii_factura_fisier_citire` | ordinea lock-urilor cu `20270110a` (factură → comandă FOR SHARE → linie, L06); F4, F6 înainte |
 | **S13b3** | Documentele de calitate + deciziile (§3.4, §3.7, §3.8) | documente, acoperire, „ridicarea” moștenirii, deciziile și excepțiile, `v_ctc_materiale_lucrare`; tabelul CTC trece pe vedere | `achizitii_documente_calitate`, `_acoperire`, `ctc_materiale_decizii`, `ctc_materiale_doc_nu_se_aplica` | moștenirea = DML cu „da” |
-| **S13c** | Reconcilierea ME (§3.3.2–3.3.3) | ecranul de verificare, alias furnizor, cazurile 1–7 | `achizitii_furnizor_alias`, `fn_ctc_mat_reconciliaza` | dependența de snapshotul ME activ (importul automat din mail, Financiar) |
+| **S13c** | Reconcilierea ME (§3.3.2–3.3.3) | ecranul de verificare, alias furnizor, corespondența cu sursa și coada „potriviri de confirmat”, cazurile 1–7 | `achizitii_furnizor_alias`, `achizitii_linii_me_corespondente`, `fn_ctc_mat_reconciliaza`, `fn_ctc_mat_potrivire_confirma` | dependența de snapshotul ME activ (importul automat din mail, Financiar) |
 | **S13d** | Cererea automată (§6) | edge `ctc-materiale-cereri` + `pg_cron` zilnic + setări; rând în `public.automatizari` + `registru_automatizari` | `ctc_materiale_mesaje`, `_cereri`, `_setari`, RPC-urile §6.2 | mail dublu / extern / fără acord (închise prin §6.2–6.3) |
 | **S13e** | Legătura cu cartea (S8 / S12) | propunere de PVRC pe material (registrul S0b, `p1_pvrc_material` / `c_pvrc`), documentele după el (`p1_certificate_material`), §5.20 | sursă nouă `doc_calitate` în `ctc_documente_carte` (tiparul S0b §3.4) | spec-ul S8 nescris; al doilea set de CHECK-uri pe `ctc_documente_carte` |
 
@@ -390,12 +443,26 @@ facturile ERP înainte de S13c.
   probă** (claim-urile JWT ale sesiunii) și, separat, `anon`. Conturi: owner; achiziții; financiar; CTC cu acces la lucrarea A; CTC cu acces la
   A și B; CTC restrâns în Execuție (fără A); cont fără module. Pe fiecare tabel / vedere: SELECT după politică; INSERT / UPDATE / DELETE direct
   refuzate (GRANT); fiecare RPC: refuz 42501 pe proiectul străin.
-* **Storage** (`storage.objects`, aceleași conturi): ștergerea / suprascrierea unui obiect referit = refuz, a unui orfan = permisă celui cu drept;
-  `createSignedUrl` pe PDF-ul unei facturi cu linii pe A și B: permis achiziții / financiar, refuzat CTC-ului doar cu A și CTC-ului restrâns,
-  permis CTC-ului cu A și B **doar** cu F4 = da; facturile vechi din `comenzi-furnizor` după aceeași regulă.
-* **Concurență** (două sesiuni psql, barieră pe `pg_blocking_pids`): atașare ↔ ștergere în ambele ordini (§3.5.4); două facturi identice
-  introduse simultan (una reușește, 23505); reconciliere ↔ activarea unui snapshot ME nou (refuz pe amprentă); două rulări ale cererii (o singură
-  cerere vie pe element); „Cere din nou” ↔ trimitere în curs (refuz).
+* **Storage** (`storage.objects`, aceleași conturi): upload pe un nume nerezervat sau rezervat de alt cont = refuz; suprascrierea (`upsert`) =
+  refuz mereu; ștergerea directă a unui obiect care nu e `de_sters` (referit, neregistrat, sau orfan neeliberat prin RPC) = refuz; ștergerea
+  unui obiect `de_sters` = permisă celui cu drept; obiectele existente înainte de S13b1 au rând în registru după migrare.
+  `createSignedUrl` pe PDF-ul unei facturi cu perimetrul {A, B}: permis achiziții / financiar, refuzat CTC-ului doar cu A și CTC-ului restrâns,
+  permis CTC-ului cu A și B **doar** cu F4 = da și perimetru `confirmat`; **după retragerea liniei B, CTC-ul doar cu A e tot refuzat**; perimetru
+  cu destinație ME nemapată sau `neconfirmat` = refuz CTC; factură veche din `comenzi-furnizor` fără antet / perimetru = refuz CTC, permis
+  achiziții / financiar / owner.
+* **Concurență** (două sesiuni psql, barieră pe `pg_blocking_pids`), fiecare scenariu în **ambele ordini**:
+  * **prima referire ↔ cererea de ștergere** a aceluiași obiect proaspăt încărcat (rezervat, fără rând): referirea comisă prima → ștergerea
+    refuzată; ștergerea (`de_sters`) comisă prima → referirea refuzată, iar ștergerea din Storage reușește; în niciun caz un rând viu nu rămâne
+    spre un obiect șters (verificare finală pe `storage.objects` + rândurile care referă);
+  * atașarea unui document existent ↔ ștergerea lui; rezervare expirată (`abandonat`) ↔ upload întârziat (upload refuzat);
+  * două facturi identice introduse simultan (una reușește, 23505); reconciliere ↔ activarea unui snapshot ME nou (refuz pe amprentă);
+  * două rulări ale cererii (o singură cerere pe element); „Cere din nou” ↔ trimitere în curs (refuz);
+  * **cerere `in_trimitere` / `necunoscut` + document încărcat și retras (episod nou)** → nici cron-ul, nici „Cere din nou” nu creează o cerere
+    nouă până la lămurire; după lămurire `esuat_sigur` → elementul redevine eligibil o singură dată.
+* **Revizia ME** (snapshot sintetic, două revizii): două rânduri cu același articol și valori diferite **inversate ca ordine** → corespondențele
+  exacte rămân pe rândurile corecte (după `hash_continut`), deciziile neschimbate; valoarea unui rând modificată → rândul intră în „potriviri de
+  confirmat”, fără împerechere automată, istoricul corespondențelor păstrat; rânduri identice în toate câmpurile → împerechere pe număr; rând
+  dispărut → „nu mai e în exportul activ”; rând nou → la verificare.
 * **Căderi** (edge cu serviciul de mail simulat): oprire înainte de `fn_ctc_mat_incepe` → `eliberat`, elementele redevin eligibile; oprire după
   `tentativa_la` și înainte de marcare → `necunoscut`, fără retrimitere; retry cu aceeași cheie și același payload = același rezultat; aceeași
   cheie cu alt payload = refuz.
@@ -452,4 +519,5 @@ facturile ERP înainte de S13c.
 | Runda | Cine | Verdict | Ce s-a schimbat |
 |---|---|---|---|
 | r1 (04.12.2026, v1) | Jakarinos | **NO-GO** pe document: 2 P1 + 6 P2 | v1.1: P1-1 → §3.5 (rând, fișier, cale, Storage „doar orfan”, concurența atașare ↔ ștergere, limite declarate); P1-2 → §3.6 (bucket privat, politică pe server pentru citire / URL semnat, factura pe mai multe lucrări, facturile vechi) + §8.1 (probe cu conturi restrânse); P2-3 → §3.3.2–3.3.3 (identitatea liniei ME, reconcilierea pe linii, revizii, factura ERP sosită după import); P2-4 → §3.2 (`nr_cheie` cu separatori, `nr_comparare` doar pentru semnalare, `an_factura` generat pe server, număr nevalid „de verificat”) + F6; P2-5 → §3.7 (decizia inițială, autor, termen) + C6; P2-6 → §6.2 (stări, tranziții, „Cere din nou” refuzat pe trimiteri în curs / ambigue, retry cu hash de payload) + §8.1 (căderi, două sesiuni); P2-7 → §3.8 (trei funcții separate, episodul de lipsă); P2-8 → §8 (S13b împărțit în b1 / b2 / b3) + §8.1 (PostgreSQL non-owner, Storage, apply–rollback–reapply) |
+| r2 (04.12.2026, v1.1) | Jakarinos | **NO-GO**: 2 P1 + 2 P2 (P2-4, P2-5, P2-8 închise documentar) | v1.2: P1 prima referire ↔ ștergere → §3.5.3–4 (registrul `achizitii_obiecte`: rezervare înaintea upload-ului, același lock pentru referire și ștergere, `de_sters` terminal, suprascriere refuzată, obiectele existente înregistrate); P1 perimetrul PDF → §3.6 (perimetrul = toate lucrările din fișier, doar crește, destinația nemapată și perimetrul neconfirmat = refuz, facturile vechi fără perimetru = refuz CTC); P2 blocarea peste episoade → §3.8 + §6.2 (cererea nerezolvată blochează elementul pe orice cale, unicitate independentă de episod); P2 identitatea liniei ME → §3.3.2 (corespondență persistentă pe snapshot, `hash_continut` fără numărul rândului, potriviri ambigue confirmate, istoric doar INSERT); §8.1: scenariile reziduale |
 | v1.1 (04.12.2026) | coordonator | fapte pe exportul ME real | §2.2 pct. 1 (import automat din mail, de două ori pe lună, coloanele reale, număr uneori gol / trunchiat, articol + valoare fără cantitate), §3.2 (număr nevalid), F1 reformulată |
