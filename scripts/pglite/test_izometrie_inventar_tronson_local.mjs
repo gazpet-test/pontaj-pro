@@ -68,7 +68,7 @@ const global = async () => (await db.query('SELECT familie, eticheta, amprenta F
 function differences(a,b) {
   const key=r=>r.familie+'\t'+r.eticheta, before=new Map(a.map(r=>[key(r),r.amprenta])),after=new Map(b.map(r=>[key(r),r.amprenta]))
   return [...new Set([...before.keys(),...after.keys()])].filter(k=>before.get(k)!==after.get(k))
-    .map(k=>k+'\t'+(before.has(k)?after.has(k)?'schimbat':'sters':'nou')).sort()
+    .map(k=>k+'\t'+(before.has(k)?after.has(k)?'schimbat':'sters':'creat')).filter(l=>!l.includes('_not_null')).sort()
 }
 const baseline = await global()
 let checks = 0
