@@ -37,7 +37,7 @@
 //   responsabil CTC), verificat în cod și în rezervare cu JWT-ul lui — cheia anon nu trece (getUser); (e) confirmarea umană: fiecare
 //   propunere o confirmă / corectează omul înainte de înregistrare; cheltuiala AI e plafonată lunar și pe sursă (3 citiri care costă).
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2'
-import { PDFDocument } from 'npm:pdf-lib@1.17.1'
+import { EncryptedPDFError, PDFDocument } from 'npm:pdf-lib@1.17.1'
 import { HAIKU_55, costApel, jsonDinText, mesajRefuz, textRaspuns } from '../_shared/haiku55.ts'
 import { faraGandire } from '../_shared/gandire.ts'
 import { sha256Hex } from '../_shared/ocrLocal.ts'
@@ -70,6 +70,7 @@ export const MESAJE_IMPARTE: Record<string, string> = {
   stocare_indisponibila: 'Arhiva de fișiere nu a răspuns. Reîncearcă (cu aceeași cerere nu se plătește din nou).',
   fisier_inaccesibil: 'Fișierul urcat nu a putut fi descărcat.',
   pdf_invalid: 'Fișierul nu este un PDF care se poate deschide (sau e criptat).',
+  pdf_restrictionat: 'PDF cu restricții de editare (criptat fără parolă de deschidere): antetul nu se citește și nu se împarte automat. Completează metoda / numărul / data de pe PDF și bifează „am verificat pe PDF”.',
   pdf_prea_mare: 'PDF prea mare pentru împărțirea automată (maxim 20 MB).',
   prea_multe_pagini: 'PDF-ul are prea multe pagini pentru împărțirea automată (maxim 40).',
   amprenta_diferita: 'Fișierul din arhivă nu are amprenta calculată la alegere; alege din nou fișierul.',
@@ -406,8 +407,14 @@ export async function imparteBuletineNdt(req: Request, corp: unknown, caller: Su
     let pdf: PDFDocument
     try {
       pdf = await PDFDocument.load(bytes, { ignoreEncryption: false, updateMetadata: false })
-      if (pdf.isEncrypted) return eroare(422, 'pdf_invalid')
-    } catch { return eroare(422, 'pdf_invalid') }
+      if (pdf.isEncrypted) return eroare(422, 'pdf_restrictionat')
+    } catch (e) {
+      // criptarea (chiar și doar de restricții, cu parola de deschidere goală — laboratorul EDGE ROUND, Lot 1 / T4): pdf-lib nu decriptează;
+      // nu încercăm decriptare proprie. Cod separat, ca ecranul să spună exact ce e de făcut (antet completat de om).
+      // pdf-lib 1.17 aruncă un Error simplu („Input document to `PDFDocument.load` is encrypted…”), nu clasa EncryptedPDFError (probat pe PDF-urile reale)
+      const criptat = e instanceof EncryptedPDFError || /is encrypted/i.test(String((e as Error)?.message ?? ''))
+      return eroare(422, criptat ? 'pdf_restrictionat' : 'pdf_invalid')
+    }
     const n = pdf.getPageCount()
     if (n < 1) return eroare(422, 'pdf_invalid')
     if (n > MAX_PAGINI_IMPARTE) return eroare(422, 'prea_multe_pagini', { pagini: n })

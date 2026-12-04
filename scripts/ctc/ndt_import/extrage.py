@@ -23,7 +23,8 @@ import re
 from cod_sudura import normalizeaza_cod
 from tabel_html import parseaza, tabele
 
-VERSIUNE = '1.4.0'   # 1.3.0: numărătorul / ancorele recunosc seriile SA / SW / SR, „TD…” și seriile necunoscute (normalizatorul v3, 20270124a)
+VERSIUNE = '1.4.1'   # 1.4.1: pagina k+1 a aceleiași anexe cu numărul / anul citite diferit pe o cifră = același buletin, marcat (Lot 1 / T3 262).
+# 1.3.0: numărătorul / ancorele recunosc seriile SA / SW / SR, „TD…” și seriile necunoscute (normalizatorul v3, 20270124a)
 #                      1.4.0: traversarea de drum după tronson („TR10 TD14 SW1”, normalizatorul v3.1, 20270125a) e un singur cod, și fără „GAZPET”
 FORMAT = 'gazpet-ndt-import-dosar'
 CITITORI = ('lighton', 'mineru')
@@ -645,8 +646,20 @@ def extrage_pdf(dir_citire, tronson):
         data = (x['antet'] or {}).get('data')
         if grupuri and grupuri[-1]['raport'] == nr and grupuri[-1]['data'] == data:
             grupuri[-1]['anexe'].append(x)
+        elif grupuri and _continuare_ocr(grupuri[-1], x):
+            # Lot 1 / T3 262 (04.12.2026): pagina 2/2 a aceleiași anexe, cu numărul / anul citite diferit de OCR pe o singură cifră
+            # („202 / 2020” vs „262 / 2025”) — NU buletin nou: același grup, marcat explicit (de verificat pe PDF, niciodată „sigur”)
+            g = grupuri[-1]
+            g['anexe'].append(x)
+            g.setdefault('conflicte_ocr', []).append('%s|%s~%s|%s' % (g['raport'], g['data'], nr, data))
         else:
             grupuri.append({'raport': nr, 'data': data, 'anexe': [x]})
+    for g in grupuri:
+        if g.get('conflicte_ocr'):
+            # numărul ales doar dacă EXACT unul dintre candidați e scris în numele fișierului (cuvânt întreg); altfel necunoscut
+            cand = {g['raport']} | {c.split('~')[1].split('|')[0] for c in g['conflicte_ocr']}
+            in_nume = [c for c in cand if c and re.search(r'(?<!\d)0*%s(?!\d)' % re.escape(c), nume)]
+            g['raport'] = in_nume[0] if len(in_nume) == 1 else None
     if not grupuri:
         pdf['probleme'].append('nicio_anexa')
     inceputuri = []
@@ -667,6 +680,27 @@ def extrage_pdf(dir_citire, tronson):
     return pdf
 
 
+def _difera_o_cifra(a, b):
+    """Două texte de aceeași lungime care diferă exact într-un caracter, ambele caractere cifre (confuzie OCR 0 / 6 / 5 / 8 …)."""
+    if not a or not b or len(a) != len(b):
+        return False
+    dif = [(x, y) for x, y in zip(a, b) if x != y]
+    return len(dif) == 1 and dif[0][0].isdigit() and dif[0][1].isdigit()
+
+
+def _continuare_ocr(g, x):
+    """Pagina de anexă x continuă grupul g (pagina k+1 din același total y, imediat după), iar numărul și / sau data diferă doar printr-o cifră."""
+    ant = (g['anexe'][-1].get('antet') or {})
+    a = (x.get('antet') or {})
+    if not ant.get('pagina') or not a.get('pagina') or not ant.get('din') or ant.get('din') != a.get('din'):
+        return False
+    if a['pagina'] != ant['pagina'] + 1 or x['pagina'] != g['anexe'][-1]['pagina'] + 1:
+        return False
+    nr_ok = a.get('raport') == g['raport'] or _difera_o_cifra(a.get('raport'), g['raport'])
+    dt_ok = a.get('data') == g['data'] or _difera_o_cifra(a.get('data'), g['data'])
+    return nr_ok and dt_ok and (a.get('raport'), a.get('data')) != (g['raport'], g['data'])
+
+
 def _completitudine_paut_pm(pdf):
     """Numitorul PAUT: anexa PAUT n-are nr. crt., deci un rând pierdut de AMBII cititori pe o pagină intermediară n-ar ieși la comparație.
     Perechea din același PDF (un PA-UT + un PM) trebuie să aibă aceleași suduri (cheia fără „R”); o sudură doar într-una trimite
@@ -684,7 +718,9 @@ def _completitudine_paut_pm(pdf):
 def _buletin(s, pagini, tronson, nume_pdf):
     g, rap = s['g'], s['raport_pag']
     anexe = g['anexe']
-    motive = []
+    motive = ['antet_anexa_ocr_diferit:%s' % c for c in g.get('conflicte_ocr', [])]
+    if g.get('conflicte_ocr') and g['raport'] is None:
+        motive.append('numar_raport_nesigur')
     tipuri = {a['tip'] for a in anexe}
     tip_tabel = tipuri.pop() if len(tipuri) == 1 else None
     met_rap = rap['metoda'] if rap else None

@@ -30,7 +30,7 @@ const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const ERORI_CHEIE_NEFOLOSITA = new Set(['actualizare_in_curs', 'alta_impartire_in_curs', 'prea_multe_impartiri', 'cheie_alta_cerere',
   'plafon_indisponibil', 'plafon_neconfigurat', 'plafon_depasit', 'rezervare_indisponibila', 'numarare_indisponibila', 'pdf_neacceptat', 'pdf_prea_multi_tokeni'])
 export const ERORI_INAINTEA_CERERII = new Set(['cerere_invalida', 'fara_drept', 'drept_indisponibil', 'stocare_indisponibila', 'fisier_inaccesibil',
-  'pdf_invalid', 'pdf_prea_mare', 'prea_multe_pagini', 'amprenta_diferita', 'parti_invalide', 'cerere_respinsa'])
+  'pdf_invalid', 'pdf_restrictionat', 'pdf_prea_mare', 'prea_multe_pagini', 'amprenta_diferita', 'parti_invalide', 'cerere_respinsa'])
 
 /** Cheia cererii după un răspuns mapat: null = se poate porni cu o cheie nouă (sigur nimic consumat pe ea); altfel aceeași cheie, „atinsă”. */
 export function cheiaDupaRaspuns(cerere, r) {

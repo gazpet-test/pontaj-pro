@@ -198,10 +198,23 @@ function identitate(pagini: Pagina[], start: number, sfarsit: number): Omit<Bule
  * buletinului anterior (paginile dinainte rămân la buletinul anterior; cele de la început, la primul). Fără anexe: fiecare pagină de raport
  * cu număr nou începe un buletin. Nimic recunoscut = un singur buletin, „necitit”.
  */
-export function grupeazaBuletine(pagini: Pagina[]): Buletin[] {
-  const n = pagini.length
+export function grupeazaBuletine(paginiCitite: Pagina[]): Buletin[] {
+  const n = paginiCitite.length
   if (!n) return []
   const cheie = (p: Pagina) => `${canonNumar(p.numar)}|${p.data}`
+  // 0) rapoartele AUTONOME (Lot 1 / T4, 04.12.2026: raportul vizual VT de o pagină, fără anexă, lipit după un PA-UT): o pagină care NU e anexă,
+  //    cu metoda și numărul citite, al cărei număr nu e al niciunei anexe și a cărei metodă nu e a niciunei anexe din PDF = raport separat
+  //    (început de buletin). Aceeași metodă cu un număr diferit rămâne în buletinul anexei și e semnalată (numar_raport_diferit_de_anexa, blocant).
+  const anexeNr = paginiCitite.filter(p => p.tip === 'anexa' && canonNumar(p.numar))
+  const nrAnexe = new Set(anexeNr.map(p => canonNumar(p.numar)))
+  const metAnexe = new Set(anexeNr.map(p => p.metoda).filter(m => m !== null))
+  // doar când TOATE anexele au metoda citită (altfel „altă metodă” nu se poate dovedi: rămâne regula veche, cu motivele ei)
+  const metodeSigure = anexeNr.length > 0 && anexeNr.every(p => p.metoda !== null)
+  const autonom = (p: Pagina) => metodeSigure && p.tip !== 'anexa' && p.tip !== 'fara_text' && p.metoda !== null && !!canonNumar(p.numar)
+    && !nrAnexe.has(canonNumar(p.numar)) && !metAnexe.has(p.metoda)
+    // un raport urmat direct de o anexă e raportul acelei anexe (contradicția metodă / număr rămâne semnalată, blocantă), nu unul autonom
+    && paginiCitite[p.pagina]?.tip !== 'anexa'
+  const pagini: Pagina[] = paginiCitite.map(p => p.tip === 'alta' && autonom(p) ? { ...p, tip: 'raport' } : p)
   // 1) grupurile de anexe (cu număr), în ordinea din PDF
   const grupuri: { cheie: string; anexe: Pagina[] }[] = []
   for (const p of pagini) {
@@ -215,13 +228,21 @@ export function grupeazaBuletine(pagini: Pagina[]): Buletin[] {
     let ultimaAnexa = 0
     for (const g of grupuri) {
       const prima = g.anexe[0].pagina
-      const rap = pagini.filter(p => p.tip === 'raport' && p.pagina < prima && p.pagina > ultimaAnexa)
-      // începutul: primul raport al șirului CONTINUU de pagini de raport dinaintea anexei (o pagină „alta” între rapoarte rupe șirul spre stânga)
+      const rap = pagini.filter(p => p.tip === 'raport' && !autonom(p) && p.pagina < prima && p.pagina > ultimaAnexa)
+      // începutul: primul raport al șirului CONTINUU de pagini de raport dinaintea anexei (o pagină „alta” sau un raport autonom rupe șirul)
       let start = prima
-      if (rap.length) { start = rap[rap.length - 1].pagina; while (start - 1 > ultimaAnexa && pagini[start - 2].tip === 'raport') start-- }
+      if (rap.length) { start = rap[rap.length - 1].pagina; while (start - 1 > ultimaAnexa && pagini[start - 2].tip === 'raport' && !autonom(pagini[start - 2])) start-- }
       inceputuri.push({ start })
       ultimaAnexa = g.anexe[g.anexe.length - 1].pagina
     }
+    // rapoartele autonome: fiecare șir de pagini autonome consecutive cu aceeași identitate (număr + dată + metodă) = un buletin
+    let antAut: string | null = null
+    for (const p of pagini) {
+      const k = autonom(p) ? `${cheie(p)}|${p.metoda}` : null
+      if (k && k !== antAut && !inceputuri.some(s => s.start === p.pagina)) inceputuri.push({ start: p.pagina })
+      antAut = k
+    }
+    inceputuri.sort((a, b) => a.start - b.start)
   } else {
     // 2) fără anexe: paginile de raport cu număr (citirea AI); un număr nou (sau o dată nouă) = buletin nou
     let ant: string | null = null

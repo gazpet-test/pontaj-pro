@@ -3,7 +3,7 @@
  "versiune": 1,
  "extractor": {
   "nume": "scripts/ctc/ndt_import",
-  "versiune": "1.4.0"
+  "versiune": "1.4.1"
  },
  "generat_la": "2026-11-29T08:00:00+00:00",
  "tronson": {

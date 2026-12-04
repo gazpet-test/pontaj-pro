@@ -524,6 +524,18 @@ Deno.test('granițele date de om: părțile lor; intervale greșite = 422 parti_
   assert.equal(partiAcopera([[1, 2], [3, 4]], 4), true); assert.equal(partiAcopera([[1, 2], [3, 3]], 4), false); assert.equal(partiAcopera([[2, 4]], 4), false)
 })
 
+Deno.test('PDF criptat doar cu restricții (parolă de deschidere goală, EDGE ROUND Lot 1) = 422 pdf_restrictionat, fără cerere și fără AI', async () => {
+  const d = await PDFDocument.create(); d.addPage([200, 200])
+  const curat = new TextDecoder('latin1').decode(await d.save({ useObjectStreams: false }))
+  // dicționarul /Encrypt în trailer (după tabelul xref: offset-urile rămân valabile) = ce scrie un PDF cu restricții de editare
+  const cript = curat.replace(/trailer\s*<</, m => m + ' /Encrypt << /Filter /Standard /V 2 /R 3 /P -1340 >> ')
+  assert.notEqual(cript, curat)
+  const pdf = Uint8Array.from(cript, ch => ch.charCodeAt(0))
+  const r = await scenariu({ pdf, sha: await sha256Hex(pdf) })
+  assert.deepEqual([r.status, r.j.eroare], [422, 'pdf_restrictionat'])
+  assert.ok(faraCerere(r.ev) && faraAi(r.ev))
+})
+
 Deno.test('fișierul: amprentă diferită = 409; nu e PDF = 422; lipsă = 404; Storage picat = 503; prea multe pagini = 422 — toate fără cerere în BD', async () => {
   const a = await scenariu({ sha: 'a'.repeat(64) })
   assert.deepEqual([a.status, a.j.eroare], [409, 'amprenta_diferita'])
