@@ -205,7 +205,9 @@ function identitate(pagini: Pagina[], start: number, sfarsit: number): Omit<Bule
  */
 export function paginiRaportPromovate(pagini: Pagina[]): Pagina[] {
   const nrAnexe = new Set(pagini.filter(p => p.tip === 'anexa' && canonNumar(p.numar)).map(p => canonNumar(p.numar)))
-  return pagini.map(p => p.tip === 'alta' && p.metoda !== null && /REPORT|RAPORT|BULETIN/i.test(p.metoda_document ?? '') && !!canonNumar(p.numar)
+  // cuvânt întreg (nu „reporting”), și niciodată un certificat / o calificare (review #1276 r3)
+  const titlu = (t: string) => /(?<![A-Z])(?:REPORT|RAPORT(?:UL)?|BULETIN(?:UL)?)(?![A-Z])/i.test(t) && !/CERTIFIC|CALIFIC|QUALIFIC|ATESTAT/i.test(t)
+  return pagini.map(p => p.tip === 'alta' && p.metoda !== null && titlu(p.metoda_document ?? '') && !!canonNumar(p.numar)
     && !nrAnexe.has(canonNumar(p.numar)) ? { ...p, tip: 'raport' } : p)
 }
 

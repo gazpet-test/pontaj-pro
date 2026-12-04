@@ -93,6 +93,10 @@ Deno.test('granițe: raportul vizual autonom (VT, o pagină, fără anexă) lipi
   // review r1 P2: o pagină „alta” cu metodă și număr, dar fără titlu de raport (certificat / schiță) nu devine buletin
   const g = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), P(3, { metoda: 'VT', metoda_document: 'Certificat de calificare VT', numar: '77', sursa: 'ai' })])
   assert.deepEqual(g.map(x => [x.start, x.sfarsit]), [[1, 3]])
+  // review r3 P2: „reporting” nu e titlu de raport, iar un certificat nu devine buletin nici cu „report” în titlu
+  for (const titlu of ['Visual inspection reporting qualification certificate', 'VT report – certificat de calificare'])
+    assert.deepEqual(grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), P(3, { metoda: 'VT', metoda_document: titlu, numar: '77', sursa: 'ai' })])
+      .map(x => [x.start, x.sfarsit]), [[1, 3]], titlu)
   // review r2 P1: aceleași protecții la împărțirea MANUALĂ (VT 261 „report” + anexa PM 262 = contradicție)
   const m = imparteManual([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), V(3, '261', '2026-03-16'), ANX(4, '262', 1, 1, { metoda: 'PM', sursa: 'ai' })], [[1, 2], [3, 4]])!
   assert.ok(m[1].motive.includes('metoda_contradictorie'))
