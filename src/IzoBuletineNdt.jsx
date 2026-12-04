@@ -2,8 +2,9 @@
 // IzoBuletineNdt.jsx — Izometrie → „🧪 Buletine NDT” (PR2b, docs/izometrie/BULETINE_NDT_SPEC.md §6, §21–§24)
 // Arhiva buletinelor NDT pe tronson: listă, încărcare PDF, citire cu AI (funcția edge izo-ndt-citeste) sau
 // introducere manuală, ecranul de confirmare cu verificările automate (§23), anulare, metodele obligatorii
-// și sudurile eliminate prin tăiere. Toate scrierile prin funcțiile fn_sud_* (20270114a), care verifică dreptul
-// în corp; ecranul doar ascunde butoanele fără drept. Logica: src/izoBuletineNdtLogica.js + src/lib/izoNdt.js.
+// și sudurile eliminate prin tăiere. Scrierile în tabele trec prin fn_sud_* (20270114a), care verifică dreptul.
+// Curățarea manuală Storage este protejată de RLS și de reverificarea referințelor în izoNdtOrfaniLogica.js.
+// Logica buletinelor: src/izoBuletineNdtLogica.js + src/lib/izoNdt.js.
 // Conținutul buletinului (scan, citire AI, text lipit) e DATE: nu declanșează nimic în afară de precompletare.
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -27,6 +28,7 @@ import {
   dupaVerificare, stariImpartiri, decizieReconciliere, stergereLaImpartireNoua, COLOANE_IMPARTIRI, stergeIntrareNecunoscuta,
 } from './izoNdtImparteLogica.js'
 import ImportDosarPanel from './IzoNdtImportDosar.jsx'
+import { previzualizeazaOrfani, stergeOrfani, sumarOrfani } from './izoNdtOrfaniLogica.js'
 import { citireLocalaDinServer, citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
 
 const G = {
@@ -77,6 +79,68 @@ async function urlSemnat(path, download = null) {
   return data.signedUrl
 }
 
+function OrfaniPanel({ proiectId, tronsonId, onInchide }) {
+  const [fisiere, setFisiere] = useState(null)
+  const [ocupat, setOcupat] = useState(false)
+  const [eroare, setEroare] = useState(null)
+  const [rezultat, setRezultat] = useState(null)
+  const generatie = useRef(0)
+  const blocat = useRef(false)
+  useEffect(() => { generatie.current++; blocat.current = false; return () => { generatie.current++; blocat.current = false } }, [proiectId, tronsonId])
+
+  const executa = async (sterge = false) => {
+    if (blocat.current) return
+    if (sterge && (!fisiere?.length || !window.confirm(`Lista are ${fisiere.length} fișiere neînregistrate ale tronsonului. Se șterg definitiv DOAR cele încărcate de tine (cele ale altor utilizatori rămân și apar în raport). Continui?`))) return
+    blocat.current = true
+    const g = ++generatie.current
+    const viu = () => { if (g !== generatie.current) throw new Error('operație anulată') }
+    setOcupat(true); setEroare(null); setRezultat(null)
+    let raport = null
+    let mesaj = null
+    try {
+      if (sterge) raport = await stergeOrfani(supabase, proiectId, tronsonId, fisiere, { viu })
+    } catch (e) { mesaj = e?.message || 'Curățarea nu s-a putut verifica. Reîncarcă previzualizarea.' }
+    // Inclusiv după o eroare de remove: lista trebuie recitită, fără să pretindem succes.
+    try {
+      viu()
+      const lista = await previzualizeazaOrfani(supabase, proiectId, tronsonId, { viu })
+      viu(); setFisiere(lista)
+    } catch (e) {
+      if (g === generatie.current) { setFisiere(null); mesaj = [mesaj, e?.message || 'Previzualizarea nu s-a putut citi.'].filter(Boolean).join(' ') }
+    } finally {
+      if (g === generatie.current) {
+        setEroare(mesaj)
+        setRezultat(!mesaj && raport ? `Șterse ${raport.sterse}, rămase ${raport.ramase} (încărcate de alt utilizator sau înregistrate între timp). Sursele de împărțire protejate sunt păstrate.` : null)
+        setOcupat(false); blocat.current = false
+      }
+    }
+  }
+  // Preview doar la cererea omului (butonul din bara de acțiuni deschide panoul).
+  useEffect(() => { executa() }, [proiectId, tronsonId])
+  const sumar = fisiere && sumarOrfani(fisiere)
+  const dimensiune = n => `${n.toLocaleString('ro-RO')} B`
+  return <div style={S.card} aria-label="Fișiere NDT neînregistrate">
+    <div style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
+      <b>Fișiere neînregistrate — previzualizare</b>
+      <button style={S.btnS} disabled={ocupat} onClick={() => executa()}>Reîncarcă previzualizarea</button>
+      <button style={S.btnR} disabled={ocupat || !fisiere?.length} onClick={() => executa(true)}>Confirmă curățarea</button>
+      <button style={S.btnS} onClick={onInchide}>Închide</button>
+    </div>
+    <p style={{ color:G.muted, fontSize:12 }}>Poți șterge doar fișierele încărcate de tine. Lista poate include și încărcările altor utilizatori. Sunt excluse fișierele mai noi de două ore, buletinele înregistrate și sursele împărțirilor rezervate sau create în ultimele 24 de ore.</p>
+    {ocupat && <div role="status">Se verifică fișierele…</div>}
+    {eroare && <div role="alert" style={{ color:G.red }}>{eroare}</div>}
+    {rezultat && <div role="status" style={{ color:G.green }}>{rezultat}</div>}
+    {sumar && <>
+      <p>{sumar.numar} fișiere · Total: {dimensiune(sumar.octeti)} · Cel mai vechi: {sumar.ceaMaiVeche ? fmtMoment(sumar.ceaMaiVeche) : '—'}</p>
+      <div style={{ maxHeight:'35vh', overflow:'auto' }}>
+        <table style={{ width:'100%', borderCollapse:'collapse' }}><thead><tr>{['Nume', 'Data încărcării', 'Dimensiune'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
+          <tbody>{fisiere.map(f => <tr key={f.path}><td style={S.td}>{f.name}</td><td style={S.td}>{fmtMoment(f.created_at)}</td><td style={S.td}>{dimensiune(f.size)}</td></tr>)}</tbody>
+        </table>
+      </div>
+    </>}
+  </div>
+}
+
 export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId, onGarda }) {
   const [tronsonId, setTronsonId] = useState(initialTronsonId || tronsoane?.[0]?.id || null)
   const [date, setDate] = useState(null)          // { tronsonId, buletine, eliminate, metode (null = necitite), eroareMetode }
@@ -89,6 +153,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   const [deschis, setDeschis] = useState(null)    // id-ul buletinului deschis
   const [incarcare, setIncarcare] = useState(false)
   const [importDosar, setImportDosar] = useState(false)   // panoul „Import în masă din dosar” (CTC S2)
+  const [curatare, setCuratare] = useState(null)
   const [localeMemorie, setLocaleMemorie] = useState({})  // buletin id → citirea locală din JSON-ul importului (ciornele încărcate fără ea)
   const [reloadKey, setReloadKey] = useState(0)
   const [toast, setToast] = useState(null)
@@ -117,7 +182,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
 
   useEffect(() => { if (!tronsonId && tronsoane?.length) setTronsonId(tronsoane[0].id) }, [tronsoane, tronsonId])
   // alt tronson: se închid panourile (rezultatele vechi nu se aplică pe tronsonul nou, L24); excepție: buletinul cerut explicit
-  useEffect(() => { setDeschis(deschideDupa.current); deschideDupa.current = null; setIncarcare(false); setImportDosar(false); setLocaleMemorie({}) }, [tronsonId, proiectId])
+  useEffect(() => { setDeschis(deschideDupa.current); deschideDupa.current = null; setIncarcare(false); setImportDosar(false); setCuratare(null); setLocaleMemorie({}) }, [tronsonId, proiectId])
 
   // deschide un buletin oriunde ar fi pe proiect: pe tronsonul curent direct; pe alt tronson, trece pe el și îl deschide acolo
   const deschideBuletin = async (id, tIdCunoscut = null) => {
@@ -207,7 +272,12 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
             </>
           : <span style={{ fontSize:12, color: drept.eroare ? G.red : G.muted }}>{drept.eroare ? `Dreptul nu s-a putut verifica: ${drept.eroare}` : 'Doar citire (încarcă managerul de proiect, responsabilul CTC sau owner-ul).'}</span>}
         {drept.buletine && drept.eroare && <span style={{ fontSize:12, color:G.yellow }}>Dreptul buletinelor nu s-a putut verifica complet: {drept.eroare}</span>}
+        <button style={S.btnS} disabled={!proiectId || !tronson} onClick={() => setCuratare({ proiectId, tronsonId })}>Curăță fișierele neînregistrate</button>
       </div>
+
+      {curatare?.proiectId === proiectId && curatare?.tronsonId === tronsonId && tronson && (
+        <OrfaniPanel key={`${proiectId}/${tronsonId}`} proiectId={proiectId} tronsonId={tronsonId} onInchide={() => setCuratare(null)} />
+      )}
 
       {loading && <div style={S.card}>Se încarcă…</div>}
       {eroare && <div style={{ ...S.card, borderColor:G.red, color:G.red }}>Nu s-au putut citi buletinele: {eroare}</div>}
