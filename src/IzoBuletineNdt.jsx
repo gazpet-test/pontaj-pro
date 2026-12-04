@@ -90,7 +90,7 @@ function OrfaniPanel({ proiectId, tronsonId, onInchide }) {
 
   const executa = async (sterge = false) => {
     if (blocat.current) return
-    if (sterge && (!fisiere?.length || !window.confirm(`Confirmi curățarea celor ${fisiere.length} fișiere afișate? Se pot șterge definitiv doar încărcările tale neînregistrate, mai vechi de două ore.`))) return
+    if (sterge && (!fisiere?.length || !window.confirm(`Lista are ${fisiere.length} fișiere neînregistrate ale tronsonului. Se șterg definitiv DOAR cele încărcate de tine (cele ale altor utilizatori rămân și apar în raport). Continui?`))) return
     blocat.current = true
     const g = ++generatie.current
     const viu = () => { if (g !== generatie.current) throw new Error('operație anulată') }
@@ -272,7 +272,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
             </>
           : <span style={{ fontSize:12, color: drept.eroare ? G.red : G.muted }}>{drept.eroare ? `Dreptul nu s-a putut verifica: ${drept.eroare}` : 'Doar citire (încarcă managerul de proiect, responsabilul CTC sau owner-ul).'}</span>}
         {drept.buletine && drept.eroare && <span style={{ fontSize:12, color:G.yellow }}>Dreptul buletinelor nu s-a putut verifica complet: {drept.eroare}</span>}
-        <button style={S.btnS} disabled={!proiectId || !tronson} onClick={() => setCuratare({ proiectId, tronsonId })}>Curăță fișierele mele neînregistrate</button>
+        <button style={S.btnS} disabled={!proiectId || !tronson} onClick={() => setCuratare({ proiectId, tronsonId })}>Curăță fișierele neînregistrate</button>
       </div>
 
       {curatare?.proiectId === proiectId && curatare?.tronsonId === tronsonId && tronson && (

@@ -144,7 +144,7 @@ dom(numeDom('IzoBuletineNdt — fișiere neînregistrate'), () => {
   it('utilizator CTC fără scriere: preview, confirmare refuzată, rezultat parțial și recitire', async () => {
     const e = await monteaza({ scriere: false, buletine: true })
     st.obiecteNdt = [fisier('al-meu.pdf'), fisier('alt-user.pdf')]
-    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    await e.click(e.buton('Curăță fișierele neînregistrate'))
     expect(e.text()).toContain('2 fișiere · Total: 240 B')
     expect(e.text()).toContain('Cel mai vechi:')
     expect(e.text()).toContain('Poți șterge doar fișierele încărcate de tine')
@@ -167,7 +167,7 @@ dom(numeDom('IzoBuletineNdt — fișiere neînregistrate'), () => {
   it('eroare remove: mesaj vizibil, fără succes, dar lista este recitită', async () => {
     const e = await monteaza()
     st.obiecteNdt = [fisier('orfan.pdf')]
-    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    await e.click(e.buton('Curăță fișierele neînregistrate'))
     st.removeNdt = () => Promise.resolve({ data: null, error: { message: 'timeout' } })
     await e.click(e.buton('Confirmă curățarea'))
     expect(e.d.querySelector('[role="alert"]').textContent).toContain('necunoscut')
@@ -178,7 +178,7 @@ dom(numeDom('IzoBuletineNdt — fișiere neînregistrate'), () => {
   it('butonul există și pentru citire; referințe ascunse de RLS = blocaj vizibil, fără ștergere', async () => {
     const e = await monteaza({ scriere: false })
     st.obiecteNdt = [fisier('orfan.pdf')]
-    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    await e.click(e.buton('Curăță fișierele neînregistrate'))
     expect(e.d.querySelector('[role="alert"]').textContent).toContain('accesul la toate sursele')
     expect(e.buton('Confirmă curățarea').disabled).toBe(true)
     expect(st.stergeriNdt).toEqual([])
@@ -187,7 +187,7 @@ dom(numeDom('IzoBuletineNdt — fișiere neînregistrate'), () => {
   it('fișier înregistrat între preview și confirmare: ecranul nu îl trimite la remove', async () => {
     const e = await monteaza()
     st.obiecteNdt = [fisier('orfan.pdf')]
-    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    await e.click(e.buton('Curăță fișierele neînregistrate'))
     st.tabele.sud_buletine.push(BUL(3, { fisier_path: '1/50/orfan.pdf' }))
     await e.click(e.buton('Confirmă curățarea'))
     expect(st.stergeriNdt).toEqual([])
@@ -199,7 +199,7 @@ dom(numeDom('IzoBuletineNdt — fișiere neînregistrate'), () => {
     const e = await monteaza({ tronsoane: [TRONSON, { id: 51, proiect_id: 1, cod: 'T13' }] })
     const intarziat = amanat()
     st.listaNdt = () => intarziat.p
-    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    await e.click(e.buton('Curăță fișierele neînregistrate'))
     await e.scrie(e.d.querySelector('[aria-label="Tronson"]'), '51')
     await e.act(async () => { intarziat.rezolva({ data: [fisier('vechi.pdf')], error: null }) })
     await e.asteapta()
