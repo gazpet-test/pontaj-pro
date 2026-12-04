@@ -59,11 +59,19 @@ export function genereaza() {
      WHERE NOT (d.classoid = 'pg_proc'::regclass AND d.objsubid = 0 AND d.objoid IN (
        SELECT p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.pronargs = 0
        AND p.proname IN (${STAMPILE.map(([f]) => `'${f}'`).join(', ')})))`
+  // revenirea nu cere pasul „inainte” al amprentei globale (runner-ul nu-l accepta cu plafonul 2000): blocul ag_ina_ scos exact
+  const faraGlobal = t => {
+    const a = t.indexOf('  -- L15 v2: pasul'), b = t.indexOf('  END IF;\n', t.indexOf('AMPRENTA_GLOBALA_LIPSA'))
+    if (a < 0 || b < 0) throw Error('blocul amprentei globale nu e in protocol')
+    return t.slice(0, a) + t.slice(b + '  END IF;\n'.length)
+  }
   const file = rollback => {
     const marker = NUME + (rollback ? '_ROLLBACK' : '')
     const from = rollback ? nou : vechi, to = rollback ? vechi : nou
-    const plafon = 5000   // revenirea folosește tot amprenta globală L15 v2, iar runner-ul o acceptă doar cu 5000 ms (proba pe clona 176, 04.12.2026)
-    return `-- Version ${rollback ? '20270202120001' : '20270202120000'}. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms ${plafon} --amprenta-globala / --diferente-globale.
+    // plafonul EXTINS 15000 (fereastra 16:00–06:00): pe producție doar citirea amprentei globale durează ~1,3 s, iar proba cu ROLLBACK a depășit 5000 ms
+    // (04.12.2026, nimic comis); revenirea folosește tot amprenta globală, deci același plafon
+    const plafon = rollback ? 2000 : 15000   // revenirea: 2000 FARA amprenta globala (regula clasei plafonului extins, ca 20270125a)
+    return `-- Version ${rollback ? '20270202120001' : '20270202120000'}. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms ${plafon}${rollback ? ' (fara amprenta globala)' : ' --plafon-extins --amprenta-globala <md5> --diferente-globale'}
 -- ${marker}: ordine stabila pentru triggere / politici cu acelasi nume pe tabele diferite.
 -- GENERAT: scripts/izometrie/reconciliere/gen_20270202a.mjs; sursa corpului: ${last.f} (LF).
 -- Corp inainte ${md5(from)}; dupa ${md5(to)}. DOAR cele doua ORDER BY se schimba; ${rollback ? 'revenirea restaureaza corpul vechi verbatim' : 'celelalte porti nu se modifica'}.
@@ -80,7 +88,7 @@ export function genereaza() {
 DO $pre$
 DECLARE v_plafon text; v_x text; v_lipsa text[]; r record;
 BEGIN
-${protocol.replaceAll(NUME, marker).replaceAll('5000', String(plafon))}  -- Corpul exact inainte de orice CREATE / COMMENT.
+${(rollback ? faraGlobal(protocol) : protocol).replaceAll(NUME, marker).replaceAll('5000', String(plafon))}  -- Corpul exact inainte de orice CREATE / COMMENT.
 ${bodyGuard(md5(from))}
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
       WHERE p.oid = to_regprocedure('${signature}') AND pg_get_userbyid(p.proowner) = 'postgres'

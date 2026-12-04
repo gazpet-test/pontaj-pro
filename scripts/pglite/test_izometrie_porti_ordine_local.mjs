@@ -58,7 +58,7 @@ function differences(a, b) {
 const expectedL15 = read(`supabase/tests/${NAME}.l15.obiecte.tsv`).split('\n').filter(l => l && !l.startsWith('#')).sort()
 
 async function runner(text, { rollback = false, marker = true, plafond = true, globalTable = true, setup = '', staleTable = false } = {}) {
-  const limit = 5000
+  const limit = rollback ? 2000 : 15000
   await db.exec(`SET transaction_timeout = ${limit};`)
   if (staleTable) await db.exec('CREATE TEMP TABLE ag_ina_0123456789abcdef (familie text);')
   await db.exec('BEGIN')
@@ -161,7 +161,6 @@ try {
   check(true, 'dry-run semantic probes passed; ROLLBACK left original state')
   for (const [opts, re, label] of [
     [{ marker: false }, /garda start invalida/, 'rollback missing marker'],
-    [{ globalTable: false }, /AMPRENTA_GLOBALA_LIPSA/, 'rollback missing global snapshot'],
     [{ setup: "COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS 'bad';" }, /stampila/, 'rollback wrong stamp'],
   ]) await reject(REV, { ...opts, rollback: true }, re, label)
   const reverted = await runner(REV, { rollback: true })

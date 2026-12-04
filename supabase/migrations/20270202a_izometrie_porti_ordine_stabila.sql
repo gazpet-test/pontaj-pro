@@ -1,4 +1,4 @@
--- Version 20270202120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala / --diferente-globale.
+-- Version 20270202120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
 -- 20270202a_izometrie_porti_ordine_stabila: ordine stabila pentru triggere / politici cu acelasi nume pe tabele diferite.
 -- GENERAT: scripts/izometrie/reconciliere/gen_20270202a.mjs; sursa corpului: 20261102a_izometrie_e2a_registru.sql (LF).
 -- Corp inainte ad3b94b0eb39955db07e6ec1bd5b5e8f; dupa 4f206071f104bbd581c25fcbe4dbb5f4. DOAR cele doua ORDER BY se schimba; celelalte porti nu se modifica.
@@ -28,9 +28,9 @@ BEGIN
   -- plafonul total = ceasul de tranzacție PostgreSQL 17, pus de runner înainte de BEGIN (sursa 'session'), citit calificat + marcajul prologului
   IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270202a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
-  IF v_plafon IS DISTINCT FROM '5000/session'
-     OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270202a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 5000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 5000)',
+  IF v_plafon IS DISTINCT FROM '15000/session'
+     OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN
+    RAISE EXCEPTION '20270202a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 15000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 15000)',
       coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);

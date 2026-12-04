@@ -1,4 +1,4 @@
--- Version 20270202120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala / --diferente-globale.
+-- Version 20270202120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fara amprenta globala)
 -- 20270202a_izometrie_porti_ordine_stabila_ROLLBACK: ordine stabila pentru triggere / politici cu acelasi nume pe tabele diferite.
 -- GENERAT: scripts/izometrie/reconciliere/gen_20270202a.mjs; sursa corpului: 20261102a_izometrie_e2a_registru.sql (LF).
 -- Corp inainte 4f206071f104bbd581c25fcbe4dbb5f4; dupa ad3b94b0eb39955db07e6ec1bd5b5e8f. DOAR cele doua ORDER BY se schimba; revenirea restaureaza corpul vechi verbatim.
@@ -28,19 +28,13 @@ BEGIN
   -- plafonul total = ceasul de tranzacție PostgreSQL 17, pus de runner înainte de BEGIN (sursa 'session'), citit calificat + marcajul prologului
   IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270202a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
-  IF v_plafon IS DISTINCT FROM '5000/session'
-     OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270202a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 5000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 5000)',
+  IF v_plafon IS DISTINCT FROM '2000/session'
+     OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '2000:' || txid_current() THEN
+    RAISE EXCEPTION '20270202a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 2000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 2000)',
       coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
-  -- L15 v2: pasul „înainte” al runnerului a rulat în ACEASTĂ tranzacție (tiparul 20261225a / 20261226a / 20261131j, identic)
-  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
-                    AND c.xmin::text = (txid_current() % 4294967296)::text
-                    AND (SELECT count(*) FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted) > 0) THEN
-    RAISE EXCEPTION '20270202a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
-  END IF;
   -- Corpul exact inainte de orice CREATE / COMMENT.
   SELECT md5(p.prosrc) INTO v_x FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_izo_porti_definitii()');
   IF v_x IS DISTINCT FROM '4f206071f104bbd581c25fcbe4dbb5f4' THEN RAISE EXCEPTION '20270202a: corp neasteptat: %', v_x; END IF;
