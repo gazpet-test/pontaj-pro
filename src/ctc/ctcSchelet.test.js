@@ -311,6 +311,12 @@ describe('PCCVI', () => {
         .rejects.toMatchObject({ status: 409, code: 'CT409', reusite: 1, schimbat: true })
       expect(scrise).toEqual(['1'])
     })
+    it('recitirea refuzată după un succes: eroarea poartă numărul celor reușite (r3 P2)', async () => {
+      const scrise = []
+      await expect(confirmaPccviInLot({ args, randuri, valid: () => true, citeste: async r => { if (r.id === 2) { const e = new Error('fără drept'); e.status = 403; throw e } return { ...r } }, scrie: async a => { scrise.push(a.p_identificator) } }))
+        .rejects.toMatchObject({ status: 403, reusite: 1 })
+      expect(scrise).toEqual(['1'])
+    })
     it('refuzul serverului după un succes: eroarea poartă numărul celor reușite', async () => {
       await expect(confirmaPccviInLot({ args, randuri, valid: () => true, citeste: async r => ({ ...r }), scrie: async a => { if (a.p_identificator === '2') { const e = new Error('fără drept'); e.status = 403; e.code = '42501'; throw e } } }))
         .rejects.toMatchObject({ status: 403, reusite: 1 })

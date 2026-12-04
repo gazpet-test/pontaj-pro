@@ -306,7 +306,8 @@ export async function confirmaPccviInLot({ args, randuri, valid, citeste, scrie 
   let reusite = 0
   for (let i = 0; i < args.length; i++) {
     if (!valid()) return { reusite, oprit: 'carte_schimbata' }
-    const rec = await citeste(randuri[i])
+    let rec
+    try { rec = await citeste(randuri[i]) } catch (err) { if (err && typeof err === 'object') err.reusite = reusite; throw err }   // r3 P2
     if (!valid()) return { reusite, oprit: 'carte_schimbata' }
     if (!randPccviNeschimbat(randuri[i], rec)) {
       const e = new Error(`Rândul ${args[i].p_identificator} s-a schimbat între timp (altă stare sau alt conținut). M-am oprit după ${reusite} rânduri; datele se recitesc.`)
