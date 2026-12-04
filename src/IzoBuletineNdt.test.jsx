@@ -46,6 +46,8 @@ vi.mock('./lib/supabase.js', () => {
       },
       storage: {
         from: () => ({
+          list: (p, o) => { st.listari.push([p, o]); return st.listaNdt ? st.listaNdt(p, o) : Promise.resolve({ data: st.obiecteNdt.slice(o.offset, o.offset + o.limit), error: null }) },
+          remove: paths => { st.stergeriNdt.push(paths); return st.removeNdt ? st.removeNdt(paths) : Promise.resolve({ data: [], error: null }) },
           upload: (p, file, o) => { st.urcari.push([p, o]); return Promise.resolve({ data: { path: p }, error: null }) },
           createSignedUrl: p => Promise.resolve({ data: { signedUrl: `https://fals.invalid/${p}` }, error: null }),
         }),
@@ -90,6 +92,7 @@ afterEach(() => { while (curata.length) curata.pop()() })
 // buletineLipsa = migrarea neaplicată (RPC-ul lipsește: PGRST202) → ecranul cade pe nivelul scriere
 async function monteaza({ scriere = true, buletine = scriere, buletineLipsa = false, rpc = {}, edge = null, tronsoane = [TRONSON], tabele = null, onGarda, erori = {}, stocare = {}, stocareRupta = false } = {}) {
   st.tabele = tabele ? tabele(TABELE()) : TABELE(); st.cereri = []; st.rpc = []; st.urcari = []; st.edgeApeluri = []; st.edge = edge; st.erori = erori; st.laCitire = null
+  st.obiecteNdt = []; st.listari = []; st.stergeriNdt = []; st.removeNdt = null; st.listaNdt = null
   st.rpcRaspuns = {
     fn_sud_drept: { data: scriere, error: null },
     fn_sud_drept_buletine: buletineLipsa ? { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.fn_sud_drept_buletine' }, status: 404 } : { data: buletine, error: null },
@@ -134,6 +137,77 @@ async function monteaza({ scriere = true, buletine = scriere, buletineLipsa = fa
 // o promisiune pe care testul o rezolvă când vrea (răspunsul serverului „în drum”)
 const amanat = () => { let rezolva; const p = new Promise(r => { rezolva = r }); return { p, rezolva } }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+dom(numeDom('IzoBuletineNdt — fișiere neînregistrate'), () => {
+  const fisier = name => ({ id: name, name, created_at: new Date(Date.now() - 3 * 3600000).toISOString(), metadata: { size: 120 } })
+
+  it('utilizator CTC fără scriere: preview, confirmare refuzată, rezultat parțial și recitire', async () => {
+    const e = await monteaza({ scriere: false, buletine: true })
+    st.obiecteNdt = [fisier('al-meu.pdf'), fisier('alt-user.pdf')]
+    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    expect(e.text()).toContain('2 fișiere · Total: 240 B')
+    expect(e.text()).toContain('Cel mai vechi:')
+    expect(e.text()).toContain('Poți șterge doar fișierele încărcate de tine')
+    expect(st.stergeriNdt).toEqual([])
+    e.j.window.confirm.mockReturnValue(false)
+    await e.click(e.buton('Confirmă curățarea'))
+    expect(st.stergeriNdt).toEqual([])
+    e.j.window.confirm.mockReturnValue(true)
+    st.removeNdt = paths => {
+      st.obiecteNdt = [fisier('alt-user.pdf')]
+      return Promise.resolve({ data: [{ name: paths[0] }], error: null })
+    }
+    await e.click(e.buton('Confirmă curățarea'))
+    expect(st.stergeriNdt).toEqual([['1/50/al-meu.pdf', '1/50/alt-user.pdf']])
+    expect(e.text()).toContain('Șterse 1, rămase 1 (încărcate de alt utilizator sau înregistrate între timp)')
+    expect(e.text()).toContain('1 fișiere · Total: 120 B')
+    expect(st.listari).toHaveLength(4)
+  })
+
+  it('eroare remove: mesaj vizibil, fără succes, dar lista este recitită', async () => {
+    const e = await monteaza()
+    st.obiecteNdt = [fisier('orfan.pdf')]
+    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    st.removeNdt = () => Promise.resolve({ data: null, error: { message: 'timeout' } })
+    await e.click(e.buton('Confirmă curățarea'))
+    expect(e.d.querySelector('[role="alert"]').textContent).toContain('necunoscut')
+    expect(e.text()).not.toContain('Șterse')
+    expect(st.listari).toHaveLength(4)
+  })
+
+  it('butonul există și pentru citire; referințe ascunse de RLS = blocaj vizibil, fără ștergere', async () => {
+    const e = await monteaza({ scriere: false })
+    st.obiecteNdt = [fisier('orfan.pdf')]
+    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    expect(e.d.querySelector('[role="alert"]').textContent).toContain('accesul la toate sursele')
+    expect(e.buton('Confirmă curățarea').disabled).toBe(true)
+    expect(st.stergeriNdt).toEqual([])
+  })
+
+  it('fișier înregistrat între preview și confirmare: ecranul nu îl trimite la remove', async () => {
+    const e = await monteaza()
+    st.obiecteNdt = [fisier('orfan.pdf')]
+    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    st.tabele.sud_buletine.push(BUL(3, { fisier_path: '1/50/orfan.pdf' }))
+    await e.click(e.buton('Confirmă curățarea'))
+    expect(st.stergeriNdt).toEqual([])
+    expect(e.text()).toContain('Șterse 0, rămase 1')
+    expect(e.buton('Confirmă curățarea').disabled).toBe(true)
+  })
+
+  it('schimbarea tronsonului în timpul preview-ului oprește bucla și nu afișează rezultate vechi', async () => {
+    const e = await monteaza({ tronsoane: [TRONSON, { id: 51, proiect_id: 1, cod: 'T13' }] })
+    const intarziat = amanat()
+    st.listaNdt = () => intarziat.p
+    await e.click(e.buton('Curăță fișierele mele neînregistrate'))
+    await e.scrie(e.d.querySelector('[aria-label="Tronson"]'), '51')
+    await e.act(async () => { intarziat.rezolva({ data: [fisier('vechi.pdf')], error: null }) })
+    await e.asteapta()
+    expect(st.listari).toHaveLength(1)
+    expect(e.text()).not.toContain('vechi.pdf')
+    expect(e.d.querySelector('[aria-label="Fișiere NDT neînregistrate"]')).toBeNull()
+  })
+})
 
 dom(numeDom('IzoBuletineNdt — lista și drepturile'), () => {
   it('lista buletinelor tronsonului, cu stare, rânduri și cine a încărcat; fără drept nu apare „Încarcă”', async () => {
