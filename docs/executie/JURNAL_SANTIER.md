@@ -131,7 +131,7 @@ felii, când se vede cât de des lipsește semnalul (decizia 5).
 | **Locul** | **da, unde activitatea are loc** | unul din: **interval** (km de la–la), **punct** (un km), **obiect** (subtraversare, pachet de lansare, listă de suduri) |
 | De unde se știe locul | automat | scris de șeful de șantier în zilele lucrării / completat mai târziu, cu sursa: pachet de lansare, măsurătoare, PV-ul nr. …, memorie (§5.3) |
 | Ziua e sigură? | automat | da, la ce se scrie din telefon; „neconfirmată” la import (§5.2) |
-| Cantitatea + unitatea de măsură | da | scrisă sau calculată din km; unitatea e a activității |
+| Cantitatea + unitatea de măsură | da; **excepție**: „nu se cere” la activitățile „din schema nodului” pe obiectele cu nod (§4.2) | scrisă sau calculată din km; unitatea e a activității |
 | Formația | nu (propusă) | câți oameni, pe categoriile de azi; implicit ca ieri |
 | Utilajele | nu (propuse) | alese din lista utilajelor zilei |
 | Vremea | automat | a zilei, din modulul existent; nu se scrie pe înregistrare |
@@ -190,7 +190,8 @@ Ce nu se poate verifica (km-ul tronsonului lipsă, pachet neîncărcat) apare �
 
 * **Scrie:** șeful de șantier al lucrării, pe telefon.
 * **Corectează din birou:** responsabilul de proiect (drept separat, §6.2), doar ca versiune nouă cu motiv; autorul trecut e cel care a corectat, nu șeful de șantier (§3.5).
-* **Validează:** altcineva decât cel care a scris sau a corectat ultima versiune (decizia 2). Validarea spune „cantitatea, locul și ziua sunt cele reale”.
+* **Validează:** altcineva decât cel care a scris sau a corectat ultima versiune (decizia 2). Regula e aceeași pentru toți, și pentru owner: ce a
+  scris sau a corectat el validează altcineva. Validarea spune „cantitatea, locul și ziua sunt cele reale”.
 * **CTC** nu validează jurnalul; verifică PV-ul făcut din el (în S4, „verificat de CTC”).
 
 Trei lucruri se țin **separat**, ca să nu se încurce:
@@ -198,22 +199,22 @@ Trei lucruri se țin **separat**, ca să nu se încurce:
 | Ce | Valori |
 |---|---|
 | **Starea** (drumul înregistrării) | `trimisă` → `validată`; `trimisă` → `întoarsă` (cu motiv) → `trimisă`; oricare → `anulată` (cu motiv, finală) |
-| **Locul** | `cunoscut` / `necunoscut` (permis în orice stare în afară de `validată`) / `nu se cere` (activitate fără loc) |
+| **Locul** | `cunoscut` / `necunoscut` (permis în orice stare în afară de `validată`) / `nu se cere` (activitate fără loc; se poate valida) |
 | **Originea** | `telefon` / `birou` (corectură) / `import` |
 
 „Incompletă” = orice înregistrare neanulată cu locul `necunoscut`. Se poate întoarce sau anula ca oricare alta.
 
 | | Intră în „Deviz vs executat” | Se poate valida | Poate deveni PV |
 |---|---|---|---|
-| trimisă, cu loc | da | da | după validare |
+| trimisă, cu loc (sau loc care nu se cere) | da | da | după validare |
 | trimisă, fără loc (incompletă) | da | **nu** | **nu** |
 | validată | da | — | **da** (dacă are fază și ziua e sigură, §5.2) |
 | întoarsă | da (cantitatea scrisă) | după ce e retrimisă | nu |
 | anulată | nu | nu | nu |
 | din import, nepromovată | nu (§5.3) | nu | nu |
 
-Validarea cere: loc cunoscut, cantitate, zi sigură. Regula stă în baza de date, nu doar în ecran: o înregistrare fără loc nu poate ajunge
-`validată` pe nicio cale.
+Validarea cere: **locul** `cunoscut` sau `nu se cere` (niciodată `necunoscut`), **cantitatea** scrisă sau `nu se cere` (doar la excepția din §4.2),
+**ziua** sigură. Regula stă în baza de date, nu doar în ecran: o înregistrare cu locul `necunoscut` nu poate ajunge `validată` pe nicio cale.
 
 Cantitatea contează din clipa trimiterii, ca azi (azi nu există validare deloc). Altfel „Deviz vs executat” ar rămâne în urmă cu zilele nevalidate.
 
@@ -259,7 +260,9 @@ baza de date:** pe un proiect cu jurnalul pornit, de la data pornirii, totalul u
 înregistrărilor de jurnal ale zilei; o scriere care lasă altceva e refuzată întreagă, pe orice cale. Proba din J1 include „telefonul vechi”.
 Pe celelalte proiecte nu se schimbă nimic.
 
-Excepția de azi rămâne: la obiectele cu nod, activitățile „din schema nodului” nu primesc cantitate din jurnal (§1).
+Excepția de azi rămâne: la obiectele cu nod, activitățile „din schema nodului” nu primesc cantitate din jurnal (§1). O astfel de înregistrare se
+poate totuși scrie și valida: are loc, zi și sudurile ei, iar cantitatea e marcată „nu se cere — vine din schema nodului”. Nu intră în totalul din
+`raport_lucrari` (ar dubla schema) și poate deveni PV ca oricare alta.
 
 **Limită, spusă deschis:** raportul ERP lucrează pe **activități** (grupuri de articole de deviz), nu pe fiecare articol. Excelul de azi are un rând
 pe articol. Situația de plată se face azi dintr-un fișier Excel încărcat, nu din rapoarte. Cum ajung cantitățile la nivel de articol e decizia 4.
@@ -367,7 +370,7 @@ Numele sunt propuneri. Totul e nou, pe lângă ce există; nimic din Izometrie, 
 Reguli de formă: km în metri întregi; „de la” ≤ „până la”; felul locului și câmpurile lui se potrivesc (interval ↔ doi km, obiect ↔ un id);
 cantitate cu cel mult 3 zecimale (ca azi; refuz, nu rotunjire); „necunoscut” e o valoare scrisă, nu un gol care trece drept „în regulă”.
 Starea, locul și originea sunt câmpuri separate (§3.4). Tranzițiile de stare stau într-o singură listă, din care se scriu și verificările din bază.
-Locul `necunoscut` e permis în orice stare în afară de `validată`. Un total calculat (linia din `raport_lucrari`) se scrie doar dacă ziua mai are
+Locul `necunoscut` e permis în orice stare în afară de `validată`; `nu se cere` e permis oriunde regula activității o spune. Un total calculat (linia din `raport_lucrari`) se scrie doar dacă ziua mai are
 versiunea citită; altfel salvarea se reia, nu scrie un total vechi.
 
 ### 6.2 Drepturile — o singură regulă, pusă peste tot
@@ -379,7 +382,7 @@ O singură funcție, `fn_jurnal_drept(proiect, nivel)`, pe care o cheamă toate 
 | citire | owner; modulul Execuție (orice nivel); șeful de șantier cu lucrare validă pe proiect; modulul CTC (pentru PV-uri) | accesul la proiect: `fn_executie_proiect_permis(proiect, false)` |
 | scriere | owner; șeful de șantier al **lucrării raportului** (regula de azi, `fn_raport_santier_drept`) | accesul de scriere la proiect |
 | corectură din birou | owner; Execuție editor / admin. Doar versiune nouă cu motiv, pe o înregistrare existentă sau pentru o zi mai veche decât fereastra șefului de șantier; autorul = contul care corectează | accesul de scriere la proiect |
-| validare | owner; Execuție editor / admin; **nu** cel care a scris sau a corectat ultima versiune (owner-ul poate oricând) | accesul de scriere la proiect |
+| validare | owner; Execuție editor / admin; **niciodată** cel care a scris sau a corectat ultima versiune — fără excepții, nici pentru owner | accesul de scriere la proiect |
 | setări, import | owner; Execuție editor / admin | accesul de scriere la proiect |
 
 Unde se aplică — **din prima migrare, nu ulterior**:
@@ -454,7 +457,7 @@ Mărimi: S = mică, M = medie, L = mare (ca în S4).
 | # | Întrebarea | A | B | Recomand | De ce, într-un rând |
 |---|---|---|---|---|---|
 | 1 | Unde stă jurnalul | În raportul zilnic existent (un ecran, o zi) | Modul separat, cu ecranul lui | **A** | Șeful de șantier scrie deja acolo; două ecrane = scris de două ori |
-| 2 | Cine validează | Responsabilul de proiect din birou (Execuție editor / admin), nu cel care a scris; CTC verifică PV-ul | CTC validează tot jurnalul | **A** | Cantitățile sunt bani și țin de proiect; CTC are deja verificarea lui pe PV |
+| 2 | Cine validează | Responsabilul de proiect din birou (Execuție editor / admin), niciodată cel care a scris sau a corectat, fără excepții; CTC verifică PV-ul | CTC validează tot jurnalul | **A** | Cantitățile sunt bani și țin de proiect; CTC are deja verificarea lui pe PV |
 | 3 | Lucrare fără km | Se salvează ca „incompletă”: cantitatea contează, PV nu se poate face, apare zilnic pe listă | Trimiterea zilei e blocată până are km | **A** | Blocajul împinge oamenii să scrie un km inventat, mai rău decât unul lipsă |
 | 4 | Cantitățile pe articole de deviz | Telefonul scrie pe activități; ERP-ul împarte pe articole după deviz, iar biroul ajustează săptămânal, cu motiv | Biroul scrie în ERP fiecare articol, ca în Excel | **A** | Două mii de rânduri nu se scriu pe telefon; B păstrează dubla scriere |
 | 5 | Fără semnal | Facem ciorna pe telefon, ca felie separată, după primele felii | Rămâne doar cu semnal (se completează seara) | **A** | Protecția de pe server există deja; fără ciornă, zilele fără semnal se scriu din memorie |
