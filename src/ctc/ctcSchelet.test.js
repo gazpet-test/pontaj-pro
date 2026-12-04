@@ -6,7 +6,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import {
   clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
-  ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
+  ordoneazaUnitati, pregatestePccvi, pregatesteConfirmareToate, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
   cartiCitibile,
 } from './ctcSchelet.js'
 
@@ -259,6 +259,22 @@ describe('PCCVI', () => {
     expect(pregatestePccvi(f, OPT, TIPURI_PCCVI).args).toMatchObject({ p_tip_cerinta: 'alta', p_stare: 'extras' })
     expect(pregatestePccvi({ ...f, tip_cerinta: 'inventat' }, OPT, TIPURI_PCCVI).erori).toEqual(['tipul cerinței nu e în lista din baza de date'])
     expect(pregatestePccvi({ ...f, tip_cerinta: 'inventat' }, OPT).erori).toBeUndefined()   // fără listă: serverul decide (CHECK-ul coloanei)
+  })
+  it('„Confirmă toate rândurile”: doar rândurile extras, starea confirmat, restul câmpurilor neschimbate; un rând nevalid = nimic trimis', () => {
+    const rows = [
+      { id: 1, identificator: '1', tip_cerinta: 'alta', descriere: 'Ordin de începere', faza_determinanta: false, piesa_ceruta: 'FP', stare: 'extras' },
+      { id: 2, identificator: '4.23', tip_cerinta: 'faza_determinanta', descriere: 'Stație de robinete', faza_determinanta: true, piesa_ceruta: null, stare: 'extras' },
+      { id: 3, identificator: '5.1', tip_cerinta: 'proba_presiune', descriere: 'Rezistență', faza_determinanta: true, piesa_ceruta: 'PV', stare: 'confirmat' },
+      { id: 4, identificator: '6', tip_cerinta: 'alta', descriere: 'Respins', faza_determinanta: false, piesa_ceruta: null, stare: 'respins' },
+    ]
+    expect(pregatesteConfirmareToate(rows, 2, OPT, TIPURI_PCCVI)).toEqual({ args: [
+      { p_carte: 2, p_identificator: '1', p_tip_cerinta: 'alta', p_descriere: 'Ordin de începere', p_faza_determinanta: false, p_piesa_ceruta: 'FP', p_stare: 'confirmat' },
+      { p_carte: 2, p_identificator: '4.23', p_tip_cerinta: 'faza_determinanta', p_descriere: 'Stație de robinete', p_faza_determinanta: true, p_piesa_ceruta: null, p_stare: 'confirmat' },
+    ] })
+    const cuNevalid = [...rows, { id: 5, identificator: '7', tip_cerinta: 'inventat', descriere: 'x', stare: 'extras' }]
+    expect(pregatesteConfirmareToate(cuNevalid, 2, OPT, TIPURI_PCCVI)).toEqual({ erori: ['7: tipul cerinței nu e în lista din baza de date'] })
+    expect(pregatesteConfirmareToate(rows.filter(r => r.stare !== 'extras'), 2, OPT)).toEqual({ args: [] })
+    expect(pregatesteConfirmareToate(null, 2, OPT)).toEqual({ args: [] })
   })
   it('ordinea identificatorilor pe bucăți numerice (3.1 < 3.2 < 3.10 < 10)', () => {
     expect(ordoneazaPccvi([{ id: 1, identificator: '10' }, { id: 2, identificator: '3.10' }, { id: 3, identificator: '3.2' }, { id: 4, identificator: '3.1' }]).map(r => r.identificator)).toEqual(['3.1', '3.2', '3.10', '10'])

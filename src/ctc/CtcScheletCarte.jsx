@@ -19,7 +19,7 @@ import { G, inputSt, btn, btnMic, Modal, Camp, fmtData, useToast } from './ctcUi
 import {
   optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, localizareText, pregatesteUnitate, ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi,
-  poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM, cartiCitibile,
+  poateConfirmaPccvi, pregatesteConfirmareToate, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM, cartiCitibile,
 } from './ctcSchelet.js'
 import { creeazaControlerSchelet } from './ctcScheletControler.js'
 import CtcRegistru from './CtcRegistru.jsx'
@@ -325,6 +325,17 @@ export default function CtcScheletCarte() {
   // acțiunile de pe pagină (fără formular lung): trec prin același controler (token + carte + sesiune)
   const retrage = (u, motiv) => ctrl.ruleaza(async () => ok(await supabase.rpc('fn_ctc_unitate_retrage', { p_unitate: u.id, p_motiv: motiv }), 'Retragerea'), '✓ Unitate retrasă (rămâne în istoric).', { cheieDraft: `retrage:${u.id}` })
   const confirmaPccvi = () => ctrl.ruleaza(async () => ok(await supabase.rpc('fn_ctc_pccvi_confirma', { p_carte: carteId, p_observatii: null }), 'Confirmarea PCCVI'), '✓ Lista PCCVI confirmată.')
+  // confirmă toate rândurile „extras” deodată (același RPC ca formularul, rând cu rând); la o eroare se oprește, iar ce s-a confirmat rămâne
+  const nrExtras = pccvi.filter(r => r.stare === 'extras').length
+  const confirmaToatePccvi = async () => {
+    const r = pregatesteConfirmareToate(pccvi, carteId, date?.optiuni, date?.tipuri)
+    if (r.erori) { showToast('Rânduri nevalide, nu s-a confirmat nimic: ' + r.erori.slice(0, 3).join('; '), 'error'); return }
+    if (!r.args.length) return
+    if (!window.confirm(`Confirmi toate cele ${r.args.length} rânduri PCCVI rămase „extras”? Fiecare rând trece în „confirmat”. Rândurile greșite le poți trece apoi în „respins” din ✏️.`)) return
+    await ctrl.ruleaza(async () => {
+      for (const a of r.args) ok(await supabase.rpc('fn_ctc_pccvi_rand_salveaza', a), `Rândul PCCVI ${a.p_identificator}`)
+    }, `✓ ${r.args.length} rânduri PCCVI confirmate. Acum poți confirma lista.`)
+  }
   const deschide = (tip, extra = {}) => ctrl.deschideModal({ tip, cheie: tip === 'retrage' ? `retrage:${extra.u.id}` : tip === 'pccvi' ? `pccvi:${carteId}:${extra.rand?.id || 'nou'}` : `${tip}:${carteId}`, ...extra })
 
   const SECTIUNI = [['configuratie', '⚙️ Configurație'], ['unitati', '📍 Unități'], ['pccvi', '📋 PCCVI'], ['profil', '📐 Profil'], ['registru', '🔢 Registru']]
@@ -451,6 +462,7 @@ export default function CtcScheletCarte() {
                 {date.view?.pccvi_confirmat_la && <span style={{ fontSize: 11.5, color: G.muted }}>confirmat {fmtData(date.view.pccvi_confirmat_la)}</span>}
                 <div style={{ flex: 1 }} />
                 <button onClick={() => deschide('pccvi', { rand: null })} style={btn(G.ctc)}>➕ Rând</button>
+                {nrExtras > 0 && <button onClick={confirmaToatePccvi} style={btn(G.green)} title="Trece toate rândurile „extras” în „confirmat” (rând cu rând, cu dreptul tău)">✔ Confirmă toate rândurile ({nrExtras})</button>}
                 <button onClick={confirmaPccvi} disabled={!poateConfirmaPccvi(pccvi) || date.view?.pccvi_stare === 'confirmat'} style={{ ...btn(G.green, true), opacity: poateConfirmaPccvi(pccvi) && date.view?.pccvi_stare !== 'confirmat' ? 1 : 0.5 }}
                   title="Toate rândurile trebuie confirmate sau respinse">✅ Confirmă lista</button>
               </div>

@@ -280,6 +280,19 @@ export function pregatestePccvi(f, optiuni, tipuri = null) {
   return { args: { p_carte: Number(f.carte_id), p_identificator: identificator, p_tip_cerinta: f.tip_cerinta, p_descriere: descriere,
     p_faza_determinanta: !!f.faza_determinanta, p_piesa_ceruta: piesa || null, p_stare: f.stare } }
 }
+// „Confirmă toate rândurile” (04.12.2026): argumentele RPC-ului fn_ctc_pccvi_rand_salveaza pentru fiecare rând „extras”, cu starea „confirmat”
+// și restul câmpurilor neschimbate. Aceeași validare ca formularul (pregatestePccvi); un singur rând nevalid = nimic trimis (erori cu identificatorul).
+// Rândurile deja confirmate / respinse nu se ating. Dreptul îl verifică serverul, rând cu rând.
+export function pregatesteConfirmareToate(rows, carteId, optiuni, tipuri = null) {
+  const deConfirmat = (Array.isArray(rows) ? rows : []).filter(r => r?.stare === 'extras')
+  const args = [], erori = []
+  for (const r of deConfirmat) {
+    const x = pregatestePccvi({ ...r, carte_id: carteId, stare: 'confirmat' }, optiuni, tipuri)
+    if (x.erori) erori.push(`${r.identificator || '?'}: ${x.erori[0]}`)
+    else args.push(x.args)
+  }
+  return erori.length ? { erori } : { args }
+}
 export function ordoneazaPccvi(rows) {
   // identificatorii „3.1”, „3.10”, „10” se ordonează pe bucăți numerice, apoi text
   const bucati = s => String(s || '').split(/[.\s/-]+/).map(x => (/^\d+$/.test(x) ? Number(x) : x))
