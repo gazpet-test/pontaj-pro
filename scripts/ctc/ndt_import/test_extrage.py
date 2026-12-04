@@ -788,6 +788,22 @@ class TestContinuareOcr(Baza):
         self.assertIn('numar_raport_nesigur', b['motive'])
         self.assertNotEqual(b['stare'], 'local_sigur')
 
+    def test_numerotarea_paginii_2_necitita_de_un_cititor(self):
+        # review r1 P1 (forma reală T3 262): MinerU citește „(page 2/2)” ca „(page 212)” → pagina fără numerotare; tot continuare
+        pag = self._pagini('202', '24.10.2020')
+        pag[2]['mineru'] = pag[2]['mineru'].replace('(page 2/2)', '(page 212)')
+        pag[2]['lighton'] = pag[2]['lighton'].replace('(page 2/2)', '(page 212)')
+        f = self.pdf(pag, nume='T3 262 263 24.10.25.pdf')
+        self.assertEqual([(b['metoda'], b['pagini']) for b in f['buletine']], [('PA-UT', [1, 2, 3]), ('PM', [4, 5])])
+        self.assertNotEqual(f['buletine'][0]['stare'], 'local_sigur')
+
+    def test_data_din_numele_fisierului_nu_e_numar(self):
+        # review r1 P2: candidații 24 / 26, numele „scan 24.10.2025.pdf” → data nu alege numărul
+        f = self.pdf(self._pagini('24', '24.10.2025', nr2='26'), nume='scan 24.10.2025.pdf')
+        b = f['buletine'][0]
+        self.assertIsNone(b['numar'])
+        self.assertIn('numar_raport_nesigur', b['motive'])
+
     def test_doua_cifre_diferite_sau_pagina_1_raman_buletine_separate(self):
         # numere diferite pe două cifre: nu e confuzie OCR plauzibilă → grupuri separate (comportamentul vechi)
         f = self.pdf(self._pagini('208', '24.10.2025', nr2='262'), nume='T3 262.pdf')

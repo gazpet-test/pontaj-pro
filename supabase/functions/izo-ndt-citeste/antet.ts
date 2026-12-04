@@ -210,11 +210,17 @@ export function grupeazaBuletine(paginiCitite: Pagina[]): Buletin[] {
   const metAnexe = new Set(anexeNr.map(p => p.metoda).filter(m => m !== null))
   // doar când TOATE anexele au metoda citită (altfel „altă metodă” nu se poate dovedi: rămâne regula veche, cu motivele ei)
   const metodeSigure = anexeNr.length > 0 && anexeNr.every(p => p.metoda !== null)
-  const autonom = (p: Pagina) => metodeSigure && p.tip !== 'anexa' && p.tip !== 'fara_text' && p.metoda !== null && !!canonNumar(p.numar)
+  // „alta” devine raport doar dacă titlul citit spune că e raport (Report / Raport / Buletin): un certificat / o schiță cu număr și metodă nu e buletin
+  const titluRaport = (p: Pagina) => p.tip === 'raport' || (p.tip === 'alta' && /REPORT|RAPORT|BULETIN/i.test(p.metoda_document ?? ''))
+  // următoarea pagină cu conținut (sar peste paginile fără text și peste „alta” fără metodă și fără număr)
+  const urmatoarea = (p: Pagina) => paginiCitite.slice(p.pagina).find(q => q.tip !== 'fara_text' && !(q.tip === 'alta' && q.metoda === null && !canonNumar(q.numar)))
+  const autonom = (p: Pagina) => metodeSigure && titluRaport(p) && p.metoda !== null && !!canonNumar(p.numar)
     && !nrAnexe.has(canonNumar(p.numar)) && !metAnexe.has(p.metoda)
-    // un raport urmat direct de o anexă e raportul acelei anexe (contradicția metodă / număr rămâne semnalată, blocantă), nu unul autonom
-    && paginiCitite[p.pagina]?.tip !== 'anexa'
-  const pagini: Pagina[] = paginiCitite.map(p => p.tip === 'alta' && autonom(p) ? { ...p, tip: 'raport' } : p)
+    // un raport urmat (și peste pagini goale) de o anexă e raportul acelei anexe: contradicția metodă / număr rămâne semnalată, blocantă
+    && urmatoarea(p)?.tip !== 'anexa'
+  // o pagină „alta” cu titlu de raport și metoda citită ESTE o pagină de raport (citirea AI o poate pune „alta”, ca la VT în T4): devine raport;
+  // dacă e autonomă, începe un buletin; altfel aparține anexei care urmează (iar contradicțiile metodă / număr rămân semnalate)
+  const pagini: Pagina[] = paginiCitite.map(p => p.tip === 'alta' && titluRaport(p) && p.metoda !== null ? { ...p, tip: 'raport' } : p)
   // 1) grupurile de anexe (cu număr), în ordinea din PDF
   const grupuri: { cheie: string; anexe: Pagina[] }[] = []
   for (const p of pagini) {

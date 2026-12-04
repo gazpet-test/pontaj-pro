@@ -85,6 +85,14 @@ Deno.test('granițe: raportul vizual autonom (VT, o pagină, fără anexă) lipi
   // anexă fără metodă citită: „altă metodă” nu se poate dovedi → nimic despărțit (regula veche)
   const e = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16', { metoda: null }), V(3, '31', '2026-03-16')])
   assert.deepEqual(e.map(x => [x.start, x.sfarsit]), [[1, 3]])
+  // review r1 P1: raport VT → pagină goală → anexă PM = raportul anexei (contradicție blocantă), nu autonom
+  const f = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), V(3, '261', '2026-03-16'), P(4, { tip: 'fara_text' }),
+    ANX(5, '262', 1, 1, { metoda: 'PM', sursa: 'ai' })])
+  assert.deepEqual(f.map(x => [x.start, x.sfarsit]), [[1, 2], [3, 5]])
+  assert.ok(f[1].motive.includes('metoda_contradictorie'))
+  // review r1 P2: o pagină „alta” cu metodă și număr, dar fără titlu de raport (certificat / schiță) nu devine buletin
+  const g = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), P(3, { metoda: 'VT', metoda_document: 'Certificat de calificare VT', numar: '77', sursa: 'ai' })])
+  assert.deepEqual(g.map(x => [x.start, x.sfarsit]), [[1, 3]])
   // pagina „alta” fără număr sau fără metodă nu desparte nimic
   const d = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), P(3, { metoda: 'VT' }), P(4, { numar: '9' })])
   assert.deepEqual(d.map(x => [x.start, x.sfarsit]), [[1, 4]])

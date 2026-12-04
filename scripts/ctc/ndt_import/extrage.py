@@ -658,7 +658,9 @@ def extrage_pdf(dir_citire, tronson):
         if g.get('conflicte_ocr'):
             # numărul ales doar dacă EXACT unul dintre candidați e scris în numele fișierului (cuvânt întreg); altfel necunoscut
             cand = {g['raport']} | {c.split('~')[1].split('|')[0] for c in g['conflicte_ocr']}
-            in_nume = [c for c in cand if c and re.search(r'(?<!\d)0*%s(?!\d)' % re.escape(c), nume)]
+            # datele din nume („24.10.25”, „24-10-2025”) nu sunt numere de raport: se scot înainte de căutare
+            nume_fara_date = re.sub(r'(?<!\d)\d{1,2}[.\-/_]\d{1,2}[.\-/_]\d{2,4}(?!\d)', ' ', nume)
+            in_nume = [c for c in cand if c and re.search(r'(?<!\d)0*%s(?!\d)' % re.escape(c), nume_fara_date)]
             g['raport'] = in_nume[0] if len(in_nume) == 1 else None
     if not grupuri:
         pdf['probleme'].append('nicio_anexa')
@@ -692,9 +694,15 @@ def _continuare_ocr(g, x):
     """Pagina de anexă x continuă grupul g (pagina k+1 din același total y, imediat după), iar numărul și / sau data diferă doar printr-o cifră."""
     ant = (g['anexe'][-1].get('antet') or {})
     a = (x.get('antet') or {})
-    if not ant.get('pagina') or not a.get('pagina') or not ant.get('din') or ant.get('din') != a.get('din'):
+    # anexa anterioară trebuie să ceară o continuare (pagina k < y); pagina curentă: k+1 din y, sau numerotarea necitită (MinerU citește
+    # „(page 2/2)” ca „(page 212)” pe T3 262 real) — dar niciodată o numerotare citită care contrazice (alt k sau alt y)
+    if not ant.get('pagina') or not ant.get('din') or ant['pagina'] >= ant['din']:
         return False
-    if a['pagina'] != ant['pagina'] + 1 or x['pagina'] != g['anexe'][-1]['pagina'] + 1:
+    if a.get('pagina') is not None and a['pagina'] != ant['pagina'] + 1:
+        return False
+    if a.get('din') is not None and a['din'] != ant['din']:
+        return False
+    if x['pagina'] != g['anexe'][-1]['pagina'] + 1:
         return False
     nr_ok = a.get('raport') == g['raport'] or _difera_o_cifra(a.get('raport'), g['raport'])
     dt_ok = a.get('data') == g['data'] or _difera_o_cifra(a.get('data'), g['data'])
