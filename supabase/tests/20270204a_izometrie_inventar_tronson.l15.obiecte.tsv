@@ -1,0 +1,24 @@
+coloana	coloana public.sud_export_deblocari.pachet_id	schimbat
+coloana	coloana public.sud_export_deblocari.tronson_id	nou
+coloana	coloana public.sud_exporturi.pachet_id	schimbat
+coloana	coloana public.sud_exporturi.tronson_id	nou
+constrangere	constrangere tabel public.sud_export_deblocari.sud_export_deblocari_pachet_id_not_null	sters
+constrangere	constrangere tabel public.sud_export_deblocari.sud_export_deblocari_scope_ck	nou
+constrangere	constrangere tabel public.sud_export_deblocari.sud_export_deblocari_tip_check	schimbat
+constrangere	constrangere tabel public.sud_export_deblocari.sud_export_deblocari_tronson_id_fkey	nou
+constrangere	constrangere tabel public.sud_exporturi.sud_exporturi_pachet_id_not_null	sters
+constrangere	constrangere tabel public.sud_exporturi.sud_exporturi_scope_ck	nou
+constrangere	constrangere tabel public.sud_exporturi.sud_exporturi_tip_check	schimbat
+constrangere	constrangere tabel public.sud_exporturi.sud_exporturi_tronson_id_fkey	nou
+functie	functie public.fn_sud_export_tronson_deblocheaza(bigint,text,jsonb)	nou
+functie	functie public.fn_sud_export_tronson_inregistreaza(bigint,jsonb,bigint,text)	nou
+relatie	relatie public.sud_export_deblocari_tronson_ix	nou
+relatie	relatie public.sud_exporturi_tronson_ix	nou
+trigger	trigger public.executie_tronsoane intern sud_export_deblocari_tronson_id_fkey "RI_FKey_noaction_del"() 9	nou
+trigger	trigger public.executie_tronsoane intern sud_export_deblocari_tronson_id_fkey "RI_FKey_noaction_upd"() 17	nou
+trigger	trigger public.executie_tronsoane intern sud_exporturi_tronson_id_fkey "RI_FKey_noaction_del"() 9	nou
+trigger	trigger public.executie_tronsoane intern sud_exporturi_tronson_id_fkey "RI_FKey_noaction_upd"() 17	nou
+trigger	trigger public.sud_export_deblocari intern sud_export_deblocari_tronson_id_fkey "RI_FKey_check_ins"() 5	nou
+trigger	trigger public.sud_export_deblocari intern sud_export_deblocari_tronson_id_fkey "RI_FKey_check_upd"() 17	nou
+trigger	trigger public.sud_exporturi intern sud_exporturi_tronson_id_fkey "RI_FKey_check_ins"() 5	nou
+trigger	trigger public.sud_exporturi intern sud_exporturi_tronson_id_fkey "RI_FKey_check_upd"() 17	nou
