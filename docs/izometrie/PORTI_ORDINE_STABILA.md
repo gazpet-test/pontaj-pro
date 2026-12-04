@@ -43,7 +43,7 @@ Rezultate executate:
 | Vitest: `src/amprentaGlobalaL15v2.test.js`, `src/izoPortiReconciliere.test.js`, `src/izoPortiOrdine.test.js` | 3 fisiere PASS; **60/60 teste reusite**, inclusiv comparatorul shell cu mutanti (154.93 s total) |
 | Vite build | PASS, Vite 5.4.21; 1399 module, 11.31 s; avertismente de dimensiune chunk / importuri statice si dinamice mixte |
 | `python -X utf8 -B scripts/livrare_validator.py <migrare> reg_0123456789abcdef --plafon-tranzactie-ms 5000` | OK, 4 instructiuni |
-| Acelasi validator pe revenire, plafon 2000 | OK, 4 instructiuni |
+| Acelasi validator pe revenire, plafon 5000 | OK, 4 instructiuni |
 
 Vitest si Vite au fost invocate direct cu Node (echivalentul comenzilor npx), cu un preload local din `.tmp` care fixeaza `os.homedir()` in worktree:
 mediul restrictionat raporta `uv_os_homedir ENOMEM`. `npm ci` nu a putut descarca dependente (EACCES retea); s-au copiat dependente locale existente,
@@ -105,3 +105,7 @@ Limite / intrebari deschise:
   Nu reprezinta toate obiectele/migrarile/datele productiei. Sunt necesare ulterior validarea pe clona PG17 si masurarea runnerului complet.
 - Nu s-a generat un manifest `.l15.tsv` pretins de productie: numai lista revizuita ceruta si proba ei locala. Manifestul de livrare trebuie obtinut pe clona.
 - Revenirea reintroduce deliberat ordinea veche instabila; recalculeaza stampilele pentru catalogul prezent, fara restaurarea unor valori de productie necunoscute.
+
+## Proba pe clona 176 (chat 4b, 04.12.2026)
+- Revenirea fusese generata cu plafonul 2000 ms; runner-ul accepta amprenta globala L15 v2 doar cu 5000 ms, deci revenirea ar fi fost refuzata pe productie. Corectat in generator (plafon 5000 si pentru revenire), testele vitest / PGlite actualizate.
+- Ciclul real pe clona (PG17, catalogul real, runner-ul oficial): manifest = lista revizuita (1 obiect) -> aplicare (porti VERZI, corp 4f206071) -> stabilitate pe catalogul real: DISABLE / ENABLE ALWAYS pe a0_izo_dosar_imuabil si a0_izo_dosar_truncate (triggere omonime pe mai multe tabele) = amprenta neschimbata, porti VERZI -> revenire (corp ad3b94b0, porti VERZI) -> istoric curatat -> GLOBAL final = GLOBAL initial (2249c4b6). Scripturile: claude-tasks\porti_clona.

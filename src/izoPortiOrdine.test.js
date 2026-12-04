@@ -49,7 +49,7 @@ describe('20270202a: ordine stabila', () => {
       expect(t).not.toContain('--plafon-extins')
     }
     expect(mig).toContain("'5000/session'")
-    expect(rev).toContain("'2000/session'")
+    expect(rev).toContain("'5000/session'")
     expect(read(`supabase/tests/${name}.l15.obiecte.tsv`).split('\n').filter(l => l && !l.startsWith('#')))
       .toEqual(['functie\tfunctie public.fn_izo_porti_definitii()\tschimbat'])
   })

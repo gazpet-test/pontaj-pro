@@ -62,7 +62,7 @@ export function genereaza() {
   const file = rollback => {
     const marker = NUME + (rollback ? '_ROLLBACK' : '')
     const from = rollback ? nou : vechi, to = rollback ? vechi : nou
-    const plafon = rollback ? 2000 : 5000
+    const plafon = 5000   // revenirea folosește tot amprenta globală L15 v2, iar runner-ul o acceptă doar cu 5000 ms (proba pe clona 176, 04.12.2026)
     return `-- Version ${rollback ? '20270202120001' : '20270202120000'}. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms ${plafon} --amprenta-globala / --diferente-globale.
 -- ${marker}: ordine stabila pentru triggere / politici cu acelasi nume pe tabele diferite.
 -- GENERAT: scripts/izometrie/reconciliere/gen_20270202a.mjs; sursa corpului: ${last.f} (LF).
