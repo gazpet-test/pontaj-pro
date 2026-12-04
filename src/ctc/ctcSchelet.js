@@ -299,6 +299,24 @@ export function randPccviNeschimbat(vazut, recitit) {
   if (!vazut || !recitit || recitit.stare !== 'extras') return false
   return PCCVI_CAMPURI_VAZUTE.every(k => (vazut[k] ?? null) === (recitit[k] ?? null))
 }
+// Bucla confirmării în lot, fără React / Supabase (testabilă): valid() = ecranul e încă pe aceeași carte (epoca + cartea de la pornire),
+// verificat înaintea recitirii ȘI imediat înaintea scrierii (Jakarinos r2 P1: cartea se poate schimba cât durează recitirea).
+// citeste(rand) → rândul din BD (sau null); scrie(args) aruncă la refuz. Rândul schimbat → eroare 409 (refuz sigur), cu numărul celor reușite.
+export async function confirmaPccviInLot({ args, randuri, valid, citeste, scrie }) {
+  let reusite = 0
+  for (let i = 0; i < args.length; i++) {
+    if (!valid()) return { reusite, oprit: 'carte_schimbata' }
+    const rec = await citeste(randuri[i])
+    if (!valid()) return { reusite, oprit: 'carte_schimbata' }
+    if (!randPccviNeschimbat(randuri[i], rec)) {
+      const e = new Error(`Rândul ${args[i].p_identificator} s-a schimbat între timp (altă stare sau alt conținut). M-am oprit după ${reusite} rânduri; datele se recitesc.`)
+      e.code = 'CT409'; e.status = 409; e.reusite = reusite; e.schimbat = true; throw e
+    }
+    try { await scrie(args[i]) } catch (err) { if (err && typeof err === 'object') err.reusite = reusite; throw err }
+    reusite++
+  }
+  return { reusite, oprit: null }
+}
 export function ordoneazaPccvi(rows) {
   // identificatorii „3.1”, „3.10”, „10” se ordonează pe bucăți numerice, apoi text
   const bucati = s => String(s || '').split(/[.\s/-]+/).map(x => (/^\d+$/.test(x) ? Number(x) : x))

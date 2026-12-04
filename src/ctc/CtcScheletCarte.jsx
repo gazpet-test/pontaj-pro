@@ -19,7 +19,7 @@ import { G, inputSt, btn, btnMic, Modal, Camp, fmtData, useToast } from './ctcUi
 import {
   optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, localizareText, pregatesteUnitate, ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi,
-  poateConfirmaPccvi, pregatesteConfirmareToate, randPccviNeschimbat, PCCVI_CAMPURI_VAZUTE, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM, cartiCitibile,
+  poateConfirmaPccvi, pregatesteConfirmareToate, confirmaPccviInLot, PCCVI_CAMPURI_VAZUTE, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM, cartiCitibile,
 } from './ctcSchelet.js'
 import { creeazaControlerSchelet } from './ctcScheletControler.js'
 import CtcRegistru from './CtcRegistru.jsx'
@@ -334,19 +334,17 @@ export default function CtcScheletCarte() {
     if (!window.confirm(`Confirmi toate cele ${r.args.length} rânduri PCCVI rămase „extras”? Fiecare rând trece în „confirmat”. Rândurile greșite le poți trece apoi în „respins” din ✏️.`)) return
     const { epoca: e0, carteId: c0 } = ctrl.stare()
     let reusite = 0, schimbat = false
+    const valid = () => { const a = ctrl.stare(); return a.epoca === e0 && a.carteId === c0 }   // altă carte / ecran închis: nu se mai trimite nimic
     const rez = await ctrl.ruleaza(async () => {
-      for (let i = 0; i < r.args.length; i++) {
-        const acum = ctrl.stare()
-        if (acum.epoca !== e0 || acum.carteId !== c0) return   // altă carte / ecran închis: nu se mai trimite nimic (r1 P1-2)
-        // recitire chiar înaintea scrierii: rândul trebuie să fie încă „extras”, cu exact câmpurile văzute (r1 P1-1; fereastra rămasă e cea a formularului)
-        const rec = ok(await supabase.from('ctc_pccvi_randuri').select(PCCVI_CAMPURI_VAZUTE.join(', ')).eq('id', r.randuri[i].id).maybeSingle(), `Recitirea rândului ${r.args[i].p_identificator}`)
-        if (!randPccviNeschimbat(r.randuri[i], rec)) {
-          const e = new Error(`Rândul ${r.args[i].p_identificator} s-a schimbat între timp (altă stare sau alt conținut). M-am oprit după ${reusite} rânduri; datele se recitesc.`)
-          e.code = 'CT409'; e.status = 409; schimbat = true; throw e   // refuz sigur (4xx): mesajul de mai sus, fără „rezultat necunoscut”
-        }
-        ok(await supabase.rpc('fn_ctc_pccvi_rand_salveaza', r.args[i]), `Rândul PCCVI ${r.args[i].p_identificator}`)
-        reusite++
-      }
+      try {
+        const x = await confirmaPccviInLot({
+          args: r.args, randuri: r.randuri, valid,
+          // recitire chiar înaintea scrierii (fereastra rămasă recitire → scriere e cea a formularului de un rând; CAS pe server = follow-up)
+          citeste: async (rand) => ok(await supabase.from('ctc_pccvi_randuri').select(PCCVI_CAMPURI_VAZUTE.join(', ')).eq('id', rand.id).maybeSingle(), `Recitirea rândului ${rand.identificator}`),
+          scrie: async (a) => ok(await supabase.rpc('fn_ctc_pccvi_rand_salveaza', a), `Rândul PCCVI ${a.p_identificator}`),
+        })
+        reusite = x.reusite
+      } catch (e) { reusite = e?.reusite ?? reusite; schimbat = !!e?.schimbat; throw e }
     }, `✓ ${r.args.length} rânduri PCCVI confirmate. Acum poți confirma lista.`)
     // succes parțial + refuz (de ex. drept retras) sau rând schimbat: recitire, ca ecranul să arate starea reală (r1 P2-3)
     if ((reusite > 0 || schimbat) && rez && rez.efect !== 'succes' && rez.efect !== 'ignorat') await ctrl.incarca()

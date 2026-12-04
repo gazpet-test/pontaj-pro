@@ -6,7 +6,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import {
   clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
-  ordoneazaUnitati, pregatestePccvi, pregatesteConfirmareToate, randPccviNeschimbat, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
+  ordoneazaUnitati, pregatestePccvi, pregatesteConfirmareToate, randPccviNeschimbat, confirmaPccviInLot, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
   cartiCitibile,
 } from './ctcSchelet.js'
 
@@ -285,6 +285,36 @@ describe('PCCVI', () => {
     expect(randPccviNeschimbat(v, { ...v, stare: 'respins' })).toBe(false)        // respins între timp de altcineva
     expect(randPccviNeschimbat(v, { ...v, descriere: 'Fibră optică' })).toBe(false) // editat între timp
     expect(randPccviNeschimbat(v, null)).toBe(false)                                // șters / invizibil
+  })
+  describe('confirmaPccviInLot (bucla confirmării în lot)', () => {
+    const rand = (id) => ({ id, identificator: String(id), tip_cerinta: 'alta', descriere: 'd' + id, faza_determinanta: false, piesa_ceruta: null, stare: 'extras' })
+    const randuri = [rand(1), rand(2), rand(3)]
+    const args = randuri.map(r => ({ p_identificator: r.identificator }))
+    it('totul neschimbat: scrie toate rândurile', async () => {
+      const scrise = []
+      const x = await confirmaPccviInLot({ args, randuri, valid: () => true, citeste: async r => ({ ...r }), scrie: async a => { scrise.push(a.p_identificator) } })
+      expect(x).toEqual({ reusite: 3, oprit: null }); expect(scrise).toEqual(['1', '2', '3'])
+    })
+    it('ecranul închis / altă carte CÂT DUREAZĂ recitirea: nicio scriere după (r2 P1)', async () => {
+      let ok = true; const scrise = []
+      const x = await confirmaPccviInLot({ args, randuri, valid: () => ok, citeste: async r => { if (r.id === 2) ok = false; return { ...r } }, scrie: async a => { scrise.push(a.p_identificator) } })
+      expect(x).toEqual({ reusite: 1, oprit: 'carte_schimbata' }); expect(scrise).toEqual(['1'])
+    })
+    it('ecranul închis înaintea primului rând: zero scrieri', async () => {
+      const scrise = []
+      const x = await confirmaPccviInLot({ args, randuri, valid: () => false, citeste: async r => ({ ...r }), scrie: async a => { scrise.push(a) } })
+      expect(x).toEqual({ reusite: 0, oprit: 'carte_schimbata' }); expect(scrise).toEqual([])
+    })
+    it('rând respins între timp: refuz 409 cu numărul celor reușite, fără scriere pe el', async () => {
+      const scrise = []
+      await expect(confirmaPccviInLot({ args, randuri, valid: () => true, citeste: async r => (r.id === 2 ? { ...r, stare: 'respins' } : { ...r }), scrie: async a => { scrise.push(a.p_identificator) } }))
+        .rejects.toMatchObject({ status: 409, code: 'CT409', reusite: 1, schimbat: true })
+      expect(scrise).toEqual(['1'])
+    })
+    it('refuzul serverului după un succes: eroarea poartă numărul celor reușite', async () => {
+      await expect(confirmaPccviInLot({ args, randuri, valid: () => true, citeste: async r => ({ ...r }), scrie: async a => { if (a.p_identificator === '2') { const e = new Error('fără drept'); e.status = 403; e.code = '42501'; throw e } } }))
+        .rejects.toMatchObject({ status: 403, reusite: 1 })
+    })
   })
   it('ordinea identificatorilor pe bucăți numerice (3.1 < 3.2 < 3.10 < 10)', () => {
     expect(ordoneazaPccvi([{ id: 1, identificator: '10' }, { id: 2, identificator: '3.10' }, { id: 3, identificator: '3.2' }, { id: 4, identificator: '3.1' }]).map(r => r.identificator)).toEqual(['3.1', '3.2', '3.10', '10'])
