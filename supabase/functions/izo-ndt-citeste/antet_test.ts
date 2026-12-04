@@ -93,6 +93,14 @@ Deno.test('granițe: raportul vizual autonom (VT, o pagină, fără anexă) lipi
   // review r1 P2: o pagină „alta” cu metodă și număr, dar fără titlu de raport (certificat / schiță) nu devine buletin
   const g = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), P(3, { metoda: 'VT', metoda_document: 'Certificat de calificare VT', numar: '77', sursa: 'ai' })])
   assert.deepEqual(g.map(x => [x.start, x.sfarsit]), [[1, 3]])
+  // review r2 P1: aceleași protecții la împărțirea MANUALĂ (VT 261 „report” + anexa PM 262 = contradicție)
+  const m = imparteManual([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), V(3, '261', '2026-03-16'), ANX(4, '262', 1, 1, { metoda: 'PM', sursa: 'ai' })], [[1, 2], [3, 4]])!
+  assert.ok(m[1].motive.includes('metoda_contradictorie'))
+  // review r2 P2: pagină „alta” de raport cu numărul unei anexe existente, reluată după anexa ei, nu mută granița
+  const h = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'),
+    P(3, { metoda: 'PA-UT', metoda_document: 'Phased Array report', numar: '115', data: '2026-03-16', sursa: 'ai' }), R(4, '116', '2026-03-16'), A(5, '116', '2026-03-16')])
+  assert.deepEqual(h.map(x => [x.start, x.sfarsit]), [[1, 3], [4, 5]])
+  assert.ok(h.every(x => !x.motive.includes('numar_raport_diferit_de_anexa')))
   // pagina „alta” fără număr sau fără metodă nu desparte nimic
   const d = grupeazaBuletine([R(1, '115', '2026-03-16'), A(2, '115', '2026-03-16'), P(3, { metoda: 'VT' }), P(4, { numar: '9' })])
   assert.deepEqual(d.map(x => [x.start, x.sfarsit]), [[1, 4]])

@@ -198,6 +198,17 @@ function identitate(pagini: Pagina[], start: number, sfarsit: number): Omit<Bule
  * buletinului anterior (paginile dinainte rămân la buletinul anterior; cele de la început, la primul). Fără anexe: fiecare pagină de raport
  * cu număr nou începe un buletin. Nimic recunoscut = un singur buletin, „necitit”.
  */
+/**
+ * O pagină „alta” cu titlu de raport (Report / Raport / Buletin în forma tipărită), cu metoda citită și cu un număr care NU e al niciunei anexe
+ * din PDF ESTE o pagină de raport (citirea AI o poate pune „alta”, ca la VT în T4). Numărul unei anexe existente = pagina rămâne „alta”
+ * (o pagină de raport reluată după anexa ei nu mută granița, review #1276 r2 P2). Aceeași normalizare pentru granițele automate și manuale (L19).
+ */
+export function paginiRaportPromovate(pagini: Pagina[]): Pagina[] {
+  const nrAnexe = new Set(pagini.filter(p => p.tip === 'anexa' && canonNumar(p.numar)).map(p => canonNumar(p.numar)))
+  return pagini.map(p => p.tip === 'alta' && p.metoda !== null && /REPORT|RAPORT|BULETIN/i.test(p.metoda_document ?? '') && !!canonNumar(p.numar)
+    && !nrAnexe.has(canonNumar(p.numar)) ? { ...p, tip: 'raport' } : p)
+}
+
 export function grupeazaBuletine(paginiCitite: Pagina[]): Buletin[] {
   const n = paginiCitite.length
   if (!n) return []
@@ -211,16 +222,14 @@ export function grupeazaBuletine(paginiCitite: Pagina[]): Buletin[] {
   // doar când TOATE anexele au metoda citită (altfel „altă metodă” nu se poate dovedi: rămâne regula veche, cu motivele ei)
   const metodeSigure = anexeNr.length > 0 && anexeNr.every(p => p.metoda !== null)
   // „alta” devine raport doar dacă titlul citit spune că e raport (Report / Raport / Buletin): un certificat / o schiță cu număr și metodă nu e buletin
-  const titluRaport = (p: Pagina) => p.tip === 'raport' || (p.tip === 'alta' && /REPORT|RAPORT|BULETIN/i.test(p.metoda_document ?? ''))
+  const titluRaport = (p: Pagina) => paginiRaportPromovate([p, ...anexeNr])[0].tip === 'raport'
   // următoarea pagină cu conținut (sar peste paginile fără text și peste „alta” fără metodă și fără număr)
   const urmatoarea = (p: Pagina) => paginiCitite.slice(p.pagina).find(q => q.tip !== 'fara_text' && !(q.tip === 'alta' && q.metoda === null && !canonNumar(q.numar)))
   const autonom = (p: Pagina) => metodeSigure && titluRaport(p) && p.metoda !== null && !!canonNumar(p.numar)
     && !nrAnexe.has(canonNumar(p.numar)) && !metAnexe.has(p.metoda)
     // un raport urmat (și peste pagini goale) de o anexă e raportul acelei anexe: contradicția metodă / număr rămâne semnalată, blocantă
     && urmatoarea(p)?.tip !== 'anexa'
-  // o pagină „alta” cu titlu de raport și metoda citită ESTE o pagină de raport (citirea AI o poate pune „alta”, ca la VT în T4): devine raport;
-  // dacă e autonomă, începe un buletin; altfel aparține anexei care urmează (iar contradicțiile metodă / număr rămân semnalate)
-  const pagini: Pagina[] = paginiCitite.map(p => p.tip === 'alta' && titluRaport(p) && p.metoda !== null ? { ...p, tip: 'raport' } : p)
+  const pagini = paginiRaportPromovate(paginiCitite)
   // 1) grupurile de anexe (cu număr), în ordinea din PDF
   const grupuri: { cheie: string; anexe: Pagina[] }[] = []
   for (const p of pagini) {
@@ -275,8 +284,9 @@ export function imparteManual(pagini: Pagina[], parti: [number, number][]): Bule
   let urm = 1
   for (const [a, b] of parti) { if (a !== urm || b < a || b > n) return null; urm = b + 1 }
   if (urm !== n + 1) return null
+  const norm = paginiRaportPromovate(pagini)
   return parti.map(([a, b]) => {
-    const id = identitate(pagini, a, b)
+    const id = identitate(norm, a, b)
     return { start: a, sfarsit: b, pagini: interval(a, b), ...id, motive: [...id.motive, 'impartire_manuala'] }
   })
 }
