@@ -237,17 +237,21 @@ export const cereMetode = verificare => (verificare?.blocaje || []).some(x => x.
  */
 export function stareButonExport({ evaluare, drept = {}, bifa = false, motiv = '' }) {
   const v = evaluare?.verificare
+  const f = evaluare?.fotografie
+  const amprentaValida = f?.tip === 'inventar_tronson'
+    ? Array.isArray(f.pachete) && f.pachete.length > 0 && f.pachete.every(p => amprentaServerValida(p.amprenta))
+    : amprentaServerValida(f?.amprenta_pachet)
   if (!v || !evaluare.fotografie) return { activ: false, incomplet: false, motiv: 'Arhiva de buletine sau setarea metodelor nu s-a putut citi.' }
   if (v.blocaje.length) return { activ: false, incomplet: false, motiv: `${v.blocaje.length} blocaje fără deblocare: corectează pachetul.` }
   if (v.blocajeDeblocabile.length) {
     if (drept.scriere !== true) return { activ: false, incomplet: true, motiv: 'Lipsesc documente: doar managerul de proiect (sau owner-ul) poate debloca exportul.' }
     if (!bifa) return { activ: false, incomplet: true, motiv: 'Bifează „Export cu documente lipsă” ca să continui.' }
     if (txt(motiv).length < MOTIV_DEBLOCARE_MIN) return { activ: false, incomplet: true, motiv: `Scrie motivul deblocării (cel puțin ${MOTIV_DEBLOCARE_MIN} caractere).` }
-    if (!amprentaServerValida(evaluare.fotografie.amprenta_pachet)) return { activ: false, incomplet: true, motiv: MOTIV_FARA_AMPRENTA }
+    if (!amprentaValida) return { activ: false, incomplet: true, motiv: MOTIV_FARA_AMPRENTA }
     return { activ: true, incomplet: true, motiv: null }
   }
   if (drept.export === false) return { activ: false, incomplet: false, motiv: 'Nu ai drept de export pe acest proiect.' }
-  if (!amprentaServerValida(evaluare.fotografie.amprenta_pachet)) return { activ: false, incomplet: false, motiv: MOTIV_FARA_AMPRENTA }
+  if (!amprentaValida) return { activ: false, incomplet: false, motiv: MOTIV_FARA_AMPRENTA }
   return { activ: true, incomplet: false, motiv: null }
 }
 
@@ -317,7 +321,7 @@ function fotografieValida(f) {
  * Diferențele dintre fotografia ultimului export și starea curentă. [] = la zi.
  * Fotografia veche ilizibilă sau cea curentă necunoscută → o diferență explicită (necunoscut ≠ la zi, L18).
  */
-export function diferenteFotografie(veche, curenta) {
+export function diferenteFotografie(veche, curenta, { comparaPachet = true } = {}) {
   if (!fotografieValida(veche)) return ['Fotografia exportului anterior nu se poate citi.']
   if (!fotografieValida(curenta)) return ['Starea curentă a buletinelor nu s-a putut citi: nu se poate spune dacă exportul e la zi.']
   const dif = []
@@ -340,6 +344,6 @@ export function diferenteFotografie(veche, curenta) {
   for (const [k, n] of lc) if ((lv.get(k) || 0) < n) dif.push(`Lipsă nouă: ${prima(curenta.lipsuri_blocante, k).mesaj}`)
   for (const [k, n] of lv) if ((lc.get(k) || 0) < n) dif.push(`Lipsă rezolvată: ${prima(veche.lipsuri_blocante, k).mesaj}`)
   // pachetul + rândurile lui (km, revizie, serie, lungime, …): o schimbare aici face exportul depășit chiar fără buletine noi
-  dif.push(...diferentePachet(veche, curenta, 'după export'))
+  if (comparaPachet) dif.push(...diferentePachet(veche, curenta, 'după export'))
   return dif
 }

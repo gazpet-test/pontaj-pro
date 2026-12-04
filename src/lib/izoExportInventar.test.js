@@ -34,6 +34,48 @@ const date = (over = {}) => ({
 const evalueaza = (over = {}, alegeri) => evalueazaExportInventar({ pachet: P1, tronson: TRONSON, date: date(over), alegeri })
 const coduri = l => l.map(x => x.cod)
 
+describe('INVENTAR cumulativ pe tronson', () => {
+  const cumulativ = (over = {}, alegeri) => evalueazaExportInventar({ pachet: P1, tronson: TRONSON, date: date(over), totTronsonul: true, alegeri })
+  it('include sudurile tuturor pachetelor și păstrează elementul aval peste graniță', () => {
+    const e = cumulativ()
+    expect(e.randuri.map(r => [r.nrSudura, r.amonte?.serie, r.aval?.serie])).toEqual([
+      ['T10S1', 'E1', 'E2'], ['T10 SA1', 'E2', 'E3'], ['T10S2', 'E3', 'E4'], ['T10S3', 'E4', 'E5'],
+    ])
+    expect(e.fotografie).toMatchObject({ tip: 'inventar_tronson', tronson: { id: 5, proiect_id: 1, cod: 'T10' }, pachet: null })
+    expect(e.fotografie.pachete).toEqual([{ id: 21, amprenta: A('a') }, { id: 22, amprenta: A('b') }])
+    expect(e.pacheteIncluse.map(p => p.id)).toEqual([21,22])
+    expect(coduri(e.verificare.blocajeDeblocabile)).toContain('fara_coordonate')
+    expect(coduri(e.verificare.avertismente)).not.toContain('alte_pachete')
+  })
+  it('aceeași fotografie cumulativă este la zi; schimbarea oricărui pachet o învechește', () => {
+    const f = cumulativ().fotografie
+    expect(diferenteFotografieInventar(f, structuredClone(f))).toEqual([])
+    const nou = structuredClone(f); nou.pachete[1].amprenta = A('c')
+    expect(diferenteFotografieInventar(f, nou)).toEqual(['Pachetul #22 sau rândurile lui s-au schimbat după export.'])
+  })
+  it('o stare nelansată din al doilea pachet blochează, fără a bloca exportul primului pachet', () => {
+    const pachete = date().pachete.map(p => p.id === 22 ? { ...p, status: 'draft' } : p)
+    expect(coduri(cumulativ({ pachete }).verificare.blocaje)).toContain('pachet_nelansat')
+    expect(coduri(evalueaza({ pachete }).verificare.blocaje)).not.toContain('pachet_nelansat')
+  })
+  it('sudură comună între pachete: un singur rând, apariția decisă de lantSuduri (R7)', () => {
+    const pachete = date().pachete.map(p => p.id === 22 ? { ...p, tevi: [{ ...TEVI_P2[0], sudura_cod: 'T10S2' }, TEVI_P2[1]] } : p)
+    const e = cumulativ({ pachete })
+    expect(e.randuri.filter(r => r.nrSudura === 'T10S2')).toHaveLength(1)
+    expect(coduri(e.verificare.avertismente)).toContain('sudura_dublata_in_pachete')
+  })
+  it('amprenta celui de-al doilea pachet este obligatorie; tronson gol rămâne blocat', () => {
+    expect(cumulativ({ amprente: { 21: A('a') } }).fotografie).toBeNull()
+    expect(cumulativ({ pachete: [] }).fotografie).toBeNull()
+  })
+  it('granițele claselor din toate pachetele se confirmă, iar numele nu depinde de pachetul de deschidere', () => {
+    const e = cumulativ({ clase: { sursa: CLASE.sursa, intervale: [{ km_de: 0, km_pana: 50, clasa: '2' }, { km_de: 50, km_pana: 100, clasa: '3' }] } }, { '10|3|': '3' })
+    expect(e.granite.map(g => [g.nrSudura, g.ales])).toEqual([['T10S3', '3']])
+    expect(e.randuri.find(r => r.nrSudura === 'T10S3').clasaLocatie).toBe('3')
+    expect(numeExportInventar(P1, { tronson: TRONSON, incomplet: true })).toBe('Tronson_T10_INCOMPLET_Inventar.xlsx')
+  })
+})
+
 // Validarea fotografiei la tip 'inventar', transcrisă din fn_sud_export_inregistreaza (supabase/migrations/20270116a, liniile 638–665):
 // sursa independentă e migrarea, nu codul testat (L25).
 function fotografieAcceptataDeServer(f) {
