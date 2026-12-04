@@ -43,6 +43,12 @@
 --   confirmarea PCCVI) → configurația activă FOR SHARE → rândurile țintă ORDER BY id FOR UPDATE. Migrarea: LOCK TABLE NOWAIT pe ctc_carti,
 --   ctc_profil_versiuni, ctc_pccvi_randuri (țintele FK-urilor noi; SHARE ROW EXCLUSIVE, ținut până la COMMIT) ÎNAINTEA verificărilor de date;
 --   ocupat = 55P03, nimic schimbat.
+-- Reverificarea accesului (review r10 P1, aceeași clasă ca 20270130b r6): în cele 6 RPC-uri de scriere fn_ctc_pvla_* corpul de după verificarea de la
+--   început (dreptul pe carte + accesul la proiect) stă într-un bloc cu handler (ÎNCADRARE): orice eroare ridicată după — cheia de intenție CT409 după
+--   așteptarea unei cereri necomise, versiunea / starea după lock (40001), „identice” / „există deja” (23505), „deja retrasă” (23514), lock — se
+--   întoarce doar dacă dreptul și accesul sunt încă valabile în momentul erorii; altfel 42501 cu mesajul generic al RPC-ului. Înaintea rezultatului
+--   (FINAL) dreptul și accesul se reverifică încă o dată. Înaintea încadrării nu există nicio instrucțiune care așteaptă, scrie sau revendică o cheie.
+--   fn_ctc_pccvi_coloane_salveaza (al 7-lea RPC cu cheie) primește aceeași încadrare în 20270201a (corpul ei de aici e premisa VERBATIM a acelei migrări).
 -- Date: nicio dată existentă nu e scrisă; seed-urile intră DOAR în tabelele noi de catalog. ctc_pccvi_randuri / ctc_pccvi_confirmari neatinse (verificat
 --   în $post$: conținut + amprente pe fiecare carte).
 -- IZO_PORTI: neatins — obiectele noi sunt ctc_pvla_* / ctc_pccvi_coloane / ctc_pccvi_model / fn_ctc_pvla_* / fn_ctc_pccvi_coloane_*; nimic izo_* /
@@ -875,6 +881,9 @@ COMMENT ON FUNCTION public.fn_ctc_pvla_text_problema(bigint, text, text, text, t
 -- ─── 7. RPC-urile (SECURITY DEFINER, proprietar postgres). Ordinea lock-urilor (L06), aceeași pe toate: cheia intenției → ctc_carti FOR UPDATE
 --     (ca RPC-urile PCCVI S0a) → configurația activă FOR SHARE → rândurile țintă ORDER BY id FOR UPDATE. Dreptul se reverifică DUPĂ lock-ul cărții,
 --     pe proiectul recitit; refuzul anulează și cheia (aceeași tranzacție). Fără drept / carte inexistentă = același 42501 (fără oracol). ─────────
+--     ÎNCADRARE (r10 P1): în fn_ctc_pvla_text_propune / _text_decide / _reguli_noua / _pccvi_leaga / _pccvi_retrage / _pccvi_preia_model, de după
+--     verificarea de la început până la rezultat, orice eroare trece prin handlerul care reverifică dreptul + accesul (altfel 42501 generic); FINAL
+--     = aceeași reverificare înaintea rezultatului.
 -- rolurile contului pe carte (ecranul arată butoanele după ele; L19: flag calculat de server)
 CREATE FUNCTION public.fn_ctc_pvla_rolurile_mele(p_carte bigint) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -917,6 +926,9 @@ BEGIN
   IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: textele PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
+  -- >>> ÎNCADRARE fn_ctc_pvla_text_propune (review r10 P1; aceeași clasă ca 20270130b r6): de aici până la rezultat, ORICE eroare — validări, cheia de intenție (CT409
+  --     după așteptarea unei cereri necomise), starea / versiunea după lock, „deja …”, indexul unic, lock — trece prin handlerul de la final.
+  BEGIN
   IF v_titlu = '' OR v_concl = '' OR v_motiv = '' OR length(v_titlu) > (v_m ->> 'titlu')::int OR length(v_concl) > (v_m ->> 'concluzie')::int
      OR length(v_se) > (v_m ->> 'se_poate_trece_la')::int OR length(v_motiv) > (v_m ->> 'motiv')::int
      OR v_titlu ~ '[[:cntrl:]]' OR coalesce(v_se, '') ~ '[[:cntrl:]]' OR regexp_replace(v_concl, E'\n', '', 'g') ~ '[[:cntrl:]]' OR v_motiv ~ '[[:cntrl:]]' THEN
@@ -954,7 +966,23 @@ BEGIN
   VALUES (p_carte, v_proiect, v_pv, p_lant, p_faza, p_obiect, v_ver, v_titlu, v_concl, v_se, ARRAY[]::text[], 'propus', v_motiv, auth.uid())
   RETURNING * INTO v_t;
   UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_t.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
+  -- FINAL fn_ctc_pvla_text_propune: înaintea rezultatului, după toate lock-urile și scrierile, dreptul pe carte și accesul REVERIFICATE (retrase oricând în
+  --     timpul cererii = 42501, totul anulat, inclusiv cheia)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+     OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: textele PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
   RETURN v_t;
+  -- ÎNCADRARE fn_ctc_pvla_text_propune, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul la proiect
+  --     sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: textele PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_pvla_text_propune
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_text_propune(uuid, bigint, text, text, text, text, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_text_propune(uuid, bigint, text, text, text, text, text, text, text) TO authenticated;
@@ -978,6 +1006,9 @@ BEGIN
   IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: decizia pe text cere acces la modulul CTC și la proiect' USING ERRCODE = '42501';
   END IF;
+  -- >>> ÎNCADRARE fn_ctc_pvla_text_decide (review r10 P1; aceeași clasă ca 20270130b r6): de aici până la rezultat, ORICE eroare — validări, cheia de intenție (CT409
+  --     după așteptarea unei cereri necomise), starea / versiunea după lock, „deja …”, indexul unic, lock — trece prin handlerul de la final.
+  BEGIN
   IF p_pas IS NULL OR NOT (p_pas = ANY (public.fn_ctc_pvla_lista('text_pasi'))) OR p_stare_citita IS NULL
      OR (p_pas = 'respinge') <> (v_motiv IS NOT NULL) OR length(v_motiv) > 500 OR v_motiv ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'ctc: pasul e confirma_rte / aproba / respinge, cu starea citită; motivul (max. 500) doar și obligatoriu la respingere' USING ERRCODE = '22023';
@@ -1034,7 +1065,23 @@ BEGIN
     UPDATE public.ctc_pvla_texte t SET stare = 'respins', motiv_respingere = v_motiv WHERE t.id = v_t.id RETURNING * INTO v_t;
   END IF;
   UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_t.id, 'stare', v_t.stare), proiect_id = v_proiect WHERE i.cheie = p_cheie;
+  -- FINAL fn_ctc_pvla_text_decide: înaintea rezultatului, după toate lock-urile și scrierile, dreptul pe carte și accesul REVERIFICATE (retrase oricând în
+  --     timpul cererii = 42501, totul anulat, inclusiv cheia)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, false), false)
+     OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: decizia pe text cere acces la modulul CTC și la proiect' USING ERRCODE = '42501';
+  END IF;
   RETURN v_t;
+  -- ÎNCADRARE fn_ctc_pvla_text_decide, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul la proiect
+  --     sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, false), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: decizia pe text cere acces la modulul CTC și la proiect' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_pvla_text_decide
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_text_decide(uuid, bigint, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_text_decide(uuid, bigint, text, text, text) TO authenticated;
@@ -1055,6 +1102,9 @@ BEGIN
   IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
+  -- >>> ÎNCADRARE fn_ctc_pvla_reguli_noua (review r10 P1; aceeași clasă ca 20270130b r6): de aici până la rezultat, ORICE eroare — validări, cheia de intenție (CT409
+  --     după așteptarea unei cereri necomise), starea / versiunea după lock, „deja …”, indexul unic, lock — trece prin handlerul de la final.
+  BEGIN
   IF v_motiv = '' OR length(v_motiv) > 500 OR v_motiv ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'ctc: motivul regulilor e obligatoriu (max. 500)' USING ERRCODE = '22023';
   END IF;
@@ -1100,7 +1150,23 @@ BEGIN
       v_tol, p_setari ->> 'anunt_10_zile', p_setari ->> 'serie_pvla', v_motiv, auth.uid())
   RETURNING * INTO v_n;
   UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_n.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
+  -- FINAL fn_ctc_pvla_reguli_noua: înaintea rezultatului, după toate lock-urile și scrierile, dreptul pe carte și accesul REVERIFICATE (retrase oricând în
+  --     timpul cererii = 42501, totul anulat, inclusiv cheia)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+     OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
   RETURN v_n;
+  -- ÎNCADRARE fn_ctc_pvla_reguli_noua, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul la proiect
+  --     sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_pvla_reguli_noua
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reguli_noua(uuid, bigint, integer, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_reguli_noua(uuid, bigint, integer, jsonb, text) TO authenticated;
@@ -1120,6 +1186,9 @@ BEGIN
   IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
+  -- >>> ÎNCADRARE fn_ctc_pvla_pccvi_leaga (review r10 P1; aceeași clasă ca 20270130b r6): de aici până la rezultat, ORICE eroare — validări, cheia de intenție (CT409
+  --     după așteptarea unei cereri necomise), starea / versiunea după lock, „deja …”, indexul unic, lock — trece prin handlerul de la final.
+  BEGIN
   IF p_lant IS NULL OR p_faza IS NULL OR p_obiect IS NULL OR p_rand IS NULL THEN
     RAISE EXCEPTION 'ctc: legătura cere lanțul, faza, obiectul și rândul PCCVI' USING ERRCODE = '22023';
   END IF;
@@ -1154,7 +1223,23 @@ BEGIN
   VALUES (p_carte, v_proiect, v_pv, p_lant, p_faza, p_obiect, p_rand, 'activa', auth.uid())
   RETURNING * INTO v_l;
   UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_l.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
+  -- FINAL fn_ctc_pvla_pccvi_leaga: înaintea rezultatului, după toate lock-urile și scrierile, dreptul pe carte și accesul REVERIFICATE (retrase oricând în
+  --     timpul cererii = 42501, totul anulat, inclusiv cheia)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+     OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
   RETURN v_l;
+  -- ÎNCADRARE fn_ctc_pvla_pccvi_leaga, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul la proiect
+  --     sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_pvla_pccvi_leaga
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pccvi_leaga(uuid, bigint, text, text, text, bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_pccvi_leaga(uuid, bigint, text, text, text, bigint) TO authenticated;
@@ -1175,6 +1260,9 @@ BEGIN
   IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
+  -- >>> ÎNCADRARE fn_ctc_pvla_pccvi_retrage (review r10 P1; aceeași clasă ca 20270130b r6): de aici până la rezultat, ORICE eroare — validări, cheia de intenție (CT409
+  --     după așteptarea unei cereri necomise), starea / versiunea după lock, „deja …”, indexul unic, lock — trece prin handlerul de la final.
+  BEGIN
   IF v_motiv = '' OR length(v_motiv) > 500 OR v_motiv ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'ctc: retragerea cere motiv (max. 500)' USING ERRCODE = '22023';
   END IF;
@@ -1196,7 +1284,23 @@ BEGIN
   IF v_l.stare <> 'activa' THEN RAISE EXCEPTION 'ctc: legătura e deja retrasă' USING ERRCODE = '23514'; END IF;
   UPDATE public.ctc_pvla_pccvi x SET stare = 'retrasa', motiv_retragere = v_motiv WHERE x.id = p_legatura RETURNING * INTO v_l;
   UPDATE public.ctc_pvla_intentii i SET rezultat = jsonb_build_object('id', v_l.id), proiect_id = v_proiect WHERE i.cheie = p_cheie;
+  -- FINAL fn_ctc_pvla_pccvi_retrage: înaintea rezultatului, după toate lock-urile și scrierile, dreptul pe carte și accesul REVERIFICATE (retrase oricând în
+  --     timpul cererii = 42501, totul anulat, inclusiv cheia)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false)
+     OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
   RETURN v_l;
+  -- ÎNCADRARE fn_ctc_pvla_pccvi_retrage, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul la proiect
+  --     sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_pvla_pccvi_retrage
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pccvi_retrage(uuid, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_pccvi_retrage(uuid, bigint, text) TO authenticated;
@@ -1216,6 +1320,9 @@ BEGIN
   IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
     RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
   END IF;
+  -- >>> ÎNCADRARE fn_ctc_pvla_pccvi_preia_model (review r10 P1; aceeași clasă ca 20270130b r6): de aici până la rezultat, ORICE eroare — validări, cheia de intenție (CT409
+  --     după așteptarea unei cereri necomise), starea / versiunea după lock, „deja …”, indexul unic, lock — trece prin handlerul de la final.
+  BEGIN
   v_rez := public.fn_ctc_pvla_intentie(p_cheie, 'pccvi_preia_model', md5(jsonb_build_array(p_carte)::text));
   IF v_rez IS NOT NULL THEN
     -- reîncercare: dreptul pe carte (modulul CTC, nivelul RPC-ului) și accesul la proiect REVERIFICATE după revendicarea cheii (cheia poate fi așteptată
@@ -1257,7 +1364,23 @@ BEGIN
   END LOOP;
   v_rez := jsonb_build_object('inserate', v_ins, 'existente', v_exist);
   UPDATE public.ctc_pvla_intentii i SET rezultat = v_rez, proiect_id = v_proiect WHERE i.cheie = p_cheie;
+  -- FINAL fn_ctc_pvla_pccvi_preia_model: înaintea rezultatului, după toate lock-urile și scrierile, dreptul pe carte și accesul REVERIFICATE (retrase oricând în
+  --     timpul cererii = 42501, totul anulat, inclusiv cheia)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+     OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
   RETURN v_rez;
+  -- ÎNCADRARE fn_ctc_pvla_pccvi_preia_model, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul la proiect
+  --     sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false)
+       OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_pvla_pccvi_preia_model
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pccvi_preia_model(uuid, bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_pccvi_preia_model(uuid, bigint) TO authenticated;

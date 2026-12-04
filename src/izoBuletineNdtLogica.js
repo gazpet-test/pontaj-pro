@@ -40,8 +40,9 @@ export function tronsonNrDinCod(cod) {
   return m ? Number(m[1]) : null
 }
 
-/** Cheia ERP a serverului („T12S126”, „T10S1#SA” cu serie — 20270124a; „T10S1#SW@TD14” cu traversare — 20270125a; coloana `cheie` din sud_*)
- *  → cheia din izoNdt („12|126|”, „10|1|#SA”, „10|1|#SW@TD14”); altceva → null. */
+/** Cheia ERP a serverului („T12S126”, „T10S1#SA” cu serie — 20270124a; „T10S1#SW@TD14” cu traversare — 20270125a; „T10S65#SW/2” cu sudură
+ *  suplimentară — 20270132a, „/k” e în restul sufixului; coloana `cheie` din sud_*) → cheia din izoNdt („12|126|”, „10|1|#SA”, „10|1|#SW@TD14”,
+ *  „10|65|#SW/2”); altceva → null. */
 export function cheieDinServer(c) {
   const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S[AWR])?(?:@TD[1-9][0-9]{0,2})?[A-Z0-9/]*)$/) : null
   return m ? cheieSudura({ tronson: Number(m[1]), nr: Number(m[2]), sufix: m[3] }) : null

@@ -18,7 +18,11 @@ class TestParitateSql(unittest.TestCase):
         # acoperire: fiecare ramură a funcției SQL are cel puțin un caz
         motive = {c['asteptat'].get('motiv') for c in CAZURI['cazuri']}
         self.assertTrue({None, 'gol', 'format', 'fara_tronson', 'tronson', 'numar', 'alt_tronson', 'remediere_ambigua',
-                         'serie_ambigua', 'td_fara_numar', 'td_numar', 'td_format', 'localizare_ambigua'} <= motive, motive)
+                         'serie_ambigua', 'td_fara_numar', 'td_numar', 'td_format', 'localizare_ambigua',
+                         'suplimentara_numar', 'suplimentara_fara_numar', 'suplimentara_litera', 'suplimentara_ambigua', 'suplimentara_format'} <= motive, motive)
+        # v3.2 (20270132a): sudurile suplimentare „/k” au cazuri ok (și cu traversare) și alt_tronson
+        self.assertTrue(any('/2' in (c['asteptat'].get('cheie') or '') and c['asteptat'].get('localizare') for c in CAZURI['cazuri']))
+        self.assertTrue(any(c['asteptat'].get('motiv') == 'alt_tronson' and '/2' in c['asteptat'].get('sufix', '') for c in CAZURI['cazuri']))
         # v3.1 (20270125a): motivul v3 „prefix_td_neclar” nu mai există (sensul lui TD e confirmat); traversările au 'localizare'
         self.assertNotIn('prefix_td_neclar', motive)
         self.assertTrue(any(c['asteptat'].get('localizare') and c['asteptat'].get('stare') == 'ok' for c in CAZURI['cazuri']))
@@ -97,6 +101,45 @@ class TestParitateSql(unittest.TestCase):
         for k in ('T10S1#SW@TD14', 'T10S1#SW@TD14A', 'T10S5@TD14', 'T10S1#SW@TD14BIS', 'T10S1#SA', 'T7S20#SR'):
             self.assertEqual(normalizeaza_cod(afisare_cod(k), int(k[1:k.index('S')]))['cheie'], k)
 
+    def test_sudura_suplimentara_v32(self):
+        # decizia proprietarului (03.12.2026, varianta B): pe T10, „T10SW65/2”, „T10SW61/3”, „SW 65/2” sunt suduri suplimentare NORMALE (nu remedieri),
+        # numite așa pe buletine și pe actele semnate → cheia T10S65#SW/2, distinctă de T10S65#SW și de T10S65#SWB. Valorile scrise de mână (L25).
+        for c in ('T10SW65/2', 'SW 65/2', 'GAZPET TR10 SW 65/2', 'TR10 SW 65 / 2', 'T10 SW65/2', 'T10S65#SW/2', 'S65#SW/2'):
+            n = normalizeaza_cod(c, 10)
+            self.assertEqual((c, n['stare'], n['cheie'], n['nr'], n['sufix'], n['serie'], n['remediere'], n['inlocuieste'], 'localizare' in n),
+                             (c, 'ok', 'T10S65#SW/2', 65, '#SW/2', 'SW', 0, None, False))
+        self.assertEqual(normalizeaza_cod('T10SW61/3', 10)['cheie'], 'T10S61#SW/3')
+        chei = [normalizeaza_cod(c, 10)['cheie'] for c in ('T10SW65/2', 'T10SW65', 'T10SW65B', 'T10SW65/3', 'T10S65/2', 'TR10 TD14 SW65/2')]
+        self.assertEqual(chei, ['T10S65#SW/2', 'T10S65#SW', 'T10S65#SWB', 'T10S65#SW/3', 'T10S65/2', 'T10S65#SW@TD14/2'])
+        # cu traversare: aceeași regulă de poziție ca litera din v3.1 (după „@TD<n>”); câmpul 'localizare' rămâne doar al traversării
+        t = normalizeaza_cod('TR10 TD14 SW65/2', 10)
+        self.assertEqual((t['cheie'], t['sufix'], t['localizare']), ('T10S65#SW@TD14/2', '#SW@TD14/2', 'TD14'))
+        self.assertEqual(normalizeaza_cod('T10S5@TD14/2', 10)['cheie'], 'T10S5@TD14/2')
+        # remedierile în afara cheii; BIS / NOU pe „/k” înlocuiesc cheia „/k”
+        r = normalizeaza_cod('T10SW65/2R2', 10)
+        self.assertEqual((r['cheie'], r['remediere'], r['refacuta']), ('T10S65#SW/2', 2, True))
+        b = normalizeaza_cod('T10SW65/2BISR2', 10)
+        self.assertEqual((b['cheie'], b['inlocuieste'], b['remediere']), ('T10S65#SW/2BIS', 'T10S65#SW/2', 2))
+        self.assertEqual(normalizeaza_cod('T10S65/2NOU', 10)['inlocuieste'], 'T10S65/2')
+        self.assertEqual(normalizeaza_cod('T11SW65/2', 10), {'stare': 'nepotrivit', 'motiv': 'alt_tronson', 'tronson': 11, 'nr': 65, 'sufix': '#SW/2',
+                                                            'refacuta': False, 'remediere': 0, 'serie': 'SW', 'inlocuieste': None})
+        for c, motiv in (('T10SW65/0', 'suplimentara_numar'), ('T10SW65/07', 'suplimentara_numar'), ('T10SW65/100', 'suplimentara_numar'),
+                         ('T10SW65/2.5', 'suplimentara_numar'), ('T10SW65/', 'suplimentara_fara_numar'), ('T10SW65A/2', 'suplimentara_litera'),
+                         ('T10SW65/2A', 'suplimentara_litera'), ('T10SW65BIS/2', 'suplimentara_litera'), ('T10SW65/66', 'suplimentara_ambigua'),
+                         ('T10SW1/2', 'suplimentara_ambigua'), ('65/2', 'suplimentara_format'), ('T10SW65/2/3', 'suplimentara_format'),
+                         ('T10SW/2', 'suplimentara_format'), ('T10SW65/2RR', 'remediere_ambigua'), ('T10SW65/2R1', 'remediere_ambigua'),
+                         ('TR10 TD0 SW65/2', 'td_numar'), ('T10SA65#SW/2', 'serie_ambigua'), ('T10S65#SW@/2', 'localizare_ambigua')):
+            self.assertEqual(normalizeaza_cod(c, 10), {'stare': 'nepotrivit', 'motiv': motiv}, c)
+        self.assertEqual(normalizeaza_cod('SW65/2', None), {'stare': 'nepotrivit', 'motiv': 'fara_tronson'})
+        # „/” urmat de literă = forma v1, neschimbată
+        self.assertEqual(normalizeaza_cod('T12S5/A1', 12)['cheie'], 'T12S5/A1')
+        # afișarea pentru om și recitirea ei
+        self.assertEqual(afisare_cod('T10S65#SW/2'), 'T10 SW65/2')
+        self.assertEqual(afisare_cod('T10S65#SW@TD14/2'), 'T10 TD14 SW65/2')
+        self.assertEqual(afisare_cod('T10S65/2'), 'T10S65/2')
+        for k in ('T10S65#SW/2', 'T10S65#SW@TD14/2', 'T10S65#SW/2BIS', 'T10S65/2', 'T10S20#SR/2'):
+            self.assertEqual(normalizeaza_cod(afisare_cod(k), 10)['cheie'], k)
+
     def test_rr_refuzat_si_cheia_canonica_idempotenta(self):
         # Jakarinos r3 P2: T10SA1RR / T10SA1RR2 dădeau cheia T10S1#SAR, recitită T10S1#SA → refuz explicit, pe serii și pe seria S
         for c in ('T10SA1RR', 'T10SA1RR2', 'T10S1RR', 'T10S1RR2', 'T10S1/RR', 'SA1RR', 'T10S1#SARR', 'T7SSR20RR'):
@@ -116,6 +159,26 @@ class TestParitateSql(unittest.TestCase):
                 self.assertEqual((b['stare'], b['cheie'], b['nr'], b['serie'], b['inlocuieste'], b['remediere']),
                                  ('ok', a['cheie'], a['nr'], a['serie'], a['inlocuieste'], 0))
         self.assertGreater(n, 50)
+
+    def test_sudura_suplimentara_granite_de_rand_v32_r3(self):
+        # r3 (Jakarinos P1 / P2): „/k” se citește DOAR pe text ASCII tipăribil cu spații simple; sfârșit de rând / tab / NBSP / U+2009 / alt
+        # caracter non-ASCII oriunde în text + „/” urmat de cifră = suplimentara_format (nu se ghicește); fără „/<cifră>” rămâne motivul v3.1
+        nl, cr, tab, nbsp, thin = chr(10), chr(13), chr(9), chr(0xa0), chr(0x2009)
+        refuz = {'stare': 'nepotrivit', 'motiv': 'suplimentara_format'}
+        for c in ('SW65' + nl + '/2', 'SW65/2' + nl + 'R2', 'SW65' + nbsp + '/2', tab + 'GAZPET TR10 SW65/2', 'SW65' + cr + nl + '/2',
+                  'SW65/' + cr + nl + '2', 'SW65' + tab + '/2', 'SW65 /' + tab + '2', 'SW65/2' + tab + 'BIS', 'SW65' + thin + '/2', 'SW65/' + thin + '2',
+                  'T10SW65/2' + nl, nl + 'T10SW65/2', 'TR10 TD14' + tab + 'SW65/2', 'T10S65#SW' + nl + '/2', 'SW65' + nl + '/0', chr(0x17f) + 'W65/2'):
+            with self.subTest(cod=c):
+                self.assertEqual(normalizeaza_cod(c, 10), refuz)
+        self.assertEqual(normalizeaza_cod('SW65' + nl + '/2', None), refuz)
+        # fără „/<cifră>”: motivul v3.1 (rafinarea „/k” doar pe textul care trece garda)
+        self.assertEqual(normalizeaza_cod('SW65/' + nl, 10), {'stare': 'nepotrivit', 'motiv': 'format'})
+        self.assertEqual(normalizeaza_cod('SW65/', 10), {'stare': 'nepotrivit', 'motiv': 'suplimentara_fara_numar'})
+        # spațiile simple rămân citite (și literele mici, capetele cu spații)
+        for c in ('sw65/2', '  T10SW65/2  ', 'SW 65 / 2', 'T10 - SW - 65 / 2', 'GAZPET INSTAL T10SW65/2'):
+            with self.subTest(cod=c):
+                self.assertEqual(normalizeaza_cod(c, 10)['cheie'], 'T10S65#SW/2')
+        self.assertEqual(normalizeaza_cod('SW65/2 R2', 10)['remediere'], 2)
 
     def test_nbsp_nu_e_spatiu_pentru_regex(self):
         # \s din SQL = spațiile ASCII; extractorul curăță NBSP înainte (tabel_html.curata), replica nu-l ghicește

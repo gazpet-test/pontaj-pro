@@ -15,6 +15,7 @@
 //    incomplet = refuzul RUNNERULUI; livrarea aprobată + garda finală.
 // 4. Refuzurile migrării (nimic schimbat) și ale revenirii; aplicare → revenire (= starea de dinainte EXACT) → reaplicare; lanțul desfăcut în ordine.
 // 5. MUTANȚI: comportamentali (postcondițiile scoase: dry-run-ul îi prinde), structurali (postcondițiile îi prind), pe gărzile de stare / revenire.
+//    ÎNCADRAREA (review r10 P1): clasificarea din text a celor 26 de funcții + forma exactă în cele 6 RPC-uri (secțiunea 1); 12 mutanți (fără handler / fără FINAL).
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_ctc_pvla_catalog_local.mjs
 //   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite; --scrie-obiecte / --scrie-detalii / --scrie-amprente rescriu fișierele)
 import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync } from 'node:fs'
@@ -68,6 +69,23 @@ const aplica = (text, lista) => {
   return t
 }
 const FARA_POST = t => { const a = t.indexOf('DO $post$'), b = t.indexOf('END $post$;') + 'END $post$;'.length; return t.slice(0, a) + "DO $post$ BEGIN RAISE NOTICE 'postconditii scoase (mutant)'; END $post$;" + t.slice(b) }
+// ÎNCADRAREA (review r10 P1, pe clasă): cele 6 RPC-uri de scriere fn_ctc_pvla_* [funcția, variabila cărții, nivelul dreptului, mesajul generic]
+const INCADRATE = [
+  ['fn_ctc_pvla_text_propune', 'p_carte', 'true', 'ctc: textele PVLA cer dreptul de scriere în modulul CTC'],
+  ['fn_ctc_pvla_text_decide', 'v_carte', 'false', 'ctc: decizia pe text cere acces la modulul CTC și la proiect'],
+  ['fn_ctc_pvla_reguli_noua', 'p_carte', 'true', 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC'],
+  ['fn_ctc_pvla_pccvi_leaga', 'p_carte', 'true', 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC'],
+  ['fn_ctc_pvla_pccvi_retrage', 'v_carte', 'true', 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC'],
+  ['fn_ctc_pvla_pccvi_preia_model', 'p_carte', 'true', 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC'],
+]
+// al 7-lea RPC cu cheie: corpul lui de aici e premisa VERBATIM a 20270201a, care îi pune aceeași încadrare (scripts/pglite/genereaza_20270201a.cjs)
+const INCADRATA_IN_20270201A = 'fn_ctc_pccvi_coloane_salveaza'
+const ACCES_EXPR = c => `coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = ${c}), false), false)`
+const DREPT_EXPR = (c, n) => `coalesce(public.fn_ctc_carte_drept(${c}, ${n}), false)`
+const REFUZ_LINII = (ind, c, n, msg) => [`${ind}IF NOT ${DREPT_EXPR(c, n)}`, `${ind}   OR NOT ${ACCES_EXPR(c)} THEN`, `${ind}  RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';`, `${ind}END IF;`]
+const HANDLER_LINII = (fn, c, n, msg) => ['  EXCEPTION WHEN OTHERS THEN', ...REFUZ_LINII('    ', c, n, msg), '    RAISE;', '  END;', `  -- <<< ÎNCADRARE ${fn}`]
+// aceeași regulă ca generatoarele 20270130b / 20270201a: o instrucțiune care poate aștepta, scrie sau revendica o cheie
+const POATE_ASTEPTA = /\bFOR (UPDATE|SHARE|KEY SHARE|NO KEY UPDATE)\b|^\s*(LOCK|INSERT|UPDATE|DELETE)\b|_intentie\(|pg_advisory/
 
 // ── uneltele runnerului (aceleași funcții ca livrare_migrare.sh) ──
 const gen = (...a) => execFileSync('bash', [join(ROOT, 'scripts/livrare_amprenta_gen.sh'), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -185,7 +203,7 @@ async function ca(db, cont, sql, params = [], { rol = 'authenticated' } = {}) {
   try { const r = await db.query(sql, params); await db.exec('COMMIT'); return { rows: r.rows } }
   catch (e) { await db.exec('ROLLBACK'); return { code: e.code, message: e.message } }
 }
-const BLOCURI_DRY = ['t_drept OK', 't_catalog OK', 't_reguli OK', 't_texte OK', 't_pccvi OK', 't_citire OK', 't_reincercare OK', 'TOTUL OK']
+const BLOCURI_DRY = ['t_drept OK', 't_catalog OK', 't_reguli OK', 't_texte OK', 't_pccvi OK', 't_citire OK', 't_reincercare OK', 't_in_timpul OK', 'TOTUL OK']
 const NUMARA = `SELECT (SELECT count(*) FROM public.profiles)::int AS p, (SELECT count(*) FROM public.ctc_carti)::int AS c, (SELECT count(*) FROM public.executie_proiecte)::int AS ep,
   (SELECT count(*) FROM public.employees)::int AS e, (SELECT count(*) FROM public.hr_decizii)::int AS hr, (SELECT count(*) FROM public.ctc_responsabili)::int AS r,
   (SELECT count(*) FROM public.ctc_carte_configuratii)::int AS k, (SELECT count(*) FROM public.ctc_pccvi_randuri)::int AS pr,
@@ -338,6 +356,31 @@ console.log('1. sursele independente: starea 20270130a, străinele, amprentele d
   // corpurile din bază = textul migrării (md5 pe textul dintre delimitatori)
   const corpuriMig = Object.fromEntries([...MIG.matchAll(/^CREATE (?:OR REPLACE )?FUNCTION public\.(fn_ctc_\w+)\(/gm)].map(m => [m[1], md5(corp(MIG.slice(m.index), m[0]))]))
   ok(Object.keys(corpuriMig).length === 26 && [...det, ...amp].every(r => corpuriMig[r.nume] === r.d.corp_md5), 'corpurile din bază = textul migrării (26 de funcții, inclusiv amprenta înlocuită)')
+  // ── ÎNCADRAREA, pe CLASĂ (review r10 P1): fiecare funcție a migrării e clasificată din TEXT ──
+  //    „RPC care poate aștepta / scrie” = nu e trigger, are EXECUTE pentru authenticated și corpul (fără comentarii) are o instrucțiune POATE_ASTEPTA
+  const faraCom = l => l.replace(/--.*$/, '')
+  const functii = [...MIG.matchAll(/^CREATE (?:OR REPLACE )?FUNCTION public\.(fn_ctc_\w+)\(/gm)].map(m => {
+    const antet = MIG.slice(m.index, MIG.indexOf(' AS $f$', m.index)), L = corp(MIG.slice(m.index), m[0]).split('\n')
+    return { fn: m[1], L, trigger: /RETURNS trigger/.test(antet), client: new RegExp(`^GRANT EXECUTE ON FUNCTION public\\.${m[1]}\\([^)]*\\) TO authenticated;$`, 'm').test(MIG),
+      asteapta: L.some(l => POATE_ASTEPTA.test(faraCom(l))), handler: L.some(l => l.startsWith('  -- <<< ÎNCADRARE ')) }
+  })
+  const deIncadrat = functii.filter(f => !f.trigger && f.client && f.asteapta).map(f => f.fn).sort()
+  ok(functii.length === 26 && JSON.stringify(deIncadrat) === JSON.stringify([...INCADRATE.map(x => x[0]), INCADRATA_IN_20270201A].sort())
+    && JSON.stringify(functii.filter(f => f.handler).map(f => f.fn).sort()) === JSON.stringify(INCADRATE.map(x => x[0]).sort()),
+    `clasa: RPC-urile clientului care pot aștepta / scrie = cele 6 încadrate aici + ${INCADRATA_IN_20270201A} (încadrată în 20270201a); nicio altă funcție nu are încadrare (${deIncadrat.length} din ${functii.length})`)
+  console.log('     ' + functii.map(f => `${f.fn}: ${INCADRATE.some(x => x[0] === f.fn) ? 'ÎNCADRATĂ' : f.fn === INCADRATA_IN_20270201A ? 'în 20270201a' : f.trigger ? 'trigger' : !f.client ? 'internă' : 'fără așteptare / scriere'}`).join('; '))
+  for (const [fn, carte, nivel, msg] of INCADRATE) {
+    const L = functii.find(f => f.fn === fn).L
+    const i0 = L.indexOf(`  IF NOT ${ACCES_EXPR(carte)} THEN`), b = L.indexOf('  BEGIN'), e = L.indexOf('  EXCEPTION WHEN OTHERS THEN')
+    const coada = [...REFUZ_LINII('  ', carte, nivel, msg), L[e - 3], L[e - 2], L[e - 1], ...HANDLER_LINII(fn, carte, nivel, msg), 'END ']
+    ok(i0 > 0 && L.lastIndexOf(`  IF NOT ${ACCES_EXPR(carte)} THEN`) === i0 && L[i0 + 1] === `    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';` && L[i0 + 2] === '  END IF;'
+      && L[i0 + 3].startsWith(`  -- >>> ÎNCADRARE ${fn} `) && b === i0 + 5 && L.filter(l => l.trim() === 'BEGIN').length === 2 && L.filter(l => /^\s*EXCEPTION\b/.test(l)).length === 1
+      && !L.slice(0, b).some(l => POATE_ASTEPTA.test(faraCom(l))) && L.slice(b, e).some(l => /_intentie\(/.test(faraCom(l)))
+      && !L.slice(b).some(l => new RegExp(`^\\s*${carte}\\s*:=|\\bINTO\\s+${carte}\\b`).test(faraCom(l)))
+      && /^  RETURN v_\w+;$/.test(L[e - 3]) && L[e - 2].startsWith(`  -- ÎNCADRARE ${fn}, handlerul`) && L[e - 1].startsWith('  --')
+      && JSON.stringify(L.slice(e - 7)) === JSON.stringify(coada) && L[e - 9].startsWith(`  -- FINAL ${fn}:`),
+      `${fn}: încadrarea începe imediat după verificarea de la început (nimic care așteaptă / scrie / revendică înainte), FINAL înaintea rezultatului, handlerul = aceeași expresie + mesajul generic`)
+  }
   await db.close()
 }
 
@@ -598,6 +641,13 @@ const MUTANTI = [
   // review r5 P1: coloanele PCCVI fără filtrul proiectului (contul restrâns la alt proiect le citește direct)
   ['M29 coloanele PCCVI fără filtrul proiectului', [['  USING (public.fn_ctc_carte_drept(carte_id, false) AND public.fn_executie_proiect_permis(proiect_id, false));\n\n-- ─── 6.', '  USING (public.fn_ctc_carte_drept(carte_id, false));\n\n-- ─── 6.']]],
   ['M28 preluarea scrie listele modelului necanonic', [["            CASE WHEN m.semnatari IS NOT NULL THEN ARRAY(SELECT x FROM unnest(public.fn_ctc_pvla_lista('pccvi_semnatari')) WITH ORDINALITY o(x, i) WHERE x = ANY (m.semnatari) ORDER BY i) END,", '            m.semnatari,']]],
+  // review r10 P1 (pe clasă): câte doi mutanți pe fiecare RPC încadrat — fără reverificarea din handler (eroarea diferențiată iese: îl prinde t_in_timpul,
+  // cazurile „cheie” / „stare”) și fără FINAL (cererea reușește după retragerea accesului: îl prinde cazul „final”)
+  ...INCADRATE.flatMap(([fn, carte, nivel, msg], i) => [
+    [`M${31 + 2 * i} ${fn} fără reverificarea din handler`, [[HANDLER_LINII(fn, carte, nivel, msg).join('\n') + '\n', ['  EXCEPTION WHEN OTHERS THEN', '    RAISE;', '  END;', `  -- <<< ÎNCADRARE ${fn}`].join('\n') + '\n']]],
+    [`M${32 + 2 * i} ${fn} fără FINAL`, [[`  --     timpul cererii = 42501, totul anulat, inclusiv cheia)\n  IF NOT ${DREPT_EXPR(carte, nivel)}\n     OR NOT ${ACCES_EXPR(carte)} THEN\n    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';\n  END IF;\n  RETURN `,
+      `  --     timpul cererii = 42501, totul anulat, inclusiv cheia)\n  IF false THEN\n    RAISE EXCEPTION '${msg}' USING ERRCODE = '42501';\n  END IF;\n  RETURN `]]],
+  ]),
 ]
 for (const [nume, inl] of MUTANTI) {
   let text

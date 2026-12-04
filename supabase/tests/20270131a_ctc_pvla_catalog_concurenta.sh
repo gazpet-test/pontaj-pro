@@ -36,6 +36,12 @@
 #   c_retry_drept      Ca c_retry_acces, dar C coboară contul la viewer CTC (rămâne nerestrâns pe proiecte) → B 42501, mesajul exact, niciun rând întors.
 #   c_retry_acces      A: reguli cu cheia K3 NECOMISE. B: același cont, aceeași cheie și cerere → AȘTEAPTĂ CHEIA (transactionid). C: contul restrâns la alt
 #                      proiect + COMMIT. A COMMIT → B 42501 cu mesajul exact, niciun rând întors (reverificarea de după revendicarea cheii); regulile lui A rămân.
+#   c_cheie_retras     (review r10 P1) A: reguli cu cheia K5 NECOMISE. B: același cont, aceeași cheie, ALTĂ cerere → AȘTEAPTĂ CHEIA. C: contul restrâns la alt
+#                      proiect + COMMIT. A COMMIT → B 42501 cu mesajul GENERIC (handlerul încadrării), nu CT409; nimic despre cheie. Martorul = c_cheie_alta.
+#   c_stare_retras     (review r10 P1) A: rândurile regulilor FOR UPDATE (rândul cărții liber). B: reguli cu versiunea citită veche → trece de cheie, de
+#                      lock-ul cărții și de reverificarea de după el, AȘTEAPTĂ rândurile regulilor. Martor: A COMMIT → B 40001 („activă acum: vN”). Cu
+#                      retragere (C restrânge contul B + COMMIT cât B așteaptă): B 42501 generic, nimic despre versiune, nimic scris (nici cheia).
+#   (FINAL — accesul retras după toate lock-urile, înaintea rezultatului — nu are punct de așteptare pentru două sesiuni: îl probează dry-run-ul, t_in_timpul.)
 set -u
 set -o pipefail
 
@@ -430,6 +436,59 @@ echo "c_retry_acces: A regulile cu cheia K3 NECOMISE; B aceeasi cheie, aceeasi c
   astept 1 "$([ -z "$B_REZULTAT" ] || ! [[ "$B_REZULTAT" =~ ^[0-9]+\|[0-9]+$ ]] && echo 1 || echo 0)" "B: niciun rand intors"
   inchideA
   astept "$((V_ACT + 1))|nu|regulile A, cheia K3" "$(q "SELECT versiune || '|' || pat_cerut || '|' || motiv FROM public.ctc_pvla_reguli WHERE carte_id = $CA AND stare = 'activa'")" "regulile lui A (scrise cu acces) raman"
+}
+
+# ── c_cheie_retras (review r10 P1): cheia folosită pentru ALTĂ cerere, așteptată cât cererea originală e necomisă; accesul retras între timp.
+#    Martorul = c_cheie_alta (aceeași formă, accesul neatins → CT409). Aici refuzul trebuie să fie EXACT cel generic: CT409 ar spune că cheia există. ──
+echo "c_cheie_retras: A regulile cu cheia K5 NECOMISE; B aceeasi cheie, ALTA cerere → asteapta CHEIA; C restrange contul la alt proiect + COMMIT; A COMMIT → B 42501 generic (nu CT409)"
+{
+  K5=55555555-5555-4555-8555-555555555531
+  q "DELETE FROM public.executie_acces_proiect WHERE profile_id IN ('$U_ED', '$U_ED2');" > /dev/null; ok $? "conturile redevin nerestranse pe proiecte"
+  V_ACT="$(q "SELECT versiune FROM public.ctc_pvla_reguli WHERE carte_id = $CA AND stare = 'activa'")"
+  deschideA
+  pasA Z1a "BEGIN;" "$(ca $U_ED)" "$(reguli_sql $K5 "$V_ACT" F_si_L 'regulile A, cheia K5')"; astept 00000 "$A_STARE" "A: regulile cu cheia K5, NECOMISE"
+  pornesteB z1 "$(ca $U_ED)" "$(reguli_sql $K5 "$V_ACT" F_si_L 'alta cerere pe cheia K5')"
+  bariera 1
+  astept 1 "$(q "SELECT count(*) FROM pg_stat_activity b WHERE b.application_name = 'cp_B_z1' AND b.wait_event_type = 'Lock' AND b.wait_event = 'transactionid'")" "B asteapta pe tranzactia lui A (cheia de intentie)"
+  q "INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('$U_ED', $((PA + 1)), 'editor');" > /dev/null; ok $? "C: contul restrans la proiectul B (COMMIT, cat B asteapta)"
+  pasA Z1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT (cererea originala, facuta cu acces)"
+  asteaptaBtoate; rezB z1; astept 42501 "$B_STARE" "B: alta cerere pe cheia lui A, dupa retragerea accesului → 42501 (handlerul incadrarii), nu CT409"
+  contine 'regulile PVLA cer dreptul de scriere în modulul CTC' "$B_MSG" "B: mesajul generic al RPC-ului"
+  astept 0 "$(case "$B_MSG" in *folosit*|*cheia*) echo 1;; *) echo 0;; esac)" "B: nimic despre cheie in raspuns"
+  astept 1 "$([ -z "$B_REZULTAT" ] || ! [[ "$B_REZULTAT" =~ ^[0-9]+\|[0-9]+$ ]] && echo 1 || echo 0)" "B: niciun rand intors"
+  inchideA
+  astept "$((V_ACT + 1))|F_si_L|regulile A, cheia K5" "$(q "SELECT versiune || '|' || pat_cerut || '|' || motiv FROM public.ctc_pvla_reguli WHERE carte_id = $CA AND stare = 'activa'")" "regulile lui A (scrise cu acces) raman, o singura versiune noua"
+}
+
+# ── c_stare_retras (review r10 P1): răspunsul diferențiat de DUPĂ lock (versiunea activă, 40001). B trece de cheie, de lock-ul cărții și de reverificarea
+#    de după el, apoi AȘTEAPTĂ rândurile regulilor (ținute de A); accesul e retras cât așteaptă. Întâi martorul (fără retragere → 40001 cu versiunea). ──
+echo "c_stare_retras: A tine randurile regulilor; B (versiune citita veche) → asteapta dupa lock-ul cartii; martor: A COMMIT → B 40001 cu versiunea; cu retragere: B 42501 generic, nimic scris"
+{
+  q "DELETE FROM public.executie_acces_proiect WHERE profile_id IN ('$U_ED', '$U_ED2');" > /dev/null; ok $? "conturile redevin nerestranse pe proiecte"
+  V_ACT="$(q "SELECT versiune FROM public.ctc_pvla_reguli WHERE carte_id = $CA AND stare = 'activa'")"
+  N_INAINTE="$(q "SELECT count(*) || '|' || (SELECT count(*) FROM public.ctc_pvla_intentii) FROM public.ctc_pvla_reguli WHERE carte_id = $CA")"
+  # martorul
+  deschideA
+  pasA S1a "BEGIN;" "SELECT id FROM public.ctc_pvla_reguli WHERE carte_id = $CA ORDER BY id FOR UPDATE;"; astept 00000 "$A_STARE" "A: randurile regulilor FOR UPDATE, NECOMIS (randul cartii liber)"
+  pornesteB s1 "$(ca $U_ED2)" "$(reguli_sql "$(uuid)" "$((V_ACT - 1))" doar_L 'regulile B, versiune veche')"
+  bariera 1
+  pasA S1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaBtoate; rezB s1; astept 40001 "$B_STARE" "martor: B cu acces → 40001 (versiunea citita nu mai e cea activa)"
+  contine "activă acum: v$V_ACT" "$B_MSG" "martor: raspunsul diferentiat spune versiunea activa"
+  inchideA
+  astept "$N_INAINTE" "$(q "SELECT count(*) || '|' || (SELECT count(*) FROM public.ctc_pvla_intentii) FROM public.ctc_pvla_reguli WHERE carte_id = $CA")" "martor: nimic scris (nici cheia)"
+  # cu retragerea accesului cat B asteapta
+  deschideA
+  pasA S2a "BEGIN;" "SELECT id FROM public.ctc_pvla_reguli WHERE carte_id = $CA ORDER BY id FOR UPDATE;"; astept 00000 "$A_STARE" "A: randurile regulilor FOR UPDATE, NECOMIS"
+  pornesteB s2 "$(ca $U_ED2)" "$(reguli_sql "$(uuid)" "$((V_ACT - 1))" doar_L 'regulile B, versiune veche')"
+  bariera 1
+  q "INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('$U_ED2', $((PA + 1)), 'editor');" > /dev/null; ok $? "C: contul B restrans la proiectul B (COMMIT, cat B asteapta DUPA reverificarea de dupa lock-ul cartii)"
+  pasA S2b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaBtoate; rezB s2; astept 42501 "$B_STARE" "B: accesul retras cat astepta randurile regulilor → 42501 (handlerul incadrarii), nu 40001"
+  contine 'regulile PVLA cer dreptul de scriere în modulul CTC' "$B_MSG" "B: mesajul generic al RPC-ului"
+  astept 0 "$(case "$B_MSG" in *"acum"*|*"v$V_ACT"*) echo 1;; *) echo 0;; esac)" "B: nimic despre versiunea activa in raspuns"
+  inchideA
+  astept "$N_INAINTE" "$(q "SELECT count(*) || '|' || (SELECT count(*) FROM public.ctc_pvla_intentii) FROM public.ctc_pvla_reguli WHERE carte_id = $CA")" "nimic scris (nici regulile, nici cheia)"
 }
 
 if [ "$esec" = 0 ]; then echo "TOTUL OK"; else echo "ESEC: $esec asteptari nu se tin"; fi
