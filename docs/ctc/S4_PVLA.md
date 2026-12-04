@@ -756,3 +756,63 @@ verbatim și amprente. L16: o versiune vie pe document (S0b); unicitatea sudurii
 Europe/Bucharest, zecimale refuzate, nu rotunjite. L18: necunoscut ≠ 0 ≠ „nu se aplică” în toate setările. L19: o singură definiție a listelor
 (`fn_ctc_pvla_optiuni`). L20: stările derivate din tranzițiile S0b. L23: citirile ecranului (sute de PV, mii de suduri) pe keyset. L21 / L22 / L10 /
 L13 (regex ancorate în parser) / L24 / L25: la feliile de cod.
+
+---
+
+## 8. S4a — cum s-a implementat (migrarea `20270131a`, PR-BD + PR-ecran; 03.12.2026)
+
+Deciziile owner-ului din 03.12.2026 (toate ca recomandarea din §4) intră ca **implicitele profilului Transgaz** (`ctc_pvla_reguli_implicite`): seria „A”
+continuă (`serie_pvla = continua_serie_istorica`), montajul pe culoar ține loc de lansare până la 31.01.2026 doar cu confirmare pe fiecare PV
+(`permis_pana_la`), patul pe fir și la lest (`F_si_L`), ciornele restanțelor le pregătește ERP-ul (`erp`), anunțul de 10 zile se verifică
+(`verificat`); toleranța de lungime (§5.3) nu e decisă → „necunoscut”. O carte NU primește implicitele automat: CTC le salvează ca prima versiune a
+regulilor cărții (ecranul le propune). Abaterile de la schița din §2, cu motivul:
+
+* **Textele pe (lanț, fază, obiect)**, nu pe (fază, lanț): pe lanțul cu tub, curățarea / izolarea sudurilor tubului ≠ ale conductei (§2.1), deci obiectul
+  face parte din cheie. Catalogul (`ctc_pvla_lanturi`) ține câte un rând pe pas, cu textele PROPUSE (modelul); textele cărții (`ctc_pvla_texte`) sunt
+  versiuni cu fluxul D12: propune CTC-ul titular (rubrica S2b), confirmă RTE-ul titular (decizia HR, perioadă sigură), aprobă MP-ul / owner-ul
+  (`fn_sud_drept 'scriere'`); rolurile la ziua de business, dintr-o singură funcție (`fn_ctc_pvla_titular` peste S9a `fn_ctc_titulari_interne`).
+* **„P sondaj” și rândurile PCCVI propuse pe pasul de lanț**, nu pe fază: șanțul cere proiectantul prin sondaj doar la lest (4.26).
+* **Programul pe coloane (decizia 5a) = tabel separat `ctc_pccvi_coloane`**, nu coloane noi pe `ctc_pccvi_randuri`: migrarea nu schimbă tabelul S0a
+  (fără ALTER, fără schimbarea tipului rândului întors de RPC-urile S0a). Amprenta confirmării (`fn_ctc_pccvi_amprenta`) e înlocuită COMPATIBIL: un rând
+  fără coloane are exact serializarea S0a (confirmările existente rămân „confirmat”, verificat în `$post$` pe fiecare carte), cu coloane ele intră în
+  amprentă (o schimbare = „schimbat”). Coloanele se văd cu dreptul pe carte ȘI accesul la proiect (ca textele / regulile / legăturile; amprenta INVOKER e aceeași pentru orice cont care poate confirma).
+* **Modelul PCCVI al Lotului 1** (varianta de execuție aprobată + avizul ISC; doar roluri) = `ctc_pccvi_model` pe profil; CTC îl preia în carte
+  (`fn_ctc_pvla_pccvi_preia_model`: rânduri „extrase” + coloane; identificatorii existenți neatinși) și îl confirmă în „Schelet carte”. Granularitatea nu e
+  scrisă în program → „necunoscut” (în afara probelor, din avizul ISC).
+* **Derivarea lanțului unei subtraversări** (`fn_ctc_pvla_lant_subtraversare`) e scrisă pe listele S6 de tip / metodă, verificate la aplicare; nu cheamă
+  funcții S6 la rulare (revenirea 20270130a rămâne posibilă după revenirea S4a).
+* Tranzițiile textelor sunt perechi ORDONATE „din>în” (un tablou de tablouri în jsonb se compară fără ordine: `@>` ar fi permis respins → propus).
+* **Accesul la proiect înaintea oricărui răspuns diferențiat** (review r1–r2): fiecare RPC verifică proiectul cărții imediat după dreptul pe carte, înaintea
+  validărilor, a cheii de intenție și a reîncercării (proiect inaccesibil = același 42501 ca un id inexistent; o reîncercare după retragerea accesului
+  nu mai întoarce rezultatul vechi), și reverifică dreptul pe carte + proiectul după revendicarea cheii (reîncercarea care a așteptat cheia unei cereri
+  necomise) și după lock-ul cărții (retragerea cât cererea așteaptă) — probate cu sesiuni reale (`c_retry_drept`, `c_retry_acces`, `c_acces_retras`). Preluarea modelului scrie listele în forma
+  canonică a salvării (salvarea identică imediat după preluare = 23505, amprenta neschimbată).
+* **Reverificarea accesului la ORICE răspuns de după verificarea de la început (ÎNCADRAREA; review r10 P1, aceeași clasă ca 20270130b r6 —
+  `docs/ctc/S0_ACCES_PROIECT.md` §3)**: în cele 6 RPC-uri de scriere `fn_ctc_pvla_*`, de imediat după verificarea de la început (dreptul pe carte + accesul la
+  proiect) până la rezultat, corpul stă într-un bloc `BEGIN … EXCEPTION WHEN OTHERS`. O eroare de acolo se întoarce doar dacă dreptul și accesul sunt încă
+  valabile **în momentul erorii** (deci după orice așteptare care a precedat-o); altfel 42501 cu mesajul generic al RPC-ului, fără nimic din starea cărții
+  (scrierile blocului, inclusiv cheia, sunt deja anulate). **FINAL**: aceeași reverificare imediat înaintea rezultatului. Înaintea încadrării nu există
+  nicio instrucțiune care așteaptă, scrie sau revendică o cheie; cartea verificată de handler nu se mai schimbă după (proba PGlite verifică structura din
+  text, pe toate cele 26 de funcții ale migrării). `query_canceled` / `assert_failure` nu sunt prinse de `WHEN OTHERS` și nu poartă stare.
+
+  | Funcția | Lock-urile / așteptările după verificarea de la început (în ordine) | Răspunsuri diferențiate posibile după ele | După lock: întâi |
+  |---|---|---|---|
+  | `fn_ctc_pvla_text_propune` | cheia (INSERT … ON CONFLICT); carte FOR UPDATE; configurație FOR SHARE; textele pasului FOR UPDATE; INSERT | CT409, carte fără proiect / fără configurație (23514), rolul CTC titular (42501), textul față de catalog (22023), „există deja o versiune în lucru” (23505) | reîncercare (drept + acces) / handler / FINAL |
+  | `fn_ctc_pvla_text_decide` | cheia; carte FOR UPDATE; configurație FOR SHARE; versiunile textului FOR UPDATE; UPDATE | CT409, „textul s-a schimbat (acum …)” (40001), starea nepotrivită pasului (23514), rolul (42501) | reîncercare / handler / FINAL |
+  | `fn_ctc_pvla_reguli_noua` | cheia; carte FOR UPDATE; configurație FOR SHARE; regulile cărții FOR UPDATE; UPDATE + INSERT | CT409, fără proiect / configurație (23514), „activă acum: vN” (40001), „identice cu versiunea activă N” (23505) | reîncercare / handler / FINAL |
+  | `fn_ctc_pvla_pccvi_leaga` | cheia; carte FOR UPDATE; configurație FOR SHARE; rândul PCCVI FOR UPDATE; legăturile pasului FOR UPDATE; INSERT | CT409, fără proiect / configurație (23514), pas străin (22023), rândul altei cărți (23514), „legătura există deja” (23505) | reîncercare / handler / FINAL |
+  | `fn_ctc_pvla_pccvi_retrage` | cheia; carte FOR UPDATE; legătura FOR UPDATE; UPDATE | CT409, „deja retrasă” (23514) | reîncercare / handler / FINAL |
+  | `fn_ctc_pvla_pccvi_preia_model` | cheia; carte FOR UPDATE; configurație FOR SHARE; rândurile PCCVI FOR UPDATE; INSERT-uri | CT409, fără proiect / configurație / model (23514) | reîncercare / handler / FINAL |
+
+  Celelalte funcții ale 20270131a: `fn_ctc_pccvi_coloane_salveaza` (al 7-lea RPC cu cheie) primește aceeași încadrare în 20270201a (corpul ei de aici e
+  premisa VERBATIM a acelei migrări; cele două se livrează una după alta); `fn_ctc_pvla_rolurile_mele` doar citește, fără lock și fără cheie (nu are ce
+  aștepta); `fn_ctc_pvla_intentie` / `fn_ctc_pvla_titular` sunt interne (fără EXECUTE pentru client; eroarea cheii trece prin handlerul RPC-ului care o
+  cheamă); cele 6 trigger-e rulează în instrucțiunile RPC-urilor (clientul nu are drept de scriere pe tabele); listele / validatoarele / `fn_ctc_pvla_text_problema`
+  / amprenta PCCVI nu așteaptă și nu scriu. Probe: dry-run `t_in_timpul` (pe fiecare din cele 6: cheia CT409, răspunsul de după lock, cererea care ar reuși =
+  exact 42501 generic, nimic scris; martori), concurență `c_cheie_retras` / `c_stare_retras` (sesiuni reale), PGlite (12 mutanți: fără handler / fără FINAL).
+
+Ce cere din `20270130a`: aplicarea exactă (detaliul celor 9 funcții S6 = blocul DETALII al revenirii ei; coloana `planse`) — inventarul funcțiilor
+`fn_ctc_` al S4a le cunoaște după nume și derivarea lanțului e scrisă pe listele S6. Nimic S6 nu se schimbă.
+
+Ce cere din `20270130b` (accesul la proiectul cărții în RPC-urile S0a / S0b, `docs/ctc/S0_ACCES_PROIECT.md`): rândul PCCVI și confirmarea PCCVI cu
+corpurile 20270130b (amprentele din `$pre$`). Ordinea livrării: 20270130a → 20270130b → 20270131a; revenirea: 20270131a întâi, apoi 20270130b.

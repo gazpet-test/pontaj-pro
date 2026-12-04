@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const RADACINA = fileURLToPath(new URL('..', import.meta.url))
-const PROBE = ['20270130b_ctc_acces_proiect_carte_concurenta.sh']
+const PROBE = ['20270130b_ctc_acces_proiect_carte_concurenta.sh', '20270131a_ctc_pvla_catalog_concurenta.sh']
 
 const pythonDisponibil = ['python3', 'python'].find((p) => {
   const r = spawnSync(p, ['--version'], { encoding: 'utf8' })

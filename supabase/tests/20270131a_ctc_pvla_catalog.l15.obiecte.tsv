@@ -1,0 +1,406 @@
+# 20270131a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ctc_pccvi_coloane.actualizat_de	creat
+coloana	coloana public.ctc_pccvi_coloane.actualizat_la	creat
+coloana	coloana public.ctc_pccvi_coloane.bm_cerute	creat
+coloana	coloana public.ctc_pccvi_coloane.carte_id	creat
+coloana	coloana public.ctc_pccvi_coloane.formular	creat
+coloana	coloana public.ctc_pccvi_coloane.granularitate	creat
+coloana	coloana public.ctc_pccvi_coloane.isc_participa	creat
+coloana	coloana public.ctc_pccvi_coloane.proiect_id	creat
+coloana	coloana public.ctc_pccvi_coloane.rand_id	creat
+coloana	coloana public.ctc_pccvi_coloane.semnatari	creat
+coloana	coloana public.ctc_pccvi_coloane.sondaj_proiectant	creat
+coloana	coloana public.ctc_pccvi_coloane.versiune	creat
+coloana	coloana public.ctc_pccvi_model.bm_cerute	creat
+coloana	coloana public.ctc_pccvi_model.descriere	creat
+coloana	coloana public.ctc_pccvi_model.faza_determinanta	creat
+coloana	coloana public.ctc_pccvi_model.formular	creat
+coloana	coloana public.ctc_pccvi_model.granularitate	creat
+coloana	coloana public.ctc_pccvi_model.id	creat
+coloana	coloana public.ctc_pccvi_model.identificator	creat
+coloana	coloana public.ctc_pccvi_model.isc_participa	creat
+coloana	coloana public.ctc_pccvi_model.observatii	creat
+coloana	coloana public.ctc_pccvi_model.ordine	creat
+coloana	coloana public.ctc_pccvi_model.profil_versiune_id	creat
+coloana	coloana public.ctc_pccvi_model.semnatari	creat
+coloana	coloana public.ctc_pccvi_model.sondaj_proiectant	creat
+coloana	coloana public.ctc_pccvi_model.tip_cerinta	creat
+coloana	coloana public.ctc_pvla_faze.bm_cerute	creat
+coloana	coloana public.ctc_pvla_faze.cantitati	creat
+coloana	coloana public.ctc_pvla_faze.cod	creat
+coloana	coloana public.ctc_pvla_faze.cod_formular	creat
+coloana	coloana public.ctc_pvla_faze.denumire	creat
+coloana	coloana public.ctc_pvla_faze.formular_cerut	creat
+coloana	coloana public.ctc_pvla_faze.granularitate	creat
+coloana	coloana public.ctc_pvla_faze.id	creat
+coloana	coloana public.ctc_pvla_faze.istoric_doar	creat
+coloana	coloana public.ctc_pvla_faze.observatii	creat
+coloana	coloana public.ctc_pvla_faze.ordine	creat
+coloana	coloana public.ctc_pvla_faze.profil_versiune_id	creat
+coloana	coloana public.ctc_pvla_faze.roluri_semnatari	creat
+coloana	coloana public.ctc_pvla_faze.volum	creat
+coloana	coloana public.ctc_pvla_intentii.amprenta	creat
+coloana	coloana public.ctc_pvla_intentii.cheie	creat
+coloana	coloana public.ctc_pvla_intentii.creat_de	creat
+coloana	coloana public.ctc_pvla_intentii.creat_la	creat
+coloana	coloana public.ctc_pvla_intentii.operatie	creat
+coloana	coloana public.ctc_pvla_intentii.proiect_id	creat
+coloana	coloana public.ctc_pvla_intentii.rezultat	creat
+coloana	coloana public.ctc_pvla_lanturi.concluzie_model	creat
+coloana	coloana public.ctc_pvla_lanturi.conditie	creat
+coloana	coloana public.ctc_pvla_lanturi.faza_cod	creat
+coloana	coloana public.ctc_pvla_lanturi.id	creat
+coloana	coloana public.ctc_pvla_lanturi.lant	creat
+coloana	coloana public.ctc_pvla_lanturi.obiect	creat
+coloana	coloana public.ctc_pvla_lanturi.obligativitate	creat
+coloana	coloana public.ctc_pvla_lanturi.observatii	creat
+coloana	coloana public.ctc_pvla_lanturi.ordine	creat
+coloana	coloana public.ctc_pvla_lanturi.pccvi_ref	creat
+coloana	coloana public.ctc_pvla_lanturi.profil_versiune_id	creat
+coloana	coloana public.ctc_pvla_lanturi.roluri_sondaj	creat
+coloana	coloana public.ctc_pvla_lanturi.se_poate_model	creat
+coloana	coloana public.ctc_pvla_lanturi.succesor_ordine	creat
+coloana	coloana public.ctc_pvla_lanturi.titlu_model	creat
+coloana	coloana public.ctc_pvla_pccvi.carte_id	creat
+coloana	coloana public.ctc_pvla_pccvi.creat_de	creat
+coloana	coloana public.ctc_pvla_pccvi.creat_la	creat
+coloana	coloana public.ctc_pvla_pccvi.faza_cod	creat
+coloana	coloana public.ctc_pvla_pccvi.id	creat
+coloana	coloana public.ctc_pvla_pccvi.lant	creat
+coloana	coloana public.ctc_pvla_pccvi.motiv_retragere	creat
+coloana	coloana public.ctc_pvla_pccvi.obiect	creat
+coloana	coloana public.ctc_pvla_pccvi.pccvi_rand_id	creat
+coloana	coloana public.ctc_pvla_pccvi.profil_versiune_id	creat
+coloana	coloana public.ctc_pvla_pccvi.proiect_id	creat
+coloana	coloana public.ctc_pvla_pccvi.retrasa_de	creat
+coloana	coloana public.ctc_pvla_pccvi.retrasa_la	creat
+coloana	coloana public.ctc_pvla_pccvi.stare	creat
+coloana	coloana public.ctc_pvla_reguli.anunt_10_zile	creat
+coloana	coloana public.ctc_pvla_reguli.carte_id	creat
+coloana	coloana public.ctc_pvla_reguli.creat_de	creat
+coloana	coloana public.ctc_pvla_reguli.creat_la	creat
+coloana	coloana public.ctc_pvla_reguli.id	creat
+coloana	coloana public.ctc_pvla_reguli.inlocuita_la	creat
+coloana	coloana public.ctc_pvla_reguli.montaj_echivalat_lansare	creat
+coloana	coloana public.ctc_pvla_reguli.montaj_echivalat_pana_la	creat
+coloana	coloana public.ctc_pvla_reguli.motiv	creat
+coloana	coloana public.ctc_pvla_reguli.pat_cerut	creat
+coloana	coloana public.ctc_pvla_reguli.proiect_id	creat
+coloana	coloana public.ctc_pvla_reguli.restante_ciorne	creat
+coloana	coloana public.ctc_pvla_reguli.serie_pvla	creat
+coloana	coloana public.ctc_pvla_reguli.stare	creat
+coloana	coloana public.ctc_pvla_reguli.toleranta_lungime_pct	creat
+coloana	coloana public.ctc_pvla_reguli.versiune	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.anunt_10_zile	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.montaj_echivalat_lansare	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.montaj_echivalat_pana_la	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.pat_cerut	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.profil_versiune_id	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.restante_ciorne	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.serie_pvla	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.sursa	creat
+coloana	coloana public.ctc_pvla_reguli_implicite.toleranta_lungime_pct	creat
+coloana	coloana public.ctc_pvla_texte.aprobat_de	creat
+coloana	coloana public.ctc_pvla_texte.aprobat_la	creat
+coloana	coloana public.ctc_pvla_texte.campuri	creat
+coloana	coloana public.ctc_pvla_texte.carte_id	creat
+coloana	coloana public.ctc_pvla_texte.concluzie	creat
+coloana	coloana public.ctc_pvla_texte.faza_cod	creat
+coloana	coloana public.ctc_pvla_texte.id	creat
+coloana	coloana public.ctc_pvla_texte.inlocuit_la	creat
+coloana	coloana public.ctc_pvla_texte.lant	creat
+coloana	coloana public.ctc_pvla_texte.motiv	creat
+coloana	coloana public.ctc_pvla_texte.motiv_respingere	creat
+coloana	coloana public.ctc_pvla_texte.obiect	creat
+coloana	coloana public.ctc_pvla_texte.profil_versiune_id	creat
+coloana	coloana public.ctc_pvla_texte.proiect_id	creat
+coloana	coloana public.ctc_pvla_texte.propus_de	creat
+coloana	coloana public.ctc_pvla_texte.propus_la	creat
+coloana	coloana public.ctc_pvla_texte.respins_de	creat
+coloana	coloana public.ctc_pvla_texte.respins_la	creat
+coloana	coloana public.ctc_pvla_texte.rte_de	creat
+coloana	coloana public.ctc_pvla_texte.rte_la	creat
+coloana	coloana public.ctc_pvla_texte.se_poate_trece_la	creat
+coloana	coloana public.ctc_pvla_texte.stare	creat
+coloana	coloana public.ctc_pvla_texte.titlu	creat
+coloana	coloana public.ctc_pvla_texte.versiune	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_bm_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_formular_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_granularitate_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_isc_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_pkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_rand_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_semnatari_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_sondaj_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_coloane.ctc_pccvi_coloane_versiune_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_bm_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_descriere_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_formular_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_granularitate_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_identificator_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_identificator_uq	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_isc_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_observatii_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_ordine_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_ordine_uq	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_pkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_profil_versiune_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_semnatari_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_sondaj_ck	creat
+constrangere	constrangere tabel public.ctc_pccvi_model.ctc_pccvi_model_tip_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_bm_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_bm_formular_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_cantitati_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_cod_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_cod_formular_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_cod_uq	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_denumire_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_formular_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_granularitate_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_observatii_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_ordine_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_ordine_uq	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_pkey	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_profil_versiune_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_roluri_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_faze.ctc_pvla_faze_volum_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_intentii.ctc_pvla_intentii_amprenta_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_intentii.ctc_pvla_intentii_operatie_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_intentii.ctc_pvla_intentii_pkey	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_concluzie_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_conditie_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_conditie_oblig_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_faza_fk	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_lant_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_obiect_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_oblig_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_observatii_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_ordine_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_ordine_uq	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_pas_uq	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_pccvi_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_pkey	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_se_poate_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_sondaj_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_succesor_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_succesor_fk	creat
+constrangere	constrangere tabel public.ctc_pvla_lanturi.ctc_pvla_lanturi_titlu_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_pccvi.ctc_pvla_pccvi_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pvla_pccvi.ctc_pvla_pccvi_motiv_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_pccvi.ctc_pvla_pccvi_pas_fk	creat
+constrangere	constrangere tabel public.ctc_pvla_pccvi.ctc_pvla_pccvi_pccvi_rand_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pvla_pccvi.ctc_pvla_pccvi_pkey	creat
+constrangere	constrangere tabel public.ctc_pvla_pccvi.ctc_pvla_pccvi_retrasa_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_pccvi.ctc_pvla_pccvi_stare_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_anunt_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_data_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_inlocuita_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_montaj_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_motiv_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_pat_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_pkey	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_restante_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_serie_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_stare_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_toleranta_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_versiune_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli.ctc_pvla_reguli_versiune_uq	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_anunt_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_data_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_montaj_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_pat_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_pkey	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_profil_versiune_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_restante_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_serie_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_sursa_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_toleranta_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_aprobat_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_carte_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_concluzie_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_inlocuit_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_motiv_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_motiv_resp_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_pas_fk	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_pkey	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_profil_versiune_id_fkey	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_respins_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_rte_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_se_poate_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_stare_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_titlu_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_versiune_ck	creat
+constrangere	constrangere tabel public.ctc_pvla_texte.ctc_pvla_texte_versiune_uq	creat
+functie	functie public.fn_ctc_pccvi_amprenta(bigint)	schimbat
+functie	functie public.fn_ctc_pccvi_coloane_garda()	creat
+functie	functie public.fn_ctc_pccvi_coloane_salveaza(uuid,bigint,integer,jsonb)	creat
+functie	functie public.fn_ctc_pccvi_coloane_valide(jsonb)	creat
+functie	functie public.fn_ctc_pvla_intentie(uuid,text,text)	creat
+functie	functie public.fn_ctc_pvla_intentie_garda()	creat
+functie	functie public.fn_ctc_pvla_lant_subtraversare(text,text)	creat
+functie	functie public.fn_ctc_pvla_lista(text)	creat
+functie	functie public.fn_ctc_pvla_optiuni()	creat
+functie	functie public.fn_ctc_pvla_pccvi_garda()	creat
+functie	functie public.fn_ctc_pvla_pccvi_leaga(uuid,bigint,text,text,text,bigint)	creat
+functie	functie public.fn_ctc_pvla_pccvi_preia_model(uuid,bigint)	creat
+functie	functie public.fn_ctc_pvla_pccvi_retrage(uuid,bigint,text)	creat
+functie	functie public.fn_ctc_pvla_refuz_stergere()	creat
+functie	functie public.fn_ctc_pvla_reguli_garda()	creat
+functie	functie public.fn_ctc_pvla_reguli_noua(uuid,bigint,integer,jsonb,text)	creat
+functie	functie public.fn_ctc_pvla_reguli_valide(jsonb)	creat
+functie	functie public.fn_ctc_pvla_rolurile_mele(bigint)	creat
+functie	functie public.fn_ctc_pvla_submultime(text[],text)	creat
+functie	functie public.fn_ctc_pvla_text_campuri(text)	creat
+functie	functie public.fn_ctc_pvla_text_decide(uuid,bigint,text,text,text)	creat
+functie	functie public.fn_ctc_pvla_text_garda()	creat
+functie	functie public.fn_ctc_pvla_text_problema(bigint,text,text,text,text,text,text)	creat
+functie	functie public.fn_ctc_pvla_text_propune(uuid,bigint,text,text,text,text,text,text,text)	creat
+functie	functie public.fn_ctc_pvla_text_tranzitie(text,text)	creat
+functie	functie public.fn_ctc_pvla_titular(bigint,text)	creat
+politica	politica public.ctc_pccvi_coloane.ctc_pccvi_coloane_select	creat
+politica	politica public.ctc_pccvi_model.ctc_pccvi_model_select	creat
+politica	politica public.ctc_pvla_faze.ctc_pvla_faze_select	creat
+politica	politica public.ctc_pvla_intentii.ctc_pvla_intentii_select	creat
+politica	politica public.ctc_pvla_lanturi.ctc_pvla_lanturi_select	creat
+politica	politica public.ctc_pvla_pccvi.ctc_pvla_pccvi_select	creat
+politica	politica public.ctc_pvla_reguli.ctc_pvla_reguli_select	creat
+politica	politica public.ctc_pvla_reguli_implicite.ctc_pvla_reguli_implicite_select	creat
+politica	politica public.ctc_pvla_texte.ctc_pvla_texte_select	creat
+relatie	relatie public.ctc_pccvi_coloane	creat
+relatie	relatie public.ctc_pccvi_coloane_carte_ix	creat
+relatie	relatie public.ctc_pccvi_coloane_pkey	creat
+relatie	relatie public.ctc_pccvi_model	creat
+relatie	relatie public.ctc_pccvi_model_id_seq	creat
+relatie	relatie public.ctc_pccvi_model_identificator_uq	creat
+relatie	relatie public.ctc_pccvi_model_ordine_uq	creat
+relatie	relatie public.ctc_pccvi_model_pkey	creat
+relatie	relatie public.ctc_pvla_faze	creat
+relatie	relatie public.ctc_pvla_faze_cod_uq	creat
+relatie	relatie public.ctc_pvla_faze_id_seq	creat
+relatie	relatie public.ctc_pvla_faze_ordine_uq	creat
+relatie	relatie public.ctc_pvla_faze_pkey	creat
+relatie	relatie public.ctc_pvla_intentii	creat
+relatie	relatie public.ctc_pvla_intentii_pkey	creat
+relatie	relatie public.ctc_pvla_lanturi	creat
+relatie	relatie public.ctc_pvla_lanturi_id_seq	creat
+relatie	relatie public.ctc_pvla_lanturi_ordine_uq	creat
+relatie	relatie public.ctc_pvla_lanturi_pas_uq	creat
+relatie	relatie public.ctc_pvla_lanturi_pkey	creat
+relatie	relatie public.ctc_pvla_pccvi	creat
+relatie	relatie public.ctc_pvla_pccvi_activa_uq	creat
+relatie	relatie public.ctc_pvla_pccvi_carte_ix	creat
+relatie	relatie public.ctc_pvla_pccvi_id_seq	creat
+relatie	relatie public.ctc_pvla_pccvi_pkey	creat
+relatie	relatie public.ctc_pvla_reguli	creat
+relatie	relatie public.ctc_pvla_reguli_activa_uq	creat
+relatie	relatie public.ctc_pvla_reguli_id_seq	creat
+relatie	relatie public.ctc_pvla_reguli_implicite	creat
+relatie	relatie public.ctc_pvla_reguli_implicite_pkey	creat
+relatie	relatie public.ctc_pvla_reguli_pkey	creat
+relatie	relatie public.ctc_pvla_reguli_versiune_uq	creat
+relatie	relatie public.ctc_pvla_texte	creat
+relatie	relatie public.ctc_pvla_texte_aprobat_uq	creat
+relatie	relatie public.ctc_pvla_texte_carte_ix	creat
+relatie	relatie public.ctc_pvla_texte_id_seq	creat
+relatie	relatie public.ctc_pvla_texte_in_lucru_uq	creat
+relatie	relatie public.ctc_pvla_texte_pkey	creat
+relatie	relatie public.ctc_pvla_texte_versiune_uq	creat
+tip	tip public.ctc_pccvi_coloane	creat
+tip	tip public.ctc_pccvi_coloane[]	creat
+tip	tip public.ctc_pccvi_model	creat
+tip	tip public.ctc_pccvi_model[]	creat
+tip	tip public.ctc_pvla_faze	creat
+tip	tip public.ctc_pvla_faze[]	creat
+tip	tip public.ctc_pvla_intentii	creat
+tip	tip public.ctc_pvla_intentii[]	creat
+tip	tip public.ctc_pvla_lanturi	creat
+tip	tip public.ctc_pvla_lanturi[]	creat
+tip	tip public.ctc_pvla_pccvi	creat
+tip	tip public.ctc_pvla_pccvi[]	creat
+tip	tip public.ctc_pvla_reguli	creat
+tip	tip public.ctc_pvla_reguli[]	creat
+tip	tip public.ctc_pvla_reguli_implicite	creat
+tip	tip public.ctc_pvla_reguli_implicite[]	creat
+tip	tip public.ctc_pvla_texte	creat
+tip	tip public.ctc_pvla_texte[]	creat
+trigger	trigger public.ctc_carti intern ctc_pccvi_coloane_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_pccvi_coloane_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_pvla_pccvi_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_pvla_pccvi_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_pvla_reguli_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_pvla_reguli_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_carti intern ctc_pvla_texte_carte_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_carti intern ctc_pvla_texte_carte_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_coloane intern ctc_pccvi_coloane_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pccvi_coloane intern ctc_pccvi_coloane_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_coloane intern ctc_pccvi_coloane_rand_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pccvi_coloane intern ctc_pccvi_coloane_rand_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_coloane.trg_ctc_pccvi_coloane_fara_stergere	creat
+trigger	trigger public.ctc_pccvi_coloane.trg_ctc_pccvi_coloane_fara_truncate	creat
+trigger	trigger public.ctc_pccvi_coloane.trg_ctc_pccvi_coloane_garda	creat
+trigger	trigger public.ctc_pccvi_model intern ctc_pccvi_model_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pccvi_model intern ctc_pccvi_model_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_model.trg_ctc_pccvi_model_fara_modificare	creat
+trigger	trigger public.ctc_pccvi_model.trg_ctc_pccvi_model_fara_truncate	creat
+trigger	trigger public.ctc_pccvi_randuri intern ctc_pccvi_coloane_rand_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_pccvi_randuri intern ctc_pccvi_coloane_rand_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_pccvi_randuri intern ctc_pvla_pccvi_pccvi_rand_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_pccvi_randuri intern ctc_pvla_pccvi_pccvi_rand_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pccvi_model_profil_versiune_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pccvi_model_profil_versiune_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pvla_faze_profil_versiune_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pvla_faze_profil_versiune_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pvla_reguli_implicite_profil_versiune_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pvla_reguli_implicite_profil_versiune_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pvla_texte_profil_versiune_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_pvla_texte_profil_versiune_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_pvla_faze intern ctc_pvla_faze_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_faze intern ctc_pvla_faze_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_faze intern ctc_pvla_lanturi_faza_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_pvla_faze intern ctc_pvla_lanturi_faza_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_pvla_faze.trg_ctc_pvla_faze_fara_modificare	creat
+trigger	trigger public.ctc_pvla_faze.trg_ctc_pvla_faze_fara_truncate	creat
+trigger	trigger public.ctc_pvla_intentii.trg_ctc_pvla_intentie_garda	creat
+trigger	trigger public.ctc_pvla_intentii.trg_ctc_pvla_intentii_fara_stergere	creat
+trigger	trigger public.ctc_pvla_intentii.trg_ctc_pvla_intentii_fara_truncate	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_lanturi_faza_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_lanturi_faza_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_lanturi_succesor_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_lanturi_succesor_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_lanturi_succesor_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_lanturi_succesor_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_pccvi_pas_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_pccvi_pas_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_texte_pas_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_pvla_lanturi intern ctc_pvla_texte_pas_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ctc_pvla_lanturi.trg_ctc_pvla_lanturi_fara_modificare	creat
+trigger	trigger public.ctc_pvla_lanturi.trg_ctc_pvla_lanturi_fara_truncate	creat
+trigger	trigger public.ctc_pvla_pccvi intern ctc_pvla_pccvi_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_pccvi intern ctc_pvla_pccvi_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_pccvi intern ctc_pvla_pccvi_pas_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_pccvi intern ctc_pvla_pccvi_pas_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_pccvi intern ctc_pvla_pccvi_pccvi_rand_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_pccvi intern ctc_pvla_pccvi_pccvi_rand_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_pccvi.trg_ctc_pvla_pccvi_fara_stergere	creat
+trigger	trigger public.ctc_pvla_pccvi.trg_ctc_pvla_pccvi_fara_truncate	creat
+trigger	trigger public.ctc_pvla_pccvi.trg_ctc_pvla_pccvi_garda	creat
+trigger	trigger public.ctc_pvla_reguli intern ctc_pvla_reguli_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_reguli intern ctc_pvla_reguli_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_reguli.trg_ctc_pvla_reguli_fara_stergere	creat
+trigger	trigger public.ctc_pvla_reguli.trg_ctc_pvla_reguli_fara_truncate	creat
+trigger	trigger public.ctc_pvla_reguli.trg_ctc_pvla_reguli_garda	creat
+trigger	trigger public.ctc_pvla_reguli_implicite intern ctc_pvla_reguli_implicite_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_reguli_implicite intern ctc_pvla_reguli_implicite_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_reguli_implicite.trg_ctc_pvla_reguli_implicite_fara_modificare	creat
+trigger	trigger public.ctc_pvla_reguli_implicite.trg_ctc_pvla_reguli_implicite_fara_truncate	creat
+trigger	trigger public.ctc_pvla_texte intern ctc_pvla_texte_carte_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_texte intern ctc_pvla_texte_carte_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_texte intern ctc_pvla_texte_pas_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_texte intern ctc_pvla_texte_pas_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_texte intern ctc_pvla_texte_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_pvla_texte intern ctc_pvla_texte_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_pvla_texte.trg_ctc_pvla_text_garda	creat
+trigger	trigger public.ctc_pvla_texte.trg_ctc_pvla_texte_fara_stergere	creat
+trigger	trigger public.ctc_pvla_texte.trg_ctc_pvla_texte_fara_truncate	creat
