@@ -870,6 +870,14 @@ class TestCoduriV3InNumarator(unittest.TestCase):
         text = anexa_mt('1', '01.10.2025', [('TR1 TD14 SW1', 'Accepted', '01.10.2025', ''), ('TR1 SW1', 'Accepted', '01.10.2025', '')])
         self.assertEqual(extrage.numara_coduri(text), 2)
         self.assertEqual(self.pagina(text)['stare'], 'local_sigur')
+        # v3.2 (20270132a): sudura suplimentară „SW 65/2” e citită (cheia ei ≠ cheia sudurii de bază SW65); „/0” e citit ca rând și refuzat explicit
+        r = extrage.citeste_anexa(anexa_mt('1', '01.10.2025', [('GAZPET TR1 SW 65/2', 'Accepted', '01.10.2025', ''), ('GAZPET TR1 SW65', 'Accepted', '01.10.2025', ''),
+                                                               ('T1SW61/3', 'Accepted', '01.10.2025', ''), ('GAZPET TR1 SW65/0', 'Accepted', '01.10.2025', '')]), 1)
+        self.assertEqual([(x.get('eroare'), x['_n'].get('cheie')) for x in r['randuri']],
+                         [(None, 'T1S65#SW/2'), (None, 'T1S65#SW'), (None, 'T1S61#SW/3'), ('cod_suplimentara_numar', None)])
+        text = anexa_mt('1', '01.10.2025', [('GAZPET TR1 SW 65/2', 'Accepted', '01.10.2025', ''), ('TR1 SW65', 'Accepted', '01.10.2025', '')])
+        self.assertEqual(extrage.numara_coduri(text), 2)
+        self.assertEqual(self.pagina(text)['stare'], 'local_sigur')
 
     def test_familia_numaratorului_acopera_tot_ce_accepta_normalizatorul(self):
         # „aceeași regulă” (L19): orice cod COMPLET acceptat de normalizatorul v3 (tabelul comun SQL / JS / Python + un set generat) e văzut
@@ -885,6 +893,12 @@ class TestCoduriV3InNumarator(unittest.TestCase):
                    for s in ('S', 'SW', 'SSR') for n in ('1', '20') for r in ('', 'A', 'BIS', 'R2', '#SA', '@TD14')]
         coduri += [t + n + m + r for t in ('T10S', 'TR10 S', 'GAZPET TR10 S') for n in ('1', '191') for m in ('@TD14', '#SW@TD14', '#SA@TD1')
                    for r in ('', 'A', '/A1', 'BIS', 'NOUR2', 'R')]
+        # v3.2: sudura suplimentară „/k” (forma de pe buletine / acte „T10SW65/2”, „TR10 SW 65 / 2”, cu traversare, și cheia canonică „T10S65#SW@TD14/2”)
+        coduri += [p + t + s1 + s + s2 + n + k + r for p in prefixe for t in ('T10', 'TR10', 'T 10') for s1 in sep for s in ('S', 'SW', 'SSR', 'S SA')
+                   for s2 in ('', ' ') for n in ('65', '191') for k in ('/2', ' / 2', '/ 3', '/10') for r in ('', 'BIS', 'R2', 'NOU R')]
+        coduri += [t + td + s + n + k for t in ('TR10 ', 'T10') for td in ('TD14 ', 'TD 14 ') for s in ('SW', 'S') for n in ('65', '20') for k in ('/2', ' /3')]
+        coduri += [t + n + m + k + r for t in ('T10S', 'TR10 S', 'GAZPET TR10 S') for n in ('65', '191') for m in ('', '#SW', '#SA@TD1', '@TD14')
+                   for k in ('/2', '/19') for r in ('', 'BIS', 'R')]
         vazute = 0
         for c in coduri:
             if normalizeaza_cod(c, None)['stare'] != 'ok':
@@ -896,7 +910,9 @@ class TestCoduriV3InNumarator(unittest.TestCase):
         self.assertGreater(vazute, 3000)
         # și codurile refuzate care arată a cod (necunoscute / ambigue) sunt ancore: nu dispar tăcut (v3.1: TD fără număr / ciudat, „@” ambiguu)
         for c in ('TR10 TD SW1', 'TR10 TD0 SW1', 'TR10 TD1234 SW1', 'TR10 TD14.5 SW1', 'TR10 TD14 SW1RR', 'T10S1#SW@', 'T10S1@TD0',
-                  'T10SX1', 'T10 S A1', 'T10SA1#SA', 'T10S1 #SA', 'T10SA1RR', 'T3S191/BIS', 'T12S88?1'):
+                  'T10SX1', 'T10 S A1', 'T10SA1#SA', 'T10S1 #SA', 'T10SA1RR', 'T3S191/BIS', 'T12S88?1',
+                  # v3.2: „/k” nul / cu zero / cu literă / ambiguu / „/” gol — tot o ancoră, un singur cod (rândul e citit și refuzat cu motiv)
+                  'T10SW65/0', 'T10SW65/07', 'T10SW65/', 'T10SW65A/2', 'T10SW65/2A', 'T10SW65/66', 'T10SW65/2/3', 'TR10 TD0 SW65/2'):
             self.assertNotEqual(normalizeaza_cod(c, 10)['stare'], 'ok', c)
             self.assertEqual(len(extrage.RE_COD_LIBER.findall(c)), 1, c)
             self.assertIsNotNone(extrage.RE_ANCORA_AFARA.search(c), c)

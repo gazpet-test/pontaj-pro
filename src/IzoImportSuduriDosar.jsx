@@ -15,6 +15,8 @@ import { sha256Hex, mapeazaEroareRpc } from './izoBuletineNdtLogica.js'
 import { citesteWorkbook, previzualizeazaLocal, construiestePayload, mapeazaEroareDosar, planAreForma, aplicareAreForma, randuriDinFoaie, OPTIUNI_CITIRE, etichetaRemediere,
   compuneCitiri, amprentaCompusa, pozitieRand } from './lib/izoImportSuduriDosar.js'
 import { afisareCodSudura } from './lib/izoNdt.js'
+import IzoDosarRelega from './IzoDosarRelega.jsx'
+import { departajari } from './lib/izoDosarRelega.js'
 
 const G = { bg:'#0D1117', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D', green:'#2EA043', orange:'#F0883E', red:'#F85149', yellow:'#D29922', blue:'#58A6FF', purple:'#A371F7' }
 const S = {
@@ -243,6 +245,9 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
         <Mesaj c={G.yellow}>{drept.eroare ? `Dreptul de import nu s-a putut verifica: ${drept.eroare}` : (!drept.scriere ? 'Nu ai drept de import pe acest proiect (doar managerul de proiect sau owner-ul). Poți doar previzualiza local.' : null)}</Mesaj>
       </div>
 
+      {/* re-legarea la pachetele încărcate după import (20270133a): același drept ca importul; blocată cât o aplicare de import e în curs / necunoscută */}
+      {drept.scriere && tronson && <IzoDosarRelega proiectId={proiectId} tronson={tronson} blocat={blocat} />}
+
       {pendinta && !plan && (
         <div style={{ ...S.card, border:`1px solid ${G.yellow}66` }} data-testid="dosar-pendinta">
           <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>Aplicare cu rezultat necunoscut, reluată</div>
@@ -321,7 +326,9 @@ export default function IzoImportSuduriDosar({ proiectId, tronsoane, initialTron
             <Badge c={plan.aplicabil ? G.green : G.red}>{plan.aplicabil ? 'aplicabil' : `${plan.numar.blocante} blocante`}</Badge>
           </div>
           {(plan.blocante || []).map((b, i) => <Mesaj key={i}>⛔ {b.cod}{pozMesaj(b)}: {b.detaliu}</Mesaj>)}
-          {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente ale serverului (codul din pachet diferit, km diferit de pachet, racorduri, serii ambigue) — toate</summary>
+          {/* (20270133a r5) departajările seriei pe mai multe poziții (țeavă tăiată): vizibile, nu doar în lista pliată */}
+          {departajari(plan.avertismente).text && <Mesaj c={G.yellow} data-testid="dosar-departajari">{departajari(plan.avertismente).text}</Mesaj>}
+          {plan.avertismente.length > 0 && <details style={{ marginTop:6 }}><summary style={{ fontSize:12, color:G.muted, cursor:'pointer' }}>{plan.avertismente.length} avertismente ale serverului (departajări, codul din pachet diferit, km diferit de pachet, racorduri, serii ambigue) — toate</summary>
             <div style={{ maxHeight:260, overflow:'auto' }}>{plan.avertismente.map((a, i) => <Mesaj key={i} c={G.yellow}>{a.cod}{pozMesaj(a)}: {a.detaliu}</Mesaj>)}</div></details>}
           {(plan.disparute || []).length > 0 && <Mesaj c={G.red}>Dispar din schemă (vor fi anulate, cu istoric): {plan.disparute.map(d => d.cheie).join(', ')}</Mesaj>}
           {/* un singur km pe sudură (decizia owner-ului 28.11): poziția rămâne cea a țevii din pachet (poz_km_m); km-ul din schemă se compară (±1 m) și nu se stochează */}
