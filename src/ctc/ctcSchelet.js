@@ -282,16 +282,22 @@ export function pregatestePccvi(f, optiuni, tipuri = null) {
 }
 // „Confirmă toate rândurile” (04.12.2026): argumentele RPC-ului fn_ctc_pccvi_rand_salveaza pentru fiecare rând „extras”, cu starea „confirmat”
 // și restul câmpurilor neschimbate. Aceeași validare ca formularul (pregatestePccvi); un singur rând nevalid = nimic trimis (erori cu identificatorul).
-// Rândurile deja confirmate / respinse nu se ating. Dreptul îl verifică serverul, rând cu rând.
+// Rândurile deja confirmate / respinse nu se ating. Dreptul îl verifică serverul, rând cu rând. randuri[i] = rândul văzut pentru args[i].
 export function pregatesteConfirmareToate(rows, carteId, optiuni, tipuri = null) {
   const deConfirmat = (Array.isArray(rows) ? rows : []).filter(r => r?.stare === 'extras')
-  const args = [], erori = []
+  const args = [], randuri = [], erori = []
   for (const r of deConfirmat) {
     const x = pregatestePccvi({ ...r, carte_id: carteId, stare: 'confirmat' }, optiuni, tipuri)
     if (x.erori) erori.push(`${r.identificator || '?'}: ${x.erori[0]}`)
-    else args.push(x.args)
+    else { args.push(x.args); randuri.push(r) }
   }
-  return erori.length ? { erori } : { args }
+  return erori.length ? { erori } : { args, randuri }
+}
+// rândul recitit din BD e încă cel văzut pe ecran (stare „extras” și aceleași câmpuri)? Altfel confirmarea în lot se oprește (Jakarinos r1 P1).
+export const PCCVI_CAMPURI_VAZUTE = ['identificator', 'tip_cerinta', 'descriere', 'faza_determinanta', 'piesa_ceruta', 'stare']
+export function randPccviNeschimbat(vazut, recitit) {
+  if (!vazut || !recitit || recitit.stare !== 'extras') return false
+  return PCCVI_CAMPURI_VAZUTE.every(k => (vazut[k] ?? null) === (recitit[k] ?? null))
 }
 export function ordoneazaPccvi(rows) {
   // identificatorii „3.1”, „3.10”, „10” se ordonează pe bucăți numerice, apoi text

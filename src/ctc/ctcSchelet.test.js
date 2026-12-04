@@ -6,7 +6,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import {
   clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
-  ordoneazaUnitati, pregatestePccvi, pregatesteConfirmareToate, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
+  ordoneazaUnitati, pregatestePccvi, pregatesteConfirmareToate, randPccviNeschimbat, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
   cartiCitibile,
 } from './ctcSchelet.js'
 
@@ -267,14 +267,24 @@ describe('PCCVI', () => {
       { id: 3, identificator: '5.1', tip_cerinta: 'proba_presiune', descriere: 'Rezistență', faza_determinanta: true, piesa_ceruta: 'PV', stare: 'confirmat' },
       { id: 4, identificator: '6', tip_cerinta: 'alta', descriere: 'Respins', faza_determinanta: false, piesa_ceruta: null, stare: 'respins' },
     ]
-    expect(pregatesteConfirmareToate(rows, 2, OPT, TIPURI_PCCVI)).toEqual({ args: [
+    const tot = pregatesteConfirmareToate(rows, 2, OPT, TIPURI_PCCVI)
+    expect(tot.randuri.map(r => r.id)).toEqual([1, 2])
+    expect({ args: tot.args }).toEqual({ args: [
       { p_carte: 2, p_identificator: '1', p_tip_cerinta: 'alta', p_descriere: 'Ordin de începere', p_faza_determinanta: false, p_piesa_ceruta: 'FP', p_stare: 'confirmat' },
       { p_carte: 2, p_identificator: '4.23', p_tip_cerinta: 'faza_determinanta', p_descriere: 'Stație de robinete', p_faza_determinanta: true, p_piesa_ceruta: null, p_stare: 'confirmat' },
     ] })
     const cuNevalid = [...rows, { id: 5, identificator: '7', tip_cerinta: 'inventat', descriere: 'x', stare: 'extras' }]
     expect(pregatesteConfirmareToate(cuNevalid, 2, OPT, TIPURI_PCCVI)).toEqual({ erori: ['7: tipul cerinței nu e în lista din baza de date'] })
-    expect(pregatesteConfirmareToate(rows.filter(r => r.stare !== 'extras'), 2, OPT)).toEqual({ args: [] })
-    expect(pregatesteConfirmareToate(null, 2, OPT)).toEqual({ args: [] })
+    expect(pregatesteConfirmareToate(rows.filter(r => r.stare !== 'extras'), 2, OPT)).toEqual({ args: [], randuri: [] })
+    expect(pregatesteConfirmareToate(null, 2, OPT)).toEqual({ args: [], randuri: [] })
+  })
+  it('rândul recitit înaintea confirmării în lot: doar „extras” cu exact câmpurile văzute', () => {
+    const v = { id: 1, identificator: '4.31', tip_cerinta: 'lucrare_ascunsa', descriere: 'Fibră', faza_determinanta: false, piesa_ceruta: null, stare: 'extras' }
+    expect(randPccviNeschimbat(v, { ...v })).toBe(true)
+    expect(randPccviNeschimbat(v, { ...v, piesa_ceruta: undefined })).toBe(true)   // null ≡ lipsă
+    expect(randPccviNeschimbat(v, { ...v, stare: 'respins' })).toBe(false)        // respins între timp de altcineva
+    expect(randPccviNeschimbat(v, { ...v, descriere: 'Fibră optică' })).toBe(false) // editat între timp
+    expect(randPccviNeschimbat(v, null)).toBe(false)                                // șters / invizibil
   })
   it('ordinea identificatorilor pe bucăți numerice (3.1 < 3.2 < 3.10 < 10)', () => {
     expect(ordoneazaPccvi([{ id: 1, identificator: '10' }, { id: 2, identificator: '3.10' }, { id: 3, identificator: '3.2' }, { id: 4, identificator: '3.1' }]).map(r => r.identificator)).toEqual(['3.1', '3.2', '3.10', '10'])
