@@ -19,7 +19,7 @@ import { G, inputSt, btn, btnMic, Modal, Camp, fmtData, useToast } from './ctcUi
 import {
   optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, localizareText, pregatesteUnitate, ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi,
-  poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM,
+  poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM, cartiCitibile,
 } from './ctcSchelet.js'
 import { creeazaControlerSchelet } from './ctcScheletControler.js'
 import CtcRegistru from './CtcRegistru.jsx'
@@ -300,7 +300,8 @@ export default function CtcScheletCarte() {
   const ctrlRef = useRef(null)
   if (!ctrlRef.current) {
     ctrlRef.current = creeazaControlerSchelet({
-      citesteCarti: () => toate(supabase, 'ctc_carti', 'id, denumire_obiectiv, beneficiar_nume, proiect_id, status'),
+      // doar cărțile pe care contul le poate citi (dreptul CTC + accesul la proiectul cărții, regula serverului — 20270201a)
+      citesteCarti: async (continua) => cartiCitibile(await toate(supabase, 'ctc_carti', 'id, denumire_obiectiv, beneficiar_nume, proiect_id, status'), (nume, args) => supabase.rpc(nume, args), continua),
       citesteSchelet: (id) => incarcaSchelet(supabase, id),
       peToast: (m, t) => showToast(m, t),
       peSchimbare: setSt,
