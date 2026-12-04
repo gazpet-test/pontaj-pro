@@ -107,3 +107,10 @@ scripts/izometrie/reconciliere/gen_20270202a.mjs text eol=lf
 scripts/pglite/test_izometrie_porti_ordine_local.mjs text eol=lf
 src/izoPortiOrdine.test.js text eol=lf
 docs/cdx_porti_ordine.md text eol=lf
+
+supabase/migrations/20270203a_izometrie_clase_drept_ctc.sql text eol=lf
+supabase/revenire/20270203a_izometrie_clase_drept_ctc_ROLLBACK.sql text eol=lf
+supabase/tests/20270203a_* text eol=lf
+scripts/pglite/*20270203a* text eol=lf
+scripts/pglite/test_izometrie_clase_drept_ctc_local.mjs text eol=lf
+scripts/pglite/fixtura_clase_ctc.mjs text eol=lf
