@@ -20,6 +20,10 @@
 --                22023; amprenta: carte confirmata ramane „confirmat” fara coloane, devine „schimbat” cu coloane, reconfirmata = „confirmat”; legaturile: leaga,
 --                dubla = 23505, randul altei carti = 23514, pas strain = 22023, retragere fara motiv = 22023, retragere, a doua = 23514
 --   t_citire     rs vede doar cartea P2 (texte / reguli / legaturi), vw vede ambele; cheile de intentie doar ale contului
+--   t_reincercare cerere reusita → accesul la proiect retras → aceeasi cerere (aceeasi cheie) = 42501; fara oracol pe parametri invalizi; jurnalul cheilor
+--   t_in_timpul  (review r10 P1, pe clasa) accesul retras DUPA verificarea de la inceput, cat cererea asteapta: pentru fiecare din cele 6 RPC-uri incadrate,
+--                cheia folosita pentru alta cerere (CT409), raspunsul diferentiat de dupa lock (40001 / 23505 / 23514) si cererea care ar reusi (FINAL) =
+--                EXACT 42501 cu mesajul generic, nimic dezvaluit, nimic scris (nici cheia); martorul fara injectie = raspunsul diferentiat / reusita
 -- NUMARATORILE sunt limitate la cartile sintetice ale dry-run-ului. FIXTURI: coloanele si constrangerile PRODUCTIEI cunoscute (employees.department NOT NULL,
 --   profiles.role explicit, app_modules, cod_intern UNIQUE, hr_decizii 20261018a). Daca pe clona apare alta constrangere, se completeaza DOAR blocul FIXTURI.
 BEGIN;
@@ -566,6 +570,136 @@ BEGIN
     RAISE EXCEPTION 't_reincercare FAIL: reincercarile dupa redarea accesului';
   END IF;
   RAISE NOTICE 'DRY 20270131a t_reincercare OK';
-  RAISE NOTICE 'DRY 20270131a TOTUL OK';
 END $t$;
+
+-- ─── t_in_timpul (review r10 P1, pe CLASA): accesul la proiect retras DUPA verificarea de la inceput, cat cererea asteapta (cheia unei cereri necomise,
+--     un lock). Pentru FIECARE din cele 6 RPC-uri incadrate (text_propune, text_decide, reguli_noua, pccvi_leaga, pccvi_retrage, pccvi_preia_model), trei cazuri:
+--       cheie  = cheia de intentie folosita pentru ALTA cerere (CT409, ridicat de fn_ctc_pvla_intentie dupa asteptare) — accesul dispare dupa apelul 1;
+--       stare  = raspunsul diferentiat de DUPA lock (versiunea activa / starea textului 40001, „exista deja” 23505, „deja retrasa” / fara configuratie
+--                23514) — accesul dispare dupa apelul 2 (reverificarea de dupa lock-ul cartii);
+--       final  = cererea ar REUSI — accesul dispare dupa apelul 2, inaintea rezultatului (FINAL).
+--     Martorul (fara injectie) = raspunsul diferentiat, respectiv reusita; cu injectie = EXACT „42501: <mesajul generic al RPC-ului>”, NIMIC scris (nici
+--     cheia) si functia de acces chemata si DUPA limita (refuzul vine din reverificare, nu dintr-o verificare de dinainte).
+--     Injectie DOAR aici, intr-un SAVEPOINT intors la final: functia de acces raspunde ca regula reala (20261209a) la primele N apeluri ale cererii si „nu”
+--     dupa — retragerea COMISA de alt cont. Numaratoarea sta intr-o secventa temporara (netranzactionala): o stergere facuta in aceeasi tranzactie ar fi
+--     anulata odata cu subtranzactia blocului, inaintea handlerului.
+SAVEPOINT dry_in_timpul;
+CREATE TEMP SEQUENCE dry_in_timpul_n;
+CREATE OR REPLACE FUNCTION public.fn_executie_proiect_permis(p_proiect bigint, p_scriere boolean DEFAULT false) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v boolean := p_scriere IS NOT NULL AND (public.fn_executie_acces_nerestrans() OR (p_proiect IS NOT NULL AND p_proiect = ANY (public.fn_executie_acces_lista(p_scriere))));
+        lim integer := nullif(current_setting('dry.limita_acces', true), '')::integer;
+BEGIN
+  IF lim IS NOT NULL AND nextval('pg_temp.dry_in_timpul_n') > lim THEN RETURN false; END IF;
+  RETURN v;
+END $f$;
+CREATE FUNCTION pg_temp.pv_amp() RETURNS text LANGUAGE sql AS $f$
+  SELECT concat_ws('|',
+    (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, '|' ORDER BY x.id), '')) FROM public.ctc_pvla_texte x),
+    (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, '|' ORDER BY x.id), '')) FROM public.ctc_pvla_reguli x),
+    (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, '|' ORDER BY x.id), '')) FROM public.ctc_pvla_pccvi x),
+    (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, '|' ORDER BY x.rand_id), '')) FROM public.ctc_pccvi_coloane x),
+    (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, '|' ORDER BY x.cheie), '')) FROM public.ctc_pvla_intentii x),
+    (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, '|' ORDER BY x.id), '')) FROM public.ctc_pccvi_randuri x))
+$f$;
+DO $t$
+DECLARE r record; v text; v_amp text; c bigint := pg_temp.pv_v('c1'); r415 bigint; v_text bigint; v_lg_retrasa bigint; v_lg_activa bigint; v_pas record;
+  m_txt constant text := 'ctc: textele PVLA cer dreptul de scriere în modulul CTC';
+  m_dec constant text := 'ctc: decizia pe text cere acces la modulul CTC și la proiect';
+  m_reg constant text := 'ctc: regulile PVLA cer dreptul de scriere în modulul CTC';
+  m_leg constant text := 'ctc: legăturile PVLA – PCCVI cer dreptul de scriere în modulul CTC';
+  m_pcc constant text := 'ctc: PCCVI-ul cărții cere dreptul de scriere în modulul CTC';
+BEGIN
+  -- starea lasata de t_reincercare pe cartea c1: regulile active v3; textul LANSARE (fir curent, conducta) confirmat de RTE (aprobat_ctc_rte), cheia ...136
+  -- (propunerea, ct) si ...137 (confirmarea, rt); legatura CULOAR retrasa (cheile ...133 / ...134, ed); legatura LANSARE activa (t_pccvi); cheile ...131
+  -- (preluarea, ed) si ...135 (regulile, ed)
+  SELECT id INTO r415 FROM public.ctc_pccvi_randuri WHERE carte_id = c AND identificator = '4.15';
+  SELECT (rezultat ->> 'id')::bigint INTO v_text FROM public.ctc_pvla_intentii WHERE cheie = 'd0000000-0000-4000-8000-000000013136';
+  SELECT (rezultat ->> 'id')::bigint INTO v_lg_retrasa FROM public.ctc_pvla_intentii WHERE cheie = 'd0000000-0000-4000-8000-000000013134';
+  SELECT id INTO v_lg_activa FROM public.ctc_pvla_pccvi WHERE carte_id = c AND lant = 'fir_curent' AND faza_cod = 'LANSARE' AND obiect = 'conducta' AND pccvi_rand_id = r415 AND stare = 'activa';
+  -- un pas din catalog fara nicio versiune de text pe carte (pentru propunerea care ar reusi)
+  SELECT l.lant, l.faza_cod, l.obiect INTO v_pas FROM public.ctc_pvla_lanturi l
+   WHERE l.profil_versiune_id = (SELECT k.profil_versiune_id FROM public.ctc_carte_configuratii k WHERE k.carte_id = c AND k.stare = 'activa')
+     AND NOT EXISTS (SELECT 1 FROM public.ctc_pvla_texte t WHERE t.carte_id = c AND t.lant = l.lant AND t.faza_cod = l.faza_cod AND t.obiect = l.obiect)
+   ORDER BY l.lant, l.ordine LIMIT 1;
+  IF r415 IS NULL OR v_text IS NULL OR v_lg_retrasa IS NULL OR v_lg_activa IS NULL OR v_pas.lant IS NULL
+     OR (SELECT stare FROM public.ctc_pvla_texte WHERE id = v_text) <> 'aprobat_ctc_rte' OR (SELECT stare FROM public.ctc_pvla_pccvi WHERE id = v_lg_retrasa) <> 'retrasa'
+     OR (SELECT versiune FROM public.ctc_pvla_reguli WHERE carte_id = c AND stare = 'activa') <> 3 THEN
+    RAISE EXCEPTION 't_in_timpul FAIL: fixturile (starea lasata de t_reincercare pe cartea c1)';
+  END IF;
+  FOR r IN SELECT * FROM (VALUES
+      -- cheie: aceeasi cheie, alta cerere → CT409 (martor); accesul dispare dupa verificarea de la inceput (apelul 1)
+      ('text_propune / cheie', 'ct', 1, 'CT409', '%folosită pentru altă cerere%', m_txt,
+       format('SELECT public.fn_ctc_pvla_text_propune(%L::uuid, %s, %L, %L, %L, %L, %L, %L, %L)', 'd0000000-0000-4000-8000-000000013136', c, 'fir_curent', 'LANSARE', 'conducta',
+              'lansare Dn{dn}, L = {L_m} m – TRONSON {tronson}', 'Lansarea s-a realizat.', 'astuparea santului', 'alt motiv')),
+      ('text_decide / cheie', 'rt', 1, 'CT409', '%folosită pentru altă cerere%', m_dec,
+       format('SELECT public.fn_ctc_pvla_text_decide(%L::uuid, %s, %L, %L, %L)', 'd0000000-0000-4000-8000-000000013137', v_text, 'aprobat_ctc_rte', 'respinge', 'alt motiv')),
+      ('reguli_noua / cheie', 'ed', 1, 'CT409', '%folosită pentru altă cerere%', m_reg,
+       format('SELECT public.fn_ctc_pvla_reguli_noua(%L::uuid, %s, 2, %L::jsonb, %L)', 'd0000000-0000-4000-8000-000000013135', c, pg_temp.pv_setari('interzis', NULL, 'nu', '"necunoscut"'), 'alt motiv')),
+      ('pccvi_leaga / cheie', 'ed', 1, 'CT409', '%folosită pentru altă cerere%', m_leg,
+       format('SELECT public.fn_ctc_pvla_pccvi_leaga(%L::uuid, %s, %L, %L, %L, %s)', 'd0000000-0000-4000-8000-000000013133', c, 'fir_curent', 'LANSARE', 'conducta', r415)),
+      ('pccvi_retrage / cheie', 'ed', 1, 'CT409', '%folosită pentru altă cerere%', m_leg,
+       format('SELECT public.fn_ctc_pvla_pccvi_retrage(%L::uuid, %s, %L)', 'd0000000-0000-4000-8000-000000013134', v_lg_retrasa, 'alt motiv')),
+      ('pccvi_preia_model / cheie', 'ed', 1, 'CT409', '%folosită pentru altă cerere%', m_pcc,
+       format('SELECT public.fn_ctc_pvla_pccvi_preia_model(%L::uuid, %s)', 'd0000000-0000-4000-8000-000000013131', pg_temp.pv_v('c2'))),
+      -- stare: raspunsul diferentiat de dupa lock; accesul dispare dupa reverificarea de dupa lock-ul cartii (apelul 2)
+      ('text_propune / stare', 'ct', 2, '23505', '%există deja o versiune în lucru%', m_txt,
+       format('SELECT public.fn_ctc_pvla_text_propune(gen_random_uuid(), %s, %L, %L, %L, %L, %L, NULL, %L)', c, 'fir_curent', 'LANSARE', 'conducta', 'alt titlu', 'Alta concluzie.', 'in timpul')),
+      ('text_decide / stare', 'rt', 2, '40001', '%acum aprobat_ctc_rte%', m_dec,
+       format('SELECT public.fn_ctc_pvla_text_decide(gen_random_uuid(), %s, %L, %L, NULL)', v_text, 'propus', 'confirma_rte')),
+      ('reguli_noua / stare', 'ed', 2, '40001', '%activă acum: v3%', m_reg,
+       format('SELECT public.fn_ctc_pvla_reguli_noua(gen_random_uuid(), %s, 1, %L::jsonb, %L)', c, pg_temp.pv_setari('interzis', NULL, 'F_si_L', '"necunoscut"'), 'in timpul')),
+      ('pccvi_leaga / stare', 'ed', 2, '23505', '%legătura există deja%', m_leg,
+       format('SELECT public.fn_ctc_pvla_pccvi_leaga(gen_random_uuid(), %s, %L, %L, %L, %s)', c, 'fir_curent', 'LANSARE', 'conducta', r415)),
+      ('pccvi_retrage / stare', 'ed', 2, '23514', '%deja retrasă%', m_leg,
+       format('SELECT public.fn_ctc_pvla_pccvi_retrage(gen_random_uuid(), %s, %L)', v_lg_retrasa, 'in timpul')),
+      ('pccvi_preia_model / stare', 'ed', 2, '23514', '%nu are configurație activă%', m_pcc,
+       format('SELECT public.fn_ctc_pvla_pccvi_preia_model(gen_random_uuid(), %s)', pg_temp.pv_v('c3'))),
+      -- final: cererea ar reusi (martorul, rulat DUPA varianta cu injectie); accesul dispare dupa apelul 2, inaintea rezultatului
+      ('text_propune / final', 'ct', 2, 'ok', 'ok', m_txt,
+       format('SELECT public.fn_ctc_pvla_text_propune(%L::uuid, %s, %L, %L, %L, %L, %L, NULL, %L)', 'd0000000-0000-4000-8000-000000013141', c, v_pas.lant, v_pas.faza_cod, v_pas.obiect,
+              'titlu in timpul', 'Concluzie in timpul.', 'in timpul')),
+      ('reguli_noua / final', 'ed', 2, 'ok', 'ok', m_reg,
+       format('SELECT public.fn_ctc_pvla_reguli_noua(%L::uuid, %s, 3, %L::jsonb, %L)', 'd0000000-0000-4000-8000-000000013142', c, pg_temp.pv_setari('interzis', NULL, 'F_si_L', '"necunoscut"'), 'in timpul')),
+      ('pccvi_leaga / final', 'ed', 2, 'ok', 'ok', m_leg,
+       format('SELECT public.fn_ctc_pvla_pccvi_leaga(%L::uuid, %s, %L, %L, %L, %s)', 'd0000000-0000-4000-8000-000000013143', c, 'fir_curent', 'CULOAR', 'conducta', r415)),
+      ('pccvi_retrage / final', 'ed', 2, 'ok', 'ok', m_leg,
+       format('SELECT public.fn_ctc_pvla_pccvi_retrage(%L::uuid, %s, %L)', 'd0000000-0000-4000-8000-000000013144', v_lg_activa, 'in timpul')),
+      ('pccvi_preia_model / final', 'ed', 2, 'ok', 'ok', m_pcc,
+       format('SELECT public.fn_ctc_pvla_pccvi_preia_model(%L::uuid, %s)', 'd0000000-0000-4000-8000-000000013145', c)),
+      -- (ultimul: martorul schimba starea textului folosit de cazurile de mai sus)
+      ('text_decide / final', 'rt', 2, 'ok', 'ok', m_dec,
+       format('SELECT public.fn_ctc_pvla_text_decide(%L::uuid, %s, %L, %L, %L)', 'd0000000-0000-4000-8000-000000013146', v_text, 'aprobat_ctc_rte', 'respinge', 'in timpul'))
+    ) x(caz, cont, n, cod_martor, msg_martor, msg_generic, sql) LOOP
+    v_amp := pg_temp.pv_amp();
+    IF r.cod_martor <> 'ok' THEN
+      -- martorul: fara injectie, raspunsul diferentiat (codul + textul cu starea); nimic scris
+      PERFORM set_config('dry.limita_acces', '', true);
+      v := pg_temp.pv_mesaj(r.cont, r.sql);
+      IF v NOT LIKE r.cod_martor || ': ' || r.msg_martor THEN RAISE EXCEPTION 't_in_timpul FAIL: % (martor) a dat „%”', r.caz, v; END IF;
+    END IF;
+    -- accesul retras dupa apelul N al functiei de acces: EXACT 42501 + mesajul generic, nimic scris, functia chemata si dupa limita
+    PERFORM setval('pg_temp.dry_in_timpul_n', 1, false);
+    PERFORM set_config('dry.limita_acces', r.n::text, true);
+    v := pg_temp.pv_mesaj(r.cont, r.sql);
+    PERFORM set_config('dry.limita_acces', '', true);
+    IF v IS DISTINCT FROM '42501: ' || r.msg_generic THEN
+      RAISE EXCEPTION 't_in_timpul FAIL: % — acces retras dupa apelul % a dat „%” (astepta „42501: %”)', r.caz, r.n, v, r.msg_generic;
+    END IF;
+    IF (SELECT last_value FROM pg_temp.dry_in_timpul_n) <= r.n THEN
+      RAISE EXCEPTION 't_in_timpul FAIL: % — functia de acces nu a fost chemata dupa limita (% apeluri)', r.caz, (SELECT last_value FROM pg_temp.dry_in_timpul_n);
+    END IF;
+    IF pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_in_timpul FAIL: % — cererea refuzata a lasat scrieri', r.caz; END IF;
+    IF r.cod_martor = 'ok' THEN
+      -- martorul: aceeasi cerere, fara injectie, reuseste si scrie (deci refuzul de mai sus a venit doar din retragerea accesului)
+      v := pg_temp.pv_mesaj(r.cont, r.sql);
+      IF v <> 'ok' OR pg_temp.pv_amp() IS NOT DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_in_timpul FAIL: % (martor) a dat „%” sau nu a scris nimic', r.caz, v; END IF;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'DRY 20270131a t_in_timpul OK';
+END $t$;
+ROLLBACK TO SAVEPOINT dry_in_timpul;
+RELEASE SAVEPOINT dry_in_timpul;
+
+DO $t$ BEGIN RAISE NOTICE 'DRY 20270131a TOTUL OK'; END $t$;
 ROLLBACK;
