@@ -225,6 +225,16 @@ dom('CtcCarti (crearea prin RPC, 20270204b)', () => {
     expect(m.butoane('Creează cartea')[0].disabled).toBe(true)
     expect(fals.rpc.find(([n]) => n === 'fn_ctc_carte_creeaza')).toBeUndefined()
   })
+  it(numeDom('dreptul CTC nu se poate verifica (apelul pică): profilul e „necunoscut”, nu „fără profil” — crearea e oprită; dreptul confirmat false creează fără profil'), async () => {
+    pregateste()
+    fals.rpcRaspuns = (n) => (n === 'fn_ctc_drept' ? { data: null, error: { message: 'Failed to fetch' }, status: 0 } : baza()(n))
+    const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)
+    await deschideFormular(m)
+    expect(m.text()).toContain('Dreptul CTC NU s-a putut verifica')
+    await m.scrie(m.camp('Denumire obiectiv'), 'Cartea r')
+    expect(m.butoane('Creează cartea')[0].disabled).toBe(true)
+    expect(fals.rpc.find(([n]) => n === 'fn_ctc_carte_creeaza')).toBeUndefined()
+  })
   it(numeDom('cu profil dar FĂRĂ proiect: ecranul spune că cartea se creează fără configurație / reguli (proiectul se leagă apoi)'), async () => {
     pregateste()
     const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)

@@ -137,11 +137,15 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
     }
   }
   const r = pregatesteCarteNoua({ ...f, tronsoane: unitati }, { proiecte, templates, versiuni })
-  // catalogul profilurilor necitit (eroare) la un cont care POATE alege profil: nu se creează „fără profil” din greșeală (L18: eroarea ≠ „fără profil”)
-  const catalogBlocat = poateProfil === true && catalogStare === 'eroare'
+  // „fără profil” trebuie să fie o ALEGERE, nu un necunoscut (L18): dreptul CTC neverificat (apelul a picat: poateProfil = null) sau catalogul profilurilor
+  // necitit la un cont care POATE alege profil = crearea NOUĂ e oprită, cu explicație; dreptul confirmat „false” = fără profil, ca azi
+  const dreptNecunoscut = poateProfil === null
+  const catalogBlocat = dreptNecunoscut || (poateProfil === true && catalogStare === 'eroare')
+  const motivBlocat = dreptNecunoscut ? 'Dreptul CTC nu s-a putut verifica (apelul a picat): nu creez cartea cu profilul „necunoscut” drept „fără profil”. Reîncarcă pagina.'
+    : 'Catalogul profilurilor nu s-a putut citi: nu creez cartea „fără profil” din greșeală. Reîncarcă pagina.'
   const trimite = () => {
     if (faza === 'lamurire') { ctrl.trimite(null); return }
-    if (catalogBlocat) { showToast('Catalogul profilurilor nu s-a putut citi: nu creez cartea „fără profil” din greșeală. Reîncarcă pagina.', 'error'); return }
+    if (catalogBlocat) { showToast(motivBlocat, 'error'); return }
     if (r.erori) { showToast(r.erori[0], 'error'); return }
     ctrl.trimite(r.args)
   }
@@ -164,7 +168,7 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
             {templates.map(t => <option key={t.id} value={t.id}>{t.denumire}</option>)}
           </select>
         </Camp>
-        <Camp label="Profilul cărții (configurația din implicite)" hint={catalogBlocat ? 'Catalogul profilurilor NU s-a putut citi (eroare la încărcare): nu e „fără profil”, e necunoscut. Reîncarcă pagina.' : poateProfil === true && catalogStare === 'neactivat' ? 'Catalogul profilurilor nu există pe server (migrarea neaplicată).' : poateProfil ? 'Propus după beneficiarul template-ului; schimbă-l dacă nu e cel potrivit.' : poateProfil === false ? 'Contul nu are dreptul de scriere pe modulul CTC: cartea se creează fără profil (ca azi).' : 'Dreptul CTC nu s-a putut verifica: fără profil.'}>
+        <Camp label="Profilul cărții (configurația din implicite)" hint={dreptNecunoscut ? 'Dreptul CTC NU s-a putut verifica (apelul a picat): profilul e necunoscut, nu „fără profil”; crearea e oprită. Reîncarcă pagina.' : catalogBlocat ? 'Catalogul profilurilor NU s-a putut citi (eroare la încărcare): nu e „fără profil”, e necunoscut. Reîncarcă pagina.' : poateProfil === true && catalogStare === 'neactivat' ? 'Catalogul profilurilor nu există pe server (migrarea neaplicată).' : poateProfil ? 'Propus după beneficiarul template-ului; schimbă-l dacă nu e cel potrivit.' : 'Contul nu are dreptul de scriere pe modulul CTC: cartea se creează fără profil (ca azi).'}>
           <select value={f.profil_versiune_id} disabled={b || !poateProfil || catalogBlocat} onChange={e => set('profil_versiune_id', e.target.value ? Number(e.target.value) : '')} style={inputSt}>
             <option value="">— fără profil (fără configurație) —</option>
             {oferite.map(v => <option key={v.id} value={v.id}>{v.eticheta}</option>)}
@@ -191,7 +195,7 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
       {faza === 'editare' && r.erori && f.denumire_obiectiv && <div style={{ fontSize: 12, color: G.red, marginBottom: 8 }}>{r.erori.join(' · ')}</div>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
         <button onClick={() => ctrl.inchide()} style={btn(G.muted)}>{faza === 'lamurire' ? 'Închide (rămâne de lămurit)' : 'Anulează'}</button>
-        <button onClick={trimite} disabled={faza === 'trimitere' || st.stare === 'neactivat' || (catalogBlocat && faza !== 'lamurire')} title={catalogBlocat ? 'Catalogul profilurilor nu s-a putut citi: reîncarcă pagina.' : ''} style={{ ...btn(G.ctc, true), opacity: faza === 'trimitere' || catalogBlocat ? 0.6 : 1 }}>
+        <button onClick={trimite} disabled={faza === 'trimitere' || st.stare === 'neactivat' || (catalogBlocat && faza !== 'lamurire')} title={catalogBlocat && faza !== 'lamurire' ? motivBlocat : ''} style={{ ...btn(G.ctc, true), opacity: faza === 'trimitere' || (catalogBlocat && faza !== 'lamurire') ? 0.6 : 1 }}>
           {faza === 'trimitere' ? 'Se creează…' : faza === 'lamurire' ? '↻ Retrimite identic' : 'Creează cartea'}
         </button>
       </div>

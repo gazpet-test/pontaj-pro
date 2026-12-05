@@ -198,6 +198,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const [modal, setModal] = useState(null)       // { tip: 'unitate' | 'detalii' | 'arhiva', doc? }
 
   const [pozTemplate, setPozTemplate] = useState(null)   // pozițiile template-ului cărții (null = necitite / fără template)
+  const [templateEroare, setTemplateEroare] = useState(null)   // template-ul NU s-a putut citi: completitudinea e NECUNOSCUTĂ (vizibil, cu reîncercare), nu „completă”
   // câte poziții din template lipsesc: DERIVAT din template + checklist-ul curent (se actualizează imediat la ștergere / adăugare, nu doar la reîncărcare);
   // null = necunoscut (template necitit) → nu se afirmă nimic
   const lipsaTemplate = useMemo(() => (pozTemplate && carte ? pozitiiLipsa(pozTemplate, carte, docs).length : null), [pozTemplate, carte, docs])
@@ -217,10 +218,10 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     setDocs(rd.data || [])
     setLoading(false)
     // template-ul cărții, pentru completitudinea checklist-ului (popularea în loturi de 200 se poate opri la jumătate); necitit = NU se afirmă nimic
-    let poz = null
-    if (rc.data?.template_id && !rd.error) { try { poz = await pozitiiTemplate(rc.data.template_id) } catch (_) { poz = null } }
+    let poz = null, pozEroare = null
+    if (rc.data?.template_id && !rd.error) { try { poz = await pozitiiTemplate(rc.data.template_id) } catch (e) { poz = null; pozEroare = e?.message || 'eroare' } }
     if (g !== gen.current) return
-    setPozTemplate(poz)
+    setPozTemplate(poz); setTemplateEroare(pozEroare)
   }, [carteId])   // showToast stabil; nu în deps
   useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
 
@@ -410,6 +411,12 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       {dubluri.length > 0 && (
         <div style={{ background: G.red + '14', border: `1px solid ${G.red}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5, color: G.red }}>
           ⚠ <b>{dubluri.length}</b> poziții din template apar de mai multe ori în checklist (aceeași poziție pe aceeași unitate — două completări în același timp din sesiuni diferite). Șterge rândurile în plus: {dubluri.slice(0, 5).map(d => `„${d.randuri[0].denumire_document}”${d.randuri[0].tronson ? ' · ' + etichetaTronson(d.randuri[0].tronson) : ''} (×${d.randuri.length})`).join('; ')}{dubluri.length > 5 ? '; …' : ''}
+        </div>
+      )}
+      {templateEroare && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5 }}>
+          <span style={{ color: G.yellow, flex: 1 }}>⚠ Completitudinea checklist-ului față de template NU se poate verifica: template-ul nu s-a putut citi ({templateEroare}).</span>
+          <button onClick={incarca} disabled={loading} style={btnMic(G.muted)}>↻ Reîncearcă</button>
         </div>
       )}
       {!!docs.length && lipsaTemplate > 0 && (
