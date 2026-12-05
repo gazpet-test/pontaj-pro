@@ -4,7 +4,7 @@
 // ════════════════════════════════════════════════════════════════
 import { supabase } from '../lib/supabase.js'
 import { imageToPdf } from '../CitesteOricePanel.jsx'
-import { clonarePozitii, pozitiiPentruUnitate, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
+import { pozitiiLipsa, pozitiiPentruUnitate, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 export const BUCKET_COMENZI = 'comenzi-furnizor'
@@ -24,12 +24,31 @@ export async function pozitiiTemplate(templateId) {
   return ok(await supabase.from('ctc_template_pozitii').select('*').eq('template_id', templateId).order('ordine'), 'Citire template')
 }
 
-// Populează checklist-ul unei cărți din template (la creare sau când cartea a rămas fără poziții).
+// pozițiile deja existente ale cărții (doar cheia template + unitatea), pe pagini după id până la pagina goală (L23)
+export async function pozitiiExistente(carteId) {
+  const tot = []
+  for (let ultim = null; ;) {
+    let q = supabase.from('ctc_documente_carte').select('id, template_pozitie_id, tronson').eq('carte_id', carteId).order('id', { ascending: true }).limit(1000)
+    if (ultim != null) q = q.gt('id', ultim)
+    const data = ok(await q, 'Citire checklist')
+    if (!data || !data.length) return tot
+    tot.push(...data)
+    const u = data[data.length - 1].id
+    if (u == null || (ultim != null && !(u > ultim))) throw new Error('Citire checklist: paginare neordonată')
+    ultim = u
+  }
+}
+
+// Populează / COMPLETEAZĂ checklist-ul unei cărți din template: idempotent — se inserează DOAR pozițiile din template care lipsesc (la creare, când cartea
+// a rămas fără poziții, sau când o populare s-a oprit la jumătate: loturi de 200). Întoarce { inserate, existente, lipsaInainte }.
 export async function populeazaCarte(carte) {
   if (!carte.template_id) throw new Error('Cartea nu are template.')
   const poz = await pozitiiTemplate(carte.template_id)
   if (!poz.length) throw new Error('Template-ul nu are poziții.')
-  return insereazaInChunks(clonarePozitii(poz, carte.tronsoane || [], carte.id))
+  const existente = await pozitiiExistente(carte.id)
+  const lipsa = pozitiiLipsa(poz, carte, existente)
+  const inserate = lipsa.length ? await insereazaInChunks(lipsa) : []
+  return { inserate: inserate.length, existente: existente.length, lipsaInainte: lipsa.length }
 }
 
 // Crearea cărții (migrarea 20270204b): NU mai e o inserare directă din client — trece prin RPC-ul fn_ctc_carte_creeaza (CtcCarti.jsx, controlerul

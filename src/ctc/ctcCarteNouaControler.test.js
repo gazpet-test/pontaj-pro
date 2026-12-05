@@ -1,7 +1,7 @@
 // Testele controlerului creării unei cărți (CTC, migrarea 20270204b): tranzițiile L05 / L24 cu promisiuni controlabile (fără rețea, fără React).
 // Așteptările sunt scrise de mână din contract (docs/ctc/S0_SCHELET_CARTE.md §6 + tabelul de decizie L05 al registrului S0b).
 import { describe, it, expect } from 'vitest'
-import { creeazaControlerCarteNoua, ABANDON_EXPIRA_MS, MESAJ_FARA_LACAT, MESAJ_ALT_CONT, MESAJ_NECUNOSCUT, MESAJ_CONFLICT, DOMENIU } from './ctcCarteNouaControler.js'
+import { creeazaControlerCarteNoua, ABANDON_EXPIRA_MS, MESAJ_FARA_LACAT, MESAJ_ALT_CONT, MESAJ_NECUNOSCUT, MESAJ_CONFLICT, MESAJ_FORMA, DOMENIU } from './ctcCarteNouaControler.js'
 import { creeazaRegistruIntentii } from './ctcRegistru.js'
 import { PREFIX_CARTE_NOUA, MESAJ_NEACTIV } from './ctcCarteNoua.js'
 import { PREFIX_PVLA } from './ctcPvla.js'
@@ -97,11 +97,43 @@ describe('L05: o intenție = o cheie, pentru totdeauna', () => {
     expect((await ctrl.trimite(ARGS)).efect).toBe('neactivat')
     expect(apeluri).toBe(1)
   })
-  it('răspuns fără carte (formă neașteptată) = succes neclar: apelantul recitește lista, nu deschide nimic', async () => {
-    const { ctrl, ap } = cadru({ rpc: async () => ({ data: { altceva: true }, error: null, status: 200 }) })
+  it('răspuns 200 FĂRĂ forma așteptată (fără carte_id / null / listă) = rezultat NECUNOSCUT: urma rămâne, formularul înghețat, lista se recitește, nimic „creat”; retrimiterea reușită închide', async () => {
+    const rasp = [{ data: { altceva: true }, error: null, status: 200 }, { data: null, error: null, status: 200 }, { data: [REZ], error: null, status: 200 }, { data: REZ, error: null, status: 200 }]
+    let recitiri = 0
+    const storage = storageFals(), ap = { toast: [], creata: [] }
+    const c2 = creeazaControlerCarteNoua({ cont: 'cont-A', registru: creeazaRegistruIntentii(storage, PREFIX_CARTE_NOUA), blocheaza: lacate(), rpc: async () => rasp.shift(),
+      citesteJurnal: async () => [], cheieNoua: () => 'k1', peToast: (m, t) => ap.toast.push([t || 'ok', m]), peCreata: (d) => ap.creata.push(d), peRecitire: () => { recitiri++ } })
+    await c2.reconciliaza(); c2.deschide()
+    for (let i = 0; i < 3; i++) {
+      expect((await c2.trimite(ARGS)).efect).toBe('necunoscut')
+      expect(storage._m.has(PREFIX_CARTE_NOUA + 'k1')).toBe(true)
+      expect(c2.stare().formular.faza).toBe('lamurire')
+      expect(c2.stare().deLamurit.map(x => x.cheie)).toEqual(['k1'])
+    }
+    expect(ap.creata).toEqual([]); expect(recitiri).toBe(3)
+    expect(ap.toast.filter(([t, m]) => t === 'warn' && m === MESAJ_FORMA).length).toBe(3)
+    expect((await c2.trimite(ARGS)).efect).toBe('succes')
+    expect(storage._m.has(PREFIX_CARTE_NOUA + 'k1')).toBe(false); expect(ap.creata[0]).toMatchObject({ carteId: 9 })
+  })
+  it('„RPC lipsă” (PGRST202 / 404) la o RETRIMITERE nu dovedește nimic: prima încercare a putut fi comisă → urma rămâne, „de lămurit”', async () => {
+    const rasp = [{ error: { message: 'Failed to fetch' } }, { error: { code: 'PGRST202', message: 'Could not find the function' }, status: 404 }]
+    const { ctrl, storage } = cadru({ rpc: async () => rasp.shift() })
     await ctrl.reconciliaza(); ctrl.deschide()
-    expect((await ctrl.trimite(ARGS)).efect).toBe('succes_neclar')
-    expect(ap.creata).toEqual([null])
+    expect((await ctrl.trimite(ARGS)).efect).toBe('necunoscut')
+    expect((await ctrl.trimite(ARGS)).efect).toBe('necunoscut')
+    expect(storage._m.has(PREFIX_CARTE_NOUA + 'k1')).toBe(true)
+    expect(ctrl.stare().stare).toBe('gata'); expect(ctrl.stare().deLamurit.map(x => x.cheie)).toEqual(['k1'])
+  })
+  it('după un rezultat necunoscut / CT409 controlerul cere recitirea listei (peRecitire), cu cheia păstrată', async () => {
+    const rasp = [{ error: { message: 'Failed to fetch' } }, { error: { code: 'CT409', message: 'x' }, status: 400 }]
+    let recitiri = 0
+    const storage = storageFals()
+    const c = creeazaControlerCarteNoua({ cont: 'cont-A', registru: creeazaRegistruIntentii(storage, PREFIX_CARTE_NOUA), blocheaza: lacate(), rpc: async () => rasp.shift(),
+      citesteJurnal: async () => [], cheieNoua: () => 'k1', peRecitire: async () => { recitiri++; throw new Error('recitirea a picat: nu schimbă cererea') } })
+    await c.reconciliaza(); c.deschide()
+    expect((await c.trimite(ARGS)).efect).toBe('necunoscut'); expect(recitiri).toBe(1)
+    expect((await c.trimite(ARGS)).efect).toBe('conflict'); expect(recitiri).toBe(2)
+    expect(storage._m.has(PREFIX_CARTE_NOUA + 'k1')).toBe(true)
   })
   it('spațiul intențiilor e propriu (nu se amestecă cu „Catalog PVLA”)', async () => {
     const storage = storageFals()

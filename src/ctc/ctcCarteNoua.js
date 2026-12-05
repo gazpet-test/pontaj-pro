@@ -76,24 +76,31 @@ export function pregatesteCarteNoua(f, { proiecte = [], templates = [], versiuni
 // argumentele RPC-ului dintr-o intenție păstrată (cheia + payload-ul deja validat): aceeași cerere la retrimitere
 export const argumenteCreare = (i) => ({ p_cheie: i.cheie, ...i.payload })
 
-// rezultatul RPC-ului → ce s-a întâmplat, pe înțelesul CTC-ului (L18: lipsa configurației e explicată, nu tăcută)
+// rezultatul RPC-ului → ce s-a întâmplat, pe înțelesul CTC-ului (L18: lipsa configurației / regulilor e explicată, nu tăcută). ok = false = răspunsul
+// nu dovedește cartea (fără carte_id numeric): pentru controler e un rezultat NECUNOSCUT (cheia se păstrează), nu un succes.
 export function descriereRezultat(r) {
-  if (!r || typeof r !== 'object' || r.carte_id == null) return { ok: false, text: 'răspuns neașteptat de la server (fără cartea creată)' }
+  const id = Number(r?.carte_id)
+  if (!r || typeof r !== 'object' || Array.isArray(r) || !Number.isInteger(id) || id <= 0) return { ok: false, text: 'răspuns neașteptat de la server (fără cartea creată)' }
   const p = r.profil ? `${r.profil.cod} v${r.profil.versiune}` : null
   const parti = []
   if (r.configuratie_id != null) parti.push(`configurația v${r.configuratie_versiune} din implicitele profilului ${p}`)
   else if (r.configuratie_lipsa === 'fara_profil') parti.push('fără configurație (nu s-a ales un profil; se configurează din „Schelet carte”)')
+  else if (r.configuratie_lipsa === 'carte_fara_proiect') parti.push(`fără configurație și fără reguli PVLA (cartea nu are proiect în Execuție; profilul ${p} se aplică din „Schelet carte” după legarea proiectului)`)
   else if (r.configuratie_lipsa === 'profil_fara_implicite') parti.push(`fără configurație (profilul ${p} nu are implicite; se configurează din „Schelet carte”)`)
+  else parti.push('fără configurație (motiv necomunicat de server)')
   if (r.reguli_id != null) parti.push(`regulile PVLA v${r.reguli_versiune} din implicitele profilului`)
-  else if (r.configuratie_id != null && r.reguli_lipsa === 'carte_fara_proiect') parti.push('fără reguli PVLA (cartea nu are proiect în Execuție)')
   else if (r.configuratie_id != null && r.reguli_lipsa === 'profil_fara_implicite') parti.push('fără reguli PVLA (profilul nu are implicite de reguli)')
-  return { ok: true, text: `Carte creată: ${parti.join('; ')}.`, carteId: Number(r.carte_id), carte: r.carte || null, cuConfiguratie: r.configuratie_id != null }
+  else if (r.configuratie_id != null) parti.push(`fără reguli PVLA (${r.reguli_lipsa || 'motiv necomunicat de server'})`)
+  return { ok: true, text: `Carte creată: ${parti.join('; ')}.`, carteId: id, carte: r.carte || null, cuConfiguratie: r.configuratie_id != null }
 }
 // decizia după un răspuns (L05): aceeași regulă ca restul CTC — doar 4xx determinist = refuz dovedit; 42501 doar la prima trimitere; CT409 / rețea / 5xx = păstrează.
-// În plus: RPC-ul / tabelul lipsesc (PGRST202 / 42883 cu 4xx = migrarea neaplicată, cererea n-a ajuns la funcție) = refuz dovedit, nimic executat.
+// În plus: RPC-ul / tabelul lipsesc (PGRST202 / 42883 cu 4xx = migrarea neaplicată, cererea n-a ajuns la funcție) = refuz dovedit DOAR la prima trimitere;
+// la o retrimitere dovedește doar că încercarea CURENTĂ n-a executat nimic (prima a putut fi comisă, iar funcția lipsește din cache-ul de schemă) → păstrează.
 export function decizieCreare(error, { trimisaAnterior = false } = {}) {
   const status = Number(error?.status)
-  if (error && esteNeactivat(error) && Number.isInteger(status) && status >= 400 && status < 500 && status !== 408) return { actiune: 'scoate', tip: 'refuz' }
+  if (error && esteNeactivat(error) && Number.isInteger(status) && status >= 400 && status < 500 && status !== 408) {
+    return trimisaAnterior ? { actiune: 'pastreaza', tip: 'necunoscut' } : { actiune: 'scoate', tip: 'refuz' }
+  }
   return decizieIntentie(error, { trimisaAnterior })
 }
 export function mesajRefuzCreare(error) {

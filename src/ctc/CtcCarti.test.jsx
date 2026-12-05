@@ -40,7 +40,7 @@ vi.mock('../lib/supabase.js', () => {
 })
 vi.mock('./CtcCarteDetaliu.jsx', () => ({ default: ({ carteId }) => React.createElement('div', null, `DETALIU CARTE ${carteId}`) }))
 // checklist-ul din template (pasul client de după creare, F1 neschimbat) — ctcDb.js trage CitesteOricePanel (client Supabase real la import): îl înlocuim
-vi.mock('./ctcDb.js', () => ({ populeazaCarte: async (carte) => { fals.populate.push(carte) } }))
+vi.mock('./ctcDb.js', () => ({ populeazaCarte: async (carte) => { fals.populate.push(carte); if (fals.populeazaEsec) throw new Error(fals.populeazaEsec); return { inserate: 1, existente: 0, lipsaInainte: 1 } } }))
 import CtcCarti from './CtcCarti.jsx'
 
 let JSDOM = null
@@ -107,7 +107,7 @@ const baza = ({ scriere = true } = {}) => (nume) => {
   return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
 }
 const pregateste = (o = {}) => {
-  fals.cont = 'cont-A'; fals.rpc = []; fals.inserturi = []; fals.populate = []; fals.eroareTabel = {}
+  fals.cont = 'cont-A'; fals.rpc = []; fals.inserturi = []; fals.populate = []; fals.eroareTabel = {}; fals.populeazaEsec = null
   fals.tabele = {
     ctc_carti: [], v_ctc_carti_progres: [],
     executie_proiecte: [{ id: 3, cod_intern: 'TEST', nume: 'Proiect test', beneficiar: 'Transgaz SA', nr_contract: 'C-7', data_contract: '2026-01-15', contract_id: 77, activ: true }],
@@ -190,6 +190,37 @@ dom('CtcCarti (crearea prin RPC, 20270204b)', () => {
     expect(toate.length).toBe(2)
     expect(toate[1][1]).toEqual(toate[0][1])
     expect(m.text()).toContain('DETALIU CARTE 9')
+  })
+  it(numeDom('checklist-ul din template pică după creare: cartea EXISTĂ, avertismentul rămâne în listă (cu „Deschide cartea”), detaliul nu se deschide singur'), async () => {
+    pregateste()
+    fals.populeazaEsec = 'Inserare poziții: rețea'
+    const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)
+    await deschideFormular(m)
+    await m.scrie(m.camp('Denumire obiectiv'), 'Cartea w')
+    await m.apasa(m.butoane('Creează cartea')[0])
+    expect(fals.populate.map(c => c.id)).toEqual([9])
+    expect(m.text()).toContain('Cartea #9 s-a creat, dar checklist-ul din template nu s-a populat (Inserare poziții: rețea)')
+    expect(m.text()).not.toContain('DETALIU CARTE')
+    await m.apasa(m.butoane('Deschide cartea')[0])
+    expect(m.text()).toContain('DETALIU CARTE 9')
+  })
+  it(numeDom('implicitele nu se pot citi (eroare, nu listă goală): ecranul spune că nu poate previzualiza, NU „profilul nu are implicite”'), async () => {
+    pregateste()
+    fals.eroareTabel.ctc_config_implicite = { code: 'XX000', message: 'boom' }
+    const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)
+    await deschideFormular(m)
+    await m.alege(m.camp('Proiect din Execuție'), '3')
+    expect(m.camp('Profilul cărții').value).toBe('1')
+    expect(m.text()).toContain('Implicitele profilului nu s-au putut citi de pe server')
+    expect(m.text()).not.toContain('nu are implicite pe server')
+  })
+  it(numeDom('cu profil dar FĂRĂ proiect: ecranul spune că cartea se creează fără configurație / reguli (proiectul se leagă apoi)'), async () => {
+    pregateste()
+    const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)
+    await deschideFormular(m)
+    await m.alege(m.camp('Template (beneficiar)'), '10')
+    expect(m.camp('Profilul cărții').value).toBe('1')
+    expect(m.text()).toContain('fără configurație și fără reguli PVLA')
   })
   it(numeDom('refuz dovedit (o singură carte pe proiect): formularul rămâne deschis, deblocat; mesajul serverului; nimic creat'), async () => {
     pregateste()

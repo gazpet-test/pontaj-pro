@@ -3,9 +3,10 @@
 //   * o intenție = O cheie, pentru totdeauna: generată o dată pe formular, scrisă în registrul local (spațiul PREFIX_CARTE_NOUA, carte = 0 = „încă fără carte”)
 //     ÎNAINTE de apel și RECITITĂ (altfel nu se trimite), refolosită la orice retrimitere; înaintea FIECĂREI încercări se scrie momentul ei; tot drumul sub un
 //     lacăt EXCLUSIV pe cheie între taburi (Web Locks); fără lacăt nu se trimite nimic (fail-closed);
-//   * rezultat necunoscut (rețea / 5xx / 408 / fără status) sau CT409 → formularul se ÎNGHEAȚĂ („lamurire”: doar retrimitere identică, aceeași cheie și
-//     aceeași cerere); refuz DOVEDIT (4xx determinist; 42501 doar la prima trimitere) → formularul se deblochează și o corectură primește cheie nouă;
-//   * succes → cheia se blochează în memorie, urma locală se șterge (verificat), rezultatul (cartea) se dă apelantului;
+//   * rezultat necunoscut (rețea / 5xx / 408 / fără status / răspuns 200 FĂRĂ forma așteptată / „RPC lipsă” la o retrimitere) sau CT409 → formularul se
+//     ÎNGHEAȚĂ („lamurire”: doar retrimitere identică, aceeași cheie și aceeași cerere) și lista se RECITEȘTE (peRecitire); refuz DOVEDIT (4xx determinist;
+//     42501 și PGRST202 doar la prima trimitere) → formularul se deblochează și o corectură primește cheie nouă;
+//   * succes (răspuns cu cartea, verificat ÎNAINTE de ștergerea urmei) → cheia se blochează în memorie, urma locală se șterge (verificat), cartea se dă apelantului;
 //   * „Renunță” marchează abandonată (urma rămâne 24 h de la ultima încercare sau până apare în jurnalul serverului ctc_carte_intentii);
 //   * reconcilierea: la pornire / recitire, cheile locale ale contului se caută în jurnalul serverului (rândurile proprii): găsite cu rezultat = cartea
 //     s-a creat mai devreme (anunț + urma ștearsă); negăsite = „de lămurit” (retrimitere identică sau renunțare).
@@ -15,6 +16,7 @@ import { PREFIX_CARTE_NOUA, OPERATIE_CREARE, RPC_CREARE, argumenteCreare, decizi
 
 export const ABANDON_EXPIRA_MS = 24 * 3600 * 1000
 export const MESAJ_NECUNOSCUT = 'Rezultatul creării e necunoscut (rețea / server): cererea rămâne „de lămurit” cu ACEEAȘI cheie; lista cărților se recitește. Nu o repeta cu altă cerere.'
+export const MESAJ_FORMA = 'Serverul a răspuns, dar fără forma așteptată (nu se vede cartea creată): cererea rămâne „de lămurit” cu ACEEAȘI cheie; lista cărților se recitește. Nu o repeta cu altă cerere.'
 export const MESAJ_CONFLICT = 'Cheia acestei creări există deja pe server pentru altă cerere: nimic executat acum; rămâne „de lămurit” până se vede pe server.'
 export const MESAJ_STORAGE = ' Atenție: urma locală a cererii nu s-a putut șterge (storage); rămâne doar pentru reconciliere, fără retrimitere.'
 export const MESAJ_STORAGE_GRAV = ' Atenție: urma locală a cererii nu s-a putut nici șterge, nici marca (storage). NU o retrimite; se reîncearcă la recitire.'
@@ -25,9 +27,10 @@ export const DOMENIU = 0   // „încă fără carte”: registrul local cere o 
 
 // rpc(nume, argumente) → Promise<{ data, error, status }> · citesteJurnal(chei) → Promise<[{ cheie, rezultat }]> (rândurile proprii din ctc_carte_intentii)
 // registru = creeazaRegistruIntentii(storage, PREFIX_CARTE_NOUA) · cont = contul sesiunii · contCurent() → Promise<contul de acum> · blocheaza(nume, fn) → exclusiv între taburi
-// peToast(mesaj, tip) · peSchimbare(fotografie) · peCreata(descriere) — după un succes (cartea creată)
+// peToast(mesaj, tip) · peSchimbare(fotografie) · peCreata(descriere) — după un succes (cartea creată) · peRecitire() — după un rezultat necunoscut / conflict
+// (ecranul recitește lista cărților și cheamă apoi reconciliaza(); cheia rămâne până la un rezultat dovedit)
 export function creeazaControlerCarteNoua({ cont, registru, rpc, citesteJurnal, cheieNoua, contCurent = null, blocheaza = null,
-  peToast = () => {}, peSchimbare = () => {}, peCreata = () => {}, acum = () => Date.now() }) {
+  peToast = () => {}, peSchimbare = () => {}, peCreata = () => {}, peRecitire = () => {}, acum = () => Date.now() }) {
   const st = { stare: 'gata', mesaj: '', deLamurit: [], ocupat: false, formular: null }
   const proprietar = { cont, carte: DOMENIU }
   const blocate = new Set()
@@ -136,10 +139,13 @@ export function creeazaControlerCarteNoua({ cont, registru, rpc, citesteJurnal, 
         let res
         try { res = await rpc(RPC_CREARE, argumenteCreare(intentie)) } catch (e) { res = { error: { message: e?.message || 'rețea' } } }
         const err = res?.error ? { ...res.error, status: res.status } : null
-        const dec = decizieCreare(err, { trimisaAnterior: retrimitere })
+        // succesul se DOVEDEȘTE înaintea ștergerii urmei: un răspuns fără eroare dar fără cartea creată (forma neașteptată) = rezultat NECUNOSCUT, cheia rămâne
+        let d = null, dec
+        if (!err) { d = descriereRezultat(res?.data); dec = d.ok ? { actiune: 'scoate', tip: 'succes' } : { actiune: 'pastreaza', tip: 'necunoscut', forma: true } }
+        else dec = decizieCreare(err, { trimisaAnterior: retrimitere })
         let avert = ''
         if (dec.actiune === 'scoate') { blocate.add(intentie.cheie); avert = persistaDefinitiv(intentie.cheie) }
-        return { res, err, dec, avert }
+        return { res, err, dec, d, avert }
       })
     } catch (_) { return opreste('fara_lacat', MESAJ_FARA_LACAT) }
     if (r.stop === 'ignorat' || ep !== epoca) { inZbor = false; return { efect: 'ignorat' } }
@@ -151,15 +157,13 @@ export function creeazaControlerCarteNoua({ cont, registru, rpc, citesteJurnal, 
       return o
     }
     if (r.stop === 'storage') return opreste('storage', 'Registrul local al cererilor nu se poate scrie: nu trimit (rezultatul n-ar mai putea fi lămurit).')
-    const { res, err, dec, avert } = r
+    const { err, dec, d, avert } = r
     inZbor = false; st.ocupat = false
     if (dec.actiune === 'scoate') st.deLamurit = avert ? st.deLamurit.map(i => (i.cheie === intentie.cheie ? { ...i, terminala: true } : i)) : st.deLamurit.filter(i => i.cheie !== intentie.cheie)
     else if (!st.deLamurit.some(i => i.cheie === intentie.cheie)) st.deLamurit = [...st.deLamurit, { ...intentie, rezultat: 'neconfirmata' }]
     const acelasi = sesiuneFormular != null && st.formular?.sesiune === sesiuneFormular
-    if (!err) {
-      const d = descriereRezultat(res.data)
+    if (dec.tip === 'succes') {
       if (acelasi) { st.formular = null; sesiune++ }
-      if (!d.ok) { peToast('Cartea pare creată, dar răspunsul serverului nu are forma așteptată: lista se recitește.' + avert, 'warn'); emite(); peCreata(null); return { efect: 'succes_neclar' } }
       peToast(d.text + avert, avert ? 'warn' : undefined)
       emite(); peCreata(d); return { efect: 'succes', descriere: d }
     }
@@ -170,9 +174,12 @@ export function creeazaControlerCarteNoua({ cont, registru, rpc, citesteJurnal, 
       peToast(mesajRefuzCreare(err) + avert, 'error')
       emite(); return { efect: 'refuz' }
     }
+    // necunoscut / conflict / formă neașteptată: cheia rămâne, formularul înghețat, lista se recitește (L05: reconcilierea cu serverul, nu cu urma locală)
     if (acelasi) st.formular.faza = 'lamurire'
-    peToast(dec.tip === 'conflict' ? MESAJ_CONFLICT : MESAJ_NECUNOSCUT, 'warn')
-    emite(); return { efect: dec.tip }
+    peToast(dec.tip === 'conflict' ? MESAJ_CONFLICT : dec.forma ? MESAJ_FORMA : MESAJ_NECUNOSCUT, 'warn')
+    emite()
+    try { await peRecitire() } catch (_) { /* recitirea e a ecranului; eșecul ei nu schimbă starea cererii */ }
+    return { efect: dec.tip }
   }
 
   // trimiterea din formular: payload = argumentele deja validate (fără p_cheie); cheia o singură dată pe formular; intenția scrisă ÎNAINTE de apel

@@ -69,6 +69,18 @@ export function clonarePozitii(pozitiiTemplate, tronsoane, carteId) {
   return out
 }
 
+// Cheia unei poziții clonate din template: poziția din template + unitatea (tronson / probă sau niciuna). Pozițiile adăugate de mână (fără
+// template_pozitie_id) nu intră în comparație.
+export const cheiePozitieTemplate = (d) => (d?.template_pozitie_id == null ? null : `${d.template_pozitie_id}|${d.tronson ?? ''}`)
+
+// Pozițiile din template care LIPSESC din checklist-ul cărții (popularea s-a oprit la jumătate — loturi de 200 —, sau n-a rulat): popularea devine
+// idempotentă (se inserează doar acestea), iar detaliul poate arăta „N poziții din template lipsesc”. Pozițiile șterse de mână de CTC apar și ele ca lipsă
+// (CTC decide dacă le vrea înapoi).
+export function pozitiiLipsa(pozitiiTemplate, carte, documenteExistente) {
+  const existente = new Set((documenteExistente || []).map(cheiePozitieTemplate).filter(Boolean))
+  return clonarePozitii(pozitiiTemplate, carte?.tronsoane || [], carte?.id).filter(r => !existente.has(cheiePozitieTemplate(r)))
+}
+
 // Poziții de adăugat când se adaugă ULTERIOR o unitate (tronson/probă) unei cărți existente.
 export function pozitiiPentruUnitate(pozitiiTemplate, unitate, idxUnitate, carteId) {
   const proba = esteProba(unitate)

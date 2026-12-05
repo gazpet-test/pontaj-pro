@@ -129,9 +129,13 @@ describe('rezultatul și refuzurile (L05 / L18)', () => {
     expect(ok.text).toBe('Carte creată: configurația v1 din implicitele profilului transgaz v1; regulile PVLA v1 din implicitele profilului.')
     expect(descriereRezultat({ carte_id: 9, carte: {}, configuratie_lipsa: 'fara_profil' }).text).toMatch(/fără configurație \(nu s-a ales un profil/)
     expect(descriereRezultat({ carte_id: 9, carte: {}, profil: { cod: 'dryx', versiune: 1 }, configuratie_lipsa: 'profil_fara_implicite' }).text).toMatch(/profilul dryx v1 nu are implicite/)
-    expect(descriereRezultat({ carte_id: 9, carte: {}, profil: { cod: 'transgaz', versiune: 1 }, configuratie_id: 3, configuratie_versiune: 1, reguli_lipsa: 'carte_fara_proiect' }).text).toMatch(/fără reguli PVLA \(cartea nu are proiect/)
+    expect(descriereRezultat({ carte_id: 9, carte: {}, profil: { cod: 'transgaz', versiune: 1 }, configuratie_lipsa: 'carte_fara_proiect', reguli_lipsa: 'carte_fara_proiect' }).text)
+      .toMatch(/fără configurație și fără reguli PVLA \(cartea nu are proiect în Execuție; profilul transgaz v1 se aplică din „Schelet carte” după legarea proiectului\)/)
     expect(descriereRezultat({ carte_id: 9, carte: {}, profil: { cod: 'dryy', versiune: 1 }, configuratie_id: 3, configuratie_versiune: 1, reguli_lipsa: 'profil_fara_implicite' }).text).toMatch(/profilul nu are implicite de reguli/)
-    expect(descriereRezultat(null).ok).toBe(false); expect(descriereRezultat({ x: 1 }).ok).toBe(false)
+    expect(descriereRezultat({ carte_id: 9, carte: {} }).text).toMatch(/motiv necomunicat de server/)
+    // fără cartea creată = NU e succes (controlerul păstrează cheia): null, obiect străin, carte_id lipsă / nenumeric / 0, listă
+    for (const r of [null, { x: 1 }, { carte_id: 'abc' }, { carte_id: 0 }, { carte_id: null }, [{ carte_id: 9 }], 'text']) expect(descriereRezultat(r).ok).toBe(false)
+    expect(descriereRezultat({ carte_id: '9' }).ok).toBe(true)
   })
   it('decizia: doar 4xx determinist = refuz; 42501 doar la prima trimitere; CT409 = conflict; rețea / 5xx = necunoscut', () => {
     expect(decizieCreare({ code: '22023', status: 400 })).toEqual({ actiune: 'scoate', tip: 'refuz' })
@@ -142,8 +146,11 @@ describe('rezultatul și refuzurile (L05 / L18)', () => {
     expect(decizieCreare({ message: 'Failed to fetch' })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
     expect(decizieCreare({ code: '22023', status: 503 })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
     expect(decizieCreare(null)).toEqual({ actiune: 'scoate', tip: 'ok' })
-    // RPC-ul lipsă (migrarea neaplicată) cu 404 = cererea n-a ajuns la funcție: refuz dovedit; același cod fără status = necunoscut
+    // RPC-ul lipsă (migrarea neaplicată) cu 404 = cererea n-a ajuns la funcție: refuz dovedit DOAR la prima trimitere; la retrimitere dovedește doar
+    // încercarea curentă (prima a putut fi comisă) = necunoscut; același cod fără status = necunoscut
     expect(decizieCreare({ code: 'PGRST202', status: 404 })).toEqual({ actiune: 'scoate', tip: 'refuz' })
+    expect(decizieCreare({ code: 'PGRST202', status: 404 }, { trimisaAnterior: true })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
+    expect(decizieCreare({ code: '42P01', status: 404 }, { trimisaAnterior: true })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
     expect(decizieCreare({ code: 'PGRST202' })).toEqual({ actiune: 'pastreaza', tip: 'necunoscut' })
   })
   it('mesajele refuzurilor: 42501 generic, CT409, o singură carte pe proiect, neactivat', () => {

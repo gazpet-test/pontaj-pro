@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   slugFisier, numeInZip, calculeazaOrdine, clonarePozitii, pozitiiPentruUnitate, calculeazaBorderou,
-  paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare,
+  paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare, pozitiiLipsa, cheiePozitieTemplate,
 } from './ctcUtil.js'
 
 const T = [
@@ -22,6 +22,26 @@ describe('slugFisier / numeInZip', () => {
     expect(numeInZip(7, 'PVLA săpătură șanț', 'Mal drept')).toBe('007_Mal_drept_PVLA_sapatura_sant.pdf')
     expect(numeInZip(12, 'Autorizație', null)).toBe('012_Autorizatie.pdf')
     expect(numeInZip(3, 'PV probă', numeProba('etanșeitate'))).toBe('003_etanseitate_PV_proba.pdf')
+  })
+})
+
+describe('pozitiiLipsa (popularea idempotentă a checklist-ului)', () => {
+  const carte = { id: 7, tronsoane: ['Mal drept', 'Mal stâng', numeProba('rezistență')] }
+  it('fără documente = toate pozițiile clonate; cu toate = nimic; cu un lot scris la jumătate = exact cele rămase (pe cheia template + unitate)', () => {
+    const toate = clonarePozitii(T, carte.tronsoane, carte.id)
+    expect(pozitiiLipsa(T, carte, [])).toEqual(toate)
+    expect(pozitiiLipsa(T, carte, toate.map((r, i) => ({ ...r, id: i + 1 })))).toEqual([])
+    const primele = toate.slice(0, 4).map((r, i) => ({ ...r, id: i + 1 }))
+    const lipsa = pozitiiLipsa(T, carte, primele)
+    expect(lipsa).toEqual(toate.slice(4))
+    expect(lipsa.length).toBe(toate.length - 4)
+  })
+  it('pozițiile adăugate de mână (fără template_pozitie_id) nu acoperă poziții din template; o unitate nouă în carte = pozițiile ei repetabile lipsesc', () => {
+    const toate = clonarePozitii(T, carte.tronsoane, carte.id).map((r, i) => ({ ...r, id: i + 1 }))
+    expect(pozitiiLipsa(T, carte, [{ id: 99, carte_id: 7, categorie: 'Sudură', denumire_document: 'Tabel execuție suduri', tronson: 'Mal drept' }]).length).toBe(toate.length)
+    const cuUnitate = { ...carte, tronsoane: [...carte.tronsoane, 'Subtraversare'] }
+    expect(pozitiiLipsa(T, cuUnitate, toate).map(r => [r.template_pozitie_id, r.tronson])).toEqual([[3, 'Subtraversare'], [4, 'Subtraversare']])
+    expect(cheiePozitieTemplate({ template_pozitie_id: 3, tronson: null })).toBe('3|'); expect(cheiePozitieTemplate({})).toBe(null)
   })
 })
 

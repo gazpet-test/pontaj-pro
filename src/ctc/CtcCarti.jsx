@@ -6,8 +6,9 @@
 // Crearea (migrarea 20270204b): prin RPC-ul fn_ctc_carte_creeaza, care deschide cartea și, pe un profil cu implicite, îi scrie ATOMIC configurația v1
 // și regulile PVLA v1 din implicitele PROFILULUI (server), cu motivul „implicitele profilului <cod> v<n>” și autorul = cel care creează. Fără profil /
 // profil fără implicite = carte fără configurație (ca azi). Checklist-ul din template rămâne pasul client de după creare (F1, neschimbat).
-// L05: o cheie UUID pe cerere, scrisă local înaintea apelului; rezultat necunoscut = formular înghețat, doar „Retrimite identic” (controlerul
+// L05: o cheie UUID pe cerere, scrisă local înaintea apelului; rezultat necunoscut = formular înghețat, doar „Retrimite identic”, lista recitită (controlerul
 // ctcCarteNouaControler.js, fără React, testat). Fără migrare aplicată (RPC-ul / tabelul lipsesc) ecranul spune „încă neactiv” și NU creează nimic.
+// Fără proiect în Execuție cartea se creează fără configurație / reguli chiar cu profil (serverul: proiect_id ar îngheța NULL); se aplică din „Schelet carte”.
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from '../lib/supabase.js'
@@ -71,30 +72,40 @@ function ChipsUnitati({ valori, onChange, preseturi, prefixFn, placeholder, culo
   )
 }
 
-// previzualizarea implicitelor profilului ales (ce va primi cartea ca configurație v1 / reguli v1), citite de pe server
-function Implicite({ profilVersiuneId, implicite, reguliImplicite, optiuni, areProiect }) {
+// previzualizarea implicitelor profilului ales (ce va primi cartea ca configurație v1 / reguli v1), citite de pe server. Stările citirii sunt DISTINCTE
+// (L12 / L18): 'ok' (lista e adevărul), 'eroare' (nu se poate previzualiza; serverul aplică oricum ce există), 'neactivat' (tabelul lipsește = migrarea
+// neaplicată); o listă goală înseamnă „fără implicite” doar la 'ok'.
+function Implicite({ profilVersiuneId, implicite, implStare, reguliImplicite, reguliStare, optiuni, areProiect }) {
   if (!profilVersiuneId) return <div style={{ fontSize: 12, color: G.muted }}>Fără profil: cartea se creează <b>fără configurație</b> (ca azi); se configurează apoi din „Schelet carte”.</div>
+  if (!areProiect) return <div style={{ fontSize: 12, color: G.yellow }}>Fără proiect în Execuție, cartea se creează <b>fără configurație și fără reguli PVLA</b> chiar cu profil (o configurație ar bloca legarea proiectului mai târziu); implicitele profilului se aplică din „Schelet carte” după legarea proiectului.</div>
+  if (implStare === 'eroare') return <div style={{ fontSize: 12, color: G.red }}>Implicitele profilului nu s-au putut citi de pe server (eroare la încărcare): nu se poate previzualiza ce primește cartea. Reîncarcă pagina; dacă trimiți acum, serverul aplică implicitele care există.</div>
+  if (implStare === 'neactivat') return <div style={{ fontSize: 12, color: G.yellow }}>{MESAJ_NEACTIV}</div>
   const impl = implicitePentru(implicite, profilVersiuneId)
+  if (!impl) return <div style={{ fontSize: 12, color: G.yellow }}>Profilul ales nu are implicite pe server (confirmat): cartea se creează fără configurație și fără reguli (nu e eroare).</div>
   const rz = rezumatImplicite(impl, optiuni)
-  if (!rz) return <div style={{ fontSize: 12, color: G.yellow }}>Profilul ales nu are implicite pe server: cartea se creează fără configurație (nu e eroare).</div>
-  const reg = (reguliImplicite || []).find(r => Number(r.profil_versiune_id) === Number(profilVersiuneId)) || null
+  const reg = reguliStare === 'ok' ? ((reguliImplicite || []).find(r => Number(r.profil_versiune_id) === Number(profilVersiuneId)) || null) : null
   return (
     <div style={{ fontSize: 12, color: G.muted, lineHeight: 1.5 }}>
       <div>Cartea primește la creare <b>configurația v1 din implicitele profilului</b> (motivul se scrie automat; autorul = tu):</div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 14px', marginTop: 4 }}>
-        {rz.numerotare.map(([e, v]) => <div key={e}>Numerotare {e}: <span style={{ color: G.text }}>{v}</span></div>)}
-      </div>
-      <div style={{ marginTop: 4 }}>Setări necunoscute (nedecise de owner, rămân „necunoscut” până la o decizie): <b style={{ color: rz.necunoscute ? G.yellow : G.green }}>{rz.necunoscute}</b> · Volume: {rz.volume.join(', ')}</div>
+      {optiuni ? (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 14px', marginTop: 4 }}>
+            {rz.numerotare.map(([e, v]) => <div key={e}>Numerotare {e}: <span style={{ color: G.text }}>{v}</span></div>)}
+          </div>
+          <div style={{ marginTop: 4 }}>Setări necunoscute (nedecise de owner, rămân „necunoscut” până la o decizie): <b style={{ color: rz.necunoscute ? G.yellow : G.green }}>{rz.necunoscute}</b> · Volume: {rz.volume.join(', ')}</div>
+        </>
+      ) : <div style={{ color: G.yellow, marginTop: 4 }}>Listele de valori nu s-au putut citi: setările nu se pot rezuma aici (serverul le aplică exact din implicite).</div>}
       {rz.sursa && <div style={{ fontSize: 11, color: G.dim }}>{rz.sursa}</div>}
       <div style={{ marginTop: 4 }}>
-        {reg ? (areProiect ? <>Și <b>regulile PVLA v1</b> din implicitele profilului (deciziile owner-ului din catalogul PVLA).</> : <span style={{ color: G.yellow }}>Regulile PVLA nu se scriu fără proiect în Execuție (le cere tabelul lor); alege proiectul sau le salvezi apoi din „Catalog PVLA”.</span>)
-          : <span style={{ color: G.yellow }}>Profilul nu are implicite de reguli PVLA pe server: regulile rămân de salvat din „Catalog PVLA”.</span>}
+        {reguliStare !== 'ok' ? <span style={{ color: G.yellow }}>Implicitele de reguli PVLA nu s-au putut citi: nu se poate spune aici dacă cartea primește reguli (serverul le aplică dacă există).</span>
+          : reg ? <>Și <b>regulile PVLA v1</b> din implicitele profilului (deciziile owner-ului din catalogul PVLA).</>
+            : <span style={{ color: G.yellow }}>Profilul nu are implicite de reguli PVLA pe server (confirmat): regulile rămân de salvat din „Catalog PVLA”.</span>}
       </div>
     </div>
   )
 }
 
-function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profiluri, versiuni, implicite, reguliImplicite, optiuni, poateProfil, showToast }) {
+function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profiluri, versiuni, implicite, implStare, reguliImplicite, reguliStare, optiuni, poateProfil, showToast }) {
   const oferite = useMemo(() => versiuniOferite(profiluri, versiuni), [profiluri, versiuni])
   const [f, setF] = useState(() => {
     const t = templates[0] || null
@@ -134,7 +145,7 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
   return (
     <Modal titlu="➕ Carte tehnică nouă" onClose={() => ctrl.inchide()} latime={680}>
       {faza === 'lamurire' && <div style={{ fontSize: 12.5, color: G.yellow, marginBottom: 10 }}>⏳ Rezultatul creării e necunoscut: cererea se poate doar retrimite IDENTIC (aceeași cheie — serverul nu creează a doua carte) sau lăsa „de lămurit” (Închide).</div>}
-      <Camp label="Proiect din Execuție" hint="Completează automat beneficiarul și contractul. O singură carte pe proiect. Fără proiect: cartea nu primește reguli PVLA și e vizibilă doar conturilor nerestrânse.">
+      <Camp label="Proiect din Execuție" hint="Completează automat beneficiarul și contractul. O singură carte pe proiect. Fără proiect: cartea nu primește configurație / reguli PVLA la creare și o pot deschide doar conturile nerestrânse.">
         <select value={f.proiect_id} disabled={b} onChange={e => alegeProiect(e.target.value)} style={inputSt}>
           <option value="">— fără proiect în Execuție —</option>
           {proiecte.map(p => {
@@ -158,7 +169,7 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
         </Camp>
       </div>
       <div style={{ background: G.card2, border: `1px solid ${G.border}`, borderRadius: 8, padding: '8px 12px', marginBottom: 12 }}>
-        <Implicite profilVersiuneId={f.profil_versiune_id} implicite={implicite} reguliImplicite={reguliImplicite} optiuni={optiuni} areProiect={!!f.proiect_id} />
+        <Implicite profilVersiuneId={f.profil_versiune_id} implicite={implicite} implStare={implStare} reguliImplicite={reguliImplicite} reguliStare={reguliStare} optiuni={optiuni} areProiect={!!f.proiect_id} />
       </div>
       <Camp label="Denumire obiectiv *"><input value={f.denumire_obiectiv} disabled={b} onChange={e => set('denumire_obiectiv', e.target.value)} style={inputSt} placeholder="Punere în siguranță subtraversare râu …" /></Camp>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
@@ -202,61 +213,95 @@ function DeLamurit({ st, ctrl }) {
   )
 }
 
+// citirea unei liste de pe server, cu starea ei ('ok' | 'eroare' | 'neactivat'), nu doar cu lista (eroarea ≠ listă goală, L18)
+async function citireCuStare(fn) {
+  try { return { date: await fn(), stare: 'ok', eroare: null } } catch (e) { return { date: [], stare: esteNeactivatCod(e) ? 'neactivat' : 'eroare', eroare: e?.message || 'eroare' } }
+}
+const esteNeactivatCod = (e) => ['42P01', 'PGRST205'].includes(String(e?.code || ''))
+// toateDupa întoarce [] la 42P01 / PGRST205 (tabelul lipsește): aici deosebim cazul (migrarea neaplicată) de o listă goală reală
+async function toateSauNeactivat(tabel, select, col) {
+  const r = await supabase.from(tabel).select(select).limit(1)
+  if (r.error) { const e = new Error(r.error.message); e.code = r.error.code; throw e }
+  return toateDupa(supabase, tabel, select, col)
+}
+
 export default function CtcCarti({ profile }) {
   const { showToast, ToastEl } = useToast()
+  const cont = profile?.id || null
   const [carti, setCarti] = useState([])
   const [prog, setProg] = useState({})
   const [proiecte, setProiecte] = useState([])
   const [templates, setTemplates] = useState([])
-  const [profil, setProfil] = useState({ profiluri: [], versiuni: [], implicite: [], reguliImplicite: [], optiuni: null, poateProfil: null })
+  const [profil, setProfil] = useState({ profiluri: [], versiuni: [], implicite: [], implStare: 'ok', reguliImplicite: [], reguliStare: 'ok', optiuni: null, poateProfil: null })
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [deschisa, setDeschisa] = useState(null)
   const [ctrlSt, setCtrlSt] = useState(null)
+  const [avertCarte, setAvertCarte] = useState(null)   // { carteId, mesaj }: cartea s-a creat, dar checklist-ul nu (rămâne vizibil până la deschidere / închidere)
   const dupaCreare = useRef(null)
-  const ctrlRef = useRef(null)
-  if (!ctrlRef.current) {
-    ctrlRef.current = creeazaControlerCarteNoua({
-      cont: profile?.id || null, registru: registruLocal(), rpc: rpcReal, citesteJurnal: jurnalCreari, cheieNoua, contCurent, blocheaza: lacatBrowser,
-      peToast: (m, t) => showToast(m, t), peSchimbare: setCtrlSt, peCreata: (d) => dupaCreare.current?.(d),
-    })
-  }
-  const ctrl = ctrlRef.current
+  const recitire = useRef(null)
+  const gen = useRef(0)   // L24: generația încărcării; rezultatele vechi nu se mai aplică
+  // controlerul e al CONTULUI sesiunii: la schimbarea contului (fără remontare) se demontează cel vechi și se face altul (L08 / L24)
+  const ctrl = useMemo(() => creeazaControlerCarteNoua({
+    cont, registru: registruLocal(), rpc: rpcReal, citesteJurnal: jurnalCreari, cheieNoua, contCurent, blocheaza: lacatBrowser,
+    peToast: (m, t) => showToast(m, t), peSchimbare: setCtrlSt, peCreata: (d) => dupaCreare.current?.(d), peRecitire: () => recitire.current?.(),
+  }), [cont])   // showToast stabil (useCallback [])
+  useEffect(() => { setCtrlSt(null); return () => { ctrl.demonteaza() } }, [ctrl])
   const st = ctrlSt || ctrl.stare()
 
   const incarca = useCallback(async () => {
+    const g = ++gen.current
     setLoading(true)
-    const [rC, rG, rP, rT, rPr, rV, rD, rO] = await Promise.all([
+    const [rC, rG, rP, rT, rD, rO, pr, vs, impl, reg] = await Promise.all([
       supabase.from('ctc_carti').select('*').order('updated_at', { ascending: false }),
       supabase.from('v_ctc_carti_progres').select('*'),
       supabase.from('executie_proiecte').select('id, nume, cod_intern, beneficiar, nr_contract, data_contract, contract_id, activ').order('nume'),
       supabase.from('ctc_templates').select('*').eq('activ', true).order('beneficiar_nume'),
-      supabase.from('ctc_profiluri').select('*').order('id'),
-      supabase.from('ctc_profil_versiuni').select('*').order('id'),
       supabase.rpc('fn_ctc_drept', { p_scriere: true }),
       supabase.rpc('fn_ctc_config_optiuni'),
+      // profilurile și implicitele (server, pe pagini până la pagina goală, L23): un cont fără modulul CTC nu le vede (RLS) și creează fără profil, ca azi;
+      // tabelul implicitelor lipsă = migrarea neaplicată ('neactivat'); eroare = 'eroare' (NU „fără implicite”)
+      citireCuStare(() => toateDupa(supabase, 'ctc_profiluri', '*', 'id')),
+      citireCuStare(() => toateDupa(supabase, 'ctc_profil_versiuni', '*', 'id')),
+      citireCuStare(() => toateSauNeactivat('ctc_config_implicite', '*', 'profil_versiune_id')),
+      citireCuStare(() => toateSauNeactivat('ctc_pvla_reguli_implicite', 'profil_versiune_id, sursa', 'profil_versiune_id')),
     ])
+    if (g !== gen.current) return
     const err = rC.error || rG.error || rP.error || rT.error
     if (err) showToast('Eroare la încărcare: ' + err.message, 'error')
+    if (impl.stare === 'eroare') showToast('Implicitele profilului nu s-au putut citi: ' + impl.eroare, 'error')
     setCarti(rC.data || [])
     setProg(Object.fromEntries((rG.data || []).map(g => [g.carte_id, g])))
     setProiecte(rP.data || [])
     setTemplates(rT.data || [])
-    // profilurile și implicitele (server): un cont fără modulul CTC nu le vede (RLS) și creează fără profil, ca azi; implicitele lipsă (migrarea
-    // neaplicată) = listă goală, iar controlerul spune „încă neactiv” la reconciliere / trimitere
-    let implicite = [], reguliImplicite = []
-    try { implicite = await toateDupa(supabase, 'ctc_config_implicite', '*', 'profil_versiune_id') } catch (e) { showToast('Implicitele profilului nu s-au putut citi: ' + e.message, 'error') }
-    try { reguliImplicite = await toateDupa(supabase, 'ctc_pvla_reguli_implicite', 'profil_versiune_id, sursa', 'profil_versiune_id') } catch (_) { reguliImplicite = [] }
-    setProfil({ profiluri: rPr.error ? [] : (rPr.data || []), versiuni: rV.error ? [] : (rV.data || []), implicite, reguliImplicite,
+    setProfil({ profiluri: pr.date, versiuni: vs.date, implicite: impl.date, implStare: impl.stare, reguliImplicite: reg.date, reguliStare: reg.stare,
       optiuni: rO.error ? null : rO.data, poateProfil: rD.error ? null : rD.data === true })
     setLoading(false)
     await ctrl.reconciliaza()
   }, [ctrl])   // showToast e stabil (useCallback []); nu-l punem în deps ca să nu buclăm
-  useEffect(() => { incarca(); return () => { ctrl.demonteaza() } }, [incarca, ctrl])
-  // după o creare reușită: checklist-ul din template (pasul client, ca azi), apoi detaliul cărții; eșecul checklist-ului = cartea există, se repopulează din detaliu
+  useEffect(() => { incarca() }, [incarca])
+  // recitirea cerută de controler după un rezultat necunoscut / conflict: lista cărților de pe server (cartea poate exista), apoi reconcilierea cheilor
+  recitire.current = async () => {
+    const g = gen.current
+    const [rC, rG] = await Promise.all([supabase.from('ctc_carti').select('*').order('updated_at', { ascending: false }), supabase.from('v_ctc_carti_progres').select('*')])
+    if (g !== gen.current) return
+    if (!rC.error) setCarti(rC.data || [])
+    if (!rG.error) setProg(Object.fromEntries((rG.data || []).map(x => [x.carte_id, x])))
+    await ctrl.reconciliaza()
+  }
+  // după o creare reușită: checklist-ul din template (pasul client, ca azi; idempotent), apoi detaliul cărții. Eșecul checklist-ului = cartea EXISTĂ:
+  // avertismentul rămâne vizibil în listă (nu se pierde la schimbarea ecranului), cu deschiderea cărții la cerere; din detaliu se completează din template
   dupaCreare.current = async (d) => {
+    const g = gen.current
     if (!d?.carte) { await incarca(); return }
-    try { await populeazaCarte(d.carte) } catch (e) { showToast('Cartea s-a creat, dar checklist-ul nu s-a populat: ' + e.message + ' (se repopulează din detaliu)', 'warn') }
+    let eroare = null
+    try { await populeazaCarte(d.carte) } catch (e) { eroare = e?.message || 'eroare' }
+    if (g !== gen.current) return
+    if (eroare) {
+      setAvertCarte({ carteId: d.carteId, mesaj: `Cartea #${d.carteId} s-a creat, dar checklist-ul din template nu s-a populat (${eroare}). Deschide cartea și apasă „Completează din template”.` })
+      await recitire.current?.()
+      return
+    }
     setDeschisa(d.carteId)
   }
 
@@ -300,6 +345,13 @@ export default function CtcCarti({ profile }) {
       </div>
       {st.stare === 'neactivat' && <div style={{ fontSize: 12.5, color: G.yellow, marginBottom: 12 }}>{st.mesaj}</div>}
       {st.mesaj && st.stare !== 'neactivat' && <div style={{ fontSize: 12.5, color: G.yellow, marginBottom: 12 }}>⚠ {st.mesaj}</div>}
+      {avertCarte && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12.5, color: G.yellow, background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 8, padding: '8px 12px', marginBottom: 12 }}>
+          <span style={{ flex: 1 }}>⚠ {avertCarte.mesaj}</span>
+          <button onClick={() => { const id = avertCarte.carteId; setAvertCarte(null); setDeschisa(id) }} style={btnMic(G.ctc)}>Deschide cartea</button>
+          <button onClick={() => setAvertCarte(null)} style={btnMic(G.muted)}>✕</button>
+        </div>
+      )}
       <DeLamurit st={st} ctrl={ctrl} />
 
       {loading && <div style={{ padding: 40, textAlign: 'center', color: G.muted }}>Se încarcă…</div>}
@@ -341,7 +393,8 @@ export default function CtcCarti({ profile }) {
 
       {st.formular && (
         <CarteNouaModal key={st.formular.sesiune} ctrl={ctrl} st={st} proiecte={proiecte} templates={templates} proiecteCuCarte={proiecteCuCarte}
-          profiluri={profil.profiluri} versiuni={profil.versiuni} implicite={profil.implicite} reguliImplicite={profil.reguliImplicite} optiuni={profil.optiuni} poateProfil={profil.poateProfil} showToast={showToast} />
+          profiluri={profil.profiluri} versiuni={profil.versiuni} implicite={profil.implicite} implStare={profil.implStare} reguliImplicite={profil.reguliImplicite} reguliStare={profil.reguliStare}
+          optiuni={profil.optiuni} poateProfil={profil.poateProfil} showToast={showToast} />
       )}
     </div>
   )
