@@ -440,7 +440,7 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
   înlocuiește `configImplicita`); profil fără implicite = totul „necunoscut”.
 * `CtcCatalogPvla.jsx`: mesajul regulilor spune că cărțile noi primesc implicitele automat; pe o carte veche se aplică doar după salvare (neschimbat).
 
-### 6.4 Întrebări pentru owner (până la răspuns, în implicite stau `necunoscut`)
+### 6.4 Întrebări pentru owner (până la răspuns, în implicite stau `necunoscut`) — RĂSPUNSE 05.12.2026, vezi §6.6
 
 1. Locul probelor în carte: grupate (Partea III) sau intercalate după unitatea probată? (clientul propunea „intercalate”, varianta unei singure cărți)
 2. Cuplările după proba finală: da / nu? Piesele de închidere (pistonare, astupare) după proba finală: da / nu? (clientul propunea „da / da”)
@@ -465,3 +465,80 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
   verificarea de structură a textului) / pe gărzile de stare. Concurența (cluster dispensabil):
   `supabase/tests/20270204b_…_concurenta.sh` (migrarea NOWAIT vs o versiune de profil necomisă, migrarea nu blochează `fn_ctc_config_noua`, revenirea
   NOWAIT / ROLLBACK, retry cu aceeași cheie, altă cerere pe cheie, unicitatea pe proiect, accesul retras la retry și la o cheie așteptată).
+
+## 6.6 Implicitele v2 ale profilului Transgaz + unicitatea checklist-ului (migrarea `20270206a_ctc_implicite_v2_checklist_unic`, NEAPLICATĂ; PR-BD, 05.12.2026)
+
+Răspunsurile owner-ului (05.12.2026) la întrebările §6.4: **1 + 2** → `locul_probelor = intercalate`, `cuplari_dupa_proba_finala = da`,
+`inchidere_dupa_proba_finala = da`; **3–7** rămân `necunoscut` în implicite (diferă de la un proiect la altul; CTC le alege pe fiecare carte); **8** confirmat
+(cărțile existente nu se mută, D15); **9** confirmat (carte fără proiect = fără configurație / reguli la creare; se aplică din „Schelet carte” după legarea
+proiectului); **10** varianta A (migrare separată pentru unicitatea checklist-ului). Numărul: `20270206a` (`20270203a` / `20270204a` = Izometrie, `20270204b` = #1284 pe
+main, `20270205a` = S4b #1286). Ordinea față de 20270205a rămâne la coordonator: ambele cer lista EXACTĂ a funcțiilor `fn_ctc_` (a doua aplicată trebuie să le
+cunoască pe ale primei).
+
+### 6.6.1 Ce intră în BD
+
+* **`ctc_config_implicite` versionat**: coloana `versiune integer NOT NULL` (CHECK ≥ 1, FĂRĂ default după adăugare: versiunile se scriu explicit), PK →
+  `(profil_versiune_id, versiune)`. Rândul v1 (seed-ul 20270204b) rămâne NEATINS (primește `versiune = 1` prin DEFAULT la `ADD COLUMN`, apoi DEFAULT-ul e scos; niciun
+  UPDATE / DELETE: trigger-ele de refuz rămân cum sunt). Rândul **v2** = v1 cu cele 3 decizii, numerotarea / volumele identice, `sursa` = decizia din 05.12.2026.
+  O decizie viitoare „pentru toate cărțile” = rând nou, versiunea următoare, prin migrare (istoricul rămâne).
+* **`v_ctc_config_implicite_active`** (vedere, `security_invoker = on`, SELECT doar `authenticated`): implicitele ACTIVE ale fiecărei versiuni de profil = ULTIMA
+  versiune (`DISTINCT ON (profil_versiune_id) … ORDER BY versiune DESC`). Singura definiție (L19), folosită de `fn_ctc_carte_creeaza` și de ecran (Carte nouă,
+  Schelet carte citesc vederea, nu tabelul).
+* **`fn_ctc_carte_creeaza`** (20270204b): corpul VERBATIM în afara a două blocuri marcate `-- >>> 20270206a` / `-- <<< 20270206a`: implicitele se citesc prin vedere;
+  motivul configurației devine „implicitele profilului <cod> v<n> **(implicite v<k>)**”, răspunsul primește `implicite_versiune` (NULL fără configurație);
+  regulile PVLA (S4a, neversionate) păstrează motivul profilului. Semnătura, drepturile, DEFINER, calea, structura PRE → ÎNCADRARE → RETRY → FINAL → handler:
+  neschimbate (proba verifică textual diferența față de 20270204b: exact 4 linii înlocuite, restul marcat).
+* **Unicitatea checklist-ului (L16)**: index UNIC parțial `ctc_documente_carte_template_unitate_uq (carte_id, template_pozitie_id, tronson) NULLS NOT DISTINCT
+  WHERE template_pozitie_id IS NOT NULL` — o singură poziție din template pe (carte, poziție, unitate); `tronson NULL` = poziția generală (de aceea NULLS NOT
+  DISTINCT); pozițiile adăugate de mână (fără `template_pozitie_id`) nu intră. **PREFLIGHT** (L14, sub lock): dublurile EXISTENTE pe această cheie = migrarea refuză
+  fail-closed (`DUBLURI_CHECKLIST: N grupuri …`, cu primele 20 de grupuri și id-urile rândurilor); NU se șterg automat — omul decide pe preview-ul §2
+  (`supabase/tests/20270206a_…_preview.sql`), apoi se reia.
+* **`fn_ctc_checklist_completeaza(carte_id, pozitii jsonb)`** → jsonb — RPC SECURITY DEFINER: primește de la ecran lista `[{template_pozitie_id, tronson, ordine}]`
+  (clonarea din template rămâne O definiție, în client: `ctcUtil.clonarePozitii` / `pozitiiLipsa`; serverul nu o dublează), VALIDEAZĂ forma (listă ≤ 5000, exact cele
+  3 chei, întregi / text / null, fără dubluri în cerere) și starea (poziția e a template-ului cărții; unitatea e una din `ctc_carti.tronsoane` sau NULL; o poziție
+  nerepetabilă nu are unitate; cartea are template), COPIAZĂ conținutul din template (`categorie`, `denumire_document`, `obligatoriu`; `status = lipsa`, sursa /
+  bucket-ul din DEFAULT-urile 20260930h) și inserează cu `ON CONFLICT (carte_id, template_pozitie_id, tronson) WHERE template_pozitie_id IS NOT NULL DO NOTHING`
+  (PostgREST nu poate ținti indexul parțial). Idempotent prin construcție: retry = 0 inserate; fără cheie de intenție (nu e cantitate / bani / mail, L04; rezultatul
+  e determinat de stare). Răspunsul: `carte_id`, `cerute`, `inserate`, `existente_template`, `ids`. **Dreptul** = EXACT regula politicii de INSERT pe
+  `ctc_documente_carte` (20260930h: owner sau steagul `can_access_ctc` = `fn_ctc_carte_creare_drept`; `$pre$` verifică pe deparsare că WITH CHECK-ul ei e identic cu cel
+  al `ctc_carti_insert`) + accesul la proiectul cărții (`fn_executie_proiect_permis(proiect, false)`; fără proiect = doar conturile nerestrânse). Refuz generic 42501,
+  fără oracol (carte inexistentă = carte nepermisă; dreptul înaintea validărilor). **Lock-uri** (L01 / L06): cartea `FOR UPDATE` (părintele, întâi — aceeași ordine ca
+  `fn_ctc_config_noua`) → KEY SHARE pe pozițiile template-ului (FK) → INSERT (indexul unic așteaptă o inserare necomisă a aceleiași poziții). PRE → ÎNCADRARE →
+  FINAL → handler (accesul retras în timpul cererii = 42501, nimic scris).
+* **Migrarea**: 2 LOCK-uri statice NOWAIT (`ACCESS EXCLUSIVE` pe `ctc_config_implicite` — ALTER TABLE, 1 rând; `SHARE ROW EXCLUSIVE` pe `ctc_documente_carte` —
+  CREATE INDEX cere SHARE, preflight-ul sub lock), plafonul standard 5000. Nicio dată existentă modificată. **Revenirea**: scoate RPC-ul, vederea, indexul, rândul v2
+  (singura ștergere; trigger-ul de refuz scos și repus identic, DROP / CREATE TRIGGER), coloana (PK înapoi pe `profil_versiune_id`), pune la loc corpul 20270204b al
+  `fn_ctc_carte_creeaza` VERBATIM (md5 din DETALII 20270204b); refuză cu alte versiuni de implicite decât v1 + v2, cu structura schimbată sau cu obiecte străine care
+  depind de vedere / RPC / index; NU refuză pentru cărțile create pe implicitele v2 sau pentru checklist-urile completate prin RPC (rămân: sunt date ale cărții).
+  Revenirea 20270204b refuză cât 20270206a e aplicată (structura / corpul diferă) — se revine întâi 20270206a.
+
+### 6.6.2 Codurile de eroare pentru ecran (completarea checklist-ului)
+
+| Cod | Când |
+|---|---|
+| 42501 | fără dreptul de scriere pe checklist (nici owner, nici steag), carte nepermisă / inexistentă pentru un cont restrâns, carte fără proiect la un cont restrâns; fără cont logat; accesul retras în timpul cererii |
+| 22023 | forma cererii (nu e listă, chei lipsă / în plus, tipuri greșite, peste 5000, dubluri în cerere), poziția nu e a template-ului cărții, unitatea nu e a cărții, poziție nerepetabilă cu unitate, cartea fără template |
+| 23505 | DOAR pe calea veche (inserare directă): aceeași poziție din template pe aceeași unitate (indexul unic rămâne garanția pe orice cale, L07) |
+| PGRST202 / 42P01 | migrarea neaplicată → ecranul spune „încă neactiv” și NU scrie nimic (nu cade pe inserarea directă); vederea lipsă = implicitele „indisponibile”, nu „profil fără implicite” |
+| 200 fără forma așteptată | răspuns fără `inserate` / `carte_id` numerice → necunoscut: checklist-ul se recitește, nimic afirmat |
+
+### 6.6.3 Ecranul (PR-ecran #1285, după 20270206a)
+
+* `ctcDb.populeazaCarte` / `adaugaUnitate`: rândurile de clonat (calculate în client, ca azi) merg prin `fn_ctc_checklist_completeaza`, nu prin inserarea directă;
+  dublurile nu mai pot apărea (lacătul între taburi și raportarea dublurilor dispar; detaliul păstrează o verificare defensivă a dublurilor pe datele citite).
+* `CtcCarti.jsx` / `CtcScheletCarte.jsx`: implicitele se citesc din `v_ctc_config_implicite_active` (o linie pe versiune de profil; `versiune` afișabilă); vederea lipsă =
+  stare „neactivat” (migrarea 20270206a neaplicată), nu „profil fără implicite”.
+
+### 6.6.4 Probe
+
+* `scripts/pglite/test_ctc_implicite_v2_local.mjs` (baza = lanțul real până la 20270204b): validatorul (5000 / 2000), LOCK-urile statice (setul de zi din text),
+  structura ambelor RPC-uri, corpul 20270204b VERBATIM (revenire) / cu doar liniile marcate schimbate (migrare), amprentele (19) = corpurile din textul migrărilor,
+  STRUCTURA 20270204b = blocul din revenirea 20270204b, DETALII / STRUCTURA 20270206a generate, POLITICI_DOC_MD5 pe scheletul verbatim, aplicarea + dry-run
+  (`supabase/tests/20270206a_…_dryrun.sql`: t_drept — paritatea dreptului cu politica pe 8 conturi, 23505 pe inserarea directă, pozițiile de mână libere —,
+  t_implicite — vederea = v2, cartea nouă primește v2, profiluri cu 0 / 1 / 3 versiuni —, t_checklist — 4 rânduri calculate de mână, retry 0, reinserarea unei
+  poziții șterse, 14 refuzuri fără urme —, t_in_timpul), regresiile 20270130b / 20270131a / 20270201a, dry-run-ul 20270204b = depășit (pică pe fixtura lui, fără
+  urme), preview (25 amprente egal, 0 dubluri), manifestul L15 = lista revizuită, refuzurile (inclusiv DUBLURI_CHECKLIST), aplicare → revenire → reaplicare,
+  mutanți (comportamentali / structurali / pe gărzi). Concurența (cluster dispensabil): `supabase/tests/20270206a_…_concurenta.sh` — migrarea NOWAIT sub un rând de
+  checklist necomis / sub o citire a implicitelor necomisă, migrarea nu blochează citirea checklist-ului, revenirea NOWAIT, două completări simultane (0 inserate,
+  fără dubluri), completarea vs inserarea directă (23505), două inserări directe (ROLLBACK → a doua trece), accesul retras cât completarea așteaptă (42501 generic),
+  crearea pe profil = implicitele v2.
