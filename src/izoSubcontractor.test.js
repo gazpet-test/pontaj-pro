@@ -64,6 +64,17 @@ describe('PR6 — parser unic / identitate reală / intenție',()=>{
     const stub=await citesteCentralizator(fisierCu({F14:{t:'z'}}),'T1')
     expect(stub.rows.map(r=>r.tip_rand)).toEqual(['teava']);expect(stub.rows[0].sarja).toBeNull()
   })
+  it('Jak r4 P2: formula MATRICEALĂ cu o celulă secundară fără rezultat = refuz (fișier XLSX efectiv); matricea complet calculată trece',async()=>{
+    const fisierCu=celule=>{const w=workbook([{r:14,serie:'S1',cant:12,tronson:'T1'},{r:15,serie:'S2',cant:12,tronson:'T1'}]);Object.assign(w.Sheets.CENTRALIZATOR,celule)
+      return fisier('c.xlsx',XLSX.write(w,{type:'array',bookType:'xlsx'}))}
+    const f=fisierCu({G14:{t:'n',f:'ROW(G14:G15)',F:'G14:G15',v:14},G15:{t:'n',F:'G14:G15'}})
+    // dovada scenariului: fără garda nouă payload-ul ar fi [14, null] (celula secundară lipsește la citire)
+    const brut=XLSX.read(await f.arrayBuffer(),{type:'array',sheetStubs:true,cellFormula:true}).Sheets.CENTRALIZATOR
+    expect(brut.G14.F).toBe('G14:G15');expect(brut.G15?.v).toBeUndefined()
+    await expect(citesteCentralizator(f,'T1')).rejects.toThrow('Rândul 15, coloana G: formulă matriceală (G14:G15) fără rezultat')
+    const ok=await citesteCentralizator(fisierCu({G14:{t:'n',f:'ROW(G14:G15)',F:'G14:G15',v:14},G15:{t:'n',F:'G14:G15',v:15}}),'T1')
+    expect(ok.rows.map(r=>r.lungime_m)).toEqual([14,15])
+  })
   it('Jak r1 P1: registrul local are O INTRARE PE INTENȚIE (UUID); scriere verificată prin recitire; ștergerea atinge doar intenția proprie',()=>{
     const m=new Map(),s={get length(){return m.size},key:i=>[...m.keys()][i]??null,getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}
     const i=(c,t)=>({user:'u1',proiect:1,tronson:10,faza:'rpc',creat_la:t,payload:{p_cheie:c}})

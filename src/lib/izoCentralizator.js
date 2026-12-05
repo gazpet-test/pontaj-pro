@@ -65,6 +65,20 @@ export function parseCentralizator(workbook, { strict = false } = {}) {
   const ref = sheet['!ref'] || 'A1:O500'
   const range = XLSX.utils.decode_range(ref)
   if (strict && range.e.r > 5012) throw new Error('Centralizatorul depășește limita de 5000 rânduri')
+  // strict (Jak r4 P2): o formulă MATRICEALĂ își ține formula doar în celula de origine (`F` = intervalul); celulele secundare fără rezultat salvat
+  // pot lipsi complet la citire → fiecare celulă din fiecare interval matriceal trebuie să existe și să aibă rezultat, altfel refuz
+  if (strict) {
+    for (const [adresa, cell] of Object.entries(sheet)) {
+      if (adresa.startsWith('!') || !cell || typeof cell.F !== 'string') continue
+      const iv = XLSX.utils.decode_range(cell.F)
+      for (let rr = iv.s.r; rr <= iv.e.r; rr++) for (let cc = iv.s.c; cc <= iv.e.c; cc++) {
+        const x = sheet[XLSX.utils.encode_cell({ r: rr, c: cc })]
+        if (!x || x.t === 'z' || x.v === undefined) {
+          throw new Error(`Rândul ${rr + 1}, coloana ${XLSX.utils.encode_col(cc)}: formulă matriceală (${cell.F}) fără rezultat calculat; deschide fișierul în Excel, salvează-l și încarcă-l din nou`)
+        }
+      }
+    }
+  }
 
   // Validare header R12 (rândul 12 1-indexed = row 11 zero-indexed)
   const headerR12C1 = sheet['A12']
