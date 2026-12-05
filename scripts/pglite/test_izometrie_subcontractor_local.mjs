@@ -35,6 +35,17 @@ const sha = 'a'.repeat(64), excelSha = 'b'.repeat(64)
 const row = { tip_rand: 'teava', lot: null, serie_unica: 'SERIE', tip: 'L360', dimensiune: '610x8', sarja: 'SARJA', lungime_m: 12,
   sudura_cod: 'T1S1', sudura_refacuta: false, sudura_sant_pending: false, pm_cod: null, pa_ut_cod: null, ut_cod: null, observatii: null, unghi_curba: null, import_metadata: null }
 const COD = '30_GAZ_CTG1_DWG_00027'
+// Definiția indexului din producție (pg_get_indexdef, aceeași în dumpul schemei clonei 176): sursa independentă a fixturii.
+const UQ_DOC = 'CREATE UNIQUE INDEX uq_pachete_lansare_doc ON public.executie_pachete_lansare USING btree (proiect_id, numar_document, revizie)'
+// Garda r6 (pg_constraint, contype = 'u'), păstrată ca martor: trebuie să PICE pe forma reală (index), cum a picat pe clonă.
+const GARDA_R6 = `DO $g$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.executie_pachete_lansare'::regclass AND contype = 'u'
+          AND conkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid = conrelid AND attname = 'proiect_id'),
+                             (SELECT attnum FROM pg_attribute WHERE attrelid = conrelid AND attname = 'numar_document'),
+                             (SELECT attnum FROM pg_attribute WHERE attrelid = conrelid AND attname = 'revizie')]::smallint[]) THEN
+    RAISE EXCEPTION '20270207a: numerotarea / unicitatea pachetelor lipsesc sau difera';
+  END IF;
+END $g$;`
 const args = (rows = [row], key = KEY, code = COD + '_rev_2', rev = 2) =>
   [10, code, rev, 'Firma test', '1/10/pdf.pdf', 'pdf.pdf', sha, '1/10/excel.xlsx', 'excel.xlsx', excelSha, JSON.stringify(rows), key]
 const call = (db, a = args()) => db.query(`SELECT public.fn_sud_subcontr_pachet_creeaza($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::uuid) AS r`, a)
@@ -55,8 +66,9 @@ ALTER TABLE public.executie_proiecte ADD COLUMN prefix_cod_document text NOT NUL
 ALTER TABLE public.executie_pachete_lansare ADD COLUMN numar_document integer,
   ADD COLUMN status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','trimis_aprobare','aprobat','respins','lansat','finalizat')),
   ADD COLUMN nr_tevi integer NOT NULL DEFAULT 0, ADD COLUMN total_lungime_m numeric(10,2) NOT NULL DEFAULT 0,
-  ADD COLUMN nr_pending_sant integer NOT NULL DEFAULT 0,
-  ADD CONSTRAINT executie_pachete_lansare_proiect_id_numar_document_revizie_key UNIQUE (proiect_id, numar_document, revizie);
+  ADD COLUMN nr_pending_sant integer NOT NULL DEFAULT 0;
+-- forma REALĂ din producție / dumpul clonei: INDEX unic (nu constrângere în pg_constraint) — r7: proba pe clona 176 a picat pe garda veche
+${UQ_DOC};
 ALTER TABLE public.executie_pachete_lansare ALTER COLUMN revizie SET DEFAULT 0, ALTER COLUMN revizie SET NOT NULL;
 ALTER TABLE public.executie_tevi ADD COLUMN sudura_sant_pending boolean NOT NULL DEFAULT false, ADD COLUMN import_metadata jsonb,
   ALTER COLUMN unghi_curba TYPE text, ALTER COLUMN lungime_m TYPE numeric(8,3),
@@ -100,6 +112,20 @@ assert(MIG.includes(`('public.fn_executie_assign_numar_document()','${md5(corpTr
 assert.equal(await scalar(db, 'SELECT cod_document_full FROM public.executie_pachete_lansare WHERE numar_document = 3'), '30_GAZ_CTG1_DWG_00003')
 ok(true, 'schelet: triggerul real de numerotare (dump) = amprenta din PRE; codul = prefix + 5 cifre')
 
+// r7: unicitatea antetului în fixtură are forma producției — index unic, fără constrângere — și garda veche (pg_constraint) pică pe ea
+assert.equal(await scalar(db, "SELECT pg_get_indexdef('public.uq_pachete_lansare_doc'::regclass)"), UQ_DOC)
+assert.equal(Number(await scalar(db, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.executie_pachete_lansare'::regclass AND contype = 'u'")), 0)
+assert.deepEqual((await db.query(`SELECT tgtype, tgenabled, tgqual IS NULL AS fara_when, tgnargs FROM pg_trigger
+  WHERE tgrelid = 'public.executie_pachete_lansare'::regclass AND tgname = 'tg_pachete_lansare_assign_numar'`)).rows, [{ tgtype: 7, tgenabled: 'O', fara_when: true, tgnargs: 0 }])
+const gardaR7 = (() => {
+  const a = MIG.indexOf('  -- numerotarea: triggerul exact'), b = MIG.indexOf("lipsesc sau difera';\n  END IF;", a)
+  assert(a > 0 && b > a, 'garda numerotării în PRE')
+  return 'DO $g$ BEGIN\n' + MIG.slice(a, b + "lipsesc sau difera';\n  END IF;".length) + '\nEND $g$;'
+})()
+await assert.rejects(db.exec(GARDA_R6), /numerotarea \/ unicitatea/)
+await db.exec(gardaR7)
+ok(true, 'r7: fixtura = indexul unic al producției (pg_get_indexdef identic, 0 constrângeri UNIQUE, trigger tgtype 7 / O); garda r6 pică, garda r7 trece')
+
 const stampSql = ['', '_e3', '_e3b', '_e4', '_e4b'].map(s => `DO $s$ BEGIN EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti${s}_definitii() IS %L','porti${s}='||public.fn_izo_porti${s}_definitii()); END $s$;`).join('\n')
 await db.exec(stampSql)
 // L15 v2 real: aceeași definiție de catalog ca runnerul (scripts/amprenta_globala_v2.sql), fără înlocuire prin regex SQL.
@@ -140,7 +166,27 @@ for (const [opt, motiv] of [
   [{ setup: `COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS 'alterat';` }, /portile Izometrie/],
   [{ setup: `CREATE OR REPLACE FUNCTION public.fn_sud_doc_fisier_ok(p_proiect bigint, p_tronson bigint, p_path text) RETURNS boolean LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$ SELECT true $f$;` }, /dependente modificate/],
   [{ setup: `ALTER TABLE public.executie_pachete_lansare DISABLE TRIGGER tg_pachete_lansare_assign_numar;` }, /numerotarea/],
-  [{ setup: `ALTER TABLE public.executie_pachete_lansare DROP CONSTRAINT executie_pachete_lansare_proiect_id_numar_document_revizie_key;` }, /numerotarea/],
+  // r7: indexul unic — lipsă sau oricare abatere de la forma producției = refuz
+  ...[
+    '',
+    ' WHERE revizie >= 0',
+    ' INCLUDE (tronson_id)',
+  ].map(sufix => [{ setup: `DROP INDEX public.uq_pachete_lansare_doc;` + (sufix ? ` ${UQ_DOC}${sufix};` : '') }, /numerotarea/]),
+  ...[
+    'CREATE INDEX x ON public.executie_pachete_lansare (proiect_id, numar_document, revizie)',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, revizie, numar_document)',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, numar_document)',
+    // 3 coloane în pg_index, dar revizie doar INCLUDE (indnkeyatts = 2): unicitate pe (proiect, număr), nu pe revizie
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, numar_document) INCLUDE (revizie)',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, tronson_id, revizie)',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, numar_document, tronson_id)',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (tronson_id, numar_document, revizie)',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, numar_document, revizie, tronson_id)',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, numar_document, (revizie + 0))',
+    'CREATE UNIQUE INDEX x ON public.executie_pachete_lansare (proiect_id, numar_document DESC, revizie)',
+    'ALTER TABLE public.executie_pachete_lansare ADD CONSTRAINT x UNIQUE (proiect_id, numar_document, revizie) DEFERRABLE',
+  ].map(alt => [{ setup: `DROP INDEX public.uq_pachete_lansare_doc; ${alt};` }, /numerotarea/]),
+  [{ setup: `UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'public.uq_pachete_lansare_doc'::regclass;` }, /numerotarea/],
   [{ setup: `ALTER TABLE public.executie_tevi DROP COLUMN import_metadata;` }, /coloane lipsa/],
   [{ setup: `ALTER FUNCTION public.fn_executie_assign_numar_document() SECURITY INVOKER;` }, /dependente modificate/],
 ]) {
@@ -148,6 +194,13 @@ for (const [opt, motiv] of [
   assert(r.error && motiv.test(r.error.message), JSON.stringify(opt) + ' → ' + r.error?.message); await absent()
 }
 ok(true, 'PRE refuză: fără marcaj / plafon / amprentă globală, porți alterate, callee / trigger / unicitate / coloană schimbate; nimic creat')
+ok(true, 'r7: indexul unic lipsă / parțial / INCLUDE (și revizia doar INCLUDE) / neunic / altă ordine / altă coloană pe fiecare poziție / 2 sau 4 coloane / expresie / DESC / DEFERRABLE / invalid = refuz')
+// forma alternativă: constrângere UNIQUE imediată pe aceleași coloane (are același index în pg_index) e acceptată
+const rc = await runner(MIG, { final: 'ROLLBACK', setup: `DROP INDEX public.uq_pachete_lansare_doc;
+  ALTER TABLE public.executie_pachete_lansare ADD CONSTRAINT executie_pachete_lansare_doc_key UNIQUE (proiect_id, numar_document, revizie);` })
+assert.ifError(rc.error); await absent()
+assert.equal(await scalar(db, "SELECT pg_get_indexdef('public.uq_pachete_lansare_doc'::regclass)"), UQ_DOC)
+ok(true, 'r7: constrângerea UNIQUE echivalentă e acceptată; după ROLLBACK fixtura are din nou indexul producției')
 
 let r = await runner(MIG, { final: 'ROLLBACK' }); assert.ifError(r.error); await absent()
 ok(true, 'aplicare urmată de ROLLBACK nu lasă obiecte')

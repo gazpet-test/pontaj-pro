@@ -73,8 +73,10 @@ tabelul pachetelor e în perimetrul porților).
 - Runner: `scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale`; lista L15:
   `supabase/tests/20270207a_izometrie_subcontractor_pachet.l15.obiecte.tsv` (PG17; doar obiecte create, nimic pe `executie_*` / storage / `fn_izo_*`).
 - PRE: protocolul runnerului, coliziune, amprentele md5 ale callee-urilor (`fn_sud_drept`, `fn_sud_doc_fisier_ok`, `fn_sud_subcontr_marcheaza`,
-  `fn_izo_lock_partajat`) și ale triggerului de numerotare, triggerul exact (BEFORE INSERT pe rând, fără WHEN), UNIQUE (proiect, număr, revizie),
-  coloanele folosite, porțile verzi. POST: corp / owner / DEFINER / search_path / ACL / RLS / politica exacte, cele 5 ștampile recalculate
+  `fn_izo_lock_partajat`) și ale triggerului de numerotare, triggerul exact (BEFORE INSERT pe rând, fără WHEN, activ), unicitatea
+  (proiect, număr, revizie) — în producție e INDEXUL unic `uq_pachete_lansare_doc`, nu o constrângere: PRE verifică în `pg_index` forma exactă
+  (unic, btree, fără predicat / expresii / INCLUDE, cele 3 coloane în ordine, ASC, valid, imediat; numele nu contează, o constrângere UNIQUE
+  echivalentă e acceptată), coloanele folosite, porțile verzi. POST: corp / owner / DEFINER / search_path / ACL / RLS / politica exacte, cele 5 ștampile recalculate
   (regula porților: funcția DEFINER scrie în tabelele E4 și cheamă `fn_izo_lock_partajat`), porțile verzi. Ștampilele nu se schimbă de fapt
   (obiectele noi sunt în afara perimetrului amprentat — verificat cu porțile reale în proba PGlite).
 - Revenirea: `supabase/revenire/20270207a_…_ROLLBACK.sql`, plafon 2000, fără amprentă globală; verifică obiectele exacte (corpul, politica, structura
@@ -88,12 +90,15 @@ tabelul pachetelor e în perimetrul porților).
 
 **Atenție la clonă**: corpul triggerului de numerotare nu există în migrările din repo; amprenta lui vine din dumpul schemei clonei
 (`scripts/pglite/fixturi/fn_executie_assign_numar_document_clona.sql`). Dacă producția are alt corp, PRE refuză (fail-closed) — se verifică întâi
-pe clonă.
+pe clonă. **Runda 7**: proba pe clona 176 (manifest cu ROLLBACK) a picat pe garda veche, care căuta unicitatea în `pg_constraint`; fixtura PGlite
+o crease ca CONSTRAINT, de aceea testele treceau. Acum fixtura reproduce indexul real (`pg_get_indexdef` identic cu producția), iar testul
+arată că garda veche pică pe el.
 
 ## Probe (locale, fără BD reală)
 
-- `node scripts/pglite/test_izometrie_subcontractor_local.mjs` — 86 de verificări (după review r1: + alt apelant CU drept pe aceeași cheie,
-  + 11 abateri de structură / drepturi prinse de revenire înaintea DROP-ului, + 2 mutanți POST de structură): PRE (9 refuzuri), aplicare / ROLLBACK / manifest L15 exact /
+- `node scripts/pglite/test_izometrie_subcontractor_local.mjs` — 89 de verificări (după review r1: + alt apelant CU drept pe aceeași cheie,
+  + 11 abateri de structură / drepturi prinse de revenire înaintea DROP-ului, + 2 mutanți POST de structură; r7: fixtura = indexul unic real,
+  garda r6 pică pe el, 15 abateri ale indexului refuzate, constrângerea echivalentă acceptată): PRE (23 de refuzuri), aplicare / ROLLBACK / manifest L15 exact /
   revenire / re-aplicare / coliziune; drepturi (alt MP, fără drept, auth NULL, viewer, tronson inexistent); forma rândurilor; fișierele;
   identitatea (9 forme greșite + „există deja”); fluxul; mutanți comportamentali (fără garda de flux, fără prefix, fără „există deja”, fără
   zecimale, fără hash, trigger târziu care rescrie codul, numerotare schimbată); anon / service_role; succes + idempotență; RLS pe intenții;
@@ -132,7 +137,7 @@ ale producției nu sunt în schelet (le exercită dry-run-ul pe clonă); fără 
 | L13 | Regex ancorat `([0-9]{5})$` + comparație exactă cu forma completă; teste pozitive și negative. |
 | L14 | O tranzacție prin runner; PRE / POST; revenirea cu LOCK NOWAIT înaintea verificării „fără date”; apply → revenire → re-apply testat. |
 | L15 | Amprente md5 pe callee + trigger, triggerul exact, ACL / RLS / politică exacte în POST, listă L15 exactă, porți PRE / POST. |
-| L16 | Unicitatea antetului = UNIQUE existent (proiect, număr, revizie); cheia intenției = PK; marcajul = indexul activ existent. |
+| L16 | Unicitatea antetului = indexul unic existent `uq_pachete_lansare_doc` (proiect, număr, revizie), verificat exact în PRE; cheia intenției = PK; marcajul = indexul activ existent. |
 | L17 | Lungimea: fără rotunjire tăcută (> 3 zecimale = refuz pe server și în ecran, cu rândul din Excel). |
 | L18 | Eroare ≠ gol: lista pachetelor / marcajelor arată eroarea, nu „niciun pachet”; statusurile RPC pe listă albă. |
 | L19 | Parserul și maparea rândurilor = o singură definiție (`src/lib/izoCentralizator.js`), folosită de ambele importuri; validările fișierelor = RPC-ul existent. |

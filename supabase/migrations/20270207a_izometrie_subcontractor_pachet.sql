@@ -52,14 +52,24 @@ BEGIN
       OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres') THEN
     RAISE EXCEPTION '20270207a: dependente modificate fata de sursele revizuite';
   END IF;
-  -- numerotarea: triggerul exact (BEFORE INSERT, pe rând, fără WHEN, activ) + unicitatea (proiect_id, numar_document, revizie)
+  -- numerotarea: triggerul exact (BEFORE INSERT, pe rând, fără WHEN, activ) + unicitatea (proiect_id, numar_document, revizie).
+  -- Unicitatea în producție = INDEXUL unic uq_pachete_lansare_doc (CREATE UNIQUE INDEX, nu constrângere în pg_constraint): se verifică
+  -- în pg_index forma exactă — unic, btree, fără predicat / expresii / coloane INCLUDE, exact cele 3 coloane în ordinea asta (ASC, opclass
+  -- implicite), valid / gata / viu, imediat (nu DEFERRABLE). Numele nu contează; o constrângere UNIQUE cu aceeași formă are și ea indexul aici.
+  -- (indexprs IS NULL și opclass-urile implicite sunt plase: o expresie are 0 în indkey, iar integer / bigint n-au alt opclass btree în nucleu.)
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.executie_pachete_lansare'::regclass AND tgname = 'tg_pachete_lansare_assign_numar'
           AND NOT tgisinternal AND tgenabled IN ('O', 'A') AND tgfoid = to_regprocedure('public.fn_executie_assign_numar_document()')
           AND tgtype = 7 AND tgqual IS NULL AND tgnargs = 0)
-     OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.executie_pachete_lansare'::regclass AND contype = 'u'
-          AND conkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid = conrelid AND attname = 'proiect_id'),
-                             (SELECT attnum FROM pg_attribute WHERE attrelid = conrelid AND attname = 'numar_document'),
-                             (SELECT attnum FROM pg_attribute WHERE attrelid = conrelid AND attname = 'revizie')]::smallint[]) THEN
+     OR NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_am am ON am.oid = ic.relam
+          WHERE i.indrelid = 'public.executie_pachete_lansare'::regclass AND i.indisunique AND am.amname = 'btree'
+            AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnatts = 3 AND i.indnkeyatts = 3
+            AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
+            -- indkey e int2vector cu indicii de la 0 (castul la int2[] păstrează limita 0 → nu se compară cu ARRAY[...]): pe poziții
+            AND i.indkey[0] = (SELECT attnum FROM pg_attribute WHERE attrelid = i.indrelid AND attname = 'proiect_id' AND NOT attisdropped)
+            AND i.indkey[1] = (SELECT attnum FROM pg_attribute WHERE attrelid = i.indrelid AND attname = 'numar_document' AND NOT attisdropped)
+            AND i.indkey[2] = (SELECT attnum FROM pg_attribute WHERE attrelid = i.indrelid AND attname = 'revizie' AND NOT attisdropped)
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indoption::int2[]) o(v) WHERE o.v <> 0)
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indclass::oid[]) c(opc) JOIN pg_opclass oc ON oc.oid = c.opc WHERE NOT oc.opcdefault)) THEN
     RAISE EXCEPTION '20270207a: numerotarea / unicitatea pachetelor lipsesc sau difera';
   END IF;
   IF EXISTS (SELECT 1 FROM (VALUES ('executie_proiecte','id'),('executie_proiecte','prefix_cod_document'),('executie_proiecte','urmator_numar_document'),('executie_tronsoane','id'),('executie_tronsoane','proiect_id'),('executie_pachete_lansare','id'),('executie_pachete_lansare','proiect_id'),('executie_pachete_lansare','tronson_id'),('executie_pachete_lansare','numar_document'),('executie_pachete_lansare','cod_document_full'),('executie_pachete_lansare','revizie'),('executie_tevi','pachet_id'),('executie_tevi','poz_in_pachet'),('executie_tevi','tip_rand'),('executie_tevi','lot'),('executie_tevi','serie_unica'),('executie_tevi','tip'),('executie_tevi','dimensiune'),('executie_tevi','sarja'),('executie_tevi','lungime_m'),('executie_tevi','sudura_cod'),('executie_tevi','sudura_refacuta'),('executie_tevi','sudura_sant_pending'),('executie_tevi','pm_cod'),('executie_tevi','pa_ut_cod'),('executie_tevi','ut_cod'),('executie_tevi','observatii'),('executie_tevi','unghi_curba'),('executie_tevi','import_metadata'),('izo_tronson_config','tronson_id'),('izo_tronson_config','flux_montaj'),('sud_pachete_subcontractor','id'),('sud_pachete_subcontractor','pachet_id'),('sud_pachete_subcontractor','activ')) c(t, col)
