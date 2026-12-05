@@ -1,0 +1,64 @@
+# 20270204b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+coloana	coloana public.ctc_carte_intentii.amprenta	creat
+coloana	coloana public.ctc_carte_intentii.cheie	creat
+coloana	coloana public.ctc_carte_intentii.creat_de	creat
+coloana	coloana public.ctc_carte_intentii.creat_la	creat
+coloana	coloana public.ctc_carte_intentii.operatie	creat
+coloana	coloana public.ctc_carte_intentii.rezultat	creat
+coloana	coloana public.ctc_config_implicite.cuplari_dupa_proba_finala	creat
+coloana	coloana public.ctc_config_implicite.forma_tabel_sudura	creat
+coloana	coloana public.ctc_config_implicite.inchidere_dupa_proba_finala	creat
+coloana	coloana public.ctc_config_implicite.informare_autoritati	creat
+coloana	coloana public.ctc_config_implicite.isc_pe_fd	creat
+coloana	coloana public.ctc_config_implicite.locul_etalonarilor	creat
+coloana	coloana public.ctc_config_implicite.locul_probelor	creat
+coloana	coloana public.ctc_config_implicite.numerotare	creat
+coloana	coloana public.ctc_config_implicite.pachet_lansare	creat
+coloana	coloana public.ctc_config_implicite.pachet_proba	creat
+coloana	coloana public.ctc_config_implicite.plansa_pvla	creat
+coloana	coloana public.ctc_config_implicite.profil_versiune_id	creat
+coloana	coloana public.ctc_config_implicite.sursa	creat
+coloana	coloana public.ctc_config_implicite.volume	creat
+constrangere	constrangere tabel public.ctc_carte_intentii.ctc_carte_intentii_amprenta_ck	creat
+constrangere	constrangere tabel public.ctc_carte_intentii.ctc_carte_intentii_operatie_ck	creat
+constrangere	constrangere tabel public.ctc_carte_intentii.ctc_carte_intentii_pkey	creat
+constrangere	constrangere tabel public.ctc_carte_intentii.ctc_carte_intentii_rezultat_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_cuplari_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_etalonari_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_forma_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_inchidere_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_informare_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_isc_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_numerotare_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_pachet_lansare_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_pachet_proba_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_pkey	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_plansa_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_probe_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_profil_versiune_id_fkey	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_sursa_ck	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_volume_ck	creat
+functie	functie public.fn_ctc_carte_creare_drept()	creat
+functie	functie public.fn_ctc_carte_creeaza(uuid,bigint,bigint,bigint,bigint,text,text,text,date,text,text,text[])	creat
+functie	functie public.fn_ctc_carte_intentie(uuid,text,text)	creat
+functie	functie public.fn_ctc_carte_intentie_garda()	creat
+functie	functie public.fn_ctc_implicite_refuz()	creat
+politica	politica public.ctc_carte_intentii.ctc_carte_intentii_select	creat
+politica	politica public.ctc_config_implicite.ctc_config_implicite_select	creat
+relatie	relatie public.ctc_carte_intentii	creat
+relatie	relatie public.ctc_carte_intentii_pkey	creat
+relatie	relatie public.ctc_config_implicite	creat
+relatie	relatie public.ctc_config_implicite_pkey	creat
+tip	tip public.ctc_carte_intentii	creat
+tip	tip public.ctc_carte_intentii[]	creat
+tip	tip public.ctc_config_implicite	creat
+tip	tip public.ctc_config_implicite[]	creat
+trigger	trigger public.ctc_carte_intentii.trg_ctc_carte_intentii_fara_stergere	creat
+trigger	trigger public.ctc_carte_intentii.trg_ctc_carte_intentii_fara_truncate	creat
+trigger	trigger public.ctc_carte_intentii.trg_ctc_carte_intentii_garda	creat
+trigger	trigger public.ctc_config_implicite intern ctc_config_implicite_profil_versiune_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ctc_config_implicite intern ctc_config_implicite_profil_versiune_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ctc_config_implicite.trg_ctc_config_implicite_fara_modificare	creat
+trigger	trigger public.ctc_config_implicite.trg_ctc_config_implicite_fara_truncate	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_config_implicite_profil_versiune_id_fkey "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.ctc_profil_versiuni intern ctc_config_implicite_profil_versiune_id_fkey "RI_FKey_noaction_upd"() 17	creat
