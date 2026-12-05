@@ -333,7 +333,8 @@ function CatalogCarte({ cont, showToast, carte }) {
           {d.reguli.length > 1 && <label style={{ fontSize: 12, color: G.muted }}><input type="checkbox" checked={cuIstoric} onChange={e => setCuIstoric(e.target.checked)} /> versiunile vechi</label>}
           {poateScrie && <button onClick={() => ctrl.deschide('reguli_noua', activa)} disabled={ocupat} style={btn(G.ctc, true)}>{activa ? '✎ Versiune nouă' : '+ Salvează regulile'}</button>}
         </div>
-        {!activa && d.implicite && <div style={{ fontSize: 12, color: G.muted, marginBottom: 8 }}>Profilul propune implicitele (deciziile owner-ului); se aplică doar după salvare. {d.implicite.sursa}</div>}
+        {!activa && d.implicite && <div style={{ fontSize: 12, color: G.muted, marginBottom: 8 }}>Profilul propune implicitele (deciziile owner-ului). Cărțile noi le primesc automat la creare (versiunea 1); pe această carte, deschisă înainte, se aplică doar după salvare. {d.implicite.sursa}</div>}
+        {activa && /^implicitele profilului /.test(activa.motiv || '') && <div style={{ fontSize: 12, color: G.muted, marginBottom: 8 }}>Versiunea activă a venit din implicitele profilului, la crearea cărții; CTC schimbă doar abaterile (versiune nouă + motiv).</div>}
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead><tr>{['Setarea', 'Valoarea cărții', 'Implicita profilului'].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
           <tbody>
