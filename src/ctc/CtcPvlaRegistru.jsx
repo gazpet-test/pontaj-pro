@@ -14,15 +14,19 @@ import { Chip, th, td, useCarti, AlegeCarte, useContSesiune } from './CtcWpsSudo
 import { ETICHETE_LANT, ETICHETE_OBIECT, ETICHETE_STARE_TEXT, CULOARE_STARE_TEXT, eticheta as etichetaS4a } from './ctcPvla.js'
 import {
   PREFIX_PVLA_REG, MESAJ_NEACTIV_REG, optiuniRegistruPvlaValide, ETICHETE_STARE_PV, CULOARE_STARE_PV, ETICHETE_PARTICIPARE, ETICHETE_ROL_EXTERN, ETICHETE_STARE_PACHET,
-  CULOARE_STARE_PACHET, ETICHETE_ORIGINE, eticheta, pasiEmitibili, formularCiornaDin, payloadCiorna, payloadVerifica, payloadTipareste, payloadAbandon, payloadPachetCreeaza,
+  CULOARE_STARE_PACHET, ETICHETE_ORIGINE, eticheta, pasiEmitibili, formularCiornaDin, localizareNereprezentata, payloadCiorna, payloadVerifica, payloadTipareste, payloadAbandon, payloadPachetCreeaza,
   payloadPachetMembru, payloadPachetTipareste, payloadPachetAbandon, payloadSemnatarExtern, payloadSemnatarRetrage, payloadSeriePornire, payloadSablonPropune, pasiSablon,
   payloadSablonDecide, pregatestePvuri, stareaSeriei, sectorText, OPERATII_REG, argumenteOperatieReg, poateRetrimiteReg, jurnalNormalizatReg, mesajRefuzReg,
 } from './ctcPvlaRegistru.js'
 import { creeazaControlerPvla, lacatBrowser } from './ctcPvlaControler.js'
 
 const sectiune = { background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, padding: 16 }
-// keyset pe id (helper-ul comun), până la pagina goală (L23)
-const toate = (tabel, select, filtre = (q => q)) => paginareKeyset((ultim, n) => {
+// o încărcare depășită (demontare / recitire nouă) se oprește între pagini (L24): eroarea „anulat” e înghițită de controler ca „depasit”
+const ANULAT = 'citire anulată (încărcare depășită)'
+const opresteDaca = (depasit) => { if (typeof depasit === 'function' && depasit()) throw new Error(ANULAT) }
+// keyset pe id (helper-ul comun), până la pagina goală (L23); înaintea fiecărei pagini se verifică dacă încărcarea mai e cea curentă
+const toate = (tabel, select, filtre = (q => q), depasit = null) => paginareKeyset((ultim, n) => {
+  opresteDaca(depasit)
   const q = filtre(supabase.from(tabel).select(select)).order('id', { ascending: true }).limit(n)
   return ultim == null ? q : q.gt('id', ultim)
 })
@@ -30,9 +34,10 @@ const registruLocal = () => { try { return creeazaRegistruIntentii(window.localS
 const rpcReal = async (nume, args) => { const r = await supabase.rpc(nume, args); return { data: r.data, error: r.error, status: r.status } }
 const contCurent = async () => { const { data } = await supabase.auth.getSession(); return data?.session?.user?.id || null }
 
-async function jurnalIntentii(chei) {
+async function jurnalIntentii(chei, depasit = null) {
   const jurnal = []
   for (const buc of bucatiChei(chei, 50)) {
+    opresteDaca(depasit)
     const j = await supabase.from('ctc_pvla_registru_intentii').select('cheie, operatie, rezultat, creat_la').in('cheie', buc)
     if (j.error) throw j.error
     if ((j.data || []).length > buc.length || (j.data || []).some(r => !buc.includes(r.cheie))) throw new Error('jurnalul intențiilor a întors altceva decât cheile cerute')
@@ -40,16 +45,23 @@ async function jurnalIntentii(chei) {
   }
   return jurnal
 }
-// listele + dreptul + rolurile contului pe carte (flag-uri calculate de server); fără drept de citire = 42501 explicit (L18), nu „gol”
+// listele + dreptul + rolurile contului pe carte (flag-uri calculate de server). L18: trei răspunsuri distincte — refuz EXPLICIT (false → 42501 / „doar citire”),
+// răspuns NECONFORM (nu boolean / nu obiect cu flag-uri booleene → eroare vizibilă, acțiunile ascunse) și eroarea RPC (propagată); „gol” nu înseamnă nimic
+const ROLURI_FLAGURI = ['proiect', 'scriere', 'ctc', 'rte', 'mp']
+const roluriValide = (r) => r != null && typeof r === 'object' && !Array.isArray(r) && ROLURI_FLAGURI.every(k => typeof r[k] === 'boolean')
 async function listeDreptRoluri(carteId) {
   const [opt, citire, scriere] = await Promise.all([supabase.rpc('fn_ctc_pvla_registru_optiuni'), supabase.rpc('fn_ctc_drept', { p_scriere: false }), supabase.rpc('fn_ctc_drept', { p_scriere: true })])
   if (opt.error) throw opt.error
   if (!optiuniRegistruPvlaValide(opt.data)) throw new Error('listele registrului PVLA din baza de date nu au forma așteptată')
   if (citire.error) throw citire.error
-  if (citire.data !== true) { const e = new Error('fără drept de citire în CTC'); e.code = '42501'; throw e }
+  if (citire.data === false) { const e = new Error('fără drept de citire în CTC'); e.code = '42501'; throw e }
+  if (citire.data !== true) throw new Error('dreptul de citire CTC a venit într-o formă neconformă (nu da / nu): nu se poate stabili')
   const roluri = await supabase.rpc('fn_ctc_pvla_rolurile_mele', { p_carte: carteId })
   if (roluri.error) throw roluri.error
-  return { optiuni: opt.data, poateScrie: scriere.error ? null : scriere.data === true, dreptEroare: scriere.error?.message || null, roluri: roluri.data || {} }
+  if (!roluriValide(roluri.data)) throw new Error('rolurile contului pe carte au venit într-o formă neconformă: acțiunile nu se pot stabili')
+  const poateScrie = scriere.error ? null : scriere.data === true ? true : scriere.data === false ? false : null
+  const dreptEroare = scriere.error ? scriere.error.message : poateScrie === null ? 'răspuns neconform (nu da / nu)' : null
+  return { optiuni: opt.data, poateScrie, dreptEroare, roluri: roluri.data }
 }
 
 function NotaFaza({ faza }) {
@@ -90,6 +102,7 @@ function CiornaModal({ optiuni, carteId, pv, pasi, unitati, faza, onClose, onTri
   const set = (k) => (e) => setF(x => ({ ...x, [k]: e.target.value }))
   const r = payloadCiorna(f, { optiuni, carte: carteId, pv, pasi, unitati })
   const pas = pasi.find(p => p.cheie === f.pas)
+  const locNereprezentata = localizareNereprezentata(pv?.localizare)
   return (
     <Modal titlu={pv ? `✎ Ciorna PV #${pv.id} (v${pv.versiune} → v${pv.versiune + 1})` : '＋ PV nou (ciornă)'} onClose={onClose} latime={860}>
       <div style={{ fontSize: 12.5, color: G.muted, marginBottom: 10, lineHeight: 1.5 }}>Conținutul actului: faza din catalog, unitatea, sectorul, datele, cantitățile, țeava, planșele, participarea proiectantului, sudurile. Textul fix (titlu / concluzii) se redă la verificare din textul aprobat al cărții; semnatarii se aleg din surse (decizii HR, rubrica CTC, semnatarii externi). Orice editare întoarce PV-ul în „ciornă”.</div>
@@ -101,16 +114,17 @@ function CiornaModal({ optiuni, carteId, pv, pasi, unitati, faza, onClose, onTri
           <option value="">— alege —</option>{pasi.map(p => <option key={p.cheie} value={p.cheie}>{etichetaS4a(ETICHETE_LANT, p.lant)} · {p.faza?.denumire || p.faza_cod} ({etichetaS4a(ETICHETE_OBIECT, p.obiect)})</option>)}</select></Camp>
         <Camp label="Data de început"><input type="date" value={f.data_inceput} disabled={b} onChange={set('data_inceput')} style={inputSt} /></Camp>
         <Camp label="Data de sfârșit (data PV-ului)"><input type="date" value={f.data_sfarsit} disabled={b} onChange={set('data_sfarsit')} style={inputSt} /></Camp>
-        <Camp label="Sectorul: de la km" hint="12+500 sau 12500"><input value={f.de_la} disabled={b} onChange={set('de_la')} style={inputSt} /></Camp>
-        <Camp label="până la km"><input value={f.pana_la} disabled={b} onChange={set('pana_la')} style={inputSt} /></Camp>
+        <Camp label="Sectoarele (km, un segment pe rând: 12+500 – 13+000)" hint={locNereprezentata ? `PV-ul are localizarea „${locNereprezentata.tip}” (nu sector pe km): rămâne neatinsă cât lăsați gol` : 'ordonate, fără suprapuneri; toate segmentele PV-ului'}>
+          <textarea value={f.sectoare} disabled={b} onChange={set('sectoare')} rows={2} style={{ ...inputSt, resize: 'vertical', fontFamily: 'monospace' }} /></Camp>
         <Camp label="Lungimea L (m)" hint="cel mult 2 zecimale"><input value={f.L_m} disabled={b} onChange={set('L_m')} style={inputSt} /></Camp>
         <Camp label="Numărul de suduri (dacă faza îl cere)"><input value={f.N_suduri} disabled={b} onChange={set('N_suduri')} style={inputSt} /></Camp>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr 1fr', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr 1fr 1fr', gap: 10 }}>
         <Camp label="Dn"><input value={f.dn} disabled={b} onChange={set('dn')} style={inputSt} /></Camp>
         <Camp label="De (mm)"><input value={f.de_mm} disabled={b} onChange={set('de_mm')} style={inputSt} /></Camp>
         <Camp label="Grosimi (mm, separate cu ;)"><input value={f.grosimi_mm} disabled={b} onChange={set('grosimi_mm')} style={inputSt} /></Camp>
         <Camp label="Marca oțelului"><input value={f.marca} disabled={b} onChange={set('marca')} style={inputSt} /></Camp>
+        <Camp label="Dn tub de protecție" hint="doar la subtraversări cu tub"><input value={f.dn_tub} disabled={b} onChange={set('dn_tub')} style={inputSt} /></Camp>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
         <Camp label="Planșele (una pe rând)"><textarea value={f.planse} disabled={b} onChange={set('planse')} rows={3} style={{ ...inputSt, resize: 'vertical' }} /></Camp>
@@ -234,11 +248,11 @@ function SablonModal({ optiuni, carteId, faza, onClose, onTrimite }) {
     </Modal>
   )
 }
-function SablonDecideModal({ sablon, roluri, faza, onClose, onTrimite }) {
-  const pasi = pasiSablon(sablon, roluri)
+function SablonDecideModal({ sablon, roluri, optiuni, faza, onClose, onTrimite }) {
+  const pasi = pasiSablon(sablon, roluri, optiuni)
   const [pas, setPas] = useState(pasi[0] || '')
   const [motiv, setMotiv] = useState('')
-  const r = pas ? payloadSablonDecide(sablon, pas, motiv) : { eroare: 'Contul nu are un pas de decizie pe acest șablon.' }
+  const r = pas ? payloadSablonDecide(sablon, pas, motiv, optiuni) : { eroare: 'Contul nu are un pas de decizie pe acest șablon.' }
   const ET = { confirma_rte: '✓ Confirm ca RTE', aproba: '✓ Aprob (MP)', respinge: '✕ Resping' }
   return (
     <Modal titlu={`⚖️ Decizie pe șablonul v${sablon.versiune} (${etichetaS4a(ETICHETE_STARE_TEXT, sablon.stare)})`} onClose={onClose} latime={640}>
@@ -278,25 +292,26 @@ function useControler({ carteId, cont, citeste, showToast }) {
 }
 
 function RegistruCarte({ cont, showToast, carte }) {
-  const citeste = async (_domeniu, chei) => {
+  const citeste = async (_domeniu, chei, { depasit = null } = {}) => {
     const baza = await listeDreptRoluri(carte.id)
-    const cfg = await toate('ctc_carte_configuratii', 'id, versiune, stare, profil_versiune_id, volume', q => q.eq('carte_id', carte.id).eq('stare', 'activa'))
+    opresteDaca(depasit)
+    const cfg = await toate('ctc_carte_configuratii', 'id, versiune, stare, profil_versiune_id, volume', q => q.eq('carte_id', carte.id).eq('stare', 'activa'), depasit)
     const pv = cfg[0]?.profil_versiune_id ?? null
     const [faze, lanturi, unitati, pvuri, suduri, pachete, externi, sabloane, reguli, serii, continuari] = await Promise.all([
-      pv == null ? [] : toate('ctc_pvla_faze', '*', q => q.eq('profil_versiune_id', pv)),
-      pv == null ? [] : toate('ctc_pvla_lanturi', '*', q => q.eq('profil_versiune_id', pv)),
-      toate('ctc_carte_unitati', 'id, carte_id, cod, denumire, volum, localizare, km_start_m, km_end_m, stare, ordine', q => q.eq('carte_id', carte.id).eq('stare', 'activa')),
-      toate('ctc_pvla', '*', q => q.eq('carte_id', carte.id)),
-      toate('ctc_pvla_suduri', 'id, pvla_id, sudura_id, remediere, obiect, identificator', q => q.eq('carte_id', carte.id)),
-      toate('ctc_pvla_pachete', '*', q => q.eq('carte_id', carte.id)),
-      toate('ctc_carte_semnatari_externi', '*', q => q.eq('carte_id', carte.id)),
-      toate('ctc_pvla_sabloane', '*', q => q.eq('carte_id', carte.id)),
-      toate('ctc_pvla_reguli', '*', q => q.eq('carte_id', carte.id)),
-      toate('ctc_registru_serii', 'id, carte_id, volum, cheie, istorica, eticheta, descriere, ultimul_numar', q => q.eq('carte_id', carte.id)),
-      toate('ctc_registru_serii_continuare', '*', q => q.eq('carte_id', carte.id)),
+      pv == null ? [] : toate('ctc_pvla_faze', '*', q => q.eq('profil_versiune_id', pv), depasit),
+      pv == null ? [] : toate('ctc_pvla_lanturi', '*', q => q.eq('profil_versiune_id', pv), depasit),
+      toate('ctc_carte_unitati', 'id, carte_id, cod, denumire, volum, localizare, km_start_m, km_end_m, stare, ordine', q => q.eq('carte_id', carte.id).eq('stare', 'activa'), depasit),
+      toate('ctc_pvla', '*', q => q.eq('carte_id', carte.id), depasit),
+      toate('ctc_pvla_suduri', 'id, pvla_id, sudura_id, remediere, obiect, identificator', q => q.eq('carte_id', carte.id), depasit),
+      toate('ctc_pvla_pachete', '*', q => q.eq('carte_id', carte.id), depasit),
+      toate('ctc_carte_semnatari_externi', '*', q => q.eq('carte_id', carte.id), depasit),
+      toate('ctc_pvla_sabloane', '*', q => q.eq('carte_id', carte.id), depasit),
+      toate('ctc_pvla_reguli', '*', q => q.eq('carte_id', carte.id), depasit),
+      toate('ctc_registru_serii', 'id, carte_id, volum, cheie, istorica, eticheta, descriere, ultimul_numar', q => q.eq('carte_id', carte.id), depasit),
+      toate('ctc_registru_serii_continuare', '*', q => q.eq('carte_id', carte.id), depasit),
     ])
     return { ...baza, areConfiguratie: pv != null, volume: Array.isArray(cfg[0]?.volume) ? cfg[0].volume : [...new Set(unitati.map(u => u.volum))],
-      faze, lanturi, unitati, pvuri, suduri, pachete, externi, sabloane, reguli, serii, continuari, jurnal: await jurnalIntentii(chei) }
+      faze, lanturi, unitati, pvuri, suduri, pachete, externi, sabloane, reguli, serii, continuari, jurnal: await jurnalIntentii(chei, depasit) }
   }
   const { ctrl, st } = useControler({ carteId: carte.id, cont, citeste, showToast })
   const [manifest, setManifest] = useState(null)
@@ -374,7 +389,7 @@ function RegistruCarte({ cont, showToast, carte }) {
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead><tr>{['Versiunea', 'Varianta', 'Fișierul', 'Starea', 'Motivul', ''].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
             <tbody>{sabloaneVizibile.map(s => {
-              const pasiD = pasiSablon(s, ro)
+              const pasiD = pasiSablon(s, ro, o)
               return (
                 <tr key={s.id}>
                   <td style={td}>v{s.versiune}</td><td style={td}>{s.cu_proiectant ? 'cu proiectant (5 roluri)' : 'fără proiectant (4 roluri)'}</td>
@@ -454,19 +469,19 @@ function RegistruCarte({ cont, showToast, carte }) {
       {m?.tip === 'tipareste' && <ConfirmModal key={m.sesiune} titlu={`🖨 Tipărirea PV #${m.context.id}`} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} eticheta="Tipărește" culoare={G.green}
         text="Tipărirea emite documentul în registrul cărții (numărul din seria PVLA), îngheață conținutul și scrie manifestul (câmpurile redate + semnatarii). Fișierul DOCX se generează din manifest în felia următoare." construieste={() => payloadTipareste(m.context)} />}
       {m?.tip === 'ciorna_abandoneaza' && <ConfirmModal key={m.sesiune} titlu={`✕ Abandonul PV #${m.context.id}`} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} eticheta="Abandonează" culoare={G.red} cuMotiv
-        text="Ciorna nu se șterge: rămâne în istoric ca abandonată, iese din pachet." construieste={(motiv) => payloadAbandon(m.context, motiv)} />}
+        text="Ciorna nu se șterge: rămâne în istoric ca abandonată, iese din pachet." construieste={(motiv) => payloadAbandon(m.context, motiv, o)} />}
       {m?.tip === 'pachet_creeaza' && <PachetModal key={m.sesiune} carteId={carte.id} unitati={d.unitati} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} />}
       {m?.tip === 'pachet_membru' && <PachetMembruModal key={m.sesiune} pv={m.context} pachete={d.pachete} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} />}
       {m?.tip === 'pachet_tipareste' && <ConfirmModal key={m.sesiune} titlu={`🖨 Tipărirea pachetului #${m.context.id}`} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} eticheta="Tipărește pachetul" culoare={G.green}
         text="Toate PV-urile pachetului (verificate de CTC) primesc numere consecutive în ordinea fazelor, într-o singură tranzacție; manifestul pachetului rămâne imuabil." construieste={() => payloadPachetTipareste(m.context)} />}
       {m?.tip === 'pachet_abandoneaza' && <ConfirmModal key={m.sesiune} titlu={`✕ Abandonul pachetului #${m.context.id}`} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} eticheta="Abandonează" culoare={G.red} cuMotiv
-        text="PV-urile pachetului rămân ciorne libere." construieste={(motiv) => payloadPachetAbandon(m.context, motiv)} />}
+        text="PV-urile pachetului rămân ciorne libere." construieste={(motiv) => payloadPachetAbandon(m.context, motiv, o)} />}
       {m?.tip === 'semnatar_extern_adauga' && <SemnatarModal key={m.sesiune} optiuni={o} carteId={carte.id} volume={d.volume} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} />}
       {m?.tip === 'semnatar_extern_retrage' && <ConfirmModal key={m.sesiune} titlu={`✕ Retragerea semnatarului ${m.context.nume}`} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} eticheta="Retrage" culoare={G.red} cuMotiv
-        text="Semnatarul rămâne în istoric (retras); PV-urile deja verificate păstrează fotografia semnatarilor." construieste={(motiv) => payloadSemnatarRetrage(m.context, motiv)} />}
+        text="Semnatarul rămâne în istoric (retras); PV-urile deja verificate păstrează fotografia semnatarilor." construieste={(motiv) => payloadSemnatarRetrage(m.context, motiv, o)} />}
       {m?.tip === 'serie_pornire' && <SerieModal key={m.sesiune} optiuni={o} carteId={carte.id} istorice={serie.istorice} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} />}
       {m?.tip === 'sablon_propune' && <SablonModal key={m.sesiune} optiuni={o} carteId={carte.id} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} />}
-      {m?.tip === 'sablon_decide' && <SablonDecideModal key={m.sesiune} sablon={m.context} roluri={ro} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} />}
+      {m?.tip === 'sablon_decide' && <SablonDecideModal key={m.sesiune} sablon={m.context} roluri={ro} optiuni={o} faza={m.faza} onClose={ctrl.inchideModal} onTrimite={trimite} />}
       {manifest && <ManifestModal pv={manifest} onClose={() => setManifest(null)} />}
     </div>
   )

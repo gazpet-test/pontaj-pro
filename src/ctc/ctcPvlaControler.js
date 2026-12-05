@@ -25,11 +25,15 @@ export const MESAJ_STORAGE_GRAV = ' Atenție: urma locală a acțiunii nu s-a pu
 export const MESAJ_ALT_CONT = 'Sesiunea s-a schimbat (alt cont): acțiunea nu s-a trimis. Reîncarcă pagina.'
 export const MESAJ_FARA_LACAT = 'Browserul nu poate coordona acțiunile între taburi (Web Locks): nu se trimite nimic. Folosește un browser actualizat.'
 export const MESAJ_LAMURITA = 'Acțiunea a fost între timp lămurită sau abandonată (alt tab): nu se mai trimite.'
+export const MESAJ_INCOMPLET = 'Serverul a răspuns fără eroare, dar fără rândul / rezultatul cerut de contract: succesul NU e dovedit. Acțiunea rămâne „de lămurit” cu ACEEAȘI cheie; datele se recitesc.'
 
-// rpc(nume, argumente) → Promise<{ data, error, status }> · citeste(domeniu, chei) → Promise<{ …datele filei…, jurnal }>
+// rpc(nume, argumente) → Promise<{ data, error, status }> · citeste(domeniu, chei, { depasit }) → Promise<{ …datele filei…, jurnal }> (depasit() = true când
+//   încărcarea nu mai e cea curentă: demontare / recitire nouă → citirile pe pagini se opresc, L24)
 // registru = creeazaRegistruIntentii(storage, PREFIX_PVLA) · cont = contul sesiunii la crearea controlerului · contCurent() → Promise<contul de acum>
 // blocheaza(nume, fn) → rulat EXCLUSIV pe nume între taburi · cheieNoua() → UUID · domeniu = id-ul cărții
-// S4b (fila „📝 PVLA”, registrul PVLA) refolosește ACELAȘI controler cu tabela ei de operații: operatii (harta rpc / args / succes / eticheta), prefix
+// Operația poate avea valid(data) → boolean: un răspuns FĂRĂ eroare care nu trece validarea (rândul / manifestul cerut de contract lipsește) NU e succes, ci
+//   rezultat NECUNOSCUT (L05 / L18): cheia rămâne, formularul se îngheață, retrimiterea e identică. Fără valid, orice răspuns fără eroare = succes (S4a, ca azi).
+// S4b (fila „📝 PVLA”, registrul PVLA) refolosește ACELAȘI controler cu tabela ei de operații: operatii (harta rpc / args / succes / eticheta / valid), prefix
 // (spațiul registrului local și al lacătelor — separat de al catalogului, ca intențiile să nu se amestece), argumente(intenție), mesajRefuz(eroare),
 // mesajNeactiv (migrarea care activează fila). Implicitele = catalogul S4a (nimic schimbat pentru CtcCatalogPvla.jsx).
 export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, cheieNoua, contCurent = null, blocheaza = null,
@@ -63,7 +67,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
     const cerute = locale().map(i => i.cheie)
     let d
     try {
-      d = await citeste(domeniu, cerute)
+      d = await citeste(domeniu, cerute, { depasit: () => ep !== epoca || t !== genIncarcare })
     } catch (e) {
       if (ep !== epoca || t !== genIncarcare) return 'depasit'
       const c = clasificaEroare(e)
@@ -151,11 +155,14 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
         if (ep !== epoca) return { stop: 'ignorat' }
         let res
         try { res = await rpc(operatii[intentie.operatie].rpc, argumente(intentie)) } catch (e) { res = { error: { message: e?.message || 'rețea' } } }
-        const err = res?.error ? { ...res.error, status: res.status } : null
-        const dec = deciziePvla(err, { trimisaAnterior: retrimitere })
+        let err = res?.error ? { ...res.error, status: res.status } : null
+        // L05 / L18: fără eroare, dar fără forma cerută de contract (rândul / manifestul) = NECUNOSCUT, nu succes; nimic scos din registrul local
+        const incomplet = !err && typeof operatii[intentie.operatie].valid === 'function' && !operatii[intentie.operatie].valid(res?.data)
+        if (incomplet) err = { code: 'RASPUNS_INCOMPLET', message: 'răspunsul serverului nu are forma contractului', status: res?.status }
+        const dec = incomplet ? { actiune: 'pastreaza', tip: 'necunoscut' } : deciziePvla(err, { trimisaAnterior: retrimitere })
         let avert = ''
         if (dec.actiune === 'scoate') { blocate.add(intentie.cheie); avert = persistaDefinitiv(intentie.cheie) }
-        return { res, err, dec, avert }
+        return { res, err, dec, avert, incomplet }
       })
     } catch (_) { return opreste('fara_lacat', MESAJ_FARA_LACAT) }
     if (r.stop === 'ignorat' || ep !== epoca) { inZbor = false; return { efect: 'ignorat' } }
@@ -167,7 +174,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
       return o
     }
     if (r.stop === 'storage') return opreste('storage', 'Registrul local al intențiilor nu se poate scrie: nu trimit (rezultatul n-ar mai putea fi lămurit).')
-    const { res, err, dec, avert } = r
+    const { res, err, dec, avert, incomplet } = r
     inZbor = false; st.ocupat = false
     if (dec.actiune === 'scoate') st.deLamurit = avert ? st.deLamurit.map(i => (i.cheie === intentie.cheie ? { ...i, terminala: true } : i)) : st.deLamurit.filter(i => i.cheie !== intentie.cheie)
     else if (!st.deLamurit.some(i => i.cheie === intentie.cheie)) st.deLamurit = [...st.deLamurit, { ...intentie, rezultat: 'neconfirmata' }]
@@ -188,7 +195,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
       emite(); await incarca(); return { efect: 'refuz' }
     }
     if (acelasi) st.modal.faza = 'lamurire'
-    peToast(dec.tip === 'conflict' ? MESAJ_CONFLICT : MESAJ_NECUNOSCUT, 'warn')
+    peToast(dec.tip === 'conflict' ? MESAJ_CONFLICT : incomplet ? MESAJ_INCOMPLET : MESAJ_NECUNOSCUT, 'warn')
     emite(); await incarca(); return { efect: dec.tip }
   }
 

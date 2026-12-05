@@ -98,6 +98,7 @@ const OPT = {
   stari: ['ciorna', 'verificata', 'tiparita', 'abandonata'], origini: ['emis', 'restanta', 'import_istoric'], localizari: ['interval', 'punct', 'obiect', 'ca_in_document'],
   participari: ['a_participat', 'absent_sondaj', 'nu_se_aplica', 'necunoscut'], roluri_externe: ['diriginte', 'proiectant', 'isc'], pachet_stari: ['deschis', 'tiparit', 'abandonat'],
   sablon_stari: ['propus', 'aprobat_ctc_rte', 'aprobat', 'respins', 'inlocuit'], sablon_pasi: ['confirma_rte', 'aproba', 'respinge'], forme_canonice: { cifre_A: 'A' },
+  sablon_tranzitii: ['propus>aprobat_ctc_rte', 'propus>respins', 'aprobat_ctc_rte>aprobat', 'aprobat_ctc_rte>respins', 'aprobat>inlocuit'],
   rubrici: ['nr', 'data', 'faza', 'identificare', 'proiect_nr', 'planse', 'dispozitie_nr', 'dispozitie_data', 'concluzii', 'se_poate_trece_la'],
   campuri_ciorna: ['unitate_id', 'lant', 'faza_cod', 'obiect', 'subtraversare_id', 'origine', 'data_planificata', 'data_inceput', 'data_sfarsit', 'localizare', 'cantitati', 'teava', 'planse',
     'dispozitie_santier', 'proiectant_participare', 'anunt', 'proiect_nr', 'observatii', 'semnatari_alesi', 'suduri', 'tip_corectie', 'dovada', 'motiv', 'interpretari_reconfirmate', 'texte_act'],
@@ -119,7 +120,7 @@ const baza = ({ scriere = true, roluri = { proiect: true, scriere: true, ctc: tr
   if (nume === 'fn_ctc_drept') return { data: args.p_scriere ? scriere : true, error: null, status: 200 }
   if (nume === 'fn_ctc_pvla_rolurile_mele') return { data: roluri, error: null, status: 200 }
   if (nume === 'fn_ctc_pvla_ciorna_salveaza') return { data: { id: 42, versiune: 1, stare: 'ciorna' }, error: null, status: 200 }
-  if (nume === 'fn_ctc_pvla_verifica') return { data: { id: args.p_pvla, versiune: 3, stare: 'verificata' }, error: null, status: 200 }
+  if (nume === 'fn_ctc_pvla_verifica') return { data: { id: args.p_pvla, versiune: 3, stare: 'verificata', amprenta: 'ab'.repeat(16) }, error: null, status: 200 }
   if (nume === 'fn_ctc_pvla_serie_pornire') return { data: { id: 1, ultimul_pe_hartie: args.p_ultimul_numar, sufix_tiparit: 'A' }, error: null, status: 200 }
   if (nume === 'fn_ctc_pvla_sablon_decide') return { data: { id: args.p_sablon, stare: 'aprobat_ctc_rte' }, error: null, status: 200 }
   return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
@@ -178,7 +179,7 @@ dom('CtcPvlaRegistru (S4b)', () => {
     expect(m.text()).toContain('doar citire')
     expect(m.butoane('PV nou').length + m.butoane('Verifică').length + m.butoane('Semnatar extern').length + m.butoane('Propune șablon').length + m.butoane('Pachet').length).toBe(0)
   })
-  it(numeDom('ciorna nouă: p_date cu EXACT cheile contractului, km în metri, sudurile parsate, CAS NULL la creare'), async () => {
+  it(numeDom('ciorna nouă: p_date cu EXACT cheile gestionate de formular (subset al contractului), toate segmentele, km în metri, sudurile parsate, CAS NULL la creare'), async () => {
     pregateste()
     const m = await monteaza(<CtcPvlaRegistru />)
     await alegeCartea(m)
@@ -186,17 +187,54 @@ dom('CtcPvlaRegistru (S4b)', () => {
     await m.alege(m.camp('Faza (pasul din catalog)'), 'fir_curent|LANSARE|conducta')
     await m.scrie(m.camp('Data de început'), '2026-05-14')
     await m.scrie(m.camp('Data de sfârșit'), '2026-05-14')
-    await m.scrie(m.camp('Sectorul: de la km'), '1+180')
-    await m.scrie(m.camp('până la km'), '1+992')
+    await m.scrie(m.camp('Sectoarele (km'), '1+180 – 1+500\n1+600 – 1+992')
     await m.scrie(m.camp('Lungimea L (m)'), '812')
+    await m.scrie(m.camp('Dn tub de protecție'), '800')
     await m.scrie(m.camp('Sudurile PV-ului'), '12 T1S9001\n13 T1S9002 1')
     await m.apasa(m.butoane('Creează ciorna')[0])
     const c = fals.rpc.find(([n]) => n === 'fn_ctc_pvla_ciorna_salveaza')
     expect(c[1].p_carte).toBe(7); expect(c[1].p_pvla).toBe(null); expect(c[1].p_versiune_citita).toBe(null)
-    expect(Object.keys(c[1].p_date).every(k => OPT.campuri_ciorna.includes(k))).toBe(true)
+    expect(Object.keys(c[1].p_date).sort()).toEqual(['cantitati', 'data_inceput', 'data_sfarsit', 'faza_cod', 'lant', 'localizare', 'obiect', 'observatii', 'planse', 'proiect_nr', 'proiectant_participare', 'semnatari_alesi', 'suduri', 'teava', 'unitate_id'])
     expect(c[1].p_date).toMatchObject({ unitate_id: 5, lant: 'fir_curent', faza_cod: 'LANSARE', obiect: 'conducta', data_sfarsit: '2026-05-14',
-      localizare: { tip: 'interval', segmente: [{ de_la_m: 1180, pana_la_m: 1992 }] }, cantitati: { L_m: 812 }, proiectant_participare: 'necunoscut',
+      localizare: { tip: 'interval', segmente: [{ de_la_m: 1180, pana_la_m: 1500 }, { de_la_m: 1600, pana_la_m: 1992 }] }, cantitati: { L_m: 812 }, teava: { dn_tub: 800 }, proiectant_participare: 'necunoscut',
       suduri: [{ sudura_id: 12, remediere: 0, identificator: 'T1S9001' }, { sudura_id: 13, remediere: 1, identificator: 'T1S9002' }] })
+  })
+  it(numeDom('editarea unei ciorne cu două segmente și dn_tub le trimite înapoi ÎNTREGI (nimic pierdut)'), async () => {
+    const pv2 = { ...PV_CIORNA, localizare: { tip: 'interval', segmente: [{ de_la_m: 100, pana_la_m: 200 }, { de_la_m: 300, pana_la_m: 400 }] }, teava: { dn: 600, dn_tub: 800 } }
+    pregateste({ pvuri: [pv2] })
+    const m = await monteaza(<CtcPvlaRegistru />)
+    await alegeCartea(m)
+    await m.apasa([...randul(m, 'Lansarea conductei în șanț').querySelectorAll('button')].find(b => b.textContent.includes('✎')))
+    expect(m.camp('Sectoarele (km').value).toBe('0+100 – 0+200\n0+300 – 0+400')
+    await m.scrie(m.camp('Observații'), 'nimic altceva schimbat')
+    await m.apasa(m.butoane('Salvează ciorna')[0])
+    const c = fals.rpc.find(([n]) => n === 'fn_ctc_pvla_ciorna_salveaza')
+    expect([c[1].p_pvla, c[1].p_versiune_citita]).toEqual([40, 2])
+    expect(c[1].p_date.localizare).toEqual(pv2.localizare); expect(c[1].p_date.teava).toEqual({ dn: 600, dn_tub: 800 }); expect(c[1].p_date.observatii).toBe('nimic altceva schimbat')
+  })
+  it(numeDom('răspuns 200 fără rândul contractului (data null) la verificare = necunoscut: rămâne „de lămurit”, cheia nu dispare, un singur apel'), async () => {
+    pregateste({ pvuri: [PV_CIORNA] })
+    const real = fals.rpcRaspuns
+    fals.rpcRaspuns = (n, a) => (n === 'fn_ctc_pvla_verifica' ? { data: null, error: null, status: 200 } : real(n, a))
+    const m = await monteaza(<CtcPvlaRegistru />)
+    await alegeCartea(m)
+    await m.apasa(m.butoane('Verifică')[0])
+    await m.apasa(m.butoane('Verific (CTC)').pop())
+    expect(m.text()).toContain('succesul NU e dovedit')
+    await m.apasa(m.butoane('Închide (rămâne de lămurit)')[0])
+    expect(m.text()).toContain('Acțiuni de lămurit')
+    expect(fals.rpc.filter(([n]) => n === 'fn_ctc_pvla_verifica').length).toBe(1)
+    expect(Object.keys(m.j.window.localStorage).some(k => k.startsWith('ctc_pvla_registru_intentie:'))).toBe(true)
+  })
+  it(numeDom('rolurile într-o formă neconformă (null) = eroare vizibilă, nu „doar citire” și nu acțiuni'), async () => {
+    pregateste({ pvuri: [PV_CIORNA] })
+    const real = fals.rpcRaspuns
+    fals.rpcRaspuns = (n, a) => (n === 'fn_ctc_pvla_rolurile_mele' ? { data: null, error: null, status: 200 } : real(n, a))
+    const m = await monteaza(<CtcPvlaRegistru />)
+    await alegeCartea(m)
+    expect(m.text()).toContain('formă neconformă')
+    expect(m.text()).not.toContain('doar citire')
+    expect(m.butoane('PV nou').length + m.butoane('Verifică').length).toBe(0)
   })
   it(numeDom('verificarea trimite versiunea CITITĂ a ciornei (CAS); fără CTC titular butonul lipsește'), async () => {
     pregateste({ pvuri: [PV_CIORNA] })
