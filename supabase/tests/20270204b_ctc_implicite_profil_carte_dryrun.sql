@@ -246,16 +246,16 @@ BEGIN
   sql := pg_temp.pv_creeaza(k::text, pg_temp.pv_v('pv')::text, pg_temp.pv_v('p1')::text, pg_temp.pv_v('t1')::text, '  DRY cartea unu  ', tr);
   v := pg_temp.pv_j('ed', sql) -> 'r';
   c := (v ->> 'carte_id')::bigint;
-  IF c IS NULL OR v -> 'carte' ->> 'denumire_obiectiv' <> 'DRY cartea unu' OR (v -> 'carte' ->> 'created_by')::uuid <> pg_temp.pv_u('ed')
-     OR v -> 'carte' -> 'tronsoane' <> '["T1", "Mal drept"]'::jsonb OR v -> 'carte' ->> 'status' <> 'in_lucru' OR (v -> 'carte' ->> 'proiect_id')::bigint <> pg_temp.pv_v('p1')
-     OR v ->> 'motiv' <> 'implicitele profilului transgaz v1' OR v -> 'profil' ->> 'cod' <> 'transgaz' OR (v -> 'profil' ->> 'versiune')::int <> 1
-     OR (v ->> 'configuratie_versiune')::int <> 1 OR (v ->> 'reguli_versiune')::int <> 1 OR v ->> 'configuratie_lipsa' IS NOT NULL OR v ->> 'reguli_lipsa' IS NOT NULL THEN
+  IF c IS NULL OR v -> 'carte' ->> 'denumire_obiectiv' IS DISTINCT FROM 'DRY cartea unu' OR (v -> 'carte' ->> 'created_by')::uuid IS DISTINCT FROM pg_temp.pv_u('ed')
+     OR v -> 'carte' -> 'tronsoane' IS DISTINCT FROM '["T1", "Mal drept"]'::jsonb OR v -> 'carte' ->> 'status' IS DISTINCT FROM 'in_lucru' OR (v -> 'carte' ->> 'proiect_id')::bigint IS DISTINCT FROM pg_temp.pv_v('p1')
+     OR v ->> 'motiv' IS DISTINCT FROM 'implicitele profilului transgaz v1' OR v -> 'profil' ->> 'cod' IS DISTINCT FROM 'transgaz' OR (v -> 'profil' ->> 'versiune')::int IS DISTINCT FROM 1
+     OR (v ->> 'configuratie_versiune')::int IS DISTINCT FROM 1 OR (v ->> 'reguli_versiune')::int IS DISTINCT FROM 1 OR v ->> 'configuratie_lipsa' IS NOT NULL OR v ->> 'reguli_lipsa' IS NOT NULL THEN
     RAISE EXCEPTION 't_creare FAIL: rezultatul crearii %', v;
   END IF;
   -- configuratia v1 = implicitele (numerotarea S0-1 / S0-2, 10 setari necunoscute, {conducta}), motivul, autorul = ed
   SELECT to_jsonb(x) INTO v2 FROM public.ctc_carte_configuratii x WHERE x.id = (v ->> 'configuratie_id')::bigint;
-  IF v2 IS NULL OR (v2 ->> 'carte_id')::bigint <> c OR v2 ->> 'stare' <> 'activa' OR (v2 ->> 'versiune')::int <> 1 OR (v2 ->> 'profil_versiune_id')::bigint <> pg_temp.pv_v('pv')
-     OR v2 ->> 'motiv' <> 'implicitele profilului transgaz v1' OR (v2 ->> 'creat_de')::uuid <> pg_temp.pv_u('ed')
+  IF v2 IS NULL OR (v2 ->> 'carte_id')::bigint IS DISTINCT FROM c OR v2 ->> 'stare' IS DISTINCT FROM 'activa' OR (v2 ->> 'versiune')::int IS DISTINCT FROM 1 OR (v2 ->> 'profil_versiune_id')::bigint IS DISTINCT FROM pg_temp.pv_v('pv')
+     OR v2 ->> 'motiv' IS DISTINCT FROM 'implicitele profilului transgaz v1' OR (v2 ->> 'creat_de')::uuid IS DISTINCT FROM pg_temp.pv_u('ed')
      OR v2 -> 'numerotare' <> '{"pvv": "fara_numar", "pvla": "serie_comuna_proiect_volum", "pvrc": "serie_comuna_proiect_volum", "decizie": "dezactivat", "fd_proba": "registrul_constructorului", "pv_proba": "serie_comuna_proiect_volum", "buletin_vt": "numerotare_proprie", "tabel_sudura": "numerotare_proprie"}'::jsonb
      OR v2 -> 'volume' <> '["conducta"]'::jsonb
      OR (SELECT count(*) FROM jsonb_each_text(v2) e WHERE e.key IN ('plansa_pvla', 'forma_tabel_sudura', 'locul_probelor', 'cuplari_dupa_proba_finala', 'inchidere_dupa_proba_finala',
@@ -264,10 +264,10 @@ BEGIN
   END IF;
   -- regulile PVLA v1 = implicitele S4a (deciziile owner-ului din 03.12.2026), autorul = ed, proiectul P1
   SELECT to_jsonb(x) INTO v2 FROM public.ctc_pvla_reguli x WHERE x.id = (v ->> 'reguli_id')::bigint;
-  IF v2 IS NULL OR (v2 ->> 'carte_id')::bigint <> c OR (v2 ->> 'proiect_id')::bigint <> pg_temp.pv_v('p1') OR v2 ->> 'stare' <> 'activa' OR (v2 ->> 'versiune')::int <> 1
-     OR v2 ->> 'montaj_echivalat_lansare' <> 'permis_pana_la' OR v2 ->> 'montaj_echivalat_pana_la' <> '2026-01-31' OR v2 ->> 'pat_cerut' <> 'F_si_L' OR v2 ->> 'restante_ciorne' <> 'erp'
-     OR v2 ->> 'toleranta_lungime_pct' IS NOT NULL OR v2 ->> 'anunt_10_zile' <> 'verificat' OR v2 ->> 'serie_pvla' <> 'continua_serie_istorica'
-     OR v2 ->> 'motiv' <> 'implicitele profilului transgaz v1' OR (v2 ->> 'creat_de')::uuid <> pg_temp.pv_u('ed') THEN
+  IF v2 IS NULL OR (v2 ->> 'carte_id')::bigint IS DISTINCT FROM c OR (v2 ->> 'proiect_id')::bigint IS DISTINCT FROM pg_temp.pv_v('p1') OR v2 ->> 'stare' IS DISTINCT FROM 'activa' OR (v2 ->> 'versiune')::int IS DISTINCT FROM 1
+     OR v2 ->> 'montaj_echivalat_lansare' IS DISTINCT FROM 'permis_pana_la' OR v2 ->> 'montaj_echivalat_pana_la' IS DISTINCT FROM '2026-01-31' OR v2 ->> 'pat_cerut' IS DISTINCT FROM 'F_si_L' OR v2 ->> 'restante_ciorne' IS DISTINCT FROM 'erp'
+     OR v2 ->> 'toleranta_lungime_pct' IS NOT NULL OR v2 ->> 'anunt_10_zile' IS DISTINCT FROM 'verificat' OR v2 ->> 'serie_pvla' IS DISTINCT FROM 'continua_serie_istorica'
+     OR v2 ->> 'motiv' IS DISTINCT FROM 'implicitele profilului transgaz v1' OR (v2 ->> 'creat_de')::uuid IS DISTINCT FROM pg_temp.pv_u('ed') THEN
     RAISE EXCEPTION 't_creare FAIL: regulile v1 %', v2;
   END IF;
   -- vederea scheletului (ed): configuratie v1, profilul transgaz v1, 18 setari necunoscute (10 setari + 8 tipuri de document? nu: numerotarea e decisa → 10)
@@ -290,30 +290,40 @@ BEGIN
   -- a doua carte pe P1 = 23505 (o singura carte pe proiect), nimic scris (nici cheia)
   PERFORM pg_temp.pv_refuza('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, 'NULL', pg_temp.pv_v('p1')::text, pg_temp.pv_v('t1')::text, 'DRY dubla', 'NULL'), '23505');
   IF pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_creare FAIL: refuzurile au scris ceva'; END IF;
-  -- fara profil = carte fara configuratie (ca azi)
+  -- fara profil = carte fara configuratie (ca azi); lipsa regulilor explicata la fel (L18: niciodata NULL fara configuratie / reguli)
   v2 := pg_temp.pv_j('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, 'NULL', pg_temp.pv_v('p4')::text, pg_temp.pv_v('t1')::text, 'DRY fara profil', 'NULL')) -> 'r';
-  IF v2 ->> 'configuratie_lipsa' <> 'fara_profil' OR v2 ->> 'configuratie_id' IS NOT NULL OR v2 ->> 'profil' IS NOT NULL
+  -- comparatiile pe motivele lipsei cu IS DISTINCT FROM: un motiv NULL (neexplicat) trebuie sa PICE, nu sa treaca vacuu (L18)
+  IF v2 ->> 'configuratie_lipsa' IS DISTINCT FROM 'fara_profil' OR v2 ->> 'reguli_lipsa' IS DISTINCT FROM 'fara_profil' OR v2 ->> 'configuratie_id' IS NOT NULL OR v2 ->> 'reguli_id' IS NOT NULL OR v2 ->> 'profil' IS NOT NULL
      OR (SELECT count(*) FROM public.ctc_carte_configuratii WHERE carte_id = (v2 ->> 'carte_id')::bigint) <> 0 THEN
     RAISE EXCEPTION 't_creare FAIL: fara profil %', v2;
   END IF;
-  -- profil fara nicio implicita (dryx) = carte fara configuratie, nu eroare
+  -- profil fara nicio implicita (dryx) = carte fara configuratie si fara reguli, nu eroare; ambele lipsuri explicate
   v2 := pg_temp.pv_j('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, pg_temp.pv_v('pvx')::text, pg_temp.pv_v('p5')::text, pg_temp.pv_v('t1')::text, 'DRY profil fara implicite', 'NULL')) -> 'r';
-  IF v2 ->> 'configuratie_lipsa' <> 'profil_fara_implicite' OR v2 ->> 'configuratie_id' IS NOT NULL OR v2 -> 'profil' ->> 'cod' <> 'dryx' OR v2 ->> 'motiv' <> 'implicitele profilului dryx v1'
+  IF v2 ->> 'configuratie_lipsa' IS DISTINCT FROM 'profil_fara_implicite' OR v2 ->> 'reguli_lipsa' IS DISTINCT FROM 'profil_fara_implicite' OR v2 ->> 'configuratie_id' IS NOT NULL OR v2 ->> 'reguli_id' IS NOT NULL
+     OR v2 -> 'profil' ->> 'cod' IS DISTINCT FROM 'dryx' OR v2 ->> 'motiv' IS DISTINCT FROM 'implicitele profilului dryx v1'
      OR (SELECT count(*) FROM public.ctc_carte_configuratii WHERE carte_id = (v2 ->> 'carte_id')::bigint) <> 0 THEN
     RAISE EXCEPTION 't_creare FAIL: profil fara implicite %', v2;
   END IF;
   -- profil cu implicite de configuratie, fara reguli PVLA (dryy) = configuratie v1 (valorile lui), fara reguli
   v2 := pg_temp.pv_j('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, pg_temp.pv_v('pvy')::text, pg_temp.pv_v('p6')::text, pg_temp.pv_v('t1')::text, 'DRY profil dryy', 'NULL')) -> 'r';
-  IF (v2 ->> 'configuratie_versiune')::int <> 1 OR v2 ->> 'reguli_lipsa' <> 'profil_fara_implicite' OR v2 ->> 'reguli_id' IS NOT NULL
-     OR (SELECT locul_probelor || '|' || array_to_string(volume, ',') FROM public.ctc_carte_configuratii WHERE id = (v2 ->> 'configuratie_id')::bigint) <> 'grupate|conducta,constructii'
+  IF (v2 ->> 'configuratie_versiune')::int IS DISTINCT FROM 1 OR v2 ->> 'reguli_lipsa' IS DISTINCT FROM 'profil_fara_implicite' OR v2 ->> 'reguli_id' IS NOT NULL OR v2 ->> 'configuratie_lipsa' IS NOT NULL
+     OR (SELECT locul_probelor || '|' || array_to_string(volume, ',') FROM public.ctc_carte_configuratii WHERE id = (v2 ->> 'configuratie_id')::bigint) IS DISTINCT FROM 'grupate|conducta,constructii'
      OR (SELECT count(*) FROM public.ctc_pvla_reguli WHERE carte_id = (v2 ->> 'carte_id')::bigint) <> 0 THEN
     RAISE EXCEPTION 't_creare FAIL: profil dryy %', v2;
   END IF;
-  -- carte fara proiect, cu profilul transgaz (ed, nerestrans) = configuratie, fara reguli (ctc_pvla_reguli cere proiectul)
+  -- carte fara proiect, cu profilul transgaz (ed, nerestrans) = NICI configuratie, nici reguli (o configuratie ar ingheta proiect_id = NULL prin
+  -- trg_ctc_carti_proiect_inghetat si cartea n-ar mai primi niciodata un proiect); profilul cerut e in raspuns; proiectul se poate lega ulterior
   v2 := pg_temp.pv_j('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, pg_temp.pv_v('pv')::text, 'NULL', pg_temp.pv_v('t1')::text, 'DRY fara proiect', 'NULL')) -> 'r';
-  IF (v2 ->> 'configuratie_versiune')::int <> 1 OR v2 ->> 'reguli_lipsa' <> 'carte_fara_proiect' OR v2 ->> 'reguli_id' IS NOT NULL OR v2 -> 'carte' ->> 'proiect_id' IS NOT NULL THEN
+  IF v2 ->> 'configuratie_lipsa' IS DISTINCT FROM 'carte_fara_proiect' OR v2 ->> 'reguli_lipsa' IS DISTINCT FROM 'carte_fara_proiect' OR v2 ->> 'configuratie_id' IS NOT NULL OR v2 ->> 'reguli_id' IS NOT NULL
+     OR v2 -> 'profil' ->> 'cod' IS DISTINCT FROM 'transgaz' OR v2 ->> 'motiv' IS NOT NULL OR v2 -> 'carte' ->> 'proiect_id' IS NOT NULL
+     OR (SELECT count(*) FROM public.ctc_carte_configuratii WHERE carte_id = (v2 ->> 'carte_id')::bigint) <> 0 THEN
     RAISE EXCEPTION 't_creare FAIL: carte fara proiect %', v2;
   END IF;
+  -- ... si proiectul i se poate lega apoi (proprietarul, cu JWT): trigger-ul de inghetare nu se declanseaza fara schelet
+  PERFORM set_config('request.jwt.claim.sub', pg_temp.pv_u('ed')::text, true);
+  UPDATE public.ctc_carti SET proiect_id = pg_temp.pv_v('p9') WHERE id = (v2 ->> 'carte_id')::bigint;
+  UPDATE public.ctc_carti SET proiect_id = NULL WHERE id = (v2 ->> 'carte_id')::bigint;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
   -- refuzurile 22023 (nimic scris): denumire goala, template inactiv / lipsa, proiect inexistent (ed nerestrans), contract inexistent, tronsoane cu dubluri /
   -- goale / peste 200, profil inexistent, cheie lipsa; beneficiar prea lung
   v_amp := pg_temp.pv_amp();
@@ -373,17 +383,40 @@ BEGIN
   v := pg_temp.pv_j('ed', sql) -> 'r';
   IF (v ->> 'configuratie_versiune')::int <> 1 OR (v ->> 'reguli_versiune')::int <> 1 THEN RAISE EXCEPTION 't_reincercare FAIL: crearea %', v; END IF;
   IF pg_temp.pv_j('ed', sql) -> 'r' IS DISTINCT FROM v THEN RAISE EXCEPTION 't_reincercare FAIL: retry cu acces'; END IF;
+  v_amp := pg_temp.pv_amp();
+  -- starea s-a schimbat DUPA comitere (template-ul dezactivat, apoi versiunea de profil retrasa): aceeasi cheie + aceeasi cerere = ACELASI rezultat (L05),
+  -- nu 22023 (validarile de stare sunt doar ale unei creari NOI); o creare NOUA cu acel template / profil = 22023, nimic scris
+  UPDATE public.ctc_templates SET activ = false WHERE id = pg_temp.pv_v('t1');
+  IF pg_temp.pv_j('ed', sql) -> 'r' IS DISTINCT FROM v OR pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: retry dupa dezactivarea template-ului'; END IF;
+  PERFORM pg_temp.pv_refuza('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, pg_temp.pv_v('pv')::text, pg_temp.pv_v('p8')::text, pg_temp.pv_v('t1')::text, 'DRY template inactiv', 'NULL'), '22023');
+  UPDATE public.ctc_templates SET activ = true WHERE id = pg_temp.pv_v('t1');
+  UPDATE public.ctc_profil_versiuni SET stare = 'retrasa' WHERE id = pg_temp.pv_v('pv');
+  IF pg_temp.pv_j('ed', sql) -> 'r' IS DISTINCT FROM v OR pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: retry dupa retragerea profilului'; END IF;
+  PERFORM pg_temp.pv_refuza('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, pg_temp.pv_v('pv')::text, pg_temp.pv_v('p8')::text, pg_temp.pv_v('t1')::text, 'DRY profil retras', 'NULL'), '22023');
+  UPDATE public.ctc_profil_versiuni SET stare = 'activa' WHERE id = pg_temp.pv_v('pv');
+  IF pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: refuzurile de stare au scris ceva'; END IF;
+  -- cheia proprie se vede in jurnal cu rezultatul (cartea P2, acces intreg)
+  IF (SELECT (x ->> 'n')::int FROM pg_temp.pv_j('ed', format('SELECT count(*) AS n FROM public.ctc_carte_intentii WHERE cheie = %L AND rezultat IS NOT NULL', k)) x) <> 1 THEN
+    RAISE EXCEPTION 't_reincercare FAIL: ed nu-si vede cheia cu rezultat';
+  END IF;
   -- accesul la P2 retras (ed devine restrans la P3); dreptul CTC si steagul raman
   INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES (pg_temp.pv_u('ed'), pg_temp.pv_v('p3'), 'editor');
   v_amp := pg_temp.pv_amp();
   PERFORM pg_temp.pv_refuza('ed', sql, '42501');
-  -- nici o creare noua pe P2, nici cheia proprie nu se mai vede (cartea P2 e vizibila prin politica ctc_carti pe steag: cheia ramane vizibila; rezultatul vechi NU)
+  -- nici o creare noua pe P2 / P8; si REZULTATUL din jurnal e invizibil (politica jurnalului cere accesul la proiectul efectiv al cartii, ca RETRY-ul):
+  -- reconcilierea prin jurnal nu ocoleste restrictia (Jakarinos r1 P1-1)
   PERFORM pg_temp.pv_refuza('ed', pg_temp.pv_creeaza(gen_random_uuid()::text, 'NULL', pg_temp.pv_v('p8')::text, pg_temp.pv_v('t1')::text, 'DRY P8 restrans', 'NULL'), '42501');
+  IF (SELECT (x ->> 'n')::int FROM pg_temp.pv_j('ed', format('SELECT count(*) AS n FROM public.ctc_carte_intentii WHERE cheie = %L', k)) x) <> 0 THEN
+    RAISE EXCEPTION 't_reincercare FAIL: cheia cu rezultatul cartii P2 ramane citibila dupa restrangerea la P3';
+  END IF;
   IF pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: refuzurile au scris ceva'; END IF;
-  -- accesul redat: aceeasi cheie intoarce rezultatul scris initial, nimic scris in plus
+  -- accesul redat: aceeasi cheie intoarce rezultatul scris initial, nimic scris in plus; cheia se vede iar
   DELETE FROM public.executie_acces_proiect WHERE profile_id = pg_temp.pv_u('ed') AND proiect_id = pg_temp.pv_v('p3');
   v2 := pg_temp.pv_j('ed', sql) -> 'r';
   IF v2 IS DISTINCT FROM v OR pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: dupa redarea accesului'; END IF;
+  IF (SELECT (x ->> 'n')::int FROM pg_temp.pv_j('ed', format('SELECT count(*) AS n FROM public.ctc_carte_intentii WHERE cheie = %L AND rezultat IS NOT NULL', k)) x) <> 1 THEN
+    RAISE EXCEPTION 't_reincercare FAIL: cheia nu se mai vede dupa redarea accesului';
+  END IF;
   RAISE NOTICE 'DRY 20270204b t_reincercare OK';
 END $t$;
 

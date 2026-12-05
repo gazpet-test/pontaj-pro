@@ -363,10 +363,17 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
   → jsonb — RPC SECURITY DEFINER: inserează cartea (`ctc_carti`, F1), apoi, DACĂ profilul dat are implicite ale configurației, cheamă `fn_ctc_config_noua`
   (S0a, corpul 20270130b: validările, lock-urile, proveniența) cu setările implicite și motivul „implicitele profilului <cod> v<n>”; dacă profilul are și
   implicite de reguli ȘI cartea are proiect (`ctc_pvla_reguli.proiect_id` e obligatoriu), cheamă `fn_ctc_pvla_reguli_noua` (S4a) cu cheia derivată
-  `md5(cheie || ':reguli')::uuid`. Fără profil / fără implicite / fără proiect = carte fără configurație, respectiv fără reguli (explicat în răspuns:
-  `configuratie_lipsa` ∈ fara_profil / profil_fara_implicite, `reguli_lipsa` ∈ carte_fara_proiect / profil_fara_implicite), NU eroare. Răspunsul: `carte_id`,
-  `carte` (rândul), `profil`, `configuratie_id` / `_versiune`, `reguli_id` / `_versiune`, `motiv`. Checklist-ul din template (`ctc_documente_carte`) rămâne
-  pasul client de după creare (F1 neschimbat; eșecul lui = cartea există, se repopulează din detaliu).
+  `md5(cheie || ':reguli')::uuid`. Fără profil / fără implicite = carte fără configurație și fără reguli, NU eroare. **Carte fără proiect în Execuție =
+  NICI configurație, nici reguli, chiar cu profil**: o configurație ar îngheța `proiect_id = NULL` (`trg_ctc_carti_proiect_inghetat`, 20270122a: proiectul nu
+  se mai schimbă cât cartea are schelet) și cartea n-ar mai putea primi niciodată un proiect; implicitele se aplică din „Schelet carte” după legarea
+  proiectului (ecranul le propune de pe server). Lipsurile sunt explicate pe FIECARE ramură (L18, niciodată NULL fără configurație / reguli):
+  `configuratie_lipsa` și `reguli_lipsa` ∈ fara_profil / carte_fara_proiect / profil_fara_implicite (regulile cer configurația activă, deci un profil fără
+  implicite de configurație nu dă nici reguli). Răspunsul: `carte_id`, `carte` (rândul), `profil`, `configuratie_id` / `_versiune`, `reguli_id` / `_versiune`,
+  `motiv`. Validările de STARE (template activ, proiectul / contractul există, versiunea de profil activă) sunt doar ale unei creări NOI și stau DUPĂ cheie
+  (vezi Idempotență); validările FORMEI cererii (denumire, lungimi, tronsoane) sunt deterministe pe cerere și stau înaintea cheii. Checklist-ul din template
+  (`ctc_documente_carte`) rămâne pasul client de după creare (F1; `populeazaCarte` e IDEMPOTENTĂ: inserează doar pozițiile din template care lipsesc, pe cheia
+  poziție-template + unitate, deci o populare oprită la jumătate — loturi de 200 — se reia fără dubluri; eșecul ei = cartea există, avertisment vizibil în
+  listă și „Completează din template (N)” în detaliu când checklist-ul e incomplet față de template).
 * **Dreptul**: (a) de a crea cartea = ACEEAȘI regulă ca politica `ctc_carti_insert` (20260930h: owner sau steagul `can_access_ctc`), într-o funcție
   (`fn_ctc_carte_creare_drept`; paritatea cu politica se probează pe 8 conturi în dry-run; `$pre$` cere deparsarea EXACTĂ a politicilor `ctc_carti`);
   (b) accesul la proiectul cărții în Execuție (`fn_executie_proiect_permis(proiect, false)`; fără proiect = doar conturile nerestrânse — convenția
@@ -377,13 +384,17 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
   → FINAL (reverificare pe proiectul EFECTIV, înaintea rezultatului).
 * **Idempotență (L04 / L05)**: `ctc_carte_intentii` — o cheie UUID pe cerere, amprenta cererii (md5 pe forma canonică: textele fără alb la capete), rezultatul
   scris o singură dată (gardă BEFORE: proveniența din `auth.uid()`, restul înghețat; fără DELETE / TRUNCATE). Retry cu aceeași cheie și aceeași cerere =
-  același rezultat (aceeași carte); aceeași cheie cu altă cerere / alt cont = CT409 (nimic executat). Citibil doar contului care a scris cheia, cu dreptul de
-  creare, când cartea rezultată e vizibilă lui (politicile `ctc_carti`).
+  același rezultat (aceeași carte) **chiar dacă între timp template-ul s-a dezactivat sau versiunea de profil s-a retras** (validările de stare stau după
+  cheie; o creare NOUĂ cu acel template / profil = 22023); aceeași cheie cu altă cerere / alt cont = CT409 (nimic executat). Citibil doar contului care a
+  scris cheia, cu dreptul de creare, când cartea rezultată e vizibilă lui (politicile `ctc_carti`) ȘI accesul la proiectul EFECTIV al cărții e încă al lui
+  (`fn_executie_proiect_permis(c.proiect_id, false)`, aceeași regulă ca RETRY-ul: un cont restrâns între timp la alt proiect nu mai vede rezultatul nici prin
+  jurnal, deci reconcilierea nu ocolește restricția).
 * **Lock-uri** (L01 / L06): cheia (INSERT … ON CONFLICT) → INSERT `ctc_carti` (indexul unic pe proiect poate aștepta o inserare necomisă) →
   `fn_ctc_config_noua` (cartea FOR UPDATE → configurații / unități → INSERT; KEY SHARE pe `ctc_profil_versiuni`) → `fn_ctc_pvla_reguli_noua` (cheia derivată
   → cartea FOR UPDATE → configurația FOR SHARE → regulile FOR UPDATE → INSERT). Toate rândurile blocate sunt ale cărții noi (invizibile altora): fără ciclu cu
   RPC-urile existente. Migrarea: LOCK static `SHARE ROW EXCLUSIVE NOWAIT` pe `ctc_profil_versiuni` (ținta FK-ului), plafonul standard 5000; revenirea refuză
-  cu chei scrise (istoricul creărilor).
+  cu chei scrise (istoricul creărilor) și dacă `ctc_config_implicite` nu e EXACT seed-ul livrat (un rând, Transgaz v1, valorile seed-ului): versiunile noi
+  ale implicitelor (migrări de după) se revin întâi ele, altfel `DROP TABLE` le-ar șterge.
 
 ### 6.2 Codurile de eroare pentru ecran
 
@@ -391,16 +402,24 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
 |---|---|
 | 42501 | fără dreptul de creare (nici owner, nici steag), proiect nepermis / inexistent pentru un cont restrâns, carte fără proiect la un cont restrâns, profil ales fără dreptul de scriere CTC; fără cont logat |
 | CT409 | cheia există deja pentru altă cerere / alt cont (nimic executat) |
-| 22023 | denumire goală / prea lungă, template lipsă sau inactiv, proiect / contract inexistent (cont nerestrâns), tronsoane cu dubluri / goale / peste 200, profil inexistent sau inactiv, cheie lipsă |
+| 22023 | denumire goală / prea lungă, tronsoane cu dubluri / goale / peste 200, cheie lipsă (forma cererii, înaintea cheii); template lipsă sau inactiv, proiect / contract inexistent (cont nerestrâns), profil inexistent sau inactiv (starea, doar la o creare NOUĂ, după cheie) |
 | 23505 | proiectul are deja o carte (mesaj propriu; indexul unic rămâne garanția) |
-| PGRST202 / 42P01 | migrarea neaplicată → ecranul spune „încă neactiv” și NU creează nimic (nu cade pe inserarea directă) |
+| PGRST202 / 42P01 | migrarea neaplicată → ecranul spune „încă neactiv” și NU creează nimic (nu cade pe inserarea directă); la o RETRIMITERE codul dovedește doar încercarea curentă → cheia rămâne „de lămurit” |
+| 200 fără forma așteptată | răspuns fără `carte_id` numeric → ecranul NU îl ia drept succes: cheia rămâne, formularul înghețat, lista se recitește |
 
 ### 6.3 Ecranul (PR-ecran)
 
 * `CtcCarti.jsx`: „➕ Carte nouă” trece prin RPC (controlerul fără React `ctcCarteNouaControler.js`: cheie pe cerere scrisă local înaintea apelului, formular
   înghețat la rezultat necunoscut / CT409 cu „Retrimite identic”, reconcilierea cu jurnalul `ctc_carte_intentii`, Web Locks între taburi); profilul e PROPUS
   după beneficiarul template-ului (`Transgaz` → `transgaz` v1), cu previzualizarea implicitelor de pe server („configurația v1 din implicitele profilului”,
-  numărul setărilor necunoscute, regulile PVLA doar cu proiect); un cont fără scriere CTC creează fără profil (ca azi).
+  numărul setărilor necunoscute, regulile PVLA doar cu proiect; fără proiect: „fără configurație și fără reguli, se aplică din Schelet carte după legarea
+  proiectului”); un cont fără scriere CTC creează fără profil (ca azi). Stările citirii implicitelor sunt DISTINCTE (ok / eroare / neactivat): o eroare nu
+  devine „profilul nu are implicite”. Succesul se dovedește înaintea ștergerii urmei (răspuns 200 fără cartea = necunoscut); după necunoscut / CT409 lista se
+  recitește efectiv și cheile se reconciliază; controlerul se reface la schimbarea contului; încărcările au generație (L24); profilurile / versiunile /
+  implicitele se citesc pe pagini până la pagina goală (L23).
+* Checklist-ul după creare: eșecul lui lasă un avertisment PERSISTENT în listă („Cartea #N s-a creat, dar checklist-ul … Deschide cartea”), nu un toast pierdut
+  la schimbarea ecranului; `CtcCarteDetaliu.jsx` arată „Checklist-ul nu e complet față de template: N poziții lipsesc” + „Completează din template (N)” când
+  popularea s-a oprit la jumătate (comparația pe cheia poziție-template + unitate, `pozitiiLipsa` în `ctcUtil.js`; `populeazaCarte` inserează doar lipsa).
 * `CtcScheletCarte.jsx`: prima configurare pornește de la implicitele profilului de pe server (`ctc_config_implicite`; `configDinImplicite` în `ctcSchelet.js`
   înlocuiește `configImplicita`); profil fără implicite = totul „necunoscut”.
 * `CtcCatalogPvla.jsx`: mesajul regulilor spune că cărțile noi primesc implicitele automat; pe o carte veche se aplică doar după salvare (neschimbat).
@@ -415,13 +434,17 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
 6. Participarea ISC la fazele determinante: după programul avizat sau fără participare? (clientul propunea „după programul avizat”)
 7. Informarea autorităților, pachetul de probă, pachetul de lansare: cerute / necerute? (nedecise și în client)
 8. Cărțile existente (create înainte) rămân fără configurație până le configurează CTC (D15) — confirmare.
+9. Cărțile FĂRĂ proiect în Execuție: la creare nu primesc configurația / regulile din implicite nici cu profil (altfel proiectul n-ar mai putea fi legat
+   niciodată); se aplică din „Schelet carte” după legarea proiectului. Convine, sau o carte cu profil trebuie să ceară obligatoriu proiectul?
 
 ### 6.5 Probe
 
 * `scripts/pglite/test_ctc_implicite_profil_local.mjs` (baza = lanțul real până la 20270201a): validatorul (5000 / 2000), fișierele LF, LOCK-ul static (setul
   de zi din text), structura RPC-ului (PRE → ÎNCADRARE → RETRY → FINAL → handler exact), amprentele funcțiilor chemate = corpurile din textul migrărilor
   anterioare, politicile deparsate (`ctc_carti`, jurnalul), DETALII din revenire = calculat, aplicarea + dry-run (`supabase/tests/20270204b_…_dryrun.sql`:
-  t_drept, t_creare, t_citire, t_reincercare, t_in_timpul), preview, manifestul L15 = lista revizuită, refuzurile migrării / revenirii, aplicare → revenire →
+  t_drept, t_creare, t_citire, t_reincercare — inclusiv retry după dezactivarea template-ului / retragerea profilului și cheia INVIZIBILĂ după restrângerea
+  la alt proiect —, t_in_timpul), regresiile dry-run-urilor vechi (20270130b, 20270131a, 20270201a) pe baza cu 20270204b, preview, manifestul L15 = lista
+  revizuită, refuzurile migrării / revenirii (și revenirea cu implicite v2 adăugate după), aplicare → revenire →
   reaplicare, mutanți comportamentali (dry-run) / structurali (postcondiții) / echivalenți comportamental (PRE-ul pe profil și handler-ul: îi prinde doar
   verificarea de structură a textului) / pe gărzile de stare. Concurența (cluster dispensabil):
   `supabase/tests/20270204b_…_concurenta.sh` (migrarea NOWAIT vs o versiune de profil necomisă, migrarea nu blochează `fn_ctc_config_noua`, revenirea
