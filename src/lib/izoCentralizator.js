@@ -97,6 +97,10 @@ export function parseCentralizator(workbook, { strict = false } = {}) {
       for (let c = 0; c < 15; c++) {
         const cell = sheet[XLSX.utils.encode_cell({ r, c })]
         if (cell && cell.t === 'e') throw new Error(`Rândul ${r + 1}, coloana ${XLSX.utils.encode_col(c)}: eroare Excel (${cell.w || 'formulă invalidă'}); corectează centralizatorul`)
+        // Jak r3 P2: formulă fără rezultat calculat salvat (citită cu sheetStubs + cellFormula: t 'z' / fără v) = valoare necunoscută, nu celulă goală
+        if (cell && cell.f != null && (cell.t === 'z' || cell.v === undefined)) {
+          throw new Error(`Rândul ${r + 1}, coloana ${XLSX.utils.encode_col(c)}: formulă fără rezultat calculat (${cell.f}); deschide fișierul în Excel, salvează-l și încarcă-l din nou`)
+        }
       }
       const cantCell = sheet[XLSX.utils.encode_cell({ r, c: 6 })]
       if (cantCell && cantCell.t === 'b') throw new Error(`Rândul ${r + 1}: cantitatea e o valoare logică (${cantCell.v ? 'TRUE' : 'FALSE'}), nu o lungime`)

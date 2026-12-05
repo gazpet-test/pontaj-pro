@@ -49,6 +49,21 @@ describe('PR6 — parser unic / identitate reală / intenție',()=>{
     for(const v of [true,false]) await expect(citesteCentralizator(fisierCu({G14:{t:'b',v}}),'T1'),String(v)).rejects.toThrow('valoare logică')
     expect((await citesteCentralizator(fisierCu({}),'T1')).rows[0].lungime_m).toBe(12)
   })
+  it('Jak r3 P2: formula fără rezultat calculat salvat = refuz explicit (nu lungime lipsă), probat prin fișier XLSX efectiv; formula CU rezultat trece',async()=>{
+    const fisierCu=celula=>{const w=workbook([{r:14,serie:'S1',cant:12,tronson:'T1',sudura:'T1S1'}]);Object.assign(w.Sheets.CENTRALIZATOR,celula)
+      return fisier('c.xlsx',XLSX.write(w,{type:'array',bookType:'xlsx'}))}
+    const f=fisierCu({G14:{t:'n',f:'6+6'}})
+    // dovada defectului vechi: cu opțiunile implicite celula dispare și rândul ar pleca cu lungime_m = null
+    const vechi=parseCentralizator(XLSX.read(await f.arrayBuffer(),{type:'array'}),{strict:true})
+    expect(vechi.rows[0].tip_rand).toBe('teava');expect(vechi.rows[0].lungime_m).toBeNull()
+    await expect(citesteCentralizator(f,'T1')).rejects.toThrow('formulă fără rezultat calculat (6+6)')
+    await expect(citesteCentralizator(fisierCu({O14:{t:'s',f:'"SANT"&""'}}),'T1')).rejects.toThrow('coloana O: formulă fără rezultat')
+    const calculat=await citesteCentralizator(fisierCu({G14:{t:'n',f:'6+6',v:12}}),'T1')
+    expect(calculat.rows[0].lungime_m).toBe(12)
+    // celulele goale formatate (stub-uri fără formulă) rămân goale, nu schimbă clasificarea
+    const stub=await citesteCentralizator(fisierCu({F14:{t:'z'}}),'T1')
+    expect(stub.rows.map(r=>r.tip_rand)).toEqual(['teava']);expect(stub.rows[0].sarja).toBeNull()
+  })
   it('Jak r1 P1: registrul local are O INTRARE PE INTENȚIE (UUID); scriere verificată prin recitire; ștergerea atinge doar intenția proprie',()=>{
     const m=new Map(),s={get length(){return m.size},key:i=>[...m.keys()][i]??null,getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}
     const i=(c,t)=>({user:'u1',proiect:1,tronson:10,faza:'rpc',creat_la:t,payload:{p_cheie:c}})

@@ -37,7 +37,9 @@ export const refuzCert = ({ error, status }) => status >= 400 && status < 500 &&
 
 export async function citesteCentralizator(file, tronsonCod) {
   if (!file || !/\.(xlsx|xls)$/i.test(file.name) || file.size > MAX_FISIER || !file.size) throw new Error('Alege un Excel XLS/XLSX de maximum 50 MiB')
-  const parsed = parseCentralizator(XLSX.read(await file.arrayBuffer(), { type: 'array' }), { strict: true })
+  // sheetStubs + cellFormula: celulele cu formulă fără rezultat salvat NU dispar la citire (altfel cantitatea devenea „lipsă” în tăcere);
+  // parserul strict le refuză explicit
+  const parsed = parseCentralizator(XLSX.read(await file.arrayBuffer(), { type: 'array', sheetStubs: true, cellFormula: true }), { strict: true })
   const norm = s => s?.trim().toUpperCase().replace(/^TR/, 'T')
   if (parsed.summary.tronsonExcel && norm(parsed.summary.tronsonExcel) !== norm(tronsonCod)) throw new Error('Excel-ul este al altui tronson')
   if (!parsed.rows.some(r => r.tip_rand !== 'separator')) throw new Error('Centralizatorul nu are rânduri de date')

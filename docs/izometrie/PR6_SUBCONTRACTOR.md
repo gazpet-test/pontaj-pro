@@ -56,7 +56,8 @@ tabelul pachetelor e în perimetrul porților).
   la rezultat cert / renunțare se șterge doar intrarea proprie. O intrare ilizibilă blochează importurile noi până la renunțarea la ea.
 - Cantitățile din Excel cu mai mult de 3 zecimale sunt refuzate de parser (modul `strict`) pe valoarea BRUTĂ, înaintea rotunjirii. Tot în `strict`,
   tipul celulei se verifică înaintea valorii: o celulă-eroare Excel (`#DIV/0!`, `#N/A` …, a cărei valoare citită e codul erorii) oriunde în rând
-  și o cantitate logică (TRUE / FALSE) = refuz, cu rândul și coloana.
+  și o cantitate logică (TRUE / FALSE) = refuz, cu rândul și coloana. Fișierul se citește cu `sheetStubs` + `cellFormula`, ca o formulă fără
+  rezultat calculat salvat să nu dispară (cantitatea ar fi devenit „lipsă” în tăcere): o astfel de formulă = refuz („deschide și salvează în Excel”).
 - La o eroare de încărcare, obiectul din arhivă se verifică prin SHA (același conținut = continuă; altul = oprire, nimic șters).
 - Rezultatul e „sigur” doar pentru: succes (cheia întoarsă = cheia trimisă) și refuzurile de validare 22xxx / 23xxx cu răspuns 4xx (nimic scris).
   Rețea / 5xx / 40001 / 55P03 / răspuns fără date / **42501** = necunoscut: intenția rămâne și se reia cu aceeași cheie. 42501 nu dovedește nimic,
