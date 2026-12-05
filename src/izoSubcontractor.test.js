@@ -1,0 +1,102 @@
+import { describe,it,expect,vi } from 'vitest'
+import { parseCentralizator, randCentralizator } from './lib/izoCentralizator.js'
+import * as XLSX from 'xlsx-js-style'
+import { aplicaIntentie, bazaCod, cheieCod, citesteCentralizator, citesteMarcaje, mesajCuRandExcel, pregatesteIntentie, randuriDeImportat,
+  verificaIdentitateExcel, verificaLungimi } from './lib/izoSubcontractor.js'
+import { workbook, fisier, excelTest } from './izoSubcontractor.testutil.js'
+
+describe('PR6 — parser unic / identitate reală / intenție',()=>{
+  it('parserul păstrează rândul complet, maparea nu trimite chei ale serverului',()=>{
+    const p=parseCentralizator(workbook())
+    expect(randCentralizator(p.rows[0])).toEqual({tip_rand:'teava',lot:null,serie_unica:'S1',tip:'L360',dimensiune:'610x8',sarja:null,lungime_m:12,
+      sudura_cod:'T1S1',sudura_refacuta:false,sudura_sant_pending:false,pm_cod:null,pa_ut_cod:null,ut_cod:null,observatii:null,unghi_curba:null,import_metadata:null})
+    expect(p.summary.revExcel).toBe(2)
+  })
+  it('strict nu pierde rânduri după goluri >360; refuză cantități ambigue și documente multiple',()=>{
+    const p=parseCentralizator(workbook([{r:14,serie:'S1',cant:12},{r:400,serie:'S2',cant:10}]),{strict:true})
+    expect(p.rows.filter(r=>r.tip_rand==='teava').map(r=>r.serie_unica)).toEqual(['S1','S2'])
+    expect(()=>parseCentralizator(workbook([{r:14,serie:'S1',cant:'1,23'}]),{strict:true})).toThrow('ambiguă')
+    expect(()=>parseCentralizator(workbook([{r:14,serie:'S1',cant:12,doc:'A'},{r:15,serie:'S2',cant:12,doc:'B'}]),{strict:true})).toThrow('mai multe')
+    expect(()=>parseCentralizator(workbook([{r:14,serie:null,cant:null,tip:'',poz:1,obs:'DATE NECUNOSCUTE'}]),{strict:true})).toThrow('nerecunoscute')
+    const tail=workbook([{r:14,serie:'S1',cant:12},{r:400,serie:null,cant:17,tip:'',poz:''}])
+    expect(parseCentralizator(tail,{strict:true}).rows.at(-1).lungime_m).toBe(17)
+    expect(()=>parseCentralizator(workbook([{r:14,serie:'S1',cant:0}]),{strict:true})).toThrow('cantitate')
+  })
+  it('foaie/header greșite, rând peste plafon, alt tronson și Excel gol = refuz',async()=>{
+    expect(()=>parseCentralizator({Sheets:{}})).toThrow('CENTRALIZATOR')
+    const w=workbook(); delete w.Sheets.CENTRALIZATOR.G12
+    expect(()=>parseCentralizator(w)).toThrow('G12')
+    const large=workbook(); large.Sheets.CENTRALIZATOR['!ref']='A1:O6000'
+    expect(()=>parseCentralizator(large,{strict:true})).toThrow('5000')
+    await expect(citesteCentralizator(excelTest(),'T2')).rejects.toThrow('altui tronson')
+    await expect(citesteCentralizator(fisier('alt.pdf','X'),'T1')).rejects.toThrow('Excel')
+  })
+  it('codul din Excel prin regula parserului existent (codClean); cheia ca pe server (spații / majuscule / sufixul revizicei declarate)',()=>{
+    const p=parseCentralizator(workbook([{r:14,serie:'S1',cant:1,doc:'REAL-00027 rev.2'}]))
+    expect(p.summary.codClean).toBe('REAL_00027')
+    expect(()=>verificaIdentitateExcel(p,'REAL_00027',2)).not.toThrow()
+    expect(()=>verificaIdentitateExcel(p,' real_00027_REV_2 ',2)).not.toThrow()
+    expect(()=>verificaIdentitateExcel(p,'REAL_00028',2)).toThrow('Codul real')
+    expect(()=>verificaIdentitateExcel(p,'REAL_00027_rev_3',2)).toThrow('Codul real')
+    expect(()=>verificaIdentitateExcel(p,'REAL_00027',0)).toThrow('Revizia')
+    expect(bazaCod('x_00001_rev_0',0)).toBe('X_00001_REV_0')
+    expect(cheieCod('  a b\tc ')).toBe('ABC')
+    // fără cod în Excel: nimic de comparat (serverul decide forma)
+    expect(()=>verificaIdentitateExcel(parseCentralizator(workbook([{r:14,serie:'S1',cant:1}])),'ORICE_00001',0)).not.toThrow()
+  })
+  it('separatoarele nu se trimit (ca la importul obișnuit); lungimile cu > 3 zecimale refuzate cu rândul din Excel; mesajul serverului tradus',async()=>{
+    const p=parseCentralizator(workbook([{r:14,serie:'S1',cant:12,tronson:'T1'},{r:16,serie:'S2',cant:11.5,tronson:'T1'}]),{strict:true})
+    expect(p.rows.map(r=>r.tip_rand)).toEqual(['teava','separator','teava'])
+    expect(randuriDeImportat(p).map(r=>r._row)).toEqual([14,16])
+    const excel=fisier('c.xlsx',XLSX.write(workbook([{r:14,serie:'S1',cant:12,tronson:'T1'},{r:16,serie:'S2',cant:11.5,tronson:'T1'}]),{type:'array',bookType:'xlsx'}))
+    const i=await pregatesteIntentie({user:'u1',proiect:1,tronson:10,cod:'REAL_00027',revizie:0,subcontractor:'Firma',pdf:fisier('a.pdf','%PDF'),excel,parsed:p})
+    expect(i.payload.p_randuri.map(r=>r.serie_unica)).toEqual(['S1','S2']); expect(i.randuriExcel).toEqual([14,16])
+    expect(mesajCuRandExcel('sud: randul 2 are lungimea invalida',i.randuriExcel)).toBe('sud: rândul 16 din Excel are lungimea invalida')
+    expect(mesajCuRandExcel('sud: randul 9 are lungimea invalida',i.randuriExcel)).toBe('sud: randul 9 are lungimea invalida')
+    expect(()=>verificaLungimi([{_row:14,lungime_m:12.345},{_row:15,lungime_m:null}])).not.toThrow()
+    expect(()=>verificaLungimi([{_row:14,lungime_m:12},{_row:15,lungime_m:12.0005}])).toThrow('Rândul 15 din Excel')
+    const sep=parseCentralizator(workbook([{r:14,serie:null,cant:null,tip:'',poz:'',dim:''}]),{strict:true})
+    await expect(pregatesteIntentie({user:'u1',proiect:1,tronson:10,cod:'REAL_00027',revizie:0,subcontractor:'Firma',pdf:fisier('a.pdf','%PDF'),excel,parsed:sep})).rejects.toThrow('rânduri de date')
+  })
+  it('intenția conține amprente SHA pe conținut și TOATE rândurile',async()=>{
+    const excel=excelTest(), parsed=await citesteCentralizator(excel,'TR1')
+    const i=await pregatesteIntentie({user:'u1',proiect:1,tronson:10,cod:'REAL_00027',revizie:2,subcontractor:'Firma',pdf:fisier('aprobat.pdf','%PDF test'),excel,parsed})
+    expect(i.payload.p_pdf_sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(i.payload.p_excel_sha256).not.toBe(i.payload.p_pdf_sha256)
+    expect(i.payload.p_randuri).toHaveLength(1)
+    expect(i.payload.p_cheie).toMatch(/^[0-9a-f-]{36}$/)
+    expect(i.payload.p_pdf_path).toBe(`1/10/${i.payload.p_cheie}.pdf`)
+  })
+})
+describe('PR6 — L05 / paginare',()=>{
+  const intentie={payload:{p_cheie:'intentia'}}
+  it.each([
+    [{status:503,error:{message:'gateway',code:'503'}},'necunoscut'],
+    [{status:400,error:{message:'refuz',code:'22023'}},'refuz'],
+    [{status:409,error:{message:'duplicat',code:'23505'}},'refuz'],
+    [{status:403,error:{message:'fara drept',code:'42501'}},'necunoscut'],   // dreptul e verificat înaintea cheii: 42501 nu dovedește „nimic scris”
+    [{status:500,error:{message:'reincarca',code:'40001'}},'necunoscut'],
+    [{status:500,error:{message:'lock',code:'55P03'}},'necunoscut'],
+    [{status:400,error:{message:'timeout',code:'57014'}},'necunoscut'],
+    [{status:200,data:null,error:null},'necunoscut'],
+    [{status:200,data:{cheie:'intentia',pachet_id:12,marcaj_id:5,nr_randuri:1}},'succes'],
+    [{status:200,data:{cheie:'alta',pachet_id:12,marcaj_id:5,nr_randuri:1}},'necunoscut'],
+  ])('clasifică răspunsul %#',async(response,stare)=>{
+    const rpc=vi.fn().mockResolvedValue(response)
+    expect((await aplicaIntentie({rpc},intentie)).stare).toBe(stare)
+    expect(rpc).toHaveBeenCalledWith('fn_sud_subcontr_pachet_creeaza',intentie.payload)
+  })
+  it('excepție transport = necunoscut',async()=>{
+    expect((await aplicaIntentie({rpc:async()=>{throw Error('offline')}},intentie)).stare).toBe('necunoscut')
+  })
+  it('paginare până la gol când serverul plafonează sub 500 + eroare vizibilă',async()=>{
+    let min=0; const cursori=[]
+    const data=[{id:1},{id:2},{id:3}]
+    const q={select:()=>q,eq:()=>q,gt:(_,v)=>{min=v;cursori.push(v);return q},order:()=>q,limit:()=>q,then:res=>res({data:data.filter(r=>r.id>min).slice(0,1),error:null})}
+    expect(await citesteMarcaje({from:()=>q},1,10)).toEqual(data)
+    expect(cursori).toEqual([0,1,2,3])
+    q.then=res=>res({error:{message:'offline'}})
+    await expect(citesteMarcaje({from:()=>q},1,10)).rejects.toThrow('offline')
+    const from=vi.fn();expect(await citesteMarcaje({from},1,10,()=>false)).toEqual([]);expect(from).not.toHaveBeenCalled()
+  })
+})
