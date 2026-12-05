@@ -239,6 +239,17 @@ console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETA
     execFileSync('node', [join(ROOT, F_GEN)], { cwd: ROOT, stdio: 'ignore' })
     MIG = citeste(F_MIG); REV = citeste(F_REV); console.log('     (amprentele rescrise în șabloane; migrarea și revenirea regenerate)')
   }
+  // preview-ul cere aceleași amprente (blocul AMPRENTE PREVIEW)
+  let PREV = citeste(F_PREVIEW)
+  const PA = '      -- >>> AMPRENTE PREVIEW (= AMPRENTE DEPENDINTE din migrare; verificat de proba PGlite)\n', PB = '        -- <<< AMPRENTE PREVIEW'
+  if (process.argv.includes('--scrie-amprente')) {
+    const ia = PREV.indexOf(PA), ib = PREV.indexOf(PB)
+    PREV = PREV.slice(0, ia) + PREV.slice(ia, ib).replace(/\('public\.(\w+)\(([^)]*)\)', '(?:[0-9a-f]{32}|__MD5_\w+__)'/g, (m, f, sig) => asteptat[f] ? `('public.${f}(${sig})', '${asteptat[f]}'` : m) + PREV.slice(ib)
+    writeFileSync(join(ROOT, F_PREVIEW), PREV); console.log('     (amprentele preview-ului rescrise)')
+  }
+  const ampPrev = Object.fromEntries([...(intre(PREV, PA, PB) || '').matchAll(/\('public\.(\w+)\([^)]*\)', '([0-9a-f]{32})'/g)].map(m => [m[1], m[2]]))
+  ok(Object.keys(ampPrev).length === Object.keys(asteptat).length && Object.entries(asteptat).every(([f, m]) => ampPrev[f] === m) && !/__MD5_/.test(PREV),
+    `preview-ul cere aceleași ${Object.keys(ampPrev).length} amprente ca $pre$`)
   const ampPre = Object.fromEntries([...(intre(MIG, A, B) || '').matchAll(/\('public\.(\w+)\([^)]*\)', '([0-9a-f]{32})'/g)].map(m => [m[1], m[2]]))
   ok(Object.keys(ampPre).length === Object.keys(asteptat).length && Object.entries(asteptat).every(([f, m]) => ampPre[f] === m) && !/__MD5_/.test(MIG),
     `$pre$ cere EXACT corpurile din textele independente (${Object.keys(ampPre).length} / ${Object.keys(asteptat).length} amprente)`)
@@ -324,6 +335,17 @@ console.log('2. aplicarea pe o bază cu date; fluxul S4b cap-coadă (valorile a�
   const s1 = await stare(db)
   ok(eNoua(s1) && s1.documente === (await db.query(`SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(d)::text, '|' ORDER BY d.id), '')) AS x FROM public.ctc_registru_documente d`)).rows[0].x
     && /serie_id IS NULL\) AND \(numar_tiparit IS NULL\)/.test(s1.forma_ck), 'după: cele 45 de funcții noi, 13 tabele, documentele S0b identice, CHECK-ul formei relaxat')
+  // dry-run-ul de pe clonă (dacă există): imediat după aplicare, ca pe clonă (tabelele S4b goale); fixturile lui proprii, ROLLBACK la final → starea identică
+  if (DRY) {
+    const note = []
+    let eroare = null
+    try { await db.exec(DRY, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
+    const lipsa = ['t_drept OK', 't_flux OK', 't_pachet OK', 't_corectura OK', 't_import OK', 't_serie OK', 't_ambalaje OK', 't_in_timpul OK', 'TOTUL OK'].filter(t => !note.some(n => n.startsWith('DRY 20270203a ' + t)))
+    const sD = await stare(db)
+    const ramas = (await db.query(`SELECT (SELECT count(*) FROM public.ctc_pvla) + (SELECT count(*) FROM public.ctc_pvla_registru_intentii) + (SELECT count(*) FROM public.ctc_carte_semnatari_externi) + (SELECT count(*) FROM auth.users WHERE id::text LIKE 'f0000000-%') AS n`)).rows[0].n
+    ok(!eroare && lipsa.length === 0 && JSON.stringify(sD) === JSON.stringify(s1) && Number(ramas) === 0,
+      `dry-run: blocurile OK, ROLLBACK, nimic rămas (${ramas} rânduri S4b / conturi de probă)${eroare ? ': ' + eroare : ''}${lipsa.length ? ' lipsă: ' + lipsa.join(', ') : ''}`)
+  }
   // ambalajele S0b: PVLA = 23514 din fila PVLA; PVRC = comportament neschimbat (tipărirea ciornei PVRC alocă numărul 1 pe seria comună)
   const w1 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_registru_emite('${cheie()}', 1, 'p2_pvla', 1, NULL, NULL, false)`)
   const w1b = await ca(db, 'EDITOR', `SELECT id, stare FROM public.fn_ctc_registru_emite('${cheie()}', 1, 'p2_pvrc_unitate', 1, NULL, NULL, false)`)
@@ -473,14 +495,113 @@ console.log('2. aplicarea pe o bază cu date; fluxul S4b cap-coadă (valorile a�
   const rd3 = await ca(db, null, `SELECT count(*) FROM public.ctc_pvla`, [], { rol: 'anon' })
   const rd4 = await ca(db, null, `SELECT public.fn_ctc_pvla_ciorna_salveaza(gen_random_uuid(), 1, NULL, NULL, '{}'::jsonb)`, [], { rol: 'anon' })
   ok(r0(rd1)?.n === 6 && r0(rd2)?.n === 0 && rd3.code === '42501' && rd4.code === '42501', `citirea: viewer-ul vede cele 6 PV-uri ale cărții A, contul restrâns la B niciunul, anon fără SELECT / EXECUTE (${r0(rd1)?.n} / ${r0(rd2)?.n} / ${rd3.code} / ${rd4.code})`)
-  // dry-run-ul de pe clonă (dacă există)
-  if (DRY) {
-    const note = []
-    let eroare = null
-    try { await db.exec(DRY, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
-    const lipsa = ['t_drept OK', 't_flux OK', 't_pachet OK', 't_corectura OK', 't_import OK', 't_serie OK', 't_ambalaje OK', 't_in_timpul OK', 'TOTUL OK'].filter(t => !note.some(n => n.startsWith('DRY 20270203a ' + t)))
-    ok(!eroare && lipsa.length === 0, `dry-run: blocurile OK, ROLLBACK, nimic rămas${eroare ? ': ' + eroare : ''}${lipsa.length ? ' lipsă: ' + lipsa.join(', ') : ''}`)
-  }
   await db.close()
 }
 if (process.argv.includes('--pana-la-2')) { console.log(`\nRULARE SCURTĂ (0–2): ${esec} picate, ${nrOk} trecute`); process.exit(esec ? 1 : 0) }
+
+console.log('3. livrarea L15 v2 completă: manifestul (ROLLBACK) = lista revizuită; refuzurile runnerului; livrarea aprobată + garda finală')
+const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 3).join('\t')).sort()
+{
+  const b = await bazaNoua({ date: true })
+  const s0 = await stare(b)
+  const g = await livreaza(b, MIG, { manifest: '-', final: 'ROLLBACK' })
+  const G = (g.note.map(m => m.match(/^AMPRENTA_GLOBALA_CITITA inainte: ([0-9a-f]{32})/)).find(Boolean) || [])[1]
+  const manifest = g.note.filter(m => m.startsWith('L15_DIF ')).map(m => m.slice('L15_DIF '.length)).join('\n') + '\n'
+  const total = Number((g.note.map(m => m.match(/^L15_DIF_TOTAL (\d+) /)).find(Boolean) || [])[1])
+  const fara18 = listaObiecte(manifest).filter(x => !/_not_null\t/.test(x))
+  ok(g.ok && G && total === listaObiecte(manifest).length && JSON.stringify(await stare(b)) === JSON.stringify(s0),
+    `generatorul de manifest: GLOBAL ${G}, ${total} diferențe anunțate = rândurile tipărite; ROLLBACK, starea neschimbată` + (g.ok ? '' : ': ' + g.eroare))
+  if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OBIECTE),
+    `# 20270203a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
+  const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
+  const lipsa = revizuit.filter(x => !fara18.includes(x)), plus = fara18.filter(x => !revizuit.includes(x))
+  ok(!lipsa.length && !plus.length, `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}; lipsă [${lipsa.slice(0, 5).join(' | ')}] în plus [${plus.slice(0, 5).join(' | ')}]`)
+  const fn = revizuit.filter(x => x.startsWith('functie\t'))
+  ok(fn.filter(x => /\tcreat$/.test(x)).length === N_NOI && fn.filter(x => /\tschimbat$/.test(x)).length === 6 && !revizuit.some(x => /\tsters$/.test(x) && !/forma_ck/.test(x)),
+    `lista revizuită: ${N_NOI} funcții create, 6 S0b schimbate (opțiunile, garda seriei, 4 ambalaje), nimic șters în afara CHECK-ului formei (${fn.length} funcții)`)
+  const noiRel = /public\.(ctc_pvla(_registru_intentii|_sabloane|_pachete|_import_surse|_import_randuri|_suduri|_interpretari|_anexe|_bife_externe|_artefacte)?|ctc_carte_semnatari_externi|ctc_registru_serii_continuare)(_[a-z_0-9]+)?\b/
+  const relStraine = revizuit.filter(x => !x.startsWith('functie\t') && !noiRel.test(x) && !/ intern (ctc_pvla|ctc_carte_semnatari|ctc_registru_serii_continuare)\w*_fk(ey)? /.test(x)
+    && !/ctc_registru_documente_forma_ck|trg_ctc_pvla_serie_continuare_garda|public\.ctc_registru_documente\b/.test(x))
+  ok(relStraine.length === 0, `în afara funcțiilor: doar obiectele noi, trigger-ele interne ale FK-urilor noi pe ținte, CHECK-ul formei și trigger-ul coliziunii pe documente: ${relStraine.slice(0, 4).join(' | ')}`)
+  const fManifest = join(TMP, `${NUME}.l15.tsv`)
+  writeFileSync(fManifest, manifest)
+  const gr = await livreaza(b, MIG, { aprobat: 'f'.repeat(32), manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
+  ok(!gr.ok && /AMPRENTA_GLOBALA_INAINTE/.test(gr.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0), 'GLOBAL aprobat greșit = refuz AMPRENTA_GLOBALA_INAINTE, nimic schimbat')
+  const fIncomplet = join(TMP, 'incomplet', `${NUME}.l15.tsv`)
+  mkdirSync(dirname(fIncomplet), { recursive: true })
+  writeFileSync(fIncomplet, manifest.split('\n').filter(l => !/fn_ctc_registru_emite\(/.test(l)).join('\n'))
+  const gi = await livreaza(b, MIG, { aprobat: G, manifest: fIncomplet, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
+  ok(!gi.ok && /AMPRENTA_GLOBALA_DUPA/.test(gi.eroare) && JSON.stringify(await stare(b)) === JSON.stringify(s0), 'manifest fără ambalajul schimbat = refuz AMPRENTA_GLOBALA_DUPA, nimic schimbat')
+  const j = await livreaza(b, MIG, { aprobat: G, manifest: fManifest, final: garda(NUME, PLAFON_LIVRARE, 'COMMIT') })
+  ok(j.ok && j.note.some(m => /^AMPRENTA_GLOBALA dupa: \d+ diferente = manifestul/.test(m))
+    && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon ${PLAFON_LIVRARE} ms\\)`).test(m))
+    && j.note.some(m => new RegExp(`^LOCK_TINUT ${NUME}: `).test(m) && !/nedeclarat/.test(m)),
+  `livrarea aprobată: diferența = manifestul; PLAFON_TIMP (${PLAFON_LIVRARE}); LOCK_TINUT declarat` + (j.ok ? '' : ': ' + j.eroare))
+  ok(eNoua(await stare(b)), 'după livrarea aprobată: cele 45 de funcții, 13 tabele')
+  await b.close()
+}
+
+console.log('4. refuzurile migrării (nimic schimbat); aplicare → revenire (= starea de dinainte EXACT) → reaplicare; refuzurile revenirii; mutanți')
+{
+  for (const [eticheta, opt, motiv, pana] of [
+    ['fără marcajul runnerului', { marcaj: false }, /garda start invalida/],
+    ['fără plafonul tranzacției', { plafon: null, marcajPlafon: null }, /PLAFON_TRANZACTIE lipsa/],
+    ['cu plafonul standard 5000', { plafon: 5000, marcajPlafon: 5000 }, /PLAFON_TRANZACTIE lipsa: 5000\/session marcaj 5000:\d+ \(cerut 15000\/session/],
+    ['fără pasul „înainte” L15 v2', { ag: false }, /AMPRENTA_GLOBALA_LIPSA/],
+    ['20270201a neaplicată (fn_ctc_carte_citire lipsă)', {}, /fn_ctc_carte_citire \(20270201a\)/, LANT.length - 1],
+    ['20270131a + 20270201a neaplicate', {}, /lipsesc .*tabelele S0a \/ S0b \/ S6 \/ S4a/, LANT.length - 2],
+  ]) {
+    const db = await bazaNoua({ pana })
+    const s0 = await stare(db)
+    const r = await livreaza(db, MIG, opt)
+    ok(!r.ok && motiv.test(r.eroare || '') && JSON.stringify(await stare(db)) === JSON.stringify(s0), `refuz: ${eticheta} → ${(r.eroare || 'APLICAT').slice(0, 110)}`)
+    await db.close()
+  }
+  const db = await bazaNoua({ date: true })
+  const s0 = await stare(db)
+  const a1 = await livreaza(db, MIG)
+  ok(a1.ok, 'aplicare' + (a1.ok ? '' : ': ' + a1.eroare))
+  // revenirea refuză cu date S4b (un semnatar extern), apoi fără date trece; starea = cea de dinainte EXACT (funcții / md5 / ACL / comentarii / trigger-e / politici / CHECK)
+  const e1 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_semnatar_extern_adauga('${cheie()}', 1, 'diriginte', 'conducta', 'DIRIGINTE UNU', DATE '2025-01-01', NULL, 'x')`)
+  const rv0 = await revino(db)
+  ok(r0(e1)?.id && !rv0.ok && /tabelele S4b au \d+ randuri/.test(rv0.eroare) && eNoua(await stare(db)), 'revenirea refuză cu date S4b (nimic schimbat): ' + (rv0.eroare || 'A TRECUT').slice(0, 100))
+  const db2 = await bazaNoua({ date: true })
+  const s2 = await stare(db2)
+  ok((await livreaza(db2, MIG)).ok, 'aplicare pe baza a doua')
+  const rv1 = await revino(db2)
+  ok(rv1.ok && JSON.stringify(await stare(db2)) === JSON.stringify(s2), 'revenirea pe o bază fără date S4b = starea de dinainte EXACT (funcții + md5 + ACL + comentarii, trigger-e, politici, CHECK, date S0b)' + (rv1.ok ? '' : ': ' + rv1.eroare))
+  const rv2 = await revino(db2)
+  ok(!rv2.ok && /nu e aplicata/.test(rv2.eroare), 'revenirea a doua = refuz (migrarea nu e aplicată)')
+  const a2 = await livreaza(db2, MIG)
+  ok(a2.ok && eNoua(await stare(db2)), 'reaplicarea după revenire' + (a2.ok ? '' : ': ' + a2.eroare))
+  const rvPl = await revino(db2, REV, { plafon: 15000, marcajPlafon: 15000 })
+  ok(!rvPl.ok && /PLAFON_TRANZACTIE lipsa: 15000\/session/.test(rvPl.eroare), 'revenirea cu plafonul 15000 = refuz (cerut 2000)')
+  await db2.close()
+  // mutanți (migrarea aplicată, fiecare pe o bază nouă): prinși de postcondiții sau de probe
+  for (const [eticheta, mut, motiv] of [
+    ['ambalajul emite fără ruta S4 (23514 pe PVLA)', [["    IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' ? p_pozitie_cod THEN\n      RAISE EXCEPTION 'ctc: PVLA se emit / corectează / importă din fila PVLA' USING ERRCODE = '23514';\n    END IF;\n    v_d := public.fn_ctc_registru_emite_intern(", '    v_d := public.fn_ctc_registru_emite_intern(']], /ambalajele S0b nu cheama functiile interne \/ nu verifica ruta S4/],
+    ['fără pozitii_ruta_s4 în opțiuni', [["    'pozitii_ruta_s4', jsonb_build_array('p2_pvla', 'c_pvla'),\n", '']], /fn_ctc_registru_optiuni = listele 20270123a \+ pozitii_ruta_s4/],
+    ['politica ctc_pvla pe fn_ctc_carte_drept (fără accesul la proiect)', [['CREATE POLICY ctc_pvla_select ON public.ctc_pvla FOR SELECT TO authenticated USING (public.fn_ctc_carte_citire(carte_id));', 'CREATE POLICY ctc_pvla_select ON public.ctc_pvla FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));']], /tabelul ctc_pvla \(RLS/],
+    ['garda seriei fără saltul confirmat (pornirea pică)', [['                  AND EXISTS (SELECT 1 FROM public.ctc_registru_serii_continuare k WHERE k.serie_id = OLD.id AND k.ultimul_pe_hartie = NEW.ultimul_numar)\n', '                  AND false\n']], null],
+    ['trigger-ul coliziunii lipsă', [['CREATE TRIGGER trg_ctc_pvla_serie_continuare_garda BEFORE INSERT OR UPDATE ON public.ctc_registru_documente FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pvla_serie_continuare_garda();\n', '']], /trigger-ele S4b/],
+    ['EXECUTE pentru anon pe un RPC', [['GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) TO authenticated;', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) TO authenticated, anon;']], /functia public\.fn_ctc_pvla_verifica/],
+  ]) {
+    const dbm = await bazaNoua({ date: true })
+    const sm = await stare(dbm)
+    let text
+    try { text = aplica(MIG, mut) } catch (e) { ok(false, `mutant „${eticheta}”: ${e.message}`); await dbm.close(); continue }
+    const r = await livreaza(dbm, text)
+    if (motiv) ok(!r.ok && motiv.test(r.eroare || '') && JSON.stringify(await stare(dbm)) === JSON.stringify(sm), `mutant „${eticheta}” prins de postcondiții: ${(r.eroare || 'APLICAT').slice(0, 100)}`)
+    else {
+      // mutant comportamental: migrarea trece, dar proba funcțională îl prinde
+      const sA = await ca(dbm, 'EDITOR', `SELECT id FROM public.fn_ctc_registru_serie_istorica('${cheie()}', 1, 'conducta', 'A', 'x')`)
+      const p = await ca(dbm, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_serie_pornire('${cheie()}', 1, 'conducta', ${r0(sA)?.id}, 720, 'cifre_A', 'x')`)
+      ok(r.ok && p.code === '23514' && /crește doar cu 1/.test(p.message || ''), `mutant „${eticheta}” prins de proba funcțională (pornirea = ${p.code} ${(p.message || '').slice(0, 80)})`)
+    }
+    await dbm.close()
+  }
+  await db.close()
+}
+
+console.log(`\nTOTAL: ${esec} picate, ${nrOk} trecute`)
+process.exit(esec ? 1 : 0)

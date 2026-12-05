@@ -816,3 +816,55 @@ Ce cere din `20270130a`: aplicarea exactă (detaliul celor 9 funcții S6 = blocu
 
 Ce cere din `20270130b` (accesul la proiectul cărții în RPC-urile S0a / S0b, `docs/ctc/S0_ACCES_PROIECT.md`): rândul PCCVI și confirmarea PCCVI cu
 corpurile 20270130b (amprentele din `$pre$`). Ordinea livrării: 20270130a → 20270130b → 20270131a; revenirea: 20270131a întâi, apoi 20270130b.
+
+---
+
+## 9. S4b — cum s-a implementat (migrarea `20270203a`, PR-BD + PR-ecran; 05.12.2026)
+
+Felia S4b din §5 rândul 3, peste `20270202a` (ultima aplicată). Fișierul migrării e **generat** (`scripts/pglite/genereaza_20270203a.cjs`: șabloanele
+`supabase/tests/20270203a_*.sablon` + corpurile S0b aplicate cu blocuri inserate + ambalajele); proba locală `scripts/pglite/test_ctc_pvla_registru_local.mjs`
+(lanțul real S0a → S0b → S9a → S6 → S6+ → 20270130b → S4a → 20270201a prin pașii runnerului, apoi 20270203a); dry-run-ul de pe clonă
+`supabase/tests/20270203a_ctc_pvla_registru_dryrun.sql`; concurența `…_concurenta.sh`; preview-ul `…_preview.sql`; lista obiectelor L15 `…l15.obiecte.tsv`.
+
+**Extinderile S0b (§2.9), toate patru**, pe funcții aplicate, corpurile 20270123a / 20270130b VERBATIM + blocuri `-- >>> 20270203a … -- <<< 20270203a`
+(rândurile înlocuite păstrate în comentariu; proba verifică „fără blocuri = aplicat, octet cu octet”):
+
+* **(a)** `ctc_registru_documente_forma_ck` acceptă la `import_istoric` serie / număr tipărit / număr canonic toate NULL; `fn_ctc_registru_import_istoric_intern(…, p_carte, p_roluri_extra)`
+  primește cartea și seria opțională. Preflight pe date: toate rândurile existente trec CHECK-ul nou.
+* **(b)** tabel nou `ctc_registru_serii_continuare` (seria emiterilor noi ↔ seria istorică continuată, forma canonică confirmată din lista albă `cifre_A`, sufixul tipărit,
+  ultimul număr de pe hârtie) — NU coloane noi pe `ctc_registru_serii` (fără ALTER pe tabelul aplicat). `fn_ctc_pvla_serie_pornire` (CTC titular, o dată, sub advisory-ul
+  alocării, cât seria e la 0 și fără documente, ≥ max(componenta istorică), acte istorice cu formă necunoscută = blocaj; cere regula `serie_pvla = continua_serie_istorica`
+  și politica `serie_comuna_proiect_volum` pentru PVLA). `fn_ctc_registru_serie_garda` = corpul 20270123a + saltul confirmat 0 → ultimul de pe hârtie.
+  `fn_ctc_registru_componenta` / `fn_ctc_registru_numar_afisat` (O definiție: „721A”). Trigger NOU pe `ctc_registru_documente` (`fn_ctc_pvla_serie_continuare_garda`):
+  coliziunea nou ↔ istoric în ambele sensuri; importul pe o serie istorică ia advisory-ul alocării înaintea verificării (pornirea ↔ importul nu se încrucișează).
+* **(c)** `fn_ctc_registru_versiune_noua_intern(…, p_roluri_extra)` recalculează rolurile versiunii noi (NULL = copiate, ca azi); importul la fel. Amprentele cheilor
+  de intenție păstrează formula veche când parametrii noi sunt NULL (cheile vechi rămân valabile).
+* **(d)** `fn_ctc_registru_emite / _tipareste / _versiune_noua / _import_istoric` = AMBALAJE (aceeași semnătură, aceleași drepturi): dreptul + accesul → ÎNCADRARE →
+  `pozitii_ruta_s4` (`fn_ctc_registru_optiuni`, O definiție) = 23514 „din fila PVLA” → funcția internă → FINAL → handler. Preflight în `$stare$`: niciun document
+  PVLA viu în registru (altfel refuz cu lista id / carte / stare; rezolvarea = anulare prin S0b, decizia owner-ului).
+
+**Obiectele S4b**: `ctc_pvla` (PV-ul; stări `ciorna → verificata → tiparita` / `abandonata`; `profil_validare` emitere / corectura_import / import_istoric; conținutul
+în coloane, nu jsonb opac; `proiect_nr` adăugat ca rubrică a formularului), `ctc_pvla_suduri`, `ctc_pvla_interpretari`, `ctc_pvla_anexe`, `ctc_pvla_pachete`,
+`ctc_carte_semnatari_externi`, `ctc_pvla_bife_externe`, `ctc_pvla_artefacte`, `ctc_pvla_sabloane` (D12 ca textele), zona de import (`ctc_pvla_import_surse` / `_randuri`),
+`ctc_pvla_registru_intentii` (tabel propriu: lista operațiilor S4a din `fn_ctc_pvla_optiuni` nu se atinge). Politicile de citire = `fn_ctc_carte_citire(carte_id)` (20270201a).
+Listele S4b într-o singură definiție: `fn_ctc_pvla_registru_optiuni()`.
+
+**RPC-urile (24, EXECUTE doar `authenticated`)**: ciornă (`fn_ctc_pvla_ciorna_salveaza` — antet + suduri într-un RPC, CAS, `p_date` doar cu cheile din `campuri_ciorna`;
+`_abandoneaza`), `fn_ctc_pvla_verifica` (CTC titular; §2.7 / §2.8 / §3.4), `fn_ctc_pvla_tipareste`, pachetul (`_creeaza`, `_membru`, `_tipareste`, `_abandoneaza`),
+`fn_ctc_pvla_corectura_deschide` (numele `corectura`, nu `corectie`: detectorul porților Izometrie tratează `_corectie_` ca nume al perimetrului lui), `fn_ctc_pvla_interpretare_confirma`,
+anexe, semnatari externi (advisory exclusiv la scriere / partajat la verificare și tipărire), `fn_ctc_pvla_bifa_externa_asociaza`, șabloane (`_propune` / `_decide`),
+`fn_ctc_pvla_artefact_inregistreaza`, `fn_ctc_pvla_serie_pornire`, importul (`_sursa`, `_rand`, `_decide`, `_promoveaza`, `_reconciliaza`). Fiecare: dreptul de scriere
+pe carte + accesul la proiect ÎNAINTEA oricărui răspuns diferențiat (`fn_ctc_pvla_reg_acces`: NULL / inexistent / nepermis = același 42501) → ÎNCADRARE → cheia (CT409;
+reîncercarea reverifică) → lock-uri în ordinea §2.6 → FINAL → rezultat. `fn_ctc_pvla_sablon_decide` verifică citirea + rolul D12 (RTE / MP pot fi fără scriere CTC).
+
+**Tipărirea** (`fn_ctc_pvla_reg_tipareste_intern`, sub lock-urile apelantului): recalculează amprenta canonică (`fn_ctc_pvla_reg_valideaza`, aceeași funcție ca la
+verificare; 40001 la diferență) → `fn_ctc_registru_emite_intern` (poziția după volum: `conducta` → `p2_pvla`, altfel `c_pvla`; `p_roluri_extra = {proiectant}` la
+`a_participat`) sau `fn_ctc_registru_versiune_noua_intern` la corectură (rolurile recalculate) → manifestul imuabil: numărul afișat, `campuri` (rubricile din
+`src/ctc/pvlaDocx.js`, fiecare cu exact o formă: valoare / text_act / necompletat_formular după profil) și `semnatari` (`{ rol: { nume, prenume } }` + proiectantul cu
+participarea). Cheia S0b derivată determinist: `md5(cheie:id)::uuid`. Pachetul: PV-urile în ordinea `(ordinea pasului în lanț, id)`, seria ținută până la COMMIT.
+Funcțiile DEFINER `fn_ctc_pvla_ciorna_salveaza` și `fn_ctc_pvla_interpretare_confirma` CITESC `izo_suduri` (L09, fără FK) → migrarea și revenirea fac **ritualul
+porților Izometrie** (garda PRE, cele 5 ștampile calculate, garda POST), ca S9a.
+
+**Ce rămâne în afara S4b** (feliile următoare): generarea DOCX din manifest în ecran și încărcarea în `ctc-documente` (S4c), parserul „la SL” + ecranul de import
+(S4d), `fn_ctc_pvla_semnatari_verifica` și raportul de acoperire (S4e). Ecranul S4b (PR separat): fila „📝 PVLA” — lista PV-urilor cărții, ciorna, verificarea,
+tipărirea (manifestul), pornirea seriei, semnatarii externi, șabloanele; cu controlerul S4a parametrizat (operații / prefix / argumente).
