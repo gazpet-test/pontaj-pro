@@ -105,7 +105,7 @@ function Implicite({ profilVersiuneId, implicite, implStare, reguliImplicite, re
   )
 }
 
-function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profiluri, versiuni, implicite, implStare, reguliImplicite, reguliStare, optiuni, poateProfil, showToast }) {
+function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profiluri, versiuni, catalogStare = 'ok', implicite, implStare, reguliImplicite, reguliStare, optiuni, poateProfil, showToast }) {
   const oferite = useMemo(() => versiuniOferite(profiluri, versiuni), [profiluri, versiuni])
   const [f, setF] = useState(() => {
     const t = templates[0] || null
@@ -137,8 +137,11 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
     }
   }
   const r = pregatesteCarteNoua({ ...f, tronsoane: unitati }, { proiecte, templates, versiuni })
+  // catalogul profilurilor necitit (eroare) la un cont care POATE alege profil: nu se creează „fără profil” din greșeală (L18: eroarea ≠ „fără profil”)
+  const catalogBlocat = poateProfil === true && catalogStare === 'eroare'
   const trimite = () => {
     if (faza === 'lamurire') { ctrl.trimite(null); return }
+    if (catalogBlocat) { showToast('Catalogul profilurilor nu s-a putut citi: nu creez cartea „fără profil” din greșeală. Reîncarcă pagina.', 'error'); return }
     if (r.erori) { showToast(r.erori[0], 'error'); return }
     ctrl.trimite(r.args)
   }
@@ -161,8 +164,8 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
             {templates.map(t => <option key={t.id} value={t.id}>{t.denumire}</option>)}
           </select>
         </Camp>
-        <Camp label="Profilul cărții (configurația din implicite)" hint={poateProfil ? 'Propus după beneficiarul template-ului; schimbă-l dacă nu e cel potrivit.' : poateProfil === false ? 'Contul nu are dreptul de scriere pe modulul CTC: cartea se creează fără profil (ca azi).' : 'Dreptul CTC nu s-a putut verifica: fără profil.'}>
-          <select value={f.profil_versiune_id} disabled={b || !poateProfil} onChange={e => set('profil_versiune_id', e.target.value ? Number(e.target.value) : '')} style={inputSt}>
+        <Camp label="Profilul cărții (configurația din implicite)" hint={catalogBlocat ? 'Catalogul profilurilor NU s-a putut citi (eroare la încărcare): nu e „fără profil”, e necunoscut. Reîncarcă pagina.' : poateProfil === true && catalogStare === 'neactivat' ? 'Catalogul profilurilor nu există pe server (migrarea neaplicată).' : poateProfil ? 'Propus după beneficiarul template-ului; schimbă-l dacă nu e cel potrivit.' : poateProfil === false ? 'Contul nu are dreptul de scriere pe modulul CTC: cartea se creează fără profil (ca azi).' : 'Dreptul CTC nu s-a putut verifica: fără profil.'}>
+          <select value={f.profil_versiune_id} disabled={b || !poateProfil || catalogBlocat} onChange={e => set('profil_versiune_id', e.target.value ? Number(e.target.value) : '')} style={inputSt}>
             <option value="">— fără profil (fără configurație) —</option>
             {oferite.map(v => <option key={v.id} value={v.id}>{v.eticheta}</option>)}
           </select>
@@ -188,7 +191,7 @@ function CarteNouaModal({ ctrl, st, proiecte, templates, proiecteCuCarte, profil
       {faza === 'editare' && r.erori && f.denumire_obiectiv && <div style={{ fontSize: 12, color: G.red, marginBottom: 8 }}>{r.erori.join(' · ')}</div>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
         <button onClick={() => ctrl.inchide()} style={btn(G.muted)}>{faza === 'lamurire' ? 'Închide (rămâne de lămurit)' : 'Anulează'}</button>
-        <button onClick={trimite} disabled={faza === 'trimitere' || st.stare === 'neactivat'} style={{ ...btn(G.ctc, true), opacity: faza === 'trimitere' ? 0.6 : 1 }}>
+        <button onClick={trimite} disabled={faza === 'trimitere' || st.stare === 'neactivat' || (catalogBlocat && faza !== 'lamurire')} title={catalogBlocat ? 'Catalogul profilurilor nu s-a putut citi: reîncarcă pagina.' : ''} style={{ ...btn(G.ctc, true), opacity: faza === 'trimitere' || catalogBlocat ? 0.6 : 1 }}>
           {faza === 'trimitere' ? 'Se creează…' : faza === 'lamurire' ? '↻ Retrimite identic' : 'Creează cartea'}
         </button>
       </div>
@@ -226,7 +229,7 @@ export default function CtcCarti({ profile }) {
   const [prog, setProg] = useState({})
   const [proiecte, setProiecte] = useState([])
   const [templates, setTemplates] = useState([])
-  const [profil, setProfil] = useState({ profiluri: [], versiuni: [], implicite: [], implStare: 'ok', reguliImplicite: [], reguliStare: 'ok', optiuni: null, poateProfil: null })
+  const [profil, setProfil] = useState({ profiluri: [], versiuni: [], catalogStare: 'ok', implicite: [], implStare: 'ok', reguliImplicite: [], reguliStare: 'ok', optiuni: null, poateProfil: null })
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [deschisa, setDeschisaRaw] = useState(null)
@@ -236,6 +239,7 @@ export default function CtcCarti({ profile }) {
   const recitire = useRef(null)
   const gen = useRef(0)   // L24: generația încărcării; rezultatele vechi nu se mai aplică
   const nav = useRef(0)   // L24: generația NAVIGĂRII (listă ↔ detaliu): o continuare pornită înaintea unei navigări nu mai schimbă ecranul
+  const navLaTrimitere = useRef(0)   // generația navigării la PORNIREA cererii (nu la răspuns): deschiderea automată a cărții create cere aceeași navigare
   const setDeschisa = (id) => { nav.current++; setDeschisaRaw(id) }
   // controlerul e al CONTULUI sesiunii: la schimbarea contului (fără remontare) se demontează cel vechi și se face altul (L08 / L24)
   const ctrl = useMemo(() => creeazaControlerCarteNoua({
@@ -245,6 +249,11 @@ export default function CtcCarti({ profile }) {
   // la schimbarea contului se resetează și ce ține de contul precedent: cartea deschisă, avertismentul checklist-ului, navigarea
   useEffect(() => { setCtrlSt(null); setAvertCarte(null); nav.current++; setDeschisaRaw(null); return () => { ctrl.demonteaza() } }, [ctrl])
   const st = ctrlSt || ctrl.stare()
+  // controlerul văzut de ecran: trimiterea / retrimiterea rețin generația navigării din momentul PORNIRII cererii (L24)
+  const ctrlUi = useMemo(() => ({ ...ctrl,
+    trimite: (args) => { navLaTrimitere.current = nav.current; return ctrl.trimite(args) },
+    retrimite: (cheie) => { navLaTrimitere.current = nav.current; return ctrl.retrimite(cheie) },
+  }), [ctrl])
 
   const incarca = useCallback(async () => {
     const g = ++gen.current
@@ -271,7 +280,10 @@ export default function CtcCarti({ profile }) {
     setProg(Object.fromEntries((rG.data || []).map(g => [g.carte_id, g])))
     setProiecte(rP.data || [])
     setTemplates(rT.data || [])
-    setProfil({ profiluri: pr.date, versiuni: vs.date, implicite: impl.date, implStare: impl.stare, reguliImplicite: reg.date, reguliStare: reg.stare,
+    // catalogul profilurilor (profiluri + versiuni): eroarea la citire NU e „fără profil” — formularul o spune și nu lasă crearea „fără profil” din greșeală
+    const catalogStare = pr.stare === 'ok' && vs.stare === 'ok' ? 'ok' : (pr.stare === 'neactivat' || vs.stare === 'neactivat') ? 'neactivat' : 'eroare'
+    if (catalogStare === 'eroare') showToast('Catalogul profilurilor nu s-a putut citi: ' + (pr.eroare || vs.eroare), 'error')
+    setProfil({ profiluri: pr.date, versiuni: vs.date, catalogStare, implicite: impl.date, implStare: impl.stare, reguliImplicite: reg.date, reguliStare: reg.stare,
       optiuni: rO.error ? null : rO.data, poateProfil: rD.error ? null : rD.data === true })
     setLoading(false)
     await ctrl.reconciliaza()
@@ -289,7 +301,7 @@ export default function CtcCarti({ profile }) {
   // după o creare reușită: checklist-ul din template (pasul client, ca azi; idempotent), apoi detaliul cărții. Eșecul checklist-ului = cartea EXISTĂ:
   // avertismentul rămâne vizibil în listă (nu se pierde la schimbarea ecranului), cu deschiderea cărții la cerere; din detaliu se completează din template
   dupaCreare.current = async (d) => {
-    const g = gen.current, n = nav.current
+    const g = gen.current, n = navLaTrimitere.current   // navigarea de la PORNIREA cererii, nu de la răspuns
     if (!d?.carte) { await incarca(); return }
     let eroare = null
     try { await populeazaCarte(d.carte) } catch (e) { eroare = e?.message || 'eroare' }
@@ -351,7 +363,7 @@ export default function CtcCarti({ profile }) {
           <button onClick={() => setAvertCarte(null)} style={btnMic(G.muted)}>✕</button>
         </div>
       )}
-      <DeLamurit st={st} ctrl={ctrl} />
+      <DeLamurit st={st} ctrl={ctrlUi} />
 
       {loading && <div style={{ padding: 40, textAlign: 'center', color: G.muted }}>Se încarcă…</div>}
 
@@ -391,8 +403,8 @@ export default function CtcCarti({ profile }) {
       })}
 
       {st.formular && (
-        <CarteNouaModal key={st.formular.sesiune} ctrl={ctrl} st={st} proiecte={proiecte} templates={templates} proiecteCuCarte={proiecteCuCarte}
-          profiluri={profil.profiluri} versiuni={profil.versiuni} implicite={profil.implicite} implStare={profil.implStare} reguliImplicite={profil.reguliImplicite} reguliStare={profil.reguliStare}
+        <CarteNouaModal key={st.formular.sesiune} ctrl={ctrlUi} st={st} proiecte={proiecte} templates={templates} proiecteCuCarte={proiecteCuCarte}
+          profiluri={profil.profiluri} versiuni={profil.versiuni} catalogStare={profil.catalogStare} implicite={profil.implicite} implStare={profil.implStare} reguliImplicite={profil.reguliImplicite} reguliStare={profil.reguliStare}
           optiuni={profil.optiuni} poateProfil={profil.poateProfil} showToast={showToast} />
       )}
     </div>

@@ -214,6 +214,17 @@ dom('CtcCarti (crearea prin RPC, 20270204b)', () => {
     expect(m.text()).toContain('Implicitele profilului nu s-au putut citi de pe server')
     expect(m.text()).not.toContain('nu are implicite pe server')
   })
+  it(numeDom('catalogul profilurilor nu se poate citi (eroare, nu „fără profil”): profilul e blocat cu explicație și cartea NU se creează „fără profil” din greșeală'), async () => {
+    pregateste()
+    fals.eroareTabel.ctc_profil_versiuni = { code: 'XX000', message: 'boom' }
+    const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)
+    await deschideFormular(m)
+    expect(m.text()).toContain('Catalogul profilurilor NU s-a putut citi')
+    expect(m.camp('Profilul cărții').disabled).toBe(true)
+    await m.scrie(m.camp('Denumire obiectiv'), 'Cartea q')
+    expect(m.butoane('Creează cartea')[0].disabled).toBe(true)
+    expect(fals.rpc.find(([n]) => n === 'fn_ctc_carte_creeaza')).toBeUndefined()
+  })
   it(numeDom('cu profil dar FĂRĂ proiect: ecranul spune că cartea se creează fără configurație / reguli (proiectul se leagă apoi)'), async () => {
     pregateste()
     const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)

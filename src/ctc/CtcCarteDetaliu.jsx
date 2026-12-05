@@ -197,7 +197,10 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const [progresZip, setProgresZip] = useState(null)
   const [modal, setModal] = useState(null)       // { tip: 'unitate' | 'detalii' | 'arhiva', doc? }
 
-  const [lipsaTemplate, setLipsaTemplate] = useState(null)   // null = necunoscut (fără template / template necitit); altfel câte poziții din template lipsesc
+  const [pozTemplate, setPozTemplate] = useState(null)   // pozițiile template-ului cărții (null = necitite / fără template)
+  // câte poziții din template lipsesc: DERIVAT din template + checklist-ul curent (se actualizează imediat la ștergere / adăugare, nu doar la reîncărcare);
+  // null = necunoscut (template necitit) → nu se afirmă nimic
+  const lipsaTemplate = useMemo(() => (pozTemplate && carte ? pozitiiLipsa(pozTemplate, carte, docs).length : null), [pozTemplate, carte, docs])
   const dubluri = useMemo(() => dubluriPozitii(docs), [docs])   // poziții din template dublate (completări simultane din sesiuni diferite): raportate, nu ascunse
   const gen = useRef(0)   // L24: o încărcare veche terminată după una nouă nu mai atinge ecranul
   const incarca = useCallback(async () => {
@@ -213,14 +216,11 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     setCarte(rc.data || null)
     setDocs(rd.data || [])
     setLoading(false)
-    // completitudinea checklist-ului față de template (popularea în loturi de 200 se poate opri la jumătate): numărul pozițiilor lipsă, sau necunoscut
-    // (template necitit / checklist necitit = NU se afirmă nimic)
-    let lipsa = null
-    if (rc.data?.template_id && !rd.error) {
-      try { lipsa = pozitiiLipsa(await pozitiiTemplate(rc.data.template_id), rc.data, rd.data || []).length } catch (_) { lipsa = null }
-    }
+    // template-ul cărții, pentru completitudinea checklist-ului (popularea în loturi de 200 se poate opri la jumătate); necitit = NU se afirmă nimic
+    let poz = null
+    if (rc.data?.template_id && !rd.error) { try { poz = await pozitiiTemplate(rc.data.template_id) } catch (_) { poz = null } }
     if (g !== gen.current) return
-    setLipsaTemplate(lipsa)
+    setPozTemplate(poz)
   }, [carteId])   // showToast stabil; nu în deps
   useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
 
