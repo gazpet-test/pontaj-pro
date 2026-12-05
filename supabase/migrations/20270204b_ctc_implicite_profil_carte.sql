@@ -359,7 +359,7 @@ CREATE FUNCTION public.fn_ctc_carte_creeaza(p_cheie uuid, p_profil_versiune_id b
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_rez jsonb; v_c public.ctc_carti%ROWTYPE; v_k public.ctc_carte_configuratii%ROWTYPE; v_r public.ctc_pvla_reguli%ROWTYPE;
-  v_impl public.ctc_config_implicite%ROWTYPE; v_ri public.ctc_pvla_reguli_implicite%ROWTYPE; v_profil text; v_pver integer; v_motiv text;
+  v_impl public.ctc_config_implicite%ROWTYPE; v_ri public.ctc_pvla_reguli_implicite%ROWTYPE; v_profil text; v_pver integer; v_motiv text; v_con text;
   -- textele fără alb la capete; doar alb = lipsă (NULL), în afara denumirii, care e obligatorie
   v_den text := regexp_replace(coalesce(p_denumire_obiectiv, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g');
   v_ben text := nullif(regexp_replace(coalesce(p_beneficiar_nume, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
@@ -400,9 +400,14 @@ BEGIN
   v_rez := public.fn_ctc_carte_intentie(p_cheie, 'carte_creeaza', md5(jsonb_build_array(p_profil_versiune_id, p_proiect_id, p_contract_id, p_template_id, v_den, v_ben, v_nr,
                                                                                       p_data_contract, v_loc, v_jud, to_jsonb(v_tr))::text));
   IF v_rez IS NOT NULL THEN
-    -- RETRY: dreptul de creare, accesul la proiect și (cu profil) scrierea CTC REVERIFICATE după revendicarea cheii (cheia poate fi așteptată cât
-    -- cererea originală e necomisă, iar dreptul retras între timp); fără drept = 42501, rezultatul vechi nu se întoarce
-    IF NOT coalesce(public.fn_ctc_carte_creare_drept(), false) OR NOT coalesce(public.fn_executie_proiect_permis(p_proiect_id, false), false)
+    -- RETRY: rezultatul vechi se întoarce DOAR dacă cartea rezultată există încă și dreptul de creare, accesul la proiectul ei ACTUAL (cartea se poate
+    -- muta pe alt proiect cât n-are schelet — aceeași regulă ca politica jurnalului și ca FINAL, nu proiectul din cerere; Jakarinos r2 P1-1) și (cu
+    -- profil) scrierea CTC sunt valabile ACUM (cheia poate fi așteptată cât cererea originală e necomisă, iar dreptul retras între timp); altfel 42501
+    SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = (v_rez ->> 'carte_id')::bigint;
+    IF v_c.id IS NULL THEN
+      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';
+    END IF;
+    IF NOT coalesce(public.fn_ctc_carte_creare_drept(), false) OR NOT coalesce(public.fn_executie_proiect_permis(v_c.proiect_id, false), false)
        OR (p_profil_versiune_id IS NOT NULL AND NOT coalesce(public.fn_ctc_drept(true), false)) THEN
       RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';
     END IF;
@@ -427,10 +432,8 @@ BEGIN
       RAISE EXCEPTION 'ctc: versiunea de profil nu există sau nu e activă' USING ERRCODE = '22023';
     END IF;
   END IF;
-  -- mesajul de unicitate pentru ecran (indexul unic ctc_carti_proiect_unic rămâne garanția, L16)
-  IF p_proiect_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.ctc_carti c WHERE c.proiect_id = p_proiect_id) THEN
-    RAISE EXCEPTION 'ctc: proiectul are deja o carte tehnică (o singură carte pe proiect)' USING ERRCODE = '23505';
-  END IF;
+  -- unicitatea cărții pe proiect = indexul unic ctc_carti_proiect_unic (L16); încălcarea lui primește mesajul propriu în handler. Fără verificare EXISTS
+  -- înainte: la concurență n-ar ajuta (a doua cerere trece de ea și pică la INSERT) și ar fi un al doilea drum de cod pentru același răspuns.
   -- cartea (F1): proveniența creatorului; checklist-ul din template rămâne pasul client de după (ca azi)
   INSERT INTO public.ctc_carti (proiect_id, contract_id, template_id, beneficiar_nume, denumire_obiectiv, numar_contract, data_contract, localitate, judet, tronsoane, created_by)
   VALUES (p_proiect_id, p_contract_id, p_template_id, v_ben, v_den, v_nr, p_data_contract, v_loc, v_jud, v_tr, auth.uid())
@@ -487,11 +490,17 @@ BEGIN
   END IF;
   RETURN v_rez;
   -- ÎNCADRARE fn_ctc_carte_creeaza, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul de creare, accesul și (cu profil)
-  --     scrierea CTC sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate)
+  --     scrierea CTC sunt ÎNCĂ valabile în momentul erorii; altfel 42501 generic, fără nicio informație despre stare (scrierile blocului sunt deja anulate).
+  --     Încălcarea indexului unic pe proiect (a doua carte pe același proiect; la concurență a doua cerere pică la INSERT după COMMIT-ul primei) = mesajul
+  --     propriu al contractului (Jakarinos r2 P2), nu textul brut al constrângerii; e singurul loc care îl dă (fără verificare EXISTS înainte).
   EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_con = CONSTRAINT_NAME;
     IF NOT coalesce(public.fn_ctc_carte_creare_drept(), false) OR NOT coalesce(public.fn_executie_proiect_permis(p_proiect_id, false), false)
        OR (p_profil_versiune_id IS NOT NULL AND NOT coalesce(public.fn_ctc_drept(true), false)) THEN
       RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';
+    END IF;
+    IF SQLSTATE = '23505' AND v_con = 'ctc_carti_proiect_unic' THEN
+      RAISE EXCEPTION 'ctc: proiectul are deja o carte tehnică (o singură carte pe proiect)' USING ERRCODE = '23505';
     END IF;
     RAISE;
   END;

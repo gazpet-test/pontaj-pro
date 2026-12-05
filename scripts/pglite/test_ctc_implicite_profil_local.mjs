@@ -182,6 +182,15 @@ async function dry (db, text = DRY) {
   const lipsa = BLOCURI_DRY.filter(t => !note.some(n => n.startsWith('DRY 20270204b ' + t)))
   return { ok: !eroare && lipsa.length === 0 && JSON.stringify(inainte.rows[0]) === JSON.stringify(dupa.rows[0]), eroare, lipsa, note }
 }
+// structura tabelelor noi, exact cum o calculează revenirea (aceleași expresii): coloane (tip / NOT NULL / default, în ordine), constrângeri (nume:fel), indexuri (nume)
+const STRUCTURA = `SELECT t,
+  (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-'), ',' ORDER BY a.attnum)
+     FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = to_regclass('public.' || t) AND a.attnum > 0 AND NOT a.attisdropped) AS coloane,
+  (SELECT string_agg(k.conname || ':' || k.contype::text, ',' ORDER BY k.conname COLLATE "C") FROM pg_constraint k WHERE k.conrelid = to_regclass('public.' || t)) AS constrangeri,
+  (SELECT string_agg(i.indexname, ',' ORDER BY i.indexname COLLATE "C") FROM pg_indexes i WHERE i.schemaname = 'public' AND i.tablename = t) AS indexuri
+  FROM unnest(ARRAY['ctc_carte_intentii', 'ctc_config_implicite']) t ORDER BY t`
+// o coloană nouă cu date puse prin DEFAULT (ce ar face o migrare ulterioară de schemă, fără funcții noi): revenirea 20270204b trebuie să refuze (DROP TABLE ar șterge-o)
+const COLOANA_NOUA = `ALTER TABLE public.ctc_config_implicite ADD COLUMN observatii text NOT NULL DEFAULT 'decizie ulterioara';`
 // implicite NOI pe o versiune de profil nouă (ce ar face o migrare ulterioară de date, fără funcții noi): revenirea 20270204b trebuie să le refuze
 const IMPLICITE_V2 = `INSERT INTO public.ctc_profiluri (cod, denumire) VALUES ('zz_impl2', 'Profil proba implicite v2');
 INSERT INTO public.ctc_profil_versiuni (profil_id, versiune, stare, sursa) SELECT id, 1, 'activa', 'proba PGlite' FROM public.ctc_profiluri WHERE cod = 'zz_impl2';
@@ -236,7 +245,7 @@ const LOCK_REV1 = 'LOCK TABLE public.ctc_carte_intentii, public.ctc_config_impli
   try { sh = { ok: true, out: execFileSync('bash', ['-n', join(ROOT, F_CONC)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) } } catch (e) { sh = { ok: false, out: String(e.stderr || e.message) } }
   ok(sh.ok, 'scriptul de concurență trece verificarea de sintaxă bash -n' + (sh.ok ? '' : ': ' + sh.out.slice(0, 160)))
   const st = structuraRpc(MIG)
-  ok(st.ok, `RPC-ul: PRE (3 refuzuri generice: drept de creare, acces la proiect, scriere CTC cu profil) → ÎNCADRARE imediat după (nimic care așteaptă / scrie înainte) → cheia → RETRY cu aceeași reverificare → FINAL (proiectul EFECTIV) → RETURN → handler EXACT (= condiția RETRY) înaintea END (${st.poz})`)
+  ok(st.ok, `RPC-ul: PRE (3 refuzuri generice: drept de creare, acces la proiect, scriere CTC cu profil) → ÎNCADRARE imediat după (nimic care așteaptă / scrie înainte) → cheia → RETRY (cartea recitită, proiectul ACTUAL, condiția lui FINAL) → FINAL (proiectul EFECTIV) → RETURN → handler EXACT (condiția pe proiectul cererii + traducerea 23505) înaintea END (${st.poz})`)
 }
 // structura RPC-ului (verificată pe TEXT, deci și pe mutanți): PRE (3 verificări) → ÎNCADRARE (BEGIN) → validări → cheia → RETRY (reverificare înaintea
 // rezultatului vechi) → scrieri → FINAL → RETURN → handler EXACT
@@ -253,9 +262,17 @@ function structuraRpc(textMig) {
   const cond = (rpc.slice(iFinal, iRet + 1).join('\n').match(/IF (NOT coalesce\(public\.fn_ctc_carte_creare_drept\(\), false\)[\s\S]*?) THEN\n/) || [])[1]
   const condH = (rpc.slice(iHandler, iEnd).join('\n').match(/IF (NOT coalesce\(public\.fn_ctc_carte_creare_drept\(\), false\)[\s\S]*?) THEN\n/) || [])[1]
   const condR = (rpc.slice(iRetry, iRetRetry).join('\n').match(/IF (NOT coalesce\(public\.fn_ctc_carte_creare_drept\(\), false\)[\s\S]*?) THEN\n/) || [])[1]
+  // RETRY: cartea rezultată recitită (proiectul ACTUAL), lipsă = 42501, apoi EXACT condiția lui FINAL; handlerul: diagnosticul constrângerii, condiția
+  // cu proiectul CERERII (cartea poate nu există încă), traducerea 23505 pe indexul unic al proiectului, RAISE
+  const retryText = rpc.slice(iRetry, iRetRetry + 1).join('\n')
+  const retryOk = retryText.includes("    SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = (v_rez ->> 'carte_id')::bigint;\n    IF v_c.id IS NULL THEN\n      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';\n    END IF;\n")
+  const handlerAsteptat = ['  EXCEPTION WHEN OTHERS THEN', '    GET STACKED DIAGNOSTICS v_con = CONSTRAINT_NAME;', `    IF ${condH} THEN`, "      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';", '    END IF;',
+    "    IF SQLSTATE = '23505' AND v_con = 'ctc_carti_proiect_unic' THEN", "      RAISE EXCEPTION 'ctc: proiectul are deja o carte tehnică (o singură carte pe proiect)' USING ERRCODE = '23505';", '    END IF;',
+    '    RAISE;', '  END;', '  -- <<< ÎNCADRARE fn_ctc_carte_creeaza'].join('\n')
   const okS = iInc > 0 && iBegin === iInc + 2 && asteaptaInainte.length === 0 && preOk && iCheie > iBegin && iRetry === iCheie + 2 && iRetRetry > iRetry && iFinal > iRetRetry && iRet === iFinal + 6
-    && iHandler > iRet && iEnd === iHandler + 8 && !!cond && !!condH && !!condR && norm(condH) === norm(cond).replace(/v_c\.proiect_id/, 'p_proiect_id') && norm(condR) === norm(condH)
-    && rpc.slice(iHandler, iEnd).join('\n') === ['  EXCEPTION WHEN OTHERS THEN', `    IF ${condH} THEN`, "      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';", '    END IF;', '    RAISE;', '  END;', '  -- <<< ÎNCADRARE fn_ctc_carte_creeaza'].join('\n')
+    && iHandler > iRet && iEnd === iHandler + handlerAsteptat.split('\n').length && !!cond && !!condH && !!condR && retryOk
+    && norm(condH) === norm(cond).replace(/v_c\.proiect_id/, 'p_proiect_id') && norm(condR) === norm(cond)
+    && rpc.slice(iHandler, iEnd).join('\n') === handlerAsteptat
   return { ok: okS, poz: [iInc, iBegin, iCheie, iRetry, iFinal, iRet, iHandler, iEnd].join('/') }
 }
 
@@ -344,6 +361,16 @@ console.log('2. aplicarea prin runner + politicile deparsate + DETALII + dry-run
     writeFileSync(join(ROOT, F_REV), REV); console.log('     (detaliile rescrise în ' + F_REV + ')')
   }
   ok(det.length === 5 && intre(REV, DA, DB) === asteptatDet, 'blocul DETALII 20270204b din revenire = detaliul calculat al celor 5 funcții noi')
+  // structura EXACTĂ a tabelelor noi (coloane / constrângeri / indexuri, fără deparsarea CHECK-urilor) = constantele din revenire (--scrie-detalii le rescrie)
+  const struct = (await db.query(STRUCTURA)).rows
+  const asteptatStr = struct.map(r => `      ('${r.t}', '${r.coloane.replace(/'/g, "''")}', '${r.constrangeri}', '${r.indexuri}')`).join(',\n')
+  const SA = '      -- >>> STRUCTURA 20270204b (generate de scripts/pglite/test_ctc_implicite_profil_local.mjs --scrie-detalii)\n', SB = '\n      -- <<< STRUCTURA 20270204b'
+  if (process.argv.includes('--scrie-detalii')) {
+    REV = REV.slice(0, REV.indexOf(SA) + SA.length) + asteptatStr + REV.slice(REV.indexOf(SB))
+    writeFileSync(join(ROOT, F_REV), REV); console.log('     (structura rescrisă în ' + F_REV + ')')
+  }
+  ok(struct.length === 2 && struct.every(r => r.coloane && r.constrangeri && r.indexuri) && intre(REV, SA, SB) === asteptatStr,
+    `blocul STRUCTURA 20270204b din revenire = structura calculată a celor 2 tabele (${struct.map(r => r.t + ': ' + r.coloane.split(',').length + ' coloane, ' + r.constrangeri.split(',').length + ' constrângeri, ' + r.indexuri.split(',').length + ' indexuri').join('; ')})`)
   const corpuriMig = Object.fromEntries(NOI.map(f => [f, md5(corp(bloc(MIG, f)))]))
   ok(det.every(r => corpuriMig[r.nume] === r.d.corp_md5), 'corpurile din bază = textul migrării (5 funcții)')
   const s1 = JSON.parse(await stare(db)), s0j = JSON.parse(s0)
@@ -472,6 +499,15 @@ await refuzMig('un tabel cu numele implicitelor există deja', `CREATE TABLE pub
                  ALTER TABLE public.ctc_config_implicite ENABLE TRIGGER trg_ctc_config_implicite_fara_modificare;
                  DELETE FROM public.ctc_profil_versiuni WHERE profil_id = (SELECT id FROM public.ctc_profiluri WHERE cod = 'zz_impl2'); DELETE FROM public.ctc_profiluri WHERE cod = 'zz_impl2';`)
   ok(await stare(db) === s0i, 'după curățenia probei implicitelor v2: starea de dinainte')
+  // o coloană nouă pe tabelul implicitelor (o migrare ulterioară de schemă) = revenirea refuză pe structură; coloana și datele ei rămân
+  await db.exec(COLOANA_NOUA)
+  const s0c = await stare(db)
+  const vC = await revino(db)
+  ok(!vC.ok && /structura tabelului ctc_config_implicite nu e cea livrata/.test(vC.eroare) && await stare(db) === s0c
+     && (await db.query(`SELECT count(*)::int AS n FROM public.ctc_config_implicite WHERE observatii = 'decizie ulterioara'`)).rows[0].n === 1,
+    'revenirea cu o coloană nouă (cu date prin DEFAULT) pe implicite = refuz pe structură, coloana păstrată: ' + (vC.eroare || 'APLICAT').slice(0, 110))
+  await db.exec('ALTER TABLE public.ctc_config_implicite DROP COLUMN observatii')
+  ok(await stare(db) === s0i, 'după curățenia probei coloanei noi: starea de dinainte')
   // o carte creată prin RPC (cheia scrisă) = revenirea refuză pe date; cartea rămâne
   const c = await ca(db, 'EDITOR', CRE('00000000-0000-4000-8000-00000000c011', 3))
   const vJ = await revino(db)
@@ -518,6 +554,8 @@ const HANDLER = (RPC.match(/  -- ÎNCADRARE fn_ctc_carte_creeaza, handlerul[\s\S
 await mutantComportamental('RPC fără PRE pe accesul la proiect (oracol: proiect nepermis ≠ inexistent)', [[PRE_ACCES, '  IF p_profil_versiune_id IS NOT NULL']])
 await mutantComportamental('RPC fără reverificarea la RETRY (rezultatul vechi după retragerea accesului)', [[RETRY, RETRY.replace(/    IF NOT coalesce\(public\.fn_ctc_carte_creare_drept\(\), false\)[\s\S]*?    END IF;\n/, '')]])
 await mutantComportamental('RPC fără FINAL (accesul retras înaintea rezultatului)', [[FINAL, '  RETURN v_rez;\n']])
+await mutantComportamental('RETRY pe proiectul din CERERE, nu al cărții (cartea mutată pe alt proiect după creare)', [[RETRY, RETRY.replace('fn_executie_proiect_permis(v_c.proiect_id, false)', 'fn_executie_proiect_permis(p_proiect_id, false)')]])
+await mutantComportamental('RETRY fără recitirea cărții (cartea ștearsă → rezultatul vechi)', [[RETRY, RETRY.replace("    SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = (v_rez ->> 'carte_id')::bigint;\n    IF v_c.id IS NULL THEN\n      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';\n    END IF;\n", "    SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = (v_rez ->> 'carte_id')::bigint;\n")]])
 await mutantComportamental('RPC fără handlerul încadrării (CT409 / 23505 după retragerea accesului)', [[HANDLER, "  EXCEPTION WHEN OTHERS THEN\n    RAISE;\n  END;\n"], ['  -- >>> ÎNCADRARE fn_ctc_carte_creeaza', '  -- >>> ÎNCADRARE fn_ctc_carte_creeaza (mutant)']])
 await mutantComportamental('RPC fără cheia de intenție (retry = a doua carte)', [["  v_rez := public.fn_ctc_carte_intentie(p_cheie, 'carte_creeaza', md5(jsonb_build_array(p_profil_versiune_id, p_proiect_id, p_contract_id, p_template_id, v_den, v_ben, v_nr,\n                                                                                      p_data_contract, v_loc, v_jud, to_jsonb(v_tr))::text));", '  v_rez := NULL;'], ['  UPDATE public.ctc_carte_intentii i SET rezultat = v_rez WHERE i.cheie = p_cheie;', '']])
 await mutantComportamental('RPC fără configurația din implicite', [["      v_k := public.fn_ctc_config_noua(v_c.id, p_profil_versiune_id,", "      v_k := NULL; IF false THEN v_k := public.fn_ctc_config_noua(v_c.id, p_profil_versiune_id,"], ["               v_motiv);\n      v_rez := v_rez || jsonb_build_object('configuratie_id', v_k.id, 'configuratie_versiune', v_k.versiune);", "               v_motiv); END IF;\n      v_rez := v_rez || jsonb_build_object('configuratie_id', v_k.id, 'configuratie_versiune', v_k.versiune);"]])
@@ -542,7 +580,7 @@ await mutantComportamental('politica jurnalului fără contul propriu', [["  USI
 await mutantComportamental('politica implicitelor deschisă', [["CREATE POLICY ctc_config_implicite_select ON public.ctc_config_implicite FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));", "CREATE POLICY ctc_config_implicite_select ON public.ctc_config_implicite FOR SELECT TO authenticated USING (true);"]])
 await mutantComportamental('garda jurnalului lasă rezultatul să se rescrie', [["  IF to_jsonb(NEW) - 'rezultat' IS DISTINCT FROM to_jsonb(OLD) - 'rezultat' OR OLD.rezultat IS NOT NULL OR NEW.rezultat IS NULL THEN", "  IF to_jsonb(NEW) - 'rezultat' IS DISTINCT FROM to_jsonb(OLD) - 'rezultat' THEN"]])
 await mutantComportamental('tronsoanele necurățate / dublurile acceptate', [["     OR cardinality(v_tr) <> (SELECT count(DISTINCT x) FROM unnest(v_tr) x) THEN", "     OR false THEN"]])
-await mutantComportamental('unicitatea pe proiect fără mesajul propriu (indexul rămâne) — martor: dry-run-ul trece', [["  IF p_proiect_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.ctc_carti c WHERE c.proiect_id = p_proiect_id) THEN\n    RAISE EXCEPTION 'ctc: proiectul are deja o carte tehnică (o singură carte pe proiect)' USING ERRCODE = '23505';\n  END IF;\n", '']])
+await mutantComportamental('handlerul fără traducerea 23505 pe indexul unic al proiectului (mesajul brut al constrângerii ajunge la ecran)', [["    IF SQLSTATE = '23505' AND v_con = 'ctc_carti_proiect_unic' THEN\n      RAISE EXCEPTION 'ctc: proiectul are deja o carte tehnică (o singură carte pe proiect)' USING ERRCODE = '23505';\n    END IF;\n", '']])
 console.log('   structurali (cu postcondiții: aplicarea e refuzată, nimic schimbat)')
 for (const [eticheta, inl, re] of [
   ['S1 implicitele fără RLS', [['ALTER TABLE public.ctc_config_implicite ENABLE ROW LEVEL SECURITY;\n', '']], /postconditie: tabelul ctc_config_implicite/],
@@ -571,6 +609,7 @@ const rezultat = async (scenariu, text) => {
 const SCEN = {
   faraL15: (db, t) => livreaza(db, t, { ag: false }),
   revImpl2: async (db, t) => { await livreaza(db, MIG); await db.exec(IMPLICITE_V2); return revino(db, t) },
+  revColoana: async (db, t) => { await livreaza(db, MIG); await db.exec(COLOANA_NOUA); return revino(db, t) },
   configSchimbat: async (db, t) => { await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_config_noua(p_carte bigint, p_profil_versiune_id bigint, p_setari jsonb, p_motiv text) RETURNS public.ctc_carte_configuratii LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`); return livreaza(db, t) },
   strain: async (db, t) => { await db.exec(`CREATE FUNCTION public.fn_ctc_zz_alta() RETURNS integer LANGUAGE sql AS $f$ SELECT 1 $f$;`); return livreaza(db, t) },
   politica: async (db, t) => { await db.exec(`ALTER POLICY ctc_carti_insert ON public.ctc_carti WITH CHECK (true);`); return livreaza(db, t) },
@@ -588,6 +627,7 @@ for (const [eticheta, fisier, inl, scenariu] of [
   ['R2 revenire: fără verificarea dependențelor', 'rev', [["    RAISE EXCEPTION '20270204b revenire: alte obiecte depind de tabelele / functiile 20270204b; nimic schimbat';", '    NULL;']], 'revDepinde'],
   ['R3 revenire: fără refuzul pe date (cheile scrise)', 'rev', [["    RAISE EXCEPTION '20270204b revenire: jurnalul cheilor are % randuri (carti create prin RPC); scoaterea lui e o decizie separata; nimic schimbat', v_n;", '    NULL;']], 'revChei'],
   ['R4 revenire: fără compararea implicitelor cu seed-ul (implicite v2 șterse de DROP TABLE)', 'rev', [["    RAISE EXCEPTION '20270204b revenire: implicitele nu sunt exact seed-ul livrat (% randuri; versiuni noi dintr-o migrare ulterioara se revin intai); nimic schimbat', v_n;", '    NULL;']], 'revImpl2'],
+  ['R5 revenire: fără verificarea structurii tabelelor (coloana nouă cu date ștearsă de DROP TABLE)', 'rev', [["      RAISE EXCEPTION '20270204b revenire: structura tabelului % nu e cea livrata (coloane / constrangeri / indexuri schimbate de o migrare ulterioara: se revine intai ea); nimic schimbat', r.t;", '      NULL;']], 'revColoana'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

@@ -380,8 +380,10 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
   20270130b; azi un cont restrâns putea crea o carte fără proiect prin inserare directă: nu mai poate prin RPC); (c) cu profil: și dreptul de scriere pe
   modulul CTC (`fn_ctc_drept(true)`) — configurația o scrie `fn_ctc_config_noua`, cu drepturile ei; un cont doar cu steagul deschide cartea fără profil, ca
   azi. Refuz generic 42501, fără oracol (proiect nepermis = proiect inexistent; dreptul înaintea oricărei validări). Tiparul 20270130b / 20270131a /
-  20270201a: PRE → ÎNCADRARE (handler care reverifică dreptul + accesul la orice eroare) → RETRY (cheia deja scrisă: reverificare, apoi rezultatul vechi)
-  → FINAL (reverificare pe proiectul EFECTIV, înaintea rezultatului).
+  20270201a: PRE → ÎNCADRARE (handler care reverifică dreptul + accesul la orice eroare; încălcarea indexului unic pe proiect — a doua carte, inclusiv la
+  concurență — = mesajul propriu 23505 al contractului, dat DOAR de handler, fără verificare EXISTS înainte: la concurență n-ar ajuta) → RETRY (cheia deja scrisă: cartea rezultată RECITITĂ — lipsă = 42501 — și
+  reverificarea pe proiectul ei ACTUAL, nu pe cel din cerere: cartea se poate muta cât n-are schelet; apoi rezultatul vechi) → FINAL (reverificare pe
+  proiectul EFECTIV, înaintea rezultatului).
 * **Idempotență (L04 / L05)**: `ctc_carte_intentii` — o cheie UUID pe cerere, amprenta cererii (md5 pe forma canonică: textele fără alb la capete), rezultatul
   scris o singură dată (gardă BEFORE: proveniența din `auth.uid()`, restul înghețat; fără DELETE / TRUNCATE). Retry cu aceeași cheie și aceeași cerere =
   același rezultat (aceeași carte) **chiar dacă între timp template-ul s-a dezactivat sau versiunea de profil s-a retras** (validările de stare stau după
@@ -393,8 +395,16 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
   `fn_ctc_config_noua` (cartea FOR UPDATE → configurații / unități → INSERT; KEY SHARE pe `ctc_profil_versiuni`) → `fn_ctc_pvla_reguli_noua` (cheia derivată
   → cartea FOR UPDATE → configurația FOR SHARE → regulile FOR UPDATE → INSERT). Toate rândurile blocate sunt ale cărții noi (invizibile altora): fără ciclu cu
   RPC-urile existente. Migrarea: LOCK static `SHARE ROW EXCLUSIVE NOWAIT` pe `ctc_profil_versiuni` (ținta FK-ului), plafonul standard 5000; revenirea refuză
-  cu chei scrise (istoricul creărilor) și dacă `ctc_config_implicite` nu e EXACT seed-ul livrat (un rând, Transgaz v1, valorile seed-ului): versiunile noi
-  ale implicitelor (migrări de după) se revin întâi ele, altfel `DROP TABLE` le-ar șterge.
+  cu chei scrise (istoricul creărilor), dacă `ctc_config_implicite` nu e EXACT seed-ul livrat (un rând, Transgaz v1, valorile seed-ului) și dacă STRUCTURA
+  celor două tabele nu e cea livrată (coloane cu tip / NOT NULL / default, constrângeri, indexuri — constantele generate de proba PGlite): versiunile noi
+  ale implicitelor sau o coloană adăugată de o migrare de după se revin întâi ele, altfel `DROP TABLE` le-ar șterge.
+* **Checklist-ul și concurența (PR-ecran, Jakarinos r2 P1)**: `ctc_documente_carte` NU are unicitate pe (carte, poziție-template, unitate); două sesiuni
+  DIFERITE care completează același checklist în același timp pot insera amândouă aceeași poziție. Ecranul: lacăt exclusiv pe carte între taburile aceluiași
+  browser (Web Locks, fail-closed), recitire după inserare și RAPORTAREA dublurilor ca eroare vizibilă (banner roșu în detaliu, cu rândurile de șters), nu
+  ascundere. Garanția pe server = **propunere de migrare separată, la decizia owner-ului** (atinge un tabel existent cu date): index unic parțial
+  `(carte_id, template_pozitie_id, tronson) NULLS NOT DISTINCT WHERE template_pozitie_id IS NOT NULL` + preflight pe dublurile existente (nu se știe dacă
+  producția are) + un RPC de completare cu `ON CONFLICT DO NOTHING` (PostgREST nu poate ținti un index parțial). Până atunci riscul rămâne cel de azi
+  (crearea veche insera tot checklist-ul fără nicio protecție), dar vizibil.
 
 ### 6.2 Codurile de eroare pentru ecran
 
@@ -403,7 +413,7 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
 | 42501 | fără dreptul de creare (nici owner, nici steag), proiect nepermis / inexistent pentru un cont restrâns, carte fără proiect la un cont restrâns, profil ales fără dreptul de scriere CTC; fără cont logat |
 | CT409 | cheia există deja pentru altă cerere / alt cont (nimic executat) |
 | 22023 | denumire goală / prea lungă, tronsoane cu dubluri / goale / peste 200, cheie lipsă (forma cererii, înaintea cheii); template lipsă sau inactiv, proiect / contract inexistent (cont nerestrâns), profil inexistent sau inactiv (starea, doar la o creare NOUĂ, după cheie) |
-| 23505 | proiectul are deja o carte (mesaj propriu; indexul unic rămâne garanția) |
+| 23505 | proiectul are deja o carte (mesaj propriu, și când indexul unic pică la concurență; indexul rămâne garanția) |
 | PGRST202 / 42P01 | migrarea neaplicată → ecranul spune „încă neactiv” și NU creează nimic (nu cade pe inserarea directă); la o RETRIMITERE codul dovedește doar încercarea curentă → cheia rămâne „de lămurit” |
 | 200 fără forma așteptată | răspuns fără `carte_id` numeric → ecranul NU îl ia drept succes: cheia rămâne, formularul înghețat, lista se recitește |
 
@@ -416,7 +426,13 @@ Numărul migrării e `20270204b` (`20270204a` e luat de `izometrie/inventar-tron
   proiectului”); un cont fără scriere CTC creează fără profil (ca azi). Stările citirii implicitelor sunt DISTINCTE (ok / eroare / neactivat): o eroare nu
   devine „profilul nu are implicite”. Succesul se dovedește înaintea ștergerii urmei (răspuns 200 fără cartea = necunoscut); după necunoscut / CT409 lista se
   recitește efectiv și cheile se reconciliază; controlerul se reface la schimbarea contului; încărcările au generație (L24); profilurile / versiunile /
-  implicitele se citesc pe pagini până la pagina goală (L23).
+  implicitele se citesc pe pagini până la pagina goală (L23). Jurnalul indisponibil (tabel lipsă) NU șterge urmele locale: rămân „de lămurit”, fără trimiteri
+  noi, iar starea se ridică la prima citire reușită; rezultatul din jurnal e luat în seamă doar cu un identificator de carte valid (aceeași regulă ca la RPC).
+  Checklist-ul din detaliu se citește ÎNTREG (pe pagini), altfel completitudinea față de template ar fi falsă pe cărțile mari; navigarea (listă ↔ detaliu)
+  invalidează continuările pornite înainte (generația navigării reținută la PORNIREA cererii: crearea A nu înlocuiește ecranul cărții B deschise cât RPC-ul
+  aștepta); schimbarea contului resetează cartea deschisă și avertismentele. Catalogul profilurilor necitit (eroare) la un cont care poate alege profil =
+  profilul blocat cu explicație și crearea oprită (nu „fără profil” din greșeală). Lipsurile față de template se derivează din template + checklist-ul
+  curent (se actualizează imediat la ștergere).
 * Checklist-ul după creare: eșecul lui lasă un avertisment PERSISTENT în listă („Cartea #N s-a creat, dar checklist-ul … Deschide cartea”), nu un toast pierdut
   la schimbarea ecranului; `CtcCarteDetaliu.jsx` arată „Checklist-ul nu e complet față de template: N poziții lipsesc” + „Completează din template (N)” când
   popularea s-a oprit la jumătate (comparația pe cheia poziție-template + unitate, `pozitiiLipsa` în `ctcUtil.js`; `populeazaCarte` inserează doar lipsa).
