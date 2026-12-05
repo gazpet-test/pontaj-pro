@@ -1,5 +1,5 @@
 // Testele logicii pure a filei „📝 PVLA” (CTC S4b). Așteptările sunt scrise de mână din contract (docs/ctc/S4_PVLA.md §2.4–§2.10, §9; semnăturile RPC-urilor
-// din 20270203a), nu din codul testat. Și controlerul S4a parametrizat cu tabela de operații S4b (spațiul propriu al intențiilor).
+// din 20270205a), nu din codul testat. Și controlerul S4a parametrizat cu tabela de operații S4b (spațiul propriu al intențiilor).
 import { describe, it, expect } from 'vitest'
 import {
   PREFIX_PVLA_REG, optiuniRegistruPvlaValide, pasiEmitibili, formularCiornaDin, payloadCiorna, parseSuduri, payloadVerifica, payloadAbandon, payloadPachetCreeaza, payloadPachetMembru,
@@ -98,7 +98,7 @@ describe('celelalte acțiuni: o singură formă a cererii', () => {
     expect(payloadSablonDecide({ id: 2, stare: 'propus' }, 'confirma_rte', '').payload).toEqual({ sablon: 2, stare_citita: 'propus', pas: 'confirma_rte', motiv: null })
     expect(payloadSablonDecide({ id: 2, stare: 'propus' }, 'respinge', '').eroare).toMatch(/motivul/)
   })
-  it('argumentele RPC-urilor = semnăturile din 20270203a (p_…), aceleași la retrimitere', () => {
+  it('argumentele RPC-urilor = semnăturile din 20270205a (p_…), aceleași la retrimitere', () => {
     const i = (operatie, payload) => argumenteOperatieReg({ cheie: 'k', operatie, payload })
     expect(i('ciorna_salveaza', { carte: 7, pvla: null, versiune_citita: null, date: { a: 1 } })).toEqual({ p_cheie: 'k', p_carte: 7, p_pvla: null, p_versiune_citita: null, p_date: { a: 1 } })
     expect(i('verifica', { pvla: 40, versiune_citita: 2 })).toEqual({ p_cheie: 'k', p_pvla: 40, p_versiune_citita: 2 })

@@ -140,12 +140,12 @@ const alegeCartea = async (m) => { await m.alege(m.d.querySelector('select'), '7
 const randul = (m, text) => [...m.d.querySelectorAll('tbody tr')].find(tr => tr.textContent.includes(text))
 
 dom('CtcPvlaRegistru (S4b)', () => {
-  it(numeDom('fără migrare: „încă neactiv” (20270203a), nicio scriere, niciun buton de acțiune'), async () => {
+  it(numeDom('fără migrare: „încă neactiv” (20270205a), nicio scriere, niciun buton de acțiune'), async () => {
     pregateste()
     fals.rpcRaspuns = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' }, status: 404 })
     const m = await monteaza(<CtcPvlaRegistru />)
     await alegeCartea(m)
-    expect(m.text()).toContain('migrarea 20270203a')
+    expect(m.text()).toContain('migrarea 20270205a')
     expect(m.butoane('PV nou').length).toBe(0)
     expect(fals.rpc.some(([n]) => /ciorna_salveaza|verifica|tipareste|serie_pornire|semnatar_extern|sablon/.test(n))).toBe(false)
   })

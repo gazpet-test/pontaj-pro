@@ -216,7 +216,7 @@ function ArhivaComenzi() {
 // CTC S9a (20270126a): „🔥 WPS și sudori” (proceduri, poansoane, domeniul autorizațiilor, sudurile pe carte) și „✍️ Semnatari” (titularii pe roluri, doar citire)
 // CTC S6 (20270129a): „🛣️ Subtraversări” — registrul subtraversărilor pe carte (docs/ctc/S6_SUBTRAVERSARI.md)
 // CTC S4a (20270131a): „📑 Catalog PVLA” — catalogul fazelor, textele fixe (CTC → RTE → MP), regulile cărții, PCCVI pe coloane (docs/ctc/S4_PVLA.md)
-// CTC S4b (20270203a): „📝 PVLA” — registrul PVLA: ciorne → verificare CTC → tipărire, pachetele zilei, seria „A”, semnatarii externi, șabloanele (docs/ctc/S4_PVLA.md §9)
+// CTC S4b (20270205a): „📝 PVLA” — registrul PVLA: ciorne → verificare CTC → tipărire, pachetele zilei, seria „A”, semnatarii externi, șabloanele (docs/ctc/S4_PVLA.md §9)
 const TABURI = [['carti', '📑 Cărți tehnice'], ['schelet', '🧱 Schelet carte'], ['template', '🧩 Template-uri'], ['arhiva', '🗄 Arhivă comenzi'], ['autorizatii', '🪪 Autorizații'], ['responsabili', '🧪 Responsabili CTC'],
   ['wps', '🔥 WPS și sudori'], ['semnatari', '✍️ Semnatari'], ['subtraversari', '🛣️ Subtraversări'], ['pvla', '📑 Catalog PVLA'], ['pvla_registru', '📝 PVLA']]
 

@@ -1,4 +1,4 @@
-// CtcPvlaRegistru.jsx — fila „📝 PVLA” din CTC (S4b, migrarea 20270203a; contractul: docs/ctc/S4_PVLA.md §2.4–§2.10, §9).
+// CtcPvlaRegistru.jsx — fila „📝 PVLA” din CTC (S4b, migrarea 20270205a; contractul: docs/ctc/S4_PVLA.md §2.4–§2.10, §9).
 // Pe carte (= proiect): (1) seria PVLA (regula cărții, seria istorică „A”, pornirea de la ultimul număr de pe hârtie — CTC titular, o singură dată);
 // (2) semnatarii externi ai cărții (diriginte / proiectant / ISC, pe volum și perioadă); (3) șabloanele DOCX (D12: CTC propune, RTE confirmă, MP aprobă);
 // (4) pachetele zilei; (5) PV-urile: ciornă (antet + suduri într-un RPC) → verificare CTC (semnatarii și textul fixate, amprenta) → tipărire (documentul S0b +

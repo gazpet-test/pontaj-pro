@@ -1,4 +1,4 @@
-// ctcPvlaRegistru.js — logica PURĂ a filei „📝 PVLA” (registrul PVLA, CTC S4b, migrarea 20270203a; contractul: docs/ctc/S4_PVLA.md §2.4–§2.10, §9).
+// ctcPvlaRegistru.js — logica PURĂ a filei „📝 PVLA” (registrul PVLA, CTC S4b, migrarea 20270205a; contractul: docs/ctc/S4_PVLA.md §2.4–§2.10, §9).
 // Fără React și fără Supabase direct: testată cu vitest (ctcPvlaRegistru.test.js); fluxul acțiunilor = controlerul S4a (ctcPvlaControler.js) parametrizat cu
 // tabela de operații de aici (OPERATII_REG) și spațiul propriu al intențiilor (PREFIX_PVLA_REG).
 //   * listele vin DOAR din BD (fn_ctc_pvla_registru_optiuni): forma minimă se verifică, nu se inventează valori (L19);
@@ -11,7 +11,7 @@ import { parseKm, kmText } from './ctcSchelet.js'
 import { pasiPermisi } from './ctcPvla.js'
 
 export const PREFIX_PVLA_REG = 'ctc_pvla_registru_intentie:'
-export const MESAJ_NEACTIV_REG = 'Registrul PVLA nu e încă activ în baza de date (se activează odată cu migrarea 20270203a). Nu se scrie nimic până atunci.'
+export const MESAJ_NEACTIV_REG = 'Registrul PVLA nu e încă activ în baza de date (se activează odată cu migrarea 20270205a). Nu se scrie nimic până atunci.'
 
 export function optiuniRegistruPvlaValide(o) {
   if (!o || typeof o !== 'object') return false
