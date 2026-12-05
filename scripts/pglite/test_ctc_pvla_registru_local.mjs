@@ -484,17 +484,114 @@ console.log('2. aplicarea pe o bază cu date; fluxul S4b cap-coadă (valorile a�
   const as1 = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_bifa_externa_asociaza('${cheie()}', ${r0(bf)?.id}, ${r0(e1).id}, 'semnatura de pe scan')`)
   const as2 = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_bifa_externa_asociaza('${cheie()}', ${r0(bf)?.id}, ${r0(e1).id}, 'inca o data')`)
   ok(r0(as1)?.id && as2.code === '23505', `asocierea bifei externe: o dată (a doua = 23505) (${as2.code})` + (as1.rows ? '' : ': ' + as1.code + ' ' + as1.message))
-  // artefactul: pe pachetul tipărit, idempotent pe sha256; șablon diferit de manifest = 23514
+  // artefactul: pe pachetul tipărit, idempotent pe sha256; paginile acoperă TOATE PV-urile manifestului cu acel șablon (doar d1 = 23514); șablon diferit de manifest = 23514
+  const ar0 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza('${cheie()}', NULL, ${r0(k1).id}, 'pvla/1/partial-${r0(k1).id}.docx', '${'e'.repeat(64)}', 'pvla-docx-v1', ${r0(sb1).id}, '${'a'.repeat(64)}', '[{"pvla_id": ${r0(d1).id}, "pagina": 1}]')`)
   const ar1 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza('${cheie()}', NULL, ${r0(k1).id}, 'pvla/1/pachet-${r0(k1).id}.docx', '${'e'.repeat(64)}', 'pvla-docx-v1', ${r0(sb1).id}, '${'a'.repeat(64)}', '[{"pvla_id": ${r0(d1).id}, "pagina": 1}, {"pvla_id": ${r0(d2).id}, "pagina": 2}]')`)
-  const ar2 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza('${cheie()}', NULL, ${r0(k1).id}, 'pvla/1/pachet-${r0(k1).id}.docx', '${'e'.repeat(64)}', 'pvla-docx-v1', ${r0(sb1).id}, '${'a'.repeat(64)}', '[{"pvla_id": ${r0(d1).id}, "pagina": 1}]')`)
-  const ar3 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza('${cheie()}', NULL, ${r0(k1).id}, 'pvla/1/alt.docx', '${'f'.repeat(64)}', 'pvla-docx-v1', ${r0(sb1).id}, '${'b'.repeat(64)}', '[{"pvla_id": ${r0(d1).id}, "pagina": 1}]')`)
-  ok(r0(ar1)?.id && r0(ar2)?.id === r0(ar1)?.id && ar3.code === '23514', `artefactul: înregistrat; același sha256 = același rând; șablon diferit de manifest = 23514 (${ar3.code})` + (ar1.rows ? '' : ': ' + ar1.code + ' ' + ar1.message))
-  // citirea: cititorul vede PV-urile cărții A; contul restrâns la B nu vede nimic din A; anon nimic
+  const ar2 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza('${cheie()}', NULL, ${r0(k1).id}, 'pvla/1/pachet-${r0(k1).id}.docx', '${'e'.repeat(64)}', 'pvla-docx-v1', ${r0(sb1).id}, '${'a'.repeat(64)}', '[{"pvla_id": ${r0(d1).id}, "pagina": 1}, {"pvla_id": ${r0(d2).id}, "pagina": 2}]')`)
+  const ar3 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza('${cheie()}', NULL, ${r0(k1).id}, 'pvla/1/alt.docx', '${'f'.repeat(64)}', 'pvla-docx-v1', ${r0(sb1).id}, '${'b'.repeat(64)}', '[{"pvla_id": ${r0(d1).id}, "pagina": 1}, {"pvla_id": ${r0(d2).id}, "pagina": 2}]')`)
+  ok(ar0.code === '23514' && /acopere exact/.test(ar0.message) && r0(ar1)?.id && r0(ar2)?.id === r0(ar1)?.id && ar3.code === '23514',
+    `artefactul: paginile doar pe d1 = 23514 (acoperirea); înregistrat cu d1 + d2; același sha256 = același rând; șablon diferit de manifest = 23514 (${ar0.code} / ${ar3.code})` + (ar1.rows ? '' : ': ' + ar1.code + ' ' + ar1.message))
+  // ── runda 1 Jakarinos (constatările 1–12), probele reparațiilor ──
+  // (1) subtraversarea altei cărți / inexistentă la ciornă = 42501 generic (același mesaj ca accesul refuzat), nimic scris
+  await db.exec(`SELECT set_config('request.jwt.claim.sub', '${U.RESTRANS}', false);
+    INSERT INTO public.ctc_subtraversari (carte_id, categorie, cod, denumire, tip, metoda, executie, creat_de, actualizat_de)
+    VALUES (2, 'TD', 'TD1', 'Drum B', 'tub_protectie', 'foraj_orizontal', 'executat', '${U.RESTRANS}', '${U.RESTRANS}');
+    SELECT set_config('request.jwt.claim.sub', '', false)`)
+  const subB = (await db.query(`SELECT id FROM public.ctc_subtraversari WHERE carte_id = 2 ORDER BY id DESC LIMIT 1`)).rows[0].id
+  const nPv0 = (await db.query(`SELECT count(*)::int AS n FROM public.ctc_pvla`)).rows[0].n
+  const f1a = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '${CIORNA(4000, 4100)}'::jsonb || '{"subtraversare_id": ${subB}}'::jsonb)`)
+  const f1b = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '${CIORNA(4000, 4100)}'::jsonb || '{"subtraversare_id": 999999}'::jsonb)`)
+  ok(f1a.code === '42501' && f1b.code === '42501' && f1a.message === e4.message && f1b.message === e4.message && (await db.query(`SELECT count(*)::int AS n FROM public.ctc_pvla`)).rows[0].n === nPv0,
+    `(1) subtraversarea altei cărți / inexistentă la ciornă = 42501 generic, fără oracol de existență, nimic scris (${f1a.code} / ${f1b.code})`)
+  // (8) JSON null pe câmpurile opționale = NULL SQL (câmp șters), nu 'null'::jsonb; un scalar în locul obiectului / listei = 22023
+  const f8a = await ca(db, 'EDITOR', `SELECT id, teava, dispozitie_santier, anunt FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '${CIORNA(4000, 4100)}'::jsonb || '{"teava": null, "dispozitie_santier": null, "anunt": null}'::jsonb)`)
+  const f8b = await ca(db, 'EDITOR', `SELECT id, localizare, cantitati, versiune FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, ${r0(f8a)?.id}, 1, '{"localizare": null, "cantitati": null}'::jsonb)`)
+  const f8c = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, ${r0(f8a)?.id}, 2, '{"teava": 7}'::jsonb)`)
+  const f8d = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, ${r0(f8a)?.id}, 2, '{"planse": "x"}'::jsonb)`)
+  ok(r0(f8a)?.id && r0(f8a).teava === null && r0(f8a).dispozitie_santier === null && r0(f8a).anunt === null && r0(f8b)?.localizare === null && JSON.stringify(r0(f8b)?.cantitati) === '{}' && f8c.code === '22023' && f8d.code === '22023',
+    `(8) JSON null = NULL SQL la creare (teava / dispoziție / anunț) și la editare (localizare; cantități = {}); scalar în loc de obiect / listă = 22023 (${f8c.code} / ${f8d.code})` + (f8a.rows ? '' : ': ' + f8a.code + ' ' + f8a.message))
+  // (5) un segment gol {} = 22023 la verificare (nu omis din textul tipărit); (6) grosimile 10 / 20 se redau „10 și 20”, nu „1 și 2”
+  const f5 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '${JSON.stringify({ ...JSON.parse(CIORNA(4200, 4300)), localizare: { tip: 'interval', segmente: [{ de_la_m: 4200, pana_la_m: 4300 }, {}] } })}'::jsonb)`)
+  const f5v = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(f5)?.id}, 1)`)
+  const f6 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '${JSON.stringify({ ...JSON.parse(CIORNA(4300, 4800)), teava: { dn: 600, de_mm: 610, grosimi_mm: [10, 20], marca: 'L360NE' } })}'::jsonb)`)
+  const f6v = await ca(db, 'CTCU', `SELECT titlu FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(f6)?.id}, 1)`)
+  ok(r0(f5)?.id && f5v.code === '22023' && /segmentul de km/.test(f5v.message) && r0(f6v)?.titlu === 'lansare țeavă Dn600 (610 x 10 și 20 mm, L360NE), L = 500 m – TRONSON T1',
+    `(5) segmentul gol {} = 22023 la verificare; (6) grosimile 10 / 20 redate întregi (${f5v.code} / ${JSON.stringify(r0(f6v)?.titlu || f6v.message)})`)
+  // (7) pachet cu DOUĂ variante de șablon (IZOLARE_SUDURI cu proiectant + LANSARE fără): două artefacte, fiecare pe subsetul lui; un fișier pe un subset greșit = 23514
+  const ePr = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_semnatar_extern_adauga('${cheie()}', 1, 'proiectant', 'conducta', 'PROIECTANT UNU', DATE '2025-01-01', NULL, 'contract proiectare')`)
+  const sbP = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_sablon_propune('${cheie()}', 1, 'sabloane/pvla/1/v1p.docx', '${'9'.repeat(64)}', true, 'varianta cu proiectant')`)
+  await ca(db, 'RTEU', `SELECT stare FROM public.fn_ctc_pvla_sablon_decide('${cheie()}', ${r0(sbP)?.id}, 'propus', 'confirma_rte', NULL)`)
+  const sbPa = await ca(db, 'EDITOR', `SELECT stare FROM public.fn_ctc_pvla_sablon_decide('${cheie()}', ${r0(sbP)?.id}, 'aprobat_ctc_rte', 'aproba', NULL)`)
+  const txI = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_text_propune('${cheie()}', 1, 'fir_curent', 'IZOLARE_SUDURI', 'conducta', 'izolare porțiuni de conductă din zona sudurilor – {N_suduri} buc. – TRONSON {tronson}', 'Lucrările de izolare s-au executat manual.', 'verificarea izolației', 'propunere')`)
+  await ca(db, 'RTEU', `SELECT id FROM public.fn_ctc_pvla_text_decide('${cheie()}', ${r0(txI)?.id}, 'propus', 'confirma_rte', NULL)`)
+  const txIa = await ca(db, 'EDITOR', `SELECT stare FROM public.fn_ctc_pvla_text_decide('${cheie()}', ${r0(txI)?.id}, 'aprobat_ctc_rte', 'aproba', NULL)`)
+  const k2 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_pachet_creeaza('${cheie()}', 1, 1, DATE '2026-05-16', 'km5–km6')`)
+  const g1 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '${CIORNA(5000, 5500)}'::jsonb)`)
+  const g2 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '${JSON.stringify({ ...JSON.parse(CIORNA(5500, 6000)), faza_cod: 'IZOLARE_SUDURI', cantitati: { N_suduri: 2 }, proiectant_participare: 'a_participat' })}'::jsonb)`)
+  await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_pachet_membru('${cheie()}', ${r0(g1)?.id}, 1, ${r0(k2)?.id})`)
+  await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_pachet_membru('${cheie()}', ${r0(g2)?.id}, 1, ${r0(k2)?.id})`)
+  const g1v = await ca(db, 'CTCU', `SELECT stare, sablon_id FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(g1)?.id}, 2)`)
+  const g2v = await ca(db, 'CTCU', `SELECT stare, sablon_id, semnatari_fotografie AS f FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(g2)?.id}, 2)`)
+  const kt2 = await ca(db, 'EDITOR', `SELECT public.fn_ctc_pvla_pachet_tipareste('${cheie()}', ${r0(k2)?.id}) AS m`)
+  const km2 = r0(kt2)?.m?.pvuri || []
+  const ART = (sab, sha, pag, nume) => `SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza('${cheie()}', NULL, ${r0(k2)?.id}, 'pvla/1/${nume}.docx', '${sha}', 'pvla-docx-v1', ${sab}, '${sab === r0(sbP)?.id ? '9'.repeat(64) : 'a'.repeat(64)}', '${JSON.stringify(pag.map((id, i) => ({ pvla_id: id, pagina: i + 1 })))}')`
+  const arP = await ca(db, 'EDITOR', ART(r0(sbP)?.id, '1'.repeat(64), [r0(g2)?.id], 'k2-proiectant'))
+  const arL = await ca(db, 'EDITOR', ART(r0(sb1)?.id, '2'.repeat(64), [r0(g1)?.id], 'k2-fara'))
+  const arX = await ca(db, 'EDITOR', ART(r0(sb1)?.id, '3'.repeat(64), [r0(g1)?.id, r0(g2)?.id], 'k2-amestec'))
+  const arY = await ca(db, 'EDITOR', ART(r0(sbP)?.id, '4'.repeat(64), [r0(g1)?.id], 'k2-gresit'))
+  ok(r0(sbPa)?.stare === 'aprobat' && r0(txIa)?.stare === 'aprobat' && r0(g1v)?.sablon_id === r0(sb1)?.id && r0(g2v)?.sablon_id === r0(sbP)?.id && r0(g2v)?.f?.proiectant?.semnatar_extern_id === r0(ePr)?.id
+    && km2.length === 2 && km2[0].pvla_id === r0(g2)?.id && km2[0].sablon_id === r0(sbP)?.id && km2[1].sablon_id === r0(sb1)?.id && r0(arP)?.id && r0(arL)?.id && arX.code === '23514' && arY.code === '23514',
+    `(7) pachetul cu două variante (IZOLARE cu proiectant → 725A, LANSARE → 726A): două artefacte pe subseturile lor; amestec / subset greșit = 23514 (${JSON.stringify(km2.map(x => [x.numar_afisat, x.sablon_id]))} / ${arP.code || 'ok'} / ${arL.code || 'ok'} / ${arX.code} / ${arY.code})`
+    + (kt2.rows ? '' : ': ' + kt2.code + ' ' + kt2.message) + (g2v.rows ? '' : ' | g2v: ' + g2v.code + ' ' + g2v.message))
+  // (3) + (4) corectura unui act IMPORTAT: fără număr → tipărirea nu mai refuză (rubrica „nr” necompletată, numar_afisat NULL); lanțul / obiectul NULL în act se
+  // completează DOAR din interpretarea „lant_obiect” confirmată și reconfirmată pe ciornă; cu număr (635A) → identitatea istorică păstrată la tipărire
+  const docA = r0(pr1).document_id, docB = r0(pr2).document_id
+  const cA = await ca(db, 'EDITOR', `SELECT id, profil_validare FROM public.fn_ctc_pvla_corectura_deschide('${cheie()}', ${docA}, 'continut', 'lantul lipsea din act')`)
+  const cA1 = await ca(db, 'EDITOR', `SELECT id, versiune FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, ${r0(cA)?.id}, 1, '{"lant": "fir_curent", "obiect": "conducta"}'::jsonb)`)
+  const cA2 = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(cA)?.id}, 2)`)
+  const iL = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_interpretare_confirma('${cheie()}', ${docA}, 'lant_obiect', '{"lant": "fir_curent", "obiect": "conducta"}', 'confirmare_ctc', 'fisa tronsonului', 'actul nu scrie lantul', NULL)`)
+  const cA3 = await ca(db, 'EDITOR', `SELECT versiune FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, ${r0(cA)?.id}, 2, '{"interpretari_reconfirmate": [${r0(iL)?.id}]}'::jsonb)`)
+  const cA4 = await ca(db, 'CTCU', `SELECT stare FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(cA)?.id}, 3)`)
+  const cA5 = await ca(db, 'EDITOR', `SELECT public.fn_ctc_pvla_tipareste('${cheie()}', ${r0(cA)?.id}) AS m`)
+  const mA = r0(cA5)?.m
+  ok(r0(cA)?.profil_validare === 'corectura_import' && r0(cA1)?.versiune === 2 && cA2.code === '23514' && /lant_obiect/.test(cA2.message) && r0(iL)?.id && r0(cA3)?.versiune === 3 && r0(cA4)?.stare === 'verificata'
+    && mA && mA.numar_afisat === null && mA.campuri?.nr?.forma === 'necompletat_formular' && mA.lant === 'fir_curent'
+    && (await db.query(`SELECT count(*)::int AS n FROM public.ctc_pvla_interpretari WHERE document_id = ${mA?.document_id || 0} AND tip = 'lant_obiect' AND stare = 'activa'`)).rows[0].n === 1,
+    `(4) completarea lanțului fără interpretare = 23514; cu interpretarea „lant_obiect” reconfirmată = verificat; (3) actul fără număr se tipărește fără număr (nr necompletat), interpretarea copiată pe versiunea nouă`
+    + ` (${cA2.code} / ${r0(cA4)?.stare || cA4.code + ' ' + cA4.message} / ${cA5.rows ? JSON.stringify([mA?.numar_afisat, mA?.campuri?.nr]) : cA5.code + ' ' + cA5.message})`)
+  const cB = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_corectura_deschide('${cheie()}', ${docB}, 'continut', 'concluzia transcrisa gresit')`)
+  await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, ${r0(cB)?.id}, 1, '{"concluzie": "S-a decopertat tot."}'::jsonb)`)
+  const cB1 = await ca(db, 'CTCU', `SELECT stare FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(cB)?.id}, 2)`)
+  const cB2 = await ca(db, 'EDITOR', `SELECT public.fn_ctc_pvla_tipareste('${cheie()}', ${r0(cB)?.id}) AS m`)
+  const mB = r0(cB2)?.m
+  const dB = (await db.query(`SELECT numar_tiparit, numar_canonic, serie_id, versiune FROM public.ctc_registru_documente WHERE id = ${mB?.document_id || 0}`)).rows[0]
+  ok(r0(cB1)?.stare === 'verificata' && mB?.numar_afisat === '635A' && mB.campuri?.nr?.text === '635A' && mB.campuri?.concluzii?.text === 'S-a decopertat tot.' && dB?.numar_tiparit === '635A' && dB.serie_id === serieA && dB.versiune === 2,
+    `(3) corectura actului importat 635A: tipărirea păstrează identitatea istorică (635A, seria A, versiunea 2) (${cB2.rows ? JSON.stringify([mB?.numar_afisat, dB]) : cB2.code + ' ' + cB2.message})`)
+  // (10) rectificarea de transcriere se deschide direct (dovada vine pe ciornă); verificarea fără dovadă = 23514; (11) abandonul cu versiunea NULL = 22023
+  const rT = await ca(db, 'EDITOR', `SELECT id, tip_corectie, dovada FROM public.fn_ctc_pvla_corectura_deschide('${cheie()}', ${dv[1].id}, 'rectificare_transcriere', 'km-ii transcrisi gresit')`)
+  const rT1 = await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(rT)?.id}, 1)`)
+  const rT2 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_abandoneaza('${cheie()}', ${r0(rT)?.id}, NULL, 'renunt')`)
+  const rT3 = await ca(db, 'EDITOR', `SELECT stare FROM public.fn_ctc_pvla_ciorna_abandoneaza('${cheie()}', ${r0(rT)?.id}, 1, 'renunt')`)
+  ok(r0(rT)?.tip_corectie === 'rectificare_transcriere' && r0(rT).dovada === null && rT1.code === '23514' && /dovada/.test(rT1.message) && rT2.code === '22023' && r0(rT3)?.stare === 'abandonata',
+    `(10) rectificarea deschisă direct, fără dovadă; verificarea fără dovadă = 23514; (11) abandon cu versiunea NULL = 22023, cu versiunea citită = abandonată (${rT.code || 'ok'} / ${rT1.code} / ${rT2.code} / ${r0(rT3)?.stare || rT3.code})`)
+  // (9) numitorul pe forma canonică: „1”, „01”, „3” = două numere distincte din trei → 23514; (12) o sursă reconciliată e înghețată: varianta → confirmat = 23514
+  const s9 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_import_sursa('${cheie()}', 1, 'T3.docx', '${'1'.repeat(64)}', 'la_sl', 3)`)
+  for (const [n, a] of [['1', 'a'], ['01', 'b'], ['3', 'c']]) await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_import_rand('${cheie()}', ${r0(s9)?.id}, 'p${a}#${a}', '{"faza": "x ${a}"}', '{"nr_crt": "${n}", "faza_cod": "CULOAR", "unitate_id": 1}', '[]')`)
+  for (const r of (await db.query(`SELECT id FROM public.ctc_pvla_import_randuri WHERE sursa_id = ${r0(s9)?.id} ORDER BY id`)).rows) await ca(db, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_import_decide('${cheie()}', ${r.id}, 1, 'respins', 'proba numitorului', NULL, NULL)`)
+  const rec9 = await ca(db, 'CTCU', `SELECT stare FROM public.fn_ctc_pvla_import_reconciliaza('${cheie()}', ${r0(s9)?.id}, NULL)`)
+  const s12 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_import_sursa('${cheie()}', 1, 'T4.docx', '${'2'.repeat(64)}', 'la_sl', 1)`)
+  const r12 = await ca(db, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_import_rand('${cheie()}', ${r0(s12)?.id}, 'p1#1', '{"faza": "y"}', '{"nr_crt": 1, "faza_cod": "CULOAR", "unitate_id": 1}', '[]')`)
+  const d12 = await ca(db, 'CTCU', `SELECT stare, versiune FROM public.fn_ctc_pvla_import_decide('${cheie()}', ${r0(r12)?.id}, 1, 'varianta', NULL, NULL, '${cheie()}')`)
+  const rec12 = await ca(db, 'CTCU', `SELECT stare FROM public.fn_ctc_pvla_import_reconciliaza('${cheie()}', ${r0(s12)?.id}, NULL)`)
+  const d12b = await ca(db, 'CTCU', `SELECT stare FROM public.fn_ctc_pvla_import_decide('${cheie()}', ${r0(r12)?.id}, 2, 'confirmat', NULL, NULL, NULL)`)
+  ok(rec9.code === '23514' && /2 numere de ordine distincte/.test(rec9.message) && r0(d12)?.stare === 'varianta' && r0(rec12)?.stare === 'reconciliata' && d12b.code === '23514' && /reconciliată/.test(d12b.message),
+    `(9) „1”, „01”, „3” pe numitorul 3 = 23514 (două numere distincte); (12) sursa reconciliată: varianta → confirmat = 23514 (${rec9.code} / ${r0(rec12)?.stare || rec12.code} / ${d12b.code})`)
+  // citirea: cititorul vede PV-urile cărții A (6 de dinainte + 8 din probele rundei 1); contul restrâns la B nu vede nimic din A; anon nimic
   const rd1 = await ca(db, 'VIEWER', `SELECT count(*)::int AS n FROM public.ctc_pvla WHERE carte_id = 1`)
   const rd2 = await ca(db, 'RESTRANS', `SELECT count(*)::int AS n FROM public.ctc_pvla WHERE carte_id = 1`)
   const rd3 = await ca(db, null, `SELECT count(*) FROM public.ctc_pvla`, [], { rol: 'anon' })
   const rd4 = await ca(db, null, `SELECT public.fn_ctc_pvla_ciorna_salveaza(gen_random_uuid(), 1, NULL, NULL, '{}'::jsonb)`, [], { rol: 'anon' })
-  ok(r0(rd1)?.n === 6 && r0(rd2)?.n === 0 && rd3.code === '42501' && rd4.code === '42501', `citirea: viewer-ul vede cele 6 PV-uri ale cărții A, contul restrâns la B niciunul, anon fără SELECT / EXECUTE (${r0(rd1)?.n} / ${r0(rd2)?.n} / ${rd3.code} / ${rd4.code})`)
+  ok(r0(rd1)?.n === 14 && r0(rd2)?.n === 0 && rd3.code === '42501' && rd4.code === '42501', `citirea: viewer-ul vede cele 14 PV-uri ale cărții A, contul restrâns la B niciunul, anon fără SELECT / EXECUTE (${r0(rd1)?.n} / ${r0(rd2)?.n} / ${rd3.code} / ${rd4.code})`)
   await db.close()
 }
 if (process.argv.includes('--pana-la-2')) { console.log(`\nRULARE SCURTĂ (0–2): ${esec} picate, ${nrOk} trecute`); process.exit(esec ? 1 : 0) }
@@ -568,6 +665,15 @@ console.log('4. refuzurile migrării (nimic schimbat); aplicare → revenire (= 
   const db2 = await bazaNoua({ date: true })
   const s2 = await stare(db2)
   ok((await livreaza(db2, MIG)).ok, 'aplicare pe baza a doua')
+  // (13) revenirea verifică starea EXACTĂ a politicilor (expresia) și a trigger-elor (activ / funcție / tip): o politică USING (true) sau un trigger dezactivat = refuz, nimic schimbat
+  await db2.exec(`ALTER POLICY ctc_pvla_select ON public.ctc_pvla USING (true)`)
+  const rvP = await revino(db2)
+  await db2.exec(`ALTER POLICY ctc_pvla_select ON public.ctc_pvla USING (public.fn_ctc_carte_citire(carte_id))`)
+  await db2.exec(`ALTER TABLE public.ctc_pvla DISABLE TRIGGER trg_ctc_pvla_reg_pvla_garda`)
+  const rvT = await revino(db2)
+  await db2.exec(`ALTER TABLE public.ctc_pvla ENABLE TRIGGER trg_ctc_pvla_reg_pvla_garda`)
+  ok(!rvP.ok && /politica tabelului ctc_pvla/.test(rvP.eroare) && !rvT.ok && /trigger-ele S4b/.test(rvT.eroare) && eNoua(await stare(db2)),
+    `(13) revenirea refuză politica schimbată (USING (true)) și trigger-ul dezactivat, nimic schimbat: ${(rvP.eroare || 'A TRECUT').slice(0, 70)} | ${(rvT.eroare || 'A TRECUT').slice(0, 70)}`)
   const rv1 = await revino(db2)
   ok(rv1.ok && JSON.stringify(await stare(db2)) === JSON.stringify(s2), 'revenirea pe o bază fără date S4b = starea de dinainte EXACT (funcții + md5 + ACL + comentarii, trigger-e, politici, CHECK, date S0b)' + (rv1.ok ? '' : ': ' + rv1.eroare))
   const rv2 = await revino(db2)
@@ -578,13 +684,28 @@ console.log('4. refuzurile migrării (nimic schimbat); aplicare → revenire (= 
   ok(!rvPl.ok && /PLAFON_TRANZACTIE lipsa: 15000\/session/.test(rvPl.eroare), 'revenirea cu plafonul 15000 = refuz (cerut 2000)')
   await db2.close()
   // mutanți (migrarea aplicată, fiecare pe o bază nouă): prinși de postcondiții sau de probe
-  for (const [eticheta, mut, motiv] of [
+  for (const [eticheta, mut, motiv, proba] of [
     ['ambalajul emite fără ruta S4 (23514 pe PVLA)', [["    IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' ? p_pozitie_cod THEN\n      RAISE EXCEPTION 'ctc: PVLA se emit / corectează / importă din fila PVLA' USING ERRCODE = '23514';\n    END IF;\n    v_d := public.fn_ctc_registru_emite_intern(", '    v_d := public.fn_ctc_registru_emite_intern(']], /ambalajele S0b nu cheama functiile interne \/ nu verifica ruta S4/],
     ['fără pozitii_ruta_s4 în opțiuni', [["    'pozitii_ruta_s4', jsonb_build_array('p2_pvla', 'c_pvla'),\n", '']], /fn_ctc_registru_optiuni = listele 20270123a \+ pozitii_ruta_s4/],
     ['politica ctc_pvla pe fn_ctc_carte_drept (fără accesul la proiect)', [['CREATE POLICY ctc_pvla_select ON public.ctc_pvla FOR SELECT TO authenticated USING (public.fn_ctc_carte_citire(carte_id));', 'CREATE POLICY ctc_pvla_select ON public.ctc_pvla FOR SELECT TO authenticated USING (public.fn_ctc_carte_drept(carte_id, false));']], /tabelul ctc_pvla \(RLS/],
     ['garda seriei fără saltul confirmat (pornirea pică)', [['                  AND EXISTS (SELECT 1 FROM public.ctc_registru_serii_continuare k WHERE k.serie_id = OLD.id AND k.ultimul_pe_hartie = NEW.ultimul_numar)\n', '                  AND false\n']], null],
     ['trigger-ul coliziunii lipsă', [['CREATE TRIGGER trg_ctc_pvla_serie_continuare_garda BEFORE INSERT OR UPDATE ON public.ctc_registru_documente FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pvla_serie_continuare_garda();\n', '']], /trigger-ele S4b/],
     ['EXECUTE pentru anon pe un RPC', [['GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) TO authenticated;', 'GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) TO authenticated, anon;']], /functia public\.fn_ctc_pvla_verifica/],
+    // runda 1 Jakarinos: mutanți comportamentali pe reparații (migrarea trece; proba funcțională îi prinde)
+    ['ciorna fără verificarea subtraversării pe carte (L09, constatarea 1)', [[`    IF p_date ? 'subtraversare_id' AND (p_date ->> 'subtraversare_id') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM public.ctc_subtraversari x WHERE x.id = (p_date ->> 'subtraversare_id')::bigint AND x.carte_id = v_carte) THEN
+      RAISE EXCEPTION 'ctc: registrul PVLA cere dreptul în modulul CTC și accesul la proiectul cărții' USING ERRCODE = '42501';
+    END IF;
+`, '']], null, async dbm => {
+      const r = await ca(dbm, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '{"unitate_id": 1, "faza_cod": "LANSARE", "subtraversare_id": 999999}'::jsonb)`)
+      return { prins: r.code !== '42501', detaliu: `subtraversarea inexistentă = ${r.code} (reparat: 42501)` }
+    }],
+    ['segmentele comparate cu <> (cheia lipsă trece), constatarea 5', [[`      IF jsonb_typeof(v_seg) IS DISTINCT FROM 'object' OR jsonb_typeof(v_seg -> 'de_la_m') IS DISTINCT FROM 'number' OR jsonb_typeof(v_seg -> 'pana_la_m') IS DISTINCT FROM 'number' THEN`,
+      `      IF jsonb_typeof(v_seg -> 'de_la_m') <> 'number' OR jsonb_typeof(v_seg -> 'pana_la_m') <> 'number' THEN`]], null, async dbm => {
+      const c = await ca(dbm, 'EDITOR', `SELECT id FROM public.fn_ctc_pvla_ciorna_salveaza('${cheie()}', 1, NULL, NULL, '{"unitate_id": 1, "lant": "fir_curent", "faza_cod": "LANSARE", "obiect": "conducta", "data_inceput": "2026-05-14", "data_sfarsit": "2026-05-14", "localizare": {"tip": "interval", "segmente": [{"de_la_m": 100, "pana_la_m": 200}, {}]}, "cantitati": {"L_m": 100}, "planse": ["x"], "proiect_nr": "P", "proiectant_participare": "nu_se_aplica"}'::jsonb)`)
+      const v = await ca(dbm, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_verifica('${cheie()}', ${r0(c)?.id}, 1)`)
+      return { prins: v.code !== '22023', detaliu: `segmentul gol la verificare = ${v.code} (reparat: 22023)` }
+    }],
   ]) {
     const dbm = await bazaNoua({ date: true })
     const sm = await stare(dbm)
@@ -592,7 +713,10 @@ console.log('4. refuzurile migrării (nimic schimbat); aplicare → revenire (= 
     try { text = aplica(MIG, mut) } catch (e) { ok(false, `mutant „${eticheta}”: ${e.message}`); await dbm.close(); continue }
     const r = await livreaza(dbm, text)
     if (motiv) ok(!r.ok && motiv.test(r.eroare || '') && JSON.stringify(await stare(dbm)) === JSON.stringify(sm), `mutant „${eticheta}” prins de postcondiții: ${(r.eroare || 'APLICAT').slice(0, 100)}`)
-    else {
+    else if (proba) {
+      const p = r.ok ? await proba(dbm) : { prins: false, detaliu: 'migrarea mutantă nu s-a aplicat: ' + r.eroare }
+      ok(p.prins, `mutant „${eticheta}” prins de proba funcțională: ${p.detaliu}`)
+    } else {
       // mutant comportamental: migrarea trece, dar proba funcțională îl prinde
       const sA = await ca(dbm, 'EDITOR', `SELECT id FROM public.fn_ctc_registru_serie_istorica('${cheie()}', 1, 'conducta', 'A', 'x')`)
       const p = await ca(dbm, 'CTCU', `SELECT id FROM public.fn_ctc_pvla_serie_pornire('${cheie()}', 1, 'conducta', ${r0(sA)?.id}, 720, 'cifre_A', 'x')`)

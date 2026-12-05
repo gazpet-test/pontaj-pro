@@ -30,6 +30,9 @@
 #   c_membru_vs_tip    A: tipărirea pachetului K2 NECOMISĂ. B: adăugarea unei ciorne în K2 → AȘTEAPTĂ (pachetul FOR UPDATE). A COMMIT → B 23514 (pachet tipărit).
 #   c_corectura_anul   A: tipărirea corecturii documentului 721A NECOMISĂ (documentul vechi FOR UPDATE). B: anularea S0b a aceluiași document → AȘTEAPTĂ.
 #                      A COMMIT → B 23514 (documentul e deja anulat de versiunea nouă); versiunea 2 e curentă.
+#   c_interp_vs_tip    A: înlocuirea interpretării I1 a documentului 721A v2 NECOMISĂ (documentul FOR SHARE). B: tipărirea corecturii care RECONFIRMĂ I1 → AȘTEAPTĂ
+#                      documentul vechi (FOR UPDATE, luat ÎNAINTEA validării finale). A COMMIT → B 23514 (I1 nu mai e activă), nimic tipărit; fără lock-ul dinainte,
+#                      B ar fi validat pe I1 și ar fi tipărit fără ea (runda 1 Jakarinos, constatarea 2).
 #   c_pornire_vs_imp   A: pornirea seriei de la 720 NECOMISĂ (advisory-ul comun). B: promovarea unui act istoric 725A → AȘTEAPTĂ advisory-ul. A COMMIT → B 23514
 #                      (peste ultimul de pe hârtie): fără advisory în trigger, B ar fi trecut.
 #   c_retry_cheie      A: ciornă cu cheia K1 NECOMISĂ. B: aceeași cheie, aceeași cerere → AȘTEAPTĂ. A COMMIT → B ACELAȘI rând; un singur PV nou.
@@ -397,6 +400,29 @@ echo "c_corectura_anul: A tipareste corectura documentului 721A NECOMISA (docume
   asteaptaBtoate; rezB c1; astept 23514 "$B_STARE" "B: documentul e deja anulat de versiunea noua → 23514"
   inchideA
   astept 'anulat|tiparit|2' "$(q "SELECT (SELECT stare FROM public.ctc_registru_documente WHERE id = $DOC1) || '|' || d.stare || '|' || d.versiune FROM public.ctc_registru_documente d WHERE d.versiune_precedenta_id = $DOC1")" "versiunea 2 curenta, vechea anulata de corectura"
+}
+
+# ── c_interp_vs_tip (runda 1 Jakarinos, constatarea 2) ──
+echo "c_interp_vs_tip: A inlocuieste interpretarea I1 a documentului 721A v2 NECOMIS (documentul FOR SHARE); B tipareste corectura care reconfirma I1 → asteapta documentul (FOR UPDATE inaintea validarii); A COMMIT → B 23514, nimic tiparit"
+{
+  DOC2="$(q "SELECT d.id FROM public.ctc_registru_documente d WHERE d.versiune_precedenta_id = $DOC1")"
+  SEG_DE="$(q "SELECT (localizare -> 'segmente' -> 0 ->> 'de_la_m')::int FROM public.ctc_pvla WHERE document_id = $DOC2")"
+  SEG_PANA="$(q "SELECT (localizare -> 'segmente' -> 0 ->> 'pana_la_m')::int FROM public.ctc_pvla WHERE document_id = $DOC2")"
+  I1="$(q "SELECT set_config('request.jwt.claim.sub', '$U_CT', false); SELECT (public.fn_ctc_pvla_interpretare_confirma(gen_random_uuid(), $DOC2, 'sector', jsonb_build_object('segmente', jsonb_build_array(jsonb_build_object('de_la_m', $SEG_DE, 'pana_la_m', $((SEG_PANA - 10))))), 'jurnal_santier', 'jurnal', 'sectorul real', NULL)).id;" | tail -n 1)"
+  X2="$(q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); SELECT (public.fn_ctc_pvla_corectura_deschide(gen_random_uuid(), $DOC2, 'continut', 'reconfirmarea sectorului')).id;" | tail -n 1)"
+  q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); SELECT (public.fn_ctc_pvla_ciorna_salveaza(gen_random_uuid(), $CA, $X2, 1, jsonb_build_object('interpretari_reconfirmate', jsonb_build_array($I1)))).versiune;" > /dev/null
+  astept verificata "$(verifica "$X2")" "corectura (cu I1 reconfirmata) verificata de CTC"
+  deschideA
+  pasA I1a "BEGIN;" "$(ca $U_CT)" "SELECT (public.fn_ctc_pvla_interpretare_confirma(gen_random_uuid(), $DOC2, 'sector', jsonb_build_object('segmente', jsonb_build_array(jsonb_build_object('de_la_m', $SEG_DE, 'pana_la_m', $((SEG_PANA - 20))))), 'jurnal_santier', 'jurnal', 'alt sector', 1)).versiune;"; astept 00000 "$A_STARE" "A: I1 inlocuita de v2, NECOMIS (documentul FOR SHARE)"
+  pornesteB i1 "$(ca $U_ED)" "SELECT (public.fn_ctc_pvla_tipareste(gen_random_uuid(), $X2)) ->> 'versiune';"
+  bariera 1
+  astept 1 "$(q "SELECT count(*) FROM pg_stat_activity b WHERE b.application_name = 'cp_B_i1' AND b.wait_event_type = 'Lock'")" "B asteapta documentul vechi (FOR UPDATE) INAINTEA validarii finale"
+  pasA I1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaBtoate; rezB i1; astept 23514 "$B_STARE" "B: interpretarea reconfirmata nu mai e activa → 23514 (nimic tiparit)"
+  contine 'nu e activă pe versiunea corectată' "$B_MSG" "B: motivul exact"
+  inchideA
+  astept 'verificata|tiparit' "$(q "SELECT p.stare || '|' || d.stare FROM public.ctc_pvla p JOIN public.ctc_registru_documente d ON d.id = p.corecteaza_document_id WHERE p.id = $X2")" "corectura ramane verificata, documentul 721A v2 ramane curent"
+  q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); SELECT (public.fn_ctc_pvla_ciorna_abandoneaza(gen_random_uuid(), $X2, (SELECT versiune FROM public.ctc_pvla WHERE id = $X2), 'proba de concurenta')).stare;" > /dev/null; ok $? "corectura abandonata (curatenie pentru scenariile urmatoare)"
 }
 
 # ── c_pornire_vs_imp ──

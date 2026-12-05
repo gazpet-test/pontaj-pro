@@ -871,6 +871,18 @@ participarea). Cheia S0b derivată determinist: `md5(cheie:id)::uuid`. Pachetul:
 Funcțiile DEFINER `fn_ctc_pvla_ciorna_salveaza` și `fn_ctc_pvla_interpretare_confirma` CITESC `izo_suduri` (L09, fără FK) → migrarea și revenirea fac **ritualul
 porților Izometrie** (garda PRE, cele 5 ștampile calculate, garda POST), ca S9a.
 
+**Reparațiile din review (Jakarinos, runda 1 pe PR-BD, 05.12.2026)**: subtraversarea unei ciorne e verificată pe cartea PV-ului la salvare (altă carte / inexistentă =
+același 42501 generic, fără oracol); la tipărirea unei corecturi documentul vechi se blochează `FOR UPDATE` ÎNAINTEA validării finale (interpretările reconfirmate nu se
+mai pot înlocui între validare și copiere; scenariul de concurență `c_interp_vs_tip`); corectura unui act importat se tipărește cu identitatea istorică (numărul tipărit
+al actului; fără număr = rubrica „nr” necompletată), nu refuză; un câmp de identitate NULL în act (lanț / obiect / subtraversare) se completează doar din interpretarea
+`lant_obiect` / `subtraversare` confirmată și reconfirmată pe ciornă, cu aceeași valoare (§2.4.1); cheile JSON lipsă se compară cu `IS DISTINCT FROM` (un segment `{}`
+sau o sudură fără `sudura_id` = refuz, nu omis); grosimile se redau cu `trim_scale` („10”, nu „1”); artefactul unui pachet cu două variante de șablon acoperă exact
+PV-urile manifestului tipărite cu șablonul lui (două fișiere); JSON `null` pe câmpurile opționale = NULL SQL (câmp șters), un scalar în loc de obiect = 22023;
+reconcilierea compară numerele de ordine / paginile în forma canonică (întreg, regex ancorat) — „1”, „01”, „3” pe numitorul 3 = refuz; rectificarea de transcriere
+se deschide direct (CHECK-ul cere dovada abia de la „verificată”, iar verificarea o refuză fără dovadă); abandonul ciornei refuză versiunea citită NULL; o sursă
+reconciliată e înghețată (nici „varianta → confirmat”, lock pe sursă înaintea ancorei, ca la reconciliere); revenirea verifică politicile (expresia deparsată, rolul,
+comanda) și trigger-ele (funcția, tipul, activ, fără WHEN / argumente) EXACT, nu doar numărul lor.
+
 **Ce rămâne în afara S4b** (feliile următoare): generarea DOCX din manifest în ecran și încărcarea în `ctc-documente` (S4c), parserul „la SL” + ecranul de import
 (S4d), `fn_ctc_pvla_semnatari_verifica` și raportul de acoperire (S4e). Ecranul S4b (PR separat): fila „📝 PVLA” — lista PV-urilor cărții, ciorna, verificarea,
 tipărirea (manifestul), pornirea seriei, semnatarii externi, șabloanele; cu controlerul S4a parametrizat (operații / prefix / argumente).

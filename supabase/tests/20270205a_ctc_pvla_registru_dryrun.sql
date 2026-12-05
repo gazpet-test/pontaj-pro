@@ -283,7 +283,10 @@ BEGIN
   v := pg_temp.pv_j('ed', format('SELECT public.fn_ctc_pvla_pachet_tipareste(%L::uuid, %s) AS m', pg_temp.pv_cheie(37), v_k)) -> 'm';
   IF jsonb_array_length(v -> 'pvuri') <> 2 OR v -> 'pvuri' -> 0 ->> 'numar_afisat' <> '722A' OR v -> 'pvuri' -> 1 ->> 'numar_afisat' <> '723A' OR (v -> 'pvuri' -> 0 ->> 'pvla_id')::bigint <> v_d1
      OR (SELECT stare FROM public.ctc_pvla_pachete WHERE id = v_k) <> 'tiparit' THEN RAISE EXCEPTION 't_pachet FAIL: (%)', v; END IF;
-  PERFORM set_config('dry.k1', v_k::text, true); PERFORM set_config('dry.d1', v_d1::text, true);
+  PERFORM set_config('dry.k1', v_k::text, true); PERFORM set_config('dry.d1', v_d1::text, true); PERFORM set_config('dry.d2', v_d2::text, true);
+  -- runda 1 Jakarinos: (1) subtraversarea inexistenta / a altei carti la ciorna = 42501 generic (fara oracol de existenta); (11) abandonul cu versiunea NULL = 22023
+  PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pvla_ciorna_salveaza(gen_random_uuid(), %s, NULL, NULL, %L::jsonb)', c, (pg_temp.pv_ciorna(9000, 9100)::jsonb || '{"subtraversare_id": 999999999}'::jsonb)::text), '42501');
+  PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pvla_ciorna_abandoneaza(gen_random_uuid(), %s, NULL, %L)', v_d1, 'x'), '22023');
   RAISE NOTICE 'DRY 20270205a t_pachet OK';
 END $t$;
 
@@ -366,9 +369,10 @@ BEGIN
   PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pvla_anexa_leaga(gen_random_uuid(), %s, %s, %L, %L)', v_d2, v_d1, 'rugozitate', 'x'), '23505');
   PERFORM set_config('dry.anexa', v ->> 'id', true); PERFORM set_config('dry.bm', v_d1::text, true);
   PERFORM pg_temp.pv_refuza('ct', format('SELECT public.fn_ctc_pvla_bifa_externa_asociaza(gen_random_uuid(), %s, %s, %L)', (v ->> 'id')::bigint, pg_temp.pv_v('ext'), 'x'), '23505');
-  -- artefactul pe pachet: idempotent; sablon diferit = 23514
-  v := pg_temp.pv_j('ed', format('SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza(%L::uuid, NULL, %s, %L, %L, %L, %s, %L, %L::jsonb)', pg_temp.pv_cheie(64), pg_temp.pv_v('k1'), 'pvla/' || c || '/pachet.docx', repeat('e', 64), 'pvla-docx-v1', pg_temp.pv_v('sb'), repeat('a', 64), format('[{"pvla_id": %s, "pagina": 1}]', pg_temp.pv_v('d1'))));
-  IF (pg_temp.pv_j('ed', format('SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza(%L::uuid, NULL, %s, %L, %L, %L, %s, %L, %L::jsonb)', pg_temp.pv_cheie(65), pg_temp.pv_v('k1'), 'pvla/' || c || '/pachet.docx', repeat('e', 64), 'pvla-docx-v1', pg_temp.pv_v('sb'), repeat('a', 64), format('[{"pvla_id": %s, "pagina": 1}]', pg_temp.pv_v('d1')))) ->> 'id') IS DISTINCT FROM (v ->> 'id') THEN
+  -- artefactul pe pachet: paginile acopera TOATE PV-urile manifestului cu acel sablon (d1 + d2); doar d1 = 23514 (runda 1 Jakarinos, 7); idempotent; sablon diferit = 23514
+  PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pvla_artefact_inregistreaza(gen_random_uuid(), NULL, %s, %L, %L, %L, %s, %L, %L::jsonb)', pg_temp.pv_v('k1'), 'pvla/' || c || '/partial.docx', repeat('e', 64), 'pvla-docx-v1', pg_temp.pv_v('sb'), repeat('a', 64), format('[{"pvla_id": %s, "pagina": 1}]', pg_temp.pv_v('d1'))), '23514');
+  v := pg_temp.pv_j('ed', format('SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza(%L::uuid, NULL, %s, %L, %L, %L, %s, %L, %L::jsonb)', pg_temp.pv_cheie(64), pg_temp.pv_v('k1'), 'pvla/' || c || '/pachet.docx', repeat('e', 64), 'pvla-docx-v1', pg_temp.pv_v('sb'), repeat('a', 64), format('[{"pvla_id": %s, "pagina": 1}, {"pvla_id": %s, "pagina": 2}]', pg_temp.pv_v('d1'), pg_temp.pv_v('d2'))));
+  IF (pg_temp.pv_j('ed', format('SELECT id FROM public.fn_ctc_pvla_artefact_inregistreaza(%L::uuid, NULL, %s, %L, %L, %L, %s, %L, %L::jsonb)', pg_temp.pv_cheie(65), pg_temp.pv_v('k1'), 'pvla/' || c || '/pachet.docx', repeat('e', 64), 'pvla-docx-v1', pg_temp.pv_v('sb'), repeat('a', 64), format('[{"pvla_id": %s, "pagina": 1}, {"pvla_id": %s, "pagina": 2}]', pg_temp.pv_v('d1'), pg_temp.pv_v('d2')))) ->> 'id') IS DISTINCT FROM (v ->> 'id') THEN
     RAISE EXCEPTION 't_import FAIL: artefactul nu e idempotent';
   END IF;
   PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pvla_artefact_inregistreaza(gen_random_uuid(), NULL, %s, %L, %L, %L, %s, %L, %L::jsonb)', pg_temp.pv_v('k1'), 'pvla/' || c || '/alt.docx', repeat('f', 64), 'pvla-docx-v1', pg_temp.pv_v('sb'), repeat('b', 64), format('[{"pvla_id": %s, "pagina": 1}]', pg_temp.pv_v('d1'))), '23514');

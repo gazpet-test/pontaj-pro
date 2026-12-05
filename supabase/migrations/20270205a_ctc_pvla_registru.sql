@@ -778,7 +778,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
     'pozitie_pe_volum', jsonb_build_object('conducta', 'p2_pvla'),
     'pozitie_implicita', 'c_pvla',
     'rubrici', jsonb_build_array('nr', 'data', 'faza', 'identificare', 'proiect_nr', 'planse', 'dispozitie_nr', 'dispozitie_data', 'concluzii', 'se_poate_trece_la'),
-    'rubrici_necompletat_import', jsonb_build_array('data', 'faza', 'identificare', 'proiect_nr', 'planse', 'dispozitie_nr', 'dispozitie_data', 'concluzii', 'se_poate_trece_la'),
+    'rubrici_necompletat_import', jsonb_build_array('nr', 'data', 'faza', 'identificare', 'proiect_nr', 'planse', 'dispozitie_nr', 'dispozitie_data', 'concluzii', 'se_poate_trece_la'),
     'campuri_ciorna', jsonb_build_array('unitate_id', 'lant', 'faza_cod', 'obiect', 'subtraversare_id', 'origine', 'data_planificata', 'data_inceput', 'data_sfarsit',
                                         'localizare', 'cantitati', 'teava', 'planse', 'dispozitie_santier', 'proiectant_participare', 'anunt', 'proiect_nr',
                                         'observatii', 'semnatari_alesi', 'suduri', 'tip_corectie', 'dovada', 'motiv', 'interpretari_reconfirmate', 'texte_act'),
@@ -1042,7 +1042,7 @@ CREATE TABLE public.ctc_pvla (
   CONSTRAINT ctc_pvla_abandon_ck CHECK (stare <> 'abandonata' OR motiv IS NOT NULL),
   CONSTRAINT ctc_pvla_corectura_pachet_ck CHECK (corecteaza_document_id IS NULL OR pachet_id IS NULL),
   CONSTRAINT ctc_pvla_corectura_motiv_ck CHECK (corecteaza_document_id IS NULL OR (motiv IS NOT NULL AND tip_corectie IS NOT NULL)),
-  CONSTRAINT ctc_pvla_corectura_dovada_ck CHECK (tip_corectie IS DISTINCT FROM 'rectificare_transcriere' OR dovada IS NOT NULL),
+  CONSTRAINT ctc_pvla_corectura_dovada_ck CHECK (tip_corectie IS DISTINCT FROM 'rectificare_transcriere' OR dovada IS NOT NULL OR stare IN ('ciorna', 'abandonata')),
   CONSTRAINT ctc_pvla_profil_import_ck CHECK ((profil_validare = 'import_istoric') = (import_rand_id IS NOT NULL)),
   CONSTRAINT ctc_pvla_profil_corectura_ck CHECK (profil_validare <> 'corectura_import' OR corecteaza_document_id IS NOT NULL),
   CONSTRAINT ctc_pvla_import_tiparit_ck CHECK (profil_validare <> 'import_istoric' OR stare = 'tiparita')
@@ -1509,7 +1509,7 @@ CREATE FUNCTION public.fn_ctc_pvla_reg_valideaza(p_pvla bigint) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE p public.ctc_pvla%ROWTYPE; u public.ctc_carte_unitati%ROWTYPE; cfg public.ctc_carte_configuratii%ROWTYPE; reg public.ctc_pvla_reguli%ROWTYPE;
         fz public.ctc_pvla_faze%ROWTYPE; pas public.ctc_pvla_lanturi%ROWTYPE; t public.ctc_pvla_texte%ROWTYPE; s public.ctc_pvla_sabloane%ROWTYPE;
-        x public.ctc_subtraversari%ROWTYPE; dv public.ctc_registru_documente%ROWTYPE;
+        x public.ctc_subtraversari%ROWTYPE; dv public.ctc_registru_documente%ROWTYPE; sursa public.ctc_pvla%ROWTYPE;
         v_import boolean; v_azi date := public._hr_azi(); v_cu_p boolean := false; v_seg jsonb; v_a numeric; v_b numeric; v_prev numeric; v_k text; v_v jsonb;
         v_val jsonb; v_titlu text; v_concl text; v_se text; v_foto_x jsonb; v_foto jsonb := '{}'::jsonb; v_rol text; v_cand jsonb; v_ales jsonb; v_n integer; v_nume text;
         v_roluri text[]; v_tip_rte text; v_corp jsonb;
@@ -1549,7 +1549,10 @@ BEGIN
     END IF;
     v_prev := NULL;
     FOR v_seg IN SELECT e FROM jsonb_array_elements(p.localizare -> 'segmente') e LOOP
-      IF jsonb_typeof(v_seg -> 'de_la_m') <> 'number' OR jsonb_typeof(v_seg -> 'pana_la_m') <> 'number' THEN RAISE EXCEPTION 'ctc: segmentul de km cere de_la_m și pana_la_m numerice' USING ERRCODE = '22023'; END IF;
+      -- L18: o cheie LIPSĂ dă jsonb_typeof NULL, deci comparația e IS DISTINCT FROM (un segment gol {} = refuz, nu omis din text)
+      IF jsonb_typeof(v_seg) IS DISTINCT FROM 'object' OR jsonb_typeof(v_seg -> 'de_la_m') IS DISTINCT FROM 'number' OR jsonb_typeof(v_seg -> 'pana_la_m') IS DISTINCT FROM 'number' THEN
+        RAISE EXCEPTION 'ctc: segmentul de km cere de_la_m și pana_la_m numerice' USING ERRCODE = '22023';
+      END IF;
       v_a := (v_seg ->> 'de_la_m')::numeric; v_b := (v_seg ->> 'pana_la_m')::numeric;
       IF v_a >= v_b OR (v_prev IS NOT NULL AND v_a < v_prev) OR v_a < u.km_start_m OR v_b > u.km_end_m THEN
         RAISE EXCEPTION 'ctc: segmentele de km trebuie ordonate, fără suprapuneri, în interiorul unității (% – %)', u.km_start_m, u.km_end_m USING ERRCODE = '23514';
@@ -1557,7 +1560,7 @@ BEGIN
       v_prev := v_b;
     END LOOP;
   ELSIF p.localizare ->> 'tip' = 'punct' THEN
-    IF jsonb_typeof(p.localizare -> 'km_m') <> 'number' OR (p.localizare ->> 'km_m')::numeric < u.km_start_m OR (p.localizare ->> 'km_m')::numeric > u.km_end_m THEN
+    IF jsonb_typeof(p.localizare -> 'km_m') IS DISTINCT FROM 'number' OR (p.localizare ->> 'km_m')::numeric < u.km_start_m OR (p.localizare ->> 'km_m')::numeric > u.km_end_m THEN
       RAISE EXCEPTION 'ctc: punctul de km trebuie în interiorul unității (% – %)', u.km_start_m, u.km_end_m USING ERRCODE = '23514';
     END IF;
   ELSIF p.localizare ->> 'tip' = 'ca_in_document' AND NOT v_import THEN
@@ -1611,12 +1614,28 @@ BEGIN
       OR (p.dispozitie_santier ? 'data' AND (p.dispozitie_santier ->> 'data') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')) THEN
     RAISE EXCEPTION 'ctc: dispoziția de șantier cere nr. (max. 40) și, opțional, data AAAA-LL-ZZ' USING ERRCODE = '22023';
   END IF;
-  -- corectura: versiunea corectată e încă vie; interpretările reconfirmate sunt active pe ea
+  -- corectura: versiunea corectată e încă vie; interpretările reconfirmate sunt active pe ea; rectificarea de transcriere cere dovada (CHECK-ul o lasă liberă doar pe ciornă)
   IF p.corecteaza_document_id IS NOT NULL THEN
     SELECT q.* INTO dv FROM public.ctc_registru_documente q WHERE q.id = p.corecteaza_document_id;
     IF dv.stare NOT IN ('tiparit', 'semnat', 'in_carte') THEN RAISE EXCEPTION 'ctc: versiunea corectată nu mai e curentă (%); reverifică', dv.stare USING ERRCODE = '40001'; END IF;
+    IF p.tip_corectie = 'rectificare_transcriere' AND p.dovada IS NULL THEN RAISE EXCEPTION 'ctc: rectificarea unei transcrieri cere dovada (jurnal / pachet / schemă) înainte de verificare' USING ERRCODE = '23514'; END IF;
     IF EXISTS (SELECT 1 FROM unnest(p.interpretari_reconfirmate) i WHERE NOT EXISTS (SELECT 1 FROM public.ctc_pvla_interpretari z WHERE z.id = i AND z.document_id = dv.id AND z.stare = 'activa')) THEN
       RAISE EXCEPTION 'ctc: o interpretare reconfirmată nu e activă pe versiunea corectată' USING ERRCODE = '23514';
+    END IF;
+    -- §2.4.1: un câmp de identitate NULL în actul corectat (lanț / obiect / subtraversare) se COMPLETEAZĂ doar din interpretarea confirmată activă pe versiunea
+    -- curentă, reconfirmată pe ciornă (în interpretari_reconfirmate) și cu ACEEAȘI valoare; altfel rămâne NULL și în versiunea nouă
+    SELECT q.* INTO sursa FROM public.ctc_pvla q WHERE q.document_id = dv.id;
+    IF sursa.id IS NOT NULL THEN
+      IF ((sursa.lant IS NULL AND p.lant IS NOT NULL) OR (sursa.obiect IS NULL AND p.obiect IS NOT NULL))
+         AND NOT EXISTS (SELECT 1 FROM public.ctc_pvla_interpretari z WHERE z.id = ANY (p.interpretari_reconfirmate) AND z.document_id = dv.id AND z.stare = 'activa'
+                           AND z.tip = 'lant_obiect' AND z.valoare ->> 'lant' = p.lant AND z.valoare ->> 'obiect' = p.obiect) THEN
+        RAISE EXCEPTION 'ctc: lanțul / obiectul necunoscut al actului se completează doar din interpretarea confirmată „lant_obiect”, reconfirmată pe ciornă (§2.4.1)' USING ERRCODE = '23514';
+      END IF;
+      IF sursa.subtraversare_id IS NULL AND p.subtraversare_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM public.ctc_pvla_interpretari z WHERE z.id = ANY (p.interpretari_reconfirmate) AND z.document_id = dv.id AND z.stare = 'activa'
+                           AND z.tip = 'subtraversare' AND (z.valoare ->> 'subtraversare_id')::bigint = p.subtraversare_id) THEN
+        RAISE EXCEPTION 'ctc: subtraversarea necunoscută a actului se completează doar din interpretarea confirmată „subtraversare”, reconfirmată pe ciornă (§2.4.1)' USING ERRCODE = '23514';
+      END IF;
     END IF;
   END IF;
   -- textul aprobat al cărții (la emitere) și șablonul aprobat (varianta cu / fără proiectant); la corectura unui import textele sunt ale actului
@@ -1629,7 +1648,7 @@ BEGIN
   -- valorile câmpurilor {…}: cantitățile + țeava + tronsonul + subtraversarea
   v_val := p.cantitati || coalesce(p.teava - 'grosimi_mm', '{}'::jsonb)
            || jsonb_build_object('tronson', u.cod, 'subtraversare', CASE WHEN x.id IS NULL THEN NULL ELSE x.cod || ' ' || x.denumire END,
-                                 'grosimi_mm', (SELECT string_agg(rtrim(rtrim(g #>> '{}', '0'), '.'), ' și ') FROM jsonb_array_elements(coalesce(p.teava -> 'grosimi_mm', '[]'::jsonb)) g));
+                                 'grosimi_mm', (SELECT string_agg(trim_scale((g #>> '{}')::numeric)::text, ' și ') FROM jsonb_array_elements(coalesce(p.teava -> 'grosimi_mm', '[]'::jsonb)) g));
   IF v_import THEN v_titlu := p.titlu; v_concl := p.concluzie; v_se := p.se_poate_trece_la;
   ELSE v_titlu := public.fn_ctc_pvla_reg_reda(t.titlu, v_val); v_concl := public.fn_ctc_pvla_reg_reda(t.concluzie, v_val); v_se := public.fn_ctc_pvla_reg_reda(t.se_poate_trece_la, v_val); END IF;
   -- semnatarii (§2.8): data de referință = data_sfarsit; exact un titular sigur = ales; mai mulți = alegerea explicită; niciunul = refuz
@@ -1751,6 +1770,14 @@ DECLARE p public.ctc_pvla%ROWTYPE; v jsonb; d public.ctc_registru_documente%ROWT
 BEGIN
   SELECT q.* INTO p FROM public.ctc_pvla q WHERE q.id = p_pvla;
   IF p.stare <> 'verificata' THEN RAISE EXCEPTION 'ctc: tipărirea cere un PV verificat de CTC (PV-ul % e %)', p.id, p.stare USING ERRCODE = '23514'; END IF;
+  -- L01 / L03: la corectură, documentul vechi se blochează ÎNAINTEA validării finale (interpretările lui nu se mai pot înlocui între validare și copiere:
+  -- fn_ctc_pvla_interpretare_confirma ține documentul FOR SHARE); versiunea corectată trebuie să fie încă cea curentă
+  IF p.corecteaza_document_id IS NOT NULL THEN
+    PERFORM 1 FROM public.ctc_registru_documente q WHERE q.id = p.corecteaza_document_id FOR UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM public.ctc_registru_documente q WHERE q.id = p.corecteaza_document_id AND q.stare IN ('tiparit', 'semnat', 'in_carte')) THEN
+      RAISE EXCEPTION 'ctc: versiunea corectată nu mai e curentă; reverifică' USING ERRCODE = '40001';
+    END IF;
+  END IF;
   v := public.fn_ctc_pvla_reg_valideaza(p.id);
   IF v ->> 'amprenta' IS DISTINCT FROM p.amprenta THEN
     RAISE EXCEPTION 'ctc: conținutul sau sursele PV-ului % s-au schimbat după verificare (text, reguli, șablon, subtraversare, titulari); reverifică', p.id USING ERRCODE = '40001';
@@ -1759,10 +1786,6 @@ BEGIN
   v_poz := coalesce(public.fn_ctc_pvla_registru_optiuni() -> 'pozitie_pe_volum' ->> p.volum, public.fn_ctc_pvla_registru_optiuni() ->> 'pozitie_implicita');
   v_k := md5(p_cheie::text || ':' || p.id::text)::uuid;
   IF p.corecteaza_document_id IS NOT NULL THEN
-    PERFORM 1 FROM public.ctc_registru_documente q WHERE q.id = p.corecteaza_document_id FOR UPDATE;
-    IF NOT EXISTS (SELECT 1 FROM public.ctc_registru_documente q WHERE q.id = p.corecteaza_document_id AND q.stare IN ('tiparit', 'semnat', 'in_carte')) THEN
-      RAISE EXCEPTION 'ctc: versiunea corectată nu mai e curentă; reverifică' USING ERRCODE = '40001';
-    END IF;
     d := public.fn_ctc_registru_versiune_noua_intern(v_k, p.corecteaza_document_id, p.motiv, v_roluri);
   ELSE
     SELECT q.* INTO reg FROM public.ctc_pvla_reguli q WHERE q.id = (v ->> 'reguli_id')::bigint;
@@ -1772,8 +1795,10 @@ BEGIN
     END IF;
     d := public.fn_ctc_registru_emite_intern(v_k, p.carte_id, v_poz, p.unitate_id, NULL, CASE WHEN cardinality(v_roluri) = 0 THEN NULL ELSE v_roluri END, true);
   END IF;
-  v_numar := public.fn_ctc_registru_numar_afisat(d.serie_id, d.numar);
-  IF v_numar IS NULL THEN RAISE EXCEPTION 'ctc: documentul nu a primit număr (politica de numerotare a PVLA din configurația cărții)' USING ERRCODE = '23514'; END IF;
+  -- numărul tipărit: al emiterii („721A”) sau, la corectura unui act importat, identitatea istorică (numărul tipărit al actului; un act istoric FĂRĂ număr
+  -- rămâne fără număr, §2.9 a → rubrica „nr” din textul actului / necompletată); un document EMIS fără număr = refuz
+  v_numar := coalesce(public.fn_ctc_registru_numar_afisat(d.serie_id, d.numar), d.numar_tiparit);
+  IF v_numar IS NULL AND d.origine <> 'import_istoric' THEN RAISE EXCEPTION 'ctc: documentul nu a primit număr (politica de numerotare a PVLA din configurația cărții)' USING ERRCODE = '23514'; END IF;
   v_m := jsonb_build_object('pvla_id', p.id, 'document_id', d.id, 'document_uid', d.document_uid, 'versiune', d.versiune, 'serie_id', d.serie_id, 'numar', d.numar, 'numar_afisat', v_numar,
                             'sablon_id', (v ->> 'sablon_id')::bigint, 'sablon_sha256', v ->> 'sablon_sha256', 'cu_proiectant', (v ->> 'cu_proiectant')::boolean, 'amprenta', v ->> 'amprenta',
                             'faza_cod', p.faza_cod, 'lant', p.lant, 'obiect', p.obiect, 'unitate_id', p.unitate_id)
@@ -1823,12 +1848,25 @@ BEGIN
     v_unitate := CASE WHEN p_date ? 'unitate_id' THEN (p_date ->> 'unitate_id')::bigint ELSE p0.unitate_id END;
     SELECT q.* INTO u FROM public.ctc_carte_unitati q WHERE q.id = v_unitate AND q.carte_id = v_carte AND q.stare = 'activa' FOR SHARE;
     IF u.id IS NULL THEN RAISE EXCEPTION 'ctc: unitatea nu e o unitate activă a cărții' USING ERRCODE = '23514'; END IF;
+    -- formele câmpurilor jsonb: JSON null = câmp șters (NULL SQL, normalizat la scriere); altfel obiect / listă după câmp (L18: nimic „scalar” nu trece ca obiect)
+    IF EXISTS (SELECT 1 FROM unnest(ARRAY['localizare', 'cantitati', 'teava', 'dispozitie_santier', 'anunt', 'semnatari_alesi', 'texte_act']) k
+                WHERE p_date ? k AND jsonb_typeof(p_date -> k) NOT IN ('object', 'null'))
+       OR (p_date ? 'planse' AND jsonb_typeof(p_date -> 'planse') NOT IN ('array', 'null'))
+       OR (p_date ? 'interpretari_reconfirmate' AND jsonb_typeof(p_date -> 'interpretari_reconfirmate') NOT IN ('array', 'null'))
+       OR (p_date ? 'interpretari_reconfirmate' AND EXISTS (SELECT 1 FROM jsonb_array_elements(nullif(p_date -> 'interpretari_reconfirmate', 'null'::jsonb)) e WHERE jsonb_typeof(e) IS DISTINCT FROM 'number')) THEN
+      RAISE EXCEPTION 'ctc: localizarea, cantitățile, țeava, dispoziția, anunțul, semnatarii aleși și textele actului sunt obiecte; planșele și interpretările reconfirmate liste (sau null)' USING ERRCODE = '22023';
+    END IF;
+    -- L09: subtraversarea (dacă e dată) e a cărții PV-ului; altă carte / inexistentă = același refuz generic (fără oracol de existență)
+    IF p_date ? 'subtraversare_id' AND (p_date ->> 'subtraversare_id') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM public.ctc_subtraversari x WHERE x.id = (p_date ->> 'subtraversare_id')::bigint AND x.carte_id = v_carte) THEN
+      RAISE EXCEPTION 'ctc: registrul PVLA cere dreptul în modulul CTC și accesul la proiectul cărții' USING ERRCODE = '42501';
+    END IF;
     IF p_date ? 'suduri' THEN
-      IF jsonb_typeof(p_date -> 'suduri') <> 'array' OR jsonb_array_length(p_date -> 'suduri') > (public.fn_ctc_pvla_registru_optiuni() -> 'maxime' ->> 'suduri')::int THEN
+      IF jsonb_typeof(p_date -> 'suduri') IS DISTINCT FROM 'array' OR jsonb_array_length(p_date -> 'suduri') > (public.fn_ctc_pvla_registru_optiuni() -> 'maxime' ->> 'suduri')::int THEN
         RAISE EXCEPTION 'ctc: sudurile PV-ului = listă de { sudura_id, remediere, identificator } (max. %)', public.fn_ctc_pvla_registru_optiuni() -> 'maxime' ->> 'suduri' USING ERRCODE = '22023';
       END IF;
-      -- L09: fiecare sudură e a proiectului cărții (refuz generic, fără oracol pe alte proiecte)
-      IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_date -> 'suduri') e WHERE jsonb_typeof(e -> 'sudura_id') <> 'number'
+      -- L09: fiecare sudură e a proiectului cărții (refuz generic, fără oracol pe alte proiecte); o intrare fără sudura_id = același refuz
+      IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_date -> 'suduri') e WHERE jsonb_typeof(e) IS DISTINCT FROM 'object' OR jsonb_typeof(e -> 'sudura_id') IS DISTINCT FROM 'number'
                    OR NOT EXISTS (SELECT 1 FROM public.izo_suduri w WHERE w.id = (e ->> 'sudura_id')::bigint AND w.proiect_id = v_proiect)) THEN
         RAISE EXCEPTION 'ctc: registrul PVLA cere dreptul în modulul CTC și accesul la proiectul cărții' USING ERRCODE = '42501';
       END IF;
@@ -1843,10 +1881,10 @@ BEGIN
                                    data_inceput, data_sfarsit, localizare, cantitati, teava, planse, dispozitie_santier, proiectant_participare, anunt, proiect_nr, observatii,
                                    semnatari_alesi, motiv, stare, versiune, creat_de, actualizat_de)
       VALUES (v_carte, v_proiect, cfg.profil_versiune_id, u.id, u.volum, v_origine, 'emitere', p_date ->> 'faza_cod', p_date ->> 'lant', p_date ->> 'obiect', (p_date ->> 'subtraversare_id')::bigint,
-              (p_date ->> 'data_planificata')::date, (p_date ->> 'data_inceput')::date, (p_date ->> 'data_sfarsit')::date, p_date -> 'localizare', coalesce(p_date -> 'cantitati', '{}'::jsonb),
-              p_date -> 'teava', CASE WHEN p_date -> 'planse' IS NULL OR jsonb_typeof(p_date -> 'planse') = 'null' THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(p_date -> 'planse')) END,
-              p_date -> 'dispozitie_santier', coalesce(p_date ->> 'proiectant_participare', 'necunoscut'), p_date -> 'anunt', public.fn_ctc_pvla_reg_text(p_date ->> 'proiect_nr'),
-              public.fn_ctc_pvla_reg_text(p_date ->> 'observatii'), coalesce(p_date -> 'semnatari_alesi', '{}'::jsonb), public.fn_ctc_pvla_reg_text(p_date ->> 'motiv'), 'ciorna', 1, auth.uid(), auth.uid())
+              (p_date ->> 'data_planificata')::date, (p_date ->> 'data_inceput')::date, (p_date ->> 'data_sfarsit')::date, nullif(p_date -> 'localizare', 'null'::jsonb), coalesce(nullif(p_date -> 'cantitati', 'null'::jsonb), '{}'::jsonb),
+              nullif(p_date -> 'teava', 'null'::jsonb), CASE WHEN p_date -> 'planse' IS NULL OR jsonb_typeof(p_date -> 'planse') = 'null' THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(p_date -> 'planse')) END,
+              nullif(p_date -> 'dispozitie_santier', 'null'::jsonb), coalesce(p_date ->> 'proiectant_participare', 'necunoscut'), nullif(p_date -> 'anunt', 'null'::jsonb), public.fn_ctc_pvla_reg_text(p_date ->> 'proiect_nr'),
+              public.fn_ctc_pvla_reg_text(p_date ->> 'observatii'), coalesce(nullif(p_date -> 'semnatari_alesi', 'null'::jsonb), '{}'::jsonb), public.fn_ctc_pvla_reg_text(p_date ->> 'motiv'), 'ciorna', 1, auth.uid(), auth.uid())
       RETURNING * INTO p;
     ELSE
       IF p0.pachet_id IS NOT NULL THEN PERFORM 1 FROM public.ctc_pvla_pachete k WHERE k.id = p0.pachet_id FOR UPDATE; END IF;
@@ -1860,7 +1898,7 @@ BEGIN
       IF p0.corecteaza_document_id IS NULL AND (p_date ? 'tip_corectie' OR p_date ? 'dovada' OR p_date ? 'interpretari_reconfirmate') THEN
         RAISE EXCEPTION 'ctc: tipul corecturii, dovada și interpretările reconfirmate sunt doar pe ciornele de corecție' USING ERRCODE = '22023';
       END IF;
-      v_loc := CASE WHEN p_date ? 'localizare' THEN p_date -> 'localizare' ELSE p0.localizare END;
+      v_loc := CASE WHEN p_date ? 'localizare' THEN nullif(p_date -> 'localizare', 'null'::jsonb) ELSE p0.localizare END;
       v_di := CASE WHEN p_date ? 'data_inceput' THEN (p_date ->> 'data_inceput')::date ELSE p0.data_inceput END;
       v_ds := CASE WHEN p_date ? 'data_sfarsit' THEN (p_date ->> 'data_sfarsit')::date ELSE p0.data_sfarsit END;
       IF p0.corecteaza_document_id IS NOT NULL THEN
@@ -1884,23 +1922,23 @@ BEGIN
         subtraversare_id = CASE WHEN p_date ? 'subtraversare_id' THEN (p_date ->> 'subtraversare_id')::bigint ELSE q.subtraversare_id END,
         data_planificata = CASE WHEN p_date ? 'data_planificata' THEN (p_date ->> 'data_planificata')::date ELSE q.data_planificata END,
         data_inceput = v_di, data_sfarsit = v_ds, localizare = v_loc,
-        cantitati = CASE WHEN p_date ? 'cantitati' THEN coalesce(p_date -> 'cantitati', '{}'::jsonb) ELSE q.cantitati END,
-        teava = CASE WHEN p_date ? 'teava' THEN p_date -> 'teava' ELSE q.teava END,
+        cantitati = CASE WHEN p_date ? 'cantitati' THEN coalesce(nullif(p_date -> 'cantitati', 'null'::jsonb), '{}'::jsonb) ELSE q.cantitati END,
+        teava = CASE WHEN p_date ? 'teava' THEN nullif(p_date -> 'teava', 'null'::jsonb) ELSE q.teava END,
         planse = CASE WHEN p_date ? 'planse' THEN (CASE WHEN jsonb_typeof(p_date -> 'planse') = 'null' THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(p_date -> 'planse')) END) ELSE q.planse END,
-        dispozitie_santier = CASE WHEN p_date ? 'dispozitie_santier' THEN p_date -> 'dispozitie_santier' ELSE q.dispozitie_santier END,
+        dispozitie_santier = CASE WHEN p_date ? 'dispozitie_santier' THEN nullif(p_date -> 'dispozitie_santier', 'null'::jsonb) ELSE q.dispozitie_santier END,
         proiectant_participare = CASE WHEN p_date ? 'proiectant_participare' THEN coalesce(p_date ->> 'proiectant_participare', 'necunoscut') ELSE q.proiectant_participare END,
-        anunt = CASE WHEN p_date ? 'anunt' THEN p_date -> 'anunt' ELSE q.anunt END,
+        anunt = CASE WHEN p_date ? 'anunt' THEN nullif(p_date -> 'anunt', 'null'::jsonb) ELSE q.anunt END,
         proiect_nr = CASE WHEN p_date ? 'proiect_nr' THEN public.fn_ctc_pvla_reg_text(p_date ->> 'proiect_nr') ELSE q.proiect_nr END,
         observatii = CASE WHEN p_date ? 'observatii' THEN public.fn_ctc_pvla_reg_text(p_date ->> 'observatii') ELSE q.observatii END,
-        semnatari_alesi = CASE WHEN p_date ? 'semnatari_alesi' THEN coalesce(p_date -> 'semnatari_alesi', '{}'::jsonb) ELSE q.semnatari_alesi END,
-        texte_act = CASE WHEN p_date ? 'texte_act' THEN p_date -> 'texte_act' ELSE q.texte_act END,
+        semnatari_alesi = CASE WHEN p_date ? 'semnatari_alesi' THEN coalesce(nullif(p_date -> 'semnatari_alesi', 'null'::jsonb), '{}'::jsonb) ELSE q.semnatari_alesi END,
+        texte_act = CASE WHEN p_date ? 'texte_act' THEN nullif(p_date -> 'texte_act', 'null'::jsonb) ELSE q.texte_act END,
         titlu = CASE WHEN p_date ? 'titlu' THEN public.fn_ctc_pvla_reg_text(p_date ->> 'titlu') ELSE q.titlu END,
         concluzie = CASE WHEN p_date ? 'concluzie' THEN public.fn_ctc_pvla_reg_text(p_date ->> 'concluzie') ELSE q.concluzie END,
         se_poate_trece_la = CASE WHEN p_date ? 'se_poate_trece_la' THEN public.fn_ctc_pvla_reg_text(p_date ->> 'se_poate_trece_la') ELSE q.se_poate_trece_la END,
         tip_corectie = CASE WHEN p_date ? 'tip_corectie' THEN p_date ->> 'tip_corectie' ELSE q.tip_corectie END,
         dovada = CASE WHEN p_date ? 'dovada' THEN public.fn_ctc_pvla_reg_text(p_date ->> 'dovada') ELSE q.dovada END,
         motiv = CASE WHEN p_date ? 'motiv' THEN public.fn_ctc_pvla_reg_text(p_date ->> 'motiv') ELSE q.motiv END,
-        interpretari_reconfirmate = CASE WHEN p_date ? 'interpretari_reconfirmate' THEN coalesce(ARRAY(SELECT (e #>> '{}')::bigint FROM jsonb_array_elements(p_date -> 'interpretari_reconfirmate') e), '{}'::bigint[]) ELSE q.interpretari_reconfirmate END,
+        interpretari_reconfirmate = CASE WHEN p_date ? 'interpretari_reconfirmate' THEN coalesce(ARRAY(SELECT (e #>> '{}')::bigint FROM jsonb_array_elements(nullif(p_date -> 'interpretari_reconfirmate', 'null'::jsonb)) e), '{}'::bigint[]) ELSE q.interpretari_reconfirmate END,
         stare = 'ciorna', amprenta = NULL, verificat_de = NULL, verificat_la = NULL, semnatari_fotografie = NULL, subtraversare_fotografie = NULL,
         text_id = NULL, reguli_id = NULL, sablon_id = NULL, sablon_sha256 = NULL, versiune = q.versiune + 1
       WHERE q.id = p0.id RETURNING * INTO p;
@@ -1935,7 +1973,7 @@ BEGIN
   PERFORM public.fn_ctc_pvla_reg_acces(v_carte, true);
   -- >>> ÎNCADRARE fn_ctc_pvla_ciorna_abandoneaza
   BEGIN
-    IF v_motiv IS NULL OR length(v_motiv) > 450 OR v_motiv ~ '[[:cntrl:]]' THEN RAISE EXCEPTION 'ctc: abandonul ciornei cere motivul (max. 450)' USING ERRCODE = '22023'; END IF;
+    IF v_motiv IS NULL OR length(v_motiv) > 450 OR v_motiv ~ '[[:cntrl:]]' OR p_versiune_citita IS NULL THEN RAISE EXCEPTION 'ctc: abandonul ciornei cere motivul (max. 450) și versiunea citită' USING ERRCODE = '22023'; END IF;
     v_rez := public.fn_ctc_pvla_reg_intentie(p_cheie, 'ciorna_abandoneaza', md5(jsonb_build_array(p_pvla, p_versiune_citita, v_motiv)::text));
     IF v_rez IS NOT NULL THEN PERFORM public.fn_ctc_pvla_reg_acces(v_carte, true); SELECT q.* INTO p FROM public.ctc_pvla q WHERE q.id = p_pvla; RETURN p; END IF;
     PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
@@ -1943,7 +1981,7 @@ BEGIN
     IF p.pachet_id IS NOT NULL THEN PERFORM 1 FROM public.ctc_pvla_pachete k WHERE k.id = p.pachet_id FOR UPDATE; END IF;
     SELECT q.* INTO p FROM public.ctc_pvla q WHERE q.id = p_pvla FOR UPDATE;
     IF p.stare NOT IN ('ciorna', 'verificata') THEN RAISE EXCEPTION 'ctc: se abandonează doar o ciornă (PV-ul e %)', p.stare USING ERRCODE = '23514'; END IF;
-    IF p.versiune <> p_versiune_citita THEN RAISE EXCEPTION 'ctc: ciorna s-a schimbat între timp (acum v%); reîncarcă', p.versiune USING ERRCODE = '40001'; END IF;
+    IF p.versiune IS DISTINCT FROM p_versiune_citita THEN RAISE EXCEPTION 'ctc: ciorna s-a schimbat între timp (acum v%); reîncarcă', p.versiune USING ERRCODE = '40001'; END IF;
     UPDATE public.ctc_pvla q SET stare = 'abandonata', motiv = v_motiv, pachet_id = NULL, amprenta = NULL, verificat_de = NULL, verificat_la = NULL, semnatari_fotografie = NULL,
                                  subtraversare_fotografie = NULL, text_id = NULL, reguli_id = NULL, sablon_id = NULL, sablon_sha256 = NULL, versiune = q.versiune + 1
      WHERE q.id = p.id RETURNING * INTO p;
@@ -2292,7 +2330,7 @@ BEGIN
       WHEN 'sector' THEN
         IF jsonb_typeof(p_valoare -> 'segmente') IS DISTINCT FROM 'array' OR jsonb_array_length(p_valoare -> 'segmente') = 0 THEN RAISE EXCEPTION 'ctc: sectorul interpretat cere segmente de km' USING ERRCODE = '22023'; END IF;
         FOR e IN SELECT x FROM jsonb_array_elements(p_valoare -> 'segmente') x LOOP
-          IF jsonb_typeof(e -> 'de_la_m') <> 'number' OR jsonb_typeof(e -> 'pana_la_m') <> 'number' OR (e ->> 'de_la_m')::numeric >= (e ->> 'pana_la_m')::numeric THEN
+          IF jsonb_typeof(e) IS DISTINCT FROM 'object' OR jsonb_typeof(e -> 'de_la_m') IS DISTINCT FROM 'number' OR jsonb_typeof(e -> 'pana_la_m') IS DISTINCT FROM 'number' OR (e ->> 'de_la_m')::numeric >= (e ->> 'pana_la_m')::numeric THEN
             RAISE EXCEPTION 'ctc: segment de km invalid în interpretare' USING ERRCODE = '22023';
           END IF;
           IF s.localizare ->> 'tip' = 'interval' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(s.localizare -> 'segmente') a
@@ -2316,7 +2354,7 @@ BEGIN
         END IF;
       WHEN 'suduri' THEN
         IF jsonb_typeof(p_valoare -> 'suduri') IS DISTINCT FROM 'array' OR jsonb_array_length(p_valoare -> 'suduri') = 0
-           OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_valoare -> 'suduri') x WHERE jsonb_typeof(x -> 'sudura_id') <> 'number'
+           OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_valoare -> 'suduri') x WHERE jsonb_typeof(x) IS DISTINCT FROM 'object' OR jsonb_typeof(x -> 'sudura_id') IS DISTINCT FROM 'number'
                         OR NOT EXISTS (SELECT 1 FROM public.izo_suduri w WHERE w.id = (x ->> 'sudura_id')::bigint AND w.proiect_id = v_proiect)) THEN
           RAISE EXCEPTION 'ctc: registrul PVLA cere dreptul în modulul CTC și accesul la proiectul cărții' USING ERRCODE = '42501';
         END IF;
@@ -2633,12 +2671,17 @@ BEGIN
       SELECT q.stare, q.manifest INTO v_stare, v_m FROM public.ctc_pvla_pachete q WHERE q.id = p_pachet FOR SHARE;
       IF v_stare <> 'tiparit' THEN RAISE EXCEPTION 'ctc: artefactul se înregistrează doar pe un pachet tipărit' USING ERRCODE = '23514'; END IF;
     END IF;
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_m) e WHERE (e ->> 'sablon_id')::bigint IS DISTINCT FROM p_sablon OR e ->> 'sablon_sha256' IS DISTINCT FROM p_sablon_sha256) THEN
+    -- șablonul artefactului (id + sha256) e al cel puțin unui PV din manifest; un pachet cu două variante (cu / fără proiectant, §3.1) = două fișiere, fiecare
+    -- pe subsetul lui: paginile numesc DOAR PV-uri din manifest cu acest șablon și le acoperă pe TOATE (L12: niciun PV al variantei nu lipsește în tăcere)
+    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_m) e WHERE (e ->> 'sablon_id')::bigint = p_sablon AND e ->> 'sablon_sha256' = p_sablon_sha256) THEN
       RAISE EXCEPTION 'ctc: șablonul artefactului nu e cel din manifest (id + sha256)' USING ERRCODE = '23514';
     END IF;
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_pagini) pg WHERE jsonb_typeof(pg -> 'pvla_id') <> 'number' OR jsonb_typeof(pg -> 'pagina') <> 'number'
-                 OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_m) e WHERE (e ->> 'pvla_id')::bigint = (pg ->> 'pvla_id')::bigint)) THEN
-      RAISE EXCEPTION 'ctc: paginile artefactului trebuie { pvla_id, pagina } cu PV-uri din manifest' USING ERRCODE = '23514';
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_pagini) pg WHERE jsonb_typeof(pg) IS DISTINCT FROM 'object' OR jsonb_typeof(pg -> 'pvla_id') IS DISTINCT FROM 'number' OR jsonb_typeof(pg -> 'pagina') IS DISTINCT FROM 'number'
+                 OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_m) e WHERE (e ->> 'pvla_id')::bigint = (pg ->> 'pvla_id')::bigint
+                                  AND (e ->> 'sablon_id')::bigint = p_sablon AND e ->> 'sablon_sha256' = p_sablon_sha256))
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_m) e WHERE (e ->> 'sablon_id')::bigint = p_sablon AND e ->> 'sablon_sha256' = p_sablon_sha256
+                    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_pagini) pg WHERE (pg ->> 'pvla_id')::bigint = (e ->> 'pvla_id')::bigint)) THEN
+      RAISE EXCEPTION 'ctc: paginile artefactului trebuie { pvla_id, pagina } și să acopere exact PV-urile manifestului tipărite cu acest șablon' USING ERRCODE = '23514';
     END IF;
     INSERT INTO public.ctc_pvla_artefacte (carte_id, proiect_id, pvla_id, pachet_id, sablon_id, sablon_sha256, sha256, cale, generator_versiune, pagini, creat_de)
     VALUES (v_carte, v_proiect, p_pvla, p_pachet, p_sablon, p_sablon_sha256, p_sha256, p_cale, p_generator_versiune, p_pagini, auth.uid())
@@ -2801,7 +2844,7 @@ COMMENT ON FUNCTION public.fn_ctc_pvla_import_rand(uuid, bigint, text, jsonb, js
 -- decizia CTC pe o ancoră: confirmat (de promovat) / dublura_identica (ancora promovată cu aceeași cheie semantică) / varianta (grupul) / respins (motiv)
 CREATE FUNCTION public.fn_ctc_pvla_import_decide(p_cheie uuid, p_rand bigint, p_versiune_citita integer, p_stare text, p_motiv text, p_referinta bigint, p_grup uuid) RETURNS public.ctc_pvla_import_randuri
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_carte bigint; v_rez jsonb; v_proiect bigint; r public.ctc_pvla_import_randuri%ROWTYPE; v_motiv text := public.fn_ctc_pvla_reg_text(p_motiv);
+DECLARE v_carte bigint; v_rez jsonb; v_proiect bigint; r public.ctc_pvla_import_randuri%ROWTYPE; s public.ctc_pvla_import_surse%ROWTYPE; v_motiv text := public.fn_ctc_pvla_reg_text(p_motiv);
 BEGIN
   SELECT q.carte_id INTO v_carte FROM public.ctc_pvla_import_randuri q WHERE q.id = p_rand;
   PERFORM public.fn_ctc_pvla_reg_acces(v_carte, true);
@@ -2815,6 +2858,10 @@ BEGIN
     IF v_rez IS NOT NULL THEN PERFORM public.fn_ctc_pvla_reg_acces(v_carte, true); SELECT q.* INTO r FROM public.ctc_pvla_import_randuri q WHERE q.id = p_rand; RETURN r; END IF;
     SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
     IF NOT public.fn_ctc_pvla_titular(v_proiect, 'ctc') THEN RAISE EXCEPTION 'ctc: deciziile pe ancorele importate le dă responsabilul CTC titular (S2b)' USING ERRCODE = '42501'; END IF;
+    -- ordinea lock-urilor ca la reconciliere (sursa → ancorele): sursa FOR SHARE întâi; o sursă RECONCILIATĂ e înghețată (nici „varianta → confirmat”,
+    -- L12: completitudinea declarată nu se mai poate strica în tăcere; redeschiderea nu e prevăzută în S4b)
+    SELECT q.* INTO s FROM public.ctc_pvla_import_surse q WHERE q.id = (SELECT x.sursa_id FROM public.ctc_pvla_import_randuri x WHERE x.id = p_rand) FOR SHARE;
+    IF s.stare <> 'incompleta' THEN RAISE EXCEPTION 'ctc: sursa e reconciliată: deciziile pe ancorele ei sunt înghețate' USING ERRCODE = '23514'; END IF;
     SELECT q.* INTO r FROM public.ctc_pvla_import_randuri q WHERE q.id = p_rand FOR UPDATE;
     IF r.stare NOT IN ('citit', 'varianta') THEN RAISE EXCEPTION 'ctc: ancora are deja o stare finală (%)', r.stare USING ERRCODE = '23514'; END IF;
     IF r.versiune <> p_versiune_citita THEN RAISE EXCEPTION 'ctc: ancora s-a schimbat între timp (acum v%); reîncarcă', r.versiune USING ERRCODE = '40001'; END IF;
@@ -2895,9 +2942,9 @@ BEGIN
                                  data_inceput, data_sfarsit, localizare, cantitati, teava, planse, dispozitie_santier, proiectant_participare, proiect_nr, texte_act, titlu, concluzie, se_poate_trece_la,
                                  semnatari_fotografie, amprenta, manifest, stare, versiune, creat_de, actualizat_de)
     VALUES (v_carte, v_proiect, cfg.profil_versiune_id, u.id, u.volum, d.id, r.id, 'import_istoric', 'import_istoric', v ->> 'faza_cod', v ->> 'lant', v ->> 'obiect', (v ->> 'subtraversare_id')::bigint,
-            (v ->> 'data_inceput')::date, (v ->> 'data_sfarsit')::date, v -> 'localizare', coalesce(v -> 'cantitati', '{}'::jsonb), v -> 'teava',
+            (v ->> 'data_inceput')::date, (v ->> 'data_sfarsit')::date, nullif(v -> 'localizare', 'null'::jsonb), coalesce(nullif(v -> 'cantitati', 'null'::jsonb), '{}'::jsonb), nullif(v -> 'teava', 'null'::jsonb),
             CASE WHEN jsonb_typeof(v -> 'planse') = 'array' AND jsonb_array_length(v -> 'planse') BETWEEN 1 AND 5 THEN ARRAY(SELECT jsonb_array_elements_text(v -> 'planse')) END,
-            v -> 'dispozitie_santier', coalesce(v ->> 'proiectant_participare', 'necunoscut'), public.fn_ctc_pvla_reg_text(v ->> 'proiect_nr'), r.texte_brute,
+            nullif(v -> 'dispozitie_santier', 'null'::jsonb), coalesce(v ->> 'proiectant_participare', 'necunoscut'), public.fn_ctc_pvla_reg_text(v ->> 'proiect_nr'), r.texte_brute,
             public.fn_ctc_pvla_reg_text(r.texte_brute ->> 'faza'), public.fn_ctc_pvla_reg_text(r.texte_brute ->> 'concluzii'), public.fn_ctc_pvla_reg_text(r.texte_brute ->> 'se_poate_trece_la'),
             '{}'::jsonb, md5(jsonb_build_array(r.cheie_semantica, r.texte_brute, r.valori)::text),
             jsonb_build_object('import', true, 'document_id', d.id, 'ancora', r.ancora, 'sursa_id', r.sursa_id, 'texte_act', r.texte_brute, 'valori', r.valori, 'incertitudini', r.incertitudini),
@@ -2939,18 +2986,24 @@ BEGIN
     IF EXISTS (SELECT 1 FROM public.ctc_pvla_import_randuri q WHERE q.sursa_id = s.id AND q.stare IN ('citit', 'confirmat')) THEN
       RAISE EXCEPTION 'ctc: sursa are ancore nelămurite (citite / confirmate nepromovate): %', (SELECT string_agg(q.ancora, ', ' ORDER BY q.id) FROM public.ctc_pvla_import_randuri q WHERE q.sursa_id = s.id AND q.stare IN ('citit', 'confirmat')) USING ERRCODE = '23514';
     END IF;
+    -- numitorul (L12 / L16): numerele de ordine în forma CANONICĂ (întreg pozitiv, regex ancorat; „01” ≠ „1” ca text, dar același număr) → mulțimea
+    -- întregilor distincte = exact 1..numitor (count = numitor, min 1, max numitor, distincte = numitor); un număr lipsă / neconform = NULL = refuz
     IF s.tip = 'la_sl' THEN
-      SELECT count(*), min((q.valori ->> 'nr_crt')::integer), max((q.valori ->> 'nr_crt')::integer), count(DISTINCT q.valori ->> 'nr_crt') INTO v_n, v_min, v_max, v_dist
-        FROM public.ctc_pvla_import_randuri q WHERE q.sursa_id = s.id;
+      SELECT count(*), min(x.n), max(x.n), count(DISTINCT x.n) INTO v_n, v_min, v_max, v_dist
+        FROM public.ctc_pvla_import_randuri q
+        CROSS JOIN LATERAL (SELECT CASE WHEN q.valori ->> 'nr_crt' ~ '^[1-9][0-9]{0,8}$' THEN (q.valori ->> 'nr_crt')::integer END AS n) x
+       WHERE q.sursa_id = s.id;
       IF v_n <> s.numitor OR v_min IS DISTINCT FROM 1 OR v_max IS DISTINCT FROM s.numitor OR v_dist <> s.numitor THEN
-        RAISE EXCEPTION 'ctc: ancorele (%) nu acoperă exact numitorul sursei (% numere de ordine, 1..%)', v_n, s.numitor, s.numitor USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ctc: ancorele (%) nu acoperă exact numitorul sursei (% numere de ordine distincte, 1..%)', v_n, coalesce(v_dist, 0), s.numitor USING ERRCODE = '23514';
       END IF;
       IF p_pagini IS NOT NULL THEN RAISE EXCEPTION 'ctc: sursa „la SL” nu se reconciliază pe pagini' USING ERRCODE = '22023'; END IF;
     ELSE
       IF p_pagini IS NULL THEN RAISE EXCEPTION 'ctc: scanul / compilația se reconciliază pe pagini (toate clasificate)' USING ERRCODE = '22023'; END IF;
-      SELECT count(*), min((pg ->> 'pagina')::integer), max((pg ->> 'pagina')::integer), count(DISTINCT pg ->> 'pagina') INTO v_n, v_min, v_max, v_dist FROM jsonb_array_elements(p_pagini) pg;
+      SELECT count(*), min(x.n), max(x.n), count(DISTINCT x.n) INTO v_n, v_min, v_max, v_dist
+        FROM jsonb_array_elements(p_pagini) pg
+        CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(pg) = 'object' AND pg ->> 'pagina' ~ '^[1-9][0-9]{0,8}$' THEN (pg ->> 'pagina')::integer END AS n) x;
       IF v_n <> s.numitor OR v_min IS DISTINCT FROM 1 OR v_max IS DISTINCT FROM s.numitor OR v_dist <> s.numitor THEN
-        RAISE EXCEPTION 'ctc: paginile clasificate (%) nu acoperă exact numitorul sursei (1..%)', v_n, s.numitor USING ERRCODE = '23514';
+        RAISE EXCEPTION 'ctc: paginile clasificate (%) nu acoperă exact numitorul sursei (% pagini distincte, 1..%)', v_n, coalesce(v_dist, 0), s.numitor USING ERRCODE = '23514';
       END IF;
       IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_pagini) pg WHERE pg ->> 'clasificare' IS NULL OR pg ->> 'clasificare' NOT IN ('parte_din_document', 'dublura', 'pagina_fara_pv')
                    OR (pg ->> 'clasificare' IN ('parte_din_document', 'dublura') AND NOT EXISTS (SELECT 1 FROM public.ctc_pvla_import_randuri q WHERE q.sursa_id = s.id AND q.id = (pg ->> 'rand_id')::bigint
@@ -3144,10 +3197,17 @@ BEGIN
       RAISE EXCEPTION '20270205a: postconditie: tabelul % (RLS / proprietar / drepturi exacte / politica)', r.t;
     END IF;
   END LOOP;
-  -- trigger-ele: 1 gardă pe cheia de intenție + 12 gărzi + 26 de refuz pe tabelele noi (39, active); pe ctc_registru_documente EXACT unul nou (coliziunea seriei continuate)
+  -- trigger-ele: 1 gardă pe cheia de intenție + 12 gărzi + 26 de refuz pe tabelele noi (39, active, EXACTE: funcția, tipul, fără WHEN / argumente);
+  -- pe ctc_registru_documente EXACT unul nou (coliziunea seriei continuate). Aceeași regulă în revenire (L15).
   IF (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgenabled::text = 'O' AND tg.tgname LIKE 'trg\_ctc\_pvla\_reg\_%'
         AND tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))) <> 39
      OR (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))) <> 39
+     OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t))
+                 AND NOT (tg.tgqual IS NULL AND tg.tgnargs = 0
+                          AND ((tg.tgname LIKE '%\_garda' AND tg.tgtype = 23
+                                AND tg.tgfoid = CASE WHEN tg.tgrelid = 'public.ctc_pvla_registru_intentii'::regclass THEN 'public.fn_ctc_pvla_reg_intentie_garda()'::regprocedure ELSE 'public.fn_ctc_pvla_reg_garda()'::regprocedure END)
+                            OR (tg.tgname LIKE '%\_fara\_stergere' AND tg.tgtype = 11 AND tg.tgfoid = 'public.fn_ctc_pvla_reg_refuz_stergere()'::regprocedure)
+                            OR (tg.tgname LIKE '%\_fara\_truncate' AND tg.tgtype = 34 AND tg.tgfoid = 'public.fn_ctc_pvla_reg_refuz_stergere()'::regprocedure))))
      OR (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid = 'public.ctc_registru_documente'::regclass) <> 4
      OR NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.ctc_registru_documente'::regclass AND tg.tgname = 'trg_ctc_pvla_serie_continuare_garda'
                       AND tg.tgfoid = 'public.fn_ctc_pvla_serie_continuare_garda()'::regprocedure AND tg.tgenabled::text = 'O' AND tg.tgtype = 23)
