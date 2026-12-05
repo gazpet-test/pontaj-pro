@@ -182,11 +182,12 @@ async function dry (db, text = DRY) {
   const lipsa = BLOCURI_DRY.filter(t => !note.some(n => n.startsWith('DRY 20270204b ' + t)))
   return { ok: !eroare && lipsa.length === 0 && JSON.stringify(inainte.rows[0]) === JSON.stringify(dupa.rows[0]), eroare, lipsa, note }
 }
-// structura tabelelor noi, exact cum o calculează revenirea (aceleași expresii): coloane (tip / NOT NULL / default, în ordine), constrângeri (nume:fel), indexuri (nume)
+// structura tabelelor noi, exact cum o calculează revenirea (aceleași expresii): coloane (tip / NOT NULL / default, în ordine), constrângeri (nume:fel, FĂRĂ
+// cele NOT NULL de tip 'n' — există doar în pg_constraint pe PG 18, nu pe PG 17 al producției; NOT NULL e în attnotnull), indexuri (nume)
 const STRUCTURA = `SELECT t,
   (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-'), ',' ORDER BY a.attnum)
      FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = to_regclass('public.' || t) AND a.attnum > 0 AND NOT a.attisdropped) AS coloane,
-  (SELECT string_agg(k.conname || ':' || k.contype::text, ',' ORDER BY k.conname COLLATE "C") FROM pg_constraint k WHERE k.conrelid = to_regclass('public.' || t)) AS constrangeri,
+  (SELECT string_agg(k.conname || ':' || k.contype::text, ',' ORDER BY k.conname COLLATE "C") FROM pg_constraint k WHERE k.conrelid = to_regclass('public.' || t) AND k.contype <> 'n') AS constrangeri,
   (SELECT string_agg(i.indexname, ',' ORDER BY i.indexname COLLATE "C") FROM pg_indexes i WHERE i.schemaname = 'public' AND i.tablename = t) AS indexuri
   FROM unnest(ARRAY['ctc_carte_intentii', 'ctc_config_implicite']) t ORDER BY t`
 // o coloană nouă cu date puse prin DEFAULT (ce ar face o migrare ulterioară de schemă, fără funcții noi): revenirea 20270204b trebuie să refuze (DROP TABLE ar șterge-o)
