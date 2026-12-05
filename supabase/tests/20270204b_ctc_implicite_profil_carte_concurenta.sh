@@ -337,6 +337,7 @@ echo "c_unic_proiect: A crearea pe P3 NECOMISA; B ALTA cheie, tot pe P3 → aste
   bariera 1
   pasA U1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaBtoate; rezB u1; astept 23505 "$B_STARE" "B: a doua carte pe P3 → 23505 (indexul unic ctc_carti_proiect_unic)"
+  contine 'are deja o carte tehnică' "$B_MSG" "B: mesajul propriu al contractului, nu textul brut al constrangerii (handlerul traduce 23505 pe ctc_carti_proiect_unic)"
   inchideA
   astept '1|0' "$(q "SELECT (SELECT count(*) FROM public.ctc_carti WHERE proiect_id = $P3) || '|' || (SELECT count(*) FROM public.ctc_carte_intentii WHERE cheie = '$KB')")" "o singura carte pe P3; cheia lui B nescrisa"
 }

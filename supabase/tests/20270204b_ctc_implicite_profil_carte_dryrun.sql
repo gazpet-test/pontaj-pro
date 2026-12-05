@@ -56,6 +56,8 @@ BEGIN
   INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-IMPL-P7', 'DRY IMPL PROIECT SAPTE') RETURNING id INTO v_x; PERFORM set_config('dry.p7', v_x::text, true);
   INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-IMPL-P8', 'DRY IMPL PROIECT OPT') RETURNING id INTO v_x; PERFORM set_config('dry.p8', v_x::text, true);
   INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-IMPL-P9', 'DRY IMPL PROIECT NOUA') RETURNING id INTO v_x; PERFORM set_config('dry.p9', v_x::text, true);
+  INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-IMPL-P10', 'DRY IMPL PROIECT ZECE') RETURNING id INTO v_x; PERFORM set_config('dry.p10', v_x::text, true);
+  INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-IMPL-P11', 'DRY IMPL PROIECT UNSPREZECE') RETURNING id INTO v_x; PERFORM set_config('dry.p11', v_x::text, true);
   -- rs: restrans in Executie la P2 (vede P2, nu P1)
   INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('f0000000-0000-4000-8000-0000000204b6', current_setting('dry.p2')::bigint, 'editor');
   INSERT INTO public.ctc_templates (beneficiar_nume, denumire, activ) VALUES ('DRY IMPL BENEFICIAR', 'DRY IMPL template activ', true) RETURNING id INTO v_x; PERFORM set_config('dry.t1', v_x::text, true);
@@ -377,7 +379,7 @@ END $t$;
 
 -- ─── t_reincercare: cerere reusita → accesul la proiect retras → aceeasi cerere (aceeasi cheie) = 42501, nu rezultatul vechi; redat → acelasi rezultat ──
 DO $t$
-DECLARE v jsonb; v2 jsonb; k uuid := 'd0000000-0000-4000-8000-000000020402'; sql text; v_amp text;
+DECLARE v jsonb; v2 jsonb; v3 jsonb; k uuid := 'd0000000-0000-4000-8000-000000020402'; k2 uuid; sql text; sql2 text; v_amp text;
 BEGIN
   sql := pg_temp.pv_creeaza(k::text, pg_temp.pv_v('pv')::text, pg_temp.pv_v('p2')::text, pg_temp.pv_v('t1')::text, 'DRY cartea doi', 'NULL');
   v := pg_temp.pv_j('ed', sql) -> 'r';
@@ -417,6 +419,28 @@ BEGIN
   IF (SELECT (x ->> 'n')::int FROM pg_temp.pv_j('ed', format('SELECT count(*) AS n FROM public.ctc_carte_intentii WHERE cheie = %L AND rezultat IS NOT NULL', k)) x) <> 1 THEN
     RAISE EXCEPTION 't_reincercare FAIL: cheia nu se mai vede dupa redarea accesului';
   END IF;
+  -- cartea MUTATA pe alt proiect dupa creare (fara schelet se poate: carte fara profil pe P10 → P11): RETRY-ul verifica proiectul ACTUAL al cartii, nu pe
+  -- cel din cerere — ed restrans la P10 (are acces la proiectul din cerere, nu la cel al cartii) = 42501 si cheia invizibila; acces intreg = acelasi rezultat
+  k2 := 'd0000000-0000-4000-8000-000000020403';
+  sql2 := pg_temp.pv_creeaza(k2::text, 'NULL', pg_temp.pv_v('p10')::text, pg_temp.pv_v('t1')::text, 'DRY cartea mutata', 'NULL');
+  v3 := pg_temp.pv_j('ed', sql2) -> 'r';
+  IF (v3 -> 'carte' ->> 'proiect_id')::bigint IS DISTINCT FROM pg_temp.pv_v('p10') OR v3 ->> 'configuratie_id' IS NOT NULL THEN RAISE EXCEPTION 't_reincercare FAIL: crearea pe P10 %', v3; END IF;
+  UPDATE public.ctc_carti SET proiect_id = pg_temp.pv_v('p11') WHERE id = (v3 ->> 'carte_id')::bigint;
+  INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES (pg_temp.pv_u('ed'), pg_temp.pv_v('p10'), 'editor');
+  v_amp := pg_temp.pv_amp();
+  PERFORM pg_temp.pv_refuza('ed', sql2, '42501');
+  IF (SELECT (x ->> 'n')::int FROM pg_temp.pv_j('ed', format('SELECT count(*) AS n FROM public.ctc_carte_intentii WHERE cheie = %L', k2)) x) <> 0 THEN
+    RAISE EXCEPTION 't_reincercare FAIL: cheia cartii mutate pe P11 ramane citibila contului restrans la P10';
+  END IF;
+  IF pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: refuzul pe cartea mutata a scris ceva'; END IF;
+  DELETE FROM public.executie_acces_proiect WHERE profile_id = pg_temp.pv_u('ed') AND proiect_id = pg_temp.pv_v('p10');
+  IF pg_temp.pv_j('ed', sql2) -> 'r' IS DISTINCT FROM v3 OR pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: retry dupa mutare, cu acces intreg'; END IF;
+  -- cartea rezultata STEARSA (ca proprietar) = retry 42501 generic (rezultatul vechi nu se mai intoarce), nimic scris
+  DELETE FROM public.ctc_documente_carte WHERE carte_id = (v3 ->> 'carte_id')::bigint;
+  DELETE FROM public.ctc_carti WHERE id = (v3 ->> 'carte_id')::bigint;
+  v_amp := pg_temp.pv_amp();
+  PERFORM pg_temp.pv_refuza('ed', sql2, '42501');
+  IF pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_reincercare FAIL: retry pe cartea stearsa a scris ceva'; END IF;
   RAISE NOTICE 'DRY 20270204b t_reincercare OK';
 END $t$;
 

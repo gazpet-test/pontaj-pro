@@ -48,7 +48,7 @@ LOCK TABLE public.ctc_carte_intentii, public.ctc_config_implicite IN ACCESS EXCL
 LOCK TABLE public.ctc_profil_versiuni IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 
 DO $stare$
-DECLARE r record; v_are jsonb; v_rau text; v_necunoscute text; v_n bigint;
+DECLARE r record; v_are jsonb; v_rau text; v_necunoscute text; v_n bigint; v_col text; v_cst text; v_idx text;
   v_straine constant text[] := ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
                                      'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage',
                                      'fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_ctc_config_valori', 'fn_ctc_pccvi_tipuri',
@@ -110,11 +110,29 @@ BEGIN
             AND i.sursa = 'Decizia owner-ului din 04.12.2026: numerotarea S0-1 / S0-2 (SPEC_CARTE_TEHNICA_TRONSOANE v1.3 D2) si volumul Conducta; celelalte setari nedecise (necunoscut) pana la raspunsul owner-ului') <> 1 THEN
     RAISE EXCEPTION '20270204b revenire: implicitele nu sunt exact seed-ul livrat (% randuri; versiuni noi dintr-o migrare ulterioara se revin intai); nimic schimbat', v_n;
   END IF;
+  -- structura EXACTĂ a tabelelor 20270204b (coloanele: tip / NOT NULL / default, în ordine; constrângerile: nume + fel; indexurile: nume): o migrare
+  -- ulterioară care le-a schimbat (ex. o coloană nouă cu date puse prin DEFAULT) = refuz — DROP TABLE ar șterge și ce nu e al acestei migrări
+  -- (Jakarinos r2 P1-2); se revine întâi aceea. Constantele = structura livrată, generate de proba PGlite (fără deparsarea CHECK-urilor: stabile între versiuni).
+  FOR r IN SELECT * FROM (VALUES
+      -- >>> STRUCTURA 20270204b (generate de scripts/pglite/test_ctc_implicite_profil_local.mjs --scrie-detalii)
+      ('ctc_carte_intentii', 'cheie:uuid:true:-,operatie:text:true:-,amprenta:text:true:-,rezultat:jsonb:false:-,creat_de:uuid:true:-,creat_la:timestamp with time zone:true:now()', 'ctc_carte_intentii_amprenta_ck:c,ctc_carte_intentii_amprenta_not_null:n,ctc_carte_intentii_cheie_not_null:n,ctc_carte_intentii_creat_de_not_null:n,ctc_carte_intentii_creat_la_not_null:n,ctc_carte_intentii_operatie_ck:c,ctc_carte_intentii_operatie_not_null:n,ctc_carte_intentii_pkey:p,ctc_carte_intentii_rezultat_ck:c', 'ctc_carte_intentii_pkey'),
+      ('ctc_config_implicite', 'profil_versiune_id:bigint:true:-,numerotare:jsonb:true:-,plansa_pvla:text:true:-,forma_tabel_sudura:text:true:-,locul_probelor:text:true:-,cuplari_dupa_proba_finala:text:true:-,inchidere_dupa_proba_finala:text:true:-,locul_etalonarilor:text:true:-,isc_pe_fd:text:true:-,informare_autoritati:text:true:-,pachet_proba:text:true:-,pachet_lansare:text:true:-,volume:text[]:true:-,sursa:text:true:-', 'ctc_config_implicite_cuplari_ck:c,ctc_config_implicite_cuplari_dupa_proba_finala_not_null:n,ctc_config_implicite_etalonari_ck:c,ctc_config_implicite_forma_ck:c,ctc_config_implicite_forma_tabel_sudura_not_null:n,ctc_config_implicite_inchidere_ck:c,ctc_config_implicite_inchidere_dupa_proba_finala_not_null:n,ctc_config_implicite_informare_autoritati_not_null:n,ctc_config_implicite_informare_ck:c,ctc_config_implicite_isc_ck:c,ctc_config_implicite_isc_pe_fd_not_null:n,ctc_config_implicite_locul_etalonarilor_not_null:n,ctc_config_implicite_locul_probelor_not_null:n,ctc_config_implicite_numerotare_ck:c,ctc_config_implicite_numerotare_not_null:n,ctc_config_implicite_pachet_lansare_ck:c,ctc_config_implicite_pachet_lansare_not_null:n,ctc_config_implicite_pachet_proba_ck:c,ctc_config_implicite_pachet_proba_not_null:n,ctc_config_implicite_pkey:p,ctc_config_implicite_plansa_ck:c,ctc_config_implicite_plansa_pvla_not_null:n,ctc_config_implicite_probe_ck:c,ctc_config_implicite_profil_versiune_id_fkey:f,ctc_config_implicite_profil_versiune_id_not_null:n,ctc_config_implicite_sursa_ck:c,ctc_config_implicite_sursa_not_null:n,ctc_config_implicite_volume_ck:c,ctc_config_implicite_volume_not_null:n', 'ctc_config_implicite_pkey')
+      -- <<< STRUCTURA 20270204b
+    ) v(t, coloane, constrangeri, indexuri) LOOP
+    SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-'), ',' ORDER BY a.attnum)
+      INTO v_col FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+     WHERE a.attrelid = to_regclass('public.' || r.t) AND a.attnum > 0 AND NOT a.attisdropped;
+    SELECT string_agg(k.conname || ':' || k.contype::text, ',' ORDER BY k.conname COLLATE "C") INTO v_cst FROM pg_constraint k WHERE k.conrelid = to_regclass('public.' || r.t);
+    SELECT string_agg(i.indexname, ',' ORDER BY i.indexname COLLATE "C") INTO v_idx FROM pg_indexes i WHERE i.schemaname = 'public' AND i.tablename = r.t;
+    IF v_col IS DISTINCT FROM r.coloane OR v_cst IS DISTINCT FROM r.constrangeri OR v_idx IS DISTINCT FROM r.indexuri THEN
+      RAISE EXCEPTION '20270204b revenire: structura tabelului % nu e cea livrata (coloane / constrangeri / indexuri schimbate de o migrare ulterioara: se revine intai ea); nimic schimbat', r.t;
+    END IF;
+  END LOOP;
   -- detaliul livrat al celor 5 funcții noi, câmp cu câmp; o singură supraîncărcare fiecare
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270204b (generate de scripts/pglite/test_ctc_implicite_profil_local.mjs --scrie-detalii; corp_md5 = textul migrării)
       ('fn_ctc_carte_creare_drept()', 'fn_ctc_carte_creare_drept', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'boolean', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'da8ca3293cbedc6bddf16376efff0221')),
-      ('fn_ctc_carte_creeaza(uuid,bigint,bigint,bigint,bigint,text,text,text,date,text,text,text[])', 'fn_ctc_carte_creeaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '186e5c15c0b039cfea847641d8b11542')),
+      ('fn_ctc_carte_creeaza(uuid,bigint,bigint,bigint,bigint,text,text,text,date,text,text,text[])', 'fn_ctc_carte_creeaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'b0f089e2cce499439a064635ffb5fb68')),
       ('fn_ctc_carte_intentie(uuid,text,text)', 'fn_ctc_carte_intentie', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'postgres:EXECUTE', 'corp_md5', '00350e88771c0fe24f8a76a1ee985b7a')),
       ('fn_ctc_carte_intentie_garda()', 'fn_ctc_carte_intentie_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'd3c23694f74aabb9c687eb21bb7f9a63')),
       ('fn_ctc_implicite_refuz()', 'fn_ctc_implicite_refuz', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'e70d75c61881b8afb75f798c64b7bbc5'))
