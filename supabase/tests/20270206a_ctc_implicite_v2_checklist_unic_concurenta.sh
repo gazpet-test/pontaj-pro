@@ -43,7 +43,8 @@
 #                      lui C4 (care are deja poziția generală) → P0001 „nu a putut scrie toate pozițiile cerute”, NIMIC scris (C4 rămâne cu 1 rând); trigger-ul
 #                      e scos la final. Mutantul (fără RAISE) ar întoarce succes parțial și ar lăsa rândul: îl prinde proba PGlite (secțiunea 5).
 #   c_creare_v2        (sanity pe PG17 real) ED creează o carte pe transgaz v1 prin fn_ctc_carte_creeaza → configurația din implicitele v2 (intercalate),
-#                      motivul „… (implicite v2)”, implicite_versiune 2.
+#                      motivul „… (implicite v2)”, implicite_versiune 2 (configurația e citită într-o instrucțiune separată, după apel).
+# Rezultatele sesiunii A se citesc prin `\gset` + `\warn REZ_<marcaj>` pe stderr (rezA), niciodată din stdout-ul formatat al lui psql (Jakarinos r3).
 set -u
 set -o pipefail
 
@@ -261,6 +262,11 @@ bariera() {
   r="$(psql -X -q -w -d "$BAZA" -tAc "DO \$o\$ DECLARE i int := 0; BEGIN LOOP PERFORM pg_stat_clear_snapshot(); EXIT WHEN (SELECT count(*) FROM pg_stat_activity b WHERE b.datname = current_database() AND b.application_name LIKE 'cp\_B\_%' AND b.wait_event_type = 'Lock') = $n AND EXISTS (SELECT 1 FROM pg_stat_activity b WHERE b.application_name LIKE 'cp\_B\_%' AND b.wait_event_type = 'Lock' AND EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.application_name = 'cp_A' AND a.pid = ANY (pg_blocking_pids(b.pid)))); i := i + 1; IF i > 1500 THEN RAISE EXCEPTION 'cp_B_* nu asteapta (% pe Lock) pe un lock tinut de cp_A (30 s)', $n; END IF; PERFORM pg_sleep(0.02); END LOOP; END \$o\$; SELECT 'BARIERA_OK';" 2>&1)"
   astept BARIERA_OK "$r" "observatorul: $n sesiuni B asteapta pe Lock, blocate de A (pg_blocking_pids)"
 }
+# rezultatul unei interogări din sesiunea A, DETERMINIST (Jakarinos r3 P1-1): interogarea FĂRĂ „;” + `\gset` (coloana `rez` → variabila :rez) + `\warn REZ_<marcaj> :rez`
+# pe stderr — canalul citit linie cu linie de asteaptaA, deci linia e în A_ERR când marcajul pasului a ajuns. Stdout-ul lui psql spre fișier NU se folosește: e
+# formatat ca tabel (antet / footer) și poate fi încă în buffer când marcajul de pe stderr a ajuns. Folosire: pasA X "$(compl_gset C)" '\gset' '\warn REZ_X :rez'; rezA X
+compl_gset() { printf "SELECT (r ->> 'inserate') || '|' || (r ->> 'existente_template') AS rez FROM (SELECT public.fn_ctc_checklist_completeaza(%s, %s) AS r) x" "$1" "$POZ"; }
+rezA() { sed -n "s/^REZ_$1 //p" "$A_ERR" | tail -n 1; }
 randuri() { q "SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $1"; }
 dubluri() { q "SELECT count(*) FROM (SELECT 1 FROM public.ctc_documente_carte WHERE carte_id = $1 AND template_pozitie_id IS NOT NULL GROUP BY carte_id, template_pozitie_id, tronson HAVING count(*) > 1) z"; }
 
@@ -390,8 +396,8 @@ echo "c_lock_carte_vs_direct: A tine C6 FOR NO KEY UPDATE NECOMIS (lock-ul RPC-u
   pasA L1a "BEGIN;" "SELECT id FROM public.ctc_carti WHERE id = $C6 FOR NO KEY UPDATE;"; astept 00000 "$A_STARE" "A: cartea C6 FOR NO KEY UPDATE, NECOMISA"
   pornesteB l1 "$(ca $U_ED2)" "$(direct_sql $C6)"
   asteaptaBtoate; rezB l1; astept 00000 "$B_STARE" "B: inserarea directa trece FARA sa astepte cartea (FK = KEY SHARE, compatibil cu NO KEY UPDATE)"
-  pasA L1b "$(ca $U_ED)" "$(compl_sql $C6)"; astept 00000 "$A_STARE" "A: completarea C6 in aceeasi tranzactie, fara deadlock"
-  contine '2|3' "$(tail -n 1 "$A_OUT" | tr -d ' ')" "A: 2 inserate (pozitia lui B exista), 3 existente"
+  pasA L1b "$(ca $U_ED)" "$(compl_gset $C6)" '\gset' '\warn REZ_L1b :rez'; astept 00000 "$A_STARE" "A: completarea C6 in aceeasi tranzactie, fara deadlock"
+  astept '2|3' "$(rezA L1b)" "A: 2 inserate (pozitia lui B exista), 3 existente"
   pasA L1c "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   inchideA
   astept '3|0' "$(q "SELECT (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C6) || '|' || $(dubluri $C6)")" "3 randuri pe C6, fara dubluri"
@@ -432,8 +438,14 @@ echo "c_rand_pierdut: un trigger BEFORE INSERT strain inghite randul pe tronson;
 echo "c_creare_v2: ED creeaza o carte pe transgaz v1 prin fn_ctc_carte_creeaza → configuratia din implicitele v2, motivul cu „(implicite v2)”, implicite_versiune 2"
 {
   KV="$(uuid)"
-  pornesteB cv "$(ca $U_ED)" "SELECT (r ->> 'implicite_versiune') || '|' || (r ->> 'configuratie_versiune') || '|' || (SELECT k.locul_probelor || '|' || k.motiv FROM public.ctc_carte_configuratii k WHERE k.id = (r ->> 'configuratie_id')::bigint) FROM (SELECT public.fn_ctc_carte_creeaza('$KV'::uuid, $PROFIL, $PV, NULL, $T1, 'Cartea pe profil', 'Beneficiar', 'C-1', NULL, NULL, NULL, ARRAY['T1']::text[]) AS r) x;"
-  asteaptaBtoate; rezB cv; astept 00000 "$B_STARE" "crearea pe profil trece"
+  # configurația creată de RPC se citește într-o INSTRUCȚIUNE SEPARATĂ (Jakarinos r3 P1-2): un subselect în același SELECT cu apelul folosește snapshotul instrucțiunii
+  # exterioare, de dinaintea INSERT-ului făcut în funcție → nu l-ar vedea. Răspunsul RPC-ului → :rez (\gset), apoi SELECT-ul pe configurație (LEFT JOIN: lipsa = „LIPSA”)
+  pornesteB cv "$(ca $U_ED)" "\\set rez ''
+SELECT (r ->> 'implicite_versiune') || '|' || (r ->> 'configuratie_versiune') || '|' || (r ->> 'configuratie_id') AS rez FROM (SELECT public.fn_ctc_carte_creeaza('$KV'::uuid, $PROFIL, $PV, NULL, $T1, 'Cartea pe profil', 'Beneficiar', 'C-1', NULL, NULL, NULL, ARRAY['T1']::text[]) AS r) x \\gset
+\\echo B_RPC :SQLSTATE
+SELECT split_part(:'rez', '|', 1) || '|' || split_part(:'rez', '|', 2) || '|' || coalesce(k.locul_probelor, 'LIPSA') || '|' || coalesce(k.motiv, 'LIPSA') FROM (SELECT 1) z LEFT JOIN public.ctc_carte_configuratii k ON k.id = nullif(split_part(:'rez', '|', 3), '')::bigint;"
+  asteaptaBtoate; rezB cv; astept 00000 "$(sed -n 's/^B_RPC //p' "$D/B_cv.log" | tail -n 1)" "crearea pe profil trece (SQLSTATE-ul apelului RPC)"
+  astept 00000 "$B_STARE" "citirea configuratiei create trece"
   astept '2|1|intercalate|implicitele profilului transgaz v1 (implicite v2)' "$B_REZULTAT" "implicite_versiune 2, configuratia v1 din v2 (intercalate), motivul cu versiunea implicitelor"
 }
 
