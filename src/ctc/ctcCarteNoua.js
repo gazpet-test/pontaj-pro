@@ -9,6 +9,8 @@ export const PREFIX_CARTE_NOUA = 'ctc_carte_noua_intentie:'
 export const OPERATIE_CREARE = 'carte_creeaza'
 export const RPC_CREARE = 'fn_ctc_carte_creeaza'
 export const MESAJ_NEACTIV = 'Crearea cărților pe profil nu e încă activă în baza de date (se activează odată cu migrarea 20270204b). Până atunci nu se creează nimic de aici.'
+// implicitele ACTIVE (vederea 20270206a) nu se pot citi: previzualizarea nu se afirmă; crearea rămâne posibilă (serverul aplică ce are), dar fără promisiuni în ecran
+export const MESAJ_IMPLICITE_NEACTIV = 'Implicitele active ale profilului nu se pot citi încă (vederea lor se activează odată cu migrarea 20270206a): nu se poate previzualiza ce primește cartea; serverul aplică implicitele pe care le are.'
 export const MESAJ_GENERIC_42501 = 'Nu ai dreptul să creezi cartea (accesul la modulul CTC, la proiectul ei sau, cu profil, dreptul de scriere CTC).'
 
 // profilul PROPUS pentru template-ul ales: versiunea activă a profilului activ al cărui cod apare în numele beneficiarului template-ului (ex. „Transgaz” →

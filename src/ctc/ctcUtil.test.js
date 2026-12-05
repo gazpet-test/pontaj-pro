@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync, existsSync } from 'node:fs'
 import {
   slugFisier, numeInZip, calculeazaOrdine, clonarePozitii, pozitiiPentruUnitate, calculeazaBorderou,
   paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare, pozitiiLipsa, cheiePozitieTemplate, dubluriPozitii,
+  randuriPentruRpc, rezultatCompletare,
 } from './ctcUtil.js'
 
 const T = [
@@ -50,6 +52,44 @@ describe('pozitiiLipsa (popularea idempotentă a checklist-ului)', () => {
     const d = dubluriPozitii(dublat)
     expect(d.map(x => [x.cheie, x.randuri.map(r => r.id)])).toEqual([[cheiePozitieTemplate(toate[0]), [1, 98]], [cheiePozitieTemplate(toate[3]), [4, 99]]])
     expect(dubluriPozitii([])).toEqual([]); expect(dubluriPozitii(null)).toEqual([])
+  })
+})
+
+describe('completarea checklist-ului prin RPC (fn_ctc_checklist_completeaza, migrarea 20270206a)', () => {
+  const carte = { id: 7, tronsoane: ['Mal drept', numeProba('rezistență')] }
+  it('rândurile cerute = EXACT cheile serverului (poziția din template, unitatea sau null, ordinea); conținutul rămâne la server', () => {
+    const r = randuriPentruRpc(clonarePozitii(T, carte.tronsoane, carte.id))
+    expect(r.length).toBe(clonarePozitii(T, carte.tronsoane, carte.id).length)
+    expect(r.every(x => JSON.stringify(Object.keys(x).sort()) === JSON.stringify(['ordine', 'template_pozitie_id', 'tronson']))).toBe(true)
+    expect(r[0]).toEqual({ template_pozitie_id: 1, tronson: null, ordine: 10000 })
+    expect(r.find(x => x.template_pozitie_id === 3 && x.tronson === 'Mal drept').ordine).toBe(600020)
+    expect(randuriPentruRpc(null)).toEqual([]); expect(randuriPentruRpc([{ template_pozitie_id: 2, ordine: 5 }])[0].tronson).toBe(null)
+  })
+  it('rezultatul: forma contractului (carte_id = cartea cerută, întregi ≥ 0, ids = inserate) → obiect; orice abatere = null (necunoscut, nu succes)', () => {
+    const bun = { carte_id: 7, cerute: 3, inserate: 2, existente_template: 9, ids: [11, 12] }
+    expect(rezultatCompletare(bun, 7)).toEqual({ carteId: 7, cerute: 3, inserate: 2, existente: 9, ids: [11, 12] })
+    expect(rezultatCompletare(bun, '7')).not.toBeNull()
+    expect(rezultatCompletare({ ...bun, inserate: 0, ids: [] }, 7).inserate).toBe(0)
+    for (const rau of [null, undefined, [], 'ok', { ...bun, carte_id: 8 }, { ...bun, ids: [11] }, { ...bun, ids: [11, '12'] }, { ...bun, inserate: -1, ids: [] }, { ...bun, inserate: 1.5 },
+      { ...bun, cerute: '3' }, (() => { const o = { ...bun }; delete o.existente_template; return o })(), (() => { const o = { ...bun }; delete o.ids; return o })()]) {
+      expect(rezultatCompletare(rau, 7)).toBeNull()
+    }
+  })
+  // paritatea TEXTUALĂ cu migrarea 20270206a (în PR-BD; pe un checkout fără ea paritatea e SĂRITĂ VIZIBIL, nu trecută): numele RPC-ului și al vederii,
+  // parametrii, cheile acceptate ale unui rând, cheile rezultatului pe care le citește clientul
+  const F_MIG = new URL('../../supabase/migrations/20270206a_ctc_implicite_v2_checklist_unic.sql', import.meta.url)
+  const cuMigrare = existsSync(F_MIG) ? it : it.skip
+  cuMigrare(existsSync(F_MIG) ? 'paritatea cu migrarea 20270206a (textual)' : 'paritatea cu migrarea 20270206a — SĂRIT: migrarea nu e în checkout (e în PR-BD)', () => {
+    const mig = readFileSync(F_MIG, 'utf8').replace(/\r/g, '')
+    expect(mig).toContain('CREATE FUNCTION public.fn_ctc_checklist_completeaza(p_carte_id bigint, p_pozitii jsonb) RETURNS jsonb')
+    expect(mig).toContain('CREATE VIEW public.v_ctc_config_implicite_active WITH (security_invoker = on) AS')
+    // serverul cere EXACT cele 3 chei pe rând (orice altă cheie = 22023) și le validează pe cele trei
+    expect(mig).toContain("(SELECT count(*) FROM jsonb_object_keys(v_el)) <> 3")
+    for (const k of ['template_pozitie_id', 'tronson', 'ordine']) expect(mig).toContain(`(v_el ? '${k}')`)
+    // rezultatul: cheile citite de client, în ordinea contractului
+    expect(mig).toContain("RETURN jsonb_build_object('carte_id', v_c.id, 'cerute', jsonb_array_length(p_pozitii), 'inserate', v_n, 'existente_template', v_dupa, 'ids', to_jsonb(coalesce(v_ids, '{}'::bigint[])));")
+    // conținutul vine din template (t.categorie / t.denumire_document / t.obligatoriu), nu din cerere
+    expect(mig).toContain("SELECT v_c.id, t.id, x.tronson, t.categorie, t.denumire_document, x.ordine, t.obligatoriu, 'lipsa'")
   })
 })
 

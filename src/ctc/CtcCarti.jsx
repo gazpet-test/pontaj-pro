@@ -16,7 +16,7 @@ import { G, inputSt, btn, btnMic, Modal, Camp, STATUS_CARTE_UI, BaraProgres, fmt
 import { populeazaCarte } from './ctcDb.js'
 import { PRESETURI_TRONSON, PRESETURI_PROBA, numeProba, etichetaTronson, esteProba } from './ctcUtil.js'
 import { cheieNoua, creeazaRegistruIntentii, bucatiChei } from './ctcRegistru.js'
-import { PREFIX_CARTE_NOUA, MESAJ_NEACTIV, profilPropus, versiuniOferite, implicitePentru, rezumatImplicite, pregatesteCarteNoua } from './ctcCarteNoua.js'
+import { PREFIX_CARTE_NOUA, MESAJ_NEACTIV, MESAJ_IMPLICITE_NEACTIV, profilPropus, versiuniOferite, implicitePentru, rezumatImplicite, pregatesteCarteNoua } from './ctcCarteNoua.js'
 import { creeazaControlerCarteNoua } from './ctcCarteNouaControler.js'
 import { lacatBrowser } from './ctcPvlaControler.js'
 import { toateDupa, esteTabelLipsa } from './CtcScheletCarte.jsx'
@@ -73,13 +73,14 @@ function ChipsUnitati({ valori, onChange, preseturi, prefixFn, placeholder, culo
 }
 
 // previzualizarea implicitelor profilului ales (ce va primi cartea ca configurație v1 / reguli v1), citite de pe server. Stările citirii sunt DISTINCTE
-// (L12 / L18): 'ok' (lista e adevărul), 'eroare' (nu se poate previzualiza; serverul aplică oricum ce există), 'neactivat' (tabelul lipsește = migrarea
-// neaplicată); o listă goală înseamnă „fără implicite” doar la 'ok'.
+// (L12 / L18): 'ok' (lista e adevărul), 'eroare' (nu se poate previzualiza; serverul aplică oricum ce există), 'neactivat' (vederea implicitelor active
+// lipsește = migrarea 20270206a neaplicată; serverul ar aplica atunci implicitele v1 ale 20270204b, deci previzualizarea NU se afirmă); o listă goală
+// înseamnă „fără implicite” doar la 'ok'.
 function Implicite({ profilVersiuneId, implicite, implStare, reguliImplicite, reguliStare, optiuni, areProiect }) {
   if (!profilVersiuneId) return <div style={{ fontSize: 12, color: G.muted }}>Fără profil: cartea se creează <b>fără configurație</b> (ca azi); se configurează apoi din „Schelet carte”.</div>
   if (!areProiect) return <div style={{ fontSize: 12, color: G.yellow }}>Fără proiect în Execuție, cartea se creează <b>fără configurație și fără reguli PVLA</b> chiar cu profil (o configurație ar bloca legarea proiectului mai târziu); implicitele profilului se aplică din „Schelet carte” după legarea proiectului.</div>
   if (implStare === 'eroare') return <div style={{ fontSize: 12, color: G.red }}>Implicitele profilului nu s-au putut citi de pe server (eroare la încărcare): nu se poate previzualiza ce primește cartea. Reîncarcă pagina; dacă trimiți acum, serverul aplică implicitele care există.</div>
-  if (implStare === 'neactivat') return <div style={{ fontSize: 12, color: G.yellow }}>{MESAJ_NEACTIV}</div>
+  if (implStare === 'neactivat') return <div style={{ fontSize: 12, color: G.yellow }}>{MESAJ_IMPLICITE_NEACTIV}</div>
   const impl = implicitePentru(implicite, profilVersiuneId)
   if (!impl) return <div style={{ fontSize: 12, color: G.yellow }}>Profilul ales nu are implicite pe server (confirmat): cartea se creează fără configurație și fără reguli (nu e eroare).</div>
   const rz = rezumatImplicite(impl, optiuni)
@@ -273,7 +274,7 @@ export default function CtcCarti({ profile }) {
       // tabelul implicitelor lipsă = migrarea neaplicată ('neactivat'); eroare = 'eroare' (NU „fără implicite”)
       citireCuStare(() => toateDupa(supabase, 'ctc_profiluri', '*', 'id')),
       citireCuStare(() => toateDupa(supabase, 'ctc_profil_versiuni', '*', 'id')),
-      citireCuStare(() => toateDupa(supabase, 'ctc_config_implicite', '*', 'profil_versiune_id')),
+      citireCuStare(() => toateDupa(supabase, 'v_ctc_config_implicite_active', '*', 'profil_versiune_id')),   // implicitele ACTIVE (ultima versiune; 20270206a)
       citireCuStare(() => toateDupa(supabase, 'ctc_pvla_reguli_implicite', 'profil_versiune_id, sursa', 'profil_versiune_id')),
     ])
     if (g !== gen.current) return

@@ -39,9 +39,9 @@ const toate = (sb, tabel, select, filtre = (q => q)) => paginareKeyset((ultim, n
   const q = filtre(sb.from(tabel).select(select)).order('id', { ascending: true }).limit(n)
   return ultim == null ? q : q.gt('id', ultim)
 })
-// keyset pe altă coloană unică (implicitele configurației au cheia profil_versiune_id), aceeași regulă: până la pagina goală; cheia lipsă / neordonată = eroare (L23).
-// Tabelul lipsă (migrarea 20270204b neaplicată: 42P01 / PGRST205): eroarea se propagă din citirea EFECTIVĂ (orice pagină), cu codul ei; apelantul deosebește
-// „tabel indisponibil” de „listă goală” (L18) — nu se întoarce [] pentru un tabel lipsă.
+// keyset pe altă coloană unică (vederea implicitelor active are o linie pe profil_versiune_id), aceeași regulă: până la pagina goală; cheia lipsă / neordonată = eroare (L23).
+// Vederea lipsă (migrarea 20270206a neaplicată: 42P01 / PGRST205): eroarea se propagă din citirea EFECTIVĂ (orice pagină), cu codul ei; apelantul deosebește
+// „indisponibil” de „listă goală” (L18) — nu se întoarce [] pentru o vedere lipsă.
 export const TABEL_LIPSA = ['42P01', 'PGRST205']
 export const esteTabelLipsa = (e) => TABEL_LIPSA.includes(String(e?.code || ''))
 export async function toateDupa(sb, tabel, select, col) {
@@ -71,9 +71,9 @@ export async function incarcaSchelet(sb, carteId) {
     toate(sb, 'ctc_pccvi_randuri', '*', q => q.eq('carte_id', carteId)),
     toate(sb, 'ctc_profiluri', '*'),
     toate(sb, 'ctc_profil_versiuni', '*'),
-    // implicitele profilului cu STAREA citirii: 'ok' (lista e adevărul) / 'neactivat' (tabelul lipsă = migrarea 20270204b neaplicată) / 'eroare' — ecranul
-    // nu afirmă „profilul nu are implicite” decât la 'ok' (L18)
-    toateDupa(sb, 'ctc_config_implicite', '*', 'profil_versiune_id').then(date => ({ date, stare: 'ok' }))
+    // implicitele ACTIVE ale profilului (ultima versiune; vederea 20270206a, o singură definiție cu RPC-ul de creare) cu STAREA citirii: 'ok' (lista e
+    // adevărul) / 'neactivat' (vederea lipsă = migrarea 20270206a neaplicată) / 'eroare' — ecranul nu afirmă „profilul nu are implicite” decât la 'ok' (L18)
+    toateDupa(sb, 'v_ctc_config_implicite_active', '*', 'profil_versiune_id').then(date => ({ date, stare: 'ok' }))
       .catch(e => ({ date: [], stare: esteTabelLipsa(e) ? 'neactivat' : 'eroare', eroare: e?.message || 'eroare' })),
   ])
   const err = [opt, tipuri, view, cart].find(r => r.error)?.error
@@ -109,7 +109,7 @@ function BannerReconciliere({ reconciliere, onReincearca }) {
 
 function ConfigModal({ carte, optiuni, profiluri, versiuni, implicite, impliciteStare = 'ok', activa, cheie, drafturi, reconciliere, ctrl, showToast }) {
   const versiuniActive = versiuni.filter(v => v.stare === 'activa' && profiluri.find(p => p.id === v.profil_id)?.activ)
-  // prima configurare: valorile propuse vin din implicitele profilului de pe SERVER (ctc_config_implicite); profil fără implicite = totul „necunoscut”
+  // prima configurare: valorile propuse vin din implicitele ACTIVE ale profilului de pe SERVER (v_ctc_config_implicite_active); profil fără implicite = totul „necunoscut”
   const propune = (vid) => configDinImplicite(impliciteProfil(implicite, vid), optiuni)
   const initial = useMemo(() => ({
     profilVersiuneId: activa?.profil_versiune_id ?? versiuniActive[0]?.id ?? '',
@@ -146,7 +146,7 @@ function ConfigModal({ carte, optiuni, profiluri, versiuni, implicite, implicite
           ? <> Valorile propuse sunt <b>implicitele profilului</b> de pe server (cărțile noi le primesc automat la creare); ce e „necunoscut” nu a fost decis de owner.</>
           : impliciteStare === 'ok'
             ? <> Profilul ales nu are implicite pe server (confirmat): totul pornește de la „necunoscut”.</>
-            : <span style={{ color: G.yellow }}> Implicitele profilului nu sunt disponibile pe server ({impliciteStare === 'neactivat' ? 'tabelul lipsește: migrarea 20270204b neaplicată' : 'eroare la citire'}): nu se știe dacă profilul are implicite; totul pornește de la „necunoscut”, fără nicio valoare din client.</span>)}
+            : <span style={{ color: G.yellow }}> Implicitele profilului nu sunt disponibile pe server ({impliciteStare === 'neactivat' ? 'vederea implicitelor active lipsește: migrarea 20270206a neaplicată' : 'eroare la citire'}): nu se știe dacă profilul are implicite; totul pornește de la „necunoscut”, fără nicio valoare din client.</span>)}
       </div>
       <Camp label="Profilul cărții (beneficiar) și versiunea lui">
         <select value={profilVersiuneId} onChange={e => alegeProfil(Number(e.target.value))} style={inputSt}>

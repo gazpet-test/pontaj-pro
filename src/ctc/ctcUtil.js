@@ -81,8 +81,23 @@ export function pozitiiLipsa(pozitiiTemplate, carte, documenteExistente) {
   return clonarePozitii(pozitiiTemplate, carte?.tronsoane || [], carte?.id).filter(r => !existente.has(cheiePozitieTemplate(r)))
 }
 
-// Pozițiile DUBLATE din checklist (aceeași cheie poziție-template + unitate pe mai multe rânduri): fără unicitate în BD, două completări simultane din
-// sesiuni diferite pot insera amândouă aceeași poziție → se raportează vizibil (L12), nu se ascunde. Întoarce [{ cheie, randuri: [docs...] }].
+// Rândurile cerute RPC-ului de completare (fn_ctc_checklist_completeaza, migrarea 20270206a): EXACT cheile acceptate de server — poziția din template,
+// unitatea (tronson / probă sau null), ordinea; conținutul (categorie / denumire / obligatoriu) îl copiază serverul din template, nu îl primește din client.
+export const randuriPentruRpc = (randuri) => (randuri || []).map(r => ({ template_pozitie_id: r.template_pozitie_id, tronson: r.tronson ?? null, ordine: r.ordine }))
+// Rezultatul RPC-ului de completare are forma contractului (L05: un 200 fără forma așteptată = rezultat NECUNOSCUT, nu succes): obiect cu carte_id = cartea
+// cerută, cerute / inserate / existente_template întregi ≥ 0, ids = listă de întregi cu lungimea = inserate. Întoarce { carteId, cerute, inserate, existente, ids } sau null.
+export function rezultatCompletare(data, carteId) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const intreg = (v) => Number.isInteger(v) && v >= 0
+  const are = (k) => Object.prototype.hasOwnProperty.call(data, k)
+  if (!['carte_id', 'cerute', 'inserate', 'existente_template', 'ids'].every(are)) return null
+  if (!intreg(data.carte_id) || data.carte_id !== Number(carteId) || !intreg(data.cerute) || !intreg(data.inserate) || !intreg(data.existente_template)) return null
+  if (!Array.isArray(data.ids) || data.ids.length !== data.inserate || !data.ids.every(x => Number.isInteger(x) && x > 0)) return null
+  return { carteId: data.carte_id, cerute: data.cerute, inserate: data.inserate, existente: data.existente_template, ids: [...data.ids] }
+}
+
+// Pozițiile DUBLATE din checklist (aceeași cheie poziție-template + unitate pe mai multe rânduri). Din migrarea 20270206a baza le refuză (index unic), deci
+// pot fi doar rânduri vechi; dacă apar, se raportează vizibil (L12), nu se ascund. Întoarce [{ cheie, randuri: [docs...] }].
 export function dubluriPozitii(documente) {
   const peCheie = new Map()
   for (const d of documente || []) {

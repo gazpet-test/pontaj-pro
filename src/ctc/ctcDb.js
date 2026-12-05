@@ -4,21 +4,28 @@
 // ════════════════════════════════════════════════════════════════
 import { supabase } from '../lib/supabase.js'
 import { imageToPdf } from '../CitesteOricePanel.jsx'
-import { pozitiiLipsa, dubluriPozitii, pozitiiPentruUnitate, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
-import { lacatBrowser } from './ctcPvlaControler.js'
+import { pozitiiLipsa, pozitiiPentruUnitate, randuriPentruRpc, rezultatCompletare, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 export const BUCKET_COMENZI = 'comenzi-furnizor'
 
 const ok = (res, ctx) => { if (res.error) throw new Error(`${ctx}: ${res.error.message}`); return res.data }
 
-async function insereazaInChunks(rows) {
-  const out = []
-  for (let i = 0; i < rows.length; i += 200) {
-    const data = ok(await supabase.from('ctc_documente_carte').insert(rows.slice(i, i + 200)).select(), 'Inserare poziții')
-    out.push(...data)
+export const MESAJ_CHECKLIST_NEACTIV = 'Completarea checklist-ului din template nu e încă activă în baza de date (se activează odată cu migrarea 20270206a). Nu s-a scris nimic.'
+// Pozițiile clonate din template se scriu DOAR prin RPC-ul fn_ctc_checklist_completeaza (migrarea 20270206a): serverul validează (poziția e a template-ului
+// cărții, unitatea e a cărții), copiază conținutul din template și inserează cu ON CONFLICT DO NOTHING pe indexul unic (carte, poziție, unitate) → două
+// completări simultane din sesiuni diferite nu mai pot dubla poziții (fără lacăt în client, fără inserare directă). Fără migrare (PGRST202) nu se scrie
+// nimic (nu se cade pe inserarea directă). Un răspuns 200 fără forma contractului = rezultat NECUNOSCUT (L05): eroare vizibilă, checklist-ul se recitește.
+async function completeazaPrinRpc(carteId, randuri) {
+  if (!randuri.length) return { carteId, cerute: 0, inserate: 0, existente: null, ids: [] }   // nimic de cerut → niciun apel
+  const res = await supabase.rpc('fn_ctc_checklist_completeaza', { p_carte_id: carteId, p_pozitii: randuriPentruRpc(randuri) })
+  if (res.error) {
+    if (String(res.error.code || '') === 'PGRST202') throw new Error(MESAJ_CHECKLIST_NEACTIV)
+    throw new Error('Completarea checklist-ului: ' + res.error.message)
   }
-  return out
+  const r = rezultatCompletare(res.data, carteId)
+  if (!r) { const e = new Error('Completarea checklist-ului: răspunsul serverului nu are forma așteptată (rezultat necunoscut) — recitește checklist-ul'); e.necunoscut = true; throw e }
+  return r
 }
 
 // toate rândurile unui filtru, pe pagini după id până la pagina goală (L23: plafonul serverului de 1000 nu trunchiază tăcut); ordonarea finală e a apelantului
@@ -48,39 +55,25 @@ export async function documenteCarte(carteId) {
 // pozițiile deja existente ale cărții (doar cheia template + unitatea), pe pagini după id până la pagina goală (L23)
 export const pozitiiExistente = (carteId) => toateDupaId('ctc_documente_carte', 'id, template_pozitie_id, tronson', q => q.eq('carte_id', carteId), 'Citire checklist')
 
-export const MESAJ_DUBLURI = 'altă sesiune a completat checklist-ul în același timp: există poziții dublate (aceeași poziție din template pe aceeași unitate); șterge dublurile din checklist'
-// Populează / COMPLETEAZĂ checklist-ul unei cărți din template: idempotent — se inserează DOAR pozițiile din template care lipsesc (la creare, când cartea
-// a rămas fără poziții, sau când o populare s-a oprit la jumătate: loturi de 200). Între taburile aceluiași browser rulează sub un lacăt exclusiv pe carte
-// (Web Locks; fără lacăt nu se scrie). ATENȚIE: BD-ul nu are (încă) unicitate pe (carte, poziție-template, unitate), deci două sesiuni DIFERITE pot insera
-// amândouă aceeași poziție; după inserare checklist-ul se recitește și dublurile se raportează ca EROARE vizibilă (nu se ascund): garanția pe server =
-// migrare separată (index unic parțial + ON CONFLICT), propusă în docs/ctc/S0_SCHELET_CARTE.md §6.1, la decizia owner-ului.
-// Întoarce { inserate, existente, lipsaInainte, dubluri }.
-export async function populeazaCarte(carte, { blocheaza = lacatBrowser } = {}) {
+// Populează / COMPLETEAZĂ checklist-ul unei cărți din template: idempotent — se cer DOAR pozițiile din template care lipsesc (la creare, când cartea
+// a rămas fără poziții, sau când o populare s-a oprit la jumătate), iar serverul le inserează pe indexul unic (o a doua sesiune care cere același lucru
+// primește 0 inserate, fără dubluri). Clonarea (care poziții, pe care unități, cu ce ordine) rămâne definită AICI, în client (ctcUtil.clonarePozitii);
+// conținutul rândurilor îl ia serverul din template. Întoarce { inserate, existente, lipsaInainte, existenteDupa }.
+export async function populeazaCarte(carte) {
   if (!carte?.template_id) throw new Error('Cartea nu are template.')
-  if (typeof blocheaza !== 'function') throw new Error('Browserul nu poate coordona completarea checklist-ului între taburi (Web Locks): nu se scrie nimic.')
-  let r
-  try {
-    r = await blocheaza('ctc_checklist:' + carte.id, async () => {
-      const poz = await pozitiiTemplate(carte.template_id)
-      if (!poz.length) throw new Error('Template-ul nu are poziții.')
-      const existente = await pozitiiExistente(carte.id)
-      const lipsa = pozitiiLipsa(poz, carte, existente)
-      const inserate = lipsa.length ? await insereazaInChunks(lipsa) : []
-      const dupa = lipsa.length ? await pozitiiExistente(carte.id) : existente
-      return { inserate: inserate.length, existente: existente.length, lipsaInainte: lipsa.length, dubluri: dubluriPozitii(dupa).length }
-    })
-  } catch (e) {
-    if (e?.message === 'fara_lacat') throw new Error('Browserul nu poate coordona completarea checklist-ului între taburi (Web Locks): nu se scrie nimic.')
-    throw e
-  }
-  if (r.dubluri) { const err = new Error(`Checklist-ul are ${r.dubluri} poziții dublate: ${MESAJ_DUBLURI}.`); err.rezultat = r; throw err }
-  return r
+  const poz = await pozitiiTemplate(carte.template_id)
+  if (!poz.length) throw new Error('Template-ul nu are poziții.')
+  const existente = await pozitiiExistente(carte.id)
+  const lipsa = pozitiiLipsa(poz, carte, existente)
+  const r = await completeazaPrinRpc(carte.id, lipsa)
+  return { inserate: r.inserate, existente: existente.length, lipsaInainte: lipsa.length, existenteDupa: r.existente }
 }
 
 // Crearea cărții (migrarea 20270204b): NU mai e o inserare directă din client — trece prin RPC-ul fn_ctc_carte_creeaza (CtcCarti.jsx, controlerul
 // ctcCarteNouaControler.js), care aplică atomic implicitele profilului; checklist-ul din template rămâne populeazaCarte(), pasul client de după.
 
-// Adaugă o unitate nouă (tronson sau probă) unei cărți existente și clonează pozițiile repetabile pe ea.
+// Adaugă o unitate nouă (tronson sau probă) unei cărți existente și clonează pozițiile repetabile pe ea (prin același RPC: unitatea trebuie să fie întâi
+// pe carte, altfel serverul refuză rândurile ei cu 22023).
 export async function adaugaUnitate(carte, unitate) {
   const existente = carte.tronsoane || []
   if (existente.includes(unitate)) throw new Error('Există deja: ' + unitate)
@@ -90,7 +83,7 @@ export async function adaugaUnitate(carte, unitate) {
   if (carte.template_id) {
     const poz = await pozitiiTemplate(carte.template_id)
     const rows = pozitiiPentruUnitate(poz, unitate, idx, carte.id)
-    if (rows.length) await insereazaInChunks(rows)
+    if (rows.length) await completeazaPrinRpc(carte.id, rows)
   }
   return noi
 }

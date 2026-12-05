@@ -114,7 +114,7 @@ const pregateste = (o = {}) => {
     ctc_templates: [{ id: 10, beneficiar_nume: 'Transgaz', denumire: 'Transgaz v2', activ: true }, { id: 11, beneficiar_nume: 'Primăria', denumire: 'Apă', activ: true }],
     ctc_profiluri: [{ id: 1, cod: 'transgaz', denumire: 'Transgaz — conductă', activ: true }],
     ctc_profil_versiuni: [{ id: 1, profil_id: 1, versiune: 1, stare: 'activa' }],
-    ctc_config_implicite: o.faraImplicite ? [] : [IMPL], ctc_pvla_reguli_implicite: [{ profil_versiune_id: 1, sursa: 'deciziile owner-ului' }],
+    v_ctc_config_implicite_active: o.faraImplicite ? [] : [IMPL], ctc_pvla_reguli_implicite: [{ profil_versiune_id: 1, sursa: 'deciziile owner-ului' }],
     ctc_template_pozitii: [{ id: 100, template_id: 10, categorie: 'A', denumire_document: 'Doc', ordine: 1, obligatoriu: true, repetabil: false }],
     ctc_carte_intentii: [],
   }
@@ -164,7 +164,7 @@ dom('CtcCarti (crearea prin RPC, 20270204b)', () => {
   })
   it(numeDom('contul fără scriere CTC (doar steagul): profilul nu se poate alege, cartea se creează FĂRĂ profil (ca azi)'), async () => {
     pregateste({ scriere: false })
-    fals.tabele.ctc_profiluri = []; fals.tabele.ctc_profil_versiuni = []; fals.tabele.ctc_config_implicite = []
+    fals.tabele.ctc_profiluri = []; fals.tabele.ctc_profil_versiuni = []; fals.tabele.v_ctc_config_implicite_active = []
     const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)
     await deschideFormular(m)
     expect(m.camp('Profilul cărții').disabled).toBe(true)
@@ -206,7 +206,7 @@ dom('CtcCarti (crearea prin RPC, 20270204b)', () => {
   })
   it(numeDom('implicitele nu se pot citi (eroare, nu listă goală): ecranul spune că nu poate previzualiza, NU „profilul nu are implicite”'), async () => {
     pregateste()
-    fals.eroareTabel.ctc_config_implicite = { code: 'XX000', message: 'boom' }
+    fals.eroareTabel.v_ctc_config_implicite_active = { code: 'XX000', message: 'boom' }
     const m = await monteaza(<CtcCarti profile={{ id: 'cont-A' }} />)
     await deschideFormular(m)
     await m.alege(m.camp('Proiect din Execuție'), '3')

@@ -202,7 +202,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   // câte poziții din template lipsesc: DERIVAT din template + checklist-ul curent (se actualizează imediat la ștergere / adăugare, nu doar la reîncărcare);
   // null = necunoscut (template necitit) → nu se afirmă nimic
   const lipsaTemplate = useMemo(() => (pozTemplate && carte ? pozitiiLipsa(pozTemplate, carte, docs).length : null), [pozTemplate, carte, docs])
-  const dubluri = useMemo(() => dubluriPozitii(docs), [docs])   // poziții din template dublate (completări simultane din sesiuni diferite): raportate, nu ascunse
+  const dubluri = useMemo(() => dubluriPozitii(docs), [docs])   // poziții din template dublate (doar rânduri vechi: din 20270206a baza le refuză): raportate, nu ascunse
   const gen = useRef(0)   // L24: o încărcare veche terminată după una nouă nu mai atinge ecranul
   const incarca = useCallback(async () => {
     const g = ++gen.current
@@ -296,13 +296,13 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       setCarte(data)
     } catch (e) { showToast('Eroare: ' + e.message, 'error') }
   }
-  // populeazaCarte e idempotentă: inserează doar pozițiile din template care lipsesc (fără dubluri la reluare)
+  // populeazaCarte e idempotentă: cere serverului (RPC, 20270206a) doar pozițiile din template care lipsesc; indexul unic din BD exclude dublurile
   const populeaza = async () => {
     setBusyAct('populare')
     try {
       const r = await populeazaCarte(carte); await incarca()
       showToast(r?.inserate ? `✓ Checklist completat din template: ${r.inserate} poziții adăugate` : '✓ Checklist-ul avea deja toate pozițiile din template')
-    } catch (e) { showToast(e.message, 'error'); if (e?.rezultat) await incarca() } finally { setBusyAct(null) }
+    } catch (e) { showToast(e.message, 'error'); if (e?.necunoscut) await incarca() } finally { setBusyAct(null) }   // rezultat necunoscut (L05): recitirea spune ce s-a scris
   }
   const adaugaUnit = async (unitate) => {
     setBusyAct('unitate')
@@ -410,7 +410,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       )}
       {dubluri.length > 0 && (
         <div style={{ background: G.red + '14', border: `1px solid ${G.red}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5, color: G.red }}>
-          ⚠ <b>{dubluri.length}</b> poziții din template apar de mai multe ori în checklist (aceeași poziție pe aceeași unitate — două completări în același timp din sesiuni diferite). Șterge rândurile în plus: {dubluri.slice(0, 5).map(d => `„${d.randuri[0].denumire_document}”${d.randuri[0].tronson ? ' · ' + etichetaTronson(d.randuri[0].tronson) : ''} (×${d.randuri.length})`).join('; ')}{dubluri.length > 5 ? '; …' : ''}
+          ⚠ <b>{dubluri.length}</b> poziții din template apar de mai multe ori în checklist (aceeași poziție pe aceeași unitate — rânduri vechi, dinainte ca baza să le refuze). Șterge rândurile în plus:{dubluri.slice(0, 5).map(d => `„${d.randuri[0].denumire_document}”${d.randuri[0].tronson ? ' · ' + etichetaTronson(d.randuri[0].tronson) : ''} (×${d.randuri.length})`).join('; ')}{dubluri.length > 5 ? '; …' : ''}
         </div>
       )}
       {templateEroare && (
