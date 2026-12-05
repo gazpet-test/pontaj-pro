@@ -96,11 +96,25 @@ BEGIN
   IF v_n > 0 THEN
     RAISE EXCEPTION '20270204b revenire: jurnalul cheilor are % randuri (carti create prin RPC); scoaterea lui e o decizie separata; nimic schimbat', v_n;
   END IF;
+  -- refuz pe date: implicitele = EXACT seed-ul livrat (un rând, transgaz v1, numerotarea S0-1 / S0-2, 10 × necunoscut, {conducta}, sursa); orice alt rând
+  -- sau altă valoare = versiuni noi ale implicitelor dintr-o migrare ulterioară (evoluția prevăzută de decizia owner-ului): se revine întâi aceea
+  -- (Jakarinos r1 P1-3). Sub lock-ul ACCESS EXCLUSIVE de mai sus.
+  SELECT count(*) INTO v_n FROM public.ctc_config_implicite;
+  IF v_n <> 1
+     OR (SELECT count(*) FROM public.ctc_config_implicite i JOIN public.ctc_profil_versiuni v ON v.id = i.profil_versiune_id JOIN public.ctc_profiluri p ON p.id = v.profil_id
+          WHERE p.cod = 'transgaz' AND v.versiune = 1
+            AND i.numerotare = '{"pvv": "fara_numar", "pvla": "serie_comuna_proiect_volum", "pvrc": "serie_comuna_proiect_volum", "decizie": "dezactivat", "fd_proba": "registrul_constructorului", "pv_proba": "serie_comuna_proiect_volum", "buletin_vt": "numerotare_proprie", "tabel_sudura": "numerotare_proprie"}'::jsonb
+            AND i.volume = ARRAY['conducta']::text[]
+            AND (SELECT count(*) FROM unnest(ARRAY[i.plansa_pvla, i.forma_tabel_sudura, i.locul_probelor, i.cuplari_dupa_proba_finala, i.inchidere_dupa_proba_finala,
+                                                   i.locul_etalonarilor, i.isc_pe_fd, i.informare_autoritati, i.pachet_proba, i.pachet_lansare]) s WHERE s = 'necunoscut') = 10
+            AND i.sursa = 'Decizia owner-ului din 04.12.2026: numerotarea S0-1 / S0-2 (SPEC_CARTE_TEHNICA_TRONSOANE v1.3 D2) si volumul Conducta; celelalte setari nedecise (necunoscut) pana la raspunsul owner-ului') <> 1 THEN
+    RAISE EXCEPTION '20270204b revenire: implicitele nu sunt exact seed-ul livrat (% randuri; versiuni noi dintr-o migrare ulterioara se revin intai); nimic schimbat', v_n;
+  END IF;
   -- detaliul livrat al celor 5 funcții noi, câmp cu câmp; o singură supraîncărcare fiecare
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270204b (generate de scripts/pglite/test_ctc_implicite_profil_local.mjs --scrie-detalii; corp_md5 = textul migrării)
       ('fn_ctc_carte_creare_drept()', 'fn_ctc_carte_creare_drept', jsonb_build_object('tip', 'f', 'limbaj', 'sql', 'definer', 'true', 'volatil', 's', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'boolean', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'da8ca3293cbedc6bddf16376efff0221')),
-      ('fn_ctc_carte_creeaza(uuid,bigint,bigint,bigint,bigint,text,text,text,date,text,text,text[])', 'fn_ctc_carte_creeaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'ca2d6722e09ad1cc44a6603dc7182230')),
+      ('fn_ctc_carte_creeaza(uuid,bigint,bigint,bigint,bigint,text,text,text,date,text,text,text[])', 'fn_ctc_carte_creeaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '186e5c15c0b039cfea847641d8b11542')),
       ('fn_ctc_carte_intentie(uuid,text,text)', 'fn_ctc_carte_intentie', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'postgres:EXECUTE', 'corp_md5', '00350e88771c0fe24f8a76a1ee985b7a')),
       ('fn_ctc_carte_intentie_garda()', 'fn_ctc_carte_intentie_garda', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'd3c23694f74aabb9c687eb21bb7f9a63')),
       ('fn_ctc_implicite_refuz()', 'fn_ctc_implicite_refuz', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'false', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'trigger', 'acl', 'postgres:EXECUTE', 'corp_md5', 'e70d75c61881b8afb75f798c64b7bbc5'))
@@ -139,7 +153,7 @@ BEGIN
                       AND p.polpermissive AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL AND pg_get_expr(p.polqual, p.polrelid) = 'fn_ctc_drept(false)')
      OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.ctc_carte_intentii'::regclass AND p.polname = 'ctc_carte_intentii_select' AND p.polcmd::text = 'r'
                       AND p.polpermissive AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL
-                      AND md5(pg_get_expr(p.polqual, p.polrelid)) = 'e993bcd8cdf0361c3240eddf78b57abf')  -- POLITICA_INTENTII_MD5
+                      AND md5(pg_get_expr(p.polqual, p.polrelid)) = '38aef1413c58c658c3bb66a403e801af')  -- POLITICA_INTENTII_MD5
      OR (SELECT string_agg(tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text, ',' ORDER BY tg.tgname COLLATE "C") FROM pg_trigger tg
           WHERE NOT tg.tgisinternal AND tg.tgrelid = ANY (ARRAY(SELECT to_regclass('public.' || t) FROM unnest(v_tabele) t)))
         IS DISTINCT FROM 'trg_ctc_carte_intentii_fara_stergere:fn_ctc_implicite_refuz():11:O,trg_ctc_carte_intentii_fara_truncate:fn_ctc_implicite_refuz():34:O,trg_ctc_carte_intentii_garda:fn_ctc_carte_intentie_garda():23:O,trg_ctc_config_implicite_fara_modificare:fn_ctc_implicite_refuz():27:O,trg_ctc_config_implicite_fara_truncate:fn_ctc_implicite_refuz():34:O' THEN

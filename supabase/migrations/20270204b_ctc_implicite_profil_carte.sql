@@ -29,8 +29,13 @@
 --      configurației, cheamă fn_ctc_config_noua (S0a, corpul 20270130b: validările, lock-urile, proveniența din auth.uid()) cu setările implicite și
 --      motivul „implicitele profilului <cod> v<n>”, iar dacă profilul are și implicite ale regulilor PVLA ȘI cartea are proiect (ctc_pvla_reguli cere
 --      proiectul), cheamă fn_ctc_pvla_reguli_noua (S4a) cu cheia derivată md5(cheie || ':reguli')::uuid. Fără profil / fără implicite pe profil =
---      carte fără configurație (ca azi), NU eroare. Întoarce jsonb: cartea, configurația (id / versiune), regulile (id / versiune), profilul, motivul,
---      explicațiile lipsei. Checklist-ul din template (ctc_documente_carte) rămâne pasul client de după creare (F1, neschimbat).
+--      carte fără configurație (ca azi), NU eroare. Carte FĂRĂ proiect = nici configurație, nici reguli, chiar cu profil (o configurație ar îngheța
+--      proiect_id = NULL prin trg_ctc_carti_proiect_inghetat și cartea n-ar mai primi niciodată un proiect; implicitele se aplică din „Schelet carte”
+--      după legarea proiectului). Întoarce jsonb: cartea, configurația (id / versiune), regulile (id / versiune), profilul, motivul, explicațiile lipsei
+--      pe FIECARE ramură (configuratie_lipsa / reguli_lipsa ∈ fara_profil / carte_fara_proiect / profil_fara_implicite). Validările FORMEI cererii
+--      (denumire, lungimi, tronsoane) stau înaintea cheii (deterministe pe cerere); validările de STARE (template activ, proiectul / contractul există,
+--      profilul activ) sunt doar ale unei creări NOI și stau DUPĂ cheie: o retrimitere a unei creări comise întoarce rezultatul vechi chiar dacă
+--      template-ul s-a dezactivat sau profilul s-a retras între timp (L05). Checklist-ul din template (ctc_documente_carte) rămâne pasul client de după.
 --      Dreptul: (a) de a crea cartea = ACEEAȘI regulă ca politica ctc_carti_insert (20260930h: owner sau steagul can_access_ctc), într-o singură funcție
 --      (fn_ctc_carte_creare_drept; paritatea cu politica se probează pe conturi în dry-run); (b) accesul la proiectul cărții în Execuție
 --      (fn_executie_proiect_permis(proiect, false); fără proiect = doar conturile nerestrânse — convenția 20270130b); (c) cu profil: și dreptul de
@@ -40,7 +45,9 @@
 --      scrisă: reverificare, apoi rezultatul vechi) → FINAL (reverificare înaintea rezultatului).
 --      Idempotență (L04 / L05): ctc_carte_intentii — o cheie UUID pe intenție, amprenta cererii (md5 pe forma canonică), rezultatul; reîncercarea cu
 --      aceeași cheie și aceeași cerere = același rezultat (aceeași carte); aceeași cheie cu altă cerere / alt cont = CT409 (nimic executat). Jurnalul
---      e citibil doar contului care a scris cheia, cu dreptul de creare, când cartea rezultată e vizibilă lui (politicile ctc_carti).
+--      e citibil doar contului care a scris cheia, cu dreptul de creare, când cartea rezultată e vizibilă lui (politicile ctc_carti) ȘI accesul la
+--      proiectul EFECTIV al cărții e încă al lui (fn_executie_proiect_permis, aceeași regulă ca RETRY-ul: reconcilierea prin jurnal nu ocolește restricția).
+--      Revenirea refuză cu chei scrise și dacă implicitele nu sunt EXACT seed-ul (versiuni noi dintr-o migrare ulterioară se revin întâi ele).
 --   3. Lock-uri (L01 / L06), în RPC: cheia intenției (INSERT … ON CONFLICT pe ctc_carte_intentii) → INSERT ctc_carti (indexul unic pe proiect poate
 --      aștepta o inserare necomisă pe același proiect) → fn_ctc_config_noua: ctc_carti FOR UPDATE (rândul abia inserat) → configurațiile / unitățile
 --      cărții (niciuna) → INSERT configurație (KEY SHARE pe ctc_profil_versiuni) → fn_ctc_pvla_reguli_noua: cheia derivată → ctc_carti FOR UPDATE →
@@ -313,11 +320,13 @@ ALTER TABLE public.ctc_carte_intentii ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.ctc_config_implicite, public.ctc_carte_intentii FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.ctc_config_implicite, public.ctc_carte_intentii TO authenticated;
 CREATE POLICY ctc_config_implicite_select ON public.ctc_config_implicite FOR SELECT TO authenticated USING (public.fn_ctc_drept(false));
--- cheile proprii (L05: după un răspuns necunoscut ecranul își caută cheia), cu dreptul de creare și cu REZULTATUL vizibil contului (cartea, prin
--- politicile ctc_carti, evaluate ca apelantul): o cheie fără rezultat (cerere necomisă / anulată nu există aici) sau cu cartea vizibilă
+-- cheile proprii (L05: după un răspuns necunoscut ecranul își caută cheia), cu dreptul de creare și cu REZULTATUL vizibil contului: cartea prin
+-- politicile ctc_carti (evaluate ca apelantul) ȘI accesul la proiectul EFECTIV al cărții (aceeași regulă ca RETRY-ul RPC-ului: un cont restrâns
+-- între timp la alt proiect nu mai vede nici rezultatul prin jurnal; Jakarinos r1 P1-1). O cheie fără rezultat (cerere necomisă) e vizibilă.
 CREATE POLICY ctc_carte_intentii_select ON public.ctc_carte_intentii FOR SELECT TO authenticated
   USING (creat_de = auth.uid() AND public.fn_ctc_carte_creare_drept()
-         AND (rezultat IS NULL OR EXISTS (SELECT 1 FROM public.ctc_carti c WHERE c.id = (rezultat ->> 'carte_id')::bigint)));
+         AND (rezultat IS NULL OR EXISTS (SELECT 1 FROM public.ctc_carti c WHERE c.id = (rezultat ->> 'carte_id')::bigint
+                                            AND coalesce(public.fn_executie_proiect_permis(c.proiect_id, false), false))));
 
 -- ─── 6. Uneltele interne (EXECUTE doar proprietarul) ───────────────────────────────────────────────────────────────────────────────────────
 -- cheia intenției (L04): revendicare atomică; NULL = cerere nouă, altfel rezultatul deja scris; altă cerere / alt cont pe aceeași cheie = CT409
@@ -375,6 +384,7 @@ BEGIN
   -- >>> ÎNCADRARE fn_ctc_carte_creeaza (tiparul 20270130b r6 / 20270131a r10): de aici până la rezultat, ORICE eroare — validări, cheia (CT409 după
   --     așteptarea unei cereri necomise), indexul unic pe proiect, refuzurile RPC-urilor chemate, lock — trece prin handlerul de la final
   BEGIN
+  -- validările FORMEI cererii: deterministe pe cerere (identice la orice retrimitere), deci ÎNAINTEA cheii
   IF v_den = '' OR length(v_den) > 300 OR v_den ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'ctc: denumirea obiectivului e obligatorie (max. 300)' USING ERRCODE = '22023';
   END IF;
@@ -382,25 +392,9 @@ BEGIN
      OR concat(v_ben, v_nr, v_loc, v_jud) ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'ctc: beneficiarul (max. 200), numărul contractului, localitatea și județul (max. 100) nu au forma cerută' USING ERRCODE = '22023';
   END IF;
-  IF p_template_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.ctc_templates t WHERE t.id = p_template_id AND t.activ) THEN
-    RAISE EXCEPTION 'ctc: template-ul cărții (beneficiarul) e obligatoriu și trebuie să fie activ' USING ERRCODE = '22023';
-  END IF;
-  IF p_proiect_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_proiecte x WHERE x.id = p_proiect_id) THEN
-    RAISE EXCEPTION 'ctc: proiectul din Execuție nu există' USING ERRCODE = '22023';
-  END IF;
-  IF p_contract_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.contracte_terti x WHERE x.id = p_contract_id) THEN
-    RAISE EXCEPTION 'ctc: contractul nu există' USING ERRCODE = '22023';
-  END IF;
   IF cardinality(v_tr) > 200 OR EXISTS (SELECT 1 FROM unnest(v_tr) x WHERE x IS NULL OR x = '' OR length(x) > 100 OR x ~ '[[:cntrl:]]')
      OR cardinality(v_tr) <> (SELECT count(DISTINCT x) FROM unnest(v_tr) x) THEN
     RAISE EXCEPTION 'ctc: tronsoanele / probele cărții = cel mult 200 de etichete nevide (max. 100 de caractere), fără dubluri' USING ERRCODE = '22023';
-  END IF;
-  IF p_profil_versiune_id IS NOT NULL THEN
-    SELECT p.cod, v.versiune INTO v_profil, v_pver FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id
-     WHERE v.id = p_profil_versiune_id AND v.stare = 'activa' AND p.activ;
-    IF v_profil IS NULL THEN
-      RAISE EXCEPTION 'ctc: versiunea de profil nu există sau nu e activă' USING ERRCODE = '22023';
-    END IF;
   END IF;
   -- cheia intenției (L04): amprenta pe forma canonică a cererii (textele fără alb la capete)
   v_rez := public.fn_ctc_carte_intentie(p_cheie, 'carte_creeaza', md5(jsonb_build_array(p_profil_versiune_id, p_proiect_id, p_contract_id, p_template_id, v_den, v_ben, v_nr,
@@ -414,6 +408,25 @@ BEGIN
     END IF;
     RETURN v_rez;
   END IF;
+  -- validările de STARE (template activ, proiectul / contractul există, versiunea de profil activă): doar pentru o creare NOUĂ, deci DUPĂ cheie — o
+  -- retrimitere a unei creări deja comise întoarce rezultatul vechi chiar dacă template-ul s-a dezactivat sau profilul s-a retras între timp (L05;
+  -- Jakarinos r1 P1-2)
+  IF p_template_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.ctc_templates t WHERE t.id = p_template_id AND t.activ) THEN
+    RAISE EXCEPTION 'ctc: template-ul cărții (beneficiarul) e obligatoriu și trebuie să fie activ' USING ERRCODE = '22023';
+  END IF;
+  IF p_proiect_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_proiecte x WHERE x.id = p_proiect_id) THEN
+    RAISE EXCEPTION 'ctc: proiectul din Execuție nu există' USING ERRCODE = '22023';
+  END IF;
+  IF p_contract_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.contracte_terti x WHERE x.id = p_contract_id) THEN
+    RAISE EXCEPTION 'ctc: contractul nu există' USING ERRCODE = '22023';
+  END IF;
+  IF p_profil_versiune_id IS NOT NULL THEN
+    SELECT p.cod, v.versiune INTO v_profil, v_pver FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id
+     WHERE v.id = p_profil_versiune_id AND v.stare = 'activa' AND p.activ;
+    IF v_profil IS NULL THEN
+      RAISE EXCEPTION 'ctc: versiunea de profil nu există sau nu e activă' USING ERRCODE = '22023';
+    END IF;
+  END IF;
   -- mesajul de unicitate pentru ecran (indexul unic ctc_carti_proiect_unic rămâne garanția, L16)
   IF p_proiect_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.ctc_carti c WHERE c.proiect_id = p_proiect_id) THEN
     RAISE EXCEPTION 'ctc: proiectul are deja o carte tehnică (o singură carte pe proiect)' USING ERRCODE = '23505';
@@ -424,15 +437,22 @@ BEGIN
   RETURNING * INTO v_c;
   v_rez := jsonb_build_object('carte_id', v_c.id, 'carte', to_jsonb(v_c), 'profil', NULL, 'configuratie_id', NULL, 'configuratie_versiune', NULL,
                               'reguli_id', NULL, 'reguli_versiune', NULL, 'motiv', NULL, 'configuratie_lipsa', NULL, 'reguli_lipsa', NULL);
+  -- motivele lipsei (L18: explicate pe FIECARE ramură, niciodată NULL fără configurație / reguli): fara_profil, carte_fara_proiect, profil_fara_implicite
   IF p_profil_versiune_id IS NULL THEN
-    v_rez := v_rez || jsonb_build_object('configuratie_lipsa', 'fara_profil');
+    v_rez := v_rez || jsonb_build_object('configuratie_lipsa', 'fara_profil', 'reguli_lipsa', 'fara_profil');
+  ELSIF v_c.proiect_id IS NULL THEN
+    -- carte fără proiect în Execuție: NICI configurația, nici regulile — o configurație ar îngheța proiect_id = NULL (trg_ctc_carti_proiect_inghetat,
+    -- 20270122a: proiectul nu se mai schimbă cât cartea are schelet) și cartea n-ar mai putea primi niciodată un proiect; implicitele se aplică din
+    -- „Schelet carte” după legarea proiectului (ecranul le propune de pe server)
+    v_rez := v_rez || jsonb_build_object('profil', jsonb_build_object('versiune_id', p_profil_versiune_id, 'cod', v_profil, 'versiune', v_pver),
+                                         'configuratie_lipsa', 'carte_fara_proiect', 'reguli_lipsa', 'carte_fara_proiect');
   ELSE
     v_motiv := format('implicitele profilului %s v%s', v_profil, v_pver);
     v_rez := v_rez || jsonb_build_object('profil', jsonb_build_object('versiune_id', p_profil_versiune_id, 'cod', v_profil, 'versiune', v_pver), 'motiv', v_motiv);
     SELECT i.* INTO v_impl FROM public.ctc_config_implicite i WHERE i.profil_versiune_id = p_profil_versiune_id;
     IF v_impl.profil_versiune_id IS NULL THEN
-      -- profil fără implicite ale configurației = carte fără configurație (ca azi), nu eroare
-      v_rez := v_rez || jsonb_build_object('configuratie_lipsa', 'profil_fara_implicite');
+      -- profil fără implicite ale configurației = carte fără configurație (ca azi) și fără reguli (regulile cer configurația activă), nu eroare
+      v_rez := v_rez || jsonb_build_object('configuratie_lipsa', 'profil_fara_implicite', 'reguli_lipsa', 'profil_fara_implicite');
     ELSE
       -- configurația v1 din implicitele profilului, prin RPC-ul S0a (validările, lock-urile, proveniența din auth.uid() = creatorul)
       v_k := public.fn_ctc_config_noua(v_c.id, p_profil_versiune_id,
@@ -443,11 +463,9 @@ BEGIN
                                   'numerotare', v_impl.numerotare, 'volume', to_jsonb(v_impl.volume)),
                v_motiv);
       v_rez := v_rez || jsonb_build_object('configuratie_id', v_k.id, 'configuratie_versiune', v_k.versiune);
-      -- regulile PVLA v1 din implicitele profilului (S4a), prin RPC-ul S4a: cer proiectul cărții (ctc_pvla_reguli.proiect_id) și implicitele pe profil
+      -- regulile PVLA v1 din implicitele profilului (S4a), prin RPC-ul S4a (cartea are proiect: ramura de mai sus a oprit cărțile fără proiect)
       SELECT ri.* INTO v_ri FROM public.ctc_pvla_reguli_implicite ri WHERE ri.profil_versiune_id = p_profil_versiune_id;
-      IF v_c.proiect_id IS NULL THEN
-        v_rez := v_rez || jsonb_build_object('reguli_lipsa', 'carte_fara_proiect');
-      ELSIF v_ri.profil_versiune_id IS NULL THEN
+      IF v_ri.profil_versiune_id IS NULL THEN
         v_rez := v_rez || jsonb_build_object('reguli_lipsa', 'profil_fara_implicite');
       ELSE
         v_r := public.fn_ctc_pvla_reguli_noua(md5(p_cheie::text || ':reguli')::uuid, v_c.id, NULL,
@@ -481,7 +499,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bigint, text, text, text, date, text, text, text[]) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bigint, text, text, text, date, text, text, text[]) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bigint, text, text, text, date, text, text, text[]) IS 'CTC: creează cartea tehnică (F1) și, pe un profil cu implicite, configurația v1 (fn_ctc_config_noua) și regulile PVLA v1 (fn_ctc_pvla_reguli_noua, doar cu proiect) din implicitele profilului, atomic, cu motivul „implicitele profilului <cod> v<n>” și autorul = creatorul. Cheie de intenție (retry = același rezultat; altă cerere = CT409). Fără profil / fără implicite = carte fără configurație. Dreptul = politica de INSERT ctc_carti + accesul la proiect (+ scrierea CTC cu profil); refuz generic 42501. Întoarce jsonb (carte, configuratie_id, reguli_id, motiv, lipsuri). 20270204b.';
+COMMENT ON FUNCTION public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bigint, text, text, text, date, text, text, text[]) IS 'CTC: creează cartea tehnică (F1) și, pe un profil cu implicite, configurația v1 (fn_ctc_config_noua) și regulile PVLA v1 (fn_ctc_pvla_reguli_noua, doar cu proiect) din implicitele profilului, atomic, cu motivul „implicitele profilului <cod> v<n>” și autorul = creatorul. Cheie de intenție (retry = același rezultat, și după dezactivarea template-ului / retragerea profilului; altă cerere = CT409). Fără profil / fără implicite / fără proiect = carte fără configurație și fără reguli (motivele în răspuns). Dreptul = politica de INSERT ctc_carti + accesul la proiect (+ scrierea CTC cu profil); refuz generic 42501. Întoarce jsonb (carte, configuratie_id, reguli_id, motiv, lipsuri). 20270204b.';
 
 -- ─── 8. Seed: implicitele profilului Transgaz v1 = numerotarea S0-1 / S0-2 (decisă, SPEC v1.3 D2) + volumele {conducta}; restul setărilor NEDECISE
 --     (necunoscut explicit; întrebările pentru owner stau în raportul livrării și în docs/ctc/S0_SCHELET_CARTE.md §6). Nicio dată de proiect. ──
@@ -576,7 +594,7 @@ BEGIN
   -- tabelele noi: RLS activ, fără FORCE, proprietar postgres, drepturile EXACTE (authenticated doar SELECT), fără drepturi pe coloane, o politică exactă
   FOR r IN SELECT * FROM (VALUES
       ('ctc_config_implicite', 'fn_ctc_drept(false)', '00000000000000000000000000000000'),
-      ('ctc_carte_intentii', NULL, 'e993bcd8cdf0361c3240eddf78b57abf')) v(t, pol, pol_md5) LOOP   -- POLITICA_INTENTII_MD5 (deparsarea politicii jurnalului; calculată de proba PGlite)
+      ('ctc_carte_intentii', NULL, '38aef1413c58c658c3bb66a403e801af')) v(t, pol, pol_md5) LOOP   -- POLITICA_INTENTII_MD5 (deparsarea politicii jurnalului; calculată de proba PGlite)
     IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.' || r.t) AND c.relkind = 'r' AND c.relrowsecurity AND NOT c.relforcerowsecurity
                      AND pg_get_userbyid(c.relowner) = 'postgres'
                      AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
