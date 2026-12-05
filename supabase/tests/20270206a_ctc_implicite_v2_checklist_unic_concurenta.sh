@@ -39,6 +39,9 @@
 #                      Martorul negativ: cu FOR UPDATE în loc, B ar aștepta cartea și RPC-ul lui A ar aștepta intrarea lui B din index (ciclu).
 #   c_template_vs_rpc  (review r1 P1-1) A: completarea lui C1 NECOMISĂ (ține pozițiile template-ului FOR SHARE). B: UPDATE pe poziția repetabilă (repetabil = false)
 #                      → AȘTEAPTĂ (FOR SHARE blochează UPDATE-ul). A COMMIT → B 00000; rândurile lui A sunt cele validate (3), consistente cu poziția de atunci.
+#   c_rand_pierdut     (review r2 P2, garda L12 pe PG17 real) un trigger BEFORE INSERT străin pe checklist înghite (RETURN NULL) rândul pe tronson; completarea
+#                      lui C4 (care are deja poziția generală) → P0001 „nu a putut scrie toate pozițiile cerute”, NIMIC scris (C4 rămâne cu 1 rând); trigger-ul
+#                      e scos la final. Mutantul (fără RAISE) ar întoarce succes parțial și ar lăsa rândul: îl prinde proba PGlite (secțiunea 5).
 #   c_creare_v2        (sanity pe PG17 real) ED creează o carte pe transgaz v1 prin fn_ctc_carte_creeaza → configurația din implicitele v2 (intercalate),
 #                      motivul „… (implicite v2)”, implicite_versiune 2.
 set -u
@@ -117,9 +120,9 @@ astept() { if [ "$2" = "$1" ]; then echo "      ok  $3 → $2"; else echo "     
 contine() { case "$2" in *"$1"*) echo "      ok  $3 → contine «$1»";; *) echo "      ABATERE  $3 → «$2» (astepta sa contina «$1»)"; esec=$((esec + 1));; esac; }
 q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "$1"; }
 # ED = steag + editor CTC nerestrâns; ED2 = la fel (al doilea cont); proiectele P1…P6, PX (alt proiect, pentru restrângere), PV (cartea pe profil);
-# template-ul T1 cu pozițiile 8101 (generală) / 8102 (repetabilă pe tronson) / 8103 (optională); cărțile C1…C5 pe T1 cu unitatea T1
+# template-ul T1 cu pozițiile 8101 (generală) / 8102 (repetabilă pe tronson) / 8103 (optională); cărțile C1…C6 pe T1 cu unitatea T1 (C6 pe P6: c_lock_carte_vs_direct)
 U_ED=00000000-0000-4000-8000-0000000206f1; U_ED2=00000000-0000-4000-8000-0000000206f2
-P1=961; P2=962; P3=963; P4=964; P5=965; P6=966; PX=967; PV=968; T1=86; PG=8101; PT=8102; PO=8103; C1=161; C2=162; C3=163; C4=164; C5=165
+P1=961; P2=962; P3=963; P4=964; P5=965; P6=966; PX=967; PV=968; T1=86; PG=8101; PT=8102; PO=8103; C1=161; C2=162; C3=163; C4=164; C5=165; C6=166
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 PROFIL="(SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1)"
@@ -212,9 +215,10 @@ INSERT INTO public.ctc_templates (id, beneficiar_nume, denumire, activ) OVERRIDI
 INSERT INTO public.ctc_template_pozitii (id, template_id, categorie, denumire_document, ordine, obligatoriu, repetabil) OVERRIDING SYSTEM VALUE VALUES
   ($PG, $T1, 'Cat', 'Pozitia generala', 10, true, false), ($PT, $T1, 'PVLA lucrări ascunse', 'Pozitia pe tronson', 610, true, true), ($PO, $T1, 'As-Built / scheme', 'Pozitia optionala', 930, false, false);
 INSERT INTO public.ctc_carti (id, proiect_id, template_id, denumire_obiectiv, tronsoane) OVERRIDING SYSTEM VALUE VALUES ($C1, $P1, $T1, 'Cartea 1', ARRAY['T1']), ($C2, $P2, $T1, 'Cartea 2', ARRAY['T1']),
-  ($C3, $P3, $T1, 'Cartea 3', ARRAY['T1']), ($C4, $P4, $T1, 'Cartea 4', ARRAY['T1']), ($C5, $P5, $T1, 'Cartea 5', ARRAY['T1']);
+  ($C3, $P3, $T1, 'Cartea 3', ARRAY['T1']), ($C4, $P4, $T1, 'Cartea 4', ARRAY['T1']), ($C5, $P5, $T1, 'Cartea 5', ARRAY['T1']), ($C6, $P6, $T1, 'Cartea 6', ARRAY['T1']);
 SQL
-ok $? "fixturile (ED / ED2, proiectele, template-ul cu 3 pozitii, cartile C1..C5)"
+ok $? "fixturile (ED / ED2, proiectele, template-ul cu 3 pozitii, cartile C1..C6)"
+astept 6 "$(q "SELECT count(*) FROM public.ctc_carti WHERE id IN ($C1, $C2, $C3, $C4, $C5, $C6)")" "cele 6 carti ale probei exista (C6 = c_lock_carte_vs_direct)"
 [ "$esec" = 0 ] || exit 1
 
 # ── sesiunea A (coproc), sesiunile B (fundal), observatorul ──
@@ -259,6 +263,10 @@ bariera() {
 }
 randuri() { q "SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $1"; }
 dubluri() { q "SELECT count(*) FROM (SELECT 1 FROM public.ctc_documente_carte WHERE carte_id = $1 AND template_pozitie_id IS NOT NULL GROUP BY carte_id, template_pozitie_id, tronson HAVING count(*) > 1) z"; }
+
+# c_lock_carte_vs_direct și c_template_vs_rpc (r1) și c_rand_pierdut (r2) au fost adăugate după runda 1: `set -u` oprește scriptul la prima variabilă nedefinită,
+# așa că fiecare variabilă folosită de un scenariu e verificată aici, înaintea scenariilor (bash -n nu vede variabilele nedefinite; Jakarinos r2 P1)
+for v in U_ED U_ED2 P1 P2 P3 P4 P5 P6 PX PV T1 PG PT PO C1 C2 C3 C4 C5 C6; do [ -n "${!v:-}" ] || { echo "refuz: variabila $v a probei nu e definita" >&2; exit 2; }; done
 
 # ── c_mig_nowait_doc ──
 echo "c_mig_nowait_doc: A insereaza un rand de checklist NECOMIS (ROW EXCLUSIVE pe ctc_documente_carte); B ruleaza migrarea → 55P03 imediat (LOCK NOWAIT), nimic schimbat"
@@ -401,6 +409,23 @@ echo "c_template_vs_rpc: A completeaza C1 NECOMIS (pozitiile template-ului FOR S
   inchideA
   astept '3|1' "$(q "SELECT (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C1) || '|' || (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C1 AND template_pozitie_id = $PT AND tronson = 'T1')")" "randurile lui A = cele 3 validate (pozitia pe T1 inclusa)"
   q "UPDATE public.ctc_template_pozitii SET repetabil = true WHERE id = $PT;" > /dev/null; ok $? "pozitia redevine repetabila"
+}
+
+# ── c_rand_pierdut (garda L12 pe PG17 real) ──
+echo "c_rand_pierdut: un trigger BEFORE INSERT strain inghite randul pe tronson; completarea C4 (are deja pozitia generala) → P0001, nimic scris (C4 ramane cu 1 rand)"
+{
+  astept 1 "$(randuri $C4)" "inainte: C4 are exact 1 rand (pozitia generala din c_direct_dublu)"
+  q "CREATE FUNCTION public.cp_pierde_rand() RETURNS trigger LANGUAGE plpgsql AS \$t\$ BEGIN IF NEW.tronson IS NOT NULL THEN RETURN NULL; END IF; RETURN NEW; END \$t\$;
+     CREATE TRIGGER cp_pierde_rand BEFORE INSERT ON public.ctc_documente_carte FOR EACH ROW EXECUTE FUNCTION public.cp_pierde_rand();" > /dev/null
+  ok $? "trigger-ul strain care inghite randurile pe tronson e pus"
+  pornesteB rp "$(ca $U_ED)" "$(compl_sql $C4)"
+  asteaptaBtoate; rezB rp; astept P0001 "$B_STARE" "B: completarea cu un rand pierdut → P0001 (garda L12: fiecare pozitie ceruta trebuie sa existe)"
+  contine 'nu a putut scrie toate pozițiile cerute' "$B_MSG" "B: mesajul garzii L12"
+  astept '1|0' "$(q "SELECT (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C4) || '|' || (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C4 AND template_pozitie_id = $PO)")" "nimic scris: C4 ramane cu 1 rand, pozitia optionala (care trecea de trigger) NU a ramas"
+  q "DROP TRIGGER cp_pierde_rand ON public.ctc_documente_carte; DROP FUNCTION public.cp_pierde_rand();" > /dev/null; ok $? "trigger-ul strain e scos"
+  pornesteB rp2 "$(ca $U_ED)" "$(compl_sql $C4)"
+  asteaptaBtoate; rezB rp2; astept 00000 "$B_STARE" "B: fara trigger, aceeasi completare trece"
+  astept '2|3' "$B_REZULTAT" "B: 2 inserate (pozitia generala exista), 3 existente"
 }
 
 # ── c_creare_v2 (sanity pe PG17 real) ──

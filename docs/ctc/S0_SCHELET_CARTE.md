@@ -550,4 +550,6 @@ cunoască pe ale primei).
   mutanți (comportamentali / structurali / pe gărzi). Concurența (cluster dispensabil): `supabase/tests/20270206a_…_concurenta.sh` — migrarea NOWAIT sub un rând de
   checklist necomis / sub o citire a implicitelor necomisă, migrarea nu blochează citirea checklist-ului, revenirea NOWAIT, două completări simultane (0 inserate,
   fără dubluri), completarea vs inserarea directă (23505), două inserări directe (ROLLBACK → a doua trece), accesul retras cât completarea așteaptă (42501 generic),
-  crearea pe profil = implicitele v2.
+  cartea ținută FOR NO KEY UPDATE nu blochează verificarea FK a unei inserări directe (fără ciclu), FOR SHARE pe pozițiile sursă blochează UPDATE-ul lor cât
+  completarea e necomisă, garda L12 pe PG real (un trigger străin înghite un rând → P0001, nimic scris), crearea pe profil = implicitele v2. Garda L12 e probată
+  și comportamental în PGlite (originalul refuză atomic; mutantul fără RAISE lasă succes parțial și e prins).
