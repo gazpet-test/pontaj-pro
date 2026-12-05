@@ -48,6 +48,15 @@ END $pre$;
 
 LOCK TABLE public.ctc_config_implicite, public.ctc_documente_carte IN ACCESS EXCLUSIVE MODE NOWAIT;
 
+-- definiția LIVRATĂ a vederii (textul din migrare), ca vedere temporară: deparsarea ei pe ACEST server se compară cu deparsarea vederii din bază (aceeași
+-- versiune de PostgreSQL de ambele părți, deci fără constantă md5 calculată pe PG 18; Jakarinos r1 P1-3: o migrare ulterioară care schimbă doar SELECT-ul,
+-- păstrând coloanele și opțiunile, trebuie să oprească revenirea)
+CREATE TEMP VIEW rev_20270206a_vedere_livrata AS
+  SELECT DISTINCT ON (i.profil_versiune_id) i.profil_versiune_id, i.numerotare, i.plansa_pvla, i.forma_tabel_sudura, i.locul_probelor, i.cuplari_dupa_proba_finala,
+         i.inchidere_dupa_proba_finala, i.locul_etalonarilor, i.isc_pe_fd, i.informare_autoritati, i.pachet_proba, i.pachet_lansare, i.volume, i.sursa, i.versiune
+    FROM public.ctc_config_implicite i
+   ORDER BY i.profil_versiune_id, i.versiune DESC;
+
 DO $stare$
 DECLARE r record; v_are jsonb; v_rau text; v_necunoscute text; v_n bigint; v_col text; v_cst text; v_idx text; v_v1 jsonb;
   v_straine constant text[] := ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
@@ -131,7 +140,7 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270206a (generate de scripts/pglite/test_ctc_implicite_v2_local.mjs --scrie-detalii; corp_md5 = textul migrării)
       ('fn_ctc_carte_creeaza(uuid,bigint,bigint,bigint,bigint,text,text,text,date,text,text,text[])', 'fn_ctc_carte_creeaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', 'f0a16caddd73d4d765db9253c054b7bb')),
-      ('fn_ctc_checklist_completeaza(bigint,jsonb)', 'fn_ctc_checklist_completeaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '14985894c196e9f016336b57ca074bbc'))
+      ('fn_ctc_checklist_completeaza(bigint,jsonb)', 'fn_ctc_checklist_completeaza', jsonb_build_object('tip', 'f', 'limbaj', 'plpgsql', 'definer', 'true', 'volatil', 'v', 'strict', 'false', 'leakproof', 'false', 'proprietar', 'postgres', 'config', 'search_path=public, pg_temp', 'intoarce', 'jsonb', 'acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'corp_md5', '0fdec62f8f120a7b7d457f1418f2dfed'))
       -- <<< DETALII 20270206a
     ) v(fn, nume, livrat) LOOP
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = r.nume) <> 1
@@ -157,7 +166,11 @@ BEGIN
       RAISE EXCEPTION '20270206a revenire: starea nu e cea din 20270206a (%): %; nimic schimbat', r.nume, v_rau;
     END IF;
   END LOOP;
-  -- vederea (security_invoker, coloanele tabelului, drepturile), indexul unic (UNIQUE / NULLS NOT DISTINCT / coloane / predicat), trigger-ele EXACT cele 5 (20270204b)
+  -- vederea (security_invoker, coloanele tabelului, drepturile, DEFINIȚIA = cea livrată, deparsată pe același server), indexul unic (UNIQUE / NULLS NOT
+  -- DISTINCT / coloane / predicat), trigger-ele EXACT cele 5 (20270204b)
+  IF pg_get_viewdef(to_regclass('public.v_ctc_config_implicite_active')) IS DISTINCT FROM pg_get_viewdef(to_regclass('pg_temp.rev_20270206a_vedere_livrata')) THEN
+    RAISE EXCEPTION '20270206a revenire: definitia vederii v_ctc_config_implicite_active nu e cea livrata (schimbata de o migrare ulterioara: se revine intai ea); nimic schimbat';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.v_ctc_config_implicite_active') AND c.relkind = 'v' AND pg_get_userbyid(c.relowner) = 'postgres'
                    AND c.reloptions::text[] = ARRAY['security_invoker=on']
                    AND NOT has_table_privilege('anon', c.oid, 'SELECT') AND NOT has_table_privilege('service_role', c.oid, 'SELECT') AND has_table_privilege('authenticated', c.oid, 'SELECT'))
@@ -361,6 +374,7 @@ BEGIN
 END $f$;
 COMMENT ON FUNCTION public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bigint, text, text, text, date, text, text, text[]) IS 'CTC: creează cartea tehnică (F1) și, pe un profil cu implicite, configurația v1 (fn_ctc_config_noua) și regulile PVLA v1 (fn_ctc_pvla_reguli_noua, doar cu proiect) din implicitele profilului, atomic, cu motivul „implicitele profilului <cod> v<n>” și autorul = creatorul. Cheie de intenție (retry = același rezultat, și după dezactivarea template-ului / retragerea profilului; altă cerere = CT409). Fără profil / fără implicite / fără proiect = carte fără configurație și fără reguli (motivele în răspuns). Dreptul = politica de INSERT ctc_carti + accesul la proiect (+ scrierea CTC cu profil); refuz generic 42501. Întoarce jsonb (carte, configuratie_id, reguli_id, motiv, lipsuri). 20270204b.';
 DROP VIEW public.v_ctc_config_implicite_active;
+DROP VIEW pg_temp.rev_20270206a_vedere_livrata;
 -- rândul v2 (seed-ul 20270206a): trigger-ul de refuz scos și repus IDENTIC în jurul singurei ștergeri (verificată: exact un rând)
 DROP TRIGGER trg_ctc_config_implicite_fara_modificare ON public.ctc_config_implicite;
 DO $del$

@@ -218,6 +218,9 @@ ALTER TABLE public.ctc_config_implicite ENABLE TRIGGER trg_ctc_config_implicite_
 // două rânduri de checklist pe aceeași cheie (dubluri existente în producție): migrarea trebuie să refuze (preflight), nimic schimbat
 const DUBLURI = `INSERT INTO public.ctc_documente_carte (carte_id, template_pozitie_id, tronson, categorie, denumire_document, ordine) VALUES (1, 1, NULL, 'Cat', 'Dublura', 10), (1, 1, NULL, 'Cat', 'Dublura', 10);`
 const PROFIL = '(SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = \'transgaz\' AND v.versiune = 1)'
+// SELECT-ul livrat al vederii (din textul migrării) și o definiție schimbată doar în SELECT (prima versiune, nu ultima): coloane / opțiuni / drepturi identice
+const SEL_VEDERE = (() => { const i = MIG.indexOf('  SELECT DISTINCT ON (i.profil_versiune_id)'); return MIG.slice(i, MIG.indexOf('versiune DESC;', i) + 'versiune DESC;'.length) })()
+const VEDERE_ASC = 'CREATE OR REPLACE VIEW public.v_ctc_config_implicite_active WITH (security_invoker = on) AS ' + SEL_VEDERE.replace('ORDER BY i.profil_versiune_id, i.versiune DESC;', 'ORDER BY i.profil_versiune_id, i.versiune ASC;')
 const CRE = (cheie, proiect, den = 'Cartea proba', profil = PROFIL) =>
   `SELECT public.fn_ctc_carte_creeaza('${cheie}'::uuid, ${profil}, ${proiect}, NULL, (SELECT min(id) FROM public.ctc_templates WHERE activ), '${den}', NULL, NULL, NULL, NULL, NULL, ARRAY['T1']::text[]) AS r`
 const COMPL = (carte, poz = `'[{"template_pozitie_id": 1, "tronson": null, "ordine": 10000}, {"template_pozitie_id": 2, "tronson": "T1", "ordine": 600010}]'::jsonb`) =>
@@ -269,7 +272,12 @@ const LOCK_REV = 'LOCK TABLE public.ctc_config_implicite, public.ctc_documente_c
   const st = structuraRpc(MIG), stv = structuraRpc(REV)
   ok(st.ok && stv.ok, `fn_ctc_carte_creeaza (migrare și revenire): PRE (3 refuzuri generice) → ÎNCADRARE → cheia → RETRY → FINAL → RETURN → handler EXACT, ca în 20270204b (${st.poz} / ${stv.poz})`)
   const sc = structuraCompl(MIG)
-  ok(sc.ok, `fn_ctc_checklist_completeaza: PRE (2 refuzuri generice: dreptul, cartea / accesul) → ÎNCADRARE imediat după (nimic care așteaptă / scrie înainte) → validări → cartea FOR UPDATE → INSERT ON CONFLICT pe indexul parțial → FINAL (proiectul cărții) → RETURN → handler EXACT (aceeași condiție ca FINAL) înaintea END (${sc.poz})`)
+  ok(sc.ok, `fn_ctc_checklist_completeaza: PRE (2 refuzuri generice: dreptul, cartea / accesul) → ÎNCADRARE imediat după (nimic care așteaptă / scrie înainte) → forma → cartea FOR NO KEY UPDATE (fără FOR UPDATE nicăieri) → pozițiile sursă FOR SHARE ORDER BY id → validarea pe ele → INSERT ON CONFLICT pe indexul parțial → verificarea L12 → FINAL (proiectul cărții) → RETURN → handler EXACT (aceeași condiție ca FINAL) înaintea END (${sc.poz})`)
+  // CREATE TEMP VIEW al revenirii = EXACT textul SELECT-ului vederii din migrare (deparsarea pe același server se compară în $stare$)
+  const selView = t => { const i = t.indexOf('  SELECT DISTINCT ON (i.profil_versiune_id)'); return t.slice(i, t.indexOf('versiune DESC;', i) + 'versiune DESC;'.length) }
+  ok(selView(MIG).length > 200 && selView(MIG) === selView(REV) && /^CREATE TEMP VIEW rev_20270206a_vedere_livrata AS$/m.test(REV) && /^DROP VIEW pg_temp\.rev_20270206a_vedere_livrata;$/m.test(REV)
+    && REV.indexOf('CREATE TEMP VIEW') > REV.indexOf(LOCK_REV) && REV.indexOf('CREATE TEMP VIEW') < REV.indexOf('DO $stare$'),
+    'revenirea: vederea temporară cu definiția LIVRATĂ (același SELECT ca în migrare), creată după LOCK și înaintea $stare$, scoasă la final')
   // corpul fn_ctc_carte_creeaza: revenirea = 20270204b VERBATIM (bloc + comentariu); migrarea = 20270204b + DOAR schimbările marcate 20270206a
   const blocVechi = bloc(MIGS[NUME_IMPL], 'fn_ctc_carte_creeaza'), blocRev = bloc(REV, 'fn_ctc_carte_creeaza'), blocNou = bloc(MIG, 'fn_ctc_carte_creeaza')
   const comVechi = linieComentariu(MIGS[NUME_IMPL], 'COMMENT ON FUNCTION public.fn_ctc_carte_creeaza('), comRev = linieComentariu(REV, 'COMMENT ON FUNCTION public.fn_ctc_carte_creeaza(')
@@ -311,21 +319,27 @@ function structuraCompl(text) {
   if (!b) return { ok: false, poz: 'lipsa' }
   const rpc = b.split('\n')
   const iInc = rpc.findIndex(l => l.startsWith('  -- >>> ÎNCADRARE fn_ctc_checklist_completeaza')), iBegin = rpc.findIndex((l, n) => n > iInc && l === '  BEGIN')
-  const iLock = rpc.findIndex(l => l === '  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR UPDATE;')
+  // cartea FOR NO KEY UPDATE (nu FOR UPDATE: verificarea FK a unei inserări directe concurente nu trebuie să aștepte cartea — ciclul din review r1), apoi
+  // pozițiile sursă FOR SHARE (ORDER BY id) ÎNAINTEA validării, apoi INSERT ON CONFLICT, apoi verificarea L12 (fiecare poziție cerută există), apoi FINAL
+  const iLock = rpc.findIndex(l => l === '  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR NO KEY UPDATE;')
+  const iShare = rpc.findIndex(l => l === "  PERFORM 1 FROM public.ctc_template_pozitii t WHERE t.id IN (SELECT (x ->> 'template_pozitie_id')::bigint FROM jsonb_array_elements(p_pozitii) x) ORDER BY t.id FOR SHARE;")
+  const iValid = rpc.findIndex(l => l.startsWith('  FOR r IN SELECT x.template_pozitie_id, x.tronson, t.id AS t_id, t.repetabil'))
   const iIns = rpc.findIndex(l => l === '               ON CONFLICT (carte_id, template_pozitie_id, tronson) WHERE template_pozitie_id IS NOT NULL DO NOTHING')
+  const iL12 = rpc.findIndex(l => l === '  IF (SELECT count(*) FROM jsonb_to_recordset(p_pozitii) AS x(template_pozitie_id bigint, tronson text, ordine integer)')
   const iFinal = rpc.findIndex(l => l.startsWith('  -- FINAL:')), iRet = rpc.findIndex((l, n) => n > iFinal && l.startsWith('  RETURN jsonb_build_object('))
   const iHandler = rpc.findIndex(l => l === '  EXCEPTION WHEN OTHERS THEN'), iEnd = rpc.findIndex(l => l === 'END $f$;')
-  const asteaptaInainte = rpc.slice(0, iBegin).filter(l => /\bFOR (UPDATE|SHARE|KEY SHARE)\b|^\s*(LOCK|INSERT|UPDATE|DELETE)\b|pg_advisory/i.test(l.replace(/--.*$/, '')))
+  const faraForUpdate = !rpc.some(l => /\bFOR UPDATE\b/.test(l.replace(/--.*$/, '')))
+  const asteaptaInainte = rpc.slice(0, iBegin).filter(l => /\bFOR (UPDATE|NO KEY UPDATE|SHARE|KEY SHARE)\b|^\s*(LOCK|INSERT|UPDATE|DELETE)\b|pg_advisory/i.test(l.replace(/--.*$/, '')))
   const pre = rpc.slice(0, iInc)
   const preOk = pre.filter(l => /RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501'/.test(l)).length === 2
     && pre.some(l => l === '  IF NOT public.fn_ctc_carte_creare_drept() THEN') && pre.some(l => l === '  IF v_c.id IS NULL OR NOT coalesce(public.fn_executie_proiect_permis(v_c.proiect_id, false), false) THEN')
     && pre.some(l => l === '  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id;')
   const cond = (rpc.slice(iFinal, iRet + 1).join('\n').match(/IF (NOT coalesce\(public\.fn_ctc_carte_creare_drept\(\), false\)[\s\S]*?) THEN\n/) || [])[1]
   const handlerAsteptat = ['  EXCEPTION WHEN OTHERS THEN', `    IF ${cond} THEN`, "      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';", '    END IF;', '    RAISE;', '  END;', '  -- <<< ÎNCADRARE fn_ctc_checklist_completeaza'].join('\n')
-  const okS = iInc > 0 && iBegin === iInc + 1 && asteaptaInainte.length === 0 && preOk && iLock > iBegin && iIns > iLock && iFinal > iIns && iRet === iFinal + 5
-    && iHandler > iRet && iEnd === iHandler + handlerAsteptat.split('\n').length && !!cond && cond.includes('fn_executie_proiect_permis(v_c.proiect_id, false)')
+  const okS = iInc > 0 && iBegin === iInc + 1 && asteaptaInainte.length === 0 && preOk && iLock > iBegin && iShare > iLock && iValid > iShare && iIns > iValid && iL12 > iIns && iFinal > iL12 && iRet === iFinal + 5
+    && faraForUpdate && iHandler > iRet && iEnd === iHandler + handlerAsteptat.split('\n').length && !!cond && cond.includes('fn_executie_proiect_permis(v_c.proiect_id, false)')
     && rpc.slice(iHandler, iEnd).join('\n') === handlerAsteptat
-  return { ok: okS, poz: [iInc, iBegin, iLock, iIns, iFinal, iRet, iHandler, iEnd].join('/') }
+  return { ok: okS, poz: [iInc, iBegin, iLock, iShare, iValid, iIns, iL12, iFinal, iRet, iHandler, iEnd].join('/') }
 }
 // diferența pe linii față de blocul 20270204b: liniile scoase = EXACT cele 4 înlocuite; liniile adăugate = toate marcate „20270206a” sau în blocurile >>> / <<< 20270206a
 function diferentaCreeaza(nou, vechi) {
@@ -594,6 +608,13 @@ await refuzMig('o vedere cu numele implicitelor active există deja', `CREATE VI
     'revenirea cu o coloană nouă (cu date prin DEFAULT) pe implicite = refuz pe structură, coloana păstrată: ' + (vC.eroare || 'APLICAT').slice(0, 110))
   await db.exec('ALTER TABLE public.ctc_config_implicite DROP COLUMN observatii')
   ok(await stare(db) === s0i, 'după curățenia probei coloanei noi: starea de dinainte')
+  // definiția vederii schimbată de o migrare ulterioară (aceleași coloane, opțiuni, drepturi; doar SELECT-ul) = revenirea refuză; pusă la loc = starea de dinainte
+  await db.exec(VEDERE_ASC)
+  const s0v = await stare(db)
+  const vV2 = await revino(db)
+  ok(!vV2.ok && /definitia vederii v_ctc_config_implicite_active nu e cea livrata/.test(vV2.eroare) && await stare(db) === s0v, 'revenirea cu definiția vederii schimbată (doar SELECT-ul) = refuz, nimic schimbat: ' + (vV2.eroare || 'APLICAT').slice(0, 110))
+  await db.exec('CREATE OR REPLACE VIEW public.v_ctc_config_implicite_active WITH (security_invoker = on) AS ' + SEL_VEDERE)
+  ok(await stare(db) === s0i, 'după punerea la loc a definiției vederii: starea de dinainte')
   await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ctc_checklist_completeaza(p_carte_id bigint, p_pozitii jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`)
   const s3 = await stare(db)
   const v3 = await revino(db)
@@ -661,6 +682,14 @@ await mutantComportamental('conținutul din cerere în loc de template (categori
   ok(!structuraCompl(t).ok, 'mutant RPC completare cu lock ÎNAINTEA încadrării (așteaptă înaintea refuzului generic): prins de verificarea structurii')
   const t2 = aplica(MIG, [[HANDLER, "  EXCEPTION WHEN OTHERS THEN\n    IF NOT coalesce(public.fn_ctc_carte_creare_drept(), false) THEN\n      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';\n    END IF;\n    RAISE;\n  END;\n"]])
   ok(!structuraCompl(t2).ok, 'mutant handlerul fără condiția accesului la proiect (≠ FINAL): prins de verificarea structurii')
+  // intercalările cu două sesiuni (poziția sursă editată între validare și copiere; inserarea directă vs FOR UPDATE) nu se pot proba pe o conexiune: le prinde
+  // verificarea structurii (textul) aici și scriptul de concurență pe cluster (c_template_vs_rpc, c_lock_carte_vs_direct)
+  const t5 = aplica(MIG, [['  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR NO KEY UPDATE;', '  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR UPDATE;']])
+  ok(!structuraCompl(t5).ok, 'mutant cartea FOR UPDATE în loc de FOR NO KEY UPDATE (ciclu cu verificarea FK a inserării directe): prins de verificarea structurii')
+  const t6 = aplica(MIG, [["  PERFORM 1 FROM public.ctc_template_pozitii t WHERE t.id IN (SELECT (x ->> 'template_pozitie_id')::bigint FROM jsonb_array_elements(p_pozitii) x) ORDER BY t.id FOR SHARE;\n", '']])
+  ok(!structuraCompl(t6).ok, 'mutant fără FOR SHARE pe pozițiile sursă (editabile între validare și copiere): prins de verificarea structurii')
+  const t7 = aplica(MIG, [["    RAISE EXCEPTION 'ctc: completarea checklist-ului nu a putut scrie toate pozițiile cerute (nimic păstrat)' USING ERRCODE = 'P0001';\n", "    NULL;\n"]])
+  ok(structuraCompl(t7).ok && !new RegExp("RAISE EXCEPTION 'ctc: completarea checklist-ului nu a putut scrie toate pozițiile cerute").test(t7), 'martor: verificarea L12 (fiecare poziție cerută există după INSERT) e în text; scoaterea RAISE-ului ei nu e prinsă de structură → acoperită de c_template_vs_rpc pe cluster')
   const t4 = aplica(MIG, [["  IF v_den = '' OR length(v_den) > 300 OR v_den ~ '[[:cntrl:]]' THEN", "  IF v_den = '' OR length(v_den) > 301 OR v_den ~ '[[:cntrl:]]' THEN"]])
   ok(!diferentaCreeaza(bloc(t4, 'fn_ctc_carte_creeaza'), bloc(MIGS[NUME_IMPL], 'fn_ctc_carte_creeaza')).ok, 'mutant: o linie NEMARCATĂ schimbată în corpul 20270204b al fn_ctc_carte_creeaza: prinsă de verificarea VERBATIM')
 }
@@ -700,6 +729,7 @@ const SCEN = {
   revDepinde: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE VIEW public.zz_vedere AS SELECT * FROM public.v_ctc_config_implicite_active;`); return revino(db, t) },
   revImpl3: async (db, t) => { await livreaza(db, MIG); await db.exec(IMPLICITE_V3); return revino(db, t) },
   revColoana: async (db, t) => { await livreaza(db, MIG); await db.exec(COLOANA_NOUA); return revino(db, t) },
+  revVedere: async (db, t) => { await livreaza(db, MIG); await db.exec(VEDERE_ASC); return revino(db, t) },
 }
 for (const [eticheta, fisier, inl, scenariu] of [
   ['P1 migrare: fără garda AMPRENTA_GLOBALA', 'mig', [["    RAISE EXCEPTION '20270206a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';\n", '']], 'faraL15'],
@@ -712,6 +742,7 @@ for (const [eticheta, fisier, inl, scenariu] of [
   ['R2 revenire: fără verificarea dependențelor', 'rev', [["    RAISE EXCEPTION '20270206a revenire: alte obiecte depind de vederea / RPC-ul / indexul 20270206a; nimic schimbat';", '    NULL;']], 'revDepinde'],
   ['R3 revenire: fără compararea implicitelor cu v1 + v2 (v3 ar rămâne pe cheia lui v1)', 'rev', [["    RAISE EXCEPTION '20270206a revenire: implicitele nu sunt exact v1 (20270204b) + v2 (20270206a) (% randuri; versiuni noi dintr-o migrare ulterioara se revin intai); nimic schimbat', v_n;", '    NULL;']], 'revImpl3'],
   ['R4 revenire: fără verificarea structurii tabelelor (coloana nouă ar rămâne)', 'rev', [["      RAISE EXCEPTION '20270206a revenire: structura tabelului % nu e cea livrata (coloane / constrangeri / indexuri schimbate de o migrare ulterioara: se revine intai ea); nimic schimbat', r.t;", '      NULL;']], 'revColoana'],
+  ['R5 revenire: fără compararea definiției vederii (o vedere redefinită ar fi ștearsă)', 'rev', [["    RAISE EXCEPTION '20270206a revenire: definitia vederii v_ctc_config_implicite_active nu e cea livrata (schimbata de o migrare ulterioara: se revine intai ea); nimic schimbat';", '    NULL;']], 'revVedere'],
 ]) {
   const orig = fisier === 'mig' ? MIG : REV
   let ro, rm

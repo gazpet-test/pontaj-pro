@@ -30,8 +30,10 @@
 --       steagul can_access_ctc = fn_ctc_carte_creare_drept, aceeași expresie ca ctc_carti_insert — paritatea e verificată în $pre$ pe deparsare) + accesul la
 --       proiectul cărții (fn_executie_proiect_permis(proiect, false); fără proiect = doar conturile nerestrânse, convenția 20270130b). Refuz generic 42501,
 --       fără oracol (carte inexistentă = carte nepermisă). Tiparul PRE → ÎNCADRARE → FINAL → handler (20270130b / 20270204b).
---   Lock-uri (L01 / L06): RPC-ul = cartea FOR UPDATE (părintele, ÎNTÂI) → KEY SHARE pe pozițiile template-ului (FK la INSERT) → INSERT ctc_documente_carte
---     (indexul unic poate aștepta o inserare necomisă a aceleiași poziții). Aceeași ordine ca fn_ctc_config_noua (cartea FOR UPDATE întâi): fără ciclu.
+--   Lock-uri (L01 / L06): RPC-ul = cartea FOR NO KEY UPDATE (părintele, ÎNTÂI; NO KEY, ca verificarea FK — KEY SHARE — a unei inserări directe concurente să
+--     nu aștepte cartea cât RPC-ul așteaptă intrarea ei din index: ciclul din review r1) → pozițiile SURSĂ ale template-ului FOR SHARE, ORDER BY id (editarea /
+--     mutarea / ștergerea lor e blocată de la validare până după copiere) → INSERT ctc_documente_carte (indexul unic poate aștepta o inserare necomisă a aceleiași
+--     poziții, care nu mai așteaptă nimic de la noi). Aceeași ordine ca fn_ctc_config_noua (cartea întâi): fără ciclu.
 --     Migrarea: 2 LOCK-uri statice NOWAIT — ACCESS EXCLUSIVE pe ctc_config_implicite (ALTER TABLE: coloana + PK; 1 rând), SHARE ROW EXCLUSIVE pe
 --     ctc_documente_carte (CREATE INDEX cere SHARE; preflight-ul pe dubluri sub lock, L14); ocupat = 55P03, nimic schimbat. Plafonul standard 5000.
 -- Date: niciun rând existent nu e modificat sau șters: ctc_config_implicite v1 rămâne (primește versiune = 1 prin DEFAULT la ADD COLUMN, apoi DEFAULT-ul
@@ -506,8 +508,8 @@ COMMENT ON FUNCTION public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bi
 CREATE UNIQUE INDEX ctc_documente_carte_template_unitate_uq ON public.ctc_documente_carte (carte_id, template_pozitie_id, tronson) NULLS NOT DISTINCT WHERE template_pozitie_id IS NOT NULL;
 COMMENT ON INDEX public.ctc_documente_carte_template_unitate_uq IS '[CTC] O singură poziție din template pe (carte, poziție, unitate); NULL = poziția generală. Garanția pe server a completării checklist-ului (fn_ctc_checklist_completeaza, ON CONFLICT DO NOTHING). 20270206a.';
 
--- ─── 7. RPC-ul de completare a checklist-ului (SECURITY DEFINER, proprietar postgres). Ordinea lock-urilor (L06): cartea FOR UPDATE (părintele, întâi;
---     aceeași ordine ca fn_ctc_config_noua) → KEY SHARE pe pozițiile template-ului (FK) → INSERT ctc_documente_carte (indexul unic). PRE → ÎNCADRARE →
+-- ─── 7. RPC-ul de completare a checklist-ului (SECURITY DEFINER, proprietar postgres). Ordinea lock-urilor (L06): cartea FOR NO KEY UPDATE (părintele, întâi;
+--     aceeași ordine ca fn_ctc_config_noua) → pozițiile sursă ale template-ului FOR SHARE (ORDER BY id) → INSERT ctc_documente_carte (indexul unic). PRE → ÎNCADRARE →
 --     FINAL → handler (20270130b / 20270204b). Idempotent prin construcție: ON CONFLICT DO NOTHING pe indexul parțial; retry = 0 inserate. ──────────
 CREATE FUNCTION public.fn_ctc_checklist_completeaza(p_carte_id bigint, p_pozitii jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -545,14 +547,20 @@ BEGIN
   IF (SELECT count(*) FROM jsonb_array_elements(p_pozitii) x) <> (SELECT count(DISTINCT (x ->> 'template_pozitie_id') || '|' || coalesce(x ->> 'tronson', '')) FROM jsonb_array_elements(p_pozitii) x) THEN
     RAISE EXCEPTION 'ctc: cererea are aceeași poziție din template pe aceeași unitate de două ori' USING ERRCODE = '22023';
   END IF;
-  -- lock-ul părintelui (L01): cartea FOR UPDATE, apoi starea ei (template-ul, unitățile) și pozițiile cerute
-  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR UPDATE;
+  -- lock-ul părintelui (L01): cartea FOR NO KEY UPDATE (serializează completările între ele, dar LASĂ verificarea FK — KEY SHARE — a unei inserări directe
+  -- concurente: cu FOR UPDATE, o inserare directă a aceleiași poziții ar ține intrarea din index și ar aștepta cartea, iar RPC-ul ar aștepta intrarea → ciclu;
+  -- Jakarinos r1 P1-2), apoi starea ei (template-ul, unitățile) și pozițiile cerute
+  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR NO KEY UPDATE;
   IF v_c.id IS NULL THEN
     RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';
   END IF;
   IF v_c.template_id IS NULL THEN
     RAISE EXCEPTION 'ctc: cartea nu are template (checklist-ul se completează doar din template)' USING ERRCODE = '22023';
   END IF;
+  -- pozițiile SURSĂ ale template-ului, blocate FOR SHARE (ORDER BY id, L06) ÎNAINTEA validării și ținute până după copiere: o editare / mutare pe alt
+  -- template / ștergere concurentă a unei poziții (UPDATE / DELETE direct, permise de politici) nu mai poate intra între validare și INSERT (Jakarinos r1 P1-1;
+  -- L03: sursa derivării nu se schimbă sub noi); o poziție ștearsă înaintea lock-ului nu e găsită mai jos → 22023
+  PERFORM 1 FROM public.ctc_template_pozitii t WHERE t.id IN (SELECT (x ->> 'template_pozitie_id')::bigint FROM jsonb_array_elements(p_pozitii) x) ORDER BY t.id FOR SHARE;
   -- fiecare poziție cerută: a template-ului cărții; unitatea = una din unitățile cărții (sau niciuna); o poziție nerepetabilă nu are unitate
   FOR r IN SELECT x.template_pozitie_id, x.tronson, t.id AS t_id, t.repetabil
              FROM jsonb_to_recordset(p_pozitii) AS x(template_pozitie_id bigint, tronson text, ordine integer)
@@ -577,6 +585,12 @@ BEGIN
                ON CONFLICT (carte_id, template_pozitie_id, tronson) WHERE template_pozitie_id IS NOT NULL DO NOTHING
                RETURNING id)
   SELECT count(*)::integer, array_agg(id ORDER BY id) INTO v_n, v_ids FROM ins;
+  -- L12: nimic nu dispare tăcit — FIECARE poziție cerută există acum pe carte (inserată aici sau deja prezentă); altfel eroare, nu succes parțial
+  IF (SELECT count(*) FROM jsonb_to_recordset(p_pozitii) AS x(template_pozitie_id bigint, tronson text, ordine integer)
+       WHERE EXISTS (SELECT 1 FROM public.ctc_documente_carte d WHERE d.carte_id = v_c.id AND d.template_pozitie_id = x.template_pozitie_id AND d.tronson IS NOT DISTINCT FROM x.tronson))
+     <> jsonb_array_length(p_pozitii) THEN
+    RAISE EXCEPTION 'ctc: completarea checklist-ului nu a putut scrie toate pozițiile cerute (nimic păstrat)' USING ERRCODE = 'P0001';
+  END IF;
   SELECT count(*)::integer INTO v_dupa FROM public.ctc_documente_carte d WHERE d.carte_id = v_c.id AND d.template_pozitie_id IS NOT NULL;
   -- FINAL: înaintea rezultatului, după toate lock-urile și scrierile, dreptul și accesul la proiectul EFECTIV al cărții REVERIFICATE (retrase în timpul
   -- cererii = 42501, totul anulat)

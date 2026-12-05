@@ -502,13 +502,17 @@ cunoască pe ale primei).
   e determinat de stare). Răspunsul: `carte_id`, `cerute`, `inserate`, `existente_template`, `ids`. **Dreptul** = EXACT regula politicii de INSERT pe
   `ctc_documente_carte` (20260930h: owner sau steagul `can_access_ctc` = `fn_ctc_carte_creare_drept`; `$pre$` verifică pe deparsare că WITH CHECK-ul ei e identic cu cel
   al `ctc_carti_insert`) + accesul la proiectul cărții (`fn_executie_proiect_permis(proiect, false)`; fără proiect = doar conturile nerestrânse). Refuz generic 42501,
-  fără oracol (carte inexistentă = carte nepermisă; dreptul înaintea validărilor). **Lock-uri** (L01 / L06): cartea `FOR UPDATE` (părintele, întâi — aceeași ordine ca
-  `fn_ctc_config_noua`) → KEY SHARE pe pozițiile template-ului (FK) → INSERT (indexul unic așteaptă o inserare necomisă a aceleiași poziții). PRE → ÎNCADRARE →
-  FINAL → handler (accesul retras în timpul cererii = 42501, nimic scris).
+  fără oracol (carte inexistentă = carte nepermisă; dreptul înaintea validărilor). **Lock-uri** (L01 / L06): cartea `FOR NO KEY UPDATE` (părintele, întâi — aceeași
+  ordine ca `fn_ctc_config_noua`; NO KEY, ca verificarea FK a unei inserări directe concurente — KEY SHARE — să nu aștepte cartea cât RPC-ul așteaptă intrarea ei din
+  index: ciclul semnalat de Jakarinos r1) → pozițiile SURSĂ ale template-ului `FOR SHARE`, `ORDER BY id`, înaintea validării și ținute până după copiere (editarea /
+  mutarea / ștergerea lor concurentă nu mai intră între validare și INSERT; L03) → INSERT (indexul unic așteaptă o inserare necomisă a aceleiași poziții). După
+  INSERT, verificarea L12: fiecare poziție cerută există pe carte, altfel eroare (nu succes parțial). PRE → ÎNCADRARE → FINAL → handler (accesul retras în timpul
+  cererii = 42501, nimic scris).
 * **Migrarea**: 2 LOCK-uri statice NOWAIT (`ACCESS EXCLUSIVE` pe `ctc_config_implicite` — ALTER TABLE, 1 rând; `SHARE ROW EXCLUSIVE` pe `ctc_documente_carte` —
   CREATE INDEX cere SHARE, preflight-ul sub lock), plafonul standard 5000. Nicio dată existentă modificată. **Revenirea**: scoate RPC-ul, vederea, indexul, rândul v2
   (singura ștergere; trigger-ul de refuz scos și repus identic, DROP / CREATE TRIGGER), coloana (PK înapoi pe `profil_versiune_id`), pune la loc corpul 20270204b al
-  `fn_ctc_carte_creeaza` VERBATIM (md5 din DETALII 20270204b); refuză cu alte versiuni de implicite decât v1 + v2, cu structura schimbată sau cu obiecte străine care
+  `fn_ctc_carte_creeaza` VERBATIM (md5 din DETALII 20270204b); refuză cu alte versiuni de implicite decât v1 + v2, cu structura schimbată, cu definiția vederii
+  schimbată (comparată prin deparsarea pe același server cu o vedere temporară cu textul livrat, nu printr-o constantă de pe PG 18) sau cu obiecte străine care
   depind de vedere / RPC / index; NU refuză pentru cărțile create pe implicitele v2 sau pentru checklist-urile completate prin RPC (rămân: sunt date ale cărții).
   Revenirea 20270204b refuză cât 20270206a e aplicată (structura / corpul diferă) — se revine întâi 20270206a.
 
@@ -524,8 +528,13 @@ cunoască pe ale primei).
 
 ### 6.6.3 Ecranul (PR-ecran #1285, după 20270206a)
 
-* `ctcDb.populeazaCarte` / `adaugaUnitate`: rândurile de clonat (calculate în client, ca azi) merg prin `fn_ctc_checklist_completeaza`, nu prin inserarea directă;
-  dublurile nu mai pot apărea (lacătul între taburi și raportarea dublurilor dispar; detaliul păstrează o verificare defensivă a dublurilor pe datele citite).
+* `ctcDb.populeazaCarte` / `adaugaUnitate`: rândurile de clonat (calculate în client, ca azi) merg prin `fn_ctc_checklist_completeaza`, nu prin inserarea directă,
+  în LOTURI de cel mult 1000 (serverul refuză peste 5000 pe apel; 26 poziții × 200 unități = 5200), fiecare apel idempotent (un eșec la mijloc lasă loturile
+  dinainte scrise; reluarea cere doar lipsa). Erorile (L05): PGRST202 = neactiv (nimic scris); SQLSTATE determinist / PGRST3xx = refuz (nimic scris); transport /
+  5xx / fără cod sau 200 fără forma contractului = NECUNOSCUT → detaliul recitește checklist-ul. `adaugaUnitate` scrie lista unităților cu CAS (UPDATE doar dacă
+  `tronsoane` e exact lista citită + `.select('id')`; 0 rânduri = conflict, recitire) și, dacă RPC-ul pică după UPDATE, spune că unitatea a rămas pe carte fără
+  pozițiile ei (detaliul recitește și arată „Completează din template (N)”). Dublurile nu mai pot apărea (lacătul între taburi și raportarea dublurilor la scriere
+  dispar; detaliul păstrează o verificare defensivă pe datele citite).
 * `CtcCarti.jsx` / `CtcScheletCarte.jsx`: implicitele se citesc din `v_ctc_config_implicite_active` (o linie pe versiune de profil; `versiune` afișabilă); vederea lipsă =
   stare „neactivat” (migrarea 20270206a neaplicată), nu „profil fără implicite”.
 
