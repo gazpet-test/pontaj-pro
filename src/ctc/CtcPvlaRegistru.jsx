@@ -350,7 +350,7 @@ function RegistruCarte({ cont, showToast, carte }) {
         {d.poateScrie === null && <div style={{ fontSize: 12, color: G.yellow, marginTop: 8 }}>Dreptul de scriere nu s-a putut verifica ({d.dreptEroare}): acțiunile sunt ascunse până la recitire.</div>}
         {!d.areConfiguratie && <div style={{ fontSize: 12, color: G.yellow, marginTop: 8 }}>Cartea nu are încă o configurație activă (fila „Schelet carte”): fără ea nu se emit PV-uri.</div>}
         {st.avertisment && <div style={{ fontSize: 12, color: G.red, marginTop: 8 }}>⚠ {st.avertisment}</div>}
-        <div style={{ marginTop: 10 }}><DeLamurit st={st} ctrl={ctrl} poate={(op) => poateRetrimiteReg(op, { poateScrie, roluri: ro, cont })} /></div>
+        <div style={{ marginTop: 10 }}><DeLamurit st={st} ctrl={ctrl} poate={(op) => !st.avertisment && poateRetrimiteReg(op, { poateScrie, roluri: ro, cont })} /></div>
       </section>
 
       <section style={sectiune}>

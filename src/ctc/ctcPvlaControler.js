@@ -25,7 +25,8 @@ export const MESAJ_STORAGE_GRAV = ' Atenție: urma locală a acțiunii nu s-a pu
 export const MESAJ_ALT_CONT = 'Sesiunea s-a schimbat (alt cont): acțiunea nu s-a trimis. Reîncarcă pagina.'
 export const MESAJ_FARA_LACAT = 'Browserul nu poate coordona acțiunile între taburi (Web Locks): nu se trimite nimic. Folosește un browser actualizat.'
 export const MESAJ_LAMURITA = 'Acțiunea a fost între timp lămurită sau abandonată (alt tab): nu se mai trimite.'
-export const MESAJ_INCOMPLET = 'Serverul a răspuns fără eroare, dar fără rândul / rezultatul cerut de contract: succesul NU e dovedit. Acțiunea rămâne „de lămurit” cu ACEEAȘI cheie; datele se recitesc.'
+export const MESAJ_RECITIRE_ESUATA = 'Ultima recitire a eșuat: drepturile și datele afișate pot fi vechi, deci nu trimit nimic. Apasă „Recitește”; după o recitire reușită acțiunile revin.'
+export const MESAJ_INCOMPLET ='Serverul a răspuns fără eroare, dar fără rândul / rezultatul cerut de contract: succesul NU e dovedit. Acțiunea rămâne „de lămurit” cu ACEEAȘI cheie; datele se recitesc.'
 
 // rpc(nume, argumente) → Promise<{ data, error, status }> · citeste(domeniu, chei, { depasit }) → Promise<{ …datele filei…, jurnal }> (depasit() = true când
 //   încărcarea nu mai e cea curentă: demontare / recitire nouă → citirile pe pagini se opresc, L24)
@@ -202,8 +203,12 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
   }
 
   // trimiterea din formular: gardă sincronă, cheia o singură dată pe formular, intenția scrisă ÎNAINTE de apel; payload = forma deja validată
+  // după o recitire eșuată (st.avertisment) drepturile / rolurile citite nu mai sunt de încredere: NICIO trimitere (nici din formular, nici retrimiterea identică)
+  // până la o recitire reușită — aceeași gardă pentru toate căile, în controler (L18, fail-closed; valabil și pentru catalogul S4a)
+  const recitireEsuata = () => { if (!st.avertisment) return null; peToast(MESAJ_RECITIRE_ESUATA, 'error'); return { efect: 'recitire_esuata' } }
   function trimite(payload) {
     if (inZbor) return Promise.resolve({ efect: 'ocupat' })
+    const re = recitireEsuata(); if (re) return Promise.resolve(re)
     const m = st.modal
     if (!m || m.faza === 'trimitere') return Promise.resolve({ efect: 'fara_formular' })
     let intentie = m.intentie
@@ -223,6 +228,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
   }
   function retrimite(cheie) {
     if (inZbor) return Promise.resolve({ efect: 'ocupat' })
+    const re = recitireEsuata(); if (re) return Promise.resolve(re)
     const i = durabila(cheie)
     if (!i) return Promise.resolve({ efect: 'fara_intentie' })
     const sesiuneModal = st.modal?.intentie?.cheie === cheie ? st.modal.sesiune : null

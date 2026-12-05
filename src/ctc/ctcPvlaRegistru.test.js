@@ -6,7 +6,7 @@ import {
   payloadAbandon, payloadPachetCreeaza, payloadPachetMembru, payloadPachetAbandon, payloadSemnatarExtern, payloadSemnatarRetrage, payloadSeriePornire, payloadSablonPropune, pasiSablon,
   pasiSablonVechi, payloadSablonDecide, pregatestePvuri, stareaSeriei, OPERATII_REG, argumenteOperatieReg, poateRetrimiteReg, jurnalNormalizatReg, mesajRefuzReg, numarAfisatPv,
 } from './ctcPvlaRegistru.js'
-import { creeazaControlerPvla, MESAJ_INCOMPLET } from './ctcPvlaControler.js'
+import { creeazaControlerPvla, MESAJ_INCOMPLET, MESAJ_RECITIRE_ESUATA } from './ctcPvlaControler.js'
 import { creeazaRegistruIntentii } from './ctcRegistru.js'
 import { PREFIX_PVLA } from './ctcPvla.js'
 
@@ -288,6 +288,29 @@ describe('controlerul S4a parametrizat cu tabela S4b (spațiul propriu al inten�
       expect(apeluri.length).toBe(2); expect(apeluri[1]).toEqual(apeluri[0])
       expect(storage._m.has(PREFIX_PVLA_REG + 'k2')).toBe(false)
     }
+  })
+  it('după o recitire eșuată nu se trimite NIMIC (nici din formular, nici retrimiterea identică) până la o recitire reușită', async () => {
+    const storage = storageFals(), apeluri = [], toasturi = []
+    let citiri = 0
+    const ctrl = creeazaControlerPvla({
+      domeniu: 7, cont: 'cont-A', registru: creeazaRegistruIntentii(storage, PREFIX_PVLA_REG), cheieNoua: () => 'k4', blocheaza: (n, fn) => Promise.resolve().then(fn),
+      rpc: async (n, a) => { apeluri.push([n, a]); return { data: null, error: { message: 'Failed to fetch' }, status: 0 } }, peToast: (m) => toasturi.push(m),
+      citeste: async () => { citiri++; if (citiri === 2 || citiri === 3) throw new Error('rolurile au venit neconform'); return { jurnal: [] } },
+      operatii: OPERATII_REG, prefix: PREFIX_PVLA_REG, argumente: argumenteOperatieReg, mesajRefuz: mesajRefuzReg, mesajNeactiv: 'neactiv S4b',
+    })
+    await ctrl.incarca()
+    ctrl.deschide('verifica', { id: 40, versiune: 1 })
+    expect((await ctrl.trimite({ pvla: 40, versiune_citita: 1 })).efect).toBe('necunoscut')   // rețea: cheia k4 rămâne de lămurit; recitirea de după (a 2-a) EȘUEAZĂ
+    expect(ctrl.stare().avertisment).toMatch(/Recitirea a eșuat/)
+    expect((await ctrl.retrimite('k4')).efect).toBe('recitire_esuata')
+    expect((await ctrl.trimite({ pvla: 40, versiune_citita: 1 })).efect).toBe('recitire_esuata')
+    expect(apeluri.length).toBe(1)
+    expect(toasturi.at(-1)).toBe(MESAJ_RECITIRE_ESUATA)
+    expect(await ctrl.incarca()).toBe('recitire_esuata')   // a 3-a: tot eșuată → gardă în continuare
+    expect((await ctrl.retrimite('k4')).efect).toBe('recitire_esuata')
+    expect(await ctrl.incarca()).toBe('gata')   // a 4-a: reușită → retrimiterea identică merge (același apel)
+    expect((await ctrl.retrimite('k4')).efect).toBe('necunoscut')
+    expect(apeluri.length).toBe(2); expect(apeluri[1]).toEqual(apeluri[0])
   })
   it('citirea depășită (demontare în timpul paginării) primește depasit() = true și se oprește; rezultatul ei nu se aplică', async () => {
     let depasit = null, pagini = 0
