@@ -29,8 +29,12 @@ export const MESAJ_LAMURITA = 'Acțiunea a fost între timp lămurită sau aband
 // rpc(nume, argumente) → Promise<{ data, error, status }> · citeste(domeniu, chei) → Promise<{ …datele filei…, jurnal }>
 // registru = creeazaRegistruIntentii(storage, PREFIX_PVLA) · cont = contul sesiunii la crearea controlerului · contCurent() → Promise<contul de acum>
 // blocheaza(nume, fn) → rulat EXCLUSIV pe nume între taburi · cheieNoua() → UUID · domeniu = id-ul cărții
+// S4b (fila „📝 PVLA”, registrul PVLA) refolosește ACELAȘI controler cu tabela ei de operații: operatii (harta rpc / args / succes / eticheta), prefix
+// (spațiul registrului local și al lacătelor — separat de al catalogului, ca intențiile să nu se amestece), argumente(intenție), mesajRefuz(eroare),
+// mesajNeactiv (migrarea care activează fila). Implicitele = catalogul S4a (nimic schimbat pentru CtcCatalogPvla.jsx).
 export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, cheieNoua, contCurent = null, blocheaza = null,
-  peToast = () => {}, peSchimbare = () => {}, acum = () => Date.now() }) {
+  peToast = () => {}, peSchimbare = () => {}, acum = () => Date.now(),
+  operatii = OPERATII, prefix = PREFIX_PVLA, argumente = argumenteOperatie, mesajRefuz = mesajRefuzPvla, mesajNeactiv = MESAJ_NEACTIV }) {
   const st = { stare: 'incarc', mesaj: '', avertisment: '', date: null, modal: null, deLamurit: [], ocupat: false }
   const proprietar = { cont, carte: domeniu }
   const blocate = new Set()
@@ -44,7 +48,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
   const citesteDurabil = (cheie) => { try { return registru.citeste(cheie) } catch (_) { return null } }
   const subLacat = (cheie, fn) => {
     if (typeof blocheaza !== 'function') return Promise.reject(new Error('fara_lacat'))
-    return Promise.resolve().then(() => blocheaza(PREFIX_PVLA + cheie, fn))
+    return Promise.resolve().then(() => blocheaza(prefix + cheie, fn))
   }
   const durabila = (cheie) => {
     if (blocate.has(cheie)) return null
@@ -66,7 +70,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
       if (st.date && c.tip === 'eroare') { st.avertisment = 'Recitirea a eșuat (' + (e?.message || 'eroare') + '): datele afișate pot fi vechi.'; emite(); return 'recitire_esuata' }
       st.date = null; st.deLamurit = []
       st.stare = c.tip
-      st.mesaj = c.tip === 'neactivat' ? MESAJ_NEACTIV : c.tip === 'fara_drept' ? MESAJ_FARA_DREPT : 'Datele nu au putut fi încărcate: ' + (e?.message || 'eroare necunoscută')
+      st.mesaj = c.tip === 'neactivat' ? mesajNeactiv : c.tip === 'fara_drept' ? MESAJ_FARA_DREPT : 'Datele nu au putut fi încărcate: ' + (e?.message || 'eroare necunoscută')
       emite(); return c.tip
     }
     if (ep !== epoca || t !== genIncarcare) return 'depasit'
@@ -99,7 +103,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
 
   // formularul: o sesiune pe deschidere; tip = operația (cheie în OPERATII), context = ce a deschis formularul (rândul citit / nimic)
   const deschide = (tip, context = null) => {
-    if (!OPERATII[tip]) throw new Error('operație necunoscută: ' + tip)
+    if (!operatii[tip]) throw new Error('operație necunoscută: ' + tip)
     st.modal = { tip, context, sesiune: ++sesiune, faza: 'editare', intentie: null }; emite()
   }
   const inchideModal = () => { st.modal = null; sesiune++; emite() }
@@ -146,7 +150,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
         }
         if (ep !== epoca) return { stop: 'ignorat' }
         let res
-        try { res = await rpc(OPERATII[intentie.operatie].rpc, argumenteOperatie(intentie)) } catch (e) { res = { error: { message: e?.message || 'rețea' } } }
+        try { res = await rpc(operatii[intentie.operatie].rpc, argumente(intentie)) } catch (e) { res = { error: { message: e?.message || 'rețea' } } }
         const err = res?.error ? { ...res.error, status: res.status } : null
         const dec = deciziePvla(err, { trimisaAnterior: retrimitere })
         let avert = ''
@@ -171,7 +175,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
     const tipAvert = avert ? 'warn' : undefined
     if (!err) {
       if (acelasi) { st.modal = null; sesiune++ }
-      peToast(OPERATII[intentie.operatie].succes(res.data) + avert, tipAvert)
+      peToast(operatii[intentie.operatie].succes(res.data) + avert, tipAvert)
       emite(); await incarca(); return { efect: 'succes' }
     }
     if (dec.tip === 'refuz') {
@@ -180,7 +184,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
       // Celelalte refuzuri (22023 / 23505 / 23514 / 42501 la prima trimitere) lasă formularul deschis, deblocat, pentru corectură.
       if (acelasi && String(err.code) === '40001') { st.modal = null; sesiune++ }
       else if (acelasi) { st.modal.intentie = null; st.modal.faza = 'editare' }
-      peToast(mesajRefuzPvla(err) + avert, 'error')
+      peToast(mesajRefuz(err) + avert, 'error')
       emite(); await incarca(); return { efect: 'refuz' }
     }
     if (acelasi) st.modal.faza = 'lamurire'
