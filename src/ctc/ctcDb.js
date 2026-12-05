@@ -15,23 +15,26 @@ export const MESAJ_CHECKLIST_NEACTIV = 'Completarea checklist-ului din template 
 // Pozițiile clonate din template se scriu DOAR prin RPC-ul fn_ctc_checklist_completeaza (migrarea 20270206a): serverul validează (poziția e a template-ului
 // cărții, unitatea e a cărții), copiază conținutul din template și inserează cu ON CONFLICT DO NOTHING pe indexul unic (carte, poziție, unitate) → două
 // completări simultane din sesiuni diferite nu mai pot dubla poziții (fără lacăt în client, fără inserare directă). Rândurile merg în LOTURI de cel mult
-// LOT_COMPLETARE (serverul refuză peste 5000 pe apel; o carte poate cere 5200), fiecare apel idempotent: un eșec la mijloc lasă loturile dinainte scrise, iar
-// reluarea cere doar lipsa. Fără migrare (PGRST202) nu se scrie nimic (nu se cade pe inserarea directă). Erorile de transport / 5xx / fără cod și un răspuns 200
-// fără forma contractului = rezultat NECUNOSCUT (L05; `necunoscut = true` pe eroare): serverul poate să fi scris, deci ecranul recitește checklist-ul.
+// LOT_COMPLETARE (serverul refuză peste 5000 pe apel; o carte poate cere 5200), fiecare apel idempotent: un eșec la mijloc lasă loturile dinainte scrise
+// (`partial = true` pe eroare, cu `scrise`; ecranul recitește), iar reluarea cere doar lipsa. Fără migrare (PGRST202) nu se scrie nimic (nu se cade pe inserarea
+// directă). Erorile de transport / 5xx / fără cod și un răspuns 200 fără forma contractului = rezultat NECUNOSCUT (L05; `necunoscut = true`): serverul poate să fi
+// scris, deci ecranul recitește checklist-ul.
 async function completeazaPrinRpc(carteId, randuri) {
   const total = { carteId, cerute: 0, inserate: 0, existente: null, ids: [] }
   if (!randuri.length) return total   // nimic de cerut → niciun apel
   for (const lot of imparteInLoturi(randuri)) {
     const res = await supabase.rpc('fn_ctc_checklist_completeaza', { p_carte_id: carteId, p_pozitii: randuriPentruRpc(lot) })
+    // orice eroare DUPĂ un lot confirmat = rezultat PARȚIAL al operației (loturile dinainte sunt scrise): eroarea o spune (`partial`), iar ecranul recitește
+    // checklist-ul (ca la „necunoscut”); mesajul deosebește lotul care a picat de ce s-a scris deja
+    const prefix = total.cerute > 0 ? `S-au scris deja ${total.inserate} poziții din primele ${total.cerute} cerute; lotul următor a picat: ` : ''
+    const arunca = (mesaj, necunoscut) => { const e = new Error(prefix + mesaj); e.necunoscut = necunoscut; e.scrise = total.inserate; e.partial = total.cerute > 0; throw e }
     if (res.error) {
       const fel = clasificaEroareCompletare(res.error)
-      if (fel === 'neactiv') { const e = new Error(MESAJ_CHECKLIST_NEACTIV); e.scrise = total.inserate; throw e }
-      const e = new Error(`Completarea checklist-ului: ${res.error.message}${fel === 'necunoscut' ? ' (rezultat necunoscut: serverul poate să fi scris; se recitește checklist-ul)' : ''}`)
-      e.necunoscut = fel === 'necunoscut'; e.scrise = total.inserate
-      throw e
+      if (fel === 'neactiv') arunca(total.cerute > 0 ? MESAJ_CHECKLIST_NEACTIV.replace(' Nu s-a scris nimic.', '') : MESAJ_CHECKLIST_NEACTIV, false)
+      arunca(`Completarea checklist-ului: ${res.error.message}${fel === 'necunoscut' ? ' (rezultat necunoscut: serverul poate să fi scris; se recitește checklist-ul)' : ''}`, fel === 'necunoscut')
     }
     const r = rezultatCompletare(res.data, carteId)
-    if (!r) { const e = new Error('Completarea checklist-ului: răspunsul serverului nu are forma așteptată (rezultat necunoscut) — se recitește checklist-ul'); e.necunoscut = true; e.scrise = total.inserate; throw e }
+    if (!r) arunca('Completarea checklist-ului: răspunsul serverului nu are forma așteptată (rezultat necunoscut) — se recitește checklist-ul', true)
     total.cerute += r.cerute; total.inserate += r.inserate; total.existente = r.existente; total.ids.push(...r.ids)
   }
   return total
@@ -95,14 +98,15 @@ export async function adaugaUnitate(carte, unitate) {
   if (upd.error) throw new Error('Salvare tronsoane: ' + upd.error.message)
   if (!Array.isArray(upd.data) || upd.data.length !== 1) { const e = new Error('Unitățile cărții au fost schimbate între timp de altă sesiune: lista s-a recitit, încearcă din nou.'); e.conflict = true; throw e }
   if (carte.template_id) {
-    const poz = await pozitiiTemplate(carte.template_id)
-    const rows = pozitiiPentruUnitate(poz, unitate, idx, carte.id)
-    if (rows.length) {
-      try { await completeazaPrinRpc(carte.id, rows) } catch (e) {
-        const err = new Error(`Unitatea „${unitate}” s-a adăugat pe carte, dar pozițiile ei din template nu s-au clonat: ${e.message} Deschide „Completează din template”.`)
-        err.unitateSalvata = true; err.necunoscut = !!e.necunoscut
-        throw err
-      }
+    // TOT ce urmează după UPDATE-ul confirmat (citirea template-ului, clonarea, RPC-ul) = rezultat PARȚIAL dacă pică: unitatea există deja pe carte
+    try {
+      const poz = await pozitiiTemplate(carte.template_id)
+      const rows = pozitiiPentruUnitate(poz, unitate, idx, carte.id)
+      if (rows.length) await completeazaPrinRpc(carte.id, rows)
+    } catch (e) {
+      const err = new Error(`Unitatea „${unitate}” s-a adăugat pe carte, dar pozițiile ei din template nu s-au clonat (${e.message}). Recitește cartea și apasă „Completează din template”.`)
+      err.unitateSalvata = true; err.necunoscut = !!e.necunoscut; err.partial = true
+      throw err
     }
   }
   return noi

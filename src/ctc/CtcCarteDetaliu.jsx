@@ -302,7 +302,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     try {
       const r = await populeazaCarte(carte); await incarca()
       showToast(r?.inserate ? `✓ Checklist completat din template: ${r.inserate} poziții adăugate` : '✓ Checklist-ul avea deja toate pozițiile din template')
-    } catch (e) { showToast(e.message, 'error'); if (e?.necunoscut) await incarca() } finally { setBusyAct(null) }   // rezultat necunoscut (L05): recitirea spune ce s-a scris
+    } catch (e) { showToast(e.message, 'error'); if (e?.necunoscut || e?.partial) await incarca() } finally { setBusyAct(null) }   // necunoscut (L05) sau parțial (loturi scrise): recitirea spune ce s-a scris
   }
   const adaugaUnit = async (unitate) => {
     setBusyAct('unitate')
