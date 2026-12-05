@@ -100,6 +100,26 @@ describe('citire Excel J0 prin XLSX real, cu date sintetice', () => {
     sheet(wb).D26.v = 'LEI.'; r = citesteWorkbook(wb)
     expect(r.inregistrari.map(x => x.sursa.celula)).toEqual(['U27'])
   })
+  it('numărul formatat procent sau monedă nu este cantitate fizică (roundtrip XLSX real)', () => {
+    const wb = fixture(); sheet(wb).T26 = { t: 'n', v: 0.02, z: '0%' }; sheet(wb).U27 = { t: 'n', v: 3.75, z: '#,##0.00 "lei"' }
+    sheet(wb).U26 = { t: 'n', v: -0.5, z: '[$-418]0.00' }
+    const r = citesteWorkbook(roundtrip(wb))
+    expect(r.complet).toBe(false)
+    expect(r.inregistrari.map(x => x.sursa.celula)).toEqual(['U26'])
+    expect(r.de_verificat).toContainEqual({ stare: 'de verificat', motiv: 'format_procent', sursa: { fisier: 'sintetic.xlsx', foaie: 'Baza Date', rand: 26, coloana: 'T', celula: 'T26' } })
+    expect(r.de_verificat).toContainEqual(expect.objectContaining({ motiv: 'format_moneda', sursa: expect.objectContaining({ celula: 'U27' }) }))
+    expect(r.numaratori.reconciliere).toBe(true)
+  })
+  it('valoarea ascunsă sub o fuziune în B/C/D face rândul de verificat (roundtrip XLSX real)', () => {
+    const wb = fixture(); sheet(wb)['!merges'] = [{ s: { r: 25, c: 1 }, e: { r: 26, c: 1 } }]
+    const r = citesteWorkbook(roundtrip(wb))
+    expect(r.complet).toBe(false)
+    expect(r.articole.map(x => x.sursa.celula)).toEqual(['B26'])
+    expect(r.inregistrari.map(x => x.sursa.celula)).toEqual(['T26', 'U26'])
+    expect(r.de_verificat).toContainEqual({ stare: 'de verificat', motiv: 'metadata_in_fuziune', sursa: { fisier: 'sintetic.xlsx', foaie: 'Baza Date', rand: 27, coloana: 'B', celula: 'B27' } })
+    expect(r.de_verificat).toContainEqual(expect.objectContaining({ motiv: 'metadata_in_fuziune', sursa: expect.objectContaining({ celula: 'U27' }) }))
+    expect(r.numaratori.reconciliere).toBe(true)
+  })
   it('antet metadata calculat nu este tratat drept dovadă', () => {
     const wb = fixture(); sheet(wb).D22.f = '"U.M."'
     expect(() => citesteWorkbook(wb)).toThrow(/Antet/)

@@ -15,5 +15,5 @@ export function fixture() {
   return { SheetNames: ['Baza Date'], Sheets: { 'Baza Date': ws } }
 }
 export function roundtrip(wb) {
-  return XLSX.read(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer', cellFormula: true, sheetStubs: true })
+  return XLSX.read(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer', cellFormula: true, sheetStubs: true, cellNF: true })
 }

@@ -15,12 +15,22 @@ const text = c => c?.f == null && typeof c?.v === 'string' ? c.v.trim() : ''
 const identificator = c => text(c) || (c?.f == null && c?.t === 'n' && Number.isSafeInteger(c.v) && c.v >= 0 ? String(c.v) : '')
 const plin = c => !!c && (c.f != null || c.t === 'e' || (c.v != null && c.v !== ''))
 const adresa = (r, c) => XLSX.utils.encode_cell({ r, c })
+const acopera = (m, r, c) => r >= m.s.r && r <= m.e.r && c >= m.s.c && c <= m.e.c
+// Formatul numeric al celulei (z; numai fără z, textul afișat w): procentul și moneda nu sunt cantități fizice.
+function formatNefizic(c) {
+  const f = typeof c?.z === 'string' ? c.z : c?.w
+  if (typeof f !== 'string') return null
+  if (f.includes('%')) return 'format_procent'
+  // [$-418] = doar cod de limbă; [$€-...] / "lei" / RON = monedă.
+  if (/[$€£¥]|lei|\bron\b|eur|usd/i.test(f.replace(/\[\$-[^\]]*\]/g, ''))) return 'format_moneda'
+  return null
+}
 
 // Textul numeric ambiguu NU trece prin helper ca și când convenția ar fi cunoscută.
 export function cantitate(c) {
   if (c?.f != null) return { motiv: 'formula_necalculata_local' }
   if (c?.t === 'e') return { motiv: 'eroare_excel' }
-  if (c?.t === 'n' && Number.isFinite(c.v)) return { valoare: c.v }
+  if (c?.t === 'n' && Number.isFinite(c.v)) { const f = formatNefizic(c); return f ? { motiv: f } : { valoare: c.v } }
   if (typeof c?.v !== 'string') return { motiv: 'tip_cantitate_necunoscut' }
   const s = c.v.trim()
   if (!/^-?\d+(?:[.,]\d+)?$/.test(s)) return { motiv: 'text_cantitate_invalid' }
@@ -77,7 +87,13 @@ export function citesteWorkbook(wb, fisier = 'sintetic.xlsx') {
   for (let r = PRIMUL_RAND; r <= range.e.r; r++) {
     const b = identificator(get(r, 1)), denumire = text(get(r, 2)), unitate = text(get(r, 3))
     let tip = 'necunoscut'
-    if (b === 'Obiect nr.') {
+    // O valoare ascunsă sub o fuziune (nu în colțul stânga-sus) în B/C/D nu e metadata sigură.
+    const ascunse = [1, 2, 3].filter(c => plin(get(r, c)) && fuziuni.some(m => acopera(m, r, c) && (r !== m.s.r || c !== m.s.c)))
+    if (ascunse.length) {
+      tip = 'metadata_in_fuziune'
+      for (const c of ascunse) incert(r, c, 'metadata_in_fuziune')
+      if (b === 'Obiect nr.' || b === 'STADIUL FIZIC :') { contextIncert = true; tronson = null; stadiu = null }
+    } else if (b === 'Obiect nr.') {
       tronson = identificator(get(r, 2)) || null; stadiu = null; contextIncert = !tronson; tip = 'antet_obiect'
       if (tronson) obiecte.add(tronson); else incert(r, 2, 'obiect_lipsa')
     } else if (b === 'STADIUL FIZIC :') {
@@ -103,9 +119,10 @@ export function citesteWorkbook(wb, fisier = 'sintetic.xlsx') {
       total++
       const cell = get(r, c)
       if (!plin(cell)) { goale++; continue }
-      if (fuziuni.some(m => r >= m.s.r && r <= m.e.r && c >= m.s.c && c <= m.e.c)) { incert(r, c, 'cantitate_in_celula_fuzionata'); continue }
+      if (fuziuni.some(m => acopera(m, r, c))) { incert(r, c, 'cantitate_in_celula_fuzionata'); continue }
       const ignore = motiv => { ignorate.push({ motiv, sursa: sursa(r, c) }); motivCount[motiv] = (motivCount[motiv] || 0) + 1 }
       // Numai golul și zero numeric sunt omise fără intervenție. Pe antete, chiar și totalurile trebuie explicate.
+      if (tip === 'metadata_in_fuziune') { incert(r, c, tip); continue }
       if (tip === 'antet_obiect' || tip === 'antet_stadiu') { ignore(tip); continue }
       if (tip !== 'articol') { incert(r, c, 'cantitate_pe_rand_nerecunoscut'); continue }
       const n = cantitate(cell)
@@ -136,7 +153,7 @@ export function citesteWorkbook(wb, fisier = 'sintetic.xlsx') {
 
 export function citesteFisier(fisier) {
   const bytes = fs.readFileSync(fisier)
-  const wb = XLSX.read(bytes, { type: 'buffer', cellFormula: true, cellDates: false, sheetStubs: true })
+  const wb = XLSX.read(bytes, { type: 'buffer', cellFormula: true, cellDates: false, sheetStubs: true, cellNF: true })
   return { ...citesteWorkbook(wb, path.resolve(fisier)), sha256: crypto.createHash('sha256').update(bytes).digest('hex') }
 }
 
