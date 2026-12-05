@@ -3,7 +3,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import {
   slugFisier, numeInZip, calculeazaOrdine, clonarePozitii, pozitiiPentruUnitate, calculeazaBorderou,
   paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare, pozitiiLipsa, cheiePozitieTemplate, dubluriPozitii,
-  randuriPentruRpc, rezultatCompletare,
+  randuriPentruRpc, rezultatCompletare, imparteInLoturi, clasificaEroareCompletare, literalTextArray, LOT_COMPLETARE,
 } from './ctcUtil.js'
 
 const T = [
@@ -75,6 +75,26 @@ describe('completarea checklist-ului prin RPC (fn_ctc_checklist_completeaza, mig
       expect(rezultatCompletare(rau, 7)).toBeNull()
     }
   })
+  it('loturile: cel mult LOT_COMPLETARE rânduri pe apel (sub limita serverului de 5000); 26 poziții × 200 unități = 5200 rânduri → 6 loturi, nimic pierdut, ordinea păstrată', () => {
+    const multe = Array.from({ length: 5200 }, (_, i) => ({ template_pozitie_id: 1 + (i % 26), tronson: 'U' + Math.floor(i / 26), ordine: i }))
+    const loturi = imparteInLoturi(multe)
+    expect(LOT_COMPLETARE).toBeLessThanOrEqual(5000)
+    expect(loturi.length).toBe(Math.ceil(5200 / LOT_COMPLETARE))
+    expect(loturi.every(l => l.length <= LOT_COMPLETARE)).toBe(true)
+    expect(loturi.flat()).toEqual(multe)
+    expect(imparteInLoturi([])).toEqual([]); expect(imparteInLoturi(null)).toEqual([]); expect(imparteInLoturi(multe.slice(0, 3), 2).map(l => l.length)).toEqual([2, 1])
+    expect(imparteInLoturi(multe.slice(0, 3), 0).length).toBe(1)   // mărime invalidă → implicită
+  })
+  it('clasificarea erorii (L05): PGRST202 = neactiv; SQLSTATE determinist / PGRST3xx = definitiv (nimic scris); transport / 5xx / fără cod = necunoscut', () => {
+    expect(clasificaEroareCompletare({ code: 'PGRST202' })).toBe('neactiv')
+    for (const c of ['22023', '23505', '42501', 'P0001', 'CT409', 'PGRST301']) expect(clasificaEroareCompletare({ code: c })).toBe('definitiv')
+    for (const e of [{ message: 'Failed to fetch' }, { code: '', message: '504' }, { code: 'PGRST500' }, { code: '57014' }, { code: '08006' }, null, undefined]) expect(clasificaEroareCompletare(e)).toBe('necunoscut')
+  })
+  it('literalul text[] pentru CAS pe unități: ghilimele + escape; lista goală = {}', () => {
+    expect(literalTextArray([])).toBe('{}')
+    expect(literalTextArray(['FOD', 'Mal drept'])).toBe('{"FOD","Mal drept"}')
+    expect(literalTextArray(['a"b', 'c\\d', numeProba('etanșeitate')])).toBe('{"a\\"b","c\\\\d","Probă · etanșeitate"}')
+  })
   // paritatea TEXTUALĂ cu migrarea 20270206a (în PR-BD; pe un checkout fără ea paritatea e SĂRITĂ VIZIBIL, nu trecută): numele RPC-ului și al vederii,
   // parametrii, cheile acceptate ale unui rând, cheile rezultatului pe care le citește clientul
   const F_MIG = new URL('../../supabase/migrations/20270206a_ctc_implicite_v2_checklist_unic.sql', import.meta.url)
@@ -85,6 +105,9 @@ describe('completarea checklist-ului prin RPC (fn_ctc_checklist_completeaza, mig
     expect(mig).toContain('CREATE VIEW public.v_ctc_config_implicite_active WITH (security_invoker = on) AS')
     // serverul cere EXACT cele 3 chei pe rând (orice altă cheie = 22023) și le validează pe cele trei
     expect(mig).toContain("(SELECT count(*) FROM jsonb_object_keys(v_el)) <> 3")
+    // limita serverului pe apel (5000) ≥ lotul clientului
+    const limita = Number(mig.match(/jsonb_array_length\(p_pozitii\) > (\d+)/)[1])
+    expect(limita).toBe(5000); expect(LOT_COMPLETARE).toBeLessThanOrEqual(limita)
     for (const k of ['template_pozitie_id', 'tronson', 'ordine']) expect(mig).toContain(`(v_el ? '${k}')`)
     // rezultatul: cheile citite de client, în ordinea contractului
     expect(mig).toContain("RETURN jsonb_build_object('carte_id', v_c.id, 'cerute', jsonb_array_length(p_pozitii), 'inserate', v_n, 'existente_template', v_dupa, 'ids', to_jsonb(coalesce(v_ids, '{}'::bigint[])));")

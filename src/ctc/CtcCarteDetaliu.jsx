@@ -306,7 +306,10 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   }
   const adaugaUnit = async (unitate) => {
     setBusyAct('unitate')
-    try { await adaugaUnitate(carte, unitate); setModal(null); await incarca(); showToast('✓ Unitate adăugată, poziții clonate') } catch (e) { showToast(e.message, 'error') } finally { setBusyAct(null) }
+    // la orice eșec se recitește cartea: unitatea poate fi deja salvată (pozițiile ei apar atunci ca lipsă → „Completează din template”), sau altă sesiune a
+    // schimbat unitățile (conflict CAS) și lista veche din ecran nu mai e adevărată
+    try { await adaugaUnitate(carte, unitate); setModal(null); await incarca(); showToast('✓ Unitate adăugată, poziții clonate') }
+    catch (e) { showToast(e.message, 'error'); if (e?.unitateSalvata) setModal(null); await incarca() } finally { setBusyAct(null) }
   }
 
   // Borderou: generează PDF, salvează pe carte + paginile pe poziții, și îl descarcă.
