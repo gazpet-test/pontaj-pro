@@ -17,7 +17,7 @@ import { supabase } from '../lib/supabase.js'
 import { paginareKeyset } from '../hrDeciziiUtil.js'
 import { G, inputSt, btn, btnMic, Modal, Camp, fmtData, useToast } from './ctcUi.jsx'
 import {
-  optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
+  optiuniValide, configDinImplicite, impliciteProfil, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, localizareText, pregatesteUnitate, ordoneazaUnitati, pregatestePccvi, ordoneazaPccvi,
   poateConfirmaPccvi, pregatesteConfirmareToate, confirmaPccviInLot, PCCVI_CAMPURI_VAZUTE, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, ETICHETE_TIP, ETICHETE_ORDONARE, TIPURI_CU_KM, cartiCitibile,
 } from './ctcSchelet.js'
@@ -39,10 +39,26 @@ const toate = (sb, tabel, select, filtre = (q => q)) => paginareKeyset((ultim, n
   const q = filtre(sb.from(tabel).select(select)).order('id', { ascending: true }).limit(n)
   return ultim == null ? q : q.gt('id', ultim)
 })
+// keyset pe altă coloană unică (implicitele configurației au cheia profil_versiune_id), aceeași regulă: până la pagina goală; cheia lipsă / neordonată = eroare (L23).
+// Tabelul lipsă (migrarea 20270204b neaplicată: 42P01 / PGRST205) = listă goală (ecranul propune atunci totul „necunoscut”, nu valori din client).
+export async function toateDupa(sb, tabel, select, col) {
+  const tot = []
+  for (let ultim = null; ;) {
+    let q = sb.from(tabel).select(select).order(col, { ascending: true }).limit(1000)
+    if (ultim != null) q = q.gt(col, ultim)
+    const { data, error } = await q
+    if (error) { if (['42P01', 'PGRST205'].includes(error.code)) return []; throw error }
+    if (!data || !data.length) return tot
+    tot.push(...data)
+    const u = data[data.length - 1][col]
+    if (u == null || (ultim != null && !(u > ultim))) throw new Error(`paginare ${tabel}: cheia lipsă sau neordonată`)
+    ultim = u
+  }
+}
 
 // ── încărcarea tuturor datelor unei cărți (citiri prin RLS + RPC-urile listelor) ──
 export async function incarcaSchelet(sb, carteId) {
-  const [opt, tipuri, view, cart, configuratii, unitati, pccvi, profiluri, versiuni] = await Promise.all([
+  const [opt, tipuri, view, cart, configuratii, unitati, pccvi, profiluri, versiuni, implicite] = await Promise.all([
     sb.rpc('fn_ctc_config_optiuni'),
     sb.rpc('fn_ctc_pccvi_tipuri'),
     sb.from('v_ctc_carte_schelet').select('*').eq('carte_id', carteId).maybeSingle(),
@@ -52,6 +68,7 @@ export async function incarcaSchelet(sb, carteId) {
     toate(sb, 'ctc_pccvi_randuri', '*', q => q.eq('carte_id', carteId)),
     toate(sb, 'ctc_profiluri', '*'),
     toate(sb, 'ctc_profil_versiuni', '*'),
+    toateDupa(sb, 'ctc_config_implicite', '*', 'profil_versiune_id'),
   ])
   const err = [opt, tipuri, view, cart].find(r => r.error)?.error
   if (err) throw err
@@ -66,7 +83,7 @@ export async function incarcaSchelet(sb, carteId) {
     try { tronsoane = await toate(sb, 'executie_tronsoane', 'id, cod, km_start_m, km_end_m', q => q.eq('proiect_id', cart.data.proiect_id)) }
     catch (e) { tronsoane = null; tronsoaneEroare = e?.message || 'eroare necunoscută' }   // L18: eroarea NU e „fără tronsoane”
   }
-  return { optiuni: opt.data, tipuri: tipuri.data, view: view.data, profiluri, versiuni, versiuniAfisate, pozitii, configuratii, unitati, pccvi, carte: cart.data, tronsoane, tronsoaneEroare }
+  return { optiuni: opt.data, tipuri: tipuri.data, view: view.data, profiluri, versiuni, versiuniAfisate, pozitii, configuratii, unitati, pccvi, carte: cart.data, tronsoane, tronsoaneEroare, implicite }
 }
 
 // starea reconcilierii (după un rezultat incert / conflict): în curs · eșuată (cu reîncercare) · recitită — vizibilă în modal și pe pagină
@@ -83,12 +100,13 @@ function BannerReconciliere({ reconciliere, onReincearca }) {
   )
 }
 
-function ConfigModal({ carte, optiuni, profiluri, versiuni, activa, cheie, drafturi, reconciliere, ctrl, showToast }) {
+function ConfigModal({ carte, optiuni, profiluri, versiuni, implicite, activa, cheie, drafturi, reconciliere, ctrl, showToast }) {
   const versiuniActive = versiuni.filter(v => v.stare === 'activa' && profiluri.find(p => p.id === v.profil_id)?.activ)
-  const profilCod = (vid) => profiluri.find(p => p.id === versiuni.find(v => v.id === vid)?.profil_id)?.cod
+  // prima configurare: valorile propuse vin din implicitele profilului de pe SERVER (ctc_config_implicite); profil fără implicite = totul „necunoscut”
+  const propune = (vid) => configDinImplicite(impliciteProfil(implicite, vid), optiuni)
   const initial = useMemo(() => ({
     profilVersiuneId: activa?.profil_versiune_id ?? versiuniActive[0]?.id ?? '',
-    setari: activa ? configDinRand(activa, optiuni) : configImplicita(optiuni, profilCod(versiuniActive[0]?.id)),
+    setari: activa ? configDinRand(activa, optiuni) : propune(versiuniActive[0]?.id),
     motiv: '',
   }), [])  // eslint-disable-line react-hooks/exhaustive-deps
   const f = draftul(drafturi, cheie, initial)
@@ -97,10 +115,11 @@ function ConfigModal({ carte, optiuni, profiluri, versiuni, activa, cheie, draft
   const [busy, setBusy] = useState(false)
   const probleme = useMemo(() => valideazaSetari(setari, optiuni), [setari, optiuni])
   const identica = useMemo(() => configIdentica(setari, profilVersiuneId, activa), [setari, profilVersiuneId, activa])
+  const areImplicite = !activa && !!impliciteProfil(implicite, profilVersiuneId)
   const set = (k, v) => setF({ setari: { ...setari, [k]: v } })
   const setNr = (t, v) => setF({ setari: { ...setari, numerotare: { ...setari.numerotare, [t]: v } } })
   const comutaVolum = (v) => setF({ setari: { ...setari, volume: setari.volume.includes(v) ? setari.volume.filter(x => x !== v) : [...optiuni.volume.filter(x => setari.volume.includes(x) || x === v)] } })
-  const alegeProfil = (vid) => setF(activa ? { profilVersiuneId: vid } : { profilVersiuneId: vid, setari: configImplicita(optiuni, profilCod(vid)) })
+  const alegeProfil = (vid) => setF(activa ? { profilVersiuneId: vid } : { profilVersiuneId: vid, setari: propune(vid) })
   const salveaza = async () => {
     if (probleme.length) { showToast(probleme[0], 'error'); return }
     if (!motiv.trim()) { showToast('Motivul schimbării e obligatoriu (configurarea inițială se scrie și ea).', 'error'); return }
@@ -116,6 +135,9 @@ function ConfigModal({ carte, optiuni, profiluri, versiuni, activa, cheie, draft
       <div style={{ fontSize: 12, color: G.muted, marginBottom: 12, lineHeight: 1.5 }}>
         Toate valorile sunt din liste închise. <b>Necunoscut</b> nu înseamnă „nu se aplică”: piesele care depind de setare rămân „necunoscut” până se alege o valoare.
         O schimbare = versiune nouă cu motiv; versiunea veche rămâne în istoric. Documentele deja emise nu se schimbă. Un volum cu unități active nu se poate scoate.
+        {!activa && (areImplicite
+          ? <> Valorile propuse sunt <b>implicitele profilului</b> de pe server (cărțile noi le primesc automat la creare); ce e „necunoscut” nu a fost decis de owner.</>
+          : <> Profilul ales nu are implicite pe server: totul pornește de la „necunoscut”.</>)}
       </div>
       <Camp label="Profilul cărții (beneficiar) și versiunea lui">
         <select value={profilVersiuneId} onChange={e => alegeProfil(Number(e.target.value))} style={inputSt}>
@@ -538,7 +560,7 @@ export default function CtcScheletCarte() {
       )}
 
       {/* modalele: cheia = sesiunea formularului (controlerul o schimbă la deschidere / înlocuire / închidere); draftul stă în controler */}
-      {modal?.tip === 'config' && date && <ConfigModal key={modal.cheie} carte={date.carte} optiuni={date.optiuni} profiluri={date.profiluri} versiuni={date.versiuni} activa={activa} cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} showToast={showToast} />}
+      {modal?.tip === 'config' && date && <ConfigModal key={modal.cheie} carte={date.carte} optiuni={date.optiuni} profiluri={date.profiluri} versiuni={date.versiuni} implicite={date.implicite || []} activa={activa} cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} showToast={showToast} />}
       {modal?.tip === 'unitate' && date && activa && <UnitateModal key={modal.cheie} carte={date.carte} optiuni={date.optiuni} activa={activa} tronsoane={date.tronsoane} tronsoaneEroare={date.tronsoaneEroare} cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} showToast={showToast} />}
       {modal?.tip === 'retrage' && <MotivModal key={modal.cheie} titlu={`↩ Retrage unitatea ${modal.u.cod}`} text="Unitatea rămâne în istoric ca retrasă; codul ei se poate refolosi pentru o unitate corectată." cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} onConfirma={m => retrage(modal.u, m)} />}
       {modal?.tip === 'pccvi' && date && <PccviModal key={modal.cheie} carte={date.carte} optiuni={date.optiuni} tipuri={date.tipuri} rand={modal.rand} cheie={modal.cheie} drafturi={drafturi} reconciliere={reconciliere} ctrl={ctrl} showToast={showToast} />}

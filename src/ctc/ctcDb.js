@@ -32,14 +32,8 @@ export async function populeazaCarte(carte) {
   return insereazaInChunks(clonarePozitii(poz, carte.tronsoane || [], carte.id))
 }
 
-export async function creeazaCarte(campuri, tronsoane) {
-  const carte = ok(await supabase.from('ctc_carti').insert({ ...campuri, tronsoane }).select().single(), 'Creare carte')
-  try { await populeazaCarte(carte) } catch (e) {
-    // cartea există, dar fără checklist: din detaliu se poate repopula
-    const err = new Error('Cartea s-a creat, dar checklist-ul nu s-a populat: ' + e.message); err.carte = carte; throw err
-  }
-  return carte
-}
+// Crearea cărții (migrarea 20270204b): NU mai e o inserare directă din client — trece prin RPC-ul fn_ctc_carte_creeaza (CtcCarti.jsx, controlerul
+// ctcCarteNouaControler.js), care aplică atomic implicitele profilului; checklist-ul din template rămâne populeazaCarte(), pasul client de după.
 
 // Adaugă o unitate nouă (tronson sau probă) unei cărți existente și clonează pozițiile repetabile pe ea.
 export async function adaugaUnitate(carte, unitate) {
