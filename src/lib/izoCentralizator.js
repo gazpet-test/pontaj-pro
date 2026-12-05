@@ -67,10 +67,16 @@ export function parseCentralizator(workbook, { strict = false } = {}) {
   if (strict && range.e.r > 5012) throw new Error('Centralizatorul depășește limita de 5000 rânduri')
   // strict (Jak r4 P2): o formulă MATRICEALĂ își ține formula doar în celula de origine (`F` = intervalul); celulele secundare fără rezultat salvat
   // pot lipsi complet la citire → fiecare celulă din fiecare interval matriceal trebuie să existe și să aibă rezultat, altfel refuz
+  // (Jak r5 P2: fiecare celulă a matricei poartă același `F` → fiecare interval DISTINCT se verifică o singură dată, liniar în numărul de celule)
   if (strict) {
+    const intervale = new Set()
     for (const [adresa, cell] of Object.entries(sheet)) {
       if (adresa.startsWith('!') || !cell || typeof cell.F !== 'string') continue
-      const iv = XLSX.utils.decode_range(cell.F)
+      intervale.add(cell.F)
+    }
+    for (const F of intervale) {
+      const cell = { F }
+      const iv = XLSX.utils.decode_range(F)
       for (let rr = iv.s.r; rr <= iv.e.r; rr++) for (let cc = iv.s.c; cc <= iv.e.c; cc++) {
         const x = sheet[XLSX.utils.encode_cell({ r: rr, c: cc })]
         if (!x || x.t === 'z' || x.v === undefined) {

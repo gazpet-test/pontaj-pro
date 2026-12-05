@@ -75,6 +75,18 @@ describe('PR6 — parser unic / identitate reală / intenție',()=>{
     const ok=await citesteCentralizator(fisierCu({G14:{t:'n',f:'ROW(G14:G15)',F:'G14:G15',v:14},G15:{t:'n',F:'G14:G15',v:15}}),'T1')
     expect(ok.rows.map(r=>r.lungime_m)).toEqual([14,15])
   })
+  it('Jak r5 P2: verificarea matricelor e LINIARĂ (fiecare interval distinct o dată): 1000 × 9 celule matriceale calculate = număr de citiri de celule proporțional cu celulele',()=>{
+    const randuri=Array.from({length:1000},(_,i)=>({r:14+i,serie:'S'+i,cant:12,tronson:'T1'}))
+    const w=workbook(randuri),sh=w.Sheets.CENTRALIZATOR,F='A14:I1013'
+    for(let r=14;r<=1013;r++) for(const c of 'ABCDEFGHI') sh[c+r]={...(sh[c+r]||{t:'n',v:0}),F}
+    sh.A14.f='ROW(A14:I1013)'
+    let citiri=0
+    const numarat=new Proxy(sh,{get:(t,k)=>{if(typeof k==='string'&&/^[A-Z]+[0-9]+$/.test(k))citiri++;return t[k]}})
+    const p=parseCentralizator({...w,Sheets:{CENTRALIZATOR:numarat}},{strict:true})
+    expect(p.rows).toHaveLength(1000)
+    // liniar: intervalul (9000 de celule) o dată + bucla de rânduri (~3 × 15 citiri / rând); pătratic ar fi ~81 milioane
+    expect(citiri).toBeLessThan(80000)
+  })
   it('Jak r1 P1: registrul local are O INTRARE PE INTENȚIE (UUID); scriere verificată prin recitire; ștergerea atinge doar intenția proprie',()=>{
     const m=new Map(),s={get length(){return m.size},key:i=>[...m.keys()][i]??null,getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}
     const i=(c,t)=>({user:'u1',proiect:1,tronson:10,faza:'rpc',creat_la:t,payload:{p_cheie:c}})
