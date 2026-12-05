@@ -1,0 +1,27 @@
+# 20270206a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+coloana	coloana public.ctc_config_implicite.versiune	creat
+coloana	coloana public.v_ctc_config_implicite_active.cuplari_dupa_proba_finala	creat
+coloana	coloana public.v_ctc_config_implicite_active.forma_tabel_sudura	creat
+coloana	coloana public.v_ctc_config_implicite_active.inchidere_dupa_proba_finala	creat
+coloana	coloana public.v_ctc_config_implicite_active.informare_autoritati	creat
+coloana	coloana public.v_ctc_config_implicite_active.isc_pe_fd	creat
+coloana	coloana public.v_ctc_config_implicite_active.locul_etalonarilor	creat
+coloana	coloana public.v_ctc_config_implicite_active.locul_probelor	creat
+coloana	coloana public.v_ctc_config_implicite_active.numerotare	creat
+coloana	coloana public.v_ctc_config_implicite_active.pachet_lansare	creat
+coloana	coloana public.v_ctc_config_implicite_active.pachet_proba	creat
+coloana	coloana public.v_ctc_config_implicite_active.plansa_pvla	creat
+coloana	coloana public.v_ctc_config_implicite_active.profil_versiune_id	creat
+coloana	coloana public.v_ctc_config_implicite_active.sursa	creat
+coloana	coloana public.v_ctc_config_implicite_active.versiune	creat
+coloana	coloana public.v_ctc_config_implicite_active.volume	creat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_pkey	schimbat
+constrangere	constrangere tabel public.ctc_config_implicite.ctc_config_implicite_versiune_ck	creat
+functie	functie public.fn_ctc_carte_creeaza(uuid,bigint,bigint,bigint,bigint,text,text,text,date,text,text,text[])	schimbat
+functie	functie public.fn_ctc_checklist_completeaza(bigint,jsonb)	creat
+regula	regula public.v_ctc_config_implicite_active."_RETURN"	creat
+relatie	relatie public.ctc_config_implicite_pkey	schimbat
+relatie	relatie public.ctc_documente_carte_template_unitate_uq	creat
+relatie	relatie public.v_ctc_config_implicite_active	creat
+tip	tip public.v_ctc_config_implicite_active	creat
+tip	tip public.v_ctc_config_implicite_active[]	creat
