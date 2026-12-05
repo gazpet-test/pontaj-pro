@@ -340,6 +340,9 @@ for (const [nume, setup] of [
   ['drept pe coloană', 'GRANT SELECT (cheie) ON public.sud_subcontr_intentii TO pr6_alt;'],
   ['drept pe tabel unui alt rol', 'GRANT SELECT ON public.sud_subcontr_intentii TO pr6_alt;'],
   ['EXECUTE unui alt rol', `GRANT EXECUTE ON FUNCTION ${SIG} TO pr6_alt;`],
+  ['SELECT cu opțiunea de delegare (Jak r2 P2)', 'GRANT SELECT ON public.sud_subcontr_intentii TO authenticated WITH GRANT OPTION;'],
+  ['EXECUTE cu opțiunea de delegare (Jak r2 P2)', `GRANT EXECUTE ON FUNCTION ${SIG} TO authenticated WITH GRANT OPTION;`],
+  ['drept retras proprietarului', 'REVOKE TRUNCATE ON public.sud_subcontr_intentii FROM postgres;'],
   ['supraîncărcare', 'CREATE FUNCTION public.fn_sud_subcontr_pachet_creeaza(x int) RETURNS int LANGUAGE sql AS $s$ SELECT 1 $s$;'],
 ]) {
   const x = await runner(REV, { rollback: true, ag: false, setup, final: 'ROLLBACK' })
@@ -358,6 +361,8 @@ for (const [nume, mutatie] of [
   ['ACL tabel', MIG.replace('GRANT SELECT ON public.sud_subcontr_intentii TO authenticated;', 'GRANT SELECT, UPDATE ON public.sud_subcontr_intentii TO authenticated;')],
   ['index în plus', MIG.replace('ALTER TABLE public.sud_subcontr_intentii ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE public.sud_subcontr_intentii ENABLE ROW LEVEL SECURITY; CREATE INDEX pr6m ON public.sud_subcontr_intentii (creat_la);')],
   ['drept pe coloană', MIG.replace('GRANT SELECT ON public.sud_subcontr_intentii TO authenticated;', 'GRANT SELECT ON public.sud_subcontr_intentii TO authenticated; GRANT SELECT (cheie) ON public.sud_subcontr_intentii TO anon;')],
+  ['SELECT cu delegare', MIG.replace('GRANT SELECT ON public.sud_subcontr_intentii TO authenticated;', 'GRANT SELECT ON public.sud_subcontr_intentii TO authenticated WITH GRANT OPTION;')],
+  ['EXECUTE cu delegare', MIG.replace('jsonb, uuid) TO authenticated;', 'jsonb, uuid) TO authenticated WITH GRANT OPTION;')],
   ['politica', MIG.replace("USING (auth.uid() IS NOT NULL AND creat_de = auth.uid() AND public.fn_sud_drept(proiect_id, 'scriere'));", "USING (auth.uid() IS NOT NULL);")],
 ]) {
   assert.notEqual(mutatie, MIG, 'mutant absent ' + nume)

@@ -33,6 +33,22 @@ describe('PR6 — parser unic / identitate reală / intenție',()=>{
     const f=fisier('c.xlsx',XLSX.write(workbook([{r:14,serie:'S1',cant:12.00001,tronson:'T1'}]),{type:'array',bookType:'xlsx'}))
     await expect(citesteCentralizator(f,'T1')).rejects.toThrow('mai mult de 3 zecimale')
   })
+  it('Jak r2 P1: celulele-eroare Excel (#DIV/0!, #VALUE!, #REF!, #NUM!, #N/A) și cantitatea TRUE / FALSE = refuz, probat prin fișier XLSX efectiv',async()=>{
+    const fisierCu=celula=>{const w=workbook([{r:14,serie:'S1',cant:12,tronson:'T1'}]);Object.assign(w.Sheets.CENTRALIZATOR,celula)
+      return fisier('c.xlsx',XLSX.write(w,{type:'array',bookType:'xlsx'}))}
+    for(const [cod,text] of [[7,'#DIV/0!'],[15,'#VALUE!'],[23,'#REF!'],[36,'#NUM!'],[42,'#N/A']]) {
+      const f=fisierCu({G14:{t:'e',v:cod,w:text}})
+      // dovada că fișierul chiar conține eroarea: citit înapoi, celula e de tip 'e' cu codul numeric (ce ajungea înainte ca lungime)
+      const c=XLSX.read(await f.arrayBuffer(),{type:'array'}).Sheets.CENTRALIZATOR.G14
+      expect(c.t,text).toBe('e');expect(c.v,text).toBe(cod)
+      await expect(citesteCentralizator(f,'T1'),text).rejects.toThrow('eroare Excel')
+      // calea obișnuită (fără strict) rămâne cea de pe main
+      expect(parseCentralizator(XLSX.read(await f.arrayBuffer(),{type:'array'})).rows[0].lungime_m,text).toBe(cod)
+    }
+    await expect(citesteCentralizator(fisierCu({L14:{t:'e',v:42,w:'#N/A'}}),'T1')).rejects.toThrow('coloana L: eroare Excel')
+    for(const v of [true,false]) await expect(citesteCentralizator(fisierCu({G14:{t:'b',v}}),'T1'),String(v)).rejects.toThrow('valoare logică')
+    expect((await citesteCentralizator(fisierCu({}),'T1')).rows[0].lungime_m).toBe(12)
+  })
   it('Jak r1 P1: registrul local are O INTRARE PE INTENȚIE (UUID); scriere verificată prin recitire; ștergerea atinge doar intenția proprie',()=>{
     const m=new Map(),s={get length(){return m.size},key:i=>[...m.keys()][i]??null,getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}
     const i=(c,t)=>({user:'u1',proiect:1,tronson:10,faza:'rpc',creat_la:t,payload:{p_cheie:c}})

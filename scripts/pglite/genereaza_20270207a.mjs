@@ -97,9 +97,16 @@ const verifica = `  IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON
      OR NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.sud_subcontr_intentii') AND c.relkind = 'r' AND c.relpersistence = 'p')
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.sud_subcontr_intentii') AND attacl IS NOT NULL)
      OR EXISTS (SELECT 1 FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = to_regclass('public.sud_subcontr_intentii')
-          AND a.grantee <> c.relowner AND NOT (a.grantee = 'authenticated'::regrole AND a.privilege_type = 'SELECT'))
+          AND a.grantee <> c.relowner AND NOT (a.grantee = 'authenticated'::regrole AND a.privilege_type = 'SELECT' AND NOT a.is_grantable))
      OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = to_regprocedure('${SIG}')
-          AND a.grantee <> p.proowner AND NOT (a.grantee = 'authenticated'::regrole AND a.privilege_type = 'EXECUTE'))
+          AND a.grantee <> p.proowner AND NOT (a.grantee = 'authenticated'::regrole AND a.privilege_type = 'EXECUTE' AND NOT a.is_grantable))
+     -- drepturile proprietarului = exact cele implicite (nimic acordat altcuiva prin opțiunea de delegare, nimic retras)
+     OR (SELECT array_agg(a.privilege_type || ':' || a.is_grantable ORDER BY a.privilege_type) FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
+          WHERE c.oid = to_regclass('public.sud_subcontr_intentii') AND a.grantee = c.relowner)
+        IS DISTINCT FROM (SELECT array_agg(a.privilege_type || ':' || a.is_grantable ORDER BY a.privilege_type) FROM pg_class c, aclexplode(acldefault('r', c.relowner)) a
+          WHERE c.oid = to_regclass('public.sud_subcontr_intentii'))
+     OR (SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = to_regclass('public.sud_subcontr_intentii') AND a.grantee = 'authenticated'::regrole) <> 1
+     OR (SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure('${SIG}') AND a.grantee = 'authenticated'::regrole) <> 1
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'fn_sud_subcontr_pachet_creeaza') <> 1 THEN
     RAISE EXCEPTION '20270207a: contract / RLS / ACL neasteptate (structura tabelului / drepturi in plus)';
   END IF;\n`

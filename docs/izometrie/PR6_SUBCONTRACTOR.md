@@ -54,7 +54,9 @@ tabelul pachetelor e în perimetrul porților).
   (`izo-subcontr-v2:<user>:<proiect>:<tronson>:<uuid>`), verificată prin recitire; fără spațiu local nu pornește nimic. Mai multe file nu se
   suprascriu: o filă care vrea un import nou găsește întâi intențiile nereconciliate ale celorlalte (prin prefix) și o reia pe cea mai veche;
   la rezultat cert / renunțare se șterge doar intrarea proprie. O intrare ilizibilă blochează importurile noi până la renunțarea la ea.
-- Cantitățile din Excel cu mai mult de 3 zecimale sunt refuzate de parser (modul `strict`) pe valoarea BRUTĂ, înaintea rotunjirii.
+- Cantitățile din Excel cu mai mult de 3 zecimale sunt refuzate de parser (modul `strict`) pe valoarea BRUTĂ, înaintea rotunjirii. Tot în `strict`,
+  tipul celulei se verifică înaintea valorii: o celulă-eroare Excel (`#DIV/0!`, `#N/A` …, a cărei valoare citită e codul erorii) oriunde în rând
+  și o cantitate logică (TRUE / FALSE) = refuz, cu rândul și coloana.
 - La o eroare de încărcare, obiectul din arhivă se verifică prin SHA (același conținut = continuă; altul = oprire, nimic șters).
 - Rezultatul e „sigur” doar pentru: succes (cheia întoarsă = cheia trimisă) și refuzurile de validare 22xxx / 23xxx cu răspuns 4xx (nimic scris).
   Rețea / 5xx / 40001 / 55P03 / răspuns fără date / **42501** = necunoscut: intenția rămâne și se reia cu aceeași cheie. 42501 nu dovedește nimic,
@@ -75,6 +77,7 @@ tabelul pachetelor e în perimetrul porților).
   (obiectele noi sunt în afara perimetrului amprentat — verificat cu porțile reale în proba PGlite).
 - Revenirea: `supabase/revenire/20270207a_…_ROLLBACK.sql`, plafon 2000, fără amprentă globală; verifică obiectele exacte (corpul, politica, structura
   tabelului — coloane / tipuri / implicite / constrângeri / un singur index / fără triggere, vederi, FK spre el, moșteniri — și ACL-urile complete,
+  inclusiv opțiunea de delegare și drepturile proprietarului,
   același bloc ca POST-ul migrării), ia `LOCK … NOWAIT`
   pe tabelul intențiilor și refuză dacă există vreo intenție (adică vreun pachet creat de RPC, chiar retras). Nu șterge date.
 - Dry-run pe clonă: `supabase/tests/20270207a_…_dryrun.sql` (după aplicare, ca postgres; fixturi sintetice DRY-PR6-…; refuzuri fără urme,

@@ -91,6 +91,16 @@ export function parseCentralizator(workbook, { strict = false } = {}) {
       const cell = sheet[XLSX.utils.encode_cell({ r, c })]
       return cell ? cell.v : null
     }
+    // strict (Jak r2 P1): `cell.v` al unei celule-eroare e CODUL erorii (#DIV/0! = 7, #N/A = 42 …) și TRUE ar deveni 1 → se verifică TIPUL celulei
+    // înaintea extragerii valorilor: o eroare Excel oriunde în rând = refuz; cantitate booleană = refuz (cu rândul din Excel)
+    if (strict) {
+      for (let c = 0; c < 15; c++) {
+        const cell = sheet[XLSX.utils.encode_cell({ r, c })]
+        if (cell && cell.t === 'e') throw new Error(`Rândul ${r + 1}, coloana ${XLSX.utils.encode_col(c)}: eroare Excel (${cell.w || 'formulă invalidă'}); corectează centralizatorul`)
+      }
+      const cantCell = sheet[XLSX.utils.encode_cell({ r, c: 6 })]
+      if (cantCell && cantCell.t === 'b') throw new Error(`Rândul ${r + 1}: cantitatea e o valoare logică (${cantCell.v ? 'TRUE' : 'FALSE'}), nu o lungime`)
+    }
     const poz = get(0)
     const lot = get(1)
     const serie = get(2)
