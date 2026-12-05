@@ -1,6 +1,6 @@
--- PREVIEW READ-ONLY pentru PRODUCTIE inaintea migrarii 20270203a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d). NIMIC scris: o tranzactie
+-- PREVIEW READ-ONLY pentru PRODUCTIE inaintea migrarii 20270205a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d). NIMIC scris: o tranzactie
 -- REPEATABLE READ READ ONLY cu ROLLBACK. Il ruleaza chat-ul (psql -X -v ON_ERROR_STOP=1 -f <fisier> > ...), iesirea merge in raportul probei.
--- Se ruleaza DUPA aplicarea 20270201a si 20270202a. Ce arata: (0) istoricul recent, versiunea 20270203 libera, obiectele S4b absente; functiile fn_ctc_ in afara
+-- Se ruleaza DUPA aplicarea 20270201a si 20270202a. Ce arata: (0) istoricul recent, versiunea 20270205 libera, obiectele S4b absente; functiile fn_ctc_ in afara
 -- celor 116 (astepta 0 randuri); amprentele cerute de $pre$ (egal: toate t); (1) PREFLIGHT-ul (d): documentele PVLA vii din registru (astepta 0 randuri; altfel
 -- se anuleaza prin S0b, cu motiv, inaintea aplicarii); (a) randurile care nu ar trece CHECK-ul nou (astepta 0); (2) DATELE (numarate): documente / serii / bife
 -- pe carte si stare, cartile cu configuratie, reguli S4a, texte aprobate, unitati, subtraversari; (3) lock-urile tinute acum pe tintele migrarii; (4) sesiunile.
@@ -8,10 +8,10 @@
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path = public, pg_temp;
 
-\echo === 0. istoricul din 20270130 incoace; 20270201a aplicata (astepta t); versiunea 20270203 libera (astepta f); obiectele S4b (astepta 0)
+\echo === 0. istoricul din 20270130 incoace; 20270201a aplicata (astepta t); versiunea 20270205 libera (astepta f); obiectele S4b (astepta 0)
 SELECT (SELECT string_agg(version || ' ' || name, ', ' ORDER BY version) FROM supabase_migrations.schema_migrations WHERE version >= '20270130000000') AS istoric_din_20270130,
        EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270201120000' OR name LIKE '20270201a%') AS citire_20270201a_in_istoric,
-       EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270203120000' OR name LIKE '20270203a%') AS versiunea_20270203_folosita,
+       EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270205120000' OR name LIKE '20270205a%') AS versiunea_20270205_folosita,
        (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ctc_pvla', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare', 'ctc_pvla_pachete', 'ctc_pvla_registru_intentii')) AS relatii_s4b_astepta_0,
        (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_ctc\_pvla\_reg\_%' OR p.proname LIKE 'fn\_ctc\_registru\_%\_intern')) AS functii_s4b_astepta_0,
        to_regprocedure('public.fn_ctc_carte_citire(bigint)') IS NOT NULL AS fn_ctc_carte_citire_exista,

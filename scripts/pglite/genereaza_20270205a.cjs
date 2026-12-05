@@ -1,24 +1,24 @@
-// Generatorul migrării 20270203a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d din docs/ctc/S4_PVLA.md §2.9) și al revenirii ei —
+// Generatorul migrării 20270205a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d din docs/ctc/S4_PVLA.md §2.9) și al revenirii ei —
 // NU atinge nicio bază.
 // Corpurile S0b SCHIMBATE = corpurile APLICATE (VERBATIM: fn_ctc_registru_optiuni și fn_ctc_registru_serie_garda din 20270123a; fn_ctc_registru_emite /
-//   _tipareste / _versiune_noua / _import_istoric din 20270130b) + DOAR blocuri inserate, fiecare între liniile „-- >>> 20270203a: …” și „-- <<< 20270203a”
+//   _tipareste / _versiune_noua / _import_istoric din 20270130b) + DOAR blocuri inserate, fiecare între liniile „-- >>> 20270205a: …” și „-- <<< 20270205a”
 //   (cu indentarea locului); rândurile ÎNLOCUITE stau într-un bloc „înlocuiește …” care păstrează rândul vechi în comentariu („-- <migrarea>: <rândul>”).
 //   Proba PGlite verifică: corpul nou fără blocuri, cu rândurile vechi repuse = corpul aplicat, octet cu octet.
 // Extinderea (d): cele 4 RPC-uri S0b devin funcții INTERNE (…_intern, EXECUTE revocat de la toți clienții; corpul aplicat + blocurile a / c), iar funcțiile
 //   publice rămân cu aceeași semnătură ca AMBALAJE (dreptul + accesul → pozițiile pozitii_ruta_s4 refuzate cu 23514 → funcția internă → FINAL; handler).
 // Șabloanele (antet, $pre$ / $stare$, obiectele noi S4b, $post$; revenirea) sunt fișierele *.sablon din supabase/tests/; marcajul „-- @@S0B_INLOCUIRI@@”
 //   primește corpurile generate, „-- @@S0B_VERBATIM@@” (revenire) primește corpurile vechi VERBATIM (CREATE OR REPLACE) + DROP-urile funcțiilor interne.
-// Rulare (din rădăcina repo-ului): node scripts/pglite/genereaza_20270203a.cjs [--verifica]   (--verifica: nu scrie, doar compară cu fișierele din repo)
+// Rulare (din rădăcina repo-ului): node scripts/pglite/genereaza_20270205a.cjs [--verifica]   (--verifica: nu scrie, doar compară cu fișierele din repo)
 'use strict'
 const fs = require('fs')
 const path = require('path')
 const ROOT = path.resolve(__dirname, '..', '..')
-const NUME = '20270203a_ctc_pvla_registru'
+const NUME = '20270205a_ctc_pvla_registru'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME}_ROLLBACK.sql`
 const S_MIG = `supabase/tests/${NUME}_migrare.sablon`, S_REV = `supabase/tests/${NUME}_revenire.sablon`
 const citeste = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const M_S0B = '20270123a_ctc_registru_documente', M_ACC = '20270130b_ctc_acces_proiect_carte'
-const BL = '20270203a'
+const BL = '20270205a'
 const MSG = 'ctc: registrul cere dreptul de scriere în modulul CTC'
 const MSG_RUTA = 'ctc: PVLA se emit / corectează / importă din fila PVLA'
 
@@ -175,7 +175,7 @@ ${carte}
   IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) OR NOT ${ACCES('v_carte')} THEN
     RAISE EXCEPTION '${MSG}' USING ERRCODE = '42501';
   END IF;
-  -- >>> ÎNCADRARE ${fn} (20270203a): de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  -- >>> ÎNCADRARE ${fn} (20270205a): de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
   BEGIN
     IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' ? ${poz} THEN
       RAISE EXCEPTION '${MSG_RUTA}' USING ERRCODE = '23514';
@@ -234,7 +234,7 @@ function interna (fn) {
 -- ambalajul public (pozițiile din afara rutei S4) și RPC-urile S4b (PVLA: tipărirea, corectura, importul), cu același proprietar.
 ${antet}${corp}$f$;
 REVOKE ALL ON FUNCTION public.${fn}_intern(${d.sig}) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.${fn}_intern(${d.sig}) IS 'CTC (intern S4b): corpul 20270130b al lui ${fn}${d.ins.length ? ' + extinderile S4b (docs/ctc/S4_PVLA.md §2.9)' : ''}; chemat doar de ambalajul public și de RPC-urile PVLA. 20270203a.';`
+COMMENT ON FUNCTION public.${fn}_intern(${d.sig}) IS 'CTC (intern S4b): corpul 20270130b al lui ${fn}${d.ins.length ? ' + extinderile S4b (docs/ctc/S4_PVLA.md §2.9)' : ''}; chemat doar de ambalajul public și de RPC-urile PVLA. 20270205a.';`
 }
 
 function inlocuiriS0b () {

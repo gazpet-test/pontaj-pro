@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proba de CONCURENȚĂ a migrării 20270203a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d): sesiuni psql REALE, cu barieră explicită, pe un
+# Proba de CONCURENȚĂ a migrării 20270205a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d): sesiuni psql REALE, cu barieră explicită, pe un
 # cluster PostgreSQL ≥ 17 COMPLET DISPENSABIL. PGlite (o singură conexiune) nu poate proba asta: aici a doua operație vine cât prima e încă necomisă și
 # ține lock-urile (ACCESS EXCLUSIVE-ul migrării pe ctc_registru_documente / ctc_registru_serii, ACCESS EXCLUSIVE-ul revenirii, advisory-ul seriei + rândul
 # seriei ținute de tipărirea unui pachet până la COMMIT, pachetul FOR UPDATE, PV-ul FOR UPDATE, cheia de intenție necomisă de sub PK).
@@ -11,12 +11,12 @@
 #     final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
 # CE APLICĂ: scheletele S0a + S0b + S9a + schimbările migrărilor S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a (de după „END $stare$;” / „END $pre$;”
-#   până la postcondiții, extrase EXACT, FĂRĂ gărzile runnerului). 20270203a: lock-urile statice + citirea datelor din $stare$ (într-un DO propriu, cu
-#   lock_timeout 100ms ca $pre$) + schimbările până la postcondiții. Revenirea 20270203a: de la primul „LOCK TABLE” până la final, cu marcajul runnerului
+#   până la postcondiții, extrase EXACT, FĂRĂ gărzile runnerului). 20270205a: lock-urile statice + citirea datelor din $stare$ (într-un DO propriu, cu
+#   lock_timeout 100ms ca $pre$) + schimbările până la postcondiții. Revenirea 20270205a: de la primul „LOCK TABLE” până la final, cu marcajul runnerului
 #   pus de probă. Aplicarea completă prin runner e pasul SEPARAT al coordonatorului.
 #
 # CUM SE RULEAZĂ (coordonatorul; cere bash ≥ 4 (coproc), psql ≥ 13, python3, conectare ca superuser `postgres`):
-#     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270203a_ctc_pvla_registru_concurenta.sh <nume_baza_noua>
+#     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270205a_ctc_pvla_registru_concurenta.sh <nume_baza_noua>
 #   Ieșire: 0 = toate așteptările se țin (linia `TOTUL OK`) ȘI curățenia a reușit; 1 = o așteptare nu se ține (`ESEC: …`) sau o curățenie a eșuat;
 #   2 = refuz / folosire greșită. Verdictul unui wrapper = exit 0 + `grep -qx 'TOTUL OK'` + nicio linie `  NU `.
 #
@@ -24,7 +24,7 @@
 #   c_mig_nowait       A: un PVRC emis prin S0b NECOMIS (ROW EXCLUSIVE pe ctc_registru_documente). B: migrarea → 55P03 IMEDIAT (LOCK … NOWAIT), nimic schimbat.
 #   c_mig_vs_emite     A: migrarea NECOMISĂ (ACCESS EXCLUSIVE pe documente). B: un PVRC prin S0b → AȘTEAPTĂ. A COMMIT → B 00000 (ambalajul lasă PVRC-ul ca azi).
 #   c_rev_nowait       A: o ciornă PVLA (RPC S4b) NECOMISĂ. B: revenirea → 55P03 IMEDIAT, nimic schimbat. A ROLLBACK.
-#   c_rev_rollback     A: revenirea NECOMISĂ (ACCESS EXCLUSIVE). B: o ciornă PVLA → AȘTEAPTĂ. A ROLLBACK → B 00000; 20270203a intactă.
+#   c_rev_rollback     A: revenirea NECOMISĂ (ACCESS EXCLUSIVE). B: o ciornă PVLA → AȘTEAPTĂ. A ROLLBACK → B 00000; 20270205a intactă.
 #   c_pachet_serie     A: tipărirea pachetului (2 PV-uri) NECOMISĂ (advisory-ul + rândul seriei ținute). B: tipărirea unui PV singur, aceeași serie → AȘTEAPTĂ.
 #                      A COMMIT → B 00000; numerele: A 721A, 722A consecutive, B 723A (nimic intercalat).
 #   c_membru_vs_tip    A: tipărirea pachetului K2 NECOMISĂ. B: adăugarea unei ciorne în K2 → AȘTEAPTĂ (pachetul FOR UPDATE). A COMMIT → B 23514 (pachet tipărit).
@@ -50,8 +50,8 @@ BAZA="$1"
 RADACINA="$(cd "$(dirname "$0")/../.." && pwd)"
 MIGS=(20270122a_ctc_carte_schelet 20270123a_ctc_registru_documente 20270126a_ctc_wps_sudori 20270127a_ctc_poanson_separator 20270129a_ctc_subtraversari
       20270130a_ctc_subtraversari_tcf_planse 20270130b_ctc_acces_proiect_carte 20270131a_ctc_pvla_catalog 20270201a_ctc_citire_proiect_carte)
-MIG_S4B="$RADACINA/supabase/migrations/20270203a_ctc_pvla_registru.sql"
-REV_S4B="$RADACINA/supabase/revenire/20270203a_ctc_pvla_registru_ROLLBACK.sql"
+MIG_S4B="$RADACINA/supabase/migrations/20270205a_ctc_pvla_registru.sql"
+REV_S4B="$RADACINA/supabase/revenire/20270205a_ctc_pvla_registru_ROLLBACK.sql"
 SCH_A="$RADACINA/supabase/tests/20270122a_ctc_carte_schelet_schelet.sql"
 SCH_B="$RADACINA/supabase/tests/20270123a_ctc_registru_documente_schelet.sql"
 SCH_C="$RADACINA/supabase/tests/20270126a_ctc_wps_sudori_schelet.sql"
@@ -117,11 +117,11 @@ uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 ciorna_sql() { printf "SELECT (p).id || '|' || (p).versiune FROM (SELECT public.fn_ctc_pvla_ciorna_salveaza('%s'::uuid, $CA, %s, %s, jsonb_build_object('unitate_id', (SELECT id FROM public.ctc_carte_unitati WHERE carte_id = $CA AND cod = 'T1'), 'lant', 'fir_curent', 'faza_cod', 'LANSARE', 'obiect', 'conducta', 'data_inceput', '2026-05-14', 'data_sfarsit', '2026-05-14', 'localizare', jsonb_build_object('tip', 'interval', 'segmente', jsonb_build_array(jsonb_build_object('de_la_m', %s, 'pana_la_m', %s))), 'cantitati', jsonb_build_object('L_m', %s - %s), 'teava', jsonb_build_object('dn', 600, 'de_mm', 610, 'grosimi_mm', jsonb_build_array(7.1), 'marca', 'L360NE'), 'planse', jsonb_build_array('Schema T1'), 'proiect_nr', 'P-1', 'proiectant_participare', 'nu_se_aplica', 'observatii', %s)) AS p) x;" "$1" "$2" "$3" "$4" "$5" "$5" "$4" "${6:-NULL}"; }
 SETARI="'{\"plansa_pvla\": \"plansa_unitatii\", \"forma_tabel_sudura\": \"grupat_pe_echipe\", \"locul_probelor\": \"intercalate\", \"cuplari_dupa_proba_finala\": \"da\", \"inchidere_dupa_proba_finala\": \"da\", \"locul_etalonarilor\": \"langa_proba\", \"isc_pe_fd\": \"dupa_program_avizat\", \"informare_autoritati\": \"ceruta\", \"pachet_proba\": \"cerut\", \"pachet_lansare\": \"cerut\", \"numerotare\": {\"pvrc\": \"serie_comuna_proiect_volum\", \"pvla\": \"serie_comuna_proiect_volum\", \"pv_proba\": \"serie_comuna_proiect_volum\", \"fd_proba\": \"registrul_constructorului\", \"pvv\": \"fara_numar\", \"tabel_sudura\": \"numerotare_proprie\", \"buletin_vt\": \"numerotare_proprie\", \"decizie\": \"dezactivat\"}, \"volume\": [\"conducta\"]}'::jsonb"
 PROFIL="(SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1)"
-# starea 20270203a: tabelele S4b | funcțiile S4b
+# starea 20270205a: tabelele S4b | funcțiile S4b
 STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN ('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_anexe', 'ctc_pvla_pachete', 'ctc_pvla_bife_externe', 'ctc_pvla_artefacte', 'ctc_pvla_sabloane', 'ctc_pvla_import_surse', 'ctc_pvla_import_randuri', 'ctc_pvla_registru_intentii', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare')) || '|' || (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND (proname LIKE 'fn\\_ctc\\_pvla\\_reg\\_%' OR proname LIKE 'fn\\_ctc\\_registru\\_%\\_intern'))"
 
 # ── 0. rolurile (doar cele care lipsesc), baza, scheletele, schimbările straturilor de sub S4b ──
-echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a (fara garzile runnerului); 20270203a extrasa pentru scenarii"
+echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a (fara garzile runnerului); 20270205a extrasa pentru scenarii"
 EXISTENTE=" $("${PSM[@]}" -tAc "SELECT coalesce(string_agg(rolname, ' '), '') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')") "
 for r in anon authenticated service_role; do
   case "$EXISTENTE" in *" $r "*) continue;; esac
@@ -157,7 +157,7 @@ def sectiune_130b(t):
     s = "SET LOCAL lock_timeout = '100ms';\n" + LOCK + '\n' + t[i:j + 1]
     if s.count('CREATE OR REPLACE FUNCTION public.') != 15: sys.exit('20270130b extrasa: astepta 15 functii')
     return s
-# 20270201a / 20270131a / 20270203a au LOCK-uri statice ÎNAINTEA $stare$: LOCK-urile + $stare$ (fără gărzile runnerului, într-un DO propriu) + schimbările
+# 20270201a / 20270131a / 20270205a au LOCK-uri statice ÎNAINTEA $stare$: LOCK-urile + $stare$ (fără gărzile runnerului, într-un DO propriu) + schimbările
 def cu_lock(t, nume):
     locks = [l for l in t.split('\n') if l.startswith('LOCK TABLE ')]
     if not locks: sys.exit(nume + ': fara LOCK TABLE static')
@@ -175,19 +175,19 @@ for m in migs:
     else: s = sectiune(t, m)
     open(d + '/' + m + '.sql', 'w', encoding='utf-8').write(s); out.append('%s %d' % (m[:9], len(s)))
 MS = citeste(mig_s4b)
-s4b = cu_lock(MS, '20270203a')
+s4b = cu_lock(MS, '20270205a')
 for obligatoriu in ('CREATE TABLE public.ctc_pvla (', 'CREATE OR REPLACE FUNCTION public.fn_ctc_registru_emite(', 'CREATE FUNCTION public.fn_ctc_pvla_pachet_tipareste('):
-    if obligatoriu not in s4b: sys.exit('sectiunea 20270203a extrasa nu contine: ' + obligatoriu)
-if s4b.count('LOCK TABLE ') != 2: sys.exit('20270203a: astepta 2 LOCK TABLE')
+    if obligatoriu not in s4b: sys.exit('sectiunea 20270205a extrasa nu contine: ' + obligatoriu)
+if s4b.count('LOCK TABLE ') != 2: sys.exit('20270205a: astepta 2 LOCK TABLE')
 open(d + '/mig_s4b.sql', 'w', encoding='utf-8').write(s4b)
 RS = citeste(rev_s4b)
 if RS.count('\nLOCK TABLE ') != 2: sys.exit('revenirea: LOCK TABLE nu apare exact de doua ori')
 rev = RS[RS.index('\nLOCK TABLE ') + 1:]
 if 'DO $pre$' in rev or 'DROP TABLE public.ctc_pvla;' not in rev: sys.exit('revenirea extrasa: forma neasteptata')
 open(d + '/rev_s4b.sql', 'w', encoding='utf-8').write(rev)
-print('     extras: ' + ', '.join(out) + ', 20270203a %d, revenirea %d caractere' % (len(s4b), len(rev)))
+print('     extras: ' + ', '.join(out) + ', 20270205a %d, revenirea %d caractere' % (len(s4b), len(rev)))
 PY
-ok $? "SQL-ul extras (scheletele, schimbarile straturilor, 20270203a cu lock-urile, revenirea)"
+ok $? "SQL-ul extras (scheletele, schimbarile straturilor, 20270205a cu lock-urile, revenirea)"
 [ "$esec" = 0 ] || exit 1
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletele"
 for m in "${MIGS[@]}"; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/$m.sql" > /dev/null; ok $? "schimbarea ${m:0:9} (o tranzactie)"; done
@@ -279,21 +279,21 @@ echo "c_mig_nowait: A emite un PVRC prin S0b NECOMIS (ROW EXCLUSIVE pe documente
   astept 1 "$(( B_MS < 5000 ? 1 : 0 ))" "B: refuzul vine in sub 5 s (nu asteapta scrierea)"
   pasA M0b "ROLLBACK;"; astept 00000 "$A_STARE" "A: ROLLBACK"
   inchideA
-  astept '0|0' "$(q "$STARE_03")" "20270203a neaplicata dupa refuz"
+  astept '0|0' "$(q "$STARE_03")" "20270205a neaplicata dupa refuz"
 }
 
 # ── c_mig_vs_emite ──
-echo "c_mig_vs_emite: A aplica 20270203a NECOMIS (ACCESS EXCLUSIVE pe documente); B un PVRC prin S0b → asteapta; A COMMIT → B 00000 (ambalajul lasa PVRC-ul ca azi)"
+echo "c_mig_vs_emite: A aplica 20270205a NECOMIS (ACCESS EXCLUSIVE pe documente); B un PVRC prin S0b → asteapta; A COMMIT → B 00000 (ambalajul lasa PVRC-ul ca azi)"
 {
   deschideA
-  pasA V1a "BEGIN;" "\\i $D/mig_s4b.sql"; astept 00000 "$A_STARE" "A: 20270203a executata, NECOMISA"
+  pasA V1a "BEGIN;" "\\i $D/mig_s4b.sql"; astept 00000 "$A_STARE" "A: 20270205a executata, NECOMISA"
   pornesteB v1 "$(ca $U_ED2)" "SELECT (public.fn_ctc_registru_emite(gen_random_uuid(), $CA, 'p2_pvrc_unitate', (SELECT id FROM public.ctc_carte_unitati WHERE carte_id = $CA AND cod = 'T1'), NULL, NULL, false)).stare;"
   bariera 1
   pasA V1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
   asteaptaBtoate; rezB v1; astept 00000 "$B_STARE" "B: PVRC-ul prin S0b trece dupa COMMIT-ul migrarii"
   astept ciorna "$B_REZULTAT" "B: PVRC ciorna (ambalajul = comportament S0b neschimbat)"
   inchideA
-  astept '13|45' "$(q "$STARE_03")" "20270203a aplicata (13 tabele, 45 de functii)"
+  astept '13|45' "$(q "$STARE_03")" "20270205a aplicata (13 tabele, 45 de functii)"
   astept 23514 "$(q "DO \$x\$ BEGIN PERFORM set_config('request.jwt.claim.sub', '$U_ED', true); PERFORM public.fn_ctc_registru_emite(gen_random_uuid(), $CA, 'p2_pvla', (SELECT id FROM public.ctc_carte_unitati WHERE carte_id = $CA AND cod = 'T1'), NULL, NULL, false); EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'COD %', SQLSTATE; END \$x\$;" 2>&1 | sed -n 's/^NOTICE:  COD //p')" "un PVLA prin S0b dupa migrare = 23514 (ruta S4)"
 }
 
@@ -331,26 +331,26 @@ echo "c_rev_nowait: A o ciorna PVLA (RPC S4b) NECOMISA; B revenirea → 55P03 im
 {
   deschideA
   pasA R2a "BEGIN;" "$(ca $U_ED)" "$(ciorna_sql "$(uuid)" NULL NULL 6000 6100)"; astept 00000 "$A_STARE" "A: ciorna NECOMISA"
-  ruleazaB_fisier rev0 "SELECT set_config('gazpet.livrare_migrare', '20270203a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "$D/rev_s4b.sql"
+  ruleazaB_fisier rev0 "SELECT set_config('gazpet.livrare_migrare', '20270205a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "$D/rev_s4b.sql"
   contine 'could not obtain lock' "$B_LOG" "B: revenirea refuza imediat (55P03, LOCK NOWAIT)"
   astept 1 "$(( B_MS < 5000 ? 1 : 0 ))" "B: refuzul vine in sub 5 s"
   pasA R2b "ROLLBACK;"; astept 00000 "$A_STARE" "A: ROLLBACK"
   inchideA
-  astept '13|45' "$(q "$STARE_03")" "20270203a intacta dupa revenirea refuzata"
+  astept '13|45' "$(q "$STARE_03")" "20270205a intacta dupa revenirea refuzata"
 }
 
 # ── c_rev_rollback (revenirea refuza oricum pe date; aici ne intereseaza ACCESS EXCLUSIVE-ul ei cat e necomisa) ──
-echo "c_rev_rollback: A ruleaza revenirea NECOMISA (refuzata pe date, dar lock-urile sunt luate inainte); B o ciorna PVLA → asteapta; A ROLLBACK → B 00000; 20270203a intacta"
+echo "c_rev_rollback: A ruleaza revenirea NECOMISA (refuzata pe date, dar lock-urile sunt luate inainte); B o ciorna PVLA → asteapta; A ROLLBACK → B 00000; 20270205a intacta"
 {
   deschideA
-  pasA R1a "BEGIN;" "SELECT set_config('gazpet.livrare_migrare', '20270203a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "SAVEPOINT s;" "\\i $D/rev_s4b.sql" "ROLLBACK TO SAVEPOINT s;"
+  pasA R1a "BEGIN;" "SELECT set_config('gazpet.livrare_migrare', '20270205a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "SAVEPOINT s;" "\\i $D/rev_s4b.sql" "ROLLBACK TO SAVEPOINT s;"
   astept 00000 "$A_STARE" "A: revenirea rulata (refuzata pe date S4b, lock-urile raman tinute), NECOMISA"
   pornesteB r1 "$(ca $U_ED)" "$(ciorna_sql "$(uuid)" NULL NULL 6200 6300)"
   bariera 1
   pasA R1b "ROLLBACK;"; astept 00000 "$A_STARE" "A: ROLLBACK"
   asteaptaBtoate; rezB r1; astept 00000 "$B_STARE" "B: ciorna dupa ROLLBACK-ul revenirii → trece"
   inchideA
-  astept '13|45' "$(q "$STARE_03")" "20270203a intacta"
+  astept '13|45' "$(q "$STARE_03")" "20270205a intacta"
 }
 
 # ── c_pachet_serie ──

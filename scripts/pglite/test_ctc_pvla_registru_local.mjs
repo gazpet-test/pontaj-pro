@@ -1,6 +1,6 @@
-// Proba LOCALĂ a migrării 20270203a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d) pe PGlite — NU atinge nicio bază reală.
+// Proba LOCALĂ a migrării 20270205a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d) pe PGlite — NU atinge nicio bază reală.
 // Baza = producția de după 20270201a: scheletele S0a / S0b / S9a + migrările 20270122a, 20270123a, 20270126a, 20270127a, 20270129a, 20270130a, 20270130b,
-//   20270131a, 20270201a REALE, livrate prin pașii runnerului (ca probele S4a / 20270201a). 20270203a rulează ca runnerul: plafonul EXTINS 15000 +
+//   20270131a, 20270201a REALE, livrate prin pașii runnerului (ca probele S4a / 20270201a). 20270205a rulează ca runnerul: plafonul EXTINS 15000 +
 //   marcajele prologului + PAȘII REALI L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin); revenirea cu 2000.
 // 0. Validatorul runnerului, fișierele LF fără BOM, detectorul porților Izometrie, LOCK-urile statice (setul de ZI din text), generatorul = fișierele.
 // 1. Sursele independente: corpurile S0b interne / înlocuite fără blocuri (cu rândurile vechi repuse) = corpurile APLICATE (20270123a / 20270130b), octet cu
@@ -27,13 +27,13 @@ const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@el
 const TMP = mkdtempSync(join(tmpdir(), 's4breg_'))
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
-const NUME = '20270203a_ctc_pvla_registru', NUME_REV = NUME + '_ROLLBACK'
+const NUME = '20270205a_ctc_pvla_registru', NUME_REV = NUME + '_ROLLBACK'
 const LANT = [['20270122a_ctc_carte_schelet', 5000], ['20270123a_ctc_registru_documente', 5000], ['20270126a_ctc_wps_sudori', 15000], ['20270127a_ctc_poanson_separator', 5000],
   ['20270129a_ctc_subtraversari', 15000], ['20270130a_ctc_subtraversari_tcf_planse', 15000], ['20270130b_ctc_acces_proiect_carte', 15000], ['20270131a_ctc_pvla_catalog', 15000],
   ['20270201a_ctc_citire_proiect_carte', 15000]]
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const F_DRY = `supabase/tests/${NUME}_dryrun.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`, F_PREVIEW = `supabase/tests/${NUME}_preview.sql`
-const F_CONC = `supabase/tests/${NUME}_concurenta.sh`, F_GEN = 'scripts/pglite/genereaza_20270203a.cjs', F_SAB = `supabase/tests/${NUME}_migrare.sablon`, F_SAB_REV = `supabase/tests/${NUME}_revenire.sablon`
+const F_CONC = `supabase/tests/${NUME}_concurenta.sh`, F_GEN = 'scripts/pglite/genereaza_20270205a.cjs', F_SAB = `supabase/tests/${NUME}_migrare.sablon`, F_SAB_REV = `supabase/tests/${NUME}_revenire.sablon`
 const SCHELETE = ['supabase/tests/20270122a_ctc_carte_schelet_schelet.sql', 'supabase/tests/20270123a_ctc_registru_documente_schelet.sql', 'supabase/tests/20270126a_ctc_wps_sudori_schelet.sql'].map(citeste)
 const MIGS = Object.fromEntries(LANT.map(([n]) => [n, citeste(`supabase/migrations/${n}.sql`)]))
 const MIG_HR = citeste('supabase/migrations/20261018a_hr_decizii_registru.sql')
@@ -208,8 +208,8 @@ console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETA
     ['fn_ctc_registru_versiune_noua_intern', M_ACC, 'fn_ctc_registru_versiune_noua'], ['fn_ctc_registru_import_istoric_intern', M_ACC, 'fn_ctc_registru_import_istoric']]) {
     const c = corp(bloc(MIG, nou)), v = corp(bloc(mig, vechi))
     const nb = GEN.faraBlocuri(c)
-    ok(nb === v, `${nou}: corpul fără blocurile 20270203a (cu rândurile vechi repuse) = corpul aplicat din ${mig.slice(0, 9)}, octet cu octet` + (nb === v ? '' : ` (diferă la ${[...nb].findIndex((ch, i) => ch !== v[i])})`))
-    ok(c === v || (c.includes('-- >>> 20270203a: ') && c.includes('-- <<< 20270203a')), `${nou}: ${c === v ? 'VERBATIM (fără blocuri)' : 'blocurile marcate'}`)
+    ok(nb === v, `${nou}: corpul fără blocurile 20270205a (cu rândurile vechi repuse) = corpul aplicat din ${mig.slice(0, 9)}, octet cu octet` + (nb === v ? '' : ` (diferă la ${[...nb].findIndex((ch, i) => ch !== v[i])})`))
+    ok(c === v || (c.includes('-- >>> 20270205a: ') && c.includes('-- <<< 20270205a')), `${nou}: ${c === v ? 'VERBATIM (fără blocuri)' : 'blocurile marcate'}`)
   }
   // revenirea repune corpurile vechi VERBATIM
   for (const [fn, mig] of [['fn_ctc_registru_optiuni', M_S0B], ['fn_ctc_registru_serie_garda', M_S0B], ['fn_ctc_registru_emite', M_ACC], ['fn_ctc_registru_tipareste', M_ACC],
@@ -302,13 +302,13 @@ console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETA
   ok(det.length === N_NOI + 6, `${N_NOI} funcții noi + 6 înlocuite după aplicare (${det.length})`)
   const linie = r => `      ('${r.fn}', '${r.nume}', jsonb_build_object(${['tip', 'limbaj', 'definer', 'volatil', 'strict', 'leakproof', 'proprietar', 'config', 'intoarce', 'acl', 'corp_md5'].map(k => `'${k}', '${r.d[k].replace(/'/g, "''")}'`).join(', ')}))`
   const asteptatDet = det.map(linie).join(',\n')
-  const DA = '      -- >>> DETALII 20270203a (generate de scripts/pglite/test_ctc_pvla_registru_local.mjs --scrie-detalii; corp_md5 = textul migrării)\n', DB = '\n      -- <<< DETALII 20270203a'
+  const DA = '      -- >>> DETALII 20270205a (generate de scripts/pglite/test_ctc_pvla_registru_local.mjs --scrie-detalii; corp_md5 = textul migrării)\n', DB = '\n      -- <<< DETALII 20270205a'
   if (process.argv.includes('--scrie-detalii')) {
     const SABR = citeste(F_SAB_REV), ia = SABR.indexOf(DA) + DA.length, ib = SABR.indexOf(DB)
     writeFileSync(join(ROOT, F_SAB_REV), SABR.slice(0, ia) + asteptatDet + SABR.slice(ib))
     execFileSync('node', [join(ROOT, F_GEN)], { cwd: ROOT, stdio: 'ignore' }); REV = citeste(F_REV); console.log('     (detaliile rescrise în șablonul revenirii; revenirea regenerată)')
   }
-  ok(intre(REV, DA, DB) === asteptatDet, `blocul DETALII 20270203a din revenire = detaliul calculat al celor ${det.length} funcții`)
+  ok(intre(REV, DA, DB) === asteptatDet, `blocul DETALII 20270205a din revenire = detaliul calculat al celor ${det.length} funcții`)
   const corpuriMig = Object.fromEntries([...MIG.matchAll(/^CREATE (?:OR REPLACE )?FUNCTION public\.(fn_ctc_\w+)\(/gm)].map(m => [m[1], md5(corp(MIG.slice(m.index, MIG.indexOf('$f$;\n', m.index) + 4)))]))
   ok(det.every(r => corpuriMig[r.nume] === r.d.corp_md5), 'corpurile din bază = textul migrării')
   const re = await livreaza(db, MIG)
@@ -331,7 +331,7 @@ console.log('2. aplicarea pe o bază cu date; fluxul S4b cap-coadă (valorile a�
   const anul = await ca(db, 'EDITOR', `SELECT stare FROM public.fn_ctc_registru_anuleaza('${cheie()}', ${blocat.rows[0].id}, 'ciorna de proba, fara continut S4')`)
   ok(anul.rows?.[0]?.stare === 'anulat', 'anularea PVLA-ului prin S0b (decizia owner-ului înaintea aplicării)')
   const a = await livreaza(db, MIG)
-  ok(a.ok && a.note.some(n => /^20270203a: 2 documente, 0 serii, 0 bife in registru \(neatinse\)/.test(n)), 'migrarea se aplică pe date (documentele S0b numărate sub lock)' + (a.ok ? '' : ': ' + a.eroare))
+  ok(a.ok && a.note.some(n => /^20270205a: 2 documente, 0 serii, 0 bife in registru \(neatinse\)/.test(n)), 'migrarea se aplică pe date (documentele S0b numărate sub lock)' + (a.ok ? '' : ': ' + a.eroare))
   const s1 = await stare(db)
   ok(eNoua(s1) && s1.documente === (await db.query(`SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(d)::text, '|' ORDER BY d.id), '')) AS x FROM public.ctc_registru_documente d`)).rows[0].x
     && /serie_id IS NULL\) AND \(numar_tiparit IS NULL\)/.test(s1.forma_ck), 'după: cele 45 de funcții noi, 13 tabele, documentele S0b identice, CHECK-ul formei relaxat')
@@ -340,7 +340,7 @@ console.log('2. aplicarea pe o bază cu date; fluxul S4b cap-coadă (valorile a�
     const note = []
     let eroare = null
     try { await db.exec(DRY, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
-    const lipsa = ['t_drept OK', 't_flux OK', 't_pachet OK', 't_corectura OK', 't_import OK', 't_serie OK', 't_ambalaje OK', 't_in_timpul OK', 'TOTUL OK'].filter(t => !note.some(n => n.startsWith('DRY 20270203a ' + t)))
+    const lipsa = ['t_drept OK', 't_flux OK', 't_pachet OK', 't_corectura OK', 't_import OK', 't_serie OK', 't_ambalaje OK', 't_in_timpul OK', 'TOTUL OK'].filter(t => !note.some(n => n.startsWith('DRY 20270205a ' + t)))
     const sD = await stare(db)
     const ramas = (await db.query(`SELECT (SELECT count(*) FROM public.ctc_pvla) + (SELECT count(*) FROM public.ctc_pvla_registru_intentii) + (SELECT count(*) FROM public.ctc_carte_semnatari_externi) + (SELECT count(*) FROM auth.users WHERE id::text LIKE 'f0000000-%') AS n`)).rows[0].n
     ok(!eroare && lipsa.length === 0 && JSON.stringify(sD) === JSON.stringify(s1) && Number(ramas) === 0,
@@ -512,7 +512,7 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   ok(g.ok && G && total === listaObiecte(manifest).length && JSON.stringify(await stare(b)) === JSON.stringify(s0),
     `generatorul de manifest: GLOBAL ${G}, ${total} diferențe anunțate = rândurile tipărite; ROLLBACK, starea neschimbată` + (g.ok ? '' : ': ' + g.eroare))
   if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OBIECTE),
-    `# 20270203a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
+    `# 20270205a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n` + fara18.join('\n') + '\n')
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
   const lipsa = revizuit.filter(x => !fara18.includes(x)), plus = fara18.filter(x => !revizuit.includes(x))
   ok(!lipsa.length && !plus.length, `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}; lipsă [${lipsa.slice(0, 5).join(' | ')}] în plus [${plus.slice(0, 5).join(' | ')}]`)

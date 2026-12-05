@@ -819,14 +819,20 @@ corpurile 20270130b (amprentele din `$pre$`). Ordinea livrării: 20270130a → 2
 
 ---
 
-## 9. S4b — cum s-a implementat (migrarea `20270203a`, PR-BD + PR-ecran; 05.12.2026)
+## 9. S4b — cum s-a implementat (migrarea `20270205a`, PR-BD + PR-ecran; 05.12.2026)
 
-Felia S4b din §5 rândul 3, peste `20270202a` (ultima aplicată). Fișierul migrării e **generat** (`scripts/pglite/genereaza_20270203a.cjs`: șabloanele
-`supabase/tests/20270203a_*.sablon` + corpurile S0b aplicate cu blocuri inserate + ambalajele); proba locală `scripts/pglite/test_ctc_pvla_registru_local.mjs`
-(lanțul real S0a → S0b → S9a → S6 → S6+ → 20270130b → S4a → 20270201a prin pașii runnerului, apoi 20270203a); dry-run-ul de pe clonă
-`supabase/tests/20270203a_ctc_pvla_registru_dryrun.sql`; concurența `…_concurenta.sh`; preview-ul `…_preview.sql`; lista obiectelor L15 `…l15.obiecte.tsv`.
+Felia S4b din §5 rândul 3, peste `20270202a` (ultima aplicată). Numele `20270205a` (numele `20270203a` / `20270204a` / `20270204b` sunt luate de alte PR-uri:
+Izometrie clasele de locație, Izometrie inventar, CTC implicitele profilului). **Ordinea față de `20270204b` (implicitele profilului, PR separat)**: ambele migrări
+cer în `$pre$` lista EXACTĂ a funcțiilor `fn_ctc_%` de după `20270201a` (116) și refuză orice funcție necunoscută → se aplică una după alta DOAR dacă a doua
+cunoaște funcțiile primei. În forma de aici, `20270205a` se aplică pe starea de după `20270202a`, ÎNAINTEA lui `20270204b`; dacă coordonatorul decide
+„implicitele întâi”, lista `v_straine` (migrare `$pre$` / `$post$`, revenire, preview), lanțul probei PGlite și dosarul de clonă se extind cu cele 5 funcții ale
+`20270204b` (`fn_ctc_carte_creare_drept`, `fn_ctc_implicite_refuz`, `fn_ctc_carte_intentie_garda`, `fn_ctc_carte_intentie`, `fn_ctc_carte_creeaza`), iar
+PR-BD S4b se bazează pe PR-BD-ul implicitelor (migrarea lui trebuie în branch). Fișierul migrării e **generat** (`scripts/pglite/genereaza_20270205a.cjs`: șabloanele
+`supabase/tests/20270205a_*.sablon` + corpurile S0b aplicate cu blocuri inserate + ambalajele); proba locală `scripts/pglite/test_ctc_pvla_registru_local.mjs`
+(lanțul real S0a → S0b → S9a → S6 → S6+ → 20270130b → S4a → 20270201a prin pașii runnerului, apoi 20270205a); dry-run-ul de pe clonă
+`supabase/tests/20270205a_ctc_pvla_registru_dryrun.sql`; concurența `…_concurenta.sh`; preview-ul `…_preview.sql`; lista obiectelor L15 `…l15.obiecte.tsv`.
 
-**Extinderile S0b (§2.9), toate patru**, pe funcții aplicate, corpurile 20270123a / 20270130b VERBATIM + blocuri `-- >>> 20270203a … -- <<< 20270203a`
+**Extinderile S0b (§2.9), toate patru**, pe funcții aplicate, corpurile 20270123a / 20270130b VERBATIM + blocuri `-- >>> 20270205a … -- <<< 20270205a`
 (rândurile înlocuite păstrate în comentariu; proba verifică „fără blocuri = aplicat, octet cu octet”):
 
 * **(a)** `ctc_registru_documente_forma_ck` acceptă la `import_istoric` serie / număr tipărit / număr canonic toate NULL; `fn_ctc_registru_import_istoric_intern(…, p_carte, p_roluri_extra)`

@@ -1,4 +1,4 @@
--- DRY 20270203a_ctc_pvla_registru: se ruleaza DUPA 20270203a, intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
+-- DRY 20270205a_ctc_pvla_registru: se ruleaza DUPA 20270205a, intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
 -- (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite (scripts/pglite/test_ctc_pvla_registru_local.mjs). Nimic nu ramane scris.
 -- Conturi, angajati, proiecte, carti, configuratii, unitati, decizii HR, rubrica CTC, reguli si texte S4a SINTETICE (create aici, in tranzactie). Fara nume reale.
 -- Conturile: ed = ctc editor + MP-ul lui P1 (angajat 3), vw = ctc viewer, ni = fara modulul ctc, rs = ctc editor RESTRANS in Executie la P2,
@@ -24,19 +24,19 @@ SET LOCAL search_path = public, pg_temp;
 DO $fix$
 DECLARE u uuid; m text; n text; e bigint; v_p1 bigint; v_p2 bigint; v_x bigint; v_emp bigint[] := '{}'; k integer; v_dep boolean;
 BEGIN
-  IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270203a PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
+  IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270205a PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
   IF nullif(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL OR nullif(current_setting('request.jwt.claims', true), '') IS NOT NULL THEN
-    RAISE EXCEPTION 'DRY 20270203a PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
+    RAISE EXCEPTION 'DRY 20270205a PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
   END IF;
   IF to_regprocedure('public.fn_ctc_pvla_ciorna_salveaza(uuid, bigint, bigint, integer, jsonb)') IS NULL OR to_regclass('public.ctc_pvla') IS NULL THEN
-    RAISE EXCEPTION 't_drept FAIL: migrarea 20270203a nu e aplicata (RPC-urile / tabelele lipsesc)';
+    RAISE EXCEPTION 't_drept FAIL: migrarea 20270205a nu e aplicata (RPC-urile / tabelele lipsesc)';
   END IF;
   INSERT INTO public.app_modules (key, parent_key, name, is_active, show_on_homepage) VALUES ('ctc', NULL, 'CTC', true, true), ('executie', NULL, 'Executie', true, true)
     ON CONFLICT (key) DO NOTHING;
   v_dep := EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'employees' AND column_name = 'department');
   FOR k IN 1 .. 4 LOOP
     IF v_dep THEN
-      EXECUTE 'INSERT INTO public.employees (name, department) VALUES ($1, $2) RETURNING id' INTO v_x USING 'ZZDRY0203A SINTETIC' || k || ' PRENUME', 'dry-run 20270203a';
+      EXECUTE 'INSERT INTO public.employees (name, department) VALUES ($1, $2) RETURNING id' INTO v_x USING 'ZZDRY0203A SINTETIC' || k || ' PRENUME', 'dry-run 20270205a';
     ELSE
       INSERT INTO public.employees (name) VALUES ('ZZDRY0203A SINTETIC' || k || ' PRENUME') RETURNING id INTO v_x;
     END IF;
@@ -65,10 +65,10 @@ BEGIN
   INSERT INTO public.hr_decizii (origine, tip_cod, eticheta_functie, nivel, employee_id, proiect_id, an, numar, data_efect, stare, creat_de)
   VALUES ('import', 'RTE', 'RTE', 'proiect', v_emp[2], v_p1, 2099, 99321, DATE '2026-01-01', 'emisa', 'f0000000-0000-4000-8000-0000000203a1'),
          ('import', 'SEF_SANTIER', 'Sef de santier', 'proiect', v_emp[4], v_p1, 2099, 99322, DATE '2026-01-01', 'emisa', 'f0000000-0000-4000-8000-0000000203a1');
-  INSERT INTO public.ctc_responsabili (employee_id, de_la, motiv, creat_de) VALUES (v_emp[1], DATE '2025-01-01', 'dry-run 20270203a', 'f0000000-0000-4000-8000-0000000203a1');
+  INSERT INTO public.ctc_responsabili (employee_id, de_la, motiv, creat_de) VALUES (v_emp[1], DATE '2025-01-01', 'dry-run 20270205a', 'f0000000-0000-4000-8000-0000000203a1');
   -- pe clona exista responsabili CTC REALI (rubrica e globala, nu pe proiect): ciornele aleg explicit CTC-ul sintetic (semnatari_alesi.ctc), ca in ecran
   PERFORM set_config('dry.ctc', v_emp[1]::text, true);
-  RAISE NOTICE 'DRY 20270203a fixturi ok: P1 %, P2 %', v_p1, v_p2;
+  RAISE NOTICE 'DRY 20270205a fixturi ok: P1 %, P2 %', v_p1, v_p2;
 END $fix$;
 
 CREATE FUNCTION pg_temp.pv_v(k text) RETURNS bigint LANGUAGE sql STABLE AS $f$ SELECT current_setting('dry.' || k)::bigint $f$;
@@ -158,7 +158,7 @@ BEGIN
       '{"plansa_pvla": "plansa_unitatii", "forma_tabel_sudura": "grupat_pe_echipe", "locul_probelor": "intercalate", "cuplari_dupa_proba_finala": "da", "inchidere_dupa_proba_finala": "da",
         "locul_etalonarilor": "langa_proba", "isc_pe_fd": "dupa_program_avizat", "informare_autoritati": "ceruta", "pachet_proba": "cerut", "pachet_lansare": "cerut",
         "numerotare": {"pvrc": "serie_comuna_proiect_volum", "pvla": "serie_comuna_proiect_volum", "pv_proba": "serie_comuna_proiect_volum", "fd_proba": "registrul_constructorului",
-                       "pvv": "fara_numar", "tabel_sudura": "numerotare_proprie", "buletin_vt": "numerotare_proprie", "decizie": "dezactivat"}, "volume": ["conducta"]}'::jsonb, 'dry-run 20270203a');
+                       "pvv": "fara_numar", "tabel_sudura": "numerotare_proprie", "buletin_vt": "numerotare_proprie", "decizie": "dezactivat"}, "volume": ["conducta"]}'::jsonb, 'dry-run 20270205a');
   END LOOP;
   PERFORM set_config('dry.u1', (SELECT id FROM public.fn_ctc_unitate_adauga(pg_temp.pv_v('c1'), 'tronson', 'T1', 'Tronsonul 1', 'conducta', 'interval_km', 0, 12500, NULL, pg_temp.pv_v('tr1'), 'normala'))::text, true);
   PERFORM public.fn_ctc_pvla_reguli_noua(pg_temp.pv_cheie(1)::uuid, pg_temp.pv_v('c1'), NULL,
@@ -169,7 +169,7 @@ BEGIN
     'lansare țeavă Dn{dn} ({de_mm} x {grosimi_mm} mm, {marca}), L = {L_m} m – TRONSON {tronson}', 'Lansarea conductei s-a realizat prin așezarea acesteia în șanțul săpat anterior.', 'astuparea șanțului', 'propunere')) ->> 'id')::bigint INTO v_t;
   PERFORM pg_temp.pv_j('rt', format('SELECT stare FROM public.fn_ctc_pvla_text_decide(%L::uuid, %s, %L, %L, NULL)', pg_temp.pv_cheie(4), v_t, 'propus', 'confirma_rte'));
   PERFORM pg_temp.pv_j('ed', format('SELECT stare FROM public.fn_ctc_pvla_text_decide(%L::uuid, %s, %L, %L, NULL)', pg_temp.pv_cheie(5), v_t, 'aprobat_ctc_rte', 'aproba'));
-  IF (SELECT stare FROM public.ctc_pvla_texte WHERE id = v_t) <> 'aprobat' THEN RAISE EXCEPTION 'DRY 20270203a fixturi: textul LANSARE nu e aprobat'; END IF;
+  IF (SELECT stare FROM public.ctc_pvla_texte WHERE id = v_t) <> 'aprobat' THEN RAISE EXCEPTION 'DRY 20270205a fixturi: textul LANSARE nu e aprobat'; END IF;
 END $cfg$;
 
 -- ─── t_drept ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -192,7 +192,7 @@ BEGIN
     c, pg_temp.pv_v('p1'), 'diriginte', 'conducta', 'X Y', '2025-01-01', 'x', pg_temp.pv_u('ed')), '42501');
   PERFORM pg_temp.pv_refuza('ed', 'UPDATE public.ctc_pvla SET observatii = observatii', '42501');
   PERFORM pg_temp.pv_refuza('ed', 'DELETE FROM public.ctc_pvla_suduri', '42501');
-  RAISE NOTICE 'DRY 20270203a t_drept OK';
+  RAISE NOTICE 'DRY 20270205a t_drept OK';
 END $t$;
 
 -- ─── t_ambalaje (d) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -207,7 +207,7 @@ BEGIN
   v := pg_temp.pv_j('ed', format('SELECT id, stare FROM public.fn_ctc_registru_emite(gen_random_uuid(), %s, %L, %s, NULL, NULL, false)', c, 'p2_pvrc_unitate', pg_temp.pv_v('u1')));
   IF v ->> 'stare' <> 'ciorna' THEN RAISE EXCEPTION 't_ambalaje FAIL: PVRC prin S0b (%)', v; END IF;
   PERFORM set_config('dry.pvrc', v ->> 'id', true);
-  RAISE NOTICE 'DRY 20270203a t_ambalaje OK';
+  RAISE NOTICE 'DRY 20270205a t_ambalaje OK';
 END $t$;
 
 -- ─── t_flux ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -243,7 +243,7 @@ BEGIN
   END IF;
   -- tiparirea inaintea pornirii seriei = 23514
   PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pvla_tipareste(gen_random_uuid(), %s)', v_pv), '23514');
-  RAISE NOTICE 'DRY 20270203a t_flux OK';
+  RAISE NOTICE 'DRY 20270205a t_flux OK';
 END $t$;
 
 -- ─── t_serie (b) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -264,7 +264,7 @@ BEGIN
   IF v2 IS DISTINCT FROM v THEN RAISE EXCEPTION 't_serie FAIL: reincercarea nu intoarce acelasi manifest'; END IF;
   PERFORM pg_temp.pv_refuza('ed', format('SELECT public.fn_ctc_pvla_ciorna_salveaza(gen_random_uuid(), %s, %s, 4, %L::jsonb)', c, v_pv, '{"observatii": "x"}'), '23514');
   PERFORM set_config('dry.doc1', (SELECT document_id FROM public.ctc_pvla WHERE id = v_pv)::text, true);
-  RAISE NOTICE 'DRY 20270203a t_serie OK';
+  RAISE NOTICE 'DRY 20270205a t_serie OK';
 END $t$;
 
 -- ─── t_pachet ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -284,7 +284,7 @@ BEGIN
   IF jsonb_array_length(v -> 'pvuri') <> 2 OR v -> 'pvuri' -> 0 ->> 'numar_afisat' <> '722A' OR v -> 'pvuri' -> 1 ->> 'numar_afisat' <> '723A' OR (v -> 'pvuri' -> 0 ->> 'pvla_id')::bigint <> v_d1
      OR (SELECT stare FROM public.ctc_pvla_pachete WHERE id = v_k) <> 'tiparit' THEN RAISE EXCEPTION 't_pachet FAIL: (%)', v; END IF;
   PERFORM set_config('dry.k1', v_k::text, true); PERFORM set_config('dry.d1', v_d1::text, true);
-  RAISE NOTICE 'DRY 20270203a t_pachet OK';
+  RAISE NOTICE 'DRY 20270205a t_pachet OK';
 END $t$;
 
 -- ─── t_corectura (D13) + interpretari ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -313,7 +313,7 @@ BEGIN
     RAISE EXCEPTION 't_corectura FAIL: interpretarile (v1 %, v2 versiune %, starea v1 %)', v, v_x, (SELECT stare FROM public.ctc_pvla_interpretari WHERE id = (v ->> 'id')::bigint);
   END IF;
   PERFORM set_config('dry.docnou', v_nou::text, true);
-  RAISE NOTICE 'DRY 20270203a t_corectura OK';
+  RAISE NOTICE 'DRY 20270205a t_corectura OK';
 END $t$;
 
 -- ─── t_import (a) (c) + coliziunea (b) ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -376,7 +376,7 @@ BEGIN
   IF (pg_temp.pv_j('vw', format('SELECT count(*) AS n FROM public.ctc_pvla WHERE carte_id = %s', c)) ->> 'n')::int <> 7 OR (pg_temp.pv_j('rs', format('SELECT count(*) AS n FROM public.ctc_pvla WHERE carte_id = %s', c)) ->> 'n')::int <> 0 THEN
     RAISE EXCEPTION 't_import FAIL: citirea PV-urilor pe carte';
   END IF;
-  RAISE NOTICE 'DRY 20270203a t_import OK';
+  RAISE NOTICE 'DRY 20270205a t_import OK';
 END $t$;
 
 -- ─── t_in_timpul (pe CLASA): accesul la proiect retras DUPA verificarea de la inceput (cat cererea asteapta / scrie). Pentru fiecare RPC S4b si ambalaj S0b:
@@ -453,10 +453,10 @@ BEGIN
     IF (SELECT last_value FROM pg_temp.dry_in_timpul_n) <= 1 THEN RAISE EXCEPTION 't_in_timpul FAIL: % — functia de acces nu a fost chemata dupa limita', r.caz; END IF;
     IF pg_temp.pv_amp() IS DISTINCT FROM v_amp THEN RAISE EXCEPTION 't_in_timpul FAIL: % — cererea refuzata a lasat scrieri', r.caz; END IF;
   END LOOP;
-  RAISE NOTICE 'DRY 20270203a t_in_timpul OK';
+  RAISE NOTICE 'DRY 20270205a t_in_timpul OK';
 END $t$;
 ROLLBACK TO SAVEPOINT dry_in_timpul;
 RELEASE SAVEPOINT dry_in_timpul;
 
-DO $t$ BEGIN RAISE NOTICE 'DRY 20270203a TOTUL OK'; END $t$;
+DO $t$ BEGIN RAISE NOTICE 'DRY 20270205a TOTUL OK'; END $t$;
 ROLLBACK;

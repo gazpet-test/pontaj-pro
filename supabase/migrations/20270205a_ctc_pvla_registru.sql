@@ -1,16 +1,16 @@
--- Version 20270203120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
+-- Version 20270205120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
 --   PLAFONUL EXTINS (15000 ms, doar în fereastra 16:00–06:00 Europe/Bucharest sau ziua cu acordul owner-ului dat runnerului, docs/LIVRARE_L15_V2.md §7 / §9),
 --   aceeași regulă ca 20270130a / 20270130b / 20270131a / 20270201a. Manifestul .l15.tsv îl generează coordonatorul pe clonă (scripts/livrare_l15_manifest.sh
---   --iesire); lista OBIECTELOR revizuită (generată pe PGlite cu pașii reali ai runnerului): supabase/tests/20270203a_ctc_pvla_registru.l15.obiecte.tsv.
---   Preview pe producție (doar citire): supabase/tests/20270203a_ctc_pvla_registru_preview.sql. Dry-run pe clonă după aplicare (ROLLBACK):
---   supabase/tests/20270203a_ctc_pvla_registru_dryrun.sql. Concurența (cluster dispensabil): supabase/tests/20270203a_ctc_pvla_registru_concurenta.sh.
---   Proba locală: scripts/pglite/test_ctc_pvla_registru_local.mjs. Fișierul e GENERAT: scripts/pglite/genereaza_20270203a.cjs (șablonul
---   supabase/tests/20270203a_ctc_pvla_registru_migrare.sablon + corpurile S0b aplicate cu blocurile inserate + ambalajele).
+--   --iesire); lista OBIECTELOR revizuită (generată pe PGlite cu pașii reali ai runnerului): supabase/tests/20270205a_ctc_pvla_registru.l15.obiecte.tsv.
+--   Preview pe producție (doar citire): supabase/tests/20270205a_ctc_pvla_registru_preview.sql. Dry-run pe clonă după aplicare (ROLLBACK):
+--   supabase/tests/20270205a_ctc_pvla_registru_dryrun.sql. Concurența (cluster dispensabil): supabase/tests/20270205a_ctc_pvla_registru_concurenta.sh.
+--   Proba locală: scripts/pglite/test_ctc_pvla_registru_local.mjs. Fișierul e GENERAT: scripts/pglite/genereaza_20270205a.cjs (șablonul
+--   supabase/tests/20270205a_ctc_pvla_registru_migrare.sablon + corpurile S0b aplicate cu blocurile inserate + ambalajele).
 -- ZIUA (cu acordul owner-ului): LOCK-urile sunt scrise STATIC, la nivelul de sus, câte unul pe linie, în forma acceptată de runner, deci setul relațiilor
 --   pentru verificarea de zi se stabilește din text; nimic dinamic (fără EXECUTE).
--- 20270203a_ctc_pvla_registru — CTC S4b: REGISTRUL PVLA (a doua felie de cod S4). Contractul: docs/ctc/S4_PVLA.md §2.4–§2.10, §2.9 (a)–(d), §3.4, §9.
+-- 20270205a_ctc_pvla_registru — CTC S4b: REGISTRUL PVLA (a doua felie de cod S4). Contractul: docs/ctc/S4_PVLA.md §2.4–§2.10, §2.9 (a)–(d), §3.4, §9.
 -- Ce face:
---   1. EXTINDERILE S0b (§2.9), pe funcții APLICATE (corpurile 20270123a / 20270130b VERBATIM + blocuri „-- >>> 20270203a … -- <<< 20270203a”):
+--   1. EXTINDERILE S0b (§2.9), pe funcții APLICATE (corpurile 20270123a / 20270130b VERBATIM + blocuri „-- >>> 20270205a … -- <<< 20270205a”):
 --      (a) PV istoric FĂRĂ număr: ctc_registru_documente_forma_ck acceptă la import_istoric serie / numărul tipărit / numărul canonic toate NULL (identitate
 --          doar internă); fn_ctc_registru_import_istoric_intern primește cartea și seria opțională. Preflight pe date: toate rândurile existente trec CHECK-ul nou.
 --      (b) SERIA „A” CONTINUĂ de la ultimul număr de pe hârtie (decizia owner-ului 1A): ctc_registru_serii_continuare (seria emiterilor noi ↔ seria istorică
@@ -52,39 +52,39 @@
 -- IZO_PORTI: RITUALUL porților (docs/izometrie/PORTI_REGULA.md), ca S9a: funcțiile DEFINER fn_ctc_pvla_ciorna_salveaza / fn_ctc_pvla_interpretare_confirma CITESC
 --   izo_suduri (fără FK, L09) → garda PRE în $pre$, cele 5 ștampile calculate + garda POST în $post$. Nimic izo_* / executie_* / hr_* scris; nicio funcție nouă
 --   nu are SQL dinamic (EXECUTE-ul ștampilelor e în blocul DO al postcondițiilor, nu într-o funcție).
--- Revenire: supabase/revenire/20270203a_ctc_pvla_registru_ROLLBACK.sql (refuză cu date S4b; repune corpurile S0b VERBATIM + CHECK-ul 20270123a).
+-- Revenire: supabase/revenire/20270205a_ctc_pvla_registru_ROLLBACK.sql (refuză cu date S4b; repune corpurile S0b VERBATIM + CHECK-ul 20270123a).
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270203a_ctc_pvla_registru:' || txid_current() THEN
-    RAISE EXCEPTION '20270203a: garda start invalida';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270205a_ctc_pvla_registru:' || txid_current() THEN
+    RAISE EXCEPTION '20270205a: garda start invalida';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270203a: armare persistenta refuzata';
+    RAISE EXCEPTION '20270205a: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
-    RAISE EXCEPTION '20270203a: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
+    RAISE EXCEPTION '20270205a: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
   END IF;
-  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270203a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
+  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270205a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
   IF v_plafon IS DISTINCT FROM '15000/session'
      OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN
-    RAISE EXCEPTION '20270203a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 15000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins)',
+    RAISE EXCEPTION '20270205a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 15000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins)',
       coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
   END IF;
   -- L15 v2: pasul „înainte” al runnerului a rulat în ACEASTĂ tranzacție (tiparul 20270130a)
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
                     AND c.xmin::text = (txid_current() % 4294967296)::text
                     AND (SELECT count(*) FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted) > 0) THEN
-    RAISE EXCEPTION '20270203a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
+    RAISE EXCEPTION '20270205a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   -- IZO PRE (docs/izometrie/PORTI_REGULA.md; funcțiile S4b CITESC izo_suduri ca S9a): porțile verzi înaintea primei schimbări
-  IF to_regprocedure('public.fn_izo_porti_lipsa()') IS NULL THEN RAISE EXCEPTION '20270203a: portile Izometrie (fn_izo_porti_lipsa) lipsesc'; END IF;
+  IF to_regprocedure('public.fn_izo_porti_lipsa()') IS NULL THEN RAISE EXCEPTION '20270205a: portile Izometrie (fn_izo_porti_lipsa) lipsesc'; END IF;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270203a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
+    RAISE EXCEPTION '20270205a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
   END IF;
   IF to_regprocedure('auth.uid()') IS NULL OR to_regclass('public.ctc_carti') IS NULL OR to_regclass('public.ctc_registru_documente') IS NULL
      OR to_regclass('public.ctc_registru_serii') IS NULL OR to_regclass('public.ctc_registru_semnaturi') IS NULL OR to_regclass('public.ctc_carte_unitati') IS NULL
@@ -92,7 +92,7 @@ BEGIN
      OR to_regclass('public.ctc_pvla_lanturi') IS NULL OR to_regclass('public.ctc_pvla_texte') IS NULL OR to_regclass('public.ctc_pvla_reguli') IS NULL
      OR to_regclass('public.ctc_profil_versiuni') IS NULL OR to_regclass('public.izo_suduri') IS NULL OR to_regclass('public.employees') IS NULL
      OR to_regprocedure('public.fn_ctc_carte_citire(bigint)') IS NULL THEN
-    RAISE EXCEPTION '20270203a: lipsesc auth.uid() / tabelele S0a / S0b / S6 / S4a / fn_ctc_carte_citire (20270201a); nimic schimbat';
+    RAISE EXCEPTION '20270205a: lipsesc auth.uid() / tabelele S0a / S0b / S6 / S4a / fn_ctc_carte_citire (20270201a); nimic schimbat';
   END IF;
 END $pre$;
 
@@ -137,7 +137,7 @@ DECLARE r record; v_necunoscute text; v_ids text; v_n bigint;
 BEGIN
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
   -- (mesajele nu folosesc cuvântul de blocare: verificarea de zi a runnerului refuză un literal terminat în el)
-  RAISE NOTICE '20270203a: tabelele obtinute la % ms de la BEGIN (NOWAIT)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
+  RAISE NOTICE '20270205a: tabelele obtinute la % ms de la BEGIN (NOWAIT)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
   -- obiectele noi nu există (reaplicare = refuz), după nume / prefix, oricare semnătură
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
               AND (c.relname IN ('ctc_pvla', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare') OR c.relname LIKE 'ctc\_pvla\_registru%'
@@ -152,13 +152,13 @@ BEGIN
                       OR p.proname LIKE 'fn\_ctc\_pvla\_import%'))
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_ctc\_pvla\_reg\_%' OR tg.tgname LIKE 'trg\_ctc\_pvla\_serie%')
      OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND (t.typname = 'ctc_pvla' OR t.typname = '_ctc_pvla')) THEN
-    RAISE EXCEPTION '20270203a: obiectele exista deja (reaplicare)';
+    RAISE EXCEPTION '20270205a: obiectele exista deja (reaplicare)';
   END IF;
   -- în afara celor 116 (după nume), nicio altă fn_ctc_%
   SELECT string_agg(p.proname::text, ', ' ORDER BY p.proname::text) INTO v_necunoscute FROM pg_proc p
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
   IF v_necunoscute IS NOT NULL THEN
-    RAISE EXCEPTION '20270203a: functii fn_ctc_ necunoscute (in afara celor 114 de pana la 20270131a si a celor 2 din 20270201a): %; nimic schimbat', v_necunoscute;
+    RAISE EXCEPTION '20270205a: functii fn_ctc_ necunoscute (in afara celor 114 de pana la 20270131a si a celor 2 din 20270201a): %; nimic schimbat', v_necunoscute;
   END IF;
   -- funcțiile ÎNLOCUITE / CHEMATE: corpul livrat (md5 pe prosrc fără CR), proprietarul postgres, calea fixă; o singură supraîncărcare fiecare
   FOR r IN SELECT * FROM (VALUES
@@ -190,7 +190,7 @@ BEGIN
        OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = (SELECT pronamespace FROM pg_proc WHERE oid = to_regprocedure(r.fn)) AND p.proname = (SELECT proname FROM pg_proc WHERE oid = to_regprocedure(r.fn))) <> 1
        OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(r.fn) AND md5(replace(p.prosrc, chr(13), '')) = r.amprenta
                         AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']) THEN
-      RAISE EXCEPTION '20270203a: functiile chemate / inlocuite lipsesc sau nu au amprentele livrate (%); nimic schimbat', r.fn;
+      RAISE EXCEPTION '20270205a: functiile chemate / inlocuite lipsesc sau nu au amprentele livrate (%); nimic schimbat', r.fn;
     END IF;
   END LOOP;
   -- (d) PREFLIGHT: niciun document PVLA viu în registru (ciorne / numere de probă emise din fila „Registru” fără conținut S4): rezolvarea = anulare prin S0b, decizia owner-ului
@@ -198,7 +198,7 @@ BEGIN
     FROM public.ctc_registru_documente d JOIN public.ctc_profil_pozitii z ON z.id = d.pozitie_id
    WHERE z.cod IN ('p2_pvla', 'c_pvla') AND d.stare <> 'anulat';
   IF v_ids IS NOT NULL THEN
-    RAISE EXCEPTION '20270203a: documente PVLA vii in registru fara continut S4 (se anuleaza prin S0b, cu motiv, inaintea aplicarii): %; nimic schimbat', v_ids;
+    RAISE EXCEPTION '20270205a: documente PVLA vii in registru fara continut S4 (se anuleaza prin S0b, cu motiv, inaintea aplicarii): %; nimic schimbat', v_ids;
   END IF;
   -- (a) PREFLIGHT pe date: toate rândurile existente trec CHECK-ul NOU al formei (o relaxare; verificat explicit, L14)
   SELECT count(*) INTO v_n FROM public.ctc_registru_documente d
@@ -209,17 +209,537 @@ BEGIN
               OR (d.origine = 'import_istoric' AND d.stare <> 'ciorna' AND d.politica IS NULL AND d.configuratie_id IS NULL AND d.numar IS NULL
                  AND ((d.serie_id IS NOT NULL AND d.numar_tiparit IS NOT NULL AND d.numar_canonic IS NOT NULL)
                       OR (d.serie_id IS NULL AND d.numar_tiparit IS NULL AND d.numar_canonic IS NULL))));
-  IF v_n <> 0 THEN RAISE EXCEPTION '20270203a: % documente nu ar trece CHECK-ul nou al formei; nimic schimbat', v_n; END IF;
+  IF v_n <> 0 THEN RAISE EXCEPTION '20270205a: % documente nu ar trece CHECK-ul nou al formei; nimic schimbat', v_n; END IF;
   -- fotografia datelor S0b de dinainte (neatinse de migrare; reverificate în $post$)
   PERFORM set_config('gazpet.s4b_s0b', (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(d)::text, '|' ORDER BY d.id), '')) FROM public.ctc_registru_documente d)
                                       || '#' || (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(s)::text, '|' ORDER BY s.id), '')) FROM public.ctc_registru_serii s)
                                       || '#' || (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(z)::text, '|' ORDER BY z.id), '')) FROM public.ctc_registru_semnaturi z), true);
-  RAISE NOTICE '20270203a: % documente, % serii, % bife in registru (neatinse)', (SELECT count(*) FROM public.ctc_registru_documente), (SELECT count(*) FROM public.ctc_registru_serii),
+  RAISE NOTICE '20270205a: % documente, % serii, % bife in registru (neatinse)', (SELECT count(*) FROM public.ctc_registru_documente), (SELECT count(*) FROM public.ctc_registru_serii),
     (SELECT count(*) FROM public.ctc_registru_semnaturi);
 END $stare$;
 
--- ─── 2. Extinderile S0b (a) (b) (c) (d): corpurile aplicate + blocurile; ambalajele (GENERATE de scripts/pglite/genereaza_20270203a.cjs) ─────────────
--- @@S0B_INLOCUIRI@@
+-- ─── 2. Extinderile S0b (a) (b) (c) (d): corpurile aplicate + blocurile; ambalajele (GENERATE de scripts/pglite/genereaza_20270205a.cjs) ─────────────
+-- (d) fn_ctc_registru_optiuni: corpul 20270123a VERBATIM + lista pozitii_ruta_s4 (CREATE OR REPLACE: aceleași drepturi și comentariu)
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_optiuni() RETURNS jsonb
+LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
+  SELECT jsonb_build_object(
+    'stari', jsonb_build_array('ciorna', 'tiparit', 'semnat', 'in_carte', 'anulat'),
+    -- >>> 20270205a: (d) pozițiile emise / corectate / importate DOAR din fila PVLA (ruta S4; O definiție pentru ambalajele S0b, RPC-urile S4b și ecran)
+    'pozitii_ruta_s4', jsonb_build_array('p2_pvla', 'c_pvla'),
+    -- <<< 20270205a
+    'tranzitii', jsonb_build_object(
+      'ciorna',   jsonb_build_array('tiparit', 'anulat'),
+      'tiparit',  jsonb_build_array('semnat', 'anulat'),
+      'semnat',   jsonb_build_array('in_carte', 'anulat'),
+      'in_carte', jsonb_build_array('anulat'),
+      'anulat',   jsonb_build_array()),
+    'politici_cu_serie', jsonb_build_array('serie_pe_tip_proiect', 'serie_comuna_proiect_volum', 'numerotare_proprie', 'registrul_constructorului'),
+    'politici_emitere', jsonb_build_array('serie_pe_tip_proiect', 'serie_comuna_proiect_volum', 'numerotare_proprie', 'registrul_constructorului', 'fara_numar'),
+    'roluri', jsonb_build_array('ctc', 'sef_santier', 'rte', 'rts', 'diriginte', 'proiectant', 'isc', 'examinator_vt', 'controlor', 'subcontractor'),
+    'pozitii_tip', jsonb_build_object(
+      'p1_pvrc_material', 'pvrc', 'p2_pvrc_unitate', 'pvrc', 'c_pvrc', 'pvrc',
+      'p2_pvla', 'pvla', 'c_pvla', 'pvla',
+      'p3_pv_rezistenta', 'pv_proba', 'p3_pv_etanseitate', 'pv_proba',
+      'p3_fd_rezistenta', 'fd_proba', 'p3_fd_etanseitate', 'fd_proba',
+      'p2_pvv', 'pvv', 'p2_tabel_sudura', 'tabel_sudura', 'p2_buletin_vt', 'buletin_vt',
+      'p1_decizie_rte', 'decizie', 'p1_decizie_rts', 'decizie', 'p1_decizie_sef_santier', 'decizie', 'p1_decizie_ctc', 'decizie'),
+    'tipuri_dezactivate', jsonb_build_array('decizie'),
+    'origini', jsonb_build_array('emis', 'import_istoric'),
+    'operatii', jsonb_build_array('emite', 'tipareste', 'versiune_noua', 'anuleaza', 'scan', 'avanseaza', 'bifa', 'bifa_retrage', 'serie_istorica', 'import_istoric'),
+    'surse_document', jsonb_build_object('upload', 'ctc-documente', 'arhiva_comenzi', 'comenzi-furnizor', 'buletin_ndt', 'izo-ndt',
+                                         'probe', 'executie-contracte', 'registru', 'ctc-documente'))
+$f$;
+
+-- (b) fn_ctc_registru_serie_garda: corpul 20270123a VERBATIM + pornirea confirmată a seriei (o dată, de la 0, fără documente pe serie)
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_serie_garda() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'ctc: seriile registrului se scriu doar de un cont logat' USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    NEW.creat_de := auth.uid(); NEW.creat_la := now(); NEW.ultimul_numar := 0;
+    IF NEW.istorica THEN NEW.confirmata_de := auth.uid(); NEW.confirmata_la := now(); END IF;
+    RETURN NEW;
+  END IF;
+  -- UPDATE: doar ultimul_numar, crescut cu EXACT 1 (alocarea); restul e înghețat
+  -- >>> 20270205a: înlocuiește rândul 20270123a de mai jos (păstrat în comentariu): (b) contorul crește cu 1 (alocarea) SAU, o singură dată, de la 0 la ultimul număr de pe hârtie confirmat (fn_ctc_pvla_serie_pornire), cât seria emiterilor noi nu are niciun document
+  -- 20270123a: IF to_jsonb(NEW) - 'ultimul_numar' IS DISTINCT FROM to_jsonb(OLD) - 'ultimul_numar' OR NEW.ultimul_numar IS DISTINCT FROM OLD.ultimul_numar + 1 THEN
+  IF to_jsonb(NEW) - 'ultimul_numar' IS DISTINCT FROM to_jsonb(OLD) - 'ultimul_numar'
+     OR (NEW.ultimul_numar IS DISTINCT FROM OLD.ultimul_numar + 1
+         AND NOT (OLD.ultimul_numar = 0 AND NOT OLD.istorica AND NEW.ultimul_numar > 0
+                  AND EXISTS (SELECT 1 FROM public.ctc_registru_serii_continuare k WHERE k.serie_id = OLD.id AND k.ultimul_pe_hartie = NEW.ultimul_numar)
+                  AND NOT EXISTS (SELECT 1 FROM public.ctc_registru_documente d WHERE d.serie_id = OLD.id))) THEN
+  -- <<< 20270205a
+    RAISE EXCEPTION 'ctc: o serie a registrului nu se modifică; numărul crește doar cu 1, la alocare' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $f$;
+
+-- (d) fn_ctc_registru_emite_intern: corpul 20270130b al lui fn_ctc_registru_emite (VERBATIM); EXECUTE doar proprietarul — o cheamă DOAR
+-- ambalajul public (pozițiile din afara rutei S4) și RPC-urile S4b (PVLA: tipărirea, corectura, importul), cu același proprietar.
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_emite_intern(p_cheie uuid, p_carte bigint, p_pozitie_cod text, p_unitate bigint, p_proba bigint, p_roluri_extra text[], p_tipareste boolean)
+RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_rez bigint; v_proiect bigint; v_cfg public.ctc_carte_configuratii%ROWTYPE; v_poz public.ctc_profil_pozitii%ROWTYPE; v_tip text;
+        v_roluri text[]; v_d public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  IF NOT public.fn_ctc_carte_drept(p_carte, true) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> 20270130b: accesul la proiectul cărții în Execuție, imediat după dreptul pe carte, ÎNAINTEA oricărui răspuns diferențiat (validări, cheia, stările)
+  IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  -- >>> 20270130b: ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+  -- <<< 20270130b
+  IF p_tipareste IS NULL OR p_pozitie_cod IS NULL THEN
+    RAISE EXCEPTION 'ctc: emiterea cere poziția din profil și alegerea tipăririi' USING ERRCODE = '22023';
+  END IF;
+  IF p_roluri_extra IS NOT NULL AND (array_position(p_roluri_extra, NULL) IS NOT NULL
+     OR NOT (p_roluri_extra <@ ARRAY(SELECT jsonb_array_elements_text(public.fn_ctc_registru_optiuni() -> 'roluri')))) THEN
+    RAISE EXCEPTION 'ctc: rolurile în plus nu sunt din lista rolurilor de semnătură' USING ERRCODE = '22023';
+  END IF;
+  v_rez := public.fn_ctc_registru_intentie(p_cheie, 'emite', md5(jsonb_build_array(p_carte, p_pozitie_cod, p_unitate, p_proba,
+             (SELECT coalesce(jsonb_agg(DISTINCT r ORDER BY r), '[]'::jsonb) FROM unnest(coalesce(p_roluri_extra, '{}')) r), p_tipareste)::text));
+  -- >>> 20270130b: reîncercare (cheia există, poate după așteptarea unei cereri necomise): dreptul pe carte și accesul REVERIFICATE înainte de rezultat
+  IF v_rez IS NOT NULL AND (NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false)) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  IF v_rez IS NOT NULL THEN
+    SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez;
+    RETURN v_d;
+  END IF;
+  SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = p_carte FOR KEY SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501'; END IF;
+  SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = p_carte AND k.stare = 'activa' FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ctc: cartea nu are configurație activă; configurația se fixează înaintea registrului' USING ERRCODE = '23514';
+  END IF;
+  v_tip := public.fn_ctc_registru_optiuni() -> 'pozitii_tip' ->> p_pozitie_cod;
+  SELECT z.* INTO v_poz FROM public.ctc_profil_pozitii z WHERE z.profil_versiune_id = v_cfg.profil_versiune_id AND z.cod = p_pozitie_cod AND z.tip = 'generat';
+  IF v_tip IS NULL OR v_poz.id IS NULL THEN
+    RAISE EXCEPTION 'ctc: poziția % nu e o piesă generată a profilului configurației, emisă din registru', p_pozitie_cod USING ERRCODE = '22023';
+  END IF;
+  IF public.fn_ctc_registru_optiuni() -> 'tipuri_dezactivate' ? v_tip THEN
+    RAISE EXCEPTION 'ctc: tipul % nu intră în registru până la decizia owner-ului (S0 §4, întrebarea 1)', v_tip USING ERRCODE = '23514';
+  END IF;
+  IF NOT (v_poz.volum = ANY (v_cfg.volume)) THEN
+    RAISE EXCEPTION 'ctc: volumul poziției (%) nu e în configurația activă a cărții', v_poz.volum USING ERRCODE = '23514';
+  END IF;
+  IF p_unitate IS NOT NULL THEN
+    PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = p_carte AND u.stare = 'activa' AND u.volum = v_poz.volum FOR KEY SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'ctc: unitatea nu e o unitate activă a cărții, în volumul poziției' USING ERRCODE = '23514'; END IF;
+  END IF;
+  -- proba: ÎNTÂI accesul la proiectul cărții în Execuție (refuz generic, independent de id: fără oracol pe existența probelor unui proiect nepermis;
+  -- Jakarinos r1 P1 / r2 P1), APOI apartenența probei la proiect (contul vede deja proiectul, deci 23514 nu dezvăluie nimic)
+  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
+    RAISE EXCEPTION 'ctc: legarea unei probe cere accesul la proiectul cărții în Execuție' USING ERRCODE = '42501';
+  END IF;
+  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN
+    RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
+  END IF;
+  v_roluri := ARRAY(SELECT DISTINCT r FROM unnest(v_poz.roluri_semnatari || coalesce(p_roluri_extra, '{}')) r ORDER BY r);
+  INSERT INTO public.ctc_registru_documente (carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, versiune, stare,
+                                             roluri_cerute, creat_de, actualizat_de)
+  VALUES (p_carte, v_poz.volum, v_tip, v_poz.id, p_unitate, p_proba, 'emis', 1, 'ciorna', v_roluri, auth.uid(), auth.uid())
+  RETURNING * INTO v_d;
+  IF p_tipareste THEN v_d := public.fn_ctc_registru_aloca(v_d.id, v_cfg.id); END IF;
+  UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  RETURN v_d;
+  -- >>> 20270130b: ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(p_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = p_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< 20270130b
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ctc_registru_emite_intern(uuid, bigint, text, bigint, bigint, text[], boolean) FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public.fn_ctc_registru_emite_intern(uuid, bigint, text, bigint, bigint, text[], boolean) IS 'CTC (intern S4b): corpul 20270130b al lui fn_ctc_registru_emite; chemat doar de ambalajul public și de RPC-urile PVLA. 20270205a.';
+
+-- (d) fn_ctc_registru_tipareste_intern: corpul 20270130b al lui fn_ctc_registru_tipareste (VERBATIM); EXECUTE doar proprietarul — o cheamă DOAR
+-- ambalajul public (pozițiile din afara rutei S4) și RPC-urile S4b (PVLA: tipărirea, corectura, importul), cu același proprietar.
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_tipareste_intern(p_cheie uuid, p_document bigint) RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_rez bigint; v_carte bigint; v_cfg public.ctc_carte_configuratii%ROWTYPE; v_d public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  SELECT d.carte_id INTO v_carte FROM public.ctc_registru_documente d WHERE d.id = p_document;
+  IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> 20270130b: accesul la proiectul cărții în Execuție, imediat după dreptul pe carte, ÎNAINTEA oricărui răspuns diferențiat (validări, cheia, stările)
+  IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  -- >>> 20270130b: ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+  -- <<< 20270130b
+  v_rez := public.fn_ctc_registru_intentie(p_cheie, 'tipareste', md5(jsonb_build_array(p_document)::text));
+  -- >>> 20270130b: reîncercare (cheia există, poate după așteptarea unei cereri necomise): dreptul pe carte și accesul REVERIFICATE înainte de rezultat
+  IF v_rez IS NOT NULL AND (NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false)) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  IF v_rez IS NOT NULL THEN SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_d; END IF;
+  PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
+  SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = v_carte AND k.stare = 'activa' FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ctc: cartea nu are configurație activă' USING ERRCODE = '23514'; END IF;
+  SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
+  IF v_d.stare <> 'ciorna' THEN RAISE EXCEPTION 'ctc: doar o ciornă se tipărește (documentul e %)', v_d.stare USING ERRCODE = '23514'; END IF;
+  v_d := public.fn_ctc_registru_aloca(v_d.id, v_cfg.id);
+  UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  RETURN v_d;
+  -- >>> 20270130b: ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< 20270130b
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ctc_registru_tipareste_intern(uuid, bigint) FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public.fn_ctc_registru_tipareste_intern(uuid, bigint) IS 'CTC (intern S4b): corpul 20270130b al lui fn_ctc_registru_tipareste; chemat doar de ambalajul public și de RPC-urile PVLA. 20270205a.';
+
+-- (d) fn_ctc_registru_versiune_noua_intern: corpul 20270130b al lui fn_ctc_registru_versiune_noua (VERBATIM + blocurile versiune_noua); EXECUTE doar proprietarul — o cheamă DOAR
+-- ambalajul public (pozițiile din afara rutei S4) și RPC-urile S4b (PVLA: tipărirea, corectura, importul), cu același proprietar.
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_versiune_noua_intern(p_cheie uuid, p_document bigint, p_motiv text, p_roluri_extra text[]) RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_rez bigint; v_carte bigint; v_v public.ctc_registru_documente%ROWTYPE; v_n public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  SELECT d.carte_id INTO v_carte FROM public.ctc_registru_documente d WHERE d.id = p_document;
+  IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> 20270130b: accesul la proiectul cărții în Execuție, imediat după dreptul pe carte, ÎNAINTEA oricărui răspuns diferențiat (validări, cheia, stările)
+  IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  -- >>> 20270130b: ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+  -- <<< 20270130b
+  -- >>> 20270205a: (c) rolurile condiționate: doar din lista rolurilor S0b; rolurile de bază ale poziției nu se pot scoate (ele sunt mereu reunite mai jos)
+  IF p_roluri_extra IS NOT NULL AND (array_position(p_roluri_extra, NULL) IS NOT NULL
+     OR NOT (p_roluri_extra <@ ARRAY(SELECT jsonb_array_elements_text(public.fn_ctc_registru_optiuni() -> 'roluri')))) THEN
+    RAISE EXCEPTION 'ctc: rolurile în plus nu sunt din lista rolurilor de semnătură' USING ERRCODE = '22023';
+  END IF;
+  -- <<< 20270205a
+  IF p_motiv IS NULL OR btrim(p_motiv) = '' OR length(p_motiv) > 450 THEN
+    RAISE EXCEPTION 'ctc: motivul versiunii noi lipsește sau e prea lung (max. 450)' USING ERRCODE = '22023';
+  END IF;
+  -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): amprenta cheii cuprinde rolurile recalculate (NULL = formula de azi, cheile vechi rămân valabile)
+  -- 20270130b: v_rez := public.fn_ctc_registru_intentie(p_cheie, 'versiune_noua', md5(jsonb_build_array(p_document, btrim(p_motiv))::text));
+  v_rez := public.fn_ctc_registru_intentie(p_cheie, 'versiune_noua', md5(CASE WHEN p_roluri_extra IS NULL THEN jsonb_build_array(p_document, btrim(p_motiv))::text
+             ELSE jsonb_build_array(p_document, btrim(p_motiv), (SELECT coalesce(jsonb_agg(DISTINCT r ORDER BY r), '[]'::jsonb) FROM unnest(p_roluri_extra) r))::text END));
+  -- <<< 20270205a
+  -- >>> 20270130b: reîncercare (cheia există, poate după așteptarea unei cereri necomise): dreptul pe carte și accesul REVERIFICATE înainte de rezultat
+  IF v_rez IS NOT NULL AND (NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false)) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  IF v_rez IS NOT NULL THEN SELECT d.* INTO v_n FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_n; END IF;
+  PERFORM 1 FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
+  SELECT d.* INTO v_v FROM public.ctc_registru_documente d WHERE d.id = p_document FOR UPDATE;
+  IF v_v.stare NOT IN ('tiparit', 'semnat', 'in_carte') THEN
+    RAISE EXCEPTION 'ctc: versiune nouă doar pentru versiunea curentă a unui document tipărit (documentul e %)', v_v.stare USING ERRCODE = '23514';
+  END IF;
+  UPDATE public.ctc_registru_documente d SET stare = 'anulat', motiv_anulare = 'Înlocuit de versiunea ' || (v_v.versiune + 1) || ': ' || btrim(p_motiv)
+   WHERE d.id = v_v.id;
+  INSERT INTO public.ctc_registru_documente (document_uid, carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, politica, configuratie_id,
+      serie_id, numar, numar_tiparit, numar_canonic, versiune, versiune_precedenta_id, motiv_versiune, stare, roluri_cerute, creat_de, actualizat_de)
+  VALUES (v_v.document_uid, v_v.carte_id, v_v.volum, v_v.tip_document, v_v.pozitie_id, v_v.unitate_id, v_v.proba_id, v_v.origine, v_v.politica, v_v.configuratie_id,
+      -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): rolurile versiunii noi = rolurile de bază ale poziției ∪ cele condiționate date (NULL = copiate din versiunea veche, ca azi)
+      -- 20270130b: v_v.serie_id, v_v.numar, v_v.numar_tiparit, v_v.numar_canonic, v_v.versiune + 1, v_v.id, btrim(p_motiv), 'tiparit', v_v.roluri_cerute, auth.uid(), auth.uid())
+          v_v.serie_id, v_v.numar, v_v.numar_tiparit, v_v.numar_canonic, v_v.versiune + 1, v_v.id, btrim(p_motiv), 'tiparit',
+          CASE WHEN p_roluri_extra IS NULL THEN v_v.roluri_cerute
+               ELSE ARRAY(SELECT DISTINCT r FROM public.ctc_profil_pozitii z, unnest(z.roluri_semnatari || p_roluri_extra) r WHERE z.id = v_v.pozitie_id ORDER BY r) END,
+          auth.uid(), auth.uid())
+      -- <<< 20270205a
+  RETURNING * INTO v_n;
+  UPDATE public.ctc_registru_intentii i SET rezultat_id = v_n.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  RETURN v_n;
+  -- >>> 20270130b: ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< 20270130b
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ctc_registru_versiune_noua_intern(uuid, bigint, text, text[]) FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public.fn_ctc_registru_versiune_noua_intern(uuid, bigint, text, text[]) IS 'CTC (intern S4b): corpul 20270130b al lui fn_ctc_registru_versiune_noua + extinderile S4b (docs/ctc/S4_PVLA.md §2.9); chemat doar de ambalajul public și de RPC-urile PVLA. 20270205a.';
+
+-- (d) fn_ctc_registru_import_istoric_intern: corpul 20270130b al lui fn_ctc_registru_import_istoric (VERBATIM + blocurile import_istoric); EXECUTE doar proprietarul — o cheamă DOAR
+-- ambalajul public (pozițiile din afara rutei S4) și RPC-urile S4b (PVLA: tipărirea, corectura, importul), cu același proprietar.
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_import_istoric_intern(p_cheie uuid, p_serie bigint, p_pozitie_cod text, p_unitate bigint, p_proba bigint,
+                                                     p_numar_tiparit text, p_numar_canonic text, p_carte bigint, p_roluri_extra text[])
+RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_rez bigint; v_carte bigint; v_proiect bigint; v_s public.ctc_registru_serii%ROWTYPE; v_cfg public.ctc_carte_configuratii%ROWTYPE;
+        v_poz public.ctc_profil_pozitii%ROWTYPE; v_tip text; v_d public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (a) cartea vine ca parametru (seria poate lipsi la PV-urile istorice fără număr); o serie dată trebuie să fie a cărții
+  -- 20270130b: SELECT s.carte_id INTO v_carte FROM public.ctc_registru_serii s WHERE s.id = p_serie;
+  v_carte := p_carte;
+  IF p_serie IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.ctc_registru_serii s WHERE s.id = p_serie AND s.carte_id = p_carte) THEN v_carte := NULL; END IF;
+  -- <<< 20270205a
+  IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> 20270130b: accesul la proiectul cărții în Execuție, imediat după dreptul pe carte, ÎNAINTEA oricărui răspuns diferențiat (validări, cheia, stările)
+  IF NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  -- >>> 20270130b: ÎNCADRARE: de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+  -- <<< 20270130b
+  -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (a) fără serie: niciun număr (identitate doar internă); cu serie: numărul tipărit integral + forma canonică confirmată. (c) rolurile condiționate din lista S0b
+  -- 20270130b: IF p_pozitie_cod IS NULL OR p_numar_tiparit IS NULL OR btrim(p_numar_tiparit) = '' OR length(p_numar_tiparit) > 60
+  IF p_roluri_extra IS NOT NULL AND (array_position(p_roluri_extra, NULL) IS NOT NULL
+     OR NOT (p_roluri_extra <@ ARRAY(SELECT jsonb_array_elements_text(public.fn_ctc_registru_optiuni() -> 'roluri')))) THEN
+    RAISE EXCEPTION 'ctc: rolurile în plus nu sunt din lista rolurilor de semnătură' USING ERRCODE = '22023';
+  END IF;
+  IF p_pozitie_cod IS NULL OR NOT ((p_serie IS NULL AND p_numar_tiparit IS NULL AND p_numar_canonic IS NULL)
+     OR (p_serie IS NOT NULL AND p_numar_tiparit IS NOT NULL AND btrim(p_numar_tiparit) <> '' AND length(p_numar_tiparit) <= 60
+  -- <<< 20270205a
+     -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (a) continuarea validării de mai sus
+     -- 20270130b: OR p_numar_canonic IS NULL OR btrim(p_numar_canonic) = '' OR length(btrim(p_numar_canonic)) > 60 THEN
+            AND p_numar_canonic IS NOT NULL AND btrim(p_numar_canonic) <> '' AND length(btrim(p_numar_canonic)) <= 60)) THEN
+     -- <<< 20270205a
+    RAISE EXCEPTION 'ctc: importul istoric cere poziția, numărul tipărit (integral, max. 60) și forma lui canonică confirmată' USING ERRCODE = '22023';
+  END IF;
+  -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): amprenta cheii cuprinde cartea și rolurile (cu serie și fără roluri în plus = formula de azi, cheile vechi rămân valabile)
+  -- 20270130b: v_rez := public.fn_ctc_registru_intentie(p_cheie, 'import_istoric', md5(jsonb_build_array(p_serie, p_pozitie_cod, p_unitate, p_proba, p_numar_tiparit, btrim(p_numar_canonic))::text));
+  v_rez := public.fn_ctc_registru_intentie(p_cheie, 'import_istoric', md5(CASE WHEN p_serie IS NOT NULL AND p_roluri_extra IS NULL
+             THEN jsonb_build_array(p_serie, p_pozitie_cod, p_unitate, p_proba, p_numar_tiparit, btrim(p_numar_canonic))::text
+             ELSE jsonb_build_array(p_carte, p_serie, p_pozitie_cod, p_unitate, p_proba, p_numar_tiparit, btrim(p_numar_canonic),
+                                    (SELECT coalesce(jsonb_agg(DISTINCT r ORDER BY r), '[]'::jsonb) FROM unnest(coalesce(p_roluri_extra, '{}')) r))::text END));
+  -- <<< 20270205a
+  -- >>> 20270130b: reîncercare (cheia există, poate după așteptarea unei cereri necomise): dreptul pe carte și accesul REVERIFICATE înainte de rezultat
+  IF v_rez IS NOT NULL AND (NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false)) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  IF v_rez IS NOT NULL THEN SELECT d.* INTO v_d FROM public.ctc_registru_documente d WHERE d.id = v_rez; RETURN v_d; END IF;
+  SELECT c.proiect_id INTO v_proiect FROM public.ctc_carti c WHERE c.id = v_carte FOR KEY SHARE;
+  SELECT k.* INTO v_cfg FROM public.ctc_carte_configuratii k WHERE k.carte_id = v_carte AND k.stare = 'activa' FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ctc: cartea nu are configurație activă' USING ERRCODE = '23514'; END IF;
+  SELECT s.* INTO v_s FROM public.ctc_registru_serii s WHERE s.id = p_serie FOR SHARE;
+  -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (a) seria istorică se cere doar când e dată
+  -- 20270130b: IF NOT v_s.istorica THEN RAISE EXCEPTION 'ctc: importul istoric cere o serie istorică confirmată (nu o serie a emiterilor noi)' USING ERRCODE = '23514'; END IF;
+  IF p_serie IS NOT NULL AND v_s.istorica IS NOT TRUE THEN RAISE EXCEPTION 'ctc: importul istoric cere o serie istorică confirmată (nu o serie a emiterilor noi)' USING ERRCODE = '23514'; END IF;
+  -- <<< 20270205a
+  v_tip := public.fn_ctc_registru_optiuni() -> 'pozitii_tip' ->> p_pozitie_cod;
+  SELECT z.* INTO v_poz FROM public.ctc_profil_pozitii z WHERE z.profil_versiune_id = v_cfg.profil_versiune_id AND z.cod = p_pozitie_cod AND z.tip = 'generat';
+  -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (a) volumul poziției: al seriei (dacă e dată) și al configurației active
+  -- 20270130b: IF v_tip IS NULL OR v_poz.id IS NULL OR v_poz.volum <> v_s.volum THEN
+  IF v_tip IS NULL OR v_poz.id IS NULL OR (p_serie IS NOT NULL AND v_poz.volum <> v_s.volum) OR NOT (v_poz.volum = ANY (v_cfg.volume)) THEN
+  -- <<< 20270205a
+    RAISE EXCEPTION 'ctc: poziția % nu e o piesă generată a profilului configurației, în volumul seriei istorice', p_pozitie_cod USING ERRCODE = '22023';
+  END IF;
+  IF p_unitate IS NOT NULL THEN
+    -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (a) volumul unității = volumul poziției (seria poate lipsi)
+    -- 20270130b: PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = v_carte AND u.stare = 'activa' AND u.volum = v_s.volum FOR KEY SHARE;
+      PERFORM 1 FROM public.ctc_carte_unitati u WHERE u.id = p_unitate AND u.carte_id = v_carte AND u.stare = 'activa' AND u.volum = v_poz.volum FOR KEY SHARE;
+    -- <<< 20270205a
+    IF NOT FOUND THEN RAISE EXCEPTION 'ctc: unitatea nu e o unitate activă a cărții, în volumul seriei' USING ERRCODE = '23514'; END IF;
+  END IF;
+  IF p_proba IS NOT NULL AND NOT public.fn_executie_proiect_permis(v_proiect, false) THEN
+    RAISE EXCEPTION 'ctc: legarea unei probe cere accesul la proiectul cărții în Execuție' USING ERRCODE = '42501';
+  END IF;
+  IF p_proba IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.executie_probe_tronsoane t WHERE t.id = p_proba AND t.proiect_id = v_proiect) THEN
+    RAISE EXCEPTION 'ctc: proba nu există sau nu e a proiectului cărții' USING ERRCODE = '23514';
+  END IF;
+  INSERT INTO public.ctc_registru_documente (carte_id, volum, tip_document, pozitie_id, unitate_id, proba_id, origine, serie_id,
+                                             numar_tiparit, numar_canonic, versiune, stare, roluri_cerute, creat_de, actualizat_de)
+  -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (a) volumul din poziție; seria poate lipsi
+  -- 20270130b: VALUES (v_carte, v_s.volum, v_tip, v_poz.id, p_unitate, p_proba, 'import_istoric', v_s.id,
+  VALUES (v_carte, v_poz.volum, v_tip, v_poz.id, p_unitate, p_proba, 'import_istoric', p_serie,
+  -- <<< 20270205a
+          -- >>> 20270205a: înlocuiește rândul 20270130b de mai jos (păstrat în comentariu): (c) rolurile = rolurile de bază ale poziției ∪ cele condiționate (proiectantul a semnat actul vechi)
+          -- 20270130b: p_numar_tiparit, btrim(p_numar_canonic), 1, 'tiparit', v_poz.roluri_semnatari, auth.uid(), auth.uid())
+                  p_numar_tiparit, btrim(p_numar_canonic), 1, 'tiparit', ARRAY(SELECT DISTINCT r FROM unnest(v_poz.roluri_semnatari || coalesce(p_roluri_extra, '{}')) r ORDER BY r), auth.uid(), auth.uid())
+          -- <<< 20270205a
+  RETURNING * INTO v_d;
+  UPDATE public.ctc_registru_intentii i SET rezultat_id = v_d.id WHERE i.cheie = p_cheie;
+  -- >>> 20270130b: înaintea rezultatului, după toate lock-urile și scrierile: dreptul pe carte și accesul REVERIFICATE (retrase oricând în timpul cererii = 42501, totul anulat)
+  IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- <<< 20270130b
+  RETURN v_d;
+  -- >>> 20270130b: ÎNCADRARE, handlerul: o eroare de după verificarea de la început (și după așteptarea unui lock) se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile; altfel 42501 generic
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< 20270130b
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ctc_registru_import_istoric_intern(uuid, bigint, text, bigint, bigint, text, text, bigint, text[]) FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public.fn_ctc_registru_import_istoric_intern(uuid, bigint, text, bigint, bigint, text, text, bigint, text[]) IS 'CTC (intern S4b): corpul 20270130b al lui fn_ctc_registru_import_istoric + extinderile S4b (docs/ctc/S4_PVLA.md §2.9); chemat doar de ambalajul public și de RPC-urile PVLA. 20270205a.';
+
+-- (d) AMBALAJ fn_ctc_registru_emite: aceeași semnătură, aceleași drepturi (CREATE OR REPLACE le păstrează); corpul 20270130b e în fn_ctc_registru_emite_intern. Pozițiile din
+-- pozitii_ruta_s4 (p2_pvla, c_pvla; O definiție, fn_ctc_registru_optiuni) = 23514 „din fila PVLA”; restul pozițiilor = comportament neschimbat.
+-- Verificarea de la început (dreptul pe carte + accesul la proiect) → ÎNCADRARE: ruta → funcția internă → FINAL; handlerul reverifică (20270130b).
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_emite(p_cheie uuid, p_carte bigint, p_pozitie_cod text, p_unitate bigint, p_proba bigint, p_roluri_extra text[], p_tipareste boolean)
+RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_carte bigint; v_d public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  v_carte := p_carte;
+  IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> ÎNCADRARE fn_ctc_registru_emite (20270205a): de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+    IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' ? p_pozitie_cod THEN
+      RAISE EXCEPTION 'ctc: PVLA se emit / corectează / importă din fila PVLA' USING ERRCODE = '23514';
+    END IF;
+    v_d := public.fn_ctc_registru_emite_intern(p_cheie, p_carte, p_pozitie_cod, p_unitate, p_proba, p_roluri_extra, p_tipareste);
+    -- FINAL fn_ctc_registru_emite: înaintea rezultatului, după toate lock-urile și scrierile funcției interne: dreptul pe carte și accesul REVERIFICATE
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RETURN v_d;
+  -- ÎNCADRARE fn_ctc_registru_emite, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile;
+  -- altfel 42501 generic (nimic din starea cărții)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_registru_emite
+END $f$;
+
+-- (d) AMBALAJ fn_ctc_registru_tipareste: aceeași semnătură, aceleași drepturi (CREATE OR REPLACE le păstrează); corpul 20270130b e în fn_ctc_registru_tipareste_intern. Pozițiile din
+-- pozitii_ruta_s4 (p2_pvla, c_pvla; O definiție, fn_ctc_registru_optiuni) = 23514 „din fila PVLA”; restul pozițiilor = comportament neschimbat.
+-- Verificarea de la început (dreptul pe carte + accesul la proiect) → ÎNCADRARE: ruta → funcția internă → FINAL; handlerul reverifică (20270130b).
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_tipareste(p_cheie uuid, p_document bigint)
+RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_carte bigint; v_d public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  SELECT d.carte_id INTO v_carte FROM public.ctc_registru_documente d WHERE d.id = p_document;
+  IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> ÎNCADRARE fn_ctc_registru_tipareste (20270205a): de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+    IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' ? (SELECT z.cod FROM public.ctc_registru_documente d JOIN public.ctc_profil_pozitii z ON z.id = d.pozitie_id WHERE d.id = p_document) THEN
+      RAISE EXCEPTION 'ctc: PVLA se emit / corectează / importă din fila PVLA' USING ERRCODE = '23514';
+    END IF;
+    v_d := public.fn_ctc_registru_tipareste_intern(p_cheie, p_document);
+    -- FINAL fn_ctc_registru_tipareste: înaintea rezultatului, după toate lock-urile și scrierile funcției interne: dreptul pe carte și accesul REVERIFICATE
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RETURN v_d;
+  -- ÎNCADRARE fn_ctc_registru_tipareste, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile;
+  -- altfel 42501 generic (nimic din starea cărții)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_registru_tipareste
+END $f$;
+
+-- (d) AMBALAJ fn_ctc_registru_versiune_noua: aceeași semnătură, aceleași drepturi (CREATE OR REPLACE le păstrează); corpul 20270130b e în fn_ctc_registru_versiune_noua_intern. Pozițiile din
+-- pozitii_ruta_s4 (p2_pvla, c_pvla; O definiție, fn_ctc_registru_optiuni) = 23514 „din fila PVLA”; restul pozițiilor = comportament neschimbat.
+-- Verificarea de la început (dreptul pe carte + accesul la proiect) → ÎNCADRARE: ruta → funcția internă → FINAL; handlerul reverifică (20270130b).
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_versiune_noua(p_cheie uuid, p_document bigint, p_motiv text)
+RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_carte bigint; v_d public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  SELECT d.carte_id INTO v_carte FROM public.ctc_registru_documente d WHERE d.id = p_document;
+  IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> ÎNCADRARE fn_ctc_registru_versiune_noua (20270205a): de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+    IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' ? (SELECT z.cod FROM public.ctc_registru_documente d JOIN public.ctc_profil_pozitii z ON z.id = d.pozitie_id WHERE d.id = p_document) THEN
+      RAISE EXCEPTION 'ctc: PVLA se emit / corectează / importă din fila PVLA' USING ERRCODE = '23514';
+    END IF;
+    v_d := public.fn_ctc_registru_versiune_noua_intern(p_cheie, p_document, p_motiv, NULL);
+    -- FINAL fn_ctc_registru_versiune_noua: înaintea rezultatului, după toate lock-urile și scrierile funcției interne: dreptul pe carte și accesul REVERIFICATE
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RETURN v_d;
+  -- ÎNCADRARE fn_ctc_registru_versiune_noua, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile;
+  -- altfel 42501 generic (nimic din starea cărții)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_registru_versiune_noua
+END $f$;
+
+-- (d) AMBALAJ fn_ctc_registru_import_istoric: aceeași semnătură, aceleași drepturi (CREATE OR REPLACE le păstrează); corpul 20270130b e în fn_ctc_registru_import_istoric_intern. Pozițiile din
+-- pozitii_ruta_s4 (p2_pvla, c_pvla; O definiție, fn_ctc_registru_optiuni) = 23514 „din fila PVLA”; restul pozițiilor = comportament neschimbat.
+-- Verificarea de la început (dreptul pe carte + accesul la proiect) → ÎNCADRARE: ruta → funcția internă → FINAL; handlerul reverifică (20270130b).
+CREATE OR REPLACE FUNCTION public.fn_ctc_registru_import_istoric(p_cheie uuid, p_serie bigint, p_pozitie_cod text, p_unitate bigint, p_proba bigint,
+                                                     p_numar_tiparit text, p_numar_canonic text)
+RETURNS public.ctc_registru_documente
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_carte bigint; v_d public.ctc_registru_documente%ROWTYPE;
+BEGIN
+  SELECT s.carte_id INTO v_carte FROM public.ctc_registru_serii s WHERE s.id = p_serie;
+  IF v_carte IS NULL OR NOT public.fn_ctc_carte_drept(v_carte, true) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+    RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+  END IF;
+  -- >>> ÎNCADRARE fn_ctc_registru_import_istoric (20270205a): de aici până la rezultat, orice eroare trece prin reverificarea dreptului și a accesului (handlerul de la final)
+  BEGIN
+    IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' ? p_pozitie_cod THEN
+      RAISE EXCEPTION 'ctc: PVLA se emit / corectează / importă din fila PVLA' USING ERRCODE = '23514';
+    END IF;
+    v_d := public.fn_ctc_registru_import_istoric_intern(p_cheie, p_serie, p_pozitie_cod, p_unitate, p_proba, p_numar_tiparit, p_numar_canonic, v_carte, NULL);
+    -- FINAL fn_ctc_registru_import_istoric: înaintea rezultatului, după toate lock-urile și scrierile funcției interne: dreptul pe carte și accesul REVERIFICATE
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RETURN v_d;
+  -- ÎNCADRARE fn_ctc_registru_import_istoric, handlerul: o eroare de după verificarea de la început se întoarce doar dacă dreptul pe carte și accesul sunt încă valabile;
+  -- altfel 42501 generic (nimic din starea cărții)
+  EXCEPTION WHEN OTHERS THEN
+    IF NOT coalesce(public.fn_ctc_carte_drept(v_carte, true), false) OR NOT coalesce(public.fn_executie_proiect_permis((SELECT c.proiect_id FROM public.ctc_carti c WHERE c.id = v_carte), false), false) THEN
+      RAISE EXCEPTION 'ctc: registrul cere dreptul de scriere în modulul CTC' USING ERRCODE = '42501';
+    END IF;
+    RAISE;
+  END;
+  -- <<< ÎNCADRARE fn_ctc_registru_import_istoric
+END $f$;
 
 -- (a) CHECK-ul formei: la import_istoric seria / numărul tipărit / numărul canonic sunt toate prezente SAU toate lipsă (PV istoric fără număr, §2.9 a)
 ALTER TABLE public.ctc_registru_documente DROP CONSTRAINT ctc_registru_documente_forma_ck;
@@ -271,7 +791,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_registru_optiuni() FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_registru_optiuni() TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_registru_optiuni() IS 'CTC (S4b): listele registrului PVLA — stările PV-ului, originile, profilurile de validare, localizările, participarea proiectantului, interpretările, pachetele, șabloanele, importul, formele canonice ale seriei, rubricile manifestului, câmpurile ciornei, operațiile. Singura definiție; o citesc CHECK-urile, gărzile, RPC-urile și ecranul. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_registru_optiuni() IS 'CTC (S4b): listele registrului PVLA — stările PV-ului, originile, profilurile de validare, localizările, participarea proiectantului, interpretările, pachetele, șabloanele, importul, formele canonice ale seriei, rubricile manifestului, câmpurile ciornei, operațiile. Singura definiție; o citesc CHECK-urile, gărzile, RPC-urile și ecranul. 20270205a.';
 
 CREATE FUNCTION public.fn_ctc_pvla_registru_lista(p_cheie text) RETURNS text[]
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
@@ -282,7 +802,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_registru_lista(text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_registru_lista(text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_registru_lista(text) IS 'CTC (S4b): o listă din fn_ctc_pvla_registru_optiuni ca text[] (elementele unui tablou / cheile unui obiect; altceva = listă goală). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_registru_lista(text) IS 'CTC (S4b): o listă din fn_ctc_pvla_registru_optiuni ca text[] (elementele unui tablou / cheile unui obiect; altceva = listă goală). 20270205a.';
 
 -- (b) componenta numerică a unui număr canonic istoric după forma CONFIRMATĂ (listă albă, nu expresie de la client); nepotrivire / depășire = NULL (necunoscut)
 CREATE FUNCTION public.fn_ctc_registru_componenta(p_numar text, p_forma text) RETURNS integer
@@ -291,7 +811,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_registru_componenta(text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_registru_componenta(text, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_registru_componenta(text, text) IS 'CTC (S4b, §2.9 b): componenta numerică a unui număr canonic istoric după forma confirmată (cifre_A = „<cifre>A”); altă formă = NULL (necunoscut). Singura definiție. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_registru_componenta(text, text) IS 'CTC (S4b, §2.9 b): componenta numerică a unui număr canonic istoric după forma confirmată (cifre_A = „<cifre>A”); altă formă = NULL (necunoscut). Singura definiție. 20270205a.';
 
 -- ─── 4. Tabelele S4b (scriere doar prin RPC-uri; proveniența din auth.uid() în gărzi BEFORE; fără DELETE / TRUNCATE) ──────────────────────────
 CREATE TABLE public.ctc_pvla_registru_intentii (
@@ -303,7 +823,7 @@ CREATE TABLE public.ctc_pvla_registru_intentii (
   creat_de   uuid NOT NULL,
   creat_la   timestamptz NOT NULL DEFAULT now()
 );
-COMMENT ON TABLE public.ctc_pvla_registru_intentii IS '[CTC S4b] Cheile de intenție ale scrierilor din registrul PVLA (L04 / L05): operația, amprenta cererii, rezultatul și proiectul cărții (scrise o dată, de RPC). Retry cu aceeași cheie = același rezultat; altă cerere pe aceeași cheie = CT409. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_registru_intentii IS '[CTC S4b] Cheile de intenție ale scrierilor din registrul PVLA (L04 / L05): operația, amprenta cererii, rezultatul și proiectul cărții (scrise o dată, de RPC). Retry cu aceeași cheie = același rezultat; altă cerere pe aceeași cheie = CT409. 20270205a.';
 
 -- (b) seria emiterilor noi care CONTINUĂ o serie istorică a aceleiași cărți și volum (decizia 1A): o singură pornire, confirmată de CTC
 CREATE TABLE public.ctc_registru_serii_continuare (
@@ -325,7 +845,7 @@ CREATE TABLE public.ctc_registru_serii_continuare (
   CONSTRAINT ctc_registru_serii_continuare_istorica_uq UNIQUE (continua_serie_id),
   CONSTRAINT ctc_registru_serii_continuare_diferite_ck CHECK (serie_id <> continua_serie_id)
 );
-COMMENT ON TABLE public.ctc_registru_serii_continuare IS '[CTC S4b] Seria emiterilor noi care continuă seria istorică „A” (decizia 1A): forma canonică confirmată, sufixul tipărit, ultimul număr dat pe hârtie (de la care pornește contorul, o singură dată, fn_ctc_pvla_serie_pornire). Imuabil. 20270203a.';
+COMMENT ON TABLE public.ctc_registru_serii_continuare IS '[CTC S4b] Seria emiterilor noi care continuă seria istorică „A” (decizia 1A): forma canonică confirmată, sufixul tipărit, ultimul număr dat pe hârtie (de la care pornește contorul, o singură dată, fn_ctc_pvla_serie_pornire). Imuabil. 20270205a.';
 
 CREATE TABLE public.ctc_carte_semnatari_externi (
   id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -347,7 +867,7 @@ CREATE TABLE public.ctc_carte_semnatari_externi (
   CONSTRAINT ctc_carte_semnatari_externi_id_carte_uq UNIQUE (id, carte_id)
 );
 CREATE INDEX ctc_carte_semnatari_externi_carte_ix ON public.ctc_carte_semnatari_externi (carte_id, rol, volum, id);
-COMMENT ON TABLE public.ctc_carte_semnatari_externi IS '[CTC S4b] Semnatarii externi ai cărții (diriginte / proiectant / ISC) pe volum și perioadă — sursa numelor din subsolul PVLA pentru rolurile fără decizie HR (§2.8). Retragere cu motiv, fără ștergere. Numele stau în BD, nu în repo. 20270203a.';
+COMMENT ON TABLE public.ctc_carte_semnatari_externi IS '[CTC S4b] Semnatarii externi ai cărții (diriginte / proiectant / ISC) pe volum și perioadă — sursa numelor din subsolul PVLA pentru rolurile fără decizie HR (§2.8). Retragere cu motiv, fără ștergere. Numele stau în BD, nu în repo. 20270205a.';
 
 CREATE TABLE public.ctc_pvla_sabloane (
   id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -379,7 +899,7 @@ CREATE TABLE public.ctc_pvla_sabloane (
 );
 CREATE UNIQUE INDEX ctc_pvla_sabloane_aprobat_uq ON public.ctc_pvla_sabloane (carte_id, cu_proiectant) WHERE stare = 'aprobat';
 CREATE UNIQUE INDEX ctc_pvla_sabloane_in_lucru_uq ON public.ctc_pvla_sabloane (carte_id, cu_proiectant) WHERE stare IN ('propus', 'aprobat_ctc_rte');
-COMMENT ON TABLE public.ctc_pvla_sabloane IS '[CTC S4b] Șabloanele DOCX ale PVLA pe carte (4 roluri / 5 roluri cu proiectantul), cu sha256, versionate și aprobate ca textele (D12: CTC propune, RTE confirmă, MP aprobă); o aprobare nouă face versiunea veche „inlocuit”. Fișierul stă în ctc-documente (sabloane/pvla/<carte>/…), nesuprascris. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_sabloane IS '[CTC S4b] Șabloanele DOCX ale PVLA pe carte (4 roluri / 5 roluri cu proiectantul), cu sha256, versionate și aprobate ca textele (D12: CTC propune, RTE confirmă, MP aprobă); o aprobare nouă face versiunea veche „inlocuit”. Fișierul stă în ctc-documente (sabloane/pvla/<carte>/…), nesuprascris. 20270205a.';
 
 CREATE TABLE public.ctc_pvla_pachete (
   id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -402,7 +922,7 @@ CREATE TABLE public.ctc_pvla_pachete (
   CONSTRAINT ctc_pvla_pachete_id_carte_uq UNIQUE (id, carte_id)
 );
 CREATE INDEX ctc_pvla_pachete_carte_ix ON public.ctc_pvla_pachete (carte_id, data, id);
-COMMENT ON TABLE public.ctc_pvla_pachete IS '[CTC S4b] Pachetul zilei (§2.6): PV-urile unei zile pe o unitate, tipărite împreună cu numere consecutive în ordinea fazelor; manifestul (imuabil) = lista PV-urilor cu documentul, numărul, câmpurile redate și semnatarii. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_pachete IS '[CTC S4b] Pachetul zilei (§2.6): PV-urile unei zile pe o unitate, tipărite împreună cu numere consecutive în ordinea fazelor; manifestul (imuabil) = lista PV-urilor cu documentul, numărul, câmpurile redate și semnatarii. 20270205a.';
 
 CREATE TABLE public.ctc_pvla_import_surse (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -419,7 +939,7 @@ CREATE TABLE public.ctc_pvla_import_surse (
   CONSTRAINT ctc_pvla_import_surse_sha_uq UNIQUE (carte_id, sha256),
   CONSTRAINT ctc_pvla_import_surse_id_carte_uq UNIQUE (id, carte_id)
 );
-COMMENT ON TABLE public.ctc_pvla_import_surse IS '[CTC S4b] Zona de import (§2.10): o sursă = un fișier (sha256) al cărții — „la SL”, scan sau compilație — cu numitorul declarat (nr. crt. / pagini); același fișier încărcat a doua oară refolosește intrările (L16). Reconcilierea = toate ancorele / paginile cu stare finală. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_import_surse IS '[CTC S4b] Zona de import (§2.10): o sursă = un fișier (sha256) al cărții — „la SL”, scan sau compilație — cu numitorul declarat (nr. crt. / pagini); același fișier încărcat a doua oară refolosește intrările (L16). Reconcilierea = toate ancorele / paginile cu stare finală. 20270205a.';
 
 CREATE TABLE public.ctc_pvla_import_randuri (
   id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -451,7 +971,7 @@ CREATE TABLE public.ctc_pvla_import_randuri (
 );
 CREATE INDEX ctc_pvla_import_randuri_sursa_ix ON public.ctc_pvla_import_randuri (sursa_id, stare, id);
 CREATE INDEX ctc_pvla_import_randuri_cheie_ix ON public.ctc_pvla_import_randuri (carte_id, cheie_semantica);
-COMMENT ON TABLE public.ctc_pvla_import_randuri IS '[CTC S4b] Zona de import (§2.10): o ancoră = un PV din sursă, cu textele brute întregi, valorile citite NULLABLE (nimic inventat), incertitudinile, cheia semantică (md5 pe textele normalizate) și starea finală (citit → confirmat → promovat / dublura_identica / varianta / respins). 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_import_randuri IS '[CTC S4b] Zona de import (§2.10): o ancoră = un PV din sursă, cu textele brute întregi, valorile citite NULLABLE (nimic inventat), incertitudinile, cheia semantică (md5 pe textele normalizate) și starea finală (citit → confirmat → promovat / dublura_identica / varianta / respins). 20270205a.';
 
 -- PV-ul: un rând pe versiune de document (ciornă → verificat de CTC → tipărit); conținutul e înghețat la tipărire (interpretările stau separat, §2.5)
 CREATE TABLE public.ctc_pvla (
@@ -530,7 +1050,7 @@ CREATE TABLE public.ctc_pvla (
 CREATE UNIQUE INDEX ctc_pvla_corectura_vie_uq ON public.ctc_pvla (corecteaza_document_id) WHERE stare IN ('ciorna', 'verificata');
 CREATE INDEX ctc_pvla_carte_ix ON public.ctc_pvla (carte_id, unitate_id, id);
 CREATE INDEX ctc_pvla_pachet_ix ON public.ctc_pvla (pachet_id, id) WHERE pachet_id IS NOT NULL;
-COMMENT ON TABLE public.ctc_pvla IS '[CTC S4b] PV-ul de lucrări ascunse (§2.4): conținutul (faza / lanțul / obiectul, unitatea, subtraversarea, datele, sectorul, cantitățile, țeava, planșele, participarea proiectantului), ciornă → verificat de CTC (amprenta canonică, semnatarii aleși, textul / regulile / șablonul fixate) → tipărit (documentul S0b, manifestul imuabil); corectura D13 = ciornă de corecție; importul istoric = conținutul actului așa cum e scris. Înghețat după tipărire. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla IS '[CTC S4b] PV-ul de lucrări ascunse (§2.4): conținutul (faza / lanțul / obiectul, unitatea, subtraversarea, datele, sectorul, cantitățile, țeava, planșele, participarea proiectantului), ciornă → verificat de CTC (amprenta canonică, semnatarii aleși, textul / regulile / șablonul fixate) → tipărit (documentul S0b, manifestul imuabil); corectura D13 = ciornă de corecție; importul istoric = conținutul actului așa cum e scris. Înghețat după tipărire. 20270205a.';
 
 CREATE TABLE public.ctc_pvla_suduri (
   id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -547,7 +1067,7 @@ CREATE TABLE public.ctc_pvla_suduri (
   CONSTRAINT ctc_pvla_suduri_uq UNIQUE (pvla_id, sudura_id, remediere)
 );
 CREATE INDEX ctc_pvla_suduri_sudura_ix ON public.ctc_pvla_suduri (carte_id, sudura_id, remediere);
-COMMENT ON TABLE public.ctc_pvla_suduri IS '[CTC S4b] Sudurile unui PV (§2.5): execuția (izo_suduri.id + remedierea) și obiectul, cu identificatorul tipărit; parte a actului, înghețată la tipărire (lista se poate înlocui doar pe ciornă, într-un singur RPC cu antetul). 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_suduri IS '[CTC S4b] Sudurile unui PV (§2.5): execuția (izo_suduri.id + remedierea) și obiectul, cu identificatorul tipărit; parte a actului, înghețată la tipărire (lista se poate înlocui doar pe ciornă, într-un singur RPC cu antetul). 20270205a.';
 
 CREATE TABLE public.ctc_pvla_interpretari (
   id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -569,7 +1089,7 @@ CREATE TABLE public.ctc_pvla_interpretari (
   CONSTRAINT ctc_pvla_interpretari_versiune_uq UNIQUE (document_id, tip, versiune)
 );
 CREATE UNIQUE INDEX ctc_pvla_interpretari_activa_uq ON public.ctc_pvla_interpretari (document_id, tip) WHERE stare = 'activa';
-COMMENT ON TABLE public.ctc_pvla_interpretari IS '[CTC S4b] Ce se confirmă DESPRE un act existent fără să-l schimbe (§2.5): pe versiunea documentului + amprenta conținutului, tipul (sector / suduri / subtraversare / lanț-obiect / echivalare lansare / variantă aleasă), valoarea, sursa și dovada; o interpretare activă pe (versiune, tip), schimbarea = versiune nouă. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_interpretari IS '[CTC S4b] Ce se confirmă DESPRE un act existent fără să-l schimbe (§2.5): pe versiunea documentului + amprenta conținutului, tipul (sector / suduri / subtraversare / lanț-obiect / echivalare lansare / variantă aleasă), valoarea, sursa și dovada; o interpretare activă pe (versiune, tip), schimbarea = versiune nouă. 20270205a.';
 
 CREATE TABLE public.ctc_pvla_anexe (
   id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -589,7 +1109,7 @@ CREATE TABLE public.ctc_pvla_anexe (
   CONSTRAINT ctc_pvla_anexe_retras_ck CHECK ((stare = 'retrasa') = (motiv_retragere IS NOT NULL AND retras_de IS NOT NULL AND retras_la IS NOT NULL))
 );
 CREATE UNIQUE INDEX ctc_pvla_anexe_activa_uq ON public.ctc_pvla_anexe (pvla_id, document_carte_id, tip_bm) WHERE stare = 'activa';
-COMMENT ON TABLE public.ctc_pvla_anexe IS '[CTC S4b] Legătura PV ↔ buletin de măsurare (document al cărții cu sursa upload / registru), cu tipul BM-ului; se poate adăuga și după tipărire (nu intră în amprentă), se retrage cu motiv. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_anexe IS '[CTC S4b] Legătura PV ↔ buletin de măsurare (document al cărții cu sursa upload / registru), cu tipul BM-ului; se poate adăuga și după tipărire (nu intră în amprentă), se retrage cu motiv. 20270205a.';
 
 CREATE TABLE public.ctc_pvla_bife_externe (
   id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -603,7 +1123,7 @@ CREATE TABLE public.ctc_pvla_bife_externe (
   CONSTRAINT ctc_pvla_bife_externe_semnatar_fk FOREIGN KEY (semnatar_extern_id, carte_id) REFERENCES public.ctc_carte_semnatari_externi (id, carte_id),
   CONSTRAINT ctc_pvla_bife_externe_semnatura_uq UNIQUE (semnatura_id)
 );
-COMMENT ON TABLE public.ctc_pvla_bife_externe IS '[CTC S4b] Asocierea confirmată de CTC între o bifă externă S0b (extern_nume = doar dovadă) și semnatarul extern al cărții (§2.8): egalitatea numelor nu dovedește nimic. O asociere pe bifă, imuabilă (bifa se retrage, asocierea rămâne istoric). 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_bife_externe IS '[CTC S4b] Asocierea confirmată de CTC între o bifă externă S0b (extern_nume = doar dovadă) și semnatarul extern al cărții (§2.8): egalitatea numelor nu dovedește nimic. O asociere pe bifă, imuabilă (bifa se retrage, asocierea rămâne istoric). 20270205a.';
 
 CREATE TABLE public.ctc_pvla_artefacte (
   id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -626,7 +1146,7 @@ CREATE TABLE public.ctc_pvla_artefacte (
   CONSTRAINT ctc_pvla_artefacte_cale_uq UNIQUE (cale),
   CONSTRAINT ctc_pvla_artefacte_sha_uq UNIQUE NULLS NOT DISTINCT (pvla_id, pachet_id, sha256)
 );
-COMMENT ON TABLE public.ctc_pvla_artefacte IS '[CTC S4b] Fișierele DOCX generate după tipărire, din manifest (§3.1): ținta (PV singur sau pachet), calea în ctc-documente, sha256, versiunea generatorului, șablonul (id + sha256) și paginile; înregistrare idempotentă (același sha256 pe aceeași țintă = același rând). Imuabil. 20270203a.';
+COMMENT ON TABLE public.ctc_pvla_artefacte IS '[CTC S4b] Fișierele DOCX generate după tipărire, din manifest (§3.1): ținta (PV singur sau pachet), calea în ctc-documente, sha256, versiunea generatorului, șablonul (id + sha256) și paginile; înregistrare idempotentă (același sha256 pe aceeași țintă = același rând). Imuabil. 20270205a.';
 
 -- ─── 5. Gărzile (L07 / L08): proveniența din auth.uid(), proiectul din carte, imuabilități pe tabel, fără DELETE / TRUNCATE ──────────────────────
 -- O singură funcție de gardă pentru tabelele S4b „pe carte”: INSERT = proveniența + proiectul cărții (cartea trebuie să fie legată de un proiect);
@@ -747,7 +1267,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_garda() IS 'CTC (trigger S4b): tabelele registrului PVLA — proveniența din auth.uid(), proiectul din carte, cartea / proveniența înghețate, imuabilitățile și tranzițiile fiecărui tabel (PV-ul tipărit înghețat, identitatea înghețată în corecție, versiuni CAS). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_garda() IS 'CTC (trigger S4b): tabelele registrului PVLA — proveniența din auth.uid(), proiectul din carte, cartea / proveniența înghețate, imuabilitățile și tranzițiile fiecărui tabel (PV-ul tipărit înghețat, identitatea înghețată în corecție, versiuni CAS). 20270205a.';
 
 -- cheia de intenție S4b: INSERT = proveniența; singura schimbare = rezultatul + proiectul, o dată (în garda de mai sus)
 CREATE FUNCTION public.fn_ctc_pvla_reg_intentie_garda() RETURNS trigger
@@ -762,7 +1282,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_intentie_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_intentie_garda() IS 'CTC (trigger S4b): cheile de intenție — proveniența din auth.uid(); singura schimbare = rezultatul + proiectul, o dată. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_intentie_garda() IS 'CTC (trigger S4b): cheile de intenție — proveniența din auth.uid(); singura schimbare = rezultatul + proiectul, o dată. 20270205a.';
 
 -- fără ștergere: istoricul rămâne; EXCEPȚIA declarată: sudurile unei CIORNE (lista se înlocuiește în același RPC cu antetul, L02) — pe un PV verificat / tipărit = refuz
 CREATE FUNCTION public.fn_ctc_pvla_reg_refuz_stergere() RETURNS trigger
@@ -775,7 +1295,7 @@ BEGIN
   RAISE EXCEPTION 'ctc: % nu se șterge (registrul PVLA păstrează istoricul: ciornele se abandonează, legăturile se retrag)', TG_TABLE_NAME USING ERRCODE = '23514';
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_refuz_stergere() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_refuz_stergere() IS 'CTC (trigger S4b): refuză DELETE / TRUNCATE pe tabelele registrului PVLA; singura ștergere permisă = sudurile unei ciorne (înlocuirea listei în RPC). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_refuz_stergere() IS 'CTC (trigger S4b): refuză DELETE / TRUNCATE pe tabelele registrului PVLA; singura ștergere permisă = sudurile unei ciorne (înlocuirea listei în RPC). 20270205a.';
 
 -- (b) coliziunea seriei continuate, pe ambele sensuri (L07: trigger BEFORE pe ctc_registru_documente, deci și calea PostgREST / CASCADE ar fi prinsă):
 --   * un document EMIS pe seria care continuă istoricul nu poate avea numărul = componenta unui act istoric viu al seriei continuate;
@@ -810,7 +1330,7 @@ BEGIN
   RETURN NEW;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_serie_continuare_garda() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_serie_continuare_garda() IS 'CTC (trigger S4b, §2.9 b): coliziunea dintre numerele emise pe seria care continuă istoricul și componentele numerice ale actelor istorice vii (și invers: un act istoric importat pe o serie continuată ≤ ultimul număr de pe hârtie). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_serie_continuare_garda() IS 'CTC (trigger S4b, §2.9 b): coliziunea dintre numerele emise pe seria care continuă istoricul și componentele numerice ale actelor istorice vii (și invers: un act istoric importat pe o serie continuată ≤ ultimul număr de pe hârtie). 20270205a.';
 CREATE TRIGGER trg_ctc_pvla_serie_continuare_garda BEFORE INSERT OR UPDATE ON public.ctc_registru_documente FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pvla_serie_continuare_garda();
 
 CREATE TRIGGER trg_ctc_pvla_reg_intentii_garda BEFORE INSERT OR UPDATE ON public.ctc_pvla_registru_intentii FOR EACH ROW EXECUTE FUNCTION public.fn_ctc_pvla_reg_intentie_garda();
@@ -899,7 +1419,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $f$
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_registru_numar_afisat(bigint, integer) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_registru_numar_afisat(bigint, integer) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_registru_numar_afisat(bigint, integer) IS 'CTC (S4b, §2.9 b): numărul afișat / tipărit al unui document emis — numărul + sufixul seriei istorice continuate („721A”), altfel numărul simplu. Singura definiție (ecran, manifest, exporturi). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_registru_numar_afisat(bigint, integer) IS 'CTC (S4b, §2.9 b): numărul afișat / tipărit al unui document emis — numărul + sufixul seriei istorice continuate („721A”), altfel numărul simplu. Singura definiție (ecran, manifest, exporturi). 20270205a.';
 
 -- ─── 7. Uneltele interne ale RPC-urilor (EXECUTE doar proprietarul) ──────────────────────────────────────────────────────────────────────────
 -- accesul pe carte: dreptul CTC (scriere / citire) ȘI accesul la proiectul cărții; NULL / carte inexistentă / proiect nepermis = ACELAȘI refuz generic (fără oracol).
@@ -913,7 +1433,7 @@ BEGIN
   END IF;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_acces(bigint, boolean) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_acces(bigint, boolean) IS 'CTC (intern S4b): dreptul CTC pe carte ȘI accesul la proiectul cărții, refuz generic 42501 (NULL / inexistent / nepermis = același mesaj). Chemat la început, după cheie, la final și în handlerul fiecărui RPC S4b. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_acces(bigint, boolean) IS 'CTC (intern S4b): dreptul CTC pe carte ȘI accesul la proiectul cărții, refuz generic 42501 (NULL / inexistent / nepermis = același mesaj). Chemat la început, după cheie, la final și în handlerul fiecărui RPC S4b. 20270205a.';
 
 -- cheia intenției S4b (L04): revendicare atomică; NULL = cerere nouă, altfel rezultatul deja scris; altă cerere pe cheie = CT409 (ca S0b / S4a)
 CREATE FUNCTION public.fn_ctc_pvla_reg_intentie(p_cheie uuid, p_operatie text, p_amprenta text) RETURNS jsonb
@@ -934,7 +1454,7 @@ BEGIN
   RETURN v_i.rezultat;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_intentie(uuid, text, text) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_intentie(uuid, text, text) IS 'CTC (intern S4b): revendicarea cheii de intenție (L04); NULL = cerere nouă, altfel rezultatul deja scris; altă cerere pe aceeași cheie = CT409. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_intentie(uuid, text, text) IS 'CTC (intern S4b): revendicarea cheii de intenție (L04); NULL = cerere nouă, altfel rezultatul deja scris; altă cerere pe aceeași cheie = CT409. 20270205a.';
 
 -- rezultatul unei chei: scris o dată, cu proiectul cărții (politica de citire a jurnalului)
 CREATE FUNCTION public.fn_ctc_pvla_reg_rezultat(p_cheie uuid, p_carte bigint, p_rezultat jsonb) RETURNS void
@@ -944,7 +1464,7 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'ctc: cheia de intenție a dispărut în timpul cererii' USING ERRCODE = '23514'; END IF;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_rezultat(uuid, bigint, jsonb) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_rezultat(uuid, bigint, jsonb) IS 'CTC (intern S4b): scrie rezultatul unei chei de intenție (o dată) cu proiectul cărții. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_rezultat(uuid, bigint, jsonb) IS 'CTC (intern S4b): scrie rezultatul unei chei de intenție (o dată) cu proiectul cărții. 20270205a.';
 
 -- textul curățat (fără spații la capete) sau NULL
 CREATE FUNCTION public.fn_ctc_pvla_reg_text(p text) RETURNS text
@@ -952,7 +1472,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
   SELECT nullif(regexp_replace(coalesce(p, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), '')
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_text(text) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_text(text) IS 'CTC (intern S4b): textul fără spațiile de la capete; gol = NULL. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_text(text) IS 'CTC (intern S4b): textul fără spațiile de la capete; gol = NULL. 20270205a.';
 
 -- un număr de metri → „km12+345” (întregii; zecimalele se păstrează după „+”)
 CREATE FUNCTION public.fn_ctc_pvla_reg_km(p_m numeric) RETURNS text
@@ -962,7 +1482,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $f$
     || CASE WHEN p_m = trunc(p_m) THEN '' ELSE '.' || rtrim(substr((p_m - trunc(p_m))::text, 3), '0') END END
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_km(numeric) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_km(numeric) IS 'CTC (intern S4b): metri → „km12+345” pentru rubrica de identificare. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_km(numeric) IS 'CTC (intern S4b): metri → „km12+345” pentru rubrica de identificare. 20270205a.';
 
 -- redarea unui text fix: fiecare {camp} primește valoarea lui (nevidă), altfel 23514 cu numele câmpului (nimic nu se inventează)
 CREATE FUNCTION public.fn_ctc_pvla_reg_reda(p_text text, p_valori jsonb) RETURNS text
@@ -978,7 +1498,7 @@ BEGIN
   RETURN v;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_reda(text, jsonb) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_reda(text, jsonb) IS 'CTC (intern S4b): textul fix cu câmpurile {…} înlocuite cu valorile PV-ului; câmp fără valoare = refuz 23514. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_reda(text, jsonb) IS 'CTC (intern S4b): textul fix cu câmpurile {…} înlocuite cu valorile PV-ului; câmp fără valoare = refuz 23514. 20270205a.';
 
 -- ─── 8. Validarea de emitere + amprenta canonică (O definiție: verificarea CTC și tipărirea o cheamă identic, L19; §2.7, §3.4) ──────────────────────
 -- Întoarce fotografiile calculate (semnatarii aleși, subtraversarea, textele redate, textul / regulile / șablonul fixate) și amprenta canonică = md5 pe o
@@ -1163,7 +1683,7 @@ BEGIN
                             'sablon_sha256', s.sha256, 'cu_proiectant', v_cu_p, 'titlu', v_titlu, 'concluzie', v_concl, 'se_poate_trece_la', v_se);
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_valideaza(bigint) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_valideaza(bigint) IS 'CTC (intern S4b): validările de emitere (§3.4) + alegerea semnatarilor (§2.8) + fotografia S6 + textele redate + amprenta canonică (§2.7). O singură definiție: verificarea CTC și tipărirea (recalculare sub lock) o cheamă identic. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_valideaza(bigint) IS 'CTC (intern S4b): validările de emitere (§3.4) + alegerea semnatarilor (§2.8) + fotografia S6 + textele redate + amprenta canonică (§2.7). O singură definiție: verificarea CTC și tipărirea (recalculare sub lock) o cheamă identic. 20270205a.';
 
 -- câmpurile manifestului (§2.6): fiecare rubrică a șablonului are EXACT o formă — valoare / text_act (actul original, doar la corectura unui import) /
 -- necompletat_formular (doar rubricile admise de profil); o rubrică fără formă admisă = refuz (nimic alocat). Semnatarii = { rol: { nume, prenume } } +
@@ -1217,7 +1737,7 @@ BEGIN
   RETURN jsonb_build_object('campuri', rez, 'semnatari', semn);
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_campuri(bigint, text, jsonb) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_campuri(bigint, text, jsonb) IS 'CTC (intern S4b): câmpurile manifestului (§2.6) — fiecare rubrică cu exact o formă (valoare / text_act / necompletat_formular după profil) + semnatarii pe rol; rubrică fără formă admisă = refuz. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_campuri(bigint, text, jsonb) IS 'CTC (intern S4b): câmpurile manifestului (§2.6) — fiecare rubrică cu exact o formă (valoare / text_act / necompletat_formular după profil) + semnatarii pe rol; rubrică fără formă admisă = refuz. 20270205a.';
 
 -- tipărirea unui PV (sub lock-urile RPC-ului apelant: carte KEY SHARE, configurația / regulile FOR SHARE, pachetul FOR UPDATE, PV-ul FOR UPDATE):
 --   recalculează amprenta (40001 la orice diferență) → documentul S0b prin funcția INTERNĂ (cheia derivată determinist din cheia S4b + id; emitere cu
@@ -1266,7 +1786,7 @@ BEGIN
   RETURN v_m;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_reg_tipareste_intern(uuid, bigint) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_ctc_pvla_reg_tipareste_intern(uuid, bigint) IS 'CTC (intern S4b): tipărirea unui PV verificat sub lock-urile apelantului — amprenta recalculată (40001 la diferență), documentul S0b prin funcția internă (emitere / versiune nouă la corectură), manifestul imuabil, interpretările reconfirmate. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_reg_tipareste_intern(uuid, bigint) IS 'CTC (intern S4b): tipărirea unui PV verificat sub lock-urile apelantului — amprenta recalculată (40001 la diferență), documentul S0b prin funcția internă (emitere / versiune nouă la corectură), manifestul imuabil, interpretările reconfirmate. 20270205a.';
 
 -- ─── 9. RPC-urile (SECURITY DEFINER, proprietar postgres; EXECUTE doar authenticated). FIECARE: dreptul de scriere pe carte + accesul la proiect
 --     ÎNAINTEA oricărui răspuns diferențiat (fn_ctc_pvla_reg_acces: NULL / inexistent / nepermis = același 42501) → ÎNCADRARE (orice eroare de după trece
@@ -1404,7 +1924,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_ciorna_salveaza(uuid, bigint, bigint, integer, jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_ciorna_salveaza(uuid, bigint, bigint, integer, jsonb) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_ciorna_salveaza(uuid, bigint, bigint, integer, jsonb) IS 'CTC (S4b): creează / editează ciorna unui PV (antet + suduri într-un RPC, CAS pe versiune); orice editare întoarce PV-ul în „ciorna” (o verificare nouă e necesară); corectura: identitatea înghețată, sectorul / datele doar ca rectificare cu dovadă. Cheie de intenție; 42501 generic. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_ciorna_salveaza(uuid, bigint, bigint, integer, jsonb) IS 'CTC (S4b): creează / editează ciorna unui PV (antet + suduri într-un RPC, CAS pe versiune); orice editare întoarce PV-ul în „ciorna” (o verificare nouă e necesară); corectura: identitatea înghețată, sectorul / datele doar ca rectificare cu dovadă. Cheie de intenție; 42501 generic. 20270205a.';
 
 -- abandonul unei ciorne (nu se șterge): motiv obligatoriu; iese din pachet
 CREATE FUNCTION public.fn_ctc_pvla_ciorna_abandoneaza(p_cheie uuid, p_pvla bigint, p_versiune_citita integer, p_motiv text) RETURNS public.ctc_pvla
@@ -1439,7 +1959,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_ciorna_abandoneaza(uuid, bigint, integer, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_ciorna_abandoneaza(uuid, bigint, integer, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_ciorna_abandoneaza(uuid, bigint, integer, text) IS 'CTC (S4b): abandonează o ciornă PV cu motiv (nu se șterge), CAS pe versiune; iese din pachet. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_ciorna_abandoneaza(uuid, bigint, integer, text) IS 'CTC (S4b): abandonează o ciornă PV cu motiv (nu se șterge), CAS pe versiune; iese din pachet. 20270205a.';
 
 -- „verificat de CTC” (§2.7): responsabilul CTC titular rulează validările de emitere, alege semnatarii, fixează textul / regulile / șablonul și amprenta.
 -- Ordinea lock-urilor: cheie → carte KEY SHARE → configurația FOR SHARE → regulile FOR SHARE → advisory partajat semnatari externi → textul / șablonul FOR SHARE →
@@ -1488,7 +2008,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) IS 'CTC (S4b, §2.7): „verificat de CTC” — responsabilul CTC titular rulează validările de emitere, alege semnatarii la data PV-ului, fixează textul / regulile / șablonul și amprenta canonică; CAS pe versiune. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_verifica(uuid, bigint, integer) IS 'CTC (S4b, §2.7): „verificat de CTC” — responsabilul CTC titular rulează validările de emitere, alege semnatarii la data PV-ului, fixează textul / regulile / șablonul și amprenta canonică; CAS pe versiune. 20270205a.';
 
 -- tipărirea unui PV singur (același drum ca pachetul, manifest de un element); PV-ul dintr-un pachet se tipărește cu pachetul
 CREATE FUNCTION public.fn_ctc_pvla_tipareste(p_cheie uuid, p_pvla bigint) RETURNS jsonb
@@ -1525,7 +2045,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_tipareste(uuid, bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_tipareste(uuid, bigint) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_tipareste(uuid, bigint) IS 'CTC (S4b): tipărește un PV verificat, singur (nu în pachet): amprenta recalculată sub lock, documentul S0b emis prin funcția internă (p2_pvla / c_pvla), manifestul imuabil întors. Reîncercarea întoarce manifestul comis. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_tipareste(uuid, bigint) IS 'CTC (S4b): tipărește un PV verificat, singur (nu în pachet): amprenta recalculată sub lock, documentul S0b emis prin funcția internă (p2_pvla / c_pvla), manifestul imuabil întors. Reîncercarea întoarce manifestul comis. 20270205a.';
 
 -- pachetul zilei (§2.6): creare
 CREATE FUNCTION public.fn_ctc_pvla_pachet_creeaza(p_cheie uuid, p_carte bigint, p_unitate bigint, p_data date, p_localizare text) RETURNS public.ctc_pvla_pachete
@@ -1559,7 +2079,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pachet_creeaza(uuid, bigint, bigint, date, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_pachet_creeaza(uuid, bigint, bigint, date, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_creeaza(uuid, bigint, bigint, date, text) IS 'CTC (S4b, §2.6): creează pachetul zilei (unitate, dată, localizare) pentru PV-urile tipărite împreună. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_creeaza(uuid, bigint, bigint, date, text) IS 'CTC (S4b, §2.6): creează pachetul zilei (unitate, dată, localizare) pentru PV-urile tipărite împreună. 20270205a.';
 
 -- apartenența la pachet: adăugare (p_pachet) / scoatere (NULL), sub lock-ul pachetului; refuzată pe pachet tipărit; aceeași unitate, același volum (= aceeași serie)
 CREATE FUNCTION public.fn_ctc_pvla_pachet_membru(p_cheie uuid, p_pvla bigint, p_versiune_citita integer, p_pachet bigint) RETURNS public.ctc_pvla
@@ -1603,7 +2123,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pachet_membru(uuid, bigint, integer, bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_pachet_membru(uuid, bigint, integer, bigint) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_membru(uuid, bigint, integer, bigint) IS 'CTC (S4b, §2.6): adaugă (pachet) / scoate (NULL) o ciornă PV din pachetul zilei, sub lock-ul pachetului; pachet tipărit / altă unitate / alt volum / ciornă de corecție = refuz. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_membru(uuid, bigint, integer, bigint) IS 'CTC (S4b, §2.6): adaugă (pachet) / scoate (NULL) o ciornă PV din pachetul zilei, sub lock-ul pachetului; pachet tipărit / altă unitate / alt volum / ciornă de corecție = refuz. 20270205a.';
 
 -- tipărirea pachetului (§2.6): toate PV-urile verificate ale pachetului, în ordinea (ordinea fazei în lanț, id), cu chei S0b derivate (reîncercarea = aceleași
 -- documente și numere); lock-ul advisory al seriei și rândul seriei (luate la primul PV) rămân ținute până la COMMIT → numere consecutive. Ordinea lock-urilor:
@@ -1656,7 +2176,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pachet_tipareste(uuid, bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_pachet_tipareste(uuid, bigint) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_tipareste(uuid, bigint) IS 'CTC (S4b, §2.6): tipărește pachetul zilei într-o tranzacție — toate PV-urile verificate, în ordinea fazelor, cu numere consecutive (seria ținută până la COMMIT), chei S0b derivate determinist; manifestul imuabil. Reîncercarea întoarce manifestul comis. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_tipareste(uuid, bigint) IS 'CTC (S4b, §2.6): tipărește pachetul zilei într-o tranzacție — toate PV-urile verificate, în ordinea fazelor, cu numere consecutive (seria ținută până la COMMIT), chei S0b derivate determinist; manifestul imuabil. Reîncercarea întoarce manifestul comis. 20270205a.';
 
 CREATE FUNCTION public.fn_ctc_pvla_pachet_abandoneaza(p_cheie uuid, p_pachet bigint, p_versiune_citita integer, p_motiv text) RETURNS public.ctc_pvla_pachete
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -1688,7 +2208,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_pachet_abandoneaza(uuid, bigint, integer, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_pachet_abandoneaza(uuid, bigint, integer, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_abandoneaza(uuid, bigint, integer, text) IS 'CTC (S4b): abandonează un pachet deschis cu motiv; PV-urile lui rămân ciorne, fără pachet. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_pachet_abandoneaza(uuid, bigint, integer, text) IS 'CTC (S4b): abandonează un pachet deschis cu motiv; PV-urile lui rămân ciorne, fără pachet. 20270205a.';
 
 -- corectura unui PV tipărit (D13, §2.4.1): ciornă de corecție cu conținutul copiat; documentul vechi rămâne curent cât corecția e ciornă; o singură corecție vie pe document
 CREATE FUNCTION public.fn_ctc_pvla_corectura_deschide(p_cheie uuid, p_document bigint, p_tip_corectie text, p_motiv text) RETURNS public.ctc_pvla
@@ -1736,7 +2256,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_corectura_deschide(uuid, bigint, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_corectura_deschide(uuid, bigint, text, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_corectura_deschide(uuid, bigint, text, text) IS 'CTC (S4b, §2.4.1 D13): deschide ciorna de corecție a unui PV tipărit (conținutul și sudurile copiate; identitatea înghețată; documentul vechi rămâne curent până la tipărirea corecturii). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_corectura_deschide(uuid, bigint, text, text) IS 'CTC (S4b, §2.4.1 D13): deschide ciorna de corecție a unui PV tipărit (conținutul și sudurile copiate; identitatea înghețată; documentul vechi rămâne curent până la tipărirea corecturii). 20270205a.';
 
 -- interpretarea unui act (§2.5): ce se confirmă DESPRE actul tipărit / importat, fără să-l schimbe; o interpretare activă pe (versiune, tip), schimbarea = versiune nouă (CAS)
 CREATE FUNCTION public.fn_ctc_pvla_interpretare_confirma(p_cheie uuid, p_document bigint, p_tip text, p_valoare jsonb, p_sursa text, p_dovada text, p_motiv text, p_versiune_citita integer)
@@ -1823,7 +2343,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_interpretare_confirma(uuid, bigint, text, jsonb, text, text, text, integer) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_interpretare_confirma(uuid, bigint, text, jsonb, text, text, text, integer) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_interpretare_confirma(uuid, bigint, text, jsonb, text, text, text, integer) IS 'CTC (S4b, §2.5): confirmă o interpretare (sector / suduri / subtraversare / lanț-obiect / echivalare lansare / variantă aleasă) despre un act, cu sursă și dovadă, fără să-l schimbe; CTC titular; o interpretare activă pe (versiune, tip), CAS. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_interpretare_confirma(uuid, bigint, text, jsonb, text, text, text, integer) IS 'CTC (S4b, §2.5): confirmă o interpretare (sector / suduri / subtraversare / lanț-obiect / echivalare lansare / variantă aleasă) despre un act, cu sursă și dovadă, fără să-l schimbe; CTC titular; o interpretare activă pe (versiune, tip), CAS. 20270205a.';
 
 -- anexele BM (§2.5): legătura PV ↔ document al cărții (upload / registru), și după tipărire; retragere cu motiv
 CREATE FUNCTION public.fn_ctc_pvla_anexa_leaga(p_cheie uuid, p_pvla bigint, p_document_carte bigint, p_tip_bm text, p_motiv text) RETURNS public.ctc_pvla_anexe
@@ -1866,7 +2386,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_anexa_leaga(uuid, bigint, bigint, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_anexa_leaga(uuid, bigint, bigint, text, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_anexa_leaga(uuid, bigint, bigint, text, text) IS 'CTC (S4b, §2.5): leagă un buletin de măsurare (document al cărții, upload / registru) de un PV, cu tipul BM cerut de fază; și după tipărire (nu intră în amprentă). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_anexa_leaga(uuid, bigint, bigint, text, text) IS 'CTC (S4b, §2.5): leagă un buletin de măsurare (document al cărții, upload / registru) de un PV, cu tipul BM cerut de fază; și după tipărire (nu intră în amprentă). 20270205a.';
 
 CREATE FUNCTION public.fn_ctc_pvla_anexa_retrage(p_cheie uuid, p_anexa bigint, p_motiv text) RETURNS public.ctc_pvla_anexe
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -1895,7 +2415,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_anexa_retrage(uuid, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_anexa_retrage(uuid, bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_anexa_retrage(uuid, bigint, text) IS 'CTC (S4b): retrage o anexă BM cu motiv (istoricul rămâne). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_anexa_retrage(uuid, bigint, text) IS 'CTC (S4b): retrage o anexă BM cu motiv (istoricul rămâne). 20270205a.';
 
 -- semnatarii externi (§2.8): scrierea ia advisory-ul EXCLUSIV al cărții (verificarea / tipărirea îl iau partajat: alegerea semnatarilor nu se face peste o listă care se schimbă)
 CREATE FUNCTION public.fn_ctc_pvla_semnatar_extern_adauga(p_cheie uuid, p_carte bigint, p_rol text, p_volum text, p_nume text, p_de_la date, p_pana_la date, p_motiv text)
@@ -1931,7 +2451,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_semnatar_extern_adauga(uuid, bigint, text, text, text, date, date, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_semnatar_extern_adauga(uuid, bigint, text, text, text, date, date, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_semnatar_extern_adauga(uuid, bigint, text, text, text, date, date, text) IS 'CTC (S4b, §2.8): adaugă un semnatar extern al cărții (diriginte / proiectant / ISC) pe volum și perioadă, sub advisory-ul exclusiv al semnatarilor (verificarea / tipărirea îl țin partajat). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_semnatar_extern_adauga(uuid, bigint, text, text, text, date, date, text) IS 'CTC (S4b, §2.8): adaugă un semnatar extern al cărții (diriginte / proiectant / ISC) pe volum și perioadă, sub advisory-ul exclusiv al semnatarilor (verificarea / tipărirea îl țin partajat). 20270205a.';
 
 CREATE FUNCTION public.fn_ctc_pvla_semnatar_extern_retrage(p_cheie uuid, p_semnatar bigint, p_motiv text) RETURNS public.ctc_carte_semnatari_externi
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -1961,7 +2481,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_semnatar_extern_retrage(uuid, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_semnatar_extern_retrage(uuid, bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_semnatar_extern_retrage(uuid, bigint, text) IS 'CTC (S4b, §2.8): retrage un semnatar extern cu motiv (istoricul rămâne; fotografiile PV-urilor tipărite nu se schimbă). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_semnatar_extern_retrage(uuid, bigint, text) IS 'CTC (S4b, §2.8): retrage un semnatar extern cu motiv (istoricul rămâne; fotografiile PV-urilor tipărite nu se schimbă). 20270205a.';
 
 -- asocierea unei bife externe S0b cu semnatarul extern al cărții (§2.8): o confirmă CTC titular; numele din bifă e doar dovadă
 CREATE FUNCTION public.fn_ctc_pvla_bifa_externa_asociaza(p_cheie uuid, p_semnatura bigint, p_semnatar_extern bigint, p_motiv text) RETURNS public.ctc_pvla_bife_externe
@@ -1999,7 +2519,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_bifa_externa_asociaza(uuid, bigint, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_bifa_externa_asociaza(uuid, bigint, bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_bifa_externa_asociaza(uuid, bigint, bigint, text) IS 'CTC (S4b, §2.8): asociază o bifă externă S0b (extern_nume = dovadă) cu semnatarul extern al cărții, pe același rol și volum; CTC titular; o asociere pe bifă. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_bifa_externa_asociaza(uuid, bigint, bigint, text) IS 'CTC (S4b, §2.8): asociază o bifă externă S0b (extern_nume = dovadă) cu semnatarul extern al cărții, pe același rol și volum; CTC titular; o asociere pe bifă. 20270205a.';
 
 -- șabloanele DOCX (§3.1, D12): CTC propune (fișierul e deja în ctc-documente, sabloane/pvla/<carte>/…), RTE confirmă, MP / owner aprobă; o aprobare nouă înlocuiește varianta veche
 CREATE FUNCTION public.fn_ctc_pvla_sablon_propune(p_cheie uuid, p_carte bigint, p_cale text, p_sha256 text, p_cu_proiectant boolean, p_motiv text) RETURNS public.ctc_pvla_sabloane
@@ -2038,7 +2558,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_sablon_propune(uuid, bigint, text, text, boolean, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_sablon_propune(uuid, bigint, text, text, boolean, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_sablon_propune(uuid, bigint, text, text, boolean, text) IS 'CTC (S4b, §3.1 / D12): propune un șablon DOCX (cale în ctc-documente, sha256, varianta cu / fără proiectant); CTC titular; o variantă în lucru odată. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_sablon_propune(uuid, bigint, text, text, boolean, text) IS 'CTC (S4b, §3.1 / D12): propune un șablon DOCX (cale în ctc-documente, sha256, varianta cu / fără proiectant); CTC titular; o variantă în lucru odată. 20270205a.';
 
 CREATE FUNCTION public.fn_ctc_pvla_sablon_decide(p_cheie uuid, p_sablon bigint, p_stare_citita text, p_pas text, p_motiv text) RETURNS public.ctc_pvla_sabloane
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -2085,7 +2605,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_sablon_decide(uuid, bigint, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_sablon_decide(uuid, bigint, text, text, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_sablon_decide(uuid, bigint, text, text, text) IS 'CTC (S4b, D12): decizia pe un șablon — RTE confirmă, MP / owner aprobă (varianta veche → înlocuit), respingere cu motiv; CAS pe starea citită; citire pe carte + rolul D12. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_sablon_decide(uuid, bigint, text, text, text) IS 'CTC (S4b, D12): decizia pe un șablon — RTE confirmă, MP / owner aprobă (varianta veche → înlocuit), respingere cu motiv; CAS pe starea citită; citire pe carte + rolul D12. 20270205a.';
 
 -- artefactul DOCX (§3.1): înregistrat DUPĂ încărcarea fișierului, idempotent (același sha256 pe aceeași țintă = același rând); șablonul = cel din manifest
 CREATE FUNCTION public.fn_ctc_pvla_artefact_inregistreaza(p_cheie uuid, p_pvla bigint, p_pachet bigint, p_cale text, p_sha256 text, p_generator_versiune text, p_sablon bigint, p_sablon_sha256 text, p_pagini jsonb)
@@ -2136,7 +2656,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_artefact_inregistreaza(uuid, bigint, bigint, text, text, text, bigint, text, jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_artefact_inregistreaza(uuid, bigint, bigint, text, text, text, bigint, text, jsonb) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_artefact_inregistreaza(uuid, bigint, bigint, text, text, text, bigint, text, jsonb) IS 'CTC (S4b, §3.1): înregistrează fișierul DOCX generat din manifest (PV singur sau pachet tipărit), idempotent pe (țintă, sha256); șablonul trebuie să fie cel din manifest. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_artefact_inregistreaza(uuid, bigint, bigint, text, text, text, bigint, text, jsonb) IS 'CTC (S4b, §3.1): înregistrează fișierul DOCX generat din manifest (PV singur sau pachet tipărit), idempotent pe (țintă, sha256); șablonul trebuie să fie cel din manifest. 20270205a.';
 
 -- (b) pornirea seriei „A” de la ultimul număr de pe hârtie (§2.9 b; decizia 1A): o singură dată, sub advisory-ul alocării, cât seria nouă e la 0 și fără
 -- documente; ≥ max(componenta numerică a actelor istorice vii) și ≥ numărul dat de CTC; actele istorice fără formă cunoscută blochează pornirea.
@@ -2202,7 +2722,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_serie_pornire(uuid, bigint, text, bigint, integer, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_serie_pornire(uuid, bigint, text, bigint, integer, text, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_serie_pornire(uuid, bigint, text, bigint, integer, text, text) IS 'CTC (S4b, §2.9 b): pornește seria emiterilor noi de la ultimul număr de pe hârtie (continuă seria istorică „A”): CTC titular, o singură dată, sub advisory-ul alocării, cât seria e la 0 fără documente, ≥ max(componenta istorică). 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_serie_pornire(uuid, bigint, text, bigint, integer, text, text) IS 'CTC (S4b, §2.9 b): pornește seria emiterilor noi de la ultimul număr de pe hârtie (continuă seria istorică „A”): CTC titular, o singură dată, sub advisory-ul alocării, cât seria e la 0 fără documente, ≥ max(componenta istorică). 20270205a.';
 
 -- zona de import (§2.10, folosită de S4d): sursa = fișierul (sha256) cu numitorul declarat; același fișier încărcat a doua oară refolosește rândul (L16)
 CREATE FUNCTION public.fn_ctc_pvla_import_sursa(p_cheie uuid, p_carte bigint, p_fisier text, p_sha256 text, p_tip text, p_numitor integer) RETURNS public.ctc_pvla_import_surse
@@ -2237,7 +2757,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_import_sursa(uuid, bigint, text, text, text, integer) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_import_sursa(uuid, bigint, text, text, text, integer) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_import_sursa(uuid, bigint, text, text, text, integer) IS 'CTC (S4b, §2.10): înregistrează o sursă de import (fișier + sha256 + tip + numitor); același fișier = același rând (L16); alt tip / numitor pe același fișier = refuz. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_import_sursa(uuid, bigint, text, text, text, integer) IS 'CTC (S4b, §2.10): înregistrează o sursă de import (fișier + sha256 + tip + numitor); același fișier = același rând (L16); alt tip / numitor pe același fișier = refuz. 20270205a.';
 
 -- o ancoră (PV din sursă): textele brute întregi, valorile citite nullable, incertitudinile; cheia semantică = md5 pe textele normalizate (spații, liniuțe, majuscule)
 CREATE FUNCTION public.fn_ctc_pvla_import_rand(p_cheie uuid, p_sursa bigint, p_ancora text, p_texte_brute jsonb, p_valori jsonb, p_incertitudini jsonb) RETURNS public.ctc_pvla_import_randuri
@@ -2276,7 +2796,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_import_rand(uuid, bigint, text, jsonb, jsonb, jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_import_rand(uuid, bigint, text, jsonb, jsonb, jsonb) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_import_rand(uuid, bigint, text, jsonb, jsonb, jsonb) IS 'CTC (S4b, §2.10): scrie o ancoră (PV din sursă) cu textele brute, valorile citite nullable și incertitudinile; aceeași ancoră cu același conținut = același rând; alt conținut = refuz. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_import_rand(uuid, bigint, text, jsonb, jsonb, jsonb) IS 'CTC (S4b, §2.10): scrie o ancoră (PV din sursă) cu textele brute, valorile citite nullable și incertitudinile; aceeași ancoră cu același conținut = același rând; alt conținut = refuz. 20270205a.';
 
 -- decizia CTC pe o ancoră: confirmat (de promovat) / dublura_identica (ancora promovată cu aceeași cheie semantică) / varianta (grupul) / respins (motiv)
 CREATE FUNCTION public.fn_ctc_pvla_import_decide(p_cheie uuid, p_rand bigint, p_versiune_citita integer, p_stare text, p_motiv text, p_referinta bigint, p_grup uuid) RETURNS public.ctc_pvla_import_randuri
@@ -2316,7 +2836,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_import_decide(uuid, bigint, integer, text, text, bigint, uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_import_decide(uuid, bigint, integer, text, text, bigint, uuid) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_import_decide(uuid, bigint, integer, text, text, bigint, uuid) IS 'CTC (S4b, §2.10): decizia CTC titular pe o ancoră importată — confirmat / dublură identică (referința promovată, aceeași cheie semantică) / variantă (grup) / respins (motiv); CAS. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_import_decide(uuid, bigint, integer, text, text, bigint, uuid) IS 'CTC (S4b, §2.10): decizia CTC titular pe o ancoră importată — confirmat / dublură identică (referința promovată, aceeași cheie semantică) / variantă (grup) / respins (motiv); CAS. 20270205a.';
 
 -- promovarea unei ancore confirmate (§2.10 / §6.2): documentul import_istoric în registru (prin funcția internă S0b, cu seria istorică + forma canonică confirmate
 -- sau fără număr) + rândul ctc_pvla tipărit cu conținutul actului AȘA CUM E SCRIS (valori nullable, nimic inventat; textele brute păstrate). Nicio validare de
@@ -2396,7 +2916,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_import_promoveaza(uuid, bigint, integer, bigint, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_import_promoveaza(uuid, bigint, integer, bigint, text) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_import_promoveaza(uuid, bigint, integer, bigint, text) IS 'CTC (S4b, §2.10 / §6.2): promovează o ancoră confirmată — documentul import_istoric (serie istorică + forma canonică confirmate sau fără număr, §2.9 a; proiectantul ca rol condiționat, §2.9 c) + rândul PVLA cu conținutul actului așa cum e scris. CTC titular. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_import_promoveaza(uuid, bigint, integer, bigint, text) IS 'CTC (S4b, §2.10 / §6.2): promovează o ancoră confirmată — documentul import_istoric (serie istorică + forma canonică confirmate sau fără număr, §2.9 a; proiectantul ca rol condiționat, §2.9 c) + rândul PVLA cu conținutul actului așa cum e scris. CTC titular. 20270205a.';
 
 -- reconcilierea sursei (L12): „la SL” = numitorul (nr. crt.) acoperit exact de ancore, fiecare cu stare finală; scan = fiecare pagină clasificată exact o dată,
 -- paginile de document legate de ancore promovate (document distinct); o ancoră nelămurită sau o pagină incertă = sursa rămâne incompletă (refuz)
@@ -2451,7 +2971,7 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_ctc_pvla_import_reconciliaza(uuid, bigint, jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_ctc_pvla_import_reconciliaza(uuid, bigint, jsonb) TO authenticated;
-COMMENT ON FUNCTION public.fn_ctc_pvla_import_reconciliaza(uuid, bigint, jsonb) IS 'CTC (S4b, §2.10 L12): reconciliază o sursă de import — toate ancorele cu stare finală, numitorul acoperit exact („la SL”: nr. crt.; scan: fiecare pagină clasificată o dată, paginile de document legate de ancore promovate). CTC titular. 20270203a.';
+COMMENT ON FUNCTION public.fn_ctc_pvla_import_reconciliaza(uuid, bigint, jsonb) IS 'CTC (S4b, §2.10 L12): reconciliază o sursă de import — toate ancorele cu stare finală, numitorul acoperit exact („la SL”: nr. crt.; scan: fiecare pagină clasificată o dată, paginile de document legate de ancore promovate). CTC titular. 20270205a.';
 
 -- ─── 10. Postcondiții ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$
@@ -2570,24 +3090,24 @@ BEGIN
                              SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type
                                     || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
                                FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a) = r.acl) THEN
-      RAISE EXCEPTION '20270203a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
+      RAISE EXCEPTION '20270205a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
   -- inventarul fn_ctc_%: cele 116 de dinainte + EXACT cele noi, câte una
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
   IF v_n <> cardinality(v_noi) OR EXISTS (SELECT 1 FROM unnest(v_noi || v_inlocuite) x WHERE (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = x) <> 1) THEN
-    RAISE EXCEPTION '20270203a: postconditie: % functii fn_ctc_ noi (asteptat exact cele %, cate una)', v_n, cardinality(v_noi);
+    RAISE EXCEPTION '20270205a: postconditie: % functii fn_ctc_ noi (asteptat exact cele %, cate una)', v_n, cardinality(v_noi);
   END IF;
   -- (d) ambalajele cheamă funcțiile interne; funcțiile interne nu sunt executabile de clienți
   IF EXISTS (SELECT 1 FROM unnest(ARRAY['emite', 'tipareste', 'versiune_noua', 'import_istoric']) x
               WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_ctc_registru_' || x
                                   AND p.prosrc LIKE '%public.fn_ctc_registru_' || x || '_intern(%' AND p.prosrc LIKE '%pozitii_ruta_s4%')) THEN
-    RAISE EXCEPTION '20270203a: postconditie: ambalajele S0b nu cheama functiile interne / nu verifica ruta S4';
+    RAISE EXCEPTION '20270205a: postconditie: ambalajele S0b nu cheama functiile interne / nu verifica ruta S4';
   END IF;
   IF public.fn_ctc_registru_optiuni() -> 'pozitii_ruta_s4' IS DISTINCT FROM jsonb_build_array('p2_pvla', 'c_pvla')
      OR (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(public.fn_ctc_registru_optiuni()) k)
         IS DISTINCT FROM ARRAY['operatii', 'origini', 'politici_cu_serie', 'politici_emitere', 'pozitii_ruta_s4', 'pozitii_tip', 'roluri', 'stari', 'surse_document', 'tipuri_dezactivate', 'tranzitii'] THEN
-    RAISE EXCEPTION '20270203a: postconditie: fn_ctc_registru_optiuni = listele 20270123a + pozitii_ruta_s4 = {p2_pvla, c_pvla}';
+    RAISE EXCEPTION '20270205a: postconditie: fn_ctc_registru_optiuni = listele 20270123a + pozitii_ruta_s4 = {p2_pvla, c_pvla}';
   END IF;
   -- funcțiile noi / înlocuite cheamă (în afara pg_catalog) DOAR auth.uid(), funcțiile noi și cele permise (după nume); nimic dinamic; nimic fn_izo_ / sud_
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
@@ -2600,7 +3120,7 @@ BEGIN
   IF v_alt IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname = ANY (v_noi) OR p.proname = ANY (v_inlocuite))
                   AND (regexp_replace(p.prosrc, '''execute''', '', 'gi') ~* '[[:<:]]execute[[:>:]]' OR p.prosrc ~* 'fn_izo_|[[:<:]]sud_')) THEN
-    RAISE EXCEPTION '20270203a: postconditie: functiile noi cheama in afara auth.uid(), a functiilor noi si a celor permise: %', coalesce(v_alt, 'cod dinamic sau nume din Izometrie / NDT');
+    RAISE EXCEPTION '20270205a: postconditie: functiile noi cheama in afara auth.uid(), a functiilor noi si a celor permise: %', coalesce(v_alt, 'cod dinamic sau nume din Izometrie / NDT');
   END IF;
   -- tabelele noi: RLS activ, fără FORCE, proprietar postgres, drepturile EXACTE (authenticated doar SELECT), fără drepturi pe coloane, o politică exactă
   FOR r IN SELECT * FROM (VALUES
@@ -2621,7 +3141,7 @@ BEGIN
        OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t)) <> 1
        OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || r.t) AND p.polname = r.t || '_select' AND p.polcmd::text = 'r' AND p.polpermissive
                         AND p.polroles = ARRAY['authenticated'::regrole::oid] AND p.polwithcheck IS NULL AND pg_get_expr(p.polqual, p.polrelid) = r.pol) THEN
-      RAISE EXCEPTION '20270203a: postconditie: tabelul % (RLS / proprietar / drepturi exacte / politica)', r.t;
+      RAISE EXCEPTION '20270205a: postconditie: tabelul % (RLS / proprietar / drepturi exacte / politica)', r.t;
     END IF;
   END LOOP;
   -- trigger-ele: 1 gardă pe cheia de intenție + 12 gărzi + 26 de refuz pe tabelele noi (39, active); pe ctc_registru_documente EXACT unul nou (coliziunea seriei continuate)
@@ -2632,24 +3152,24 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = 'public.ctc_registru_documente'::regclass AND tg.tgname = 'trg_ctc_pvla_serie_continuare_garda'
                       AND tg.tgfoid = 'public.fn_ctc_pvla_serie_continuare_garda()'::regprocedure AND tg.tgenabled::text = 'O' AND tg.tgtype = 23)
      OR (SELECT count(*) FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgrelid = 'public.ctc_registru_serii'::regclass) <> 3 THEN
-    RAISE EXCEPTION '20270203a: postconditie: trigger-ele S4b (asteptat 39 pe tabelele noi, 1 nou pe ctc_registru_documente, niciunul nou pe ctc_registru_serii)';
+    RAISE EXCEPTION '20270205a: postconditie: trigger-ele S4b (asteptat 39 pe tabelele noi, 1 nou pe ctc_registru_documente, niciunul nou pe ctc_registru_serii)';
   END IF;
   -- CHECK-ul formei (a): definiția nouă; datele S0b neatinse; tabelele S4b goale
   IF NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.ctc_registru_documente'::regclass AND k.conname = 'ctc_registru_documente_forma_ck' AND k.contype = 'c'
                    AND pg_get_constraintdef(k.oid) LIKE '%(serie_id IS NULL) AND (numar_tiparit IS NULL) AND (numar_canonic IS NULL)%') THEN
-    RAISE EXCEPTION '20270203a: postconditie: CHECK-ul formei nu accepta importul istoric fara numar';
+    RAISE EXCEPTION '20270205a: postconditie: CHECK-ul formei nu accepta importul istoric fara numar';
   END IF;
   IF (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(d)::text, '|' ORDER BY d.id), '')) FROM public.ctc_registru_documente d)
      || '#' || (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(s)::text, '|' ORDER BY s.id), '')) FROM public.ctc_registru_serii s)
      || '#' || (SELECT count(*) || ':' || md5(coalesce(string_agg(to_jsonb(z)::text, '|' ORDER BY z.id), '')) FROM public.ctc_registru_semnaturi z)
      IS DISTINCT FROM current_setting('gazpet.s4b_s0b') THEN
-    RAISE EXCEPTION '20270203a: postconditie: documentele / seriile / bifele registrului s-au schimbat';
+    RAISE EXCEPTION '20270205a: postconditie: documentele / seriile / bifele registrului s-au schimbat';
   END IF;
   IF (SELECT count(*) FROM public.ctc_pvla) + (SELECT count(*) FROM public.ctc_pvla_pachete) + (SELECT count(*) FROM public.ctc_pvla_registru_intentii) + (SELECT count(*) FROM public.ctc_registru_serii_continuare)
      + (SELECT count(*) FROM public.ctc_carte_semnatari_externi) + (SELECT count(*) FROM public.ctc_pvla_sabloane) + (SELECT count(*) FROM public.ctc_pvla_import_surse)
      + (SELECT count(*) FROM public.ctc_pvla_import_randuri) + (SELECT count(*) FROM public.ctc_pvla_suduri) + (SELECT count(*) FROM public.ctc_pvla_interpretari)
      + (SELECT count(*) FROM public.ctc_pvla_anexe) + (SELECT count(*) FROM public.ctc_pvla_bife_externe) + (SELECT count(*) FROM public.ctc_pvla_artefacte) <> 0 THEN
-    RAISE EXCEPTION '20270203a: postconditie: tabelele S4b nu sunt goale';
+    RAISE EXCEPTION '20270205a: postconditie: tabelele S4b nu sunt goale';
   END IF;
   -- listele și uneltele pe cazuri (valorile din contract, scrise de mână)
   IF public.fn_ctc_registru_componenta('721A', 'cifre_A') IS DISTINCT FROM 721 OR public.fn_ctc_registru_componenta('0721A', 'cifre_A') IS NOT NULL
@@ -2664,7 +3184,7 @@ BEGIN
           'pachet_abandoneaza', 'corectura_deschide', 'interpretare_confirma', 'anexa_leaga', 'anexa_retrage', 'semnatar_extern_adauga', 'semnatar_extern_retrage', 'bifa_externa_asociaza',
           'sablon_propune', 'sablon_decide', 'artefact_inregistreaza', 'serie_pornire', 'import_sursa', 'import_rand', 'import_decide', 'import_promoveaza', 'import_reconciliaza']
      OR NOT (to_jsonb(public.fn_ctc_pvla_lista('roluri_baza') || ARRAY['proiectant']) <@ (public.fn_ctc_registru_optiuni() -> 'roluri')) THEN
-    RAISE EXCEPTION '20270203a: postconditie: listele / uneltele S4b pe cazuri';
+    RAISE EXCEPTION '20270205a: postconditie: listele / uneltele S4b pe cazuri';
   END IF;
   -- ștampilele porților Izometrie, CALCULATE după ultima schimbare (docs/izometrie/PORTI_REGULA.md; nimic izo_ nu s-a schimbat, deci ies identice)
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
@@ -2674,11 +3194,11 @@ BEGIN
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
   -- IZO POST
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270203a post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
+    RAISE EXCEPTION '20270205a post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
   END IF;
-  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270203a_ctc_pvla_registru:' || txid_current() THEN
-    RAISE EXCEPTION '20270203a: garda final invalida';
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270205a_ctc_pvla_registru:' || txid_current() THEN
+    RAISE EXCEPTION '20270205a: garda final invalida';
   END IF;
-  RAISE NOTICE '20270203a: sfarsit la % ms de la BEGIN, % ms de la blocarea tintelor', round(extract(epoch FROM clock_timestamp() - now()) * 1000),
+  RAISE NOTICE '20270205a: sfarsit la % ms de la BEGIN, % ms de la blocarea tintelor', round(extract(epoch FROM clock_timestamp() - now()) * 1000),
     round(extract(epoch FROM clock_timestamp()) * 1000 - current_setting('gazpet.lock_puternic_la')::numeric / 1000);
 END $post$;
