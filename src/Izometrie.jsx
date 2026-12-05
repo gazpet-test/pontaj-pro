@@ -22,6 +22,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } fro
 import { useSearchParams } from 'react-router-dom'
 import { supabase } from './lib/supabase.js'
 import ImportExcelModal from './ImportExcelIzometrie.jsx'
+import IzoSubcontractorModal from './IzoSubcontractorModal.jsx'
+import IzoSubcontractorMarcaj from './IzoSubcontractorMarcaj.jsx'
+import { citesteMarcaje } from './lib/izoSubcontractor.js'
 import { generateCentralizatorXlsx } from './exportCentralizatorXlsx.js'
 import { citesteArhivaNdt, executaExportIzo, descarcaExportIstoric, stergeExportIstoric, esteLivrareSeparata } from './izoExportIzoBd.js'
 import { evalueazaExportIzo, grupeazaLipsuri, cereMetode, stareButonExport, coloaneAfisate, METODA_CAMP, diferenteFotografie, numeExportIzo, codDocumentAfisat, MOTIV_DEBLOCARE_MIN } from './lib/izoExportIzo.js'
@@ -137,6 +140,13 @@ export default function IzometriePage({ initialProiectId } = {}) {
   const [pachete, setPachete] = useState([])
   const [loading, setLoading] = useState(true)
   const [showNoPachet, setShowNoPachet] = useState(false)
+  const [showSubcontractor, setShowSubcontractor] = useState(false)
+  const [marcajeSubcontractor, setMarcajeSubcontractor] = useState({})
+  const [eroarePachete, setEroarePachete] = useState('')
+  const genPachete = useRef(0)
+  const tintaPachete = useRef(null)
+  tintaPachete.current = `${proiectId}:${tronsonId}`
+  useEffect(() => () => { genPachete.current++ }, [])
   // E2b: vederea „Stoc țeavă (registru)” — doar citire, aceeași sursă ca Magazie → Țeavă proiecte
   const [vedere, setVedere] = useState('pachete')
   const gardaNdt = useRef(null)   // ecranul NDT înregistrează aici „poate pleca?” (citire nesalvată → confirmare la schimbarea vederii)
@@ -156,7 +166,11 @@ export default function IzometriePage({ initialProiectId } = {}) {
 
   useEffect(() => { loadProiecte() }, [])
   useEffect(() => { if (proiectId) loadTronsoane() }, [proiectId])
-  useEffect(() => { if (tronsonId) loadPachete() }, [tronsonId])
+  useEffect(() => {
+    setShowSubcontractor(false); setPachete([]); setMarcajeSubcontractor({})
+    if (tronsonId) loadPachete()
+    return () => { genPachete.current++ }
+  }, [proiectId, tronsonId])
   useEffect(() => { if (proiectId) loadStatsTronsoane() }, [proiectId, pachete.length])
 
   async function loadProiecte() {
@@ -182,12 +196,31 @@ export default function IzometriePage({ initialProiectId } = {}) {
   }
 
   async function loadPachete() {
-    const { data, error } = await supabase
-      .from('executie_pachete_lansare').select('*')
-      .eq('tronson_id', tronsonId)
-      .order('numar_document', { ascending: false })
-    if (error) { show('Eroare load pachete: ' + error.message, 'error'); return }
-    setPachete(data || [])
+    const token = ++genPachete.current, tinta = `${proiectId}:${tronsonId}`
+    setEroarePachete('')
+    try {
+      // L23: keyset până la pagina goală, inclusiv când serverul plafonează sub limita cerută.
+      const lista = async () => {
+        const rows = []; let dupa = 0
+        for (;;) {
+          if (token !== genPachete.current || tinta !== tintaPachete.current) return []
+          const { data, error } = await supabase.from('executie_pachete_lansare').select('*')
+            .eq('proiect_id', proiectId).eq('tronson_id', tronsonId).gt('id', dupa).order('id').limit(500)
+          if (error) throw new Error(error.message)
+          if (!Array.isArray(data)) throw new Error('Răspuns invalid la citirea pachetelor')
+          if (!data.length) return rows.sort((a,b) => b.numar_document - a.numar_document || b.id - a.id)
+          if (data.some(r => r.id <= dupa)) throw new Error('Paginare inconsistentă')
+          rows.push(...data); dupa = data.at(-1).id
+        }
+      }
+      const [data, marcaje] = await Promise.all([lista(), citesteMarcaje(supabase, proiectId, tronsonId,
+        () => token === genPachete.current && tinta === tintaPachete.current)])
+      if (token !== genPachete.current || tinta !== tintaPachete.current) return
+      setPachete(data); setMarcajeSubcontractor(Object.fromEntries(marcaje.map(m => [m.pachet_id, m])))
+    } catch (e) {
+      if (token !== genPachete.current || tinta !== tintaPachete.current) return
+      setEroarePachete('Lista pachetelor / marcajelor nu poate fi verificată: ' + e.message)
+    }
   }
 
   async function loadStatsTronsoane() {
@@ -427,6 +460,8 @@ export default function IzometriePage({ initialProiectId } = {}) {
                 </div>
                 <div style={{ display:'flex', gap: 8 }}>
                   <button style={S.btnP} onClick={() => setShowNoPachet(true)}>+ Pachet nou</button>
+                  <button style={S.btnS} disabled={Number(tronsonSelectat.proiect_id) !== Number(proiectId)} onClick={() => setShowSubcontractor(true)}
+                    title="Pachet aprobat primit de la subcontractor: PDF aprobat + centralizator Excel, creat integral într-un singur pas">📦 Pachet de la subcontractor</button>
                   <button
                     style={{ ...S.btnS, opacity: 0.5, cursor:'not-allowed' }}
                     title="Disponibil în Faza B"
@@ -438,7 +473,7 @@ export default function IzometriePage({ initialProiectId } = {}) {
               </div>
 
               {/* Listă pachete */}
-              {pachete.length === 0 ? (
+              {eroarePachete ? <div role="alert">{eroarePachete}<button onClick={loadPachete}>Reîncarcă</button></div> : pachete.length === 0 ? (
                 <div style={{...S.card, padding:'40px', textAlign:'center'}}>
                   <div style={{ fontSize: 36, marginBottom: 12 }}>📭</div>
                   <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>
@@ -479,6 +514,7 @@ export default function IzometriePage({ initialProiectId } = {}) {
                             <span style={{ fontFamily:'monospace', fontSize: 12, color: G.purple, fontWeight: 600 }}>
                               {p.cod_document_full}
                             </span>
+                            {marcajeSubcontractor[p.id] && <IzoSubcontractorMarcaj marcaj={marcajeSubcontractor[p.id]} onChanged={loadPachete} />}
                           </td>
                           <td style={tdStyle}>
                             {p.revizie > 0 ? (
@@ -545,6 +581,9 @@ export default function IzometriePage({ initialProiectId } = {}) {
       </div>
 
       {/* MODAL: Pachet nou */}
+      {showSubcontractor && tronsonSelectat && Number(tronsonSelectat.proiect_id) === Number(proiectId) && <IzoSubcontractorModal key={`${proiectId}:${tronsonSelectat.id}`}
+        proiectId={Number(proiectId)} tronson={tronsonSelectat} onClose={() => setShowSubcontractor(false)}
+        onSuccess={() => { loadPachete(); loadStatsTronsoane() }} />}
       {showNoPachet && tronsonSelectat && (
         <NoPachetModal
           tronson={tronsonSelectat}
