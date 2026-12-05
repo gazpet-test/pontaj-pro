@@ -1,8 +1,8 @@
 import { describe,it,expect,vi } from 'vitest'
 import { parseCentralizator, randCentralizator } from './lib/izoCentralizator.js'
 import * as XLSX from 'xlsx-js-style'
-import { aplicaIntentie, bazaCod, cheieCod, citesteCentralizator, citesteMarcaje, mesajCuRandExcel, pregatesteIntentie, randuriDeImportat,
-  verificaIdentitateExcel, verificaLungimi } from './lib/izoSubcontractor.js'
+import { aplicaIntentie, bazaCod, cheieCod, cheieLocala, citesteCentralizator, citesteMarcaje, intentiiLocale, mesajCuRandExcel, prefixLocal,
+  pregatesteIntentie, randuriDeImportat, scrieIntentie, stergeIntentie, verificaIdentitateExcel, verificaLungimi } from './lib/izoSubcontractor.js'
 import { workbook, fisier, excelTest } from './izoSubcontractor.testutil.js'
 
 describe('PR6 — parser unic / identitate reală / intenție',()=>{
@@ -21,6 +21,31 @@ describe('PR6 — parser unic / identitate reală / intenție',()=>{
     const tail=workbook([{r:14,serie:'S1',cant:12},{r:400,serie:null,cant:17,tip:'',poz:''}])
     expect(parseCentralizator(tail,{strict:true}).rows.at(-1).lungime_m).toBe(17)
     expect(()=>parseCentralizator(workbook([{r:14,serie:'S1',cant:0}]),{strict:true})).toThrow('cantitate')
+  })
+  it('Jak r1 P1: cantitatea BRUTĂ cu > 3 zecimale e refuzată în strict ÎNAINTEA rotunjirii (12.00001 / 12.000049 nu mai devin 12); importul obișnuit neschimbat',async()=>{
+    for(const cant of [12.00001,12.000049,12.0005,'12.0001','12.3450'])
+      expect(()=>parseCentralizator(workbook([{r:14,serie:'S1',cant,tronson:'T1'}]),{strict:true}),String(cant)).toThrow('mai mult de 3 zecimale')
+    for(const [cant,asteptat] of [[12.345,12.345],[12.1,12.1],[0.001,0.001],['11.75',11.75],[100,100]])
+      expect(parseCentralizator(workbook([{r:14,serie:'S1',cant,tronson:'T1'}]),{strict:true}).rows[0].lungime_m,String(cant)).toBe(asteptat)
+    // calea obișnuită (fără strict) rămâne cea de pe main: rotunjire toFixed(4)
+    expect(parseCentralizator(workbook([{r:14,serie:'S1',cant:12.00001}])).rows[0].lungime_m).toBe(12)
+    // traseul complet al ecranului (fișier → citesteCentralizator strict) refuză, nu trimite 12
+    const f=fisier('c.xlsx',XLSX.write(workbook([{r:14,serie:'S1',cant:12.00001,tronson:'T1'}]),{type:'array',bookType:'xlsx'}))
+    await expect(citesteCentralizator(f,'T1')).rejects.toThrow('mai mult de 3 zecimale')
+  })
+  it('Jak r1 P1: registrul local are O INTRARE PE INTENȚIE (UUID); scriere verificată prin recitire; ștergerea atinge doar intenția proprie',()=>{
+    const m=new Map(),s={get length(){return m.size},key:i=>[...m.keys()][i]??null,getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}
+    const i=(c,t)=>({user:'u1',proiect:1,tronson:10,faza:'rpc',creat_la:t,payload:{p_cheie:c}})
+    const X=i('x-1','2026-12-05T10:00:00Z'),Y=i('y-2','2026-12-05T09:00:00Z')
+    scrieIntentie(s,X);scrieIntentie(s,Y);s.setItem(prefixLocal('u1',1,10)+'rau','{');s.setItem(prefixLocal('u1',1,20)+'z',JSON.stringify(i('z','')))
+    s.setItem(prefixLocal('u1',1,10)+'alt-nume',JSON.stringify(i('nu-se-potriveste','')))
+    expect(cheieLocala('u1',1,10,'x-1')).toBe('izo-subcontr-v2:u1:1:10:x-1')
+    const r=intentiiLocale(s,'u1',1,10)
+    expect(r.intentii.map(x=>x.payload.p_cheie)).toEqual(['y-2','x-1'])   // cea mai veche întâi
+    expect(r.corupte.sort()).toEqual([prefixLocal('u1',1,10)+'alt-nume',prefixLocal('u1',1,10)+'rau'])
+    stergeIntentie(s,X);expect(intentiiLocale(s,'u1',1,10).intentii.map(x=>x.payload.p_cheie)).toEqual(['y-2'])
+    const surd={...s,setItem:()=>{},getItem:()=>null}
+    expect(()=>scrieIntentie(surd,X)).toThrow('nu a putut fi salvată')
   })
   it('foaie/header greșite, rând peste plafon, alt tronson și Excel gol = refuz',async()=>{
     expect(()=>parseCentralizator({Sheets:{}})).toThrow('CENTRALIZATOR')

@@ -3,7 +3,32 @@ import { parseCentralizator, randCentralizator } from './izoCentralizator.js'
 
 export const MAX_FISIER = 50 * 1024 * 1024
 export const RPC_SUBCONTR = 'fn_sud_subcontr_pachet_creeaza'
-export const cheieLocala = (user, proiect, tronson) => `izo-subcontr-v1:${user}:${proiect}:${tronson}`
+// L05, mai multe file: O INTRARE PE INTENȚIE (cheia UUID în numele intrării), nu o intrare comună pe tronson. O filă scrie / șterge doar
+// intenția ei; intențiile nereconciliate ale altor file rămân și se găsesc prin prefix.
+export const prefixLocal = (user, proiect, tronson) => `izo-subcontr-v2:${user}:${proiect}:${tronson}:`
+export const cheieLocala = (user, proiect, tronson, uuid) => prefixLocal(user, proiect, tronson) + uuid
+// Intențiile salvate pentru utilizator / proiect / tronson: valide (ordonate după momentul creării) + cheile ilizibile (nu se ignoră tăcut).
+export function intentiiLocale(storage, user, proiect, tronson) {
+  const prefix = prefixLocal(user, proiect, tronson), intentii = [], corupte = []
+  for (let k = 0; k < storage.length; k++) {
+    const nume = storage.key(k)
+    if (!nume || !nume.startsWith(prefix)) continue
+    try {
+      const i = JSON.parse(storage.getItem(nume))
+      if (i?.user !== user || i.proiect !== proiect || i.tronson !== tronson || !i.payload?.p_cheie || nume !== prefix + i.payload.p_cheie) throw new Error('forma')
+      intentii.push(i)
+    } catch { corupte.push(nume) }
+  }
+  intentii.sort((a, b) => String(a.creat_la || '').localeCompare(String(b.creat_la || '')) || a.payload.p_cheie.localeCompare(b.payload.p_cheie))
+  return { intentii, corupte }
+}
+// Scriere verificată prin recitire: fără intenție salvată durabil nu se încarcă și nu se trimite nimic.
+export function scrieIntentie(storage, i) {
+  const k = cheieLocala(i.user, i.proiect, i.tronson, i.payload.p_cheie), t = JSON.stringify(i)
+  storage.setItem(k, t)
+  if (storage.getItem(k) !== t) throw new Error('Intenția nu a putut fi salvată local; nu se trimite nimic')
+}
+export const stergeIntentie = (storage, i) => storage.removeItem(cheieLocala(i.user, i.proiect, i.tronson, i.payload.p_cheie))
 export const rezultatCert = r => r && r.cheie && r.pachet_id != null && r.marcaj_id != null && Number.isInteger(r.nr_randuri) && r.nr_randuri > 0
 // Erorile de validare explicite (22 / 23 / P0001, 4xx) sunt deterministe: nimic scris. Transportul / gateway / 5xx (și 40001 / 55P03, pe care
 // PostgREST le dă ca 5xx) rămân necunoscute, inclusiv răspunsul fără date. 42501 NU dovedește nimic: dreptul se verifică înaintea cheii,
@@ -55,7 +80,7 @@ export async function pregatesteIntentie({ user, proiect, tronson, cod, revizie,
   const cheie = crypto.randomUUID()
   const [pdfSha, excelSha] = await Promise.all([shaFisier(pdf), shaFisier(excel)])
   if (pdfSha === excelSha) throw new Error('PDF-ul și Excel-ul trebuie să fie fișiere diferite')
-  return { user, proiect, tronson, faza: 'upload', randuriExcel: randuri.map(r => r._row), payload: {
+  return { user, proiect, tronson, faza: 'upload', creat_la: new Date().toISOString(), randuriExcel: randuri.map(r => r._row), payload: {
     p_tronson: tronson, p_cod_document: cod.trim(), p_revizie: revizie, p_subcontractor: subcontractor.trim(),
     p_pdf_path: `${proiect}/${tronson}/${cheie}.pdf`, p_pdf_nume: pdf.name, p_pdf_sha256: pdfSha,
     p_excel_path: `${proiect}/${tronson}/${cheie}.xlsx`, p_excel_nume: excel.name, p_excel_sha256: excelSha,

@@ -298,6 +298,10 @@ for (const [idx, value] of [[1, COD.toLowerCase() + '_REV_2'], [3, 'Alta firma']
 }
 { const a = args(); a[0] = 20; await refuses(a, '42501', /drept/) }
 await refuses(args(), '42501', /drept/, OTHER)
+// Jak r1: alt apelant CARE ARE drept pe proiect (owner) reia cheia altcuiva cu ACELAȘI conținut → refuz pe cheie, nu rezultatul celuilalt
+await db.exec(`UPDATE public.profiles SET is_owner = true WHERE id = '${NO}'`)
+await refuses(args(), '22023', /alt continut/, NO)
+await db.exec(`UPDATE public.profiles SET is_owner = false WHERE id = '${NO}'`)
 await db.exec(`UPDATE storage.objects SET created_at=now()-interval '2 hours' WHERE bucket_id='izo-sud-doc'; UPDATE public.izo_tronson_config SET flux_montaj=true WHERE tronson_id=10`)
 assert.deepEqual((await asUser(USER, () => call(db))).rows[0].r, first)
 await db.exec('UPDATE public.izo_tronson_config SET flux_montaj=false WHERE tronson_id=10')
@@ -323,6 +327,27 @@ ok(true, 'RLS: apelantul își vede intențiile, alt MP nu le vede')
 r = await runner(REV, { rollback: true, ag: false })
 assert(r.error?.message.includes('exista intentii')); assert.notEqual(await scalar(db, "SELECT to_regclass('public.sud_subcontr_intentii')::text"), null)
 ok(true, 'revenirea refuză când există intenții (inclusiv cu marcajul retras); obiectele rămân')
+// Jak r1 P2: revenirea verifică structura exactă înaintea DROP-ului (abaterile apărute după aplicare = refuz, nimic șters)
+await db.exec('CREATE ROLE pr6_alt NOLOGIN')
+for (const [nume, setup] of [
+  ['index în plus', 'CREATE INDEX pr6_ix ON public.sud_subcontr_intentii (creat_la);'],
+  ['coloană în plus', 'ALTER TABLE public.sud_subcontr_intentii ADD COLUMN pr6 integer;'],
+  ['CHECK în plus', 'ALTER TABLE public.sud_subcontr_intentii ADD CONSTRAINT pr6_ck CHECK (creat_la IS NOT NULL);'],
+  ['implicit schimbat', "ALTER TABLE public.sud_subcontr_intentii ALTER COLUMN creat_la SET DEFAULT '2027-01-01';"],
+  ['trigger', 'CREATE FUNCTION pg_temp.pr6_t() RETURNS trigger LANGUAGE plpgsql AS $t$ BEGIN RETURN NEW; END $t$; CREATE TRIGGER pr6_t BEFORE INSERT ON public.sud_subcontr_intentii FOR EACH ROW EXECUTE FUNCTION pg_temp.pr6_t();'],
+  ['vedere dependentă', 'CREATE VIEW public.pr6_v AS SELECT cheie FROM public.sud_subcontr_intentii;'],
+  ['FK spre tabel', 'CREATE TABLE public.pr6_fk (c uuid REFERENCES public.sud_subcontr_intentii(cheie));'],
+  ['drept pe coloană', 'GRANT SELECT (cheie) ON public.sud_subcontr_intentii TO pr6_alt;'],
+  ['drept pe tabel unui alt rol', 'GRANT SELECT ON public.sud_subcontr_intentii TO pr6_alt;'],
+  ['EXECUTE unui alt rol', `GRANT EXECUTE ON FUNCTION ${SIG} TO pr6_alt;`],
+  ['supraîncărcare', 'CREATE FUNCTION public.fn_sud_subcontr_pachet_creeaza(x int) RETURNS int LANGUAGE sql AS $s$ SELECT 1 $s$;'],
+]) {
+  const x = await runner(REV, { rollback: true, ag: false, setup, final: 'ROLLBACK' })
+  assert(x.error && /structura tabelului/.test(x.error.message), 'revenirea nu a prins: ' + nume + ' → ' + x.error?.message)
+  // același bloc e și în POST-ul migrării: aplicarea cu abaterea introdusă între CREATE și POST e refuzată
+}
+assert.notEqual(await scalar(db, "SELECT to_regclass('public.sud_subcontr_intentii')::text"), null)
+ok(true, 'revenire: index / coloană / CHECK / implicit / trigger / vedere / FK / drepturi în plus / supraîncărcare = refuz înaintea DROP-ului')
 
 // ── mutanți pe POST-ul migrării (corp / RLS / ACL / politică) și pe revenire ──
 for (const [nume, mutatie] of [
@@ -331,6 +356,8 @@ for (const [nume, mutatie] of [
   ['FORCE', MIG.replace('ALTER TABLE public.sud_subcontr_intentii ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE public.sud_subcontr_intentii ENABLE ROW LEVEL SECURITY; ALTER TABLE public.sud_subcontr_intentii FORCE ROW LEVEL SECURITY;')],
   ['ACL anon', MIG.replace('jsonb, uuid) TO authenticated;', 'jsonb, uuid) TO authenticated, anon;')],
   ['ACL tabel', MIG.replace('GRANT SELECT ON public.sud_subcontr_intentii TO authenticated;', 'GRANT SELECT, UPDATE ON public.sud_subcontr_intentii TO authenticated;')],
+  ['index în plus', MIG.replace('ALTER TABLE public.sud_subcontr_intentii ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE public.sud_subcontr_intentii ENABLE ROW LEVEL SECURITY; CREATE INDEX pr6m ON public.sud_subcontr_intentii (creat_la);')],
+  ['drept pe coloană', MIG.replace('GRANT SELECT ON public.sud_subcontr_intentii TO authenticated;', 'GRANT SELECT ON public.sud_subcontr_intentii TO authenticated; GRANT SELECT (cheie) ON public.sud_subcontr_intentii TO anon;')],
   ['politica', MIG.replace("USING (auth.uid() IS NOT NULL AND creat_de = auth.uid() AND public.fn_sud_drept(proiect_id, 'scriere'));", "USING (auth.uid() IS NOT NULL);")],
 ]) {
   assert.notEqual(mutatie, MIG, 'mutant absent ' + nume)

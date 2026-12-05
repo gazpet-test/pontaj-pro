@@ -44,6 +44,13 @@ async function mount(Component=IzoSubcontractorModal,props={}) {
   await render()
   return {j,render,unmount,flush,field,text,button,value,file,click,success,close}
 }
+// intrările salvate (o intrare pe intenție: izo-subcontr-v2:<user>:<proiect>:<tronson>:<uuid>)
+const salvate=()=>{const o={};for(let k=0;k<localStorage.length;k++){const n=localStorage.key(k);o[n]=localStorage.getItem(n)};return o}
+const PREFIX='izo-subcontr-v2:u1:1:10:'
+// o intenție scrisă de ALTĂ filă (același utilizator / tronson, alt UUID)
+const intentieAltaFila=(faza='rpc')=>{const p_cheie='99999999-9999-4999-8999-999999999999'
+  localStorage.setItem(PREFIX+p_cheie,JSON.stringify({user:'u1',proiect:1,tronson:10,faza,creat_la:'2026-12-05T10:00:00.000Z',randuriExcel:[14],
+    payload:{p_tronson:10,p_cod_document:'REAL_00027',p_revizie:2,p_subcontractor:'Firma B',p_cheie,p_randuri:[]}}));return PREFIX+p_cheie}
 async function complete(e) {
   await e.value('Cod document real','REAL_00027');await e.value('Revizie','2');await e.value('Subcontractor','Firma')
   await e.file('PDF aprobat',fisier('aprobat.pdf','%PDF test'));await e.file('Centralizator Excel',excelTest())
@@ -61,11 +68,11 @@ dom('PR6 — ecran real cu client fals',()=>{
   it('5xx păstrează cheia/payloadul până la rezultat cert; după remontare reia RPC fără uploaduri',async()=>{
     const e=await mount();await complete(e);st.response={status:503,error:{message:'gateway'}}
     await e.click('Creează pachetul integral')
-    const original=st.calls[0][1],saved=localStorage.getItem('izo-subcontr-v1:u1:1:10')
-    expect(saved).toContain(original.p_cheie);expect(e.success).not.toHaveBeenCalled()
+    const original=st.calls[0][1],[[nume,saved]]=Object.entries(salvate())
+    expect(nume).toBe(PREFIX+original.p_cheie);expect(saved).toContain(original.p_cheie);expect(e.success).not.toHaveBeenCalled()
     await e.click('Reia verificarea');expect(st.calls[1][1]).toEqual(original);expect(st.uploads).toHaveLength(2)
     e.unmount()
-    const e2=await mount();localStorage.setItem('izo-subcontr-v1:u1:1:10',saved)
+    const e2=await mount();localStorage.setItem(nume,saved)
     // Efectul citește intenția la montare; remontează cu alt key, fără a înlocui storage-ul browserului.
     await e2.render({key:'reluare'})
     expect(e2.text()).toContain('rezultat de verificat')
@@ -92,18 +99,44 @@ dom('PR6 — ecran real cu client fals',()=>{
     const e2=await mount();await complete(e2);st.uploadError=true;st.downloadAlt=fisier('alt.pdf','%PDF altceva')
     await e2.click('Creează pachetul integral')
     expect(st.calls).toHaveLength(0);expect(e2.text()).toContain('Încărcarea nu este confirmată')
-    expect(localStorage.getItem('izo-subcontr-v1:u1:1:10')).toContain('"faza":"upload"')
+    expect(Object.values(salvate())).toHaveLength(1);expect(Object.values(salvate())[0]).toContain('"faza":"upload"')
     expect(e2.button('Reia încărcarea')).toBeTruthy()
   })
   it('42501 la RPC nu dovedește „nimic scris”: intenția rămâne; renunțarea locală cere confirmare și nu cheamă serverul',async()=>{
     const e=await mount();await complete(e);st.response={status:403,error:{code:'42501',message:'sud: fara drept de scriere pe proiect'}}
     await e.click('Creează pachetul integral')
-    expect(e.text()).not.toContain('refuzat integral');expect(localStorage.getItem('izo-subcontr-v1:u1:1:10')).toContain('"faza":"rpc"')
-    const apeluri=st.calls.length
-    await e.click('Renunță la intenția locală');expect(localStorage.getItem('izo-subcontr-v1:u1:1:10')).not.toBeNull()
+    expect(e.text()).not.toContain('refuzat integral');expect(Object.values(salvate())[0]).toContain('"faza":"rpc"')
+    const apeluri=st.calls.length,propria=Object.keys(salvate())[0]
+    const alta=intentieAltaFila()   // altă filă își salvează între timp intenția ei
+    await e.click('Renunță la intenția locală');expect(localStorage.getItem(propria)).not.toBeNull()
     await e.click('Confirm: renunț la intenția locală')
-    expect(localStorage.getItem('izo-subcontr-v1:u1:1:10')).toBeNull();expect(st.calls).toHaveLength(apeluri)
+    expect(localStorage.getItem(propria)).toBeNull();expect(localStorage.getItem(alta)).not.toBeNull();expect(st.calls).toHaveLength(apeluri)
     expect(e.text()).toContain('Reîncarcă lista pachetelor')
+    expect(e.field('Subcontractor').value).toBe('Firma B')   // următoarea intenție nereconciliată (a celeilalte file) devine cea afișată
+  })
+  it('două file: o intenție scrisă de altă filă DUPĂ montare nu e suprascrisă; succesul acestei file șterge doar intrarea ei',async()=>{
+    const e=await mount();await complete(e)
+    const alta=intentieAltaFila(),valoare=localStorage.getItem(alta)
+    await e.click('Creează pachetul integral')
+    // fila asta nu pornește o intenție nouă peste cea nereconciliată: o afișează pe aceea, fără încărcări / RPC
+    expect(e.text()).toContain('nereconciliată');expect(st.uploads).toHaveLength(0);expect(st.calls).toHaveLength(0)
+    expect(localStorage.getItem(alta)).toBe(valoare);expect(Object.keys(salvate())).toEqual([alta])
+    expect(e.field('Subcontractor').value).toBe('Firma B')
+    // succesul unei intenții șterge doar intrarea ei: altă intenție salvată (a treia filă) rămâne
+    const e2=await mount();await complete(e2);st.response={status:503,error:{message:'gateway'}}
+    await e2.click('Creează pachetul integral')
+    const [propria]=Object.keys(salvate());const a3=intentieAltaFila()
+    st.response=null;await e2.click('Reia verificarea')
+    expect(e2.success).toHaveBeenCalledOnce();expect(localStorage.getItem(propria)).toBeNull();expect(localStorage.getItem(a3)).not.toBeNull()
+    expect(e2.text()).toContain('Mai există o intenție nereconciliată')
+  })
+  it('intrare ilizibilă pe tronson: import nou blocat până la renunțare (doar acea intrare se șterge)',async()=>{
+    const e=await mount();localStorage.setItem(PREFIX+'stricat','{nu e json');localStorage.setItem('izo-subcontr-v2:u1:1:20:x','{alt tronson')
+    await e.render({key:'r2'})
+    expect(e.text()).toContain('nu poate fi citită')
+    await complete(e);await e.click('Creează pachetul integral');expect(st.uploads).toHaveLength(0)
+    await e.click('Renunță la intenția locală');await e.click('Confirm: renunț la intenția locală')
+    expect(localStorage.getItem(PREFIX+'stricat')).toBeNull();expect(localStorage.getItem('izo-subcontr-v2:u1:1:20:x')).not.toBeNull()
   })
   it('refuz cu numărul rândului trimis → mesajul arată rândul din Excel',async()=>{
     const e=await mount();await complete(e);st.response={status:400,error:{code:'22023',message:'sud: randul 1 are tipuri / valori invalide'}}
@@ -122,8 +155,8 @@ dom('PR6 — ecran real cu client fals',()=>{
     // click() se încheie înainte de răspuns, RPC-ul rămâne în așteptare.
     await e.click('Creează pachetul integral')
     e.button('Se verifică…').click();expect(st.calls).toHaveLength(1)
-    const saved=localStorage.getItem('izo-subcontr-v1:u1:1:10');e.unmount();release();await e.flush()
-    expect(e.success).not.toHaveBeenCalled();expect(localStorage.getItem('izo-subcontr-v1:u1:1:10')).toBe(saved)
+    const saved=salvate();expect(Object.keys(saved)).toHaveLength(1);e.unmount();release();await e.flush()
+    expect(e.success).not.toHaveBeenCalled();expect(salvate()).toEqual(saved)
   })
   it('marcaj vizibil și retragere prin versiune + motiv',async()=>{
     const changed=vi.fn(),e=await mount(IzoSubcontractorMarcaj,{marcaj:{id:9,versiune:3,subcontractor:'Firma'},onChanged:changed})

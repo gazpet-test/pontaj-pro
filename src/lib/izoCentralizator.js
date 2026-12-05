@@ -129,6 +129,12 @@ export function parseCentralizator(workbook, { strict = false } = {}) {
           || (typeof cantRaw === 'string' && !/^[+]?[0-9]+(?:\.[0-9]+)?$/.test(cantRaw.trim())))) {
       throw new Error(`Rândul ${r + 1}: cantitate invalidă / ambiguă`)
     }
+    // strict: lungime_m e numeric(8,3) pe server → cantitatea BRUTĂ (înaintea rotunjirii de mai jos) cu > 3 zecimale = refuz, nu rotunjire
+    if (strict && cantRaw != null && !['', '·'].includes(String(cantRaw).trim())
+        && (typeof cantRaw === 'string' ? /\.[0-9]{4,}$/.test(cantRaw.trim())
+          : Math.abs(Number(cantRaw) * 1000 - Math.round(Number(cantRaw) * 1000)) > 1e-6)) {
+      throw new Error(`Rândul ${r + 1}: cantitatea ${cantRaw} are mai mult de 3 zecimale`)
+    }
 
     if (tipRand === 'separator') {
       separatorsCount++

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
-import { aplicaIntentie, cheieLocala, citesteCentralizator, mesajCuRandExcel, pregatesteIntentie, randuriDeImportat, shaFisier } from './lib/izoSubcontractor.js'
+import { aplicaIntentie, citesteCentralizator, intentiiLocale, mesajCuRandExcel, pregatesteIntentie, randuriDeImportat, scrieIntentie, shaFisier,
+  stergeIntentie } from './lib/izoSubcontractor.js'
 
 // PR6 — „Pachet de la subcontractor”: o fereastră, ambele fișiere obligatorii, preview cu parserul existent, două încărcări fără upsert,
 // apoi UN SINGUR apel fn_sud_subcontr_pachet_creeaza (antet + marcaj + toate rândurile, într-o tranzacție pe server).
@@ -13,27 +14,31 @@ export default function IzoSubcontractorModal({ proiectId, tronson, onClose, onS
   const [cod, setCod] = useState(''), [rev, setRev] = useState('0'), [nume, setNume] = useState('')
   const [pdf, setPdf] = useState(null), [excel, setExcel] = useState(null), [parsed, setParsed] = useState(null)
   const [intentie, setIntentie] = useState(null), [busy, setBusy] = useState(false), [mesaj, setMesaj] = useState(''), [gata, setGata] = useState(false)
-  const [renunta, setRenunta] = useState(false), [corupt, setCorupt] = useState(false)
-  const gen = useRef(0), excelGen = useRef(0), pending = useRef(false), local = useRef(null), user = useRef(null)
+  const [renunta, setRenunta] = useState(false), [corupte, setCorupte] = useState([]), [altele, setAltele] = useState(0)
+  const gen = useRef(0), excelGen = useRef(0), pending = useRef(false), user = useRef(null)
+  // Intențiile nereconciliate ale acestui utilizator pe tronson (din orice filă): prima se afișează, restul se numără; cele ilizibile blochează.
+  function incarcaLocale() {
+    const { intentii, corupte: rele } = intentiiLocale(localStorage, user.current, proiectId, tronson.id)
+    setCorupte(rele); setAltele(Math.max(0, intentii.length - 1)); setIntentie(intentii[0] || null)
+    return { prima: intentii[0] || null, rele }
+  }
+  const mesajIntentie = i => i.faza === 'rpc' ? 'Există o intenție cu rezultat de verificat. Reia verificarea pe server.'
+    : 'Încărcare întreruptă. Selectează din nou aceleași fișiere pentru a relua încărcarea.'
   useEffect(() => {
     const token = ++gen.current
     supabase.auth.getUser().then(({ data, error }) => {
       if (token !== gen.current) return
       if (error || !data?.user?.id) { setMesaj('Sesiunea nu poate fi verificată'); return }
       user.current = data.user.id
-      local.current = cheieLocala(user.current, proiectId, tronson.id)
       try {
-        const saved = localStorage.getItem(local.current)
-        if (saved) {
-          const i = JSON.parse(saved)
-          if (i.user !== user.current || i.proiect !== proiectId || i.tronson !== tronson.id || !i.payload?.p_cheie) throw new Error('Intenție invalidă')
-          setIntentie(i); setMesaj(i.faza === 'rpc' ? 'Există o intenție cu rezultat de verificat. Reia verificarea pe server.' : 'Încărcare întreruptă. Selectează din nou aceleași fișiere pentru a relua încărcarea.')
-        }
-      } catch { setMesaj('Intenția salvată nu poate fi citită. Nu se poate porni un import nou până la reconciliere.'); pending.current = true; setCorupt(true) }
+        const { prima, rele } = incarcaLocale()
+        if (rele.length) setMesaj('O intenție salvată nu poate fi citită. Nu se poate porni un import nou până nu renunți la ea.')
+        else if (prima) setMesaj(mesajIntentie(prima))
+      } catch { setMesaj('Intențiile salvate nu pot fi citite. Nu se poate porni un import nou.'); pending.current = true }
     }).catch(() => { if (token === gen.current) setMesaj('Sesiunea nu poate fi verificată') })
     return () => { gen.current++; excelGen.current++ }
   }, [proiectId, tronson.id])
-  const persist = i => { localStorage.setItem(local.current, JSON.stringify(i)); setIntentie(i) }
+  const persist = i => { scrieIntentie(localStorage, i); setIntentie(i) }
   async function alegeExcel(file) {
     const token = ++excelGen.current, generatie = gen.current
     setExcel(file); setParsed(null); setMesaj('')
@@ -46,9 +51,13 @@ export default function IzoSubcontractorModal({ proiectId, tronson, onClose, onS
     pending.current = true; setBusy(true); setMesaj(''); setRenunta(false)
     const token = gen.current
     try {
-      if (!user.current || !local.current) throw new Error('Sesiunea încă nu este verificată')
+      if (!user.current) throw new Error('Sesiunea încă nu este verificată')
       let i = intentie
       if (!i) {
+        // altă filă poate fi salvat între timp o intenție pe același tronson: se reia aceea, nu se pornește una nouă peste ea
+        const { prima, rele } = incarcaLocale()
+        if (rele.length) throw new Error('O intenție salvată nu poate fi citită. Renunță la ea înainte de un import nou.')
+        if (prima) throw new Error('Există o intenție nereconciliată (posibil din altă filă). ' + mesajIntentie(prima))
         i = await pregatesteIntentie({ user:user.current, proiect:proiectId, tronson:tronson.id, cod, revizie:rev === '' ? NaN : Number(rev), subcontractor:nume, pdf, excel, parsed })
         if (token !== gen.current) return
         persist(i) // L05: înaintea oricărei încărcări; lipsa spațiului local oprește totul aici
@@ -75,12 +84,14 @@ export default function IzoSubcontractorModal({ proiectId, tronson, onClose, onS
       }
       const r = await aplicaIntentie(supabase, i)
       if (token !== gen.current) return
+      // la rezultat cert se șterge DOAR intrarea acestei intenții; ale altor file rămân
       if (r.stare === 'succes') {
-        localStorage.removeItem(local.current); setIntentie(null); setGata(true)
-        setMesaj(`Pachet ${r.rezultat.cod_document || ''} creat integral: ${r.rezultat.nr_randuri} rânduri, marcat ca pachet de la subcontractor.`)
+        stergeIntentie(localStorage, i); const { prima } = incarcaLocale(); setGata(true)
+        setMesaj(`Pachet ${r.rezultat.cod_document || ''} creat integral: ${r.rezultat.nr_randuri} rânduri, marcat ca pachet de la subcontractor.`
+          + (prima ? ' Mai există o intenție nereconciliată pe tronson: redeschide fereastra ca s-o reiei.' : ''))
         onSuccess(r.rezultat)
       } else if (r.stare === 'refuz') {
-        localStorage.removeItem(local.current); setIntentie(null)
+        stergeIntentie(localStorage, i); incarcaLocale()
         setMesaj('Import refuzat integral (nimic scris): ' + mesajCuRandExcel(r.mesaj, i.randuriExcel))
       } else setMesaj(mesajCuRandExcel(r.mesaj, i.randuriExcel))
     } catch (e) { if (token === gen.current) setMesaj(e.message) }
@@ -90,8 +101,13 @@ export default function IzoSubcontractorModal({ proiectId, tronson, onClose, onS
   // cod + revizie e refuzat de server („există deja”), deci renunțarea nu poate dubla pachetul.
   function renuntaLaIntentie() {
     if (!renunta) { setRenunta(true); return }
-    try { localStorage.removeItem(local.current) } catch { /* rămâne vizibil mai jos */ }
-    pending.current = false; setIntentie(null); setRenunta(false); setCorupt(false)
+    // doar intenția afișată (sau intrările ilizibile ale acestui tronson); intențiile altor file nu se ating
+    try {
+      if (intentie) stergeIntentie(localStorage, intentie)
+      else for (const k of corupte) localStorage.removeItem(k)
+      incarcaLocale()
+    } catch { setMesaj('Intenția locală nu a putut fi ștearsă.'); return }
+    pending.current = false; setRenunta(false)
     setMesaj('Intenția locală a fost abandonată. Reîncarcă lista pachetelor ca să vezi dacă pachetul a fost creat.')
   }
   const inghetat = busy || !!intentie || gata
@@ -112,10 +128,11 @@ export default function IzoSubcontractorModal({ proiectId, tronson, onClose, onS
           {deImportat.map(r => <tr key={r._row}><td>{r._row}</td><td>{r.tip_rand}</td><td>{r.serie_unica}</td><td>{r.sudura_cod}</td><td>{r.lungime_m}</td></tr>)}
         </tbody></table></div></>}
       {mesaj && <p role="status" style={{ color:'#D29922' }}>{mesaj}</p>}
+      {altele > 0 && <p style={{ color:'#D29922', fontSize:13 }}>Încă {altele} {altele === 1 ? 'intenție nereconciliată' : 'intenții nereconciliate'} pe acest tronson (din alte file / sesiuni): se reiau după aceasta.</p>}
       <div style={{ marginTop:12 }}>
         <button style={btn} disabled={busy} onClick={onClose}>Închide</button>
         {!gata && <button style={btnP} disabled={busy || (!intentie && (!parsed || !pdf))} onClick={salveaza}>{busy ? 'Se verifică…' : intentie?.faza === 'rpc' ? 'Reia verificarea' : intentie ? 'Reia încărcarea' : 'Creează pachetul integral'}</button>}
-        {(intentie || corupt) && !busy && !gata && <button style={btn} onClick={renuntaLaIntentie}>{renunta ? 'Confirm: renunț la intenția locală' : 'Renunță la intenția locală'}</button>}
+        {(intentie || corupte.length > 0) && !busy && !gata && <button style={btn} onClick={renuntaLaIntentie}>{renunta ? 'Confirm: renunț la intenția locală' : 'Renunță la intenția locală'}</button>}
       </div>
     </div>
   </div>

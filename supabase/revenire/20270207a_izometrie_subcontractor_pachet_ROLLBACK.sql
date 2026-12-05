@@ -49,6 +49,29 @@ BEGIN
      OR has_table_privilege('service_role', 'public.sud_subcontr_intentii', 'SELECT') THEN
     RAISE EXCEPTION '20270207a: contract / RLS / ACL neasteptate';
   END IF;
+  -- Jak r1 P2: structura EXACTĂ a tabelului (coloane / tipuri / NOT NULL / implicite, constrângeri, un singur index, fără triggere / reguli /
+  -- dependenți / FK spre el / moșteniri) și ACL-urile COMPLETE (doar proprietarul + SELECT / EXECUTE pentru authenticated, fără drepturi pe coloane).
+  -- Același bloc în POST-ul migrării și în PRE-ul revenirii: revenirea șterge doar ce a creat migrarea, neschimbat.
+  IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), ''), ',' ORDER BY a.attnum)
+        FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE a.attrelid = to_regclass('public.sud_subcontr_intentii') AND a.attnum > 0 AND NOT a.attisdropped)
+       IS DISTINCT FROM 'cheie:uuid:true:,proiect_id:bigint:true:,tronson_id:bigint:true:,creat_de:uuid:true:,payload_sha256:text:true:,rezultat:jsonb:false:,creat_la:timestamp with time zone:true:now()'
+     OR (SELECT string_agg(conname || ':' || pg_get_constraintdef(oid), ',' ORDER BY conname) FROM pg_constraint
+          WHERE conrelid = to_regclass('public.sud_subcontr_intentii') AND contype <> 'n') IS DISTINCT FROM 'sud_subcontr_intentii_payload_sha256_check:CHECK ((payload_sha256 ~ ''^[0-9a-f]{64}$''::text)),sud_subcontr_intentii_pkey:PRIMARY KEY (cheie),sud_subcontr_intentii_rezultat_check:CHECK (((rezultat IS NULL) OR (jsonb_typeof(rezultat) = ''object''::text)))'
+     OR (SELECT count(*) FROM pg_index WHERE indrelid = to_regclass('public.sud_subcontr_intentii')) <> 1
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.sud_subcontr_intentii'))
+     OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refobjid = to_regclass('public.sud_subcontr_intentii') AND d.classid = 'pg_rewrite'::regclass)
+     OR EXISTS (SELECT 1 FROM pg_constraint WHERE confrelid = to_regclass('public.sud_subcontr_intentii'))
+     OR EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent = to_regclass('public.sud_subcontr_intentii') OR inhrelid = to_regclass('public.sud_subcontr_intentii'))
+     OR NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.sud_subcontr_intentii') AND c.relkind = 'r' AND c.relpersistence = 'p')
+     OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.sud_subcontr_intentii') AND attacl IS NOT NULL)
+     OR EXISTS (SELECT 1 FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = to_regclass('public.sud_subcontr_intentii')
+          AND a.grantee <> c.relowner AND NOT (a.grantee = 'authenticated'::regrole AND a.privilege_type = 'SELECT'))
+     OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = to_regprocedure('public.fn_sud_subcontr_pachet_creeaza(bigint, text, integer, text, text, text, text, text, text, text, jsonb, uuid)')
+          AND a.grantee <> p.proowner AND NOT (a.grantee = 'authenticated'::regrole AND a.privilege_type = 'EXECUTE'))
+     OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'fn_sud_subcontr_pachet_creeaza') <> 1 THEN
+    RAISE EXCEPTION '20270207a: contract / RLS / ACL neasteptate (structura tabelului / drepturi in plus)';
+  END IF;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
     RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi: %', public.fn_izo_porti_lipsa();
   END IF;
