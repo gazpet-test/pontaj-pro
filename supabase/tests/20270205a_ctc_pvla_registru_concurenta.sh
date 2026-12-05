@@ -24,7 +24,9 @@
 #   c_mig_nowait       A: un PVRC emis prin S0b NECOMIS (ROW EXCLUSIVE pe ctc_registru_documente). B: migrarea → 55P03 IMEDIAT (LOCK … NOWAIT), nimic schimbat.
 #   c_mig_vs_emite     A: migrarea NECOMISĂ (ACCESS EXCLUSIVE pe documente). B: un PVRC prin S0b → AȘTEAPTĂ. A COMMIT → B 00000 (ambalajul lasă PVRC-ul ca azi).
 #   c_rev_nowait       A: o ciornă PVLA (RPC S4b) NECOMISĂ. B: revenirea → 55P03 IMEDIAT, nimic schimbat. A ROLLBACK.
-#   c_rev_rollback     A: revenirea NECOMISĂ (ACCESS EXCLUSIVE). B: o ciornă PVLA → AȘTEAPTĂ. A ROLLBACK → B 00000; 20270205a intactă.
+#   c_rev_rollback     A: lock-urile revenirii (liniile ei LOCK TABLE, ACCESS EXCLUSIVE) într-o tranzacție VALIDĂ, NECOMISE. B: o ciornă PVLA → AȘTEAPTĂ. A ROLLBACK →
+#                      B 00000; 20270205a intactă. Separat: revenirea întreagă pe baza cu date S4b = refuz P0001 (o tranzacție abandonată își eliberează lock-urile,
+#                      deci refuzul nu poate fi folosit ca „lock ținut”).
 #   c_pachet_serie     A: tipărirea pachetului (2 PV-uri) NECOMISĂ (advisory-ul + rândul seriei ținute). B: tipărirea unui PV singur, aceeași serie → AȘTEAPTĂ.
 #                      A COMMIT → B 00000; numerele: A 721A, 722A consecutive, B 723A (nimic intercalat).
 #   c_membru_vs_tip    A: tipărirea pachetului K2 NECOMISĂ. B: adăugarea unei ciorne în K2 → AȘTEAPTĂ (pachetul FOR UPDATE). A COMMIT → B 23514 (pachet tipărit).
@@ -191,6 +193,10 @@ if RS.count('\nLOCK TABLE ') != 2: sys.exit('revenirea: LOCK TABLE nu apare exac
 rev = RS[RS.index('\nLOCK TABLE ') + 1:]
 if 'DO $pre$' in rev or 'DROP TABLE public.ctc_pvla;' not in rev: sys.exit('revenirea extrasa: forma neasteptata')
 open(d + '/rev_s4b.sql', 'w', encoding='utf-8').write(rev)
+# DOAR lock-urile revenirii (exact liniile ei LOCK TABLE), pentru c_rev_rollback: tinute intr-o tranzactie VALIDA (o tranzactie abandonata de o eroare isi elibereaza lock-urile)
+rev_locks = [l for l in rev.split('\n') if l.startswith('LOCK TABLE ')]
+if len(rev_locks) != 2: sys.exit('revenirea: astepta exact 2 linii LOCK TABLE')
+open(d + '/rev_locks.sql', 'w', encoding='utf-8').write("SET LOCAL lock_timeout = '100ms';\n" + '\n'.join(rev_locks) + '\n')
 print('     extras: ' + ', '.join(out) + ', 20270205a %d, revenirea %d caractere' % (len(s4b), len(rev)))
 PY
 ok $? "SQL-ul extras (scheletele, schimbarile straturilor, 20270205a cu lock-urile, revenirea)"
@@ -345,20 +351,24 @@ echo "c_rev_nowait: A o ciorna PVLA (RPC S4b) NECOMISA; B revenirea → 55P03 im
   astept '13|46' "$(q "$STARE_03")" "20270205a intacta dupa revenirea refuzata"
 }
 
-# ── c_rev_rollback (revenirea refuza oricum pe date; aici ne intereseaza ACCESS EXCLUSIVE-ul ei cat e necomisa) ──
-echo "c_rev_rollback: A ruleaza revenirea NECOMISA (refuzata pe date, dar lock-urile sunt luate inainte); B o ciorna PVLA → asteapta; A ROLLBACK → B 00000; 20270205a intacta"
+# ── c_rev_rollback: lock-urile revenirii (EXACT liniile ei LOCK TABLE, extrase din fisier) tinute intr-o tranzactie VALIDA, apoi ROLLBACK ──
+# (o tranzactie abandonata de o eroare isi ELIBEREAZA lock-urile la eroare, iar un savepoint rulat inapoi la fel: de aceea A nu ruleaza revenirea intreaga aici;
+#  refuzul ei pe date se probeaza separat, mai jos)
+echo "c_rev_rollback: A ia lock-urile revenirii (ACCESS EXCLUSIVE pe tabelele S4b + documente + serii) NECOMIS; B o ciorna PVLA → asteapta; A ROLLBACK → B 00000; 20270205a intacta; revenirea intreaga = refuz pe date (P0001)"
 {
   deschideA
-  # FĂRĂ savepoint: un ROLLBACK TO SAVEPOINT ar elibera chiar lock-urile probate; tranzacția ABANDONATĂ (refuzul pe date, P0001) ține lock-urile până la ROLLBACK
-  pasA R1a "BEGIN;" "SELECT set_config('gazpet.livrare_migrare', '20270205a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "\\i $D/rev_s4b.sql"
-  astept P0001 "$A_STARE" "A: revenirea refuzata pe date S4b (tranzactia abandonata, lock-urile ACCESS EXCLUSIVE raman tinute), NECOMISA"
+  pasA R1a "BEGIN;" "\\i $D/rev_locks.sql"; astept 00000 "$A_STARE" "A: lock-urile revenirii luate, NECOMIS (tranzactie valida)"
   astept 1 "$(q "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = 'cp_A' AND l.locktype = 'relation' AND l.relation = 'public.ctc_pvla'::regclass AND l.mode = 'AccessExclusiveLock' AND l.granted")" "A tine ACCESS EXCLUSIVE pe ctc_pvla (observatorul pg_locks)"
   pornesteB r1 "$(ca $U_ED)" "$(ciorna_sql "$(uuid)" NULL NULL 6200 6300)"
   bariera 1
   pasA R1b "ROLLBACK;"; astept 00000 "$A_STARE" "A: ROLLBACK"
-  asteaptaBtoate; rezB r1; astept 00000 "$B_STARE" "B: ciorna dupa ROLLBACK-ul revenirii → trece"
+  asteaptaBtoate; rezB r1; astept 00000 "$B_STARE" "B: ciorna dupa ROLLBACK-ul lock-urilor revenirii → trece"
   inchideA
   astept '13|46' "$(q "$STARE_03")" "20270205a intacta"
+  # refuzul revenirii pe date S4b (separat, sesiune proprie, ROLLBACK la final): mesajul exact, nimic schimbat
+  ruleazaB_fisier revD "SELECT set_config('gazpet.livrare_migrare', '20270205a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "$D/rev_s4b.sql"
+  contine 'tabelele S4b au' "$B_LOG" "revenirea intreaga pe o baza cu date S4b = refuz pe date (P0001), nimic schimbat"
+  astept '13|46' "$(q "$STARE_03")" "20270205a intacta dupa refuzul pe date"
 }
 
 # ── c_pachet_serie ──
