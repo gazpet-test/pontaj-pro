@@ -33,6 +33,8 @@
 #   c_interp_vs_tip    A: înlocuirea interpretării I1 a documentului 721A v2 NECOMISĂ (documentul FOR SHARE). B: tipărirea corecturii care RECONFIRMĂ I1 → AȘTEAPTĂ
 #                      documentul vechi (FOR UPDATE, luat ÎNAINTEA validării finale). A COMMIT → B 23514 (I1 nu mai e activă), nimic tipărit; fără lock-ul dinainte,
 #                      B ar fi validat pe I1 și ar fi tipărit fără ea (runda 1 Jakarinos, constatarea 2).
+#   c_reconc_vs_decide A: reconcilierea sursei S NECOMISĂ (sursa FOR UPDATE). B: decizia „confirmat” pe ancora „varianta” a lui S → AȘTEAPTĂ sursa (FOR SHARE, luat
+#                      ÎNAINTEA ancorei). A COMMIT → B 23514 (sursa reconciliată e înghețată), nimic scris (runda 2 Jakarinos).
 #   c_pornire_vs_imp   A: pornirea seriei de la 720 NECOMISĂ (advisory-ul comun). B: promovarea unui act istoric 725A → AȘTEAPTĂ advisory-ul. A COMMIT → B 23514
 #                      (peste ultimul de pe hârtie): fără advisory în trigger, B ar fi trecut.
 #   c_retry_cheie      A: ciornă cu cheia K1 NECOMISĂ. B: aceeași cheie, aceeași cerere → AȘTEAPTĂ. A COMMIT → B ACELAȘI rând; un singur PV nou.
@@ -121,7 +123,8 @@ ciorna_sql() { printf "SELECT (p).id || '|' || (p).versiune FROM (SELECT public.
 SETARI="'{\"plansa_pvla\": \"plansa_unitatii\", \"forma_tabel_sudura\": \"grupat_pe_echipe\", \"locul_probelor\": \"intercalate\", \"cuplari_dupa_proba_finala\": \"da\", \"inchidere_dupa_proba_finala\": \"da\", \"locul_etalonarilor\": \"langa_proba\", \"isc_pe_fd\": \"dupa_program_avizat\", \"informare_autoritati\": \"ceruta\", \"pachet_proba\": \"cerut\", \"pachet_lansare\": \"cerut\", \"numerotare\": {\"pvrc\": \"serie_comuna_proiect_volum\", \"pvla\": \"serie_comuna_proiect_volum\", \"pv_proba\": \"serie_comuna_proiect_volum\", \"fd_proba\": \"registrul_constructorului\", \"pvv\": \"fara_numar\", \"tabel_sudura\": \"numerotare_proprie\", \"buletin_vt\": \"numerotare_proprie\", \"decizie\": \"dezactivat\"}, \"volume\": [\"conducta\"]}'::jsonb"
 PROFIL="(SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1)"
 # starea 20270205a: tabelele S4b | funcțiile S4b
-STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN ('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_anexe', 'ctc_pvla_pachete', 'ctc_pvla_bife_externe', 'ctc_pvla_artefacte', 'ctc_pvla_sabloane', 'ctc_pvla_import_surse', 'ctc_pvla_import_randuri', 'ctc_pvla_registru_intentii', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare')) || '|' || (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND (proname LIKE 'fn\\_ctc\\_pvla\\_reg\\_%' OR proname LIKE 'fn\\_ctc\\_registru\\_%\\_intern'))"
+# starea 20270205a: tabelele S4b (13) | funcțiile fn_ctc_ NOI = toate fn_ctc_% minus cele 116 de dinaintea migrării (lista exactă din $pre$) → '13|46' după aplicare, '0|0' înainte
+STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN ('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_anexe', 'ctc_pvla_pachete', 'ctc_pvla_bife_externe', 'ctc_pvla_artefacte', 'ctc_pvla_sabloane', 'ctc_pvla_import_surse', 'ctc_pvla_import_randuri', 'ctc_pvla_registru_intentii', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare')) || '|' || ((SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%') - 116)"
 
 # ── 0. rolurile (doar cele care lipsesc), baza, scheletele, schimbările straturilor de sub S4b ──
 echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a (fara garzile runnerului); 20270205a extrasa pentru scenarii"
@@ -296,7 +299,7 @@ echo "c_mig_vs_emite: A aplica 20270205a NECOMIS (ACCESS EXCLUSIVE pe documente)
   asteaptaBtoate; rezB v1; astept 00000 "$B_STARE" "B: PVRC-ul prin S0b trece dupa COMMIT-ul migrarii"
   astept ciorna "$B_REZULTAT" "B: PVRC ciorna (ambalajul = comportament S0b neschimbat)"
   inchideA
-  astept '13|45' "$(q "$STARE_03")" "20270205a aplicata (13 tabele, 45 de functii)"
+  astept '13|46' "$(q "$STARE_03")" "20270205a aplicata (13 tabele, 46 de functii noi)"
   astept 23514 "$(q "DO \$x\$ BEGIN PERFORM set_config('request.jwt.claim.sub', '$U_ED', true); PERFORM public.fn_ctc_registru_emite(gen_random_uuid(), $CA, 'p2_pvla', (SELECT id FROM public.ctc_carte_unitati WHERE carte_id = $CA AND cod = 'T1'), NULL, NULL, false); EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'COD %', SQLSTATE; END \$x\$;" 2>&1 | sed -n 's/^NOTICE:  COD //p')" "un PVLA prin S0b dupa migrare = 23514 (ruta S4)"
 }
 
@@ -339,21 +342,23 @@ echo "c_rev_nowait: A o ciorna PVLA (RPC S4b) NECOMISA; B revenirea → 55P03 im
   astept 1 "$(( B_MS < 5000 ? 1 : 0 ))" "B: refuzul vine in sub 5 s"
   pasA R2b "ROLLBACK;"; astept 00000 "$A_STARE" "A: ROLLBACK"
   inchideA
-  astept '13|45' "$(q "$STARE_03")" "20270205a intacta dupa revenirea refuzata"
+  astept '13|46' "$(q "$STARE_03")" "20270205a intacta dupa revenirea refuzata"
 }
 
 # ── c_rev_rollback (revenirea refuza oricum pe date; aici ne intereseaza ACCESS EXCLUSIVE-ul ei cat e necomisa) ──
 echo "c_rev_rollback: A ruleaza revenirea NECOMISA (refuzata pe date, dar lock-urile sunt luate inainte); B o ciorna PVLA → asteapta; A ROLLBACK → B 00000; 20270205a intacta"
 {
   deschideA
-  pasA R1a "BEGIN;" "SELECT set_config('gazpet.livrare_migrare', '20270205a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "SAVEPOINT s;" "\\i $D/rev_s4b.sql" "ROLLBACK TO SAVEPOINT s;"
-  astept 00000 "$A_STARE" "A: revenirea rulata (refuzata pe date S4b, lock-urile raman tinute), NECOMISA"
+  # FĂRĂ savepoint: un ROLLBACK TO SAVEPOINT ar elibera chiar lock-urile probate; tranzacția ABANDONATĂ (refuzul pe date, P0001) ține lock-urile până la ROLLBACK
+  pasA R1a "BEGIN;" "SELECT set_config('gazpet.livrare_migrare', '20270205a_ctc_pvla_registru_ROLLBACK:' || txid_current(), true);" "\\i $D/rev_s4b.sql"
+  astept P0001 "$A_STARE" "A: revenirea refuzata pe date S4b (tranzactia abandonata, lock-urile ACCESS EXCLUSIVE raman tinute), NECOMISA"
+  astept 1 "$(q "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = 'cp_A' AND l.locktype = 'relation' AND l.relation = 'public.ctc_pvla'::regclass AND l.mode = 'AccessExclusiveLock' AND l.granted")" "A tine ACCESS EXCLUSIVE pe ctc_pvla (observatorul pg_locks)"
   pornesteB r1 "$(ca $U_ED)" "$(ciorna_sql "$(uuid)" NULL NULL 6200 6300)"
   bariera 1
   pasA R1b "ROLLBACK;"; astept 00000 "$A_STARE" "A: ROLLBACK"
   asteaptaBtoate; rezB r1; astept 00000 "$B_STARE" "B: ciorna dupa ROLLBACK-ul revenirii → trece"
   inchideA
-  astept '13|45' "$(q "$STARE_03")" "20270205a intacta"
+  astept '13|46' "$(q "$STARE_03")" "20270205a intacta"
 }
 
 # ── c_pachet_serie ──
@@ -423,6 +428,25 @@ echo "c_interp_vs_tip: A inlocuieste interpretarea I1 a documentului 721A v2 NEC
   inchideA
   astept 'verificata|tiparit' "$(q "SELECT p.stare || '|' || d.stare FROM public.ctc_pvla p JOIN public.ctc_registru_documente d ON d.id = p.corecteaza_document_id WHERE p.id = $X2")" "corectura ramane verificata, documentul 721A v2 ramane curent"
   q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); SELECT (public.fn_ctc_pvla_ciorna_abandoneaza(gen_random_uuid(), $X2, (SELECT versiune FROM public.ctc_pvla WHERE id = $X2), 'proba de concurenta')).stare;" > /dev/null; ok $? "corectura abandonata (curatenie pentru scenariile urmatoare)"
+}
+
+# ── c_reconc_vs_decide (runda 2 Jakarinos): reconcilierea sursei vs o decizie pe o ancora a ei ──
+echo "c_reconc_vs_decide: A reconciliaza sursa S (FOR UPDATE pe sursa) NECOMIS; B decide 'confirmat' pe ancora 'varianta' a lui S → asteapta sursa (FOR SHARE, inaintea ancorei); A COMMIT → B 23514 (sursa reconciliata)"
+{
+  SRC="$(q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); SELECT (public.fn_ctc_pvla_import_sursa(gen_random_uuid(), $CA, 'conc-S.docx', repeat('5', 64), 'la_sl', 2)).id;" | tail -n 1)"
+  RA="$(q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); SELECT (public.fn_ctc_pvla_import_rand(gen_random_uuid(), $SRC, 'a#1', '{\"faza\": \"conc a\"}'::jsonb, '{\"nr_crt\": 1, \"faza_cod\": \"CULOAR\"}'::jsonb, '[]'::jsonb)).id;" | tail -n 1)"
+  RB="$(q "SELECT set_config('request.jwt.claim.sub', '$U_ED', false); SELECT (public.fn_ctc_pvla_import_rand(gen_random_uuid(), $SRC, 'b#2', '{\"faza\": \"conc b\"}'::jsonb, '{\"nr_crt\": 2, \"faza_cod\": \"CULOAR\"}'::jsonb, '[]'::jsonb)).id;" | tail -n 1)"
+  q "SELECT set_config('request.jwt.claim.sub', '$U_CT', false); SELECT (public.fn_ctc_pvla_import_decide(gen_random_uuid(), $RA, 1, 'respins', 'proba', NULL, NULL)).stare;" > /dev/null
+  q "SELECT set_config('request.jwt.claim.sub', '$U_CT', false); SELECT (public.fn_ctc_pvla_import_decide(gen_random_uuid(), $RB, 1, 'varianta', NULL, NULL, gen_random_uuid())).stare;" > /dev/null
+  deschideA
+  pasA Q1a "BEGIN;" "$(ca $U_CT)" "SELECT (public.fn_ctc_pvla_import_reconciliaza(gen_random_uuid(), $SRC, NULL)).stare;"; astept 00000 "$A_STARE" "A: sursa reconciliata, NECOMIS (FOR UPDATE pe sursa)"
+  pornesteB q1 "$(ca $U_CT)" "SELECT (public.fn_ctc_pvla_import_decide(gen_random_uuid(), $RB, 2, 'confirmat', NULL, NULL, NULL)).stare;"
+  bariera 1
+  pasA Q1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaBtoate; rezB q1; astept 23514 "$B_STARE" "B: decizia pe o sursa reconciliata → 23514 (sursa inghetata)"
+  contine 'sursa e reconciliată' "$B_MSG" "B: motivul exact"
+  inchideA
+  astept 'reconciliata|varianta' "$(q "SELECT s.stare || '|' || r.stare FROM public.ctc_pvla_import_surse s JOIN public.ctc_pvla_import_randuri r ON r.id = $RB WHERE s.id = $SRC")" "sursa ramane reconciliata, ancora ramane varianta (nimic scris de B)"
 }
 
 # ── c_pornire_vs_imp ──

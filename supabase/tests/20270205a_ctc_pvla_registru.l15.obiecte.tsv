@@ -410,6 +410,7 @@ functie	functie public.fn_ctc_pvla_reg_campuri(bigint,text,jsonb)	creat
 functie	functie public.fn_ctc_pvla_reg_garda()	creat
 functie	functie public.fn_ctc_pvla_reg_intentie(uuid,text,text)	creat
 functie	functie public.fn_ctc_pvla_reg_intentie_garda()	creat
+functie	functie public.fn_ctc_pvla_reg_interpretare_valida(bigint,text,jsonb)	creat
 functie	functie public.fn_ctc_pvla_reg_km(numeric)	creat
 functie	functie public.fn_ctc_pvla_reg_reda(text,jsonb)	creat
 functie	functie public.fn_ctc_pvla_reg_refuz_stergere()	creat

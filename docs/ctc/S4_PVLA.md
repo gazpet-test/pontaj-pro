@@ -882,6 +882,11 @@ reconcilierea compară numerele de ordine / paginile în forma canonică (între
 se deschide direct (CHECK-ul cere dovada abia de la „verificată”, iar verificarea o refuză fără dovadă); abandonul ciornei refuză versiunea citită NULL; o sursă
 reconciliată e înghețată (nici „varianta → confirmat”, lock pe sursă înaintea ancorei, ca la reconciliere); revenirea verifică politicile (expresia deparsată, rolul,
 comanda) și trigger-ele (funcția, tipul, activ, fără WHEN / argumente) EXACT, nu doar numărul lor.
+**Runda 2**: validarea semantică a unei interpretări e O funcție (`fn_ctc_pvla_reg_interpretare_valida`), chemată la confirmare ȘI la reconfirmarea pe o corectură,
+față de conținutul CORECTAT (o interpretare care contrazice sectorul rectificat nu trece pe versiunea nouă); dublura identică cere aceeași unitate; reconcilierea
+unui scan cere ca fiecare act promovat să aibă pagini „parte_din_document” contigue; pagina unui artefact = întreg pozitiv, fără repetări; lista trigger-elor
+S4b se compară EXACT (tabel, nume, funcție, tip) în postcondiții și în revenire; scriptul de concurență numără funcțiile noi ca „toate fn_ctc_ minus 116”, nu
+mai folosește SAVEPOINT la proba revenirii (ar fi eliberat lock-urile probate) și are scenariul `c_reconc_vs_decide`.
 
 **Ce rămâne în afara S4b** (feliile următoare): generarea DOCX din manifest în ecran și încărcarea în `ctc-documente` (S4c), parserul „la SL” + ecranul de import
 (S4d), `fn_ctc_pvla_semnatari_verifica` și raportul de acoperire (S4e). Ecranul S4b (PR separat): fila „📝 PVLA” — lista PV-urilor cărții, ciorna, verificarea,
