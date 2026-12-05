@@ -11,7 +11,7 @@ npx vite build
 
 `--verifica` nu scrie nimic: afișează numai numărători și motive, fără articole, nume sau cantități individuale. Modul cu ieșire produce `jurnal.json`, `raport.md`, `propuneri.csv`, `propuneri.md`. Directorul trebuie să fie în afara repo-ului, pe Windows pe C:, fără UNC/joncțiune către repo sau NAS. Fișierele existente nu se suprascriu. O eroare de scriere poate lăsa un set parțial: nu folosi acel director; cauza se rezolvă înaintea unei rulări într-un director nou. Nu există reluare sau import automat.
 
-În această sesiune este autorizată numai scrierea în worktree. Modul cu ieșire reală externă **nu a fost executat**. Destinațiile din brief vor putea fi folosite de operatorul care are dreptul să scrie acolo; nu salva rezultate reale în repo. Exemplele `exemplu_sintetic.csv/.md` provin exclusiv din fixture.
+Rezultatele pe datele reale se scriu doar într-un director local, în afara repo-ului (de ex. dosarul de lucru al proiectului); nu se salvează în repo. Exemplele `exemplu_sintetic.csv/.md` provin exclusiv din fixture.
 
 Profilul acceptat este F3 „Baza Date”: B22 = CAPITOL DE LUCRĂRI, D22 = U.M., E22 = CANT.; datele sunt pe rândul 21, de la T; datele de lucru încep pe rândul 24. B/C/D sunt codul/denumirea/UM. „Obiect nr.” și „STADIUL FIZIC :” sunt singurele ancore de grup. Obiectele numerice se păstrează ca identificatori. Notele numai în C se raportează separat; nu sunt cantități. Alte forme slabe invalidează contextul până la un obiect/stadiu identificabil.
 
