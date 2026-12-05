@@ -4,7 +4,8 @@
 // ════════════════════════════════════════════════════════════════
 import { supabase } from '../lib/supabase.js'
 import { imageToPdf } from '../CitesteOricePanel.jsx'
-import { pozitiiLipsa, pozitiiPentruUnitate, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
+import { pozitiiLipsa, dubluriPozitii, pozitiiPentruUnitate, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
+import { lacatBrowser } from './ctcPvlaControler.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 export const BUCKET_COMENZI = 'comenzi-furnizor'
@@ -20,35 +21,60 @@ async function insereazaInChunks(rows) {
   return out
 }
 
-export async function pozitiiTemplate(templateId) {
-  return ok(await supabase.from('ctc_template_pozitii').select('*').eq('template_id', templateId).order('ordine'), 'Citire template')
-}
-
-// pozițiile deja existente ale cărții (doar cheia template + unitatea), pe pagini după id până la pagina goală (L23)
-export async function pozitiiExistente(carteId) {
+// toate rândurile unui filtru, pe pagini după id până la pagina goală (L23: plafonul serverului de 1000 nu trunchiază tăcut); ordonarea finală e a apelantului
+async function toateDupaId(tabel, select, filtru, ctx) {
   const tot = []
   for (let ultim = null; ;) {
-    let q = supabase.from('ctc_documente_carte').select('id, template_pozitie_id, tronson').eq('carte_id', carteId).order('id', { ascending: true }).limit(1000)
+    let q = filtru(supabase.from(tabel).select(select)).order('id', { ascending: true }).limit(1000)
     if (ultim != null) q = q.gt('id', ultim)
-    const data = ok(await q, 'Citire checklist')
+    const data = ok(await q, ctx)
     if (!data || !data.length) return tot
     tot.push(...data)
     const u = data[data.length - 1].id
-    if (u == null || (ultim != null && !(u > ultim))) throw new Error('Citire checklist: paginare neordonată')
+    if (u == null || (ultim != null && !(u > ultim))) throw new Error(ctx + ': paginare neordonată')
     ultim = u
   }
 }
+const dupaOrdine = (a, b) => (a.ordine - b.ordine) || (a.id - b.id)
 
+export async function pozitiiTemplate(templateId) {
+  return (await toateDupaId('ctc_template_pozitii', '*', q => q.eq('template_id', templateId), 'Citire template')).sort(dupaOrdine)
+}
+// toate pozițiile unei cărți (checklist-ul întreg, nu primele 1000), în ordinea (ordine, id)
+export async function documenteCarte(carteId) {
+  return (await toateDupaId('ctc_documente_carte', '*', q => q.eq('carte_id', carteId), 'Citire checklist')).sort(dupaOrdine)
+}
+
+// pozițiile deja existente ale cărții (doar cheia template + unitatea), pe pagini după id până la pagina goală (L23)
+export const pozitiiExistente = (carteId) => toateDupaId('ctc_documente_carte', 'id, template_pozitie_id, tronson', q => q.eq('carte_id', carteId), 'Citire checklist')
+
+export const MESAJ_DUBLURI = 'altă sesiune a completat checklist-ul în același timp: există poziții dublate (aceeași poziție din template pe aceeași unitate); șterge dublurile din checklist'
 // Populează / COMPLETEAZĂ checklist-ul unei cărți din template: idempotent — se inserează DOAR pozițiile din template care lipsesc (la creare, când cartea
-// a rămas fără poziții, sau când o populare s-a oprit la jumătate: loturi de 200). Întoarce { inserate, existente, lipsaInainte }.
-export async function populeazaCarte(carte) {
-  if (!carte.template_id) throw new Error('Cartea nu are template.')
-  const poz = await pozitiiTemplate(carte.template_id)
-  if (!poz.length) throw new Error('Template-ul nu are poziții.')
-  const existente = await pozitiiExistente(carte.id)
-  const lipsa = pozitiiLipsa(poz, carte, existente)
-  const inserate = lipsa.length ? await insereazaInChunks(lipsa) : []
-  return { inserate: inserate.length, existente: existente.length, lipsaInainte: lipsa.length }
+// a rămas fără poziții, sau când o populare s-a oprit la jumătate: loturi de 200). Între taburile aceluiași browser rulează sub un lacăt exclusiv pe carte
+// (Web Locks; fără lacăt nu se scrie). ATENȚIE: BD-ul nu are (încă) unicitate pe (carte, poziție-template, unitate), deci două sesiuni DIFERITE pot insera
+// amândouă aceeași poziție; după inserare checklist-ul se recitește și dublurile se raportează ca EROARE vizibilă (nu se ascund): garanția pe server =
+// migrare separată (index unic parțial + ON CONFLICT), propusă în docs/ctc/S0_SCHELET_CARTE.md §6.1, la decizia owner-ului.
+// Întoarce { inserate, existente, lipsaInainte, dubluri }.
+export async function populeazaCarte(carte, { blocheaza = lacatBrowser } = {}) {
+  if (!carte?.template_id) throw new Error('Cartea nu are template.')
+  if (typeof blocheaza !== 'function') throw new Error('Browserul nu poate coordona completarea checklist-ului între taburi (Web Locks): nu se scrie nimic.')
+  let r
+  try {
+    r = await blocheaza('ctc_checklist:' + carte.id, async () => {
+      const poz = await pozitiiTemplate(carte.template_id)
+      if (!poz.length) throw new Error('Template-ul nu are poziții.')
+      const existente = await pozitiiExistente(carte.id)
+      const lipsa = pozitiiLipsa(poz, carte, existente)
+      const inserate = lipsa.length ? await insereazaInChunks(lipsa) : []
+      const dupa = lipsa.length ? await pozitiiExistente(carte.id) : existente
+      return { inserate: inserate.length, existente: existente.length, lipsaInainte: lipsa.length, dubluri: dubluriPozitii(dupa).length }
+    })
+  } catch (e) {
+    if (e?.message === 'fara_lacat') throw new Error('Browserul nu poate coordona completarea checklist-ului între taburi (Web Locks): nu se scrie nimic.')
+    throw e
+  }
+  if (r.dubluri) { const err = new Error(`Checklist-ul are ${r.dubluri} poziții dublate: ${MESAJ_DUBLURI}.`); err.rezultat = r; throw err }
+  return r
 }
 
 // Crearea cărții (migrarea 20270204b): NU mai e o inserare directă din client — trece prin RPC-ul fn_ctc_carte_creeaza (CtcCarti.jsx, controlerul

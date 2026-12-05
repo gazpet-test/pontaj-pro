@@ -12,7 +12,7 @@
 //     s-a creat mai devreme (anunț + urma ștearsă); negăsite = „de lămurit” (retrimitere identică sau renunțare).
 // L24: epoca (demontarea) verificată după fiecare așteptare; contul sesiunii = al controlerului; o singură acțiune în zbor.
 import { reconciliazaIntentii, abandonExpirat } from './ctcRegistru.js'
-import { PREFIX_CARTE_NOUA, OPERATIE_CREARE, RPC_CREARE, argumenteCreare, decizieCreare, mesajRefuzCreare, descriereRezultat, esteNeactivat, MESAJ_NEACTIV } from './ctcCarteNoua.js'
+import { PREFIX_CARTE_NOUA, OPERATIE_CREARE, RPC_CREARE, argumenteCreare, decizieCreare, mesajRefuzCreare, descriereRezultat, carteIdValid, esteNeactivat, MESAJ_NEACTIV } from './ctcCarteNoua.js'
 
 export const ABANDON_EXPIRA_MS = 24 * 3600 * 1000
 export const MESAJ_NECUNOSCUT = 'Rezultatul creării e necunoscut (rețea / server): cererea rămâne „de lămurit” cu ACEEAȘI cheie; lista cărților se recitește. Nu o repeta cu altă cerere.'
@@ -23,6 +23,7 @@ export const MESAJ_STORAGE_GRAV = ' Atenție: urma locală a cererii nu s-a putu
 export const MESAJ_ALT_CONT = 'Sesiunea s-a schimbat (alt cont): cererea nu s-a trimis. Reîncarcă pagina.'
 export const MESAJ_FARA_LACAT = 'Browserul nu poate coordona acțiunile între taburi (Web Locks): nu se trimite nimic. Folosește un browser actualizat.'
 export const MESAJ_LAMURITA = 'Cererea a fost între timp lămurită sau abandonată (alt tab): nu se mai trimite.'
+export const MESAJ_JURNAL_LIPSA = ' Jurnalul creărilor nu e disponibil pe server (migrarea neaplicată sau tabelul lipsă): cererile de lămurit se arată din urma locală și rămân până se poate verifica.'
 export const DOMENIU = 0   // „încă fără carte”: registrul local cere o carte numerică; creările au toate același domeniu
 
 // rpc(nume, argumente) → Promise<{ data, error, status }> · citesteJurnal(chei) → Promise<[{ cheie, rezultat }]> (rândurile proprii din ctc_carte_intentii)
@@ -53,17 +54,20 @@ export function creeazaControlerCarteNoua({ cont, registru, rpc, citesteJurnal, 
   }
   const persistaDefinitiv = (cheie) => (scoate(cheie) ? '' : terminala(cheie) ? MESAJ_STORAGE : MESAJ_STORAGE_GRAV)
 
-  // reconcilierea cheilor locale cu jurnalul serverului; 'neactivat' = jurnalul lipsește (migrarea neaplicată): nimic de lămurit, nimic de trimis
+  // reconcilierea cheilor locale cu jurnalul serverului. 'neactivat' = jurnalul lipsește (migrarea neaplicată / tabelul lipsă): NU dovedește că o cerere
+  // anterioară nu s-a executat → urmele locale rămân „de lămurit” (vizibile), nicio trimitere NOUĂ; starea se recuperează la prima citire reușită a jurnalului.
   async function reconciliaza() {
     const ep = epoca
     const cerute = locale().map(i => i.cheie)
     let jurnal = []
     if (cerute.length) {
-      try { jurnal = (await citesteJurnal(cerute) || []).filter(j => cerute.includes(j.cheie)).map(j => ({ cheie: j.cheie, rezultat_id: j.rezultat?.carte_id ?? null })) }
-      catch (e) {
+      try {
+        // rezultatul din jurnal e luat în seamă doar cu un identificator de carte VALID (aceeași regulă ca la răspunsul RPC-ului)
+        jurnal = (await citesteJurnal(cerute) || []).filter(j => cerute.includes(j.cheie)).map(j => ({ cheie: j.cheie, rezultat_id: carteIdValid(j.rezultat?.carte_id) ? Number(j.rezultat.carte_id) : null }))
+      } catch (e) {
         if (ep !== epoca) return 'depasit'
-        if (esteNeactivat(e)) { st.stare = 'neactivat'; st.mesaj = MESAJ_NEACTIV; st.deLamurit = []; emite(); return 'neactivat' }
-        st.mesaj = 'Jurnalul creărilor nu s-a putut citi (' + (e?.message || 'eroare') + '): cererile de lămurit se arată din urma locală.'
+        if (esteNeactivat(e)) { st.stare = 'neactivat'; st.mesaj = MESAJ_NEACTIV + MESAJ_JURNAL_LIPSA }
+        else st.mesaj = 'Jurnalul creărilor nu s-a putut citi (' + (e?.message || 'eroare') + '): cererile de lămurit se arată din urma locală.'
         jurnal = null
       }
     }
@@ -90,7 +94,11 @@ export function creeazaControlerCarteNoua({ cont, registru, rpc, citesteJurnal, 
     const dupaCheie = new Map((jurnal || []).map(j => [j.cheie, j]))
     st.deLamurit = locale().map(i => ({ ...i, rezultat: dupaCheie.get(i.cheie)?.rezultat_id != null ? 'inregistrata' : 'neconfirmata', ...(blocate.has(i.cheie) ? { terminala: true } : {}) }))
     if (st.formular?.intentie && blocate.has(st.formular.intentie.cheie)) { st.formular = null; sesiune++ }
-    if (st.stare !== 'neactivat') st.stare = 'gata'
+    // jurnalul CITIT cu succes (au fost chei de verificat) = serverul are migrarea: starea „neactivat” de la o citire / un apel anterior se ridică și
+    // mesajele ei dispar; fără citire (nicio cheie locală / eroare), starea rămâne ce era
+    const citit = cerute.length > 0 && jurnal !== null
+    if (citit) { st.stare = 'gata'; if (st.mesaj === MESAJ_NEACTIV + MESAJ_JURNAL_LIPSA || st.mesaj === MESAJ_NEACTIV || st.mesaj.startsWith('Jurnalul creărilor nu s-a putut citi')) st.mesaj = '' }
+    else if (st.stare !== 'neactivat') st.stare = 'gata'
     for (const a of anunturi) peToast(a, 'warn')
     emite(); return st.stare
   }

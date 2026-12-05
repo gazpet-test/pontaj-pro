@@ -19,7 +19,7 @@ import { cheieNoua, creeazaRegistruIntentii, bucatiChei } from './ctcRegistru.js
 import { PREFIX_CARTE_NOUA, MESAJ_NEACTIV, profilPropus, versiuniOferite, implicitePentru, rezumatImplicite, pregatesteCarteNoua } from './ctcCarteNoua.js'
 import { creeazaControlerCarteNoua } from './ctcCarteNouaControler.js'
 import { lacatBrowser } from './ctcPvlaControler.js'
-import { toateDupa } from './CtcScheletCarte.jsx'
+import { toateDupa, esteTabelLipsa } from './CtcScheletCarte.jsx'
 import CtcCarteDetaliu from './CtcCarteDetaliu.jsx'
 
 const registruLocal = () => { try { return creeazaRegistruIntentii(window.localStorage, PREFIX_CARTE_NOUA) } catch (_) { return null } }
@@ -213,16 +213,10 @@ function DeLamurit({ st, ctrl }) {
   )
 }
 
-// citirea unei liste de pe server, cu starea ei ('ok' | 'eroare' | 'neactivat'), nu doar cu lista (eroarea ≠ listă goală, L18)
+// citirea unei liste de pe server, cu starea ei ('ok' | 'eroare' | 'neactivat'), nu doar cu lista (eroarea ≠ listă goală, L18); starea vine din citirea
+// EFECTIVĂ (toateDupa propagă eroarea oricărei pagini, cu codul ei: 42P01 / PGRST205 = tabelul lipsește = migrarea neaplicată)
 async function citireCuStare(fn) {
-  try { return { date: await fn(), stare: 'ok', eroare: null } } catch (e) { return { date: [], stare: esteNeactivatCod(e) ? 'neactivat' : 'eroare', eroare: e?.message || 'eroare' } }
-}
-const esteNeactivatCod = (e) => ['42P01', 'PGRST205'].includes(String(e?.code || ''))
-// toateDupa întoarce [] la 42P01 / PGRST205 (tabelul lipsește): aici deosebim cazul (migrarea neaplicată) de o listă goală reală
-async function toateSauNeactivat(tabel, select, col) {
-  const r = await supabase.from(tabel).select(select).limit(1)
-  if (r.error) { const e = new Error(r.error.message); e.code = r.error.code; throw e }
-  return toateDupa(supabase, tabel, select, col)
+  try { return { date: await fn(), stare: 'ok', eroare: null } } catch (e) { return { date: [], stare: esteTabelLipsa(e) ? 'neactivat' : 'eroare', eroare: e?.message || 'eroare' } }
 }
 
 export default function CtcCarti({ profile }) {
@@ -235,18 +229,21 @@ export default function CtcCarti({ profile }) {
   const [profil, setProfil] = useState({ profiluri: [], versiuni: [], implicite: [], implStare: 'ok', reguliImplicite: [], reguliStare: 'ok', optiuni: null, poateProfil: null })
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
-  const [deschisa, setDeschisa] = useState(null)
+  const [deschisa, setDeschisaRaw] = useState(null)
   const [ctrlSt, setCtrlSt] = useState(null)
   const [avertCarte, setAvertCarte] = useState(null)   // { carteId, mesaj }: cartea s-a creat, dar checklist-ul nu (rămâne vizibil până la deschidere / închidere)
   const dupaCreare = useRef(null)
   const recitire = useRef(null)
   const gen = useRef(0)   // L24: generația încărcării; rezultatele vechi nu se mai aplică
+  const nav = useRef(0)   // L24: generația NAVIGĂRII (listă ↔ detaliu): o continuare pornită înaintea unei navigări nu mai schimbă ecranul
+  const setDeschisa = (id) => { nav.current++; setDeschisaRaw(id) }
   // controlerul e al CONTULUI sesiunii: la schimbarea contului (fără remontare) se demontează cel vechi și se face altul (L08 / L24)
   const ctrl = useMemo(() => creeazaControlerCarteNoua({
     cont, registru: registruLocal(), rpc: rpcReal, citesteJurnal: jurnalCreari, cheieNoua, contCurent, blocheaza: lacatBrowser,
     peToast: (m, t) => showToast(m, t), peSchimbare: setCtrlSt, peCreata: (d) => dupaCreare.current?.(d), peRecitire: () => recitire.current?.(),
   }), [cont])   // showToast stabil (useCallback [])
-  useEffect(() => { setCtrlSt(null); return () => { ctrl.demonteaza() } }, [ctrl])
+  // la schimbarea contului se resetează și ce ține de contul precedent: cartea deschisă, avertismentul checklist-ului, navigarea
+  useEffect(() => { setCtrlSt(null); setAvertCarte(null); nav.current++; setDeschisaRaw(null); return () => { ctrl.demonteaza() } }, [ctrl])
   const st = ctrlSt || ctrl.stare()
 
   const incarca = useCallback(async () => {
@@ -263,8 +260,8 @@ export default function CtcCarti({ profile }) {
       // tabelul implicitelor lipsă = migrarea neaplicată ('neactivat'); eroare = 'eroare' (NU „fără implicite”)
       citireCuStare(() => toateDupa(supabase, 'ctc_profiluri', '*', 'id')),
       citireCuStare(() => toateDupa(supabase, 'ctc_profil_versiuni', '*', 'id')),
-      citireCuStare(() => toateSauNeactivat('ctc_config_implicite', '*', 'profil_versiune_id')),
-      citireCuStare(() => toateSauNeactivat('ctc_pvla_reguli_implicite', 'profil_versiune_id, sursa', 'profil_versiune_id')),
+      citireCuStare(() => toateDupa(supabase, 'ctc_config_implicite', '*', 'profil_versiune_id')),
+      citireCuStare(() => toateDupa(supabase, 'ctc_pvla_reguli_implicite', 'profil_versiune_id, sursa', 'profil_versiune_id')),
     ])
     if (g !== gen.current) return
     const err = rC.error || rG.error || rP.error || rT.error
@@ -292,7 +289,7 @@ export default function CtcCarti({ profile }) {
   // după o creare reușită: checklist-ul din template (pasul client, ca azi; idempotent), apoi detaliul cărții. Eșecul checklist-ului = cartea EXISTĂ:
   // avertismentul rămâne vizibil în listă (nu se pierde la schimbarea ecranului), cu deschiderea cărții la cerere; din detaliu se completează din template
   dupaCreare.current = async (d) => {
-    const g = gen.current
+    const g = gen.current, n = nav.current
     if (!d?.carte) { await incarca(); return }
     let eroare = null
     try { await populeazaCarte(d.carte) } catch (e) { eroare = e?.message || 'eroare' }
@@ -302,6 +299,8 @@ export default function CtcCarti({ profile }) {
       await recitire.current?.()
       return
     }
+    // utilizatorul a navigat între timp (a deschis altă carte): nu-i înlocuim ecranul; cartea nouă e în listă
+    if (n !== nav.current) { await recitire.current?.(); return }
     setDeschisa(d.carteId)
   }
 

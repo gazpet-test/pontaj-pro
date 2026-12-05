@@ -11,10 +11,10 @@ import CtcIzometriiProiect from './CtcIzometriiProiect.jsx'
 import { G, inputSt, btn, btnMic, Modal, Camp, STATUS_DOC_UI, STATUS_CARTE_UI, BaraProgres, fmtData, fmtMb, useToast } from './ctcUi.jsx'
 import {
   actualizeazaDoc, adaugaPozitie, stergePozitie, incarcaFisier, ataseazaDinArhiva, scoateFisier, urlSemnat,
-  populeazaCarte, adaugaUnitate, pozitiiTemplate, BUCKET_CTC,
+  populeazaCarte, adaugaUnitate, pozitiiTemplate, documenteCarte, BUCKET_CTC,
 } from './ctcDb.js'
 import {
-  grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson, pozitiiLipsa,
+  grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson, pozitiiLipsa, dubluriPozitii,
 } from './ctcUtil.js'
 import { genereazaBorderouPdf, construiesteZip, descarcaBlob } from './ctcExport.js'
 
@@ -198,13 +198,15 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const [modal, setModal] = useState(null)       // { tip: 'unitate' | 'detalii' | 'arhiva', doc? }
 
   const [lipsaTemplate, setLipsaTemplate] = useState(null)   // null = necunoscut (fără template / template necitit); altfel câte poziții din template lipsesc
+  const dubluri = useMemo(() => dubluriPozitii(docs), [docs])   // poziții din template dublate (completări simultane din sesiuni diferite): raportate, nu ascunse
   const gen = useRef(0)   // L24: o încărcare veche terminată după una nouă nu mai atinge ecranul
   const incarca = useCallback(async () => {
     const g = ++gen.current
     setLoading(true)
+    // checklist-ul ÎNTREG (pe pagini până la pagina goală, L23): plafonul de 1000 al serverului ar trunchia tăcut cărțile mari și ar falsifica completitudinea
     const [rc, rd] = await Promise.all([
       supabase.from('ctc_carti').select('*').eq('id', carteId).single(),
-      supabase.from('ctc_documente_carte').select('*').eq('carte_id', carteId).order('ordine').order('id'),
+      documenteCarte(carteId).then(data => ({ data, error: null })).catch(e => ({ data: null, error: e })),
     ])
     if (g !== gen.current) return
     if (rc.error || rd.error) showToast('Eroare la încărcare: ' + (rc.error || rd.error).message, 'error')
@@ -212,6 +214,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     setDocs(rd.data || [])
     setLoading(false)
     // completitudinea checklist-ului față de template (popularea în loturi de 200 se poate opri la jumătate): numărul pozițiilor lipsă, sau necunoscut
+    // (template necitit / checklist necitit = NU se afirmă nimic)
     let lipsa = null
     if (rc.data?.template_id && !rd.error) {
       try { lipsa = pozitiiLipsa(await pozitiiTemplate(rc.data.template_id), rc.data, rd.data || []).length } catch (_) { lipsa = null }
@@ -298,7 +301,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     try {
       const r = await populeazaCarte(carte); await incarca()
       showToast(r?.inserate ? `✓ Checklist completat din template: ${r.inserate} poziții adăugate` : '✓ Checklist-ul avea deja toate pozițiile din template')
-    } catch (e) { showToast(e.message, 'error') } finally { setBusyAct(null) }
+    } catch (e) { showToast(e.message, 'error'); if (e?.rezultat) await incarca() } finally { setBusyAct(null) }
   }
   const adaugaUnit = async (unitate) => {
     setBusyAct('unitate')
@@ -323,8 +326,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     const { data, error } = await supabase.from('ctc_carti').update({ borderou_path: path, borderou_generat_at: new Date().toISOString() }).eq('id', carteId).select().single()
     if (error) throw error
     setCarte(data)
-    const { data: rd } = await supabase.from('ctc_documente_carte').select('*').eq('carte_id', carteId).order('ordine').order('id')
-    if (rd) setDocs(rd)
+    try { setDocs(await documenteCarte(carteId)) } catch (_) { /* paginarea rămâne cea de dinainte; recitirea completă la următoarea încărcare */ }
     if (descarca) descarcaBlob(blob, `Borderou_CTC_${carteId}.pdf`)
     return { blob, borderou: b }
   }
@@ -403,6 +405,11 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
         <div style={{ background: G.card2, border: `1px dashed ${G.border}`, borderRadius: 12, padding: 28, textAlign: 'center', marginBottom: 14 }}>
           <div style={{ marginBottom: 10, color: G.muted }}>Cartea nu are poziții în checklist.</div>
           {carte.template_id && <button onClick={populeaza} disabled={busyAct === 'populare'} style={btn(G.ctc, true)}>{busyAct === 'populare' ? 'Se populează…' : 'Populează din template'}</button>}
+        </div>
+      )}
+      {dubluri.length > 0 && (
+        <div style={{ background: G.red + '14', border: `1px solid ${G.red}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5, color: G.red }}>
+          ⚠ <b>{dubluri.length}</b> poziții din template apar de mai multe ori în checklist (aceeași poziție pe aceeași unitate — două completări în același timp din sesiuni diferite). Șterge rândurile în plus: {dubluri.slice(0, 5).map(d => `„${d.randuri[0].denumire_document}”${d.randuri[0].tronson ? ' · ' + etichetaTronson(d.randuri[0].tronson) : ''} (×${d.randuri.length})`).join('; ')}{dubluri.length > 5 ? '; …' : ''}
         </div>
       )}
       {!!docs.length && lipsaTemplate > 0 && (

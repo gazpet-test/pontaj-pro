@@ -1,7 +1,7 @@
 // Testele controlerului creării unei cărți (CTC, migrarea 20270204b): tranzițiile L05 / L24 cu promisiuni controlabile (fără rețea, fără React).
 // Așteptările sunt scrise de mână din contract (docs/ctc/S0_SCHELET_CARTE.md §6 + tabelul de decizie L05 al registrului S0b).
 import { describe, it, expect } from 'vitest'
-import { creeazaControlerCarteNoua, ABANDON_EXPIRA_MS, MESAJ_FARA_LACAT, MESAJ_ALT_CONT, MESAJ_NECUNOSCUT, MESAJ_CONFLICT, MESAJ_FORMA, DOMENIU } from './ctcCarteNouaControler.js'
+import { creeazaControlerCarteNoua, ABANDON_EXPIRA_MS, MESAJ_FARA_LACAT, MESAJ_ALT_CONT, MESAJ_NECUNOSCUT, MESAJ_CONFLICT, MESAJ_FORMA, MESAJ_JURNAL_LIPSA, DOMENIU } from './ctcCarteNouaControler.js'
 import { creeazaRegistruIntentii } from './ctcRegistru.js'
 import { PREFIX_CARTE_NOUA, MESAJ_NEACTIV } from './ctcCarteNoua.js'
 import { PREFIX_PVLA } from './ctcPvla.js'
@@ -219,12 +219,30 @@ describe('reconcilierea cu jurnalul serverului (ctc_carte_intentii)', () => {
     expect(ctrl.stare().deLamurit).toEqual([]); expect(ctrl.stare().formular).toBe(null)
     expect(ap.toast.some(([t, m]) => t === 'warn' && /creată pe server \(cartea #9\)/.test(m))).toBe(true)
   })
-  it('jurnalul lipsă (PGRST205 = migrarea neaplicată) cu urme locale: starea „neactivat”, nimic de lămurit', async () => {
+  it('jurnalul lipsă (PGRST205) cu urme locale: starea „neactivat” (nicio trimitere NOUĂ), dar urmele RĂMÂN „de lămurit” (lipsa jurnalului nu dovedește că prima creare nu s-a executat); jurnalul revenit = starea „gata”', async () => {
     const storage = storageFals()
     storage.setItem(PREFIX_CARTE_NOUA + 'k9', JSON.stringify({ cheie: 'k9', operatie: 'carte_creeaza', carte: DOMENIU, cont: 'cont-A', la: '2026-12-01T00:00:00Z', payload: ARGS }))
-    const { ctrl } = cadru({ storage, jurnal: async () => { const e = new Error('x'); e.code = 'PGRST205'; throw e } })
+    let lipsa = true
+    const { ctrl, ap } = cadru({ storage, jurnal: async () => { if (lipsa) { const e = new Error('x'); e.code = 'PGRST205'; throw e } return [] } })
     expect(await ctrl.reconciliaza()).toBe('neactivat')
-    expect(ctrl.stare().mesaj).toBe(MESAJ_NEACTIV); expect(ctrl.stare().deLamurit).toEqual([])
+    expect(ctrl.stare().mesaj).toContain(MESAJ_NEACTIV); expect(ctrl.stare().mesaj).toContain(MESAJ_JURNAL_LIPSA.trim())
+    expect(ctrl.stare().deLamurit.map(i => [i.cheie, i.rezultat])).toEqual([['k9', 'neconfirmata']])
+    ctrl.deschide(); expect((await ctrl.trimite(ARGS)).efect).toBe('neactivat'); expect(ap.rpc.length).toBe(0)
+    lipsa = false
+    expect(await ctrl.reconciliaza()).toBe('gata')
+    expect(ctrl.stare().mesaj).toBe(''); expect(ctrl.stare().deLamurit.map(i => i.cheie)).toEqual(['k9'])
+  })
+  it('rezultatul din jurnal e luat în seamă doar cu un identificator de carte VALID (aceeași regulă ca la RPC): true / [9] / "abc" nu închid urma', async () => {
+    const storage = storageFals()
+    storage.setItem(PREFIX_CARTE_NOUA + 'k9', JSON.stringify({ cheie: 'k9', operatie: 'carte_creeaza', carte: DOMENIU, cont: 'cont-A', la: '2026-12-01T00:00:00Z', payload: ARGS }))
+    for (const rau of [true, [9], 'abc', 0, -1, 1.5]) {
+      const { ctrl } = cadru({ storage, jurnal: async () => [{ cheie: 'k9', rezultat: { carte_id: rau } }] })
+      await ctrl.reconciliaza()
+      expect(storage._m.has(PREFIX_CARTE_NOUA + 'k9')).toBe(true); expect(ctrl.stare().deLamurit.map(i => i.rezultat)).toEqual(['neconfirmata'])
+    }
+    const { ctrl, ap } = cadru({ storage, jurnal: async () => [{ cheie: 'k9', rezultat: { carte_id: '12' } }] })
+    await ctrl.reconciliaza()
+    expect(storage._m.has(PREFIX_CARTE_NOUA + 'k9')).toBe(false); expect(ap.toast.some(([, m]) => /cartea #12/.test(m))).toBe(true)
   })
   it('jurnalul care nu se poate citi (altă eroare): urmele locale rămân „de lămurit”, cu avertisment', async () => {
     const storage = storageFals()

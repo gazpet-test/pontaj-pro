@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   slugFisier, numeInZip, calculeazaOrdine, clonarePozitii, pozitiiPentruUnitate, calculeazaBorderou,
-  paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare, pozitiiLipsa, cheiePozitieTemplate,
+  paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare, pozitiiLipsa, cheiePozitieTemplate, dubluriPozitii,
 } from './ctcUtil.js'
 
 const T = [
@@ -42,6 +42,14 @@ describe('pozitiiLipsa (popularea idempotentă a checklist-ului)', () => {
     const cuUnitate = { ...carte, tronsoane: [...carte.tronsoane, 'Subtraversare'] }
     expect(pozitiiLipsa(T, cuUnitate, toate).map(r => [r.template_pozitie_id, r.tronson])).toEqual([[3, 'Subtraversare'], [4, 'Subtraversare']])
     expect(cheiePozitieTemplate({ template_pozitie_id: 3, tronson: null })).toBe('3|'); expect(cheiePozitieTemplate({})).toBe(null)
+  })
+  it('dubluriPozitii: aceeași poziție din template pe aceeași unitate de două ori = dublură (raportată, cu rândurile după id); pozițiile de mână nu intră', () => {
+    const toate = clonarePozitii(T, carte.tronsoane, carte.id).map((r, i) => ({ ...r, id: i + 1 }))
+    expect(dubluriPozitii(toate)).toEqual([])
+    const dublat = [...toate, { ...toate[3], id: 99 }, { ...toate[0], id: 98 }, { id: 97, carte_id: 7, categorie: 'X', denumire_document: 'de mână' }, { id: 96, carte_id: 7, categorie: 'X', denumire_document: 'de mână' }]
+    const d = dubluriPozitii(dublat)
+    expect(d.map(x => [x.cheie, x.randuri.map(r => r.id)])).toEqual([[cheiePozitieTemplate(toate[0]), [1, 98]], [cheiePozitieTemplate(toate[3]), [4, 99]]])
+    expect(dubluriPozitii([])).toEqual([]); expect(dubluriPozitii(null)).toEqual([])
   })
 })
 

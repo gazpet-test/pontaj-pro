@@ -78,9 +78,16 @@ export const argumenteCreare = (i) => ({ p_cheie: i.cheie, ...i.payload })
 
 // rezultatul RPC-ului → ce s-a întâmplat, pe înțelesul CTC-ului (L18: lipsa configurației / regulilor e explicată, nu tăcută). ok = false = răspunsul
 // nu dovedește cartea (fără carte_id numeric): pentru controler e un rezultat NECUNOSCUT (cheia se păstrează), nu un succes.
+// un identificator de carte VALID = întreg pozitiv (număr sau text de cifre, cum vine din jsonb / PostgREST); tipul se verifică ÎNAINTEA conversiei
+// (Number(true) = 1, Number([9]) = 9 ar „valida” răspunsuri neconforme). Aceeași regulă la rezultatul RPC-ului și la reconcilierea cu jurnalul (L19).
+export function carteIdValid(x) {
+  if (typeof x === 'number') return Number.isInteger(x) && x > 0
+  if (typeof x === 'string') return /^[1-9][0-9]{0,15}$/.test(x)
+  return false
+}
 export function descriereRezultat(r) {
-  const id = Number(r?.carte_id)
-  if (!r || typeof r !== 'object' || Array.isArray(r) || !Number.isInteger(id) || id <= 0) return { ok: false, text: 'răspuns neașteptat de la server (fără cartea creată)' }
+  if (!r || typeof r !== 'object' || Array.isArray(r) || !carteIdValid(r.carte_id)) return { ok: false, text: 'răspuns neașteptat de la server (fără cartea creată)' }
+  const id = Number(r.carte_id)
   const p = r.profil ? `${r.profil.cod} v${r.profil.versiune}` : null
   const parti = []
   if (r.configuratie_id != null) parti.push(`configurația v${r.configuratie_versiune} din implicitele profilului ${p}`)

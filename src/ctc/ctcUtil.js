@@ -81,6 +81,19 @@ export function pozitiiLipsa(pozitiiTemplate, carte, documenteExistente) {
   return clonarePozitii(pozitiiTemplate, carte?.tronsoane || [], carte?.id).filter(r => !existente.has(cheiePozitieTemplate(r)))
 }
 
+// Pozițiile DUBLATE din checklist (aceeași cheie poziție-template + unitate pe mai multe rânduri): fără unicitate în BD, două completări simultane din
+// sesiuni diferite pot insera amândouă aceeași poziție → se raportează vizibil (L12), nu se ascunde. Întoarce [{ cheie, randuri: [docs...] }].
+export function dubluriPozitii(documente) {
+  const peCheie = new Map()
+  for (const d of documente || []) {
+    const k = cheiePozitieTemplate(d)
+    if (!k) continue
+    if (!peCheie.has(k)) peCheie.set(k, [])
+    peCheie.get(k).push(d)
+  }
+  return [...peCheie.entries()].filter(([, r]) => r.length > 1).map(([cheie, randuri]) => ({ cheie, randuri: [...randuri].sort((a, b) => (a.id ?? 0) - (b.id ?? 0)) }))
+}
+
 // Poziții de adăugat când se adaugă ULTERIOR o unitate (tronson/probă) unei cărți existente.
 export function pozitiiPentruUnitate(pozitiiTemplate, unitate, idxUnitate, carteId) {
   const proba = esteProba(unitate)

@@ -2,7 +2,7 @@
 // (docs/ctc/S0_SCHELET_CARTE.md §6: implicitele pe server, RPC-ul fn_ctc_carte_creeaza, codurile de eroare), nu din codul testat (L25).
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
-import { profilPropus, versiuniOferite, implicitePentru, rezumatImplicite, pregatesteCarteNoua, argumenteCreare, descriereRezultat, decizieCreare, mesajRefuzCreare, esteNeactivat, MESAJ_NEACTIV } from './ctcCarteNoua.js'
+import { profilPropus, versiuniOferite, implicitePentru, rezumatImplicite, pregatesteCarteNoua, argumenteCreare, descriereRezultat, carteIdValid, decizieCreare, mesajRefuzCreare, esteNeactivat, MESAJ_NEACTIV } from './ctcCarteNoua.js'
 import { configDinImplicite, impliciteProfil, valideazaSetari, numarNecunoscute } from './ctcSchelet.js'
 
 const OPT = {
@@ -134,8 +134,11 @@ describe('rezultatul și refuzurile (L05 / L18)', () => {
     expect(descriereRezultat({ carte_id: 9, carte: {}, profil: { cod: 'dryy', versiune: 1 }, configuratie_id: 3, configuratie_versiune: 1, reguli_lipsa: 'profil_fara_implicite' }).text).toMatch(/profilul nu are implicite de reguli/)
     expect(descriereRezultat({ carte_id: 9, carte: {} }).text).toMatch(/motiv necomunicat de server/)
     // fără cartea creată = NU e succes (controlerul păstrează cheia): null, obiect străin, carte_id lipsă / nenumeric / 0, listă
-    for (const r of [null, { x: 1 }, { carte_id: 'abc' }, { carte_id: 0 }, { carte_id: null }, [{ carte_id: 9 }], 'text']) expect(descriereRezultat(r).ok).toBe(false)
-    expect(descriereRezultat({ carte_id: '9' }).ok).toBe(true)
+    for (const r of [null, { x: 1 }, { carte_id: 'abc' }, { carte_id: 0 }, { carte_id: null }, [{ carte_id: 9 }], 'text', { carte_id: true }, { carte_id: [9] }, { carte_id: 1.5 }, { carte_id: '09' }, { carte_id: ' 9' }]) {
+      expect(descriereRezultat(r).ok).toBe(false)
+    }
+    expect(descriereRezultat({ carte_id: '9' }).ok).toBe(true); expect(descriereRezultat({ carte_id: 9 }).carteId).toBe(9)
+    expect([9, '9', '120'].every(carteIdValid)).toBe(true); expect([true, [9], 1.5, 0, -3, '0', '9a', '', null, undefined, {}].some(carteIdValid)).toBe(false)
   })
   it('decizia: doar 4xx determinist = refuz; 42501 doar la prima trimitere; CT409 = conflict; rețea / 5xx = necunoscut', () => {
     expect(decizieCreare({ code: '22023', status: 400 })).toEqual({ actiune: 'scoate', tip: 'refuz' })
