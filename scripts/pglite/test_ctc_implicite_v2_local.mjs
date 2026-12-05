@@ -683,15 +683,47 @@ await mutantComportamental('conținutul din cerere în loc de template (categori
   const t2 = aplica(MIG, [[HANDLER, "  EXCEPTION WHEN OTHERS THEN\n    IF NOT coalesce(public.fn_ctc_carte_creare_drept(), false) THEN\n      RAISE EXCEPTION '%', m_generic USING ERRCODE = '42501';\n    END IF;\n    RAISE;\n  END;\n"]])
   ok(!structuraCompl(t2).ok, 'mutant handlerul fără condiția accesului la proiect (≠ FINAL): prins de verificarea structurii')
   // intercalările cu două sesiuni (poziția sursă editată între validare și copiere; inserarea directă vs FOR UPDATE) nu se pot proba pe o conexiune: le prinde
-  // verificarea structurii (textul) aici și scriptul de concurență pe cluster (c_template_vs_rpc, c_lock_carte_vs_direct)
+  // verificarea structurii (textul) aici și scriptul de concurență pe cluster (c_template_vs_rpc, c_lock_carte_vs_direct); garda L12 e probată COMPORTAMENTAL mai jos
   const t5 = aplica(MIG, [['  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR NO KEY UPDATE;', '  SELECT c.* INTO v_c FROM public.ctc_carti c WHERE c.id = p_carte_id FOR UPDATE;']])
   ok(!structuraCompl(t5).ok, 'mutant cartea FOR UPDATE în loc de FOR NO KEY UPDATE (ciclu cu verificarea FK a inserării directe): prins de verificarea structurii')
   const t6 = aplica(MIG, [["  PERFORM 1 FROM public.ctc_template_pozitii t WHERE t.id IN (SELECT (x ->> 'template_pozitie_id')::bigint FROM jsonb_array_elements(p_pozitii) x) ORDER BY t.id FOR SHARE;\n", '']])
   ok(!structuraCompl(t6).ok, 'mutant fără FOR SHARE pe pozițiile sursă (editabile între validare și copiere): prins de verificarea structurii')
-  const t7 = aplica(MIG, [["    RAISE EXCEPTION 'ctc: completarea checklist-ului nu a putut scrie toate pozițiile cerute (nimic păstrat)' USING ERRCODE = 'P0001';\n", "    NULL;\n"]])
-  ok(structuraCompl(t7).ok && !new RegExp("RAISE EXCEPTION 'ctc: completarea checklist-ului nu a putut scrie toate pozițiile cerute").test(t7), 'martor: verificarea L12 (fiecare poziție cerută există după INSERT) e în text; scoaterea RAISE-ului ei nu e prinsă de structură → acoperită de c_template_vs_rpc pe cluster')
   const t4 = aplica(MIG, [["  IF v_den = '' OR length(v_den) > 300 OR v_den ~ '[[:cntrl:]]' THEN", "  IF v_den = '' OR length(v_den) > 301 OR v_den ~ '[[:cntrl:]]' THEN"]])
   ok(!diferentaCreeaza(bloc(t4, 'fn_ctc_carte_creeaza'), bloc(MIGS[NUME_IMPL], 'fn_ctc_carte_creeaza')).ok, 'mutant: o linie NEMARCATĂ schimbată în corpul 20270204b al fn_ctc_carte_creeaza: prinsă de verificarea VERBATIM')
+}
+// garda L12 (fiecare poziție cerută există după INSERT), COMPORTAMENTAL (Jakarinos r2 P2): o completare efectiv INCOMPLETĂ — un trigger BEFORE INSERT străin pe
+// checklist înghite (RETURN NULL) rândul pe tronson, ce ar face un trigger / o regulă adăugată ulterior de alt modul. Originalul refuză ATOMIC (P0001, niciun rând
+// scris, nici cele care treceau de trigger); mutantul fără RAISE întoarce succes parțial (inserate 1) și lasă rândul → prins. Același caz pe PG17 real:
+// c_rand_pierdut din scriptul de concurență.
+{
+  const RAND_PIERDUT = `CREATE FUNCTION public.zz_pierde_rand() RETURNS trigger LANGUAGE plpgsql AS $t$ BEGIN IF NEW.tronson IS NOT NULL THEN RETURN NULL; END IF; RETURN NEW; END $t$;
+CREATE TRIGGER zz_pierde_rand BEFORE INSERT ON public.ctc_documente_carte FOR EACH ROW EXECUTE FUNCTION public.zz_pierde_rand();`
+  const RAISE_L12 = "    RAISE EXCEPTION 'ctc: completarea checklist-ului nu a putut scrie toate pozițiile cerute (nimic păstrat)' USING ERRCODE = 'P0001';\n"
+  const probaL12 = async text => {
+    const db = await bazaNoua()
+    try {
+      const a = await livreaza(db, text)
+      if (!a.ok) return { aplicat: false, eroare: a.eroare }
+      const c = await ca(db, 'EDITOR', CRE('00000000-0000-4000-8000-00000000c012', 3))
+      const carte = c.rows?.[0]?.r?.carte_id ?? -1
+      const nr = async () => (await db.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE template_pozitie_id = 1)::int AS gen FROM public.ctc_documente_carte WHERE carte_id = ${carte}`)).rows[0]
+      await db.exec(RAND_PIERDUT)
+      const n0 = await nr()
+      const k = await ca(db, 'EDITOR', COMPL(carte))
+      const n1 = await nr()
+      await db.exec('DROP TRIGGER zz_pierde_rand ON public.ctc_documente_carte; DROP FUNCTION public.zz_pierde_rand();')
+      const k2 = await ca(db, 'EDITOR', COMPL(carte))
+      return { aplicat: true, carte, n0, k, n1, k2, n2: await nr() }
+    } finally { await db.close() }
+  }
+  const o = await probaL12(MIG)
+  ok(o.aplicat && o.carte > 0 && o.n0.n === 0 && o.k.code === 'P0001' && /nu a putut scrie toate pozițiile cerute/.test(o.k.message) && o.n1.n === 0 && o.n1.gen === 0,
+    `L12 original: completarea cu un rând înghițit de trigger = P0001, NIMIC scris (nici poziția generală, care trecea de trigger): ${o.aplicat ? JSON.stringify({ k: o.k.code, dupa: o.n1 }) : o.eroare}`)
+  ok(o.aplicat && o.k2.rows?.[0]?.r?.inserate === 2 && o.n2.n === 2 && o.n2.gen === 1, `L12 original, martor: fără trigger aceeași completare trece (2 inserate): ${o.aplicat ? JSON.stringify({ r: o.k2.rows?.[0]?.r ?? o.k2, dupa: o.n2 }) : o.eroare}`)
+  let m
+  try { m = await probaL12(FARA_POST(aplica(MIG, [[RAISE_L12, '    NULL;\n']]))) } catch (e) { m = { aplicat: false, eroare: e.message } }
+  ok(m.aplicat && m.k.rows?.[0]?.r?.inserate === 1 && m.n1.n === 1 && m.n1.gen === 1,
+    `mutant fără RAISE-ul L12: ACELAȘI caz = „succes” parțial (inserate 1, poziția generală rămâne scrisă, cea pe tronson lipsește tăcut) → prins: ${m.aplicat ? JSON.stringify({ k: m.k.rows?.[0]?.r ?? m.k.code, dupa: m.n1 }) : m.eroare}`)
 }
 console.log('   structurali (cu postcondiții: aplicarea e refuzată, nimic schimbat)')
 for (const [eticheta, inl, re] of [
