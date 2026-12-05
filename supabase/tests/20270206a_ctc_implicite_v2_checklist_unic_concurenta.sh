@@ -33,6 +33,12 @@
 #   c_direct_dublu     A: inserarea DIRECTĂ a poziției X pe C4 NECOMISĂ. B: aceeași poziție X → AȘTEAPTĂ. A ROLLBACK → B 00000 (rândul lui B rămâne singur).
 #   c_acces_retras     A: completarea lui C5 NECOMISĂ (ED). B: aceeași completare pe C5 (ED) → AȘTEAPTĂ cartea. C: ED restrâns la PX + COMMIT. A COMMIT →
 #                      B 42501 cu mesajul generic (FINAL / handlerul reverifică accesul), niciun rând al lui B; rândurile lui A (scrise cu acces) rămân.
+#   c_lock_carte_vs_direct (review r1 P1-2) A: cartea C6 ținută FOR NO KEY UPDATE NECOMIS (lock-ul RPC-ului, pasul de dinaintea INSERT-ului). B (ED2):
+#                      inserarea DIRECTĂ a poziției generale pe C6 → NU așteaptă (verificarea FK ia KEY SHARE, compatibil cu NO KEY UPDATE) → 00000, COMMIT.
+#                      A: completarea C6 în aceeași tranzacție → inserate 2 (poziția lui B deja există), fără deadlock; A COMMIT → 3 rânduri, fără dubluri.
+#                      Martorul negativ: cu FOR UPDATE în loc, B ar aștepta cartea și RPC-ul lui A ar aștepta intrarea lui B din index (ciclu).
+#   c_template_vs_rpc  (review r1 P1-1) A: completarea lui C1 NECOMISĂ (ține pozițiile template-ului FOR SHARE). B: UPDATE pe poziția repetabilă (repetabil = false)
+#                      → AȘTEAPTĂ (FOR SHARE blochează UPDATE-ul). A COMMIT → B 00000; rândurile lui A sunt cele validate (3), consistente cu poziția de atunci.
 #   c_creare_v2        (sanity pe PG17 real) ED creează o carte pe transgaz v1 prin fn_ctc_carte_creeaza → configurația din implicitele v2 (intercalate),
 #                      motivul „… (implicite v2)”, implicite_versiune 2.
 set -u
@@ -367,6 +373,34 @@ echo "c_acces_retras: A completeaza C5 NECOMIS (ED); B aceeasi completare pe C5 
   inchideA
   astept '3|0' "$(q "SELECT (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C5) || '|' || $(dubluri $C5)")" "randurile lui A (scrise cu acces) raman; nimic de la B"
   q "DELETE FROM public.executie_acces_proiect WHERE profile_id = '$U_ED';" > /dev/null; ok $? "contul redevine nerestrans"
+}
+
+# ── c_lock_carte_vs_direct ──
+echo "c_lock_carte_vs_direct: A tine C6 FOR NO KEY UPDATE NECOMIS (lock-ul RPC-ului); B insereaza DIRECT pozitia generala → NU asteapta; A completeaza C6 → 2 inserate, fara deadlock"
+{
+  deschideA
+  pasA L1a "BEGIN;" "SELECT id FROM public.ctc_carti WHERE id = $C6 FOR NO KEY UPDATE;"; astept 00000 "$A_STARE" "A: cartea C6 FOR NO KEY UPDATE, NECOMISA"
+  pornesteB l1 "$(ca $U_ED2)" "$(direct_sql $C6)"
+  asteaptaBtoate; rezB l1; astept 00000 "$B_STARE" "B: inserarea directa trece FARA sa astepte cartea (FK = KEY SHARE, compatibil cu NO KEY UPDATE)"
+  pasA L1b "$(ca $U_ED)" "$(compl_sql $C6)"; astept 00000 "$A_STARE" "A: completarea C6 in aceeasi tranzactie, fara deadlock"
+  contine '2|3' "$(tail -n 1 "$A_OUT" | tr -d ' ')" "A: 2 inserate (pozitia lui B exista), 3 existente"
+  pasA L1c "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  inchideA
+  astept '3|0' "$(q "SELECT (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C6) || '|' || $(dubluri $C6)")" "3 randuri pe C6, fara dubluri"
+}
+
+# ── c_template_vs_rpc ──
+echo "c_template_vs_rpc: A completeaza C1 NECOMIS (pozitiile template-ului FOR SHARE); B modifica pozitia repetabila → asteapta; A COMMIT → B trece; randurile lui A = cele validate"
+{
+  deschideA
+  pasA T1a "BEGIN;" "$(ca $U_ED)" "$(compl_sql $C1)"; astept 00000 "$A_STARE" "A: completarea C1, NECOMISA (pozitiile sursa FOR SHARE)"
+  pornesteB t1 "" "UPDATE public.ctc_template_pozitii SET repetabil = false WHERE id = $PT;"
+  bariera 1
+  pasA T1b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaBtoate; rezB t1; astept 00000 "$B_STARE" "B: modificarea pozitiei trece DUPA COMMIT-ul lui A"
+  inchideA
+  astept '3|1' "$(q "SELECT (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C1) || '|' || (SELECT count(*) FROM public.ctc_documente_carte WHERE carte_id = $C1 AND template_pozitie_id = $PT AND tronson = 'T1')")" "randurile lui A = cele 3 validate (pozitia pe T1 inclusa)"
+  q "UPDATE public.ctc_template_pozitii SET repetabil = true WHERE id = $PT;" > /dev/null; ok $? "pozitia redevine repetabila"
 }
 
 # ── c_creare_v2 (sanity pe PG17 real) ──
