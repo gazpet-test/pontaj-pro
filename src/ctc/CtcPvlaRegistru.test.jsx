@@ -119,10 +119,11 @@ const baza = ({ scriere = true, roluri = { proiect: true, scriere: true, ctc: tr
   if (nume === 'fn_ctc_pvla_registru_optiuni') return { data: OPT, error: null, status: 200 }
   if (nume === 'fn_ctc_drept') return { data: args.p_scriere ? scriere : true, error: null, status: 200 }
   if (nume === 'fn_ctc_pvla_rolurile_mele') return { data: roluri, error: null, status: 200 }
-  if (nume === 'fn_ctc_pvla_ciorna_salveaza') return { data: { id: 42, versiune: 1, stare: 'ciorna' }, error: null, status: 200 }
-  if (nume === 'fn_ctc_pvla_verifica') return { data: { id: args.p_pvla, versiune: 3, stare: 'verificata', amprenta: 'ab'.repeat(16) }, error: null, status: 200 }
+  // răspunsurile conforme contractului (rândul întors de RPC): id-ul și versiunea cererii, starea rezultată
+  if (nume === 'fn_ctc_pvla_ciorna_salveaza') return { data: { id: args.p_pvla ?? 42, versiune: (args.p_versiune_citita ?? 0) + 1, stare: 'ciorna' }, error: null, status: 200 }
+  if (nume === 'fn_ctc_pvla_verifica') return { data: { id: args.p_pvla, versiune: args.p_versiune_citita + 1, stare: 'verificata', amprenta: 'ab'.repeat(16) }, error: null, status: 200 }
   if (nume === 'fn_ctc_pvla_serie_pornire') return { data: { id: 1, ultimul_pe_hartie: args.p_ultimul_numar, sufix_tiparit: 'A' }, error: null, status: 200 }
-  if (nume === 'fn_ctc_pvla_sablon_decide') return { data: { id: args.p_sablon, stare: 'aprobat_ctc_rte' }, error: null, status: 200 }
+  if (nume === 'fn_ctc_pvla_sablon_decide') return { data: { id: args.p_sablon, versiune: 1, stare: { confirma_rte: 'aprobat_ctc_rte', aproba: 'aprobat', respinge: 'respins' }[args.p_pas] }, error: null, status: 200 }
   return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
 }
 const pregateste = (o = {}) => {
@@ -225,6 +226,21 @@ dom('CtcPvlaRegistru (S4b)', () => {
     expect(m.text()).toContain('Acțiuni de lămurit')
     expect(fals.rpc.filter(([n]) => n === 'fn_ctc_pvla_verifica').length).toBe(1)
     expect(Object.keys(m.j.window.localStorage).some(k => k.startsWith('ctc_pvla_registru_intentie:'))).toBe(true)
+  })
+  it(numeDom('recitirea cu rolurile neconforme (null) ASCUNDE acțiunile active dinainte (datele vechi rămân vizibile, cu avertisment)'), async () => {
+    pregateste({ pvuri: [PV_CIORNA] })
+    const real = fals.rpcRaspuns
+    const m = await monteaza(<CtcPvlaRegistru />)
+    await alegeCartea(m)
+    expect(m.butoane('PV nou').length).toBe(1); expect(m.butoane('Verifică').length).toBe(1)
+    fals.rpcRaspuns = (n, a) => (n === 'fn_ctc_pvla_rolurile_mele' ? { data: null, error: null, status: 200 } : real(n, a))
+    await m.apasa(m.butoane('Recitește')[0])
+    expect(m.text()).toContain('Recitirea a eșuat')
+    expect(m.text()).toContain('Lansarea conductei în șanț')
+    expect(m.butoane('PV nou').length + m.butoane('Verifică').length + m.butoane('Decide').length).toBe(0)
+    fals.rpcRaspuns = real
+    await m.apasa(m.butoane('Recitește')[0])
+    expect(m.butoane('PV nou').length).toBe(1)
   })
   it(numeDom('rolurile într-o formă neconformă (null) = eroare vizibilă, nu „doar citire” și nu acțiuni'), async () => {
     pregateste({ pvuri: [PV_CIORNA] })

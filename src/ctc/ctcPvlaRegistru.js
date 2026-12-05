@@ -136,7 +136,10 @@ export function payloadCiorna(f, { optiuni, carte, pv = null, pasi = [], unitati
   // localizarea: toate segmentele; fără segmente = NULL (ștearsă) — DOAR dacă PV-ul nu are un sector de alt tip (punct / obiect / ca în document), care se păstrează
   const localizare = sect.segmente.length ? { tip: 'interval', segmente: sect.segmente } : null
   const pastreazaLocalizarea = !sect.segmente.length && !!localizareNereprezentata(pv?.localizare)
+  // cantitățile pe care formularul NU le reprezintă (nr_curbe, L_tub_m, pas_distantiere_m …, după fază) se PĂSTREAZĂ din PV (cheia `cantitati` prezentă înlocuiește
+  // tot obiectul pe server, L12); la fel semnatarii aleși pe alte roluri decât CTC
   const cantitati = {}
+  for (const [k, v] of Object.entries(pv?.cantitati && typeof pv.cantitati === 'object' && !Array.isArray(pv.cantitati) ? pv.cantitati : {})) if (k !== 'L_m' && k !== 'N_suduri') cantitati[k] = v
   const L = numarOptional(f.L_m, 2, 'Lungimea L (m)')
   if (L.eroare) return { eroare: L.eroare }
   if (L.valoare != null) cantitati.L_m = L.valoare
@@ -180,7 +183,8 @@ export function payloadCiorna(f, { optiuni, carte, pv = null, pasi = [], unitati
     unitate_id: Number(u.id), lant: pas.lant, faza_cod: pas.faza_cod, obiect: pas.obiect,
     data_inceput: di || null, data_sfarsit: ds || null, localizare, cantitati, teava, planse: planse.length ? planse : null,
     proiect_nr: pn.valoare, proiectant_participare: f.proiectant_participare, observatii: obs || null,
-    semnatari_alesi: ctcAles ? { ctc: ctcAles } : {}, suduri: s.suduri,
+    semnatari_alesi: { ...(pv?.semnatari_alesi && typeof pv.semnatari_alesi === 'object' && !Array.isArray(pv.semnatari_alesi) ? Object.fromEntries(Object.entries(pv.semnatari_alesi).filter(([k]) => k !== 'ctc')) : {}),
+      ...(ctcAles ? { ctc: ctcAles } : {}) }, suduri: s.suduri,
   }
   if (pastreazaLocalizarea) delete date.localizare
   for (const k of Object.keys(date)) if (!optiuni.campuri_ciorna.includes(k) || !CAMPURI_FORMULAR_CIORNA.includes(k)) return { eroare: `Câmp necunoscut registrului: ${k}.` }
@@ -318,53 +322,57 @@ export function stareaSeriei({ reguli, serii, continuari, volum = 'conducta' }) 
 }
 
 // ── argumentele RPC-urilor: O SINGURĂ formă pe operație, folosită și la retrimitere (aceeași cerere pe aceeași cheie) ──
-// valid(data): forma răspunsului cerută de contract (rândul întors de RPC / manifestul jsonb), verificată cu hasOwn pe câmpurile obligatorii; un răspuns fără
+// valid(data, payload): forma răspunsului cerută de contract (rândul întors de RPC / manifestul jsonb), verificată cu hasOwn pe câmpurile obligatorii, cu starea
+// din lista PERMISĂ pentru operație (nu orice string) și, unde cererea o determină (pasul D12), cu rezultatul AȘTEPTAT pentru cererea trimisă; un răspuns fără
 // eroare care NU trece = rezultat necunoscut (controlerul păstrează cheia), nu succes (L05 / L18)
-const are = (o, k) => o != null && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k)
+const are = (o, k) => o != null && typeof o === 'object' && !Array.isArray(o) && Object.prototype.hasOwnProperty.call(o, k)
+const obiect = (o) => o != null && typeof o === 'object' && !Array.isArray(o)
 const intreg = (v) => Number.isInteger(v)
-const rand = (d, stare = null) => are(d, 'id') && intreg(d.id) && are(d, 'stare') && typeof d.stare === 'string' && (stare == null ? true : d.stare === stare)
-const randVersionat = (d, stare = null) => rand(d, stare) && are(d, 'versiune') && intreg(d.versiune)
+const rand = (d, stari) => are(d, 'id') && intreg(d.id) && are(d, 'stare') && typeof d.stare === 'string' && (Array.isArray(stari) ? stari : [stari]).includes(d.stare)
+const randVersionat = (d, stari) => rand(d, stari) && are(d, 'versiune') && intreg(d.versiune)
 const manifestPv = (m) => are(m, 'pvla_id') && intreg(m.pvla_id) && are(m, 'document_id') && intreg(m.document_id) && are(m, 'numar_afisat') && (m.numar_afisat === null || typeof m.numar_afisat === 'string')
-  && are(m, 'campuri') && m.campuri != null && typeof m.campuri === 'object'
+  && are(m, 'campuri') && obiect(m.campuri) && are(m, 'semnatari') && obiect(m.semnatari)
+// starea în care ajunge șablonul după pasul cerut (D12; aceeași hartă ca sablon_tranzitii: propus → aprobat_ctc_rte / respins, aprobat_ctc_rte → aprobat / respins)
+export const STARE_DUPA_PAS = { confirma_rte: 'aprobat_ctc_rte', aproba: 'aprobat', respinge: 'respins' }
 export const OPERATII_REG = {
   ciorna_salveaza: { rpc: 'fn_ctc_pvla_ciorna_salveaza', args: (i, p) => ({ p_cheie: i.cheie, p_carte: p.carte, p_pvla: p.pvla, p_versiune_citita: p.versiune_citita, p_date: p.date }),
-    valid: (d) => randVersionat(d, 'ciorna'),
+    valid: (d, p) => randVersionat(d, 'ciorna') && (p?.pvla == null || d.id === Number(p.pvla)) && (p?.versiune_citita == null || d.versiune > Number(p.versiune_citita)),
     succes: (d) => `✓ Ciorna PV a fost salvată (v${d?.versiune ?? '?'}); urmează verificarea CTC.`, eticheta: (p) => (p?.pvla ? `ciorna PV #${p.pvla}` : 'ciornă PV nouă') },
   ciorna_abandoneaza: { rpc: 'fn_ctc_pvla_ciorna_abandoneaza', args: (i, p) => ({ p_cheie: i.cheie, p_pvla: p.pvla, p_versiune_citita: p.versiune_citita, p_motiv: p.motiv }),
-    valid: (d) => randVersionat(d, 'abandonata'),
+    valid: (d, p) => randVersionat(d, 'abandonata') && d.id === Number(p?.pvla),
     succes: () => '✓ Ciorna a fost abandonată (rămâne în istoric).', eticheta: (p) => `abandonul PV #${p?.pvla}` },
   verifica: { rpc: 'fn_ctc_pvla_verifica', args: (i, p) => ({ p_cheie: i.cheie, p_pvla: p.pvla, p_versiune_citita: p.versiune_citita }),
-    valid: (d) => randVersionat(d, 'verificata') && are(d, 'amprenta') && typeof d.amprenta === 'string',
+    valid: (d, p) => randVersionat(d, 'verificata') && d.id === Number(p?.pvla) && are(d, 'amprenta') && typeof d.amprenta === 'string' && /^[0-9a-f]{32}$/.test(d.amprenta),
     succes: (d) => `✓ PV-ul e verificat de CTC (v${d?.versiune ?? '?'}): semnatarii și textul sunt fixate; se poate tipări.`, eticheta: (p) => `verificarea PV #${p?.pvla}` },
   tipareste: { rpc: 'fn_ctc_pvla_tipareste', args: (i, p) => ({ p_cheie: i.cheie, p_pvla: p.pvla }),
-    valid: (d) => manifestPv(d),
+    valid: (d, p) => manifestPv(d) && d.pvla_id === Number(p?.pvla),
     succes: (d) => `✓ PV-ul a fost tipărit: nr. ${d?.numar_afisat ?? '(fără număr)'} (documentul #${d?.document_id ?? '?'}).`, eticheta: (p) => `tipărirea PV #${p?.pvla}` },
   pachet_creeaza: { rpc: 'fn_ctc_pvla_pachet_creeaza', args: (i, p) => ({ p_cheie: i.cheie, p_carte: p.carte, p_unitate: p.unitate, p_data: p.data, p_localizare: p.localizare }),
     valid: (d) => randVersionat(d, 'deschis'),
     succes: (d) => `✓ Pachetul zilei #${d?.id ?? '?'} e deschis.`, eticheta: (p) => `pachetul zilei ${p?.data || ''}` },
   pachet_membru: { rpc: 'fn_ctc_pvla_pachet_membru', args: (i, p) => ({ p_cheie: i.cheie, p_pvla: p.pvla, p_versiune_citita: p.versiune_citita, p_pachet: p.pachet }),
-    valid: (d) => randVersionat(d) && are(d, 'pachet_id') && (d.pachet_id === null || intreg(d.pachet_id)),
+    valid: (d, p) => randVersionat(d, ['ciorna', 'verificata']) && d.id === Number(p?.pvla) && are(d, 'pachet_id') && (p?.pachet == null ? d.pachet_id === null : d.pachet_id === Number(p.pachet)),
     succes: (d) => (d?.pachet_id ? `✓ PV-ul e în pachetul #${d.pachet_id}.` : '✓ PV-ul a ieșit din pachet.'), eticheta: (p) => `PV #${p?.pvla} ${p?.pachet ? 'în pachetul #' + p.pachet : 'scos din pachet'}` },
   pachet_tipareste: { rpc: 'fn_ctc_pvla_pachet_tipareste', args: (i, p) => ({ p_cheie: i.cheie, p_pachet: p.pachet }),
-    valid: (d) => are(d, 'pachet_id') && intreg(d.pachet_id) && Array.isArray(d.pvuri) && d.pvuri.length > 0 && d.pvuri.every(manifestPv),
+    valid: (d, p) => are(d, 'pachet_id') && intreg(d.pachet_id) && d.pachet_id === Number(p?.pachet) && Array.isArray(d.pvuri) && d.pvuri.length > 0 && d.pvuri.every(manifestPv),
     succes: (d) => `✓ Pachetul a fost tipărit: ${(d?.pvuri || []).map(x => x.numar_afisat ?? '(fără număr)').join(', ') || '?'}.`, eticheta: (p) => `tipărirea pachetului #${p?.pachet}` },
   pachet_abandoneaza: { rpc: 'fn_ctc_pvla_pachet_abandoneaza', args: (i, p) => ({ p_cheie: i.cheie, p_pachet: p.pachet, p_versiune_citita: p.versiune_citita, p_motiv: p.motiv }),
-    valid: (d) => randVersionat(d, 'abandonat'),
+    valid: (d, p) => randVersionat(d, 'abandonat') && d.id === Number(p?.pachet),
     succes: () => '✓ Pachetul a fost abandonat; PV-urile lui rămân ciorne libere.', eticheta: (p) => `abandonul pachetului #${p?.pachet}` },
   semnatar_extern_adauga: { rpc: 'fn_ctc_pvla_semnatar_extern_adauga', args: (i, p) => ({ p_cheie: i.cheie, p_carte: p.carte, p_rol: p.rol, p_volum: p.volum, p_nume: p.nume, p_de_la: p.de_la, p_pana_la: p.pana_la, p_motiv: p.motiv }),
     valid: (d) => rand(d, 'activa'),
     succes: () => '✓ Semnatarul extern a fost adăugat.', eticheta: (p) => `semnatar extern (${p?.rol || ''})` },
   semnatar_extern_retrage: { rpc: 'fn_ctc_pvla_semnatar_extern_retrage', args: (i, p) => ({ p_cheie: i.cheie, p_semnatar: p.semnatar, p_motiv: p.motiv }),
-    valid: (d) => rand(d, 'retrasa'),
+    valid: (d, p) => rand(d, 'retrasa') && d.id === Number(p?.semnatar),
     succes: () => '✓ Semnatarul extern a fost retras.', eticheta: (p) => `retragerea semnatarului #${p?.semnatar}` },
   sablon_propune: { rpc: 'fn_ctc_pvla_sablon_propune', args: (i, p) => ({ p_cheie: i.cheie, p_carte: p.carte, p_cale: p.cale, p_sha256: p.sha256, p_cu_proiectant: p.cu_proiectant, p_motiv: p.motiv }),
     valid: (d) => randVersionat(d, 'propus'),
     succes: (d) => `✓ Șablonul a fost propus (v${d?.versiune ?? '?'}); urmează confirmarea RTE.`, eticheta: (p) => `șablon ${p?.cu_proiectant ? 'cu' : 'fără'} proiectant` },
   sablon_decide: { rpc: 'fn_ctc_pvla_sablon_decide', args: (i, p) => ({ p_cheie: i.cheie, p_sablon: p.sablon, p_stare_citita: p.stare_citita, p_pas: p.pas, p_motiv: p.motiv }),
-    valid: (d) => rand(d) && d.stare !== 'propus',
+    valid: (d, p) => randVersionat(d, STARE_DUPA_PAS[p?.pas] || []) && d.id === Number(p?.sablon),
     succes: (d) => `✓ Șablonul e acum: ${d?.stare ?? '?'}.`, eticheta: (p) => `decizie pe șablon (${p?.pas || ''})` },
   serie_pornire: { rpc: 'fn_ctc_pvla_serie_pornire', args: (i, p) => ({ p_cheie: i.cheie, p_carte: p.carte, p_volum: p.volum, p_serie_istorica: p.serie_istorica, p_ultimul_numar: p.ultimul_numar, p_forma_canonica: p.forma_canonica, p_motiv: p.motiv }),
-    valid: (d) => are(d, 'id') && intreg(d.id) && are(d, 'ultimul_pe_hartie') && intreg(d.ultimul_pe_hartie) && are(d, 'sufix_tiparit') && typeof d.sufix_tiparit === 'string',
+    valid: (d, p) => are(d, 'id') && intreg(d.id) && are(d, 'ultimul_pe_hartie') && intreg(d.ultimul_pe_hartie) && d.ultimul_pe_hartie === Number(p?.ultimul_numar) && are(d, 'sufix_tiparit') && typeof d.sufix_tiparit === 'string',
     succes: (d) => `✓ Seria pornește de la ${d?.ultimul_pe_hartie ?? '?'}${d?.sufix_tiparit ?? ''}: următorul PV primește ${(d?.ultimul_pe_hartie ?? 0) + 1}${d?.sufix_tiparit ?? ''}.`, eticheta: (p) => `pornirea seriei de la ${p?.ultimul_numar}` },
 }
 export const argumenteOperatieReg = (i) => OPERATII_REG[i.operatie].args(i, i.payload)

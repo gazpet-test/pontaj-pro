@@ -31,7 +31,7 @@ export const MESAJ_INCOMPLET = 'Serverul a răspuns fără eroare, dar fără r�
 //   încărcarea nu mai e cea curentă: demontare / recitire nouă → citirile pe pagini se opresc, L24)
 // registru = creeazaRegistruIntentii(storage, PREFIX_PVLA) · cont = contul sesiunii la crearea controlerului · contCurent() → Promise<contul de acum>
 // blocheaza(nume, fn) → rulat EXCLUSIV pe nume între taburi · cheieNoua() → UUID · domeniu = id-ul cărții
-// Operația poate avea valid(data) → boolean: un răspuns FĂRĂ eroare care nu trece validarea (rândul / manifestul cerut de contract lipsește) NU e succes, ci
+// Operația poate avea valid(data, payload) → boolean: un răspuns FĂRĂ eroare care nu trece validarea (rândul / manifestul cerut de contract lipsește) NU e succes, ci
 //   rezultat NECUNOSCUT (L05 / L18): cheia rămâne, formularul se îngheață, retrimiterea e identică. Fără valid, orice răspuns fără eroare = succes (S4a, ca azi).
 // S4b (fila „📝 PVLA”, registrul PVLA) refolosește ACELAȘI controler cu tabela ei de operații: operatii (harta rpc / args / succes / eticheta / valid), prefix
 // (spațiul registrului local și al lacătelor — separat de al catalogului, ca intențiile să nu se amestece), argumente(intenție), mesajRefuz(eroare),
@@ -71,7 +71,9 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
     } catch (e) {
       if (ep !== epoca || t !== genIncarcare) return 'depasit'
       const c = clasificaEroare(e)
-      if (st.date && c.tip === 'eroare') { st.avertisment = 'Recitirea a eșuat (' + (e?.message || 'eroare') + '): datele afișate pot fi vechi.'; emite(); return 'recitire_esuata' }
+      // recitire eșuată: datele vechi rămân VIZIBILE cu avertisment, dar drepturile / rolurile citite atunci NU mai sunt de încredere (fail-closed, L18):
+      // componenta ascunde acțiunile cât st.avertisment e setat; o recitire reușită îl șterge
+      if (st.date && c.tip === 'eroare') { st.avertisment = 'Recitirea a eșuat (' + (e?.message || 'eroare') + '): datele afișate pot fi vechi; acțiunile sunt oprite până la o recitire reușită.'; emite(); return 'recitire_esuata' }
       st.date = null; st.deLamurit = []
       st.stare = c.tip
       st.mesaj = c.tip === 'neactivat' ? mesajNeactiv : c.tip === 'fara_drept' ? MESAJ_FARA_DREPT : 'Datele nu au putut fi încărcate: ' + (e?.message || 'eroare necunoscută')
@@ -157,7 +159,7 @@ export function creeazaControlerPvla({ domeniu, cont, registru, rpc, citeste, ch
         try { res = await rpc(operatii[intentie.operatie].rpc, argumente(intentie)) } catch (e) { res = { error: { message: e?.message || 'rețea' } } }
         let err = res?.error ? { ...res.error, status: res.status } : null
         // L05 / L18: fără eroare, dar fără forma cerută de contract (rândul / manifestul) = NECUNOSCUT, nu succes; nimic scos din registrul local
-        const incomplet = !err && typeof operatii[intentie.operatie].valid === 'function' && !operatii[intentie.operatie].valid(res?.data)
+        const incomplet = !err && typeof operatii[intentie.operatie].valid === 'function' && !operatii[intentie.operatie].valid(res?.data, intentie.payload)
         if (incomplet) err = { code: 'RASPUNS_INCOMPLET', message: 'răspunsul serverului nu are forma contractului', status: res?.status }
         const dec = incomplet ? { actiune: 'pastreaza', tip: 'necunoscut' } : deciziePvla(err, { trimisaAnterior: retrimitere })
         let avert = ''

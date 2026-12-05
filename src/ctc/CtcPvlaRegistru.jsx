@@ -323,7 +323,8 @@ function RegistruCarte({ cont, showToast, carte }) {
   if (st.stare === 'incarc') return <section style={{ ...sectiune, color: G.muted, fontSize: 12.5 }}>Se încarcă registrul PVLA al cărții…</section>
   if (st.stare !== 'gata') return <section style={{ ...sectiune, color: st.stare === 'eroare' ? G.red : G.yellow, fontSize: 12.5 }}>📝 {st.mesaj}</section>
   const o = d.optiuni, ro = d.roluri || {}
-  const poateScrie = d.poateScrie === true && !!cont && d.areConfiguratie && ro.proiect === true
+  // L18 (fail-closed): după o recitire eșuată / neconformă (st.avertisment) drepturile și rolurile citite anterior nu mai sunt de încredere → acțiunile se ascund
+  const poateScrie = d.poateScrie === true && !!cont && d.areConfiguratie && ro.proiect === true && !st.avertisment
   const eCtc = poateScrie && ro.ctc === true
   const m = st.modal
   const ocupat = st.ocupat || !!m
@@ -396,7 +397,7 @@ function RegistruCarte({ cont, showToast, carte }) {
                   <td style={td}>{s.cale}<div style={{ fontSize: 11, color: G.muted, fontFamily: 'monospace' }}>{String(s.sha256).slice(0, 16)}…</div></td>
                   <td style={td}><Chip text={etichetaS4a(ETICHETE_STARE_TEXT, s.stare)} c={CULOARE_STARE_TEXT[s.stare] || 'muted'} /></td>
                   <td style={{ ...td, color: G.muted }}>{s.motiv}{s.motiv_respingere ? ` · respins: ${s.motiv_respingere}` : ''}</td>
-                  <td style={td}>{pasiD.length > 0 && cont && <button onClick={() => ctrl.deschide('sablon_decide', s)} disabled={ocupat} style={btnMic(G.green)}>⚖️ Decide</button>}</td>
+                  <td style={td}>{pasiD.length > 0 && cont && !st.avertisment && <button onClick={() => ctrl.deschide('sablon_decide', s)} disabled={ocupat} style={btnMic(G.green)}>⚖️ Decide</button>}</td>
                 </tr>)
             })}</tbody>
           </table>)}

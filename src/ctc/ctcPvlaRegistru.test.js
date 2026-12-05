@@ -139,23 +139,56 @@ describe('celelalte acțiuni: o singură formă a cererii', () => {
     expect(pasiSablon({ stare: 'propus' }, { rte: true }, { ...OPT, sablon_tranzitii: ['propus>aprobat_ctc_rte', 'aprobat_ctc_rte>aprobat', 'aprobat>inlocuit'] })).toEqual(['confirma_rte'])
     expect(pasiSablon({ stare: 'propus' }, { rte: true }, null)).toEqual([])
   })
-  it('valid(data) pe fiecare operație: rândul / manifestul contractului; null / {} / câmpuri lipsă = nevalid (succesul nu e dovedit)', () => {
+  it('valid(data, payload) pe fiecare operație: rândul / manifestul contractului, starea din lista permisă, id-ul / rezultatul cererii trimise; null / {} / câmpuri lipsă / stare străină = nevalid', () => {
+    // [răspunsul bun, payload-ul cererii]
     const BUN = {
-      ciorna_salveaza: { id: 42, versiune: 1, stare: 'ciorna' }, ciorna_abandoneaza: { id: 42, versiune: 2, stare: 'abandonata' }, verifica: { id: 42, versiune: 2, stare: 'verificata', amprenta: 'ab'.repeat(16) },
-      tipareste: { pvla_id: 42, document_id: 90, numar_afisat: '721A', campuri: {}, semnatari: {} }, pachet_creeaza: { id: 9, versiune: 1, stare: 'deschis' },
-      pachet_membru: { id: 42, versiune: 2, stare: 'ciorna', pachet_id: 9 }, pachet_tipareste: { pachet_id: 9, versiune: 2, pvuri: [{ pvla_id: 42, document_id: 90, numar_afisat: null, campuri: {} }] },
-      pachet_abandoneaza: { id: 9, versiune: 2, stare: 'abandonat' }, semnatar_extern_adauga: { id: 3, stare: 'activa' }, semnatar_extern_retrage: { id: 3, stare: 'retrasa' },
-      sablon_propune: { id: 2, versiune: 1, stare: 'propus' }, sablon_decide: { id: 2, stare: 'aprobat_ctc_rte' }, serie_pornire: { id: 1, ultimul_pe_hartie: 720, sufix_tiparit: 'A' },
+      ciorna_salveaza: [{ id: 42, versiune: 1, stare: 'ciorna' }, { carte: 7, pvla: null, versiune_citita: null, date: {} }],
+      ciorna_abandoneaza: [{ id: 42, versiune: 2, stare: 'abandonata' }, { pvla: 42, versiune_citita: 1, motiv: 'x' }],
+      verifica: [{ id: 42, versiune: 2, stare: 'verificata', amprenta: 'ab'.repeat(16) }, { pvla: 42, versiune_citita: 1 }],
+      tipareste: [{ pvla_id: 42, document_id: 90, numar_afisat: '721A', campuri: {}, semnatari: {} }, { pvla: 42 }],
+      pachet_creeaza: [{ id: 9, versiune: 1, stare: 'deschis' }, { carte: 7, unitate: 5, data: '2026-05-15', localizare: null }],
+      pachet_membru: [{ id: 42, versiune: 2, stare: 'ciorna', pachet_id: 9 }, { pvla: 42, versiune_citita: 1, pachet: 9 }],
+      pachet_tipareste: [{ pachet_id: 9, versiune: 2, pvuri: [{ pvla_id: 42, document_id: 90, numar_afisat: null, campuri: {}, semnatari: {} }] }, { pachet: 9 }],
+      pachet_abandoneaza: [{ id: 9, versiune: 2, stare: 'abandonat' }, { pachet: 9, versiune_citita: 1, motiv: 'x' }],
+      semnatar_extern_adauga: [{ id: 3, stare: 'activa' }, { carte: 7, rol: 'diriginte' }],
+      semnatar_extern_retrage: [{ id: 3, stare: 'retrasa' }, { semnatar: 3, motiv: 'x' }],
+      sablon_propune: [{ id: 2, versiune: 1, stare: 'propus' }, { carte: 7 }],
+      sablon_decide: [{ id: 2, versiune: 2, stare: 'aprobat_ctc_rte' }, { sablon: 2, stare_citita: 'propus', pas: 'confirma_rte', motiv: null }],
+      serie_pornire: [{ id: 1, ultimul_pe_hartie: 720, sufix_tiparit: 'A' }, { carte: 7, ultimul_numar: 720 }],
     }
     expect(Object.keys(BUN).sort()).toEqual(Object.keys(OPERATII_REG).sort())
-    for (const [op, d] of Object.entries(BUN)) {
-      expect([op, OPERATII_REG[op].valid(d)]).toEqual([op, true])
-      expect([op, OPERATII_REG[op].valid(null)]).toEqual([op, false]); expect([op, OPERATII_REG[op].valid({})]).toEqual([op, false])
+    for (const [op, [d, p]] of Object.entries(BUN)) {
+      expect([op, OPERATII_REG[op].valid(d, p)]).toEqual([op, true])
+      expect([op, OPERATII_REG[op].valid(null, p)]).toEqual([op, false]); expect([op, OPERATII_REG[op].valid({}, p)]).toEqual([op, false])
+      expect([op, OPERATII_REG[op].valid([], p)]).toEqual([op, false])
+      if (Object.prototype.hasOwnProperty.call(d, 'stare')) expect([op, OPERATII_REG[op].valid({ ...d, stare: 'nonsense' }, p)]).toEqual([op, false])
     }
-    expect(OPERATII_REG.ciorna_salveaza.valid({ id: 42, versiune: 1, stare: 'verificata' })).toBe(false)
-    expect(OPERATII_REG.tipareste.valid({ pvla_id: 42, document_id: 90, campuri: {} })).toBe(false)
-    expect(OPERATII_REG.pachet_tipareste.valid({ pachet_id: 9, pvuri: [] })).toBe(false)
-    expect(OPERATII_REG.sablon_decide.valid({ id: 2, stare: 'propus' })).toBe(false)
+    // stare permisă dar NU cea cerută de pas; alt id decât cel cerut; manifest cu campuri listă; versiunea nu a crescut
+    expect(OPERATII_REG.sablon_decide.valid({ id: 2, versiune: 2, stare: 'respins' }, BUN.sablon_decide[1])).toBe(false)
+    expect(OPERATII_REG.sablon_decide.valid({ id: 2, versiune: 2, stare: 'aprobat_ctc_rte' }, { ...BUN.sablon_decide[1], pas: 'aproba' })).toBe(false)
+    expect(OPERATII_REG.sablon_decide.valid({ id: 2, stare: 'aprobat_ctc_rte' }, BUN.sablon_decide[1])).toBe(false)
+    expect(OPERATII_REG.sablon_decide.valid({ id: 3, versiune: 2, stare: 'aprobat_ctc_rte' }, BUN.sablon_decide[1])).toBe(false)
+    expect(OPERATII_REG.pachet_membru.valid({ id: 42, versiune: 2, stare: 'ciorna', pachet_id: 8 }, BUN.pachet_membru[1])).toBe(false)
+    expect(OPERATII_REG.pachet_membru.valid({ id: 42, versiune: 2, stare: 'ciorna', pachet_id: null }, { ...BUN.pachet_membru[1], pachet: null })).toBe(true)
+    expect(OPERATII_REG.tipareste.valid({ pvla_id: 42, document_id: 90, numar_afisat: '721A', campuri: [], semnatari: {} }, { pvla: 42 })).toBe(false)
+    expect(OPERATII_REG.tipareste.valid({ pvla_id: 43, document_id: 90, numar_afisat: '721A', campuri: {}, semnatari: {} }, { pvla: 42 })).toBe(false)
+    expect(OPERATII_REG.ciorna_salveaza.valid({ id: 42, versiune: 1, stare: 'verificata' }, BUN.ciorna_salveaza[1])).toBe(false)
+    expect(OPERATII_REG.ciorna_salveaza.valid({ id: 40, versiune: 3, stare: 'ciorna' }, { pvla: 40, versiune_citita: 3 })).toBe(false)
+    expect(OPERATII_REG.ciorna_salveaza.valid({ id: 40, versiune: 4, stare: 'ciorna' }, { pvla: 40, versiune_citita: 3 })).toBe(true)
+    expect(OPERATII_REG.verifica.valid({ id: 42, versiune: 2, stare: 'verificata', amprenta: 'nu-e-hex' }, BUN.verifica[1])).toBe(false)
+    expect(OPERATII_REG.pachet_tipareste.valid({ pachet_id: 9, pvuri: [] }, { pachet: 9 })).toBe(false)
+    expect(OPERATII_REG.serie_pornire.valid({ id: 1, ultimul_pe_hartie: 721, sufix_tiparit: 'A' }, BUN.serie_pornire[1])).toBe(false)
+  })
+  it('editarea păstrează cantitățile și semnatarii aleși pe care formularul nu îi reprezintă (nr_curbe, L_tub_m; sef_santier)', () => {
+    const pv = { id: 44, versiune: 1, unitate_id: 5, lant: 'fir_curent', faza_cod: 'LANSARE', obiect: 'conducta', localizare: null, cantitati: { L_m: 500, nr_curbe: 2, L_tub_m: 12.5 },
+      teava: null, proiectant_participare: 'necunoscut', semnatari_alesi: { ctc: '9202', sef_santier: '9204' } }
+    const f = formularCiornaDin(pv, { unitati: UNITATI, pasi: PASI })
+    const r = payloadCiorna({ ...f, L_m: '510' }, { optiuni: OPT, carte: 7, pv, pasi: PASI, unitati: UNITATI })
+    expect(r.payload.date.cantitati).toEqual({ nr_curbe: 2, L_tub_m: 12.5, L_m: 510 })
+    expect(r.payload.date.semnatari_alesi).toEqual({ sef_santier: '9204', ctc: '9202' })
+    const r2 = payloadCiorna({ ...f, L_m: '', ctc_ales: '' }, { optiuni: OPT, carte: 7, pv, pasi: PASI, unitati: UNITATI })
+    expect(r2.payload.date.cantitati).toEqual({ nr_curbe: 2, L_tub_m: 12.5 })
+    expect(r2.payload.date.semnatari_alesi).toEqual({ sef_santier: '9204' })
   })
   it('argumentele RPC-urilor = semnăturile din 20270205a (p_…), aceleași la retrimitere', () => {
     const i = (operatie, payload) => argumenteOperatieReg({ cheie: 'k', operatie, payload })
@@ -234,7 +267,7 @@ describe('controlerul S4a parametrizat cu tabela S4b (spațiul propriu al inten�
     expect(() => ctrl.deschide('reguli_noua')).toThrow(/necunoscută/)
   })
   it('răspuns fără eroare dar fără rândul contractului (data null / {} / stare greșită) = NECUNOSCUT: cheia rămâne, formularul înghețat, retrimiterea identică (L05 / L18)', async () => {
-    for (const data of [null, {}, { id: 40 }, { id: 40, versiune: 2, stare: 'ciorna' }]) {
+    for (const data of [null, {}, { id: 40 }, { id: 40, versiune: 2, stare: 'ciorna' }, { id: 41, versiune: 2, stare: 'verificata', amprenta: 'ab'.repeat(16) }, { id: 40, versiune: 2, stare: 'nonsense', amprenta: 'ab'.repeat(16) }]) {
       const storage = storageFals(), toasturi = [], apeluri = []
       let raspuns = { data, error: null, status: 200 }
       const ctrl = creeazaControlerPvla({
