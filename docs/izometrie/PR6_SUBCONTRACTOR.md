@@ -45,6 +45,14 @@ La „Creează pachetul integral”: cele două fișiere se încarcă în `izo-s
 Ordinea lock-urilor (L06, ca la crearea unui antet din client, E4 §7.4 / §10.5): proiectul FOR UPDATE → tronsonul FOR SHARE → advisory
 partajat (73010, proiect) → fluxul citit după advisory → cheia intenției → antetul → marcajul → rândurile.
 
+**Runda 8 — poarta E2 (închiderea citirilor)**: corpul funcției nu numește nicio funcție `fn_izo_*`, nici în comentarii. Poarta E2 de producție
+(corpul din 20261230a) pune TOATE funcțiile `public.fn_izo_*` ca ținte ale închiderii citirilor registrului; o funcție SECURITY DEFINER din afara
+`fn_izo_*` al cărei corp numește una e „citire nerevizuită” și înroșește porțile. Varianta r7 chema `fn_izo_lock_partajat` și a picat așa pe
+clona 176. Acum advisory-ul partajat se ia direct, cu exact protocolul acelei funcții: READ COMMITTED cerut (altfel 25001), cheia
+`(73010, proiect::integer)`, mod partajat. Corpul `fn_izo_lock_partajat` rămâne fixat prin md5 în PRE (o schimbare de protocol oprește aplicarea),
+iar proba PGlite compară lock-ul luat de RPC cu cel luat de funcția registrului (`pg_locks`). Poarta nu e modificată, funcția nu intră pe nicio
+listă de excepții și nu e redenumită `fn_izo_*`.
+
 Rezultatul: `{pachet_id, marcaj_id, nr_randuri, cod_document, cheie}`. Pachetul rămâne `draft` (starea „aprobat” se citește din marcaj;
 tabelul pachetelor e în perimetrul porților).
 
@@ -73,11 +81,12 @@ tabelul pachetelor e în perimetrul porților).
 - Runner: `scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale`; lista L15:
   `supabase/tests/20270207a_izometrie_subcontractor_pachet.l15.obiecte.tsv` (PG17; doar obiecte create, nimic pe `executie_*` / storage / `fn_izo_*`).
 - PRE: protocolul runnerului, coliziune, amprentele md5 ale callee-urilor (`fn_sud_drept`, `fn_sud_doc_fisier_ok`, `fn_sud_subcontr_marcheaza`,
-  `fn_izo_lock_partajat`) și ale triggerului de numerotare, triggerul exact (BEFORE INSERT pe rând, fără WHEN, activ), unicitatea
+  `fn_izo_lock_partajat` — protocolul lock-ului reprodus direct, nu chemată) și ale triggerului de numerotare, triggerul exact (BEFORE INSERT pe rând, fără WHEN, activ), unicitatea
   (proiect, număr, revizie) — în producție e INDEXUL unic `uq_pachete_lansare_doc`, nu o constrângere: PRE verifică în `pg_index` forma exactă
   (unic, btree, fără predicat / expresii / INCLUDE, cele 3 coloane în ordine, ASC, valid, imediat; numele nu contează, o constrângere UNIQUE
-  echivalentă e acceptată), coloanele folosite, porțile verzi. POST: corp / owner / DEFINER / search_path / ACL / RLS / politica exacte, cele 5 ștampile recalculate
-  (regula porților: funcția DEFINER scrie în tabelele E4 și cheamă `fn_izo_lock_partajat`), porțile verzi. Ștampilele nu se schimbă de fapt
+  echivalentă e acceptată), coloanele folosite, porțile verzi („nu sunt verzi inainte”). POST: corp / owner / DEFINER / search_path / ACL / RLS / politica exacte, cele 5 ștampile recalculate
+  (regula porților: funcția DEFINER scrie în tabelele E4 și ia lock-ul partajat al registrului), porțile verzi („nu sunt verzi dupa” — r8: mesajul
+  spune momentul, ca o probă pe clonă să arate dacă poarta era deja roșie). Ștampilele nu se schimbă de fapt
   (obiectele noi sunt în afara perimetrului amprentat — verificat cu porțile reale în proba PGlite).
 - Revenirea: `supabase/revenire/20270207a_…_ROLLBACK.sql`, plafon 2000, fără amprentă globală; verifică obiectele exacte (corpul, politica, structura
   tabelului — coloane / tipuri / implicite / constrângeri / un singur index / fără triggere, vederi, FK spre el, moșteniri — și ACL-urile complete,
@@ -92,13 +101,17 @@ tabelul pachetelor e în perimetrul porților).
 (`scripts/pglite/fixturi/fn_executie_assign_numar_document_clona.sql`). Dacă producția are alt corp, PRE refuză (fail-closed) — se verifică întâi
 pe clonă. **Runda 7**: proba pe clona 176 (manifest cu ROLLBACK) a picat pe garda veche, care căuta unicitatea în `pg_constraint`; fixtura PGlite
 o crease ca CONSTRAINT, de aceea testele treceau. Acum fixtura reproduce indexul real (`pg_get_indexdef` identic cu producția), iar testul
-arată că garda veche pică pe el.
+arată că garda veche pică pe el. **Runda 8**: după unicitate, proba a picat pe poarta E2 (vezi mai sus). Fixtura porților reale folosea corpul
+porții din 20261109b și n-avea `fn_izo_lock_partajat` în schemă, de aceea nu vedea refuzul; acum folosește corpul de producție (20261230a, md5
+`23da4c3c…` verificat) cu `fn_izo_lock_partajat` sub ștampile, iar testul vechi (d38faff3) pică pe ea cu exact mesajul clonei.
 
 ## Probe (locale, fără BD reală)
 
-- `node scripts/pglite/test_izometrie_subcontractor_local.mjs` — 89 de verificări (după review r1: + alt apelant CU drept pe aceeași cheie,
+- `node scripts/pglite/test_izometrie_subcontractor_local.mjs` — 94 de verificări (după review r1: + alt apelant CU drept pe aceeași cheie,
   + 11 abateri de structură / drepturi prinse de revenire înaintea DROP-ului, + 2 mutanți POST de structură; r7: fixtura = indexul unic real,
-  garda r6 pică pe el, 15 abateri ale indexului refuzate, constrângerea echivalentă acceptată): PRE (23 de refuzuri), aplicare / ROLLBACK / manifest L15 exact /
+  garda r6 pică pe el, 15 abateri ale indexului refuzate, constrângerea echivalentă acceptată; r8: poarta E2 de producție — forma r7 și un
+  nume `fn_izo_*` doar în comentariu o înroșesc, contractul r8 o lasă verde; lock-ul RPC-ului = lock-ul registrului în `pg_locks`;
+  REPEATABLE READ refuzat cu 25001): PRE (23 de refuzuri), aplicare / ROLLBACK / manifest L15 exact /
   revenire / re-aplicare / coliziune; drepturi (alt MP, fără drept, auth NULL, viewer, tronson inexistent); forma rândurilor; fișierele;
   identitatea (9 forme greșite + „există deja”); fluxul; mutanți comportamentali (fără garda de flux, fără prefix, fără „există deja”, fără
   zecimale, fără hash, trigger târziu care rescrie codul, numerotare schimbată); anon / service_role; succes + idempotență; RLS pe intenții;
@@ -136,11 +149,11 @@ ale producției nu sunt în schelet (le exercită dry-run-ul pe clonă); fără 
 | L12 | Rândurile: toate sau nimic; strict: date într-un „separator”, cantitate ambiguă, documente multiple = refuz; separatoarele goale numărate pe ecran. |
 | L13 | Regex ancorat `([0-9]{5})$` + comparație exactă cu forma completă; teste pozitive și negative. |
 | L14 | O tranzacție prin runner; PRE / POST; revenirea cu LOCK NOWAIT înaintea verificării „fără date”; apply → revenire → re-apply testat. |
-| L15 | Amprente md5 pe callee + trigger, triggerul exact, ACL / RLS / politică exacte în POST, listă L15 exactă, porți PRE / POST. |
+| L15 | Amprente md5 pe callee + trigger, triggerul exact, ACL / RLS / politică exacte în POST, listă L15 exactă, porți PRE / POST (testate cu corpul E2 de producție). Poarta nu e slăbită. |
 | L16 | Unicitatea antetului = indexul unic existent `uq_pachete_lansare_doc` (proiect, număr, revizie), verificat exact în PRE; cheia intenției = PK; marcajul = indexul activ existent. |
 | L17 | Lungimea: fără rotunjire tăcută (> 3 zecimale = refuz pe server și în ecran, cu rândul din Excel). |
 | L18 | Eroare ≠ gol: lista pachetelor / marcajelor arată eroarea, nu „niciun pachet”; statusurile RPC pe listă albă. |
-| L19 | Parserul și maparea rândurilor = o singură definiție (`src/lib/izoCentralizator.js`), folosită de ambele importuri; validările fișierelor = RPC-ul existent. |
+| L19 | Parserul și maparea rândurilor = o singură definiție (`src/lib/izoCentralizator.js`), folosită de ambele importuri; validările fișierelor = RPC-ul existent. r8: lock-ul partajat e reprodus (poarta E2 nu permite apelul); dublarea e acoperită de amprenta md5 a `fn_izo_lock_partajat` în PRE + test de paritate pe `pg_locks`. |
 | L20 | Testate căile legitime (cod cu / fără sufix, minuscule / spații, separator trimis) și refuzurile; retragerea marcajului după creare. |
 | L21 | n/a (fără AI) |
 | L22 | n/a (fără AI) |

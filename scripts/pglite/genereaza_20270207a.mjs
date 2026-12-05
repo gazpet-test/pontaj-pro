@@ -21,6 +21,8 @@ const DEP = [
   ['supabase/migrations/20270114a_izometrie_buletine_ndt.sql', 'fn_sud_drept', 'bigint,text', true],
   ['supabase/migrations/20270116a_izometrie_coordonate_clase_subcontr.sql', 'fn_sud_doc_fisier_ok', 'bigint,bigint,text', false],
   ['supabase/migrations/20270116a_izometrie_coordonate_clase_subcontr.sql', 'fn_sud_subcontr_marcheaza', 'bigint,text,integer,text,text,text,text,text,text,text,text', true],
+  // r8: nu mai e chemată (poarta E2 refuză un DEFINER din afara fn_izo_* care numește o fn_izo_*); corpul rămâne fixat ca PROTOCOL al lock-ului
+  // partajat (73010, proiect) pe care RPC-ul îl reproduce direct — o schimbare a protocolului în producție oprește aplicarea
   ['supabase/migrations/20261102a_izometrie_e2a_registru.sql', 'fn_izo_lock_partajat', 'bigint[]', false],
   ['scripts/pglite/fixturi/fn_executie_assign_numar_document_clona.sql', 'fn_executie_assign_numar_document', '', true],
 ]
@@ -44,11 +46,15 @@ if (!prolog.includes("'15000/session'") || !prolog.includes('AMPRENTA_GLOBALA_LI
 const s16 = read('supabase/migrations/20270116a_izometrie_coordonate_clase_subcontr.sql').split('  -- ștampilele porților Izometrie, CALCULATE')[1]
 const stampile = s16.slice(s16.indexOf("  EXECUTE format('COMMENT"), s16.indexOf('  -- IZO POST'))
 if ((stampile.match(/EXECUTE format\('COMMENT ON FUNCTION public\.fn_izo_porti_/g) || []).length !== 5) throw new Error('stampilele 20270116a')
-const poarta = `  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi: %', public.fn_izo_porti_lipsa();
+// r8: momentul (înainte / după) în mesaj — proba pe clonă trebuie să arate dacă poarta era deja roșie sau a înroșit-o migrarea
+const poarta = (moment) => `  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi ${moment}: %', public.fn_izo_porti_lipsa();
   END IF;\n`
 const contract = read('supabase/tests/20270207a_contract.sql')
 const corp = contract.split('AS $f$')[1].split('$f$;')[0]
+// r8: poarta E2 (închiderea citirilor, 20261230a) pune TOATE public.fn_izo_* ca ținte și caută numele în corpuri, inclusiv în comentarii;
+// un DEFINER din afara fn_izo_* care numește una e refuzat. Plasa locală (fără regex pe catalog): textul corpului nu conține „fn_izo_”.
+if (/fn_izo_/i.test(corp)) throw new Error('corpul RPC-ului numeste o functie fn_izo_* (poarta E2 il refuza)')
 export const MD5_CORP = md5(corp)
 // forma deparsată de PostgreSQL a tabelului din contract (aceeași pe PG17 / PG18; constrângerile NOT NULL ale PG18 — contype 'n' — excluse)
 const COLOANE_TABEL = 'cheie:uuid:true:,proiect_id:bigint:true:,tronson_id:bigint:true:,creat_de:uuid:true:,payload_sha256:text:true:,' +
@@ -156,13 +162,15 @@ const antet = `-- 20270207a_izometrie_subcontractor_pachet (PR6, D19, varianta A
 -- O SINGURĂ tranzacție prin runner (psql --single-transaction); fără BEGIN/COMMIT aici; fără date modificate la aplicare.
 -- PRE: protocolul runnerului (marcaj, plafon 15000 extins, amprenta globală L15 v2), coliziune, callee-uri + trigger de numerotare (md5),
 -- coloanele folosite, porțile Izometrie verzi. POST: corp / owner / DEFINER / search_path / ACL / RLS / politica exacte, cele 5 ștampile
--- recalculate (REGULA porților: funcția DEFINER scrie în tabelele E4 și cheamă fn_izo_lock_partajat), porți verzi.
+-- recalculate (REGULA porților: funcția DEFINER scrie în tabelele E4 și ia lock-ul partajat al registrului), porți verzi.
+-- r8: corpul RPC-ului nu numește nicio funcție fn_izo_* (poarta E2: un DEFINER din afara fn_izo_* care numește una e „citire nerevizuită”);
+-- lock-ul partajat (73010, proiect) e luat direct, cu protocolul fn_izo_lock_partajat (corpul ei fixat prin md5 mai jos).
 -- L15: obiectele din manifest în supabase/tests/${NAME}.l15.obiecte.tsv (PG17).
 -- Revenirea: supabase/revenire/${NAME}_ROLLBACK.sql (plafon 2000, fără amprentă globală; refuză dacă există intenții).
 `
 writeFileSync(`supabase/migrations/${NAME}.sql`,
   `-- Version 20270207120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale\n` +
-  antet + prolog + prePropriu + poarta + 'END $pre$;\n\n' + contract + '\nDO $post$\nBEGIN\n' + verifica + stampile + poarta + garda() + 'END $post$;\n')
+  antet + prolog + prePropriu + poarta('inainte') + 'END $pre$;\n\n' + contract + '\nDO $post$\nBEGIN\n' + verifica + stampile + poarta('dupa') + garda() + 'END $post$;\n')
 
 const prologRev = prolog.slice(0, prolog.indexOf('  -- L15 v2:')).replace(`'${NAME}:'`, `'${NAME}_ROLLBACK:'`).replaceAll('15000', '2000')
 if (!prologRev.includes(`'${NAME}_ROLLBACK:'`) || !prologRev.includes("'2000/session'") || prologRev.includes('15000')) throw new Error('prologul revenirii')
@@ -171,7 +179,7 @@ writeFileSync(`supabase/revenire/${NAME}_ROLLBACK.sql`,
   `-- Revenirea 20270207a: scoate RPC-ul și tabelul intențiilor DOAR dacă nu există nicio intenție (niciun pachet creat de RPC, nici retras).\n` +
   `-- PRE: protocolul runnerului (plafon 2000), obiectele exact cele create de migrare, porți verzi, LOCK înaintea verificării „fără date” (L14).\n` +
   `-- POST: obiectele lipsesc, ștampilele recalculate, porți verzi. Pachetele / marcajele / rândurile create rămân date: revenirea nu șterge date.\n` +
-  prologRev + verifica + poarta +
+  prologRev + verifica + poarta('inainte') +
   `  -- L06 / L14: lock exclusiv înaintea verificării; NOWAIT = un apel în curs (claim neconfirmat) oprește revenirea, nimic schimbat.\n` +
   `  LOCK TABLE public.sud_subcontr_intentii IN ACCESS EXCLUSIVE MODE NOWAIT;\n` +
   `  IF EXISTS (SELECT 1 FROM public.sud_subcontr_intentii) THEN\n` +
@@ -179,5 +187,5 @@ writeFileSync(`supabase/revenire/${NAME}_ROLLBACK.sql`,
   `END $pre$;\nDROP FUNCTION ${SIG};\nDROP TABLE public.sud_subcontr_intentii;\nDO $post$\nBEGIN\n` +
   `  IF to_regclass('public.sud_subcontr_intentii') IS NOT NULL OR to_regprocedure('${SIG}') IS NOT NULL\n` +
   `     OR to_regtype('public.sud_subcontr_intentii') IS NOT NULL THEN\n    RAISE EXCEPTION '20270207a: obiecte ramase dupa revenire';\n  END IF;\n` +
-  stampile + poarta + garda(true) + 'END $post$;\n')
+  stampile + poarta('dupa') + garda(true) + 'END $post$;\n')
 console.log('generat', NAME, 'corp', MD5_CORP)

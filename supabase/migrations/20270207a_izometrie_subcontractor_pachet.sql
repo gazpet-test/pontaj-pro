@@ -5,7 +5,9 @@
 -- O SINGURĂ tranzacție prin runner (psql --single-transaction); fără BEGIN/COMMIT aici; fără date modificate la aplicare.
 -- PRE: protocolul runnerului (marcaj, plafon 15000 extins, amprenta globală L15 v2), coliziune, callee-uri + trigger de numerotare (md5),
 -- coloanele folosite, porțile Izometrie verzi. POST: corp / owner / DEFINER / search_path / ACL / RLS / politica exacte, cele 5 ștampile
--- recalculate (REGULA porților: funcția DEFINER scrie în tabelele E4 și cheamă fn_izo_lock_partajat), porți verzi.
+-- recalculate (REGULA porților: funcția DEFINER scrie în tabelele E4 și ia lock-ul partajat al registrului), porți verzi.
+-- r8: corpul RPC-ului nu numește nicio funcție fn_izo_* (poarta E2: un DEFINER din afara fn_izo_* care numește una e „citire nerevizuită”);
+-- lock-ul partajat (73010, proiect) e luat direct, cu protocolul fn_izo_lock_partajat (corpul ei fixat prin md5 mai jos).
 -- L15: obiectele din manifest în supabase/tests/20270207a_izometrie_subcontractor_pachet.l15.obiecte.tsv (PG17).
 -- Revenirea: supabase/revenire/20270207a_izometrie_subcontractor_pachet_ROLLBACK.sql (plafon 2000, fără amprentă globală; refuză dacă există intenții).
 DO $pre$
@@ -78,7 +80,7 @@ BEGIN
   END IF;
   -- Nicio constrângere existentă nu se scoate sau dezactivează; niciun backfill; nicio scriere de date.
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi: %', public.fn_izo_porti_lipsa();
+    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
   END IF;
 END $pre$;
 
@@ -106,8 +108,12 @@ CREATE POLICY sud_subcontr_intentii_citire ON public.sud_subcontr_intentii FOR S
 -- altă formă = refuz explicit, fără număr inventat și fără UPDATE ulterior al codului.
 -- Tronson cu flux montaj activ = refuz (rândurile de pachet nu se scriu din client pe flux, E4 §7.4; triggerul a0_izo_flux_tevi ar refuza oricum).
 -- Ordinea lock-urilor (L06, E4_MONTAJ_DESIGN §10.5 și §7.4 „antetul creat din client”): proiectul FOR UPDATE (același lock ca triggerul de
--- numerotare) → tronsonul FOR SHARE → advisory partajat (73010, proiect; fn_izo_lock_partajat) → fluxul citit DUPĂ advisory → cheia intenției (PK)
+-- numerotare) → tronsonul FOR SHARE → advisory partajat (73010, proiect) → fluxul citit DUPĂ advisory → cheia intenției (PK)
 -- → antetul nou (triggerele lui reiau reentrant proiectul și advisory-ul) → marcajul (antetul nou FOR UPDATE) → rândurile, în ordinea Excel.
+-- r8 (poarta E2, închiderea citirilor): corpul unei funcții DEFINER din afara public.fn_izo_* NU numește nicio funcție fn_izo_* (toate sunt
+-- ținte ale închiderii, 20261230a r5g) — nici în comentarii. Advisory-ul partajat se ia direct, cu EXACT protocolul funcției revizuite a
+-- registrului (READ COMMITTED cerut, aceeași cheie (73010, proiect::integer), mod partajat); corpul ei e fixat prin md5 în PRE, iar proba
+-- PGlite compară lock-ul luat aici cu cel luat de ea (pg_locks).
 CREATE FUNCTION public.fn_sud_subcontr_pachet_creeaza(
   p_tronson bigint, p_cod_document text, p_revizie integer, p_subcontractor text,
   p_pdf_path text, p_pdf_nume text, p_pdf_sha256 text,
@@ -129,7 +135,11 @@ BEGIN
   SELECT prefix_cod_document INTO v_prefix FROM public.executie_proiecte WHERE id = v_proiect FOR UPDATE;
   SELECT proiect_id INTO v_actual FROM public.executie_tronsoane WHERE id = p_tronson FOR SHARE;
   IF v_actual IS DISTINCT FROM v_proiect THEN RAISE EXCEPTION 'sud: tronsonul s-a schimbat; reincarca' USING ERRCODE = '40001'; END IF;
-  PERFORM public.fn_izo_lock_partajat(v_proiect);
+  -- advisory partajat pe proiect, protocolul registrului: sub REPEATABLE READ o activare comisă între timp n-ar fi văzută
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'sud: importul cere READ COMMITTED (acum %)', current_setting('transaction_isolation') USING ERRCODE = '25001';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock_shared(73010, v_proiect::integer);
   IF public.fn_sud_drept(v_proiect, 'scriere') IS NOT TRUE THEN
     RAISE EXCEPTION 'sud: fara drept de scriere pe proiect' USING ERRCODE = '42501';
   END IF;
@@ -242,7 +252,7 @@ GRANT EXECUTE ON FUNCTION public.fn_sud_subcontr_pachet_creeaza(bigint, text, in
 DO $post$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.fn_sud_subcontr_pachet_creeaza(bigint, text, integer, text, text, text, text, text, text, text, jsonb, uuid)')
-      AND md5(p.prosrc) = 'fd760b48fdab2c933eb676949db69be0' AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND l.lanname = 'plpgsql'
+      AND md5(p.prosrc) = 'f6c57bbf151609e1bc839f8e672d3397' AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND l.lanname = 'plpgsql'
       AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prorettype = 'jsonb'::regtype AND p.provolatile = 'v'
       AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
@@ -301,7 +311,7 @@ BEGIN
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi: %', public.fn_izo_porti_lipsa();
+    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270207a_izometrie_subcontractor_pachet:' || txid_current() THEN
     RAISE EXCEPTION '20270207a: garda final invalida';

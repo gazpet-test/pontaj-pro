@@ -26,7 +26,7 @@ BEGIN
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.fn_sud_subcontr_pachet_creeaza(bigint, text, integer, text, text, text, text, text, text, text, jsonb, uuid)')
-      AND md5(p.prosrc) = 'fd760b48fdab2c933eb676949db69be0' AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND l.lanname = 'plpgsql'
+      AND md5(p.prosrc) = 'f6c57bbf151609e1bc839f8e672d3397' AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND l.lanname = 'plpgsql'
       AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prorettype = 'jsonb'::regtype AND p.provolatile = 'v'
       AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
       AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
@@ -80,7 +80,7 @@ BEGIN
     RAISE EXCEPTION '20270207a: contract / RLS / ACL neasteptate (structura tabelului / drepturi in plus)';
   END IF;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi: %', public.fn_izo_porti_lipsa();
+    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
   END IF;
   -- L06 / L14: lock exclusiv înaintea verificării; NOWAIT = un apel în curs (claim neconfirmat) oprește revenirea, nimic schimbat.
   LOCK TABLE public.sud_subcontr_intentii IN ACCESS EXCLUSIVE MODE NOWAIT;
@@ -102,7 +102,7 @@ BEGIN
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi: %', public.fn_izo_porti_lipsa();
+    RAISE EXCEPTION '20270207a: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270207a_izometrie_subcontractor_pachet_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270207a: garda final invalida';

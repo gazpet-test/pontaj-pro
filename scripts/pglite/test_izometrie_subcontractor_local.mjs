@@ -377,6 +377,32 @@ assert.equal(intentii.rows.length, 2)
 assert.equal((await asUser(OTHER, () => db.query('SELECT cheie FROM public.sud_subcontr_intentii'))).rows.length, 0)
 ok(true, 'RLS: apelantul își vede intențiile, alt MP nu le vede')
 
+// ── r8 (L19): lock-ul partajat luat direct = EXACT lock-ul funcției revizuite a registrului (pg_locks), iar REPEATABLE READ e refuzat ──
+const advisory = `SELECT locktype, classid::text, objid::text, objsubid::text, mode, granted FROM pg_locks
+  WHERE locktype = 'advisory' AND pid = pg_backend_pid() ORDER BY classid, objid, objsubid, mode`
+await db.exec('BEGIN')
+await db.query('SELECT public.fn_izo_lock_partajat(1)')
+const lockRegistru = (await db.query(advisory)).rows
+await db.exec('ROLLBACK')
+assert.deepEqual(lockRegistru, [{ locktype: 'advisory', classid: '73010', objid: '1', objsubid: '2', mode: 'ShareLock', granted: true }])
+await db.exec(`INSERT INTO storage.objects(bucket_id,name,owner_id) VALUES ('izo-sud-doc','1/10/pdf3.pdf','${USER}'),('izo-sud-doc','1/10/excel3.xlsx','${USER}')`)
+const a4 = args([{ ...row, serie_unica: 'S4', sudura_cod: 'T1S4' }], '00000000-0000-4000-8000-000000000013', '30_GAZ_CTG1_DWG_00041', 0)
+a4[4] = '1/10/pdf3.pdf'; a4[6] = '1'.repeat(64); a4[7] = '1/10/excel3.xlsx'; a4[9] = '2'.repeat(64)
+const inainteLock = await counts()
+await db.exec('BEGIN; SAVEPOINT pr6_m;')
+try {
+  await asUser(USER, () => call(db, a4))
+  assert.deepEqual((await db.query(advisory)).rows, lockRegistru)
+} finally { await db.exec('ROLLBACK') }
+assert.deepEqual(await counts(), inainteLock)
+ok(true, 'r8: RPC-ul ține exact lock-ul registrului (advisory 73010 / proiect, ShareLock, singurul advisory), fără să numească funcția')
+await db.exec('BEGIN ISOLATION LEVEL REPEATABLE READ; SAVEPOINT pr6_m;')
+try {
+  await assert.rejects(asUser(USER, () => call(db, a4)), e => e.code === '25001' && /sud: importul cere READ COMMITTED/.test(e.message))
+} finally { await db.exec('ROLLBACK') }
+assert.deepEqual(await counts(), inainteLock)
+ok(true, 'r8: sub REPEATABLE READ RPC-ul refuză (25001) înaintea dreptului / scrierilor, ca protocolul registrului')
+
 r = await runner(REV, { rollback: true, ag: false })
 assert(r.error?.message.includes('exista intentii')); assert.notEqual(await scalar(db, "SELECT to_regclass('public.sud_subcontr_intentii')::text"), null)
 ok(true, 'revenirea refuză când există intenții (inclusiv cu marcajul retras); obiectele rămân')
@@ -445,21 +471,49 @@ for (const b of ['t_migrare', 'fixturi', 't_refuz', 't_creare', 't_creare_stare'
 ok(true, 'dry-run versionat: toate blocurile ok, ROLLBACK fără urme')
 await db.close()
 
-// ── porțile reale: E2 + cele cinci definiții reale rămân verzi cu noul contract și callee-urile lui ──
-const real = await construiestePortiReale(PGlite, ROOT)
+// ── porțile reale: poarta E2 cu corpul de AZI din producție (20261230a) + funcțiile fn_izo_* pe care producția le are (cel puțin cea pe
+//    care o numea varianta r7) — sub ștampile; cele cinci definiții reale rămân neschimbate, iar poarta rămâne verde cu noul contract ──
+// r8: proba pe clona 176 a picat cu „o funcție DEFINER din afara registrului poate citi registrul”: corpul r7 (d38faff3) chema
+// public.fn_izo_lock_partajat — în 20261230a (r5g) toate public.fn_izo_* sunt ȚINTE ale închiderii citirilor. Fixtura veche (corpul 20261109b,
+// fără fn_izo_lock_partajat în schemă) nu putea vedea asta.
+const real = await construiestePortiReale(PGlite, ROOT, fn(read('supabase/migrations/20261102a_izometrie_e2a_registru.sql'), 'fn_izo_lock_partajat'), { productie: true })
 await real.db.exec(fn(read('supabase/migrations/20270202a_izometrie_porti_ordine_stabila.sql'), 'fn_izo_porti_definitii') + '\n' + stampSql)
+// corpul porții din fixtură = corpul de după 20261230a (md5-ul din POST-ul ei, sursa independentă: producția după reconciliere)
+assert.equal(await scalar(real.db, "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.fn_izo_porti_lipsa()'::regprocedure"), '23da4c3c9e4639f3600197f3d7b88977')
+assert(read('supabase/migrations/20261230a_izometrie_porti_reconciliere.sql').includes('corpul nou (md5 23da4c3c9e4639f3600197f3d7b88977)'))
+assert.notEqual(await scalar(real.db, "SELECT to_regprocedure('public.fn_izo_lock_partajat(bigint[])')::text"), null)
 assert.deepEqual(await scalar(real.db, 'SELECT public.fn_izo_porti_lipsa()'), [])
 const inainte = await scalar(real.db, "SELECT string_agg(public.fn_izo_porti_definitii() || public.fn_izo_porti_e4_definitii() || public.fn_izo_porti_e4b_definitii(), '')")
-await real.db.exec(`SET check_function_bodies=off;
+const DEP_REAL = `SET check_function_bodies=off;
  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS 'SELECT NULL::uuid';
  ${fn(read('supabase/migrations/20270114a_izometrie_buletine_ndt.sql'), 'fn_sud_drept')}
  ${SQL16.slice(SQL16.indexOf('CREATE TABLE public.sud_pachete_subcontractor'), SQL16.indexOf('-- ─────────── ajutătoare'))}
  ${fn(SQL16, 'fn_sud_doc_fisier_ok')}
  ${fn(SQL16, 'fn_sud_subcontr_marcheaza')}
- ${CONTRACT}
- RESET check_function_bodies;`)
+ RESET check_function_bodies;`
+await real.db.exec(DEP_REAL)
+assert.deepEqual(await scalar(real.db, 'SELECT public.fn_izo_porti_lipsa()'), [])
+ok(true, 'porți reale (corpul E2 de producție 23da4c3c…, fn_izo_lock_partajat în schemă): verzi cu dependențele existente ale RPC-ului')
+// martorul: forma r7 a corpului (apelul public.fn_izo_lock_partajat în locul lock-ului direct) — poarta reală o refuză, ca pe clonă
+const LOCK_R8 = `  -- advisory partajat pe proiect, protocolul registrului: sub REPEATABLE READ o activare comisă între timp n-ar fi văzută
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'sud: importul cere READ COMMITTED (acum %)', current_setting('transaction_isolation') USING ERRCODE = '25001';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock_shared(73010, v_proiect::integer);\n`
+assert(CONTRACT.includes(LOCK_R8), 'lock-ul direct în contract')
+const MESAJ_E2 = 'o funcție DEFINER din afara registrului poate citi registrul — direct, prin view sau tranzitiv (citire nerevizuită)'
+for (const [nume, text] of [
+  ['r7 (d38faff3): PERFORM public.fn_izo_lock_partajat(v_proiect)', CONTRACT.replace(LOCK_R8, '  PERFORM public.fn_izo_lock_partajat(v_proiect);\n')],
+  ['numele unei fn_izo_* doar într-un comentariu din corp', CONTRACT.replace(LOCK_R8, LOCK_R8 + '  -- vezi fn_izo_lock_partajat\n')],
+]) {
+  assert.notEqual(text, CONTRACT)
+  await real.db.exec(`BEGIN; SET LOCAL check_function_bodies=off; ${text}`)
+  try { assert.deepEqual(await scalar(real.db, 'SELECT public.fn_izo_porti_lipsa()'), [MESAJ_E2], nume) } finally { await real.db.exec('ROLLBACK') }
+  ok(true, 'martor porți reale: ' + nume + ' → poarta E2 roșie cu mesajul clonei')
+}
+await real.db.exec(`SET check_function_bodies=off; ${CONTRACT} RESET check_function_bodies;`)
 assert.equal(await scalar(real.db, "SELECT string_agg(public.fn_izo_porti_definitii() || public.fn_izo_porti_e4_definitii() || public.fn_izo_porti_e4b_definitii(), '')"), inainte)
 assert.deepEqual(await scalar(real.db, 'SELECT public.fn_izo_porti_lipsa()'), [])
-ok(true, 'porți reale: definițiile E2 / E4 / E4b neschimbate de obiectele noi (nimic în perimetrul amprentat), poarta verde')
+ok(true, 'porți reale: contractul r8 (lock direct, fără nume fn_izo_*) lasă poarta E2 de producție verde; definițiile E2 / E4 / E4b neschimbate')
 await real.db.close()
 console.log(`PR6 20270207a: ${n} verificări trecute.`)
