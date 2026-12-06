@@ -11,6 +11,7 @@
 //   - Plate detection se face ulterior cu Vision OCR (Edge Function separată)
 
 import { matchWhatsAppUnic, rezultatPoza } from './lib/logisticaPrB.js'
+import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR } from './lib/ocrOrfaniPropuneri.js'
 import { useState, useRef, useMemo, useCallback, useEffect } from 'react'
 import { supabase } from './lib/supabase.js'
 import JSZip from 'jszip'
@@ -847,14 +848,16 @@ export default function ImportWhatsAppModal({
   }, [matches, confirmed, profile, zipFile, zipInstance, parsedMessages, alimentariFaraSantier, dateRangeFilter, onImported, showToast, cesiuniDetectate, confirmedCesiuni, backfillDeFacut])
   
   // 26.05.2026 FIX B: Procesare AI Vision pe pozele orfane (apel Edge Function detect_plate_orphan_msgs)
+  // 06.12.2026 (decizie owner, audit import motorină): OCR-ul e DOAR PROPUNERE. Edge-ul (v6) nu mai atașează nimic la alimentări
+  // (poză, autor, șantier, ocr_status rămân neatinse); scrie pe mesaj plăcuța + încrederea + alimentarea candidată (status 'ambig').
+  // Confirmarea / atașarea de către un om = felia F4 din docs/logistica/IMPORT_MOTORINA_V2.md. Aici doar arătăm propunerile.
   const processOrphansWithAI = useCallback(async () => {
     setAiProcessing(true)
     setAiProgress('🤖 Pornesc Vision OCR...')
-    
-    let totalProcessed = 0, totalMatched = 0, totalPlatesDetected = 0
-    let totalCost = 0, batchNr = 0, totalErrors = 0
-    const allResults = []
-    
+
+    let rezumat = rezumatGol()
+    let batchNr = 0
+
     try {
       while (true) {
         batchNr++
@@ -875,16 +878,18 @@ export default function ImportWhatsAppModal({
           break
         }
         
-        totalProcessed += data.summary.total
-        totalMatched += data.summary.matched
-        totalPlatesDetected += data.summary.plates_detected
-        totalCost += data.meta?.cost_usd || 0
-        totalErrors += data.summary.errors || 0
-        if (data.results) allResults.push(...data.results)
-        
+        // v6 raportează `propuse` + `stare` pe fiecare mesaj; un edge mai vechi (încă neredeployat) nu are cheile → 0, nu NaN
+        rezumat = acumuleazaLotOcr(rezumat, data)
+
         setAiProgress(
-          `Batch ${batchNr}: ${data.summary.total} procesate · ${data.summary.plates_detected} plăcuțe · ${data.summary.matched} match-uri (${dt}s, $${data.meta?.cost_usd})`
+          `Batch ${batchNr}: ${data.summary.total} procesate · ${data.summary.plates_detected} plăcuțe · ${Number(data.summary.propuse) || 0} propuneri (${dt}s, $${data.meta?.cost_usd})`
         )
+
+        // un lot în care niciun mesaj n-a ieșit din coadă (doar conflicte / erori de scriere) = a relua la nesfârșit cu cost
+        if (lotFaraProgres(data)) {
+          setAiProgress(`⚠️ Lotul ${batchNr} n-a avansat (doar conflicte / erori) — mă opresc; vezi detaliile mai jos și reia mai târziu.`)
+          break
+        }
         
         // Pauză 1.5 sec între batch-uri (politicos cu Anthropic API)
         await new Promise(r => setTimeout(r, 1500))
@@ -896,29 +901,21 @@ export default function ImportWhatsAppModal({
         }
       }
       
-      setAiResults({
-        total: totalProcessed,
-        plates_detected: totalPlatesDetected,
-        matched: totalMatched,
-        errors: totalErrors,
-        cost_usd: totalCost,
-        batches: batchNr,
-        details: allResults,
-      })
-      
+      setAiResults({ ...rezumat, batches: batchNr })
+
       // Refresh count pending plate (probabil 0 acum)
-      const { count } = await supabase
+      const { count, error: countErr } = await supabase
         .from('whatsapp_messages_processed')
         .select('id', { count: 'exact', head: true })
         .eq('status', 'pending_plate_detection')
         .is('plate_detected', null)
-      setPendingPlateCount(count || 0)
-      
-      // Refresh listă alimentări fără șantier (poate s-au alocat mai multe)
-      if (onImported) onImported()
-      
+      if (countErr) showToast('Nu am putut reciti coada OCR: ' + countErr.message, 'warn')
+      else setPendingPlateCount(count || 0)
+
+      // v6: NU mai chemăm onImported — alimentările nu s-au schimbat (părintele închidea modalul și propunerile dispăreau)
+
       showToast(
-        `✅ AI procesat ${totalProcessed} poze · ${totalPlatesDetected} plăcuțe identificate · ${totalMatched} match-uri cu alimentări`,
+        `✅ AI procesat ${rezumat.total} poze · ${rezumat.plates_detected} plăcuțe identificate · ${rezumat.propuse} propuneri (nimic atașat automat)`,
         'success'
       )
     } catch (e) {
@@ -928,8 +925,8 @@ export default function ImportWhatsAppModal({
     } finally {
       setAiProcessing(false)
     }
-  }, [showToast, onImported])
-  
+  }, [showToast])
+
   // 26.05.2026: La intrare în Step 3 sau Step 4, fac count pending pentru a afișa butonul AI cu badge corect
   useEffect(() => {
     if (step !== 3 && step !== 4) return
@@ -1337,7 +1334,7 @@ export default function ImportWhatsAppModal({
                           <>
                             Aceste mesaje au poze (bonuri / spate mașini) dar caption-ul nu identifică plăcuța.<br/>
                             Apasă <strong style={{color:G.green}}>💾 Salvez {orphanCount} poze orfane</strong> ca să le salvăm în BD pentru procesare AI.<br/>
-                            Apoi rulezi <code style={{background:G.surface, padding:'2px 6px', borderRadius:4, color:G.blue}}>detect_plate_orphan_msgs</code> care identifică automat plăcuțele cu Vision OCR.
+                            Apoi rulezi <code style={{background:G.surface, padding:'2px 6px', borderRadius:4, color:G.blue}}>detect_plate_orphan_msgs</code> care identifică plăcuțele cu Vision OCR și <strong>propune</strong> alimentarea candidată (nimic nu se atașează fără un om).
                           </>
                         ) : (
                           <>
@@ -1539,7 +1536,8 @@ export default function ImportWhatsAppModal({
                       🤖 {pendingPlateCount} poze orfane gata pentru AI
                     </div>
                     <div style={{fontSize:12, color:G.muted, marginBottom:14, lineHeight:1.6}}>
-                      Vision OCR (Haiku 4.5) va identifica plăcuțele auto din poze și va face match cu alimentările fără șantier.
+                      Vision OCR (Haiku 5.5) identifică plăcuța din poză și <strong>propune</strong> alimentarea fără șantier cea mai apropiată a vehiculului.
+                      Nu atașează nimic: poza, decizia manuală și alimentarea rămân neatinse până confirmă un om.
                       <br/>
                       Estimat: ~${(pendingPlateCount * 0.0035).toFixed(2)} cost · ~{Math.ceil(pendingPlateCount/30)*30}sec timp.
                     </div>
@@ -1582,16 +1580,52 @@ export default function ImportWhatsAppModal({
                     }}>
                       <div>📷 <strong style={{color:G.text}}>{aiResults.total}</strong> poze procesate</div>
                       <div>🔢 <strong style={{color:G.blue}}>{aiResults.plates_detected}</strong> plăcuțe identificate</div>
-                      <div>✅ <strong style={{color:G.green}}>{aiResults.matched}</strong> match-uri cu alimentări</div>
+                      <div>💡 <strong style={{color:G.green}}>{aiResults.propuse}</strong> propuneri de alimentare (neconfirmate)</div>
+                      <div>🤷 <strong style={{color:G.yellow}}>{aiResults.fara_candidata}</strong> cu vehicul, fără candidată clară</div>
                       <div>💸 <strong style={{color:G.text}}>${aiResults.cost_usd.toFixed(4)}</strong> cost total</div>
+                      {aiResults.conflicte > 0 && <div>⏭ <strong style={{color:G.orange}}>{aiResults.conflicte}</strong> procesate între timp de alt apel</div>}
                     </div>
                     {aiResults.errors > 0 && (
                       <div style={{fontSize:11, color:G.red, marginBottom:8}}>
-                        ⚠️ {aiResults.errors} erori la procesare (ilizibil / format Vision)
+                        ⚠️ {aiResults.errors} erori la procesare (ilizibil / format Vision / scriere) — mesajele cu eroare de scriere rămân în coadă
+                      </div>
+                    )}
+                    {/* 06.12.2026: lista propunerilor — ce a văzut AI-ul și ce candidată propune; confirmarea e a omului (felia F4) */}
+                    {aiResults.details.length > 0 && (
+                      <div style={{maxHeight:220, overflow:'auto', border:`1px solid ${G.border}`, borderRadius:8, marginBottom:8}}>
+                        <table style={{width:'100%', borderCollapse:'collapse', fontSize:11}}>
+                          <thead style={{position:'sticky', top:0, background:G.surface}}>
+                            <tr>
+                              <th style={{padding:'5px 8px', textAlign:'left', color:G.muted, fontSize:10}}>MESAJ</th>
+                              <th style={{padding:'5px 8px', textAlign:'left', color:G.muted, fontSize:10}}>PLĂCUȚĂ</th>
+                              <th style={{padding:'5px 8px', textAlign:'center', color:G.muted, fontSize:10}}>ÎNCR.</th>
+                              <th style={{padding:'5px 8px', textAlign:'left', color:G.muted, fontSize:10}}>STARE</th>
+                              <th style={{padding:'5px 8px', textAlign:'left', color:G.muted, fontSize:10}}>CANDIDATĂ</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {aiResults.details.map((r, i) => {
+                              const c = r.alimentare_candidata
+                              const stareTxt = ETICHETE_STARE_OCR[r.stare] || r.stare || (r.error ? 'eroare' : '—')
+                              const culoare = r.stare === 'propus' ? G.green : r.stare === 'eroare' || r.stare === 'esuat' ? G.red : r.stare === 'conflict' ? G.orange : G.muted
+                              return (
+                                <tr key={`${r.msg_id}-${i}`} style={{borderTop:`1px solid ${G.border}66`}}>
+                                  <td style={{padding:'5px 8px', color:G.text}}>#{r.msg_id}</td>
+                                  <td style={{padding:'5px 8px', color:G.blue, fontWeight:700}}>{r.placuta || '—'}</td>
+                                  <td style={{padding:'5px 8px', textAlign:'center', color:G.text}}>{Number.isFinite(Number(r.confidence)) ? Math.round(Number(r.confidence) * 100) + '%' : '—'}</td>
+                                  <td style={{padding:'5px 8px', color:culoare, fontWeight:600}} title={r.error || r.notes || ''}>{stareTxt}</td>
+                                  <td style={{padding:'5px 8px', color:G.muted}}>
+                                    {c ? `alim. #${c.id} · ${c.data_alimentare}${c.cantitate_litri != null ? ` · ${Number(c.cantitate_litri).toFixed(1)} L` : ''}` : (r.notes || r.error || '—')}
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
                       </div>
                     )}
                     <div style={{fontSize:11, color:G.dim, fontStyle:'italic', textAlign:'center', marginTop:8}}>
-                      Alimentările match-uite au primit automat şantier + poză + intră la OCR Vision pentru validare cifre.
+                      Nimic nu s-a atașat automat: propunerile stau pe mesaje (plăcuță + alimentare candidată) până le confirmă un om.
                     </div>
                   </div>
                 )}

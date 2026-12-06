@@ -9,6 +9,19 @@
 // v5 - 18.10.2026: Haiku 4.5 → Haiku 5.5 (_shared/haiku55.ts): gândire oprită explicit (pe 5.5 e pornită implicit), max_tokens
 //     400 → 600 (tokenizer ~30% mai mare), cost pe prețul nou (0,10 / 0,50 $ pe 1M), refuzul filtrului de siguranță tratat ca
 //     parse_failed (același rând în BD), nu ca excepție.
+// v6 - 06.12.2026 (decizie owner, după auditul importului de motorină): OCR-ul e DOAR PROPUNERE.
+//     - Nu mai scrie nimic în logistica_alimentari: nici poză, nici autor / dată, nici sursa_alocare_santier / ocr_status.
+//       (v5 înlocuia poza și decizia OCR manuală ale alimentării și punea mai multe bonuri pe aceeași alimentare.)
+//     - Propunerea stă pe rândul mesajului (whatsapp_messages_processed): plate_detected + detection_confidence + alimentare_id =
+//       candidata, cu status 'ambig' (valoare deja acceptată de CHECK-ul tabelului = „potrivire găsită, neconfirmată de om”;
+//       o stare dedicată `propus` + confirmarea prin RPC sunt în docs/logistica/IMPORT_MOTORINA_V2.md, felia F4).
+//     - Candidata = alimentarea fără șantier a vehiculului, cea mai apropiată de ziua mesajului, FĂRĂ dovadă existentă (poză sau
+//       decizie OCR manuală) și nereferită de alt mesaj; mai multe candidate la aceeași distanță sau doar candidate cu dovadă /
+//       ocupate = propunere fără candidată (omul alege). Răspunsul spune pentru fiecare mesaj starea și candidatele.
+//     - Scrierile pe mesaj sunt CAS (status încă 'pending_plate_detection' și plate_detected încă NULL; 0 rânduri = conflict, nimic
+//       declarat), cu eroarea verificată: un UPDATE picat nu mai e raportat ca succes. Citirile de vehicule / alimentări picate =
+//       eroare (nu „fără potrivire”), ca un mesaj să nu ajungă definitiv 'no_match' din cauza unei erori de citire.
+//     - Răspunsul AI e validat ca schemă (placuta text sau null, confidence număr finit în [0, 1]); altfel parse_failed.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { poartaPlate } from './acces.ts'
@@ -24,6 +37,13 @@ const CORS_HEADERS = {
 const MODEL = HAIKU_55
 const MAX_BATCH = 30
 const WINDOW_HOURS = 96
+// Câte alimentări fără șantier ale vehiculului se citesc din fereastră (toate candidatele, nu doar cea mai recentă).
+const MAX_CANDIDATE = 50
+// Statusul mesajului cât e în coada OCR; propunerea îl scoate din coadă (plate_detected ≠ NULL) și îl pune pe 'ambig'.
+export const STATUS_COADA = 'pending_plate_detection'
+export const STATUS_PROPUNERE = 'ambig'
+// deciziile OCR luate de un om = dovadă existentă pe alimentare (aceeași listă ca în ImportWhatsAppModal.jsx)
+export const OCR_DECIZII_MANUALE = ['accepted_manual', 'rejected_manual']
 
 const PLATE_PROMPT = `Esti un OCR expert pentru identificarea plăcuțelor auto din Romania.
 Analizeaza poza si extrage UNA SINGURA placuta auto vizibila (sau cod intern UT).
@@ -118,9 +138,56 @@ function extractJson(raw: string): Record<string, unknown> | null {
   }
 }
 
-function normalizePlate(p: string | null): string {
+// v6: schema răspunsului AI (L21): placuta = text nevid sau null; confidence = număr finit în [0, 1]. Orice altceva = null (parse_failed).
+export function valideazaRaspunsPlacuta(parsed: Record<string, unknown> | null): { placuta: string | null; confidence: number; notes: string } | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const p = parsed.placuta
+  if (p !== null && p !== undefined && typeof p !== 'string') return null
+  const placuta = typeof p === 'string' && p.trim() ? p.trim() : null
+  const c = parsed.confidence
+  const confidence = c === undefined || c === null ? 0 : Number(c)
+  if (typeof c === 'boolean' || typeof c === 'object' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) return null
+  const notes = typeof parsed.notes === 'string' ? parsed.notes.slice(0, 300) : ''
+  return { placuta, confidence, notes }
+}
+
+export function normalizePlate(p: string | null): string {
   if (!p) return ''
   return p.toUpperCase().replace(/[\s\-\.]+/g, '')
+}
+
+// v6: alegerea candidatei dintre alimentările fără șantier ale vehiculului din fereastră. Pură (testabilă fără BD).
+//  - cu dovadă (poză sau decizie OCR manuală) sau ocupate (referite de alt mesaj) → nu se propun, doar se numără;
+//  - dintre restul, cea mai apropiată de ziua mesajului (zile calendaristice între data_alimentare și ziua mesajului);
+//  - mai multe la aceeași distanță minimă → `candidati_echivalenti` > 1 și NICIO candidată (omul alege).
+export type Candidata = { id: number; data_alimentare: string; cantitate_litri?: number | string | null
+  whatsapp_poza_path?: string | null; ocr_status?: string | null }
+export type Alegere = {
+  candidata: { id: number; data_alimentare: string; cantitate_litri: number | null; distanta_zile: number } | null
+  candidati: number; candidati_cu_dovada: number; candidati_ocupati: number; candidati_echivalenti: number
+}
+export function alegeCandidata(msgDt: Date, randuri: Candidata[], ocupate: Set<number>): Alegere {
+  const ziMsg = Date.UTC(msgDt.getUTCFullYear(), msgDt.getUTCMonth(), msgDt.getUTCDate())
+  const rez: Alegere = { candidata: null, candidati: randuri.length, candidati_cu_dovada: 0, candidati_ocupati: 0, candidati_echivalenti: 0 }
+  const libere: { r: Candidata; d: number }[] = []
+  for (const r of randuri) {
+    if (r.whatsapp_poza_path || OCR_DECIZII_MANUALE.includes(r.ocr_status || '')) { rez.candidati_cu_dovada++; continue }
+    if (ocupate.has(Number(r.id))) { rez.candidati_ocupati++; continue }
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(r.data_alimentare || ''))
+    if (!m) continue  // dată nereprezentabilă: nu e candidată (nu ghicim)
+    const zi = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    libere.push({ r, d: Math.abs(Math.round((zi - ziMsg) / 86400000)) })
+  }
+  if (!libere.length) return rez
+  const dMin = Math.min(...libere.map(x => x.d))
+  const laMin = libere.filter(x => x.d === dMin).sort((a, b) => Number(a.r.id) - Number(b.r.id))
+  rez.candidati_echivalenti = laMin.length
+  if (laMin.length !== 1) return rez
+  const c = laMin[0].r
+  const litri = c.cantitate_litri === null || c.cantitate_litri === undefined || c.cantitate_litri === '' ? null : Number(c.cantitate_litri)
+  rez.candidata = { id: Number(c.id), data_alimentare: String(c.data_alimentare).slice(0, 10),
+    cantitate_litri: Number.isFinite(litri as number) ? litri : null, distanta_zile: dMin }
+  return rez
 }
 
 // Dependențele injectate: în producție clientul service + cheia din env + fetch; în teste, simulări care numără.
@@ -131,6 +198,20 @@ export function depsReale(): Deps {
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!
   const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   return { supa: createClient(supabaseUrl, supabaseServiceKey), API_KEY: Deno.env.get('ANTHROPIC_API_KEY'), fetch }
+}
+
+// propus = candidată unică scrisă pe mesaj; fara_candidata = vehicul găsit, alimentări în fereastră, dar niciuna de propus (omul alege);
+// fara_alimentare = vehicul găsit, nicio alimentare fără șantier în fereastră (ca înainte: 'no_match'); conflict = alt apel a scris
+// între timp (nimic scris aici); eroare = citire / scriere picată (mesajul rămâne în coadă).
+export type Stare = 'propus' | 'fara_candidata' | 'fara_alimentare' | 'fara_vehicul' | 'fara_placuta' | 'esuat' | 'conflict' | 'eroare'
+export interface ResultItem {
+  msg_id: number; placuta: string | null; confidence: number
+  stare: Stare
+  // compatibilitate cu ecranul vechi: nimic nu se mai atașează, deci rămâne mereu null
+  matched_alim_id: null
+  alimentare_candidata: Alegere['candidata'] | null
+  candidati?: number; candidati_cu_dovada?: number; candidati_ocupati?: number; candidati_echivalenti?: number
+  notes?: string; error?: string
 }
 
 // faDeps = fabrica de dependențe, chemată LENEȘ: după OPTIONS și în interiorul try. Dacă inițializarea aruncă
@@ -160,7 +241,7 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     const { data: orphans, error: fetchErr } = await supabaseService
       .from('whatsapp_messages_processed')
       .select('id, msg_dt, autor, photo_path, caption_preview')
-      .eq('status', 'pending_plate_detection')
+      .eq('status', STATUS_COADA)
       .is('plate_detected', null)
       .not('photo_path', 'is', null)
       .order('msg_dt', { ascending: false })
@@ -174,29 +255,51 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
 
     if (!orphans || orphans.length === 0) {
       return new Response(JSON.stringify({
-        success: true, summary: { total: 0, plates_detected: 0, matched: 0 },
+        success: true, summary: { total: 0, plates_detected: 0, propuse: 0, fara_candidata: 0, fara_alimentare: 0, conflicte: 0, errors: 0, matched: 0 },
         message: 'Niciun mesaj orfan de procesat'
       }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })
     }
 
-    const { data: vehicles } = await supabaseService
+    // v6: o citire picată a vehiculelor = 500 înaintea oricărui apel plătit (altfel toate plăcuțele deveneau definitiv 'no_match').
+    const { data: vehicles, error: vehErr } = await supabaseService
       .from('logistica_active')
       .select('id, nr_inmatriculare, cod_intern')
       .eq('vandut', false)
       .eq('deep_sleep', false)
-
-    interface ResultItem {
-      msg_id: number; placuta: string | null
-      confidence: number; matched_alim_id?: number | null
-      notes?: string; error?: string
+    if (vehErr) {
+      return new Response(JSON.stringify({ error: `vehicule: ${vehErr.message}` }), {
+        status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
+      })
     }
+
     const results: ResultItem[] = []
     let totalTokensIn = 0, totalTokensOut = 0, costUsd = 0
+    // alimentările deja propuse în acest lot: a doua poză cu același vehicul nu primește aceeași candidată
+    const propuseInLot = new Set<number>()
 
     console.log(`[plate-detect] START user=${acces.userId} | orphans=${orphans.length}`)
 
+    // Scrierea pe mesaj: CAS pe starea de coadă (status 'pending_plate_detection' + plate_detected NULL).
+    // Întoarce 'ok' | 'conflict' (0 rânduri: alt apel l-a procesat între timp) | mesajul erorii.
+    const scrieMesaj = async (msgId: number, valori: Record<string, unknown>): Promise<'ok' | 'conflict' | string> => {
+      const { data, error } = await supabaseService.from('whatsapp_messages_processed')
+        .update(valori)
+        .eq('id', msgId)
+        .eq('status', STATUS_COADA)
+        .is('plate_detected', null)
+        .select('id')
+      if (error) return `scriere mesaj: ${error.message}`
+      return Array.isArray(data) && data.length > 0 ? 'ok' : 'conflict'
+    }
+    // Rezultatul scrierii pe item: starea dorită doar dacă rândul a fost chiar scris.
+    const aplica = (result: ResultItem, scris: 'ok' | 'conflict' | string, stareOk: Stare) => {
+      if (scris === 'ok') result.stare = stareOk
+      else if (scris === 'conflict') { result.stare = 'conflict'; result.error = 'mesajul a fost procesat între timp de alt apel; nimic scris' }
+      else { result.stare = 'eroare'; result.error = scris }
+    }
+
     for (const msg of orphans) {
-      const result: ResultItem = { msg_id: msg.id as number, placuta: null, confidence: 0 }
+      const result: ResultItem = { msg_id: msg.id as number, placuta: null, confidence: 0, stare: 'eroare', matched_alim_id: null, alimentare_candidata: null }
 
       try {
         const { base64, contentType } = await downloadPozaAsBase64(supabaseService, msg.photo_path as string)
@@ -207,26 +310,25 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         costUsd += costApel(MODEL, { input_tokens: visionRes.tokensIn, output_tokens: visionRes.tokensOut })
 
         const incomplet = visionRes.stopReason === 'max_tokens'
-        const parsed = incomplet || visionRes.refuz || !visionRes.text.trim() ? null : extractJson(visionRes.text)
+        const parsed = incomplet || visionRes.refuz || !visionRes.text.trim() ? null : valideazaRaspunsPlacuta(extractJson(visionRes.text))
         if (!parsed) {
           result.error = incomplet ? 'Raspuns AI incomplet (max_tokens); reincearca' : visionRes.refuz ? `refuz_ai: ${visionRes.refuz}` : 'parse_failed'
-          await supabaseService.from('whatsapp_messages_processed')
-            .update({ status: 'no_match', plate_detected: 'FAILED' })
-            .eq('id', msg.id as number)
+          const scris = await scrieMesaj(msg.id as number, { status: 'no_match', plate_detected: 'FAILED' })
+          const err = result.error
+          aplica(result, scris, 'esuat')
+          if (scris === 'ok') result.error = err
           results.push(result)
           continue
         }
 
-        const placuta = parsed.placuta as string | null
-        const confidence = Number(parsed.confidence || 0)
+        const { placuta, confidence } = parsed
         result.placuta = placuta
         result.confidence = confidence
-        result.notes = parsed.notes as string
+        result.notes = parsed.notes
 
         if (!placuta || confidence < 0.5) {
-          await supabaseService.from('whatsapp_messages_processed')
-            .update({ status: 'no_match', plate_detected: placuta || 'NONE', detection_confidence: confidence })
-            .eq('id', msg.id as number)
+          const scris = await scrieMesaj(msg.id as number, { status: 'no_match', plate_detected: placuta || 'NONE', detection_confidence: confidence })
+          aplica(result, scris, 'fara_placuta')
           results.push(result)
           continue
         }
@@ -239,9 +341,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         })
 
         if (!vehicleMatch) {
-          await supabaseService.from('whatsapp_messages_processed')
-            .update({ plate_detected: placuta, detection_confidence: confidence, status: 'no_match' })
-            .eq('id', msg.id as number)
+          const scris = await scrieMesaj(msg.id as number, { plate_detected: placuta, detection_confidence: confidence, status: 'no_match' })
+          aplica(result, scris, 'fara_vehicul')
           result.notes = `Placuta ${placuta} nu există în BD vehicule`
           results.push(result)
           continue
@@ -251,45 +352,79 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         const dtStart = new Date(msgDt.getTime() - WINDOW_HOURS * 3600000).toISOString().slice(0, 10)
         const dtEnd = new Date(msgDt.getTime() + WINDOW_HOURS * 3600000).toISOString().slice(0, 10)
 
-        const { data: alimMatches } = await supabaseService
+        // v6: toate candidatele din fereastră (nu doar cea mai recentă), cu dovada existentă; eroarea de citire = eroare pe mesaj
+        // (rămâne în coadă), nu „fără potrivire”.
+        const { data: alimRows, error: alimErr } = await supabaseService
           .from('logistica_alimentari')
-          .select('id, data_alimentare')
+          .select('id, data_alimentare, cantitate_litri, whatsapp_poza_path, ocr_status')
           .eq('active_id', vehicleMatch.id as number)
           .is('site_id', null)
           .gte('data_alimentare', dtStart)
           .lte('data_alimentare', dtEnd)
           .order('data_alimentare', { ascending: false })
-          .limit(1)
+          .limit(MAX_CANDIDATE)
+        if (alimErr) {
+          result.stare = 'eroare'; result.error = `citire alimentari: ${alimErr.message}`
+          results.push(result)
+          continue
+        }
+        const candidate = (alimRows || []) as Candidata[]
 
-        if (!alimMatches || alimMatches.length === 0) {
-          await supabaseService.from('whatsapp_messages_processed')
-            .update({ plate_detected: placuta, detection_confidence: confidence, status: 'no_match' })
-            .eq('id', msg.id as number)
+        if (candidate.length === 0) {
+          const scris = await scrieMesaj(msg.id as number, { plate_detected: placuta, detection_confidence: confidence, status: 'no_match' })
+          aplica(result, scris, 'fara_alimentare')
+          result.candidati = 0
           result.notes = `Placuta ${placuta} identificată dar nicio alimentare fără șantier în window`
           results.push(result)
           continue
         }
 
-        const alimId = alimMatches[0].id as number
+        // alimentările deja referite de alt mesaj (orice status) nu se mai propun: un bon pe alimentare
+        const ids = candidate.map(c => Number(c.id))
+        const { data: refs, error: refErr } = await supabaseService
+          .from('whatsapp_messages_processed')
+          .select('alimentare_id')
+          .in('alimentare_id', ids)
+          .neq('id', msg.id as number)
+        if (refErr) {
+          result.stare = 'eroare'; result.error = `citire referinte: ${refErr.message}`
+          results.push(result)
+          continue
+        }
+        const ocupate = new Set<number>(propuseInLot)
+        for (const r of (refs || []) as { alimentare_id: number | null }[]) if (r.alimentare_id != null) ocupate.add(Number(r.alimentare_id))
 
-        await supabaseService.from('whatsapp_messages_processed')
-          .update({ plate_detected: placuta, detection_confidence: confidence, status: 'matched', alimentare_id: alimId })
-          .eq('id', msg.id as number)
+        const alegere = alegeCandidata(msgDt, candidate, ocupate)
+        result.candidati = alegere.candidati
+        result.candidati_cu_dovada = alegere.candidati_cu_dovada
+        result.candidati_ocupati = alegere.candidati_ocupati
+        result.candidati_echivalenti = alegere.candidati_echivalenti
 
-        await supabaseService.from('logistica_alimentari')
-          .update({
-            whatsapp_caption: `(plate AI: ${placuta} conf=${confidence}) ${msg.caption_preview || ''}`.slice(0, 200),
-            whatsapp_autor: msg.autor as string,
-            whatsapp_msg_dt: msg.msg_dt as string,
-            whatsapp_poza_path: msg.photo_path as string,
-            sursa_alocare_santier: 'plate_ai_orphan',
-            ocr_status: 'pending',
-          })
-          .eq('id', alimId)
+        if (!alegere.candidata) {
+          // vehicul identificat, dar nicio candidată de propus: rămâne la om (status 'ambig', fără alimentare_id)
+          const scris = await scrieMesaj(msg.id as number, { plate_detected: placuta, detection_confidence: confidence, status: STATUS_PROPUNERE, alimentare_id: null })
+          aplica(result, scris, 'fara_candidata')
+          result.notes = alegere.candidati_echivalenti > 1
+            ? `${alegere.candidati_echivalenti} alimentări la aceeași distanță: alege omul`
+            : alegere.candidati_ocupati > 0 && alegere.candidati_cu_dovada + alegere.candidati_ocupati === alegere.candidati
+              ? 'alimentările din fereastră sunt deja referite de alte mesaje sau au dovadă'
+              : 'alimentările din fereastră au deja poză sau decizie OCR manuală'
+          results.push(result)
+          continue
+        }
 
-        result.matched_alim_id = alimId
+        // PROPUNEREA: doar pe mesaj. Alimentarea nu se atinge (poză, autor, dată, sursa_alocare_santier, ocr_status rămân ale ei).
+        const scris = await scrieMesaj(msg.id as number, {
+          plate_detected: placuta, detection_confidence: confidence, status: STATUS_PROPUNERE, alimentare_id: alegere.candidata.id,
+        })
+        aplica(result, scris, 'propus')
+        if (scris === 'ok') {
+          result.alimentare_candidata = alegere.candidata
+          propuseInLot.add(alegere.candidata.id)
+        }
         results.push(result)
       } catch (e) {
+        result.stare = 'eroare'
         result.error = e instanceof Error ? e.message : 'unknown'
         console.error(`[plate-detect] FAIL msg #${msg.id}:`, result.error)
         results.push(result)
@@ -299,14 +434,18 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     const summary = {
       total: results.length,
       plates_detected: results.filter(r => r.placuta).length,
-      matched: results.filter(r => r.matched_alim_id).length,
+      propuse: results.filter(r => r.stare === 'propus').length,
+      fara_candidata: results.filter(r => r.stare === 'fara_candidata').length,
+      fara_alimentare: results.filter(r => r.stare === 'fara_alimentare').length,
+      conflicte: results.filter(r => r.stare === 'conflict').length,
       errors: results.filter(r => r.error).length,
+      matched: 0,  // v6: nimic nu se mai atașează automat (cheie păstrată pentru ecranul vechi)
     }
     console.log(`[plate-detect] OK user=${acces.userId} | ${JSON.stringify(summary)} | $${costUsd.toFixed(5)}`)
 
     return new Response(JSON.stringify({
       success: true, summary, results,
-      meta: { model: MODEL, tokens_in: totalTokensIn, tokens_out: totalTokensOut, cost_usd: Number(costUsd.toFixed(5)) },
+      meta: { model: MODEL, tokens_in: totalTokensIn, tokens_out: totalTokensOut, cost_usd: Number(costUsd.toFixed(5)), versiune: 6, doar_propunere: true },
     }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })
 
   } catch (e) {
