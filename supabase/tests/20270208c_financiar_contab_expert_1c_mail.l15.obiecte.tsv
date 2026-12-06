@@ -1,0 +1,3 @@
+# 20270208c_financiar_contab_expert_1c_mail: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+functie	functie public.contab_expert_intern_mail_context()	creat
+functie	functie public.contab_expert_intern_mail_stari(text[])	creat
