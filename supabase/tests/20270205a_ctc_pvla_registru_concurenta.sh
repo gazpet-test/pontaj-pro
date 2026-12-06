@@ -312,13 +312,18 @@ pornesteB() {   # <eticheta> <prolog rol> <instructiune>
   PGAPPNAME="cp_B_$e" psql -X -q -w -v ON_ERROR_STOP=0 -d "$BAZA" -tA -f "$D/B_$e.sql" > "$D/B_$e.log" 2>&1 &
   B_PIDS+=($!)
 }
-asteaptaBtoate() { local p; for p in "${B_PIDS[@]}"; do wait "$p" 2>/dev/null; done; B_PIDS=(); }
-rezB() {   # <eticheta> → B_STARE, B_MSG, B_REZULTAT
+# fiecare wait își păstrează codul (L25: un psql întrerupt / picat la conectare nu e „fără răspuns”, e ESEC); ON_ERROR_STOP=0 → psql iese 0 și la erorile SQL așteptate
+asteaptaBtoate() { local p c; for p in "${B_PIDS[@]}"; do wait "$p" 2>/dev/null; c=$?; [ "$c" = 0 ] || { echo "  NU  sesiunea B (pid $p) a iesit cu codul $c (psql intrerupt / picat), nu cu 0"; esec=$((esec + 1)); }; done; B_PIDS=(); }
+rezB() {   # <eticheta> → B_STARE, B_MSG, B_REZULTAT, B_COMMIT
   local e="$1"
   { echo "── B_$e ──"; cat "$D/B_$e.log"; } >> "$B_TOT"
   B_STARE="$(sed -n 's/^B_REZ //p' "$D/B_$e.log" | tail -n 1)"; [ -n "$B_STARE" ] || B_STARE='FARA_MARCAJ'
   B_MSG="$(sed -n 's/^B_MSG //p' "$D/B_$e.log" | tail -n 1)"
   B_REZULTAT="$(grep -v '^B_' "$D/B_$e.log" | grep -v '^$' | grep -v '^SET$' | tail -n 1)"
+  # marcajul FINAL (după COMMIT): sesiunea și-a încheiat tranzacția — COMMIT reușit (00000) la operațiile reușite; la cele refuzate, COMMIT-ul pe tranzacția
+  # abandonată = ROLLBACK, tot 00000. Lipsa marcajului (sesiune întreruptă după B_REZ) sau orice alt cod = ESEC (L18 / L25), nu rezultat acceptat tăcut.
+  B_COMMIT="$(sed -n 's/^B_COMMIT //p' "$D/B_$e.log" | tail -n 1)"; [ -n "$B_COMMIT" ] || B_COMMIT='FARA_MARCAJ'
+  if [ "$B_COMMIT" != 00000 ]; then echo "  NU  B_$e: marcajul final B_COMMIT = $B_COMMIT (astepta 00000: tranzactia B incheiata; sesiune intrerupta dupa B_REZ sau COMMIT esuat)"; esec=$((esec + 1)); fi
 }
 ruleazaB_fisier() {   # <eticheta> <prolog> <fisier> — migrare / revenire ca sesiune separată, ON_ERROR_STOP=1, ROLLBACK la final
   local e="$1"
