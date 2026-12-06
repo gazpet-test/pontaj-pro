@@ -84,25 +84,22 @@ export function optiuniValide(o) {
   return true
 }
 
-// Implicitul Transgaz pentru emiterile noi (S0-1 / S0-2), DOAR cu valori care există în listele din BD; ce nu e în listă → 'necunoscut'.
-const IMPLICIT_TRANSGAZ = {
-  setari: { plansa_pvla: 'plansa_unitatii', forma_tabel_sudura: 'un_rand_pe_sudura', locul_probelor: 'intercalate', cuplari_dupa_proba_finala: 'da',
-    inchidere_dupa_proba_finala: 'da', locul_etalonarilor: 'o_data_partea_I', isc_pe_fd: 'dupa_program_avizat', informare_autoritati: 'necunoscut',
-    pachet_proba: 'necunoscut', pachet_lansare: 'necunoscut' },
-  numerotare: { pvrc: 'serie_comuna_proiect_volum', pvla: 'serie_comuna_proiect_volum', pv_proba: 'serie_comuna_proiect_volum', fd_proba: 'registrul_constructorului',
-    pvv: 'fara_numar', tabel_sudura: 'numerotare_proprie', buletin_vt: 'numerotare_proprie', decizie: 'dezactivat' },
-}
-export function configImplicita(optiuni, profilCod = 'transgaz') {
+// Implicitele configurației vin de pe SERVER (ctc_config_implicite, pe versiunea de profil; migrarea 20270204b) — o singură definiție (L19): clientul nu mai
+// scrie valori proprii. impl = rândul implicitelor versiunii de profil alese (sau null = profil fără implicite). Orice valoare care nu e în listele din BD
+// și orice setare lipsă → 'necunoscut' explicit (nu o valoare inventată); fără rând → totul 'necunoscut' și volumul Conductă (singurul obligatoriu).
+export function configDinImplicite(impl, optiuni) {
   if (!optiuniValide(optiuni)) return null
-  const impl = profilCod === 'transgaz' ? IMPLICIT_TRANSGAZ : { setari: {}, numerotare: {} }
   const alege = (lista, v) => (lista.includes(v) ? v : (lista.includes('necunoscut') ? 'necunoscut' : lista[0]))
   const out = {}
-  for (const [k, lista] of Object.entries(optiuni.setari)) out[k] = alege(lista, impl.setari[k])
+  for (const [k, lista] of Object.entries(optiuni.setari)) out[k] = alege(lista, impl?.[k])
   out.numerotare = {}
-  for (const t of optiuni.numerotare.tipuri) out.numerotare[t] = alege(optiuni.numerotare.politici, impl.numerotare[t])
-  out.volume = ['conducta']
+  for (const t of optiuni.numerotare.tipuri) out.numerotare[t] = alege(optiuni.numerotare.politici, impl?.numerotare?.[t])
+  const vol = Array.isArray(impl?.volume) ? impl.volume.filter((v, i, a) => optiuni.volume.includes(v) && a.indexOf(v) === i) : []
+  out.volume = vol.includes('conducta') ? vol : ['conducta', ...vol]
   return out
 }
+// implicitele versiunii de profil alese din rândurile citite (ctc_config_implicite); null = profilul nu are implicite
+export const impliciteProfil = (implicite, profilVersiuneId) => (implicite || []).find(i => Number(i.profil_versiune_id) === Number(profilVersiuneId)) || null
 // configurația activă din BD → payload-ul formularului (ca punct de pornire pentru o versiune nouă)
 export function configDinRand(row, optiuni) {
   if (!row || !optiuniValide(optiuni)) return null

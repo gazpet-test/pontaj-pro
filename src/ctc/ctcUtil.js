@@ -69,6 +69,67 @@ export function clonarePozitii(pozitiiTemplate, tronsoane, carteId) {
   return out
 }
 
+// Cheia unei poziții clonate din template: poziția din template + unitatea (tronson / probă sau niciuna). Pozițiile adăugate de mână (fără
+// template_pozitie_id) nu intră în comparație.
+export const cheiePozitieTemplate = (d) => (d?.template_pozitie_id == null ? null : `${d.template_pozitie_id}|${d.tronson ?? ''}`)
+
+// Pozițiile din template care LIPSESC din checklist-ul cărții (popularea s-a oprit la jumătate — loturi de 200 —, sau n-a rulat): popularea devine
+// idempotentă (se inserează doar acestea), iar detaliul poate arăta „N poziții din template lipsesc”. Pozițiile șterse de mână de CTC apar și ele ca lipsă
+// (CTC decide dacă le vrea înapoi).
+export function pozitiiLipsa(pozitiiTemplate, carte, documenteExistente) {
+  const existente = new Set((documenteExistente || []).map(cheiePozitieTemplate).filter(Boolean))
+  return clonarePozitii(pozitiiTemplate, carte?.tronsoane || [], carte?.id).filter(r => !existente.has(cheiePozitieTemplate(r)))
+}
+
+// Rândurile cerute RPC-ului de completare (fn_ctc_checklist_completeaza, migrarea 20270206a): EXACT cheile acceptate de server — poziția din template,
+// unitatea (tronson / probă sau null), ordinea; conținutul (categorie / denumire / obligatoriu) îl copiază serverul din template, nu îl primește din client.
+export const randuriPentruRpc = (randuri) => (randuri || []).map(r => ({ template_pozitie_id: r.template_pozitie_id, tronson: r.tronson ?? null, ordine: r.ordine }))
+// Loturile cererii: serverul primește cel mult 5000 de rânduri pe apel, iar o carte poate avea 26 de poziții repetabile × 200 de unități (= 5200); se trimit
+// loturi de cel mult LOT_COMPLETARE, fiecare apel idempotent (ON CONFLICT pe server): un eșec la mijloc lasă loturile dinainte scrise, iar reluarea cere doar lipsa.
+export const LOT_COMPLETARE = 1000
+export function imparteInLoturi(randuri, n = LOT_COMPLETARE) {
+  const marime = Number.isInteger(n) && n > 0 ? n : LOT_COMPLETARE
+  const out = []
+  for (let i = 0; i < (randuri || []).length; i += marime) out.push(randuri.slice(i, i + marime))
+  return out
+}
+// Clasificarea erorii unui apel RPC de scriere (L05): 'neactiv' = RPC-ul lipsește (PGRST202: migrarea neaplicată, nimic scris); 'definitiv' = refuz determinist al
+// serverului (SQLSTATE 22xxx / 23xxx / 42xxx / P0xxx / CTxxx, PGRST3xx = cerere respinsă de PostgREST înainte de execuție: nimic scris); orice altceva (fără cod,
+// transport, 5xx, PGRST5xx) = 'necunoscut' — serverul POATE să fi scris, deci se recitește, nu se afirmă nici succes, nici eșec.
+export function clasificaEroareCompletare(error) {
+  const cod = String(error?.code || '')
+  if (cod === 'PGRST202') return 'neactiv'
+  if (/^(22|23|42|P0|CT)[0-9A-Z]{3}$/.test(cod) || /^PGRST3\d\d$/.test(cod)) return 'definitiv'
+  return 'necunoscut'
+}
+// Literalul PostgreSQL al unui text[] (pentru filtrul de egalitate exactă pe `tronsoane` la actualizarea cu CAS, L01): elementele între ghilimele, cu
+// backslash și ghilimele escapate; lista goală = '{}'.
+export const literalTextArray = (arr) => '{' + (arr || []).map(s => '"' + String(s).replace(/[\\"]/g, c => '\\' + c) + '"').join(',') + '}'
+// Rezultatul RPC-ului de completare are forma contractului (L05: un 200 fără forma așteptată = rezultat NECUNOSCUT, nu succes): obiect cu carte_id = cartea
+// cerută, cerute / inserate / existente_template întregi ≥ 0, ids = listă de întregi cu lungimea = inserate. Întoarce { carteId, cerute, inserate, existente, ids } sau null.
+export function rezultatCompletare(data, carteId) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const intreg = (v) => Number.isInteger(v) && v >= 0
+  const are = (k) => Object.prototype.hasOwnProperty.call(data, k)
+  if (!['carte_id', 'cerute', 'inserate', 'existente_template', 'ids'].every(are)) return null
+  if (!intreg(data.carte_id) || data.carte_id !== Number(carteId) || !intreg(data.cerute) || !intreg(data.inserate) || !intreg(data.existente_template)) return null
+  if (!Array.isArray(data.ids) || data.ids.length !== data.inserate || !data.ids.every(x => Number.isInteger(x) && x > 0)) return null
+  return { carteId: data.carte_id, cerute: data.cerute, inserate: data.inserate, existente: data.existente_template, ids: [...data.ids] }
+}
+
+// Pozițiile DUBLATE din checklist (aceeași cheie poziție-template + unitate pe mai multe rânduri). Din migrarea 20270206a baza le refuză (index unic), deci
+// pot fi doar rânduri vechi; dacă apar, se raportează vizibil (L12), nu se ascund. Întoarce [{ cheie, randuri: [docs...] }].
+export function dubluriPozitii(documente) {
+  const peCheie = new Map()
+  for (const d of documente || []) {
+    const k = cheiePozitieTemplate(d)
+    if (!k) continue
+    if (!peCheie.has(k)) peCheie.set(k, [])
+    peCheie.get(k).push(d)
+  }
+  return [...peCheie.entries()].filter(([, r]) => r.length > 1).map(([cheie, randuri]) => ({ cheie, randuri: [...randuri].sort((a, b) => (a.id ?? 0) - (b.id ?? 0)) }))
+}
+
 // Poziții de adăugat când se adaugă ULTERIOR o unitate (tronson/probă) unei cărți existente.
 export function pozitiiPentruUnitate(pozitiiTemplate, unitate, idxUnitate, carteId) {
   const proba = esteProba(unitate)
