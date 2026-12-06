@@ -29,13 +29,30 @@ const MSGID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]
 const out = (status, cod, extra = {}) => ({ status, body: { ok: status < 400, cod, ...extra } })
 const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
 
-/** Interogarea Gmail: după o dată (YYYY-MM-DD → after:YYYY/MM/DD), o singură zi (after: ziua, before: ziua următoare) sau pe ultimele N zile (newer_than). */
-export function interogareGmail({ de_la = null, zi = null, zile = null } = {}) {
-  if (zi) return `${GMAIL_Q_BAZA} after:${zi.replace(/-/g, '/')} before:${ziUrmatoare(zi).replace(/-/g, '/')}`
-  if (de_la) return `${GMAIL_Q_BAZA} after:${de_la.replace(/-/g, '/')}`
-  return `${GMAIL_Q_BAZA} newer_than:${Math.max(1, Math.min(365, Number(zile) || ZILE_CRON))}d`
+/**
+ * Începutul unei zile calendaristice (YYYY-MM-DD) într-un fus, în secunde Unix — corect și la trecerea orei de vară / iarnă (Gmail interpretează
+ * after:YYYY/MM/DD la miezul nopții PST; cu secunde Unix limita e exact cea din București; Jakarinos mail r3 P2).
+ */
+export function epocaInceputZi(zi, tz = 'Europe/Bucharest') {
+  const [a, l, z] = zi.split('-').map(Number)
+  let t = Date.UTC(a, l - 1, z, 0, 0, 0)
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  for (let k = 0; k < 3; k++) {   // t = momentul care, citit în tz, e exact zi 00:00:00 (două iterații ajung și peste o tranziție DST)
+    const p = Object.fromEntries(fmt.formatToParts(new Date(t)).filter(x => x.type !== 'literal').map(x => [x.type, Number(x.value)]))
+    const local = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
+    const tinta = Date.UTC(a, l - 1, z, 0, 0, 0)
+    if (local === tinta) break
+    t += tinta - local
+  }
+  return Math.floor(t / 1000)
 }
 const ziUrmatoare = zi => { const [a, l, z] = zi.split('-').map(Number); return new Date(Date.UTC(a, l - 1, z + 1)).toISOString().slice(0, 10) }
+/** Interogarea Gmail: de la o dată (after: începutul zilei București, în secunde), o singură zi (after: ziua, before: ziua următoare, București) sau ultimele N zile (newer_than). */
+export function interogareGmail({ de_la = null, zi = null, zile = null } = {}) {
+  if (zi) return `${GMAIL_Q_BAZA} after:${epocaInceputZi(zi)} before:${epocaInceputZi(ziUrmatoare(zi))}`
+  if (de_la) return `${GMAIL_Q_BAZA} after:${epocaInceputZi(de_la)}`
+  return `${GMAIL_Q_BAZA} newer_than:${Math.max(1, Math.min(365, Number(zile) || ZILE_CRON))}d`
+}
 /** Zilele ferestrei cronului (București), de la cea mai veche la azi inclusiv: ZILE_CRON + 1 zile calendaristice. */
 export function zileFereastra(acumMs = Date.now(), zile = ZILE_CRON) {
   const azi = ziBucuresti(acumMs), [a, l, z] = azi.split('-').map(Number)
@@ -71,18 +88,44 @@ export function perioadaPanaDinMail(luna, dataMailMs) {
 }
 
 const antet = (headers, nume) => (headers || []).find(h => String(h?.name || '').toLowerCase() === nume)?.value ?? ''
-function atasamente(payload, acc = []) {
+/**
+ * Câmpurile cerute Gmail-ului la messages.get (răspuns parțial, `fields=`): id, data, antetele și arborele MIME cu filename / mimeType / attachmentId / size pe
+ * ADANCIME_MIME niveluri de `parts`; nivelul următor e cerut DOAR ca santinelă (`parts(partId)`): dacă apare, arborele continuă dincolo de ce vedem → mesajul e
+ * „structură MIME incompletă” (nepotrivit, încărcare manuală), NU „exact un atașament” (Jakarinos mail r3 P2). Corpul (`body.data`) și `snippet` nu se cer.
+ */
+export const ADANCIME_MIME = 4
+const PARTE = 'filename,mimeType,body(attachmentId,size)'
+export const CAMPURI_MESAJ = `id,internalDate,payload(headers,${PARTE},${Array.from({ length: ADANCIME_MIME }, () => `parts(${PARTE},`).join('')}parts(partId)${')'.repeat(ADANCIME_MIME)})`
+/** Proiecția pe care o face Google pentru CAMPURI_MESAJ (folosită în teste, ca adapterul să fie probat cu aceeași trunchiere). */
+export function proiecteazaCampuri(msg) {
+  const parte = (p, niv) => {
+    if (!p || typeof p !== 'object') return undefined
+    if (niv > ADANCIME_MIME) return { partId: p.partId ?? '' }
+    const o = {}
+    if (p.filename !== undefined) o.filename = p.filename
+    if (p.mimeType !== undefined) o.mimeType = p.mimeType
+    if (p.body && (p.body.attachmentId !== undefined || p.body.size !== undefined)) o.body = { ...(p.body.attachmentId !== undefined ? { attachmentId: p.body.attachmentId } : {}), ...(p.body.size !== undefined ? { size: p.body.size } : {}) }
+    if (Array.isArray(p.parts) && p.parts.length) o.parts = p.parts.map(x => parte(x, niv + 1))
+    return o
+  }
+  const out = {}
+  if (msg?.id !== undefined) out.id = msg.id
+  if (msg?.internalDate !== undefined) out.internalDate = msg.internalDate
+  if (msg?.payload) { out.payload = parte(msg.payload, 0); if (msg.payload.headers) out.payload.headers = msg.payload.headers }
+  return out
+}
+function atasamente(payload, acc = [], niv = 0, st = { adancime: 0 }) {
   if (!payload || typeof payload !== 'object') return acc
+  st.adancime = Math.max(st.adancime, niv)
   const nume = String(payload.filename || '')
   if (nume && payload.body?.attachmentId) acc.push({ nume, attachmentId: String(payload.body.attachmentId), marime: Number(payload.body.size) || 0, xlsx: /\.xlsx$/i.test(nume) })
-  for (const p of payload.parts || []) atasamente(p, acc)
+  for (const p of payload.parts || []) atasamente(p, acc, niv + 1, st)
   return acc
 }
 /**
- * Descrierea unui mesaj Gmail. Adapterul (index.ts) cere Gmail-ului DOAR câmpurile folosite aici (`fields=`: id, internalDate, antetele, arborele MIME cu filename /
- * attachmentId / size) — corpul (`body.data`) și `snippet` nu sunt aduse în edge. Rezultat: id, data, subiect (text, scurtat DOAR pentru afișare), domeniul expeditorului, luna / varianta din subiect,
- * atașamentele. `potrivit` = subiect recunoscut INTEGRAL (gramatica ancorată, ≤ 300 caractere) + EXACT un atașament .xlsx cu id de atașament și mărime în limită.
- * Altfel `motiv` spune de ce nu (date, nu decizie).
+ * Descrierea unui mesaj Gmail (proiecția CAMPURI_MESAJ): id, data, subiect (text, scurtat DOAR pentru afișare), domeniul expeditorului, luna / varianta din subiect,
+ * atașamentele. `potrivit` = subiect recunoscut INTEGRAL (gramatica ancorată, ≤ 300 caractere) + arbore MIME COMPLET (fără santinelă dincolo de ADANCIME_MIME)
+ * + EXACT un atașament .xlsx cu id de atașament și mărime în limită. Altfel `motiv` spune de ce nu (date, nu decizie).
  */
 export function descrieMesaj(msg) {
   const id = String(msg?.id || '')
@@ -93,13 +136,15 @@ export function descrieMesaj(msg) {
   const domeniu = (de.match(/@([A-Za-z0-9.-]+)/) || [])[1] || null
   const dataMs = Number(msg?.internalDate) || null
   const sub = subiectExport(subiectIntreg)
-  const at = atasamente(msg?.payload)
+  const st = { adancime: 0 }
+  const at = atasamente(msg?.payload, [], 0, st)
   const xlsx = at.filter(a => a.xlsx)
   let motiv = null
   if (!MSGID.test(id)) motiv = 'id de mesaj cu forma gresita'
   else if (!dataMs) motiv = 'mesaj fara data'
   else if (subiectIntreg.length > SUBIECT_MAX) motiv = `subiect peste ${SUBIECT_MAX} caractere`
   else if (!sub) motiv = 'subiectul nu e EXACT in forma „export WinMentor (Analiza Descriptivă) – LUNA AN VARIANTA INTERMEDIARA|FINALA” (fara text in plus)'
+  else if (st.adancime > ADANCIME_MIME) motiv = `structura MIME incompleta (parti dincolo de ${ADANCIME_MIME} niveluri): incarcare manuala`
   else if (xlsx.length === 0) motiv = 'fara atasament .xlsx'
   else if (xlsx.length > 1) motiv = `${xlsx.length} atasamente .xlsx (se asteapta unul singur)`
   else if (xlsx[0].marime > LIMITE.fisier_comprimat) motiv = 'atasamentul depaseste 10 MB'
@@ -230,10 +275,14 @@ export async function cron(deps) {
   const st = await stariErp(ids, deps)
   if (st.error) return raspunsStari(st)
   const raport = []
-  for (const m of await descriere(ids, deps)) {
+  // stările ÎNTÂI: mesajele deja importate (orice stare ≠ procesare) se raportează fără să li se mai citească metadatele din Gmail (durata rulării ∝ mesajele noi)
+  const deCitit = []
+  for (const id of ids) {
+    const altfel = (st.map.get(id) || []).find(s => s.stare !== 'procesare')
+    if (altfel) raport.push({ id, cod: 'exista', import_id: altfel.import_id, stare: altfel.stare }); else deCitit.push(id)
+  }
+  for (const m of await descriere(deCitit, deps)) {
     const existente = st.map.get(m.id) || []
-    const altfel = existente.find(s => s.stare !== 'procesare')
-    if (altfel) { raport.push({ id: m.id, cod: 'exista', import_id: altfel.import_id, stare: altfel.stare }); continue }
     if (!m.potrivit) { raport.push({ id: m.id, cod: 'nepotrivit', motiv: m.motiv }); continue }
     const chei = await cheiMesaj(m.id, deps.sha256)
     const inProcesare = existente.find(s => s.stare === 'procesare')
@@ -244,6 +293,8 @@ export async function cron(deps) {
     const r = await propuneCaActor({ actor: c.automat_profile_id, cerere: { ...cc.cerere, ...chei }, identitate: IDENTITATE_MAIL }, deps)
     raport.push({ id: m.id, luna: m.luna, varianta: m.varianta, cod: propriu && r.body.ok ? 'reluat' : r.body.cod, status: r.status, import_id: r.body.import_id ?? null })
   }
+  const poz = new Map(ids.map((id, i) => [id, i]))
+  raport.sort((a, b) => poz.get(a.id) - poz.get(b.id))   // în ordinea mesajelor (zi cu zi, pagină cu pagină), indiferent de ordinea prelucrării
   return out(200, 'ok', { gasite: ids.length, partial, zile_partiale: zilePartiale, zile: [zile[0], zile[zile.length - 1]], raport })
 }
 

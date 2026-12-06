@@ -22,12 +22,15 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
    prin `contab_expert_intern_mail_context`): închisă = 409 `FLUX_INACTIV`, nimic citit din Gmail, nimic urcat. Tokenul OAuth Google se obține leneș, la prima
    citire — adică după porți; un apel refuzat nu atinge Google.
 2. **Căutarea**: Gmail API (același refresh token ca `redirect-mai-gov`), doar citire (`messages.list` / `get` / `attachments.get`), interogarea
-   `subject:("export winmentor") has:attachment filename:xlsx` + `after:<data>` (ecran) sau, la cron, **zi cu zi** (`after:<zi> before:<zi+1>`, cele 11 zile ale
-   ferestrei, București), **pagină cu pagină** (50 pe pagină; cursorul Gmail se întoarce ca `urmatoarea_pagina` + `partial: true`): ecranul are „Mai multe”; cronul
+   `subject:("export winmentor") has:attachment filename:xlsx` + `after:<începutul zilei, secunde Unix, București>` (ecran) sau, la cron, **zi cu zi**
+   (`after:<zi> before:<zi+1>`, limitele în secunde Unix calculate în Europe/Bucharest — Gmail interpretează datele YYYY/MM/DD la miezul nopții PST — corecte și la
+   trecerea orei de vară / iarnă; cele 11 zile ale ferestrei), **pagină cu pagină** (50 pe pagină; cursorul Gmail se întoarce ca `urmatoarea_pagina` + `partial: true`): ecranul are „Mai multe”; cronul
    citește fiecare zi COMPLET (toate paginile, cel mult 20 pe zi), deci mesajele deja importate ale unei zile aglomerate nu pot ascunde mesajele altei zile și nu e
    nevoie de stare persistată; o zi peste plafon (≥ 1.000 de mesaje cu exportul într-o zi) → `partial: true` + ziua în `zile_partiale`. Nimic nu se pierde tăcut peste limită.
-   Din fiecare mesaj se cer Google-ului DOAR metadatele (`fields=`: id, data, antetele, arborele MIME cu numele / id-ul / mărimea atașamentelor) — corpul mailului
-   (`body.data`) și `snippet` nu ajung în edge; apoi octeții atașamentului ales.
+   Mesajele care au deja un import (orice stare ≠ procesare) se raportează după stările din ERP, FĂRĂ să li se mai citească metadatele (durata rulării crește cu
+   mesajele noi, nu cu cele vechi). Din fiecare mesaj nou se cer Google-ului DOAR metadatele (`fields=`: id, data, antetele, arborele MIME cu numele / id-ul / mărimea
+   atașamentelor pe 4 niveluri + o santinelă pe nivelul 5) — corpul mailului (`body.data`) și `snippet` nu ajung în edge; un arbore mai adânc decât ce vedem =
+   „structură MIME incompletă” (nepotrivit, încărcare manuală), nu „exact un atașament”; apoi octeții atașamentului ales.
 3. **Descrierea mesajului** (conținut extern = date): subiectul e citit cu o **gramatică ancorată pe întregul subiect** (`subiectExport`): prefixe RE/FW/FWD,
    diacritice / majuscule / spații, liniuța dintre titlu și lună sunt toleranțele declarate; orice alt text (două perioade, două variante, „corecție …”, note) sau
    peste 300 de caractere = nerecunoscut (nu se alege „prima potrivire”); EXACT un atașament `.xlsx` ≤ 10 MB; corpul mailului nu e citit și nu e păstrat; din
@@ -41,8 +44,10 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
    tăiată la luna exportului — **presupunere etichetată** (`perioada_dedusa: true`, afișată în ecran la import și la preluare); `gmail_message_id` pe import.
    Actorul: omul (JWT) sau contul de automatizare (`contab_config_flux.automat_profile_id`, citit din BD, L08). Cheile cronului sunt DERIVATE din id-ul mesajului
    (`cerere_id` și calea obiectului): o rulare întreruptă se reia identic (L04 / L05), un obiect deja urcat la aceeași cale e acceptat, nimic nu se șterge la refuz.
-   La om, `cerere_id` vine din ecran și stă în `localStorage` (o intrare pe mesaj, scrisă și verificată ÎNAINTE de apel, scoasă doar la rezultat dovedit):
-   supraviețuiește schimbării filei; la „necunoscut” butonul devine „Continuă preluarea” și retrimite aceeași cerere (BD-ul reconciliază pe `cerere_id` + actor).
+   La om, `cerere_id` vine din ecran și stă în `localStorage` ca registru al intenției (o intrare pe mesaj, cu istoric: „în zbor” înaintea apelului, „creat” +
+   `import_id` când un răspuns dovedește că importul există, „necunoscut” la rezultat nesigur; o cerere rămasă în zbor la remontare devine necunoscută); cheia iese
+   DOAR la o stare terminală dovedită (propus / existent sigilat / INVALID / refuz înaintea creării pe o intrare niciodată creată sau nesigură). Supraviețuiește
+   schimbării filei și închiderii browserului; „Continuă preluarea” retrimite aceeași cerere (BD-ul reconciliază pe `cerere_id` + actor).
 6. **Activarea**: numai în ecran, de un om cu `contab_activeaza`, cu `review_hash` (CAS) — neschimbată.
 
 ## 3. Fișa de securitate a–e (CLAUDE.md pct. 7)

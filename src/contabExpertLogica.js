@@ -65,20 +65,30 @@ export function construiesteFormData({ luna, varianta, perioada_pana, cerere_id,
 }
 
 /**
- * Cheia unei intenții de preluare (L04 / L05) poate IEȘI din registru doar când intenția e într-o stare terminală DOVEDITĂ (Jakarinos mail r2 P1.1):
- *  • ok propus / existent cu starea importului ≠ procesare (importul există și e sigilat / terminal);
- *  • INVALID (importul există, invalidat durabil);
- *  • un refuz determinist (4xx) DAT ÎNAINTEA creării (fără import_id în răspuns) ȘI fără vreun rezultat necunoscut anterior pe aceeași cheie — altfel un apel
- *    anterior poate să fi creat importul (rămas în procesare) și cheia e singura cale de a-l continua.
- * Orice altceva (necunoscut, rețea, 5xx, refuz după creare cu import_id — FLUX_INACTIV / DREPT_LIPSA în timpul loturilor) = cheia RĂMÂNE.
+ * Registrul intențiilor de preluare din mail (L04 / L05; Jakarinos mail r2 P1.1, r3 P1): o intrare pe mesaj, în localStorage, cu ISTORICUL durabil al intenției:
+ *   { cerere_id, la, in_zbor (cerere trimisă fără răspuns salvat), creat (vreun răspuns a dovedit că importul există: import_id), import_id, necunoscut (vreun rezultat nesigur) }
+ * Regulile (funcții pure, testate pe SECVENȚE):
+ *  • registruLaTrimitere: înaintea apelului intrarea e marcată `in_zbor` (persistat) — dacă browserul se închide, la remontare cererea devine `necunoscut` (registruLaMontare);
+ *  • registruDupaRaspuns: `import_id` în răspuns → `creat` (dovadă durabilă, nu se mai pierde); necunoscut / rețea / 5xx → `necunoscut`; `in_zbor` = false;
+ *    întoarce null (cheia IESE) DOAR la stare terminală dovedită: ok propus / existent cu starea ≠ procesare, INVALID, sau un refuz determinist 4xx ÎNAINTEA creării
+ *    (fără import_id) pe o intrare care NU a fost niciodată `creat` / `necunoscut` / în zbor nesalvat. FLUX_INACTIV / DREPT_LIPSA cu import_id (după creare), 401 după
+ *    un necunoscut sau după o creare dovedită → cheia RĂMÂNE: e singura cale de a continua importul rămas în procesare.
  */
-export function cheiePoateIesi(r, avutNecunoscut = false) {
+export const registruLaTrimitere = (intrare, cerere_id) => ({ ...(intrare || {}), cerere_id: intrare?.cerere_id || cerere_id, la: new Date().toISOString(), in_zbor: true })
+export function registruDupaRaspuns(intrare, r) {
   const b = r?.body || {}, st = Number(r?.status) || 0
-  if (b.ok === true && ['propus', 'existent'].includes(b.cod)) return b.stare !== 'procesare'
-  if (b.cod === 'INVALID') return true
-  if (st >= 400 && st < 500 && b.cod !== 'necunoscut' && b.import_id == null && !avutNecunoscut) return true
-  return false
+  const nesigur = b.cod === 'necunoscut' || st === 0 || st >= 500
+  const i = { ...(intrare || {}), in_zbor: false, necunoscut: !!intrare?.necunoscut || nesigur }
+  if (b.import_id != null) { i.creat = true; i.import_id = b.import_id }
+  if (b.ok === true && ['propus', 'existent'].includes(b.cod) && b.stare !== 'procesare') return null
+  if (b.cod === 'INVALID') return null
+  if (st >= 400 && st < 500 && !nesigur && b.import_id == null && !i.creat && !i.necunoscut) return null
+  return i
 }
+/** La montare: o cerere rămasă „în zbor” (browser închis înaintea salvării răspunsului) devine `necunoscut` — nu se mai poate șterge la un refuz ulterior. */
+export const registruLaMontare = reg => Object.fromEntries(Object.entries(reg || {}).map(([k, v]) => [k, v?.in_zbor ? { ...v, in_zbor: false, necunoscut: true } : v]))
+/** Compatibilitate: decizia „poate ieși” pentru un răspuns izolat, pe o intrare dată. */
+export const cheiePoateIesi = (r, intrare = null) => registruDupaRaspuns(typeof intrare === 'boolean' ? { necunoscut: intrare } : intrare, r) === null
 
 /** Mesajul pentru om al unui cod de refuz (RPC / edge). Codurile necunoscute se afișează ca atare (fără „gol” tăcut, L18). */
 export function explicaCod(cod, mesaj) {

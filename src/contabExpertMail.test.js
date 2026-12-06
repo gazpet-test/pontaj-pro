@@ -3,7 +3,7 @@
 // import ÎN AȘTEPTARE, fără activare automată), din contractul RPC-urilor (20270208a / 1c) și din review-ul Jakarinos mail r1. Fără date reale.
 import { describe, it, expect } from 'vitest'
 import * as XLSX_mod from 'xlsx-js-style'
-import { cauta, preia, cron, trateazaCerere, descrieMesaj, interogareGmail, zileFereastra, uuidDinSha, cheiMesaj, perioadaPanaDinMail, IDENTITATE_MAIL, DE_LA_IMPLICIT, PAGINA, MAX_PAGINI_ZI, ZILE_CRON } from '../supabase/functions/_shared/contabExpertMail.mjs'
+import { cauta, preia, cron, trateazaCerere, descrieMesaj, interogareGmail, zileFereastra, epocaInceputZi, proiecteazaCampuri, uuidDinSha, cheiMesaj, perioadaPanaDinMail, IDENTITATE_MAIL, DE_LA_IMPLICIT, PAGINA, MAX_PAGINI_ZI, ZILE_CRON, ADANCIME_MIME, CAMPURI_MESAJ } from '../supabase/functions/_shared/contabExpertMail.mjs'
 import { propuneCaActor, CAPABILITATE_PROPUNE } from '../supabase/functions/_shared/contabExpertHandler.mjs'
 import { ANTET_1, ANTET_2 } from '../supabase/functions/_shared/wmeAnalizaDescriptiva.mjs'
 
@@ -56,7 +56,8 @@ function deps({ owner = false, acces = [{ module: CAPABILITATE_PROPUNE, access_l
     gmail: {
       lista: async (q, max, cursor) => {
         gmailApeluri.push('lista')
-        const zi = (q.match(/after:(\d{4})\/(\d{2})\/(\d{2}) before:/) || []).slice(1).join('-') || null   // interogarea pe o zi (cron) sau pe interval deschis (om)
+        const s = q.match(/after:(\d+) before:(\d+)/)   // interogarea pe o zi (cron, secunde Unix București) sau pe interval deschis (om)
+        const zi = s ? new Date((Number(s[1]) + 3 * 3600) * 1000).toISOString().slice(0, 10) : null   // începutul zilei București (EEST +3 în octombrie) → ziua
         const pg = zi ? (peZi ? (peZi[zi] || [[]]) : (zi === AZI ? pag : [[]])) : pag
         const i = cursor ? Number(cursor.replace('p', '')) : 0
         return { ids: pg[i] || [], next: i + 1 < pg.length ? `p${i + 1}` : null }
@@ -86,16 +87,34 @@ describe('descrierea mesajului (conținut extern → date)', () => {
     expect(descrieMesaj(MSG('m 7', S_OCT)).motiv).toMatch(/forma gresita/); expect(descrieMesaj({ ...MSG('m8', S_OCT), internalDate: undefined }).motiv).toMatch(/fara data/)
     expect(descrieMesaj(MSG('m9', 'export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026')).potrivit).toBe(false)   // fără variantă: nu se ghicește
   })
-  it('atașamentele imbricate (multipart în multipart) se găsesc', () => {
+  it('atașamentele imbricate (multipart în multipart) se găsesc; arborele MIME mai adânc decât ce cerem Google-ului = „structură incompletă”, NU „exact un atașament” (proiecția adapterului)', () => {
     const m = { id: 'n1', internalDate: String(T_OCT), payload: { headers: [{ name: 'subject', value: S_OCT }], parts: [{ mimeType: 'multipart/alternative', parts: [{ filename: 'x.xlsx', body: { attachmentId: 'Z', size: 9 } }] }] } }
-    expect(descrieMesaj(m).atasament.attachmentId).toBe('Z')
+    expect(descrieMesaj(m).atasament.attachmentId).toBe('Z'); expect(descrieMesaj(proiecteazaCampuri(m)).atasament.attachmentId).toBe('Z')
+    // un xlsx vizibil + altul ascuns la nivelul ADANCIME_MIME + 1: mesajul ÎNTREG are 2 xlsx (nepotrivit); proiecția Google (CAMPURI_MESAJ) păstrează santinela → tot nepotrivit, nu „1 atașament”
+    const adanc = (niv, frunza) => niv === 0 ? frunza : { mimeType: 'multipart/mixed', partId: String(niv), parts: [adanc(niv - 1, frunza)] }
+    const m2 = { id: 'n2', internalDate: String(T_OCT), payload: { headers: [{ name: 'subject', value: S_OCT }], parts: [{ filename: 'a.xlsx', body: { attachmentId: 'A', size: 9 } }, adanc(ADANCIME_MIME, { filename: 'b.xlsx', body: { attachmentId: 'B', size: 9 } })] } }
+    expect(descrieMesaj(m2).motiv).toMatch(/2 atasamente|MIME incompleta/)
+    const proiectat = descrieMesaj(proiecteazaCampuri(m2))
+    expect(proiectat.potrivit).toBe(false); expect(proiectat.motiv).toMatch(/structura MIME incompleta/)
+    expect(JSON.stringify(proiecteazaCampuri({ ...m, payload: { ...m.payload, parts: [{ mimeType: 'text/plain', body: { data: 'SECRET', size: 6 } }, ...m.payload.parts] } }))).not.toMatch(/SECRET/)   // body.data nu trece de proiecție
+    expect(CAMPURI_MESAJ).toBe('id,internalDate,payload(headers,filename,mimeType,body(attachmentId,size),parts(filename,mimeType,body(attachmentId,size),parts(filename,mimeType,body(attachmentId,size),parts(filename,mimeType,body(attachmentId,size),parts(filename,mimeType,body(attachmentId,size),parts(partId))))))')
   })
 })
 
 describe('cheile deterministe și perioada', () => {
-  it('interogarea Gmail: după dată / o singură zi (after + before) / ultimele zile, cu filtrul de subiect și atașament; zilele ferestrei cronului', () => {
-    expect(interogareGmail({ de_la: '2026-08-01' })).toBe('subject:("export winmentor") has:attachment filename:xlsx after:2026/08/01')
-    expect(interogareGmail({ zi: '2026-10-31' })).toBe('subject:("export winmentor") has:attachment filename:xlsx after:2026/10/31 before:2026/11/01')
+  it('limitele zilelor în secunde Unix pe fusul București (nu miezul nopții PST al lui after:YYYY/MM/DD), inclusiv la trecerea orei de vară / iarnă', () => {
+    const iso = s => new Date(s * 1000).toISOString()
+    expect(iso(epocaInceputZi('2026-08-01'))).toBe('2026-07-31T21:00:00.000Z')   // EEST (+3)
+    expect(iso(epocaInceputZi('2026-12-06'))).toBe('2026-12-05T22:00:00.000Z')   // EET (+2)
+    expect(iso(epocaInceputZi('2026-10-25'))).toBe('2026-10-24T21:00:00.000Z'); expect(iso(epocaInceputZi('2026-10-26'))).toBe('2026-10-25T22:00:00.000Z')   // ziua trecerii la ora de iarnă are 25 h
+    expect(epocaInceputZi('2026-10-26') - epocaInceputZi('2026-10-25')).toBe(25 * 3600)
+    expect(iso(epocaInceputZi('2026-03-29'))).toBe('2026-03-28T22:00:00.000Z'); expect(epocaInceputZi('2026-03-30') - epocaInceputZi('2026-03-29')).toBe(23 * 3600)   // ora de vară: 23 h
+    expect(iso(epocaInceputZi('2026-10-22', 'UTC'))).toBe('2026-10-22T00:00:00.000Z')
+  })
+  it('interogarea Gmail: după dată / o singură zi (after + before în secunde) / ultimele zile, cu filtrul de subiect și atașament; zilele ferestrei cronului', () => {
+    expect(interogareGmail({ de_la: '2026-08-01' })).toBe(`subject:("export winmentor") has:attachment filename:xlsx after:${epocaInceputZi('2026-08-01')}`)
+    expect(interogareGmail({ zi: '2026-10-31' })).toBe(`subject:("export winmentor") has:attachment filename:xlsx after:${epocaInceputZi('2026-10-31')} before:${epocaInceputZi('2026-11-01')}`)
+    expect(interogareGmail({ zi: '2026-10-31' })).toMatch(/after:\d{10} before:\d{10}$/)
     expect(interogareGmail({ zile: 10 })).toMatch(/newer_than:10d$/); expect(interogareGmail({ zile: 9999 })).toMatch(/newer_than:365d$/)
     const z = zileFereastra(T_OCT)
     expect(z.length).toBe(ZILE_CRON + 1); expect(z[0]).toBe('2026-10-12'); expect(z[z.length - 1]).toBe(AZI)
@@ -145,7 +164,7 @@ describe('cauta (om cu contab_propune, doar citire, pagină cu pagină)', () => 
   it('lista cu stările din ERP, sortată descrescător, fără atașamentul brut; cursorul paginii următoare', async () => {
     const d = deps({ mesaje: { m1: MSG('m1', S_OCT, { data: T_OCT - 86400000 }), m2: MSG('m2', S_SEP), m3: MSG('m3', 'altceva', { data: T_OCT - 2 * 86400000 }) }, stari: [{ gmail_message_id: 'm2', import_id: 5, stare: 'activ', luna: '2026-09-01', varianta: 'final', revizie: 1, cerere_id: CER }] })
     const r = await cauta({ jwt: 'j', cerere: { mod: 'cauta' } }, d)
-    expect(r.status).toBe(200); expect(r.body.de_la).toBe(DE_LA_IMPLICIT); expect(r.body.interogare).toMatch(/after:2026\/08\/01/); expect(r.body.partial).toBe(false); expect(r.body.urmatoarea_pagina).toBeNull()
+    expect(r.status).toBe(200); expect(r.body.de_la).toBe(DE_LA_IMPLICIT); expect(r.body.interogare).toBe(interogareGmail({ de_la: DE_LA_IMPLICIT })); expect(r.body.partial).toBe(false); expect(r.body.urmatoarea_pagina).toBeNull()
     expect(r.body.mesaje.map(m => m.id)).toEqual(['m2', 'm1', 'm3'])
     expect(r.body.mesaje[0].in_erp).toEqual([{ import_id: 5, stare: 'activ', luna: '2026-09-01', varianta: 'final', revizie: 1, cerere_id: CER }]); expect(r.body.mesaje[1].in_erp).toEqual([]); expect(r.body.mesaje[2].potrivit).toBe(false)
     expect(r.body.mesaje[0]).not.toHaveProperty('atasament'); expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_mail_context', 'contab_expert_intern_mail_stari']); expect(d.apeluri[1].args.p_ids).toEqual(['m1', 'm2', 'm3'])
@@ -250,6 +269,7 @@ describe('cron (jobul, cu secretul verificat de index.ts): actorul din BD, chei 
     expect(r.body.gasite).toBe(51); expect(r.body.partial).toBe(false); expect(r.body.zile).toEqual(['2026-10-12', AZI]); expect(r.body.raport.filter(x => x.cod === 'exista').length).toBe(50)
     expect(r.body.raport.find(x => x.id === 'm50')).toMatchObject({ cod: 'propus', import_id: 7 })
     expect(d.gmailApeluri.filter(x => x === 'lista').length).toBe(ZILE_CRON + 2)   // 11 zile, azi are 2 pagini
+    expect(d.gmailApeluri.filter(x => x === 'mesaj').length).toBe(1)              // metadatele se citesc DOAR pentru mesajele fără import (durata ∝ mesajele noi)
     // 501 mesaje: 500 deja importate în zilele 12–21 (50 / zi), 1 nou azi → fiecare zi e citită complet, mesajul nou e găsit în aceeași rulare (nimic nu depinde de totalul ferestrei)
     const zile = zileFereastra(T_OCT), peZi = {}, stariMulte = [], mesajeMulte = {}
     zile.slice(0, 10).forEach((zi, k) => { const l = Array.from({ length: 50 }, (_, i) => `z${k}_${i}`); peZi[zi] = [l]; l.forEach((id, i) => { stariMulte.push({ gmail_message_id: id, import_id: 1000 + k * 50 + i, stare: 'activ' }); mesajeMulte[id] = MSG(id, S_OCT) }) })

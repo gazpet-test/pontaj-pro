@@ -28,7 +28,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import * as XLSX from 'https://esm.sh/xlsx@0.18.5'
 import { esteApelIntern } from '../_shared/poartaIntern.ts'
-import { trateazaCerere } from '../_shared/contabExpertMail.mjs'
+import { trateazaCerere, CAMPURI_MESAJ } from '../_shared/contabExpertMail.mjs'
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' }
 const raspuns = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
@@ -47,9 +47,8 @@ function b64urlOcteti(s: string): Uint8Array {
   const bin = atob(b64)
   return Uint8Array.from(bin, (c) => c.charCodeAt(0))
 }
-// câmpurile cerute la messages.get (răspuns parțial Google): fără body.data / snippet — corpul mailului nu intră în edge (Jakarinos mail r2 P2.1)
-const PARTE = 'filename,mimeType,body(attachmentId,size)'
-const CAMPURI_MESAJ = `id,internalDate,payload(headers,${PARTE},parts(${PARTE},parts(${PARTE},parts(${PARTE},parts(${PARTE})))))`
+// câmpurile cerute la messages.get (CAMPURI_MESAJ din handler, răspuns parțial Google): fără body.data / snippet — corpul mailului nu intră în edge; nivelul de
+// dincolo de adâncimea citită e cerut doar ca santinelă (arbore incomplet = mesaj nepotrivit)
 // tokenul OAuth se obține LENEȘ, la prima citire din Gmail — adică DUPĂ porți (secret / JWT + capabilitate / poarta fluxului); un apel refuzat nu atinge Google
 function gmailDeps() {
   let tokenP: Promise<string> | null = null
@@ -65,7 +64,7 @@ function gmailDeps() {
       const j = await g(`messages?q=${encodeURIComponent(q)}&maxResults=${Math.min(100, max)}${cursor ? `&pageToken=${encodeURIComponent(cursor)}` : ''}`)
       return { ids: (j.messages || []).map((m: { id: string }) => m.id), next: j.nextPageToken ? String(j.nextPageToken) : null }
     },
-    // DOAR metadatele (fișa a): id, data, antetele, arborele MIME cu numele / id-ul / mărimea atașamentelor (4 niveluri de imbricare); corpul (body.data) și snippet-ul NU se cer
+    // DOAR metadatele (fișa a): id, data, antetele, arborele MIME cu numele / id-ul / mărimea atașamentelor (4 niveluri + santinela); corpul (body.data) și snippet-ul NU se cer
     mesaj: (id: string) => g(`messages/${encodeURIComponent(id)}?format=full&fields=${encodeURIComponent(CAMPURI_MESAJ)}`),
     atasament: async (id: string, attId: string) => b64urlOcteti(String((await g(`messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`)).data || '')),
   }

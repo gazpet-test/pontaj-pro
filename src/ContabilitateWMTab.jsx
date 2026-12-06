@@ -10,7 +10,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { supabase } from './lib/supabase.js'
 import { CAP, STARI, VARIANTE, FAMILII, TRATAMENTE, CLASE, TIPURI_DESTINATIE, CONDITII, lei, lunaEticheta, lunaOptiuni, ultimaZi, validaUpload, cheieCerere, construiesteFormData, explicaCod,
-  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar, cheiePoateIesi } from './contabExpertLogica.js'
+  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar, registruLaTrimitere, registruDupaRaspuns, registruLaMontare } from './contabExpertLogica.js'
 
 const G = { bg: '#0D1117', surface: '#161B22', card: '#1C2128', text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681', border: '#30363D', blue: '#58A6FF', green: '#2EA043', yellow: '#D29922', orange: '#F0883E', red: '#F85149', purple: '#A371F7' }
 const S = {
@@ -293,7 +293,7 @@ function DinMail({ reincarca, onPropus }) {
   const [deLa, setDeLa] = useState('2026-08-01'); const [lista, setLista] = useState(null); const [pag, setPag] = useState({ urm: null, partial: false, deLa: null })
   const [lucru, setLucru] = useState(null); const [msg, setMsg] = useState(null); const [msgPreia, setMsgPreia] = useState(null)   // mesajele preluării NU se șterg la recăutare
   const gen = useRef(0); const montat = useRef(true)
-  useEffect(() => { montat.current = true; return () => { montat.current = false; gen.current++ } }, [])
+  useEffect(() => { montat.current = true; scrieCheiMail(registruLaMontare(citesteCheiMail())); return () => { montat.current = false; gen.current++ } }, [])   // cererile rămase „în zbor” devin necunoscute
   // L05 / L24: răspunsul se aplică doar dacă e al ultimei căutări (token de generație) și componenta e încă montată; parametrii se capturează la pornire
   const cauta = async ({ continua = false } = {}) => {
     const g = ++gen.current, de = continua ? pag.deLa : deLa, cursor = continua ? pag.urm : null
@@ -304,18 +304,18 @@ function DinMail({ reincarca, onPropus }) {
     if (r.body?.ok) { setLista(l => continua ? [...(l || []), ...(r.body.mesaje || [])] : (r.body.mesaje || [])); setPag({ urm: r.body.urmatoarea_pagina || null, partial: !!r.body.partial, deLa: de }) }
     else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.detaliu) })
   }
-  // L04 / L05: cheia cererii per mesaj stă în localStorage (supraviețuiește schimbării filei / remontării), scrisă și VERIFICATĂ înaintea apelului; iese DOAR când
-  // intenția e într-o stare terminală dovedită (decizia în contabExpertLogica.cheiePoateIesi); la „necunoscut” rămâne și se notează → „Continuă preluarea” retrimite aceeași cerere
+  // L04 / L05: registrul intențiilor per mesaj stă în localStorage (supraviețuiește schimbării filei / remontării): intrarea e marcată „în zbor” și VERIFICATĂ înaintea
+  // apelului; după răspuns, registruDupaRaspuns păstrează durabil dovada creării (import_id) / nesiguranța și scoate cheia DOAR la o stare terminală dovedită
   const preia = async (m) => {
-    const toate = citesteCheiMail(); const veche = toate[m.id]; const cerere = veche?.cerere_id || cheieCerere()
-    toate[m.id] = { cerere_id: cerere, la: new Date().toISOString(), necunoscut: !!veche?.necunoscut }; scrieCheiMail(toate)
-    if (citesteCheiMail()[m.id]?.cerere_id !== cerere) { setMsgPreia({ eroare: 'Nu pot păstra cheia cererii în browser (localStorage); preluarea nu a fost trimisă.' }); return }
+    const toate = citesteCheiMail(); const intrare = registruLaTrimitere(toate[m.id], cheieCerere()); const cerere = intrare.cerere_id
+    toate[m.id] = intrare; scrieCheiMail(toate)
+    if (citesteCheiMail()[m.id]?.cerere_id !== cerere || !citesteCheiMail()[m.id]?.in_zbor) { setMsgPreia({ eroare: 'Nu pot păstra cheia cererii în browser (localStorage); preluarea nu a fost trimisă.' }); return }
     const g = gen.current
     setLucru(m.id); setMsgPreia(null)
     const r = await apelEdge('contab-expert-mail', { json: { mod: 'preia', gmail_message_id: m.id, cerere_id: cerere } })
     const t = citesteCheiMail()
-    if (cheiePoateIesi(r, !!t[m.id]?.necunoscut)) delete t[m.id]
-    else if (t[m.id]) t[m.id] = { ...t[m.id], necunoscut: t[m.id].necunoscut || r.body?.cod === 'necunoscut' || r.status === 0 || r.status >= 500 }
+    const dupa = registruDupaRaspuns(t[m.id] || intrare, r)
+    if (dupa === null) delete t[m.id]; else t[m.id] = dupa
     scrieCheiMail(t)
     if (!montat.current) return
     setLucru(null)

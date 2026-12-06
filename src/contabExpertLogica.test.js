@@ -1,7 +1,7 @@
 // Logica ecranului Financiar → Contabilitate (src/contabExpertLogica.js): validarea încărcării, textul „nu include” din derogări (§6.3 / §9), caseta de control
 // (venit ERP), marja pe proiect, blocantele / avertismentele / cererile de activare, drepturile. Așteptările sunt scrise de mână din spec. Fără date reale.
 import { describe, it, expect } from 'vitest'
-import { validaUpload, construiesteFormData, cheieCerere, explicaCod, textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, drepturi, lunaOptiuni, ultimaZi, lunaEticheta, stareAfisare, cheiePoateIesi, CAP } from './contabExpertLogica.js'
+import { validaUpload, construiesteFormData, cheieCerere, explicaCod, textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, drepturi, lunaOptiuni, ultimaZi, lunaEticheta, stareAfisare, cheiePoateIesi, registruLaTrimitere, registruDupaRaspuns, registruLaMontare, CAP } from './contabExpertLogica.js'
 
 const REZ = { ok: true, sigilat: true, legacy: false, varianta: 'final', perioada_de: '2026-10-01', perioada_pana: '2026-10-31', nealocat: 0, perechi_fara_derogare: 0, perimetru_confirmat: true, clasif_confirmata: true,
   total_cheltuiala: '4310.2500', derogari: [], raport_validare: { blocante: [], avertismente: [{ cod: 'fara_total_general' }, { cod: 'storno', nr: 1, suma: '-50.2500' }] },
@@ -100,6 +100,30 @@ describe('blocante, avertismente, cererile de activare, coduri', () => {
     expect(cheiePoateIesi({ status: 401, body: { ok: false, cod: 'neautentificat' } }, false)).toBe(true)
     expect(cheiePoateIesi({ status: 503, body: { ok: false, cod: 'necunoscut' } })).toBe(false); expect(cheiePoateIesi({ status: 0, body: { ok: false, cod: 'necunoscut' } })).toBe(false)
     expect(cheiePoateIesi({ status: 500, body: { ok: false, cod: 'creare_esuata' } })).toBe(false)
+  })
+  it('registrul intenției pe SECVENȚE (mail r3 P1): creat → 403 cu import_id → 401 = cheia RĂMÂNE; în zbor la remontare → necunoscut → 401 = rămâne; 401 curat = iese; propus = iese', () => {
+    const CER = 'a0000000-0000-4000-8000-000000000001'
+    const t0 = registruLaTrimitere(undefined, CER)
+    expect(t0).toMatchObject({ cerere_id: CER, in_zbor: true })
+    // 1) creat, apoi dreptul retras în timpul loturilor (403 cu import_id), apoi 401 la următoarea încercare
+    const r1 = registruDupaRaspuns(t0, { status: 403, body: { ok: false, cod: 'DREPT_LIPSA', import_id: 7 } })
+    expect(r1).toMatchObject({ cerere_id: CER, in_zbor: false, creat: true, import_id: 7 })
+    const r2 = registruDupaRaspuns(registruLaTrimitere(r1, CER), { status: 401, body: { ok: false, cod: 'neautentificat' } })
+    expect(r2).toMatchObject({ creat: true, import_id: 7, cerere_id: CER })   // dovada creării nu se pierde la un refuz înaintea creării
+    expect(registruDupaRaspuns(registruLaTrimitere(r2, CER), { status: 422, body: { ok: false, cod: 'mesaj_nepotrivit' } })).not.toBeNull()
+    expect(registruDupaRaspuns(registruLaTrimitere(r2, CER), { status: 200, body: { ok: true, cod: 'existent', import_id: 7, stare: 'propus' } })).toBeNull()   // continuat → sigilat → iese
+    // 2) browser închis cu cererea în zbor → la montare devine necunoscut → 401 ulterior NU șterge
+    const reg = registruLaMontare({ m1: registruLaTrimitere(undefined, CER), m2: { cerere_id: 'x', in_zbor: false } })
+    expect(reg.m1).toMatchObject({ in_zbor: false, necunoscut: true }); expect(reg.m2).toEqual({ cerere_id: 'x', in_zbor: false })
+    expect(registruDupaRaspuns(registruLaTrimitere(reg.m1, CER), { status: 401, body: { ok: false, cod: 'neautentificat' } })).toMatchObject({ necunoscut: true })
+    // 3) 401 / FISIER_DUPLICAT pe o intrare curată (niciodată creat / necunoscut) → iese; propus → iese; necunoscut → rămâne cu steag
+    expect(registruDupaRaspuns(registruLaTrimitere(undefined, CER), { status: 401, body: { ok: false, cod: 'neautentificat' } })).toBeNull()
+    expect(registruDupaRaspuns(registruLaTrimitere(undefined, CER), { status: 409, body: { ok: false, cod: 'FISIER_DUPLICAT' } })).toBeNull()
+    expect(registruDupaRaspuns(registruLaTrimitere(undefined, CER), { status: 200, body: { ok: true, cod: 'propus', import_id: 9 } })).toBeNull()
+    const n = registruDupaRaspuns(registruLaTrimitere(undefined, CER), { status: 0, body: { ok: false, cod: 'necunoscut' } })
+    expect(n).toMatchObject({ necunoscut: true, in_zbor: false })
+    expect(registruDupaRaspuns(registruLaTrimitere(n, CER), { status: 403, body: { ok: false, cod: 'fara_drept_propune' } })).toMatchObject({ necunoscut: true })
+    expect(registruDupaRaspuns(registruLaTrimitere(n, CER), { status: 200, body: { ok: true, cod: 'existent', import_id: 9, stare: 'procesare' } })).toMatchObject({ creat: true, import_id: 9 })
   })
   it('drepturile de afișare: owner = tot; cheia exactă admin / editor; viewer nu; salarii din steag', () => {
     expect(drepturi({ is_owner: true }, [])).toEqual({ owner: true, propune: true, activeaza: true, mapare: true, salarii: true })
