@@ -1,6 +1,7 @@
 -- Revenire 20270208c_financiar_contab_expert_1c_mail. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
--- Scoate cele două funcții interne de citire ale etapei 1c (contab_expert_intern_mail_context, contab_expert_intern_mail_stari); nimic altceva nu se schimbă
---   (verificat: amprenta celor 42 de funcții rămase, a politicilor, trigger-elor, porții și numărătorilor e identică înainte și după).
+-- Scoate cele două funcții interne de citire ale etapei 1c (contab_expert_intern_mail_context, contab_expert_intern_mail_stari); fără DML. Perimetrul amprentat
+--   (cele 42 de funcții rămase, politicile, trigger-ele cu definiția completă, RLS / FORCE / proprietar pe tabelele contab*, poarta, numărătorile) e identic înainte și după;
+--   conținutul datelor e acoperit de faptul că nu există niciun DML aici (și de amprenta globală L15 la migrarea directă).
 -- Refuz (L14), nimic schimbat: 1c nu e aplicată (funcțiile lipsesc), inventarul nu e 44, sau funcțiile nu au forma livrată (proprietar / definer / drepturi).
 -- ORDINEA: întâi funcția edge contab-expert-mail oprită / revenită și jobul cron oprit (altfel edge-ul primește PGRST202 — îl tratează ca FLUX_INACTIV), apoi aceasta;
 --   revenirea 1b se poate face DOAR după (refuză cu 1c aplicată).
@@ -51,8 +52,10 @@ BEGIN
     || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || p.polname || ':' || p.polcmd::text || ':' || p.polroles::regrole[]::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-')
                  || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY c.relname, p.polname COLLATE "C"), ''))
         FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname LIKE 'contab%')
-    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgenabled::text || ':' || pg_get_triggerdef(tg.oid), ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
         FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid WHERE NOT tg.tgisinternal AND c.relname LIKE 'contab%')
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':' || pg_get_userbyid(c.relowner), ',' ORDER BY c.relname COLLATE "C"), ''))
+        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'contab%')
     || '#' || (SELECT f.flux_nou_activ::text || ':' || coalesce(f.automat_profile_id::text, '-') || ':' || coalesce(f.etalon_1a, '-') FROM public.contab_config_flux f WHERE f.id = 1)
     || '#' || (SELECT count(*) FROM public.contab_expert_importuri) || ':' || (SELECT count(*) FROM public.contab_expert_linii) || ':' || (SELECT count(*) FROM public.contab_expert_audit), true);
 END $pre$;
@@ -74,12 +77,14 @@ BEGIN
     || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || p.polname || ':' || p.polcmd::text || ':' || p.polroles::regrole[]::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-')
                  || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY c.relname, p.polname COLLATE "C"), ''))
         FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname LIKE 'contab%')
-    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgenabled::text || ':' || pg_get_triggerdef(tg.oid), ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
         FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid WHERE NOT tg.tgisinternal AND c.relname LIKE 'contab%')
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':' || pg_get_userbyid(c.relowner), ',' ORDER BY c.relname COLLATE "C"), ''))
+        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'contab%')
     || '#' || (SELECT f.flux_nou_activ::text || ':' || coalesce(f.automat_profile_id::text, '-') || ':' || coalesce(f.etalon_1a, '-') FROM public.contab_config_flux f WHERE f.id = 1)
     || '#' || (SELECT count(*) FROM public.contab_expert_importuri) || ':' || (SELECT count(*) FROM public.contab_expert_linii) || ':' || (SELECT count(*) FROM public.contab_expert_audit)
      IS DISTINCT FROM current_setting('gazpet.contab_1c_rev') THEN
-    RAISE EXCEPTION '20270208c revenire: postconditie: altceva decat cele doua functii s-a schimbat';
+    RAISE EXCEPTION '20270208c revenire: postconditie: perimetrul amprentat (functii / politici / trigger-e / RLS / poarta / numaratori) s-a schimbat';
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270208c_financiar_contab_expert_1c_mail_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270208c revenire: garda final invalida';

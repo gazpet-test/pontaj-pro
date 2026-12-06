@@ -290,55 +290,78 @@ function UploadForm({ reincarca, onPropus }) {
  * rămâne la om. Cererea per mesaj se păstrează până la un răspuns cert (L04). Tot ce vine din mail e afișat ca text.
  */
 function DinMail({ reincarca, onPropus }) {
-  const [deLa, setDeLa] = useState('2026-08-01'); const [lista, setLista] = useState(null); const [lucru, setLucru] = useState(null); const [msg, setMsg] = useState(null)
-  const chei = useRef(new Map())
-  const cauta = async () => {
-    setLucru('cauta'); setMsg(null)
-    const r = await apelEdge('contab-expert-mail', { json: { mod: 'cauta', de_la: deLa } })
+  const [deLa, setDeLa] = useState('2026-08-01'); const [lista, setLista] = useState(null); const [pag, setPag] = useState({ urm: null, partial: false, deLa: null })
+  const [lucru, setLucru] = useState(null); const [msg, setMsg] = useState(null)
+  const gen = useRef(0); const montat = useRef(true)
+  useEffect(() => { montat.current = true; return () => { montat.current = false; gen.current++ } }, [])
+  // L05 / L24: răspunsul se aplică doar dacă e al ultimei căutări (token de generație) și componenta e încă montată; parametrii se capturează la pornire
+  const cauta = async ({ continua = false } = {}) => {
+    const g = ++gen.current, de = continua ? pag.deLa : deLa, cursor = continua ? pag.urm : null
+    setLucru(continua ? 'mai' : 'cauta'); setMsg(null)
+    const r = await apelEdge('contab-expert-mail', { json: { mod: 'cauta', de_la: de, pagina: cursor || undefined } })
+    if (g !== gen.current || !montat.current) return
     setLucru(null)
-    if (r.body?.ok) setLista(r.body.mesaje || []); else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.detaliu) })
+    if (r.body?.ok) { setLista(l => continua ? [...(l || []), ...(r.body.mesaje || [])] : (r.body.mesaje || [])); setPag({ urm: r.body.urmatoarea_pagina || null, partial: !!r.body.partial, deLa: de }) }
+    else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.detaliu) })
   }
+  // L04 / L05: cheia cererii per mesaj stă în localStorage (supraviețuiește schimbării filei / remontării), scrisă și VERIFICATĂ înaintea apelului;
+  // iese doar la un rezultat dovedit (propus / existent / INVALID / refuz determinist); la „necunoscut” rămâne → „Continuă preluarea” retrimite aceeași cerere
   const preia = async (m) => {
-    if (!chei.current.has(m.id)) chei.current.set(m.id, cheieCerere())
+    const toate = citesteCheiMail(); const cerere = toate[m.id]?.cerere_id || cheieCerere()
+    toate[m.id] = { cerere_id: cerere, la: new Date().toISOString() }; scrieCheiMail(toate)
+    if (citesteCheiMail()[m.id]?.cerere_id !== cerere) { setMsg({ eroare: 'Nu pot păstra cheia cererii în browser (localStorage); preluarea nu a fost trimisă.' }); return }
+    const g = gen.current
     setLucru(m.id); setMsg(null)
-    const r = await apelEdge('contab-expert-mail', { json: { mod: 'preia', gmail_message_id: m.id, cerere_id: chei.current.get(m.id) } })
+    const r = await apelEdge('contab-expert-mail', { json: { mod: 'preia', gmail_message_id: m.id, cerere_id: cerere } })
+    const cert = (r.body?.ok && ['propus', 'existent'].includes(r.body.cod) && r.body.stare !== 'procesare') || r.body?.cod === 'INVALID' || (r.status >= 400 && r.status < 500 && r.body?.cod !== 'necunoscut')
+    if (cert) { const t = citesteCheiMail(); delete t[m.id]; scrieCheiMail(t) }
+    if (!montat.current) return
     setLucru(null)
-    if (r.body?.ok && (r.body.cod === 'propus' || r.body.cod === 'existent')) {
-      chei.current.delete(m.id)
-      setMsg({ ok: `Import #${r.body.import_id} ${r.body.cod === 'propus' ? 'propus' : 'exista deja'} din mailul „${m.subiect}” (${lunaEticheta(r.body.luna)}, ${VARIANTE[r.body.varianta]}${r.body.perioada_pana ? `, până la ${r.body.perioada_pana}` : ''}). Verifică-l și activează-l dacă e corect.` })
-      await reincarca(); onPropus(r.body.import_id); await cauta()
-    } else if (r.body?.cod === 'INVALID') { chei.current.delete(m.id); setMsg({ eroare: `Fișierul din mail a fost refuzat; importul #${r.body.import_id} e marcat invalid: ${(r.body.probleme || [r.body.motiv]).join('; ')}` }); await reincarca(); await cauta() }
-    else if (r.body?.cod === 'necunoscut') setMsg({ eroare: explicaCod('necunoscut') + ' Butonul retrimite aceeași cerere.' })
-    else { if (['FISIER_DUPLICAT', 'CONFLICT_CERERE'].includes(r.body?.cod)) chei.current.delete(m.id); setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.motiv) }) }
+    if (r.body?.ok && ['propus', 'existent'].includes(r.body.cod)) {
+      setMsg({ ok: `Import #${r.body.import_id} ${r.body.cod === 'propus' ? 'propus' : 'exista deja'} din mailul „${m.subiect}” (${lunaEticheta(r.body.luna)}, ${VARIANTE[r.body.varianta]}${r.body.perioada_pana ? `, până la ${r.body.perioada_pana}${r.body.perioada_dedusa ? ' — DEDUS din data mailului; dacă nu e ziua reală, încarcă manual' : ''}` : ''}). Verifică-l și activează-l dacă e corect.` })
+      await reincarca(); if (!montat.current || g !== gen.current) return; onPropus(r.body.import_id); await cauta()
+    } else if (r.body?.cod === 'INVALID') { setMsg({ eroare: `Fișierul din mail a fost refuzat; importul #${r.body.import_id} e marcat invalid: ${(r.body.probleme || [r.body.motiv]).join('; ')}` }); await reincarca(); if (montat.current && g === gen.current) await cauta() }
+    else if (r.body?.cod === 'necunoscut') { setMsg({ eroare: explicaCod('necunoscut') + ' Cheia cererii e păstrată: „Continuă preluarea” retrimite aceeași cerere (nu creează alt import).' }); await cauta() }
+    else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.motiv) })
   }
   const terminal = s => ['invalid', 'respins', 'depasit', 'inlocuit'].includes(s)
+  const chei = citesteCheiMail()
   return (
     <div style={S.card}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div><b>Din mail</b> <span style={S.nota}>(exporturile primite de contabilitate; preluarea creează un import „propus”, activarea rămâne la om)</span></div>
         <div style={{ marginLeft: 'auto' }}><span style={S.lbl}>De la</span><input type="date" value={deLa} onChange={e => setDeLa(e.target.value)} style={S.input} /></div>
-        <button disabled={!!lucru} onClick={cauta} style={S.btn()}>{lucru === 'cauta' ? 'se caută...' : '📧 Caută în mail'}</button>
+        <button disabled={!!lucru} onClick={() => cauta()} style={S.btn()}>{lucru === 'cauta' ? 'se caută...' : '📧 Caută în mail'}</button>
       </div>
       {lista && <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 8 }}>
         <thead><tr><th style={S.th}>Primit</th><th style={S.th}>Subiect</th><th style={S.th}>Luna · varianta</th><th style={S.th}>Atașament</th><th style={S.th}>În ERP</th><th style={S.th}></th></tr></thead>
         <tbody>{lista.map(m => {
           const inLucru = (m.in_erp || []).find(x => !terminal(x.stare))
+          const alMeu = inLucru?.stare === 'procesare' && chei[m.id] && inLucru.cerere_id === chei[m.id].cerere_id
           return (<tr key={m.id}>
             <td style={S.td}>{m.data ? new Date(m.data).toLocaleDateString('ro-RO') : '—'}</td>
             <td style={{ ...S.td, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.subiect}>{m.subiect || '(fără subiect)'}</td>
             <td style={S.td}>{m.luna ? `${lunaEticheta(m.luna)} · ${VARIANTE[m.varianta] || m.varianta}` : <span style={{ color: G.yellow }}>{m.motiv}</span>}</td>
             <td style={S.td}>{(m.atasamente || []).map(a => a.nume).join(', ') || '—'}</td>
             <td style={S.td}>{(m.in_erp || []).length ? m.in_erp.map(x => <div key={x.import_id}>#{x.import_id} <span style={S.badge(stareAfisare(x.stare).culoare)}>{stareAfisare(x.stare).eticheta}</span></div>) : <span style={S.nota}>—</span>}</td>
-            <td style={S.td}>{m.potrivit && !inLucru && <button disabled={!!lucru} onClick={() => preia(m)} style={S.btn(G.green)} title={(m.in_erp || []).length ? 'importul anterior e invalid / respins: tentativă nouă din mail' : 'creează importul în așteptare'}>{lucru === m.id ? 'se preia...' : '📥 Preia în așteptare'}</button>}</td>
+            <td style={S.td}>
+              {m.potrivit && !inLucru && <button disabled={!!lucru} onClick={() => preia(m)} style={S.btn(G.green)} title={(m.in_erp || []).length ? 'importul anterior e invalid / respins: tentativă nouă din mail' : 'creează importul în așteptare'}>{lucru === m.id ? 'se preia...' : chei[m.id] ? '🔁 Continuă preluarea' : '📥 Preia în așteptare'}</button>}
+              {m.potrivit && alMeu && <button disabled={!!lucru} onClick={() => preia(m)} style={S.btn(G.purple)} title="aceeași cerere (răspunsul anterior s-a pierdut): continuă același import">{lucru === m.id ? 'se continuă...' : '🔁 Continuă preluarea'}</button>}
+              {m.potrivit && inLucru?.stare === 'procesare' && !alMeu && <span style={S.nota}>în procesare (altă sesiune sau rularea automată)</span>}
+            </td>
           </tr>)
         })}</tbody>
       </table>}
       {lista && !lista.length && <div style={{ ...S.nota, marginTop: 8 }}>Niciun mail cu exportul de la data aleasă.</div>}
+      {lista && pag.partial && <div style={{ marginTop: 8, display: 'flex', gap: 10, alignItems: 'center' }}><span style={{ ...S.nota, color: G.yellow }}>Lista e parțială (câte 50 pe pagină).</span><button disabled={!!lucru} onClick={() => cauta({ continua: true })} style={S.btn()}>{lucru === 'mai' ? 'se încarcă...' : 'Mai multe'}</button></div>}
       {msg?.eroare && <div style={{ ...S.eroare, marginTop: 10 }}>{msg.eroare}</div>}
       {msg?.ok && <div style={{ ...S.ok, marginTop: 10 }}>{msg.ok}</div>}
     </div>
   )
 }
+const CHEI_MAIL_LS = 'contab.mail.cereri'
+function citesteCheiMail() { try { const o = JSON.parse(globalThis.localStorage?.getItem(CHEI_MAIL_LS) || '{}'); return o && typeof o === 'object' ? o : {} } catch { return {} } }
+function scrieCheiMail(o) { try { globalThis.localStorage?.setItem(CHEI_MAIL_LS, JSON.stringify(o)) } catch { /* fără localStorage: verificarea de după scriere oprește trimiterea */ } }
 function ImportPropus({ imp, proiecte, dr, reincarca }) {
   const [rez, setRez] = useState(null); const [msg, setMsg] = useState(null); const [lucru, setLucru] = useState(false); const g = useRef(0)
   const [confirmRegresie, setConfirmRegresie] = useState(false); const [motiv, setMotiv] = useState(''); const [motivRespinge, setMotivRespinge] = useState('')
@@ -365,6 +388,7 @@ function ImportPropus({ imp, proiecte, dr, reincarca }) {
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <b>Import #{imp.id} — {lunaEticheta(imp.luna)}, {VARIANTE[imp.varianta]}</b><span style={S.badge(stareAfisare(imp.stare).culoare)}>{stareAfisare(imp.stare).eticheta}</span>
         <span style={S.nota}>{rez.nr_linii} linii · Σ cheltuieli {lei(cat.totalChelt)} lei · venit {lei(cat.totalVenit)} lei · configurarea v{rez.config_versiune_id} · review_hash <code style={{ fontSize: 11 }}>{String(rez.review_hash || '').slice(0, 12)}…</code></span>
+        {imp.gmail_message_id && imp.varianta === 'intermediar' && <span style={{ ...S.nota, color: G.yellow }}>📧 „date până la” {imp.perioada_pana} = DEDUS din data mailului (subiectul nu o spune); dacă nu e ziua reală, respinge și încarcă manual</span>}
         <button onClick={citeste} style={{ ...S.btn(G.dim), marginLeft: 'auto' }}>reîncarcă</button>
       </div>
       {rez.stare === 'invalid' && <div style={S.eroare}>Invalid: {imp.invalid_motiv}</div>}

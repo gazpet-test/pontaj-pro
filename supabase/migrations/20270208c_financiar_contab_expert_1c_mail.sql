@@ -10,7 +10,8 @@
 --      ecranul să arate, pe fiecare mail găsit, dacă e deja în ERP. Fără date personale (nu citește liniile, nici _persoane).
 --   EXECUTE DOAR service_role (edge-ul, după poarta lui); un JWT de om pe calea serverului (auth.uid() IS NOT NULL) = refuz {ok:false, cod:'DREPT_LIPSA'}.
 --   Ale lui postgres (doar citesc; postgres e proprietarul tabelelor, fără FORCE RLS → nu au nevoie de politici noi, de ALTER OWNER sau de GRANT pe schema).
---   Nimic scris în date; nicio schimbare la cele 42 de funcții, la tabele, politici sau trigger-e (verificat în $post$ prin amprenta luată în $pre$).
+--   Niciun DML (nimic scris în date); nicio schimbare la cele 42 de funcții, politici, trigger-e, RLS / FORCE / proprietar pe tabelele contab*, poartă (verificat în $post$
+--   prin amprenta luată în $pre$; conținutul datelor e acoperit de amprenta globală L15 v2 a runnerului, nu de această amprentă locală).
 --   CERE 1a (20270208a) + 1b (20270208b) aplicate (42 de funcții contab_*, poarta deschisă, coloana persoana_nume scoasă). Revenirea 1b refuză cu 1c aplicată.
 -- Lock-uri: niciunul pe tabele (nu citește și nu scrie date; DDL doar în pg_proc, cu lock_timeout 100ms ca restul lanțului).
 -- IZO_PORTI: neatins — doar două funcții contab_* noi ale lui postgres, fără SQL dinamic, fără GRANT pe schema, fără ALTER OWNER; nimic izo_* / executie_* / storage / profiles.
@@ -67,7 +68,9 @@ BEGIN
      OR (SELECT c.relforcerowsecurity FROM pg_class c WHERE c.oid = 'public.contab_config_flux'::regclass) IS TRUE THEN
     RAISE EXCEPTION '20270208c: tabelele citite nu sunt ale lui postgres fara FORCE RLS (functiile 1c citesc ca proprietar); nimic schimbat';
   END IF;
-  -- amprenta a TOT ce nu trebuie să se schimbe: funcțiile contab_* (semnătură, proprietar, definer, volatilitate, config, drepturi, corp), politicile, trigger-ele, poarta, numărătorile
+  -- amprenta PERIMETRULUI pe care migrarea promite că nu-l atinge: funcțiile contab_* (semnătură, proprietar, definer, volatilitate, config, drepturi, corp), politicile,
+  -- trigger-ele (definiția completă, cu WHEN), RLS / FORCE pe tabelele contab*, poarta, numărătorile tabelelor citite. Garanția pe CONȚINUTUL datelor (fără UPDATE-uri) nu e a
+  -- acestei amprente locale: o dă amprenta globală L15 v2 a runnerului (diferența = manifestul revizuit) + faptul că migrarea nu conține niciun DML.
   PERFORM set_config('gazpet.contab_1c_stare', (
       SELECT md5(coalesce(string_agg(p.oid::regprocedure::text || ':' || pg_get_userbyid(p.proowner) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || coalesce(array_to_string(p.proconfig, ';'), '-')
                  || ':' || coalesce((SELECT string_agg(a.d, ',' ORDER BY a.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type AS d
@@ -77,8 +80,10 @@ BEGIN
     || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || p.polname || ':' || p.polcmd::text || ':' || p.polroles::regrole[]::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-')
                  || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY c.relname, p.polname COLLATE "C"), ''))
         FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname LIKE 'contab%')
-    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgenabled::text || ':' || pg_get_triggerdef(tg.oid), ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
         FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid WHERE NOT tg.tgisinternal AND c.relname LIKE 'contab%')
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':' || pg_get_userbyid(c.relowner), ',' ORDER BY c.relname COLLATE "C"), ''))
+        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'contab%')
     || '#' || (SELECT f.flux_nou_activ::text || ':' || coalesce(f.automat_profile_id::text, '-') || ':' || coalesce(f.etalon_1a, '-') FROM public.contab_config_flux f WHERE f.id = 1)
     || '#' || (SELECT count(*) FROM public.contab_expert_importuri) || ':' || (SELECT count(*) FROM public.contab_expert_linii) || ':' || (SELECT count(*) FROM public.contab_expert_audit), true);
 END $pre$;
@@ -103,8 +108,9 @@ BEGIN
      OR EXISTS (SELECT 1 FROM unnest(p_ids) x WHERE x IS NULL OR x !~ '^[A-Za-z0-9_-]{1,64}$') THEN
     RETURN jsonb_build_object('ok', false, 'cod', 'CERERE_INVALIDA', 'mesaj', 'lista de id-uri de mail lipsa, goala, peste 100 sau cu forma gresita');
   END IF;
+  -- cerere_id + propus_de: ca cronul să-și recunoască PROPRIA cerere rămasă în 'procesare' (și s-o reia cu aceleași chei), nu pe a unui om (Jakarinos mail r1 P1.1)
   SELECT coalesce(jsonb_agg(jsonb_build_object('gmail_message_id', i.gmail_message_id, 'import_id', i.id, 'stare', i.stare, 'luna', i.luna, 'varianta', i.varianta,
-                                               'revizie', i.revizie, 'perioada_pana', i.perioada_pana, 'sha256_fisier', i.sha256_fisier) ORDER BY i.id), '[]'::jsonb)
+                                               'revizie', i.revizie, 'perioada_pana', i.perioada_pana, 'sha256_fisier', i.sha256_fisier, 'cerere_id', i.cerere_id, 'propus_de', i.propus_de) ORDER BY i.id), '[]'::jsonb)
     INTO v FROM public.contab_expert_importuri i WHERE i.gmail_message_id = ANY (p_ids);
   RETURN jsonb_build_object('ok', true, 'stari', v);
 END $f$;
@@ -135,7 +141,8 @@ BEGIN
       RAISE EXCEPTION '20270208c: postconditie: functia % (limbaj / definer / stable / search_path / proprietar postgres / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
-  -- cele două funcții cheamă în afara pg_catalog doar auth.uid() și contab_expert_drept; fără cod dinamic, fără nume Izometrie
+  -- verificare TEXTUALĂ a numelor apelate în corpurile celor două funcții (nu închiderea tranzitivă — aceea e a porții E2 a Izometriei și a amprentei globale L15):
+  -- în afara pg_catalog apar doar auth.uid() și contab_expert_drept; fără cod dinamic, fără nume Izometrie
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
     FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
     JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
@@ -147,7 +154,7 @@ BEGIN
                   AND (p.prosrc ~* '[[:<:]]execute[[:>:]]' OR p.prosrc ~* '(fn_)?izo_|[[:<:]]sud_')) THEN
     RAISE EXCEPTION '20270208c: postconditie: functiile 1c cheama altceva decat auth.uid() / contab_expert_drept sau au cod dinamic / nume Izometrie: %', coalesce(v_alt, 'cod dinamic');
   END IF;
-  -- NIMIC altceva schimbat: cele 42 de funcții vechi, politicile, trigger-ele, poarta, numărătorile = amprenta din $pre$
+  -- perimetrul amprentat în $pre$ e identic (cele 42 de funcții vechi, politicile, trigger-ele cu definiția completă, RLS / FORCE / proprietar, poarta, numărătorile)
   IF (SELECT md5(coalesce(string_agg(p.oid::regprocedure::text || ':' || pg_get_userbyid(p.proowner) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || coalesce(array_to_string(p.proconfig, ';'), '-')
                  || ':' || coalesce((SELECT string_agg(a.d, ',' ORDER BY a.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type AS d
                                        FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a), '-')
@@ -156,12 +163,14 @@ BEGIN
     || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || p.polname || ':' || p.polcmd::text || ':' || p.polroles::regrole[]::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-')
                  || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY c.relname, p.polname COLLATE "C"), ''))
         FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname LIKE 'contab%')
-    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || '.' || tg.tgname || ':' || tg.tgenabled::text || ':' || pg_get_triggerdef(tg.oid), ',' ORDER BY c.relname, tg.tgname COLLATE "C"), ''))
         FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid WHERE NOT tg.tgisinternal AND c.relname LIKE 'contab%')
+    || '#' || (SELECT md5(coalesce(string_agg(c.relname || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':' || pg_get_userbyid(c.relowner), ',' ORDER BY c.relname COLLATE "C"), ''))
+        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'contab%')
     || '#' || (SELECT f.flux_nou_activ::text || ':' || coalesce(f.automat_profile_id::text, '-') || ':' || coalesce(f.etalon_1a, '-') FROM public.contab_config_flux f WHERE f.id = 1)
     || '#' || (SELECT count(*) FROM public.contab_expert_importuri) || ':' || (SELECT count(*) FROM public.contab_expert_linii) || ':' || (SELECT count(*) FROM public.contab_expert_audit)
      IS DISTINCT FROM current_setting('gazpet.contab_1c_stare') THEN
-    RAISE EXCEPTION '20270208c: postconditie: altceva decat cele doua functii s-a schimbat (functii vechi / politici / trigger-e / poarta / date)';
+    RAISE EXCEPTION '20270208c: postconditie: perimetrul amprentat (functiile vechi / politici / trigger-e / RLS / poarta / numaratori) s-a schimbat';
   END IF;
   -- proba de fum, ca postgres (fără JWT): contextul răspunde, cu poarta deschisă și contul de automatizare încă nesetat (se seteaza de owner, separat)
   IF (public.contab_expert_intern_mail_context() ->> 'ok') IS DISTINCT FROM 'true' OR (public.contab_expert_intern_mail_context() ->> 'flux_activ') IS DISTINCT FROM 'true'

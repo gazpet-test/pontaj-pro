@@ -6,9 +6,10 @@
 // Cerere (POST, JSON):
 //   • cron:  antetul x-intern-secret = Vault INTERN_EDGE_SECRET (verificat în BD prin fn_verifica_secret) → modul `cron` indiferent de corp;
 //   • om:    Authorization: Bearer <JWT> + { mod: 'cauta', de_la?: 'YYYY-MM-DD' } sau { mod: 'preia', gmail_message_id, cerere_id (uuid, din ecran) }.
-// Răspuns: cauta 200 { ok, mesaje: [{ id, data, subiect, luna, varianta, atasamente, potrivit, motiv, in_erp: [{ import_id, stare, ... }] }] } ·
-//   preia ca la contab-expert-propune (+ gmail_message_id, luna, varianta, perioada_pana) · 422 mesaj_nepotrivit · cron 200 { ok, gasite, raport } ·
-//   409 FLUX_INACTIV / automat_neconfigurat · 403 automat_fara_drept · 502 gmail_indisponibil · 503 necunoscut.
+// Răspuns: cauta 200 { ok, mesaje: [{ id, data, subiect, luna, varianta, atasamente, potrivit, motiv, in_erp: [{ import_id, stare, cerere_id, ... }] }], urmatoarea_pagina, partial }
+//   (o pagină de 50; `pagina` = cursorul primit, pentru continuare) · preia ca la contab-expert-propune (+ gmail_message_id, luna, varianta, perioada_pana, perioada_dedusa) ·
+//   422 mesaj_nepotrivit · cron 200 { ok, gasite, partial, raport } · 409 FLUX_INACTIV / automat_neconfigurat · 403 automat_fara_drept · 502 gmail_indisponibil · 503 necunoscut.
+// Ordinea: porțile (secret / JWT + capabilitate, apoi poarta fluxului din BD) ÎNAINTEA oricărui apel Google (tokenul OAuth se obține leneș, la prima citire).
 //
 // FIȘA DE SECURITATE (CLAUDE.md pct. 7):
 //  (a) conținut EXTERN citit: căsuța Gmail a owner-ului (același refresh token ca redirect-mai-gov / import-evogps-gmail): DOAR mesajele care trec filtrul
@@ -25,7 +26,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import * as XLSX from 'https://esm.sh/xlsx@0.18.5'
 import { esteApelIntern } from '../_shared/poartaIntern.ts'
-import { cauta, preia, cron } from '../_shared/contabExpertMail.mjs'
+import { trateazaCerere } from '../_shared/contabExpertMail.mjs'
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' }
 const raspuns = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
@@ -44,14 +45,21 @@ function b64urlOcteti(s: string): Uint8Array {
   const bin = atob(b64)
   return Uint8Array.from(bin, (c) => c.charCodeAt(0))
 }
-function gmailDeps(token: string) {
+// tokenul OAuth se obține LENEȘ, la prima citire din Gmail — adică DUPĂ porți (secret / JWT + capabilitate / poarta fluxului); un apel refuzat nu atinge Google
+function gmailDeps() {
+  let tokenP: Promise<string> | null = null
+  const token = () => (tokenP ??= gmailToken())
   const g = async (cale: string) => {
-    const r = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${cale}`, { headers: { Authorization: `Bearer ${token}` } })
+    const r = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${cale}`, { headers: { Authorization: `Bearer ${await token()}` } })
     if (!r.ok) throw new Error(`Gmail ${r.status}`)
     return r.json()
   }
   return {
-    lista: async (q: string, max: number) => ((await g(`messages?q=${encodeURIComponent(q)}&maxResults=${Math.min(100, max)}`)).messages || []).map((m: { id: string }) => m.id),
+    // o pagină: { ids, next } — cursorul Gmail (nextPageToken) se întoarce ca să se poată continua (nimic nu se pierde tăcut peste maxResults)
+    lista: async (q: string, max: number, cursor: string | null) => {
+      const j = await g(`messages?q=${encodeURIComponent(q)}&maxResults=${Math.min(100, max)}${cursor ? `&pageToken=${encodeURIComponent(cursor)}` : ''}`)
+      return { ids: (j.messages || []).map((m: { id: string }) => m.id), next: j.nextPageToken ? String(j.nextPageToken) : null }
+    },
     mesaj: (id: string) => g(`messages/${encodeURIComponent(id)}?format=full`),
     atasament: async (id: string, attId: string) => b64urlOcteti(String((await g(`messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`)).data || '')),
   }
@@ -64,13 +72,11 @@ Deno.serve(async (req: Request) => {
   if (!url || !anon || !cheie) return raspuns(500, { ok: false, cod: 'configurare_lipsa' })
   if (!GMAIL_CLIENT_ID || !GMAIL_CLIENT_SECRET || !GMAIL_REFRESH_TOKEN) return raspuns(500, { ok: false, cod: 'gmail_neconfigurat' })
   const sc = createClient(url, cheie, { auth: { persistSession: false, autoRefreshToken: false } })
-  const intern = await esteApelIntern(req, sc)   // poarta cronului: secretul verificat în BD; fals = calea omului
+  const intern = await esteApelIntern(req, sc)   // poarta cronului: secretul verificat în BD; fals (lipsă / greșit) = calea omului, cu JWT
   const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer[ \t]+/i, '')
   if (!intern && !jwt) return raspuns(401, { ok: false, cod: 'neautentificat' })
-  let cerere: Record<string, unknown> = {}
-  if (!intern) { try { cerere = await req.json() } catch { return raspuns(400, { ok: false, cod: 'cerere_invalida' }) } }
-  let token: string
-  try { token = await gmailToken() } catch { return raspuns(502, { ok: false, cod: 'gmail_indisponibil', pas: 'oauth' }) }
+  let corp: unknown = null
+  if (!intern) { try { corp = await req.json() } catch { return raspuns(400, { ok: false, cod: 'cerere_invalida' }) } }
   const uc = createClient(url, anon, { global: { headers: { Authorization: `Bearer ${jwt}` } }, auth: { persistSession: false, autoRefreshToken: false } })
   const deps = {
     getUser: () => uc.auth.getUser(jwt),
@@ -82,8 +88,8 @@ Deno.serve(async (req: Request) => {
     sterge: (bucket: string, cale: string) => sc.storage.from(bucket).remove([cale]),
     rpcServer: (nume: string, args: Record<string, unknown>) => sc.rpc(nume, args),
     citesteWorkbook: (b: Uint8Array) => XLSX.read(b, { type: 'array', cellStyles: true, cellNF: true, cellDates: false }),
-    gmail: gmailDeps(token),
+    gmail: gmailDeps(),
   }
-  const r = intern ? await cron(deps) : cerere.mod === 'cauta' ? await cauta({ jwt, cerere }, deps) : cerere.mod === 'preia' ? await preia({ jwt, cerere }, deps) : { status: 400, body: { ok: false, cod: 'cerere_invalida', camp: 'mod' } }
+  const r = await trateazaCerere({ intern, jwt, corp }, deps)
   return raspuns(r.status, r.body)
 })

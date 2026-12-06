@@ -822,8 +822,9 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
   await rpcSrv(db, `SELECT public.contab_expert_intern_invalideaza(${c2.c.import_id}, 'proba', NULL, 'edge:proba', NULL) c`)
   const st = await rpcSrv(db, "SELECT public.contab_expert_intern_mail_stari(ARRAY['MSG_aa-1', 'MSG_bb-2', 'MSG_cc-3']) c")
   ok(st.c?.ok === true && st.c.stari.length === 2 && st.c.stari[0].gmail_message_id === 'MSG_aa-1' && st.c.stari[0].stare === 'procesare' && st.c.stari[0].import_id === c1.c.import_id
+    && st.c.stari[0].cerere_id === CER(1) && st.c.stari[0].propus_de === U.PROP && st.c.stari[1].cerere_id === CER(2) && st.c.stari[1].propus_de === U.AUTO
     && st.c.stari[1].gmail_message_id === 'MSG_bb-2' && st.c.stari[1].stare === 'invalid' && st.c.stari[1].varianta === 'final' && st.c.stari[1].sha256_fisier === SHA_B && !('persoana_nume' in st.c.stari[0]),
-    'stări: importurile după id-ul de mail, în orice stare (procesare, invalid), id-ul necunoscut lipsește, fără date personale: ' + JSON.stringify(st.c).slice(0, 160))
+    'stări: importurile după id-ul de mail, în orice stare (procesare, invalid), cu cerere_id + propus_de (cronul își recunoaște propria cerere), id-ul necunoscut lipsește, fără date personale: ' + JSON.stringify(st.c).slice(0, 160))
   // revenirea 1c = starea de după 1b EXACT; reaplicarea; revenirea repetată = refuz
   const d2 = await PGlite.create(); await d2.exec(SCHELET); await d2.exec(DATE); await livreaza(d2, MA, { nume: NA }); await livreaza(d2, MB, { nume: NB })
   const s2b = await stare(d2); await livreaza(d2, MC, { nume: NC })
@@ -863,7 +864,9 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
     ['EXECUTE și pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.contab_expert_intern_mail_context(), public.contab_expert_intern_mail_stari(text[]) TO service_role;', 'GRANT EXECUTE ON FUNCTION public.contab_expert_intern_mail_context(), public.contab_expert_intern_mail_stari(text[]) TO service_role, authenticated;', /drepturi exacte/],
     ['fără garda auth.uid() în stari', "  IF auth.uid() IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'cod', 'DREPT_LIPSA', 'mesaj', 'doar calea serverului (fara JWT de om)'); END IF;\n  IF p_ids IS NULL", '  IF p_ids IS NULL', null],
     ['o funcție în plus (contab_zz)', '-- ─── 2. Drepturile', 'CREATE FUNCTION public.contab_zz_mutant() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$;\n-- ─── 2. Drepturile', /inventarul functiilor contab_ nu e 44/],
-    ['poarta închisă pe furiș', '-- ─── 2. Drepturile', 'UPDATE public.contab_config_flux SET flux_nou_activ = false WHERE id = 1;\n-- ─── 2. Drepturile', /altceva decat cele doua functii s-a schimbat|proba de fum/]]) {
+    ['poarta închisă pe furiș', '-- ─── 2. Drepturile', 'UPDATE public.contab_config_flux SET flux_nou_activ = false WHERE id = 1;\n-- ─── 2. Drepturile', /perimetrul amprentat|proba de fum/],
+    ['FORCE RLS pe furiș pe un tabel contab', '-- ─── 2. Drepturile', 'ALTER TABLE public.contab_expert_audit FORCE ROW LEVEL SECURITY;\n-- ─── 2. Drepturile', /perimetrul amprentat/],
+    ['trigger dezactivat pe furiș', '-- ─── 2. Drepturile', 'ALTER TABLE public.contab_expert_audit DISABLE TRIGGER trg_contab_audit_imuabil;\n-- ─── 2. Drepturile', /perimetrul amprentat/]]) {
     let mutant
     try { mutant = aplica(MC, [[din, in_]]) } catch (e) { ok(false, `${et}: ${e.message}`); continue }
     const d = await PGlite.create(); await d.exec(SCHELET); await d.exec(DATE); await livreaza(d, MA, { nume: NA }); await livreaza(d, MB, { nume: NB })

@@ -18,18 +18,28 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
 
 1. **Cine pornește** (d): jobul pg_cron (postgres, antetul `x-intern-secret` = Vault `INTERN_EDGE_SECRET`, verificat în BD prin `fn_verifica_secret`) sau un om
    logat cu `financiar.contab_propune` (owner sau `user_module_access` pe cheia exactă, admin / editor), verificat în cod ȘI reverificat în SQL la fiecare
-   funcție internă. `verify_jwt` rămâne pornit dar nu decide (cheia anon e un JWT valid).
+   funcție internă. `verify_jwt` rămâne pornit dar nu decide (cheia anon e un JWT valid). Apoi, pe TOATE căile, **poarta fluxului** (`contab_config_flux.flux_nou_activ`,
+   prin `contab_expert_intern_mail_context`): închisă = 409 `FLUX_INACTIV`, nimic citit din Gmail, nimic urcat. Tokenul OAuth Google se obține leneș, la prima
+   citire — adică după porți; un apel refuzat nu atinge Google.
 2. **Căutarea**: Gmail API (același refresh token ca `redirect-mai-gov`), doar citire (`messages.list` / `get` / `attachments.get`), interogarea
-   `subject:("export winmentor") has:attachment filename:xlsx` + `after:<data>` (ecran) sau `newer_than:10d` (cron), cel mult 50 de mesaje.
-3. **Descrierea mesajului** (conținut extern = date): subiectul e citit cu expresia strictă `subiectExport` (lună, an, variantă; fără variantă = nerecunoscut,
-   nu se ghicește); EXACT un atașament `.xlsx` ≤ 10 MB; corpul mailului nu e citit și nu e păstrat; din expeditor se reține doar domeniul. Altfel „nepotrivit”, cu motiv.
-4. **Starea din ERP**: `contab_expert_intern_mail_stari([id-uri])` → pe fiecare mesaj, importurile cu acel `gmail_message_id` (orice stare). Ecranul le arată;
-   cronul SARE mesajele care au deja un import (și `invalid` / `respins`: reluarea lor e decizia unui om, din ecran, cu cerere nouă — altfel cronul ar reîncerca
-   la nesfârșit același fișier).
+   `subject:("export winmentor") has:attachment filename:xlsx` + `after:<data>` (ecran) sau `newer_than:10d` (cron), **pagină cu pagină** (50 pe pagină; cursorul
+   Gmail se întoarce ca `urmatoarea_pagina` + `partial: true`): ecranul are „Mai multe”, cronul parcurge toate paginile ferestrei (cel mult 10 pe rulare; peste → `partial`
+   în raport, rularea următoare continuă). Nimic nu se pierde tăcut peste limită.
+3. **Descrierea mesajului** (conținut extern = date): subiectul e citit cu o **gramatică ancorată pe întregul subiect** (`subiectExport`): prefixe RE/FW/FWD,
+   diacritice / majuscule / spații, liniuța dintre titlu și lună sunt toleranțele declarate; orice alt text (două perioade, două variante, „corecție …”, note) sau
+   peste 300 de caractere = nerecunoscut (nu se alege „prima potrivire”); EXACT un atașament `.xlsx` ≤ 10 MB; corpul mailului nu e citit și nu e păstrat; din
+   expeditor se reține doar domeniul. Altfel „nepotrivit”, cu motiv.
+4. **Starea din ERP**: `contab_expert_intern_mail_stari([id-uri])` → pe fiecare mesaj, importurile cu acel `gmail_message_id` (orice stare, cu `cerere_id` și
+   `propus_de`). Ecranul le arată. Cronul: import în `propus` / `activ` / `inlocuit` / `depasit` / `invalid` / `respins` → sărit (`exista`; reluarea unui invalid /
+   respins e decizia unui om, din ecran, cu cerere nouă — altfel cronul ar reîncerca la nesfârșit același fișier); import în **`procesare` cu cererea PROPRIE a
+   cronului** (`cerere_id` derivat + actorul automat) → **reluat** cu aceleași chei (BD-ul întoarce `existent`, loturile și sigilarea continuă); în `procesare` cu
+   altă cerere (un om) → lăsat în pace (`in_lucru`).
 5. **Preluarea**: `propuneCaActor` cu `luna` / `varianta` din subiect, `perioada_pana` (doar intermediar) = ziua trimiterii mailului (Europe/Bucharest),
-   tăiată la luna exportului; `gmail_message_id` pe import. Actorul: omul (JWT) sau contul de automatizare (`contab_config_flux.automat_profile_id`, citit din
-   BD, L08). Cheile cronului sunt DERIVATE din id-ul mesajului (`cerere_id` și calea obiectului): o rulare întreruptă se reia identic (L04 / L05), un obiect deja
-   urcat la aceeași cale e acceptat, nimic nu se șterge la refuz. La om, `cerere_id` vine din ecran și se păstrează până la un răspuns cert.
+   tăiată la luna exportului — **presupunere etichetată** (`perioada_dedusa: true`, afișată în ecran la import și la preluare); `gmail_message_id` pe import.
+   Actorul: omul (JWT) sau contul de automatizare (`contab_config_flux.automat_profile_id`, citit din BD, L08). Cheile cronului sunt DERIVATE din id-ul mesajului
+   (`cerere_id` și calea obiectului): o rulare întreruptă se reia identic (L04 / L05), un obiect deja urcat la aceeași cale e acceptat, nimic nu se șterge la refuz.
+   La om, `cerere_id` vine din ecran și stă în `localStorage` (o intrare pe mesaj, scrisă și verificată ÎNAINTE de apel, scoasă doar la rezultat dovedit):
+   supraviețuiește schimbării filei; la „necunoscut” butonul devine „Continuă preluarea” și retrimite aceeași cerere (BD-ul reconciliază pe `cerere_id` + actor).
 6. **Activarea**: numai în ecran, de un om cu `contab_activeaza`, cu `review_hash` (CAS) — neschimbată.
 
 ## 3. Fișa de securitate a–e (CLAUDE.md pct. 7)
@@ -92,11 +102,13 @@ următoarea e încă aplicată).
 
 ## 6. Probe
 
-- `npx vitest run src/contabExpertMail.test.js`: descrierea mesajului (subiect strict, un singur xlsx, limite, imbricare), interogarea Gmail, cheile
-  deterministe (uuid v4 din sha, cerere ≠ obiect), perioada din ziua mailului (București, tăiată la lună), `cauta` (403 fără drept, nimic citit; stările
-  din ERP; necunoscut = 503), `preia` (același flux ca manual, cu `gmail_message_id`; nepotrivit 422; identitatea tehnică), `cron` (poarta / contul /
-  dreptul din BD; actorul = contul de automatizare; dedup pe mesaj în orice stare; rulare întreruptă reluată fără ștergeri; calea aleatoare păstrează
-  comportamentul vechi).
+- `npx vitest run src/contabExpertMail.test.js` (BD simulat STATEFUL: creeaza / sigileaza schimbă stările citite apoi): descrierea mesajului (gramatica
+  ancorată: două perioade / text în plus / prea lung = nepotrivit; un singur xlsx; limite; imbricare), interogarea Gmail, cheile deterministe, perioada din ziua
+  mailului; porțile prin `trateazaCerere` (secret greșit fără JWT 401, JWT anon 401, mod greșit 400, poarta fluxului închisă 409 pe toate căile — zero apeluri
+  Gmail / storage); `cauta` (stările din ERP, paginarea cu 51 de mesaje + cursor, necunoscut = 503); `preia` (același flux ca manual; răspuns pierdut după creare
+  → aceeași cerere continuă același import; nepotrivit 422; identitatea tehnică); `cron` (actorul din BD; dedup în orice stare; `in_lucru` al altcuiva lăsat în
+  pace; rulare întreruptă → `reluat` cu aceleași chei la rularea următoare; paginare cu prima pagină deja importată; `partial` peste 10 pagini; obiect existent
+  la cale deterministă fără ștergeri; calea aleatoare păstrează comportamentul vechi).
 - `node scripts/pglite/test_contab_expert_local.mjs` secțiunea 7: 1c înaintea 1b = refuz; aplicare / reaplicare; revenirea 1b cu 1c = refuz; comportamentul
   funcțiilor ca rolurile reale (service_role da, authenticated 42501, JWT de om pe calea serverului = DREPT_LIPSA; dreptul contului de automatizare citit la
   fiecare apel); revenirea 1c = starea de după 1b EXACT; L15 v2; mutanți (drept în plus, funcție în plus, poarta închisă pe furiș, garda auth.uid() scoasă).

@@ -258,15 +258,17 @@ export function loturi(linii, marime = LIMITE.lot) {
 
 /**
  * Subiectul mailului contabilității: „export WinMentor (Analiza Descriptivă) – <LUNA> <AN> VARIANTA <INTERMEDIARA|FINALA>” → { luna: 'YYYY-MM-01', varianta }
- * sau null (subiect nerecunoscut = date, nu se ghicește). Tolerant la diacritice / majuscule / liniuțe diferite, strict la lună, an și variantă.
+ * sau null (subiect nerecunoscut = date, nu se ghicește). GRAMATICĂ ANCORATĂ pe ÎNTREGUL subiect (Jakarinos mail r1 P1.3): toleranțele sunt DOAR cele declarate —
+ * prefixe de răspuns / redirecționare („RE:”, „FW:”, „FWD:”, repetate), majuscule / diacritice, spații multiple, liniuța dintre titlu și lună („-”, „–”, „—”, „:” sau
+ * lipsă), cuvântul „Descriptiva/ă” cu sau fără „ă”. Orice alt text (două perioade, două variante, „corecție …”, note) = null. Peste 300 de caractere = null.
  */
 export const LUNI = Object.freeze(['ianuarie', 'februarie', 'martie', 'aprilie', 'mai', 'iunie', 'iulie', 'august', 'septembrie', 'octombrie', 'noiembrie', 'decembrie'])
+export const SUBIECT_MAX = 300
 export function subiectExport(subiect) {
   const s = norm(subiect)
-  if (!s) return null
+  if (!s || s.length > SUBIECT_MAX) return null
   const t = s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
-  if (!/export\s+winmentor/.test(t) || !/analiza\s+descriptiv/.test(t)) return null
-  const m = /\b(ianuarie|februarie|martie|aprilie|mai|iunie|iulie|august|septembrie|octombrie|noiembrie|decembrie)\s+(20[0-9]{2})\b[\s\S]*?\bvarianta\s+(intermediara|finala)\b/.exec(t)
+  const m = /^(?:(?:re|fw|fwd) ?: ?)*export winmentor ?\( ?analiza descriptiva ?\) ?(?:[-–—:] ?)?(ianuarie|februarie|martie|aprilie|mai|iunie|iulie|august|septembrie|octombrie|noiembrie|decembrie) (20[0-9]{2}) varianta (intermediara|finala)$/.exec(t)
   if (!m) return null
   return { luna: `${m[2]}-${String(LUNI.indexOf(m[1]) + 1).padStart(2, '0')}-01`, varianta: m[3] === 'finala' ? 'final' : 'intermediar' }
 }

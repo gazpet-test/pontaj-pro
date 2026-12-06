@@ -1,25 +1,29 @@
 // contabExpertMail.mjs — logica funcției edge contab-expert-mail (preluarea exporturilor WinMentor Expert din mail + recuperarea lunilor lipsă; brief-ul
 // owner-ului din 06.12.2026, feliile 2 și 3), testabilă în Node fără rețea: Gmail, auth, drepturi, storage și RPC-urile vin prin `deps`.
-// Mailurile sunt CONȚINUT EXTERN (CLAUDE.md pct. 10): subiectul se citește cu o expresie strictă (subiectExport), atașamentul se parsează strict
+// Mailurile sunt CONȚINUT EXTERN (CLAUDE.md pct. 10): subiectul se citește cu o gramatică ancorată (subiectExport), atașamentul se parsează strict
 // (wmeAnalizaDescriptiva), nimic din corpul mailului nu se interpretează și nu se păstrează. Niciun mail nu se trimite, nimic nu se marchează în Gmail.
-// Trei moduri:
-//   • cauta  (om cu contab_propune): listează mesajele cu exportul de la o dată încolo (implicit august 2026) + ce există deja în ERP pe fiecare
-//            (contab_expert_intern_mail_stari); nu scrie nimic;
+// Trei moduri (rutate de trateazaCerere, chemată din index.ts):
+//   • cauta  (om cu contab_propune): listează mesajele cu exportul de la o dată încolo (implicit august 2026), pagină cu pagină (cursorul Gmail întors ca
+//            `urmatoarea_pagina`), cu ce există deja în ERP pe fiecare (contab_expert_intern_mail_stari); nu scrie nimic;
 //   • preia  (om cu contab_propune): ia atașamentul unui mesaj ales și îl trece prin ACELAȘI flux ca încărcarea manuală (propuneCaActor → import PROPUS,
-//            în așteptarea activării de un om cu contab_activeaza); cerere_id vine din ecran (L04);
-//   • cron   (jobul pg_cron, cu x-intern-secret din Vault): mesajele noi din ultimele zile care nu au încă un import (în orice stare) se preiau în numele
-//            contului de automatizare (contab_config_flux.automat_profile_id, citit din BD prin contab_expert_intern_mail_context — NU din cerere, L08);
-//            cerere_id și calea obiectului sunt DERIVATE din id-ul mesajului (retry-ul unei rulări întrerupte = aceeași cerere, L04 / L05). NU activează.
+//            în așteptarea activării de un om cu contab_activeaza); cerere_id vine din ecran și se păstrează acolo până la un răspuns cert (L04 / L05);
+//   • cron   (jobul pg_cron, cu x-intern-secret din Vault): TOATE paginile de mesaje din ultimele zile; cele fără import se preiau în numele contului de
+//            automatizare (contab_config_flux.automat_profile_id, citit din BD prin contab_expert_intern_mail_context — NU din cerere, L08); cerere_id și
+//            calea obiectului sunt DERIVATE din id-ul mesajului, deci o rulare întreruptă DUPĂ creare (import rămas în 'procesare' cu cererea cronului) se
+//            RELUĂ la rularea următoare cu aceeași cheie și același actor (BD-ul reconciliază: intern_creeaza întoarce `existent`); un import în 'procesare'
+//            al altei cereri (om) se lasă în pace; invalid / respins / propus / activ se sar (reluarea unui invalid e decizia unui om, din ecran). NU activează.
+// Poarta fluxului (contab_config_flux.flux_nou_activ) se verifică ÎNAINTEA oricărei citiri din Gmail / scrieri în storage, pe toate cele trei căi (L18 / L20).
 // Fișa a–e: în antetul funcției edge (contab-expert-mail/index.ts) și în docs/FINANCIAR/IMPORT_EXPERT_MAIL.md.
 import { propuneCaActor, poartaPropune, felEroareRpc } from './contabExpertHandler.mjs'
-import { subiectExport, LIMITE } from './wmeAnalizaDescriptiva.mjs'
+import { subiectExport, LIMITE, SUBIECT_MAX } from './wmeAnalizaDescriptiva.mjs'
 
 export const IDENTITATE_MAIL = 'edge:contab-expert-mail'
 export const ZILE_CRON = 10                         // fereastra cronului: mesajele din ultimele zile (rulările ratate se recuperează; dedup pe id-ul mesajului)
 export const DE_LA_IMPLICIT = '2026-08-01'          // recuperarea istoricului: de la primul export lipsă (iulie e deja în ERP, legacy)
-export const MAX_MESAJE = 50
+export const PAGINA = 50                            // mesaje pe pagină (Gmail list)
+export const MAX_PAGINI_CRON = 10                   // cel mult 500 de mesaje pe rulare; peste → `partial: true` în raport (rularea următoare continuă)
 export const GMAIL_Q_BAZA = 'subject:("export winmentor") has:attachment filename:xlsx'
-const MSGID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, ZI = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
+const MSGID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, ZI = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, CURSOR = /^[A-Za-z0-9_-]{1,200}$/
 const out = (status, cod, extra = {}) => ({ status, body: { ok: status < 400, cod, ...extra } })
 const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
 
@@ -48,8 +52,8 @@ export const ziBucuresti = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 
 const ultimaZi = luna => { const [a, l] = luna.split('-').map(Number); return `${a}-${String(l).padStart(2, '0')}-${String(new Date(Date.UTC(a, l, 0)).getUTCDate()).padStart(2, '0')}` }
 /**
  * „Date până la” pentru un INTERMEDIAR venit din mail: subiectul nu spune ziua, deci se ia ziua trimiterii mailului (Europe/Bucharest), tăiată la luna
- * exportului (mail trimis în luna următoare → ultima zi a lunii). Omul vede perioada în previzualizare înainte de activare; dacă nu e cea reală, încarcă
- * manual cu ziua corectă. Pentru FINAL nu se folosește (luna întreagă).
+ * exportului (mail trimis în luna următoare → ultima zi a lunii). E o PRESUPUNERE, etichetată ca atare (`perioada_dedusa: true`) și vizibilă omului înainte de
+ * activare; dacă nu e cea reală, încarcă manual cu ziua corectă. Pentru FINAL nu se folosește (luna întreagă).
  */
 export function perioadaPanaDinMail(luna, dataMailMs) {
   const zi = ziBucuresti(dataMailMs), fin = ultimaZi(luna)
@@ -66,23 +70,26 @@ function atasamente(payload, acc = []) {
   return acc
 }
 /**
- * Descrierea unui mesaj Gmail (format=full, fără corp): id, data, subiect (text), domeniul expeditorului, luna / varianta din subiect, atașamentele.
- * `potrivit` = subiect recunoscut + EXACT un atașament .xlsx cu id de atașament și mărime în limită. Altfel `motiv` spune de ce nu (date, nu decizie).
+ * Descrierea unui mesaj Gmail (format=full, fără corp): id, data, subiect (text, scurtat DOAR pentru afișare), domeniul expeditorului, luna / varianta din subiect,
+ * atașamentele. `potrivit` = subiect recunoscut INTEGRAL (gramatica ancorată, ≤ 300 caractere) + EXACT un atașament .xlsx cu id de atașament și mărime în limită.
+ * Altfel `motiv` spune de ce nu (date, nu decizie).
  */
 export function descrieMesaj(msg) {
   const id = String(msg?.id || '')
   const headers = msg?.payload?.headers || []
-  const subiect = String(antet(headers, 'subject') || '').slice(0, 300)
+  const subiectIntreg = String(antet(headers, 'subject') || '')
+  const subiect = subiectIntreg.slice(0, SUBIECT_MAX)
   const de = String(antet(headers, 'from') || '')
   const domeniu = (de.match(/@([A-Za-z0-9.-]+)/) || [])[1] || null
   const dataMs = Number(msg?.internalDate) || null
-  const sub = subiectExport(subiect)
+  const sub = subiectExport(subiectIntreg)
   const at = atasamente(msg?.payload)
   const xlsx = at.filter(a => a.xlsx)
   let motiv = null
   if (!MSGID.test(id)) motiv = 'id de mesaj cu forma gresita'
   else if (!dataMs) motiv = 'mesaj fara data'
-  else if (!sub) motiv = 'subiectul nu e in forma „export WinMentor (Analiza Descriptivă) – LUNA AN VARIANTA INTERMEDIARA|FINALA”'
+  else if (subiectIntreg.length > SUBIECT_MAX) motiv = `subiect peste ${SUBIECT_MAX} caractere`
+  else if (!sub) motiv = 'subiectul nu e EXACT in forma „export WinMentor (Analiza Descriptivă) – LUNA AN VARIANTA INTERMEDIARA|FINALA” (fara text in plus)'
   else if (xlsx.length === 0) motiv = 'fara atasament .xlsx'
   else if (xlsx.length > 1) motiv = `${xlsx.length} atasamente .xlsx (se asteapta unul singur)`
   else if (xlsx[0].marime > LIMITE.fisier_comprimat) motiv = 'atasamentul depaseste 10 MB'
@@ -90,6 +97,15 @@ export function descrieMesaj(msg) {
     atasamente: at.map(a => ({ nume: a.nume.slice(0, 200), marime: a.marime, xlsx: a.xlsx })), atasament: xlsx.length === 1 ? xlsx[0] : null, potrivit: motiv === null, motiv }
 }
 
+/** Poarta fluxului + contul de automatizare, din BD (contab_expert_intern_mail_context). Verificată pe TOATE căile înaintea Gmail / storage. */
+async function contextFlux(deps) {
+  const ctx = await deps.rpcServer('contab_expert_intern_mail_context', {})
+  if (ctx?.error) return { raspuns: felEroareRpc(ctx) === 'cert' ? out(ctx.error.code === 'PGRST202' ? 409 : 500, ctx.error.code === 'PGRST202' ? 'FLUX_INACTIV' : 'context_refuzat') : out(503, 'necunoscut', { pas: 'context' }) }
+  const c = ctx.data
+  if (!c?.ok) return { raspuns: out(403, c?.cod || 'context_refuzat') }
+  if (c.flux_activ !== true) return { raspuns: out(409, 'FLUX_INACTIV') }
+  return { c }
+}
 /** Stările din ERP pentru o listă de id-uri de mesaj (în bucăți de 100), prin interna de citire; eroare = necunoscut (nu se presupune „lipsă”). */
 async function stariErp(ids, deps) {
   const map = new Map()
@@ -101,6 +117,14 @@ async function stariErp(ids, deps) {
   }
   return { map }
 }
+const raspunsStari = st => out(st.error === 'necunoscut' ? 503 : 500, st.error === 'necunoscut' ? 'necunoscut' : 'stari_refuzate', { pas: 'stari', cod_bd: st.cod })
+/** O pagină de id-uri din Gmail: { ids, next } (adapterul întoarce cursorul; fără cursor = ultima pagină). */
+async function paginaGmail(deps, q, cursor) {
+  const r = await deps.gmail.lista(q, PAGINA, cursor || null)
+  const ids = (Array.isArray(r) ? r : r?.ids || []).map(String).filter(id => MSGID.test(id))
+  const next = Array.isArray(r) ? null : (r?.next ? String(r.next) : null)
+  return { ids, next: next && CURSOR.test(next) ? next : null }
+}
 const descriere = async (ids, deps) => {
   const mesaje = []
   for (const id of ids) {
@@ -109,23 +133,28 @@ const descriere = async (ids, deps) => {
   }
   return mesaje
 }
+const faraIntern = ({ data_ms, atasament, ...rest }) => rest
 
-/** cauta: lista mesajelor cu exportul, de la o dată încolo, cu starea din ERP pe fiecare. Doar citire. */
+/** cauta: o pagină de mesaje cu exportul, de la o dată încolo, cu starea din ERP pe fiecare; `urmatoarea_pagina` = cursorul pentru continuare. Doar citire. */
 export async function cauta({ jwt, cerere }, deps) {
   const poarta = await poartaPropune(jwt, deps)
   if (!poarta.ok) return poarta.raspuns
   const de_la = cerere?.de_la == null || cerere.de_la === '' ? DE_LA_IMPLICIT : String(cerere.de_la)
   if (!ZI.test(de_la) || de_la < '2026-01-01' || !ziCalendaristica(de_la)) return out(400, 'cerere_invalida', { camp: 'de_la' })
+  const pagina = cerere?.pagina == null || cerere.pagina === '' ? null : String(cerere.pagina)
+  if (pagina !== null && !CURSOR.test(pagina)) return out(400, 'cerere_invalida', { camp: 'pagina' })
+  const fx = await contextFlux(deps)
+  if (fx.raspuns) return fx.raspuns
   if (!deps.gmail) return out(500, 'gmail_neconfigurat')
   const q = interogareGmail({ de_la })
-  let ids
-  try { ids = (await deps.gmail.lista(q, MAX_MESAJE)).filter(id => MSGID.test(String(id))) } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'lista', detaliu: String(e?.message || e).slice(0, 120) }) }
-  const mesaje = await descriere(ids, deps)
-  const st = ids.length ? await stariErp(ids, deps) : { map: new Map() }
-  if (st.error) return out(st.error === 'necunoscut' ? 503 : 500, st.error === 'necunoscut' ? 'necunoscut' : 'stari_refuzate', { pas: 'stari', cod_bd: st.cod })
-  for (const m of mesaje) m.in_erp = (st.map.get(m.id) || []).map(s => ({ import_id: s.import_id, stare: s.stare, luna: s.luna, varianta: s.varianta, revizie: s.revizie }))
+  let pg
+  try { pg = await paginaGmail(deps, q, pagina) } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'lista', detaliu: String(e?.message || e).slice(0, 120) }) }
+  const mesaje = await descriere(pg.ids, deps)
+  const st = pg.ids.length ? await stariErp(pg.ids, deps) : { map: new Map() }
+  if (st.error) return raspunsStari(st)
+  for (const m of mesaje) m.in_erp = (st.map.get(m.id) || []).map(s => ({ import_id: s.import_id, stare: s.stare, luna: s.luna, varianta: s.varianta, revizie: s.revizie, cerere_id: s.cerere_id }))
   mesaje.sort((a, b) => (b.data_ms || 0) - (a.data_ms || 0))
-  return out(200, 'ok', { interogare: q, de_la, mesaje: mesaje.map(({ data_ms, atasament, ...rest }) => rest) })
+  return out(200, 'ok', { interogare: q, de_la, pagina, urmatoarea_pagina: pg.next, partial: pg.next !== null, mesaje: mesaje.map(faraIntern) })
 }
 
 /** Atașamentul unui mesaj potrivit → cererea pentru propuneCaActor (fără cerere_id / obiect_uuid: le pune apelantul). */
@@ -136,13 +165,15 @@ async function cerereDinMesaj(m, deps) {
   return { cerere: { luna: m.luna, varianta: m.varianta, perioada_pana: m.varianta === 'intermediar' ? perioadaPanaDinMail(m.luna, m.data_ms) : null, fisier_nume: m.atasament.nume, bytes, gmail_message_id: m.id } }
 }
 
-/** preia: un om cu contab_propune preia atașamentul unui mesaj ales → import PROPUS (același flux ca încărcarea manuală). */
+/** preia: un om cu contab_propune preia atașamentul unui mesaj ales → import PROPUS (același flux ca încărcarea manuală). Poarta fluxului înaintea Gmail / storage. */
 export async function preia({ jwt, cerere }, deps) {
   const poarta = await poartaPropune(jwt, deps)
   if (!poarta.ok) return poarta.raspuns
   const id = String(cerere?.gmail_message_id || ''), cerere_id = String(cerere?.cerere_id || '')
   if (!MSGID.test(id)) return out(400, 'cerere_invalida', { camp: 'gmail_message_id' })
   if (!UUID.test(cerere_id)) return out(400, 'cerere_invalida', { camp: 'cerere_id' })
+  const fx = await contextFlux(deps)
+  if (fx.raspuns) return fx.raspuns
   if (!deps.gmail) return out(500, 'gmail_neconfigurat')
   let m
   try { m = descrieMesaj(await deps.gmail.mesaj(id)) } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'mesaj', detaliu: String(e?.message || e).slice(0, 120) }) }
@@ -151,39 +182,65 @@ export async function preia({ jwt, cerere }, deps) {
   const c = await cerereDinMesaj(m, deps)
   if (c.eroare) return c.eroare
   const r = await propuneCaActor({ actor: poarta.uid, cerere: { ...c.cerere, cerere_id }, identitate: IDENTITATE_MAIL }, deps)
-  r.body.gmail_message_id = id; r.body.luna = m.luna; r.body.varianta = m.varianta; r.body.perioada_pana = c.cerere.perioada_pana
+  r.body.gmail_message_id = id; r.body.luna = m.luna; r.body.varianta = m.varianta; r.body.perioada_pana = c.cerere.perioada_pana; r.body.perioada_dedusa = m.varianta === 'intermediar'
   return r
 }
 
 /**
- * cron: apelat DOAR de jobul pg_cron (poarta x-intern-secret o face index.ts înainte). Actorul = contul de automatizare din BD. Mesajele noi (ultimele
- * ZILE_CRON zile) fără import în ERP se preiau cu cheile deterministe; cele cu import (orice stare) se sar (un invalid / respins se reia DOAR de un om,
- * din ecran, cu cerere nouă — altfel cronul ar reîncerca la nesfârșit același fișier). Rezultatul: raport pe mesaj, fără subiecte / nume.
+ * cron: apelat DOAR de jobul pg_cron (poarta x-intern-secret o face index.ts / trateazaCerere înainte). Actorul = contul de automatizare din BD. Parcurge TOATE
+ * paginile ferestrei (cel mult MAX_PAGINI_CRON; peste → partial). Pe fiecare mesaj: import în propus / activ / inlocuit / depasit / invalid / respins → `exista` (sărit);
+ * în 'procesare' cu cererea PROPRIE a cronului (cerere_id derivat + actorul automat) → `reluat` (aceleași chei; BD-ul întoarce existent și continuă loturile /
+ * sigilarea); în 'procesare' cu altă cerere (om) → `in_lucru` (lăsat în pace); fără import → preluat. Rezultatul: raport pe mesaj, fără subiecte / nume.
  */
 export async function cron(deps) {
-  const ctx = await deps.rpcServer('contab_expert_intern_mail_context', {})
-  if (ctx?.error) return felEroareRpc(ctx) === 'cert' ? out(ctx.error.code === 'PGRST202' ? 409 : 500, ctx.error.code === 'PGRST202' ? 'FLUX_INACTIV' : 'context_refuzat') : out(503, 'necunoscut', { pas: 'context' })
-  const c = ctx.data
-  if (!c?.ok) return out(403, c?.cod || 'context_refuzat')
-  if (c.flux_activ !== true) return out(409, 'FLUX_INACTIV')
+  const fx = await contextFlux(deps)
+  if (fx.raspuns) return fx.raspuns
+  const c = fx.c
   if (!c.automat_profile_id || !UUID.test(String(c.automat_profile_id))) return out(409, 'automat_neconfigurat', { mesaj: 'contab_config_flux.automat_profile_id lipseste: owner-ul il seteaza' })
   if (c.automat_poate_propune !== true) return out(403, 'automat_fara_drept', { mesaj: 'contul de automatizare nu are financiar.contab_propune' })
   if (!deps.gmail) return out(500, 'gmail_neconfigurat')
   const q = interogareGmail({ zile: ZILE_CRON })
-  let ids
-  try { ids = (await deps.gmail.lista(q, MAX_MESAJE)).filter(id => MSGID.test(String(id))) } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'lista', detaliu: String(e?.message || e).slice(0, 120) }) }
-  if (!ids.length) return out(200, 'ok', { gasite: 0, raport: [] })
+  const ids = []; let cursor = null, partial = false
+  try {
+    for (let p = 0; ; p++) {
+      if (p >= MAX_PAGINI_CRON) { partial = true; break }
+      const pg = await paginaGmail(deps, q, cursor)
+      ids.push(...pg.ids)
+      if (!pg.next) break
+      cursor = pg.next
+    }
+  } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'lista', detaliu: String(e?.message || e).slice(0, 120), citite: ids.length }) }
+  if (!ids.length) return out(200, 'ok', { gasite: 0, partial, raport: [] })
   const st = await stariErp(ids, deps)
-  if (st.error) return out(st.error === 'necunoscut' ? 503 : 500, st.error === 'necunoscut' ? 'necunoscut' : 'stari_refuzate', { pas: 'stari', cod_bd: st.cod })
+  if (st.error) return raspunsStari(st)
   const raport = []
   for (const m of await descriere(ids, deps)) {
-    if (st.map.has(m.id)) { raport.push({ id: m.id, cod: 'exista', import_id: st.map.get(m.id)[0].import_id, stare: st.map.get(m.id)[0].stare }); continue }
+    const existente = st.map.get(m.id) || []
+    const altfel = existente.find(s => s.stare !== 'procesare')
+    if (altfel) { raport.push({ id: m.id, cod: 'exista', import_id: altfel.import_id, stare: altfel.stare }); continue }
     if (!m.potrivit) { raport.push({ id: m.id, cod: 'nepotrivit', motiv: m.motiv }); continue }
+    const chei = await cheiMesaj(m.id, deps.sha256)
+    const inProcesare = existente.find(s => s.stare === 'procesare')
+    const propriu = inProcesare && inProcesare.cerere_id === chei.cerere_id && inProcesare.propus_de === c.automat_profile_id
+    if (inProcesare && !propriu) { raport.push({ id: m.id, cod: 'in_lucru', import_id: inProcesare.import_id, stare: 'procesare' }); continue }
     const cc = await cerereDinMesaj(m, deps)
     if (cc.eroare) { raport.push({ id: m.id, cod: cc.eroare.body.cod, pas: cc.eroare.body.pas }); continue }
-    const chei = await cheiMesaj(m.id, deps.sha256)
     const r = await propuneCaActor({ actor: c.automat_profile_id, cerere: { ...cc.cerere, ...chei }, identitate: IDENTITATE_MAIL }, deps)
-    raport.push({ id: m.id, luna: m.luna, varianta: m.varianta, cod: r.body.cod, status: r.status, import_id: r.body.import_id ?? null })
+    raport.push({ id: m.id, luna: m.luna, varianta: m.varianta, cod: propriu && r.body.ok ? 'reluat' : r.body.cod, status: r.status, import_id: r.body.import_id ?? null })
   }
-  return out(200, 'ok', { gasite: ids.length, raport })
+  return out(200, 'ok', { gasite: ids.length, partial, raport })
+}
+
+/**
+ * Rutarea cererii HTTP (chemată din index.ts, testabilă aici): `intern` = secretul cronului verificat în BD (fals la secret lipsă / greșit); altfel calea omului
+ * cu JWT (fără JWT = 401; JWT fără utilizator = 401 din poartă) și `mod` ∈ cauta | preia. Nicio citire din Gmail / storage nu are loc înaintea porților.
+ */
+export async function trateazaCerere({ intern, jwt, corp }, deps) {
+  if (intern === true) return cron(deps)
+  if (!jwt) return out(401, 'neautentificat')
+  const cerere = corp && typeof corp === 'object' ? corp : null
+  if (!cerere) return out(400, 'cerere_invalida')
+  if (cerere.mod === 'cauta') return cauta({ jwt, cerere }, deps)
+  if (cerere.mod === 'preia') return preia({ jwt, cerere }, deps)
+  return out(400, 'cerere_invalida', { camp: 'mod' })
 }

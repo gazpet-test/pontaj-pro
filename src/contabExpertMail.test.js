@@ -1,8 +1,9 @@
-// Logica edge-ului contab-expert-mail (supabase/functions/_shared/contabExpertMail.mjs) cu Gmail, auth, storage și RPC-urile SIMULATE. Așteptările vin din
-// brief-ul owner-ului (06.12.2026: mailul → import ÎN AȘTEPTARE, fără activare automată) și din contractul RPC-urilor (20270208a / 1c). Fără date reale.
+// Logica edge-ului contab-expert-mail (supabase/functions/_shared/contabExpertMail.mjs) cu Gmail, auth, storage și RPC-urile SIMULATE (BD-ul simulat ține STAREA:
+// creeaza / sigileaza schimbă stările întoarse de intern_mail_stari, ca a doua rulare să fie reală). Așteptările vin din brief-ul owner-ului (06.12.2026: mailul →
+// import ÎN AȘTEPTARE, fără activare automată), din contractul RPC-urilor (20270208a / 1c) și din review-ul Jakarinos mail r1. Fără date reale.
 import { describe, it, expect } from 'vitest'
 import * as XLSX_mod from 'xlsx-js-style'
-import { cauta, preia, cron, descrieMesaj, interogareGmail, uuidDinSha, cheiMesaj, perioadaPanaDinMail, IDENTITATE_MAIL, DE_LA_IMPLICIT } from '../supabase/functions/_shared/contabExpertMail.mjs'
+import { cauta, preia, cron, trateazaCerere, descrieMesaj, interogareGmail, uuidDinSha, cheiMesaj, perioadaPanaDinMail, IDENTITATE_MAIL, DE_LA_IMPLICIT, PAGINA, MAX_PAGINI_CRON } from '../supabase/functions/_shared/contabExpertMail.mjs'
 import { propuneCaActor, CAPABILITATE_PROPUNE } from '../supabase/functions/_shared/contabExpertHandler.mjs'
 import { ANTET_1, ANTET_2 } from '../supabase/functions/_shared/wmeAnalizaDescriptiva.mjs'
 
@@ -18,10 +19,15 @@ const MSG = (id, subiect, { data = T_OCT, atas = [{ filename: 'export.xlsx', att
     parts: [{ mimeType: 'text/plain', body: { data: 'YWJj' } }, ...atas.map(a => ({ filename: a.filename, mimeType: 'application/octet-stream', body: { attachmentId: a.attachmentId, size: a.size } }))] } })
 const S_OCT = 'export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA INTERMEDIARA', S_SEP = 'export WinMentor (Analiza Descriptiva) - SEPTEMBRIE 2026 VARIANTA FINALA'
 
-function deps({ owner = false, acces = [{ module: CAPABILITATE_PROPUNE, access_level: 'editor' }], user = UID, rpc = {}, mesaje = {}, lista = null, upload = { error: null }, context = null, stari = [] } = {}) {
-  const apeluri = [], urcate = [], sterse = []
-  return {
-    apeluri, urcate, sterse,
+/**
+ * Dependențele simulate. BD-ul simulat e STATEFUL: `bd.importuri` = rândurile create (creeaza), sigilarea le trece în 'propus'; intern_mail_stari citește din ele +
+ * `stari` fixe. `pagini` = paginile Gmail ([[ids], [ids]]); `gmail.apeluri` numără citirile din Gmail (porțile trebuie să le oprească).
+ */
+function deps({ owner = false, acces = [{ module: CAPABILITATE_PROPUNE, access_level: 'editor' }], user = UID, rpc = {}, mesaje = {}, pagini = null, upload = { error: null }, context = null, stari = [], bd = { importuri: [], nextId: 7 } } = {}) {
+  const apeluri = [], urcate = [], sterse = [], gmailApeluri = []
+  const pag = pagini ?? [Object.keys(mesaje)]
+  const d = {
+    apeluri, urcate, sterse, gmailApeluri, bd,
     getUser: async () => ({ data: { user: user ? { id: user } : null } }),
     profil: async () => ({ data: { is_owner: owner } }), acces: async () => ({ data: acces }),
     sha256: b => sha(b), uuid: () => '11111111-1111-4111-8111-111111111111',
@@ -29,18 +35,29 @@ function deps({ owner = false, acces = [{ module: CAPABILITATE_PROPUNE, access_l
     sterge: async (bucket, cale) => { sterse.push(cale); return { error: null } },
     rpcServer: async (nume, args) => {
       apeluri.push({ nume, args })
+      if (rpc[nume] !== undefined) { const f = rpc[nume]; return typeof f === 'function' ? f(args, apeluri) : f }
       if (nume === 'contab_expert_intern_mail_context') return context ?? { data: { ok: true, flux_activ: true, automat_profile_id: AUTO, automat_poate_propune: true } }
-      if (nume === 'contab_expert_intern_mail_stari') return { data: { ok: true, stari: stari.filter(s => args.p_ids.includes(s.gmail_message_id)) } }
-      const f = rpc[nume]; return typeof f === 'function' ? f(args, apeluri) : (f ?? { data: { ok: true } })
+      if (nume === 'contab_expert_intern_mail_stari') return { data: { ok: true, stari: [...stari, ...bd.importuri].filter(s => args.p_ids.includes(s.gmail_message_id)) } }
+      if (nume === 'contab_expert_intern_creeaza') {
+        const e = bd.importuri.find(i => i.cerere_id === args.p_cerere_id)
+        if (e) return { data: { ok: true, import_id: e.import_id, stare: e.stare, existent: true } }
+        if (bd.importuri.some(i => i.gmail_message_id === args.p_gmail_message_id && i.sha === args.p_sha256_fisier && ['procesare', 'propus', 'activ'].includes(i.stare))) return { data: { ok: false, cod: 'FISIER_DUPLICAT', mesaj: 'm' } }
+        const n = { import_id: bd.nextId++, stare: 'procesare', gmail_message_id: args.p_gmail_message_id, cerere_id: args.p_cerere_id, propus_de: args.p_actor, luna: args.p_luna, varianta: args.p_varianta, sha: args.p_sha256_fisier }
+        bd.importuri.push(n); return { data: { ok: true, import_id: n.import_id, stare: 'procesare', existent: false } }
+      }
+      if (nume === 'contab_expert_intern_adauga_sursa') return { data: { ok: true, inserate: 2, existente: 0 } }
+      if (nume === 'contab_expert_intern_sigileaza') { const i = bd.importuri.find(x => x.import_id === args.p_import_id); if (i) i.stare = 'propus'; return { data: { ok: true, stare: 'propus', snapshot_hash: 'f'.repeat(64), nr_linii: 2, blocante: [], avertismente: [] } } }
+      if (nume === 'contab_expert_intern_invalideaza') { const i = bd.importuri.find(x => x.import_id === args.p_import_id); if (i) i.stare = 'invalid'; return { data: { ok: true } } }
+      return { data: { ok: true } }
     },
     citesteWorkbook: b => XLSX.read(b, { type: 'array', cellStyles: true, cellNF: true }),
-    gmail: { lista: async () => lista ?? Object.keys(mesaje), mesaj: async id => { if (!mesaje[id]) throw new Error('404'); return mesaje[id] }, atasament: async () => BUN },
+    gmail: {
+      lista: async (q, max, cursor) => { gmailApeluri.push('lista'); const i = cursor ? Number(cursor.replace('p', '')) : 0; return { ids: pag[i] || [], next: i + 1 < pag.length ? `p${i + 1}` : null } },
+      mesaj: async id => { gmailApeluri.push('mesaj'); if (!mesaje[id]) throw new Error('404'); return mesaje[id] },
+      atasament: async () => { gmailApeluri.push('atasament'); return BUN },
+    },
   }
-}
-const RPC_OK = {
-  contab_expert_intern_creeaza: args => ({ data: { ok: true, import_id: 7, stare: 'procesare', existent: false, _args: args } }),
-  contab_expert_intern_adauga_sursa: { data: { ok: true, inserate: 2, existente: 0 } },
-  contab_expert_intern_sigileaza: { data: { ok: true, stare: 'propus', snapshot_hash: 'f'.repeat(64), nr_linii: 2, blocante: [], avertismente: [] } },
+  return d
 }
 
 describe('descrierea mesajului (conținut extern → date)', () => {
@@ -50,8 +67,11 @@ describe('descrierea mesajului (conținut extern → date)', () => {
     expect(m.atasament).toMatchObject({ nume: 'export.xlsx', attachmentId: 'ATT1' }); expect(m.data).toBe('2026-10-22T09:00:00.000Z')
     expect(descrieMesaj(MSG('m2', S_SEP))).toMatchObject({ luna: '2026-09-01', varianta: 'final', potrivit: true })
   })
-  it('nepotrivit: subiect străin, fără xlsx, două xlsx, prea mare, id greșit, fără dată — cu motiv', () => {
+  it('nepotrivit: subiect străin, două perioade, text în plus, prea lung, fără xlsx, două xlsx, prea mare, id greșit, fără dată — cu motiv', () => {
     expect(descrieMesaj(MSG('m3', 'Factura 123')).motiv).toMatch(/subiectul/)
+    expect(descrieMesaj(MSG('m3b', S_OCT.replace('INTERMEDIARA', 'FINALA') + '; corectie NOIEMBRIE 2026 VARIANTA INTERMEDIARA')).motiv).toMatch(/subiectul/)
+    expect(descrieMesaj(MSG('m3c', S_OCT + ' (refacut)')).motiv).toMatch(/subiectul/)
+    expect(descrieMesaj(MSG('m3d', S_OCT + ' ' + 'x'.repeat(300))).motiv).toMatch(/peste 300/)
     expect(descrieMesaj(MSG('m4', S_OCT, { atas: [{ filename: 'export.pdf', attachmentId: 'A', size: 1 }] })).motiv).toMatch(/fara atasament/)
     expect(descrieMesaj(MSG('m5', S_OCT, { atas: [{ filename: 'a.xlsx', attachmentId: 'A', size: 1 }, { filename: 'b.XLSX', attachmentId: 'B', size: 1 }] })).motiv).toMatch(/2 atasamente/)
     expect(descrieMesaj(MSG('m6', S_OCT, { atas: [{ filename: 'a.xlsx', attachmentId: 'A', size: 11 * 1024 * 1024 }] })).motiv).toMatch(/10 MB/)
@@ -84,80 +104,147 @@ describe('cheile deterministe și perioada', () => {
   })
 })
 
-describe('cauta (om cu contab_propune, doar citire)', () => {
-  it('fără drept 403, nimic citit din Gmail; cu drept: lista cu stările din ERP, sortată descrescător, fără atașamentul brut', async () => {
-    const d0 = deps({ acces: [] }); const r0 = await cauta({ jwt: 'j', cerere: { mod: 'cauta' } }, d0)
-    expect(r0.status).toBe(403); expect(d0.apeluri.length).toBe(0)
-    const d = deps({ mesaje: { m1: MSG('m1', S_OCT, { data: T_OCT - 86400000 }), m2: MSG('m2', S_SEP), m3: MSG('m3', 'altceva', { data: T_OCT - 2 * 86400000 }) }, stari: [{ gmail_message_id: 'm2', import_id: 5, stare: 'activ', luna: '2026-09-01', varianta: 'final', revizie: 1 }] })
-    const r = await cauta({ jwt: 'j', cerere: { mod: 'cauta' } }, d)
-    expect(r.status).toBe(200); expect(r.body.de_la).toBe(DE_LA_IMPLICIT); expect(r.body.interogare).toMatch(/after:2026\/08\/01/)
-    expect(r.body.mesaje.map(m => m.id)).toEqual(['m2', 'm1', 'm3'])
-    expect(r.body.mesaje[0].in_erp).toEqual([{ import_id: 5, stare: 'activ', luna: '2026-09-01', varianta: 'final', revizie: 1 }]); expect(r.body.mesaje[1].in_erp).toEqual([]); expect(r.body.mesaje[2].potrivit).toBe(false)
-    expect(r.body.mesaje[0]).not.toHaveProperty('atasament'); expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_mail_stari']); expect(d.apeluri[0].args.p_ids).toEqual(['m1', 'm2', 'm3'])
+describe('porțile (d) înaintea oricărei citiri din Gmail: secret / JWT / capabilitate / poarta fluxului', () => {
+  it('trateazaCerere: secret greșit (intern=false) fără JWT = 401; JWT fără utilizator (anon) = 401; mod necunoscut = 400 — zero apeluri Gmail / RPC', async () => {
+    const d1 = deps(); expect((await trateazaCerere({ intern: false, jwt: '', corp: { mod: 'cauta' } }, d1)).status).toBe(401)
+    const d2 = deps({ user: null }); expect((await trateazaCerere({ intern: false, jwt: 'anon', corp: { mod: 'cauta' } }, d2)).status).toBe(401)
+    const d3 = deps(); expect((await trateazaCerere({ intern: false, jwt: 'j', corp: { mod: 'x' } }, d3)).body.camp).toBe('mod')
+    const d4 = deps(); expect((await trateazaCerere({ intern: false, jwt: 'j', corp: null }, d4)).status).toBe(400)
+    for (const d of [d1, d2, d3, d4]) expect(d.gmailApeluri.length + d.apeluri.length).toBe(0)
+    const d5 = deps({ mesaje: { m1: MSG('m1', S_OCT) } }); const r5 = await trateazaCerere({ intern: true, jwt: '', corp: null }, d5)
+    expect(r5.body.ok).toBe(true); expect(d5.apeluri[0].nume).toBe('contab_expert_intern_mail_context')
   })
-  it('de_la invalid 400; Gmail picat 502; stările cu rezultat necunoscut 503 (nu se presupune „lipsă”)', async () => {
-    expect((await cauta({ jwt: 'j', cerere: { de_la: '2026-13-01' } }, deps())).status).toBe(400)
+  it('poarta fluxului închisă: cauta / preia / cron = 409 FLUX_INACTIV, Gmail și storage neatinse', async () => {
+    const ctx = { data: { ok: true, flux_activ: false, automat_profile_id: AUTO, automat_poate_propune: true } }
+    for (const f of [d => cauta({ jwt: 'j', cerere: {} }, d), d => preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, d), d => cron(d)]) {
+      const d = deps({ context: ctx, mesaje: { m1: MSG('m1', S_OCT) } })
+      const r = await f(d)
+      expect([r.status, r.body.cod]).toEqual([409, 'FLUX_INACTIV']); expect(d.gmailApeluri).toEqual([]); expect(d.urcate).toEqual([])
+    }
+  })
+  it('fără drept 403 (cauta / preia), context necunoscut 503, poarta se consultă ÎNAINTE de Gmail', async () => {
+    const d0 = deps({ acces: [] }); expect((await cauta({ jwt: 'j', cerere: {} }, d0)).status).toBe(403); expect(d0.apeluri.length + d0.gmailApeluri.length).toBe(0)
+    const d1 = deps({ context: { error: { message: 'fetch failed' } }, mesaje: { m1: MSG('m1', S_OCT) } })
+    expect((await cauta({ jwt: 'j', cerere: {} }, d1)).status).toBe(503); expect(d1.gmailApeluri).toEqual([])
+  })
+})
+
+describe('cauta (om cu contab_propune, doar citire, pagină cu pagină)', () => {
+  it('lista cu stările din ERP, sortată descrescător, fără atașamentul brut; cursorul paginii următoare', async () => {
+    const d = deps({ mesaje: { m1: MSG('m1', S_OCT, { data: T_OCT - 86400000 }), m2: MSG('m2', S_SEP), m3: MSG('m3', 'altceva', { data: T_OCT - 2 * 86400000 }) }, stari: [{ gmail_message_id: 'm2', import_id: 5, stare: 'activ', luna: '2026-09-01', varianta: 'final', revizie: 1, cerere_id: CER }] })
+    const r = await cauta({ jwt: 'j', cerere: { mod: 'cauta' } }, d)
+    expect(r.status).toBe(200); expect(r.body.de_la).toBe(DE_LA_IMPLICIT); expect(r.body.interogare).toMatch(/after:2026\/08\/01/); expect(r.body.partial).toBe(false); expect(r.body.urmatoarea_pagina).toBeNull()
+    expect(r.body.mesaje.map(m => m.id)).toEqual(['m2', 'm1', 'm3'])
+    expect(r.body.mesaje[0].in_erp).toEqual([{ import_id: 5, stare: 'activ', luna: '2026-09-01', varianta: 'final', revizie: 1, cerere_id: CER }]); expect(r.body.mesaje[1].in_erp).toEqual([]); expect(r.body.mesaje[2].potrivit).toBe(false)
+    expect(r.body.mesaje[0]).not.toHaveProperty('atasament'); expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_mail_context', 'contab_expert_intern_mail_stari']); expect(d.apeluri[1].args.p_ids).toEqual(['m1', 'm2', 'm3'])
+  })
+  it('paginare: 51 de mesaje → prima pagină (50) cu partial + cursor; a doua cerere cu cursorul aduce restul; cursor cu forma greșită = 400', async () => {
+    const ids = Array.from({ length: 51 }, (_, i) => `m${i}`), mesaje = Object.fromEntries(ids.map(id => [id, MSG(id, S_OCT)]))
+    const d = deps({ mesaje, pagini: [ids.slice(0, PAGINA), ids.slice(PAGINA)] })
+    const r1 = await cauta({ jwt: 'j', cerere: {} }, d)
+    expect(r1.body.mesaje.length).toBe(50); expect(r1.body.partial).toBe(true); expect(r1.body.urmatoarea_pagina).toBe('p1')
+    const r2 = await cauta({ jwt: 'j', cerere: { pagina: r1.body.urmatoarea_pagina } }, d)
+    expect(r2.body.mesaje.map(m => m.id)).toEqual(['m50']); expect(r2.body.partial).toBe(false); expect(r2.body.urmatoarea_pagina).toBeNull()
+    expect((await cauta({ jwt: 'j', cerere: { pagina: 'a b' } }, d)).body.camp).toBe('pagina')
+  })
+  it('de_la invalid (lună 13 / zi inexistentă) 400; Gmail picat 502; stările cu rezultat necunoscut 503 (nu se presupune „lipsă”)', async () => {
+    expect((await cauta({ jwt: 'j', cerere: { de_la: '2026-13-01' } }, deps())).status).toBe(400); expect((await cauta({ jwt: 'j', cerere: { de_la: '2026-02-30' } }, deps())).status).toBe(400)
     const d = deps(); d.gmail.lista = async () => { throw new Error('500') }
     expect((await cauta({ jwt: 'j', cerere: {} }, d)).body.cod).toBe('gmail_indisponibil')
-    const d2 = deps({ mesaje: { m1: MSG('m1', S_OCT) } }); d2.rpcServer = async () => ({ error: { message: 'fetch failed' } })
+    const d2 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, rpc: { contab_expert_intern_mail_stari: { error: { message: 'fetch failed' } } } })
     expect((await cauta({ jwt: 'j', cerere: {} }, d2)).status).toBe(503)
   })
 })
 
 describe('preia (om): atașamentul → același flux ca încărcarea manuală, import PROPUS, fără activare', () => {
-  it('mesaj potrivit: creeaza cu gmail_message_id, perioada din ziua mailului, cerere_id din ecran; 200 propus', async () => {
-    const d = deps({ mesaje: { m1: MSG('m1', S_OCT) }, rpc: RPC_OK })
+  it('mesaj potrivit: creeaza cu gmail_message_id, perioada din ziua mailului (etichetată dedusă), cerere_id din ecran; 200 propus', async () => {
+    const d = deps({ mesaje: { m1: MSG('m1', S_OCT) } })
     const r = await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, d)
-    expect(r.status).toBe(200); expect(r.body).toMatchObject({ cod: 'propus', import_id: 7, gmail_message_id: 'm1', luna: '2026-10-01', varianta: 'intermediar', perioada_pana: '2026-10-22' })
+    expect(r.status).toBe(200); expect(r.body).toMatchObject({ cod: 'propus', import_id: 7, gmail_message_id: 'm1', luna: '2026-10-01', varianta: 'intermediar', perioada_pana: '2026-10-22', perioada_dedusa: true })
     const c = d.apeluri.find(a => a.nume === 'contab_expert_intern_creeaza').args
     expect(c).toMatchObject({ p_actor: UID, p_cerere_id: CER, p_luna: '2026-10-01', p_varianta: 'intermediar', p_perioada_pana: '2026-10-22', p_fisier_nume: 'export.xlsx', p_gmail_message_id: 'm1' })
     expect(c.p_storage_path).toBe('GAZPET/2026-10/11111111-1111-4111-8111-111111111111.xlsx'); expect(d.apeluri.map(a => a.nume)).not.toContain('contab_expert_activeaza')
+    expect(d.apeluri[0].nume).toBe('contab_expert_intern_mail_context')   // poarta fluxului înaintea Gmail
   })
-  it('final: perioada NULL; mesaj nepotrivit 422 cu motiv, nimic urcat; mesaj inexistent 502; id / cerere invalide 400; fără drept 403', async () => {
-    const d = deps({ mesaje: { m2: MSG('m2', S_SEP) }, rpc: RPC_OK })
-    expect((await preia({ jwt: 'j', cerere: { gmail_message_id: 'm2', cerere_id: CER } }, d)).body.perioada_pana).toBeNull()
+  it('retrimiterea aceleiași cereri după un răspuns pierdut DUPĂ creare = aceeași tentativă, continuată (existent în procesare → loturi + sigilare), nu un import nou', async () => {
+    const bd = { importuri: [], nextId: 7 }
+    const d1 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd, rpc: { contab_expert_intern_sigileaza: { error: { message: 'fetch failed' } } } })
+    const r1 = await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, d1)
+    expect([r1.status, r1.body.cod]).toEqual([503, 'necunoscut']); expect(bd.importuri[0].stare).toBe('procesare')
+    const d2 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd })
+    const r2 = await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, d2)
+    expect(r2.body).toMatchObject({ cod: 'propus', import_id: 7 }); expect(bd.importuri.length).toBe(1); expect(bd.importuri[0].stare).toBe('propus')
+    expect(d2.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_mail_context', 'contab_expert_intern_creeaza', 'contab_expert_intern_adauga_sursa', 'contab_expert_intern_sigileaza'])
+  })
+  it('final: perioada NULL, nededusă; mesaj nepotrivit 422 cu motiv, nimic urcat; mesaj inexistent 502; id / cerere invalide 400; fără drept 403', async () => {
+    const d = deps({ mesaje: { m2: MSG('m2', S_SEP) } })
+    const rf = await preia({ jwt: 'j', cerere: { gmail_message_id: 'm2', cerere_id: CER } }, d); expect(rf.body.perioada_pana).toBeNull(); expect(rf.body.perioada_dedusa).toBe(false)
     const d2 = deps({ mesaje: { m3: MSG('m3', 'altceva') } })
     const r2 = await preia({ jwt: 'j', cerere: { gmail_message_id: 'm3', cerere_id: CER } }, d2)
-    expect([r2.status, r2.body.cod]).toEqual([422, 'mesaj_nepotrivit']); expect(r2.body.motiv).toMatch(/subiectul/); expect(d2.urcate.length + d2.apeluri.length).toBe(0)
+    expect([r2.status, r2.body.cod]).toEqual([422, 'mesaj_nepotrivit']); expect(r2.body.motiv).toMatch(/subiectul/); expect(d2.urcate.length).toBe(0); expect(d2.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_mail_context'])
     expect((await preia({ jwt: 'j', cerere: { gmail_message_id: 'nu', cerere_id: CER } }, deps())).status).toBe(502)
     expect((await preia({ jwt: 'j', cerere: { gmail_message_id: 'a b', cerere_id: CER } }, deps())).body.camp).toBe('gmail_message_id')
     expect((await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: 'x' } }, deps())).body.camp).toBe('cerere_id')
     expect((await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, deps({ acces: [] }))).status).toBe(403)
   })
   it('identitatea tehnică la invalidare = edge:contab-expert-mail', async () => {
-    const d = deps({ mesaje: { m1: MSG('m1', S_OCT) }, rpc: { ...RPC_OK, contab_expert_intern_adauga_sursa: { data: { ok: false, cod: 'RAND_INVALID', mesaj: 'x' } }, contab_expert_intern_invalideaza: { data: { ok: true } } } })
+    const d = deps({ mesaje: { m1: MSG('m1', S_OCT) }, rpc: { contab_expert_intern_adauga_sursa: { data: { ok: false, cod: 'RAND_INVALID', mesaj: 'x' } } } })
     const r = await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, d)
     expect(r.body.cod).toBe('INVALID'); expect(d.apeluri.find(a => a.nume === 'contab_expert_intern_invalideaza').args.p_identitate_tehnica).toBe(IDENTITATE_MAIL)
   })
 })
 
-describe('cron (jobul, cu secretul verificat de index.ts): actorul din BD, chei deterministe, dedup pe mesaj, fără activare', () => {
-  it('contextul: poarta închisă 409; fără cont de automatizare 409; cont fără drept 403; context necunoscut 503 — nimic citit din Gmail', async () => {
-    for (const [ctx, st, cod] of [[{ data: { ok: true, flux_activ: false, automat_profile_id: AUTO, automat_poate_propune: true } }, 409, 'FLUX_INACTIV'],
-      [{ data: { ok: true, flux_activ: true, automat_profile_id: null, automat_poate_propune: false } }, 409, 'automat_neconfigurat'],
+describe('cron (jobul, cu secretul verificat de index.ts): actorul din BD, chei deterministe, dedup pe mesaj, reluarea propriei cereri, fără activare', () => {
+  it('contextul: fără cont de automatizare 409; cont fără drept 403; context refuzat 403; PGRST202 = FLUX_INACTIV — nimic citit din Gmail', async () => {
+    for (const [ctx, st, cod] of [[{ data: { ok: true, flux_activ: true, automat_profile_id: null, automat_poate_propune: false } }, 409, 'automat_neconfigurat'],
       [{ data: { ok: true, flux_activ: true, automat_profile_id: AUTO, automat_poate_propune: false } }, 403, 'automat_fara_drept'],
-      [{ data: { ok: false, cod: 'DREPT_LIPSA' } }, 403, 'DREPT_LIPSA'], [{ error: { message: 'fetch failed' } }, 503, 'necunoscut'], [{ error: { code: 'PGRST202', status: 404 } }, 409, 'FLUX_INACTIV']]) {
-      const d = deps({ context: ctx, mesaje: { m1: MSG('m1', S_OCT) } }); let citit = false; d.gmail.lista = async () => { citit = true; return ['m1'] }
+      [{ data: { ok: false, cod: 'DREPT_LIPSA' } }, 403, 'DREPT_LIPSA'], [{ error: { code: 'PGRST202', status: 404 } }, 409, 'FLUX_INACTIV']]) {
+      const d = deps({ context: ctx, mesaje: { m1: MSG('m1', S_OCT) } })
       const r = await cron(d)
-      expect([r.status, r.body.cod]).toEqual([st, cod]); expect(citit).toBe(false)
+      expect([r.status, r.body.cod]).toEqual([st, cod]); expect(d.gmailApeluri).toEqual([])
     }
   })
-  it('mesaj nou potrivit → propus cu actorul = contul de automatizare, cerere_id / obiect deterministe, perioada din mail; mesaj existent (orice stare) sărit; nepotrivit sărit', async () => {
-    const d = deps({ mesaje: { m1: MSG('m1', S_OCT), m2: MSG('m2', S_SEP), m3: MSG('m3', 'altceva') }, rpc: RPC_OK, stari: [{ gmail_message_id: 'm2', import_id: 3, stare: 'invalid' }] })
+  it('mesaj nou potrivit → propus cu actorul = contul de automatizare, cerere_id / obiect deterministe, perioada din mail; mesaj existent (invalid) sărit; în procesare al altcuiva lăsat în pace; nepotrivit sărit; raportul fără subiecte', async () => {
+    const d = deps({ mesaje: { m1: MSG('m1', S_OCT), m2: MSG('m2', S_SEP), m3: MSG('m3', 'altceva'), m4: MSG('m4', S_SEP) },
+      stari: [{ gmail_message_id: 'm2', import_id: 3, stare: 'invalid' }, { gmail_message_id: 'm4', import_id: 4, stare: 'procesare', cerere_id: CER, propus_de: UID }] })
     const r = await cron(d)
-    expect(r.status).toBe(200); expect(r.body.gasite).toBe(3)
-    expect(r.body.raport).toEqual([{ id: 'm1', luna: '2026-10-01', varianta: 'intermediar', cod: 'propus', status: 200, import_id: 7 }, { id: 'm2', cod: 'exista', import_id: 3, stare: 'invalid' }, { id: 'm3', cod: 'nepotrivit', motiv: expect.stringMatching(/subiectul/) }])
+    expect(r.status).toBe(200); expect(r.body.gasite).toBe(4); expect(r.body.partial).toBe(false)
+    expect(r.body.raport).toEqual([{ id: 'm1', luna: '2026-10-01', varianta: 'intermediar', cod: 'propus', status: 200, import_id: 7 }, { id: 'm2', cod: 'exista', import_id: 3, stare: 'invalid' },
+      { id: 'm3', cod: 'nepotrivit', motiv: expect.stringMatching(/subiectul/) }, { id: 'm4', cod: 'in_lucru', import_id: 4, stare: 'procesare' }])
     const chei = await cheiMesaj('m1', sha)
     const c = d.apeluri.find(a => a.nume === 'contab_expert_intern_creeaza').args
     expect(c).toMatchObject({ p_actor: AUTO, p_cerere_id: chei.cerere_id, p_gmail_message_id: 'm1', p_perioada_pana: '2026-10-22', p_storage_path: `GAZPET/2026-10/${chei.obiect_uuid}.xlsx` })
     expect(d.apeluri.filter(a => a.nume === 'contab_expert_intern_creeaza').length).toBe(1); expect(JSON.stringify(r.body)).not.toMatch(/OCTOMBRIE|contab@/)
-    expect((await cron(d)).body.raport[0].cod).toBe('propus')   // a doua rulare cu aceleași chei = aceeași cerere (BD-ul răspunde existent / FISIER_DUPLICAT, nu se creează alta)
+    // a doua rulare REALĂ (BD-ul simulat a reținut importul propus): mesajul e sărit ca `exista`, nimic creat
+    const r2 = await cron(d)
+    expect(r2.body.raport[0]).toEqual({ id: 'm1', cod: 'exista', import_id: 7, stare: 'propus' }); expect(d.apeluri.filter(a => a.nume === 'contab_expert_intern_creeaza').length).toBe(1)
   })
-  it('rulare întreruptă reluată: obiectul există deja la calea deterministă → acceptat, nu se șterge nimic; refuz determinist la cale deterministă → obiectul rămâne', async () => {
-    const d = deps({ mesaje: { m1: MSG('m1', S_OCT) }, rpc: RPC_OK, upload: { error: { statusCode: '409', message: 'The resource already exists' } } })
+  it('rulare întreruptă DUPĂ creare (sigilarea cu rezultat necunoscut): la rularea următoare importul propriu în procesare se RELUĂ cu aceleași chei → propus (cod reluat)', async () => {
+    const bd = { importuri: [], nextId: 7 }
+    const d1 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd, rpc: { contab_expert_intern_sigileaza: { error: { message: 'fetch failed' } } } })
+    const r1 = await cron(d1)
+    expect(r1.body.raport[0]).toMatchObject({ cod: 'necunoscut', status: 503, import_id: 7 }); expect(bd.importuri[0]).toMatchObject({ stare: 'procesare', propus_de: AUTO })
+    const d2 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd })
+    const r2 = await cron(d2)
+    expect(r2.body.raport[0]).toMatchObject({ cod: 'reluat', status: 200, import_id: 7 }); expect(bd.importuri.length).toBe(1); expect(bd.importuri[0].stare).toBe('propus')
+    const cr = d2.apeluri.find(a => a.nume === 'contab_expert_intern_creeaza').args; expect(cr.p_cerere_id).toBe((await cheiMesaj('m1', sha)).cerere_id)
+    expect(d2.apeluri.map(a => a.nume).slice(-2)).toEqual(['contab_expert_intern_adauga_sursa', 'contab_expert_intern_sigileaza'])
+  })
+  it('paginare: 51 de mesaje, prima pagină deja importată → cronul ajunge la a doua și preia noul mesaj; peste MAX_PAGINI_CRON pagini → partial', async () => {
+    const ids = Array.from({ length: 51 }, (_, i) => `m${i}`), mesaje = Object.fromEntries(ids.map(id => [id, MSG(id, S_OCT)]))
+    const stari = ids.slice(0, 50).map((id, i) => ({ gmail_message_id: id, import_id: 100 + i, stare: 'propus' }))
+    const d = deps({ mesaje, pagini: [ids.slice(0, 50), ids.slice(50)], stari })
+    const r = await cron(d)
+    expect(r.body.gasite).toBe(51); expect(r.body.raport.filter(x => x.cod === 'exista').length).toBe(50); expect(r.body.raport.find(x => x.id === 'm50')).toMatchObject({ cod: 'propus', import_id: 7 })
+    expect(d.gmailApeluri.filter(x => x === 'lista').length).toBe(2)
+    const multe = deps({ mesaje: {}, pagini: Array.from({ length: MAX_PAGINI_CRON + 2 }, () => []) })
+    const rm = await cron(multe); expect(rm.body.partial).toBe(true); expect(multe.gmailApeluri.filter(x => x === 'lista').length).toBe(MAX_PAGINI_CRON)
+  })
+  it('obiectul există deja la calea deterministă → acceptat, nu se șterge nimic; refuz determinist la cale deterministă → obiectul rămâne', async () => {
+    const d = deps({ mesaje: { m1: MSG('m1', S_OCT) }, upload: { error: { statusCode: '409', message: 'The resource already exists' } } })
     const r = await cron(d)
     expect(r.body.raport[0].cod).toBe('propus'); expect(d.sterse).toEqual([])
-    const d2 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, rpc: { ...RPC_OK, contab_expert_intern_creeaza: { data: { ok: false, cod: 'FISIER_DUPLICAT', mesaj: 'm' } } } })
+    const d2 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, rpc: { contab_expert_intern_creeaza: { data: { ok: false, cod: 'FISIER_DUPLICAT', mesaj: 'm' } } } })
     const r2 = await cron(d2)
     expect(r2.body.raport[0]).toMatchObject({ cod: 'FISIER_DUPLICAT', status: 409 }); expect(d2.sterse).toEqual([])
   })
@@ -172,6 +259,6 @@ describe('cron (jobul, cu secretul verificat de index.ts): actorul din BD, chei 
   it('Gmail picat la listare = 502, nimic scris; niciun mesaj = 200 gasite 0', async () => {
     const d = deps(); d.gmail.lista = async () => { throw new Error('500') }
     expect((await cron(d)).body.cod).toBe('gmail_indisponibil'); expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_mail_context'])
-    expect((await cron(deps({ lista: [] }))).body).toMatchObject({ ok: true, gasite: 0, raport: [] })
+    expect((await cron(deps({ pagini: [[]] }))).body).toMatchObject({ ok: true, gasite: 0, raport: [] })
   })
 })

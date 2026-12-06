@@ -177,5 +177,12 @@ describe('subiectul mailului contabilității', () => {
     expect(subiectExport('export WinMentor (Analiza Descriptivă) – octombrie 2026')).toBeNull()   // fără variantă
     expect(subiectExport('Fwd: factura octombrie 2026')).toBeNull()
     expect(subiectExport(null)).toBeNull(); expect(subiectExport('')).toBeNull()
+    // gramatica ancorată (Jakarinos mail r1 P1.3): două perioade, două variante, text în plus, prefix străin, subiect prea lung = nerecunoscut (nu se alege „prima potrivire”)
+    expect(subiectExport('export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA FINALA; corectie NOIEMBRIE 2026 VARIANTA INTERMEDIARA')).toBeNull()
+    expect(subiectExport('export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA FINALA VARIANTA INTERMEDIARA')).toBeNull()
+    expect(subiectExport('export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA FINALA (refacut)')).toBeNull()
+    expect(subiectExport('URGENT export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA FINALA')).toBeNull()
+    expect(subiectExport('export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA FINALA ' + 'x'.repeat(300))).toBeNull()
+    expect(subiectExport('FW: Re: export WinMentor (Analiza Descriptiva) OCTOMBRIE 2026 VARIANTA FINALA')).toEqual({ luna: '2026-10-01', varianta: 'final' })   // prefixe repetate, fără liniuță
   })
 })
