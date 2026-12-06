@@ -10,11 +10,12 @@
 #   * ROLURI la nivel de CLUSTER: anon, authenticated (NOLOGIN NOINHERIT), service_role (NOLOGIN NOINHERIT BYPASSRLS) — create DOAR dacă lipsesc și ȘTERSE la
 #     final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
-# CE APLICĂ: scheletele S0a + S0b + S9a + S4b (izo_suduri la forma 20270117a) + schimbările migrărilor S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (de după
+# CE APLICĂ: scheletele S0a + S0b + S9a + S4b (izo_suduri la forma 20270117a) + _hr_azi() cu corpul din 20261018a (cerut de $stare$) + schimbările migrărilor S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (de după
 #   „END $stare$;” / „END $pre$;” până la postcondiții, extrase EXACT, FĂRĂ gărzile runnerului; 20270204b / 20270206a = straturile de sub 20270205a în ordinea
-#   decisă de coordonator, 06.12.2026). 20270205a: lock-urile statice + citirea datelor din $stare$ (într-un DO propriu, cu
-#   lock_timeout 100ms ca $pre$) + schimbările până la postcondiții. Revenirea 20270205a: de la primul „LOCK TABLE” până la final, cu marcajul runnerului
-#   pus de probă. Aplicarea completă prin runner e pasul SEPARAT al coordonatorului.
+#   decisă de coordonator, 06.12.2026). Straturile cu LOCK static la începutul liniei + $stare$ (20270201a, 20270204b, 20270206a): LOCK-urile + $stare$ +
+#   schimbările; 20270131a (lock-ul în $pre$, fără $stare$): lock-ul + citirea datelor din $pre$ într-un DO propriu, ca în probele ei. 20270205a: lock-urile
+#   statice + citirea datelor din $stare$ (într-un DO propriu, cu lock_timeout 100ms ca $pre$) + schimbările până la postcondiții. Revenirea 20270205a: de la
+#   primul „LOCK TABLE” până la final, cu marcajul runnerului pus de probă. Aplicarea completă prin runner e pasul SEPARAT al coordonatorului.
 #
 # CUM SE RULEAZĂ (coordonatorul; cere bash ≥ 4 (coproc), psql ≥ 13, python3, conectare ca superuser `postgres`):
 #     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270205a_ctc_pvla_registru_concurenta.sh <nume_baza_noua>
@@ -172,24 +173,55 @@ def sectiune_130b(t):
     s = "SET LOCAL lock_timeout = '100ms';\n" + LOCK + '\n' + t[i:j + 1]
     if s.count('CREATE OR REPLACE FUNCTION public.') != 15: sys.exit('20270130b extrasa: astepta 15 functii')
     return s
-# 20270201a / 20270131a / 20270204b / 20270206a / 20270205a au LOCK-uri statice ÎNAINTEA $stare$: LOCK-urile + $stare$ (fără gărzile runnerului, într-un DO propriu) + schimbările
+# 20270201a / 20270204b / 20270206a / 20270205a au LOCK-uri statice la începutul liniei, ÎNAINTEA $stare$: LOCK-urile + $stare$ (fără gărzile runnerului, într-un DO
+# propriu) + schimbările. (20270131a NU e aici: lock-ul ei stă în $pre$ și n-are $stare$ → cu_lock_pre; prima rulare pe PG real, 06.12.2026, a picat exact pe asta.)
+GARZI_STARE = ("current_setting('gazpet.livrare_migrare'", "current_setting('gazpet.plafon_tranzactie'", 'ag_ina_')
 def cu_lock(t, nume):
     locks = [l for l in t.split('\n') if l.startswith('LOCK TABLE ')]
-    if not locks: sys.exit(nume + ': fara LOCK TABLE static')
+    if not locks: sys.exit(nume + ': fara LOCK TABLE static la inceputul liniei')
+    if t.count('\nDO $stare$\n') != 1 or t.count('\nEND $stare$;\n') != 1: sys.exit(nume + ': blocul $stare$ nu apare exact o data (migrarile fara $stare$ merg pe cu_lock_pre / sectiune)')
     a = t.index('\nDO $stare$\n'); b = t.index('\nEND $stare$;\n')
+    if b < a: sys.exit(nume + ': END $stare$ inaintea lui DO $stare$')
     stare = t[a + 1:b + len('\nEND $stare$;\n')]
-    stare = stare.replace('DO $stare$', 'DO $stare$', 1)
-    for x in ("current_setting('gazpet.livrare_migrare'", "current_setting('gazpet.plafon_tranzactie'", 'ag_ina_'):
+    for x in GARZI_STARE:
         if x in stare: sys.exit(nume + ': $stare$ contine o garda a runnerului: ' + x)
     return "SET LOCAL lock_timeout = '100ms';\nSET LOCAL search_path = public, pg_temp;\n" + '\n'.join(locks) + '\n' + stare + sectiune(t, nume)
+# 20270131a (S4a): LOCK-ul static e indentat în DO $pre$ (după marcajul „-- L01 / L06 / L14: lock-ul”) și migrarea n-are $stare$: lock-ul + citirea datelor
+# din $pre$ (de la marcaj până la „END $pre$;”) într-un DO propriu, cu lock_timeout 100ms ca $pre$ — EXACT extragerea din probele ei de concurență
+# (supabase/tests/20270131a_…_concurenta.sh, 20270201a, 20270204b, 20270206a) — apoi schimbările până la postcondiții
+def cu_lock_pre(t, nume):
+    INC = '  -- L01 / L06 / L14: lock-ul'
+    if t.count(INC) != 1: sys.exit(nume + ': marcajul lock-ului din $pre$ nu apare exact o data')
+    if t.count('\nEND $pre$;\n') != 1: sys.exit(nume + ': END $pre$ nu apare exact o data')
+    if '\nDO $stare$\n' in t: sys.exit(nume + ': are $stare$; se asteapta o migrare fara $stare$ (altfel cu_lock)')
+    a = t.index(INC); b = t.index('\nEND $pre$;\n')
+    if b < a: sys.exit(nume + ': END $pre$ inaintea marcajului lock-ului')
+    lock = t[a:b + 1]
+    if lock.count('\n  LOCK TABLE ') != 1: sys.exit(nume + ': partea de lock din $pre$ nu contine exact un LOCK TABLE')
+    for x in GARZI_STARE:
+        if x in lock: sys.exit(nume + ': partea de lock din $pre$ contine o garda a runnerului: ' + x)
+    return ("DO $lock$\nBEGIN\n  PERFORM set_config('lock_timeout', '100ms', true);\n  PERFORM set_config('search_path', 'public, pg_temp', true);\n" + lock + "END $lock$;\n"
+            + sectiune(t, nume))
 out = []
 for m in migs:
     t = citeste(rad + '/supabase/migrations/' + m + '.sql')
     if m.startswith('20270130b'): s = sectiune_130b(t)
-    elif m.startswith(('20270131a', '20270201a', '20270204b', '20270206a')): s = cu_lock(t, m)
+    elif m.startswith('20270131a'): s = cu_lock_pre(t, m)
+    elif m.startswith(('20270201a', '20270204b', '20270206a')): s = cu_lock(t, m)
     else: s = sectiune(t, m)
     open(d + '/' + m + '.sql', 'w', encoding='utf-8').write(s); out.append('%s %d' % (m[:9], len(s)))
 MS = citeste(mig_s4b)
+# _hr_azi(): scheletul S0a are un ÎNLOCUITOR (SELECT current_date), dar $stare$ al 20270205a cere corpul de PRODUCȚIE (amprenta din AMPRENTE DEPENDINTE) →
+# corpul VERBATIM din 20261018a (sursa independentă, ca scripts/pglite/test_ctc_pvla_registru_local.mjs), aplicat după schelete; md5-ul se verifică aici față de
+# amprenta cerută de migrare (prima rulare pe PG real, 06.12.2026: fără el, c_mig_vs_emite pica cu P0001 „functiile chemate … (public._hr_azi())”)
+import hashlib
+HR = citeste(rad + '/supabase/migrations/20261018a_hr_decizii_registru.sql')
+mh = re.search(r'^CREATE FUNCTION public\._hr_azi\(\) RETURNS date\nLANGUAGE sql STABLE SET search_path = public, pg_temp\nAS \$f\$(.*?)\$f\$;\n', HR, re.M | re.S)
+if not mh: sys.exit('20261018a: definitia _hr_azi() nu are forma asteptata')
+ma = re.search(r"\('public\._hr_azi\(\)', '([0-9a-f]{32})'\)", MS)
+if not ma: sys.exit('20270205a: amprenta _hr_azi() lipseste din AMPRENTE DEPENDINTE')
+if hashlib.md5(mh.group(1).encode('utf-8')).hexdigest() != ma.group(1): sys.exit('20261018a: corpul _hr_azi() nu are amprenta ceruta de 20270205a (%s)' % ma.group(1))
+open(d + '/hr_azi.sql', 'w', encoding='utf-8').write('CREATE OR REPLACE FUNCTION public._hr_azi() RETURNS date LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$' + mh.group(1) + '$f$;\n')
 # lista exactă v_straine din $stare$ (prima apariție; aceeași în $post$): numitorul funcțiilor „noi” din STARE_03
 ms = re.search(r'v_straine constant text\[\] := ARRAY\[([^\]]*)\]', MS)
 if not ms: sys.exit('20270205a: v_straine lipseste din migrare')
@@ -221,6 +253,7 @@ STRAINE_SQL="$(cat "$D/straine.sql")"
 case "$STRAINE_SQL" in "ARRAY['fn_ctc_"*"']") ;; *) echo "refuz: lista v_straine extrasa are forma neasteptata" >&2; exit 2;; esac
 STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN $TABELE_S4B) || '|' || (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%' AND proname <> ALL ($STRAINE_SQL))"
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletele (S0a + S0b + S9a + S4b: izo_suduri cu izo_suduri_dosar_ck din 20270117a)"
+psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/hr_azi.sql" > /dev/null; ok $? "_hr_azi() cu corpul de productie (20261018a; amprenta ceruta de \$stare\$ al 20270205a, verificata la extragere)"
 for m in "${MIGS[@]}"; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/$m.sql" > /dev/null; ok $? "schimbarea ${m:0:9} (o tranzactie)"; done
 astept '0|0' "$(q "$STARE_03")" "starea de pornire = 20270206a (nicio fn_ctc_ in afara listei exacte a celor 122, fara S4b)"
 astept '6|1|1' "$(q "SELECT (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN $FN_STRATURI) || '|' || (to_regclass('public.v_ctc_config_implicite_active') IS NOT NULL)::int || '|' || (SELECT count(*) FROM public.ctc_config_implicite WHERE versiune = 2)")" "straturile 20270204b + 20270206a prezente (cele 6 functii, vederea activa, implicitele v2)"
