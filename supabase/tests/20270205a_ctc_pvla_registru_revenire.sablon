@@ -10,7 +10,8 @@
 --   trigger-e), că nimic din afara S4b nu depinde de ele; altă stare = refuz cu câmpul care diferă.
 -- IZO_PORTI: RITUALUL porților (ca migrarea, ca S9a): revenirea scoate funcții DEFINER care citeau izo_suduri → garda PRE, cele 5 ștampile calculate + garda POST.
 --   Nimic izo_* / executie_* schimbat.
--- ORDINEA: întâi UI-ul (PR-ul de ecran S4b revenit: fila „PVLA” scoasă), apoi această revenire; 20270201a / 20270131a se pot reveni DOAR după.
+-- ORDINEA: întâi UI-ul (PR-ul de ecran S4b revenit: fila „PVLA” scoasă), apoi această revenire; 20270206a / 20270204b / 20270201a / 20270131a se pot reveni
+--   DOAR după (revenirile 20270206a / 20270204b cer lista lor exactă de funcții fn_ctc_, fără cele 46 ale S4b).
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270205a_ctc_pvla_registru_ROLLBACK.sql --sha256 <sha256 al fișierului>
 --        --versiune 20270205120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres

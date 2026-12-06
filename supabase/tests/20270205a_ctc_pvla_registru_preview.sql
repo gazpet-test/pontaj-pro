@@ -1,22 +1,25 @@
 -- PREVIEW READ-ONLY pentru PRODUCTIE inaintea migrarii 20270205a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d). NIMIC scris: o tranzactie
 -- REPEATABLE READ READ ONLY cu ROLLBACK. Il ruleaza chat-ul (psql -X -v ON_ERROR_STOP=1 -f <fisier> > ...), iesirea merge in raportul probei.
--- Se ruleaza DUPA aplicarea 20270201a si 20270202a. Ce arata: (0) istoricul recent, versiunea 20270205 libera, obiectele S4b absente; functiile fn_ctc_ in afara
--- celor 116 (astepta 0 randuri); amprentele cerute de $pre$ (egal: toate t); (1) PREFLIGHT-ul (d): documentele PVLA vii din registru (astepta 0 randuri; altfel
+-- Se ruleaza DUPA aplicarea 20270201a, 20270202a, 20270204b SI 20270206a (ordinea decisa de coordonator, 06.12.2026: 20270205a se aplica a treia). Ce arata:
+-- (0) istoricul recent, 20270201a / 20270204b / 20270206a aplicate, versiunea 20270205 libera, obiectele S4b absente; functiile fn_ctc_ in afara
+-- celor 122 (astepta 0 randuri); amprentele cerute de $pre$ (egal: toate t); (1) PREFLIGHT-ul (d): documentele PVLA vii din registru (astepta 0 randuri; altfel
 -- se anuleaza prin S0b, cu motiv, inaintea aplicarii); (a) randurile care nu ar trece CHECK-ul nou (astepta 0); (2) DATELE (numarate): documente / serii / bife
 -- pe carte si stare, cartile cu configuratie, reguli S4a, texte aprobate, unitati, subtraversari; (3) lock-urile tinute acum pe tintele migrarii; (4) sesiunile.
 -- Fara date personale.
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path = public, pg_temp;
 
-\echo === 0. istoricul din 20270130 incoace; 20270201a aplicata (astepta t); versiunea 20270205 libera (astepta f); obiectele S4b (astepta 0)
+\echo === 0. istoricul din 20270130 incoace; 20270201a, 20270204b, 20270206a aplicate (astepta t, t, t); versiunea 20270205 libera (astepta f); obiectele S4b (astepta 0)
 SELECT (SELECT string_agg(version || ' ' || name, ', ' ORDER BY version) FROM supabase_migrations.schema_migrations WHERE version >= '20270130000000') AS istoric_din_20270130,
        EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270201120000' OR name LIKE '20270201a%') AS citire_20270201a_in_istoric,
+       EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270204130000' OR name LIKE '20270204b%') AS implicite_20270204b_in_istoric,
+       EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270206120000' OR name LIKE '20270206a%') AS implicite_v2_20270206a_in_istoric,
        EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270205120000' OR name LIKE '20270205a%') AS versiunea_20270205_folosita,
        (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ctc_pvla', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare', 'ctc_pvla_pachete', 'ctc_pvla_registru_intentii')) AS relatii_s4b_astepta_0,
        (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_ctc\_pvla\_reg\_%' OR p.proname LIKE 'fn\_ctc\_registru\_%\_intern')) AS functii_s4b_astepta_0,
        to_regprocedure('public.fn_ctc_carte_citire(bigint)') IS NOT NULL AS fn_ctc_carte_citire_exista,
        current_setting('server_version_num')::int AS server_version_num;
-\echo === 0a. functiile fn_ctc_ in afara celor 116 (astepta 0 randuri)
+\echo === 0a. functiile fn_ctc_ in afara celor 122 de dupa 20270206a (astepta 0 randuri)
 SELECT p.proname::text AS fn_ctc_necunoscuta FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%'
    AND p.proname <> ALL (ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
                                 'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage',
@@ -47,9 +50,11 @@ SELECT p.proname::text AS fn_ctc_necunoscuta FROM pg_proc p WHERE p.pronamespace
                                 'fn_ctc_pvla_refuz_stergere', 'fn_ctc_pvla_intentie', 'fn_ctc_pvla_titular', 'fn_ctc_pvla_text_problema',
                                 'fn_ctc_pvla_rolurile_mele', 'fn_ctc_pvla_text_propune', 'fn_ctc_pvla_text_decide', 'fn_ctc_pvla_reguli_noua',
                                 'fn_ctc_pvla_pccvi_leaga', 'fn_ctc_pvla_pccvi_retrage', 'fn_ctc_pvla_pccvi_preia_model', 'fn_ctc_pccvi_coloane_salveaza',
-                                'fn_ctc_carte_citire', 'fn_ctc_doc_sursa_garda_final'])
+                                'fn_ctc_carte_citire', 'fn_ctc_doc_sursa_garda_final',
+                                'fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza',
+                                'fn_ctc_checklist_completeaza'])
  ORDER BY 1;
-\echo === 0b. amprentele cerute de $pre$ (egal: astepta t pe toate; valorile = blocul AMPRENTE DEPENDINTE din migrare)
+\echo === 0b. amprentele cerute de $pre$ (egal: astepta t pe toate, inclusiv cele 6 ale straturilor 20270204b / 20270206a; valorile = blocul AMPRENTE DEPENDINTE din migrare)
 SELECT v.fn, (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(v.fn)) = v.amprenta AS egal,
        (SELECT pg_get_userbyid(p.proowner) || ' ' || coalesce(array_to_string(p.proconfig, ';'), '-') FROM pg_proc p WHERE p.oid = to_regprocedure(v.fn)) AS proprietar_cale
   FROM (VALUES
@@ -74,7 +79,13 @@ SELECT v.fn, (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.
       ('public.fn_ctc_titulari_interne(bigint, text, date)', '0b234296ec408a5a6c7c41e9a92fa91b'),
       ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155'),
       ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),
-      ('public._hr_azi()', 'b4ab0dd33f1f608407aa6d6f29d4ed04')
+      ('public._hr_azi()', 'b4ab0dd33f1f608407aa6d6f29d4ed04'),
+      ('public.fn_ctc_carte_creare_drept()', 'da8ca3293cbedc6bddf16376efff0221'),
+      ('public.fn_ctc_implicite_refuz()', 'e70d75c61881b8afb75f798c64b7bbc5'),
+      ('public.fn_ctc_carte_intentie_garda()', 'd3c23694f74aabb9c687eb21bb7f9a63'),
+      ('public.fn_ctc_carte_intentie(uuid, text, text)', '00350e88771c0fe24f8a76a1ee985b7a'),
+      ('public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bigint, text, text, text, date, text, text, text[])', 'f0a16caddd73d4d765db9253c054b7bb'),
+      ('public.fn_ctc_checklist_completeaza(bigint, jsonb)', '0fdec62f8f120a7b7d457f1418f2dfed')
         -- <<< AMPRENTE PREVIEW
     ) v(fn, amprenta) ORDER BY v.fn;
 \echo === 1. PREFLIGHT (d): documentele PVLA vii din registru (astepta 0 randuri; altfel anulare prin S0b inaintea aplicarii)

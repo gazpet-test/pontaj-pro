@@ -10,8 +10,9 @@
 #   * ROLURI la nivel de CLUSTER: anon, authenticated (NOLOGIN NOINHERIT), service_role (NOLOGIN NOINHERIT BYPASSRLS) — create DOAR dacă lipsesc și ȘTERSE la
 #     final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
-# CE APLICĂ: scheletele S0a + S0b + S9a + schimbările migrărilor S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a (de după „END $stare$;” / „END $pre$;”
-#   până la postcondiții, extrase EXACT, FĂRĂ gărzile runnerului). 20270205a: lock-urile statice + citirea datelor din $stare$ (într-un DO propriu, cu
+# CE APLICĂ: scheletele S0a + S0b + S9a + schimbările migrărilor S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (de după
+#   „END $stare$;” / „END $pre$;” până la postcondiții, extrase EXACT, FĂRĂ gărzile runnerului; 20270204b / 20270206a = straturile de sub 20270205a în ordinea
+#   decisă de coordonator, 06.12.2026). 20270205a: lock-urile statice + citirea datelor din $stare$ (într-un DO propriu, cu
 #   lock_timeout 100ms ca $pre$) + schimbările până la postcondiții. Revenirea 20270205a: de la primul „LOCK TABLE” până la final, cu marcajul runnerului
 #   pus de probă. Aplicarea completă prin runner e pasul SEPARAT al coordonatorului.
 #
@@ -56,7 +57,8 @@ if [ $# -ne 1 ] || ! [[ "$1" =~ ^[a-z][a-z0-9_]{2,40}$ ]]; then echo "folosire: 
 BAZA="$1"
 RADACINA="$(cd "$(dirname "$0")/../.." && pwd)"
 MIGS=(20270122a_ctc_carte_schelet 20270123a_ctc_registru_documente 20270126a_ctc_wps_sudori 20270127a_ctc_poanson_separator 20270129a_ctc_subtraversari
-      20270130a_ctc_subtraversari_tcf_planse 20270130b_ctc_acces_proiect_carte 20270131a_ctc_pvla_catalog 20270201a_ctc_citire_proiect_carte)
+      20270130a_ctc_subtraversari_tcf_planse 20270130b_ctc_acces_proiect_carte 20270131a_ctc_pvla_catalog 20270201a_ctc_citire_proiect_carte
+      20270204b_ctc_implicite_profil_carte 20270206a_ctc_implicite_v2_checklist_unic)
 MIG_S4B="$RADACINA/supabase/migrations/20270205a_ctc_pvla_registru.sql"
 REV_S4B="$RADACINA/supabase/revenire/20270205a_ctc_pvla_registru_ROLLBACK.sql"
 SCH_A="$RADACINA/supabase/tests/20270122a_ctc_carte_schelet_schelet.sql"
@@ -125,11 +127,12 @@ ciorna_sql() { printf "SELECT (p).id || '|' || (p).versiune FROM (SELECT public.
 SETARI="'{\"plansa_pvla\": \"plansa_unitatii\", \"forma_tabel_sudura\": \"grupat_pe_echipe\", \"locul_probelor\": \"intercalate\", \"cuplari_dupa_proba_finala\": \"da\", \"inchidere_dupa_proba_finala\": \"da\", \"locul_etalonarilor\": \"langa_proba\", \"isc_pe_fd\": \"dupa_program_avizat\", \"informare_autoritati\": \"ceruta\", \"pachet_proba\": \"cerut\", \"pachet_lansare\": \"cerut\", \"numerotare\": {\"pvrc\": \"serie_comuna_proiect_volum\", \"pvla\": \"serie_comuna_proiect_volum\", \"pv_proba\": \"serie_comuna_proiect_volum\", \"fd_proba\": \"registrul_constructorului\", \"pvv\": \"fara_numar\", \"tabel_sudura\": \"numerotare_proprie\", \"buletin_vt\": \"numerotare_proprie\", \"decizie\": \"dezactivat\"}, \"volume\": [\"conducta\"]}'::jsonb"
 PROFIL="(SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1)"
 # starea 20270205a: tabelele S4b | funcțiile S4b
-# starea 20270205a: tabelele S4b (13) | funcțiile fn_ctc_ NOI = toate fn_ctc_% minus cele 116 de dinaintea migrării (lista exactă din $pre$) → '13|46' după aplicare, '0|0' înainte
-STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN ('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_anexe', 'ctc_pvla_pachete', 'ctc_pvla_bife_externe', 'ctc_pvla_artefacte', 'ctc_pvla_sabloane', 'ctc_pvla_import_surse', 'ctc_pvla_import_randuri', 'ctc_pvla_registru_intentii', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare')) || '|' || ((SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%') - 116)"
+# starea 20270205a: tabelele S4b (13) | funcțiile fn_ctc_ NOI = toate fn_ctc_% minus cele 122 de dinaintea migrării (lista exactă din $pre$: 116 de după 20270201a + 5 din
+#   20270204b + 1 din 20270206a) → '13|46' după aplicare, '0|0' înainte
+STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN ('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_anexe', 'ctc_pvla_pachete', 'ctc_pvla_bife_externe', 'ctc_pvla_artefacte', 'ctc_pvla_sabloane', 'ctc_pvla_import_surse', 'ctc_pvla_import_randuri', 'ctc_pvla_registru_intentii', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare')) || '|' || ((SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%') - 122)"
 
 # ── 0. rolurile (doar cele care lipsesc), baza, scheletele, schimbările straturilor de sub S4b ──
-echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a (fara garzile runnerului); 20270205a extrasa pentru scenarii"
+echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (fara garzile runnerului); 20270205a extrasa pentru scenarii"
 EXISTENTE=" $("${PSM[@]}" -tAc "SELECT coalesce(string_agg(rolname, ' '), '') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')") "
 for r in anon authenticated service_role; do
   case "$EXISTENTE" in *" $r "*) continue;; esac
@@ -165,7 +168,7 @@ def sectiune_130b(t):
     s = "SET LOCAL lock_timeout = '100ms';\n" + LOCK + '\n' + t[i:j + 1]
     if s.count('CREATE OR REPLACE FUNCTION public.') != 15: sys.exit('20270130b extrasa: astepta 15 functii')
     return s
-# 20270201a / 20270131a / 20270205a au LOCK-uri statice ÎNAINTEA $stare$: LOCK-urile + $stare$ (fără gărzile runnerului, într-un DO propriu) + schimbările
+# 20270201a / 20270131a / 20270204b / 20270206a / 20270205a au LOCK-uri statice ÎNAINTEA $stare$: LOCK-urile + $stare$ (fără gărzile runnerului, într-un DO propriu) + schimbările
 def cu_lock(t, nume):
     locks = [l for l in t.split('\n') if l.startswith('LOCK TABLE ')]
     if not locks: sys.exit(nume + ': fara LOCK TABLE static')
@@ -179,7 +182,7 @@ out = []
 for m in migs:
     t = citeste(rad + '/supabase/migrations/' + m + '.sql')
     if m.startswith('20270130b'): s = sectiune_130b(t)
-    elif m.startswith(('20270131a', '20270201a')): s = cu_lock(t, m)
+    elif m.startswith(('20270131a', '20270201a', '20270204b', '20270206a')): s = cu_lock(t, m)
     else: s = sectiune(t, m)
     open(d + '/' + m + '.sql', 'w', encoding='utf-8').write(s); out.append('%s %d' % (m[:9], len(s)))
 MS = citeste(mig_s4b)
@@ -203,7 +206,8 @@ ok $? "SQL-ul extras (scheletele, schimbarile straturilor, 20270205a cu lock-uri
 [ "$esec" = 0 ] || exit 1
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletele"
 for m in "${MIGS[@]}"; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/$m.sql" > /dev/null; ok $? "schimbarea ${m:0:9} (o tranzactie)"; done
-astept '0|0' "$(q "$STARE_03")" "starea de pornire = 20270201a (fara S4b)"
+astept '0|0' "$(q "$STARE_03")" "starea de pornire = 20270206a (cele 122 de functii fn_ctc_, fara S4b)"
+astept '2|1|1' "$(q "SELECT (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_ctc_carte_creeaza', 'fn_ctc_checklist_completeaza')) || '|' || (to_regclass('public.v_ctc_config_implicite_active') IS NOT NULL)::int || '|' || (SELECT count(*) FROM public.ctc_config_implicite WHERE versiune = 2)")" "straturile 20270204b + 20270206a prezente (RPC-urile, vederea activa, implicitele v2)"
 [ "$esec" = 0 ] || exit 1
 
 # ── fixturile: conturi, proiect, carte cu configurație + unitate T1 (RPC S0a), reguli S4a, text aprobat LANSARE (D12), seria istorică A, decizii HR, rubrica CTC ──

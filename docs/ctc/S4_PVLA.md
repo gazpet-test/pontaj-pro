@@ -824,15 +824,19 @@ corpurile 20270130b (amprentele din `$pre$`). Ordinea livrării: 20270130a → 2
 
 ## 9. S4b — cum s-a implementat (migrarea `20270205a`, PR-BD + PR-ecran; 05.12.2026)
 
-Felia S4b din §5 rândul 3, peste `20270202a` (ultima aplicată). Numele `20270205a` (numele `20270203a` / `20270204a` / `20270204b` sunt luate de alte PR-uri:
-Izometrie clasele de locație, Izometrie inventar, CTC implicitele profilului). **Ordinea față de `20270204b` (implicitele profilului, PR separat)**: ambele migrări
-cer în `$pre$` lista EXACTĂ a funcțiilor `fn_ctc_%` de după `20270201a` (116) și refuză orice funcție necunoscută → se aplică una după alta DOAR dacă a doua
-cunoaște funcțiile primei. În forma de aici, `20270205a` se aplică pe starea de după `20270202a`, ÎNAINTEA lui `20270204b`; dacă coordonatorul decide
-„implicitele întâi”, lista `v_straine` (migrare `$pre$` / `$post$`, revenire, preview), lanțul probei PGlite și dosarul de clonă se extind cu cele 5 funcții ale
-`20270204b` (`fn_ctc_carte_creare_drept`, `fn_ctc_implicite_refuz`, `fn_ctc_carte_intentie_garda`, `fn_ctc_carte_intentie`, `fn_ctc_carte_creeaza`), iar
-PR-BD S4b se bazează pe PR-BD-ul implicitelor (migrarea lui trebuie în branch). Fișierul migrării e **generat** (`scripts/pglite/genereaza_20270205a.cjs`: șabloanele
+Felia S4b din §5 rândul 3. Numele `20270205a` (numele `20270203a` / `20270204a` / `20270204b` sunt luate de alte PR-uri: Izometrie clasele de locație, Izometrie
+inventar, CTC implicitele profilului). **Ordinea de aplicare (decizia coordonatorului, 06.12.2026, varianta A)**: `20270205a` se aplică **a treia**, peste
+`20270202a` + `20270204b` (implicitele profilului, aplicată pe producție 05.12.2026) + `20270206a` (implicitele v2 + unicitatea checklist-ului, PR-BD separat, se
+aplică înaintea ei). Motivul: fiecare migrare CTC cere în `$pre$` lista EXACTĂ a funcțiilor `fn_ctc_%` existente și refuză orice funcție necunoscută → a doua
+aplicată trebuie să cunoască funcțiile primei. În forma de aici lista `v_straine` (migrare `$pre$` / `$post$`, preview) are **122** de nume = cele 116 de după
+`20270201a` + cele 5 ale `20270204b` (`fn_ctc_carte_creare_drept`, `fn_ctc_implicite_refuz`, `fn_ctc_carte_intentie_garda`, `fn_ctc_carte_intentie`,
+`fn_ctc_carte_creeaza`) + `fn_ctc_checklist_completeaza` (`20270206a`); cele 6 sunt și în `AMPRENTE DEPENDINTE` cu corpurile livrate (`fn_ctc_carte_creeaza` = corpul
+`20270206a`), deci `20270205a` refuză în `$pre$` dacă `20270204b` sau `20270206a` lipsesc ori au alt corp — fără să le cheme sau să le atingă. PR-BD S4b conține
+ambele migrări (merge al branch-urilor lor, fără rebase); revenirile `20270206a` / `20270204b` se pot rula DOAR după revenirea `20270205a` (listele lor exacte nu
+cunosc cele 46 de funcții S4b). Fișierul migrării e **generat** (`scripts/pglite/genereaza_20270205a.cjs`: șabloanele
 `supabase/tests/20270205a_*.sablon` + corpurile S0b aplicate cu blocuri inserate + ambalajele); proba locală `scripts/pglite/test_ctc_pvla_registru_local.mjs`
-(lanțul real S0a → S0b → S9a → S6 → S6+ → 20270130b → S4a → 20270201a prin pașii runnerului, apoi 20270205a); dry-run-ul de pe clonă
+(lanțul real S0a → S0b → S9a → S6 → S6+ → 20270130b → S4a → 20270201a → 20270204b → 20270206a prin pașii runnerului, apoi 20270205a; refuzurile „stratul lipsă”
+pentru fiecare dintre ele); dry-run-ul de pe clonă
 `supabase/tests/20270205a_ctc_pvla_registru_dryrun.sql`; concurența `…_concurenta.sh`; preview-ul `…_preview.sql`; lista obiectelor L15 `…l15.obiecte.tsv`.
 
 **Extinderile S0b (§2.9), toate patru**, pe funcții aplicate, corpurile 20270123a / 20270130b VERBATIM + blocuri `-- >>> 20270205a … -- <<< 20270205a`
@@ -888,7 +892,7 @@ comanda) și trigger-ele (funcția, tipul, activ, fără WHEN / argumente) EXACT
 **Runda 2**: validarea semantică a unei interpretări e O funcție (`fn_ctc_pvla_reg_interpretare_valida`), chemată la confirmare ȘI la reconfirmarea pe o corectură,
 față de conținutul CORECTAT (o interpretare care contrazice sectorul rectificat nu trece pe versiunea nouă); dublura identică cere aceeași unitate; reconcilierea
 unui scan cere ca fiecare act promovat să aibă pagini „parte_din_document” contigue; pagina unui artefact = întreg pozitiv, fără repetări; lista trigger-elor
-S4b se compară EXACT (tabel, nume, funcție, tip) în postcondiții și în revenire; scriptul de concurență numără funcțiile noi ca „toate fn_ctc_ minus 116”, nu
+S4b se compară EXACT (tabel, nume, funcție, tip) în postcondiții și în revenire; scriptul de concurență numără funcțiile noi ca „toate fn_ctc_ minus cele de dinainte” (122 după ordinea din 06.12), nu
 mai folosește SAVEPOINT la proba revenirii (ar fi eliberat lock-urile probate) și are scenariul `c_reconc_vs_decide`. **Runda 3**: proba `c_rev_rollback`
 ține DOAR lock-urile revenirii (liniile ei LOCK TABLE, extrase din fișier) într-o tranzacție validă — o tranzacție abandonată de o eroare își eliberează
 lock-urile, deci refuzul pe date nu poate servi drept „lock ținut”; refuzul pe date se probează separat.

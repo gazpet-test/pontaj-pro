@@ -38,7 +38,10 @@
 --      volum; rolurile condiționate după participarea proiectantului) sau versiunea nouă (corectura, §2.4.1); scrie manifestul (număr afișat, câmpurile redate,
 --      semnatarii, șablonul) IMUABIL; fișierul DOCX se generează după COMMIT din manifest (src/ctc/pvlaDocx.js), înregistrat în ctc_pvla_artefacte.
 -- CE CERE: 20270131a (S4a: catalogul, textele, regulile — EXACT, DETALII din revenirea ei), 20270201a (fn_ctc_carte_citire pentru politicile de citire;
---   corpurile S0b de după 20270130b, neatinse de 20270201a), 20270130a (S6+: tipul / metoda subtraversării, fn_ctc_pvla_lant_subtraversare le citește).
+--   corpurile S0b de după 20270130b, neatinse de 20270201a), 20270130a (S6+: tipul / metoda subtraversării, fn_ctc_pvla_lant_subtraversare le citește),
+--   20270204b (implicitele profilului: 5 funcții fn_ctc_) și 20270206a (implicitele v2 + unicitatea checklist-ului: fn_ctc_checklist_completeaza, corpul nou al
+--   fn_ctc_carte_creeaza) APLICATE EXACT — ordinea decisă de coordonator (06.12.2026): 20270205a se aplică A TREIA, după 20270204b și 20270206a; cele 6 funcții ale
+--   lor sunt în lista exactă a celor 122 și în AMPRENTE DEPENDINTE (corpurile livrate), dar NU sunt chemate și nu sunt atinse.
 --   Nicio funcție din 20270132a / 20270133a / 20270202a (Izometrie) nu e atinsă sau chemată.
 -- Lock-uri (L01 / L06 / L14): ACCESS EXCLUSIVE NOWAIT pe ctc_registru_documente + ctc_registru_serii (CHECK-ul schimbat, trigger-ul nou, garda seriei),
 --   SHARE ROW EXCLUSIVE NOWAIT pe țintele FK-urilor noi (ctc_carti, ctc_carte_unitati, ctc_subtraversari, ctc_documente_carte, ctc_registru_semnaturi,
@@ -103,7 +106,8 @@ LOCK TABLE public.ctc_carti, public.ctc_carte_unitati, public.ctc_subtraversari,
 -- ─── 1. Starea de dinainte, sub lock ──────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $stare$
 DECLARE r record; v_necunoscute text; v_ids text; v_n bigint;
-  -- funcțiile fn_ctc_ existente, EXACT după nume: cele 114 de până la 20270131a + cele 2 din 20270201a; aceeași listă în $post$ (+ cele noi) și în revenire
+  -- funcțiile fn_ctc_ existente, EXACT după nume: cele 114 de până la 20270131a + cele 2 din 20270201a + cele 5 din 20270204b + 1 din 20270206a = 122
+  --   (ordinea de aplicare decisă de coordonator, 06.12.2026: 20270205a vine DUPĂ 20270204b și 20270206a); aceeași listă în $post$ (+ cele noi) și în preview
   v_straine constant text[] := ARRAY['fn_ctc_autorizatii_drept', 'fn_ctc_autorizatii_sudori', 'fn_ctc_autorizatie_fisier', 'fn_ctc_autorizatii_ndt',
                                      'fn_ctc_autorizatie_ndt_fisier', 'fn_ctc_responsabil_adauga', 'fn_ctc_responsabil_retrage',
                                      'fn_ctc_drept', 'fn_ctc_carte_drept', 'fn_ctc_config_optiuni', 'fn_ctc_config_valori', 'fn_ctc_pccvi_tipuri',
@@ -133,7 +137,9 @@ DECLARE r record; v_necunoscute text; v_ids text; v_n bigint;
                                      'fn_ctc_pvla_refuz_stergere', 'fn_ctc_pvla_intentie', 'fn_ctc_pvla_titular', 'fn_ctc_pvla_text_problema',
                                      'fn_ctc_pvla_rolurile_mele', 'fn_ctc_pvla_text_propune', 'fn_ctc_pvla_text_decide', 'fn_ctc_pvla_reguli_noua',
                                      'fn_ctc_pvla_pccvi_leaga', 'fn_ctc_pvla_pccvi_retrage', 'fn_ctc_pvla_pccvi_preia_model', 'fn_ctc_pccvi_coloane_salveaza',
-                                     'fn_ctc_carte_citire', 'fn_ctc_doc_sursa_garda_final'];
+                                     'fn_ctc_carte_citire', 'fn_ctc_doc_sursa_garda_final',
+                                     'fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza',
+                                     'fn_ctc_checklist_completeaza'];
 BEGIN
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
   -- (mesajele nu folosesc cuvântul de blocare: verificarea de zi a runnerului refuză un literal terminat în el)
@@ -158,9 +164,10 @@ BEGIN
   SELECT string_agg(p.proname::text, ', ' ORDER BY p.proname::text) INTO v_necunoscute FROM pg_proc p
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
   IF v_necunoscute IS NOT NULL THEN
-    RAISE EXCEPTION '20270205a: functii fn_ctc_ necunoscute (in afara celor 114 de pana la 20270131a si a celor 2 din 20270201a): %; nimic schimbat', v_necunoscute;
+    RAISE EXCEPTION '20270205a: functii fn_ctc_ necunoscute (in afara celor 122 de dupa 20270206a): %; nimic schimbat', v_necunoscute;
   END IF;
-  -- funcțiile ÎNLOCUITE / CHEMATE: corpul livrat (md5 pe prosrc fără CR), proprietarul postgres, calea fixă; o singură supraîncărcare fiecare
+  -- funcțiile ÎNLOCUITE / CHEMATE (+ cele 6 ale straturilor 20270204b / 20270206a, nechemate: starea de start EXACTĂ): corpul livrat (md5 pe prosrc fără CR),
+  --   proprietarul postgres, calea fixă; o singură supraîncărcare fiecare
   FOR r IN SELECT * FROM (VALUES
       -- >>> AMPRENTE DEPENDINTE (md5 = corpul livrat; generate / verificate de scripts/pglite/test_ctc_pvla_registru_local.mjs --scrie-amprente)
       ('public.fn_ctc_registru_optiuni()', 'ca50d4fb33b08f0dfd44a60510bc45b7'),
@@ -183,7 +190,13 @@ BEGIN
       ('public.fn_ctc_titulari_interne(bigint, text, date)', '0b234296ec408a5a6c7c41e9a92fa91b'),
       ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155'),
       ('public.fn_sud_drept(bigint, text)', 'b95f48de906c9d0047579ca69e961349'),
-      ('public._hr_azi()', 'b4ab0dd33f1f608407aa6d6f29d4ed04')
+      ('public._hr_azi()', 'b4ab0dd33f1f608407aa6d6f29d4ed04'),
+      ('public.fn_ctc_carte_creare_drept()', 'da8ca3293cbedc6bddf16376efff0221'),
+      ('public.fn_ctc_implicite_refuz()', 'e70d75c61881b8afb75f798c64b7bbc5'),
+      ('public.fn_ctc_carte_intentie_garda()', 'd3c23694f74aabb9c687eb21bb7f9a63'),
+      ('public.fn_ctc_carte_intentie(uuid, text, text)', '00350e88771c0fe24f8a76a1ee985b7a'),
+      ('public.fn_ctc_carte_creeaza(uuid, bigint, bigint, bigint, bigint, text, text, text, date, text, text, text[])', 'f0a16caddd73d4d765db9253c054b7bb'),
+      ('public.fn_ctc_checklist_completeaza(bigint, jsonb)', '0fdec62f8f120a7b7d457f1418f2dfed')
         -- <<< AMPRENTE DEPENDINTE
     ) v(fn, amprenta) LOOP
     IF to_regprocedure(r.fn) IS NULL
@@ -2576,7 +2589,9 @@ DECLARE r record; v_n integer; v_alt text; v_rau text;
                                      'fn_ctc_pvla_refuz_stergere', 'fn_ctc_pvla_intentie', 'fn_ctc_pvla_titular', 'fn_ctc_pvla_text_problema',
                                      'fn_ctc_pvla_rolurile_mele', 'fn_ctc_pvla_text_propune', 'fn_ctc_pvla_text_decide', 'fn_ctc_pvla_reguli_noua',
                                      'fn_ctc_pvla_pccvi_leaga', 'fn_ctc_pvla_pccvi_retrage', 'fn_ctc_pvla_pccvi_preia_model', 'fn_ctc_pccvi_coloane_salveaza',
-                                     'fn_ctc_carte_citire', 'fn_ctc_doc_sursa_garda_final'];
+                                     'fn_ctc_carte_citire', 'fn_ctc_doc_sursa_garda_final',
+                                     'fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza',
+                                     'fn_ctc_checklist_completeaza'];
   -- funcțiile NOI ale migrării (în afara celor 6 S0b înlocuite pe loc): 4 interne S0b + 2 ale seriei + S4b
   v_noi constant text[] := ARRAY['fn_ctc_registru_emite_intern', 'fn_ctc_registru_tipareste_intern', 'fn_ctc_registru_versiune_noua_intern', 'fn_ctc_registru_import_istoric_intern',
                                  'fn_ctc_registru_componenta', 'fn_ctc_registru_numar_afisat',
@@ -2667,7 +2682,7 @@ BEGIN
       RAISE EXCEPTION '20270205a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
-  -- inventarul fn_ctc_%: cele 116 de dinainte + EXACT cele noi, câte una
+  -- inventarul fn_ctc_%: cele 122 de dinainte (după 20270206a) + EXACT cele noi, câte una
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ctc\_%' AND p.proname <> ALL (v_straine);
   IF v_n <> cardinality(v_noi) OR EXISTS (SELECT 1 FROM unnest(v_noi || v_inlocuite) x WHERE (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = x) <> 1) THEN
     RAISE EXCEPTION '20270205a: postconditie: % functii fn_ctc_ noi (asteptat exact cele %, cate una)', v_n, cardinality(v_noi);

@@ -1,6 +1,7 @@
 // Proba LOCALĂ a migrării 20270205a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d) pe PGlite — NU atinge nicio bază reală.
-// Baza = producția de după 20270201a: scheletele S0a / S0b / S9a + migrările 20270122a, 20270123a, 20270126a, 20270127a, 20270129a, 20270130a, 20270130b,
-//   20270131a, 20270201a REALE, livrate prin pașii runnerului (ca probele S4a / 20270201a). 20270205a rulează ca runnerul: plafonul EXTINS 15000 +
+// Baza = producția de după 20270206a: scheletele S0a / S0b / S9a + migrările 20270122a, 20270123a, 20270126a, 20270127a, 20270129a, 20270130a, 20270130b,
+//   20270131a, 20270201a, 20270204b, 20270206a REALE, livrate prin pașii runnerului (ca probele S4a / 20270201a / implicitele). Ordinea decisă de coordonator
+//   (06.12.2026): 20270205a se aplică A TREIA, după 20270204b (aplicată 05.12) și 20270206a. 20270205a rulează ca runnerul: plafonul EXTINS 15000 +
 //   marcajele prologului + PAȘII REALI L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin); revenirea cu 2000.
 // 0. Validatorul runnerului, fișierele LF fără BOM, detectorul porților Izometrie, LOCK-urile statice (setul de ZI din text), generatorul = fișierele.
 // 1. Sursele independente: corpurile S0b interne / înlocuite fără blocuri (cu rândurile vechi repuse) = corpurile APLICATE (20270123a / 20270130b), octet cu
@@ -30,7 +31,9 @@ const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
 const NUME = '20270205a_ctc_pvla_registru', NUME_REV = NUME + '_ROLLBACK'
 const LANT = [['20270122a_ctc_carte_schelet', 5000], ['20270123a_ctc_registru_documente', 5000], ['20270126a_ctc_wps_sudori', 15000], ['20270127a_ctc_poanson_separator', 5000],
   ['20270129a_ctc_subtraversari', 15000], ['20270130a_ctc_subtraversari_tcf_planse', 15000], ['20270130b_ctc_acces_proiect_carte', 15000], ['20270131a_ctc_pvla_catalog', 15000],
-  ['20270201a_ctc_citire_proiect_carte', 15000]]
+  ['20270201a_ctc_citire_proiect_carte', 15000], ['20270204b_ctc_implicite_profil_carte', 5000], ['20270206a_ctc_implicite_v2_checklist_unic', 5000]]
+// lanțul până la 20270201a inclusiv (fără straturile implicitelor), pentru refuzurile „stratul lipsă”
+const PANA_LA_CITIRE = LANT.findIndex(([n]) => n.startsWith('20270201a')) + 1
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const F_DRY = `supabase/tests/${NUME}_dryrun.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`, F_PREVIEW = `supabase/tests/${NUME}_preview.sql`
 const F_CONC = `supabase/tests/${NUME}_concurenta.sh`, F_GEN = 'scripts/pglite/genereaza_20270205a.cjs', F_SAB = `supabase/tests/${NUME}_migrare.sablon`, F_SAB_REV = `supabase/tests/${NUME}_revenire.sablon`
@@ -126,7 +129,7 @@ const DATE_CARTI = CONFIG(1) + CONFIG(2)
   + cuJwt('CTCU', `SELECT public.fn_ctc_pvla_text_propune('d0000000-0000-4000-8000-000000020302'::uuid, 1, 'fir_curent', 'LANSARE', 'conducta', 'lansare țeavă Dn{dn} ({de_mm} x {grosimi_mm} mm, {marca}), L = {L_m} m – TRONSON {tronson}', 'Lansarea conductei s-a realizat prin așezarea acesteia în șanțul săpat anterior.', 'astuparea șanțului', 'propunere')`)
   + cuJwt('RTEU', `SELECT public.fn_ctc_pvla_text_decide('d0000000-0000-4000-8000-000000020303'::uuid, (SELECT max(id) FROM public.ctc_pvla_texte), 'propus', 'confirma_rte', NULL)`)
   + cuJwt('EDITOR', `SELECT public.fn_ctc_pvla_text_decide('d0000000-0000-4000-8000-000000020304'::uuid, (SELECT max(id) FROM public.ctc_pvla_texte), 'aprobat_ctc_rte', 'aproba', NULL)`)
-// baza = producția de după 20270201a: scheletele + lanțul aplicat prin runner; opțional datele cărților
+// baza = producția de după 20270206a: scheletele + lanțul aplicat prin runner (… 20270201a → 20270204b → 20270206a); opțional datele cărților
 async function bazaNoua({ date = false, pana = LANT.length } = {}) {
   const db = await PGlite.create()
   for (const s of SCHELETE) await db.exec(s)
@@ -202,6 +205,7 @@ console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETA
 {
   const M_S0B = MIGS['20270123a_ctc_registru_documente'], M_ACC = MIGS['20270130b_ctc_acces_proiect_carte'], M_S0A = MIGS['20270122a_ctc_carte_schelet'], M_S4A = MIGS['20270131a_ctc_pvla_catalog']
   const M_S9A = MIGS['20270126a_ctc_wps_sudori'], M_CIT = MIGS['20270201a_ctc_citire_proiect_carte'], S0B_SCHELET = SCHELETE[1]
+  const M_IMPL = MIGS['20270204b_ctc_implicite_profil_carte'], M_IMPL2 = MIGS['20270206a_ctc_implicite_v2_checklist_unic']
   // corpurile interne / înlocuite fără blocuri = corpurile aplicate (independent de generator)
   for (const [nou, mig, vechi] of [['fn_ctc_registru_optiuni', M_S0B, 'fn_ctc_registru_optiuni'], ['fn_ctc_registru_serie_garda', M_S0B, 'fn_ctc_registru_serie_garda'],
     ['fn_ctc_registru_emite_intern', M_ACC, 'fn_ctc_registru_emite'], ['fn_ctc_registru_tipareste_intern', M_ACC, 'fn_ctc_registru_tipareste'],
@@ -229,7 +233,14 @@ console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETA
     fn_ctc_pvla_titular: md5(corp(bloc(M_S4A, 'fn_ctc_pvla_titular'))), fn_ctc_pvla_lant_subtraversare: md5(corp(bloc(M_S4A, 'fn_ctc_pvla_lant_subtraversare'))),
     fn_ctc_titulari_interne: md5(corp(bloc(M_S9A, 'fn_ctc_titulari_interne'))), fn_executie_proiect_permis: md5(corp(bloc(S0B_SCHELET, 'fn_executie_proiect_permis'))),
     fn_sud_drept: md5(ultimul(S0B_SCHELET, 'fn_sud_drept')), _hr_azi: md5(corp(bloc(MIG_HR, '_hr_azi'))),
+    // straturile de sub 20270205a (ordinea coordonatorului, 06.12.2026): cele 5 funcții ale 20270204b (fn_ctc_carte_creeaza = corpul ÎNLOCUIT de 20270206a) + cea a 20270206a;
+    // nechemate de S4b — cerute doar ca stare de start EXACTĂ (textele independente ale celor două migrări)
+    fn_ctc_carte_creare_drept: md5(corp(bloc(M_IMPL, 'fn_ctc_carte_creare_drept'))), fn_ctc_implicite_refuz: md5(corp(bloc(M_IMPL, 'fn_ctc_implicite_refuz'))),
+    fn_ctc_carte_intentie_garda: md5(corp(bloc(M_IMPL, 'fn_ctc_carte_intentie_garda'))), fn_ctc_carte_intentie: md5(corp(bloc(M_IMPL, 'fn_ctc_carte_intentie'))),
+    fn_ctc_carte_creeaza: md5(corp(bloc(M_IMPL2, 'fn_ctc_carte_creeaza'))), fn_ctc_checklist_completeaza: md5(corp(bloc(M_IMPL2, 'fn_ctc_checklist_completeaza'))),
   }
+  ok(asteptat.fn_ctc_carte_creeaza !== md5(corp(bloc(M_IMPL, 'fn_ctc_carte_creeaza'))) && (M_IMPL2.match(/b0f089e2cce499439a064635ffb5fb68/g) || []).length === 2,
+    'fn_ctc_carte_creeaza: amprenta cerută = corpul 20270206a (nu cel 20270204b, pe care 20270206a îl cere în $pre$ și îl înlocuiește)')
   const A = '      -- >>> AMPRENTE DEPENDINTE (md5 = corpul livrat; generate / verificate de scripts/pglite/test_ctc_pvla_registru_local.mjs --scrie-amprente)\n', B = '        -- <<< AMPRENTE DEPENDINTE'
   const rescrie = t => { const ia = t.indexOf(A), ib = t.indexOf(B); return t.slice(0, ia) + t.slice(ia, ib).replace(/\('public\.(\w+)\(([^)]*)\)', '(?:[0-9a-f]{32}|__MD5_\w+__)'/g, (m, f, sig) => asteptat[f] ? `('public.${f}(${sig})', '${asteptat[f]}'` : m) + t.slice(ib) }
   const rescrieRev = t => t.replace(/\('public\.(\w+)\(([^)]*)\)', '(?:[0-9a-f]{32}|__MD5_\w+__)', '/g, (m, f, sig) => asteptat[f] ? `('public.${f}(${sig})', '${asteptat[f]}', '` : m)
@@ -286,7 +297,13 @@ console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETA
   // 1b. aplicarea pe baza goală + DETALII
   const db = await bazaNoua()
   const s0 = await stare(db)
-  ok(eVeche(s0), `în bază (lanțul până la 20270201a): nicio fn_ctc_ în afara celor 116 străine (noi ${s0.noi})`)
+  const nStraine = STRAINE_SQL.split("'fn_ctc_").length - 1
+  const STRATURI = ['fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza', 'fn_ctc_checklist_completeaza']
+  const inBaza = (await db.query(`SELECT proname::text AS f FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%'`)).rows.map(r => r.f)
+  const lipsa = [...STRAINE_SQL.matchAll(/'(fn_ctc_\w+)'/g)].map(m => m[1]).filter(f => !inBaza.includes(f))
+  // scheletele nu aduc toate funcțiile fn_ctc_ ale producției (cele de dinaintea lanțului S0a); cele 6 ale straturilor 20270204b / 20270206a trebuie să fie în bază
+  ok(eVeche(s0) && nStraine === 122 && STRATURI.every(f => inBaza.includes(f)) && lipsa.every(f => !STRATURI.includes(f)),
+    `în bază (lanțul până la 20270206a): nicio fn_ctc_ în afara celor 122 străine (noi ${s0.noi}); cele 6 ale 20270204b / 20270206a prezente; ${inBaza.length} în bază, ${lipsa.length} din listă neaduse de schelete (${lipsa.join(', ')})`)
   const ap = await livreaza(db, MIG)
   ok(ap.ok, 'aplicarea pe baza goală' + (ap.ok ? '' : ': ' + ap.eroare))
   if (!ap.ok) { console.log(ap.note.slice(-5).join('\n')); process.exit(1) }
@@ -681,8 +698,10 @@ console.log('4. refuzurile migrării (nimic schimbat); aplicare → revenire (= 
     ['fără plafonul tranzacției', { plafon: null, marcajPlafon: null }, /PLAFON_TRANZACTIE lipsa/],
     ['cu plafonul standard 5000', { plafon: 5000, marcajPlafon: 5000 }, /PLAFON_TRANZACTIE lipsa: 5000\/session marcaj 5000:\d+ \(cerut 15000\/session/],
     ['fără pasul „înainte” L15 v2', { ag: false }, /AMPRENTA_GLOBALA_LIPSA/],
-    ['20270201a neaplicată (fn_ctc_carte_citire lipsă)', {}, /fn_ctc_carte_citire \(20270201a\)/, LANT.length - 1],
-    ['20270131a + 20270201a neaplicate', {}, /lipsesc .*tabelele S0a \/ S0b \/ S6 \/ S4a/, LANT.length - 2],
+    ['20270206a neaplicată (lanțul până la 20270204b): fn_ctc_carte_creeaza are corpul 20270204b, nu cel 20270206a', {}, /nu au amprentele livrate \(public\.fn_ctc_carte_creeaza\(uuid, bigint/, LANT.length - 1],
+    ['20270204b + 20270206a neaplicate (lanțul până la 20270201a): amprenta fn_ctc_carte_creare_drept lipsă', {}, /nu au amprentele livrate \(public\.fn_ctc_carte_creare_drept\(\)\)/, PANA_LA_CITIRE],
+    ['20270201a neaplicată (fn_ctc_carte_citire lipsă)', {}, /fn_ctc_carte_citire \(20270201a\)/, PANA_LA_CITIRE - 1],
+    ['20270131a + 20270201a neaplicate', {}, /lipsesc .*tabelele S0a \/ S0b \/ S6 \/ S4a/, PANA_LA_CITIRE - 2],
   ]) {
     const db = await bazaNoua({ pana })
     const s0 = await stare(db)
