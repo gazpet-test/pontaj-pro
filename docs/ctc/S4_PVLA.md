@@ -764,8 +764,11 @@ L13 (regex ancorate în parser) / L24 / L25: la feliile de cod.
 Deciziile owner-ului din 03.12.2026 (toate ca recomandarea din §4) intră ca **implicitele profilului Transgaz** (`ctc_pvla_reguli_implicite`): seria „A”
 continuă (`serie_pvla = continua_serie_istorica`), montajul pe culoar ține loc de lansare până la 31.01.2026 doar cu confirmare pe fiecare PV
 (`permis_pana_la`), patul pe fir și la lest (`F_si_L`), ciornele restanțelor le pregătește ERP-ul (`erp`), anunțul de 10 zile se verifică
-(`verificat`); toleranța de lungime (§5.3) nu e decisă → „necunoscut”. O carte NU primește implicitele automat: CTC le salvează ca prima versiune a
-regulilor cărții (ecranul le propune). Abaterile de la schița din §2, cu motivul:
+(`verificat`); toleranța de lungime (§5.3) nu e decisă → „necunoscut”. În S4a o carte NU primea implicitele automat: CTC le salva ca prima versiune a
+regulilor cărții (ecranul le propunea). **Din 20270204b (decizia owner-ului 04.12.2026, `docs/ctc/S0_SCHELET_CARTE.md` §6)** cărțile NOI deschise pe un
+profil cu implicite primesc la creare regulile v1 din `ctc_pvla_reguli_implicite` (prin `fn_ctc_pvla_reguli_noua`, chemat din `fn_ctc_carte_creeaza`, cu
+motivul „implicitele profilului <cod> v<n>”; doar cărțile cu proiect, fiindcă tabelul cere proiectul); pe cărțile existente ecranul le propune ca înainte.
+Abaterile de la schița din §2, cu motivul:
 
 * **Textele pe (lanț, fază, obiect)**, nu pe (fază, lanț): pe lanțul cu tub, curățarea / izolarea sudurilor tubului ≠ ale conductei (§2.1), deci obiectul
   face parte din cheie. Catalogul (`ctc_pvla_lanturi`) ține câte un rând pe pas, cu textele PROPUSE (modelul); textele cărții (`ctc_pvla_texte`) sunt
