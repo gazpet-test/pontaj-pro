@@ -352,8 +352,8 @@ function DinMail({ reincarca, onPropus }) {
           return (<tr key={m.id}>
             <td style={S.td}>{m.data ? new Date(m.data).toLocaleDateString('ro-RO') : '—'}</td>
             <td style={{ ...S.td, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.subiect}>{m.subiect || '(fără subiect)'}</td>
-            <td style={S.td}>{m.luna ? `${lunaEticheta(m.luna)} · ${VARIANTE[m.varianta] || m.varianta}` : <span style={{ color: G.yellow }}>{m.motiv}</span>}</td>
-            <td style={S.td}>{(m.atasamente || []).map(a => a.nume).join(', ') || '—'}</td>
+            <td style={S.td}>{m.luna ? `${lunaEticheta(m.luna)} · ${VARIANTE[m.varianta] || m.varianta}` : '—'}{!m.potrivit && <div style={{ color: G.yellow, fontSize: 11.5 }}>⚠ {m.motiv}{/incarcare manuala|inline|MIME|atasament/i.test(m.motiv || '') ? ' → încarcă fișierul manual (formularul de mai sus)' : ''}</div>}</td>
+            <td style={S.td}>{(m.atasamente || []).map(a => a.nume + (a.inline ? ' (inline)' : '')).join(', ') || '—'}</td>
             <td style={S.td}>{(m.in_erp || []).length ? m.in_erp.map(x => <div key={x.import_id}>#{x.import_id} <span style={S.badge(stareAfisare(x.stare).culoare)}>{stareAfisare(x.stare).eticheta}</span></div>) : <span style={S.nota}>—</span>}</td>
             <td style={S.td}>
               {m.potrivit && !inLucru && <button disabled={!!lucru || !uid} onClick={() => preia(m)} style={S.btn(G.green)} title={(m.in_erp || []).length ? 'importul anterior e invalid / respins: tentativă nouă din mail' : 'creează importul în așteptare'}>{lucru === m.id ? 'se preia...' : chei[m.id] ? '🔁 Continuă preluarea' : '📥 Preia în așteptare'}</button>}

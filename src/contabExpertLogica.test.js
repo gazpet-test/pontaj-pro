@@ -143,6 +143,18 @@ describe('blocante, avertismente, cererile de activare, coduri', () => {
     // alt mesaj / intrare lipsă: nimic de aplicat
     expect(registruAplicaRaspuns({}, 'm9', A, { status: 200, body: { ok: true, cod: 'propus' } })).toEqual({ reg: {}, aplicat: false })
   })
+  it('două file montate, aceeași cerere A trimisă de ambele (mail r5 P1): refuzul retrimiterii înaintea creării NU șterge cheia cât prima cerere e încă în zbor', () => {
+    const A = 'a0000000-0000-4000-8000-00000000000a'
+    let reg = { m1: registruLaTrimitere(undefined, A) }                       // fila 1 trimite A (în zbor, fără răspuns încă)
+    expect(reg.m1.necunoscut).toBe(false)
+    reg = { m1: registruLaTrimitere(reg.m1, A) }                             // fila 2 reutilizează A cât fila 1 lucrează → incertitudine durabilă
+    expect(reg.m1).toMatchObject({ cerere_id: A, in_zbor: true, necunoscut: true })
+    const dupa403 = registruAplicaRaspuns(reg, 'm1', A, { status: 403, body: { ok: false, cod: 'fara_drept_propune' } })   // fila 2: drept retras, refuz înaintea creării
+    expect(dupa403.aplicat).toBe(true); expect(dupa403.reg.m1).toMatchObject({ cerere_id: A, necunoscut: true })            // cheia RĂMÂNE
+    const dupaTarziu = registruAplicaRaspuns(dupa403.reg, 'm1', A, { status: 503, body: { ok: false, cod: 'necunoscut' } }) // fila 1: răspuns pierdut → se aplică, cheia rămâne
+    expect(dupaTarziu.aplicat).toBe(true); expect(dupaTarziu.reg.m1).toMatchObject({ cerere_id: A, necunoscut: true })
+    expect(registruAplicaRaspuns(dupaTarziu.reg, 'm1', A, { status: 200, body: { ok: true, cod: 'existent', import_id: 7, stare: 'propus' } }).reg.m1).toBeUndefined()   // continuarea → terminal → iese
+  })
   it('drepturile de afișare: owner = tot; cheia exactă admin / editor; viewer nu; salarii din steag', () => {
     expect(drepturi({ is_owner: true }, [])).toEqual({ owner: true, propune: true, activeaza: true, mapare: true, salarii: true })
     expect(drepturi({ is_owner: false, can_access_salarii: true }, [{ module: CAP.propune, access_level: 'editor' }, { module: CAP.activeaza, access_level: 'viewer' }])).toEqual({ owner: false, propune: true, activeaza: false, mapare: false, salarii: true })

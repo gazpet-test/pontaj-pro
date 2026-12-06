@@ -74,7 +74,9 @@ export function construiesteFormData({ luna, varianta, perioada_pana, cerere_id,
  *    (fără import_id) pe o intrare care NU a fost niciodată `creat` / `necunoscut` / în zbor nesalvat. FLUX_INACTIV / DREPT_LIPSA cu import_id (după creare), 401 după
  *    un necunoscut sau după o creare dovedită → cheia RĂMÂNE: e singura cale de a continua importul rămas în procesare.
  */
-export const registruLaTrimitere = (intrare, cerere_id) => ({ ...(intrare || {}), cerere_id: intrare?.cerere_id || cerere_id, la: new Date().toISOString(), in_zbor: true })
+// reutilizarea unei intrări ÎNCĂ în zbor (altă filă a trimis aceeași cerere și n-a primit răspuns) = incertitudine DURABILĂ (`necunoscut`): un refuz al retrimiterii
+// nu dovedește nimic despre cererea paralelă, care poate să fi creat importul (Jakarinos mail r5 P1)
+export const registruLaTrimitere = (intrare, cerere_id) => ({ ...(intrare || {}), cerere_id: intrare?.cerere_id || cerere_id, la: new Date().toISOString(), in_zbor: true, necunoscut: !!intrare?.necunoscut || !!intrare?.in_zbor })
 export function registruDupaRaspuns(intrare, r) {
   const b = r?.body || {}, st = Number(r?.status) || 0
   const nesigur = b.cod === 'necunoscut' || st === 0 || st >= 500
