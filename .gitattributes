@@ -115,3 +115,4 @@ supabase/migrations/20270206a_ctc_implicite_v2_checklist_unic.sql text eol=lf
 supabase/revenire/20270206a_ctc_implicite_v2_checklist_unic_ROLLBACK.sql text eol=lf
 supabase/tests/20270206a_* text eol=lf
 scripts/pglite/test_ctc_implicite_v2_local.mjs text eol=lf
+docs/logistica/IMPORT_MOTORINA_V2.md text eol=lf
