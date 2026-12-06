@@ -6,6 +6,7 @@ coloana	coloana public.contab_clasif_confirmari.id	creat
 coloana	coloana public.contab_clasif_confirmari.nota	creat
 coloana	coloana public.contab_config_flux.actualizat_la	creat
 coloana	coloana public.contab_config_flux.automat_profile_id	creat
+coloana	coloana public.contab_config_flux.etalon_1a	creat
 coloana	coloana public.contab_config_flux.flux_nou_activ	creat
 coloana	coloana public.contab_config_flux.id	creat
 coloana	coloana public.contab_config_versiuni.aliasuri_flota	creat
@@ -133,6 +134,7 @@ constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_co
 constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_confirmari_hash_uq	creat
 constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_confirmari_nota_ck	creat
 constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_confirmari_pkey	creat
+constrangere	constrangere tabel public.contab_config_flux.contab_config_flux_etalon_ck	creat
 constrangere	constrangere tabel public.contab_config_flux.contab_config_flux_id_ck	creat
 constrangere	constrangere tabel public.contab_config_flux.contab_config_flux_pkey	creat
 constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_aliasuri_ck	creat

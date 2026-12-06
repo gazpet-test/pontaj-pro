@@ -94,9 +94,11 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname LIKE 'trg\_contab\_%')
      OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND t.typname LIKE 'contab\_%' AND t.typrelid NOT IN
                  (SELECT oid FROM pg_class WHERE relname IN ('contab_expert_importuri', 'contab_expert_linii', 'contab_santier_map')))
-     OR EXISTS (SELECT 1 FROM public.app_modules m WHERE m.key LIKE 'financiar.contab\_%') THEN
+     OR EXISTS (SELECT 1 FROM public.app_modules m WHERE m.key LIKE 'financiar.contab\_%')
+     OR EXISTS (SELECT 1 FROM storage.buckets b WHERE b.id = 'contabilitate') THEN
     RAISE EXCEPTION '20270208a: obiectele exista deja (reaplicare)';
   END IF;
+  IF to_regclass('storage.buckets') IS NULL OR to_regclass('storage.objects') IS NULL THEN RAISE EXCEPTION '20270208a: schema storage lipseste; nimic schimbat'; END IF;
   -- tabelele vechi au EXACT forma v12 (coloanele citite / scrise aici; create direct în producție, 21.08.2026)
   FOR r IN SELECT * FROM (VALUES
       ('contab_expert_importuri', 'id', 'bigint'), ('contab_expert_importuri', 'luna', 'date'), ('contab_expert_importuri', 'fisier_nume', 'text'),
@@ -192,11 +194,19 @@ VALUES ('financiar.contab_propune', 'financiar', 'Financiar — Contabilitate: p
        ('financiar.contab_activeaza', 'financiar', 'Financiar — Contabilitate: activează import', '✅', 'Activează sau respinge un import propus, după ce a văzut previzualizarea.', true, false),
        ('financiar.contab_mapare', 'financiar', 'Financiar — Contabilitate: mapare și clasificare', '🗂', 'Dicționarul contractelor, matricea conturilor, confirmările D1 / D6.', true, false);
 
+-- ─── 3b. Bucket-ul privat al fișierelor brute (§8): fără politici pe storage.objects pentru authenticated — obiectele le scrie / semnează DOAR edge-ul, cu service_role ─
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('contabilitate', 'contabilitate', false, 10485760, ARRAY['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+ON CONFLICT (id) DO NOTHING;
+
 -- ─── 4. Poarta fluxului nou + contul de automatizare (scrise DOAR prin migrare: niciun drept DML pentru vreun rol) ─────────────────────────
 CREATE TABLE public.contab_config_flux (
   id smallint PRIMARY KEY CONSTRAINT contab_config_flux_id_ck CHECK (id = 1),
   flux_nou_activ boolean NOT NULL DEFAULT false,
   automat_profile_id uuid,
+  -- ETALONUL inventarului vechi la aplicarea 1a (identitatea importului legacy + amprenta datelor lui): etapa 1b îl compară EXACT cu inventarul de la aplicarea ei
+  -- (precondiția anti-drift, Copilot r5; Jakarinos #1293 r1 P1.6: luna singură nu dovedește identitatea)
+  etalon_1a text CONSTRAINT contab_config_flux_etalon_ck CHECK (etalon_1a ~ '^[0-9]+:[0-9a-f]{32}$'),
   actualizat_la timestamptz NOT NULL DEFAULT now());
 INSERT INTO public.contab_config_flux (id, flux_nou_activ, automat_profile_id) VALUES (1, false, NULL);
 
@@ -595,11 +605,19 @@ BEGIN
     RETURN public.contab_expert_refuz_json('FISIER_DUPLICAT', 'acelasi fisier e deja in lucru sau activ pe aceasta luna si varianta; pentru o reluare foloseste revizia din fisierul activ');
   END IF;
   PERFORM set_config('contab.op', 'creeaza', true);
+  -- cheia cererii: INSERT … ON CONFLICT DO NOTHING + recitire (L04; Jakarinos #1293 r1 P2: aceeași cerere_id pe luni diferite ia lock-uri lunare diferite)
   INSERT INTO public.contab_expert_importuri (luna, fisier_nume, storage_path, gmail_message_id, importat_la, importat_de, societate, moneda, varianta, perioada_de, perioada_pana,
                                               stare, sursa, cerere_id, cerere_payload_hash, sha256_fisier, parser_versiune, reguli_versiune, propus_de, regim_venit)
   VALUES (p_luna, p_fisier_nume, p_storage_path, p_gmail_message_id, now(), p_actor, 'GAZPET', 'RON', p_varianta, p_luna, v_pana,
           'procesare', 'upload', p_cerere_id, v_hash, p_sha256_fisier, 'wme_analiza_descriptiva_v1', 'r1', p_actor, 'erp')
+  ON CONFLICT (cerere_id) DO NOTHING
   RETURNING id INTO v_id;
+  IF v_id IS NULL THEN
+    PERFORM set_config('contab.op', '', true);
+    SELECT * INTO r FROM public.contab_expert_importuri i WHERE i.cerere_id = p_cerere_id;
+    IF FOUND AND r.cerere_payload_hash = v_hash AND r.propus_de = p_actor THEN RETURN jsonb_build_object('ok', true, 'import_id', r.id, 'stare', r.stare, 'existent', true); END IF;
+    RETURN public.contab_expert_refuz_json('CONFLICT_CERERE', 'cerere_id folosit pentru alta cerere sau alt cont');
+  END IF;
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii)
   VALUES (v_id, 'creeaza', p_actor, jsonb_build_object('luna', p_luna, 'varianta', p_varianta, 'perioada_pana', v_pana, 'sha256_fisier', p_sha256_fisier, 'din_mail', p_gmail_message_id IS NOT NULL));
   PERFORM set_config('contab.op', '', true);
@@ -618,21 +636,28 @@ BEGIN
   IF p_batch IS NULL OR jsonb_typeof(p_batch) <> 'array' OR jsonb_array_length(p_batch) = 0 OR jsonb_array_length(p_batch) > 500 THEN
     RETURN public.contab_expert_refuz_json('BATCH_INVALID', 'lotul trebuie sa fie o lista de 1..500 randuri');
   END IF;
-  SELECT * INTO r FROM public.contab_expert_importuri i WHERE i.id = p_import_id FOR SHARE;
+  -- loturile aceluiași import se SERIALIZEAZĂ (FOR UPDATE pe părinte; Jakarinos #1293 r1 P1.5: două loturi paralele cu aceleași rânduri în altă ordine ar
+  -- putea intra în deadlock pe cheia (import_id, rand_fizic)); edge-ul le trimite oricum pe rând. Sigilarea ia tot FOR UPDATE → se exclud.
+  SELECT * INTO r FROM public.contab_expert_importuri i WHERE i.id = p_import_id FOR UPDATE;
   IF NOT FOUND THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'import inexistent'); END IF;
+  -- dreptul REVERIFICAT după lock (revocat cât am așteptat = refuz; Jakarinos #1293 r1 P1.4)
+  IF NOT public.contab_expert_drept(p_actor, 'propune') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate propune importuri'); END IF;
   IF r.stare IS DISTINCT FROM 'procesare' THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'importul nu mai e in procesare'); END IF;
   IF r.propus_de IS DISTINCT FROM p_actor THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'alt cont a pornit importul'); END IF;
-  -- 1. validarea fiecărui rând (§5.3), fără scrieri
+  -- 1. validarea fiecărui rând (§5.3), fără scrieri; cheile obligatorii se cer explicit (lipsa ≠ trecere; Jakarinos #1293 r1 P1.3)
   FOR x IN SELECT * FROM jsonb_array_elements(p_batch) LOOP
-    IF jsonb_typeof(x) <> 'object' THEN RETURN public.contab_expert_refuz_json('RAND_INVALID', 'rand care nu e obiect'); END IF;
-    IF jsonb_typeof(x -> 'rand_fizic') <> 'number' OR (x ->> 'rand_fizic') !~ '^[0-9]{1,7}$' OR (x ->> 'rand_fizic')::integer < 3 THEN
-      RETURN public.contab_expert_refuz_json('RAND_INVALID', 'rand_fizic lipsa sau invalid: ' || coalesce(x ->> 'rand_fizic', 'null'));
+    IF jsonb_typeof(x) IS DISTINCT FROM 'object' THEN RETURN public.contab_expert_refuz_json('RAND_INVALID', 'rand care nu e obiect'); END IF;
+    FOREACH c IN ARRAY ARRAY['rand_fizic', 'nr_crt', 'document_data', 'cont'] LOOP
+      IF NOT (x ? c) OR jsonb_typeof(x -> c) = 'null' THEN RETURN public.contab_expert_refuz_json('RAND_INVALID', c || ' lipsa la randul ' || coalesce(x ->> 'rand_fizic', '?')); END IF;
+    END LOOP;
+    IF jsonb_typeof(x -> 'rand_fizic') IS DISTINCT FROM 'number' OR coalesce((x ->> 'rand_fizic') !~ '^[0-9]{1,7}$', true) OR (x ->> 'rand_fizic')::integer < 3 THEN
+      RETURN public.contab_expert_refuz_json('RAND_INVALID', 'rand_fizic invalid: ' || coalesce(x ->> 'rand_fizic', 'null'));
     END IF;
-    IF jsonb_typeof(x -> 'nr_crt') <> 'number' OR (x ->> 'nr_crt') !~ '^[0-9]{1,7}$' OR (x ->> 'nr_crt')::integer < 1 THEN
+    IF jsonb_typeof(x -> 'nr_crt') IS DISTINCT FROM 'number' OR coalesce((x ->> 'nr_crt') !~ '^[0-9]{1,7}$', true) OR (x ->> 'nr_crt')::integer < 1 THEN
       RETURN public.contab_expert_refuz_json('RAND_INVALID', 'nr_crt invalid la randul ' || (x ->> 'rand_fizic'));
     END IF;
-    IF jsonb_typeof(x -> 'document_data') <> 'string' OR (x ->> 'document_data') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
-      RETURN public.contab_expert_refuz_json('RAND_INVALID', 'document_data lipsa sau invalida la randul ' || (x ->> 'rand_fizic'));
+    IF jsonb_typeof(x -> 'document_data') IS DISTINCT FROM 'string' OR coalesce((x ->> 'document_data') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$', true) THEN
+      RETURN public.contab_expert_refuz_json('RAND_INVALID', 'document_data invalida la randul ' || (x ->> 'rand_fizic'));
     END IF;
     BEGIN
       v_data := (x ->> 'document_data')::date;
@@ -641,21 +666,21 @@ BEGIN
     END;
     IF v_data::text <> (x ->> 'document_data') THEN RETURN public.contab_expert_refuz_json('RAND_INVALID', 'document_data necanonica la randul ' || (x ->> 'rand_fizic')); END IF;
     FOREACH c IN ARRAY ARRAY['venit', 'cheltuiala'] LOOP
-      IF x ? c AND jsonb_typeof(x -> c) <> 'null' AND (jsonb_typeof(x -> c) <> 'string' OR (x ->> c) !~ '^-?[0-9]{1,12}([.][0-9]{1,4})?$') THEN
+      IF x ? c AND jsonb_typeof(x -> c) IS DISTINCT FROM 'null' AND (jsonb_typeof(x -> c) IS DISTINCT FROM 'string' OR coalesce((x ->> c) !~ '^-?[0-9]{1,12}([.][0-9]{1,4})?$', true)) THEN
         RETURN public.contab_expert_refuz_json('RAND_INVALID', c || ' nu e text zecimal canonic la randul ' || (x ->> 'rand_fizic'));
       END IF;
     END LOOP;
     FOREACH c IN ARRAY ARRAY['document_nr', 'partener', 'articol', 'gestiune', 'contract_brut', 'tronson', 'cont', 'persoana_nume'] LOOP
-      IF x ? c AND jsonb_typeof(x -> c) <> 'null' AND (jsonb_typeof(x -> c) <> 'string' OR length(x ->> c) > 500) THEN
+      IF x ? c AND jsonb_typeof(x -> c) IS DISTINCT FROM 'null' AND (jsonb_typeof(x -> c) IS DISTINCT FROM 'string' OR length(x ->> c) > 500) THEN
         RETURN public.contab_expert_refuz_json('RAND_INVALID', c || ' nu e text de cel mult 500 de caractere la randul ' || (x ->> 'rand_fizic'));
       END IF;
     END LOOP;
     IF public.contab_expert_norm(x ->> 'cont') IS NULL THEN RETURN public.contab_expert_refuz_json('RAND_INVALID', 'cont lipsa la randul ' || (x ->> 'rand_fizic')); END IF;
   END LOOP;
-  -- 2. scrierea, într-o sub-tranzacție: un rând existent cu alt conținut anulează TOT lotul
+  -- 2. scrierea, într-o sub-tranzacție, în ordinea rand_fizic (ordine deterministă a cheilor): un rând existent cu alt conținut anulează TOT lotul
   PERFORM set_config('contab.op', 'adauga_sursa', true);
   BEGIN
-    FOR x IN SELECT * FROM jsonb_array_elements(p_batch) LOOP
+    FOR x IN SELECT e.x FROM jsonb_array_elements(p_batch) e(x) ORDER BY (e.x ->> 'rand_fizic')::integer LOOP
       v_rand := (x ->> 'rand_fizic')::integer; v_nr := (x ->> 'nr_crt')::integer; v_data := (x ->> 'document_data')::date;
       v_venit := (x ->> 'venit')::numeric; v_chelt := (x ->> 'cheltuiala')::numeric;
       v_venit_t := public.contab_expert_suma_text(v_venit); v_chelt_t := public.contab_expert_suma_text(v_chelt);
@@ -698,35 +723,40 @@ BEGIN
   IF p_manifest IS NULL OR jsonb_typeof(p_manifest) <> 'object' THEN RETURN public.contab_expert_refuz_json('MANIFEST_INVALID', 'manifestul lipseste'); END IF;
   SELECT * INTO r FROM public.contab_expert_importuri i WHERE i.id = p_import_id FOR UPDATE;
   IF NOT FOUND THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'import inexistent'); END IF;
+  -- dreptul REVERIFICAT după lock (Jakarinos #1293 r1 P1.4)
+  IF NOT public.contab_expert_drept(p_actor, 'propune') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate propune importuri'); END IF;
   IF r.propus_de IS DISTINCT FROM p_actor THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'alt cont a pornit importul'); END IF;
   IF r.stare = 'propus' AND r.snapshot_hash IS NOT NULL THEN RETURN jsonb_build_object('ok', true, 'stare', 'propus', 'deja_sigilat', true, 'snapshot_hash', r.snapshot_hash); END IF;
   IF r.stare IS DISTINCT FROM 'procesare' THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'importul nu e in procesare (' || coalesce(r.stare, '-') || ')'); END IF;
   PERFORM set_config('contab.op', 'sigileaza', true);
-  -- 1. manifestul: câmpuri obligatorii și forme (versiune necunoscută sau câmp lipsă → invalid)
-  FOREACH c IN ARRAY ARRAY['parser_versiune', 'sha256_fisier', 'foi', 'foi_vizibile', 'randuri', 'formule', 'ascunse', 'nr_linii', 'suma_venit', 'suma_chelt'] LOOP
+  -- 1. manifestul: câmpuri obligatorii (și cele imbricate) cerute EXPLICIT, tipuri prin IS DISTINCT FROM, predicate sigure la NULL (Jakarinos #1293 r1 P1.3)
+  FOREACH c IN ARRAY ARRAY['parser_versiune', 'sha256_fisier', 'foi', 'foi_vizibile', 'randuri', 'formule', 'ascunse', 'nr_linii', 'suma_venit', 'suma_chelt', 'total_general'] LOOP
     IF NOT (p_manifest ? c) THEN v_prob := array_append(v_prob, 'manifest fara campul ' || c); END IF;
   END LOOP;
-  IF NOT (p_manifest ? 'total_general') THEN v_prob := array_append(v_prob, 'manifest fara campul total_general'); END IF;
   IF cardinality(v_prob) = 0 THEN
     IF (p_manifest ->> 'parser_versiune') IS DISTINCT FROM r.parser_versiune THEN v_prob := array_append(v_prob, 'parser_versiune diferit de cel al importului'); END IF;
     IF (p_manifest ->> 'sha256_fisier') IS DISTINCT FROM r.sha256_fisier THEN v_prob := array_append(v_prob, 'sha256_fisier diferit de cel al importului'); END IF;
-    IF jsonb_typeof(p_manifest -> 'randuri') <> 'object' THEN v_prob := array_append(v_prob, 'randuri nu e obiect'); END IF;
     FOREACH c IN ARRAY ARRAY['foi', 'foi_vizibile', 'formule', 'ascunse', 'nr_linii'] LOOP
-      IF jsonb_typeof(p_manifest -> c) <> 'number' OR (p_manifest ->> c) !~ '^[0-9]{1,9}$' THEN v_prob := array_append(v_prob, c || ' nu e numar intreg'); END IF;
+      IF jsonb_typeof(p_manifest -> c) IS DISTINCT FROM 'number' OR coalesce((p_manifest ->> c) !~ '^[0-9]{1,9}$', true) THEN v_prob := array_append(v_prob, c || ' nu e numar intreg'); END IF;
     END LOOP;
-    IF jsonb_typeof(p_manifest -> 'randuri') = 'object' THEN
+    IF jsonb_typeof(p_manifest -> 'randuri') IS DISTINCT FROM 'object' THEN v_prob := array_append(v_prob, 'randuri nu e obiect');
+    ELSE
       FOREACH c IN ARRAY ARRAY['antet', 'detaliu', 'subtotal', 'total_general', 'gol', 'necunoscut'] LOOP
-        IF jsonb_typeof(p_manifest -> 'randuri' -> c) <> 'number' OR (p_manifest -> 'randuri' ->> c) !~ '^[0-9]{1,9}$' THEN v_prob := array_append(v_prob, 'randuri.' || c || ' nu e numar intreg'); END IF;
+        IF NOT (p_manifest -> 'randuri' ? c) OR jsonb_typeof(p_manifest -> 'randuri' -> c) IS DISTINCT FROM 'number' OR coalesce((p_manifest -> 'randuri' ->> c) !~ '^[0-9]{1,9}$', true) THEN
+          v_prob := array_append(v_prob, 'randuri.' || c || ' lipsa sau nu e numar intreg');
+        END IF;
       END LOOP;
     END IF;
     FOREACH c IN ARRAY ARRAY['suma_venit', 'suma_chelt'] LOOP
-      IF jsonb_typeof(p_manifest -> c) <> 'string' OR (p_manifest ->> c) !~ '^-?[0-9]{1,13}([.][0-9]{1,4})?$' THEN v_prob := array_append(v_prob, c || ' nu e text zecimal'); END IF;
+      IF jsonb_typeof(p_manifest -> c) IS DISTINCT FROM 'string' OR coalesce((p_manifest ->> c) !~ '^-?[0-9]{1,13}([.][0-9]{1,4})?$', true) THEN v_prob := array_append(v_prob, c || ' nu e text zecimal'); END IF;
     END LOOP;
     v_tg := p_manifest -> 'total_general';
-    IF jsonb_typeof(v_tg) NOT IN ('null', 'object') THEN v_prob := array_append(v_prob, 'total_general nu e null sau obiect');
+    IF jsonb_typeof(v_tg) IS DISTINCT FROM 'null' AND jsonb_typeof(v_tg) IS DISTINCT FROM 'object' THEN v_prob := array_append(v_prob, 'total_general nu e null sau obiect');
     ELSIF jsonb_typeof(v_tg) = 'object' THEN
       FOREACH c IN ARRAY ARRAY['venit', 'chelt'] LOOP
-        IF jsonb_typeof(v_tg -> c) <> 'string' OR (v_tg ->> c) !~ '^-?[0-9]{1,13}([.][0-9]{1,4})?$' THEN v_prob := array_append(v_prob, 'total_general.' || c || ' nu e text zecimal'); END IF;
+        IF NOT (v_tg ? c) OR jsonb_typeof(v_tg -> c) IS DISTINCT FROM 'string' OR coalesce((v_tg ->> c) !~ '^-?[0-9]{1,13}([.][0-9]{1,4})?$', true) THEN
+          v_prob := array_append(v_prob, 'total_general.' || c || ' lipsa sau nu e text zecimal');
+        END IF;
       END LOOP;
     END IF;
   END IF;
@@ -883,12 +913,32 @@ BEGIN
   SELECT * INTO s FROM public.contab_expert_importuri i WHERE i.id = p_sursa_id FOR UPDATE;
   IF s.sursa IS DISTINCT FROM 'upload' OR s.stare NOT IN ('propus', 'activ') THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'sursa trebuie sa fie un import propus sau activ din upload'); END IF;
   PERFORM set_config('contab.op', 'tentativa', true);
-  IF s.stare = 'propus' THEN UPDATE public.contab_expert_importuri SET stare = 'depasit' WHERE id = s.id; END IF;
+  -- cheia cererii întâi (ON CONFLICT DO NOTHING + recitire, ca la creare): sursa se marchează depasit DOAR dacă importul nou a fost creat
   INSERT INTO public.contab_expert_importuri (luna, fisier_nume, storage_path, gmail_message_id, importat_la, importat_de, societate, moneda, varianta, perioada_de, perioada_pana,
                                               stare, sursa, cerere_id, cerere_payload_hash, precedent_id, sha256_fisier, parser_versiune, reguli_versiune, propus_de, regim_venit)
-  VALUES (s.luna, s.fisier_nume, s.storage_path, s.gmail_message_id, now(), p_actor, s.societate, s.moneda, s.varianta, s.perioada_de, s.perioada_pana,
-          'procesare', 'upload', p_cerere_id, v_hash, s.id, s.sha256_fisier, 'wme_analiza_descriptiva_v1', 'r1', p_actor, s.regim_venit)
+  SELECT s.luna, s.fisier_nume, s.storage_path, s.gmail_message_id, now(), p_actor, s.societate, s.moneda, s.varianta, s.perioada_de, s.perioada_pana,
+         'procesare', 'upload', p_cerere_id, v_hash, s.id, s.sha256_fisier, 'wme_analiza_descriptiva_v1', 'r1', p_actor, s.regim_venit
+   WHERE s.stare = 'activ'
+  ON CONFLICT (cerere_id) DO NOTHING
   RETURNING id INTO v_id;
+  IF s.stare = 'propus' THEN
+    -- sursa propusă devine depasit ÎNAINTE de inserare (indexul unic parțial al etapei 1b nu vede două ne-terminale cu același sha); într-o sub-tranzacție:
+    -- o coliziune pe cerere_id (altă lună, concurent) anulează și depasit-ul și se întoarce ca CONFLICT_CERERE
+    BEGIN
+      UPDATE public.contab_expert_importuri SET stare = 'depasit' WHERE id = s.id;
+      INSERT INTO public.contab_expert_importuri (luna, fisier_nume, storage_path, gmail_message_id, importat_la, importat_de, societate, moneda, varianta, perioada_de, perioada_pana,
+                                                  stare, sursa, cerere_id, cerere_payload_hash, precedent_id, sha256_fisier, parser_versiune, reguli_versiune, propus_de, regim_venit)
+      VALUES (s.luna, s.fisier_nume, s.storage_path, s.gmail_message_id, now(), p_actor, s.societate, s.moneda, s.varianta, s.perioada_de, s.perioada_pana,
+              'procesare', 'upload', p_cerere_id, v_hash, s.id, s.sha256_fisier, 'wme_analiza_descriptiva_v1', 'r1', p_actor, s.regim_venit)
+      RETURNING id INTO v_id;
+    EXCEPTION WHEN unique_violation THEN
+      v_id := NULL;
+    END;
+  END IF;
+  IF v_id IS NULL THEN
+    PERFORM set_config('contab.op', '', true);
+    RETURN public.contab_expert_refuz_json('CONFLICT_CERERE', 'cerere_id folosit pentru alta cerere sau alt cont');
+  END IF;
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (v_id, 'tentativa', p_actor, jsonb_build_object('precedent_id', s.id, 'precedent_stare', s.stare));
   IF s.stare = 'propus' THEN INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (s.id, 'depasit', p_actor, jsonb_build_object('succesor_id', v_id)); END IF;
   PERFORM set_config('contab.op', '', true);
@@ -1240,6 +1290,8 @@ BEGIN
       RAISE EXCEPTION 'contab: importul % nu e in starea % (acum: %)', coalesce(v_import::text, '-'), TG_ARGV[1], coalesce(v_stare, 'lipsa') USING ERRCODE = '42501';
     END IF;
   END IF;
+  -- la DELETE (dicționarele, sub 'config') trigger-ul BEFORE trebuie să întoarcă OLD, altfel ștergerea e anulată tăcut (Jakarinos #1293 r1 P1.2)
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END $f$;
 -- importuri (legată de trigger în etapa 1b, când tabelul vechi devine protejat): INSERT doar din creeaza / tentativa (procesare, upload); DELETE refuzat;
@@ -1250,16 +1302,19 @@ LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$
 DECLARE v_op text := nullif(current_setting('contab.op', true), ''); v_veche jsonb; v_noua jsonb; v_dif text[];
 BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'contab: DELETE pe contab_expert_importuri nu e permis (I1)' USING ERRCODE = '42501'; END IF;
+  -- marcaj lipsă / gol = refuz explicit (Jakarinos #1293 r1 P1.1: NULL într-un NOT IN / NOT (...) ar sări ramura de refuz)
+  IF v_op IS NULL THEN RAISE EXCEPTION 'contab: % pe contab_expert_importuri fara marcajul operatiei' , TG_OP USING ERRCODE = '42501'; END IF;
   IF TG_OP = 'INSERT' THEN
-    IF v_op NOT IN ('creeaza', 'tentativa') OR NEW.stare IS DISTINCT FROM 'procesare' OR NEW.sursa IS DISTINCT FROM 'upload' THEN
+    IF (v_op IN ('creeaza', 'tentativa') AND NEW.stare = 'procesare' AND NEW.sursa = 'upload') IS NOT TRUE THEN
       RAISE EXCEPTION 'contab: un import se creeaza doar prin creeaza / tentativa, in procesare, din upload' USING ERRCODE = '42501';
     END IF;
     RETURN NEW;
   END IF;
+  IF OLD.stare IS NULL THEN RAISE EXCEPTION 'contab: import fara stare (legacy nemigrat) nu se scrie' USING ERRCODE = '42501'; END IF;
   IF OLD.stare = 'procesare' THEN
-    IF v_op NOT IN ('sigileaza', 'invalideaza') THEN RAISE EXCEPTION 'contab: un import in procesare se scrie doar din sigileaza / invalideaza' USING ERRCODE = '42501'; END IF;
-    IF NOT ((v_op = 'sigileaza' AND NEW.stare IN ('propus', 'invalid')) OR (v_op = 'invalideaza' AND NEW.stare = 'invalid')) THEN
-      RAISE EXCEPTION 'contab: tranzitie nepermisa din procesare in % sub %', NEW.stare, v_op USING ERRCODE = '42501';
+    IF (v_op IN ('sigileaza', 'invalideaza')) IS NOT TRUE THEN RAISE EXCEPTION 'contab: un import in procesare se scrie doar din sigileaza / invalideaza' USING ERRCODE = '42501'; END IF;
+    IF ((v_op = 'sigileaza' AND NEW.stare IN ('propus', 'invalid')) OR (v_op = 'invalideaza' AND NEW.stare = 'invalid')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'contab: tranzitie nepermisa din procesare in % sub %', coalesce(NEW.stare, '-'), v_op USING ERRCODE = '42501';
     END IF;
     RETURN NEW;
   END IF;
@@ -1271,11 +1326,11 @@ BEGIN
     SELECT array_agg(k ORDER BY k) INTO v_dif FROM jsonb_object_keys(v_noua) k WHERE v_noua -> k IS DISTINCT FROM v_veche -> k;
     RAISE EXCEPTION 'contab: dupa procesare se schimba doar campurile de tranzitie (difera: %)', array_to_string(v_dif, ', ') USING ERRCODE = '42501';
   END IF;
-  IF NOT ((OLD.stare = 'propus' AND NEW.stare = 'activ' AND v_op = 'activeaza')
+  IF ((OLD.stare = 'propus' AND NEW.stare = 'activ' AND v_op = 'activeaza')
        OR (OLD.stare = 'activ' AND NEW.stare = 'inlocuit' AND v_op = 'activeaza')
        OR (OLD.stare = 'propus' AND NEW.stare = 'respins' AND v_op = 'respinge')
-       OR (OLD.stare = 'propus' AND NEW.stare = 'depasit' AND v_op = 'tentativa')) THEN
-    RAISE EXCEPTION 'contab: tranzitie nepermisa % -> % sub operatia %', OLD.stare, NEW.stare, coalesce(v_op, '-') USING ERRCODE = '42501';
+       OR (OLD.stare = 'propus' AND NEW.stare = 'depasit' AND v_op = 'tentativa')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'contab: tranzitie nepermisa % -> % sub operatia %', OLD.stare, coalesce(NEW.stare, '-'), v_op USING ERRCODE = '42501';
   END IF;
   IF NEW.stare IN ('depasit', 'inlocuit') AND to_jsonb(OLD) - 'stare' <> to_jsonb(NEW) - 'stare' THEN
     RAISE EXCEPTION 'contab: % schimba doar starea', NEW.stare USING ERRCODE = '42501';
@@ -1455,6 +1510,13 @@ BEGIN
     ('7', 'oricare', 'exclus', 'seed D1: veniturile nu intra in cost', NULL);
   v_ver := public.contab_config_versiune_noua(NULL, 'seed 20270208a: dictionarele initiale');
   PERFORM set_config('contab.op', '', true);
+  -- etalonul inventarului vechi: id-ul importului + md5 pe (id, luna, nr_linii, totaluri, numarul de linii, sumele si numele liniilor) — citit de 1b
+  UPDATE public.contab_config_flux SET etalon_1a = (SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i) || ':' || md5(
+    (SELECT coalesce(string_agg(i.id || ':' || i.luna::text || ':' || coalesce(i.nr_linii::text, '-') || ':' || coalesce(i.total_venit::numeric(14,2)::text, '-') || ':' || coalesce(i.total_cheltuiala::numeric(14,2)::text, '-'), '|' ORDER BY i.id), '')
+       FROM public.contab_expert_importuri i)
+    || '#' || (SELECT coalesce(string_agg(l.id || ':' || l.import_id || ':' || coalesce(l.nr_crt::text, '-') || ':' || l.venit::numeric(14,2)::text || ':' || l.cheltuiala::numeric(14,2)::text || ':' || coalesce(l.cont, '-') || ':' || coalesce(l.santier_text, '-') || ':' || coalesce(l.persoana_nume, '-'), '|' ORDER BY l.id), '')
+       FROM public.contab_expert_linii l))
+   WHERE id = 1;
   IF v_ver <> 1 THEN RAISE EXCEPTION '20270208a: versiunea de configurare seed nu are id 1 (%)', v_ver; END IF;
   SELECT count(*) INTO v_n FROM public.contab_contract_map;
   RAISE NOTICE '20270208a: seed: % contracte mapate, 11 randuri in matrice, versiunea de configurare 1', v_n;
@@ -1675,12 +1737,23 @@ BEGIN
      OR (SELECT count(*) FROM public.contab_config_versiuni) <> 1
      OR NOT EXISTS (SELECT 1 FROM public.contab_config_versiuni v WHERE v.id = 1 AND v.creat_de IS NULL AND v.map = public.contab_config_map_json() AND v.clasif = public.contab_config_clasif_json()
                       AND v.map_hash = public.contab_expert_sha256(v.map::text) AND v.clasif_hash = public.contab_expert_sha256(v.clasif::text) AND v.aliasuri_flota = '[]'::jsonb)
-     OR NOT EXISTS (SELECT 1 FROM public.contab_config_flux f WHERE f.id = 1 AND f.flux_nou_activ IS FALSE AND f.automat_profile_id IS NULL)
+     OR NOT EXISTS (SELECT 1 FROM public.contab_config_flux f WHERE f.id = 1 AND f.flux_nou_activ IS FALSE AND f.automat_profile_id IS NULL
+                      AND f.etalon_1a = (SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i) || ':' || md5(
+                        (SELECT coalesce(string_agg(i.id || ':' || i.luna::text || ':' || coalesce(i.nr_linii::text, '-') || ':' || coalesce(i.total_venit::numeric(14,2)::text, '-') || ':' || coalesce(i.total_cheltuiala::numeric(14,2)::text, '-'), '|' ORDER BY i.id), '')
+                           FROM public.contab_expert_importuri i)
+                        || '#' || (SELECT coalesce(string_agg(l.id || ':' || l.import_id || ':' || coalesce(l.nr_crt::text, '-') || ':' || l.venit::numeric(14,2)::text || ':' || l.cheltuiala::numeric(14,2)::text || ':' || coalesce(l.cont, '-') || ':' || coalesce(l.santier_text, '-') || ':' || coalesce(l.persoana_nume, '-'), '|' ORDER BY l.id), '')
+                           FROM public.contab_expert_linii l)))
      OR (SELECT count(*) FROM public.contab_config_flux) <> 1
      OR (SELECT count(*) FROM public.contab_expert_linii_sursa) + (SELECT count(*) FROM public.contab_expert_linii_abateri) + (SELECT count(*) FROM public.contab_expert_linii_persoane)
         + (SELECT count(*) FROM public.contab_expert_derogari) + (SELECT count(*) FROM public.contab_expert_audit) + (SELECT count(*) FROM public.contab_expert_obligatii)
         + (SELECT count(*) FROM public.contab_clasif_confirmari) + (SELECT count(*) FROM public.contab_perimetru_confirmari) <> 0 THEN
     RAISE EXCEPTION '20270208a: postconditie: seed-urile (dictionar / matrice / versiunea 1 / poarta) sau date neasteptate in tabelele noi';
+  END IF;
+  -- 8b. bucket-ul privat, fără politici pentru authenticated pe el
+  IF NOT EXISTS (SELECT 1 FROM storage.buckets b WHERE b.id = 'contabilitate' AND b.public IS FALSE AND b.file_size_limit = 10485760
+                   AND b.allowed_mime_types = ARRAY['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+     OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'storage.objects'::regclass AND (pg_get_expr(p.polqual, p.polrelid) LIKE '%contabilitate%' OR pg_get_expr(p.polwithcheck, p.polrelid) LIKE '%contabilitate%')) THEN
+    RAISE EXCEPTION '20270208a: postconditie: bucket-ul contabilitate (privat, 10 MB, xlsx) sau politici neasteptate pe storage.objects';
   END IF;
   -- 9. poarta: fluxul inactiv → RPC-urile răspund FLUX_INACTIV (proba de fum, ca postgres, fără scrieri)
   IF (public.contab_expert_config_curenta() ->> 'cod') IS DISTINCT FROM 'FLUX_INACTIV' OR NOT public.contab_expert_flux_activ() IS FALSE THEN

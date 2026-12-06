@@ -85,6 +85,9 @@ CREATE TABLE storage.objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), buc
   metadata jsonb, created_at timestamptz DEFAULT now());
 ALTER TABLE storage.objects OWNER TO supabase_storage_admin;
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+-- ca pe live: schema storage e a lui supabase_storage_admin (verificările FK de pe storage.objects rulează ca proprietarul tabelului și au nevoie de USAGE)
+ALTER SCHEMA storage OWNER TO supabase_storage_admin;
+ALTER TABLE storage.buckets OWNER TO supabase_storage_admin;
 
 -- ---------------------------------------------------------------- contab_* EXACT ca în dump (v12, 21.08.2026)
 CREATE TABLE public.contab_expert_importuri (

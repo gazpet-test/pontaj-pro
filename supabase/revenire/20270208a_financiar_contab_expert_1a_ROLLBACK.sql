@@ -78,6 +78,14 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.user_module_access u WHERE u.module LIKE 'financiar.contab\_%') THEN
     RAISE EXCEPTION '20270208a revenire: exista drepturi acordate pe cheile financiar.contab_* (se retrag intai explicit); nimic schimbat';
   END IF;
+  -- bucket-ul fișierelor brute: fără obiecte (un fișier urcat = istoric al fluxului nou; nu se șterge de aici)
+  IF EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'contabilitate') THEN
+    RAISE EXCEPTION '20270208a revenire: bucket-ul contabilitate are obiecte (fisiere urcate de fluxul nou); nimic schimbat';
+  END IF;
+  -- configurarea fluxului = cea lăsată de 1a (poarta închisă, fără cont de automatizare): altfel e o configurare ulterioară, revenită întâi ea (Jakarinos #1293 r1 P2)
+  IF NOT EXISTS (SELECT 1 FROM public.contab_config_flux f WHERE f.id = 1 AND f.flux_nou_activ IS FALSE AND f.automat_profile_id IS NULL AND f.etalon_1a IS NOT NULL) THEN
+    RAISE EXCEPTION '20270208a revenire: contab_config_flux nu e in starea lasata de 1a (poarta deschisa sau cont de automatizare setat); nimic schimbat';
+  END IF;
   IF EXISTS (SELECT 1 FROM public.contab_expert_linii l WHERE l.venit <> round(l.venit, 2) OR l.cheltuiala <> round(l.cheltuiala, 2))
      OR EXISTS (SELECT 1 FROM public.contab_expert_importuri i WHERE i.total_venit <> round(i.total_venit, 2) OR i.total_cheltuiala <> round(i.total_cheltuiala, 2)) THEN
     RAISE EXCEPTION '20270208a revenire: sume cu mai mult de 2 zecimale (nu incap in numeric(14,2)); nimic schimbat';
@@ -187,6 +195,7 @@ DROP FUNCTION public.contab_expert_citire();
 DROP FUNCTION public.contab_expert_drept(uuid, text);
 DROP FUNCTION public.contab_expert_apelant();
 DELETE FROM public.app_modules WHERE key IN ('financiar.contab_propune', 'financiar.contab_activeaza', 'financiar.contab_mapare');
+DELETE FROM storage.buckets WHERE id = 'contabilitate';
 REVOKE ALL ON SCHEMA public FROM contab_owner;
 REVOKE contab_owner FROM postgres;
 DROP ROLE contab_owner;
@@ -202,6 +211,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgname LIKE 'trg\_contab\_%')
      OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname LIKE 'contab\_%')
      OR EXISTS (SELECT 1 FROM public.app_modules m WHERE m.key LIKE 'financiar.contab\_%')
+     OR EXISTS (SELECT 1 FROM storage.buckets b WHERE b.id = 'contabilitate')
      OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contab_expert_importuri') <> 10
      OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contab_expert_linii') <> 15
      OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.contab_expert_linii'::regclass AND a.attname = 'venit' AND format_type(a.atttypid, a.atttypmod) = 'numeric(14,2)')

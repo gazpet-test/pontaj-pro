@@ -66,12 +66,12 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM (VALUES
           -- >>> AMPRENTE 1A (verificate de scripts/pglite/test_contab_expert_local.mjs pe textul 20270208a)
-          ('public.contab_expert_garda_op()', '33072ecfcdb04ff3d75b6bf82125f69c'),
+          ('public.contab_expert_garda_op()', '7104b1ceef4f55f927f8d60ed7233944'),
           ('public.contab_expert_refuz()', '7a7d7f4218bd0546abefad95accfcd5a'),
           ('public.contab_expert_citire()', 'a16e722509fe8a78432d97d50e3139a5'),
           ('public.contab_expert_citire_persoane()', '3992a8415f0bd8fdee176574c1821fcc'),
           ('public.contab_expert_flux_activ()', 'ba0d1306e5763d0a0c6229aff8a56f5d'),
-          ('public.contab_expert_importuri_garda()', '2418b64458ed397b032bd7f1b57b2a47')
+          ('public.contab_expert_importuri_garda()', '7879efdf75ce93ceaf7754f2dd4d388a')
           -- <<< AMPRENTE 1A
         ) a(semnatura, amprenta) LEFT JOIN pg_proc p ON p.oid = to_regprocedure(a.semnatura)
         WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM a.amprenta OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']) THEN
@@ -102,12 +102,21 @@ DECLARE v_n bigint; v_np bigint;
 BEGIN
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
   RAISE NOTICE '20270208b: tabelele tinta obtinute la % ms de la BEGIN (NOWAIT)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
-  -- ANTI-DRIFT: exact un import, iulie 2026, fără coloanele noi completate (nimic creat de v12 după etalon, nimic de la fluxul nou)
+  -- ANTI-DRIFT: exact un import, iulie 2026, fără coloanele noi completate, ȘI inventarul (identitatea importului + amprenta datelor lui) = ETALONUL înghețat de 1a
+  -- în contab_config_flux.etalon_1a (nimic creat / recreat de v12 după etalon, nimic de la fluxul nou; Jakarinos #1293 r1 P1.6)
   SELECT count(*) INTO v_n FROM public.contab_expert_importuri;
   IF v_n <> 1 OR NOT EXISTS (SELECT 1 FROM public.contab_expert_importuri i WHERE i.luna = DATE '2026-07-01' AND i.stare IS NULL AND i.sursa IS NULL AND i.varianta IS NULL AND i.cerere_id IS NULL AND i.nr_linii > 0)
      OR EXISTS (SELECT 1 FROM public.contab_expert_linii l WHERE l.sursa_id IS NOT NULL OR l.hash_linie IS NOT NULL)
      OR (SELECT count(*) FROM public.contab_expert_linii_sursa) + (SELECT count(*) FROM public.contab_expert_linii_persoane) + (SELECT count(*) FROM public.contab_expert_derogari) <> 0 THEN
     RAISE EXCEPTION '20270208b: ANTI_DRIFT: inventarul contab_expert_importuri nu e etalonul (exact iulie 2026, neatinsa) sau exista date ale fluxului nou (% importuri); review explicit, nimic schimbat', v_n;
+  END IF;
+  IF (SELECT f.etalon_1a FROM public.contab_config_flux f WHERE f.id = 1) IS DISTINCT FROM
+     (SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i) || ':' || md5(
+       (SELECT coalesce(string_agg(i.id || ':' || i.luna::text || ':' || coalesce(i.nr_linii::text, '-') || ':' || coalesce(i.total_venit::numeric(14,2)::text, '-') || ':' || coalesce(i.total_cheltuiala::numeric(14,2)::text, '-'), '|' ORDER BY i.id), '')
+          FROM public.contab_expert_importuri i)
+       || '#' || (SELECT coalesce(string_agg(l.id || ':' || l.import_id || ':' || coalesce(l.nr_crt::text, '-') || ':' || l.venit::numeric(14,2)::text || ':' || l.cheltuiala::numeric(14,2)::text || ':' || coalesce(l.cont, '-') || ':' || coalesce(l.santier_text, '-') || ':' || coalesce(l.persoana_nume, '-'), '|' ORDER BY l.id), '')
+          FROM public.contab_expert_linii l)) THEN
+    RAISE EXCEPTION '20270208b: ANTI_DRIFT: importul legacy sau liniile lui nu mai sunt cele inghetate de 1a (etalon_1a: identitate / continut diferit); review explicit, nimic schimbat';
   END IF;
   -- etalonul iulie: numărul de linii, sumele, numele (recomparat în $post$: identic, cu numele mutate 1:1)
   SELECT count(*) INTO v_np FROM public.contab_expert_linii l WHERE l.persoana_nume IS NOT NULL;

@@ -463,6 +463,74 @@ console.log('2. comportament: drepturi, staging, sigilare, derogări, activare, 
   await db.close()
 }
 
+console.log('2a. corecturile din review-ul r1 (#1293): marcaj lipsă / gol, ștergerea clasificării, manifest / lot cu chei lipsă, ANTI-DRIFT pe identitate, revenirea 1a cu automat, textul lock-urilor')
+{
+  const db = await bazaNoua()
+  // P1.1: postgres (proprietarul) FĂRĂ marcaj sau cu marcaj gol: INSERT, UPDATE în procesare (metadate, aceeași stare), tranziții → 42501, nimic scris
+  const c = await creeaza(db, 'PROP', CER(1), '2026-10-01', 'intermediar', '2026-10-22', PATH('10'), SHA_A)
+  const id = c.c.import_id
+  const rele = []
+  for (const marcaj of [null, '']) {
+    for (const sql of [`INSERT INTO public.contab_expert_importuri (luna, societate, moneda, varianta, perioada_de, perioada_pana, stare, sursa, cerere_id, cerere_payload_hash, sha256_fisier, parser_versiune, reguli_versiune, propus_de, regim_venit, storage_path, fisier_nume) VALUES ('2026-11-01', 'GAZPET', 'RON', 'final', '2026-11-01', '2026-11-30', 'procesare', 'upload', '${CER(99)}', repeat('0', 64), repeat('0', 64), 'x', 'r1', '${U.PROP}', 'erp', '${PATH('11')}', 'x.xlsx')`,
+      `UPDATE public.contab_expert_importuri SET fisier_nume = 'alt.xlsx' WHERE id = ${id}`, `UPDATE public.contab_expert_importuri SET importat_la = now() - interval '3 hours' WHERE id = ${id}`,
+      `UPDATE public.contab_expert_importuri SET stare = 'propus', snapshot_hash = repeat('0', 64), config_versiune_id = 1, sigilat_la = now() WHERE id = ${id}`,
+      `UPDATE public.contab_expert_importuri SET stare = 'invalid', invalid_motiv = 'x', invalidat_de_tehnic = 'edge:x' WHERE id = ${id}`]) {
+      await db.exec('BEGIN'); if (marcaj !== null) await db.exec(`SELECT set_config('contab.op', '${marcaj}', true)`)
+      try { await db.query(sql); rele.push(`a trecut (marcaj ${JSON.stringify(marcaj)}): ` + sql.slice(0, 60)) } catch (e) { if (e.code !== '42501') rele.push(e.code + ': ' + sql.slice(0, 60)) }
+      await db.exec('ROLLBACK')
+    }
+  }
+  ok(rele.length === 0, 'P1.1: postgres fără marcaj / cu marcaj gol nu poate insera, nici scrie un import în procesare (metadate sau tranziții): toate 42501' + (rele.length ? ' | ' + rele.join(' | ') : ''))
+  // P1.2: scoaterea unei clasificări (p_clasa NULL) șterge rândul, iar versiunea nouă nu îl mai conține
+  const v0 = (await pg(db, `SELECT count(*)::int n FROM public.contab_cont_clasificare WHERE prefix = '471'`)).c
+  const sc = await rpcAuth(db, 'ACT', "SELECT public.contab_clasif_seteaza('471', 'oricare', NULL, 'scos') c")
+  const v1 = (await pg(db, `SELECT count(*)::int n FROM public.contab_cont_clasificare WHERE prefix = '471'`)).c
+  const ver = (await pg(db, `SELECT v.clasif FROM public.contab_config_versiuni v WHERE v.id = ${sc.c?.versiune_id}`)).c
+  ok(v0 === 1 && sc.c?.ok === true && v1 === 0 && Array.isArray(ver) && !ver.some(e => e.prefix === '471') && ver.length === 10, 'P1.2: clasif_seteaza cu clasa NULL șterge rândul 471 (1 → 0) și versiunea nouă are 10 rânduri, fără 471')
+  ok((await rpcAuth(db, 'ACT', "SELECT public.contab_clasif_seteaza('471', 'oricare', 'avans', 'inapoi') c")).c?.ok === true && (await pg(db, `SELECT count(*)::int n FROM public.contab_cont_clasificare WHERE prefix = '471'`)).c === 1, 'P1.2: repunerea 471 → 1 rând')
+  // P1.3: manifestul cu randuri = {} / total_general = {} / cheie imbricată lipsă → INVALID comis; lotul cu chei lipsă → RAND_INVALID, nimic scris
+  const lotRau = [[{ nr_crt: 1, document_data: '2026-10-02', cont: '628' }, 'rand_fizic lipsa'], [{ rand_fizic: 3, nr_crt: 1, cont: '628' }, 'document_data lipsa'],
+    [{ rand_fizic: 3, nr_crt: 1, document_data: '2026-10-02' }, 'cont lipsa'], [{ rand_fizic: 3, nr_crt: null, document_data: '2026-10-02', cont: '628' }, 'nr_crt lipsa'], [{ rand_fizic: '3', nr_crt: 1, document_data: '2026-10-02', cont: '628' }, 'rand_fizic invalid']]
+  const lr = []
+  for (const [x, m] of lotRau) { const r = await adauga(db, 'PROP', id, [x]); if (cod(r) !== 'RAND_INVALID' || !(r.c.mesaj || '').startsWith(m)) lr.push(m + ' → ' + JSON.stringify(r.c || r).slice(0, 80)) }
+  ok(lr.length === 0 && (await pg(db, `SELECT count(*)::int n FROM public.contab_expert_linii_sursa WHERE import_id = ${id}`)).c === 0, 'P1.3: lotul cu chei lipsă / null / tip greșit = RAND_INVALID cu mesajul exact, nimic scris' + (lr.length ? ' | ' + lr.join(' | ') : ''))
+  await adauga(db, 'PROP', id, [rand(3)])
+  let nCer = 30
+  for (const [et, m, prob] of [['randuri = {}', manifest(1, '100', '0', { randuri: {} }), 'randuri.antet lipsa'], ['total_general = {}', manifest(1, '100', '0', { total_general: {}, randuri: { antet: 2, detaliu: 1, subtotal: 0, total_general: 1, gol: 0, necunoscut: 0 } }), 'total_general.venit lipsa'],
+    ['randuri fără necunoscut', manifest(1, '100', '0', { randuri: { antet: 2, detaliu: 1, subtotal: 0, total_general: 0, gol: 0 } }), 'randuri.necunoscut lipsa'], ['suma_chelt null', manifest(1, null), 'suma_chelt nu e text zecimal'],
+    ['total_general cu chelt număr', manifest(1, '100', '0', { total_general: { venit: '0', chelt: 100 }, randuri: { antet: 2, detaliu: 1, subtotal: 0, total_general: 1, gol: 0, necunoscut: 0 } }), 'total_general.chelt lipsa sau nu e text zecimal']]) {
+    const sh = String(nCer).repeat(64).slice(0, 64)   // sha distinct pe caz (importul `id` cu SHA_A e încă în procesare → același sha ar fi FISIER_DUPLICAT)
+    const cx = await creeaza(db, 'PROP', CER(nCer++), '2026-10-01', 'intermediar', '2026-10-22', PATH('10'), sh)
+    await adauga(db, 'PROP', cx.c.import_id, [rand(3)])
+    const r = await sigileaza(db, 'PROP', cx.c.import_id, { ...m, sha256_fisier: sh })
+    ok(cod(r) === 'INVALID' && JSON.stringify(r.c?.probleme || '').includes(prob) && (await pg(db, `SELECT stare s FROM public.contab_expert_importuri WHERE id = ${cx.c.import_id}`)).c === 'invalid'
+      && (await pg(db, `SELECT count(*)::int n FROM public.contab_expert_linii WHERE import_id = ${cx.c.import_id}`)).c === 0, `P1.3: manifest ${et} → INVALID (${prob}), comis, fără snapshot: ` + JSON.stringify(r.c || r).slice(0, 160))
+  }
+  await db.close()
+  // P1.6: după 1a, importul legacy e înlocuit cu altul din aceeași lună (alt id, același conținut) → 1b refuză pe etalon_1a
+  const d2 = await PGlite.create(); await d2.exec(SCHELET); await d2.exec(DATE); await livreaza(d2, MA, { nume: NA })
+  await d2.exec(`DELETE FROM public.contab_expert_linii; DELETE FROM public.contab_expert_importuri;
+    INSERT INTO public.contab_expert_importuri (luna, fisier_nume, storage_path, nr_linii, total_venit, total_cheltuiala, importat_de) VALUES ('2026-07-01', 'iulie.xlsx', 'contab/iulie.xlsx', 3, 100.50, 60.25, '${U.OWNER}');`)
+  const s2 = await stare(d2)
+  const rb = await livreaza(d2, MB, { nume: NB })
+  ok(!rb.ok && /ANTI_DRIFT/.test(rb.eroare) && await stare(d2) === s2, 'P1.6: importul legacy recreat (alt id, aceeași lună) = ANTI_DRIFT, nimic schimbat: ' + (rb.eroare || '').slice(0, 120))
+  await d2.close()
+  // P2: revenirea 1a cu contul de automatizare setat (configurare ulterioară) = refuz
+  const d3 = await PGlite.create(); await d3.exec(SCHELET); await d3.exec(DATE); await livreaza(d3, MA, { nume: NA })
+  await d3.exec(`UPDATE public.contab_config_flux SET automat_profile_id = '${U.AUTO}' WHERE id = 1`)
+  const s3 = await stare(d3)
+  const ra = await revino(d3, RA, { nume: NA + '_ROLLBACK' })
+  ok(!ra.ok && /cont de automatizare setat/.test(ra.eroare) && await stare(d3) === s3, 'P2: revenirea 1a cu automat_profile_id setat = refuz, nimic schimbat')
+  await d3.close()
+  // P1.4 / P1.5 (concurență — nu se poate proba pe o conexiune): forma textului verificată; proba cu două sesiuni o face coordonatorul pe clonă
+  const adaugaTxt = corpFn(MA, 'contab_expert_intern_adauga_sursa'), sigTxt = corpFn(MA, 'contab_expert_intern_sigileaza')
+  ok(adaugaTxt.includes('WHERE i.id = p_import_id FOR UPDATE;') && !adaugaTxt.includes('FOR SHARE') && adaugaTxt.indexOf("public.contab_expert_drept(p_actor, 'propune')", adaugaTxt.indexOf('FOR UPDATE;')) > 0
+    && adaugaTxt.includes("ORDER BY (e.x ->> 'rand_fizic')::integer LOOP"), 'P1.4 / P1.5: adauga_sursa: FOR UPDATE pe părinte (loturile se serializează), dreptul reverificat după lock, inserarea în ordinea rand_fizic')
+  ok(sigTxt.indexOf("public.contab_expert_drept(p_actor, 'propune')", sigTxt.indexOf('FOR UPDATE;')) > 0, 'P1.4: sigileaza: dreptul reverificat după FOR UPDATE')
+  const creTxt = corpFn(MA, 'contab_expert_intern_creeaza'), tenTxt = corpFn(MA, 'contab_expert_intern_tentativa')
+  ok(creTxt.includes('ON CONFLICT (cerere_id) DO NOTHING') && tenTxt.includes('ON CONFLICT (cerere_id) DO NOTHING') && tenTxt.includes('EXCEPTION WHEN unique_violation THEN'), 'P2: cheia cererii prin INSERT … ON CONFLICT DO NOTHING + recitire (creeaza, tentativa)')
+}
+
 console.log('2b. dry-run-ul de pe clonă (supabase/tests/20270208b_…_dryrun.sql): toate blocurile OK, ROLLBACK, nimic rămas')
 {
   const db = await bazaNoua({ drepturi: false })
@@ -571,7 +639,7 @@ for (const [et, orig, din, in_, asteptat] of MUTANTI) {
     const db = await PGlite.create(); await db.exec(SCHELET); await db.exec(DATE); await livreaza(db, MA, { nume: NA })
     await db.exec(`INSERT INTO public.contab_expert_importuri (luna, fisier_nume, nr_linii) VALUES ('2026-08-01', 'drift.xlsx', 1)`)
     const r = await livreaza(db, mutant, { nume: NB })
-    ok(!r.ok && !/ANTI_DRIFT/.test(r.eroare || ''), `${et}: mutantul trece de ANTI-DRIFT, dar migrarea tot pică (etalonul cere un singur import): ${(r.eroare || 'A TRECUT').slice(0, 80)}`)
+    ok(!r.ok && /etalon_1a/.test(r.eroare || ''), `${et}: mutantul trece de numărătoare, dar îl prinde etalonul înghețat de 1a (etalon_1a): ${(r.eroare || 'A TRECUT').slice(0, 100)}`)
     await db.close(); continue
   }
   // migrarea mutantă + 1b, apoi scenariul care ar fi dat codul așteptat în original
