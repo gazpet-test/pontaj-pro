@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR } from './ocrOrfaniPropuneri.js'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR, interpreteazaSondaOcr, raspunsDoarPropunere, VERSIUNE_OCR_MINIMA } from './ocrOrfaniPropuneri.js'
+
+const radacina = fileURLToPath(new URL('../../', import.meta.url))
+const citeste = p => readFileSync(radacina + p, 'utf8')
 
 // răspunsul edge-ului v6 (doar propunere) pentru un lot
 const lotV6 = {
@@ -60,6 +65,56 @@ describe('lotFaraProgres', () => {
     expect(lotFaraProgres(lotV5)).toBe(false)
     expect(lotFaraProgres(null)).toBe(false)
     expect(lotFaraProgres({ summary: { total: 1 } })).toBe(false)
+  })
+})
+
+describe('interpreteazaSondaOcr (poarta de versiune a edge-ului)', () => {
+  it('v6: 200 + contract → ok', () => {
+    expect(interpreteazaSondaOcr(200, { versiune: 6, doar_propunere: true })).toEqual({ stare: 'ok', versiune: 6 })
+    expect(interpreteazaSondaOcr('200', { versiune: 7, doar_propunere: true }).stare).toBe('ok')
+  })
+  it('v5 (poarta): 401 / 403 → vechi (butonul rămâne dezactivat)', () => {
+    expect(interpreteazaSondaOcr(401, { error: 'Neautorizat' }).stare).toBe('vechi')
+    expect(interpreteazaSondaOcr(403, null).stare).toBe('vechi')
+  })
+  it('200 fără contract sau cu versiune mică → vechi; alte stări → eroare', () => {
+    expect(interpreteazaSondaOcr(200, {}).stare).toBe('vechi')
+    expect(interpreteazaSondaOcr(200, { versiune: 5, doar_propunere: true }).stare).toBe('vechi')
+    expect(interpreteazaSondaOcr(200, { versiune: 6, doar_propunere: 'da' }).stare).toBe('vechi')
+    expect(interpreteazaSondaOcr(200, null).stare).toBe('vechi')
+    expect(interpreteazaSondaOcr(500, null).stare).toBe('eroare')
+    expect(interpreteazaSondaOcr(undefined, null).stare).toBe('eroare')
+  })
+  it('versiunea minimă cerută de ecran = cea exportată de handler.ts (paritate textuală)', () => {
+    const h = citeste('supabase/functions/detect_plate_orphan_msgs/handler.ts')
+    const m = /export const VERSIUNE = (\d+)/.exec(h)
+    expect(m).not.toBeNull()
+    expect(Number(m[1])).toBe(VERSIUNE_OCR_MINIMA)
+  })
+})
+
+describe('raspunsDoarPropunere (a doua plasă, pe fiecare lot)', () => {
+  it('acceptă doar meta.doar_propunere === true cu versiune ≥ minimă', () => {
+    expect(raspunsDoarPropunere(lotV6)).toBe(true)
+    expect(raspunsDoarPropunere(lotV5)).toBe(false)
+    expect(raspunsDoarPropunere({ meta: { doar_propunere: true, versiune: 5 } })).toBe(false)
+    expect(raspunsDoarPropunere({ meta: { doar_propunere: 'true', versiune: 6 } })).toBe(false)
+    expect(raspunsDoarPropunere(null)).toBe(false)
+    expect(raspunsDoarPropunere({ summary: { total: 0 } })).toBe(false)
+  })
+})
+
+describe('paritate L19: lista deciziilor OCR manuale e aceeași în edge și în ecran', () => {
+  it('OCR_DECIZII_MANUALE identic în handler.ts și ImportWhatsAppModal.jsx', () => {
+    const lista = text => {
+      const m = /OCR_DECIZII_MANUALE = \[([^\]]*)\]/.exec(text)
+      expect(m).not.toBeNull()
+      return m[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean).sort()
+    }
+    const edge = lista(citeste('supabase/functions/detect_plate_orphan_msgs/handler.ts'))
+    const ecran = lista(citeste('src/ImportWhatsAppModal.jsx'))
+    expect(edge).toEqual(['accepted_manual', 'rejected_manual'])
+    expect(ecran).toEqual(edge)
   })
 })
 

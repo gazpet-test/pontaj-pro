@@ -11,7 +11,7 @@
 //   - Plate detection se face ulterior cu Vision OCR (Edge Function separată)
 
 import { matchWhatsAppUnic, rezultatPoza } from './lib/logisticaPrB.js'
-import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR } from './lib/ocrOrfaniPropuneri.js'
+import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR, interpreteazaSondaOcr, raspunsDoarPropunere } from './lib/ocrOrfaniPropuneri.js'
 import { useState, useRef, useMemo, useCallback, useEffect } from 'react'
 import { supabase } from './lib/supabase.js'
 import JSZip from 'jszip'
@@ -398,6 +398,10 @@ export default function ImportWhatsAppModal({
   const [aiProgress, setAiProgress] = useState('')
   const [aiResults, setAiResults] = useState(null)  // { total, plates_detected, matched, cost_usd, batches }
   const [pendingPlateCount, setPendingPlateCount] = useState(0)  // câte mesaje pending în BD (refresh la step 4)
+  // 06.12.2026: contractul edge-ului OCR (sonda GET): 'verific' | 'ok' | 'vechi' | 'eroare' — butonul AI pornește doar pe 'ok'
+  const [ocrEdge, setOcrEdge] = useState({ stare: 'verific' })
+  const montatRef = useRef(true)  // oprirea buclei OCR la închiderea modalului (L24)
+  useEffect(() => { montatRef.current = true; return () => { montatRef.current = false } }, [])
   const fileInputRef = useRef(null)
   
   // Drag&drop handlers
@@ -852,6 +856,8 @@ export default function ImportWhatsAppModal({
   // (poză, autor, șantier, ocr_status rămân neatinse); scrie pe mesaj plăcuța + încrederea + alimentarea candidată (status 'ambig').
   // Confirmarea / atașarea de către un om = felia F4 din docs/logistica/IMPORT_MOTORINA_V2.md. Aici doar arătăm propunerile.
   const processOrphansWithAI = useCallback(async () => {
+    // Sonda de versiune e poarta: un edge vechi (v5) ar atașa automat poze / șantiere sub promisiunea „nimic atașat” (review r1, P1).
+    if (ocrEdge.stare !== 'ok') { showToast('OCR-ul nu pornește: funcția de pe server nu e încă versiunea „doar propunere”.', 'warn'); return }
     setAiProcessing(true)
     setAiProgress('🤖 Pornesc Vision OCR...')
 
@@ -859,26 +865,34 @@ export default function ImportWhatsAppModal({
     let batchNr = 0
 
     try {
-      while (true) {
+      while (montatRef.current) {
         batchNr++
         setAiProgress(`🤖 Batch ${batchNr} - procesez (max 30 mesaje per batch)...`)
-        
+
         const t0 = Date.now()
         const { data, error } = await supabase.functions.invoke('detect_plate_orphan_msgs')
         const dt = ((Date.now() - t0) / 1000).toFixed(1)
-        
+        if (!montatRef.current) return
+
         if (error) {
           console.error('Eroare Edge Function:', error)
           setAiProgress(`❌ Eroare batch ${batchNr}: ${error.message || 'unknown'}`)
           break
         }
-        
+
+        // a doua plasă: răspunsul însuși trebuie să poarte contractul „doar propunere”; altfel ne oprim (fără să mai chemăm o dată)
+        if (!raspunsDoarPropunere(data)) {
+          setAiProgress(`❌ Răspunsul funcției nu declară contractul „doar propunere” — m-am oprit după lotul ${batchNr}. Verifică versiunea publicată.`)
+          showToast('OCR oprit: funcția de pe server nu e versiunea „doar propunere”.', 'error')
+          setOcrEdge({ stare: 'vechi', detaliu: 'răspunsul nu declară contractul „doar propunere”' })
+          break
+        }
+
         if (!data?.summary?.total || data.summary.total === 0) {
           setAiProgress(`✅ Gata - nu mai sunt mesaje orfane de procesat`)
           break
         }
-        
-        // v6 raportează `propuse` + `stare` pe fiecare mesaj; un edge mai vechi (încă neredeployat) nu are cheile → 0, nu NaN
+
         rezumat = acumuleazaLotOcr(rezumat, data)
 
         setAiProgress(
@@ -901,14 +915,16 @@ export default function ImportWhatsAppModal({
         }
       }
       
+      if (!montatRef.current) return
       setAiResults({ ...rezumat, batches: batchNr })
 
-      // Refresh count pending plate (probabil 0 acum)
+      // Recitirea cozii din BD = adevărul (o eroare de transport nu dovedește că scrierea n-a avut loc, L05)
       const { count, error: countErr } = await supabase
         .from('whatsapp_messages_processed')
         .select('id', { count: 'exact', head: true })
         .eq('status', 'pending_plate_detection')
         .is('plate_detected', null)
+      if (!montatRef.current) return
       if (countErr) showToast('Nu am putut reciti coada OCR: ' + countErr.message, 'warn')
       else setPendingPlateCount(count || 0)
 
@@ -920,14 +936,16 @@ export default function ImportWhatsAppModal({
       )
     } catch (e) {
       console.error('Eroare procesare AI:', e)
+      if (!montatRef.current) return
       setAiProgress(`❌ Eroare: ${e.message || String(e)}`)
       showToast('Eroare procesare AI: ' + (e.message || String(e)), 'error')
     } finally {
-      setAiProcessing(false)
+      if (montatRef.current) setAiProcessing(false)
     }
-  }, [showToast])
+  }, [showToast, ocrEdge.stare])
 
   // 26.05.2026: La intrare în Step 3 sau Step 4, fac count pending pentru a afișa butonul AI cu badge corect
+  // 06.12.2026: + sonda de versiune a edge-ului OCR (GET fără Authorization: v6 → 200 + contract, v5 → 401, zero cost pe ambele)
   useEffect(() => {
     if (step !== 3 && step !== 4) return
     let cancelled = false
@@ -938,6 +956,20 @@ export default function ImportWhatsAppModal({
         .eq('status', 'pending_plate_detection')
         .is('plate_detected', null)
       if (!cancelled) setPendingPlateCount(count || 0)
+    })()
+    ;(async () => {
+      let rez
+      try {
+        const r = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/detect_plate_orphan_msgs`, {
+          method: 'GET', headers: { apikey: import.meta.env.VITE_SUPABASE_ANON_KEY },
+        })
+        let corp = null
+        try { corp = await r.json() } catch { corp = null }
+        rez = interpreteazaSondaOcr(r.status, corp)
+      } catch (e) {
+        rez = { stare: 'eroare', detaliu: e?.message || 'rețea' }
+      }
+      if (!cancelled) setOcrEdge(rez)
     })()
     return () => { cancelled = true }
   }, [step])
@@ -1541,16 +1573,26 @@ export default function ImportWhatsAppModal({
                       <br/>
                       Estimat: ~${(pendingPlateCount * 0.0035).toFixed(2)} cost · ~{Math.ceil(pendingPlateCount/30)*30}sec timp.
                     </div>
-                    <button 
-                      onClick={processOrphansWithAI} 
-                      disabled={aiProcessing}
+                    {/* 06.12.2026: butonul pornește doar dacă sonda confirmă edge-ul „doar propunere” (altfel v5 ar atașa automat) */}
+                    {ocrEdge.stare !== 'ok' && (
+                      <div style={{marginBottom:10, padding:'8px 12px', borderRadius:8, fontSize:11, textAlign:'left',
+                        background: ocrEdge.stare === 'verific' ? G.bg : G.red+'22', border:`1px solid ${ocrEdge.stare === 'verific' ? G.border : G.red}`,
+                        color: ocrEdge.stare === 'verific' ? G.muted : G.red}}>
+                        {ocrEdge.stare === 'verific'
+                          ? '⏳ Verific versiunea funcției OCR de pe server...'
+                          : `⛔ OCR-ul e dezactivat: ${ocrEdge.detaliu || 'funcția de pe server nu e versiunea „doar propunere”'}. Nimic nu s-a rulat.`}
+                      </div>
+                    )}
+                    <button
+                      onClick={processOrphansWithAI}
+                      disabled={aiProcessing || ocrEdge.stare !== 'ok'}
                       style={{
-                        padding:'12px 28px', 
-                        background: aiProcessing ? G.dim : G.purple, 
+                        padding:'12px 28px',
+                        background: aiProcessing || ocrEdge.stare !== 'ok' ? G.dim : G.purple,
                         color:'#fff',
                         border:'none', borderRadius:10, fontSize:14, fontWeight:800,
-                        cursor: aiProcessing ? 'wait' : 'pointer',
-                        boxShadow: aiProcessing ? 'none' : `0 4px 12px ${G.purple}55`,
+                        cursor: aiProcessing ? 'wait' : ocrEdge.stare !== 'ok' ? 'not-allowed' : 'pointer',
+                        boxShadow: aiProcessing || ocrEdge.stare !== 'ok' ? 'none' : `0 4px 12px ${G.purple}55`,
                       }}>
                       {aiProcessing ? '⏳ Procesez...' : `🤖 Identifică plăcuțele cu AI (${pendingPlateCount})`}
                     </button>

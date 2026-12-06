@@ -138,15 +138,19 @@ function extractJson(raw: string): Record<string, unknown> | null {
   }
 }
 
-// v6: schema răspunsului AI (L21): placuta = text nevid sau null; confidence = număr finit în [0, 1]. Orice altceva = null (parse_failed).
+// v6: schema răspunsului AI (L21), strictă: cheia `placuta` OBLIGATORIE (null sau text nevid), cheia `confidence` OBLIGATORIE (număr finit în
+// [0, 1]; textul numeric e acceptat). Orice lipsă / alt tip = null → parse_failed (rândul primește FAILED, nu „nicio plăcuță” — lipsa rezultatului nu
+// devine rezultat negativ; review r1).
 export function valideazaRaspunsPlacuta(parsed: Record<string, unknown> | null): { placuta: string | null; confidence: number; notes: string } | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  if (!Object.hasOwn(parsed, 'placuta') || !Object.hasOwn(parsed, 'confidence')) return null
   const p = parsed.placuta
-  if (p !== null && p !== undefined && typeof p !== 'string') return null
-  const placuta = typeof p === 'string' && p.trim() ? p.trim() : null
+  if (p !== null && (typeof p !== 'string' || !p.trim())) return null
+  const placuta = typeof p === 'string' ? p.trim() : null
   const c = parsed.confidence
-  const confidence = c === undefined || c === null ? 0 : Number(c)
-  if (typeof c === 'boolean' || typeof c === 'object' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) return null
+  if (typeof c !== 'number' && !(typeof c === 'string' && c.trim())) return null
+  const confidence = Number(c)
+  if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) return null
   const notes = typeof parsed.notes === 'string' ? parsed.notes.slice(0, 300) : ''
   return { placuta, confidence, notes }
 }
@@ -156,29 +160,40 @@ export function normalizePlate(p: string | null): string {
   return p.toUpperCase().replace(/[\s\-\.]+/g, '')
 }
 
+// v6 (r2, L17): ziua calendaristică în fusul României, nu UTC (un mesaj de la 00:30 ora locală e „azi”, nu „ieri”). Format AAAA-LL-ZZ.
+const FUS = 'Europe/Bucharest'
+const fmtZi = new Intl.DateTimeFormat('en-CA', { timeZone: FUS, year: 'numeric', month: '2-digit', day: '2-digit' })
+export function ziLocala(d: Date): string {
+  return fmtZi.format(d)  // en-CA = AAAA-LL-ZZ
+}
+function ziUtcMs(zi: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(zi)
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null
+}
+
 // v6: alegerea candidatei dintre alimentările fără șantier ale vehiculului din fereastră. Pură (testabilă fără BD).
 //  - cu dovadă (poză sau decizie OCR manuală) sau ocupate (referite de alt mesaj) → nu se propun, doar se numără;
-//  - dintre restul, cea mai apropiată de ziua mesajului (zile calendaristice între data_alimentare și ziua mesajului);
-//  - mai multe la aceeași distanță minimă → `candidati_echivalenti` > 1 și NICIO candidată (omul alege).
+//  - dintre restul, cea mai apropiată de ziua mesajului (zile calendaristice, ziua mesajului în fusul României);
+//  - mai multe la aceeași distanță minimă → `candidati_echivalenti` > 1 și NICIO candidată (omul alege);
+//  - lista trunchiată (≥ MAX_CANDIDATE rânduri citite) → NICIO candidată (nu știm dacă cea mai apropiată a fost citită; L12/L23).
 export type Candidata = { id: number; data_alimentare: string; cantitate_litri?: number | string | null
   whatsapp_poza_path?: string | null; ocr_status?: string | null }
 export type Alegere = {
   candidata: { id: number; data_alimentare: string; cantitate_litri: number | null; distanta_zile: number } | null
-  candidati: number; candidati_cu_dovada: number; candidati_ocupati: number; candidati_echivalenti: number
+  candidati: number; candidati_cu_dovada: number; candidati_ocupati: number; candidati_echivalenti: number; candidati_trunchiat: boolean
 }
-export function alegeCandidata(msgDt: Date, randuri: Candidata[], ocupate: Set<number>): Alegere {
-  const ziMsg = Date.UTC(msgDt.getUTCFullYear(), msgDt.getUTCMonth(), msgDt.getUTCDate())
-  const rez: Alegere = { candidata: null, candidati: randuri.length, candidati_cu_dovada: 0, candidati_ocupati: 0, candidati_echivalenti: 0 }
+export function alegeCandidata(msgDt: Date, randuri: Candidata[], ocupate: Set<number>, trunchiat = false): Alegere {
+  const ziMsg = ziUtcMs(ziLocala(msgDt)) as number
+  const rez: Alegere = { candidata: null, candidati: randuri.length, candidati_cu_dovada: 0, candidati_ocupati: 0, candidati_echivalenti: 0, candidati_trunchiat: trunchiat }
   const libere: { r: Candidata; d: number }[] = []
   for (const r of randuri) {
     if (r.whatsapp_poza_path || OCR_DECIZII_MANUALE.includes(r.ocr_status || '')) { rez.candidati_cu_dovada++; continue }
     if (ocupate.has(Number(r.id))) { rez.candidati_ocupati++; continue }
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(r.data_alimentare || ''))
-    if (!m) continue  // dată nereprezentabilă: nu e candidată (nu ghicim)
-    const zi = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    const zi = ziUtcMs(String(r.data_alimentare || '').slice(0, 10))
+    if (zi === null) continue  // dată nereprezentabilă: nu e candidată (nu ghicim)
     libere.push({ r, d: Math.abs(Math.round((zi - ziMsg) / 86400000)) })
   }
-  if (!libere.length) return rez
+  if (!libere.length || trunchiat) return rez
   const dMin = Math.min(...libere.map(x => x.d))
   const laMin = libere.filter(x => x.d === dMin).sort((a, b) => Number(a.r.id) - Number(b.r.id))
   rez.candidati_echivalenti = laMin.length
@@ -210,14 +225,32 @@ export interface ResultItem {
   // compatibilitate cu ecranul vechi: nimic nu se mai atașează, deci rămâne mereu null
   matched_alim_id: null
   alimentare_candidata: Alegere['candidata'] | null
-  candidati?: number; candidati_cu_dovada?: number; candidati_ocupati?: number; candidati_echivalenti?: number
+  candidati?: number; candidati_cu_dovada?: number; candidati_ocupati?: number; candidati_echivalenti?: number; candidati_trunchiat?: boolean
   notes?: string; error?: string
 }
 
-// faDeps = fabrica de dependențe, chemată LENEȘ: după OPTIONS și în interiorul try. Dacă inițializarea aruncă
+// v6 (r2, L10): în răspuns merg doar categorii de eroare, nu mesajele brute ale serviciilor (căi, detalii SQL); detaliul rămâne în jurnalul funcției.
+export function categorieEroare(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e)
+  if (/^Anthropic \d{3}$/.test(m)) return m
+  if (m.startsWith('Storage:') || m === 'No data') return 'descărcarea pozei a eșuat'
+  return 'eroare internă'
+}
+
+// Versiunea contractului acestui handler: ecranul o citește cu GET înainte să pornească OCR-ul (fără Authorization, fără cost), ca să nu lanseze un
+// edge vechi (v5, care atașa automat) sub promisiunea „doar propunere” (review r1, P1). v5 răspunde la același GET cu 401, deci sonda e sigură pe ambele.
+export const VERSIUNE = 6
+
+// faDeps = fabrica de dependențe, chemată LENEȘ: după OPTIONS / GET și în interiorul try. Dacă inițializarea aruncă
 // (env lipsă, client), OPTIONS rămâne 200, iar POST primește 500 JSON cu CORS (review Jakarinos r2, PR #707).
 export async function handler(req: Request, faDeps: () => Deps): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS_HEADERS })
+  // sonda de versiune: nu citește nimic, nu cheamă nimic, nu cere drept (nu dezvăluie decât numărul contractului)
+  if (req.method === 'GET') {
+    return new Response(JSON.stringify({ versiune: VERSIUNE, doar_propunere: true }), {
+      status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
+    })
+  }
 
   try {
     const deps = faDeps()
@@ -280,22 +313,23 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     console.log(`[plate-detect] START user=${acces.userId} | orphans=${orphans.length}`)
 
     // Scrierea pe mesaj: CAS pe starea de coadă (status 'pending_plate_detection' + plate_detected NULL).
-    // Întoarce 'ok' | 'conflict' (0 rânduri: alt apel l-a procesat între timp) | mesajul erorii.
-    const scrieMesaj = async (msgId: number, valori: Record<string, unknown>): Promise<'ok' | 'conflict' | string> => {
+    // Întoarce 'ok' | 'conflict' (0 rânduri: alt apel l-a procesat între timp) | 'eroare' (detaliul în jurnal, nu în răspuns — L10).
+    const scrieMesaj = async (msgId: number, valori: Record<string, unknown>): Promise<'ok' | 'conflict' | 'eroare'> => {
       const { data, error } = await supabaseService.from('whatsapp_messages_processed')
         .update(valori)
         .eq('id', msgId)
         .eq('status', STATUS_COADA)
         .is('plate_detected', null)
         .select('id')
-      if (error) return `scriere mesaj: ${error.message}`
+      if (error) { console.error(`[plate-detect] scriere mesaj #${msgId}:`, error.message); return 'eroare' }
       return Array.isArray(data) && data.length > 0 ? 'ok' : 'conflict'
     }
-    // Rezultatul scrierii pe item: starea dorită doar dacă rândul a fost chiar scris.
-    const aplica = (result: ResultItem, scris: 'ok' | 'conflict' | string, stareOk: Stare) => {
+    // Rezultatul scrierii pe item: starea dorită doar dacă rândul a fost chiar scris. O eroare de transport NU dovedește că scrierea n-a avut loc
+    // (L05): starea e „necunoscută”, iar ecranul recitește coada.
+    const aplica = (result: ResultItem, scris: 'ok' | 'conflict' | 'eroare', stareOk: Stare) => {
       if (scris === 'ok') result.stare = stareOk
-      else if (scris === 'conflict') { result.stare = 'conflict'; result.error = 'mesajul a fost procesat între timp de alt apel; nimic scris' }
-      else { result.stare = 'eroare'; result.error = scris }
+      else if (scris === 'conflict') { result.stare = 'conflict'; result.error = 'mesajul a fost procesat între timp de alt apel; nimic scris aici' }
+      else { result.stare = 'eroare'; result.error = 'scriere mesaj eșuată: stare necunoscută, se recitește coada' }
     }
 
     for (const msg of orphans) {
@@ -349,8 +383,9 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         }
 
         const msgDt = new Date(msg.msg_dt as string)
-        const dtStart = new Date(msgDt.getTime() - WINDOW_HOURS * 3600000).toISOString().slice(0, 10)
-        const dtEnd = new Date(msgDt.getTime() + WINDOW_HOURS * 3600000).toISOString().slice(0, 10)
+        // fereastra ±96 h, pe zile calendaristice în fusul României (data_alimentare e o dată, fără oră)
+        const dtStart = ziLocala(new Date(msgDt.getTime() - WINDOW_HOURS * 3600000))
+        const dtEnd = ziLocala(new Date(msgDt.getTime() + WINDOW_HOURS * 3600000))
 
         // v6: toate candidatele din fereastră (nu doar cea mai recentă), cu dovada existentă; eroarea de citire = eroare pe mesaj
         // (rămâne în coadă), nu „fără potrivire”.
@@ -364,11 +399,13 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
           .order('data_alimentare', { ascending: false })
           .limit(MAX_CANDIDATE)
         if (alimErr) {
-          result.stare = 'eroare'; result.error = `citire alimentari: ${alimErr.message}`
+          console.error(`[plate-detect] citire alimentari msg #${msg.id}:`, alimErr.message)
+          result.stare = 'eroare'; result.error = 'citirea alimentărilor a eșuat; mesajul nu a fost marcat'
           results.push(result)
           continue
         }
         const candidate = (alimRows || []) as Candidata[]
+        const trunchiat = candidate.length >= MAX_CANDIDATE
 
         if (candidate.length === 0) {
           const scris = await scrieMesaj(msg.id as number, { plate_detected: placuta, detection_confidence: confidence, status: 'no_match' })
@@ -387,28 +424,32 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
           .in('alimentare_id', ids)
           .neq('id', msg.id as number)
         if (refErr) {
-          result.stare = 'eroare'; result.error = `citire referinte: ${refErr.message}`
+          console.error(`[plate-detect] citire referinte msg #${msg.id}:`, refErr.message)
+          result.stare = 'eroare'; result.error = 'citirea referințelor a eșuat; mesajul nu a fost marcat'
           results.push(result)
           continue
         }
         const ocupate = new Set<number>(propuseInLot)
         for (const r of (refs || []) as { alimentare_id: number | null }[]) if (r.alimentare_id != null) ocupate.add(Number(r.alimentare_id))
 
-        const alegere = alegeCandidata(msgDt, candidate, ocupate)
+        const alegere = alegeCandidata(msgDt, candidate, ocupate, trunchiat)
         result.candidati = alegere.candidati
         result.candidati_cu_dovada = alegere.candidati_cu_dovada
         result.candidati_ocupati = alegere.candidati_ocupati
         result.candidati_echivalenti = alegere.candidati_echivalenti
+        result.candidati_trunchiat = alegere.candidati_trunchiat
 
         if (!alegere.candidata) {
           // vehicul identificat, dar nicio candidată de propus: rămâne la om (status 'ambig', fără alimentare_id)
           const scris = await scrieMesaj(msg.id as number, { plate_detected: placuta, detection_confidence: confidence, status: STATUS_PROPUNERE, alimentare_id: null })
           aplica(result, scris, 'fara_candidata')
-          result.notes = alegere.candidati_echivalenti > 1
-            ? `${alegere.candidati_echivalenti} alimentări la aceeași distanță: alege omul`
-            : alegere.candidati_ocupati > 0 && alegere.candidati_cu_dovada + alegere.candidati_ocupati === alegere.candidati
-              ? 'alimentările din fereastră sunt deja referite de alte mesaje sau au dovadă'
-              : 'alimentările din fereastră au deja poză sau decizie OCR manuală'
+          result.notes = alegere.candidati_trunchiat
+            ? `prea multe alimentări fără șantier în fereastră (≥ ${MAX_CANDIDATE}): alege omul`
+            : alegere.candidati_echivalenti > 1
+              ? `${alegere.candidati_echivalenti} alimentări la aceeași distanță: alege omul`
+              : alegere.candidati_ocupati > 0 && alegere.candidati_cu_dovada + alegere.candidati_ocupati === alegere.candidati
+                ? 'alimentările din fereastră sunt deja referite de alte mesaje sau au dovadă'
+                : 'alimentările din fereastră au deja poză sau decizie OCR manuală'
           results.push(result)
           continue
         }
@@ -425,8 +466,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         results.push(result)
       } catch (e) {
         result.stare = 'eroare'
-        result.error = e instanceof Error ? e.message : 'unknown'
-        console.error(`[plate-detect] FAIL msg #${msg.id}:`, result.error)
+        result.error = categorieEroare(e)
+        console.error(`[plate-detect] FAIL msg #${msg.id}:`, e instanceof Error ? e.message : e)
         results.push(result)
       }
     }
@@ -445,7 +486,7 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
 
     return new Response(JSON.stringify({
       success: true, summary, results,
-      meta: { model: MODEL, tokens_in: totalTokensIn, tokens_out: totalTokensOut, cost_usd: Number(costUsd.toFixed(5)), versiune: 6, doar_propunere: true },
+      meta: { model: MODEL, tokens_in: totalTokensIn, tokens_out: totalTokensOut, cost_usd: Number(costUsd.toFixed(5)), versiune: VERSIUNE, doar_propunere: true },
     }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })
 
   } catch (e) {

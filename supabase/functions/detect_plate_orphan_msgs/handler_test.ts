@@ -8,7 +8,7 @@
 // aceeași alimentare o scot din candidate, (4) 0 rânduri la CAS = conflict (nimic declarat), (5) o eroare de scriere / citire nu e
 // raportată ca succes și nu marchează mesajul definitiv.
 import { assert, assertEquals } from 'jsr:@std/assert@1'
-import { alegeCandidata, handler, valideazaRaspunsPlacuta } from './handler.ts'
+import { alegeCandidata, handler, valideazaRaspunsPlacuta, ziLocala } from './handler.ts'
 
 const OWNER = 'u-owner', ADMINL = 'u-adminl', ADMINL_FARA = 'u-adminl-fara-modul', SUPER = 'u-super', SANTIER = 'u-santier'
 const PROFILES = [
@@ -273,6 +273,11 @@ for (const caz of [
   { stop_reason: 'end_turn', text: `{"placuta":"${PLAC}","confidence":"mare"}`, eroare: 'parse_failed' },
   { stop_reason: 'end_turn', text: `{"placuta":"${PLAC}","confidence":1.7}`, eroare: 'parse_failed' },
   { stop_reason: 'end_turn', text: `{"placuta":123,"confidence":0.9}`, eroare: 'parse_failed' },
+  // r2: lipsa rezultatului NU devine „nicio plăcuță” (no_match/NONE): {} / chei lipsă / plăcuță goală = FAILED
+  { stop_reason: 'end_turn', text: `{}`, eroare: 'parse_failed' },
+  { stop_reason: 'end_turn', text: `{"placuta":null}`, eroare: 'parse_failed' },
+  { stop_reason: 'end_turn', text: `{"placuta":"","confidence":0.5}`, eroare: 'parse_failed' },
+  { stop_reason: 'end_turn', text: `{"confidence":0.9}`, eroare: 'parse_failed' },
 ]) {
   Deno.test(`AI ${caz.eroare} (${caz.text.slice(0, 30)}): marcheaza FAILED, fara placuta sau alimentare`, async () => {
     const m = mediu({ cuPoza: true, alimentari: [alim(10, '2026-10-02')] })
@@ -303,7 +308,8 @@ Deno.test('v6 propunere: candidată unică → doar mesajul primește plăcuța 
   assertEquals(it.stare, 'propus'); assertEquals(it.matched_alim_id, null)
   assertEquals(it.alimentare_candidata, { id: 10, data_alimentare: '2026-10-02', cantitate_litri: 120.5, distanta_zile: 0 })
   assertEquals(it.candidati, 1); assertEquals(it.candidati_cu_dovada, 0); assertEquals(it.candidati_ocupati, 0); assertEquals(it.candidati_echivalenti, 1)
-  assertEquals(r.corp.meta.doar_propunere, true)
+  assertEquals(it.candidati_trunchiat, false)
+  assertEquals(r.corp.meta.doar_propunere, true); assertEquals(r.corp.meta.versiune, 6)
   // o singură scriere pe mesaj, CAS pe starea de coadă
   assertEquals(m.n.scrieriDetaliu.length, 1)
   const s = m.n.scrieriDetaliu[0]
@@ -373,6 +379,44 @@ Deno.test('v6: cea mai APROPIATĂ de ziua mesajului (nu cea mai recentă); două
   assertEquals(r3.corp.results[0].stare, 'propus'); assertEquals(r3.corp.results[0].alimentare_candidata.id, 10)
 })
 
+Deno.test('v6 r2 (L17): ziua mesajului e cea din fusul României — 00:30 ora locală e „azi”, nu ieri (UTC)', async () => {
+  // 2026-10-02T21:30:00Z = 03.10.2026 00:30 ora României (UTC+3 la începutul lui octombrie)
+  const m = mediu({ cuPoza: true, orfane: [{ ...ORFAN, msg_dt: '2026-10-02T21:30:00Z' }], alimentari: [alim(10, '2026-10-02'), alim(11, '2026-10-03')] })
+  const r = await ruleazaOwner(m, PLACUTA_OK)
+  assertEquals(r.corp.results[0].stare, 'propus')
+  assertEquals(r.corp.results[0].alimentare_candidata, { id: 11, data_alimentare: '2026-10-03', cantitate_litri: 120.5, distanta_zile: 0 })
+  // și fereastra ±96 h se calculează pe zile locale: o alimentare pe 07.10 (4 zile după 03.10) e încă în fereastră, 08.10 nu
+  const m2 = mediu({ cuPoza: true, orfane: [{ ...ORFAN, msg_dt: '2026-10-02T21:30:00Z' }], alimentari: [alim(12, '2026-10-07'), alim(13, '2026-10-08')] })
+  const r2 = await ruleazaOwner(m2, PLACUTA_OK)
+  assertEquals(r2.corp.results[0].stare, 'propus'); assertEquals(r2.corp.results[0].alimentare_candidata.id, 12)
+})
+
+Deno.test('v6 r2 (L12/L23): lista de candidate trunchiată (≥ 50 în fereastră) → fără candidată, marcat, omul alege', async () => {
+  const multe = Array.from({ length: 50 }, (_, i) => alim(100 + i, '2026-10-02'))
+  const m = mediu({ cuPoza: true, alimentari: multe })
+  const alimentariInitial = structuredClone(m.tabele.logistica_alimentari)
+  const r = await ruleazaOwner(m, PLACUTA_OK)
+  const it = r.corp.results[0]
+  assertEquals(it.stare, 'fara_candidata'); assertEquals(it.candidati_trunchiat, true); assertEquals(it.alimentare_candidata, null)
+  assert(it.notes.includes('prea multe'))
+  assertEquals([mesaj(m.tabele).status, mesaj(m.tabele).alimentare_id], ['ambig', null])
+  nimicPeAlimentari(m.n, m.tabele, alimentariInitial)
+})
+
+Deno.test('v6 r2: sonda GET → 200 + { versiune: 6, doar_propunere: true }, fără drept cerut, fabrica nechemată, zero citiri / cost', async () => {
+  const f = fabricaCareArunca()
+  for (const headers of [{}, { Authorization: `Bearer ${OWNER}` }, { apikey: 'anon' }] as Record<string, string>[]) {
+    const r = await handler(new Request('http://x/', { method: 'GET', headers }), f)
+    assertEquals(r.status, 200); assertEquals(r.headers.get('Access-Control-Allow-Origin'), '*')
+    assertEquals(await r.json(), { versiune: 6, doar_propunere: true })
+  }
+  assertEquals(f.chemari, 0)
+  // cu dependențe reale simulate: tot zero citiri / AI / storage / scrieri (nimic procesat la GET, nici cu JWT de owner)
+  const m = mediu({ cuPoza: true, alimentari: [alim(10, '2026-10-02')] })
+  const r = await handler(new Request('http://x/', { method: 'GET', headers: { Authorization: `Bearer ${OWNER}` } }), () => ({ supa: m.supa, API_KEY: 'k', fetch: aiCu(m.n, PLACUTA_OK) }))
+  assertEquals(r.status, 200); zeroCost(m.n); assertEquals(m.n.citiri, [])
+})
+
 Deno.test('v6: vehicul găsit, nicio alimentare fără șantier în fereastră → no_match cu plăcuța (ca înainte), nimic pe alimentări', async () => {
   const m = mediu({ cuPoza: true, alimentari: [alim(10, '2026-09-01'), alim(12, '2026-10-02', { site_id: 5 })] })
   const alimentariInitial = structuredClone(m.tabele.logistica_alimentari)
@@ -410,7 +454,8 @@ Deno.test('v6: UPDATE-ul pe mesaj pică → eroare raportată (nu succes), mesaj
   const m = mediu({ cuPoza: true, alimentari: [alim(10, '2026-10-02')], erori: { 'update:whatsapp_messages_processed': 'RLS / rețea' } })
   const r = await ruleazaOwner(m, PLACUTA_OK)
   const it = r.corp.results[0]
-  assertEquals(it.stare, 'eroare'); assert(it.error.includes('scriere mesaj')); assertEquals(it.alimentare_candidata, null)
+  assertEquals(it.stare, 'eroare'); assert(it.error.includes('scriere mesaj')); assert(it.error.includes('necunoscut')); assertEquals(it.alimentare_candidata, null)
+  assert(!it.error.includes('RLS / rețea'), 'mesajul brut al BD nu ajunge în răspuns (L10)')
   assertEquals(r.corp.summary.propuse, 0); assertEquals(r.corp.summary.errors, 1)
   assertEquals(mesaj(m.tabele).status, 'pending_plate_detection')
 })
@@ -433,10 +478,17 @@ Deno.test('v6: citirea alimentărilor sau a referințelor pică → eroare pe me
     }
     const r = await ruleazaOwner(m, PLACUTA_OK)
     const it = r.corp.results[0]
-    assertEquals(it.stare, 'eroare', t); assert(it.error.includes('timeout'))
+    assertEquals(it.stare, 'eroare', t); assert(it.error.includes('a eșuat')); assert(!it.error.includes('timeout'), 'detaliul brut rămâne în jurnal (L10)')
     assertEquals(mesaj(m.tabele).status, 'pending_plate_detection', 'rămâne în coadă')
     assertEquals(m.n.scrieriDetaliu.length, 0)
   }
+})
+
+Deno.test('v6 r2 (L10): excepțiile (Storage, AI) ajung în răspuns doar ca categorie, nu cu mesajul brut', async () => {
+  const m = mediu({ cuPoza: false })  // download → { error: 'fake' } → throw 'Storage: fake'
+  const r = await ruleazaOwner(m, PLACUTA_OK)
+  assertEquals(r.corp.results[0].stare, 'eroare'); assertEquals(r.corp.results[0].error, 'descărcarea pozei a eșuat')
+  assertEquals(m.n.ai, 0)
 })
 
 Deno.test('v6: citirea vehiculelor pică → 500 înaintea oricărui apel AI / descărcări', async () => {
@@ -448,28 +500,37 @@ Deno.test('v6: citirea vehiculelor pică → 500 înaintea oricărui apel AI / d
 
 // ─── funcțiile pure ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-Deno.test('valideazaRaspunsPlacuta: schema (L21)', () => {
+Deno.test('valideazaRaspunsPlacuta: schema strictă (L21) — ambele chei obligatorii', () => {
   assertEquals(valideazaRaspunsPlacuta({ placuta: ' XX 00 AAA ', confidence: 0.5, notes: 'n' }), { placuta: 'XX 00 AAA', confidence: 0.5, notes: 'n' })
   assertEquals(valideazaRaspunsPlacuta({ placuta: null, confidence: 0 }), { placuta: null, confidence: 0, notes: '' })
-  assertEquals(valideazaRaspunsPlacuta({ placuta: '' }), { placuta: null, confidence: 0, notes: '' })
   assertEquals(valideazaRaspunsPlacuta({ placuta: 'X', confidence: '0.9' }), { placuta: 'X', confidence: 0.9, notes: '' })  // text numeric acceptat
-  for (const rau of [null, [], { placuta: 5 }, { placuta: 'X', confidence: 'mare' }, { placuta: 'X', confidence: -0.1 }, { placuta: 'X', confidence: 1.01 },
-    { placuta: 'X', confidence: true }, { placuta: 'X', confidence: {} }, { placuta: 'X', confidence: NaN }]) {
+  for (const rau of [null, [], {}, { placuta: null }, { confidence: 0.9 }, { placuta: '' }, { placuta: '', confidence: 0.5 }, { placuta: '  ', confidence: 0.5 },
+    { placuta: 5, confidence: 0.5 }, { placuta: 'X', confidence: 'mare' }, { placuta: 'X', confidence: '' }, { placuta: 'X', confidence: -0.1 }, { placuta: 'X', confidence: 1.01 },
+    { placuta: 'X', confidence: true }, { placuta: 'X', confidence: {} }, { placuta: 'X', confidence: NaN }, { placuta: 'X', confidence: null }]) {
     assertEquals(valideazaRaspunsPlacuta(rau as Record<string, unknown> | null), null, JSON.stringify(rau))
   }
 })
 
-Deno.test('alegeCandidata: distanță pe zile calendaristice, dovadă, ocupate, echivalente, dată nereprezentabilă', () => {
-  const dt = new Date('2026-10-02T23:30:00Z')
+Deno.test('ziLocala: ziua în fusul României (vară UTC+3, iarnă UTC+2)', () => {
+  assertEquals(ziLocala(new Date('2026-10-02T21:30:00Z')), '2026-10-03')  // 00:30 ora de vară
+  assertEquals(ziLocala(new Date('2026-10-02T20:59:00Z')), '2026-10-02')  // 23:59
+  assertEquals(ziLocala(new Date('2026-12-06T22:30:00Z')), '2026-12-07')  // 00:30 ora de iarnă
+  assertEquals(ziLocala(new Date('2026-12-06T21:59:00Z')), '2026-12-06')
+})
+
+Deno.test('alegeCandidata: distanță pe zile locale, dovadă, ocupate, echivalente, dată nereprezentabilă, trunchiere', () => {
+  const dt = new Date('2026-10-02T23:30:00Z')  // = 03.10 02:30 ora României
   const r = alegeCandidata(dt, [
     { id: 1, data_alimentare: '2026-10-02', cantitate_litri: '80.0' },
-    { id: 2, data_alimentare: '2026-10-02', whatsapp_poza_path: 'p' },
+    { id: 2, data_alimentare: '2026-10-03', whatsapp_poza_path: 'p' },
     { id: 3, data_alimentare: '2026-10-03' },
     { id: 4, data_alimentare: 'n/a' },
   ], new Set([3]))
-  assertEquals(r, { candidata: { id: 1, data_alimentare: '2026-10-02', cantitate_litri: 80, distanta_zile: 0 },
-    candidati: 4, candidati_cu_dovada: 1, candidati_ocupati: 1, candidati_echivalenti: 1 })
-  const e = alegeCandidata(dt, [{ id: 1, data_alimentare: '2026-10-01' }, { id: 2, data_alimentare: '2026-10-03' }], new Set())
+  assertEquals(r, { candidata: { id: 1, data_alimentare: '2026-10-02', cantitate_litri: 80, distanta_zile: 1 },
+    candidati: 4, candidati_cu_dovada: 1, candidati_ocupati: 1, candidati_echivalenti: 1, candidati_trunchiat: false })
+  const e = alegeCandidata(dt, [{ id: 1, data_alimentare: '2026-10-02' }, { id: 2, data_alimentare: '2026-10-04' }], new Set())
   assertEquals(e.candidata, null); assertEquals(e.candidati_echivalenti, 2)
   assertEquals(alegeCandidata(dt, [], new Set()).candidata, null)
+  const t = alegeCandidata(dt, [{ id: 1, data_alimentare: '2026-10-03' }], new Set(), true)
+  assertEquals(t.candidata, null); assertEquals(t.candidati_trunchiat, true); assertEquals(t.candidati_echivalenti, 0)
 })

@@ -11,11 +11,35 @@ export const ETICHETE_STARE_OCR = {
   fara_placuta: 'fără plăcuță lizibilă',
   esuat: 'răspuns AI invalid',
   conflict: 'procesat între timp de alt apel',
-  eroare: 'eroare (rămâne în coadă)',
+  eroare: 'eroare — stare necunoscută (coada se recitește)',
 }
 
-// Stările în care mesajul RĂMÂNE în coadă (nimic scris pe el): un lot format doar din ele nu avansează.
+// Stările în care mesajul (cel mai probabil) RĂMÂNE în coadă: un lot format doar din ele nu avansează. La `eroare` scrierea poate să fi
+// reușit totuși (eroare de transport după scriere, L05): de aceea ecranul recitește coada din BD la final, nu se bazează pe acest rezumat.
 export const STARI_FARA_PROGRES = ['conflict', 'eroare']
+
+// Versiunea minimă a contractului edge-ului care garantează „doar propunere” (handler.ts v6 exportă VERSIUNE = 6).
+export const VERSIUNE_OCR_MINIMA = 6
+
+// Sonda de versiune (GET fără Authorization, înaintea pornirii OCR-ului): v6 răspunde 200 + { versiune, doar_propunere: true } fără să citească sau
+// să cheltuie nimic; v5 răspunde 401 (poarta) — deci sonda e sigură pe ambele versiuni. Ecranul pornește OCR-ul DOAR dacă sonda spune „ok”
+// (review r1: un ecran nou peste un edge vechi ar lansa atașări automate sub promisiunea „nimic atașat”).
+export function interpreteazaSondaOcr(status, corp) {
+  const s = Number(status)
+  if (s === 200) {
+    const v = Number(corp && corp.versiune)
+    if (Number.isFinite(v) && v >= VERSIUNE_OCR_MINIMA && corp.doar_propunere === true) return { stare: 'ok', versiune: v }
+    return { stare: 'vechi', detaliu: 'funcția de pe server nu declară contractul „doar propunere”' }
+  }
+  if (s === 401 || s === 403) return { stare: 'vechi', detaliu: 'funcția de pe server e versiunea veche (atașa automat); se așteaptă actualizarea' }
+  return { stare: 'eroare', detaliu: `sonda a răspuns ${Number.isFinite(s) ? s : 'fără stare'}` }
+}
+
+// A doua plasă (după fiecare lot): răspunsul trebuie să poarte el însuși contractul „doar propunere”.
+export function raspunsDoarPropunere(data) {
+  const m = data && data.meta
+  return !!m && m.doar_propunere === true && Number(m.versiune) >= VERSIUNE_OCR_MINIMA
+}
 
 const nr = v => { const x = Number(v); return Number.isFinite(x) ? x : 0 }
 
