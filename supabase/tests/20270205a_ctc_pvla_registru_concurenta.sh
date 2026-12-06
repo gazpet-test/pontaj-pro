@@ -127,9 +127,12 @@ ciorna_sql() { printf "SELECT (p).id || '|' || (p).versiune FROM (SELECT public.
 SETARI="'{\"plansa_pvla\": \"plansa_unitatii\", \"forma_tabel_sudura\": \"grupat_pe_echipe\", \"locul_probelor\": \"intercalate\", \"cuplari_dupa_proba_finala\": \"da\", \"inchidere_dupa_proba_finala\": \"da\", \"locul_etalonarilor\": \"langa_proba\", \"isc_pe_fd\": \"dupa_program_avizat\", \"informare_autoritati\": \"ceruta\", \"pachet_proba\": \"cerut\", \"pachet_lansare\": \"cerut\", \"numerotare\": {\"pvrc\": \"serie_comuna_proiect_volum\", \"pvla\": \"serie_comuna_proiect_volum\", \"pv_proba\": \"serie_comuna_proiect_volum\", \"fd_proba\": \"registrul_constructorului\", \"pvv\": \"fara_numar\", \"tabel_sudura\": \"numerotare_proprie\", \"buletin_vt\": \"numerotare_proprie\", \"decizie\": \"dezactivat\"}, \"volume\": [\"conducta\"]}'::jsonb"
 PROFIL="(SELECT v.id FROM public.ctc_profil_versiuni v JOIN public.ctc_profiluri p ON p.id = v.profil_id WHERE p.cod = 'transgaz' AND v.versiune = 1)"
 # starea 20270205a: tabelele S4b | funcțiile S4b
-# starea 20270205a: tabelele S4b (13) | funcțiile fn_ctc_ NOI = toate fn_ctc_% minus cele 122 de dinaintea migrării (lista exactă din $pre$: 116 de după 20270201a + 5 din
-#   20270204b + 1 din 20270206a) → '13|46' după aplicare, '0|0' înainte
-STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN ('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_anexe', 'ctc_pvla_pachete', 'ctc_pvla_bife_externe', 'ctc_pvla_artefacte', 'ctc_pvla_sabloane', 'ctc_pvla_import_surse', 'ctc_pvla_import_randuri', 'ctc_pvla_registru_intentii', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare')) || '|' || ((SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%') - 122)"
+# starea 20270205a: tabelele S4b (13) | funcțiile fn_ctc_ NOI = cele din AFARA listei exacte `v_straine` a migrării (cele 122 de dinaintea ei: 116 de după 20270201a +
+#   5 din 20270204b + 1 din 20270206a), extrasă din textul migrării de pasul Python ($D/straine.sql) — NU „totalul minus 122”: scheletele nu aduc toate funcțiile
+#   producției (4 fn_ctc_autorizati* lipsesc), deci totalul nu e un numitor (runda 5 Jakarinos) → '13|46' după aplicare, '0|0' înainte. STARE_03 se definește după extragere.
+TABELE_S4B="('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_anexe', 'ctc_pvla_pachete', 'ctc_pvla_bife_externe', 'ctc_pvla_artefacte', 'ctc_pvla_sabloane', 'ctc_pvla_import_surse', 'ctc_pvla_import_randuri', 'ctc_pvla_registru_intentii', 'ctc_carte_semnatari_externi', 'ctc_registru_serii_continuare')"
+# cele 6 funcții ale straturilor 20270204b / 20270206a (în lista exactă; S4b le cere în $pre$ cu corpurile livrate): trebuie să fie în bază înaintea scenariilor
+FN_STRATURI="('fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza', 'fn_ctc_checklist_completeaza')"
 
 # ── 0. rolurile (doar cele care lipsesc), baza, scheletele, schimbările straturilor de sub S4b ──
 echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (fara garzile runnerului); 20270205a extrasa pentru scenarii"
@@ -186,6 +189,15 @@ for m in migs:
     else: s = sectiune(t, m)
     open(d + '/' + m + '.sql', 'w', encoding='utf-8').write(s); out.append('%s %d' % (m[:9], len(s)))
 MS = citeste(mig_s4b)
+# lista exactă v_straine din $stare$ (prima apariție; aceeași în $post$): numitorul funcțiilor „noi” din STARE_03
+ms = re.search(r'v_straine constant text\[\] := ARRAY\[([^\]]*)\]', MS)
+if not ms: sys.exit('20270205a: v_straine lipseste din migrare')
+straine = re.sub(r'\s+', ' ', ms.group(1)).strip()
+nume = re.findall(r"'(fn_ctc_[a-z0-9_]+)'", straine)
+if len(nume) != 122 or len(set(nume)) != 122: sys.exit('20270205a: v_straine nu are 122 de nume distincte (%d)' % len(nume))
+for f in ('fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza', 'fn_ctc_checklist_completeaza'):
+    if f not in nume: sys.exit('20270205a: v_straine nu contine functia stratului ' + f)
+open(d + '/straine.sql', 'w', encoding='utf-8').write('ARRAY[' + straine + ']')
 s4b = cu_lock(MS, '20270205a')
 for obligatoriu in ('CREATE TABLE public.ctc_pvla (', 'CREATE OR REPLACE FUNCTION public.fn_ctc_registru_emite(', 'CREATE FUNCTION public.fn_ctc_pvla_pachet_tipareste('):
     if obligatoriu not in s4b: sys.exit('sectiunea 20270205a extrasa nu contine: ' + obligatoriu)
@@ -202,12 +214,16 @@ if len(rev_locks) != 2: sys.exit('revenirea: astepta exact 2 linii LOCK TABLE')
 open(d + '/rev_locks.sql', 'w', encoding='utf-8').write("SET LOCAL lock_timeout = '100ms';\n" + '\n'.join(rev_locks) + '\n')
 print('     extras: ' + ', '.join(out) + ', 20270205a %d, revenirea %d caractere' % (len(s4b), len(rev)))
 PY
-ok $? "SQL-ul extras (scheletele, schimbarile straturilor, 20270205a cu lock-urile, revenirea)"
+ok $? "SQL-ul extras (scheletele, schimbarile straturilor, 20270205a cu lock-urile, lista exacta v_straine, revenirea)"
 [ "$esec" = 0 ] || exit 1
+STRAINE_SQL="$(cat "$D/straine.sql")"
+case "$STRAINE_SQL" in "ARRAY['fn_ctc_"*"']") ;; *) echo "refuz: lista v_straine extrasa are forma neasteptata" >&2; exit 2;; esac
+STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN $TABELE_S4B) || '|' || (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%' AND proname <> ALL ($STRAINE_SQL))"
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletele"
 for m in "${MIGS[@]}"; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/$m.sql" > /dev/null; ok $? "schimbarea ${m:0:9} (o tranzactie)"; done
-astept '0|0' "$(q "$STARE_03")" "starea de pornire = 20270206a (cele 122 de functii fn_ctc_, fara S4b)"
-astept '2|1|1' "$(q "SELECT (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_ctc_carte_creeaza', 'fn_ctc_checklist_completeaza')) || '|' || (to_regclass('public.v_ctc_config_implicite_active') IS NOT NULL)::int || '|' || (SELECT count(*) FROM public.ctc_config_implicite WHERE versiune = 2)")" "straturile 20270204b + 20270206a prezente (RPC-urile, vederea activa, implicitele v2)"
+astept '0|0' "$(q "$STARE_03")" "starea de pornire = 20270206a (nicio fn_ctc_ in afara listei exacte a celor 122, fara S4b)"
+astept '6|1|1' "$(q "SELECT (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN $FN_STRATURI) || '|' || (to_regclass('public.v_ctc_config_implicite_active') IS NOT NULL)::int || '|' || (SELECT count(*) FROM public.ctc_config_implicite WHERE versiune = 2)")" "straturile 20270204b + 20270206a prezente (cele 6 functii, vederea activa, implicitele v2)"
+echo "     fn_ctc_ in baza: $(q "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%'") (scheletele nu aduc toate cele 122 ale productiei; numitorul e lista exacta, nu totalul)"
 [ "$esec" = 0 ] || exit 1
 
 # ── fixturile: conturi, proiect, carte cu configurație + unitate T1 (RPC S0a), reguli S4a, text aprobat LANSARE (D12), seria istorică A, decizii HR, rubrica CTC ──

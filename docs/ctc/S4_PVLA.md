@@ -892,7 +892,8 @@ comanda) și trigger-ele (funcția, tipul, activ, fără WHEN / argumente) EXACT
 **Runda 2**: validarea semantică a unei interpretări e O funcție (`fn_ctc_pvla_reg_interpretare_valida`), chemată la confirmare ȘI la reconfirmarea pe o corectură,
 față de conținutul CORECTAT (o interpretare care contrazice sectorul rectificat nu trece pe versiunea nouă); dublura identică cere aceeași unitate; reconcilierea
 unui scan cere ca fiecare act promovat să aibă pagini „parte_din_document” contigue; pagina unui artefact = întreg pozitiv, fără repetări; lista trigger-elor
-S4b se compară EXACT (tabel, nume, funcție, tip) în postcondiții și în revenire; scriptul de concurență numără funcțiile noi ca „toate fn_ctc_ minus cele de dinainte” (122 după ordinea din 06.12), nu
+S4b se compară EXACT (tabel, nume, funcție, tip) în postcondiții și în revenire; scriptul de concurență numără funcțiile noi ca „cele din afara listei exacte `v_straine`
+extrase din migrare” (runda 5, 06.12: „totalul minus 122” era greșit — scheletele nu aduc toate funcțiile producției, deci totalul nu e numitor), nu
 mai folosește SAVEPOINT la proba revenirii (ar fi eliberat lock-urile probate) și are scenariul `c_reconc_vs_decide`. **Runda 3**: proba `c_rev_rollback`
 ține DOAR lock-urile revenirii (liniile ei LOCK TABLE, extrase din fișier) într-o tranzacție validă — o tranzacție abandonată de o eroare își eliberează
 lock-urile, deci refuzul pe date nu poate servi drept „lock ținut”; refuzul pe date se probează separat.
