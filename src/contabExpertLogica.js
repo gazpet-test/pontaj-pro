@@ -87,6 +87,19 @@ export function registruDupaRaspuns(intrare, r) {
 }
 /** La montare: o cerere rămasă „în zbor” (browser închis înaintea salvării răspunsului) devine `necunoscut` — nu se mai poate șterge la un refuz ulterior. */
 export const registruLaMontare = reg => Object.fromEntries(Object.entries(reg || {}).map(([k, v]) => [k, v?.in_zbor ? { ...v, in_zbor: false, necunoscut: true } : v]))
+/**
+ * Aplicarea unui răspuns pe REGISTRUL întreg (citit proaspăt, sub lock între file): răspunsul cererii `cerereTrimisa` modifică intrarea mesajului DOAR dacă intrarea
+ * curentă e tot acea cerere (Jakarinos mail r4 P1: un răspuns întârziat al tentativei A, venit în altă filă după ce A s-a terminat și a pornit B, nu are voie să
+ * atingă intrarea lui B). Întoarce { reg, aplicat }.
+ */
+export function registruAplicaRaspuns(reg, mesajId, cerereTrimisa, r) {
+  const cur = (reg || {})[mesajId]
+  if (!cur || cur.cerere_id !== cerereTrimisa) return { reg: reg || {}, aplicat: false }
+  const dupa = registruDupaRaspuns(cur, r)
+  const nou = { ...reg }
+  if (dupa === null) delete nou[mesajId]; else nou[mesajId] = dupa
+  return { reg: nou, aplicat: true }
+}
 /** Compatibilitate: decizia „poate ieși” pentru un răspuns izolat, pe o intrare dată. */
 export const cheiePoateIesi = (r, intrare = null) => registruDupaRaspuns(typeof intrare === 'boolean' ? { necunoscut: intrare } : intrare, r) === null
 

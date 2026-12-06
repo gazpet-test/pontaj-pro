@@ -1,7 +1,7 @@
 // Logica ecranului Financiar → Contabilitate (src/contabExpertLogica.js): validarea încărcării, textul „nu include” din derogări (§6.3 / §9), caseta de control
 // (venit ERP), marja pe proiect, blocantele / avertismentele / cererile de activare, drepturile. Așteptările sunt scrise de mână din spec. Fără date reale.
 import { describe, it, expect } from 'vitest'
-import { validaUpload, construiesteFormData, cheieCerere, explicaCod, textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, drepturi, lunaOptiuni, ultimaZi, lunaEticheta, stareAfisare, cheiePoateIesi, registruLaTrimitere, registruDupaRaspuns, registruLaMontare, CAP } from './contabExpertLogica.js'
+import { validaUpload, construiesteFormData, cheieCerere, explicaCod, textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, drepturi, lunaOptiuni, ultimaZi, lunaEticheta, stareAfisare, cheiePoateIesi, registruLaTrimitere, registruDupaRaspuns, registruLaMontare, registruAplicaRaspuns, CAP } from './contabExpertLogica.js'
 
 const REZ = { ok: true, sigilat: true, legacy: false, varianta: 'final', perioada_de: '2026-10-01', perioada_pana: '2026-10-31', nealocat: 0, perechi_fara_derogare: 0, perimetru_confirmat: true, clasif_confirmata: true,
   total_cheltuiala: '4310.2500', derogari: [], raport_validare: { blocante: [], avertismente: [{ cod: 'fara_total_general' }, { cod: 'storno', nr: 1, suma: '-50.2500' }] },
@@ -124,6 +124,24 @@ describe('blocante, avertismente, cererile de activare, coduri', () => {
     expect(n).toMatchObject({ necunoscut: true, in_zbor: false })
     expect(registruDupaRaspuns(registruLaTrimitere(n, CER), { status: 403, body: { ok: false, cod: 'fara_drept_propune' } })).toMatchObject({ necunoscut: true })
     expect(registruDupaRaspuns(registruLaTrimitere(n, CER), { status: 200, body: { ok: true, cod: 'existent', import_id: 9, stare: 'procesare' } })).toMatchObject({ creat: true, import_id: 9 })
+  })
+  it('două file (mail r4 P1): răspunsul întârziat al tentativei A nu atinge intrarea tentativei B; răspunsul propriu se aplică', () => {
+    const A = 'a0000000-0000-4000-8000-00000000000a', B = 'b0000000-0000-4000-8000-00000000000b'
+    // fila 1 și fila 2 reiau A; fila 2 primește INVALID → cheia iese; fila 2 pornește B (în zbor, apoi creat)
+    let reg = { m1: registruLaTrimitere(undefined, A) }
+    reg = registruAplicaRaspuns(reg, 'm1', A, { status: 422, body: { ok: false, cod: 'INVALID', import_id: 5 } }).reg
+    expect(reg.m1).toBeUndefined()
+    reg = { ...reg, m1: registruLaTrimitere(undefined, B) }
+    reg = registruAplicaRaspuns(reg, 'm1', B, { status: 503, body: { ok: false, cod: 'necunoscut' } }).reg   // B întreruptă după creare (rezultat nesigur)
+    expect(reg.m1).toMatchObject({ cerere_id: B, necunoscut: true })
+    // răspunsul întârziat pentru A ajunge în fila 1: NU are voie să șteargă B
+    const tarziu = registruAplicaRaspuns(reg, 'm1', A, { status: 422, body: { ok: false, cod: 'INVALID', import_id: 5 } })
+    expect(tarziu.aplicat).toBe(false); expect(tarziu.reg.m1).toMatchObject({ cerere_id: B, necunoscut: true })
+    // și pe o intrare B în zbor (cazul reprodus în review): rămâne în zbor, neatinsă
+    const inZbor = { m1: registruLaTrimitere(undefined, B) }
+    expect(registruAplicaRaspuns(inZbor, 'm1', A, { status: 422, body: { ok: false, cod: 'INVALID' } }).reg.m1).toEqual(inZbor.m1)
+    // alt mesaj / intrare lipsă: nimic de aplicat
+    expect(registruAplicaRaspuns({}, 'm9', A, { status: 200, body: { ok: true, cod: 'propus' } })).toEqual({ reg: {}, aplicat: false })
   })
   it('drepturile de afișare: owner = tot; cheia exactă admin / editor; viewer nu; salarii din steag', () => {
     expect(drepturi({ is_owner: true }, [])).toEqual({ owner: true, propune: true, activeaza: true, mapare: true, salarii: true })

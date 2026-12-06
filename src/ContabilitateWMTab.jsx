@@ -10,7 +10,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { supabase } from './lib/supabase.js'
 import { CAP, STARI, VARIANTE, FAMILII, TRATAMENTE, CLASE, TIPURI_DESTINATIE, CONDITII, lei, lunaEticheta, lunaOptiuni, ultimaZi, validaUpload, cheieCerere, construiesteFormData, explicaCod,
-  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar, registruLaTrimitere, registruDupaRaspuns, registruLaMontare } from './contabExpertLogica.js'
+  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar, registruLaTrimitere, registruAplicaRaspuns, registruLaMontare } from './contabExpertLogica.js'
 
 const G = { bg: '#0D1117', surface: '#161B22', card: '#1C2128', text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681', border: '#30363D', blue: '#58A6FF', green: '#2EA043', yellow: '#D29922', orange: '#F0883E', red: '#F85149', purple: '#A371F7' }
 const S = {
@@ -292,8 +292,13 @@ function UploadForm({ reincarca, onPropus }) {
 function DinMail({ reincarca, onPropus }) {
   const [deLa, setDeLa] = useState('2026-08-01'); const [lista, setLista] = useState(null); const [pag, setPag] = useState({ urm: null, partial: false, deLa: null })
   const [lucru, setLucru] = useState(null); const [msg, setMsg] = useState(null); const [msgPreia, setMsgPreia] = useState(null)   // mesajele preluării NU se șterg la recăutare
-  const gen = useRef(0); const montat = useRef(true)
-  useEffect(() => { montat.current = true; scrieCheiMail(registruLaMontare(citesteCheiMail())); return () => { montat.current = false; gen.current++ } }, [])   // cererile rămase „în zbor” devin necunoscute
+  const gen = useRef(0); const montat = useRef(true); const [uid, setUid] = useState(null); const [chei, setChei] = useState({})
+  // registrul e PE UTILIZATOR (cheia localStorage conține id-ul contului) și se citește / scrie sub lock între file (Web Locks); la montare cererile rămase „în zbor” devin necunoscute
+  useEffect(() => {
+    montat.current = true
+    ;(async () => { const { data: { user } } = await supabase.auth.getUser(); if (!montat.current || !user) return; setUid(user.id); setChei(await cuRegistru(user.id, reg => registruLaMontare(reg))) })()
+    return () => { montat.current = false; gen.current++ }
+  }, [])
   // L05 / L24: răspunsul se aplică doar dacă e al ultimei căutări (token de generație) și componenta e încă montată; parametrii se capturează la pornire
   const cauta = async ({ continua = false } = {}) => {
     const g = ++gen.current, de = continua ? pag.deLa : deLa, cursor = continua ? pag.urm : null
@@ -304,19 +309,24 @@ function DinMail({ reincarca, onPropus }) {
     if (r.body?.ok) { setLista(l => continua ? [...(l || []), ...(r.body.mesaje || [])] : (r.body.mesaje || [])); setPag({ urm: r.body.urmatoarea_pagina || null, partial: !!r.body.partial, deLa: de }) }
     else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.detaliu) })
   }
-  // L04 / L05: registrul intențiilor per mesaj stă în localStorage (supraviețuiește schimbării filei / remontării): intrarea e marcată „în zbor” și VERIFICATĂ înaintea
-  // apelului; după răspuns, registruDupaRaspuns păstrează durabil dovada creării (import_id) / nesiguranța și scoate cheia DOAR la o stare terminală dovedită
+  // L04 / L05: registrul intențiilor per mesaj (localStorage, pe utilizator, sub lock între file): intrarea e marcată „în zbor” și VERIFICATĂ înaintea apelului; după
+  // răspuns, registruAplicaRaspuns modifică intrarea DOAR dacă e tot cererea trimisă (un răspuns întârziat al unei tentative vechi nu atinge una nouă) și păstrează
+  // durabil dovada creării (import_id) / nesiguranța; cheia iese DOAR la o stare terminală dovedită
   const preia = async (m) => {
-    const toate = citesteCheiMail(); const intrare = registruLaTrimitere(toate[m.id], cheieCerere()); const cerere = intrare.cerere_id
-    toate[m.id] = intrare; scrieCheiMail(toate)
-    if (citesteCheiMail()[m.id]?.cerere_id !== cerere || !citesteCheiMail()[m.id]?.in_zbor) { setMsgPreia({ eroare: 'Nu pot păstra cheia cererii în browser (localStorage); preluarea nu a fost trimisă.' }); return }
+    if (!uid) return
+    let cerere = null
+    const dupaTrimitere = await cuRegistru(uid, reg => { const i = registruLaTrimitere(reg[m.id], cheieCerere()); cerere = i.cerere_id; return { ...reg, [m.id]: i } })
+    if (!montat.current) return
+    setChei(dupaTrimitere)
+    if (dupaTrimitere[m.id]?.cerere_id !== cerere || !dupaTrimitere[m.id]?.in_zbor) { setMsgPreia({ eroare: 'Nu pot păstra cheia cererii în browser (localStorage); preluarea nu a fost trimisă.' }); return }
     const g = gen.current
     setLucru(m.id); setMsgPreia(null)
     const r = await apelEdge('contab-expert-mail', { json: { mod: 'preia', gmail_message_id: m.id, cerere_id: cerere } })
-    const t = citesteCheiMail()
-    const dupa = registruDupaRaspuns(t[m.id] || intrare, r)
-    if (dupa === null) delete t[m.id]; else t[m.id] = dupa
-    scrieCheiMail(t)
+    let aplicat = false
+    const dupaRaspuns = await cuRegistru(uid, reg => { const x = registruAplicaRaspuns(reg, m.id, cerere, r); aplicat = x.aplicat; return x.reg })
+    if (!montat.current) return
+    setChei(dupaRaspuns)
+    if (!aplicat) { setLucru(null); setMsgPreia({ eroare: 'Răspunsul venit e al unei încercări mai vechi (altă filă a continuat între timp): registrul nu s-a schimbat. Reîncarcă lista.' }); return }
     if (!montat.current) return
     setLucru(null)
     if (r.body?.ok && ['propus', 'existent'].includes(r.body.cod)) {
@@ -324,10 +334,9 @@ function DinMail({ reincarca, onPropus }) {
       await reincarca(); if (!montat.current || g !== gen.current) return; onPropus(r.body.import_id); await cauta()
     } else if (r.body?.cod === 'INVALID') { setMsgPreia({ eroare: `Fișierul din mail a fost refuzat; importul #${r.body.import_id} e marcat invalid: ${(r.body.probleme || [r.body.motiv]).join('; ')}` }); await reincarca(); if (montat.current && g === gen.current) await cauta() }
     else if (r.body?.cod === 'necunoscut' || r.status === 0 || r.status >= 500) { setMsgPreia({ eroare: explicaCod('necunoscut') + ' Cheia cererii e păstrată: „Continuă preluarea” retrimite aceeași cerere (nu creează alt import).' }); if (montat.current && g === gen.current) await cauta() }
-    else setMsgPreia({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.motiv) + (t[m.id] ? ' Cheia cererii rămâne păstrată (importul poate fi deja creat): după remediere, „Continuă preluarea”.' : '') })
+    else setMsgPreia({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.motiv) + (dupaRaspuns[m.id] ? ' Cheia cererii rămâne păstrată (importul poate fi deja creat): după remediere, „Continuă preluarea”.' : '') })
   }
   const terminal = s => ['invalid', 'respins', 'depasit', 'inlocuit'].includes(s)
-  const chei = citesteCheiMail()
   return (
     <div style={S.card}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
@@ -347,8 +356,8 @@ function DinMail({ reincarca, onPropus }) {
             <td style={S.td}>{(m.atasamente || []).map(a => a.nume).join(', ') || '—'}</td>
             <td style={S.td}>{(m.in_erp || []).length ? m.in_erp.map(x => <div key={x.import_id}>#{x.import_id} <span style={S.badge(stareAfisare(x.stare).culoare)}>{stareAfisare(x.stare).eticheta}</span></div>) : <span style={S.nota}>—</span>}</td>
             <td style={S.td}>
-              {m.potrivit && !inLucru && <button disabled={!!lucru} onClick={() => preia(m)} style={S.btn(G.green)} title={(m.in_erp || []).length ? 'importul anterior e invalid / respins: tentativă nouă din mail' : 'creează importul în așteptare'}>{lucru === m.id ? 'se preia...' : chei[m.id] ? '🔁 Continuă preluarea' : '📥 Preia în așteptare'}</button>}
-              {m.potrivit && alMeu && <button disabled={!!lucru} onClick={() => preia(m)} style={S.btn(G.purple)} title="aceeași cerere (răspunsul anterior s-a pierdut): continuă același import">{lucru === m.id ? 'se continuă...' : '🔁 Continuă preluarea'}</button>}
+              {m.potrivit && !inLucru && <button disabled={!!lucru || !uid} onClick={() => preia(m)} style={S.btn(G.green)} title={(m.in_erp || []).length ? 'importul anterior e invalid / respins: tentativă nouă din mail' : 'creează importul în așteptare'}>{lucru === m.id ? 'se preia...' : chei[m.id] ? '🔁 Continuă preluarea' : '📥 Preia în așteptare'}</button>}
+              {m.potrivit && alMeu && <button disabled={!!lucru || !uid} onClick={() => preia(m)} style={S.btn(G.purple)} title="aceeași cerere (răspunsul anterior s-a pierdut): continuă același import">{lucru === m.id ? 'se continuă...' : '🔁 Continuă preluarea'}</button>}
               {m.potrivit && inLucru?.stare === 'procesare' && !alMeu && <span style={S.nota}>în procesare (altă sesiune sau rularea automată)</span>}
             </td>
           </tr>)
@@ -362,9 +371,17 @@ function DinMail({ reincarca, onPropus }) {
     </div>
   )
 }
-const CHEI_MAIL_LS = 'contab.mail.cereri'
-function citesteCheiMail() { try { const o = JSON.parse(globalThis.localStorage?.getItem(CHEI_MAIL_LS) || '{}'); return o && typeof o === 'object' ? o : {} } catch { return {} } }
-function scrieCheiMail(o) { try { globalThis.localStorage?.setItem(CHEI_MAIL_LS, JSON.stringify(o)) } catch { /* fără localStorage: verificarea de după scriere oprește trimiterea */ } }
+// Registrul intențiilor din mail: o cheie localStorage PE UTILIZATOR; citire–modificare–scriere SERIALIZATĂ între file prin Web Locks (navigator.locks) când există
+// (altfel direct — un singur tab); întoarce registrul rezultat, recitit după scriere (verificarea „s-a scris” e a apelantului)
+const CHEI_MAIL_LS = uid => `contab.mail.cereri.${uid}`
+function citesteCheiMail(uid) { try { const o = JSON.parse(globalThis.localStorage?.getItem(CHEI_MAIL_LS(uid)) || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {} } catch { return {} } }
+function scrieCheiMail(uid, o) { try { globalThis.localStorage?.setItem(CHEI_MAIL_LS(uid), JSON.stringify(o)) } catch { /* fără localStorage: recitirea de după scriere oprește trimiterea */ } }
+async function cuRegistru(uid, f) {
+  const pas = () => { scrieCheiMail(uid, f(citesteCheiMail(uid))); return citesteCheiMail(uid) }
+  const locks = globalThis.navigator?.locks
+  if (locks?.request) return locks.request(`contab.mail.cereri.${uid}`, { mode: 'exclusive' }, async () => pas())
+  return pas()
+}
 function ImportPropus({ imp, proiecte, dr, reincarca }) {
   const [rez, setRez] = useState(null); const [msg, setMsg] = useState(null); const [lucru, setLucru] = useState(false); const g = useRef(0)
   const [confirmRegresie, setConfirmRegresie] = useState(false); const [motiv, setMotiv] = useState(''); const [motivRespinge, setMotivRespinge] = useState('')

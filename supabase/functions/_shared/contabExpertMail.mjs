@@ -114,11 +114,12 @@ export function proiecteazaCampuri(msg) {
   if (msg?.payload) { out.payload = parte(msg.payload, 0); if (msg.payload.headers) out.payload.headers = msg.payload.headers }
   return out
 }
+// TOATE părțile cu nume de fișier se numără (și cele cu octeții inline, fără attachmentId — Gmail le permite; Jakarinos mail r4 P2): două .xlsx = refuz, oricum ar fi stocate
 function atasamente(payload, acc = [], niv = 0, st = { adancime: 0 }) {
   if (!payload || typeof payload !== 'object') return acc
   st.adancime = Math.max(st.adancime, niv)
   const nume = String(payload.filename || '')
-  if (nume && payload.body?.attachmentId) acc.push({ nume, attachmentId: String(payload.body.attachmentId), marime: Number(payload.body.size) || 0, xlsx: /\.xlsx$/i.test(nume) })
+  if (nume) acc.push({ nume, attachmentId: payload.body?.attachmentId ? String(payload.body.attachmentId) : null, marime: Number(payload.body?.size) || 0, xlsx: /\.xlsx$/i.test(nume) })
   for (const p of payload.parts || []) atasamente(p, acc, niv + 1, st)
   return acc
 }
@@ -147,9 +148,10 @@ export function descrieMesaj(msg) {
   else if (st.adancime > ADANCIME_MIME) motiv = `structura MIME incompleta (parti dincolo de ${ADANCIME_MIME} niveluri): incarcare manuala`
   else if (xlsx.length === 0) motiv = 'fara atasament .xlsx'
   else if (xlsx.length > 1) motiv = `${xlsx.length} atasamente .xlsx (se asteapta unul singur)`
+  else if (!xlsx[0].attachmentId) motiv = 'atasamentul .xlsx e inline (fara id de atasament): incarcare manuala'
   else if (xlsx[0].marime > LIMITE.fisier_comprimat) motiv = 'atasamentul depaseste 10 MB'
   return { id, data: dataMs ? new Date(dataMs).toISOString() : null, data_ms: dataMs, subiect, expeditor_domeniu: domeniu, luna: sub?.luna ?? null, varianta: sub?.varianta ?? null,
-    atasamente: at.map(a => ({ nume: a.nume.slice(0, 200), marime: a.marime, xlsx: a.xlsx })), atasament: xlsx.length === 1 ? xlsx[0] : null, potrivit: motiv === null, motiv }
+    atasamente: at.map(a => ({ nume: a.nume.slice(0, 200), marime: a.marime, xlsx: a.xlsx, inline: !a.attachmentId })), atasament: xlsx.length === 1 && xlsx[0].attachmentId ? xlsx[0] : null, potrivit: motiv === null, motiv }
 }
 
 /** Poarta fluxului + contul de automatizare, din BD (contab_expert_intern_mail_context). Verificată pe TOATE căile înaintea Gmail / storage. */

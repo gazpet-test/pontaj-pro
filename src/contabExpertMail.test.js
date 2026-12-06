@@ -86,6 +86,11 @@ describe('descrierea mesajului (conținut extern → date)', () => {
     expect(descrieMesaj(MSG('m6', S_OCT, { atas: [{ filename: 'a.xlsx', attachmentId: 'A', size: 11 * 1024 * 1024 }] })).motiv).toMatch(/10 MB/)
     expect(descrieMesaj(MSG('m 7', S_OCT)).motiv).toMatch(/forma gresita/); expect(descrieMesaj({ ...MSG('m8', S_OCT), internalDate: undefined }).motiv).toMatch(/fara data/)
     expect(descrieMesaj(MSG('m9', 'export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026')).potrivit).toBe(false)   // fără variantă: nu se ghicește
+    // mail r4 P2: părțile .xlsx cu octeții INLINE (fără attachmentId) se numără; două .xlsx (una inline) = refuz; una singură inline = nepotrivit explicit (încărcare manuală)
+    const inline = { id: 'm10', internalDate: String(T_OCT), payload: { headers: [{ name: 'Subject', value: S_OCT }], parts: [{ filename: 'a.xlsx', body: { attachmentId: 'A', size: 9 } }, { filename: 'b.xlsx', body: { data: 'UEsDBA', size: 9 } }] } }
+    expect(descrieMesaj(inline).motiv).toMatch(/2 atasamente/); expect(descrieMesaj(proiecteazaCampuri(inline)).motiv).toMatch(/2 atasamente/)
+    const doarInline = { ...inline, id: 'm11', payload: { ...inline.payload, parts: [inline.payload.parts[1]] } }
+    expect(descrieMesaj(doarInline).motiv).toMatch(/inline/); expect(descrieMesaj(doarInline).atasament).toBeNull(); expect(descrieMesaj(doarInline).atasamente[0].inline).toBe(true)
   })
   it('atașamentele imbricate (multipart în multipart) se găsesc; arborele MIME mai adânc decât ce cerem Google-ului = „structură incompletă”, NU „exact un atașament” (proiecția adapterului)', () => {
     const m = { id: 'n1', internalDate: String(T_OCT), payload: { headers: [{ name: 'subject', value: S_OCT }], parts: [{ mimeType: 'multipart/alternative', parts: [{ filename: 'x.xlsx', body: { attachmentId: 'Z', size: 9 } }] }] } }

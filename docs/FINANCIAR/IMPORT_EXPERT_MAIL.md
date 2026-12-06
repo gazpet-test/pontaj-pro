@@ -33,8 +33,8 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
    „structură MIME incompletă” (nepotrivit, încărcare manuală), nu „exact un atașament”; apoi octeții atașamentului ales.
 3. **Descrierea mesajului** (conținut extern = date): subiectul e citit cu o **gramatică ancorată pe întregul subiect** (`subiectExport`): prefixe RE/FW/FWD,
    diacritice / majuscule / spații, liniuța dintre titlu și lună sunt toleranțele declarate; orice alt text (două perioade, două variante, „corecție …”, note) sau
-   peste 300 de caractere = nerecunoscut (nu se alege „prima potrivire”); EXACT un atașament `.xlsx` ≤ 10 MB; corpul mailului nu e citit și nu e păstrat; din
-   expeditor se reține doar domeniul. Altfel „nepotrivit”, cu motiv.
+   peste 300 de caractere = nerecunoscut (nu se alege „prima potrivire”); EXACT o parte cu nume `.xlsx` (se numără și cele inline, fără id de atașament; una singură
+   inline = nepotrivit, încărcare manuală) ≤ 10 MB; corpul mailului nu e citit și nu e păstrat; din expeditor se reține doar domeniul. Altfel „nepotrivit”, cu motiv.
 4. **Starea din ERP**: `contab_expert_intern_mail_stari([id-uri])` → pe fiecare mesaj, importurile cu acel `gmail_message_id` (orice stare, cu `cerere_id` și
    `propus_de`). Ecranul le arată. Cronul: import în `propus` / `activ` / `inlocuit` / `depasit` / `invalid` / `respins` → sărit (`exista`; reluarea unui invalid /
    respins e decizia unui om, din ecran, cu cerere nouă — altfel cronul ar reîncerca la nesfârșit același fișier); import în **`procesare` cu cererea PROPRIE a
@@ -44,10 +44,12 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
    tăiată la luna exportului — **presupunere etichetată** (`perioada_dedusa: true`, afișată în ecran la import și la preluare); `gmail_message_id` pe import.
    Actorul: omul (JWT) sau contul de automatizare (`contab_config_flux.automat_profile_id`, citit din BD, L08). Cheile cronului sunt DERIVATE din id-ul mesajului
    (`cerere_id` și calea obiectului): o rulare întreruptă se reia identic (L04 / L05), un obiect deja urcat la aceeași cale e acceptat, nimic nu se șterge la refuz.
-   La om, `cerere_id` vine din ecran și stă în `localStorage` ca registru al intenției (o intrare pe mesaj, cu istoric: „în zbor” înaintea apelului, „creat” +
-   `import_id` când un răspuns dovedește că importul există, „necunoscut” la rezultat nesigur; o cerere rămasă în zbor la remontare devine necunoscută); cheia iese
-   DOAR la o stare terminală dovedită (propus / existent sigilat / INVALID / refuz înaintea creării pe o intrare niciodată creată sau nesigură). Supraviețuiește
-   schimbării filei și închiderii browserului; „Continuă preluarea” retrimite aceeași cerere (BD-ul reconciliază pe `cerere_id` + actor).
+   La om, `cerere_id` vine din ecran și stă în `localStorage` ca registru al intenției, PE UTILIZATOR (cheia conține id-ul contului) și cu citire–modificare–scriere
+   serializată între file (Web Locks): o intrare pe mesaj, cu istoric — „în zbor” înaintea apelului, „creat” + `import_id` când un răspuns dovedește că importul
+   există, „necunoscut” la rezultat nesigur; o cerere rămasă în zbor la remontare devine necunoscută. Un răspuns modifică intrarea DOAR dacă intrarea curentă e tot
+   cererea trimisă (răspunsul întârziat al unei tentative vechi nu atinge una nouă pornită din altă filă). Cheia iese DOAR la o stare terminală dovedită (propus /
+   existent sigilat / INVALID / refuz înaintea creării pe o intrare niciodată creată sau nesigură). Supraviețuiește schimbării filei și închiderii browserului;
+   „Continuă preluarea” retrimite aceeași cerere (BD-ul reconciliază pe `cerere_id` + actor).
 6. **Activarea**: numai în ecran, de un om cu `contab_activeaza`, cu `review_hash` (CAS) — neschimbată.
 
 ## 3. Fișa de securitate a–e (CLAUDE.md pct. 7)
