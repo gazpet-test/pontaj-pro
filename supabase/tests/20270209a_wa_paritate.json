@@ -1,0 +1,53 @@
+{
+  "_": "Tabelul comun de cazuri pentru paritatea SQL (public.wa_norm_numar / wa_text_hash / wa_noapte, 20270209a) cu scripturile Python (scripts/wa/wa_jurnal.py). Numerele sunt fictive. L19: o singura regula, verificata pe acelasi tabel in ambele parti. Textul canonic: CRLF / CR -> LF, albul ASCII de la sfarsit scos; hash = sha256 hex pe UTF-8. Noaptea = [22:00, 07:00) Europe/Bucharest (ora de vara UE: ultima duminica din martie / octombrie, 01:00 UTC).",
+  "numere": [
+    ["+40 (710) 000-001", "40710000001"],
+    ["0710000001", "40710000001"],
+    ["0040710000001", "40710000001"],
+    ["40710000001", "40710000001"],
+    ["+40710000001", "40710000001"],
+    ["0 7 1 0 0 0 0 0 0 1", "40710000001"],
+    ["12345", null],
+    ["", null],
+    [null, null],
+    ["abc", null],
+    ["0710000", null],
+    ["00", null],
+    ["+1 212 555 0100", "12125550100"],
+    ["491701234567", "491701234567"],
+    ["0000710000001", null],
+    ["1234567890123456", null]
+  ],
+  "hash": [
+    ["Buna,\r\nai primit PV-ul?  \n", "49a8f96657fb9cff3ceca569d19c5c4fdb58683210ae8bffb527d674f3c7c103"],
+    ["Buna,\nai primit PV-ul?", "49a8f96657fb9cff3ceca569d19c5c4fdb58683210ae8bffb527d674f3c7c103"],
+    ["a\rb", "7e18f737311b2dc3b2f269dd78396b0351f14fb66efa879f768cb23181883c78"],
+    ["  spatii la inceput raman", "d1dc16bf342ee98d7830a9c66c4922f91b8dfb171ac584292e52e2775775fb94"],
+    ["", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    ["diacritice: ăîșțâ ĂÎȘȚÂ", "430ca261874f6d5d307560254556ad7d20a100c4f5bb82cdafa17b9001868b23"],
+    ["linie\n\n\n", "bb3b599c68537216d53250f010c4b6249d17de2872cb263dbe4d91106927cf5b"],
+    ["tab\t", "7508386a20565f5cbc526eee8b3c9f39edeecd576ee90cb3dbb5ce5ac3fe9566"]
+  ],
+  "noapte": [
+    ["2026-12-06T21:30:00Z", true],
+    ["2026-12-06T19:59:59Z", false],
+    ["2026-12-06T20:00:00Z", true],
+    ["2026-12-07T04:59:59Z", true],
+    ["2026-12-07T05:00:00Z", false],
+    ["2026-12-07T12:00:00Z", false],
+    ["2026-07-15T18:59:59Z", false],
+    ["2026-07-15T19:00:00Z", true],
+    ["2026-07-16T03:59:59Z", true],
+    ["2026-07-16T04:00:00Z", false],
+    ["2026-03-28T19:30:00Z", false],
+    ["2026-03-28T20:30:00Z", true],
+    ["2026-03-29T03:59:00Z", true],
+    ["2026-03-29T04:30:00Z", false],
+    ["2026-10-24T18:30:00Z", false],
+    ["2026-10-24T19:30:00Z", true],
+    ["2026-10-25T04:30:00Z", true],
+    ["2026-10-25T05:00:00Z", false],
+    ["2026-10-25T19:30:00Z", false],
+    ["2026-10-25T20:00:00Z", true]
+  ]
+}
