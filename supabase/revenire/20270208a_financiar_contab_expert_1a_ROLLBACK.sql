@@ -12,8 +12,10 @@
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270208a_financiar_contab_expert_1a_ROLLBACK.sql --sha256 <sha256 al fișierului>
 --        --versiune 20270208120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
 --        --plafon-tranzactie-ms 2000
--- Lock-uri: ACCESS EXCLUSIVE NOWAIT pe tabelele noi + contab_expert_importuri + contab_expert_linii, SHARE ROW EXCLUSIVE NOWAIT pe contab_santier_map și
---   executie_proiecte (FK scos), ÎNAINTEA verificărilor de date; ocupat = 55P03 imediat, nimic schimbat. Probe: scripts/pglite/test_contab_expert_local.mjs.
+-- Lock-uri: ACCESS EXCLUSIVE NOWAIT pe tabelele noi + contab_expert_importuri + contab_expert_linii, SHARE ROW EXCLUSIVE NOWAIT pe contab_santier_map,
+--   executie_proiecte (FK scos), user_module_access și app_modules (DELETE-ul cheilor financiar.contab_* ar șterge prin CASCADE un drept acordat între verificare
+--   și ștergere; cu lock-ul, acordarea concurentă așteaptă / pică, iar un drept deja comis = refuz — Jakarinos #1293 r3 P1), toate ÎNAINTEA verificărilor de
+--   date și ținute până la COMMIT; ocupat = 55P03 imediat, nimic schimbat. Probe: scripts/pglite/test_contab_expert_local.mjs.
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
@@ -55,7 +57,7 @@ BEGIN
 END $pre$;
 
 LOCK TABLE public.contab_expert_linii_abateri, public.contab_expert_linii_persoane, public.contab_expert_derogari, public.contab_expert_obligatii, public.contab_expert_audit, public.contab_expert_linii_sursa, public.contab_clasif_confirmari, public.contab_perimetru_confirmari, public.contab_config_versiuni, public.contab_contract_map, public.contab_cont_clasificare, public.contab_config_flux, public.contab_expert_importuri, public.contab_expert_linii IN ACCESS EXCLUSIVE MODE NOWAIT;
-LOCK TABLE public.contab_santier_map, public.executie_proiecte IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+LOCK TABLE public.contab_santier_map, public.executie_proiecte, public.user_module_access, public.app_modules IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 
 DO $stare$
 DECLARE v_n bigint; v_fn text;

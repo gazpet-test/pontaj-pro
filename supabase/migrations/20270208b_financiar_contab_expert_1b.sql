@@ -112,7 +112,8 @@ BEGIN
   END IF;
   -- amprenta = TOATE coloanele v12 ale importurilor și liniilor, JSON canonic, NULL explicit, sume exacte (aceeași expresie ca în 1a; Jakarinos r2 P1)
   IF (SELECT f.etalon_1a FROM public.contab_config_flux f WHERE f.id = 1) IS DISTINCT FROM coalesce((SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i), '') || ':' || md5(
-    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala, i.importat_la, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
+    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala,
+                                                 (extract(epoch FROM i.importat_la) * 1000000)::bigint, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
        FROM public.contab_expert_importuri i)
     || '#' || (SELECT coalesce(jsonb_agg(jsonb_build_array(l.id, l.import_id, l.nr_crt, l.document_nr, l.document_data, l.partener, l.articol, l.gestiune, l.santier_text, l.proiect_id, l.venit, l.cheltuiala, l.cont, l.tronson, l.persoana_nume) ORDER BY l.id), '[]'::jsonb)::text
        FROM public.contab_expert_linii l)) THEN
@@ -191,7 +192,7 @@ CREATE UNIQUE INDEX contab_expert_importuri_artefact_uq ON public.contab_expert_
 ALTER TABLE public.contab_expert_linii
   ADD CONSTRAINT contab_expert_linii_snapshot_ck CHECK ((sursa_id IS NULL) = (rand_fizic IS NULL) AND (sursa_id IS NULL) = (hash_linie IS NULL) AND (sursa_id IS NULL) = (categorie_bruta IS NULL) AND (sursa_id IS NULL) = (clasa IS NULL)),
   ADD CONSTRAINT contab_expert_linii_destinatie_ck CHECK (destinatie_tip IS NULL OR destinatie_tip IN ('proiect', 'parc_auto', 'investitii', 'centru_intern', 'exclus')),
-  ADD CONSTRAINT contab_expert_linii_destinatie_proiect_ck CHECK ((destinatie_tip = 'proiect') = (destinatie_proiect_id IS NOT NULL)),
+  ADD CONSTRAINT contab_expert_linii_destinatie_proiect_ck CHECK ((destinatie_tip IS NOT DISTINCT FROM 'proiect') = (destinatie_proiect_id IS NOT NULL)),  -- sigur la NULL (Jakarinos r3 P2)
   ADD CONSTRAINT contab_expert_linii_clasa_ck CHECK (clasa IS NULL OR clasa IN ('cost', 'stoc_consumat', 'investitie', 'finantare', 'avans', 'exclus', 'de_clarificat')),
   ADD CONSTRAINT contab_expert_linii_hash_ck CHECK (hash_linie IS NULL OR hash_linie ~ '^[0-9a-f]{64}$');
 

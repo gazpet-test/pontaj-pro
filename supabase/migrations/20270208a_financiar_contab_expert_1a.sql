@@ -1528,7 +1528,8 @@ BEGIN
   -- etalonul inventarului vechi (Jakarinos #1293 r2 P1): id-urile importurilor + md5 pe JSON-ul canonic al TUTUROR coloanelor v12 (importuri și linii, NULL explicit,
   -- sume exacte, ordine după id) — aceeași expresie în $post$ (1a) și în ANTI-DRIFT (1b); generată dintr-o singură sursă (scripts/pglite/test_contab_expert_local.mjs o verifică)
   UPDATE public.contab_config_flux SET etalon_1a = coalesce((SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i), '') || ':' || md5(
-    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala, i.importat_la, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
+    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala,
+                                                 (extract(epoch FROM i.importat_la) * 1000000)::bigint, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
        FROM public.contab_expert_importuri i)
     || '#' || (SELECT coalesce(jsonb_agg(jsonb_build_array(l.id, l.import_id, l.nr_crt, l.document_nr, l.document_data, l.partener, l.articol, l.gestiune, l.santier_text, l.proiect_id, l.venit, l.cheltuiala, l.cont, l.tronson, l.persoana_nume) ORDER BY l.id), '[]'::jsonb)::text
        FROM public.contab_expert_linii l)) WHERE id = 1;
@@ -1754,7 +1755,8 @@ BEGIN
                       AND v.map_hash = public.contab_expert_sha256(v.map::text) AND v.clasif_hash = public.contab_expert_sha256(v.clasif::text) AND v.aliasuri_flota = '[]'::jsonb)
      OR NOT EXISTS (SELECT 1 FROM public.contab_config_flux f WHERE f.id = 1 AND f.flux_nou_activ IS FALSE AND f.automat_profile_id IS NULL
                       AND f.etalon_1a = coalesce((SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i), '') || ':' || md5(
-    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala, i.importat_la, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
+    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala,
+                                                 (extract(epoch FROM i.importat_la) * 1000000)::bigint, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
        FROM public.contab_expert_importuri i)
     || '#' || (SELECT coalesce(jsonb_agg(jsonb_build_array(l.id, l.import_id, l.nr_crt, l.document_nr, l.document_data, l.partener, l.articol, l.gestiune, l.santier_text, l.proiect_id, l.venit, l.cheltuiala, l.cont, l.tronson, l.persoana_nume) ORDER BY l.id), '[]'::jsonb)::text
        FROM public.contab_expert_linii l)))

@@ -518,7 +518,8 @@ console.log('2a. corecturile din review-ul r1 (#1293): marcaj lipsă / gol, ște
     ['persoana_nume schimbat', `UPDATE public.contab_expert_linii SET persoana_nume = 'ALTA' WHERE nr_crt = 3`], ['suma + 0,0001', `UPDATE public.contab_expert_linii SET cheltuiala = cheltuiala + 0.0001 WHERE nr_crt = 2`],
     ['suma NULL', `UPDATE public.contab_expert_linii SET venit = NULL WHERE nr_crt = 1`], ['fisier_nume al importului', `UPDATE public.contab_expert_importuri SET fisier_nume = 'alt.xlsx'`],
     ['storage_path al importului', `UPDATE public.contab_expert_importuri SET storage_path = 'contab/alt.xlsx'`], ['total_venit al importului', `UPDATE public.contab_expert_importuri SET total_venit = total_venit + 0.01`],
-    ['gmail_message_id al importului', `UPDATE public.contab_expert_importuri SET gmail_message_id = 'abc'`], ['o linie în plus', `INSERT INTO public.contab_expert_linii (import_id, nr_crt, document_data, cont) VALUES (1, 9, '2026-07-09', '628')`]]) {
+    ['gmail_message_id al importului', `UPDATE public.contab_expert_importuri SET gmail_message_id = 'abc'`], ['o linie în plus', `INSERT INTO public.contab_expert_linii (import_id, nr_crt, document_data, cont) VALUES (1, 9, '2026-07-09', '628')`],
+    ['importat_la + 1 microsecundă', `UPDATE public.contab_expert_importuri SET importat_la = importat_la + interval '1 microsecond'`]]) {
     const d2 = await PGlite.create(); await d2.exec(SCHELET); await d2.exec(DATE); await livreaza(d2, MA, { nume: NA })
     await d2.exec(sql)
     const s2 = await stare(d2)
@@ -529,7 +530,7 @@ console.log('2a. corecturile din review-ul r1 (#1293): marcaj lipsă / gol, ște
   // r2 P1: etalonul = aceeași expresie în 1a (seed + $post$) și în 1b (o singură sursă)
   const etalonExpr = t => [...t.matchAll(/md5\(\n\s+\(SELECT coalesce\(jsonb_agg\(jsonb_build_array\(i\.id, i\.luna[\s\S]*?FROM public\.contab_expert_linii l\)\)/g)].map(m => m[0].replace(/\s+/g, ' '))
   const eA = etalonExpr(MA), eB = etalonExpr(MB)
-  ok(eA.length === 2 && eB.length === 1 && eA[0] === eA[1] && eA[0] === eB[0] && /i\.id, i\.luna, i\.fisier_nume, i\.storage_path, i\.gmail_message_id, i\.nr_linii, i\.total_venit, i\.total_cheltuiala, i\.importat_la, i\.importat_de/.test(eA[0])
+  ok(eA.length === 2 && eB.length === 1 && eA[0] === eA[1] && eA[0] === eB[0] && /i\.id, i\.luna, i\.fisier_nume, i\.storage_path, i\.gmail_message_id, i\.nr_linii, i\.total_venit, i\.total_cheltuiala, \(extract\(epoch FROM i\.importat_la\) \* 1000000\)::bigint, i\.importat_de/.test(eA[0])
     && /l\.id, l\.import_id, l\.nr_crt, l\.document_nr, l\.document_data, l\.partener, l\.articol, l\.gestiune, l\.santier_text, l\.proiect_id, l\.venit, l\.cheltuiala, l\.cont, l\.tronson, l\.persoana_nume/.test(eA[0]),
     'etalonul: aceeași expresie (toate cele 10 + 15 coloane v12, JSON canonic) în 1a seed, 1a $post$ și 1b')
   // r2 P2: a doua tentativă dintr-un activ cât prima e în lucru = TENTATIVA_IN_CURS (nu 23505); retry-ul cu aceeași cerere = aceeași tentativă
@@ -552,6 +553,33 @@ console.log('2a. corecturile din review-ul r1 (#1293): marcaj lipsă / gol, ște
   const dupaForUpdate = (fn, cap) => { const t = corpFn(MA, fn); const i = t.indexOf('FOR UPDATE;'); return i > 0 && t.indexOf(`public.contab_expert_drept(${cap})`, i) > 0 }
   ok(dupaForUpdate('contab_expert_intern_tentativa', "p_actor, 'propune'") && dupaForUpdate('contab_expert_activeaza', "v_actor, 'activeaza'") && dupaForUpdate('contab_expert_respinge', "v_actor, 'activeaza'") && dupaForUpdate('contab_expert_derogare', "v_actor, 'owner'"),
     'r2 P1: tentativa / activeaza / respinge / derogare reverifică dreptul (și contul de automatizare) după FOR UPDATE')
+  // r3 P2: etalonul nu depinde de TimeZone-ul sesiunii: 1a în UTC, 1b cu alt fus → trece; mutantul cu timestamptz-ul brut în JSON → ANTI_DRIFT
+  {
+    const TOCHAR = `(extract(epoch FROM i.importat_la) * 1000000)::bigint`
+    ok(MA.split(TOCHAR).length === 3 && MB.split(TOCHAR).length === 2, 'r3 P2: importat_la intră în etalon ca moment absolut (microsecunde de la epocă) în cele 3 expresii')
+    for (const [et, ma, mb, asteptat] of [['original', MA, MB, true], ['mutant: timestamptz brut în JSON', MA.split(TOCHAR).join('i.importat_la'), MB.split(TOCHAR).join('i.importat_la'), false]]) {
+      const d5 = await PGlite.create(); await d5.exec(SCHELET); await d5.exec(DATE)
+      await d5.exec(`SET TIME ZONE 'UTC'`); const ra = await livreaza(d5, ma, { nume: NA })
+      await d5.exec(`SET TIME ZONE 'UTC-02'`); const rb = await livreaza(d5, mb, { nume: NB })
+      const trece = ra.ok && rb.ok
+      ok(trece === asteptat && (asteptat || /ANTI_DRIFT/.test(rb.eroare || '')), `r3 P2 (${et}): 1a în UTC apoi 1b în alt fus orar ${asteptat ? 'trece' : 'dă ANTI_DRIFT (mutantul e prins)'}` + (trece === asteptat ? '' : ': ' + ((ra.eroare || rb.eroare || 'A TRECUT').slice(0, 120))))
+      await d5.close()
+    }
+  }
+  // r3 P2: CHECK-ul destinației, sigur la NULL: expresia DEPLOYATĂ (pg_get_constraintdef) evaluată pe cele 4 combinații
+  {
+    const d6 = await bazaNoua()
+    const def = (await pg(d6, `SELECT pg_get_constraintdef(k.oid) d FROM pg_constraint k WHERE k.conrelid = 'public.contab_expert_linii'::regclass AND k.conname = 'contab_expert_linii_destinatie_proiect_ck'`)).rows[0]?.d || ''
+    const expr = def.replace(/^CHECK\s*/i, '')
+    const ev = async (tip, pid) => (await pg(d6, `SELECT coalesce((${expr}), false) r FROM (VALUES (${tip === null ? 'NULL::text' : `'${tip}'::text`}, ${pid === null ? 'NULL::bigint' : `${pid}::bigint`})) v(destinatie_tip, destinatie_proiect_id)`)).rows[0].r
+    ok(/IS (NOT )?DISTINCT FROM/.test(def) && (await ev(null, null)) === true && (await ev(null, 123)) === false && (await ev('proiect', null)) === false && (await ev('proiect', 123)) === true && (await ev('exclus', 123)) === false,
+      'r3 P2: destinatie_proiect_ck: NULL/NULL acceptat; NULL/id, proiect/NULL, exclus/id respinse; proiect/id acceptat (expresia deployată)')
+    await d6.close()
+  }
+  // r3 P1: revenirea 1a ia SHARE ROW EXCLUSIVE și pe user_module_access + app_modules înaintea verificării drepturilor (CASCADE-ul de pe FK-ul module)
+  ok(/^LOCK TABLE public\.contab_santier_map, public\.executie_proiecte, public\.user_module_access, public\.app_modules IN SHARE ROW EXCLUSIVE MODE NOWAIT;$/m.test(RA)
+    && RA.indexOf('public.user_module_access, public.app_modules IN SHARE ROW EXCLUSIVE') < RA.indexOf('DO $stare$'),
+    'r3 P1: revenirea 1a blochează user_module_access și app_modules (SHARE ROW EXCLUSIVE NOWAIT) înaintea verificării drepturilor; proba cu două sesiuni rămâne pe clonă')
   // P2: revenirea 1a cu contul de automatizare setat (configurare ulterioară) = refuz
   const d3 = await PGlite.create(); await d3.exec(SCHELET); await d3.exec(DATE); await livreaza(d3, MA, { nume: NA })
   await d3.exec(`UPDATE public.contab_config_flux SET automat_profile_id = '${U.AUTO}' WHERE id = 1`)
