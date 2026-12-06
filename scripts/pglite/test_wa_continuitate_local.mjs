@@ -247,6 +247,10 @@ console.log('2. comportament: roluri, RLS, trigger-e, colectare, coadă, prelucr
   const lot = [mesaj(1), mesaj(2, { directie: 'trimis', text: 'raspunsul nostru' }), mesaj(3, { tip: 'poza', text: null, atasament_ref: 'wa_descarcari/x.jpg' })]
   const w1 = await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'asistent', ${J(lot)}) c`)
   ok(w1.c?.ok === true && w1.c.inserate === 3 && w1.c.existente === 0, 'lotul de 3 mesaje colectat (text, trimis, poză cu atașament)')
+  ok((await pg(db, `SELECT string_agg(right(cheie_sursa, 4), ',' ORDER BY id) FROM public.wa_mesaje WHERE contact_id = ${c1}`)).c === '0001,0002,0003'
+    && (await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'asistent', ${J([mesaj(12), mesaj(11)])}) c`)).c?.inserate === 2
+    && (await pg(db, `SELECT string_agg(right(cheie_sursa, 4), ',' ORDER BY id) FROM public.wa_mesaje WHERE contact_id = ${c1} AND id > (SELECT max(id) - 2 FROM public.wa_mesaje)`)).c === '0011,0012',
+    'inserarea în ordinea comună a cheilor (COLLATE "C"), nu în ordinea lotului (r2 P2-4)')
   const w2 = await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'asistent', ${J([...lot, mesaj(4)])}) c`)
   ok(w2.c?.ok === true && w2.c.inserate === 1 && w2.c.existente === 3 && w2.c.diferite.length === 0, 'fereastra suprapusă: 3 existente, 1 nou (dedup pe cheia sursei)')
   const w3 = await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'asistent', ${J([mesaj(1, { text: 'mesaj EDITAT 1' })])}) c`)
@@ -255,10 +259,10 @@ console.log('2. comportament: roluri, RLS, trigger-e, colectare, coadă, prelucr
   for (const [et, l] of [['directie rea', [mesaj(5, { directie: 'x' })]], ['cheie prea scurtă', [mesaj(5, { cheie_sursa: 'abc' })]], ['ora invalidă', [mesaj(5, { ora_mesaj: 'ieri' })]], ['tip necunoscut', [mesaj(5, { tip: 'gif' })]],
     ['cheie dublată în lot', [mesaj(5), mesaj(5)]], ['lot gol', []], ['text prea lung', [mesaj(5, { text: 'x'.repeat(20001) })]]]) {
     const r = await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'asistent', ${J(l)}) c`)
-    ok(['MESAJ_INVALID', 'LOT_INVALID'].includes(cod(r)) && (await pg(db, `SELECT count(*)::int n FROM public.wa_mesaje`)).c === 4, `lot cu ${et} = refuz (${cod(r)}), nimic scris`)
+    ok(['MESAJ_INVALID', 'LOT_INVALID'].includes(cod(r)) && (await pg(db, `SELECT count(*)::int n FROM public.wa_mesaje`)).c === 6, `lot cu ${et} = refuz (${cod(r)}), nimic scris`)
   }
   ok(cod(await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'altul', ${J([mesaj(6)])}) c`)) === 'CERERE_INVALIDA' && cod(await srv(db, `SELECT wa.srv_mesaje_scrie(999, 'asistent', ${J([mesaj(6)])}) c`)) === 'CONTACT_INVALID', 'cont necunoscut / contact inexistent = refuz')
-  ok((await pg(db, `SELECT count(*)::int n FROM public.wa_mesaje WHERE colectat_de = 'colector' AND prelucrat_la IS NULL`)).c === 4, 'mesajele colectate: neprelucrate, proveniența colector')
+  ok((await pg(db, `SELECT count(*)::int n FROM public.wa_mesaje WHERE colectat_de = 'colector' AND prelucrat_la IS NULL`)).c === 6, 'mesajele colectate: neprelucrate, proveniența colector')
   // progresul: doar după persistare
   ok(cod(await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', 'inexistent_cheie_000', true, false, 'ok') c`)) === 'REPER_NEPERSISTAT', 'reperul care nu e un mesaj persistat = REPER_NEPERSISTAT')
   const ps = await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', '${mesaj(4).cheie_sursa}', true, false, 'CITIT_OK 4') c`)
@@ -347,6 +351,17 @@ console.log('2. comportament: roluri, RLS, trigger-e, colectare, coadă, prelucr
   const rz = await own(db, `SELECT public.wa_owner_trimitere_rezolva(${tid3}, 'sent', 'am vazut mesajul in conversatie, livrat') c`)
   ok(rz.c?.ok === true && rz.c.mesaj_id > 0 && (await pg(db, `SELECT stare || '|' || rezolvat_de || '|' || (mesaj_id IS NOT NULL)::text v FROM public.wa_trimiteri WHERE id = ${tid3}`)).c === `sent|${U.OWNER}|true`, 'owner-ul rezolvă incert → sent (cu jurnal, cu proveniența rezolvării)')
   ok(cod(await own(db, `SELECT public.wa_owner_trimitere_rezolva(${tid3}, 'failed', 'x') c`)) === 'STARE_INVALIDA', 'o trimitere rezolvată nu se mai rezolvă')
+  // (r2 P1-1) cheia sintetică ocupată de un mesaj incompatibil → rezolvarea refuză atomic; colectorul nu poate folosi prefixul rezervat
+  await srv(db, `SELECT wa.srv_trimitere_pune('${K(8)}', 'owner', ${c2}, ${f2}, 'mesaj opt') c`)
+  await srv(db, `SELECT wa.srv_trimitere_preia('${K(8)}', 'executor-a', 300, NULL, ${ZI}) c`); await srv(db, `SELECT wa.srv_trimitere_marcheaza('${K(8)}', 1, 'incert', 'SENT_PENDING', NULL, NULL) c`)
+  ok(cod(await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'owner', ${J([mesaj(9, { cheie_sursa: 'trimitere:' + K(8) })])}) c`)) === 'MESAJ_INVALID', 'colectorul nu poate scrie o cheie cu prefixul rezervat trimitere: (MESAJ_INVALID)')
+  await pg(db, `SELECT set_config('wa.op', 'colectare', true)`).catch(() => null)
+  await db.exec(`BEGIN; SELECT set_config('wa.op', 'colectare', true); INSERT INTO public.wa_mesaje (contact_id, cont, directie, ora_mesaj, text, cheie_sursa, colectat_de) VALUES (${c1}, 'owner', 'primit', now(), 'strain', 'trimitere:${K(8)}', 'colector'); COMMIT;`)
+  const tid8 = (await pg(db, `SELECT id FROM public.wa_trimiteri WHERE cheie_idempotenta = '${K(8)}'`)).c
+  const rz8 = await own(db, `SELECT public.wa_owner_trimitere_rezolva(${tid8}, 'sent', 'verificat') c`)
+  ok(cod(rz8) === 'JURNAL_INCOMPATIBIL' && (await pg(db, `SELECT stare || '|' || (mesaj_id IS NULL)::text FROM public.wa_trimiteri WHERE id = ${tid8}`)).c === 'incert|true',
+    'rezolvarea cu cheia sintetică ocupată de un mesaj al altui contact = JURNAL_INCOMPATIBIL, nimic scris (rămâne incert)')
+  ok((await own(db, `SELECT public.wa_owner_trimitere_rezolva(${tid8}, 'failed', 'am verificat: nu a plecat') c`)).c?.ok === true, 'owner-ul o poate închide ca failed (fără jurnal)')
   // owner pune în coadă din ecran
   const po = await own(db, `SELECT public.wa_owner_trimitere_pune('${K(4)}', 'owner', ${c2}, ${f2}, 'Mesaj din ecran') c`)
   ok(po.c?.ok === true && (await pg(db, `SELECT sursa || '|' || creat_de FROM public.wa_trimiteri WHERE cheie_idempotenta = '${K(4)}'`)).c === `owner|${U.OWNER}`, 'owner-ul pune în coadă: proveniența owner + auth.uid()')
@@ -361,7 +376,7 @@ console.log('2. comportament: roluri, RLS, trigger-e, colectare, coadă, prelucr
   ok((await pg(db, `UPDATE public.wa_mesaje SET text = 'x' WHERE id = ${m1} RETURNING id`).catch(e => ({ code: e.code }))).code === '42501', 'UPDATE direct ca postgres fără marcaj = 42501 (trigger)')
   // 2g. vederea
   const vz = (await own(db, `SELECT id, mesaje_neprelucrate::int mn, trimiteri_incerte::int ti, trimiteri_in_curs::int tc, trimiteri_lacat_expirat::int tl, termen_depasit td, ultimul_primit_la IS NOT NULL up, colectare_gol_la IS NOT NULL g FROM public.v_wa_fire_rezumat WHERE id = ${f1}`)).rows?.[0]
-  ok(vz && vz.mn === 2 && vz.ti === 2 && vz.tc === 0 && vz.tl === 0 && vz.td === false && vz.up === true && vz.g === true, `vederea: 2 neprelucrate (din 3 primite, 1 prelucrat), 2 incerte (K5, K6), ultimul primit, golul colectării: ${JSON.stringify(vz)}`)
+  ok(vz && vz.mn === 4 && vz.ti === 2 && vz.tc === 0 && vz.tl === 0 && vz.td === false && vz.up === true && vz.g === true, `vederea: 4 neprelucrate (din 5 primite, 1 prelucrat), 2 incerte (K5, K6), ultimul primit, golul colectării: ${JSON.stringify(vz)}`)
   ok((await ca(db, 'authenticated', 'NIMIC', 'SELECT count(*)::int n FROM public.v_wa_fire_rezumat')).c === 0, 'vederea (security_invoker): non-owner vede 0 rânduri')
   await own(db, `UPDATE public.wa_fire SET termen_revenire = now() - interval '1 hour' WHERE id = ${f2} RETURNING id`)
   ok((await own(db, `SELECT termen_depasit FROM public.v_wa_fire_rezumat WHERE id = ${f2}`)).c === true, 'termenul depășit e calculat de server')
@@ -376,8 +391,8 @@ console.log('2. comportament: roluri, RLS, trigger-e, colectare, coadă, prelucr
     || '|' || (SELECT string_agg(stare || ':' || (text IS NULL)::text, ',' ORDER BY cheie_idempotenta) FROM public.wa_trimiteri WHERE fir_id = ${f1}) v`)).c
   // c1/asistent: 4 colectate (1 legat de f1, 3 fără fir) + jurnalul K1 (f1) + jurnalul K3 e pe c2/f2 (deschis) → cele 5 ale lui c1 golite; trimiterile lui f1: K1 sent golită, K5 / K6 incerte NEgolite
   // fire golite: f1, cel nou pe aceeași temă (închis), cel de pe contul owner (închis), cel deschis de pe server și închis (fd1) → 4
-  // mesaje golite: 5 (c1 / asistent) + 2 (c2 / owner, fără fir) = 7; cu text rămân cele 2 jurnale ale firului deschis f2 (K3, K7)
-  ok(r1.c?.ok === true && r1.c.fire === 4 && r1.c.trimiteri === 1 && r1.c.mesaje === 7 && dupa === `5|5|2|decizie: PV primit:true:true|sent:true,incert:false,incert:false`, `la 91 de zile: mesajele firului închis și cele fără fir golite, cele ale firului deschis rămân, rezumatul rămâne, doar trimiterea terminală golită (incertele nu): ${dupa} ${JSON.stringify(r1.c)}`)
+  // mesaje golite: 7 (c1 / asistent: 6 colectate + jurnalul K1) + 2 (c2 / owner, fără fir) + 1 (c1 / owner, mesajul străin pe cheia sintetică, fără fir) = 10; cu text rămân cele 2 jurnale ale firului deschis f2 (K3, K7)
+  ok(r1.c?.ok === true && r1.c.fire === 4 && r1.c.trimiteri === 1 && r1.c.mesaje === 10 && dupa === `7|7|2|decizie: PV primit:true:true|sent:true,incert:false,incert:false`, `la 91 de zile: mesajele firului închis și cele fără fir golite, cele ale firului deschis rămân, rezumatul rămâne, doar trimiterea terminală golită (incertele nu): ${dupa} ${JSON.stringify(r1.c)}`)
   ok((await own(db, `UPDATE public.wa_fire SET stare = 'deschis' WHERE id = ${f1} RETURNING id`)).code === '23514' && (await own(db, `UPDATE public.wa_fire SET rezumat_decizii = 'decizie completata' WHERE id = ${f1} RETURNING versiune`)).c > 0,
     'firul cu conținutul șters nu se mai redeschide; rezumatul se poate completa')
   ok((await pg(db, `SELECT count(*)::int n FROM public.wa_trimiteri WHERE stare = 'queued' AND text IS NOT NULL`)).c === 1, 'trimiterea încă queued (din ecran) nu e golită')
@@ -447,6 +462,11 @@ console.log('4. reveniri: aplicare → revenire → starea inițială EXACT → 
   await refuz('revenirea cu un drept în plus pe tabel (r1 P2-8)', async d => { await d.exec(`GRANT UPDATE ON public.wa_mesaje TO authenticated`) }, /structura tabelului wa_mesaje/)
   await refuz('revenirea cu un index recreat pe alte coloane (r1 P2-8)', async d => { await d.exec(`DROP INDEX public.wa_fire_termen_idx; CREATE INDEX wa_fire_termen_idx ON public.wa_fire (termen_revenire)`) }, /structura tabelului wa_fire/)
   await refuz('revenirea cu un drept în plus pe schema wa', async d => { await d.exec(`GRANT USAGE ON SCHEMA wa TO authenticated`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
+  await refuz('revenirea cu un drept pe COLOANĂ (r2 P2-5)', async d => { await d.exec(`GRANT SELECT (text) ON public.wa_mesaje TO wa_colector`) }, /structura tabelului wa_mesaje/)
+  await refuz('revenirea cu identitatea coloanei schimbată (r2 P2-5)', async d => { await d.exec(`ALTER TABLE public.wa_fire ALTER COLUMN id SET GENERATED BY DEFAULT`) }, /structura tabelului wa_fire/)
+  await refuz('revenirea cu un drept pe secvență (r2 P2-5)', async d => { await d.exec(`GRANT USAGE ON SEQUENCE public.wa_fire_id_seq TO authenticated`) }, /secventele wa_\*/)
+  await refuz('revenirea cu limita de conexiuni a rolului schimbată (r2 P2-5)', async d => { await d.exec(`ALTER ROLE wa_colector CONNECTION LIMIT 5`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
+  await refuz('revenirea cu o setare a rolului schimbată (r2 P2-5)', async d => { await d.exec(`ALTER ROLE wa_colector SET statement_timeout = '5s'`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
 }
 
 console.log('5. L15 v2: manifestul (ROLLBACK) = lista revizuită; livrarea aprobată cu garda finală reală; DETALII / STRUCTURA din revenire')
@@ -489,7 +509,9 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   const calificat = fn => fn.includes('.') ? fn : 'public.' + fn   // regprocedure::text lasă public necalificat (e în search_path)
   const detLinii = det.map(r => `      ('${calificat(r.fn)}', jsonb_build_object(${Object.entries(r.d).map(([k, v]) => `'${k}', '${String(v).replace(/'/g, "''")}'`).join(', ')}))`)
   const str = (await b.query(`SELECT c.relname AS t,
-      (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-'), ',' ORDER BY a.attnum)
+      (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
+                         || ':' || coalesce(nullif(a.attidentity::text, ''), '-') || ':' || coalesce(nullif(a.attgenerated::text, ''), '-')
+                         || ':' || coalesce((SELECT string_agg(x.d, ';' ORDER BY x.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || '=' || e.privilege_type AS d FROM aclexplode(a.attacl) e) x), '-'), ',' ORDER BY a.attnum)
          FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS coloane,
       (SELECT string_agg(k.conname || ':' || k.contype::text || ':' || pg_get_constraintdef(k.oid), ',' ORDER BY k.conname COLLATE "C") FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype <> 'n') AS constrangeri,
       (SELECT string_agg(i.indexname || ':' || i.indexdef, ',' ORDER BY i.indexname COLLATE "C") FROM pg_indexes i WHERE i.schemaname = 'public' AND i.tablename = c.relname) AS indexuri,
@@ -500,7 +522,13 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
       c.relrowsecurity::text || ':' || c.relforcerowsecurity::text AS rls
       FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'wa\\_%' ORDER BY c.relname COLLATE "C"`)).rows
   const sq = s => String(s).replace(/'/g, "''")
-  const strLinii = str.map(r => `      ('${r.t}', '${sq(r.coloane)}', '${sq(r.constrangeri)}', '${sq(r.indexuri)}', '${sq(r.politici)}', '${sq(r.acl)}', '${sq(r.rls)}')`)
+  const secv = (await b.query(`SELECT string_agg(s.relname || ':' || pg_get_userbyid(s.relowner) || ':' || coalesce((SELECT string_agg(a.d, ',' ORDER BY a.d COLLATE "C") FROM (
+                 SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type AS d FROM aclexplode(coalesce(s.relacl, acldefault('s', s.relowner))) e) a), '-')
+               || ':' || coalesce((SELECT t.relname || '.' || at.attname || ':' || dp.deptype::text FROM pg_depend dp JOIN pg_class t ON t.oid = dp.refobjid JOIN pg_attribute at ON at.attrelid = dp.refobjid AND at.attnum = dp.refobjsubid
+                                    WHERE dp.classid = 'pg_class'::regclass AND dp.objid = s.oid AND dp.refclassid = 'pg_class'::regclass AND dp.deptype IN ('a', 'i') LIMIT 1), '-'),
+               ',' ORDER BY s.relname COLLATE "C") AS v FROM pg_class s WHERE s.relnamespace = 'public'::regnamespace AND s.relkind = 'S' AND s.relname LIKE 'wa\\_%'`)).rows[0].v
+  const strLinii = [...str.map(r => `      ('${r.t}', '${sq(r.coloane)}', '${sq(r.constrangeri)}', '${sq(r.indexuri)}', '${sq(r.politici)}', '${sq(r.acl)}', '${sq(r.rls)}')`),
+    `      ('(secvente)', '${sq(secv)}', '-', '-', '-', '-', '-')`]
   const inlocuieste = (text, de, pana, linii) => { const i = text.indexOf(de), j = text.indexOf(pana); if (i < 0 || j < 0) throw new Error('marcaje lipsă: ' + de); const a = text.indexOf('\n', i) + 1; return text.slice(0, a) + linii.join(',\n') + '\n' + text.slice(j) }
   const RNOU = inlocuieste(inlocuieste(R, '-- >>> DETALII 20270209a', '      -- <<< DETALII 20270209a', detLinii), '-- >>> STRUCTURA 20270209a', '      -- <<< STRUCTURA 20270209a', strLinii)
   if (process.argv.includes('--scrie-detalii')) { writeFileSync(join(ROOT, F_R), RNOU); R = RNOU; console.log('  (scrise blocurile DETALII / STRUCTURA în ' + F_R + ')') }
@@ -541,7 +569,7 @@ const MUTANTI = [
     async db => 'APLICAT', 'postconditie'],
   ['progresul salvat pe un reper nepersistat', "    IF v_ora IS NULL THEN RETURN wa.refuz_json('REPER_NEPERSISTAT', 'reperul nu e un mesaj persistat al conversatiei: progresul se salveaza doar dupa persistare'); END IF;", '',
     async db => { const { c1 } = await fixturi(db); return cod(await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', 'inexistent_cheie_000', true, false, 'x') c`)) }, 'REPER_NEPERSISTAT'],
-  ['progresul care se dă înapoi (r1 P2-7)', "  IF FOUND AND v_ora IS NOT NULL AND k.reper_ora IS NOT NULL AND v_ora < k.reper_ora THEN", "  IF false THEN",
+  ['progresul care se dă înapoi (r1 P2-7 / r2 P2-3: monotonia din ramura de conflict)', "   WHERE EXCLUDED.reper_ora IS NULL OR c.reper_ora IS NULL OR EXCLUDED.reper_ora >= c.reper_ora\n  RETURNING c.contact_id INTO v_scris;", "   WHERE true\n  RETURNING c.contact_id INTO v_scris;",
     async db => { const { c1 } = await fixturi(db); await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'asistent', ${J([mesaj(1), mesaj(4)])}) c`); await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', '${mesaj(4).cheie_sursa}', true, false, 'x') c`)
       return cod(await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', '${mesaj(1).cheie_sursa}', true, false, 'x') c`)) }, 'REPER_VECHI'],
   ['EXECUTE pe funcțiile de server și pentru service_role', "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;",

@@ -110,6 +110,8 @@ BEGIN
   END IF;
   r := wa.srv_mesaje_scrie(v_c, 'asistent', jsonb_build_array(jsonb_build_object('cheie_sursa', 'abc', 'directie', 'primit', 'ora_mesaj', '2026-12-06T10:00:00+02:00')));
   IF (r ->> 'cod') IS DISTINCT FROM 'MESAJ_INVALID' THEN RAISE EXCEPTION 't_colectare FAIL: lot invalid acceptat %', r; END IF;
+  r := wa.srv_mesaje_scrie(v_c, 'asistent', jsonb_build_array(jsonb_build_object('cheie_sursa', 'trimitere:d0000000-0000-4000-8000-0000000209c1', 'directie', 'primit', 'ora_mesaj', '2026-12-06T10:00:00+02:00', 'text', 'x')));
+  IF (r ->> 'cod') IS DISTINCT FROM 'MESAJ_INVALID' THEN RAISE EXCEPTION 't_colectare FAIL: prefixul rezervat trimitere: acceptat %', r; END IF;
   -- al doilea contact sintetic (acelasi angajat, alt numar fictiv): cheia primului contact pe el = CONFLICT_CHEIE, nimic scris
   SELECT min(e.id) INTO v_emp FROM public.employees e;
   PERFORM set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000209d1', true);

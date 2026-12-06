@@ -538,7 +538,8 @@ END $f$;
 -- tip / oră — NU se suprascrie: se numără ca „diferit” și se întoarce cheia). O cheie deja folosită de ALT contact sau cu altă direcție = conflict de identitate
 -- (Jakarinos r1 P1-5): verificat pe tot lotul ÎNAINTEA oricărei scrieri (CONFLICT_CHEIE, nimic scris) și din nou după fiecare inserare (o cursă = excepție WA409,
 -- tot lotul anulat). Lotul = o tranzacție (L02); validarea FORMEI e pe tot lotul înaintea oricărei scrieri (L12: nimic nu dispare tacit).
--- Elementele: {cheie_sursa, directie, ora_mesaj, tip?, text?, atasament_ref?}. Textul e conținut extern: se stochează, nu se interpretează.
+-- Elementele: {cheie_sursa, directie, ora_mesaj, tip?, text?, atasament_ref?}. Textul e conținut extern: se stochează, nu se interpretează. Prefixul
+-- 'trimitere:' e REZERVAT jurnalului trimiterilor (cheia sintetică a confirmării): un lot care îl folosește e refuzat (MESAJ_INVALID).
 CREATE FUNCTION wa.srv_mesaje_scrie(p_contact_id bigint, p_cont text, p_mesaje jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE e jsonb; v_n integer := 0; v_exist integer := 0; v_dif text[] := '{}'; v_id bigint; v_text text; v_tip text; v_dir text; v_ora timestamptz; v_cheie text; v_at text; m record; i integer := 0;
@@ -547,8 +548,9 @@ BEGIN
   IF p_mesaje IS NULL OR jsonb_typeof(p_mesaje) <> 'array' OR jsonb_array_length(p_mesaje) = 0 OR jsonb_array_length(p_mesaje) > 500 THEN
     RETURN wa.refuz_json('LOT_INVALID', 'lotul e o lista de 1..500 mesaje');
   END IF;
-  -- contactul ținut FOR SHARE cât scriem (dezactivarea concurentă așteaptă); apoi mesajele, în ordinea lotului (L06)
-  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR SHARE) THEN
+  -- contactul ținut FOR UPDATE cât scriem: loturile pe aceeași conversație se SERIALIZEAZĂ (două colectoare / două ferestre pe același contact nu se mai pot
+  -- aștepta reciproc pe cheile unice necomise, Jakarinos r2 P2-4); dezactivarea concurentă așteaptă și ea
+  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR UPDATE) THEN
     RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista sau nu e activ');
   END IF;
   -- validarea formei pe TOT lotul, înaintea oricărei scrieri
@@ -559,7 +561,7 @@ BEGIN
        OR jsonb_typeof(e -> 'ora_mesaj') IS DISTINCT FROM 'string'
        OR (e ? 'tip' AND jsonb_typeof(e -> 'tip') IS DISTINCT FROM 'string') OR (e ? 'text' AND jsonb_typeof(e -> 'text') NOT IN ('string', 'null'))
        OR (e ? 'atasament_ref' AND jsonb_typeof(e -> 'atasament_ref') NOT IN ('string', 'null'))
-       OR (e ->> 'cheie_sursa') !~ '^[A-Za-z0-9_@.:=+/-]{6,200}$' OR (e ->> 'directie') NOT IN ('trimis', 'primit')
+       OR (e ->> 'cheie_sursa') !~ '^[A-Za-z0-9_@.:=+/-]{6,200}$' OR (e ->> 'cheie_sursa') LIKE 'trimitere:%' OR (e ->> 'directie') NOT IN ('trimis', 'primit')
        OR coalesce(e ->> 'tip', 'text') NOT IN ('text', 'poza', 'document', 'vocal', 'video', 'sticker', 'altul')
        OR length(coalesce(e ->> 'text', '')) > 20000 OR length(coalesce(e ->> 'atasament_ref', '')) > 300 OR coalesce(e ->> 'atasament_ref', '') ~ '[[:cntrl:]]') IS NOT FALSE THEN
       RETURN jsonb_build_object('ok', false, 'cod', 'MESAJ_INVALID', 'mesaj', 'elementul ' || i || ' nu are forma ceruta', 'pozitie', i);
@@ -578,7 +580,8 @@ BEGIN
     END IF;
   END LOOP;
   PERFORM set_config('wa.op', 'colectare', true);
-  FOR e IN SELECT x FROM jsonb_array_elements(p_mesaje) x LOOP
+  -- inserarea într-o ordine comună deterministă a cheilor (COLLATE "C"), nu în ordinea lotului: două loturi cu aceleași chei în ordini diferite nu se pot aștepta încrucișat
+  FOR e IN SELECT x FROM jsonb_array_elements(p_mesaje) x ORDER BY (x ->> 'cheie_sursa') COLLATE "C" LOOP
     v_cheie := e ->> 'cheie_sursa'; v_dir := e ->> 'directie'; v_tip := coalesce(e ->> 'tip', 'text'); v_text := nullif(e ->> 'text', ''); v_at := nullif(e ->> 'atasament_ref', '');
     v_ora := (e ->> 'ora_mesaj')::timestamptz;
     INSERT INTO public.wa_mesaje (contact_id, cont, directie, tip, ora_mesaj, text, atasament_ref, cheie_sursa, colectat_de)
@@ -604,35 +607,39 @@ BEGIN
 END $f$;
 -- progresul colectorului, scris DUPĂ ce lotul a fost persistat (apelul separat e al scriptului: întâi mesajele, apoi reperul; dacă pică între ele, următoarea
 -- rulare recitește fereastra și deduplică). Ora reperului se ia din mesajul persistat (nu din parametru); reperul nu se dă înapoi: un apel întârziat cu un reper
--- mai vechi decât cel salvat = REPER_VECHI, nimic schimbat (Jakarinos r1 P2-7; rândul de progres e ținut FOR UPDATE). gol = reperul vechi n-a fost găsit în
--- fereastra recitită (trafic posibil pierdut): se semnalează, nu se ascunde.
+-- mai vechi decât cel salvat = REPER_VECHI, nimic schimbat (Jakarinos r1 P2-7 / r2 P2-3: contactul FOR UPDATE serializează și cazul „rând absent”, iar monotonia
+-- e în WHERE-ul ramurii de conflict, atomic). gol = reperul vechi n-a fost găsit în fereastra recitită (trafic posibil pierdut): se semnalează, nu se ascunde.
 CREATE FUNCTION wa.srv_colectare_stare(p_contact_id bigint, p_cont text, p_reper_cheie text, p_reusita boolean, p_gol boolean, p_rezultat text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_rez text := nullif(btrim(coalesce(p_rezultat, '')), ''); v_ora timestamptz; k record;
+DECLARE v_rez text := nullif(btrim(coalesce(p_rezultat, '')), ''); v_ora timestamptz; k record; v_scris bigint;
 BEGIN
   IF p_cont IS NULL OR p_cont NOT IN ('owner', 'asistent') THEN RETURN wa.refuz_json('CERERE_INVALIDA', 'contul trebuie sa fie owner sau asistent'); END IF;
   IF (p_reper_cheie IS NOT NULL AND p_reper_cheie !~ '^[A-Za-z0-9_@.:=+/-]{6,200}$')
      OR length(coalesce(v_rez, '')) > 300 OR coalesce(v_rez, '') ~ '[[:cntrl:]]' OR p_reusita IS NULL OR p_gol IS NULL THEN
     RETURN wa.refuz_json('CERERE_INVALIDA', 'reperul, reusita, golul si rezultatul (max. 300) nu au forma ceruta');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id FOR SHARE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista'); END IF;
+  -- contactul FOR UPDATE: serializează progresul pe conversație (și când rândul de progres nu există încă; Jakarinos r2 P2-3)
+  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id FOR UPDATE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista'); END IF;
   IF p_reper_cheie IS NOT NULL THEN
     SELECT x.ora_mesaj INTO v_ora FROM public.wa_mesaje x WHERE x.cont = p_cont AND x.contact_id = p_contact_id AND x.cheie_sursa = p_reper_cheie;
     IF v_ora IS NULL THEN RETURN wa.refuz_json('REPER_NEPERSISTAT', 'reperul nu e un mesaj persistat al conversatiei: progresul se salveaza doar dupa persistare'); END IF;
   END IF;
-  SELECT * INTO k FROM public.wa_colectari x WHERE x.contact_id = p_contact_id AND x.cont = p_cont FOR UPDATE;
-  IF FOUND AND v_ora IS NOT NULL AND k.reper_ora IS NOT NULL AND v_ora < k.reper_ora THEN
-    RETURN jsonb_build_object('ok', false, 'cod', 'REPER_VECHI', 'mesaj', 'reperul propus e mai vechi decat cel salvat (apel intarziat); nimic schimbat', 'reper_cheie', k.reper_cheie, 'reper_ora', k.reper_ora);
-  END IF;
   PERFORM set_config('wa.op', 'colectare', true);
+  -- monotonia reperului e în ACEEAȘI operație atomică (WHERE pe ramura de conflict): un reper mai vechi decât cel salvat nu scrie nimic → REPER_VECHI
   INSERT INTO public.wa_colectari AS c (contact_id, cont, reper_cheie, reper_ora, ultima_reusita_la, gol_semnalat_la, gol_nota, ultimul_rezultat)
   VALUES (p_contact_id, p_cont, p_reper_cheie, v_ora, CASE WHEN p_reusita THEN now() END, CASE WHEN p_gol THEN now() END, CASE WHEN p_gol THEN v_rez END, v_rez)
   ON CONFLICT (contact_id, cont) DO UPDATE
      SET reper_cheie = coalesce(EXCLUDED.reper_cheie, c.reper_cheie), reper_ora = coalesce(EXCLUDED.reper_ora, c.reper_ora),
          ultima_reusita_la = coalesce(EXCLUDED.ultima_reusita_la, c.ultima_reusita_la),
          gol_semnalat_la = CASE WHEN p_gol THEN now() ELSE c.gol_semnalat_la END, gol_nota = CASE WHEN p_gol THEN v_rez ELSE c.gol_nota END,
-         ultimul_rezultat = v_rez;
+         ultimul_rezultat = v_rez
+   WHERE EXCLUDED.reper_ora IS NULL OR c.reper_ora IS NULL OR EXCLUDED.reper_ora >= c.reper_ora
+  RETURNING c.contact_id INTO v_scris;
   PERFORM set_config('wa.op', '', true);
+  IF v_scris IS NULL THEN
+    SELECT * INTO k FROM public.wa_colectari x WHERE x.contact_id = p_contact_id AND x.cont = p_cont;
+    RETURN jsonb_build_object('ok', false, 'cod', 'REPER_VECHI', 'mesaj', 'reperul propus e mai vechi decat cel salvat (apel intarziat); nimic schimbat', 'reper_cheie', k.reper_cheie, 'reper_ora', k.reper_ora);
+  END IF;
   RETURN jsonb_build_object('ok', true, 'reper_cheie', p_reper_cheie, 'reper_ora', v_ora);
 END $f$;
 -- punerea unei trimiteri în coadă (L04): INSERT … ON CONFLICT DO NOTHING pe cheie + recitire; aceeași cheie cu alt text / alt cont / alt contact = CONFLICT_CHEIE.
@@ -880,7 +887,7 @@ END $f$;
 -- rezolvarea unei trimiteri incerte DUPĂ ce owner-ul a verificat conversația: sent (cu rândul de jurnal) sau failed
 CREATE FUNCTION public.wa_owner_trimitere_rezolva(p_id bigint, p_stare text, p_nota text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_actor uuid := public.wa_apelant_owner(); t record; v_nota text := nullif(btrim(coalesce(p_nota, '')), ''); v_mesaj bigint;
+DECLARE v_actor uuid := public.wa_apelant_owner(); t record; m record; v_nota text := nullif(btrim(coalesce(p_nota, '')), ''); v_mesaj bigint; v_cheie text;
 BEGIN
   IF p_id IS NULL OR p_stare IS NULL OR p_stare NOT IN ('sent', 'failed') OR v_nota IS NULL OR length(v_nota) > 500 THEN
     RETURN wa.refuz_json('CERERE_INVALIDA', 'id-ul, starea (sent / failed) si nota (max. 500, obligatorie: ce ai verificat) sunt obligatorii');
@@ -889,12 +896,23 @@ BEGIN
   IF NOT FOUND THEN RETURN wa.refuz_json('INEXISTENT', 'trimiterea nu exista'); END IF;
   IF t.stare <> 'incert' THEN RETURN jsonb_build_object('ok', false, 'cod', 'STARE_INVALIDA', 'mesaj', 'doar o trimitere incerta se rezolva (acum: ' || t.stare || ')', 'stare', t.stare); END IF;
   IF p_stare = 'sent' THEN
+    -- jurnalul pe cheia sintetică: un mesaj deja existent pe ea e legat DOAR dacă e compatibil (același contact, direcție trimis, același text, firul egal sau
+    -- lipsă; Jakarinos r2 P1-1); incompatibil = refuz înaintea oricărei scrieri, iar o cursă după INSERT = excepție (tot anulat)
+    v_cheie := 'trimitere:' || t.cheie_idempotenta::text;
+    SELECT x.contact_id, x.directie, x.text, x.fir_id INTO m FROM public.wa_mesaje x WHERE x.cont = t.cont AND x.cheie_sursa = v_cheie;
+    IF FOUND AND (m.contact_id <> t.contact_id OR m.directie <> 'trimis' OR m.text IS DISTINCT FROM t.text OR (m.fir_id IS NOT NULL AND m.fir_id IS DISTINCT FROM t.fir_id)) THEN
+      RETURN jsonb_build_object('ok', false, 'cod', 'JURNAL_INCOMPATIBIL', 'mesaj', 'cheia sintetica a jurnalului e ocupata de un mesaj incompatibil; nimic schimbat', 'cheie_sursa', v_cheie);
+    END IF;
     PERFORM set_config('wa.op', 'rezolvare', true);
     INSERT INTO public.wa_mesaje (contact_id, cont, fir_id, directie, tip, ora_mesaj, text, cheie_sursa, colectat_de)
-    VALUES (t.contact_id, t.cont, t.fir_id, 'trimis', 'text', coalesce(t.lacat_pana, t.actualizat_la), t.text, 'trimitere:' || t.cheie_idempotenta::text, 'trimitere')
+    VALUES (t.contact_id, t.cont, t.fir_id, 'trimis', 'text', coalesce(t.lacat_pana, t.actualizat_la), t.text, v_cheie, 'trimitere')
     ON CONFLICT (cont, cheie_sursa) DO NOTHING
     RETURNING id INTO v_mesaj;
-    IF v_mesaj IS NULL THEN SELECT m.id INTO v_mesaj FROM public.wa_mesaje m WHERE m.cont = t.cont AND m.cheie_sursa = 'trimitere:' || t.cheie_idempotenta::text; END IF;
+    IF v_mesaj IS NULL THEN
+      SELECT x.id INTO v_mesaj FROM public.wa_mesaje x WHERE x.cont = t.cont AND x.cheie_sursa = v_cheie
+         AND x.contact_id = t.contact_id AND x.directie = 'trimis' AND x.text IS NOT DISTINCT FROM t.text AND (x.fir_id IS NULL OR x.fir_id IS NOT DISTINCT FROM t.fir_id);
+      IF v_mesaj IS NULL THEN RAISE EXCEPTION 'wa: cheia sintetica % e deja folosita de un mesaj incompatibil', v_cheie USING ERRCODE = 'WA409'; END IF;
+    END IF;
   END IF;
   PERFORM set_config('wa.op', 'rezolvare', true);
   UPDATE public.wa_trimiteri x

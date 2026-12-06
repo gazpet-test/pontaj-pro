@@ -95,6 +95,10 @@ găsește, semnalează **golul** (`gol_semnalat_la` + nota), nu îl ascunde. Con
 
 ## Istoric
 - 06.12.2026 — v1: migrarea 20270209a, modulul Python, colectorul, ecranul (PR-uri draft separate). Rocky (redari@).
+- 06.12.2026 — v1.2 (review Jakarinos r2, 2 P1 + 5 P2): rezolvarea owner leagă jurnalul pe cheia sintetică doar dacă mesajul e compatibil (`JURNAL_INCOMPATIBIL`
+  altfel), prefixul `trimitere:` e rezervat (colectorul nu-l poate scrie); loturile și progresul pe aceeași conversație se serializează (contactul `FOR UPDATE`),
+  inserarea în ordinea comună a cheilor, monotonia reperului în operația atomică; revenirea compară și ACL-urile coloanelor, identitatea, secvențele, atributele
+  rolului; scriptul de concurență creează și `authenticator`, verifică reușita lui A înaintea barierei, are plafoane de timp și curăță baza auxiliară.
 - 06.12.2026 — v1.1 (review Jakarinos r1, 5 P1 + 4 P2): apartenența implicită a creatorului NOSUPERUSER acceptată explicit; starea `expediere` + lacătul expirat în
   expediere = `incert` (fără repreluare) + măturarea `lacate_expirate`; retenția pe starea firului (nu pe „deja golit”); ordinea lacătelor cu FK-urile (retenția
   `FOR NO KEY UPDATE`); identitatea cheii sursei la colectare / confirmare; deschiderea firului cu contactul `FOR UPDATE` + `ON CONFLICT`; reperul cu ora din mesaj și
