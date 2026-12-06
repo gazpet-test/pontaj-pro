@@ -13,8 +13,10 @@
 //
 // FIȘA DE SECURITATE (CLAUDE.md pct. 7):
 //  (a) conținut EXTERN citit: căsuța Gmail a owner-ului (același refresh token ca redirect-mai-gov / import-evogps-gmail): DOAR mesajele care trec filtrul
-//      Gmail (subiect cu „export winmentor”, atașament .xlsx) — subiectul e citit cu o expresie strictă (luna, anul, varianta), corpul mailului nu e citit și
-//      nu e păstrat, atașamentul e parsat strict de parserul v1 (celule → text / numere, niciodată interpretat); orice abatere = mesaj „nepotrivit” (sărit);
+//      Gmail (subiect cu „export winmentor”, atașament .xlsx); din fiecare se cer Google-ului DOAR metadatele (id, data, antetele, arborele MIME cu numele / id-ul /
+//      mărimea atașamentelor — `fields=`, fără body.data / snippet: corpul mailului nu ajunge în edge) și octeții atașamentului ales; subiectul e citit cu o
+//      gramatică ancorată (luna, anul, varianta), atașamentul e parsat strict de parserul v1 (celule → text / numere, niciodată interpretat); orice abatere =
+//      mesaj „nepotrivit” (sărit);
 //  (b) scrie: un obiect NOU în bucket-ul privat `contabilitate` + staging prin internele intern_creeaza / adauga_sursa / sigileaza / invalideaza (import
 //      'propus' sau 'invalid'). NU activează, NU trimite mail, NU marchează / șterge nimic în Gmail, NU atinge bani sau drepturi;
 //  (c) identități: la om — JWT → getUser + capabilitatea financiar.contab_propune din BD; la cron — contul de automatizare din contab_config_flux
@@ -45,6 +47,9 @@ function b64urlOcteti(s: string): Uint8Array {
   const bin = atob(b64)
   return Uint8Array.from(bin, (c) => c.charCodeAt(0))
 }
+// câmpurile cerute la messages.get (răspuns parțial Google): fără body.data / snippet — corpul mailului nu intră în edge (Jakarinos mail r2 P2.1)
+const PARTE = 'filename,mimeType,body(attachmentId,size)'
+const CAMPURI_MESAJ = `id,internalDate,payload(headers,${PARTE},parts(${PARTE},parts(${PARTE},parts(${PARTE},parts(${PARTE})))))`
 // tokenul OAuth se obține LENEȘ, la prima citire din Gmail — adică DUPĂ porți (secret / JWT + capabilitate / poarta fluxului); un apel refuzat nu atinge Google
 function gmailDeps() {
   let tokenP: Promise<string> | null = null
@@ -60,7 +65,8 @@ function gmailDeps() {
       const j = await g(`messages?q=${encodeURIComponent(q)}&maxResults=${Math.min(100, max)}${cursor ? `&pageToken=${encodeURIComponent(cursor)}` : ''}`)
       return { ids: (j.messages || []).map((m: { id: string }) => m.id), next: j.nextPageToken ? String(j.nextPageToken) : null }
     },
-    mesaj: (id: string) => g(`messages/${encodeURIComponent(id)}?format=full`),
+    // DOAR metadatele (fișa a): id, data, antetele, arborele MIME cu numele / id-ul / mărimea atașamentelor (4 niveluri de imbricare); corpul (body.data) și snippet-ul NU se cer
+    mesaj: (id: string) => g(`messages/${encodeURIComponent(id)}?format=full&fields=${encodeURIComponent(CAMPURI_MESAJ)}`),
     atasament: async (id: string, attId: string) => b64urlOcteti(String((await g(`messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`)).data || '')),
   }
 }

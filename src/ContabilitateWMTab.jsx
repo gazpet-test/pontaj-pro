@@ -10,7 +10,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { supabase } from './lib/supabase.js'
 import { CAP, STARI, VARIANTE, FAMILII, TRATAMENTE, CLASE, TIPURI_DESTINATIE, CONDITII, lei, lunaEticheta, lunaOptiuni, ultimaZi, validaUpload, cheieCerere, construiesteFormData, explicaCod,
-  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar } from './contabExpertLogica.js'
+  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar, cheiePoateIesi } from './contabExpertLogica.js'
 
 const G = { bg: '#0D1117', surface: '#161B22', card: '#1C2128', text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681', border: '#30363D', blue: '#58A6FF', green: '#2EA043', yellow: '#D29922', orange: '#F0883E', red: '#F85149', purple: '#A371F7' }
 const S = {
@@ -291,7 +291,7 @@ function UploadForm({ reincarca, onPropus }) {
  */
 function DinMail({ reincarca, onPropus }) {
   const [deLa, setDeLa] = useState('2026-08-01'); const [lista, setLista] = useState(null); const [pag, setPag] = useState({ urm: null, partial: false, deLa: null })
-  const [lucru, setLucru] = useState(null); const [msg, setMsg] = useState(null)
+  const [lucru, setLucru] = useState(null); const [msg, setMsg] = useState(null); const [msgPreia, setMsgPreia] = useState(null)   // mesajele preluării NU se șterg la recăutare
   const gen = useRef(0); const montat = useRef(true)
   useEffect(() => { montat.current = true; return () => { montat.current = false; gen.current++ } }, [])
   // L05 / L24: răspunsul se aplică doar dacă e al ultimei căutări (token de generație) și componenta e încă montată; parametrii se capturează la pornire
@@ -304,25 +304,27 @@ function DinMail({ reincarca, onPropus }) {
     if (r.body?.ok) { setLista(l => continua ? [...(l || []), ...(r.body.mesaje || [])] : (r.body.mesaje || [])); setPag({ urm: r.body.urmatoarea_pagina || null, partial: !!r.body.partial, deLa: de }) }
     else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.detaliu) })
   }
-  // L04 / L05: cheia cererii per mesaj stă în localStorage (supraviețuiește schimbării filei / remontării), scrisă și VERIFICATĂ înaintea apelului;
-  // iese doar la un rezultat dovedit (propus / existent / INVALID / refuz determinist); la „necunoscut” rămâne → „Continuă preluarea” retrimite aceeași cerere
+  // L04 / L05: cheia cererii per mesaj stă în localStorage (supraviețuiește schimbării filei / remontării), scrisă și VERIFICATĂ înaintea apelului; iese DOAR când
+  // intenția e într-o stare terminală dovedită (decizia în contabExpertLogica.cheiePoateIesi); la „necunoscut” rămâne și se notează → „Continuă preluarea” retrimite aceeași cerere
   const preia = async (m) => {
-    const toate = citesteCheiMail(); const cerere = toate[m.id]?.cerere_id || cheieCerere()
-    toate[m.id] = { cerere_id: cerere, la: new Date().toISOString() }; scrieCheiMail(toate)
-    if (citesteCheiMail()[m.id]?.cerere_id !== cerere) { setMsg({ eroare: 'Nu pot păstra cheia cererii în browser (localStorage); preluarea nu a fost trimisă.' }); return }
+    const toate = citesteCheiMail(); const veche = toate[m.id]; const cerere = veche?.cerere_id || cheieCerere()
+    toate[m.id] = { cerere_id: cerere, la: new Date().toISOString(), necunoscut: !!veche?.necunoscut }; scrieCheiMail(toate)
+    if (citesteCheiMail()[m.id]?.cerere_id !== cerere) { setMsgPreia({ eroare: 'Nu pot păstra cheia cererii în browser (localStorage); preluarea nu a fost trimisă.' }); return }
     const g = gen.current
-    setLucru(m.id); setMsg(null)
+    setLucru(m.id); setMsgPreia(null)
     const r = await apelEdge('contab-expert-mail', { json: { mod: 'preia', gmail_message_id: m.id, cerere_id: cerere } })
-    const cert = (r.body?.ok && ['propus', 'existent'].includes(r.body.cod) && r.body.stare !== 'procesare') || r.body?.cod === 'INVALID' || (r.status >= 400 && r.status < 500 && r.body?.cod !== 'necunoscut')
-    if (cert) { const t = citesteCheiMail(); delete t[m.id]; scrieCheiMail(t) }
+    const t = citesteCheiMail()
+    if (cheiePoateIesi(r, !!t[m.id]?.necunoscut)) delete t[m.id]
+    else if (t[m.id]) t[m.id] = { ...t[m.id], necunoscut: t[m.id].necunoscut || r.body?.cod === 'necunoscut' || r.status === 0 || r.status >= 500 }
+    scrieCheiMail(t)
     if (!montat.current) return
     setLucru(null)
     if (r.body?.ok && ['propus', 'existent'].includes(r.body.cod)) {
-      setMsg({ ok: `Import #${r.body.import_id} ${r.body.cod === 'propus' ? 'propus' : 'exista deja'} din mailul „${m.subiect}” (${lunaEticheta(r.body.luna)}, ${VARIANTE[r.body.varianta]}${r.body.perioada_pana ? `, până la ${r.body.perioada_pana}${r.body.perioada_dedusa ? ' — DEDUS din data mailului; dacă nu e ziua reală, încarcă manual' : ''}` : ''}). Verifică-l și activează-l dacă e corect.` })
+      setMsgPreia({ ok: `Import #${r.body.import_id} ${r.body.cod === 'propus' ? 'propus' : 'exista deja'} din mailul „${m.subiect}” (${lunaEticheta(r.body.luna)}, ${VARIANTE[r.body.varianta]}${r.body.perioada_pana ? `, până la ${r.body.perioada_pana}${r.body.perioada_dedusa ? ' — DEDUS din data mailului; dacă nu e ziua reală, încarcă manual' : ''}` : ''}). Verifică-l și activează-l dacă e corect.` })
       await reincarca(); if (!montat.current || g !== gen.current) return; onPropus(r.body.import_id); await cauta()
-    } else if (r.body?.cod === 'INVALID') { setMsg({ eroare: `Fișierul din mail a fost refuzat; importul #${r.body.import_id} e marcat invalid: ${(r.body.probleme || [r.body.motiv]).join('; ')}` }); await reincarca(); if (montat.current && g === gen.current) await cauta() }
-    else if (r.body?.cod === 'necunoscut') { setMsg({ eroare: explicaCod('necunoscut') + ' Cheia cererii e păstrată: „Continuă preluarea” retrimite aceeași cerere (nu creează alt import).' }); await cauta() }
-    else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.motiv) })
+    } else if (r.body?.cod === 'INVALID') { setMsgPreia({ eroare: `Fișierul din mail a fost refuzat; importul #${r.body.import_id} e marcat invalid: ${(r.body.probleme || [r.body.motiv]).join('; ')}` }); await reincarca(); if (montat.current && g === gen.current) await cauta() }
+    else if (r.body?.cod === 'necunoscut' || r.status === 0 || r.status >= 500) { setMsgPreia({ eroare: explicaCod('necunoscut') + ' Cheia cererii e păstrată: „Continuă preluarea” retrimite aceeași cerere (nu creează alt import).' }); if (montat.current && g === gen.current) await cauta() }
+    else setMsgPreia({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.motiv) + (t[m.id] ? ' Cheia cererii rămâne păstrată (importul poate fi deja creat): după remediere, „Continuă preluarea”.' : '') })
   }
   const terminal = s => ['invalid', 'respins', 'depasit', 'inlocuit'].includes(s)
   const chei = citesteCheiMail()
@@ -355,7 +357,8 @@ function DinMail({ reincarca, onPropus }) {
       {lista && !lista.length && <div style={{ ...S.nota, marginTop: 8 }}>Niciun mail cu exportul de la data aleasă.</div>}
       {lista && pag.partial && <div style={{ marginTop: 8, display: 'flex', gap: 10, alignItems: 'center' }}><span style={{ ...S.nota, color: G.yellow }}>Lista e parțială (câte 50 pe pagină).</span><button disabled={!!lucru} onClick={() => cauta({ continua: true })} style={S.btn()}>{lucru === 'mai' ? 'se încarcă...' : 'Mai multe'}</button></div>}
       {msg?.eroare && <div style={{ ...S.eroare, marginTop: 10 }}>{msg.eroare}</div>}
-      {msg?.ok && <div style={{ ...S.ok, marginTop: 10 }}>{msg.ok}</div>}
+      {msgPreia?.eroare && <div style={{ ...S.eroare, marginTop: 10 }}>{msgPreia.eroare}</div>}
+      {msgPreia?.ok && <div style={{ ...S.ok, marginTop: 10 }}>{msgPreia.ok}</div>}
     </div>
   )
 }

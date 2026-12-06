@@ -1,7 +1,7 @@
 // Logica ecranului Financiar → Contabilitate (src/contabExpertLogica.js): validarea încărcării, textul „nu include” din derogări (§6.3 / §9), caseta de control
 // (venit ERP), marja pe proiect, blocantele / avertismentele / cererile de activare, drepturile. Așteptările sunt scrise de mână din spec. Fără date reale.
 import { describe, it, expect } from 'vitest'
-import { validaUpload, construiesteFormData, cheieCerere, explicaCod, textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, drepturi, lunaOptiuni, ultimaZi, lunaEticheta, stareAfisare, CAP } from './contabExpertLogica.js'
+import { validaUpload, construiesteFormData, cheieCerere, explicaCod, textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, drepturi, lunaOptiuni, ultimaZi, lunaEticheta, stareAfisare, cheiePoateIesi, CAP } from './contabExpertLogica.js'
 
 const REZ = { ok: true, sigilat: true, legacy: false, varianta: 'final', perioada_de: '2026-10-01', perioada_pana: '2026-10-31', nealocat: 0, perechi_fara_derogare: 0, perimetru_confirmat: true, clasif_confirmata: true,
   total_cheltuiala: '4310.2500', derogari: [], raport_validare: { blocante: [], avertismente: [{ cod: 'fara_total_general' }, { cod: 'storno', nr: 1, suma: '-50.2500' }] },
@@ -86,6 +86,20 @@ describe('blocante, avertismente, cererile de activare, coduri', () => {
   it('codurile: cunoscute → text pentru om; necunoscute nu dispar', () => {
     expect(explicaCod('CONFLICT_STALE')).toMatch(/nu mai e actual/); expect(explicaCod('necunoscut')).toMatch(/Nimic nu s-a pierdut/); expect(explicaCod('XYZ', 'detaliu')).toBe('Refuz: XYZ (detaliu)'); expect(explicaCod(undefined)).toBe('Refuz: ?')
     expect(stareAfisare('propus').eticheta).toMatch(/așteaptă activare/); expect(stareAfisare('ciudat')).toEqual({ eticheta: 'ciudat', culoare: 'dim' })
+  })
+  it('cheia intenției de preluare iese DOAR la stare terminală dovedită (L04 / L05, mail r2 P1.1)', () => {
+    expect(cheiePoateIesi({ status: 200, body: { ok: true, cod: 'propus', import_id: 7 } })).toBe(true)
+    expect(cheiePoateIesi({ status: 200, body: { ok: true, cod: 'existent', import_id: 7, stare: 'propus' } })).toBe(true)
+    expect(cheiePoateIesi({ status: 200, body: { ok: true, cod: 'existent', import_id: 7, stare: 'procesare' } })).toBe(false)   // creat, dar neterminat
+    expect(cheiePoateIesi({ status: 422, body: { ok: false, cod: 'INVALID', import_id: 7 } })).toBe(true)
+    expect(cheiePoateIesi({ status: 422, body: { ok: false, cod: 'mesaj_nepotrivit' } })).toBe(true)                             // refuz înaintea creării
+    expect(cheiePoateIesi({ status: 409, body: { ok: false, cod: 'FISIER_DUPLICAT' } })).toBe(true)
+    expect(cheiePoateIesi({ status: 409, body: { ok: false, cod: 'FLUX_INACTIV', import_id: 7 } })).toBe(false)                  // poarta închisă DUPĂ creare: importul e în procesare
+    expect(cheiePoateIesi({ status: 403, body: { ok: false, cod: 'DREPT_LIPSA', import_id: 7 } })).toBe(false)
+    expect(cheiePoateIesi({ status: 401, body: { ok: false, cod: 'neautentificat' } }, true)).toBe(false)                         // 401 după un necunoscut anterior: importul poate exista
+    expect(cheiePoateIesi({ status: 401, body: { ok: false, cod: 'neautentificat' } }, false)).toBe(true)
+    expect(cheiePoateIesi({ status: 503, body: { ok: false, cod: 'necunoscut' } })).toBe(false); expect(cheiePoateIesi({ status: 0, body: { ok: false, cod: 'necunoscut' } })).toBe(false)
+    expect(cheiePoateIesi({ status: 500, body: { ok: false, cod: 'creare_esuata' } })).toBe(false)
   })
   it('drepturile de afișare: owner = tot; cheia exactă admin / editor; viewer nu; salarii din steag', () => {
     expect(drepturi({ is_owner: true }, [])).toEqual({ owner: true, propune: true, activeaza: true, mapare: true, salarii: true })

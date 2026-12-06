@@ -7,7 +7,8 @@
 //            `urmatoarea_pagina`), cu ce există deja în ERP pe fiecare (contab_expert_intern_mail_stari); nu scrie nimic;
 //   • preia  (om cu contab_propune): ia atașamentul unui mesaj ales și îl trece prin ACELAȘI flux ca încărcarea manuală (propuneCaActor → import PROPUS,
 //            în așteptarea activării de un om cu contab_activeaza); cerere_id vine din ecran și se păstrează acolo până la un răspuns cert (L04 / L05);
-//   • cron   (jobul pg_cron, cu x-intern-secret din Vault): TOATE paginile de mesaje din ultimele zile; cele fără import se preiau în numele contului de
+//   • cron   (jobul pg_cron, cu x-intern-secret din Vault): mesajele din ultimele zile, fereastra parcursă ZI cu ZI și fiecare zi complet (toate paginile);
+//            cele fără import se preiau în numele contului de
 //            automatizare (contab_config_flux.automat_profile_id, citit din BD prin contab_expert_intern_mail_context — NU din cerere, L08); cerere_id și
 //            calea obiectului sunt DERIVATE din id-ul mesajului, deci o rulare întreruptă DUPĂ creare (import rămas în 'procesare' cu cererea cronului) se
 //            RELUĂ la rularea următoare cu aceeași cheie și același actor (BD-ul reconciliază: intern_creeaza întoarce `existent`); un import în 'procesare'
@@ -21,16 +22,24 @@ export const IDENTITATE_MAIL = 'edge:contab-expert-mail'
 export const ZILE_CRON = 10                         // fereastra cronului: mesajele din ultimele zile (rulările ratate se recuperează; dedup pe id-ul mesajului)
 export const DE_LA_IMPLICIT = '2026-08-01'          // recuperarea istoricului: de la primul export lipsă (iulie e deja în ERP, legacy)
 export const PAGINA = 50                            // mesaje pe pagină (Gmail list)
-export const MAX_PAGINI_CRON = 10                   // cel mult 500 de mesaje pe rulare; peste → `partial: true` în raport (rularea următoare continuă)
+export const MAX_PAGINI_ZI = 20                     // cronul parcurge fereastra ZI cu ZI (after:/before: pe fiecare zi), fiecare zi complet, cel mult 20 × 50 mesaje pe zi;
+                                                    // o zi peste plafon → `partial: true` + ziua în `zile_partiale` (completitudinea nu depinde de numărul total din fereastră)
 export const GMAIL_Q_BAZA = 'subject:("export winmentor") has:attachment filename:xlsx'
 const MSGID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, ZI = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, CURSOR = /^[A-Za-z0-9_-]{1,200}$/
 const out = (status, cod, extra = {}) => ({ status, body: { ok: status < 400, cod, ...extra } })
 const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
 
-/** Interogarea Gmail: după o dată (YYYY-MM-DD → after:YYYY/MM/DD) sau pe ultimele N zile (newer_than). */
-export function interogareGmail({ de_la = null, zile = null } = {}) {
+/** Interogarea Gmail: după o dată (YYYY-MM-DD → after:YYYY/MM/DD), o singură zi (after: ziua, before: ziua următoare) sau pe ultimele N zile (newer_than). */
+export function interogareGmail({ de_la = null, zi = null, zile = null } = {}) {
+  if (zi) return `${GMAIL_Q_BAZA} after:${zi.replace(/-/g, '/')} before:${ziUrmatoare(zi).replace(/-/g, '/')}`
   if (de_la) return `${GMAIL_Q_BAZA} after:${de_la.replace(/-/g, '/')}`
   return `${GMAIL_Q_BAZA} newer_than:${Math.max(1, Math.min(365, Number(zile) || ZILE_CRON))}d`
+}
+const ziUrmatoare = zi => { const [a, l, z] = zi.split('-').map(Number); return new Date(Date.UTC(a, l - 1, z + 1)).toISOString().slice(0, 10) }
+/** Zilele ferestrei cronului (București), de la cea mai veche la azi inclusiv: ZILE_CRON + 1 zile calendaristice. */
+export function zileFereastra(acumMs = Date.now(), zile = ZILE_CRON) {
+  const azi = ziBucuresti(acumMs), [a, l, z] = azi.split('-').map(Number)
+  return Array.from({ length: zile + 1 }, (_, i) => new Date(Date.UTC(a, l - 1, z - zile + i)).toISOString().slice(0, 10))
 }
 
 /** UUID (forma v4) DERIVAT determinist dintr-un sha256 (Uint8Array / ArrayBuffer): aceeași intrare → același id (cheia cererii / obiectului pentru un mesaj). */
@@ -70,7 +79,8 @@ function atasamente(payload, acc = []) {
   return acc
 }
 /**
- * Descrierea unui mesaj Gmail (format=full, fără corp): id, data, subiect (text, scurtat DOAR pentru afișare), domeniul expeditorului, luna / varianta din subiect,
+ * Descrierea unui mesaj Gmail. Adapterul (index.ts) cere Gmail-ului DOAR câmpurile folosite aici (`fields=`: id, internalDate, antetele, arborele MIME cu filename /
+ * attachmentId / size) — corpul (`body.data`) și `snippet` nu sunt aduse în edge. Rezultat: id, data, subiect (text, scurtat DOAR pentru afișare), domeniul expeditorului, luna / varianta din subiect,
  * atașamentele. `potrivit` = subiect recunoscut INTEGRAL (gramatica ancorată, ≤ 300 caractere) + EXACT un atașament .xlsx cu id de atașament și mărime în limită.
  * Altfel `motiv` spune de ce nu (date, nu decizie).
  */
@@ -187,8 +197,8 @@ export async function preia({ jwt, cerere }, deps) {
 }
 
 /**
- * cron: apelat DOAR de jobul pg_cron (poarta x-intern-secret o face index.ts / trateazaCerere înainte). Actorul = contul de automatizare din BD. Parcurge TOATE
- * paginile ferestrei (cel mult MAX_PAGINI_CRON; peste → partial). Pe fiecare mesaj: import în propus / activ / inlocuit / depasit / invalid / respins → `exista` (sărit);
+ * cron: apelat DOAR de jobul pg_cron (poarta x-intern-secret o face index.ts / trateazaCerere înainte). Actorul = contul de automatizare din BD. Parcurge fereastra
+ * ZI cu ZI, fiecare zi complet (cel mult MAX_PAGINI_ZI pagini pe zi; o zi peste → partial + ziua). Pe fiecare mesaj: import în propus / activ / inlocuit / depasit / invalid / respins → `exista` (sărit);
  * în 'procesare' cu cererea PROPRIE a cronului (cerere_id derivat + actorul automat) → `reluat` (aceleași chei; BD-ul întoarce existent și continuă loturile /
  * sigilarea); în 'procesare' cu altă cerere (om) → `in_lucru` (lăsat în pace); fără import → preluat. Rezultatul: raport pe mesaj, fără subiecte / nume.
  */
@@ -199,18 +209,24 @@ export async function cron(deps) {
   if (!c.automat_profile_id || !UUID.test(String(c.automat_profile_id))) return out(409, 'automat_neconfigurat', { mesaj: 'contab_config_flux.automat_profile_id lipseste: owner-ul il seteaza' })
   if (c.automat_poate_propune !== true) return out(403, 'automat_fara_drept', { mesaj: 'contul de automatizare nu are financiar.contab_propune' })
   if (!deps.gmail) return out(500, 'gmail_neconfigurat')
-  const q = interogareGmail({ zile: ZILE_CRON })
-  const ids = []; let cursor = null, partial = false
+  // fereastra se parcurge ZI cu ZI (after:/before:), fiecare zi complet (toate paginile, cel mult MAX_PAGINI_ZI): mesajele deja importate din zilele aglomerate nu pot
+  // „ascunde” mesajele altei zile, iar o rulare ratată se recuperează la următoarea fără stare persistată (Jakarinos mail r2 P1.2); o zi peste plafon = partial, ziua raportată
+  const zile = zileFereastra(deps.acum ? deps.acum() : Date.now())
+  const ids = [], vazute = new Set(), zilePartiale = []
   try {
-    for (let p = 0; ; p++) {
-      if (p >= MAX_PAGINI_CRON) { partial = true; break }
-      const pg = await paginaGmail(deps, q, cursor)
-      ids.push(...pg.ids)
-      if (!pg.next) break
-      cursor = pg.next
+    for (const zi of zile) {
+      const q = interogareGmail({ zi }); let cursor = null
+      for (let p = 0; ; p++) {
+        if (p >= MAX_PAGINI_ZI) { zilePartiale.push(zi); break }
+        const pg = await paginaGmail(deps, q, cursor)
+        for (const id of pg.ids) if (!vazute.has(id)) { vazute.add(id); ids.push(id) }
+        if (!pg.next) break
+        cursor = pg.next
+      }
     }
   } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'lista', detaliu: String(e?.message || e).slice(0, 120), citite: ids.length }) }
-  if (!ids.length) return out(200, 'ok', { gasite: 0, partial, raport: [] })
+  const partial = zilePartiale.length > 0
+  if (!ids.length) return out(200, 'ok', { gasite: 0, partial, zile_partiale: zilePartiale, zile: [zile[0], zile[zile.length - 1]], raport: [] })
   const st = await stariErp(ids, deps)
   if (st.error) return raspunsStari(st)
   const raport = []
@@ -228,7 +244,7 @@ export async function cron(deps) {
     const r = await propuneCaActor({ actor: c.automat_profile_id, cerere: { ...cc.cerere, ...chei }, identitate: IDENTITATE_MAIL }, deps)
     raport.push({ id: m.id, luna: m.luna, varianta: m.varianta, cod: propriu && r.body.ok ? 'reluat' : r.body.cod, status: r.status, import_id: r.body.import_id ?? null })
   }
-  return out(200, 'ok', { gasite: ids.length, partial, raport })
+  return out(200, 'ok', { gasite: ids.length, partial, zile_partiale: zilePartiale, zile: [zile[0], zile[zile.length - 1]], raport })
 }
 
 /**

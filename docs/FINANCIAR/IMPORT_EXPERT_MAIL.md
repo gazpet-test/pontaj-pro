@@ -22,9 +22,12 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
    prin `contab_expert_intern_mail_context`): închisă = 409 `FLUX_INACTIV`, nimic citit din Gmail, nimic urcat. Tokenul OAuth Google se obține leneș, la prima
    citire — adică după porți; un apel refuzat nu atinge Google.
 2. **Căutarea**: Gmail API (același refresh token ca `redirect-mai-gov`), doar citire (`messages.list` / `get` / `attachments.get`), interogarea
-   `subject:("export winmentor") has:attachment filename:xlsx` + `after:<data>` (ecran) sau `newer_than:10d` (cron), **pagină cu pagină** (50 pe pagină; cursorul
-   Gmail se întoarce ca `urmatoarea_pagina` + `partial: true`): ecranul are „Mai multe”, cronul parcurge toate paginile ferestrei (cel mult 10 pe rulare; peste → `partial`
-   în raport, rularea următoare continuă). Nimic nu se pierde tăcut peste limită.
+   `subject:("export winmentor") has:attachment filename:xlsx` + `after:<data>` (ecran) sau, la cron, **zi cu zi** (`after:<zi> before:<zi+1>`, cele 11 zile ale
+   ferestrei, București), **pagină cu pagină** (50 pe pagină; cursorul Gmail se întoarce ca `urmatoarea_pagina` + `partial: true`): ecranul are „Mai multe”; cronul
+   citește fiecare zi COMPLET (toate paginile, cel mult 20 pe zi), deci mesajele deja importate ale unei zile aglomerate nu pot ascunde mesajele altei zile și nu e
+   nevoie de stare persistată; o zi peste plafon (≥ 1.000 de mesaje cu exportul într-o zi) → `partial: true` + ziua în `zile_partiale`. Nimic nu se pierde tăcut peste limită.
+   Din fiecare mesaj se cer Google-ului DOAR metadatele (`fields=`: id, data, antetele, arborele MIME cu numele / id-ul / mărimea atașamentelor) — corpul mailului
+   (`body.data`) și `snippet` nu ajung în edge; apoi octeții atașamentului ales.
 3. **Descrierea mesajului** (conținut extern = date): subiectul e citit cu o **gramatică ancorată pe întregul subiect** (`subiectExport`): prefixe RE/FW/FWD,
    diacritice / majuscule / spații, liniuța dintre titlu și lună sunt toleranțele declarate; orice alt text (două perioade, două variante, „corecție …”, note) sau
    peste 300 de caractere = nerecunoscut (nu se alege „prima potrivire”); EXACT un atașament `.xlsx` ≤ 10 MB; corpul mailului nu e citit și nu e păstrat; din

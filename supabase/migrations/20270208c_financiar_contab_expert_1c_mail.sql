@@ -10,8 +10,9 @@
 --      ecranul să arate, pe fiecare mail găsit, dacă e deja în ERP. Fără date personale (nu citește liniile, nici _persoane).
 --   EXECUTE DOAR service_role (edge-ul, după poarta lui); un JWT de om pe calea serverului (auth.uid() IS NOT NULL) = refuz {ok:false, cod:'DREPT_LIPSA'}.
 --   Ale lui postgres (doar citesc; postgres e proprietarul tabelelor, fără FORCE RLS → nu au nevoie de politici noi, de ALTER OWNER sau de GRANT pe schema).
---   Niciun DML (nimic scris în date); nicio schimbare la cele 42 de funcții, politici, trigger-e, RLS / FORCE / proprietar pe tabelele contab*, poartă (verificat în $post$
---   prin amprenta luată în $pre$; conținutul datelor e acoperit de amprenta globală L15 v2 a runnerului, nu de această amprentă locală).
+--   Niciun DML (nimic scris în date — asta se verifică CITIND acest fișier: singurele instrucțiuni sunt DO / CREATE FUNCTION / REVOKE / GRANT); nicio schimbare la cele
+--   42 de funcții, politici, trigger-e, RLS / FORCE / proprietar pe tabelele contab*, poartă (verificat în $post$ prin amprenta luată în $pre$). Amprenta globală L15 v2
+--   a runnerului acoperă CATALOGUL (diferența = manifestul revizuit), NU conținutul datelor; numărătorile de mai jos sunt doar o plasă grosieră, nu o dovadă.
 --   CERE 1a (20270208a) + 1b (20270208b) aplicate (42 de funcții contab_*, poarta deschisă, coloana persoana_nume scoasă). Revenirea 1b refuză cu 1c aplicată.
 -- Lock-uri: niciunul pe tabele (nu citește și nu scrie date; DDL doar în pg_proc, cu lock_timeout 100ms ca restul lanțului).
 -- IZO_PORTI: neatins — doar două funcții contab_* noi ale lui postgres, fără SQL dinamic, fără GRANT pe schema, fără ALTER OWNER; nimic izo_* / executie_* / storage / profiles.
@@ -69,8 +70,8 @@ BEGIN
     RAISE EXCEPTION '20270208c: tabelele citite nu sunt ale lui postgres fara FORCE RLS (functiile 1c citesc ca proprietar); nimic schimbat';
   END IF;
   -- amprenta PERIMETRULUI pe care migrarea promite că nu-l atinge: funcțiile contab_* (semnătură, proprietar, definer, volatilitate, config, drepturi, corp), politicile,
-  -- trigger-ele (definiția completă, cu WHEN), RLS / FORCE pe tabelele contab*, poarta, numărătorile tabelelor citite. Garanția pe CONȚINUTUL datelor (fără UPDATE-uri) nu e a
-  -- acestei amprente locale: o dă amprenta globală L15 v2 a runnerului (diferența = manifestul revizuit) + faptul că migrarea nu conține niciun DML.
+  -- trigger-ele (definiția completă, cu WHEN), RLS / FORCE pe tabelele contab*, poarta, numărătorile tabelelor citite. Garanția pe CONȚINUTUL datelor NU e a acestei
+  -- amprente (numărătorile nu văd un UPDATE) și NICI a amprentei globale L15 (care acoperă doar catalogul): ea stă în faptul, verificabil la citire, că migrarea nu conține DML.
   PERFORM set_config('gazpet.contab_1c_stare', (
       SELECT md5(coalesce(string_agg(p.oid::regprocedure::text || ':' || pg_get_userbyid(p.proowner) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || coalesce(array_to_string(p.proconfig, ';'), '-')
                  || ':' || coalesce((SELECT string_agg(a.d, ',' ORDER BY a.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type AS d

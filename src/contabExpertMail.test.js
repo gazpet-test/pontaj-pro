@@ -3,7 +3,7 @@
 // import ÎN AȘTEPTARE, fără activare automată), din contractul RPC-urilor (20270208a / 1c) și din review-ul Jakarinos mail r1. Fără date reale.
 import { describe, it, expect } from 'vitest'
 import * as XLSX_mod from 'xlsx-js-style'
-import { cauta, preia, cron, trateazaCerere, descrieMesaj, interogareGmail, uuidDinSha, cheiMesaj, perioadaPanaDinMail, IDENTITATE_MAIL, DE_LA_IMPLICIT, PAGINA, MAX_PAGINI_CRON } from '../supabase/functions/_shared/contabExpertMail.mjs'
+import { cauta, preia, cron, trateazaCerere, descrieMesaj, interogareGmail, zileFereastra, uuidDinSha, cheiMesaj, perioadaPanaDinMail, IDENTITATE_MAIL, DE_LA_IMPLICIT, PAGINA, MAX_PAGINI_ZI, ZILE_CRON } from '../supabase/functions/_shared/contabExpertMail.mjs'
 import { propuneCaActor, CAPABILITATE_PROPUNE } from '../supabase/functions/_shared/contabExpertHandler.mjs'
 import { ANTET_1, ANTET_2 } from '../supabase/functions/_shared/wmeAnalizaDescriptiva.mjs'
 
@@ -19,15 +19,17 @@ const MSG = (id, subiect, { data = T_OCT, atas = [{ filename: 'export.xlsx', att
     parts: [{ mimeType: 'text/plain', body: { data: 'YWJj' } }, ...atas.map(a => ({ filename: a.filename, mimeType: 'application/octet-stream', body: { attachmentId: a.attachmentId, size: a.size } }))] } })
 const S_OCT = 'export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA INTERMEDIARA', S_SEP = 'export WinMentor (Analiza Descriptiva) - SEPTEMBRIE 2026 VARIANTA FINALA'
 
+const AZI = '2026-10-22'   // „acum” al probelor = T_OCT (12:00 București): fereastra cronului = 2026-10-12 … 2026-10-22
 /**
  * Dependențele simulate. BD-ul simulat e STATEFUL: `bd.importuri` = rândurile create (creeaza), sigilarea le trece în 'propus'; intern_mail_stari citește din ele +
- * `stari` fixe. `pagini` = paginile Gmail ([[ids], [ids]]); `gmail.apeluri` numără citirile din Gmail (porțile trebuie să le oprească).
+ * `stari` fixe. Gmail: `pagini` = paginile ([[ids], [ids]]) întoarse la căutarea omului (after:) și, la cron, DOAR pentru ziua de azi; `peZi` = { 'YYYY-MM-DD': [[ids]…] }
+ * pentru zilele ferestrei cronului. `gmailApeluri` numără citirile din Gmail (porțile trebuie să le oprească).
  */
-function deps({ owner = false, acces = [{ module: CAPABILITATE_PROPUNE, access_level: 'editor' }], user = UID, rpc = {}, mesaje = {}, pagini = null, upload = { error: null }, context = null, stari = [], bd = { importuri: [], nextId: 7 } } = {}) {
+function deps({ owner = false, acces = [{ module: CAPABILITATE_PROPUNE, access_level: 'editor' }], user = UID, rpc = {}, mesaje = {}, pagini = null, peZi = null, upload = { error: null }, context = null, stari = [], bd = { importuri: [], nextId: 7 } } = {}) {
   const apeluri = [], urcate = [], sterse = [], gmailApeluri = []
   const pag = pagini ?? [Object.keys(mesaje)]
   const d = {
-    apeluri, urcate, sterse, gmailApeluri, bd,
+    apeluri, urcate, sterse, gmailApeluri, bd, acum: () => T_OCT,
     getUser: async () => ({ data: { user: user ? { id: user } : null } }),
     profil: async () => ({ data: { is_owner: owner } }), acces: async () => ({ data: acces }),
     sha256: b => sha(b), uuid: () => '11111111-1111-4111-8111-111111111111',
@@ -52,7 +54,13 @@ function deps({ owner = false, acces = [{ module: CAPABILITATE_PROPUNE, access_l
     },
     citesteWorkbook: b => XLSX.read(b, { type: 'array', cellStyles: true, cellNF: true }),
     gmail: {
-      lista: async (q, max, cursor) => { gmailApeluri.push('lista'); const i = cursor ? Number(cursor.replace('p', '')) : 0; return { ids: pag[i] || [], next: i + 1 < pag.length ? `p${i + 1}` : null } },
+      lista: async (q, max, cursor) => {
+        gmailApeluri.push('lista')
+        const zi = (q.match(/after:(\d{4})\/(\d{2})\/(\d{2}) before:/) || []).slice(1).join('-') || null   // interogarea pe o zi (cron) sau pe interval deschis (om)
+        const pg = zi ? (peZi ? (peZi[zi] || [[]]) : (zi === AZI ? pag : [[]])) : pag
+        const i = cursor ? Number(cursor.replace('p', '')) : 0
+        return { ids: pg[i] || [], next: i + 1 < pg.length ? `p${i + 1}` : null }
+      },
       mesaj: async id => { gmailApeluri.push('mesaj'); if (!mesaje[id]) throw new Error('404'); return mesaje[id] },
       atasament: async () => { gmailApeluri.push('atasament'); return BUN },
     },
@@ -85,9 +93,13 @@ describe('descrierea mesajului (conținut extern → date)', () => {
 })
 
 describe('cheile deterministe și perioada', () => {
-  it('interogarea Gmail: după dată / ultimele zile, cu filtrul de subiect și atașament', () => {
+  it('interogarea Gmail: după dată / o singură zi (after + before) / ultimele zile, cu filtrul de subiect și atașament; zilele ferestrei cronului', () => {
     expect(interogareGmail({ de_la: '2026-08-01' })).toBe('subject:("export winmentor") has:attachment filename:xlsx after:2026/08/01')
+    expect(interogareGmail({ zi: '2026-10-31' })).toBe('subject:("export winmentor") has:attachment filename:xlsx after:2026/10/31 before:2026/11/01')
     expect(interogareGmail({ zile: 10 })).toMatch(/newer_than:10d$/); expect(interogareGmail({ zile: 9999 })).toMatch(/newer_than:365d$/)
+    const z = zileFereastra(T_OCT)
+    expect(z.length).toBe(ZILE_CRON + 1); expect(z[0]).toBe('2026-10-12'); expect(z[z.length - 1]).toBe(AZI)
+    expect(zileFereastra(Date.UTC(2026, 9, 31, 22, 30), 2)).toEqual(['2026-10-30', '2026-10-31', '2026-11-01'])   // 31.10 22:30 UTC = 01.11 București
   })
   it('uuid din sha: forma v4, determinist, diferit pe intrări diferite; cheile mesajului: cerere ≠ obiect', async () => {
     const u = uuidDinSha(await sha(new Uint8Array([1, 2, 3])))
@@ -230,15 +242,24 @@ describe('cron (jobul, cu secretul verificat de index.ts): actorul din BD, chei 
     const cr = d2.apeluri.find(a => a.nume === 'contab_expert_intern_creeaza').args; expect(cr.p_cerere_id).toBe((await cheiMesaj('m1', sha)).cerere_id)
     expect(d2.apeluri.map(a => a.nume).slice(-2)).toEqual(['contab_expert_intern_adauga_sursa', 'contab_expert_intern_sigileaza'])
   })
-  it('paginare: 51 de mesaje, prima pagină deja importată → cronul ajunge la a doua și preia noul mesaj; peste MAX_PAGINI_CRON pagini → partial', async () => {
+  it('completitudine: fereastra se parcurge ZI cu ZI, fiecare zi complet — 51 de mesaje azi cu prima pagină importată → a doua pagină preluată; 501 mesaje pe 11 zile → toate într-o rulare', async () => {
     const ids = Array.from({ length: 51 }, (_, i) => `m${i}`), mesaje = Object.fromEntries(ids.map(id => [id, MSG(id, S_OCT)]))
     const stari = ids.slice(0, 50).map((id, i) => ({ gmail_message_id: id, import_id: 100 + i, stare: 'propus' }))
     const d = deps({ mesaje, pagini: [ids.slice(0, 50), ids.slice(50)], stari })
     const r = await cron(d)
-    expect(r.body.gasite).toBe(51); expect(r.body.raport.filter(x => x.cod === 'exista').length).toBe(50); expect(r.body.raport.find(x => x.id === 'm50')).toMatchObject({ cod: 'propus', import_id: 7 })
-    expect(d.gmailApeluri.filter(x => x === 'lista').length).toBe(2)
-    const multe = deps({ mesaje: {}, pagini: Array.from({ length: MAX_PAGINI_CRON + 2 }, () => []) })
-    const rm = await cron(multe); expect(rm.body.partial).toBe(true); expect(multe.gmailApeluri.filter(x => x === 'lista').length).toBe(MAX_PAGINI_CRON)
+    expect(r.body.gasite).toBe(51); expect(r.body.partial).toBe(false); expect(r.body.zile).toEqual(['2026-10-12', AZI]); expect(r.body.raport.filter(x => x.cod === 'exista').length).toBe(50)
+    expect(r.body.raport.find(x => x.id === 'm50')).toMatchObject({ cod: 'propus', import_id: 7 })
+    expect(d.gmailApeluri.filter(x => x === 'lista').length).toBe(ZILE_CRON + 2)   // 11 zile, azi are 2 pagini
+    // 501 mesaje: 500 deja importate în zilele 12–21 (50 / zi), 1 nou azi → fiecare zi e citită complet, mesajul nou e găsit în aceeași rulare (nimic nu depinde de totalul ferestrei)
+    const zile = zileFereastra(T_OCT), peZi = {}, stariMulte = [], mesajeMulte = {}
+    zile.slice(0, 10).forEach((zi, k) => { const l = Array.from({ length: 50 }, (_, i) => `z${k}_${i}`); peZi[zi] = [l]; l.forEach((id, i) => { stariMulte.push({ gmail_message_id: id, import_id: 1000 + k * 50 + i, stare: 'activ' }); mesajeMulte[id] = MSG(id, S_OCT) }) })
+    peZi[AZI] = [['nou']]; mesajeMulte.nou = MSG('nou', S_OCT)
+    const d2 = deps({ mesaje: mesajeMulte, peZi, stari: stariMulte })
+    const r2 = await cron(d2)
+    expect(r2.body.gasite).toBe(501); expect(r2.body.partial).toBe(false); expect(r2.body.raport.find(x => x.id === 'nou')).toMatchObject({ cod: 'propus', import_id: 7 }); expect(r2.body.raport.filter(x => x.cod === 'exista').length).toBe(500)
+    // o zi peste plafon (MAX_PAGINI_ZI pagini) → partial + ziua raportată; celelalte zile se citesc oricum
+    const multe = deps({ mesaje: {}, peZi: { [AZI]: Array.from({ length: MAX_PAGINI_ZI + 2 }, () => []) } })
+    const rm = await cron(multe); expect(rm.body.partial).toBe(true); expect(rm.body.zile_partiale).toEqual([AZI]); expect(multe.gmailApeluri.filter(x => x === 'lista').length).toBe(MAX_PAGINI_ZI + ZILE_CRON)
   })
   it('obiectul există deja la calea deterministă → acceptat, nu se șterge nimic; refuz determinist la cale deterministă → obiectul rămâne', async () => {
     const d = deps({ mesaje: { m1: MSG('m1', S_OCT) }, upload: { error: { statusCode: '409', message: 'The resource already exists' } } })

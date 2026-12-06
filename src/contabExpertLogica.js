@@ -64,6 +64,22 @@ export function construiesteFormData({ luna, varianta, perioada_pana, cerere_id,
   return fd
 }
 
+/**
+ * Cheia unei intenții de preluare (L04 / L05) poate IEȘI din registru doar când intenția e într-o stare terminală DOVEDITĂ (Jakarinos mail r2 P1.1):
+ *  • ok propus / existent cu starea importului ≠ procesare (importul există și e sigilat / terminal);
+ *  • INVALID (importul există, invalidat durabil);
+ *  • un refuz determinist (4xx) DAT ÎNAINTEA creării (fără import_id în răspuns) ȘI fără vreun rezultat necunoscut anterior pe aceeași cheie — altfel un apel
+ *    anterior poate să fi creat importul (rămas în procesare) și cheia e singura cale de a-l continua.
+ * Orice altceva (necunoscut, rețea, 5xx, refuz după creare cu import_id — FLUX_INACTIV / DREPT_LIPSA în timpul loturilor) = cheia RĂMÂNE.
+ */
+export function cheiePoateIesi(r, avutNecunoscut = false) {
+  const b = r?.body || {}, st = Number(r?.status) || 0
+  if (b.ok === true && ['propus', 'existent'].includes(b.cod)) return b.stare !== 'procesare'
+  if (b.cod === 'INVALID') return true
+  if (st >= 400 && st < 500 && b.cod !== 'necunoscut' && b.import_id == null && !avutNecunoscut) return true
+  return false
+}
+
 /** Mesajul pentru om al unui cod de refuz (RPC / edge). Codurile necunoscute se afișează ca atare (fără „gol” tăcut, L18). */
 export function explicaCod(cod, mesaj) {
   const M = {

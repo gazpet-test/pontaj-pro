@@ -1,7 +1,7 @@
 -- Revenire 20270208c_financiar_contab_expert_1c_mail. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
 -- Scoate cele două funcții interne de citire ale etapei 1c (contab_expert_intern_mail_context, contab_expert_intern_mail_stari); fără DML. Perimetrul amprentat
 --   (cele 42 de funcții rămase, politicile, trigger-ele cu definiția completă, RLS / FORCE / proprietar pe tabelele contab*, poarta, numărătorile) e identic înainte și după;
---   conținutul datelor e acoperit de faptul că nu există niciun DML aici (și de amprenta globală L15 la migrarea directă).
+--   conținutul datelor e acoperit DOAR de faptul, verificabil la citire, că nu există niciun DML aici (numărătorile nu văd un UPDATE; amprenta globală L15 acoperă catalogul).
 -- Refuz (L14), nimic schimbat: 1c nu e aplicată (funcțiile lipsesc), inventarul nu e 44, sau funcțiile nu au forma livrată (proprietar / definer / drepturi).
 -- ORDINEA: întâi funcția edge contab-expert-mail oprită / revenită și jobul cron oprit (altfel edge-ul primește PGRST202 — îl tratează ca FLUX_INACTIV), apoi aceasta;
 --   revenirea 1b se poate face DOAR după (refuză cu 1c aplicată).
