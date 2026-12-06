@@ -1,0 +1,411 @@
+# 20270208a_financiar_contab_expert_1a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+coloana	coloana public.contab_clasif_confirmari.clasif_hash	creat
+coloana	coloana public.contab_clasif_confirmari.confirmat_de	creat
+coloana	coloana public.contab_clasif_confirmari.confirmat_la	creat
+coloana	coloana public.contab_clasif_confirmari.id	creat
+coloana	coloana public.contab_clasif_confirmari.nota	creat
+coloana	coloana public.contab_config_flux.actualizat_la	creat
+coloana	coloana public.contab_config_flux.automat_profile_id	creat
+coloana	coloana public.contab_config_flux.flux_nou_activ	creat
+coloana	coloana public.contab_config_flux.id	creat
+coloana	coloana public.contab_config_versiuni.aliasuri_flota	creat
+coloana	coloana public.contab_config_versiuni.clasif	creat
+coloana	coloana public.contab_config_versiuni.clasif_hash	creat
+coloana	coloana public.contab_config_versiuni.creat_de	creat
+coloana	coloana public.contab_config_versiuni.creat_la	creat
+coloana	coloana public.contab_config_versiuni.id	creat
+coloana	coloana public.contab_config_versiuni.map	creat
+coloana	coloana public.contab_config_versiuni.map_hash	creat
+coloana	coloana public.contab_config_versiuni.motiv	creat
+coloana	coloana public.contab_cont_clasificare.actualizat_de	creat
+coloana	coloana public.contab_cont_clasificare.actualizat_la	creat
+coloana	coloana public.contab_cont_clasificare.clasa	creat
+coloana	coloana public.contab_cont_clasificare.conditie	creat
+coloana	coloana public.contab_cont_clasificare.id	creat
+coloana	coloana public.contab_cont_clasificare.motiv	creat
+coloana	coloana public.contab_cont_clasificare.prefix	creat
+coloana	coloana public.contab_contract_map.actualizat_de	creat
+coloana	coloana public.contab_contract_map.actualizat_la	creat
+coloana	coloana public.contab_contract_map.contract_norm	creat
+coloana	coloana public.contab_contract_map.id	creat
+coloana	coloana public.contab_contract_map.motiv	creat
+coloana	coloana public.contab_contract_map.proiect_id	creat
+coloana	coloana public.contab_contract_map.tip	creat
+coloana	coloana public.contab_expert_audit.actiune	creat
+coloana	coloana public.contab_expert_audit.actor	creat
+coloana	coloana public.contab_expert_audit.detalii	creat
+coloana	coloana public.contab_expert_audit.id	creat
+coloana	coloana public.contab_expert_audit.identitate_tehnica	creat
+coloana	coloana public.contab_expert_audit.import_id	creat
+coloana	coloana public.contab_expert_audit.la	creat
+coloana	coloana public.contab_expert_derogari.actor	creat
+coloana	coloana public.contab_expert_derogari.clasa_noua	creat
+coloana	coloana public.contab_expert_derogari.familie	creat
+coloana	coloana public.contab_expert_derogari.id	creat
+coloana	coloana public.contab_expert_derogari.import_id	creat
+coloana	coloana public.contab_expert_derogari.la	creat
+coloana	coloana public.contab_expert_derogari.motiv	creat
+coloana	coloana public.contab_expert_derogari.nr_perechi	creat
+coloana	coloana public.contab_expert_derogari.suma_chelt	creat
+coloana	coloana public.contab_expert_derogari.suma_venit	creat
+coloana	coloana public.contab_expert_derogari.tratament	creat
+coloana	coloana public.contab_expert_importuri.activ_comparat_id	creat
+coloana	coloana public.contab_expert_importuri.activ_comparat_snapshot_hash	creat
+coloana	coloana public.contab_expert_importuri.activat_de	creat
+coloana	coloana public.contab_expert_importuri.activat_la	creat
+coloana	coloana public.contab_expert_importuri.cerere_id	creat
+coloana	coloana public.contab_expert_importuri.cerere_payload_hash	creat
+coloana	coloana public.contab_expert_importuri.config_versiune_id	creat
+coloana	coloana public.contab_expert_importuri.context_aprobare	creat
+coloana	coloana public.contab_expert_importuri.invalid_motiv	creat
+coloana	coloana public.contab_expert_importuri.invalidat_de_tehnic	creat
+coloana	coloana public.contab_expert_importuri.manifest	creat
+coloana	coloana public.contab_expert_importuri.moneda	creat
+coloana	coloana public.contab_expert_importuri.motiv_revizie	creat
+coloana	coloana public.contab_expert_importuri.parser_versiune	creat
+coloana	coloana public.contab_expert_importuri.perioada_de	creat
+coloana	coloana public.contab_expert_importuri.perioada_pana	creat
+coloana	coloana public.contab_expert_importuri.precedent_id	creat
+coloana	coloana public.contab_expert_importuri.propus_de	creat
+coloana	coloana public.contab_expert_importuri.raport_validare	creat
+coloana	coloana public.contab_expert_importuri.regim_venit	creat
+coloana	coloana public.contab_expert_importuri.reguli_versiune	creat
+coloana	coloana public.contab_expert_importuri.respins_de	creat
+coloana	coloana public.contab_expert_importuri.respins_la	creat
+coloana	coloana public.contab_expert_importuri.respins_motiv	creat
+coloana	coloana public.contab_expert_importuri.review_hash_activat	creat
+coloana	coloana public.contab_expert_importuri.revizie	creat
+coloana	coloana public.contab_expert_importuri.sha256_fisier	creat
+coloana	coloana public.contab_expert_importuri.sigilat_la	creat
+coloana	coloana public.contab_expert_importuri.snapshot_hash	creat
+coloana	coloana public.contab_expert_importuri.societate	creat
+coloana	coloana public.contab_expert_importuri.stare	creat
+coloana	coloana public.contab_expert_importuri.sursa	creat
+coloana	coloana public.contab_expert_importuri.total_cheltuiala	schimbat
+coloana	coloana public.contab_expert_importuri.total_venit	schimbat
+coloana	coloana public.contab_expert_importuri.varianta	creat
+coloana	coloana public.contab_expert_linii.categorie_bruta	creat
+coloana	coloana public.contab_expert_linii.cheltuiala	schimbat
+coloana	coloana public.contab_expert_linii.clasa	creat
+coloana	coloana public.contab_expert_linii.contract_norm	creat
+coloana	coloana public.contab_expert_linii.destinatie_proiect_id	creat
+coloana	coloana public.contab_expert_linii.destinatie_tip	creat
+coloana	coloana public.contab_expert_linii.hash_linie	creat
+coloana	coloana public.contab_expert_linii.rand_fizic	creat
+coloana	coloana public.contab_expert_linii.sursa_id	creat
+coloana	coloana public.contab_expert_linii.venit	schimbat
+coloana	coloana public.contab_expert_linii_abateri.familie	creat
+coloana	coloana public.contab_expert_linii_abateri.linie_id	creat
+coloana	coloana public.contab_expert_linii_persoane.linie_id	creat
+coloana	coloana public.contab_expert_linii_persoane.persoana_nume	creat
+coloana	coloana public.contab_expert_linii_sursa.articol	creat
+coloana	coloana public.contab_expert_linii_sursa.chelt_text	creat
+coloana	coloana public.contab_expert_linii_sursa.cheltuiala	creat
+coloana	coloana public.contab_expert_linii_sursa.cont	creat
+coloana	coloana public.contab_expert_linii_sursa.contract_brut	creat
+coloana	coloana public.contab_expert_linii_sursa.document_data	creat
+coloana	coloana public.contab_expert_linii_sursa.document_nr	creat
+coloana	coloana public.contab_expert_linii_sursa.gestiune	creat
+coloana	coloana public.contab_expert_linii_sursa.hash_linie	creat
+coloana	coloana public.contab_expert_linii_sursa.id	creat
+coloana	coloana public.contab_expert_linii_sursa.import_id	creat
+coloana	coloana public.contab_expert_linii_sursa.nr_crt	creat
+coloana	coloana public.contab_expert_linii_sursa.partener	creat
+coloana	coloana public.contab_expert_linii_sursa.persoana_nume	creat
+coloana	coloana public.contab_expert_linii_sursa.rand_fizic	creat
+coloana	coloana public.contab_expert_linii_sursa.tronson	creat
+coloana	coloana public.contab_expert_linii_sursa.venit	creat
+coloana	coloana public.contab_expert_linii_sursa.venit_text	creat
+coloana	coloana public.contab_expert_obligatii.id	creat
+coloana	coloana public.contab_expert_obligatii.luna	creat
+coloana	coloana public.contab_expert_obligatii.satisfacuta_de	creat
+coloana	coloana public.contab_expert_obligatii.satisfacuta_la	creat
+coloana	coloana public.contab_expert_obligatii.scadenta	creat
+coloana	coloana public.contab_expert_obligatii.societate	creat
+coloana	coloana public.contab_expert_obligatii.tip	creat
+coloana	coloana public.contab_perimetru_confirmari.confirmat_de	creat
+coloana	coloana public.contab_perimetru_confirmari.confirmat_la	creat
+coloana	coloana public.contab_perimetru_confirmari.id	creat
+coloana	coloana public.contab_perimetru_confirmari.moneda	creat
+coloana	coloana public.contab_perimetru_confirmari.nota	creat
+coloana	coloana public.contab_perimetru_confirmari.societate	creat
+constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_confirmari_hash_ck	creat
+constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_confirmari_hash_uq	creat
+constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_confirmari_nota_ck	creat
+constrangere	constrangere tabel public.contab_clasif_confirmari.contab_clasif_confirmari_pkey	creat
+constrangere	constrangere tabel public.contab_config_flux.contab_config_flux_id_ck	creat
+constrangere	constrangere tabel public.contab_config_flux.contab_config_flux_pkey	creat
+constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_aliasuri_ck	creat
+constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_clasif_ck	creat
+constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_clasif_hash_ck	creat
+constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_map_ck	creat
+constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_map_hash_ck	creat
+constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_motiv_ck	creat
+constrangere	constrangere tabel public.contab_config_versiuni.contab_config_versiuni_pkey	creat
+constrangere	constrangere tabel public.contab_cont_clasificare.contab_cont_clasificare_clasa_ck	creat
+constrangere	constrangere tabel public.contab_cont_clasificare.contab_cont_clasificare_conditie_ck	creat
+constrangere	constrangere tabel public.contab_cont_clasificare.contab_cont_clasificare_motiv_ck	creat
+constrangere	constrangere tabel public.contab_cont_clasificare.contab_cont_clasificare_pkey	creat
+constrangere	constrangere tabel public.contab_cont_clasificare.contab_cont_clasificare_prefix_ck	creat
+constrangere	constrangere tabel public.contab_cont_clasificare.contab_cont_clasificare_uq	creat
+constrangere	constrangere tabel public.contab_contract_map.contab_contract_map_motiv_ck	creat
+constrangere	constrangere tabel public.contab_contract_map.contab_contract_map_norm_ck	creat
+constrangere	constrangere tabel public.contab_contract_map.contab_contract_map_norm_uq	creat
+constrangere	constrangere tabel public.contab_contract_map.contab_contract_map_pkey	creat
+constrangere	constrangere tabel public.contab_contract_map.contab_contract_map_proiect_ck	creat
+constrangere	constrangere tabel public.contab_contract_map.contab_contract_map_proiect_fk	creat
+constrangere	constrangere tabel public.contab_contract_map.contab_contract_map_tip_ck	creat
+constrangere	constrangere tabel public.contab_expert_audit.contab_expert_audit_actiune_ck	creat
+constrangere	constrangere tabel public.contab_expert_audit.contab_expert_audit_identitate_ck	creat
+constrangere	constrangere tabel public.contab_expert_audit.contab_expert_audit_import_fk	creat
+constrangere	constrangere tabel public.contab_expert_audit.contab_expert_audit_pkey	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_clasa_ck	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_familie_ck	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_import_fk	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_motiv_ck	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_nr_ck	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_pkey	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_reclasifica_ck	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_tratament_ck	creat
+constrangere	constrangere tabel public.contab_expert_derogari.contab_expert_derogari_uq	creat
+constrangere	constrangere tabel public.contab_expert_importuri.contab_expert_importuri_config_fk	creat
+constrangere	constrangere tabel public.contab_expert_importuri.contab_expert_importuri_precedent_fk	creat
+constrangere	constrangere tabel public.contab_expert_linii.contab_expert_linii_sursa_fk	creat
+constrangere	constrangere tabel public.contab_expert_linii_abateri.contab_expert_linii_abateri_familie_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_abateri.contab_expert_linii_abateri_linie_fk	creat
+constrangere	constrangere tabel public.contab_expert_linii_abateri.contab_expert_linii_abateri_pk	creat
+constrangere	constrangere tabel public.contab_expert_linii_persoane.contab_expert_linii_persoane_linie_fk	creat
+constrangere	constrangere tabel public.contab_expert_linii_persoane.contab_expert_linii_persoane_nume_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_persoane.contab_expert_linii_persoane_pkey	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_chelt_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_chelt_text_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_hash_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_import_fk	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_nr_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_pkey	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_rand_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_uq	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_venit_ck	creat
+constrangere	constrangere tabel public.contab_expert_linii_sursa.contab_expert_linii_sursa_venit_text_ck	creat
+constrangere	constrangere tabel public.contab_expert_obligatii.contab_expert_obligatii_import_fk	creat
+constrangere	constrangere tabel public.contab_expert_obligatii.contab_expert_obligatii_luna_ck	creat
+constrangere	constrangere tabel public.contab_expert_obligatii.contab_expert_obligatii_pkey	creat
+constrangere	constrangere tabel public.contab_expert_obligatii.contab_expert_obligatii_satisfacuta_ck	creat
+constrangere	constrangere tabel public.contab_expert_obligatii.contab_expert_obligatii_societate_ck	creat
+constrangere	constrangere tabel public.contab_expert_obligatii.contab_expert_obligatii_tip_ck	creat
+constrangere	constrangere tabel public.contab_expert_obligatii.contab_expert_obligatii_uq	creat
+constrangere	constrangere tabel public.contab_perimetru_confirmari.contab_perimetru_confirmari_moneda_ck	creat
+constrangere	constrangere tabel public.contab_perimetru_confirmari.contab_perimetru_confirmari_nota_ck	creat
+constrangere	constrangere tabel public.contab_perimetru_confirmari.contab_perimetru_confirmari_pkey	creat
+constrangere	constrangere tabel public.contab_perimetru_confirmari.contab_perimetru_confirmari_societate_ck	creat
+constrangere	constrangere tabel public.contab_perimetru_confirmari.contab_perimetru_confirmari_uq	creat
+functie	functie public.contab_clasif_confirma(text,text)	creat
+functie	functie public.contab_clasif_seteaza(text,text,text,text)	creat
+functie	functie public.contab_config_clasif_json()	creat
+functie	functie public.contab_config_map_json()	creat
+functie	functie public.contab_config_versiune_noua(uuid,text)	creat
+functie	functie public.contab_expert_abateri_r1(numeric,text,text,text,text)	creat
+functie	functie public.contab_expert_activeaza(bigint,text,bigint,bigint,text)	creat
+functie	functie public.contab_expert_apelant()	creat
+functie	functie public.contab_expert_categorie_r1(numeric,text,bigint,text)	creat
+functie	functie public.contab_expert_citire()	creat
+functie	functie public.contab_expert_citire_persoane()	creat
+functie	functie public.contab_expert_clasa_efectiva_r1(text,text[],jsonb)	creat
+functie	functie public.contab_expert_clasa_r1(text,text,jsonb)	creat
+functie	functie public.contab_expert_config_curenta()	creat
+functie	functie public.contab_expert_context(bigint)	creat
+functie	functie public.contab_expert_contract_norm(text)	creat
+functie	functie public.contab_expert_derogare(bigint,text,text,text,text)	creat
+functie	functie public.contab_expert_destinatie_r1(text,jsonb)	creat
+functie	functie public.contab_expert_drept(uuid,text)	creat
+functie	functie public.contab_expert_e_automat(uuid)	creat
+functie	functie public.contab_expert_fisier_drept(bigint)	creat
+functie	functie public.contab_expert_flux_activ()	creat
+functie	functie public.contab_expert_garda_op()	creat
+functie	functie public.contab_expert_importuri_garda()	creat
+functie	functie public.contab_expert_intern_adauga_sursa(bigint,uuid,jsonb)	creat
+functie	functie public.contab_expert_intern_creeaza(uuid,uuid,date,text,date,text,text,text,text)	creat
+functie	functie public.contab_expert_intern_invalideaza(bigint,text,jsonb,text,uuid)	creat
+functie	functie public.contab_expert_intern_sigileaza(bigint,uuid,jsonb)	creat
+functie	functie public.contab_expert_intern_tentativa(uuid,bigint,uuid)	creat
+functie	functie public.contab_expert_intern_timeout()	creat
+functie	functie public.contab_expert_linii_efective(bigint)	creat
+functie	functie public.contab_expert_norm(text)	creat
+functie	functie public.contab_expert_refuz()	creat
+functie	functie public.contab_expert_refuz_json(text,text)	creat
+functie	functie public.contab_expert_respinge(bigint,text)	creat
+functie	functie public.contab_expert_review_hash(bigint)	creat
+functie	functie public.contab_expert_rezumat(bigint)	creat
+functie	functie public.contab_expert_scadenta(date,text)	creat
+functie	functie public.contab_expert_sha256(text)	creat
+functie	functie public.contab_expert_suma_text(numeric)	creat
+functie	functie public.contab_mapare_seteaza(text,text,bigint,text)	creat
+functie	functie public.contab_perimetru_confirma(text)	creat
+membru	membru contab_owner <- postgres de postgres	creat
+politica	politica public.contab_clasif_confirmari.contab_clasif_confirmari_owner_all	creat
+politica	politica public.contab_clasif_confirmari.contab_clasif_confirmari_select	creat
+politica	politica public.contab_config_flux.contab_config_flux_owner_select	creat
+politica	politica public.contab_config_versiuni.contab_config_versiuni_owner_all	creat
+politica	politica public.contab_config_versiuni.contab_config_versiuni_select	creat
+politica	politica public.contab_cont_clasificare.contab_cont_clasificare_owner_all	creat
+politica	politica public.contab_cont_clasificare.contab_cont_clasificare_select	creat
+politica	politica public.contab_contract_map.contab_contract_map_owner_all	creat
+politica	politica public.contab_contract_map.contab_contract_map_select	creat
+politica	politica public.contab_expert_audit.contab_expert_audit_owner_all	creat
+politica	politica public.contab_expert_audit.contab_expert_audit_select	creat
+politica	politica public.contab_expert_derogari.contab_expert_derogari_owner_all	creat
+politica	politica public.contab_expert_derogari.contab_expert_derogari_select	creat
+politica	politica public.contab_expert_importuri.contab_expert_importuri_owner_all	creat
+politica	politica public.contab_expert_linii.contab_expert_linii_owner_all	creat
+politica	politica public.contab_expert_linii_abateri.contab_expert_linii_abateri_owner_all	creat
+politica	politica public.contab_expert_linii_abateri.contab_expert_linii_abateri_select	creat
+politica	politica public.contab_expert_linii_persoane.contab_expert_linii_persoane_owner_all	creat
+politica	politica public.contab_expert_linii_persoane.contab_expert_linii_persoane_select	creat
+politica	politica public.contab_expert_linii_sursa.contab_expert_linii_sursa_owner_all	creat
+politica	politica public.contab_expert_obligatii.contab_expert_obligatii_owner_all	creat
+politica	politica public.contab_expert_obligatii.contab_expert_obligatii_select	creat
+politica	politica public.contab_perimetru_confirmari.contab_perimetru_confirmari_owner_all	creat
+politica	politica public.contab_perimetru_confirmari.contab_perimetru_confirmari_select	creat
+relatie	relatie public.contab_clasif_confirmari	creat
+relatie	relatie public.contab_clasif_confirmari_hash_uq	creat
+relatie	relatie public.contab_clasif_confirmari_id_seq	creat
+relatie	relatie public.contab_clasif_confirmari_pkey	creat
+relatie	relatie public.contab_config_flux	creat
+relatie	relatie public.contab_config_flux_pkey	creat
+relatie	relatie public.contab_config_versiuni	creat
+relatie	relatie public.contab_config_versiuni_id_seq	creat
+relatie	relatie public.contab_config_versiuni_pkey	creat
+relatie	relatie public.contab_cont_clasificare	creat
+relatie	relatie public.contab_cont_clasificare_id_seq	creat
+relatie	relatie public.contab_cont_clasificare_pkey	creat
+relatie	relatie public.contab_cont_clasificare_uq	creat
+relatie	relatie public.contab_contract_map	creat
+relatie	relatie public.contab_contract_map_id_seq	creat
+relatie	relatie public.contab_contract_map_norm_uq	creat
+relatie	relatie public.contab_contract_map_pkey	creat
+relatie	relatie public.contab_expert_audit	creat
+relatie	relatie public.contab_expert_audit_id_seq	creat
+relatie	relatie public.contab_expert_audit_import_idx	creat
+relatie	relatie public.contab_expert_audit_pkey	creat
+relatie	relatie public.contab_expert_derogari	creat
+relatie	relatie public.contab_expert_derogari_id_seq	creat
+relatie	relatie public.contab_expert_derogari_pkey	creat
+relatie	relatie public.contab_expert_derogari_uq	creat
+relatie	relatie public.contab_expert_importuri	schimbat
+relatie	relatie public.contab_expert_importuri_cerere_uq	creat
+relatie	relatie public.contab_expert_importuri_luna_stare_idx	creat
+relatie	relatie public.contab_expert_linii	schimbat
+relatie	relatie public.contab_expert_linii_abateri	creat
+relatie	relatie public.contab_expert_linii_abateri_pk	creat
+relatie	relatie public.contab_expert_linii_persoane	creat
+relatie	relatie public.contab_expert_linii_persoane_pkey	creat
+relatie	relatie public.contab_expert_linii_sursa	creat
+relatie	relatie public.contab_expert_linii_sursa_id_seq	creat
+relatie	relatie public.contab_expert_linii_sursa_id_uq	creat
+relatie	relatie public.contab_expert_linii_sursa_pkey	creat
+relatie	relatie public.contab_expert_linii_sursa_uq	creat
+relatie	relatie public.contab_expert_obligatii	creat
+relatie	relatie public.contab_expert_obligatii_id_seq	creat
+relatie	relatie public.contab_expert_obligatii_pkey	creat
+relatie	relatie public.contab_expert_obligatii_uq	creat
+relatie	relatie public.contab_perimetru_confirmari	creat
+relatie	relatie public.contab_perimetru_confirmari_id_seq	creat
+relatie	relatie public.contab_perimetru_confirmari_pkey	creat
+relatie	relatie public.contab_perimetru_confirmari_uq	creat
+rol	rol contab_owner	creat
+schema	schema public	schimbat
+tip	tip public.contab_clasif_confirmari	creat
+tip	tip public.contab_clasif_confirmari[]	creat
+tip	tip public.contab_config_flux	creat
+tip	tip public.contab_config_flux[]	creat
+tip	tip public.contab_config_versiuni	creat
+tip	tip public.contab_config_versiuni[]	creat
+tip	tip public.contab_cont_clasificare	creat
+tip	tip public.contab_cont_clasificare[]	creat
+tip	tip public.contab_contract_map	creat
+tip	tip public.contab_contract_map[]	creat
+tip	tip public.contab_expert_audit	creat
+tip	tip public.contab_expert_audit[]	creat
+tip	tip public.contab_expert_derogari	creat
+tip	tip public.contab_expert_derogari[]	creat
+tip	tip public.contab_expert_linii_abateri	creat
+tip	tip public.contab_expert_linii_abateri[]	creat
+tip	tip public.contab_expert_linii_persoane	creat
+tip	tip public.contab_expert_linii_persoane[]	creat
+tip	tip public.contab_expert_linii_sursa	creat
+tip	tip public.contab_expert_linii_sursa[]	creat
+tip	tip public.contab_expert_obligatii	creat
+tip	tip public.contab_expert_obligatii[]	creat
+tip	tip public.contab_perimetru_confirmari	creat
+tip	tip public.contab_perimetru_confirmari[]	creat
+trigger	trigger public.contab_clasif_confirmari.trg_contab_clasif_confirmari_garda	creat
+trigger	trigger public.contab_clasif_confirmari.trg_contab_clasif_confirmari_imuabil	creat
+trigger	trigger public.contab_clasif_confirmari.trg_contab_clasif_confirmari_truncate	creat
+trigger	trigger public.contab_config_flux.trg_contab_config_flux_fara_stergere	creat
+trigger	trigger public.contab_config_flux.trg_contab_config_flux_truncate	creat
+trigger	trigger public.contab_config_versiuni intern contab_expert_importuri_config_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_config_versiuni intern contab_expert_importuri_config_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_config_versiuni.trg_contab_config_versiuni_garda	creat
+trigger	trigger public.contab_config_versiuni.trg_contab_config_versiuni_imuabil	creat
+trigger	trigger public.contab_config_versiuni.trg_contab_config_versiuni_truncate	creat
+trigger	trigger public.contab_cont_clasificare.trg_contab_cont_clasificare_garda	creat
+trigger	trigger public.contab_cont_clasificare.trg_contab_cont_clasificare_truncate	creat
+trigger	trigger public.contab_contract_map intern contab_contract_map_proiect_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_contract_map intern contab_contract_map_proiect_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_contract_map.trg_contab_contract_map_garda	creat
+trigger	trigger public.contab_contract_map.trg_contab_contract_map_truncate	creat
+trigger	trigger public.contab_expert_audit intern contab_expert_audit_import_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_audit intern contab_expert_audit_import_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_audit.trg_contab_audit_imuabil	creat
+trigger	trigger public.contab_expert_audit.trg_contab_audit_truncate	creat
+trigger	trigger public.contab_expert_derogari intern contab_expert_derogari_import_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_derogari intern contab_expert_derogari_import_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_derogari.trg_contab_derogari_garda	creat
+trigger	trigger public.contab_expert_derogari.trg_contab_derogari_imuabil	creat
+trigger	trigger public.contab_expert_derogari.trg_contab_derogari_truncate	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_audit_import_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_audit_import_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_derogari_import_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_derogari_import_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_importuri_config_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_importuri_config_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_importuri_precedent_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_importuri_precedent_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_importuri_precedent_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_importuri_precedent_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_linii_sursa_import_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_linii_sursa_import_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_obligatii_import_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_importuri intern contab_expert_obligatii_import_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_linii intern contab_expert_linii_abateri_linie_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_linii intern contab_expert_linii_abateri_linie_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_linii intern contab_expert_linii_persoane_linie_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_linii intern contab_expert_linii_persoane_linie_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_linii intern contab_expert_linii_sursa_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_linii intern contab_expert_linii_sursa_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_linii_abateri intern contab_expert_linii_abateri_linie_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_linii_abateri intern contab_expert_linii_abateri_linie_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_linii_abateri.trg_contab_linii_abateri_garda	creat
+trigger	trigger public.contab_expert_linii_abateri.trg_contab_linii_abateri_imuabil	creat
+trigger	trigger public.contab_expert_linii_abateri.trg_contab_linii_abateri_truncate	creat
+trigger	trigger public.contab_expert_linii_persoane intern contab_expert_linii_persoane_linie_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_linii_persoane intern contab_expert_linii_persoane_linie_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_linii_persoane.trg_contab_linii_persoane_garda	creat
+trigger	trigger public.contab_expert_linii_persoane.trg_contab_linii_persoane_imuabil	creat
+trigger	trigger public.contab_expert_linii_persoane.trg_contab_linii_persoane_truncate	creat
+trigger	trigger public.contab_expert_linii_sursa intern contab_expert_linii_sursa_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.contab_expert_linii_sursa intern contab_expert_linii_sursa_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.contab_expert_linii_sursa intern contab_expert_linii_sursa_import_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_linii_sursa intern contab_expert_linii_sursa_import_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_linii_sursa.trg_contab_linii_sursa_garda	creat
+trigger	trigger public.contab_expert_linii_sursa.trg_contab_linii_sursa_imuabil	creat
+trigger	trigger public.contab_expert_linii_sursa.trg_contab_linii_sursa_truncate	creat
+trigger	trigger public.contab_expert_obligatii intern contab_expert_obligatii_import_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.contab_expert_obligatii intern contab_expert_obligatii_import_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.contab_expert_obligatii.trg_contab_obligatii_fara_stergere	creat
+trigger	trigger public.contab_expert_obligatii.trg_contab_obligatii_truncate	creat
+trigger	trigger public.contab_perimetru_confirmari.trg_contab_perimetru_confirmari_garda	creat
+trigger	trigger public.contab_perimetru_confirmari.trg_contab_perimetru_confirmari_imuabil	creat
+trigger	trigger public.contab_perimetru_confirmari.trg_contab_perimetru_confirmari_truncate	creat
+trigger	trigger public.executie_proiecte intern contab_contract_map_proiect_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.executie_proiecte intern contab_contract_map_proiect_fk "RI_FKey_restrict_del"() 9	creat
