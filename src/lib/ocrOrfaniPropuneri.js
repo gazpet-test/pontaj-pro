@@ -1,6 +1,11 @@
-// 06.12.2026 (decizie owner, audit import motorină): OCR-ul pozelor orfane = DOAR PROPUNERE (edge detect_plate_orphan_msgs v6).
-// Aici stă logica pură a ecranului (ImportWhatsAppModal, pasul 4): cum se adună loturile și când se oprește bucla.
+// 06.12.2026 (decizie owner, audit import motorină): OCR-ul pozelor orfane = DOAR PROPUNERE (edge `wa-ocr-propuneri`, fost
+// detect_plate_orphan_msgs v5). Aici stă logica pură a ecranului (ImportWhatsAppModal, pasul 4): cum se adună loturile și când se oprește bucla.
 // Testată în src/lib/ocrOrfaniPropuneri.test.js.
+
+// Slug-ul funcției edge chemate de ecran. E un slug NOU (review Jakarinos r2): vechiul `detect_plate_orphan_msgs` poate fi încă v5 în producție
+// (atașa automat poza / șantierul) — ecranul nu îl mai cheamă niciodată, deci nu există nicio fereastră în care sonda să spună „ok” și POST-ul să
+// nimerească v5. Dacă slug-ul nou nu e publicat încă, sonda răspunde 404 → butonul rămâne dezactivat.
+export const SLUG_OCR = 'wa-ocr-propuneri'
 
 // Stările unui mesaj după OCR (edge v6) → etichetele arătate omului
 export const ETICHETE_STARE_OCR = {
@@ -32,6 +37,7 @@ export function interpreteazaSondaOcr(status, corp) {
     return { stare: 'vechi', detaliu: 'funcția de pe server nu declară contractul „doar propunere”' }
   }
   if (s === 401 || s === 403) return { stare: 'vechi', detaliu: 'funcția de pe server e versiunea veche (atașa automat); se așteaptă actualizarea' }
+  if (s === 404) return { stare: 'lipsa', detaliu: `funcția „${SLUG_OCR}” nu e publicată încă pe server` }
   return { stare: 'eroare', detaliu: `sonda a răspuns ${Number.isFinite(s) ? s : 'fără stare'}` }
 }
 

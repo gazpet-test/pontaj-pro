@@ -1,4 +1,4 @@
-// acces.ts — poarta pentru detect_plate_orphan_msgs (14.10.2026, securitate etapa 2 grup A).
+// acces.ts — poarta pentru wa-ocr-propuneri (fost detect_plate_orphan_msgs; 14.10.2026, securitate etapa 2 grup A).
 // Singurul apelant e UI-ul (Logistică → Alimentări → Import WhatsApp → procesare AI a pozelor orfane), cu JWT-ul sesiunii.
 // verify_jwt NU e suficient: cheia anon e și ea un JWT valid (lecția din PR #318). Aici:
 //   - fără utilizator real (fără antet, cheia anon, token invalid/expirat) → 401;

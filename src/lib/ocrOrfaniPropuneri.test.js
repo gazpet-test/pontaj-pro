@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR, interpreteazaSondaOcr, raspunsDoarPropunere, VERSIUNE_OCR_MINIMA } from './ocrOrfaniPropuneri.js'
+import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR, interpreteazaSondaOcr, raspunsDoarPropunere, VERSIUNE_OCR_MINIMA, SLUG_OCR } from './ocrOrfaniPropuneri.js'
 
 const radacina = fileURLToPath(new URL('../../', import.meta.url))
 const citeste = p => readFileSync(radacina + p, 'utf8')
@@ -77,6 +77,20 @@ describe('interpreteazaSondaOcr (poarta de versiune a edge-ului)', () => {
     expect(interpreteazaSondaOcr(401, { error: 'Neautorizat' }).stare).toBe('vechi')
     expect(interpreteazaSondaOcr(403, null).stare).toBe('vechi')
   })
+  it('404 (slug-ul nou nepublicat încă) → lipsa, cu numele slug-ului în detaliu', () => {
+    const r = interpreteazaSondaOcr(404, { message: 'not found' })
+    expect(r.stare).toBe('lipsa'); expect(r.detaliu).toContain(SLUG_OCR)
+  })
+  it('slug-ul chemat de ecran e cel nou, nu cel vechi (v5 atașa automat)', () => {
+    expect(SLUG_OCR).toBe('wa-ocr-propuneri')
+    const modal = citeste('src/ImportWhatsAppModal.jsx')
+    expect(modal).not.toMatch(/invoke\(\s*['"]detect_plate_orphan_msgs['"]/)
+    expect(modal).toMatch(/invoke\(SLUG_OCR\)/)
+    // și handler-ul noului slug jurnalizează consumul sub același nume
+    expect(citeste('supabase/functions/wa-ocr-propuneri/handler.ts')).toMatch(/export const SLUG = 'wa-ocr-propuneri'/)
+    // slug-ul vechi e doar stub 410
+    expect(citeste('supabase/functions/detect_plate_orphan_msgs/index.ts')).toMatch(/status: 410/)
+  })
   it('200 fără contract sau cu versiune mică → vechi; alte stări → eroare', () => {
     expect(interpreteazaSondaOcr(200, {}).stare).toBe('vechi')
     expect(interpreteazaSondaOcr(200, { versiune: 5, doar_propunere: true }).stare).toBe('vechi')
@@ -86,7 +100,7 @@ describe('interpreteazaSondaOcr (poarta de versiune a edge-ului)', () => {
     expect(interpreteazaSondaOcr(undefined, null).stare).toBe('eroare')
   })
   it('versiunea minimă cerută de ecran = cea exportată de handler.ts (paritate textuală)', () => {
-    const h = citeste('supabase/functions/detect_plate_orphan_msgs/handler.ts')
+    const h = citeste('supabase/functions/wa-ocr-propuneri/handler.ts')
     const m = /export const VERSIUNE = (\d+)/.exec(h)
     expect(m).not.toBeNull()
     expect(Number(m[1])).toBe(VERSIUNE_OCR_MINIMA)
@@ -111,7 +125,7 @@ describe('paritate L19: lista deciziilor OCR manuale e aceeași în edge și în
       expect(m).not.toBeNull()
       return m[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean).sort()
     }
-    const edge = lista(citeste('supabase/functions/detect_plate_orphan_msgs/handler.ts'))
+    const edge = lista(citeste('supabase/functions/wa-ocr-propuneri/handler.ts'))
     const ecran = lista(citeste('src/ImportWhatsAppModal.jsx'))
     expect(edge).toEqual(['accepted_manual', 'rejected_manual'])
     expect(ecran).toEqual(edge)

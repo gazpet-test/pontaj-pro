@@ -22,6 +22,9 @@
 //       declarat), cu eroarea verificată: un UPDATE picat nu mai e raportat ca succes. Citirile de vehicule / alimentări picate =
 //       eroare (nu „fără potrivire”), ca un mesaj să nu ajungă definitiv 'no_match' din cauza unei erori de citire.
 //     - Răspunsul AI e validat ca schemă (placuta text sau null, confidence număr finit în [0, 1]); altfel parse_failed.
+//     r3 (review Jakarinos): SLUG NOU `wa-ocr-propuneri`. Ecranul nou nu mai cheamă niciodată slug-ul vechi `detect_plate_orphan_msgs` (care în
+//     producție poate fi încă v5 = atașare automată): destinația e distinctă, deci nicio fereastră între sondă și POST în care să se execute v5.
+//     Slug-ul vechi rămâne în repo doar ca stub 410 (de publicat de chat), ca rag-normative / extract_external_bon.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { poartaPlate } from './acces.ts'
@@ -35,6 +38,8 @@ const CORS_HEADERS = {
 }
 
 const MODEL = HAIKU_55
+// numele funcției în jurnalul de consum (ai_usage_log.function_name); rândurile vechi au 'detect_plate_orphan_msgs'
+export const SLUG = 'wa-ocr-propuneri'
 const MAX_BATCH = 30
 const WINDOW_HOURS = 96
 // Câte alimentări fără șantier ale vehiculului se citesc din fereastră (toate candidatele, nu doar cea mai recentă).
@@ -112,7 +117,7 @@ async function callVision(
     if (resp.ok || d?.usage) {
       const u = d?.usage || {}
       await supabaseService.from('ai_usage_log').insert({
-        function_name: 'detect_plate_orphan_msgs', model: MODEL,
+        function_name: SLUG, model: MODEL,
         tokens_in: u.input_tokens || 0, tokens_out: u.output_tokens || 0,
         cost_usd: costApel(MODEL, u), ref_table: 'whatsapp_messages_processed', ref_id: msgId,
       })
@@ -281,15 +286,19 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
       .limit(MAX_BATCH)
 
     if (fetchErr) {
-      return new Response(JSON.stringify({ error: fetchErr.message }), {
+      // r3 (L10): detaliul (poate conține SQL / căi) rămâne în jurnal; clientul primește categoria
+      console.error('[plate-detect] citire coada:', fetchErr.message)
+      return new Response(JSON.stringify({ error: 'citirea cozii a eșuat' }), {
         status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
       })
     }
 
+    // r3: și răspunsul pentru coada goală poartă contractul (meta), altfel ecranul ar lua terminarea normală drept „edge vechi”
     if (!orphans || orphans.length === 0) {
       return new Response(JSON.stringify({
         success: true, summary: { total: 0, plates_detected: 0, propuse: 0, fara_candidata: 0, fara_alimentare: 0, conflicte: 0, errors: 0, matched: 0 },
-        message: 'Niciun mesaj orfan de procesat'
+        results: [], message: 'Niciun mesaj orfan de procesat',
+        meta: { model: MODEL, tokens_in: 0, tokens_out: 0, cost_usd: 0, versiune: VERSIUNE, doar_propunere: true },
       }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })
     }
 
@@ -300,7 +309,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
       .eq('vandut', false)
       .eq('deep_sleep', false)
     if (vehErr) {
-      return new Response(JSON.stringify({ error: `vehicule: ${vehErr.message}` }), {
+      console.error('[plate-detect] citire vehicule:', vehErr.message)
+      return new Response(JSON.stringify({ error: 'citirea vehiculelor a eșuat' }), {
         status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
       })
     }
@@ -490,8 +500,12 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })
 
   } catch (e) {
+    // r3 (L10): excepția neprinsă pleacă spre client doar ca „eroare internă” (detaliul în jurnal); excepție: fabrica de dependențe
+    // (env lipsă) — mesajul ei e al nostru, nu al unui serviciu, și e util la diagnostic (PR #707)
     console.error('[plate-detect] Unhandled:', e)
-    return new Response(JSON.stringify({ error: e instanceof Error ? e.message : 'Unknown' }), {
+    const m = e instanceof Error ? e.message : ''
+    const dinFabrica = /lips[ăa]|missing/i.test(m) && !/\bselect\b|\bfrom\b|\/|\\/i.test(m)
+    return new Response(JSON.stringify({ error: dinFabrica ? m : 'eroare internă' }), {
       status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
     })
   }

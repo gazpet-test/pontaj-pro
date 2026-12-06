@@ -11,7 +11,7 @@
 //   - Plate detection se face ulterior cu Vision OCR (Edge Function separată)
 
 import { matchWhatsAppUnic, rezultatPoza } from './lib/logisticaPrB.js'
-import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR, interpreteazaSondaOcr, raspunsDoarPropunere } from './lib/ocrOrfaniPropuneri.js'
+import { acumuleazaLotOcr, lotFaraProgres, rezumatGol, ETICHETE_STARE_OCR, interpreteazaSondaOcr, raspunsDoarPropunere, SLUG_OCR } from './lib/ocrOrfaniPropuneri.js'
 import { useState, useRef, useMemo, useCallback, useEffect } from 'react'
 import { supabase } from './lib/supabase.js'
 import JSZip from 'jszip'
@@ -851,7 +851,7 @@ export default function ImportWhatsAppModal({
     }
   }, [matches, confirmed, profile, zipFile, zipInstance, parsedMessages, alimentariFaraSantier, dateRangeFilter, onImported, showToast, cesiuniDetectate, confirmedCesiuni, backfillDeFacut])
   
-  // 26.05.2026 FIX B: Procesare AI Vision pe pozele orfane (apel Edge Function detect_plate_orphan_msgs)
+  // 26.05.2026 FIX B: Procesare AI Vision pe pozele orfane (apel Edge Function; din 06.12.2026 slug-ul `wa-ocr-propuneri`)
   // 06.12.2026 (decizie owner, audit import motorină): OCR-ul e DOAR PROPUNERE. Edge-ul (v6) nu mai atașează nimic la alimentări
   // (poză, autor, șantier, ocr_status rămân neatinse); scrie pe mesaj plăcuța + încrederea + alimentarea candidată (status 'ambig').
   // Confirmarea / atașarea de către un om = felia F4 din docs/logistica/IMPORT_MOTORINA_V2.md. Aici doar arătăm propunerile.
@@ -870,7 +870,9 @@ export default function ImportWhatsAppModal({
         setAiProgress(`🤖 Batch ${batchNr} - procesez (max 30 mesaje per batch)...`)
 
         const t0 = Date.now()
-        const { data, error } = await supabase.functions.invoke('detect_plate_orphan_msgs')
+        // slug-ul NOU (review r2): destinație distinctă de vechiul `detect_plate_orphan_msgs` (în producție poate fi încă v5 = atașare
+        // automată) — ecranul acesta nu îl mai cheamă niciodată, deci nu există fereastră între sondă și POST în care să ruleze v5
+        const { data, error } = await supabase.functions.invoke(SLUG_OCR)
         const dt = ((Date.now() - t0) / 1000).toFixed(1)
         if (!montatRef.current) return
 
@@ -960,7 +962,7 @@ export default function ImportWhatsAppModal({
     ;(async () => {
       let rez
       try {
-        const r = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/detect_plate_orphan_msgs`, {
+        const r = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${SLUG_OCR}`, {
           method: 'GET', headers: { apikey: import.meta.env.VITE_SUPABASE_ANON_KEY },
         })
         let corp = null
@@ -1366,7 +1368,7 @@ export default function ImportWhatsAppModal({
                           <>
                             Aceste mesaje au poze (bonuri / spate mașini) dar caption-ul nu identifică plăcuța.<br/>
                             Apasă <strong style={{color:G.green}}>💾 Salvez {orphanCount} poze orfane</strong> ca să le salvăm în BD pentru procesare AI.<br/>
-                            Apoi rulezi <code style={{background:G.surface, padding:'2px 6px', borderRadius:4, color:G.blue}}>detect_plate_orphan_msgs</code> care identifică plăcuțele cu Vision OCR și <strong>propune</strong> alimentarea candidată (nimic nu se atașează fără un om).
+                            Apoi rulezi <code style={{background:G.surface, padding:'2px 6px', borderRadius:4, color:G.blue}}>{SLUG_OCR}</code> care identifică plăcuțele cu Vision OCR și <strong>propune</strong> alimentarea candidată (nimic nu se atașează fără un om).
                           </>
                         ) : (
                           <>
@@ -1629,7 +1631,7 @@ export default function ImportWhatsAppModal({
                     </div>
                     {aiResults.errors > 0 && (
                       <div style={{fontSize:11, color:G.red, marginBottom:8}}>
-                        ⚠️ {aiResults.errors} erori la procesare (ilizibil / format Vision / scriere) — mesajele cu eroare de scriere rămân în coadă
+                        ⚠️ {aiResults.errors} erori la procesare (ilizibil / format Vision / scriere). La o eroare de scriere starea mesajului e necunoscută (poate fi scris sau nu): coada de mai sus e recitită din BD, iar restul se vede la următoarea rulare.
                       </div>
                     )}
                     {/* 06.12.2026: lista propunerilor — ce a văzut AI-ul și ce candidată propune; confirmarea e a omului (felia F4) */}

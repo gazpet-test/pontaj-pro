@@ -93,9 +93,9 @@ jobs:
         with:
           deno-version: v2.x
       - name: deno check (entrypoint + handler)
-        run: deno check --node-modules-dir=none supabase/functions/ofertare-plansa-citeste/index.ts supabase/functions/ofertare-plansa-citeste/handler.ts supabase/functions/ofertare-cantitati-extrage/index.ts supabase/functions/ofertare-cantitati-extrage/handler.ts supabase/functions/ofertare-cerinte/index.ts supabase/functions/ofertare-rfq-import/index.ts supabase/functions/ofertare-document-nou-citeste/index.ts supabase/functions/detect_plate_orphan_msgs/index.ts supabase/functions/detect_plate_orphan_msgs/handler.ts supabase/functions/extract-talon-ai/index.ts supabase/functions/extract-talon-ai/handler.ts supabase/functions/rag-normative/index.ts supabase/functions/citeste-orice/index.ts supabase/functions/ofertare-verificare-finala/index.ts supabase/functions/ofertare-verificare-finala/handler.ts supabase/functions/ofertare-clarificare-citeste/index.ts supabase/functions/ofertare-clarificare-citeste/handler.ts
+        run: deno check --node-modules-dir=none supabase/functions/ofertare-plansa-citeste/index.ts supabase/functions/ofertare-plansa-citeste/handler.ts supabase/functions/ofertare-cantitati-extrage/index.ts supabase/functions/ofertare-cantitati-extrage/handler.ts supabase/functions/ofertare-cerinte/index.ts supabase/functions/ofertare-rfq-import/index.ts supabase/functions/ofertare-document-nou-citeste/index.ts supabase/functions/wa-ocr-propuneri/index.ts supabase/functions/wa-ocr-propuneri/handler.ts supabase/functions/extract-talon-ai/index.ts supabase/functions/extract-talon-ai/handler.ts supabase/functions/rag-normative/index.ts supabase/functions/citeste-orice/index.ts supabase/functions/ofertare-verificare-finala/index.ts supabase/functions/ofertare-verificare-finala/handler.ts supabase/functions/ofertare-clarificare-citeste/index.ts supabase/functions/ofertare-clarificare-citeste/handler.ts
       - name: deno test poarta
-        run: deno test --node-modules-dir=none supabase/functions/_shared/poartaCheltuiala_test.ts supabase/functions/ofertare-plansa-citeste/poarta_test.ts supabase/functions/ofertare-cantitati-extrage/poarta_test.ts supabase/functions/ofertare-cerinte/autorizare_test.ts worker/ofertare/poarta_coada_test.ts supabase/functions/detect_plate_orphan_msgs/acces_test.ts supabase/functions/detect_plate_orphan_msgs/handler_test.ts supabase/functions/extract-talon-ai/acces_test.ts supabase/functions/extract-talon-ai/handler_test.ts
+        run: deno test --node-modules-dir=none supabase/functions/_shared/poartaCheltuiala_test.ts supabase/functions/ofertare-plansa-citeste/poarta_test.ts supabase/functions/ofertare-cantitati-extrage/poarta_test.ts supabase/functions/ofertare-cerinte/autorizare_test.ts worker/ofertare/poarta_coada_test.ts supabase/functions/wa-ocr-propuneri/acces_test.ts supabase/functions/wa-ocr-propuneri/handler_test.ts supabase/functions/extract-talon-ai/acces_test.ts supabase/functions/extract-talon-ai/handler_test.ts
       # 27.11.2026 (după review #1204): citirea AI a PDF-ului unei clarificări — poarta pe rol înaintea oricărei citiri service_role; scrie mutanți
       # lângă handler.ts (și îi șterge), deci cere scriere în folderul funcției
       - name: deno test poarta clarificare-citeste (handler real, cu mutanți)
@@ -106,10 +106,12 @@ jobs:
         run: deno test --node-modules-dir=none --allow-read=supabase supabase/functions/citeste-orice/potrivire_test.ts
       # PR #707 (securitate etapa 2 grup A): ocolirea cu antet intern + literal nu are voie să revină, cu ORICE valoare
       # (testul de handler o prinde doar pentru valorile pe care le încearcă). index.ts rămâne doar entrypoint.
-      - name: detect_plate_orphan_msgs fără ocolire
+      # 06.12.2026 (OCR = doar propunere): logica s-a mutat sub slug-ul `wa-ocr-propuneri` (destinație distinctă de v5, care atașa automat);
+      # `detect_plate_orphan_msgs` rămâne DOAR stub 410 (ca rag-normative) și NU intră în NO_JWT.
+      - name: wa-ocr-propuneri fără ocolire; detect_plate_orphan_msgs = stub 410
         run: |
           set -euo pipefail
-          d=supabase/functions/detect_plate_orphan_msgs
+          d=supabase/functions/wa-ocr-propuneri
           if grep -nEi 'x-internal-mcp-bypass|adminbypass|admin_bypass' "$d/index.ts" "$d/handler.ts" "$d/acces.ts"; then
             echo "::error::Ocolirea de autentificare a reapărut în $d (vezi PR #707)"; exit 1
           fi
@@ -124,7 +126,27 @@ jobs:
             echo "găsit    (normalizat): $gasit"
             exit 1
           fi
-          echo "OK: fără ocolire, index.ts are exact forma de entrypoint"
+          # slug-ul vechi = DOAR stub-ul 410: un singur fișier, index.ts, cu exact forma stub-ului; și în afara NO_JWT
+          v=supabase/functions/detect_plate_orphan_msgs
+          fisiere="$(find "$v" -type f | sort)"
+          if [ "$fisiere" != "$v/index.ts" ]; then
+            echo "::error::$v trebuie să conțină doar index.ts (stub 410). Găsit:"; echo "$fisiere"; exit 1
+          fi
+          stub="Deno.serve(()=>newResponse(JSON.stringify({error:'functieretrasa'}),{status:410,headers:{'Content-Type':'application/json'}}))"
+          gasit="$(sed -e 's://.*$::' "$v/index.ts" | tr -d '[:space:]')"
+          if [ "$gasit" != "$stub" ]; then
+            echo "::error::$v/index.ts nu mai e stub-ul 410. Logica OCR stă sub wa-ocr-propuneri (vezi supabase/functions_retrase/README.md)."
+            echo "așteptat (normalizat): $stub"
+            echo "găsit    (normalizat): $gasit"
+            exit 1
+          fi
+          if grep -nE '^[[:space:]]*NO_JWT=' .github/workflows/deploy-edge-function.yml | grep -q ' detect_plate_orphan_msgs '; then
+            echo "::error::detect_plate_orphan_msgs e stub 410 și nu are voie în NO_JWT (deploy-edge-function.yml)"; exit 1
+          fi
+          if ! grep -nE '^[[:space:]]*NO_JWT=' .github/workflows/deploy-edge-function.yml | grep -q ' wa-ocr-propuneri '; then
+            echo "::error::wa-ocr-propuneri are poarta în cod (acces.ts) și trebuie publicată cu verify_jwt=false: lipsește din NO_JWT"; exit 1
+          fi
+          echo "OK: fără ocolire, wa-ocr-propuneri/index.ts are exact forma de entrypoint; detect_plate_orphan_msgs e stub 410 în afara NO_JWT"
       # Securitate etapa 2 grup B: antetul intern comparat cu un literal din cod nu are voie să revină, cu ORICE valoare, nici
       # în extract-talon-ai (poartă de rol în acces.ts), nici în rag-normative (retrasă: stub 410, publicat cu verify_jwt=true).
       - name: extract-talon-ai și rag-normative fără secret intern

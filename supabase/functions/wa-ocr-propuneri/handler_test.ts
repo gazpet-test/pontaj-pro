@@ -1,4 +1,4 @@
-// deno test supabase/functions/detect_plate_orphan_msgs/handler_test.ts
+// deno test supabase/functions/wa-ocr-propuneri/handler_test.ts   (fost detect_plate_orphan_msgs; slug nou din 06.12.2026)
 // Testul de handler (review PR #707): verifică la nivelul funcției întregi, nu doar al acces.ts, că nicio cerere fără drept
 // — inclusiv cu vechiul antet intern de ocolire, cu orice valoare — nu citește mesaje/vehicule, nu descarcă poze, nu cheamă AI
 // și nu scrie nimic. Dacă cineva reintroduce o cale care sare peste poartaPlate, testele „zero cost” pică.
@@ -219,17 +219,32 @@ Deno.test('poarta stă înaintea cheii Anthropic: fără JWT și fără cheie �
   assertEquals(r.status, 401); zeroCost(r.n)
 })
 
-Deno.test('owner, fără mesaje orfane → 200, ajunge la citirea mesajelor', async () => {
+Deno.test('owner, fără mesaje orfane → 200 CU contractul în meta (terminarea normală nu e „edge vechi”), ajunge la citirea mesajelor', async () => {
   const r = await ruleaza({ Authorization: `Bearer ${OWNER}` }, mediu({ orfane: [] }))
   assertEquals(r.status, 200); assertEquals(r.corp.summary.total, 0); assertEquals(r.corp.summary.propuse, 0)
+  assertEquals(r.corp.results, [])
+  assertEquals(r.corp.meta.versiune, 6); assertEquals(r.corp.meta.doar_propunere, true); assertEquals(r.corp.meta.cost_usd, 0)
   assert(r.n.citiri.includes('whatsapp_messages_processed')); assertEquals(r.n.ai, 0)
+})
+
+Deno.test('r3 (L10): citirea cozii picată → 500 cu categorie, fără mesajul brut; excepție din fabrică → mesajul propriu (diagnostic)', async () => {
+  const m = mediu({ erori: { 'select:whatsapp_messages_processed': 'permission denied for table whatsapp_messages_processed / select * from ...' } })
+  const r = await ruleaza({ Authorization: `Bearer ${OWNER}` }, m)
+  assertEquals(r.status, 500); assertEquals(r.corp.error, 'citirea cozii a eșuat')
+  assertEquals(r.n.ai, 0); assertEquals(r.n.storage, 0); assertEquals(r.n.scrieri, 0)
+  // excepție neprinsă dintr-o dependență (nu din fabrică): categorie generică
+  const m2 = mediu()
+  m2.supa.auth = { getUser: () => { throw new Error('select secret from vault where x=1') } }
+  const r2 = await ruleaza({ Authorization: `Bearer ${OWNER}` }, m2)
+  // poarta prinde excepția și refuză cu 403 „nu a putut fi verificat” (fail closed) — fără detaliu
+  assertEquals(r2.status, 403); assert(!r2.corp.error.includes('vault'))
 })
 
 Deno.test('admin_logistica cu modul, un mesaj orfan → 200, poza descărcată, un apel AI, consum jurnalizat', async () => {
   const r = await ruleaza({ Authorization: `Bearer ${ADMINL}` }, mediu({ cuPoza: true }))
   assertEquals(r.status, 200); assertEquals(r.corp.summary.total, 1)
   assertEquals(r.n.storage, 1); assertEquals(r.n.ai, 1)
-  assertEquals(r.usage, [{ function_name: 'detect_plate_orphan_msgs', model: 'claude-haiku-5-5',
+  assertEquals(r.usage, [{ function_name: 'wa-ocr-propuneri', model: 'claude-haiku-5-5',
     tokens_in: 100, tokens_out: 20, cost_usd: 100 * (0.10 / 1e6) + 20 * (0.50 / 1e6), ref_table: 'whatsapp_messages_processed', ref_id: 1 }])
 })
 
@@ -511,11 +526,21 @@ Deno.test('valideazaRaspunsPlacuta: schema strictă (L21) — ambele chei obliga
   }
 })
 
-Deno.test('ziLocala: ziua în fusul României (vară UTC+3, iarnă UTC+2)', () => {
+Deno.test('ziLocala: ziua în fusul României (vară UTC+3, iarnă UTC+2) și traversarea schimbărilor de oră', () => {
   assertEquals(ziLocala(new Date('2026-10-02T21:30:00Z')), '2026-10-03')  // 00:30 ora de vară
   assertEquals(ziLocala(new Date('2026-10-02T20:59:00Z')), '2026-10-02')  // 23:59
   assertEquals(ziLocala(new Date('2026-12-06T22:30:00Z')), '2026-12-07')  // 00:30 ora de iarnă
   assertEquals(ziLocala(new Date('2026-12-06T21:59:00Z')), '2026-12-06')
+  // 25.10.2026 = trecerea la ora de iarnă (01:00 UTC: 04:00 → 03:00): înainte UTC+3, după UTC+2, aceeași zi locală
+  assertEquals(ziLocala(new Date('2026-10-24T21:30:00Z')), '2026-10-25')  // 00:30 EEST
+  assertEquals(ziLocala(new Date('2026-10-25T00:30:00Z')), '2026-10-25')  // 03:30 EEST (înainte de schimbare)
+  assertEquals(ziLocala(new Date('2026-10-25T01:30:00Z')), '2026-10-25')  // 03:30 EET (după schimbare)
+  assertEquals(ziLocala(new Date('2026-10-25T21:30:00Z')), '2026-10-25')  // 23:30 EET
+  assertEquals(ziLocala(new Date('2026-10-25T22:30:00Z')), '2026-10-26')  // 00:30 EET
+  // 29.03.2026 = trecerea la ora de vară (01:00 UTC: 03:00 → 04:00)
+  assertEquals(ziLocala(new Date('2026-03-28T22:30:00Z')), '2026-03-29')  // 00:30 EET
+  assertEquals(ziLocala(new Date('2026-03-29T21:30:00Z')), '2026-03-30')  // 00:30 EEST
+  assertEquals(ziLocala(new Date('2026-03-29T20:59:00Z')), '2026-03-29')  // 23:59 EEST
 })
 
 Deno.test('alegeCandidata: distanță pe zile locale, dovadă, ocupate, echivalente, dată nereprezentabilă, trunchiere', () => {
