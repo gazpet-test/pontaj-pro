@@ -20,8 +20,10 @@
 --      + eticheta conversației; SINGURUL loc cu telefoane), wa_fire (persoană + cont + temă: acordul, întrebarea deschisă, promisiunile, termenul de revenire,
 --      stare deschis / asteapta / inchis, rezumatul deciziilor, versiune pentru CAS), wa_mesaje (jurnal: cont, direcție, ora mesajului, text, referința
 --      atașamentului, cheie_sursa unică pe cont pentru deduplicare, colectat_la ≠ prelucrat_la; conținut EXTERN: nicio funcție nu îl interpretează),
---      wa_trimiteri (coada: cheie_idempotenta UNIQUE stabilă la reîncercare + hash-ul textului, stare queued / dry_run_ok / sending / sent / failed / incert,
---      lacăt cu expirare + generație), wa_colectari (progresul colectorului pe (contact, cont): reperul, ultima colectare, golul semnalat).
+--      wa_trimiteri (coada: cheie_idempotenta UNIQUE stabilă la reîncercare + hash-ul textului, stare queued → sending → dry_run_ok → expediere → sent / failed /
+--      incert, lacăt cu expirare + generație; „expediere” = executorul e pe punctul să apese Enter: un lacăt expirat în expediere NU se mai repreluă (devine incert —
+--      efectul extern poate să fi început; Jakarinos r1 P1-2), în sending / dry_run_ok se repreluă (nimic n-a plecat: ciorna se șterge la următorul dry-run)),
+--      wa_colectari (progresul colectorului pe (contact, cont): reperul, ultima colectare, golul semnalat; reperul nu se dă înapoi).
 --   3. Scrierile: din API doar owner (RLS + trigger-e BEFORE care pun proveniența din auth.uid(), incrementează versiunea și validează tranzițiile); de pe
 --      server doar prin wa.srv_* (DEFINER postgres, EXECUTE wa_colector, gardă pe session_user); wa_mesaje / wa_trimiteri / wa_colectari nu se scriu direct
 --      de nimeni (trigger-ele cer marcajul de operație wa.op pus de funcții). Nimic nu se șterge (DELETE / TRUNCATE refuzate pentru oricine, inclusiv postgres).
@@ -30,7 +32,13 @@
 --   5. Vederea v_wa_fire_rezumat (security_invoker): firul + ultimul trimis / primit, mesaje neprelucrate, trimiteri incerte, termen depășit — o singură
 --      definiție pentru ecran (L19).
 -- Lock-uri (L01 / L06 / L14), statice, ÎNAINTEA verificărilor de stare, ținute până la COMMIT; ocupat = 55P03, nimic schimbat: SHARE ROW EXCLUSIVE pe
---   employees (ținta FK-ului wa_contacte). Ordinea lock-urilor din funcții: fir FOR UPDATE → trimitere FOR UPDATE; colectarea = contactul FOR SHARE → mesaje.
+--   employees (ținta FK-ului wa_contacte). Ordinea lock-urilor din funcții (aceeași pe toate căile, cu FK-urile numărate; Jakarinos r1 P1-4):
+--   contact (FOR SHARE la punere / colectare; FOR UPDATE la deschiderea firului, serializează firele unui contact) → fir (FOR UPDATE la actualizare;
+--   FOR NO KEY UPDATE în retenție, compatibil cu KEY SHARE-ul verificării FK a unui mesaj / unei trimiteri inserate concurent) → trimitere (FOR UPDATE) →
+--   mesaje (INSERT; FK spre fir = KEY SHARE, FK spre contact = KEY SHARE). Nicio cale nu ia un lock pe fir DUPĂ unul pe trimitere în afara KEY SHARE-ului FK.
+--   Proba cu două sesiuni (clonă dispensabilă): supabase/tests/20270209a_wa_continuitate_concurenta.sh.
+-- Rolul creat de postgres NOSUPERUSER (producție): PostgreSQL ≥ 16 dă creatorului automat ADMIN OPTION pe rolul nou (INHERIT FALSE, SET FALSE, grantor = un
+--   superuser); postcondiția acceptă EXACT această apartenență (sau niciuna, când creatorul e superuser — clona / PGlite) și nimic altceva (Jakarinos r1 P1-1).
 -- Date: nicio dată existentă nu e scrisă sau ștearsă; tabelele noi pornesc goale (fără seed). Nimic pe profiles / employees în afara FK-ului.
 -- IZO_PORTI: neatins — obiectele atinse sunt rolul wa_colector, schema wa, tabelele / funcțiile / vederea wa_*; nimic izo_* / executie_* / storage / profiles;
 --   niciun GRANT pe schema public, nicio funcție nu are SQL dinamic.
@@ -211,7 +219,7 @@ CREATE TABLE public.wa_trimiteri (
   fir_id bigint CONSTRAINT wa_trimiteri_fir_fk REFERENCES public.wa_fire(id) ON DELETE RESTRICT,
   text text CONSTRAINT wa_trimiteri_text_ck CHECK (text IS NULL OR (text <> '' AND length(text) <= 4096)),
   text_hash text NOT NULL CONSTRAINT wa_trimiteri_hash_ck CHECK (text_hash ~ '^[0-9a-f]{64}$'),
-  stare text NOT NULL DEFAULT 'queued' CONSTRAINT wa_trimiteri_stare_ck CHECK (stare IN ('queued', 'dry_run_ok', 'sending', 'sent', 'failed', 'incert')),
+  stare text NOT NULL DEFAULT 'queued' CONSTRAINT wa_trimiteri_stare_ck CHECK (stare IN ('queued', 'sending', 'dry_run_ok', 'expediere', 'sent', 'failed', 'incert')),
   lacat_pana timestamptz,
   lacat_generatie integer NOT NULL DEFAULT 0 CONSTRAINT wa_trimiteri_generatie_ck CHECK (lacat_generatie >= 0),
   lacat_de text CONSTRAINT wa_trimiteri_lacat_de_ck CHECK (lacat_de IS NULL OR (lacat_de <> '' AND length(lacat_de) <= 120 AND lacat_de !~ '[[:cntrl:]]')),
@@ -228,7 +236,7 @@ CREATE TABLE public.wa_trimiteri (
   creat_la timestamptz NOT NULL DEFAULT now(),
   actualizat_la timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT wa_trimiteri_text_prezent_ck CHECK (text IS NOT NULL OR sters_la IS NOT NULL),
-  CONSTRAINT wa_trimiteri_lacat_ck CHECK ((stare IN ('sending', 'dry_run_ok')) = (lacat_pana IS NOT NULL)),
+  CONSTRAINT wa_trimiteri_lacat_ck CHECK ((stare IN ('sending', 'dry_run_ok', 'expediere')) = (lacat_pana IS NOT NULL)),
   CONSTRAINT wa_trimiteri_sent_ck CHECK ((stare = 'sent') = (trimis_la IS NOT NULL)),
   CONSTRAINT wa_trimiteri_mesaj_ck CHECK (mesaj_id IS NULL OR stare = 'sent'),
   CONSTRAINT wa_trimiteri_rezolvat_ck CHECK ((rezolvat_la IS NULL) = (rezolvat_de IS NULL)),
@@ -279,12 +287,14 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$
   SELECT extract(hour FROM (p_la AT TIME ZONE 'Europe/Bucharest')) >= 22 OR extract(hour FROM (p_la AT TIME ZONE 'Europe/Bucharest')) < 7
 $f$;
 -- tabelul tranzițiilor cozii (L20: CHECK-ul de stări e derivat din el, trigger-ul îl cheamă): queued → sending (preluare); sending → dry_run_ok (ciorna
--- verificată) / sent / failed / incert; dry_run_ok → sent / failed / incert / sending (lacăt expirat, repreluare); incert → sent / failed (owner, după
--- verificarea conversației). sent / failed = terminale. Aceeași stare = nu e tranziție (lacătul se reîmprospătează separat).
+-- verificată) / failed / incert; dry_run_ok → expediere (executorul apasă Enter imediat după) / failed / incert / sending (lacăt expirat, repreluare: nimic n-a
+-- plecat); expediere → sent / failed (semn roșu pe mesaj = refuz determinist al WhatsApp) / incert (fără confirmare, proces mort, lacăt expirat); incert →
+-- sent / failed (owner, după verificarea conversației). sent / failed = terminale. Aceeași stare = nu e tranziție (lacătul se reîmprospătează separat).
 CREATE FUNCTION public.wa_tranzitie_permisa(p_din text, p_in text) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $f$
-  SELECT (p_din, p_in) IN (('queued', 'sending'), ('sending', 'dry_run_ok'), ('sending', 'sent'), ('sending', 'failed'), ('sending', 'incert'),
-                           ('dry_run_ok', 'sent'), ('dry_run_ok', 'failed'), ('dry_run_ok', 'incert'), ('dry_run_ok', 'sending'),
+  SELECT (p_din, p_in) IN (('queued', 'sending'), ('sending', 'dry_run_ok'), ('sending', 'failed'), ('sending', 'incert'),
+                           ('dry_run_ok', 'expediere'), ('dry_run_ok', 'failed'), ('dry_run_ok', 'incert'), ('dry_run_ok', 'sending'),
+                           ('expediere', 'sent'), ('expediere', 'failed'), ('expediere', 'incert'),
                            ('incert', 'sent'), ('incert', 'failed'))
 $f$;
 -- owner-ul = singurul care citește / scrie din API (predicatul RLS, L19); NULL = fals
@@ -462,7 +472,7 @@ BEGIN
     IF NEW.stare <> OLD.stare AND NOT public.wa_tranzitie_permisa(OLD.stare, NEW.stare) THEN
       RAISE EXCEPTION 'wa: tranzitia % -> % nu e permisa', OLD.stare, NEW.stare USING ERRCODE = '23514';
     END IF;
-    IF NEW.stare = OLD.stare AND NEW.stare NOT IN ('sending', 'dry_run_ok') THEN
+    IF NEW.stare = OLD.stare AND NEW.stare NOT IN ('sending', 'dry_run_ok', 'expediere') THEN
       RAISE EXCEPTION 'wa: o trimitere in starea % nu se mai schimba', OLD.stare USING ERRCODE = '23514';
     END IF;
     IF (v_op = 'rezolvare') <> (OLD.stare = 'incert') THEN
@@ -524,12 +534,14 @@ BEGIN
    GROUP BY c.id, f.cont, c.employee_id, c.eticheta_wa, c.numar, k.reper_cheie, k.reper_ora, k.ultima_reusita_la, k.gol_semnalat_la
    ORDER BY f.cont, c.id;
 END $f$;
--- scrierea unui lot de mesaje colectate (deduplicare pe (cont, cheie_sursa) prin ON CONFLICT DO NOTHING; un mesaj deja scris cu alt text NU se suprascrie:
--- se numără ca „diferit” și se întoarce cheia). Lotul = o tranzacție (L02); validarea FORMEI e pe tot lotul înaintea oricărei scrieri (L12: nimic nu dispare tacit).
+-- scrierea unui lot de mesaje colectate (deduplicare pe (cont, cheie_sursa) prin ON CONFLICT DO NOTHING; un mesaj deja scris cu alt conținut — text / atașament /
+-- tip / oră — NU se suprascrie: se numără ca „diferit” și se întoarce cheia). O cheie deja folosită de ALT contact sau cu altă direcție = conflict de identitate
+-- (Jakarinos r1 P1-5): verificat pe tot lotul ÎNAINTEA oricărei scrieri (CONFLICT_CHEIE, nimic scris) și din nou după fiecare inserare (o cursă = excepție WA409,
+-- tot lotul anulat). Lotul = o tranzacție (L02); validarea FORMEI e pe tot lotul înaintea oricărei scrieri (L12: nimic nu dispare tacit).
 -- Elementele: {cheie_sursa, directie, ora_mesaj, tip?, text?, atasament_ref?}. Textul e conținut extern: se stochează, nu se interpretează.
 CREATE FUNCTION wa.srv_mesaje_scrie(p_contact_id bigint, p_cont text, p_mesaje jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE e jsonb; v_n integer := 0; v_exist integer := 0; v_dif text[] := '{}'; v_id bigint; v_text text; v_tip text; v_dir text; v_ora timestamptz; v_cheie text; v_at text; v_vechi text; i integer := 0;
+DECLARE e jsonb; v_n integer := 0; v_exist integer := 0; v_dif text[] := '{}'; v_id bigint; v_text text; v_tip text; v_dir text; v_ora timestamptz; v_cheie text; v_at text; m record; i integer := 0;
 BEGIN
   IF p_cont IS NULL OR p_cont NOT IN ('owner', 'asistent') THEN RETURN wa.refuz_json('CERERE_INVALIDA', 'contul trebuie sa fie owner sau asistent'); END IF;
   IF p_mesaje IS NULL OR jsonb_typeof(p_mesaje) <> 'array' OR jsonb_array_length(p_mesaje) = 0 OR jsonb_array_length(p_mesaje) > 500 THEN
@@ -560,6 +572,10 @@ BEGIN
     IF (SELECT count(*) FROM jsonb_array_elements(p_mesaje) y WHERE y ->> 'cheie_sursa' = e ->> 'cheie_sursa') > 1 THEN
       RETURN jsonb_build_object('ok', false, 'cod', 'MESAJ_INVALID', 'mesaj', 'cheie_sursa dublata in lot', 'pozitie', i);
     END IF;
+    -- identitatea cheii: un mesaj deja scris pe aceeași cheie trebuie să fie al aceluiași contact și cu aceeași direcție (altfel: conflict, nimic scris)
+    IF EXISTS (SELECT 1 FROM public.wa_mesaje x WHERE x.cont = p_cont AND x.cheie_sursa = e ->> 'cheie_sursa' AND (x.contact_id <> p_contact_id OR x.directie <> (e ->> 'directie'))) THEN
+      RETURN jsonb_build_object('ok', false, 'cod', 'CONFLICT_CHEIE', 'mesaj', 'cheia sursei e deja folosita de un mesaj al altui contact sau cu alta directie', 'pozitie', i, 'cheie_sursa', e ->> 'cheie_sursa');
+    END IF;
   END LOOP;
   PERFORM set_config('wa.op', 'colectare', true);
   FOR e IN SELECT x FROM jsonb_array_elements(p_mesaje) x LOOP
@@ -571,8 +587,12 @@ BEGIN
     RETURNING id INTO v_id;
     IF v_id IS NULL THEN
       v_exist := v_exist + 1;
-      SELECT m.text INTO v_vechi FROM public.wa_mesaje m WHERE m.cont = p_cont AND m.cheie_sursa = v_cheie;
-      IF v_vechi IS DISTINCT FROM v_text AND EXISTS (SELECT 1 FROM public.wa_mesaje m WHERE m.cont = p_cont AND m.cheie_sursa = v_cheie AND m.sters_la IS NULL) THEN
+      SELECT x.contact_id, x.directie, x.tip, x.ora_mesaj, x.text, x.atasament_ref, x.sters_la INTO m FROM public.wa_mesaje x WHERE x.cont = p_cont AND x.cheie_sursa = v_cheie;
+      IF m.contact_id <> p_contact_id OR m.directie <> v_dir THEN
+        -- cursă: cheia a apărut între verificarea de dinainte și inserare, pe alt contact / altă direcție → tot lotul anulat
+        RAISE EXCEPTION 'wa: cheia sursei % e deja folosita de un mesaj al altui contact sau cu alta directie', v_cheie USING ERRCODE = 'WA409';
+      END IF;
+      IF m.sters_la IS NULL AND (m.text IS DISTINCT FROM v_text OR m.atasament_ref IS DISTINCT FROM v_at OR m.tip <> v_tip OR m.ora_mesaj <> v_ora) THEN
         v_dif := array_append(v_dif, v_cheie);
       END IF;
     ELSE
@@ -583,30 +603,37 @@ BEGIN
   RETURN jsonb_build_object('ok', true, 'inserate', v_n, 'existente', v_exist, 'diferite', to_jsonb(v_dif));
 END $f$;
 -- progresul colectorului, scris DUPĂ ce lotul a fost persistat (apelul separat e al scriptului: întâi mesajele, apoi reperul; dacă pică între ele, următoarea
--- rulare recitește fereastra și deduplică). gol = reperul vechi n-a fost găsit în fereastra recitită (trafic posibil pierdut): se semnalează, nu se ascunde.
-CREATE FUNCTION wa.srv_colectare_stare(p_contact_id bigint, p_cont text, p_reper_cheie text, p_reper_ora timestamptz, p_reusita boolean, p_gol boolean, p_rezultat text) RETURNS jsonb
+-- rulare recitește fereastra și deduplică). Ora reperului se ia din mesajul persistat (nu din parametru); reperul nu se dă înapoi: un apel întârziat cu un reper
+-- mai vechi decât cel salvat = REPER_VECHI, nimic schimbat (Jakarinos r1 P2-7; rândul de progres e ținut FOR UPDATE). gol = reperul vechi n-a fost găsit în
+-- fereastra recitită (trafic posibil pierdut): se semnalează, nu se ascunde.
+CREATE FUNCTION wa.srv_colectare_stare(p_contact_id bigint, p_cont text, p_reper_cheie text, p_reusita boolean, p_gol boolean, p_rezultat text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_rez text := nullif(btrim(coalesce(p_rezultat, '')), '');
+DECLARE v_rez text := nullif(btrim(coalesce(p_rezultat, '')), ''); v_ora timestamptz; k record;
 BEGIN
   IF p_cont IS NULL OR p_cont NOT IN ('owner', 'asistent') THEN RETURN wa.refuz_json('CERERE_INVALIDA', 'contul trebuie sa fie owner sau asistent'); END IF;
-  IF (p_reper_cheie IS NULL) <> (p_reper_ora IS NULL) OR (p_reper_cheie IS NOT NULL AND p_reper_cheie !~ '^[A-Za-z0-9_@.:=+/-]{6,200}$')
+  IF (p_reper_cheie IS NOT NULL AND p_reper_cheie !~ '^[A-Za-z0-9_@.:=+/-]{6,200}$')
      OR length(coalesce(v_rez, '')) > 300 OR coalesce(v_rez, '') ~ '[[:cntrl:]]' OR p_reusita IS NULL OR p_gol IS NULL THEN
-    RETURN wa.refuz_json('CERERE_INVALIDA', 'reperul (cheie + ora), reusita, golul si rezultatul (max. 300) nu au forma ceruta');
-  END IF;
-  IF p_reper_cheie IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.wa_mesaje m WHERE m.cont = p_cont AND m.contact_id = p_contact_id AND m.cheie_sursa = p_reper_cheie) THEN
-    RETURN wa.refuz_json('REPER_NEPERSISTAT', 'reperul nu e un mesaj persistat al conversatiei: progresul se salveaza doar dupa persistare');
+    RETURN wa.refuz_json('CERERE_INVALIDA', 'reperul, reusita, golul si rezultatul (max. 300) nu au forma ceruta');
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id FOR SHARE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista'); END IF;
+  IF p_reper_cheie IS NOT NULL THEN
+    SELECT x.ora_mesaj INTO v_ora FROM public.wa_mesaje x WHERE x.cont = p_cont AND x.contact_id = p_contact_id AND x.cheie_sursa = p_reper_cheie;
+    IF v_ora IS NULL THEN RETURN wa.refuz_json('REPER_NEPERSISTAT', 'reperul nu e un mesaj persistat al conversatiei: progresul se salveaza doar dupa persistare'); END IF;
+  END IF;
+  SELECT * INTO k FROM public.wa_colectari x WHERE x.contact_id = p_contact_id AND x.cont = p_cont FOR UPDATE;
+  IF FOUND AND v_ora IS NOT NULL AND k.reper_ora IS NOT NULL AND v_ora < k.reper_ora THEN
+    RETURN jsonb_build_object('ok', false, 'cod', 'REPER_VECHI', 'mesaj', 'reperul propus e mai vechi decat cel salvat (apel intarziat); nimic schimbat', 'reper_cheie', k.reper_cheie, 'reper_ora', k.reper_ora);
+  END IF;
   PERFORM set_config('wa.op', 'colectare', true);
-  INSERT INTO public.wa_colectari AS k (contact_id, cont, reper_cheie, reper_ora, ultima_reusita_la, gol_semnalat_la, gol_nota, ultimul_rezultat)
-  VALUES (p_contact_id, p_cont, p_reper_cheie, p_reper_ora, CASE WHEN p_reusita THEN now() END, CASE WHEN p_gol THEN now() END, CASE WHEN p_gol THEN v_rez END, v_rez)
+  INSERT INTO public.wa_colectari AS c (contact_id, cont, reper_cheie, reper_ora, ultima_reusita_la, gol_semnalat_la, gol_nota, ultimul_rezultat)
+  VALUES (p_contact_id, p_cont, p_reper_cheie, v_ora, CASE WHEN p_reusita THEN now() END, CASE WHEN p_gol THEN now() END, CASE WHEN p_gol THEN v_rez END, v_rez)
   ON CONFLICT (contact_id, cont) DO UPDATE
-     SET reper_cheie = coalesce(EXCLUDED.reper_cheie, k.reper_cheie), reper_ora = coalesce(EXCLUDED.reper_ora, k.reper_ora),
-         ultima_reusita_la = coalesce(EXCLUDED.ultima_reusita_la, k.ultima_reusita_la),
-         gol_semnalat_la = CASE WHEN p_gol THEN now() ELSE k.gol_semnalat_la END, gol_nota = CASE WHEN p_gol THEN v_rez ELSE k.gol_nota END,
+     SET reper_cheie = coalesce(EXCLUDED.reper_cheie, c.reper_cheie), reper_ora = coalesce(EXCLUDED.reper_ora, c.reper_ora),
+         ultima_reusita_la = coalesce(EXCLUDED.ultima_reusita_la, c.ultima_reusita_la),
+         gol_semnalat_la = CASE WHEN p_gol THEN now() ELSE c.gol_semnalat_la END, gol_nota = CASE WHEN p_gol THEN v_rez ELSE c.gol_nota END,
          ultimul_rezultat = v_rez;
   PERFORM set_config('wa.op', '', true);
-  RETURN jsonb_build_object('ok', true);
+  RETURN jsonb_build_object('ok', true, 'reper_cheie', p_reper_cheie, 'reper_ora', v_ora);
 END $f$;
 -- punerea unei trimiteri în coadă (L04): INSERT … ON CONFLICT DO NOTHING pe cheie + recitire; aceeași cheie cu alt text / alt cont / alt contact = CONFLICT_CHEIE.
 -- Logica e comună serverului și owner-ului (apelant intern; proveniența o dă wrapper-ul)
@@ -641,9 +668,10 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 BEGIN
   RETURN wa.trimitere_pune_intern(p_cheie, p_cont, p_contact_id, p_fir_id, p_text, 'server', NULL);
 END $f$;
--- preluarea pentru trimitere (lacăt cu expirare + generație, L04 / L05): queued → sending; un lacăt expirat (sending / dry_run_ok cu lacat_pana trecut) se poate
--- prelua din nou (generația crește; vechiul executor nu mai poate marca). Garda de noapte (22–07 Europe/Bucharest) refuză fără acordul explicit al owner-ului
--- pentru ACEST mesaj (text, min. 8 caractere). p_acum e pentru probe (NULL = acum).
+-- preluarea pentru trimitere (lacăt cu expirare + generație, L04 / L05): queued → sending; un lacăt expirat în sending / dry_run_ok (nimic n-a plecat: Enter nu s-a
+-- apăsat; o ciornă rămasă în casetă o șterge dry-run-ul următor) se poate prelua din nou (generația crește; vechiul executor nu mai poate marca). Un lacăt expirat
+-- în EXPEDIERE (Enter posibil apăsat) NU se repreluă: trimiterea devine incert (owner-ul verifică conversația), răspuns INCERT_EXPIRAT. Garda de noapte (22–07
+-- Europe/Bucharest) refuză fără acordul explicit al owner-ului pentru ACEST mesaj (text, min. 8 caractere). p_acum e pentru probe (NULL = acum).
 CREATE FUNCTION wa.srv_trimitere_preia(p_cheie uuid, p_executor text, p_secunde integer, p_acord_noapte text, p_acum timestamptz) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE t record; v_c record; v_acum timestamptz := coalesce(p_acum, now()); v_exec text := nullif(btrim(coalesce(p_executor, '')), ''); v_acord text := nullif(btrim(coalesce(p_acord_noapte, '')), '');
@@ -657,8 +685,15 @@ BEGIN
   IF t.stare IN ('sent', 'failed', 'incert') THEN
     RETURN jsonb_build_object('ok', false, 'cod', 'TERMINAL', 'mesaj', 'trimiterea e deja ' || t.stare || ': nu se retrimite', 'stare', t.stare, 'rezultat', t.rezultat);
   END IF;
-  IF t.stare IN ('sending', 'dry_run_ok') AND t.lacat_pana > v_acum THEN
+  IF t.stare IN ('sending', 'dry_run_ok', 'expediere') AND t.lacat_pana > v_acum THEN
     RETURN jsonb_build_object('ok', false, 'cod', 'OCUPAT', 'mesaj', 'trimiterea e preluata de alt executor pana la ' || t.lacat_pana::text, 'lacat_de', t.lacat_de, 'lacat_pana', t.lacat_pana);
+  END IF;
+  IF t.stare = 'expediere' THEN
+    -- lacăt expirat în expediere: efectul extern poate să fi început → incert, nu repreluare (L05)
+    PERFORM set_config('wa.op', 'marcheaza', true);
+    UPDATE public.wa_trimiteri x SET stare = 'incert', rezultat = 'LACAT_EXPIRAT_IN_EXPEDIERE (executorul ' || coalesce(x.lacat_de, '?') || ' n-a confirmat)', lacat_pana = NULL, lacat_de = NULL WHERE x.id = t.id;
+    PERFORM set_config('wa.op', '', true);
+    RETURN jsonb_build_object('ok', false, 'cod', 'INCERT_EXPIRAT', 'mesaj', 'lacatul a expirat in expediere: trimiterea e incerta, owner-ul verifica conversatia; nu se retrimite', 'stare', 'incert');
   END IF;
   IF public.wa_noapte(v_acum) AND v_acord IS NULL THEN
     RETURN wa.refuz_json('NOAPTE', 'intre 22:00 si 07:00 (ora Romaniei) nu se trimit mesaje de munca; se reia dupa 07:00 sau cu acordul explicit al owner-ului');
@@ -674,21 +709,23 @@ BEGIN
   RETURN jsonb_build_object('ok', true, 'id', t.id, 'generatie', t.lacat_generatie + 1, 'lacat_pana', v_acum + make_interval(secs => p_secunde), 'cont', t.cont, 'contact_id', t.contact_id,
                             'fir_id', t.fir_id, 'numar', v_c.numar, 'eticheta_wa', v_c.eticheta_wa, 'text', t.text, 'text_hash', t.text_hash, 'repreluata', t.stare <> 'queued');
 END $f$;
--- marcarea rezultatului de către executorul care ține lacătul (CAS pe generație, L03): dry_run_ok (ciorna verificată, se trimite), sent (+ rândul de jurnal,
--- atomic, L02), failed (4xx determinist: ABORT_* înaintea apăsării pe Enter), incert (s-a apăsat Enter, confirmarea n-a venit: NU se retrimite; owner-ul decide)
+-- marcarea rezultatului de către executorul care ține lacătul (CAS pe generație, L03): dry_run_ok (ciorna verificată), expediere (imediat ÎNAINTE de Enter: de
+-- aici efectul extern poate începe), sent (+ rândul de jurnal, atomic, L02), failed (determinist: ABORT_* înaintea lui Enter, sau semnul roșu al WhatsApp după),
+-- incert (s-a apăsat Enter, confirmarea n-a venit: NU se retrimite; owner-ul decide). Cheia sursei dată de script e legată DOAR dacă mesajul existent pe ea e
+-- compatibil (același contact, cont, direcție „trimis”, același text, firul egal sau lipsă); altfel se folosește cheia sintetică 'trimitere:<cheie>' și se raportează.
 CREATE FUNCTION wa.srv_trimitere_marcheaza(p_cheie uuid, p_generatie integer, p_stare text, p_rezultat text, p_ora_mesaj timestamptz, p_cheie_sursa text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE t record; v_rez text := nullif(btrim(coalesce(p_rezultat, '')), ''); v_mesaj bigint; v_cheie text := nullif(btrim(coalesce(p_cheie_sursa, '')), '');
+DECLARE t record; m record; v_rez text := nullif(btrim(coalesce(p_rezultat, '')), ''); v_mesaj bigint; v_cheie text := nullif(btrim(coalesce(p_cheie_sursa, '')), ''); v_folosita text; v_straina boolean := false;
 BEGIN
-  IF p_cheie IS NULL OR p_generatie IS NULL OR p_stare IS NULL OR p_stare NOT IN ('dry_run_ok', 'sent', 'failed', 'incert') THEN
-    RETURN wa.refuz_json('CERERE_INVALIDA', 'cheia, generatia si starea noua (dry_run_ok / sent / failed / incert) sunt obligatorii');
+  IF p_cheie IS NULL OR p_generatie IS NULL OR p_stare IS NULL OR p_stare NOT IN ('dry_run_ok', 'expediere', 'sent', 'failed', 'incert') THEN
+    RETURN wa.refuz_json('CERERE_INVALIDA', 'cheia, generatia si starea noua (dry_run_ok / expediere / sent / failed / incert) sunt obligatorii');
   END IF;
   IF length(coalesce(v_rez, '')) > 300 OR coalesce(v_rez, '') ~ '[[:cntrl:]]' OR (v_cheie IS NOT NULL AND v_cheie !~ '^[A-Za-z0-9_@.:=+/-]{6,200}$') THEN
     RETURN wa.refuz_json('CERERE_INVALIDA', 'rezultatul (max. 300) sau cheia sursei nu au forma ceruta');
   END IF;
   SELECT * INTO t FROM public.wa_trimiteri x WHERE x.cheie_idempotenta = p_cheie FOR UPDATE;
   IF NOT FOUND THEN RETURN wa.refuz_json('INEXISTENT', 'nu exista o trimitere cu aceasta cheie'); END IF;
-  IF t.stare NOT IN ('sending', 'dry_run_ok') THEN
+  IF t.stare NOT IN ('sending', 'dry_run_ok', 'expediere') THEN
     RETURN jsonb_build_object('ok', false, 'cod', 'STARE_INVALIDA', 'mesaj', 'trimiterea nu e preluata (acum: ' || t.stare || ')', 'stare', t.stare);
   END IF;
   IF t.lacat_generatie <> p_generatie THEN
@@ -696,24 +733,57 @@ BEGIN
   END IF;
   IF NOT public.wa_tranzitie_permisa(t.stare, p_stare) THEN RETURN wa.refuz_json('TRANZITIE', 'tranzitia ' || t.stare || ' -> ' || p_stare || ' nu e permisa'); END IF;
   IF p_stare = 'sent' THEN
-    -- jurnalul trimiterii, atomic cu starea (L02): cheia sursei = id-ul WhatsApp (dacă scriptul l-a citit) sau 'trimitere:' || cheia; același mesaj deja în jurnal = reutilizat
+    -- jurnalul trimiterii, atomic cu starea (L02): cheia sursei = id-ul WhatsApp (dacă scriptul l-a citit) sau 'trimitere:' || cheia; un mesaj deja în jurnal pe
+    -- cheia dată e reutilizat DOAR dacă e compatibil (identitatea, nu doar cheia; Jakarinos r1 P1-5)
+    v_folosita := coalesce(v_cheie, 'trimitere:' || t.cheie_idempotenta::text);
+    IF v_cheie IS NOT NULL THEN
+      SELECT x.contact_id, x.directie, x.text, x.fir_id INTO m FROM public.wa_mesaje x WHERE x.cont = t.cont AND x.cheie_sursa = v_cheie;
+      IF FOUND AND (m.contact_id <> t.contact_id OR m.directie <> 'trimis' OR m.text IS DISTINCT FROM t.text OR (m.fir_id IS NOT NULL AND m.fir_id IS DISTINCT FROM t.fir_id)) THEN
+        v_straina := true; v_folosita := 'trimitere:' || t.cheie_idempotenta::text;
+      END IF;
+    END IF;
     PERFORM set_config('wa.op', 'trimitere', true);
     INSERT INTO public.wa_mesaje (contact_id, cont, fir_id, directie, tip, ora_mesaj, text, cheie_sursa, colectat_de)
-    VALUES (t.contact_id, t.cont, t.fir_id, 'trimis', 'text', coalesce(p_ora_mesaj, now()), t.text, coalesce(v_cheie, 'trimitere:' || t.cheie_idempotenta::text), 'trimitere')
+    VALUES (t.contact_id, t.cont, t.fir_id, 'trimis', 'text', coalesce(p_ora_mesaj, now()), t.text, v_folosita, 'trimitere')
     ON CONFLICT (cont, cheie_sursa) DO NOTHING
     RETURNING id INTO v_mesaj;
-    IF v_mesaj IS NULL THEN SELECT m.id INTO v_mesaj FROM public.wa_mesaje m WHERE m.cont = t.cont AND m.cheie_sursa = coalesce(v_cheie, 'trimitere:' || t.cheie_idempotenta::text); END IF;
+    IF v_mesaj IS NULL THEN
+      SELECT x.id INTO v_mesaj FROM public.wa_mesaje x WHERE x.cont = t.cont AND x.cheie_sursa = v_folosita
+         AND x.contact_id = t.contact_id AND x.directie = 'trimis' AND x.text IS NOT DISTINCT FROM t.text AND (x.fir_id IS NULL OR x.fir_id IS NOT DISTINCT FROM t.fir_id);
+      IF v_mesaj IS NULL THEN RAISE EXCEPTION 'wa: cheia sursei % e deja folosita de un mesaj incompatibil', v_folosita USING ERRCODE = 'WA409'; END IF;
+    END IF;
   END IF;
   PERFORM set_config('wa.op', 'marcheaza', true);
   UPDATE public.wa_trimiteri x
      SET stare = p_stare, rezultat = v_rez,
-         lacat_pana = CASE WHEN p_stare = 'dry_run_ok' THEN x.lacat_pana END, lacat_de = CASE WHEN p_stare = 'dry_run_ok' THEN x.lacat_de END,
+         lacat_pana = CASE WHEN p_stare IN ('dry_run_ok', 'expediere') THEN x.lacat_pana END, lacat_de = CASE WHEN p_stare IN ('dry_run_ok', 'expediere') THEN x.lacat_de END,
          trimis_la = CASE WHEN p_stare = 'sent' THEN coalesce(p_ora_mesaj, now()) END, mesaj_id = CASE WHEN p_stare = 'sent' THEN v_mesaj END
    WHERE x.id = t.id;
   PERFORM set_config('wa.op', '', true);
-  RETURN jsonb_build_object('ok', true, 'id', t.id, 'stare', p_stare, 'mesaj_id', v_mesaj);
+  RETURN jsonb_build_object('ok', true, 'id', t.id, 'stare', p_stare, 'mesaj_id', v_mesaj, 'cheie_sursa_folosita', CASE WHEN p_stare = 'sent' THEN v_folosita END, 'cheie_sursa_straina', v_straina);
 END $f$;
--- deschiderea unui fir de pe server (idempotent pe cheia deschisă: contact + cont + temă; există deja = se întoarce cel existent, nimic suprascris)
+-- lacătele expirate în EXPEDIERE devin incert (măturare periodică a colectorului / la cererea owner-ului): fără asta o trimitere al cărei executor a murit după Enter
+-- ar rămâne „în curs” pe termen nelimitat. Cele expirate în sending / dry_run_ok rămân repreluabile (le arată ecranul ca „lacăt expirat”). p_acum = pentru probe.
+CREATE FUNCTION wa.lacate_expirate(p_acum timestamptz) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_acum timestamptz := coalesce(p_acum, now()); v_n integer; v_ids bigint[];
+BEGIN
+  SELECT coalesce(array_agg(x.id ORDER BY x.id), '{}'::bigint[]) INTO v_ids
+    FROM (SELECT t.id FROM public.wa_trimiteri t WHERE t.stare = 'expediere' AND t.lacat_pana <= v_acum ORDER BY t.id FOR UPDATE) x;
+  PERFORM set_config('wa.op', 'marcheaza', true);
+  UPDATE public.wa_trimiteri x SET stare = 'incert', rezultat = 'LACAT_EXPIRAT_IN_EXPEDIERE (executorul ' || coalesce(x.lacat_de, '?') || ' n-a confirmat)', lacat_pana = NULL, lacat_de = NULL
+   WHERE x.id = ANY (v_ids);
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  PERFORM set_config('wa.op', '', true);
+  RETURN jsonb_build_object('ok', true, 'incerte', v_n, 'ids', to_jsonb(v_ids));
+END $f$;
+CREATE FUNCTION wa.srv_lacate_expirate(p_acum timestamptz) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  RETURN wa.lacate_expirate(p_acum);
+END $f$;
+-- deschiderea unui fir de pe server (idempotent pe cheia deschisă: contact + cont + temă; există deja = se întoarce cel existent, nimic suprascris). Concurența
+-- (Jakarinos r1 P2-6): contactul e ținut FOR UPDATE (serializează deschiderile pe același contact) ȘI inserarea e ON CONFLICT pe indexul parțial + recitire.
 CREATE FUNCTION wa.srv_fir_deschide(p_contact_id bigint, p_cont text, p_tema text, p_acord_text text, p_acord_referinta text, p_intrebare text, p_promisiuni text, p_termen timestamptz) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_tema text := nullif(btrim(regexp_replace(coalesce(p_tema, ''), '[[:space:]]+', ' ', 'g')), ''); f record; v_id bigint;
@@ -724,13 +794,14 @@ BEGIN
   IF length(coalesce(p_acord_text, '')) > 2000 OR length(coalesce(p_acord_referinta, '')) > 200 OR length(coalesce(p_intrebare, '')) > 2000 OR length(coalesce(p_promisiuni, '')) > 2000 THEN
     RETURN wa.refuz_json('CERERE_INVALIDA', 'acordul (2000 / 200), intrebarea (2000) sau promisiunile (2000) depasesc lungimea');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR SHARE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista sau nu e activ'); END IF;
-  SELECT * INTO f FROM public.wa_fire x WHERE x.contact_id = p_contact_id AND x.cont = p_cont AND lower(x.tema) = lower(v_tema) AND x.stare <> 'inchis' FOR UPDATE;
-  IF FOUND THEN RETURN jsonb_build_object('ok', true, 'id', f.id, 'existent', true, 'stare', f.stare, 'versiune', f.versiune); END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR UPDATE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista sau nu e activ'); END IF;
   INSERT INTO public.wa_fire (contact_id, cont, tema, acord_text, acord_referinta, intrebare_deschisa, promisiuni, termen_revenire, stare)
   VALUES (p_contact_id, p_cont, v_tema, p_acord_text, p_acord_referinta, p_intrebare, p_promisiuni, p_termen, CASE WHEN nullif(btrim(coalesce(p_intrebare, '')), '') IS NULL THEN 'deschis' ELSE 'asteapta' END)
+  ON CONFLICT (contact_id, cont, lower(tema)) WHERE stare <> 'inchis' DO NOTHING
   RETURNING id INTO v_id;
-  RETURN jsonb_build_object('ok', true, 'id', v_id, 'existent', false, 'stare', CASE WHEN nullif(btrim(coalesce(p_intrebare, '')), '') IS NULL THEN 'deschis' ELSE 'asteapta' END, 'versiune', 1);
+  SELECT * INTO f FROM public.wa_fire x WHERE x.contact_id = p_contact_id AND x.cont = p_cont AND lower(x.tema) = lower(v_tema) AND x.stare <> 'inchis';
+  IF NOT FOUND THEN RAISE EXCEPTION 'wa: firul nu s-a putut deschide si nici nu exista' USING ERRCODE = 'WA409'; END IF;
+  RETURN jsonb_build_object('ok', true, 'id', f.id, 'existent', v_id IS NULL, 'stare', f.stare, 'versiune', f.versiune);
 END $f$;
 -- actualizarea unui fir de pe server, CAS pe versiunea văzută (L01): câmpurile permise = intrebare_deschisa, promisiuni, termen_revenire, stare, rezumat_decizii
 -- (cheile lipsă rămân neschimbate; o cheie cu null golește). Versiune diferită = CONFLICT (se reciteste firul).
@@ -763,23 +834,26 @@ BEGIN
   SELECT * INTO f FROM public.wa_fire x WHERE x.id = p_fir_id;
   RETURN jsonb_build_object('ok', true, 'id', f.id, 'stare', f.stare, 'versiune', f.versiune);
 END $f$;
--- retenția (decizia owner-ului 06.12.2026): la inchis_la + 90 de zile se golesc textul / atașamentul mesajelor firului și textul trimiterilor lui; firul pierde
--- întrebarea și promisiunile (rămân tema, acordul, rezumatul deciziilor). Mesajele fără fir (neprelucrate) și trimiterile terminale fără fir se golesc la 90 de
--- zile de la colectare / actualizare (altfel ar ocoli retenția). Trimiterile incerte NU se golesc până nu le rezolvă owner-ul. Fără cron aici (propunere separată).
+-- retenția (decizia owner-ului 06.12.2026): la inchis_la + 90 de zile se golesc textul / atașamentul mesajelor firului și textul trimiterilor lui terminale; firul
+-- pierde întrebarea și promisiunile (rămân tema, acordul, rezumatul deciziilor). Eligibilitatea mesajelor / trimiterilor se calculează din STAREA firului (închis
+-- de peste 90 de zile), nu din „firul deja golit”: un mesaj de jurnal sau o trimitere devenită terminală DUPĂ golirea firului (incert rezolvat mai târziu) se
+-- golește la rularea următoare (Jakarinos r1 P1-3). Mesajele fără fir (neprelucrate) și trimiterile terminale fără fir se golesc la 90 de zile de la colectare /
+-- ultima schimbare (altfel ar ocoli retenția). Trimiterile incerte / în curs NU se golesc până nu devin terminale. Fără cron aici (propunere separată).
+-- Lock-uri (L06): firele FOR NO KEY UPDATE (compatibil cu KEY SHARE-ul verificării FK a unei confirmări concurente — fără ciclu), apoi mesajele, apoi trimiterile.
 -- p_acum e pentru probe (NULL = acum). EXECUTE: wa_colector (rularea de pe server) și owner-ul prin RPC.
 CREATE FUNCTION wa.curatare_retentie(p_acum timestamptz) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_acum timestamptz := coalesce(p_acum, now()); v_fire integer; v_mesaje integer; v_trimiteri integer; v_m2 integer; v_t2 integer; v_ids bigint[];
 BEGIN
   PERFORM set_config('wa.op', 'retentie', true);
-  -- firele închise de peste 90 de zile, încă negolite, ținute FOR UPDATE (ordinea: fire → mesaje → trimiteri, L06)
+  -- toate firele închise de peste 90 de zile (golite sau nu), ținute FOR NO KEY UPDATE
   SELECT coalesce(array_agg(x.id ORDER BY x.id), '{}'::bigint[]) INTO v_ids
-    FROM (SELECT f.id FROM public.wa_fire f WHERE f.stare = 'inchis' AND f.continut_sters_la IS NULL AND f.inchis_la + interval '90 days' < v_acum ORDER BY f.id FOR UPDATE) x;
+    FROM (SELECT f.id FROM public.wa_fire f WHERE f.stare = 'inchis' AND f.inchis_la + interval '90 days' < v_acum ORDER BY f.id FOR NO KEY UPDATE) x;
   UPDATE public.wa_mesaje m SET text = NULL, atasament_ref = NULL, sters_la = v_acum WHERE m.sters_la IS NULL AND m.fir_id = ANY (v_ids);
   GET DIAGNOSTICS v_mesaje = ROW_COUNT;
   UPDATE public.wa_trimiteri t SET text = NULL, sters_la = v_acum WHERE t.sters_la IS NULL AND t.stare IN ('sent', 'failed') AND t.fir_id = ANY (v_ids);
   GET DIAGNOSTICS v_trimiteri = ROW_COUNT;
-  UPDATE public.wa_fire f SET continut_sters_la = v_acum, intrebare_deschisa = NULL, promisiuni = NULL WHERE f.id = ANY (v_ids);
+  UPDATE public.wa_fire f SET continut_sters_la = v_acum, intrebare_deschisa = NULL, promisiuni = NULL WHERE f.id = ANY (v_ids) AND f.continut_sters_la IS NULL;
   GET DIAGNOSTICS v_fire = ROW_COUNT;
   -- fără fir: mesajele la 90 de zile de la colectare, trimiterile terminale la 90 de zile de la ultima schimbare
   UPDATE public.wa_mesaje m SET text = NULL, atasament_ref = NULL, sters_la = v_acum WHERE m.sters_la IS NULL AND m.fir_id IS NULL AND m.colectat_la + interval '90 days' < v_acum;
@@ -863,14 +937,15 @@ CREATE VIEW public.v_wa_fire_rezumat WITH (security_invoker = on) AS
          (SELECT max(m.ora_mesaj) FROM public.wa_mesaje m WHERE m.contact_id = f.contact_id AND m.cont = f.cont AND m.directie = 'primit') AS ultimul_primit_la,
          (SELECT count(*) FROM public.wa_mesaje m WHERE m.contact_id = f.contact_id AND m.cont = f.cont AND m.directie = 'primit' AND m.prelucrat_la IS NULL) AS mesaje_neprelucrate,
          (SELECT count(*) FROM public.wa_trimiteri t WHERE t.fir_id = f.id AND t.stare = 'incert') AS trimiteri_incerte,
-         (SELECT count(*) FROM public.wa_trimiteri t WHERE t.fir_id = f.id AND t.stare IN ('queued', 'sending', 'dry_run_ok')) AS trimiteri_in_curs,
+         (SELECT count(*) FROM public.wa_trimiteri t WHERE t.fir_id = f.id AND t.stare IN ('queued', 'sending', 'dry_run_ok', 'expediere')) AS trimiteri_in_curs,
+         (SELECT count(*) FROM public.wa_trimiteri t WHERE t.fir_id = f.id AND t.stare IN ('sending', 'dry_run_ok', 'expediere') AND t.lacat_pana < now()) AS trimiteri_lacat_expirat,
          (f.stare <> 'inchis' AND f.termen_revenire IS NOT NULL AND f.termen_revenire < now()) AS termen_depasit,
          (f.stare = 'asteapta' AND f.intrebare_la IS NOT NULL AND f.intrebare_la < now() - interval '3 days') AS asteapta_de_mult,
          k.ultima_reusita_la AS colectare_reusita_la, k.gol_semnalat_la AS colectare_gol_la
     FROM public.wa_fire f
     JOIN public.wa_contacte c ON c.id = f.contact_id
     LEFT JOIN public.wa_colectari k ON k.contact_id = f.contact_id AND k.cont = f.cont;
-COMMENT ON VIEW public.v_wa_fire_rezumat IS '[WhatsApp] Firul + ultimul trimis / primit, mesaje neprelucrate, trimiteri incerte / în curs, termen depășit, așteaptă de peste 3 zile, starea colectării (security_invoker: doar owner-ul vede rânduri). 20270209a.';
+COMMENT ON VIEW public.v_wa_fire_rezumat IS '[WhatsApp] Firul + ultimul trimis / primit, mesaje neprelucrate, trimiteri incerte / în curs / cu lacăt expirat, termen depășit, așteaptă de peste 3 zile, starea colectării (security_invoker: doar owner-ul vede rânduri). 20270209a.';
 
 -- ─── 10. Drepturile și RLS (explicit: privilegiile implicite ale lui postgres în public dau ALL rolurilor API; aici totul se REVOCĂ și se acordă exact) ──
 REVOKE ALL ON TABLE public.wa_contacte, public.wa_fire, public.wa_mesaje, public.wa_trimiteri, public.wa_colectari, public.v_wa_fire_rezumat FROM PUBLIC, anon, authenticated, service_role;
@@ -897,16 +972,17 @@ REVOKE ALL ON FUNCTION public.wa_norm_numar(text), public.wa_text_canonic(text),
   public.wa_e_owner(), public.wa_apelant_owner(), public.wa_refuz(), public.wa_op(), public.wa_contacte_garda(), public.wa_fire_garda(), public.wa_mesaje_garda(),
   public.wa_trimiteri_garda(), public.wa_colectari_garda(), public.wa_owner_trimitere_pune(uuid, text, bigint, bigint, text), public.wa_owner_trimitere_rezolva(bigint, text, text),
   public.wa_owner_mesaj_prelucrat(bigint, bigint), public.wa_owner_curatare_retentie() FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION wa.refuz_json(text, text), wa.srv_lista_alba(), wa.srv_mesaje_scrie(bigint, text, jsonb), wa.srv_colectare_stare(bigint, text, text, timestamptz, boolean, boolean, text),
+REVOKE ALL ON FUNCTION wa.refuz_json(text, text), wa.srv_lista_alba(), wa.srv_mesaje_scrie(bigint, text, jsonb), wa.srv_colectare_stare(bigint, text, text, boolean, boolean, text),
   wa.trimitere_pune_intern(uuid, text, bigint, bigint, text, text, uuid), wa.srv_trimitere_pune(uuid, text, bigint, bigint, text), wa.srv_trimitere_preia(uuid, text, integer, text, timestamptz),
-  wa.srv_trimitere_marcheaza(uuid, integer, text, text, timestamptz, text), wa.srv_fir_deschide(bigint, text, text, text, text, text, text, timestamptz), wa.srv_fir_actualizeaza(bigint, integer, jsonb),
+  wa.srv_trimitere_marcheaza(uuid, integer, text, text, timestamptz, text), wa.lacate_expirate(timestamptz), wa.srv_lacate_expirate(timestamptz),
+  wa.srv_fir_deschide(bigint, text, text, text, text, text, text, timestamptz), wa.srv_fir_actualizeaza(bigint, integer, jsonb),
   wa.curatare_retentie(timestamptz), wa.srv_curatare_retentie(timestamptz) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.wa_norm_numar(text), public.wa_text_canonic(text), public.wa_text_hash(text), public.wa_noapte(timestamptz), public.wa_tranzitie_permisa(text, text),
   public.wa_e_owner(), public.wa_owner_trimitere_pune(uuid, text, bigint, bigint, text), public.wa_owner_trimitere_rezolva(bigint, text, text), public.wa_owner_mesaj_prelucrat(bigint, bigint),
   public.wa_owner_curatare_retentie() TO authenticated;
-GRANT EXECUTE ON FUNCTION wa.srv_lista_alba(), wa.srv_mesaje_scrie(bigint, text, jsonb), wa.srv_colectare_stare(bigint, text, text, timestamptz, boolean, boolean, text),
+GRANT EXECUTE ON FUNCTION wa.srv_lista_alba(), wa.srv_mesaje_scrie(bigint, text, jsonb), wa.srv_colectare_stare(bigint, text, text, boolean, boolean, text),
   wa.srv_trimitere_pune(uuid, text, bigint, bigint, text), wa.srv_trimitere_preia(uuid, text, integer, text, timestamptz), wa.srv_trimitere_marcheaza(uuid, integer, text, text, timestamptz, text),
-  wa.srv_fir_deschide(bigint, text, text, text, text, text, text, timestamptz), wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;
+  wa.srv_lacate_expirate(timestamptz), wa.srv_fir_deschide(bigint, text, text, text, text, text, text, timestamptz), wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;
 
 -- ─── 11. Postcondiții ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$
@@ -915,14 +991,20 @@ DECLARE r record; v_alt text; v_fn text;
                                        'wa_contacte_garda', 'wa_fire_garda', 'wa_mesaje_garda', 'wa_trimiteri_garda', 'wa_colectari_garda',
                                        'wa_owner_trimitere_pune', 'wa_owner_trimitere_rezolva', 'wa_owner_mesaj_prelucrat', 'wa_owner_curatare_retentie'];
   v_fn_wa constant text[] := ARRAY['refuz_json', 'srv_lista_alba', 'srv_mesaje_scrie', 'srv_colectare_stare', 'trimitere_pune_intern', 'srv_trimitere_pune', 'srv_trimitere_preia',
-                                   'srv_trimitere_marcheaza', 'srv_fir_deschide', 'srv_fir_actualizeaza', 'curatare_retentie', 'srv_curatare_retentie'];
+                                   'srv_trimitere_marcheaza', 'lacate_expirate', 'srv_lacate_expirate', 'srv_fir_deschide', 'srv_fir_actualizeaza', 'curatare_retentie', 'srv_curatare_retentie'];
 BEGIN
-  -- rolul: LOGIN, NOINHERIT, NOBYPASSRLS, fără CREATEROLE / CREATEDB / SUPER / REPLICATION, limita de conexiuni, fără membri și fără apartenențe, cele 2 setări
+  -- rolul: LOGIN, NOINHERIT, NOBYPASSRLS, fără CREATEROLE / CREATEDB / SUPER / REPLICATION, limita de conexiuni, cele 2 setări; rolul nu e membru nicăieri;
+  -- membrii lui: niciunul (creator superuser) SAU EXACT apartenența implicită a creatorului NOSUPERUSER (PG ≥ 16: ADMIN OPTION, INHERIT FALSE, SET FALSE, grantor superuser)
   IF NOT EXISTS (SELECT 1 FROM pg_roles ro WHERE ro.rolname = 'wa_colector' AND ro.rolcanlogin AND NOT ro.rolinherit AND NOT ro.rolbypassrls AND NOT ro.rolsuper AND NOT ro.rolcreaterole
                    AND NOT ro.rolcreatedb AND NOT ro.rolreplication AND ro.rolconnlimit = 3 AND ro.rolvaliduntil IS NULL
                    AND coalesce((SELECT string_agg(c, ';' ORDER BY c) FROM unnest(ro.rolconfig) c), '-') = 'idle_in_transaction_session_timeout=30s;statement_timeout=20s')
-     OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = 'wa_colector'::regrole OR m.member = 'wa_colector'::regrole) THEN
-    RAISE EXCEPTION '20270209a: postconditie: rolul wa_colector (atribute / setari / apartenente)';
+     OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = 'wa_colector'::regrole)
+     OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = 'wa_colector'::regrole
+                 AND NOT (m.member = to_regrole(current_user)::oid AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                          AND EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid = m.grantor AND g.rolsuper)))
+     OR (SELECT count(*) FROM pg_auth_members m WHERE m.roleid = 'wa_colector'::regrole) > 1
+     OR ((SELECT count(*) FROM pg_auth_members m WHERE m.roleid = 'wa_colector'::regrole) = 1) <> ((SELECT NOT rolsuper FROM pg_roles WHERE rolname = current_user)) THEN
+    RAISE EXCEPTION '20270209a: postconditie: rolul wa_colector (atribute / setari / apartenente: doar ADMIN-ul implicit al creatorului NOSUPERUSER e acceptat)';
   END IF;
   -- schema wa: a lui postgres, ACL exact (postgres tot, wa_colector USAGE); rolul n-are nimic pe public în afara USAGE-ului implicit al lui PUBLIC
   IF NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname = 'wa' AND pg_get_userbyid(n.nspowner) = 'postgres'
@@ -980,7 +1062,7 @@ BEGIN
   IF v_fn IS DISTINCT FROM (SELECT string_agg(x, ',' ORDER BY x COLLATE "C") FROM unnest(v_fn_public) x)
      OR (SELECT string_agg(p.proname::text, ',' ORDER BY p.proname COLLATE "C") FROM pg_proc p WHERE p.pronamespace = 'wa'::regnamespace)
         IS DISTINCT FROM (SELECT string_agg(x, ',' ORDER BY x COLLATE "C") FROM unnest(v_fn_wa) x)
-     OR (SELECT count(*) FROM pg_proc p WHERE (p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\_%') OR p.pronamespace = 'wa'::regnamespace) <> 30 THEN
+     OR (SELECT count(*) FROM pg_proc p WHERE (p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\_%') OR p.pronamespace = 'wa'::regnamespace) <> 32 THEN
     RAISE EXCEPTION '20270209a: postconditie: inventarul functiilor wa (public: % / wa: %)', coalesce(v_fn, '-'), coalesce((SELECT string_agg(p.proname::text, ',') FROM pg_proc p WHERE p.pronamespace = 'wa'::regnamespace), '-');
   END IF;
   FOR r IN SELECT * FROM (VALUES
@@ -1005,7 +1087,9 @@ BEGIN
       ('wa.refuz_json(text, text)', 'sql', false, 'i', 'postgres:EXECUTE'),
       ('wa.srv_lista_alba()', 'plpgsql', true, 's', 'postgres:EXECUTE, wa_colector:EXECUTE'),
       ('wa.srv_mesaje_scrie(bigint, text, jsonb)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
-      ('wa.srv_colectare_stare(bigint, text, text, timestamp with time zone, boolean, boolean, text)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
+      ('wa.srv_colectare_stare(bigint, text, text, boolean, boolean, text)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
+      ('wa.lacate_expirate(timestamp with time zone)', 'plpgsql', true, 'v', 'postgres:EXECUTE'),
+      ('wa.srv_lacate_expirate(timestamp with time zone)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
       ('wa.trimitere_pune_intern(uuid, text, bigint, bigint, text, text, uuid)', 'plpgsql', true, 'v', 'postgres:EXECUTE'),
       ('wa.srv_trimitere_pune(uuid, text, bigint, bigint, text)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
       ('wa.srv_trimitere_preia(uuid, text, integer, text, timestamp with time zone)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
@@ -1074,7 +1158,8 @@ BEGIN
      OR public.wa_norm_numar('0040712345678') IS DISTINCT FROM '40712345678' OR public.wa_norm_numar('12345') IS NOT NULL
      OR public.wa_text_hash(E'a\r\nb  \n') IS DISTINCT FROM public.wa_text_hash(E'a\nb')
      OR NOT public.wa_noapte('2026-12-06T21:30:00Z'::timestamptz) OR public.wa_noapte('2026-12-06T05:30:00Z'::timestamptz)
-     OR NOT public.wa_tranzitie_permisa('queued', 'sending') OR public.wa_tranzitie_permisa('sent', 'queued') OR public.wa_tranzitie_permisa('queued', 'sent') THEN
+     OR NOT public.wa_tranzitie_permisa('queued', 'sending') OR public.wa_tranzitie_permisa('sent', 'queued') OR public.wa_tranzitie_permisa('queued', 'sent')
+     OR public.wa_tranzitie_permisa('dry_run_ok', 'sent') OR NOT public.wa_tranzitie_permisa('expediere', 'sent') OR public.wa_tranzitie_permisa('expediere', 'sending') THEN
     RAISE EXCEPTION '20270209a: postconditie: ajutatoarele (numar / hash / noapte / tranzitii) nu dau valorile asteptate';
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270209a_wa_continuitate:' || txid_current() THEN

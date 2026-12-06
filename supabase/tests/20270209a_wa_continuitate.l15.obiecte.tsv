@@ -25,6 +25,7 @@ coloana	coloana public.v_wa_fire_rezumat.termen_depasit	creat
 coloana	coloana public.v_wa_fire_rezumat.termen_revenire	creat
 coloana	coloana public.v_wa_fire_rezumat.trimiteri_in_curs	creat
 coloana	coloana public.v_wa_fire_rezumat.trimiteri_incerte	creat
+coloana	coloana public.v_wa_fire_rezumat.trimiteri_lacat_expirat	creat
 coloana	coloana public.v_wa_fire_rezumat.ultimul_primit_la	creat
 coloana	coloana public.v_wa_fire_rezumat.ultimul_trimis_la	creat
 coloana	coloana public.v_wa_fire_rezumat.versiune	creat
@@ -186,11 +187,13 @@ functie	functie public.wa_text_hash(text)	creat
 functie	functie public.wa_tranzitie_permisa(text,text)	creat
 functie	functie public.wa_trimiteri_garda()	creat
 functie	functie wa.curatare_retentie(timestamp with time zone)	creat
+functie	functie wa.lacate_expirate(timestamp with time zone)	creat
 functie	functie wa.refuz_json(text,text)	creat
-functie	functie wa.srv_colectare_stare(bigint,text,text,timestamp with time zone,boolean,boolean,text)	creat
+functie	functie wa.srv_colectare_stare(bigint,text,text,boolean,boolean,text)	creat
 functie	functie wa.srv_curatare_retentie(timestamp with time zone)	creat
 functie	functie wa.srv_fir_actualizeaza(bigint,integer,jsonb)	creat
 functie	functie wa.srv_fir_deschide(bigint,text,text,text,text,text,text,timestamp with time zone)	creat
+functie	functie wa.srv_lacate_expirate(timestamp with time zone)	creat
 functie	functie wa.srv_lista_alba()	creat
 functie	functie wa.srv_mesaje_scrie(bigint,text,jsonb)	creat
 functie	functie wa.srv_trimitere_marcheaza(uuid,integer,text,text,timestamp with time zone,text)	creat
