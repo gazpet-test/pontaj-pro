@@ -507,14 +507,51 @@ console.log('2a. corecturile din review-ul r1 (#1293): marcaj lipsă / gol, ște
       && (await pg(db, `SELECT count(*)::int n FROM public.contab_expert_linii WHERE import_id = ${cx.c.import_id}`)).c === 0, `P1.3: manifest ${et} → INVALID (${prob}), comis, fără snapshot: ` + JSON.stringify(r.c || r).slice(0, 160))
   }
   await db.close()
-  // P1.6: după 1a, importul legacy e înlocuit cu altul din aceeași lună (alt id, același conținut) → 1b refuză pe etalon_1a
-  const d2 = await PGlite.create(); await d2.exec(SCHELET); await d2.exec(DATE); await livreaza(d2, MA, { nume: NA })
-  await d2.exec(`DELETE FROM public.contab_expert_linii; DELETE FROM public.contab_expert_importuri;
-    INSERT INTO public.contab_expert_importuri (luna, fisier_nume, storage_path, nr_linii, total_venit, total_cheltuiala, importat_de) VALUES ('2026-07-01', 'iulie.xlsx', 'contab/iulie.xlsx', 3, 100.50, 60.25, '${U.OWNER}');`)
-  const s2 = await stare(d2)
-  const rb = await livreaza(d2, MB, { nume: NB })
-  ok(!rb.ok && /ANTI_DRIFT/.test(rb.eroare) && await stare(d2) === s2, 'P1.6: importul legacy recreat (alt id, aceeași lună) = ANTI_DRIFT, nimic schimbat: ' + (rb.eroare || '').slice(0, 120))
-  await d2.close()
+  // P1.6 (r2 P1): orice schimbare a inventarului legacy după 1a → 1b refuză pe etalon_1a: recreare cu alt id; fiecare coloană v12 schimbată; o sumă cu 0,0001; o sumă NULL
+  for (const [et, sql] of [
+    ['importul recreat (alt id, același conținut)', `DELETE FROM public.contab_expert_linii; DELETE FROM public.contab_expert_importuri;
+      INSERT INTO public.contab_expert_importuri (luna, fisier_nume, storage_path, nr_linii, total_venit, total_cheltuiala, importat_de) VALUES ('2026-07-01', 'iulie.xlsx', 'contab/iulie.xlsx', 3, 100.50, 60.25, '${U.OWNER}')`],
+    ['document_nr schimbat pe o linie', `UPDATE public.contab_expert_linii SET document_nr = 'F1-b' WHERE nr_crt = 1`], ['document_data schimbată', `UPDATE public.contab_expert_linii SET document_data = '2026-07-04' WHERE nr_crt = 1`],
+    ['partener schimbat', `UPDATE public.contab_expert_linii SET partener = 'ALT' WHERE nr_crt = 1`], ['articol schimbat', `UPDATE public.contab_expert_linii SET articol = 'ALT' WHERE nr_crt = 1`],
+    ['gestiune schimbată', `UPDATE public.contab_expert_linii SET gestiune = 'ALT' WHERE nr_crt = 1`], ['proiect_id schimbat', `UPDATE public.contab_expert_linii SET proiect_id = NULL WHERE nr_crt = 1`],
+    ['tronson schimbat', `UPDATE public.contab_expert_linii SET tronson = 'T9' WHERE nr_crt = 1`], ['cont schimbat', `UPDATE public.contab_expert_linii SET cont = '629' WHERE nr_crt = 1`],
+    ['persoana_nume schimbat', `UPDATE public.contab_expert_linii SET persoana_nume = 'ALTA' WHERE nr_crt = 3`], ['suma + 0,0001', `UPDATE public.contab_expert_linii SET cheltuiala = cheltuiala + 0.0001 WHERE nr_crt = 2`],
+    ['suma NULL', `UPDATE public.contab_expert_linii SET venit = NULL WHERE nr_crt = 1`], ['fisier_nume al importului', `UPDATE public.contab_expert_importuri SET fisier_nume = 'alt.xlsx'`],
+    ['storage_path al importului', `UPDATE public.contab_expert_importuri SET storage_path = 'contab/alt.xlsx'`], ['total_venit al importului', `UPDATE public.contab_expert_importuri SET total_venit = total_venit + 0.01`],
+    ['gmail_message_id al importului', `UPDATE public.contab_expert_importuri SET gmail_message_id = 'abc'`], ['o linie în plus', `INSERT INTO public.contab_expert_linii (import_id, nr_crt, document_data, cont) VALUES (1, 9, '2026-07-09', '628')`]]) {
+    const d2 = await PGlite.create(); await d2.exec(SCHELET); await d2.exec(DATE); await livreaza(d2, MA, { nume: NA })
+    await d2.exec(sql)
+    const s2 = await stare(d2)
+    const rb = await livreaza(d2, MB, { nume: NB })
+    ok(!rb.ok && /ANTI_DRIFT/.test(rb.eroare) && await stare(d2) === s2, `P1.6: ${et} după 1a = ANTI_DRIFT, nimic schimbat` + (!rb.ok && /ANTI_DRIFT/.test(rb.eroare) ? '' : ': ' + (rb.eroare || 'A TRECUT').slice(0, 120)))
+    await d2.close()
+  }
+  // r2 P1: etalonul = aceeași expresie în 1a (seed + $post$) și în 1b (o singură sursă)
+  const etalonExpr = t => [...t.matchAll(/md5\(\n\s+\(SELECT coalesce\(jsonb_agg\(jsonb_build_array\(i\.id, i\.luna[\s\S]*?FROM public\.contab_expert_linii l\)\)/g)].map(m => m[0].replace(/\s+/g, ' '))
+  const eA = etalonExpr(MA), eB = etalonExpr(MB)
+  ok(eA.length === 2 && eB.length === 1 && eA[0] === eA[1] && eA[0] === eB[0] && /i\.id, i\.luna, i\.fisier_nume, i\.storage_path, i\.gmail_message_id, i\.nr_linii, i\.total_venit, i\.total_cheltuiala, i\.importat_la, i\.importat_de/.test(eA[0])
+    && /l\.id, l\.import_id, l\.nr_crt, l\.document_nr, l\.document_data, l\.partener, l\.articol, l\.gestiune, l\.santier_text, l\.proiect_id, l\.venit, l\.cheltuiala, l\.cont, l\.tronson, l\.persoana_nume/.test(eA[0]),
+    'etalonul: aceeași expresie (toate cele 10 + 15 coloane v12, JSON canonic) în 1a seed, 1a $post$ și 1b')
+  // r2 P2: a doua tentativă dintr-un activ cât prima e în lucru = TENTATIVA_IN_CURS (nu 23505); retry-ul cu aceeași cerere = aceeași tentativă
+  {
+    const d4 = await bazaNoua()
+    const c = await creeaza(d4, 'PROP', CER(1), '2026-10-01', 'intermediar', '2026-10-22', PATH('10'), SHA_A); const id = c.c.import_id
+    await adauga(d4, 'PROP', id, [rand(3)]); await sigileaza(d4, 'PROP', id, manifest(1, '100'))
+    await rpcAuth(d4, 'ACT', "SELECT public.contab_perimetru_confirma('x') c")
+    const rz = (await rezumat(d4, 'ACT', id)).c
+    ok((await activeaza(d4, 'ACT', id, rz.review_hash, null)).c?.ok === true, 'pregătire: intermediar activ')
+    const t1 = await rpcSrv(d4, `SELECT public.contab_expert_intern_tentativa('${U.PROP}', ${id}, '${CER(2)}') c`)
+    const t2 = await rpcSrv(d4, `SELECT public.contab_expert_intern_tentativa('${U.PROP}', ${id}, '${CER(3)}') c`)
+    const t1b = await rpcSrv(d4, `SELECT public.contab_expert_intern_tentativa('${U.PROP}', ${id}, '${CER(2)}') c`)
+    ok(t1.c?.ok === true && cod(t2) === 'TENTATIVA_IN_CURS' && t1b.c?.import_id === t1.c.import_id, 'a doua tentativă din activ, cu altă cerere, cât prima e în procesare = TENTATIVA_IN_CURS; aceeași cerere = aceeași tentativă')
+    ok(cod(await rpcAuth(d4, 'OWNER', `SELECT public.contab_expert_derogare(${id}, 'cont_64', NULL, NULL, 'm') c`)) === 'CERERE_INVALIDA' && cod(await rpcAuth(d4, 'OWNER', `SELECT public.contab_expert_derogare(${id}, NULL, 'confirma_exclus', NULL, 'm') c`)) === 'CERERE_INVALIDA',
+      'derogare cu tratament / familie NULL = CERERE_INVALIDA (nu 23502)')
+    await d4.close()
+  }
+  // r2 P1: dreptul reverificat și după FOR UPDATE în tentativa / activeaza / respinge / derogare (textul funcțiilor)
+  const dupaForUpdate = (fn, cap) => { const t = corpFn(MA, fn); const i = t.indexOf('FOR UPDATE;'); return i > 0 && t.indexOf(`public.contab_expert_drept(${cap})`, i) > 0 }
+  ok(dupaForUpdate('contab_expert_intern_tentativa', "p_actor, 'propune'") && dupaForUpdate('contab_expert_activeaza', "v_actor, 'activeaza'") && dupaForUpdate('contab_expert_respinge', "v_actor, 'activeaza'") && dupaForUpdate('contab_expert_derogare', "v_actor, 'owner'"),
+    'r2 P1: tentativa / activeaza / respinge / derogare reverifică dreptul (și contul de automatizare) după FOR UPDATE')
   // P2: revenirea 1a cu contul de automatizare setat (configurare ulterioară) = refuz
   const d3 = await PGlite.create(); await d3.exec(SCHELET); await d3.exec(DATE); await livreaza(d3, MA, { nume: NA })
   await d3.exec(`UPDATE public.contab_config_flux SET automat_profile_id = '${U.AUTO}' WHERE id = 1`)

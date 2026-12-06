@@ -32,7 +32,8 @@
 -- Lock-uri (L01 / L06 / L14), statice, ÎNAINTEA verificărilor de stare, ținute până la COMMIT; ocupat = 55P03, nimic schimbat: ACCESS EXCLUSIVE pe
 --   contab_expert_importuri + contab_expert_linii (coloane noi, tipuri lărgite, FK-uri noi spre ele), SHARE ROW EXCLUSIVE pe contab_santier_map (seed-ul
 --   citește) și executie_proiecte (ținta FK-ului contab_contract_map). Ordinea lock-urilor din RPC-uri (în fiecare): advisory lunar
---   (contab_expert, societate||luna) → importul FOR UPDATE / FOR SHARE → activul curent FOR UPDATE → copii ORDER BY id; advisory contab_config → dicționare.
+--   (contab_expert, societate||luna) → importul FOR UPDATE (și loturile: serializate pe import) → activul curent FOR UPDATE → copii ORDER BY id; advisory
+--   contab_config → dicționare. Dreptul actorului se REVERIFICĂ după fiecare lock care poate aștepta (advisory și FOR UPDATE), înaintea oricărei scrieri.
 -- Date: nicio dată existentă nu e scrisă sau ștearsă; seed-urile scriu DOAR în tabelele noi (dicționare, versiunea de configurare v1, poarta închisă) și
 --   în app_modules (3 chei). Iulie (legacy) rămâne neatinsă (etapa 1b o marchează legacy).
 -- IZO_PORTI: RITUALUL porților (docs/izometrie/PORTI_REGULA.md): GRANT CREATE ON SCHEMA public (temporar, pentru ALTER FUNCTION … OWNER TO contab_owner, apoi
@@ -911,7 +912,14 @@ BEGIN
     RETURN public.contab_expert_refuz_json('CONFLICT_CERERE', 'cerere_id folosit pentru alta cerere sau alt cont');
   END IF;
   SELECT * INTO s FROM public.contab_expert_importuri i WHERE i.id = p_sursa_id FOR UPDATE;
+  -- dreptul REVERIFICAT după FOR UPDATE (rândul poate fi ținut de staging fără advisory lunar; Jakarinos #1293 r2 P1)
+  IF NOT public.contab_expert_drept(p_actor, 'propune') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate propune importuri'); END IF;
   IF s.sursa IS DISTINCT FROM 'upload' OR s.stare NOT IN ('propus', 'activ') THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'sursa trebuie sa fie un import propus sau activ din upload'); END IF;
+  -- o tentativă ne-terminală din același fișier există deja (din activ se poate porni una singură odată): refuz determinist, nu 23505 pe indexul artefactului (r2 P2)
+  IF EXISTS (SELECT 1 FROM public.contab_expert_importuri x WHERE x.societate = s.societate AND x.luna = s.luna AND x.varianta = s.varianta AND x.sha256_fisier = s.sha256_fisier
+               AND x.id <> s.id AND x.stare IN ('procesare', 'propus')) THEN
+    RETURN public.contab_expert_refuz_json('TENTATIVA_IN_CURS', 'exista deja o tentativa in lucru din acelasi fisier; termina-o (activare / respingere) sau reia-o cu aceeasi cerere');
+  END IF;
   PERFORM set_config('contab.op', 'tentativa', true);
   -- cheia cererii întâi (ON CONFLICT DO NOTHING + recitire, ca la creare): sursa se marchează depasit DOAR dacă importul nou a fost creat
   INSERT INTO public.contab_expert_importuri (luna, fisier_nume, storage_path, gmail_message_id, importat_la, importat_de, societate, moneda, varianta, perioada_de, perioada_pana,
@@ -963,12 +971,15 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('contab_expert'), hashtext(coalesce(i.societate, 'GAZPET') || i.luna::text));
   IF NOT public.contab_expert_drept(v_actor, 'activeaza') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate activa importuri'); END IF;
   SELECT * INTO i FROM public.contab_expert_importuri x WHERE x.id = p_import_id FOR UPDATE;
+  -- reverificare și după FOR UPDATE (rândul poate fi ținut de staging fără advisory lunar; Jakarinos #1293 r2 P1)
+  IF NOT public.contab_expert_drept(v_actor, 'activeaza') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate activa importuri'); END IF;
   IF i.stare = 'activ' THEN RETURN jsonb_build_object('ok', true, 'import_id', i.id, 'deja_activ', true, 'revizie', i.revizie); END IF;
   IF i.stare IS DISTINCT FROM 'propus' THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'doar un import propus se poate activa (acum: ' || coalesce(i.stare, '-') || ')'); END IF;
   IF i.sursa IS DISTINCT FROM 'upload' OR i.reguli_versiune IS DISTINCT FROM 'r1' OR i.snapshot_hash IS NULL OR i.config_versiune_id IS NULL THEN
     RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'importul nu are snapshot sigilat cu regulile r1');
   END IF;
   SELECT * INTO a FROM public.contab_expert_importuri x WHERE x.societate = i.societate AND x.luna = i.luna AND x.stare = 'activ' AND x.id <> i.id ORDER BY x.id FOR UPDATE;
+  IF NOT public.contab_expert_drept(v_actor, 'activeaza') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate activa importuri'); END IF;
   -- contextul se construiește O dată, sub lock; același obiect se hash-uiește și se salvează (V03)
   v_ctx := public.contab_expert_context(i.id);
   v_rh := public.contab_expert_sha256(i.snapshot_hash || v_ctx::text);
@@ -1030,6 +1041,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('contab_expert'), hashtext(coalesce(i.societate, 'GAZPET') || i.luna::text));
   IF NOT public.contab_expert_drept(v_actor, 'activeaza') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate respinge importuri'); END IF;
   SELECT * INTO i FROM public.contab_expert_importuri x WHERE x.id = p_import_id FOR UPDATE;
+  IF NOT public.contab_expert_drept(v_actor, 'activeaza') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate respinge importuri'); END IF;
   IF i.stare = 'respins' THEN RETURN jsonb_build_object('ok', true, 'import_id', i.id, 'deja', true); END IF;
   IF i.stare IS DISTINCT FROM 'propus' THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'doar un import propus se poate respinge'); END IF;
   PERFORM set_config('contab.op', 'respinge', true);
@@ -1048,11 +1060,13 @@ BEGIN
   IF NOT public.contab_expert_flux_activ() THEN RETURN public.contab_expert_refuz_json('FLUX_INACTIV', 'fluxul nou de import nu e activ'); END IF;
   IF v_actor IS NULL OR NOT public.contab_expert_drept(v_actor, 'owner') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'derogarile sunt doar ale owner-ului'); END IF;
   IF v_motiv IS NULL OR length(v_motiv) > 1000 THEN RETURN public.contab_expert_refuz_json('CERERE_INVALIDA', 'motivul e obligatoriu (cel mult 1000 de caractere)'); END IF;
-  IF NOT ((p_familie = 'venit_regim_erp' AND p_tratament = 'confirma_exclus')
+  IF p_familie IS NULL OR p_tratament IS NULL THEN RETURN public.contab_expert_refuz_json('CERERE_INVALIDA', 'familia si tratamentul sunt obligatorii'); END IF;
+  -- matricea §6.3, evaluată sigur la NULL (IS NOT TRUE; Jakarinos #1293 r2 P2)
+  IF ((p_familie = 'venit_regim_erp' AND p_tratament = 'confirma_exclus')
        OR (p_familie IN ('cont_64', '625_fara_partener') AND p_tratament IN ('confirma_exclus', 'trateaza_cost'))
        OR (p_familie = 'investitii_cont' AND p_tratament IN ('accepta_investitie', 'confirma_exclus'))
        OR (p_familie = '213_alt_contract' AND p_tratament = 'accepta_investitie')
-       OR (p_familie = 'cont_de_clarificat' AND p_tratament = 'reclasifica')) THEN
+       OR (p_familie = 'cont_de_clarificat' AND p_tratament = 'reclasifica')) IS NOT TRUE THEN
     RETURN public.contab_expert_refuz_json('TRATAMENT_NEPERMIS', 'tratamentul nu e permis pentru aceasta familie (matricea §6.3)');
   END IF;
   IF (p_tratament = 'reclasifica') <> (p_clasa_noua IS NOT NULL) OR (p_clasa_noua IS NOT NULL AND p_clasa_noua NOT IN ('cost', 'stoc_consumat', 'investitie', 'finantare', 'avans', 'exclus')) THEN
@@ -1063,6 +1077,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('contab_expert'), hashtext(coalesce(i.societate, 'GAZPET') || i.luna::text));
   IF NOT public.contab_expert_drept(v_actor, 'owner') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'derogarile sunt doar ale owner-ului'); END IF;
   SELECT * INTO i FROM public.contab_expert_importuri x WHERE x.id = p_import_id FOR UPDATE;
+  IF NOT public.contab_expert_drept(v_actor, 'owner') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'derogarile sunt doar ale owner-ului'); END IF;
   IF i.stare IS DISTINCT FROM 'propus' OR i.reguli_versiune IS DISTINCT FROM 'r1' THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'derogarile se dau doar pe un import propus (reguli r1)'); END IF;
   IF EXISTS (SELECT 1 FROM public.contab_expert_derogari d WHERE d.import_id = i.id AND d.familie = p_familie) THEN RETURN public.contab_expert_refuz_json('DEROGARE_EXISTA', 'familia are deja o derogare; corectarea = tentativa noua'); END IF;
   SELECT count(*), coalesce(sum(coalesce(l.venit, 0)), 0), coalesce(sum(coalesce(l.cheltuiala, 0)), 0) INTO v_n, v_sv, v_sc
@@ -1510,13 +1525,13 @@ BEGIN
     ('7', 'oricare', 'exclus', 'seed D1: veniturile nu intra in cost', NULL);
   v_ver := public.contab_config_versiune_noua(NULL, 'seed 20270208a: dictionarele initiale');
   PERFORM set_config('contab.op', '', true);
-  -- etalonul inventarului vechi: id-ul importului + md5 pe (id, luna, nr_linii, totaluri, numarul de linii, sumele si numele liniilor) — citit de 1b
-  UPDATE public.contab_config_flux SET etalon_1a = (SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i) || ':' || md5(
-    (SELECT coalesce(string_agg(i.id || ':' || i.luna::text || ':' || coalesce(i.nr_linii::text, '-') || ':' || coalesce(i.total_venit::numeric(14,2)::text, '-') || ':' || coalesce(i.total_cheltuiala::numeric(14,2)::text, '-'), '|' ORDER BY i.id), '')
+  -- etalonul inventarului vechi (Jakarinos #1293 r2 P1): id-urile importurilor + md5 pe JSON-ul canonic al TUTUROR coloanelor v12 (importuri și linii, NULL explicit,
+  -- sume exacte, ordine după id) — aceeași expresie în $post$ (1a) și în ANTI-DRIFT (1b); generată dintr-o singură sursă (scripts/pglite/test_contab_expert_local.mjs o verifică)
+  UPDATE public.contab_config_flux SET etalon_1a = coalesce((SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i), '') || ':' || md5(
+    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala, i.importat_la, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
        FROM public.contab_expert_importuri i)
-    || '#' || (SELECT coalesce(string_agg(l.id || ':' || l.import_id || ':' || coalesce(l.nr_crt::text, '-') || ':' || l.venit::numeric(14,2)::text || ':' || l.cheltuiala::numeric(14,2)::text || ':' || coalesce(l.cont, '-') || ':' || coalesce(l.santier_text, '-') || ':' || coalesce(l.persoana_nume, '-'), '|' ORDER BY l.id), '')
-       FROM public.contab_expert_linii l))
-   WHERE id = 1;
+    || '#' || (SELECT coalesce(jsonb_agg(jsonb_build_array(l.id, l.import_id, l.nr_crt, l.document_nr, l.document_data, l.partener, l.articol, l.gestiune, l.santier_text, l.proiect_id, l.venit, l.cheltuiala, l.cont, l.tronson, l.persoana_nume) ORDER BY l.id), '[]'::jsonb)::text
+       FROM public.contab_expert_linii l)) WHERE id = 1;
   IF v_ver <> 1 THEN RAISE EXCEPTION '20270208a: versiunea de configurare seed nu are id 1 (%)', v_ver; END IF;
   SELECT count(*) INTO v_n FROM public.contab_contract_map;
   RAISE NOTICE '20270208a: seed: % contracte mapate, 11 randuri in matrice, versiunea de configurare 1', v_n;
@@ -1738,11 +1753,11 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM public.contab_config_versiuni v WHERE v.id = 1 AND v.creat_de IS NULL AND v.map = public.contab_config_map_json() AND v.clasif = public.contab_config_clasif_json()
                       AND v.map_hash = public.contab_expert_sha256(v.map::text) AND v.clasif_hash = public.contab_expert_sha256(v.clasif::text) AND v.aliasuri_flota = '[]'::jsonb)
      OR NOT EXISTS (SELECT 1 FROM public.contab_config_flux f WHERE f.id = 1 AND f.flux_nou_activ IS FALSE AND f.automat_profile_id IS NULL
-                      AND f.etalon_1a = (SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i) || ':' || md5(
-                        (SELECT coalesce(string_agg(i.id || ':' || i.luna::text || ':' || coalesce(i.nr_linii::text, '-') || ':' || coalesce(i.total_venit::numeric(14,2)::text, '-') || ':' || coalesce(i.total_cheltuiala::numeric(14,2)::text, '-'), '|' ORDER BY i.id), '')
-                           FROM public.contab_expert_importuri i)
-                        || '#' || (SELECT coalesce(string_agg(l.id || ':' || l.import_id || ':' || coalesce(l.nr_crt::text, '-') || ':' || l.venit::numeric(14,2)::text || ':' || l.cheltuiala::numeric(14,2)::text || ':' || coalesce(l.cont, '-') || ':' || coalesce(l.santier_text, '-') || ':' || coalesce(l.persoana_nume, '-'), '|' ORDER BY l.id), '')
-                           FROM public.contab_expert_linii l)))
+                      AND f.etalon_1a = coalesce((SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i), '') || ':' || md5(
+    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala, i.importat_la, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
+       FROM public.contab_expert_importuri i)
+    || '#' || (SELECT coalesce(jsonb_agg(jsonb_build_array(l.id, l.import_id, l.nr_crt, l.document_nr, l.document_data, l.partener, l.articol, l.gestiune, l.santier_text, l.proiect_id, l.venit, l.cheltuiala, l.cont, l.tronson, l.persoana_nume) ORDER BY l.id), '[]'::jsonb)::text
+       FROM public.contab_expert_linii l)))
      OR (SELECT count(*) FROM public.contab_config_flux) <> 1
      OR (SELECT count(*) FROM public.contab_expert_linii_sursa) + (SELECT count(*) FROM public.contab_expert_linii_abateri) + (SELECT count(*) FROM public.contab_expert_linii_persoane)
         + (SELECT count(*) FROM public.contab_expert_derogari) + (SELECT count(*) FROM public.contab_expert_audit) + (SELECT count(*) FROM public.contab_expert_obligatii)

@@ -110,12 +110,12 @@ BEGIN
      OR (SELECT count(*) FROM public.contab_expert_linii_sursa) + (SELECT count(*) FROM public.contab_expert_linii_persoane) + (SELECT count(*) FROM public.contab_expert_derogari) <> 0 THEN
     RAISE EXCEPTION '20270208b: ANTI_DRIFT: inventarul contab_expert_importuri nu e etalonul (exact iulie 2026, neatinsa) sau exista date ale fluxului nou (% importuri); review explicit, nimic schimbat', v_n;
   END IF;
-  IF (SELECT f.etalon_1a FROM public.contab_config_flux f WHERE f.id = 1) IS DISTINCT FROM
-     (SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i) || ':' || md5(
-       (SELECT coalesce(string_agg(i.id || ':' || i.luna::text || ':' || coalesce(i.nr_linii::text, '-') || ':' || coalesce(i.total_venit::numeric(14,2)::text, '-') || ':' || coalesce(i.total_cheltuiala::numeric(14,2)::text, '-'), '|' ORDER BY i.id), '')
-          FROM public.contab_expert_importuri i)
-       || '#' || (SELECT coalesce(string_agg(l.id || ':' || l.import_id || ':' || coalesce(l.nr_crt::text, '-') || ':' || l.venit::numeric(14,2)::text || ':' || l.cheltuiala::numeric(14,2)::text || ':' || coalesce(l.cont, '-') || ':' || coalesce(l.santier_text, '-') || ':' || coalesce(l.persoana_nume, '-'), '|' ORDER BY l.id), '')
-          FROM public.contab_expert_linii l)) THEN
+  -- amprenta = TOATE coloanele v12 ale importurilor și liniilor, JSON canonic, NULL explicit, sume exacte (aceeași expresie ca în 1a; Jakarinos r2 P1)
+  IF (SELECT f.etalon_1a FROM public.contab_config_flux f WHERE f.id = 1) IS DISTINCT FROM coalesce((SELECT string_agg(i.id::text, ',' ORDER BY i.id) FROM public.contab_expert_importuri i), '') || ':' || md5(
+    (SELECT coalesce(jsonb_agg(jsonb_build_array(i.id, i.luna, i.fisier_nume, i.storage_path, i.gmail_message_id, i.nr_linii, i.total_venit, i.total_cheltuiala, i.importat_la, i.importat_de) ORDER BY i.id), '[]'::jsonb)::text
+       FROM public.contab_expert_importuri i)
+    || '#' || (SELECT coalesce(jsonb_agg(jsonb_build_array(l.id, l.import_id, l.nr_crt, l.document_nr, l.document_data, l.partener, l.articol, l.gestiune, l.santier_text, l.proiect_id, l.venit, l.cheltuiala, l.cont, l.tronson, l.persoana_nume) ORDER BY l.id), '[]'::jsonb)::text
+       FROM public.contab_expert_linii l)) THEN
     RAISE EXCEPTION '20270208b: ANTI_DRIFT: importul legacy sau liniile lui nu mai sunt cele inghetate de 1a (etalon_1a: identitate / continut diferit); review explicit, nimic schimbat';
   END IF;
   -- etalonul iulie: numărul de linii, sumele, numele (recomparat în $post$: identic, cu numele mutate 1:1)
