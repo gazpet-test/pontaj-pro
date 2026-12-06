@@ -78,7 +78,9 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
    (tabelul are doar trigger-e de refuz pe DELETE / TRUNCATE). Fără cont setat cronul răspunde `automat_neconfigurat` și nu face nimic.
 4. Probă manuală: din ecran, „Caută în mail” → lista cu Aug–Nov → „Preia în așteptare” pe o lună → previzualizare → activare de om. Apoi `POST` pe edge cu
    `x-intern-secret` (ca jobul) → raport cu `exista` pe mesajele deja preluate.
-5. **Jobul cron** (SQL, ca postgres; aceleași antete ca jobul `redari_fan_urmarire_zilnic`; 07:20 București = 05:20 UTC vara / 06:20 iarna — se alege `20 5 * * *`):
+5. **Jobul cron** (SQL, ca postgres; aceleași antete ca jobul `redari_fan_urmarire_zilnic`). pg_cron programează în UTC: `20 5 * * *` = **05:20 UTC = 08:20 București vara
+   (EEST) / 07:20 iarna (EET)**; ora exactă nu contează pentru flux (mesajele din ultimele 10 zile se recuperează oricum). Dacă owner-ul vrea aceeași oră locală tot anul,
+   programarea se schimbă la trecerea orei de vară / iarnă (două joburi sau ajustare manuală), nu e în această livrare:
 
 ```sql
 SELECT cron.schedule('contab_expert_mail_zilnic', '20 5 * * *', $cmd$SELECT net.http_post(
