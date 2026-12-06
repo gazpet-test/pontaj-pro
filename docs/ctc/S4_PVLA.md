@@ -897,6 +897,14 @@ extrase din migrare” (runda 5, 06.12: „totalul minus 122” era greșit — 
 mai folosește SAVEPOINT la proba revenirii (ar fi eliberat lock-urile probate) și are scenariul `c_reconc_vs_decide`. **Runda 3**: proba `c_rev_rollback`
 ține DOAR lock-urile revenirii (liniile ei LOCK TABLE, extrase din fișier) într-o tranzacție validă — o tranzacție abandonată de o eroare își eliberează
 lock-urile, deci refuzul pe date nu poate servi drept „lock ținut”; refuzul pe date se probează separat.
+**Proba pe clona 176 (06.12.2026, chat)**: aplicarea a trecut (1999 ms, starea așteptată), dar dry-run-ul a picat la fixturi: sudura „dosar” a proiectului
+sintetic era scrisă FĂRĂ rândul ei de import, iar `izo_suduri_dosar_ck` (20270117a, aplicată pe producție) o refuză; scheletul PGlite S9a avea coloana `sursa` fără
+CHECK-ul perechii, deci proba nu vedea defectul. Reparația: fixturile din dry-run, din scriptul de concurență și din proba PGlite scriu întâi rândul din
+`izo_dosar_importuri` (ca proprietarul, ca dry-run-ul S9a care a trecut pe producție), apoi sudura cu `dosar_import_id`; scheletul suplimentar
+`supabase/tests/20270205a_ctc_pvla_registru_schelet.sql` aduce `izo_suduri` la forma 20270117a cu blocurile migrării VERBATIM (`fn_izo_sudura_sursa`,
+`izo_dosar_importuri`, coloanele + CHECK-ul, garda `a1_izo_suduri_dosar`; paritate textuală în probă) — 20270117a însăși nu se poate aplica pe baza CTC
+(`$pre$` cere lanțul E4b întreg) — iar proba are martorul defectului (fixtura veche = 23514 `izo_suduri_dosar_ck`). Celelalte tabele ale fixturilor
+(`ctc_*`, `hr_decizii*`) vin din migrările reale ale lanțului sau din blocuri verbatim 20261018a; cele dinaintea sudurii trecuseră pe clonă.
 
 **Ce rămâne în afara S4b** (feliile următoare): generarea DOCX din manifest în ecran și încărcarea în `ctc-documente` (S4c), parserul „la SL” + ecranul de import
 (S4d), `fn_ctc_pvla_semnatari_verifica` și raportul de acoperire (S4e). Ecranul S4b (PR separat): fila „📝 PVLA” — lista PV-urilor cărții, ciorna, verificarea,

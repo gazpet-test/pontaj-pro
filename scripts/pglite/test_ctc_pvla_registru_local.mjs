@@ -1,5 +1,6 @@
 // Proba LOCALĂ a migrării 20270205a (CTC S4b: registrul PVLA + extinderile S0b a / b / c / d) pe PGlite — NU atinge nicio bază reală.
-// Baza = producția de după 20270206a: scheletele S0a / S0b / S9a + migrările 20270122a, 20270123a, 20270126a, 20270127a, 20270129a, 20270130a, 20270130b,
+// Baza = producția de după 20270206a: scheletele S0a / S0b / S9a + scheletul S4b (izo_suduri la forma 20270117a, VERBATIM: izo_suduri_dosar_ck, izo_dosar_importuri,
+//   garda a1_izo_suduri_dosar — defectul dry-run-ului de pe clona 176, 06.12.2026) + migrările 20270122a, 20270123a, 20270126a, 20270127a, 20270129a, 20270130a, 20270130b,
 //   20270131a, 20270201a, 20270204b, 20270206a REALE, livrate prin pașii runnerului (ca probele S4a / 20270201a / implicitele). Ordinea decisă de coordonator
 //   (06.12.2026): 20270205a se aplică A TREIA, după 20270204b (aplicată 05.12) și 20270206a. 20270205a rulează ca runnerul: plafonul EXTINS 15000 +
 //   marcajele prologului + PAȘII REALI L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin); revenirea cu 2000.
@@ -37,7 +38,8 @@ const PANA_LA_CITIRE = LANT.findIndex(([n]) => n.startsWith('20270201a')) + 1
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const F_DRY = `supabase/tests/${NUME}_dryrun.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`, F_PREVIEW = `supabase/tests/${NUME}_preview.sql`
 const F_CONC = `supabase/tests/${NUME}_concurenta.sh`, F_GEN = 'scripts/pglite/genereaza_20270205a.cjs', F_SAB = `supabase/tests/${NUME}_migrare.sablon`, F_SAB_REV = `supabase/tests/${NUME}_revenire.sablon`
-const SCHELETE = ['supabase/tests/20270122a_ctc_carte_schelet_schelet.sql', 'supabase/tests/20270123a_ctc_registru_documente_schelet.sql', 'supabase/tests/20270126a_ctc_wps_sudori_schelet.sql'].map(citeste)
+const F_SCHELET = `supabase/tests/${NUME}_schelet.sql`   // izo_suduri la forma 20270117a (blocuri VERBATIM din migrare), încărcat după scheletele S0a / S0b / S9a
+const SCHELETE = ['supabase/tests/20270122a_ctc_carte_schelet_schelet.sql', 'supabase/tests/20270123a_ctc_registru_documente_schelet.sql', 'supabase/tests/20270126a_ctc_wps_sudori_schelet.sql', F_SCHELET].map(citeste)
 const MIGS = Object.fromEntries(LANT.map(([n]) => [n, citeste(`supabase/migrations/${n}.sql`)]))
 const MIG_HR = citeste('supabase/migrations/20261018a_hr_decizii_registru.sql')
 let MIG = citeste(F_MIG), REV = citeste(F_REV)
@@ -86,8 +88,11 @@ INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES
 INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (1, 'Cartea A'), (2, 'Cartea B');
 INSERT INTO public.hr_autorizatii_tipuri (cod, denumire, categorie) VALUES ('SUDOR', 'Sudor', 'sudura'), ('RTE', 'RTE', 'profesional');
 INSERT INTO public.hr_personal_extern (nume, firma) VALUES ('EXTERN UNU', 'FIRMA X');
-INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa) VALUES (1, 1, 1, 'linie', 'aprobata', 'AB1/CD2', 'dosar'),
-  (1, 1, 2, 'linie', 'aprobata', 'AB1', 'dosar'), (2, 2, 1, 'linie', 'aprobata', 'AB1', 'dosar');
+INSERT INTO public.izo_dosar_importuri (proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, amprenta_plan, motiv, n_randuri, creat_de)
+  VALUES (1, 1, 'proba-a-1', 'centralizator_dwg', 'a.xlsx', 'A', repeat('a', 64), repeat('b', 64), repeat('c', 64), 'proba S4b', 2, '${U.OWNER}'),
+         (2, 2, 'proba-b-1', 'centralizator_dwg', 'b.xlsx', 'B', repeat('d', 64), repeat('e', 64), repeat('f', 64), 'proba S4b', 1, '${U.OWNER}');
+INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa, dosar_import_id) VALUES (1, 1, 1, 'linie', 'aprobata', 'AB1/CD2', 'dosar', 1),
+  (1, 1, 2, 'linie', 'aprobata', 'AB1', 'dosar', 1), (2, 2, 1, 'linie', 'aprobata', 'AB1', 'dosar', 2);
 INSERT INTO public.hr_decizii_tipuri (cod, denumire, eticheta_functie, nivel, autorizatie_ceruta, rol_cod, unic_activ, camp_efect)
   VALUES ('SEF_SANTIER', 'Sef santier', 'Sef de santier', 'proiect', 'nu', 'sef_santier', true, 'sef_santier_employee_id') ON CONFLICT (cod) DO NOTHING;
 INSERT INTO public.hr_decizii (origine, tip_cod, eticheta_functie, nivel, employee_id, proiect_id, an, numar, data_efect, stare, creat_de)
@@ -177,7 +182,7 @@ console.log('0. validatorul runnerului, fișierele, detectorul porților, LOCK-u
   ok(!vx.ok && /PLAFON_EXTINS_DIFERIT/.test(vx.out), 'migrarea fără --plafon-extins = refuz PLAFON_EXTINS_DIFERIT')
   const vr = validator(join(ROOT, F_REV), '--plafon-tranzactie-ms', String(PLAFON_REVENIRE))
   ok(vr.ok && /^OK \d+ /.test(vr.out), 'revenirea trece validatorul cu 2000: ' + vr.out.split('\n')[0].slice(0, 120))
-  for (const f of [F_MIG, F_REV, F_DRY, F_OBIECTE, F_PREVIEW, F_CONC, F_GEN, F_SAB, F_SAB_REV, 'scripts/pglite/test_ctc_pvla_registru_local.mjs'].filter(f => existsSync(join(ROOT, f)))) {
+  for (const f of [F_MIG, F_REV, F_DRY, F_OBIECTE, F_PREVIEW, F_CONC, F_GEN, F_SAB, F_SAB_REV, F_SCHELET, 'scripts/pglite/test_ctc_pvla_registru_local.mjs'].filter(f => existsSync(join(ROOT, f)))) {
     const b = readFileSync(join(ROOT, f))
     ok(!b.includes(13) && !(b[0] === 0xef && b[1] === 0xbb) && ![...b].some(x => x < 32 && x !== 10 && !(x === 9 && f.endsWith('.tsv'))), `${f}: LF, fără BOM, fără caractere de control`)
   }
@@ -199,6 +204,16 @@ console.log('0. validatorul runnerului, fișierele, detectorul porților, LOCK-u
   let gv
   try { gv = { ok: true, out: execFileSync('node', [join(ROOT, F_GEN), '--verifica'], { encoding: 'utf8', cwd: ROOT }) } } catch (e) { gv = { ok: false, out: String(e.stdout || e.message) } }
   ok(gv.ok && /identic; .*identic/.test(gv.out), 'generatorul reproduce EXACT migrarea și revenirea din repo: ' + gv.out.trim())
+  // scheletul S4b (izo_suduri la forma 20270117a): blocurile PARITATE = textul migrării 20270117a VERBATIM (sursa independentă a constrângerii care a picat pe clona 176);
+  // ștampilele stub-urilor porților refăcute cu blocul $stampile$ din scheletul S9a (fn_izo_ noi în pg_proc schimbă e4b, iar 20270122a $pre$ cere porțile verzi)
+  const M17 = citeste('supabase/migrations/20270117a_izometrie_suduri_dosar.sql'), S4B_SCHELET = SCHELETE[3], S9A_SCHELET = SCHELETE[2]
+  const p1 = intre(S4B_SCHELET, '-- PARITATE_20270117A_1_INCEPUT\n', '\n-- PARITATE_20270117A_1_SFARSIT'), p2 = intre(S4B_SCHELET, '-- PARITATE_20270117A_2_INCEPUT\n', '\n-- PARITATE_20270117A_2_SFARSIT')
+  ok(p1 && p2 && p1.length > 1500 && p2.length > 1500 && M17.includes(p1) && M17.includes(p2) && p1.includes('ADD CONSTRAINT izo_suduri_dosar_ck CHECK (') && p1.includes('CREATE TABLE public.izo_dosar_importuri (')
+    && p2.includes('CREATE TRIGGER a1_izo_suduri_dosar BEFORE INSERT OR UPDATE ON public.izo_suduri') && M17.includes('\nALTER TABLE public.izo_dosar_importuri ENABLE ALWAYS TRIGGER a0_izo_dosar_imuabil;\n')
+    && S4B_SCHELET.includes('\nALTER TABLE public.izo_dosar_importuri ENABLE ALWAYS TRIGGER a0_izo_dosar_imuabil;\n'),
+    `scheletul S4b: fn_izo_sudura_sursa + izo_dosar_importuri + coloanele / CHECK-ul izo_suduri_dosar_ck + garda a1_izo_suduri_dosar = textul 20270117a, verbatim (${p1?.split('\n').length} + ${p2?.split('\n').length} linii)`)
+  const st = intre(S4B_SCHELET, '\nDO $stampile$\n', '\nEND $stampile$;')
+  ok(st && st.length > 300 && S9A_SCHELET.includes('\nDO $stampile$\n' + st + '\nEND $stampile$;'), 'scheletul S4b reface ștampilele stub-urilor porților cu blocul $stampile$ din scheletul S9a (identic)')
 }
 
 console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETALII, încadrarea')
@@ -296,6 +311,14 @@ console.log('1. sursele independente: corpurile S0b, amprentele dependente, DETA
   }
   // 1b. aplicarea pe baza goală + DETALII
   const db = await bazaNoua()
+  // martorul defectului de pe clona 176 (06.12.2026): fixtura veche (sudură „dosar” FĂRĂ rândul de import) e refuzată ȘI aici de CHECK-ul 20270117a reprodus în scheletul S4b;
+  // garda a1_izo_suduri_dosar e activă (ENABLE ALWAYS), porțile stub rămân verzi după schelet
+  const fx = await ca(db, null, `INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa) VALUES (1, 1, 9001, 'linie', 'aprobata', 'ZZ1', 'dosar')`, [], { rol: 'postgres' })
+  const izo = (await db.query(`SELECT (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.izo_suduri'::regclass AND k.conname = 'izo_suduri_dosar_ck') AS ck,
+    (SELECT g.tgenabled::text FROM pg_trigger g WHERE g.tgrelid = 'public.izo_suduri'::regclass AND g.tgname = 'a1_izo_suduri_dosar') AS tg, public.fn_izo_porti_lipsa()::text AS porti,
+    (SELECT count(*)::int FROM public.izo_suduri WHERE dosar_import_id IS NOT NULL) AS cu_import, (SELECT count(*)::int FROM public.izo_suduri) AS total`)).rows[0]
+  ok(fx.code === '23514' && /izo_suduri_dosar_ck/.test(fx.message || '') && /fn_izo_sudura_sursa/.test(izo.ck || '') && izo.tg === 'A' && izo.porti === '{}' && izo.cu_import === 3 && izo.total === 3,
+    `baza are izo_suduri la forma 20270117a: „dosar” fără dosar_import_id = 23514 izo_suduri_dosar_ck (defectul dry-run-ului de pe clona 176), garda a1 ENABLE ALWAYS, porțile verzi, cele 3 suduri ale fixturii cu import (${fx.code} / ${izo.tg} / ${izo.porti})`)
   const s0 = await stare(db)
   const nStraine = STRAINE_SQL.split("'fn_ctc_").length - 1
   const STRATURI = ['fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza', 'fn_ctc_checklist_completeaza']
@@ -361,7 +384,8 @@ console.log('2. aplicarea pe o bază cu date; fluxul S4b cap-coadă (valorile a�
     try { await db.exec(DRY, { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
     const lipsa = ['t_drept OK', 't_flux OK', 't_pachet OK', 't_corectura OK', 't_import OK', 't_serie OK', 't_ambalaje OK', 't_in_timpul OK', 'TOTUL OK'].filter(t => !note.some(n => n.startsWith('DRY 20270205a ' + t)))
     const sD = await stare(db)
-    const ramas = (await db.query(`SELECT (SELECT count(*) FROM public.ctc_pvla) + (SELECT count(*) FROM public.ctc_pvla_registru_intentii) + (SELECT count(*) FROM public.ctc_carte_semnatari_externi) + (SELECT count(*) FROM auth.users WHERE id::text LIKE 'f0000000-%') AS n`)).rows[0].n
+    const ramas = (await db.query(`SELECT (SELECT count(*) FROM public.ctc_pvla) + (SELECT count(*) FROM public.ctc_pvla_registru_intentii) + (SELECT count(*) FROM public.ctc_carte_semnatari_externi) + (SELECT count(*) FROM auth.users WHERE id::text LIKE 'f0000000-%')
+      + (SELECT count(*) FROM public.izo_dosar_importuri WHERE import_id LIKE 'dry-%') + (SELECT count(*) FROM public.izo_suduri WHERE nr = 9001) AS n`)).rows[0].n
     ok(!eroare && lipsa.length === 0 && JSON.stringify(sD) === JSON.stringify(s1) && Number(ramas) === 0,
       `dry-run: blocurile OK, ROLLBACK, nimic rămas (${ramas} rânduri S4b / conturi de probă)${eroare ? ': ' + eroare : ''}${lipsa.length ? ' lipsă: ' + lipsa.join(', ') : ''}`)
   }

@@ -10,7 +10,7 @@
 #   * ROLURI la nivel de CLUSTER: anon, authenticated (NOLOGIN NOINHERIT), service_role (NOLOGIN NOINHERIT BYPASSRLS) — create DOAR dacă lipsesc și ȘTERSE la
 #     final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
-# CE APLICĂ: scheletele S0a + S0b + S9a + schimbările migrărilor S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (de după
+# CE APLICĂ: scheletele S0a + S0b + S9a + S4b (izo_suduri la forma 20270117a) + schimbările migrărilor S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (de după
 #   „END $stare$;” / „END $pre$;” până la postcondiții, extrase EXACT, FĂRĂ gărzile runnerului; 20270204b / 20270206a = straturile de sub 20270205a în ordinea
 #   decisă de coordonator, 06.12.2026). 20270205a: lock-urile statice + citirea datelor din $stare$ (într-un DO propriu, cu
 #   lock_timeout 100ms ca $pre$) + schimbările până la postcondiții. Revenirea 20270205a: de la primul „LOCK TABLE” până la final, cu marcajul runnerului
@@ -64,7 +64,8 @@ REV_S4B="$RADACINA/supabase/revenire/20270205a_ctc_pvla_registru_ROLLBACK.sql"
 SCH_A="$RADACINA/supabase/tests/20270122a_ctc_carte_schelet_schelet.sql"
 SCH_B="$RADACINA/supabase/tests/20270123a_ctc_registru_documente_schelet.sql"
 SCH_C="$RADACINA/supabase/tests/20270126a_ctc_wps_sudori_schelet.sql"
-for f in "$MIG_S4B" "$REV_S4B" "$SCH_A" "$SCH_B" "$SCH_C"; do [ -r "$f" ] || { echo "lipseste $f" >&2; exit 2; }; done
+SCH_D="$RADACINA/supabase/tests/20270205a_ctc_pvla_registru_schelet.sql"
+for f in "$MIG_S4B" "$REV_S4B" "$SCH_A" "$SCH_B" "$SCH_C" "$SCH_D"; do [ -r "$f" ] || { echo "lipseste $f" >&2; exit 2; }; done
 for m in "${MIGS[@]}"; do [ -r "$RADACINA/supabase/migrations/$m.sql" ] || { echo "lipseste $m" >&2; exit 2; }; done
 command -v python3 > /dev/null || { echo "refuz: python3 lipseste (extragerea SQL-ului)" >&2; exit 2; }
 export PGCLIENTENCODING=UTF8
@@ -118,7 +119,7 @@ contine() { case "$2" in *"$1"*) echo "      ok  $3 → contine «$1»";; *) ech
 q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "$1"; }
 # ED = editor CTC (MP-ul proiectului: angajatul 9201); ED2 = editor CTC fără angajat; CT = editor CTC + responsabil CTC (angajatul 9202); RT = viewer CTC + RTE (9203); angajatul 9204 = șef de șantier
 U_ED=00000000-0000-4000-8000-0000000008a1; U_ED2=00000000-0000-4000-8000-0000000008a2; U_CT=00000000-0000-4000-8000-0000000008a3; U_RT=00000000-0000-4000-8000-0000000008a4
-PA=932; CA=132; E_MP=9201; E_CTC=9202; E_RTE=9203; E_SEF=9204; TR=9301; SUD=9401
+PA=932; CA=132; E_MP=9201; E_CTC=9202; E_RTE=9203; E_SEF=9204; TR=9301; SUD=9401; IMP=9501
 K1=11111111-1111-4111-8111-111111111203; K2=22222222-2222-4222-8222-222222222203; K3=33333333-3333-4333-8333-333333333203
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
@@ -135,7 +136,7 @@ TABELE_S4B="('ctc_pvla', 'ctc_pvla_suduri', 'ctc_pvla_interpretari', 'ctc_pvla_a
 FN_STRATURI="('fn_ctc_carte_creare_drept', 'fn_ctc_implicite_refuz', 'fn_ctc_carte_intentie_garda', 'fn_ctc_carte_intentie', 'fn_ctc_carte_creeaza', 'fn_ctc_checklist_completeaza')"
 
 # ── 0. rolurile (doar cele care lipsesc), baza, scheletele, schimbările straturilor de sub S4b ──
-echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a, schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (fara garzile runnerului); 20270205a extrasa pentru scenarii"
+echo "0. baza de unica folosinta: scheletele S0a + S0b + S9a + S4b (izo_suduri 20270117a), schimbarile S0a, S0b, S9a, S9a+, S6, S6+, 20270130b, S4a, 20270201a, 20270204b, 20270206a (fara garzile runnerului); 20270205a extrasa pentru scenarii"
 EXISTENTE=" $("${PSM[@]}" -tAc "SELECT coalesce(string_agg(rolname, ' '), '') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')") "
 for r in anon authenticated service_role; do
   case "$EXISTENTE" in *" $r "*) continue;; esac
@@ -144,12 +145,12 @@ for r in anon authenticated service_role; do
 done
 echo "     roluri de cluster create (si sterse la final): ${ROLURI_CREATE[*]:-niciunul}"
 if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\"" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
-python3 - "$D" "$RADACINA" "$SCH_A" "$SCH_B" "$SCH_C" "$MIG_S4B" "$REV_S4B" "${MIGS[@]}" <<'PY'
+python3 - "$D" "$RADACINA" "$SCH_A" "$SCH_B" "$SCH_C" "$SCH_D" "$MIG_S4B" "$REV_S4B" "${MIGS[@]}" <<'PY'
 import sys, re
-d, rad, sch_a, sch_b, sch_c, mig_s4b, rev_s4b = sys.argv[1:8]
-migs = sys.argv[8:]
+d, rad, sch_a, sch_b, sch_c, sch_d, mig_s4b, rev_s4b = sys.argv[1:9]
+migs = sys.argv[9:]
 citeste = lambda p: open(p, encoding='utf-8').read().replace('\r', '')
-open(d + '/schelet.sql', 'w', encoding='utf-8').write('\n'.join(citeste(p) for p in (sch_a, sch_b, sch_c)))
+open(d + '/schelet.sql', 'w', encoding='utf-8').write('\n'.join(citeste(p) for p in (sch_a, sch_b, sch_c, sch_d)))
 INTERZIS = ('DO $pre$', 'DO $stare$', 'DO $post$', "current_setting('gazpet.livrare_migrare'", "current_setting('gazpet.plafon_tranzactie'", 'ag_ina_')
 def sectiune(t, nume):
     # schimbările = de după ultimul „END $stare$;” (sau „END $pre$;”, la migrările fără $stare$) până la titlul „-- ─── N. Postcondi…”
@@ -219,7 +220,7 @@ ok $? "SQL-ul extras (scheletele, schimbarile straturilor, 20270205a cu lock-uri
 STRAINE_SQL="$(cat "$D/straine.sql")"
 case "$STRAINE_SQL" in "ARRAY['fn_ctc_"*"']") ;; *) echo "refuz: lista v_straine extrasa are forma neasteptata" >&2; exit 2;; esac
 STARE_03="SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname IN $TABELE_S4B) || '|' || (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\\_ctc\\_%' AND proname <> ALL ($STRAINE_SQL))"
-psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletele"
+psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/schelet.sql" > /dev/null; ok $? "scheletele (S0a + S0b + S9a + S4b: izo_suduri cu izo_suduri_dosar_ck din 20270117a)"
 for m in "${MIGS[@]}"; do psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/$m.sql" > /dev/null; ok $? "schimbarea ${m:0:9} (o tranzactie)"; done
 astept '0|0' "$(q "$STARE_03")" "starea de pornire = 20270206a (nicio fn_ctc_ in afara listei exacte a celor 122, fara S4b)"
 astept '6|1|1' "$(q "SELECT (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN $FN_STRATURI) || '|' || (to_regclass('public.v_ctc_config_implicite_active') IS NOT NULL)::int || '|' || (SELECT count(*) FROM public.ctc_config_implicite WHERE versiune = 2)")" "straturile 20270204b + 20270206a prezente (cele 6 functii, vederea activa, implicitele v2)"
@@ -236,7 +237,9 @@ INSERT INTO public.app_modules (key, parent_key, name, is_active, show_on_homepa
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_ED', 'ctc', 'editor'), ('$U_ED2', 'ctc', 'editor'), ('$U_CT', 'ctc', 'editor'), ('$U_RT', 'ctc', 'viewer');
 INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) OVERRIDING SYSTEM VALUE VALUES ($PA, 'TEST-S4B-A', 'Proiect A', $E_MP);
 INSERT INTO public.executie_tronsoane (id, proiect_id, cod, km_start_m, km_end_m) OVERRIDING SYSTEM VALUE VALUES ($TR, $PA, 'T1', 0, 12500);
-INSERT INTO public.izo_suduri (id, proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa) OVERRIDING SYSTEM VALUE VALUES ($SUD, $PA, $TR, 1, 'linie', 'aprobata', 'AB1', 'dosar');
+INSERT INTO public.izo_dosar_importuri (id, proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, amprenta_plan, motiv, n_randuri, creat_de) OVERRIDING SYSTEM VALUE
+  VALUES ($IMP, $PA, $TR, 'cp-s4b-1', 'centralizator_dwg', 'cp_s4b.xlsx', 'CP', repeat('a', 64), repeat('b', 64), repeat('c', 64), 'concurenta S4b', 1, '$U_ED');
+INSERT INTO public.izo_suduri (id, proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa, dosar_import_id) OVERRIDING SYSTEM VALUE VALUES ($SUD, $PA, $TR, 1, 'linie', 'aprobata', 'AB1', 'dosar', $IMP);
 INSERT INTO public.ctc_carti (id, proiect_id, denumire_obiectiv) OVERRIDING SYSTEM VALUE VALUES ($CA, $PA, 'Cartea A');
 INSERT INTO public.hr_decizii_tipuri (cod, denumire, eticheta_functie, nivel, autorizatie_ceruta, rol_cod, unic_activ, camp_efect)
   VALUES ('SEF_SANTIER', 'Sef santier', 'Sef de santier', 'proiect', 'nu', 'sef_santier', true, 'sef_santier_employee_id') ON CONFLICT (cod) DO NOTHING;

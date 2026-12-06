@@ -18,11 +18,12 @@
 --                fara referinta promovata = 23514; reconcilierea; (b) un act 725A dupa pornirea de la 720 = 23514
 --   t_in_timpul  (pe clasa, 20270130b r6 / S4a r10) accesul la proiect retras DUPA verificarea de la inceput: pentru fiecare RPC S4b si ambalaj S0b, cererea care
 --                ar reusi / ar da raspuns diferentiat = EXACT 42501 generic, nimic scris (nici cheia), functia de acces chemata si dupa limita
--- FIXTURI: coloanele si constrangerile PRODUCTIEI cunoscute (employees.department NOT NULL, profiles.role explicit, app_modules, cod_intern UNIQUE, hr_decizii 20261018a).
+-- FIXTURI: coloanele si constrangerile PRODUCTIEI cunoscute (employees.department NOT NULL, profiles.role explicit, app_modules, cod_intern UNIQUE, hr_decizii 20261018a,
+--   izo_suduri 20270117a: o sudura sursa = 'dosar' cere randul ei de import in izo_dosar_importuri (CHECK izo_suduri_dosar_ck) — scris ca proprietarul, ca dry-run-ul S9a).
 BEGIN;
 SET LOCAL search_path = public, pg_temp;
 DO $fix$
-DECLARE u uuid; m text; n text; e bigint; v_p1 bigint; v_p2 bigint; v_x bigint; v_emp bigint[] := '{}'; k integer; v_dep boolean;
+DECLARE u uuid; m text; n text; e bigint; v_p1 bigint; v_p2 bigint; v_x bigint; v_imp bigint; v_emp bigint[] := '{}'; k integer; v_dep boolean;
 BEGIN
   IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270205a PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
   IF nullif(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL OR nullif(current_setting('request.jwt.claims', true), '') IS NOT NULL THEN
@@ -57,7 +58,12 @@ BEGIN
   PERFORM set_config('dry.p1', v_p1::text, true); PERFORM set_config('dry.p2', v_p2::text, true);
   INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('f0000000-0000-4000-8000-0000000203a4', v_p2, 'editor');
   INSERT INTO public.executie_tronsoane (proiect_id, cod, km_start_m, km_end_m) VALUES (v_p1, 'DRYT1', 0, 12500) RETURNING id INTO v_x; PERFORM set_config('dry.tr1', v_x::text, true);
-  INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa) VALUES (v_p1, v_x, 9001, 'linie', 'aprobata', 'ZZ1', 'dosar') RETURNING id INTO v_x; PERFORM set_config('dry.s1', v_x::text, true);
+  -- sudura din dosar a lui P1: pe productie (20270117a) un rand sursa = 'dosar' cere randul de import (izo_suduri_dosar_ck: dosar_import_id, fara declaratie / data);
+  -- importul se scrie ca proprietarul (garda a1_izo_suduri_dosar lasa sesiunea postgres), ca in dry-run-ul S9a (20270126a). Clona 176, 06.12.2026: fara el, 23514 la fixturi.
+  INSERT INTO public.izo_dosar_importuri (proiect_id, tronson_id, import_id, format, fisier, foaie, fisier_sha256, payload_sha256, amprenta_plan, motiv, n_randuri, creat_de)
+  VALUES (v_p1, v_x, 'dry-s4b-1', 'centralizator_dwg', 'dry_s4b.xlsx', 'DRY', repeat('a', 64), repeat('b', 64), repeat('c', 64), 'dry-run 20270205a', 1, 'f0000000-0000-4000-8000-0000000203a1') RETURNING id INTO v_imp;
+  INSERT INTO public.izo_suduri (proiect_id, tronson_id, nr, tip_sudura, stare, poanson, sursa, dosar_import_id) VALUES (v_p1, v_x, 9001, 'linie', 'aprobata', 'ZZ1', 'dosar', v_imp) RETURNING id INTO v_x;
+  PERFORM set_config('dry.s1', v_x::text, true);
   INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (v_p1, 'DRY S4B carte unu') RETURNING id INTO v_x; PERFORM set_config('dry.c1', v_x::text, true);
   INSERT INTO public.ctc_carti (proiect_id, denumire_obiectiv) VALUES (v_p2, 'DRY S4B carte doi') RETURNING id INTO v_x; PERFORM set_config('dry.c2', v_x::text, true);
   INSERT INTO public.hr_decizii_tipuri (cod, denumire, eticheta_functie, nivel, autorizatie_ceruta, rol_cod, unic_activ, camp_efect)
