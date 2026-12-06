@@ -626,7 +626,7 @@ BEGIN
 END $f$;
 
 -- liniile sursă în loturi (≤ 500): validarea COMPLETĂ a lotului înaintea oricărei scrieri (L02); hash_linie calculat în SQL (V02); retry identic = no-op,
--- diferit = CONFLICT_RAND fără nimic scris (sub-tranzacția anulează lotul). FOR SHARE pe părinte (sigilarea ia FOR UPDATE → se exclud).
+-- diferit = CONFLICT_RAND fără nimic scris (sub-tranzacția anulează lotul). FOR UPDATE pe părinte (loturile se serializează între ele și cu sigilarea; Jakarinos r1 P1.5).
 CREATE FUNCTION public.contab_expert_intern_adauga_sursa(p_import_id bigint, p_actor uuid, p_batch jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE r record; x jsonb; v_n integer := 0; v_e integer := 0; v_cnt integer; v_hash text; v_hash_vechi text; v_data date; v_venit numeric; v_chelt numeric;

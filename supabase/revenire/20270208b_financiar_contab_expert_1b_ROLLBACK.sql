@@ -41,6 +41,11 @@ BEGIN
   IF to_regclass('public.contab_config_flux') IS NULL OR to_regclass('public.contab_expert_linii_persoane') IS NULL OR to_regprocedure('public.contab_expert_importuri_garda()') IS NULL THEN
     RAISE EXCEPTION '20270208b revenire: etapa 1a lipseste; nimic schimbat';
   END IF;
+  -- etapa 1c (20270208c, funcțiile de citire pentru mail) NU e aplicată (se revine întâi ea)
+  IF to_regprocedure('public.contab_expert_intern_mail_context()') IS NOT NULL OR to_regprocedure('public.contab_expert_intern_mail_stari(text[])') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_expert\_intern\_mail%') THEN
+    RAISE EXCEPTION '20270208b revenire: etapa 1c (20270208c) e aplicata: se revine intai ea; nimic schimbat';
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contab_expert_linii' AND column_name = 'persoana_nume')
      OR NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname = 'trg_contab_importuri_garda' AND tg.tgrelid = 'public.contab_expert_importuri'::regclass)
      OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.contab_expert_importuri'::regclass AND k.conname = 'contab_expert_importuri_luna_key')

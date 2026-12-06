@@ -768,5 +768,118 @@ console.log('6. poarta E2 REALĂ a Izometriei cu cele 42 de funcții contab_*')
   await db.close()
 }
 
+
+// ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+console.log('7. etapa 1c (20270208c): funcțiile interne de citire pentru contab-expert-mail — aplicare / refuzuri / comportament / revenire exactă / L15 / mutanți')
+const NC = '20270208c_financiar_contab_expert_1c_mail'
+const F_MC = `supabase/migrations/${NC}.sql`, F_RC = `supabase/revenire/${NC}_ROLLBACK.sql`, F_OB_C = `supabase/tests/${NC}.l15.obiecte.tsv`
+const MC = citeste(F_MC), RC = citeste(F_RC)
+{
+  for (const [f, p] of [[F_MC, PLAFON], [F_RC, PLAFON_REV]]) {
+    const v = validator(join(ROOT, f), '--plafon-tranzactie-ms', String(p))
+    ok(v.ok, `${f}: validatorul runnerului (plafon ${p}): ${v.out.split('\n').slice(-1)[0].slice(0, 120)}`)
+    const b = readFileSync(join(ROOT, f))
+    ok(!b.includes(13) && !(b[0] === 0xef && b[1] === 0xbb), `${f}: LF, fără BOM`)
+  }
+  ok(/^-- IZO_PORTI: neatins — .{10,}$/m.test(MC) && /^-- IZO_PORTI: neatins — .{10,}$/m.test(RC) && !/^\s*LOCK /m.test(MC) && !/^\s*LOCK /m.test(RC) && !/EXECUTE\s+format/i.test(MC) && !/EXECUTE\s+format/i.test(RC),
+    '1c și revenirea 1c: „neatins” declarat, fără LOCK (nu ating date), fără SQL dinamic')
+  // aplicare: înaintea 1b = refuz; după 1b = ok (44 funcții); reaplicare = refuz; revenirea 1b cu 1c aplicată = refuz
+  const db = await PGlite.create(); await db.exec(SCHELET); await db.exec(DATE)
+  await livreaza(db, MA, { nume: NA })
+  const s1a = await stare(db)
+  const rc0 = await livreaza(db, MC, { nume: NC })
+  ok(!rc0.ok && /etapa 1b \(20270208b\) nu e aplicata/.test(rc0.eroare) && await stare(db) === s1a, '1c înaintea 1b = refuz, nimic schimbat')
+  await livreaza(db, MB, { nume: NB })
+  const S_1B_c = await stare(db)
+  const rc = await livreaza(db, MC, { nume: NC })
+  ok(rc.ok && rc.note.some(m => /2 functii interne de citire adaugate \(44 contab_\)/.test(m)), '1c aplicată prin pașii runnerului: 44 de funcții contab_' + (rc.ok ? '' : ': ' + rc.eroare))
+  const S_1C = await stare(db)
+  ok(S_1C !== S_1B_c && difera(S_1B_c, S_1C).every(d => d.startsWith('fn:')), 'după 1c diferă DOAR inventarul funcțiilor față de 1b: ' + difera(S_1B_c, S_1C).join(' ; ').slice(0, 160))
+  const rc2 = await livreaza(db, MC, { nume: NC })
+  ok(!rc2.ok && /exista deja \(reaplicare\)/.test(rc2.eroare) && await stare(db) === S_1C, 'reaplicarea 1c = refuz, nimic schimbat')
+  const rbc = await revino(db, RB, { nume: NB + '_ROLLBACK' })
+  ok(!rbc.ok && /etapa 1c \(20270208c\) e aplicata/.test(rbc.eroare) && await stare(db) === S_1C, 'revenirea 1b cu 1c aplicată = refuz, nimic schimbat')
+  // comportament, ca rolurile reale
+  await db.exec(DREPTURI)
+  const ctx = await rpcSrv(db, 'SELECT public.contab_expert_intern_mail_context() c')
+  ok(ctx.c?.ok === true && ctx.c.flux_activ === true && ctx.c.automat_profile_id === null && ctx.c.automat_poate_propune === false, 'context ca service_role: poarta deschisă, fără cont de automatizare → automat_poate_propune false: ' + JSON.stringify(ctx.c))
+  await db.exec(`UPDATE public.contab_config_flux SET automat_profile_id = '${U.AUTO}' WHERE id = 1`)
+  const ctx2 = await rpcSrv(db, 'SELECT public.contab_expert_intern_mail_context() c')
+  ok(ctx2.c?.automat_profile_id === U.AUTO && ctx2.c.automat_poate_propune === true, 'context: contul de automatizare setat și cu contab_propune → automat_poate_propune true')
+  await db.exec(`DELETE FROM public.user_module_access WHERE profile_id = '${U.AUTO}'`)
+  ok((await rpcSrv(db, 'SELECT public.contab_expert_intern_mail_context() c')).c?.automat_poate_propune === false, 'context: dreptul contului de automatizare retras → automat_poate_propune false (citit din BD la fiecare apel)')
+  await db.exec(DREPTURI.replace(/INSERT INTO public\.user_module_access \(profile_id, module, access_level\) VALUES [\s\S]*?\('\$\{U\.AUTO\}'/, '--').length ? `INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${U.AUTO}', 'financiar.contab_propune', 'editor')` : '')
+  ok((await rpcAuth(db, 'OWNER', 'SELECT public.contab_expert_intern_mail_context() c')).code === '42501' && (await rpcAuth(db, 'OWNER', "SELECT public.contab_expert_intern_mail_stari(ARRAY['x']) c")).code === '42501',
+    'authenticated (chiar owner) nu poate executa funcțiile 1c (42501)')
+  ok(cod(await ca(db, 'service_role', 'OWNER', 'SELECT public.contab_expert_intern_mail_context() c')) === 'DREPT_LIPSA' && cod(await ca(db, 'service_role', 'OWNER', "SELECT public.contab_expert_intern_mail_stari(ARRAY['x']) c")) === 'DREPT_LIPSA',
+    'service_role cu un JWT de om în sesiune (auth.uid() nenul) = DREPT_LIPSA (doar calea serverului)')
+  ok(cod(await rpcSrv(db, 'SELECT public.contab_expert_intern_mail_context() c')) === 'OK' && (await rpcSrv(db, "SELECT public.contab_expert_intern_mail_stari(ARRAY['nimic-aici']) c")).c?.stari?.length === 0,
+    'stări: id necunoscut → listă goală')
+  for (const [et, arr] of [['NULL', 'NULL::text[]'], ['goală', "ARRAY[]::text[]"], ['cu spațiu', "ARRAY['a b']"], ['cu NULL', "ARRAY['a', NULL]"], ['peste 100', `ARRAY[${Array.from({ length: 101 }, (_, i) => `'m${i}'`).join(',')}]`]])
+    ok(cod(await rpcSrv(db, `SELECT public.contab_expert_intern_mail_stari(${arr}) c`)) === 'CERERE_INVALIDA', `stări: lista ${et} = CERERE_INVALIDA`)
+  const c1 = await creeaza(db, 'PROP', CER(1), '2026-10-01', 'intermediar', '2026-10-22', PATH('10'), SHA_A, 'export.xlsx', "'MSG_aa-1'")
+  const c2 = await creeaza(db, 'AUTO', CER(2), '2026-09-01', 'final', null, PATH('09'), SHA_B, 'export.xlsx', "'MSG_bb-2'")
+  await rpcSrv(db, `SELECT public.contab_expert_intern_invalideaza(${c2.c.import_id}, 'proba', NULL, 'edge:proba', NULL) c`)
+  const st = await rpcSrv(db, "SELECT public.contab_expert_intern_mail_stari(ARRAY['MSG_aa-1', 'MSG_bb-2', 'MSG_cc-3']) c")
+  ok(st.c?.ok === true && st.c.stari.length === 2 && st.c.stari[0].gmail_message_id === 'MSG_aa-1' && st.c.stari[0].stare === 'procesare' && st.c.stari[0].import_id === c1.c.import_id
+    && st.c.stari[1].gmail_message_id === 'MSG_bb-2' && st.c.stari[1].stare === 'invalid' && st.c.stari[1].varianta === 'final' && st.c.stari[1].sha256_fisier === SHA_B && !('persoana_nume' in st.c.stari[0]),
+    'stări: importurile după id-ul de mail, în orice stare (procesare, invalid), id-ul necunoscut lipsește, fără date personale: ' + JSON.stringify(st.c).slice(0, 160))
+  // revenirea 1c = starea de după 1b EXACT; reaplicarea; revenirea repetată = refuz
+  const d2 = await PGlite.create(); await d2.exec(SCHELET); await d2.exec(DATE); await livreaza(d2, MA, { nume: NA }); await livreaza(d2, MB, { nume: NB })
+  const s2b = await stare(d2); await livreaza(d2, MC, { nume: NC })
+  const rrc = await revino(d2, RC, { nume: NC + '_ROLLBACK' })
+  ok(rrc.ok && await stare(d2) === s2b, 'revenirea 1c = starea de după 1b EXACT' + (rrc.ok ? ` (${difera(await stare(d2), s2b).join(',') || 'identic'})` : ': ' + rrc.eroare))
+  const rrc2 = await revino(d2, RC, { nume: NC + '_ROLLBACK' })
+  ok(!rrc2.ok && /etapa 1c nu e aplicata/.test(rrc2.eroare), 'revenirea 1c repetată = refuz')
+  const rc3 = await livreaza(d2, MC, { nume: NC })
+  ok(rc3.ok && (await pg(d2, "SELECT count(*)::int n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\\_%'")).c === 44, 'reaplicarea 1c după revenire = 44 de funcții')
+  const rbOk = await (async () => { await revino(d2, RC, { nume: NC + '_ROLLBACK' }); return revino(d2, RB, { nume: NB + '_ROLLBACK' }) })()
+  ok(rbOk.ok, 'după revenirea 1c, revenirea 1b trece din nou' + (rbOk.ok ? '' : ': ' + rbOk.eroare))
+  await d2.close()
+  // L15 v2 pentru 1c (după 1a + 1b)
+  {
+    const b = await PGlite.create(); await b.exec(SCHELET); await b.exec(DATE); await livreaza(b, MA, { nume: NA }); await livreaza(b, MB, { nume: NB })
+    const s0 = await stare(b)
+    const g = await livreaza(b, MC, { nume: NC, manifest: '-', final: 'ROLLBACK' })
+    const G = (g.note.map(m => m.match(/^AMPRENTA_GLOBALA_CITITA inainte: ([0-9a-f]{32})/)).find(Boolean) || [])[1]
+    const manifestL15 = g.note.filter(m => m.startsWith('L15_DIF ')).map(m => m.slice('L15_DIF '.length)).join('\n') + '\n'
+    const total = Number((g.note.map(m => m.match(/^L15_DIF_TOTAL (\d+) /)).find(Boolean) || [])[1])
+    const fara18 = listaObiecte(manifestL15).filter(x => !/_not_null\t/.test(x))
+    ok(g.ok && G && total === listaObiecte(manifestL15).length && await stare(b) === s0, `${NC}: generatorul de manifest: GLOBAL ${G}, ${total} diferențe; ROLLBACK, starea neschimbată` + (g.ok ? '' : ': ' + g.eroare))
+    if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OB_C), `# ${NC}: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)\n` + fara18.join('\n') + '\n')
+    const revizuit = existsSync(join(ROOT, F_OB_C)) ? listaObiecte(citeste(F_OB_C)) : []
+    const lipsa = revizuit.filter(x => !fara18.includes(x)), plus = fara18.filter(x => !revizuit.includes(x))
+    ok(!lipsa.length && !plus.length, `${NC}: manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OB_C}; lipsă [${lipsa.slice(0, 3).join(' | ')}] în plus [${plus.slice(0, 3).join(' | ')}]`)
+    ok(revizuit.every(x => /^(functie|acl_functie)\t/.test(x)) && revizuit.filter(x => x.endsWith('\tsters')).length === 0 && revizuit.length > 0, `${NC}: doar funcții + drepturi pe funcții, nimic șters`)
+    const fManifest = join(TMP, `${NC}.l15.tsv`)
+    writeFileSync(fManifest, manifestL15)
+    const j = await livreaza(b, MC, { nume: NC, aprobat: G, manifest: fManifest, final: garda(NC, PLAFON, 'COMMIT') })
+    ok(j.ok && j.note.some(m => /^AMPRENTA_GLOBALA dupa: \d+ diferente = manifestul/.test(m)) && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NC}: garda trecuta`).test(m)),
+      `${NC}: livrarea aprobată: diferența = manifestul; PLAFON_TIMP` + (j.ok ? '' : ': ' + j.eroare))
+    await b.close()
+  }
+  // mutanți pe 1c: postcondițiile îi prind
+  for (const [et, din, in_, re] of [
+    ['EXECUTE și pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.contab_expert_intern_mail_context(), public.contab_expert_intern_mail_stari(text[]) TO service_role;', 'GRANT EXECUTE ON FUNCTION public.contab_expert_intern_mail_context(), public.contab_expert_intern_mail_stari(text[]) TO service_role, authenticated;', /drepturi exacte/],
+    ['fără garda auth.uid() în stari', "  IF auth.uid() IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'cod', 'DREPT_LIPSA', 'mesaj', 'doar calea serverului (fara JWT de om)'); END IF;\n  IF p_ids IS NULL", '  IF p_ids IS NULL', null],
+    ['o funcție în plus (contab_zz)', '-- ─── 2. Drepturile', 'CREATE FUNCTION public.contab_zz_mutant() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$;\n-- ─── 2. Drepturile', /inventarul functiilor contab_ nu e 44/],
+    ['poarta închisă pe furiș', '-- ─── 2. Drepturile', 'UPDATE public.contab_config_flux SET flux_nou_activ = false WHERE id = 1;\n-- ─── 2. Drepturile', /altceva decat cele doua functii s-a schimbat|proba de fum/]]) {
+    let mutant
+    try { mutant = aplica(MC, [[din, in_]]) } catch (e) { ok(false, `${et}: ${e.message}`); continue }
+    const d = await PGlite.create(); await d.exec(SCHELET); await d.exec(DATE); await livreaza(d, MA, { nume: NA }); await livreaza(d, MB, { nume: NB })
+    const s = await stare(d)
+    const r = await livreaza(d, mutant, { nume: NC })
+    if (re) ok(!r.ok && re.test(r.eroare || '') && await stare(d) === s, `mutant 1c „${et}”: prins de postcondiție, nimic schimbat: ${(r.eroare || 'A TRECUT').slice(0, 100)}`)
+    else {
+      // garda auth.uid() scoasă: migrarea trece (textul nu e amprentat), dar comportamentul o prinde: un JWT de om pe calea serverului ar citi stările
+      await d.exec(DREPTURI)
+      const x = await ca(d, 'service_role', 'OWNER', "SELECT public.contab_expert_intern_mail_stari(ARRAY['x']) c")
+      ok(r.ok && x.c?.ok === true, `mutant 1c „${et}”: prins comportamental (cu garda, același apel dă DREPT_LIPSA — verificat mai sus): ${JSON.stringify(x.c).slice(0, 80)}`)
+    }
+    await d.close()
+  }
+  await db.close()
+}
+
 console.log(esec ? `\nEȘEC: ${esec} verificări picate (${nrOk} trecute)` : `\nTOATE VERIFICĂRILE AU TRECUT (${nrOk})`)
 process.exit(esec ? 1 : 0)

@@ -76,6 +76,8 @@ export function explicaCod(cod, mesaj) {
     INVALID: 'Fișierul a fost refuzat (format sau conținut); vezi problemele.', fisier_respins: 'Fișierul nu e un xlsx valid sau depășește limitele.', neautentificat: 'Sesiunea a expirat — reconectează-te.',
     fara_drept_propune: 'Nu ai dreptul de a propune importuri (financiar.contab_propune).', necunoscut: 'Rezultat nesigur (rețea / server). Nimic nu s-a pierdut: reîncarcă lista; dacă importul a rămas „în procesare”, retrimite cu același formular.',
     CERERE_INVALIDA: 'Cererea are câmpuri lipsă sau greșite.', FARA_PERECHI: 'Nicio linie a importului nu are această familie.',
+    mesaj_nepotrivit: 'Mailul nu are forma așteptată (subiect sau atașament) — încarcă fișierul manual.', gmail_indisponibil: 'Căsuța de mail nu a răspuns; încearcă din nou.',
+    gmail_neconfigurat: 'Accesul la mail nu e configurat pe server.', automat_neconfigurat: 'Contul de automatizare nu e setat (owner).', automat_fara_drept: 'Contul de automatizare nu are dreptul de a propune.',
   }
   return (M[cod] || `Refuz: ${cod || '?'}`) + (mesaj ? ` (${mesaj})` : '')
 }

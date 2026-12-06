@@ -229,6 +229,7 @@ function ImporturiView({ importuri, proiecte, dr, reincarca }) {
   return (
     <div>
       {dr.propune && <UploadForm reincarca={reincarca} onPropus={id => setSel(id)} />}
+      {dr.propune && <DinMail reincarca={reincarca} onPropus={id => setSel(id)} />}
       <div style={S.card}>
         <b>Importurile</b>
         <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 6 }}>
@@ -281,6 +282,60 @@ function UploadForm({ reincarca, onPropus }) {
       {stare?.eroare && <div style={{ ...S.eroare, marginTop: 10 }}>{stare.eroare}</div>}
       {stare?.ok && <div style={{ ...S.ok, marginTop: 10 }}>{stare.ok}</div>}
       {stare?.info && !stare.eroare && !stare.ok && <div style={{ ...S.nota, marginTop: 10 }}>{stare.info}</div>}
+    </div>
+  )
+}
+/**
+ * „Din mail” (feliile 2–3): caută în căsuța de mail exporturile (de la august 2026) și preia unul în așteptare — același flux ca încărcarea manuală, activarea
+ * rămâne la om. Cererea per mesaj se păstrează până la un răspuns cert (L04). Tot ce vine din mail e afișat ca text.
+ */
+function DinMail({ reincarca, onPropus }) {
+  const [deLa, setDeLa] = useState('2026-08-01'); const [lista, setLista] = useState(null); const [lucru, setLucru] = useState(null); const [msg, setMsg] = useState(null)
+  const chei = useRef(new Map())
+  const cauta = async () => {
+    setLucru('cauta'); setMsg(null)
+    const r = await apelEdge('contab-expert-mail', { json: { mod: 'cauta', de_la: deLa } })
+    setLucru(null)
+    if (r.body?.ok) setLista(r.body.mesaje || []); else setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.detaliu) })
+  }
+  const preia = async (m) => {
+    if (!chei.current.has(m.id)) chei.current.set(m.id, cheieCerere())
+    setLucru(m.id); setMsg(null)
+    const r = await apelEdge('contab-expert-mail', { json: { mod: 'preia', gmail_message_id: m.id, cerere_id: chei.current.get(m.id) } })
+    setLucru(null)
+    if (r.body?.ok && (r.body.cod === 'propus' || r.body.cod === 'existent')) {
+      chei.current.delete(m.id)
+      setMsg({ ok: `Import #${r.body.import_id} ${r.body.cod === 'propus' ? 'propus' : 'exista deja'} din mailul „${m.subiect}” (${lunaEticheta(r.body.luna)}, ${VARIANTE[r.body.varianta]}${r.body.perioada_pana ? `, până la ${r.body.perioada_pana}` : ''}). Verifică-l și activează-l dacă e corect.` })
+      await reincarca(); onPropus(r.body.import_id); await cauta()
+    } else if (r.body?.cod === 'INVALID') { chei.current.delete(m.id); setMsg({ eroare: `Fișierul din mail a fost refuzat; importul #${r.body.import_id} e marcat invalid: ${(r.body.probleme || [r.body.motiv]).join('; ')}` }); await reincarca(); await cauta() }
+    else if (r.body?.cod === 'necunoscut') setMsg({ eroare: explicaCod('necunoscut') + ' Butonul retrimite aceeași cerere.' })
+    else { if (['FISIER_DUPLICAT', 'CONFLICT_CERERE'].includes(r.body?.cod)) chei.current.delete(m.id); setMsg({ eroare: explicaCod(r.body?.cod, r.body?.mesaj || r.body?.motiv) }) }
+  }
+  const terminal = s => ['invalid', 'respins', 'depasit', 'inlocuit'].includes(s)
+  return (
+    <div style={S.card}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <div><b>Din mail</b> <span style={S.nota}>(exporturile primite de contabilitate; preluarea creează un import „propus”, activarea rămâne la om)</span></div>
+        <div style={{ marginLeft: 'auto' }}><span style={S.lbl}>De la</span><input type="date" value={deLa} onChange={e => setDeLa(e.target.value)} style={S.input} /></div>
+        <button disabled={!!lucru} onClick={cauta} style={S.btn()}>{lucru === 'cauta' ? 'se caută...' : '📧 Caută în mail'}</button>
+      </div>
+      {lista && <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 8 }}>
+        <thead><tr><th style={S.th}>Primit</th><th style={S.th}>Subiect</th><th style={S.th}>Luna · varianta</th><th style={S.th}>Atașament</th><th style={S.th}>În ERP</th><th style={S.th}></th></tr></thead>
+        <tbody>{lista.map(m => {
+          const inLucru = (m.in_erp || []).find(x => !terminal(x.stare))
+          return (<tr key={m.id}>
+            <td style={S.td}>{m.data ? new Date(m.data).toLocaleDateString('ro-RO') : '—'}</td>
+            <td style={{ ...S.td, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.subiect}>{m.subiect || '(fără subiect)'}</td>
+            <td style={S.td}>{m.luna ? `${lunaEticheta(m.luna)} · ${VARIANTE[m.varianta] || m.varianta}` : <span style={{ color: G.yellow }}>{m.motiv}</span>}</td>
+            <td style={S.td}>{(m.atasamente || []).map(a => a.nume).join(', ') || '—'}</td>
+            <td style={S.td}>{(m.in_erp || []).length ? m.in_erp.map(x => <div key={x.import_id}>#{x.import_id} <span style={S.badge(stareAfisare(x.stare).culoare)}>{stareAfisare(x.stare).eticheta}</span></div>) : <span style={S.nota}>—</span>}</td>
+            <td style={S.td}>{m.potrivit && !inLucru && <button disabled={!!lucru} onClick={() => preia(m)} style={S.btn(G.green)} title={(m.in_erp || []).length ? 'importul anterior e invalid / respins: tentativă nouă din mail' : 'creează importul în așteptare'}>{lucru === m.id ? 'se preia...' : '📥 Preia în așteptare'}</button>}</td>
+          </tr>)
+        })}</tbody>
+      </table>}
+      {lista && !lista.length && <div style={{ ...S.nota, marginTop: 8 }}>Niciun mail cu exportul de la data aleasă.</div>}
+      {msg?.eroare && <div style={{ ...S.eroare, marginTop: 10 }}>{msg.eroare}</div>}
+      {msg?.ok && <div style={{ ...S.ok, marginTop: 10 }}>{msg.ok}</div>}
     </div>
   )
 }

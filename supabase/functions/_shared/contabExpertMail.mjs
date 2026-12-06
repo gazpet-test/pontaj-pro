@@ -1,0 +1,189 @@
+// contabExpertMail.mjs — logica funcției edge contab-expert-mail (preluarea exporturilor WinMentor Expert din mail + recuperarea lunilor lipsă; brief-ul
+// owner-ului din 06.12.2026, feliile 2 și 3), testabilă în Node fără rețea: Gmail, auth, drepturi, storage și RPC-urile vin prin `deps`.
+// Mailurile sunt CONȚINUT EXTERN (CLAUDE.md pct. 10): subiectul se citește cu o expresie strictă (subiectExport), atașamentul se parsează strict
+// (wmeAnalizaDescriptiva), nimic din corpul mailului nu se interpretează și nu se păstrează. Niciun mail nu se trimite, nimic nu se marchează în Gmail.
+// Trei moduri:
+//   • cauta  (om cu contab_propune): listează mesajele cu exportul de la o dată încolo (implicit august 2026) + ce există deja în ERP pe fiecare
+//            (contab_expert_intern_mail_stari); nu scrie nimic;
+//   • preia  (om cu contab_propune): ia atașamentul unui mesaj ales și îl trece prin ACELAȘI flux ca încărcarea manuală (propuneCaActor → import PROPUS,
+//            în așteptarea activării de un om cu contab_activeaza); cerere_id vine din ecran (L04);
+//   • cron   (jobul pg_cron, cu x-intern-secret din Vault): mesajele noi din ultimele zile care nu au încă un import (în orice stare) se preiau în numele
+//            contului de automatizare (contab_config_flux.automat_profile_id, citit din BD prin contab_expert_intern_mail_context — NU din cerere, L08);
+//            cerere_id și calea obiectului sunt DERIVATE din id-ul mesajului (retry-ul unei rulări întrerupte = aceeași cerere, L04 / L05). NU activează.
+// Fișa a–e: în antetul funcției edge (contab-expert-mail/index.ts) și în docs/FINANCIAR/IMPORT_EXPERT_MAIL.md.
+import { propuneCaActor, poartaPropune, felEroareRpc } from './contabExpertHandler.mjs'
+import { subiectExport, LIMITE } from './wmeAnalizaDescriptiva.mjs'
+
+export const IDENTITATE_MAIL = 'edge:contab-expert-mail'
+export const ZILE_CRON = 10                         // fereastra cronului: mesajele din ultimele zile (rulările ratate se recuperează; dedup pe id-ul mesajului)
+export const DE_LA_IMPLICIT = '2026-08-01'          // recuperarea istoricului: de la primul export lipsă (iulie e deja în ERP, legacy)
+export const MAX_MESAJE = 50
+export const GMAIL_Q_BAZA = 'subject:("export winmentor") has:attachment filename:xlsx'
+const MSGID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, ZI = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
+const out = (status, cod, extra = {}) => ({ status, body: { ok: status < 400, cod, ...extra } })
+const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
+
+/** Interogarea Gmail: după o dată (YYYY-MM-DD → after:YYYY/MM/DD) sau pe ultimele N zile (newer_than). */
+export function interogareGmail({ de_la = null, zile = null } = {}) {
+  if (de_la) return `${GMAIL_Q_BAZA} after:${de_la.replace(/-/g, '/')}`
+  return `${GMAIL_Q_BAZA} newer_than:${Math.max(1, Math.min(365, Number(zile) || ZILE_CRON))}d`
+}
+
+/** UUID (forma v4) DERIVAT determinist dintr-un sha256 (Uint8Array / ArrayBuffer): aceeași intrare → același id (cheia cererii / obiectului pentru un mesaj). */
+export function uuidDinSha(sha) {
+  const h = hex(sha)
+  if (h.length < 32) throw new Error('sha prea scurt')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16], 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+/** Cheile deterministe ale unui mesaj: cerere_id și uuid-ul obiectului din storage (L04: retry = aceeași cerere; L05: rularea întreruptă se reia identic). */
+export async function cheiMesaj(gmailMessageId, sha256) {
+  const enc = s => new TextEncoder().encode(s)
+  return { cerere_id: uuidDinSha(await sha256(enc(`contab-expert-mail:cerere:${gmailMessageId}`))), obiect_uuid: uuidDinSha(await sha256(enc(`contab-expert-mail:obiect:${gmailMessageId}`))) }
+}
+
+/** YYYY-MM-DD există în calendar (luna 01–12, ziua reală a lunii). */
+export const ziCalendaristica = s => { const [a, l, z] = String(s).split('-').map(Number); const d = new Date(Date.UTC(a, l - 1, z)); return l >= 1 && l <= 12 && d.getUTCFullYear() === a && d.getUTCMonth() === l - 1 && d.getUTCDate() === z }
+/** Ziua calendaristică (Europe/Bucharest) a unui moment. */
+export const ziBucuresti = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
+const ultimaZi = luna => { const [a, l] = luna.split('-').map(Number); return `${a}-${String(l).padStart(2, '0')}-${String(new Date(Date.UTC(a, l, 0)).getUTCDate()).padStart(2, '0')}` }
+/**
+ * „Date până la” pentru un INTERMEDIAR venit din mail: subiectul nu spune ziua, deci se ia ziua trimiterii mailului (Europe/Bucharest), tăiată la luna
+ * exportului (mail trimis în luna următoare → ultima zi a lunii). Omul vede perioada în previzualizare înainte de activare; dacă nu e cea reală, încarcă
+ * manual cu ziua corectă. Pentru FINAL nu se folosește (luna întreagă).
+ */
+export function perioadaPanaDinMail(luna, dataMailMs) {
+  const zi = ziBucuresti(dataMailMs), fin = ultimaZi(luna)
+  if (zi < luna) return luna
+  return zi > fin ? fin : zi
+}
+
+const antet = (headers, nume) => (headers || []).find(h => String(h?.name || '').toLowerCase() === nume)?.value ?? ''
+function atasamente(payload, acc = []) {
+  if (!payload || typeof payload !== 'object') return acc
+  const nume = String(payload.filename || '')
+  if (nume && payload.body?.attachmentId) acc.push({ nume, attachmentId: String(payload.body.attachmentId), marime: Number(payload.body.size) || 0, xlsx: /\.xlsx$/i.test(nume) })
+  for (const p of payload.parts || []) atasamente(p, acc)
+  return acc
+}
+/**
+ * Descrierea unui mesaj Gmail (format=full, fără corp): id, data, subiect (text), domeniul expeditorului, luna / varianta din subiect, atașamentele.
+ * `potrivit` = subiect recunoscut + EXACT un atașament .xlsx cu id de atașament și mărime în limită. Altfel `motiv` spune de ce nu (date, nu decizie).
+ */
+export function descrieMesaj(msg) {
+  const id = String(msg?.id || '')
+  const headers = msg?.payload?.headers || []
+  const subiect = String(antet(headers, 'subject') || '').slice(0, 300)
+  const de = String(antet(headers, 'from') || '')
+  const domeniu = (de.match(/@([A-Za-z0-9.-]+)/) || [])[1] || null
+  const dataMs = Number(msg?.internalDate) || null
+  const sub = subiectExport(subiect)
+  const at = atasamente(msg?.payload)
+  const xlsx = at.filter(a => a.xlsx)
+  let motiv = null
+  if (!MSGID.test(id)) motiv = 'id de mesaj cu forma gresita'
+  else if (!dataMs) motiv = 'mesaj fara data'
+  else if (!sub) motiv = 'subiectul nu e in forma „export WinMentor (Analiza Descriptivă) – LUNA AN VARIANTA INTERMEDIARA|FINALA”'
+  else if (xlsx.length === 0) motiv = 'fara atasament .xlsx'
+  else if (xlsx.length > 1) motiv = `${xlsx.length} atasamente .xlsx (se asteapta unul singur)`
+  else if (xlsx[0].marime > LIMITE.fisier_comprimat) motiv = 'atasamentul depaseste 10 MB'
+  return { id, data: dataMs ? new Date(dataMs).toISOString() : null, data_ms: dataMs, subiect, expeditor_domeniu: domeniu, luna: sub?.luna ?? null, varianta: sub?.varianta ?? null,
+    atasamente: at.map(a => ({ nume: a.nume.slice(0, 200), marime: a.marime, xlsx: a.xlsx })), atasament: xlsx.length === 1 ? xlsx[0] : null, potrivit: motiv === null, motiv }
+}
+
+/** Stările din ERP pentru o listă de id-uri de mesaj (în bucăți de 100), prin interna de citire; eroare = necunoscut (nu se presupune „lipsă”). */
+async function stariErp(ids, deps) {
+  const map = new Map()
+  for (let i = 0; i < ids.length; i += 100) {
+    const r = await deps.rpcServer('contab_expert_intern_mail_stari', { p_ids: ids.slice(i, i + 100) })
+    if (r?.error) return { error: felEroareRpc(r) === 'cert' ? 'refuz' : 'necunoscut', cod: r.error.code }
+    if (!r.data?.ok) return { error: 'refuz', cod: r.data?.cod }
+    for (const s of r.data.stari || []) { const l = map.get(s.gmail_message_id) || []; l.push(s); map.set(s.gmail_message_id, l) }
+  }
+  return { map }
+}
+const descriere = async (ids, deps) => {
+  const mesaje = []
+  for (const id of ids) {
+    try { mesaje.push(descrieMesaj(await deps.gmail.mesaj(id))) }
+    catch (e) { mesaje.push({ id, potrivit: false, motiv: 'mesajul nu s-a putut citi din Gmail', eroare: String(e?.message || e).slice(0, 120) }) }
+  }
+  return mesaje
+}
+
+/** cauta: lista mesajelor cu exportul, de la o dată încolo, cu starea din ERP pe fiecare. Doar citire. */
+export async function cauta({ jwt, cerere }, deps) {
+  const poarta = await poartaPropune(jwt, deps)
+  if (!poarta.ok) return poarta.raspuns
+  const de_la = cerere?.de_la == null || cerere.de_la === '' ? DE_LA_IMPLICIT : String(cerere.de_la)
+  if (!ZI.test(de_la) || de_la < '2026-01-01' || !ziCalendaristica(de_la)) return out(400, 'cerere_invalida', { camp: 'de_la' })
+  if (!deps.gmail) return out(500, 'gmail_neconfigurat')
+  const q = interogareGmail({ de_la })
+  let ids
+  try { ids = (await deps.gmail.lista(q, MAX_MESAJE)).filter(id => MSGID.test(String(id))) } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'lista', detaliu: String(e?.message || e).slice(0, 120) }) }
+  const mesaje = await descriere(ids, deps)
+  const st = ids.length ? await stariErp(ids, deps) : { map: new Map() }
+  if (st.error) return out(st.error === 'necunoscut' ? 503 : 500, st.error === 'necunoscut' ? 'necunoscut' : 'stari_refuzate', { pas: 'stari', cod_bd: st.cod })
+  for (const m of mesaje) m.in_erp = (st.map.get(m.id) || []).map(s => ({ import_id: s.import_id, stare: s.stare, luna: s.luna, varianta: s.varianta, revizie: s.revizie }))
+  mesaje.sort((a, b) => (b.data_ms || 0) - (a.data_ms || 0))
+  return out(200, 'ok', { interogare: q, de_la, mesaje: mesaje.map(({ data_ms, atasament, ...rest }) => rest) })
+}
+
+/** Atașamentul unui mesaj potrivit → cererea pentru propuneCaActor (fără cerere_id / obiect_uuid: le pune apelantul). */
+async function cerereDinMesaj(m, deps) {
+  let bytes
+  try { bytes = await deps.gmail.atasament(m.id, m.atasament.attachmentId) } catch (e) { return { eroare: out(502, 'gmail_indisponibil', { pas: 'atasament', detaliu: String(e?.message || e).slice(0, 120) }) } }
+  if (!(bytes instanceof Uint8Array) || !bytes.length) return { eroare: out(502, 'gmail_indisponibil', { pas: 'atasament', detaliu: 'atasament gol' }) }
+  return { cerere: { luna: m.luna, varianta: m.varianta, perioada_pana: m.varianta === 'intermediar' ? perioadaPanaDinMail(m.luna, m.data_ms) : null, fisier_nume: m.atasament.nume, bytes, gmail_message_id: m.id } }
+}
+
+/** preia: un om cu contab_propune preia atașamentul unui mesaj ales → import PROPUS (același flux ca încărcarea manuală). */
+export async function preia({ jwt, cerere }, deps) {
+  const poarta = await poartaPropune(jwt, deps)
+  if (!poarta.ok) return poarta.raspuns
+  const id = String(cerere?.gmail_message_id || ''), cerere_id = String(cerere?.cerere_id || '')
+  if (!MSGID.test(id)) return out(400, 'cerere_invalida', { camp: 'gmail_message_id' })
+  if (!UUID.test(cerere_id)) return out(400, 'cerere_invalida', { camp: 'cerere_id' })
+  if (!deps.gmail) return out(500, 'gmail_neconfigurat')
+  let m
+  try { m = descrieMesaj(await deps.gmail.mesaj(id)) } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'mesaj', detaliu: String(e?.message || e).slice(0, 120) }) }
+  if (m.id !== id) return out(502, 'gmail_indisponibil', { pas: 'mesaj', detaliu: 'alt id in raspuns' })
+  if (!m.potrivit) return out(422, 'mesaj_nepotrivit', { motiv: m.motiv, subiect: m.subiect })
+  const c = await cerereDinMesaj(m, deps)
+  if (c.eroare) return c.eroare
+  const r = await propuneCaActor({ actor: poarta.uid, cerere: { ...c.cerere, cerere_id }, identitate: IDENTITATE_MAIL }, deps)
+  r.body.gmail_message_id = id; r.body.luna = m.luna; r.body.varianta = m.varianta; r.body.perioada_pana = c.cerere.perioada_pana
+  return r
+}
+
+/**
+ * cron: apelat DOAR de jobul pg_cron (poarta x-intern-secret o face index.ts înainte). Actorul = contul de automatizare din BD. Mesajele noi (ultimele
+ * ZILE_CRON zile) fără import în ERP se preiau cu cheile deterministe; cele cu import (orice stare) se sar (un invalid / respins se reia DOAR de un om,
+ * din ecran, cu cerere nouă — altfel cronul ar reîncerca la nesfârșit același fișier). Rezultatul: raport pe mesaj, fără subiecte / nume.
+ */
+export async function cron(deps) {
+  const ctx = await deps.rpcServer('contab_expert_intern_mail_context', {})
+  if (ctx?.error) return felEroareRpc(ctx) === 'cert' ? out(ctx.error.code === 'PGRST202' ? 409 : 500, ctx.error.code === 'PGRST202' ? 'FLUX_INACTIV' : 'context_refuzat') : out(503, 'necunoscut', { pas: 'context' })
+  const c = ctx.data
+  if (!c?.ok) return out(403, c?.cod || 'context_refuzat')
+  if (c.flux_activ !== true) return out(409, 'FLUX_INACTIV')
+  if (!c.automat_profile_id || !UUID.test(String(c.automat_profile_id))) return out(409, 'automat_neconfigurat', { mesaj: 'contab_config_flux.automat_profile_id lipseste: owner-ul il seteaza' })
+  if (c.automat_poate_propune !== true) return out(403, 'automat_fara_drept', { mesaj: 'contul de automatizare nu are financiar.contab_propune' })
+  if (!deps.gmail) return out(500, 'gmail_neconfigurat')
+  const q = interogareGmail({ zile: ZILE_CRON })
+  let ids
+  try { ids = (await deps.gmail.lista(q, MAX_MESAJE)).filter(id => MSGID.test(String(id))) } catch (e) { return out(502, 'gmail_indisponibil', { pas: 'lista', detaliu: String(e?.message || e).slice(0, 120) }) }
+  if (!ids.length) return out(200, 'ok', { gasite: 0, raport: [] })
+  const st = await stariErp(ids, deps)
+  if (st.error) return out(st.error === 'necunoscut' ? 503 : 500, st.error === 'necunoscut' ? 'necunoscut' : 'stari_refuzate', { pas: 'stari', cod_bd: st.cod })
+  const raport = []
+  for (const m of await descriere(ids, deps)) {
+    if (st.map.has(m.id)) { raport.push({ id: m.id, cod: 'exista', import_id: st.map.get(m.id)[0].import_id, stare: st.map.get(m.id)[0].stare }); continue }
+    if (!m.potrivit) { raport.push({ id: m.id, cod: 'nepotrivit', motiv: m.motiv }); continue }
+    const cc = await cerereDinMesaj(m, deps)
+    if (cc.eroare) { raport.push({ id: m.id, cod: cc.eroare.body.cod, pas: cc.eroare.body.pas }); continue }
+    const chei = await cheiMesaj(m.id, deps.sha256)
+    const r = await propuneCaActor({ actor: c.automat_profile_id, cerere: { ...cc.cerere, ...chei }, identitate: IDENTITATE_MAIL }, deps)
+    raport.push({ id: m.id, luna: m.luna, varianta: m.varianta, cod: r.body.cod, status: r.status, import_id: r.body.import_id ?? null })
+  }
+  return out(200, 'ok', { gasite: ids.length, raport })
+}

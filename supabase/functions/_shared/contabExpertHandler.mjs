@@ -87,41 +87,56 @@ export async function proceseazaImport({ importId, actor, bytes, sha256, identit
 export async function propune({ jwt, cerere }, deps) {
   const poarta = await poartaPropune(jwt, deps)
   if (!poarta.ok) return poarta.raspuns
-  const actor = poarta.uid
+  return propuneCaActor({ actor: poarta.uid, cerere, identitate: IDENTITATE_PROPUNE }, deps)
+}
+
+/** Obiectul din storage e „exists” (409 / Duplicate): la calea DETERMINISTĂ a unui mesaj de mail e aceeași arhivă deja urcată de o rulare anterioară. */
+const esteDejaUrcat = e => Number(e?.statusCode ?? e?.status) === 409 || /already exists|duplicate/i.test(String(e?.message || e?.error || ''))
+
+/**
+ * Nucleul lui propune, pentru un ACTOR deja stabilit de apelant (poarta omului în `propune`; contul de automatizare citit din BD în contab-expert-mail).
+ * `cerere.obiect_uuid` (opțional) = calea DETERMINISTĂ a obiectului (derivată din mesajul de mail): atunci un obiect deja existent la aceeași cale e acceptat
+ * (aceeași arhivă, rulare anterioară întreruptă) și obiectul NU se șterge la refuz / existent (poate fi referit de importul creat atunci).
+ */
+export async function propuneCaActor({ actor, cerere, identitate = IDENTITATE_PROPUNE }, deps) {
+  if (!UUID.test(String(actor || ''))) return out(500, 'actor_invalid')
   if (!cerere || typeof cerere !== 'object') return out(400, 'cerere_invalida')
-  const { luna, varianta, perioada_pana, cerere_id, fisier_nume, bytes, gmail_message_id = null } = cerere
+  const { luna, varianta, perioada_pana, cerere_id, fisier_nume, bytes, gmail_message_id = null, obiect_uuid = null } = cerere
   if (!LUNA.test(String(luna || ''))) return out(400, 'cerere_invalida', { camp: 'luna' })
   if (!['intermediar', 'final'].includes(varianta)) return out(400, 'cerere_invalida', { camp: 'varianta' })
   if (varianta === 'intermediar' && !ZI.test(String(perioada_pana || ''))) return out(400, 'cerere_invalida', { camp: 'perioada_pana' })
   if (!UUID.test(String(cerere_id || ''))) return out(400, 'cerere_invalida', { camp: 'cerere_id' })
   if (typeof fisier_nume !== 'string' || !fisier_nume.trim() || fisier_nume.length > 300 || !/\.xlsx$/i.test(fisier_nume)) return out(400, 'cerere_invalida', { camp: 'fisier_nume' })
   if (gmail_message_id !== null && !/^[A-Za-z0-9_-]{1,64}$/.test(String(gmail_message_id))) return out(400, 'cerere_invalida', { camp: 'gmail_message_id' })
+  if (obiect_uuid !== null && !UUID.test(String(obiect_uuid))) return out(400, 'cerere_invalida', { camp: 'obiect_uuid' })
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) return out(400, 'cerere_invalida', { camp: 'fisier' })
   if (bytes.length > LIMITE.fisier_comprimat) return out(413, 'fisier_prea_mare', { limita: LIMITE.fisier_comprimat })
   const z = await inspecteazaZip(bytes)
   if (!z.ok) return out(422, 'fisier_respins', { motiv: z.motiv })   // înaintea creării: nimic în BD
   const sha256 = hex(await deps.sha256(bytes))
-  const obiect = `GAZPET/${luna.slice(0, 7)}/${deps.uuid()}.xlsx`
+  const determinist = obiect_uuid !== null
+  const obiect = `GAZPET/${luna.slice(0, 7)}/${determinist ? obiect_uuid : deps.uuid()}.xlsx`
   const up = await deps.urca(BUCKET, obiect, bytes)
-  if (up?.error) return out(502, 'upload_esuat')
+  if (up?.error && !(determinist && esteDejaUrcat(up.error))) return out(502, 'upload_esuat')
+  const sterge = async () => { if (!determinist) await deps.sterge(BUCKET, obiect) }
   const c = await deps.rpcServer('contab_expert_intern_creeaza', { p_actor: actor, p_cerere_id: cerere_id, p_luna: luna, p_varianta: varianta, p_perioada_pana: varianta === 'final' ? null : perioada_pana,
     p_storage_path: obiect, p_sha256_fisier: sha256, p_fisier_nume: fisier_nume.trim(), p_gmail_message_id: gmail_message_id })
   if (c?.error) {
     // L05: creare cu rezultat necunoscut → obiectul rămâne (poate fi referit de un import creat), clientul reia cu aceeași cerere_id
     if (felEroareRpc(c) !== 'cert') return out(503, 'necunoscut', { pas: 'creeaza' })
-    await deps.sterge(BUCKET, obiect); return out(500, 'creare_esuata')
+    await sterge(); return out(500, 'creare_esuata')
   }
   const d = c.data
   if (!d?.ok) {
-    await deps.sterge(BUCKET, obiect)   // refuz determinist: obiectul urcat nu e referit de nimic
+    await sterge()   // refuz determinist: obiectul urcat (la cale aleatoare) nu e referit de nimic
     const st = { FLUX_INACTIV: 409, DREPT_LIPSA: 403, CERERE_INVALIDA: 400, CONFLICT_CERERE: 409, FISIER_DUPLICAT: 409 }[d?.cod] || 500
     return out(st, d?.cod || 'creare_esuata', { mesaj: d?.mesaj })
   }
   if (d.existent === true) {
-    await deps.sterge(BUCKET, obiect)   // aceeași cerere, deja creată: fișierul ei e deja în storage (același sha)
+    await sterge()   // aceeași cerere, deja creată: fișierul ei e deja în storage (același sha)
     if (d.stare !== 'procesare') return out(200, 'existent', { import_id: d.import_id, stare: d.stare })
   }
-  return proceseazaImport({ importId: d.import_id, actor, bytes, sha256, identitate: IDENTITATE_PROPUNE }, deps)
+  return proceseazaImport({ importId: d.import_id, actor, bytes, sha256, identitate }, deps)
 }
 
 /** contab-expert-reia: tentativă nouă din fișierul unui import propus / activ; `cerere` = { sursa_id, cerere_id }. Fișierul se citește din storage. */
