@@ -214,9 +214,16 @@ export function alegeCandidata(msgDt: Date, randuri: Candidata[], ocupate: Set<n
 // deno-lint-ignore no-explicit-any
 export type Deps = { supa: any; API_KEY: string | undefined; fetch: typeof fetch }
 
+// r4 (L10): singura excepție al cărei mesaj ajunge la client e cea a NOASTRĂ, de configurare (env lipsă), marcată prin tip — nu dedusă din text.
+export class EroareConfigurare extends Error {
+  constructor(m: string) { super(m); this.name = 'EroareConfigurare' }
+}
+
 export function depsReale(): Deps {
-  const supabaseUrl = Deno.env.get('SUPABASE_URL')!
-  const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  const supabaseUrl = Deno.env.get('SUPABASE_URL')
+  const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  if (!supabaseUrl) throw new EroareConfigurare('SUPABASE_URL lipsă')
+  if (!supabaseServiceKey) throw new EroareConfigurare('SUPABASE_SERVICE_ROLE_KEY lipsă')
   return { supa: createClient(supabaseUrl, supabaseServiceKey), API_KEY: Deno.env.get('ANTHROPIC_API_KEY'), fetch }
 }
 
@@ -500,12 +507,10 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     }), { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } })
 
   } catch (e) {
-    // r3 (L10): excepția neprinsă pleacă spre client doar ca „eroare internă” (detaliul în jurnal); excepție: fabrica de dependențe
-    // (env lipsă) — mesajul ei e al nostru, nu al unui serviciu, și e util la diagnostic (PR #707)
+    // r3/r4 (L10): excepția neprinsă pleacă spre client doar ca „eroare internă” (detaliul în jurnal). Singura excepție: EroareConfigurare,
+    // aruncată de fabrica de dependențe (env lipsă) — mesaj al nostru, fix, util la diagnostic (PR #707); identificată prin TIP, nu prin text.
     console.error('[plate-detect] Unhandled:', e)
-    const m = e instanceof Error ? e.message : ''
-    const dinFabrica = /lips[ăa]|missing/i.test(m) && !/\bselect\b|\bfrom\b|\/|\\/i.test(m)
-    return new Response(JSON.stringify({ error: dinFabrica ? m : 'eroare internă' }), {
+    return new Response(JSON.stringify({ error: e instanceof EroareConfigurare ? e.message : 'eroare internă' }), {
       status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
     })
   }

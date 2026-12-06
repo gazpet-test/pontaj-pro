@@ -8,7 +8,7 @@
 // aceeași alimentare o scot din candidate, (4) 0 rânduri la CAS = conflict (nimic declarat), (5) o eroare de scriere / citire nu e
 // raportată ca succes și nu marchează mesajul definitiv.
 import { assert, assertEquals } from 'jsr:@std/assert@1'
-import { alegeCandidata, handler, valideazaRaspunsPlacuta, ziLocala } from './handler.ts'
+import { alegeCandidata, EroareConfigurare, handler, valideazaRaspunsPlacuta, ziLocala } from './handler.ts'
 
 const OWNER = 'u-owner', ADMINL = 'u-adminl', ADMINL_FARA = 'u-adminl-fara-modul', SUPER = 'u-super', SANTIER = 'u-santier'
 const PROFILES = [
@@ -143,7 +143,7 @@ async function ruleazaOwner(m: ReturnType<typeof mediu>, raspunsuri: unknown | u
 }
 // fabrică de dependențe care aruncă (ex. env lipsă la pornire) — numără de câte ori a fost chemată
 function fabricaCareArunca() {
-  const f = () => { f.chemari++; throw new Error('SUPABASE_URL lipsă') }
+  const f = () => { f.chemari++; throw new EroareConfigurare('SUPABASE_URL lipsă') }
   f.chemari = 0
   return f
 }
@@ -238,6 +238,15 @@ Deno.test('r3 (L10): citirea cozii picată → 500 cu categorie, fără mesajul 
   const r2 = await ruleaza({ Authorization: `Bearer ${OWNER}` }, m2)
   // poarta prinde excepția și refuză cu 403 „nu a putut fi verificat” (fail closed) — fără detaliu
   assertEquals(r2.status, 403); assert(!r2.corp.error.includes('vault'))
+  // r4 (review r3): excepția EXTERIOARĂ care seamănă textual cu una de configurare („missing …”) NU ajunge la client — identificarea e pe tip
+  const m3 = mediu({ cuPoza: true })
+  const from0 = m3.supa.from
+  m3.supa.from = (t: string) => { if (t === 'whatsapp_messages_processed') throw new Error('missing credential SECRET_TEST_123'); return from0(t) }
+  const r3 = await ruleaza({ Authorization: `Bearer ${OWNER}` }, m3)
+  assertEquals(r3.status, 500); assertEquals(r3.corp.error, 'eroare internă')
+  // iar o Error obișnuită cu textul fabricii, aruncată de fabrică, tot nu trece (doar tipul EroareConfigurare trece)
+  const r4 = await handler(new Request('http://x/', { method: 'POST', headers: { Authorization: `Bearer ${OWNER}` } }), () => { throw new Error('SUPABASE_URL lipsă') })
+  assertEquals(r4.status, 500); assertEquals((await r4.json()).error, 'eroare internă')
 })
 
 Deno.test('admin_logistica cu modul, un mesaj orfan → 200, poza descărcată, un apel AI, consum jurnalizat', async () => {
