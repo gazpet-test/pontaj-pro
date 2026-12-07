@@ -42,6 +42,28 @@ export function valideazaCerere(c: unknown): { ok: true; cerere: Cerere } | { ok
   return { ok: false, error: 'Se așteaptă { cheie, partener_id, date } sau { cheie, document_id, versiune }' }
 }
 
+// (r3 P2) corpul HTTP citit cu PLAFON de octeți, independent de antetul Content-Length (care poate lipsi sau minți): peste plafon = null
+//   (413), fără să mai citească restul. Plafonul = fișierul (20 MiB) + cererea + delimitatorii multipart.
+export const PLAFON_CORP = LIMITA_OCTETI + 65536
+export const LIMITA_CERERE = 16384
+export async function citesteCorpLimitat(corp: ReadableStream<Uint8Array> | null, max = PLAFON_CORP): Promise<Uint8Array | null> {
+  if (!corp) return new Uint8Array(0)
+  const cititor = corp.getReader()
+  const bucati: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await cititor.read()
+    if (done) break
+    total += value.length
+    if (total > max) { try { await cititor.cancel() } catch (_) { /* conexiunea deja închisă */ } return null }
+    bucati.push(value)
+  }
+  const tot = new Uint8Array(total)
+  let o = 0
+  for (const b of bucati) { tot.set(b, o); o += b.length }
+  return tot
+}
+
 // semnătura PDF în primii octeți
 export const estePdf = (b: Uint8Array) => b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 && b[4] === 0x2d
 
@@ -100,8 +122,9 @@ const rezultat = (d: unknown): Raspuns | null => {
 
 // decizia completă pentru o cerere deja citită (câmpul `cerere` ca text JSON, fișierul)
 export async function trateazaIncarcare(cerereText: unknown, fisier: Fisier | null, dep: Dependente): Promise<Raspuns> {
+  if (typeof cerereText !== 'string' || cerereText.length > LIMITA_CERERE) return { status: 400, corp: { error: 'Cererea lipsește sau e prea mare' } }
   let brut: unknown
-  try { brut = JSON.parse(String(cerereText ?? '')) } catch (_) { return { status: 400, corp: { error: 'Cerere JSON invalidă' } } }
+  try { brut = JSON.parse(cerereText) } catch (_) { return { status: 400, corp: { error: 'Cerere JSON invalidă' } } }
   const v = valideazaCerere(brut)
   if (!v.ok) return { status: 400, corp: { error: v.error } }
   const c = v.cerere

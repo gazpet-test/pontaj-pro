@@ -30,7 +30,7 @@
 //      singură (fără sub) = 403; verify_jwt nu e poarta (cheia anon e un JWT valid);
 //  (e) confirmare umană: acțiunea însăși e a omului (butonul din CTC); nu pornește nimic automat și nu citește conținut extern în fundal.
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { LIMITA_OCTETI, esteDuplicat, trateazaIncarcare } from '../_shared/ctcNdtIncarca.ts'
+import { PLAFON_CORP, citesteCorpLimitat, esteDuplicat, trateazaIncarcare } from '../_shared/ctcNdtIncarca.ts'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -56,12 +56,17 @@ Deno.serve(async (req: Request) => {
   const auth = req.headers.get('Authorization') || ''
   if (!/^Bearer\s+\S+$/i.test(auth)) return raspuns(401, { error: 'Neautorizat' })
   if (!/^multipart\/form-data;/i.test(req.headers.get('Content-Type') || '')) return raspuns(415, { error: 'Se așteaptă multipart/form-data' })
-  // corpul mare se refuză înainte de citire (fișierul + câmpul cererii + delimitatorii)
+  // corpul mare se refuză înainte de citire (antetul, dacă există) ȘI în timpul citirii (plafon de octeți, independent de antet; r3 P2)
   const lungime = Number(req.headers.get('Content-Length') || 'NaN')
-  if (Number.isFinite(lungime) && lungime > LIMITA_OCTETI + 65536) return raspuns(413, { error: 'Fișierul depășește 20 MB' })
+  if (Number.isFinite(lungime) && lungime > PLAFON_CORP) return raspuns(413, { error: 'Fișierul depășește 20 MB' })
+  let octetiCorp: Uint8Array | null
+  try { octetiCorp = await citesteCorpLimitat(req.body, PLAFON_CORP) } catch (_) { return raspuns(400, { error: 'Corpul cererii nu a putut fi citit' }) }
+  if (octetiCorp === null) return raspuns(413, { error: 'Fișierul depășește 20 MB' })
 
   let form: FormData
-  try { form = await req.formData() } catch (_) { return raspuns(400, { error: 'Formular invalid' }) }
+  try {
+    form = await new Response(new Uint8Array(octetiCorp), { headers: { 'Content-Type': req.headers.get('Content-Type') || '' } }).formData()
+  } catch (_) { return raspuns(400, { error: 'Formular invalid' }) }
   const chei = [...new Set([...form.keys()])].sort().join(',')
   if (chei !== 'cerere,fisier' || form.getAll('cerere').length !== 1 || form.getAll('fisier').length !== 1) {
     return raspuns(400, { error: 'Se așteaptă exact câmpurile cerere și fisier' })

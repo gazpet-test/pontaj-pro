@@ -4,7 +4,7 @@
 // Dependențele (RPC-ul cu JWT-ul utilizatorului, urcarea cu service_role) sunt false și înregistrează apelurile; fără rețea.
 // Rulare: deno test -A --no-check --no-lock supabase/functions/_shared/ctcNdtIncarca_test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1'
-import { BUCKET, LIMITA_OCTETI, caleAsteptata, estePdf, esteDuplicat, sha256Hex, statusDinEroareRpc, trateazaIncarcare, valideazaCerere } from './ctcNdtIncarca.ts'
+import { BUCKET, LIMITA_CERERE, LIMITA_OCTETI, PLAFON_CORP, caleAsteptata, citesteCorpLimitat, estePdf, esteDuplicat, sha256Hex, statusDinEroareRpc, trateazaIncarcare, valideazaCerere } from './ctcNdtIncarca.ts'
 import type { Dependente, Fisier } from './ctcNdtIncarca.ts'
 
 const CHEIE = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
@@ -51,6 +51,23 @@ Deno.test('r3: confirmarea DOAR după verificare; refuzul ei (alt SHA / lipsă) 
   x = dep({ conf: { data: null, error: { code: '57014', message: 'timeout' } } })
   assertEquals((await trateazaIncarcare(nou, fisier(), x.d)).corp.necunoscut, true)
   assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma'])
+})
+
+Deno.test('r3 P2: corpul citit cu plafon de octeți, independent de antet; cererea prea mare refuzată', async () => {
+  const flux = (bucati: number[]) => new ReadableStream<Uint8Array>({ start(c) { for (const n of bucati) c.enqueue(new Uint8Array(n)); c.close() } })
+  let anulat = false
+  const infinit = new ReadableStream<Uint8Array>({ pull(c) { c.enqueue(new Uint8Array(65536)) }, cancel() { anulat = true } })
+  assertEquals(await citesteCorpLimitat(infinit, 200000), null)
+  assert(anulat, 'citirea se oprește și fluxul e anulat la depășire')
+  assertEquals((await citesteCorpLimitat(flux([100, 50]), 150))?.length, 150)
+  assertEquals(await citesteCorpLimitat(flux([100, 51]), 150), null)
+  assertEquals((await citesteCorpLimitat(null, 10))?.length, 0)
+  assertEquals(PLAFON_CORP, LIMITA_OCTETI + 65536)
+  const { d, st } = dep()
+  const mare = JSON.stringify({ cheie: CHEIE, partener_id: 1, date: { numar_document: 'x'.repeat(LIMITA_CERERE) } })
+  assertEquals((await trateazaIncarcare(mare, fisier(), d)).status, 400)
+  assertEquals(st.rpc, [])
+  assertEquals((await trateazaIncarcare(null, fisier(), d)).status, 400)
 })
 
 Deno.test('esteDuplicat: doar „obiectul există”, nu alte erori', () => {

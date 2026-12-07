@@ -92,6 +92,9 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
   urcarea e fără suprascriere, iar la o reluare un obiect deja existent pe cale e acceptat doar dacă are exact octeții cererii (SHA-256).
   Doar după această verificare edge-ul emite confirmarea (`fn_ndt_aut_confirma`, pe care o poate chema DOAR `service_role`); fără ea
   finalizarea refuză, deci contul CTC nu poate lega singur, printr-un apel direct, alt fișier apărut pe cale.
+  **Risc rezidual declarat (review r3):** confirmarea nu face obiectul imutabil și nu expiră. După verificarea octeților de către edge, un cont
+  cu drept de scriere pe bucket-ul `ofertare` (Ofertarea, considerată de încredere) poate înlocui obiectul înaintea unei finalizări, chiar mult
+  mai târzii după o întrerupere. CTC nu are acest drept. Corpul cererii e citit cu plafon de octeți (20 MiB + 64 KiB), indiferent de antet.
 - **Firmele** din formular vin dintr-o listă proprie (`fn_ndt_aut_firme`: toate firmele, și cele fără autorizații NDT; doar id, nume, CUI).
 - **Jurnalul** (`ndt_aut_jurnal`, doar prin RPC-uri): cine, când, ce (firmă nouă / încărcare / fișier înlocuit / corectură), valorile de
   dinainte, starea (rezervat / aplicat / abandonat cu motiv). În „✏️” se văd: cine a încărcat documentul (`creat_de` / `created_at` existente)
