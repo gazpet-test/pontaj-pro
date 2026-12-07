@@ -69,6 +69,28 @@ export async function incarcaPinuri(client, { pagina = PAGINA } = {}) {
   return { tip: 'ok', randuri }
 }
 
+// Starea secțiunii „PIN-uri șoferi” (ecranul Logistica): ce vede contul. incarcaVechi = calea de azi (date personale), folosită DOAR când RPC-ul lipsește
+// (migrarea 20270210a neaplicată: PGRST202 / 42883) și DOAR pentru owner / date personale; orice altă eroare rămâne eroare (L18), nu listă goală / „fără drept”.
+// → { stare: 'ok' | 'fara_drept' | 'indisponibil' | 'eroare', randuri, cale: 'rpc' | 'vechi', mesaj }
+export async function stareSectiunePin(client, profile, incarcaVechi) {
+  if (!dreptPinQr(profile).citire) return { stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '' }
+  const r = await incarcaPinuri(client)
+  if (r.tip === 'ok') return { stare: 'ok', randuri: r.randuri, cale: 'rpc', mesaj: '' }
+  if (r.tip === 'refuz') return { stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '' }
+  if (r.tip === 'indisponibil') {
+    if (profile?.is_owner !== true && profile?.can_access_personal_data !== true) return { stare: 'indisponibil', randuri: [], cale: 'rpc', mesaj: '' }
+    try {
+      const randuri = await incarcaVechi()
+      if (!Array.isArray(randuri)) throw new Error('listă invalidă')
+      return { stare: 'ok', randuri: randuri.map(x => ({ ...x, activ: true })), cale: 'vechi', mesaj: '' }
+    } catch {
+      return { stare: 'eroare', randuri: [], cale: 'vechi', mesaj: 'Nu pot încărca PIN-urile. Reîncarcă lista.' }
+    }
+  }
+  return { stare: 'eroare', randuri: [], cale: 'rpc', mesaj: r.tip === 'necunoscut' ? 'PIN-urile nu s-au putut încărca (fără răspuns de la server). Reîncarcă lista.'
+    : 'PIN-urile nu s-au putut încărca: ' + (r.mesaj || 'eroare') + '. Reîncarcă lista.' }
+}
+
 // Scrie PIN-ul unui angajat prin RPC (CAS pe valorile citite în listă). Fără reîncercare automată: la necunoscut, ecranul recitește lista
 // (L05; o a doua încercare a omului trece din nou prin CAS, deci nu poate suprascrie o scriere întârziată).
 export async function scriePin(client, { id, actiune, pin = null, pinCitit, activCitit }) {
