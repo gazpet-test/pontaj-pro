@@ -18,14 +18,15 @@ export function uuidNou(c = globalThis.crypto) {
  * r7 (Jakarinos r6): conține TOATE câmpurile pe care serverul le compară la aceeași cheie (fn_qr_alimentare_oscar: utilaj, șantier, litri,
  * șofer, ore, km, poza; sursa e mereu „oscar”). Șoferul = funcție doar de PIN pe server (fn_qr_lookup_pin), deci PIN-ul intră în semnătură.
  * Invariantul de care depinde rezultatIncheiat: două trimiteri cu aceeași semnătură sunt identice pentru server. Semnătura stă doar în
- * memoria paginii (useRef), nu se trimite și nu se scrie nicăieri.
+ * memoria paginii, nu se trimite și nu se scrie nicăieri (r9: pe telefon ajunge în locul ei un jeton aleator — qrRegistruChei.js).
  */
 export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto, pin }) {
   return JSON.stringify([activeId ?? null, siteId ?? null, litri ?? null, ore ?? null, km ?? null, foto ?? null, pin ?? null])
 }
 
 /**
- * Starea cheii unui utilaj (ținută pe utilaj, într-un useRef) — r4 (Jakarinos r3) / r6 (Jakarinos r5):
+ * Starea cheii unui utilaj (ținută pe utilaj; r9: în registrul de pe telefon, qrRegistruChei.js, cu jetoane aleatoare în locul
+ * semnăturilor) — r4 (Jakarinos r3) / r6 (Jakarinos r5):
  *   { cheie, semnatura, inZbor, nesigur, incheiata, rezultat, mesaj, trimise, alte }
  *   inZbor   = câte trimiteri cu această cheie așteaptă încă răspuns;
  *   nesigur  = ultimul răspuns a fost necunoscut (rețea / 5xx / ilizibil);

@@ -13,6 +13,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
 import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatIncheiat, eliberaCheia, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
+import { creeazaRegistruChei, stocareLocala } from './lib/qrRegistruChei.js'
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
@@ -120,7 +121,10 @@ export default function QrUtilajPage() {
   const [cantitate, setCantitate] = useState('')
   // „Rezervor șantier”: cheia cererii (o dată pe intenție, refolosită la retrimitere) — PE UTILAJ (r2): plecarea pe alt QR nu pierde cheia
   // unei trimiteri cu rezultat necunoscut; revenirea cu aceleași date o refolosește (serverul răspunde „deja”). Plus mesajul din formular.
-  const cereriRef = useRef(new Map())   // utilaj.id → { cheie, semnatura }
+  // r9 (Jakarinos r8): starea cheilor stă pe telefon (localStorage, fără PIN / nume / poză, expiră în 12 ore) — după reîncărcare sau
+  // remontare aceeași alimentare pleacă tot cu cheia ei; localStorage nefolosibil = memoria paginii (src/lib/qrRegistruChei.js)
+  const cereriRef = useRef(null)   // utilaj.id → starea cheii (qrCerere.js), cu forma unui Map
+  if (!cereriRef.current) cereriRef.current = creeazaRegistruChei({ stocare: stocareLocala() })
   const [eroareRezervor, setEroareRezervor] = useState(null)   // { text, necunoscut }
   // L24: rezultatul unei trimiteri se aplică doar dacă pagina e tot pe același utilaj (alt QR fără demontare = generație nouă)
   const generatieRef = useRef(0)
@@ -1213,7 +1217,8 @@ export default function QrUtilajPage() {
             Alimentare înregistrată!
           </div>
           <div style={{ fontSize: 14, color: '#D1FAE5', marginBottom: 20, lineHeight: 1.5 }}>
-            {result.message}
+            {/* r9: reafișat din telefon = fără mesajul serverului (conține numele șoferului, nu se păstrează pe telefon) */}
+            {result.message || (Number.isFinite(result.cantitate_litri) ? `✅ Alimentare ${result.cantitate_litri}L${result.statie ? ` din ${result.statie}` : ''}.` : '✅ Alimentare înregistrată.')}
           </div>
           {result.reafisat && (
             <div style={{ fontSize: 13, color: '#FDE68A', marginBottom: 16, lineHeight: 1.5, fontWeight: 600 }}>
@@ -1241,7 +1246,7 @@ export default function QrUtilajPage() {
             background: 'rgba(0,0,0,0.3)', borderRadius: 8, padding: 12,
             fontSize: 12, color: '#A7F3D0', marginBottom: 20, textAlign: 'left',
           }}>
-            <div>👤 Șofer: <strong style={{ color: '#fff' }}>{result.sofer_nume}</strong></div>
+            {result.sofer_nume && <div>👤 Șofer: <strong style={{ color: '#fff' }}>{result.sofer_nume}</strong></div>}
             <div>🚛 Utilaj: <strong style={{ color: '#fff' }}>{result.utilaj}</strong></div>
             <div>📍 Șantier: <strong style={{ color: '#fff' }}>{siteInfo?.denumire_qr}</strong></div>
             <div>⛽ Cantitate: <strong style={{ color: '#fff' }}>{result.cantitate_litri} L</strong></div>

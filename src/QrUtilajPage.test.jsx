@@ -33,8 +33,16 @@ let trimiteri = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; trimiteri = []; vi.restoreAllMocks() })
 
 // raspunsuri = lista răspunsurilor la qr-alimentare-submit, în ordine: { status, corp } | 'retea'
-async function monteaza(raspunsuri = []) {
+// r9: optiuni.stocare = intrările localStorage cu care pornește fereastra (o „reîncărcare” = fereastră nouă cu aceeași stocare);
+// optiuni.faraStocare = localStorage aruncă la acces (navigare privată / blocat)
+async function monteaza(raspunsuri = [], optiuni = {}) {
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true, url: 'https://erp.test/q/101' })
+  if (optiuni.faraStocare) {
+    Object.defineProperty(j.window, 'localStorage', { configurable: true, get() { throw new j.window.DOMException('blocat', 'SecurityError') } })
+  } else {
+    j.window.localStorage.clear()
+    for (const [k, v] of Object.entries(optiuni.stocare || {})) j.window.localStorage.setItem(k, v)
+  }
   const vechi = { window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -64,16 +72,24 @@ async function monteaza(raspunsuri = []) {
   const { default: QrUtilajPage } = await import('./QrUtilajPage.jsx')
   const { createRoot } = await import('react-dom/client')
   const act = React.act || (await import('react-dom/test-utils')).act
-  const root = createRoot(j.window.document.getElementById('r'))
+  let root = createRoot(j.window.document.getElementById('r'))
   // alt QR scanat fără demontarea paginii (aceeași rută /q/:id, alt id)
   const nav = { du: null }
   function Navigator() { nav.du = useNavigate(); return null }
-  await act(async () => {
-    root.render(<MemoryRouter initialEntries={['/q/101']}><Routes><Route path="/q/:id" element={<><Navigator /><QrUtilajPage /></>} /></Routes></MemoryRouter>)
-  })
+  const randeaza = async () => {
+    await act(async () => {
+      root.render(<MemoryRouter initialEntries={['/q/101']}><Routes><Route path="/q/:id" element={<><Navigator /><QrUtilajPage /></>} /></Routes></MemoryRouter>)
+    })
+  }
+  await randeaza()
   const asteapta = async () => { await act(async () => { for (let k = 0; k < 40; k++) await Promise.resolve() }) }
   await asteapta()
-  curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
+  let montat = true
+  const demonteaza = () => { if (montat) { act(() => root.unmount()); montat = false } }
+  curata.push(() => { demonteaza(); Object.assign(globalThis, vechi) })
+  // r9: remontarea paginii în ACEEAȘI fereastră (navigare în aplicație): instanță nouă a paginii, cererile vechi rămân în zbor
+  const remonteaza = async () => { demonteaza(); root = createRoot(j.window.document.getElementById('r')); montat = true; await randeaza(); await asteapta() }
+  const stocare = () => Object.fromEntries(Object.keys(j.window.localStorage).map(k => [k, j.window.localStorage.getItem(k)]))
   const d = j.window.document
   const buton = re => [...d.querySelectorAll('button')].find(b => re.test(b.textContent))
   const apasa = async re => { const b = buton(re); if (!b) throw new Error('lipsește butonul ' + re); await act(async () => { b.click() }); await asteapta() }
@@ -88,7 +104,13 @@ async function monteaza(raspunsuri = []) {
   const incarca102 = async () => { await act(async () => { elibereaza102?.() }); await asteapta() }
   const elibereazaTrimiterea = async () => { await act(async () => { amanat.elibereaza?.() }); await asteapta() }
   const elibereaza = async (i, rr) => { await act(async () => { amanat.lista[i](rr) }); await asteapta() }
-  return { d, buton, apasa, scrie, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza }
+  return { d, buton, apasa, scrie, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza, demonteaza, remonteaza, stocare }
+}
+// r9: reîncărcarea paginii = pagina veche se închide (JS-ul ei moare), una nouă pornește cu același localStorage
+async function reincarca(p, raspunsuri = []) {
+  const st = p.stocare()
+  p.demonteaza()
+  return monteaza(raspunsuri, { stocare: st })
 }
 // PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
 async function pana_la_sursa(p, santier, pin = '1234') {
@@ -447,5 +469,146 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(trimiteri[0].qr_sursa).toBe('rompetrol')
     expect('qr_cerere_id' in trimiteri[0]).toBe(false)
     expect(p.text()).toMatch(/OK_R/)
+  })
+})
+
+// r9 (Jakarinos r8, varianta B): cheile stau pe telefon — după reîncărcare / remontare aceeași alimentare pleacă tot cu cheia ei;
+// a doua alimentare doar după „+ Altă alimentare” / „Am mai alimentat o dată”. În localStorage: fără PIN, fără nume, fără poză.
+dom('pagina QR — cheile pe telefon după reîncărcare / remontare (r9)', () => {
+  const CHEIE_101 = 'gazpet.qr.rezervor.cheie.v1:101'
+  const SUCCES_NUME = { status: 200, corp: { success: true, alimentare_id: 801, sofer_nume: 'POPESCU_T', utilaj: 'UT_T_101 MARCA_T', cantitate_litri: 100,
+    statie: 'REZ_T_1', bon_mode: 'individual', bon_comun_cod: null, message: '✅ Alimentare 100L din REZ_T_1. Mulțumim, POPESCU_T!' } }
+
+  it('rețea pierdută → reîncărcare → aceleași date → ACELAȘI UUID; pe telefon nu stă PIN-ul', async () => {
+    const p = await monteaza(['retea'])
+    await formular_rezervor(p, { litri: '100', pin: '7391' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/problemă de conexiune/)
+    const k1 = trimiteri[0].qr_cerere_id
+    const st = p.stocare()
+    expect(Object.keys(st)).toEqual([CHEIE_101])
+    expect(JSON.parse(st[CHEIE_101]).cheie).toBe(k1)
+    expect(st[CHEIE_101]).not.toMatch(/7391|"pin"/)
+    const p2 = await reincarca(p, [SUCCES_NUME])
+    await formular_rezervor(p2, { litri: '100', pin: '7391' })
+    await p2.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(k1)
+    expect(p2.text()).toMatch(/Alimentare înregistrată!/)
+  })
+
+  it('cerere în zbor când pagina se reîncarcă → aceleași date: același UUID; și cu alte date tot el (serverul decide, nu o a doua alimentare)', async () => {
+    const p = await monteaza(['tine'])
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)                   // răspunsul nu mai vine (pagina se închide)
+    const k1 = trimiteri[0].qr_cerere_id
+    const p2 = await reincarca(p, [{ status: 500, corp: { error: 'x', necunoscut: true } }, 'tine'])
+    await formular_rezervor(p2, { litri: '100' })
+    await p2.apasa(/Trimite alimentarea/)
+    expect(trimiteri[1].qr_cerere_id).toBe(k1)
+    const p3 = await reincarca(p2, ['tine'])
+    await formular_rezervor(p3, { litri: '90' })
+    await p3.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(3)
+    expect(trimiteri[2].qr_cerere_id).toBe(k1)
+  })
+
+  it('succes → reîncărcare → aceleași (sau alte) date: NIMIC trimis, succesul de dinainte fără nume; doar „+ Altă alimentare” dă cheie nouă', async () => {
+    const p = await monteaza([SUCCES_NUME])
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/Mulțumim, POPESCU_T/)
+    const k1 = trimiteri[0].qr_cerere_id
+    expect(p.stocare()[CHEIE_101]).not.toMatch(/POPESCU_T|Mulțumim/)
+    const p2 = await reincarca(p)
+    await formular_rezervor(p2, { litri: '100' })
+    await p2.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(p2.text()).toMatch(/Nu s-a trimis nimic nou/)
+    expect(p2.text()).toMatch(/Alimentare 100L din REZ_T_1\./)
+    expect(p2.text()).toMatch(/Ref: #801/)
+    expect(p2.text()).not.toMatch(/POPESCU_T|Șofer:/)
+    const p3 = await reincarca(p2)
+    await formular_rezervor(p3, { litri: '60' })
+    await p3.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(p3.text()).toMatch(/Ref: #801/)
+    await p3.apasa(/Altă alimentare/)
+    await formular_rezervor(p3, { litri: '60' })
+    await p3.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toMatch(RE_UUID)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(k1)
+  })
+
+  it('remontare (fără reîncărcare) cât cererea e în zbor; succesul ajunge la pagina veche → pagina nouă nu trimite a doua oară', async () => {
+    const p = await monteaza(['tine'])
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    await p.remonteaza()
+    await p.elibereaza(0, { status: 200, corp: { success: true, alimentare_id: 802, message: 'OK_802', cantitate_litri: 100 } })
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(p.text()).toMatch(/Nu s-a trimis nimic nou/)
+    expect(p.text()).toMatch(/Ref: #802/)
+  })
+
+  it('CERERE_ALTA → reîncărcare: panoul revine, butonul oprit, nimic trimis; „Am mai alimentat o dată” → abia atunci K2', async () => {
+    const p = await monteaza([{ status: 409, corp: { error: 'MSG_ALTA', cod: 'CERERE_ALTA' } }])
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/Nimic nou trimis|alimentarea de 100 L/)
+    const k1 = trimiteri[0].qr_cerere_id
+    const p2 = await reincarca(p)
+    await formular_rezervor(p2, { litri: '100' })
+    await p2.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(p2.text()).toMatch(/Nimic nou trimis/)
+    expect(p2.text()).toMatch(/alimentarea de 100 L/)
+    expect(p2.buton(/Alege mai sus ce faci/)?.disabled).toBe(true)
+    await p2.apasa(/înregistrez ÎNCĂ o alimentare/)
+    await p2.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(k1)
+  })
+
+  it('intrare expirată (peste 12 ore) → cheie nouă; sub 12 ore → tot cheia veche (nimic trimis)', async () => {
+    const K = '22222222-2222-4222-8222-222222222222'
+    const intrare = ora => JSON.stringify({ v: 1, utilaj: '101', sursa: 'oscar', cheie: K, semnatura: null, inZbor: 0, nesigur: false, incheiata: true,
+      rezultat: { success: true, alimentare_id: 803, cantitate_litri: 100 }, mesaj: null, trimise: {}, alte: [], creat: ora, ora })
+    const p = await monteaza([], { stocare: { [CHEIE_101]: intrare(Date.now() - 11 * 3600_000) } })
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(0)
+    expect(p.text()).toMatch(/Ref: #803/)
+    p.demonteaza()
+    const p2 = await monteaza([], { stocare: { [CHEIE_101]: intrare(Date.now() - 12 * 3600_000 - 60_000) } })
+    await formular_rezervor(p2, { litri: '100' })
+    await p2.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
+    expect(trimiteri[0].qr_cerere_id).not.toBe(K)
+  })
+
+  it('intrare coruptă pe telefon → ignorată (ca înainte), fără erori; trimiterea merge cu cheie nouă', async () => {
+    const p = await monteaza([], { stocare: { [CHEIE_101]: '{stricat' } })
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
+    expect(p.text()).toMatch(/Alimentare înregistrată!/)
+    expect(JSON.parse(p.stocare()[CHEIE_101]).cheie).toBe(trimiteri[0].qr_cerere_id)
+  })
+
+  it('localStorage blocat → pagina merge ca înainte (memoria paginii): retrimiterea după rețea pierdută = aceeași cheie, fără erori', async () => {
+    const p = await monteaza(['retea'], { faraStocare: true })
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/problemă de conexiune/)
+    await p.apasa(/Trimite din nou/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/Alimentare înregistrată!/)
   })
 })
