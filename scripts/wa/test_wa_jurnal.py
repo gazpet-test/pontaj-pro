@@ -266,6 +266,8 @@ class Apeluri(unittest.TestCase):
         self.assertEqual(J.clasifica_rezultat_trimitere("SENT_PENDING (fara bifa dupa 60s)", True), "incert")
         self.assertEqual(J.clasifica_rezultat_trimitere("", True), "incert")
         self.assertEqual(J.clasifica_rezultat_trimitere(None, True), "incert")
+        self.assertEqual(J.clasifica_rezultat_trimitere(123, True), "incert")
+        self.assertEqual(J.clasifica_rezultat_trimitere(["SENT_OK"], True), "incert")
         self.assertEqual(J.clasifica_rezultat_trimitere("ceva neasteptat", False), "incert")
 
 
@@ -374,21 +376,35 @@ class Protocol(unittest.TestCase):
         self.assertEqual((r["rezultat"], r["pas"], r["enter_apasat"]), ("incert", "enter", True)); self.assertEqual(self.enter, 1); self.assertEqual(chemat, [])
         self.assertEqual(b.marcari(), ["dry_run_ok", "expediere", "incert"])
 
-    def test_confirmare_lipsa_sau_cod_necunoscut(self):
+    def test_confirmare_lipsa_invalida_sau_cod_necunoscut(self):
         def nu_vine(): raise TimeoutError("fara bifa")
-        for conf, asteptat in ((nu_vine, "incert"), (lambda: ("SENT_PENDING", None, None), "incert"), (lambda: ("ABORT_SEND_FAILED_UNKNOWN", None, None), "incert"),
-                               (lambda: ("ABORT_SEND_FAILED (semn rosu)", None, None), "failed")):
-            b = FakeBaza(pe_functie={"wa.srv_trimitere_preia": [self._preia()], "wa.srv_trimitere_marcheaza": [{"ok": True, "stare": "dry_run_ok"}, {"ok": True, "stare": "expediere"}, {"ok": True}]})
+        cazuri = ((nu_vine, "incert"), (lambda: ("SENT_PENDING", None, None), "incert"), (lambda: ("ABORT_SEND_FAILED_UNKNOWN", None, None), "incert"),
+                  (lambda: ("ABORT_SEND_FAILED (semn rosu)", None, None), "failed"),
+                  # forma invalida a confirmarii (r2 P2-1): cod numeric, None, obiect, tuplu scurt, ora / cheie de alt tip → incert, marcat, fara exceptie
+                  (lambda: (123, None, None), "incert"), (lambda: (None, None, None), "incert"), (lambda: "SENT_OK", "incert"), (lambda: ("SENT_OK", None), "incert"),
+                  (lambda: ("SENT_OK", 5, None), "incert"), (lambda: ("SENT_OK", None, ["x"]), "incert"), (lambda: None, "incert"))
+        for conf, asteptat in cazuri:
+            b = FakeBaza(pe_functie={"wa.srv_trimitere_preia": [self._preia()], "wa.srv_trimitere_marcheaza": [{"ok": True, "stare": "dry_run_ok"}, {"ok": True, "stare": "expediere"}, {"ok": True, "stare": asteptat}]})
             r = self._ruleaza(b, confirmare=conf)
-            self.assertEqual(r["rezultat"], asteptat); self.assertEqual(self.enter, 1); self.assertEqual(b.marcari()[-1], asteptat)
+            self.assertEqual((r["rezultat"], r["constatat"], r["marcare"]), (asteptat, asteptat, "SALVATA")); self.assertEqual(self.enter, 1); self.assertEqual(b.marcari()[-1], asteptat)
             self.assertEqual(b.apeluri[-1][1][4:], [(None, "ts"), (None, "text")])      # ora / cheia sursei doar la sent
 
-    def test_marcarea_sent_esuata_ramane_incert_fara_reincercare(self):
-        for r_fin in (J.EroareBaza("conexiune"), {"ok": False, "cod": "GENERATIE_VECHE"}):
-            b = FakeBaza(pe_functie={"wa.srv_trimitere_preia": [self._preia()], "wa.srv_trimitere_marcheaza": [{"ok": True, "stare": "dry_run_ok"}, {"ok": True, "stare": "expediere"}, r_fin]})
-            r = self._ruleaza(b)
-            self.assertEqual((r["rezultat"], r["marcare"]), ("incert", "NESALVATA")); self.assertEqual(self.enter, 1)
-            self.assertEqual(b.marcari(), ["dry_run_ok", "expediere", "sent"])          # o singura incercare de marcare, fara alt Enter
+    def test_marcarea_finala_esuata_e_raportata_consecvent(self):
+        # pentru FIECARE constatare finala (sent / failed / incert): marcarea esuata (exceptie, refuz, raspuns fara stare / cu alta stare) → rezultat incert,
+        # constatarea pastrata separat, marcare NESALVATA, o singura incercare, fara alt Enter (r2 P2-1)
+        conf = {"sent": lambda: ("SENT_OK", "2026-12-07T08:00:00Z", "true_x@c.us_AB12CD"), "failed": lambda: ("ABORT_SEND_FAILED", None, None), "incert": lambda: ("SENT_PENDING", None, None)}
+        for constatat, fn in conf.items():
+            for r_fin in (J.EroareBaza("conexiune"), {"ok": False, "cod": "GENERATIE_VECHE"}, {"ok": True}, {"ok": True, "stare": "expediere"}, None):
+                b = FakeBaza(pe_functie={"wa.srv_trimitere_preia": [self._preia()], "wa.srv_trimitere_marcheaza": [{"ok": True, "stare": "dry_run_ok"}, {"ok": True, "stare": "expediere"}, r_fin]})
+                r = self._ruleaza(b, confirmare=fn)
+                self.assertEqual((r["rezultat"], r["constatat"], r["marcare"]), ("incert", constatat, "NESALVATA"), (constatat, r_fin)); self.assertEqual(self.enter, 1)
+                self.assertEqual(b.marcari(), ["dry_run_ok", "expediere", constatat])   # o singura incercare de marcare
+
+    def test_ciorna_cu_cod_necunoscut_e_failed_inainte_de_enter(self):
+        for cod in (None, 123, "ceva", "", "DRY_RUN_OKAY"):
+            b = FakeBaza(pe_functie={"wa.srv_trimitere_preia": [self._preia()]})
+            self._fara_enter(b, "ciorna", ciorna=lambda p, c=cod: c)
+            self.assertEqual(b.marcari(), ["failed"])
 
 
 class Cli(unittest.TestCase):

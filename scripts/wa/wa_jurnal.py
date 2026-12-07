@@ -353,7 +353,7 @@ def clasifica_rezultat_trimitere(cod_script, dupa_enter):
     """Codul scriptului de trimitere (wa_send) -> starea de marcat. Inainte de Enter: ABORT_* / REFUZ_* = 'failed' (nimic n-a plecat), DRY_RUN_OK = 'dry_run_ok'.
     Dupa Enter (dupa_enter=True): SENT_OK = 'sent'; ABORT_SEND_FAILED (semnul rosu al WhatsApp, token exact) = 'failed'; ORICE altceva (SENT_PENDING, coduri
     asemanatoare necunoscute, timeout, exceptie) = 'incert' (L05)."""
-    cod = (cod_script or "").strip()
+    cod = cod_script.strip() if isinstance(cod_script, str) else ""      # alt tip (None, numar, obiect) = cod necunoscut
     if dupa_enter:
         if _token(cod, "SENT_OK"): return "sent"
         if _token(cod, "ABORT_SEND_FAILED"): return "failed"
@@ -404,8 +404,10 @@ def trimite_protocol(baza, cheie, cont, contact_id, fir_id, text, executor, cior
         return oprit("ciorna", None, f"exceptie: {type(e).__name__}")
     stare = clasifica_rezultat_trimitere(cod, False)
     if stare != "dry_run_ok":
-        m, err = bd(trimitere_marcheaza, baza, cheie, gen, stare, cod)
-        return oprit("ciorna", m, err or f"codul ciornei: {str(cod)[:120]}")
+        # inainte de Enter nimic n-a plecat: orice cod diferit de DRY_RUN_OK (ABORT_* / REFUZ_* / necunoscut / alt tip) = failed determinist
+        cod_txt = cod.strip()[:300] if isinstance(cod, str) and cod.strip() else "ABORT_COD_CIORNA_NECUNOSCUT"
+        m, err = bd(trimitere_marcheaza, baza, cheie, gen, "failed", cod_txt)
+        return oprit("ciorna", m, err or f"codul ciornei: {cod_txt[:120]}")
     m, err = bd(trimitere_marcheaza, baza, cheie, gen, "dry_run_ok", cod)
     if err or not _e_ok(m): return oprit("dry_run_ok", m, err)
     m, err = bd(trimitere_marcheaza, baza, cheie, gen, "expediere", None)
@@ -415,19 +417,27 @@ def trimite_protocol(baza, cheie, cont, contact_id, fir_id, text, executor, cior
         apasa_enter()
     except Exception as e:
         m, err = bd(trimitere_marcheaza, baza, cheie, gen, "incert", f"EXCEPTIE_LA_ENTER ({type(e).__name__})")
-        r = {"rezultat": "incert", "pas": "enter", "enter_apasat": True, "detalii": f"exceptie la Enter: {type(e).__name__}", "marcare": "SALVATA" if _e_ok(m) else "NESALVATA"}
+        r = {"rezultat": "incert", "constatat": "incert", "pas": "enter", "enter_apasat": True, "detalii": f"exceptie la Enter: {type(e).__name__}",
+             "marcare": "SALVATA" if (not err and _e_ok(m) and m.get("stare") == "incert") else "NESALVATA"}
         log(json.dumps(r, ensure_ascii=False)); return r
+    # confirmarea: forma (cod text, ora / cheia sursei text sau None) validata in blocul protejat; orice abatere = incert (L05)
     try:
-        cod, ora, cheie_sursa = confirmare()
+        conf = confirmare()
+        if not isinstance(conf, (tuple, list)) or len(conf) != 3: raise TypeError("confirmarea nu e (cod, ora, cheie_sursa)")
+        cod, ora, cheie_sursa = conf
+        if not isinstance(cod, str): raise TypeError("codul confirmarii nu e text")
+        if (ora is not None and not isinstance(ora, str)) or (cheie_sursa is not None and not isinstance(cheie_sursa, str)): raise TypeError("ora / cheia sursei nu sunt text")
+        stare = clasifica_rezultat_trimitere(cod, True)
     except Exception as e:
-        cod, ora, cheie_sursa = f"EXCEPTIE_LA_CONFIRMARE ({type(e).__name__})", None, None
-    stare = clasifica_rezultat_trimitere(cod, True)
+        cod, ora, cheie_sursa, stare = f"CONFIRMARE_INVALIDA ({type(e).__name__})", None, None, "incert"
     m, err = bd(trimitere_marcheaza, baza, cheie, gen, stare, cod, ora if stare == "sent" else None, cheie_sursa if stare == "sent" else None)
-    r = {"rezultat": stare, "pas": "confirmare", "enter_apasat": True, "cod": str(cod)[:120], "marcare": "SALVATA" if (not err and _e_ok(m)) else "NESALVATA"}
-    if r["marcare"] == "NESALVATA":
-        # BD ramane in 'expediere': lacatul expira -> incert (maturarea colectorului); owner-ul verifica. NU se reapasa nimic.
+    salvata = not err and _e_ok(m) and m.get("stare") == stare
+    r = {"rezultat": stare, "constatat": stare, "pas": "confirmare", "enter_apasat": True, "cod": str(cod)[:120], "marcare": "SALVATA" if salvata else "NESALVATA"}
+    if not salvata:
+        # starea din BD NU e cea constatata (ramane 'expediere': lacatul expira -> incert la maturarea colectorului; owner-ul verifica conversatia).
+        # Raportul e consecvent pentru ORICE constatare (sent / failed / incert): rezultat = incert, constatarea separat. NU se reapasa nimic.
+        r["rezultat"] = "incert"
         r["detalii"] = err or ("raspuns: " + json.dumps(m, ensure_ascii=False)[:200])
-        if stare == "sent": r["rezultat"] = "incert"
     log(json.dumps(r, ensure_ascii=False)); return r
 
 

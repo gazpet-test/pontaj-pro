@@ -10,7 +10,9 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
 - `wa_colector.py` — colectorul: la fiecare trecere mătură lacătele expirate în `expediere` (devin `incert`), ia lista albă (`wa.srv_lista_alba`), deschide fiecare
   conversație (după număr; verifică titlul antetului: eticheta exactă sau numărul canonic COMPLET), citește ultimele N mesaje (fereastră suprapusă), le scrie
   într-un lot (deduplicare în BD), apoi — DOAR după persistare — salvează reperul (`wa.srv_colectare_stare`) și verifică răspunsul.
+- `wa_extrage_rand.js` — extractorul rulat în browser pe toate rândurile conversației (un obiect pe rând, eroarea unui rând = `{eroare}`; textul fidel, pe părți).
 - `test_wa_jurnal.py`, `test_wa_colector.py` — fără BD, fără WhatsApp: `python -m unittest discover -s scripts/wa -p "test_*.py"`.
+- `test_wa_extrage_rand.mjs` — extractorul pe un DOM SINTETIC (jsdom) + clasificarea Python cap-coadă: `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`.
 - `scripts/pglite/test_wa_jurnal_sql.mjs` — execută în PGlite SQL-ul pe care modulul îl dă lui psql (valori grele, 1 MB, lot de 500, injecție, NUL).
 
 ## Conexiunea (fără secrete în repo)
@@ -22,6 +24,10 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   n-are drepturi pe tabele: doar `EXECUTE` pe `wa.srv_*`.
 - Browserul (doar colectorul): `WA_CDP_OWNER` / `WA_CDP_ASISTENT` = portul CDP (loopback) al Edge-ului fiecărui cont. Fără valori implicite: un cont fără port e
   sărit și semnalat (`FARA_CITITOR`).
+- Exclusivitatea tab-ului (colectorul): `WA_LACAT_TAB_DIR` = dosar local; colectorul ia `wa_tab_<cont>.lock` (creare exclusivă) pe toată trecerea și sare
+  contul dacă lacătul e ocupat (`TAB_OCUPAT`); un lacăt rămas de la un proces mort NU se sparge automat. Uneltele de trimitere / citire care folosesc
+  ACELAȘI tab trebuie să ia același lacăt (de integrat de coordonator în scripturile de pe server). Independent de lacăt, colectorul verifică titlul antetului
+  înainte și după fiecare instantaneu și respinge citirea dacă vreun id de mesaj arată altă conversație (`<numar>@c.us`).
 - Registrul intențiilor (doar trimiterea): `WA_REGISTRU_INTENTII` = un dosar LOCAL pe server, în afara repo-ului (ex. `C:\Users\Public\paw-data\wa_intentii`).
 
 ## Protocolul trimiterii (ce adaugă scriptul de trimitere existent)
@@ -58,11 +64,14 @@ traduce cu `wa_jurnal.cont_din_wa_cont` (owner / asistent).
 python -I -X utf8 scripts/wa/wa_colector.py --o-data [--n 40] [--doar-cont asistent]     # o trecere (Task Scheduler, la 5–10 minute)
 python -I -X utf8 scripts/wa/wa_colector.py --interval 300                                 # buclă
 ```
-Ieșirea: o linie JSON pe conversație (numărători, coduri; **niciodată textul mesajelor**). Pe fiecare conversație: `ok` = mesajele persistate și progresul
-confirmat de BD (`progres`: `SALVAT` / `REPER_VECHI` = alt colector a mers mai departe / `NESALVAT: …`); `complet` = fără rânduri nepersistabile, fără erori de
-citire, fără trunchieri, reperul anterior găsit; numărătorile pe categorii (`persistabile`, `nemesaj`, `fara_ora`, `cheie_invalida`, `eroare_dom`, plus
-`trunchiate`, `dubluri`) au suma = rândurile citite. O eroare de citire / recitire nu oprește trecerea și nu mută reperul; `gol_nesemnalat` = golul n-a putut
-fi scris în BD. Pornirea pe server, parola rolului și programarea sunt pașii coordonatorului, după aplicarea migrării. Efect secundar cunoscut: deschiderea
+Ieșirea: o linie JSON pe conversație (numărători, coduri; **niciodată textul mesajelor**) și un rezumat al trecerii. Codul procesului (`--o-data`, pentru
+Task Scheduler): `0` = lista albă citită și toate conversațiile ok; `1` = cel puțin o conversație eșuată sau un gol nesemnalat; `2` = configurare; `3` = BD /
+lista albă ilizibilă (NU „zero conversații”). Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
+`REPER_VECHI` = alt colector a mers mai departe / `NESALVAT: …`); `complet` = nimic nepersistabil / trunchiat / compus, citire continuă, reperul anterior găsit;
+numărătorile pe categorii (`persistabile`, `nemesaj` = rând de sistem recunoscut POZITIV — dată, criptare, „mesaje necitite” —, `nerecunoscut`, `fara_ora`,
+`cheie_invalida`, `straina`, `eroare_dom`, plus `trunchiate`, `compuse`, `dubluri`) au suma = rândurile citite. Zero rânduri NU confirmă o conversație goală
+(`ZERO_RANDURI`). Derularea acumulează rândurile după cheie (DOM virtualizat); un instantaneu fără nicio cheie comună = citire incompletă; recitirea pentru gol
+se îmbină cu prima citire. O eroare de citire / recitire nu oprește trecerea și nu mută reperul; `gol_nesemnalat` = golul n-a putut fi scris în BD. Pornirea pe server, parola rolului și programarea sunt pașii coordonatorului, după aplicarea migrării. Efect secundar cunoscut: deschiderea
 conversației marchează mesajele ca citite în WhatsApp. Selectoarele DOM (`#main header span[dir='auto']`, `[role='row']`, `data-pre-plain-text`) NU sunt
 validate pe WhatsApp real în acest PR: prima pornire pe server se face cu `--o-data` pe o singură conversație de test, cu ieșirea verificată de om.
 
