@@ -153,7 +153,7 @@ function intrareValida(v, carteId, docId) {
   const aPozitiei = (c) => typeof c === 'string' && c.startsWith(`carte-${carteId}/`)
   return !!v && typeof v === 'object' && typeof v.cale === 'string' && v.cale.startsWith(`carte-${carteId}/${docId}_`) && ['upload', 'rand', 'curatenie', 'orfan'].includes(v.faza)
     && Number.isFinite(v.la) && Number.isInteger(v.docId) && v.docId === Number(docId) && (v.vechi == null || aPozitiei(v.vechi))
-    && (v.sha == null || /^[0-9a-f]{64}$/.test(v.sha))
+    && (v.sha == null || /^[0-9a-f]{64}$/.test(v.sha)) && (v.asteptat == null || typeof v.asteptat === 'string')
 }
 
 // SHA-256 (hex) al conținutului; null dacă browserul nu îl poate calcula (atunci nu există reluare pe aceeași cale, doar cale nouă)
@@ -166,9 +166,11 @@ export async function amprentaSha256(fisier) {
 
 /**
  * Reconciliază intrările din registru ale unei cărți (docId = null) sau ale unei poziții, după regula de mai sus. Întoarce { reluare: {cheie, cale} | null, ramase }.
- * `reluare` = intrare a ACESTUI tab, fără cerere în zbor, în faza 'upload', pe aceeași poziție, cu ACELAȘI SHA-256 → încărcarea continuă pe aceeași cale.
+ * `reluare` = intrare a ACESTUI tab, fără cerere în zbor, în faza 'upload', pe aceeași poziție, cu ACELAȘI SHA-256 ȘI același context CAS (`asteptat` = fișierul
+ * pe care UPDATE-ul îl cere pe rând) → încărcarea continuă pe aceeași cale, cu intrarea NESCHIMBATĂ. Contextul unei căi e imuabil: dovada de ștergere a altui tab
+ * (rândul ≠ `vechi`) rămâne adevărată pentru orice UPDATE viitor pe acea cale. Context schimbat = cale nouă.
  */
-export async function reconciliazaRegistru(sb, { carteId, docId = null, registru, sha = null, acum = Date.now() }) {
+export async function reconciliazaRegistru(sb, { carteId, docId = null, registru, sha = null, asteptat, acum = Date.now() }) {
   let ramase = 0, reluare = null
   for (const { cheie, valoare: v } of registru.lista(carteId, docId)) {
     const poz = Number(cheie.slice(PREFIX_REGISTRU.length).split(':')[1])   // cheia = ctc_incarcare:<carte>:<poziție>:<cheie aleatoare>
@@ -182,7 +184,8 @@ export async function reconciliazaRegistru(sb, { carteId, docId = null, registru
       if (await scoate(sb, v.vechi)) registru.sterge(cheie); else ramase++
       continue
     }
-    if (!reluare && v.faza === 'upload' && v.tab === TAB_ID && sha && v.sha === sha && v.docId === Number(docId)) { reluare = { cheie, cale: v.cale }; continue }
+    if (!reluare && v.faza === 'upload' && v.tab === TAB_ID && sha && v.sha === sha && v.docId === Number(docId)
+      && asteptat !== undefined && Object.prototype.hasOwnProperty.call(v, 'asteptat') && v.asteptat === asteptat) { reluare = { cheie, cale: v.cale, valoare: v }; continue }
     let res
     try { res = await sb.from('ctc_documente_carte').select('id, fisier_path').eq('id', v.docId).eq('carte_id', carteId) } catch (e) { res = { error: e } }
     if (res?.error || !Array.isArray(res?.data) || res.data.length !== 1) { ramase++; continue }   // necitit / nevăzut (drepturi) ≠ șters: fără dovadă
@@ -222,12 +225,15 @@ export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, pro
   // 0) încărcările anterioare cu rezultat necunoscut pe această poziție: reconciliate întâi; același fișier = continuat pe aceeași cale
   let rec
   const sha = await amprentaSha256(fisier)
-  try { rec = await reconciliazaRegistru(sb, { carteId, docId: doc.id, registru, sha, acum: acum.getTime() }) } catch (e) {
+  const asteptat = doc.fisier_path ?? null   // contextul CAS al căii: fișierul pe care UPDATE-ul îl cere pe rând
+  try { rec = await reconciliazaRegistru(sb, { carteId, docId: doc.id, registru, sha, asteptat, acum: acum.getTime() }) } catch (e) {
     throw new Error('Nu pot citi evidența încărcărilor din acest browser (' + mesaj(e) + '): nu am încărcat nimic.')
   }
   const cheie = rec.reluare ? rec.reluare.cheie : registru.cheie(carteId, doc.id, unic)
   const cale = rec.reluare ? rec.reluare.cale : caleIncarcare(carteId, doc.id, fisier.name, acum.getTime(), unic)
-  const intrare = { cale, docId: doc.id, nume: fisier.name, marime: fisier.size, sha, vechi: esteProprie(doc) ? doc.fisier_path : null, faza: 'upload', la: acum.getTime(), tab: TAB_ID }
+  // reluare = intrarea veche NESCHIMBATĂ (cale, context CAS, fișier vechi, momentul); altfel o intrare nouă, cu contextul fixat acum
+  const intrare = rec.reluare ? { ...rec.reluare.valoare, faza: 'upload', tab: TAB_ID }
+    : { cale, docId: doc.id, nume: fisier.name, marime: fisier.size, sha, asteptat, vechi: esteProprie(doc) ? doc.fisier_path : null, faza: 'upload', la: acum.getTime(), tab: TAB_ID }
   if (!esteValid()) throw abandon('Încărcarea a fost oprită (fereastra s-a închis): nu s-a scris nimic.')
   try { registru.scrie(cheie, intrare) } catch (e) { throw new Error('Nu pot ține evidența încărcării în acest browser (' + mesaj(e) + '): nu am încărcat nimic.') }
   inZbor.add(cheie)
@@ -259,7 +265,7 @@ export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, pro
     }).eq('id', doc.id).eq('carte_id', carteId).eq('status', doc.status).eq('fisier_bucket', doc.fisier_bucket || BUCKET_CTC)
       .eq('denumire_document', doc.denumire_document)
     q = doc.tronson == null ? q.is('tronson', null) : q.eq('tronson', doc.tronson)
-    q = doc.fisier_path ? q.eq('fisier_path', doc.fisier_path) : q.is('fisier_path', null)
+    q = intrare.asteptat ? q.eq('fisier_path', intrare.asteptat) : q.is('fisier_path', null)   // = contextul fixat în intrare (= doc.fisier_path)
     let res
     try { res = await q.select() } catch (e) { res = { data: null, error: { message: mesaj(e) }, status: 0 } }
     if (res.error) {

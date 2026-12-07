@@ -2,11 +2,11 @@
 // Scenariile: rețeaua („Failed to fetch”) se reîncearcă o dată pe ACEEAȘI cale (fără dublarea fișierului), cu mesaj clar în română; refuzul serverului
 // (fără drept) nu se reîncearcă și nu scrie poziția; înlocuirea scrie rândul cu CAS și scoate fișierul vechi DOAR după rândul confirmat; adăugarea pe alt
 // tronson / probă merge pe poziția goală existentă sau creează poziția soră; mai multe fișiere = un singur document cu suma paginilor, numărat corect în borderou.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   felEroareStorage, urcaFisier, incarcaPePozitie, tintaAdaugare, unitatiSora, creeazaPozitieSora, verificaSelectie, mutaInLista, scoateDinLista,
   numeDocumentLipit, ceriAlegere, caleIncarcare, MESAJ_RETEA, MESAJ_FARA_DREPT, MAX_PAGINI_LIPITE,
-  registruLocal, reconciliazaRegistru, incarcaDocument, EXPIRARE_INTRARE_MS,
+  registruLocal, reconciliazaRegistru, incarcaDocument, EXPIRARE_INTRARE_MS, TAB_ID,
 } from './ctcIncarcare.js'
 import { lipesteFisiere } from './ctcLipirePdf.js'
 import { calculeazaBorderou, numeProba } from './ctcUtil.js'
@@ -290,6 +290,53 @@ describe('registrul local: reluarea și curățenia fără legături rupte', () 
     const r1 = await p1
     expect(sb.jurnal.upload.map(u => u.cale)[1]).not.toBe(r1.row.fisier_path)
     expect(sb.obiecte.has(r1.row.fisier_path)).toBe(true)              // fișierul primei, atașat, n-a fost șters de a doua
+  })
+  it('runda 3 (două taburi): reluarea după ce poziția s-a schimbat NU refolosește calea → reconcilierea întârziată a celuilalt tab nu rupe legătura', async () => {
+    // tabul B = altă instanță a modulului (alt TAB_ID, alt „în zbor”), pe același registru local
+    vi.resetModules()
+    const tabB = await import('./ctcIncarcare.js?tabB')
+    const st = storageFals()
+    const regA = registruLocal(st), regB = tabB.registruLocal(st)
+    expect(tabB.TAB_ID).not.toBe(TAB_ID)                               // instanță separată = alt tab
+    const B = 'carte-2/7_5_b_alt.pdf'
+    // 1) tabul A: încărcare cu rezultat necunoscut (fișierul P ajunge, răspunsurile se pierd), poziția pe fișierul vechi propriu
+    const sbA = clientFals({ upload: [{ ajuns: RETEA }, RETEA, null], randuri: randPe(DOC_PLIN.fisier_path) })
+    await incarcaPePozitie(sbA, baza(regA, { doc: DOC_PLIN, unic: 'u1' })).catch(() => {})
+    const P = sbA.jurnal.upload[0].cale
+    // 2) poziția e înlocuită între timp (altă sesiune) cu B
+    const rand = { id: 7, carte_id: 2, fisier_path: B }
+    // 3) tabul B începe reconcilierea; citirea rândului întârzie
+    let elibereazaCitirea
+    const sbB = clientFals({ randuri: [] })
+    sbB.obiecte = sbA.obiecte
+    const sbBlent = { ...sbB, storage: sbA.storage, from: () => {
+      const q = { select: () => q, eq: () => q, then: (a, b) => new Promise(res => { elibereazaCitirea = () => res({ data: [{ ...rand }], error: null, status: 200 }) }).then(a, b) }
+      return q
+    } }
+    const recB = tabB.reconciliazaRegistru(sbBlent, { carteId: 2, registru: regB })
+    await new Promise(r => setTimeout(r, 0))
+    // 4) tabul A reia ACELAȘI conținut, cu ecranul recitit (poziția pe B); UPDATE-ul cu CAS pe B reușește
+    const sbA2 = clientFals({ randuri: [rand], update: (patch) => { rand.fisier_path = patch.fisier_path; return { data: [{ ...rand }], error: null, status: 200 } } })
+    sbA2.obiecte = sbA.obiecte
+    const r = await incarcaPePozitie({ ...sbA2, storage: sbA.storage }, baza(regA, { doc: { ...DOC_PLIN, fisier_path: B, fisier_nume: 'alt.pdf' }, unic: 'u2' }))
+    // 5) citirea întârziată a tabului B: vede rândul (acum pe calea nouă a lui A) — dovada lui B privește doar P, care nu mai e folosită
+    elibereazaCitirea()
+    await recB
+    expect(r.row.fisier_path).not.toBe(P)                              // context CAS schimbat (A → B) = cale nouă
+    expect(sbA.obiecte.has(r.row.fisier_path)).toBe(true)              // rândul confirmat are obiectul (nicio legătură ruptă)
+    expect(sbA.jurnal.remove).toContain(P)                             // P (dovedit neatașabil: rândul ≠ fișierul vechi cerut de CAS) s-a scos
+    vi.resetModules()
+  })
+  it('reluarea păstrează intrarea NESCHIMBATĂ (contextul CAS, fișierul vechi, momentul)', async () => {
+    const st = storageFals(), registru = registruLocal(st)
+    const sb = clientFals({ upload: [{ ajuns: RETEA }, RETEA, null], update: () => ({ data: null, error: { message: 'Failed to fetch' }, status: 0 }) })
+    await incarcaPePozitie(sb, baza(registru, { doc: DOC_PLIN, unic: 'u1' })).catch(() => {})
+    const [{ cheie, valoare: v1 }] = registru.lista(2, 7)
+    await incarcaPePozitie(sb, baza(registru, { doc: DOC_PLIN, unic: 'u2', acum: new Date(ACUM.getTime() + 60000) })).catch(() => {})
+    const l = registru.lista(2, 7)
+    expect(l.map(x => x.cheie)).toEqual([cheie])
+    expect(l[0].valoare).toEqual({ ...v1, faza: 'rand' })
+    expect(sb.jurnal.update.map(u => u.filtre.find(f => f[0] === 'fisier_path'))).toEqual([['fisier_path', 'eq', DOC_PLIN.fisier_path]])
   })
   it('alt tab: intrarea în faza „rând” cu poziția încă pe fișierul vechi = fără dovadă, nimic șters; poziția goală = idem, chiar după expirare (doar intrarea se uită)', async () => {
     const st = storageFals(), registru = registruLocal(st)
