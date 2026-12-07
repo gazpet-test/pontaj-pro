@@ -11,7 +11,8 @@
 //     nu se poate dubla); „există deja” la reîncercare = prima încercare a ajuns (verificat pe mărime). Rândul poziției se scrie cu CAS pe starea citită
 //     (L01): 0 rânduri = altă sesiune a schimbat poziția → fișierul nou se scoate; rezultat necunoscut (rețea / 5xx) = nu se șterge nimic, se recitește.
 //   * Registrul local al încărcărilor (L04 / L05): fiecare încărcare începută e notată în browser înainte de primul apel; un rezultat necunoscut se
-//     reconciliază la reluare (același fișier = aceeași cale) și la deschiderea cărții (fișierele rămase neatașate se scot din Storage).
+//     reconciliază la reluare (același conținut, SHA-256 = aceeași cale) și la deschiderea cărții; un fișier se scoate din Storage DOAR cu dovada că
+//     nicio scriere întârziată nu-l mai poate atașa (fără dovadă rămâne: orfan inofensiv, nu legătură ruptă).
 // ════════════════════════════════════════════════════════════════
 import { MAX_BYTES, slugFisier, etichetaTronson } from './ctcUtil.js'
 
@@ -112,12 +113,17 @@ async function scoate(sb, cale) {
 
 // ─── Registrul local al încărcărilor (L04 / L05) ───
 // O încărcare ÎNCEPUTĂ se notează în browser (localStorage) ÎNAINTE de primul apel, câte o intrare pe cheia ei aleatoare (nu o listă comună): calea
-// fișierului, fișierul vechi propriu al poziției, faza ('upload' = rândul poziției NU s-a trimis încă; 'rand' = s-a trimis, rezultat posibil necunoscut).
-// Intrarea iese doar la rezultat dovedit (rândul confirmat / refuz cert fără nimic pe server / fișierul nou scos). Un rezultat necunoscut lasă intrarea:
-// reluarea pe aceeași poziție o reconciliază ÎNAINTE de o cale nouă (același fișier = aceeași cale, fără al doilea obiect), iar deschiderea cărții le
-// curăță pe cele vechi (fișierele niciodată atașate se scot din Storage; cele atașate își scot fișierul vechi). Intrările mai noi de PRAG_INTRARE_MS
-// ale altui tab (sau încă în zbor) nu se ating: o cerere a lor poate fi încă pe drum.
-export const PRAG_INTRARE_MS = 2 * 60 * 1000
+// fișierului, amprenta SHA-256 a conținutului, fișierul vechi propriu al poziției (= valoarea `fisier_path` pe care o cere CAS-ul rândului), faza
+// ('upload' = rândul NU s-a trimis încă de tabul ei; 'rand' = s-a trimis, rezultat posibil necunoscut; 'curatenie' = rândul confirmat, a rămas de scos
+// fișierul vechi; 'orfan' = propria cerere s-a încheiat cert fără rând, a rămas de scos fișierul nou). Intrarea iese doar la rezultat dovedit.
+// Regula de ștergere (fără praguri de timp): un fișier încărcat se scoate din Storage DOAR cu dovada că nicio scriere întârziată nu-l mai poate atașa:
+//   * propria cerere s-a încheiat cert (refuz 4xx, conflict 0 rânduri, abandon înainte de trimiterea rândului) — în tabul care a făcut-o; SAU
+//   * rândul poziției, citit acum, are pe el ALT fișier decât cel vechi propriu cerut de CAS: căile proprii sunt unice și nu se mai scriu niciodată
+//     înapoi, deci UPDATE-ul întârziat (CAS pe `fisier_path` = cel vechi) nu mai poate potrivi rândul.
+// Fără dovadă (ex. poziția era goală: „fără fișier” poate reveni), obiectul RĂMÂNE în Storage (orfan inofensiv, nu legătură ruptă); intrarea se uită
+// după EXPIRARE_INTRARE_MS. Intrările cu cerere în zbor în acest tab nu se ating. Reluarea (aceeași cale) = doar în același tab, fără cerere în zbor,
+// pentru ACELAȘI conținut (SHA-256 egal), nu după nume + mărime.
+export const EXPIRARE_INTRARE_MS = 7 * 24 * 3600 * 1000
 export const TAB_ID = cheieUnica()
 const inZbor = new Set()
 const PREFIX_REGISTRU = 'ctc_incarcare:'
@@ -142,39 +148,58 @@ export function registruLocal(storage = globalThis.localStorage) {
     sterge(cheie) { storage.removeItem(cheie) },
   }
 }
-// intrarea are forma scrisă de noi, pe cartea / poziția din cheie (calea începe cu carte-<id>/<poz>_); altfel nu se atinge nimic pe baza ei
+// intrarea are forma scrisă de noi, pe cartea / poziția din cheie (căile încep cu carte-<id>/<poz>_); altfel nu se atinge nimic pe baza ei
 function intrareValida(v, carteId, docId) {
-  return !!v && typeof v === 'object' && typeof v.cale === 'string' && v.cale.startsWith(`carte-${carteId}/${docId}_`) && ['upload', 'rand'].includes(v.faza)
-    && Number.isFinite(v.la) && Number.isInteger(v.docId) && v.docId === Number(docId) && (v.vechi == null || typeof v.vechi === 'string')
+  const aPozitiei = (c) => typeof c === 'string' && c.startsWith(`carte-${carteId}/`)
+  return !!v && typeof v === 'object' && typeof v.cale === 'string' && v.cale.startsWith(`carte-${carteId}/${docId}_`) && ['upload', 'rand', 'curatenie', 'orfan'].includes(v.faza)
+    && Number.isFinite(v.la) && Number.isInteger(v.docId) && v.docId === Number(docId) && (v.vechi == null || aPozitiei(v.vechi))
+    && (v.sha == null || /^[0-9a-f]{64}$/.test(v.sha))
+}
+
+// SHA-256 (hex) al conținutului; null dacă browserul nu îl poate calcula (atunci nu există reluare pe aceeași cale, doar cale nouă)
+export async function amprentaSha256(fisier) {
+  try {
+    const d = await globalThis.crypto.subtle.digest('SHA-256', await fisier.arrayBuffer())
+    return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('')
+  } catch (_) { return null }
 }
 
 /**
- * Reconciliază intrările din registru ale unei cărți (docId = null) sau ale unei poziții. Întoarce { reluare: {cheie, cale} | null, ramase: n }.
- * `reluare` = o intrare a ACESTUI tab, fără cerere în zbor, în faza 'upload', pentru același fișier (nume + mărime) → încărcarea o continuă pe aceeași cale.
+ * Reconciliază intrările din registru ale unei cărți (docId = null) sau ale unei poziții, după regula de mai sus. Întoarce { reluare: {cheie, cale} | null, ramase }.
+ * `reluare` = intrare a ACESTUI tab, fără cerere în zbor, în faza 'upload', pe aceeași poziție, cu ACELAȘI SHA-256 → încărcarea continuă pe aceeași cale.
  */
-export async function reconciliazaRegistru(sb, { carteId, docId = null, registru, fisier = null, acum = Date.now() }) {
+export async function reconciliazaRegistru(sb, { carteId, docId = null, registru, sha = null, acum = Date.now() }) {
   let ramase = 0, reluare = null
   for (const { cheie, valoare: v } of registru.lista(carteId, docId)) {
     const poz = Number(cheie.slice(PREFIX_REGISTRU.length).split(':')[1])   // cheia = ctc_incarcare:<carte>:<poziție>:<cheie aleatoare>
     if (!intrareValida(v, carteId, poz)) { ramase++; continue }   // formă străină: nu ștergem nimic pe baza ei (rămâne vizibilă)
-    const proprie = v.tab === TAB_ID && !inZbor.has(cheie)
-    const veche = acum - v.la >= PRAG_INTRARE_MS
-    if (v.faza === 'upload') {
-      if (!reluare && proprie && fisier && v.nume === fisier.name && v.marime === fisier.size && v.docId === Number(docId)) { reluare = { cheie, cale: v.cale }; continue }
-      // rândul poziției nu s-a trimis niciodată → fișierul nu e atașat: se scoate, dar doar când cererea lui nu mai poate fi pe drum (altfel ar ateriza după)
-      if (veche && await scoate(sb, v.cale)) registru.sterge(cheie); else ramase++
+    if (inZbor.has(cheie)) { ramase++; continue }                 // cererea ei e încă pe drum în acest tab
+    if (v.faza === 'orfan') {                                      // propria cerere s-a încheiat cert fără rând: calea nu poate fi atașată
+      if (await scoate(sb, v.cale)) registru.sterge(cheie); else ramase++
       continue
     }
-    // faza 'rand': rândul s-a trimis cu rezultat necunoscut — o cerere în zbor mai poate ateriza, deci DOAR intrările vechi
-    if (!veche) { ramase++; continue }
+    if (v.faza === 'curatenie') {                                  // rândul confirmat; fișierul vechi (nereferit) a rămas de scos
+      if (await scoate(sb, v.vechi)) registru.sterge(cheie); else ramase++
+      continue
+    }
+    if (!reluare && v.faza === 'upload' && v.tab === TAB_ID && sha && v.sha === sha && v.docId === Number(docId)) { reluare = { cheie, cale: v.cale }; continue }
     let res
     try { res = await sb.from('ctc_documente_carte').select('id, fisier_path').eq('id', v.docId).eq('carte_id', carteId) } catch (e) { res = { error: e } }
-    if (res?.error || !Array.isArray(res?.data)) { ramase++; continue }
-    const atasat = res.data.length === 1 && res.data[0].fisier_path === v.cale
-    if (atasat) {
-      // încărcarea a ajuns pe poziție: rămâne de scos fișierul vechi propriu (dacă nu e chiar același)
-      if (!v.vechi || v.vechi === v.cale || await scoate(sb, v.vechi)) registru.sterge(cheie); else ramase++
-    } else if (await scoate(sb, v.cale)) registru.sterge(cheie); else ramase++
+    if (res?.error || !Array.isArray(res?.data) || res.data.length !== 1) { ramase++; continue }   // necitit / nevăzut (drepturi) ≠ șters: fără dovadă
+    const pe = res.data[0].fisier_path ?? null
+    if (pe === v.cale) {
+      // atașat: rândul are calea nouă → fișierul vechi propriu nu mai e referit
+      if (!v.vechi || v.vechi === v.cale || await scoate(sb, v.vechi)) registru.sterge(cheie)
+      else { try { registru.scrie(cheie, { ...v, faza: 'curatenie' }) } catch (_) { /* rămâne în faza ei; data viitoare se reface */ } ramase++ }
+      continue
+    }
+    if (v.vechi && pe !== v.vechi) {
+      // dovada: rândul are alt fișier decât cel cerut de CAS (cale proprie unică, nu se mai scrie înapoi) → nicio scriere întârziată nu mai atașează calea
+      if (await scoate(sb, v.cale)) registru.sterge(cheie); else ramase++
+      continue
+    }
+    if (acum - v.la > EXPIRARE_INTRARE_MS) { registru.sterge(cheie); continue }   // fără dovadă: obiectul rămâne, intrarea se uită
+    ramase++
   }
   return { reluare, ramase }
 }
@@ -196,12 +221,13 @@ export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, pro
   const abandon = (text) => { const e = new Error(text); e.abandonat = true; return e }
   // 0) încărcările anterioare cu rezultat necunoscut pe această poziție: reconciliate întâi; același fișier = continuat pe aceeași cale
   let rec
-  try { rec = await reconciliazaRegistru(sb, { carteId, docId: doc.id, registru, fisier, acum: acum.getTime() }) } catch (e) {
+  const sha = await amprentaSha256(fisier)
+  try { rec = await reconciliazaRegistru(sb, { carteId, docId: doc.id, registru, sha, acum: acum.getTime() }) } catch (e) {
     throw new Error('Nu pot citi evidența încărcărilor din acest browser (' + mesaj(e) + '): nu am încărcat nimic.')
   }
   const cheie = rec.reluare ? rec.reluare.cheie : registru.cheie(carteId, doc.id, unic)
   const cale = rec.reluare ? rec.reluare.cale : caleIncarcare(carteId, doc.id, fisier.name, acum.getTime(), unic)
-  const intrare = { cale, docId: doc.id, nume: fisier.name, marime: fisier.size, vechi: esteProprie(doc) ? doc.fisier_path : null, faza: 'upload', la: acum.getTime(), tab: TAB_ID }
+  const intrare = { cale, docId: doc.id, nume: fisier.name, marime: fisier.size, sha, vechi: esteProprie(doc) ? doc.fisier_path : null, faza: 'upload', la: acum.getTime(), tab: TAB_ID }
   if (!esteValid()) throw abandon('Încărcarea a fost oprită (fereastra s-a închis): nu s-a scris nimic.')
   try { registru.scrie(cheie, intrare) } catch (e) { throw new Error('Nu pot ține evidența încărcării în acest browser (' + mesaj(e) + '): nu am încărcat nimic.') }
   inZbor.add(cheie)
@@ -212,7 +238,12 @@ export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, pro
       if (!e.dupaNecunoscut && !rec.reluare) registru.sterge(cheie)   // refuz cert din prima: nimic pe server, intrarea iese
       throw e
     }
-    const scoateNou = async () => { if (await scoate(sb, cale)) registru.sterge(cheie) }   // nescos = intrarea rămâne (faza 'upload') pentru curățenie
+    // propria cerere s-a încheiat CERT fără rând (abandon înainte de trimitere / refuz 4xx / conflict 0 rânduri): calea nu mai poate fi atașată → se scoate;
+    // nescoasă = intrarea trece în faza 'orfan' (scoasă la următoarea reconciliere)
+    const scoateNou = async () => {
+      if (await scoate(sb, cale)) { registru.sterge(cheie); return }
+      try { registru.scrie(cheie, { ...intrare, faza: 'orfan' }) } catch (_) { /* rămâne faza anterioară */ }
+    }
     // 2) fereastra s-a închis / ecranul s-a părăsit cât se urca fișierul → nu se mai atinge poziția
     if (!esteValid()) { await scoateNou(); throw abandon('Încărcarea a fost oprită (fereastra s-a închis): poziția nu s-a schimbat.') }
     try { registru.scrie(cheie, { ...intrare, faza: 'rand' }) } catch (e) {
@@ -233,7 +264,6 @@ export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, pro
     try { res = await q.select() } catch (e) { res = { data: null, error: { message: mesaj(e) }, status: 0 } }
     if (res.error) {
       if (esecCert(res.status)) {
-        try { registru.scrie(cheie, intrare) } catch (_) { /* rămâne faza 'rand': reconcilierea citește rândul */ }
         await scoateNou()
         const e = new Error(faraDrept(res.error, res.status) ? MESAJ_FARA_DREPT : 'Salvarea poziției a fost refuzată: ' + mesaj(res.error))
         e.refuz = true
@@ -246,7 +276,6 @@ export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, pro
     }
     const rows = Array.isArray(res.data) ? res.data : []
     if (rows.length !== 1) {
-      try { registru.scrie(cheie, intrare) } catch (_) { /* idem */ }
       await scoateNou()
       const e = new Error('Poziția s-a schimbat între timp (alt utilizator / altă fereastră): nu s-a scris nimic. Recitesc cartea; încearcă din nou.')
       e.conflict = true
@@ -254,8 +283,11 @@ export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, pro
     }
     // 3) rândul e confirmat: fișierul vechi propriu se scoate; nescos = avertisment (fișierul nou e oricum pe poziție)
     let avertisment
-    if (intrare.vechi && intrare.vechi !== cale && !(await scoate(sb, intrare.vechi))) avertisment = 'Fișierul nou e pe poziție, dar cel vechi n-a putut fi șters din arhivă.'
-    try { registru.sterge(cheie) } catch (_) { /* intrarea rămasă se reconciliază: rândul are deja calea */ }
+    if (intrare.vechi && intrare.vechi !== cale && !(await scoate(sb, intrare.vechi))) {
+      // evidența rămâne (faza 'curatenie'): fișierul vechi, nereferit, se scoate la următoarea reconciliere (deschiderea cărții / altă încărcare)
+      avertisment = 'Fișierul nou e pe poziție; cel vechi n-a putut fi șters acum din arhivă (se reîncearcă la următoarea deschidere a cărții).'
+      try { registru.scrie(cheie, { ...intrare, faza: 'curatenie' }) } catch (_) { /* rămâne faza 'rand': reconcilierea vede rândul atașat și reface curățenia */ }
+    } else { try { registru.sterge(cheie) } catch (_) { /* intrarea rămasă se reconciliază: rândul are deja calea */ } }
     return { row: rows[0], avertisment, reincercat }
   } finally { inZbor.delete(cheie) }
 }

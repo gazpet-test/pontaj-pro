@@ -250,8 +250,8 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   // ciclul montare → demontare → montare îl reface corect.
   const montat = useRef(false)
   useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
-  // încărcările cu rezultat necunoscut din acest browser (registrul local): reconciliate la deschiderea cărții — fișierele rămase neatașate se scot
-  // din Storage; cele mai noi de 2 minute rămân pentru data viitoare (o cerere a lor poate fi încă pe drum). Best-effort, fără mesaj.
+  // încărcările cu rezultat necunoscut din acest browser (registrul local): reconciliate la deschiderea cărții — un fișier se scoate din Storage doar
+  // cu dovada că nu mai poate fi atașat (ctcIncarcare.reconciliazaRegistru); fără dovadă rămâne. Best-effort, fără mesaj.
   useEffect(() => { reconciliazaRegistru(supabase, { carteId, registru: registruLocal() }).catch(() => {}) }, [carteId])
   // „⚙ Din ERP” doar pentru cine poate scrie în cartea CTC (fn_ctc_carte_drept(carte, true)) ȘI are acces la proiectul cărții în Execuție (citirea sudurilor
   // îl cere); null = necunoscut → butonul nu apare și ecranul spune de ce (L18: nu „da” din eroare, dar nici tăcere); 'incarc' = încă se verifică
