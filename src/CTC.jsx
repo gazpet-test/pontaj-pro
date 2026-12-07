@@ -20,6 +20,7 @@ import CtcWpsSudori from './ctc/CtcWpsSudori.jsx'
 import CtcSemnatari from './ctc/CtcSemnatari.jsx'
 import CtcSubtraversari from './ctc/CtcSubtraversari.jsx'
 import CtcCatalogPvla from './ctc/CtcCatalogPvla.jsx'
+import CtcPvlaRegistru from './ctc/CtcPvlaRegistru.jsx'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card2:'#1C2128', border:'#30363D',
@@ -215,8 +216,9 @@ function ArhivaComenzi() {
 // CTC S9a (20270126a): „🔥 WPS și sudori” (proceduri, poansoane, domeniul autorizațiilor, sudurile pe carte) și „✍️ Semnatari” (titularii pe roluri, doar citire)
 // CTC S6 (20270129a): „🛣️ Subtraversări” — registrul subtraversărilor pe carte (docs/ctc/S6_SUBTRAVERSARI.md)
 // CTC S4a (20270131a): „📑 Catalog PVLA” — catalogul fazelor, textele fixe (CTC → RTE → MP), regulile cărții, PCCVI pe coloane (docs/ctc/S4_PVLA.md)
+// CTC S4b (20270205a): „📝 PVLA” — registrul PVLA: ciorne → verificare CTC → tipărire, pachetele zilei, seria „A”, semnatarii externi, șabloanele (docs/ctc/S4_PVLA.md §9)
 const TABURI = [['carti', '📑 Cărți tehnice'], ['schelet', '🧱 Schelet carte'], ['template', '🧩 Template-uri'], ['arhiva', '🗄 Arhivă comenzi'], ['autorizatii', '🪪 Autorizații'], ['responsabili', '🧪 Responsabili CTC'],
-  ['wps', '🔥 WPS și sudori'], ['semnatari', '✍️ Semnatari'], ['subtraversari', '🛣️ Subtraversări'], ['pvla', '📑 Catalog PVLA']]
+  ['wps', '🔥 WPS și sudori'], ['semnatari', '✍️ Semnatari'], ['subtraversari', '🛣️ Subtraversări'], ['pvla', '📑 Catalog PVLA'], ['pvla_registru', '📝 PVLA']]
 
 export default function CTCPage() {
   const [tab, setTab] = useState(() => { try { return localStorage.getItem('ctc_tab') || 'carti' } catch (_) { return 'carti' } })
@@ -250,7 +252,7 @@ export default function CTCPage() {
         </div>
       </div>
       {tab === 'carti' ? <CtcCarti profile={profile} /> : tab === 'schelet' ? <CtcScheletCarte /> : tab === 'template' ? <CtcTemplate /> : tab === 'autorizatii' ? <CtcAutorizatii />
-        : tab === 'responsabili' ? <CtcResponsabili profile={profile} /> : tab === 'wps' ? <CtcWpsSudori /> : tab === 'semnatari' ? <CtcSemnatari /> : tab === 'subtraversari' ? <CtcSubtraversari /> : tab === 'pvla' ? <CtcCatalogPvla /> : <ArhivaComenzi />}
+        : tab === 'responsabili' ? <CtcResponsabili profile={profile} /> : tab === 'wps' ? <CtcWpsSudori /> : tab === 'semnatari' ? <CtcSemnatari /> : tab === 'subtraversari' ? <CtcSubtraversari /> : tab === 'pvla' ? <CtcCatalogPvla /> : tab === 'pvla_registru' ? <CtcPvlaRegistru /> : <ArhivaComenzi />}
     </div>
   )
 }

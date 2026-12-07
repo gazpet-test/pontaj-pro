@@ -4,54 +4,110 @@
 // ════════════════════════════════════════════════════════════════
 import { supabase } from '../lib/supabase.js'
 import { imageToPdf } from '../CitesteOricePanel.jsx'
-import { clonarePozitii, pozitiiPentruUnitate, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
+import { pozitiiLipsa, pozitiiPentruUnitate, randuriPentruRpc, rezultatCompletare, imparteInLoturi, clasificaEroareCompletare, literalTextArray, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 export const BUCKET_COMENZI = 'comenzi-furnizor'
 
 const ok = (res, ctx) => { if (res.error) throw new Error(`${ctx}: ${res.error.message}`); return res.data }
 
-async function insereazaInChunks(rows) {
-  const out = []
-  for (let i = 0; i < rows.length; i += 200) {
-    const data = ok(await supabase.from('ctc_documente_carte').insert(rows.slice(i, i + 200)).select(), 'Inserare poziții')
-    out.push(...data)
+export const MESAJ_CHECKLIST_NEACTIV = 'Completarea checklist-ului din template nu e încă activă în baza de date (se activează odată cu migrarea 20270206a). Nu s-a scris nimic.'
+// Pozițiile clonate din template se scriu DOAR prin RPC-ul fn_ctc_checklist_completeaza (migrarea 20270206a): serverul validează (poziția e a template-ului
+// cărții, unitatea e a cărții), copiază conținutul din template și inserează cu ON CONFLICT DO NOTHING pe indexul unic (carte, poziție, unitate) → două
+// completări simultane din sesiuni diferite nu mai pot dubla poziții (fără lacăt în client, fără inserare directă). Rândurile merg în LOTURI de cel mult
+// LOT_COMPLETARE (serverul refuză peste 5000 pe apel; o carte poate cere 5200), fiecare apel idempotent: un eșec la mijloc lasă loturile dinainte scrise
+// (`partial = true` pe eroare, cu `scrise`; ecranul recitește), iar reluarea cere doar lipsa. Fără migrare (PGRST202) nu se scrie nimic (nu se cade pe inserarea
+// directă). Erorile de transport / 5xx / fără cod și un răspuns 200 fără forma contractului = rezultat NECUNOSCUT (L05; `necunoscut = true`): serverul poate să fi
+// scris, deci ecranul recitește checklist-ul.
+async function completeazaPrinRpc(carteId, randuri) {
+  const total = { carteId, cerute: 0, inserate: 0, existente: null, ids: [] }
+  if (!randuri.length) return total   // nimic de cerut → niciun apel
+  for (const lot of imparteInLoturi(randuri)) {
+    const res = await supabase.rpc('fn_ctc_checklist_completeaza', { p_carte_id: carteId, p_pozitii: randuriPentruRpc(lot) })
+    // orice eroare DUPĂ un lot confirmat = rezultat PARȚIAL al operației (loturile dinainte sunt scrise): eroarea o spune (`partial`), iar ecranul recitește
+    // checklist-ul (ca la „necunoscut”); mesajul deosebește lotul care a picat de ce s-a scris deja
+    const prefix = total.cerute > 0 ? `S-au scris deja ${total.inserate} poziții din primele ${total.cerute} cerute; lotul următor a picat: ` : ''
+    const arunca = (mesaj, necunoscut) => { const e = new Error(prefix + mesaj); e.necunoscut = necunoscut; e.scrise = total.inserate; e.partial = total.cerute > 0; throw e }
+    if (res.error) {
+      const fel = clasificaEroareCompletare(res.error)
+      if (fel === 'neactiv') arunca(total.cerute > 0 ? MESAJ_CHECKLIST_NEACTIV.replace(' Nu s-a scris nimic.', '') : MESAJ_CHECKLIST_NEACTIV, false)
+      arunca(`Completarea checklist-ului: ${res.error.message}${fel === 'necunoscut' ? ' (rezultat necunoscut: serverul poate să fi scris; se recitește checklist-ul)' : ''}`, fel === 'necunoscut')
+    }
+    const r = rezultatCompletare(res.data, carteId)
+    if (!r) arunca('Completarea checklist-ului: răspunsul serverului nu are forma așteptată (rezultat necunoscut) — se recitește checklist-ul', true)
+    total.cerute += r.cerute; total.inserate += r.inserate; total.existente = r.existente; total.ids.push(...r.ids)
   }
-  return out
+  return total
 }
+
+// toate rândurile unui filtru, pe pagini după id până la pagina goală (L23: plafonul serverului de 1000 nu trunchiază tăcut); ordonarea finală e a apelantului
+async function toateDupaId(tabel, select, filtru, ctx) {
+  const tot = []
+  for (let ultim = null; ;) {
+    let q = filtru(supabase.from(tabel).select(select)).order('id', { ascending: true }).limit(1000)
+    if (ultim != null) q = q.gt('id', ultim)
+    const data = ok(await q, ctx)
+    if (!data || !data.length) return tot
+    tot.push(...data)
+    const u = data[data.length - 1].id
+    if (u == null || (ultim != null && !(u > ultim))) throw new Error(ctx + ': paginare neordonată')
+    ultim = u
+  }
+}
+const dupaOrdine = (a, b) => (a.ordine - b.ordine) || (a.id - b.id)
 
 export async function pozitiiTemplate(templateId) {
-  return ok(await supabase.from('ctc_template_pozitii').select('*').eq('template_id', templateId).order('ordine'), 'Citire template')
+  return (await toateDupaId('ctc_template_pozitii', '*', q => q.eq('template_id', templateId), 'Citire template')).sort(dupaOrdine)
+}
+// toate pozițiile unei cărți (checklist-ul întreg, nu primele 1000), în ordinea (ordine, id)
+export async function documenteCarte(carteId) {
+  return (await toateDupaId('ctc_documente_carte', '*', q => q.eq('carte_id', carteId), 'Citire checklist')).sort(dupaOrdine)
 }
 
-// Populează checklist-ul unei cărți din template (la creare sau când cartea a rămas fără poziții).
+// pozițiile deja existente ale cărții (doar cheia template + unitatea), pe pagini după id până la pagina goală (L23)
+export const pozitiiExistente = (carteId) => toateDupaId('ctc_documente_carte', 'id, template_pozitie_id, tronson', q => q.eq('carte_id', carteId), 'Citire checklist')
+
+// Populează / COMPLETEAZĂ checklist-ul unei cărți din template: idempotent — se cer DOAR pozițiile din template care lipsesc (la creare, când cartea
+// a rămas fără poziții, sau când o populare s-a oprit la jumătate), iar serverul le inserează pe indexul unic (o a doua sesiune care cere același lucru
+// primește 0 inserate, fără dubluri). Clonarea (care poziții, pe care unități, cu ce ordine) rămâne definită AICI, în client (ctcUtil.clonarePozitii);
+// conținutul rândurilor îl ia serverul din template. Întoarce { inserate, existente, lipsaInainte, existenteDupa }.
 export async function populeazaCarte(carte) {
-  if (!carte.template_id) throw new Error('Cartea nu are template.')
+  if (!carte?.template_id) throw new Error('Cartea nu are template.')
   const poz = await pozitiiTemplate(carte.template_id)
   if (!poz.length) throw new Error('Template-ul nu are poziții.')
-  return insereazaInChunks(clonarePozitii(poz, carte.tronsoane || [], carte.id))
+  const existente = await pozitiiExistente(carte.id)
+  const lipsa = pozitiiLipsa(poz, carte, existente)
+  const r = await completeazaPrinRpc(carte.id, lipsa)
+  return { inserate: r.inserate, existente: existente.length, lipsaInainte: lipsa.length, existenteDupa: r.existente }
 }
 
-export async function creeazaCarte(campuri, tronsoane) {
-  const carte = ok(await supabase.from('ctc_carti').insert({ ...campuri, tronsoane }).select().single(), 'Creare carte')
-  try { await populeazaCarte(carte) } catch (e) {
-    // cartea există, dar fără checklist: din detaliu se poate repopula
-    const err = new Error('Cartea s-a creat, dar checklist-ul nu s-a populat: ' + e.message); err.carte = carte; throw err
-  }
-  return carte
-}
+// Crearea cărții (migrarea 20270204b): NU mai e o inserare directă din client — trece prin RPC-ul fn_ctc_carte_creeaza (CtcCarti.jsx, controlerul
+// ctcCarteNouaControler.js), care aplică atomic implicitele profilului; checklist-ul din template rămâne populeazaCarte(), pasul client de după.
 
-// Adaugă o unitate nouă (tronson sau probă) unei cărți existente și clonează pozițiile repetabile pe ea.
+// Adaugă o unitate nouă (tronson sau probă) unei cărți existente și clonează pozițiile repetabile pe ea (prin același RPC: unitatea trebuie să fie întâi
+// pe carte, altfel serverul refuză rândurile ei cu 22023). Lista unităților se scrie cu CAS (L01): UPDATE doar dacă `tronsoane` e EXACT lista citită de ecran
+// (filtrul pe literalul text[]) + `.select('id')`; 0 rânduri = altă sesiune a schimbat unitățile între timp → eroare, lista se recitește (nu se pierde unitatea ei).
+// Doi pași (UPDATE + RPC): dacă RPC-ul pică după UPDATE, unitatea RĂMÂNE pe carte fără pozițiile ei — eroarea o spune (`unitateSalvata`), iar detaliul recitește
+// cartea și arată „Completează din template (N)” (lipsurile se derivează din template + unități). Un RPC atomic pentru unitate + poziții ar cere o migrare nouă.
 export async function adaugaUnitate(carte, unitate) {
   const existente = carte.tronsoane || []
   if (existente.includes(unitate)) throw new Error('Există deja: ' + unitate)
   const idx = existente.filter(t => esteProba(t) === esteProba(unitate)).length
   const noi = [...existente, unitate]
-  ok(await supabase.from('ctc_carti').update({ tronsoane: noi }).eq('id', carte.id), 'Salvare tronsoane')
+  const upd = await supabase.from('ctc_carti').update({ tronsoane: noi }).eq('id', carte.id).filter('tronsoane', 'eq', literalTextArray(existente)).select('id')
+  if (upd.error) throw new Error('Salvare tronsoane: ' + upd.error.message)
+  if (!Array.isArray(upd.data) || upd.data.length !== 1) { const e = new Error('Unitățile cărții au fost schimbate între timp de altă sesiune: lista s-a recitit, încearcă din nou.'); e.conflict = true; throw e }
   if (carte.template_id) {
-    const poz = await pozitiiTemplate(carte.template_id)
-    const rows = pozitiiPentruUnitate(poz, unitate, idx, carte.id)
-    if (rows.length) await insereazaInChunks(rows)
+    // TOT ce urmează după UPDATE-ul confirmat (citirea template-ului, clonarea, RPC-ul) = rezultat PARȚIAL dacă pică: unitatea există deja pe carte
+    try {
+      const poz = await pozitiiTemplate(carte.template_id)
+      const rows = pozitiiPentruUnitate(poz, unitate, idx, carte.id)
+      if (rows.length) await completeazaPrinRpc(carte.id, rows)
+    } catch (e) {
+      const err = new Error(`Unitatea „${unitate}” s-a adăugat pe carte, dar pozițiile ei din template nu s-au clonat (${e.message}). Recitește cartea și apasă „Completează din template”.`)
+      err.unitateSalvata = true; err.necunoscut = !!e.necunoscut; err.partial = true
+      throw err
+    }
   }
   return noi
 }

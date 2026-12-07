@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync, existsSync } from 'node:fs'
 import {
   slugFisier, numeInZip, calculeazaOrdine, clonarePozitii, pozitiiPentruUnitate, calculeazaBorderou,
-  paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare,
+  paginiBorderou, progres, grupeazaDocumente, paginiDinBytes, numeProba, esteProba, etichetaTronson, calculeazaMutare, pozitiiLipsa, cheiePozitieTemplate, dubluriPozitii,
+  randuriPentruRpc, rezultatCompletare, imparteInLoturi, clasificaEroareCompletare, literalTextArray, LOT_COMPLETARE,
 } from './ctcUtil.js'
 
 const T = [
@@ -22,6 +24,95 @@ describe('slugFisier / numeInZip', () => {
     expect(numeInZip(7, 'PVLA săpătură șanț', 'Mal drept')).toBe('007_Mal_drept_PVLA_sapatura_sant.pdf')
     expect(numeInZip(12, 'Autorizație', null)).toBe('012_Autorizatie.pdf')
     expect(numeInZip(3, 'PV probă', numeProba('etanșeitate'))).toBe('003_etanseitate_PV_proba.pdf')
+  })
+})
+
+describe('pozitiiLipsa (popularea idempotentă a checklist-ului)', () => {
+  const carte = { id: 7, tronsoane: ['Mal drept', 'Mal stâng', numeProba('rezistență')] }
+  it('fără documente = toate pozițiile clonate; cu toate = nimic; cu un lot scris la jumătate = exact cele rămase (pe cheia template + unitate)', () => {
+    const toate = clonarePozitii(T, carte.tronsoane, carte.id)
+    expect(pozitiiLipsa(T, carte, [])).toEqual(toate)
+    expect(pozitiiLipsa(T, carte, toate.map((r, i) => ({ ...r, id: i + 1 })))).toEqual([])
+    const primele = toate.slice(0, 4).map((r, i) => ({ ...r, id: i + 1 }))
+    const lipsa = pozitiiLipsa(T, carte, primele)
+    expect(lipsa).toEqual(toate.slice(4))
+    expect(lipsa.length).toBe(toate.length - 4)
+  })
+  it('pozițiile adăugate de mână (fără template_pozitie_id) nu acoperă poziții din template; o unitate nouă în carte = pozițiile ei repetabile lipsesc', () => {
+    const toate = clonarePozitii(T, carte.tronsoane, carte.id).map((r, i) => ({ ...r, id: i + 1 }))
+    expect(pozitiiLipsa(T, carte, [{ id: 99, carte_id: 7, categorie: 'Sudură', denumire_document: 'Tabel execuție suduri', tronson: 'Mal drept' }]).length).toBe(toate.length)
+    const cuUnitate = { ...carte, tronsoane: [...carte.tronsoane, 'Subtraversare'] }
+    expect(pozitiiLipsa(T, cuUnitate, toate).map(r => [r.template_pozitie_id, r.tronson])).toEqual([[3, 'Subtraversare'], [4, 'Subtraversare']])
+    expect(cheiePozitieTemplate({ template_pozitie_id: 3, tronson: null })).toBe('3|'); expect(cheiePozitieTemplate({})).toBe(null)
+  })
+  it('dubluriPozitii: aceeași poziție din template pe aceeași unitate de două ori = dublură (raportată, cu rândurile după id); pozițiile de mână nu intră', () => {
+    const toate = clonarePozitii(T, carte.tronsoane, carte.id).map((r, i) => ({ ...r, id: i + 1 }))
+    expect(dubluriPozitii(toate)).toEqual([])
+    const dublat = [...toate, { ...toate[3], id: 99 }, { ...toate[0], id: 98 }, { id: 97, carte_id: 7, categorie: 'X', denumire_document: 'de mână' }, { id: 96, carte_id: 7, categorie: 'X', denumire_document: 'de mână' }]
+    const d = dubluriPozitii(dublat)
+    expect(d.map(x => [x.cheie, x.randuri.map(r => r.id)])).toEqual([[cheiePozitieTemplate(toate[0]), [1, 98]], [cheiePozitieTemplate(toate[3]), [4, 99]]])
+    expect(dubluriPozitii([])).toEqual([]); expect(dubluriPozitii(null)).toEqual([])
+  })
+})
+
+describe('completarea checklist-ului prin RPC (fn_ctc_checklist_completeaza, migrarea 20270206a)', () => {
+  const carte = { id: 7, tronsoane: ['Mal drept', numeProba('rezistență')] }
+  it('rândurile cerute = EXACT cheile serverului (poziția din template, unitatea sau null, ordinea); conținutul rămâne la server', () => {
+    const r = randuriPentruRpc(clonarePozitii(T, carte.tronsoane, carte.id))
+    expect(r.length).toBe(clonarePozitii(T, carte.tronsoane, carte.id).length)
+    expect(r.every(x => JSON.stringify(Object.keys(x).sort()) === JSON.stringify(['ordine', 'template_pozitie_id', 'tronson']))).toBe(true)
+    expect(r[0]).toEqual({ template_pozitie_id: 1, tronson: null, ordine: 10000 })
+    expect(r.find(x => x.template_pozitie_id === 3 && x.tronson === 'Mal drept').ordine).toBe(600020)
+    expect(randuriPentruRpc(null)).toEqual([]); expect(randuriPentruRpc([{ template_pozitie_id: 2, ordine: 5 }])[0].tronson).toBe(null)
+  })
+  it('rezultatul: forma contractului (carte_id = cartea cerută, întregi ≥ 0, ids = inserate) → obiect; orice abatere = null (necunoscut, nu succes)', () => {
+    const bun = { carte_id: 7, cerute: 3, inserate: 2, existente_template: 9, ids: [11, 12] }
+    expect(rezultatCompletare(bun, 7)).toEqual({ carteId: 7, cerute: 3, inserate: 2, existente: 9, ids: [11, 12] })
+    expect(rezultatCompletare(bun, '7')).not.toBeNull()
+    expect(rezultatCompletare({ ...bun, inserate: 0, ids: [] }, 7).inserate).toBe(0)
+    for (const rau of [null, undefined, [], 'ok', { ...bun, carte_id: 8 }, { ...bun, ids: [11] }, { ...bun, ids: [11, '12'] }, { ...bun, inserate: -1, ids: [] }, { ...bun, inserate: 1.5 },
+      { ...bun, cerute: '3' }, (() => { const o = { ...bun }; delete o.existente_template; return o })(), (() => { const o = { ...bun }; delete o.ids; return o })()]) {
+      expect(rezultatCompletare(rau, 7)).toBeNull()
+    }
+  })
+  it('loturile: cel mult LOT_COMPLETARE rânduri pe apel (sub limita serverului de 5000); 26 poziții × 200 unități = 5200 rânduri → 6 loturi, nimic pierdut, ordinea păstrată', () => {
+    const multe = Array.from({ length: 5200 }, (_, i) => ({ template_pozitie_id: 1 + (i % 26), tronson: 'U' + Math.floor(i / 26), ordine: i }))
+    const loturi = imparteInLoturi(multe)
+    expect(LOT_COMPLETARE).toBeLessThanOrEqual(5000)
+    expect(loturi.length).toBe(Math.ceil(5200 / LOT_COMPLETARE))
+    expect(loturi.every(l => l.length <= LOT_COMPLETARE)).toBe(true)
+    expect(loturi.flat()).toEqual(multe)
+    expect(imparteInLoturi([])).toEqual([]); expect(imparteInLoturi(null)).toEqual([]); expect(imparteInLoturi(multe.slice(0, 3), 2).map(l => l.length)).toEqual([2, 1])
+    expect(imparteInLoturi(multe.slice(0, 3), 0).length).toBe(1)   // mărime invalidă → implicită
+  })
+  it('clasificarea erorii (L05): PGRST202 = neactiv; SQLSTATE determinist / PGRST3xx = definitiv (nimic scris); transport / 5xx / fără cod = necunoscut', () => {
+    expect(clasificaEroareCompletare({ code: 'PGRST202' })).toBe('neactiv')
+    for (const c of ['22023', '23505', '42501', 'P0001', 'CT409', 'PGRST301']) expect(clasificaEroareCompletare({ code: c })).toBe('definitiv')
+    for (const e of [{ message: 'Failed to fetch' }, { code: '', message: '504' }, { code: 'PGRST500' }, { code: '57014' }, { code: '08006' }, null, undefined]) expect(clasificaEroareCompletare(e)).toBe('necunoscut')
+  })
+  it('literalul text[] pentru CAS pe unități: ghilimele + escape; lista goală = {}', () => {
+    expect(literalTextArray([])).toBe('{}')
+    expect(literalTextArray(['FOD', 'Mal drept'])).toBe('{"FOD","Mal drept"}')
+    expect(literalTextArray(['a"b', 'c\\d', numeProba('etanșeitate')])).toBe('{"a\\"b","c\\\\d","Probă · etanșeitate"}')
+  })
+  // paritatea TEXTUALĂ cu migrarea 20270206a (în PR-BD; pe un checkout fără ea paritatea e SĂRITĂ VIZIBIL, nu trecută): numele RPC-ului și al vederii,
+  // parametrii, cheile acceptate ale unui rând, cheile rezultatului pe care le citește clientul
+  const F_MIG = new URL('../../supabase/migrations/20270206a_ctc_implicite_v2_checklist_unic.sql', import.meta.url)
+  const cuMigrare = existsSync(F_MIG) ? it : it.skip
+  cuMigrare(existsSync(F_MIG) ? 'paritatea cu migrarea 20270206a (textual)' : 'paritatea cu migrarea 20270206a — SĂRIT: migrarea nu e în checkout (e în PR-BD)', () => {
+    const mig = readFileSync(F_MIG, 'utf8').replace(/\r/g, '')
+    expect(mig).toContain('CREATE FUNCTION public.fn_ctc_checklist_completeaza(p_carte_id bigint, p_pozitii jsonb) RETURNS jsonb')
+    expect(mig).toContain('CREATE VIEW public.v_ctc_config_implicite_active WITH (security_invoker = on) AS')
+    // serverul cere EXACT cele 3 chei pe rând (orice altă cheie = 22023) și le validează pe cele trei
+    expect(mig).toContain("(SELECT count(*) FROM jsonb_object_keys(v_el)) <> 3")
+    // limita serverului pe apel (5000) ≥ lotul clientului
+    const limita = Number(mig.match(/jsonb_array_length\(p_pozitii\) > (\d+)/)[1])
+    expect(limita).toBe(5000); expect(LOT_COMPLETARE).toBeLessThanOrEqual(limita)
+    for (const k of ['template_pozitie_id', 'tronson', 'ordine']) expect(mig).toContain(`(v_el ? '${k}')`)
+    // rezultatul: cheile citite de client, în ordinea contractului
+    expect(mig).toContain("RETURN jsonb_build_object('carte_id', v_c.id, 'cerute', jsonb_array_length(p_pozitii), 'inserate', v_n, 'existente_template', v_dupa, 'ids', to_jsonb(coalesce(v_ids, '{}'::bigint[])));")
+    // conținutul vine din template (t.categorie / t.denumire_document / t.obligatoriu), nu din cerere
+    expect(mig).toContain("SELECT v_c.id, t.id, x.tronson, t.categorie, t.denumire_document, x.ordine, t.obligatoriu, 'lipsa'")
   })
 })
 
