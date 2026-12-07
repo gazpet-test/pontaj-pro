@@ -1049,7 +1049,7 @@ export default function QrUtilajPage() {
             else if (bonMode === 'creeaza_bon') label = '✅ Creează bon + trimite'
             const dezactivat = blocat
             return (
-              <button onClick={doSubmit} disabled={dezactivat} data-test="qr-trimite" style={{
+              <button onClick={doSubmit} disabled={dezactivat} style={{
                 width: '100%', marginTop: 16, padding: 18,
                 background: (blocat || lipsaBord) && !submitting ? P.border : P.success,
                 color: '#fff', border: 'none', borderRadius: 10, fontWeight: 800, fontSize: lipsaBord ? 16 : 18,
