@@ -41,14 +41,21 @@ const HTML = [
   `<div role="row"><div><span>Mesajele și apelurile sunt criptate integral. Nimeni din afara acestui chat nu le poate citi.</span></div></div>`,
   // 8: rândul altei conversații (id-ul arată alt număr)
   `<div role="row"><div data-id="false_40710000009@c.us_B001"><div class="copyable-text" data-pre-plain-text="[10:09, 06.12.2026] Altcineva: "><span class="selectable-text copyable-text">strain</span></div></div></div>`,
+  // 9: mesaj cu id + oră, dar fără conținut extras (selectorul de text nu se potrivește) → nerecunoscut, nu persistabil gol
+  msg('A006', `<div class="alt-text">Text vizibil dar nerecunoscut</div>`),
 ].join('')
-const dom = new JSDOM(`<!doctype html><div id="main">${HTML}</div>`)
-const randuriDom = [...dom.window.document.querySelectorAll('#main [role="row"]')]
+const dom = new JSDOM(`<!doctype html><div id="main"><header><span dir="auto">Contact Unu</span><span>online</span></header>${HTML}</div>`)
+const doc = dom.window.document
+const randuriDom = [...doc.querySelectorAll('#main [role="row"]')]
 // un rând pe care evaluarea aruncă (ex. nod detașat / excepție a DOM-ului): trebuie să iasă {eroare}, nu să dispară
 const stricat = { querySelector() { throw new dom.window.DOMException('detasat', 'InvalidStateError') }, querySelectorAll() { return [] } }
-const iesire = extractor([...randuriDom, stricat])
+const radacina = { querySelector: s => doc.querySelector(s), querySelectorAll: s => s.includes('role') ? [...randuriDom, stricat] : doc.querySelectorAll(s) }
+const captura = extractor(radacina)
+const iesire = captura.randuri
 
-console.log('1. extractorul: un obiect pe fiecare rând (nimic nu dispare), textul fidel, părțile separate')
+console.log('1. extractorul: titlul + un obiect pe fiecare rând (nimic nu dispare), textul fidel, părțile separate')
+ok(captura.titlu === 'Contact Unu', 'titlul antetului vine în ACEEAȘI captură cu rândurile (doar elementul de identitate, fără „online”)')
+ok(extractor(new JSDOM('<!doctype html><div id="main"></div>').window.document).titlu === null && extractor(new JSDOM('<!doctype html><div id="main"></div>').window.document).randuri.length === 0, 'fără antet: titlul null (deschiderea / verificarea îl refuză)')
 ok(Array.isArray(iesire) && iesire.length === randuriDom.length + 1, `ieșirea are exact ${randuriDom.length + 1} obiecte`)
 ok(JSON.stringify(iesire[0].parti) === JSON.stringify(['  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003)]), 'textul: spațiile de la început, emoji (alt), <br> = newline și spațiul Unicode final păstrate')
 ok(JSON.stringify(iesire[1].parti) === JSON.stringify(['bold și normal']), 'span-urile imbricate dau O singură parte')
@@ -57,7 +64,8 @@ ok(iesire[3].out === true && iesire[0].out === false, 'direcția: tail-out = tri
 ok(iesire[4].doc === 'Fisa avizului.pdf' && iesire[4].parti.length === 0, 'documentul din titlul „Descarcă „…””')
 ok(iesire[5].brut === 'AZI' && iesire[5].id === '' && iesire[5].pre === '', 'separatorul de dată: fără id / oră, textul brut pentru recunoaștere')
 ok(iesire[6].brut === 'Salut, ai primit?', 'rândul fără atribute: textul brut ajunge la clasificare (nu e aruncat)')
-ok(iesire[9].eroare && /^EVALUARE: /.test(iesire[9].eroare), 'rândul pe care evaluarea aruncă = {eroare}')
+ok(iesire[10].eroare && /^EVALUARE: /.test(iesire[10].eroare), 'rândul pe care evaluarea aruncă = {eroare}')
+ok(iesire[9].parti.length === 0 && iesire[9].brut === 'Text vizibil dar nerecunoscut', 'mesajul fără conținut extras poartă textul brut (diagnostic), nu un text gol')
 ok(iesire.slice(0, 5).every(r => r.brut === ''), 'rândurile de mesaj nu poartă text brut')
 
 console.log('2. cap-coadă: aceeași ieșire clasificată de wa_colector.planifica (Python)')
@@ -70,8 +78,8 @@ p = C.planifica(r, None, sys.argv[2])
 print(json.dumps({"numar": p["numar"], "lot": p["lot"], "complet": p["complet"], "cat": [C.clasifica_rand(x, sys.argv[2])[0] for x in r]}, ensure_ascii=False))
 `
 const py = JSON.parse(execFileSync('bash', ['-c', 'exec python3 -X utf8 -c "$1" "$2" "$3"', '_', PY, join(ROOT, 'scripts/wa'), N], { input: JSON.stringify(iesire), encoding: 'utf8' }))
-ok(JSON.stringify(py.cat) === JSON.stringify(['persistabile', 'persistabile', 'persistabile', 'persistabile', 'persistabile', 'nemesaj', 'nerecunoscut', 'nemesaj', 'straina', 'eroare_dom']),
-  'categoriile: 5 mesaje, separatorul și criptarea = sistem, rândul cu text fără atribute = nerecunoscut, rândul străin, eroarea' + ` (${py.cat.join(',')})`)
+ok(JSON.stringify(py.cat) === JSON.stringify(['persistabile', 'persistabile', 'persistabile', 'persistabile', 'persistabile', 'nemesaj', 'nerecunoscut', 'nemesaj', 'straina', 'nerecunoscut', 'eroare_dom']),
+  'categoriile: 5 mesaje, separatorul și criptarea = sistem, rândul cu text fără atribute și mesajul fără conținut = nerecunoscut, rândul străin, eroarea' + ` (${py.cat.join(',')})`)
 ok(py.numar.compuse === 1 && py.complet === false, 'citatul e semnalat compus; citirea nu e completă (nerecunoscut / străin / eroare)')
 const t0 = py.lot[0].text
 ok(t0 === '  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003), 'textul persistat = regula comună (spațiile de la început și spațiul Unicode final rămân)')

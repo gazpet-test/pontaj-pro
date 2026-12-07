@@ -155,6 +155,40 @@ def cheie_intentie(dosar, id_intentie):
     return citeste()
 
 
+# ----------------------------------------------------------------------------------------------------------------------- exclusivitatea tab-ului WhatsApp
+class LacatTab:
+    """Exclusivitatea tab-ului WhatsApp al unui cont, OBLIGATORIE pentru toate uneltele care il folosesc (colectorul, trimiterea, citirea, descarcarea):
+    fisierul <WA_LACAT_TAB_DIR>/wa_tab_<cont>.lock creat cu O_EXCL (pid, ora, unealta). Ocupat = RuntimeError('TAB_OCUPAT'); un lacat ramas de la un proces
+    mort NU se sparge automat (verificare umana). Folosire: `with J.LacatTab.din_mediu("asistent", "wa_send"): ...`."""
+
+    def __init__(self, dosar, cont, unealta="wa"):
+        if not dosar: raise RuntimeError("LACAT_NECONFIGURAT: WA_LACAT_TAB_DIR lipseste (exclusivitatea tab-ului e obligatorie)")
+        if cont not in CONTURI: raise ValueError("contul trebuie sa fie owner sau asistent")
+        self.cale = os.path.join(dosar, f"wa_tab_{cont}.lock"); self.unealta = str(unealta)[:40]; self.luat = False
+
+    @classmethod
+    def din_mediu(cls, cont, unealta="wa"):
+        return cls(os.environ.get("WA_LACAT_TAB_DIR", "").strip(), cont, unealta)
+
+    def ia(self):
+        os.makedirs(os.path.dirname(self.cale), exist_ok=True)
+        try: fd = os.open(self.cale, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        except FileExistsError: raise RuntimeError(f"TAB_OCUPAT ({os.path.basename(self.cale)})") from None
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"pid": os.getpid(), "la": iso(datetime.datetime.now(UTC)), "unealta": self.unealta}))
+        self.luat = True; return self
+
+    def elibereaza(self):
+        if self.luat:
+            try: os.unlink(self.cale)
+            except OSError: pass
+            self.luat = False
+
+    def __enter__(self): return self.ia()
+
+    def __exit__(self, *a): self.elibereaza()
+
+
 # ----------------------------------------------------------------------------------------------------------------------- baza de date
 class EroareBaza(Exception):
     pass
