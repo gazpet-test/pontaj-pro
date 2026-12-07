@@ -4,7 +4,10 @@ import os, sys, shutil, subprocess, tempfile
 
 MOD = os.path.dirname(os.path.abspath(__file__))
 MUTANTI = [
-    ("M1 ajutorul elibereaza fara sa opreasca driverul ramas (P1-1)", "    ok, cate = _opreste_descendenti(pid, creat)\n", "    ok, cate = True, 0\n", "F", "F2 "),
+    ("M1 ajutorul elibereaza fara sa opreasca driverul ramas (P1-1)", "        ok, cate = _opreste_descendenti(pid, creat)\n", "        ok, cate = True, 0\n", "F", "F2 "),
+    ("M17 decantare doar daca s-a oprit un driver (P1 r3)", "        time.sleep(DECANTARE)                                         # NECONDITIONAT",
+     "        if cate: time.sleep(DECANTARE)                                # NECONDITIONAT", "F", "F12"),
+    ("M18 fara a doua verificare a parintelui (pid refolosit, P2 r3)", "            if (c, p) not in perechi:", "            if False:", "G", "G19"),
     ("M2 gardianul nu anuleaza firul principal (P1-1)", "            if not deja_final: _st[\"anulat\"] = True\n", "            pass\n", "F", "F5 "),
     ("M3 spargere = citire + unlink (fara CAS) (P1-2 r2)", "    r = sterge_daca_identic(cale, o)\n    if r == \"lipsa\": return \"liber\"\n",
      "    os.unlink(cale); r = \"scos\"\n", "G", "G14b"),

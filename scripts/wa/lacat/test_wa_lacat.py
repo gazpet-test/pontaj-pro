@@ -238,6 +238,18 @@ if vrea("F"):
     luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
     ok("F10 driver pornit DUPA anulare (intercalarea r2): driverul a lucrat, dar zero efecte dupa ce B a luat tab-ul; lacat eliberat",
        ef_a and luat_b and max(ef_a) < luat_b[0] and c.fara_lacat(15), (pa.returncode, oa[-300:], ea[-300:], len(ef_a), max(ef_a) if ef_a else None, luat_b))
+    # F12 (Jakarinos r3 P1): driverul a trimis o comanda si a fost inchis normal (zero descendenti la eliberare); browserul o aplica 0,8 s mai
+    # tarziu (1,6 s: peste pasul de reincercare al lui B, sub decantarea de 2 s). Decantarea e neconditionata -> efectul lui A inaintea lui B.
+    open(c.J, "w").close(); br, port = c.browser(1.6)
+    pb = None
+    pa = c.porneste("A", "asistent", "efect_pendinte", "", FAKE_BROWSER_PORT=port)
+    c.asteapta_fisier(c.lacat()); pb = c.porneste("B", "asistent", "tine", 0, WA_LACAT_ASTEPTARE=30)
+    oa, ea = pa.communicate(timeout=60); ob, eb = pb.communicate(timeout=60); time.sleep(1.5); br.kill(); br.wait()
+    r = c.jurnal()
+    ef_a = [ts for tip, et, pid, ts, x in r if pid == pa.pid and tip == "EF"]
+    luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
+    ok("F12 driver inchis inainte de eliberare, comanda inca in browser: efectul lui A aplicat INAINTEA luarii lui B (decantare neconditionata)",
+       ef_a and luat_b and max(ef_a) < luat_b[0] and pa.returncode == 0, (oa[-200:], ea[-200:], ef_a, luat_b))
     rc, o, e = c.ruleaza("AE", "asistent", "ajutor_esuat", "", WA_TERMEN_INTERN=2, timeout=40)
     ok("F11 procesul ajutator nu porneste: lacatul RAMANE (verificare umana), linia finala o spune",
        rc == 1 and "NEeliberat" in ultima(o) and os.path.exists(c.lacat()) and not c.fara_lacat(3), (rc, o))
@@ -330,6 +342,30 @@ if vrea("G"):
     rc, o, e = c.ruleaza("B2", "owner", "tine", 0, WA_LACAT_ASTEPTARE=2)
     ok("G18 marcaj de mentenanta prezent: nicio unealta nu ia tab-ul (nici pe contul liber)", rc == 4 and "LUAT" not in o and not os.path.exists(c.lacat("owner")), (rc, o))
     os.unlink(m)
+    # G19 (Jakarinos r3 P2): un proces STRAIN apare in primul instantaneu ca „copil” al titularului (ppid refolosit); al doilea instantaneu
+    # (dupa deschiderea handle-urilor) arata parintele lui real -> nu se opreste
+    inter = subprocess.run([PY, "-c", "import subprocess,sys; p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(40)'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(p.pid)"],
+                           capture_output=True, text=True)
+    strain = int(inter.stdout.strip()); time.sleep(0.3)
+    real = WL._instantaneu; apel = [0]
+    def fals():
+        apel[0] += 1; s = real()
+        return [(x, (os.getpid() if x == strain else pp)) for x, pp in s] if apel[0] == 1 else s
+    WL._instantaneu = fals
+    try: okd, cate = WL._opreste_descendenti()
+    finally: WL._instantaneu = real
+    viu = WL._proces(strain)[0] == "viu"
+    ok("G19 proces strain cu ppid „refolosit” in primul instantaneu: NU e oprit (verificarea parintelui dupa deschiderea handle-ului)", viu, (okd, cate))
+    subprocess.run(["taskkill", "/F", "/PID", str(strain)], capture_output=True)
+    # G20: ajutorul pornit pe un pid deja refolosit (alta ora a crearii): nu atinge nimic, lacatul ramane
+    v = subprocess.Popen([PY, "-c", "import time; time.sleep(30)"]); vc = WL._proces(v.pid)[1]
+    cont = json.dumps({"pid": v.pid, "la": WL._iso_acum(), "unealta": "x", "token": "tk", "proc_creat": vc - 10**7}).encode()
+    open(c.lacat(), "wb").write(cont)
+    rr = subprocess.run([PY, "-X", "utf8", os.path.join(MOD, "wa_lacat.py"), "_elibereaza-dupa", "--pid", str(v.pid), "--creat", str(vc - 10**7),
+                         "--token", "tk", "--cale", c.lacat()], env=c.env, capture_output=True, text=True, timeout=30)
+    ok("G20 ajutor pe pid refolosit: refuza (cod 1), procesul strain si lacatul neatinse", rr.returncode == 1 and WL._proces(v.pid)[0] == "viu"
+       and WL.citeste_octeti(c.lacat()) == cont, (rr.returncode, rr.stdout, rr.stderr[-300:]))
+    v.kill(); v.wait(); os.unlink(c.lacat())
     # G16: 4 asteptatori sparg concurent acelasi lacat mort: o singura spargere, apoi pe rand
     mort(); n0 = open(os.path.join(c.L, "wa_lacat_sparte.log"), encoding="utf-8").read().count("titular_mort"); open(c.J, "w").close()
     ps = [subprocess.Popen([PY, "-X", "utf8", "-c",

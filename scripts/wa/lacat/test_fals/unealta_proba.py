@@ -75,6 +75,11 @@ elif mod == "driver_tarziu":             # intercalarea Jakarinos r2: firul prin
         os.environ["FAKE_MOD"] = "pagina"
         pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
         pg.comanda("TARZIU", 30)
+elif mod == "efect_pendinte":            # Jakarinos r3: driverul trimite o comanda si e INCHIS normal; browserul o aplica dupa iesire
+    with sync_playwright() as p:
+        os.environ["FAKE_MOD"] = "pagina"
+        pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
+        pg.comanda("SCURT", 0.06)
 elif mod == "fara_pas":                  # proces care lucreaza fara puncte de control (doar CPU), dupa termen
     t = time.time() + 30
     while time.time() < t: sum(range(1000))

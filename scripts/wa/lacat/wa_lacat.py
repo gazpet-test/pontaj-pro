@@ -207,29 +207,52 @@ def _copii_vii(pid, creat_minim=None):
             vazut.add(c); coada.append(c); rez.append((c, creat))
     return rez
 
+def _creare_h(h):
+    c, e, kk, u = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+    if not _k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kk), ctypes.byref(u)): return None
+    return (c.dwHighDateTime << 32) | c.dwLowDateTime
+
 def _opreste_descendenti(pid=None, creat=None):
-    """Opreste toti descendentii VII ai procesului pid (implicit acesta) creati dupa el (driverul Playwright). (ok, cate);
-    ok=False: nu se poate dovedi ca s-au oprit."""
+    """Opreste descendentii VII ai procesului pid (implicit acesta) — driverul Playwright. (ok, cate); ok=False: nu se poate dovedi.
+    Identitatea, nu doar pid-ul numeric (Jakarinos r3): APELANTUL tine deschis un handle pe pid (sau pid = procesul curent), deci pid-ul
+    radacinii nu poate fi refolosit; fiecare copil se deschide si se TINE deschis din clipa gasirii pana la oprire; un copil mai vechi decat
+    parintele e un ppid ramas (nu e al lui); dupa deschidere, un al doilea instantaneu trebuie sa arate aceeasi pereche (copil, parinte) —
+    un pid refolosit intre timp de un proces strain are alt parinte si nu se opreste."""
     if os.name != "nt": return False, 0
     if pid is None: pid, creat = os.getpid(), creare_proprie()
-    if creat is None: return False, 0
-    copii = _copii_vii(pid, creat)
-    if copii is None: return False, 0
-    ok = True
-    for c, creat in reversed(copii):
-        h = _k.OpenProcess(0x0001 | 0x100000 | 0x1000, False, c)    # TERMINATE | SYNCHRONIZE | QUERY_LIMITED
-        if not h:
-            if _proces(c)[0] != "mort": ok = False
-            continue
-        try:
-            cc = wintypes.FILETIME(); e, kk, u = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-            if _k.GetProcessTimes(h, ctypes.byref(cc), ctypes.byref(e), ctypes.byref(kk), ctypes.byref(u)) and ((cc.dwHighDateTime << 32) | cc.dwLowDateTime) != creat:
-                continue                                              # pid refolosit intre timp: nu e al nostru
-            _k.TerminateProcess(h, 1)
+    snap = _instantaneu()
+    if creat is None or snap is None: return False, 0
+    tinute, coada, vazut, ok = [], [(int(pid), creat)], {int(pid)}, True
+    try:
+        while coada:
+            p, pc = coada.pop()
+            for c, pp in snap:
+                if pp != p or c in vazut or c in (0, os.getpid()): continue
+                vazut.add(c)
+                h = _k.OpenProcess(0x0001 | 0x100000 | 0x1000, False, c)  # TERMINATE | SYNCHRONIZE | QUERY_LIMITED
+                if not h:
+                    if ctypes.get_last_error() != 87: ok = False      # 87 = disparut intre timp; altceva = nu se poate dovedi
+                    continue
+                cc = _creare_h(h)
+                if cc is None: _k.CloseHandle(h); ok = False; continue
+                if cc < pc: _k.CloseHandle(h); continue               # mai vechi decat parintele: ppid ramas, nu e copilul lui
+                tinute.append((c, p, h)); coada.append((c, cc))
+        _punct("descendenti_deschisi")
+        snap2 = _instantaneu()
+        if snap2 is None: return False, 0
+        perechi = set(snap2)
+        for c, p, h in reversed(tinute):
+            if (c, p) not in perechi:                                 # nu (mai) e copilul lui p: pid refolosit de un proces strain
+                cod = wintypes.DWORD()
+                if _k.GetExitCodeProcess(h, ctypes.byref(cod)) and cod.value != 259: continue   # iesit deja: nimic de oprit
+                continue
+            cod = wintypes.DWORD()
+            if not _k.GetExitCodeProcess(h, ctypes.byref(cod)): ok = False; continue
+            if cod.value == 259: _k.TerminateProcess(h, 1)
             if _k.WaitForSingleObject(h, 3000) != 0: ok = False
-        finally:
-            _k.CloseHandle(h)
-    return ok, len(copii)
+        return ok, len(tinute)
+    finally:
+        for c, p, h in tinute: _k.CloseHandle(h)
 
 def stare_titular(info):
     """'viu' | 'mort' | 'necunoscut'. 'mort' DOAR dovedit: procesul nu mai exista / pid refolosit de alt proces, SI niciun proces copil viu
@@ -448,7 +471,7 @@ def elibereaza():
             _jurnal_erori("eliberare_refuzata_driver_neoprit", lacat=os.path.basename(cale))
             print(f"LACAT_NEELIBERAT ({os.path.basename(cale)}: un proces copil nu a putut fi oprit; verificare umana: wa_lacat.py stare)", file=sys.stderr, flush=True)
             return False
-        if cate: time.sleep(DECANTARE)
+        time.sleep(DECANTARE)                                         # NECONDITIONAT: o comanda deja trimise browserului, si daca driverul a murit
         _punct("inainte_de_scoatere")
         r = sterge_daca_identic(cale, o)
         if r == "scos":
@@ -564,8 +587,8 @@ def _la_termen_gardian():
         os._exit(rc if isinstance(rc, int) else COD_TERMEN)
 
 def _porneste_ajutor():
-    """Porneste (detasat, fara stdout/stderr mostenite) procesul care elibereaza lacatul dupa moartea acestuia. False = nu a pornit
-    (lacatul ramane; verificare umana)."""
+    """Porneste procesul care elibereaza lacatul dupa moartea acestuia si ASTEAPTA confirmarea lui ca tine deschis un handle pe acest proces
+    (pid-ul nu mai poate fi refolosit pana termina). False = nu a pornit / nu a confirmat in 5 s (lacatul ramane; verificare umana)."""
     tok, cale = _st["token"], _st["cale"]
     if tok is None or _st["eliberat"]: return True
     info = interpreteaza(citeste_octeti(cale))
@@ -574,38 +597,45 @@ def _porneste_ajutor():
     import subprocess
     cmd = [sys.executable, "-I", "-X", "utf8", os.path.abspath(__file__), "_elibereaza-dupa", "--pid", str(os.getpid()),
            "--creat", str(creare_proprie()), "--token", tok, "--cale", cale]
+    p, err = None, None
     for flag in (0x01000000 | 0x00000008 | 0x00000200, 0x00000008 | 0x00000200):   # BREAKAWAY_FROM_JOB | DETACHED | NEW_PROCESS_GROUP; fara breakaway
         try:
-            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-                             creationflags=flag, env=os.environ.copy())
-            return True
+            # stdout = un pipe NOU doar pentru confirmare (close_fds: nu mosteneste pipe-ul lui bash, deci nu tine `$(...)` din poll_fire.sh)
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True,
+                                 creationflags=flag, env=os.environ.copy())
+            break
         except OSError as e: err = e
-    _jurnal_erori("ajutor_nepornit", eroare=type(err).__name__)
-    return False
+    if p is None:
+        _jurnal_erori("ajutor_nepornit", eroare=type(err).__name__); return False
+    rasp = []
+    t = threading.Thread(target=lambda: rasp.append(p.stdout.readline()), daemon=True); t.start(); t.join(5.0)
+    if not rasp or rasp[0].strip() != b"TIN_HANDLE":
+        _jurnal_erori("ajutor_neconfirmat", raspuns=(rasp[0][:40].decode("ascii", "replace") if rasp else None)); return False
+    return True
 
 def _elibereaza_dupa(pid, creat, tok, cale):
-    """Procesul ajutator: asteapta moartea titularului (pid + ora crearii), opreste descendentii lui ramasi, decantare, apoi sterge lacatul
-    DOAR daca e inca al lui (token, CAS pe octeti)."""
+    """Procesul ajutator: (1) deschide un handle pe titular si verifica ora crearii — cat il tine, pid-ul nu poate fi refolosit; confirma pe
+    stdout; (2) asteapta moartea titularului; (3) opreste descendentii lui ramasi (prin handle-uri verificate); (4) decantare NECONDITIONATA
+    (comenzi deja trimise browserului, si cand driverul murise singur); (5) sterge lacatul DOAR daca e inca al titularului (token, CAS)."""
     if os.name != "nt": return 2
-    s, c = _proces(pid)
-    if s == "viu" and c == creat:
-        h = _k.OpenProcess(0x100000, False, pid)                     # SYNCHRONIZE
-        if not h: _jurnal_erori("ajutor_fara_handle", pid=pid); return 1
-        try:
-            if _k.WaitForSingleObject(h, 120000) != 0: _jurnal_erori("ajutor_titular_inca_viu", pid=pid); return 1
-        finally: _k.CloseHandle(h)
-    elif s == "necunoscut":
-        _jurnal_erori("ajutor_titular_necunoscut", pid=pid); return 1
-    ok, cate = _opreste_descendenti(pid, creat)
-    if not ok: _jurnal_erori("ajutor_driver_neoprit", pid=pid); return 1
-    if cate: time.sleep(DECANTARE)
-    o = citeste_octeti(cale); info = interpreteaza(o)
-    if not (isinstance(info, dict) and info.get("token") == tok and info.get("pid") == pid): return 0
-    _punct("ajutor_inainte_de_stergere")
-    r = sterge_daca_identic(cale, o)
-    if r != "scos": _jurnal_erori("ajutor_eliberare_esuata", rezultat=r); return 1
-    return 0
-
+    h = _k.OpenProcess(0x100000 | 0x1000, False, pid)                # SYNCHRONIZE | QUERY_LIMITED
+    if not h: _jurnal_erori("ajutor_fara_handle", pid=pid, eroare=ctypes.get_last_error()); return 1
+    try:
+        if _creare_h(h) != creat: _jurnal_erori("ajutor_alt_proces", pid=pid); return 1           # pid deja refolosit: nu ating nimic
+        try: sys.stdout.buffer.write(b"TIN_HANDLE\n"); sys.stdout.flush(); sys.stdout.close()
+        except Exception: pass
+        if _k.WaitForSingleObject(h, 120000) != 0: _jurnal_erori("ajutor_titular_inca_viu", pid=pid); return 1
+        ok, cate = _opreste_descendenti(pid, creat)
+        if not ok: _jurnal_erori("ajutor_driver_neoprit", pid=pid); return 1
+        time.sleep(DECANTARE)
+        o = citeste_octeti(cale); info = interpreteaza(o)
+        if not (isinstance(info, dict) and info.get("token") == tok and info.get("pid") == pid): return 0
+        _punct("ajutor_inainte_de_stergere")
+        r = sterge_daca_identic(cale, o)
+        if r != "scos": _jurnal_erori("ajutor_eliberare_esuata", rezultat=r); return 1
+        return 0
+    finally:
+        _k.CloseHandle(h)
 def _porneste_gardian(ramas):
     g = threading.Timer(ramas, _la_termen_gardian); g.daemon = True
     _st["gardian"] = g; g.start()

@@ -17,9 +17,11 @@ def aplica(linie, primit):
 
 
 def client(c):
-    with c, c.makefile("r", encoding="utf-8") as r:
-        for linie in r:
-            threading.Thread(target=aplica, args=(linie.strip(), time.time()), daemon=True).start()
+    try:
+        with c, c.makefile("r", encoding="utf-8") as r:
+            for linie in r:
+                threading.Thread(target=aplica, args=(linie.strip(), time.time()), daemon=True).start()
+    except OSError: pass                                              # driverul omorat: conexiunea se rupe (comenzile deja primite se aplica)
 
 
 while True:
