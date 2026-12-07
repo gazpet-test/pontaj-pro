@@ -1,21 +1,26 @@
 # Jurnalul WhatsApp in BD (migrarea 20270209a): modulul mic pe care il cheama scripturile de pe server (trimitere, citire, colector).
-# Specificatia: docs/wa/CONTINUITATE_WHATSAPP.md. Fara secrete aici: conexiunea vine din WA_DB_DSN (fara parola) + pgpass (PGPASSFILE / implicit libpq).
+# Specificatia: docs/wa/CONTINUITATE_WHATSAPP.md. Fara secrete aici: conexiunea vine din WA_DB_DSN (forma URI, FARA parola) + pgpass (PGPASSFILE / implicit libpq).
 #   Rolul de conectare: wa_colector (LOGIN, zero drepturi pe tabele; doar functiile wa.srv_*). Driverul: psycopg (v3) sau psycopg2 daca sunt instalate,
-#   altfel psql (din PATH sau WA_PSQL) cu variabile -v si :'var' (fara interpolare de text in SQL).
-# Protocolul trimiterii (L04 / L05): pune (inainte de orice in browser) -> preia (lacat + generatie) -> dry_run_ok (ciorna verificata) -> expediere (IMEDIAT
-#   inainte de Enter) -> sent | failed | incert. incert = s-a apasat Enter si confirmarea n-a venit: NU se retrimite; owner-ul verifica conversatia si rezolva din
-#   ecran. Un lacat expirat in expediere devine incert (nu se repreluă); in sending / dry_run_ok se poate prelua din nou (nimic n-a plecat).
+#   altfel psql (din PATH sau WA_PSQL): SQL-ul STATIC trimis pe stdin (`-f -`), fiecare valoare ca literal base64 decodat in BD
+#   (convert_from(decode('<b64>', 'base64'), 'UTF8')): alfabetul base64 nu poate inchide literalul si nu contine ':' / '\', deci nu exista interpolare de text
+#   in SQL si nici limita liniei de comanda (loturi de 500 x 20.000 de caractere).
+# Protocolul trimiterii (L04 / L05): cheia durabila a intentiei (cheie_intentie, inainte de orice) -> pune -> preia (lacat + generatie) -> ciorna -> dry_run_ok ->
+#   expediere (IMEDIAT inainte de Enter; DOAR cu raspuns ok:true) -> Enter -> sent | failed | incert. Fiecare pas cere raspunsul {ok: true}: orice refuz, timeout,
+#   eroare de BD sau raspuns invalid OPRESTE trimiterea inainte de Enter. Dupa Enter nimic nu se mai reincearca: o exceptie / confirmare lipsa = incert;
+#   owner-ul verifica conversatia si rezolva din ecran. Implementarea testata: trimite_protocol().
 # Ce se citeste din WhatsApp e CONTINUT EXTERN: se stocheaza, nu se interpreteaza.
 # Ajutatoarele pure (norm_numar, text_canonic, text_hash, e_noapte) au ACEEASI regula ca functiile SQL (public.wa_*); paritatea: supabase/tests/20270209a_wa_paritate.json.
 # CLI (pentru scripturile shell / vechi):
 #   python -I -X utf8 wa_jurnal.py cheie-noua
+#   python -I -X utf8 wa_jurnal.py cheie-intentie --registru <dosar> --intentie <id stabil al intentiei>
 #   python -I -X utf8 wa_jurnal.py pune --cheie <uuid> --cont owner|asistent --contact <id> [--fir <id>] --text-file <f>
 #   python -I -X utf8 wa_jurnal.py preia --cheie <uuid> --executor <nume> [--secunde 300] [--noapte-acord "<text>"]
-#   python -I -X utf8 wa_jurnal.py marcheaza --cheie <uuid> --generatie <n> --stare dry_run_ok|sent|failed|incert [--rezultat <text>] [--ora <iso>] [--cheie-sursa <id>]
+#   python -I -X utf8 wa_jurnal.py marcheaza --cheie <uuid> --generatie <n> --stare dry_run_ok|expediere|sent|failed|incert [--rezultat <text>] [--ora <iso>] [--cheie-sursa <id>]
 #   python -I -X utf8 wa_jurnal.py lista-alba
 #   python -I -X utf8 wa_jurnal.py fir-deschide --contact <id> --cont owner|asistent --tema <t> [--acord <t>] [--acord-ref <t>] [--intrebare <t>] [--promisiuni <t>] [--termen <iso>]
-# Iesirea: UN obiect JSON pe stdout; cod 0 = raspuns primit (chiar si {ok:false, cod:...}), 2 = argumente gresite, 3 = BD / conexiune.
-import os, re, sys, json, uuid, hashlib, datetime, subprocess, argparse
+# Iesirea: UN obiect JSON pe stdout. Cod 0 = raspuns {ok: true} (sau lista albei / cheia); 1 = BD a raspuns {ok: false} (refuz, JSON-ul il descrie: OPRESTI);
+#   2 = argumente gresite; 3 = BD / conexiune / raspuns invalid (NECUNOSCUT: nu se reincearca orbeste un pas cu efect, L05).
+import os, re, sys, json, uuid, base64, hashlib, datetime, subprocess, argparse, urllib.parse
 
 CONTURI = ("owner", "asistent")
 # conturile din scripturile vechi (WA_CONT) -> contul din BD; nimic altceva nu e acceptat
@@ -44,7 +49,7 @@ def norm_numar(p):
 
 
 def text_canonic(p):
-    """Aceeasi regula ca public.wa_text_canonic: CRLF / CR -> LF, albul ASCII de la sfarsit scos."""
+    """Aceeasi regula ca public.wa_text_canonic: CRLF / CR -> LF, albul ASCII de la sfarsit (spatiu, tab, LF, VT, FF, CR) scos."""
     return re.sub(r"[ \t\n\r\f\v]+$", "", (p or "").replace("\r\n", "\n").replace("\r", "\n"))
 
 
@@ -80,24 +85,27 @@ def e_noapte(dt):
 
 
 def moment_local_spre_aware(local_naiv):
-    """Un moment citit din WhatsApp (ora Romaniei, naiv) -> aware. In ora duplicata de la trecerea la ora de iarna se ia prima aparitie (+3)."""
+    """Un moment citit din WhatsApp (ora Romaniei, naiv) -> aware. In ora DUPLICATA de la trecerea la ora de iarna se ia prima aparitie (+3).
+    O ora INEXISTENTA (saltul de primavara, ex. 29.03.2026 03:30) -> None: nu se fabrica alt moment; randul e numarat ca invalid (L17 / L12)."""
     for off in (3, 2):
         cand = (local_naiv - datetime.timedelta(hours=off)).replace(tzinfo=UTC)
         if offset_bucuresti(cand) == off: return cand
-    return (local_naiv - datetime.timedelta(hours=2)).replace(tzinfo=UTC)
+    return None
 
 
 RE_PRE = re.compile(r"^\[(\d{1,2}):(\d{2}), (\d{1,2})[./](\d{1,2})[./](\d{4})\] (.*?):\s*$")
 
 
 def ora_din_pre(pre, azi=None):
-    """data-pre-plain-text „[HH:MM, ZZ.LL.AAAA] Nume: ” -> (moment aware, expeditor) sau (None, None). azi = pentru teste."""
+    """data-pre-plain-text „[HH:MM, ZZ.LL.AAAA] Nume: ” -> (moment aware, expeditor) sau (None, None) (forma / data / ora inexistenta). azi = pentru teste."""
     m = RE_PRE.match(pre or "")
     if not m: return None, None
     h, mi, z, l, a, exp = m.groups()
     try: local = datetime.datetime(int(a), int(l), int(z), int(h), int(mi))
     except ValueError: return None, None
-    return moment_local_spre_aware(local), exp
+    moment = moment_local_spre_aware(local)
+    if moment is None: return None, None
+    return moment, exp
 
 
 def iso(dt):
@@ -113,16 +121,79 @@ def e_uuid(s):
     except (ValueError, AttributeError, TypeError): return False
 
 
+# ----------------------------------------------------------------------------------------------------------------------- cheia durabila a intentiei (L04 / L05)
+def cheie_intentie(dosar, id_intentie):
+    """UUID-ul DURABIL al unei intentii de trimitere: acelasi id_intentie -> aceeasi cheie, si dupa restart / crash (fara asta o reluare ar genera alta cheie
+    si BD n-ar mai recunoaste intentia). Fisierul <sha256(id)>.json se publica ATOMIC (scris complet intr-un fisier temporar, fsync, apoi os.link care
+    esueaza daca exista deja -> se citeste cel existent: doua procese pe aceeasi intentie primesc aceeasi cheie). Se cheama INAINTE de 'pune'.
+    Un fisier existent ilizibil / cu alt id / fara UUID = ValueError (nu se regenereaza: o cheie noua ar putea dubla o trimitere deja facuta)."""
+    if not isinstance(id_intentie, str) or not id_intentie.strip() or len(id_intentie) > 300 or re.search(r"[\x00-\x1f\x7f]", id_intentie):
+        raise ValueError("id-ul intentiei e un text de 1..300 de caractere, fara caractere de control")
+    if not dosar: raise ValueError("dosarul registrului de intentii lipseste (WA_REGISTRU_INTENTII)")
+    os.makedirs(dosar, exist_ok=True)
+    cale = os.path.join(dosar, hashlib.sha256(id_intentie.encode("utf-8")).hexdigest() + ".json")
+
+    def citeste():
+        with open(cale, encoding="utf-8") as f: d = json.load(f)
+        if not isinstance(d, dict) or d.get("id_intentie") != id_intentie or not e_uuid(d.get("cheie")):
+            raise ValueError(f"registrul intentiei e corupt sau al altei intentii: {cale} (verificare umana; nu se genereaza alta cheie)")
+        return d["cheie"]
+
+    if os.path.exists(cale): return citeste()
+    cheie = cheie_noua()
+    tmp = cale + f".{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"id_intentie": id_intentie, "cheie": cheie, "creat_la": iso(datetime.datetime.now(UTC))}, f, ensure_ascii=False)
+        f.flush(); os.fsync(f.fileno())
+    try:
+        os.link(tmp, cale)        # publicare atomica; FileExistsError = alt proces a castigat
+    except FileExistsError:
+        pass
+    finally:
+        try: os.unlink(tmp)
+        except OSError: pass
+    return citeste()
+
+
 # ----------------------------------------------------------------------------------------------------------------------- baza de date
 class EroareBaza(Exception):
     pass
 
 
 TIPURI_SQL = {"uuid": "uuid", "text": "text", "bigint": "bigint", "int": "integer", "ts": "timestamptz", "jsonb": "jsonb", "bool": "boolean"}
+PARAM_DSN_PERMISI = ("sslmode", "connect_timeout", "application_name")
+RE_B64 = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
+
+
+def valideaza_dsn(dsn):
+    """WA_DB_DSN acceptat DOAR in forma URI postgresql://<rol>@<host>[:port]/<baza>[?sslmode=..&connect_timeout=..&application_name=..] (L10):
+    fara parola in nicio forma (user:parola@, ?password=, chei codate %xx — cheile sunt decodate inainte de lista alba), fara forma cuvant=valoare (are spatii),
+    fara mai multe host-uri, fara alti parametri (host / passfile / service / options ...). Altceva = EroareBaza, mesajul nu repeta DSN-ul."""
+    if not isinstance(dsn, str) or not dsn: raise EroareBaza("WA_DB_DSN lipseste (ex. postgresql://wa_colector@host:5432/postgres; parola din pgpass)")
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in dsn):
+        raise EroareBaza("WA_DB_DSN: doar forma URI postgresql://rol@host:port/baza (forma cuvant=valoare nu e acceptata)")
+    try: u = urllib.parse.urlsplit(dsn)
+    except ValueError: raise EroareBaza("WA_DB_DSN: URI invalid") from None
+    if u.scheme not in ("postgresql", "postgres") or u.fragment: raise EroareBaza("WA_DB_DSN: doar forma URI postgresql://rol@host:port/baza")
+    utilizator, aron, gazda = u.netloc.rpartition("@")
+    if not aron: raise EroareBaza("WA_DB_DSN: rolul lipseste (postgresql://wa_colector@host...)")
+    if ":" in utilizator or "%" in utilizator: raise EroareBaza("WA_DB_DSN contine parola (sau rol codat): scoate-o (pgpass / PGPASSFILE)")
+    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", utilizator): raise EroareBaza("WA_DB_DSN: rol invalid")
+    if not re.fullmatch(r"[A-Za-z0-9.\-]{1,253}(:[0-9]{1,5})?", gazda): raise EroareBaza("WA_DB_DSN: un singur host (nume / IPv4), port optional")
+    if not re.fullmatch(r"/[A-Za-z0-9_]{1,63}", u.path or ""): raise EroareBaza("WA_DB_DSN: baza lipseste sau e invalida")
+    if u.query:
+        try: perechi = urllib.parse.parse_qsl(u.query, keep_blank_values=True, strict_parsing=True)
+        except ValueError: raise EroareBaza("WA_DB_DSN: parametri invalizi") from None
+        chei = [k for k, _ in perechi]
+        if len(set(chei)) != len(chei): raise EroareBaza("WA_DB_DSN: parametru repetat")
+        for k, v in perechi:
+            if k not in PARAM_DSN_PERMISI: raise EroareBaza("WA_DB_DSN: parametru nepermis (doar " + ", ".join(PARAM_DSN_PERMISI) + "; parola NU)")
+            if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", v): raise EroareBaza("WA_DB_DSN: valoare de parametru invalida")
+    return dsn
 
 
 def _val(v, tip):
-    """Valoarea trimisa ca text catre BD (psql -v / parametru); None ramane None (NULL)."""
+    """Valoarea trimisa ca text catre BD (parametru / literal base64); None ramane None (NULL)."""
     if v is None: return None
     if tip == "jsonb": return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
     if tip == "bool": return "true" if v else "false"
@@ -130,13 +201,34 @@ def _val(v, tip):
     return str(v)
 
 
+def _verifica_functie(functie):
+    if not isinstance(functie, str) or not re.fullmatch(r"(wa|public)\.[a-z_]+", functie): raise EroareBaza("nume de functie invalid")
+
+
+def sql_apel_psql(functie, argumente):
+    """SQL-ul STATIC pentru psql (stdin): fiecare valoare = convert_from(decode('<base64 UTF-8>', 'base64'), 'UTF8')::<tip>, NULL = NULL::<tip>.
+    Nimic din valoare nu intra in SQL altfel decat ca base64 (verificat cu RE_B64 inainte), deci psql nu are ce interpola si BD nu are ce interpreta."""
+    _verifica_functie(functie)
+    bucati = []
+    for v, t in argumente:
+        if t not in TIPURI_SQL: raise EroareBaza("tip de argument necunoscut")
+        if v is None: bucati.append(f"NULL::{TIPURI_SQL[t]}"); continue
+        b = base64.b64encode(_val(v, t).encode("utf-8")).decode("ascii")
+        if not RE_B64.match(b): raise EroareBaza("codare base64 neasteptata")
+        bucati.append(f"convert_from(decode('{b}', 'base64'), 'UTF8')::{TIPURI_SQL[t]}")
+    return "SELECT " + functie + "(" + ", ".join(bucati) + ")::text;\n"
+
+
+def sql_set_json(functie):
+    _verifica_functie(functie)
+    return f"SELECT coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb)::text AS r FROM {functie}() l;\n"
+
+
 class Baza:
     """Un apel = o functie wa.srv_* / public.wa_* cu argumente tipizate; raspunsul = valoarea JSON a primei coloane (jsonb) sau lista de randuri (jsonb_agg)."""
 
     def __init__(self, dsn=None, psql=None, driver=None):
-        self.dsn = dsn or os.environ.get("WA_DB_DSN", "")
-        if not self.dsn: raise EroareBaza("WA_DB_DSN lipseste (ex. postgresql://wa_colector@host:5432/postgres; parola din pgpass, nu in DSN)")
-        if re.search(r"://[^/@]*:[^/@]*@", self.dsn): raise EroareBaza("WA_DB_DSN contine parola: scoate-o (pgpass / PGPASSFILE)")
+        self.dsn = valideaza_dsn(dsn if dsn is not None else os.environ.get("WA_DB_DSN", ""))
         self.psql = psql or os.environ.get("WA_PSQL", "psql")
         self.driver = driver or self._alege_driver()
 
@@ -149,16 +241,15 @@ class Baza:
 
     def apel(self, functie, argumente):
         """argumente = [(valoare, tip), ...]; functie = 'wa.srv_x'. Intoarce JSON decodat."""
-        if not re.fullmatch(r"(wa|public)\.[a-z_]+", functie): raise EroareBaza("nume de functie invalid")
+        _verifica_functie(functie)
+        if self.driver == "psql": return self._psql_sql(sql_apel_psql(functie, argumente))
         sql_val = "SELECT " + functie + "(" + ", ".join(f"%s::{TIPURI_SQL[t]}" for _, t in argumente) + ")::text AS r"
-        if self.driver == "psql": return self._psql(functie, argumente)
         return self._psycopg(sql_val, [_val(v, t) for v, t in argumente])
 
     def set_json(self, functie):
         """Pentru functiile care intorc un set de randuri: jsonb_agg -> lista."""
-        if not re.fullmatch(r"(wa|public)\.[a-z_]+", functie): raise EroareBaza("nume de functie invalid")
-        sql = f"SELECT coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb)::text AS r FROM {functie}() l"
-        if self.driver == "psql": return self._psql_sql(sql, [])
+        sql = sql_set_json(functie)
+        if self.driver == "psql": return self._psql_sql(sql)
         return self._psycopg(sql, [])
 
     def _psycopg(self, sql, params):
@@ -171,28 +262,24 @@ class Baza:
                 con.commit()
         except Exception as e:  # driverul da exceptii proprii; textul lor nu contine parola (nu e in DSN)
             raise EroareBaza(f"BD: {type(e).__name__}: {str(e)[:300]}") from e
-        return json.loads(rand[0]) if rand and rand[0] is not None else None
+        return _decodeaza(rand[0] if rand else None)
 
-    def _psql(self, functie, argumente):
-        nume = [f"a{i}" for i in range(len(argumente))]
-        bucati = []
-        for n, (v, t) in zip(nume, argumente):
-            bucati.append(f"NULL::{TIPURI_SQL[t]}" if v is None else f":'{n}'::{TIPURI_SQL[t]}")
-        sql = "SELECT " + functie + "(" + ", ".join(bucati) + ")::text"
-        vars_ = []
-        for n, (v, t) in zip(nume, argumente):
-            if v is not None: vars_ += ["-v", f"{n}={_val(v, t)}"]
-        return self._psql_sql(sql, vars_)
-
-    def _psql_sql(self, sql, vars_):
-        cmd = [self.psql, "-X", "-w", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-d", self.dsn, *vars_, "-c", sql]
+    def _psql_sql(self, sql):
+        """SQL-ul pe stdin (`-f -`): fara `-c` (care nu substituie variabile) si fara valori in argumentele procesului."""
+        cmd = [self.psql, "-X", "-w", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-d", self.dsn, "-f", "-"]
+        env = dict(os.environ, PGCLIENTENCODING="UTF8", PGCONNECT_TIMEOUT=os.environ.get("PGCONNECT_TIMEOUT", "10"))
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            p = subprocess.run(cmd, input=sql, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env)
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise EroareBaza(f"psql: {type(e).__name__}: {str(e)[:200]}") from e
-        if p.returncode != 0: raise EroareBaza("psql: " + (p.stderr or "").strip()[:300])
-        out = p.stdout.strip()
-        return json.loads(out) if out else None
+            raise EroareBaza(f"psql: {type(e).__name__}") from e
+        if p.returncode != 0: raise EroareBaza(f"psql (cod {p.returncode}): " + (p.stderr or "").strip()[:300])
+        return _decodeaza(p.stdout.strip() or None)
+
+
+def _decodeaza(text):
+    if text is None: return None
+    try: return json.loads(text)
+    except ValueError as e: raise EroareBaza("raspuns BD invalid (nu e JSON)") from e
 
 
 # ----------------------------------------------------------------------------------------------------------------------- jurnalul (apelurile)
@@ -202,7 +289,9 @@ def _cont(c):
 
 
 def lista_alba(baza):
-    return baza.set_json("wa.srv_lista_alba")
+    r = baza.set_json("wa.srv_lista_alba")
+    if not isinstance(r, list): raise EroareBaza("lista alba: raspuns invalid")
+    return r
 
 
 def mesaje_scrie(baza, contact_id, cont, lot):
@@ -213,6 +302,7 @@ def mesaje_scrie(baza, contact_id, cont, lot):
         if m.get("directie") not in ("trimis", "primit"): raise ValueError(f"mesajul {i}: directie invalida")
         if m.get("tip", "text") not in TIPURI: raise ValueError(f"mesajul {i}: tip invalid")
         if not isinstance(m.get("ora_mesaj"), str): raise ValueError(f"mesajul {i}: ora_mesaj lipsa")
+        if len(m.get("text") or "") > 20000 or len(m.get("atasament_ref") or "") > 300: raise ValueError(f"mesajul {i}: text / atasament peste limita")
     return baza.apel("wa.srv_mesaje_scrie", [(int(contact_id), "bigint"), (_cont(cont), "text"), (lot, "jsonb")])
 
 
@@ -239,7 +329,7 @@ def trimitere_preia(baza, cheie, executor, secunde=300, noapte_acord=None):
 
 def trimitere_marcheaza(baza, cheie, generatie, stare, rezultat=None, ora_mesaj=None, cheie_sursa=None):
     if not e_uuid(cheie): raise ValueError("cheia trebuie sa fie UUID")
-    if stare not in STARI_MARCARE: raise ValueError("starea trebuie sa fie dry_run_ok / sent / failed / incert")
+    if stare not in STARI_MARCARE: raise ValueError("starea trebuie sa fie dry_run_ok / expediere / sent / failed / incert")
     return baza.apel("wa.srv_trimitere_marcheaza", [(cheie, "uuid"), (int(generatie), "int"), (stare, "text"), ((rezultat or "")[:300] or None, "text"),
                                                     (ora_mesaj, "ts"), (cheie_sursa, "text")])
 
@@ -254,17 +344,91 @@ def fir_actualizeaza(baza, fir_id, versiune, patch):
     return baza.apel("wa.srv_fir_actualizeaza", [(int(fir_id), "bigint"), (int(versiune), "int"), (patch, "jsonb")])
 
 
+def _token(cod, nume):
+    """cod == nume sau incepe cu „nume ” (token delimitat): ABORT_SEND_FAILED_UNKNOWN NU e ABORT_SEND_FAILED."""
+    return cod == nume or cod.startswith(nume + " ")
+
+
 def clasifica_rezultat_trimitere(cod_script, dupa_enter):
-    """Codul scriptului de trimitere (wa_send) -> starea de marcat. Inainte de Enter: ABORT_* / REFUZ_* = 'failed' (determinist), DRY_RUN_OK = 'dry_run_ok'.
-    Dupa Enter (dupa_enter=True): SENT_OK = 'sent'; ABORT_SEND_FAILED (semnul rosu al WhatsApp) = 'failed'; ORICE altceva (SENT_PENDING, timeout, exceptie) = 'incert' (L05)."""
+    """Codul scriptului de trimitere (wa_send) -> starea de marcat. Inainte de Enter: ABORT_* / REFUZ_* = 'failed' (nimic n-a plecat), DRY_RUN_OK = 'dry_run_ok'.
+    Dupa Enter (dupa_enter=True): SENT_OK = 'sent'; ABORT_SEND_FAILED (semnul rosu al WhatsApp, token exact) = 'failed'; ORICE altceva (SENT_PENDING, coduri
+    asemanatoare necunoscute, timeout, exceptie) = 'incert' (L05)."""
     cod = (cod_script or "").strip()
     if dupa_enter:
-        if cod == "SENT_OK" or cod.startswith("SENT_OK "): return "sent"
-        if cod.startswith("ABORT_SEND_FAILED"): return "failed"
+        if _token(cod, "SENT_OK"): return "sent"
+        if _token(cod, "ABORT_SEND_FAILED"): return "failed"
         return "incert"
-    if cod == "DRY_RUN_OK" or cod.startswith("DRY_RUN_OK "): return "dry_run_ok"
+    if _token(cod, "DRY_RUN_OK"): return "dry_run_ok"
     if cod.startswith(("ABORT_", "REFUZ_")): return "failed"
     return "incert"
+
+
+def _e_ok(r):
+    return isinstance(r, dict) and r.get("ok") is True
+
+
+# ----------------------------------------------------------------------------------------------------------------------- protocolul trimiterii (testat)
+def trimite_protocol(baza, cheie, cont, contact_id, fir_id, text, executor, ciorna, apasa_enter, confirmare, secunde=300, noapte_acord=None, log=None):
+    """Executa protocolul complet pentru O intentie (cheia vine din cheie_intentie, durabila). Functiile browserului le da scriptul de trimitere:
+      ciorna(preluare) -> cod (DRY_RUN_OK... / ABORT_... / REFUZ_...): deschide conversatia, verifica antetul, pune textul in caseta; NU apasa Enter;
+      apasa_enter() -> None: singurul pas cu efect extern;
+      confirmare() -> (cod, ora_iso | None, cheie_sursa | None): asteapta bifa / semnul rosu.
+    Reguli: fiecare pas BD cere {ok: true}; altfel (refuz, EroareBaza, raspuns invalid) protocolul se OPRESTE inainte de Enter (rezultat 'oprit'). Enter se apasa
+    o singura data, doar dupa 'expediere' confirmata. Dupa Enter nimic nu se reincearca: exceptie la Enter / la confirmare / cod necunoscut = 'incert'; o marcare
+    finala esuata lasa trimiterea in 'expediere' (lacatul expira -> incert, owner-ul rezolva). Intoarce {rezultat, pas, enter_apasat, raspuns / detalii}."""
+    log = log or (lambda s: None)
+
+    def oprit(pas, raspuns=None, detalii=None):
+        r = {"rezultat": "oprit", "pas": pas, "enter_apasat": False}
+        if raspuns is not None: r["raspuns"] = raspuns
+        if detalii: r["detalii"] = detalii
+        log(json.dumps(r, ensure_ascii=False)[:500]); return r
+
+    def bd(fn, *a):
+        try: return fn(*a), None
+        except (EroareBaza, ValueError) as e: return None, f"{type(e).__name__}: {str(e)[:200]}"
+
+    r, err = bd(trimitere_pune, baza, cheie, cont, contact_id, fir_id, text)
+    if err or not _e_ok(r): return oprit("pune", r, err)
+    p, err = bd(trimitere_preia, baza, cheie, executor, secunde, noapte_acord)
+    if err or not _e_ok(p): return oprit("preia", p, err)
+    gen = p.get("generatie")
+    if not isinstance(gen, int) or isinstance(gen, bool) or gen < 1: return oprit("preia", p, "generatie invalida in raspuns")
+    if p.get("text") != text_canonic(text) or p.get("text_hash") != text_hash(text):
+        m, _ = bd(trimitere_marcheaza, baza, cheie, gen, "failed", "ABORT_TEXT_DIFERIT (textul din BD nu e cel al intentiei)")
+        return oprit("preia", p, "textul din BD difera de textul intentiei")
+    try:
+        cod = ciorna(p)
+    except Exception as e:  # inainte de Enter nimic n-a plecat: failed determinist
+        bd(trimitere_marcheaza, baza, cheie, gen, "failed", f"ABORT_EXCEPTIE_CIORNA ({type(e).__name__})")
+        return oprit("ciorna", None, f"exceptie: {type(e).__name__}")
+    stare = clasifica_rezultat_trimitere(cod, False)
+    if stare != "dry_run_ok":
+        m, err = bd(trimitere_marcheaza, baza, cheie, gen, stare, cod)
+        return oprit("ciorna", m, err or f"codul ciornei: {str(cod)[:120]}")
+    m, err = bd(trimitere_marcheaza, baza, cheie, gen, "dry_run_ok", cod)
+    if err or not _e_ok(m): return oprit("dry_run_ok", m, err)
+    m, err = bd(trimitere_marcheaza, baza, cheie, gen, "expediere", None)
+    if err or not _e_ok(m) or m.get("stare") != "expediere": return oprit("expediere", m, err or "expedierea nu e confirmata: NU se apasa Enter")
+    # de aici efectul extern poate incepe: o singura apasare, fara reincercari
+    try:
+        apasa_enter()
+    except Exception as e:
+        m, err = bd(trimitere_marcheaza, baza, cheie, gen, "incert", f"EXCEPTIE_LA_ENTER ({type(e).__name__})")
+        r = {"rezultat": "incert", "pas": "enter", "enter_apasat": True, "detalii": f"exceptie la Enter: {type(e).__name__}", "marcare": "SALVATA" if _e_ok(m) else "NESALVATA"}
+        log(json.dumps(r, ensure_ascii=False)); return r
+    try:
+        cod, ora, cheie_sursa = confirmare()
+    except Exception as e:
+        cod, ora, cheie_sursa = f"EXCEPTIE_LA_CONFIRMARE ({type(e).__name__})", None, None
+    stare = clasifica_rezultat_trimitere(cod, True)
+    m, err = bd(trimitere_marcheaza, baza, cheie, gen, stare, cod, ora if stare == "sent" else None, cheie_sursa if stare == "sent" else None)
+    r = {"rezultat": stare, "pas": "confirmare", "enter_apasat": True, "cod": str(cod)[:120], "marcare": "SALVATA" if (not err and _e_ok(m)) else "NESALVATA"}
+    if r["marcare"] == "NESALVATA":
+        # BD ramane in 'expediere': lacatul expira -> incert (maturarea colectorului); owner-ul verifica. NU se reapasa nimic.
+        r["detalii"] = err or ("raspuns: " + json.dumps(m, ensure_ascii=False)[:200])
+        if stare == "sent": r["rezultat"] = "incert"
+    log(json.dumps(r, ensure_ascii=False)); return r
 
 
 # ----------------------------------------------------------------------------------------------------------------------- CLI
@@ -277,6 +441,7 @@ def main(argv=None, baza_factory=None, out=None):
     ap = argparse.ArgumentParser(prog="wa_jurnal", description="Jurnalul WhatsApp in BD (20270209a)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("cheie-noua")
+    p = sub.add_parser("cheie-intentie"); p.add_argument("--registru", default=os.environ.get("WA_REGISTRU_INTENTII")); p.add_argument("--intentie", required=True)
     sub.add_parser("lista-alba")
     p = sub.add_parser("pune"); p.add_argument("--cheie", required=True); p.add_argument("--cont", required=True, choices=CONTURI); p.add_argument("--contact", required=True, type=int)
     p.add_argument("--fir", type=int); p.add_argument("--text-file", required=True)
@@ -289,6 +454,10 @@ def main(argv=None, baza_factory=None, out=None):
     except SystemExit: return 2
     if a.cmd == "cheie-noua":
         print(json.dumps({"ok": True, "cheie": cheie_noua()}), file=out); return 0
+    if a.cmd == "cheie-intentie":
+        try: print(json.dumps({"ok": True, "cheie": cheie_intentie(a.registru, a.intentie)}), file=out); return 0
+        except (ValueError, OSError) as e:
+            print(json.dumps({"ok": False, "cod": "REGISTRU", "mesaj": str(e)[:300]}, ensure_ascii=False), file=out); return 2
     try:
         baza = (baza_factory or Baza)()
         if a.cmd == "lista-alba": r = lista_alba(baza)
@@ -300,8 +469,12 @@ def main(argv=None, baza_factory=None, out=None):
         print(json.dumps({"ok": False, "cod": "ARGUMENTE", "mesaj": str(e)[:300]}, ensure_ascii=False), file=out); return 2
     except EroareBaza as e:
         print(json.dumps({"ok": False, "cod": "BD", "mesaj": str(e)[:300]}, ensure_ascii=False), file=out); return 3
+    if a.cmd == "lista-alba":
+        print(json.dumps(r, ensure_ascii=False), file=out); return 0
+    if not isinstance(r, dict) or not isinstance(r.get("ok"), bool):
+        print(json.dumps({"ok": False, "cod": "RASPUNS_INVALID", "mesaj": "raspunsul BD nu are campul ok"}, ensure_ascii=False), file=out); return 3
     print(json.dumps(r, ensure_ascii=False), file=out)
-    return 0
+    return 0 if r["ok"] is True else 1
 
 
 if __name__ == "__main__":
