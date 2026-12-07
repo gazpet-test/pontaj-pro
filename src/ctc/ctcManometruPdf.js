@@ -26,7 +26,17 @@ export const masuratorAproximativ = (text, pt, bold = false) => String(text).len
 
 // rândurile unui text într-o lățime dată; ce nu încape în `maxRanduri` se termină cu „…” (antetul; datele complete stau în carte)
 export function imparteText(text, latime, pt, bold, masoara, maxRanduri = 2) {
-  const cuvinte = String(text ?? '').split(/\s+/).filter(Boolean)
+  // un „cuvânt” mai lat decât rândul (ex. un nume de fișier fără spații) se taie pe caractere (Jakarinos r2 P2: altfel ieșea din pagină)
+  const cuvinte = []
+  for (const w of String(text ?? '').split(/\s+/).filter(Boolean)) {
+    if (masoara(w, pt, bold) <= latime) { cuvinte.push(w); continue }
+    let bucata = ''
+    for (const ch of w) {
+      if (bucata && masoara(bucata + ch, pt, bold) > latime) { cuvinte.push(bucata); bucata = '' }
+      bucata += ch
+    }
+    if (bucata) cuvinte.push(bucata)
+  }
   const randuri = []
   let cur = ''
   for (const w of cuvinte) {

@@ -163,6 +163,22 @@ describe('multe canale, nume lung, amprenta (Jakarinos r1)', () => {
     expect(randuriNume[1].endsWith('…')).toBe(true)
     expect(inafara([p1])).toEqual([])
   })
+  it('Jakarinos r2 P2: nume lung FĂRĂ spații → rupt pe caractere, cel mult 2 rânduri („…” doar când nu încape), nimic în afara paginii', async () => {
+    // 180 de „W” încap pe 2 rânduri întregi (nimic pierdut); 400 nu → al doilea rând se termină cu „…”
+    for (const [n, elipsa] of [[180, false], [400, true]]) {
+      const rez = { ...(await exemplu()), fisierNume: 'W'.repeat(n) + '.xls' }
+      const p1 = planPagini({ rez, carte: { ...CARTE, denumire_obiectiv: 'O'.repeat(400) }, unitate: numeProba('E'.repeat(300)) }).pagini[0]
+      const randuriNume = texte(p1).filter(s => s.startsWith('WWW'))
+      expect(randuriNume).toHaveLength(2)
+      expect(randuriNume[1].endsWith('…')).toBe(elipsa)
+      if (!elipsa) expect(randuriNume.join('')).toBe(rez.fisierNume)
+      expect(texte(p1)).toContain(rez.sha256)
+      expect(inafara([p1])).toEqual([])
+    }
+    const r = imparteText('A'.repeat(50), 20, 9, false, masuratorAproximativ, 10)
+    expect(r.join('')).toBe('A'.repeat(50))                     // fără limită de rânduri: nimic pierdut
+    expect(r.every(s => masuratorAproximativ(s, 9, false) <= 20)).toBe(true)
+  })
   it('fără amprentă → generarea e refuzată (nu PDF fără identitatea sursei)', async () => {
     const e = await genereazaPdfManometru({ rez: { ...(await exemplu()), sha256: null }, carte: CARTE, unitate: P, creeazaPanza: panzaFalsa([]), jsPDF }).catch(x => x)
     expect(e.message).toContain('Lipsește amprenta (SHA-256)')
