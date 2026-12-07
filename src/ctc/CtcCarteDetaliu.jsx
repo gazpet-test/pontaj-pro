@@ -11,10 +11,10 @@ import CtcIzometriiProiect from './CtcIzometriiProiect.jsx'
 import { G, inputSt, btn, btnMic, Modal, Camp, STATUS_DOC_UI, STATUS_CARTE_UI, BaraProgres, fmtData, fmtMb, useToast } from './ctcUi.jsx'
 import {
   actualizeazaDoc, adaugaPozitie, stergePozitie, incarcaFisier, ataseazaDinArhiva, scoateFisier, urlSemnat,
-  populeazaCarte, adaugaUnitate, BUCKET_CTC,
+  populeazaCarte, adaugaUnitate, pozitiiTemplate, documenteCarte, BUCKET_CTC,
 } from './ctcDb.js'
 import {
-  grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson,
+  grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson, pozitiiLipsa, dubluriPozitii,
 } from './ctcUtil.js'
 import { genereazaBorderouPdf, construiesteZip, descarcaBlob } from './ctcExport.js'
 
@@ -197,18 +197,33 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const [progresZip, setProgresZip] = useState(null)
   const [modal, setModal] = useState(null)       // { tip: 'unitate' | 'detalii' | 'arhiva', doc? }
 
+  const [pozTemplate, setPozTemplate] = useState(null)   // pozițiile template-ului cărții (null = necitite / fără template)
+  const [templateEroare, setTemplateEroare] = useState(null)   // template-ul NU s-a putut citi: completitudinea e NECUNOSCUTĂ (vizibil, cu reîncercare), nu „completă”
+  // câte poziții din template lipsesc: DERIVAT din template + checklist-ul curent (se actualizează imediat la ștergere / adăugare, nu doar la reîncărcare);
+  // null = necunoscut (template necitit) → nu se afirmă nimic
+  const lipsaTemplate = useMemo(() => (pozTemplate && carte ? pozitiiLipsa(pozTemplate, carte, docs).length : null), [pozTemplate, carte, docs])
+  const dubluri = useMemo(() => dubluriPozitii(docs), [docs])   // poziții din template dublate (doar rânduri vechi: din 20270206a baza le refuză): raportate, nu ascunse
+  const gen = useRef(0)   // L24: o încărcare veche terminată după una nouă nu mai atinge ecranul
   const incarca = useCallback(async () => {
+    const g = ++gen.current
     setLoading(true)
+    // checklist-ul ÎNTREG (pe pagini până la pagina goală, L23): plafonul de 1000 al serverului ar trunchia tăcut cărțile mari și ar falsifica completitudinea
     const [rc, rd] = await Promise.all([
       supabase.from('ctc_carti').select('*').eq('id', carteId).single(),
-      supabase.from('ctc_documente_carte').select('*').eq('carte_id', carteId).order('ordine').order('id'),
+      documenteCarte(carteId).then(data => ({ data, error: null })).catch(e => ({ data: null, error: e })),
     ])
+    if (g !== gen.current) return
     if (rc.error || rd.error) showToast('Eroare la încărcare: ' + (rc.error || rd.error).message, 'error')
     setCarte(rc.data || null)
     setDocs(rd.data || [])
     setLoading(false)
+    // template-ul cărții, pentru completitudinea checklist-ului (popularea în loturi de 200 se poate opri la jumătate); necitit = NU se afirmă nimic
+    let poz = null, pozEroare = null
+    if (rc.data?.template_id && !rd.error) { try { poz = await pozitiiTemplate(rc.data.template_id) } catch (e) { poz = null; pozEroare = e?.message || 'eroare' } }
+    if (g !== gen.current) return
+    setPozTemplate(poz); setTemplateEroare(pozEroare)
   }, [carteId])   // showToast stabil; nu în deps
-  useEffect(() => { incarca() }, [incarca])
+  useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
 
   const inlocuieste = (row) => setDocs(prev => prev.map(d => (d.id === row.id ? row : d)))
   const cuBusy = async (id, fn) => {
@@ -281,13 +296,20 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       setCarte(data)
     } catch (e) { showToast('Eroare: ' + e.message, 'error') }
   }
+  // populeazaCarte e idempotentă: cere serverului (RPC, 20270206a) doar pozițiile din template care lipsesc; indexul unic din BD exclude dublurile
   const populeaza = async () => {
     setBusyAct('populare')
-    try { await populeazaCarte(carte); await incarca(); showToast('✓ Checklist populat din template') } catch (e) { showToast(e.message, 'error') } finally { setBusyAct(null) }
+    try {
+      const r = await populeazaCarte(carte); await incarca()
+      showToast(r?.inserate ? `✓ Checklist completat din template: ${r.inserate} poziții adăugate` : '✓ Checklist-ul avea deja toate pozițiile din template')
+    } catch (e) { showToast(e.message, 'error'); if (e?.necunoscut || e?.partial) await incarca() } finally { setBusyAct(null) }   // necunoscut (L05) sau parțial (loturi scrise): recitirea spune ce s-a scris
   }
   const adaugaUnit = async (unitate) => {
     setBusyAct('unitate')
-    try { await adaugaUnitate(carte, unitate); setModal(null); await incarca(); showToast('✓ Unitate adăugată, poziții clonate') } catch (e) { showToast(e.message, 'error') } finally { setBusyAct(null) }
+    // la orice eșec se recitește cartea: unitatea poate fi deja salvată (pozițiile ei apar atunci ca lipsă → „Completează din template”), sau altă sesiune a
+    // schimbat unitățile (conflict CAS) și lista veche din ecran nu mai e adevărată
+    try { await adaugaUnitate(carte, unitate); setModal(null); await incarca(); showToast('✓ Unitate adăugată, poziții clonate') }
+    catch (e) { showToast(e.message, 'error'); if (e?.unitateSalvata) setModal(null); await incarca() } finally { setBusyAct(null) }
   }
 
   // Borderou: generează PDF, salvează pe carte + paginile pe poziții, și îl descarcă.
@@ -308,8 +330,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     const { data, error } = await supabase.from('ctc_carti').update({ borderou_path: path, borderou_generat_at: new Date().toISOString() }).eq('id', carteId).select().single()
     if (error) throw error
     setCarte(data)
-    const { data: rd } = await supabase.from('ctc_documente_carte').select('*').eq('carte_id', carteId).order('ordine').order('id')
-    if (rd) setDocs(rd)
+    try { setDocs(await documenteCarte(carteId)) } catch (_) { /* paginarea rămâne cea de dinainte; recitirea completă la următoarea încărcare */ }
     if (descarca) descarcaBlob(blob, `Borderou_CTC_${carteId}.pdf`)
     return { blob, borderou: b }
   }
@@ -388,6 +409,23 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
         <div style={{ background: G.card2, border: `1px dashed ${G.border}`, borderRadius: 12, padding: 28, textAlign: 'center', marginBottom: 14 }}>
           <div style={{ marginBottom: 10, color: G.muted }}>Cartea nu are poziții în checklist.</div>
           {carte.template_id && <button onClick={populeaza} disabled={busyAct === 'populare'} style={btn(G.ctc, true)}>{busyAct === 'populare' ? 'Se populează…' : 'Populează din template'}</button>}
+        </div>
+      )}
+      {dubluri.length > 0 && (
+        <div style={{ background: G.red + '14', border: `1px solid ${G.red}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5, color: G.red }}>
+          ⚠ <b>{dubluri.length}</b> poziții din template apar de mai multe ori în checklist (aceeași poziție pe aceeași unitate — rânduri vechi, dinainte ca baza să le refuze). Șterge rândurile în plus:{dubluri.slice(0, 5).map(d => `„${d.randuri[0].denumire_document}”${d.randuri[0].tronson ? ' · ' + etichetaTronson(d.randuri[0].tronson) : ''} (×${d.randuri.length})`).join('; ')}{dubluri.length > 5 ? '; …' : ''}
+        </div>
+      )}
+      {templateEroare && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5 }}>
+          <span style={{ color: G.yellow, flex: 1 }}>⚠ Completitudinea checklist-ului față de template NU se poate verifica: template-ul nu s-a putut citi ({templateEroare}).</span>
+          <button onClick={incarca} disabled={loading} style={btnMic(G.muted)}>↻ Reîncearcă</button>
+        </div>
+      )}
+      {!!docs.length && lipsaTemplate > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5 }}>
+          <span style={{ color: G.yellow, flex: 1 }}>⚠ Checklist-ul nu e complet față de template: <b>{lipsaTemplate}</b> poziții lipsesc (populare oprită la jumătate sau poziții șterse).</span>
+          <button onClick={populeaza} disabled={busyAct === 'populare'} style={btnMic(G.ctc)}>{busyAct === 'populare' ? 'Se completează…' : `Completează din template (${lipsaTemplate})`}</button>
         </div>
       )}
 

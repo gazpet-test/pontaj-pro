@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
 import {
-  clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configImplicita, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
+  clasificaEroare, mesajRefuz, clasificaRefuz, optiuniValide, configDinImplicite, impliciteProfil, configDinRand, valideazaSetari, configIdentica, numarNecunoscute,
   grupeazaPozitii, rezumatPozitii, descriereObligativitate, kmText, parseKm, parseSegmente, segmenteValide, segmenteText, localizareText, pregatesteUnitate,
   ordoneazaUnitati, pregatestePccvi, pregatesteConfirmareToate, randPccviNeschimbat, confirmaPccviInLot, ordoneazaPccvi, poateConfirmaPccvi, stareaPccvi, eticheta, ETICHETE_SETARI, ETICHETE_TIPURI_DOC, STARI_PCCVI_FINALE,
   cartiCitibile,
@@ -133,24 +133,29 @@ describe('configurația', () => {
     expect(optiuniValide({ ...OPT, setari: {} })).toBe(false)
     expect(optiuniValide(null)).toBe(false)
   })
-  it('implicitul Transgaz (S0-1 / S0-2): serie comună pe proiect × volum pentru PVRC / PVLA / PV probă; FD = registrul constructorului; PVV fără număr; tabel / VT proprii; decizie dezactivat', () => {
+  // implicitele vin de pe SERVER (ctc_config_implicite, 20270204b): rândul seed-ului Transgaz v1 = numerotarea S0-1 / S0-2 + 10 setări necunoscute + {conducta}
+  const SEED = { profil_versiune_id: 1, plansa_pvla: 'necunoscut', forma_tabel_sudura: 'necunoscut', locul_probelor: 'necunoscut', cuplari_dupa_proba_finala: 'necunoscut',
+    inchidere_dupa_proba_finala: 'necunoscut', locul_etalonarilor: 'necunoscut', isc_pe_fd: 'necunoscut', informare_autoritati: 'necunoscut', pachet_proba: 'necunoscut', pachet_lansare: 'necunoscut',
+    numerotare: { pvrc: 'serie_comuna_proiect_volum', pvla: 'serie_comuna_proiect_volum', pv_proba: 'serie_comuna_proiect_volum', fd_proba: 'registrul_constructorului',
+      pvv: 'fara_numar', tabel_sudura: 'numerotare_proprie', buletin_vt: 'numerotare_proprie', decizie: 'dezactivat' }, volume: ['conducta'] }
+  const configImplicita = (o) => configDinImplicite(SEED, o)
+  it('implicitele serverului (seed-ul Transgaz v1): numerotarea S0-1 / S0-2; TOATE setările necunoscute (nedecise); nicio valoare scrisă în client', () => {
     const c = configImplicita(OPT)
-    expect(c.numerotare).toEqual({ pvrc: 'serie_comuna_proiect_volum', pvla: 'serie_comuna_proiect_volum', pv_proba: 'serie_comuna_proiect_volum', fd_proba: 'registrul_constructorului',
-      pvv: 'fara_numar', tabel_sudura: 'numerotare_proprie', buletin_vt: 'numerotare_proprie', decizie: 'dezactivat' })
+    expect(c.numerotare).toEqual(SEED.numerotare)
     expect(c.volume).toEqual(['conducta'])
-    expect(c.locul_probelor).toBe('intercalate')
-    expect(c.informare_autoritati).toBe('necunoscut')
+    expect(c.locul_probelor).toBe('necunoscut')
     expect(valideazaSetari(c, OPT)).toEqual([])
-    expect(numarNecunoscute(c)).toBe(3)
+    expect(numarNecunoscute(c)).toBe(10)
   })
-  it('implicitul cu o listă care nu mai are valoarea → necunoscut, nu o valoare inventată', () => {
-    const o = { ...OPT, setari: { ...OPT.setari, locul_probelor: ['grupate', 'necunoscut'] } }
-    expect(configImplicita(o).locul_probelor).toBe('necunoscut')
-    expect(configImplicita(null)).toBeNull()
+  it('o valoare de pe server care nu mai e în listă → necunoscut, nu o valoare inventată; fără liste → null', () => {
+    expect(configDinImplicite({ ...SEED, locul_probelor: 'oriunde' }, OPT).locul_probelor).toBe('necunoscut')
+    expect(configDinImplicite(SEED, null)).toBeNull()
   })
-  it('alt profil decât Transgaz: totul necunoscut', () => {
-    const c = configImplicita(OPT, 'romgaz')
+  it('profil fără implicite pe server (rând lipsă): totul necunoscut, volumul Conductă', () => {
+    const c = configDinImplicite(null, OPT)
     expect(numarNecunoscute(c)).toBe(18)
+    expect(c.volume).toEqual(['conducta'])
+    expect(impliciteProfil([SEED], 1)).toBe(SEED); expect(impliciteProfil([SEED], 7)).toBe(null); expect(impliciteProfil(null, 1)).toBe(null)
   })
   it('validarea de confort prinde valorile din afara listei, cheile lipsă / în plus, numerotarea incompletă, volumele fără Conductă', () => {
     const c = configImplicita(OPT)
