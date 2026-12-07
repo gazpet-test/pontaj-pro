@@ -13,9 +13,15 @@ export function uuidNou(c = globalThis.crypto) {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
 }
 
-/** Semnătura intenției: tot ce trimite pagina și decide rândul scris (aceeași formă la fiecare apel). */
-export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto }) {
-  return JSON.stringify([activeId ?? null, siteId ?? null, litri ?? null, ore ?? null, km ?? null, foto ?? null])
+/**
+ * Semnătura intenției: tot ce trimite pagina și decide rândul scris (aceeași formă la fiecare apel).
+ * r7 (Jakarinos r6): conține TOATE câmpurile pe care serverul le compară la aceeași cheie (fn_qr_alimentare_oscar: utilaj, șantier, litri,
+ * șofer, ore, km, poza; sursa e mereu „oscar”). Șoferul = funcție doar de PIN pe server (fn_qr_lookup_pin), deci PIN-ul intră în semnătură.
+ * Invariantul de care depinde rezultatIncheiat: două trimiteri cu aceeași semnătură sunt identice pentru server. Semnătura stă doar în
+ * memoria paginii (useRef), nu se trimite și nu se scrie nicăieri.
+ */
+export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto, pin }) {
+  return JSON.stringify([activeId ?? null, siteId ?? null, litri ?? null, ore ?? null, km ?? null, foto ?? null, pin ?? null])
 }
 
 /**

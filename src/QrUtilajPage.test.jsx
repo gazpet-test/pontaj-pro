@@ -91,15 +91,15 @@ async function monteaza(raspunsuri = []) {
   return { d, buton, apasa, scrie, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza }
 }
 // PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
-async function pana_la_sursa(p, santier) {
+async function pana_la_sursa(p, santier, pin = '1234') {
   await p.apasa(/Alimentare nouă/)
-  await p.scrie('input[type="tel"]', '1234')
+  await p.scrie('input[type="tel"]', pin)
   await p.apasa(/^Continuă →$/)
   if (santier) await p.apasa(new RegExp(santier))
   await p.apasa(/— Continuă →$/)
 }
-async function formular_rezervor(p, { ore = '1100', litri = '100' } = {}) {
-  await pana_la_sursa(p)
+async function formular_rezervor(p, { ore = '1100', litri = '100', pin = '1234' } = {}) {
+  await pana_la_sursa(p, undefined, pin)
   await p.apasa(/Rezervor șantier — REZ_T_1/)
   await p.scrie('input[placeholder="ex: 3450"]', ore)
   await p.scrie('input[placeholder="0"]', litri)
@@ -341,6 +341,28 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri).toHaveLength(3)
     expect(trimiteri[2].qr_cerere_id).not.toBe(k1)
+  })
+
+  it('r7 (scenariul Jakarinos r6): 100 L (pierdut) → 90 L în zbor → 100 L cu alt PIN → CERERE_ALTA: panoul NU spune sigur „90 L”', async () => {
+    const p = await monteaza(['tine', 'tine', 'tine'])
+    await formular_rezervor(p, { litri: '100', pin: '1234' })
+    await p.apasa(/Trimite alimentarea/)                   // #0: 100 L, șoferul 1234 (pe server: salvat; răspunsul nu vine)
+    await p.mergiLa('/q/102'); await p.incarca102()
+    await p.mergiLa('/q/101')
+    await formular_rezervor(p, { litri: '90', pin: '1234' })
+    await p.apasa(/Trimite alimentarea/)                   // #1: 90 L, în zbor
+    await p.mergiLa('/q/102')
+    await p.mergiLa('/q/101')
+    await formular_rezervor(p, { litri: '100', pin: '5678' })
+    await p.apasa(/Trimite alimentarea/)                   // #2: 100 L, alt șofer
+    expect(trimiteri).toHaveLength(3)
+    expect(new Set(trimiteri.map(t => t.qr_cerere_id)).size).toBe(1)
+    expect(trimiteri[2].pin).toBe('5678')
+    await p.elibereaza(2, { status: 409, corp: { error: 'MSG_ALTA', cod: 'CERERE_ALTA' } })
+    expect(p.text()).toMatch(/100 L sau 90 L/)
+    expect(p.text()).toMatch(/nu știm care/)
+    expect(p.text()).not.toMatch(/alimentarea de 90 L/)
+    expect(trimiteri).toHaveLength(3)
   })
 
   it('r6: succes văzut → alt QR → înapoi, formular refăcut (alte date) → nimic trimis, succesul anterior + „Altă alimentare”; abia apoi cheie nouă', async () => {

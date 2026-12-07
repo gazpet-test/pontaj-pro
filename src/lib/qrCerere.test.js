@@ -26,7 +26,7 @@ describe('cheiaCererii', () => {
   it('orice schimbare (litri, ore, km, șantier, utilaj, poză) → cheie nouă', () => {
     const baza = { activeId: 101, siteId: 4, litri: 100, ore: 1234, km: null, foto: null }
     const st = cheiaCererii(null, semnaturaCerere(baza), gen).stare
-    for (const alt of [{ litri: 101 }, { ore: 1235 }, { km: 5 }, { siteId: 6 }, { activeId: 102 }, { foto: 'data:image/jpeg;base64,AA' }]) {
+    for (const alt of [{ litri: 101 }, { ore: 1235 }, { km: 5 }, { siteId: 6 }, { activeId: 102 }, { foto: 'data:image/jpeg;base64,AA' }, { pin: '5678' }]) {
       const r = cheiaCererii(st, semnaturaCerere({ ...baza, ...alt }), gen)
       expect(r.cheie).not.toBe(st.cheie)
     }
@@ -106,6 +106,17 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
     expect(rezultatIncheiat(st).salvate).toEqual([90])
     st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, sem(90))
     expect(rezultatIncheiat(st).salvate).toEqual([])
+  })
+  it('r7 (scenariul Jakarinos r6): 100 L salvat (răspuns pierdut) → 90 L în zbor → 100 L cu ALT PIN = CERERE_ALTA → nu „sigur 90 L”', () => {
+    const s = (litri, pin) => semnaturaCerere({ activeId: 101, siteId: 4, litri, ore: 1100, km: null, foto: null, pin })
+    const a = trimite(null, s(100, '1234'))                    // #0: salvat pe server, răspunsul se pierde
+    let st = terminaTrimiterea(a.stare, a.cheie, 'necunoscut', undefined, null, s(100, '1234'))
+    st = trimite(st, s(90, '1234')).stare                      // #1: în zbor
+    st = trimite(st, s(100, '5678')).stare                     // #2: alt șofer, aceeași cantitate
+    expect(s(100, '1234')).not.toBe(s(100, '5678'))
+    st = terminaTrimiterea(st, a.cheie, 'refuz', 'CERERE_ALTA', { error: 'A' }, s(100, '5678'))
+    // excluderea atinge DOAR trimiterea cu alt șofer: 100 L (PIN 1234) rămâne candidat → „nu știm care”, nu „sigur 90 L”
+    expect(rezultatIncheiat(st).salvate).toEqual([100, 90])
   })
   it('r6: eliberaCheia pe o cheie NEÎNCHEIATĂ (nesigură / în zbor) nu face nimic', () => {
     const a = trimite(null, sem(100))

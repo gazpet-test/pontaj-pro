@@ -316,7 +316,7 @@ export default function QrUtilajPage() {
       if (inch) { arataIncheiat(inch, true); return }
       const litriTrimisi = parseFloat(cantitate)
       const sem = semnaturaCerere({ activeId: utilaj.id, siteId: siteSelectat, litri: litriTrimisi,
-        ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null })
+        ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null, pin })   // r7: și PIN-ul (șoferul), ca serverul
       semTrimisa = sem
       // r4: cheia + „în zbor” se înregistrează ÎNAINTEA primului await (o revenire pe utilaj cât cererea e pe drum folosește aceeași cheie)
       try { const c = cheiaCererii(cereriRef.current.get(utilaj.id) || null, sem); cereriRef.current.set(utilaj.id, incepeTrimiterea(c.stare, { semnatura: sem, litri: litriTrimisi })); cerere = c.cheie }
