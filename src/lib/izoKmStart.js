@@ -128,12 +128,14 @@ export function citesteKmStart(text, tronson = null) {
   return { valoare: v }
 }
 
-const esteNecunoscut = e => {
-  // L05: fără cod PostgREST / Postgres = rețea, timeout, întrerupere → nu știm dacă s-a scris
+// L05: rețea / timeout / 5xx / fără cod = nu știm dacă s-a scris. Statusul HTTP vine SEPARAT de `error` în răspunsul supabase-js
+// ({ data, error, status }), deci se dă explicit (Jakarinos #1297 r1); status 0 / lipsă = cererea n-a primit răspuns.
+const esteNecunoscut = (e, status) => {
+  const st = Number(status ?? e?.status)
+  if (!Number.isFinite(st) || st === 0 || st >= 500) return true
   if (!e) return true
   const cod = String(e.code ?? '')
-  if (/^\d{3}$/.test(String(e.status ?? '')) && Number(e.status) >= 500) return true
-  return !cod || /^(PGRST000|PGRST001|PGRST002|57014|40001|40P01|08\w{3})$/.test(cod)
+  return !cod || /^(PGRST00\d|57014|40001|40P01|08\w{3})$/.test(cod)
 }
 
 /**
@@ -153,10 +155,10 @@ export async function salveazaKmStart(client, pachet, kmNou) {
   q = vechi === null ? q.is('km_start_m', null) : q.eq('km_start_m', vechi)
   q = pachet.updated_at == null ? q.is('updated_at', null) : q.eq('updated_at', pachet.updated_at)
   let res
-  try { res = await q.select('id, km_start_m') } catch (e) { res = { data: null, error: e || {} } }
-  const { data, error } = res || {}
+  try { res = await q.select('id, km_start_m') } catch (e) { res = { data: null, error: e || {}, status: 0 } }
+  const { data, error, status } = res || {}
   if (error) {
-    if (esteNecunoscut(error)) return reconciliaza(client, pachet.id, kmNou, error)
+    if (esteNecunoscut(error, status)) return reconciliaza(client, pachet.id, kmNou, error)
     if (error.code === '42501') {
       return { stare: 'refuz', mesaj: /flux/i.test(String(error.message || ''))
         ? 'Tronsonul e în fluxul de montaj: km-ul pachetului nu se schimbă de aici.'
@@ -165,7 +167,8 @@ export async function salveazaKmStart(client, pachet, kmNou) {
     return { stare: 'eroare', mesaj: `Km-ul nu s-a salvat: ${error.message || error.code}` }
   }
   if (!Array.isArray(data)) return reconciliaza(client, pachet.id, kmNou, null)
-  if (data.length === 0) return { stare: 'conflict', mesaj: 'Pachetul s-a schimbat între timp (alt utilizator sau altă fereastră). L-am reîncărcat: verifică și încearcă din nou.' }
+  // mesajul NU spune „reîncărcat”: reîncărcarea o face apelantul și o raportează separat (r1 P2)
+  if (data.length === 0) return { stare: 'conflict', mesaj: 'Pachetul s-a schimbat între timp (alt utilizator sau altă fereastră); nimic salvat.' }
   if (data.length !== 1 || (data[0].km_start_m ?? null) !== kmNou) return reconciliaza(client, pachet.id, kmNou, null)
   return { stare: 'ok' }
 }
@@ -182,6 +185,27 @@ async function reconciliaza(client, id, kmNou, error) {
       : `Km-ul nu pare salvat: pe server km start este ${peServer === null ? 'gol' : kmText(peServer)}.${error?.message ? ` (${error.message})` : ''}` }
   } catch {
     return { stare: 'necunoscut', mesaj: 'Nu știm dacă km-ul s-a salvat (legătura cu serverul s-a întrerupt). Reîncarcă pachetul și verifică km start.' }
+  }
+}
+
+/**
+ * Recitirea pachetului + a rândurilor lui după o încercare de salvare. Eroarea se raportează (L18), nu se ascunde ca „reîncărcat”.
+ * @returns {Promise<{pachet:object, tevi:object[]} | {eroare:string}>}
+ */
+export async function recitestePachet(client, id) {
+  try {
+    const p = await client.from('executie_pachete_lansare').select('*').eq('id', id).maybeSingle()
+    if (p.error || !p.data) return { eroare: p.error?.message || 'pachetul nu mai e vizibil' }
+    // rândurile: keyset pe id până la pagina goală (L23), apoi ordinea din pachet
+    const tevi = await paginareKeyset((ultim, pas) => {
+      let q = client.from('executie_tevi').select('*').eq('pachet_id', id)
+      if (ultim != null) q = q.gt('id', ultim)
+      return q.order('id').limit(pas)
+    })
+    tevi.sort((a, b) => (a.poz_in_pachet ?? Infinity) - (b.poz_in_pachet ?? Infinity) || a.id - b.id)
+    return { pachet: p.data, tevi }
+  } catch (e) {
+    return { eroare: e?.message || String(e) }
   }
 }
 

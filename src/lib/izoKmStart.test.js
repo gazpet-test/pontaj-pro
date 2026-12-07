@@ -2,7 +2,7 @@
 // salvarea cu CAS (un singur UPDATE; recalculul pozițiilor îl face trigger-ul BD). Valorile așteptate sunt calculate de mână
 // din regula owner-ului (sfârșit = km start + lungimea totală), nu din codul testat (L25).
 import { describe, it, expect } from 'vitest'
-import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson } from './izoKmStart.js'
+import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet } from './izoKmStart.js'
 import { verificaExport } from './izoNdt.js'
 
 const TR = { id: 7, cod: 'T7', km_start_m: 1000, km_end_m: 9000 }
@@ -125,7 +125,7 @@ function clientFals({ update, citire } = {}) {
     }
     return q
   }
-  return { jurnal, from: () => ({ update: p => lant('update', p), select: () => lant('select') }) }
+  return { jurnal, from: () => ({ update: p => lant('update', p), select: () => { jurnal.push({ op: 'select' }); return lant('select') } }) }
 }
 const PACHET = { id: 54, km_start_m: 1000, updated_at: '2026-12-07T10:00:00.123456+00:00' }
 
@@ -156,27 +156,68 @@ describe('salveazaKmStart', () => {
     for (const v of [12.5, -1, NaN]) expect((await salveazaKmStart(c, PACHET, v)).stare).toBe('eroare')
     expect(c.jurnal).toHaveLength(0)
   })
-  it('42501 de la garda fluxului de montaj / fără drept = refuz cu motivul potrivit', async () => {
-    const flux = clientFals({ update: { data: null, error: { code: '42501', message: 'E4a flux: scriere client refuzata pe executie_pachete_lansare' } } })
+  // răspunsurile de eroare au forma reală supabase-js: { data, error, status } — statusul HTTP e SEPARAT de error (Jakarinos #1297 r1)
+  const citiri = c => c.jurnal.filter(j => j.op === 'select').length
+  it('42501 de la garda fluxului de montaj / fără drept (HTTP 403) = refuz cu motivul potrivit, fără recitire', async () => {
+    const flux = clientFals({ update: { data: null, status: 403, error: { code: '42501', message: 'E4a flux: scriere client refuzata pe executie_pachete_lansare' } } })
     expect(await salveazaKmStart(flux, PACHET, 1236)).toMatchObject({ stare: 'refuz', mesaj: expect.stringMatching(/fluxul de montaj/) })
-    const drept = clientFals({ update: { data: null, error: { code: '42501', message: 'Execuție: nu ai drept de scriere pe acest proiect' } } })
+    expect(citiri(flux)).toBe(0)
+    const drept = clientFals({ update: { data: null, status: 403, error: { code: '42501', message: 'Execuție: nu ai drept de scriere pe acest proiect' } } })
     expect(await salveazaKmStart(drept, PACHET, 1236)).toMatchObject({ stare: 'refuz', mesaj: expect.stringMatching(/drept de scriere/) })
   })
-  it('eroare de rețea = necunoscut (L05): recitește și NU declară „ok” chiar dacă pe server e valoarea cerută', async () => {
-    const c = clientFals({ update: { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } }, citire: { data: { id: 54, km_start_m: 1236 }, error: null } })
+  it('eroare de rețea (status 0) = necunoscut (L05): recitește și NU declară „ok” chiar dacă pe server e valoarea cerută', async () => {
+    const c = clientFals({ update: { data: null, status: 0, error: { message: 'TypeError: Failed to fetch', code: '' } }, citire: { data: { id: 54, km_start_m: 1236 }, error: null } })
     const r = await salveazaKmStart(c, PACHET, 1236)
     expect(r.stare).toBe('necunoscut')
     expect(r.mesaj).toMatch(/pe server km start este acum 1\+236/)
-    const d = clientFals({ update: { data: null, error: { message: 'Failed to fetch', code: '' } }, citire: { data: { id: 54, km_start_m: 1000 }, error: null } })
+    expect(citiri(c)).toBe(1)
+    const d = clientFals({ update: { data: null, status: 0, error: { message: 'Failed to fetch', code: '' } }, citire: { data: { id: 54, km_start_m: 1000 }, error: null } })
     expect((await salveazaKmStart(d, PACHET, 1236)).mesaj).toMatch(/nu pare salvat/)
+  })
+  it('5xx cu cod PostgREST (503 PGRST003, 500 40001) = necunoscut + recitire, nu „nu s-a salvat” (r1 P2)', async () => {
+    for (const [status, code] of [[503, 'PGRST003'], [500, '40001'], [502, '42501'], [504, '']]) {
+      const c = clientFals({ update: { data: null, status, error: { code, message: 'pool timeout' } }, citire: { data: { id: 54, km_start_m: 1000 }, error: null } })
+      expect((await salveazaKmStart(c, PACHET, 1236)).stare).toBe('necunoscut')
+      expect(citiri(c)).toBe(1)
+    }
+  })
+  it('recitirea eșuată după un răspuns pierdut = tot necunoscut', async () => {
+    const c = clientFals({ update: { data: null, status: 503, error: { code: 'PGRST003', message: 'x' } }, citire: { data: null, status: 503, error: { message: 'y' } } })
+    expect(await salveazaKmStart(c, PACHET, 1236)).toMatchObject({ stare: 'necunoscut', mesaj: expect.stringMatching(/Nu știm/) })
   })
   it('excepție aruncată de client = necunoscut, nu crash', async () => {
     const c = { from: () => ({ update: () => ({ eq() { return this }, is() { return this }, select: () => Promise.reject(new Error('abort')) }), select: () => { throw new Error('x') } }) }
     expect((await salveazaKmStart(c, PACHET, 1236)).stare).toBe('necunoscut')
   })
-  it('alt eroare deterministă (ex. 23514) = eroare, fără recitire', async () => {
-    const c = clientFals({ update: { data: null, error: { code: '23514', message: 'check' } } })
+  it('altă eroare deterministă (23514, HTTP 400) = eroare, fără recitire', async () => {
+    const c = clientFals({ update: { data: null, status: 400, error: { code: '23514', message: 'check' } } })
     expect((await salveazaKmStart(c, PACHET, 1236)).stare).toBe('eroare')
+    expect(citiri(c)).toBe(0)
+  })
+  it('mesajul de conflict nu pretinde că pachetul a fost reîncărcat (reîncărcarea o raportează ecranul)', async () => {
+    const c = clientFals({ update: { data: [], status: 200, error: null } })
+    expect((await salveazaKmStart(c, PACHET, 1236)).mesaj).not.toMatch(/reîncărcat/)
+  })
+})
+
+describe('recitestePachet', () => {
+  const client = ({ pachet, pagini }) => ({
+    from: t => ({ select: () => {
+      const q = { eq: () => q, gt: () => q, order: () => q,
+        maybeSingle: () => Promise.resolve(pachet),
+        limit: () => Promise.resolve(t === 'executie_tevi' ? pagini.shift() : { data: [], error: null }) }
+      return q } }),
+  })
+  it('pachetul + toate rândurile (keyset), în ordinea din pachet', async () => {
+    const r = await recitestePachet(client({ pachet: { data: { id: 54 }, error: null },
+      pagini: [{ data: [{ id: 1, poz_in_pachet: 2 }, { id: 2, poz_in_pachet: 1 }], error: null }, { data: [], error: null }] }), 54)
+    expect(r.pachet).toEqual({ id: 54 })
+    expect(r.tevi.map(t => t.id)).toEqual([2, 1])
+  })
+  it('eroarea la pachet sau la rânduri = eroare raportată, nu „reîncărcat” (L18)', async () => {
+    expect((await recitestePachet(client({ pachet: { data: null, error: { message: 'jwt expired' } }, pagini: [] }), 54)).eroare).toBe('jwt expired')
+    expect((await recitestePachet(client({ pachet: { data: null, error: null }, pagini: [] }), 54)).eroare).toMatch(/nu mai e vizibil/)
+    expect((await recitestePachet(client({ pachet: { data: { id: 54 }, error: null }, pagini: [{ data: null, error: { message: 'timeout' } }] }), 54)).eroare).toBe('timeout')
   })
 })
 

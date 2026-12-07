@@ -31,7 +31,7 @@ import { pachetPermiteInventar } from './lib/izoExportInventar.js'
 import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
-import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
+import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
@@ -652,7 +652,10 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   const [showAprobat, setShowAprobat] = useState(false)
   const [uploadingAprobat, setUploadingAprobat] = useState(false)
   const [aprobariHistory, setAprobariHistory] = useState([])
-  const [showKmStart, setShowKmStart] = useState(false) // TKT-2026-0401: fereastra „km start” al pachetului
+  // TKT-2026-0401: fereastra „km start” = id-ul pachetului pentru care s-a deschis (null = închisă); se arată doar cât e deschis
+  // ACELAȘI pachet; alt pachet deschis (URL / istoric) o închide (Jakarinos #1297 r1)
+  const [showKmStart, setShowKmStart] = useState(null)
+  useEffect(() => { setShowKmStart(null) }, [pachetId])
 
   const validationAborters = useRef({})
   // Registrul de țeavă (doar citire): bucățile transportate pe tronsonul pachetului (stare pe_tronson). RLS-ul registrului
@@ -1551,16 +1554,23 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   // Un singur UPDATE cu CAS; serverul recalculează pozițiile km ale rândurilor în aceeași instrucțiune (trigger-ul de pe pachet).
   // Blocat cât există rânduri nesalvate / editare în curs: reîncărcarea rândurilor de după salvare le-ar înlocui.
   const kmBlocat = dirty.size > 0 || editingCell != null || saving || bulkSaving || swapping
+  // Rezultatul se aplică DOAR dacă e încă deschis același pachet (generația + id-ul, L24); altfel 'abandonat' (fereastra nu face nimic).
+  // Reîncărcarea se raportează: reincarcat true / false + motivul (L18), nu se presupune.
+  const curentKm = (gen, id) => paznicPachet.curenta(gen) && pachetIdRef.current === id
   async function aplicaKmStart(pachetVazut, kmNou) {
     const gen = paznicPachet.actuala()
-    if (!pachetVazut || pachetVazut.id !== pachetIdRef.current) return { stare: 'eroare', mesaj: 'Între timp s-a deschis alt pachet.' }
+    if (!pachetVazut || !curentKm(gen, pachetVazut.id)) return { stare: 'abandonat' }
     if (kmBlocat) return { stare: 'eroare', mesaj: 'Salvează întâi rândurile modificate.' }
     const rez = await salveazaKmStart(supabase, pachetVazut, kmNou)
-    // pachetul de pe ecran se reîncarcă după ORICE rezultat (ok / conflict / necunoscut): omul vede valoarea de pe server
-    if (paznicPachet.curenta(gen) && pachetIdRef.current === pachetVazut.id && rez.stare !== 'neschimbat') {
-      await Promise.all([refetchPachet(), refetchTevi()])
-    }
-    return rez
+    if (!curentKm(gen, pachetVazut.id)) return { stare: 'abandonat' }
+    if (rez.stare === 'neschimbat' || rez.stare === 'eroare' || rez.stare === 'refuz') return rez
+    // ok / conflict / necunoscut: omul trebuie să vadă valoarea de pe server
+    const r = await recitestePachet(supabase, pachetVazut.id)
+    if (!curentKm(gen, pachetVazut.id)) return { stare: 'abandonat' }
+    if (r.eroare) return { ...rez, reincarcat: false, eroareReincarcare: r.eroare }
+    setPachet(r.pachet); setTevi(r.tevi)
+    onPachetChanged && onPachetChanged()
+    return { ...rez, reincarcat: true }
   }
 
   // ───────── RENDER ─────────
@@ -1617,7 +1627,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
               Tronson <span style={{ color: G.purple, fontWeight: 600 }}>{tronson?.cod || '?'}</span>
               {' · '}KM start: <span style={{ fontFamily:'monospace' }}>{fmtKm(pachet.km_start_m)}</span>
               {pachet.tip_pachet !== 'final_tronson' && fluxMontaj === false && (
-                <button onClick={() => setShowKmStart(true)} disabled={kmBlocat}
+                <button onClick={() => setShowKmStart(pachet.id)} disabled={kmBlocat}
                   title={kmBlocat ? 'Salvează întâi rândurile modificate' : 'Schimbă km start al pachetului (provizoriu, până la ridicarea topo)'}
                   style={{...S.btnS, padding:'1px 8px', fontSize: 11, marginLeft: 6, opacity: kmBlocat ? 0.5 : 1}}>
                   ✏️ km
@@ -1904,15 +1914,16 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
       )}
 
       {/* MODAL: km start al pachetului (TKT-2026-0401) */}
-      {showKmStart && pachet && (
+      {showKmStart != null && pachet && showKmStart === pachet.id && pachet.id === pachetId && (
         <KmStartModal
+          key={pachet.id}
           pachet={pachet}
           tronson={tronson}
           nrRanduri={tevi.filter(t => t.tip_rand !== 'separator').length}
           areExportIzo={arhivaNdt?.ok === true ? !!arhivaNdt.ultimExport : null}
           onSalveaza={aplicaKmStart}
-          onClose={() => setShowKmStart(false)}
-          onGata={(msg) => { setShowKmStart(false); onSuccess(msg) }}
+          onClose={() => setShowKmStart(null)}
+          onGata={(msg, avertisment) => { setShowKmStart(null); avertisment ? onWarn(msg) : onSuccess(msg) }}
         />
       )}
     </div>
@@ -1954,9 +1965,15 @@ function KmStartModal({ pachet, tronson, nrRanduri, areExportIzo, onSalveaza, on
     setSalvez(true); setRezultat(null)
     try {
       const rez = await onSalveaza(pachet, nou)
-      if (rez.stare === 'ok') onGata(`Km start ${nou === null ? 'golit' : kmText(nou)} · pozițiile recalculate`)
+      if (rez.stare === 'abandonat') return   // între timp s-a deschis alt pachet: rezultatul nu se mai aplică aici (L24)
+      const reinc = rez.reincarcat === true ? ' Pachetul a fost reîncărcat de pe server.'
+        : rez.reincarcat === false ? ` Pachetul NU s-a putut reîncărca (${rez.eroareReincarcare}): închide și redeschide pachetul înainte să reîncerci.` : ''
+      if (rez.stare === 'ok') {
+        if (rez.reincarcat === false) onGata(`Km start ${nou === null ? 'golit' : kmText(nou)} salvat, dar pozițiile nu s-au putut reîncărca (${rez.eroareReincarcare}): redeschide pachetul.`, true)
+        else onGata(`Km start ${nou === null ? 'golit' : kmText(nou)} · pozițiile recalculate`)
+      }
       else if (rez.stare === 'neschimbat') onClose()
-      else setRezultat(rez)
+      else setRezultat({ ...rez, mesaj: rez.mesaj + reinc })
     } catch (e) {
       setRezultat({ stare: 'necunoscut', mesaj: 'Nu știm dacă km-ul s-a salvat: ' + (e?.message || String(e)) + '. Reîncarcă pachetul și verifică.' })
     } finally { setSalvez(false) }
