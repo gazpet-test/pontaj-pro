@@ -82,30 +82,22 @@ export async function adaugaRandLaFinal(supabase, { pachetId, randuriLocale, pay
 }
 
 /**
- * Rândurile pachetului, ÎNTREGI (pe pagini, L23), în ordinea din BD. { ok, data } sau { ok:false, eroare }.
- * Paginarea pe offset nu e un instantaneu: dacă pachetul se schimbă între pagini (alt utilizator adaugă / mută),
- * se pot dubla sau pierde rânduri. Atunci lista se declară NESIGURĂ (ok:false), nu „completă”: numărul total trebuie
- * să fie același pe toate paginile și id-urile unice. Un pachet ≤ 1000 rânduri = o singură cerere (instantaneu).
+ * Rândurile pachetului, în ordinea din BD, dintr-o SINGURĂ cerere (rândurile + numărul lor = aceeași tranzacție,
+ * deci un instantaneu consistent). { ok, data } sau { ok:false, eroare }.
+ * Paginarea (offset sau keyset) nu e instantaneu: un pachet modificat între pagini poate da o listă care pare completă,
+ * dar nu e (Jak #1300 r3–r5). De aceea, peste plafonul unei cereri (1000 rânduri; azi max ~350 pe pachet) lista NU
+ * se mai declară completă: ok:false → omul reîncarcă pagina (încărcarea normală a editorului).
  */
-export async function citesteRandurilePachetului(supabase, pachetId, pas = 1000) {
-  const rez = [], idUri = new Set()
-  let total = null
-  for (;;) {
-    const { data, error, count } = await supabase
-      .from('executie_tevi').select('*', { count: 'exact' })
-      .eq('pachet_id', pachetId).order('poz_in_pachet').order('id')
-      .range(rez.length, rez.length + pas - 1)
-    if (error) return { ok: false, eroare: error.message || String(error) }
-    if (count == null) return { ok: false, eroare: 'serverul nu a raportat numărul de rânduri' }
-    if (total == null) total = count
-    else if (count !== total) return { ok: false, eroare: 'pachetul s-a schimbat în timpul citirii' }
-    for (const r of data || []) {
-      if (idUri.has(r.id)) return { ok: false, eroare: 'pachetul s-a schimbat în timpul citirii' }
-      idUri.add(r.id); rez.push(r)
-    }
-    if (rez.length >= total) return rez.length === total ? { ok: true, data: rez } : { ok: false, eroare: 'listă inconsecventă' }
-    if (!data?.length) return { ok: false, eroare: `listă incompletă: ${rez.length} din ${total} rânduri` }
-  }
+export async function citesteRandurilePachetului(supabase, pachetId, plafon = 1000) {
+  const { data, error, count } = await supabase
+    .from('executie_tevi').select('*', { count: 'exact' })
+    .eq('pachet_id', pachetId).order('poz_in_pachet').order('id')
+    .range(0, plafon - 1)
+  if (error) return { ok: false, eroare: error.message || String(error) }
+  if (count == null) return { ok: false, eroare: 'serverul nu a raportat numărul de rânduri' }
+  const n = data?.length || 0
+  if (count !== n) return { ok: false, eroare: count > n ? `pachetul are ${count} rânduri, peste o singură citire` : 'listă inconsecventă' }
+  return { ok: true, data: data || [] }
 }
 
 /**

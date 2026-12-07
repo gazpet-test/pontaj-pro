@@ -144,21 +144,6 @@ describe('mesajAdaugare', () => {
   })
 })
 
-describe('citesteRandurilePachetului', () => {
-  const fals = (pagini) => {
-    let i = 0
-    const q = { select: () => q, eq: () => q, order: () => q, range: async () => pagini[i++] }
-    return { from: () => q }
-  }
-  it('lipește paginile până la count', async () => {
-    const r = await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 3 }, { data: [{ id: 3 }], error: null, count: 3 }]), 54)
-    expect(r).toEqual({ ok: true, data: [{ id: 1 }, { id: 2 }, { id: 3 }] })
-  })
-  it('eroare → ok:false cu mesajul', async () => {
-    expect(await citesteRandurilePachetului(fals([{ data: null, error: { message: 'retea' }, count: null }]), 54)).toEqual({ ok: false, eroare: 'retea' })
-  })
-})
-
 describe('rezultat necunoscut la inserare (Jak r3 #3, L05)', () => {
   it('refuzSigur: SQLSTATE / PGRST = sigur; fără cod = necunoscut', () => {
     expect(refuzSigur({ code: '23505' })).toBe(true)
@@ -191,21 +176,28 @@ describe('rezultat necunoscut la inserare (Jak r3 #3, L05)', () => {
   })
 })
 
-describe('citesteRandurilePachetului — pachetul se schimbă între pagini (Jak r3 #1)', () => {
-  const fals = (pagini) => {
-    let i = 0
-    const q = { select: () => q, eq: () => q, order: () => q, range: async () => pagini[i++] }
+describe('citesteRandurilePachetului — o singură cerere = instantaneu (Jak r5)', () => {
+  const fals = (raspuns, cereri = []) => {
+    const q = { select: () => q, eq: () => q, order: () => q, range: async (a, b) => { cereri.push([a, b]); return raspuns } }
     return { from: () => q }
   }
-  it('count diferit pe a doua pagină → listă nesigură', async () => {
-    const r = await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 3 }, { data: [{ id: 3 }, { id: 4 }], error: null, count: 4 }]), 54, 2)
-    expect(r.ok).toBe(false)
+  it('o singură cerere, de la 0, cu plafonul dat', async () => {
+    const cereri = []
+    const r = await citesteRandurilePachetului(fals({ data: [{ id: 1 }, { id: 2 }], error: null, count: 2 }, cereri), 54)
+    expect(r).toEqual({ ok: true, data: [{ id: 1 }, { id: 2 }] })
+    expect(cereri).toEqual([[0, 999]])
   })
-  it('id dublat (inserare care a împins rândurile) → listă nesigură, nu „completă”', async () => {
-    const r = await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 4 }, { data: [{ id: 2 }, { id: 3 }], error: null, count: 4 }]), 54, 2)
-    expect(r.ok).toBe(false)
+  it('peste plafon → NU se declară completă (nicio a doua pagină)', async () => {
+    const cereri = []
+    const r = await citesteRandurilePachetului(fals({ data: [{ id: 1 }, { id: 2 }], error: null, count: 1001 }, cereri), 54, 2)
+    expect(r.ok).toBe(false); expect(r.eroare).toMatch(/1001 rânduri/)
+    expect(cereri).toHaveLength(1)
   })
-  it('o singură pagină (≤ pas) = instantaneu', async () => {
-    expect(await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 2 }]), 54)).toEqual({ ok: true, data: [{ id: 1 }, { id: 2 }] })
+  it('eroare / count lipsă → ok:false', async () => {
+    expect(await citesteRandurilePachetului(fals({ data: null, error: { message: 'retea' }, count: null }), 54)).toEqual({ ok: false, eroare: 'retea' })
+    expect((await citesteRandurilePachetului(fals({ data: [], error: null, count: null }), 54)).ok).toBe(false)
+  })
+  it('pachet gol → listă goală, completă', async () => {
+    expect(await citesteRandurilePachetului(fals({ data: [], error: null, count: 0 }), 54)).toEqual({ ok: true, data: [] })
   })
 })
