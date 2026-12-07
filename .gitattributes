@@ -120,3 +120,7 @@ supabase/migrations/20270206a_ctc_implicite_v2_checklist_unic.sql text eol=lf
 supabase/revenire/20270206a_ctc_implicite_v2_checklist_unic_ROLLBACK.sql text eol=lf
 supabase/tests/20270206a_* text eol=lf
 scripts/pglite/test_ctc_implicite_v2_local.mjs text eol=lf
+supabase/migrations/20270212a_ctc_ndt_incarcare.sql text eol=lf
+supabase/revenire/20270212a_ctc_ndt_incarcare_ROLLBACK.sql text eol=lf
+supabase/tests/20270212a_* text eol=lf
+scripts/pglite/test_ctc_ndt_incarcare_local.mjs text eol=lf

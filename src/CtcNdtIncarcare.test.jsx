@@ -1,0 +1,259 @@
+// Teste de componentă (20270212a): încărcarea autorizațiilor NDT din CTC — butonul pe rol, formularul (document nou, firmă nouă, corectură),
+// erorile (refuz cert vs rezultat necunoscut, reluarea IDENTICĂ), registrul local și reconcilierea la deschidere (L05), montate cu react-dom
+// în jsdom, cu un client Supabase FALS. jsdom nu e dependență: se caută în node_modules sau în REDARI_JSDOM_DIR; fără el, suita e SĂRITĂ VIZIBIL.
+import React from 'react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+vi.mock('./lib/supabase.js', () => ({ supabase: null }))
+import { SectiuneNdt } from './ctc/CtcAutorizatii.jsx'
+
+let JSDOM = null
+const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
+for (const s of surse) { try { JSDOM = createRequire(s)('jsdom').JSDOM; break } catch { /* următoarea sursă */ } }
+const MOTIV_SARIT = 'SĂRIT: lipsește jsdom (nu e dependență a proiectului; rulează cu REDARI_JSDOM_DIR=<dir cu jsdom instalat>)'
+if (!JSDOM) console.warn(`[CtcNdtIncarcare.test] ${MOTIV_SARIT}`)
+const dom = JSDOM ? describe : describe.skip
+const numeDom = t => (JSDOM ? t : `${t} — ${MOTIV_SARIT}`)
+
+let curata = []
+afterEach(() => { [...curata].reverse().forEach(f => f()); curata = [] })
+
+async function monteaza(element) {
+  const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
+  const vechi = { window: globalThis.window, document: globalThis.document }
+  Object.assign(globalThis, { window: j.window, document: j.window.document })
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const act = React.act || (await import('react-dom/test-utils')).act
+  const root = createRoot(j.window.document.getElementById('r'))
+  const d = j.window.document
+  const asteapta = async () => { await act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }) }
+  await act(async () => { root.render(element) })
+  await asteapta()
+  curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
+  const butoane = text => [...d.querySelectorAll('button')].filter(x => x.textContent.includes(text))
+  const apasa = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
+  const camp = eticheta => d.querySelector(`[aria-label="${eticheta}"]`)
+  const seteaza = async (el, val, ev = 'input') => {
+    const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set
+    await act(async () => { set.call(el, val); el.dispatchEvent(new j.window.Event(ev, { bubbles: true })) })
+    await asteapta()
+  }
+  const scrie = (eticheta, val) => seteaza(camp(eticheta), val)
+  const alege = (eticheta, val) => seteaza(camp(eticheta), val, 'change')
+  // fișierul: File din Node (Blob complet: slice / arrayBuffer), pus pe input și anunțat prin „change”
+  const fisier = async (continut = '%PDF-1.7 test', tip = 'application/pdf') => {
+    const el = camp('Fișier PDF')
+    Object.defineProperty(el, 'files', { value: [new File([continut], 'scan.pdf', { type: tip })], configurable: true })
+    await act(async () => { el.dispatchEvent(new j.window.Event('change', { bubbles: true })) })
+    await asteapta()
+  }
+  return { j, d, butoane, apasa, camp, scrie, alege, fisier, asteapta, text: () => d.body.textContent }
+}
+
+// stocarea locală falsă (Map); `refuza` = scrierea nu se păstrează
+function stocare({ refuza = false, initial = {} } = {}) {
+  const m = new Map(Object.entries(initial))
+  return { m, setItem: (k, v) => { if (!refuza) m.set(k, String(v)) }, getItem: k => (m.has(k) ? m.get(k) : null), removeItem: k => m.delete(k),
+    key: i => [...m.keys()][i] ?? null, get length() { return m.size } }
+}
+const ROWS = [
+  { id: 1, firma: 'NDT CONTROL SRL', cui: 'RO1590082', numar_document: 'RT-1', emitent: 'ISCIR', metoda: 'RT', data_emitere: '2025-01-10', data_valabilitate: '2027-01-01', fara_expirare: false, stare: 'valabil', are_fisier: true },
+]
+const FIRME = [{ id: 1, nume: 'NDT CONTROL SRL', cui: 'RO1590082' }, { id: 2, nume: 'LABORATOR UT SRL', cui: '13068733' }]
+const DET = { id: 1, partener_id: 1, firma: 'NDT CONTROL SRL', cui: 'RO1590082', numar_document: 'RT-1', emitent: 'ISCIR', metoda: 'RT', data_emitere: '2025-01-10',
+  data_valabilitate: '2027-01-01', fara_expirare: false, are_fisier: true, versiune: 'a'.repeat(32), creat_de: 'OFERTARE', creat_la: '2026-11-01T10:00:00+00:00',
+  modificat_la: '2026-11-02T10:00:00+00:00', jurnal: [{ actiune: 'inlocuieste_fisier', stare: 'aplicat', la: '2026-12-01T09:00:00+00:00', autor: 'CTC ADMIN', motiv: null }] }
+const keyset = (rows, st, nume) => {
+  const q = { gt: null }
+  const b = { select() { return b }, order() { return b }, limit() { return b }, gt(_c, v) { q.gt = v; return b },
+    then(res, rej) { st.liste.push(nume); return Promise.resolve({ data: rows.filter(x => q.gt == null || x.id > q.gt), error: null }).then(res, rej) } }
+  return b
+}
+// clientul fals: dreptul, lista NDT, firmele, RPC-urile fn_ndt_aut_* (răspunsuri configurabile, funcții sau valori) și edge-ul
+function client({ drept = { data: true, error: null }, rows = ROWS, rasp = {}, invoke = { data: { stare: 'aplicat', document_id: 9 }, error: null } } = {}) {
+  const st = { rpc: [], invoke: [], liste: [] }
+  const c = {
+    rpc(nume, arg) {
+      if (nume === 'fn_ctc_autorizatii_ndt') return keyset(rows, st, nume)
+      st.rpc.push([nume, arg])
+      if (nume === 'fn_ctc_drept') return Promise.resolve(drept)
+      const r = rasp[nume]
+      return Promise.resolve(typeof r === 'function' ? r(arg) : (r ?? { data: null, error: { code: 'PGRST202', message: 'lipsă' } }))
+    },
+    from(t) { return keyset(t === 'ofertare_parteneri' ? FIRME : [], st, t) },
+    functions: { invoke: async (n, o) => { st.invoke.push([n, JSON.parse(o.body.get('cerere')), [...o.body.keys()].sort()]); return typeof invoke === 'function' ? invoke(st.invoke.length) : invoke } },
+  }
+  return { c, st }
+}
+const eroareEdge = (status, corp) => ({ data: null, error: { message: 'non-2xx', context: { status, json: async () => corp } } })
+async function completeazaNou(u, { firma = '1', valab = '2028-01-09' } = {}) {
+  await u.apasa(u.butoane('+ Încarcă autorizație')[0])
+  await u.alege('Firma', firma)
+  await u.scrie('Nr. autorizație', ' RT-99 ')
+  await u.scrie('Emitent', 'ISCIR')
+  await u.scrie('Metoda', 'RT')
+  await u.scrie('Data emiterii', '2026-01-10')
+  if (valab) await u.scrie('Valabilă până la', valab)
+  await u.fisier()
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+dom(numeDom('Încărcarea NDT din CTC (jsdom + react-dom)'), () => {
+  it('butonul și ✏️ DOAR pentru scriere (fn_ctc_drept(true)); viewer fără; dreptul necitit = mesaj, fără butoane (L18)', async () => {
+    let x = client()
+    let u = await monteaza(<SectiuneNdt client={x.c} stocare={stocare()} />)
+    expect(x.st.rpc[0]).toEqual(['fn_ctc_drept', { p_scriere: true }])
+    expect(u.butoane('+ Încarcă autorizație')).toHaveLength(1)
+    expect(u.d.querySelectorAll('[aria-label="Corectează RT-1"]')).toHaveLength(1)
+    expect(u.text()).toContain('încărcare și corectură')
+    x = client({ drept: { data: false, error: null } })
+    u = await monteaza(<SectiuneNdt client={x.c} stocare={stocare()} />)
+    expect(u.butoane('+ Încarcă autorizație')).toHaveLength(0)
+    expect(u.d.querySelectorAll('[aria-label^="Corectează"]')).toHaveLength(0)
+    expect(u.text()).toContain('doar citire')
+    x = client({ drept: { data: null, error: { code: '57014', message: 'timeout' } } })
+    u = await monteaza(<SectiuneNdt client={x.c} stocare={stocare()} />)
+    expect(u.butoane('+ Încarcă autorizație')).toHaveLength(0)
+    expect(u.text()).toContain('Nu am putut verifica dreptul de încărcare')
+    expect(u.text()).toContain('RT-1')
+  })
+
+  it('document nou: cererea are cheie UUID, firma și datele normalizate, fișierul; registrul scris înainte, golit după; lista se reîncarcă', async () => {
+    const s = stocare()
+    let inRegistruLaTrimitere = null
+    const x = client({ invoke: () => { inRegistruLaTrimitere = s.m.size; return { data: { stare: 'aplicat', document_id: 9 }, error: null } } })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await completeazaNou(u)
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(x.st.invoke).toHaveLength(1)
+    const [nume, cerere, chei] = x.st.invoke[0]
+    expect(nume).toBe('ctc-ndt-incarca')
+    expect(chei).toEqual(['cerere', 'fisier'])
+    expect(cerere.cheie).toMatch(UUID)
+    expect(cerere).toEqual({ cheie: cerere.cheie, partener_id: 1,
+      date: { numar_document: 'RT-99', emitent: 'ISCIR', metoda: 'RT', data_emitere: '2026-01-10', data_valabilitate: '2028-01-09', fara_expirare: false } })
+    expect(inRegistruLaTrimitere).toBe(1)
+    expect(s.m.size).toBe(0)
+    expect(u.butoane('⬆ Încarcă')).toHaveLength(0)
+    expect(x.st.liste.filter(n => n === 'fn_ctc_autorizatii_ndt').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('erorile din formular: fără dată de valabilitate / nu e PDF = mesaj, nimic trimis', async () => {
+    const x = client()
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={stocare()} />)
+    await completeazaNou(u, { valab: null })
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(u.text()).toContain('Data de valabilitate e obligatorie')
+    await u.scrie('Valabilă până la', '2028-01-09')
+    await u.fisier('<html>nu e pdf')
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(u.text()).toContain('Fișierul nu e un PDF valid.')
+    await u.fisier('%PDF-1.7', 'image/png')
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(u.text()).toContain('Doar fișiere PDF.')
+    expect(x.st.invoke).toHaveLength(0)
+  })
+
+  it('firmă nouă: CUI invalid = mesaj; valid = întâi RPC-ul firmei (cheia ei), apoi încărcarea pe firma creată', async () => {
+    const x = client({ rasp: { fn_ndt_aut_firma_noua: a => ({ data: { stare: 'aplicat', partener_id: 77, repetat: false }, error: null }) } })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={stocare()} />)
+    await completeazaNou(u, { firma: 'noua' })
+    await u.scrie('Nume firmă nouă', 'NDT NOU SRL')
+    await u.scrie('CUI', 'RO1590083')
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(u.text()).toContain('CUI invalid')
+    expect(x.st.rpc.filter(r => r[0] === 'fn_ndt_aut_firma_noua')).toHaveLength(0)
+    await u.scrie('CUI', 'RO 14399840')
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    const f = x.st.rpc.filter(r => r[0] === 'fn_ndt_aut_firma_noua')
+    expect(f).toHaveLength(1)
+    expect(f[0][1]).toEqual({ p_cheie: f[0][1].p_cheie, p_nume: 'NDT NOU SRL', p_cui: 'RO 14399840' })
+    expect(f[0][1].p_cheie).toMatch(UUID)
+    expect(x.st.invoke[0][1].partener_id).toBe(77)
+    expect(x.st.invoke[0][1].cheie).not.toBe(f[0][1].p_cheie)
+  })
+
+  it('rezultat necunoscut (5xx): formularul se blochează, „Reîncearcă identic” trimite ACEEAȘI cerere; registrul ține cheia până la rezultat', async () => {
+    const s = stocare()
+    const x = client({ invoke: n => (n === 1 ? eroareEdge(500, { error: 'Eroare internă', necunoscut: true }) : { data: { stare: 'aplicat', document_id: 9 }, error: null }) })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await completeazaNou(u)
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(u.text()).toContain('Rezultat necunoscut')
+    expect(u.camp('Nr. autorizație').disabled).toBe(true)
+    expect(u.butoane('⬆ Încarcă')).toHaveLength(0)
+    expect(s.m.size).toBe(1)
+    await u.apasa(u.butoane('Reîncearcă identic')[0])
+    expect(x.st.invoke).toHaveLength(2)
+    expect(x.st.invoke[1][1]).toEqual(x.st.invoke[0][1])
+    expect(s.m.size).toBe(0)
+  })
+
+  it('refuz cert (409 abandonat / 400): mesajul, registrul golit, formularul rămâne editabil (cererea următoare = cheie nouă)', async () => {
+    const s = stocare()
+    const x = client({ invoke: n => (n === 1 ? eroareEdge(409, { stare: 'abandonat', motiv: 'conflict', error: 'x' }) : eroareEdge(400, { error: 'ndt: câmpul metoda e obligatoriu' })) })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await completeazaNou(u)
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(u.text()).toContain('Autorizația a fost modificată între timp')
+    expect(s.m.size).toBe(0)
+    expect(u.camp('Nr. autorizație').disabled).toBe(false)
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(x.st.invoke[1][1].cheie).not.toBe(x.st.invoke[0][1].cheie)
+  })
+
+  it('registrul local indisponibil: nimic trimis', async () => {
+    const x = client()
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={stocare({ refuza: true })} />)
+    await completeazaNou(u)
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    expect(u.text()).toContain('Nu pot ține evidența cererii')
+    expect(x.st.invoke).toHaveLength(0)
+  })
+
+  it('la deschidere, cererile rămase se reconciliază cu serverul: aplicat / rezervat / necunoscută ies cu mesaj; eroarea le păstrează', async () => {
+    const intr = (k, d) => [`ctc_ndt_intentie:${k}`, JSON.stringify({ cheie: k, tip: 'incarca_nou', descriere: d })]
+    const s = stocare({ initial: Object.fromEntries([intr('k1', 'Autorizație NDT RT nr. A'), intr('k2', 'Autorizație NDT UT nr. B'), intr('k3', 'Corectură C'), intr('k4', 'Fișier D')]) })
+    const x = client({ rasp: { fn_ndt_aut_intentie: a => ({ k1: { data: { stare: 'aplicat' }, error: null }, k2: { data: { stare: 'rezervat' }, error: null },
+      k3: { data: null, error: null }, k4: { data: null, error: { code: '57014', message: 'timeout' } } })[a.p_cheie] } })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    expect(u.text()).toContain('„Autorizație NDT RT nr. A”: s-a salvat.')
+    expect(u.text()).toContain('„Autorizație NDT UT nr. B”: nu s-a terminat (nimic salvat)')
+    expect(u.text()).toContain('„Corectură C”: nu a ajuns la server (nimic salvat).')
+    expect([...s.m.keys()]).toEqual(['ctc_ndt_intentie:k4'])
+  })
+
+  it('corectura: detaliile (versiunea), datele trimise normalizate cu versiunea; conflictul (PT409) = mesaj, registrul golit; istoricul se vede', async () => {
+    const s = stocare()
+    const x = client({ rasp: { fn_ndt_aut_detalii: () => ({ data: DET, error: null }),
+      fn_ndt_aut_corecteaza: () => ({ data: null, error: { code: 'PT409', message: 'ndt: autorizația a fost modificată între timp; redeschide-o și reia corectura' } }) } })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await u.apasa(u.d.querySelector('[aria-label="Corectează RT-1"]'))
+    expect(x.st.rpc.find(r => r[0] === 'fn_ndt_aut_detalii')[1]).toEqual({ p_document_id: 1 })
+    expect(u.camp('Nr. autorizație').value).toBe('RT-1')
+    expect(u.text()).toContain('Încărcată de OFERTARE')
+    expect(u.text()).toContain('CTC ADMIN · fișier înlocuit')
+    expect(u.camp('Firma')).toBe(null)
+    await u.scrie('Nr. autorizație', 'RT-1/c')
+    await u.apasa(u.d.querySelector('[aria-label="fără expirare"]'))
+    await u.apasa(u.butoane('Salvează corecturile')[0])
+    const c = x.st.rpc.find(r => r[0] === 'fn_ndt_aut_corecteaza')[1]
+    expect(c).toEqual({ p_cheie: c.p_cheie, p_document_id: 1, p_versiune: 'a'.repeat(32),
+      p_date: { numar_document: 'RT-1/c', emitent: 'ISCIR', metoda: 'RT', data_emitere: '2025-01-10', data_valabilitate: null, fara_expirare: true } })
+    expect(u.text()).toContain('autorizația a fost modificată între timp')
+    expect(s.m.size).toBe(0)
+    expect(u.butoane('Înlocuiește fișierul')[0].disabled).toBe(true)
+  })
+
+  it('fișierul înlocuit: cererea cu documentul și versiunea, fără date', async () => {
+    const x = client({ rasp: { fn_ndt_aut_detalii: () => ({ data: DET, error: null }) } })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={stocare()} />)
+    await u.apasa(u.d.querySelector('[aria-label="Corectează RT-1"]'))
+    await u.fisier()
+    await u.apasa(u.butoane('Înlocuiește fișierul')[0])
+    const cerere = x.st.invoke[0][1]
+    expect(cerere).toEqual({ cheie: cerere.cheie, document_id: 1, versiune: 'a'.repeat(32) })
+  })
+})

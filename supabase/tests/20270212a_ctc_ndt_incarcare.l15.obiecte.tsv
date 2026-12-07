@@ -1,0 +1,43 @@
+# 20270212a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.ndt_aut_jurnal.actiune	creat
+coloana	coloana public.ndt_aut_jurnal.cale	creat
+coloana	coloana public.ndt_aut_jurnal.cale_veche	creat
+coloana	coloana public.ndt_aut_jurnal.cerere	creat
+coloana	coloana public.ndt_aut_jurnal.cheie	creat
+coloana	coloana public.ndt_aut_jurnal.creat_de	creat
+coloana	coloana public.ndt_aut_jurnal.creat_la	creat
+coloana	coloana public.ndt_aut_jurnal.document_id	creat
+coloana	coloana public.ndt_aut_jurnal.finalizat_la	creat
+coloana	coloana public.ndt_aut_jurnal.hash	creat
+coloana	coloana public.ndt_aut_jurnal.inainte	creat
+coloana	coloana public.ndt_aut_jurnal.marime	creat
+coloana	coloana public.ndt_aut_jurnal.motiv	creat
+coloana	coloana public.ndt_aut_jurnal.partener_id	creat
+coloana	coloana public.ndt_aut_jurnal.sha256	creat
+coloana	coloana public.ndt_aut_jurnal.stare	creat
+coloana	coloana public.ndt_aut_jurnal.versiune	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_actiune_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_cale_veche_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_document_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_final_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_fisier_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_hash_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_imediat_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_motiv_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_pkey	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_stare_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_versiune_ck	creat
+functie	functie public.fn_ndt_aut_corecteaza(uuid,bigint,text,jsonb)	creat
+functie	functie public.fn_ndt_aut_cui_valid(text)	creat
+functie	functie public.fn_ndt_aut_date_valide(jsonb)	creat
+functie	functie public.fn_ndt_aut_detalii(bigint)	creat
+functie	functie public.fn_ndt_aut_finalizeaza(uuid)	creat
+functie	functie public.fn_ndt_aut_firma_noua(uuid,text,text)	creat
+functie	functie public.fn_ndt_aut_intentie(uuid)	creat
+functie	functie public.fn_ndt_aut_rezerva(uuid,bigint,bigint,text,jsonb,text,bigint)	creat
+functie	functie public.fn_ndt_aut_versiune(bigint)	creat
+relatie	relatie public.ndt_aut_jurnal	creat
+relatie	relatie public.ndt_aut_jurnal_document_ix	creat
+relatie	relatie public.ndt_aut_jurnal_pkey	creat
+tip	tip public.ndt_aut_jurnal	creat
+tip	tip public.ndt_aut_jurnal[]	creat

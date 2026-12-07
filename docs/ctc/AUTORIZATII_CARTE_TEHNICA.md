@@ -67,6 +67,61 @@ Probe: `scripts/pglite/test_ctc_autorizatii_ndt_local.mjs`, `src/ctcAutorizatiiN
 din Parteneri); verifică CHECK-ul, trigger-ul, indexul și detaliul complet al celor trei funcții; apoi CHECK-ul vechi, scoate trigger-ul,
 funcția gărzii, indexul și cele două RPC-uri, și verifică absența lor. Revenirea 20261222b (sudorii) refuză cât timp 20270111a e aplicată.
 
+## Încărcarea autorizațiilor NDT direct din CTC — 20270212a (decizia owner-ului 07.12.2026)
+
+Responsabilul CTC încarcă singur autorizațiile firmelor NDT, din CTC, FĂRĂ acces la Ofertare. Piese: migrarea
+`supabase/migrations/20270212a_ctc_ndt_incarcare.sql` (revenirea în `supabase/revenire/`, lista L15 în
+`supabase/tests/20270212a_ctc_ndt_incarcare.l15.obiecte.tsv`, dry-run-ul în `supabase/tests/20270212a_ctc_ndt_incarcare_dryrun.sql`), funcția edge
+NOUĂ `ctc-ndt-incarca` (separată de `ctc-autorizatie-fisier`, care rămâne doar citire), ecranul `src/ctc/CtcNdtFormular.jsx` + `SectiuneNdt`.
+Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.test.js`, `src/CtcNdtIncarcare.test.jsx`,
+`supabase/functions/_shared/ctcNdtIncarca_test.ts` (Deno); tabelul comun de cazuri `supabase/tests/20270212a_ctc_ndt_incarcare_cazuri.json`.
+
+- **Cine:** dreptul de SCRIERE în CTC = `fn_ctc_drept(true)` (20270122a, neschimbată): owner sau modulul `ctc` / `ctc.*` cu nivel editor /
+  admin. Viewer-ul, contul doar cu Ofertare și cel fără CTC nu văd butoanele, iar BD-ul îi refuză (42501) pe orice RPC. Dreptul Ofertării
+  (`fn_are_acces_ofertare`), politicile ei și bucket-ul `ofertare` NU se schimbă.
+- **În CTC → Autorizații → Firme de control nedistructiv:** „+ Încarcă autorizație” (firma din listă SAU firmă nouă doar cu nume + CUI
+  valid — cu cifra de control; dublura pe nume / CUI e refuzată cu numele firmei existente), număr, emitent, metoda (RT / UT / PT / MT / VT
+  sau text), data emiterii, valabilă până la / fără expirare, PDF (doar PDF, până la 20 MB). Pe fiecare rând „✏️”: corectează datele sau
+  înlocuiește fișierul. Fără ștergere din CTC (rămâne la Ofertare).
+- **Calea îngustă:** totul trece prin RPC-urile `fn_ndt_aut_*` (SECURITY DEFINER, identitatea din `auth.uid()`). Categoria e forțată
+  `autorizatie_ndt` (nu e parametru), fișierul stă în `parteneri/<firmă>/ndt/<cheie>.pdf` (garda 20270111a), un document de altă categorie
+  nu se poate atinge de aici. Pe un document existent se schimbă DOAR numărul, emitentul, metoda, datele și fișierul.
+- **Fișierul:** edge-ul validează PDF-ul (tip, mărime, semnătura `%PDF-`), cere în BD rezervarea căii CU JWT-ul utilizatorului (aici se verifică
+  dreptul), urcă cu service_role DOAR pe calea rezervată, apoi BD-ul scrie rândul atomic doar dacă obiectul există, e PDF și are mărimea
+  rezervată. Fișierul înlocuit NU se șterge (calea lui rămâne în jurnal).
+- **Jurnalul** (`ndt_aut_jurnal`, doar prin RPC-uri): cine, când, ce (firmă nouă / încărcare / fișier înlocuit / corectură), valorile de
+  dinainte, starea (rezervat / aplicat / abandonat cu motiv). În „✏️” se văd: cine a încărcat documentul (`creat_de` / `created_at` existente)
+  și istoricul din CTC.
+- **Dublurile la reîncercare:** fiecare acțiune are o cheie (UUID) ținută în browser până la un rezultat sigur; un rezultat necunoscut
+  (conexiune, 5xx) se reia IDENTIC, iar la următoarea deschidere a secțiunii cererile rămase se verifică la server.
+- **Ofertarea** vede documentele și firmele încărcate din CTC ca pe ale ei (același tabel), fără nicio schimbare în ecranul ei.
+
+### Ordinea livrării 20270212a (coordonatorul; „da”-ul owner-ului pe migrare și pe deploy)
+
+1. **Proba pe clonă PG17**: manifestul `scripts/livrare_l15_manifest.sh --iesire` (= lista revizuită), apply →
+   `supabase/tests/20270212a_ctc_ndt_incarcare_dryrun.sql` (ROLLBACK, `DRY 20270212a TOTUL OK`) → revenire → re-apply.
+2. **Migrarea** pe producție: `scripts/livrare_migrare.sh … --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale supabase/migrations/20270212a_ctc_ndt_incarcare.l15.tsv`.
+3. **Funcția edge** `ctc-ndt-incarca`, cu `verify_jwt = true` (nu intră în NO_JWT). Probele după publicare (firmă de test, fișier PDF mic):
+
+   | Cerere | Așteptat |
+   |---|---|
+   | cont CTC admin / editor, document nou pe o firmă de test | 200 `{ stare: 'aplicat', document_id }`; documentul apare în CTC și în Ofertare → Parteneri |
+   | aceeași cerere, aceeași cheie | 200, același `document_id` (nimic dublat) |
+   | cont CTC viewer / cont doar cu Ofertare | 403, nimic urcat |
+   | fișier care nu e PDF | 422 / 415 |
+
+4. **Merge** (ecranul). Până la edge, butonul de încărcare spune „încă neactivă”; corectura datelor merge din momentul migrării.
+
+| Starea | Ecranul |
+|---|---|
+| merge FĂRĂ migrare | butoanele apar (pentru scriere CTC), dar orice salvare spune „Încărcarea din CTC nu e încă activă” (nimic scris) |
+| migrare + merge, FĂRĂ edge | corectura merge; încărcarea / fișierul înlocuit: „nu e încă activă” (404 de la platformă) |
+| după revenire | ca „merge fără migrare”; edge-ul răspunde 503 „încă neactivă” la rezervare (nimic urcat) |
+
+**Revenirea 20270212a** (ordinea: UI → edge → BD): refuză cât timp jurnalul are rânduri (istoricul se exportă / se lămurește întâi);
+verifică exact tabelul, constrângerile, indexurile, RLS / politici / drepturi și detaliul celor 9 funcții; scoate funcțiile și jurnalul.
+Documentele și firmele încărcate din CTC rămân în Ofertare (sunt rânduri obișnuite ale ei).
+
 ## Ordinea livrării (coordonatorul)
 
 1. **BASELINE**: `scripts/ctc_autorizatii_amprente.sql` pe producție (READ ONLY); coloana `linie_baseline` în blocul `BASELINE 20261222b`.
