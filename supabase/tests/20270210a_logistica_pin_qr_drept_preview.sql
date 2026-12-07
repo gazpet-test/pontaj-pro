@@ -27,9 +27,18 @@ SELECT md5(replace(p.prosrc, chr(13), '')) = '8c75a84f69b4386a6690b54d596f84b4' 
        NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
          AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE') AS fara_execute_clienti,
        (SELECT count(*) FROM pg_proc x WHERE x.pronamespace = 'public'::regnamespace AND x.proname = 'fn_employees_pii_write_guard') = 1 AS o_semnatura,
-       (SELECT count(*) FROM pg_trigger t WHERE t.tgfoid = p.oid AND NOT t.tgisinternal) = 2
-         AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid = p.oid AND t.tgname = 'trg_employees_zz_pii_write_personal' AND t.tgtype = 19 AND t.tgenabled = 'O' AND t.tgnargs = 1 AND t.tgqual IS NULL)
-         AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid = p.oid AND t.tgname = 'trg_employees_zz_pii_write' AND t.tgtype = 23 AND t.tgenabled = 'O' AND t.tgnargs = 0 AND t.tgqual IS NULL) AS triggere_egale
+       -- aceeași condiție ca blocul TRIGGERE GARDA 20261117a din migrare / revenire
+       (SELECT count(*) FROM pg_trigger t WHERE t.tgfoid = p.oid) = 2
+         AND (SELECT count(*) FROM pg_trigger t
+               WHERE t.tgrelid = 'public.employees'::regclass AND t.tgfoid = p.oid AND NOT t.tgisinternal
+                 AND t.tgenabled = 'O' AND t.tgqual IS NULL AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
+                 AND ((t.tgname = 'trg_employees_zz_pii_write_personal' AND t.tgtype = 19 AND t.tgnargs = 1 AND encode(t.tgargs, 'hex') = '61646472657373656400'
+                       AND ARRAY(SELECT a.attname::text COLLATE "C" FROM unnest(t.tgattr::int2[]) k JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = k ORDER BY 1)
+                           = ARRAY['adresa', 'cnp', 'data_nasterii', 'email', 'iban', 'observatii_hr', 'qr_pin', 'qr_pin_active', 'qr_pin_creat_la', 'telefon']
+                       AND cardinality(t.tgattr::int2[]) = 10)
+                   OR (t.tgname = 'trg_employees_zz_pii_write' AND t.tgtype = 23 AND t.tgnargs = 0 AND cardinality(t.tgattr::int2[]) = 0))) = 2 AS triggere_egale,
+       NOT EXISTS (SELECT 1 FROM pg_proc x WHERE x.prosrc ILIKE '%pin\_qr\_scriere%' OR array_to_string(x.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
+         AND NOT EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\_qr\_scriere%') AS marcaj_nefolosit
   FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_employees_pii_write_guard()');
 
 \echo === 2. PREFLIGHT: PIN-uri ACTIVE dublate (astepta 0 randuri); qr_pin_active NOT NULL (astepta t)

@@ -49,8 +49,13 @@ DECLARE r record; v_are jsonb; v_rau text;
 BEGIN
   PERFORM 1 FROM public.app_modules WHERE key = 'pin_qr_soferi' FOR UPDATE NOWAIT;
   IF NOT FOUND THEN RAISE EXCEPTION '20270210a revenire: cheia pin_qr_soferi lipseste (migrarea nu e aplicata); nimic schimbat'; END IF;
-  IF (SELECT count(*) FROM public.app_modules WHERE key = 'pin_qr_soferi' AND parent_key IS NULL AND name = 'PIN-uri QR șoferi' AND icon = '🔑'
-        AND is_active AND NOT show_on_homepage AND description LIKE '%20270210a.') <> 1 THEN
+  IF (SELECT count(*) FROM public.app_modules WHERE key = 'pin_qr_soferi') <> 1
+     OR NOT EXISTS (SELECT 1 FROM public.app_modules WHERE key = 'pin_qr_soferi'
+                      -- >>> RAND CHEIE 20270210a (același text în INSERT-ul și în postcondițiile migrării)
+                      AND parent_key IS NULL AND name = 'PIN-uri QR șoferi' AND icon = '🔑' AND is_active AND NOT show_on_homepage
+                      AND description = 'Logistica → QR & Reconciliere → PIN-uri șoferi: vede (viewer) sau setează / activează / dezactivează (editor / admin) PIN-urile QR. Fără alte date personale. 20270210a.'
+                      -- <<< RAND CHEIE 20270210a
+                   ) THEN
     RAISE EXCEPTION '20270210a revenire: rândul cheii pin_qr_soferi nu e cel scris de migrare; nimic schimbat';
   END IF;
   IF EXISTS (SELECT 1 FROM public.user_module_access WHERE module = 'pin_qr_soferi') THEN
@@ -88,9 +93,21 @@ BEGIN
       RAISE EXCEPTION '20270210a revenire: starea nu e cea lasata de migrare (%): %; nimic schimbat', r.semn, v_rau;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_trigger t WHERE t.tgfoid = to_regprocedure('public.fn_employees_pii_write_guard()') AND NOT t.tgisinternal) <> 2 THEN
-    RAISE EXCEPTION '20270210a revenire: triggerele garzii nu sunt cele 2 din 20261117a; nimic schimbat';
+  -- >>> TRIGGERE GARDA 20261117a (același bloc în verificarea de stare și în postcondițiile migrării)
+  -- EXACT cele 2 triggere din 20261117a care cheamă garda: nume, tabel, moment + evenimente (tgtype), active ('O'), fără WHEN / constrângere / amânare,
+  -- argumentele exacte ('addressed' / niciunul) și coloanele UPDATE OF exacte (după nume); niciun alt trigger nu cheamă garda
+  IF (SELECT count(*) FROM pg_trigger t WHERE t.tgfoid = to_regprocedure('public.fn_employees_pii_write_guard()')) <> 2
+     OR (SELECT count(*) FROM pg_trigger t
+          WHERE t.tgrelid = 'public.employees'::regclass AND t.tgfoid = to_regprocedure('public.fn_employees_pii_write_guard()') AND NOT t.tgisinternal
+            AND t.tgenabled = 'O' AND t.tgqual IS NULL AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
+            AND ((t.tgname = 'trg_employees_zz_pii_write_personal' AND t.tgtype = 19 AND t.tgnargs = 1 AND encode(t.tgargs, 'hex') = '61646472657373656400'
+                  AND ARRAY(SELECT a.attname::text COLLATE "C" FROM unnest(t.tgattr::int2[]) k JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = k ORDER BY 1)
+                      = ARRAY['adresa', 'cnp', 'data_nasterii', 'email', 'iban', 'observatii_hr', 'qr_pin', 'qr_pin_active', 'qr_pin_creat_la', 'telefon']
+                  AND cardinality(t.tgattr::int2[]) = 10)
+              OR (t.tgname = 'trg_employees_zz_pii_write' AND t.tgtype = 23 AND t.tgnargs = 0 AND cardinality(t.tgattr::int2[]) = 0))) <> 2 THEN
+    RAISE EXCEPTION '20270210a: triggerele garzii de date personale nu sunt exact cele din 20261117a; nimic schimbat';
   END IF;
+  -- <<< TRIGGERE GARDA 20261117a
   IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('public.employees_qr_pin_activ_uq') AND i.indisunique
                    AND i.indrelid = 'public.employees'::regclass
                    AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX employees_qr_pin_activ_uq ON public.employees USING btree (qr_pin) WHERE qr_pin_active')

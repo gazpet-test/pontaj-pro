@@ -225,6 +225,51 @@ const CORPURI = {
   const rele = Object.entries({ ...CORPURI, garda: CORP_MIG }).filter(([, c]) => /(\bexecute\b|set_config|search_path|request\.jwt)/i.test(c)).map(([k]) => k)
   ok(!rele.length, 'corpurile noi / garda nu conțin SQL dinamic, set_config, search_path sau request.jwt (poarta 0e, mutatorii E2): ' + (rele.join(', ') || '-'))
   ok(/SET search_path = public, pg_temp SET gazpet\.pin_qr_scriere = 'fn_pin_qr_scrie' AS \$f\$/.test(MIG), 'marcajul de proveniență = configurația lui fn_pin_qr_scrie (nu SET LOCAL / set_config în corp)')
+  // blocurile comune (L19): verificarea exactă a triggerelor gărzii = același text în $stare$ / $post$ ale migrării și în revenire (+ preview: aceeași condiție);
+  // rândul cheii = același text în $post$, în revenire și în INSERT
+  const blocuri = (t, nume) => t.split(`-- >>> ${nume}`).slice(1).map(b => b.slice(b.indexOf('\n') + 1, b.indexOf(`-- <<< ${nume}`)))
+  const tg = [...blocuri(MIG, 'TRIGGERE GARDA 20261117a'), ...blocuri(REV, 'TRIGGERE GARDA 20261117a')]
+  ok(tg.length === 3 && tg.every(b => b === tg[0]) && /tgenabled = 'O'/.test(tg[0]) && /tgqual IS NULL/.test(tg[0]) && /tgargs, 'hex'/.test(tg[0]) && /tgattr/.test(tg[0]),
+    `blocul TRIGGERE GARDA: același text de 3 ori (migrare $stare$ / $post$, revenire), cu stare / WHEN / argumente / coloane (${tg.length})`)
+  const condPrev = s => s.replace(/\s+/g, ' ').match(/AND \(\(t\.tgname = 'trg_employees_zz_pii_write_personal'.*?cardinality\(t\.tgattr::int2\[\]\) = 0\)\)\)/)?.[0]
+  ok(condPrev(citeste(F_PREVIEW)) && condPrev(citeste(F_PREVIEW)) === condPrev(tg[0]), 'preview: aceeași condiție pe triggere ca blocul comun')
+  const rc = [...blocuri(MIG, 'RAND CHEIE 20270210a'), ...blocuri(REV, 'RAND CHEIE 20270210a')]
+  const desc = (rc[0] || '').match(/description = '([^']+)'/)?.[1]
+  ok(rc.length === 2 && rc[0] === rc[1] && desc && MIG.includes(`VALUES ('pin_qr_soferi', NULL, 'PIN-uri QR șoferi', '🔑',\n        '${desc}',\n        true, false);`),
+    'blocul RAND CHEIE: același text în $post$ și în revenire, iar descrierea = cea din INSERT')
+  // scriptul de concurență (clonă): sintaxa bash + extragerea lui Python rulată pe fișierele reale; SQL-ul extras se aplică pe PGlite (fixture → 20261117a →
+  // 20270210a de la LOCK, cu marcaj → revenirea de la LOCK), iar amprentele gărzii din script = cele din text
+  const CONC = citeste(F_CONC)
+  let sint
+  try { execFileSync('bash', ['-n', join(ROOT, F_CONC)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); sint = '' } catch (e) { sint = String(e.stderr || e.message) }
+  ok(sint === '', 'concurența: bash -n trece ' + sint.slice(0, 160))
+  const py = intre(CONC, "<<'PY'\n", '\nPY\n')
+  const dc = mkdtempSync(join(TMP, 'conc_'))
+  writeFileSync(join(dc, 'extrage.py'), py)
+  let ext
+  try {
+    ext = execFileSync('bash', ['-c', 'exec python3 -X utf8 "$@"', '_', join(dc, 'extrage.py'), join(ROOT, 'scripts/test_employees_pii_fixture.sql'), join(ROOT, 'supabase/tests/conturi_schelet_supabase.sql'),
+      join(ROOT, 'supabase/migrations/20261117a_employees_pii.sql'), join(ROOT, F_MIG), join(ROOT, F_REV), dc], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (e) { ext = 'EROARE ' + (e.stderr || e.message) }
+  ok(/^ +extras: schelet \d+, 20261117a \d+, 20270210a \d+, revenirea \d+ caractere/.test(ext), 'concurența: extragerea Python pe fișierele reale ' + ext.trim().slice(0, 140))
+  const g1 = (CONC.match(/^GARDA_VECHE=([0-9a-f]{32})$/m) || [])[1], g2 = (CONC.match(/^GARDA_NOUA=([0-9a-f]{32})$/m) || [])[1]
+  ok(g1 === md5(CORP_PII) && g2 === md5(CORP_MIG), `concurența: amprentele gărzii din script = cele din text (${g1} / ${g2})`)
+  if (/^ +extras/.test(ext)) {
+    const db = await PGlite.create()
+    const f = n => readFileSync(join(dc, n), 'utf8')
+    let pas = 'roluri'
+    try {
+      await db.exec(ROLURI)
+      pas = 'schelet'; await db.exec('BEGIN;\n' + f('schelet.sql') + '\nCOMMIT;')
+      pas = '20261117a'; await db.exec('BEGIN;\n' + f('pii.sql') + '\nCOMMIT;')
+      pas = 'date'; await db.exec(IMPLICITE + DATE)
+      pas = '20270210a'; await db.exec(`BEGIN;\nSELECT set_config('gazpet.livrare_migrare', '${NUME}:' || txid_current(), true);\n` + f('mig.sql') + '\nCOMMIT;')
+      const dupa = (await db.query("SELECT (SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\\_pin\\_qr\\_%')::int AS n")).rows[0].n
+      pas = 'revenirea'; await db.exec(`BEGIN;\nSELECT set_config('gazpet.livrare_migrare', '${NUME_REV}:' || txid_current(), true);\n` + f('rev.sql') + '\nCOMMIT;')
+      const rev = (await db.query("SELECT (SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\\_pin\\_qr\\_%')::int AS n")).rows[0].n
+      ok(dupa === 3 && rev === 0, `concurența: SQL-ul extras se aplică (fixture → 20261117a → 20270210a → revenirea): ${dupa} funcții, apoi ${rev}`)
+    } catch (e) { try { await db.exec('ROLLBACK') } catch { /* închisă */ } ok(false, `concurența: SQL-ul extras pică la ${pas}: ${e.message}`) } finally { await db.close() }
+  }
 }
 
 console.log('1. livrarea L15 v2: manifestul (ROLLBACK) = lista revizuită; GLOBAL greșit / manifest incomplet = refuzul runnerului; livrarea aprobată; poarta 0e')
@@ -462,6 +507,29 @@ console.log('4. refuzurile migrării / revenirii (nimic schimbat); aplicare → 
   const r7 = await livreaza(b, MIG)
   ok(!r7.ok && /triggerele garzii/.test(r7.eroare), 'trigger-ul gărzii dezactivat = refuz')
   await b.exec('ALTER TABLE public.employees ENABLE TRIGGER trg_employees_zz_pii_write_personal')
+  // trigger-ul gărzii recreat cu mai puține coloane (UPDATE OF cnp) / cu WHEN: același nume, aceeași funcție, același tgtype — tot refuz
+  const TG_PERS = "CREATE TRIGGER trg_employees_zz_pii_write_personal BEFORE UPDATE OF cnp,iban,adresa,data_nasterii,telefon,email,observatii_hr,qr_pin,qr_pin_active,qr_pin_creat_la ON public.employees FOR EACH ROW EXECUTE FUNCTION public.fn_employees_pii_write_guard('addressed')"
+  for (const [desc, alt] of [
+    ['doar UPDATE OF cnp', "CREATE TRIGGER trg_employees_zz_pii_write_personal BEFORE UPDATE OF cnp ON public.employees FOR EACH ROW EXECUTE FUNCTION public.fn_employees_pii_write_guard('addressed')"],
+    ['cu WHEN (false)', "CREATE TRIGGER trg_employees_zz_pii_write_personal BEFORE UPDATE OF cnp,iban,adresa,data_nasterii,telefon,email,observatii_hr,qr_pin,qr_pin_active,qr_pin_creat_la ON public.employees FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.fn_employees_pii_write_guard('addressed')"],
+    ['alt argument', "CREATE TRIGGER trg_employees_zz_pii_write_personal BEFORE UPDATE OF cnp,iban,adresa,data_nasterii,telefon,email,observatii_hr,qr_pin,qr_pin_active,qr_pin_creat_la ON public.employees FOR EACH ROW EXECUTE FUNCTION public.fn_employees_pii_write_guard('altceva')"],
+  ]) {
+    await b.exec('DROP TRIGGER trg_employees_zz_pii_write_personal ON public.employees; ' + alt)
+    const r = await livreaza(b, MIG)
+    ok(!r.ok && /nu sunt exact cele din 20261117a/.test(r.eroare), `trigger-ul gărzii ${desc} (același nume / funcție / moment) = refuz`)
+    await b.exec('DROP TRIGGER trg_employees_zz_pii_write_personal ON public.employees; ' + TG_PERS)
+  }
+  // marcajul de proveniență folosit deja de altcineva = refuz
+  for (const [desc, pune, scoate] of [
+    ['o funcție cu marcajul în configurație', "CREATE FUNCTION public.alta_cu_marcaj() RETURNS int LANGUAGE sql SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $f$ SELECT 1 $f$", 'DROP FUNCTION public.alta_cu_marcaj()'],
+    ['o funcție (altă schemă) care numește marcajul', "CREATE SCHEMA altsch; CREATE FUNCTION altsch.f() RETURNS text LANGUAGE sql AS $f$ SELECT current_setting('gazpet.pin_qr_scriere', true) $f$", 'DROP SCHEMA altsch CASCADE'],
+    ['o setare persistentă pe rolul authenticated', "ALTER ROLE authenticated SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie'", 'ALTER ROLE authenticated RESET gazpet.pin_qr_scriere'],
+  ]) {
+    await b.exec(pune)
+    const r = await livreaza(b, MIG)
+    ok(!r.ok && /marcajul gazpet\.pin_qr_scriere e deja folosit/.test(r.eroare), `marcajul folosit deja (${desc}) = refuz`)
+    await b.exec(scoate)
+  }
   ok(await stare(b) === s0, 'starea readusă (pentru restul probei) = starea de dinainte')
   // aplicare → reaplicare refuzată → revenire → reaplicare
   const a1 = await livreaza(b, MIG)
@@ -488,6 +556,11 @@ console.log('4. refuzurile migrării / revenirii (nimic schimbat); aplicare → 
       'DROP INDEX public.employees_qr_pin_activ_uq; CREATE UNIQUE INDEX employees_qr_pin_activ_uq ON public.employees USING btree (qr_pin) WHERE qr_pin_active', /indexul employees_qr_pin_activ_uq/],
     ['rândul cheii schimbat (afișat pe pagina de start)', "UPDATE public.app_modules SET show_on_homepage = true WHERE key = 'pin_qr_soferi'", "UPDATE public.app_modules SET show_on_homepage = false WHERE key = 'pin_qr_soferi'", /rândul cheii/],
     ['o funcție fn_pin_qr_ în plus', 'CREATE FUNCTION public.fn_pin_qr_alta() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$', 'DROP FUNCTION public.fn_pin_qr_alta()', /alte functii fn_pin_qr_/],
+    ['trigger-ul gărzii dezactivat', 'ALTER TABLE public.employees DISABLE TRIGGER trg_employees_zz_pii_write_personal', 'ALTER TABLE public.employees ENABLE TRIGGER trg_employees_zz_pii_write_personal', /nu sunt exact cele din 20261117a/],
+    ['trigger-ul gărzii cu WHEN (false)', "DROP TRIGGER trg_employees_zz_pii_write ON public.employees; CREATE TRIGGER trg_employees_zz_pii_write BEFORE INSERT OR UPDATE ON public.employees FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.fn_employees_pii_write_guard()",
+      'DROP TRIGGER trg_employees_zz_pii_write ON public.employees; CREATE TRIGGER trg_employees_zz_pii_write BEFORE INSERT OR UPDATE ON public.employees FOR EACH ROW EXECUTE FUNCTION public.fn_employees_pii_write_guard()', /nu sunt exact cele din 20261117a/],
+    ['descrierea cheii schimbată (sufixul păstrat)', "UPDATE public.app_modules SET description = 'Altceva. 20270210a.' WHERE key = 'pin_qr_soferi'",
+      `UPDATE public.app_modules SET description = '${MIG.match(/AND description = '([^']+)'/)[1]}' WHERE key = 'pin_qr_soferi'`, /rândul cheii/],
   ]) {
     await b.exec(strica)
     const sS = await stare(b)
@@ -570,6 +643,15 @@ await mutant('revenirea fără verificarea dreptului acordat', [["  IF EXISTS (S
   async (b, rev) => (await revino(b, rev)).ok, { tinta: 'rev' })
 await mutant('revenirea fără readucerea gărzii', [[intre(REV, '-- >>> GARDA 20261117a (copiată identic din supabase/migrations/20261117a_employees_pii.sql)\n', '-- <<< GARDA 20261117a\n'), '']],
   async (b, rev) => { await b.exec("DELETE FROM public.user_module_access WHERE module = 'pin_qr_soferi'"); const v = await revino(b, rev); return !(v.ok && await corectRevenit(b)) }, { tinta: 'rev' })
+await mutant('revenirea cu triggerele numărate (forma din runda 1)', [[intre(REV, '-- >>> TRIGGERE GARDA 20261117a (același bloc în verificarea de stare și în postcondițiile migrării)\n', '  -- <<< TRIGGERE GARDA 20261117a'),
+  "  IF (SELECT count(*) FROM pg_trigger t WHERE t.tgfoid = to_regprocedure('public.fn_employees_pii_write_guard()') AND NOT t.tgisinternal) <> 2 THEN\n    RAISE EXCEPTION 'numarate';\n  END IF;\n"]],
+  async (b, rev) => {
+    await b.exec("DELETE FROM public.user_module_access WHERE module = 'pin_qr_soferi'; ALTER TABLE public.employees DISABLE TRIGGER trg_employees_zz_pii_write_personal")
+    return (await revino(b, rev)).ok
+  }, { tinta: 'rev' })
+await mutant('migrarea fără exclusivitatea marcajului în $stare$', [["  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ILIKE '%pin\\_qr\\_scriere%' OR array_to_string(p.proconfig, ' ') ILIKE '%pin\\_qr\\_scriere%')\n     OR EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\\_qr\\_scriere%') THEN\n    RAISE EXCEPTION '20270210a: marcajul",
+  "  IF false THEN\n    RAISE EXCEPTION '20270210a: marcajul"]],
+  async () => false, { inainte: "ALTER ROLE authenticated SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie'", refuzCorect: /marcajul gazpet\.pin_qr_scriere e deja folosit/ })
 await mutant('revenirea fără verificarea detaliului (corp schimbat acceptat)', [["    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270210a revenire: starea nu e cea lasata", "    IF false THEN\n      RAISE EXCEPTION '20270210a revenire: starea nu e cea lasata"]],
   async (b, rev) => {
     await b.exec("DELETE FROM public.user_module_access WHERE module = 'pin_qr_soferi'; GRANT EXECUTE ON FUNCTION public.fn_pin_qr_drept(boolean) TO authenticated")
