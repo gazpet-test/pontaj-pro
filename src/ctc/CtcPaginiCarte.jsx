@@ -13,7 +13,8 @@ import { parseIntervale, formatIntervale, comutaPagina, numeFisierPagini, scaraR
 const CDN_PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'
 const CDN_PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
 let pdfjsPromis = null
-function incarcaPdfjs() {
+// exportat și pentru lipirea mai multor fișiere pe o poziție (CtcIncarcareModal.jsx), cu aceleași opțiuni de deschidere
+export function incarcaPdfjs() {
   if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib)
   if (!pdfjsPromis) {
     pdfjsPromis = new Promise((resolve, reject) => {
@@ -42,7 +43,7 @@ export async function deschideCarteScanata(file) {
   return { id: ++idIncarcare, pdf, nrPagini: pdf.numPages, nume: file.name, marime: file.size }
 }
 
-async function randeazaPagina(pdf, nr, scara) {
+export async function randeazaPagina(pdf, nr, scara) {
   const page = await pdf.getPage(nr)
   const vp1 = page.getViewport({ scale: 1 })
   const s = typeof scara === 'function' ? scara(vp1.width, vp1.height) : scara
