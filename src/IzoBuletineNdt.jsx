@@ -208,6 +208,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   const [localeMemorie, setLocaleMemorie] = useState({})  // buletin id → citirea locală din JSON-ul importului (ciornele încărcate fără ea)
   const [reloadKey, setReloadKey] = useState(0)
   const [lot, setLot] = useState(false)           // „Confirmă buletinele curate” în curs: tronsonul, panourile și detaliul stau pe loc
+  const [rezLot, setRezLot] = useState(null)      // rezultatul ultimului lot { proiectId, tronsonId, c, t }: independent de recitirea listei
   const [toast, setToast] = useState(null)
   const gen = useRef(0)
   const deschideDupa = useRef(null)               // buletinul de deschis după trecerea pe tronsonul lui (dublura de pe alt tronson)
@@ -333,6 +334,12 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
 
       {loading && <div style={S.card}>Se încarcă…</div>}
       {eroare && <div style={{ ...S.card, borderColor:G.red, color:G.red }}>Nu s-au putut citi buletinele: {eroare}</div>}
+      {rezLot && rezLot.proiectId === proiectId && rezLot.tronsonId === tronsonId && (
+        <div style={{ ...S.card, borderColor: rezLot.c + '88', display:'flex', gap:10, alignItems:'flex-start' }} role="status" aria-label="Rezultatul confirmării în lot">
+          <div style={{ flex:1, fontSize:12, color: rezLot.c, lineHeight:1.5 }}>✔ Confirmarea buletinelor curate: {rezLot.t}</div>
+          <button style={{ ...S.btnS, padding:'2px 8px', fontSize:12 }} onClick={() => setRezLot(null)} aria-label="Închide rezultatul confirmării în lot">✕</button>
+        </div>
+      )}
 
       {incarcare && tronson && drept.buletine && (
         <IncarcarePanel key={`inc-${tronson.id}`} proiectId={proiectId} tronson={tronson} codTronson={codTronson} poateDebloca={drept.scriere}
@@ -359,7 +366,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
         <ConfirmaCurate key={`cc-${proiectId}/${tronson.id}`} proiectId={proiectId} tronson={tronson} buletine={dateTronson.buletine} eliminate={dateTronson.eliminate}
           blocat={incarcare ? 'Închide întâi panoul de încărcare.' : importDosar ? 'Închide întâi panoul de import din dosar.' : null}
           onInainte={() => { if (!poatePleca()) return false; setDeschis(null); return true }}
-          onLot={setLot} onGata={(msg, c) => { if (msg) anunta(msg, c); reincarca() }} />
+          onLot={setLot} onRezultat={setRezLot} onGata={(msg, c) => { if (msg) anunta(msg, c); reincarca() }} />
       )}
 
       {dateTronson && (
@@ -403,7 +410,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
 // lista pe care omul o vede e a tronsonului. Curată = rândurile restaurate exact ca în detaliu, 0 erori de format, 0 avertismente
 // (izoNdtConfirmaToate.js). Restul rămân pentru detaliu, numărate pe motive. Fiecare buletin se confirmă separat (fn_sud_buletin_confirma,
 // versiunea citită), după o recitire completă a stării lui; la prima problemă bucla se oprește, iar lista se recitește.
-function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onInainte, onLot, onGata }) {
+function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onInainte, onLot, onRezultat, onGata }) {
   const [ev, setEv] = useState(null)              // { tronsonId, rez } | { tronsonId, eroare }
   const [lucru, setLucru] = useState(false)
   const [mesaj, setMesaj] = useState(null)
@@ -426,8 +433,8 @@ function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onIna
         e => { if (g === gen.current) setEv({ tronsonId: tronson.id, eroare: e?.message || String(e) }) })
   }, [proiectId, tronson?.id, tronson?.cod, buletine, eliminate]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // rezultatul ultimului lot (mai ales „confirmat, dar verifică-l”) rămâne vizibil și după ce recitirea nu mai are ciorne (Jakarinos r2 P1)
-  if (!tronson || (!nrCiorne && !mesaj)) return null
+  // rezultatul lotului îl ține și îl arată părintele (onRezultat): rămâne și când recitirea nu mai are ciorne sau pică (Jakarinos r2 + r3 P1)
+  if (!tronson || !nrCiorne) return null
   const cur = nrCiorne > 0 && ev && ev.tronsonId === tronson.id ? ev : null
   const rez = cur?.rez || null
   const n = rez ? rez.eligibile.length : 0
@@ -444,7 +451,7 @@ function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onIna
     const g = ++genLot.current
     const valid = () => g === genLot.current
     const viu = () => { if (!valid()) throw new Error('operație anulată') }
-    setLucru(true); setMesaj(null); onLot(true)
+    setLucru(true); setMesaj(null); onRezultat(null); onLot(true)
     let r
     try {
       r = await confirmaCiorneInLot({
@@ -472,7 +479,8 @@ function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onIna
       : r.oprit === 'sursa_schimbata' ? `ATENȚIE: ${fel(r.buletin)} a fost confirmat, dar în timpul confirmării s-a schimbat ceva din ce s-a verificat (o citire nouă, pachetele, sudurile eliminate sau alt buletin confirmat). Deschide-l și verifică-l; dacă e greșit: anulare + reîncărcare. M-am oprit.`
       : r.oprit === 'dupa' ? `ATENȚIE: ${fel(r.buletin)} a fost confirmat, dar verificarea de după nu s-a putut face (${r.mesaj}). Deschide-l și verifică-l. M-am oprit.`
       : `M-am oprit la ${fel(r.buletin)}: ${r.mesaj}`
-    setMesaj({ c: r.oprit === null ? G.green : r.tip === 'necunoscut' || r.tip === 'versiune' || r.oprit === 'schimbat' || r.oprit === 'sursa_schimbata' || r.oprit === 'dupa' ? G.yellow : G.red,
+    // rezultatul îl ține părintele, ÎNAINTEA recitirii listei: rămâne și dacă recitirea pică sau nu mai sunt ciorne (r3 P1)
+    onRezultat({ proiectId, tronsonId: tronson.id, c: r.oprit === null ? G.green : r.tip === 'necunoscut' || r.tip === 'versiune' || r.oprit === 'schimbat' || r.oprit === 'sursa_schimbata' || r.oprit === 'dupa' ? G.yellow : G.red,
       t: `Confirmate ${r.reusite} din ${lista.length}.${t ? ` ${t}` : ''}` })
     onGata(r.oprit === null ? `Confirmate ${r.reusite} buletine curate pe tronsonul ${tronson.cod}.` : null, G.green)
   }

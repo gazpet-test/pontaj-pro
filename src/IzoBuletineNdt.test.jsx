@@ -2478,6 +2478,23 @@ dom(numeDom('IzoBuletineNdt — Confirmă buletinele curate (07.12.2026)'), () =
     expect(e.buton('Confirmă buletinele curate')).toBeUndefined()
   })
 
+  it('r3 P1: confirmat, verificarea de după pică ȘI recitirea listei pică → avertismentul cu buletinul rămâne lângă eroarea de încărcare', async () => {
+    const server = args => {
+      const b = st.tabele.sud_buletine.find(x => x.id === args.p_id)
+      Object.assign(b, { stare: 'confirmat', versiune: b.versiune + 1 })
+      st.erori.sud_suduri_eliminate = { code: 'XX000', message: 'timeout' }   // de acum citirile pică: verificarea de după și lista
+      return { data: args.p_randuri.length, error: null }
+    }
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: server } })
+    await e.click(e.buton('Confirmă buletinele curate (2)'))
+    expect(confirmari().map(a => a.p_id)).toEqual([1])
+    expect(e.text()).toContain('Nu s-au putut citi buletinele')
+    expect(e.text()).toContain('ATENȚIE: PA-UT 401 a fost confirmat, dar verificarea de după nu s-a putut face')
+    expect(e.text()).not.toContain('Ciorne pe tronsonul')   // panoul lotului a dispărut odată cu lista; rezultatul a rămas
+    await e.click(e.d.querySelector('button[aria-label="Închide rezultatul confirmării în lot"]'))
+    expect(e.text()).not.toContain('ATENȚIE')
+  })
+
   it('același server, fără schimbări concurente → ambele confirmate (verificarea de după nu dă alarme false)', async () => {
     const server = args => {
       const b = st.tabele.sud_buletine.find(x => x.id === args.p_id)
