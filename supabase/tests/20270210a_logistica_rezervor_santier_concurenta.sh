@@ -32,8 +32,16 @@
 #                             FARA_REZERVOR, nimic scris.
 #   C4 c_rezervor_schimbat    A: R1 dezlegat și R8 legat de șantierul 4 (necomis). B: alimentare pe șantierul 4 → așteaptă R1; după COMMIT →
 #                             REZERVOR_SCHIMBAT (rezervorul recitit nu e cel blocat), nimic scris.
+#   (r2, Jakarinos r1 P1: starea și ștergerea șantierului)
+#   C5 c_santier_inchis       A: șantierul 4 închis (UPDATE active = false, necomis). B: alimentare pe 4 → așteaptă șantierul; după COMMIT →
+#                             SANTIER_INACTIV, nimic scris.
+#   C6 c_santier_sters        A: șantierul 4 șters (DELETE, necomis; FK-ul dezleagă R1). B: alimentare pe 4 → așteaptă șantierul; după COMMIT →
+#                             SANTIER_INVALID, fără deadlock, nimic scris.
+#   C7 c_stergere_dupa_rpc    A: alimentare pe 4 (necomisă, ține șantierul și R1). B: DELETE șantierul 4 → așteaptă; după COMMIT-ul lui A →
+#                             B reușește (00000), fără deadlock; alimentarea rămâne, cu site_id NULL (FK ON DELETE SET NULL).
 # MUTANȚI (fiecare TREBUIE să pice scenariul lui): M1 fără lock pe cheia cererii (C1: B pică pe cheia unică, 23505); M2 fără FOR UPDATE pe rezervor
-#   (C2: stocul trece pe minus); M3 fără recitirea după lock (C3, C4: B scrie pe rezervorul dezlegat).
+#   (C2: stocul trece pe minus); M3 fără recitirea după lock (C3, C4: B scrie pe rezervorul dezlegat); M4 fără FOR SHARE pe șantier (C5: B scrie pe
+#   șantierul închis, fără să aștepte; C6: B vede șantierul vechi și răspunde FARA_REZERVOR în loc de SANTIER_INVALID).
 set -u
 set -o pipefail
 
@@ -157,7 +165,7 @@ creeaza_baza() {   # <nume> <fisier ddl>
 }
 # readuce fixtura între scenarii (aceeași bază): legăturile, stocurile, fără alimentări
 reset_fixtura() {
-  q "DELETE FROM public.logistica_alimentari; UPDATE public.logistica_rezervoare SET site_id = v.s, stoc_curent_litri = v.st FROM (VALUES (1, 4, 1000), (2, 6, 100), (8, NULL::integer, 500)) v(r, s, st) WHERE id = v.r;" > /dev/null
+  q "DELETE FROM public.logistica_alimentari; INSERT INTO public.sites (id, name, active) VALUES (4, 'SANT_T_LOT1', true) ON CONFLICT (id) DO UPDATE SET active = true; UPDATE public.logistica_rezervoare SET site_id = v.s, stoc_curent_litri = v.st FROM (VALUES (1, 4, 1000), (2, 6, 100), (8, NULL::integer, 500)) v(r, s, st) WHERE id = v.r;" > /dev/null
 }
 
 C1() {
@@ -207,6 +215,40 @@ C4() {
   astept "0|1000.00|500.00" "$(q "SELECT count(*) || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 8) FROM public.logistica_alimentari WHERE qr_cerere_id = '$K'")" "nimic scris, stocurile neatinse"
 }
 
+C5() {
+  local K; reset_fixtura; K="$(cheie)"
+  deschideA
+  pasA C5a "BEGIN;" "UPDATE public.sites SET active = false WHERE id = 4;"; astept 00000 "$A_STARE" "A: santierul 4 inchis (necomis)"
+  pornesteB "$(rpc_sql "$K" 4 10)"
+  bariera
+  pasA C5b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: alimentarea pe santierul 4"; astept SANTIER_INACTIV "$(camp "$B_R" cod)" "B: codul refuzului"
+  inchideA
+  astept "0|1000.00" "$(q "SELECT count(*) || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) FROM public.logistica_alimentari WHERE qr_cerere_id = '$K'")" "nimic scris, stocul R1 neatins"
+}
+C6() {
+  local K; reset_fixtura; K="$(cheie)"
+  deschideA
+  pasA C6a "BEGIN;" "DELETE FROM public.sites WHERE id = 4;"; astept 00000 "$A_STARE" "A: santierul 4 sters (necomis; R1 dezlegat prin FK)"
+  pornesteB "$(rpc_sql "$K" 4 10)"
+  bariera
+  pasA C6b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: alimentarea pe santierul 4 (fara deadlock)"; astept SANTIER_INVALID "$(camp "$B_R" cod)" "B: codul refuzului"
+  inchideA
+  astept "0|1000.00" "$(q "SELECT count(*) || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) FROM public.logistica_alimentari WHERE qr_cerere_id = '$K'")" "nimic scris, stocul R1 neatins"
+}
+C7() {
+  local K; reset_fixtura; K="$(cheie)"
+  deschideA
+  pasA C7a "BEGIN;" "$CA_SERVER" "$(rpc_sql "$K" 4 10);"; astept 00000 "$A_STARE" "A: alimentarea pe santierul 4 (necomisa)"
+  pornesteB "DELETE FROM public.sites WHERE id = 4 RETURNING id AS r"
+  bariera
+  pasA C7b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: stergerea santierului dupa alimentare (fara deadlock)"
+  inchideA
+  astept "1||990.00" "$(q "SELECT count(*) || '|' || coalesce(max(site_id)::text, '') || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) FROM public.logistica_alimentari WHERE qr_cerere_id = '$K'")" "alimentarea ramasa (site_id NULL), stocul scazut o data"
+}
+
 echo "0. bazele de unica folosinta: scheletul + DDL-ul migrarii (sectiunile 2-4) + fixtura"
 EXISTENTE=" $("${PSM[@]}" -tAc "SELECT string_agg(rolname, ' ') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role', 'supabase_auth_admin')") "
 for r in "${ROLURI[@]}"; do case "$EXISTENTE" in *" $r "*) ;; *) ROLURI_CREATE+=("$r");; esac; done
@@ -218,7 +260,7 @@ CUR="$BAZA"
 creeaza_baza "$BAZA" "$DDL"; ok $? "baza $BAZA: schelet + DDL + fixtura"
 
 echo "1. scenariile pe migrarea corecta (fiecare: 0 abateri)"
-for s in C1 C2 C3 C4; do
+for s in C1 C2 C3 C4 C5 C6 C7; do
   nesec=0; echo "   $s"; "$s"; ok "$nesec" "$s: toate asteptarile ($nesec abateri)"
 done
 
@@ -246,5 +288,7 @@ mutant 2 "fara FOR UPDATE pe rezervoarele santierului" "C2" \
   '     ORDER BY r.id FOR UPDATE) r;' '     ORDER BY r.id) r;'
 mutant 3 "fara recitirea dupa lock" "C3 C4" \
   '  SELECT array_agg(q.rezervor_id ORDER BY q.rezervor_id) INTO v_acum FROM public.fn_qr_rezervoare_santier(p_site_id) q;' '  v_acum := v_blocate;'
+mutant 4 "fara FOR SHARE pe santier" "C5 C6" \
+  '  SELECT s.active INTO v_activ FROM public.sites s WHERE s.id = p_site_id FOR SHARE;' '  SELECT s.active INTO v_activ FROM public.sites s WHERE s.id = p_site_id;'
 
 [ "$esec" = 0 ] && echo "TOTUL OK" || echo "ESEC: $esec"

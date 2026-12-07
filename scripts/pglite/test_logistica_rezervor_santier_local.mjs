@@ -141,6 +141,8 @@ async function RPC(db, p, o = {}) {
   const r = await caRol(db, o.rol || 'service_role', `SELECT ${SEMN} AS r`, a, o)
   return r.err ? r : r.rows[0].r
 }
+// calea pozei pompei ca funcția edge: <activ>/oscar_<cheie>_<sha256 conținut>.jpg (sha-ul aici e fictiv, dar de forma corectă)
+const FOTO = (k, v = 'a', activ = 101) => `${activ}/oscar_${k}_${v.repeat(64)}.jpg`
 // ziua calendaristică din România, calculată INDEPENDENT de SQL (L25)
 const ziuaRO = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 const stoc = async (db, id) => Number(await val(db, 'SELECT stoc_curent_litri::text AS s FROM public.logistica_rezervoare WHERE id = $1', [id]))
@@ -169,7 +171,7 @@ async function verifica(db, { doar } = {}) {
   if (vrea('alimentare')) {
     const n0 = await nrAlim(db), s0 = await stoc(db, 1)
     const k = randomUUID()
-    const r = await RPC(db, { cerere: k, litri: 100, ore: 1234, foto: `101/oscar_${k}_pompa.jpg` })
+    const r = await RPC(db, { cerere: k, litri: 100, ore: 1234, foto: FOTO(k) })
     cere(r.ok === true && r.deja === false && r.rezervor_id === 1 && r.statie === 'REZ_T_1 (vrac propriu)' && r.data_alimentare === ziuaRO(),
       `alimentare: răspunsul ${JSON.stringify(r)} (ziua RO ${ziuaRO()})`)
     const a = await q1(db, `SELECT active_id, data_alimentare::text AS d, cantitate_litri::text AS c, rezervor_id, site_id, statie_combustibil AS st, pret_per_litru::text AS p,
@@ -177,17 +179,17 @@ async function verifica(db, { doar } = {}) {
       qr_foto_path AS fb, bon_comun_id AS b, sursa_alocare_santier AS sa, qr_cerere_id::text AS k FROM public.logistica_alimentari WHERE id = $1`, [r.alimentare_id ?? -1])
     cere(a && a.active_id === 101 && a.d === ziuaRO() && a.c === '100.00' && a.rezervor_id === 1 && a.site_id === 4 && a.st === 'REZ_T_1 (vrac propriu)'
       && a.p === '7.5000' && a.t === '750.00' && a.qs === 'matched_oscar' && a.qu === 'oscar' && a.so === 500 && a.o === 1234 && a.km === null
-      && a.f === `101/oscar_${k}_pompa.jpg` && a.fb === null && a.b === null && a.sa === 'qr' && a.k === k, `alimentare: rândul scris ${JSON.stringify(a)}`)
+      && a.f === FOTO(k) && a.fb === null && a.b === null && a.sa === 'qr' && a.k === k, `alimentare: rândul scris ${JSON.stringify(a)}`)
     cere(await stoc(db, 1) === s0 - 100, `alimentare: stocul R1 ${s0} → ${await stoc(db, 1)} (așteptat ${s0 - 100})`)
     cere(Number(await val(db, 'SELECT ore_functionare_actuale::text AS o FROM public.logistica_active WHERE id = 101')) === 1234, 'alimentare: orele utilajului urcate de trigger')
     // idempotența: aceeași cheie + aceleași date = același rând, stocul nu mai scade
-    const r2 = await RPC(db, { cerere: k, litri: 100, ore: 1234, foto: `101/oscar_${k}_pompa.jpg` })
+    const r2 = await RPC(db, { cerere: k, litri: 100, ore: 1234, foto: FOTO(k) })
     cere(r2.ok === true && r2.deja === true && r2.alimentare_id === r.alimentare_id && await nrAlim(db) === n0 + 1 && await stoc(db, 1) === s0 - 100,
       `idempotenta: retrimiterea → ${JSON.stringify(r2)}, rânduri ${await nrAlim(db) - n0}, stoc ${await stoc(db, 1)}`)
     // aceeași cheie, alte date = CERERE_ALTA, nimic scris
     for (const [et, alt] of [['litri', { litri: 101, ore: 1234 }], ['ore', { litri: 100, ore: 1235 }], ['santier', { litri: 100, ore: 1234, santier: 6 }],
-      ['sofer', { litri: 100, ore: 1234, sofer: 501 }], ['activ', { litri: 100, ore: 1234, activ: 102 }], ['foto', { litri: 100, ore: 1234, foto: null }]]) {
-      const r3 = await RPC(db, { cerere: k, foto: `101/oscar_${k}_pompa.jpg`, ...alt })
+      ['sofer', { litri: 100, ore: 1234, sofer: 501 }], ['activ', { litri: 100, ore: 1234, activ: 102, foto: FOTO(k, 'a', 102) }], ['foto', { litri: 100, ore: 1234, foto: null }], ['alta poza', { litri: 100, ore: 1234, foto: FOTO(k, 'b') }]]) {
+      const r3 = await RPC(db, { cerere: k, foto: FOTO(k), ...alt })
       cere(r3.ok === false && r3.cod === 'CERERE_ALTA' && await nrAlim(db) === n0 + 1 && await stoc(db, 1) === s0 - 100, `idempotenta: aceeași cheie, alt ${et} → ${JSON.stringify(r3)}`)
     }
     // mașina (km), cu altă cheie: rând nou
@@ -221,6 +223,9 @@ async function verifica(db, { doar } = {}) {
       ['ore peste plafon', { ore: 100000 }, 'CITIRE_BORD_INVALIDA'],
       ['km zero', { km: 0 }, 'CITIRE_BORD_INVALIDA'],
       ['fără cheie', { cerere: null, ore: 1 }, 'CERERE_LIPSA'],
+      ['poza pe calea altei chei', { ore: 1, foto: FOTO(randomUUID()) }, 'FOTO_INVALIDA'],
+      ['poza fără sha256', { ore: 1, foto: '101/oscar_x_pompa.jpg' }, 'FOTO_INVALIDA'],
+      ['poza altui utilaj', { ore: 1, activ: 101, foto: '102/oscar_x_' + 'a'.repeat(64) + '.jpg' }, 'FOTO_INVALIDA'],
     ]
     for (const [et, p, cod] of cazuri) {
       const r = await RPC(db, { cerere: randomUUID(), ...p })
@@ -372,6 +377,7 @@ if (ruleaza('t5')) {
     ['citirea de bord neobligatorie', [["  IF p_ore IS NULL AND p_km IS NULL THEN RETURN jsonb_build_object('ok', false, 'cod', 'CITIRE_BORD_LIPSA'); END IF;\n", '']], ['refuzuri']],
     ['RPC-ul lăsat la PUBLIC (fără REVOKE)', [['REVOKE ALL ON FUNCTION public.fn_qr_alimentare_oscar(uuid, integer, integer, numeric, integer, integer, integer, numeric, numeric, text, text, text)\n  FROM PUBLIC, anon, authenticated;\n', '']], ['drepturi']],
     ['definiția lăsată la authenticated', [['REVOKE ALL ON FUNCTION public.fn_qr_rezervoare_santier(integer) FROM PUBLIC, anon, authenticated;', 'REVOKE ALL ON FUNCTION public.fn_qr_rezervoare_santier(integer) FROM PUBLIC, anon;']], ['drepturi']],
+    ['poza fără verificarea căii (cheie + sha256)', [["  IF p_foto_pompa IS NOT NULL\n     AND p_foto_pompa !~", "  IF false\n     AND p_foto_pompa !~"]], ['refuzuri']],
     ['prețul fără rezerva de 10 lei/L', [['  v_pret := coalesce(nullif(v_pret, 0), 10.0);', '  v_pret := coalesce(v_pret, 0);']], ['pret']],
   ]
   for (const [nume, lista, grupuri] of MUTANTI) {

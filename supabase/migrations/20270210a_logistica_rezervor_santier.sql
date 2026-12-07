@@ -18,10 +18,14 @@
 --   Ambele funcții: EXECUTE doar pentru service_role (REVOKE de la PUBLIC / anon / authenticated, privilegiile implicite le-ar da).
 -- Ce NU face: nu atinge rândurile existente, nu schimbă trigger-ele / politicile / drepturile de pe tabele, nu atinge bonul comun, PIN-ul sau
 --   jurnalul de trimiteri (logistica_qr_submit_log). Stocul îl scade, ca până acum, trigger-ul trg_alimentari_stoc (update_stoc_rezervor).
--- ORDINEA LOCK-URILOR în fn_qr_alimentare_oscar (L06): 0 cheia cererii (pg_advisory_xact_lock) → 1 rândurile din logistica_rezervoare ale
---   șantierului FOR UPDATE, ORDER BY id → implicite la INSERT: FK (KEY SHARE pe logistica_active / sites / employees / rezervorul deja blocat),
---   trigger-ele AFTER în ordinea numelui: trg_alimentari_stoc (UPDATE pe rezervorul blocat la 1) → trg_alimentari_sync_active_km_ore (UPDATE pe
---   logistica_active). Rezervor → activ e aceeași ordine ca la ORICE INSERT din ecran / import (aceleași trigger-e), deci fără inversare.
+-- ORDINEA LOCK-URILOR în fn_qr_alimentare_oscar (L06, r2 după Jakarinos r1): 0 cheia cererii (pg_advisory_xact_lock) → 1 rândul ȘANTIERULUI
+--   FOR SHARE (starea citită sub lock; închiderea / ștergerea șantierului așteaptă alimentarea, nu invers) → 2 rândurile din logistica_rezervoare
+--   ale șantierului FOR UPDATE, ORDER BY id → implicite la INSERT: FK (KEY SHARE pe logistica_active / employees, pe șantier și rezervor = deja
+--   ținute), trigger-ele AFTER în ordinea numelui: trg_alimentari_stoc (UPDATE pe rezervorul de la 2) → trg_alimentari_sync_active_km_ore
+--   (UPDATE pe logistica_active). Celelalte căi: INSERT-ul din ecran / import ia tot șantier (FK, KEY SHARE) → rezervor (trigger) → activ;
+--   ștergerea șantierului = șantier → rezervor (FK ON DELETE SET NULL) — aceeași ordine șantier → rezervor; legarea / dezlegarea unui rezervor
+--   (UPDATE pe rezervor) ia rezervor → KEY SHARE pe șantierul nou, compatibil cu FOR SHARE, deci nu așteaptă alimentarea: o legare comisă
+--   DUPĂ recitirea din RPC e echivalentă cu ordinea „alimentarea, apoi legarea” (alimentarea nu citește nimic scris de ea).
 -- Lock la aplicare (punct unic, NOWAIT, bugetul 1 s de la prima încercare): sites SHARE ROW EXCLUSIVE (FK nou), logistica_rezervoare ACCESS
 --   EXCLUSIVE, logistica_alimentari ACCESS EXCLUSIVE (coloană + index unic), într-un sub-bloc (ocupat = lock-urile luate se eliberează, reîncercare la 50 ms).
 -- GĂRZILE DE TIMP: plafonul tranzacției = 5000 ms pus de runner înainte de BEGIN (verificat în $pre$), lock_timeout = 100 ms.
@@ -177,9 +181,10 @@ GRANT EXECUTE ON FUNCTION public.fn_qr_rezervoare_santier(integer) TO service_ro
 COMMENT ON FUNCTION public.fn_qr_rezervoare_santier(integer) IS 'QR: rezervoarele proprii active legate de șantier (o singură definiție, L19). Doar service_role.';
 
 -- ─── 4. Alimentarea QR din rezervorul șantierului. Apelant: funcția edge qr-alimentare-submit (service_role), DUPĂ PIN și utilaj. ──────────
--- ORDINEA LOCK-URILOR (L06): 0 cheia cererii (pg_advisory_xact_lock) → 1 rândurile rezervoarelor șantierului FOR UPDATE ORDER BY id → implicite la
---   INSERT: FK (KEY SHARE pe activ / șantier / angajat / rezervorul blocat), trg_alimentari_stoc (UPDATE pe rezervorul de la 1), apoi
---   trg_alimentari_sync_active_km_ore (UPDATE pe logistica_active) — rezervor → activ, ca la orice INSERT din ecran / import.
+-- ORDINEA LOCK-URILOR (L06): 0 cheia cererii (pg_advisory_xact_lock) → 1 șantierul FOR SHARE → 2 rândurile rezervoarelor șantierului FOR UPDATE
+--   ORDER BY id → implicite la INSERT: FK (KEY SHARE pe activ / angajat; șantierul și rezervorul deja ținute), trg_alimentari_stoc (UPDATE pe
+--   rezervorul de la 2), apoi trg_alimentari_sync_active_km_ore (UPDATE pe logistica_active) — șantier → rezervor → activ, ca la orice INSERT din
+--   ecran / import și ca la ștergerea șantierului (șantier → rezervor prin FK ON DELETE SET NULL).
 -- Refuzurile de business întorc {ok:false, cod[, ...]} și NU scriu nimic; retrimiterea cu aceeași cheie și aceleași date întoarce rândul existent
 -- ({ok:true, deja:true}); aceeași cheie cu alte date = CERERE_ALTA (L04).
 CREATE FUNCTION public.fn_qr_alimentare_oscar(p_cerere uuid, p_active_id integer, p_site_id integer, p_cantitate numeric, p_sofer_id integer,
@@ -209,6 +214,11 @@ BEGIN
   IF (p_ore IS NOT NULL AND (p_ore <= 0 OR p_ore >= 100000)) OR (p_km IS NOT NULL AND (p_km <= 0 OR p_km >= 2000000)) THEN
     RETURN jsonb_build_object('ok', false, 'cod', 'CITIRE_BORD_INVALIDA');
   END IF;
+  -- poza pompei (opțională): calea conține cheia ȘI sha256 al conținutului (r2): aceeași cheie cu altă poză = altă cale = CERERE_ALTA
+  IF p_foto_pompa IS NOT NULL
+     AND p_foto_pompa !~ ('^' || p_active_id::text || '/oscar_' || lower(p_cerere::text) || '_[0-9a-f]{64}[.](jpg|png)$') THEN
+    RETURN jsonb_build_object('ok', false, 'cod', 'FOTO_INVALIDA');
+  END IF;
 
   -- 0. cheia cererii: retrimiterile aceleiași intenții se serializează aici
   PERFORM pg_advisory_xact_lock(hashtextextended('qr_alimentare_oscar:' || p_cerere::text, 0));
@@ -224,11 +234,12 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'cod', 'CERERE_ALTA', 'alimentare_id', v_ex.id);
   END IF;
 
-  SELECT s.active INTO v_activ FROM public.sites s WHERE s.id = p_site_id;
+  -- 1. șantierul, FOR SHARE: starea e cea de după orice închidere / ștergere concurentă (care așteaptă de acum această alimentare)
+  SELECT s.active INTO v_activ FROM public.sites s WHERE s.id = p_site_id FOR SHARE;
   IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'cod', 'SANTIER_INVALID'); END IF;
   IF v_activ IS FALSE THEN RETURN jsonb_build_object('ok', false, 'cod', 'SANTIER_INACTIV'); END IF;
 
-  -- 1. rezervoarele șantierului, blocate în ordinea id-ului; apoi recitite DUPĂ lock (o schimbare concurentă se vede aici)
+  -- 2. rezervoarele șantierului, blocate în ordinea id-ului; apoi recitite DUPĂ lock (o schimbare concurentă se vede aici)
   SELECT array_agg(r.id ORDER BY r.id) INTO v_blocate FROM (
     SELECT r.id FROM public.logistica_rezervoare r
      WHERE r.id IN (SELECT q.rezervor_id FROM public.fn_qr_rezervoare_santier(p_site_id) q)
@@ -305,9 +316,9 @@ BEGIN
      WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_qr_rezervoare_santier', 'fn_qr_alimentare_oscar')
   ) x;
   -- AMPRENTA_20270210a_SFARSIT
-  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM 'd8254d1294287bf7c2f18fc9f757d766' THEN
+  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM 'fa8585b92ce7f5f6710c0af74f00455d' THEN
     RAISE NOTICE 'AMPRENTA_20270210a_TEXT %', v_amp;
-    RAISE EXCEPTION '20270210a post: AMPRENTA obiectelor % (asteptat d8254d1294287bf7c2f18fc9f757d766)', md5(coalesce(v_amp, ''));
+    RAISE EXCEPTION '20270210a post: AMPRENTA obiectelor % (asteptat fa8585b92ce7f5f6710c0af74f00455d)', md5(coalesce(v_amp, ''));
   END IF;
   -- datele: nimic completat de migrare
   IF EXISTS (SELECT 1 FROM public.logistica_rezervoare WHERE site_id IS NOT NULL) OR EXISTS (SELECT 1 FROM public.logistica_alimentari WHERE qr_cerere_id IS NOT NULL) THEN
