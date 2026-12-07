@@ -31,6 +31,7 @@ import { pachetPermiteInventar } from './lib/izoExportInventar.js'
 import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
+import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
@@ -651,6 +652,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   const [showAprobat, setShowAprobat] = useState(false)
   const [uploadingAprobat, setUploadingAprobat] = useState(false)
   const [aprobariHistory, setAprobariHistory] = useState([])
+  const [showKmStart, setShowKmStart] = useState(false) // TKT-2026-0401: fereastra „km start” al pachetului
 
   const validationAborters = useRef({})
   // Registrul de țeavă (doar citire): bucățile transportate pe tronsonul pachetului (stare pe_tronson). RLS-ul registrului
@@ -1545,6 +1547,22 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
     )
   }
 
+  // ───────── TKT-2026-0401: km start al pachetului (provizoriu) ─────────
+  // Un singur UPDATE cu CAS; serverul recalculează pozițiile km ale rândurilor în aceeași instrucțiune (trigger-ul de pe pachet).
+  // Blocat cât există rânduri nesalvate / editare în curs: reîncărcarea rândurilor de după salvare le-ar înlocui.
+  const kmBlocat = dirty.size > 0 || editingCell != null || saving || bulkSaving || swapping
+  async function aplicaKmStart(pachetVazut, kmNou) {
+    const gen = paznicPachet.actuala()
+    if (!pachetVazut || pachetVazut.id !== pachetIdRef.current) return { stare: 'eroare', mesaj: 'Între timp s-a deschis alt pachet.' }
+    if (kmBlocat) return { stare: 'eroare', mesaj: 'Salvează întâi rândurile modificate.' }
+    const rez = await salveazaKmStart(supabase, pachetVazut, kmNou)
+    // pachetul de pe ecran se reîncarcă după ORICE rezultat (ok / conflict / necunoscut): omul vede valoarea de pe server
+    if (paznicPachet.curenta(gen) && pachetIdRef.current === pachetVazut.id && rez.stare !== 'neschimbat') {
+      await Promise.all([refetchPachet(), refetchTevi()])
+    }
+    return rez
+  }
+
   // ───────── RENDER ─────────
   const totalLungime = tevi.reduce((s, t) => s + Number(t.lungime_m || 0), 0)
   const nrPending = tevi.filter(t => t.sudura_sant_pending).length
@@ -1598,6 +1616,13 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
             <div style={{ fontSize: 12, color: G.muted }}>
               Tronson <span style={{ color: G.purple, fontWeight: 600 }}>{tronson?.cod || '?'}</span>
               {' · '}KM start: <span style={{ fontFamily:'monospace' }}>{fmtKm(pachet.km_start_m)}</span>
+              {pachet.tip_pachet !== 'final_tronson' && fluxMontaj === false && (
+                <button onClick={() => setShowKmStart(true)} disabled={kmBlocat}
+                  title={kmBlocat ? 'Salvează întâi rândurile modificate' : 'Schimbă km start al pachetului (provizoriu, până la ridicarea topo)'}
+                  style={{...S.btnS, padding:'1px 8px', fontSize: 11, marginLeft: 6, opacity: kmBlocat ? 0.5 : 1}}>
+                  ✏️ km
+                </button>
+              )}
               {' · '}Lansare: {fmtDate(pachet.data_lansare)}
               {' · '}<span style={{ color: G.text, fontWeight: 600 }}>{tevi.length}</span> elemente
               {' · '}<span style={{ color: G.text, fontWeight: 600 }}>{totalLungime.toFixed(2)}m</span>
@@ -1877,7 +1902,114 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
           onDeleteHistory={deleteAprobatHistory}
         />
       )}
+
+      {/* MODAL: km start al pachetului (TKT-2026-0401) */}
+      {showKmStart && pachet && (
+        <KmStartModal
+          pachet={pachet}
+          tronson={tronson}
+          nrRanduri={tevi.filter(t => t.tip_rand !== 'separator').length}
+          areExportIzo={arhivaNdt?.ok === true ? !!arhivaNdt.ultimExport : null}
+          onSalveaza={aplicaKmStart}
+          onClose={() => setShowKmStart(false)}
+          onGata={(msg) => { setShowKmStart(false); onSuccess(msg) }}
+        />
+      )}
     </div>
+  )
+}
+
+// ===========================================================================
+// MODAL: km start al pachetului (TKT-2026-0401)
+// ===========================================================================
+// Pachetele din ERP sunt provizorii: km-ul se propune din pachetul precedent al tronsonului și omul îl poate scrie
+// (ex. după o subtraversare / un foraj). Propunerea NU se aplică singură: doar la click pe „Folosește propunerea”.
+
+function KmStartModal({ pachet, tronson, nrRanduri, areExportIzo, onSalveaza, onClose, onGata }) {
+  const [text, setText] = useState(pachet.km_start_m == null ? '' : kmText(pachet.km_start_m))
+  const [propunere, setPropunere] = useState(null)       // null = se citește
+  const [eroareCitire, setEroareCitire] = useState(null)
+  const [salvez, setSalvez] = useState(false)
+  const [rezultat, setRezultat] = useState(null)         // { stare, mesaj } după o încercare nereușită
+  const cerere = useRef(0)
+  const pachetId = pachet.id, tronsonId = pachet.tronson_id
+
+  useEffect(() => {
+    const cheie = ++cerere.current
+    setPropunere(null); setEroareCitire(null)
+    citestePacheteTronson(supabase, tronsonId)
+      .then(lista => { if (cheie === cerere.current) setPropunere(propuneKmStart({ pachete: lista, tronson: tronson || { id: tronsonId }, pachet })) },
+        e => { if (cheie === cerere.current) setEroareCitire(e?.message || String(e)) })
+    return () => { cerere.current++ }
+  }, [pachetId, tronsonId, pachet.km_start_m, pachet.numar_document]) // eslint-disable-line
+
+  const citit = citesteKmStart(text, tronson)
+  const vechi = pachet.km_start_m ?? null
+  const nou = citit.eroare ? undefined : citit.valoare
+  const schimbat = nou !== undefined && nou !== vechi
+
+  async function salveaza() {
+    if (!schimbat || salvez) return
+    if (nou === null && !window.confirm('Golești km start? Pozițiile km ale rândurilor se golesc și exportul IZO va cere din nou km-ul.')) return
+    setSalvez(true); setRezultat(null)
+    try {
+      const rez = await onSalveaza(pachet, nou)
+      if (rez.stare === 'ok') onGata(`Km start ${nou === null ? 'golit' : kmText(nou)} · pozițiile recalculate`)
+      else if (rez.stare === 'neschimbat') onClose()
+      else setRezultat(rez)
+    } catch (e) {
+      setRezultat({ stare: 'necunoscut', mesaj: 'Nu știm dacă km-ul s-a salvat: ' + (e?.message || String(e)) + '. Reîncarcă pachetul și verifică.' })
+    } finally { setSalvez(false) }
+  }
+
+  const culoare = rezultat?.stare === 'conflict' || rezultat?.stare === 'necunoscut' ? G.orange : G.red
+  return (
+    <ModalShell onClose={salvez ? () => {} : onClose} maxWidth={560}>
+      <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>
+        Km start · <span style={{ color: G.purple, fontFamily: 'monospace' }}>{pachet.cod_document_full}</span>
+      </div>
+      <div style={{ fontSize: 12, color: G.muted, marginBottom: 14 }}>
+        Acum: <b style={{ color: G.text, fontFamily: 'monospace' }}>{fmtKm(vechi)}</b>
+        {tronson && <> · tronson {tronson.cod} ({fmtKm(tronson.km_start_m)} – {fmtKm(tronson.km_end_m)})</>}
+      </div>
+
+      <div style={{ padding: '10px 12px', background: G.purpleDim, borderRadius: 8, fontSize: 12, color: G.muted, marginBottom: 12 }}>
+        {eroareCitire ? <span style={{ color: G.red }}>Pachetele tronsonului nu s-au putut citi ({eroareCitire}): nu pot propune un km, îl poți scrie.</span>
+          : !propunere ? 'Caut pachetul precedent de pe tronson…'
+          : <>
+              {textPropunere(propunere)}
+              {propunere.valoare != null && propunere.valoare !== nou && (
+                <button onClick={() => { setText(kmText(propunere.valoare)); setRezultat(null) }} disabled={salvez}
+                  style={{ ...S.btnS, padding: '2px 10px', fontSize: 11, marginLeft: 8 }}>Folosește propunerea</button>
+              )}
+            </>}
+      </div>
+
+      <Field label="Km start (km+metri, ex. 1+250; sau metri, ex. 1250)">
+        <input value={text} onChange={e => { setText(e.target.value); setRezultat(null) }} disabled={salvez}
+          placeholder={propunere?.valoare != null ? kmText(propunere.valoare) : 'ex: 1+250'} style={{ ...S.input, fontFamily: 'monospace' }} autoFocus />
+      </Field>
+      {citit.eroare && <div style={{ fontSize: 12, color: G.red, marginTop: 6 }}>{citit.eroare}</div>}
+      {citit.avertisment && <div style={{ fontSize: 12, color: G.yellow, marginTop: 6 }}>⚠ {citit.avertisment}</div>}
+      <div style={{ fontSize: 11, color: G.dim, marginTop: 6 }}>
+        Dacă între pachete s-a sărit o porțiune (subtraversare, foraj etc.), scrie km-ul real de unde începe acest pachet.
+      </div>
+
+      {schimbat && (
+        <div style={{ marginTop: 12, fontSize: 12, color: G.muted }}>
+          <div style={{ fontWeight: 600, color: G.text, marginBottom: 4 }}>Ce se întâmplă la salvare:</div>
+          {efecteSchimbare({ vechi, nou, nrRanduri, areExportIzo, status: pachet.status }).map((t, i) => <div key={i}>• {t}</div>)}
+        </div>
+      )}
+      {rezultat && <div style={{ marginTop: 12, fontSize: 12, color: culoare, padding: '8px 12px', border: `1px solid ${culoare}44`, borderRadius: 6 }}>{rezultat.mesaj}</div>}
+
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 18 }}>
+        <button style={S.btnS} onClick={onClose} disabled={salvez}>Închide</button>
+        <button style={{ ...S.btnP, opacity: schimbat && !salvez ? 1 : 0.5 }} onClick={salveaza} disabled={!schimbat || salvez}>
+          {salvez ? 'Salvez…' : 'Salvează km start'}
+        </button>
+      </div>
+    </ModalShell>
   )
 }
 
@@ -2781,22 +2913,40 @@ function RegistruSugestii({ registru, folosite, draft, rowId, tronsonCod, onPick
 // ===========================================================================
 
 function NoPachetModal({ tronson, proiectId, onClose, onSuccess, onError }) {
+  // TKT-2026-0401: km start NU mai e începutul tronsonului pentru fiecare pachet (pachetele se suprapuneau), ci sfârșitul
+  // pachetului precedent de pe tronson (propunere); omul îl poate scrie (porțiune sărită: subtraversare, foraj…).
   const [form, setForm] = useState({
     revizie: 0,
-    km_start_m: tronson.km_start_m || '',
+    km_start: '',
     data_lansare: new Date().toISOString().slice(0, 10),
     observatii: '',
     parent_pachet_id: '',
   })
   const [saving, setSaving] = useState(false)
+  const [propunere, setPropunere] = useState(null)   // null = se citește
+  const [eroareCitire, setEroareCitire] = useState(null)
+  const kmAtins = useRef(false)                       // omul a scris în câmp: propunerea sosită după aceea nu-l mai rescrie
+  useEffect(() => {
+    let viu = true
+    citestePacheteTronson(supabase, tronson.id)
+      .then(lista => {
+        if (!viu) return
+        const pr = propuneKmStart({ pachete: lista, tronson })
+        setPropunere(pr)
+        if (!kmAtins.current && pr.valoare != null) setForm(f => ({ ...f, km_start: kmText(pr.valoare) }))
+      }, e => { if (viu) setEroareCitire(e?.message || String(e)) })
+    return () => { viu = false }
+  }, [tronson.id]) // eslint-disable-line
+  const kmCitit = citesteKmStart(form.km_start, tronson)
 
   async function save() {
+    if (kmCitit.eroare) { onError(kmCitit.eroare); return }
     setSaving(true)
     const payload = {
       proiect_id: proiectId,
       tronson_id: tronson.id,
       revizie: Number(form.revizie) || 0,
-      km_start_m: form.km_start_m === '' ? null : Number(form.km_start_m),
+      km_start_m: kmCitit.valoare,
       data_lansare: form.data_lansare || null,
       observatii: form.observatii || null,
       parent_pachet_id: form.parent_pachet_id || null,
@@ -2827,13 +2977,15 @@ function NoPachetModal({ tronson, proiectId, onClose, onSuccess, onError }) {
             style={S.input}
           />
         </Field>
-        <Field label="Km start (m) — ex: 936 = 0+936">
+        <Field label="Km start — ex: 0+936 sau 936">
           <input
-            type="number" value={form.km_start_m}
-            onChange={e => setForm({...form, km_start_m: e.target.value})}
-            placeholder="ex: 936"
-            style={S.input}
+            value={form.km_start}
+            onChange={e => { kmAtins.current = true; setForm({...form, km_start: e.target.value}) }}
+            placeholder={propunere?.valoare != null ? kmText(propunere.valoare) : 'ex: 0+936'}
+            style={{...S.input, fontFamily:'monospace'}}
           />
+          {kmCitit.eroare && <div style={{ fontSize: 11, color: G.red, marginTop: 4 }}>{kmCitit.eroare}</div>}
+          {kmCitit.avertisment && <div style={{ fontSize: 11, color: G.yellow, marginTop: 4 }}>⚠ {kmCitit.avertisment}</div>}
         </Field>
         <Field label="Data lansare">
           <input
@@ -2859,9 +3011,21 @@ function NoPachetModal({ tronson, proiectId, onClose, onSuccess, onError }) {
           style={{...S.input, resize:'vertical', fontFamily:'inherit'}}
         />
       </Field>
+      <div style={{ marginTop: 12, padding: '8px 12px', background: G.purpleDim, borderRadius: 8, fontSize: 12, color: G.muted }}>
+        {eroareCitire ? <span style={{ color: G.red }}>Pachetele tronsonului nu s-au putut citi ({eroareCitire}): nu pot propune km start, scrie-l tu.</span>
+          : !propunere ? 'Caut pachetul precedent de pe tronson…'
+          : <>
+              {textPropunere(propunere)}
+              {propunere.valoare != null && kmCitit.valoare !== propunere.valoare && (
+                <button onClick={() => setForm(f => ({ ...f, km_start: kmText(propunere.valoare) }))}
+                  style={{ ...S.btnS, padding: '2px 10px', fontSize: 11, marginLeft: 8 }}>Folosește propunerea</button>
+              )}
+            </>}
+        <div style={{ color: G.dim, marginTop: 4 }}>Dacă între pachete s-a sărit o porțiune (subtraversare, foraj etc.), scrie km-ul real de unde începe pachetul. Km-ul rămâne provizoriu până la ridicarea topo.</div>
+      </div>
       <div style={{ display:'flex', gap: 8, justifyContent:'flex-end', marginTop: 20 }}>
         <button style={S.btnS} onClick={onClose} disabled={saving}>Anulează</button>
-        <button style={S.btnP} onClick={save} disabled={saving}>
+        <button style={S.btnP} onClick={save} disabled={saving || !!kmCitit.eroare || (!propunere && !eroareCitire && !kmAtins.current)}>
           {saving ? 'Salvez...' : 'Crează pachet'}
         </button>
       </div>
