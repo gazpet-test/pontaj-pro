@@ -71,23 +71,43 @@ export async function incarcaPinuri(client, { pagina = PAGINA } = {}) {
 
 // Starea secțiunii „PIN-uri șoferi” (ecranul Logistica): ce vede contul. incarcaVechi = calea de azi (date personale), folosită DOAR când RPC-ul lipsește
 // (migrarea 20270210a neaplicată: PGRST202 / 42883) și DOAR pentru owner / date personale; orice altă eroare rămâne eroare (L18), nu listă goală / „fără drept”.
-// → { stare: 'ok' | 'fara_drept' | 'indisponibil' | 'eroare', randuri, cale: 'rpc' | 'vechi', mesaj }
+// Dreptul (citire / scriere) se calculează aici, cu nivelul cheii pin_qr_soferi CITIT pentru contul profilului (user_module_access, rândul propriu):
+// profilul primit de la ecranul Logistica (profiles.select('*')) NU are module_access_levels — fără citire, contul doar cu dreptul PIN ar fi văzut
+// „fără drept” (review #1307 r2). Citirea eșuată = eroare (L18), nu „fără drept”.
+// → { stare: 'ok' | 'fara_drept' | 'indisponibil' | 'eroare', randuri, cale: 'rpc' | 'vechi', mesaj, drept: { citire, scriere } }
+const NICIUN_DREPT = { citire: false, scriere: false }
+export async function nivelPinQr(client, profileId) {
+  if (!profileId) return { tip: 'ok', nivel: null }
+  const { data, error } = await apel(() => client.from('user_module_access').select('access_level')
+    .eq('profile_id', profileId).eq('module', CHEIE_PIN_QR).maybeSingle())
+  if (error) return clasificaEroare(error)
+  if (data != null && typeof data?.access_level !== 'string') return { tip: 'necunoscut', mesaj: 'răspuns invalid' }
+  return { tip: 'ok', nivel: data?.access_level ?? null }
+}
 export async function stareSectiunePin(client, profile, incarcaVechi) {
-  if (!dreptPinQr(profile).citire) return { stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '' }
+  const personal = profile?.is_owner === true || profile?.can_access_personal_data === true
+  let drept
+  if (personal) drept = dreptPinQr(profile)
+  else {
+    const n = await nivelPinQr(client, profile?.id)
+    if (n.tip !== 'ok') return { stare: 'eroare', randuri: [], cale: 'rpc', drept: NICIUN_DREPT, mesaj: 'Dreptul PIN nu s-a putut verifica' + (n.mesaj ? ': ' + n.mesaj : '') + '. Reîncarcă lista.' }
+    drept = dreptPinQr({ module_access_levels: { [CHEIE_PIN_QR]: n.nivel } })
+  }
+  if (!drept.citire) return { stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '', drept: NICIUN_DREPT }
   const r = await incarcaPinuri(client)
-  if (r.tip === 'ok') return { stare: 'ok', randuri: r.randuri, cale: 'rpc', mesaj: '' }
-  if (r.tip === 'refuz') return { stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '' }
+  if (r.tip === 'ok') return { stare: 'ok', randuri: r.randuri, cale: 'rpc', mesaj: '', drept }
+  if (r.tip === 'refuz') return { stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '', drept: NICIUN_DREPT }
   if (r.tip === 'indisponibil') {
-    if (profile?.is_owner !== true && profile?.can_access_personal_data !== true) return { stare: 'indisponibil', randuri: [], cale: 'rpc', mesaj: '' }
+    if (!personal) return { stare: 'indisponibil', randuri: [], cale: 'rpc', mesaj: '', drept }
     try {
       const randuri = await incarcaVechi()
       if (!Array.isArray(randuri)) throw new Error('listă invalidă')
-      return { stare: 'ok', randuri: randuri.map(x => ({ ...x, activ: true })), cale: 'vechi', mesaj: '' }
+      return { stare: 'ok', randuri: randuri.map(x => ({ ...x, activ: true })), cale: 'vechi', mesaj: '', drept }
     } catch {
-      return { stare: 'eroare', randuri: [], cale: 'vechi', mesaj: 'Nu pot încărca PIN-urile. Reîncarcă lista.' }
+      return { stare: 'eroare', randuri: [], cale: 'vechi', mesaj: 'Nu pot încărca PIN-urile. Reîncarcă lista.', drept }
     }
   }
-  return { stare: 'eroare', randuri: [], cale: 'rpc', mesaj: r.tip === 'necunoscut' ? 'PIN-urile nu s-au putut încărca (fără răspuns de la server). Reîncarcă lista.'
+  return { stare: 'eroare', randuri: [], cale: 'rpc', drept, mesaj: r.tip === 'necunoscut' ? 'PIN-urile nu s-au putut încărca (fără răspuns de la server). Reîncarcă lista.'
     : 'PIN-urile nu s-au putut încărca: ' + (r.mesaj || 'eroare') + '. Reîncarcă lista.' }
 }
 

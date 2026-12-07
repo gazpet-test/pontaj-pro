@@ -1,5 +1,5 @@
 import { employeeFieldRead, withEmployeePersonal } from './employeesPersonal.js'
-import { dreptPinQr, stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDrept.js'
+import { stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDrept.js'
 // ════════════════════════════════════════════════════════════════════════════
 // MODULUL LOGISTICĂ — v2.0 (Pasul B: Edit + Create)
 // ════════════════════════════════════════════════════════════════════════════
@@ -9108,8 +9108,9 @@ function QrReconciliereTab({ profile, showToast }) {
   // PIN-uri QR (20270210a): dreptul separat „PIN-uri QR șoferi” (cheia pin_qr_soferi) sau owner / date personale; regula e în BD (fn_pin_qr_drept),
   // ecranul doar ascunde ce BD-ul ar refuza. pinsStare: incarc / ok / fara_drept / indisponibil / eroare; pinsCale: rpc (nou) sau vechi (migrarea
   // neaplicată → calea de azi, doar owner / date personale). L24: doar ultima încărcare se aplică (pinsGenRef); după orice acțiune, reîncărcare.
-  const pinDrept = dreptPinQr(profile)
-  const pinDreptCheie = `${pinDrept.citire}|${pinDrept.scriere}|${profile?.is_owner === true || profile?.can_access_personal_data === true}`
+  // Dreptul efectiv vine din stareSectiunePin (care citește nivelul pin_qr_soferi al contului): profilul acestui ecran nu are nivelurile pe module.
+  const [pinDrept, setPinDrept] = useState({ citire: false, scriere: false })
+  const pinDreptCheie = `${profile?.id || ''}|${profile?.is_owner === true}|${profile?.can_access_personal_data === true}`
   const [pinsStare, setPinsStare] = useState('incarc')
   const [pinsCale, setPinsCale] = useState('rpc')
   const [pinsMesaj, setPinsMesaj] = useState('')
@@ -9158,16 +9159,16 @@ function QrReconciliereTab({ profile, showToast }) {
   useEffect(() => {
     const gen = ++pinsGenRef.current
     const curent = () => gen === pinsGenRef.current
-    const fixeaza = (stare, randuri = [], cale = 'rpc', mesaj = '') => {
+    const fixeaza = (stare, randuri = [], cale = 'rpc', mesaj = '', drept = { citire: false, scriere: false }) => {
       if (!curent()) return
-      setPinsSoferi(randuri); setPinsCale(cale); setPinsStare(stare); setPinsMesaj(mesaj); setPinsLoading(false)
+      setPinsSoferi(randuri); setPinsCale(cale); setPinsStare(stare); setPinsMesaj(mesaj); setPinDrept(drept); setPinsLoading(false)
     }
-    if (!pinDrept.citire) { fixeaza('fara_drept'); return () => { pinsGenRef.current++ } }
     setPinsLoading(true)
+    if (!profile?.id) return () => { pinsGenRef.current++ }   // profilul ecranului încă se încarcă: rămâne „Se încarcă...”
     stareSectiunePin(supabase, profile, async () => (await withEmployeePersonal(supabase.from('employees')
       .select('id, name, functie').eq('active', true).order('name'),
       'qr_pin,qr_pin_active,qr_pin_creat_la', showToast, true)).data || [])
-      .then(s => fixeaza(s.stare, s.randuri, s.cale, s.mesaj))
+      .then(s => fixeaza(s.stare, s.randuri, s.cale, s.mesaj, s.drept))
       .catch(e => fixeaza('eroare', [], 'rpc', 'PIN-urile nu s-au putut încărca: ' + (e?.message || 'eroare') + '. Reîncarcă lista.'))
     return () => { pinsGenRef.current++ }
   }, [pinsReload, pinDreptCheie])  // eslint-disable-line react-hooks/exhaustive-deps

@@ -5,11 +5,23 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dreptPinQr, incarcaPinuri, scriePin, clasificaEroare, mesajScriere, stareSectiunePin, PIN_NOU, CHEIE_PIN_QR, RPC_LISTA, RPC_SCRIE, COLOANE_LISTA } from './pinQrDrept.js'
 
-// client fals: rpc(nume, args) → constructor cu select / order / limit / gt, rezolvat la await cu răspunsul dat de `raspunde(cerere)`
-function clientFals(raspunde) {
-  const cereri = []
+// client fals: rpc(nume, args) → constructor cu select / order / limit / gt, rezolvat la await cu răspunsul dat de `raspunde(cerere)`;
+// from(tabel) → select / eq / maybeSingle, rezolvat cu `raspundeTabel(cerere)` (implicit: nicio intrare)
+function clientFals(raspunde, raspundeTabel = () => ({ data: null, error: null })) {
+  const cereri = [], citiri = []
   return {
-    cereri,
+    cereri, citiri,
+    from(tabel) {
+      const c = { tabel, select: null, eq: [], single: false }
+      citiri.push(c)
+      const b = {
+        select(s) { c.select = s; return b },
+        eq(col, v) { c.eq.push([col, v]); return b },
+        maybeSingle() { c.single = true; return b },
+        then(ok, rau) { return Promise.resolve().then(() => raspundeTabel(c)).then(ok, rau) },
+      }
+      return b
+    },
     rpc(nume, args) {
       const c = { nume, args, select: null, order: null, limit: null, gt: null }
       cereri.push(c)
@@ -140,31 +152,53 @@ describe('mesajScriere — textul pentru om', () => {
 
 describe('stareSectiunePin — ce vede secțiunea din ecran', () => {
   const vechi = (randuri) => { const f = async () => { f.apeluri++; return randuri }; f.apeluri = 0; return f }
-  const PIN_V = { module_access_levels: { pin_qr_soferi: 'viewer' } }
-  it('fără niciun drept: „fara_drept”, fără nicio cerere la server', async () => {
-    const c = clientFals(() => { throw new Error('nu trebuia') })
+  // profilul EXACT cum îl încarcă ecranul Logistica (profiles.select('*')): fără module_access_levels (review #1307 r2)
+  const PROF = { id: 'u-pin', is_owner: false, can_access_personal_data: false, can_modify_employees: false, role: 'admin_logistica' }
+  const nivel = n => q => (q.tabel === 'user_module_access' ? { data: n ? { access_level: n } : null, error: null } : { data: null, error: { code: 'XX000', message: 'tabel neașteptat' } })
+  const T = { citire: true, scriere: true }, V = { citire: true, scriere: false }, F = { citire: false, scriere: false }
+  it('nivelul pin_qr_soferi se citește pentru contul profilului (cheia exactă, rândul propriu), nu din profilul ecranului', async () => {
+    const c = clientFals(q => ({ data: q.gt ? [] : [rand(1)], error: null }), nivel('editor'))
+    const s = await stareSectiunePin(c, PROF, vechi([]))
+    expect(s).toEqual({ stare: 'ok', randuri: [rand(1)], cale: 'rpc', mesaj: '', drept: T })
+    expect(c.citiri).toEqual([{ tabel: 'user_module_access', select: 'access_level', eq: [['profile_id', 'u-pin'], ['module', CHEIE_PIN_QR]], single: true }])
+    expect((await stareSectiunePin(clientFals(q => ({ data: q.gt ? [] : [rand(1)], error: null }), nivel('admin')), PROF, vechi([]))).drept).toEqual(T)
+    expect((await stareSectiunePin(clientFals(q => ({ data: q.gt ? [] : [rand(1)], error: null }), nivel('viewer')), PROF, vechi([]))).drept).toEqual(V)
+  })
+  it('fără niciun drept (fără rândul cheii): „fara_drept”, fără cererea listei', async () => {
+    const c = clientFals(() => { throw new Error('nu trebuia') }, nivel(null))
     const v = vechi([])
-    expect(await stareSectiunePin(c, { module_access_levels: { logistica: 'admin' } }, v)).toEqual({ stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '' })
+    expect(await stareSectiunePin(c, PROF, v)).toEqual({ stare: 'fara_drept', randuri: [], cale: 'rpc', mesaj: '', drept: F })
     expect(c.cereri.length).toBe(0)
     expect(v.apeluri).toBe(0)
+    expect((await stareSectiunePin(clientFals(() => { throw new Error('nu') }), null, v)).stare).toBe('fara_drept')
   })
-  it('cu drept: lista din RPC (calea nouă), fără calea veche', async () => {
-    const v = vechi([])
-    const s = await stareSectiunePin(clientFals(q => ({ data: q.gt ? [] : [rand(4, { activ: false, qr_pin: '222222', qr_pin_active: true })], error: null })), PIN_V, v)
-    expect(s).toEqual({ stare: 'ok', randuri: [rand(4, { activ: false, qr_pin: '222222', qr_pin_active: true })], cale: 'rpc', mesaj: '' })
-    expect(v.apeluri).toBe(0)
+  it('citirea nivelului eșuată = eroare (nu „fără drept”), fără cererea listei (L18)', async () => {
+    for (const r of [{ data: null, error: { code: '57014', message: 'timeout' } }, { data: null, error: { message: 'Failed to fetch' } }, { data: { access_level: 7 }, error: null }]) {
+      const c = clientFals(() => { throw new Error('nu') }, () => r)
+      const s = await stareSectiunePin(c, PROF, vechi([]))
+      expect(s.stare).toBe('eroare')
+      expect(s.mesaj).toMatch(/Dreptul PIN nu s-a putut verifica/)
+      expect(s.drept).toEqual(F)
+      expect(c.cereri.length).toBe(0)
+    }
+  })
+  it('owner / date personale: fără citirea nivelului (dreptul din profil)', async () => {
+    const c = clientFals(q => ({ data: q.gt ? [] : [rand(1)], error: null }), () => { throw new Error('nu trebuia') })
+    expect((await stareSectiunePin(c, { ...PROF, is_owner: true }, vechi([]))).drept).toEqual(T)
+    expect((await stareSectiunePin(c, { ...PROF, can_access_personal_data: true }, vechi([]))).drept).toEqual(T)
+    expect(c.citiri.length).toBe(0)
   })
   it('RPC-ul refuză (dreptul retras între timp): „fara_drept”', async () => {
-    expect((await stareSectiunePin(clientFals(() => ({ data: null, error: { code: '42501', message: 'nu' } })), PIN_V, vechi([]))).stare).toBe('fara_drept')
+    expect((await stareSectiunePin(clientFals(() => ({ data: null, error: { code: '42501', message: 'nu' } }), nivel('viewer')), PROF, vechi([]))).stare).toBe('fara_drept')
   })
   it('migrarea neaplicată: owner / date personale → calea de azi (cale „vechi”); doar cheia nouă → „indisponibil”', async () => {
-    const lipsa = () => clientFals(() => ({ data: null, error: { code: 'PGRST202', message: 'lipsa' } }))
+    const lipsa = (t) => clientFals(() => ({ data: null, error: { code: 'PGRST202', message: 'lipsa' } }), t)
     const v = vechi([{ id: 1, name: 'A', functie: null, qr_pin: '1234', qr_pin_active: true, qr_pin_creat_la: null }])
-    expect(await stareSectiunePin(lipsa(), { is_owner: true }, v)).toEqual({ stare: 'ok', randuri: [{ id: 1, name: 'A', functie: null, qr_pin: '1234', qr_pin_active: true, qr_pin_creat_la: null, activ: true }], cale: 'vechi', mesaj: '' })
+    expect(await stareSectiunePin(lipsa(), { ...PROF, is_owner: true }, v)).toEqual({ stare: 'ok', randuri: [{ id: 1, name: 'A', functie: null, qr_pin: '1234', qr_pin_active: true, qr_pin_creat_la: null, activ: true }], cale: 'vechi', mesaj: '', drept: T })
     expect(v.apeluri).toBe(1)
-    expect((await stareSectiunePin(lipsa(), { can_access_personal_data: true }, vechi([]))).cale).toBe('vechi')
+    expect((await stareSectiunePin(lipsa(), { ...PROF, can_access_personal_data: true }, vechi([]))).cale).toBe('vechi')
     const v2 = vechi([])
-    expect(await stareSectiunePin(lipsa(), PIN_V, v2)).toEqual({ stare: 'indisponibil', randuri: [], cale: 'rpc', mesaj: '' })
+    expect(await stareSectiunePin(lipsa(nivel('editor')), PROF, v2)).toEqual({ stare: 'indisponibil', randuri: [], cale: 'rpc', mesaj: '', drept: T })
     expect(v2.apeluri).toBe(0)
   })
   it('calea veche eșuată = eroare, nu listă goală (L18)', async () => {
@@ -198,6 +232,10 @@ describe('ecranul Logistica → PIN-uri șoferi (sursa)', () => {
     expect(tab).toMatch(/const gen = \+\+pinsGenRef\.current/)
     expect(tab).toMatch(/return \(\) => \{ pinsGenRef\.current\+\+ \}/)
     expect(tab).toMatch(/\}, \[pinsReload, pinDreptCheie\]\)/)
+    // dreptul efectiv = cel întors de stareSectiunePin (nivelul citit), nu calculat din profilul ecranului (fără niveluri pe module)
+    expect(tab).not.toMatch(/dreptPinQr\(profile\)/)
+    expect(tab).toMatch(/\.then\(s => fixeaza\(s\.stare, s\.randuri, s\.cale, s\.mesaj, s\.drept\)\)/)
+    expect(tab).toMatch(/setPinDrept\(drept\)/)
   })
   it('scrierea = DOAR scriePin (RPC, CAS în BD) cu valorile citite; niciun UPDATE direct pe employees în tab; după orice acțiune lista se reîncarcă', () => {
     expect(tab).toMatch(/scriePin\(supabase, \{ id: s\.id, actiune, pin, pinCitit: s\.qr_pin \?\? null, activCitit: s\.qr_pin_active === true \}\)/)
