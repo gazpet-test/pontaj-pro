@@ -167,13 +167,20 @@ describe('registrul cheilor pe telefon (r9)', () => {
     expect(cheiaCererii(fara.get(101), sem(90)).cheie).toBe(k)
     fara.delete(101)
     expect(fara.get(101)).toBe(null)
-    // scrierea pică după o intrare bună: intrarea veche se scoate, memoria devine sursa
+    // scrierea pică după o intrare bună: memoria devine sursa; starea ține cheia → intrarea veche (aceeași cheie, ținută) RĂMÂNE pentru
+    // celelalte instanțe (r9b); o stare care nu mai ține nimic → intrarea veche se scoate
     const st = stocareFalsa(), r = registru(st)
     const k2 = trimite(r, sem(100), 100)
     st.stricaScrierea = true
     expect(() => r.set(101, terminaTrimiterea(r.get(101), k2, 'ok', undefined, SUCCES, sem(100)))).not.toThrow()
-    expect(st.m.size).toBe(0)
+    expect(st.m.size).toBe(1)
     expect(rezultatIncheiat(r.get(101))?.rezultat?.alimentare_id).toBe(901)
+    expect(cheiaCererii(registru(st).get(101), sem(100)).cheie).toBe(k2)
+    const st4 = stocareFalsa(), r4 = registru(st4)
+    const k4 = trimite(r4, sem(100), 100)
+    st4.stricaScrierea = true
+    r4.set(101, terminaTrimiterea(r4.get(101), k4, 'refuz', 'STOC_INSUFICIENT', { error: 'x' }, sem(100)))   // refuz sigur: nu mai ține
+    expect(st4.m.size).toBe(0)
     // ștergerea pică: în această instanță cheia e totuși uitată (decizia omului), fără excepții
     const st2 = stocareFalsa(), r2 = registru(st2)
     const k3 = trimite(r2, sem(100), 100)
@@ -183,15 +190,14 @@ describe('registrul cheilor pe telefon (r9)', () => {
     expect(r2.get(101)).toBe(null)
   })
 
-  it(`curățare: intrările expirate / corupte se scot la scriere; peste ${MAX_INTRARI} utilaje rămân cele mai noi`, () => {
+  it(`curățare: expirate / corupte se scot; peste ${MAX_INTRARI} utilaje se scot doar cele mai vechi care NU mai țin o cheie`, () => {
     const st = stocareFalsa(), ceas = { t: T0 }
     st.m.set(PREFIX_CHEIE + '7', '{stricat')
     st.m.set('alt.modul', 'neatins')
+    // stări care nu mai țin nimic (doar refuzuri sigure): după reîncărcare dau oricum cheie nouă
     for (let i = 0; i < MAX_INTRARI + 5; i++) {
       ceas.t = T0 + i
-      const r = registru(st, ceas)
-      const c = cheiaCererii(null, sem(i + 1))
-      r.set(1000 + i, incepeTrimiterea(c.stare, { semnatura: sem(i + 1), litri: i + 1 }))
+      registru(st, ceas).set(1000 + i, cheiaCererii(null, sem(i + 1)).stare)
     }
     const ale = [...st.m.keys()].filter(k => k.startsWith(PREFIX_CHEIE))
     expect(ale).toHaveLength(MAX_INTRARI)
@@ -202,5 +208,69 @@ describe('registrul cheilor pe telefon (r9)', () => {
     ceas.t = T0 + EXPIRARE_MS + 10_000
     registru(st, ceas).set(5, cheiaCererii(null, sem(1)).stare)
     expect([...st.m.keys()].filter(k => k.startsWith(PREFIX_CHEIE))).toEqual([PREFIX_CHEIE + '5'])
+  })
+
+  it('r9b (Jakarinos r9 #1): succes pe 101, apoi scrieri pe alte 60 de utilaje (în zbor) → 101 tot încheiată, retrimiterea NU dă K2', () => {
+    const st = stocareFalsa(), ceas = { t: T0 }, r = registru(st, ceas)
+    const k = trimite(r, sem(100), 100)
+    r.set(101, terminaTrimiterea(r.get(101), k, 'ok', undefined, SUCCES, sem(100)))
+    for (let i = 0; i < 60; i++) {
+      ceas.t = T0 + 1 + i
+      const alt = registru(st, ceas)
+      const c = cheiaCererii(null, sem(i + 1))
+      alt.set(2000 + i, incepeTrimiterea(c.stare, { semnatura: sem(i + 1), litri: i + 1 }))
+    }
+    expect(st.m.has(PREFIX_CHEIE + '101')).toBe(true)
+    expect(cheiaCererii(r.get(101), sem(100)).cheie).toBe(k)
+    expect(cheiaCererii(registru(st, ceas).get(101), sem(100)).cheie).toBe(k)
+    expect(rezultatIncheiat(r.get(101))).not.toBe(null)
+  })
+
+  it('r9b (Jakarinos r9 #2): răspuns pierdut → intrarea se corupe → ORICÂTE citiri în aceeași instanță dau tot K1', () => {
+    const st = stocareFalsa(), r = registru(st)
+    const k = trimite(r, sem(100), 100)
+    r.set(101, terminaTrimiterea(r.get(101), k, 'necunoscut', undefined, null, sem(100)))
+    st.m.set(PREFIX_CHEIE + '101', '{stricat')
+    for (let i = 0; i < 3; i++) expect(cheiaCererii(r.get(101), sem(100)).cheie).toBe(k)
+    // retrimiterea (ca doSubmit: get → set → get după răspuns) rămâne pe K1 și repune intrarea pe telefon
+    expect(trimite(r, sem(100), 100)).toBe(k)
+    expect(cheiaCererii(r.get(101), sem(90)).cheie).toBe(k)
+    expect(cheiaCererii(registru(st).get(101), sem(100)).cheie).toBe(k)
+  })
+
+  it('r9b (Jakarinos r9 #3): 300 de reîncărcări + retrimiteri ale aceleiași alimentări → tot K1; lista de pe telefon nu crește', () => {
+    const st = stocareFalsa()
+    const r0 = registru(st)
+    const k = trimite(r0, sem(100), 100)
+    r0.set(101, terminaTrimiterea(r0.get(101), k, 'necunoscut', undefined, null, sem(100)))
+    for (let i = 0; i < 300; i++) {
+      const r = registru(st)                                    // pagină nouă: jeton nou pentru aceeași semnătură
+      expect(trimite(r, sem(i % 2 ? 100 : 90), i % 2 ? 100 : 90)).toBe(k)
+      r.set(101, terminaTrimiterea(r.get(101), k, 'necunoscut', undefined, null, sem(i % 2 ? 100 : 90)))
+    }
+    const o = JSON.parse(st.m.get(PREFIX_CHEIE + '101'))
+    expect(o.cheie).toBe(k)
+    expect(Object.keys(o.trimise).length).toBeLessThanOrEqual(4)
+    expect([...new Set(Object.values(o.trimise))].sort((a, b) => a - b)).toEqual([90, 100])
+    // un CERERE_ALTA după toate acestea: „posibile” complete, nimic pierdut
+    const r = registru(st)
+    trimite(r, sem(100), 100)
+    r.set(101, terminaTrimiterea(r.get(101), k, 'refuz', 'CERERE_ALTA', { error: 'A', cod: 'CERERE_ALTA' }, sem(100)))
+    expect(rezultatIncheiat(registru(st).get(101))).toMatchObject({ sigur: null })
+    expect([...rezultatIncheiat(registru(st).get(101)).posibile].sort((a, b) => a - b)).toEqual([90, 100])
+  })
+
+  it('r9b: comasarea jetoanelor străine păstrează exact „posibile” / „sigur” / „probabil”', () => {
+    const J = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const st = stocareFalsa()
+    const stare = { cheie: K1, semnatura: J(1), inZbor: 0, nesigur: false, incheiata: true, rezultat: null, mesaj: 'A',
+      trimise: { [J(1)]: 100, [J(2)]: 100, [J(3)]: 90, [J(4)]: 90, [J(5)]: 80 }, alte: [J(3), J(4), J(5)] }
+    const inainte = rezultatIncheiat(stare)
+    registru(st).set(101, stare)
+    const o = JSON.parse(st.m.get(PREFIX_CHEIE + '101'))
+    expect(Object.keys(o.trimise)).toHaveLength(3)
+    const dupa = rezultatIncheiat(registru(st).get(101))
+    expect(dupa).toMatchObject({ posibile: inainte.posibile, sigur: inainte.sigur, probabil: inainte.probabil })
+    expect(inainte).toMatchObject({ posibile: [100, 90, 80], sigur: null, probabil: 100 })
   })
 })

@@ -31,6 +31,9 @@ export function stocareLocala(w = globalThis.window) {
   } catch { return null }
 }
 
+/** Starea ține cheia (cheiaCererii n-o schimbă singură): încheiată pe server, rezultat necunoscut sau trimitere în zbor. */
+export const tineCheia = s => !!s && (s.incheiata === true || s.nesigur === true || (s.inZbor || 0) > 0)
+
 const esteObiect = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const textScurt = x => typeof x === 'string' && x.length <= MAX_TEXT
 const intreg = (x, min, max) => Number.isSafeInteger(x) && x >= min && x <= max
@@ -119,16 +122,21 @@ export function creeazaRegistruChei({ stocare = null, acum = () => Date.now(), g
 
   function curata(t) {
     try {
-      const vii = []
+      const libere = []
+      let tinute = 0
       for (let i = stocare.length - 1; i >= 0; i--) {
         const k = stocare.key(i)
         if (typeof k !== 'string' || !k.startsWith(PREFIX_CHEIE)) continue
         const id = k.slice(PREFIX_CHEIE.length)
         const r = citesteIntrarea(stocare.getItem(k), id, t)
         if (typeof r === 'string') { sterge(k); continue }
-        vii.push({ k, ora: r.ora })
+        // r9b (Jakarinos r9 #1): o intrare care ȚINE o cheie (încheiată / nesigură / în zbor) nu se scoate decât la expirare;
+        // plafonul scoate doar intrările care nu mai țin nimic (după reîncărcare oricum dau cheie nouă)
+        if (!tineCheia(r.stare)) libere.push({ k, ora: r.ora })
+        else tinute++
       }
-      if (vii.length > MAX_INTRARI) vii.sort((a, b) => a.ora - b.ora).slice(0, vii.length - MAX_INTRARI).forEach(v => sterge(v.k))
+      const peste = libere.length + tinute - MAX_INTRARI
+      if (peste > 0) libere.sort((a, b) => a.ora - b.ora).slice(0, peste).forEach(v => sterge(v.k))
     } catch { /* curățarea e doar întreținere */ }
   }
 
@@ -140,7 +148,8 @@ export function creeazaRegistruChei({ stocare = null, acum = () => Date.now(), g
     if (brut == null) return null
     const r = citesteIntrarea(brut, id, acum())
     if (r === 'expirat') { sterge(cheieStocare(id)); mem.delete(String(id)); return null }
-    if (r === 'corupt') { sterge(cheieStocare(id)); return m?.stare ?? null }
+    // r9b (Jakarinos r9 #2): coruptă → memoria devine sursa pentru utilaj în această instanță (și la citirile următoare, nu doar la prima)
+    if (r === 'corupt') { sterge(cheieStocare(id)); if (m) mem.set(String(id), { ...m, autoritar: true }); return m?.stare ?? null }
     const s = r.stare
     const trimise = {}
     for (const [j, l] of Object.entries(s.trimise)) trimise[inapoi(j)] = l
@@ -162,15 +171,31 @@ export function creeazaRegistruChei({ stocare = null, acum = () => Date.now(), g
     mem.set(k, { stare, autoritar: true, creat })
     if (!stocare) return
     try {
-      const trimise = {}
-      for (const [s, l] of Object.entries(stare.trimise || {})) if (Number.isFinite(l)) trimise[jetonPentru(s)] = l
+      // r9b (Jakarinos r9 #3): jetoanele altor instanțe (UUID-uri; o semnătură nu e niciodată UUID) nu se mai potrivesc cu nimic, deci se
+      // comasează câte unul pe (litri, refuzat cu CERERE_ALTA): „posibile” și „rămase” din rezultatIncheiat rămân exact aceleași, iar lista
+      // nu mai crește cu fiecare reîncărcare. „alte” păstrează doar jetoanele din „trimise” (singurele pe care le citește rezultatIncheiat).
+      const alteSet = new Set(stare.alte || [])
+      const reprezentant = new Set()
+      const trimise = {}, alte = []
+      for (const [s, l] of Object.entries(stare.trimise || {})) {
+        if (!Number.isFinite(l)) continue
+        const exclus = alteSet.has(s)
+        if (RE_UUID.test(s)) {
+          const c = `${l}|${exclus}`
+          if (reprezentant.has(c)) continue
+          reprezentant.add(c)
+        }
+        const j = jetonPentru(s)
+        trimise[j] = l
+        if (exclus) alte.push(j)
+      }
       const intrare = {
         v: 1, utilaj: k, sursa: 'oscar', cheie: stare.cheie,
         semnatura: stare.semnatura == null ? null : jetonPentru(stare.semnatura),
         inZbor: stare.inZbor || 0, nesigur: stare.nesigur === true, incheiata: stare.incheiata === true,
         rezultat: stare.rezultat == null ? null : rezultatPastrat(stare.rezultat),
         mesaj: textScurt(stare.mesaj) ? stare.mesaj : null,
-        trimise, alte: (stare.alte || []).map(jetonPentru),
+        trimise, alte,
         creat: Math.min(creat, t), ora: t,
       }
       // ce se scrie trebuie să se poată citi înapoi (altfel memoria rămâne sursa, iar intrarea veche se scoate)
@@ -179,7 +204,11 @@ export function creeazaRegistruChei({ stocare = null, acum = () => Date.now(), g
       stocare.setItem(cheieStocare(k), brut)
       mem.set(k, { stare, autoritar: false, creat: intrare.creat })
       curata(t)
-    } catch { sterge(cheieStocare(k)) }
+    } catch {
+      // memoria rămâne sursa în această instanță; pentru celelalte (alt tab, pagina de după reîncărcare): o stare care ține cheia lasă
+      // intrarea veche (aceeași cheie, ținută — mai prudent decât nimic); una care nu mai ține nimic o scoate (r9b, Jakarinos r9)
+      if (!tineCheia(stare)) sterge(cheieStocare(k))
+    }
   }
 
   function del(id) {
