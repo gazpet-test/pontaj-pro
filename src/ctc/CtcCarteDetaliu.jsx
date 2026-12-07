@@ -11,8 +11,11 @@ import CtcIzometriiProiect from './CtcIzometriiProiect.jsx'
 import { G, inputSt, btn, btnMic, Modal, Camp, STATUS_DOC_UI, STATUS_CARTE_UI, BaraProgres, fmtData, fmtMb, useToast } from './ctcUi.jsx'
 import {
   actualizeazaDoc, adaugaPozitie, stergePozitie, incarcaFisier, ataseazaDinArhiva, scoateFisier, urlSemnat,
-  populeazaCarte, adaugaUnitate, pozitiiTemplate, documenteCarte, BUCKET_CTC,
+  populeazaCarte, adaugaUnitate, pozitiiTemplate, documenteCarte, pregatesteFisier, BUCKET_CTC,
 } from './ctcDb.js'
+// mai multe fișiere pe același document / același document pe alt tronson sau probă (cerere din teren, 07.12.2026)
+import { incarcaPePozitie, creeazaPozitieSora, tintaAdaugare, ceriAlegere } from './ctcIncarcare.js'
+import CtcIncarcareModal, { lipesteInBrowser } from './CtcIncarcareModal.jsx'
 import {
   grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson, pozitiiLipsa, dubluriPozitii,
 } from './ctcUtil.js'
@@ -165,9 +168,10 @@ function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVeri
           <>
             {d.status !== 'na' && (
               <>
-                <input ref={inputRef} type="file" accept="application/pdf,image/*" style={{ display: 'none' }}
-                  onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(d, f) }} />
-                <button onClick={() => inputRef.current?.click()} style={btnMic(G.ctc)} title="Încarcă PDF (imaginile se convertesc în PDF)">⬆ {areFisier ? 'Înlocuiește' : 'Încarcă'}</button>
+                <input ref={inputRef} type="file" multiple accept="application/pdf,image/*" style={{ display: 'none' }}
+                  onChange={e => { const l = [...(e.target.files || [])]; e.target.value = ''; if (l.length) onUpload(d, l) }} />
+                <button onClick={() => inputRef.current?.click()} style={btnMic(G.ctc)}
+                  title={areFisier ? 'Înlocuiește fișierul sau adaugă documentul pe alt tronson / altă probă (poți alege mai multe fișiere: se lipesc în ordine)' : 'Încarcă PDF / imagini (poți alege mai multe fișiere ale aceluiași document: se lipesc în ordine)'}>⬆ {areFisier ? 'Înlocuiește / adaugă' : 'Încarcă'}</button>
                 <button onClick={() => onArhiva(d)} style={btnMic(G.blue)} title="Atașează din arhiva comenzilor furnizor">📎 Arhivă</button>
                 <button onClick={() => onDinCarte(d)} style={btnMic(G.ctc)} title="Alege paginile acestei poziții din PDF-ul scanat al cărții">✂ Pagini</button>
                 {onGenereaza && <button onClick={() => onGenereaza(d)} style={btnMic(G.orange)} title="Generează documentul din datele ERP ale tronsonului (ciornă, fără semnături)">⚙ Din ERP</button>}
@@ -277,11 +281,48 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const reordonareOk = filtru === 'toate' && !search.trim()   // ↑↓ doar pe lista completă (vecinii trebuie să fie cei reali)
 
   // ─── acțiuni pe poziție ───
-  const upload = (d, file) => cuBusy(d.id, async () => {
-    const { row, paginiDetectate } = await incarcaFisier({ carte, doc: d, file, profile })
-    inlocuieste(row)
-    showToast(paginiDetectate ? `✓ Încărcat (${paginiDetectate} pagini detectate)` : '✓ Încărcat. Nu am putut număra paginile: completează-le manual.', paginiDetectate ? 'success' : 'warn')
-  })
+  // Încărcarea unui document (07.12.2026): unul sau mai multe fișiere (lipite în ordine într-un PDF), pe poziția însăși („inlocuieste”) sau pe poziția soră de
+  // pe alt tronson / altă probă („adauga”: cea goală cu aceeași denumire, altfel una nouă). Fișierul se pregătește ÎNAINTE de a crea poziția nouă (o lipire
+  // eșuată nu lasă poziții goale). Conflict / rezultat necunoscut (L05) = se recitește cartea.
+  const incarcaDocument = async (d, { fisiere, mod, unitate, onProgres, onEtapa, esteValid }) => {
+    const { fisier, nrPagini } = await pregatesteFisier(fisiere, { lipeste: lipesteInBrowser, onProgres, esteValid })
+    if (esteValid && !esteValid()) { const e = new Error('Încărcarea a fost oprită (fereastra s-a închis): nu s-a scris nimic.'); e.abandonat = true; throw e }
+    let tinta = d, noua = null
+    try {
+      if (mod === 'adauga') {
+        const t = tintaAdaugare(docs, d, unitate)
+        if (t.tip === 'existenta') tinta = t.doc
+        else {
+          onEtapa && onEtapa('Se creează poziția pe ' + etichetaTronson(unitate) + '…')
+          noua = await creeazaPozitieSora(supabase, { carteId, carte, doc: d, unitate, ordine: t.ordine })
+          setDocs(prev => [...prev, noua]); tinta = noua
+        }
+      }
+      onEtapa && onEtapa('Se încarcă fișierul…')
+      const r = await incarcaPePozitie(supabase, { carteId, doc: tinta, fisier, nrPagini, profileId: profile?.id })
+      inlocuieste(r.row)
+      return { ...r, nrPagini, tinta, fisiere: fisiere.length }
+    } catch (e) {
+      if (noua) e.message = `Poziția „${noua.denumire_document}” s-a creat pe ${etichetaTronson(unitate)}, dar documentul nu s-a încărcat pe ea: ${e.message}`
+      if (e?.necunoscut || e?.conflict) incarca()
+      throw e
+    }
+  }
+  const anuntaIncarcat = (r) => {
+    const unde = r.tinta?.tronson ? ` pe ${etichetaTronson(r.tinta.tronson)}` : ''
+    if (r.avertisment) { showToast(`✓ Încărcat${unde}. ${r.avertisment}`, 'warn'); return }
+    if (r.nrPagini) showToast(`✓ Încărcat${unde}${r.fisiere > 1 ? ` (${r.fisiere} fișiere lipite, ${r.nrPagini} pagini)` : ` (${r.nrPagini} pagini detectate)`}${r.reincercat ? ' — după o reîncercare' : ''}`)
+    else showToast(`✓ Încărcat${unde}. Nu am putut număra paginile: completează-le manual.`, 'warn')
+  }
+  // ⬆ pe rând: un singur fișier pe o poziție goală = încărcare directă; altfel fereastra (ordinea fișierelor / înlocuiești sau adaugi pe alt tronson)
+  const upload = (d, fisiere) => {
+    if (ceriAlegere(d, fisiere)) { setModal({ tip: 'incarcare', doc: d, fisiere }); return }
+    cuBusy(d.id, async () => { anuntaIncarcat(await incarcaDocument(d, { fisiere, mod: 'inlocuieste' })) })
+  }
+  const incarcaDinFereastra = async (d, opt) => {
+    setBusyDoc(d.id)
+    try { const r = await incarcaDocument(d, opt); setModal(null); anuntaIncarcat(r) } finally { setBusyDoc(null) }
+  }
   // TKT-2026-0399: PDF-ul construit din paginile alese intră pe poziție prin aceeași încărcare (eroarea rămâne în fereastră)
   const ataseazaPagini = async (d, file, pag) => {
     setBusyDoc(d.id)
@@ -291,6 +332,9 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       setPaginiFolosite(prev => ({ ...prev, ...Object.fromEntries(pag.map(p => [p, d.denumire_document])) }))
       setModal(null)
       showToast(`✓ Paginile ${formatIntervale(pag)} atașate pe „${d.denumire_document}”`)
+    } catch (e) {
+      if (e?.necunoscut || e?.conflict) incarca()   // poziția se recitește; eroarea rămâne în fereastră
+      throw e
     } finally { setBusyDoc(null) }
   }
   const deschide = (d) => cuBusy(d.id, async () => { window.open(await urlSemnat(d.fisier_bucket, d.fisier_path), '_blank') })
@@ -525,6 +569,10 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       {!!docs.length && !vizibile.length && <div style={{ padding: 30, textAlign: 'center', color: G.muted }}>Nicio poziție pe filtrele curente.</div>}
 
       {modal?.tip === 'unitate' && <UnitateModal onClose={() => setModal(null)} onAdauga={adaugaUnit} />}
+      {modal?.tip === 'incarcare' && (
+        <CtcIncarcareModal key={modal.doc.id} carte={carte} doc={modal.doc} docs={docs} fisiere={modal.fisiere}
+          onIncarca={(opt) => incarcaDinFereastra(modal.doc, opt)} onClose={() => setModal(null)} />
+      )}
       {modal?.tip === 'detalii' && <DetaliiModal doc={modal.doc} onClose={() => setModal(null)} onSalveaza={(patch) => salveazaDetalii(modal.doc, patch)} />}
       {modal?.tip === 'pagini' && (
         <CtcPaginiCarte doc={modal.doc} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
