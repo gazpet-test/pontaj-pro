@@ -14,6 +14,7 @@ type Config = {
   rpcOscar?: (args: Record<string, unknown>) => { data: unknown; error: unknown };
   upload?: (cale: string) => { error: unknown };
   cerereSalvata?: boolean;
+  cautareEroare?: boolean;
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -32,7 +33,9 @@ function bazaFalsa(cfg: Config = {}) {
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "insert") return { data: null, error: null };
     if (op.tabel === "logistica_active") return { data: cfg.utilaj === undefined ? UTILAJ : cfg.utilaj, error: null };
     if (op.tabel === "logistica_alimentari" && op.tip === "insert") return { data: { id: ++idAlim }, error: null };
-    if (op.tabel === "logistica_alimentari" && op.tip === "select") return { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
+    if (op.tabel === "logistica_alimentari" && op.tip === "select") {
+      return cfg.cautareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
+    }
     if (op.tabel === "logistica_bonuri_comune" && op.tip === "insert") return { data: { id: 77 }, error: null };
     if (op.tabel === "logistica_bonuri_comune" && op.tip === "select") return { data: null, error: null };
     if (op.tabel === "v_bonuri_comune_status") return { data: { id: 77, litri_ramasi: 400, total_litri_bon: 500, nr_utilaje: 1 }, error: null };
@@ -140,6 +143,8 @@ Deno.test("rezervor: refuzurile RPC-ului = 4xx cu mesaj clar, jurnal „error”
     [{ ok: false, cod: "REZERVOR_SCHIMBAT" }, 409, /tocmai s-a schimbat/],
     [{ ok: false, cod: "STOC_INSUFICIENT", rezervor: "REZ_T_2", stoc: 50 }, 409, /^Stoc insuficient în REZ_T_2 \(50 L\)/],
     [{ ok: false, cod: "SANTIER_INACTIV" }, 400, /e închis/],
+    [{ ok: false, cod: "UTILAJ_INVALID" }, 404, /Utilaj inexistent/],
+    [{ ok: false, cod: "FOTO_INVALIDA" }, 400, /Poza pompei nu e validă/],
     [{ ok: false, cod: "SANTIER_INVALID" }, 400, /Șantier invalid/],
     [{ ok: false, cod: "CANTITATE_INVALIDA" }, 400, /cel mult 2 zecimale/],
     [{ ok: false, cod: "CITIRE_BORD_LIPSA" }, 400, /orele sau km/],
@@ -212,6 +217,43 @@ Deno.test("rezervor: cererea DEJA salvată se reconciliază peste limita pe oră
   const noua = await trimite(oscar(), { rateCount: 5, cerereSalvata: false });
   assertEquals(noua.status, 429);
   assertEquals(noua.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
+});
+
+Deno.test("r3: căutarea cererii picată = necunoscut (503), nu „nesalvată”: fără 429, fără RPC, fără poză", async () => {
+  const r = await trimite(oscar({ foto_pompa_base64: POZA }), { rateCount: 5, cautareEroare: true });
+  assertEquals(r.status, 503);
+  assertEquals(r.corp.necunoscut, true);
+  assertMatch(r.corp.error, /Apasă din nou «Trimite» — nu se dublează/);
+  assertEquals(r.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
+  assertEquals(r.uploaduri.length, 0);
+  assertEquals(r.ops.some(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select"), false);
+});
+
+Deno.test("r3: utilaj scos din uz — cererea deja salvată se reconciliază (după PIN); cererea nouă = 403; celelalte surse = 403 ca înainte", async () => {
+  const inactiv = { ...UTILAJ, deep_sleep: true };
+  const deja = () => ({ data: { ok: true, deja: true, alimentare_id: 4242, statie: "REZ_T_1 (vrac propriu)" }, error: null });
+  const salvata = await trimite(oscar(), { utilaj: inactiv, cerereSalvata: true, rpcOscar: deja });
+  assertEquals(salvata.status, 200);
+  assertEquals(salvata.corp.deja, true);
+  assertEquals(salvata.rpcuri.map(x => x.nume), ["fn_qr_lookup_pin", "fn_qr_alimentare_oscar"]);
+  const noua = await trimite(oscar(), { utilaj: inactiv, cerereSalvata: false });
+  assertEquals(noua.status, 403);
+  assertEquals(noua.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
+  const pinGresit = await trimite(oscar(), { utilaj: inactiv, cerereSalvata: true, sofer: null });
+  assertEquals(pinGresit.status, 401);
+  const rp = await trimite({ active_id: 101, pin: "1234", qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300 }, { utilaj: inactiv });
+  assertEquals(rp.status, 403);
+  assertEquals(rp.rpcuri.length, 0);   // înaintea PIN-ului, ca înainte
+});
+
+Deno.test("r3: pagina veche (fără cheie) — rezultatul necunoscut NU promite retrimitere sigură", async () => {
+  for (const cfg of [{ data: null, error: { code: "57014", message: "timeout" } }, { data: { ok: false, cod: "ALTCEVA" }, error: null }]) {
+    const r = await trimite(oscar({ qr_cerere_id: undefined }), { rpcOscar: () => cfg });
+    assertEquals(r.status, 500);
+    assertEquals(r.corp.necunoscut, undefined);
+    assertMatch(r.corp.error, /Întreabă biroul înainte să trimiți din nou/);
+    assert(!/nu se dublează/.test(r.corp.error));
+  }
 });
 
 Deno.test("limita pe oră numără doar succesele obișnuite (fără reconcilierile „deja”), pe toate sursele", async () => {

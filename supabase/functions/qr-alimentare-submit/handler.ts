@@ -40,6 +40,8 @@ export function depsReale(): Deps {
 const json = (corp: unknown, status: number) =>
   new Response(JSON.stringify(corp), { status, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 
+export const MESAJ_NECUNOSCUT_PAGINA_VECHE = "Nu știm dacă alimentarea s-a salvat. Întreabă biroul înainte să trimiți din nou (reîncarcă pagina pentru varianta nouă).";
+
 // Răspunsurile RPC-ului fn_qr_alimentare_oscar care nu scriu nimic → mesaj pentru șofer + cod HTTP (4xx = sigur nescris)
 export function mesajRefuzOscar(r: { cod?: string; rezervor?: string; stoc?: number | string; numar?: number }): { status: number; mesaj: string } {
   switch (r?.cod) {
@@ -47,6 +49,8 @@ export function mesajRefuzOscar(r: { cod?: string; rezervor?: string; stoc?: num
     case "MAI_MULTE_REZERVOARE": return { status: 409, mesaj: `Șantierul ales are ${r.numar ?? "mai multe"} rezervoare active — biroul trebuie să lase unul singur. Contactează biroul.` };
     case "REZERVOR_SCHIMBAT": return { status: 409, mesaj: "Rezervorul șantierului tocmai s-a schimbat. Apasă din nou «Trimite»." };
     case "STOC_INSUFICIENT": return { status: 409, mesaj: `Stoc insuficient în ${r.rezervor ?? "rezervor"} (${r.stoc ?? 0} L) — contactează biroul.` };
+    case "UTILAJ_INVALID": return { status: 404, mesaj: "Utilaj inexistent — contactează biroul." };
+    case "FOTO_INVALIDA": return { status: 400, mesaj: "Poza pompei nu e validă. Fă din nou poza sau trimite fără ea." };
     case "SANTIER_INVALID": return { status: 400, mesaj: "Șantier invalid. Alege din nou șantierul." };
     case "SANTIER_INACTIV": return { status: 400, mesaj: "Șantierul ales e închis. Alege alt șantier sau contactează biroul." };
     case "CANTITATE_INVALIDA": return { status: 400, mesaj: "Cantitate invalidă (0.1-2000 L, cel mult 2 zecimale)" };
@@ -230,10 +234,14 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "utilaj_invalid", error_msg: "not found" });
     return new Response(JSON.stringify({ error: "Utilaj inexistent" }), { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
-  if (utilaj.vandut || utilaj.deep_sleep || utilaj.non_motor) {
+  const utilajInactiv = !!(utilaj.vandut || utilaj.deep_sleep || utilaj.non_motor);
+  const refuzInactiv = async () => {
     await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "utilaj_invalid", error_msg: "inactiv" });
     return new Response(JSON.stringify({ error: "Utilajul nu mai e activ - contactează biroul" }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-  }
+  };
+  // r3 (Jakarinos r2 P2): la rezervor, cu cheia paginii, refuzul pentru utilaj inactiv vine DUPĂ PIN și căutarea cererii — o alimentare deja
+  // salvată (răspuns pierdut) se reconciliază și dacă între timp utilajul a fost scos din uz; o alimentare NOUĂ rămâne refuzată (mai jos).
+  if (utilajInactiv && !(qr_sursa === "oscar" && cerereDinPagina)) return await refuzInactiv();
 
   // ── Protecție ore↔km (02.07.2026) ─────────────────────────────
   // Vehiculele cu plăcuță auto se măsoară în km. Dacă valoarea din câmpul „ore"
@@ -254,13 +262,19 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     return new Response(JSON.stringify({ error: "PIN invalid sau inactiv" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
 
-  // r2 (Jakarinos r1 P1): retrimiterea unei cereri DEJA salvate (răspunsul s-a pierdut) se reconciliază chiar dacă limita pe oră e atinsă:
-  // nu e o alimentare nouă. Doar după PIN; doar pentru cheia trimisă de pagină; citirea picată = tratată ca cerere nouă (intră în limită).
+  // r2 (Jakarinos r1 P1): retrimiterea unei cereri DEJA salvate (răspunsul s-a pierdut) se reconciliază chiar dacă limita pe oră e atinsă
+  // (sau utilajul a fost scos din uz între timp): nu e o alimentare nouă. Doar după PIN; doar pentru cheia trimisă de pagină.
+  // r3 (Jakarinos r2 P1): citirea picată NU înseamnă „nesalvată”: rezultat necunoscut (5xx), aceeași cheie la retrimitere, nimic scris.
   let cerereSalvata = false;
   if (qr_sursa === "oscar" && cerereDinPagina) {
     const { data: ex, error: exErr } = await supabase.from("logistica_alimentari").select("id").eq("qr_cerere_id", cerereOscar).maybeSingle();
-    cerereSalvata = !exErr && !!ex;
+    if (exErr) {
+      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "oscar: cautarea cererii a picat" });
+      return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
+    }
+    cerereSalvata = !!ex;
   }
+  if (utilajInactiv && !cerereSalvata) return await refuzInactiv();
 
   const rl = cerereSalvata ? { ok: true, count: 0 } : await checkRateLimit(supabase, active_id, pin);
   if (!rl.ok) {
@@ -270,6 +284,11 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
 
   // ── „Rezervor șantier” (v11): un singur RPC face alegerea rezervorului, stocul și scrierea (nimic scris aici) ──
   if (qr_sursa === "oscar" && cerereOscar) {
+    // r3 (Jakarinos r2 P1): rezultatul necunoscut — cu cheia paginii: „apasă din nou, nu se dublează” (aceeași cheie);
+    // pagina veche (cheie pusă de server, alta la fiecare trimitere): FĂRĂ promisiunea retrimiterii sigure — verificare la birou întâi.
+    const necunoscut = (status: number) => cerereDinPagina
+      ? json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, status)
+      : json({ error: MESAJ_NECUNOSCUT_PAGINA_VECHE }, status);
     let fotoPompa: string | null = null;
     if (foto_pompa_base64) {
       // cererea deja salvată: doar calea (cheie + sha256), fără urcare — reconcilierea nu depinde de Storage (r2); altfel urcarea
@@ -278,9 +297,10 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         : await uploadFotoPompaOscar(supabase, active_id, cerereOscar, String(foto_pompa_base64));
       if (u.eroare) {
         await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `oscar: poza pompei ${u.eroare}` });
+        // nimic scris încă (RPC-ul nu a fost chemat): poza neurcată = refuz sigur, poți retrimite
         return u.eroare === "poza_invalida"
           ? json({ error: "Poza pompei nu poate fi citită. Fă din nou poza sau trimite fără ea." }, 400)
-          : json({ error: "Poza pompei nu s-a putut urca. Apasă din nou «Trimite» — nu se dublează." }, 503);
+          : json({ error: "Poza pompei nu s-a putut urca (nimic înregistrat). Încearcă din nou sau trimite fără poză." }, 503);
       }
       fotoPompa = u.cale ?? null;
     }
@@ -295,12 +315,12 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
       await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `oscar rpc ${rErr.code ?? ""}`.trim() });
       return lipsa
         ? json({ error: "Alimentarea din rezervor nu e disponibilă încă — alege altă sursă sau contactează biroul." }, 503)
-        : json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 500);
+        : necunoscut(500);
     }
     if (!r || r.ok !== true) {
       const m = mesajRefuzOscar(r || {});
       await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `oscar: ${r?.cod ?? "raspuns invalid"}` });
-      return m.status >= 500 ? json({ error: m.mesaj, necunoscut: true }, m.status) : json({ error: m.mesaj, cod: r?.cod ?? null }, m.status);
+      return m.status >= 500 ? necunoscut(m.status) : json({ error: m.mesaj, cod: r?.cod ?? null }, m.status);
     }
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, cantitate, qr_sursa, rezultat: "success", alimentare_id: r.alimentare_id, ip, ua,
       geo_lat: geo_lat ?? null, geo_lng: geo_lng ?? null, error_msg: r.deja ? "deja inregistrata (aceeasi cerere)" : null });
