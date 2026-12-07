@@ -38,7 +38,8 @@ export function valideazaDate(d) {
     if (v !== null && typeof v !== 'string') return { ok: false, eroare: `${eticheta} trebuie să fie text.` }
     const s = v === null ? null : (tai(v) || null)
     if (s === null && oblig) return { ok: false, eroare: `${eticheta} e obligatoriu.` }
-    if (s !== null && (s.length > maxim || areControl(s))) return { ok: false, eroare: `${eticheta} e prea lung sau are caractere nepermise.` }
+    // lungimea în PUNCTE DE COD, ca char_length din BD (nu în unități UTF-16: un caracter din afara BMP ar conta dublu; ecran r1 P2)
+    if (s !== null && ([...s].length > maxim || areControl(s))) return { ok: false, eroare: `${eticheta} e prea lung sau are caractere nepermise.` }
     rez[k] = s
   }
   for (const k of ['data_emitere', 'data_valabilitate']) {
@@ -82,33 +83,52 @@ export async function verificaPdf(file) {
 
 // ── cheia intenției și registrul din localStorage (L04 / L05): o intrare pe cheie, scrisă și verificată ÎNAINTE de trimitere (eșec = nu
 //    trimite); iese doar la un rezultat dovedit (aplicat / abandonat / refuz cert); un rezultat necunoscut o păstrează, iar la următoarea
-//    deschidere a secțiunii se reconciliază cu serverul (fn_ndt_aut_intentie), nu cu markerul local. ──
+//    deschidere a secțiunii se reconciliază cu serverul (fn_ndt_aut_intentie), nu cu markerul local. Registrul e SEPARAT PE UTILIZATOR
+//    (cheia de stocare conține id-ul contului): o cheie a altui cont din același browser nu e nici citită, nici ștearsă (ecran r1 P1). Fără
+//    utilizator cunoscut sau fără localStorage: registrul nu primește nimic, deci formularul nu trimite. ──
 const PREFIX = 'ctc_ndt_intentie:'
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const cheieNoua = () => globalThis.crypto.randomUUID()
-export function registru(st = globalThis.localStorage) {
+// localStorage citit sigur (getter-ul poate arunca SecurityError; ecran r1 P2)
+export function stocareLocala() {
+  try { return typeof window !== 'undefined' ? window.localStorage : undefined } catch (_) { return undefined }
+}
+export function registru(st, uid) {
+  const valid = !!st && typeof uid === 'string' && UUID.test(uid)
+  const pre = PREFIX + uid + ':'
   return {
+    disponibil: valid,
     // întoarce true doar dacă intrarea s-a scris și s-a recitit identic
     adauga(cheie, info) {
+      if (!valid) return false
       try {
         const text = JSON.stringify({ ...info, cheie })
-        st.setItem(PREFIX + cheie, text)
-        return st.getItem(PREFIX + cheie) === text
+        st.setItem(pre + cheie, text)
+        return st.getItem(pre + cheie) === text
       } catch (_) { return false }
     },
-    scoate(cheie) { try { st.removeItem(PREFIX + cheie) } catch (_) { /* nimic de făcut */ } },
+    scoate(cheie) { if (!valid) return; try { st.removeItem(pre + cheie) } catch (_) { /* nimic de făcut */ } },
     toate() {
       const r = []
+      if (!valid) return r
       try {
         for (let i = 0; i < st.length; i++) {
           const k = st.key(i)
-          if (!k || !k.startsWith(PREFIX)) continue
-          try { const v = JSON.parse(st.getItem(k)); if (v && v.cheie === k.slice(PREFIX.length)) r.push(v) } catch (_) { /* intrare stricată: o ignorăm */ }
+          if (!k || !k.startsWith(pre)) continue
+          try { const v = JSON.parse(st.getItem(k)); if (v && v.cheie === k.slice(pre.length)) r.push(v) } catch (_) { /* intrare stricată: o ignorăm */ }
         }
       } catch (_) { /* localStorage indisponibil */ }
       return r
     },
   }
 }
+// contul logat (din sesiunea locală a clientului, fără rețea); null = necunoscut
+export async function utilizatorCurent(sb) {
+  try { const { data } = await sb.auth.getSession(); const id = data?.session?.user?.id; return typeof id === 'string' && UUID.test(id) ? id : null } catch (_) { return null }
+}
+// după cât timp o cheie necunoscută serverului (NULL) nu mai poate ajunge la el: cererile ecranului ating serverul doar cât rulează (edge:
+// limita platformei, sub 7 minute; RPC: limita de instrucțiune a API-ului) → după 15 minute de la crearea cheii, NULL = nu a ajuns
+export const PRAG_NECUNOSCUTA_MS = 15 * 60 * 1000
 
 // eroarea unui RPC → { tip, mesaj, cert }. cert = refuz DOVEDIT (nimic scris): drept, date, țintă, conflict; rețea / 5xx = necunoscut (L05)
 export function clasificaEroareRpc(error) {
@@ -156,6 +176,26 @@ export const firmaNoua = (sb, cheie, nume, cui) => rpc(sb, 'fn_ndt_aut_firma_nou
 export const detalii = (sb, id) => rpc(sb, 'fn_ndt_aut_detalii', { p_document_id: Number(id) })
 export const corecteaza = (sb, cheie, id, versiune, date) => rpc(sb, 'fn_ndt_aut_corecteaza', { p_cheie: cheie, p_document_id: Number(id), p_versiune: versiune, p_date: date })
 export const intentie = (sb, cheie) => rpc(sb, 'fn_ndt_aut_intentie', { p_cheie: cheie })
+export const abandoneaza = (sb, cheie) => rpc(sb, 'fn_ndt_aut_abandoneaza', { p_cheie: cheie })
+
+// starea unei chei rămase în registru (ecran r1 P1): stările se acceptă EXPLICIT; orice altceva = necunoscut (cheia rămâne)
+//   → { decizie: 'scoate' | 'pastreaza' | 'renunta', text }. 'renunta' = încărcare neterminată (rezervat): se închide DOAR prin
+//   fn_ndt_aut_abandoneaza (atomic), nu prin ștergerea cheii; o cerere nouă nu se recomandă pe baza unei fotografii.
+export function decizieReconciliere(c, r, acum = Date.now()) {
+  const d = c?.descriere || 'cererea'
+  if (r?.eroare) return { decizie: 'pastreaza', text: `„${d}”: starea nu a putut fi verificată acum; se reverifică la următoarea deschidere.` }
+  const x = r?.data
+  if (x === null || x === undefined) {
+    const varsta = acum - Date.parse(c?.la || '')
+    if (Number.isFinite(varsta) && varsta >= PRAG_NECUNOSCUTA_MS) return { decizie: 'scoate', text: `„${d}”: nu a ajuns la server (nimic salvat).` }
+    return { decizie: 'pastreaza', text: `„${d}”: încă nu e înregistrată la server; se reverifică la următoarea deschidere.` }
+  }
+  if (typeof x !== 'object') return { decizie: 'pastreaza', text: `„${d}”: răspuns neașteptat; se reverifică la următoarea deschidere.` }
+  if (x.stare === 'aplicat') return { decizie: 'scoate', text: `„${d}”: s-a salvat.` }
+  if (x.stare === 'abandonat' && typeof x.motiv === 'string') return { decizie: 'scoate', text: `„${d}”: nu s-a încheiat — ${textMotiv(x.motiv)}` }
+  if (x.stare === 'rezervat') return { decizie: 'renunta', text: `„${d}”: încărcare neterminată. Poți renunța la ea (nimic nu se salvează); abia apoi reia încărcarea.` }
+  return { decizie: 'pastreaza', text: `„${d}”: stare necunoscută; se reverifică la următoarea deschidere.` }
+}
 
 // motivul unei încărcări abandonate (din BD) → text pentru om
 export const MOTIVE = {
@@ -163,6 +203,7 @@ export const MOTIVE = {
   document_schimbat: 'Autorizația nu mai e o autorizație NDT a acestei firme (a fost mutată sau ștearsă). Nimic salvat.',
   firma_stearsa: 'Firma a fost ștearsă între timp. Nimic salvat.',
   fisier_diferit: 'Fișierul din stocare nu e cel trimis. Nimic salvat; reia încărcarea.',
+  renuntat: 'Ai renunțat la această încărcare. Nimic salvat.',
 }
 export const textMotiv = m => MOTIVE[m] || 'Încărcarea nu s-a putut încheia. Nimic salvat.'
 

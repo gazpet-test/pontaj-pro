@@ -4,12 +4,13 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { valideazaDate, cuiValid, verificaPdf, registru, clasificaEroareRpc, incarcaFisier, poateScrie, MAX_PDF, CHEI_DATE, textMotiv, MOTIVE,
-  aplicatValid, rezultatScriere } from './ctc/ctcNdtIncarcareUtil.js'
+  aplicatValid, rezultatScriere, stocareLocala, decizieReconciliere, PRAG_NECUNOSCUTA_MS } from './ctc/ctcNdtIncarcareUtil.js'
 import { valideazaCerere, trateazaIncarcare, caleAsteptata, statusDinEroareRpc, estePdf, LIMITA_OCTETI, BUCKET } from '../supabase/functions/_shared/ctcNdtIncarca.ts'
 
 const TABEL = JSON.parse(readFileSync(new URL('../supabase/tests/20270212a_ctc_ndt_incarcare_cazuri.json', import.meta.url), 'utf8'))
 const decodeaza = s => (typeof s !== 'string' ? s
-  : Object.entries(TABEL._marcaje).reduce((t, [k, cod]) => t.split(k).join(String.fromCharCode(cod)), s).replace(/\{N(\d+)\}/g, (_, n) => 'N'.repeat(Number(n))))
+  : Object.entries(TABEL._marcaje).reduce((t, [k, cod]) => t.split(k).join(String.fromCharCode(cod)), s).replace(/\{N(\d+)\}/g, (_, n) => 'N'.repeat(Number(n)))
+    .replace(/\{U(\d+)\}/g, (_, n) => String.fromCodePoint(0x1d400).repeat(Number(n))))
 const decodeazaObiect = o => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, decodeaza(v)])) : o)
 const ordonat = o => (o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).sort()) : o)
 
@@ -55,19 +56,48 @@ describe('registrul cererilor (localStorage, L05)', () => {
     const m = new Map()
     return { m, setItem: (k, v) => m.set(k, String(v)), getItem: k => (m.has(k) ? m.get(k) : null), removeItem: k => m.delete(k), key: i => [...m.keys()][i] ?? null, get length() { return m.size } }
   }
-  it('scrisă și recitită înainte de trimitere; scoasă la rezultat dovedit; o intrare pe cheie', () => {
-    const s = stocare(), r = registru(s)
+  const U1 = '00000000-0000-4000-8000-0000000000aa', U2 = '00000000-0000-4000-8000-0000000000bb'
+  it('scrisă și recitită înainte de trimitere; scoasă la rezultat dovedit; o intrare pe cheie; SEPARATĂ PE CONT', () => {
+    const s = stocare(), r = registru(s, U1), r2 = registru(s, U2)
     expect(r.adauga('k1', { tip: 'corecteaza', descriere: 'x' })).toBe(true)
     expect(r.adauga('k2', { tip: 'incarca_nou', descriere: 'y' })).toBe(true)
-    s.setItem('alta_cheie', '1'); s.setItem('ctc_ndt_intentie:k3', 'nu e json'); s.setItem('ctc_ndt_intentie:k4', JSON.stringify({ cheie: 'alta' }))
+    expect(r2.adauga('k9', { tip: 'incarca_nou', descriere: 'altul' })).toBe(true)
+    s.setItem('alta_cheie', '1'); s.setItem(`ctc_ndt_intentie:${U1}:k3`, 'nu e json'); s.setItem(`ctc_ndt_intentie:${U1}:k4`, JSON.stringify({ cheie: 'alta' }))
     expect(r.toate().map(x => x.cheie).sort()).toEqual(['k1', 'k2'])
+    expect(r2.toate().map(x => x.cheie)).toEqual(['k9'])
     r.scoate('k1')
+    r.scoate('k9')   // cheia altui cont nu e atinsă
     expect(r.toate().map(x => x.cheie)).toEqual(['k2'])
+    expect(r2.toate().map(x => x.cheie)).toEqual(['k9'])
   })
-  it('stocarea care refuză / nu păstrează = false (ecranul nu trimite)', () => {
-    expect(registru({ setItem() { throw new Error('quota') }, getItem: () => null }).adauga('k', {})).toBe(false)
-    expect(registru({ setItem() {}, getItem: () => null }).adauga('k', {})).toBe(false)
-    expect(registru(undefined).toate()).toEqual([])
+  it('stocarea care refuză / nu păstrează / lipsește, sau contul necunoscut = false (ecranul nu trimite)', () => {
+    expect(registru({ setItem() { throw new Error('quota') }, getItem: () => null }, U1).adauga('k', {})).toBe(false)
+    expect(registru({ setItem() {}, getItem: () => null }, U1).adauga('k', {})).toBe(false)
+    expect(registru(undefined, U1).toate()).toEqual([])
+    for (const u of [null, undefined, '', 'nu-uuid']) {
+      const r = registru(stocare(), u)
+      expect([r.disponibil, r.adauga('k', {}), r.toate()]).toEqual([false, false, []])
+    }
+  })
+  it('stocareLocala: getter-ul care aruncă = undefined (nu cade)', () => {
+    const vechi = globalThis.window
+    globalThis.window = Object.defineProperty({}, 'localStorage', { get() { throw new Error('SecurityError') } })
+    try { expect(stocareLocala()).toBe(undefined) } finally { globalThis.window = vechi }
+  })
+  it('decizieReconciliere: stări acceptate explicit; NULL scos doar după prag; rezervat = renunțare atomică', () => {
+    const acum = Date.parse('2026-12-07T12:00:00Z')
+    const c = la => ({ cheie: 'k', descriere: 'X', la })
+    const tanar = new Date(acum - 60 * 1000).toISOString(), batran = new Date(acum - PRAG_NECUNOSCUTA_MS).toISOString()
+    expect(decizieReconciliere(c(tanar), { data: { stare: 'aplicat' } }, acum).decizie).toBe('scoate')
+    expect(decizieReconciliere(c(tanar), { data: { stare: 'abandonat', motiv: 'conflict' } }, acum).decizie).toBe('scoate')
+    expect(decizieReconciliere(c(tanar), { data: { stare: 'abandonat' } }, acum).decizie).toBe('pastreaza')
+    expect(decizieReconciliere(c(tanar), { data: { stare: 'rezervat' } }, acum).decizie).toBe('renunta')
+    expect(decizieReconciliere(c(tanar), { data: null }, acum).decizie).toBe('pastreaza')
+    expect(decizieReconciliere(c(batran), { data: null }, acum).decizie).toBe('scoate')
+    expect(decizieReconciliere(c('nu e data'), { data: null }, acum).decizie).toBe('pastreaza')
+    expect(decizieReconciliere(c(batran), { eroare: { cert: false } }, acum).decizie).toBe('pastreaza')
+    for (const x of ['aplicat', 5, { stare: 'ciudat' }, { stare: 'APLICAT' }]) expect(decizieReconciliere(c(batran), { data: x }, acum).decizie).toBe('pastreaza')
+    expect(PRAG_NECUNOSCUTA_MS).toBe(15 * 60 * 1000)
   })
 })
 

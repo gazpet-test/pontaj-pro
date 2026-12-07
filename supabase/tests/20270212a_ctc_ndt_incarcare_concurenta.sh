@@ -101,7 +101,7 @@ echo "     roluri de cluster create (si sterse la final): ${ROLURI_CREATE[*]:-ni
 if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\"" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -f "$D/baza.sql" > /dev/null; ok $? "baza (scheletele + 20260924 + 20270111a + dreptul CTC + 20270212a cu postconditiile ei)"
 psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -f "$D/fixturi.sql" > /dev/null; ok $? "fixturile sintetice (conturile, firmele 501-504, documentele 701-702)"
-astept 11 "$(q "SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\_ndt\_aut\_%'")" "cele 11 functii fn_ndt_aut_ exista"
+astept 12 "$(q "SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\_ndt\_aut\_%'")" "cele 12 functii fn_ndt_aut_ exista"
 [ "$esec" = 0 ] || exit 1
 
 # ── sesiunea A (coproc), sesiunea B (fundal), observatorul ──

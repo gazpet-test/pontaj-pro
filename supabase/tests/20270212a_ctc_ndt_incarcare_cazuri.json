@@ -1,5 +1,5 @@
 {
-  "_descriere": "20270212a: tabelul COMUN de cazuri pentru regula datelor (fn_ndt_aut_date_valide) și a CUI-ului (fn_ndt_aut_cui_valid), rulat în PGlite (BD) și în vitest (ecranul, src/ctc/ctcNdtIncarcareUtil.js). Valorile așteptate sunt scrise de mână din regulă; CUI-urile valide sunt coduri publice reale (OMV Petrom 1590082, Transgaz 13068733, Dante International 14399840). {CTRL1} = caracterul U+0001, {C1} = U+0085, {NBSP} = U+00A0.",
+  "_descriere": "20270212a: tabelul COMUN de cazuri pentru regula datelor (fn_ndt_aut_date_valide) și a CUI-ului (fn_ndt_aut_cui_valid), rulat în PGlite (BD) și în vitest (ecranul, src/ctc/ctcNdtIncarcareUtil.js). Valorile așteptate sunt scrise de mână din regulă; CUI-urile valide sunt coduri publice reale (OMV Petrom 1590082, Transgaz 13068733, Dante International 14399840). {CTRL1} = caracterul U+0001, {C1} = U+0085, {NBSP} = U+00A0, {N<n>} = n litere N, {U<n>} = n caractere U+1D400 (din afara BMP: lungimea se numără în puncte de cod, ca char_length).",
   "_marcaje": { "{CTRL1}": 1, "{C1}": 133, "{NBSP}": 160, "{TAB}": 9 },
   "date": [
     { "nume": "complet, valabil", "date": { "numar_document": "RT-12/2026", "emitent": "ISCIR", "metoda": "RT", "data_emitere": "2026-01-10", "data_valabilitate": "2028-01-09", "fara_expirare": false },
@@ -14,6 +14,9 @@
       "rezultat": { "numar_document": "Nr.{NBSP}5", "emitent": "Inspecția de Stat", "metoda": "MT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false } },
     { "nume": "număr de 100 de caractere (limita)", "date": { "numar_document": "{N100}", "emitent": null, "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false },
       "rezultat": { "numar_document": "{N100}", "emitent": null, "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false } },
+    { "nume": "(ecran r1) număr de 100 de caractere din afara BMP (char_length 100, 200 unități UTF-16)", "date": { "numar_document": "{U100}", "emitent": null, "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false },
+      "rezultat": { "numar_document": "{U100}", "emitent": null, "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false } },
+    { "nume": "(ecran r1) număr de 101 caractere din afara BMP", "date": { "numar_document": "{U101}", "emitent": null, "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false }, "rezultat": null },
     { "nume": "număr de 101 caractere", "date": { "numar_document": "{N101}", "emitent": null, "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false }, "rezultat": null },
     { "nume": "emitent de 201 caractere", "date": { "numar_document": "A", "emitent": "{N201}", "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false }, "rezultat": null },
     { "nume": "număr lipsă", "date": { "numar_document": "  ", "emitent": null, "metoda": "RT", "data_emitere": null, "data_valabilitate": "2030-01-01", "fara_expirare": false }, "rezultat": null },

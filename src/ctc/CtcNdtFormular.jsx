@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { G, inputSt, btn, Modal, Camp } from './ctcUi.jsx'
 import { generatii } from './ctcAutorizatiiUtil.js'
-import { METODE, valideazaDate, cuiValid, verificaPdf, cheieNoua, registru, incarcaFirme, firmaNoua, detalii, corecteaza, incarcaFisier, textMotiv, rezultatScriere, clasificaEroareRpc } from './ctcNdtIncarcareUtil.js'
+import { METODE, valideazaDate, cuiValid, verificaPdf, cheieNoua, registru, stocareLocala, incarcaFirme, firmaNoua, detalii, corecteaza, incarcaFisier, textMotiv, rezultatScriere, clasificaEroareRpc } from './ctcNdtIncarcareUtil.js'
 
 const FIRMA_NOUA = 'noua'
 const gol = { numar_document: '', emitent: '', metoda: '', data_emitere: '', data_valabilitate: '', fara_expirare: false }
@@ -20,10 +20,13 @@ const ACTIUNI = { incarca_nou: 'încărcată', inlocuieste_fisier: 'fișier înl
 const fmtMoment = v => { try { return new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', dateStyle: 'short', timeStyle: 'short' }).format(new Date(v)) } catch (_) { return '—' } }
 
 // mod = 'nou' (documentId null) sau 'editare' (documentId); stocare = localStorage (injectabil pentru teste)
-export default function CtcNdtFormular({ client, documentId = null, onInchide, onSalvat, stocare }) {
+// uid = contul logat (registrul local e separat pe cont); fără el registrul nu primește nimic, deci formularul nu trimite
+export default function CtcNdtFormular({ client, documentId = null, onInchide, onSalvat, stocare, uid }) {
   const editare = documentId != null
   const reg = useRef(null)
-  if (!reg.current) reg.current = registru(stocare ?? (typeof window !== 'undefined' ? window.localStorage : undefined))
+  if (!reg.current) reg.current = registru(stocare ?? stocareLocala(), uid)
+  // gardă SINCRONĂ (ecran r1 P1): o singură acțiune odată; pusă înaintea oricărui await, deci un dublu-clic nu pornește a doua continuare
+  const inCurs = useRef(false)
   const genInc = useRef(null), genAct = useRef(null)
   if (!genInc.current) { genInc.current = generatii(); genAct.current = generatii() }
   const [firme, setFirme] = useState(null)        // null = se încarcă
@@ -62,20 +65,34 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
     return () => { gi.invalideaza(); ga.invalideaza() }
   }, [client, documentId, editare])
 
-  // trimite cererea curentă (nouă sau reluată); întoarce rezultatul doar dacă formularul e încă deschis pe aceeași acțiune
-  async function trimite(c) {
+  // (ecran r1 P1) o acțiune: gardă sincronă + token capturat ÎNAINTEA primului await; fn(t) verifică tokenul înaintea fiecărei trimiteri, deci
+  //   după închiderea formularului (token invalidat la demontare) nu mai pleacă nimic, iar un al doilea clic nu pornește a doua acțiune
+  const curent = t => genAct.current.eCurent(t)
+  async function actiune(fn) {
+    if (inCurs.current) return
+    inCurs.current = true
     const ga = genAct.current
     const t = ga.nou()
     setBusy(true); setMesaj(null)
+    try { await fn(t) }
+    catch (e) { if (ga.eCurent(t)) setMesaj({ tip: 'eroare', text: 'Acțiunea nu a putut continua (' + (e?.message || 'eroare') + '); nimic trimis.' }) }
+    finally { if (ga.eCurent(t)) { inCurs.current = false; setBusy(false) } }
+  }
+  // trimite cererea (nouă sau reluată) DOAR dacă acțiunea t e încă cea curentă; rezultatul se aplică doar dacă e încă curentă după răspuns
+  async function trimite(c, t) {
+    if (!curent(t)) return null
     let r
     try { r = await c.trimite() } catch (e) { r = { eroare: { cert: false, mesaj: 'Rezultat necunoscut: ' + (e?.message || 'eroare') } } }
-    if (!ga.eCurent(t)) return null
-    setBusy(false)
-    return r
+    return curent(t) ? r : null
   }
-  // pregătește o cerere nouă: cheia înaintea primului await, intrarea în registru verificată înainte de trimitere (eșec = nu trimite)
-  function cerereNoua(tip, descriere, fn) {
-    const cheie = cheieNoua()
+  // citirea PDF-ului (await) — respingerea ei = eroare afișată, nimic trimis
+  async function eroarePdfDe(fileAles) {
+    try { return await verificaPdf(fileAles) } catch (_) { return 'Fișierul nu a putut fi citit.' }
+  }
+  // pregătește o cerere: cheia (creată la începutul acțiunii, înaintea primului await) intră în registru, verificată, înainte de trimitere
+  //   (eșec = nu trimite); doar dacă acțiunea t e încă cea curentă
+  function cerereNoua(tip, descriere, fn, t, cheie) {
+    if (!curent(t)) return null
     if (!reg.current.adauga(cheie, { tip, descriere, la: new Date().toISOString() })) {
       setMesaj({ tip: 'eroare', text: 'Nu pot ține evidența cererii în browser (spațiu local indisponibil); nu trimit nimic.' })
       return null
@@ -93,7 +110,9 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
   }
 
   // ── încărcarea unui document nou (eventual cu firmă nouă întâi) ──
-  async function salveazaNou() {
+  const salveazaNou = () => actiune(async t => {
+    // cheile acțiunii, create ÎNAINTEA primului await (o reluare le folosește pe aceleași)
+    const kFirma = cheieNoua(), kFisier = cheieNoua()
     const v = valideazaDate(dinFormular(f))
     if (!v.ok) { setMesaj({ tip: 'eroare', text: v.eroare }); return }
     if (!firma) { setMesaj({ tip: 'eroare', text: 'Alege firma (sau „firmă nouă”).' }); return }
@@ -101,65 +120,67 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
       if (!firmaNouaF.nume.trim()) { setMesaj({ tip: 'eroare', text: 'Numele firmei noi e obligatoriu.' }); return }
       if (!cuiValid(firmaNouaF.cui)) { setMesaj({ tip: 'eroare', text: 'CUI invalid (verifică cifrele și cifra de control).' }); return }
     }
-    const fileAles = file
-    const eroarePdf = await verificaPdf(fileAles)
+    const fileAles = file, firmaAleasa = firma, nume = firmaNouaF.nume, cui = firmaNouaF.cui
+    const eroarePdf = await eroarePdfDe(fileAles)
+    if (!curent(t)) return
     if (eroarePdf) { setMesaj({ tip: 'eroare', text: eroarePdf }); return }
     // 1. firma nouă (o singură dată pe formular)
-    if (firma === FIRMA_NOUA && !firmaCreata.current) {
-      const nume = firmaNouaF.nume, cui = firmaNouaF.cui
-      const c = cerereNoua('firma_noua', 'Firmă nouă: ' + nume.trim(), k => firmaNoua(client, k, nume, cui).then(r => rezultatScriere(r, 'partener_id')))
+    if (firmaAleasa === FIRMA_NOUA && !firmaCreata.current) {
+      const c = cerereNoua('firma_noua', 'Firmă nouă: ' + nume.trim(), k => firmaNoua(client, k, nume, cui).then(r => rezultatScriere(r, 'partener_id')), t, kFirma)
       if (!c) return
       cerere.current = c
-      const r = await trimite(c)
+      const r = await trimite(c, t)
       if (!r || !inchide(c, r)) return
       firmaCreata.current = Number(r.ok?.partener_id)
     }
-    const pid = firma === FIRMA_NOUA ? firmaCreata.current : Number(firma)
+    const pid = firmaAleasa === FIRMA_NOUA ? firmaCreata.current : Number(firmaAleasa)
     const date = v.date
     const c = cerereNoua('incarca_nou', `Autorizație NDT ${date.metoda} nr. ${date.numar_document}`,
-      k => incarcaFisier(client, { cheie: k, partener_id: pid, date, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare } } : { ok: r })))
+      k => incarcaFisier(client, { cheie: k, partener_id: pid, date, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare } } : { ok: r })), t, kFisier)
     if (!c) return
     cerere.current = c
-    const r = await trimite(c)
+    const r = await trimite(c, t)
     if (r && inchide(c, r)) onSalvat?.({ document_id: r.ok.document_id })
-  }
+  })
 
   // ── corectarea datelor (fără fișier) ──
-  async function salveazaCorectura() {
+  const salveazaCorectura = () => actiune(async t => {
+    const cheie = cheieNoua()
     const v = valideazaDate(dinFormular(f))
     if (!v.ok) { setMesaj({ tip: 'eroare', text: v.eroare }); return }
     const versiune = det.versiune, date = v.date
     const c = cerereNoua('corecteaza', `Corectură autorizație NDT nr. ${date.numar_document}`,
-      k => corecteaza(client, k, documentId, versiune, date).then(r => rezultatScriere(r, 'document_id', documentId)))
+      k => corecteaza(client, k, documentId, versiune, date).then(r => rezultatScriere(r, 'document_id', documentId)), t, cheie)
     if (!c) return
     cerere.current = c
-    const r = await trimite(c)
+    const r = await trimite(c, t)
     if (r && inchide(c, r)) onSalvat?.({ document_id: documentId })
-  }
+  })
 
   // ── fișierul înlocuit ──
-  async function inlocuiesteFisier() {
-    const fileAles = file
-    const eroarePdf = await verificaPdf(fileAles)
+  const inlocuiesteFisier = () => actiune(async t => {
+    const cheie = cheieNoua()
+    const fileAles = file, versiune = det.versiune
+    const eroarePdf = await eroarePdfDe(fileAles)
+    if (!curent(t)) return
     if (eroarePdf) { setMesaj({ tip: 'eroare', text: eroarePdf }); return }
-    const versiune = det.versiune
     const c = cerereNoua('inlocuieste_fisier', `Fișier nou pentru autorizația NDT nr. ${det.numar_document || documentId}`,
-      k => incarcaFisier(client, { cheie: k, document_id: documentId, versiune, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare } } : { ok: r })))
+      k => incarcaFisier(client, { cheie: k, document_id: documentId, versiune, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare } } : { ok: r })), t, cheie)
     if (!c) return
     cerere.current = c
-    const r = await trimite(c)
+    const r = await trimite(c, t)
     if (r && inchide(c, r)) onSalvat?.({ document_id: documentId })
-  }
+  })
 
-  // ── reluarea IDENTICĂ a cererii cu rezultat necunoscut ──
-  async function reia() {
+  // ── reluarea IDENTICĂ a cererii cu rezultat necunoscut (aceeași cheie, același conținut, același fișier) ──
+  const reia = () => actiune(async t => {
     const c = cerere.current
     if (!c) return
-    const r = await trimite(c)
+    const r = await trimite(c, t)
     if (!r || !inchide(c, r)) return
     if (c.tip === 'firma_noua') { firmaCreata.current = Number(r.ok?.partener_id); setMesaj({ tip: 'ok', text: 'Firma a fost adăugată. Apasă din nou „Încarcă” pentru autorizație.' }); return }
     onSalvat?.({ document_id: r.ok?.document_id ?? documentId })
-  }
+  })
 
   const titlu = editare ? '✏️ Autorizație NDT — corectură / fișier nou' : '+ Încarcă autorizație NDT'
   return (

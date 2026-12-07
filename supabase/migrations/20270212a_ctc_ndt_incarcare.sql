@@ -24,8 +24,9 @@
 --      (datele unui document NDT + versiunea + jurnalul), fn_ndt_aut_corecteaza (corectarea datelor, CAS pe versiune), fn_ndt_aut_rezerva /
 --      fn_ndt_aut_confirma (r3: DOAR service_role — edge-ul confirmă conținutul verificat pe SHA-256; fără ea finalizarea refuză) /
 --      fn_ndt_aut_finalizeaza (încărcare nouă sau înlocuirea fișierului: rezervarea căii parteneri/<firmă>/ndt/<cheie>.pdf, apoi — după ce edge-ul
---      a urcat fișierul — rândul scris atomic, cu verificarea obiectului din stocare), fn_ndt_aut_intentie (starea unei chei proprii, pentru
---      reconcilierea ecranului după un rezultat necunoscut, L05).
+--      a urcat fișierul — rândul scris atomic, cu verificarea obiectului din stocare), fn_ndt_aut_abandoneaza (renunțarea atomică la o
+--      încărcare proprie neterminată), fn_ndt_aut_intentie (starea unei chei proprii, pentru reconcilierea ecranului după un rezultat
+--      necunoscut, L05).
 --   Categoria e FORȚATĂ 'autorizatie_ndt' (nu e parametru). Pe un document existent se poate schimba DOAR: numărul, emitentul, metoda, datele
 --   și fișierul; nu firma, categoria, denumirea sau observațiile. Un document de altă categorie = refuz generic (PT404). NU există ștergere
 --   din CTC: nici rândul, nici fișierul (fișierul înlocuit rămâne în stocare, calea lui în jurnal; ștergerea rămâne la Ofertare).
@@ -631,6 +632,35 @@ REVOKE ALL ON FUNCTION public.fn_ndt_aut_intentie(uuid) FROM PUBLIC, anon, authe
 GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_intentie(uuid) TO authenticated;
 COMMENT ON FUNCTION public.fn_ndt_aut_intentie(uuid) IS 'CTC: starea unei cereri proprii de încărcare / corectare (rezervat / aplicat / abandonat), pentru reconcilierea ecranului; NULL pentru o cheie necunoscută sau a altui cont. 20270212a.';
 
+-- ─── 8b. (ecran r1) Renunțarea la o încărcare proprie NETERMINATĂ, atomic: rezervat → abandonat ('renuntat'), sub lock-ul cheii și FOR UPDATE
+--     pe rând (aceeași ordine ca finalizarea, L06), deci o finalizare concurentă fie a avut loc înainte (întoarce 'aplicat', nimic schimbat), fie
+--     vede 'abandonat' după (nu leagă nimic). Ecranul scoate cheia din registru doar după acest rezultat dovedit (L05). Doar autorul, cu scriere
+--     CTC; NULL pentru o cheie necunoscută / a altui cont / care nu e o încărcare de fișier (fără oracol). Nu șterge nimic.
+CREATE FUNCTION public.fn_ndt_aut_abandoneaza(p_cheie uuid) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE j public.ndt_aut_jurnal;
+BEGIN
+  IF public.fn_ctc_drept(true) IS NOT TRUE THEN
+    RAISE EXCEPTION 'ndt: încărcarea autorizațiilor NDT din CTC cere drept de scriere în CTC' USING ERRCODE = '42501';
+  END IF;
+  IF p_cheie IS NULL THEN RAISE EXCEPTION 'ndt: cererea e incompletă' USING ERRCODE = '22023'; END IF;
+  -- L06: cheia (consultativ) → rândul din jurnal (FOR UPDATE)
+  PERFORM pg_advisory_xact_lock(hashtextextended('ndt_aut_jurnal:' || p_cheie::text, 0));
+  SELECT * INTO j FROM public.ndt_aut_jurnal
+   WHERE cheie = p_cheie AND creat_de = auth.uid() AND actiune IN ('incarca_nou', 'inlocuieste_fisier') FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  IF j.stare = 'rezervat' THEN
+    UPDATE public.ndt_aut_jurnal SET stare = 'abandonat', finalizat_la = now(), motiv = 'renuntat' WHERE cheie = p_cheie;
+    RETURN jsonb_build_object('stare', 'abandonat', 'motiv', 'renuntat', 'document_id', j.document_id, 'repetat', false);
+  END IF;
+  RETURN jsonb_build_object('stare', j.stare, 'motiv', j.motiv, 'document_id', j.document_id, 'repetat', true);
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ndt_aut_abandoneaza(uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_abandoneaza(uuid) TO authenticated;
+COMMENT ON FUNCTION public.fn_ndt_aut_abandoneaza(uuid) IS 'CTC: renunțarea atomică la o încărcare proprie neterminată (rezervat → abandonat renuntat); o încărcare deja aplicată / abandonată rămâne așa. Doar autorul, cu scriere CTC; altfel NULL / 42501. 20270212a.';
+
 -- ─── 9. Postcondiții ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$
 DECLARE r record; v_rau text; v_alt text;
@@ -691,7 +721,8 @@ BEGIN
       ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_confirma(uuid, text)', 'plpgsql', true, 'v', 'postgres:EXECUTE, service_role:EXECUTE'),
       ('public.fn_ndt_aut_finalizeaza(uuid)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ndt_aut_intentie(uuid)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE')
+      ('public.fn_ndt_aut_intentie(uuid)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ndt_aut_abandoneaza(uuid)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE')
     ) v(fn, limbaj, definer, volatil, acl) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
                     WHERE p.oid = to_regprocedure(r.fn) AND l.lanname = r.limbaj AND p.prosecdef = r.definer AND p.provolatile = r.volatil
@@ -704,7 +735,7 @@ BEGIN
       RAISE EXCEPTION '20270212a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 11 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 12 THEN
     RAISE EXCEPTION '20270212a: postconditie: alte functii fn_ndt_aut_ (supraincarcari)';
   END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR: auth.uid(), fn_ctc_drept(boolean) și pe ele însele; nimic dinamic

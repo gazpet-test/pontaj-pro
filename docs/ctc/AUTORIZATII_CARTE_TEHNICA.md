@@ -99,8 +99,12 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
 - **Jurnalul** (`ndt_aut_jurnal`, doar prin RPC-uri): cine, când, ce (firmă nouă / încărcare / fișier înlocuit / corectură), valorile de
   dinainte, starea (rezervat / aplicat / abandonat cu motiv). În „✏️” se văd: cine a încărcat documentul (`creat_de` / `created_at` existente)
   și istoricul din CTC.
-- **Dublurile la reîncercare:** fiecare acțiune are o cheie (UUID) ținută în browser până la un rezultat sigur; un rezultat necunoscut
-  (conexiune, 5xx) se reia IDENTIC, iar la următoarea deschidere a secțiunii cererile rămase se verifică la server.
+- **Dublurile la reîncercare:** fiecare acțiune are o cheie (UUID) ținută în browser, separat pe cont, până la un rezultat sigur; un
+  rezultat necunoscut (conexiune, 5xx) se reia IDENTIC, iar la următoarea deschidere a secțiunii cererile rămase se verifică la server:
+  „s-a salvat” / „nu s-a încheiat” ies; o încărcare neterminată rămâne până la „Renunță” (renunțarea atomică din BD, `fn_ndt_aut_abandoneaza`:
+  o finalizare concurentă fie a avut loc, fie nu mai poate avea loc); o cheie necunoscută serverului iese abia după 15 minute (nicio cerere a
+  ecranului nu mai poate ajunge la server după acest timp). Un dublu-clic sau închiderea formularului în timpul citirii fișierului nu trimit
+  nimic în plus.
 - **Ofertarea** vede documentele și firmele încărcate din CTC ca pe ale ei (același tabel), fără nicio schimbare în ecranul ei.
 
 ### Ordinea livrării 20270212a (coordonatorul; „da”-ul owner-ului pe migrare și pe deploy)

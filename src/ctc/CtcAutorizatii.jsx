@@ -9,7 +9,7 @@ import { supabase } from '../lib/supabase.js'
 import { G, inputSt, btn, btnMic } from './ctcUi.jsx'
 import { STARI, stareScan, generatii, fmtZi, filtreaza, ordoneaza, clasificaEroare, incarcaAutorizatii, cereScan,
   STARI_NDT, stareScanNdt, filtreazaNdt, ordoneazaNdt, incarcaNdt } from './ctcAutorizatiiUtil.js'
-import { poateScrie, registru, intentie, textMotiv } from './ctcNdtIncarcareUtil.js'
+import { poateScrie, registru, stocareLocala, utilizatorCurent, intentie, abandoneaza, decizieReconciliere } from './ctcNdtIncarcareUtil.js'
 import CtcNdtFormular from './CtcNdtFormular.jsx'
 
 const th = { textAlign: 'left', padding: '7px 8px', fontSize: 11, color: G.muted, fontWeight: 700, borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
@@ -180,7 +180,8 @@ export default function CtcAutorizatii() {
 export function SectiuneNdt({ client = supabase, stocare }) {
   const [scriere, setScriere] = useState('verific')   // verific | da | nu | eroare
   const [formular, setFormular] = useState(null)      // null | { documentId: null | id }
-  const [info, setInfo] = useState([])                // rezultatele reconcilierii cererilor rămase
+  const [info, setInfo] = useState([])                // rezultatele reconcilierii cererilor rămase: { cheie, text, renunta }
+  const [uid, setUid] = useState(null)                // contul logat (registrul local e separat pe cont)
   const genDrept = useRef(null)
   if (!genDrept.current) genDrept.current = generatii()
   const [rows, setRows] = useState([])
@@ -210,33 +211,51 @@ export function SectiuneNdt({ client = supabase, stocare }) {
     }
   }, [reload, client])
 
-  // dreptul de scriere (aceeași funcție ca în BD) + reconcilierea cererilor rămase cu rezultat necunoscut (doar pentru cine poate scrie)
+  // dreptul de scriere (aceeași funcție ca în BD), contul curent (registrul local e separat pe cont) și reconcilierea cererilor rămase
+  //   (ecran r1 P1): stări acceptate EXPLICIT (decizieReconciliere); cheia iese doar la un rezultat dovedit; o încărcare neterminată
+  //   („rezervat”) se închide doar prin renunțarea ATOMICĂ din BD (butonul „Renunță”), nu prin ștergerea cheii
   useEffect(() => {
     const gd = genDrept.current
     const t = gd.nou()
-    setScriere('verific'); setInfo([])
-    poateScrie(client).then(async da => {
+    setScriere('verific'); setInfo([]); setUid(null)
+    Promise.all([poateScrie(client), utilizatorCurent(client)]).then(async ([da, id]) => {
       if (!gd.eCurent(t)) return
+      setUid(id)
       setScriere(da ? 'da' : 'nu')
-      if (!da) return
-      let reg
-      try { reg = registru(stocare ?? window.localStorage) } catch (_) { return }
+      if (!da || !id) return
+      const reg = registru(stocare ?? stocareLocala(), id)
       const note = []
       for (const c of reg.toate()) {
         const r = await intentie(client, c.cheie)
         if (!gd.eCurent(t)) return
-        if (r.eroare) continue   // nu s-a putut verifica: rămâne în registru pentru data viitoare (L05)
-        const s = r.data?.stare
-        if (s === 'aplicat') note.push(`„${c.descriere}”: s-a salvat.`)
-        else if (s === 'abandonat') note.push(`„${c.descriere}”: nu s-a încheiat — ${textMotiv(r.data.motiv)}`)
-        else if (s === 'rezervat') note.push(`„${c.descriere}”: nu s-a terminat (nimic salvat). Reia încărcarea dacă e nevoie.`)
-        else note.push(`„${c.descriere}”: nu a ajuns la server (nimic salvat).`)
-        reg.scoate(c.cheie)
+        const d = decizieReconciliere(c, r)
+        if (d.decizie === 'scoate') reg.scoate(c.cheie)
+        note.push({ cheie: c.cheie, text: d.text, renunta: d.decizie === 'renunta' })
       }
       if (note.length) setInfo(note)
     }).catch(() => { if (gd.eCurent(t)) setScriere('eroare') })
     return () => gd.invalideaza()
   }, [client, stocare, reload])
+
+  // renunțarea la o încărcare neterminată: atomic în BD; cheia iese doar la rezultatul dovedit (abandonat / aplicat)
+  const [renuntBusy, setRenuntBusy] = useState(null)
+  const renunta = async (cheie) => {
+    if (renuntBusy) return
+    const gd = genDrept.current, t = gd.nou()
+    setRenuntBusy(cheie)
+    const r = await abandoneaza(client, cheie)
+    if (!gd.eCurent(t)) return
+    setRenuntBusy(null)
+    const reg = registru(stocare ?? stocareLocala(), uid)
+    const x = r.data
+    if (!r.eroare && x && (x.stare === 'abandonat' || x.stare === 'aplicat')) {
+      reg.scoate(cheie)
+      setInfo(l => l.map(n => (n.cheie === cheie ? { cheie, renunta: false, text: x.stare === 'aplicat' ? 'Încărcarea se încheiase între timp: s-a salvat.' : 'Ai renunțat; nimic salvat. Poți relua încărcarea.' } : n)))
+      if (x.stare === 'aplicat') setReload(v => v + 1)
+    } else {
+      setInfo(l => l.map(n => (n.cheie === cheie ? { ...n, text: n.text + ' (renunțarea nu a putut fi confirmată acum: ' + (r.eroare?.mesaj || 'răspuns neașteptat') + ')' } : n)))
+    }
+  }
 
   const vizibile = useMemo(() => ordoneazaNdt(filtreazaNdt(rows, { text, stare })), [rows, text, stare])
   const nr = useMemo(() => ({
@@ -287,11 +306,16 @@ export function SectiuneNdt({ client = supabase, stocare }) {
       )}
       {info.length > 0 && (
         <div role="status" style={{ color: G.blue, fontSize: 12, marginBottom: 8 }}>
-          {info.map((x, i) => <div key={i}>{x}</div>)}
+          {info.map(x => (
+            <div key={x.cheie}>
+              {x.text}
+              {x.renunta && <button disabled={renuntBusy !== null} onClick={() => renunta(x.cheie)} style={{ ...btnMic(G.yellow), marginLeft: 6 }}>{renuntBusy === x.cheie ? 'Se renunță…' : 'Renunță'}</button>}
+            </div>
+          ))}
         </div>
       )}
       {formular && (
-        <CtcNdtFormular client={client} stocare={stocare} documentId={formular.documentId} onInchide={() => { setFormular(null); setReload(x => x + 1) }}
+        <CtcNdtFormular client={client} stocare={stocare} uid={uid} documentId={formular.documentId} onInchide={() => { setFormular(null); setReload(x => x + 1) }}
           onSalvat={() => { setFormular(null); setReload(x => x + 1) }} />
       )}
 
