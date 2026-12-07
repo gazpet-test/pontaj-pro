@@ -15,6 +15,7 @@
 //     nicio scriere întârziată nu-l mai poate atașa (fără dovadă rămâne: orfan inofensiv, nu legătură ruptă).
 // ════════════════════════════════════════════════════════════════
 import { MAX_BYTES, slugFisier, etichetaTronson } from './ctcUtil.js'
+import { esteExcel } from './ctcManometru.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 export const MAX_FISIERE_LIPITE = 20          // câte fișiere se pot lipi într-un document (o diagramă / un act vine în 2–5 bucăți)
@@ -400,7 +401,10 @@ export function verificaSelectie(fisiere) {
   const l = fisiere || []
   if (!l.length) return 'Alege cel puțin un fișier.'
   const rele = l.filter(f => !estePdf(f) && !esteImagine(f))
-  if (rele.length) return `Doar PDF sau imagini: ${rele.map(f => `„${f.name}”`).join(', ')} nu se pot încărca.`
+  if (rele.length) {
+    return `Doar PDF sau imagini: ${rele.map(f => `„${f.name}”`).join(', ')} nu se pot încărca.`
+      + (rele.some(esteExcel) ? ' Excel-ul manometrului se încarcă singur, cu „⬆ Încarcă” pe poziția de diagramă (din el se generează diagrama PDF).' : '')
+  }
   const goale = l.filter(f => !(f.size > 0))
   if (goale.length) return `Fișiere goale: ${goale.map(f => `„${f.name}”`).join(', ')}.`
   if (l.length > MAX_FISIERE_LIPITE) return `Ai ales ${l.length} fișiere; se pot lipi cel mult ${MAX_FISIERE_LIPITE} într-un document.`
@@ -426,6 +430,7 @@ export function numeDocumentLipit(fisiere) {
   return l.length > 1 ? `${baza} (+${l.length - 1} ${l.length === 2 ? 'fișier' : 'fișiere'}).pdf` : `${baza}.pdf`
 }
 
-// Fereastra de încărcare apare când omul are de ales ceva: mai multe fișiere (ordinea) SAU poziția are deja fișier (înlocuiești / adaugi pe alt tronson).
-// Un singur fișier pe o poziție goală = încărcare directă, ca până acum.
-export const ceriAlegere = (doc, fisiere) => (fisiere || []).length > 1 || !!doc?.fisier_path
+// Fereastra de încărcare apare când omul are de ales ceva: mai multe fișiere (ordinea) SAU poziția are deja fișier (înlocuiești / adaugi pe alt tronson)
+// SAU e Excel-ul manometrului (previzualizarea și avertismentele se văd ÎNAINTE de generarea diagramei). Un singur PDF / o imagine pe o poziție goală =
+// încărcare directă, ca până acum.
+export const ceriAlegere = (doc, fisiere) => (fisiere || []).length > 1 || !!doc?.fisier_path || (fisiere || []).some(esteExcel)
