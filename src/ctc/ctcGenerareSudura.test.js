@@ -143,6 +143,7 @@ describe('construiesteRanduri — din ERP în tabel, fără valori inventate', (
     expect(col.serii).toMatchObject({ goale: 3, total: 3, necitit: true })
     expect(col.serii.motiv).toContain('contul nu are drept de citire')
     expect(col.ndt.motiv).toContain('citirea a eșuat (timeout)')
+    expect(col.vt).toMatchObject({ goale: 3, necitit: true })   // VT e coloană și în tabel
     expect(col.sudori).toMatchObject({ goale: 2, necitit: false, motiv: null })   // lipsă reală în ERP, nu necitit
     expect(col.data.goale).toBe(1)
   })
@@ -168,6 +169,18 @@ describe('construiesteRanduri — din ERP în tabel, fără valori inventate', (
     const r = construiesteRanduri(f)
     expect(r.randuri[0].vt).toBe(null)
     expect(rezumatLipsuri('buletin_vt', r, f).note.join(' ')).toContain('rezultate VT contradictorii')
+    // tabelul de execuție are și el coloana VT: conflictul se spune și acolo, iar coloana apare în rezumat
+    const zt = rezumatLipsuri('tabel_sudura', r, f)
+    expect(zt.note.join(' ')).toContain('rezultate VT contradictorii')
+    expect(zt.coloane.find(c => c.cheie === 'vt')).toMatchObject({ goale: 3, total: 3 })
+  })
+  it('rezultate NDT contradictorii: în tabel „de verificat”, iar rezumatul tabelului o spune', () => {
+    const f = fixtura()
+    f.ndt.buletine.push({ id: 804, metoda: 'PA-UT', numar: '404', data_buletin: '2026-04-25', stare: 'confirmat' })
+    f.ndt.randuri.push({ buletin_id: 804, stare_cod: 'ok', tronson_nr: 3, nr: 1, sufix: '', refacuta: true, remediere: 1, rezultat: 'respins', data_inspectie: '2026-04-25' })
+    const r = construiesteRanduri(f)
+    expect(r.randuri[0].ndt).toBe('PA-UT: de verificat în arhiva NDT')
+    expect(rezumatLipsuri('tabel_sudura', r, f).note.join(' ')).toContain('1 suduri au rezultate NDT contradictorii')
   })
   it('rezumatul numără anulatele și rândurile NDT fără sudură; tronson gol = document gol', () => {
     const f = fixtura()

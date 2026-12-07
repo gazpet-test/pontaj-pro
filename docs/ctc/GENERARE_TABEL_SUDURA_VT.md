@@ -8,7 +8,9 @@ Lipsa semnăturii nu mai e motiv de „nu se poate genera”.
 
 ## Unde
 Cartea CTC → poziția din checklist (pe un tronson, nu probă / generală) a cărei denumire e „Tabel … sudur…” (nu centralizator / NDT) sau
-„Buletin … vizual…” / „Buletin … VT” → butonul **⚙ Din ERP** (doar pentru cine are scriere CTC pe carte: `fn_ctc_carte_drept(carte, true)`).
+„Buletin … vizual…” / „Buletin … VT” → butonul **⚙ Din ERP** (doar pentru cine are scriere CTC pe carte — `fn_ctc_carte_drept(carte, true)` — ȘI acces la
+proiectul cărții în Execuție — `fn_executie_proiect_permis(proiect, false)`, cerut de citirea sudurilor). Dreptul necunoscut (eroare) = butonul nu apare,
+iar ecranul spune că nu s-a putut verifica (cu „Reîncearcă”).
 
 ## Pașii ferestrei
 1. **Tronsonul din Execuție**: propus după eticheta poziției (cod identic sau același număr pe exact un tronson), ales explicit din listă; altfel îl alege omul.
@@ -38,8 +40,9 @@ Cartea CTC → poziția din checklist (pe un tronson, nu probă / generală) a c
   apare „📝 ciornă din ERP, nesemnată”. Nimic din document nu spune cum a fost produs; rubricile de semnătură sunt goale.
 * Se scrie doar pe sursa veche „upload”, pe o poziție fără fișier sau peste propria ciornă generată. Un document încărcat de om, o poziție verificată / N/A
   sau legată de registru / buletin / probă = refuz cu motiv (se scoate întâi explicit).
-* Ordinea: încărcarea fișierului nou (cale unică) → rândul cu CAS pe starea citită (status + calea fișierului; 0 rânduri = conflict, fișierul nou se scoate)
-  → abia apoi se scoate ciorna veche. Rezultat necunoscut (rețea / 5xx) = nimic șters, ecranul recitește cartea.
+* Ordinea: încărcarea fișierului nou (cale unică) → fereastra încă deschisă și pe aceeași cerere (altfel fișierul nou se scoate, nimic scris) → rândul cu
+  CAS pe starea citită (status + calea fișierului; 0 rânduri = conflict, fișierul nou se scoate) → abia apoi se scoate ciorna veche. Refuz cert = răspuns
+  HTTP 4xx (fără 408), după status-ul răspunsului; rețea / 5xx / 408 / fără status = rezultat necunoscut: nimic șters, ecranul recitește cartea.
 * După semnare, exemplarul scanat se încarcă peste ciornă cu „⬆ Înlocuiește” (ciorna proprie se șterge din arhivă, ca la orice înlocuire).
 
 ## Limite (fără schemă nouă)

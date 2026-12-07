@@ -3,7 +3,7 @@
 // RPC-urile de listă se citesc pe pagini până la pagina goală; ciorna: CAS pe starea citită, fișierul nou scos la conflict / refuz cert,
 // nimic șters la rezultat necunoscut, ciorna veche scoasă DOAR după rândul confirmat, documentul unui om nu se atinge.
 import { describe, it, expect } from 'vitest'
-import { dreptGenerare, citesteFotografie, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
+import { dreptGenerare, citesteFotografie, ataseazaCiorna, esecCert } from './ctcGenerareSuduraDb.js'
 import { caleCiorna } from './ctcGenerareSudura.js'
 
 function clientFals({ rpc = {}, tabele = {}, update = null, upload = null } = {}) {
@@ -20,7 +20,8 @@ function clientFals({ rpc = {}, tabele = {}, update = null, upload = null } = {}
       limit: (n) => { lim = n; return q },
       update: (p) => { patch = p; return q },
       then: (a, b) => {
-        if (patch) { jurnal.update.push({ tabel, patch, filtre: f }); return Promise.resolve(update ? update(patch, f) : { data: [{ id: 1, ...patch }], error: null }).then(a, b) }
+        // forma reală a răspunsului supabase-js: { data, error, status } — status-ul HTTP e pe răspuns, NU în eroare
+        if (patch) { jurnal.update.push({ tabel, patch, filtre: f }); return Promise.resolve(update ? update(patch, f) : { data: [{ id: 1, ...patch }], error: null, status: 200 }).then(a, b) }
         jurnal.citiri.push({ tabel, filtre: f })
         const potriveste = (r) => f.every(([c, op, v]) => (op === 'eq' ? r[c] === v : op === 'gt' ? r[c] > v : op === 'in' ? v.includes(r[c]) : r[c] === v))
         let d = (tabele[tabel] || []).filter(potriveste).sort((x, y) => x.id - y.id)
@@ -47,14 +48,24 @@ const pagini = (randuri, cheie) => (args) => {
 }
 
 describe('dreptGenerare', () => {
-  it('true / false doar din răspunsul serverului; eroare sau alt răspuns = null (necunoscut)', async () => {
-    expect(await dreptGenerare(clientFals({ rpc: { fn_ctc_carte_drept: () => ({ data: true, error: null }) } }), 2)).toBe(true)
-    expect(await dreptGenerare(clientFals({ rpc: { fn_ctc_carte_drept: () => ({ data: false, error: null }) } }), 2)).toBe(false)
-    expect(await dreptGenerare(clientFals({ rpc: { fn_ctc_carte_drept: () => ({ data: null, error: { message: 'x' } }) } }), 2)).toBe(null)
-    expect(await dreptGenerare(clientFals({ rpc: { fn_ctc_carte_drept: () => ({ data: 'da', error: null }) } }), 2)).toBe(null)
-    const c = clientFals({ rpc: { fn_ctc_carte_drept: () => ({ data: true, error: null }) } })
-    await dreptGenerare(c, 2)
-    expect(c.jurnal.rpc[0]).toEqual(['fn_ctc_carte_drept', { p_carte: 2, p_scriere: true }])
+  const cu = (carte, proiect) => clientFals({ rpc: { fn_ctc_carte_drept: () => carte, fn_executie_proiect_permis: () => proiect } })
+  const DA = { data: true, error: null }, NU = { data: false, error: null }, ERR = { data: null, error: { message: 'x' } }
+  it('true doar cu scriere CTC pe carte ȘI acces la proiect; oricare „nu” = false; eroare / alt răspuns / proiect lipsă = null', async () => {
+    expect(await dreptGenerare(cu(DA, DA), 2, 5)).toBe(true)
+    expect(await dreptGenerare(cu(NU, DA), 2, 5)).toBe(false)
+    expect(await dreptGenerare(cu(DA, NU), 2, 5)).toBe(false)   // editor CTC fără acces în Execuție: citirea sudurilor ar pica
+    expect(await dreptGenerare(cu(ERR, NU), 2, 5)).toBe(false)
+    expect(await dreptGenerare(cu(ERR, DA), 2, 5)).toBe(null)
+    expect(await dreptGenerare(cu(DA, ERR), 2, 5)).toBe(null)
+    expect(await dreptGenerare(cu({ data: 'da', error: null }, DA), 2, 5)).toBe(null)
+    expect(await dreptGenerare(cu(DA, DA), 2, null)).toBe(null)
+    const c = cu(DA, DA)
+    await dreptGenerare(c, 2, 5)
+    expect(c.jurnal.rpc).toEqual([['fn_ctc_carte_drept', { p_carte: 2, p_scriere: true }], ['fn_executie_proiect_permis', { p_proiect: 5, p_scriere: false }]])
+  })
+  it('esecCert: doar HTTP 4xx (fără 408); rețea, 5xx și status lipsă = necunoscut', () => {
+    for (const s of [400, 403, 404, 409, 422]) expect(esecCert(s)).toBe(true)
+    for (const s of [0, undefined, null, 408, 500, 503, 504]) expect(esecCert(s)).toBe(false)
   })
 })
 
@@ -136,20 +147,37 @@ describe('ataseazaCiorna', () => {
     expect(r.inlocuit).toBe(true)
   })
   it('conflict (0 rânduri: altă sesiune a schimbat poziția): fișierul NOU se scoate, ciorna veche rămâne', async () => {
-    const c = clientFals({ update: () => ({ data: [], error: null }) })
+    const c = clientFals({ update: () => ({ data: [], error: null, status: 200 }) })
     await expect(ataseazaCiorna(c, arg(cuCiorna))).rejects.toMatchObject({ conflict: true })
     expect(c.jurnal.remove).toEqual(['carte-2/generat/55_tabel_sudura_nou.pdf'])
   })
-  it('refuz cert (4xx): fișierul nou se scoate; rezultat necunoscut (rețea / 5xx): NIMIC șters', async () => {
-    let c = clientFals({ update: () => ({ data: null, error: { code: '42501', message: 'rls', status: 403 } }) })
-    await expect(ataseazaCiorna(c, arg(cuCiorna))).rejects.toThrow('refuzată')
+  it('refuz cert (HTTP 4xx pe răspuns, cu sau fără cod): fișierul nou se scoate', async () => {
+    for (const r of [{ data: null, error: { code: '42501', message: 'rls' }, status: 403 }, { data: null, error: { message: 'fără cod' }, status: 403 },
+      { data: null, error: { code: '23514', message: 'check' }, status: 400 }]) {
+      const c = clientFals({ update: () => r })
+      await expect(ataseazaCiorna(c, arg(cuCiorna))).rejects.toThrow('refuzată')
+      expect(c.jurnal.remove).toEqual(['carte-2/generat/55_tabel_sudura_nou.pdf'])
+    }
+  })
+  it('rezultat necunoscut (rețea, 5xx — inclusiv PGRST003 cu 504 —, 408, status lipsă, excepție): NIMIC șters', async () => {
+    const cazuri = [() => ({ data: null, error: { message: 'Failed to fetch' }, status: 0 }), () => ({ data: null, error: { code: 'PGRST003', message: 'timeout' }, status: 504 }),
+      () => ({ data: null, error: { message: 'gateway' }, status: 503 }), () => ({ data: null, error: { message: 'x' }, status: 408 }),
+      () => ({ data: null, error: { code: '42501', message: 'fără status' } }), () => { throw new Error('rețea') }]
+    for (const u of cazuri) {
+      const c = clientFals({ update: u })
+      await expect(ataseazaCiorna(c, arg(cuCiorna))).rejects.toMatchObject({ necunoscut: true })
+      expect(c.jurnal.remove).toEqual([])
+    }
+  })
+  it('fereastra închisă / altă cerere după încărcare: fișierul nou se scoate, rândul NU se scrie', async () => {
+    let valid = true
+    const c = clientFals({ upload: (cale) => { valid = false; return { data: { path: cale }, error: null } } })
+    await expect(ataseazaCiorna(c, { ...arg(cuCiorna), esteValid: () => valid })).rejects.toMatchObject({ abandonat: true })
+    expect(c.jurnal.update).toEqual([])
     expect(c.jurnal.remove).toEqual(['carte-2/generat/55_tabel_sudura_nou.pdf'])
-    c = clientFals({ update: () => ({ data: null, error: { message: 'Failed to fetch' } }) })
-    await expect(ataseazaCiorna(c, arg(cuCiorna))).rejects.toMatchObject({ necunoscut: true })
-    expect(c.jurnal.remove).toEqual([])
-    c = clientFals({ update: () => ({ data: null, error: { message: 'gateway', status: 503 } }) })
-    await expect(ataseazaCiorna(c, arg(cuCiorna))).rejects.toMatchObject({ necunoscut: true })
-    expect(c.jurnal.remove).toEqual([])
+    const c2 = clientFals()
+    await expect(ataseazaCiorna(c2, { ...arg(gol), esteValid: () => false })).rejects.toMatchObject({ abandonat: true })
+    expect(c2.jurnal.upload).toEqual([])
   })
   it('încărcarea picată: nimic scris pe poziție', async () => {
     const c = clientFals({ upload: () => ({ data: null, error: { message: 'quota' } }) })

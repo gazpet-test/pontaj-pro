@@ -242,13 +242,20 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     setPozTemplate(poz); setTemplateEroare(pozEroare)
   }, [carteId])   // showToast stabil; nu în deps
   useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
-  // „⚙ Din ERP” doar pentru cine poate scrie în cartea CTC (fn_ctc_carte_drept(carte, true)); null = necunoscut → butonul nu apare (L18: nu „da” din eroare)
-  const [poateGenera, setPoateGenera] = useState(null)
+  // „⚙ Din ERP” doar pentru cine poate scrie în cartea CTC (fn_ctc_carte_drept(carte, true)) ȘI are acces la proiectul cărții în Execuție (citirea sudurilor
+  // îl cere); null = necunoscut → butonul nu apare și ecranul spune de ce (L18: nu „da” din eroare, dar nici tăcere); 'incarc' = încă se verifică
+  const [poateGenera, setPoateGenera] = useState('incarc')
+  const [reverificaDrept, setReverificaDrept] = useState(0)
+  const proiectCarte = carte ? (carte.proiect_id ?? 'fara') : null
   useEffect(() => {
+    if (proiectCarte == null) return undefined   // cartea încă se citește
+    if (proiectCarte === 'fara') { setPoateGenera(false); return undefined }   // fără proiect în Execuție nu există suduri de citit
     let viu = true
-    dreptGenerare(supabase, carteId).then(d => { if (viu) setPoateGenera(d) })
+    setPoateGenera('incarc')
+    dreptGenerare(supabase, carteId, proiectCarte).then(d => { if (viu) setPoateGenera(d) })
     return () => { viu = false }
-  }, [carteId])
+  }, [carteId, proiectCarte, reverificaDrept])
+  const areGenerabile = useMemo(() => docs.some(d => tipGenerare(d)), [docs])
 
   const inlocuieste = (row) => setDocs(prev => prev.map(d => (d.id === row.id ? row : d)))
   const cuBusy = async (id, fn) => {
@@ -450,6 +457,12 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       {dubluri.length > 0 && (
         <div style={{ background: G.red + '14', border: `1px solid ${G.red}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5, color: G.red }}>
           ⚠ <b>{dubluri.length}</b> poziții din template apar de mai multe ori în checklist (aceeași poziție pe aceeași unitate — rânduri vechi, dinainte ca baza să le refuze). Șterge rândurile în plus:{dubluri.slice(0, 5).map(d => `„${d.randuri[0].denumire_document}”${d.randuri[0].tronson ? ' · ' + etichetaTronson(d.randuri[0].tronson) : ''} (×${d.randuri.length})`).join('; ')}{dubluri.length > 5 ? '; …' : ''}
+        </div>
+      )}
+      {poateGenera === null && areGenerabile && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5 }}>
+          <span style={{ color: G.yellow, flex: 1 }}>⚠ Dreptul de a genera tabelul de sudură / buletinul VT din ERP (scrierea în carte + accesul la proiect) nu s-a putut verifica: butoanele „⚙ Din ERP” nu apar.</span>
+          <button onClick={() => setReverificaDrept(x => x + 1)} style={btnMic(G.muted)}>↻ Reîncearcă</button>
         </div>
       )}
       {templateEroare && (

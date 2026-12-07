@@ -22,20 +22,23 @@ export default function CtcGenerareSudura({ carte, doc, tip, profile, onClose, o
   const [eroare, setEroare] = useState(null)
   const gen = useRef(0)
   const viu = useRef(true)
-  useEffect(() => () => { viu.current = false; gen.current++ }, [])
+  // setup-ul repune `viu` (StrictMode montează → demontează → montează): altfel a doua montare ar ignora toate citirile
+  useEffect(() => { viu.current = true; return () => { viu.current = false; gen.current++ } }, [])
 
   // 1. dreptul + tronsoanele proiectului (o dată)
   useEffect(() => {
     if (carte?.proiect_id == null) { setBaza({ stare: 'eroare', mesaj: 'Cartea nu e legată de un proiect din Execuție: sudurile nu se pot citi din ERP.' }); return }
+    let activ = true   // efectul curent (StrictMode / schimbarea cărții): doar ultimul publică
     ;(async () => {
       try {
-        const [drept, tronsoane] = await Promise.all([dreptGenerare(supabase, carte.id), tronsoaneProiect(supabase, carte.proiect_id)])
-        if (!viu.current) return
+        const [drept, tronsoane] = await Promise.all([dreptGenerare(supabase, carte.id, carte.proiect_id), tronsoaneProiect(supabase, carte.proiect_id)])
+        if (!activ || !viu.current) return
         const propunere = propuneTronson(doc.tronson, tronsoane)
         setBaza({ stare: 'gata', drept, tronsoane, propunere })
         if (propunere.tronson) setTronsonId(propunere.tronson.id)
-      } catch (e) { if (viu.current) setBaza({ stare: 'eroare', mesaj: 'Tronsoanele proiectului nu s-au putut citi: ' + (e?.message || e) }) }
+      } catch (e) { if (activ && viu.current) setBaza({ stare: 'eroare', mesaj: 'Tronsoanele proiectului nu s-au putut citi: ' + (e?.message || e) }) }
     })()
+    return () => { activ = false }
   }, [carte?.id, carte?.proiect_id, doc.tronson])
 
   // 2. citirea datelor ERP pe tronsonul ales (token de generație: o citire veche terminată după una nouă nu mai atinge ecranul)
@@ -59,21 +62,24 @@ export default function CtcGenerareSudura({ carte, doc, tip, profile, onClose, o
   const titlu = TIPURI_GENERARE[tip].titlu
 
   // motivul pentru care butonul e oprit (unul singur, cel mai important); null = se poate genera
-  const oprit = baza.stare !== 'gata' ? 'se încarcă' : baza.drept === null ? 'Dreptul de scriere în cartea CTC nu s-a putut verifica: reîncearcă.'
-    : baza.drept !== true ? 'Nu ai drept de editare în cartea CTC.' : !dec.permis ? dec.motiv : !tronson ? 'Alege tronsonul din Execuție.'
+  const oprit = baza.stare !== 'gata' ? 'se încarcă' : baza.drept === null ? 'Dreptul de scriere în cartea CTC / accesul la proiect nu s-a putut verifica: reîncearcă.'
+    : baza.drept !== true ? 'Nu ai drept de editare în cartea CTC sau acces la proiectul ei în Execuție.' : !dec.permis ? dec.motiv : !tronson ? 'Alege tronsonul din Execuție.'
       : foto.stare !== 'gata' || foto.tronsonId !== tronson.id ? 'Datele tronsonului nu sunt încă citite.' : rezumat.gol ? 'Tronsonul nu are nicio sudură în ERP: documentul ar fi gol.' : null
 
   const genereaza = async () => {
     if (oprit || lucru) return
     const g = gen.current, f = foto.f, tr = tronson, randuri = rez.randuri
+    // cererea e validă cât timp fereastra e deschisă și nu s-a ales alt tronson; verificată și după încărcare, înaintea scrierii rândului (L24)
+    const esteValid = () => viu.current && g === gen.current
     setLucru('genereaza'); setEroare(null)
     try {
       const { blob, pagini } = await genereazaPdf({ tip, antet: antetDocument(carte, tr), randuri, situatie: dataSituatie(f.citit_la) })
-      if (g !== gen.current || !viu.current) return   // alt tronson ales între timp: nu se atașează nimic
-      const r = await ataseazaCiorna(supabase, { carteId: carte.id, doc, tip, tronsonCod: tr.cod, blob, nrPagini: pagini, profileId: profile?.id, unic: unicNou() })
-      onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })
+      if (!esteValid()) return   // alt tronson ales / fereastra închisă: nu se atașează nimic
+      const r = await ataseazaCiorna(supabase, { carteId: carte.id, doc, tip, tronsonCod: tr.cod, blob, nrPagini: pagini, profileId: profile?.id, unic: unicNou(), esteValid })
+      if (viu.current) onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })
     } catch (e) {
-      if (viu.current) setEroare(e?.message || String(e))
+      if (!viu.current) return   // fereastra închisă: niciun callback al ferestrei vechi
+      setEroare(e?.message || String(e))
       if (e?.necunoscut || e?.conflict) onAtasat?.(null, { reincarca: true, mesaj: e.message })
     } finally { if (viu.current) setLucru(null) }
   }

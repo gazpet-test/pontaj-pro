@@ -7,7 +7,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const fals = vi.hoisted(() => ({ rpc: [], tabele: {}, drept: true, update: [], upload: [] }))
+const fals = vi.hoisted(() => ({ rpc: [], tabele: {}, drept: true, proiect: true, update: [], upload: [], remove: [], laUpload: null }))
 vi.mock('../lib/supabase.js', () => {
   const from = (tabel) => {
     const f = []
@@ -21,7 +21,7 @@ vi.mock('../lib/supabase.js', () => {
       limit: (n) => { lim = n; return q },
       update: (p) => { patch = p; return q },
       then: (a, b) => {
-        if (patch) { fals.update.push({ tabel, patch }); return Promise.resolve({ data: [{ id: 55, ...patch }], error: null }).then(a, b) }
+        if (patch) { fals.update.push({ tabel, patch }); return Promise.resolve({ data: [{ id: 55, ...patch }], error: null, status: 200 }).then(a, b) }
         let d = (fals.tabele[tabel] || []).filter(r => f.every(p => p(r)))
         if (lim != null) d = d.slice(0, lim)
         return Promise.resolve({ data: d, error: null }).then(a, b)
@@ -35,12 +35,16 @@ vi.mock('../lib/supabase.js', () => {
     rpc: async (nume, args) => {
       fals.rpc.push([nume, args])
       if (nume === 'fn_ctc_carte_drept') return fals.drept === 'eroare' ? { data: null, error: { message: 'Failed to fetch' } } : { data: fals.drept, error: null }
+      if (nume === 'fn_executie_proiect_permis') return { data: fals.proiect, error: null }
       if (nume === 'fn_ctc_sudori_propune') return pagina(fals.tabele.suduri || [], 'sudura_id')(args)
       if (nume === 'fn_ctc_sudori_verificare') return { data: [], error: null }
       if (nume === 'fn_izo_citire' || nume === 'fn_sud_drept') return { data: false, error: null }
       return { data: null, error: { message: 'neașteptat: ' + nume } }
     },
-    storage: { from: () => ({ upload: async (c) => { fals.upload.push(c); return { data: {}, error: null } }, remove: async () => ({ data: [], error: null }) }) },
+    storage: { from: () => ({
+      upload: async (c) => { fals.upload.push(c); if (fals.laUpload) await fals.laUpload(); return { data: {}, error: null } },
+      remove: async (l) => { fals.remove.push(...l); return { data: [], error: null } },
+    }) },
   } }
 })
 import CtcGenerareSudura from './CtcGenerareSudura.jsx'
@@ -67,16 +71,18 @@ async function monteaza(element) {
   const asteapta = async () => { await act(async () => { for (let i = 0; i < 120; i++) await Promise.resolve() }) }
   await act(async () => { root.render(element) })
   await asteapta()
-  curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
+  let montat = true
+  const demonteaza = () => { if (montat) { montat = false; act(() => root.unmount()) } }
+  curata.push(() => { demonteaza(); Object.assign(globalThis, vechi) })
   const buton = text => [...d.querySelectorAll('button')].find(x => x.textContent.includes(text))
   const apasa = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
-  return { d, buton, apasa, text: () => d.body.textContent }
+  return { d, buton, apasa, asteapta, demonteaza, act, text: () => d.body.textContent }
 }
 
 const CARTE = { id: 2, proiect_id: 5, denumire_obiectiv: 'Conductă test', beneficiar_nume: null, numar_contract: null }
 const DOC = { id: 55, carte_id: 2, tronson: 'T3', denumire_document: 'Tabel de execuție a sudurilor', sursa: 'upload', fisier_bucket: 'ctc-documente', referinta_id: null, status: 'lipsa', fisier_path: null }
-const pregateste = (drept = true) => {
-  fals.rpc = []; fals.update = []; fals.upload = []; fals.drept = drept
+const pregateste = (drept = true, proiect = true) => {
+  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = drept; fals.proiect = proiect; fals.laUpload = null
   fals.tabele = {
     executie_tronsoane: [{ id: 6, cod: 'T2', proiect_id: 5 }, { id: 7, cod: 'T3', proiect_id: 5 }],
     suduri: [{ sudura_id: 101, tronson_id: 7, nr: 1, sufix: '', stare_sudura: 'aprobata', data_sudura: null, poanson_brut: 'AB1' },
@@ -97,6 +103,37 @@ dom('CtcGenerareSudura — poarta de drept și generarea', () => {
     expect(pdf).not.toHaveBeenCalled()
     expect(fals.upload).toEqual([])
     expect(fals.rpc[0]).toEqual(['fn_ctc_carte_drept', { p_carte: 2, p_scriere: true }])
+  })
+  it(numeDom('editor CTC fără acces la proiect în Execuție: butonul e oprit (citirea sudurilor ar fi refuzată)'), async () => {
+    pregateste(true, false)
+    const m = await monteaza(<CtcGenerareSudura carte={CARTE} doc={DOC} tip="tabel_sudura" onClose={() => {}} genereazaPdf={vi.fn()} />)
+    expect(m.text()).toContain('acces la proiectul ei în Execuție')
+    expect(m.buton('Generează ciorna').disabled).toBe(true)
+    expect(fals.rpc).toContainEqual(['fn_executie_proiect_permis', { p_proiect: 5, p_scriere: false }])
+  })
+  it(numeDom('sub React.StrictMode (montare → demontare → montare) fereastra se încarcă normal'), async () => {
+    pregateste(true)
+    const m = await monteaza(<React.StrictMode><CtcGenerareSudura carte={CARTE} doc={DOC} tip="tabel_sudura" onClose={() => {}} genereazaPdf={vi.fn()} /></React.StrictMode>)
+    expect(m.text()).toContain('2 suduri în document')
+    expect(m.buton('Generează ciorna').disabled).toBe(false)
+  })
+  it(numeDom('fereastra închisă în timpul încărcării: fișierul nou se scoate, rândul NU se scrie, niciun callback'), async () => {
+    pregateste(true)
+    let elibereaza
+    fals.laUpload = () => new Promise(r => { elibereaza = r })
+    const atasat = vi.fn()
+    const m = await monteaza(<CtcGenerareSudura carte={CARTE} doc={DOC} tip="tabel_sudura" onClose={() => {}} onAtasat={atasat} genereazaPdf={async () => ({ blob: { size: 1 }, pagini: 1 })} />)
+    const b = m.buton('Generează ciorna')
+    await m.act(async () => { b.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+    await m.asteapta()
+    expect(fals.upload.length).toBe(1)
+    m.demonteaza()
+    elibereaza()
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    await new Promise(r => setTimeout(r, 0))
+    expect(fals.update).toEqual([])
+    expect(fals.remove).toEqual(fals.upload)
+    expect(atasat).not.toHaveBeenCalled()
   })
   it(numeDom('dreptul care nu se poate verifica = oprit, cu mesajul „nu s-a putut verifica” (nu „nu ai drept”)'), async () => {
     pregateste('eroare')

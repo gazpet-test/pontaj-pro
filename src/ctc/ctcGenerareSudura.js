@@ -175,13 +175,14 @@ export function construiesteRanduri(f) {
     const p = e0?.procedura_id != null ? proceduri.get(e0.procedura_id) : null
     const wps = p ? `${txt(p.tip).toUpperCase()} ${txt(p.numar)}${areText(p.revizie) ? ' rev. ' + txt(p.revizie) : ''}` : null
     // NDT pe metode (fără VT) + VT separat
-    let ndtText = null, vt = null, vtStare = null, remNdt = []
+    let ndtText = null, vt = null, vtStare = null, remNdt = [], ndtConflict = false
     if (ndt && cheie) {
       const st = ndt.stare.suduri[cheie]
       if (st) {
         folositeNdt.add(cheie)
         const m = Object.keys(st.metode).filter(x => x !== 'VT').sort()
         ndtText = m.map(x => textMetoda(x, st.metode[x])).filter(Boolean).join('; ') || null
+        ndtConflict = m.some(x => st.metode[x].stare === 'conflict')
         const sv = st.metode.VT
         if (sv && sv.stare !== 'lipsa') { vtStare = sv.stare; vt = sv.stare === 'conflict' || !sv.valabil ? null : { rezultat: ETICHETA_REZULTAT[sv.stare] || sv.stare, buletin: etichetaBuletin(sv.valabil) } }
         for (const x of Object.values(st.metode)) for (const r of x.istoric || []) if (r._remediere > 0) remNdt.push(r._remediere)
@@ -193,7 +194,7 @@ export function construiesteRanduri(f) {
     if (d && Number(d.remediere) > 0 && !rem.has(Number(d.remediere))) rem.set(Number(d.remediere), null)
     for (const r of remNdt) if (!rem.has(r)) rem.set(r, null)
     const remedieri = rem.size ? [...rem.entries()].sort((a, b) => a[0] - b[0]).map(([r, dt]) => etichetaExecutie(r) + (dt ? ` (${dt})` : '')).join(', ') : null
-    return { sudura_id: s.sudura_id, nr: s.nr, sufix: s.sufix || '', indicativ, serii, dimensiune, data, sudori, poanson, wps, ndt: ndtText, vt, vtStare, remedieri,
+    return { sudura_id: s.sudura_id, nr: s.nr, sufix: s.sufix || '', indicativ, serii, dimensiune, data, sudori, poanson, wps, ndt: ndtText, ndtConflict, vt, vtStare, remedieri,
       areExecutie: !!e0 }
   })
   // rândurile NDT ale tronsonului care nu au sudura în ERP (cheie fără sudură vie): numărate, nu ascunse
@@ -210,7 +211,7 @@ export function construiesteRanduri(f) {
 export const COLOANE = {
   tabel_sudura: [
     ['serii', 'Serii țevi'], ['dimensiune', 'Diametru / grosime'], ['data', 'Data execuției'], ['sudori', 'Sudor'], ['poanson', 'Poanson'],
-    ['wps', 'Procedura WPS'], ['ndt', 'Rezultat NDT / buletin'],
+    ['wps', 'Procedura WPS'], ['vt', 'Examinare vizuală (VT)'], ['ndt', 'Rezultat NDT / buletin'],
   ],
   buletin_vt: [['data', 'Data execuției'], ['vt', 'Rezultat VT']],
 }
@@ -240,7 +241,10 @@ export function rezumatLipsuri(tip, rez, f) {
   if (rez.ndtIgnorate) note.push(`${rez.ndtIgnorate} rânduri NDT nu s-au putut evalua.`)
   if (rez.izoNegasite) note.push(`${rez.izoNegasite} țevi / bucăți legate de suduri nu s-au găsit (șterse sau fără drept de citire): seria / dimensiunea lor rămâne goală.`)
   const conflicteVt = rez.randuri.filter(r => r.vtStare === 'conflict').length
-  if (tip === 'buletin_vt' && conflicteVt) note.push(`${conflicteVt} suduri au rezultate VT contradictorii în arhivă: rubrica rămâne goală, de completat de CTC.`)
+  // VT e în ambele documente (coloană în tabel, rubrică în buletin): conflictul se spune la amândouă
+  if (conflicteVt) note.push(`${conflicteVt} suduri au rezultate VT contradictorii în arhivă: rubrica rămâne goală, de completat de CTC.`)
+  const conflicteNdt = rez.randuri.filter(r => r.ndtConflict).length
+  if (tip === 'tabel_sudura' && conflicteNdt) note.push(`${conflicteNdt} suduri au rezultate NDT contradictorii în arhivă: în tabel apar „de verificat în arhiva NDT”.`)
   const faraExecutie = rez.randuri.filter(r => !r.areExecutie).length
   if (tip === 'tabel_sudura' && faraExecutie) note.push(`${faraExecutie} suduri nu au execuția înregistrată în CTC (data, sudorul și procedura vin doar din Izometrie, dacă există).`)
   return { total, coloane, note, gol: total === 0 }

@@ -2,7 +2,8 @@
 // ctcGenerareSuduraDb.js — citirea datelor din ERP pentru „Tabel de execuție a sudurilor” / „Buletin VT” pe (carte, tronson) și atașarea ciornei pe poziție.
 // Clientul Supabase se primește ca argument (testabil cu un client fals). DOAR CITIRI pe Izometrie / arhiva NDT / CTC S9a; singura scriere = ciorna PDF
 // pe poziția cărții (bucket ctc-documente + rândul ctc_documente_carte, aceleași politici ca încărcarea manuală). Fără schemă nouă.
-//   * dreptul: fn_ctc_carte_drept(carte, true) — scrierea CTC pe carte (aceeași definiție ca restul cărții, L19); eroare = necunoscut, nu „nu” (L18);
+//   * dreptul: fn_ctc_carte_drept(carte, true) — scrierea CTC pe carte (aceeași definiție ca restul cărții, L19) + fn_executie_proiect_permis(proiect, false)
+//     (cerut de citirea sudurilor); eroare = necunoscut, nu „nu” (L18);
 //   * sursele OBLIGATORII (sudurile + execuțiile cărții, RPC-urile S9a) → o eroare oprește generarea; cele OPȚIONALE (Izometria: serii / dimensiuni;
 //     arhiva NDT) → { stare: 'ok' | 'fara_drept' | 'eroare' }: necitit ≠ gol, rezumatul o spune;
 //   * L23: tabelele pe keyset (id) până la pagina goală, RPC-urile de listă pe pagini (keyset pe cheia completă), id-urile în .in() pe bucăți.
@@ -43,13 +44,27 @@ async function toatePaginile(sb, nume, args, chei, parametri, limita = 500) {
   }
 }
 
-// Dreptul de a genera = scrierea CTC pe carte. true / false; eroare / alt răspuns → null (necunoscut: butonul rămâne oprit, cu mesaj).
-export async function dreptGenerare(sb, carteId) {
-  try {
-    const { data, error } = await sb.rpc('fn_ctc_carte_drept', { p_carte: carteId, p_scriere: true })
-    if (error) return null
-    return data === true ? true : data === false ? false : null
-  } catch (_) { return null }
+// Dreptul de a genera = scrierea CTC pe carte (fn_ctc_carte_drept(carte, true)) ȘI accesul la proiectul cărții în Execuție (fn_executie_proiect_permis(proiect,
+// false) — RPC-urile S9a care citesc sudurile îl cer; fără el citirea ar pica). true doar dacă ambele sunt true; oricare false → false; altfel (eroare / alt
+// răspuns / proiect lipsă) → null (necunoscut: butonul rămâne oprit, cu mesaj). Serverul rămâne poarta reală (RLS + RPC-uri).
+const boolSauNull = async (p) => {
+  try { const { data, error } = await p; return error ? null : data === true ? true : data === false ? false : null } catch (_) { return null }
+}
+export async function dreptGenerare(sb, carteId, proiectId) {
+  if (proiectId == null) return null
+  const [carte, proiect] = await Promise.all([
+    boolSauNull(sb.rpc('fn_ctc_carte_drept', { p_carte: carteId, p_scriere: true })),
+    boolSauNull(sb.rpc('fn_executie_proiect_permis', { p_proiect: proiectId, p_scriere: false })),
+  ])
+  if (carte === false || proiect === false) return false
+  return carte === true && proiect === true ? true : null
+}
+
+// Rezultatul unei scrieri eșuate (L05): CERT doar la un răspuns HTTP 4xx al serverului (status-ul răspunsului Supabase, nu un câmp din eroare; 408 =
+// timeout → necunoscut). Rețea (status 0 / lipsă), 5xx (inclusiv PGRST003 cu 504) = NECUNOSCUT: serverul poate să fi scris.
+export function esecCert(status) {
+  const s = Number(status)
+  return Number.isInteger(s) && s >= 400 && s < 500 && s !== 408
 }
 
 export async function tronsoaneProiect(sb, proiectId) {
@@ -124,12 +139,19 @@ export async function citesteFotografie(sb, { carte, tronson, acum = Date.now() 
  * (doar ea: o ciornă generată, niciodată un document încărcat de om). Rezultat necunoscut la pasul 2 (rețea / 5xx) = nu se șterge nimic (`necunoscut`).
  * @returns {Promise<{row, inlocuit:boolean, avertisment?:string}>}
  */
-export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, nrPagini, profileId, unic, acum = new Date() }) {
+// `esteValid()` (opțional) = fereastra care a cerut atașarea e încă deschisă și pe aceeași cerere (L24): verificat după încărcare, ÎNAINTEA scrierii rândului;
+// invalid = fișierul nou se scoate și nimic nu se scrie pe poziție (`abandonat`).
+export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, nrPagini, profileId, unic, acum = new Date(), esteValid = () => true }) {
   const dec = decizieCiorna(doc, carteId)
   if (!dec.permis) throw new Error(dec.motiv)
+  if (!esteValid()) { const e = new Error('Generarea a fost abandonată (fereastra s-a închis): nu s-a scris nimic.'); e.abandonat = true; throw e }
   const cale = caleCiorna(carteId, doc.id, tip, unic)
   const up = await sb.storage.from(BUCKET_CTC).upload(cale, blob, { contentType: 'application/pdf', upsert: false })
   if (up.error) throw new Error('Încărcarea ciornei: ' + mesaj(up.error))
+  if (!esteValid()) {
+    await sb.storage.from(BUCKET_CTC).remove([cale]).catch(() => {})
+    const e = new Error('Generarea a fost abandonată (fereastra s-a închis): nu s-a scris nimic pe poziție.'); e.abandonat = true; throw e
+  }
   let q = sb.from('ctc_documente_carte').update({
     sursa: 'upload', fisier_bucket: BUCKET_CTC, fisier_path: cale, fisier_nume: numeCiorna(tip, tronsonCod), fisier_size_bytes: blob.size ?? null,
     cfd_id: null, nr_pagini: Number.isInteger(nrPagini) && nrPagini > 0 ? nrPagini : null,
@@ -137,11 +159,9 @@ export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, 
   }).eq('id', doc.id).eq('carte_id', carteId).eq('sursa', 'upload').eq('status', doc.status)
   q = doc.fisier_path ? q.eq('fisier_path', doc.fisier_path) : q.is('fisier_path', null)
   let res
-  try { res = await q.select() } catch (e) { res = { error: { message: mesaj(e) } } }
+  try { res = await q.select() } catch (e) { res = { error: { message: mesaj(e) }, status: 0 } }
   if (res.error) {
-    const st = Number(res.error.status)
-    const cert = (Number.isInteger(st) && st >= 400 && st < 500) || /^(?:22|23|42|P0|PGRST)/.test(String(res.error.code || ''))
-    if (cert) {
+    if (esecCert(res.status)) {
       await sb.storage.from(BUCKET_CTC).remove([cale]).catch(() => {})
       throw new Error('Salvarea poziției a fost refuzată: ' + mesaj(res.error))
     }
