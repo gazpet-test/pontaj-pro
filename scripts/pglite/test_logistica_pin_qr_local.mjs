@@ -15,6 +15,11 @@
 // 5. MUTANȚI pe corpurile migrării și pe revenire — fiecare TREBUIE să pice o probă.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_logistica_pin_qr_local.mjs
 //   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite; --scrie-obiecte rescrie lista revizuită)
+// r4 (07.12.2026): TOTUL rulează ca rolul de livrare din producție — postgres NOSUPERUSER (CREATEROLE, CREATEDB, BYPASSRLS), membru al rolurilor API;
+//   superuser-ul bootstrap (oid 10) e redenumit supabase_admin, ca pe Supabase (pgliteNou). Așa s-a ratat r3: clauza SET gazpet.* a funcției trecea
+//   doar ca superuser; aici ea pică 42501 (canarul din secțiunea 1). Doar manipulările de fixture care cer superuser trec prin caSuper.
+//   PGLITE_DIR cu @electric-sql/pglite@0.4.x (PostgreSQL 17.5, ca producția). NU 0.3.x: acolo un non-superuser nu poate citi pg_am / pg_opclass /
+//   pg_opfamily / pg_amop / pg_amproc / pg_tablespace (deși ACL-ul o permite), deci pașii L15 ai runnerului pică (pe PG real și pe clonă merg).
 // Limită: PGlite are o singură conexiune: concurența (două scrieri pe același PIN / angajat) se sprijină pe indexul unic (garanția PostgreSQL) +
 //   rândul angajatului FOR UPDATE; proba cu două sesiuni pe clonă = pașii din raport (coordonatorul).
 import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync } from 'node:fs'
@@ -54,6 +59,27 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;`
 const IMPLICITE = `ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;`
+
+// rolul de livrare ca în producție (L25): oid 10 = supabase_admin (superuser); postgres = rol obișnuit NOSUPERUSER, proprietarul obiectelor
+const BOOT_NOSUPER = ['CREATE ROLE cp_boot SUPERUSER', 'SET SESSION AUTHORIZATION cp_boot', 'ALTER ROLE postgres RENAME TO supabase_admin',
+  'SET SESSION AUTHORIZATION supabase_admin', 'DROP ROLE cp_boot', 'CREATE ROLE postgres LOGIN NOSUPERUSER INHERIT CREATEROLE CREATEDB BYPASSRLS',
+  // baza e a lui postgres (ca pe Supabase); GRANT … ON DATABASE pică în PGlite („tuple concurrently deleted”), ALTER DATABASE … OWNER merge
+  "DO $g$ BEGIN EXECUTE format('ALTER DATABASE %I OWNER TO postgres', current_database()); END $g$", 'GRANT ALL ON SCHEMA public TO postgres']
+async function pgliteNou() {
+  const db = await PGlite.create()
+  for (const s of BOOT_NOSUPER) await db.exec(s)
+  await db.exec(ROLURI)
+  await db.exec('GRANT anon, authenticated, service_role TO postgres')
+  await db.exec('SET SESSION AUTHORIZATION postgres')
+  const r = (await db.query("SELECT current_user::text AS cu, session_user::text AS su, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS s, (SELECT rolname::text FROM pg_roles WHERE oid = 10) AS boot")).rows[0]
+  if (r.cu !== 'postgres' || r.su !== 'postgres' || r.s !== false || r.boot !== 'supabase_admin') throw new Error('pgliteNou: rolul de livrare nu e postgres NOSUPERUSER: ' + JSON.stringify(r))
+  return db
+}
+// o manipulare de fixture care cere superuser (ex. ALTER ROLE … SET gazpet.*); sesiunea revine MEREU la postgres
+async function caSuper(db, sql) {
+  await db.exec('SET SESSION AUTHORIZATION supabase_admin')
+  try { return await db.exec(sql) } finally { await db.exec('SET SESSION AUTHORIZATION postgres') }
+}
 
 let esec = 0, nrOk = 0
 const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
@@ -134,8 +160,7 @@ const LISTA_IDS = [1, 2, 3, 4, 5]
 const COLOANE_LISTA = ['id', 'name', 'functie', 'activ', 'qr_pin', 'qr_pin_active', 'qr_pin_creat_la']
 
 async function bazaNoua({ cuDate = true } = {}) {
-  const db = await PGlite.create()
-  await db.exec(ROLURI)
+  const db = await pgliteNou()
   await db.exec(FIXTURE)
   await db.exec('BEGIN ISOLATION LEVEL READ COMMITTED;')
   await db.query(`SELECT set_config('gazpet.livrare_migrare', '${NUME_PII}:' || txid_current(), true)`)
@@ -220,11 +245,18 @@ const CORPURI = {
   const amp = { GARDA: md5(CORP_PII), GARDA_NOUA: md5(CORP_MIG), DREPT: md5(CORPURI.drept), LISTA: md5(CORPURI.lista), SCRIE: md5(CORPURI.scrie) }
   ok(!/DE_CALCULAT/.test(MIG) && !/DE_CALCULAT/.test(REV), 'nicio amprentă necompletată (DE_CALCULAT) în migrare / revenire')
   const inMig = s => MIG.includes(`'${s}'`), inRev = s => REV.includes(`'${s}'`)
-  ok(inMig(amp.GARDA) && inMig(amp.GARDA_NOUA) && inRev(amp.GARDA) && inRev(amp.GARDA_NOUA) && inRev(amp.DREPT) && inRev(amp.LISTA) && inRev(amp.SCRIE),
+  ok(inMig(amp.GARDA) && inMig(amp.GARDA_NOUA) && inMig(amp.SCRIE) && inRev(amp.GARDA) && inRev(amp.GARDA_NOUA) && inRev(amp.DREPT) && inRev(amp.LISTA) && inRev(amp.SCRIE),
     `amprentele din text: garda 20261117a ${amp.GARDA}, garda nouă ${amp.GARDA_NOUA}, drept ${amp.DREPT}, listă ${amp.LISTA}, scriere ${amp.SCRIE}`)
   const rele = Object.entries({ ...CORPURI, garda: CORP_MIG }).filter(([, c]) => /(\bexecute\b|set_config|search_path|request\.jwt)/i.test(c)).map(([k]) => k)
   ok(!rele.length, 'corpurile noi / garda nu conțin SQL dinamic, set_config, search_path sau request.jwt (poarta 0e, mutatorii E2): ' + (rele.join(', ') || '-'))
-  ok(/SET search_path = public, pg_temp SET gazpet\.pin_qr_scriere = 'fn_pin_qr_scrie' AS \$f\$/.test(MIG), 'marcajul de proveniență = configurația lui fn_pin_qr_scrie (nu SET LOCAL / set_config în corp)')
+  // r4: marcajul NU mai stă în configurația funcției (clauza SET gazpet.* cere superuser); îl pune DOAR SET LOCAL static, în blocul UPDATE-ului, golit după
+  ok(MIG.includes("CREATE FUNCTION public.fn_pin_qr_scrie(p_employee_id bigint, p_actiune text, p_pin text, p_pin_citit text, p_activ_citit boolean) RETURNS jsonb\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$\n")
+    && !/^(LANGUAGE|CREATE)[^\n]* SET gazpet\./m.test(MIG) && !/SET gazpet\./.test(MIG.replace(/SET LOCAL gazpet\.pin_qr_scriere/g, '')),
+    'marcajul de proveniență NU e în configurația vreunei funcții (fn_pin_qr_scrie are doar search_path)')
+  ok(CORPURI.scrie.split('gazpet.pin_qr_scriere').length === 3
+    && /\n  BEGIN\n    --[^\n]*\n    SET LOCAL gazpet\.pin_qr_scriere = 'fn_pin_qr_scrie';\n    UPDATE public\.employees e\n[^;]*RETURNING e\.qr_pin_active, e\.qr_pin_creat_la INTO v_rez;\n    SET LOCAL gazpet\.pin_qr_scriere = '';\n  EXCEPTION WHEN unique_violation THEN\n/.test(CORPURI.scrie)
+    && ['drept', 'lista'].every(k => !CORPURI[k].includes('pin_qr_scriere')),
+    'corpul RPC-ului: marcajul = 2 × SET LOCAL static, imediat înainte / după UPDATE, ÎN blocul cu EXCEPTION (eroarea îl anulează); altundeva nicăieri')
   // blocurile comune (L19): verificarea exactă a triggerelor gărzii = același text în $stare$ / $post$ ale migrării și în revenire (+ preview: aceeași condiție);
   // rândul cheii = același text în $post$, în revenire și în INSERT
   const blocuri = (t, nume) => t.split(`-- >>> ${nume}`).slice(1).map(b => b.slice(b.indexOf('\n') + 1, b.indexOf(`-- <<< ${nume}`)))
@@ -255,11 +287,10 @@ const CORPURI = {
   const g1 = (CONC.match(/^GARDA_VECHE=([0-9a-f]{32})$/m) || [])[1], g2 = (CONC.match(/^GARDA_NOUA=([0-9a-f]{32})$/m) || [])[1]
   ok(g1 === md5(CORP_PII) && g2 === md5(CORP_MIG), `concurența: amprentele gărzii din script = cele din text (${g1} / ${g2})`)
   if (/^ +extras/.test(ext)) {
-    const db = await PGlite.create()
+    const db = await pgliteNou()
     const f = n => readFileSync(join(dc, n), 'utf8')
     let pas = 'roluri'
     try {
-      await db.exec(ROLURI)
       pas = 'schelet'; await db.exec('BEGIN;\n' + f('schelet.sql') + '\nCOMMIT;')
       pas = '20261117a'; await db.exec('BEGIN;\n' + f('pii.sql') + '\nCOMMIT;')
       pas = 'date'; await db.exec(IMPLICITE + DATE)
@@ -276,6 +307,14 @@ console.log('1. livrarea L15 v2: manifestul (ROLLBACK) = lista revizuită; GLOBA
 const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 3).join('\t')).sort()
 {
   const b = await bazaNoua()
+  // canarul harness-ului (r4): sesiunea e postgres NOSUPERUSER, iar forma din r3 (clauza SET gazpet.* pe funcție) pică exact ca pe clonă
+  const rol = (await b.query("SELECT current_user::text AS cu, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS s, has_parameter_privilege('postgres', 'gazpet.pin_qr_scriere', 'SET') AS p")).rows[0]
+  let canar
+  try { await b.exec("CREATE FUNCTION public.canar_r3() RETURNS int LANGUAGE sql SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $c$ SELECT 1 $c$"); canar = 'CREAT' } catch (e) { canar = `${e.code} ${e.message}` }
+  ok(rol.cu === 'postgres' && rol.s === false && rol.p === false && /^42501 permission denied to set parameter "gazpet\.pin_qr_scriere"/.test(canar),
+    `harness: postgres NOSUPERUSER, fără SET pe parametru; clauza SET gazpet.* a funcției (forma r3) = ${canar}`)
+  const r3 = await livreaza(b, aplica(MIG, [["LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$\nDECLARE v_e record;", "LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $f$\nDECLARE v_e record;"]]))
+  ok(!r3.ok && /permission denied to set parameter "gazpet\.pin_qr_scriere"/.test(r3.eroare), 'migrarea în forma r3 (marcaj în configurația funcției) pică ca pe clonă: ' + (r3.eroare || 'APLICATA').slice(0, 120))
   const s0 = await stare(b)
   const z0 = await poarta0e(b)
   ok(z0.length === 0, 'poarta 0e pe baza de dinainte: 0 rânduri ' + JSON.stringify(z0).slice(0, 200))
@@ -445,6 +484,16 @@ console.log('2. comportamentul: matricea, coloanele, validarea, CAS, reluarea, d
   ok(f4.code === '42501' && (await pinuri(b))[2] === '111111|true|false', `marcajul NU rămâne după RPC: UPDATE direct în aceeași cerere = 42501 (${f4.code})`)
   const m = await ca(b, 'PINE', "SELECT current_setting('gazpet.pin_qr_scriere', true) AS m", [], { inainte: " SELECT public.fn_pin_qr_scrie(3, 'dezactiveaza', NULL, '999999', true);" })
   ok(m.rows && (m.rows[0].m ?? '') === '' && (await pinuri(b))[3] === '999999|false|true', `după RPC (comis), în aceeași tranzacție, marcajul e gol ('${m.rows?.[0]?.m}')`)
+  // r4: calea de EROARE — RPC-ul pică pe indexul unic (23505), apelantul prinde eroarea și încearcă un UPDATE direct în aceeași tranzacție: marcajul
+  // NU rămâne (anularea subtranzacțiilor îl readuce: blocul UPDATE-ului și blocul apelantului), deci garda refuză
+  const ERR_PRINS = `DO $d$ DECLARE v text; BEGIN
+    BEGIN PERFORM public.fn_pin_qr_scrie(3, 'seteaza', '111111', '999999', false); EXCEPTION WHEN unique_violation THEN v := 'prins'; END;
+    IF v IS DISTINCT FROM 'prins' THEN RAISE EXCEPTION 'PRECONDITIE: RPC-ul trebuia sa pice pe indexul unic'; END IF;
+    IF coalesce(current_setting('gazpet.pin_qr_scriere', true), '') <> '' THEN RAISE EXCEPTION 'MARCAJ_RAMAS %', current_setting('gazpet.pin_qr_scriere', true); END IF;
+    UPDATE public.employees SET qr_pin = '141414' WHERE id = 2;
+  END $d$`
+  const e1 = await ca(b, 'PINMAG', ERR_PRINS, [], { proba: true })
+  ok(e1.code === '42501' && /Acces refuzat/.test(e1.message) && (await pinuri(b))[2] === '111111|true|false', `RPC picat (23505) + eroarea prinsă + UPDATE direct în aceeași tranzacție = 42501 (marcajul nu rămâne) (${e1.code} ${String(e1.message).slice(0, 80)})`)
   // 2i'. expresia din scriptul de concurență (scrie_sql) întoarce BOOLEAN (psql tipărește t / f, cum așteaptă scriptul), nu textul „true” / „false”
   {
     const tpl = citeste(F_CONC).match(/^scrie_sql\(\) \{ printf "([^"]+)"/m)?.[1]
@@ -534,10 +583,10 @@ console.log('4. refuzurile migrării / revenirii (nimic schimbat); aplicare → 
     ['o funcție BEGIN ATOMIC', "CREATE FUNCTION public.citeste_marcaj2() RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT current_setting('gazpet.pin_qr_scriere', true); END", 'DROP FUNCTION public.citeste_marcaj2()'],
     ['o setare persistentă pe rolul authenticated', "ALTER ROLE authenticated SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie'", 'ALTER ROLE authenticated RESET gazpet.pin_qr_scriere'],
   ]) {
-    await b.exec(pune)
+    await caSuper(b, pune)   // obiectul „străin” îl pune superuser-ul (clauza / setarea pe gazpet.* cere superuser); migrarea rulează ca postgres
     const r = await livreaza(b, MIG)
     ok(!r.ok && /marcajul gazpet\.pin_qr_scriere e deja folosit/.test(r.eroare), `marcajul folosit deja (${desc}) = refuz`)
-    await b.exec(scoate)
+    await caSuper(b, scoate)
   }
   ok(await stare(b) === s0, 'starea readusă (pentru restul probei) = starea de dinainte')
   // aplicare → reaplicare refuzată → revenire → reaplicare
@@ -559,8 +608,8 @@ console.log('4. refuzurile migrării / revenirii (nimic schimbat); aplicare → 
   for (const [desc, strica, repara, motiv] of [
     ['EXECUTE pe fn_pin_qr_drept pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.fn_pin_qr_drept(boolean) TO authenticated', 'REVOKE EXECUTE ON FUNCTION public.fn_pin_qr_drept(boolean) FROM authenticated', /fn_pin_qr_drept.*acl/],
     ['EXECUTE pe lista pentru anon', 'GRANT EXECUTE ON FUNCTION public.fn_pin_qr_lista() TO anon', 'REVOKE EXECUTE ON FUNCTION public.fn_pin_qr_lista() FROM anon', /fn_pin_qr_lista.*acl/],
-    ['corpul RPC-ului de scriere schimbat', `CREATE OR REPLACE FUNCTION public.fn_pin_qr_scrie(p_employee_id bigint, p_actiune text, p_pin text, p_pin_citit text, p_activ_citit boolean) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $f$${CORPURI.scrie} $f$`,
-      `CREATE OR REPLACE FUNCTION public.fn_pin_qr_scrie(p_employee_id bigint, p_actiune text, p_pin text, p_pin_citit text, p_activ_citit boolean) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $f$${CORPURI.scrie}$f$`, /fn_pin_qr_scrie.*corp_md5/],
+    ['corpul RPC-ului de scriere schimbat', `CREATE OR REPLACE FUNCTION public.fn_pin_qr_scrie(p_employee_id bigint, p_actiune text, p_pin text, p_pin_citit text, p_activ_citit boolean) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$${CORPURI.scrie} $f$`,
+      `CREATE OR REPLACE FUNCTION public.fn_pin_qr_scrie(p_employee_id bigint, p_actiune text, p_pin text, p_pin_citit text, p_activ_citit boolean) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$${CORPURI.scrie}$f$`, /fn_pin_qr_scrie.*corp_md5/],
     ['indexul înlocuit cu altul (NULLS NOT DISTINCT)', 'DROP INDEX public.employees_qr_pin_activ_uq; CREATE UNIQUE INDEX employees_qr_pin_activ_uq ON public.employees (qr_pin) NULLS NOT DISTINCT WHERE qr_pin_active',
       'DROP INDEX public.employees_qr_pin_activ_uq; CREATE UNIQUE INDEX employees_qr_pin_activ_uq ON public.employees USING btree (qr_pin) WHERE qr_pin_active', /indexul employees_qr_pin_activ_uq/],
     ['rândul cheii schimbat (afișat pe pagina de start)', "UPDATE public.app_modules SET show_on_homepage = true WHERE key = 'pin_qr_soferi'", "UPDATE public.app_modules SET show_on_homepage = false WHERE key = 'pin_qr_soferi'", /rândul cheii/],
@@ -598,7 +647,9 @@ console.log('4. refuzurile migrării / revenirii (nimic schimbat); aplicare → 
 
 console.log('5. mutanții — fiecare TREBUIE să pice o probă')
 // aplică un mutant pe migrare (corpul gărzii mutat → amprenta „garda nouă” din postcondiție se pune pe corpul mutat) și rulează proba dată
-const cuAmprentaGarda = t => t.split(md5(CORP_MIG)).join(md5(corpTxt(t, ANTET_GARDA)))
+// r4: la fel amprenta corpului RPC-ului de scriere (postcondiția marcajului), ca mutantul să fie prins de COMPORTAMENT, nu de amprentă
+const ANTET_SCRIE = 'CREATE FUNCTION public.fn_pin_qr_scrie('
+const cuAmprentaGarda = t => t.split(md5(CORP_MIG)).join(md5(corpTxt(t, ANTET_GARDA))).split(md5(CORPURI.scrie)).join(md5(corpTxt(t, ANTET_SCRIE)))
 // proba(b, rev) întoarce true = comportamentul mutantului diferă de cel corect (mutant PRINS). Migrarea mutată refuzată = prins, cu excepția
 // cazului în care refuzul corect e chiar cel așteptat (refuzCorect: același motiv = NU prins).
 async function mutant(desc, lista, proba, { tinta = 'mig', inainte = '', refuzCorect = null } = {}) {
@@ -606,7 +657,7 @@ async function mutant(desc, lista, proba, { tinta = 'mig', inainte = '', refuzCo
   try {
     const text = tinta === 'mig' ? cuAmprentaGarda(aplica(MIG, lista)) : MIG
     b = await bazaNoua()
-    if (inainte) await b.exec(inainte)
+    if (inainte) await caSuper(b, inainte)   // starea „străină” de pornire (poate cere superuser: ALTER ROLE … SET gazpet.*); migrarea rulează ca postgres
     const a = await livreaza(b, text)
     if (!a.ok) { ok(!(refuzCorect && refuzCorect.test(a.eroare)), `mutant „${desc}”: prins (migrarea refuză altfel: ${a.eroare.slice(0, 100)})`); return }
     await b.exec(ACORDA)
@@ -623,8 +674,15 @@ await mutant('excepția gărzii doar fără date personale (HR fără „Modific
   async b => (await ca(b, 'HRP', SCRIE, [3, 'seteaza', '555555', null, false], { proba: true })).rows?.[0]?.r?.schimbat !== true)
 await mutant('excepția gărzii pe orice cale (fără marcaj)', [["current_setting('gazpet.pin_qr_scriere', true) IS NOT DISTINCT FROM 'fn_pin_qr_scrie'\n     AND ", '']],
   async b => (await ca(b, 'PINMAG', "UPDATE public.employees SET qr_pin = '121212' WHERE id = 2 RETURNING id")).code !== '42501')
-await mutant('RPC-ul fără marcajul de proveniență', [[" SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $f$", ' AS $f$'], ["ARRAY['search_path=public, pg_temp', 'gazpet.pin_qr_scriere=fn_pin_qr_scrie']", "ARRAY['search_path=public, pg_temp']"]],
+// r4: marcajul = SET LOCAL static în blocul UPDATE-ului. Lista postcondiției cere ambele funcții; mutanții care scot / mută marcajul o ajustează
+const LISTA_MARCAJ = "ARRAY['fn_employees_pii_write_guard()', 'fn_pin_qr_scrie(bigint,text,text,text,boolean)']"
+const SET_MARCAJ = "    SET LOCAL gazpet.pin_qr_scriere = 'fn_pin_qr_scrie';\n", GOL_MARCAJ = "    SET LOCAL gazpet.pin_qr_scriere = '';\n"
+await mutant('RPC-ul fără marcajul de proveniență', [[SET_MARCAJ, ''], [GOL_MARCAJ, ''], [LISTA_MARCAJ, "ARRAY['fn_employees_pii_write_guard()']"]],
   async b => (await ca(b, 'PINE', SCRIE, [3, 'seteaza', '555555', null, false], { proba: true })).rows?.[0]?.r?.schimbat !== true)
+await mutant('RPC-ul nu golește marcajul după UPDATE', [[GOL_MARCAJ, '']],
+  async b => (await ca(b, 'PINMAG', "WITH x AS (SELECT public.fn_pin_qr_scrie(3, 'seteaza', '151515', NULL, false) AS r) UPDATE public.employees SET qr_pin = '131313' FROM x WHERE id = 2 RETURNING id")).code !== '42501')
+// Notă: „marcajul pus în afara blocului cu EXCEPTION” e un mutant ECHIVALENT pe calea de eroare — o eroare prinsă de apelant anulează subtranzacția
+// apelantului, deci și SET LOCAL-ul din RPC (proba ERR_PRINS din secțiunea 2 o arată pe codul corect); forma (în bloc) o fixează verificarea din secțiunea 0.
 await mutant('RPC-ul fără CAS', [["  IF v_e.qr_pin IS DISTINCT FROM p_pin_citit OR v_e.qr_pin_active IS DISTINCT FROM p_activ_citit THEN\n", '  IF false THEN\n']],
   async b => (await ca(b, 'PINE', SCRIE, [3, 'seteaza', '666666', '000000', true], { proba: true })).code !== 'PT409')
 await mutant('RPC-ul cu 4–6 cifre', [["p_pin !~ '^[0-9]{6}$'", "p_pin !~ '^[0-9]{4,6}$'"]],

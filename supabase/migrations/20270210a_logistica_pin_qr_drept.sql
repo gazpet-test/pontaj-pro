@@ -30,9 +30,12 @@
 --       există deja PIN-uri active dublate, migrarea refuză cu NUMĂRUL lor (fără valori) — nu le schimbă (decizia omului, pe preview).
 --   (6) garda existentă fn_employees_pii_write_guard (20261117a) primește O excepție îngustă, corpul de azi VERBATIM în rest (blocul „>>> 20270210a”):
 --       un UPDATE trece fără regulile gărzii (date personale, „Modifică angajați”) DOAR dacă rulează din fn_pin_qr_scrie (marcajul
---       gazpet.pin_qr_scriere stă în configurația acelei funcții: există doar cât rulează ea; niciun client nu poate scrie GUC-uri, iar poarta 0e ține
+--       gazpet.pin_qr_scriere îl pune DOAR instrucțiunea STATICĂ `SET LOCAL` din corpul acelei funcții, imediat înaintea UPDATE-ului, și îl golește imediat
+--       după; la orice eroare din blocul UPDATE-ului subtranzacția îl readuce; niciun client nu poate scrie GUC-uri prin API, iar poarta 0e ține
 --       invariantul), DOAR dacă rândul nu se schimbă în afara celor 3 coloane PIN și DOAR pentru un cont cu dreptul PIN de scriere (reverificat în
---       gardă). Identitatea rămâne auth.uid(). Fără excepție, triggerul ar refuza RPC-ul pentru contul cu dreptul nou (rulează și sub SECURITY
+--       gardă). Identitatea rămâne auth.uid(). r4 (07.12.2026, blocajul de pe clonă): marcajul NU mai stă în configurația funcției (clauza SET pe un
+--       parametru gazpet.* cere superuser sau GRANT SET ON PARAMETER din PG15; rolul de livrare postgres nu e superuser → CREATE FUNCTION refuza 42501);
+--       tiparul SET LOCAL static = 20261130l (gazpet.convocare_rezerva), aplicat de postgres NOSUPERUSER. Fără excepție, triggerul ar refuza RPC-ul pentru contul cu dreptul nou (rulează și sub SECURITY
 --       DEFINER), dar și pentru HR-ul doar cu date personale (a doua regulă cere „Modifică angajați”). Triggerele, politicile și drepturile lui
 --       employees NU se schimbă: contul cu dreptul PIN nu primește SELECT pe coloanele personale și nici UPDATE direct.
 --   NOTĂ (decizie de confirmat la review): regula din cerere = owner SAU can_access_personal_data SAU cheia. Azi HR-ul doar cu date personale (fără
@@ -163,7 +166,7 @@ BEGIN
   -- <<< TRIGGERE GARDA 20261117a
   -- marcajul de proveniență gazpet.pin_qr_scriere: înainte de migrare NIMIC nu îl pune sau citește (nicio funcție din nicio schemă, prin corp sau
   -- configurație; corpul = prosrc + corpul SQL standard deparsat (RETURN … / BEGIN ATOMIC, din prosqlbody, ca poarta 0e); nicio setare persistentă de
-  -- rol / bază) — după migrare, postcondițiile cer EXACT RPC-ul (configurația) și garda (citirea)
+  -- rol / bază) — după migrare, postcondițiile cer EXACT RPC-ul (SET LOCAL static în corp, nicio configurație) și garda (citirea)
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%pin\_qr\_scriere%'
                                          OR array_to_string(p.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
      OR EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\_qr\_scriere%') THEN
@@ -204,8 +207,8 @@ DECLARE personal boolean;
 BEGIN
   IF auth.uid() IS NULL THEN RETURN NEW; END IF;
   personal := EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=auth.uid() AND (p.is_owner IS TRUE OR p.can_access_personal_data IS TRUE));
-  -- >>> 20270210a: excepția PIN QR. DOAR un UPDATE care rulează din RPC-ul fn_pin_qr_scrie: marcajul gazpet.pin_qr_scriere e în configurația lui,
-  --     deci există doar cât rulează el; DOAR dacă rândul nu se schimbă în afara celor 3 coloane PIN și DOAR pentru un cont cu dreptul PIN de scriere.
+  -- >>> 20270210a: excepția PIN QR. DOAR un UPDATE care rulează din RPC-ul fn_pin_qr_scrie: marcajul gazpet.pin_qr_scriere îl pune doar el, static,
+  --     în jurul UPDATE-ului său, și îl golește imediat după; DOAR dacă rândul nu se schimbă în afara celor 3 coloane PIN și DOAR pentru un cont cu dreptul PIN de scriere.
   --     Atunci regulile de mai jos (date personale, Modifică angajați) nu se mai aplică acestui UPDATE. Orice altă cale, coloană sau cont = ele, neschimbate.
   IF TG_OP = 'UPDATE' AND current_setting('gazpet.pin_qr_scriere', true) IS NOT DISTINCT FROM 'fn_pin_qr_scrie'
      AND (to_jsonb(NEW) - ARRAY['qr_pin','qr_pin_active','qr_pin_creat_la']) IS NOT DISTINCT FROM (to_jsonb(OLD) - ARRAY['qr_pin','qr_pin_active','qr_pin_creat_la'])
@@ -257,10 +260,11 @@ COMMENT ON FUNCTION public.fn_pin_qr_lista() IS 'PIN-urile QR ale șoferilor (id
 
 -- ─── 7. Scrierea PIN-ului: dreptul → validarea → rândul FOR UPDATE → reluare / CAS → UPDATE (indexul unic) ───────────────────────────────────────
 -- Ordinea lock-urilor (L06): rândul angajatului FOR UPDATE, apoi UPDATE pe același rând (intrarea în indexul unic). Un singur rând, un singur tabel.
--- Marcajul gazpet.pin_qr_scriere e în configurația funcției (valabil doar cât rulează ea, readus la ieșire, și la eroare); garda de date personale
+-- Marcajul gazpet.pin_qr_scriere: `SET LOCAL` STATIC în corp, DOAR în blocul UPDATE-ului (pus imediat înainte, golit imediat după; o eroare în bloc
+-- anulează subtranzacția, deci și marcajul); NU în configurația funcției (clauza SET pe gazpet.* cere superuser din PG15). Garda de date personale
 -- îl citește ca proveniență, nu ca identitate (identitatea = auth.uid(), reverificată acolo prin fn_pin_qr_drept).
 CREATE FUNCTION public.fn_pin_qr_scrie(p_employee_id bigint, p_actiune text, p_pin text, p_pin_citit text, p_activ_citit boolean) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $f$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_e record; v_pin text; v_activ boolean; v_rez record; v_constr text;
 BEGIN
   IF NOT public.fn_pin_qr_drept(true) THEN
@@ -300,11 +304,14 @@ BEGIN
     RAISE EXCEPTION 'PIN-uri QR: angajatul nu are PIN; setează unul' USING ERRCODE = '22023';
   END IF;
   BEGIN
+    -- marcajul de proveniență: DOAR pe durata acestui UPDATE (garda îl citește); golit imediat după; la eroare, anularea blocului îl readuce
+    SET LOCAL gazpet.pin_qr_scriere = 'fn_pin_qr_scrie';
     UPDATE public.employees e
        SET qr_pin = v_pin, qr_pin_active = v_activ,
            qr_pin_creat_la = CASE WHEN p_actiune = 'seteaza' THEN now() ELSE e.qr_pin_creat_la END
      WHERE e.id = v_e.id
     RETURNING e.qr_pin_active, e.qr_pin_creat_la INTO v_rez;
+    SET LOCAL gazpet.pin_qr_scriere = '';
   EXCEPTION WHEN unique_violation THEN
     GET STACKED DIAGNOSTICS v_constr = CONSTRAINT_NAME;
     IF v_constr = 'employees_qr_pin_activ_uq' THEN
@@ -326,7 +333,7 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       ('public.fn_pin_qr_drept(boolean)', 'sql', 's', ARRAY['search_path=public, pg_temp'], false),
       ('public.fn_pin_qr_lista()', 'plpgsql', 's', ARRAY['search_path=public, pg_temp'], true),
-      ('public.fn_pin_qr_scrie(bigint, text, text, text, boolean)', 'plpgsql', 'v', ARRAY['search_path=public, pg_temp', 'gazpet.pin_qr_scriere=fn_pin_qr_scrie'], true)
+      ('public.fn_pin_qr_scrie(bigint, text, text, text, boolean)', 'plpgsql', 'v', ARRAY['search_path=public, pg_temp'], true)
     ) v(semn, limbaj, vol, cfg, auth_exec) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
                     WHERE p.oid = to_regprocedure(r.semn) AND l.lanname = r.limbaj AND p.prosecdef AND p.provolatile::text = r.vol
@@ -347,7 +354,7 @@ BEGIN
                     AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
                     AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')
                     -- >>> AMPRENTA-CORP garda noua
-                    AND md5(replace(p.prosrc, chr(13), '')) = '52c80a77981a501b11c388a7962528e8'
+                    AND md5(replace(p.prosrc, chr(13), '')) = '14702863e9e216715ab9b18ae2cf17de'
                     -- <<< AMPRENTA-CORP garda noua
                  ) THEN
     RAISE EXCEPTION '20270210a post: garda fn_employees_pii_write_guard (corp / proprietati / drepturi)';
@@ -367,15 +374,19 @@ BEGIN
     RAISE EXCEPTION '20270210a: triggerele garzii de date personale nu sunt exact cele din 20261117a; nimic schimbat';
   END IF;
   -- <<< TRIGGERE GARDA 20261117a
-  -- marcajul de proveniență: EXACT RPC-ul de scriere îl pune (configurația lui) și EXACT garda îl citește (corpul); nicio altă funcție, din nicio schemă,
-  -- și nicio setare persistentă de rol / bază (altfel o sesiune ar avea marcajul fără RPC)
+  -- marcajul de proveniență: EXACT RPC-ul de scriere îl pune (SET LOCAL static în corp, corpul exact de mai jos) și EXACT garda îl citește (corpul);
+  -- nicio altă funcție, din nicio schemă, nicio configurație de funcție și nicio setare persistentă de rol / bază (altfel o sesiune ar avea marcajul fără RPC)
   IF (SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text) FROM pg_proc p
        WHERE coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%pin\_qr\_scriere%')
-       IS DISTINCT FROM ARRAY['fn_employees_pii_write_guard()']
-     OR (SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE array_to_string(p.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
-       IS DISTINCT FROM ARRAY['fn_pin_qr_scrie(bigint,text,text,text,boolean)']
-     OR EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\_qr\_scriere%') THEN
-    RAISE EXCEPTION '20270210a post: marcajul gazpet.pin_qr_scriere e pus / citit si in afara RPC-ului de scriere si a garzii';
+       IS DISTINCT FROM ARRAY['fn_employees_pii_write_guard()', 'fn_pin_qr_scrie(bigint,text,text,text,boolean)']
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE array_to_string(p.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
+     OR EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\_qr\_scriere%')
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_pin_qr_scrie(bigint, text, text, text, boolean)')
+                      -- >>> AMPRENTA-CORP scriere
+                      AND md5(replace(p.prosrc, chr(13), '')) = '0d05a29f1011e67b85ef9f00d11a9e71'
+                      -- <<< AMPRENTA-CORP scriere
+                   ) THEN
+    RAISE EXCEPTION '20270210a post: marcajul gazpet.pin_qr_scriere e pus / citit si in afara RPC-ului de scriere si a garzii (sau corpul RPC-ului nu e cel revizuit)';
   END IF;
   -- indexul: unic, valid, exact definiția revizuită
   IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('public.employees_qr_pin_activ_uq') AND i.indisunique AND i.indisvalid

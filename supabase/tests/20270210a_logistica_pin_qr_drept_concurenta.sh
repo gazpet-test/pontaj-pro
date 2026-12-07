@@ -6,16 +6,22 @@
 #
 # CE ATINGE (exact):
 #   * BAZA: creează <nume_baza_noua> (refuză dacă există) și o ȘTERGE la final (DROP DATABASE … WITH (FORCE)), inclusiv la întrerupere (trap).
-#   * ROLURI la nivel de CLUSTER: anon, authenticated (NOLOGIN NOINHERIT), service_role (NOLOGIN NOINHERIT BYPASSRLS) — create DOAR dacă lipsesc și
-#     ȘTERSE la final doar cele create aici → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
+#   * ROLURI la nivel de CLUSTER: anon, authenticated (NOLOGIN NOINHERIT), service_role (NOLOGIN NOINHERIT BYPASSRLS) și postgres (LOGIN NOSUPERUSER
+#     INHERIT CREATEROLE CREATEDB BYPASSRLS, ca pe Supabase) — create DOAR dacă lipsesc și ȘTERSE la final doar cele create aici; apartenențele
+#     anon / authenticated / service_role → postgres adăugate aici sunt retrase la final → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da (NU pe clona de producție).
+#   * r4 (07.12.2026): TOTUL (fixture, 20261117a, 20270210a, revenirea, sesiunile A / B) rulează ca postgres NOSUPERUSER, rolul de livrare din producție;
+#     superuser-ul bootstrap (PGUSER) face DOAR rolurile, baza (proprietar postgres) și curățenia. r3 rula ca superuser și n-a prins refuzul clauzei
+#     SET gazpet.* (42501 pe clonă); canarul de la pasul 0 cere ca forma r3 să pice aici exact așa.
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
 # CE APLICĂ: fixture-ul probei 20261117a (scripts/test_employees_pii_fixture.sql, app_modules cu coloanele reale din supabase/tests/conturi_schelet_supabase.sql,
 #   exact ca proba PGlite) + migrarea 20261117a ÎNTREAGĂ (cu marcajul ei); 20270210a: de la LOCK-ul static până la final ($stare$ + DDL + $post$), cu
 #   marcajul runnerului pus de probă (FĂRĂ $pre$: plafonul și pasul L15 v2 sunt ale runnerului). Revenirea: de la LOCK până la final, cu marcajul ei.
 #   Aplicarea completă prin runner e pasul SEPARAT al coordonatorului.
 #
-# CUM SE RULEAZĂ (coordonatorul; cere bash >= 4 (coproc), psql >= 13, python3, conectare ca superuser `postgres`):
-#     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270210a_logistica_pin_qr_drept_concurenta.sh <nume_baza_noua>
+# CUM SE RULEAZĂ (coordonatorul; cere bash >= 4 (coproc), psql >= 13, python3). Clusterul de probă se inițializează cu ALT bootstrap decât postgres
+#   (bootstrap-ul nu poate fi NOSUPERUSER), ex. `initdb -U cp_boot`; PGUSER = acel bootstrap (oid 10); rolul postgres lipsește (îl creează proba) sau
+#   există deja NOSUPERUSER; ambele se conectează fără parolă (socket local, trust):
+#     CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=cp_boot bash supabase/tests/20270210a_logistica_pin_qr_drept_concurenta.sh <nume_baza_noua>
 #   Ieșire: 0 = toate așteptările se țin (linia `TOTUL OK`) ȘI curățenia a reușit; 1 = o așteptare nu se ține sau o curățenie a eșuat; 2 = refuz.
 #
 # SCENARII (așteptările scrise de mână din antetul migrării; angajații 2 = PIN 111111 activ, 3 = fără PIN, 5 = PIN 333333 inactiv):
@@ -52,14 +58,20 @@ for f in "$FIX" "$SCH" "$PII" "$MIG" "$REV"; do [ -r "$f" ] || { echo "lipseste 
 command -v python3 > /dev/null || { echo "refuz: python3 lipseste (extragerea SQL-ului)" >&2; exit 2; }
 export PGCLIENTENCODING=UTF8
 
-PSM=(psql -X -q -w -v ON_ERROR_STOP=1 -d postgres)
+# ADMIN = superuser-ul BOOTSTRAP (PGUSER, ≠ postgres): DOAR roluri, baza, curățenie. Toate celelalte conexiuni = postgres NOSUPERUSER (export mai jos).
+ADMIN="${PGUSER:-}"
+if [ -z "$ADMIN" ] || [ "$ADMIN" = postgres ] || ! [[ "$ADMIN" =~ ^[a-z_][a-z0-9_]{0,40}$ ]]; then
+  echo "refuz: PGUSER trebuie sa fie superuser-ul BOOTSTRAP al clusterului de proba, altul decat postgres (initdb -U cp_boot; vezi antetul)" >&2; exit 2
+fi
+PSM=(psql -X -q -w -v ON_ERROR_STOP=1 -U "$ADMIN" -d postgres)
 VERS_CLIENT="$(psql --version 2>/dev/null | sed -n 's/^psql (PostgreSQL) \([0-9]*\).*/\1/p')"
 if [ -z "$VERS_CLIENT" ] || [ "$VERS_CLIENT" -lt 13 ]; then echo "refuz: psql >= 13; gasit: $(psql --version 2>&1)" >&2; exit 2; fi
-PRE="$("${PSM[@]}" -tAc "SELECT current_setting('server_version_num')::int >= 170000, current_user = 'postgres', (SELECT rolsuper FROM pg_roles WHERE rolname = current_user), EXISTS (SELECT 1 FROM pg_database WHERE datname = '$BAZA')")" || { echo "refuz: nu ma pot conecta la baza postgres" >&2; exit 2; }
+PRE="$("${PSM[@]}" -tAc "SELECT current_setting('server_version_num')::int >= 170000, (SELECT oid = 10 AND rolsuper FROM pg_roles WHERE rolname = current_user), coalesce((SELECT CASE WHEN oid = 10 THEN 'bootstrap' WHEN rolsuper THEN 'super' WHEN NOT rolcanlogin THEN 'fara_login' ELSE 'nosuper' END FROM pg_roles WHERE rolname = 'postgres'), 'lipsa'), EXISTS (SELECT 1 FROM pg_database WHERE datname = '$BAZA')")" || { echo "refuz: nu ma pot conecta ca $ADMIN la baza postgres" >&2; exit 2; }
 case "$PRE" in
-  t\|t\|t\|f) ;;
-  t\|t\|t\|t) echo "refuz: baza $BAZA exista deja (aleg alt nume; nu sterg nimic existent)" >&2; exit 2;;
-  *) echo "refuz: cere PostgreSQL >= 17, current_user = postgres, superuser (primit: $PRE)" >&2; exit 2;;
+  t\|t\|lipsa\|f|t\|t\|nosuper\|f) ;;
+  t\|t\|*\|t) echo "refuz: baza $BAZA exista deja (aleg alt nume; nu sterg nimic existent)" >&2; exit 2;;
+  t\|t\|*) echo "refuz: rolul postgres exista, dar nu e un rol LOGIN NOSUPERUSER (primit: $PRE); proba nu-l demoteaza" >&2; exit 2;;
+  *) echo "refuz: cere PostgreSQL >= 17 si PGUSER = superuser-ul bootstrap (oid 10) (primit: $PRE)" >&2; exit 2;;
 esac
 ROL_ALTFEL="$("${PSM[@]}" -tAc "SELECT coalesce(string_agg(rolname, ' ' ORDER BY rolname), '') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role') AND (rolsuper OR rolinherit OR rolcanlogin OR rolbypassrls IS DISTINCT FROM (rolname = 'service_role'))")" || exit 2
 if [ -n "$ROL_ALTFEL" ]; then echo "refuz: rolurile existente $ROL_ALTFEL au alte atribute decat scheletul (superuser / INHERIT / LOGIN / BYPASSRLS); nu le ating" >&2; exit 2; fi
@@ -70,6 +82,7 @@ A_OUT="$D/A.stdout.log"; A_ERR="$D/A.stderr.log"; B_TOT="$D/B.toate.log"
 BAZA_CREATA=0; A_DESCHIS=0; esec=0
 B_PIDS=()
 ROLURI_CREATE=()
+MEMB_ADAUGATE=()
 curatenie() {
   local cod=$?
   trap - EXIT INT TERM
@@ -83,6 +96,9 @@ curatenie() {
     if "${PSM[@]}" -c "DROP DATABASE \"$BAZA\" WITH (FORCE)" > /dev/null; then echo "  OK  curatenie: DROP DATABASE $BAZA"; else echo "  NU  curatenie: DROP DATABASE $BAZA a esuat (de sters manual)"; cod=1; fi
   fi
   local r i
+  for r in "${MEMB_ADAUGATE[@]}"; do
+    if "${PSM[@]}" -c "REVOKE \"$r\" FROM postgres" > /dev/null; then echo "  OK  curatenie: REVOKE $r FROM postgres (adaugata aici)"; else echo "  NU  curatenie: REVOKE $r FROM postgres a esuat (de retras manual)"; cod=1; fi
+  done
   for ((i = ${#ROLURI_CREATE[@]} - 1; i >= 0; i--)); do
     r="${ROLURI_CREATE[$i]}"
     if "${PSM[@]}" -c "DROP ROLE IF EXISTS \"$r\"" > /dev/null; then echo "  OK  curatenie: DROP ROLE IF EXISTS $r (lipsea inainte)"; else echo "  NU  curatenie: DROP ROLE $r a esuat (de sters manual)"; cod=1; fi
@@ -108,19 +124,30 @@ scrie_sql() { printf "SELECT (public.fn_pin_qr_scrie(%s, '%s', %s, %s, %s) ->> '
 pin() { q "SELECT coalesce(qr_pin, '-') || '|' || qr_pin_active FROM public.employees WHERE id = $1"; }
 STARE_MIG="SELECT (SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\_pin\_qr\_%') || '|' || (to_regclass('public.employees_qr_pin_activ_uq') IS NOT NULL)::int || '|' || (SELECT count(*) FROM public.app_modules WHERE key = 'pin_qr_soferi') || '|' || (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.fn_employees_pii_write_guard()'::regprocedure)"
 GARDA_VECHE=8c75a84f69b4386a6690b54d596f84b4
-GARDA_NOUA=52c80a77981a501b11c388a7962528e8
+GARDA_NOUA=14702863e9e216715ab9b18ae2cf17de
 MARCAJ_MIG="SELECT set_config('gazpet.livrare_migrare', '20270210a_logistica_pin_qr_drept:' || txid_current(), true);"
 MARCAJ_REV="SELECT set_config('gazpet.livrare_migrare', '20270210a_logistica_pin_qr_drept_ROLLBACK:' || txid_current(), true);"
 
-echo "0. baza de unica folosinta: fixture-ul 20261117a + migrarea 20261117a; 20270210a si revenirea extrase"
-EXISTENTE=" $("${PSM[@]}" -tAc "SELECT coalesce(string_agg(rolname, ' '), '') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')") "
-for r in anon authenticated service_role; do
+echo "0. baza de unica folosinta (proprietar postgres NOSUPERUSER): fixture-ul 20261117a + migrarea 20261117a; 20270210a si revenirea extrase"
+EXISTENTE=" $("${PSM[@]}" -tAc "SELECT coalesce(string_agg(rolname, ' '), '') FROM pg_roles WHERE rolname IN ('postgres', 'anon', 'authenticated', 'service_role')") "
+for r in postgres anon authenticated service_role; do
   case "$EXISTENTE" in *" $r "*) continue;; esac
-  case "$r" in service_role) atr='NOLOGIN NOINHERIT BYPASSRLS';; *) atr='NOLOGIN NOINHERIT';; esac
+  case "$r" in postgres) atr='LOGIN NOSUPERUSER INHERIT CREATEROLE CREATEDB BYPASSRLS';; service_role) atr='NOLOGIN NOINHERIT BYPASSRLS';; *) atr='NOLOGIN NOINHERIT';; esac
   if "${PSM[@]}" -c "CREATE ROLE \"$r\" $atr" > /dev/null; then ROLURI_CREATE+=("$r"); else echo "refuz: CREATE ROLE $r a esuat" >&2; exit 2; fi
 done
 echo "     roluri de cluster create (si sterse la final): ${ROLURI_CREATE[*]:-niciunul}"
-if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\"" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
+# apartenențele rolurilor API la postgres (ca pe Supabase: postgres face SET ROLE authenticated în probă); doar cele lipsă, retrase la final
+for r in anon authenticated service_role; do
+  if [ "$("${PSM[@]}" -tAc "SELECT pg_has_role('postgres', '$r', 'MEMBER')")" = t ]; then continue; fi
+  if "${PSM[@]}" -c "GRANT \"$r\" TO postgres" > /dev/null; then MEMB_ADAUGATE+=("$r"); else echo "refuz: GRANT $r TO postgres a esuat" >&2; exit 2; fi
+done
+if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\" OWNER postgres" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA OWNER postgres"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
+export PGUSER=postgres
+# rolul de livrare (L25): de aici încolo, fiecare conexiune e postgres NOSUPERUSER; canarul = forma r3 (clauza SET gazpet.* pe funcție) pică 42501
+astept "postgres|f|f" "$(q "SELECT current_user || '|' || (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)::text || '|' || has_parameter_privilege('postgres', 'gazpet.pin_qr_scriere', 'SET')::text")" "conexiunile probei = postgres NOSUPERUSER, fara SET pe parametru"
+CANAR="$(psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -c "CREATE FUNCTION public.canar_r3() RETURNS int LANGUAGE sql SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS 'SELECT 1'; DROP FUNCTION public.canar_r3();" 2>&1)"
+contine 'permission denied to set parameter "gazpet.pin_qr_scriere"' "$CANAR" "canarul: clauza SET gazpet.* (forma r3) refuzata ca pe clona"
+[ "$esec" = 0 ] || exit 1
 python3 - "$FIX" "$SCH" "$PII" "$MIG" "$REV" "$D" <<'PY'
 import sys
 fix, sch, pii, mig, rev, d = sys.argv[1:7]
