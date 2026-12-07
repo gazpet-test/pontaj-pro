@@ -144,7 +144,7 @@ done
 if "${PSM[@]}" -c "CREATE DATABASE \"$BAZA\" OWNER postgres" > /dev/null; then BAZA_CREATA=1; ok 0 "CREATE DATABASE $BAZA OWNER postgres"; else echo "refuz: CREATE DATABASE $BAZA a esuat" >&2; exit 2; fi
 export PGUSER=postgres
 # rolul de livrare (L25): de aici încolo, fiecare conexiune e postgres NOSUPERUSER; canarul = forma r3 (clauza SET gazpet.* pe funcție) pică 42501
-astept "postgres|f|f" "$(q "SELECT current_user || '|' || (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)::text || '|' || has_parameter_privilege('postgres', 'gazpet.pin_qr_scriere', 'SET')::text")" "conexiunile probei = postgres NOSUPERUSER, fara SET pe parametru"
+astept "postgres|false|false" "$(q "SELECT current_user || '|' || (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)::text || '|' || has_parameter_privilege('postgres', 'gazpet.pin_qr_scriere', 'SET')::text")" "conexiunile probei = postgres NOSUPERUSER, fara SET pe parametru"
 CANAR="$(psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -1 -c "CREATE FUNCTION public.canar_r3() RETURNS int LANGUAGE sql SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS 'SELECT 1'; DROP FUNCTION public.canar_r3();" 2>&1)"
 contine 'permission denied to set parameter "gazpet.pin_qr_scriere"' "$CANAR" "canarul: clauza SET gazpet.* (forma r3) refuzata ca pe clona"
 [ "$esec" = 0 ] || exit 1

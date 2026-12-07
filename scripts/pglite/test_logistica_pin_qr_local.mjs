@@ -299,6 +299,14 @@ const CORPURI = {
       pas = 'revenirea'; await db.exec(`BEGIN;\nSELECT set_config('gazpet.livrare_migrare', '${NUME_REV}:' || txid_current(), true);\n` + f('rev.sql') + '\nCOMMIT;')
       const rev = (await db.query("SELECT (SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\\_pin\\_qr\\_%')::int AS n")).rows[0].n
       ok(dupa === 3 && rev === 0, `concurența: SQL-ul extras se aplică (fixture → 20261117a → 20270210a → revenirea): ${dupa} funcții, apoi ${rev}`)
+      // r4 (Jak r4-1 P2): verificarea rolului și canarul din script, rulate ca postgres NOSUPERUSER: rezultatul = așteptarea scrisă în script
+      const lr = CONC.match(/^astept "([^"]+)" "\$\(q "(SELECT current_user [^\n]*?)"\)" "conexiunile probei/m)
+      const rr = lr ? (await db.query(lr[2])).rows[0] : null
+      ok(lr && rr && Object.values(rr)[0] === lr[1], `concurența: verificarea rolului din script dă exact așteptarea ei (${lr?.[1]} / ${rr ? Object.values(rr)[0] : '-'})`)
+      const lc = CONC.match(/^CANAR="\$\(psql [^\n]*? -c "([^"]+)" 2>&1\)"\ncontine '([^']+)'/m)
+      let rc = 'TRECUT'
+      if (lc) { try { await db.exec('BEGIN;\n' + lc[1] + '\nCOMMIT;') } catch (e) { rc = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } } }
+      ok(lc && rc.includes(lc[2]), `concurența: canarul din script pică exact cu mesajul așteptat (${rc.slice(0, 90)})`)
     } catch (e) { try { await db.exec('ROLLBACK') } catch { /* închisă */ } ok(false, `concurența: SQL-ul extras pică la ${pas}: ${e.message}`) } finally { await db.close() }
   }
 }
