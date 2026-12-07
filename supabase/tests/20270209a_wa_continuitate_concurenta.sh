@@ -264,10 +264,13 @@ AM_IN="${AM[1]}"; AM_PID_C="$AM_PID"; AM_DESCHIS=1
 printf '%s\n' "BEGIN;" "INSERT INTO public.employees (name, department, active) VALUES ('ANGAJAT NECOMIS', 'HR', true);" "\\warn REZ_m_gata :ERROR :SQLSTATE" >&"$AM_IN"
 i=0; while ! grep -q -F -- "REZ_m_gata " "$AM_ERR"; do i=$((i + 1)); [ "$i" -gt 600 ] && break; sleep 0.05; done
 contine "REZ_m_gata false 00000" "$(grep -F -- 'REZ_m_gata ' "$AM_ERR" | tail -n 1)" "A (baza _m) tine randul necomis"
+# fotografia stării din _m ÎNAINTEA scenariului: rolul wa_colector e GLOBAL (pe cluster) și există deja din c_nosuper → „0|1|0”, nu „0|0|0” (Jakarinos r4 P1)
+STARE_M0="$(qm "$STARE")"
+astept "0|1|0" "$STARE_M0" "starea din _m inainte: fara schema / tabele wa, rolul global wa_colector exista (din baza principala)"
 b_fisier cp_mig "$D/mig_tx.sql" "$D/mig_m" "$BAZA_M"
 b_termina "${B_PIDS[-1]}" 90 || true
 astept "55P03" "$(b_cod "$D/mig_m")" "migrarea cu employees ocupat (LOCK … NOWAIT) = 55P03 imediat"
-astept "0|0|0" "$(qm "$STARE")" "nimic schimbat in baza _m"
+astept "$STARE_M0" "$(qm "$STARE")" "nimic schimbat in baza _m (= fotografia de dinainte)"
 printf '%s\n' "ROLLBACK;" "\\q" >&"$AM_IN"; wait "$AM_PID_C" 2>/dev/null || true; AM_DESCHIS=0
 
 echo "c_retentie_vs_sent: A tine retentia NECOMISA pe firul inchis; B confirma sent pe alta trimitere a firului → nu asteapta"

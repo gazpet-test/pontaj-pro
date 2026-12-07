@@ -277,7 +277,10 @@ $f$;
 -- textul canonic al unui mesaj trimis: CRLF / CR → LF, albul de la sfârșit scos; hash-ul = sha256 hex pe UTF-8 (aceeași cheie în validare / dedup / UI, L16)
 CREATE FUNCTION public.wa_text_canonic(p text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $f$
-  SELECT regexp_replace(replace(replace(coalesce(p, ''), chr(13) || chr(10), chr(10)), chr(13), chr(10)), '[[:space:]]+$', '')
+  -- albul de la sfârșit = DOAR ASCII (spațiu, TAB, LF, VT, FF, CR), explicit cu chr(): [[:space:]] depinde de localizare și poate prinde spații Unicode
+  -- (EM SPACE), pe care Python (wa_jurnal.text_canonic) nu le scoate (L19: aceeași regulă, tabelul de paritate are cazurile NBSP / EM SPACE / VT / FF)
+  SELECT regexp_replace(replace(replace(coalesce(p, ''), chr(13) || chr(10), chr(10)), chr(13), chr(10)),
+                        '[' || chr(32) || chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || ']+$', '')
 $f$;
 CREATE FUNCTION public.wa_text_hash(p text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $f$
@@ -1072,15 +1075,28 @@ BEGIN
     RAISE EXCEPTION '20270209a: postconditie: politicile wa_* nu sunt exact cele 9 livrate';
   END IF;
   -- trigger-ele: exact cele 15 (gardă BEFORE INSERT OR UPDATE pe fiecare tabel, refuz DELETE pe rând, refuz TRUNCATE pe instrucțiune), active, fără WHEN;
-  -- inventarul = TOATE trigger-ele proprii ale celor 5 tabele (oricum s-ar numi) + orice trg_wa_* de oriunde (Jakarinos r3 P2-3)
-  IF (SELECT string_agg(tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text || ':' || (tg.tgqual IS NULL)::text, ',' ORDER BY tg.tgname COLLATE "C")
+  -- inventarul = TOATE trigger-ele proprii ale celor 5 tabele (oricum s-ar numi) + orice trg_wa_* de oriunde (Jakarinos r3 P2-3); fiecare comparat pe DEFINIȚIA
+  -- COMPLETĂ deparsată (pg_get_triggerdef: momentul, evenimentele, UPDATE OF <coloane>, nivelul, WHEN, funcția, argumentele) + starea activării (Jakarinos r4 P2);
+  -- search_path fixat ca deparsarea (numele funcției) să nu depindă de sesiune
+  PERFORM set_config('search_path', 'public, pg_temp', true);
+  IF (SELECT string_agg(tg.tgname || ':' || tg.tgenabled::text || ':' || pg_get_triggerdef(tg.oid), ' | ' ORDER BY tg.tgname COLLATE "C")
         FROM pg_trigger tg WHERE NOT tg.tgisinternal
          AND (tg.tgname LIKE 'trg\_wa\_%' OR tg.tgrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('wa_contacte', 'wa_fire', 'wa_mesaje', 'wa_trimiteri', 'wa_colectari'))))
-     IS DISTINCT FROM 'trg_wa_colectari_fara_stergere:wa_refuz():11:O:true,trg_wa_colectari_fara_truncate:wa_refuz():34:O:true,trg_wa_colectari_garda:wa_colectari_garda():23:O:true,'
-       || 'trg_wa_contacte_fara_stergere:wa_refuz():11:O:true,trg_wa_contacte_fara_truncate:wa_refuz():34:O:true,trg_wa_contacte_garda:wa_contacte_garda():23:O:true,'
-       || 'trg_wa_fire_fara_stergere:wa_refuz():11:O:true,trg_wa_fire_fara_truncate:wa_refuz():34:O:true,trg_wa_fire_garda:wa_fire_garda():23:O:true,'
-       || 'trg_wa_mesaje_fara_stergere:wa_refuz():11:O:true,trg_wa_mesaje_fara_truncate:wa_refuz():34:O:true,trg_wa_mesaje_garda:wa_mesaje_garda():23:O:true,'
-       || 'trg_wa_trimiteri_fara_stergere:wa_refuz():11:O:true,trg_wa_trimiteri_fara_truncate:wa_refuz():34:O:true,trg_wa_trimiteri_garda:wa_trimiteri_garda():23:O:true' THEN
+     IS DISTINCT FROM 'trg_wa_colectari_fara_stergere:O:CREATE TRIGGER trg_wa_colectari_fara_stergere BEFORE DELETE ON public.wa_colectari FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_colectari_fara_truncate:O:CREATE TRIGGER trg_wa_colectari_fara_truncate BEFORE TRUNCATE ON public.wa_colectari FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_colectari_garda:O:CREATE TRIGGER trg_wa_colectari_garda BEFORE INSERT OR UPDATE ON public.wa_colectari FOR EACH ROW EXECUTE FUNCTION wa_colectari_garda()'
+       || ' | trg_wa_contacte_fara_stergere:O:CREATE TRIGGER trg_wa_contacte_fara_stergere BEFORE DELETE ON public.wa_contacte FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_contacte_fara_truncate:O:CREATE TRIGGER trg_wa_contacte_fara_truncate BEFORE TRUNCATE ON public.wa_contacte FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_contacte_garda:O:CREATE TRIGGER trg_wa_contacte_garda BEFORE INSERT OR UPDATE ON public.wa_contacte FOR EACH ROW EXECUTE FUNCTION wa_contacte_garda()'
+       || ' | trg_wa_fire_fara_stergere:O:CREATE TRIGGER trg_wa_fire_fara_stergere BEFORE DELETE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_fire_fara_truncate:O:CREATE TRIGGER trg_wa_fire_fara_truncate BEFORE TRUNCATE ON public.wa_fire FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_fire_garda:O:CREATE TRIGGER trg_wa_fire_garda BEFORE INSERT OR UPDATE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION wa_fire_garda()'
+       || ' | trg_wa_mesaje_fara_stergere:O:CREATE TRIGGER trg_wa_mesaje_fara_stergere BEFORE DELETE ON public.wa_mesaje FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_mesaje_fara_truncate:O:CREATE TRIGGER trg_wa_mesaje_fara_truncate BEFORE TRUNCATE ON public.wa_mesaje FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_mesaje_garda:O:CREATE TRIGGER trg_wa_mesaje_garda BEFORE INSERT OR UPDATE ON public.wa_mesaje FOR EACH ROW EXECUTE FUNCTION wa_mesaje_garda()'
+       || ' | trg_wa_trimiteri_fara_stergere:O:CREATE TRIGGER trg_wa_trimiteri_fara_stergere BEFORE DELETE ON public.wa_trimiteri FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_trimiteri_fara_truncate:O:CREATE TRIGGER trg_wa_trimiteri_fara_truncate BEFORE TRUNCATE ON public.wa_trimiteri FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+       || ' | trg_wa_trimiteri_garda:O:CREATE TRIGGER trg_wa_trimiteri_garda BEFORE INSERT OR UPDATE ON public.wa_trimiteri FOR EACH ROW EXECUTE FUNCTION wa_trimiteri_garda()' THEN
     RAISE EXCEPTION '20270209a: postconditie: trigger-ele wa_* nu sunt exact cele 15 livrate';
   END IF;
   -- funcțiile: inventar EXACT în public (wa_*) și în schema wa; fiecare: proprietar postgres, search_path fixat, limbaj / DEFINER / volatilitate / ACL EXACT; fără EXECUTE pentru anon /

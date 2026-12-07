@@ -96,6 +96,9 @@ găsește, semnalează **golul** (`gol_semnalat_la` + nota), nu îl ascunde. Con
 - Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure).
 
 ## Istoric
+- 07.12.2026 — v1.4 (review Jakarinos r4, 1 P1 + 1 P2): trigger-ele comparate pe definiția completă (`pg_get_triggerdef` + activarea) în postcondiție și
+  revenire; proba de concurență compară baza auxiliară cu fotografia ei (rolul e global pe cluster); textul canonic SQL scoate doar albul ASCII (ca Python),
+  cu cazurile NBSP / EM SPACE / VT / FF în tabelul de paritate.
 - 07.12.2026 — v1.3 (review Jakarinos r3, 2 P1 + 4 P2): contactul `FOR NO KEY UPDATE` în locul lui `FOR UPDATE` (fără ciclul colectare ↔ confirmare `sent`;
   scenariul `c_colectare_vs_sent`); scriptul de concurență cere un cluster cu alt superuser bootstrap (postgres demotabil), citește SQLSTATE din formatul verbose
   (autoverificat), nu mai adaugă apartenențe la nivel de cluster (fotografie + comparație la final); revenirea și postcondiția compară toate setările rolului din

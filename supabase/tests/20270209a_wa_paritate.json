@@ -1,5 +1,5 @@
 {
-  "_": "Tabelul comun de cazuri pentru paritatea SQL (public.wa_norm_numar / wa_text_hash / wa_noapte, 20270209a) cu scripturile Python (scripts/wa/wa_jurnal.py). Numerele sunt fictive. L19: o singura regula, verificata pe acelasi tabel in ambele parti. Textul canonic: CRLF / CR -> LF, albul ASCII de la sfarsit scos; hash = sha256 hex pe UTF-8. Noaptea = [22:00, 07:00) Europe/Bucharest (ora de vara UE: ultima duminica din martie / octombrie, 01:00 UTC).",
+  "_": "Tabelul comun de cazuri pentru paritatea SQL (public.wa_norm_numar / wa_text_hash / wa_noapte, 20270209a) cu scripturile Python (scripts/wa/wa_jurnal.py). Numerele sunt fictive. L19: o singura regula, verificata pe acelasi tabel in ambele parti. Textul canonic: CRLF / CR -> LF, albul ASCII de la sfarsit (spatiu, TAB, LF, VT, FF, CR) scos; spatiile Unicode (NBSP, EM SPACE) raman; hash = sha256 hex pe UTF-8. Noaptea = [22:00, 07:00) Europe/Bucharest (ora de vara UE: ultima duminica din martie / octombrie, 01:00 UTC).",
   "numere": [
     ["+40 (710) 000-001", "40710000001"],
     ["0710000001", "40710000001"],
@@ -26,7 +26,10 @@
     ["", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
     ["diacritice: ăîșțâ ĂÎȘȚÂ", "430ca261874f6d5d307560254556ad7d20a100c4f5bb82cdafa17b9001868b23"],
     ["linie\n\n\n", "bb3b599c68537216d53250f010c4b6249d17de2872cb263dbe4d91106927cf5b"],
-    ["tab\t", "7508386a20565f5cbc526eee8b3c9f39edeecd576ee90cb3dbb5ce5ac3fe9566"]
+    ["tab\t", "7508386a20565f5cbc526eee8b3c9f39edeecd576ee90cb3dbb5ce5ac3fe9566"],
+    ["em\u2003", "5c2a32f3c316acdd72c74b428116873a79fcb3b32d0ed73120dc16e940539145"],
+    ["nbsp\u00a0", "9f9d7028ab004dedcb283acefaebe574d74f37e6ec631e5c4eb5c50c5fc31b11"],
+    ["vt\u000b\f", "28d46654d81889701f7127d6690f4014f817ab52c44d2310d3cda3be2fd0a566"]
   ],
   "noapte": [
     ["2026-12-06T21:30:00Z", true],

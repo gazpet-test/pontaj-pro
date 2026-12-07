@@ -469,6 +469,8 @@ console.log('4. reveniri: aplicare → revenire → starea inițială EXACT → 
   await refuz('revenirea cu o setare a rolului schimbată (r2 P2-5)', async d => { await d.exec(`ALTER ROLE wa_colector SET statement_timeout = '5s'`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
   await refuz('revenirea cu o setare a rolului PE BAZĂ (ALTER ROLE … IN DATABASE, r3 P2-2)', async d => { await d.exec(`DO $x$ BEGIN EXECUTE format('ALTER ROLE wa_colector IN DATABASE %I SET statement_timeout = %L', current_database(), '5s'); END $x$`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
   await refuz('revenirea cu pasul secvenței schimbat (ALTER SEQUENCE … INCREMENT BY 2, r3 P2-3)', async d => { await d.exec(`ALTER SEQUENCE public.wa_fire_id_seq INCREMENT BY 2`) }, /secventele wa_\*/)
+  await refuz('revenirea cu un trigger dezactivat (r4 P2: starea activării)', async d => { await d.exec(`ALTER TABLE public.wa_fire DISABLE TRIGGER trg_wa_fire_garda`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
+  await refuz('revenirea cu garda contactelor recreată doar pe UPDATE OF numar (r4 P2)', async d => { await d.exec(`DROP TRIGGER trg_wa_contacte_garda ON public.wa_contacte; CREATE TRIGGER trg_wa_contacte_garda BEFORE INSERT OR UPDATE OF numar ON public.wa_contacte FOR EACH ROW EXECUTE FUNCTION public.wa_contacte_garda()`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
   await refuz('revenirea cu un trigger străin cu alt prefix pe un tabel wa (r3 P2-3)', async d => { await d.exec(`CREATE FUNCTION public.zz_tg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$; CREATE TRIGGER zz_audit BEFORE INSERT ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.zz_tg()`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
 }
 
@@ -579,6 +581,9 @@ const MUTANTI = [
       return cod(await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', '${mesaj(1).cheie_sursa}', true, false, 'x') c`)) }, 'REPER_VECHI'],
   ['un trigger în plus cu alt prefix pe un tabel wa (r3 P2-3: inventarul pe tabele, nu pe nume)', "CREATE TRIGGER trg_wa_fire_garda BEFORE INSERT OR UPDATE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.wa_fire_garda();",
     "CREATE TRIGGER trg_wa_fire_garda BEFORE INSERT OR UPDATE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.wa_fire_garda();\nCREATE TRIGGER zz_wa_extra BEFORE INSERT ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.wa_fire_garda();",
+    async db => 'APLICAT', 'postconditie'],
+  ['garda contactelor doar pe UPDATE OF numar (r4 P2: definiția completă a trigger-ului, nu doar tipul)', "CREATE TRIGGER trg_wa_contacte_garda BEFORE INSERT OR UPDATE ON public.wa_contacte FOR EACH ROW EXECUTE FUNCTION public.wa_contacte_garda();",
+    "CREATE TRIGGER trg_wa_contacte_garda BEFORE INSERT OR UPDATE OF numar ON public.wa_contacte FOR EACH ROW EXECUTE FUNCTION public.wa_contacte_garda();",
     async db => 'APLICAT', 'postconditie'],
   ['EXECUTE pe funcțiile de server și pentru service_role', "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;",
     "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector, service_role;",

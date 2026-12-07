@@ -113,7 +113,7 @@ BEGIN
       ('public.wa_owner_trimitere_pune(uuid,text,bigint,bigint,text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'b1fca1e63dd2589c980863be9852e41e', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_owner_trimitere_rezolva(bigint,text,text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'e464b837357241bbf39a4030c5b4292e', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_refuz()', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'false', 'volatil', 'v', 'corp_md5', '7f26154e3660fd7a93180fb44d566622', 'intoarce', 'trigger', 'leakproof', 'false', 'proprietar', 'postgres')),
-      ('public.wa_text_canonic(text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', '7fb1124f7cad757e4d2b2eb6039a0534', 'intoarce', 'text', 'leakproof', 'false', 'proprietar', 'postgres')),
+      ('public.wa_text_canonic(text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', '3385166b3e604bb1b437252246bc53eb', 'intoarce', 'text', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_text_hash(text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', 'a1af82b60bba26441640de36f3afa32c', 'intoarce', 'text', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_tranzitie_permisa(text,text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', 'bd006f670559de15eb8ef289da21bed1', 'intoarce', 'boolean', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_trimiteri_garda()', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'false', 'volatil', 'v', 'corp_md5', 'ba08bc32e662044cf3a76c62ea9ebcc3', 'intoarce', 'trigger', 'leakproof', 'false', 'proprietar', 'postgres'))
@@ -188,15 +188,26 @@ BEGIN
   -- trigger-ele (15), vederea (definiția deparsată pe același server + security_invoker + ACL), schema wa (ACL), rolul (nu e membru nicăieri; membrii lui = doar
   -- ADMIN-ul implicit al creatorului NOSUPERUSER, dacă există)
   -- inventarul trigger-elor = TOATE trigger-ele proprii ale celor 5 tabele (oricum s-ar numi; un trigger străin ar dispărea tacit cu DROP TABLE) + orice trg_wa_*
-  -- de oriunde (Jakarinos r3 P2-3)
-  IF (SELECT string_agg(tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text || ':' || (tg.tgqual IS NULL)::text, ',' ORDER BY tg.tgname COLLATE "C")
+  -- de oriunde (Jakarinos r3 P2-3); fiecare pe DEFINIȚIA COMPLETĂ deparsată (pg_get_triggerdef: evenimente, UPDATE OF <coloane>, WHEN, funcție, argumente)
+  -- + starea activării (Jakarinos r4 P2); search_path-ul tranzacției e fixat în $pre$ (public, pg_temp), deci deparsarea e aceeași ca la livrare
+  IF (SELECT string_agg(tg.tgname || ':' || tg.tgenabled::text || ':' || pg_get_triggerdef(tg.oid), ' | ' ORDER BY tg.tgname COLLATE "C")
            FROM pg_trigger tg WHERE NOT tg.tgisinternal
             AND (tg.tgname LIKE 'trg\_wa\_%' OR tg.tgrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('wa_contacte', 'wa_fire', 'wa_mesaje', 'wa_trimiteri', 'wa_colectari'))))
-        IS DISTINCT FROM 'trg_wa_colectari_fara_stergere:wa_refuz():11:O:true,trg_wa_colectari_fara_truncate:wa_refuz():34:O:true,trg_wa_colectari_garda:wa_colectari_garda():23:O:true,'
-          || 'trg_wa_contacte_fara_stergere:wa_refuz():11:O:true,trg_wa_contacte_fara_truncate:wa_refuz():34:O:true,trg_wa_contacte_garda:wa_contacte_garda():23:O:true,'
-          || 'trg_wa_fire_fara_stergere:wa_refuz():11:O:true,trg_wa_fire_fara_truncate:wa_refuz():34:O:true,trg_wa_fire_garda:wa_fire_garda():23:O:true,'
-          || 'trg_wa_mesaje_fara_stergere:wa_refuz():11:O:true,trg_wa_mesaje_fara_truncate:wa_refuz():34:O:true,trg_wa_mesaje_garda:wa_mesaje_garda():23:O:true,'
-          || 'trg_wa_trimiteri_fara_stergere:wa_refuz():11:O:true,trg_wa_trimiteri_fara_truncate:wa_refuz():34:O:true,trg_wa_trimiteri_garda:wa_trimiteri_garda():23:O:true'
+        IS DISTINCT FROM 'trg_wa_colectari_fara_stergere:O:CREATE TRIGGER trg_wa_colectari_fara_stergere BEFORE DELETE ON public.wa_colectari FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_colectari_fara_truncate:O:CREATE TRIGGER trg_wa_colectari_fara_truncate BEFORE TRUNCATE ON public.wa_colectari FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_colectari_garda:O:CREATE TRIGGER trg_wa_colectari_garda BEFORE INSERT OR UPDATE ON public.wa_colectari FOR EACH ROW EXECUTE FUNCTION wa_colectari_garda()'
+          || ' | trg_wa_contacte_fara_stergere:O:CREATE TRIGGER trg_wa_contacte_fara_stergere BEFORE DELETE ON public.wa_contacte FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_contacte_fara_truncate:O:CREATE TRIGGER trg_wa_contacte_fara_truncate BEFORE TRUNCATE ON public.wa_contacte FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_contacte_garda:O:CREATE TRIGGER trg_wa_contacte_garda BEFORE INSERT OR UPDATE ON public.wa_contacte FOR EACH ROW EXECUTE FUNCTION wa_contacte_garda()'
+          || ' | trg_wa_fire_fara_stergere:O:CREATE TRIGGER trg_wa_fire_fara_stergere BEFORE DELETE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_fire_fara_truncate:O:CREATE TRIGGER trg_wa_fire_fara_truncate BEFORE TRUNCATE ON public.wa_fire FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_fire_garda:O:CREATE TRIGGER trg_wa_fire_garda BEFORE INSERT OR UPDATE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION wa_fire_garda()'
+          || ' | trg_wa_mesaje_fara_stergere:O:CREATE TRIGGER trg_wa_mesaje_fara_stergere BEFORE DELETE ON public.wa_mesaje FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_mesaje_fara_truncate:O:CREATE TRIGGER trg_wa_mesaje_fara_truncate BEFORE TRUNCATE ON public.wa_mesaje FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_mesaje_garda:O:CREATE TRIGGER trg_wa_mesaje_garda BEFORE INSERT OR UPDATE ON public.wa_mesaje FOR EACH ROW EXECUTE FUNCTION wa_mesaje_garda()'
+          || ' | trg_wa_trimiteri_fara_stergere:O:CREATE TRIGGER trg_wa_trimiteri_fara_stergere BEFORE DELETE ON public.wa_trimiteri FOR EACH ROW EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_trimiteri_fara_truncate:O:CREATE TRIGGER trg_wa_trimiteri_fara_truncate BEFORE TRUNCATE ON public.wa_trimiteri FOR EACH STATEMENT EXECUTE FUNCTION wa_refuz()'
+          || ' | trg_wa_trimiteri_garda:O:CREATE TRIGGER trg_wa_trimiteri_garda BEFORE INSERT OR UPDATE ON public.wa_trimiteri FOR EACH ROW EXECUTE FUNCTION wa_trimiteri_garda()'
      OR pg_get_viewdef(to_regclass('public.v_wa_fire_rezumat')) IS DISTINCT FROM pg_get_viewdef(to_regclass('pg_temp.rev_20270209a_vedere_livrata'))
      OR NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.v_wa_fire_rezumat') AND c.relkind = 'v' AND pg_get_userbyid(c.relowner) = 'postgres' AND c.reloptions::text[] = ARRAY['security_invoker=on']
                       AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
