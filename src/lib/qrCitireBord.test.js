@@ -38,10 +38,19 @@ describe('citesteValoareBord', () => {
     ['0', { gol: false, valoare: null }],
     ['0.0', { gol: false, valoare: null }],
     ['-5', { gol: false, valoare: null }],
-    ['1e5', { gol: false, valoare: null }],
+    // forme valide ale lui input type="number" (HTML „valid floating-point number”), pozitive
+    ['1e5', { gol: false, valoare: 100000 }],
+    ['1.25E2', { gol: false, valoare: 125 }],
+    ['.5', { gol: false, valoare: 0.5 }],
+    ['12.', { gol: false, valoare: 12 }],
+    ['1e-400', { gol: false, valoare: null }],   // se rotunjește la 0
+    ['1e400', { gol: false, valoare: null }],    // infinit
+    // ce nu e număr în forma HTML
     ['12,5', { gol: false, valoare: null }],
-    ['12.', { gol: false, valoare: null }],
-    ['.5', { gol: false, valoare: null }],
+    ['1e', { gol: false, valoare: null }],
+    ['0x10', { gol: false, valoare: null }],
+    ['+5', { gol: false, valoare: null }],
+    ['1 000', { gol: false, valoare: null }],
     ['abc', { gol: false, valoare: null }],
     ['Infinity', { gol: false, valoare: null }],
     [42, { gol: false, valoare: 42 }],
@@ -52,7 +61,15 @@ describe('citesteValoareBord', () => {
   for (const [intrare, asteptat] of cazuri) {
     it(`${JSON.stringify(intrare)}`, () => assert.deepEqual(citesteValoareBord(intrare), asteptat))
   }
+  it('câmp cu text necitibil (badInput: value = "") e GREȘIT, nu gol', () => {
+    assert.deepEqual(citesteValoareBord('', true), { gol: false, valoare: null })
+    assert.deepEqual(citesteValoareBord('125400', true), { gol: false, valoare: null })
+    assert.deepEqual(citesteValoareBord('', false), { gol: true })
+  })
 })
+
+const GRESIT_KM = 'Km: scrie un număr mai mare ca 0, ex: 125400'
+const GRESIT_ORE = 'Ore: scrie un număr mai mare ca 0, ex: 3450 sau 3450.5 (cu punct)'
 
 describe('valideazaCitireBord — mașină (km obligatoriu)', () => {
   it('fără km → blocat, mesaj „Scrie km de la bord”, lipsa = true', () => {
@@ -81,9 +98,18 @@ describe('valideazaCitireBord — mașină (km obligatoriu)', () => {
     for (const km of ['0', '-10', 'abc']) {
       const r = valideazaCitireBord({ tip: 'km', km })
       assert.equal(r.ok, false, km)
-      assert.equal(r.mesaj, 'Km: scrie doar cifre, un număr mai mare ca 0', km)
+      assert.equal(r.mesaj, GRESIT_KM, km)
       assert.equal(r.lipsa, false, km)
     }
+  })
+  it('km cu text necitibil (badInput) → eroare de format, nu „Scrie km”', () => {
+    const r = valideazaCitireBord({ tip: 'km', km: '', kmInvalid: true })
+    assert.equal(r.ok, false)
+    assert.equal(r.mesaj, GRESIT_KM)
+    assert.equal(r.lipsa, false)
+  })
+  it('badInput pe câmpul care nu se cere (ore la mașină) nu contează', () => {
+    assert.equal(valideazaCitireBord({ tip: 'km', km: '125400', ore: '', oreInvalid: true }).ok, true)
   })
   it('km sub ultima valoare → NU blochează, avertisment', () => {
     const r = valideazaCitireBord({ tip: 'km', km: '124000', ultimKm: 125400 })
@@ -176,11 +202,23 @@ describe('valideazaCitireBord — tip nesigur (cel puțin una)', () => {
   it('una bună + una greșită → blocat pe cea greșită (nu trimitem gunoi)', () => {
     const r = valideazaCitireBord({ tip: 'oricare', km: '88000', ore: '0' })
     assert.equal(r.ok, false)
-    assert.equal(r.erori.ore, 'Ore: scrie doar cifre, un număr mai mare ca 0')
+    assert.equal(r.erori.ore, GRESIT_ORE)
     assert.equal(r.erori.km, null)
     assert.equal(r.lipsa, false)
     assert.deepEqual(r.valori, { km: null, ore: null })
     assert.deepEqual(r.avertismente, [])
+  })
+  it('km bun + ore cu text necitibil (badInput, value "") → blocat pe ore, nu trimite ore null (Jakarinos r1)', () => {
+    const r = valideazaCitireBord({ tip: 'oricare', km: '88000', ore: '', oreInvalid: true })
+    assert.equal(r.ok, false)
+    assert.equal(r.erori.ore, GRESIT_ORE)
+    assert.equal(r.erori.km, null)
+    assert.deepEqual(r.valori, { km: null, ore: null })
+  })
+  it('utilaj: ore cu text necitibil → eroare de format, nu „Scrie orele”', () => {
+    const r = valideazaCitireBord({ tip: 'ore', ore: '', oreInvalid: true })
+    assert.equal(r.mesaj, GRESIT_ORE)
+    assert.equal(r.lipsa, false)
   })
   it('tip necunoscut / lipsă se tratează ca „oricare”', () => {
     assert.equal(valideazaCitireBord({ tip: undefined, km: '', ore: '5' }).ok, true)

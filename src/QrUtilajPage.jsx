@@ -137,6 +137,9 @@ export default function QrUtilajPage() {
   const [kmBord, setKmBord] = useState('')
   // Citirea de la bord e obligatorie (07.12.2026): lipsa se arată abia după prima apăsare pe „Trimite”
   const [aratLipsaBord, setAratLipsaBord] = useState(false)
+  // Text pe care browserul nu-l poate citi într-un câmp numeric (value = '' dar validity.badInput) ≠ câmp gol
+  const [kmInvalid, setKmInvalid] = useState(false)
+  const [oreInvalid, setOreInvalid] = useState(false)
   const kmRef = useRef(null)
   const oreRef = useRef(null)
   // 📖 Manual (carte tehnică)
@@ -168,6 +171,8 @@ export default function QrUtilajPage() {
 
   useEffect(() => {
     let cancelled = false
+    // Alt QR (/q/:id) fără demontarea paginii: citirile de bord ale activului anterior nu se păstrează (L24)
+    setKmBord(''); setOreBord(''); setKmInvalid(false); setOreInvalid(false); setAratLipsaBord(false)
     async function load() {
       try {
         const res = await fetchUtilajInfo(id)
@@ -240,21 +245,28 @@ export default function QrUtilajPage() {
 
   // O singură definiție (src/lib/qrCitireBord.js): ce citire cerem (km / ore / oricare) și dacă e validă
   const tipBord = tipCitireBord(utilaj)
-  const bord = valideazaCitireBord({
-    tip: tipBord, km: kmBord, ore: oreBord,
+  const valideazaBord = (kmInv, oreInv) => valideazaCitireBord({
+    tip: tipBord, km: kmBord, ore: oreBord, kmInvalid: kmInv, oreInvalid: oreInv,
     ultimKm: utilaj?.km_actuali, ultimOre: utilaj?.ore_functionare,
   })
+  const bord = valideazaBord(kmInvalid, oreInvalid)
 
   async function doSubmit() {
     if (submitting) return
-    // Garda e aici, nu doar pe buton: nicio alimentare fără citirea de la bord
-    if (!bord.ok) {
+    // Garda e aici, nu doar pe buton: nicio alimentare fără citirea de la bord. La trimitere se
+    // recitește și starea curentă a câmpurilor (badInput), nu doar ultima valoare din state.
+    const invalidLive = (ref, dinState) => (ref.current?.validity ? ref.current.validity.badInput === true : dinState)
+    const kmInv = invalidLive(kmRef, kmInvalid)
+    const oreInv = invalidLive(oreRef, oreInvalid)
+    const bordLive = valideazaBord(kmInv, oreInv)
+    if (!bordLive.ok) {
+      setKmInvalid(kmInv); setOreInvalid(oreInv)
       setAratLipsaBord(true)
-      const tinta = bord.erori.km && tipBord !== TIP_ORE ? kmRef.current : oreRef.current
+      const tinta = bordLive.erori.km && tipBord !== TIP_ORE ? kmRef.current : oreRef.current
       if (tinta) { tinta.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); tinta.focus?.() }
       return
     }
-    if (bord.avertismente.length && !window.confirm(textConfirmareCitireBord(bord.avertismente))) return
+    if (bordLive.avertismente.length && !window.confirm(textConfirmareCitireBord(bordLive.avertismente))) return
     setSubmitting(true)
     try {
       navigator.geolocation?.getCurrentPosition(
@@ -273,8 +285,8 @@ export default function QrUtilajPage() {
         foto_base64: fotoBon || null,              // edge fn: foto_base64
         foto_pompa_base64: fotoPompa || null,
         geo_lat: geo.lat, geo_lng: geo.lng,        // edge fn: geo_lat/geo_lng
-        ore_la_alimentare: bord.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
-        km_la_alimentare:  bord.valori.km,   // edge fn
+        ore_la_alimentare: bordLive.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
+        km_la_alimentare:  bordLive.valori.km,   // edge fn
       })
       if (res.error) { setError(res.error); setStep('error'); return }
       setResult(res); setStep('success')
@@ -854,7 +866,7 @@ export default function QrUtilajPage() {
               const eKm = c === 'km'
               const val = eKm ? kmBord : oreBord
               const err = bord.erori[c]
-              const scris = val.trim() !== ''
+              const scris = val.trim() !== '' || (eKm ? kmInvalid : oreInvalid)
               // Eroarea de format se vede imediat; lipsa doar după prima apăsare pe „Trimite”.
               // La tip nesigur, lipsa se spune o singură dată, sub ambele câmpuri.
               const arataEroare = !!err && (scris || (aratLipsaBord && tipSigur))
@@ -877,6 +889,9 @@ export default function QrUtilajPage() {
                     ref={eKm ? kmRef : oreRef}
                     type="number" inputMode={eKm ? 'numeric' : 'decimal'} min="0" step="any" value={val}
                     onChange={e => (eKm ? setKmBord : setOreBord)(e.target.value)}
+                    // onInput vine la fiecare tastă, și când value rămâne '' (onChange din React nu vine atunci)
+                    onInput={e => (eKm ? setKmInvalid : setOreInvalid)(e.target.validity?.badInput === true)}
+                    onBlur={e => (eKm ? setKmInvalid : setOreInvalid)(e.target.validity?.badInput === true)}
                     placeholder={eKm ? 'ex: 125400' : 'ex: 3450'}
                     aria-invalid={culoare === P.danger}
                     style={{
@@ -1022,7 +1037,8 @@ export default function QrUtilajPage() {
             const totalBonLipsa = bonMode === 'creeaza_bon' && (!totalBon || parseFloat(totalBon) <= 0)
             const totalBonPreaMic = bonMode === 'creeaza_bon' && totalBon && cantitate && parseFloat(totalBon) < parseFloat(cantitate)
             const blocat = !cantOk || submitting || altStatiieFotoLipsa || totalBonLipsa || totalBonPreaMic
-            // Citirea de la bord lipsă / greșită: butonul rămâne apăsabil, ca apăsarea să arate câmpul (doSubmit nu trimite)
+            // Citirea de la bord lipsă / greșită NU intră în `blocat`: când e singura problemă, butonul rămâne
+            // apăsabil, ca apăsarea să arate câmpul (doSubmit nu trimite); altfel e dezactivat ca înainte.
             const lipsaBord = !bord.ok
             let label = '✅ Trimite alimentarea'
             if (submitting) label = '⏳ Se trimite...'
@@ -1031,9 +1047,9 @@ export default function QrUtilajPage() {
             else if (lipsaBord) label = `${tipBord === TIP_ORE ? '⏱️' : '🛣️'} ${bord.mesaj}`
             else if (altStatiieFotoLipsa) label = '📸 Adaugă poza bonului'
             else if (bonMode === 'creeaza_bon') label = '✅ Creează bon + trimite'
-            const dezactivat = submitting || (blocat && !lipsaBord)
+            const dezactivat = blocat
             return (
-              <button onClick={doSubmit} disabled={dezactivat} style={{
+              <button onClick={doSubmit} disabled={dezactivat} data-test="qr-trimite" style={{
                 width: '100%', marginTop: 16, padding: 18,
                 background: (blocat || lipsaBord) && !submitting ? P.border : P.success,
                 color: '#fff', border: 'none', borderRadius: 10, fontWeight: 800, fontSize: lipsaBord ? 16 : 18,

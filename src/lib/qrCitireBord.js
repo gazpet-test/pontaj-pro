@@ -26,10 +26,14 @@ export function tipCitireBord(utilaj) {
   return TIP_ORICARE
 }
 
-// Valoarea din câmp (input type="number": browserul dă '' sau un număr scris cu punct).
+// Valoarea din câmp. input type="number" dă în `value` fie '', fie un număr valid în forma HTML
+// („valid floating-point number”: 125400, 3450.5, .5, 1e5). Când omul a scris ceva ce browserul
+// nu poate citi (ex. „1e”, sau virgula pe un telefon care n-o acceptă), `value` e tot '' dar
+// `validity.badInput` e true → apelantul trimite `invalid = true`, ca să nu-l luăm drept câmp gol (L18).
 // Întoarce { gol: true } | { gol: false, valoare: număr > 0 } | { gol: false, valoare: null } (greșit).
-const FORMAT = /^\d+(\.\d+)?$/
-export function citesteValoareBord(text) {
+const FORMAT = /^(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/
+export function citesteValoareBord(text, invalid = false) {
+  if (invalid === true) return { gol: false, valoare: null }
   if (text == null) return { gol: true }
   if (typeof text === 'number') {
     return Number.isFinite(text) && text > 0 ? { gol: false, valoare: text } : { gol: false, valoare: null }
@@ -52,8 +56,8 @@ const ultimaCunoscuta = v => {
 const fmt = n => Number(n).toLocaleString('ro-RO')
 
 const TEXT = {
-  km: { lipsa: 'Scrie km de la bord', gresit: 'Km: scrie doar cifre, un număr mai mare ca 0', unit: 'km' },
-  ore: { lipsa: 'Scrie orele de la bord', gresit: 'Ore: scrie doar cifre, un număr mai mare ca 0', unit: 'ore' },
+  km: { lipsa: 'Scrie km de la bord', gresit: 'Km: scrie un număr mai mare ca 0, ex: 125400', unit: 'km' },
+  ore: { lipsa: 'Scrie orele de la bord', gresit: 'Ore: scrie un număr mai mare ca 0, ex: 3450 sau 3450.5 (cu punct)', unit: 'ore' },
 }
 export const TEXT_LIPSA_ORICARE = 'Scrie km SAU orele de la bord (cel puțin una)'
 
@@ -72,7 +76,8 @@ function avertismente(tip, val, ultim) {
   return out
 }
 
-// tip = rezultatul lui tipCitireBord; km / ore = textul din câmpuri; ultimKm / ultimOre = ultima valoare
+// tip = rezultatul lui tipCitireBord; km / ore = textul din câmpuri; kmInvalid / oreInvalid = câmpul are
+// text pe care browserul nu-l poate citi (validity.badInput); ultimKm / ultimOre = ultima valoare
 // cunoscută (poate lipsi). Întoarce:
 //   ok            — se poate trimite (după confirmarea avertismentelor, dacă sunt)
 //   valori        — { km, ore } de trimis (număr sau null; câmpul care nu se cere pleacă null)
@@ -80,10 +85,10 @@ function avertismente(tip, val, ultim) {
 //   mesaj         — prima problemă, pentru butonul de trimitere (null când ok)
 //   lipsa         — true când problema e doar lipsa citirii (ecranul o arată abia după prima apăsare)
 //   avertismente  — texte care NU blochează (cer confirmare)
-export function valideazaCitireBord({ tip, km, ore, ultimKm = null, ultimOre = null }) {
+export function valideazaCitireBord({ tip, km, ore, kmInvalid = false, oreInvalid = false, ultimKm = null, ultimOre = null }) {
   const t = tip === TIP_KM || tip === TIP_ORE ? tip : TIP_ORICARE
   const cere = { km: t !== TIP_ORE, ore: t !== TIP_KM }
-  const citit = { km: citesteValoareBord(km), ore: citesteValoareBord(ore) }
+  const citit = { km: citesteValoareBord(km, kmInvalid), ore: citesteValoareBord(ore, oreInvalid) }
   const ultim = { km: ultimaCunoscuta(ultimKm), ore: ultimaCunoscuta(ultimOre) }
   const erori = { km: null, ore: null }
   const valori = { km: null, ore: null }
