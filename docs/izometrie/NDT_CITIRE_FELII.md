@@ -15,7 +15,9 @@ Limita nu se poate ridica: ~75 s pentru 16.000 de tokeni, iar bugetul unei cerer
   paginile, deci fiecare apel primește **PDF-ul întreg** și transcrie DOAR paginile feliei lui (numerotarea din PDF). Granița o decide
   modelul; o suprapunere sau un gol la graniță apare în seria nr. crt. (rând repetat / nr. crt. lipsă = parțial). Intrarea fiecărui apel
   e tot documentul, deci limita de intrare a feliei e cea a citirii întregi (100.000) și rezerva pe măsură. Ca memoria funcției să nu
-  se umple (un corp pe apel paralel), modul acesta se folosește doar dacă felii × mărimea PDF-ului ≤ 32 MB (4 felii → PDF ≤ 8 MB).
+  se umple (un corp pe apel paralel), modul acesta se folosește doar dacă memoria estimată — PDF + base64 (o dată) + corpul și copia
+  lui pe fiecare apel = mărimea × (1 + 4/3 × (1 + 2 × felii)) — rămâne ≤ 64 MiB (4 felii → PDF ≤ ~4,9 MB; 6 felii → ≤ ~3,5 MB).
+  Codul nu atinge conținutul PDF-ului în acest mod (doar numărul de pagini, din arborele paginilor, care nu e criptat).
 - PDF-ul pe care pdf-lib nu-l poate deschide deloc (deteriorat), sau un PDF cu restricții prea mare, se citește întreg, ca până acum.
 
 ## Lipirea și completitudinea (L11 / L12)
@@ -23,8 +25,11 @@ Limita nu se poate ridica: ~75 s pentru 16.000 de tokeni, iar bugetul unei cerer
 - Pe felii, fiecare rând poartă **nr. crt. tipărit** (cheie internă, scoasă înainte de salvare: forma salvată e aceeași ca înainte).
   Seria lipită trebuie să fie exact 1, 2, … N. Gol, repetare, început ≠ 1 sau rând fără număr = citire **parțială** + mențiune în
   „valori incerte”, cu rândul din tabel și paginile feliei. Lipsa numerelor nu înseamnă „complet”.
-- Totalul tipărit: doar un total scris explicit în document; fără el, ultimul nr. crt. — **numai** dacă seria e dovedită. Un total
-  tipărit diferit de seria dovedită = parțial + mențiune.
+- Totalul tipărit: doar un total scris explicit în document (niciodată calculat din rândurile citite). Seria continuă dovedește doar că
+  nu lipsește nimic ÎNTRE rânduri; capătul tabelului îl dovedește numai un total tipărit egal cu ultimul nr. crt. Fără total = parțial +
+  mențiunea „Sfârșitul tabelului nu e dovedit”; total diferit = parțial + mențiune. „Complet” = serie 1…N + total tipărit N + nicio
+  pagină necitită + nimic incert la lipire.
+- O pagină raportată necitită face citirea parțială, chiar dacă felia a spus altfel.
 - Antetul (firmă, metodă, număr, dată, tronson): o valoare se păstrează doar dacă feliile care o tipăresc o dau identic; altfel
   rămâne goală + mențiune (omul alege).
 - Paginile necitite raportate de o felie se trec în numerotarea buletinului întreg.

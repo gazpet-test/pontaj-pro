@@ -550,11 +550,16 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
     // decontării trece prin `return await inchide(...)`; după decontare, refuzurile sunt simple răspunsuri (nimic de eliberat).
     // 6. Numărarea gratuită a fiecărei părți (PDF + prompt), apoi apelurile plătite — câte UNUL pe parte, în paralel, fără reîncercare.
     //    Pe felii: toate numărările înaintea oricărui apel plătit; o parte refuzată la numărare = nimic generat (cost 0, rezerva eliberată).
+    // Termenul numărării e impus și ca cursă (review #1311 r1): o numărare care ignoră semnalul nu ține cererea pe loc.
     const semnalNumarare = AbortSignal.timeout(Math.max(1, Math.min(T.numarare, ramasApel())))
-    const numarari = await Promise.all(parti.map(p => Promise.resolve()
+    const expiraNumarare = new Promise<never>((_, nu) => {
+      if (semnalNumarare.aborted) nu(semnalNumarare.reason); else semnalNumarare.addEventListener('abort', () => nu(semnalNumarare.reason), { once: true })
+    })
+    expiraNumarare.catch(() => { /* consumată prin Promise.race; fără „unhandled rejection” */ })
+    const numarari = await Promise.all(parti.map(p => Promise.race([Promise.resolve()
       .then(() => transport('https://api.anthropic.com/v1/messages/count_tokens', { method: 'POST', headers, body: p.numarare(), signal: semnalNumarare }))
-        .then(async r => r.ok ? { tip: 'ok' as const, tokens: await r.json().then(j => j?.input_tokens).catch(() => null) } : { tip: 'status' as const, status: r.status })
-        .catch(() => ({ tip: 'retea' as const }))))
+        .then(async r => r.ok ? { tip: 'ok' as const, tokens: await r.json().then(j => j?.input_tokens).catch(() => null) } : { tip: 'status' as const, status: r.status }),
+      expiraNumarare]).catch(() => ({ tip: 'retea' as const }))))
     for (const [k, n] of numarari.entries()) {
       if (n.tip === 'retea') return await inchide(502, 'numarare_indisponibila', unde(k))   // cost 0: nimic generat, rezerva se eliberează
       if (n.tip === 'status') {

@@ -22,9 +22,12 @@ export const PAGINI_PE_FELIE = 2
 export const MAX_FELII = 6
 // Tokenii de intrare ai unei felii (2–4 pagini scanate ≈ 5.000–15.000), din numărarea gratuită; peste = refuz înaintea apelului plătit.
 export const MAX_INPUT_FELIE = 40_000
-// Modul „intreg” (mai jos) trimite PDF-ul întreg în fiecare apel paralel: memoria funcției ține câte un corp pe apel. Peste acest total
-// (n felii × mărimea PDF-ului) citirea rămâne una singură, ca până acum (de ex. 4 felii → PDF ≤ 8 MB; 6 felii → PDF ≤ 5,3 MB).
-export const MAX_OCTETI_INTREG = 32 * 1024 * 1024
+// Modul „intreg” (mai jos) trimite PDF-ul întreg în fiecare apel paralel. Memoria estimată (review #1311 r1): PDF-ul + base64-ul lui
+// (o dată, comun) + pentru fiecare apel corpul JSON (≈ base64) și copia lui în octeți la trimitere (≈ base64) =
+// octeți × (1 + 4/3 × (1 + 2n)). Peste MAX_MEMORIE_INTREG citirea rămâne una singură, ca până acum
+// (de ex. 4 felii → PDF ≤ ~4,9 MB; 6 felii → PDF ≤ ~3,5 MB).
+export const MAX_MEMORIE_INTREG = 64 * 1024 * 1024
+export const memorieIntreg = (octeti: number, felii: number) => octeti * (1 + (4 / 3) * (1 + 2 * felii))
 
 export type Interval = [number, number]
 /** Feliile unui PDF cu n pagini: null = o singură citire (n ≤ PAGINI_FARA_FELII sau n invalid); altfel intervale consecutive care acoperă 1…n. */
@@ -68,7 +71,7 @@ export async function feliiPdf(bytes: Uint8Array): Promise<PlanFelii | null> {
       const n = (await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false })).getPageCount()
       const intervale = planFelii(n)
       if (!intervale) return null
-      if (intervale.length * bytes.length > MAX_OCTETI_INTREG) {
+      if (memorieIntreg(bytes.length, intervale.length) > MAX_MEMORIE_INTREG) {
         console.warn('izo-ndt-citeste: PDF cu restricții prea mare pentru citirea pe felii; o singură citire', bytes.length, intervale.length)
         return null
       }
@@ -200,8 +203,16 @@ export function lipesteFelii(felii: FelieCitita[]): { ok: true; citire: CitireLi
     incerte.push(`Totalul tipărit (${total.v}) diferă de ultimul nr. crt. (${serie.ultim}); numără rândurile pe PDF.`)
     partial = true
   }
-  // Totalul: cel tipărit explicit; fără el, ultimul nr. crt. TIPĂRIT, doar dacă seria e dovedită (altfel necunoscut = null).
-  const nrTiparit = total.v ?? (serie.dovedita ? serie.ultim : null)
+  // Capătul tabelului (review #1311 r1 P1): seria continuă dovedește doar că nu lipsește nimic ÎNTRE rânduri, nu că s-a ajuns la ultimul
+  // rând — o coadă omisă (ultimele rânduri / ultima felie goală) lasă tot o serie 1…k. Doar un total tipărit egal cu ultimul nr. crt.
+  // dovedește capătul. Fără total: parțial + mențiune, iar totalul rămâne necunoscut (nu se fabrică din rândurile citite).
+  if (total.v === null && !total.incert && serie.dovedita) {
+    incerte.push(`Sfârșitul tabelului nu e dovedit (niciun total tipărit citit): ultimul nr. crt. citit e ${serie.ultim}; verifică pe PDF că nu urmează alte rânduri.`)
+    partial = true
+  }
+  // O pagină raportată necitită = citire parțială, orice ar spune steagul feliei (review #1311 r1 P1).
+  if (necitite.size) partial = true
+  const nrTiparit = total.v
   if (incerte.length > MAX_INCERTE) return { ok: false, detaliu: `incerte: peste ${MAX_INCERTE} (după lipirea feliilor)` }
   const pagini = [...necitite].sort((x, y) => x - y)
   const a: AntetNdt = { ...(antet as Pick<AntetNdt, typeof CAMPURI_ANTET[number]>), nr_randuri_tiparit: nrTiparit, partial, pagini_necitite: pagini }

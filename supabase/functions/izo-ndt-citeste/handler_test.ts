@@ -854,9 +854,56 @@ Deno.test('felii L12: rând dublat = „repetat”, parțial; rânduri fără nr
   assert.equal(fara.status, 200); assert.equal(fara.body.citire.partial, true)
   assert.equal(fara.body.citire.antet.nr_randuri_tiparit, null)
   assert.ok(fara.body.citire.incerte.some((x: string) => x.startsWith('Completitudine nedovedită: 1 din 330 rânduri fără nr. crt. citit (primul: rândul 200, pag. 5–6)')), fara.body.citire.incerte.join(' | '))
-  // seria dovedită și fără total tipărit: totalul = ultimul nr. crt. tipărit
+  // seria continuă dar fără total tipărit (review #1311 r1 P1): capătul nedovedit → parțial, totalul necunoscut (nu ultimul nr. crt.)
   const der = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ totalFelie: { 1: null } }) })
-  assert.equal(der.body.citire.partial, false); assert.equal(der.body.citire.antet.nr_randuri_tiparit, NR_RANDURI)
+  assert.equal(der.body.citire.partial, true); assert.equal(der.body.citire.antet.nr_randuri_tiparit, null)
+  assert.deepEqual(der.body.citire.incerte, ['Sfârșitul tabelului nu e dovedit (niciun total tipărit citit): ultimul nr. crt. citit e 330; verifică pe PDF că nu urmează alte rânduri.'])
+})
+
+Deno.test('felii (review #1311 r1 P1): coada omisă (ultima felie goală, fără total) și pagina necitită cu steagul fals = parțial', async () => {
+  // modelul omite nr. crt. 276–330 (pagina 7 = ultima felie) și nu există total tipărit: seria 1…275 e continuă, dar nu e capătul
+  const coada = Array.from({ length: PE_PAGINA }, (_, i) => 276 + i)
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ sari: coada, totalFelie: { 1: null } }) })
+  assert.equal(r.status, 200); assert.equal(r.body.nr_randuri, 275)
+  assert.equal(r.body.citire.partial, true); assert.equal(r.body.citire.antet.nr_randuri_tiparit, null)
+  assert.ok(r.body.citire.incerte.includes('Sfârșitul tabelului nu e dovedit (niciun total tipărit citit): ultimul nr. crt. citit e 275; verifică pe PDF că nu urmează alte rânduri.'))
+  // cu totalul tipărit (330) aceeași omisiune iese din comparația totalului
+  const cuTotal = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ sari: coada }) })
+  assert.equal(cuTotal.body.citire.partial, true)
+  assert.ok(cuTotal.body.citire.incerte.includes('Totalul tipărit (330) diferă de ultimul nr. crt. (275); numără rândurile pe PDF.'))
+  // felia 5–6 spune că n-a citit pagina 2 a ei (= pagina 6), dar partial=false: lipirea impune parțial
+  const model = modelFals()
+  const pn = await scenariu({ pdf: PDF_LUNG, perApel: async p => {
+    const x = await model(p); if ((await paginiDinApel(p)).pagini[0] !== 5) return x
+    const j = await x.json(); const c = JSON.parse(j.content[0].text); c.antet.pagini_necitite = [2]; c.antet.partial = false
+    j.content[0].text = JSON.stringify(c); return Response.json(j)
+  } })
+  assert.equal(pn.status, 200); assert.deepEqual(pn.body.citire.pagini_necitite, [6]); assert.equal(pn.body.citire.partial, true)
+  assert.equal(pn.body.citire.antet.partial, true)
+})
+
+Deno.test('felii: apelurile se termină în ordine inversă → lipirea rămâne în ordinea paginilor; numărarea blocată = 502 la termen, fără apel plătit', async () => {
+  const model = modelFals()
+  const invers = await scenariu({ pdf: PDF_LUNG, perApel: async p => {
+    const pg = (await paginiDinApel(p)).pagini[0]
+    await new Promise(r => setTimeout(r, (8 - pg) * 15))       // felia 7 răspunde prima, felia 1 ultima
+    return model(p)
+  } })
+  assert.equal(invers.status, 200); assert.deepEqual(coduri(invers), TOATE); assert.equal(invers.body.citire.partial, false)
+  // o numărare care nu răspunde niciodată (și ignoră semnalul): termenul numărării o oprește; nimic generat, rezerva eliberată cu 0
+  const blocata = await scenariu({ pdf: PDF_LUNG, perApel: model, deps: { termene: { ...TERMENE_NDT, numarare: 60 } },
+    countPer: async p => (await paginiDinApel(p)).pagini[0] === 3 ? NICIODATA() : Response.json({ input_tokens: 5000 }) })
+  assert.equal(blocata.status, 502); assert.equal(blocata.body.eroare, 'numarare_indisponibila'); assert.equal(blocata.body.felie, 'pag. 3–4')
+  assert.equal(blocata.ev.filter(e => e.endsWith('/messages')).length, 0); assert.deepEqual(blocata.decontari, [0])
+})
+
+Deno.test('felii: promptul feliei și cheile rândului — text fix verificat literal (nu din constantele producției)', () => {
+  assert.ok(PROMPT_NDT_FELIE.startsWith(PROMPT_NDT + '\nCitire pe felii (aceste reguli au prioritate față de cele de mai sus):'))
+  for (const t of ['"randuri" = DOAR rândurile tabelului tipărite pe paginile cerute', 'Fiecare rând are în plus cheia "nr_crt" = numărul de ordine (nr. crt.) TIPĂRIT',
+    'Nu numeri tu rândurile și nu completezi numere lipsă.', 'ultimul nr. crt. NU se scrie aici', 'în numerotarea PDF-ului primit (1 = prima pagină a PDF-ului primit)']) {
+    assert.ok(PROMPT_NDT_FELIE.includes(t), t)
+  }
+  assert.deepEqual(CHEI_RAND_FELIE, ['cod_raw', 'rezultat', 'data_inspectie', 'start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm', 'observatii', 'nr_crt'])
 })
 
 Deno.test('felii L11: antetul diferit între felii = null + mențiune; totalul tipărit diferit de seria dovedită = parțial', async () => {
