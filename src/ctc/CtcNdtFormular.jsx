@@ -49,7 +49,7 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
     const gi = genInc.current, ga = genAct.current
     const t = gi.nou()
     setEroareInc('')
-    const p = editare ? detalii(client, documentId) : incarcaFirme(client).then(d => ({ data: d }), e => ({ eroare: { mesaj: e?.code ? clasificaEroareRpc(e).mesaj : 'Firmele nu au putut fi încărcate: ' + (e?.message || 'eroare') } }))
+    const p = editare ? detalii(client, documentId) : incarcaFirme(client, 1000, () => gi.eCurent(t)).then(d => ({ data: d }), e => ({ eroare: { mesaj: e?.code ? clasificaEroareRpc(e).mesaj : 'Firmele nu au putut fi încărcate: ' + (e?.message || 'eroare') } }))
     p.then(r => {
       if (!gi.eCurent(t)) return
       if (r.eroare) { setEroareInc(r.eroare.mesaj); return }

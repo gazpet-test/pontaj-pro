@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { valideazaDate, cuiValid, verificaPdf, registru, clasificaEroareRpc, incarcaFisier, poateScrie, MAX_PDF, CHEI_DATE, textMotiv, MOTIVE,
-  aplicatValid, rezultatScriere, stocareLocala, decizieReconciliere, PRAG_NECUNOSCUTA_MS } from './ctc/ctcNdtIncarcareUtil.js'
+  aplicatValid, rezultatScriere, stocareLocala, decizieReconciliere, cheieNoua, incarcaFirme } from './ctc/ctcNdtIncarcareUtil.js'
 import { valideazaCerere, trateazaIncarcare, caleAsteptata, statusDinEroareRpc, estePdf, LIMITA_OCTETI, BUCKET } from '../supabase/functions/_shared/ctcNdtIncarca.ts'
 
 const TABEL = JSON.parse(readFileSync(new URL('../supabase/tests/20270212a_ctc_ndt_incarcare_cazuri.json', import.meta.url), 'utf8'))
@@ -84,20 +84,30 @@ describe('registrul cererilor (localStorage, L05)', () => {
     globalThis.window = Object.defineProperty({}, 'localStorage', { get() { throw new Error('SecurityError') } })
     try { expect(stocareLocala()).toBe(undefined) } finally { globalThis.window = vechi }
   })
-  it('decizieReconciliere: stări acceptate explicit; NULL scos doar după prag; rezervat = renunțare atomică', () => {
-    const acum = Date.parse('2026-12-07T12:00:00Z')
-    const c = la => ({ cheie: 'k', descriere: 'X', la })
-    const tanar = new Date(acum - 60 * 1000).toISOString(), batran = new Date(acum - PRAG_NECUNOSCUTA_MS).toISOString()
-    expect(decizieReconciliere(c(tanar), { data: { stare: 'aplicat' } }, acum).decizie).toBe('scoate')
-    expect(decizieReconciliere(c(tanar), { data: { stare: 'abandonat', motiv: 'conflict' } }, acum).decizie).toBe('scoate')
-    expect(decizieReconciliere(c(tanar), { data: { stare: 'abandonat' } }, acum).decizie).toBe('pastreaza')
-    expect(decizieReconciliere(c(tanar), { data: { stare: 'rezervat' } }, acum).decizie).toBe('renunta')
-    expect(decizieReconciliere(c(tanar), { data: null }, acum).decizie).toBe('pastreaza')
-    expect(decizieReconciliere(c(batran), { data: null }, acum).decizie).toBe('scoate')
-    expect(decizieReconciliere(c('nu e data'), { data: null }, acum).decizie).toBe('pastreaza')
-    expect(decizieReconciliere(c(batran), { eroare: { cert: false } }, acum).decizie).toBe('pastreaza')
-    for (const x of ['aplicat', 5, { stare: 'ciudat' }, { stare: 'APLICAT' }]) expect(decizieReconciliere(c(batran), { data: x }, acum).decizie).toBe('pastreaza')
-    expect(PRAG_NECUNOSCUTA_MS).toBe(15 * 60 * 1000)
+  it('(ecran r2) decizieReconciliere: doar dovada serverului scoate cheia; ceasul ecranului nu decide; absent / {} = necunoscut', () => {
+    const c = { cheie: 'k', descriere: 'X', la: '2000-01-01T00:00:00Z' }   // o cheie „veche” după ceasul ecranului: nu contează
+    const dec = r => decizieReconciliere(c, r).decizie
+    expect(dec({ data: { stare: 'aplicat' } })).toBe('scoate')
+    expect(dec({ data: { stare: 'abandonat', motiv: 'conflict' } })).toBe('scoate')
+    expect(dec({ data: { stare: 'necunoscuta', expirata: true } })).toBe('scoate')
+    expect(dec({ data: { stare: 'rezervat' } })).toBe('renunta')
+    expect(dec({ data: { stare: 'necunoscuta', expirata: false } })).toBe('pastreaza')
+    for (const r of [{ data: null }, {}, undefined, null, { data: undefined }, { eroare: { cert: false } }, { data: { stare: 'abandonat' } },
+      { data: { stare: 'necunoscuta' } }, { data: { stare: 'necunoscuta', expirata: 'true' } }, { data: 'aplicat' }, { data: 5 }, { data: [] },
+      { data: { stare: 'ciudat' } }, { data: { stare: 'APLICAT' } }]) expect([r, dec(r)]).toEqual([r, 'pastreaza'])
+  })
+  it('(ecran r2) cheia nouă = UUID v7 cu momentul creării în primii 48 de biți', () => {
+    const t = Date.parse('2026-12-07T12:00:00.123Z')
+    const k = cheieNoua(t)
+    expect(k).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(parseInt(k.replace(/-/g, '').slice(0, 12), 16)).toBe(t)
+    expect(cheieNoua(t)).not.toBe(k)
+  })
+  it('(ecran r2) paginarea firmelor se oprește înaintea următoarei cereri când formularul s-a închis', async () => {
+    let cereri = 0, deschis = true
+    const sb = { rpc: () => { cereri++; const b = { order: () => b, limit: () => b, gt: () => b, then: (res, rej) => Promise.resolve({ data: [{ id: cereri }], error: null }).then(res, rej) }; deschis = cereri < 2; return b } }
+    await expect(incarcaFirme(sb, 1, () => deschis)).rejects.toThrow(/oprit/)
+    expect(cereri).toBe(2)
   })
 })
 

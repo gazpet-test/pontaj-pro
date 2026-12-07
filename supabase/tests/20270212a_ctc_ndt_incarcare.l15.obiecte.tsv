@@ -30,6 +30,7 @@ constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_stare_ck	cr
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_verificat_ck	creat
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_versiune_ck	creat
 functie	functie public.fn_ndt_aut_abandoneaza(uuid)	creat
+functie	functie public.fn_ndt_aut_cheie_ms(uuid)	creat
 functie	functie public.fn_ndt_aut_confirma(uuid,text)	creat
 functie	functie public.fn_ndt_aut_corecteaza(uuid,bigint,text,jsonb)	creat
 functie	functie public.fn_ndt_aut_cui_valid(text)	creat

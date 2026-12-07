@@ -88,7 +88,18 @@ export async function verificaPdf(file) {
 //    utilizator cunoscut sau fără localStorage: registrul nu primește nimic, deci formularul nu trimite. ──
 const PREFIX = 'ctc_ndt_intentie:'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-export const cheieNoua = () => globalThis.crypto.randomUUID()
+// cheia unei intenții = UUID versiunea 7 (primii 48 de biți = momentul creării, ms): BD acceptă o cheie NOUĂ doar în fereastra ei de 10 minute,
+// deci o cheie mai veche, absentă din jurnal, e declarată de server „expirată” (dovadă că nu mai poate fi acceptată niciodată; ecran r2)
+export function cheieNoua(acum = Date.now()) {
+  const b = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(b)
+  let t = Math.floor(acum)
+  for (let i = 5; i >= 0; i--) { b[i] = t % 256; t = Math.floor(t / 256) }
+  b[6] = 0x70 | (b[6] & 0x0f)
+  b[8] = 0x80 | (b[8] & 0x3f)
+  const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
 // localStorage citit sigur (getter-ul poate arunca SecurityError; ecran r1 P2)
 export function stocareLocala() {
   try { return typeof window !== 'undefined' ? window.localStorage : undefined } catch (_) { return undefined }
@@ -126,9 +137,6 @@ export function registru(st, uid) {
 export async function utilizatorCurent(sb) {
   try { const { data } = await sb.auth.getSession(); const id = data?.session?.user?.id; return typeof id === 'string' && UUID.test(id) ? id : null } catch (_) { return null }
 }
-// după cât timp o cheie necunoscută serverului (NULL) nu mai poate ajunge la el: cererile ecranului ating serverul doar cât rulează (edge:
-// limita platformei, sub 7 minute; RPC: limita de instrucțiune a API-ului) → după 15 minute de la crearea cheii, NULL = nu a ajuns
-export const PRAG_NECUNOSCUTA_MS = 15 * 60 * 1000
 
 // eroarea unui RPC → { tip, mesaj, cert }. cert = refuz DOVEDIT (nimic scris): drept, date, țintă, conflict; rețea / 5xx = necunoscut (L05)
 export function clasificaEroareRpc(error) {
@@ -149,8 +157,10 @@ export async function poateScrie(sb) {
 
 // firmele (id, nume, CUI, activ, abandonat), TOATE — și cele fără autorizații NDT —, prin RPC-ul propriu fn_ndt_aut_firme (r2: contract care nu
 // depinde de politica de citire a Ofertării), keyset pe id (L23)
-export function incarcaFirme(sb, pas = 1000) {
+//   continua() = false oprește bucla ÎNAINTEA următoarei cereri (formularul închis; L24, ecran r2)
+export function incarcaFirme(sb, pas = 1000, continua = () => true) {
   return paginareKeyset((ultim, n) => {
+    if (!continua()) throw new Error('oprit: formularul s-a închis')
     const q = sb.rpc('fn_ndt_aut_firme').order('id', { ascending: true }).limit(n)
     return ultim == null ? q : q.gt('id', ultim)
   }, pas)
@@ -181,19 +191,21 @@ export const abandoneaza = (sb, cheie) => rpc(sb, 'fn_ndt_aut_abandoneaza', { p_
 // starea unei chei rămase în registru (ecran r1 P1): stările se acceptă EXPLICIT; orice altceva = necunoscut (cheia rămâne)
 //   → { decizie: 'scoate' | 'pastreaza' | 'renunta', text }. 'renunta' = încărcare neterminată (rezervat): se închide DOAR prin
 //   fn_ndt_aut_abandoneaza (atomic), nu prin ștergerea cheii; o cerere nouă nu se recomandă pe baza unei fotografii.
-export function decizieReconciliere(c, r, acum = Date.now()) {
+//   (ecran r2) O cheie necunoscută iese DOAR cu dovada serverului: { stare: 'necunoscuta', expirata: true } (cheia nu mai poate fi acceptată
+//   niciodată ca cerere nouă — fereastra de 10 minute, impusă de BD, cu ceasul serverului, sub lock-ul cheii). Răspunsul absent / fără `data` /
+//   orice altă formă = necunoscut (L18): cheia rămâne. Ceasul ecranului nu decide nimic.
+export function decizieReconciliere(c, r) {
   const d = c?.descriere || 'cererea'
-  if (r?.eroare) return { decizie: 'pastreaza', text: `„${d}”: starea nu a putut fi verificată acum; se reverifică la următoarea deschidere.` }
-  const x = r?.data
-  if (x === null || x === undefined) {
-    const varsta = acum - Date.parse(c?.la || '')
-    if (Number.isFinite(varsta) && varsta >= PRAG_NECUNOSCUTA_MS) return { decizie: 'scoate', text: `„${d}”: nu a ajuns la server (nimic salvat).` }
-    return { decizie: 'pastreaza', text: `„${d}”: încă nu e înregistrată la server; se reverifică la următoarea deschidere.` }
+  if (!r || typeof r !== 'object' || r.eroare || !Object.prototype.hasOwnProperty.call(r, 'data')) {
+    return { decizie: 'pastreaza', text: `„${d}”: starea nu a putut fi verificată acum; se reverifică la următoarea deschidere.` }
   }
-  if (typeof x !== 'object') return { decizie: 'pastreaza', text: `„${d}”: răspuns neașteptat; se reverifică la următoarea deschidere.` }
+  const x = r.data
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return { decizie: 'pastreaza', text: `„${d}”: răspuns neașteptat; se reverifică la următoarea deschidere.` }
   if (x.stare === 'aplicat') return { decizie: 'scoate', text: `„${d}”: s-a salvat.` }
   if (x.stare === 'abandonat' && typeof x.motiv === 'string') return { decizie: 'scoate', text: `„${d}”: nu s-a încheiat — ${textMotiv(x.motiv)}` }
   if (x.stare === 'rezervat') return { decizie: 'renunta', text: `„${d}”: încărcare neterminată. Poți renunța la ea (nimic nu se salvează); abia apoi reia încărcarea.` }
+  if (x.stare === 'necunoscuta' && x.expirata === true) return { decizie: 'scoate', text: `„${d}”: nu a ajuns la server și nu mai poate ajunge (nimic salvat).` }
+  if (x.stare === 'necunoscuta' && x.expirata === false) return { decizie: 'pastreaza', text: `„${d}”: încă nu e înregistrată la server; se reverifică la următoarea deschidere.` }
   return { decizie: 'pastreaza', text: `„${d}”: stare necunoscută; se reverifică la următoarea deschidere.` }
 }
 

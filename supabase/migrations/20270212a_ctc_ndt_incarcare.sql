@@ -302,6 +302,18 @@ $f$;
 REVOKE ALL ON FUNCTION public.fn_ndt_aut_versiune(bigint) FROM PUBLIC, anon, authenticated, service_role;
 COMMENT ON FUNCTION public.fn_ndt_aut_versiune(bigint) IS 'CTC (intern): versiunea unui document de partener (md5 pe toate câmpurile, independent de sesiune), pentru CAS. 20270212a.';
 
+-- (ecran r2) Cheia unei intenții NOI = UUID versiunea 7 (primii 48 de biți = momentul creării, ms Unix), acceptată DOAR în fereastra
+--   [acum − 10 min, acum + 2 min] (ceasul serverului). O cheie deja în jurnal se poate relua oricând (idempotent). Deci o cheie mai veche de
+--   10 minute, absentă din jurnal, NU mai poate fi acceptată niciodată → fn_ndt_aut_intentie o declară „expirată”, iar ecranul o poate scoate
+--   din registru cu dovadă (L05), nu pe baza propriului ceas. fn_ndt_aut_cheie_ms = momentul din cheie sau NULL (altă versiune / formă).
+CREATE FUNCTION public.fn_ndt_aut_cheie_ms(p_cheie uuid) RETURNS bigint
+LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = public, pg_temp AS $f$
+  SELECT CASE WHEN p_cheie::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+              THEN ('x' || substr(replace(p_cheie::text, '-', ''), 1, 12))::bit(48)::bigint END
+$f$;
+REVOKE ALL ON FUNCTION public.fn_ndt_aut_cheie_ms(uuid) FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public.fn_ndt_aut_cheie_ms(uuid) IS 'CTC (intern): momentul creării (ms Unix) dintr-o cheie UUID v7; NULL pentru altă versiune. Fereastra cheilor noi: [acum − 10 min, acum + 2 min]. 20270212a.';
+
 -- ─── 3. Firma nouă: doar nume + CUI valid; dubluri (nume sau CUI deja în listă) = refuz cu numele firmei existente ──────────────────────
 CREATE FUNCTION public.fn_ndt_aut_firma_noua(p_cheie uuid, p_nume text, p_cui text) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -328,6 +340,12 @@ BEGIN
       RETURN jsonb_build_object('stare', j.stare, 'partener_id', j.partener_id, 'repetat', true);
     END IF;
     RAISE EXCEPTION 'ndt: cheia cererii a fost folosită pentru altă cerere' USING ERRCODE = 'PT409';
+  END IF;
+  -- (ecran r2) cheie NOUĂ doar în fereastra ei: UUID v7, [acum − 10 min, acum + 2 min], ceasul de DUPĂ lock-ul cheii (clock_timestamp)
+  IF public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL
+     OR public.fn_ndt_aut_cheie_ms(p_cheie) < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - 600000
+     OR public.fn_ndt_aut_cheie_ms(p_cheie) > (extract(epoch FROM clock_timestamp()) * 1000)::bigint + 120000 THEN
+    RAISE EXCEPTION 'ndt: cheia cererii a expirat sau nu e validă; reia cererea' USING ERRCODE = '22023';
   END IF;
   LOCK TABLE public.ofertare_parteneri IN SHARE ROW EXCLUSIVE MODE;
   SELECT p.nume INTO v_alt FROM public.ofertare_parteneri p
@@ -419,6 +437,12 @@ BEGIN
     END IF;
     RAISE EXCEPTION 'ndt: cheia cererii a fost folosită pentru altă cerere' USING ERRCODE = 'PT409';
   END IF;
+  -- (ecran r2) cheie NOUĂ doar în fereastra ei: UUID v7, [acum − 10 min, acum + 2 min], ceasul de DUPĂ lock-ul cheii (clock_timestamp)
+  IF public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL
+     OR public.fn_ndt_aut_cheie_ms(p_cheie) < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - 600000
+     OR public.fn_ndt_aut_cheie_ms(p_cheie) > (extract(epoch FROM clock_timestamp()) * 1000)::bigint + 120000 THEN
+    RAISE EXCEPTION 'ndt: cheia cererii a expirat sau nu e validă; reia cererea' USING ERRCODE = '22023';
+  END IF;
   SELECT x.id, x.partener_id, x.numar_document, x.emitent, x.domeniu, x.data_emitere, x.data_valabilitate, x.fara_expirare INTO d
     FROM public.ofertare_parteneri_documente x WHERE x.id = p_document_id AND x.categorie = 'autorizatie_ndt' FOR UPDATE;
   IF NOT FOUND THEN
@@ -482,6 +506,12 @@ BEGIN
       RETURN jsonb_build_object('stare', j.stare, 'cale', j.cale, 'document_id', j.document_id, 'motiv', j.motiv, 'repetat', true);
     END IF;
     RAISE EXCEPTION 'ndt: cheia cererii a fost folosită pentru altă cerere' USING ERRCODE = 'PT409';
+  END IF;
+  -- (ecran r2) cheie NOUĂ doar în fereastra ei: UUID v7, [acum − 10 min, acum + 2 min], ceasul de DUPĂ lock-ul cheii (clock_timestamp)
+  IF public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL
+     OR public.fn_ndt_aut_cheie_ms(p_cheie) < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - 600000
+     OR public.fn_ndt_aut_cheie_ms(p_cheie) > (extract(epoch FROM clock_timestamp()) * 1000)::bigint + 120000 THEN
+    RAISE EXCEPTION 'ndt: cheia cererii a expirat sau nu e validă; reia cererea' USING ERRCODE = '22023';
   END IF;
   IF v_act = 'incarca_nou' THEN
     SELECT p.id INTO v_pid FROM public.ofertare_parteneri p WHERE p.id = p_partener_id;
@@ -616,15 +646,21 @@ COMMENT ON FUNCTION public.fn_ndt_aut_finalizeaza(uuid) IS 'CTC: pasul 2 al înc
 
 -- ─── 8. Starea unei chei proprii (reconcilierea ecranului după un rezultat necunoscut, L05); NULL = necunoscută / a altui cont ─────────────
 CREATE FUNCTION public.fn_ndt_aut_intentie(p_cheie uuid) RETURNS jsonb
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE j public.ndt_aut_jurnal;
 BEGIN
   IF public.fn_ctc_drept(true) IS NOT TRUE THEN
     RAISE EXCEPTION 'ndt: încărcarea autorizațiilor NDT din CTC cere drept de scriere în CTC' USING ERRCODE = '42501';
   END IF;
+  IF p_cheie IS NULL THEN RAISE EXCEPTION 'ndt: cererea e incompletă' USING ERRCODE = '22023'; END IF;
+  -- (ecran r2) același lock consultativ ca rezervarea / corectura / firma nouă: o cerere în zbor pe aceeași cheie fie s-a comis (rândul se
+  --   vede: funcția e VOLATILE, instantaneu nou după lock), fie, dacă vine după, verifică fereastra pe un ceas cel puțin egal cu al nostru
+  PERFORM pg_advisory_xact_lock(hashtextextended('ndt_aut_jurnal:' || p_cheie::text, 0));
   SELECT * INTO j FROM public.ndt_aut_jurnal WHERE cheie = p_cheie AND creat_de = auth.uid();
   IF NOT FOUND THEN
-    RETURN NULL;
+    -- necunoscută (sau a altui cont: același răspuns, fără oracol); „expirata” = nu mai poate fi acceptată NICIODATĂ ca cheie nouă
+    RETURN jsonb_build_object('stare', 'necunoscuta', 'expirata',
+      coalesce(public.fn_ndt_aut_cheie_ms(p_cheie) < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - 600000, true));
   END IF;
   RETURN jsonb_build_object('stare', j.stare, 'actiune', j.actiune, 'document_id', j.document_id, 'partener_id', j.partener_id, 'motiv', j.motiv);
 END $f$;
@@ -714,6 +750,7 @@ BEGIN
       ('public.fn_ndt_aut_date_valide(jsonb)', 'plpgsql', false, 's', 'postgres:EXECUTE'),
       ('public.fn_ndt_aut_cui_valid(text)', 'plpgsql', false, 'i', 'postgres:EXECUTE'),
       ('public.fn_ndt_aut_versiune(bigint)', 'sql', false, 's', 'postgres:EXECUTE'),
+      ('public.fn_ndt_aut_cheie_ms(uuid)', 'sql', false, 'i', 'postgres:EXECUTE'),
       ('public.fn_ndt_aut_firma_noua(uuid, text, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_firme()', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_detalii(bigint)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
@@ -721,7 +758,7 @@ BEGIN
       ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_confirma(uuid, text)', 'plpgsql', true, 'v', 'postgres:EXECUTE, service_role:EXECUTE'),
       ('public.fn_ndt_aut_finalizeaza(uuid)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
-      ('public.fn_ndt_aut_intentie(uuid)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ndt_aut_intentie(uuid)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_abandoneaza(uuid)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE')
     ) v(fn, limbaj, definer, volatil, acl) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
@@ -735,7 +772,7 @@ BEGIN
       RAISE EXCEPTION '20270212a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 12 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 13 THEN
     RAISE EXCEPTION '20270212a: postconditie: alte functii fn_ndt_aut_ (supraincarcari)';
   END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR: auth.uid(), fn_ctc_drept(boolean) și pe ele însele; nimic dinamic

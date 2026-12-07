@@ -105,7 +105,7 @@ async function completeazaNou(u, { firma = '1', valab = '2028-01-09' } = {}) {
   if (valab) await u.scrie('Valabilă până la', valab)
   await u.fisier()
 }
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/   // v7 (ecran r2)
 
 dom(numeDom('Încărcarea NDT din CTC (jsdom + react-dom)'), () => {
   it('butonul și ✏️ DOAR pentru scriere (fn_ctc_drept(true)); viewer fără; dreptul necitit = mesaj, fără butoane (L18)', async () => {
@@ -230,14 +230,14 @@ dom(numeDom('Încărcarea NDT din CTC (jsdom + react-dom)'), () => {
     let abandon = 0
     const x = client({ rasp: {
       fn_ndt_aut_intentie: a => ({ k1: { data: { stare: 'aplicat' }, error: null }, k2: { data: { stare: 'rezervat' }, error: null },
-        k3: { data: null, error: null }, k5: { data: null, error: null }, k4: { data: null, error: { code: '57014', message: 'timeout' } },
+        k3: { data: { stare: 'necunoscuta', expirata: true }, error: null }, k5: { data: { stare: 'necunoscuta', expirata: false }, error: null }, k4: { data: null, error: { code: '57014', message: 'timeout' } },
         k6: { data: { stare: 'ciudat' }, error: null } })[a.p_cheie],
       fn_ndt_aut_abandoneaza: a => { abandon++; return a.p_cheie === 'k2' ? { data: { stare: 'abandonat', motiv: 'renuntat', repetat: false }, error: null } : { data: null, error: null } },
     } })
     const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
     expect(u.text()).toContain('„Autorizație NDT RT nr. A”: s-a salvat.')
     expect(u.text()).toContain('„Autorizație NDT UT nr. B”: încărcare neterminată')
-    expect(u.text()).toContain('„Corectură C”: nu a ajuns la server (nimic salvat).')
+    expect(u.text()).toContain('„Corectură C”: nu a ajuns la server și nu mai poate ajunge (nimic salvat).')
     expect(u.text()).toContain('„Corectură E”: încă nu e înregistrată la server')
     expect(u.text()).toContain('„Fișier D”: starea nu a putut fi verificată acum')
     expect(u.text()).toContain('„Fișier F”: stare necunoscută')
@@ -252,6 +252,15 @@ dom(numeDom('Încărcarea NDT din CTC (jsdom + react-dom)'), () => {
     expect(x.st.rpc.find(r => r[0] === 'fn_ndt_aut_abandoneaza')[1]).toEqual({ p_cheie: 'k2' })
     expect(u.text()).toContain('Ai renunțat; nimic salvat.')
     expect(rest()).toEqual([`ctc_ndt_intentie:${UID}:k4`, `ctc_ndt_intentie:${UID}:k5`, `ctc_ndt_intentie:${UID}:k6`, `ctc_ndt_intentie:${ALT_UID}:k9`])
+  })
+
+  it('(ecran r2) NULL explicit / răspuns fără data / {} — oricât de veche e cheia după ceasul ecranului — o păstrează', async () => {
+    const vechi = '2000-01-01T00:00:00.000Z'
+    const s = stocare({ initial: Object.fromEntries([intr(UID, 'k1', 'A', vechi), intr(UID, 'k2', 'B', vechi), intr(UID, 'k3', 'C', vechi)]) })
+    const x = client({ rasp: { fn_ndt_aut_intentie: a => ({ k1: { data: null, error: null }, k2: { error: null }, k3: { data: {}, error: null } })[a.p_cheie] } })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    expect(u.text()).not.toContain('nimic salvat')
+    expect(s.m.size).toBe(3)
   })
 
   it('(ecran r1) renunțarea neconfirmată (eroare / răspuns neașteptat) NU scoate cheia', async () => {

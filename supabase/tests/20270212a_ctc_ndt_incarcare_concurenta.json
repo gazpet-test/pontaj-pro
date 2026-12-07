@@ -1,5 +1,5 @@
 {
-  "_descriere": "20270212a: scenariile probei de CONCURENȚĂ (Jakarinos r1). Folosite de supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.sh (două sesiuni psql reale, A ține tranzacția necomisă, B așteaptă pe lock — bariera pe pg_blocking_pids —, apoi A COMMIT) și, SECVENȚIAL (B după COMMIT-ul lui A, același rezultat final), de scripts/pglite/test_ctc_ndt_incarcare_local.mjs secțiunea 6. Așteptările sunt scrise de mână. Conturi: ADM = ctc admin, OF = doar ofertare. {V701} / {V702} = versiunea documentului, citită ca postgres chiar înaintea scenariului. Cheile: UUID-uri fixe c1…c8.",
+  "_descriere": "20270212a: scenariile probei de CONCURENȚĂ (Jakarinos r1). Folosite de supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.sh (două sesiuni psql reale, A ține tranzacția necomisă, B așteaptă pe lock — bariera pe pg_blocking_pids —, apoi A COMMIT) și, SECVENȚIAL (B după COMMIT-ul lui A, același rezultat final), de scripts/pglite/test_ctc_ndt_incarcare_local.mjs secțiunea 6. Așteptările sunt scrise de mână. Conturi: ADM = ctc admin, OF = doar ofertare. {V701} / {V702} = versiunea documentului, citită ca postgres chiar înaintea scenariului. Cheile: simbolurile {K1}…{K8} (și {K3A}/{K3B}), înlocuite de extractor cu chei UUID v7 PROASPETE (BD acceptă o cheie nouă doar 10 minute).",
   "conturi": { "ADM": "f0000000-0000-4000-8000-0000000212c1", "OF": "f0000000-0000-4000-8000-0000000212c2" },
   "fixturi": [
     "INSERT INTO public.profiles (id, name, is_owner) VALUES ('f0000000-0000-4000-8000-0000000212c1', 'CONC CTC ADMIN', false), ('f0000000-0000-4000-8000-0000000212c2', 'CONC OFERTARE', false)",
@@ -12,76 +12,76 @@
     {
       "nume": "c1_finalizare_dubla",
       "ce": "aceeași cheie, aceeași cerere, două finalizări simultane: B așteaptă lock-ul consultativ al cheii, apoi vede rezultatul lui A (repetat); un singur document",
-      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('c1000000-0000-4000-8000-000000000001', 501, NULL, NULL, '{\"numar_document\": \"CONC-1\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)"],
-      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/501/ndt/c1000000-0000-4000-8000-000000000001.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('c1000000-0000-4000-8000-000000000001', repeat('a', 64))"],
-      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_finalizeaza('c1000000-0000-4000-8000-000000000001')" },
-      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'repetat') AS rez FROM (SELECT public.fn_ndt_aut_finalizeaza('c1000000-0000-4000-8000-000000000001') AS r) x" },
+      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('{K1}', 501, NULL, NULL, '{\"numar_document\": \"CONC-1\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)"],
+      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/501/ndt/{K1}.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('{K1}', repeat('a', 64))"],
+      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_finalizeaza('{K1}')" },
+      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'repetat') AS rez FROM (SELECT public.fn_ndt_aut_finalizeaza('{K1}') AS r) x" },
       "asteptat_b": { "sqlstate": "00000", "rez": "aplicat|true" },
-      "verificari": [["SELECT count(*) FROM public.ofertare_parteneri_documente WHERE fisier_path = 'parteneri/501/ndt/c1000000-0000-4000-8000-000000000001.pdf'", "1"]]
+      "verificari": [["SELECT count(*) FROM public.ofertare_parteneri_documente WHERE fisier_path = 'parteneri/501/ndt/{K1}.pdf'", "1"]]
     },
     {
       "nume": "c2_aceeasi_cheie_alt_continut",
       "ce": "aceeași cheie, alt fișier (alt SHA-256), două rezervări simultane: B așteaptă, apoi PT409; rezervarea rămâne a lui A, niciun obiect atins",
-      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_rezerva('c2000000-0000-4000-8000-000000000002', 501, NULL, NULL, '{\"numar_document\": \"CONC-2\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)" },
-      "b": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_rezerva('c2000000-0000-4000-8000-000000000002', 501, NULL, NULL, '{\"numar_document\": \"CONC-2\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('b', 64), 1000)::text AS rez" },
+      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_rezerva('{K2}', 501, NULL, NULL, '{\"numar_document\": \"CONC-2\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)" },
+      "b": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_rezerva('{K2}', 501, NULL, NULL, '{\"numar_document\": \"CONC-2\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('b', 64), 1000)::text AS rez" },
       "asteptat_b": { "sqlstate": "PT409" },
-      "verificari": [["SELECT sha256 = repeat('a', 64) FROM public.ndt_aut_jurnal WHERE cheie = 'c2000000-0000-4000-8000-000000000002'", "t"],
-                     ["SELECT count(*) FROM storage.objects WHERE name LIKE '%c2000000-0000-4000-8000-000000000002%'", "0"]]
+      "verificari": [["SELECT sha256 = repeat('a', 64) FROM public.ndt_aut_jurnal WHERE cheie = '{K2}'", "t"],
+                     ["SELECT count(*) FROM storage.objects WHERE name LIKE '%{K2}%'", "0"]]
     },
     {
       "nume": "c3_firma_noua_acelasi_cui",
       "ce": "două firme noi cu același CUI (altă formă), simultan: B așteaptă lock-ul tabelului firmelor, apoi PT409; o singură firmă",
-      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_firma_noua('c3000000-0000-4000-8000-00000000000a', 'CONC FIRMA NOUA A', '9999999994')" },
-      "b": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_firma_noua('c3000000-0000-4000-8000-00000000000b', 'CONC FIRMA NOUA B', 'RO 9999999994')::text AS rez" },
+      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_firma_noua('{K3A}', 'CONC FIRMA NOUA A', '9999999994')" },
+      "b": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_firma_noua('{K3B}', 'CONC FIRMA NOUA B', 'RO 9999999994')::text AS rez" },
       "asteptat_b": { "sqlstate": "PT409" },
       "verificari": [["SELECT count(*) FROM public.ofertare_parteneri WHERE regexp_replace(upper(coalesce(cui, '')), '[^0-9]', '', 'g') = '9999999994'", "1"]]
     },
     {
       "nume": "c4_stergere_firma_apoi_finalizare",
       "ce": "Ofertarea șterge firma (necomis) cât CTC finalizează pe ea: B așteaptă rândul firmei (FOR KEY SHARE), apoi abandonat firma_stearsa; niciun document",
-      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('c4000000-0000-4000-8000-000000000004', 503, NULL, NULL, '{\"numar_document\": \"CONC-4\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)"],
-      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/503/ndt/c4000000-0000-4000-8000-000000000004.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('c4000000-0000-4000-8000-000000000004', repeat('a', 64))"],
+      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('{K4}', 503, NULL, NULL, '{\"numar_document\": \"CONC-4\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)"],
+      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/503/ndt/{K4}.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('{K4}', repeat('a', 64))"],
       "a": { "cont": "OF", "sql": "DELETE FROM public.ofertare_parteneri WHERE id = 503" },
-      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'motiv') AS rez FROM (SELECT public.fn_ndt_aut_finalizeaza('c4000000-0000-4000-8000-000000000004') AS r) x" },
+      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'motiv') AS rez FROM (SELECT public.fn_ndt_aut_finalizeaza('{K4}') AS r) x" },
       "asteptat_b": { "sqlstate": "00000", "rez": "abandonat|firma_stearsa" },
       "verificari": [["SELECT count(*) FROM public.ofertare_parteneri_documente WHERE partener_id = 503", "0"],
-                     ["SELECT stare FROM public.ndt_aut_jurnal WHERE cheie = 'c4000000-0000-4000-8000-000000000004'", "abandonat"]]
+                     ["SELECT stare FROM public.ndt_aut_jurnal WHERE cheie = '{K4}'", "abandonat"]]
     },
     {
       "nume": "c5_finalizare_apoi_stergere_firma",
       "ce": "CTC finalizează (necomis) cât Ofertarea șterge firma: B așteaptă (FOR KEY SHARE + rândul nou), apoi ștergerea trece (dreptul Ofertării, CASCADE); jurnalul rămâne aplicat",
-      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('c5000000-0000-4000-8000-000000000005', 504, NULL, NULL, '{\"numar_document\": \"CONC-5\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)"],
-      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/504/ndt/c5000000-0000-4000-8000-000000000005.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('c5000000-0000-4000-8000-000000000005', repeat('a', 64))"],
-      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_finalizeaza('c5000000-0000-4000-8000-000000000005')" },
+      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('{K5}', 504, NULL, NULL, '{\"numar_document\": \"CONC-5\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)"],
+      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/504/ndt/{K5}.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('{K5}', repeat('a', 64))"],
+      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_finalizeaza('{K5}')" },
       "b": { "cont": "OF", "sql": "DELETE FROM public.ofertare_parteneri WHERE id = 504 RETURNING id AS rez" },
       "asteptat_b": { "sqlstate": "00000", "rez": "504" },
-      "verificari": [["SELECT stare FROM public.ndt_aut_jurnal WHERE cheie = 'c5000000-0000-4000-8000-000000000005'", "aplicat"],
+      "verificari": [["SELECT stare FROM public.ndt_aut_jurnal WHERE cheie = '{K5}'", "aplicat"],
                      ["SELECT count(*) FROM public.ofertare_parteneri_documente WHERE partener_id = 504", "0"]]
     },
     {
       "nume": "c6_modificare_ofertare_apoi_finalizare",
       "ce": "Ofertarea modifică documentul (necomis) cât CTC finalizează înlocuirea fișierului: B așteaptă rândul (FOR UPDATE), apoi abandonat conflict; calea neschimbată",
-      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('c6000000-0000-4000-8000-000000000006', NULL, 701, '{V701}', NULL, repeat('c', 64), 1000)"],
-      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/501/ndt/c6000000-0000-4000-8000-000000000006.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('c6000000-0000-4000-8000-000000000006', repeat('c', 64))"],
+      "pregatire_adm": ["SELECT public.fn_ndt_aut_rezerva('{K6}', NULL, 701, '{V701}', NULL, repeat('c', 64), 1000)"],
+      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/501/ndt/{K6}.pdf', '{\"size\": 1000, \"mimetype\": \"application/pdf\"}')", "SELECT public.fn_ndt_aut_confirma('{K6}', repeat('c', 64))"],
       "a": { "cont": "OF", "sql": "UPDATE public.ofertare_parteneri_documente SET observatii = 'schimbat concurent' WHERE id = 701" },
-      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'motiv') AS rez FROM (SELECT public.fn_ndt_aut_finalizeaza('c6000000-0000-4000-8000-000000000006') AS r) x" },
+      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'motiv') AS rez FROM (SELECT public.fn_ndt_aut_finalizeaza('{K6}') AS r) x" },
       "asteptat_b": { "sqlstate": "00000", "rez": "abandonat|conflict" },
       "verificari": [["SELECT fisier_path FROM public.ofertare_parteneri_documente WHERE id = 701", "parteneri/501/ndt/1700000000001_a.pdf"]]
     },
     {
       "nume": "c7_obiect_preexistent",
       "ce": "(o sesiune) un obiect există deja pe calea cererii: rezervarea = PT409, obiectul neatins, nimic rezervat",
-      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/501/ndt/c7000000-0000-4000-8000-000000000007.pdf', '{\"size\": 77, \"mimetype\": \"application/pdf\"}')"],
-      "b": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_rezerva('c7000000-0000-4000-8000-000000000007', 501, NULL, NULL, '{\"numar_document\": \"CONC-7\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)::text AS rez" },
+      "pregatire_pg": ["INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', 'parteneri/501/ndt/{K7}.pdf', '{\"size\": 77, \"mimetype\": \"application/pdf\"}')"],
+      "b": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_rezerva('{K7}', 501, NULL, NULL, '{\"numar_document\": \"CONC-7\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('a', 64), 1000)::text AS rez" },
       "asteptat_b": { "sqlstate": "PT409" },
-      "verificari": [["SELECT metadata ->> 'size' FROM storage.objects WHERE name = 'parteneri/501/ndt/c7000000-0000-4000-8000-000000000007.pdf'", "77"],
-                     ["SELECT count(*) FROM public.ndt_aut_jurnal WHERE cheie = 'c7000000-0000-4000-8000-000000000007'", "0"]]
+      "verificari": [["SELECT metadata ->> 'size' FROM storage.objects WHERE name = 'parteneri/501/ndt/{K7}.pdf'", "77"],
+                     ["SELECT count(*) FROM public.ndt_aut_jurnal WHERE cheie = '{K7}'", "0"]]
     },
     {
       "nume": "c8_corectura_dubla",
       "ce": "aceeași corectură (aceeași cheie) de două ori simultan: B așteaptă, apoi aplicat repetat; o singură intrare în jurnal",
-      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_corecteaza('c8000000-0000-4000-8000-000000000008', 702, '{V702}', '{\"numar_document\": \"C-2-CORECTAT\", \"emitent\": null, \"metoda\": \"UT\", \"data_emitere\": null, \"data_valabilitate\": \"2031-01-01\", \"fara_expirare\": false}')" },
-      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'repetat') AS rez FROM (SELECT public.fn_ndt_aut_corecteaza('c8000000-0000-4000-8000-000000000008', 702, '{V702}', '{\"numar_document\": \"C-2-CORECTAT\", \"emitent\": null, \"metoda\": \"UT\", \"data_emitere\": null, \"data_valabilitate\": \"2031-01-01\", \"fara_expirare\": false}') AS r) x" },
+      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_corecteaza('{K8}', 702, '{V702}', '{\"numar_document\": \"C-2-CORECTAT\", \"emitent\": null, \"metoda\": \"UT\", \"data_emitere\": null, \"data_valabilitate\": \"2031-01-01\", \"fara_expirare\": false}')" },
+      "b": { "cont": "ADM", "sql": "SELECT (r ->> 'stare') || '|' || (r ->> 'repetat') AS rez FROM (SELECT public.fn_ndt_aut_corecteaza('{K8}', 702, '{V702}', '{\"numar_document\": \"C-2-CORECTAT\", \"emitent\": null, \"metoda\": \"UT\", \"data_emitere\": null, \"data_valabilitate\": \"2031-01-01\", \"fara_expirare\": false}') AS r) x" },
       "asteptat_b": { "sqlstate": "00000", "rez": "aplicat|true" },
       "verificari": [["SELECT numar_document FROM public.ofertare_parteneri_documente WHERE id = 702", "C-2-CORECTAT"],
                      ["SELECT count(*) FROM public.ndt_aut_jurnal WHERE document_id = 702 AND actiune = 'corecteaza'", "1"]]

@@ -49,7 +49,26 @@ baza = ('BEGIN;\n' + '\n'.join(schelete) + '\nCOMMIT;\n'
 os.makedirs(d, exist_ok=True)
 open(os.path.join(d, 'baza.sql'), 'w', encoding='utf-8', newline='\n').write(baza)
 
-spec = json.loads(citeste('supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.json'))
+import re, secrets, time
+
+def cheie7():
+    # UUID v7 proaspăt (ecran r2: BD acceptă o cheie NOUĂ doar 10 minute de la momentul din cheie)
+    b = bytearray(secrets.token_bytes(16))
+    t = int(time.time() * 1000)
+    for i in range(5, -1, -1):
+        b[i] = t % 256
+        t //= 256
+    b[6] = 0x70 | (b[6] & 0x0f)
+    b[8] = 0x80 | (b[8] & 0x3f)
+    h = b.hex()
+    return '%s-%s-%s-%s-%s' % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+
+text_spec = citeste('supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.json')
+chei = {}
+for simbol in sorted(set(re.findall(r'\{K[0-9A-Z]+\}', text_spec))):
+    chei[simbol] = cheie7()
+    text_spec = text_spec.replace(simbol, chei[simbol])
+spec = json.loads(text_spec)
 conturi = spec['conturi']
 open(os.path.join(d, 'fixturi.sql'), 'w', encoding='utf-8', newline='\n').write(';\n'.join(spec['fixturi']) + ';\n')
 

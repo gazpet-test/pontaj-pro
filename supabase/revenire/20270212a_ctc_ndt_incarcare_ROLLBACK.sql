@@ -1,11 +1,11 @@
 -- Revenire 20270212a_ctc_ndt_incarcare. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
--- Scoate jurnalul public.ndt_aut_jurnal și cele 12 funcții fn_ndt_aut_*. NU atinge documentele / firmele scrise din CTC: sunt rânduri obișnuite
+-- Scoate jurnalul public.ndt_aut_jurnal și cele 13 funcții fn_ndt_aut_*. NU atinge documentele / firmele scrise din CTC: sunt rânduri obișnuite
 --   ale Ofertării (categoria autorizatie_ndt, aceeași gardă 20270111a) și rămân acolo, cu fișierele lor.
 -- ORDINEA: întâi UI-ul (butoanele de încărcare / corectare din CTC), apoi edge-ul ctc-ndt-incarca (oprit / scos), apoi această revenire.
 --   Dacă edge-ul rămâne: RPC-ul lipsă → 503 „încă neactivă”, nimic urcat (rezervarea e primul pas, fail-closed).
 -- Refuz pe date (L14): orice rând în jurnal (istoricul încărcărilor din CTC) = refuz, nimic schimbat — istoricul se exportă / se lămurește
 --   întâi, de un om. Starea EXACTĂ a migrării e verificată sub lock: coloanele, constrângerile, indexurile, RLS / politici / drepturi ale
---   jurnalului, detaliul complet al celor 12 funcții și faptul că nimic din afara migrării nu depinde de ele; altă stare = refuz cu câmpul.
+--   jurnalului, detaliul complet al celor 13 funcții și faptul că nimic din afara migrării nu depinde de ele; altă stare = refuz cu câmpul.
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270212a_ctc_ndt_incarcare_ROLLBACK.sql --sha256 <sha256 al fișierului>
 --        --versiune 20270212120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
@@ -97,16 +97,17 @@ BEGIN
       -- >>> DETALIU 20270212a
       ('public.fn_ndt_aut_date_valide(jsonb)', 'fn_ndt_aut_date_valide', 'plpgsql', 'false', 's', 'jsonb', 'postgres:EXECUTE', '7a01260df18ee26aae933d898839dc77'),
       ('public.fn_ndt_aut_cui_valid(text)', 'fn_ndt_aut_cui_valid', 'plpgsql', 'false', 'i', 'text', 'postgres:EXECUTE', '151678eb942c1d6ba7d1c7fda3d1127b'),
+      ('public.fn_ndt_aut_cheie_ms(uuid)', 'fn_ndt_aut_cheie_ms', 'sql', 'false', 'i', 'bigint', 'postgres:EXECUTE', '990dd48a9f958e3ce93bcd6e405bd04f'),
       ('public.fn_ndt_aut_versiune(bigint)', 'fn_ndt_aut_versiune', 'sql', 'false', 's', 'text', 'postgres:EXECUTE', '5ae6651a78adacc4239584f17791d7a5'),
-      ('public.fn_ndt_aut_firma_noua(uuid, text, text)', 'fn_ndt_aut_firma_noua', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'cb59ed8f7ac75c6df9f0adab62621a72'),
+      ('public.fn_ndt_aut_firma_noua(uuid, text, text)', 'fn_ndt_aut_firma_noua', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '47afd382676f875beb69fa942075a062'),
       ('public.fn_ndt_aut_firme()', 'fn_ndt_aut_firme', 'plpgsql', 'true', 's', 'TABLE(id bigint, nume text, cui text, activ boolean, abandonat boolean)', 'authenticated:EXECUTE, postgres:EXECUTE', 'c84201bc4b4c2ce9e3dd13306d4e4d0b'),
       ('public.fn_ndt_aut_detalii(bigint)', 'fn_ndt_aut_detalii', 'plpgsql', 'true', 's', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'f8cb849025ace11540e317ed435e2f16'),
-      ('public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb)', 'fn_ndt_aut_corecteaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'e8812cbf6bec07b78ca24052f6e1d92f'),
-      ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'fn_ndt_aut_rezerva', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '7f2e86d802108ffa660dc4e08a8deb03'),
+      ('public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb)', 'fn_ndt_aut_corecteaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '709a73012a3c75e90a1946a9e120cfb8'),
+      ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'fn_ndt_aut_rezerva', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'ab11ae0e523d4f67e036048cf20ba2f2'),
       ('public.fn_ndt_aut_confirma(uuid, text)', 'fn_ndt_aut_confirma', 'plpgsql', 'true', 'v', 'jsonb', 'postgres:EXECUTE, service_role:EXECUTE', '59b7e247b72351e7e0598cd9095d886c'),
       ('public.fn_ndt_aut_finalizeaza(uuid)', 'fn_ndt_aut_finalizeaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'adcc6730ed0a3160e3f6a3b5a19bb2de'),
       ('public.fn_ndt_aut_abandoneaza(uuid)', 'fn_ndt_aut_abandoneaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'bcb48041af47365ee5e99f8431ea7c6d'),
-      ('public.fn_ndt_aut_intentie(uuid)', 'fn_ndt_aut_intentie', 'plpgsql', 'true', 's', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '24cb428082a6910319debfd5fed2bff4')
+      ('public.fn_ndt_aut_intentie(uuid)', 'fn_ndt_aut_intentie', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'e38ed6e567cf7345f5221a7ff227ae8e')
       -- <<< DETALIU 20270212a
     ) v(fn, nume, limbaj, definer, volatil, intoarce, acl, corp_md5) LOOP
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = r.nume) <> 1
@@ -143,7 +144,7 @@ BEGIN
       RAISE EXCEPTION '20270212a revenire: alte obiecte depind de functia %', r.nume;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 12 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 13 THEN
     RAISE EXCEPTION '20270212a revenire: starea nu e cea din 20270212a (alte functii fn_ndt_aut_)';
   END IF;
 END $stare$;
@@ -159,6 +160,7 @@ DROP FUNCTION public.fn_ndt_aut_detalii(bigint);
 DROP FUNCTION public.fn_ndt_aut_firme();
 DROP FUNCTION public.fn_ndt_aut_firma_noua(uuid, text, text);
 DROP FUNCTION public.fn_ndt_aut_versiune(bigint);
+DROP FUNCTION public.fn_ndt_aut_cheie_ms(uuid);
 DROP FUNCTION public.fn_ndt_aut_cui_valid(text);
 DROP FUNCTION public.fn_ndt_aut_date_valide(jsonb);
 DROP TABLE public.ndt_aut_jurnal;

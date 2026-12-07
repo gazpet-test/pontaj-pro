@@ -63,7 +63,11 @@ CREATE FUNCTION pg_temp.rd_obiect(cale text, marime bigint) RETURNS void LANGUAG
 BEGIN
   INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('ofertare', cale, jsonb_build_object('size', marime, 'mimetype', 'application/pdf'));
 END $f$;
-GRANT EXECUTE ON FUNCTION pg_temp.rd_u(text), pg_temp.rd_ca(text), pg_temp.rd_postgres() TO authenticated;
+-- cheia unei intenții = UUID v7 proaspăt (BD acceptă o cheie NOUĂ doar 10 minute de la momentul din cheie; ecran r2)
+CREATE FUNCTION pg_temp.rd_k() RETURNS uuid LANGUAGE sql VOLATILE AS $f$
+  SELECT (lpad(to_hex((extract(epoch FROM clock_timestamp()) * 1000)::bigint), 12, '0') || '7' || substr(md5(random()::text), 1, 3)
+          || '8' || substr(md5(random()::text), 1, 15))::uuid $f$;
+GRANT EXECUTE ON FUNCTION pg_temp.rd_u(text), pg_temp.rd_ca(text), pg_temp.rd_postgres(), pg_temp.rd_k() TO authenticated;
 CREATE TEMP TABLE rd_st (k text PRIMARY KEY, v text);
 GRANT SELECT ON rd_st TO authenticated;
 CREATE FUNCTION pg_temp.rd_date(nr text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
@@ -77,32 +81,43 @@ BEGIN
   FOREACH k IN ARRAY ARRAY['view', 'of'] LOOP
     BEGIN
       PERFORM pg_temp.rd_ca(k);
-      PERFORM public.fn_ndt_aut_firma_noua(gen_random_uuid(), 'DRY NDT FIRMA DREPT', '9999999994');
+      PERFORM public.fn_ndt_aut_firma_noua(pg_temp.rd_k(), 'DRY NDT FIRMA DREPT', '9999999994');
       RAISE EXCEPTION 't_drept FAIL: % a creat o firma', k;
     EXCEPTION WHEN insufficient_privilege THEN PERFORM pg_temp.rd_postgres();
     END;
     BEGIN
       PERFORM pg_temp.rd_ca(k);
-      PERFORM public.fn_ndt_aut_rezerva(gen_random_uuid(), 1, NULL, NULL, pg_temp.rd_date('DRY-D'), repeat('a', 64), 1000);
+      PERFORM public.fn_ndt_aut_rezerva(pg_temp.rd_k(), 1, NULL, NULL, pg_temp.rd_date('DRY-D'), repeat('a', 64), 1000);
       RAISE EXCEPTION 't_drept FAIL: % a rezervat', k;
     EXCEPTION WHEN insufficient_privilege THEN PERFORM pg_temp.rd_postgres();
     END;
     BEGIN
       PERFORM pg_temp.rd_ca(k);
-      PERFORM public.fn_ndt_aut_corecteaza(gen_random_uuid(), 1, repeat('f', 32), pg_temp.rd_date('DRY-D'));
+      PERFORM public.fn_ndt_aut_corecteaza(pg_temp.rd_k(), 1, repeat('f', 32), pg_temp.rd_date('DRY-D'));
       RAISE EXCEPTION 't_drept FAIL: % a corectat', k;
     EXCEPTION WHEN insufficient_privilege THEN PERFORM pg_temp.rd_postgres();
     END;
   END LOOP;
   PERFORM pg_temp.rd_ca('adm');
-  IF public.fn_ndt_aut_intentie(gen_random_uuid()) IS NOT NULL THEN RAISE EXCEPTION 't_drept FAIL: cheie necunoscuta cu stare'; END IF;
+  IF public.fn_ndt_aut_intentie(pg_temp.rd_k()) IS DISTINCT FROM '{"stare": "necunoscuta", "expirata": false}'::jsonb THEN
+    RAISE EXCEPTION 't_drept FAIL: cheie noua necunoscuta (asteptat necunoscuta, neexpirata)';
+  END IF;
+  -- ecran r2: o cheie veche de 11 minute (sau v4) nu mai poate fi acceptata ca cerere noua → expirata; rezervarea cu ea = 22023
+  IF public.fn_ndt_aut_intentie(('00000000-0000-4000-8000-' || lpad('1', 12, '0'))::uuid) ->> 'expirata' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 't_drept FAIL: cheia v4 nu e expirata';
+  END IF;
+  BEGIN
+    PERFORM public.fn_ndt_aut_rezerva(('00000000-0000-4000-8000-' || lpad('2', 12, '0'))::uuid, 1, NULL, NULL, pg_temp.rd_date('DRY-V4'), repeat('a', 64), 1000);
+    RAISE EXCEPTION 't_drept FAIL: rezervare cu cheie v4 acceptata';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
   PERFORM pg_temp.rd_postgres();
   RAISE NOTICE 'DRY 20270212a t_drept OK';
 END $t$;
 
 -- ── t_firma ──
 DO $t$
-DECLARE v_k uuid := gen_random_uuid(); v_r jsonb; v_r2 jsonb; v_p record;
+DECLARE v_k uuid := pg_temp.rd_k(); v_r jsonb; v_r2 jsonb; v_p record;
 BEGIN
   PERFORM pg_temp.rd_ca('adm');
   v_r := public.fn_ndt_aut_firma_noua(v_k, 'DRY NDT FIRMA NOUA ' || txid_current(), 'RO 9999999994');
@@ -116,13 +131,13 @@ BEGIN
   INSERT INTO rd_st VALUES ('p', v_r ->> 'partener_id');
   BEGIN
     PERFORM pg_temp.rd_ca('adm');
-    PERFORM public.fn_ndt_aut_firma_noua(gen_random_uuid(), lower('DRY NDT FIRMA NOUA ' || txid_current()), '1590082');
+    PERFORM public.fn_ndt_aut_firma_noua(pg_temp.rd_k(), lower('DRY NDT FIRMA NOUA ' || txid_current()), '1590082');
     RAISE EXCEPTION 't_firma FAIL: nume dublu acceptat';
   EXCEPTION WHEN SQLSTATE 'PT409' THEN PERFORM pg_temp.rd_postgres();
   END;
   BEGIN
     PERFORM pg_temp.rd_ca('adm');
-    PERFORM public.fn_ndt_aut_firma_noua(gen_random_uuid(), 'DRY NDT FIRMA CUI GRESIT', '9999999995');
+    PERFORM public.fn_ndt_aut_firma_noua(pg_temp.rd_k(), 'DRY NDT FIRMA CUI GRESIT', '9999999995');
     RAISE EXCEPTION 't_firma FAIL: CUI invalid acceptat';
   EXCEPTION WHEN invalid_parameter_value THEN PERFORM pg_temp.rd_postgres();
   END;
@@ -131,7 +146,7 @@ END $t$;
 
 -- ── t_incarcare ──
 DO $t$
-DECLARE v_k uuid := gen_random_uuid(); v_p bigint := (SELECT v FROM rd_st WHERE k = 'p')::bigint; v_r jsonb; v_d record; v_n integer;
+DECLARE v_k uuid := pg_temp.rd_k(); v_p bigint := (SELECT v FROM rd_st WHERE k = 'p')::bigint; v_r jsonb; v_d record; v_n integer;
 BEGIN
   PERFORM pg_temp.rd_ca('adm');
   v_r := public.fn_ndt_aut_rezerva(v_k, v_p, NULL, NULL, pg_temp.rd_date('DRY-RT-1'), repeat('a', 64), 1234);
@@ -179,7 +194,7 @@ END $t$;
 
 -- ── t_inlocuire ──
 DO $t$
-DECLARE v_k uuid := gen_random_uuid(); v_doc bigint := (SELECT v FROM rd_st WHERE k = 'd')::bigint; v_det jsonb; v_r jsonb; v_vechi text; v_j record;
+DECLARE v_k uuid := pg_temp.rd_k(); v_doc bigint := (SELECT v FROM rd_st WHERE k = 'd')::bigint; v_det jsonb; v_r jsonb; v_vechi text; v_j record;
 BEGIN
   SELECT fisier_path INTO v_vechi FROM public.ofertare_parteneri_documente WHERE id = v_doc;
   PERFORM pg_temp.rd_ca('adm');
@@ -191,7 +206,7 @@ BEGIN
   PERFORM pg_temp.rd_ca('adm');
   v_r := public.fn_ndt_aut_finalizeaza(v_k);
   BEGIN
-    PERFORM public.fn_ndt_aut_rezerva(gen_random_uuid(), NULL, v_doc, v_det ->> 'versiune', NULL, repeat('c', 64), 999);
+    PERFORM public.fn_ndt_aut_rezerva(pg_temp.rd_k(), NULL, v_doc, v_det ->> 'versiune', NULL, repeat('c', 64), 999);
     RAISE EXCEPTION 't_inlocuire FAIL: versiune veche acceptata';
   EXCEPTION WHEN SQLSTATE 'PT409' THEN NULL;
   END;
@@ -206,7 +221,7 @@ END $t$;
 
 -- ── t_corectura ──
 DO $t$
-DECLARE v_k uuid := gen_random_uuid(); v_doc bigint := (SELECT v FROM rd_st WHERE k = 'd')::bigint; v_det jsonb; v_r jsonb; v_d record; v_iso bigint;
+DECLARE v_k uuid := pg_temp.rd_k(); v_doc bigint := (SELECT v FROM rd_st WHERE k = 'd')::bigint; v_det jsonb; v_r jsonb; v_d record; v_iso bigint;
 BEGIN
   PERFORM pg_temp.rd_ca('adm');
   v_det := public.fn_ndt_aut_detalii(v_doc);
@@ -225,7 +240,7 @@ BEGIN
   PERFORM pg_temp.rd_postgres();
   BEGIN
     PERFORM pg_temp.rd_ca('adm');
-    PERFORM public.fn_ndt_aut_corecteaza(gen_random_uuid(), v_iso, repeat('f', 32), pg_temp.rd_date('DRY-ISO-X'));
+    PERFORM public.fn_ndt_aut_corecteaza(pg_temp.rd_k(), v_iso, repeat('f', 32), pg_temp.rd_date('DRY-ISO-X'));
     RAISE EXCEPTION 't_corectura FAIL: ISO corectat din CTC';
   EXCEPTION WHEN SQLSTATE 'PT404' THEN PERFORM pg_temp.rd_postgres();
   END;

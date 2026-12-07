@@ -19,7 +19,15 @@
 //   (--scrie-obiecte rescrie lista revizuită L15; --arata afișează constrângerile deparsate ale jurnalului)
 import { readFileSync, writeFileSync, mkdtempSync, existsSync, mkdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID as uuid4 } from 'node:crypto'
+// (ecran r2) cheile intențiilor = UUID v7 (momentul creării în primii 48 de biți; BD acceptă o cheie NOUĂ doar 10 minute); `decalajMs` mută momentul
+const cheie7 = (decalajMs = 0) => {
+  const b = randomBytes(16); let t = Date.now() + decalajMs
+  for (let i = 5; i >= 0; i--) { b[i] = t % 256; t = Math.floor(t / 256) }
+  b[6] = 0x70 | (b[6] & 0x0f); b[8] = 0x80 | (b[8] & 0x3f)
+  const h = b.toString('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+const randomUUID = () => cheie7()
 import { tmpdir } from 'node:os'
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -210,7 +218,7 @@ if (process.argv.includes('--arata')) {
   console.log(a.ok ? 'aplicat (fără postcondiții)' : 'EROARE ' + a.eroare)
   for (const r of (await db.query(`SELECT c.conname, c.contype, pg_get_constraintdef(c.oid) AS d FROM pg_constraint c WHERE c.conrelid = 'public.ndt_aut_jurnal'::regclass ORDER BY c.conname`)).rows)
     console.log(`      ('${r.conname}', '${r.contype}', '${r.d.replace(/'/g, "''")}'),`)
-  for (const fn of ['fn_ndt_aut_date_valide', 'fn_ndt_aut_cui_valid', 'fn_ndt_aut_versiune', 'fn_ndt_aut_firma_noua', 'fn_ndt_aut_firme', 'fn_ndt_aut_detalii', 'fn_ndt_aut_corecteaza', 'fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza', 'fn_ndt_aut_abandoneaza', 'fn_ndt_aut_intentie'])
+  for (const fn of ['fn_ndt_aut_date_valide', 'fn_ndt_aut_cui_valid', 'fn_ndt_aut_versiune', 'fn_ndt_aut_cheie_ms', 'fn_ndt_aut_firma_noua', 'fn_ndt_aut_firme', 'fn_ndt_aut_detalii', 'fn_ndt_aut_corecteaza', 'fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza', 'fn_ndt_aut_abandoneaza', 'fn_ndt_aut_intentie'])
     console.log(fn, (await db.query(`SELECT md5(replace(prosrc, chr(13), '')) AS m, pg_get_function_result(oid) AS r FROM pg_proc WHERE proname = $1`, [fn])).rows[0])
   process.exit(0)
 }
@@ -247,7 +255,7 @@ async function verifica(db) {
     for (const cont of ['CTC_ADMIN', 'OWNER']) cod(await ca(db, cont, `SELECT public.${fn}`, [arg]), '42501', `A intern ${fn} ca ${cont}`)
   // scriitorii trec poarta (owner, ctc admin, ctc.* editor)
   for (const cont of ['OWNER', 'CTC_ADMIN', 'CTC_ED']) cod(await ca(db, cont, `SELECT public.fn_ndt_aut_confirma($1::uuid, $2)`, [randomUUID(), SHA]), '42501', `A ${cont}: confirmarea e doar a edge-ului (service_role)`)
-  for (const cont of ['OWNER', 'CTC_ADMIN', 'CTC_ED']) { const r = await rpcInt(db, cont, randomUUID()); fara(r, `A ${cont} intentie`); if (!r.code && v1(r) !== null) ab.push(`A ${cont}: cheie necunoscută ≠ NULL`) }
+  for (const cont of ['OWNER', 'CTC_ADMIN', 'CTC_ED']) { const r = await rpcInt(db, cont, randomUUID()); fara(r, `A ${cont} intentie`); if (!r.code && JSON.stringify(v1(r)) !== JSON.stringify({ stare: 'necunoscuta', expirata: false })) ab.push(`A ${cont}: cheie nouă necunoscută: ${JSON.stringify(v1(r))}`) }
   // nicio scriere / citire directă pe calea Ofertării pentru CTC (politicile neschimbate) și jurnalul închis pentru toți clienții
   const dcit = await ca(db, 'CTC_ADMIN', `SELECT count(*)::int AS n FROM public.ofertare_parteneri_documente`)
   if (dcit.code || dcit.rows[0].n !== 0) ab.push('H CTC citește documentele direct: ' + JSON.stringify(dcit))
@@ -340,7 +348,21 @@ async function verifica(db) {
   eg(v1(await rpcRez(db, 'CTC_ADMIN', k3, { pid: 1, date: dateBune() })), { cale: cale3, motiv: null, stare: 'aplicat', repetat: true, document_id: d3 }, 'C reluarea rezervării după aplicare')
   if ((await nDoc()) !== doc0 + 1) ab.push('C reluările au mai scris un document')
   eg(v1(await rpcInt(db, 'CTC_ADMIN', k3)), { motiv: null, stare: 'aplicat', actiune: 'incarca_nou', document_id: d3, partener_id: 1 }, 'C starea cheii (autorul)')
-  eg(v1(await rpcInt(db, 'CTC_ED', k3)), null, 'C starea cheii altui cont = NULL')
+  eg(v1(await rpcInt(db, 'CTC_ED', k3)), { stare: 'necunoscuta', expirata: false }, 'C starea cheii altui cont = „necunoscuta” (fără oracol)')
+  // (ecran r2) fereastra cheilor NOI: v4 / mai veche de 10 min / din viitor (> 2 min) = 22023, nimic rezervat; 9 min = acceptată
+  for (const [et, k] of [['v4', uuid4()], ['veche de 11 min', cheie7(-11 * 60000)], ['din viitor +3 min', cheie7(3 * 60000)]]) {
+    cod(await rpcRez(db, 'CTC_ADMIN', k, { pid: 1, date: dateBune() }), '22023', `C cheie nouă ${et}`)
+    cod(await rpcCor(db, 'CTC_ADMIN', k, idRt, await versiune(idRt), dateBune()), '22023', `E cheie nouă ${et} (corectura)`)
+    cod(await rpcFirma(db, 'CTC_ADMIN', k, 'FIRMA FEREASTRA SRL', '100000'), '22023', `B cheie nouă ${et} (firma)`)
+    eg((await db.query(`SELECT count(*)::int AS n FROM public.ndt_aut_jurnal WHERE cheie = $1`, [k])).rows[0].n, 0, `C cheie ${et}: nimic în jurnal`)
+  }
+  const k9m = cheie7(-9 * 60000)
+  fara(await rpcRez(db, 'CTC_ADMIN', k9m, { pid: 1, date: dateBune() }), 'C cheie nouă de 9 min = acceptată')
+  // starea unei chei necunoscute: „expirata” DOAR când nu mai poate fi acceptată (veche > 10 min sau altă versiune)
+  eg(v1(await rpcInt(db, 'CTC_ADMIN', cheie7(-11 * 60000))), { stare: 'necunoscuta', expirata: true }, 'C cheie necunoscută veche = expirată')
+  eg(v1(await rpcInt(db, 'CTC_ADMIN', uuid4())), { stare: 'necunoscuta', expirata: true }, 'C cheie necunoscută v4 = expirată (nu poate fi acceptată)')
+  eg(v1(await rpcInt(db, 'CTC_ADMIN', cheie7(-60000))), { stare: 'necunoscuta', expirata: false }, 'C cheie necunoscută proaspătă = neexpirată')
+  eg(v1(await rpcInt(db, 'CTC_ADMIN', k9m))?.stare, 'rezervat', 'C cheia de 9 min, rezervată = rezervat')
   eg(v1(await ca(db, 'CTC_ADMIN', `SELECT public.fn_ndt_aut_abandoneaza($1::uuid) AS r`, [k3])), { motiv: null, stare: 'aplicat', repetat: true, document_id: d3 }, 'C abandonul unei încărcări aplicate = nimic schimbat')
   // Ofertarea vede documentul ca pe al ei; CTC (lista + deschiderea din 20270111a) la fel
   const ofd = await ca(db, 'OF', `SELECT categorie, fisier_path FROM public.ofertare_parteneri_documente WHERE id = $1`, [d3])
@@ -497,7 +519,7 @@ console.log('1. amprentele scrise în migrare / revenire = calculate')
   const a = await livreaza(db, MIG)
   ok(a.ok, 'aplicarea (pentru amprentele de după)' + (a.ok ? '' : ': ' + a.eroare))
   const det = REV.slice(REV.indexOf('-- >>> DETALIU 20270212a'), REV.indexOf('-- <<< DETALIU 20270212a'))
-  for (const fn of ['fn_ndt_aut_date_valide', 'fn_ndt_aut_cui_valid', 'fn_ndt_aut_versiune', 'fn_ndt_aut_firma_noua', 'fn_ndt_aut_firme', 'fn_ndt_aut_detalii', 'fn_ndt_aut_corecteaza', 'fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza', 'fn_ndt_aut_abandoneaza', 'fn_ndt_aut_intentie']) {
+  for (const fn of ['fn_ndt_aut_date_valide', 'fn_ndt_aut_cui_valid', 'fn_ndt_aut_versiune', 'fn_ndt_aut_cheie_ms', 'fn_ndt_aut_firma_noua', 'fn_ndt_aut_firme', 'fn_ndt_aut_detalii', 'fn_ndt_aut_corecteaza', 'fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza', 'fn_ndt_aut_abandoneaza', 'fn_ndt_aut_intentie']) {
     const m = (await db.query(`SELECT md5(replace(prosrc, chr(13), '')) AS m FROM pg_proc WHERE proname = $1`, [fn])).rows[0].m
     const linie = det.split('\n').find(l => l.includes(`'${fn}'`)) || ''
     ok(m === md5(corp(MIG, fn)) && linie.includes(`'${m}')`), `revenirea: corp_md5 ${fn} = textul migrării = baza (${m})`)
@@ -589,7 +611,7 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   ok(!lipsa.length && !plus.length, `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}; lipsă [${lipsa.join(' | ')}] în plus [${plus.join(' | ')}]`)
   // L25: lista așteptată scrisă aici, independent de fișier și de generator: tabelul, indexurile, constrângerile, cele 9 funcții; NIMIC pe
   //   tabelele / politicile / bucket-ul Ofertării
-  const FN = ['fn_ndt_aut_corecteaza(uuid,bigint,text,jsonb)', 'fn_ndt_aut_confirma(uuid,text)', 'fn_ndt_aut_cui_valid(text)', 'fn_ndt_aut_date_valide(jsonb)', 'fn_ndt_aut_detalii(bigint)',
+  const FN = ['fn_ndt_aut_corecteaza(uuid,bigint,text,jsonb)', 'fn_ndt_aut_cheie_ms(uuid)', 'fn_ndt_aut_confirma(uuid,text)', 'fn_ndt_aut_cui_valid(text)', 'fn_ndt_aut_date_valide(jsonb)', 'fn_ndt_aut_detalii(bigint)',
     'fn_ndt_aut_finalizeaza(uuid)', 'fn_ndt_aut_firma_noua(uuid,text,text)', 'fn_ndt_aut_firme()', 'fn_ndt_aut_intentie(uuid)', 'fn_ndt_aut_abandoneaza(uuid)', 'fn_ndt_aut_rezerva(uuid,bigint,bigint,text,jsonb,text,bigint)',
     'fn_ndt_aut_versiune(bigint)']
   const CON = ['actiune_ck', 'cale_veche_ck', 'document_ck', 'final_ck', 'fisier_ck', 'hash_ck', 'imediat_ck', 'motiv_ck', 'pkey', 'stare_ck', 'verificat_ck', 'versiune_ck']
@@ -603,7 +625,7 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
     'tip\ttip public.ndt_aut_jurnal\tcreat', 'tip\ttip public.ndt_aut_jurnal[]\tcreat',
   ].sort()
   ok(JSON.stringify(revizuit) === JSON.stringify(ASTEPTATE) && revizuit.every(x => !/ofertare|storage|fn_are_acces|fn_ctc_drept/.test(x)),
-    `lista revizuită = jurnalul (tabel + ${COL.length} coloane + 2 indexuri + ${CON.length} constrângeri + tipul rândului) + 12 funcții, nimic pe Ofertare: ${revizuit.length} rânduri` +
+    `lista revizuită = jurnalul (tabel + ${COL.length} coloane + 2 indexuri + ${CON.length} constrângeri + tipul rândului) + 13 funcții, nimic pe Ofertare: ${revizuit.length} rânduri` +
     (JSON.stringify(revizuit) === JSON.stringify(ASTEPTATE) ? '' : `; diferă: ${revizuit.filter(x => !ASTEPTATE.includes(x)).join(' | ')} / ${ASTEPTATE.filter(x => !revizuit.includes(x)).join(' | ')}`))
   const fManifest = join(TMP, `${NUME}.l15.tsv`)
   writeFileSync(fManifest, manifest)
@@ -620,8 +642,8 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
     && j.note.some(m => new RegExp(`^PLAFON_TIMP ${NUME}: garda trecuta la \\d+ ms de la BEGIN \\(plafon 5000 ms\\)`).test(m)),
   'livrarea aprobată: diferența = manifestul; PLAFON_TIMP (5000)' + (j.ok ? '' : ': ' + j.eroare))
   const s1 = await stare(b)
-  ok(s1.jurnal && s1.functii.split(',').length === 12 && s1.dependente === s0.dependente && s1.documente === s0.documente && s1.firme === s0.firme,
-    'după livrarea aprobată: jurnalul + 12 funcții; dependențele (fn_ctc_drept, garda, fn_are_acces_ofertare, RPC-urile 20270111a) neschimbate, nicio dată atinsă')
+  ok(s1.jurnal && s1.functii.split(',').length === 13 && s1.dependente === s0.dependente && s1.documente === s0.documente && s1.firme === s0.firme,
+    'după livrarea aprobată: jurnalul + 13 funcții; dependențele (fn_ctc_drept, garda, fn_are_acces_ofertare, RPC-urile 20270111a) neschimbate, nicio dată atinsă')
   const nr0 = (await b.query(`SELECT (SELECT count(*) FROM public.ofertare_parteneri)::int AS p, (SELECT count(*) FROM public.profiles)::int AS u,
       (SELECT count(*) FROM public.user_module_access)::int AS m, (SELECT count(*) FROM storage.objects)::int AS o, (SELECT count(*) FROM public.ndt_aut_jurnal)::int AS j`)).rows[0]
   const note = []
@@ -696,7 +718,7 @@ for (const [eticheta, opt, motiv, pregatire, baza] of [
 }
 // deriva după livrare: revenirea refuză cu câmpul numit, nimic șters
 for (const [nume, pregatire, re] of [
-  ['funcție schimbată', `CREATE OR REPLACE FUNCTION public.fn_ndt_aut_intentie(p_cheie uuid) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`,
+  ['funcție schimbată', `CREATE OR REPLACE FUNCTION public.fn_ndt_aut_intentie(p_cheie uuid) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`,
     /\(fn_ndt_aut_intentie\): corp_md5: are [0-9a-f]{32}, livrat [0-9a-f]{32}$/],
   ['GRANT în plus către anon', 'GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_detalii(bigint) TO anon;', /\(fn_ndt_aut_detalii\): acl: are anon:EXECUTE, authenticated:EXECUTE, postgres:EXECUTE/],
   ['internă cu EXECUTE pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_versiune(bigint) TO authenticated;', /\(fn_ndt_aut_versiune\): acl: are authenticated:EXECUTE, postgres:EXECUTE, livrat postgres:EXECUTE$/],
@@ -787,6 +809,11 @@ const MUTANTI = [
   ['M45 (ecran r1) abandonul pe rezervarea oricui', inFn('fn_ndt_aut_abandoneaza', ' AND creat_de = auth.uid()', '')],
   ['M46 (ecran r1) abandonul și pe încărcări aplicate', inFn('fn_ndt_aut_abandoneaza', "  IF j.stare = 'rezervat' THEN", '  IF true THEN')],
   ['M47 (ecran r1) abandonul fără drept', inFn('fn_ndt_aut_abandoneaza', DREPT, '')],
+  ['M48 (ecran r2) rezervarea fără fereastra cheii', inFn('fn_ndt_aut_rezerva', "  IF public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL\n", '  IF false AND public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL\n')],
+  ['M49 (ecran r2) corectura fără fereastra cheii', inFn('fn_ndt_aut_corecteaza', "  IF public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL\n", '  IF false AND public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL\n')],
+  ['M50 (ecran r2) firma nouă fără fereastra cheii', inFn('fn_ndt_aut_firma_noua', "  IF public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL\n", '  IF false AND public.fn_ndt_aut_cheie_ms(p_cheie) IS NULL\n')],
+  ['M51 (ecran r2) starea: orice cheie necunoscută „expirată”', inFn('fn_ndt_aut_intentie', "coalesce(public.fn_ndt_aut_cheie_ms(p_cheie) < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - 600000, true)", 'true')],
+  ['M52 (ecran r2) starea: cheia v4 „neexpirată”', inFn('fn_ndt_aut_intentie', "coalesce(public.fn_ndt_aut_cheie_ms(p_cheie) < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - 600000, true)", "coalesce(public.fn_ndt_aut_cheie_ms(p_cheie) < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - 600000, false)")],
   ['M38 (r2) rezervarea fără verificarea căii ocupate', inFn('fn_ndt_aut_rezerva', "  IF EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'ofertare' AND o.name = v_cale)\n     OR EXISTS (SELECT 1 FROM public.ofertare_parteneri_documente x WHERE x.fisier_path = v_cale) THEN", '  IF false THEN')],
   ['M39 (r2) rezervarea verifică doar documentele (nu obiectul din stocare)', inFn('fn_ndt_aut_rezerva', "  IF EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'ofertare' AND o.name = v_cale)\n     OR ", '  IF ')],
   ['M40 (r2) firmele fără drept', inFn('fn_ndt_aut_firme', DREPT, '')],
@@ -826,7 +853,7 @@ const SCEN = {
   gardaOff: async (db, t) => { await db.exec('ALTER TABLE public.ofertare_parteneri_documente DISABLE TRIGGER trg_ofertare_doc_cale_garda'); return livreaza(db, t) },
   checkPartener: async (db, t) => { await db.exec('ALTER TABLE public.ofertare_parteneri DROP CONSTRAINT ofertare_parteneri_tip_relatie_check'); return livreaza(db, t) },
   revJurnal: async (db, t) => { await livreaza(db, MIG); await rpcFirma(db, 'CTC_ADMIN', randomUUID(), 'FIRMA REV SRL', '100000'); return revino(db, t) },
-  revCorp: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ndt_aut_intentie(p_cheie uuid) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`); return revino(db, t) },
+  revCorp: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE OR REPLACE FUNCTION public.fn_ndt_aut_intentie(p_cheie uuid) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$;`); return revino(db, t) },
   revDep: async (db, t) => { await livreaza(db, MIG); await db.exec(`CREATE FUNCTION public.zz_foloseste() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT public.fn_ndt_aut_intentie(gen_random_uuid()) $f$;`); return revino(db, t) },
   revColoana: async (db, t) => { await livreaza(db, MIG); await db.exec(`GRANT SELECT (cheie) ON public.ndt_aut_jurnal TO authenticated;`); return revino(db, t) },
   revForce: async (db, t) => { await livreaza(db, MIG); await db.exec(`ALTER TABLE public.ndt_aut_jurnal FORCE ROW LEVEL SECURITY;`); return revino(db, t) },
@@ -869,7 +896,7 @@ console.log('6. proba de concurență (supabase/tests/20270212a_ctc_ndt_incarcar
       await db.exec(fis('baza.sql'))
       await db.exec('BEGIN;\n' + fis('fixturi.sql') + 'COMMIT;')
     } catch (e) { eb = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
-    ok(!eb && Number((await db.query(`SELECT count(*) AS n FROM pg_proc WHERE proname LIKE 'fn\\_ndt\\_aut\\_%'`)).rows[0].n) === 12,
+    ok(!eb && Number((await db.query(`SELECT count(*) AS n FROM pg_proc WHERE proname LIKE 'fn\\_ndt\\_aut\\_%'`)).rows[0].n) === 13,
       'baza extrasă (scheletele + 20260924 + 20270111a + dreptul CTC + 20270212a cu postcondițiile) + fixturile' + (eb ? ': ' + eb : ''))
     const scen = fis('scenarii.txt').split('\n').filter(Boolean)
     const SPEC = JSON.parse(citeste('supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.json'))

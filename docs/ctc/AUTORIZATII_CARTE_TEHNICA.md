@@ -102,9 +102,10 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
 - **Dublurile la reîncercare:** fiecare acțiune are o cheie (UUID) ținută în browser, separat pe cont, până la un rezultat sigur; un
   rezultat necunoscut (conexiune, 5xx) se reia IDENTIC, iar la următoarea deschidere a secțiunii cererile rămase se verifică la server:
   „s-a salvat” / „nu s-a încheiat” ies; o încărcare neterminată rămâne până la „Renunță” (renunțarea atomică din BD, `fn_ndt_aut_abandoneaza`:
-  o finalizare concurentă fie a avut loc, fie nu mai poate avea loc); o cheie necunoscută serverului iese abia după 15 minute (nicio cerere a
-  ecranului nu mai poate ajunge la server după acest timp). Un dublu-clic sau închiderea formularului în timpul citirii fișierului nu trimit
-  nimic în plus.
+  o finalizare concurentă fie a avut loc, fie nu mai poate avea loc); o cheie necunoscută serverului iese DOAR când serverul o declară
+  „expirată”: cheile sunt UUID v7 (cu momentul creării), iar BD acceptă o cheie NOUĂ doar 10 minute (ceasul serverului, sub lock-ul cheii),
+  deci o cheie expirată nu mai poate fi acceptată niciodată (o cheie deja în jurnal se reia oricând). Ceasul ecranului nu decide nimic.
+  Un dublu-clic sau închiderea formularului în timpul citirii fișierului nu trimit nimic în plus.
 - **Ofertarea** vede documentele și firmele încărcate din CTC ca pe ale ei (același tabel), fără nicio schimbare în ecranul ei.
 
 ### Ordinea livrării 20270212a (coordonatorul; „da”-ul owner-ului pe migrare și pe deploy)
