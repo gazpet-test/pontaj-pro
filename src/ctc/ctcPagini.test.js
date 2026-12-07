@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseIntervale, formatIntervale, comutaPagina, numeFisierPagini, scaraRandare } from './ctcPagini.js'
+import { parseIntervale, formatIntervale, comutaPagina, numeFisierPagini, scaraRandare, poateAtasa } from './ctcPagini.js'
 
 describe('parseIntervale', () => {
   it('intervale, pagini izolate, liniuță lungă, dubluri, ordine inversă', () => {
@@ -51,4 +51,16 @@ describe('numeFisierPagini', () => {
 describe('scaraRandare', () => {
   it('A4 → ~160 dpi', () => { expect(scaraRandare(595, 842)).toBeCloseTo(160 / 72, 5) })
   it('planșă A0 → plafonată la 3500 px pe latura mare', () => { expect(scaraRandare(2384, 3370) * 3370).toBeCloseTo(3500, 3) })
+})
+
+describe('poateAtasa', () => {
+  const baza = { pagini: [2], lucrez: false, deschid: false, eroareText: null, areCarte: true }
+  it('permis doar în starea normală', () => { expect(poateAtasa(baza)).toBe(true) })
+  it('blocat cât se deschide altă carte (Jak r2)', () => { expect(poateAtasa({ ...baza, deschid: true })).toBe(false) })
+  it('blocat fără pagini / în lucru / cu eroare / fără carte', () => {
+    expect(poateAtasa({ ...baza, pagini: [] })).toBe(false)
+    expect(poateAtasa({ ...baza, lucrez: true })).toBe(false)
+    expect(poateAtasa({ ...baza, eroareText: 'x' })).toBe(false)
+    expect(poateAtasa({ ...baza, areCarte: false })).toBe(false)
+  })
 })

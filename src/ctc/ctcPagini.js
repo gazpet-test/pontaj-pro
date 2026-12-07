@@ -62,3 +62,11 @@ export function scaraRandare(latime, inaltime, { dpi = 160, maxPx = 3500 } = {})
   const lat = Math.max(1, Number(latime) || 1), ina = Math.max(1, Number(inaltime) || 1)
   return Math.min(dpi / 72, maxPx / Math.max(lat, ina))
 }
+
+/**
+ * „Atașează” e permis doar cu o carte deschisă, pagini bifate, fără eroare în câmpul de pagini, fără o construire în
+ * curs și NU cât se deschide altă carte (paginile bifate ar fi ale cărții vechi, distrusă la înlocuire — Jak #1301 r2).
+ */
+export function poateAtasa({ pagini, lucrez, deschid, eroareText, areCarte }) {
+  return !!areCarte && Array.isArray(pagini) && pagini.length > 0 && !lucrez && !deschid && !eroareText
+}

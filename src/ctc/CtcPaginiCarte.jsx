@@ -7,7 +7,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import jsPDF from 'jspdf'
 import { G, inputSt, btn, btnMic, Modal } from './ctcUi.jsx'
-import { parseIntervale, formatIntervale, comutaPagina, numeFisierPagini, scaraRandare } from './ctcPagini.js'
+import { parseIntervale, formatIntervale, comutaPagina, numeFisierPagini, scaraRandare, poateAtasa } from './ctcPagini.js'
 
 // aceeași versiune / CDN ca OCR-ul de la Supape (fără pdf.js în bundle)
 const CDN_PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'
@@ -162,8 +162,9 @@ export default function CtcPaginiCarte({ doc, carteScanata, onCarteScanata, folo
   }
   const pagini = useMemo(() => [...sel].sort((a, b) => a - b), [sel])
 
+  const atasabil = poateAtasa({ pagini, lucrez, deschid, eroareText, areCarte: !!carteScanata })
   const ataseaza = async () => {
-    if (!pagini.length || lucrez || eroareText) return
+    if (!atasabil) return   // și cât se deschide altă carte: paginile bifate sunt ale cărții vechi (Jak #1301 r2)
     if (doc.fisier_path && !window.confirm(`Poziția „${doc.denumire_document}” are deja un fișier (${doc.fisier_nume}). Îl înlocuiești cu paginile ${formatIntervale(pagini)}?`)) return
     setEroare(null); setProgres(`0/${pagini.length}`)
     try {
@@ -213,7 +214,7 @@ export default function CtcPaginiCarte({ doc, carteScanata, onCarteScanata, folo
         {lucrez && <span style={{ fontSize: 12, color: G.muted, marginRight: 'auto' }}>{progres === 'se urcă' ? 'Se urcă pe poziție…' : `Se pregătește pagina ${progres}…`}</span>}
         <button onClick={onClose} disabled={lucrez} style={btn(G.muted)}>Închide</button>
         {carteScanata && (
-          <button onClick={ataseaza} disabled={!pagini.length || lucrez || !!eroareText} style={{ ...btn(G.ctc, true), opacity: !pagini.length || lucrez || eroareText ? 0.5 : 1 }}>
+          <button onClick={ataseaza} disabled={!atasabil} style={{ ...btn(G.ctc, true), opacity: atasabil ? 1 : 0.5 }}>
             {pagini.length ? `Atașează ${pagini.length} ${pagini.length === 1 ? 'pagină' : 'pagini'} (${formatIntervale(pagini)})` : 'Bifează paginile'}
           </button>
         )}
