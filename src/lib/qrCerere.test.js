@@ -1,6 +1,6 @@
 // Pagina QR „Rezervor șantier”: cheia cererii (o dată pe intenție), citirea răspunsului (necunoscut ≠ refuz), butonul pe șantier.
 import { describe, it, expect } from 'vitest'
-import { uuidNou, semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, clasificaRaspuns, butonRezervor } from './qrCerere.js'
+import { uuidNou, semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatNevazut, marcheazaVazuta, clasificaRaspuns, butonRezervor } from './qrCerere.js'
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -60,8 +60,28 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
     expect(dupa500.incheiata).toBe(true)
     expect(dupa500.rezultat).toEqual({ success: true, alimentare_id: 5 })
     expect(dupa500.inZbor).toBe(0)
-    // o intenție NOUĂ după succes = cheie nouă
-    expect(cheiaCererii(dupa500, sem(100), gen).cheie).not.toBe(a.cheie)
+    // r5: succesul nevăzut ține cheia; abia după ce e văzut, o intenție NOUĂ = cheie nouă
+    expect(rezultatNevazut(dupa500)).toEqual({ rezultat: { success: true, alimentare_id: 5 }, mesaj: null })
+    expect(cheiaCererii(dupa500, sem(100), gen).cheie).toBe(a.cheie)
+    const vazuta = marcheazaVazuta(dupa500)
+    expect(rezultatNevazut(vazuta)).toBe(null)
+    expect(cheiaCererii(vazuta, sem(100), gen).cheie).not.toBe(a.cheie)
+  })
+  it('r5: 500 la retrimitere ÎNTÂI, apoi succesul întârziat → rezultatul nevăzut, cheia ține până e văzut', () => {
+    const a = trimite(null, sem(100))
+    const b = trimite(a.stare, sem(100))
+    const dupa500 = terminaTrimiterea(b.stare, a.cheie, 'necunoscut')
+    const dupaSucces = terminaTrimiterea(dupa500, a.cheie, 'ok', undefined, { success: true, alimentare_id: 9 })
+    expect(rezultatNevazut(dupaSucces)?.rezultat).toEqual({ success: true, alimentare_id: 9 })
+    expect(cheiaCererii(dupaSucces, sem(100), gen).cheie).toBe(a.cheie)
+    const alta = terminaTrimiterea(trimite(null, sem(1)).stare, null, 'ok')   // stare fără legătură: neatinsă
+    expect(alta.incheiata).toBe(false)
+  })
+  it('r5: CERERE_ALTA în fundal → nevăzută, cu mesajul serverului', () => {
+    const a = trimite(null, sem(100))
+    const st = terminaTrimiterea(a.stare, a.cheie, 'refuz', 'CERERE_ALTA', { error: 'MSG_ALTA' })
+    expect(rezultatNevazut(st)).toEqual({ rezultat: null, mesaj: 'MSG_ALTA' })
+    expect(cheiaCererii(st, sem(5), gen).cheie).toBe(a.cheie)
   })
   it('CERERE_ALTA → încheiată; un refuz (cu sau fără cod) după un necunoscut NU ridică „nesigur”', () => {
     const a = trimite(null, sem(100))

@@ -253,6 +253,29 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(trimiteri[2].qr_cerere_id).not.toBe(k)          // intenție nouă, după succesul văzut
   })
 
+  it('r5: 500 la retrimitere ÎNTÂI, apoi succesul întârziat al primei cereri → „Trimite din nou” arată succesul, nu trimite cu cheie nouă', async () => {
+    const p = await monteaza(['tine', 'tine'])
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)                   // K1 #0 în zbor
+    await p.mergiLa('/q/102'); await p.incarca102()
+    await p.mergiLa('/q/101')
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)                   // K1 #1 (retrimiterea)
+    const k = trimiteri[0].qr_cerere_id
+    await p.elibereaza(1, { status: 500, corp: { error: 'Nu știm dacă alimentarea s-a salvat. Apasă din nou «Trimite» — nu se dublează.', necunoscut: true } })
+    expect(p.text()).toMatch(/Nu știm dacă/)
+    await p.elibereaza(0, { status: 200, corp: { success: true, alimentare_id: 502, message: 'OK_INTARZIAT' } })   // generația veche: fără ecran
+    await p.apasa(/Trimite din nou/)
+    expect(trimiteri).toHaveLength(2)                      // nimic trimis: rezultatul salvat se arată
+    expect(p.text()).toMatch(/Alimentare înregistrată!/)
+    expect(p.text()).toMatch(/OK_INTARZIAT/)
+    await p.apasa(/Altă alimentare/)
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(3)
+    expect(trimiteri[2].qr_cerere_id).not.toBe(k)          // abia acum o intenție nouă
+  })
+
   it('Rompetrol bon comun nou și Alte stații cu bonul altuia: fără cheie de cerere, aceleași câmpuri ca înainte', async () => {
     const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_BC', bon_mode: 'creeaza_bon', bon_comun_cod: '1111' } },
       { status: 200, corp: { success: true, alimentare_id: 9, message: 'OK_LB' } }])

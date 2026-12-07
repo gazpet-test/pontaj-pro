@@ -27,6 +27,9 @@ export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto }) {
  * trimitere nouă a utilajului (chiar cu alte date) folosește aceeași cheie: serverul răspunde „deja” / CERERE_ALTA sau salvează una singură.
  */
 export function cheiaCererii(stare, semnatura, gen = uuidNou) {
+  // r5 (Jakarinos r4): cheia încheiată în FUNDAL (succesul / CERERE_ALTA a sosit cât pagina era pe alt QR sau după un 500 afișat) rămâne
+  // cheia utilajului până când omul a VĂZUT rezultatul (vazuta): o apăsare pe „Trimite din nou” nu poate porni o intenție nouă pe ascuns
+  if (stare?.cheie && stare.incheiata && !stare.vazuta) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
   if (stare?.cheie && !stare.incheiata && (stare.nesigur || stare.inZbor > 0)) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
   if (stare?.cheie && !stare.incheiata && stare.semnatura === semnatura) return { cheie: stare.cheie, stare }
   const cheie = gen()
@@ -49,10 +52,20 @@ export function terminaTrimiterea(stare, cheiaTrimisa, fel, codRpc, corp) {
   if (!stare || stare.cheie !== cheiaTrimisa) return stare
   const s = { ...stare, inZbor: Math.max(0, (stare.inZbor || 0) - 1) }
   if (stare.incheiata) return s
-  if (fel === 'ok') return { ...s, incheiata: true, nesigur: false, rezultat: corp }
+  if (fel === 'ok') return { ...s, incheiata: true, vazuta: false, nesigur: false, rezultat: corp }
   if (fel === 'necunoscut') return { ...s, nesigur: true }
-  if (codRpc === 'CERERE_ALTA') return { ...s, incheiata: true, nesigur: false, rezultat: null }
+  if (codRpc === 'CERERE_ALTA') return { ...s, incheiata: true, vazuta: false, nesigur: false, rezultat: null, mesaj: corp?.error ?? null }
   return s
+}
+
+/** Rezultatul încheiat al utilajului pe care omul nu l-a văzut încă (succesul sau „alte date”), sau null. */
+export function rezultatNevazut(stare) {
+  return stare?.incheiata && !stare.vazuta ? { rezultat: stare.rezultat, mesaj: stare.mesaj ?? null } : null
+}
+
+/** După afișarea rezultatului încheiat: abia de acum o trimitere nouă = intenție nouă = cheie nouă. */
+export function marcheazaVazuta(stare) {
+  return stare?.incheiata ? { ...stare, vazuta: true } : stare
 }
 
 /**

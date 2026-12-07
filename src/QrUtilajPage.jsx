@@ -12,7 +12,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
-import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
+import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatNevazut, marcheazaVazuta, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
@@ -287,6 +287,14 @@ export default function QrUtilajPage() {
     // „Rezervor șantier”: cheia intenției ÎNAINTEA trimiterii; aceleași date = aceeași cheie (retrimiterea nu dublează)
     let cerere = null
     if (eRezervor) {
+      // r5 (Jakarinos r4): un rezultat încheiat în fundal și încă nevăzut se arată ÎNAINTEA oricărei trimiteri (nimic trimis)
+      const nevazut = rezultatNevazut(cereriRef.current.get(utilaj.id))
+      if (nevazut) {
+        cereriRef.current.set(utilaj.id, marcheazaVazuta(cereriRef.current.get(utilaj.id)))
+        if (nevazut.rezultat) { setEroareRezervor(null); setResult(nevazut.rezultat); setStep('success') }
+        else setEroareRezervor({ text: nevazut.mesaj || 'Trimiterea anterioară a fost deja înregistrată cu alte date. Întreabă biroul înainte să mai trimiți.', necunoscut: false })
+        return
+      }
       const sem = semnaturaCerere({ activeId: utilaj.id, siteId: siteSelectat, litri: parseFloat(cantitate),
         ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null })
       // r4: cheia + „în zbor” se înregistrează ÎNAINTEA primului await (o revenire pe utilaj cât cererea e pe drum folosește aceeași cheie)
@@ -336,6 +344,8 @@ export default function QrUtilajPage() {
       if (eRezervor) {
         // r4: răspuns pentru o cheie deja înlocuită (încheiată mai demult) — rezultatul ei a fost deja tratat; nu atinge formularul
         if (!stDupa || stDupa.cheie !== cerere) return
+        // rezultatul încheiat ajunge pe ecran → „văzut” (abia de acum o trimitere nouă primește altă cheie)
+        if (stDupa.incheiata) cereriRef.current.set(idTrimis, marcheazaVazuta(stDupa))
         // cheia e deja salvată (un alt răspuns al ei a venit cu succes): arată succesul, nu „trimite din nou”
         if (fel !== 'ok' && stDupa.incheiata && stDupa.rezultat) { setResult(stDupa.rezultat); setStep('success'); return }
         if (fel === 'ok') { setResult(raspuns.corp); setStep('success'); return }
