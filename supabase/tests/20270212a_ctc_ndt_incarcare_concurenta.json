@@ -78,6 +78,14 @@
                      ["SELECT count(*) FROM public.ndt_aut_jurnal WHERE cheie = '{K7}'", "0"]]
     },
     {
+      "nume": "c9_starea_asteapta_rezervarea",
+      "ce": "(ecran r3) rezervarea cu o cheie veche de 9 minute (în fereastră) e în zbor, necomisă; starea aceleiași chei așteaptă lock-ul cheii, apoi vede „rezervat” (nu „necunoscuta”)",
+      "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_rezerva('{K9_M540}', 501, NULL, NULL, '{\"numar_document\": \"CONC-9\", \"emitent\": null, \"metoda\": \"RT\", \"data_emitere\": null, \"data_valabilitate\": \"2030-01-01\", \"fara_expirare\": false}', repeat('d', 64), 1000)" },
+      "b": { "cont": "ADM", "sql": "SELECT r ->> 'stare' AS rez FROM (SELECT public.fn_ndt_aut_intentie('{K9_M540}') AS r) x" },
+      "asteptat_b": { "sqlstate": "00000", "rez": "rezervat" },
+      "verificari": [["SELECT count(*) FROM public.ndt_aut_jurnal WHERE cheie = '{K9_M540}' AND stare = 'rezervat'", "1"]]
+    },
+    {
       "nume": "c8_corectura_dubla",
       "ce": "aceeași corectură (aceeași cheie) de două ori simultan: B așteaptă, apoi aplicat repetat; o singură intrare în jurnal",
       "a": { "cont": "ADM", "sql": "SELECT public.fn_ndt_aut_corecteaza('{K8}', 702, '{V702}', '{\"numar_document\": \"C-2-CORECTAT\", \"emitent\": null, \"metoda\": \"UT\", \"data_emitere\": null, \"data_valabilitate\": \"2031-01-01\", \"fara_expirare\": false}')" },

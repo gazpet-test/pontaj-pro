@@ -232,7 +232,8 @@ export async function incarcaFisier(sb, { cheie, partener_id = null, document_id
   if (!error && aplicatValid(data, 'document_id', document_id)) return { stare: 'aplicat', document_id: data.document_id }
   let corp = data, status = error?.context?.status
   if (error) { try { corp = await error.context?.json?.() } catch (_) { corp = null } }
-  if (corp?.stare === 'abandonat') return { eroare: textMotiv(corp.motiv), cert: true }
+  // „abandonat” = starea INTENȚIEI citită din jurnal (dovadă despre toate încercările cu cheia), nu doar refuzul acestei încercări
+  if (corp?.stare === 'abandonat') return { eroare: textMotiv(corp.motiv), cert: true, stareIntentie: true }
   if (corp?.neactivat === true) return { eroare: 'Încărcarea din CTC nu e încă activă (se activează odată cu actualizarea bazei de date).', cert: true }
   if (status === 404 && !corp?.error) return { eroare: 'Încărcarea fișierelor din CTC nu e încă activă (se activează odată cu actualizarea serverului).', cert: true }
   if (Number(status) >= 400 && Number(status) < 500 && corp?.error) return { eroare: corp.error, cert: true }

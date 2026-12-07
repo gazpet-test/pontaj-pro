@@ -149,7 +149,7 @@ describe('apelul edge-ului (incarcaFisier)', () => {
   })
   it('răspunsurile: abandonat / 4xx = cert; 404 fără corp / neactivat = „încă neactivă” cert; 5xx / rețea = necunoscut', async () => {
     const c = { cheie: 'k', partener_id: 1, date: {}, file: pdf }
-    expect(await incarcaFisier(client(eroare(409, { stare: 'abandonat', motiv: 'conflict', error: 'x' })), c)).toEqual({ eroare: MOTIVE.conflict, cert: true })
+    expect(await incarcaFisier(client(eroare(409, { stare: 'abandonat', motiv: 'conflict', error: 'x' })), c)).toEqual({ eroare: MOTIVE.conflict, cert: true, stareIntentie: true })
     expect(await incarcaFisier(client(eroare(403, { error: 'Fără drept de scriere în CTC' })), c)).toEqual({ eroare: 'Fără drept de scriere în CTC', cert: true })
     expect(await incarcaFisier(client(eroare(400, { error: 'Date invalide' })), c)).toEqual({ eroare: 'Date invalide', cert: true })
     expect(await incarcaFisier(client(eroare(404, undefined)), c)).toMatchObject({ cert: true, eroare: expect.stringMatching(/nu e încă activă/) })

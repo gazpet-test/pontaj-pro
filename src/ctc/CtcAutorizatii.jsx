@@ -243,9 +243,11 @@ export function SectiuneNdt({ client = supabase, stocare }) {
     if (renuntBusy) return
     const gd = genDrept.current, t = gd.nou()
     setRenuntBusy(cheie)
-    const r = await abandoneaza(client, cheie)
+    // (ecran r3 P2) o promisiune respinsă = rezultat necunoscut (cheia rămâne), iar butonul se eliberează
+    let r
+    try { r = await abandoneaza(client, cheie) } catch (e) { r = { eroare: { cert: false, mesaj: e?.message || 'eroare de rețea' } } }
+    finally { if (gd.eCurent(t)) setRenuntBusy(null) }
     if (!gd.eCurent(t)) return
-    setRenuntBusy(null)
     const reg = registru(stocare ?? stocareLocala(), uid)
     const x = r.data
     if (!r.eroare && x && (x.stare === 'abandonat' || x.stare === 'aplicat')) {

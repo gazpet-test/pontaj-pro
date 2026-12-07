@@ -8,7 +8,8 @@
 #   COMMIT-ul lui A, același rezultat final) de scripts/pglite/test_ctc_ndt_incarcare_local.mjs secțiunea 6, deci așteptările sunt probate și local.
 #   c1 finalizare dublă (aceeași cheie) · c2 aceeași cheie, alt conținut · c3 două firme noi cu același CUI · c4 Ofertarea șterge firma, apoi CTC
 #   finalizează · c5 CTC finalizează, apoi Ofertarea șterge firma · c6 Ofertarea modifică documentul, apoi CTC finalizează înlocuirea · c7 obiect
-#   preexistent pe calea cererii (o sesiune) · c8 corectură dublă (aceeași cheie).
+#   preexistent pe calea cererii (o sesiune) · c8 corectură dublă (aceeași cheie) · c9 starea cheii așteaptă o rezervare în zbor pe
+#   aceeași cheie (cheie veche de 9 minute, în fereastră) și o vede „rezervat”. Cheile = UUID v7 proaspete (extractorul înlocuiește {K…}).
 #
 # CE ATINGE (exact):
 #   * BAZA: creează <nume_baza_noua> (refuză dacă există) și o ȘTERGE la final (DROP DATABASE … WITH (FORCE)), inclusiv la întrerupere (trap).

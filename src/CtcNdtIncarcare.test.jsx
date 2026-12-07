@@ -263,6 +263,51 @@ dom(numeDom('Încărcarea NDT din CTC (jsdom + react-dom)'), () => {
     expect(s.m.size).toBe(3)
   })
 
+  it('(ecran r3 P1) succes comis → răspuns pierdut → reluare refuzată (42501) = cheia RĂMÂNE; doar starea intenției (abandonat) o scoate', async () => {
+    // corectura: prima încercare = necunoscut (timeout), reluarea = 42501 (dreptul retras între timp)
+    let s = stocare()
+    let n = 0
+    let x = client({ rasp: { fn_ndt_aut_detalii: () => ({ data: DET, error: null }),
+      fn_ndt_aut_corecteaza: () => (++n === 1 ? { data: null, error: { code: '57014', message: 'timeout' } } : { data: null, error: { code: '42501', message: 'fără drept' } }) } })
+    let u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await u.apasa(u.d.querySelector('[aria-label="Corectează RT-1"]'))
+    await u.apasa(u.butoane('Salvează corecturile')[0])
+    expect(s.m.size).toBe(1)
+    await u.apasa(u.butoane('Reîncearcă identic')[0])
+    expect(n).toBe(2)
+    expect(s.m.size).toBe(1)
+    expect(u.text()).toContain('o încercare anterioară are rezultat necunoscut')
+    expect(u.butoane('Reîncearcă identic')).toHaveLength(1)
+    // încărcarea prin edge: necunoscut (500) → reluare 403 = rămâne; a treia → 409 „abandonat” (starea intenției din jurnal) = iese
+    s = stocare()
+    x = client({ invoke: i => (i === 1 ? eroareEdge(500, { error: 'Eroare internă', necunoscut: true }) : i === 2 ? eroareEdge(403, { error: 'Fără drept de scriere în CTC' })
+      : eroareEdge(409, { stare: 'abandonat', motiv: 'conflict', error: 'x' })) })
+    u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await completeazaNou(u)
+    await u.apasa(u.butoane('⬆ Încarcă')[0])
+    await u.apasa(u.butoane('Reîncearcă identic')[0])
+    expect(s.m.size).toBe(1)
+    await u.apasa(u.butoane('Reîncearcă identic')[0])
+    expect(x.st.invoke.map(v => v[1].cheie).every(k => k === x.st.invoke[0][1].cheie)).toBe(true)
+    expect(s.m.size).toBe(0)
+    expect(u.text()).toContain('Autorizația a fost modificată între timp')
+  })
+
+  it('(ecran r3 P2) „Renunță” cu promisiune respinsă: butonul se eliberează, cheia rămâne; a doua încercare reușește', async () => {
+    const s = stocare({ initial: Object.fromEntries([intr(UID, 'k2', 'Autorizație NDT UT nr. B')]) })
+    let n = 0
+    const x = client({ rasp: { fn_ndt_aut_intentie: () => ({ data: { stare: 'rezervat' }, error: null }),
+      fn_ndt_aut_abandoneaza: () => { if (++n === 1) throw new Error('Failed to fetch'); return { data: { stare: 'abandonat', motiv: 'renuntat', repetat: false }, error: null } } } })
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await u.apasa(u.butoane('Renunță')[0])
+    expect(u.text()).toContain('renunțarea nu a putut fi confirmată acum')
+    expect(s.m.size).toBe(1)
+    expect(u.butoane('Renunță')[0].disabled).toBe(false)
+    await u.apasa(u.butoane('Renunță')[0])
+    expect(n).toBe(2)
+    expect(s.m.size).toBe(0)
+  })
+
   it('(ecran r1) renunțarea neconfirmată (eroare / răspuns neașteptat) NU scoate cheia', async () => {
     const s = stocare({ initial: Object.fromEntries([intr(UID, 'k2', 'Autorizație NDT UT nr. B')]) })
     const x = client({ rasp: { fn_ndt_aut_intentie: () => ({ data: { stare: 'rezervat' }, error: null }), fn_ndt_aut_abandoneaza: () => ({ data: null, error: { code: '57014', message: 'timeout' } }) } })

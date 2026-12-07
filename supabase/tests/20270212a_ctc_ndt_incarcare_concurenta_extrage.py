@@ -51,10 +51,10 @@ open(os.path.join(d, 'baza.sql'), 'w', encoding='utf-8', newline='\n').write(baz
 
 import re, secrets, time
 
-def cheie7():
-    # UUID v7 proaspăt (ecran r2: BD acceptă o cheie NOUĂ doar 10 minute de la momentul din cheie)
+def cheie7(decalaj_s=0):
+    # UUID v7 (ecran r2: BD acceptă o cheie NOUĂ doar 10 minute de la momentul din cheie); decalaj_s = cu câte secunde e mai veche
     b = bytearray(secrets.token_bytes(16))
-    t = int(time.time() * 1000)
+    t = int(time.time() * 1000) - decalaj_s * 1000
     for i in range(5, -1, -1):
         b[i] = t % 256
         t //= 256
@@ -65,8 +65,9 @@ def cheie7():
 
 text_spec = citeste('supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.json')
 chei = {}
-for simbol in sorted(set(re.findall(r'\{K[0-9A-Z]+\}', text_spec))):
-    chei[simbol] = cheie7()
+for simbol in sorted(set(re.findall(r'\{K[0-9A-Z]+(?:_M[0-9]+)?\}', text_spec))):
+    m = re.match(r'\{K[0-9A-Z]+(?:_M([0-9]+))?\}', simbol)
+    chei[simbol] = cheie7(int(m.group(1)) if m.group(1) else 0)
     text_spec = text_spec.replace(simbol, chei[simbol])
 spec = json.loads(text_spec)
 conturi = spec['conturi']

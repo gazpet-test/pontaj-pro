@@ -900,7 +900,7 @@ console.log('6. proba de concurență (supabase/tests/20270212a_ctc_ndt_incarcar
       'baza extrasă (scheletele + 20260924 + 20270111a + dreptul CTC + 20270212a cu postcondițiile) + fixturile' + (eb ? ': ' + eb : ''))
     const scen = fis('scenarii.txt').split('\n').filter(Boolean)
     const SPEC = JSON.parse(citeste('supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.json'))
-    ok(scen.length === SPEC.scenarii.length && scen.length === 8, `scenariile extrase: ${scen.join(', ')}`)
+    ok(scen.length === SPEC.scenarii.length && scen.length === 9, `scenariile extrase: ${scen.join(', ')}`)
     for (const sc of scen) {
       const S = f => { const p = join(dir, 'sc', sc, f); return existsSync(p) ? readFileSync(p, 'utf8') : '' }
       // versiunile citite O DATĂ, chiar înaintea scenariului (ca scriptul bash: aceeași valoare în pregătire, A și B)

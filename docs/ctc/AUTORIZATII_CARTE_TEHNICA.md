@@ -105,6 +105,9 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
   o finalizare concurentă fie a avut loc, fie nu mai poate avea loc); o cheie necunoscută serverului iese DOAR când serverul o declară
   „expirată”: cheile sunt UUID v7 (cu momentul creării), iar BD acceptă o cheie NOUĂ doar 10 minute (ceasul serverului, sub lock-ul cheii),
   deci o cheie expirată nu mai poate fi acceptată niciodată (o cheie deja în jurnal se reia oricând). Ceasul ecranului nu decide nimic.
+  **Condițiile garanției (review ecran r3):** apelurile rulează în READ COMMITTED (implicit prin API) și ceasul serverului nu sare înapoi
+  (sincronizare NTP); un salt înapoi al ceasului peste 10 minute ar putea readuce în fereastră o cheie declarată expirată — risc rezidual
+  declarat, fără invalidare persistentă a cheilor. După un rezultat necunoscut, refuzul unei reluări (ex. dreptul retras) NU scoate cheia.
   Un dublu-clic sau închiderea formularului în timpul citirii fișierului nu trimit nimic în plus.
 - **Ofertarea** vede documentele și firmele încărcate din CTC ca pe ale ei (același tabel), fără nicio schimbare în ecranul ei.
 
@@ -115,7 +118,7 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
    **Concurența** (două sesiuni psql reale, pe un cluster DISPENSABIL, nu pe clona de producție):
    `CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.sh <baza_noua>` → `TOTUL OK`.
    Scenariile (finalizare dublă, aceeași cheie cu alt fișier, firmă nouă cu același CUI, finalizare vs. ștergerea firmei în ambele ordini,
-   finalizare vs. modificarea din Ofertare, obiect preexistent pe cale, corectură dublă) stau în `…_concurenta.json`; aceleași așteptări sunt
+   finalizare vs. modificarea din Ofertare, obiect preexistent pe cale, corectură dublă, starea cheii vs. rezervarea în zbor) stau în `…_concurenta.json`; aceleași așteptări sunt
    probate secvențial în PGlite (secțiunea 6 a probei).
 2. **Migrarea** pe producție: `scripts/livrare_migrare.sh … --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale supabase/migrations/20270212a_ctc_ndt_incarcare.l15.tsv`.
 3. **Funcția edge** `ctc-ndt-incarca`, cu `verify_jwt = true` (nu intră în NO_JWT). Probele după publicare (firmă de test, fișier PDF mic):

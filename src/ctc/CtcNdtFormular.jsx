@@ -100,8 +100,15 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
     return { cheie, tip, trimite: () => fn(cheie) }
   }
   // rezultatul unei cereri: dovedit (ok / refuz) = iese din registru; necunoscut = rămâne și formularul se blochează pe reluare
+  //   (ecran r3 P1) după un rezultat NECUNOSCUT, refuzul unei reluări (ex. dreptul retras între timp = 42501, verificat înaintea jurnalului)
+  //   nu dovedește nimic despre încercarea anterioară, care se poate fi comis: cheia RĂMÂNE (se reconciliază la redeschidere). Iese doar la un
+  //   succes cu forma contractului sau la starea intenției citită din jurnal (stareIntentie: „abandonat” de la finalizare / rezervare).
   function inchide(c, r, okText) {
-    if (r.eroare && !r.eroare.cert) { setMesaj({ tip: 'necunoscut', text: r.eroare.mesaj }); return false }
+    if (r.eroare && !r.eroare.cert) { c.necunoscut = true; setMesaj({ tip: 'necunoscut', text: r.eroare.mesaj }); return false }
+    if (r.eroare && c.necunoscut && !r.eroare.stareIntentie) {
+      setMesaj({ tip: 'necunoscut', text: r.eroare.mesaj + ' — o încercare anterioară are rezultat necunoscut, deci cererea rămâne în evidență; starea ei se verifică la redeschiderea secțiunii.' })
+      return false
+    }
     reg.current.scoate(c.cheie)
     cerere.current = null
     if (r.eroare) { setMesaj({ tip: 'eroare', text: r.eroare.mesaj }); return false }
@@ -136,7 +143,7 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
     const pid = firmaAleasa === FIRMA_NOUA ? firmaCreata.current : Number(firmaAleasa)
     const date = v.date
     const c = cerereNoua('incarca_nou', `Autorizație NDT ${date.metoda} nr. ${date.numar_document}`,
-      k => incarcaFisier(client, { cheie: k, partener_id: pid, date, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare } } : { ok: r })), t, kFisier)
+      k => incarcaFisier(client, { cheie: k, partener_id: pid, date, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare, stareIntentie: r.stareIntentie === true } } : { ok: r })), t, kFisier)
     if (!c) return
     cerere.current = c
     const r = await trimite(c, t)
@@ -165,7 +172,7 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
     if (!curent(t)) return
     if (eroarePdf) { setMesaj({ tip: 'eroare', text: eroarePdf }); return }
     const c = cerereNoua('inlocuieste_fisier', `Fișier nou pentru autorizația NDT nr. ${det.numar_document || documentId}`,
-      k => incarcaFisier(client, { cheie: k, document_id: documentId, versiune, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare } } : { ok: r })), t, cheie)
+      k => incarcaFisier(client, { cheie: k, document_id: documentId, versiune, file: fileAles }).then(r => (r.eroare ? { eroare: { cert: r.cert, mesaj: r.eroare, stareIntentie: r.stareIntentie === true } } : { ok: r })), t, cheie)
     if (!c) return
     cerere.current = c
     const r = await trimite(c, t)
