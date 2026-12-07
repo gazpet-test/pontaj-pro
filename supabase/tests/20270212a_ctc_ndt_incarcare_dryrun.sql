@@ -5,7 +5,8 @@
 --   fiecare pas: auth.uid(), current_user, rol fara BYPASSRLS. Obiectul din stocare (ce ar urca edge-ul) se scrie ca postgres.
 --   t_drept      viewer / ofertare fara CTC = 42501 pe rezervare, firma noua, corectare; admin trece;
 --   t_firma      firma noua (CUI valid sintetic 9999999994), reluarea cu aceeasi cheie = aceeasi firma, numele dublu = PT409, CUI invalid = 22023;
---   t_incarcare  rezervare → fara fisier = PT412 → obiect in stocare → finalizare: document autorizatie_ndt pe calea rezervata, autorul;
+--   t_incarcare  rezervare → fara fisier = PT412 → obiect in stocare → fara confirmarea edge-ului = PT412 (r3), contul CTC nu o poate emite
+--                (42501) → confirmarea (ca postgres, in locul edge-ului) → finalizare: document autorizatie_ndt pe calea rezervata, autorul;
 --                Ofertarea (u_of) vede documentul; CTC (u_view) il vede in lista NDT;
 --   t_inlocuire  fisierul inlocuit pe documentul nou (versiunea din detalii); calea veche in jurnal; versiune veche = PT409;
 --   t_corectura  datele corectate (CAS), valorile vechi in jurnal, ISO = PT404;
@@ -142,6 +143,20 @@ BEGIN
   END;
   PERFORM pg_temp.rd_postgres();
   PERFORM pg_temp.rd_obiect(v_r ->> 'cale', 1234);
+  -- r3: obiectul există, dar fără confirmarea edge-ului finalizarea refuză (apelul direct al autorului)
+  PERFORM pg_temp.rd_ca('adm');
+  BEGIN
+    PERFORM public.fn_ndt_aut_finalizeaza(v_k);
+    RAISE EXCEPTION 't_incarcare FAIL: finalizare fara confirmarea edge-ului';
+  EXCEPTION WHEN SQLSTATE 'PT412' THEN NULL;
+  END;
+  BEGIN
+    PERFORM public.fn_ndt_aut_confirma(v_k, repeat('a', 64));
+    RAISE EXCEPTION 't_incarcare FAIL: contul CTC a emis singur confirmarea';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  PERFORM pg_temp.rd_postgres();
+  PERFORM public.fn_ndt_aut_confirma(v_k, repeat('a', 64));   -- în locul edge-ului (service_role)
   PERFORM pg_temp.rd_ca('adm');
   v_r := public.fn_ndt_aut_finalizeaza(v_k);
   PERFORM pg_temp.rd_postgres();
@@ -172,6 +187,7 @@ BEGIN
   v_r := public.fn_ndt_aut_rezerva(v_k, NULL, v_doc, v_det ->> 'versiune', NULL, repeat('b', 64), 999);
   PERFORM pg_temp.rd_postgres();
   PERFORM pg_temp.rd_obiect(v_r ->> 'cale', 999);
+  PERFORM public.fn_ndt_aut_confirma(v_k, repeat('b', 64));   -- în locul edge-ului (service_role)
   PERFORM pg_temp.rd_ca('adm');
   v_r := public.fn_ndt_aut_finalizeaza(v_k);
   BEGIN

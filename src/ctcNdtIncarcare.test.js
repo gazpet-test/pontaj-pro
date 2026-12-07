@@ -131,6 +131,7 @@ function dep({ rez = { data: { stare: 'rezervat', cale: `parteneri/1/ndt/${CHEIE
   return {
     st, rpc: async (n, a) => { st.rpc.push([n, a]); return n === 'fn_ndt_aut_rezerva' ? rez : fin },
     urca: async (b, c, o, t) => { st.urca.push([b, c, o.length, t]); return urca },
+    confirma: async (k, s) => { st.rpc.push(['fn_ndt_aut_confirma', { p_cheie: k, p_sha256: s }]); return { data: { stare: 'rezervat', verificat: true }, error: null } },
   }
 }
 describe('edge ctc-ndt-incarca: trateazaIncarcare', () => {
@@ -139,7 +140,7 @@ describe('edge ctc-ndt-incarca: trateazaIncarcare', () => {
     const d = dep()
     const r = await trateazaIncarcare(nou, fisier(), d)
     expect(r).toEqual({ status: 200, corp: { stare: 'aplicat', document_id: 7, repetat: false } })
-    expect(d.st.rpc.map(x => x[0])).toEqual(['fn_ndt_aut_rezerva', 'fn_ndt_aut_finalizeaza'])
+    expect(d.st.rpc.map(x => x[0])).toEqual(['fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza'])
     expect(d.st.rpc[0][1]).toMatchObject({ p_cheie: CHEIE, p_partener_id: 1, p_document_id: null, p_versiune: null, p_marime: PDF.length })
     expect(d.st.rpc[0][1].p_sha256).toMatch(/^[0-9a-f]{64}$/)
     expect(d.st.urca).toEqual([[BUCKET, `parteneri/1/ndt/${CHEIE}.pdf`, PDF.length, 'application/pdf']])
@@ -198,7 +199,7 @@ describe('edge ctc-ndt-incarca: trateazaIncarcare', () => {
     const mk = existent => { const d = dep({ urca: { error: null, exista: true } }); d.st.descarca = []; d.descarca = async (_b, c) => { d.st.descarca.push(c); return existent }; return d }
     let d = mk({ data: PDF, error: null })
     expect((await trateazaIncarcare(nou, fisier(), d)).status).toBe(200)
-    expect(d.st.rpc.map(x => x[0])).toEqual(['fn_ndt_aut_rezerva', 'fn_ndt_aut_finalizeaza'])
+    expect(d.st.rpc.map(x => x[0])).toEqual(['fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza'])
     d = mk({ data: new TextEncoder().encode('%PDF-1.7 alt'), error: null })
     expect((await trateazaIncarcare(nou, fisier(), d)).status).toBe(409)
     expect(d.st.rpc.map(x => x[0])).toEqual(['fn_ndt_aut_rezerva'])

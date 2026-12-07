@@ -11,7 +11,7 @@ const CHEIE = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
 const PDF = new TextEncoder().encode('%PDF-1.7\n%test\n')
 const fisier = (b: Uint8Array = PDF, type = 'application/pdf', size = b.length): Fisier => ({ type, size, bytes: () => Promise.resolve(b) })
 type Rez = { data: unknown; error: { code?: string; message?: string } | null }
-function dep(o: { rez?: Rez; fin?: Rez; urca?: { error: unknown; exista?: boolean }; existent?: { data: Uint8Array | null; error: unknown }; aruncaRpc?: boolean } = {}) {
+function dep(o: { rez?: Rez; fin?: Rez; urca?: { error: unknown; exista?: boolean }; existent?: { data: Uint8Array | null; error: unknown }; conf?: Rez; aruncaRpc?: boolean } = {}) {
   const rez = o.rez ?? { data: { stare: 'rezervat', cale: `parteneri/1/ndt/${CHEIE}.pdf` }, error: null }
   const fin = o.fin ?? { data: { stare: 'aplicat', document_id: 7 }, error: null }
   const st = { rpc: [] as [string, Record<string, unknown>][], urca: [] as [string, string, number, string][], descarca: [] as string[] }
@@ -19,6 +19,8 @@ function dep(o: { rez?: Rez; fin?: Rez; urca?: { error: unknown; exista?: boolea
     rpc: (n, a) => { st.rpc.push([n, a]); if (o.aruncaRpc) return Promise.reject(new Error('retea')); return Promise.resolve(n === 'fn_ndt_aut_rezerva' ? rez : fin) },
     urca: (b, c, x, t) => { st.urca.push([b, c, x.length, t]); return Promise.resolve(o.urca ?? { error: null }) },
     descarca: (_b, c) => { st.descarca.push(c); return Promise.resolve(o.existent ?? { data: null, error: new Error('lipsă') }) },
+    // r3: confirmarea (service_role) — înregistrată în aceeași listă de RPC-uri, ca ordinea să fie verificabilă
+    confirma: (k, s) => { st.rpc.push(['fn_ndt_aut_confirma', { p_cheie: k, p_sha256: s }]); return Promise.resolve(o.conf ?? { data: { stare: 'rezervat', verificat: true }, error: null }) },
   }
   return { d, st }
 }
@@ -26,7 +28,7 @@ function dep(o: { rez?: Rez; fin?: Rez; urca?: { error: unknown; exista?: boolea
 Deno.test('r2: obiect deja existent pe cale — același SHA-256 = reluare acceptată; alt conținut = 409, nimic finalizat; citire eșuată = necunoscut', async () => {
   let x = dep({ urca: { error: null, exista: true }, existent: { data: PDF, error: null } })
   assertEquals((await trateazaIncarcare(nou, fisier(), x.d)).status, 200)
-  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_finalizeaza'])
+  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza'])
   assertEquals(x.st.descarca, [`parteneri/1/ndt/${CHEIE}.pdf`])
   x = dep({ urca: { error: null, exista: true }, existent: { data: new TextEncoder().encode('%PDF-1.7 ALT CONTINUT'), error: null } })
   const r = await trateazaIncarcare(nou, fisier(), x.d)
@@ -37,6 +39,18 @@ Deno.test('r2: obiect deja existent pe cale — același SHA-256 = reluare accep
   const r2 = await trateazaIncarcare(nou, fisier(), x.d)
   assertEquals([r2.status, r2.corp.necunoscut], [502, true])
   assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva'])
+})
+
+Deno.test('r3: confirmarea DOAR după verificare; refuzul ei (alt SHA / lipsă) = nicio finalizare', async () => {
+  let x = dep({ urca: { error: null, exista: true }, existent: { data: new TextEncoder().encode('%PDF-1.7 ALT'), error: null } })
+  await trateazaIncarcare(nou, fisier(), x.d)
+  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva'])
+  x = dep({ conf: { data: null, error: { code: 'PT409', message: 'ndt: fișierul verificat nu e cel rezervat' } } })
+  assertEquals((await trateazaIncarcare(nou, fisier(), x.d)).status, 409)
+  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma'])
+  x = dep({ conf: { data: null, error: { code: '57014', message: 'timeout' } } })
+  assertEquals((await trateazaIncarcare(nou, fisier(), x.d)).corp.necunoscut, true)
+  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma'])
 })
 
 Deno.test('esteDuplicat: doar „obiectul există”, nu alte erori', () => {
@@ -53,13 +67,14 @@ Deno.test('accept (ctc admin): rezervare ca utilizatorul → urcare DOAR pe cale
   const { d, st } = dep()
   const r = await trateazaIncarcare(nou, fisier(), d)
   assertEquals(r, { status: 200, corp: { stare: 'aplicat', document_id: 7, repetat: false } })
-  assertEquals(st.rpc.map(x => x[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_finalizeaza'])
+  assertEquals(st.rpc.map(x => x[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_confirma', 'fn_ndt_aut_finalizeaza'])
   assertEquals(st.rpc[0][1].p_cheie, CHEIE)
   assertEquals(st.rpc[0][1].p_partener_id, 1)
   assertEquals(st.rpc[0][1].p_document_id, null)
   assertEquals(st.rpc[0][1].p_sha256, await sha256Hex(PDF))
   assertEquals(st.rpc[0][1].p_marime, PDF.length)
-  assertEquals(st.rpc[1][1], { p_cheie: CHEIE })
+  assertEquals(st.rpc[1][1], { p_cheie: CHEIE, p_sha256: await sha256Hex(PDF) })
+  assertEquals(st.rpc[2][1], { p_cheie: CHEIE })
   assertEquals(st.urca, [['ofertare', `parteneri/1/ndt/${CHEIE}.pdf`, PDF.length, 'application/pdf']])
   assertEquals(BUCKET, 'ofertare')
 })

@@ -22,8 +22,10 @@
 //  (c) identități: (1) RPC-urile fn_ndt_aut_rezerva / fn_ndt_aut_finalizeaza rulează cu JWT-ul UTILIZATORULUI (cheia anon + Authorization),
 //      deci auth.uid() = utilizatorul și dreptul de scriere CTC (fn_ctc_drept(true): owner sau ctc / ctc.* editor / admin) se verifică în BD
 //      (L07, L08, L09); (2) service_role DOAR pentru storage.upload pe calea rezervată — necesar fiindcă bucket-ul ofertare nu primește politici
-//      pentru CTC (decizia: fără acces la Ofertare); și download DOAR pe aceeași cale, la reluare, pentru compararea SHA-256. Fără rezervare
-//      reușită nu se urcă nimic;
+//      pentru CTC (decizia: fără acces la Ofertare); și download DOAR pe aceeași cale, la reluare, pentru compararea SHA-256; (3) r3: RPC-ul
+//      fn_ndt_aut_confirma cu service_role (EXECUTE doar pentru el) — confirmă rezervarea DOAR după verificarea conținutului; nu scrie documente.
+//      Finalizarea (scrierea documentului) rămâne cu JWT-ul utilizatorului și refuză o rezervare neconfirmată. Fără rezervare reușită nu se
+//      urcă nimic;
 //  (d) cine o poate porni: orice cont logat poate face cererea, dar fără scriere CTC primește 403 din BD ÎNAINTE de orice urcare; cheia anon
 //      singură (fără sub) = 403; verify_jwt nu e poarta (cheia anon e un JWT valid);
 //  (e) confirmare umană: acțiunea însăși e a omului (butonul din CTC); nu pornește nimic automat și nu citește conținut extern în fundal.
@@ -82,6 +84,8 @@ Deno.serve(async (req: Request) => {
       const { error } = await sb.storage.from(bucket).upload(cale, new Uint8Array(octeti), { contentType: tip, upsert: false })
       return esteDuplicat(error) ? { error: null, exista: true } : { error }
     },
+    // r3: confirmarea conținutului verificat — fn_ndt_aut_confirma are EXECUTE DOAR pentru service_role (autorul nu o poate emite singur)
+    confirma: async (cheie, sha256) => await sb.rpc('fn_ndt_aut_confirma', { p_cheie: cheie, p_sha256: sha256 }),
     descarca: async (bucket, cale) => {
       const { data, error } = await sb.storage.from(bucket).download(cale)
       return error || !data ? { data: null, error: error ?? new Error('fără conținut') } : { data: new Uint8Array(await data.arrayBuffer()), error: null }

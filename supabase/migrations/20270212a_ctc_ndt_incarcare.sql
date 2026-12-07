@@ -22,6 +22,7 @@
 --   3. RPC-uri (authenticated): fn_ndt_aut_firme (firmele din care se alege, și cele fără NDT; r2), fn_ndt_aut_firma_noua (firmă nouă doar cu
 --      nume + CUI valid; dubluri pe nume / CUI = refuz), fn_ndt_aut_detalii
 --      (datele unui document NDT + versiunea + jurnalul), fn_ndt_aut_corecteaza (corectarea datelor, CAS pe versiune), fn_ndt_aut_rezerva /
+--      fn_ndt_aut_confirma (r3: DOAR service_role — edge-ul confirmă conținutul verificat pe SHA-256; fără ea finalizarea refuză) /
 --      fn_ndt_aut_finalizeaza (încărcare nouă sau înlocuirea fișierului: rezervarea căii parteneri/<firmă>/ndt/<cheie>.pdf, apoi — după ce edge-ul
 --      a urcat fișierul — rândul scris atomic, cu verificarea obiectului din stocare), fn_ndt_aut_intentie (starea unei chei proprii, pentru
 --      reconcilierea ecranului după un rezultat necunoscut, L05).
@@ -169,6 +170,7 @@ CREATE TABLE public.ndt_aut_jurnal (
   sha256       text,
   marime       bigint,
   motiv        text,
+  verificat_la timestamptz,
   CONSTRAINT ndt_aut_jurnal_actiune_ck CHECK (actiune IN ('firma_noua', 'incarca_nou', 'inlocuieste_fisier', 'corecteaza')),
   CONSTRAINT ndt_aut_jurnal_stare_ck CHECK (stare IN ('rezervat', 'aplicat', 'abandonat')),
   CONSTRAINT ndt_aut_jurnal_hash_ck CHECK (hash ~ '^[0-9a-f]{32}$'),
@@ -186,7 +188,10 @@ CREATE TABLE public.ndt_aut_jurnal (
                                              AND (actiune IN ('incarca_nou', 'inlocuieste_fisier') OR (cale IS NULL AND sha256 IS NULL AND marime IS NULL))),
   CONSTRAINT ndt_aut_jurnal_cale_veche_ck CHECK (cale_veche IS NULL OR (actiune = 'inlocuieste_fisier' AND stare = 'aplicat')),
   CONSTRAINT ndt_aut_jurnal_versiune_ck CHECK ((actiune IN ('inlocuieste_fisier', 'corecteaza')) = (versiune IS NOT NULL)),
-  CONSTRAINT ndt_aut_jurnal_motiv_ck CHECK ((stare = 'abandonat') = (motiv IS NOT NULL))
+  CONSTRAINT ndt_aut_jurnal_motiv_ck CHECK ((stare = 'abandonat') = (motiv IS NOT NULL)),
+  -- (r3) un fișier se leagă doar după confirmarea edge-ului (conținutul verificat pe SHA-256); doar acțiunile de fișier au confirmare
+  CONSTRAINT ndt_aut_jurnal_verificat_ck CHECK ((NOT (actiune IN ('incarca_nou', 'inlocuieste_fisier') AND stare = 'aplicat') OR verificat_la IS NOT NULL)
+                                               AND (actiune IN ('incarca_nou', 'inlocuieste_fisier') OR verificat_la IS NULL))
 );
 CREATE INDEX ndt_aut_jurnal_document_ix ON public.ndt_aut_jurnal (document_id, creat_la);
 ALTER TABLE public.ndt_aut_jurnal ENABLE ROW LEVEL SECURITY;
@@ -502,6 +507,35 @@ REVOKE ALL ON FUNCTION public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jso
 GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint) TO authenticated;
 COMMENT ON FUNCTION public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint) IS 'CTC: pasul 1 al încărcării unei autorizații NDT (document nou sau fișier înlocuit): dreptul de scriere CTC, datele, ținta, apoi rezervarea căii parteneri/<firmă>/ndt/<cheie>.pdf în jurnal; idempotent pe cheie. Chemat de edge ctc-ndt-incarca cu JWT-ul utilizatorului. 20270212a.';
 
+-- ─── 6b. (r3) Confirmarea conținutului: DOAR componenta de încredere (edge-ul ctc-ndt-incarca, cu service_role) o emite, după ce a verificat că
+--     obiectul de pe calea rezervată are EXACT octeții cererii (urcat chiar de ea fără suprascriere, sau descărcat și comparat pe SHA-256).
+--     EXECUTE doar pentru service_role (nu pentru authenticated / anon): autorul rezervării NU o poate emite singur, deci nu poate lega prin
+--     fn_ndt_aut_finalizeaza un alt obiect apărut pe cale (de aceeași mărime). Nu scrie documente; doar marchează rezervarea.
+CREATE FUNCTION public.fn_ndt_aut_confirma(p_cheie uuid, p_sha256 text) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE j public.ndt_aut_jurnal;
+BEGIN
+  IF p_cheie IS NULL OR p_sha256 IS NULL OR p_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'ndt: confirmarea e incompletă' USING ERRCODE = '22023';
+  END IF;
+  -- L06: cheia (consultativ) → rândul din jurnal
+  PERFORM pg_advisory_xact_lock(hashtextextended('ndt_aut_jurnal:' || p_cheie::text, 0));
+  SELECT * INTO j FROM public.ndt_aut_jurnal WHERE cheie = p_cheie AND actiune IN ('incarca_nou', 'inlocuieste_fisier') FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ndt: încărcarea nu există' USING ERRCODE = 'PT404';
+  END IF;
+  IF j.sha256 IS DISTINCT FROM p_sha256 THEN
+    RAISE EXCEPTION 'ndt: fișierul verificat nu e cel rezervat' USING ERRCODE = 'PT409';
+  END IF;
+  IF j.stare = 'rezervat' AND j.verificat_la IS NULL THEN
+    UPDATE public.ndt_aut_jurnal SET verificat_la = clock_timestamp() WHERE cheie = p_cheie;
+  END IF;
+  RETURN jsonb_build_object('stare', j.stare, 'verificat', true);
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ndt_aut_confirma(uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_confirma(uuid, text) TO service_role;
+COMMENT ON FUNCTION public.fn_ndt_aut_confirma(uuid, text) IS 'CTC (doar edge ctc-ndt-incarca, service_role): confirmă că obiectul de pe calea rezervată are SHA-256-ul rezervării; fără ea fn_ndt_aut_finalizeaza refuză (PT412). 20270212a.';
+
 -- ─── 7. Încărcarea, pasul 2: după ce edge-ul a urcat fișierul — rândul scris ATOMIC (L02), doar dacă obiectul există în stocare, e PDF și are
 --     exact mărimea rezervată. Refuzurile definitive (fișier diferit, firmă ștearsă, document schimbat / mutat / altă categorie, conflict de
 --     versiune) trec rezervarea în „abandonat” cu motivul (scris + întors, nu excepție: reluarea vede același rezultat); fișierul lipsă = PT412
@@ -523,6 +557,10 @@ BEGIN
   END IF;
   IF j.stare <> 'rezervat' THEN
     RETURN jsonb_build_object('stare', j.stare, 'document_id', j.document_id, 'motiv', j.motiv, 'repetat', true);
+  END IF;
+  -- (r3) conținutul confirmat de edge (SHA-256); un apel direct al autorului fără confirmare nu leagă nimic
+  IF j.verificat_la IS NULL THEN
+    RAISE EXCEPTION 'ndt: fișierul nu a fost verificat de serverul de încărcare; reîncearcă încărcarea' USING ERRCODE = 'PT412';
   END IF;
   SELECT o.metadata INTO v_meta FROM storage.objects o WHERE o.bucket_id = 'ofertare' AND o.name = j.cale;
   IF NOT FOUND THEN
@@ -602,7 +640,7 @@ BEGIN
                     || coalesce(':' || pg_get_expr(ad.adbin, ad.adrelid), ''), ', ' ORDER BY a.attnum) INTO v_rau
     FROM pg_attribute a LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
    WHERE a.attrelid = 'public.ndt_aut_jurnal'::regclass AND a.attnum > 0 AND NOT a.attisdropped;
-  IF v_rau IS DISTINCT FROM 'cheie:uuid:nn, actiune:text:nn, stare:text:nn, creat_de:uuid:nn, creat_la:timestamp with time zone:nn:now(), finalizat_la:timestamp with time zone, partener_id:bigint:nn, document_id:bigint, versiune:text, hash:text:nn, cerere:jsonb:nn, inainte:jsonb, cale:text, cale_veche:text, sha256:text, marime:bigint, motiv:text' THEN
+  IF v_rau IS DISTINCT FROM 'cheie:uuid:nn, actiune:text:nn, stare:text:nn, creat_de:uuid:nn, creat_la:timestamp with time zone:nn:now(), finalizat_la:timestamp with time zone, partener_id:bigint:nn, document_id:bigint, versiune:text, hash:text:nn, cerere:jsonb:nn, inainte:jsonb, cale:text, cale_veche:text, sha256:text, marime:bigint, motiv:text, verificat_la:timestamp with time zone' THEN
     RAISE EXCEPTION '20270212a: postconditie: coloanele ndt_aut_jurnal: %', v_rau;
   END IF;
   -- constrângerile (în afara NOT NULL-urilor PG18), deparsate, EXACT; validate
@@ -619,6 +657,7 @@ BEGIN
       ('ndt_aut_jurnal_motiv_ck', 'CHECK (((stare = ''abandonat''::text) = (motiv IS NOT NULL)))'),
       ('ndt_aut_jurnal_pkey', 'PRIMARY KEY (cheie)'),
       ('ndt_aut_jurnal_stare_ck', 'CHECK ((stare = ANY (ARRAY[''rezervat''::text, ''aplicat''::text, ''abandonat''::text])))'),
+      ('ndt_aut_jurnal_verificat_ck', 'CHECK ((((NOT ((actiune = ANY (ARRAY[''incarca_nou''::text, ''inlocuieste_fisier''::text])) AND (stare = ''aplicat''::text))) OR (verificat_la IS NOT NULL)) AND ((actiune = ANY (ARRAY[''incarca_nou''::text, ''inlocuieste_fisier''::text])) OR (verificat_la IS NULL))))'),
       ('ndt_aut_jurnal_versiune_ck', 'CHECK (((actiune = ANY (ARRAY[''inlocuieste_fisier''::text, ''corecteaza''::text])) = (versiune IS NOT NULL)))')
       -- <<< CONSTRANGERI 20270212a
     ) a(conname, def)
@@ -650,6 +689,7 @@ BEGIN
       ('public.fn_ndt_aut_detalii(bigint)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ndt_aut_confirma(uuid, text)', 'plpgsql', true, 'v', 'postgres:EXECUTE, service_role:EXECUTE'),
       ('public.fn_ndt_aut_finalizeaza(uuid)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_intentie(uuid)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE')
     ) v(fn, limbaj, definer, volatil, acl) LOOP
@@ -664,7 +704,7 @@ BEGIN
       RAISE EXCEPTION '20270212a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 10 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 11 THEN
     RAISE EXCEPTION '20270212a: postconditie: alte functii fn_ndt_aut_ (supraincarcari)';
   END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR: auth.uid(), fn_ctc_drept(boolean) și pe ele însele; nimic dinamic

@@ -1,11 +1,11 @@
 -- Revenire 20270212a_ctc_ndt_incarcare. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
--- Scoate jurnalul public.ndt_aut_jurnal și cele 10 funcții fn_ndt_aut_*. NU atinge documentele / firmele scrise din CTC: sunt rânduri obișnuite
+-- Scoate jurnalul public.ndt_aut_jurnal și cele 11 funcții fn_ndt_aut_*. NU atinge documentele / firmele scrise din CTC: sunt rânduri obișnuite
 --   ale Ofertării (categoria autorizatie_ndt, aceeași gardă 20270111a) și rămân acolo, cu fișierele lor.
 -- ORDINEA: întâi UI-ul (butoanele de încărcare / corectare din CTC), apoi edge-ul ctc-ndt-incarca (oprit / scos), apoi această revenire.
 --   Dacă edge-ul rămâne: RPC-ul lipsă → 503 „încă neactivă”, nimic urcat (rezervarea e primul pas, fail-closed).
 -- Refuz pe date (L14): orice rând în jurnal (istoricul încărcărilor din CTC) = refuz, nimic schimbat — istoricul se exportă / se lămurește
 --   întâi, de un om. Starea EXACTĂ a migrării e verificată sub lock: coloanele, constrângerile, indexurile, RLS / politici / drepturi ale
---   jurnalului, detaliul complet al celor 10 funcții și faptul că nimic din afara migrării nu depinde de ele; altă stare = refuz cu câmpul.
+--   jurnalului, detaliul complet al celor 11 funcții și faptul că nimic din afara migrării nu depinde de ele; altă stare = refuz cu câmpul.
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270212a_ctc_ndt_incarcare_ROLLBACK.sql --sha256 <sha256 al fișierului>
 --        --versiune 20270212120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
@@ -53,7 +53,7 @@ BEGIN
                     || coalesce(':' || pg_get_expr(ad.adbin, ad.adrelid), ''), ', ' ORDER BY a.attnum) INTO v_rau
     FROM pg_attribute a LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
    WHERE a.attrelid = 'public.ndt_aut_jurnal'::regclass AND a.attnum > 0 AND NOT a.attisdropped;
-  IF v_rau IS DISTINCT FROM 'cheie:uuid:nn, actiune:text:nn, stare:text:nn, creat_de:uuid:nn, creat_la:timestamp with time zone:nn:now(), finalizat_la:timestamp with time zone, partener_id:bigint:nn, document_id:bigint, versiune:text, hash:text:nn, cerere:jsonb:nn, inainte:jsonb, cale:text, cale_veche:text, sha256:text, marime:bigint, motiv:text' THEN
+  IF v_rau IS DISTINCT FROM 'cheie:uuid:nn, actiune:text:nn, stare:text:nn, creat_de:uuid:nn, creat_la:timestamp with time zone:nn:now(), finalizat_la:timestamp with time zone, partener_id:bigint:nn, document_id:bigint, versiune:text, hash:text:nn, cerere:jsonb:nn, inainte:jsonb, cale:text, cale_veche:text, sha256:text, marime:bigint, motiv:text, verificat_la:timestamp with time zone' THEN
     RAISE EXCEPTION '20270212a revenire: starea nu e cea din 20270212a (coloanele ndt_aut_jurnal): %', v_rau;
   END IF;
   SELECT string_agg(coalesce(a.conname, '+' || c.conname), ', ' ORDER BY coalesce(a.conname, c.conname)) INTO v_rau
@@ -69,6 +69,7 @@ BEGIN
       ('ndt_aut_jurnal_motiv_ck', 'CHECK (((stare = ''abandonat''::text) = (motiv IS NOT NULL)))'),
       ('ndt_aut_jurnal_pkey', 'PRIMARY KEY (cheie)'),
       ('ndt_aut_jurnal_stare_ck', 'CHECK ((stare = ANY (ARRAY[''rezervat''::text, ''aplicat''::text, ''abandonat''::text])))'),
+      ('ndt_aut_jurnal_verificat_ck', 'CHECK ((((NOT ((actiune = ANY (ARRAY[''incarca_nou''::text, ''inlocuieste_fisier''::text])) AND (stare = ''aplicat''::text))) OR (verificat_la IS NOT NULL)) AND ((actiune = ANY (ARRAY[''incarca_nou''::text, ''inlocuieste_fisier''::text])) OR (verificat_la IS NULL))))'),
       ('ndt_aut_jurnal_versiune_ck', 'CHECK (((actiune = ANY (ARRAY[''inlocuieste_fisier''::text, ''corecteaza''::text])) = (versiune IS NOT NULL)))')
       -- <<< CONSTRANGERI 20270212a
     ) a(conname, def)
@@ -102,7 +103,8 @@ BEGIN
       ('public.fn_ndt_aut_detalii(bigint)', 'fn_ndt_aut_detalii', 'plpgsql', 'true', 's', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'f8cb849025ace11540e317ed435e2f16'),
       ('public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb)', 'fn_ndt_aut_corecteaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'e8812cbf6bec07b78ca24052f6e1d92f'),
       ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'fn_ndt_aut_rezerva', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '7f2e86d802108ffa660dc4e08a8deb03'),
-      ('public.fn_ndt_aut_finalizeaza(uuid)', 'fn_ndt_aut_finalizeaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'a4cd5166f7498c72cb549f2fd128369e'),
+      ('public.fn_ndt_aut_confirma(uuid, text)', 'fn_ndt_aut_confirma', 'plpgsql', 'true', 'v', 'jsonb', 'postgres:EXECUTE, service_role:EXECUTE', '59b7e247b72351e7e0598cd9095d886c'),
+      ('public.fn_ndt_aut_finalizeaza(uuid)', 'fn_ndt_aut_finalizeaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'adcc6730ed0a3160e3f6a3b5a19bb2de'),
       ('public.fn_ndt_aut_intentie(uuid)', 'fn_ndt_aut_intentie', 'plpgsql', 'true', 's', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '24cb428082a6910319debfd5fed2bff4')
       -- <<< DETALIU 20270212a
     ) v(fn, nume, limbaj, definer, volatil, intoarce, acl, corp_md5) LOOP
@@ -140,7 +142,7 @@ BEGIN
       RAISE EXCEPTION '20270212a revenire: alte obiecte depind de functia %', r.nume;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 10 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 11 THEN
     RAISE EXCEPTION '20270212a revenire: starea nu e cea din 20270212a (alte functii fn_ndt_aut_)';
   END IF;
 END $stare$;
@@ -148,6 +150,7 @@ END $stare$;
 -- întâi RPC-urile (cele cu tipul rândului jurnalului în corp nu creează dependențe de catalog, dar ordinea rămâne: funcții → tabel)
 DROP FUNCTION public.fn_ndt_aut_intentie(uuid);
 DROP FUNCTION public.fn_ndt_aut_finalizeaza(uuid);
+DROP FUNCTION public.fn_ndt_aut_confirma(uuid, text);
 DROP FUNCTION public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint);
 DROP FUNCTION public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb);
 DROP FUNCTION public.fn_ndt_aut_detalii(bigint);

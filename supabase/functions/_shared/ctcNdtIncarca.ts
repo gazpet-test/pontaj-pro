@@ -87,6 +87,8 @@ export type Dependente = {
   urca: (bucket: string, cale: string, octeti: Uint8Array, tip: string) => Promise<{ error: unknown; exista?: boolean }>
   // citirea obiectului deja existent pe calea rezervată (doar la reluare), ca să i se compare SHA-256 cu fișierul cererii
   descarca: (bucket: string, cale: string) => Promise<{ data: Uint8Array | null; error: unknown }>
+  // (r3) confirmarea conținutului verificat: RPC fn_ndt_aut_confirma cu service_role (singurul care îl poate chema), după verificare
+  confirma: (cheie: string, sha256: string) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>
 }
 
 const rezultat = (d: unknown): Raspuns | null => {
@@ -141,6 +143,12 @@ export async function trateazaIncarcare(cerereText: unknown, fisier: Fisier | nu
   } else if (up.error) {
     return { status: 502, corp: { error: 'Fișierul nu a putut fi urcat; reîncearcă identic', necunoscut: true } }
   }
+
+  // (3b) r3: conținutul e verificat (urcat chiar acum fără suprascriere, sau existent cu același SHA-256) → confirmarea, cu service_role. Fără ea
+  //      finalizarea din BD refuză, deci un apel direct al autorului nu poate lega alt obiect apărut pe cale.
+  let conf: { data: unknown; error: { code?: string; message?: string } | null }
+  try { conf = await dep.confirma(c.cheie, sha) } catch (_) { return { status: 500, corp: { error: 'Eroare internă', necunoscut: true } } }
+  if (conf.error) return statusDinEroareRpc(conf.error)
 
   // (4) finalizarea, în BD, ca utilizatorul
   let fin: { data: unknown; error: { code?: string; message?: string } | null }

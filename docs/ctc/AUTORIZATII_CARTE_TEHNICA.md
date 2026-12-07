@@ -90,6 +90,8 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
   dreptul), urcă cu service_role DOAR pe calea rezervată, apoi BD-ul scrie rândul atomic doar dacă obiectul există, e PDF și are mărimea
   rezervată. Fișierul înlocuit NU se șterge (calea lui rămâne în jurnal). Nimic nu se suprascrie: calea trebuie să fie liberă la rezervare,
   urcarea e fără suprascriere, iar la o reluare un obiect deja existent pe cale e acceptat doar dacă are exact octeții cererii (SHA-256).
+  Doar după această verificare edge-ul emite confirmarea (`fn_ndt_aut_confirma`, pe care o poate chema DOAR `service_role`); fără ea
+  finalizarea refuză, deci contul CTC nu poate lega singur, printr-un apel direct, alt fișier apărut pe cale.
 - **Firmele** din formular vin dintr-o listă proprie (`fn_ndt_aut_firme`: toate firmele, și cele fără autorizații NDT; doar id, nume, CUI).
 - **Jurnalul** (`ndt_aut_jurnal`, doar prin RPC-uri): cine, când, ce (firmă nouă / încărcare / fișier înlocuit / corectură), valorile de
   dinainte, starea (rezervat / aplicat / abandonat cu motiv). În „✏️” se văd: cine a încărcat documentul (`creat_de` / `created_at` existente)

@@ -15,6 +15,7 @@ coloana	coloana public.ndt_aut_jurnal.motiv	creat
 coloana	coloana public.ndt_aut_jurnal.partener_id	creat
 coloana	coloana public.ndt_aut_jurnal.sha256	creat
 coloana	coloana public.ndt_aut_jurnal.stare	creat
+coloana	coloana public.ndt_aut_jurnal.verificat_la	creat
 coloana	coloana public.ndt_aut_jurnal.versiune	creat
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_actiune_ck	creat
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_cale_veche_ck	creat
@@ -26,7 +27,9 @@ constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_imediat_ck	
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_motiv_ck	creat
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_pkey	creat
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_stare_ck	creat
+constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_verificat_ck	creat
 constrangere	constrangere tabel public.ndt_aut_jurnal.ndt_aut_jurnal_versiune_ck	creat
+functie	functie public.fn_ndt_aut_confirma(uuid,text)	creat
 functie	functie public.fn_ndt_aut_corecteaza(uuid,bigint,text,jsonb)	creat
 functie	functie public.fn_ndt_aut_cui_valid(text)	creat
 functie	functie public.fn_ndt_aut_date_valide(jsonb)	creat
