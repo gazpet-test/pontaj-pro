@@ -163,7 +163,15 @@ describe('rezultat necunoscut la inserare (Jak r3 #3, L05)', () => {
   it('refuzSigur: SQLSTATE / PGRST = sigur; fără cod = necunoscut', () => {
     expect(refuzSigur({ code: '23505' })).toBe(true)
     expect(refuzSigur({ code: 'P0001' })).toBe(true)
-    expect(refuzSigur({ code: 'PGRST301' })).toBe(true)
+    expect(refuzSigur({ code: '42501' })).toBe(true)   // RLS
+  })
+  it('coduri ambigue = necunoscut, nu refuz (Jak r4)', () => {
+    for (const code of ['08007', '40003', '08006', '57014', '40001', 'XX000', 'PGRST116', 'PGRST301', '23', 'P0001X'])
+      expect(refuzSigur({ code })).toBe(false)
+  })
+  it('08007 la inserare → stare necunoscut (se reconciliază)', async () => {
+    const b = bd([1], { eroareInsert: { message: 'transaction resolution unknown', code: '08007', scrie: true } })
+    expect((await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })).stare).toBe('necunoscut')
     expect(refuzSigur({ message: 'TypeError: Failed to fetch', code: '' })).toBe(false)
     expect(refuzSigur(null)).toBe(false)
   })

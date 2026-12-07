@@ -42,12 +42,14 @@ export async function pozitieRandNou(supabase, pachetId, randuriLocale) {
 }
 
 /**
- * Eroare de la server cu cod (SQLSTATE 5 caractere / PGRST…) = refuz sigur: nimic scris. Fără cod (rețea, timeout,
- * răspuns pierdut) = rezultat NECUNOSCUT: rândul poate fi deja scris (L05) — nu se repetă orbește, se reconciliază.
+ * Refuz SIGUR (nimic scris) doar pentru clasele SQLSTATE în care instrucțiunea a fost respinsă înainte / în locul
+ * scrierii: 22 (date nevalide), 23 (integritate), 28 (autentificare), 42 (acces / sintaxă, inclusiv RLS 42501),
+ * P0 (RAISE din trigger, ex. garda fluxului). Orice altceva = rezultat NECUNOSCUT (L05): rețea, timeout, 08xxx,
+ * 40003 / 08007 („completare necunoscută”), PGRST (ex. PGRST116 după un INSERT reușit, dar rândul ascuns la
+ * citire) — rândul poate fi deja scris: nu se repetă orbește, se reconciliază (Jak #1300 r4).
  */
 export function refuzSigur(error) {
-  const c = String(error?.code || '')
-  return /^[0-9A-Z]{5}$/.test(c) || /^PGRST/.test(c)
+  return /^(22|23|28|42|P0)[0-9A-Z]{3}$/.test(String(error?.code || ''))
 }
 
 /**
