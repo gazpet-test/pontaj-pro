@@ -2,7 +2,9 @@
 // 07.12.2026 v11 (decizia owner-ului, „Rezervor șantier”): sursa „oscar” = rezervorul ACTIV legat de ȘANTIERUL ales (logistica_rezervoare.site_id),
 //                prin RPC-ul fn_qr_alimentare_oscar (migrarea 20270210a): cheia cererii (qr_cerere_id, idempotență), lock pe rezervor, stocul verificat
 //                sub lock, ziua din România. Nu mai alege „rezervorul cu stocul cel mai mare”; șantier fără rezervor / cu mai multe = refuz clar.
-//                Poza contorului pompei (opțională) se urcă pe o cale derivată din cheie (retrimiterea nu face fișier nou).
+//                Poza contorului pompei (opțională) se urcă pe o cale derivată din cheie + sha256 al conținutului (retrimiterea nu face fișier nou;
+//                altă poză cu aceeași cheie = CERERE_ALTA). r2: cererea deja salvată se reconciliază și peste limita pe oră, fără urcare;
+//                pagina veche (fără cheie) primește o cheie de la server, ca alimentarea să meargă ca înainte cât se publică pagina nouă.
 //                Rompetrol / Alte stații / bonul comun / PIN-ul / jurnalul de trimiteri: neschimbate.
 // 02.07.2026 v10: protecție ore↔km — kilometraj introdus greșit în câmpul ore (vehicule cu plăcuță)
 //                se mută automat în km; valori peste plafonul BD nu mai pică pe constraint.
@@ -63,7 +65,10 @@ async function checkRateLimit(supabase: any, active_id: number, pin: string): Pr
     .from("logistica_qr_submit_log")
     .select("id", { count: "exact", head: true })
     .eq("active_id", active_id).eq("pin_provided", pin)
-    .eq("rezultat", "success").gte("created_at", since);
+    .eq("rezultat", "success").gte("created_at", since)
+    // r2: reconcilierea unei cereri deja salvate (jurnalizată cu nota „deja…”) nu e o alimentare nouă: nu intră în limită.
+    // Succesele obișnuite au error_msg NULL (toate căile), deci numărătoarea lor e cea de până acum.
+    .is("error_msg", null);
   return { ok: (count || 0) < 5, count: count || 0 };
 }
 
@@ -98,18 +103,27 @@ async function uploadFoto(supabase: any, active_id: number, foto_base64: string,
   } catch (_) { return null; }
 }
 
-// Poza contorului pompei la „rezervor”: calea e derivată din cheia cererii, deci retrimiterea aceleiași intenții nu face alt fișier.
-// Fișierul existent pe aceeași cale (urcat la încercarea anterioară a aceleiași chei) = același fișier. { cale } sau { eroare }.
-// deno-lint-ignore no-explicit-any
-export async function uploadFotoPompaOscar(supabase: any, active_id: number, cerere: string, foto_base64: string): Promise<{ cale?: string; eroare?: string }> {
-  let binary: Uint8Array;
+// Poza contorului pompei la „rezervor” (r2, Jakarinos r1 P2): calea = <activ>/oscar_<cheie>_<sha256 al conținutului>.<ext>, deci
+// aceeași cale = aceeași cheie ȘI aceeași poză; altă poză cu aceeași cheie = altă cale = CERERE_ALTA în RPC (care verifică și forma căii).
+// { cale, binary, ext } sau { eroare: "poza_invalida" }.
+export async function calePozaPompaOscar(active_id: number, cerere: string, foto_base64: string): Promise<{ cale?: string; binary?: Uint8Array; ext?: string; eroare?: string }> {
+  let binary: Uint8Array<ArrayBuffer>;
   try {
     const base64Clean = foto_base64.replace(/^data:image\/\w+;base64,/, "");
     binary = Uint8Array.from(atob(base64Clean), c => c.charCodeAt(0));
   } catch (_) { return { eroare: "poza_invalida" }; }
   if (binary.length === 0 || binary.length > 5 * 1024 * 1024) return { eroare: "poza_invalida" };
   const ext = foto_base64.startsWith("data:image/png") ? "png" : "jpg";
-  const cale = `${active_id}/oscar_${cerere.toLowerCase()}_pompa.${ext}`;
+  const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", binary))].map(b => b.toString(16).padStart(2, "0")).join("");
+  return { cale: `${active_id}/oscar_${cerere.toLowerCase()}_${sha}.${ext}`, binary, ext };
+}
+
+// Urcarea pozei pe calea de mai sus; fișierul existent pe aceeași cale = același conținut (sha256 în nume). { cale } sau { eroare }.
+// deno-lint-ignore no-explicit-any
+export async function uploadFotoPompaOscar(supabase: any, active_id: number, cerere: string, foto_base64: string): Promise<{ cale?: string; eroare?: string }> {
+  const p = await calePozaPompaOscar(active_id, cerere, foto_base64);
+  if (p.eroare || !p.cale || !p.binary) return { eroare: p.eroare ?? "poza_invalida" };
+  const { cale, binary, ext } = p;
   try {
     const { error } = await supabase.storage.from("qr-bonuri").upload(cale, binary, {
       contentType: ext === "png" ? "image/png" : "image/jpeg", upsert: false,
@@ -193,10 +207,19 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   if (mode !== "individual" && qr_sursa === "oscar") {
     return new Response(JSON.stringify({ error: "Bon comun doar pentru Rompetrol/Alte Stații, nu Oscar" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
-  // „Rezervor șantier” (v11): cheia cererii și șantierul sunt obligatorii (pagina veche nu le trimite → reîncărcare, nimic scris)
-  if (qr_sursa === "oscar" && (typeof qr_cerere_id !== "string" || !RE_UUID.test(qr_cerere_id) || siteIdVal == null)) {
-    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "oscar: cerere / santier lipsa" });
-    return json({ error: "Pagina e veche — reîncarcă pagina și trimite din nou." }, 400);
+  // „Rezervor șantier” (v11): șantierul e obligatoriu; cheia cererii, dacă vine, trebuie să fie un UUID.
+  // Tranziția (r2, Jakarinos r1): pagina VECHE (încă în cache pe telefoane cât se publică pagina nouă) nu trimite cheia → serverul pune una
+  // nouă, o dată pe trimitere: alimentarea merge ca înainte (fără retrimitere sigură, exact ca până acum), deci deploy-ul nu întrerupe sursa.
+  let cerereOscar: string | null = null;
+  let cerereDinPagina = false;
+  if (qr_sursa === "oscar") {
+    const cheieValida = typeof qr_cerere_id === "string" && RE_UUID.test(qr_cerere_id);
+    if ((qr_cerere_id != null && !cheieValida) || siteIdVal == null) {
+      await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "oscar: cerere / santier invalid" });
+      return json({ error: "Pagina e veche — reîncarcă pagina și trimite din nou." }, 400);
+    }
+    cerereDinPagina = cheieValida;
+    cerereOscar = cheieValida ? String(qr_cerere_id).toLowerCase() : crypto.randomUUID();
   }
 
   const { data: utilaj, error: utilajErr } = await supabase
@@ -231,17 +254,28 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     return new Response(JSON.stringify({ error: "PIN invalid sau inactiv" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
 
-  const rl = await checkRateLimit(supabase, active_id, pin);
+  // r2 (Jakarinos r1 P1): retrimiterea unei cereri DEJA salvate (răspunsul s-a pierdut) se reconciliază chiar dacă limita pe oră e atinsă:
+  // nu e o alimentare nouă. Doar după PIN; doar pentru cheia trimisă de pagină; citirea picată = tratată ca cerere nouă (intră în limită).
+  let cerereSalvata = false;
+  if (qr_sursa === "oscar" && cerereDinPagina) {
+    const { data: ex, error: exErr } = await supabase.from("logistica_alimentari").select("id").eq("qr_cerere_id", cerereOscar).maybeSingle();
+    cerereSalvata = !exErr && !!ex;
+  }
+
+  const rl = cerereSalvata ? { ok: true, count: 0 } : await checkRateLimit(supabase, active_id, pin);
   if (!rl.ok) {
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "rate_limited", error_msg: `${rl.count}/5` });
     return new Response(JSON.stringify({ error: "Prea multe submituri. Așteaptă 60 min sau contactează biroul." }), { status: 429, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
 
   // ── „Rezervor șantier” (v11): un singur RPC face alegerea rezervorului, stocul și scrierea (nimic scris aici) ──
-  if (qr_sursa === "oscar") {
+  if (qr_sursa === "oscar" && cerereOscar) {
     let fotoPompa: string | null = null;
     if (foto_pompa_base64) {
-      const u = await uploadFotoPompaOscar(supabase, active_id, qr_cerere_id, String(foto_pompa_base64));
+      // cererea deja salvată: doar calea (cheie + sha256), fără urcare — reconcilierea nu depinde de Storage (r2); altfel urcarea
+      const u = cerereSalvata
+        ? await calePozaPompaOscar(active_id, cerereOscar, String(foto_pompa_base64))
+        : await uploadFotoPompaOscar(supabase, active_id, cerereOscar, String(foto_pompa_base64));
       if (u.eroare) {
         await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `oscar: poza pompei ${u.eroare}` });
         return u.eroare === "poza_invalida"
@@ -251,7 +285,7 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
       fotoPompa = u.cale ?? null;
     }
     const { data: r, error: rErr } = await supabase.rpc("fn_qr_alimentare_oscar", {
-      p_cerere: qr_cerere_id, p_active_id: active_id, p_site_id: siteIdVal, p_cantitate: cantitate, p_sofer_id: sofer.employee_id,
+      p_cerere: cerereOscar, p_active_id: active_id, p_site_id: siteIdVal, p_cantitate: cantitate, p_sofer_id: sofer.employee_id,
       p_ore: oreVal, p_km: kmVal, p_geo_lat: geo_lat ?? null, p_geo_lng: geo_lng ?? null, p_foto_pompa: fotoPompa, p_user_agent: ua,
       p_observatii: `[QR] Șofer: ${sofer.nume}`,
     });

@@ -22,6 +22,12 @@ Deno.test("lista picată sau cu formă greșită = necunoscut pe toate șantiere
   }
 });
 
+Deno.test("lista care atinge plafonul serverului (1000) = necunoscut (poate fi trunchiată)", () => {
+  const mult = Array.from({ length: 1000 }, (_, i) => ({ rezervor_id: i + 10, site_id: 1000 + i, nume: `R${i}` }));
+  assertEquals(rezervorPeSantier([4], [R[0], ...mult].slice(0, 1000), false).get(4), { stare: "necunoscut" });
+  assertEquals(rezervorPeSantier([4], [R[0], ...mult].slice(0, 999), false).get(4), { stare: "unul", id: 1, nume: "REZ_T_1" });
+});
+
 Deno.test("listă goală, fără eroare = niciun rezervor legat", () => {
   assertEquals(rezervorPeSantier([4], [], false).get(4), { stare: "niciunul" });
 });

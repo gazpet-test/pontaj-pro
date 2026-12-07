@@ -12,9 +12,12 @@ export type StareRezervor =
 export type RandRezervor = { rezervor_id: number; site_id: number; nume: string };
 
 /** Starea rezervorului pentru fiecare șantier (cheia = id-ul șantierului). eroare = lista nu s-a putut citi. */
+// Plafonul de rânduri al serverului (PostgREST max-rows = 1000): o listă care îl atinge poate fi trunchiată → nu se poate dovedi completă (L23).
+export const PLAFON_RANDURI = 1000;
+
 export function rezervorPeSantier(siteIds: number[], randuri: unknown, eroare: boolean): Map<number, StareRezervor> {
   const out = new Map<number, StareRezervor>();
-  const valid = !eroare && Array.isArray(randuri) && randuri.every((r) =>
+  const valid = !eroare && Array.isArray(randuri) && randuri.length < PLAFON_RANDURI && randuri.every((r) =>
     r && Number.isInteger((r as RandRezervor).rezervor_id) && Number.isInteger((r as RandRezervor).site_id) && typeof (r as RandRezervor).nume === "string");
   for (const id of siteIds) {
     if (!valid) { out.set(id, { stare: "necunoscut" }); continue; }
