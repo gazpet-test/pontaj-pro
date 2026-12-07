@@ -2462,6 +2462,22 @@ dom(numeDom('IzoBuletineNdt — Confirmă buletinele curate (07.12.2026)'), () =
     expect(e.text()).toContain('ATENȚIE: PA-UT 401 a fost confirmat')
   })
 
+  it('r2 P1: ultima ciornă confirmată + sursă schimbată → după recitire (0 ciorne) avertismentul „verifică-l” rămâne pe ecran', async () => {
+    const server = args => {
+      const b = st.tabele.sud_buletine.find(x => x.id === args.p_id)
+      Object.assign(b, { stare: 'confirmat', versiune: b.versiune + 1 })
+      st.tabele.sud_citiri.push(CIT(20, 'principal', SALVAT('T12S125')))
+      return { data: args.p_randuri.length, error: null }
+    }
+    const e = await monteaza({ tabele: t => { const x = TABELE_LOT(t); x.sud_buletine = x.sud_buletine.filter(b => b.id <= 2); return x }, rpc: { fn_sud_buletin_confirma: server } })
+    await e.click(e.buton('Confirmă buletinele curate (1)'))
+    expect(confirmari().map(a => a.p_id)).toEqual([1])
+    expect(st.tabele.sud_buletine.some(b => b.stare === 'ciorna')).toBe(false)
+    expect(e.text()).toContain('ATENȚIE: PA-UT 401 a fost confirmat')
+    expect(e.text()).not.toContain('Se verifică ciornele')
+    expect(e.buton('Confirmă buletinele curate')).toBeUndefined()
+  })
+
   it('același server, fără schimbări concurente → ambele confirmate (verificarea de după nu dă alarme false)', async () => {
     const server = args => {
       const b = st.tabele.sud_buletine.find(x => x.id === args.p_id)

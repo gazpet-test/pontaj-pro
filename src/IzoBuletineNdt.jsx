@@ -426,8 +426,9 @@ function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onIna
         e => { if (g === gen.current) setEv({ tronsonId: tronson.id, eroare: e?.message || String(e) }) })
   }, [proiectId, tronson?.id, tronson?.cod, buletine, eliminate]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!nrCiorne || !tronson) return null
-  const cur = ev && ev.tronsonId === tronson.id ? ev : null
+  // rezultatul ultimului lot (mai ales „confirmat, dar verifică-l”) rămâne vizibil și după ce recitirea nu mai are ciorne (Jakarinos r2 P1)
+  if (!tronson || (!nrCiorne && !mesaj)) return null
+  const cur = nrCiorne > 0 && ev && ev.tronsonId === tronson.id ? ev : null
   const rez = cur?.rez || null
   const n = rez ? rez.eligibile.length : 0
   const manuale = rez ? Object.keys(MOTIVE_MANUALE).filter(k => rez.manuale[k]?.length).map(k => `${rez.manuale[k].length} ${MOTIVE_MANUALE[k]}`) : []
@@ -480,7 +481,7 @@ function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onIna
     <div style={{ ...S.card, display:'flex', flexDirection:'column', gap:6 }} aria-label="Confirmarea buletinelor curate">
       <div style={{ display:'flex', flexWrap:'wrap', gap:10, alignItems:'center' }}>
         <b style={{ fontSize:13 }}>Ciorne pe tronsonul {tronson.cod}: {nrCiorne}</b>
-        {!cur && <span style={{ fontSize:12, color:G.muted }}>Se verifică ciornele…</span>}
+        {!cur && nrCiorne > 0 && <span style={{ fontSize:12, color:G.muted }}>Se verifică ciornele…</span>}
         {rez && rez.contextComplet && <span style={{ fontSize:12, color: n ? G.green : G.muted }}>{n} curate (fără erori și fără avertismente)</span>}
         {rez && n > 0 && (
           <button style={{ ...S.btnP, background:G.green }} onClick={confirma} disabled={lucru || !!blocat} title={blocat || 'Confirmă, unul câte unul, buletinele fără erori și fără avertismente'}>
