@@ -41,7 +41,8 @@ iar ecranul spune că nu s-a putut verifica (cu „Reîncearcă”).
 * Se scrie doar pe sursa veche „upload”, pe o poziție fără fișier sau peste propria ciornă generată. Un document încărcat de om, o poziție verificată / N/A
   sau legată de registru / buletin / probă = refuz cu motiv (se scoate întâi explicit).
 * Ordinea: încărcarea fișierului nou (cale unică) → fereastra încă deschisă și pe aceeași cerere (altfel fișierul nou se scoate, nimic scris) → rândul cu
-  CAS pe starea citită (status + calea fișierului; 0 rânduri = conflict, fișierul nou se scoate) → abia apoi se scoate ciorna veche. Refuz cert = răspuns
+  CAS pe starea citită (status + calea fișierului + denumirea + tronsonul poziției, care aleg tipul și conținutul documentului; 0 rânduri = conflict,
+  fișierul nou se scoate; tipul cerut diferit de tipul poziției = refuz înainte de încărcare) → abia apoi se scoate ciorna veche. Refuz cert = răspuns
   HTTP 4xx (fără 408), după status-ul răspunsului; rețea / 5xx / 408 / fără status = rezultat necunoscut: nimic șters, ecranul recitește cartea.
 * După semnare, exemplarul scanat se încarcă peste ciornă cu „⬆ Înlocuiește” (ciorna proprie se șterge din arhivă, ca la orice înlocuire).
 

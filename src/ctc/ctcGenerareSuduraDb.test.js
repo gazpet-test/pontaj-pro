@@ -123,7 +123,8 @@ describe('citesteFotografie', () => {
 
 describe('ataseazaCiorna', () => {
   const blob = { size: 1234 }
-  const gol = { id: 55, carte_id: 2, sursa: 'upload', fisier_bucket: 'ctc-documente', referinta_id: null, status: 'lipsa', fisier_path: null }
+  const gol = { id: 55, carte_id: 2, sursa: 'upload', fisier_bucket: 'ctc-documente', referinta_id: null, status: 'lipsa', fisier_path: null,
+    denumire_document: 'Tabel de execuție a sudurilor', tronson: 'T3' }
   const veche = caleCiorna(2, 55, 'tabel_sudura', 'vechi')
   const cuCiorna = { ...gol, status: 'incarcat', fisier_path: veche }
   const arg = (doc) => ({ carteId: 2, doc, tip: 'tabel_sudura', tronsonCod: 'T3', blob, nrPagini: 3, profileId: 'u1', unic: 'nou', acum: new Date(Date.UTC(2026, 11, 7)) })
@@ -135,7 +136,8 @@ describe('ataseazaCiorna', () => {
     const u = c.jurnal.update[0]
     expect(u.patch).toMatchObject({ status: 'incarcat', verificat_de: null, verificat_la: null, fisier_path: 'carte-2/generat/55_tabel_sudura_nou.pdf',
       fisier_nume: 'CIORNA_Tabel_executie_suduri_T3.pdf', nr_pagini: 3, sursa: 'upload', fisier_bucket: 'ctc-documente', uploadat_de: 'u1' })
-    expect(u.filtre).toEqual(expect.arrayContaining([['id', 'eq', 55], ['carte_id', 'eq', 2], ['sursa', 'eq', 'upload'], ['status', 'eq', 'lipsa'], ['fisier_path', 'is', null]]))
+    expect(u.filtre).toEqual(expect.arrayContaining([['id', 'eq', 55], ['carte_id', 'eq', 2], ['sursa', 'eq', 'upload'], ['status', 'eq', 'lipsa'], ['fisier_path', 'is', null],
+      ['denumire_document', 'eq', 'Tabel de execuție a sudurilor'], ['tronson', 'eq', 'T3']]))
     expect(c.jurnal.remove).toEqual([])
     expect(r.inlocuit).toBe(false)
   })
@@ -178,6 +180,20 @@ describe('ataseazaCiorna', () => {
     const c2 = clientFals()
     await expect(ataseazaCiorna(c2, { ...arg(gol), esteValid: () => false })).rejects.toMatchObject({ abandonat: true })
     expect(c2.jurnal.upload).toEqual([])
+  })
+  it('poziția redenumită / mutată pe alt tronson între timp (alt utilizator): CAS = 0 rânduri → conflict, fișierul nou scos, ciorna veche păstrată', async () => {
+    // „serverul”: rândul curent are altă denumire / alt tronson decât cel citit; UPDATE-ul atinge rândul doar dacă TOATE filtrele se potrivesc
+    for (const server of [{ ...cuCiorna, denumire_document: 'Buletin VT' }, { ...cuCiorna, tronson: 'T4' }]) {
+      const c = clientFals({ update: (_p, f) => ({ data: f.every(([col, op, v]) => (op === 'is' ? server[col] === v : server[col] === v)) ? [{ id: 55 }] : [], error: null, status: 200 }) })
+      await expect(ataseazaCiorna(c, arg(cuCiorna))).rejects.toMatchObject({ conflict: true })
+      expect(c.jurnal.remove).toEqual(['carte-2/generat/55_tabel_sudura_nou.pdf'])
+    }
+  })
+  it('tipul cerut diferă de tipul poziției: refuz înainte de orice încărcare', async () => {
+    const c = clientFals()
+    await expect(ataseazaCiorna(c, { ...arg(gol), tip: 'buletin_vt' })).rejects.toThrow('nu corespunde poziției')
+    await expect(ataseazaCiorna(c, arg({ ...gol, denumire_document: 'Lista WPS' }))).rejects.toThrow('nu corespunde poziției')
+    expect(c.jurnal.upload).toEqual([])
   })
   it('încărcarea picată: nimic scris pe poziție', async () => {
     const c = clientFals({ upload: () => ({ data: null, error: { message: 'quota' } }) })

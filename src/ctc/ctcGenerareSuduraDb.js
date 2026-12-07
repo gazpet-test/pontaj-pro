@@ -10,7 +10,7 @@
 // ════════════════════════════════════════════════════════════════
 import { paginareKeyset } from '../hrDeciziiUtil.js'
 import { bucatiChei } from './ctcRegistru.js'
-import { decizieCiorna, caleCiorna, numeCiorna, esteCiornaGenerata } from './ctcGenerareSudura.js'
+import { decizieCiorna, caleCiorna, numeCiorna, esteCiornaGenerata, tipGenerare } from './ctcGenerareSudura.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 const BUCATA = 100
@@ -144,6 +144,7 @@ export async function citesteFotografie(sb, { carte, tronson, acum = Date.now() 
 export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, nrPagini, profileId, unic, acum = new Date(), esteValid = () => true }) {
   const dec = decizieCiorna(doc, carteId)
   if (!dec.permis) throw new Error(dec.motiv)
+  if (tipGenerare(doc) !== tip) throw new Error('Documentul cerut nu corespunde poziției (denumirea / tronsonul s-au schimbat): reîncarcă cartea.')
   if (!esteValid()) { const e = new Error('Generarea a fost abandonată (fereastra s-a închis): nu s-a scris nimic.'); e.abandonat = true; throw e }
   const cale = caleCiorna(carteId, doc.id, tip, unic)
   const up = await sb.storage.from(BUCKET_CTC).upload(cale, blob, { contentType: 'application/pdf', upsert: false })
@@ -156,7 +157,10 @@ export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, 
     sursa: 'upload', fisier_bucket: BUCKET_CTC, fisier_path: cale, fisier_nume: numeCiorna(tip, tronsonCod), fisier_size_bytes: blob.size ?? null,
     cfd_id: null, nr_pagini: Number.isInteger(nrPagini) && nrPagini > 0 ? nrPagini : null,
     status: 'incarcat', verificat_de: null, verificat_la: null, uploadat_de: profileId || null, uploadat_la: acum.toISOString(),
+  // CAS pe TOT ce a decis generarea (L01 / L03): starea + fișierul citit ȘI denumirea + tronsonul poziției (ele aleg tipul documentului și conținutul lui):
+  // o poziție redenumită / mutată pe alt tronson între timp = 0 rânduri = conflict
   }).eq('id', doc.id).eq('carte_id', carteId).eq('sursa', 'upload').eq('status', doc.status)
+    .eq('denumire_document', doc.denumire_document).eq('tronson', doc.tronson)
   q = doc.fisier_path ? q.eq('fisier_path', doc.fisier_path) : q.is('fisier_path', null)
   let res
   try { res = await q.select() } catch (e) { res = { error: { message: mesaj(e) }, status: 0 } }
