@@ -10,9 +10,8 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 
 export const IDENTICE_VERIFICATE = {
-  // PR #1303, 07.12.2026 (sesiunea Tichete ERP): get_edge_function → două transcrieri independente, identice
-  'qr-alimentare-submit': { versiune: 44, fisiere: { 'index.ts': 'aa89d1fbf5b2f44e987476fe7bf1600892fc1052bea705f582efb51ddbfc0b5f' } },
-  'qr-utilaj-info': { versiune: 40, fisiere: { 'index.ts': 'b7138cfde26c30addcac850cc00013b32c3f9e14773f0f74036a2603987b2de9' } },
+  // PR #1303, 07.12.2026 (sesiunea Tichete ERP): get_edge_function → două transcrieri independente, identice.
+  // qr-alimentare-submit (v44) și qr-utilaj-info (v40) au ieșit din listă odată cu „Rezervor șantier” (codul nou, nepublicat): verificarea normală.
   'qr-bon-comun-lookup': { versiune: 37, fisiere: { 'index.ts': '53f036f323011a81e34671761ed3c8fb52cb1f7c7b608b9858c2b74f9810f711' } },
 }
 
