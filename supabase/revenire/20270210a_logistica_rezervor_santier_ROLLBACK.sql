@@ -83,9 +83,9 @@ BEGIN
      WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_qr_rezervoare_santier', 'fn_qr_alimentare_oscar')
   ) x;
   -- AMPRENTA_20270210a_SFARSIT
-  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM 'fa8585b92ce7f5f6710c0af74f00455d' THEN
+  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM '7755acfbd8ccc331928af7e5e9d7ec5e' THEN
     RAISE NOTICE 'AMPRENTA_20270210a_TEXT %', v_amp;
-    RAISE EXCEPTION '20270210a revenire: AMPRENTA obiectelor migrarii % (asteptat fa8585b92ce7f5f6710c0af74f00455d): starea nu e cea din 20270210a; nimic schimbat',
+    RAISE EXCEPTION '20270210a revenire: AMPRENTA obiectelor migrarii % (asteptat 7755acfbd8ccc331928af7e5e9d7ec5e): starea nu e cea din 20270210a; nimic schimbat',
       md5(coalesce(v_amp, ''));
   END IF;
 END $pre$;

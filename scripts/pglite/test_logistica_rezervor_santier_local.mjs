@@ -215,6 +215,7 @@ async function verifica(db, { doar } = {}) {
       ['două rezervoare pe șantier', { santier: 9, ore: 1 }, 'MAI_MULTE_REZERVOARE'],
       ['șantier inactiv', { santier: 8, ore: 1 }, 'SANTIER_INACTIV'],
       ['șantier inexistent', { santier: 999, ore: 1 }, 'SANTIER_INVALID'],
+      ['utilaj inexistent', { activ: 999, ore: 1, foto: null }, 'UTILAJ_INVALID'],
       ['stoc insuficient', { santier: 6, litri: 60, ore: 1 }, 'STOC_INSUFICIENT'],
       ['cantitate 0', { litri: 0, ore: 1 }, 'CANTITATE_INVALIDA'],
       ['cantitate peste 2000', { litri: 2000.01, ore: 1 }, 'CANTITATE_INVALIDA'],
@@ -377,6 +378,7 @@ if (ruleaza('t5')) {
     ['citirea de bord neobligatorie', [["  IF p_ore IS NULL AND p_km IS NULL THEN RETURN jsonb_build_object('ok', false, 'cod', 'CITIRE_BORD_LIPSA'); END IF;\n", '']], ['refuzuri']],
     ['RPC-ul lăsat la PUBLIC (fără REVOKE)', [['REVOKE ALL ON FUNCTION public.fn_qr_alimentare_oscar(uuid, integer, integer, numeric, integer, integer, integer, numeric, numeric, text, text, text)\n  FROM PUBLIC, anon, authenticated;\n', '']], ['drepturi']],
     ['definiția lăsată la authenticated', [['REVOKE ALL ON FUNCTION public.fn_qr_rezervoare_santier(integer) FROM PUBLIC, anon, authenticated;', 'REVOKE ALL ON FUNCTION public.fn_qr_rezervoare_santier(integer) FROM PUBLIC, anon;']], ['drepturi']],
+    ['fără lock / verificare pe utilaj', [["  PERFORM 1 FROM public.logistica_active la WHERE la.id = p_active_id FOR KEY SHARE;\n  IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'cod', 'UTILAJ_INVALID'); END IF;\n", '']], ['refuzuri']],
     ['poza fără verificarea căii (cheie + sha256)', [["  IF p_foto_pompa IS NOT NULL\n     AND p_foto_pompa !~", "  IF false\n     AND p_foto_pompa !~"]], ['refuzuri']],
     ['prețul fără rezerva de 10 lei/L', [['  v_pret := coalesce(nullif(v_pret, 0), 10.0);', '  v_pret := coalesce(v_pret, 0);']], ['pret']],
   ]

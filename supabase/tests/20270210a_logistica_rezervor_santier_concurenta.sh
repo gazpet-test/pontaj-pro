@@ -39,9 +39,15 @@
 #                             SANTIER_INVALID, fără deadlock, nimic scris.
 #   C7 c_stergere_dupa_rpc    A: alimentare pe 4 (necomisă, ține șantierul și R1). B: DELETE șantierul 4 → așteaptă; după COMMIT-ul lui A →
 #                             B reușește (00000), fără deadlock; alimentarea rămâne, cu site_id NULL (FK ON DELETE SET NULL).
+#   (r3, Jakarinos r2 P1: ștergerea utilajului — CASCADE pe alimentări → trigger-ul de stoc pe rezervor)
+#   C8 c_utilaj_sters         utilajul 101 are o alimentare veche din R1. A: DELETE utilajul (necomis; ține utilajul și R1). B: alimentare pentru 101
+#                             → așteaptă utilajul; după COMMIT → UTILAJ_INVALID, fără deadlock, nimic scris; stocul R1 = 1000 + 5.
+#   C9 c_stergere_utilaj_dupa_rpc  A: alimentare 10 L pentru 101 (necomisă). B: DELETE utilajul → așteaptă; după COMMIT-ul lui A → B reușește,
+#                             fără deadlock; CASCADE șterge ambele alimentări, stocul R1 = 1005.
 # MUTANȚI (fiecare TREBUIE să pice scenariul lui): M1 fără lock pe cheia cererii (C1: B pică pe cheia unică, 23505); M2 fără FOR UPDATE pe rezervor
 #   (C2: stocul trece pe minus); M3 fără recitirea după lock (C3, C4: B scrie pe rezervorul dezlegat); M4 fără FOR SHARE pe șantier (C5: B scrie pe
-#   șantierul închis, fără să aștepte; C6: B vede șantierul vechi și răspunde FARA_REZERVOR în loc de SANTIER_INVALID).
+#   șantierul închis, fără să aștepte; C6: B vede șantierul vechi și răspunde FARA_REZERVOR în loc de SANTIER_INVALID); M5 fără KEY SHARE pe utilaj
+#   (C8: B pică pe FK-ul utilajului, 23503, în loc de UTILAJ_INVALID).
 set -u
 set -o pipefail
 
@@ -165,7 +171,7 @@ creeaza_baza() {   # <nume> <fisier ddl>
 }
 # readuce fixtura între scenarii (aceeași bază): legăturile, stocurile, fără alimentări
 reset_fixtura() {
-  q "DELETE FROM public.logistica_alimentari; INSERT INTO public.sites (id, name, active) VALUES (4, 'SANT_T_LOT1', true) ON CONFLICT (id) DO UPDATE SET active = true; UPDATE public.logistica_rezervoare SET site_id = v.s, stoc_curent_litri = v.st FROM (VALUES (1, 4, 1000), (2, 6, 100), (8, NULL::integer, 500)) v(r, s, st) WHERE id = v.r;" > /dev/null
+  q "DELETE FROM public.logistica_alimentari; INSERT INTO public.sites (id, name, active) VALUES (4, 'SANT_T_LOT1', true) ON CONFLICT (id) DO UPDATE SET active = true; INSERT INTO public.logistica_active (id, cod_intern, marca, model, ore_functionare_actuale) VALUES (101, 'UT_T_101', 'MARCA_T', 'EXCAVATOR_T', 1000) ON CONFLICT (id) DO NOTHING; UPDATE public.logistica_rezervoare SET site_id = v.s, stoc_curent_litri = v.st FROM (VALUES (1, 4, 1000), (2, 6, 100), (8, NULL::integer, 500)) v(r, s, st) WHERE id = v.r;" > /dev/null
 }
 
 C1() {
@@ -249,6 +255,31 @@ C7() {
   astept "1||990.00" "$(q "SELECT count(*) || '|' || coalesce(max(site_id)::text, '') || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) FROM public.logistica_alimentari WHERE qr_cerere_id = '$K'")" "alimentarea ramasa (site_id NULL), stocul scazut o data"
 }
 
+# alimentarea veche a utilajului 101 din R1 (introdusă de mână): ștergerea utilajului o șterge prin CASCADE, iar trigger-ul de stoc atinge R1
+alim_veche() { q "INSERT INTO public.logistica_alimentari (active_id, data_alimentare, cantitate_litri, rezervor_id, statie_combustibil) VALUES (101, DATE '2026-11-01', 5, 1, 'REZ_T_1'); UPDATE public.logistica_rezervoare SET stoc_curent_litri = 1000 WHERE id = 1;" > /dev/null; }
+C8() {
+  local K; reset_fixtura; alim_veche; K="$(cheie)"
+  deschideA
+  pasA C8a "BEGIN;" "DELETE FROM public.logistica_active WHERE id = 101;"; astept 00000 "$A_STARE" "A: utilajul 101 sters (necomis; CASCADE pe alimentarea veche, stocul R1 atins)"
+  pornesteB "$(rpc_sql "$K" 4 10)"
+  bariera
+  pasA C8b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: alimentarea utilajului sters (fara deadlock)"; astept UTILAJ_INVALID "$(camp "$B_R" cod)" "B: codul refuzului"
+  inchideA
+  astept "0|1005.00" "$(q "SELECT count(*) || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) FROM public.logistica_alimentari WHERE qr_cerere_id = '$K'")" "nimic scris; stocul R1 = 1000 + 5 (alimentarea veche stearsa)"
+}
+C9() {
+  local K; reset_fixtura; alim_veche; K="$(cheie)"
+  deschideA
+  pasA C9a "BEGIN;" "$CA_SERVER" "$(rpc_sql "$K" 4 10);"; astept 00000 "$A_STARE" "A: alimentarea utilajului 101 (necomisa)"
+  pornesteB "DELETE FROM public.logistica_active WHERE id = 101 RETURNING id AS r"
+  bariera
+  pasA C9b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 00000 "$B_STARE" "B: stergerea utilajului dupa alimentare (fara deadlock)"
+  inchideA
+  astept "0|1005.00" "$(q "SELECT count(*) || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) FROM public.logistica_alimentari WHERE active_id = 101")" "CASCADE: ambele alimentari sterse, stocul R1 refacut (1000 - 10 + 10 + 5)"
+}
+
 echo "0. bazele de unica folosinta: scheletul + DDL-ul migrarii (sectiunile 2-4) + fixtura"
 EXISTENTE=" $("${PSM[@]}" -tAc "SELECT string_agg(rolname, ' ') FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role', 'supabase_auth_admin')") "
 for r in "${ROLURI[@]}"; do case "$EXISTENTE" in *" $r "*) ;; *) ROLURI_CREATE+=("$r");; esac; done
@@ -260,7 +291,7 @@ CUR="$BAZA"
 creeaza_baza "$BAZA" "$DDL"; ok $? "baza $BAZA: schelet + DDL + fixtura"
 
 echo "1. scenariile pe migrarea corecta (fiecare: 0 abateri)"
-for s in C1 C2 C3 C4 C5 C6 C7; do
+for s in C1 C2 C3 C4 C5 C6 C7 C8 C9; do
   nesec=0; echo "   $s"; "$s"; ok "$nesec" "$s: toate asteptarile ($nesec abateri)"
 done
 
@@ -290,5 +321,7 @@ mutant 3 "fara recitirea dupa lock" "C3 C4" \
   '  SELECT array_agg(q.rezervor_id ORDER BY q.rezervor_id) INTO v_acum FROM public.fn_qr_rezervoare_santier(p_site_id) q;' '  v_acum := v_blocate;'
 mutant 4 "fara FOR SHARE pe santier" "C5 C6" \
   '  SELECT s.active INTO v_activ FROM public.sites s WHERE s.id = p_site_id FOR SHARE;' '  SELECT s.active INTO v_activ FROM public.sites s WHERE s.id = p_site_id;'
+mutant 5 "fara KEY SHARE pe utilaj" "C8" \
+  '  PERFORM 1 FROM public.logistica_active la WHERE la.id = p_active_id FOR KEY SHARE;' '  PERFORM 1 FROM public.logistica_active la WHERE la.id = p_active_id;'
 
 [ "$esec" = 0 ] && echo "TOTUL OK" || echo "ESEC: $esec"
