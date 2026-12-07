@@ -1,8 +1,7 @@
-// Entrypoint detect_plate_orphan_msgs: doar pornește serverul. Logica e în handler.ts (importabil din teste fără Deno.serve),
-// poarta în acces.ts. Nu adăuga aici nicio cale de acces: tot ce intră trece prin handler → poartaPlate.
-// depsReale se dă ca FABRICĂ (nechemată): handler-ul o cheamă după OPTIONS, în try. Forma fișierului e verificată strict în CI
-// (verifica-edge-functions.yml, pasul „detect_plate_orphan_msgs fără ocolire”) — orice altă linie de cod pică garda.
-import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
-import { handler, depsReale } from './handler.ts'
-
-Deno.serve((req: Request) => handler(req, depsReale))
+// detect_plate_orphan_msgs — RETRASĂ (06.12.2026, decizia owner-ului după auditul importului de motorină; PR „OCR = doar propunere”).
+// v5 (ultima publicată sub acest slug) atașa automat poza, autorul și șantierul pe alimentare și înlocuia poza / decizia OCR manuală existentă.
+// Logica nouă (v6, DOAR propunere pe mesaj) trăiește sub slug-ul `wa-ocr-propuneri`: destinație distinctă, ca ecranul nou să nu poată
+// porni niciodată v5 (review Jakarinos r2). Singurul consumator (ImportWhatsAppModal.jsx) cheamă slug-ul nou.
+// Stub-ul neutralizează slug-ul vechi până la ștergerea din producție (decizia lui Răzvan); se publică cu verify_jwt=true (CI verifică lipsa din NO_JWT).
+// Revenire: supabase/functions_retrase/README.md (grup A, rândul detect_plate_orphan_msgs) + istoricul git al folderului wa-ocr-propuneri.
+Deno.serve(() => new Response(JSON.stringify({ error: 'functie retrasa' }), { status: 410, headers: { 'Content-Type': 'application/json' } }))
