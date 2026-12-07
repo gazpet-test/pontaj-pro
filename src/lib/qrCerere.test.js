@@ -62,7 +62,7 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
     expect(dupa500.rezultat).toEqual({ success: true, alimentare_id: 5 })
     expect(dupa500.inZbor).toBe(0)
     // r6: cheia încheiată rămâne aceeași (oricâte apăsări, orice date); doar eliberaCheia (butonul explicit) dă o cheie nouă
-    expect(rezultatIncheiat(dupa500)).toEqual({ rezultat: { success: true, alimentare_id: 5 }, mesaj: null, salvate: [100] })
+    expect(rezultatIncheiat(dupa500)).toEqual({ rezultat: { success: true, alimentare_id: 5 }, mesaj: null, posibile: [100], sigur: 100, probabil: null })
     expect(cheiaCererii(dupa500, sem(100), gen).cheie).toBe(a.cheie)
     expect(cheiaCererii(dupa500, sem(70), gen).cheie).toBe(a.cheie)
     expect(eliberaCheia(dupa500)).toBe(null)
@@ -85,7 +85,8 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
     const dupa500 = terminaTrimiterea(b.stare, a.cheie, 'necunoscut', undefined, { error: 'x' }, sem(90))
     const dupaAlta = terminaTrimiterea(dupa500, a.cheie, 'refuz', 'CERERE_ALTA', { error: 'MSG_ALTA', cod: 'CERERE_ALTA' }, sem(100))
     expect(dupaAlta.incheiata).toBe(true)
-    expect(rezultatIncheiat(dupaAlta)).toEqual({ rezultat: null, mesaj: 'MSG_ALTA', salvate: [90] })
+    // r8: două cantități trimise → nu e „sigur”; 90 L doar „cel mai probabil” (excluderea pe semnătură nu e certitudine)
+    expect(rezultatIncheiat(dupaAlta)).toEqual({ rezultat: null, mesaj: 'MSG_ALTA', posibile: [100, 90], sigur: null, probabil: 90 })
     // oricâte „Trimite din nou”, cu aceleași sau cu alte date: aceeași cheie (pagina nici nu trimite — vezi testul de pagină)
     for (const l of [90, 90, 80]) expect(cheiaCererii(dupaAlta, sem(l), gen).cheie).toBe(a.cheie)
     // un succes întârziat pentru 90 L completează rezultatul (acum știm exact ce s-a salvat)
@@ -94,18 +95,37 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
     // doar decizia explicită dă o cheie nouă
     expect(cheiaCererii(eliberaCheia(dupaAlta), sem(90), gen).cheie).not.toBe(a.cheie)
   })
-  it('r6: mai multe seturi trimise sub cheie → „salvate” = toate cele fără CERERE_ALTA (fără dubluri); niciunul → listă goală', () => {
+  it('r8: „posibile” = toate cantitățile trimise (fără dubluri); „probabil” doar când rămâne una singură fără CERERE_ALTA', () => {
     let st = trimite(null, sem(100)).stare
     const k = st.cheie
     st = trimite(st, sem(90)).stare
     st = trimite(st, sem(80)).stare
     st = trimite(st, sem(90)).stare                            // același set de două ori: o singură valoare
     st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, sem(100))
-    expect(rezultatIncheiat(st).salvate).toEqual([90, 80])
+    expect(rezultatIncheiat(st)).toMatchObject({ posibile: [100, 90, 80], sigur: null, probabil: null })
     st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, sem(80))
-    expect(rezultatIncheiat(st).salvate).toEqual([90])
+    expect(rezultatIncheiat(st)).toMatchObject({ posibile: [100, 90, 80], sigur: null, probabil: 90 })
     st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, sem(90))
-    expect(rezultatIncheiat(st).salvate).toEqual([])
+    expect(rezultatIncheiat(st)).toMatchObject({ posibile: [100, 90, 80], sigur: null, probabil: null })
+  })
+  it('r8: toate trimiterile cu aceeași cantitate (alt PIN / alte ore) → cantitatea e SIGURĂ, orice ar fi refuzat serverul', () => {
+    const s = (ore, pin) => semnaturaCerere({ activeId: 101, siteId: 4, litri: 90, ore, km: null, foto: null, pin })
+    let st = trimite(null, s(1100, '1234')).stare
+    const k = st.cheie
+    st = trimite(st, s(1101, '5678')).stare
+    st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, s(1100, '1234'))
+    expect(rezultatIncheiat(st)).toMatchObject({ posibile: [90], sigur: 90, probabil: null })
+  })
+  it('r8 (scenariul Jakarinos r7): PIN-ul mutat la alt șofer între trimiteri → aceeași semnătură primește CERERE_ALTA → NU „sigur 90 L”', () => {
+    const s = (litri, pin) => semnaturaCerere({ activeId: 101, siteId: 4, litri, ore: 1100, km: null, foto: null, pin })
+    const a = trimite(null, s(100, '1234'))                    // #0: șoferul A, salvat pe server, răspunsul se pierde
+    let st = terminaTrimiterea(a.stare, a.cheie, 'necunoscut', undefined, null, s(100, '1234'))
+    st = trimite(st, s(90, '1234')).stare                      // #1: în zbor
+    st = trimite(st, s(100, '1234')).stare                     // #2: același PIN, acum al șoferului B (biroul a mutat PIN-ul)
+    st = terminaTrimiterea(st, a.cheie, 'refuz', 'CERERE_ALTA', { error: 'A' }, s(100, '1234'))
+    const r = rezultatIncheiat(st)
+    expect(r.sigur).toBe(null)                                 // nu se afirmă nimic sigur
+    expect(r.posibile).toEqual([100, 90])                      // cei 100 L salvați rămân în listă
   })
   it('r7 (scenariul Jakarinos r6): 100 L salvat (răspuns pierdut) → 90 L în zbor → 100 L cu ALT PIN = CERERE_ALTA → nu „sigur 90 L”', () => {
     const s = (litri, pin) => semnaturaCerere({ activeId: 101, siteId: 4, litri, ore: 1100, km: null, foto: null, pin })
@@ -116,7 +136,7 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
     expect(s(100, '1234')).not.toBe(s(100, '5678'))
     st = terminaTrimiterea(st, a.cheie, 'refuz', 'CERERE_ALTA', { error: 'A' }, s(100, '5678'))
     // excluderea atinge DOAR trimiterea cu alt șofer: 100 L (PIN 1234) rămâne candidat → „nu știm care”, nu „sigur 90 L”
-    expect(rezultatIncheiat(st).salvate).toEqual([100, 90])
+    expect(rezultatIncheiat(st)).toMatchObject({ posibile: [100, 90], sigur: null, probabil: null })
   })
   it('r6: eliberaCheia pe o cheie NEÎNCHEIATĂ (nesigură / în zbor) nu face nimic', () => {
     const a = trimite(null, sem(100))

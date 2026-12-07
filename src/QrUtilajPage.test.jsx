@@ -296,7 +296,10 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.apasa(/Trimite din nou/)                       // primul clic: arată ce s-a salvat
     expect(trimiteri).toHaveLength(2)                      // nimic trimis
     expect(p.text()).toMatch(/Nimic nou trimis/)
-    expect(p.text()).toMatch(/alimentarea de 90 L/)        // cantitatea salvată pe server (singurul set trimis fără CERERE_ALTA)
+    // r8: cantitățile trimise sub cheie, fără certitudine falsă; 90 L = singura fără CERERE_ALTA → doar „cel mai probabil”
+    expect(p.text()).toMatch(/100 L sau 90 L/)
+    expect(p.text()).toMatch(/nu știm sigur care \(cel mai probabil 90 L\)/)
+    expect(p.text()).not.toMatch(/alimentarea de 90 L/)
     expect(p.text()).toMatch(/Ce ai completat acum \(90 L\) NU s-a trimis/)
     // al doilea clic, fără date schimbate și fără „Altă alimentare”: butonul e oprit, nimic trimis
     const trimite = p.buton(/Alege mai sus ce faci/)
@@ -325,15 +328,15 @@ dom('pagina QR — Rezervor șantier', () => {
     await formular_rezervor(p, { litri: '90' })
     await p.apasa(/Trimite alimentarea/)                   // #1: 90 L K1
     const k1 = trimiteri[0].qr_cerere_id
-    await p.elibereaza(1, { status: 409, corp: { error: 'MSG_ALTA', cod: 'CERERE_ALTA' } })   // pe ecran: s-a salvat 100 L
-    expect(p.text()).toMatch(/alimentarea de 100 L/)
+    await p.elibereaza(1, { status: 409, corp: { error: 'MSG_ALTA', cod: 'CERERE_ALTA' } })   // pe ecran: s-a salvat (probabil) 100 L
+    expect(p.text()).toMatch(/100 L sau 90 L — nu știm sigur care \(cel mai probabil 100 L\)/)
     expect(p.buton(/Alege mai sus ce faci/)?.disabled).toBe(true)
     await p.apasa(/E aceeași alimentare/)
     expect(p.text()).not.toMatch(/Nimic nou trimis/)
     await formular_rezervor(p, { litri: '90' })
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri).toHaveLength(2)                      // cheia încheiată: nimic trimis, panoul revine
-    expect(p.text()).toMatch(/alimentarea de 100 L/)
+    expect(p.text()).toMatch(/cel mai probabil 100 L/)
     // succesul întârziat al lui #0 (100 L) ajunge în fundal: nu schimbă cheia, nu trimite nimic
     await p.elibereaza(0, { status: 200, corp: { success: true, alimentare_id: 601, message: 'OK_100' } })
     expect(trimiteri).toHaveLength(2)
@@ -359,8 +362,26 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(new Set(trimiteri.map(t => t.qr_cerere_id)).size).toBe(1)
     expect(trimiteri[2].pin).toBe('5678')
     await p.elibereaza(2, { status: 409, corp: { error: 'MSG_ALTA', cod: 'CERERE_ALTA' } })
-    expect(p.text()).toMatch(/100 L sau 90 L/)
-    expect(p.text()).toMatch(/nu știm care/)
+    expect(p.text()).toMatch(/100 L sau 90 L — nu știm sigur care\. Întreabă biroul/)   // fără „cel mai probabil”: rămân două
+    expect(p.text()).not.toMatch(/alimentarea de 90 L/)
+    expect(trimiteri).toHaveLength(3)
+  })
+
+  it('r8 (scenariul Jakarinos r7): același PIN, mutat de birou la alt șofer → CERERE_ALTA pe aceeași semnătură: NU „sigur 90 L”', async () => {
+    const p = await monteaza(['tine', 'tine', 'tine'])
+    await formular_rezervor(p, { litri: '100', pin: '1234' })
+    await p.apasa(/Trimite alimentarea/)                   // #0: 100 L, PIN 1234 = șoferul A (salvat; răspunsul nu vine)
+    await p.mergiLa('/q/102'); await p.incarca102()
+    await p.mergiLa('/q/101')
+    await formular_rezervor(p, { litri: '90', pin: '1234' })
+    await p.apasa(/Trimite alimentarea/)                   // #1: 90 L, în zbor
+    await p.mergiLa('/q/102')
+    await p.mergiLa('/q/101')
+    await formular_rezervor(p, { litri: '100', pin: '1234' })
+    await p.apasa(/Trimite alimentarea/)                   // #2: 100 L, PIN 1234 = acum șoferul B
+    expect(new Set(trimiteri.map(t => t.qr_cerere_id)).size).toBe(1)
+    await p.elibereaza(2, { status: 409, corp: { error: 'MSG_ALTA', cod: 'CERERE_ALTA' } })
+    expect(p.text()).toMatch(/100 L sau 90 L — nu știm sigur care/)   // cei 100 L salvați rămân în listă
     expect(p.text()).not.toMatch(/alimentarea de 90 L/)
     expect(trimiteri).toHaveLength(3)
   })

@@ -75,19 +75,25 @@ export function terminaTrimiterea(stare, cheiaTrimisa, fel, codRpc, corp, semnat
 }
 
 /**
- * Cheia utilajului e încheiată pe server → ce arată pagina în loc să trimită: { rezultat, mesaj, salvate } sau null.
- * salvate = cantitățile (litri, fără dubluri) trimise sub cheie la care serverul NU a răspuns CERERE_ALTA — una dintre ele e cea salvată
- * (o singură valoare = știm exact cantitatea salvată; mai multe = nu știm care; niciuna = necunoscută).
+ * Cheia utilajului e încheiată pe server → ce arată pagina în loc să trimită: { rezultat, mesaj, posibile, sigur, probabil } sau null.
+ * posibile = TOATE cantitățile (litri, fără dubluri) trimise sub cheie: rândul salvat vine sigur din una dintre ele (cheia e doar a paginii).
+ * sigur    = cantitatea salvată, DOAR când toate trimiterile au avut aceeași cantitate (atunci e adevărat orice ar fi schimbat serverul).
+ * probabil = r8 (Jakarinos r7): o singură cantitate rămasă după scoaterea trimiterilor refuzate cu CERERE_ALTA — DOAR indiciu, nu certitudine:
+ *            excluderea se bazează pe semnătură, iar PIN-ul poate fi mutat de birou la alt șofer între trimiteri (aceeași semnătură, alt șofer).
+ * Cantitatea sigură în orice caz poate veni doar de la server (propunere separată pentru funcția edge).
  */
 export function rezultatIncheiat(stare) {
   if (!stare?.incheiata) return null
   const alte = new Set(stare.alte || [])
-  const salvate = []
+  const posibile = [], ramase = []
   for (const [sem, litri] of Object.entries(stare.trimise || {})) {
-    if (alte.has(sem) || !Number.isFinite(litri) || salvate.includes(litri)) continue
-    salvate.push(litri)
+    if (!Number.isFinite(litri)) continue
+    if (!posibile.includes(litri)) posibile.push(litri)
+    if (!alte.has(sem) && !ramase.includes(litri)) ramase.push(litri)
   }
-  return { rezultat: stare.rezultat ?? null, mesaj: stare.mesaj ?? null, salvate }
+  const sigur = posibile.length === 1 ? posibile[0] : null
+  const probabil = sigur == null && ramase.length === 1 ? ramase[0] : null
+  return { rezultat: stare.rezultat ?? null, mesaj: stare.mesaj ?? null, posibile, sigur, probabil }
 }
 
 /**

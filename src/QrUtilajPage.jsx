@@ -269,7 +269,7 @@ export default function QrUtilajPage() {
   // Succes: ecranul de succes. CERERE_ALTA: cantitatea salvată + decizia explicită a omului (vezi panoul din formular).
   function arataIncheiat(inch, reafisat) {
     if (inch.rezultat) { setEroareRezervor(null); setResult(reafisat ? { ...inch.rezultat, reafisat: true } : inch.rezultat); setStep('success'); return }
-    setEroareRezervor({ necunoscut: false, cerereAlta: true, salvate: inch.salvate, text: inch.mesaj || 'Trimiterea aceasta a fost deja înregistrată cu alte date.' })
+    setEroareRezervor({ necunoscut: false, cerereAlta: true, posibile: inch.posibile, sigur: inch.sigur, probabil: inch.probabil, text: inch.mesaj || 'Trimiterea aceasta a fost deja înregistrată cu alte date.' })
   }
   // Decizia omului după CERERE_ALTA / „Altă alimentare” după succes: singurele locuri care eliberează cheia încheiată a utilajului
   function elibereazaCheiaUtilajului() {
@@ -1150,12 +1150,13 @@ export default function QrUtilajPage() {
             return (
               <>
               {cerereAlta && (() => {
-                const sv = eroareRezervor.salvate || []
+                // r8 (Jakarinos r7): „sigur” doar când toate trimiterile au avut aceeași cantitate; altfel lista + cel mult un indiciu
+                const { posibile = [], sigur = null, probabil = null } = eroareRezervor
                 const deAcum = parseFloat(cantitate)
-                const ceSalvat = sv.length === 1
-                  ? <>Pe server este deja înregistrată, din rezervor, alimentarea de <strong style={{ color: '#fff' }}>{sv[0]} L</strong> (trimisă mai devreme de pe acest telefon).</>
-                  : sv.length > 1
-                    ? <>Pe server este deja înregistrată una dintre trimiterile de mai devreme: <strong style={{ color: '#fff' }}>{sv.map(l => `${l} L`).join(' sau ')}</strong> — nu știm care. Întreabă biroul.</>
+                const ceSalvat = sigur != null
+                  ? <>Pe server este deja înregistrată, din rezervor, alimentarea de <strong style={{ color: '#fff' }}>{sigur} L</strong> (trimisă mai devreme de pe acest telefon).</>
+                  : posibile.length > 1
+                    ? <>Pe server este deja înregistrată una dintre trimiterile de mai devreme de pe acest telefon: <strong style={{ color: '#fff' }}>{posibile.map(l => `${l} L`).join(' sau ')}</strong> — nu știm sigur care{probabil != null ? ` (cel mai probabil ${probabil} L)` : ''}. Întreabă biroul.</>
                     : <>Pe server este deja înregistrată o alimentare din rezervor cu alte date; cantitatea ei nu o știm. Întreabă biroul.</>
                 return (
                   <div role="alert" style={{
