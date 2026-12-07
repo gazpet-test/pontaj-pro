@@ -109,6 +109,21 @@ export function textFelie(f: Felie, plan: { n: number; mod: ModFelii }): string 
       'Transcrie rândurile tabelului tipărite pe toate paginile lui, conform regulilor.'
 }
 
+// ── completitudinea citirii ÎNTREGI (review #1311 r2 P1) ─────────────────────────────────────────────────────────────────────
+// Citirea dintr-un singur apel (≤ 3 pagini, sau PDF-ul pe care nu-l putem tăia) nu are nr. crt. pe rând; numitorul determinist e totalul
+// tipărit (ultimul nr. crt. sau totalul, cum cere promptul de bază). Steagul modelului nu ajunge singur: pagini necitite, total lipsă
+// sau total ≠ numărul rândurilor citite = parțial + mențiune. Valorile incerte rămân semnalate separat (avertismentul de pe ecran).
+export function completitudineIntreaga(c: CitireLipita): CitireLipita {
+  const incerte = [...c.incerte]
+  let partial = c.partial || c.antet.partial || c.pagini_necitite.length > 0 || c.antet.pagini_necitite.length > 0
+  const t = c.antet.nr_randuri_tiparit, n = c.randuri.length
+  const mentiune = t === null
+    ? `Numărul rândurilor nu se poate verifica: niciun total / ultim nr. crt. tipărit citit (${n} rânduri citite); numără rândurile pe PDF.`
+    : t !== n ? `Totalul tipărit (${t}) diferă de numărul rândurilor citite (${n}); numără rândurile pe PDF.` : null
+  if (mentiune) { partial = true; if (incerte.length < MAX_INCERTE) incerte.push(mentiune) }
+  return { ...c, antet: { ...c.antet, partial }, incerte, partial }
+}
+
 // ── lipirea ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 export type AntetNdt = { firma: string | null; metoda: string | null; numar: string | null; data: string | null; tronson: string | null
   nr_randuri_tiparit: number | null; partial: boolean; pagini_necitite: number[] }
@@ -189,7 +204,8 @@ export function lipesteFelii(felii: FelieCitita[]): { ok: true; citire: CitireLi
   for (const camp of CAMPURI_ANTET) {
     const c = concordant(camp, felii.map(f => ({ p: f.pagini, v: f.citire.antet[camp] })))
     antet[camp] = c.v
-    if (c.incert) incerte.push(c.incert)
+    // conflictul de antet între felii = citire parțială (review #1311 r2 P2): lipirea n-a putut decide, omul verifică pe PDF
+    if (c.incert) { incerte.push(c.incert); partial = true }
   }
   // metoda tipărită lung (> 40): aceeași mențiune de pe mai multe felii se păstrează o dată
   for (const m of new Set(felii.map(f => f.incertMetoda).filter((x): x is string => !!x))) incerte.push(m)

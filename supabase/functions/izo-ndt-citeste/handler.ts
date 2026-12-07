@@ -29,7 +29,7 @@ import { citesteCorp, sha256Hex } from '../_shared/ocrLocal.ts'
 import { utilizatorE3 } from '../_shared/izoE3Poarta.ts'
 import { EroareE3 } from '../ocr-packing-list/avizE3.ts'
 // Citirea pe felii a buletinelor lungi (07.12.2026): felii.ts taie PDF-ul și lipește feliile; apelurile, rezerva și decontarea rămân aici.
-import { type Felie, type FelieCitita, MAX_INPUT_FELIE, type ModFelii, REGULI_FELIE, etichetaPagini, feliiPdf, lipesteFelii, textFelie } from './felii.ts'
+import { type Felie, type FelieCitita, MAX_INPUT_FELIE, type ModFelii, REGULI_FELIE, completitudineIntreaga, etichetaPagini, feliiPdf, lipesteFelii, textFelie } from './felii.ts'
 
 // ── modele (D5: principal = Sonnet; „Citește din nou” = alternativ, doar la cererea MP-ului) ──────────────────────────────
 export const OPUS_55 = 'claude-opus-5-5'
@@ -609,7 +609,8 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
     if (!plan) {
       const v = citireSigura(textRaspuns(rezultate[0]))
       if (!v.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: v.detaliu })
-      citire = v.citire
+      // completitudinea nu vine doar din steagul modelului (review #1311 r2 P1): total tipărit vs rânduri, pagini necitite
+      citire = completitudineIntreaga(v.citire)
     } else {
       // Fiecare felie validată strict (L21), apoi lipirea deterministă + verificarea seriei nr. crt. (felii.ts, L11 / L12); la final
       // rezultatul lipit trece din nou prin validarea formei salvate (aceeași ca la citirea întreagă), ca forma să fie garantată.

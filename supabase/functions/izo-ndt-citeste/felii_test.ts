@@ -114,9 +114,12 @@ Deno.test('lipesteFelii (review #1311 r1 P1): coada omisă fără total = parți
   // pagină necitită raportată, dar steagul feliei fals: lipirea impune parțial
   const pn = lipesteFelii([FELIE(P(1, 2), [1, 2], { nr_randuri_tiparit: 2 }), FELIE(P(3, 4), [], { pagini_necitite: [2] })])
   assert.ok(pn.ok && pn.citire.partial === true && JSON.stringify(pn.citire.pagini_necitite) === '[4]')
-  // singurul caz complet: serie 1…N + total tipărit = N, nicio pagină necitită, nimic incert
+  // singurul caz complet: serie 1…N + total tipărit = N, nicio pagină necitită, niciun conflict la lipire
   const ok = lipesteFelii([FELIE(P(1, 2), [1, 2], { nr_randuri_tiparit: 3 }), FELIE(P(3, 4), [3])])
   assert.ok(ok.ok && ok.citire.partial === false && ok.citire.antet.nr_randuri_tiparit === 3 && ok.citire.incerte.length === 0)
+  // conflict de antet (review #1311 r2 P2): parțial, chiar cu seria și totalul în regulă
+  const conf = lipesteFelii([FELIE(P(1, 2), [1], { numar: '331', nr_randuri_tiparit: 2 }), FELIE(P(3, 4), [2], { numar: '332' })])
+  assert.ok(conf.ok && conf.citire.partial === true && conf.citire.antet.numar === null)
 })
 
 Deno.test('lipesteFelii: peste 2000 de mențiuni după lipire = refuz (nu tăiere)', () => {

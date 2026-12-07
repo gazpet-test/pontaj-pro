@@ -897,6 +897,36 @@ Deno.test('felii: apelurile se termină în ordine inversă → lipirea rămâne
   assert.equal(blocata.ev.filter(e => e.endsWith('/messages')).length, 0); assert.deepEqual(blocata.decontari, [0])
 })
 
+Deno.test('citirea întreagă (review #1311 r2 P1): pagini necitite / total lipsă / total ≠ rânduri = parțial, oricare ar fi steagul modelului', async () => {
+  const cu = (antet: Record<string, unknown>, randuri = CITIRE.randuri) => JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, ...antet }, randuri })
+  // PDF lung căzut pe citirea întreagă: 1 rând citit, total 330 tipărit, pagina 7 necitită, dar partial=false de la model
+  const r = await scenariu({ text: cu({ nr_randuri_tiparit: 330, pagini_necitite: [7], partial: false }, [RAND]) })
+  assert.equal(r.status, 200); assert.equal(r.body.citire.partial, true); assert.equal(r.body.citire.antet.partial, true)
+  assert.deepEqual(r.body.citire.incerte, ['Totalul tipărit (330) diferă de numărul rândurilor citite (1); numără rândurile pe PDF.'])
+  assert.equal((r.salvari[0].p_citire as { partial: boolean }).partial, true)
+  // doar pagina necitită (total egal cu rândurile)
+  const pn = await scenariu({ text: cu({ pagini_necitite: [3] }) })
+  assert.equal(pn.body.citire.partial, true); assert.deepEqual(pn.body.citire.incerte, [])
+  // total necitit
+  const fara = await scenariu({ text: cu({ nr_randuri_tiparit: null }) })
+  assert.equal(fara.body.citire.partial, true)
+  assert.deepEqual(fara.body.citire.incerte, ['Numărul rândurilor nu se poate verifica: niciun total / ultim nr. crt. tipărit citit (2 rânduri citite); numără rândurile pe PDF.'])
+  // complet: total = rânduri, nicio pagină necitită; o valoare incertă a modelului rămâne doar semnalată (avertismentul „valori incerte”)
+  const ok = await scenariu({ text: JSON.stringify({ ...CITIRE, incerte: ['Rând 2: adancime_mm, 4.1 sau 4.7'] }) })
+  assert.equal(ok.body.citire.partial, false); assert.deepEqual(ok.body.citire.incerte, ['Rând 2: adancime_mm, 4.1 sau 4.7'])
+})
+
+Deno.test('felii: o valoare incertă a modelului nu face citirea parțială (semnalată separat); orice conflict al lipirii da', async () => {
+  const model = modelFals()
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: async p => {
+    const x = await model(p); if ((await paginiDinApel(p)).pagini[0] !== 3) return x
+    const j = await x.json(); const c = JSON.parse(j.content[0].text); c.incerte = ['Nr. crt. 60: adancime_mm, 4.1 sau 4.7']
+    j.content[0].text = JSON.stringify(c); return Response.json(j)
+  } })
+  assert.equal(r.status, 200); assert.equal(r.body.citire.partial, false)
+  assert.deepEqual(r.body.citire.incerte, ['Pag. 3–4: Nr. crt. 60: adancime_mm, 4.1 sau 4.7'])
+})
+
 Deno.test('felii: promptul feliei și cheile rândului — text fix verificat literal (nu din constantele producției)', () => {
   assert.ok(PROMPT_NDT_FELIE.startsWith(PROMPT_NDT + '\nCitire pe felii (aceste reguli au prioritate față de cele de mai sus):'))
   for (const t of ['"randuri" = DOAR rândurile tabelului tipărite pe paginile cerute', 'Fiecare rând are în plus cheia "nr_crt" = numărul de ordine (nr. crt.) TIPĂRIT',
@@ -911,6 +941,7 @@ Deno.test('felii L11: antetul diferit între felii = null + mențiune; totalul t
   assert.equal(r.status, 200)
   assert.equal(r.body.citire.antet.numar, null)
   assert.ok(r.body.citire.incerte.includes('Antet: numar diferă între pagini: „331” (pag. 1–2), „332” (pag. 5–6); verifică pe PDF.'), r.body.citire.incerte.join(' | '))
+  assert.equal(r.body.citire.partial, true)            // conflictul de antet = parțial (review #1311 r2 P2)
   const t = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ totalFelie: { 1: 335 } }) })
   assert.equal(t.body.citire.partial, true); assert.equal(t.body.citire.antet.nr_randuri_tiparit, 335)
   assert.ok(t.body.citire.incerte.includes('Totalul tipărit (335) diferă de ultimul nr. crt. (330); numără rândurile pe PDF.'))

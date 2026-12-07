@@ -28,8 +28,11 @@ Limita nu se poate ridica: ~75 s pentru 16.000 de tokeni, iar bugetul unei cerer
 - Totalul tipărit: doar un total scris explicit în document (niciodată calculat din rândurile citite). Seria continuă dovedește doar că
   nu lipsește nimic ÎNTRE rânduri; capătul tabelului îl dovedește numai un total tipărit egal cu ultimul nr. crt. Fără total = parțial +
   mențiunea „Sfârșitul tabelului nu e dovedit”; total diferit = parțial + mențiune. „Complet” = serie 1…N + total tipărit N + nicio
-  pagină necitită + nimic incert la lipire.
+  pagină necitită + niciun conflict la lipire (antet / total). O valoare incertă raportată de model (o cifră nesigură) NU face
+  citirea parțială: rămâne semnalată separat pe ecran („valori incerte”, avertisment) — „parțial” înseamnă rânduri / pagini lipsă.
 - O pagină raportată necitită face citirea parțială, chiar dacă felia a spus altfel.
+- **Citirea întreagă** (≤ 3 pagini, sau PDF-ul care nu se poate tăia) primește aceleași reguli de bază (review r2): pagini necitite,
+  total tipărit lipsă sau total ≠ numărul rândurilor citite = parțial + mențiune, oricare ar fi steagul modelului.
 - Antetul (firmă, metodă, număr, dată, tronson): o valoare se păstrează doar dacă feliile care o tipăresc o dau identic; altfel
   rămâne goală + mențiune (omul alege).
 - Paginile necitite raportate de o felie se trec în numerotarea buletinului întreg.
