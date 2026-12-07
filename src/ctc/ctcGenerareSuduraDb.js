@@ -1,0 +1,165 @@
+// ════════════════════════════════════════════════════════════════
+// ctcGenerareSuduraDb.js — citirea datelor din ERP pentru „Tabel de execuție a sudurilor” / „Buletin VT” pe (carte, tronson) și atașarea ciornei pe poziție.
+// Clientul Supabase se primește ca argument (testabil cu un client fals). DOAR CITIRI pe Izometrie / arhiva NDT / CTC S9a; singura scriere = ciorna PDF
+// pe poziția cărții (bucket ctc-documente + rândul ctc_documente_carte, aceleași politici ca încărcarea manuală). Fără schemă nouă.
+//   * dreptul: fn_ctc_carte_drept(carte, true) — scrierea CTC pe carte (aceeași definiție ca restul cărții, L19); eroare = necunoscut, nu „nu” (L18);
+//   * sursele OBLIGATORII (sudurile + execuțiile cărții, RPC-urile S9a) → o eroare oprește generarea; cele OPȚIONALE (Izometria: serii / dimensiuni;
+//     arhiva NDT) → { stare: 'ok' | 'fara_drept' | 'eroare' }: necitit ≠ gol, rezumatul o spune;
+//   * L23: tabelele pe keyset (id) până la pagina goală, RPC-urile de listă pe pagini (keyset pe cheia completă), id-urile în .in() pe bucăți.
+// ════════════════════════════════════════════════════════════════
+import { paginareKeyset } from '../hrDeciziiUtil.js'
+import { bucatiChei } from './ctcRegistru.js'
+import { decizieCiorna, caleCiorna, numeCiorna, esteCiornaGenerata } from './ctcGenerareSudura.js'
+
+export const BUCKET_CTC = 'ctc-documente'
+const BUCATA = 100
+const mesaj = (e) => (e && (e.message || e.error_description)) || String(e)
+
+const toate = (sb, tabel, select, filtre) => paginareKeyset((ultim, n) => {
+  const q = filtre(sb.from(tabel).select(select)).order('id', { ascending: true }).limit(n)
+  return ultim == null ? q : q.gt('id', ultim)
+})
+async function toatePeIds(sb, tabel, select, coloana, ids, filtre = (q) => q) {
+  const rez = []
+  for (const buc of bucatiChei([...new Set(ids)], BUCATA)) rez.push(...await toate(sb, tabel, select, q => filtre(q.in(coloana, buc))))
+  return rez
+}
+// un RPC de listă paginat pe rânduri: keyset pe cheia completă (`chei`), parametrii cursorului în aceeași ordine, până la pagina GOALĂ
+const maiMare = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] > b[i] } return false }
+async function toatePaginile(sb, nume, args, chei, parametri, limita = 500) {
+  const rez = []
+  let dupa = null
+  for (;;) {
+    const cursor = Object.fromEntries(parametri.map((p, i) => [p, dupa ? dupa[i] : null]))
+    const r = await sb.rpc(nume, { ...args, ...cursor, p_limita: limita })
+    if (r.error) throw r.error
+    const pag = r.data || []
+    if (!pag.length) return rez
+    if (pag.length > limita) throw new Error(`${nume}: pagina are mai multe rânduri decât limita`)
+    rez.push(...pag)
+    const ultim = chei.map(k => pag[pag.length - 1][k])
+    if (ultim.some(v => v == null) || (dupa && !maiMare(ultim, dupa))) throw new Error(`${nume}: paginarea nu avansează`)
+    dupa = ultim
+  }
+}
+
+// Dreptul de a genera = scrierea CTC pe carte. true / false; eroare / alt răspuns → null (necunoscut: butonul rămâne oprit, cu mesaj).
+export async function dreptGenerare(sb, carteId) {
+  try {
+    const { data, error } = await sb.rpc('fn_ctc_carte_drept', { p_carte: carteId, p_scriere: true })
+    if (error) return null
+    return data === true ? true : data === false ? false : null
+  } catch (_) { return null }
+}
+
+export async function tronsoaneProiect(sb, proiectId) {
+  return toate(sb, 'executie_tronsoane', 'id, cod, proiect_id', q => q.eq('proiect_id', proiectId))
+}
+
+// sursa opțională: rpc de drept → true (citește) / false (fara_drept) / eroare
+async function sursaOptionala(sb, rpc, args, citeste) {
+  let d
+  try { d = await sb.rpc(rpc, args) } catch (e) { return { stare: 'eroare', mesaj: mesaj(e) } }
+  if (d.error) return { stare: 'eroare', mesaj: mesaj(d.error) }
+  if (d.data === false) return { stare: 'fara_drept' }
+  if (d.data !== true) return { stare: 'eroare', mesaj: 'răspuns neașteptat la verificarea dreptului' }
+  try { return { stare: 'ok', ...(await citeste()) } } catch (e) { return { stare: 'eroare', mesaj: mesaj(e) } }
+}
+
+/**
+ * Fotografia datelor ERP ale unui tronson, citită O DATĂ (documentul generat = exact ce s-a arătat în rezumat).
+ * @returns {Promise<object>} { citit_la, tronson, suduri, executii, verificare, sudori, poansoane, proceduri, izo, ndt } — aruncă pe sursele obligatorii
+ */
+export async function citesteFotografie(sb, { carte, tronson, acum = Date.now() }) {
+  if (!carte?.id || carte.proiect_id == null) throw new Error('Cartea nu are proiect în Execuție: sudurile nu se pot citi.')
+  if (!tronson?.id) throw new Error('Alege tronsonul din Execuție.')
+  if (tronson.proiect_id != null && tronson.proiect_id !== carte.proiect_id) throw new Error('Tronsonul ales nu e al proiectului cărții.')
+  const proiect = carte.proiect_id
+  // sudurile (inclusiv anulate, numărate în rezumat) + execuțiile + verificarea (titularii) — prin RPC-urile S9a (dreptul CTC + accesul pe proiect)
+  const [suduri, executii, verificare] = await Promise.all([
+    toatePaginile(sb, 'fn_ctc_sudori_propune', { p_carte: carte.id, p_tronson: tronson.id }, ['sudura_id'], ['p_dupa']),
+    toate(sb, 'ctc_sudura_executii', 'id, sudura_id, proiect_id, tronson_id, remediere, data_executie, procedura_id, grosime_ctc_mm, diametru_ctc_mm, stare',
+      q => q.eq('proiect_id', proiect).eq('tronson_id', tronson.id).eq('stare', 'activa')),
+    toatePaginile(sb, 'fn_ctc_sudori_verificare', { p_carte: carte.id, p_tronson: tronson.id }, ['executie_id', 'cheie_sudor'], ['p_dupa', 'p_dupa_sudor']),
+  ])
+  for (const s of suduri) if (s.tronson_id !== tronson.id) throw new Error(`sudura ${s.sudura_id} nu e pe tronsonul ales`)
+  for (const e of executii) if (e.tronson_id !== tronson.id || e.proiect_id !== proiect) throw new Error(`execuția ${e.id} nu e pe tronsonul ales`)
+  const sudori = await toatePeIds(sb, 'ctc_sudura_sudori', 'id, executie_id, poanson_id, stare', 'executie_id', executii.map(e => e.id), q => q.eq('stare', 'activa'))
+  const idPoans = sudori.map(s => s.poanson_id).filter(x => x != null)
+  const idProc = executii.map(e => e.procedura_id).filter(x => x != null)
+  const [poansoane, proceduri] = await Promise.all([
+    toatePeIds(sb, 'ctc_poansoane', 'id, cod', 'id', idPoans),
+    toatePeIds(sb, 'ctc_proceduri_sudare', 'id, tip, numar, revizie, stare', 'id', idProc),
+  ])
+  const idSuduri = suduri.map(s => s.sudura_id)
+  // Izometria (doar citire, cu dreptul ei: fn_izo_citire): seria țevii din schemă, țeava legată (dimensiunea), capetele sudurilor de teren
+  const izo = await sursaOptionala(sb, 'fn_izo_citire', { p_proiect: proiect }, async () => {
+    const dosar = await toatePeIds(sb, 'izo_dosar_suduri', 'id, sudura_id, remediere, serie_teava, legatura, teava_id', 'sudura_id', idSuduri)
+    const capete = await toatePeIds(sb, 'izo_suduri_capete', 'id, sudura_id, parte, bucata_id, activ', 'sudura_id', idSuduri, q => q.eq('activ', true))
+    const idTevi = dosar.map(d => d.teava_id).filter(x => x != null), idBuc = capete.map(c => c.bucata_id).filter(x => x != null)
+    const [tevi, bucati] = await Promise.all([
+      toatePeIds(sb, 'executie_tevi', 'id, serie_unica, dimensiune', 'id', idTevi),
+      toatePeIds(sb, 'magazie_bucati', 'id, serie', 'id', idBuc),
+    ])
+    // o țeavă / bucată referită care nu vine înapoi (ștearsă sau ascunsă de drepturi) se numără — nu se ia drept „fără date” în tăcere (L12)
+    const negasite = new Set(idTevi.filter(id => !tevi.some(t => t.id === id))).size + new Set(idBuc.filter(id => !bucati.some(b => b.id === id))).size
+    return { dosar, capete, tevi, bucati, negasite }
+  })
+  // arhiva NDT (doar citire, dreptul ei: fn_sud_drept citire): buletinele CONFIRMATE ale tronsonului + rândurile lor
+  const ndt = await sursaOptionala(sb, 'fn_sud_drept', { p_proiect: proiect, p_nivel: 'citire' }, async () => {
+    const buletine = await toate(sb, 'sud_buletine', 'id, proiect_id, tronson_id, metoda, numar, data_buletin, stare',
+      q => q.eq('proiect_id', proiect).eq('tronson_id', tronson.id).eq('stare', 'confirmat'))
+    for (const b of buletine) if (b.tronson_id !== tronson.id || b.stare !== 'confirmat') throw new Error(`buletinul ${b.id} nu e confirmat pe tronsonul ales`)
+    const randuri = await toatePeIds(sb, 'sud_buletin_randuri', 'id, buletin_id, stare_cod, tronson_nr, nr, sufix, refacuta, remediere, rezultat, data_inspectie',
+      'buletin_id', buletine.map(b => b.id))
+    return { buletine, randuri }
+  })
+  return { citit_la: acum, tronson, suduri, executii, verificare, sudori, poansoane, proceduri, izo, ndt }
+}
+
+/**
+ * Atașează PDF-ul generat pe poziție ca CIORNĂ (status „incarcat”, fișier CIORNA_…, în carte-<id>/generat/): nu „verificat”.
+ * Ordinea (L02 / L05): 1) încărcarea fișierului NOU (cale unică, fără upsert); 2) rândul poziției se schimbă cu CAS pe starea CITITĂ (status + calea fișierului:
+ * 0 rânduri = altă sesiune a schimbat poziția → fișierul nou se scoate, nimic nu s-a schimbat); 3) DOAR după rândul confirmat se scoate ciorna veche
+ * (doar ea: o ciornă generată, niciodată un document încărcat de om). Rezultat necunoscut la pasul 2 (rețea / 5xx) = nu se șterge nimic (`necunoscut`).
+ * @returns {Promise<{row, inlocuit:boolean, avertisment?:string}>}
+ */
+export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, nrPagini, profileId, unic, acum = new Date() }) {
+  const dec = decizieCiorna(doc, carteId)
+  if (!dec.permis) throw new Error(dec.motiv)
+  const cale = caleCiorna(carteId, doc.id, tip, unic)
+  const up = await sb.storage.from(BUCKET_CTC).upload(cale, blob, { contentType: 'application/pdf', upsert: false })
+  if (up.error) throw new Error('Încărcarea ciornei: ' + mesaj(up.error))
+  let q = sb.from('ctc_documente_carte').update({
+    sursa: 'upload', fisier_bucket: BUCKET_CTC, fisier_path: cale, fisier_nume: numeCiorna(tip, tronsonCod), fisier_size_bytes: blob.size ?? null,
+    cfd_id: null, nr_pagini: Number.isInteger(nrPagini) && nrPagini > 0 ? nrPagini : null,
+    status: 'incarcat', verificat_de: null, verificat_la: null, uploadat_de: profileId || null, uploadat_la: acum.toISOString(),
+  }).eq('id', doc.id).eq('carte_id', carteId).eq('sursa', 'upload').eq('status', doc.status)
+  q = doc.fisier_path ? q.eq('fisier_path', doc.fisier_path) : q.is('fisier_path', null)
+  let res
+  try { res = await q.select() } catch (e) { res = { error: { message: mesaj(e) } } }
+  if (res.error) {
+    const st = Number(res.error.status)
+    const cert = (Number.isInteger(st) && st >= 400 && st < 500) || /^(?:22|23|42|P0|PGRST)/.test(String(res.error.code || ''))
+    if (cert) {
+      await sb.storage.from(BUCKET_CTC).remove([cale]).catch(() => {})
+      throw new Error('Salvarea poziției a fost refuzată: ' + mesaj(res.error))
+    }
+    const e = new Error(`Rezultatul salvării nu se cunoaște (${mesaj(res.error)}): reîncarcă cartea și verifică poziția înainte de a regenera.`)
+    e.necunoscut = true
+    throw e
+  }
+  const rows = Array.isArray(res.data) ? res.data : []
+  if (rows.length !== 1) {
+    await sb.storage.from(BUCKET_CTC).remove([cale]).catch(() => {})
+    const e = new Error('Poziția s-a schimbat între timp (alt utilizator / altă fereastră): nu s-a scris nimic. Reîncarcă cartea.')
+    e.conflict = true
+    throw e
+  }
+  let avertisment
+  if (dec.inlocuieste && esteCiornaGenerata(doc, carteId) && doc.fisier_path !== cale) {
+    const r = await sb.storage.from(BUCKET_CTC).remove([doc.fisier_path]).catch(err => ({ error: err }))
+    if (r?.error) avertisment = 'Ciorna nouă e pe poziție, dar fișierul ciornei vechi n-a putut fi șters din arhivă.'
+  }
+  return { row: rows[0], inlocuit: !!dec.inlocuieste, avertisment }
+}

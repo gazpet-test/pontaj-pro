@@ -1,0 +1,267 @@
+// ════════════════════════════════════════════════════════════════
+// ctcGenerareSudura.js — logica PURĂ a generatoarelor „Tabel de execuție a sudurilor” și „Buletin de examinare vizuală (VT)” din ERP, pe tronson
+// (decizia owner-ului 07.12.2026: ce lipsește din carte se generează din ERP FĂRĂ semnături; documentul iese cu rubricile goale și se semnează pe hârtie).
+// Fără React și fără Supabase: testată cu vitest (ctcGenerareSudura.test.js). Citirea = ctcGenerareSuduraDb.js, PDF-ul = ctcGenerareSuduraPdf.js.
+//   * nimic inventat (L18): o valoare pe care ERP nu o are rămâne celulă GOALĂ; o sursă care nu s-a putut citi (fără drept / eroare) se spune ca „necitit”,
+//     nu ca „lipsă” — rezumatul lipsurilor le deosebește și se arată în ecran ÎNAINTE de generare;
+//   * nimic nu dispare tăcut (L12): sudurile anulate, rândurile NDT fără sudură în ERP și cele cu cod necitit se numără în rezumat;
+//   * starea NDT pe sudură = starePeSudura din src/lib/izoNdt.js (aceeași definiție ca Izometria, L19), numărul tronsonului = tronsonNrDinCod (regula serverului);
+//   * datele se afișează cu dataRo (text ISO, fără new Date('AAAA-LL-ZZ'), L17).
+// ════════════════════════════════════════════════════════════════
+import { starePeSudura, dataRo, afisareCodSudura } from '../lib/izoNdt.js'
+import { cheieSudura } from '../lib/izoSudura.js'
+import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
+import { esteProba } from './ctcUtil.js'
+
+export const TIPURI_GENERARE = {
+  tabel_sudura: { titlu: 'Tabel de execuție a sudurilor', fisier: 'Tabel_executie_suduri' },
+  buletin_vt: { titlu: 'Buletin de examinare vizuală a sudurilor', fisier: 'Buletin_examinare_vizuala' },
+}
+export const PREFIX_CIORNA = 'CIORNA_'
+export const DIR_GENERAT = 'generat'
+
+const txt = (v) => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
+const areText = (v) => /\S/.test(txt(v))
+// fără diacritice, litere mici, spațiu simplu (pentru recunoașterea pozițiilor după denumire)
+export const normalizeazaDenumire = (s) => txt(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+// ── 1. ce poziție din carte se poate genera ──
+// Tipul se recunoaște din DENUMIREA poziției (template-urile vechi nu au un cod de tip): „Tabel … sudur…” / „Buletin … vizual…” sau „Buletin … VT”.
+// Doar pe pozițiile unui TRONSON (nu generale, nu probe de presiune): documentul e pe tronson.
+const RE_TABEL = /\btabel(?:ul)?\b.*\bsudur/
+const RE_BULETIN_VT = /\bbuletin(?:ul)?\b.*(?:\bvizual|\bvt\b)/
+// un tabel / centralizator al buletinelor NDT NU e tabelul de execuție
+const RE_NDT = /\b(?:ndt|nedistructiv\w*|radiograf\w*|ultrason\w*|pa-?ut|centralizator)\b/
+export function tipGenerare(doc) {
+  if (!doc || !areText(doc.tronson) || esteProba(doc.tronson)) return null
+  const n = normalizeazaDenumire(doc.denumire_document)
+  if (RE_BULETIN_VT.test(n)) return 'buletin_vt'
+  if (RE_TABEL.test(n) && !RE_NDT.test(n)) return 'tabel_sudura'
+  return null
+}
+
+// ── 2. tronsonul din Execuție pentru eticheta poziției ──
+// Propunere, NU decizie: cod identic (fără majuscule / spații de capăt) sau același număr de tronson („T3”, „TR 3”, „Tronson 3”) pe EXACT un tronson
+// al proiectului. Altfel null (utilizatorul alege din listă). Ecranul arată mereu tronsonul ales și îl tipărește în antet.
+const nrDinEticheta = (e) => {
+  const s = normalizeazaDenumire(e)
+  const m = s.match(/^tronson(?:ul)?\s*(?:nr\.?\s*)?([0-9]{1,3})(?:\s|$)/)
+  return m ? Number(m[1]) : tronsonNrDinCod(e)
+}
+export function propuneTronson(eticheta, tronsoane) {
+  const lista = Array.isArray(tronsoane) ? tronsoane : []
+  const e = txt(eticheta).toUpperCase()
+  if (!e) return { tronson: null, motiv: 'poziția nu are tronson' }
+  const exact = lista.filter(t => txt(t.cod).toUpperCase() === e)
+  if (exact.length === 1) return { tronson: exact[0], motiv: 'cod identic' }
+  if (exact.length > 1) return { tronson: null, motiv: 'mai multe tronsoane cu același cod' }
+  const n = nrDinEticheta(eticheta)
+  if (n == null) return { tronson: null, motiv: 'eticheta nu are număr de tronson' }
+  const dupaNr = lista.filter(t => tronsonNrDinCod(t.cod) === n)
+  if (dupaNr.length === 1) return { tronson: dupaNr[0], motiv: 'același număr de tronson' }
+  return { tronson: null, motiv: dupaNr.length ? 'mai multe tronsoane cu același număr' : 'niciun tronson cu acest număr în proiect' }
+}
+
+// ── 3. ciorna pe poziție: când se poate scrie și ce înlocuiește ──
+export const esteCiornaGenerata = (doc, carteId) => !!doc && doc.sursa === 'upload' && doc.fisier_bucket === 'ctc-documente' && doc.referinta_id == null
+  && typeof doc.fisier_path === 'string' && doc.fisier_path.startsWith(`carte-${carteId}/${DIR_GENERAT}/${doc.id}_`)
+// { permis, inlocuieste, motiv }. Doar pe sursa veche „upload” (pozițiile legate de registru / buletine / probe nu se ating), doar fără fișier sau peste
+// propria ciornă generată; un document încărcat de om sau o poziție verificată / N/A nu se înlocuiesc (se scoate întâi, explicit, din ecran).
+export function decizieCiorna(doc, carteId) {
+  if (!doc) return { permis: false, motiv: 'Poziția nu mai există.' }
+  if (doc.status === 'na') return { permis: false, motiv: 'Poziția e marcată „N/A”: reactiveaz-o întâi.' }
+  if (doc.status === 'verificat') return { permis: false, motiv: 'Poziția e marcată „verificat”: scoate întâi bifa de verificare.' }
+  if (doc.sursa !== 'upload' || doc.referinta_id != null) return { permis: false, motiv: 'Poziția e legată de un document din alt registru (buletin / probă / registru): nu se înlocuiește cu o ciornă.' }
+  if (!doc.fisier_path) return doc.status === 'lipsa' ? { permis: true, inlocuieste: false } : { permis: false, motiv: 'Starea poziției nu se potrivește cu fișierul (reîncarcă pagina).' }
+  if (esteCiornaGenerata(doc, carteId) && doc.status === 'incarcat') return { permis: true, inlocuieste: true }
+  return { permis: false, motiv: 'Poziția are deja un document încărcat (nu e o ciornă generată din ERP). Scoate-l întâi dacă vrei ciorna.' }
+}
+export function caleCiorna(carteId, docId, tip, unic) {
+  return `carte-${carteId}/${DIR_GENERAT}/${docId}_${tip}_${unic}.pdf`
+}
+export function numeCiorna(tip, tronsonCod) {
+  const slug = txt(tronsonCod).normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'tronson'
+  return `${PREFIX_CIORNA}${TIPURI_GENERARE[tip].fisier}_${slug}.pdf`
+}
+
+// ── 4. valorile, pentru afișare ──
+const numarRo = (v) => {
+  if (v === null || v === undefined || v === '') return null
+  if (typeof v === 'number') return Number.isFinite(v) ? v.toLocaleString('ro-RO', { maximumFractionDigits: 2, useGrouping: false }) : null
+  return /^[0-9]+(?:\.[0-9]+)?$/.test(String(v)) ? String(v).replace('.', ',') : null   // numeric venit ca text din PostgREST: aceeași valoare, virgulă RO
+}
+const ETICHETA_REZULTAT = { acceptat: 'acceptat', respins_fara_refacere: 'respins' }
+export const etichetaExecutie = (rem) => (Number(rem) === 0 ? 'inițială' : Number(rem) === 1 ? 'R' : `R${rem}`)
+const etichetaBuletin = (v) => [txt(v?.numar), dataRo(v?._dataBuletin)].filter(Boolean).join('/')
+// starea unei metode pe sudură → text de document; conflictul (date / rezultate contradictorii în arhivă) NU se rezolvă aici: „de verificat”
+function textMetoda(m, s) {
+  if (!s || s.stare === 'lipsa') return null
+  if (s.stare === 'conflict' || !s.valabil) return `${m}: de verificat în arhiva NDT`
+  const b = etichetaBuletin(s.valabil)
+  return `${m}${b ? ' ' + b : ''}: ${ETICHETA_REZULTAT[s.stare] || s.stare}`
+}
+const ordineSudura = (a, b) => (a.nr - b.nr) || (txt(a.sufix) < txt(b.sufix) ? -1 : txt(a.sufix) > txt(b.sufix) ? 1 : 0) || (a.sudura_id - b.sudura_id)
+
+// ── 5. starea NDT a tronsonului (buletinele CONFIRMATE + rândurile lor), cu remedierea păstrată ──
+// Același filtru ca randuriPentruStare (Izometrie), dar cu coloana `remediere` (20270120a) transmisă la starePeSudura (istoricul pe remedieri).
+export function ndtPeTronson(buletine, randuri, tronsonNr) {
+  const peId = new Map((buletine || []).filter(b => b?.stare === 'confirmat').map(b => [String(b.id), b]))
+  const intrari = [], necitite = [], altTronson = []
+  for (const r of randuri || []) {
+    const b = peId.get(String(r?.buletin_id))
+    if (!b) continue   // rândul unui buletin neconfirmat / din altă listă: nu intră (citirea cere doar confirmatele)
+    if (r.stare_cod !== 'ok' || !Number.isInteger(r.tronson_nr) || !Number.isInteger(r.nr)) { necitite.push(r); continue }
+    if (tronsonNr != null && r.tronson_nr !== tronsonNr) { altTronson.push(r); continue }
+    intrari.push({ tronson: r.tronson_nr, nr: r.nr, sufix: r.sufix || '', refacuta: r.refacuta === true, remediere: r.remediere,
+      metoda: b.metoda, numar: b.numar, data_buletin: b.data_buletin, data_inspectie: r.data_inspectie, rezultat: r.rezultat, buletin_id: b.id, buletin_stare: b.stare })
+  }
+  const stare = starePeSudura(intrari, { metode: [] })
+  return { stare, necitite, altTronson, ignorate: stare.ignorate }
+}
+
+// ── 6. fotografia → rândurile documentelor + lipsurile ──
+// f = { tronson: {id, cod}, suduri (fn_ctc_sudori_propune), executii (ctc_sudura_executii active), verificare (fn_ctc_sudori_verificare), sudori
+//       (ctc_sudura_sudori active), poansoane, proceduri, izo: { stare, mesaj, dosar, tevi, capete, bucati }, ndt: { stare, mesaj, buletine, randuri } }
+// stare a surselor opționale: 'ok' | 'fara_drept' | 'eroare' (necitit ≠ gol)
+const MOTIV_SURSA = { fara_drept: 'contul nu are drept de citire', eroare: 'citirea a eșuat' }
+const necititDin = (sursa, ce) => (sursa?.stare === 'ok' ? null : `${ce}: ${MOTIV_SURSA[sursa?.stare] || 'necitit'}${sursa?.mesaj ? ` (${sursa.mesaj})` : ''}`)
+
+export function construiesteRanduri(f) {
+  const tn = tronsonNrDinCod(f?.tronson?.cod)
+  const toate = (f?.suduri || []).filter(s => s.tronson_id === f?.tronson?.id)
+  const anulate = toate.filter(s => s.stare_sudura === 'anulata').length
+  const suduri = toate.filter(s => s.stare_sudura !== 'anulata').sort(ordineSudura)
+  const peSudura = (lista, cheie = 'sudura_id') => { const m = new Map(); for (const x of lista || []) { const k = x[cheie]; if (!m.has(k)) m.set(k, []); m.get(k).push(x) } return m }
+  const executii = peSudura((f?.executii || []).filter(e => e.stare === 'activa'))
+  const verificare = peSudura(f?.verificare || [], 'executie_id')
+  const sudoriEx = peSudura((f?.sudori || []).filter(s => s.stare === 'activa'), 'executie_id')
+  const poansoane = new Map((f?.poansoane || []).map(p => [p.id, p]))
+  const proceduri = new Map((f?.proceduri || []).map(p => [p.id, p]))
+  const izoOk = f?.izo?.stare === 'ok', ndtOk = f?.ndt?.stare === 'ok'
+  const dosar = izoOk ? new Map((f.izo.dosar || []).map(d => [d.sudura_id, d])) : new Map()
+  const tevi = izoOk ? new Map((f.izo.tevi || []).map(t => [t.id, t])) : new Map()
+  const capete = izoOk ? peSudura((f.izo.capete || []).filter(c => c.activ !== false)) : new Map()
+  const bucati = izoOk ? new Map((f.izo.bucati || []).map(b => [b.id, b])) : new Map()
+  const ndt = ndtOk && tn != null ? ndtPeTronson(f.ndt.buletine, f.ndt.randuri, tn) : null
+  const folositeNdt = new Set()
+
+  const randuri = suduri.map(s => {
+    const cheie = tn != null ? cheieSudura({ tronson: tn, nr: s.nr, sufix: s.sufix || '' }) : null
+    const exs = (executii.get(s.sudura_id) || []).slice().sort((a, b) => a.remediere - b.remediere)
+    const e0 = exs.find(e => e.remediere === 0) || null
+    const d = dosar.get(s.sudura_id) || null
+    // indicativul: cel din ERP (cheia canonică a tronsonului), altfel numărul sudurii cu tronsonul (fără număr de tronson în cod)
+    const indicativ = cheie ? afisareCodSudura(cheie) : `${txt(f?.tronson?.cod)} S${s.nr}${s.sufix || ''}`
+    // seriile țevilor: sudura de teren = capetele amonte / aval (registrul bucăților); sudura din dosar = seria țevii din rândul schemei
+    let serii = null
+    const cs = (capete.get(s.sudura_id) || []).slice().sort((a, b) => (a.parte === 'amonte' ? -1 : 1) - (b.parte === 'amonte' ? -1 : 1))
+    if (cs.length) {
+      const parti = cs.map(c => bucati.get(c.bucata_id)?.serie).filter(areText).map(txt)
+      serii = parti.length ? parti.join(' / ') : null
+    } else if (d && areText(d.serie_teava)) serii = txt(d.serie_teava)
+    // dimensiunea: corectura CTC pe execuția inițială (Ø / grosime), altfel textul „dimensiune” al țevii legate din pachetul de lansare (neschimbat)
+    let dimensiune = null
+    const dia = numarRo(e0?.diametru_ctc_mm), gr = numarRo(e0?.grosime_ctc_mm)
+    if (dia || gr) dimensiune = [dia ? `Ø${dia}` : null, gr ? `g ${gr}` : null].filter(Boolean).join(' × ') + ' mm'
+    else if (d?.teava_id != null && areText(tevi.get(d.teava_id)?.dimensiune)) dimensiune = txt(tevi.get(d.teava_id).dimensiune)
+    // data execuției inițiale: CTC, altfel data din Izometrie (teren); dosarul nu are dată
+    const dataIsoExec = e0?.data_executie || s.data_sudura || null
+    const data = dataRo(dataIsoExec)
+    // sudorii confirmați pe execuția inițială (titularul întors de verificare) + poansoanele lor din registru; altfel celula de poanson din schemă
+    const vs = e0 ? (verificare.get(e0.id) || []).filter(v => v.sudor_id != null && areText(v.titular)) : []
+    const sudori = vs.length ? [...new Set(vs.map(v => txt(v.titular)))].join('; ') : null
+    const coduri = e0 ? (sudoriEx.get(e0.id) || []).map(x => poansoane.get(x.poanson_id)?.cod).filter(areText) : []
+    const poanson = coduri.length ? [...new Set(coduri)].join(', ') : (areText(s.poanson_brut) ? txt(s.poanson_brut) : null)
+    const p = e0?.procedura_id != null ? proceduri.get(e0.procedura_id) : null
+    const wps = p ? `${txt(p.tip).toUpperCase()} ${txt(p.numar)}${areText(p.revizie) ? ' rev. ' + txt(p.revizie) : ''}` : null
+    // NDT pe metode (fără VT) + VT separat
+    let ndtText = null, vt = null, vtStare = null, remNdt = []
+    if (ndt && cheie) {
+      const st = ndt.stare.suduri[cheie]
+      if (st) {
+        folositeNdt.add(cheie)
+        const m = Object.keys(st.metode).filter(x => x !== 'VT').sort()
+        ndtText = m.map(x => textMetoda(x, st.metode[x])).filter(Boolean).join('; ') || null
+        const sv = st.metode.VT
+        if (sv && sv.stare !== 'lipsa') { vtStare = sv.stare; vt = sv.stare === 'conflict' || !sv.valabil ? null : { rezultat: ETICHETA_REZULTAT[sv.stare] || sv.stare, buletin: etichetaBuletin(sv.valabil) } }
+        for (const x of Object.values(st.metode)) for (const r of x.istoric || []) if (r._remediere > 0) remNdt.push(r._remediere)
+      }
+    }
+    // remedierile: execuțiile CTC (cu data lor), remedierea din indicativul schemei (dosar), remedierile din buletinele NDT — doar ce e în ERP
+    const rem = new Map()
+    for (const e of exs) if (e.remediere > 0) rem.set(e.remediere, dataRo(e.data_executie))
+    if (d && Number(d.remediere) > 0 && !rem.has(Number(d.remediere))) rem.set(Number(d.remediere), null)
+    for (const r of remNdt) if (!rem.has(r)) rem.set(r, null)
+    const remedieri = rem.size ? [...rem.entries()].sort((a, b) => a[0] - b[0]).map(([r, dt]) => etichetaExecutie(r) + (dt ? ` (${dt})` : '')).join(', ') : null
+    return { sudura_id: s.sudura_id, nr: s.nr, sufix: s.sufix || '', indicativ, serii, dimensiune, data, sudori, poanson, wps, ndt: ndtText, vt, vtStare, remedieri,
+      areExecutie: !!e0 }
+  })
+  // rândurile NDT ale tronsonului care nu au sudura în ERP (cheie fără sudură vie): numărate, nu ascunse
+  const ndtFaraSudura = ndt ? Object.keys(ndt.stare.suduri).filter(k => !folositeNdt.has(k)).length : 0
+  return {
+    randuri, anulate, tronsonNr: tn,
+    izo: f?.izo?.stare || 'necitit', ndtStare: ndt ? 'ok' : (ndtOk ? 'fara_tronson_nr' : f?.ndt?.stare || 'necitit'),
+    ndtNecitite: ndt ? ndt.necitite.length : 0, ndtAltTronson: ndt ? ndt.altTronson.length : 0, ndtIgnorate: ndt ? ndt.ignorate.length : 0, ndtFaraSudura,
+    izoNegasite: izoOk ? (Number(f.izo.negasite) || 0) : 0,
+  }
+}
+
+// Coloanele fiecărui document (cheia din rând + eticheta). Rezumatul lipsurilor se face pe EXACT aceste coloane.
+export const COLOANE = {
+  tabel_sudura: [
+    ['serii', 'Serii țevi'], ['dimensiune', 'Diametru / grosime'], ['data', 'Data execuției'], ['sudori', 'Sudor'], ['poanson', 'Poanson'],
+    ['wps', 'Procedura WPS'], ['ndt', 'Rezultat NDT / buletin'],
+  ],
+  buletin_vt: [['data', 'Data execuției'], ['vt', 'Rezultat VT']],
+}
+// sursa fiecărei coloane: dacă sursa n-a fost citită, celulele goale sunt „necitite”, nu „lipsă în ERP”
+const SURSA_COLOANA = { serii: 'izo', dimensiune: 'izo', ndt: 'ndt', vt: 'ndt' }
+
+// Rezumatul lipsurilor pe tronson, afișat în ecran înainte de generare: pe fiecare coloană câte celule rămân goale și de ce.
+export function rezumatLipsuri(tip, rez, f) {
+  const total = rez.randuri.length
+  const coloane = COLOANE[tip].map(([k, eticheta]) => {
+    const goale = rez.randuri.filter(r => r[k] == null).length
+    const s = SURSA_COLOANA[k]
+    let motiv = null
+    if (s === 'izo' && rez.izo !== 'ok') motiv = necititDin(f?.izo, 'Izometria (serii, dimensiuni)')
+    if (s === 'ndt' && rez.ndtStare !== 'ok') {
+      motiv = rez.ndtStare === 'fara_tronson_nr'
+        ? `Arhiva NDT: numărul tronsonului nu se poate deduce din codul „${txt(f?.tronson?.cod)}” (buletinele nu se pot lega de suduri)`
+        : necititDin(f?.ndt, 'Arhiva NDT')
+    }
+    return { cheie: k, eticheta, goale, total, necitit: !!motiv && goale > 0, motiv }
+  })
+  const note = []
+  if (rez.anulate) note.push(`${rez.anulate} suduri anulate în Izometrie nu intră în document.`)
+  if (rez.ndtFaraSudura) note.push(`${rez.ndtFaraSudura} suduri din buletinele NDT ale tronsonului nu există în ERP (nu apar în document).`)
+  if (rez.ndtNecitite) note.push(`${rez.ndtNecitite} rânduri din buletinele NDT au codul sudurii necitit.`)
+  if (rez.ndtAltTronson) note.push(`${rez.ndtAltTronson} rânduri din buletinele NDT ale tronsonului sunt pe alt tronson.`)
+  if (rez.ndtIgnorate) note.push(`${rez.ndtIgnorate} rânduri NDT nu s-au putut evalua.`)
+  if (rez.izoNegasite) note.push(`${rez.izoNegasite} țevi / bucăți legate de suduri nu s-au găsit (șterse sau fără drept de citire): seria / dimensiunea lor rămâne goală.`)
+  const conflicteVt = rez.randuri.filter(r => r.vtStare === 'conflict').length
+  if (tip === 'buletin_vt' && conflicteVt) note.push(`${conflicteVt} suduri au rezultate VT contradictorii în arhivă: rubrica rămâne goală, de completat de CTC.`)
+  const faraExecutie = rez.randuri.filter(r => !r.areExecutie).length
+  if (tip === 'tabel_sudura' && faraExecutie) note.push(`${faraExecutie} suduri nu au execuția înregistrată în CTC (data, sudorul și procedura vin doar din Izometrie, dacă există).`)
+  return { total, coloane, note, gol: total === 0 }
+}
+
+// ── 7. antetul documentelor (din cartea CTC + tronsonul ales) ──
+export function antetDocument(carte, tronson) {
+  const dataContract = carte?.data_contract ? dataRo(String(carte.data_contract).slice(0, 10)) : null
+  const contract = areText(carte?.numar_contract) ? txt(carte.numar_contract) + (dataContract ? ` / ${dataContract}` : '') : null
+  return {
+    beneficiar: areText(carte?.beneficiar_nume) ? txt(carte.beneficiar_nume) : null,
+    obiectiv: areText(carte?.denumire_obiectiv) ? txt(carte.denumire_obiectiv) : null,
+    contract,
+    amplasament: [carte?.localitate, carte?.judet].filter(areText).map(txt).join(', ') || null,
+    tronson: txt(tronson?.cod) || null,
+  }
+}
+
+// Data situației (ziua citirii), în Europe/Bucharest — nu UTC (L17)
+export function dataSituatie(ms) {
+  const p = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', year: 'numeric' }).formatToParts(new Date(ms))
+  const g = (t) => p.find(x => x.type === t)?.value
+  return `${g('day')}.${g('month')}.${g('year')}`
+}

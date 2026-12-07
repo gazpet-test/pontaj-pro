@@ -19,6 +19,10 @@ import {
 import { genereazaBorderouPdf, construiesteZip, descarcaBlob } from './ctcExport.js'
 import CtcPaginiCarte from './CtcPaginiCarte.jsx'   // TKT-2026-0399: pagini din cartea scanată
 import { formatIntervale } from './ctcPagini.js'
+// tabelul de execuție a sudurilor / buletinul VT generate din ERP, ca ciornă fără semnături (decizia owner-ului 07.12.2026)
+import CtcGenerareSudura from './CtcGenerareSudura.jsx'
+import { tipGenerare, esteCiornaGenerata } from './ctcGenerareSudura.js'
+import { dreptGenerare } from './ctcGenerareSuduraDb.js'
 
 const FILTRE = [
   ['toate', 'Toate'], ['lipsa', 'Lipsă'], ['incarcat', 'Încărcate'], ['verificat', 'Verificate'], ['na', 'N/A'], ['oblig', 'Obligatorii lipsă'],
@@ -128,7 +132,7 @@ function DetaliiModal({ doc, onClose, onSalveaza }) {
   )
 }
 
-function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVerificat, onPagini, onDetalii, onArhiva, onDinCarte, onScoate, onDuplica, onSterge }) {
+function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVerificat, onPagini, onDetalii, onArhiva, onDinCarte, onScoate, onDuplica, onSterge, onGenereaza, ciorna }) {
   const st = STATUS_DOC_UI[d.status] || STATUS_DOC_UI.lipsa
   const areFisier = !!d.fisier_path
   const inputRef = useRef(null)
@@ -148,6 +152,7 @@ function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVeri
           </button>
         ) : <span style={{ color: G.dim }}>—</span>}
         {areFisier && <div style={{ color: G.dim, fontSize: 10.5 }}>{[fmtMb(d.fisier_size_bytes), fmtData(d.uploadat_la)].filter(Boolean).join(' · ')}{d.verificat_la ? ' · ✓ ' + fmtData(d.verificat_la) : ''}</div>}
+        {ciorna && <div style={{ color: G.yellow, fontSize: 10.5 }} title="Generat din datele ERP, fără semnături: se tipărește și se semnează pe hârtie, apoi se încarcă exemplarul semnat">📝 ciornă din ERP, nesemnată</div>}
       </div>
       <div>
         {areFisier
@@ -165,6 +170,7 @@ function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVeri
                 <button onClick={() => inputRef.current?.click()} style={btnMic(G.ctc)} title="Încarcă PDF (imaginile se convertesc în PDF)">⬆ {areFisier ? 'Înlocuiește' : 'Încarcă'}</button>
                 <button onClick={() => onArhiva(d)} style={btnMic(G.blue)} title="Atașează din arhiva comenzilor furnizor">📎 Arhivă</button>
                 <button onClick={() => onDinCarte(d)} style={btnMic(G.ctc)} title="Alege paginile acestei poziții din PDF-ul scanat al cărții">✂ Pagini</button>
+                {onGenereaza && <button onClick={() => onGenereaza(d)} style={btnMic(G.orange)} title="Generează documentul din datele ERP ale tronsonului (ciornă, fără semnături)">⚙ Din ERP</button>}
               </>
             )}
             {(d.status === 'incarcat' || d.status === 'verificat') && (
@@ -236,6 +242,13 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     setPozTemplate(poz); setTemplateEroare(pozEroare)
   }, [carteId])   // showToast stabil; nu în deps
   useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
+  // „⚙ Din ERP” doar pentru cine poate scrie în cartea CTC (fn_ctc_carte_drept(carte, true)); null = necunoscut → butonul nu apare (L18: nu „da” din eroare)
+  const [poateGenera, setPoateGenera] = useState(null)
+  useEffect(() => {
+    let viu = true
+    dreptGenerare(supabase, carteId).then(d => { if (viu) setPoateGenera(d) })
+    return () => { viu = false }
+  }, [carteId])
 
   const inlocuieste = (row) => setDocs(prev => prev.map(d => (d.id === row.id ? row : d)))
   const cuBusy = async (id, fn) => {
@@ -486,6 +499,8 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
                       muta={reordonareOk ? { sus: idx > 0, jos: idx < g.docs.length - 1 } : null} onMuta={(x, dir) => muta(x, dir, g.docs)} onDeschide={deschide} onStatus={seteazaStatus} onVerificat={verificat}
                       onPagini={pagini} onDetalii={(x) => setModal({ tip: 'detalii', doc: x })} onArhiva={(x) => setModal({ tip: 'arhiva', doc: x })}
                       onDinCarte={(x) => setModal({ tip: 'pagini', doc: x })}
+                      onGenereaza={poateGenera === true && carte.proiect_id != null && tipGenerare(d) ? (x) => setModal({ tip: 'generare', doc: x, generare: tipGenerare(x) }) : null}
+                      ciorna={esteCiornaGenerata(d, carteId)}
                       onScoate={scoate} onDuplica={duplica} onSterge={sterge} />
                   </div>
                 )
@@ -501,6 +516,15 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       {modal?.tip === 'pagini' && (
         <CtcPaginiCarte doc={modal.doc} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
           onAtaseaza={(file, pag) => ataseazaPagini(modal.doc, file, pag)} onClose={() => setModal(null)} />
+      )}
+      {modal?.tip === 'generare' && (
+        <CtcGenerareSudura key={modal.doc.id} carte={carte} doc={modal.doc} tip={modal.generare} profile={profile} onClose={() => setModal(null)}
+          onAtasat={(row, info) => {
+            if (row) {
+              inlocuieste(row); setModal(null)
+              showToast(info?.avertisment || `✓ Ciorna (${info?.pagini || '?'} pag.) e pe poziție, nesemnată: tipărește, semnează și încarcă apoi exemplarul semnat.`, info?.avertisment ? 'warn' : 'success')
+            } else if (info?.reincarca) incarca()   // conflict sau rezultat necunoscut (L05): recitirea arată ce e de fapt pe poziție
+          }} />
       )}
       {modal?.tip === 'arhiva' && <ArhivaPicker carte={carte} docs={docs} onClose={() => setModal(null)} onAlege={(cfd) => ataseaza(modal.doc, cfd)} />}
     </div>
