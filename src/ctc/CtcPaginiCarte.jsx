@@ -28,12 +28,18 @@ function incarcaPdfjs() {
   return pdfjsPromis
 }
 
-/** Deschide PDF-ul cărții în browser. Întoarce { pdf, nrPagini, nume, marime }. */
+// Opțiunile de deschidere: PDF-ul vine de la om (conținut extern). isEvalSupported:false = protecția recomandată de
+// Mozilla pentru CVE-2024-4367 (pdf.js ≤ 4.1.392: un PDF construit poate rula JavaScript prin fonturi), plus fără
+// scripturi / XFA din document. (Jak #1301 r1 P1)
+export const OPTIUNI_PDFJS = Object.freeze({ isEvalSupported: false, enableXfa: false })
+let idIncarcare = 0
+
+/** Deschide PDF-ul cărții în browser. Întoarce { id, pdf, nrPagini, nume, marime } (id unic pe fiecare încărcare). */
 export async function deschideCarteScanata(file) {
   if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) throw new Error('Alege un fișier PDF (cartea scanată).')
   const lib = await incarcaPdfjs()
-  const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise
-  return { pdf, nrPagini: pdf.numPages, nume: file.name, marime: file.size }
+  const pdf = await lib.getDocument({ ...OPTIUNI_PDFJS, data: new Uint8Array(await file.arrayBuffer()) }).promise
+  return { id: ++idIncarcare, pdf, nrPagini: pdf.numPages, nume: file.name, marime: file.size }
 }
 
 async function randeazaPagina(pdf, nr, scara) {
@@ -122,16 +128,25 @@ export default function CtcPaginiCarte({ doc, carteScanata, onCarteScanata, folo
   const [progres, setProgres] = useState(null)   // 'i/n' cât se construiește + urcă
   const coada = useRef(Promise.resolve())
   const inputRef = useRef(null)
+  // generația deschiderii: o carte care termină de încărcat după închiderea ferestrei sau după altă alegere nu mai
+  // înlocuiește nimic și se distruge (Jak #1301 r1 P2)
+  const genCarte = useRef(0)
+  useEffect(() => () => { genCarte.current++ }, [])
   const lucrez = progres != null
   const max = carteScanata?.nrPagini || 0
 
   const alegeCarte = async (file) => {
+    const g = ++genCarte.current
     setDeschid(true); setEroare(null)
+    let c = null
     try {
-      const c = await deschideCarteScanata(file)
+      c = await deschideCarteScanata(file)
+      if (g !== genCarte.current) { c.pdf?.destroy?.(); return }
       onCarteScanata(c)
       setSel(new Set()); setText(''); setUltima(null)
-    } catch (e) { setEroare(e.message || String(e)) } finally { setDeschid(false) }
+    } catch (e) {
+      if (g === genCarte.current) setEroare(e.message || String(e))
+    } finally { if (g === genCarte.current) setDeschid(false) }
   }
 
   const schimbaText = (v) => {
@@ -187,7 +202,7 @@ export default function CtcPaginiCarte({ doc, carteScanata, onCarteScanata, folo
           {eroareText && <div style={{ color: G.red, fontSize: 12, marginBottom: 6 }}>{eroareText}</div>}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 8, maxHeight: '52vh', overflowY: 'auto', padding: 2, margin: '8px 0 14px' }}>
             {Array.from({ length: max }, (_, i) => i + 1).map(nr => (
-              <Miniatura key={carteScanata.nume + ':' + nr} pdf={carteScanata.pdf} nr={nr} coada={coada}
+              <Miniatura key={carteScanata.id + ':' + nr} pdf={carteScanata.pdf} nr={nr} coada={coada}
                 selectata={sel.has(nr)} folosita={folosite?.[nr]} onClick={(ev) => clickPagina(nr, ev)} />
             ))}
           </div>
