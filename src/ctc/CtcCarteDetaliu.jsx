@@ -17,6 +17,8 @@ import {
   grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson, pozitiiLipsa, dubluriPozitii,
 } from './ctcUtil.js'
 import { genereazaBorderouPdf, construiesteZip, descarcaBlob } from './ctcExport.js'
+import CtcPaginiCarte from './CtcPaginiCarte.jsx'   // TKT-2026-0399: pagini din cartea scanată
+import { formatIntervale } from './ctcPagini.js'
 
 const FILTRE = [
   ['toate', 'Toate'], ['lipsa', 'Lipsă'], ['incarcat', 'Încărcate'], ['verificat', 'Verificate'], ['na', 'N/A'], ['oblig', 'Obligatorii lipsă'],
@@ -126,7 +128,7 @@ function DetaliiModal({ doc, onClose, onSalveaza }) {
   )
 }
 
-function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVerificat, onPagini, onDetalii, onArhiva, onScoate, onDuplica, onSterge }) {
+function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVerificat, onPagini, onDetalii, onArhiva, onDinCarte, onScoate, onDuplica, onSterge }) {
   const st = STATUS_DOC_UI[d.status] || STATUS_DOC_UI.lipsa
   const areFisier = !!d.fisier_path
   const inputRef = useRef(null)
@@ -162,6 +164,7 @@ function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVeri
                   onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(d, f) }} />
                 <button onClick={() => inputRef.current?.click()} style={btnMic(G.ctc)} title="Încarcă PDF (imaginile se convertesc în PDF)">⬆ {areFisier ? 'Înlocuiește' : 'Încarcă'}</button>
                 <button onClick={() => onArhiva(d)} style={btnMic(G.blue)} title="Atașează din arhiva comenzilor furnizor">📎 Arhivă</button>
+                <button onClick={() => onDinCarte(d)} style={btnMic(G.ctc)} title="Alege paginile acestei poziții din PDF-ul scanat al cărții">✂ Pagini</button>
               </>
             )}
             {(d.status === 'incarcat' || d.status === 'verificat') && (
@@ -195,7 +198,16 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const [busyDoc, setBusyDoc] = useState(null)
   const [busyAct, setBusyAct] = useState(null)   // 'borderou' | 'zip' | 'populare' | 'unitate'
   const [progresZip, setProgresZip] = useState(null)
-  const [modal, setModal] = useState(null)       // { tip: 'unitate' | 'detalii' | 'arhiva', doc? }
+  const [modal, setModal] = useState(null)       // { tip: 'unitate' | 'detalii' | 'arhiva' | 'pagini', doc? }
+  // TKT-2026-0399: cartea scanată aleasă o dată (rămâne în browser cât e deschisă cartea) + paginile puse deja pe poziții în sesiune
+  const [carteScanata, setCarteScanata] = useState(null)
+  const [paginiFolosite, setPaginiFolosite] = useState({})   // { pagina: denumirea poziției }
+  const carteScanataRef = useRef(null)
+  const schimbaCarteScanata = (c) => {
+    if (carteScanataRef.current && carteScanataRef.current !== c) carteScanataRef.current.pdf?.destroy?.()
+    carteScanataRef.current = c; setCarteScanata(c); setPaginiFolosite({})
+  }
+  useEffect(() => () => { carteScanataRef.current?.pdf?.destroy?.() }, [])
 
   const [pozTemplate, setPozTemplate] = useState(null)   // pozițiile template-ului cărții (null = necitite / fără template)
   const [templateEroare, setTemplateEroare] = useState(null)   // template-ul NU s-a putut citi: completitudinea e NECUNOSCUTĂ (vizibil, cu reîncercare), nu „completă”
@@ -250,6 +262,17 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     inlocuieste(row)
     showToast(paginiDetectate ? `✓ Încărcat (${paginiDetectate} pagini detectate)` : '✓ Încărcat. Nu am putut număra paginile: completează-le manual.', paginiDetectate ? 'success' : 'warn')
   })
+  // TKT-2026-0399: PDF-ul construit din paginile alese intră pe poziție prin aceeași încărcare (eroarea rămâne în fereastră)
+  const ataseazaPagini = async (d, file, pag) => {
+    setBusyDoc(d.id)
+    try {
+      const { row } = await incarcaFisier({ carte, doc: d, file, profile })
+      inlocuieste(row)
+      setPaginiFolosite(prev => ({ ...prev, ...Object.fromEntries(pag.map(p => [p, d.denumire_document])) }))
+      setModal(null)
+      showToast(`✓ Paginile ${formatIntervale(pag)} atașate pe „${d.denumire_document}”`)
+    } finally { setBusyDoc(null) }
+  }
   const deschide = (d) => cuBusy(d.id, async () => { window.open(await urlSemnat(d.fisier_bucket, d.fisier_path), '_blank') })
   const seteazaStatus = (d, status) => cuBusy(d.id, async () => { inlocuieste(await actualizeazaDoc(d.id, { status })) })
   const verificat = (d) => cuBusy(d.id, async () => {
@@ -462,6 +485,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
                     <RandDoc d={d} busy={busyDoc === d.id} onUpload={upload}
                       muta={reordonareOk ? { sus: idx > 0, jos: idx < g.docs.length - 1 } : null} onMuta={(x, dir) => muta(x, dir, g.docs)} onDeschide={deschide} onStatus={seteazaStatus} onVerificat={verificat}
                       onPagini={pagini} onDetalii={(x) => setModal({ tip: 'detalii', doc: x })} onArhiva={(x) => setModal({ tip: 'arhiva', doc: x })}
+                      onDinCarte={(x) => setModal({ tip: 'pagini', doc: x })}
                       onScoate={scoate} onDuplica={duplica} onSterge={sterge} />
                   </div>
                 )
@@ -474,6 +498,10 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
 
       {modal?.tip === 'unitate' && <UnitateModal onClose={() => setModal(null)} onAdauga={adaugaUnit} />}
       {modal?.tip === 'detalii' && <DetaliiModal doc={modal.doc} onClose={() => setModal(null)} onSalveaza={(patch) => salveazaDetalii(modal.doc, patch)} />}
+      {modal?.tip === 'pagini' && (
+        <CtcPaginiCarte doc={modal.doc} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
+          onAtaseaza={(file, pag) => ataseazaPagini(modal.doc, file, pag)} onClose={() => setModal(null)} />
+      )}
       {modal?.tip === 'arhiva' && <ArhivaPicker carte={carte} docs={docs} onClose={() => setModal(null)} onAlege={(cfd) => ataseaza(modal.doc, cfd)} />}
     </div>
   )
