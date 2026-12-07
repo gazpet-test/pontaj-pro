@@ -1,0 +1,169 @@
+// Pagina QR reală (react-dom în jsdom), „Rezervor șantier” (07.12.2026): butonul vine din rezervor_qr al șantierului (nu din id-uri scrise în cod),
+// cheia cererii se trimite doar la rezervor și se REFOLOSEȘTE la retrimitere după un răspuns necunoscut (5xx / rețea), o schimbare de litri = cheie
+// nouă, refuzul (4xx) rămâne în formular cu mesajul serverului, Rompetrol nu primește cheie. fetch FALS (funcțiile edge), valorile așteptate scrise de
+// mână (L25). jsdom nu e dependență a proiectului (ca la ActivitatiProiectPanel.test.jsx): fără el suita e SĂRITĂ VIZIBIL.
+import React from 'react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+// react-router-dom și pagina se încarcă DUPĂ ce jsdom e global (react-dom își detectează la încărcare evenimentele DOM)
+
+let JSDOM = null
+const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
+for (const s of surse) { try { JSDOM = createRequire(s)('jsdom').JSDOM; break } catch { /* următoarea sursă */ } }
+const MOTIV_SARIT = 'SĂRIT: lipsește jsdom (nu e dependență a proiectului; rulează cu REDARI_JSDOM_DIR=<dir cu jsdom instalat>)'
+if (!JSDOM) console.warn(`[QrUtilajPage.test] ${MOTIV_SARIT}`)
+const dom = JSDOM ? describe : describe.skip
+
+const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const INFO = {
+  success: true,
+  utilaj: { id: 101, cod_intern: 'UT_T_101', marca: 'MARCA_T', model: 'EXCAVATOR_T', site_id: 4, ore_functionare: 1000, km_actuali: null, metric_tip: 'ore' },
+  santiere: [
+    { id: 4, name: 'SANT_T_LOT1', denumire_qr: 'LOT T1', rezervor_qr: { stare: 'unul', id: 1, nume: 'REZ_T_1' } },
+    { id: 9, name: 'SANT_T_DOUA', denumire_qr: 'DOUA T', rezervor_qr: { stare: 'mai_multe', numar: 2 } },
+    { id: 7, name: 'SANT_T_NECUN', denumire_qr: 'NECUN T', rezervor_qr: { stare: 'necunoscut' } },
+    { id: 6, name: 'SANT_T_LOT2', denumire_qr: 'LOT T2' },   // server vechi (fără rezervor_qr): fără buton
+  ],
+  documente: [], service: null, ultime_alimentari: [],
+}
+
+let curata = []
+let trimiteri = []
+afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; trimiteri = []; vi.restoreAllMocks() })
+
+// raspunsuri = lista răspunsurilor la qr-alimentare-submit, în ordine: { status, corp } | 'retea'
+async function monteaza(raspunsuri = []) {
+  const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true, url: 'https://erp.test/q/101' })
+  const vechi = { window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch }
+  Object.assign(globalThis, { window: j.window, document: j.window.document })
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  j.window.confirm = () => true
+  let i = 0
+  globalThis.fetch = vi.fn(async (url, opt) => {
+    if (String(url).includes('/qr-utilaj-info')) return { status: 200, json: async () => INFO }
+    if (String(url).includes('/qr-alimentare-submit')) {
+      trimiteri.push(JSON.parse(opt.body))
+      const r = raspunsuri[i++] ?? { status: 200, corp: { success: true, alimentare_id: 555, message: 'OK_T', sofer_nume: 'S', utilaj: 'U', cantitate_litri: 1 } }
+      if (r === 'retea') throw new TypeError('Failed to fetch')
+      return { status: r.status, json: async () => r.corp }
+    }
+    if (String(url).includes('/qr-bon-comun-lookup')) return { status: 200, json: async () => ({ bonuri: [] }) }
+    throw new Error('fetch neașteptat ' + url)
+  })
+  const { MemoryRouter, Routes, Route } = await import('react-router-dom')
+  const { default: QrUtilajPage } = await import('./QrUtilajPage.jsx')
+  const { createRoot } = await import('react-dom/client')
+  const act = React.act || (await import('react-dom/test-utils')).act
+  const root = createRoot(j.window.document.getElementById('r'))
+  await act(async () => {
+    root.render(<MemoryRouter initialEntries={['/q/101']}><Routes><Route path="/q/:id" element={<QrUtilajPage />} /></Routes></MemoryRouter>)
+  })
+  const asteapta = async () => { await act(async () => { for (let k = 0; k < 40; k++) await Promise.resolve() }) }
+  await asteapta()
+  curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
+  const d = j.window.document
+  const buton = re => [...d.querySelectorAll('button')].find(b => re.test(b.textContent))
+  const apasa = async re => { const b = buton(re); if (!b) throw new Error('lipsește butonul ' + re); await act(async () => { b.click() }); await asteapta() }
+  const scrie = async (sel, v) => {
+    const el = d.querySelector(sel); if (!el) throw new Error('lipsește câmpul ' + sel)
+    const setter = Object.getOwnPropertyDescriptor(j.window.HTMLInputElement.prototype, 'value').set
+    await act(async () => { setter.call(el, v); el.dispatchEvent(new j.window.Event('input', { bubbles: true })) })
+    await asteapta()
+  }
+  const text = () => d.body.textContent
+  return { d, buton, apasa, scrie, text }
+}
+// PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
+async function pana_la_sursa(p, santier) {
+  await p.apasa(/Alimentare nouă/)
+  await p.scrie('input[type="tel"]', '1234')
+  await p.apasa(/^Continuă →$/)
+  if (santier) await p.apasa(new RegExp(santier))
+  await p.apasa(/— Continuă →$/)
+}
+async function formular_rezervor(p, { ore = '1100', litri = '100' } = {}) {
+  await pana_la_sursa(p)
+  await p.apasa(/Rezervor șantier — REZ_T_1/)
+  await p.scrie('input[placeholder="ex: 3450"]', ore)
+  await p.scrie('input[placeholder="0"]', litri)
+}
+
+dom('pagina QR — Rezervor șantier', () => {
+  it('butonul apare din rezervor_qr (un rezervor); cererea are cheie UUID, sursa oscar, șantierul și orele', async () => {
+    const p = await monteaza()
+    await formular_rezervor(p)
+    expect(p.text()).toMatch(/Poză contor pompă rezervor/)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(trimiteri[0]).toMatchObject({ active_id: 101, qr_sursa: 'oscar', site_id: 4, cantitate_litri: 100, ore_la_alimentare: 1100, bon_mode: 'individual' })
+    expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
+    expect(p.text()).toMatch(/Alimentare înregistrată!/)
+  })
+
+  it('răspuns necunoscut (500) → mesaj „nu se dublează”, retrimiterea folosește ACEEAȘI cheie; apoi succes', async () => {
+    const p = await monteaza([{ status: 500, corp: { error: 'Nu știm dacă alimentarea s-a salvat. Apasă din nou «Trimite» — nu se dublează.', necunoscut: true } }])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/Nu știm dacă alimentarea s-a salvat/)
+    expect(p.buton(/Trimite din nou \(nu se dublează\)/)).toBeTruthy()
+    await p.apasa(/Trimite din nou/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/Alimentare înregistrată!/)
+  })
+
+  it('eroare de rețea → același mesaj, aceeași cheie la retrimitere', async () => {
+    const p = await monteaza(['retea'])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/problemă de conexiune/)
+    await p.apasa(/Trimite din nou/)
+    expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
+  })
+
+  it('refuz (409) → mesajul serverului în formular; litri schimbați = cheie NOUĂ', async () => {
+    const p = await monteaza([{ status: 409, corp: { error: 'Stoc insuficient în REZ_T_1 (50 L) — contactează biroul.', cod: 'STOC_INSUFICIENT' } }])
+    await formular_rezervor(p, { litri: '60' })
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/Stoc insuficient în REZ_T_1 \(50 L\)/)
+    expect(p.text()).not.toMatch(/Alimentare înregistrată!/)
+    expect(p.buton(/Trimite din nou/)).toBeFalsy()
+    await p.scrie('input[placeholder="0"]', '40')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].cantitate_litri).toBe(40)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)
+  })
+
+  it('șantier cu două rezervoare → fără buton, mesaj clar; listă necunoscută → „nu s-a putut verifica”; server vechi → fără buton', async () => {
+    const p = await monteaza()
+    await pana_la_sursa(p, 'DOUA T')
+    expect(p.buton(/Rezervor șantier/)).toBeFalsy()
+    expect(p.text()).toMatch(/are 2 rezervoare active/)
+    await p.apasa(/← Înapoi/)
+    await p.apasa(/NECUN T/)
+    await p.apasa(/— Continuă →$/)
+    expect(p.buton(/Rezervor șantier/)).toBeFalsy()
+    expect(p.text()).toMatch(/Nu s-a putut verifica rezervorul șantierului/)
+    await p.apasa(/← Înapoi/)
+    await p.apasa(/LOT T2/)
+    await p.apasa(/— Continuă →$/)
+    expect(p.buton(/Rezervor șantier/)).toBeFalsy()
+    expect(p.buton(/Rompetrol/)).toBeTruthy()
+  })
+
+  it('Rompetrol: fără cheie de cerere în trimitere (flux neschimbat)', async () => {
+    const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 7, message: 'OK_R' } }])
+    await pana_la_sursa(p)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(trimiteri[0].qr_sursa).toBe('rompetrol')
+    expect('qr_cerere_id' in trimiteri[0]).toBe(false)
+    expect(p.text()).toMatch(/OK_R/)
+  })
+})

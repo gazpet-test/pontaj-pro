@@ -1,0 +1,66 @@
+// Pagina QR „Rezervor șantier”: cheia cererii (o dată pe intenție), citirea răspunsului (necunoscut ≠ refuz), butonul pe șantier.
+import { describe, it, expect } from 'vitest'
+import { uuidNou, semnaturaCerere, cheiaCererii, clasificaRaspuns, butonRezervor } from './qrCerere.js'
+
+const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+describe('uuidNou', () => {
+  it('randomUUID când există', () => expect(uuidNou({ randomUUID: () => 'x' })).toBe('x'))
+  it('getRandomValues pe browsere vechi → UUID v4 valid', () => {
+    const c = { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = (i * 37 + 11) & 255; return a } }
+    expect(uuidNou(c)).toMatch(RE_UUID)
+  })
+  it('fără crypto = eroare (nu o cheie slabă din Math.random)', () => expect(() => uuidNou({})).toThrow())
+})
+
+describe('cheiaCererii', () => {
+  let n = 0
+  const gen = () => `k${++n}`
+  const s1 = semnaturaCerere({ activeId: 101, siteId: 4, litri: 100, ore: 1234, km: null, foto: null })
+  it('prima trimitere → cheie nouă; retrimiterea cu aceleași date → aceeași cheie', () => {
+    const a = cheiaCererii(null, s1, gen)
+    const b = cheiaCererii(a.stare, s1, gen)
+    expect(a.cheie).toBe('k1')
+    expect(b.cheie).toBe('k1')
+  })
+  it('orice schimbare (litri, ore, km, șantier, utilaj, poză) → cheie nouă', () => {
+    const baza = { activeId: 101, siteId: 4, litri: 100, ore: 1234, km: null, foto: null }
+    const st = cheiaCererii(null, semnaturaCerere(baza), gen).stare
+    for (const alt of [{ litri: 101 }, { ore: 1235 }, { km: 5 }, { siteId: 6 }, { activeId: 102 }, { foto: 'data:image/jpeg;base64,AA' }]) {
+      const r = cheiaCererii(st, semnaturaCerere({ ...baza, ...alt }), gen)
+      expect(r.cheie).not.toBe(st.cheie)
+    }
+  })
+})
+
+describe('clasificaRaspuns', () => {
+  it('200 cu succes și id = ok', () => expect(clasificaRaspuns({ status: 200, corp: { success: true, alimentare_id: 5 } })).toBe('ok'))
+  it('200 fără id / fără succes = necunoscut (nu „salvat”)', () => {
+    expect(clasificaRaspuns({ status: 200, corp: { success: true } })).toBe('necunoscut')
+    expect(clasificaRaspuns({ status: 200, corp: null })).toBe('necunoscut')
+  })
+  it('4xx = refuz sigur', () => { for (const s of [400, 401, 403, 404, 409, 429]) expect(clasificaRaspuns({ status: s, corp: { error: 'x' } })).toBe('refuz') })
+  it('5xx / rețea / status lipsă = necunoscut', () => {
+    for (const s of [500, 502, 503, 504]) expect(clasificaRaspuns({ status: s, corp: { error: 'x' } })).toBe('necunoscut')
+    expect(clasificaRaspuns({ eroareRetea: true })).toBe('necunoscut')
+    expect(clasificaRaspuns({ status: undefined })).toBe('necunoscut')
+  })
+})
+
+describe('butonRezervor', () => {
+  it('un rezervor → buton cu numele', () => expect(butonRezervor({ rezervor_qr: { stare: 'unul', id: 1, nume: ' REZ 1 ' } })).toEqual({ arata: true, nume: 'REZ 1' }))
+  it('niciunul / server vechi (fără câmp) → fără buton, fără mesaj', () => {
+    expect(butonRezervor({ rezervor_qr: { stare: 'niciunul' } })).toEqual({ arata: false })
+    expect(butonRezervor({ id: 4 })).toEqual({ arata: false })
+    expect(butonRezervor(undefined)).toEqual({ arata: false })
+  })
+  it('mai multe → fără buton, mesaj clar', () => {
+    const b = butonRezervor({ rezervor_qr: { stare: 'mai_multe', numar: 2 } })
+    expect(b.arata).toBe(false); expect(b.mesaj).toMatch(/are 2 rezervoare active/)
+  })
+  it('lista picată (necunoscut) → fără buton, mesaj „nu s-a putut verifica”', () => {
+    const b = butonRezervor({ rezervor_qr: { stare: 'necunoscut' } })
+    expect(b.arata).toBe(false); expect(b.mesaj).toMatch(/Nu s-a putut verifica/)
+  })
+  it('„unul” fără nume = fără buton (nu ghicim)', () => expect(butonRezervor({ rezervor_qr: { stare: 'unul', nume: '' } }).arata).toBe(false))
+})
