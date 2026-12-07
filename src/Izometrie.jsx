@@ -32,6 +32,7 @@ import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
 import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
+import { pozitieRandNou } from './lib/izoPozitieRand.js'   // TKT-2026-0402
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
@@ -983,7 +984,10 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   // ───────── Add row ─────────
   async function addRow(tip_rand) {
     if (fluxMontaj !== false) return
-    const newPoz = tevi.length + 1
+    // TKT-2026-0402: max(poziție) + 1, nu nr. rânduri + 1 (pozițiile au goluri → rândul nou ajungea la mijlocul listei)
+    const poz = await pozitieRandNou(supabase, pachetId, tevi)
+    if (!poz.ok) { onError('Eroare adăugare rând: ' + poz.eroare); return }
+    const newPoz = poz.poz
     const payload = {
       pachet_id: pachetId,
       poz_in_pachet: newPoz,
