@@ -7,7 +7,7 @@ import { supabase } from './lib/supabase.js'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import {
   CONTURI_WA, STARI_FIR, COLOANE_FIRE, COLOANE_TRIMITERI, COLOANE_CONTACTE, cereAtentie, golActiv, filtreazaFire, grupeazaPePersoana, metrici,
-  rezolvaTrimitere, lipsaMigrare, fmtMoment,
+  creeazaControlerRezolvari, lipsaMigrare, fmtMoment,
 } from './lib/waContinuitate.js'
 
 const G = { bg: '#F1F5F9', surface: '#FFFFFF', border: '#E2E8EF', text: '#263642', muted: '#617282', blue: '#24778B', green: '#38765A', red: '#B74D55', yellow: '#946B20' }
@@ -62,26 +62,13 @@ function Fir({ f }) {
   </article>
 }
 
-// onRezolvat(rezultat): părintele păstrează mesajul (rândul dispare după recitire dacă rezolvarea a reușit) și recitește lista din BD
-function TrimitereIncerta({ t, eticheta, tema, onRezolvat }) {
+// Rândul doar adună alegerea (stare + notă); acțiunea o execută controlerul PĂRINTELUI (creeazaControlerRezolvari), care supraviețuiește reîncărcării listei:
+// rezultatul (mesaj + recitire) nu se pierde dacă rândul e demontat între timp (L24 / L05). `busy` vine din părinte (mulțimea acțiunilor în curs).
+function TrimitereIncerta({ t, eticheta, tema, busy, onRezolva }) {
   const [deschis, setDeschis] = useState(false)
   const [stare, setStare] = useState('')
   const [nota, setNota] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [rez, setRez] = useState(null)
-  const actiune = useRef(0)
-  useEffect(() => () => { actiune.current++ }, [])
-  const trimite = async () => {
-    if (busy) return
-    const tok = ++actiune.current            // tokenul acțiunii, luat înaintea primului await (L24)
-    setBusy(true); setRez(null)
-    const r = await rezolvaTrimitere(supabase, { id: t.id, stare, nota })
-    if (tok !== actiune.current) return
-    setBusy(false); setRez(r)
-    // orice rezultat care nu e o validare locală sau un refuz de drept → lista se recitește din BD (L05: reconcilierea e cu serverul)
-    if (r.tip === 'ok' || r.tip === 'deja' || r.tip === 'necunoscut' || r.tip === 'refuz') onRezolvat({ ...r, eticheta })
-  }
-  const culoare = rez?.tip === 'ok' ? G.green : rez?.tip === 'deja' ? G.blue : G.red
+  const trimite = () => { if (!busy) onRezolva({ id: t.id, eticheta, stare, nota }) }
   return <article style={{ padding: '12px 14px', borderTop: `1px solid ${G.border}` }}>
     <div style={{ ...S.row, justifyContent: 'space-between' }}>
       <div style={S.row}><Badge color={G.red}>Incertă</Badge><strong style={{ fontSize: 14 }}>{eticheta}</strong>{tema && <span style={S.small}>· {tema}</span>}<Badge color={G.muted}>{CONTURI_WA[t.cont] || t.cont}</Badge></div>
@@ -100,10 +87,9 @@ function TrimitereIncerta({ t, eticheta, tema, onRezolvat }) {
         style={{ ...S.button, width: '100%', minHeight: 70, marginTop: 8, cursor: 'text' }} />
       <div style={{ ...S.row, marginTop: 8 }}>
         <button type="button" style={{ ...S.button, color: G.blue, borderColor: G.blue, fontWeight: 600 }} disabled={busy || !stare || !nota.trim()} onClick={trimite}>{busy ? 'Se salvează…' : 'Salvează rezolvarea'}</button>
-        <button type="button" style={S.button} disabled={busy} onClick={() => { setDeschis(false); setRez(null) }}>Renunță</button>
+        <button type="button" style={S.button} disabled={busy} onClick={() => setDeschis(false)}>Renunță</button>
       </div>
     </div>}
-    {rez && <div role="status" style={{ ...S.small, color: culoare, marginTop: 6 }}>{rez.mesaj}</div>}
   </article>
 }
 
@@ -150,7 +136,9 @@ export default function AdministratorWhatsApp({ profile }) {
       if (g !== gen.current || ab.signal.aborted) return
       setFire([]); setIncerte([]); setContacte({}); setNume({})
       if (lipsaMigrare(error)) { setStareIncarcare('lipsa'); setMesaj('Starea conversațiilor WhatsApp nu e încă instalată în baza de date (migrarea 20270209a).') }
-      else { setStareIncarcare('eroare'); setMesaj('Lista nu a putut fi încărcată: ' + (error?.message || 'eroare') + '. Nimic de mai jos nu e actual.') }
+      // mesaj controlat, nu textul brut al serverului (L10)
+      else if (error?.code === '42501') { setStareIncarcare('eroare'); setMesaj('Acces refuzat la starea conversațiilor (doar owner-ii o văd). Nimic de mai jos nu e actual.') }
+      else { setStareIncarcare('eroare'); setMesaj('Lista nu a putut fi încărcată (rețea sau server). Nimic de mai jos nu e actual; încearcă „Reîmprospătează”.') }
     }
   }, [])
 
@@ -166,7 +154,20 @@ export default function AdministratorWhatsApp({ profile }) {
   const firPeId = useMemo(() => Object.fromEntries(fire.map(f => [f.id, f])), [fire])
   const reincarca = useCallback(() => setReloadKey(k => k + 1), [])
   const [ultimaRezolvare, setUltimaRezolvare] = useState(null)
-  const dupaRezolvare = useCallback(r => { setUltimaRezolvare(r); setReloadKey(k => k + 1) }, [])
+  const [inCurs, setInCurs] = useState(() => new Set())
+  // controlerul rezolvărilor: unul pe viața paginii; orice rezultat de la server (ok / deja / refuz / necunoscut) → mesaj + recitirea listei din BD
+  // (creat în efect: în StrictMode montarea dublă închide primul controler și pornește altul)
+  const controler = useRef(null)
+  useEffect(() => {
+    const c = creeazaControlerRezolvari({
+      client: supabase,
+      laSchimbare: s => setInCurs(s),
+      laRezultat: r => { setUltimaRezolvare(r); if (r.tip !== 'invalid') setReloadKey(k => k + 1) },
+    })
+    controler.current = c
+    return () => { c.inchide(); if (controler.current === c) controler.current = null }
+  }, [])
+  const rezolva = useCallback(cerere => { controler.current?.rezolva(cerere) }, [])
 
   if (!esteOwner) return <div role="alert" style={{ ...S.panel, color: G.yellow }}>Starea conversațiilor WhatsApp e vizibilă doar ownerilor.</div>
 
@@ -186,7 +187,7 @@ export default function AdministratorWhatsApp({ profile }) {
     {ok && incerte.length > 0 && <div style={{ ...S.panel, padding: 0, marginBottom: 16, borderColor: G.red }}>
       <h2 style={{ fontSize: 16, margin: 0, padding: '12px 14px' }}>Trimiteri incerte — de verificat în conversație</h2>
       <p style={{ ...S.small, margin: 0, padding: '0 14px 10px' }}>S-a apăsat trimite, dar confirmarea n-a venit. Nu se retrimit automat: verifică în WhatsApp dacă mesajul a ajuns, apoi notează aici.</p>
-      {incerte.map(t => <TrimitereIncerta key={t.id} t={t} eticheta={eticheta(t)} tema={firPeId[t.fir_id]?.tema} onRezolvat={dupaRezolvare} />)}
+      {incerte.map(t => <TrimitereIncerta key={t.id} t={t} eticheta={eticheta(t)} tema={firPeId[t.fir_id]?.tema} busy={inCurs.has(t.id)} onRezolva={rezolva} />)}
     </div>}
 
     <div className="admin-toolbar">

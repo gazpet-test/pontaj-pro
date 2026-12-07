@@ -83,15 +83,29 @@ export function valideazaRezolvare({ stare, nota }) {
  *  necunoscut = eroare de rețea / server / răspuns fără formă: NU se reîncearcă orbește; starea se recitește din BD.
  * Rezolvarea e o tranziție CAS pe starea „incert” în BD: o a doua încercare după un rezultat necunoscut nu poate dubla nimic (primește „deja”).
  */
-export function clasificaRezolvare({ data, error } = {}) {
+// codurile de refuz cunoscute ale RPC-ului → text controlat (nimic brut de la server în interfață, L10)
+const REFUZURI = {
+  CERERE_INVALIDA: 'Cererea nu are forma cerută (starea și nota sunt obligatorii).',
+  INEXISTENT: 'Trimiterea nu mai există.',
+  JURNAL_INCOMPATIBIL: 'Jurnalul acestei trimiteri e ocupat de un mesaj incompatibil: nimic schimbat. Verifică manual.',
+}
+
+export function clasificaRezolvare({ data, error } = {}, stareCeruta) {
   if (error) {
     if (error.code === '42501') return { tip: 'drept', mesaj: 'Doar owner-ul poate rezolva trimiterile.' }
     return { tip: 'necunoscut', mesaj: 'Rezultat necunoscut (rețea / server). Am recitit starea din baza de date: verifică dacă trimiterea mai e incertă înainte să încerci din nou.' }
   }
   if (!data || typeof data !== 'object' || typeof data.ok !== 'boolean') return { tip: 'necunoscut', mesaj: 'Răspuns neașteptat de la baza de date. Am recitit starea.' }
-  if (data.ok === true) return { tip: 'ok', mesaj: data.stare === 'sent' ? 'Marcată ca trimisă.' : 'Marcată ca netrimisă.' }
-  if (data.cod === 'STARE_INVALIDA') return { tip: 'deja', mesaj: `Nu mai era incertă (acum: ${data.stare || '?'}). Am recitit lista.` }
-  return { tip: 'refuz', mesaj: `${data.cod || 'REFUZ'}: ${data.mesaj || 'refuzat'}` }
+  if (data.ok === true) {
+    // succes DOAR cu starea cerută confirmată de server (contractul RPC-ului); altfel nu e o confirmare (L18)
+    if ((data.stare === 'sent' || data.stare === 'failed') && data.stare === stareCeruta) return { tip: 'ok', mesaj: data.stare === 'sent' ? 'Marcată ca trimisă.' : 'Marcată ca netrimisă.' }
+    return { tip: 'necunoscut', mesaj: 'Răspuns de succes incomplet de la baza de date. Am recitit starea: verifică trimiterea.' }
+  }
+  if (data.cod === 'STARE_INVALIDA') {
+    const st = ['sent', 'failed', 'incert', 'queued', 'sending', 'dry_run_ok', 'expediere'].includes(data.stare) ? data.stare : '?'
+    return { tip: 'deja', mesaj: `Nu mai era incertă (acum: ${st}). Am recitit lista.` }
+  }
+  return { tip: 'refuz', mesaj: REFUZURI[data.cod] || 'Baza de date a refuzat rezolvarea; nimic schimbat.' }
 }
 
 /** Apelul de rezolvare (validare locală → RPC → clasificare). */
@@ -101,7 +115,37 @@ export async function rezolvaTrimitere(client, { id, stare, nota }) {
   let r
   try { r = await client.rpc('wa_owner_trimitere_rezolva', { p_id: id, p_stare: stare, p_nota: nota.trim() }) }
   catch (e) { r = { error: { message: e?.message || 'retea' } } }
-  return clasificaRezolvare(r || {})
+  return clasificaRezolvare(r || {}, stare)
+}
+
+/**
+ * Controlerul rezolvărilor (L24 / L05): trăiește în PĂRINTELE paginii (supraviețuiește reîncărcării listei care demontează rândurile).
+ * - o singură acțiune în curs pe trimitere (al doilea click e ignorat cât prima rulează);
+ * - rezultatul fiecărei acțiuni ajunge MEREU la `laRezultat` (mesaj + recitire), chiar dacă între timp lista s-a reîncărcat sau alt rând a terminat primul;
+ * - după `inchide()` (ieșirea din pagină) rezultatele întârziate sunt ignorate.
+ * `laSchimbare(inCurs)` anunță mulțimea id-urilor în curs (pentru butoanele blocate).
+ */
+export function creeazaControlerRezolvari({ client, laRezultat, laSchimbare = () => {} }) {
+  const inCurs = new Set()
+  let viu = true
+  return {
+    inCurs: () => new Set(inCurs),
+    async rezolva({ id, eticheta, stare, nota }) {
+      if (!viu || inCurs.has(id)) return null
+      const v = valideazaRezolvare({ stare, nota })
+      if (v) { const r = { id, eticheta, tip: 'invalid', mesaj: v }; laRezultat(r); return r }
+      inCurs.add(id); laSchimbare(new Set(inCurs))
+      let r
+      try { r = await rezolvaTrimitere(client, { id, stare, nota }) }
+      catch { r = { tip: 'necunoscut', mesaj: 'Rezultat necunoscut. Am recitit starea.' } }
+      inCurs.delete(id)
+      if (!viu) return null
+      const out = { id, eticheta, ...r }
+      laSchimbare(new Set(inCurs)); laRezultat(out)
+      return out
+    },
+    inchide() { viu = false },
+  }
 }
 
 /** Tabelul / vederea lipsește (migrarea neaplicată) — mesaj distinct de „eroare de citire”. */

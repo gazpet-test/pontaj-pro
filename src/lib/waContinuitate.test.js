@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cereAtentie, golActiv, filtreazaFire, grupeazaPePersoana, metrici, valideazaRezolvare, clasificaRezolvare, rezolvaTrimitere, lipsaMigrare, COLOANE_CONTACTE, COLOANE_FIRE } from './waContinuitate.js'
+import { cereAtentie, golActiv, filtreazaFire, grupeazaPePersoana, metrici, valideazaRezolvare, clasificaRezolvare, rezolvaTrimitere, creeazaControlerRezolvari, lipsaMigrare, COLOANE_CONTACTE, COLOANE_FIRE } from './waContinuitate.js'
 
 // date sintetice (fără persoane / numere reale)
 const f = (id, extra = {}) => ({ id, contact_id: 1, employee_id: 10, eticheta_wa: 'Contact Unu', cont: 'asistent', tema: `Tema ${id}`, stare: 'deschis', termen_depasit: false,
@@ -57,10 +57,18 @@ describe('WhatsApp › rezolvarea unei trimiteri incerte', () => {
     expect(valideazaRezolvare({ stare: 'failed', nota: 'x'.repeat(501) })).toMatch(/500/)
     expect(valideazaRezolvare({ stare: 'sent', nota: 'am văzut bifa dublă' })).toBe(null)
   })
-  it('clasificarea răspunsului: doar ok / refuz explicit sunt certe; rețeaua și răspunsul fără formă = necunoscut', () => {
-    expect(clasificaRezolvare({ data: { ok: true, stare: 'sent' } }).tip).toBe('ok')
+  it('clasificarea răspunsului: doar ok cu starea cerută / refuz explicit sunt certe; rețeaua și răspunsul fără formă = necunoscut', () => {
+    expect(clasificaRezolvare({ data: { ok: true, stare: 'sent' } }, 'sent').tip).toBe('ok')
+    expect(clasificaRezolvare({ data: { ok: true, stare: 'failed' } }, 'failed').mesaj).toMatch(/netrimisă/)
+    // succes incomplet / cu altă stare = NU e confirmare (r1 P2)
+    expect(clasificaRezolvare({ data: { ok: true } }, 'failed').tip).toBe('necunoscut')
+    expect(clasificaRezolvare({ data: { ok: true, stare: 'incert' } }, 'failed').tip).toBe('necunoscut')
+    expect(clasificaRezolvare({ data: { ok: true, stare: 'sent' } }, 'failed').tip).toBe('necunoscut')
+    expect(clasificaRezolvare({ data: { ok: true, stare: 'sent' } }).tip).toBe('necunoscut')
     expect(clasificaRezolvare({ data: { ok: false, cod: 'STARE_INVALIDA', stare: 'sent' } }).tip).toBe('deja')
-    expect(clasificaRezolvare({ data: { ok: false, cod: 'JURNAL_INCOMPATIBIL', mesaj: 'x' } })).toEqual({ tip: 'refuz', mesaj: 'JURNAL_INCOMPATIBIL: x' })
+    expect(clasificaRezolvare({ data: { ok: false, cod: 'STARE_INVALIDA', stare: '<b>x</b>' } }).mesaj).toMatch(/acum: \?/)
+    expect(clasificaRezolvare({ data: { ok: false, cod: 'JURNAL_INCOMPATIBIL', mesaj: 'detaliu intern' } })).toEqual({ tip: 'refuz', mesaj: expect.stringMatching(/incompatibil/) })
+    expect(clasificaRezolvare({ data: { ok: false, cod: 'ALTCEVA', mesaj: 'detaliu intern' } }).mesaj).not.toMatch(/detaliu intern/)   // textul serverului nu ajunge în UI
     expect(clasificaRezolvare({ error: { code: '42501', message: 'doar owner' } }).tip).toBe('drept')
     expect(clasificaRezolvare({ error: { message: 'Failed to fetch' } }).tip).toBe('necunoscut')
     expect(clasificaRezolvare({ error: { code: '57014', message: 'timeout' } }).tip).toBe('necunoscut')
@@ -77,6 +85,34 @@ describe('WhatsApp › rezolvarea unei trimiteri incerte', () => {
     expect(apeluri).toEqual([['wa_owner_trimitere_rezolva', { p_id: 7, p_stare: 'failed', p_nota: 'nu apare în conversație' }]])
     const rau = { rpc: async () => { throw new TypeError('Failed to fetch') } }
     expect((await rezolvaTrimitere(rau, { id: 7, stare: 'sent', nota: 'x' })).tip).toBe('necunoscut')
+  })
+  it('controlerul: rezultatul ajunge la părinte chiar dacă lista s-a reîncărcat între timp; două acțiuni concurente; dublu-click ignorat (r1 P1)', async () => {
+    const rpc = []   // promisiuni controlate: fiecare apel RPC așteaptă până îl rezolvă testul
+    const client = { rpc: (fn, p) => new Promise(res => rpc.push({ p, res })) }
+    const rezultate = [], schimbari = []
+    const c = creeazaControlerRezolvari({ client, laRezultat: r => rezultate.push(r), laSchimbare: s => schimbari.push([...s]) })
+    const a = c.rezolva({ id: 1, eticheta: 'A', stare: 'sent', nota: 'bifa dubla' })
+    const b = c.rezolva({ id: 2, eticheta: 'B', stare: 'failed', nota: 'nu apare' })
+    expect(await c.rezolva({ id: 1, eticheta: 'A', stare: 'sent', nota: 'din nou' })).toBe(null)     // a doua apăsare cât prima rulează: ignorată
+    await Promise.resolve()
+    expect(rpc.length).toBe(2); expect([...c.inCurs()].sort()).toEqual([1, 2])
+    // „reîncărcarea” paginii nu atinge controlerul (trăiește în părinte); B termină primul, apoi A
+    rpc[1].res({ data: { ok: true, stare: 'failed' }, error: null }); await b
+    expect(rezultate.map(r => [r.id, r.tip])).toEqual([[2, 'ok']])
+    rpc[0].res({ data: { ok: true, stare: 'sent' }, error: null }); await a
+    expect(rezultate.map(r => [r.id, r.tip, r.eticheta])).toEqual([[2, 'ok', 'B'], [1, 'ok', 'A']])   // rezultatul lui A NU s-a pierdut
+    expect([...c.inCurs()]).toEqual([]); expect(schimbari.at(-1)).toEqual([])
+    // rezultat necunoscut (excepție de rețea) tot ajunge la părinte (→ recitire)
+    const c2 = creeazaControlerRezolvari({ client: { rpc: async () => { throw new TypeError('Failed to fetch') } }, laRezultat: r => rezultate.push(r) })
+    expect((await c2.rezolva({ id: 3, eticheta: 'C', stare: 'sent', nota: 'x' })).tip).toBe('necunoscut')
+    // după ieșirea din pagină: rezultatele întârziate sunt ignorate
+    const rpc3 = []; const vazute = []
+    const c3 = creeazaControlerRezolvari({ client: { rpc: () => new Promise(res => rpc3.push(res)) }, laRezultat: r => vazute.push(r) })
+    const p3 = c3.rezolva({ id: 4, eticheta: 'D', stare: 'sent', nota: 'x' }); await Promise.resolve()
+    c3.inchide(); rpc3[0]({ data: { ok: true, stare: 'sent' } }); expect(await p3).toBe(null); expect(vazute).toEqual([])
+    // validarea locală eșuată: rezultat „invalid”, fără RPC
+    const c4 = creeazaControlerRezolvari({ client: { rpc: () => { throw new Error('nu trebuie chemat') } }, laRezultat: r => vazute.push(r) })
+    expect((await c4.rezolva({ id: 5, eticheta: 'E', stare: '', nota: '' })).tip).toBe('invalid')
   })
   it('migrarea lipsă se recunoaște distinct de o eroare de citire', () => {
     expect(lipsaMigrare({ code: '42P01', message: 'relation "public.v_wa_fire_rezumat" does not exist' })).toBe(true)
