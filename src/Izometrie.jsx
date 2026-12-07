@@ -32,7 +32,7 @@ import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
 import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
-import { pozitieRandNou } from './lib/izoPozitieRand.js'   // TKT-2026-0402
+import { adaugaRandLaFinal } from './lib/izoPozitieRand.js'   // TKT-2026-0402
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
@@ -982,29 +982,26 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   }, [proiectId, pachet?.tronson_id])
 
   // ───────── Add row ─────────
-  const adaugRand = useRef(false)   // TKT-2026-0402: un singur „adaugă” odată (dublu-click = aceeași poziție citită de 2 ori)
+  // TKT-2026-0402: rândul nou la final = max(poziție) + 1, nu nr. rânduri + 1 (pozițiile au goluri → ajungea la mijloc).
+  const adaugRand = useRef(false)   // un singur „adaugă” odată (dublu-click = aceeași poziție citită de 2 ori)
+  const montat = useRef(true)       // editorul închis cât se citește poziția nu mai scrie nimic (Jak #1300 r1 P2)
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
   async function addRow(tip_rand) {
     if (fluxMontaj !== false || adaugRand.current) return
     adaugRand.current = true
     try {
-      const gen = paznicPachet.actuala()
-      // TKT-2026-0402: max(poziție) + 1, nu nr. rânduri + 1 (pozițiile au goluri → rândul nou ajungea la mijlocul listei)
-      const poz = await pozitieRandNou(supabase, pachetId, tevi)
-      if (!paznicPachet.curenta(gen)) return   // între timp s-a deschis alt pachet: nu adaug în cel vechi
-      if (!poz.ok) { onError('Eroare adăugare rând: ' + poz.eroare); return }
-      const payload = {
-        pachet_id: pachetId,
-        poz_in_pachet: poz.poz,
-        tip_rand,
-        tip: tip_rand === 'curba' ? 'CIC' : tip_rand === 'teava' ? 'L360' : null,
-      }
-      const { data, error } = await supabase
-        .from('executie_tevi').insert(payload).select().single()
-      if (error) { onError('Eroare adăugare rând: ' + error.message); return }
-      if (!paznicPachet.curenta(gen)) return   // rândul e în pachetul vechi; lista afișată e a altui pachet
-      setTevi(prev => [...prev, data])
-      await refetchPachet()
-      onSuccess(`Rând ${tip_rand} adăugat`)
+      const gen = paznicPachet.actuala(), pachetCerut = pachetId
+      const eValid = () => montat.current && paznicPachet.curenta(gen) && pachetIdRef.current === pachetCerut
+      const r = await adaugaRandLaFinal(supabase, {
+        pachetId: pachetCerut, randuriLocale: tevi, eValid,
+        payload: { tip_rand, tip: tip_rand === 'curba' ? 'CIC' : tip_rand === 'teava' ? 'L360' : null },
+      })
+      if (r.stare === 'abandonat') return
+      if (r.stare === 'eroare') { onError('Eroare adăugare rând: ' + r.eroare); return }
+      if (!r.ecranValid) return   // scris în pachetul cerut; ecranul arată acum alt pachet / e închis
+      await Promise.all([refetchPachet(), refetchTevi()])   // ordinea reală din BD, nu „la final” presupus
+      if (r.laFinal === false) onWarn && onWarn(`Rând ${tip_rand} adăugat pe poziția ${r.rand.poz_in_pachet}, dar altcineva a adăugat rânduri în același timp în acest pachet: verifică ordinea.`)
+      else onSuccess(`Rând ${tip_rand} adăugat`)
     } finally { adaugRand.current = false }
   }
 

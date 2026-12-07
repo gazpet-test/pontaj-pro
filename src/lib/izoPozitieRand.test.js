@@ -1,18 +1,42 @@
 import { describe, it, expect } from 'vitest'
-import { pozitieMaxima, pozitieRandNou } from './izoPozitieRand.js'
+import { pozitieMaxima, pozitieRandNou, adaugaRandLaFinal } from './izoPozitieRand.js'
 
-// supabase minimal: înregistrează filtrele și întoarce răspunsul dat
-function fals(raspuns) {
-  const apeluri = []
-  const q = {
-    from(t) { apeluri.push(['from', t]); return q },
-    select(c) { apeluri.push(['select', c]); return q },
-    eq(c, v) { apeluri.push(['eq', c, v]); return q },
-    order(c, o) { apeluri.push(['order', c, o]); return q },
-    limit(n) { apeluri.push(['limit', n]); return Promise.resolve(raspuns) },
+// BD falsă pentru un pachet: rânduri { id, poz_in_pachet } + triggerul de inserare fn_executie_tevi_renumber
+// (poziție ocupată → rândurile de la ea în jos se împing cu +1). hooks.inainteDeInsert simulează un alt utilizator.
+function bd(pozitii, { eroareCitire = null, eroareInsert = null, hooks = {} } = {}) {
+  const randuri = pozitii.map((p, i) => ({ id: i + 1, poz_in_pachet: p }))
+  let nextId = randuri.length + 1, citiri = 0
+  const inserate = []
+  const insereaza = (payload) => {
+    if (randuri.some(r => r.poz_in_pachet === payload.poz_in_pachet))
+      for (const r of randuri) if (r.poz_in_pachet >= payload.poz_in_pachet) r.poz_in_pachet++
+    const rand = { id: nextId++, ...payload }
+    randuri.push(rand); inserate.push(rand)
+    return rand
   }
-  return { q, apeluri }
+  const supabase = {
+    from() {
+      const q = { filtre: [] }
+      q.select = () => q
+      q.eq = (c, v) => { q.filtre.push([c, v]); return q }
+      q.order = (c, o) => { q.ord = [c, o]; return q }
+      q.limit = async () => {
+        citiri++
+        if (eroareCitire) return { data: null, error: { message: eroareCitire } }
+        const max = randuri.reduce((m, r) => Math.max(m, r.poz_in_pachet), 0)
+        return { data: randuri.length ? [{ poz_in_pachet: max }] : [], error: null }
+      }
+      q.insert = (payload) => ({ select: () => ({ single: async () => {
+        hooks.inainteDeInsert && hooks.inainteDeInsert(insereaza)
+        if (eroareInsert) return { data: null, error: { message: eroareInsert } }
+        return { data: { ...insereaza(payload) }, error: null }
+      } }) })
+      return q
+    },
+  }
+  return { supabase, randuri, inserate, citiri: () => citiri }
 }
+const payload = { tip_rand: 'teava', tip: 'L360' }
 
 describe('pozitieMaxima', () => {
   it('ia maximul, nu numărul de rânduri (pozițiile au goluri)', () => {
@@ -27,22 +51,65 @@ describe('pozitieMaxima', () => {
 
 describe('pozitieRandNou', () => {
   it('pachetul 54 (315 rânduri, max 346) → 347, nu 316', async () => {
-    const locale = Array.from({ length: 315 }, (_, i) => ({ poz_in_pachet: i < 314 ? i + 1 : 346 }))
-    const { q, apeluri } = fals({ data: [{ poz_in_pachet: 346 }], error: null })
-    expect(await pozitieRandNou(q, 54, locale)).toEqual({ ok: true, poz: 347 })
-    expect(apeluri).toContainEqual(['eq', 'pachet_id', 54])
-    expect(apeluri).toContainEqual(['order', 'poz_in_pachet', { ascending: false }])
+    const poz = Array.from({ length: 315 }, (_, i) => (i < 314 ? i + 1 : 346))
+    const b = bd(poz)
+    expect(await pozitieRandNou(b.supabase, 54, poz.map(p => ({ poz_in_pachet: p })))).toEqual({ ok: true, poz: 347 })
   })
-  it('BD are un rând adăugat de altcineva, mai mare decât lista din ecran → BD câștigă', async () => {
-    const { q } = fals({ data: [{ poz_in_pachet: 20 }], error: null })
-    expect(await pozitieRandNou(q, 1, [{ poz_in_pachet: 12 }])).toEqual({ ok: true, poz: 21 })
+  it('BD mai mare decât ecranul (altcineva a adăugat înainte) → BD câștigă', async () => {
+    expect(await pozitieRandNou(bd([1, 20]).supabase, 1, [{ poz_in_pachet: 12 }])).toEqual({ ok: true, poz: 21 })
+  })
+  it('ecranul mai mare decât BD (citire întârziată) → ecranul câștigă', async () => {
+    expect(await pozitieRandNou(bd([1, 5]).supabase, 1, [{ poz_in_pachet: 9 }])).toEqual({ ok: true, poz: 10 })
   })
   it('pachet gol → 1', async () => {
-    const { q } = fals({ data: [], error: null })
-    expect(await pozitieRandNou(q, 1, [])).toEqual({ ok: true, poz: 1 })
+    expect(await pozitieRandNou(bd([]).supabase, 1, [])).toEqual({ ok: true, poz: 1 })
   })
   it('eroare la citire → nu ghicește o poziție', async () => {
-    const { q } = fals({ data: null, error: { message: 'retea' } })
-    expect(await pozitieRandNou(q, 1, [{ poz_in_pachet: 3 }])).toEqual({ ok: false, eroare: 'retea' })
+    expect(await pozitieRandNou(bd([3], { eroareCitire: 'retea' }).supabase, 1, [{ poz_in_pachet: 3 }])).toEqual({ ok: false, eroare: 'retea' })
+  })
+})
+
+describe('adaugaRandLaFinal', () => {
+  it('pachet cu goluri: rândul nou ajunge ultimul, nimic nu se împinge', async () => {
+    const b = bd([1, 2, 5, 9])
+    const r = await adaugaRandLaFinal(b.supabase, { pachetId: 54, randuriLocale: [], payload, eValid: () => true })
+    expect(r).toMatchObject({ stare: 'adaugat', laFinal: true, ecranValid: true, rand: { poz_in_pachet: 10, pachet_id: 54, tip_rand: 'teava' } })
+    expect(b.randuri.map(x => x.poz_in_pachet)).toEqual([1, 2, 5, 9, 10])
+  })
+  it('vechiul calcul (nr. rânduri + 1 = 5) ar fi băgat rândul la mijloc — regresia din tichet', async () => {
+    const b = bd([1, 2, 5, 9])
+    await b.supabase.from().insert({ ...payload, pachet_id: 54, poz_in_pachet: 5 }).select().single()
+    // triggerul a împins 5 → 6 și 9 → 10: rândul nou stă pe 5, înaintea a două rânduri existente
+    expect(b.randuri.map(x => x.poz_in_pachet).sort((a, c) => a - c)).toEqual([1, 2, 5, 6, 10])
+  })
+  it('ecranul închis / alt pachet cât se citea poziția → nimic scris', async () => {
+    const b = bd([1, 2])
+    const r = await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => false })
+    expect(r).toEqual({ stare: 'abandonat' })
+    expect(b.inserate).toEqual([])
+  })
+  it('ecranul închis DUPĂ inserare → scris, dar ecranValid=false (nu se aplică pe alt pachet)', async () => {
+    const b = bd([1, 2])
+    let apeluri = 0
+    const r = await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => ++apeluri === 1 })
+    expect(r).toMatchObject({ stare: 'adaugat', ecranValid: false })
+    expect(b.inserate).toHaveLength(1)
+  })
+  it('cursa (Jak P1): altcineva inserează între citire și inserare → detectată, laFinal=false', async () => {
+    const b = bd([1, 346], { hooks: { inainteDeInsert: (ins) => { ins({ pachet_id: 1, poz_in_pachet: 347 }); ins({ pachet_id: 1, poz_in_pachet: 348 }) } } })
+    const r = await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })
+    expect(r.stare).toBe('adaugat')
+    expect(r.rand.poz_in_pachet).toBe(347)
+    expect(r.laFinal).toBe(false)   // rândurile celuilalt au fost împinse la 348–349
+  })
+  it('eroare la citire → nimic scris', async () => {
+    const b = bd([1], { eroareCitire: 'retea' })
+    expect(await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })).toEqual({ stare: 'eroare', eroare: 'retea' })
+    expect(b.inserate).toEqual([])
+  })
+  it('eroare la inserare → eroare, nimic scris', async () => {
+    const b = bd([1], { eroareInsert: 'refuzat de garda fluxului' })
+    expect(await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })).toEqual({ stare: 'eroare', eroare: 'refuzat de garda fluxului' })
+    expect(b.inserate).toEqual([])
   })
 })
