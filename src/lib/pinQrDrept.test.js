@@ -199,20 +199,20 @@ describe('ecranul Logistica → PIN-uri șoferi (sursa)', () => {
     expect(tab).toMatch(/return \(\) => \{ pinsGenRef\.current\+\+ \}/)
     expect(tab).toMatch(/\}, \[pinsReload, pinDreptCheie\]\)/)
   })
-  it('scrierea = scriePin cu valorile citite (CAS); calea veche are CAS + rândul confirmat; după orice acțiune lista se reîncarcă', () => {
+  it('scrierea = DOAR scriePin (RPC, CAS în BD) cu valorile citite; niciun UPDATE direct pe employees în tab; după orice acțiune lista se reîncarcă', () => {
     expect(tab).toMatch(/scriePin\(supabase, \{ id: s\.id, actiune, pin, pinCitit: s\.qr_pin \?\? null, activCitit: s\.qr_pin_active === true \}\)/)
-    expect(tab).toMatch(/\.eq\('qr_pin_active', s\.qr_pin_active === true\)/)
-    expect(tab).toMatch(/q\.is\('qr_pin', null\) : q\.eq\('qr_pin', s\.qr_pin\)/)
-    expect(tab).toMatch(/await q\.select\('id'\)/)
+    expect(tab).not.toMatch(/from\('employees'\)\.update\(/)
+    expect(tab).not.toMatch(/\.update\(\s*\{[^}]*qr_pin/)
+    expect(tab).toMatch(/if \(pinBusyRef\.current \|\| !pinDrept\.scriere \|\| pinsCale !== 'rpc'\) return/)
     expect(tab).toMatch(/finally \{\n\s+pinBusyRef\.current = false\n\s+setPinBusy\(null\)\n\s+setPinsReload\(k => k \+ 1\)/)
-    // un singur UPDATE direct pe employees în tab (calea veche)
-    expect((tab.match(/from\('employees'\)\.update\(/g) || []).length).toBe(1)
   })
-  it('butoanele doar pentru scriere; fișa inactivă = doar dezactivare; PIN nou = exact 6 cifre pe calea nouă', () => {
-    expect(tab).toMatch(/!pinDrept\.scriere \? <span/)
+  it('butoanele doar pentru scriere și doar pe calea RPC (calea veche = doar citire); fișa inactivă = doar dezactivare; PIN nou = exact 6 cifre', () => {
+    expect(tab).toMatch(/!pinDrept\.scriere \|\| pinsCale !== 'rpc' \? <span/)
+    expect(tab).toMatch(/setarea PIN-urilor revine după actualizarea bazei de date/)
     expect(tab).toMatch(/\{s\.activ !== false && \(\n\s+<button onClick=\{\(\) => actiunePin\(s, 'seteaza'\)\}/)
     expect(tab).toMatch(/\{s\.qr_pin && \(s\.activ !== false \|\| s\.qr_pin_active\) && \(/)
-    expect(tab).toMatch(/pinsCale === 'vechi' \? !\/\^\[0-9\]\{4,6\}\$\/\.test\(pin\) : !PIN_NOU\.test\(pin\)/)
+    expect(tab).toMatch(/if \(!PIN_NOU\.test\(pin\)\) \{ showToast\?\.\('PIN-ul are exact 6 cifre', 'error'\); return \}/)
+    expect(tab).not.toMatch(/\{4,6\}/)
   })
   it('regula PIN = telefonul NU e în cod (convenție de birou)', () => {
     expect(tab).not.toMatch(/telefon/)

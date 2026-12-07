@@ -9341,44 +9341,25 @@ function QrReconciliereTab({ profile, showToast }) {
   
   const fmtL = (v) => Math.round(Number(v) || 0).toLocaleString('ro-RO')
   
-  // Calea VECHE (doar cât migrarea 20270210a nu e aplicată; owner / date personale): UPDATE direct, CAS pe valorile citite (L01) + rândul confirmat
-  // (.select('id'): 0 rânduri = baza n-a scris — RLS sau schimbat între timp —, nu „PIN setat” fals).
-  async function scrieVechi(s, valori, okText) {
-    let q = supabase.from('employees').update(valori).eq('id', s.id).eq('qr_pin_active', s.qr_pin_active === true)
-    q = s.qr_pin == null ? q.is('qr_pin', null) : q.eq('qr_pin', s.qr_pin)
-    const { data, error } = await q.select('id')
-    if (error) showToast?.('PIN-ul nu s-a salvat: ' + error.message, 'error')
-    else if (!data?.length) showToast?.('PIN-ul nu s-a salvat: contul nu are dreptul de modificare sau PIN-ul s-a schimbat între timp — lista s-a reîncărcat.', 'warning')
-    else showToast?.(okText, 'success')
-  }
-
-  // O acțiune pe PIN-ul unui angajat: RPC-ul fn_pin_qr_scrie (CAS pe valorile din listă); după orice rezultat, lista se reîncarcă (L05 / L24).
+  // O acțiune pe PIN-ul unui angajat: DOAR prin RPC-ul fn_pin_qr_scrie (CAS pe valorile din listă, în BD); după orice rezultat, lista se reîncarcă
+  // (L05 / L24). Calea veche (migrarea neaplicată) e DOAR citire: un UPDATE direct nu poate face CAS (coloanele PIN nu sunt citibile pentru
+  // authenticated, 20261117a), deci nu se scrie nimic pe ea.
   async function actiunePin(s, actiune) {
-    if (pinBusyRef.current || !pinDrept.scriere) return
+    if (pinBusyRef.current || !pinDrept.scriere || pinsCale !== 'rpc') return
     let pin = null
     if (actiune === 'seteaza') {
-      const cerut = pinsCale === 'vechi' ? '4-6 cifre' : 'exact 6 cifre'
-      const introdus = prompt(`PIN nou pentru ${s.name} (${cerut}):`, '')
+      const introdus = prompt(`PIN nou pentru ${s.name} (exact 6 cifre):`, '')
       if (introdus === null) return
       pin = introdus.trim()
-      if (pinsCale === 'vechi' ? !/^[0-9]{4,6}$/.test(pin) : !PIN_NOU.test(pin)) { showToast?.(`PIN-ul are ${cerut}`, 'error'); return }
-      if (pinsCale === 'vechi') {
-        const exista = pinsSoferi.find(p => p.id !== s.id && p.qr_pin === pin && p.qr_pin_active)
-        if (exista) { showToast?.(`PIN deja folosit de ${exista.name}`, 'error'); return }
-      }
+      if (!PIN_NOU.test(pin)) { showToast?.('PIN-ul are exact 6 cifre', 'error'); return }
     }
     if (pinBusyRef.current) return
     pinBusyRef.current = true
     setPinBusy(s.id)
     try {
-      if (pinsCale === 'vechi') {
-        if (actiune === 'seteaza') await scrieVechi(s, { qr_pin: pin, qr_pin_active: true, qr_pin_creat_la: new Date().toISOString() }, 'PIN setat ✓')
-        else await scrieVechi(s, { qr_pin_active: actiune === 'activeaza' }, actiune === 'activeaza' ? 'PIN activat ✓' : 'PIN dezactivat')
-      } else {
-        const r = await scriePin(supabase, { id: s.id, actiune, pin, pinCitit: s.qr_pin ?? null, activCitit: s.qr_pin_active === true })
-        const m = mesajScriere(r, actiune)
-        showToast?.(m.text, m.ok ? 'success' : (r.tip === 'necunoscut' || r.tip === 'conflict') ? 'warning' : 'error')
-      }
+      const r = await scriePin(supabase, { id: s.id, actiune, pin, pinCitit: s.qr_pin ?? null, activCitit: s.qr_pin_active === true })
+      const m = mesajScriere(r, actiune)
+      showToast?.(m.text, m.ok ? 'success' : (r.tip === 'necunoscut' || r.tip === 'conflict') ? 'warning' : 'error')
     } catch (e) {
       showToast?.('Nu se știe dacă PIN-ul s-a salvat (' + (e?.message || 'eroare') + ') — lista se reîncarcă; verifică înainte să încerci din nou.', 'warning')
     } finally {
@@ -9574,6 +9555,7 @@ function QrReconciliereTab({ profile, showToast }) {
         <div style={{padding: '14px 18px', borderBottom: `1px solid ${G.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
           <div style={{fontWeight: 700, color: G.text, fontSize: 14}}>🔑 PIN-uri șoferi{pinsStare === 'ok' && !pinsLoading ? ` (${pinsSoferi.filter(p => p.qr_pin_active).length} active)` : ''}</div>
           {pinsStare === 'ok' && !pinDrept.scriere && <span style={{fontSize: 11, color: G.muted}}>doar vizualizare</span>}
+          {pinsStare === 'ok' && pinDrept.scriere && pinsCale !== 'rpc' && <span style={{fontSize: 11, color: G.muted}}>doar vizualizare — setarea PIN-urilor revine după actualizarea bazei de date</span>}
         </div>
         <div style={{maxHeight: 300, overflowY: 'auto'}}>
           {pinsLoading ? <div style={{padding: 20, textAlign: 'center', color: G.muted}}>Se încarcă...</div> :
@@ -9624,7 +9606,7 @@ function QrReconciliereTab({ profile, showToast }) {
                       )}
                     </td>
                     <td style={{padding: '8px 12px', textAlign: 'right'}}>
-                      {!pinDrept.scriere ? <span style={{color: G.muted, fontSize: 11}}>—</span> : (<>
+                      {!pinDrept.scriere || pinsCale !== 'rpc' ? <span style={{color: G.muted, fontSize: 11}}>—</span> : (<>
                         {s.activ !== false && (
                           <button onClick={() => actiunePin(s, 'seteaza')} disabled={pinBusy !== null} style={{
                             padding: '4px 10px', background: 'transparent', color: '#8B5CF6',
