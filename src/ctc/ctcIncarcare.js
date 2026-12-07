@@ -126,6 +126,7 @@ async function scoate(sb, cale) {
 export const EXPIRARE_INTRARE_MS = 7 * 24 * 3600 * 1000
 export const TAB_ID = cheieUnica()
 const inZbor = new Set()
+const cozi = new Map()   // (carte:poziție) → ultima încărcare din acest tab; încărcările pe aceeași poziție merg pe rând (incarcaPePozitie)
 const PREFIX_REGISTRU = 'ctc_incarcare:'
 
 export function registruLocal(storage = globalThis.localStorage) {
@@ -214,7 +215,25 @@ export async function reconciliazaRegistru(sb, { carteId, docId = null, registru
  * 3) DOAR după rândul confirmat se scoate fișierul vechi propriu (cel încărcat aici înainte; un document din arhiva comenzilor nu se atinge).
  * @returns {Promise<{ row, avertisment?: string, reincercat: boolean }>} — aruncă Error cu `refuz` / `conflict` / `necunoscut` / `abandonat`
  */
-export async function incarcaPePozitie(sb, { carteId, doc, fisier, nrPagini, profileId, registru, unic = cheieUnica(), acum = new Date(), asteapta, esteValid = () => true }) {
+export async function incarcaPePozitie(sb, opt) {
+  // Încărcările din ACELAȘI tab pe aceeași poziție merg pe rând (L01 / L04): reconcilierea, alegerea căii (reluare) și scrierile unei încărcări se termină
+  // înainte ca următoarea să înceapă, deci două încărcări nu pot alege aceeași cale de reluare (a doua, la conflict, ar scoate fișierul atașat de prima).
+  // Între taburi nu e nevoie: reluarea e doar a tabului care a scris intrarea.
+  const k = `${opt?.carteId}:${opt?.doc?.id}`
+  const anterior = cozi.get(k) || Promise.resolve()
+  let elibereaza
+  const randulMeu = new Promise(r => { elibereaza = r })
+  const coada = anterior.then(() => randulMeu)
+  cozi.set(k, coada)
+  try {
+    await anterior
+    return await incarcaPePozitieInSerie(sb, opt)
+  } finally {
+    elibereaza()
+    if (cozi.get(k) === coada) cozi.delete(k)
+  }
+}
+async function incarcaPePozitieInSerie(sb, { carteId, doc, fisier, nrPagini, profileId, registru, unic = cheieUnica(), acum = new Date(), asteapta, esteValid = () => true }) {
   if (!doc?.id) throw new Error('Poziția nu mai există: reîncarcă cartea.')
   if (doc.status === 'na') throw new Error('Poziția e marcată „N/A”: reactiveaz-o întâi.')
   if (!estePdf(fisier)) throw new Error('Doar PDF sau imagine (se convertește automat).')

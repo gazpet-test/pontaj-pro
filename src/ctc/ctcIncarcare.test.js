@@ -273,23 +273,68 @@ describe('registrul local: reluarea și curățenia fără legături rupte', () 
     const r = await p
     expect(sb.obiecte.has(r.row.fisier_path)).toBe(true)               // rândul confirmat are obiectul
   })
-  it('două încărcări SIMULTANE în același tab, același conținut, aceeași poziție: a doua NU reia calea primei (ar șterge fișierul atașat de prima la conflict)', async () => {
+  it('două încărcări SIMULTANE în același tab pe aceeași poziție merg PE RÂND: a doua începe după prima și nu-i reia calea', async () => {
     const registru = registruLocal(storageFals())
     let elibereaza
     const sb = clientFals({ randuri: randPe(null) })
     const lent = { ...sb, storage: { from: () => ({ ...sb.storage.from(), upload: async (cale, blob, o) => { const r = await sb.storage.from().upload(cale, blob, o); if (!elibereaza) await new Promise(res => { elibereaza = res }); return r } }) } }
-    // prima: încărcarea ei ajunge, răspunsul întârzie; intrarea ei în registru e încă în faza 'upload'
+    // prima: încărcarea ei ajunge, răspunsul întârzie
     const p1 = incarcaPePozitie(lent, baza(registru, { unic: 'u1' }))
     await new Promise(r => setTimeout(r, 0))
-    // a doua: altă fereastră a aceluiași tab, același fișier → cale proprie
+    // a doua: altă fereastră a aceluiași tab, același fișier → așteaptă (nici măcar nu urcă)
     const sbFals2 = clientFals({ randuri: randPe(null), update: () => ({ data: [], error: null, status: 200 }) })
     sbFals2.obiecte = sb.obiecte
-    const e2 = await incarcaPePozitie({ ...sbFals2, storage: sb.storage }, baza(registru, { unic: 'u2', fisier: pdf('diagrama.pdf', 2048, 'AAAA') })).catch(x => x)
-    expect(e2.conflict).toBe(true)
+    const p2 = incarcaPePozitie({ ...sbFals2, storage: sb.storage }, baza(registru, { unic: 'u2', fisier: pdf('diagrama.pdf', 2048, 'AAAA') })).catch(x => x)
+    await new Promise(r => setTimeout(r, 0))
+    expect(sb.jurnal.upload).toHaveLength(1)
     elibereaza()
     const r1 = await p1
+    const e2 = await p2
+    expect(e2.conflict).toBe(true)
     expect(sb.jurnal.upload.map(u => u.cale)[1]).not.toBe(r1.row.fisier_path)
     expect(sb.obiecte.has(r1.row.fisier_path)).toBe(true)              // fișierul primei, atașat, n-a fost șters de a doua
+  })
+  it('runda 4: două RELUĂRI concurente ale aceleiași căi, cu citirea din BD întârziată după alegerea intrării → una singură o folosește, obiectul rândului există', async () => {
+    const registru = registruLocal(storageFals())
+    // 1) intrare reluabilă P (acest tab, rezultat necunoscut, același conținut / context)
+    const sb0 = clientFals({ upload: [{ ajuns: RETEA }, RETEA, null] })
+    await incarcaPePozitie(sb0, baza(registru, { doc: DOC_PLIN, unic: 'u1' })).catch(() => {})
+    const P = sb0.jurnal.upload[0].cale
+    // 2) încă o intrare pe poziție (alt tab, faza „rând”) — cere citirea rândului din BD
+    registru.scrie(registru.cheie(2, 7, 'q'), { cale: 'carte-2/7_1_q_d.pdf', docId: 7, nume: 'd.pdf', marime: 1, sha: null, asteptat: DOC_PLIN.fisier_path, vechi: DOC_PLIN.fisier_path, faza: 'rand', la: ACUM.getTime(), tab: 'alt' })
+    // serverul fals cu stare: rândul + CAS pe fisier_path; citirile așteaptă bariera
+    const rand = { id: 7, carte_id: 2, fisier_path: DOC_PLIN.fisier_path }
+    let deschide
+    const bariera = new Promise(r => { deschide = r })
+    const updateuri = []
+    const sb = { ...sb0, from: () => {
+      let patch = null
+      const f = []
+      const q = {
+        select: () => q, update: (p) => { patch = p; return q },
+        eq: (c, v) => { f.push([c, v]); return q }, is: (c) => { f.push([c, null]); return q },
+        then: (a, b) => {
+          if (patch) {
+            const potriveste = f.every(([c, v]) => c !== 'fisier_path' || (rand.fisier_path ?? null) === v)
+            updateuri.push({ cale: patch.fisier_path, ok: potriveste })
+            if (potriveste) rand.fisier_path = patch.fisier_path
+            return Promise.resolve({ data: potriveste ? [{ ...rand }] : [], error: null, status: 200 }).then(a, b)
+          }
+          return bariera.then(() => ({ data: [{ ...rand }], error: null, status: 200 })).then(a, b)
+        },
+      }
+      return q
+    } }
+    const A = incarcaPePozitie(sb, baza(registru, { doc: DOC_PLIN, unic: 'uA', fisier: pdf('diagrama.pdf', 2048, 'AAAA') })).catch(x => x)
+    const B = incarcaPePozitie(sb, baza(registru, { doc: DOC_PLIN, unic: 'uB', fisier: pdf('diagrama.pdf', 2048, 'AAAA') })).catch(x => x)
+    await new Promise(r => setTimeout(r, 0))
+    deschide()
+    const [ra, rb] = await Promise.all([A, B])
+    expect(ra.row?.fisier_path).toBe(P)                                // prima a reluat P
+    expect(rb.conflict).toBe(true)                                     // a doua: cale nouă, CAS pe contextul vechi → conflict
+    expect(updateuri.filter(u => u.cale === P)).toHaveLength(1)        // P folosită de UNA singură
+    expect(rand.fisier_path).toBe(P)
+    expect(sb0.obiecte.has(P)).toBe(true)                              // rândul confirmat are obiectul
   })
   it('runda 3 (două taburi): reluarea după ce poziția s-a schimbat NU refolosește calea → reconcilierea întârziată a celuilalt tab nu rupe legătura', async () => {
     // tabul B = altă instanță a modulului (alt TAB_ID, alt „în zbor”), pe același registru local
