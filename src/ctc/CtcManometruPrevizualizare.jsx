@@ -58,9 +58,6 @@ export default function CtcManometruPrevizualizare({ citire, carte, unitate }) {
           {rez.avertismente.map((a, i) => <div key={i} style={{ padding: '2px 0' }}>⚠ {a.text}</div>)}
         </div>
       )}
-      {!rez.sha256 && (
-        <div style={{ fontSize: 11.5, color: G.orange, marginBottom: 8 }}>⚠ Amprenta fișierului (SHA-256) nu s-a putut calcula în acest browser: diagrama va avea doar numele fișierului sursă.</div>
-      )}
       {imagine
         ? <img src={imagine} alt="Pagina 1 a diagramei" style={{ width: '100%', border: `1px solid ${G.border}`, borderRadius: 6, background: '#fff' }} />
         : <div style={{ fontSize: 11.5, color: G.dim }}>Previzualizarea paginii nu e disponibilă în acest browser (diagrama se generează la încărcare).</div>}

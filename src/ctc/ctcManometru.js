@@ -71,12 +71,16 @@ export function clasificaCelula(c) {
 }
 
 const RE_NUMAR_TEXT = /^-?[0-9]+(?:[.,][0-9]+)?$/
-// valoarea unui canal → { gol } | { valoare } | { rea }
+// „caracter rătăcit”: 1–2 semne fără nicio literă / cifră (exportul real are un „`” pe un canal neconectat). DOAR acesta e tolerat pe un canal fără valori;
+// o eroare Excel, TRUE / FALSE, o formulă fără rezultat sau orice text cu litere / cifre = refuz și acolo (absența numerelor nu dovedește deconectarea).
+const RE_RATACIT = /^[^\p{L}\p{N}]{1,2}$/u
+export const MAX_RATACITE_PE_CANAL = 3
+// valoarea unui canal → { gol } | { valoare } | { rea, ratacit? }
 export function valoareCanal(c) {
   const k = clasificaCelula(c)
   if (k.gol || k.rea) return k
   if (k.numar !== undefined) return { valoare: k.numar }
-  if (!RE_NUMAR_TEXT.test(k.text)) return { rea: `text „${k.text.slice(0, 30)}” în loc de număr` }
+  if (!RE_NUMAR_TEXT.test(k.text)) return { rea: `text „${k.text.slice(0, 30)}” în loc de număr`, ratacit: RE_RATACIT.test(k.text) }
   const v = parseNumar(k.text)
   return Number.isFinite(v) ? { valoare: v } : { rea: `text „${k.text.slice(0, 30)}” în loc de număr` }
 }
@@ -149,18 +153,43 @@ export function fmtDurataScurt(sec) {
 }
 export const fmtNr = (v) => (Number.isFinite(v) ? v.toLocaleString('ro-RO', { maximumFractionDigits: 3, useGrouping: false }) : '—')
 
-// decalajul orei oficiale a României (minute) la un moment; null = nu se poate calcula (browser fără date de fus orar)
+// decalajul orei oficiale a României (minute) la un moment UTC; null = nu se poate calcula (browser fără date de fus orar)
+let FMT_BUC = null
 function decalajBucuresti(ms) {
   try {
-    const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Bucharest', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      .formatToParts(new Date(ms)).map(x => [x.type, x.value]))
-    return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - ms) / 60000)
+    FMT_BUC ||= new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Bucharest', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    const p = Object.fromEntries(FMT_BUC.formatToParts(new Date(ms)).map(x => [x.type, x.value]))
+    const d = Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - ms) / 60000)
+    return Number.isFinite(d) ? d : null
   } catch (_) { return null }
 }
-// intervalul (ceasul aparatului ≈ ora României) trece prin schimbarea orei? true / false / null (necunoscut)
+// O oră a ceasului aparatului (citită ca ora României, `w` = ms „fără fus”) → decalajele cu care există: [120] iarna, [180] vara, ambele = oră AMBIGUĂ
+// (ora repetată la trecerea la ora de iarnă), niciunul = oră INEXISTENTĂ (ora sărită primăvara); null = necunoscut
+export function interpretariOraLocala(w) {
+  const r = []
+  for (const off of [120, 180]) {
+    const d = decalajBucuresti(w - off * 60000)
+    if (d == null) return null
+    if (d === off) r.push(off)
+  }
+  return r
+}
+// Intervalul (ceasul aparatului ≈ ora României) atinge schimbarea orei? Se verifică fiecare oră a intervalului (și capetele): o oră ambiguă / inexistentă
+// sau un decalaj diferit față de început = DA (conservator). true / false / null (necunoscut). (Jakarinos r1 P2: un singur decalaj fix rata 03:30–04:30, 25.10.)
 export function treceSchimbareaOrei(startMs, sfarsitMs) {
-  const a = decalajBucuresti(startMs - 2 * 3600000), b = decalajBucuresti(sfarsitMs - 2 * 3600000)
-  return a == null || b == null ? null : a !== b
+  let primul = null
+  const verifica = (w) => {
+    const i = interpretariOraLocala(w)
+    if (i == null) return null
+    if (i.length !== 1) return true
+    if (primul == null) primul = i[0]
+    return i[0] !== primul
+  }
+  for (let w = startMs; ; w = Math.min(w + 3600000, sfarsitMs)) {
+    const r = verifica(w)
+    if (r !== false) return r
+    if (w >= sfarsitMs) return false
+  }
 }
 
 // pasul obișnuit = intervalul cel mai des întâlnit între citiri vecine (la egalitate, cel mai mic)
@@ -204,8 +233,9 @@ export function citesteFoaieManometru({ celula, ultimulRand, ultimaColoana, nume
 
   // rândurile de date
   const randuri = []   // { rand, secunde, valori: [valoare | null per canal din antet] }
-  // celulele care nu sunt nici număr, nici goale, pe fiecare canal din antet: { rand, motiv }. Pe un canal CU valori = refuz (nu știu ce valoare era acolo);
-  // pe un canal FĂRĂ nicio valoare (neconectat) = avertisment și canalul rămâne ignorat (exportul real are un „`” rătăcit pe CH5, rândul 30)
+  // celulele care nu sunt nici număr, nici goale, pe fiecare canal din antet: { rand, motiv, ratacit }. Pe un canal CU valori = refuz (nu știu ce valoare
+  // era acolo); pe un canal FĂRĂ nicio valoare: doar caracterele rătăcite (RE_RATACIT, cel mult MAX_RATACITE_PE_CANAL) = avertisment, canalul rămâne ignorat
+  // (exportul real are un „`” rătăcit pe CH5, rândul 30); orice altceva = refuz
   const rele = canaleAntet.map(() => [])
   let goaleInMijloc = 0, goaleInAsteptare = 0
   for (let r = 3; r <= ultimulRand; r++) {
@@ -218,7 +248,7 @@ export function citesteFoaieManometru({ celula, ultimulRand, ultimaColoana, nume
     let areRele = false
     const valori = canaleAntet.map((ch, i) => {
       const v = valoareCanal(celula(r, ch.coloana))
-      if (v.rea) { rele[i].push({ rand: r + 1, motiv: v.rea }); areRele = true; return null }
+      if (v.rea) { rele[i].push({ rand: r + 1, motiv: v.rea, ratacit: v.ratacit === true }); areRele = true; return null }
       return v.gol ? null : v.valoare
     })
     if (t.rea) throw eroare(`Rândul ${r + 1}, coloana A (timpul): ${t.rea}.`, { randRau: r + 1 })
@@ -247,7 +277,18 @@ export function citesteFoaieManometru({ celula, ultimulRand, ultimaColoana, nume
         + (rele[i].length > 1 ? ` (și încă ${rele[i].length - 1} ${rele[i].length === 2 ? 'celulă' : 'celule'} pe acest canal)` : '')
         + '. Canalul are valori, deci nu pot ști ce valoare era acolo: corectează fișierul sau încarcă diagrama ca PDF.', { randRau: x.rand })
     }
-    if (!nrValori) { ignorate.push({ nr: ch.nr, antet: ch.antet, motiv: 'fara_date', rele: rele[i] }); return }
+    if (!nrValori) {
+      // canal fără nicio valoare: tolerat DOAR cu câteva caractere rătăcite; altceva (eroare, TRUE, formulă, text) = refuz (Jakarinos r1 P1)
+      const rea = rele[i].find(x => !x.ratacit)
+      if (rea || rele[i].length > MAX_RATACITE_PE_CANAL) {
+        const x = rea || rele[i][0]
+        throw eroare(`Rândul ${x.rand}, canalul CH${ch.nr} (coloana ${numeColoana(ch.coloana)}): ${x.motiv}`
+          + (rea ? '' : ` (și încă ${rele[i].length - 1} celule fără număr)`)
+          + '. Canalul nu are nicio valoare citibilă, dar nici nu e gol: nu pot spune dacă era neconectat. Corectează fișierul sau încarcă diagrama ca PDF.', { randRau: x.rand })
+      }
+      ignorate.push({ nr: ch.nr, antet: ch.antet, motiv: 'fara_date', rele: rele[i].map(({ rand, motiv }) => ({ rand, motiv })) })
+      return
+    }
     if (!ch.unitate) { ignorate.push({ nr: ch.nr, antet: ch.antet, unitateText: ch.unitateText, nrValori, motiv: 'unitate_necunoscuta' }); return }
     canale.push({ nr: ch.nr, antet: ch.antet, coloana: numeColoana(ch.coloana), marime: ch.unitate.marime, um: ch.unitate.um, idx: i })
   })
@@ -412,7 +453,10 @@ export async function citesteExcelManometru(fisier, { xlsx } = {}) {
     throw eroareFormat('Fișierul nu se poate deschide ca tabel Excel (stricat sau alt format): ' + (e?.message || String(e)))
   }
   const rez = citesteRegistruManometru(wb, XLSX)
-  return { ...rez, fisierNume: fisier.name || 'manometru.xls', fisierMarime: fisier.size, sha256: await sha256Hex(bytes) }
+  // amprenta e obligatorie: diagrama tipărește numele + SHA-256 ca identitate a sursei (Excel-ul nu se păstrează în arhivă); fără ea nu se generează
+  const sha256 = await sha256Hex(bytes)
+  if (!sha256) throw eroare('Browserul nu a putut calcula amprenta (SHA-256) a fișierului: diagrama nu se generează fără ea. Deschide ERP-ul într-un browser actualizat și încearcă din nou.')
+  return { ...rez, fisierNume: fisier.name || 'manometru.xls', fisierMarime: fisier.size, sha256 }
 }
 
 // ── pe ce poziții se poate încărca Excel-ul manometrului ──

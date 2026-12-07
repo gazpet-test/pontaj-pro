@@ -4,7 +4,7 @@
 // Fixtura din repo = copia celulă cu celulă a exportului real, fără metadatele fișierului (scripts/fixtures/manometru/genereaza_fixtura.mjs); dacă originalul
 // e disponibil local (MANOMETRU_ORIGINAL sau calea implicită), se verifică și el și egalitatea fixturii cu el.
 // Formele diferite se scriu ca fișiere Excel REALE (XLSX.write) și se recitesc, ca în browser.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,7 @@ import XLSX from 'xlsx-js-style'
 import {
   citesteExcelManometru, citesteFoaieManometru, clasificaCelula, valoareCanal, timpScurs, unitateDinAntet, citesteDataStart, citesteOraStart,
   fmtMoment, fmtDurata, pasObisnuit, salturi, esteExcel, esteDiagramaProba, verificaAlegereExcel, numeDiagrama, esteDiagramaGenerata,
-  MESAJ_FORMAT_NECUNOSCUT, MAX_BYTES_EXCEL, numeColoana,
+  MESAJ_FORMAT_NECUNOSCUT, MAX_BYTES_EXCEL, numeColoana, interpretariOraLocala, treceSchimbareaOrei,
 } from './ctcManometru.js'
 import { ceriAlegere, verificaSelectie } from './ctcIncarcare.js'
 
@@ -165,6 +165,27 @@ describe('antete și forme diferite', () => {
     const fara = await citeste(simplu(R3))
     expect(tipuri(fara)).not.toContain('schimbare_ora')
   })
+  it('schimbarea orei, Jakarinos r1 P2: 25.10.2026 03:30–04:30 (oră repetată) și 29.03.2026 02:30–03:30 (oră sărită) → avertisment; capetele cu același decalaj nu-l ascund', async () => {
+    const u = (z, l, h, m) => Date.UTC(2026, l - 1, z, h, m)
+    expect(interpretariOraLocala(u(25, 10, 3, 30))).toEqual([120, 180])   // ora 03:30 există de două ori
+    expect(interpretariOraLocala(u(29, 3, 3, 30))).toEqual([])            // ora 03:30 nu există
+    expect(interpretariOraLocala(u(8, 10, 11, 11))).toEqual([180])
+    expect(interpretariOraLocala(u(8, 12, 11, 11))).toEqual([120])
+    expect(treceSchimbareaOrei(u(25, 10, 3, 30), u(25, 10, 4, 30))).toBe(true)
+    expect(treceSchimbareaOrei(u(29, 3, 2, 30), u(29, 3, 3, 30))).toBe(true)
+    expect(treceSchimbareaOrei(u(1, 10, 0, 0), u(1, 12, 0, 0))).toBe(true)
+    expect(treceSchimbareaOrei(u(8, 10, 11, 11), u(9, 10, 19, 11))).toBe(false)
+    expect(treceSchimbareaOrei(u(20, 3, 0, 0), u(1, 11, 0, 0))).toBe(true)   // două schimbări: capetele au același decalaj, scanarea le prinde
+    const rez = await citeste(simplu([[zi(0), 77, 19], [zi(900), 77, 19], [zi(3600), 77, 19]], { data: 'Date : 25-10-2026', ora: 'Hour : 03:30:00' }))
+    expect(tipuri(rez)).toContain('schimbare_ora')
+  })
+  it('amprenta SHA-256 obligatorie: dacă browserul n-o poate calcula, fișierul nu se citește (diagrama nu se generează)', async () => {
+    const spion = vi.spyOn(globalThis.crypto.subtle, 'digest').mockRejectedValue(new Error('indisponibil'))
+    try {
+      await expect(citeste(simplu(R3))).rejects.toThrow('nu a putut calcula amprenta (SHA-256)')
+    } finally { spion.mockRestore() }
+    expect((await citeste(simplu(R3))).sha256).toMatch(/^[0-9a-f]{64}$/)
+  })
 })
 
 describe('refuzuri: alt format / fișier stricat / celule care nu se pot citi (nu se ghicește)', () => {
@@ -199,10 +220,20 @@ describe('refuzuri: alt format / fișier stricat / celule care nu se pot citi (n
     await refuz(cu({ t: 'b', v: true }), 'Rândul 5, canalul CH1 (coloana B): valoare logică')
     await refuz(cu({ t: 'n', f: 'B4/0' }), 'Rândul 5, canalul CH1 (coloana B): formulă fără rezultat salvat')
   })
-  it('aceeași eroare pe un canal NECONECTAT (fără nicio valoare) → avertisment, nu refuz', async () => {
-    const f = fisierExcel([['G', foaie(R3.map(r => [...r, ' ']), { antet: [...ANTET, 'CH3(bar)'] }), (ws) => { ws.D5 = { t: 'e', v: 0x07 } }]])
-    const rez = await citeste(f)
-    expect(rez.avertismente.find(a => a.tip === 'celule_ratacite').text).toContain('rândul 5: eroare Excel #DIV/0!')
+  // Jakarinos r1 P1: lipsa numerelor nu dovedește că un canal era neconectat → pe canalul FĂRĂ valori se tolerează DOAR câteva caractere rătăcite
+  const pePatru = (modifica, n = 3) => fisierExcel([['G', foaie([...R3, [zi(2700), 77, 20]].map(r => [...r, ' ']), { antet: [...ANTET, 'CH3(bar)'] }), modifica]])
+  it('canal NECONECTAT (fără nicio valoare) cu eroare Excel / TRUE / formulă / text cu litere sau cifre → REFUZ (nu „neconectat”)', async () => {
+    await refuz(pePatru((ws) => { ws.D5 = { t: 'e', v: 0x07 } }), 'Rândul 5, canalul CH3 (coloana D): eroare Excel #DIV/0!. Canalul nu are nicio valoare citibilă')
+    await refuz(pePatru((ws) => { ['D4', 'D5', 'D6', 'D7'].forEach(k => { ws[k] = { t: 'e', v: 0x07 } }) }), 'eroare Excel #DIV/0!')
+    await refuz(pePatru((ws) => { ws.D6 = { t: 'b', v: false } }), 'Rândul 6, canalul CH3 (coloana D): valoare logică')
+    await refuz(pePatru((ws) => { ws.D6 = { t: 'n', f: 'B4/0' } }), 'formulă fără rezultat salvat')
+    await refuz(pePatru((ws) => { ws.D6 = { t: 's', v: 'n/a' } }), 'text „n/a” în loc de număr')
+    await refuz(pePatru((ws) => { ws.D6 = { t: 's', v: '1`' } }), 'text „1`” în loc de număr')
+  })
+  it('canal neconectat cu 1–3 caractere rătăcite (fără litere / cifre) → avertisment; peste 3 → refuz', async () => {
+    const rez = await citeste(pePatru((ws) => { ws.D5 = { t: 's', v: '`' }; ws.D7 = { t: 's', v: '-' } }))
+    expect(rez.avertismente.find(a => a.tip === 'celule_ratacite').text).toContain('rândul 5: text „`” în loc de număr; rândul 7: text „-” în loc de număr')
+    await refuz(pePatru((ws) => { ['D4', 'D5', 'D6', 'D7'].forEach(k => { ws[k] = { t: 's', v: '`' } }) }), 'și încă 3 celule fără număr')
   })
   it('două foi cu antet de manometru → refuz (nu aleg eu)', async () => {
     await refuz(fisierExcel([['P1', foaie(R3)], ['P2', foaie(R3)]]), 'are 2 foi cu antet de manometru', { format: true })

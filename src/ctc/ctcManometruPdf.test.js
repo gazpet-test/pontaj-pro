@@ -11,7 +11,7 @@ import jsPDF from 'jspdf'
 import { citesteExcelManometru, fmtMoment, fmtNr } from './ctcManometru.js'
 import {
   planPagini, axaPresiune, axaPeDiviziuni, valoriAxa, pasFrumos, diviziuniTimp, fragmenteSerie, geometrieTabel, paginiTabel, imparteText,
-  masuratorAproximativ, genereazaPdfManometru, observatiiPdf, deseneazaPagina, PAGINA,
+  masuratorAproximativ, genereazaPdfManometru, observatiiPdf, deseneazaPagina, PAGINA, grupuriCanale, MAX_CANALE_BLOC,
 } from './ctcManometruPdf.js'
 import { numeProba } from './ctcUtil.js'
 
@@ -42,7 +42,7 @@ describe('planul paginilor, pe fișierul din teren', () => {
     const rez = await exemplu()
     const t = texte(planPagini({ rez, carte: CARTE, unitate: P }).pagini[0]).join('\n')
     for (const s of ['DIAGRAMA ÎNREGISTRĂRII DE PRESIUNE ȘI TEMPERATURĂ', 'Probă de presiune: etanșeitate', 'Conductă de test DN 300', 'Beneficiar de test', '12/TEST / 15.01.2026',
-      '08.10.2026 11:11:12', '09.10.2026 19:11:12', '32 h (32:00:00)', '129, la 15 min', `exemplu_manometru.xls · SHA-256 ${rez.sha256}`, 'Presiune CH1 (bar), Temperatură CH2 (°C)']) {
+      '08.10.2026 11:11:12', '09.10.2026 19:11:12', '32 h (32:00:00)', '129, la 15 min', 'exemplu_manometru.xls', `Amprenta fișierului (SHA-256): \n${rez.sha256}`, 'Presiune CH1 (bar), Temperatură CH2 (°C)']) {
       expect(t).toContain(s)
     }
     expect(t).toContain('Presiune CH1 (bar): început 77 bar · sfârșit 66,5 bar · minim 66,3 bar (08.10.2026 18:26:12) · maxim 77 bar (08.10.2026 11:11:12)')
@@ -106,6 +106,66 @@ describe('lipsuri, pauze, canale neincluse', () => {
     expect(t).toContain('Tronson: FOD')
     expect(observatiiPdf(rez)).toEqual(['Canale neincluse (unitate nerecunoscută): CH2 „psi”.'])
     expect(texte(plan.pagini[1])).not.toContain('CH2 (psi)')
+  })
+})
+
+// fiecare element în interiorul paginii (textul măsurat cu același măsurător ca planul) — Jakarinos r1 P1: nimic acceptat nu iese din pagină
+function inafara(pagini, masoara = masuratorAproximativ) {
+  const rele = []
+  pagini.forEach((el, pg) => el.forEach(e => {
+    let x0, x1, y0, y1
+    if (e.t === 'text') {
+      const l = masoara(e.s, e.pt, e.bold)
+      x0 = e.align === 'right' ? e.x - l : e.align === 'center' ? e.x - l / 2 : e.x
+      x1 = x0 + l; y0 = e.y - e.pt * 0.3528; y1 = e.y + 1
+    } else if (e.t === 'linie') { x0 = Math.min(e.x1, e.x2); x1 = Math.max(e.x1, e.x2); y0 = Math.min(e.y1, e.y2); y1 = Math.max(e.y1, e.y2) }
+    else if (e.t === 'polilinie') { x0 = Math.min(...e.p.map(p => p[0])); x1 = Math.max(...e.p.map(p => p[0])); y0 = Math.min(...e.p.map(p => p[1])); y1 = Math.max(...e.p.map(p => p[1])) }
+    else { x0 = e.x; x1 = e.x + e.l; y0 = e.y; y1 = e.y + e.h }
+    if (x0 < 5 || x1 > PAGINA.latime - 5 || y0 < 5 || y1 > PAGINA.inaltime - 5) rele.push({ pg: pg + 1, e })
+  }))
+  return rele
+}
+
+describe('multe canale, nume lung, amprenta (Jakarinos r1)', () => {
+  const ANTET16 = ['t(hh:mm:ss)', ...Array.from({ length: 16 }, (_, i) => `CH${i + 1}(${i % 2 ? 'Celsius' : 'bar'})`)]
+  const rand16 = (k) => [zi(k * 900), ...Array.from({ length: 16 }, (_, i) => (i % 2 ? 15 + i + k / 100 : 60 + i - k / 100))]
+  it('16 canale × 200 de înregistrări: toate canalele în diagramă, în rezumat și în tabel, NIMIC în afara paginii', async () => {
+    const rez = await dinRanduri(Array.from({ length: 200 }, (_, k) => rand16(k)), ANTET16)
+    expect(rez.canale).toHaveLength(16)
+    const plan = planPagini({ rez, carte: CARTE, unitate: P })
+    expect(inafara(plan.pagini)).toEqual([])
+    const p1 = plan.pagini[0]
+    expect(p1.filter(e => e.t === 'polilinie')).toHaveLength(16)
+    for (let n = 1; n <= 16; n++) expect(texte(p1).some(s => s.endsWith(`CH${n} (${n % 2 ? 'bar' : '°C'})`))).toBe(true)   // legenda
+    // rezumatul: o linie pe canal, oriunde ar fi (sub diagramă sau pe pagina lui)
+    const tot = plan.pagini.flatMap(texte)
+    for (let n = 1; n <= 16; n++) expect(tot.filter(s => s.includes(`CH${n} (`) && s.includes(': început ')).length).toBe(1)
+    // tabelul: fiecare canal are toate cele 200 de valori, pe grupuri de canale
+    expect(grupuriCanale(16).map(g => g.length)).toEqual([MAX_CANALE_BLOC, 16 - MAX_CANALE_BLOC])
+    const antete = tot.filter(s => /^CH[0-9]+ \((bar|°C)\)$/.test(s))
+    for (let n = 1; n <= 16; n++) expect(antete.filter(s => s.startsWith(`CH${n} (`)).length).toBeGreaterThan(0)
+    const rand200 = tot.map((s, i) => i).filter(i => tot[i] === '200' && /^[0-9]+:[0-9]{2}:[0-9]{2}$/.test(tot[i + 1] || ''))
+    expect(rand200).toHaveLength(2)   // ultima înregistrare apare o dată în fiecare grup de canale
+    plan.pagini.forEach((el, i) => expect(texte(el)).toContain(`Pagina ${i + 1}/${plan.pagini.length}`))
+  })
+  it('exemplul (2 canale) rămâne cu rezumatul sub diagramă și 3 pagini; nimic în afara paginii', async () => {
+    const plan = planPagini({ rez: await exemplu(), carte: CARTE, unitate: P })
+    expect(plan.pagini).toHaveLength(3)
+    expect(inafara(plan.pagini)).toEqual([])
+  })
+  it('nume de fișier foarte lung: rupt pe cel mult 2 rânduri, amprenta SHA-256 rămâne ÎNTREAGĂ pe câmpul ei', async () => {
+    const rez = { ...(await exemplu()), fisierNume: 'export manometru proba '.repeat(30) + '.xls' }
+    const p1 = planPagini({ rez, carte: CARTE, unitate: P }).pagini[0]
+    expect(texte(p1)).toContain(rez.sha256)
+    expect(texte(p1)).toContain('Amprenta fișierului (SHA-256): ')
+    const randuriNume = texte(p1).filter(s => s.includes('export manometru'))
+    expect(randuriNume).toHaveLength(2)
+    expect(randuriNume[1].endsWith('…')).toBe(true)
+    expect(inafara([p1])).toEqual([])
+  })
+  it('fără amprentă → generarea e refuzată (nu PDF fără identitatea sursei)', async () => {
+    const e = await genereazaPdfManometru({ rez: { ...(await exemplu()), sha256: null }, carte: CARTE, unitate: P, creeazaPanza: panzaFalsa([]), jsPDF }).catch(x => x)
+    expect(e.message).toContain('Lipsește amprenta (SHA-256)')
   })
 })
 
