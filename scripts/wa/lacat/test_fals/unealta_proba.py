@@ -1,0 +1,70 @@
+# Unealta de proba (doar teste): ia lacatul ca o unealta reala si simuleaza lucrul pe tab prin Playwright-ul FALS (driver copil). Fara browser.
+#   python -X utf8 unealta_proba.py <unealta> <cont> <mod> [parametru]
+import os, sys, time
+AICI = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.environ["WA_LACAT_MODUL"]); sys.path.insert(0, AICI)
+import wa_lacat
+import playwright
+from playwright.sync_api import sync_playwright
+if not os.path.abspath(playwright.__file__).startswith(os.path.join(AICI, "playwright")): print("PERICOL: nu e Playwright-ul fals"); sys.exit(9)
+
+u, cont, mod = sys.argv[1], sys.argv[2], sys.argv[3]; par = sys.argv[4] if len(sys.argv) > 4 else ""
+J = os.environ.get("FAKE_JURNAL")
+
+
+def jurnal(t):
+    if J:
+        with open(J, "a", encoding="utf-8") as f: f.write(f"{t} {u} {os.getpid()} {time.time():.4f} -\n")
+
+
+def pana_la(varsta):
+    while wa_lacat._varsta() < varsta: time.sleep(0.01)
+
+
+if mod == "kbint":                       # P2-5: Ctrl+C intr-o fereastra a luarii
+    def boom(): raise KeyboardInterrupt
+    wa_lacat._HOOKS[par] = boom
+if mod == "luat_marker":                 # .wa_manual aparut in timpul luarii
+    wa_lacat._HOOKS["luat"] = lambda: open(par, "w").close()
+if mod == "gardian_lent":                # fereastra larga intre decizia gardianului si restul (intercalarea Jakarinos)
+    wa_lacat._HOOKS["gardian_dupa_decizie"] = lambda: time.sleep(float(par or 1))
+if mod in ("enter_la", "gardian_lent"):
+    wa_lacat.la_termen(lambda st: ("SENT_INCERT_TERMEN" if st == "enter" else "ABORT_TERMEN_INTERN (nimic trimis)", 1))
+if mod == "cb_blocat":
+    wa_lacat.la_termen(lambda st: time.sleep(3600))
+    wa_lacat.la_termen_jurnal(lambda t: time.sleep(3600))
+if mod == "jurnal_termen":
+    wa_lacat.la_termen_jurnal(lambda t: jurnal("JURNAL_TERMEN"))
+
+wa_lacat.ia(u, cont=cont)
+jurnal("LUAT")
+print("LUAT", os.getpid(), flush=True)
+
+if mod in ("tine", "kbint", "luat_marker", "cb_blocat", "jurnal_termen"):
+    time.sleep(float(par or 0) if mod == "tine" else (30 if mod in ("cb_blocat", "jurnal_termen") else 0))
+elif mod == "exceptie":
+    raise RuntimeError("proba exceptie")
+elif mod == "exit3":
+    wa_lacat.final(3); print("COD_FINAL", flush=True); sys.exit(3)
+elif mod == "driver_lung":               # firul principal blocat intr-o comanda Playwright lunga (driverul scrie efecte pe tab)
+    with sync_playwright() as p:
+        os.environ["FAKE_MOD"] = "pagina"
+        pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
+        try: pg.comanda("LUNG", float(par or 30))
+        except Exception as e: print("ERR_DUPA", type(e).__name__, flush=True)   # nu respecta anularea: incearca sa scrie dupa
+        print("INCA_SCRIU", flush=True)
+        try: pg.comanda("DUPA", 1)
+        except Exception: pass
+        time.sleep(30)
+elif mod in ("enter_la", "gardian_lent"):  # pas("enter") exact in jurul termenului; ENTER = efect ireversibil pe tab
+    with sync_playwright() as p:
+        os.environ["FAKE_MOD"] = "pagina"
+        pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
+        pana_la(float(os.environ.get("PROBA_ENTER_LA", "2")))
+        wa_lacat.pas("enter")
+        pg.comanda("ENTER", 0.3)
+        wa_lacat.final(0); print("SENT_OK", flush=True); sys.exit(0)
+elif mod == "fara_pas":                  # proces care lucreaza fara puncte de control (doar CPU), dupa termen
+    t = time.time() + 30
+    while time.time() < t: sum(range(1000))
+wa_lacat.final(0); print("GATA", flush=True)
