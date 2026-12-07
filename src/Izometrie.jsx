@@ -32,6 +32,7 @@ import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
 import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
+import { adaugaRandLaFinal, citesteRandurilePachetului, mesajAdaugare } from './lib/izoPozitieRand.js'   // TKT-2026-0402
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
@@ -981,21 +982,32 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   }, [proiectId, pachet?.tronson_id])
 
   // ───────── Add row ─────────
+  // TKT-2026-0402: rândul nou la final = max(poziție) + 1, nu nr. rânduri + 1 (pozițiile au goluri → ajungea la mijloc).
+  const adaugRand = useRef(false)   // un singur „adaugă” odată (dublu-click = aceeași poziție citită de 2 ori)
+  const montat = useRef(true)       // editorul închis cât se citește poziția nu mai scrie nimic (Jak #1300 r1 P2)
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
   async function addRow(tip_rand) {
-    if (fluxMontaj !== false) return
-    const newPoz = tevi.length + 1
-    const payload = {
-      pachet_id: pachetId,
-      poz_in_pachet: newPoz,
-      tip_rand,
-      tip: tip_rand === 'curba' ? 'CIC' : tip_rand === 'teava' ? 'L360' : null,
-    }
-    const { data, error } = await supabase
-      .from('executie_tevi').insert(payload).select().single()
-    if (error) { onError('Eroare adăugare rând: ' + error.message); return }
-    setTevi(prev => [...prev, data])
-    await refetchPachet()
-    onSuccess(`Rând ${tip_rand} adăugat`)
+    if (fluxMontaj !== false || adaugRand.current) return
+    adaugRand.current = true
+    try {
+      const gen = paznicPachet.actuala(), pachetCerut = pachetId
+      const eValid = () => montat.current && paznicPachet.curenta(gen) && pachetIdRef.current === pachetCerut
+      const r = await adaugaRandLaFinal(supabase, {
+        pachetId: pachetCerut, randuriLocale: tevi, eValid,
+        payload: { tip_rand, tip: tip_rand === 'curba' ? 'CIC' : tip_rand === 'teava' ? 'L360' : null },
+      })
+      // ecranul închis / alt pachet: niciun mesaj și nicio aplicare pe ecranul altui pachet (Jak #1300 r3)
+      if (r.stare === 'abandonat' || !eValid()) return
+      if (r.stare === 'eroare') { onError('Eroare adăugare rând: ' + r.eroare); return }
+      // ordinea reală din BD (nu „la final” presupus); eroarea recitirii se spune, nu se ascunde (Jak #1300 r2).
+      // „necunoscut” (răspuns pierdut): lista recitită arată dacă rândul s-a salvat — nu se adaugă din nou orbește (L05)
+      const [lista] = await Promise.all([citesteRandurilePachetului(supabase, pachetCerut), refetchPachet()])
+      if (!eValid()) return
+      if (lista.ok) setTevi(lista.data)
+      const m = mesajAdaugare({ tip_rand, poz: r.rand?.poz_in_pachet, laFinal: r.laFinal, listaOk: lista.ok, necunoscut: r.stare === 'necunoscut' })
+      if (m.tip === 'succes') onSuccess(m.text)
+      else (onWarn || onError)(m.text)
+    } finally { adaugRand.current = false }
   }
 
   // ───────── Delete row(s) ─────────
