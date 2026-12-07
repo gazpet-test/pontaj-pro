@@ -2,6 +2,9 @@
 // (docs/izometrie/BULETINE_NDT_SPEC.md §6, §9, §21 R1/R10, §22, §23, §24; schema: migrarea 20270114a).
 // Tiparul: ocr-packing-list/avizE3Handler.ts (poarta pe JWT-ul apelantului, rezervare atomică înaintea apelului plătit,
 // numărarea gratuită a tokenilor, termen global, decontare o singură dată, fără reîncercări).
+// Anexele lungi (07.12.2026, docs/izometrie/NDT_CITIRE_FELII.md): PDF-ul de peste 3 pagini se citește pe felii de pagini (felii.ts),
+// câte un apel pe felie, în paralel, sub aceeași cerere, aceeași rezervă de plafon (n × felia) și aceeași decontare unică; lipirea e
+// deterministă, cu verificarea seriei nr. crt. tipărite (lipsa / golul = citire parțială).
 //
 // Ce NU face: nu confirmă, nu scrie rânduri de buletin. Întoarce citirea; ecranul o arată, MP-ul o corectează și o confirmă prin
 // fn_sud_buletin_confirma (care revalidează tot, cu dreptul în corp).
@@ -25,6 +28,8 @@ import { faraGandire, SONNET_55 } from '../_shared/gandire.ts'
 import { citesteCorp, sha256Hex } from '../_shared/ocrLocal.ts'
 import { utilizatorE3 } from '../_shared/izoE3Poarta.ts'
 import { EroareE3 } from '../ocr-packing-list/avizE3.ts'
+// Citirea pe felii a buletinelor lungi (07.12.2026): felii.ts taie PDF-ul și lipește feliile; apelurile, rezerva și decontarea rămân aici.
+import { type Felie, type FelieCitita, MAX_INPUT_FELIE, type ModFelii, REGULI_FELIE, etichetaPagini, feliiPdf, lipesteFelii, textFelie } from './felii.ts'
 
 // ── modele (D5: principal = Sonnet; „Citește din nou” = alternativ, doar la cererea MP-ului) ──────────────────────────────
 export const OPUS_55 = 'claude-opus-5-5'
@@ -57,13 +62,22 @@ export const MAX_PDF_NDT = 20 * 1024 * 1024        // cererea către API are 32 
 export const MAX_INPUT_NDT = 100_000                // tokeni de intrare (PDF + prompt), din count_tokens
 export const MAX_TOKENS_NDT = 16_000                // ieșirea. Cu toate cheile null scrise, ~120 de rânduri umpleau limita (T9 Lot 1, sud_citiri 49 / 50,
                                                     // 03.12.2026); de atunci rândurile omit cheile null și JSON-ul e compact. Limita nu se ridică:
-                                                    // ~75 s pentru 16.000 de tokeni, iar bugetul total al cererii e 135 s (TERMENE_NDT)
+                                                    // ~75 s pentru 16.000 de tokeni, iar bugetul total al cererii e 135 s (TERMENE_NDT).
+                                                    // Anexele lungi (07.12.2026: ~330 de rânduri pe 6 pagini depășeau limita) se citesc pe
+                                                    // felii de pagini (felii.ts), fiecare felie cu aceeași limită, în paralel.
 export const MAX_RANDURI = 2000                     // = plafonul din fn_sud_buletin_confirma
 // Rezerva = costul maxim (intrare la limită + 2.000 de tokeni marjă numărare ↔ usage, ieșire la max_tokens), rotunjit în sus la cent.
 export const costMaximNdt = (model: string) => costNdt(model, { input_tokens: MAX_INPUT_NDT, output_tokens: MAX_TOKENS_NDT })
 // (întâi la micro-dolar, ca zgomotul de virgulă mobilă să nu urce un cent: 0,91 rămâne 0,91, 0,364 devine 0,37)
 export const rezervaNdt = (model: string) =>
   Math.ceil(Math.round(costNdt(model, { input_tokens: MAX_INPUT_NDT + 2000, output_tokens: MAX_TOKENS_NDT }) * 1e6) / 1e4) / 100
+// Citirea pe felii: rezerva = n × costul maxim al unei felii (intrarea feliei la limită + 2.000 marjă, ieșirea la max_tokens), rotunjit
+// în sus la cent pe total. Limita de intrare a feliei: MAX_INPUT_FELIE pentru paginile copiate; MAX_INPUT_NDT când fiecare apel primește
+// PDF-ul întreg (PDF cu restricții, felii.ts „intreg”). Plafonul explicit al unei citiri = MAX_FELII × felia:
+// copiate Sonnet 6 × 0,244 = 1,47 USD, Opus 6 × 0,61 = 3,66 USD; întreg Sonnet 6 × 0,364 = 2,19 USD, Opus 6 × 0,91 = 5,46 USD.
+export const intrareMaxFelie = (mod: ModFelii) => mod === 'intreg' ? MAX_INPUT_NDT : MAX_INPUT_FELIE
+export const rezervaFeliiNdt = (model: string, n: number, mod: ModFelii = 'copiate') =>
+  Math.ceil(Math.round(n * costNdt(model, { input_tokens: intrareMaxFelie(mod) + 2000, output_tokens: MAX_TOKENS_NDT }) * 1e6) / 1e4) / 100
 // Termen GLOBAL pe cerere (limita funcției ~150 s), ca la E3: apelul plătit primește doar timpul rămas minus marja de după apel.
 // decontare = termenul explicit al RPC-ului de decontare; salvare = termenul fiecărui RPC al cererii de citire (rezervare / închidere /
 // salvare); informativ = bugetul citirilor de plafon de după decontare (cele două citiri împreună, tăiat și la termenul global).
@@ -107,7 +121,7 @@ export const MESAJE: Record<string, string> = {
   pdf_prea_multi_tokeni: 'Buletinul e prea mare pentru o singură citire. Nimic consumat.',
   termen_depasit: 'Citirea a depășit timpul permis. Nu se reîncearcă automat.',
   apel_ai_esuat: 'Serviciul AI a răspuns cu eroare. Nu se reîncearcă automat.',
-  raspuns_ai_incomplet: 'Răspunsul AI a fost tăiat (buletin prea lung pentru o citire). Nu se folosește.',
+  raspuns_ai_incomplet: 'Răspunsul AI a fost tăiat (buletin sau grup de pagini prea lung pentru o citire). Nu se folosește.',
   refuz_ai: 'Modelul AI a refuzat documentul. Nu se reîncearcă automat.',
   raspuns_ai_invalid: 'Răspunsul AI nu respectă formatul cerut. Nu se folosește.',
   decontare_indisponibila: 'Costul AI nu a putut fi decontat; citirea nu se folosește.',
@@ -133,6 +147,8 @@ Reguli:
 - partial = true dacă nu ai putut citi tot tabelul (pagini ilizibile, tabel tăiat, rânduri acoperite); pagini_necitite = numerele paginilor (de la 1) pe care nu le-ai putut citi.
 - incerte = câte un text scurt (cel mult 500 de caractere) pentru fiecare valoare nesigură, cu numărul rândului de la 1, de exemplu „Rând 12: cod_raw, cifra 6 sau 8”.
 - Nu inventa valori: câmp absent sau ilizibil = null, plus mențiune în "incerte".`
+// Promptul unei felii = regulile de bază + regulile feliei (felii.ts), ca text fix (aceeași instrucțiune de sistem pe toate feliile).
+export const PROMPT_NDT_FELIE = PROMPT_NDT + '\n' + REGULI_FELIE.trim()
 
 // ── validarea strictă a ieșirii modelului (L21: tipuri, lungimi; peste limită = refuz, NU tăiere; L12: nimic nu dispare tăcut) ───
 const obiect = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -199,6 +215,16 @@ export const CHEI_RAND = ['cod_raw', 'rezultat', 'data_inspectie', 'start_mm', '
 const INDICATII = ['start_mm', 'end_mm', 'lungime_mm', 'inaltime_mm', 'adancime_mm']
 
 export function valideazaCitireNdt(raw: string) {
+  return valideazaCitireInterna(raw, null).citire
+}
+// O felie (felii.ts): aceeași validare strictă, cu trei diferențe — fiecare rând poate avea „nr_crt” (întreg tipărit, păstrat separat și
+// scos din rând), felia poate să n-aibă rânduri (pagina de raport), pagini_necitite sunt în numerotarea feliei (1 … paginiFelie).
+// Mențiunea metodei tipărite lung se întoarce separat (lipirea o păstrează o singură dată).
+export const CHEI_RAND_FELIE = [...CHEI_RAND, 'nr_crt']
+export function valideazaFelieNdt(raw: string, paginiFelie: number) {
+  return valideazaCitireInterna(raw, { pagini: paginiFelie })
+}
+function valideazaCitireInterna(raw: string, felie: { pagini: number } | null) {
   const p: unknown = jsonDinText(raw)
   if (!obiect(p)) return refuz('răspunsul nu e un obiect JSON')
   cheiPermise(p, ['antet', 'randuri', 'incerte'], 'răspuns')
@@ -207,7 +233,7 @@ export function valideazaCitireNdt(raw: string) {
   cheiPermise(a, CHEI_ANTET, 'antet')
   if (typeof a.partial !== 'boolean') refuz('antet.partial: trebuie true / false')
   if (!Array.isArray(a.pagini_necitite) || a.pagini_necitite.length > 1000) refuz('antet.pagini_necitite: trebuie listă (cel mult 1000)')
-  const pagini = (a.pagini_necitite as unknown[]).map((x, i) => intregOpt(x, 1, 10000, `antet.pagini_necitite[${i}]`) ?? refuz(`antet.pagini_necitite[${i}]: lipsă`))
+  const pagini = (a.pagini_necitite as unknown[]).map((x, i) => intregOpt(x, 1, felie ? felie.pagini : 10000, `antet.pagini_necitite[${i}]`) ?? refuz(`antet.pagini_necitite[${i}]: lipsă`))
   // Buletinele din 2025 tipăresc denumirea lungă a metodei (sud_citiri 18–21: „antet.metoda: peste 40”). Plafonul de 40 e și în BD
   // (fn_sud_citire_valida, 20270115b), deci nu se ridică aici: peste 40 = null + textul întreg în „incerte” (metodaDinAntet).
   const metodaAntet = metodaDinAntet(a.metoda)
@@ -222,12 +248,15 @@ export function valideazaCitireNdt(raw: string) {
     pagini_necitite: pagini,
   }
   if (!Array.isArray(p.randuri)) return refuz('randuri: trebuie listă')
-  if (p.randuri.length === 0) refuz('randuri: niciun rând citit')
+  if (p.randuri.length === 0 && !felie) refuz('randuri: niciun rând citit')
   if (p.randuri.length > MAX_RANDURI) refuz(`randuri: peste ${MAX_RANDURI}`)
+  const nrCrt: (number | null)[] = []
   const randuri = p.randuri.map((r: unknown, i: number) => {
     const c = `randuri[${i}]`
     if (!obiect(r)) return refuz(`${c}: nu e obiect`)
-    cheiPermise(r, CHEI_RAND, c)
+    cheiPermise(r, felie ? CHEI_RAND_FELIE : CHEI_RAND, c)
+    // nr. crt. tipărit: doar pe felii, întreg pozitiv; nu intră în rândul salvat (forma din fn_sud_citire_valida rămâne aceeași)
+    nrCrt.push(felie ? intregOpt(r.nr_crt, 1, 100000, `${c}.nr_crt`) : null)
     const cod = textOpt(r.cod_raw, 80, `${c}.cod_raw`)
     if (cod === null) refuz(`${c}.cod_raw: lipsă`)
     const out: Record<string, unknown> = {
@@ -242,10 +271,10 @@ export function valideazaCitireNdt(raw: string) {
   if (!Array.isArray(p.incerte) || p.incerte.length > 2000) return refuz('incerte: trebuie listă (cel mult 2000)')
   // Un text gol nu poartă informație; orice alt element se păstrează întreg sau refuză citirea.
   const incerte = p.incerte.map((x: unknown, i: number) => textOpt(x, 500, `incerte[${i}]`)).filter((x): x is string => x !== null)
-  if (metodaAntet.incert) { if (incerte.length >= 2000) refuz('incerte: peste 2000'); incerte.push(metodaAntet.incert) }
+  if (metodaAntet.incert && !felie) { if (incerte.length >= 2000) refuz('incerte: peste 2000'); incerte.push(metodaAntet.incert) }
   // Formatul consumat de src/lib/izoNdt.js (comparaCitiri / semnaleCitire citesc partial și pagini_necitite la nivelul de sus):
   // aceleași valori validate stau și în antet (formatul promptului), și sus — altfel o citire parțială ar părea completă (L12).
-  return { antet, randuri, incerte, partial: antet.partial, pagini_necitite: [...pagini] }
+  return { citire: { antet, randuri, incerte, partial: antet.partial, pagini_necitite: [...pagini] }, nrCrt, incertMetoda: metodaAntet.incert }
 }
 
 // ── cererea ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -306,6 +335,16 @@ const usageValid = (u: Record<string, unknown> | undefined) => !!u &&
 export type CitireNdt = ReturnType<typeof valideazaCitireNdt>
 export function citireSigura(raw: string): { ok: true; citire: CitireNdt } | { ok: false; detaliu: string } {
   try { return { ok: true, citire: valideazaCitireNdt(raw) } } catch (e) {
+    return { ok: false, detaliu: e instanceof EroareNdt && e.detaliu ? e.detaliu : 'răspuns nevalidabil' }
+  }
+}
+// La fel pentru o felie (citirea pe felii): { ok: true, felie } în forma pe care o lipește felii.ts. Paginile necitite se validează pe
+// PDF-ul trimis în apel (1 … paginiPdf).
+export function felieSigura(raw: string, f: Pick<Felie, 'pagini' | 'paginiPdf' | 'decalaj'>): { ok: true; felie: FelieCitita } | { ok: false; detaliu: string } {
+  try {
+    const v = valideazaFelieNdt(raw, f.paginiPdf)
+    return { ok: true, felie: { pagini: f.pagini, paginiPdf: f.paginiPdf, decalaj: f.decalaj, citire: v.citire, nrCrt: v.nrCrt, incertMetoda: v.incertMetoda } }
+  } catch (e) {
     return { ok: false, detaliu: e instanceof EroareNdt && e.detaliu ? e.detaliu : 'răspuns nevalidabil' }
   }
 }
@@ -457,18 +496,31 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
     const sha = await sha256Hex(bytes)
     if (sha !== bul.fisier_sha256) return await inchide(409, 'amprenta_diferita')
 
-    // Corpul cererii AI se construiește ÎNAINTEA rezervării (pur local, fără cost): după rezervare rămân doar apelurile.
+    // Cererile AI se pregătesc ÎNAINTEA rezervării (pur local, fără cost): după rezervare rămân doar apelurile.
+    // Felii (07.12.2026): peste PAGINI_FARA_FELII pagini, PDF-ul se citește pe felii de pagini consecutive (felii.ts), câte o parte pe felie;
+    // altfel (sau dacă pdf-lib nu poate deschide / copia PDF-ul) rămâne o singură parte = citirea întreagă, exact ca până acum.
+    // Memoria: base64 se calculează o singură dată pe conținut (în modul „intreg” toate feliile trimit același PDF), iar corpul JSON se
+    // scrie abia la trimitere (nu se țin în paralel două copii pe parte).
+    const plan = await feliiPdf(bytes)
     const gandire = gandireNdt(model)
-    const payload = {
-      model, system: PROMPT_NDT, ...(gandire ? { thinking: gandire } : {}),
-      messages: [{ role: 'user', content: [
-        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64(bytes) } },
-        { type: 'text', text: 'Transcrie buletinul NDT atașat: antetul și toate rândurile anexei, conform regulilor.' },
-      ] }],
-    }
+    const b64 = new Map<Uint8Array, string>()
+    const unaSingura: { pagini: null; bytes: Uint8Array } = { pagini: null, bytes }
+    const parti = (plan ? plan.felii as (Felie | typeof unaSingura)[] : [unaSingura]).map(f => {
+      if (!b64.has(f.bytes)) b64.set(f.bytes, base64(f.bytes))
+      const payload = {
+        model, system: f.pagini ? PROMPT_NDT_FELIE : PROMPT_NDT, ...(gandire ? { thinking: gandire } : {}),
+        messages: [{ role: 'user', content: [
+          { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64.get(f.bytes) as string } },
+          { type: 'text', text: f.pagini && plan ? textFelie(f as Felie, plan)
+            : 'Transcrie buletinul NDT atașat: antetul și toate rândurile anexei, conform regulilor.' },
+        ] }],
+      }
+      return { felie: f.pagini ? f as Felie : null, pagini: f.pagini, numarare: () => JSON.stringify(payload), apel: () => JSON.stringify({ ...payload, max_tokens: MAX_TOKENS_NDT }) }
+    })
+    const maxIntrare = plan ? intrareMaxFelie(plan.mod) : MAX_INPUT_NDT
+    // unde = felia în detaliul unui refuz (doar pe felii; citirea întreagă păstrează răspunsurile de până acum)
+    const unde = (k: number): Record<string, unknown> => { const p = parti[k].pagini; return p ? { felie: `pag. ${etichetaPagini(p)}` } : {} }
     const headers = { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }
-    const corpNumarare = JSON.stringify(payload)
-    const corpApel = JSON.stringify({ ...payload, max_tokens: MAX_TOKENS_NDT })
 
     // 6. Plafonul (R10), fail-closed: plafonul implicit al lunii noi = ultimul plafon fixat pe cheie; niciun plafon fixat
     //    vreodată → 0, deci orice rezervare e refuzată („neconfigurat”). Rezervarea atomică e în fn_ai_plafon_rezerva (FOR UPDATE).
@@ -477,7 +529,7 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
     if (ue) return await inchide(503, 'plafon_indisponibil')
     const implicitBrut = ultim ? numarDinBd(ultim.plafon_usd) : 0
     const implicit = Number.isFinite(implicitBrut) && implicitBrut >= 0 ? implicitBrut : 0
-    const suma = rezervaNdt(model)
+    const suma = plan ? rezervaFeliiNdt(model, parti.length, plan.mod) : rezervaNdt(model)
     sumaRezerva = suma
     const { data: id, error: re } = await ledger.rpc('fn_ai_plafon_rezerva', { p_cheie: CHEIE_PLAFON, p_suma: suma, p_plafon_implicit: implicit, p_user: user })
     if (re) {
@@ -496,19 +548,22 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
     // ── FAZA PLĂTITĂ (de la rezervare până la răspuns) ─────────────────────────────────────────────────────────────────────
     // Fără throw (anti-bug Edge, review r1 P1; verificat textual de handler_test.ts): fiecare ieșire previzibilă de dinaintea
     // decontării trece prin `return await inchide(...)`; după decontare, refuzurile sunt simple răspunsuri (nimic de eliberat).
-    // 6. Numărarea gratuită a întregului corp (PDF + prompt), apoi apelul plătit — o singură dată, fără reîncercare.
-    let count: Response
-    try {
-      count = await transport('https://api.anthropic.com/v1/messages/count_tokens', { method: 'POST', headers, body: corpNumarare,
-        signal: AbortSignal.timeout(Math.max(1, Math.min(T.numarare, ramasApel()))) })
-    } catch { return await inchide(502, 'numarare_indisponibila') }   // cost 0: nimic generat, rezerva se eliberează
-    if (!count.ok) {
-      const respins = count.status >= 400 && count.status < 500 && count.status !== 429
-      return await inchide(respins ? 422 : 502, respins ? 'pdf_neacceptat' : 'numarare_indisponibila')
+    // 6. Numărarea gratuită a fiecărei părți (PDF + prompt), apoi apelurile plătite — câte UNUL pe parte, în paralel, fără reîncercare.
+    //    Pe felii: toate numărările înaintea oricărui apel plătit; o parte refuzată la numărare = nimic generat (cost 0, rezerva eliberată).
+    const semnalNumarare = AbortSignal.timeout(Math.max(1, Math.min(T.numarare, ramasApel())))
+    const numarari = await Promise.all(parti.map(p => Promise.resolve()
+      .then(() => transport('https://api.anthropic.com/v1/messages/count_tokens', { method: 'POST', headers, body: p.numarare(), signal: semnalNumarare }))
+        .then(async r => r.ok ? { tip: 'ok' as const, tokens: await r.json().then(j => j?.input_tokens).catch(() => null) } : { tip: 'status' as const, status: r.status })
+        .catch(() => ({ tip: 'retea' as const }))))
+    for (const [k, n] of numarari.entries()) {
+      if (n.tip === 'retea') return await inchide(502, 'numarare_indisponibila', unde(k))   // cost 0: nimic generat, rezerva se eliberează
+      if (n.tip === 'status') {
+        const respins = n.status >= 400 && n.status < 500 && n.status !== 429
+        return await inchide(respins ? 422 : 502, respins ? 'pdf_neacceptat' : 'numarare_indisponibila', unde(k))
+      }
+      if (!Number.isSafeInteger(n.tokens) || n.tokens <= 0) return await inchide(502, 'numarare_indisponibila', unde(k))
+      if (n.tokens > maxIntrare) return await inchide(422, 'pdf_prea_multi_tokeni', unde(k))
     }
-    const tokens = await count.json().then(j => j?.input_tokens).catch(() => null)
-    if (!Number.isSafeInteger(tokens) || tokens <= 0) return await inchide(502, 'numarare_indisponibila')
-    if (tokens > MAX_INPUT_NDT) return await inchide(422, 'pdf_prea_multi_tokeni')
     const timpApel = ramasApel()
     if (timpApel < T.minApel) return await inchide(504, 'termen_depasit')
     cost = null   // de aici, orice abatere = cost necunoscut: rezerva rămâne consumată integral (L05, L22)
@@ -516,26 +571,56 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
     const cuTermen = <X>(pr: Promise<X>) => Promise.race([pr, new Promise<never>((_, nu) => {
       if (semnal.aborted) nu(semnal.reason); else semnal.addEventListener('abort', () => nu(semnal.reason), { once: true })
     })])
+    // Toate apelurile pornesc deodată, cu același termen global; se așteaptă TOATE (niciunul nu e abandonat), ca usage-ul fiecăruia
+    // să fie cunoscut. Un apel picat (termen, rețea, HTTP ≠ 2xx, corp ilizibil) = cost necunoscut pentru întreaga citire.
     // deno-lint-ignore no-explicit-any
-    let result: any
-    try {
-      const r = await cuTermen(transport('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: corpApel, signal: semnal }))
-      if (!r.ok) return await inchide(502, 'apel_ai_esuat')
-      result = await cuTermen(r.json())
-    } catch (e) {
-      // termen, rețea sau corp ilizibil: cost necunoscut (null) → rezerva rămâne consumată; un singur apel, fără reîncercare
-      return await inchide(expirat(e) ? 504 : 502, expirat(e) ? 'termen_depasit' : 'apel_ai_esuat')
+    type Apel = { tip: 'ok'; result: any } | { tip: 'esec'; expirat: boolean }
+    const apeluri: Apel[] = await Promise.all(parti.map(async (p): Promise<Apel> => {
+      try {
+        const r = await cuTermen(transport('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: p.apel(), signal: semnal }))
+        if (!r.ok) return { tip: 'esec', expirat: false }
+        return { tip: 'ok', result: await cuTermen(r.json()) }
+      } catch (e) { return { tip: 'esec', expirat: expirat(e) } }
+    }))
+    const picate = apeluri.flatMap((x, k) => x.tip === 'esec' ? [{ k, expirat: x.expirat }] : [])
+    if (picate.length) {
+      // termen, rețea sau corp ilizibil: cost necunoscut (null) → rezerva rămâne consumată; fără reîncercare
+      const exp = picate.find(x => x.expirat) ?? picate[0]
+      return await inchide(exp.expirat ? 504 : 502, exp.expirat ? 'termen_depasit' : 'apel_ai_esuat', unde(exp.k))
     }
-    if (usageValid(result?.usage)) cost = costNdt(model, result.usage)
-    // Decontarea explicită, inclusiv la refuz, trunchiere sau JSON invalid: apelul a costat. Fiecare refuz închide și cererea (cu costul).
+    // deno-lint-ignore no-explicit-any
+    const rezultate = apeluri.map(x => (x as { result: any }).result)
+    // Costul = suma costurilor reale, DOAR dacă fiecare apel are usage valid; altfel necunoscut (rezerva întreagă, L22).
+    if (rezultate.every(r => usageValid(r?.usage))) cost = rezultate.reduce((s, r) => s + costNdt(model, r.usage), 0)
+    // Decontarea explicită, inclusiv la refuz, trunchiere sau JSON invalid: apelurile au costat. Fiecare refuz închide și cererea (cu costul).
     if (!(await deconteaza())) return await inchide(503, 'decontare_indisponibila')
-    if (result?.stop_reason === 'max_tokens') return await inchide(422, 'raspuns_ai_incomplet')
-    const refuzAi = mesajRefuz(result)
-    if (refuzAi) return await inchide(422, 'refuz_ai', { detaliu: refuzAi })
-    if (result?.stop_reason !== 'end_turn') return await inchide(422, 'raspuns_ai_incomplet', { detaliu: `stop_reason ${String(result?.stop_reason).slice(0, 40)}` })
-    const v = citireSigura(textRaspuns(result))
-    if (!v.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: v.detaliu })
-    const citire = v.citire
+    for (const [k, result] of rezultate.entries()) {
+      if (result?.stop_reason === 'max_tokens') return await inchide(422, 'raspuns_ai_incomplet', unde(k))
+      const refuzAi = mesajRefuz(result)
+      if (refuzAi) return await inchide(422, 'refuz_ai', { detaliu: refuzAi, ...unde(k) })
+      if (result?.stop_reason !== 'end_turn') return await inchide(422, 'raspuns_ai_incomplet', { detaliu: `stop_reason ${String(result?.stop_reason).slice(0, 40)}`, ...unde(k) })
+    }
+    let citire: CitireNdt
+    if (!plan) {
+      const v = citireSigura(textRaspuns(rezultate[0]))
+      if (!v.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: v.detaliu })
+      citire = v.citire
+    } else {
+      // Fiecare felie validată strict (L21), apoi lipirea deterministă + verificarea seriei nr. crt. (felii.ts, L11 / L12); la final
+      // rezultatul lipit trece din nou prin validarea formei salvate (aceeași ca la citirea întreagă), ca forma să fie garantată.
+      const citite: FelieCitita[] = []
+      for (const [k, result] of rezultate.entries()) {
+        const f = felieSigura(textRaspuns(result), parti[k].felie as Felie)
+        if (!f.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: f.detaliu, ...unde(k) })
+        citite.push(f.felie)
+      }
+      const l = lipesteFelii(citite)
+      if (!l.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: l.detaliu })
+      // (forma de intrare a validării = cea a modelului: antet / randuri / incerte; partial și pagini_necitite de sus se refac din antet)
+      const v = citireSigura(JSON.stringify({ antet: l.citire.antet, randuri: l.citire.randuri, incerte: l.citire.incerte }))
+      if (!v.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: v.detaliu })
+      citire = v.citire
+    }
 
     // 8. Salvarea citirii validate (gata), cu JWT-ul apelantului și costul decontat. Buletinul nu mai e ciornă = 409 (cererea se închide
     //    cu costul). Alt refuz de reguli = cererea se închide („salvare_refuzata”), citirea se livrează nesalvată. Rețea / termen =
@@ -558,6 +643,8 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
       success: true, idempotent: false, salvata: citireId !== null, citire_id: citireId, ...(avertisment ? { avertisment } : {}),
       buletin_id: bul.id, versiune: bul.versiune, fisier_sha256: sha, model, model_tip: b.model_tip,
       citire, nr_randuri: citire.randuri.length, cost_usd: cost ?? suma, cost_cunoscut: cost !== null, plafon,
+      // citirea pe felii: paginile fiecărei felii (doar pentru diagnostic; ecranul nu se bazează pe ele)
+      ...(plan ? { felii: parti.map(p => p.pagini), felii_mod: plan.mod } : {}),
     })
     // ── SFÂRȘIT FAZA PLĂTITĂ ───────────────────────────────────────────────────────────────────────────────────────────────
   } catch (e) {

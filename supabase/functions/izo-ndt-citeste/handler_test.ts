@@ -4,6 +4,11 @@ import {
   clasificaRezervareCerere, costMaximNdt, MAX_METODA_LUNGA, PREFIX_METODA_LUNGA, cuTermenBd, modeleNdt, rezervaNdt, valideazaCitireNdt,
 } from './handler.ts'
 import { sha256Hex } from '../_shared/ocrLocal.ts'
+import { PDFDocument } from 'npm:pdf-lib@1.17.1'
+import { CHEI_RAND_FELIE, PROMPT_NDT_FELIE, rezervaFeliiNdt, valideazaFelieNdt } from './handler.ts'
+import { MAX_INPUT_FELIE } from './felii.ts'
+import { textPagini } from './pdfText.ts'
+import { criptat, decriptat, pdfDinPagini } from './fixturi_pdf.ts'
 
 const SONNET = 'claude-sonnet-5-5'
 // Valori așteptate calculate de mână din tarifele publice folosite în repo (nu din codul testat):
@@ -32,6 +37,9 @@ type Opt = {
   countArunca?: boolean; apelStatus?: number; apelArunca?: boolean; apelCorp?: string
   // 20270115b: răspunsul fn_sud_citire_rezerva / fn_sud_citire_salveaza (salvarea citirii; închiderea cererii are răspunsul ei)
   cerereRez?: RaspunsRpc; salvare?: RaspunsRpc; inchidere?: RaspunsRpc
+  // citirea pe felii (07.12.2026): un PDF real (descărcat + amprenta buletinului); `perApel` dă răspunsul fiecărui apel după corpul
+  // cererii (felia se recunoaște din PDF-ul trimis), `countPer` numărul de tokeni al fiecărei numărări
+  pdf?: Uint8Array; perApel?: (p: Record<string, unknown>) => Promise<Response> | Response; countPer?: (p: Record<string, unknown>) => Promise<Response> | Response
 }
 type RaspunsRpc = { data?: unknown; error?: { code?: string; message?: string } | null } | 'blocata' | 'arunca'
 const CERERE = '0b8f7a32-5c1d-4e2f-9a6b-1c2d3e4f5a6b'
@@ -51,7 +59,7 @@ async function scenariu(o: Opt = {}) {
     return b
   }
   const buletin = o.buletin === undefined
-    ? { id: 55, proiect_id: 7, tronson_id: 9, stare: 'ciorna', versiune: 1, fisier_path: '7/9/buletin.pdf', fisier_sha256: SHA } : o.buletin
+    ? { id: 55, proiect_id: 7, tronson_id: 9, stare: 'ciorna', versiune: 1, fisier_path: '7/9/buletin.pdf', fisier_sha256: o.pdf ? await sha256Hex(o.pdf) : SHA } : o.buletin
   // Lanțul PostgREST fals; `abortSignal` reține semnalul (ca builder-ul real, trebuie chemat înaintea lui .single / .maybeSingle).
   const lant = (rezultat: () => Promise<unknown>, nume = '') => {
     const q: Record<string, unknown> = {}
@@ -96,7 +104,7 @@ async function scenariu(o: Opt = {}) {
       assert.equal(b, 'izo-ndt')
       return { download: (cale: string) => {
         ev.push(`caller:download:${cale}`)
-        const f = o.fisier === undefined ? PDF : o.fisier
+        const f = o.fisier === undefined ? (o.pdf ?? PDF) : o.fisier
         return Promise.resolve(f ? { data: new Blob([new Uint8Array(f)]), error: null } : { data: null, error: { message: 'Object not found' } })
       } }
     } },
@@ -140,6 +148,10 @@ async function scenariu(o: Opt = {}) {
     assert.ok(ev.includes('fn_ai_plafon_rezerva'), 'niciun apel AI înaintea rezervării')
     const p = JSON.parse(String(init?.body))
     apeluri.push(p)
+    if (o.pdf) {
+      if (u.endsWith('count_tokens')) return Promise.resolve(o.countPer ? o.countPer(p) : Response.json({ input_tokens: o.count ?? 1000 }))
+      return Promise.resolve(o.perApel!(p))
+    }
     assert.equal(p.messages[0].content[0].source.data, B64)
     assert.equal(p.system, PROMPT_NDT)
     if (u.endsWith('count_tokens')) {
@@ -721,4 +733,242 @@ Deno.test('20270115b: paritatea formei salvate — cazurile comune cu fn_sud_cit
   assert.deepEqual(Object.keys(v).sort(), ['antet', 'incerte', 'pagini_necitite', 'partial', 'randuri'])
   assert.deepEqual(Object.keys(v.antet).sort(), ['data', 'firma', 'metoda', 'nr_randuri_tiparit', 'numar', 'pagini_necitite', 'partial', 'tronson'])
   for (const r of v.randuri) assert.deepEqual(Object.keys(r).sort(), ['adancime_mm', 'cod_raw', 'data_inspectie', 'end_mm', 'inaltime_mm', 'lungime_mm', 'observatii', 'rezultat', 'start_mm'])
+})
+
+// ── citirea pe felii (07.12.2026): anexa lungă (~330 de rânduri pe 6 pagini) nu mai încape într-un singur răspuns ─────────────
+// Fixtura (inventată, independentă de codul testat): pagina 1 = raportul (numărul, totalul tipărit 330), paginile 2–7 = anexa,
+// 55 de rânduri pe pagină, „<nr. crt.> GAZPET TR12 S<100 + nr> Accepted”. Modelul fals citește DOAR paginile din PDF-ul primit
+// (textul real al feliei, extras cu pdfText.ts), deci verifică și tăierea: fiecare apel trebuie să primească exact paginile lui.
+const NR_RANDURI = 330, PE_PAGINA = 55
+const COD = (nr: number) => `GAZPET TR12 S${100 + nr}`
+const PAGINI_FIXTURA: string[][] = [['PAGINA 1', 'PHASED ARRAY ULTRASONIC TESTING REPORT', 'Report no. 331', 'Total suduri examinate: 330']]
+for (let pg = 0; pg < NR_RANDURI / PE_PAGINA; pg++) {
+  PAGINI_FIXTURA.push([`PAGINA ${pg + 2}`, ...Array.from({ length: PE_PAGINA }, (_, i) => { const nr = pg * PE_PAGINA + i + 1; return `${nr} ${COD(nr)} Accepted` })])
+}
+const PDF_LUNG = await pdfDinPagini(PAGINI_FIXTURA)
+// Feliile așteptate, scrise de mână: 7 pagini, 2 pe felie → [1–2] [3–4] [5–6] [7]
+const FELII_7 = [[1, 2], [3, 4], [5, 6], [7, 7]]
+// Rezerva pe felii, calculată de mână: felia = (40.000 + 2.000) × tariful de intrare + 16.000 × tariful de ieșire.
+// Sonnet: 42.000 × 2e-6 + 16.000 × 10e-6 = 0,084 + 0,16 = 0,244 → × 4 = 0,976 → 0,98. Opus: 0,21 + 0,40 = 0,61 → × 4 = 2,44.
+const REZ_FELII_SONNET = 0.98, REZ_FELII_OPUS = 2.44
+
+type Modif = { sari?: number[]; dubleaza?: number[]; faraNr?: number[]; numar?: Record<number, string>; stop?: Record<number, string>; totalFelie?: Record<number, number | null>
+  extra?: Record<number, number[]>; b64?: string[] }
+// Paginile pe care le transcrie un apel: toate paginile PDF-ului primit (felii copiate) sau, când mesajul cere „DOAR paginile a–b”
+// din PDF-ul întreg (PDF cu restricții), doar acelea. `extra` = pagini în plus pe care modelul le „vede” greșit (suprapunere la graniță).
+async function paginiDinApel(p: Record<string, unknown>, extra: number[] = []) {
+  // deno-lint-ignore no-explicit-any
+  const c = (p as any).messages[0].content
+  const doc = await PDFDocument.load(decriptat(Uint8Array.from(atob(c[0].source.data as string), ch => ch.charCodeAt(0))))
+  const toate = textPagini(doc).map(t => ({ pg: Number(/PAGINA (\d+)/.exec(t.text)?.[1]), text: t.text }))
+  const cerut = /DOAR paginile (\d+)(?:–(\d+))?/.exec(String(c[1].text))
+  const alese = cerut ? toate.filter(x => (x.pg >= Number(cerut[1]) && x.pg <= Number(cerut[2] ?? cerut[1])) || extra.includes(x.pg)) : toate
+  return { pagini: alese.map(x => x.pg), text: alese.map(x => x.text).join('\n'), intreg: !!cerut, b64: c[0].source.data as string }
+}
+// modelul fals: transcrie ce e tipărit pe paginile primite, cu abaterile cerute (pe nr. crt. / pe prima pagină a feliei)
+function modelFals(m: Modif = {}, vazute: number[][] = []) {
+  return async (p: Record<string, unknown>) => {
+    const cerute = (await paginiDinApel(p)).pagini
+    const { pagini, text, b64 } = await paginiDinApel(p, m.extra?.[cerute[0]] ?? [])
+    vazute.push(cerute); m.b64?.push(b64)
+    const randuri: Record<string, unknown>[] = []
+    for (const x of text.matchAll(/(\d+) (GAZPET TR12 S\d+) (Accepted|Rejected)/g)) {
+      const nr = Number(x[1])
+      if (m.sari?.includes(nr)) continue
+      const r: Record<string, unknown> = { cod_raw: x[2], rezultat: x[3], ...(m.faraNr?.includes(nr) ? {} : { nr_crt: nr }) }
+      randuri.push(r)
+      if (m.dubleaza?.includes(nr)) randuri.push({ ...r })
+    }
+    const raport = /Report no\. (\d+)/.exec(text)
+    const prima = pagini[0]
+    const numar = m.numar?.[prima] ?? (raport ? raport[1] : null)
+    const total = m.totalFelie && prima in m.totalFelie ? m.totalFelie[prima] : (/Total suduri examinate: (\d+)/.test(text) ? NR_RANDURI : null)
+    const citire = { antet: { firma: null, metoda: raport ? 'PA-UT' : null, numar, data: null, tronson: null, nr_randuri_tiparit: total, partial: false, pagini_necitite: [] },
+      randuri, incerte: [] }
+    return Response.json({ stop_reason: m.stop?.[prima] ?? 'end_turn', usage: { input_tokens: 1000, output_tokens: 100 },
+      content: [{ type: 'text', text: JSON.stringify(citire) }] })
+  }
+}
+const coduri = (r: { body: { citire: { randuri: { cod_raw: string }[] } } }) => r.body.citire.randuri.map(x => x.cod_raw)
+const TOATE = Array.from({ length: NR_RANDURI }, (_, i) => COD(i + 1))
+
+Deno.test('felii: anexa de 330 de rânduri pe 7 pagini = 4 felii [1–2][3–4][5–6][7], fiecare cu paginile ei; lipirea completă, în ordine', async () => {
+  const vazute: number[][] = []
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({}, vazute) })
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300))
+  assert.deepEqual([...vazute].sort((x, y) => x[0] - y[0]), FELII_7.map(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i)))
+  assert.deepEqual(r.body.felii, FELII_7)
+  // toate rândurile, în ordinea tipăririi, o singură dată
+  assert.equal(r.body.nr_randuri, NR_RANDURI)
+  assert.deepEqual(coduri(r), TOATE)
+  assert.equal(r.body.citire.partial, false); assert.deepEqual(r.body.citire.pagini_necitite, []); assert.deepEqual(r.body.citire.incerte, [])
+  assert.equal(r.body.citire.antet.nr_randuri_tiparit, NR_RANDURI)
+  assert.equal(r.body.citire.antet.numar, '331'); assert.equal(r.body.citire.antet.metoda, 'PA-UT')
+  // nr. crt. nu ajunge în forma salvată (fn_sud_citire_valida cere exact cheile rândului)
+  for (const x of (r.salvari[0].p_citire as { randuri: Record<string, unknown>[] }).randuri) assert.deepEqual(Object.keys(x).sort(), [...CHEI_RAND].sort())
+  // 4 numărări, apoi 4 apeluri plătite (fiecare cu promptul feliei și limita de ieșire neschimbată), după rezervarea pe felii
+  const msg = r.ev.filter(e => e.endsWith('/messages')), cnt = r.ev.filter(e => e.endsWith('count_tokens'))
+  assert.equal(msg.length, 4); assert.equal(cnt.length, 4)
+  assert.ok(r.ev.lastIndexOf(cnt[3]) < r.ev.indexOf(msg[0]), 'toate numărările înaintea primului apel plătit')
+  for (const a of r.apeluri.filter(x => 'max_tokens' in x)) { assert.equal(a.system, PROMPT_NDT_FELIE); assert.equal(a.max_tokens, MAX_TOKENS_NDT) }
+  assert.deepEqual(r.rezervari, [{ p_cheie: 'izo_ndt_citire', p_suma: REZ_FELII_SONNET, p_plafon_implicit: 10, p_user: 'u-mp' }])
+  // costul real = suma celor 4 apeluri (4 × 0,003), decontat o singură dată; aceeași sumă salvată pe cerere
+  assert.equal(r.decontari.length, 1); aprox(r.decontari[0], 4 * COST_SONNET)
+  aprox(r.body.cost_usd, 4 * COST_SONNET); assert.equal(r.body.cost_cunoscut, true)
+  aprox(r.salvari[0].p_cost_usd, 4 * COST_SONNET)
+})
+
+Deno.test('felii: rezerva pe felii (n × felia, rotunjită în sus la cent) — Sonnet și Opus, valori calculate de mână', async () => {
+  assert.equal(rezervaFeliiNdt(SONNET, 4), REZ_FELII_SONNET)
+  assert.equal(rezervaFeliiNdt(OPUS_55, 4), REZ_FELII_OPUS)
+  assert.equal(rezervaFeliiNdt(SONNET, 6), 1.47)            // 6 × 0,244 = 1,464 → 1,47 (plafonul explicit al unei citiri)
+  const o = await scenariu({ pdf: PDF_LUNG, perApel: modelFals(), model: 'alternativ' })
+  assert.equal(o.status, 200); assert.equal(o.rezervari[0].p_suma, REZ_FELII_OPUS); aprox(o.decontari[0], 4 * COST_OPUS)
+})
+
+Deno.test('felii L12: rând sărit de model = seria ruptă → parțial + mențiunea cu nr. crt. lipsă (lipsa nu e concordanță)', async () => {
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ sari: [150, 151] }) })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.nr_randuri, NR_RANDURI - 2)
+  assert.equal(r.body.citire.partial, true); assert.equal(r.body.citire.antet.partial, true)
+  // nr. crt. 149 și 152 sunt pe pagina 4 (felia 3–4)
+  assert.ok(r.body.citire.incerte.includes('După nr. crt. 149 (rândul 149, pag. 3–4) urmează 152 (rândul 150, pag. 3–4): lipsesc nr. crt. 150–151.'), r.body.citire.incerte.join(' | '))
+  // totalul tipărit rămâne cel de pe raport (330); ecranul compară 328 de rânduri cu 330
+  assert.equal(r.body.citire.antet.nr_randuri_tiparit, NR_RANDURI)
+})
+
+Deno.test('felii L12: paginile unei felii fără niciun rând = gol în serie, parțial', async () => {
+  const sari = Array.from({ length: 2 * PE_PAGINA }, (_, i) => 2 * PE_PAGINA + i + 1)   // nr. crt. 111–220 = paginile 4–5
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ sari }) })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.citire.partial, true)
+  assert.ok(r.body.citire.incerte.some((x: string) => x.includes('lipsesc nr. crt. 111–220')), r.body.citire.incerte.join(' | '))
+})
+
+Deno.test('felii L12: rând dublat = „repetat”, parțial; rânduri fără nr. crt. = completitudine nedovedită, fără total derivat', async () => {
+  const d = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ dubleaza: [110] }) })
+  assert.equal(d.status, 200); assert.equal(d.body.citire.partial, true); assert.equal(d.body.nr_randuri, NR_RANDURI + 1)
+  assert.ok(d.body.citire.incerte.includes('După nr. crt. 110 (rândul 110, pag. 3–4) urmează 110 (rândul 111, pag. 3–4): rând repetat sau în altă ordine.'), d.body.citire.incerte.join(' | '))
+  // fără totalul tipărit pe raport: totalul se derivă DOAR din seria dovedită; cu rânduri fără nr. crt. rămâne necunoscut (null)
+  const fara = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ faraNr: [200], totalFelie: { 1: null } }) })
+  assert.equal(fara.status, 200); assert.equal(fara.body.citire.partial, true)
+  assert.equal(fara.body.citire.antet.nr_randuri_tiparit, null)
+  assert.ok(fara.body.citire.incerte.some((x: string) => x.startsWith('Completitudine nedovedită: 1 din 330 rânduri fără nr. crt. citit (primul: rândul 200, pag. 5–6)')), fara.body.citire.incerte.join(' | '))
+  // seria dovedită și fără total tipărit: totalul = ultimul nr. crt. tipărit
+  const der = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ totalFelie: { 1: null } }) })
+  assert.equal(der.body.citire.partial, false); assert.equal(der.body.citire.antet.nr_randuri_tiparit, NR_RANDURI)
+})
+
+Deno.test('felii L11: antetul diferit între felii = null + mențiune; totalul tipărit diferit de seria dovedită = parțial', async () => {
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ numar: { 5: '332' } }) })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.citire.antet.numar, null)
+  assert.ok(r.body.citire.incerte.includes('Antet: numar diferă între pagini: „331” (pag. 1–2), „332” (pag. 5–6); verifică pe PDF.'), r.body.citire.incerte.join(' | '))
+  const t = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ totalFelie: { 1: 335 } }) })
+  assert.equal(t.body.citire.partial, true); assert.equal(t.body.citire.antet.nr_randuri_tiparit, 335)
+  assert.ok(t.body.citire.incerte.includes('Totalul tipărit (335) diferă de ultimul nr. crt. (330); numără rândurile pe PDF.'))
+})
+
+Deno.test('felii: o felie tăiată (max_tokens) = 422 raspuns_ai_incomplet cu felia; toate apelurile decontate o dată, cererea închisă cu costul', async () => {
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: modelFals({ stop: { 3: 'max_tokens' } }) })
+  assert.equal(r.status, 422); assert.equal(r.body.eroare, 'raspuns_ai_incomplet'); assert.equal(r.body.felie, 'pag. 3–4'); assert.equal(r.body.citire, undefined)
+  assert.equal(r.ev.filter(e => e.endsWith('/messages')).length, 4)
+  assert.equal(r.decontari.length, 1); aprox(r.decontari[0], 4 * COST_SONNET)
+  assert.equal(r.salvari.length, 0)
+  assert.equal(r.inchideri.length, 1); assert.equal(r.inchideri[0].p_eroare, 'raspuns_ai_incomplet'); assert.equal(r.inchideri[0].p_cost_cunoscut, true)
+})
+
+Deno.test('felii: un apel picat (termen / HTTP) sau fără usage = cost necunoscut pentru toată citirea (rezerva păstrată), fără reîncercare', async () => {
+  const model = modelFals()
+  const t = await scenariu({ pdf: PDF_LUNG, perApel: async p => (await paginiDinApel(p)).pagini[0] === 5 ? Promise.reject(new DOMException('timeout', 'TimeoutError')) : model(p) })
+  assert.equal(t.status, 504); assert.equal(t.body.eroare, 'termen_depasit'); assert.equal(t.body.felie, 'pag. 5–6')
+  assert.deepEqual(t.decontari, [null]); assert.equal(t.ev.filter(e => e.endsWith('/messages')).length, 4)
+  assert.equal(t.inchideri[0].p_cost_cunoscut, false); assert.equal(t.inchideri[0].p_cost_usd, REZ_FELII_SONNET)
+  const h = await scenariu({ pdf: PDF_LUNG, perApel: async p => (await paginiDinApel(p)).pagini[0] === 7 ? new Response('x', { status: 529 }) : model(p) })
+  assert.equal(h.status, 502); assert.equal(h.body.eroare, 'apel_ai_esuat'); assert.equal(h.body.felie, 'pag. 7'); assert.deepEqual(h.decontari, [null])
+  // usage lipsă pe o singură felie = cost necunoscut (nu suma parțială)
+  const u = await scenariu({ pdf: PDF_LUNG, perApel: async p => {
+    const r = await model(p); if ((await paginiDinApel(p)).pagini[0] !== 3) return r
+    const j = await r.json(); delete j.usage; return Response.json(j)
+  } })
+  assert.equal(u.status, 200); assert.equal(u.body.cost_cunoscut, false); assert.equal(u.body.cost_usd, REZ_FELII_SONNET); assert.deepEqual(u.decontari, [null])
+})
+
+Deno.test('felii: o felie peste limita de intrare la numărare = 422 înaintea oricărui apel plătit, rezerva eliberată cu 0', async () => {
+  const r = await scenariu({ pdf: PDF_LUNG, perApel: modelFals(), countPer: async p => Response.json({ input_tokens: (await paginiDinApel(p)).pagini[0] === 3 ? MAX_INPUT_FELIE + 1 : 5000 }) })
+  assert.equal(r.status, 422); assert.equal(r.body.eroare, 'pdf_prea_multi_tokeni'); assert.equal(r.body.felie, 'pag. 3–4')
+  assert.equal(r.ev.filter(e => e.endsWith('/messages')).length, 0)
+  assert.deepEqual(r.decontari, [0])
+  // exact la limită trece
+  const ok = await scenariu({ pdf: PDF_LUNG, perApel: modelFals(), countPer: () => Response.json({ input_tokens: MAX_INPUT_FELIE }) })
+  assert.equal(ok.status, 200)
+})
+
+Deno.test('felii: răspunsul unei felii invalid (cheie necunoscută / nr_crt nu e întreg / pagină necitită în afara feliei) = 422, decontat', async () => {
+  const model = modelFals()
+  const strica = (f: (c: Record<string, any>) => void) => async (p: Record<string, unknown>) => {   // deno-lint-ignore no-explicit-any
+    const r = await model(p); if ((await paginiDinApel(p)).pagini[0] !== 5) return r
+    const j = await r.json(); const c = JSON.parse(j.content[0].text); f(c); j.content[0].text = JSON.stringify(c); return Response.json(j)
+  }
+  const cazuri: [(c: Record<string, any>) => void, string][] = [   // deno-lint-ignore no-explicit-any
+    [c => { c.randuri[0].x = 1 }, 'randuri[0]: cheie necunoscută „x”'],
+    [c => { c.randuri[0].nr_crt = 12.5 }, 'randuri[0].nr_crt: trebuie întreg între 1 și 100000'],
+    [c => { c.antet.pagini_necitite = [3] }, 'antet.pagini_necitite[0]: trebuie întreg între 1 și 2'],
+  ]
+  for (const [f, det] of cazuri) {
+    const r = await scenariu({ pdf: PDF_LUNG, perApel: strica(f) })
+    assert.equal(r.status, 422); assert.equal(r.body.eroare, 'raspuns_ai_invalid'); assert.equal(r.body.detaliu, det); assert.equal(r.body.felie, 'pag. 5–6')
+    assert.equal(r.decontari.length, 1); aprox(r.decontari[0], 4 * COST_SONNET)
+  }
+  // pagină necitită în felie = numerotarea buletinului (felia 5–6, pagina 2 a feliei = pagina 6), parțial
+  const pn = await scenariu({ pdf: PDF_LUNG, perApel: strica(c => { c.antet.pagini_necitite = [2]; c.antet.partial = true }) })
+  assert.equal(pn.status, 200); assert.deepEqual(pn.body.citire.pagini_necitite, [6]); assert.equal(pn.body.citire.partial, true)
+})
+
+Deno.test('felii: PDF de 3 pagini = o singură citire, ca până acum (promptul de bază, rezerva veche); validarea feliei nu schimbă citirea întreagă', async () => {
+  const scurt = await pdfDinPagini(PAGINI_FIXTURA.slice(0, 3))
+  const vazute: number[][] = []
+  const model = modelFals({}, vazute)
+  const r = await scenariu({ pdf: scurt, perApel: async p => {
+    // citirea întreagă nu cere nr_crt: modelul fals îl omite aici
+    const x = await model(p); const j = await x.json(); const c = JSON.parse(j.content[0].text)
+    for (const rd of c.randuri) delete rd.nr_crt
+    j.content[0].text = JSON.stringify(c); return Response.json(j)
+  } })
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300))
+  assert.deepEqual(vazute, [[1, 2, 3]]); assert.equal(r.body.felii, undefined)
+  assert.equal(r.ev.filter(e => e.endsWith('/messages')).length, 1)
+  assert.equal(r.apeluri[1].system, PROMPT_NDT)
+  assert.equal(r.rezervari[0].p_suma, REZ_SONNET)
+  assert.equal(r.body.nr_randuri, 2 * PE_PAGINA)
+  // citirea întreagă refuză în continuare nr_crt și lista goală; felia le acceptă
+  assert.throws(() => valideazaCitireNdt(JSON.stringify({ ...CITIRE, randuri: [{ ...RAND, nr_crt: 1 }] })), (e: { detaliu: string }) => e.detaliu === 'randuri[0]: cheie necunoscută „nr_crt”')
+  assert.equal(valideazaFelieNdt(JSON.stringify({ ...CITIRE, randuri: [] }), 2).citire.randuri.length, 0)
+  assert.deepEqual(CHEI_RAND_FELIE, [...CHEI_RAND, 'nr_crt'])
+})
+
+Deno.test('felii pe PDF cu restricții (pdf-lib nu copiază paginile): fiecare apel primește PDF-ul întreg și transcrie doar paginile lui; rezerva la limita întreagă', async () => {
+  const cript = criptat(await pdfDinPagini(PAGINI_FIXTURA, { useObjectStreams: false }))
+  const B64_CRIPT = btoa(Array.from(cript, ch => String.fromCharCode(ch)).join(''))
+  const b64: string[] = [], vazute: number[][] = []
+  const r = await scenariu({ pdf: cript, perApel: modelFals({ b64 }, vazute) })
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300))
+  assert.equal(r.body.felii_mod, 'intreg'); assert.deepEqual(r.body.felii, FELII_7)
+  assert.equal(b64.length, 4); for (const x of b64) assert.equal(x, B64_CRIPT)
+  assert.deepEqual([...vazute].sort((x, y) => x[0] - y[0]), FELII_7.map(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i)))
+  assert.deepEqual(coduri(r), TOATE); assert.equal(r.body.citire.partial, false)
+  // mesajul cere explicit paginile din PDF-ul întreg
+  const texte = r.apeluri.filter(x => 'max_tokens' in x).map(x => (x as { messages: { content: { text?: string }[] }[] }).messages[0].content[1].text)
+  assert.ok(texte.includes('PDF-ul atașat e buletinul NDT întreg (7 pagini). Transcrie DOAR paginile 3–4 (numerotarea paginilor din PDF): rândurile tabelului tipărite pe ele, conform regulilor; celelalte pagini le citesc alte apeluri.'))
+  // rezerva calculată de mână: felia = (100.000 + 2.000) × 2e-6 + 16.000 × 10e-6 = 0,204 + 0,16 = 0,364 → × 4 = 1,456 → 1,46
+  assert.equal(r.rezervari[0].p_suma, 1.46); assert.equal(rezervaFeliiNdt(SONNET, 4, 'intreg'), 1.46)
+  // limita de intrare a feliei = cea a citirii întregi (tot documentul e trimis): MAX_INPUT_NDT trece, peste = refuz fără apel plătit
+  const ok = await scenariu({ pdf: cript, perApel: modelFals(), countPer: () => Response.json({ input_tokens: MAX_INPUT_NDT }) })
+  assert.equal(ok.status, 200)
+  const peste = await scenariu({ pdf: cript, perApel: modelFals(), countPer: () => Response.json({ input_tokens: MAX_INPUT_NDT + 1 }) })
+  assert.equal(peste.status, 422); assert.equal(peste.body.eroare, 'pdf_prea_multi_tokeni'); assert.equal(peste.ev.filter(e => e.endsWith('/messages')).length, 0)
+  // granița o decide modelul: felia 3–4 „vede” și pagina 5 → rândurile 166–220 de două ori → seria le prinde, citire parțială
+  const supra = await scenariu({ pdf: cript, perApel: modelFals({ extra: { 3: [5] } }) })
+  assert.equal(supra.status, 200); assert.equal(supra.body.citire.partial, true)
+  assert.ok(supra.body.citire.incerte.includes('După nr. crt. 220 (rândul 220, pag. 3–4) urmează 166 (rândul 221, pag. 5–6): rând repetat sau în altă ordine.'), supra.body.citire.incerte.join(' | '))
 })
