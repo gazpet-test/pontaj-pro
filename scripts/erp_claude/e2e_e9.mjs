@@ -24,9 +24,11 @@ let abateri = 0
 const verifica = (nume, ok, detaliu) => { console.log(`${ok ? 'OK ' : 'ABATERE'} ${nume} ${JSON.stringify(detaliu)}`); if (!ok) abateri++ }
 
 const pdfDin = (pagini) => {
-  const d = new jsPDF({ unit: 'pt', format: 'a4' })
-  for (let i = 0; i < pagini; i++) { if (i) d.addPage(); d.addImage('data:image/jpeg;base64,' + img, 'JPEG', 20, 20, 555, 800) }
-  return Buffer.from(d.output('arraybuffer')).toString('base64')
+  // pagina = dimensiunea imaginii (fără deformare: raportul laturilor contează pentru cititori)
+  const { width: w, height: h } = new jsPDF().getImageProperties('data:image/jpeg;base64,' + img)
+  const d2 = new jsPDF({ unit: 'px', format: [w, h], orientation: w > h ? 'l' : 'p', hotfixes: ['px_scaling'] })
+  for (let i = 0; i < pagini; i++) { if (i) d2.addPage([w, h], w > h ? 'l' : 'p'); d2.addImage('data:image/jpeg;base64,' + img, 'JPEG', 0, 0, w, h) }
+  return Buffer.from(d2.output('arraybuffer')).toString('base64')
 }
 const sb = createClient(URL_ERP, anon, { auth: { persistSession: false } })
 
