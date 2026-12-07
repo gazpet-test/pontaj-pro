@@ -2368,3 +2368,90 @@ dom(numeDom('IzoBuletineNdt — PDF cu mai multe buletine și garda metodă ↔ 
     expect(inc()).toHaveLength(0)
   })
 })
+
+// ── „✔ Confirmă buletinele curate” (07.12.2026): pe tronson, doar ciornele fără erori și fără avertismente ──
+// ciornele 1 (curată: citire AI salvată T12S126) și 3 (curată: T12S127); 4 = citire cu sudură lipsă din pachete (avertisment); 5 = fără citire
+const TABELE_LOT = t => ({ ...t,
+  sud_buletine: [...t.sud_buletine, BUL(3, { numar: '403' }), BUL(4, { numar: '404' }), BUL(5, { numar: '405' })],
+  sud_citiri: [
+    CIT(11, 'principal', SALVAT('T12S126')),
+    CIT(13, 'principal', { ...SALVAT('T12S127'), antet: { ...SALVAT('T12S127').antet, numar: '403' } }, { buletin_id: 3 }),
+    CIT(14, 'principal', { ...SALVAT('T12S999'), antet: { ...SALVAT('T12S999').antet, numar: '404' } }, { buletin_id: 4 }),
+  ] })
+const P_RAND = cod => ({ cod_raw: cod, rezultat: 'acceptat', data_inspectie: '2026-10-28', start_mm: null, end_mm: null, lungime_mm: null, inaltime_mm: null, adancime_mm: null, observatii: null })
+const confirmari = () => st.rpc.filter(r => r[0] === 'fn_sud_buletin_confirma').map(r => r[1])
+
+dom(numeDom('IzoBuletineNdt — Confirmă buletinele curate (07.12.2026)'), () => {
+  it('butonul arată doar ciornele curate; restul sunt numărate pe motive; confirmarea cere „da” și trimite fiecare cu versiunea citită', async () => {
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: { data: 1, error: null } } })
+    expect(e.text()).toContain('Ciorne pe tronsonul T12: 4')
+    expect(e.text()).toContain('2 curate')
+    expect(e.text()).toContain('1 fără citire salvată')
+    expect(e.text()).toContain('1 avertismente de verificat pe PDF')
+    e.j.window.confirm.mockReturnValueOnce(false)
+    await e.click(e.buton('Confirmă buletinele curate (2)'))
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('PA-UT 401')
+    expect(e.j.window.confirm.mock.calls[0][0]).toContain('PA-UT 403')
+    expect(e.j.window.confirm.mock.calls[0][0]).not.toContain('404')
+    expect(confirmari()).toEqual([])   // „nu” = nimic trimis
+    await e.click(e.buton('Confirmă buletinele curate (2)'))
+    expect(confirmari()).toEqual([
+      { p_id: 1, p_versiune: 1, p_randuri: [P_RAND('T12S126')] },
+      { p_id: 3, p_versiune: 1, p_randuri: [P_RAND('T12S127')] },
+    ])
+    expect(e.text()).toContain('Confirmate 2 din 2.')
+  })
+
+  it('paritate cu ecranul individual (L19): aceeași ciornă → aceleași argumente pentru fn_sud_buletin_confirma', async () => {
+    const e1 = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: { data: 1, error: null } } })
+    await e1.click(e1.randBuletin('403'))
+    await e1.click(e1.buton('Confirmă 1 rânduri'))
+    const individual = confirmari()[0]
+    curata.pop()()
+    const e2 = await monteaza({ tabele: t => { const x = TABELE_LOT(t); x.sud_citiri = x.sud_citiri.filter(c => c.buletin_id === 3); return x }, rpc: { fn_sud_buletin_confirma: { data: 1, error: null } } })
+    await e2.click(e2.buton('Confirmă buletinele curate (1)'))
+    expect(confirmari()).toEqual([individual])
+  })
+
+  it('conflict de versiune la primul → oprire: al doilea nu se trimite, lista se recitește', async () => {
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: { data: null, error: { code: '40001', message: 'versiune' }, status: 409 } } })
+    const inainte = st.cereri.filter(t => t === 'sud_buletine').length
+    await e.click(e.buton('Confirmă buletinele curate (2)'))
+    expect(confirmari().map(a => a.p_id)).toEqual([1])
+    expect(e.text()).toContain('Confirmate 0 din 2.')
+    expect(e.text()).toContain('M-am oprit la PA-UT 401')
+    expect(st.cereri.filter(t => t === 'sud_buletine').length).toBeGreaterThan(inainte)
+  })
+
+  it('buletinul s-a schimbat după afișare (altă versiune) → nimic trimis pentru el', async () => {
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: { data: 1, error: null } } })
+    st.tabele.sud_buletine.find(b => b.id === 1).versiune = 2
+    await e.click(e.buton('Confirmă buletinele curate (2)'))
+    expect(confirmari()).toEqual([])
+    expect(e.text()).toContain('s-a schimbat între timp')
+  })
+
+  it('contextul verificărilor necitit (pachetele) → nimic eligibil, fără buton', async () => {
+    const e = await monteaza({ tabele: TABELE_LOT, erori: { executie_pachete_lansare: { code: 'XX000', message: 'timeout' } } })
+    expect(e.text()).toContain('Verificările nu s-au putut face complet')
+    expect(e.buton('Confirmă buletinele curate')).toBeUndefined()
+  })
+
+  it('fără dreptul de confirmare → panoul nu apare; cu dreptul dar fără ciorne curate → fără buton', async () => {
+    const e = await monteaza({ tabele: TABELE_LOT, scriere: false, buletine: false })
+    expect(e.text()).not.toContain('Ciorne pe tronsonul')
+    expect(e.buton('Confirmă buletinele curate')).toBeUndefined()
+    curata.pop()()
+    const e2 = await monteaza()
+    expect(e2.text()).toContain('Ciorne pe tronsonul T12: 1')
+    expect(e2.buton('Confirmă buletinele curate')).toBeUndefined()
+  })
+
+  it('cu panoul de încărcare deschis, butonul e blocat (nimic trimis)', async () => {
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: { data: 1, error: null } } })
+    await e.click(e.buton('Încarcă buletin'))
+    expect(e.buton('Confirmă buletinele curate (2)').disabled).toBe(true)
+    expect(e.text()).toContain('Închide întâi panoul de încărcare.')
+    expect(confirmari()).toEqual([])
+  })
+})
