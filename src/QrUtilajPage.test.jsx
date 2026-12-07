@@ -42,6 +42,7 @@ async function monteaza(raspunsuri = []) {
   let i = 0
   // utilajul 102: răspunsul lui qr-utilaj-info se eliberează din test (încărcarea „în zbor” la schimbarea QR-ului)
   let elibereaza102 = null
+  const amanat = { elibereaza: null }
   const info102 = { ...INFO, utilaj: { ...INFO.utilaj, id: 102, cod_intern: 'UT_T_102' } }
   globalThis.fetch = vi.fn(async (url, opt) => {
     if (String(url).includes('/qr-utilaj-info?id=102')) return new Promise(res => { elibereaza102 = () => res({ status: 200, json: async () => info102 }) })
@@ -50,6 +51,8 @@ async function monteaza(raspunsuri = []) {
       trimiteri.push(JSON.parse(opt.body))
       const r = raspunsuri[i++] ?? { status: 200, corp: { success: true, alimentare_id: 555, message: 'OK_T', sofer_nume: 'S', utilaj: 'U', cantitate_litri: 1 } }
       if (r === 'retea') throw new TypeError('Failed to fetch')
+      // răspuns ținut „în zbor” până îl eliberează testul (500 = necunoscut)
+      if (r === 'amana') return new Promise(res => { amanat.elibereaza = () => res({ status: 500, json: async () => ({ error: 'x', necunoscut: true }) }) })
       return { status: r.status, json: async () => r.corp }
     }
     if (String(url).includes('/qr-bon-comun-lookup?cod=')) return { status: 200, json: async () => ({ bon: { id: 77, cod_bon: '4321', qr_sursa: 'benzinarie', total_litri: 500, litri_ramasi: 400, nr_utilaje: 1 } }) }
@@ -82,7 +85,8 @@ async function monteaza(raspunsuri = []) {
   const text = () => d.body.textContent
   const mergiLa = async cale => { await act(async () => { nav.du(cale) }); await asteapta() }
   const incarca102 = async () => { await act(async () => { elibereaza102?.() }); await asteapta() }
-  return { d, buton, apasa, scrie, text, mergiLa, incarca102 }
+  const elibereazaTrimiterea = async () => { await act(async () => { amanat.elibereaza?.() }); await asteapta() }
+  return { d, buton, apasa, scrie, text, mergiLa, incarca102, elibereazaTrimiterea }
 }
 // PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
 async function pana_la_sursa(p, santier) {
@@ -181,6 +185,37 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(trimiteri).toHaveLength(2)
     expect(trimiteri[1].active_id).toBe(101)
     expect(trimiteri[1].qr_cerere_id).toBe(k101)
+  })
+
+  it('r3: după un rezultat necunoscut, revenirea pe utilaj cu ALTE date (formularul pierdut) folosește tot cheia veche', async () => {
+    const p = await monteaza([{ status: 500, corp: { error: 'x', necunoscut: true } }])
+    await formular_rezervor(p, { litri: '100' })
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    await p.mergiLa('/q/102'); await p.incarca102()
+    await p.mergiLa('/q/101')
+    await formular_rezervor(p, { litri: '90' })            // altă cantitate (ex. formularul refăcut din memorie)
+    await p.apasa(/Trimite/)
+    expect(trimiteri[1].cantitate_litri).toBe(90)
+    expect(trimiteri[1].qr_cerere_id).toBe(k)              // serverul decide: „deja” / „alte date”, nu o a doua alimentare
+  })
+
+  it('r3: trimiterea în zbor pentru A nu blochează B; răspunsul întârziat al lui A nu atinge pagina lui B', async () => {
+    const p = await monteaza(['amana', { status: 200, corp: { success: true, alimentare_id: 777, message: 'OK_B' } }])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)                   // A rămâne în zbor
+    expect(p.text()).toMatch(/Se trimite/)
+    await p.mergiLa('/q/102'); await p.incarca102()
+    await formular_rezervor(p, { litri: '30' })
+    expect(p.buton(/Trimite alimentarea/)).toBeTruthy()    // nu „Se trimite…”
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].active_id).toBe(102)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/OK_B/)
+    await p.elibereazaTrimiterea()                          // 500 pentru A, după ce B a reușit
+    expect(p.text()).toMatch(/OK_B/)
+    expect(p.text()).not.toMatch(/Nu știm dacă/)
   })
 
   it('Rompetrol bon comun nou și Alte stații cu bonul altuia: fără cheie de cerere, aceleași câmpuri ca înainte', async () => {

@@ -1,6 +1,6 @@
 // Pagina QR „Rezervor șantier”: cheia cererii (o dată pe intenție), citirea răspunsului (necunoscut ≠ refuz), butonul pe șantier.
 import { describe, it, expect } from 'vitest'
-import { uuidNou, semnaturaCerere, cheiaCererii, clasificaRaspuns, butonRezervor } from './qrCerere.js'
+import { uuidNou, semnaturaCerere, cheiaCererii, stareDupaRaspuns, clasificaRaspuns, butonRezervor } from './qrCerere.js'
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -30,6 +30,33 @@ describe('cheiaCererii', () => {
       const r = cheiaCererii(st, semnaturaCerere({ ...baza, ...alt }), gen)
       expect(r.cheie).not.toBe(st.cheie)
     }
+  })
+})
+
+describe('cheia după un rezultat necunoscut (r3)', () => {
+  let n = 100
+  const gen = () => `n${++n}`
+  const sem = litri => semnaturaCerere({ activeId: 101, siteId: 4, litri, ore: 1100, km: null, foto: null })
+  it('necunoscut → orice trimitere nouă pentru utilaj (chiar cu alte date) folosește aceeași cheie', () => {
+    const a = cheiaCererii(null, sem(100), gen)
+    const st = stareDupaRaspuns(a.stare, 'necunoscut')
+    expect(st.nesigur).toBe(true)
+    expect(cheiaCererii(st, sem(90), gen).cheie).toBe(a.cheie)
+  })
+  it('succes → cheia se încheie (null); CERERE_ALTA → se încheie; refuz al RPC-ului → nu mai e nesigură (alte date = cheie nouă)', () => {
+    const a = cheiaCererii(null, sem(100), gen)
+    const st = stareDupaRaspuns(a.stare, 'necunoscut')
+    expect(stareDupaRaspuns(st, 'ok')).toBe(null)
+    expect(stareDupaRaspuns(st, 'refuz', 'CERERE_ALTA')).toBe(null)
+    const dupaStoc = stareDupaRaspuns(st, 'refuz', 'STOC_INSUFICIENT')
+    expect(dupaStoc.nesigur).toBe(false)
+    expect(cheiaCererii(dupaStoc, sem(100), gen).cheie).toBe(a.cheie)
+    expect(cheiaCererii(dupaStoc, sem(40), gen).cheie).not.toBe(a.cheie)
+  })
+  it('refuz FĂRĂ cod (PIN, limită, pagina veche — înaintea RPC-ului) nu dovedește nimic: rămâne nesigură', () => {
+    const a = cheiaCererii(null, sem(100), gen)
+    const st = stareDupaRaspuns(a.stare, 'necunoscut')
+    expect(stareDupaRaspuns(st, 'refuz', undefined).nesigur).toBe(true)
   })
 })
 

@@ -12,7 +12,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
-import { semnaturaCerere, cheiaCererii, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
+import { semnaturaCerere, cheiaCererii, stareDupaRaspuns, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
@@ -183,7 +183,7 @@ export default function QrUtilajPage() {
     // Alt QR (/q/:id) fără demontarea paginii: citirile de bord ale activului anterior nu se păstrează (L24)
     setKmBord(''); setOreBord(''); setKmInvalid(false); setOreInvalid(false); setAratLipsaBord(false)
     // r2 (L24): formularul utilajului vechi nu mai e folosibil cât se încarcă noul QR (nicio trimitere pentru A cu pagina pe B)
-    generatieRef.current += 1; setEroareRezervor(null)
+    generatieRef.current += 1; setEroareRezervor(null); setSubmitting(false)   // r3: o trimitere în zbor pentru alt QR nu blochează pagina
     setStep('loading'); setUtilaj(null); setResult(null); setSursa(null); setCantitate('')
     setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
     setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null); setBonuriSite([])
@@ -294,6 +294,7 @@ export default function QrUtilajPage() {
       setEroareRezervor(null)
     }
     const gen = generatieRef.current
+    const idTrimis = utilaj.id
     setSubmitting(true)
     try {
       navigator.geolocation?.getCurrentPosition(
@@ -319,14 +320,20 @@ export default function QrUtilajPage() {
           ...(eRezervor ? { qr_cerere_id: cerere } : {}),   // doar la rezervor: cheia cererii
         })
       } catch (e) {
+        // rețea: necunoscut — starea cheii (pe utilajul trimis) se marchează chiar dacă pagina e acum pe alt QR
+        if (eRezervor) cereriRef.current.set(idTrimis, stareDupaRaspuns(cereriRef.current.get(idTrimis) || null, 'necunoscut'))
         if (gen !== generatieRef.current) return
         if (eRezervor) { setEroareRezervor({ text: MESAJ_NECUNOSCUT, necunoscut: true }); return }
         throw e
       }
+      const fel = eRezervor ? clasificaRaspuns({ status: raspuns.status, corp: raspuns.corp }) : null
+      if (eRezervor) {   // starea cheii utilajului trimis, indiferent pe ce QR e pagina acum (r3)
+        const st = stareDupaRaspuns(cereriRef.current.get(idTrimis) || null, fel, raspuns.corp?.cod)
+        if (st) cereriRef.current.set(idTrimis, st); else cereriRef.current.delete(idTrimis)
+      }
       if (gen !== generatieRef.current) return   // alt utilaj între timp: rezultatul nu mai privește pagina
       if (eRezervor) {
-        const fel = clasificaRaspuns({ status: raspuns.status, corp: raspuns.corp })
-        if (fel === 'ok') { cereriRef.current.delete(utilaj.id); setResult(raspuns.corp); setStep('success'); return }
+        if (fel === 'ok') { setResult(raspuns.corp); setStep('success'); return }
         // refuz sigur (4xx): mesajul serverului, rămâi în formular (poți alege altă sursă); necunoscut: aceeași cheie, „apasă din nou”
         if (fel === 'refuz') setEroareRezervor({ text: raspuns.corp?.error || 'Alimentarea a fost refuzată. Contactează biroul.', necunoscut: false })
         else setEroareRezervor({ text: raspuns.corp?.error || MESAJ_NECUNOSCUT, necunoscut: true })
@@ -337,7 +344,7 @@ export default function QrUtilajPage() {
       if (res.error) { setError(res.error); setStep('error'); return }
       setResult(res); setStep('success')
     } catch { if (gen === generatieRef.current) { setError('Eroare la trimitere. Verifică internetul și încearcă din nou.'); setStep('error') } }
-    finally { setSubmitting(false) }
+    finally { if (gen === generatieRef.current) setSubmitting(false) }   // r3: trimiterea altui QR nu atinge starea paginii curente
   }
 
   const siteInfo = santiere.find(s => s.id === siteSelectat)

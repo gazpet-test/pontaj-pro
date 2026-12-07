@@ -18,13 +18,31 @@ export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto }) {
 }
 
 /**
- * Cheia pentru trimiterea curentă. stare = { cheie, semnatura } | null (ținută într-un useRef).
+ * Cheia pentru trimiterea curentă. stare = { cheie, semnatura, nesigur } | null (ținută pe utilaj, într-un useRef).
  * Aceeași semnătură = aceeași cheie (retrimitere); altă semnătură sau nicio stare = cheie nouă. Întoarce { cheie, stare }.
+ * r3 (Jakarinos r2): cât timp ultima trimitere are rezultat NECUNOSCUT (nesigur = true), ORICE trimitere nouă pentru același utilaj
+ * refolosește cheia ei, chiar cu alte date (ex. poza pierdută la schimbarea QR-ului): dacă prima s-a salvat, serverul răspunde „deja” (aceleași
+ * date) sau CERERE_ALTA (alte date) — nicio a doua alimentare; dacă nu s-a salvat, se salvează noua trimitere sub cheia veche.
  */
 export function cheiaCererii(stare, semnatura, gen = uuidNou) {
+  if (stare?.cheie && stare.nesigur) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
   if (stare && stare.semnatura === semnatura && stare.cheie) return { cheie: stare.cheie, stare }
   const cheie = gen()
-  return { cheie, stare: { cheie, semnatura } }
+  return { cheie, stare: { cheie, semnatura, nesigur: false } }
+}
+
+/**
+ * Starea cheii după răspuns. fel = clasificaRaspuns(...); codRpc = codul refuzului RPC-ului (corp.cod), dacă există.
+ * null = cheia s-a încheiat (succes, sau CERERE_ALTA: cheia e deja salvată cu alte date); { nesigur: true } = necunoscut;
+ * refuz cu cod de la RPC (nimic scris pentru cheie: RPC-ul verifică întâi cheia) = cheia rămâne pentru aceleași date, dar nu mai e nesigură;
+ * refuz FĂRĂ cod (PIN, limită, poză, pagina veche — înainte de RPC) nu dovedește nimic despre o trimitere nesigură anterioară: starea rămâne.
+ */
+export function stareDupaRaspuns(stare, fel, codRpc) {
+  if (fel === 'ok') return null
+  if (fel === 'necunoscut') return stare ? { ...stare, nesigur: true } : stare
+  if (codRpc === 'CERERE_ALTA') return null
+  if (codRpc) return stare ? { ...stare, nesigur: false } : stare
+  return stare
 }
 
 /**
