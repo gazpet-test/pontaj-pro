@@ -6,8 +6,9 @@
 // Oscar apare DOAR la LOT 1 (site_id=4) și LOT 2 (site_id=6)
 // Bon comun bazat pe șantier — fără cod manual
 // ============================================================
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
+import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
@@ -134,6 +135,10 @@ export default function QrUtilajPage() {
   const [siteSelectat, setSiteSelectat] = useState(null)
   const [oreBord, setOreBord] = useState('')
   const [kmBord, setKmBord] = useState('')
+  // Citirea de la bord e obligatorie (07.12.2026): lipsa se arată abia după prima apăsare pe „Trimite”
+  const [aratLipsaBord, setAratLipsaBord] = useState(false)
+  const kmRef = useRef(null)
+  const oreRef = useRef(null)
   // 📖 Manual (carte tehnică)
   const [manualQ, setManualQ] = useState('')
   const [manualLoading, setManualLoading] = useState(false)
@@ -233,7 +238,23 @@ export default function QrUtilajPage() {
     } catch { alert('Eroare verificare bon.') } finally { setBonVerifLoading(false) }
   }
 
+  // O singură definiție (src/lib/qrCitireBord.js): ce citire cerem (km / ore / oricare) și dacă e validă
+  const tipBord = tipCitireBord(utilaj)
+  const bord = valideazaCitireBord({
+    tip: tipBord, km: kmBord, ore: oreBord,
+    ultimKm: utilaj?.km_actuali, ultimOre: utilaj?.ore_functionare,
+  })
+
   async function doSubmit() {
+    if (submitting) return
+    // Garda e aici, nu doar pe buton: nicio alimentare fără citirea de la bord
+    if (!bord.ok) {
+      setAratLipsaBord(true)
+      const tinta = bord.erori.km && tipBord !== TIP_ORE ? kmRef.current : oreRef.current
+      if (tinta) { tinta.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); tinta.focus?.() }
+      return
+    }
+    if (bord.avertismente.length && !window.confirm(textConfirmareCitireBord(bord.avertismente))) return
     setSubmitting(true)
     try {
       navigator.geolocation?.getCurrentPosition(
@@ -252,8 +273,8 @@ export default function QrUtilajPage() {
         foto_base64: fotoBon || null,              // edge fn: foto_base64
         foto_pompa_base64: fotoPompa || null,
         geo_lat: geo.lat, geo_lng: geo.lng,        // edge fn: geo_lat/geo_lng
-        ore_la_alimentare: oreBord ? parseFloat(oreBord) : null,  // edge fn
-        km_la_alimentare:  kmBord  ? parseFloat(kmBord)  : null,  // edge fn
+        ore_la_alimentare: bord.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
+        km_la_alimentare:  bord.valori.km,   // edge fn
       })
       if (res.error) { setError(res.error); setStep('error'); return }
       setResult(res); setStep('success')
@@ -824,48 +845,72 @@ export default function QrUtilajPage() {
             </div>
           )}
 
-          {/* Ore / Km ÎNAINTE de litri */}
-          {utilaj && utilaj.metric_tip === 'km' ? (
-            <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 14, fontWeight: 700, color: P.text, marginBottom: 4 }}>
-                🛣️ Km la bord <span style={{ fontWeight: 400, color: P.muted, fontSize: 12 }}>(opțional)</span>
-              </div>
-              {utilaj.km_actuali != null && (
-                <div style={{ fontSize: 11, color: P.muted, marginBottom: 8 }}>
-                  Ultima valoare: {Number(utilaj.km_actuali).toLocaleString('ro-RO')} km
+          {/* Ore / Km ÎNAINTE de litri — obligatorii (07.12.2026): mașina = km, utilajul = ore,
+              tip nesigur = ambele câmpuri, cel puțin unul. Regula: src/lib/qrCitireBord.js */}
+          {utilaj && (() => {
+            const tipSigur = tipBord === TIP_KM || tipBord === TIP_ORE
+            const lipsaAmbele = !tipSigur && aratLipsaBord && bord.lipsa
+            const camp = (c) => {
+              const eKm = c === 'km'
+              const val = eKm ? kmBord : oreBord
+              const err = bord.erori[c]
+              const scris = val.trim() !== ''
+              // Eroarea de format se vede imediat; lipsa doar după prima apăsare pe „Trimite”.
+              // La tip nesigur, lipsa se spune o singură dată, sub ambele câmpuri.
+              const arataEroare = !!err && (scris || (aratLipsaBord && tipSigur))
+              const ultim = eKm ? utilaj.km_actuali : utilaj.ore_functionare
+              const culoare = arataEroare || (lipsaAmbele && !scris) ? P.danger : scris ? P.primary : P.warning
+              return (
+                <div style={{ marginBottom: tipSigur ? 0 : 12 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: P.text, marginBottom: 4 }}>
+                    {eKm ? '🛣️ Km la bord' : '⏱️ Ore funcționare bord'}{' '}
+                    {tipSigur && (
+                      <span style={{ fontWeight: 700, color: P.warning, fontSize: 12 }}>(obligatoriu)</span>
+                    )}
+                  </div>
+                  {ultim != null && (
+                    <div style={{ fontSize: 11, color: P.muted, marginBottom: 8 }}>
+                      Ultima valoare: {Number(ultim).toLocaleString('ro-RO')} {eKm ? 'km' : 'ore'}
+                    </div>
+                  )}
+                  <input
+                    ref={eKm ? kmRef : oreRef}
+                    type="number" inputMode={eKm ? 'numeric' : 'decimal'} min="0" step="any" value={val}
+                    onChange={e => (eKm ? setKmBord : setOreBord)(e.target.value)}
+                    placeholder={eKm ? 'ex: 125400' : 'ex: 3450'}
+                    aria-invalid={culoare === P.danger}
+                    style={{
+                      width: '100%', padding: '12px 14px', fontSize: 16,
+                      background: P.bg, color: P.text, border: `2px solid ${culoare}`,
+                      borderRadius: 10, outline: 'none', boxSizing: 'border-box',
+                    }}
+                  />
+                  {arataEroare && (
+                    <div style={{ marginTop: 6, fontSize: 13, fontWeight: 700, color: '#FCA5A5' }}>⚠️ {err}</div>
+                  )}
                 </div>
-              )}
-              <input
-                type="number" inputMode="numeric" value={kmBord}
-                onChange={e => setKmBord(e.target.value)} placeholder="ex: 125400"
-                style={{
-                  width: '100%', padding: '12px 14px', fontSize: 16,
-                  background: P.bg, color: P.text, border: `2px solid ${kmBord ? P.primary : P.border}`,
-                  borderRadius: 10, outline: 'none', boxSizing: 'border-box',
-                }}
-              />
-            </div>
-          ) : utilaj && (utilaj.metric_tip === 'ore' || utilaj.metric_tip === 'none' || !utilaj.metric_tip) ? (
-            <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 14, fontWeight: 700, color: P.text, marginBottom: 4 }}>
-                ⏱️ Ore funcționare bord <span style={{ fontWeight: 400, color: P.muted, fontSize: 12 }}>(opțional)</span>
-              </div>
-              {utilaj.ore_functionare != null && (
-                <div style={{ fontSize: 11, color: P.muted, marginBottom: 8 }}>
-                  Ultima valoare: {Number(utilaj.ore_functionare).toLocaleString('ro-RO')} ore
+              )
+            }
+            if (tipSigur) {
+              return <div style={{ marginBottom: 16 }}>{camp(tipBord === TIP_KM ? 'km' : 'ore')}</div>
+            }
+            // Tip nesigur: ambele câmpuri, cel puțin unul completat
+            return (
+              <div style={{
+                marginBottom: 16, padding: 12, borderRadius: 10,
+                border: `1px solid ${lipsaAmbele ? P.danger : P.border}`,
+              }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: P.warning, marginBottom: 10 }}>
+                  Scrie km SAU orele de la bord (cel puțin una, obligatoriu)
                 </div>
-              )}
-              <input
-                type="number" inputMode="numeric" value={oreBord}
-                onChange={e => setOreBord(e.target.value)} placeholder="ex: 3450"
-                style={{
-                  width: '100%', padding: '12px 14px', fontSize: 16,
-                  background: P.bg, color: P.text, border: `2px solid ${oreBord ? P.primary : P.border}`,
-                  borderRadius: 10, outline: 'none', boxSizing: 'border-box',
-                }}
-              />
-            </div>
-          ) : null}
+                {camp('km')}
+                {camp('ore')}
+                {lipsaAmbele && (
+                  <div style={{ fontSize: 13, fontWeight: 700, color: '#FCA5A5' }}>⚠️ {bord.mesaj}</div>
+                )}
+              </div>
+            )
+          })()}
 
           <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
             {bonMode === 'individual' ? '⛽ Câți litri ai alimentat?' : '⛽ Cât a luat ACEST utilaj?'}
@@ -977,18 +1022,22 @@ export default function QrUtilajPage() {
             const totalBonLipsa = bonMode === 'creeaza_bon' && (!totalBon || parseFloat(totalBon) <= 0)
             const totalBonPreaMic = bonMode === 'creeaza_bon' && totalBon && cantitate && parseFloat(totalBon) < parseFloat(cantitate)
             const blocat = !cantOk || submitting || altStatiieFotoLipsa || totalBonLipsa || totalBonPreaMic
+            // Citirea de la bord lipsă / greșită: butonul rămâne apăsabil, ca apăsarea să arate câmpul (doSubmit nu trimite)
+            const lipsaBord = !bord.ok
             let label = '✅ Trimite alimentarea'
             if (submitting) label = '⏳ Se trimite...'
             else if (totalBonLipsa) label = '📋 Completează totalul bonului'
             else if (totalBonPreaMic) label = '⚠️ Cantitatea > total bon'
+            else if (lipsaBord) label = `${tipBord === TIP_ORE ? '⏱️' : '🛣️'} ${bord.mesaj}`
             else if (altStatiieFotoLipsa) label = '📸 Adaugă poza bonului'
             else if (bonMode === 'creeaza_bon') label = '✅ Creează bon + trimite'
+            const dezactivat = submitting || (blocat && !lipsaBord)
             return (
-              <button onClick={doSubmit} disabled={blocat} style={{
+              <button onClick={doSubmit} disabled={dezactivat} style={{
                 width: '100%', marginTop: 16, padding: 18,
-                background: blocat && !submitting ? P.border : P.success,
-                color: '#fff', border: 'none', borderRadius: 10, fontWeight: 800, fontSize: 18,
-                cursor: submitting ? 'wait' : (blocat ? 'not-allowed' : 'pointer'),
+                background: (blocat || lipsaBord) && !submitting ? P.border : P.success,
+                color: '#fff', border: 'none', borderRadius: 10, fontWeight: 800, fontSize: lipsaBord ? 16 : 18,
+                cursor: submitting ? 'wait' : (dezactivat ? 'not-allowed' : 'pointer'),
                 opacity: submitting ? 0.7 : 1,
               }}>{label}</button>
             )
@@ -1046,7 +1095,7 @@ export default function QrUtilajPage() {
             setPin(''); setSursa(null); setOscarLot(null); setCantitate(''); setResult(null)
             setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
             setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null)
-            setBonuriSite([]); setOreBord(''); setKmBord('')
+            setBonuriSite([]); setOreBord(''); setKmBord(''); setAratLipsaBord(false)
             setStep('info')
           }} style={{
             padding: '14px 28px', background: P.success, color: '#fff',
