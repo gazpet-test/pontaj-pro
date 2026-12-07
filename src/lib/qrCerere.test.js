@@ -1,6 +1,6 @@
 // Pagina QR „Rezervor șantier”: cheia cererii (o dată pe intenție), citirea răspunsului (necunoscut ≠ refuz), butonul pe șantier.
 import { describe, it, expect } from 'vitest'
-import { uuidNou, semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatNevazut, marcheazaVazuta, clasificaRaspuns, butonRezervor } from './qrCerere.js'
+import { uuidNou, semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatIncheiat, eliberaCheia, clasificaRaspuns, butonRezervor } from './qrCerere.js'
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -37,7 +37,8 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
   let n = 100
   const gen = () => `n${++n}`
   const sem = litri => semnaturaCerere({ activeId: 101, siteId: 4, litri, ore: 1100, km: null, foto: null })
-  const trimite = (stare, s) => { const c = cheiaCererii(stare, s, gen); return { cheie: c.cheie, stare: incepeTrimiterea(c.stare) } }
+  const litriDin = s => JSON.parse(s)[2]
+  const trimite = (stare, s) => { const c = cheiaCererii(stare, s, gen); return { cheie: c.cheie, stare: incepeTrimiterea(c.stare, { semnatura: s, litri: litriDin(s) }) } }
   it('necunoscut → orice trimitere nouă pentru utilaj (chiar cu alte date) folosește aceeași cheie', () => {
     const a = trimite(null, sem(100))
     const st = terminaTrimiterea(a.stare, a.cheie, 'necunoscut')
@@ -60,28 +61,58 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
     expect(dupa500.incheiata).toBe(true)
     expect(dupa500.rezultat).toEqual({ success: true, alimentare_id: 5 })
     expect(dupa500.inZbor).toBe(0)
-    // r5: succesul nevăzut ține cheia; abia după ce e văzut, o intenție NOUĂ = cheie nouă
-    expect(rezultatNevazut(dupa500)).toEqual({ rezultat: { success: true, alimentare_id: 5 }, mesaj: null })
+    // r6: cheia încheiată rămâne aceeași (oricâte apăsări, orice date); doar eliberaCheia (butonul explicit) dă o cheie nouă
+    expect(rezultatIncheiat(dupa500)).toEqual({ rezultat: { success: true, alimentare_id: 5 }, mesaj: null, salvate: [100] })
     expect(cheiaCererii(dupa500, sem(100), gen).cheie).toBe(a.cheie)
-    const vazuta = marcheazaVazuta(dupa500)
-    expect(rezultatNevazut(vazuta)).toBe(null)
-    expect(cheiaCererii(vazuta, sem(100), gen).cheie).not.toBe(a.cheie)
+    expect(cheiaCererii(dupa500, sem(70), gen).cheie).toBe(a.cheie)
+    expect(eliberaCheia(dupa500)).toBe(null)
+    expect(cheiaCererii(eliberaCheia(dupa500), sem(100), gen).cheie).not.toBe(a.cheie)
   })
-  it('r5: 500 la retrimitere ÎNTÂI, apoi succesul întârziat → rezultatul nevăzut, cheia ține până e văzut', () => {
+  it('r5: 500 la retrimitere ÎNTÂI, apoi succesul întârziat → rezultatul încheiat, cheia ține', () => {
     const a = trimite(null, sem(100))
     const b = trimite(a.stare, sem(100))
     const dupa500 = terminaTrimiterea(b.stare, a.cheie, 'necunoscut')
     const dupaSucces = terminaTrimiterea(dupa500, a.cheie, 'ok', undefined, { success: true, alimentare_id: 9 })
-    expect(rezultatNevazut(dupaSucces)?.rezultat).toEqual({ success: true, alimentare_id: 9 })
+    expect(rezultatIncheiat(dupaSucces)?.rezultat).toEqual({ success: true, alimentare_id: 9 })
     expect(cheiaCererii(dupaSucces, sem(100), gen).cheie).toBe(a.cheie)
     const alta = terminaTrimiterea(trimite(null, sem(1)).stare, null, 'ok')   // stare fără legătură: neatinsă
     expect(alta.incheiata).toBe(false)
   })
-  it('r5: CERERE_ALTA în fundal → nevăzută, cu mesajul serverului', () => {
+  it('r6 (scenariul Jakarinos r5): 100 L K1 întârziat → 90 L K1 cu 500 → CERERE_ALTA pentru 100 L → salvat = 90 L, cheia NU se schimbă', () => {
+    const a = trimite(null, sem(100))                          // #0: 100 L, în zbor
+    const b = trimite(a.stare, sem(90))                        // #1: 90 L, aceeași cheie (în zbor)
+    expect(b.cheie).toBe(a.cheie)
+    const dupa500 = terminaTrimiterea(b.stare, a.cheie, 'necunoscut', undefined, { error: 'x' }, sem(90))
+    const dupaAlta = terminaTrimiterea(dupa500, a.cheie, 'refuz', 'CERERE_ALTA', { error: 'MSG_ALTA', cod: 'CERERE_ALTA' }, sem(100))
+    expect(dupaAlta.incheiata).toBe(true)
+    expect(rezultatIncheiat(dupaAlta)).toEqual({ rezultat: null, mesaj: 'MSG_ALTA', salvate: [90] })
+    // oricâte „Trimite din nou”, cu aceleași sau cu alte date: aceeași cheie (pagina nici nu trimite — vezi testul de pagină)
+    for (const l of [90, 90, 80]) expect(cheiaCererii(dupaAlta, sem(l), gen).cheie).toBe(a.cheie)
+    // un succes întârziat pentru 90 L completează rezultatul (acum știm exact ce s-a salvat)
+    const dupaOk = terminaTrimiterea(dupaAlta, a.cheie, 'ok', undefined, { success: true, alimentare_id: 31 }, sem(90))
+    expect(rezultatIncheiat(dupaOk).rezultat).toEqual({ success: true, alimentare_id: 31 })
+    // doar decizia explicită dă o cheie nouă
+    expect(cheiaCererii(eliberaCheia(dupaAlta), sem(90), gen).cheie).not.toBe(a.cheie)
+  })
+  it('r6: mai multe seturi trimise sub cheie → „salvate” = toate cele fără CERERE_ALTA (fără dubluri); niciunul → listă goală', () => {
+    let st = trimite(null, sem(100)).stare
+    const k = st.cheie
+    st = trimite(st, sem(90)).stare
+    st = trimite(st, sem(80)).stare
+    st = trimite(st, sem(90)).stare                            // același set de două ori: o singură valoare
+    st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, sem(100))
+    expect(rezultatIncheiat(st).salvate).toEqual([90, 80])
+    st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, sem(80))
+    expect(rezultatIncheiat(st).salvate).toEqual([90])
+    st = terminaTrimiterea(st, k, 'refuz', 'CERERE_ALTA', { error: 'A' }, sem(90))
+    expect(rezultatIncheiat(st).salvate).toEqual([])
+  })
+  it('r6: eliberaCheia pe o cheie NEÎNCHEIATĂ (nesigură / în zbor) nu face nimic', () => {
     const a = trimite(null, sem(100))
-    const st = terminaTrimiterea(a.stare, a.cheie, 'refuz', 'CERERE_ALTA', { error: 'MSG_ALTA' })
-    expect(rezultatNevazut(st)).toEqual({ rezultat: null, mesaj: 'MSG_ALTA' })
-    expect(cheiaCererii(st, sem(5), gen).cheie).toBe(a.cheie)
+    expect(eliberaCheia(a.stare)).toBe(a.stare)
+    const st = terminaTrimiterea(a.stare, a.cheie, 'necunoscut')
+    expect(eliberaCheia(st)).toBe(st)
+    expect(rezultatIncheiat(st)).toBe(null)
   })
   it('CERERE_ALTA → încheiată; un refuz (cu sau fără cod) după un necunoscut NU ridică „nesigur”', () => {
     const a = trimite(null, sem(100))

@@ -1,6 +1,7 @@
 // Pagina QR — „Rezervor șantier” (07.12.2026): cheia cererii și citirea răspunsului (L04 / L05).
 // Cheia (UUID) se generează O DATĂ pe intenție și se refolosește la retrimitere; orice schimbare în ce se trimite (utilaj, șantier, litri,
-// ore / km, poza) = intenție nouă = cheie nouă (serverul refuză aceeași cheie cu alte date). După succes, cheia se uită.
+// ore / km, poza) cât nimic n-a putut fi salvat sub cheie = cheie nouă. Cheia salvată pe server (succes / CERERE_ALTA) se uită DOAR la
+// decizia explicită a omului (eliberaCheia), niciodată pentru că un rezultat sau o eroare a fost afișat(ă) (r6, Jakarinos r5).
 
 /** UUID v4 din crypto (randomUUID sau, pe browsere vechi, getRandomValues); fără crypto = eroare, nu o cheie slabă. */
 export function uuidNou(c = globalThis.crypto) {
@@ -18,54 +19,78 @@ export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto }) {
 }
 
 /**
- * Starea cheii unui utilaj (ținută pe utilaj, într-un useRef) — r4 (Jakarinos r3):
- *   { cheie, semnatura, inZbor, nesigur, incheiata, rezultat }
+ * Starea cheii unui utilaj (ținută pe utilaj, într-un useRef) — r4 (Jakarinos r3) / r6 (Jakarinos r5):
+ *   { cheie, semnatura, inZbor, nesigur, incheiata, rezultat, mesaj, trimise, alte }
  *   inZbor   = câte trimiteri cu această cheie așteaptă încă răspuns;
  *   nesigur  = ultimul răspuns a fost necunoscut (rețea / 5xx / ilizibil);
- *   incheiata = cheia e salvată pe server (succes sau CERERE_ALTA); rezultat = răspunsul de succes, pentru afișare.
- * Cheia se schimbă DOAR când nu mai poate exista nimic nesigur sub ea: nicio trimitere în zbor, niciun răspuns necunoscut. Altfel ORICE
- * trimitere nouă a utilajului (chiar cu alte date) folosește aceeași cheie: serverul răspunde „deja” / CERERE_ALTA sau salvează una singură.
+ *   incheiata = cheia e salvată pe server (succes sau CERERE_ALTA); rezultat = răspunsul de succes, pentru afișare;
+ *   trimise  = { semnatura: litri } pentru fiecare set de date trimis cu cheia (cheia e un UUID ținut doar de această pagină, deci orice
+ *              rând salvat sub ea vine din una dintre aceste trimiteri); alte = semnăturile la care serverul a răspuns CERERE_ALTA.
+ * Cheia se schimbă singură DOAR cât nimic n-a putut fi salvat sub ea (nicio trimitere în zbor, niciun necunoscut, nicio încheiere) și
+ * datele s-au schimbat. O cheie ÎNCHEIATĂ nu se schimbă niciodată aici — nici după ce omul a văzut rezultatul / eroarea: o nouă cheie
+ * pentru ea vine doar din eliberaCheia(), apelată de un buton explicit („Altă alimentare” / „Înregistrez încă o alimentare”).
  */
 export function cheiaCererii(stare, semnatura, gen = uuidNou) {
-  // r5 (Jakarinos r4): cheia încheiată în FUNDAL (succesul / CERERE_ALTA a sosit cât pagina era pe alt QR sau după un 500 afișat) rămâne
-  // cheia utilajului până când omul a VĂZUT rezultatul (vazuta): o apăsare pe „Trimite din nou” nu poate porni o intenție nouă pe ascuns
-  if (stare?.cheie && stare.incheiata && !stare.vazuta) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
-  if (stare?.cheie && !stare.incheiata && (stare.nesigur || stare.inZbor > 0)) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
-  if (stare?.cheie && !stare.incheiata && stare.semnatura === semnatura) return { cheie: stare.cheie, stare }
+  if (stare?.cheie && stare.incheiata) return { cheie: stare.cheie, stare }
+  if (stare?.cheie && (stare.nesigur || stare.inZbor > 0)) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
+  if (stare?.cheie && stare.semnatura === semnatura) return { cheie: stare.cheie, stare }
   const cheie = gen()
-  return { cheie, stare: { cheie, semnatura, inZbor: 0, nesigur: false, incheiata: false, rezultat: null } }
+  return { cheie, stare: { cheie, semnatura, inZbor: 0, nesigur: false, incheiata: false, rezultat: null, mesaj: null, trimise: {}, alte: [] } }
 }
 
-/** Înainte de trimitere (înaintea primului await): trimiterea în zbor ține cheia (L04 / L05). */
-export function incepeTrimiterea(stare) {
-  return { ...stare, inZbor: (stare.inZbor || 0) + 1 }
+/** Înainte de trimitere (înaintea primului await): trimiterea în zbor ține cheia (L04 / L05); se notează ce date pleacă sub cheie. */
+export function incepeTrimiterea(stare, trimis) {
+  const trimise = { ...(stare.trimise || {}) }
+  if (trimis && typeof trimis.semnatura === 'string') trimise[trimis.semnatura] = trimis.litri
+  return { ...stare, inZbor: (stare.inZbor || 0) + 1, trimise }
 }
 
 /**
- * După răspunsul trimiterii cu cheiaTrimisa. fel = clasificaRaspuns(...); codRpc = corp.cod (refuz al RPC-ului), corp = răspunsul.
- * Răspunsul pentru altă cheie decât cea curentă (o cheie deja înlocuită — posibil doar după încheiere) nu schimbă nimic.
- * succes → încheiată (cu rezultatul); CERERE_ALTA → încheiată (salvată cu alte date); necunoscut → nesigur. Orice alt refuz NU ridică
- * „nesigur”: o trimitere anterioară cu rezultat necunoscut poate fi încă pe drum spre server (prudent: cheia rămâne până la succes /
- * CERERE_ALTA; costul = aceeași cheie și pentru date schimbate, pe care serverul le tratează corect).
+ * După răspunsul trimiterii cu cheiaTrimisa (și datele semnaturaTrimisa). fel = clasificaRaspuns(...); codRpc = corp.cod; corp = răspunsul.
+ * Răspunsul pentru altă cheie decât cea curentă (o cheie deja eliberată — posibil doar după încheiere) nu schimbă nimic.
+ * succes → încheiată (cu rezultatul); CERERE_ALTA → încheiată (salvată cu ALTE date decât cele ale acestei trimiteri); necunoscut → nesigur.
+ * Orice alt refuz NU ridică „nesigur”: o trimitere anterioară cu rezultat necunoscut poate fi încă pe drum spre server.
+ * Pe o cheie deja încheiată: un succes sosit după CERERE_ALTA completează rezultatul (acum știm exact ce s-a salvat); CERERE_ALTA mai exclude
+ * încă un set de date; nimic altceva nu o mai schimbă.
  */
-export function terminaTrimiterea(stare, cheiaTrimisa, fel, codRpc, corp) {
+export function terminaTrimiterea(stare, cheiaTrimisa, fel, codRpc, corp, semnaturaTrimisa) {
   if (!stare || stare.cheie !== cheiaTrimisa) return stare
   const s = { ...stare, inZbor: Math.max(0, (stare.inZbor || 0) - 1) }
-  if (stare.incheiata) return s
-  if (fel === 'ok') return { ...s, incheiata: true, vazuta: false, nesigur: false, rezultat: corp }
+  const cuAlta = x => (typeof semnaturaTrimisa === 'string' && !(x.alte || []).includes(semnaturaTrimisa) ? { ...x, alte: [...(x.alte || []), semnaturaTrimisa] } : x)
+  if (stare.incheiata) {
+    if (fel === 'ok' && !stare.rezultat) return { ...s, rezultat: corp }
+    if (fel !== 'ok' && codRpc === 'CERERE_ALTA') return cuAlta(s)
+    return s
+  }
+  if (fel === 'ok') return { ...s, incheiata: true, nesigur: false, rezultat: corp }
   if (fel === 'necunoscut') return { ...s, nesigur: true }
-  if (codRpc === 'CERERE_ALTA') return { ...s, incheiata: true, vazuta: false, nesigur: false, rezultat: null, mesaj: corp?.error ?? null }
+  if (codRpc === 'CERERE_ALTA') return cuAlta({ ...s, incheiata: true, nesigur: false, rezultat: null, mesaj: corp?.error ?? null })
   return s
 }
 
-/** Rezultatul încheiat al utilajului pe care omul nu l-a văzut încă (succesul sau „alte date”), sau null. */
-export function rezultatNevazut(stare) {
-  return stare?.incheiata && !stare.vazuta ? { rezultat: stare.rezultat, mesaj: stare.mesaj ?? null } : null
+/**
+ * Cheia utilajului e încheiată pe server → ce arată pagina în loc să trimită: { rezultat, mesaj, salvate } sau null.
+ * salvate = cantitățile (litri, fără dubluri) trimise sub cheie la care serverul NU a răspuns CERERE_ALTA — una dintre ele e cea salvată
+ * (o singură valoare = știm exact cantitatea salvată; mai multe = nu știm care; niciuna = necunoscută).
+ */
+export function rezultatIncheiat(stare) {
+  if (!stare?.incheiata) return null
+  const alte = new Set(stare.alte || [])
+  const salvate = []
+  for (const [sem, litri] of Object.entries(stare.trimise || {})) {
+    if (alte.has(sem) || !Number.isFinite(litri) || salvate.includes(litri)) continue
+    salvate.push(litri)
+  }
+  return { rezultat: stare.rezultat ?? null, mesaj: stare.mesaj ?? null, salvate }
 }
 
-/** După afișarea rezultatului încheiat: abia de acum o trimitere nouă = intenție nouă = cheie nouă. */
-export function marcheazaVazuta(stare) {
-  return stare?.incheiata ? { ...stare, vazuta: true } : stare
+/**
+ * Decizia EXPLICITĂ a omului pentru o intenție nouă (butonul „Altă alimentare” după succes sau „Înregistrez încă o alimentare” după
+ * CERERE_ALTA): cheia încheiată se uită → următoarea trimitere primește cheie nouă. Pe o cheie neîncheiată nu face nimic (ar putea fi
+ * încă salvată sub ea o trimitere nesigură). null = șterge starea utilajului.
+ */
+export function eliberaCheia(stare) {
+  return stare?.incheiata ? null : stare
 }
 
 /**
