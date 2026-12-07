@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest'
 import {
   felEroareStorage, urcaFisier, incarcaPePozitie, tintaAdaugare, unitatiSora, creeazaPozitieSora, verificaSelectie, mutaInLista, scoateDinLista,
   numeDocumentLipit, ceriAlegere, caleIncarcare, MESAJ_RETEA, MESAJ_FARA_DREPT, MAX_PAGINI_LIPITE,
+  registruLocal, reconciliazaRegistru, incarcaDocument, PRAG_INTRARE_MS,
 } from './ctcIncarcare.js'
 import { lipesteFisiere } from './ctcLipirePdf.js'
 import { calculeazaBorderou, numeProba } from './ctcUtil.js'
@@ -14,8 +15,10 @@ import { calculeazaBorderou, numeProba } from './ctcUtil.js'
 const RETEA = { name: 'StorageUnknownError', message: 'Failed to fetch' }
 const api = (status, statusCode, message) => ({ name: 'StorageApiError', status, statusCode, message })
 
-function clientFals({ upload = [], info = null, update = null, insert = null } = {}) {
-  const jurnal = { upload: [], remove: [], update: [], insert: [], info: [] }
+// `obiecte` = Storage-ul fals (cale → mărime): upload-ul reușit / „ajuns dar răspuns pierdut” îl scrie, remove îl scoate, info îl citește
+function clientFals({ upload = [], info = null, update = null, insert = null, randuri = [], remove = null, inainteUpload = null, inainteInsert = null } = {}) {
+  const jurnal = { upload: [], remove: [], update: [], insert: [], info: [], citiri: [] }
+  const obiecte = new Map()
   let nUpload = 0
   const from = (tabel) => {
     const f = []
@@ -25,26 +28,51 @@ function clientFals({ upload = [], info = null, update = null, insert = null } =
       is: (c, v) => { f.push([c, 'is', v]); return q },
       update: (p) => { patch = p; return q },
       insert: (r) => { rand = r; return q },
-      select: () => {
-        if (patch) { jurnal.update.push({ tabel, patch, filtre: f }); return Promise.resolve(update ? update(patch, f) : { data: [{ id: 7, ...patch }], error: null, status: 200 }) }
-        jurnal.insert.push({ tabel, rand }); return Promise.resolve(insert ? insert(rand) : { data: [{ id: 99, ...rand }], error: null, status: 201 })
+      select: () => q,
+      then: (a, b) => {
+        let p
+        if (patch) { jurnal.update.push({ tabel, patch, filtre: f }); p = update ? update(patch, f) : { data: [{ id: 7, ...patch }], error: null, status: 200 } }
+        else if (rand) { jurnal.insert.push({ tabel, rand }); inainteInsert && inainteInsert(); p = insert ? insert(rand) : { data: [{ id: 99, ...rand }], error: null, status: 201 } }
+        else { jurnal.citiri.push({ tabel, filtre: f }); p = { data: randuri.filter(r => f.every(([c, , v]) => r[c] === v)), error: null, status: 200 } }
+        return Promise.resolve(p).then(a, b)
       },
     }
     return q
   }
   return {
-    jurnal, from,
+    jurnal, from, obiecte,
     storage: { from: () => ({
-      // `upload` = lista răspunsurilor, pe rând (ultimul se repetă); implicit succes
+      // `upload` = lista răspunsurilor, pe rând (ultimul se repetă); implicit succes. { ajuns: eroare } = fișierul a ajuns, răspunsul s-a pierdut
       upload: async (cale, blob, opt) => {
         jurnal.upload.push({ cale, marime: blob.size, opt })
+        inainteUpload && inainteUpload()
         const r = upload.length ? upload[Math.min(nUpload++, upload.length - 1)] : null
         if (r instanceof Error) throw r
-        return r ? { data: null, error: r } : { data: { path: cale }, error: null }
+        if (r && r.ajuns) { obiecte.set(cale, blob.size); return { data: null, error: r.ajuns } }
+        if (r) return { data: null, error: r }
+        if (obiecte.has(cale)) return { data: null, error: api(400, '409', 'The resource already exists') }
+        obiecte.set(cale, blob.size)
+        return { data: { path: cale }, error: null }
       },
-      remove: async (l) => { jurnal.remove.push(...l); return { data: l, error: null } },
-      info: async (cale) => { jurnal.info.push(cale); return info ? info(cale) : { data: null, error: api(404, '404', 'not found') } },
+      remove: async (l) => { jurnal.remove.push(...l); if (remove) return remove(l); l.forEach(c => obiecte.delete(c)); return { data: l, error: null } },
+      info: async (cale) => {
+        jurnal.info.push(cale)
+        if (info) return info(cale)
+        return obiecte.has(cale) ? { data: { size: obiecte.get(cale) }, error: null } : { data: null, error: api(404, '404', 'not found') }
+      },
     }) },
+  }
+}
+// registrul local pe un Storage fals (aceeași interfață ca localStorage), ca registruLocal să fie testat cu tot cu chei / serializare
+function storageFals({ stricat = false } = {}) {
+  const m = new Map()
+  return {
+    m,
+    get length() { return m.size },
+    key: (i) => [...m.keys()][i] ?? null,
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { if (stricat) throw new Error('QuotaExceededError'); m.set(k, String(v)) },
+    removeItem: (k) => { m.delete(k) },
   }
 }
 const fara = async () => {}   // fără pauză între încercări în teste
@@ -111,7 +139,7 @@ describe('urcaFisier — o reîncercare automată la rețea, pe aceeași cale', 
 })
 
 describe('incarcaPePozitie — înlocuire cu CAS', () => {
-  const opt = (doc, extra = {}) => ({ carteId: 2, doc, fisier: pdf('diagrama noua.pdf', 2048), nrPagini: 3, profileId: 'u1', unic: 'abc', acum: ACUM, asteapta: fara, ...extra })
+  const opt = (doc, extra = {}) => ({ carteId: 2, doc, fisier: pdf('diagrama noua.pdf', 2048), nrPagini: 3, profileId: 'u1', unic: 'abc', acum: ACUM, asteapta: fara, registru: registruLocal(storageFals()), ...extra })
   it('poziție goală: o cale nouă unică, rândul scris cu CAS pe „fără fișier” + status, nimic șters', async () => {
     const sb = clientFals()
     const r = await incarcaPePozitie(sb, opt(DOC_GOL))
@@ -177,6 +205,151 @@ describe('incarcaPePozitie — înlocuire cu CAS', () => {
       await expect(incarcaPePozitie(sb2, o)).rejects.toThrow()
     }
     expect(sb2.jurnal.upload).toEqual([])
+  })
+})
+
+describe('incarcaPePozitie — CAS pe denumire + tronson (ținta aleasă după ele)', () => {
+  const opt = (doc) => ({ carteId: 2, doc, fisier: pdf('n.pdf', 50), nrPagini: 1, unic: 'k1', acum: ACUM, asteapta: fara, registru: registruLocal(storageFals()) })
+  it('tronson NULL = filtru „is null”; tronson dat = egalitate; denumirea mereu', async () => {
+    const sb = clientFals()
+    await incarcaPePozitie(sb, opt(DOC_GOL))
+    expect(sb.jurnal.update[0].filtre).toEqual(expect.arrayContaining([['denumire_document', 'eq', DOC_GOL.denumire_document], ['tronson', 'is', null]]))
+    const sb2 = clientFals()
+    await incarcaPePozitie(sb2, opt({ ...DOC_GOL, tronson: 'FOD' }))
+    expect(sb2.jurnal.update[0].filtre).toEqual(expect.arrayContaining([['tronson', 'eq', 'FOD']]))
+  })
+  it('poziția redenumită / mutată pe alt tronson între alegere și scriere (serverul nu mai potrivește: 0 rânduri) = conflict, fișierul nou scos', async () => {
+    // serverul fals aplică filtrele pe rândul „curent”, schimbat de altă sesiune
+    for (const curent of [{ ...DOC_GOL, denumire_document: 'Alt document' }, { ...DOC_GOL, tronson: 'FOD' }]) {
+      const sb = clientFals({ update: (_p, f) => ({ data: f.every(([c, op, v]) => (op === 'is' ? curent[c] == null : curent[c] === v)) ? [curent] : [], error: null, status: 200 }) })
+      const e = await incarcaPePozitie(sb, opt(DOC_GOL)).catch(x => x)
+      expect(e.conflict).toBe(true)
+      expect(sb.jurnal.remove).toEqual([sb.jurnal.upload[0].cale])
+    }
+  })
+})
+
+describe('registrul local: reluarea după un rezultat necunoscut nu dublează fișierul', () => {
+  const fisier = pdf('diagrama.pdf', 2048)
+  const baza = (registru, extra = {}) => ({ carteId: 2, doc: DOC_GOL, fisier, nrPagini: 2, asteapta: fara, registru, acum: ACUM, ...extra })
+  it('ambele răspunsuri pierdute (fișierul A AJUNS), apoi reluare cu același fișier = ACEEAȘI cale, un singur obiect, poziția scrisă o dată', async () => {
+    const st = storageFals(), registru = registruLocal(st)
+    const sb = clientFals({ upload: [{ ajuns: RETEA }, RETEA, null] })
+    const e = await incarcaPePozitie(sb, baza(registru, { unic: 'u1' })).catch(x => x)
+    expect(e.necunoscut).toBe(true)
+    expect(sb.jurnal.update).toEqual([])
+    expect(registru.lista(2, 7)).toHaveLength(1)                       // intenția rămâne până la reconciliere
+    const r = await incarcaPePozitie(sb, baza(registru, { unic: 'u2', acum: new Date(ACUM.getTime() + 5000) }))
+    expect(new Set(sb.jurnal.upload.map(u => u.cale)).size).toBe(1)    // nicio cale nouă
+    expect(sb.obiecte.size).toBe(1)
+    expect(sb.jurnal.update).toHaveLength(1)
+    expect(r.row.fisier_path).toBe(sb.jurnal.upload[0].cale)
+    expect(registru.lista(2, 7)).toEqual([])
+  })
+  it('reluare cu ALT fișier: intrarea veche (încă tânără) nu se atinge; după prag, deschiderea cărții scoate fișierul neatașat', async () => {
+    const registru = registruLocal(storageFals())
+    const sb = clientFals({ upload: [{ ajuns: RETEA }, RETEA, null] })
+    await incarcaPePozitie(sb, baza(registru, { unic: 'u1' })).catch(() => {})
+    const vechi = sb.jurnal.upload[0].cale
+    await incarcaPePozitie(sb, baza(registru, { unic: 'u2', fisier: pdf('alta.pdf', 999) }))
+    expect(sb.jurnal.remove).toEqual([])                               // tânără: cererea ei ar putea fi încă pe drum
+    expect(registru.lista(2, 7)).toHaveLength(1)
+    const rec = await reconciliazaRegistru(sb, { carteId: 2, registru, acum: ACUM.getTime() + PRAG_INTRARE_MS + 1 })
+    expect(sb.jurnal.remove).toEqual([vechi])
+    expect(rec.ramase).toBe(0)
+    expect(registru.lista(2)).toEqual([])
+  })
+  it('rândul cu rezultat necunoscut: intrarea rămâne (faza „rând”); reconcilierea după prag citește rândul — atașat = scoate DOAR fișierul vechi', async () => {
+    const registru = registruLocal(storageFals())
+    const sb = clientFals({ update: () => ({ data: null, error: { message: 'Failed to fetch' }, status: 0 }), randuri: [] })
+    const e = await incarcaPePozitie(sb, baza(registru, { doc: DOC_PLIN, unic: 'u1' })).catch(x => x)
+    expect(e.necunoscut).toBe(true)
+    const nou = sb.jurnal.upload[0].cale
+    expect(registru.lista(2, 7)[0].valoare.faza).toBe('rand')
+    const sbAtasat = clientFals({ randuri: [{ id: 7, carte_id: 2, fisier_path: nou }] })
+    await reconciliazaRegistru(sbAtasat, { carteId: 2, registru, acum: ACUM.getTime() + 1000 })
+    expect(sbAtasat.jurnal.citiri).toEqual([])                         // tânără: nici nu se citește
+    await reconciliazaRegistru(sbAtasat, { carteId: 2, registru, acum: ACUM.getTime() + PRAG_INTRARE_MS + 1 })
+    expect(sbAtasat.jurnal.remove).toEqual([DOC_PLIN.fisier_path])
+    expect(registru.lista(2)).toEqual([])
+  })
+  it('rândul NEatașat (altă cale pe poziție) = fișierul nou se scoate; scoatere eșuată = intrarea rămâne', async () => {
+    const registru = registruLocal(storageFals())
+    const sb = clientFals({ update: () => ({ data: null, error: { message: 'Failed to fetch' }, status: 0 }) })
+    await incarcaPePozitie(sb, baza(registru, { doc: DOC_PLIN, unic: 'u1' })).catch(() => {})
+    const nou = sb.jurnal.upload[0].cale
+    const t = ACUM.getTime() + PRAG_INTRARE_MS + 1
+    const sbEsec = clientFals({ randuri: [{ id: 7, carte_id: 2, fisier_path: DOC_PLIN.fisier_path }], remove: () => ({ data: null, error: RETEA }) })
+    expect((await reconciliazaRegistru(sbEsec, { carteId: 2, registru, acum: t })).ramase).toBe(1)
+    const sbOk = clientFals({ randuri: [{ id: 7, carte_id: 2, fisier_path: DOC_PLIN.fisier_path }] })
+    await reconciliazaRegistru(sbOk, { carteId: 2, registru, acum: t })
+    expect(sbOk.jurnal.remove).toEqual([nou])
+    expect(registru.lista(2)).toEqual([])
+  })
+  it('intrarea unui ALT tab (tânără) nu se reia și nu se scoate; intrare cu formă străină nu duce la ștergeri', async () => {
+    const st = storageFals(), registru = registruLocal(st)
+    registru.scrie(registru.cheie(2, 7, 'x'), { cale: 'carte-2/7_1_x_diagrama.pdf', docId: 7, nume: 'diagrama.pdf', marime: 2048, vechi: null, faza: 'upload', la: ACUM.getTime(), tab: 'alt-tab' })
+    st.setItem('ctc_incarcare:2:7:rau', JSON.stringify({ cale: 'carte-9/altceva.pdf', docId: 7, faza: 'upload', la: 0 }))
+    const sb = clientFals()
+    await incarcaPePozitie(sb, baza(registru, { unic: 'u3' }))
+    expect(sb.jurnal.upload.map(u => u.cale)).not.toContain('carte-2/7_1_x_diagrama.pdf')
+    expect(sb.jurnal.remove).toEqual([])
+    const rec = await reconciliazaRegistru(sb, { carteId: 2, registru, acum: ACUM.getTime() + PRAG_INTRARE_MS + 1 })
+    expect(sb.jurnal.remove).toEqual(['carte-2/7_1_x_diagrama.pdf'])   // abia după prag
+    expect(rec.ramase).toBe(1)                                         // cea străină rămâne, neatinsă
+  })
+  it('refuz cert din prima încercare = intrarea iese (nimic pe server); registrul nescriibil = nu se trimite nimic', async () => {
+    const registru = registruLocal(storageFals())
+    const sb = clientFals({ upload: [api(403, '403', 'row-level security')] })
+    await incarcaPePozitie(sb, baza(registru, { unic: 'u1' })).catch(() => {})
+    expect(registru.lista(2)).toEqual([])
+    const sb2 = clientFals()
+    const e = await incarcaPePozitie(sb2, baza(registruLocal(storageFals({ stricat: true })), { unic: 'u1' })).catch(x => x)
+    expect(e.message).toMatch(/evidența încărcării/)
+    expect(sb2.jurnal.upload).toEqual([])
+  })
+})
+
+describe('fereastra / ecranul închise în timpul scrierilor (L24)', () => {
+  const P2 = numeProba('etanșeitate')
+  const carte = { id: 2, tronsoane: ['FOD', P2] }
+  const comun = (sb, valid, extra = {}) => ({ carte, docs: [DOC_PLIN], doc: DOC_PLIN, fisier: pdf('n.pdf', 70), nrPagini: 1, profileId: 'u1', registru: registruLocal(storageFals()), esteValid: () => valid.v, ...extra })
+  it('închisă în timpul creării poziției surori = nu se mai încarcă nimic', async () => {
+    const valid = { v: true }
+    const sb = clientFals({ inainteInsert: () => { valid.v = false } })
+    const noi = []
+    const e = await incarcaDocument(sb, comun(sb, valid, { mod: 'adauga', unitate: P2, onPozitieNoua: (r) => noi.push(r) })).catch(x => x)
+    expect(e.abandonat).toBe(true)
+    expect(e.message).toMatch(/s-a creat pe etanșeitate \(goală\)/)
+    expect(sb.jurnal.insert).toHaveLength(1); expect(noi).toHaveLength(1)
+    expect(sb.jurnal.upload).toEqual([])
+  })
+  it('închisă în timpul încărcării = fișierul nou se scoate, poziția nu se atinge, registrul curat', async () => {
+    const valid = { v: true }
+    const sb = clientFals({ inainteUpload: () => { valid.v = false } })
+    const o = comun(sb, valid, { mod: 'inlocuieste' })
+    const e = await incarcaDocument(sb, o).catch(x => x)
+    expect(e.abandonat).toBe(true)
+    expect(sb.jurnal.update).toEqual([])
+    expect(sb.jurnal.remove).toEqual([sb.jurnal.upload[0].cale])
+    expect(o.registru.lista(2)).toEqual([])
+  })
+  it('închisă înainte de orice = nimic scris; „adaug” pe poziția goală existentă = fără poziție nouă', async () => {
+    const sb = clientFals()
+    const e = await incarcaDocument(sb, comun(sb, { v: false }, { mod: 'adauga', unitate: P2 })).catch(x => x)
+    expect(e.abandonat).toBe(true)
+    expect(sb.jurnal.insert).toEqual([]); expect(sb.jurnal.upload).toEqual([])
+    const goala = { ...DOC_GOL, id: 31, tronson: P2 }
+    const sb2 = clientFals()
+    const r = await incarcaDocument(sb2, comun(sb2, { v: true }, { mod: 'adauga', unitate: P2, docs: [DOC_PLIN, goala] }))
+    expect(sb2.jurnal.insert).toEqual([])
+    expect(sb2.jurnal.update[0].filtre).toEqual(expect.arrayContaining([['id', 'eq', 31], ['tronson', 'eq', P2], ['fisier_path', 'is', null]]))
+    expect(r.tinta.id).toBe(31)
+  })
+  it('mod lipsă = refuz local', async () => {
+    const sb = clientFals()
+    await expect(incarcaDocument(sb, comun(sb, { v: true }, { mod: null }))).rejects.toThrow(/Alege ce faci/)
+    expect(sb.jurnal.upload).toEqual([])
   })
 })
 

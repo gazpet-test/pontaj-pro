@@ -36,10 +36,17 @@ export default function CtcIncarcareModal({ carte, doc, docs, fisiere: fisiereIn
   const areFisier = !!doc.fisier_path
   const [mod, setMod] = useState(areFisier ? null : 'inlocuieste')   // pe o poziție cu fișier omul alege explicit
   const [unitate, setUnitate] = useState('')
+  // poziția vine la zi din ecran: dacă fișierul de pe ea s-a schimbat între timp (altă sesiune, recitire după conflict), alegerea se cere din nou
+  const [fisierVazut, setFisierVazut] = useState(doc.fisier_path || null)
+  const [schimbata, setSchimbata] = useState(false)
+  if ((doc.fisier_path || null) !== fisierVazut) {
+    setFisierVazut(doc.fisier_path || null); setMod(doc.fisier_path ? null : 'inlocuieste'); setSchimbata(true)
+  }
   const [lucru, setLucru] = useState(null)       // null | text de progres
   const [eroare, setEroare] = useState(null)
-  const viu = useRef(true)
-  useEffect(() => () => { viu.current = false }, [])
+  // fereastra montată (L24): setat în efect, nu la inițializare — în StrictMode ciclul montare → demontare → montare îl reface corect
+  const viu = useRef(false)
+  useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
   const adaugaRef = useRef(null)
 
   const unitati = unitatiSora(carte, doc)
@@ -126,6 +133,7 @@ export default function CtcIncarcareModal({ carte, doc, docs, fisiere: fisiereIn
         </div>
       )}
 
+      {schimbata && <div style={{ color: G.yellow, fontSize: 12, marginBottom: 10 }}>⚠ Fișierul de pe poziție s-a schimbat între timp (recitit): verifică alegerea de mai sus.</div>}
       {eroareSel && fisiere.length > 0 && <div style={{ color: G.orange, fontSize: 12, marginBottom: 10 }}>⚠ {eroareSel}</div>}
       {eroare && <div style={{ color: G.red, fontSize: 12.5, marginBottom: 10, whiteSpace: 'pre-wrap' }}>✕ {eroare}</div>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8 }}>

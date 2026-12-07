@@ -5,7 +5,7 @@
 import { supabase } from '../lib/supabase.js'
 import { imageToPdf } from '../CitesteOricePanel.jsx'
 import { pozitiiLipsa, pozitiiPentruUnitate, randuriPentruRpc, rezultatCompletare, imparteInLoturi, clasificaEroareCompletare, literalTextArray, paginiDinBytes, esteProba } from './ctcUtil.js'
-import { incarcaPePozitie, verificaSelectie, esteImagine, numeDocumentLipit } from './ctcIncarcare.js'
+import { incarcaPePozitie, verificaSelectie, esteImagine, numeDocumentLipit, registruLocal } from './ctcIncarcare.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 export const BUCKET_COMENZI = 'comenzi-furnizor'
@@ -153,9 +153,9 @@ export async function pregatesteFisier(fisiere, { lipeste, onProgres, esteValid 
 
 // Încarcă un fișier pe o poziție (folosit și de „✂ Pagini”). Imaginile se convertesc în PDF în browser (decizia „TOTUL PDF").
 // Încărcarea în Storage are o reîncercare automată la rețea, iar rândul poziției se scrie cu CAS (ctcIncarcare.incarcaPePozitie).
-export async function incarcaFisier({ carte, doc, file, profile }) {
+export async function incarcaFisier({ carte, doc, file, profile, esteValid }) {
   const { fisier, nrPagini } = await pregatesteFisier([file])
-  const { row, avertisment } = await incarcaPePozitie(supabase, { carteId: carte.id, doc, fisier, nrPagini, profileId: profile?.id })
+  const { row, avertisment } = await incarcaPePozitie(supabase, { carteId: carte.id, doc, fisier, nrPagini, profileId: profile?.id, registru: registruLocal(), esteValid })
   return { row, paginiDetectate: nrPagini, avertisment }
 }
 

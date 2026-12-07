@@ -14,7 +14,7 @@ import {
   populeazaCarte, adaugaUnitate, pozitiiTemplate, documenteCarte, pregatesteFisier, BUCKET_CTC,
 } from './ctcDb.js'
 // mai multe fișiere pe același document / același document pe alt tronson sau probă (cerere din teren, 07.12.2026)
-import { incarcaPePozitie, creeazaPozitieSora, tintaAdaugare, ceriAlegere } from './ctcIncarcare.js'
+import { incarcaDocument as incarcaDoc, ceriAlegere, registruLocal, reconciliazaRegistru } from './ctcIncarcare.js'
 import CtcIncarcareModal, { lipesteInBrowser } from './CtcIncarcareModal.jsx'
 import {
   grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson, pozitiiLipsa, dubluriPozitii,
@@ -246,6 +246,13 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     setPozTemplate(poz); setTemplateEroare(pozEroare)
   }, [carteId])   // showToast stabil; nu în deps
   useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
+  // ecranul cărții încă deschis (L24): o încărcare pornită nu mai scrie nimic după ce omul a plecat. Setat în efect (nu la inițializare): în StrictMode
+  // ciclul montare → demontare → montare îl reface corect.
+  const montat = useRef(false)
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
+  // încărcările cu rezultat necunoscut din acest browser (registrul local): reconciliate la deschiderea cărții — fișierele rămase neatașate se scot
+  // din Storage; cele mai noi de 2 minute rămân pentru data viitoare (o cerere a lor poate fi încă pe drum). Best-effort, fără mesaj.
+  useEffect(() => { reconciliazaRegistru(supabase, { carteId, registru: registruLocal() }).catch(() => {}) }, [carteId])
   // „⚙ Din ERP” doar pentru cine poate scrie în cartea CTC (fn_ctc_carte_drept(carte, true)) ȘI are acces la proiectul cărții în Execuție (citirea sudurilor
   // îl cere); null = necunoscut → butonul nu apare și ecranul spune de ce (L18: nu „da” din eroare, dar nici tăcere); 'incarc' = încă se verifică
   const [poateGenera, setPoateGenera] = useState('incarc')
@@ -262,6 +269,9 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const areGenerabile = useMemo(() => docs.some(d => tipGenerare(d)), [docs])
 
   const inlocuieste = (row) => setDocs(prev => prev.map(d => (d.id === row.id ? row : d)))
+  // ferestrele de încărcare lucrează pe poziția LA ZI (după un conflict / rezultat necunoscut cartea se recitește, iar o nouă încercare din aceeași
+  // fereastră pornește de la starea recitită, nu de la cea de la deschidere — altfel CAS-ul ar da iar conflict)
+  const docViu = (d) => docs.find(x => x.id === d.id) || d
   const cuBusy = async (id, fn) => {
     setBusyDoc(id)
     try { await fn() } catch (e) { showToast(e.message || String(e), 'error') } finally { setBusyDoc(null) }
@@ -284,27 +294,18 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   // Încărcarea unui document (07.12.2026): unul sau mai multe fișiere (lipite în ordine într-un PDF), pe poziția însăși („inlocuieste”) sau pe poziția soră de
   // pe alt tronson / altă probă („adauga”: cea goală cu aceeași denumire, altfel una nouă). Fișierul se pregătește ÎNAINTE de a crea poziția nouă (o lipire
   // eșuată nu lasă poziții goale). Conflict / rezultat necunoscut (L05) = se recitește cartea.
-  const incarcaDocument = async (d, { fisiere, mod, unitate, onProgres, onEtapa, esteValid }) => {
+  const incarcaDocument = async (d, { fisiere, mod, unitate, onProgres, onEtapa, esteValid: valid = () => true }) => {
+    const esteValid = () => montat.current && valid()   // fereastra ȘI ecranul cărții încă deschise (L24); verificat înaintea fiecărei scrieri
     const { fisier, nrPagini } = await pregatesteFisier(fisiere, { lipeste: lipesteInBrowser, onProgres, esteValid })
-    if (esteValid && !esteValid()) { const e = new Error('Încărcarea a fost oprită (fereastra s-a închis): nu s-a scris nimic.'); e.abandonat = true; throw e }
-    let tinta = d, noua = null
     try {
-      if (mod === 'adauga') {
-        const t = tintaAdaugare(docs, d, unitate)
-        if (t.tip === 'existenta') tinta = t.doc
-        else {
-          onEtapa && onEtapa('Se creează poziția pe ' + etichetaTronson(unitate) + '…')
-          noua = await creeazaPozitieSora(supabase, { carteId, carte, doc: d, unitate, ordine: t.ordine })
-          setDocs(prev => [...prev, noua]); tinta = noua
-        }
-      }
-      onEtapa && onEtapa('Se încarcă fișierul…')
-      const r = await incarcaPePozitie(supabase, { carteId, doc: tinta, fisier, nrPagini, profileId: profile?.id })
-      inlocuieste(r.row)
-      return { ...r, nrPagini, tinta, fisiere: fisiere.length }
+      const r = await incarcaDoc(supabase, {
+        carte, docs, doc: d, fisier, nrPagini, mod, unitate, profileId: profile?.id, registru: registruLocal(), esteValid, onEtapa,
+        onPozitieNoua: (row) => { if (montat.current) setDocs(prev => [...prev, row]) },
+      })
+      if (montat.current) inlocuieste(r.row)
+      return { ...r, nrPagini, fisiere: fisiere.length }
     } catch (e) {
-      if (noua) e.message = `Poziția „${noua.denumire_document}” s-a creat pe ${etichetaTronson(unitate)}, dar documentul nu s-a încărcat pe ea: ${e.message}`
-      if (e?.necunoscut || e?.conflict) incarca()
+      if ((e?.necunoscut || e?.conflict) && montat.current) incarca()
       throw e
     }
   }
@@ -327,7 +328,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const ataseazaPagini = async (d, file, pag) => {
     setBusyDoc(d.id)
     try {
-      const { row } = await incarcaFisier({ carte, doc: d, file, profile })
+      const { row } = await incarcaFisier({ carte, doc: d, file, profile, esteValid: () => montat.current })
       inlocuieste(row)
       setPaginiFolosite(prev => ({ ...prev, ...Object.fromEntries(pag.map(p => [p, d.denumire_document])) }))
       setModal(null)
@@ -570,13 +571,13 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
 
       {modal?.tip === 'unitate' && <UnitateModal onClose={() => setModal(null)} onAdauga={adaugaUnit} />}
       {modal?.tip === 'incarcare' && (
-        <CtcIncarcareModal key={modal.doc.id} carte={carte} doc={modal.doc} docs={docs} fisiere={modal.fisiere}
-          onIncarca={(opt) => incarcaDinFereastra(modal.doc, opt)} onClose={() => setModal(null)} />
+        <CtcIncarcareModal key={modal.doc.id} carte={carte} doc={docViu(modal.doc)} docs={docs} fisiere={modal.fisiere}
+          onIncarca={(opt) => incarcaDinFereastra(docViu(modal.doc), opt)} onClose={() => setModal(null)} />
       )}
       {modal?.tip === 'detalii' && <DetaliiModal doc={modal.doc} onClose={() => setModal(null)} onSalveaza={(patch) => salveazaDetalii(modal.doc, patch)} />}
       {modal?.tip === 'pagini' && (
-        <CtcPaginiCarte doc={modal.doc} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
-          onAtaseaza={(file, pag) => ataseazaPagini(modal.doc, file, pag)} onClose={() => setModal(null)} />
+        <CtcPaginiCarte doc={docViu(modal.doc)} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
+          onAtaseaza={(file, pag) => ataseazaPagini(docViu(modal.doc), file, pag)} onClose={() => setModal(null)} />
       )}
       {modal?.tip === 'generare' && (
         <CtcGenerareSudura key={modal.doc.id} carte={carte} doc={modal.doc} tip={modal.generare} profile={profile} onClose={() => setModal(null)}
