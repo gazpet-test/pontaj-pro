@@ -50,9 +50,15 @@ un jurnal scris atunci se golesc la rularea următoare. Firul pierde întrebarea
 se mai redeschide). Trimiterile `incert` / în curs nu se golesc până nu devin terminale. Fără cron în acest PR: pornirea periodică
 (`SELECT wa.srv_curatare_retentie(NULL)` din colector sau pg_cron) e o propunere separată.
 
-**Marcajul de operație** (`wa.op`, `set_config` local în funcțiile de server / RPC-urile owner): trigger-ele BEFORE pe `wa_mesaje`, `wa_trimiteri`,
+**Marcajul de operație** (`wa.op`, `set_config` local DOAR în funcțiile neexpuse din schema `wa`): trigger-ele BEFORE pe `wa_mesaje`, `wa_trimiteri`,
 `wa_colectari` refuză orice scriere fără marcajul potrivit (și pe `postgres`). Condițiile pe marcaj sunt evaluate cu `IS NOT TRUE` / `IS DISTINCT FROM`
 (un marcaj lipsă = NULL ≠ permis; bugul găsit de dry-run în runda 1).
+
+**Poarta 0e** (`scripts/control_0e.sql`, rulată de runner după COMMIT): nicio funcție din `public` executabilă de `anon` / `authenticated` nu poate conține
+`set_config`. De aceea RPC-urile owner care scriu cu marcaj (`wa_owner_trimitere_rezolva`, `wa_owner_mesaj_prelucrat`) sunt învelișuri fără marcaj: cer
+owner-ul (`wa_apelant_owner()`, adică `auth.uid()`, altfel 42501) și cheamă `wa.owner_trimitere_rezolva` / `wa.owner_mesaj_prelucrat` (EXECUTE doar `postgres`,
+nici `wa_colector`), care recitesc ele identitatea din `auth.uid()` și pun marcajul. Semnăturile și răspunsurile RPC-urilor publice nu s-au schimbat (ecranul și
+scripturile le cheamă la fel). Postcondiția migrării verifică regula înainte de COMMIT (altfel migrarea s-ar comite și livrarea ar rămâne neîncheiată, cod 30).
 
 ## 2. Protocolul trimiterii (scriptul `wa_send` + modulul `wa_jurnal`)
 
@@ -90,12 +96,18 @@ găsește, semnalează **golul** (`gol_semnalat_la` + nota), nu îl ascunde. Con
 
 - `node scripts/pglite/test_wa_continuitate_local.mjs [--scrie-obiecte] [--scrie-detalii]` — validatorul, detectorul porților, aplicarea prin pașii reali ai
   runnerului L15 v2, comportamentul pe roluri (owner / non-owner / anon / service_role / `wa_colector`), dry-run-ul de pe clonă, revenirea (aplicare → revenire →
-  starea inițială EXACT → reaplicare, refuzurile), manifestul L15, mutanți, paritatea cu Python pe `supabase/tests/20270209a_wa_paritate.json`.
+  starea inițială EXACT → reaplicare, refuzurile), manifestul L15, mutanți, paritatea cu Python pe `supabase/tests/20270209a_wa_paritate.json`. Totul ca
+  `postgres` NOSUPERUSER (bootstrap-ul redenumit `supabase_admin`, ca pe producție), cu poarta 0e reală după aplicare și după revenire și cu politicile vechi
+  `wa_imports_*` / `wa_msgs_*` de pe tabelele `whatsapp_*` prezente în schelet.
+- Concurența (cluster dispensabil): `supabase/tests/20270209a_wa_continuitate_concurenta.sh` — `postgres` NOSUPERUSER în toate scenariile.
 - Pe clonă (coordonatorul): `supabase/tests/20270209a_wa_continuitate_preview.sql` (doar citire, înainte), runnerul cu `--plafon-tranzactie-ms 5000
   --amprenta-globala … --diferente-globale`, apoi `supabase/tests/20270209a_wa_continuitate_dryrun.sql` (ROLLBACK).
 - Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure).
 
 ## Istoric
+- 07.12.2026 — v1.5 (pregătirea pe clonă, blocat): poarta 0e — `set_config` scos din RPC-urile owner publice (logica în `wa.owner_*`, neexpuse) + postcondiția
+  0e înainte de COMMIT; revenirea: postcondiția pe politici = lista exactă a celor 9 (nu prefixul `wa_`, care prindea 4 politici vechi), politicile altor tabele
+  recomparate; lista de obiecte L15 cu rândul `membru wa_colector <- postgres de supabase_admin`; probele PGlite și de concurență ca `postgres` NOSUPERUSER.
 - 07.12.2026 — v1.4 (review Jakarinos r4, 1 P1 + 1 P2): trigger-ele comparate pe definiția completă (`pg_get_triggerdef` + activarea) în postcondiție și
   revenire; proba de concurență compară baza auxiliară cu fotografia ei (rolul e global pe cluster); textul canonic SQL scoate doar albul ASCII (ca Python),
   cu cazurile NBSP / EM SPACE / VT / FF în tabelul de paritate.

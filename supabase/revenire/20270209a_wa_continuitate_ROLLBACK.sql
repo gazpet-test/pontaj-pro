@@ -1,6 +1,6 @@
 -- Revenire 20270209a_wa_continuitate. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
 -- Scoate TOT ce a creat 20270209a: vederea v_wa_fire_rezumat, cele 5 tabele wa_* (cu trigger-ele, politicile, indexurile, cheile lor), cele 18 funcții wa_* din public,
---   cele 14 funcții din schema wa, schema wa și rolul wa_colector (cu setările lui și cu apartenența implicită ADMIN a creatorului NOSUPERUSER, dacă există).
+--   cele 16 funcții din schema wa, schema wa și rolul wa_colector (cu setările lui și cu apartenența implicită ADMIN a creatorului NOSUPERUSER, dacă există).
 --   Nu atinge employees / profiles (FK-ul dispare cu tabelul).
 -- Refuz pe date (L14), nimic schimbat: ORICE rând în wa_contacte / wa_fire / wa_mesaje / wa_trimiteri / wa_colectari (contactele sunt configurare a owner-ului, restul
 --   istoric: se exportă și se decide separat); starea nu e EXACT cea livrată (inventarul funcțiilor + detaliul fiecăreia — corp, DEFINER, proprietar, ACL —, structura
@@ -76,17 +76,19 @@ BEGIN
   IF v_n <> 0 THEN
     RAISE EXCEPTION '20270209a revenire: exista % randuri in tabelele wa_* (contacte / fire / mesaje / trimiteri / progres): se exporta si se decide separat; nimic schimbat', v_n;
   END IF;
-  -- inventarul EXACT al funcțiilor (18 în public, 14 în wa) + detaliul livrat al fiecăreia, câmp cu câmp; o singură supraîncărcare fiecare
+  -- inventarul EXACT al funcțiilor (18 în public, 16 în wa) + detaliul livrat al fiecăreia, câmp cu câmp; o singură supraîncărcare fiecare
   IF (SELECT string_agg(p.proname::text, ',' ORDER BY p.proname COLLATE "C") FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\_%')
      IS DISTINCT FROM 'wa_apelant_owner,wa_colectari_garda,wa_contacte_garda,wa_e_owner,wa_fire_garda,wa_mesaje_garda,wa_noapte,wa_norm_numar,wa_op,wa_owner_curatare_retentie,wa_owner_mesaj_prelucrat,wa_owner_trimitere_pune,wa_owner_trimitere_rezolva,wa_refuz,wa_text_canonic,wa_text_hash,wa_tranzitie_permisa,wa_trimiteri_garda'
      OR (SELECT string_agg(p.proname::text, ',' ORDER BY p.proname COLLATE "C") FROM pg_proc p WHERE p.pronamespace = 'wa'::regnamespace)
-        IS DISTINCT FROM 'curatare_retentie,lacate_expirate,refuz_json,srv_colectare_stare,srv_curatare_retentie,srv_fir_actualizeaza,srv_fir_deschide,srv_lacate_expirate,srv_lista_alba,srv_mesaje_scrie,srv_trimitere_marcheaza,srv_trimitere_preia,srv_trimitere_pune,trimitere_pune_intern' THEN
+        IS DISTINCT FROM 'curatare_retentie,lacate_expirate,owner_mesaj_prelucrat,owner_trimitere_rezolva,refuz_json,srv_colectare_stare,srv_curatare_retentie,srv_fir_actualizeaza,srv_fir_deschide,srv_lacate_expirate,srv_lista_alba,srv_mesaje_scrie,srv_trimitere_marcheaza,srv_trimitere_preia,srv_trimitere_pune,trimitere_pune_intern' THEN
     RAISE EXCEPTION '20270209a revenire: inventarul functiilor wa nu e cel livrat (o migrare ulterioara se revine intai); nimic schimbat';
   END IF;
   FOR r IN SELECT * FROM (VALUES
       -- >>> DETALII 20270209a (generate de scripts/pglite/test_wa_continuitate_local.mjs --scrie-detalii; corp_md5 = textul migrării)
       ('wa.curatare_retentie(timestamp with time zone)', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'ae2de7ac74072f97e4a04f6157b54e25', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('wa.lacate_expirate(timestamp with time zone)', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'b31c6ce4fde14f96ccae0320a7bc6df4', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
+      ('wa.owner_mesaj_prelucrat(bigint,bigint)', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', '11e3e14217ea7acf1d2e7f415f33ead6', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
+      ('wa.owner_trimitere_rezolva(bigint,text,text)', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'e464b837357241bbf39a4030c5b4292e', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('wa.refuz_json(text,text)', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', '0d23b8d4a4d011e9d1a93db726015ab9', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('wa.srv_colectare_stare(bigint,text,text,boolean,boolean,text)', jsonb_build_object('acl', 'postgres:EXECUTE, wa_colector:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', '067fb99add2b52206827d8a82b872824', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('wa.srv_curatare_retentie(timestamp with time zone)', jsonb_build_object('acl', 'postgres:EXECUTE, wa_colector:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', '34bf5c57ee9ff60ef43e0d3eef0e9933', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
@@ -109,9 +111,9 @@ BEGIN
       ('public.wa_norm_numar(text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', 'a8b8ff8bc02db2b1f2d12000f6e4689c', 'intoarce', 'text', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_op()', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 's', 'corp_md5', '0eefd5f5b1803d6b7b56b09ccb258e7b', 'intoarce', 'text', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_owner_curatare_retentie()', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'da5f234173b83c5d77826aec7fc7086f', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
-      ('public.wa_owner_mesaj_prelucrat(bigint,bigint)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', '11e3e14217ea7acf1d2e7f415f33ead6', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
+      ('public.wa_owner_mesaj_prelucrat(bigint,bigint)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', '3add5902817de3ad48ecbb9cf6775c5d', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_owner_trimitere_pune(uuid,text,bigint,bigint,text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'b1fca1e63dd2589c980863be9852e41e', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
-      ('public.wa_owner_trimitere_rezolva(bigint,text,text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', 'e464b837357241bbf39a4030c5b4292e', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
+      ('public.wa_owner_trimitere_rezolva(bigint,text,text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'true', 'volatil', 'v', 'corp_md5', '0bf41c163378cdd5181bb6944a653b82', 'intoarce', 'jsonb', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_refuz()', jsonb_build_object('acl', 'postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'plpgsql', 'strict', 'false', 'definer', 'false', 'volatil', 'v', 'corp_md5', '7f26154e3660fd7a93180fb44d566622', 'intoarce', 'trigger', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_text_canonic(text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', '3385166b3e604bb1b437252246bc53eb', 'intoarce', 'text', 'leakproof', 'false', 'proprietar', 'postgres')),
       ('public.wa_text_hash(text)', jsonb_build_object('acl', 'authenticated:EXECUTE, postgres:EXECUTE', 'tip', 'f', 'config', 'search_path=public, pg_temp', 'limbaj', 'sql', 'strict', 'false', 'definer', 'false', 'volatil', 'i', 'corp_md5', 'a1af82b60bba26441640de36f3afa32c', 'intoarce', 'text', 'leakproof', 'false', 'proprietar', 'postgres')),
@@ -238,12 +240,14 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_depend d JOIN pg_proc p ON p.oid = d.refobjid WHERE d.refclassid = 'pg_proc'::regclass AND d.deptype = 'n'
                  AND ((p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\_%') OR p.pronamespace = 'wa'::regnamespace)
                  AND NOT (d.classid = 'pg_trigger'::regclass AND EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.oid = d.objid AND tg.tgname LIKE 'trg\_wa\_%'))
-                 AND NOT (d.classid = 'pg_policy'::regclass AND EXISTS (SELECT 1 FROM pg_policy po WHERE po.oid = d.objid AND po.polname LIKE 'wa\_%'))
+                 -- doar politicile PROPRII (pe cele 5 tabele wa_*): politicile vechi cu prefixul wa_ de pe whatsapp_imports_log / whatsapp_messages_processed NU sunt ale migrării
+                 AND NOT (d.classid = 'pg_policy'::regclass AND EXISTS (SELECT 1 FROM pg_policy po WHERE po.oid = d.objid
+                            AND po.polrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('wa_contacte', 'wa_fire', 'wa_mesaje', 'wa_trimiteri', 'wa_colectari'))))
                  AND NOT (d.classid = 'pg_proc'::regclass AND EXISTS (SELECT 1 FROM pg_proc p2 WHERE p2.oid = d.objid AND ((p2.pronamespace = 'public'::regnamespace AND p2.proname LIKE 'wa\_%') OR p2.pronamespace = 'wa'::regnamespace))))
      OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                  WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'wa') AND n.nspname !~ '^pg_(toast_)?temp_'
                    AND NOT (n.nspname = 'public' AND p.proname LIKE 'wa\_%')
-                   AND p.prosrc ~* '[[:<:]](wa\.(srv_|curatare_retentie|refuz_json|trimitere_pune_intern)|wa_(contacte|fire|mesaje|trimiteri|colectari|e_owner|norm_numar|text_hash|text_canonic|noapte|tranzitie_permisa|apelant_owner|owner_)|v_wa_fire_rezumat)')
+                   AND p.prosrc ~* '[[:<:]](wa\.(srv_|owner_|curatare_retentie|lacate_expirate|refuz_json|trimitere_pune_intern)|wa_(contacte|fire|mesaje|trimiteri|colectari|e_owner|norm_numar|text_hash|text_canonic|noapte|tranzitie_permisa|apelant_owner|owner_)|v_wa_fire_rezumat)')
      OR EXISTS (SELECT 1 FROM pg_shdepend sd JOIN pg_database db ON db.oid = sd.dbid WHERE sd.refclassid = 'pg_authid'::regclass AND sd.refobjid = 'wa_colector'::regrole AND db.datname = current_database()
                  AND NOT (sd.classid = 'pg_namespace'::regclass AND sd.objid = 'wa'::regnamespace)
                  AND NOT (sd.classid = 'pg_proc'::regclass AND EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = sd.objid AND p.pronamespace = 'wa'::regnamespace))) THEN
@@ -260,6 +264,12 @@ BEGIN
                     FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) e) a), '-') || ':' || c.relrowsecurity::text, ',' ORDER BY c.relname) FROM pg_class c
                 WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('employees', 'profiles'))
     || '#' || (SELECT count(*) FROM public.employees)::text || ':' || (SELECT count(*) FROM public.profiles)::text, true);
+  -- politicile tuturor celorlalte tabele (inclusiv cele vechi wa_imports_* / wa_msgs_* de pe tabelele whatsapp_*), recomparate în $post$: revenirea nu le atinge
+  PERFORM set_config('gazpet.wa_rev_politici_altele', (SELECT md5(coalesce(string_agg(n.nspname || '.' || c.relname || '.' || p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text
+                            || ':' || p.polroles::regrole[]::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'),
+                            E'\n' ORDER BY n.nspname, c.relname, p.polname COLLATE "C"), ''))
+        FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE NOT (n.nspname = 'public' AND c.relname IN ('wa_contacte', 'wa_fire', 'wa_mesaje', 'wa_trimiteri', 'wa_colectari'))), true);
 END $stare$;
 
 -- ordinea: vederea temporară a comparației (depinde de tabele), vederea, tabelele (copiii întâi; trigger-ele și politicile cad cu ele), funcțiile, schema, rolul
@@ -274,6 +284,8 @@ DROP FUNCTION public.wa_owner_trimitere_pune(uuid, text, bigint, bigint, text);
 DROP FUNCTION public.wa_owner_trimitere_rezolva(bigint, text, text);
 DROP FUNCTION public.wa_owner_mesaj_prelucrat(bigint, bigint);
 DROP FUNCTION public.wa_owner_curatare_retentie();
+DROP FUNCTION wa.owner_mesaj_prelucrat(bigint, bigint);
+DROP FUNCTION wa.owner_trimitere_rezolva(bigint, text, text);
 DROP FUNCTION wa.srv_curatare_retentie(timestamptz);
 DROP FUNCTION wa.curatare_retentie(timestamptz);
 DROP FUNCTION wa.srv_fir_actualizeaza(bigint, integer, jsonb);
@@ -313,7 +325,10 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND (c.relname LIKE 'wa\_%' OR c.relname LIKE 'v\_wa\_%'))
      OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND (t.typname LIKE 'wa\_%' OR t.typname LIKE 'v\_wa\_%'))
      OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgname LIKE 'trg\_wa\_%')
-     OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname LIKE 'wa\_%')
+     -- politicile: EXACT cele 9 ale migrării, după nume (pe orice tabel); NU prefixul wa_ — politicile vechi wa_imports_* / wa_msgs_* de pe whatsapp_imports_log /
+     -- whatsapp_messages_processed (existente pe producție, neatinse) ar face postcondiția să pice mereu
+     OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname IN ('wa_colectari_owner_select', 'wa_contacte_owner_insert', 'wa_contacte_owner_select', 'wa_contacte_owner_update',
+                  'wa_fire_owner_insert', 'wa_fire_owner_select', 'wa_fire_owner_update', 'wa_mesaje_owner_select', 'wa_trimiteri_owner_select'))
      OR EXISTS (SELECT 1 FROM pg_db_role_setting s WHERE s.setrole <> 0 AND NOT EXISTS (SELECT 1 FROM pg_roles ro WHERE ro.oid = s.setrole)) THEN
     RAISE EXCEPTION '20270209a revenire: postconditie: au ramas obiecte wa (rol / schema / functii / tabele / tipuri / trigger-e / politici / setari)';
   END IF;
@@ -329,6 +344,13 @@ BEGIN
      || '#' || (SELECT count(*) FROM public.employees)::text || ':' || (SELECT count(*) FROM public.profiles)::text
      IS DISTINCT FROM current_setting('gazpet.wa_rev_vecini') THEN
     RAISE EXCEPTION '20270209a revenire: postconditie: employees / profiles s-au schimbat';
+  END IF;
+  IF (SELECT md5(coalesce(string_agg(n.nspname || '.' || c.relname || '.' || p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text
+                            || ':' || p.polroles::regrole[]::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'),
+                            E'\n' ORDER BY n.nspname, c.relname, p.polname COLLATE "C"), ''))
+        FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace)
+     IS DISTINCT FROM current_setting('gazpet.wa_rev_politici_altele') THEN
+    RAISE EXCEPTION '20270209a revenire: postconditie: politicile altor tabele s-au schimbat';
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270209a_wa_continuitate_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270209a revenire: garda final invalida';

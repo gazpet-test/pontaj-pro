@@ -188,6 +188,8 @@ functie	functie public.wa_tranzitie_permisa(text,text)	creat
 functie	functie public.wa_trimiteri_garda()	creat
 functie	functie wa.curatare_retentie(timestamp with time zone)	creat
 functie	functie wa.lacate_expirate(timestamp with time zone)	creat
+functie	functie wa.owner_mesaj_prelucrat(bigint,bigint)	creat
+functie	functie wa.owner_trimitere_rezolva(bigint,text,text)	creat
 functie	functie wa.refuz_json(text,text)	creat
 functie	functie wa.srv_colectare_stare(bigint,text,text,boolean,boolean,text)	creat
 functie	functie wa.srv_curatare_retentie(timestamp with time zone)	creat
@@ -200,6 +202,7 @@ functie	functie wa.srv_trimitere_marcheaza(uuid,integer,text,text,timestamp with
 functie	functie wa.srv_trimitere_preia(uuid,text,integer,text,timestamp with time zone)	creat
 functie	functie wa.srv_trimitere_pune(uuid,text,bigint,bigint,text)	creat
 functie	functie wa.trimitere_pune_intern(uuid,text,bigint,bigint,text,text,uuid)	creat
+membru	membru wa_colector <- postgres de supabase_admin	creat
 politica	politica public.wa_colectari.wa_colectari_owner_select	creat
 politica	politica public.wa_contacte.wa_contacte_owner_insert	creat
 politica	politica public.wa_contacte.wa_contacte_owner_select	creat

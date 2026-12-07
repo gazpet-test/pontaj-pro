@@ -27,6 +27,9 @@
 --   3. Scrierile: din API doar owner (RLS + trigger-e BEFORE care pun proveniența din auth.uid(), incrementează versiunea și validează tranzițiile); de pe
 --      server doar prin wa.srv_* (DEFINER postgres, EXECUTE wa_colector, gardă pe session_user); wa_mesaje / wa_trimiteri / wa_colectari nu se scriu direct
 --      de nimeni (trigger-ele cer marcajul de operație wa.op pus de funcții). Nimic nu se șterge (DELETE / TRUNCATE refuzate pentru oricine, inclusiv postgres).
+--      Marcajul wa.op (set_config local) se pune DOAR în funcțiile neexpuse din schema wa: RPC-urile owner din public care scriu cu marcaj
+--      (wa_owner_trimitere_rezolva / wa_owner_mesaj_prelucrat) sunt învelișuri fără set_config peste wa.owner_* (EXECUTE doar postgres), ca poarta 0e
+--      (scripts/control_0e.sql: nicio funcție expusă cu set_config) să rămână curată; postcondiția verifică asta înainte de COMMIT.
 --   4. Retenția (decizia owner-ului): conținutul mesajelor și textul trimiterilor se șterg la inchis_la + 90 de zile (wa.curatare_retentie, fără cron în
 --      această migrare); rămân firul cu tema, acordul și rezumatul deciziilor și rândurile de jurnal fără text (cheia, ora, direcția).
 --   5. Vederea v_wa_fire_rezumat (security_invoker): firul + ultimul trimis / primit, mesaje neprelucrate, trimiteri incerte, termen depășit — o singură
@@ -40,7 +43,8 @@
 --   pe fir DUPĂ unul pe trimitere în afara KEY SHARE-ului FK.
 --   Proba cu două sesiuni (clonă dispensabilă): supabase/tests/20270209a_wa_continuitate_concurenta.sh.
 -- Rolul creat de postgres NOSUPERUSER (producție): PostgreSQL ≥ 16 dă creatorului automat ADMIN OPTION pe rolul nou (INHERIT FALSE, SET FALSE, grantor = un
---   superuser); postcondiția acceptă EXACT această apartenență (sau niciuna, când creatorul e superuser — clona / PGlite) și nimic altceva (Jakarinos r1 P1-1).
+--   superuser); postcondiția acceptă EXACT această apartenență (sau niciuna, când creatorul e superuser) și nimic altceva (Jakarinos r1 P1-1).
+--   Lista de obiecte L15 conține deci rândul `membru wa_colector <- postgres de supabase_admin` (producția / clona; PGlite reproduce același rol de livrare).
 -- Date: nicio dată existentă nu e scrisă sau ștearsă; tabelele noi pornesc goale (fără seed). Nimic pe profiles / employees în afara FK-ului.
 -- IZO_PORTI: neatins — obiectele atinse sunt rolul wa_colector, schema wa, tabelele / funcțiile / vederea wa_*; nimic izo_* / executie_* / storage / profiles;
 --   niciun GRANT pe schema public, nicio funcție nu are SQL dinamic.
@@ -883,16 +887,13 @@ BEGIN
   RETURN wa.curatare_retentie(p_acum);
 END $f$;
 
--- ─── 8. RPC-urile owner-ului (public, EXECUTE authenticated; apelantul = auth.uid() owner, altfel 42501) ──────────────────────────────────────
--- punerea în coadă din ecran (chat-ul / executorul de pe server trimite)
-CREATE FUNCTION public.wa_owner_trimitere_pune(p_cheie uuid, p_cont text, p_contact_id bigint, p_fir_id bigint, p_text text) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_actor uuid := public.wa_apelant_owner();
-BEGIN
-  RETURN wa.trimitere_pune_intern(p_cheie, p_cont, p_contact_id, p_fir_id, p_text, 'owner', v_actor);
-END $f$;
+-- ─── 7b. Logica RPC-urilor owner care scriu cu marcajul wa.op (schema wa, EXECUTE DOAR postgres) ─────────────────────────────────────────────────
+-- Poarta 0e (scripts/control_0e.sql): nicio funcție din public cu EXECUTE pentru anon / authenticated nu poate conține set_config. Învelișurile publice
+-- (secțiunea 8) cer întâi owner-ul (wa_apelant_owner: auth.uid(), altfel 42501) și cheamă funcțiile de mai jos; acestea NU sunt expuse (schema wa nu are USAGE
+-- pentru rolurile API, EXECUTE doar postgres — nici wa_colector), recitesc ELE identitatea din auth.uid() prin wa_apelant_owner() (niciun parametru de
+-- utilizator, L08) și pun marcajul local al tranzacției (set_config(..., true)) cerut de trigger-ele BEFORE (L07).
 -- rezolvarea unei trimiteri incerte DUPĂ ce owner-ul a verificat conversația: sent (cu rândul de jurnal) sau failed
-CREATE FUNCTION public.wa_owner_trimitere_rezolva(p_id bigint, p_stare text, p_nota text) RETURNS jsonb
+CREATE FUNCTION wa.owner_trimitere_rezolva(p_id bigint, p_stare text, p_nota text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_actor uuid := public.wa_apelant_owner(); t record; m record; v_nota text := nullif(btrim(coalesce(p_nota, '')), ''); v_mesaj bigint; v_cheie text;
 BEGIN
@@ -930,7 +931,7 @@ BEGIN
   RETURN jsonb_build_object('ok', true, 'id', t.id, 'stare', p_stare, 'mesaj_id', v_mesaj);
 END $f$;
 -- marcarea unui mesaj primit ca prelucrat (și legarea de fir, o singură dată; firul trebuie să fie al aceluiași contact și cont)
-CREATE FUNCTION public.wa_owner_mesaj_prelucrat(p_id bigint, p_fir_id bigint) RETURNS jsonb
+CREATE FUNCTION wa.owner_mesaj_prelucrat(p_id bigint, p_fir_id bigint) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_actor uuid := public.wa_apelant_owner(); m record;
 BEGIN
@@ -946,6 +947,31 @@ BEGIN
   UPDATE public.wa_mesaje x SET prelucrat_la = now(), prelucrat_de = v_actor, fir_id = coalesce(x.fir_id, p_fir_id) WHERE x.id = m.id;
   PERFORM set_config('wa.op', '', true);
   RETURN jsonb_build_object('ok', true, 'id', m.id, 'deja', false, 'fir_id', coalesce(m.fir_id, p_fir_id));
+END $f$;
+
+-- ─── 8. RPC-urile owner-ului (public, EXECUTE authenticated; apelantul = auth.uid() owner, altfel 42501) ──────────────────────────────────────
+-- punerea în coadă din ecran (chat-ul / executorul de pe server trimite)
+CREATE FUNCTION public.wa_owner_trimitere_pune(p_cheie uuid, p_cont text, p_contact_id bigint, p_fir_id bigint, p_text text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_actor uuid := public.wa_apelant_owner();
+BEGIN
+  RETURN wa.trimitere_pune_intern(p_cheie, p_cont, p_contact_id, p_fir_id, p_text, 'owner', v_actor);
+END $f$;
+-- rezolvarea unei trimiteri incerte DUPĂ ce owner-ul a verificat conversația: sent (cu rândul de jurnal) sau failed. Înveliș fără marcaj (poarta 0e: nicio
+-- funcție expusă nu conține set_config); logica + marcajul wa.op stau în wa.owner_trimitere_rezolva (schema wa, EXECUTE doar postgres)
+CREATE FUNCTION public.wa_owner_trimitere_rezolva(p_id bigint, p_stare text, p_nota text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  PERFORM public.wa_apelant_owner();
+  RETURN wa.owner_trimitere_rezolva(p_id, p_stare, p_nota);
+END $f$;
+-- marcarea unui mesaj primit ca prelucrat (și legarea de fir, o singură dată; firul trebuie să fie al aceluiași contact și cont). Înveliș fără marcaj (poarta 0e);
+-- logica + marcajul în wa.owner_mesaj_prelucrat
+CREATE FUNCTION public.wa_owner_mesaj_prelucrat(p_id bigint, p_fir_id bigint) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  PERFORM public.wa_apelant_owner();
+  RETURN wa.owner_mesaj_prelucrat(p_id, p_fir_id);
 END $f$;
 CREATE FUNCTION public.wa_owner_curatare_retentie() RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -1001,7 +1027,8 @@ REVOKE ALL ON FUNCTION wa.refuz_json(text, text), wa.srv_lista_alba(), wa.srv_me
   wa.trimitere_pune_intern(uuid, text, bigint, bigint, text, text, uuid), wa.srv_trimitere_pune(uuid, text, bigint, bigint, text), wa.srv_trimitere_preia(uuid, text, integer, text, timestamptz),
   wa.srv_trimitere_marcheaza(uuid, integer, text, text, timestamptz, text), wa.lacate_expirate(timestamptz), wa.srv_lacate_expirate(timestamptz),
   wa.srv_fir_deschide(bigint, text, text, text, text, text, text, timestamptz), wa.srv_fir_actualizeaza(bigint, integer, jsonb),
-  wa.curatare_retentie(timestamptz), wa.srv_curatare_retentie(timestamptz) FROM PUBLIC, anon, authenticated, service_role;
+  wa.curatare_retentie(timestamptz), wa.srv_curatare_retentie(timestamptz), wa.owner_trimitere_rezolva(bigint, text, text), wa.owner_mesaj_prelucrat(bigint, bigint)
+  FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.wa_norm_numar(text), public.wa_text_canonic(text), public.wa_text_hash(text), public.wa_noapte(timestamptz), public.wa_tranzitie_permisa(text, text),
   public.wa_e_owner(), public.wa_owner_trimitere_pune(uuid, text, bigint, bigint, text), public.wa_owner_trimitere_rezolva(bigint, text, text), public.wa_owner_mesaj_prelucrat(bigint, bigint),
   public.wa_owner_curatare_retentie() TO authenticated;
@@ -1016,7 +1043,8 @@ DECLARE r record; v_alt text; v_fn text;
                                        'wa_contacte_garda', 'wa_fire_garda', 'wa_mesaje_garda', 'wa_trimiteri_garda', 'wa_colectari_garda',
                                        'wa_owner_trimitere_pune', 'wa_owner_trimitere_rezolva', 'wa_owner_mesaj_prelucrat', 'wa_owner_curatare_retentie'];
   v_fn_wa constant text[] := ARRAY['refuz_json', 'srv_lista_alba', 'srv_mesaje_scrie', 'srv_colectare_stare', 'trimitere_pune_intern', 'srv_trimitere_pune', 'srv_trimitere_preia',
-                                   'srv_trimitere_marcheaza', 'lacate_expirate', 'srv_lacate_expirate', 'srv_fir_deschide', 'srv_fir_actualizeaza', 'curatare_retentie', 'srv_curatare_retentie'];
+                                   'srv_trimitere_marcheaza', 'lacate_expirate', 'srv_lacate_expirate', 'srv_fir_deschide', 'srv_fir_actualizeaza', 'curatare_retentie', 'srv_curatare_retentie',
+                                   'owner_trimitere_rezolva', 'owner_mesaj_prelucrat'];
 BEGIN
   -- rolul: LOGIN, NOINHERIT, NOBYPASSRLS, fără CREATEROLE / CREATEDB / SUPER / REPLICATION, limita de conexiuni, cele 2 setări; rolul nu e membru nicăieri;
   -- membrii lui: niciunul (creator superuser) SAU EXACT apartenența implicită a creatorului NOSUPERUSER (PG ≥ 16: ADMIN OPTION, INHERIT FALSE, SET FALSE, grantor superuser)
@@ -1105,7 +1133,7 @@ BEGIN
   IF v_fn IS DISTINCT FROM (SELECT string_agg(x, ',' ORDER BY x COLLATE "C") FROM unnest(v_fn_public) x)
      OR (SELECT string_agg(p.proname::text, ',' ORDER BY p.proname COLLATE "C") FROM pg_proc p WHERE p.pronamespace = 'wa'::regnamespace)
         IS DISTINCT FROM (SELECT string_agg(x, ',' ORDER BY x COLLATE "C") FROM unnest(v_fn_wa) x)
-     OR (SELECT count(*) FROM pg_proc p WHERE (p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\_%') OR p.pronamespace = 'wa'::regnamespace) <> 32 THEN
+     OR (SELECT count(*) FROM pg_proc p WHERE (p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\_%') OR p.pronamespace = 'wa'::regnamespace) <> 34 THEN
     RAISE EXCEPTION '20270209a: postconditie: inventarul functiilor wa (public: % / wa: %)', coalesce(v_fn, '-'), coalesce((SELECT string_agg(p.proname::text, ',') FROM pg_proc p WHERE p.pronamespace = 'wa'::regnamespace), '-');
   END IF;
   FOR r IN SELECT * FROM (VALUES
@@ -1140,7 +1168,9 @@ BEGIN
       ('wa.srv_fir_deschide(bigint, text, text, text, text, text, text, timestamp with time zone)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
       ('wa.srv_fir_actualizeaza(bigint, integer, jsonb)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
       ('wa.curatare_retentie(timestamp with time zone)', 'plpgsql', true, 'v', 'postgres:EXECUTE'),
-      ('wa.srv_curatare_retentie(timestamp with time zone)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE')
+      ('wa.srv_curatare_retentie(timestamp with time zone)', 'plpgsql', true, 'v', 'postgres:EXECUTE, wa_colector:EXECUTE'),
+      ('wa.owner_trimitere_rezolva(bigint, text, text)', 'plpgsql', true, 'v', 'postgres:EXECUTE'),
+      ('wa.owner_mesaj_prelucrat(bigint, bigint)', 'plpgsql', true, 'v', 'postgres:EXECUTE')
     ) v(fn, limbaj, definer, volatil, acl) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
                     WHERE p.oid = to_regprocedure(r.fn) AND l.lanname = r.limbaj AND p.prosecdef = r.definer AND p.provolatile::text = r.volatil AND p.prokind::text = 'f'
@@ -1164,6 +1194,14 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE ((p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_fn_public)) OR p.pronamespace = 'wa'::regnamespace)
                   AND (regexp_replace(p.prosrc, '''execute''', '', 'gi') ~* '[[:<:]]execute[[:>:]]' OR p.prosrc ~* '(fn_)?izo_|[[:<:]]sud_')) THEN
     RAISE EXCEPTION '20270209a: postconditie: functiile wa cheama in afara auth.uid() si a lor sau au cod dinamic / nume Izometrie: %', coalesce(v_alt, 'cod dinamic');
+  END IF;
+  -- poarta 0e (scripts/control_0e.sql, rulată de runner DUPĂ COMMIT) verificată AICI, înainte de COMMIT, pe funcțiile migrării: nicio funcție wa_* din public
+  -- executabilă de anon / authenticated nu conține set_config / request.jwt / session_authorization / SET ROLE / execute (marcajul wa.op se pune doar în
+  -- funcțiile NEEXPUSE din schema wa); altfel migrarea s-ar comite și livrarea ar rămâne neîncheiată (cod 30)
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\_%'
+               AND (has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE'))
+               AND p.prosrc ~* 'set_config|request[[:space:]]*[.][[:space:]]*jwt|session[_[:space:]]+authorization|[[:<:]](set|reset)[[:>:]][[:space:]]+((local|session)[[:space:]]+)?role[[:>:]]|[[:<:]]execute[[:>:]]') THEN
+    RAISE EXCEPTION '20270209a: postconditie: o functie wa_* expusa (anon / authenticated) contine set_config / request.jwt / session_authorization / SET ROLE / execute (poarta 0e)';
   END IF;
   -- vederea: security_invoker, proprietar postgres, SELECT doar authenticated; indexurile și constrângerile EXACT (nume)
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.v_wa_fire_rezumat') AND c.relkind = 'v' AND pg_get_userbyid(c.relowner) = 'postgres'

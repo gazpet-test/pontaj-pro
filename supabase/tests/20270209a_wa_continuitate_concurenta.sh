@@ -9,8 +9,10 @@
 #   * ROLURI la nivel de CLUSTER: anon, authenticated, service_role (NOLOGIN INHERIT; service_role BYPASSRLS), supabase_auth_admin (NOLOGIN) — create DOAR dacă
 #     lipsesc și ȘTERSE la final doar cele create aici; rolul wa_colector = al migrării (șters de revenire / curățenie). NICIO apartenență la nivel de cluster nu e
 #     adăugată (scheletul extras nu mai are `GRANT … TO authenticator`; Jakarinos r3 P2-4): apartenențele rolurilor de mai sus se fotografiază la început și se
-#     compară la final (diferență = curățenie eșuată, cod 1). Rolul `postgres` (NU bootstrap) e DEMOTAT temporar la NOSUPERUSER CREATEROLE pe durata scenariului
-#     c_nosuper de către superuser-ul bootstrap al clusterului și REPUS EXACT (SUPERUSER + CREATEROLE-ul inițial), și în trap.
+#     compară la final (diferență = curățenie eșuată, cod 1). Rolul `postgres` (NU bootstrap) e DEMOTAT la NOSUPERUSER CREATEROLE imediat după schelet, pentru
+#     TOATE scenariile (rolul de livrare de pe producție nu e superuser; pregătirea pe clonă 07.12.2026), de către superuser-ul bootstrap al clusterului, și
+#     REPUS EXACT (SUPERUSER + CREATEROLE-ul inițial) la final, și în trap. Fixturile owner (SET LOCAL ROLE authenticated) rulează pe conexiunea bootstrap-ului,
+#     ca să nu adăugăm apartenențe la nivel de cluster.
 #     → rulează DOAR cu CP_CLUSTER_DISPENSABIL=da.
 #   * FIȘIERE: un folder temporar (mktemp -d) cu SQL-ul extras și jurnalele; șters la final. REȚEA: doar psql la cluster. DATE: doar sintetice.
 # CE APLICĂ: scheletul 20270209a (fără blocul de roluri și fără GRANT-ul spre authenticator: rolurile sunt la nivel de cluster) + migrarea de la primul LOCK static
@@ -31,7 +33,9 @@
 #
 # SCENARII (așteptările din antetul migrării):
 #   c_nosuper          postgres NOSUPERUSER CREATEROLE aplică migrarea: rolul wa_colector are EXACT apartenența implicită a creatorului (ADMIN, INHERIT FALSE,
-#                      SET FALSE, grantor superuser); postcondiția trece (Jakarinos r1 P1-1). Revenirea, tot ca NOSUPERUSER, scoate rolul; reaplicarea merge.
+#                      SET FALSE, grantor superuser); postcondiția trece (Jakarinos r1 P1-1); poarta 0e (scripts/control_0e.sql) = 0 rânduri. Revenirea, tot ca
+#                      NOSUPERUSER, cu politicile vechi wa_* de pe tabelele whatsapp_* prezente (scheletul), scoate rolul și lasă cele 4 politici; reaplicarea merge.
+#                      postgres rămâne NOSUPERUSER în toate scenariile de mai jos.
 #   c_mig_nowait       (baza _m) A: un rând în employees inserat NECOMIS (ROW EXCLUSIVE). B: migrarea → 55P03 IMEDIAT (LOCK … SHARE ROW EXCLUSIVE NOWAIT), nimic schimbat.
 #   c_retentie_vs_sent (r1 P1-4) A: retenția NECOMISĂ (firul închis ținut FOR NO KEY UPDATE, trimiterea sent a firului golită). B: confirmarea `sent` a altei
 #                      trimiteri a aceluiași fir (trimitere FOR UPDATE, INSERT mesaj cu FK spre fir = KEY SHARE) → NU așteaptă (00000, fără deadlock).
@@ -59,9 +63,10 @@ if [ $# -ne 1 ] || ! [[ "$1" =~ ^[a-z][a-z0-9_]{2,40}$ ]]; then echo "folosire: 
 BAZA="$1"; BAZA_M="${BAZA}_m"
 RADACINA="$(cd "$(dirname "$0")/../.." && pwd)"
 MIG="$RADACINA/supabase/migrations/20270209a_wa_continuitate.sql"
+POARTA_0E="$RADACINA/scripts/control_0e.sql"
 REV="$RADACINA/supabase/revenire/20270209a_wa_continuitate_ROLLBACK.sql"
 SCH="$RADACINA/supabase/tests/20270209a_wa_continuitate_schelet.sql"
-for f in "$MIG" "$REV" "$SCH"; do [ -r "$f" ] || { echo "lipseste $f" >&2; exit 2; }; done
+for f in "$MIG" "$REV" "$SCH" "$POARTA_0E"; do [ -r "$f" ] || { echo "lipseste $f" >&2; exit 2; }; done
 command -v python3 > /dev/null || { echo "refuz: python3 lipseste (extragerea SQL-ului)" >&2; exit 2; }
 export PGCLIENTENCODING=UTF8
 
@@ -143,6 +148,10 @@ ok() { if [ "$1" = 0 ]; then echo "  OK  $2"; else echo "  NU  $2"; esec=$((esec
 astept() { if [ "$2" = "$1" ]; then echo "      ok  $3 → $2"; else echo "      ABATERE  $3 → $2 (astepta $1)"; esec=$((esec + 1)); fi; }
 contine() { case "$2" in *"$1"*) echo "      ok  $3 → contine «$1»";; *) echo "      ABATERE  $3 → «$2» (astepta sa contina «$1»)"; esec=$((esec + 1));; esac; }
 q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "$1"; }
+# fixturile owner (SET LOCAL ROLE authenticated): pe conexiunea bootstrap-ului, ca postgres NOSUPERUSER să nu primească apartenențe la nivel de cluster
+qa() { psql -X -q -w -v ON_ERROR_STOP=1 -U "$ADMIN" -d "$BAZA" -tAc "$1"; }
+# poarta 0e ca postgres (rolul runnerului): rândurile găsite, „0_RANDURI” sau „EROARE_PSQL …” (o eroare NU trece drept „gol”)
+poarta0e() { local o; if o="$(psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tA -f "$POARTA_0E" 2>&1)"; then echo "${o:-0_RANDURI}"; else echo "EROARE_PSQL: $o" | tr '\n' ' '; fi; }
 qm() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA_M" -tAc "$1"; }
 
 # ── rolurile scheletului (doar dacă lipsesc; authenticator nu e folosit de probă) ───────────────────────────────────────────────────────────────────────────
@@ -190,6 +199,9 @@ for b in "$BAZA" "$BAZA_M"; do
      INSERT INTO public.profiles (id, name, role, is_owner) VALUES ('00000000-0000-4000-8000-0000000209f1', 'OWNER', 'teren', true);
      INSERT INTO public.employees (name, department, active) VALUES ('ANGAJAT UNU', 'Executie', true), ('ANGAJAT DOI', 'Logistica', true);" > /dev/null || exit 2
 done
+# de aici încolo postgres = NOSUPERUSER CREATEROLE în TOATE scenariile (ca rolul de livrare de pe producție); repus SUPERUSER doar la curățenie (și în trap)
+"${PSA[@]}" -c "ALTER ROLE postgres NOSUPERUSER CREATEROLE" > /dev/null || { echo "nu pot demota postgres (e bootstrap? vezi antetul)" >&2; exit 2; }
+POSTGRES_DEMOTAT=1
 U_OW=00000000-0000-4000-8000-0000000209f1
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 STARE="SELECT (to_regnamespace('wa') IS NOT NULL)::int || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = 'wa_colector') || '|' || (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname LIKE 'wa\\_%' AND relkind = 'r')"
@@ -239,21 +251,24 @@ b_ruleaza cp_auto_ok "SELECT 1" "$D/b_auto_ok"
 b_termina "${B_PIDS[-1]}" 30 || true
 astept "00000" "$(b_cod "$D/b_auto_ok")" "reusita = 00000"
 
-echo "c_nosuper: postgres NOSUPERUSER CREATEROLE aplica migrarea; apartenenta implicita; revenirea; reaplicarea"
-"${PSA[@]}" -c "ALTER ROLE postgres NOSUPERUSER CREATEROLE" > /dev/null || { echo "nu pot demota postgres (e bootstrap? vezi antetul)" >&2; exit 2; }
-POSTGRES_DEMOTAT=1
-astept "false|true" "$(q "SELECT rolsuper::text || '|' || rolcreaterole::text FROM pg_roles WHERE rolname = current_user")" "postgres e NOSUPERUSER CREATEROLE pe durata scenariului"
+echo "c_nosuper: postgres NOSUPERUSER CREATEROLE aplica migrarea; apartenenta implicita; poarta 0e; revenirea (cu politicile vechi wa_*); reaplicarea"
+astept "false|true|off" "$(q "SELECT rolsuper::text || '|' || rolcreaterole::text || '|' || current_setting('is_superuser') FROM pg_roles WHERE rolname = current_user")" "postgres e NOSUPERUSER CREATEROLE (toate scenariile)"
+POL_VECHI="whatsapp_imports_log.wa_imports_modify_owner_or_admin_logistica,whatsapp_imports_log.wa_imports_select_all_authenticated,whatsapp_messages_processed.wa_msgs_modify_owner_or_admin_logistica,whatsapp_messages_processed.wa_msgs_select_all_authenticated"
+POL_SQL="SELECT coalesce(string_agg(c.relname || '.' || p.polname, ',' ORDER BY p.polname), '-') FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname LIKE 'whatsapp\\_%'"
+astept "$POL_VECHI" "$(q "$POL_SQL")" "baza are cele 4 politici VECHI wa_* de pe tabelele whatsapp_* (ca pe productie)"
 if psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -f "$D/mig_tx.sql" > "$D/mig_ns.log" 2>&1; then ok 0 "migrarea aplicata de postgres NOSUPERUSER (postconditia accepta apartenenta implicita)"; else ok 1 "migrarea aplicata de postgres NOSUPERUSER: $(tail -n 3 "$D/mig_ns.log" | tr '\n' ' ')"; fi
 astept "postgres:true:false:false:true" "$(q "SELECT coalesce(string_agg(pg_get_userbyid(m.member) || ':' || m.admin_option::text || ':' || m.inherit_option::text || ':' || m.set_option::text || ':' || (SELECT rolsuper FROM pg_roles g WHERE g.oid = m.grantor)::text, ','), '-') FROM pg_auth_members m WHERE m.roleid = 'wa_colector'::regrole")" "apartenenta implicita a creatorului: ADMIN, INHERIT FALSE, SET FALSE, grantor superuser"
 astept "1|1|5" "$(q "$STARE")" "starea dupa migrare (schema, rol, 5 tabele)"
-if psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -f "$D/rev_tx.sql" > "$D/rev_ns.log" 2>&1; then ok 0 "revenirea ca postgres NOSUPERUSER (DROP ROLE cu ADMIN implicit) merge"; else ok 1 "revenirea ca postgres NOSUPERUSER: $(tail -n 3 "$D/rev_ns.log" | tr '\n' ' ')"; fi
+# poarta 0e, exact fișierul runnerului (rulat de el după COMMIT): 0 rânduri (altfel pe producție = cod 30, migrarea comisă și livrarea neîncheiată)
+astept "0_RANDURI" "$(poarta0e)" "poarta 0e (scripts/control_0e.sql) dupa aplicare: 0 randuri"
+if psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -f "$D/rev_tx.sql" > "$D/rev_ns.log" 2>&1; then ok 0 "revenirea ca postgres NOSUPERUSER (DROP ROLE cu ADMIN implicit; politicile vechi wa_* prezente) merge"; else ok 1 "revenirea ca postgres NOSUPERUSER: $(tail -n 3 "$D/rev_ns.log" | tr '\n' ' ')"; fi
 astept "0|0|0" "$(q "$STARE")" "starea dupa revenire (nimic wa)"
+astept "$POL_VECHI" "$(q "$POL_SQL")" "politicile vechi wa_* de pe tabelele whatsapp_* au ramas neatinse"
+astept "0_RANDURI" "$(poarta0e)" "poarta 0e dupa revenire: 0 randuri"
 if psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -f "$D/mig_tx.sql" > "$D/mig_ns2.log" 2>&1; then ok 0 "reaplicarea ca NOSUPERUSER merge"; else ok 1 "reaplicarea ca NOSUPERUSER: $(tail -n 3 "$D/mig_ns2.log" | tr '\n' ' ')"; fi
-"${PSA[@]}" -c "ALTER ROLE postgres SUPERUSER $POSTGRES_CREATEROLE" > /dev/null || { echo "nu pot repune postgres superuser" >&2; exit 2; }
-POSTGRES_DEMOTAT=0
-astept "true" "$(q "SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user")" "postgres e din nou SUPERUSER (restul scenariilor)"
-# fixturi (owner, prin RLS): două contacte, un fir deschis pe C1
-q "BEGIN; $(ca "$U_OW") INSERT INTO public.wa_contacte (employee_id, numar, eticheta_wa) VALUES (1, '+40 710 000 001', 'Contact Unu'), (2, '+40 710 000 002', 'Contact Doi');
+astept "false" "$(q "SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user")" "postgres ramane NOSUPERUSER (restul scenariilor)"
+# fixturi (owner, prin RLS): două contacte, un fir deschis pe C1 — pe conexiunea bootstrap-ului (SET LOCAL ROLE authenticated fără apartenența lui postgres)
+qa "BEGIN; $(ca "$U_OW") INSERT INTO public.wa_contacte (employee_id, numar, eticheta_wa) VALUES (1, '+40 710 000 001', 'Contact Unu'), (2, '+40 710 000 002', 'Contact Doi');
    INSERT INTO public.wa_fire (contact_id, cont, tema, acord_text) VALUES (1, 'asistent', 'Tema A', 'acord'); COMMIT;" > /dev/null || exit 2
 F1="$(q "SELECT id FROM public.wa_fire WHERE tema = 'Tema A'")"
 C1="$(q "SELECT id FROM public.wa_contacte WHERE eticheta_wa = 'Contact Unu'")"; C2="$(q "SELECT id FROM public.wa_contacte WHERE eticheta_wa = 'Contact Doi'")"
@@ -279,7 +294,7 @@ q "SELECT wa.srv_trimitere_pune('$K1', 'asistent', $C1, $F1, 'unu'); SELECT wa.s
    SELECT wa.srv_trimitere_marcheaza('$K1', 1, 'dry_run_ok', NULL, NULL, NULL); SELECT wa.srv_trimitere_marcheaza('$K1', 1, 'expediere', NULL, NULL, NULL); SELECT wa.srv_trimitere_marcheaza('$K1', 1, 'sent', 'SENT_OK', NULL, NULL);
    SELECT wa.srv_trimitere_pune('$K2', 'asistent', $C1, $F1, 'doi'); SELECT wa.srv_trimitere_preia('$K2', 'e', 300, NULL, $ZI);
    SELECT wa.srv_trimitere_marcheaza('$K2', 1, 'dry_run_ok', NULL, NULL, NULL); SELECT wa.srv_trimitere_marcheaza('$K2', 1, 'expediere', NULL, NULL, NULL);" > /dev/null || exit 2
-q "BEGIN; $(ca "$U_OW") UPDATE public.wa_fire SET stare = 'inchis' WHERE id = $F1; COMMIT;" > /dev/null || exit 2
+qa "BEGIN; $(ca "$U_OW") UPDATE public.wa_fire SET stare = 'inchis' WHERE id = $F1; COMMIT;" > /dev/null || exit 2
 a_trimite "BEGIN;" "SELECT (wa.curatare_retentie(now() + interval '91 days') ->> 'trimiteri') AS ret \\gset" "\\warn REZ_ret :ERROR :SQLSTATE :ret"
 a_ok ret || true
 astept "1" "$(a_val ret)" "retentia (necomisa) a golit trimiterea sent K1 a firului"

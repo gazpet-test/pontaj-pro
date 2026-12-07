@@ -14,6 +14,11 @@
 //    DETALII / STRUCTURA din revenire (apoi proba se reia și le verifică).
 // 6. MUTANȚI pe textul migrării (o înlocuire unică fiecare): verificările comportamentale îi prind.
 // 7. Paritatea ajutătoarelor cu scripturile Python (supabase/tests/20270209a_wa_paritate.json: numere, hash-uri, noaptea).
+// ROLUL DE LIVRARE = postgres NOSUPERUSER, ca pe producție (pregătirea de pe clonă, 07.12.2026): bootstrap-ul PGlite (oid 10) e redenumit supabase_admin,
+//   postgres e un rol obișnuit LOGIN CREATEROLE CREATEDB (NU superuser), proprietarul bazei, al tabelelor din schelet și membru în anon / authenticated /
+//   service_role (ca pe producție); sesiunea rulează ca postgres (SET SESSION AUTHORIZATION, deci și RESET ROLE revine la postgres). Toate aplicările,
+//   revenirile, dry-run-ul, mutanții și citirile „ca postgres” rulează așa; rolul de server = SET LOCAL SESSION AUTHORIZATION wa_colector (sesiune ca la LOGIN).
+// Poarta 0e: scripts/control_0e.sql (neschimbat) rulat după aplicare și după revenire = 0 rânduri.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_wa_continuitate_local.mjs [--scrie-obiecte] [--scrie-detalii]
 //   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite)
 import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs'
@@ -80,9 +85,33 @@ async function livreaza(db, text, { nume = N, plafon = PLAFON, marcajPlafon = pl
   } finally { await db.exec('RESET transaction_timeout') }
 }
 const revino = (db, text, o = {}) => livreaza(db, text, { nume: N + '_ROLLBACK', plafon: PLAFON_REV, ag: false, ...o })
-async function bazaNoua({ migrare = M } = {}) {
+// rolurile ca pe producție: bootstrap-ul (oid 10) = supabase_admin; postgres = NOSUPERUSER CREATEROLE CREATEDB, proprietarul bazei
+const ROLURI_PROD = `CREATE ROLE boot_tmp SUPERUSER; SET SESSION AUTHORIZATION boot_tmp; ALTER ROLE postgres RENAME TO supabase_admin;
+CREATE ROLE postgres LOGIN NOSUPERUSER CREATEROLE CREATEDB INHERIT; SET SESSION AUTHORIZATION supabase_admin; DROP ROLE boot_tmp;
+DO $x$ BEGIN EXECUTE format('ALTER DATABASE %I OWNER TO postgres', current_database()); END $x$;`
+// după schelet (rulat de supabase_admin): proprietarul tabelelor / schemei de istoric = postgres, privilegiile implicite ale LUI postgres în public (cele pe care
+// migrarea le revocă), USAGE pe auth + drepturile pe auth.users (pe producție: privilegiile implicite ale supabase_auth_admin în auth dau tot lui postgres; dry-run-ul
+// inserează conturi sintetice) și apartenența la rolurile API (ca pe producție); apoi sesiunea devine postgres
+const SCHELET_POSTGRES = `DO $x$ DECLARE r record; BEGIN
+  FOR r IN SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' LOOP EXECUTE format('ALTER TABLE public.%I OWNER TO postgres', r.relname); END LOOP;
+END $x$;
+ALTER SCHEMA supabase_migrations OWNER TO postgres; ALTER TABLE supabase_migrations.schema_migrations OWNER TO postgres;
+GRANT USAGE ON SCHEMA auth TO postgres;
+GRANT ALL ON TABLE auth.users TO postgres;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
+GRANT anon, authenticated, service_role TO postgres;`
+async function bazaGoala() {
   const db = await PGlite.create()
-  await db.exec(SCHELET); await db.exec(DATE)
+  await db.exec(ROLURI_PROD); await db.exec(SCHELET); await db.exec(SCHELET_POSTGRES); await db.exec(DATE)
+  await db.exec('SET SESSION AUTHORIZATION postgres')
+  return db
+}
+const POARTA_0E = readFileSync(join(ROOT, 'scripts/control_0e.sql'), 'utf8')
+const poarta0e = async db => (await db.query(POARTA_0E)).rows.map(r => `${r.functie} | ${r.motive}`)
+async function bazaNoua({ migrare = M } = {}) {
+  const db = await bazaGoala()
   const r = await livreaza(db, migrare)
   if (!r.ok) throw new Error('migrarea nu se aplică pe schelet: ' + r.eroare)
   return db
@@ -113,13 +142,15 @@ const difera = (a, b) => { const A = JSON.parse(a), B = JSON.parse(b); return Ob
 // apel ca un cont (authenticated cu JWT pe ambele surse) sau ca anon / service_role (SET LOCAL ROLE, ca PostgREST); COMMIT separat: { c } (prima coloană) sau { code, message }
 async function ca(db, rol, cont, sql, { proba = false } = {}) {
   const jwt = cont ? `SELECT set_config('request.jwt.claim.sub', '${U[cont]}', true); SELECT set_config('request.jwt.claims', '{"sub": "${U[cont]}", "role": "${rol}"}', true);` : ''
-  await db.exec(`BEGIN; SET LOCAL ROLE ${rol}; ${jwt}`)
+  // rolul de server se conectează cu LOGIN propriu: sesiune nouă (SET LOCAL SESSION AUTHORIZATION, revine la postgres la sfârșitul tranzacției); rolurile API ca
+  // PostgREST: SET LOCAL ROLE din sesiunea postgres (membru, ca pe producție)
+  await db.exec(`BEGIN; ${rol === 'wa_colector' ? 'SET LOCAL SESSION AUTHORIZATION wa_colector' : `SET LOCAL ROLE ${rol}`}; ${jwt}`)
   let r
   try { r = await db.query(sql) } catch (e) { await db.exec('ROLLBACK'); return { code: e.code ?? 'JS', message: e.message } }
   try { await db.exec(proba ? 'ROLLBACK' : 'COMMIT'); return { rows: r.rows, c: r.rows[0]?.[Object.keys(r.rows[0] || {})[0]] } } catch (e) { try { await db.exec('ROLLBACK') } catch { /* închisă */ } return { code: e.code ?? 'JS', message: e.message } }
 }
-// apel ca rolul de server (SET LOCAL ROLE wa_colector: aceleași drepturi ca o conexiune a lui; PGlite nu poate simula o sesiune de LOGIN separată —
-// SET SESSION AUTHORIZATION rămâne lipicios la RESET)
+// apel ca rolul de server (SET LOCAL SESSION AUTHORIZATION wa_colector: session_user = current_user = wa_colector, ca o conexiune LOGIN a lui; postgres
+// NOSUPERUSER nu poate face SET ROLE wa_colector — are doar ADMIN implicit, fără SET — exact ca pe producție)
 const srv = (db, sql) => ca(db, 'wa_colector', null, sql)
 const own = (db, sql, cont = 'OWNER') => ca(db, 'authenticated', cont, sql)
 const pg = async (db, sql) => { const r = await db.query(sql); return { rows: r.rows, c: r.rows[0]?.[Object.keys(r.rows[0] || {})[0]] } }
@@ -172,8 +203,13 @@ console.log('0. validatorul runnerului, fișierele, detectorul porților, LOCK-u
 console.log('1. aplicarea prin pașii runnerului; reaplicarea = refuz')
 let S_INITIAL, S_APLICAT
 {
-  const db = await PGlite.create()
-  await db.exec(SCHELET); await db.exec(DATE)
+  const db = await bazaGoala()
+  ok((await pg(db, `SELECT session_user || '|' || current_user || '|' || current_setting('is_superuser') || '|' || (SELECT rolname FROM pg_roles WHERE oid = 10) || '|'
+      || (SELECT rolsuper::text || ':' || rolcreaterole::text FROM pg_roles WHERE rolname = 'postgres') v`)).c === 'postgres|postgres|off|supabase_admin|false:true',
+    'rolul de livrare = postgres NOSUPERUSER CREATEROLE (sesiune și rol curent), bootstrap-ul = supabase_admin, ca pe producție')
+  ok((await pg(db, `SELECT count(*)::int FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname IN ('whatsapp_imports_log', 'whatsapp_messages_processed') AND p.polname LIKE 'wa\\_%'`)).c === 4,
+    'baza are cele 4 politici VECHI wa_* de pe tabelele whatsapp_* (ca pe producție)')
+  ok((await poarta0e(db)).length === 0, 'poarta 0e (scripts/control_0e.sql) = 0 rânduri înainte')
   S_INITIAL = await stare(db)
   const fara = await livreaza(db, M, { ag: false })
   ok(!fara.ok && /AMPRENTA_GLOBALA_LIPSA/.test(fara.eroare) && await stare(db) === S_INITIAL, 'fără pasul „înainte” al runnerului = refuz AMPRENTA_GLOBALA_LIPSA, nimic schimbat')
@@ -184,6 +220,10 @@ let S_INITIAL, S_APLICAT
   const ra = await livreaza(db, M)
   ok(ra.ok && ra.note.some(m => /^20270209a: sfarsit la \d+ ms de la BEGIN/.test(m)), 'migrarea aplicată prin pașii runnerului' + (ra.ok ? '' : ': ' + ra.eroare))
   S_APLICAT = await stare(db)
+  const g0e = await poarta0e(db)
+  ok(g0e.length === 0, 'poarta 0e (scripts/control_0e.sql, neschimbat) după aplicare = 0 rânduri' + (g0e.length ? ': ' + g0e.join('; ') : ''))
+  ok((await pg(db, `SELECT string_agg(pg_get_userbyid(m.member) || ':' || m.admin_option::text || ':' || m.inherit_option::text || ':' || m.set_option::text || ':' || pg_get_userbyid(m.grantor), ',') FROM pg_auth_members m WHERE m.roleid = 'wa_colector'::regrole`)).c
+    === 'postgres:true:false:false:supabase_admin', 'apartenența implicită a creatorului NOSUPERUSER: postgres ADMIN (INHERIT / SET false), grantor supabase_admin (rândul „membru” din manifest)')
   const ra2 = await livreaza(db, M)
   ok(!ra2.ok && /obiectele exista deja \(reaplicare\)/.test(ra2.eroare) && await stare(db) === S_APLICAT, 'reaplicarea = refuz, nimic schimbat')
   ok(JSON.parse(S_APLICAT).rol === 'wa_colector:true:false:false:3:statement_timeout=20s;idle_in_transaction_session_timeout=30s', 'rolul: LOGIN, NOINHERIT, NOBYPASSRLS, 3 conexiuni, cele 2 setări: ' + JSON.parse(S_APLICAT).rol)
@@ -202,8 +242,15 @@ console.log('2. comportament: roluri, RLS, trigger-e, colectare, coadă, prelucr
   ok((await ca(db, 'anon', null, 'SELECT * FROM wa.srv_lista_alba()')).code === '42501' && (await ca(db, 'authenticated', 'NIMIC', 'SELECT wa.refuz_json(\'a\', \'b\') c')).code === '42501',
     'anon / authenticated nu pot numi schema wa (42501: fără USAGE)')
   ok((await srv(db, 'SELECT count(*)::int n FROM public.wa_contacte')).code === '42501' && (await srv(db, 'SELECT count(*)::int n FROM public.profiles')).code === '42501'
-    && (await srv(db, 'SELECT wa.trimitere_pune_intern(NULL, NULL, NULL, NULL, NULL, NULL, NULL) c')).code === '42501' && (await srv(db, 'SELECT wa.curatare_retentie(NULL) c')).code === '42501',
-    'rolul de server n-are niciun drept direct pe tabele și nu poate chema internele (42501)')
+    && (await srv(db, 'SELECT wa.trimitere_pune_intern(NULL, NULL, NULL, NULL, NULL, NULL, NULL) c')).code === '42501' && (await srv(db, 'SELECT wa.curatare_retentie(NULL) c')).code === '42501'
+    && (await srv(db, 'SELECT wa.owner_trimitere_rezolva(NULL, NULL, NULL) c')).code === '42501' && (await srv(db, 'SELECT wa.owner_mesaj_prelucrat(NULL, NULL) c')).code === '42501',
+    'rolul de server n-are niciun drept direct pe tabele și nu poate chema internele, inclusiv logica RPC-urilor owner (42501)')
+  ok((await own(db, 'SELECT wa.owner_trimitere_rezolva(1, \'sent\', \'nota de proba\') c')).code === '42501' && (await own(db, 'SELECT wa.owner_mesaj_prelucrat(1, NULL) c')).code === '42501'
+    && (await ca(db, 'service_role', null, 'SELECT wa.owner_mesaj_prelucrat(1, NULL) c')).code === '42501',
+    'logica RPC-urilor owner (wa.owner_*, cu marcajul) nu se cheamă direct nici de owner, nici de service_role (42501: fără USAGE pe wa / EXECUTE); doar prin învelișul public')
+  ok((await pg(db, `SELECT count(*)::int FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'wa\\_owner\\_%' AND p.prosrc ~* 'set_config'`)).c === 0
+    && (await pg(db, `SELECT count(*)::int FROM pg_proc p WHERE p.pronamespace = 'wa'::regnamespace AND p.proname LIKE 'owner\\_%' AND p.prosrc ~ 'wa_apelant_owner[(][)]' AND p.prosrc ~ 'set_config'`)).c === 2,
+    'RPC-urile owner publice nu conțin set_config; cele 2 funcții interne cer ele însele owner-ul (wa_apelant_owner: auth.uid()) și pun marcajul')
   ok((await srv(db, 'SELECT count(*)::int n FROM wa.srv_lista_alba()')).c === 0, 'lista albă goală la început')
   // 2b. contacte: normalizare, proveniență, versiune, imuabilitate, fără DELETE
   const { c1, c2, f1, f2 } = await fixturi(db)
@@ -421,7 +468,7 @@ console.log('3. dry-run-ul de pe clonă: toate blocurile OK, ROLLBACK, nimic ră
   ok(!eroare && !lipsa.length && JSON.stringify(inainte) === JSON.stringify(dupa) && await stare(db) === s,
     `dry-run: toate blocurile (${blocuri.length - lipsa.length}/${blocuri.length}), ROLLBACK, numărătorile și structura neschimbate` + (eroare ? ': ' + eroare.slice(0, 300) : '') + (lipsa.length ? ' lipsă: ' + lipsa.join(', ') : '')
     + (note.filter(n => /FAIL/.test(n)).length ? ' | ' + note.filter(n => /FAIL/.test(n)).slice(0, 3).join(' | ').slice(0, 400) : ''))
-  const d0 = await PGlite.create(); await d0.exec(SCHELET); await d0.exec(DATE)
+  const d0 = await bazaGoala()
   let e0 = null
   try { await d0.exec(citeste(F_DRY)) } catch (e) { e0 = e.message; try { await d0.exec('ROLLBACK') } catch { /* închisă */ } }
   ok(e0 && /migrarea 20270209a nu e aplicata/.test(e0), 'dry-run-ul pe baza fără migrare = eșec explicit')
@@ -430,15 +477,18 @@ console.log('3. dry-run-ul de pe clonă: toate blocurile OK, ROLLBACK, nimic ră
 
 console.log('4. reveniri: aplicare → revenire → starea inițială EXACT → reaplicare; refuzurile')
 {
-  const db = await PGlite.create()
-  await db.exec(SCHELET); await db.exec(DATE)
+  const db = await bazaGoala()
   await livreaza(db, M)
   const rn = await revino(db, R, { marcaj: false })
   ok(!rn.ok && /garda invalida/.test(rn.eroare) && await stare(db) === S_APLICAT, 'revenirea nearmată = refuz, nimic schimbat')
   const rp = await revino(db, R, { plafon: 5000, marcajPlafon: 5000 })
   ok(!rp.ok && /PLAFON_TRANZACTIE lipsa/.test(rp.eroare) && await stare(db) === S_APLICAT, 'revenirea cu plafonul migrării (5000) = refuz')
   const rr = await revino(db, R)
-  ok(rr.ok && await stare(db) === S_INITIAL, 'revenirea = starea inițială EXACT' + (rr.ok ? ` (${difera(await stare(db), S_INITIAL).join(',') || 'identic'})` : ': ' + rr.eroare))
+  ok(rr.ok && await stare(db) === S_INITIAL, 'revenirea (ca postgres NOSUPERUSER, cu politicile vechi wa_* prezente) = starea inițială EXACT' + (rr.ok ? ` (${difera(await stare(db), S_INITIAL).join(',') || 'identic'})` : ': ' + rr.eroare))
+  ok((await pg(db, `SELECT string_agg(c.relname || '.' || p.polname, ',' ORDER BY p.polname) FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname LIKE 'whatsapp\\_%'`)).c
+    === 'whatsapp_imports_log.wa_imports_modify_owner_or_admin_logistica,whatsapp_imports_log.wa_imports_select_all_authenticated,whatsapp_messages_processed.wa_msgs_modify_owner_or_admin_logistica,whatsapp_messages_processed.wa_msgs_select_all_authenticated',
+    'politicile vechi wa_* de pe tabelele whatsapp_* au rămas neatinse după revenire')
+  ok((await poarta0e(db)).length === 0, 'poarta 0e după revenire = 0 rânduri')
   const rr2 = await revino(db, R)
   ok(!rr2.ok && /nu e aplicata/.test(rr2.eroare), 'revenirea repetată = refuz')
   const a2 = await livreaza(db, M)
@@ -477,8 +527,7 @@ console.log('4. reveniri: aplicare → revenire → starea inițială EXACT → 
 console.log('5. L15 v2: manifestul (ROLLBACK) = lista revizuită; livrarea aprobată cu garda finală reală; DETALII / STRUCTURA din revenire')
 const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 3).join('\t')).sort()
 {
-  const b = await PGlite.create()
-  await b.exec(SCHELET); await b.exec(DATE)
+  const b = await bazaGoala()
   const s0 = await stare(b)
   const g = await livreaza(b, M, { manifest: '-', final: 'ROLLBACK' })
   const G = (g.note.map(m => m.match(/^AMPRENTA_GLOBALA_CITITA inainte: ([0-9a-f]{32})/)).find(Boolean) || [])[1]
@@ -588,6 +637,15 @@ const MUTANTI = [
   ['EXECUTE pe funcțiile de server și pentru service_role', "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;",
     "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector, service_role;",
     async db => 'APLICAT', 'postconditie'],
+  ['RPC-ul owner public cu set_config direct (poarta 0e: migrarea s-ar comite și runnerul ar da cod 30)', "  PERFORM public.wa_apelant_owner();\n  RETURN wa.owner_mesaj_prelucrat(p_id, p_fir_id);",
+    "  PERFORM public.wa_apelant_owner();\n  PERFORM set_config('wa.op', '', true);\n  RETURN wa.owner_mesaj_prelucrat(p_id, p_fir_id);",
+    async db => 'APLICAT', 'postconditie'],
+  ['RPC-ul owner public cu SET ROLE (poarta 0e, alt motiv decât set_config)', "  PERFORM public.wa_apelant_owner();\n  RETURN wa.owner_trimitere_rezolva(p_id, p_stare, p_nota);",
+    "  PERFORM public.wa_apelant_owner();\n  SET LOCAL ROLE postgres;\n  RETURN wa.owner_trimitere_rezolva(p_id, p_stare, p_nota);",
+    async db => 'APLICAT', 'postconditie'],
+  ['logica cu marcaj (wa.owner_*) expusă: EXECUTE pentru authenticated', "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;",
+    "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;\nGRANT EXECUTE ON FUNCTION wa.owner_mesaj_prelucrat(bigint, bigint) TO authenticated;",
+    async db => 'APLICAT', 'postconditie'],
   ['trigger-ul mesajelor cu condiția pe NULL evaluată cu NOT (bugul găsit de dry-run în r1)', "    IF ((v_op = 'colectare' AND NEW.colectat_de = 'colector') OR (v_op IN ('trimitere', 'rezolvare') AND NEW.colectat_de = 'trimitere')) IS NOT TRUE THEN\n      RAISE EXCEPTION 'wa: mesajele se scriu doar prin functiile de server (colectare / trimitere)' USING ERRCODE = '42501';",
     "    IF NOT ((v_op = 'colectare' AND NEW.colectat_de = 'colector') OR (v_op IN ('trimitere', 'rezolvare') AND NEW.colectat_de = 'trimitere')) THEN\n      RAISE EXCEPTION 'wa: mesajele se scriu doar prin functiile de server (colectare / trimitere)' USING ERRCODE = '42501';",
     async db => { const { c1 } = await fixturi(db); return (await pg(db, `INSERT INTO public.wa_mesaje (contact_id, cont, directie, ora_mesaj, text, cheie_sursa, colectat_de) VALUES (${c1}, 'asistent', 'primit', now(), 'x', 'mutant_cheie_000002', 'colector') RETURNING id`).catch(e => ({ code: e.code }))).code }, '42501'],
@@ -597,7 +655,7 @@ const MUTANTI = [
 for (const [et, din, in_, scenariu, asteptat] of MUTANTI) {
   let mutant
   try { mutant = aplica(M, [[din, in_]]) } catch (e) { ok(false, `${et}: ${e.message}`); continue }
-  const db = await PGlite.create(); await db.exec(SCHELET); await db.exec(DATE)
+  const db = await bazaGoala()
   const ra = await livreaza(db, mutant)
   if (!ra.ok) { ok(asteptat === 'postconditie' && /postconditie/.test(ra.eroare), `${et}: mutantul nu se aplică (postcondițiile îl prind): ${ra.eroare.slice(0, 120)}`); await db.close(); continue }
   if (asteptat === 'postconditie') { ok(false, `${et}: mutantul S-A APLICAT (postcondițiile nu l-au prins)`); await db.close(); continue }
