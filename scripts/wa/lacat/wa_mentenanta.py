@@ -20,7 +20,8 @@ AICI = os.path.dirname(os.path.abspath(__file__))
 COD_REFUZ, COD_BLOCAT, COD_CONFIG = 3, 5, 2
 _HOOKS = {}
 PS_ENUM = ("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
-           "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress")
+           "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,"
+           "@{n='Creat';e={$_.CreationDate.ToUniversalTime().ToString('o')}} | ConvertTo-Json -Compress")
 INTERPRETOARE = ("python.exe", "pythonw.exe", "py.exe", "bash.exe", "sh.exe", "node.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe")
 
 
@@ -114,9 +115,25 @@ def procese_wa(nume, accepta_nevazute=(), comanda=None):
     interpretoarele FARA linie de comanda vizibila (alt utilizator / protejate) neacceptate explicit de om."""
     lst, canar = enumera(comanda)
     eu = {os.getpid(), canar}
-    stramosi = set(); p = os.getpid(); pp = {x["ProcessId"]: x.get("ParentProcessId") for x in lst}
-    while p in pp and p not in stramosi: stramosi.add(p); p = pp[p]
+    # stramosii (shell-ul care a pornit instalarea): parintele e acceptat doar daca e creat INAINTEA copilului (pid refolosit = nu e parinte)
+    stramosi = set(); p = os.getpid(); dupa_pid = {x["ProcessId"]: x for x in lst}
+    while p in dupa_pid and p not in stramosi:
+        stramosi.add(p); pp = dupa_pid[p].get("ParentProcessId")
+        if pp not in dupa_pid or not dupa_pid[pp].get("Creat") or not dupa_pid[p].get("Creat") or dupa_pid[pp]["Creat"] > dupa_pid[p]["Creat"]: break
+        p = pp
     chei = [n.lower() for n in nume if n]
+    gasite, nevazute = _clasifica(lst, eu, stramosi, chei, accepta_nevazute)
+    if nevazute:   # un proces abia pornit / pe cale sa iasa poate aparea fara linie de comanda: a doua enumerare decide pentru acele pid-uri
+        time.sleep(1.5)
+        lst2, canar2 = enumera(comanda)
+        al_doilea = {x["ProcessId"]: x for x in lst2}
+        nev_pid = {x["pid"] for x in nevazute}
+        g2, n2 = _clasifica([al_doilea[p] for p in nev_pid if p in al_doilea], eu | {canar2}, stramosi, chei, accepta_nevazute)
+        gasite += g2; nevazute = n2
+    return gasite, nevazute
+
+
+def _clasifica(lst, eu, stramosi, chei, accepta_nevazute):
     gasite, nevazute = [], []
     for x in lst:
         pid = x["ProcessId"]
