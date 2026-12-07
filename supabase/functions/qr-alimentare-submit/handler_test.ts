@@ -15,6 +15,8 @@ type Config = {
   upload?: (cale: string) => { error: unknown };
   cerereSalvata?: boolean;
   cautareEroare?: boolean;
+  utilajEroare?: boolean;
+  pinEroare?: boolean;
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -31,7 +33,9 @@ function bazaFalsa(cfg: Config = {}) {
   const rezultat = (op: Op, mod: "multi" | "single" | "maybe"): any => {
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "select") return { count: cfg.rateCount ?? 0, data: null, error: null };
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "insert") return { data: null, error: null };
-    if (op.tabel === "logistica_active") return { data: cfg.utilaj === undefined ? UTILAJ : cfg.utilaj, error: null };
+    if (op.tabel === "logistica_active") {
+      return cfg.utilajEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.utilaj === undefined ? UTILAJ : cfg.utilaj, error: null };
+    }
     if (op.tabel === "logistica_alimentari" && op.tip === "insert") return { data: { id: ++idAlim }, error: null };
     if (op.tabel === "logistica_alimentari" && op.tip === "select") {
       return cfg.cautareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
@@ -59,7 +63,10 @@ function bazaFalsa(cfg: Config = {}) {
     from,
     rpc: (nume: string, args: Record<string, unknown>) => {
       rpcuri.push({ nume, args });
-      if (nume === "fn_qr_lookup_pin") return Promise.resolve({ data: cfg.sofer === null ? [] : [cfg.sofer ?? SOFER], error: null });
+      if (nume === "fn_qr_lookup_pin") {
+        if (cfg.pinEroare) return Promise.resolve({ data: null, error: { code: "57014", message: "timeout" } });
+        return Promise.resolve({ data: cfg.sofer === null ? [] : [cfg.sofer ?? SOFER], error: null });
+      }
       if (nume === "fn_qr_alimentare_oscar") return Promise.resolve((cfg.rpcOscar ?? (() => ({ data: { ok: true, deja: false, alimentare_id: 4242, rezervor_id: 1, statie: "REZ_T_1 (vrac propriu)", data_alimentare: "2026-12-07" }, error: null })))(args));
       return Promise.resolve({ data: null, error: { code: "PGRST202", message: "lipsa" } });
     },
@@ -227,6 +234,25 @@ Deno.test("r3: căutarea cererii picată = necunoscut (503), nu „nesalvată”
   assertEquals(r.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
   assertEquals(r.uploaduri.length, 0);
   assertEquals(r.ops.some(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select"), false);
+});
+
+Deno.test("r4: eroarea la citirea utilajului / la verificarea PIN-ului = necunoscut (503) la rezervor cu cheia paginii; celelalte căi ca înainte", async () => {
+  for (const cfg of [{ utilajEroare: true, cerereSalvata: true }, { pinEroare: true, cerereSalvata: true }]) {
+    const r = await trimite(oscar(), cfg);
+    assertEquals(r.status, 503);
+    assertEquals(r.corp.necunoscut, true);
+    assertMatch(r.corp.error, /nu se dublează/);
+    assertEquals(r.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
+    assertEquals(inserturiAlim(r.ops).length, 0);
+  }
+  // utilajul chiar inexistent (fără eroare) rămâne 404; PIN-ul chiar greșit rămâne 401
+  assertEquals((await trimite(oscar(), { utilaj: null })).status, 404);
+  assertEquals((await trimite(oscar(), { sofer: null })).status, 401);
+  // Rompetrol și pagina veche: comportamentul de dinainte (404 / 401)
+  const rp = { active_id: 101, pin: "1234", qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300 };
+  assertEquals((await trimite(rp, { utilajEroare: true })).status, 404);
+  assertEquals((await trimite(rp, { pinEroare: true })).status, 401);
+  assertEquals((await trimite(oscar({ qr_cerere_id: undefined }), { pinEroare: true })).status, 401);
 });
 
 Deno.test("r3: utilaj scos din uz — cererea deja salvată se reconciliază (după PIN); cererea nouă = 403; celelalte surse = 403 ca înainte", async () => {

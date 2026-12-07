@@ -230,6 +230,14 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     .from("logistica_active")
     .select("id, marca, model, nr_inmatriculare, cod_intern, deep_sleep, vandut, non_motor")
     .eq("id", active_id).maybeSingle();
+  // r4 (Jakarinos r3): la rezervor cu cheia paginii, o EROARE de citire (nu „utilaj inexistent”) e rezultat necunoscut, nu refuz:
+  // cererea poate fi deja salvată; aceeași cheie la retrimitere
+  const reconciliere = qr_sursa === "oscar" && cerereDinPagina;
+  const necunoscutInainte = async (ce: string) => {
+    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `oscar: ${ce} a picat` });
+    return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
+  };
+  if (utilajErr && reconciliere) return await necunoscutInainte("citirea utilajului");
   if (utilajErr || !utilaj) {
     await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "utilaj_invalid", error_msg: "not found" });
     return new Response(JSON.stringify({ error: "Utilaj inexistent" }), { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
@@ -241,7 +249,7 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   };
   // r3 (Jakarinos r2 P2): la rezervor, cu cheia paginii, refuzul pentru utilaj inactiv vine DUPĂ PIN și căutarea cererii — o alimentare deja
   // salvată (răspuns pierdut) se reconciliază și dacă între timp utilajul a fost scos din uz; o alimentare NOUĂ rămâne refuzată (mai jos).
-  if (utilajInactiv && !(qr_sursa === "oscar" && cerereDinPagina)) return await refuzInactiv();
+  if (utilajInactiv && !reconciliere) return await refuzInactiv();
 
   // ── Protecție ore↔km (02.07.2026) ─────────────────────────────
   // Vehiculele cu plăcuță auto se măsoară în km. Dacă valoarea din câmpul „ore"
@@ -255,7 +263,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   }
   if (kmVal != null && kmVal > MAX_KM_BD) kmVal = null;
 
-  const { data: soferiData } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });
+  const { data: soferiData, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });
+  if (pinErr && reconciliere) return await necunoscutInainte("verificarea PIN-ului");
   const sofer = Array.isArray(soferiData) && soferiData.length > 0 ? soferiData[0] : null;
   if (!sofer) {
     await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "pin_invalid", error_msg: "no match" });
