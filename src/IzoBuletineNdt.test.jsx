@@ -2447,6 +2447,52 @@ dom(numeDom('IzoBuletineNdt — Confirmă buletinele curate (07.12.2026)'), () =
     expect(e2.buton('Confirmă buletinele curate')).toBeUndefined()
   })
 
+  it('r1 P1: o citire AI nouă apare cât se confirmă primul → acela e semnalat „verifică-l”, lotul se oprește, al doilea nu pleacă', async () => {
+    const server = args => {   // serverul: confirmă (stare + versiune); între timp alt utilizator salvează o citire nouă a buletinului 1
+      const b = st.tabele.sud_buletine.find(x => x.id === args.p_id)
+      if (b.versiune !== args.p_versiune || b.stare !== 'ciorna') return { data: null, error: { code: '40001', message: 'versiune' }, status: 409 }
+      Object.assign(b, { stare: 'confirmat', versiune: b.versiune + 1 })
+      if (args.p_id === 1) st.tabele.sud_citiri.push(CIT(20, 'principal', SALVAT('T12S125')))
+      return { data: args.p_randuri.length, error: null }
+    }
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: server } })
+    await e.click(e.buton('Confirmă buletinele curate (2)'))
+    expect(confirmari().map(a => a.p_id)).toEqual([1])
+    expect(e.text()).toContain('Confirmate 1 din 2.')
+    expect(e.text()).toContain('ATENȚIE: PA-UT 401 a fost confirmat')
+  })
+
+  it('același server, fără schimbări concurente → ambele confirmate (verificarea de după nu dă alarme false)', async () => {
+    const server = args => {
+      const b = st.tabele.sud_buletine.find(x => x.id === args.p_id)
+      if (b.versiune !== args.p_versiune || b.stare !== 'ciorna') return { data: null, error: { code: '40001', message: 'versiune' }, status: 409 }
+      Object.assign(b, { stare: 'confirmat', versiune: b.versiune + 1 })
+      args.p_randuri.forEach((r, i) => st.tabele.sud_buletin_randuri.push({ id: 100 + args.p_id * 10 + i, buletin_id: args.p_id, ordine: i + 1, cod_raw: r.cod_raw, stare_cod: 'ok', motiv_cod: null,
+        cheie: r.cod_raw, tronson_nr: 12, nr: Number(r.cod_raw.slice(4)), sufix: '', refacuta: false, rezultat: r.rezultat, data_inspectie: r.data_inspectie }))
+      return { data: args.p_randuri.length, error: null }
+    }
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: server } })
+    await e.click(e.buton('Confirmă buletinele curate (2)'))
+    expect(confirmari().map(a => a.p_id)).toEqual([1, 3])
+    expect(e.text()).toContain('Confirmate 2 din 2.')
+    expect(e.text()).not.toContain('ATENȚIE')
+    expect(e.buton('Confirmă buletinele curate')).toBeUndefined()   // recitit: nu mai sunt ciorne curate
+  })
+
+  it('r1 P2: ecranul închis cu o confirmare în drum → răspunsul ei nu mai pornește nimic (al doilea nu pleacă)', async () => {
+    let elibereaza
+    const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: () => new Promise(r => { elibereaza = () => r({ data: 1, error: null }) }) } })
+    await e.act(async () => { e.buton('Confirmă buletinele curate (2)').click() })
+    await e.asteapta()
+    expect(confirmari().map(a => a.p_id)).toEqual([1])
+    expect(e.d.querySelector('select[aria-label="Tronson"]').disabled).toBe(true)   // cât rulează lotul
+    curata.pop()()
+    elibereaza()
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    await new Promise(r => setTimeout(r, 20))
+    expect(confirmari().map(a => a.p_id)).toEqual([1])
+  })
+
   it('cu panoul de încărcare deschis, butonul e blocat (nimic trimis)', async () => {
     const e = await monteaza({ tabele: TABELE_LOT, rpc: { fn_sud_buletin_confirma: { data: 1, error: null } } })
     await e.click(e.buton('Încarcă buletin'))

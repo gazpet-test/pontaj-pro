@@ -156,6 +156,19 @@ export function evalueazaCiorneTronson({ buletine, tronsonCod, context, citiri, 
   return { ciorne: ciorne.length, eligibile, manuale, contextComplet: complet }
 }
 
+/**
+ * Amprenta surselor din care s-a decis eligibilitatea buletinului `id` (Jakarinos r1 P1): pachetele, sudurile eliminate active, arhiva
+ * ALTOR buletine confirmate, citirea locală și toate citirile AI ale buletinului. Versiunea buletinului nu se schimbă când se schimbă
+ * aceste surse (ex. o citire AI nouă), deci lotul compară amprenta citită înaintea scrierii cu cea recitită după ea. Rândurile din arhivă
+ * ale buletinului însuși se scot (după confirmare intră în arhivă). Surse necitite complet = null (nu se poate dovedi nimic).
+ */
+export function amprentaSurse({ context, citiri, citiriAi }, id) {
+  if (!contextComplet(context) || !(citiri instanceof Map) || !(citiriAi instanceof Map) || !citiri.has(id)) return null
+  const arhiva = context.arhiva.filter(x => x.buletin_id !== id).map(x => JSON.stringify(x)).sort()
+  const ai = [...(citiriAi.get(id) || [])].sort((a, b) => Number(a.id) - Number(b.id)).map(r => [r.id, r.tip, r.stare, r.citire ?? null])
+  return JSON.stringify({ pachete: [...context.coduriPachete].sort(), eliminate: [...context.eliminate].sort(), arhiva, citiri: citiri.get(id) ?? null, ai })
+}
+
 /** Aceleași argumente (buletin, versiune, rânduri) ca cele arătate în fereastra de confirmare. */
 export const aceleasiArgumente = (a, b) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b)
 
@@ -165,9 +178,11 @@ export const aceleasiArgumente = (a, b) => !!a && !!b && JSON.stringify(a) === J
  *  valid() → aceleași argumente ca cele arătate omului (altfel oprire: s-a schimbat ceva) → scrie(args) = fn_sud_buletin_confirma (CAS pe versiune).
  * Se oprește la prima problemă; ce s-a confirmat rămâne. Excepția sau răspunsul fără cod (rețea / 5xx) = rezultat NECUNOSCUT: nu se
  * retrimite (L05) — lista se recitește, iar o apăsare nouă pleacă de la starea recitită (versiunea veche e refuzată de server).
- * @returns {Promise<{reusite:number, oprit:null|'ecran'|'recitire'|'schimbat'|'eroare', buletin?:object, tip?:string, mesaj?:string}>}
+ * După fiecare scriere reușită: verificaDupa(id) = amprenta surselor recitită; diferită de cea dinaintea scrierii (sau necitibilă) = oprire
+ * și buletinul semnalat pentru verificare în detaliu (Jakarinos r1 P1: CAS-ul pe versiune nu acoperă sursele; garanția pe server = RPC nou).
+ * @returns {Promise<{reusite:number, oprit:null|'ecran'|'recitire'|'schimbat'|'eroare'|'sursa_schimbata'|'dupa', buletin?:object, tip?:string, mesaj?:string}>}
  */
-export async function confirmaCiorneInLot({ lista, valid, reevalueaza, scrie }) {
+export async function confirmaCiorneInLot({ lista, valid, reevalueaza, scrie, verificaDupa }) {
   let reusite = 0
   for (const x of Array.isArray(lista) ? lista : []) {
     if (!valid()) return { reusite, oprit: 'ecran' }
@@ -178,6 +193,7 @@ export async function confirmaCiorneInLot({ lista, valid, reevalueaza, scrie }) 
     }
     if (!valid()) return { reusite, oprit: 'ecran' }
     if (!e?.eligibil || !aceleasiArgumente(x.args, e.args)) return { reusite, oprit: 'schimbat', buletin: x.buletin, motiv: e?.motiv || null }
+    if (typeof e.amprenta !== 'string') return { reusite, oprit: 'recitire', buletin: x.buletin, mesaj: 'sursele verificărilor nu s-au putut citi complet' }
     let r
     try { r = await scrie(x.args) } catch (err) { r = { data: null, error: { message: err?.message || String(err) }, status: 0 } }
     if (!r || typeof r !== 'object') r = { data: null, error: { message: 'răspuns gol' }, status: 0 }
@@ -186,6 +202,14 @@ export async function confirmaCiorneInLot({ lista, valid, reevalueaza, scrie }) 
       return { reusite, oprit: 'eroare', buletin: x.buletin, tip: m.tip, mesaj: m.mesaj }
     }
     reusite++
+    if (!valid()) return { reusite, oprit: 'ecran' }
+    let dupa
+    try { dupa = await verificaDupa(x.buletin.id) } catch (err) {
+      if (!valid()) return { reusite, oprit: 'ecran' }
+      return { reusite, oprit: 'dupa', buletin: x.buletin, mesaj: err?.message || String(err) }
+    }
+    if (!valid()) return { reusite, oprit: 'ecran' }
+    if (typeof e.amprenta !== 'string' || dupa !== e.amprenta) return { reusite, oprit: 'sursa_schimbata', buletin: x.buletin }
   }
   return { reusite, oprit: null }
 }

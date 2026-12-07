@@ -3,7 +3,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  randuriInitialeCiorna, evalueazaCiorna, evalueazaCiorneTronson, confirmaCiorneInLot, contextComplet, citireLocalaInitiala,
+  randuriInitialeCiorna, evalueazaCiorna, evalueazaCiorneTronson, confirmaCiorneInLot as confirmaLot, contextComplet, citireLocalaInitiala, amprentaSurse,
   motivFaraPrecompletare, precompletareLocala, cheiEliminateActive, MOTIVE_MANUALE,
 } from './izoNdtConfirmaToate.js'
 import { citesteJsonImport, citireLocalaPentruServer } from './izoNdtImportDosar.js'
@@ -185,20 +185,64 @@ describe('evalueazaCiorneTronson: împărțirea pe curate și manuale', () => {
   })
 })
 
+describe('amprentaSurse (r1 P1): ce s-a verificat, comparabil înainte / după scriere', () => {
+  const ARH = (buletin_id, nr, rezultat = 'acceptat') => ({ tronson: 12, nr, sufix: '', refacuta: false, remediere: 0, rezultat, data_inspectie: '2026-10-20',
+    metoda: 'PM', numar: `9${buletin_id}`, data_buletin: '2026-10-21', buletin_id, buletin_stare: 'confirmat', are_pdf: true })
+  const S = (o = {}) => ({ context: CTX({ arhiva: [ARH(7, 125)], eliminate: ['T12S1'] }), citiri: new Map([[1, null]]), citiriAi: new Map([[1, [CITIRE_AI(5, [RAND('T12S125')])]]]), ...o })
+  const a0 = amprentaSurse(S(), 1)
+  it('aceleași surse (și în altă ordine) → aceeași amprentă; rândurile buletinului însuși în arhivă (după confirmare) nu contează', () => {
+    expect(typeof a0).toBe('string')
+    expect(amprentaSurse(S({ context: CTX({ arhiva: [ARH(1, 125), ARH(7, 125), ARH(1, 126)], eliminate: ['T12S1'] }) }), 1)).toBe(a0)
+  })
+  it('o citire AI nouă, alt rezultat în arhiva altui buletin, pachete / eliminate schimbate, citirea locală schimbată → altă amprentă', () => {
+    expect(amprentaSurse(S({ citiriAi: new Map([[1, [CITIRE_AI(5, [RAND('T12S125')]), CITIRE_AI(6, [RAND('T12S126')])]]]) }), 1)).not.toBe(a0)
+    expect(amprentaSurse(S({ context: CTX({ arhiva: [ARH(7, 125, 'respins')], eliminate: ['T12S1'] }) }), 1)).not.toBe(a0)
+    expect(amprentaSurse(S({ context: CTX({ arhiva: [ARH(7, 125)], eliminate: [] }) }), 1)).not.toBe(a0)
+    expect(amprentaSurse(S({ context: CTX({ arhiva: [ARH(7, 125)], eliminate: ['T12S1'], coduriPachete: dinPachete(['T12S125'], 'T12') }) }), 1)).not.toBe(a0)
+    expect(amprentaSurse(S({ citiri: new Map([[1, { format: 'x' }]]) }), 1)).not.toBe(a0)
+  })
+  it('surse necitite complet → null', () => {
+    expect(amprentaSurse(S({ context: CTX({ arhiva: null }) }), 1)).toBeNull()
+    expect(amprentaSurse(S({ citiri: new Map() }), 1)).toBeNull()
+    expect(amprentaSurse(S({ citiriAi: null }), 1)).toBeNull()
+  })
+})
+
 describe('confirmaCiorneInLot: pe rând, recitire înainte, oprire la prima problemă', () => {
   const ARGS = id => ({ p_id: id, p_versiune: 3, p_randuri: [P_RAND('T12S125')] })
   const LISTA = [1, 2, 3].map(id => ({ buletin: BUL(id), args: ARGS(id) }))
-  const ok = id => ({ eligibil: true, args: ARGS(id) })
+  const ok = id => ({ eligibil: true, args: ARGS(id), amprenta: `A${id}` })
+  const confirmaCiorneInLot = o => confirmaLot({ verificaDupa: async id => `A${id}`, ...o })
 
-  it('toate trec: recitire → scriere, strict secvențial, cu argumentele arătate', async () => {
+  it('toate trec: recitire → scriere → verificare după, strict secvențial, cu argumentele arătate', async () => {
     const jurnal = []
     const r = await confirmaCiorneInLot({
       lista: LISTA, valid: () => true,
       reevalueaza: async id => { jurnal.push(`citeste ${id}`); return ok(id) },
       scrie: async a => { jurnal.push(`scrie ${a.p_id}`); return { data: 1, error: null } },
+      verificaDupa: async id => { jurnal.push(`dupa ${id}`); return `A${id}` },
     })
     expect(r).toEqual({ reusite: 3, oprit: null })
-    expect(jurnal).toEqual(['citeste 1', 'scrie 1', 'citeste 2', 'scrie 2', 'citeste 3', 'scrie 3'])
+    expect(jurnal).toEqual(['citeste 1', 'scrie 1', 'dupa 1', 'citeste 2', 'scrie 2', 'dupa 2', 'citeste 3', 'scrie 3', 'dupa 3'])
+  })
+
+  it('r1 P1: sursele s-au schimbat în timpul confirmării (amprenta de după ≠ cea de dinainte) → buletinul semnalat, oprire', async () => {
+    const scrie = vi.fn(async () => ({ data: 1, error: null }))
+    const r = await confirmaCiorneInLot({ lista: LISTA, valid: () => true, reevalueaza: async id => ok(id), scrie, verificaDupa: async id => (id === 1 ? 'B1' : `A${id}`) })
+    expect(r).toMatchObject({ reusite: 1, oprit: 'sursa_schimbata' })
+    expect(r.buletin.id).toBe(1)
+    expect(scrie).toHaveBeenCalledTimes(1)
+    const r2 = await confirmaCiorneInLot({ lista: LISTA, valid: () => true, reevalueaza: async id => ok(id), scrie: async () => ({ data: 1, error: null }), verificaDupa: async () => { throw new Error('timeout') } })
+    expect(r2).toMatchObject({ reusite: 1, oprit: 'dupa', mesaj: 'timeout' })
+    const r3 = await confirmaCiorneInLot({ lista: LISTA, valid: () => true, reevalueaza: async id => ok(id), scrie: async () => ({ data: 1, error: null }), verificaDupa: async () => null })
+    expect(r3).toMatchObject({ reusite: 1, oprit: 'sursa_schimbata' })
+  })
+
+  it('fără amprentă înaintea scrierii → nimic trimis', async () => {
+    const scrie = vi.fn(async () => ({ data: 1, error: null }))
+    const r = await confirmaCiorneInLot({ lista: LISTA, valid: () => true, reevalueaza: async id => ({ ...ok(id), amprenta: null }), scrie })
+    expect(r).toMatchObject({ reusite: 0, oprit: 'recitire' })
+    expect(scrie).not.toHaveBeenCalled()
   })
 
   it('conflict de versiune la al doilea → oprire; primul rămâne confirmat, al treilea nu se trimite', async () => {
