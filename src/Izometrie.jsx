@@ -996,14 +996,15 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
         pachetId: pachetCerut, randuriLocale: tevi, eValid,
         payload: { tip_rand, tip: tip_rand === 'curba' ? 'CIC' : tip_rand === 'teava' ? 'L360' : null },
       })
-      if (r.stare === 'abandonat') return
+      // ecranul închis / alt pachet: niciun mesaj și nicio aplicare pe ecranul altui pachet (Jak #1300 r3)
+      if (r.stare === 'abandonat' || !eValid()) return
       if (r.stare === 'eroare') { onError('Eroare adăugare rând: ' + r.eroare); return }
-      if (!r.ecranValid) return   // scris în pachetul cerut; ecranul arată acum alt pachet / e închis
-      // ordinea reală din BD (nu „la final” presupus); eroarea recitirii se spune, nu se ascunde (Jak #1300 r2)
+      // ordinea reală din BD (nu „la final” presupus); eroarea recitirii se spune, nu se ascunde (Jak #1300 r2).
+      // „necunoscut” (răspuns pierdut): lista recitită arată dacă rândul s-a salvat — nu se adaugă din nou orbește (L05)
       const [lista] = await Promise.all([citesteRandurilePachetului(supabase, pachetCerut), refetchPachet()])
       if (!eValid()) return
       if (lista.ok) setTevi(lista.data)
-      const m = mesajAdaugare({ tip_rand, poz: r.rand.poz_in_pachet, laFinal: r.laFinal, listaOk: lista.ok })
+      const m = mesajAdaugare({ tip_rand, poz: r.rand?.poz_in_pachet, laFinal: r.laFinal, listaOk: lista.ok, necunoscut: r.stare === 'necunoscut' })
       if (m.tip === 'succes') onSuccess(m.text)
       else (onWarn || onError)(m.text)
     } finally { adaugRand.current = false }

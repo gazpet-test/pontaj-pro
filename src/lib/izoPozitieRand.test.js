@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pozitieMaxima, pozitieRandNou, adaugaRandLaFinal, citesteRandurilePachetului, mesajAdaugare } from './izoPozitieRand.js'
+import { pozitieMaxima, pozitieRandNou, adaugaRandLaFinal, citesteRandurilePachetului, mesajAdaugare, refuzSigur } from './izoPozitieRand.js'
 
 // BD falsă pentru un pachet: rânduri { id, poz_in_pachet } + triggerul de inserare fn_executie_tevi_renumber
 // (poziție ocupată → rândurile de la ea în jos se împing cu +1). hooks.inainteDeInsert simulează un alt utilizator.
@@ -28,7 +28,7 @@ function bd(pozitii, { eroareCitire = null, eroareInsert = null, hooks = {} } = 
       }
       q.insert = (payload) => ({ select: () => ({ single: async () => {
         hooks.inainteDeInsert && hooks.inainteDeInsert(insereaza)
-        if (eroareInsert) return { data: null, error: { message: eroareInsert } }
+        if (eroareInsert) { if (eroareInsert.scrie) insereaza(payload); if (eroareInsert.arunca) throw new Error(eroareInsert.message); return { data: null, error: eroareInsert } }
         return { data: { ...insereaza(payload) }, error: null }
       } }) })
       return q
@@ -108,7 +108,7 @@ describe('adaugaRandLaFinal', () => {
     expect(b.inserate).toEqual([])
   })
   it('eroare la inserare → eroare, nimic scris', async () => {
-    const b = bd([1], { eroareInsert: 'refuzat de garda fluxului' })
+    const b = bd([1], { eroareInsert: { message: 'refuzat de garda fluxului', code: 'P0001' } })
     expect(await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })).toEqual({ stare: 'eroare', eroare: 'refuzat de garda fluxului' })
     expect(b.inserate).toEqual([])
   })
@@ -156,5 +156,48 @@ describe('citesteRandurilePachetului', () => {
   })
   it('eroare → ok:false cu mesajul', async () => {
     expect(await citesteRandurilePachetului(fals([{ data: null, error: { message: 'retea' }, count: null }]), 54)).toEqual({ ok: false, eroare: 'retea' })
+  })
+})
+
+describe('rezultat necunoscut la inserare (Jak r3 #3, L05)', () => {
+  it('refuzSigur: SQLSTATE / PGRST = sigur; fără cod = necunoscut', () => {
+    expect(refuzSigur({ code: '23505' })).toBe(true)
+    expect(refuzSigur({ code: 'P0001' })).toBe(true)
+    expect(refuzSigur({ code: 'PGRST301' })).toBe(true)
+    expect(refuzSigur({ message: 'TypeError: Failed to fetch', code: '' })).toBe(false)
+    expect(refuzSigur(null)).toBe(false)
+  })
+  it('serverul a scris, răspunsul s-a pierdut (eroare fără cod) → necunoscut, nu eroare', async () => {
+    const b = bd([1, 2], { eroareInsert: { message: 'Failed to fetch', code: '', scrie: true } })
+    const r = await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })
+    expect(r).toEqual({ stare: 'necunoscut', eroare: 'Failed to fetch' })
+    expect(b.inserate).toHaveLength(1)   // de aceea nu se cere repetarea
+  })
+  it('excepție aruncată de client → necunoscut', async () => {
+    const b = bd([1], { eroareInsert: { message: 'socket hang up', arunca: true } })
+    expect((await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })).stare).toBe('necunoscut')
+  })
+  it('mesajul pentru necunoscut cere verificarea listei înainte de re-adăugare', () => {
+    const m = mesajAdaugare({ tip_rand: 'teava', poz: undefined, laFinal: undefined, listaOk: true, necunoscut: true })
+    expect(m.tip).toBe('avertisment'); expect(m.text).toMatch(/nu știm dacă s-a salvat/); expect(m.text).toMatch(/ÎNAINTE să-l adaugi din nou/)
+  })
+})
+
+describe('citesteRandurilePachetului — pachetul se schimbă între pagini (Jak r3 #1)', () => {
+  const fals = (pagini) => {
+    let i = 0
+    const q = { select: () => q, eq: () => q, order: () => q, range: async () => pagini[i++] }
+    return { from: () => q }
+  }
+  it('count diferit pe a doua pagină → listă nesigură', async () => {
+    const r = await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 3 }, { data: [{ id: 3 }, { id: 4 }], error: null, count: 4 }]), 54, 2)
+    expect(r.ok).toBe(false)
+  })
+  it('id dublat (inserare care a împins rândurile) → listă nesigură, nu „completă”', async () => {
+    const r = await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 4 }, { data: [{ id: 2 }, { id: 3 }], error: null, count: 4 }]), 54, 2)
+    expect(r.ok).toBe(false)
+  })
+  it('o singură pagină (≤ pas) = instantaneu', async () => {
+    expect(await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 2 }]), 54)).toEqual({ ok: true, data: [{ id: 1 }, { id: 2 }] })
   })
 })

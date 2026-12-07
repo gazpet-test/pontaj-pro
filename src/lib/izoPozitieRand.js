@@ -1,5 +1,3 @@
-import { citesteTot } from './izoRegistru.js'
-
 // TKT-2026-0402: poziția unui rând nou adăugat la finalul unui pachet de lansare.
 // Pozițiile din pachet pot avea goluri (ex. pachetul 54: 315 rânduri cu poziții până la 346), deci „numărul de rânduri + 1”
 // cade peste o poziție existentă. Triggerul de inserare (fn_executie_tevi_renumber) împinge atunci rândurile de la acea
@@ -44,10 +42,20 @@ export async function pozitieRandNou(supabase, pachetId, randuriLocale) {
 }
 
 /**
+ * Eroare de la server cu cod (SQLSTATE 5 caractere / PGRST…) = refuz sigur: nimic scris. Fără cod (rețea, timeout,
+ * răspuns pierdut) = rezultat NECUNOSCUT: rândul poate fi deja scris (L05) — nu se repetă orbește, se reconciliază.
+ */
+export function refuzSigur(error) {
+  const c = String(error?.code || '')
+  return /^[0-9A-Z]{5}$/.test(c) || /^PGRST/.test(c)
+}
+
+/**
  * Adaugă un rând la finalul pachetului.
  * eValid(): ecranul e încă deschis pe ACELAȘI pachet (verificat înainte de inserare; după = doar pentru ecran).
  * @returns {Promise<
- *   { stare: 'eroare', eroare: string } |          // nimic scris
+ *   { stare: 'eroare', eroare: string } |          // refuz sigur: nimic scris
+ *   { stare: 'necunoscut', eroare: string } |      // răspuns pierdut după trimitere: poate fi scris → reconciliere, nu repetare
  *   { stare: 'abandonat' } |                        // ecranul s-a închis / alt pachet înainte de inserare: nimic scris
  *   { stare: 'adaugat', rand, laFinal: boolean|null, ecranValid: boolean }   // scris; laFinal null = verificarea n-a mers
  * >}
@@ -56,28 +64,54 @@ export async function adaugaRandLaFinal(supabase, { pachetId, randuriLocale, pay
   const poz = await pozitieRandNou(supabase, pachetId, randuriLocale)
   if (!eValid()) return { stare: 'abandonat' }
   if (!poz.ok) return { stare: 'eroare', eroare: poz.eroare }
-  const { data, error } = await supabase
-    .from('executie_tevi').insert({ ...payload, pachet_id: pachetId, poz_in_pachet: poz.poz }).select().single()
-  if (error) return { stare: 'eroare', eroare: error.message || String(error) }
+  let rez
+  try {
+    rez = await supabase
+      .from('executie_tevi').insert({ ...payload, pachet_id: pachetId, poz_in_pachet: poz.poz }).select().single()
+  } catch (e) { return { stare: 'necunoscut', eroare: e?.message || String(e) } }
+  const { data, error } = rez
+  if (error) return refuzSigur(error)
+    ? { stare: 'eroare', eroare: error.message || String(error) }
+    : { stare: 'necunoscut', eroare: error.message || String(error) }
   // cursa de la „Limită cunoscută”: a inserat altcineva după noi → avem rânduri cu poziție mai mare
   const dupa = await maximDinBd(supabase, pachetId)
   const laFinal = dupa.ok ? dupa.max <= Number(data.poz_in_pachet) : null
   return { stare: 'adaugat', rand: data, laFinal, ecranValid: eValid() }
 }
 
-/** Rândurile pachetului, ÎNTREGI (pe pagini, L23), în ordinea din BD. { ok, data } sau { ok:false, eroare }. */
-export async function citesteRandurilePachetului(supabase, pachetId) {
-  const { data, error } = await citesteTot(() => supabase
-    .from('executie_tevi').select('*', { count: 'exact' })
-    .eq('pachet_id', pachetId).order('poz_in_pachet').order('id'))
-  return error ? { ok: false, eroare: error.message || String(error) } : { ok: true, data }
+/**
+ * Rândurile pachetului, ÎNTREGI (pe pagini, L23), în ordinea din BD. { ok, data } sau { ok:false, eroare }.
+ * Paginarea pe offset nu e un instantaneu: dacă pachetul se schimbă între pagini (alt utilizator adaugă / mută),
+ * se pot dubla sau pierde rânduri. Atunci lista se declară NESIGURĂ (ok:false), nu „completă”: numărul total trebuie
+ * să fie același pe toate paginile și id-urile unice. Un pachet ≤ 1000 rânduri = o singură cerere (instantaneu).
+ */
+export async function citesteRandurilePachetului(supabase, pachetId, pas = 1000) {
+  const rez = [], idUri = new Set()
+  let total = null
+  for (;;) {
+    const { data, error, count } = await supabase
+      .from('executie_tevi').select('*', { count: 'exact' })
+      .eq('pachet_id', pachetId).order('poz_in_pachet').order('id')
+      .range(rez.length, rez.length + pas - 1)
+    if (error) return { ok: false, eroare: error.message || String(error) }
+    if (count == null) return { ok: false, eroare: 'serverul nu a raportat numărul de rânduri' }
+    if (total == null) total = count
+    else if (count !== total) return { ok: false, eroare: 'pachetul s-a schimbat în timpul citirii' }
+    for (const r of data || []) {
+      if (idUri.has(r.id)) return { ok: false, eroare: 'pachetul s-a schimbat în timpul citirii' }
+      idUri.add(r.id); rez.push(r)
+    }
+    if (rez.length >= total) return rez.length === total ? { ok: true, data: rez } : { ok: false, eroare: 'listă inconsecventă' }
+    if (!data?.length) return { ok: false, eroare: `listă incompletă: ${rez.length} din ${total} rânduri` }
+  }
 }
 
 /**
  * Mesajul după o adăugare reușită (Jak #1300 r2): succes DOAR dacă ordinea e verificată și lista recitită.
  * Rândul e deja scris în toate cazurile: textul nu cere repetarea adăugării, ci reîncărcarea listei.
  */
-export function mesajAdaugare({ tip_rand, poz, laFinal, listaOk }) {
+export function mesajAdaugare({ tip_rand, poz, laFinal, listaOk, necunoscut = false }) {
+  if (necunoscut) return { tip: 'avertisment', text: `Conexiunea s-a întrerupt la adăugarea rândului ${tip_rand}: nu știm dacă s-a salvat. ${listaOk ? 'Am reîncărcat lista: verifică dacă apare la final' : 'Reîncarcă pagina și verifică dacă apare la final'} ÎNAINTE să-l adaugi din nou.` }
   if (!listaOk) return { tip: 'avertisment', text: `Rând ${tip_rand} adăugat (poziția ${poz}), dar lista nu s-a putut reîncărca: reîncarcă pagina ca să-l vezi la locul lui. NU îl adăuga din nou.` }
   if (laFinal === false) return { tip: 'avertisment', text: `Rând ${tip_rand} adăugat pe poziția ${poz}, dar altcineva a adăugat rânduri în același timp în acest pachet: verifică ordinea.` }
   if (laFinal == null) return { tip: 'avertisment', text: `Rând ${tip_rand} adăugat pe poziția ${poz}; nu am putut verifica dacă a ajuns ultimul: verifică ordinea în listă.` }
