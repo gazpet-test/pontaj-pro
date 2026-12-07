@@ -12,7 +12,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
-import { semnaturaCerere, cheiaCererii, stareDupaRaspuns, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
+import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
@@ -289,7 +289,8 @@ export default function QrUtilajPage() {
     if (eRezervor) {
       const sem = semnaturaCerere({ activeId: utilaj.id, siteId: siteSelectat, litri: parseFloat(cantitate),
         ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null })
-      try { const c = cheiaCererii(cereriRef.current.get(utilaj.id) || null, sem); cereriRef.current.set(utilaj.id, c.stare); cerere = c.cheie }
+      // r4: cheia + „în zbor” se înregistrează ÎNAINTEA primului await (o revenire pe utilaj cât cererea e pe drum folosește aceeași cheie)
+      try { const c = cheiaCererii(cereriRef.current.get(utilaj.id) || null, sem); cereriRef.current.set(utilaj.id, incepeTrimiterea(c.stare)); cerere = c.cheie }
       catch { setEroareRezervor({ text: 'Telefonul nu poate trimite din rezervor (browser prea vechi). Actualizează browserul sau anunță biroul.', necunoscut: false }); return }
       setEroareRezervor(null)
     }
@@ -321,22 +322,26 @@ export default function QrUtilajPage() {
         })
       } catch (e) {
         // rețea: necunoscut — starea cheii (pe utilajul trimis) se marchează chiar dacă pagina e acum pe alt QR
-        if (eRezervor) cereriRef.current.set(idTrimis, stareDupaRaspuns(cereriRef.current.get(idTrimis) || null, 'necunoscut'))
-        if (gen !== generatieRef.current) return
-        if (eRezervor) { setEroareRezervor({ text: MESAJ_NECUNOSCUT, necunoscut: true }); return }
-        throw e
+        if (!eRezervor) throw e
+        raspuns = { status: undefined, corp: null, eroareRetea: true }
       }
-      const fel = eRezervor ? clasificaRaspuns({ status: raspuns.status, corp: raspuns.corp }) : null
-      if (eRezervor) {   // starea cheii utilajului trimis, indiferent pe ce QR e pagina acum (r3)
-        const st = stareDupaRaspuns(cereriRef.current.get(idTrimis) || null, fel, raspuns.corp?.cod)
-        if (st) cereriRef.current.set(idTrimis, st); else cereriRef.current.delete(idTrimis)
+      const fel = eRezervor ? clasificaRaspuns({ status: raspuns.status, corp: raspuns.corp, eroareRetea: raspuns.eroareRetea }) : null
+      let stDupa = null
+      if (eRezervor) {   // starea cheii utilajului TRIMIS, indiferent pe ce QR e pagina acum (r3 / r4)
+        const st = terminaTrimiterea(cereriRef.current.get(idTrimis) || null, cerere, fel, raspuns.corp?.cod, raspuns.corp)
+        if (st) cereriRef.current.set(idTrimis, st)
+        stDupa = st
       }
       if (gen !== generatieRef.current) return   // alt utilaj între timp: rezultatul nu mai privește pagina
       if (eRezervor) {
+        // r4: răspuns pentru o cheie deja înlocuită (încheiată mai demult) — rezultatul ei a fost deja tratat; nu atinge formularul
+        if (!stDupa || stDupa.cheie !== cerere) return
+        // cheia e deja salvată (un alt răspuns al ei a venit cu succes): arată succesul, nu „trimite din nou”
+        if (fel !== 'ok' && stDupa.incheiata && stDupa.rezultat) { setResult(stDupa.rezultat); setStep('success'); return }
         if (fel === 'ok') { setResult(raspuns.corp); setStep('success'); return }
         // refuz sigur (4xx): mesajul serverului, rămâi în formular (poți alege altă sursă); necunoscut: aceeași cheie, „apasă din nou”
         if (fel === 'refuz') setEroareRezervor({ text: raspuns.corp?.error || 'Alimentarea a fost refuzată. Contactează biroul.', necunoscut: false })
-        else setEroareRezervor({ text: raspuns.corp?.error || MESAJ_NECUNOSCUT, necunoscut: true })
+        else setEroareRezervor({ text: raspuns.eroareRetea ? MESAJ_NECUNOSCUT : (raspuns.corp?.error || MESAJ_NECUNOSCUT), necunoscut: true })
         return
       }
       const res = raspuns.corp

@@ -18,31 +18,41 @@ export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto }) {
 }
 
 /**
- * Cheia pentru trimiterea curentă. stare = { cheie, semnatura, nesigur } | null (ținută pe utilaj, într-un useRef).
- * Aceeași semnătură = aceeași cheie (retrimitere); altă semnătură sau nicio stare = cheie nouă. Întoarce { cheie, stare }.
- * r3 (Jakarinos r2): cât timp ultima trimitere are rezultat NECUNOSCUT (nesigur = true), ORICE trimitere nouă pentru același utilaj
- * refolosește cheia ei, chiar cu alte date (ex. poza pierdută la schimbarea QR-ului): dacă prima s-a salvat, serverul răspunde „deja” (aceleași
- * date) sau CERERE_ALTA (alte date) — nicio a doua alimentare; dacă nu s-a salvat, se salvează noua trimitere sub cheia veche.
+ * Starea cheii unui utilaj (ținută pe utilaj, într-un useRef) — r4 (Jakarinos r3):
+ *   { cheie, semnatura, inZbor, nesigur, incheiata, rezultat }
+ *   inZbor   = câte trimiteri cu această cheie așteaptă încă răspuns;
+ *   nesigur  = ultimul răspuns a fost necunoscut (rețea / 5xx / ilizibil);
+ *   incheiata = cheia e salvată pe server (succes sau CERERE_ALTA); rezultat = răspunsul de succes, pentru afișare.
+ * Cheia se schimbă DOAR când nu mai poate exista nimic nesigur sub ea: nicio trimitere în zbor, niciun răspuns necunoscut. Altfel ORICE
+ * trimitere nouă a utilajului (chiar cu alte date) folosește aceeași cheie: serverul răspunde „deja” / CERERE_ALTA sau salvează una singură.
  */
 export function cheiaCererii(stare, semnatura, gen = uuidNou) {
-  if (stare?.cheie && stare.nesigur) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
-  if (stare && stare.semnatura === semnatura && stare.cheie) return { cheie: stare.cheie, stare }
+  if (stare?.cheie && !stare.incheiata && (stare.nesigur || stare.inZbor > 0)) return { cheie: stare.cheie, stare: { ...stare, semnatura } }
+  if (stare?.cheie && !stare.incheiata && stare.semnatura === semnatura) return { cheie: stare.cheie, stare }
   const cheie = gen()
-  return { cheie, stare: { cheie, semnatura, nesigur: false } }
+  return { cheie, stare: { cheie, semnatura, inZbor: 0, nesigur: false, incheiata: false, rezultat: null } }
+}
+
+/** Înainte de trimitere (înaintea primului await): trimiterea în zbor ține cheia (L04 / L05). */
+export function incepeTrimiterea(stare) {
+  return { ...stare, inZbor: (stare.inZbor || 0) + 1 }
 }
 
 /**
- * Starea cheii după răspuns. fel = clasificaRaspuns(...); codRpc = codul refuzului RPC-ului (corp.cod), dacă există.
- * null = cheia s-a încheiat (succes, sau CERERE_ALTA: cheia e deja salvată cu alte date); { nesigur: true } = necunoscut;
- * refuz cu cod de la RPC (nimic scris pentru cheie: RPC-ul verifică întâi cheia) = cheia rămâne pentru aceleași date, dar nu mai e nesigură;
- * refuz FĂRĂ cod (PIN, limită, poză, pagina veche — înainte de RPC) nu dovedește nimic despre o trimitere nesigură anterioară: starea rămâne.
+ * După răspunsul trimiterii cu cheiaTrimisa. fel = clasificaRaspuns(...); codRpc = corp.cod (refuz al RPC-ului), corp = răspunsul.
+ * Răspunsul pentru altă cheie decât cea curentă (o cheie deja înlocuită — posibil doar după încheiere) nu schimbă nimic.
+ * succes → încheiată (cu rezultatul); CERERE_ALTA → încheiată (salvată cu alte date); necunoscut → nesigur. Orice alt refuz NU ridică
+ * „nesigur”: o trimitere anterioară cu rezultat necunoscut poate fi încă pe drum spre server (prudent: cheia rămâne până la succes /
+ * CERERE_ALTA; costul = aceeași cheie și pentru date schimbate, pe care serverul le tratează corect).
  */
-export function stareDupaRaspuns(stare, fel, codRpc) {
-  if (fel === 'ok') return null
-  if (fel === 'necunoscut') return stare ? { ...stare, nesigur: true } : stare
-  if (codRpc === 'CERERE_ALTA') return null
-  if (codRpc) return stare ? { ...stare, nesigur: false } : stare
-  return stare
+export function terminaTrimiterea(stare, cheiaTrimisa, fel, codRpc, corp) {
+  if (!stare || stare.cheie !== cheiaTrimisa) return stare
+  const s = { ...stare, inZbor: Math.max(0, (stare.inZbor || 0) - 1) }
+  if (stare.incheiata) return s
+  if (fel === 'ok') return { ...s, incheiata: true, nesigur: false, rezultat: corp }
+  if (fel === 'necunoscut') return { ...s, nesigur: true }
+  if (codRpc === 'CERERE_ALTA') return { ...s, incheiata: true, nesigur: false, rezultat: null }
+  return s
 }
 
 /**

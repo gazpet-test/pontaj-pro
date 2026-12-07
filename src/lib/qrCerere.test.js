@@ -1,6 +1,6 @@
 // Pagina QR „Rezervor șantier”: cheia cererii (o dată pe intenție), citirea răspunsului (necunoscut ≠ refuz), butonul pe șantier.
 import { describe, it, expect } from 'vitest'
-import { uuidNou, semnaturaCerere, cheiaCererii, stareDupaRaspuns, clasificaRaspuns, butonRezervor } from './qrCerere.js'
+import { uuidNou, semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, clasificaRaspuns, butonRezervor } from './qrCerere.js'
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -37,26 +37,50 @@ describe('cheia după un rezultat necunoscut (r3)', () => {
   let n = 100
   const gen = () => `n${++n}`
   const sem = litri => semnaturaCerere({ activeId: 101, siteId: 4, litri, ore: 1100, km: null, foto: null })
+  const trimite = (stare, s) => { const c = cheiaCererii(stare, s, gen); return { cheie: c.cheie, stare: incepeTrimiterea(c.stare) } }
   it('necunoscut → orice trimitere nouă pentru utilaj (chiar cu alte date) folosește aceeași cheie', () => {
-    const a = cheiaCererii(null, sem(100), gen)
-    const st = stareDupaRaspuns(a.stare, 'necunoscut')
+    const a = trimite(null, sem(100))
+    const st = terminaTrimiterea(a.stare, a.cheie, 'necunoscut')
     expect(st.nesigur).toBe(true)
     expect(cheiaCererii(st, sem(90), gen).cheie).toBe(a.cheie)
   })
-  it('succes → cheia se încheie (null); CERERE_ALTA → se încheie; refuz al RPC-ului → nu mai e nesigură (alte date = cheie nouă)', () => {
-    const a = cheiaCererii(null, sem(100), gen)
-    const st = stareDupaRaspuns(a.stare, 'necunoscut')
-    expect(stareDupaRaspuns(st, 'ok')).toBe(null)
-    expect(stareDupaRaspuns(st, 'refuz', 'CERERE_ALTA')).toBe(null)
-    const dupaStoc = stareDupaRaspuns(st, 'refuz', 'STOC_INSUFICIENT')
-    expect(dupaStoc.nesigur).toBe(false)
-    expect(cheiaCererii(dupaStoc, sem(100), gen).cheie).toBe(a.cheie)
-    expect(cheiaCererii(dupaStoc, sem(40), gen).cheie).not.toBe(a.cheie)
+  it('r4: cererea ÎN ZBOR ține cheia — revenirea cu alte date, înaintea oricărui răspuns, folosește aceeași cheie', () => {
+    const a = trimite(null, sem(100))
+    expect(a.stare.inZbor).toBe(1)
+    const b = trimite(a.stare, sem(90))
+    expect(b.cheie).toBe(a.cheie)
+    expect(b.stare.inZbor).toBe(2)
   })
-  it('refuz FĂRĂ cod (PIN, limită, pagina veche — înaintea RPC-ului) nu dovedește nimic: rămâne nesigură', () => {
-    const a = cheiaCererii(null, sem(100), gen)
-    const st = stareDupaRaspuns(a.stare, 'necunoscut')
-    expect(stareDupaRaspuns(st, 'refuz', undefined).nesigur).toBe(true)
+  it('r4: succes întârziat cu o retrimitere încă în zbor, apoi 500 la retrimitere → cheia rămâne încheiată (succesul), nu se pierde', () => {
+    const a = trimite(null, sem(100))
+    const b = trimite(a.stare, sem(100))                       // retrimiterea, aceeași cheie
+    const dupaSucces = terminaTrimiterea(b.stare, a.cheie, 'ok', undefined, { success: true, alimentare_id: 5 })
+    expect(dupaSucces.incheiata).toBe(true)
+    const dupa500 = terminaTrimiterea(dupaSucces, a.cheie, 'necunoscut')
+    expect(dupa500.incheiata).toBe(true)
+    expect(dupa500.rezultat).toEqual({ success: true, alimentare_id: 5 })
+    expect(dupa500.inZbor).toBe(0)
+    // o intenție NOUĂ după succes = cheie nouă
+    expect(cheiaCererii(dupa500, sem(100), gen).cheie).not.toBe(a.cheie)
+  })
+  it('CERERE_ALTA → încheiată; un refuz (cu sau fără cod) după un necunoscut NU ridică „nesigur”', () => {
+    const a = trimite(null, sem(100))
+    const st = terminaTrimiterea(a.stare, a.cheie, 'necunoscut')
+    expect(terminaTrimiterea(st, a.cheie, 'refuz', 'CERERE_ALTA').incheiata).toBe(true)
+    const b = trimite(st, sem(40))
+    expect(b.cheie).toBe(a.cheie)
+    const dupaStoc = terminaTrimiterea(b.stare, a.cheie, 'refuz', 'STOC_INSUFICIENT')
+    expect(dupaStoc.nesigur).toBe(true)
+    expect(cheiaCererii(dupaStoc, sem(30), gen).cheie).toBe(a.cheie)
+    expect(terminaTrimiterea(dupaStoc, a.cheie, 'refuz', undefined).nesigur).toBe(true)
+  })
+  it('fără nimic nesigur: aceleași date = aceeași cheie, alte date = cheie nouă; răspunsul unei chei înlocuite nu schimbă starea', () => {
+    const a = trimite(null, sem(100))
+    const st = terminaTrimiterea(a.stare, a.cheie, 'refuz', 'STOC_INSUFICIENT')
+    expect(cheiaCererii(st, sem(100), gen).cheie).toBe(a.cheie)
+    const nou = cheiaCererii(st, sem(40), gen)
+    expect(nou.cheie).not.toBe(a.cheie)
+    expect(terminaTrimiterea(nou.stare, a.cheie, 'necunoscut')).toBe(nou.stare)
   })
 })
 
