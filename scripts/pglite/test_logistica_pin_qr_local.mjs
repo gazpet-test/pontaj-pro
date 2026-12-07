@@ -445,6 +445,13 @@ console.log('2. comportamentul: matricea, coloanele, validarea, CAS, reluarea, d
   ok(f4.code === '42501' && (await pinuri(b))[2] === '111111|true|false', `marcajul NU rămâne după RPC: UPDATE direct în aceeași cerere = 42501 (${f4.code})`)
   const m = await ca(b, 'PINE', "SELECT current_setting('gazpet.pin_qr_scriere', true) AS m", [], { inainte: " SELECT public.fn_pin_qr_scrie(3, 'dezactiveaza', NULL, '999999', true);" })
   ok(m.rows && (m.rows[0].m ?? '') === '' && (await pinuri(b))[3] === '999999|false|true', `după RPC (comis), în aceeași tranzacție, marcajul e gol ('${m.rows?.[0]?.m}')`)
+  // 2i'. expresia din scriptul de concurență (scrie_sql) întoarce BOOLEAN (psql tipărește t / f, cum așteaptă scriptul), nu textul „true” / „false”
+  {
+    const tpl = citeste(F_CONC).match(/^scrie_sql\(\) \{ printf "([^"]+)"/m)?.[1]
+    const umple = (t, a) => { let k = 0; return t.replace(/%s/g, () => String(a[k++])) }
+    const r = tpl ? await ca(b, 'PINA', `SELECT pg_typeof(x.rez)::text AS tip, x.rez FROM (${umple(tpl, [fp.rows[0].id, 'seteaza', "'979797'", 'NULL', 'false'])}) x`, [], { proba: true }) : {}
+    ok(r.rows?.[0]?.tip === 'boolean' && r.rows[0].rez === true, `concurența: scrie_sql întoarce boolean (${r.rows?.[0]?.tip ?? r.code + ' ' + r.message})`)
+  }
   // 2j. dreptul retras = refuz imediat
   await b.exec(`DELETE FROM public.user_module_access WHERE profile_id = '${U.PINE}' AND module = 'pin_qr_soferi'`)
   ok((await ca(b, 'PINE', LISTA, [], { proba: true })).code === '42501' && (await ca(b, 'PINE', SCRIE, [3, 'activeaza', null, '999999', false], { proba: true })).code === '42501',
@@ -523,6 +530,8 @@ console.log('4. refuzurile migrării / revenirii (nimic schimbat); aplicare → 
   for (const [desc, pune, scoate] of [
     ['o funcție cu marcajul în configurație', "CREATE FUNCTION public.alta_cu_marcaj() RETURNS int LANGUAGE sql SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie' AS $f$ SELECT 1 $f$", 'DROP FUNCTION public.alta_cu_marcaj()'],
     ['o funcție (altă schemă) care numește marcajul', "CREATE SCHEMA altsch; CREATE FUNCTION altsch.f() RETURNS text LANGUAGE sql AS $f$ SELECT current_setting('gazpet.pin_qr_scriere', true) $f$", 'DROP SCHEMA altsch CASCADE'],
+    ['o funcție cu corp SQL standard (RETURN …, prosqlbody)', "CREATE FUNCTION public.citeste_marcaj() RETURNS text LANGUAGE sql RETURN current_setting('gazpet.pin_qr_scriere', true)", 'DROP FUNCTION public.citeste_marcaj()'],
+    ['o funcție BEGIN ATOMIC', "CREATE FUNCTION public.citeste_marcaj2() RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT current_setting('gazpet.pin_qr_scriere', true); END", 'DROP FUNCTION public.citeste_marcaj2()'],
     ['o setare persistentă pe rolul authenticated', "ALTER ROLE authenticated SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie'", 'ALTER ROLE authenticated RESET gazpet.pin_qr_scriere'],
   ]) {
     await b.exec(pune)
@@ -649,9 +658,15 @@ await mutant('revenirea cu triggerele numărate (forma din runda 1)', [[intre(RE
     await b.exec("DELETE FROM public.user_module_access WHERE module = 'pin_qr_soferi'; ALTER TABLE public.employees DISABLE TRIGGER trg_employees_zz_pii_write_personal")
     return (await revino(b, rev)).ok
   }, { tinta: 'rev' })
-await mutant('migrarea fără exclusivitatea marcajului în $stare$', [["  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ILIKE '%pin\\_qr\\_scriere%' OR array_to_string(p.proconfig, ' ') ILIKE '%pin\\_qr\\_scriere%')\n     OR EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\\_qr\\_scriere%') THEN\n    RAISE EXCEPTION '20270210a: marcajul",
+await mutant('migrarea fără exclusivitatea marcajului în $stare$', [["  IF EXISTS (SELECT 1 FROM pg_proc p WHERE coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%pin\\_qr\\_scriere%'\n                                         OR array_to_string(p.proconfig, ' ') ILIKE '%pin\\_qr\\_scriere%')\n     OR EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\\_qr\\_scriere%') THEN\n    RAISE EXCEPTION '20270210a: marcajul",
   "  IF false THEN\n    RAISE EXCEPTION '20270210a: marcajul"]],
   async () => false, { inainte: "ALTER ROLE authenticated SET gazpet.pin_qr_scriere = 'fn_pin_qr_scrie'", refuzCorect: /marcajul gazpet\.pin_qr_scriere e deja folosit/ })
+await mutant('exclusivitatea marcajului doar pe prosrc (fără corpul SQL standard)', [["  IF EXISTS (SELECT 1 FROM pg_proc p WHERE coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%pin\\_qr\\_scriere%'\n",
+  "  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ILIKE '%pin\\_qr\\_scriere%'\n"],
+  ["       WHERE coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%pin\\_qr\\_scriere%')", "       WHERE p.prosrc ILIKE '%pin\\_qr\\_scriere%')"]],
+  // migrarea mutată se aplică deși o funcție citește marcajul (cea corectă refuză: secțiunea 4)
+  async b => (await b.query("SELECT count(*)::int AS n FROM pg_proc WHERE proname = 'fn_pin_qr_scrie'")).rows[0].n === 1,
+  { inainte: "CREATE FUNCTION public.citeste_marcaj() RETURNS text LANGUAGE sql RETURN current_setting('gazpet.pin_qr_scriere', true)", refuzCorect: /marcajul gazpet\.pin_qr_scriere e deja folosit/ })
 await mutant('revenirea fără verificarea detaliului (corp schimbat acceptat)', [["    IF v_rau IS NOT NULL THEN\n      RAISE EXCEPTION '20270210a revenire: starea nu e cea lasata", "    IF false THEN\n      RAISE EXCEPTION '20270210a revenire: starea nu e cea lasata"]],
   async (b, rev) => {
     await b.exec("DELETE FROM public.user_module_access WHERE module = 'pin_qr_soferi'; GRANT EXECUTE ON FUNCTION public.fn_pin_qr_drept(boolean) TO authenticated")

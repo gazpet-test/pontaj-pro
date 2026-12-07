@@ -104,7 +104,7 @@ q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "$1"; }
 U_OWNER=00000000-0000-0000-0000-000000000002; U_PE1=00000000-0000-0000-0000-000000000010; U_PE2=00000000-0000-0000-0000-000000000011
 ca() { printf "SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '%s', true); SELECT set_config('request.jwt.claims', '{\"sub\": \"%s\", \"role\": \"authenticated\"}', true);" "$1" "$1"; }
 # scrierea prin RPC: <angajat> <actiune> <pin|NULL> <pin_citit|NULL> <activ_citit> → rezultatul „schimbat” (t / f)
-scrie_sql() { printf "SELECT (public.fn_pin_qr_scrie(%s, '%s', %s, %s, %s) ->> 'schimbat') AS rez" "$1" "$2" "$3" "$4" "$5"; }
+scrie_sql() { printf "SELECT (public.fn_pin_qr_scrie(%s, '%s', %s, %s, %s) ->> 'schimbat')::boolean AS rez" "$1" "$2" "$3" "$4" "$5"; }   # boolean: psql tipărește t / f
 pin() { q "SELECT coalesce(qr_pin, '-') || '|' || qr_pin_active FROM public.employees WHERE id = $1"; }
 STARE_MIG="SELECT (SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\_pin\_qr\_%') || '|' || (to_regclass('public.employees_qr_pin_activ_uq') IS NOT NULL)::int || '|' || (SELECT count(*) FROM public.app_modules WHERE key = 'pin_qr_soferi') || '|' || (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.fn_employees_pii_write_guard()'::regprocedure)"
 GARDA_VECHE=8c75a84f69b4386a6690b54d596f84b4

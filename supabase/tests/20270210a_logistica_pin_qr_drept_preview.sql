@@ -37,7 +37,8 @@ SELECT md5(replace(p.prosrc, chr(13), '')) = '8c75a84f69b4386a6690b54d596f84b4' 
                            = ARRAY['adresa', 'cnp', 'data_nasterii', 'email', 'iban', 'observatii_hr', 'qr_pin', 'qr_pin_active', 'qr_pin_creat_la', 'telefon']
                        AND cardinality(t.tgattr::int2[]) = 10)
                    OR (t.tgname = 'trg_employees_zz_pii_write' AND t.tgtype = 23 AND t.tgnargs = 0 AND cardinality(t.tgattr::int2[]) = 0))) = 2 AS triggere_egale,
-       NOT EXISTS (SELECT 1 FROM pg_proc x WHERE x.prosrc ILIKE '%pin\_qr\_scriere%' OR array_to_string(x.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
+       NOT EXISTS (SELECT 1 FROM pg_proc x WHERE coalesce(x.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(x.oid), '') ILIKE '%pin\_qr\_scriere%'
+                                             OR array_to_string(x.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
          AND NOT EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\_qr\_scriere%') AS marcaj_nefolosit
   FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_employees_pii_write_guard()');
 

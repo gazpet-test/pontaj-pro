@@ -162,8 +162,10 @@ BEGIN
   END IF;
   -- <<< TRIGGERE GARDA 20261117a
   -- marcajul de proveniență gazpet.pin_qr_scriere: înainte de migrare NIMIC nu îl pune sau citește (nicio funcție din nicio schemă, prin corp sau
-  -- configurație; nicio setare persistentă de rol / bază) — după migrare, $post$ cere EXACT RPC-ul (configurația) și garda (citirea)
-  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ILIKE '%pin\_qr\_scriere%' OR array_to_string(p.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
+  -- configurație; corpul = prosrc + corpul SQL standard deparsat (RETURN … / BEGIN ATOMIC, din prosqlbody, ca poarta 0e); nicio setare persistentă de
+  -- rol / bază) — după migrare, postcondițiile cer EXACT RPC-ul (configurația) și garda (citirea)
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%pin\_qr\_scriere%'
+                                         OR array_to_string(p.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
      OR EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE c ILIKE '%pin\_qr\_scriere%') THEN
     RAISE EXCEPTION '20270210a: marcajul gazpet.pin_qr_scriere e deja folosit (functie / setare de rol); nimic schimbat';
   END IF;
@@ -367,7 +369,8 @@ BEGIN
   -- <<< TRIGGERE GARDA 20261117a
   -- marcajul de proveniență: EXACT RPC-ul de scriere îl pune (configurația lui) și EXACT garda îl citește (corpul); nicio altă funcție, din nicio schemă,
   -- și nicio setare persistentă de rol / bază (altfel o sesiune ar avea marcajul fără RPC)
-  IF (SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE p.prosrc ILIKE '%pin\_qr\_scriere%')
+  IF (SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text) FROM pg_proc p
+       WHERE coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%pin\_qr\_scriere%')
        IS DISTINCT FROM ARRAY['fn_employees_pii_write_guard()']
      OR (SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE array_to_string(p.proconfig, ' ') ILIKE '%pin\_qr\_scriere%')
        IS DISTINCT FROM ARRAY['fn_pin_qr_scrie(bigint,text,text,text,boolean)']
