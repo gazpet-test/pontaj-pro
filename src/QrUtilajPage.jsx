@@ -118,8 +118,9 @@ export default function QrUtilajPage() {
   const [pin, setPin] = useState('')
   const [sursa, setSursa] = useState(null)
   const [cantitate, setCantitate] = useState('')
-  // „Rezervor șantier”: cheia cererii (o dată pe intenție, refolosită la retrimitere) și mesajul din formular (refuz / necunoscut)
-  const cerereRef = useRef(null)
+  // „Rezervor șantier”: cheia cererii (o dată pe intenție, refolosită la retrimitere) — PE UTILAJ (r2): plecarea pe alt QR nu pierde cheia
+  // unei trimiteri cu rezultat necunoscut; revenirea cu aceleași date o refolosește (serverul răspunde „deja”). Plus mesajul din formular.
+  const cereriRef = useRef(new Map())   // utilaj.id → { cheie, semnatura }
   const [eroareRezervor, setEroareRezervor] = useState(null)   // { text, necunoscut }
   // L24: rezultatul unei trimiteri se aplică doar dacă pagina e tot pe același utilaj (alt QR fără demontare = generație nouă)
   const generatieRef = useRef(0)
@@ -181,7 +182,11 @@ export default function QrUtilajPage() {
     let cancelled = false
     // Alt QR (/q/:id) fără demontarea paginii: citirile de bord ale activului anterior nu se păstrează (L24)
     setKmBord(''); setOreBord(''); setKmInvalid(false); setOreInvalid(false); setAratLipsaBord(false)
-    generatieRef.current += 1; cerereRef.current = null; setEroareRezervor(null)
+    // r2 (L24): formularul utilajului vechi nu mai e folosibil cât se încarcă noul QR (nicio trimitere pentru A cu pagina pe B)
+    generatieRef.current += 1; setEroareRezervor(null)
+    setStep('loading'); setUtilaj(null); setResult(null); setSursa(null); setCantitate('')
+    setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
+    setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null); setBonuriSite([])
     async function load() {
       try {
         const res = await fetchUtilajInfo(id)
@@ -262,6 +267,8 @@ export default function QrUtilajPage() {
 
   async function doSubmit() {
     if (submitting) return
+    // L24 (r2): trimiterea doar pentru utilajul încărcat din QR-ul curent (nu pentru cel de dinainte, cât se încarcă noul QR)
+    if (!utilaj || String(utilaj.id) !== String(id)) return
     // Garda e aici, nu doar pe buton: nicio alimentare fără citirea de la bord. La trimitere se
     // recitește și starea curentă a câmpurilor (badInput), nu doar ultima valoare din state.
     const invalidLive = (ref, dinState) => (ref.current?.validity ? ref.current.validity.badInput === true : dinState)
@@ -282,7 +289,7 @@ export default function QrUtilajPage() {
     if (eRezervor) {
       const sem = semnaturaCerere({ activeId: utilaj.id, siteId: siteSelectat, litri: parseFloat(cantitate),
         ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null })
-      try { const c = cheiaCererii(cerereRef.current, sem); cerereRef.current = c.stare; cerere = c.cheie }
+      try { const c = cheiaCererii(cereriRef.current.get(utilaj.id) || null, sem); cereriRef.current.set(utilaj.id, c.stare); cerere = c.cheie }
       catch { setEroareRezervor({ text: 'Telefonul nu poate trimite din rezervor (browser prea vechi). Actualizează browserul sau anunță biroul.', necunoscut: false }); return }
       setEroareRezervor(null)
     }
@@ -319,7 +326,7 @@ export default function QrUtilajPage() {
       if (gen !== generatieRef.current) return   // alt utilaj între timp: rezultatul nu mai privește pagina
       if (eRezervor) {
         const fel = clasificaRaspuns({ status: raspuns.status, corp: raspuns.corp })
-        if (fel === 'ok') { cerereRef.current = null; setResult(raspuns.corp); setStep('success'); return }
+        if (fel === 'ok') { cereriRef.current.delete(utilaj.id); setResult(raspuns.corp); setStep('success'); return }
         // refuz sigur (4xx): mesajul serverului, rămâi în formular (poți alege altă sursă); necunoscut: aceeași cheie, „apasă din nou”
         if (fel === 'refuz') setEroareRezervor({ text: raspuns.corp?.error || 'Alimentarea a fost refuzată. Contactează biroul.', necunoscut: false })
         else setEroareRezervor({ text: raspuns.corp?.error || MESAJ_NECUNOSCUT, necunoscut: true })
@@ -1166,7 +1173,7 @@ export default function QrUtilajPage() {
           </div>
           <button onClick={() => {
             setPin(''); setSursa(null); setCantitate(''); setResult(null)
-            cerereRef.current = null; setEroareRezervor(null)
+            setEroareRezervor(null)   // cheia utilajului s-a șters la succes; alte chei (alt utilaj, necunoscut) rămân
             setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
             setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null)
             setBonuriSite([]); setOreBord(''); setKmBord(''); setAratLipsaBord(false)

@@ -1,7 +1,7 @@
 // Regula importului fișei gestionarului: utilajele deja alimentate prin QR din același rezervor, în aceeași zi, nu se mai importă.
 // Așteptările sunt scrise de mână (L25); paritatea cu trigger-ul fn_alimentari_auto_rezervor e pe un tabel de cazuri.
 import { describe, it, expect } from 'vitest'
-import { cheieStatie, rezervoarePentruStatie, separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, mesajImportFisa } from './importFisaQr.js'
+import { cheieStatie, rezervoarePentruStatie, separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './importFisaQr.js'
 import { paginareKeyset } from '../hrDeciziiUtil.js'
 
 const REZ = [
@@ -57,6 +57,14 @@ describe('separaDejaPrinQr', () => {
     const { dejaQr } = separaDejaPrinQr([rand(101, '2026-12-07', 'Gazpet - Oscar 1 LOT1')], REZ, [{ active_id: 101, data_alimentare: '2026-12-07T00:00:00', rezervor_id: 1 }])
     expect(dejaQr).toHaveLength(1)
   })
+  it('stație potrivită cu mai multe rezervoare (trigger-ul ar alege unul oarecare) → „ambigue”: nu se importă, nu se ghicește', () => {
+    const rez = [{ id: 7, nume: 'Oscar X', activ: true }, { id: 8, nume: 'OSCAR X', activ: true }]
+    const r = [rand(101, '2026-12-07', 'oscar x'), rand(102, '2026-12-07', 'OSCAR X')]
+    const s = separaDejaPrinQr(r, rez, [{ active_id: 101, data_alimentare: '2026-12-07', rezervor_id: 8 }])
+    expect(s.ambigue).toEqual(r)
+    expect(s.dejaQr).toEqual([])
+    expect(s.deImportat).toEqual([])
+  })
   it('fără QR → totul se importă; QR fără rezervor (ignorat)', () => {
     const r = [rand(101, '2026-12-07', 'Gazpet - Oscar 1 LOT1')]
     expect(separaDejaPrinQr(r, REZ, []).deImportat).toEqual(r)
@@ -73,6 +81,12 @@ describe('mesajImportFisa', () => {
   it('nimic importat: motivele spuse (duplicate și / sau QR)', () => {
     expect(mesajImportFisa({ inserate: 0, cuSantier: 0, sarite: [r(1), r(2)] }).text).toBe('Nimic de importat: 2 rânduri există deja')
     expect(mesajImportFisa({ inserate: 0, cuSantier: 0, dejaQr: [r(1)] }).text).toBe('Nimic de importat: 1 rânduri deja trimise prin QR din rezervor (2026-12-07 · UT1 · 11 L)')
+  })
+  it('stațiile ambigue apar separat, ca avertisment', () => {
+    const m = mesajImportFisa({ inserate: 1, cuSantier: 1, ambigue: [r(4)] })
+    expect(m.tip).toBe('warn')
+    expect(m.text).toBe('✓ Import reușit: 1 alimentări cu șantier asociat · 1 rânduri NEimportate: stația se potrivește cu mai multe rezervoare cu același nume — corectați numele rezervoarelor (2026-12-07 · UT4 · 14 L)')
+    expect(mesajImportFisa({ inserate: 0, cuSantier: 0, ambigue: [r(4)] }).tip).toBe('warn')
   })
   it('peste 5 → „… +N”; fără șantier numărat separat', () => {
     const t = mesajImportFisa({ inserate: 4, cuSantier: 1, dejaQr: [1, 2, 3, 4, 5, 6, 7].map(r) }).text
@@ -122,6 +136,14 @@ describe('perimetruCitireQr + citesteQrRezervor', () => {
   it('eroarea de citire se aruncă (importul se oprește, nu se face orbește)', async () => {
     const c = clientFals([], { eroare: { message: 'conexiune' } })
     await expect(citesteQrRezervor(c, { deLa: '2026-12-01', panaLa: '2026-12-09', activeIds: [101] }, paginareKeyset)).rejects.toBeTruthy()
+  })
+  it('citesteRezervoare: toate paginile (peste plafonul de 1000), eroarea se aruncă', async () => {
+    const rez = Array.from({ length: 1203 }, (_, i) => ({ id: i + 1, nume: `R${i + 1}`, activ: true }))
+    const c = clientFals(rez)
+    const r = await citesteRezervoare(c, paginareKeyset)
+    expect(r).toHaveLength(1203)
+    expect(r[1202]).toEqual({ id: 1203, nume: 'R1203', activ: true })
+    await expect(citesteRezervoare(clientFals([], { eroare: { message: 'x' } }), paginareKeyset)).rejects.toBeTruthy()
   })
   it('fără perimetru → nicio cerere', async () => {
     const c = clientFals([])

@@ -40,7 +40,11 @@ async function monteaza(raspunsuri = []) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   j.window.confirm = () => true
   let i = 0
+  // utilajul 102: răspunsul lui qr-utilaj-info se eliberează din test (încărcarea „în zbor” la schimbarea QR-ului)
+  let elibereaza102 = null
+  const info102 = { ...INFO, utilaj: { ...INFO.utilaj, id: 102, cod_intern: 'UT_T_102' } }
   globalThis.fetch = vi.fn(async (url, opt) => {
+    if (String(url).includes('/qr-utilaj-info?id=102')) return new Promise(res => { elibereaza102 = () => res({ status: 200, json: async () => info102 }) })
     if (String(url).includes('/qr-utilaj-info')) return { status: 200, json: async () => INFO }
     if (String(url).includes('/qr-alimentare-submit')) {
       trimiteri.push(JSON.parse(opt.body))
@@ -48,16 +52,20 @@ async function monteaza(raspunsuri = []) {
       if (r === 'retea') throw new TypeError('Failed to fetch')
       return { status: r.status, json: async () => r.corp }
     }
+    if (String(url).includes('/qr-bon-comun-lookup?cod=')) return { status: 200, json: async () => ({ bon: { id: 77, cod_bon: '4321', qr_sursa: 'benzinarie', total_litri: 500, litri_ramasi: 400, nr_utilaje: 1 } }) }
     if (String(url).includes('/qr-bon-comun-lookup')) return { status: 200, json: async () => ({ bonuri: [] }) }
     throw new Error('fetch neașteptat ' + url)
   })
-  const { MemoryRouter, Routes, Route } = await import('react-router-dom')
+  const { MemoryRouter, Routes, Route, useNavigate } = await import('react-router-dom')
   const { default: QrUtilajPage } = await import('./QrUtilajPage.jsx')
   const { createRoot } = await import('react-dom/client')
   const act = React.act || (await import('react-dom/test-utils')).act
   const root = createRoot(j.window.document.getElementById('r'))
+  // alt QR scanat fără demontarea paginii (aceeași rută /q/:id, alt id)
+  const nav = { du: null }
+  function Navigator() { nav.du = useNavigate(); return null }
   await act(async () => {
-    root.render(<MemoryRouter initialEntries={['/q/101']}><Routes><Route path="/q/:id" element={<QrUtilajPage />} /></Routes></MemoryRouter>)
+    root.render(<MemoryRouter initialEntries={['/q/101']}><Routes><Route path="/q/:id" element={<><Navigator /><QrUtilajPage /></>} /></Routes></MemoryRouter>)
   })
   const asteapta = async () => { await act(async () => { for (let k = 0; k < 40; k++) await Promise.resolve() }) }
   await asteapta()
@@ -72,7 +80,9 @@ async function monteaza(raspunsuri = []) {
     await asteapta()
   }
   const text = () => d.body.textContent
-  return { d, buton, apasa, scrie, text }
+  const mergiLa = async cale => { await act(async () => { nav.du(cale) }); await asteapta() }
+  const incarca102 = async () => { await act(async () => { elibereaza102?.() }); await asteapta() }
+  return { d, buton, apasa, scrie, text, mergiLa, incarca102 }
 }
 // PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
 async function pana_la_sursa(p, santier) {
@@ -151,6 +161,55 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.apasa(/— Continuă →$/)
     expect(p.buton(/Rezervor șantier/)).toBeFalsy()
     expect(p.buton(/Rompetrol/)).toBeTruthy()
+  })
+
+  it('alt QR cât se încarcă: formularul vechi dispare (nicio trimitere pentru utilajul vechi); revenirea cu aceleași date refolosește cheia', async () => {
+    const p = await monteaza([{ status: 500, corp: { error: 'x', necunoscut: true } }])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    const k101 = trimiteri[0].qr_cerere_id
+    await p.mergiLa('/q/102')                              // utilajul 102 încă se încarcă
+    expect(p.buton(/Trimite/)).toBeFalsy()                 // formularul lui 101 nu mai e pe ecran
+    expect(p.text()).toMatch(/Se încarcă informațiile utilajului/)
+    expect(trimiteri).toHaveLength(1)
+    await p.incarca102()
+    expect(p.text()).toMatch(/UT_T_102/)
+    await p.mergiLa('/q/101')                              // înapoi la 101, aceleași date → aceeași cheie (nu o alimentare nouă)
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].active_id).toBe(101)
+    expect(trimiteri[1].qr_cerere_id).toBe(k101)
+  })
+
+  it('Rompetrol bon comun nou și Alte stații cu bonul altuia: fără cheie de cerere, aceleași câmpuri ca înainte', async () => {
+    const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_BC', bon_mode: 'creeaza_bon', bon_comun_cod: '1111' } },
+      { status: 200, corp: { success: true, alimentare_id: 9, message: 'OK_LB' } }])
+    await pana_la_sursa(p)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Bon comun — sunt primul/)
+    await p.scrie('input[placeholder="500"]', '500')
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Creează bon \+ trimite/)
+    expect(trimiteri[0]).toMatchObject({ qr_sursa: 'rompetrol', bon_mode: 'creeaza_bon', total_litri_bon: 500, cantitate_litri: 50, site_id: 4 })
+    expect('qr_cerere_id' in trimiteri[0]).toBe(false)
+    expect(p.text()).toMatch(/OK_BC/)
+    await p.apasa(/Altă alimentare/)
+    await pana_la_sursa(p)
+    await p.apasa(/Alte Stații/)
+    await p.apasa(/Bon comun — continui un bon/)
+    await p.apasa(/Introdu cod manual/)
+    await p.scrie('input[type="tel"]', '4321')
+    await p.apasa(/Verifică bonul/)
+    await p.apasa(/^Continuă →$/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1101')
+    await p.scrie('input[placeholder="0"]', '20')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri[1]).toMatchObject({ qr_sursa: 'benzinarie', bon_mode: 'leaga_bon', bon_comun_id: 77, bon_cod: '4321', cantitate_litri: 20 })
+    expect('qr_cerere_id' in trimiteri[1]).toBe(false)
+    expect(p.text()).toMatch(/OK_LB/)
   })
 
   it('Rompetrol: fără cheie de cerere în trimitere (flux neschimbat)', async () => {

@@ -34,7 +34,8 @@ export function cheiaCererii(stare, semnatura, gen = uuidNou) {
 export function clasificaRaspuns({ status, corp, eroareRetea }) {
   if (eroareRetea) return 'necunoscut'
   if (!Number.isInteger(status) || status >= 500 || status < 200) return 'necunoscut'
-  if (status === 200) return corp && corp.success === true && Number.isFinite(Number(corp.alimentare_id)) ? 'ok' : 'necunoscut'
+  // id-ul trebuie să fie un întreg pozitiv real (Number(null) / Number('') = 0 nu dovedesc nimic — r2)
+  if (status === 200) return corp && corp.success === true && Number.isSafeInteger(corp.alimentare_id) && corp.alimentare_id > 0 ? 'ok' : 'necunoscut'
   if (status >= 400 && status < 500) return 'refuz'
   return 'necunoscut'
 }

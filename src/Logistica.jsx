@@ -7,7 +7,7 @@ import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
-import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
+import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
@@ -12092,13 +12092,12 @@ export default function LogisticaPage() {
     // 07.12.2026 (decizia owner-ului, „Rezervor șantier” — b): utilajele alimentate deja PRIN QR din rezervor în aceeași zi, din același
     // rezervor, nu se mai importă din fișă (stocul rezervorului ar scădea de două ori); se raportează ca „deja prin QR”. Rezervorul unui rând
     // = cel pe care l-ar pune trigger-ul după numele stației (src/lib/importFisaQr.js). O citire picată oprește importul (nu „orbește”).
-    let randuriFisa = importPreview.rows, dejaQr = []
+    let randuriFisa = importPreview.rows, dejaQr = [], ambigue = []
     try {
-      const { data: rez, error: rezErr } = await supabase.from('logistica_rezervoare').select('id, nume, activ')
-      if (rezErr) throw rezErr
-      const qr = await citesteQrRezervor(supabase, perimetruCitireQr(randuriFisa, rez || []), paginareKeyset)
-      const sep = separaDejaPrinQr(randuriFisa, rez || [], qr)
-      randuriFisa = sep.deImportat; dejaQr = sep.dejaQr
+      const rez = await citesteRezervoare(supabase, paginareKeyset)   // toate paginile (L23)
+      const qr = await citesteQrRezervor(supabase, perimetruCitireQr(randuriFisa, rez), paginareKeyset)
+      const sep = separaDejaPrinQr(randuriFisa, rez, qr)
+      randuriFisa = sep.deImportat; dejaQr = sep.dejaQr; ambigue = sep.ambigue
     } catch (e) { showToast(`Eroare verificare alimentări QR din rezervor: ${e?.message || e}. Nimic importat.`, 'error'); return }
 
     // Anti re-import: dacă există deja un rând cu același activ + dată + litri, îl sar (același fișier
@@ -12149,7 +12148,7 @@ export default function LogisticaPage() {
       if (error) { showToast(`Eroare import: ${error.message}`, 'error'); return }
     }
     
-    const msg = mesajImportFisa({ inserate: payload.length, cuSantier: payload.filter(p => p.site_id).length, sarite, dejaQr })
+    const msg = mesajImportFisa({ inserate: payload.length, cuSantier: payload.filter(p => p.site_id).length, sarite, dejaQr, ambigue })
     showToast(msg.text, msg.tip)
     setImportPreview(null)
     loadAll()

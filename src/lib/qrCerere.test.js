@@ -37,6 +37,7 @@ describe('clasificaRaspuns', () => {
   it('200 cu succes și id = ok', () => expect(clasificaRaspuns({ status: 200, corp: { success: true, alimentare_id: 5 } })).toBe('ok'))
   it('200 fără id / fără succes = necunoscut (nu „salvat”)', () => {
     expect(clasificaRaspuns({ status: 200, corp: { success: true } })).toBe('necunoscut')
+    for (const id of [null, '', '5', 0, -1, 1.5, NaN]) expect(clasificaRaspuns({ status: 200, corp: { success: true, alimentare_id: id } })).toBe('necunoscut')
     expect(clasificaRaspuns({ status: 200, corp: null })).toBe('necunoscut')
   })
   it('4xx = refuz sigur', () => { for (const s of [400, 401, 403, 404, 409, 429]) expect(clasificaRaspuns({ status: s, corp: { error: 'x' } })).toBe('refuz') })

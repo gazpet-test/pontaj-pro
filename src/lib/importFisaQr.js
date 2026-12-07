@@ -21,28 +21,40 @@ export const cheieQr = (activeId, data, rezervorId) => `${activeId}|${data}|${re
 /**
  * Împarte rândurile fișei: cele pentru care există deja o alimentare QR din rezervor (același utilaj, aceeași zi, același rezervor) ies
  * în dejaQr; restul rămân de importat. rezervoare = [{ id, nume, activ }]; qr = rândurile QR din rezervor [{ active_id, data_alimentare, rezervor_id }].
- * Dacă stația din fișă se potrivește cu mai multe rezervoare (nume care diferă doar prin litere mari), rândul iese dacă ORICARE are QR
- * (prudent: mai bine raportat decât scăzut de două ori).
+ * Stația care se potrivește cu MAI MULTE rezervoare active (nume care diferă doar prin litere mari / spații la capete): trigger-ul alege unul
+ * oarecare (LIMIT 1 fără ordine), deci rezervorul rândului nu se poate ști dinainte → rândul iese în „ambigue” (nu se importă, se raportează:
+ * biroul corectează numele), nu se ghicește (r2, Jakarinos r1).
  */
 export function separaDejaPrinQr(randuri, rezervoare, qr) {
   const setQr = new Set((qr || []).filter(q => q && q.rezervor_id != null).map(q => cheieQr(q.active_id, String(q.data_alimentare).slice(0, 10), q.rezervor_id)))
-  const deImportat = [], dejaQr = []
+  const deImportat = [], dejaQr = [], ambigue = []
   for (const r of randuri || []) {
     const ids = rezervoarePentruStatie(r.statie_combustibil, rezervoare)
-    if (ids.some(id => setQr.has(cheieQr(r.active_id, r.data_alimentare, id)))) dejaQr.push(r)
+    if (ids.length > 1) ambigue.push(r)
+    else if (ids.length === 1 && setQr.has(cheieQr(r.active_id, r.data_alimentare, ids[0]))) dejaQr.push(r)
     else deImportat.push(r)
   }
-  return { deImportat, dejaQr }
+  return { deImportat, dejaQr, ambigue }
+}
+
+/** Toate rezervoarele (keyset pe id până la pagina goală — L23); eroarea se aruncă (importul se oprește). */
+export async function citesteRezervoare(supabase, paginare) {
+  return paginare((ultim, pas) => {
+    let q = supabase.from('logistica_rezervoare').select('id, nume, activ')
+    if (ultim != null) q = q.gt('id', ultim)
+    return q.order('id', { ascending: true }).limit(pas)
+  })
 }
 
 const listaScurta = rs => rs.slice(0, 5).map(r => `${r.data_alimentare} · ${r.activ_label} · ${r.cantitate_litri} L`).join('; ') + (rs.length > 5 ? ` … +${rs.length - 5}` : '')
 
 /** Mesajul de la finalul importului: câte s-au importat, câte au fost sărite ca duplicate și câte „deja prin QR” (cu primele 5). */
-export function mesajImportFisa({ inserate, cuSantier, sarite = [], dejaQr = [] }) {
+export function mesajImportFisa({ inserate, cuSantier, sarite = [], dejaQr = [], ambigue = [] }) {
+  const textAmbigue = ambigue.length ? `${ambigue.length} rânduri NEimportate: stația se potrivește cu mai multe rezervoare cu același nume — corectați numele rezervoarelor (${listaScurta(ambigue)})` : null
   if (inserate === 0) {
     const motive = [sarite.length ? `${sarite.length} rânduri există deja` : null,
-      dejaQr.length ? `${dejaQr.length} rânduri deja trimise prin QR din rezervor (${listaScurta(dejaQr)})` : null].filter(Boolean)
-    return { tip: 'info', text: `Nimic de importat: ${motive.join(' · ') || 'niciun rând'}` }
+      dejaQr.length ? `${dejaQr.length} rânduri deja trimise prin QR din rezervor (${listaScurta(dejaQr)})` : null, textAmbigue].filter(Boolean)
+    return { tip: ambigue.length ? 'warn' : 'info', text: `Nimic de importat: ${motive.join(' · ') || 'niciun rând'}` }
   }
   const fara = inserate - cuSantier
   let text = fara > 0
@@ -50,7 +62,8 @@ export function mesajImportFisa({ inserate, cuSantier, sarite = [], dejaQr = [] 
     : `✓ Import reușit: ${inserate} alimentări cu șantier asociat`
   if (sarite.length) text += ` · ${sarite.length} rânduri sărite ca duplicate (${listaScurta(sarite)})`
   if (dejaQr.length) text += ` · ${dejaQr.length} rânduri sărite: deja trimise prin QR din rezervor (${listaScurta(dejaQr)})`
-  return { tip: 'success', text }
+  if (textAmbigue) text += ` · ${textAmbigue}`
+  return { tip: ambigue.length ? 'warn' : 'success', text }
 }
 
 /** Datele (min, max) și utilajele rândurilor care ating un rezervor — ce trebuie citit din BD pentru regula de mai sus. */
