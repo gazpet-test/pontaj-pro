@@ -982,24 +982,30 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   }, [proiectId, pachet?.tronson_id])
 
   // ───────── Add row ─────────
+  const adaugRand = useRef(false)   // TKT-2026-0402: un singur „adaugă” odată (dublu-click = aceeași poziție citită de 2 ori)
   async function addRow(tip_rand) {
-    if (fluxMontaj !== false) return
-    // TKT-2026-0402: max(poziție) + 1, nu nr. rânduri + 1 (pozițiile au goluri → rândul nou ajungea la mijlocul listei)
-    const poz = await pozitieRandNou(supabase, pachetId, tevi)
-    if (!poz.ok) { onError('Eroare adăugare rând: ' + poz.eroare); return }
-    const newPoz = poz.poz
-    const payload = {
-      pachet_id: pachetId,
-      poz_in_pachet: newPoz,
-      tip_rand,
-      tip: tip_rand === 'curba' ? 'CIC' : tip_rand === 'teava' ? 'L360' : null,
-    }
-    const { data, error } = await supabase
-      .from('executie_tevi').insert(payload).select().single()
-    if (error) { onError('Eroare adăugare rând: ' + error.message); return }
-    setTevi(prev => [...prev, data])
-    await refetchPachet()
-    onSuccess(`Rând ${tip_rand} adăugat`)
+    if (fluxMontaj !== false || adaugRand.current) return
+    adaugRand.current = true
+    try {
+      const gen = paznicPachet.actuala()
+      // TKT-2026-0402: max(poziție) + 1, nu nr. rânduri + 1 (pozițiile au goluri → rândul nou ajungea la mijlocul listei)
+      const poz = await pozitieRandNou(supabase, pachetId, tevi)
+      if (!paznicPachet.curenta(gen)) return   // între timp s-a deschis alt pachet: nu adaug în cel vechi
+      if (!poz.ok) { onError('Eroare adăugare rând: ' + poz.eroare); return }
+      const payload = {
+        pachet_id: pachetId,
+        poz_in_pachet: poz.poz,
+        tip_rand,
+        tip: tip_rand === 'curba' ? 'CIC' : tip_rand === 'teava' ? 'L360' : null,
+      }
+      const { data, error } = await supabase
+        .from('executie_tevi').insert(payload).select().single()
+      if (error) { onError('Eroare adăugare rând: ' + error.message); return }
+      if (!paznicPachet.curenta(gen)) return   // rândul e în pachetul vechi; lista afișată e a altui pachet
+      setTevi(prev => [...prev, data])
+      await refetchPachet()
+      onSuccess(`Rând ${tip_rand} adăugat`)
+    } finally { adaugRand.current = false }
   }
 
   // ───────── Delete row(s) ─────────
