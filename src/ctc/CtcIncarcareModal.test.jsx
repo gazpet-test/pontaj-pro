@@ -11,8 +11,16 @@ import path from 'node:path'
 vi.mock('./CtcPaginiCarte.jsx', () => ({ incarcaPdfjs: async () => { throw new Error('nu în test') }, randeazaPagina: async () => { throw new Error('nu în test') }, OPTIUNI_PDFJS: {} }))
 vi.mock('../CitesteOricePanel.jsx', () => ({ imageToPdf: async (f) => f }))
 vi.mock('jspdf', () => ({ default: function JsPdfFals() {} }))
+// diagrama din Excel-ul manometrului: desenarea (canvas) nu există în jsdom → generarea e falsă și înregistrează ce i se cere; CITIREA Excel-ului e cea reală
+const generari = []
+vi.mock('./ctcManometruPdf.js', () => ({
+  previzualizarePagina1: () => null,
+  genereazaPdfManometru: async (o) => { generari.push(o); return { blob: new Blob(['%PDF-1.4 fals']), pagini: 3, nume: 'CIORNA_Diagrama_test_2026-10-08.pdf', titlu: 't' } },
+}))
 import CtcIncarcareModal from './CtcIncarcareModal.jsx'
 import { numeProba } from './ctcUtil.js'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 let JSDOM = null
 const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
@@ -50,7 +58,15 @@ async function monteaza(props, { strict = false } = {}) {
     })
     await asteapta()
   }
-  return { d, buton, click, radio, alege, randeaza, asteapta, text: () => d.body.textContent }
+  // așteaptă (cu timp real) până apare un text — citirea Excel-ului e asincronă (import la cerere + arrayBuffer)
+  const asteaptaText = async (t, ms = 5000) => {
+    const pana = Date.now() + ms
+    while (!d.body.textContent.includes(t)) {
+      if (Date.now() > pana) throw new Error(`textul „${t}” nu a apărut; ecranul: ${d.body.textContent.slice(0, 400)}`)
+      await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    }
+  }
+  return { d, buton, click, radio, alege, randeaza, asteapta, asteaptaText, text: () => d.body.textContent }
 }
 
 const pdf = (nume, size = 1000) => ({ name: nume, type: 'application/pdf', size })
@@ -129,6 +145,50 @@ dom('CtcIncarcareModal', () => {
     const m = await monteaza({ carte: { id: 2, tronsoane: [] }, doc: DOC, docs: [DOC], fisiere: [pdf('nou.pdf')], onIncarca: async () => {}, onClose: () => {} })
     expect(m.radio('ca document separat').disabled).toBe(true)
     expect(m.text()).toContain('adaugă-le întâi')
+  })
+
+  // ── Excel-ul manometrului (diagrama generată) ──
+  const FIXTURA = fileURLToPath(new URL('../../scripts/fixtures/manometru/manometru_grafico.xls', import.meta.url))
+  const xls = (octeti = fs.readFileSync(FIXTURA), nume = 'exemplu_manometru.xls') => new File([octeti], nume, { type: 'application/vnd.ms-excel' })
+  const DIAG_GOL = { ...DOC, tronson: P2, status: 'lipsa', fisier_path: null, fisier_nume: null }
+  it('Excel pe diagrama goală: previzualizarea (interval, înregistrări, avertismente) apoi diagrama se generează pentru proba poziției și pleacă PDF-ul, cu paginile exacte', async () => {
+    generari.length = 0
+    const cereri = []
+    const m = await monteaza({ carte: CARTE, doc: DIAG_GOL, docs: [DIAG_GOL], fisiere: [xls()], onIncarca: async (o) => { cereri.push(o) }, onClose: () => {} })
+    expect(m.text()).toContain('Diagrama probei din Excel-ul manometrului')
+    await m.asteaptaText('129, la 15 min')
+    for (const s of ['08.10.2026 11:11:12 (joi, 8 octombrie 2026)', '09.10.2026 19:11:12 (vineri, 9 octombrie 2026)','32 h (32:00:00)', 'prima 77 · ultima 66,5 · min 66,3 · max 77 bar', 'prima 19,25 · ultima 25,28', 'CH3–CH16 (neconectate, ignorate)',
+      'scădere bruscă de presiune', 'Excel-ul nu se păstrează în arhiva cărții']) expect(m.text()).toContain(s)
+    expect(m.buton('Mai adaugă')).toBeUndefined()
+    await m.click(m.buton('📈 Generează diagrama PDF'))
+    expect(generari).toHaveLength(1)
+    expect(generari[0]).toMatchObject({ unitate: P2, carte: CARTE })
+    expect(generari[0].rez.puncte).toHaveLength(129)
+    expect(cereri).toHaveLength(1)
+    expect(cereri[0]).toMatchObject({ mod: 'inlocuieste', unitate: null, pregatit: { nrPagini: 3 } })
+    expect(cereri[0].fisiere.map(f => [f.name, f.type])).toEqual([['CIORNA_Diagrama_test_2026-10-08.pdf', 'application/pdf']])
+    expect(cereri[0].pregatit.fisier).toBe(cereri[0].fisiere[0])
+  })
+  it('Excel pe o diagramă CU fișier, „adaug” pe altă probă → diagrama se generează pentru proba ALEASĂ (antetul ei)', async () => {
+    generari.length = 0
+    const cereri = []
+    const m = await monteaza({ carte: CARTE, doc: { ...DOC, tronson: P2 }, docs: [DOC], fisiere: [xls()], onIncarca: async (o) => { cereri.push(o) }, onClose: () => {} })
+    await m.asteaptaText('129, la 15 min')
+    expect(m.text()).toContain('Ce faci cu diagrama generată?')
+    await m.click(m.radio('ca document separat'))
+    await m.alege(m.d.querySelector('select'), P1)
+    await m.click(m.buton('📈 Generează și adaugă'))
+    expect(generari.map(g => g.unitate)).toEqual([P1])
+    expect(cereri).toEqual([expect.objectContaining({ mod: 'adauga', unitate: P1 })])
+  })
+  it('Excel stricat / alt format → mesajul clar în fereastră, nimic generat, butonul oprit', async () => {
+    generari.length = 0
+    const m = await monteaza({ carte: CARTE, doc: DIAG_GOL, docs: [], fisiere: [xls(new Uint8Array(512).fill(65), 'altul.xls')], onIncarca: async () => { throw new Error('nu trebuia') }, onClose: () => {} })
+    await m.asteaptaText('Nu recunosc fișierul ca export de manometru')
+    const principal = [...m.d.querySelectorAll('button')].pop()
+    expect(principal.disabled).toBe(true)
+    await m.click(principal)
+    expect(generari).toHaveLength(0)
   })
 })
 const MESAJ = 'Conexiunea la server s-a întrerupt'

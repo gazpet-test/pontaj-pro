@@ -1,10 +1,15 @@
 // ════════════════════════════════════════════════════════════════
 // CtcIncarcareModal.jsx — fereastra „⬆ Încarcă” pe o poziție a cărții CTC (cerere din teren, 07.12.2026):
 //   * mai multe fișiere pentru ACELAȘI document: lista în ordinea din document (↑ ↓ ✕), lipite într-un singur PDF la încărcare;
-//   * poziția are deja fișier: „înlocuiești” SAU „adaugi pe alt tronson / altă probă” (poziția soră, ctcIncarcare.tintaAdaugare).
+//   * poziția are deja fișier: „înlocuiești” SAU „adaugi pe alt tronson / altă probă” (poziția soră, ctcIncarcare.tintaAdaugare);
+//   * Excel-ul manometrului înregistrator (un singur .xls / .xlsx, pe poziția de diagramă): se citește tabelul, se arată previzualizarea și avertismentele,
+//     iar la încărcare se generează PDF-ul diagramei (ctcManometruPdf.js) pentru tronsonul / proba pe care intră; PDF-ul merge pe același drum de încărcare.
 // Încărcarea propriu-zisă o face ecranul cărții (onIncarca); fereastra arată progresul și eroarea, și nu se închide cât se lucrează.
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect, useRef } from 'react'
+import { esteExcel, citesteExcelManometru } from './ctcManometru.js'
+import { genereazaPdfManometru } from './ctcManometruPdf.js'
+import CtcManometruPrevizualizare from './CtcManometruPrevizualizare.jsx'
 import jsPDF from 'jspdf'
 import { G, inputSt, btn, btnMic, Modal, fmtMb } from './ctcUi.jsx'
 import { etichetaTronson, esteProba } from './ctcUtil.js'
@@ -48,21 +53,46 @@ export default function CtcIncarcareModal({ carte, doc, docs, fisiere: fisiereIn
   const viu = useRef(false)
   useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
   const adaugaRef = useRef(null)
+  // Excel-ul manometrului: fixat la deschidere (fereastra nu primește alte fișiere în acest mod); citit o dată, rezultatul aplicat doar cât e montată (L24)
+  const [excel] = useState(() => ((fisiereInitiale || []).length === 1 && esteExcel(fisiereInitiale[0]) ? fisiereInitiale[0] : null))
+  const [citire, setCitire] = useState(excel ? { stare: 'incarc' } : null)
+  useEffect(() => {
+    if (!excel) return undefined
+    let activ = true
+    citesteExcelManometru(excel).then(
+      rez => { if (activ) setCitire({ stare: 'ok', rez }) },
+      e => { if (activ) setCitire({ stare: 'eroare', mesaj: e?.message || String(e) }) },
+    )
+    return () => { activ = false }
+  }, [excel])
 
   const unitati = unitatiSora(carte, doc)
-  const eroareSel = verificaSelectie(fisiere)
+  const eroareSel = excel ? null : verificaSelectie(fisiere)
   const tinta = mod === 'adauga' && unitate ? tintaAdaugare(docs, doc, unitate) : null
-  const gata = !eroareSel && !lucru && (mod === 'inlocuieste' || (mod === 'adauga' && !!unitate))
+  // tronsonul / proba pe care intră documentul (tipărită în antetul diagramei): cea aleasă la „adaug”, altfel a poziției
+  const unitateTinta = mod === 'adauga' ? (unitate || null) : (doc.tronson ?? null)
+  const gata = !eroareSel && !lucru && (!excel || citire?.stare === 'ok') && (mod === 'inlocuieste' || (mod === 'adauga' && !!unitate))
 
   const porneste = async () => {
     if (!gata) return
     setEroare(null); setLucru('Se pregătește…')
+    const esteValid = () => viu.current
     try {
+      let alese = fisiere, pregatit = null
+      if (excel) {
+        // diagrama se generează ACUM, pentru unitatea aleasă (antetul o tipărește); PDF-ul merge apoi pe drumul obișnuit de încărcare
+        const r = await genereazaPdfManometru({
+          rez: citire.rez, carte, unitate: unitateTinta, esteValid,
+          onPagina: (k, n) => { if (viu.current) setLucru(`Se desenează diagrama: pagina ${k}/${n}`) },
+        })
+        const fisier = new File([r.blob], r.nume, { type: 'application/pdf' })
+        alese = [fisier]; pregatit = { fisier, nrPagini: r.pagini }
+      }
       await onIncarca({
-        fisiere, mod, unitate: mod === 'adauga' ? unitate : null,
+        fisiere: alese, pregatit, mod, unitate: mod === 'adauga' ? unitate : null,
         onProgres: (k, n) => { if (viu.current) setLucru(`Se lipesc paginile: ${k}/${n}`) },
         onEtapa: (t) => { if (viu.current) setLucru(t) },
-        esteValid: () => viu.current,
+        esteValid,
       })
     } catch (e) {
       if (viu.current) { setEroare(e?.message || String(e)); setLucru(null) }
@@ -71,9 +101,19 @@ export default function CtcIncarcareModal({ carte, doc, docs, fisiere: fisiereIn
   const inchide = () => { if (!lucru) onClose() }   // cât se lucrează fereastra nu se închide (încărcarea nu se poate opri la jumătate)
 
   return (
-    <Modal titlu={`⬆ Încarcă pe „${doc.denumire_document}”`} onClose={inchide} latime={640}>
+    <Modal titlu={excel ? `📈 Diagrama probei din Excel-ul manometrului — „${doc.denumire_document}”` : `⬆ Încarcă pe „${doc.denumire_document}”`} onClose={inchide} latime={excel ? 760 : 640}>
       {doc.tronson && <div style={{ fontSize: 12, color: G.muted, marginTop: -6, marginBottom: 10 }}>{etichetaUnitate(doc.tronson)}</div>}
 
+      {excel ? (
+        <>
+          <div style={{ fontSize: 11, fontWeight: 700, color: G.muted, marginBottom: 6, textTransform: 'uppercase' }}>Tabelul manometrului</div>
+          <div style={{ border: `1px solid ${G.border}`, borderRadius: 8, marginBottom: 10, padding: '6px 10px', fontSize: 12.5, display: 'flex', gap: 8 }}>
+            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={excel.name}>📊 {excel.name}</span>
+            <span style={{ color: G.dim, fontSize: 11 }}>{fmtMb(excel.size)}</span>
+          </div>
+          <CtcManometruPrevizualizare citire={citire} carte={carte} unitate={unitateTinta} />
+        </>
+      ) : (<>
       <div style={{ fontSize: 11, fontWeight: 700, color: G.muted, marginBottom: 6, textTransform: 'uppercase' }}>
         {fisiere.length > 1 ? `Fișierele documentului, în ordine (${fisiere.length})` : 'Fișierul'}
       </div>
@@ -102,10 +142,11 @@ export default function CtcIncarcareModal({ carte, doc, docs, fisiere: fisiereIn
           </span>
         )}
       </div>
+      </>)}
 
       {areFisier && (
         <div style={{ background: G.card2, border: `1px solid ${G.border}`, borderRadius: 8, padding: '10px 12px', marginBottom: 12, fontSize: 12.5 }}>
-          <div style={{ marginBottom: 8 }}>Poziția are deja fișierul <b>{doc.fisier_nume || '—'}</b>. Ce faci cu {fisiere.length > 1 ? 'fișierele alese' : 'fișierul ales'}?</div>
+          <div style={{ marginBottom: 8 }}>Poziția are deja fișierul <b>{doc.fisier_nume || '—'}</b>. Ce faci cu {excel ? 'diagrama generată' : fisiere.length > 1 ? 'fișierele alese' : 'fișierul ales'}?</div>
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, cursor: 'pointer' }}>
             <input type="radio" name="mod-incarcare" checked={mod === 'inlocuieste'} disabled={!!lucru} onChange={() => setMod('inlocuieste')} />
             Înlocuiesc fișierul de pe această poziție{doc.sursa === 'upload' ? ' (cel vechi se șterge)' : ' (documentul din arhiva comenzilor rămâne neatins)'}
@@ -140,7 +181,7 @@ export default function CtcIncarcareModal({ carte, doc, docs, fisiere: fisiereIn
         {lucru && <span style={{ color: G.muted, fontSize: 12, flex: 1 }}>{lucru}</span>}
         <button onClick={inchide} disabled={!!lucru} style={btn(G.muted)}>Anulează</button>
         <button onClick={porneste} disabled={!gata} style={{ ...btn(G.ctc, true), opacity: gata ? 1 : 0.5 }}>
-          {lucru ? 'Se încarcă…' : mod === 'adauga' ? '⬆ Adaugă documentul' : areFisier ? '⬆ Înlocuiește' : '⬆ Încarcă'}
+          {lucru ? 'Se încarcă…' : excel ? (mod === 'adauga' ? '📈 Generează și adaugă diagrama' : areFisier ? '📈 Generează și înlocuiește' : '📈 Generează diagrama PDF și încarc-o') : mod === 'adauga' ? '⬆ Adaugă documentul' : areFisier ? '⬆ Înlocuiește' : '⬆ Încarcă'}
         </button>
       </div>
     </Modal>
