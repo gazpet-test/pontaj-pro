@@ -42,8 +42,20 @@ class Caz:
 
     def lacat(self, cont="asistent"): return os.path.join(self.L, f"wa_tab_{cont}.lock")
 
-    def fara_lacat(self):
-        return not glob.glob(os.path.join(self.L, "wa_tab_*.lock")) and not glob.glob(os.path.join(self.L, "*.tmp.*")) and not glob.glob(os.path.join(self.L, "*.scos.*"))
+    def fara_lacat(self, astept=0.0):
+        """niciun lacat / temporar; astept = secunde pentru eliberarea asincrona (procesul ajutator de la termen)"""
+        t = time.time() + astept
+        while True:
+            ok = not glob.glob(os.path.join(self.L, "wa_tab_*.lock")) and not glob.glob(os.path.join(self.L, "*.tmp.*")) and not glob.glob(os.path.join(self.L, "*.scos.*"))
+            if ok or time.time() >= t: return ok
+            time.sleep(0.1)
+
+    def browser(self, latenta):
+        """browserul fals separat (aplica efectele cu intarziere); intoarce (proces, port)"""
+        fp = os.path.join(self.T, f"port_{time.time()}")
+        b = subprocess.Popen([PY, "-X", "utf8", os.path.join(FALS, "fake_browser.py"), fp, self.J, str(latenta)])
+        self.asteapta_fisier(fp); time.sleep(0.2)
+        return b, open(fp).read().strip()
 
     def jurnal(self):
         r = []
@@ -176,18 +188,19 @@ if vrea("F"):
     ok("F0 fara gardian, kill brusc: lacatul RAMANE (motivul gardianului)", os.path.exists(c.lacat()))
     os.unlink(c.lacat())
     rc, o, e = c.ruleaza("G", "asistent", "tine", 30, WA_TERMEN_INTERN=3, timeout=25)
-    ok("F1 gardian, fir principal fara driver: ABORT_TERMEN_INTERN cod 1, ultima linie, lacat eliberat", rc == 1 and ultima(o).startswith("ABORT_TERMEN_INTERN") and c.fara_lacat(), (rc, o, e))
-    # F2: firul principal BLOCAT intr-o comanda Playwright lunga; B asteapta tab-ul. Niciun efect al lui A dupa ce B a luat tab-ul.
-    open(c.J, "w").close()
-    pa = c.porneste("A", "asistent", "driver_lung", 30, WA_TERMEN_INTERN=3)
+    ok("F1 gardian, fir principal fara driver: ABORT_TERMEN_INTERN cod 1, ultima linie, lacat eliberat (de ajutor, dupa moartea procesului)", rc == 1 and ultima(o).startswith("ABORT_TERMEN_INTERN") and c.fara_lacat(15), (rc, o, e))
+    # F2: firul principal BLOCAT intr-o comanda Playwright lunga; efectele trec printr-un BROWSER separat care le aplica cu 0,8 s intarziere
+    # (comenzi deja ajunse in browser). B asteapta tab-ul. Niciun efect al lui A aplicat dupa ce B a luat tab-ul.
+    open(c.J, "w").close(); br, port = c.browser(0.8)
+    pa = c.porneste("A", "asistent", "driver_lung", 30, WA_TERMEN_INTERN=3, FAKE_BROWSER_PORT=port)
     c.asteapta_fisier(c.lacat()); time.sleep(0.5)
     pb = c.porneste("B", "asistent", "tine", 0, WA_LACAT_ASTEPTARE=40)
-    oa, ea = pa.communicate(timeout=40); ob, eb = pb.communicate(timeout=60)
+    oa, ea = pa.communicate(timeout=40); ob, eb = pb.communicate(timeout=60); time.sleep(1.5); br.kill(); br.wait()
     r = c.jurnal()
     ef_a = [ts for tip, et, pid, ts, x in r if pid == pa.pid and tip in ("EF", "START", "END")]
     luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
-    ok("F2 comanda Playwright in curs la termen: driverul oprit INAINTE de eliberare; zero efecte ale lui A dupa ce B a luat tab-ul",
-       ef_a and luat_b and max(ef_a) < luat_b[0] and pa.returncode == 1 and ultima(oa).startswith("ABORT_TERMEN_INTERN") and c.fara_lacat(),
+    ok("F2 comanda in curs la termen + browser care aplica efectele cu intarziere: zero efecte ale lui A dupa ce B a luat tab-ul",
+       ef_a and luat_b and max(ef_a) < luat_b[0] and pa.returncode == 1 and ultima(oa).startswith("ABORT_TERMEN_INTERN") and c.fara_lacat(15),
        (pa.returncode, oa, ea[-300:], max(ef_a) if ef_a else None, luat_b))
     ok("F3 dupa anulare, firul principal nu mai scrie dupa linia gardianului (ERR_DUPA / INCA_SCRIU nu apar dupa ea) si nu mai porneste comenzi",
        not re.search(r"ABORT_TERMEN_INTERN[\s\S]*(ERR_DUPA|INCA_SCRIU)", oa) and not any(x == "DUPA" for tip, et, pid, ts, x in r if pid == pa.pid), (oa,))
@@ -199,20 +212,36 @@ if vrea("F"):
         enter = any(tip == "START" and x == "ENTER" for tip, et, pid, ts, x in c.jurnal())
         u = ultima(o)
         bun = (u == "SENT_OK" and enter and rc == 0) or (u.startswith("SENT_INCERT_TERMEN") and rc == 1) or (u.startswith("ABORT_TERMEN_INTERN") and not enter and rc == 1)
-        if not bun or not c.fara_lacat(): gresite.append((la, rc, u, enter))
+        if not bun or not c.fara_lacat(15): gresite.append((la, rc, u, enter))
     ok("F4 cursa pas('enter') / termen (10 momente): niciodata „nimic trimis” cu ENTER executat; lacat eliberat", not gresite, gresite)
     open(c.J, "w").close()
     rc, o, e = c.ruleaza("GL", "asistent", "gardian_lent", 1.5, WA_TERMEN_INTERN=2, PROBA_ENTER_LA=2.3, timeout=40)
     enter = any(tip == "START" and x == "ENTER" for tip, et, pid, ts, x in c.jurnal())
-    ok("F5 intercalarea Jakarinos: gardianul a decis „inainte de Enter” si e intarziat; firul principal ajunge la pas('enter') -> se opreste, ENTER NU se executa",
-       not enter and ultima(o).startswith("ABORT_TERMEN_INTERN (nimic trimis)") and rc == 1 and c.fara_lacat(), (rc, o, e))
+    ok("F5 intercalarea Jakarinos r1: gardianul a decis „inainte de Enter” si e intarziat; firul principal ajunge la pas('enter') -> se opreste, ENTER NU se executa",
+       not enter and ultima(o).startswith("ABORT_TERMEN_INTERN (nimic trimis)") and rc == 1 and c.fara_lacat(15), (rc, o, e))
     t0 = time.time(); rc, o, e = c.ruleaza("CB", "asistent", "cb_blocat", "", WA_TERMEN_INTERN=2, timeout=40); dt = time.time() - t0
-    ok("F6 callback / jurnal blocate la termen: gardianul nu se blocheaza (iese, lacat eliberat, < 15 s)", rc == 1 and c.fara_lacat() and dt < 15 and ultima(o).startswith("ABORT_TERMEN_INTERN"), (rc, o, dt))
+    ok("F6 callback / jurnal blocate la termen: gardianul nu se blocheaza (iese < 15 s, lacat eliberat)", rc == 1 and c.fara_lacat(15) and dt < 15 and ultima(o).startswith("ABORT_TERMEN_INTERN"), (rc, o, dt))
     open(c.J, "w").close()
     rc, o, e = c.ruleaza("JT", "asistent", "jurnal_termen", "", WA_TERMEN_INTERN=2, timeout=40)
-    ok("F7 jurnalul uneltei scris la termen (dupa oprirea tab-ului)", rc == 1 and any(tip == "JURNAL_TERMEN" for tip, *_ in c.jurnal()), (rc, o))
+    ok("F7 jurnalul uneltei scris la termen", rc == 1 and any(tip == "JURNAL_TERMEN" for tip, *_ in c.jurnal()) and c.fara_lacat(15), (rc, o))
     rc, o, e = c.ruleaza("CPU", "asistent", "fara_pas", "", WA_TERMEN_INTERN=2, timeout=40)
-    ok("F8 fir principal fara puncte de control (doar calcul): gardianul iese oricum, lacat eliberat", rc == 1 and c.fara_lacat(), (rc, o))
+    ok("F8 fir principal fara puncte de control (doar calcul): gardianul iese oricum, lacat eliberat", rc == 1 and c.fara_lacat(15), (rc, o))
+    # F10 (Jakarinos r2 P1): firul principal, suspendat in calcul, porneste driverul abia DUPA anulare (fara pas / print) si trimite comenzi;
+    # B asteapta tab-ul. Lacatul se elibereaza doar dupa moartea procesului + oprirea driverului -> zero efecte ale lui A dupa B.
+    open(c.J, "w").close(); br, port = c.browser(0.8)
+    pa = c.porneste("A", "asistent", "driver_tarziu", WL.GRATIE + 0.7, WA_TERMEN_INTERN=2, FAKE_BROWSER_PORT=port)
+    c.asteapta_fisier(c.lacat()); time.sleep(0.3)
+    pb = c.porneste("B", "asistent", "tine", 0, WA_LACAT_ASTEPTARE=60)
+    oa, ea = pa.communicate(timeout=60); ob, eb = pb.communicate(timeout=90); time.sleep(1.5); br.kill(); br.wait()
+    r = c.jurnal()
+    ef_a = [ts for tip, et, pid, ts, x in r if pid == pa.pid and tip in ("EF", "START", "END", "IN")]
+    luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
+    ok("F10 driver pornit DUPA anulare (intercalarea r2): driverul a lucrat, dar zero efecte dupa ce B a luat tab-ul; lacat eliberat",
+       ef_a and luat_b and max(ef_a) < luat_b[0] and c.fara_lacat(15), (pa.returncode, oa[-300:], ea[-300:], len(ef_a), max(ef_a) if ef_a else None, luat_b))
+    rc, o, e = c.ruleaza("AE", "asistent", "ajutor_esuat", "", WA_TERMEN_INTERN=2, timeout=40)
+    ok("F11 procesul ajutator nu porneste: lacatul RAMANE (verificare umana), linia finala o spune",
+       rc == 1 and "NEeliberat" in ultima(o) and os.path.exists(c.lacat()) and not c.fara_lacat(3), (rc, o))
+    os.unlink(c.lacat())
     pa = c.porneste("A", "asistent", "tine", 12); c.asteapta_fisier(c.lacat())
     t0 = time.time(); rc, o, e = c.ruleaza("B", "asistent", "tine", 0, WA_TERMEN_INTERN=12, WA_LACAT_ASTEPTARE=60); dt = time.time() - t0; pa.communicate()
     ok("F9 asteptarea nu mananca termenul: refuz curat (~6 s), nu luare + gardian imediat", rc == 4 and "ABORT_TAB_OCUPAT" in o and "LUAT" not in o and dt < 10, (rc, o, dt))
@@ -262,33 +291,45 @@ if vrea("G"):
     ok("G12 lacat fara proc_creat (colector), pid pornit inainte de lacat = viu", WL.stare_titular({"pid": v.pid, "la": "2999-01-01T00:00:00Z"}) == "viu")
     ok("G13 pid inexistent = mort", WL.stare_titular({"pid": 999999, "la": WL._iso_acum()}) == "mort")
     v.kill(); v.wait()
-    # G14 (Jakarinos P1-2): A sparge, e suspendat SUB mutex dupa verificare; mutexul „vechi” NU se fura (A e viu); intre timp lacatul mort e
-    # inlocuit (incalcare de protocol: om) cu lacatul unui titular VIU -> A, la revenire, nu-l sterge (identitate octet cu octet) si il pune la loc.
-    mort()
+    # G14 (Jakarinos r2 P1-2): spargatorul A verifica titularul mort al lui L0 si e suspendat INAINTE de stergere; intre timp B sparge L0, iar
+    # N ia tab-ul. A revine cu observatia veche: CAS-ul (fisier deschis exclusiv + octeti comparati) NU sterge lacatul lui N; niciun nume nu dispare.
+    o0 = mort()
     sc = os.path.join(c.T, "spargator.py")
     open(sc, "w").write("import os,sys,time; sys.path.insert(0, os.environ['WA_LACAT_MODUL']); import wa_lacat as W\n"
-                        "W._HOOKS['sub_mutex_dupa_verificare'] = lambda: (print('SUSPENDAT', flush=True), time.sleep(6))\n"
+                        "W._HOOKS['dupa_verificare_mort'] = lambda: (print('SUSPENDAT', flush=True), time.sleep(8))\n"
                         "print('REZ', W._sparge_daca_mort(W.cale_lacat('asistent')), flush=True)\n")
     pa = subprocess.Popen([PY, "-X", "utf8", sc], env=c.env, stdout=subprocess.PIPE, text=True)
-    ok("G14a A a verificat titularul mort si e suspendat sub mutex", pa.stdout.readline().strip() == "SUSPENDAT")
-    m = c.lacat() + ".sparge"; os.utime(m, (time.time() - 3600, time.time() - 3600))       # mutex „vechi de o ora”
+    ok("G14a A a verificat titularul mort si e suspendat inainte de stergere", pa.stdout.readline().strip() == "SUSPENDAT")
     sb = subprocess.run([PY, "-X", "utf8", "-c", "import os,sys; sys.path.insert(0, os.environ['WA_LACAT_MODUL']); import wa_lacat as W; print(W._sparge_daca_mort(W.cale_lacat('asistent')))"],
                         env=c.env, capture_output=True, text=True)
-    ok("G14b B: mutexul vechi dar cu titular VIU nu se fura (mutex_ocupat), lacatul nu e atins", sb.stdout.strip() == "mutex_ocupat" and os.path.exists(m), (sb.stdout, sb.stderr[-300:]))
-    viu = subprocess.Popen([PY, "-c", "import time; time.sleep(30)"])
-    nou = json.dumps({"pid": viu.pid, "la": WL._iso_acum(), "unealta": "NEW_LIVE_OWNER", "token": "t", "proc_creat": WL._proces(viu.pid)[1]}).encode()
-    os.unlink(c.lacat()); open(c.lacat(), "wb").write(nou)
+    pn = c.porneste("N", "asistent", "tine", 12); time.sleep(2.0)
+    on = WL.citeste_octeti(c.lacat())
     oa = pa.communicate(timeout=30)[0]
-    ok("G14c A revine: NU sterge lacatul titularului nou (identitate diferita), il pune la loc; mutexul eliberat",
-       "REZ schimbat" in oa and WL.citeste_octeti(c.lacat()) == nou and not os.path.exists(m)
-       and "identitate_diferita" in open(os.path.join(c.L, "wa_lacat_erori.log"), encoding="utf-8").read(), (oa,))
-    viu.kill(); viu.wait(); os.unlink(c.lacat())
-    # G15: mutex ramas de la un proces MORT = recuperat doar cu dovada; cu titular viu = niciodata (oricat de vechi)
-    mort()
-    os.makedirs(c.L, exist_ok=True)
-    open(m, "w").write(json.dumps({"pid": 999999, "la": WL._iso_acum(), "unealta": "sparge:x", "token": "m", "proc_creat": 1}))
-    rc, o, e = c.ruleaza("B", "asistent", "tine", 0, WA_LACAT_SPARGE_MORT=1, WA_LACAT_ASTEPTARE=6)
-    ok("G15 mutex de spargere ramas de la un proces mort: recuperat (dovada), apoi lacatul mort spart", rc == 0 and "GATA" in o and c.fara_lacat() and not os.path.exists(m), (rc, o, e))
+    ok("G14b B sparge L0 intre timp, N ia tab-ul; A revine: „schimbat”, lacatul lui N INTACT (octet cu octet), fara nume temporare",
+       sb.stdout.strip() == "spart" and on and WL.interpreteaza(on).get("unealta") == "N" and "REZ schimbat" in oa and WL.citeste_octeti(c.lacat()) == on
+       and not glob.glob(os.path.join(c.L, "*.scos.*")), (sb.stdout, oa, WL.interpreteaza(on)))
+    pn.communicate(timeout=30)
+    # G15: CAS cu cititor concurent: un cititor care tine fisierul deschis amana stergerea (reincercare), nu o face pe alt fisier
+    o0 = mort(); f = open(c.lacat(), "rb")
+    import threading
+    threading.Timer(1.0, f.close).start()
+    r = WL.sterge_daca_identic(c.lacat(), o0)
+    ok("G15 CAS asteapta cititorul (fisier deschis 1 s), apoi sterge exact lacatul verificat", r == "scos" and not os.path.exists(c.lacat()), r)
+    o0 = mort(); r = WL.sterge_daca_identic(c.lacat(), o0 + b" ")
+    ok("G15b CAS cu octeti diferiti: nu sterge („altul”)", r == "altul" and WL.citeste_octeti(c.lacat()) == o0, r); os.unlink(c.lacat())
+    # G17: garda de mentenanta ramasa (instalator mort): nu se sparge si nu se trece peste ea nici cu SPARGE_MORT=1
+    m = os.path.join(c.L, "wa_mentenanta.lock")
+    for x in (m, c.lacat()):
+        open(x, "w").write(json.dumps({"pid": 999999, "la": WL._iso_acum(), "unealta": "mentenanta:instalare", "token": "g", "proc_creat": 1}))
+    rc, o, e = c.ruleaza("B", "asistent", "tine", 0, WA_LACAT_SPARGE_MORT=1, WA_LACAT_ASTEPTARE=3)
+    rc2, o2, e2 = c.cli("elibereaza-mort", "--cont", "asistent", "--amprenta", WL.amprenta(WL.citeste_octeti(c.lacat())))
+    ok("G17 garda de mentenanta (titular mort): unealta refuza fara sa sparga; CLI refuza „mentenanta”", rc == 4 and "mentenanta" in o and os.path.exists(c.lacat())
+       and os.path.exists(m) and rc2 == 1 and "mentenanta" in o2, (rc, o, o2))
+    os.unlink(m); os.unlink(c.lacat())
+    open(m, "w").write("{}")
+    rc, o, e = c.ruleaza("B2", "owner", "tine", 0, WA_LACAT_ASTEPTARE=2)
+    ok("G18 marcaj de mentenanta prezent: nicio unealta nu ia tab-ul (nici pe contul liber)", rc == 4 and "LUAT" not in o and not os.path.exists(c.lacat("owner")), (rc, o))
+    os.unlink(m)
     # G16: 4 asteptatori sparg concurent acelasi lacat mort: o singura spargere, apoi pe rand
     mort(); n0 = open(os.path.join(c.L, "wa_lacat_sparte.log"), encoding="utf-8").read().count("titular_mort"); open(c.J, "w").close()
     ps = [subprocess.Popen([PY, "-X", "utf8", "-c",

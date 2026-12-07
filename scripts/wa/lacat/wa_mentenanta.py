@@ -139,7 +139,7 @@ def _clasifica(lst, eu, stramosi, chei, accepta_nevazute):
         pid = x["ProcessId"]
         if pid in eu or pid in stramosi: continue
         cl = x.get("CommandLine")
-        if cl is None:
+        if not isinstance(cl, str) or not cl.strip():                 # lipsa / goala / doar spatii = nevazuta (nu „nimic de cautat”)
             if str(x.get("Name") or "").lower() in INTERPRETOARE and pid not in accepta_nevazute:
                 nevazute.append({"pid": pid, "nume": x.get("Name"), "parinte": x.get("ParentProcessId"), "imagine": _imagine(pid)})
             continue
@@ -192,7 +192,7 @@ class Garda:
         for cale, c in reversed(self.luate):
             o = self.WL.citeste_octeti(cale)
             if o is None: continue                                    # nu a apucat sa fie creat
-            if o != c or self.WL.scoate_verificat(cale, c) != "scos": ok = False   # al altcuiva / nescos: nu se atinge, se raporteaza
+            if o != c or self.WL.sterge_daca_identic(cale, c) != "scos": ok = False   # al altcuiva / nescos: nu se atinge, se raporteaza
         self.luate = []
         return ok
 
@@ -336,6 +336,9 @@ def revino(cfg, bak, accepta_nevazute=(), comanda_enum=None):
     if st.get("faza") != "instalat" or st.get("complet") is not True: raise Refuz(f"backup-ul nu e al unei instalari complete (faza {st.get('faza')!r})")
     F = m["ordine"]
     if sorted(F) != sorted(m["fisiere"]): raise Refuz("manifest incomplet")
+    if sorted(F) != sorted(cfg["fisiere"]):                           # completitudinea fata de inventarul APROBAT (config), nu doar intern
+        raise Refuz("manifest incomplet fata de inventarul aprobat: lipsesc " + ", ".join(sorted(set(cfg["fisiere"]) - set(F)))
+                    + ("; in plus " + ", ".join(sorted(set(F) - set(cfg["fisiere"]))) if set(F) - set(cfg["fisiere"]) else ""))
     # 1. completitudine + integritate INAINTE de orice scriere
     for f in F:
         e = m["fisiere"][f]; lv = os.path.join(L, f)
@@ -368,11 +371,20 @@ def revino(cfg, bak, accepta_nevazute=(), comanda_enum=None):
         motiv = str(e) if isinstance(e, Refuz) else f"{type(e).__name__}: {e}"
         try:
             for f in reversed(puse): _muta(os.path.join(L, f), os.path.join(rev, f + ".orig_scos." + uuid.uuid4().hex[:8]))
+            if puse:
+                # originalele au fost executabile o vreme: o unealta VECHE (fara lacat) poate rula acum. Versiunea instalata nu se republica
+                # langa ea: intai enumerarea verificata; proces gasit / enumerare esuata = STARE_BLOCATA (garda ramane, fisierele lipsesc)
+                _punct("revino_inainte_de_republicare")
+                g2, n2 = procese_wa(nume_de_cautat(cfg) + list(F), accepta_nevazute, comanda_enum)
+                if g2 or n2: raise RuntimeError("procese pornite cat originalele erau publicate: " + json.dumps({"gasite": g2, "nevazute": n2}, ensure_ascii=False)[:600])
             for f in reversed(scoase): _muta(os.path.join(rev, f), os.path.join(L, f))
             for f in F:
                 if sha(os.path.join(L, f)) != m["fisiere"][f]["instalat"]: raise RuntimeError(f"{f} nu e la versiunea instalata")
+        except Refuz as e2:
+            raise Blocat(f"{motiv}; enumerarea de dinaintea republicarii a refuzat ({e2}). Garda RAMANE; fisierele instalate sunt in {rev}") from None
         except Exception as e2:
-            raise Blocat(f"{motiv}; refacerea starii instalate a esuat ({type(e2).__name__}: {e2}). Garda RAMANE. Dosar: {rev}") from None
+            raise Blocat(f"{motiv}; refacerea starii instalate a esuat / a fost oprita ({type(e2).__name__}: {e2}). Garda RAMANE (nicio unealta noua "
+                         f"nu porneste); fisierele instalate sunt in {rev}") from None
         g.elibereaza()
         raise Refuz(f"{motiv} (nimic schimbat: live ramas la versiunea instalata)") from None
     if not g.elibereaza(): raise Blocat("revenit, dar garda nu s-a putut elibera (wa_lacat.py stare)")

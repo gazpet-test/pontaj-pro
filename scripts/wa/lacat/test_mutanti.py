@@ -4,12 +4,13 @@ import os, sys, shutil, subprocess, tempfile
 
 MOD = os.path.dirname(os.path.abspath(__file__))
 MUTANTI = [
-    ("M1 eliberare fara oprirea driverului (P1-1)", "        ok, cate = _opreste_descendenti()\n", "        ok, cate = True, 0\n", "F", "F2 "),
+    ("M1 ajutorul elibereaza fara sa opreasca driverul ramas (P1-1)", "    ok, cate = _opreste_descendenti(pid, creat)\n", "    ok, cate = True, 0\n", "F", "F2 "),
     ("M2 gardianul nu anuleaza firul principal (P1-1)", "            if not deja_final: _st[\"anulat\"] = True\n", "            pass\n", "F", "F5 "),
-    ("M3 mutex de spargere furat dupa vechime (P1-2)",
-     "    if info and stare_titular(info) == \"mort\":\n",
-     "    if True:\n        o = citeste_octeti(cale_m)\n", "G", "G14b"),
-    ("M4 stergere fara verificarea identitatii (P1-2)", "    if got == asteptat:\n", "    if True:\n", "G", "G14c"),
+    ("M3 spargere = citire + unlink (fara CAS) (P1-2 r2)", "    r = sterge_daca_identic(cale, o)\n    if r == \"lipsa\": return \"liber\"\n",
+     "    os.unlink(cale); r = \"scos\"\n", "G", "G14b"),
+    ("M4 CAS fara compararea octetilor (P1-2 r2)", "        if got != asteptat:\n", "        if False:\n", "G", "G15b"),
+    ("M12 gardianul elibereaza din proces, inainte de iesire (P1-1 r2)", "        ok = _porneste_ajutor()\n", "        ok = elibereaza()\n", "F", "F10"),
+    ("M13 unealta trece peste marcajul de mentenanta (r2)", "        if os.path.exists(marcaj_mentenanta()):", "        if False:", "G", "G18"),
     ("M5 eliberare care ignora esecul (P2-5)", "        _jurnal_erori(\"eliberare_esuata\", lacat=os.path.basename(cale), rezultat=r)\n",
      "        _st[\"eliberat\"] = True; return True\n", "A", "A6 "),
     ("M6 curatarea inregistrata dupa luare (P2-5)", "            atexit.register(_la_iesire); _semnale(); _st[\"inregistrat\"] = True\n",
@@ -19,6 +20,9 @@ MUTANTI = [
     ("M8 enumerare esuata tratata ca „nimic gasit” (P1-3)", "        if r.returncode != 0: raise Refuz(", "        if False: raise Refuz(", "-", "I1 "),
     ("M9 fara enumerare DUPA mutarea vechilor (P1-3)", "refuz\n        gasite, nevazute = procese_wa(", "refuz\n        gasite, nevazute = [], []; _nu = (", "-", "N3 "),
     ("M10 revenire fara sha256 pe backup (P2-4)", "            if sha(b) != e[\"original\"]: raise Refuz(", "            if False: raise Refuz(", "-", "R3 "),
+    ("M14 revenirea republica versiunea instalata fara enumerare (P1-3 r2)", "            if puse:\n", "            if False:\n", "-", "R10"),
+    ("M15 manifest verificat doar intern (P2-4 r2)", "    if sorted(F) != sorted(cfg[\"fisiere\"]):", "    if False:", "-", "R12"),
+    ("M16 linie de comanda goala acceptata (P2-5 r2)", "        if not isinstance(cl, str) or not cl.strip():", "        if cl is None:", "-", "I6 "),
     ("M11 revenire automata: vechile puse inapoi INAINTEA scoaterii noilor (versiuni amestecate)",
      "    _punct(\"revenire_partiala\")\n",
      "    _punct(\"revenire_partiala\")\n    for f in reversed(mutate):\n        if not os.path.exists(os.path.join(L, f)): _muta(os.path.join(bak, f), os.path.join(L, f))\n    mutate = [f for f in mutate if os.path.exists(os.path.join(bak, f))]\n", "-", "N11 "),

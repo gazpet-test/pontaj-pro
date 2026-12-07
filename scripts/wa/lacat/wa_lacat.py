@@ -10,18 +10,19 @@
 #   wa_lacat.pas("enter")                 # punct de control INAINTE de o actiune ireversibila (marcheaza atomic etapa; anulat = firul se opreste aici)
 #   wa_lacat.final(rc); print(cod)        # chiar inainte de linia finala
 #
-# Garantii (r2, dupa Jakarinos r1):
+# Garantii (r3, dupa Jakarinos r1 + r2):
 # - Luarea e atomica: continutul complet se scrie intr-un fisier temporar propriu, apoi rename fara suprascriere -> nu exista lacat gol al nostru.
-#   Curatarea (atexit + semnale) e inregistrata INAINTE de prima scriere; la iesire se sterge doar fisierul cu tokenul nostru.
-# - Eliberarea: intai se opreste orice proces copil (driverul Playwright: comenzile in curs nu mai pot continua), decantare, apoi fisierul se
-#   muta atomic sub un nume unic, se verifica identitatea (octet cu octet) si abia apoi se sterge; esecul NU se ignora (stderr + wa_lacat_erori.log).
-# - Termenul intern (gardianul): marcheaza ANULAREA sub mutex (firul principal se opreste la urmatorul pas()/final()/print), asteapta firul
-#   principal, opreste driverul Playwright si abia DUPA ce tab-ul nu mai poate fi folosit elibereaza lacatul si iese. Codul (inainte / dupa o etapa
-#   ireversibila) se decide din etapa marcata atomic cu pas(); callback-urile nu fac I/O; jurnalul si tiparirea au limita de timp.
+#   Curatarea (atexit + semnale) e inregistrata INAINTE de prima scriere; la iesire se sterge doar fisierul cu octetii nostri.
+# - Orice stergere de lacat e CAS (sterge_daca_identic): fisierul deschis EXCLUSIV, octetii comparati prin acelasi handle, sters la inchidere
+#   doar daca sunt cei asteptati. Numele nu dispare niciodata inaintea verificarii; nu exista mutex de spargere.
+# - Eliberarea la iesirea normala: intai se opreste orice proces copil (driverul Playwright), decantare, apoi CAS; esecul NU se ignora.
+# - Termenul intern (gardianul): marcheaza ANULAREA sub mutex (firul principal se opreste la urmatorul pas()/final()/print), decide codul din
+#   etapa marcata atomic cu pas(), tipareste / jurnalizeaza cu limita de timp si iese (os._exit). Lacatul il elibereaza un proces AJUTATOR,
+#   abia DUPA moartea procesului (nimic din el nu mai poate porni sau folosi driverul): opreste descendentii ramasi, decantare, apoi CAS.
 # - Spargerea unui lacat ramas (proces mort): implicit DOAR omul, cu `elibereaza-mort --cont X --amprenta <din stare>` (decizia B, 07.12.2026).
 #   WA_LACAT_SPARGE_MORT=1 o face automat. In ambele cazuri: titular DOVEDIT mort (proces inexistent / alt proces pe pid si niciun proces copil
-#   viu), sub un mutex care NU se fura dupa vechime (doar de la un titular de mutex dovedit mort), stergere doar a lacatului cu octetii verificati.
-#   Stare necunoscuta = refuz.
+#   viu), stergere CAS pe octetii verificati; garda de mentenanta (wa_mentenanta.lock / unealta „mentenanta:”) nu se ia si nu se sparge
+#   niciodata din unealta. Stare necunoscuta = refuz.
 # Variabile: WA_LACAT_TAB_DIR (altfel prima linie din wa_lacat_dosar.txt de langa modul; fara ele = refuz), WA_LACAT_ROL (manual | automat),
 #   WA_LACAT_ASTEPTARE (s), WA_TERMEN_INTERN (s de la pornirea procesului; 0 = fara gardian), WA_LACAT_SPARGE_MORT (1 = automat; implicit 0).
 # CLI:  python -I -X utf8 wa_lacat.py stare   |   python -I -X utf8 wa_lacat.py elibereaza-mort --cont owner|asistent --amprenta <hex>
@@ -198,7 +199,7 @@ def _copii_vii(pid, creat_minim=None):
     while coada:
         p = coada.pop()
         for c, pp in snap:
-            if pp != p or c in vazut or c == 0: continue
+            if pp != p or c in vazut or c == 0 or c == os.getpid(): continue   # niciodata procesul curent (ajutorul e copilul titularului)
             s, creat = _proces(c)
             if s == "mort": continue
             if s == "necunoscut" or creat is None: return None
@@ -206,12 +207,13 @@ def _copii_vii(pid, creat_minim=None):
             vazut.add(c); coada.append(c); rez.append((c, creat))
     return rez
 
-def _opreste_descendenti():
-    """Opreste toate procesele copil ale acestui proces (driverul Playwright). (ok, cate) — ok=False: nu se poate dovedi ca s-au oprit."""
+def _opreste_descendenti(pid=None, creat=None):
+    """Opreste toti descendentii VII ai procesului pid (implicit acesta) creati dupa el (driverul Playwright). (ok, cate);
+    ok=False: nu se poate dovedi ca s-au oprit."""
     if os.name != "nt": return False, 0
-    proprie = creare_proprie()
-    if proprie is None: return False, 0
-    copii = _copii_vii(os.getpid(), proprie)
+    if pid is None: pid, creat = os.getpid(), creare_proprie()
+    if creat is None: return False, 0
+    copii = _copii_vii(pid, creat)
     if copii is None: return False, 0
     ok = True
     for c, creat in reversed(copii):
@@ -283,68 +285,71 @@ def creeaza_atomic(cale, continut, token):
         except FileNotFoundError: pass
         except OSError: pass
 
-def scoate_verificat(cale, asteptat):
-    """Scoate `cale` DOAR daca are exact octetii `asteptat`: rename atomic sub un nume unic, verificare, stergere; altfel il pune inapoi.
-    -> 'scos' | 'lipsa' | 'altul_repus' | 'altul_nerepus' | 'eroare'."""
-    mutat = f"{cale}.scos.{uuid.uuid4().hex}"
-    try: _reincearca(lambda: os.rename(cale, mutat))
-    except FileNotFoundError: return "lipsa"
-    except OSError as e:
-        _jurnal_erori("scoatere_esuata", lacat=os.path.basename(cale), eroare=type(e).__name__); return "eroare"
-    _punct("dupa_mutare")
-    got = citeste_octeti(mutat)
-    if got == asteptat:
-        try: _reincearca(lambda: os.unlink(mutat))
-        except OSError as e: _jurnal_erori("rest_nesters", fisier=os.path.basename(mutat), eroare=type(e).__name__)
-        return "scos"
+if os.name == "nt":
+    class _FDI(ctypes.Structure):
+        _fields_ = [("DeleteFile", wintypes.BOOLEAN)]
+    _k.CreateFileW.restype = wintypes.HANDLE
+    _k.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    _k.ReadFile.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p)
+    _k.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+
+def sterge_daca_identic(cale, asteptat):
+    """CAS pe fisier (Windows): deschide `cale` EXCLUSIV (fara partajare: nimeni nu-l poate citi, redenumi sau sterge cat e deschis),
+    compara octetii prin ACELASI handle si, doar daca sunt exact `asteptat`, il marcheaza de sters la inchidere. Numele nu dispare
+    niciodata inaintea verificarii (fara „mut, apoi verific”). -> 'scos' | 'lipsa' | 'altul' | 'eroare'."""
+    if os.name != "nt": return "eroare"
+    t_lim = time.monotonic() + REINCERCARI_S
+    while True:
+        h = _k.CreateFileW(cale, 0x80000000 | 0x00010000, 0, None, 3, 0x80, None)   # GENERIC_READ | DELETE, share 0, OPEN_EXISTING
+        if h and h != _INVALID: break
+        err = ctypes.get_last_error()
+        if err in (2, 3): return "lipsa"
+        if err in (5, 32, 33) and time.monotonic() < t_lim: time.sleep(0.02); continue   # deschis de un cititor / in curs de stergere
+        _jurnal_erori("cas_deschidere_esuata", lacat=os.path.basename(cale), eroare=err); return "eroare"
     try:
-        _reincearca(lambda: _muta_fara_suprascriere(mutat, cale)); r = "altul_repus"
-    except OSError: r = "altul_nerepus"
-    _jurnal_erori("identitate_diferita", lacat=os.path.basename(cale), rezultat=r, asteptat=amprenta(asteptat), gasit=amprenta(got))
-    return r
+        _punct("cas_deschis")
+        buf = ctypes.create_string_buffer(65536); n = wintypes.DWORD(0)
+        if not _k.ReadFile(h, buf, 65536, ctypes.byref(n), None): return "eroare"
+        got = buf.raw[:n.value]
+        if got != asteptat:
+            _jurnal_erori("identitate_diferita", lacat=os.path.basename(cale), asteptat=amprenta(asteptat), gasit=amprenta(got))
+            return "altul"
+        d = _FDI(True)
+        if not _k.SetFileInformationByHandle(h, 4, ctypes.byref(d), ctypes.sizeof(d)): return "eroare"   # FileDispositionInfo
+        return "scos"
+    finally:
+        _k.CloseHandle(h)
 
 
 # ----------------------------------------------------------------------------------------------------------------------- spargerea (doar titular dovedit mort)
-def _ia_mutex_spargere(cale_m):
-    """token-ul mutexului sau None. Un mutex existent se recupereaza DOAR daca titularul lui e dovedit mort (niciodata dupa vechime)."""
-    tok = uuid.uuid4().hex
-    cont = json.dumps({"pid": os.getpid(), "la": _iso_acum(), "unealta": f"sparge:{_st['unealta'] or 'cli'}", "token": tok,
-                       "proc_creat": creare_proprie()}).encode("utf-8")
-    try:
-        if creeaza_atomic(cale_m, cont, tok): return tok, cont
-    except OSError: return None, None
-    o = citeste_octeti(cale_m)
-    info = interpreteaza(o)
-    if info and stare_titular(info) == "mort":
-        r = scoate_verificat(cale_m, o)
-        _jurnal_erori("mutex_spargere_recuperat", rezultat=r, titular=info)
-    return None, None
+def marcaj_mentenanta():
+    return os.path.join(dosar(), "wa_mentenanta.lock")
+
+def _e_mentenanta(info):
+    return isinstance(info, dict) and str(info.get("unealta", "")).startswith("mentenanta:")
 
 def _sparge_daca_mort(cale, asteptat=None):
-    """Sparge lacatul DOAR daca titularul e dovedit mort, sub mutex; asteptat (octeti) = identitatea confirmata de om (CLI).
-    -> 'spart' | 'liber' | 'mutex_ocupat' | 'viu' | 'necunoscut' | 'schimbat' | 'eroare'."""
-    m = cale + ".sparge"
-    tok, cont_m = _ia_mutex_spargere(m)
-    if tok is None: return "mutex_ocupat"
+    """Sparge lacatul DOAR daca titularul e dovedit mort; asteptat (octeti) = identitatea confirmata de om (CLI). Stergerea e CAS pe
+    octetii verificati (sterge_daca_identic): o observatie veche nu poate sterge lacatul altcuiva. Garda de mentenanta nu se sparge niciodata
+    din unealta. -> 'spart' | 'liber' | 'viu' | 'necunoscut' | 'schimbat' | 'mentenanta' | 'eroare'."""
+    o = citeste_octeti(cale)
+    if o is None: return "liber"
+    if asteptat is not None and o != asteptat: return "schimbat"
+    info = interpreteaza(o)
+    if _e_mentenanta(info) or os.path.exists(marcaj_mentenanta()): return "mentenanta"
+    s = stare_titular(info)
+    if s != "mort": return s
+    _punct("dupa_verificare_mort")
+    r = sterge_daca_identic(cale, o)
+    if r == "lipsa": return "liber"
+    if r == "altul": return "schimbat"
+    if r != "scos": return "eroare"
     try:
-        _punct("sub_mutex_inainte_de_citire")
-        o = citeste_octeti(cale)                                      # re-citit SUB mutex
-        if o is None: return "liber"
-        if asteptat is not None and o != asteptat: return "schimbat"
-        info = interpreteaza(o)
-        s = stare_titular(info)
-        if s != "mort": return s
-        _punct("sub_mutex_dupa_verificare")
-        r = scoate_verificat(cale, o)
-        if r != "scos": return "schimbat" if r in ("altul_repus", "lipsa") else "eroare"
-        try:
-            with open(os.path.join(dosar(), "wa_lacat_sparte.log"), "a", encoding="utf-8") as f:
-                f.write(json.dumps({"la": _iso_acum(), "lacat": os.path.basename(cale), "titular_mort": info, "amprenta": amprenta(o),
-                                    "spart_de": {"pid": os.getpid(), "unealta": _st["unealta"]}}, ensure_ascii=False) + "\n")
-        except OSError: pass
-        return "spart"
-    finally:
-        if scoate_verificat(m, cont_m) != "scos": _jurnal_erori("mutex_spargere_neeliberat")
+        with open(os.path.join(dosar(), "wa_lacat_sparte.log"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"la": _iso_acum(), "lacat": os.path.basename(cale), "titular_mort": info, "amprenta": amprenta(o),
+                                "spart_de": {"pid": os.getpid(), "unealta": _st["unealta"]}}, ensure_ascii=False) + "\n")
+    except OSError: pass
+    return "spart"
 
 
 # ----------------------------------------------------------------------------------------------------------------------- luarea / eliberarea
@@ -385,15 +390,18 @@ def ia(unealta, wa_cont=None, cont=None, asteptare=None, termen=None):
     if r == "automat" and manual_activ(): _iesi("PAUZA_MANUAL (.wa_manual activ: lucru manual pe WhatsApp; tab-ul nu a fost atins)", COD_OCUPAT)
     t_start = time.monotonic(); anuntat = False
     while True:
-        try:
-            if creeaza_atomic(cale, continut, tok): break
-        except OSError as e:
-            _iesi(f"ABORT_LACAT_DOSAR ({type(e).__name__}: {os.path.dirname(cale)})", 2)
-        o = citeste_octeti(cale)
-        if o is None: continue                                        # eliberat intre timp: reincerc imediat
-        info = interpreteaza(o)
-        titular = stare_titular(info)
-        if titular == "mort" and sparge and _sparge_daca_mort(cale) in ("spart", "liber"): continue
+        if os.path.exists(marcaj_mentenanta()):                       # instalare / revenire in curs (sau blocata): nu iau tab-ul, nu sparg nimic
+            info = interpreteaza(citeste_octeti(marcaj_mentenanta())) or {"unealta": "mentenanta"}; titular = "mentenanta"
+        else:
+            try:
+                if creeaza_atomic(cale, continut, tok): break
+            except OSError as e:
+                _iesi(f"ABORT_LACAT_DOSAR ({type(e).__name__}: {os.path.dirname(cale)})", 2)
+            o = citeste_octeti(cale)
+            if o is None: continue                                    # eliberat intre timp: reincerc imediat
+            info = interpreteaza(o)
+            titular = stare_titular(info)
+            if titular == "mort" and sparge and _sparge_daca_mort(cale) in ("spart", "liber"): continue
         if r == "automat" and manual_activ(): _iesi("PAUZA_MANUAL (.wa_manual activ: lucru manual pe WhatsApp; tab-ul nu a fost atins)", COD_OCUPAT)
         astept = time.monotonic() - t_start
         if not anuntat:
@@ -418,8 +426,9 @@ def ia(unealta, wa_cont=None, cont=None, asteptare=None, termen=None):
     return cale
 
 def elibereaza():
-    """Elibereaza lacatul acestui proces: (1) opreste procesele copil (driverul Playwright) si asteapta decantarea, (2) scoate fisierul DOAR daca
-    are tokenul nostru (mutare atomica + verificare). True = eliberat / nimic de eliberat; False = esec raportat (stderr + wa_lacat_erori.log)."""
+    """Elibereaza lacatul acestui proces la iesirea normala (atexit; firul principal nu mai lucreaza): (1) opreste procesele copil (driverul
+    Playwright) si asteapta decantarea, (2) sterge fisierul DOAR daca are octetii nostri (CAS, sterge_daca_identic). La termenul intern NU se
+    foloseste: acolo elibereaza ajutorul, dupa moartea procesului. True = eliberat / nimic de eliberat; False = esec raportat (stderr + wa_lacat_erori.log)."""
     with _mutex:
         tok, cale = _st["token"], _st["cale"]
         if tok is None or _st["eliberat"]: return True
@@ -441,7 +450,7 @@ def elibereaza():
             return False
         if cate: time.sleep(DECANTARE)
         _punct("inainte_de_scoatere")
-        r = scoate_verificat(cale, o)
+        r = sterge_daca_identic(cale, o)
         if r == "scos":
             _st["eliberat"] = True; _st["luat"] = False
             g = _st["gardian"]
@@ -538,7 +547,9 @@ def _la_termen_gardian():
         text = None
         if not deja_final: text, rc = _cod_la_termen(stadiu)
         _parcat.wait(GRATIE)                                          # firul principal la un punct de control (sau iese singur, daca a terminat)
-        ok = elibereaza()                                             # opreste driverul + decantare, abia apoi scoate lacatul
+        # Lacatul NU se elibereaza din acest proces: firul principal ar mai putea porni / folosi driverul. Il elibereaza un proces ajutator
+        # DUPA moartea acestui proces (os._exit mai jos): opreste descendentii ramasi (driverul), decantare, apoi CAS pe octetii nostri.
+        ok = _porneste_ajutor()
         if text is not None:
             if not ok: text += " [lacatul tab-ului NEeliberat: verificare umana, wa_lacat.py stare]"
             real = _st["stdout_real"] or sys.__stdout__
@@ -548,8 +559,52 @@ def _la_termen_gardian():
             _limitat(scrie)
             for fn in list(_st["cb_jurnal"]):
                 _limitat(lambda fn=fn: fn(text))
+        _punct("gardian_inainte_de_iesire")
     finally:
         os._exit(rc if isinstance(rc, int) else COD_TERMEN)
+
+def _porneste_ajutor():
+    """Porneste (detasat, fara stdout/stderr mostenite) procesul care elibereaza lacatul dupa moartea acestuia. False = nu a pornit
+    (lacatul ramane; verificare umana)."""
+    tok, cale = _st["token"], _st["cale"]
+    if tok is None or _st["eliberat"]: return True
+    info = interpreteaza(citeste_octeti(cale))
+    if not (isinstance(info, dict) and info.get("token") == tok): return True       # nu (mai) e al nostru: nimic de eliberat
+    if _HOOKS.get("ajutor_esuat"): return False
+    import subprocess
+    cmd = [sys.executable, "-I", "-X", "utf8", os.path.abspath(__file__), "_elibereaza-dupa", "--pid", str(os.getpid()),
+           "--creat", str(creare_proprie()), "--token", tok, "--cale", cale]
+    for flag in (0x01000000 | 0x00000008 | 0x00000200, 0x00000008 | 0x00000200):   # BREAKAWAY_FROM_JOB | DETACHED | NEW_PROCESS_GROUP; fara breakaway
+        try:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                             creationflags=flag, env=os.environ.copy())
+            return True
+        except OSError as e: err = e
+    _jurnal_erori("ajutor_nepornit", eroare=type(err).__name__)
+    return False
+
+def _elibereaza_dupa(pid, creat, tok, cale):
+    """Procesul ajutator: asteapta moartea titularului (pid + ora crearii), opreste descendentii lui ramasi, decantare, apoi sterge lacatul
+    DOAR daca e inca al lui (token, CAS pe octeti)."""
+    if os.name != "nt": return 2
+    s, c = _proces(pid)
+    if s == "viu" and c == creat:
+        h = _k.OpenProcess(0x100000, False, pid)                     # SYNCHRONIZE
+        if not h: _jurnal_erori("ajutor_fara_handle", pid=pid); return 1
+        try:
+            if _k.WaitForSingleObject(h, 120000) != 0: _jurnal_erori("ajutor_titular_inca_viu", pid=pid); return 1
+        finally: _k.CloseHandle(h)
+    elif s == "necunoscut":
+        _jurnal_erori("ajutor_titular_necunoscut", pid=pid); return 1
+    ok, cate = _opreste_descendenti(pid, creat)
+    if not ok: _jurnal_erori("ajutor_driver_neoprit", pid=pid); return 1
+    if cate: time.sleep(DECANTARE)
+    o = citeste_octeti(cale); info = interpreteaza(o)
+    if not (isinstance(info, dict) and info.get("token") == tok and info.get("pid") == pid): return 0
+    _punct("ajutor_inainte_de_stergere")
+    r = sterge_daca_identic(cale, o)
+    if r != "scos": _jurnal_erori("ajutor_eliberare_esuata", rezultat=r); return 1
+    return 0
 
 def _porneste_gardian(ramas):
     g = threading.Timer(ramas, _la_termen_gardian); g.daemon = True
@@ -573,7 +628,13 @@ def main(argv=None):
     sub.add_parser("stare")
     p = sub.add_parser("elibereaza-mort"); p.add_argument("--cont", required=True, choices=CONTURI)
     p.add_argument("--amprenta", required=True, help="amprenta lacatului verificat de om (din `stare`)")
+    q = sub.add_parser("_elibereaza-dupa")                            # intern: procesul ajutator al gardianului
+    q.add_argument("--pid", type=int, required=True); q.add_argument("--creat", type=int, required=True)
+    q.add_argument("--token", required=True); q.add_argument("--cale", required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "_elibereaza-dupa":
+        _st["unealta"] = "wa_lacat_ajutor"
+        return _elibereaza_dupa(a.pid, a.creat, a.token, a.cale)
     _st["unealta"] = "wa_lacat_cli"
     try: dosar()
     except ValueError as e: print(f"ABORT_LACAT_CONFIGURARE ({e})"); return 2

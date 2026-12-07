@@ -86,6 +86,13 @@ ok("I4 interpretor fara linie de comanda (nevazut) = raportat, nu ignorat", any(
 g, nev = M.procese_wa(["x_" + N], ACC + (999998,), [PY, falsa, M.PS_ENUM])
 ok("I5 acelasi interpretor acceptat explicit de om = nu mai blocheaza", not any(x["pid"] == 999998 for x in nev), nev)
 
+goala = os.path.join(os.path.dirname(falsa), "enum_goala.py")
+open(goala, "w").write("import subprocess, json, sys\nr = subprocess.run(['powershell','-NoProfile','-NonInteractive','-Command', sys.argv[1]], capture_output=True)\n"
+                       "l = json.loads(r.stdout.decode('utf-8')); l += [{'ProcessId': 999997, 'ParentProcessId': 1, 'Name': 'python.exe', 'CommandLine': ''},"
+                       " {'ProcessId': 999996, 'ParentProcessId': 1, 'Name': 'bash.exe', 'CommandLine': '   '}]\nsys.stdout.buffer.write(json.dumps(l).encode('utf-8'))\n")
+g, nev = M.procese_wa(["x_" + N], ACC, [PY, goala, M.PS_ENUM])
+ok("I6 interpretor cu linie de comanda GOALA / doar spatii = nevazut (nu „nimic de cautat”)", {999997, 999996} <= {x["pid"] for x in nev}, nev)
+
 print("== N: instalarea sub garda (P1-3)", flush=True)
 c = Caz()
 r = incearca(M.instaleaza, c.cfg, ACC)
@@ -195,6 +202,30 @@ rr = incearca(M.revino, c.cfg, bak, ACC); p.kill(); p.wait()
 ok("R8 unealta pornita in timpul revenirii: REFUZ, live ramas EXACT la versiunea instalata, garda eliberata", rr[0] == "REFUZ" and "gasite" in rr[1] and c.e_nou() and c.garda_libera(), rr)
 rr = incearca(M.revino, c.cfg, bak, ACC, [PY, "-c", "import sys; sys.exit(1)"])
 ok("R9 enumerare esuata la revenire: REFUZ, live la versiunea instalata", rr[0] == "REFUZ" and c.e_nou() and c.garda_libera(), rr)
+c.sterge()
+
+# R10 (Jakarinos r2 P1-3): revenirea a republicat originalele, o unealta VECHE porneste, apoi revenirea pica -> NU se republica versiunea
+# instalata langa ea: STARE_BLOCATA, garda ramane, fisierele lipsesc
+c = Caz(); r = incearca(M.instaleaza, c.cfg, ACC); bak = r[1]; vechi = []
+def porneste_vechi(): vechi.append(subprocess.Popen([PY, os.path.join(c.L, f"{N}_wa_send.py"), "60"])); time.sleep(1.0)
+M._HOOKS[f"revino_dupa_punere_{N}_wa_send.py"] = lambda: (porneste_vechi(), pica())
+rr = incearca(M.revino, c.cfg, bak, ACC); M._HOOKS.clear()
+v = c.live()
+ok("R10 unealta veche pornita cat originalele erau publicate + revenire esuata: STARE_BLOCATA, versiunea instalata NU e republicata, garda ramane",
+   rr[0] == "BLOCAT" and all(v[f] is None or v[f] != h(NOI[f]) for f in ORDINE) and not c.garda_libera() and "gasite" in rr[1], (rr, v))
+for p in vechi: p.kill(); p.wait()
+c.sterge()
+c = Caz(); r = incearca(M.instaleaza, c.cfg, ACC); bak = r[1]
+M._HOOKS[f"revino_dupa_punere_{N}_wa_send.py"] = pica
+rr = incearca(M.revino, c.cfg, bak, ACC); M._HOOKS.clear()
+ok("R11 revenire esuata dupa publicarea originalelor, niciun proces pornit: enumerare verificata, apoi live inapoi la versiunea instalata, garda eliberata",
+   rr[0] == "REFUZ" and c.e_nou() and c.garda_libera(), rr)
+c.sterge()
+c = Caz(); r = incearca(M.instaleaza, c.cfg, ACC); bak = r[1]
+mp = os.path.join(bak, "manifest.json"); man = json.load(open(mp)); man["ordine"].remove(f"{N}_wa_send.py"); del man["fisiere"][f"{N}_wa_send.py"]
+json.dump(man, open(mp, "w")); inainte = c.live()
+rr = incearca(M.revino, c.cfg, bak, ACC)
+ok("R12 manifest coerent intern dar fara o intrare din inventarul aprobat: REFUZ inainte de orice scriere", rr[0] == "REFUZ" and "inventarul aprobat" in rr[1] and c.live() == inainte and c.garda_libera(), rr)
 c.sterge()
 
 print(f"== REZULTAT: {REZ['PASS']} PASS, {REZ['FAIL']} FAIL" + (f"  esuate: {ESUATE}" if ESUATE else ""), flush=True)
