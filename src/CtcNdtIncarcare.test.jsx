@@ -308,6 +308,29 @@ dom(numeDom('Încărcarea NDT din CTC (jsdom + react-dom)'), () => {
     expect(s.m.size).toBe(0)
   })
 
+  it('(ecran r4 P2) renunțare suspendată → formular deschis / închis (reload) → respingerea veche → „Renunță” activ → renunțare nouă reușită', async () => {
+    const s = stocare({ initial: Object.fromEntries([intr(UID, 'k2', 'Autorizație NDT UT nr. B')]) })
+    let n = 0, respinge
+    const x = client({ rasp: { fn_ndt_aut_intentie: () => ({ data: { stare: 'rezervat' }, error: null }),
+      fn_ndt_aut_abandoneaza: () => (++n === 1 ? new Promise((_, rej) => { respinge = rej }) : { data: { stare: 'abandonat', motiv: 'renuntat', repetat: false }, error: null }) } })
+    // rpc-ul fals întoarce Promise.resolve(r(arg)): o promisiune în promisiune se „aplatizează”, deci prima renunțare rămâne suspendată
+    const u = await monteaza(<SectiuneNdt client={x.c} stocare={s} />)
+    await u.apasa(u.butoane('Renunță')[0])
+    expect(u.butoane('Se renunță…')).toHaveLength(1)
+    await u.apasa(u.butoane('+ Încarcă autorizație')[0])
+    await u.apasa(u.butoane('Închide')[0])          // reload → reconcilierea nouă găsește tot „rezervat”
+    expect(u.butoane('Renunță')).toHaveLength(1)
+    expect(u.butoane('Renunță')[0].disabled).toBe(false)
+    respinge(new Error('Failed to fetch'))           // răspunsul vechi: ignorat
+    await u.asteapta()
+    expect(u.butoane('Renunță')[0].disabled).toBe(false)
+    expect(s.m.size).toBe(1)
+    await u.apasa(u.butoane('Renunță')[0])
+    expect(n).toBe(2)
+    expect(s.m.size).toBe(0)
+    expect(u.text()).toContain('Ai renunțat; nimic salvat.')
+  })
+
   it('(ecran r1) renunțarea neconfirmată (eroare / răspuns neașteptat) NU scoate cheia', async () => {
     const s = stocare({ initial: Object.fromEntries([intr(UID, 'k2', 'Autorizație NDT UT nr. B')]) })
     const x = client({ rasp: { fn_ndt_aut_intentie: () => ({ data: { stare: 'rezervat' }, error: null }), fn_ndt_aut_abandoneaza: () => ({ data: null, error: { code: '57014', message: 'timeout' } }) } })

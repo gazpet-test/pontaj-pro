@@ -182,6 +182,7 @@ export function SectiuneNdt({ client = supabase, stocare }) {
   const [formular, setFormular] = useState(null)      // null | { documentId: null | id }
   const [info, setInfo] = useState([])                // rezultatele reconcilierii cererilor rămase: { cheie, text, renunta }
   const [uid, setUid] = useState(null)                // contul logat (registrul local e separat pe cont)
+  const [renuntBusy, setRenuntBusy] = useState(null)  // cheia la care „Renunță” așteaptă; resetată la fiecare generație nouă (ecran r4)
   const genDrept = useRef(null)
   if (!genDrept.current) genDrept.current = generatii()
   const [rows, setRows] = useState([])
@@ -217,7 +218,8 @@ export function SectiuneNdt({ client = supabase, stocare }) {
   useEffect(() => {
     const gd = genDrept.current
     const t = gd.nou()
-    setScriere('verific'); setInfo([]); setUid(null)
+    // (ecran r4 P2) generația nouă eliberează și „Renunță”: un răspuns vechi e ignorat (token), deci starea lui ocupată nu trebuie să rămână
+    setScriere('verific'); setInfo([]); setUid(null); setRenuntBusy(null)
     Promise.all([poateScrie(client), utilizatorCurent(client)]).then(async ([da, id]) => {
       if (!gd.eCurent(t)) return
       setUid(id)
@@ -238,7 +240,6 @@ export function SectiuneNdt({ client = supabase, stocare }) {
   }, [client, stocare, reload])
 
   // renunțarea la o încărcare neterminată: atomic în BD; cheia iese doar la rezultatul dovedit (abandonat / aplicat)
-  const [renuntBusy, setRenuntBusy] = useState(null)
   const renunta = async (cheie) => {
     if (renuntBusy) return
     const gd = genDrept.current, t = gd.nou()
