@@ -36,10 +36,12 @@ efectul extern poate să fi început, deci un lacăt expirat în `expediere` NU 
 `wa.srv_lacate_expirate`, chemată de colector la fiecare trecere), iar owner-ul verifică conversația și rezolvă. CDP + BD nu dau „exact o dată”; dau „cel mult o
 dată, cu incertitudinea făcută vizibilă”.
 
-**Ordinea lacătelor** (aceeași pe toate căile, cu FK-urile numărate): contact → fir → trimitere → mesaje. Retenția ține firele `FOR NO KEY UPDATE` (compatibil cu
-KEY SHARE-ul verificării FK a unui mesaj inserat concurent de confirmarea `sent`); deschiderea firului ține contactul `FOR UPDATE` + `ON CONFLICT` pe indexul parțial
-(două deschideri simultane: a doua primește firul existent, nu 23505). Proba cu două sesiuni reale (clonă dispensabilă): `supabase/tests/20270209a_wa_continuitate_concurenta.sh`
-(inclusiv aplicarea / revenirea ca `postgres` NOSUPERUSER).
+**Ordinea lacătelor** (aceeași pe toate căile, cu FK-urile numărate): contact → fir → trimitere → mesaje. Contactul se ține `FOR NO KEY UPDATE` la colectare,
+progres și deschiderea firului (serializează loturile / progresul / firele aceleiași conversații), iar retenția ține firele `FOR NO KEY UPDATE`: ambele sunt
+compatibile cu KEY SHARE-ul verificării FK a unui mesaj inserat concurent de confirmarea `sent`, deci confirmarea nu așteaptă niciodată colectarea și nu se poate
+forma ciclul colectare ↔ confirmare (runda 3). Deschiderea firului: contactul + `ON CONFLICT` pe indexul parțial (două deschideri simultane: a doua primește
+firul existent, nu 23505). Proba cu două sesiuni reale (cluster dispensabil, cu alt superuser bootstrap decât `postgres`):
+`supabase/tests/20270209a_wa_continuitate_concurenta.sh` (inclusiv aplicarea / revenirea ca `postgres` NOSUPERUSER).
 
 **Nimic nu se șterge**: DELETE / TRUNCATE sunt refuzate pe toate cele 5 tabele pentru oricine (inclusiv `postgres`). Retenția (`wa.curatare_retentie`)
 golește textul / atașamentul mesajelor și textul trimiterilor terminale ale firelor închise de peste 90 de zile și al mesajelor fără fir de peste 90 de zile de la
@@ -94,6 +96,10 @@ găsește, semnalează **golul** (`gol_semnalat_la` + nota), nu îl ascunde. Con
 - Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure).
 
 ## Istoric
+- 07.12.2026 — v1.3 (review Jakarinos r3, 2 P1 + 4 P2): contactul `FOR NO KEY UPDATE` în locul lui `FOR UPDATE` (fără ciclul colectare ↔ confirmare `sent`;
+  scenariul `c_colectare_vs_sent`); scriptul de concurență cere un cluster cu alt superuser bootstrap (postgres demotabil), citește SQLSTATE din formatul verbose
+  (autoverificat), nu mai adaugă apartenențe la nivel de cluster (fotografie + comparație la final); revenirea și postcondiția compară toate setările rolului din
+  `pg_db_role_setting` (și pe baze), parametrii secvențelor și toate trigger-ele celor 5 tabele, oricum s-ar numi.
 - 06.12.2026 — v1: migrarea 20270209a, modulul Python, colectorul, ecranul (PR-uri draft separate). Rocky (redari@).
 - 06.12.2026 — v1.2 (review Jakarinos r2, 2 P1 + 5 P2): rezolvarea owner leagă jurnalul pe cheia sintetică doar dacă mesajul e compatibil (`JURNAL_INCOMPATIBIL`
   altfel), prefixul `trimitere:` e rezervat (colectorul nu-l poate scrie); loturile și progresul pe aceeași conversație se serializează (contactul `FOR UPDATE`),

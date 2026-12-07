@@ -33,9 +33,11 @@
 --      definiție pentru ecran (L19).
 -- Lock-uri (L01 / L06 / L14), statice, ÎNAINTEA verificărilor de stare, ținute până la COMMIT; ocupat = 55P03, nimic schimbat: SHARE ROW EXCLUSIVE pe
 --   employees (ținta FK-ului wa_contacte). Ordinea lock-urilor din funcții (aceeași pe toate căile, cu FK-urile numărate; Jakarinos r1 P1-4):
---   contact (FOR SHARE la punere / colectare; FOR UPDATE la deschiderea firului, serializează firele unui contact) → fir (FOR UPDATE la actualizare;
---   FOR NO KEY UPDATE în retenție, compatibil cu KEY SHARE-ul verificării FK a unui mesaj / unei trimiteri inserate concurent) → trimitere (FOR UPDATE) →
---   mesaje (INSERT; FK spre fir = KEY SHARE, FK spre contact = KEY SHARE). Nicio cale nu ia un lock pe fir DUPĂ unul pe trimitere în afara KEY SHARE-ului FK.
+--   contact (FOR NO KEY UPDATE la colectare / progres / deschiderea firului: serializează loturile, progresul și firele unui contact, dar e COMPATIBIL cu
+--   KEY SHARE-ul verificării FK a unui mesaj inserat concurent de confirmarea `sent` — nicio cale de pe server nu ia FOR UPDATE pe contact, deci confirmarea
+--   nu așteaptă niciodată colectarea și nu poate forma ciclu cu ea; Jakarinos r3 P1-1; FOR SHARE la punere) → fir (FOR UPDATE la actualizare; FOR NO KEY UPDATE
+--   în retenție, compatibil cu KEY SHARE-ul FK) → trimitere (FOR UPDATE) → mesaje (INSERT; FK spre fir și spre contact = KEY SHARE). Nicio cale nu ia un lock
+--   pe fir DUPĂ unul pe trimitere în afara KEY SHARE-ului FK.
 --   Proba cu două sesiuni (clonă dispensabilă): supabase/tests/20270209a_wa_continuitate_concurenta.sh.
 -- Rolul creat de postgres NOSUPERUSER (producție): PostgreSQL ≥ 16 dă creatorului automat ADMIN OPTION pe rolul nou (INHERIT FALSE, SET FALSE, grantor = un
 --   superuser); postcondiția acceptă EXACT această apartenență (sau niciuna, când creatorul e superuser — clona / PGlite) și nimic altceva (Jakarinos r1 P1-1).
@@ -548,9 +550,10 @@ BEGIN
   IF p_mesaje IS NULL OR jsonb_typeof(p_mesaje) <> 'array' OR jsonb_array_length(p_mesaje) = 0 OR jsonb_array_length(p_mesaje) > 500 THEN
     RETURN wa.refuz_json('LOT_INVALID', 'lotul e o lista de 1..500 mesaje');
   END IF;
-  -- contactul ținut FOR UPDATE cât scriem: loturile pe aceeași conversație se SERIALIZEAZĂ (două colectoare / două ferestre pe același contact nu se mai pot
-  -- aștepta reciproc pe cheile unice necomise, Jakarinos r2 P2-4); dezactivarea concurentă așteaptă și ea
-  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR UPDATE) THEN
+  -- contactul ținut FOR NO KEY UPDATE cât scriem: loturile pe aceeași conversație se SERIALIZEAZĂ (două colectoare / două ferestre pe același contact nu se mai
+  -- pot aștepta reciproc pe cheile unice necomise, Jakarinos r2 P2-4), dar lock-ul e compatibil cu KEY SHARE-ul FK al unui mesaj inserat de confirmarea `sent`
+  -- (FOR UPDATE ar fi blocat verificarea FK → ciclu colectare ↔ confirmare, Jakarinos r3 P1-1); dezactivarea concurentă (UPDATE) așteaptă și ea
+  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR NO KEY UPDATE) THEN
     RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista sau nu e activ');
   END IF;
   -- validarea formei pe TOT lotul, înaintea oricărei scrieri
@@ -607,7 +610,7 @@ BEGIN
 END $f$;
 -- progresul colectorului, scris DUPĂ ce lotul a fost persistat (apelul separat e al scriptului: întâi mesajele, apoi reperul; dacă pică între ele, următoarea
 -- rulare recitește fereastra și deduplică). Ora reperului se ia din mesajul persistat (nu din parametru); reperul nu se dă înapoi: un apel întârziat cu un reper
--- mai vechi decât cel salvat = REPER_VECHI, nimic schimbat (Jakarinos r1 P2-7 / r2 P2-3: contactul FOR UPDATE serializează și cazul „rând absent”, iar monotonia
+-- mai vechi decât cel salvat = REPER_VECHI, nimic schimbat (Jakarinos r1 P2-7 / r2 P2-3: contactul FOR NO KEY UPDATE serializează și cazul „rând absent”, iar monotonia
 -- e în WHERE-ul ramurii de conflict, atomic). gol = reperul vechi n-a fost găsit în fereastra recitită (trafic posibil pierdut): se semnalează, nu se ascunde.
 CREATE FUNCTION wa.srv_colectare_stare(p_contact_id bigint, p_cont text, p_reper_cheie text, p_reusita boolean, p_gol boolean, p_rezultat text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
@@ -618,8 +621,8 @@ BEGIN
      OR length(coalesce(v_rez, '')) > 300 OR coalesce(v_rez, '') ~ '[[:cntrl:]]' OR p_reusita IS NULL OR p_gol IS NULL THEN
     RETURN wa.refuz_json('CERERE_INVALIDA', 'reperul, reusita, golul si rezultatul (max. 300) nu au forma ceruta');
   END IF;
-  -- contactul FOR UPDATE: serializează progresul pe conversație (și când rândul de progres nu există încă; Jakarinos r2 P2-3)
-  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id FOR UPDATE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista'); END IF;
+  -- contactul FOR NO KEY UPDATE: serializează progresul pe conversație (și când rândul de progres nu există încă; Jakarinos r2 P2-3), compatibil cu KEY SHARE-ul FK (r3 P1-1)
+  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id FOR NO KEY UPDATE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista'); END IF;
   IF p_reper_cheie IS NOT NULL THEN
     SELECT x.ora_mesaj INTO v_ora FROM public.wa_mesaje x WHERE x.cont = p_cont AND x.contact_id = p_contact_id AND x.cheie_sursa = p_reper_cheie;
     IF v_ora IS NULL THEN RETURN wa.refuz_json('REPER_NEPERSISTAT', 'reperul nu e un mesaj persistat al conversatiei: progresul se salveaza doar dupa persistare'); END IF;
@@ -790,7 +793,8 @@ BEGIN
   RETURN wa.lacate_expirate(p_acum);
 END $f$;
 -- deschiderea unui fir de pe server (idempotent pe cheia deschisă: contact + cont + temă; există deja = se întoarce cel existent, nimic suprascris). Concurența
--- (Jakarinos r1 P2-6): contactul e ținut FOR UPDATE (serializează deschiderile pe același contact) ȘI inserarea e ON CONFLICT pe indexul parțial + recitire.
+-- (Jakarinos r1 P2-6): contactul e ținut FOR NO KEY UPDATE (serializează deschiderile pe același contact; compatibil cu KEY SHARE-ul FK, r3 P1-1) ȘI inserarea e
+-- ON CONFLICT pe indexul parțial + recitire.
 CREATE FUNCTION wa.srv_fir_deschide(p_contact_id bigint, p_cont text, p_tema text, p_acord_text text, p_acord_referinta text, p_intrebare text, p_promisiuni text, p_termen timestamptz) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_tema text := nullif(btrim(regexp_replace(coalesce(p_tema, ''), '[[:space:]]+', ' ', 'g')), ''); f record; v_id bigint;
@@ -801,7 +805,7 @@ BEGIN
   IF length(coalesce(p_acord_text, '')) > 2000 OR length(coalesce(p_acord_referinta, '')) > 200 OR length(coalesce(p_intrebare, '')) > 2000 OR length(coalesce(p_promisiuni, '')) > 2000 THEN
     RETURN wa.refuz_json('CERERE_INVALIDA', 'acordul (2000 / 200), intrebarea (2000) sau promisiunile (2000) depasesc lungimea');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR UPDATE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista sau nu e activ'); END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.wa_contacte c WHERE c.id = p_contact_id AND c.activ FOR NO KEY UPDATE) THEN RETURN wa.refuz_json('CONTACT_INVALID', 'contactul nu exista sau nu e activ'); END IF;
   INSERT INTO public.wa_fire (contact_id, cont, tema, acord_text, acord_referinta, intrebare_deschisa, promisiuni, termen_revenire, stare)
   VALUES (p_contact_id, p_cont, v_tema, p_acord_text, p_acord_referinta, p_intrebare, p_promisiuni, p_termen, CASE WHEN nullif(btrim(coalesce(p_intrebare, '')), '') IS NULL THEN 'deschis' ELSE 'asteapta' END)
   ON CONFLICT (contact_id, cont, lower(tema)) WHERE stare <> 'inchis' DO NOTHING
@@ -1015,7 +1019,10 @@ BEGIN
   -- membrii lui: niciunul (creator superuser) SAU EXACT apartenența implicită a creatorului NOSUPERUSER (PG ≥ 16: ADMIN OPTION, INHERIT FALSE, SET FALSE, grantor superuser)
   IF NOT EXISTS (SELECT 1 FROM pg_roles ro WHERE ro.rolname = 'wa_colector' AND ro.rolcanlogin AND NOT ro.rolinherit AND NOT ro.rolbypassrls AND NOT ro.rolsuper AND NOT ro.rolcreaterole
                    AND NOT ro.rolcreatedb AND NOT ro.rolreplication AND ro.rolconnlimit = 3 AND ro.rolvaliduntil IS NULL
-                   AND coalesce((SELECT string_agg(c, ';' ORDER BY c) FROM unnest(ro.rolconfig) c), '-') = 'idle_in_transaction_session_timeout=30s;statement_timeout=20s')
+                   -- toate setările rolului din pg_db_role_setting (globale '*' și pe fiecare bază): EXACT cele două globale, nimic pe o bază (Jakarinos r3 P2-2)
+                   AND coalesce((SELECT string_agg(CASE WHEN s.setdatabase = 0 THEN '*' ELSE coalesce((SELECT d.datname::text FROM pg_database d WHERE d.oid = s.setdatabase), '?' || s.setdatabase) END
+                                                   || '=' || (SELECT string_agg(c, ';' ORDER BY c) FROM unnest(s.setconfig) c), '|' ORDER BY s.setdatabase)
+                                   FROM pg_db_role_setting s WHERE s.setrole = ro.oid), '-') = '*=idle_in_transaction_session_timeout=30s;statement_timeout=20s')
      OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = 'wa_colector'::regrole)
      OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = 'wa_colector'::regrole
                  AND NOT (m.member = to_regrole(current_user)::oid AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option
@@ -1064,9 +1071,11 @@ BEGIN
        || 'wa_fire.wa_fire_owner_insert:a,wa_fire.wa_fire_owner_select:r,wa_fire.wa_fire_owner_update:w,wa_mesaje.wa_mesaje_owner_select:r,wa_trimiteri.wa_trimiteri_owner_select:r' THEN
     RAISE EXCEPTION '20270209a: postconditie: politicile wa_* nu sunt exact cele 9 livrate';
   END IF;
-  -- trigger-ele: exact cele 15 (gardă BEFORE INSERT OR UPDATE pe fiecare tabel, refuz DELETE pe rând, refuz TRUNCATE pe instrucțiune), active, fără WHEN
+  -- trigger-ele: exact cele 15 (gardă BEFORE INSERT OR UPDATE pe fiecare tabel, refuz DELETE pe rând, refuz TRUNCATE pe instrucțiune), active, fără WHEN;
+  -- inventarul = TOATE trigger-ele proprii ale celor 5 tabele (oricum s-ar numi) + orice trg_wa_* de oriunde (Jakarinos r3 P2-3)
   IF (SELECT string_agg(tg.tgname || ':' || tg.tgfoid::regprocedure::text || ':' || tg.tgtype || ':' || tg.tgenabled::text || ':' || (tg.tgqual IS NULL)::text, ',' ORDER BY tg.tgname COLLATE "C")
-        FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgname LIKE 'trg\_wa\_%')
+        FROM pg_trigger tg WHERE NOT tg.tgisinternal
+         AND (tg.tgname LIKE 'trg\_wa\_%' OR tg.tgrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('wa_contacte', 'wa_fire', 'wa_mesaje', 'wa_trimiteri', 'wa_colectari'))))
      IS DISTINCT FROM 'trg_wa_colectari_fara_stergere:wa_refuz():11:O:true,trg_wa_colectari_fara_truncate:wa_refuz():34:O:true,trg_wa_colectari_garda:wa_colectari_garda():23:O:true,'
        || 'trg_wa_contacte_fara_stergere:wa_refuz():11:O:true,trg_wa_contacte_fara_truncate:wa_refuz():34:O:true,trg_wa_contacte_garda:wa_contacte_garda():23:O:true,'
        || 'trg_wa_fire_fara_stergere:wa_refuz():11:O:true,trg_wa_fire_fara_truncate:wa_refuz():34:O:true,trg_wa_fire_garda:wa_fire_garda():23:O:true,'

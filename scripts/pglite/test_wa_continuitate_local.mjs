@@ -467,6 +467,9 @@ console.log('4. reveniri: aplicare → revenire → starea inițială EXACT → 
   await refuz('revenirea cu un drept pe secvență (r2 P2-5)', async d => { await d.exec(`GRANT USAGE ON SEQUENCE public.wa_fire_id_seq TO authenticated`) }, /secventele wa_\*/)
   await refuz('revenirea cu limita de conexiuni a rolului schimbată (r2 P2-5)', async d => { await d.exec(`ALTER ROLE wa_colector CONNECTION LIMIT 5`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
   await refuz('revenirea cu o setare a rolului schimbată (r2 P2-5)', async d => { await d.exec(`ALTER ROLE wa_colector SET statement_timeout = '5s'`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
+  await refuz('revenirea cu o setare a rolului PE BAZĂ (ALTER ROLE … IN DATABASE, r3 P2-2)', async d => { await d.exec(`DO $x$ BEGIN EXECUTE format('ALTER ROLE wa_colector IN DATABASE %I SET statement_timeout = %L', current_database(), '5s'); END $x$`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
+  await refuz('revenirea cu pasul secvenței schimbat (ALTER SEQUENCE … INCREMENT BY 2, r3 P2-3)', async d => { await d.exec(`ALTER SEQUENCE public.wa_fire_id_seq INCREMENT BY 2`) }, /secventele wa_\*/)
+  await refuz('revenirea cu un trigger străin cu alt prefix pe un tabel wa (r3 P2-3)', async d => { await d.exec(`CREATE FUNCTION public.zz_tg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$; CREATE TRIGGER zz_audit BEFORE INSERT ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.zz_tg()`) }, /trigger-ele \/ vederea \/ schema \/ rolul/)
 }
 
 console.log('5. L15 v2: manifestul (ROLLBACK) = lista revizuită; livrarea aprobată cu garda finală reală; DETALII / STRUCTURA din revenire')
@@ -525,7 +528,9 @@ const listaObiecte = text => text.split('\n').filter(l => l && !l.startsWith('#'
   const secv = (await b.query(`SELECT string_agg(s.relname || ':' || pg_get_userbyid(s.relowner) || ':' || coalesce((SELECT string_agg(a.d, ',' ORDER BY a.d COLLATE "C") FROM (
                  SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type AS d FROM aclexplode(coalesce(s.relacl, acldefault('s', s.relowner))) e) a), '-')
                || ':' || coalesce((SELECT t.relname || '.' || at.attname || ':' || dp.deptype::text FROM pg_depend dp JOIN pg_class t ON t.oid = dp.refobjid JOIN pg_attribute at ON at.attrelid = dp.refobjid AND at.attnum = dp.refobjsubid
-                                    WHERE dp.classid = 'pg_class'::regclass AND dp.objid = s.oid AND dp.refclassid = 'pg_class'::regclass AND dp.deptype IN ('a', 'i') LIMIT 1), '-'),
+                                    WHERE dp.classid = 'pg_class'::regclass AND dp.objid = s.oid AND dp.refclassid = 'pg_class'::regclass AND dp.deptype IN ('a', 'i') LIMIT 1), '-')
+               || ':' || coalesce((SELECT format_type(q.seqtypid, NULL) || '/' || q.seqstart || '/' || q.seqincrement || '/' || q.seqmin || '/' || q.seqmax || '/' || q.seqcache || '/' || q.seqcycle::text
+                                     FROM pg_sequence q WHERE q.seqrelid = s.oid), '-'),
                ',' ORDER BY s.relname COLLATE "C") AS v FROM pg_class s WHERE s.relnamespace = 'public'::regnamespace AND s.relkind = 'S' AND s.relname LIKE 'wa\\_%'`)).rows[0].v
   const strLinii = [...str.map(r => `      ('${r.t}', '${sq(r.coloane)}', '${sq(r.constrangeri)}', '${sq(r.indexuri)}', '${sq(r.politici)}', '${sq(r.acl)}', '${sq(r.rls)}')`),
     `      ('(secvente)', '${sq(secv)}', '-', '-', '-', '-', '-')`]
@@ -572,6 +577,9 @@ const MUTANTI = [
   ['progresul care se dă înapoi (r1 P2-7 / r2 P2-3: monotonia din ramura de conflict)', "   WHERE EXCLUDED.reper_ora IS NULL OR c.reper_ora IS NULL OR EXCLUDED.reper_ora >= c.reper_ora\n  RETURNING c.contact_id INTO v_scris;", "   WHERE true\n  RETURNING c.contact_id INTO v_scris;",
     async db => { const { c1 } = await fixturi(db); await srv(db, `SELECT wa.srv_mesaje_scrie(${c1}, 'asistent', ${J([mesaj(1), mesaj(4)])}) c`); await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', '${mesaj(4).cheie_sursa}', true, false, 'x') c`)
       return cod(await srv(db, `SELECT wa.srv_colectare_stare(${c1}, 'asistent', '${mesaj(1).cheie_sursa}', true, false, 'x') c`)) }, 'REPER_VECHI'],
+  ['un trigger în plus cu alt prefix pe un tabel wa (r3 P2-3: inventarul pe tabele, nu pe nume)', "CREATE TRIGGER trg_wa_fire_garda BEFORE INSERT OR UPDATE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.wa_fire_garda();",
+    "CREATE TRIGGER trg_wa_fire_garda BEFORE INSERT OR UPDATE ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.wa_fire_garda();\nCREATE TRIGGER zz_wa_extra BEFORE INSERT ON public.wa_fire FOR EACH ROW EXECUTE FUNCTION public.wa_fire_garda();",
+    async db => 'APLICAT', 'postconditie'],
   ['EXECUTE pe funcțiile de server și pentru service_role', "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector;",
     "wa.srv_fir_actualizeaza(bigint, integer, jsonb), wa.srv_curatare_retentie(timestamptz) TO wa_colector, service_role;",
     async db => 'APLICAT', 'postconditie'],
