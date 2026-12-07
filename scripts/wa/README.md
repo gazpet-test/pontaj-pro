@@ -70,7 +70,12 @@ Ieșirea: o linie JSON pe conversație (numărători, coduri; **niciodată textu
 Task Scheduler): `0` = lista albă citită și toate conversațiile ok ȘI complete; `4` = toate ok, dar cel puțin o citire neconcludentă (zero rânduri, rânduri
 nerecunoscute, limita derulării, începutul neconfirmat …); `1` = cel puțin o conversație eșuată sau un gol nesemnalat; `2` = configurare (inclusiv lacătul
 lipsă); `3` = BD / lista albă ilizibilă (NU „zero conversații”). Reperul se mută DOAR pe o citire curată (nimic nepersistabil, fără conflicte /
-discontinuitate / limită / recitire eșuată); altfel rămâne, iar golul se detectează față de el la trecerile următoare. Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
+discontinuitate / limită / recitire eșuată); altfel rămâne, iar golul se detectează față de el la trecerile următoare. Rândurile citite dar nepersistate
+(nerecunoscut / fără oră / cheie invalidă / eroare DOM / conflict) se SEMNALEAZĂ durabil în BD ca lipsă (`gol_semnalat_la` + nota `LIPSA_SEMNALATA`) chiar
+la prima colectare, ca o trecere curată ulterioară să nu le ascundă. Aceeași cheie cu conținut integral diferit (amprentă înainte de trunchiere) = conflict;
+semnalele de trunchiere / text compus se cumulează pe cheie. Conversațiile cu id-uri `@lid` (fără număr în id) se colectează DOAR dacă titlul antetului e
+chiar numărul (legătura verificabilă număr ↔ conversație); cu titlul = eticheta: `IDENTITATE`, nimic scris (propunere: JID-ul confirmat al contactului
+păstrat în BD, migrare separată). Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
 `REPER_VECHI` = alt colector a mers mai departe / `NESALVAT: …`); `complet` = nimic nepersistabil / trunchiat / compus, citire continuă, reperul anterior găsit;
 numărătorile pe categorii (`persistabile`, `nemesaj` = rând de sistem recunoscut POZITIV — dată, criptare, „mesaje necitite” —, `nerecunoscut`, `fara_ora`,
 `cheie_invalida`, `straina`, `eroare_dom`, plus `trunchiate`, `compuse`, `conflicte`, `discontinuu`) au suma = rândurile inspectate pe toate instantaneele;
