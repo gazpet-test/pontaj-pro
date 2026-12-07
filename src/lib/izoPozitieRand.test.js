@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pozitieMaxima, pozitieRandNou, adaugaRandLaFinal } from './izoPozitieRand.js'
+import { pozitieMaxima, pozitieRandNou, adaugaRandLaFinal, citesteRandurilePachetului, mesajAdaugare } from './izoPozitieRand.js'
 
 // BD falsă pentru un pachet: rânduri { id, poz_in_pachet } + triggerul de inserare fn_executie_tevi_renumber
 // (poziție ocupată → rândurile de la ea în jos se împing cu +1). hooks.inainteDeInsert simulează un alt utilizator.
@@ -111,5 +111,50 @@ describe('adaugaRandLaFinal', () => {
     const b = bd([1], { eroareInsert: 'refuzat de garda fluxului' })
     expect(await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })).toEqual({ stare: 'eroare', eroare: 'refuzat de garda fluxului' })
     expect(b.inserate).toEqual([])
+  })
+})
+
+describe('adaugaRandLaFinal — verificarea ordinii eșuează (Jak r2 #1)', () => {
+  it('a doua citire a maximului dă eroare → laFinal=null (necunoscut, nu „la final”)', async () => {
+    const b = bd([1, 2])
+    let n = 0
+    const orig = b.supabase.from
+    b.supabase.from = () => { const q = orig(); const lim = q.limit; q.limit = async () => (++n === 2 ? { data: null, error: { message: 'timeout' } } : lim()); return q }
+    const r = await adaugaRandLaFinal(b.supabase, { pachetId: 1, randuriLocale: [], payload, eValid: () => true })
+    expect(r).toMatchObject({ stare: 'adaugat', laFinal: null })
+    expect(b.inserate).toHaveLength(1)
+  })
+})
+
+describe('mesajAdaugare', () => {
+  it('succes doar cu ordine verificată + listă recitită', () => {
+    expect(mesajAdaugare({ tip_rand: 'teava', poz: 347, laFinal: true, listaOk: true })).toEqual({ tip: 'succes', text: 'Rând teava adăugat' })
+  })
+  it('ordine necunoscută (null) → avertisment, nu succes', () => {
+    const m = mesajAdaugare({ tip_rand: 'teava', poz: 347, laFinal: null, listaOk: true })
+    expect(m.tip).toBe('avertisment'); expect(m.text).toMatch(/nu am putut verifica/)
+  })
+  it('cursă → avertisment cu poziția', () => {
+    const m = mesajAdaugare({ tip_rand: 'curba', poz: 12, laFinal: false, listaOk: true })
+    expect(m.tip).toBe('avertisment'); expect(m.text).toMatch(/poziția 12/)
+  })
+  it('lista nerecitită → avertisment care NU cere re-adăugarea', () => {
+    const m = mesajAdaugare({ tip_rand: 'teava', poz: 5, laFinal: true, listaOk: false })
+    expect(m.tip).toBe('avertisment'); expect(m.text).toMatch(/NU îl adăuga din nou/)
+  })
+})
+
+describe('citesteRandurilePachetului', () => {
+  const fals = (pagini) => {
+    let i = 0
+    const q = { select: () => q, eq: () => q, order: () => q, range: async () => pagini[i++] }
+    return { from: () => q }
+  }
+  it('lipește paginile până la count', async () => {
+    const r = await citesteRandurilePachetului(fals([{ data: [{ id: 1 }, { id: 2 }], error: null, count: 3 }, { data: [{ id: 3 }], error: null, count: 3 }]), 54)
+    expect(r).toEqual({ ok: true, data: [{ id: 1 }, { id: 2 }, { id: 3 }] })
+  })
+  it('eroare → ok:false cu mesajul', async () => {
+    expect(await citesteRandurilePachetului(fals([{ data: null, error: { message: 'retea' }, count: null }]), 54)).toEqual({ ok: false, eroare: 'retea' })
   })
 })

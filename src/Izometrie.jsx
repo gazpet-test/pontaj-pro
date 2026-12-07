@@ -32,7 +32,7 @@ import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
 import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
-import { adaugaRandLaFinal } from './lib/izoPozitieRand.js'   // TKT-2026-0402
+import { adaugaRandLaFinal, citesteRandurilePachetului, mesajAdaugare } from './lib/izoPozitieRand.js'   // TKT-2026-0402
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
@@ -999,9 +999,13 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
       if (r.stare === 'abandonat') return
       if (r.stare === 'eroare') { onError('Eroare adăugare rând: ' + r.eroare); return }
       if (!r.ecranValid) return   // scris în pachetul cerut; ecranul arată acum alt pachet / e închis
-      await Promise.all([refetchPachet(), refetchTevi()])   // ordinea reală din BD, nu „la final” presupus
-      if (r.laFinal === false) onWarn && onWarn(`Rând ${tip_rand} adăugat pe poziția ${r.rand.poz_in_pachet}, dar altcineva a adăugat rânduri în același timp în acest pachet: verifică ordinea.`)
-      else onSuccess(`Rând ${tip_rand} adăugat`)
+      // ordinea reală din BD (nu „la final” presupus); eroarea recitirii se spune, nu se ascunde (Jak #1300 r2)
+      const [lista] = await Promise.all([citesteRandurilePachetului(supabase, pachetCerut), refetchPachet()])
+      if (!eValid()) return
+      if (lista.ok) setTevi(lista.data)
+      const m = mesajAdaugare({ tip_rand, poz: r.rand.poz_in_pachet, laFinal: r.laFinal, listaOk: lista.ok })
+      if (m.tip === 'succes') onSuccess(m.text)
+      else (onWarn || onError)(m.text)
     } finally { adaugRand.current = false }
   }
 

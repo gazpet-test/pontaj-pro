@@ -1,3 +1,5 @@
+import { citesteTot } from './izoRegistru.js'
+
 // TKT-2026-0402: poziția unui rând nou adăugat la finalul unui pachet de lansare.
 // Pozițiile din pachet pot avea goluri (ex. pachetul 54: 315 rânduri cu poziții până la 346), deci „numărul de rânduri + 1”
 // cade peste o poziție existentă. Triggerul de inserare (fn_executie_tevi_renumber) împinge atunci rândurile de la acea
@@ -61,4 +63,23 @@ export async function adaugaRandLaFinal(supabase, { pachetId, randuriLocale, pay
   const dupa = await maximDinBd(supabase, pachetId)
   const laFinal = dupa.ok ? dupa.max <= Number(data.poz_in_pachet) : null
   return { stare: 'adaugat', rand: data, laFinal, ecranValid: eValid() }
+}
+
+/** Rândurile pachetului, ÎNTREGI (pe pagini, L23), în ordinea din BD. { ok, data } sau { ok:false, eroare }. */
+export async function citesteRandurilePachetului(supabase, pachetId) {
+  const { data, error } = await citesteTot(() => supabase
+    .from('executie_tevi').select('*', { count: 'exact' })
+    .eq('pachet_id', pachetId).order('poz_in_pachet').order('id'))
+  return error ? { ok: false, eroare: error.message || String(error) } : { ok: true, data }
+}
+
+/**
+ * Mesajul după o adăugare reușită (Jak #1300 r2): succes DOAR dacă ordinea e verificată și lista recitită.
+ * Rândul e deja scris în toate cazurile: textul nu cere repetarea adăugării, ci reîncărcarea listei.
+ */
+export function mesajAdaugare({ tip_rand, poz, laFinal, listaOk }) {
+  if (!listaOk) return { tip: 'avertisment', text: `Rând ${tip_rand} adăugat (poziția ${poz}), dar lista nu s-a putut reîncărca: reîncarcă pagina ca să-l vezi la locul lui. NU îl adăuga din nou.` }
+  if (laFinal === false) return { tip: 'avertisment', text: `Rând ${tip_rand} adăugat pe poziția ${poz}, dar altcineva a adăugat rânduri în același timp în acest pachet: verifică ordinea.` }
+  if (laFinal == null) return { tip: 'avertisment', text: `Rând ${tip_rand} adăugat pe poziția ${poz}; nu am putut verifica dacă a ajuns ultimul: verifică ordinea în listă.` }
+  return { tip: 'succes', text: `Rând ${tip_rand} adăugat` }
 }
