@@ -85,6 +85,37 @@ domObligatoriu('Administrator › 💬 WhatsApp (jsdom + react-dom)', () => {
     expect(s.asteptari.length).toBe(1)
   })
 
+  it('două rezultate sosite în ACELAȘI act (necunoscut + succes): ambele mesaje rămân pe ecran, închise individual (r2 P1)', async () => {
+    const s = scena([T(7), T(8)])
+    const u = await monteaza(<AdministratorWhatsApp profile={{ id: 'o', is_owner: true }} />)
+    await u.pana(() => u.text().includes('mesajul 8'))
+    await alegeSiSalveaza(u, 0, 'sent', 'bifa la 7')
+    await alegeSiSalveaza(u, 0, 'failed', 'nu apare 8')
+    await u.act(async () => {
+      s.asteptari[0].res({ data: null, error: { message: 'Failed to fetch' } })
+      s.asteptari[1].res({ data: { ok: true, id: 8, stare: 'failed' }, error: null })
+    })
+    await u.pana(() => u.text().includes('Rezultat necunoscut') && u.text().includes('Marcată ca netrimisă'))
+    const mesaje = () => [...u.d.querySelectorAll('[role=status]')].map(e => e.textContent)
+    expect(mesaje().filter(m => /Rezultat necunoscut|Marcată ca netrimisă/.test(m)).length).toBe(2)
+    await u.apasa([...u.d.querySelectorAll('button[aria-label="Închide mesajul"]')][1])
+    expect(u.text()).toContain('Rezultat necunoscut'); expect(u.text()).not.toContain('Marcată ca netrimisă')
+  })
+
+  it('rezultat necunoscut urmat de eroare la recitire: nicio afirmație că starea a fost recitită (r2 P2)', async () => {
+    const s = scena([T(7)])
+    const u = await monteaza(<AdministratorWhatsApp profile={{ id: 'o', is_owner: true }} />)
+    await u.pana(() => u.text().includes('mesajul 7'))
+    await alegeSiSalveaza(u, 0, 'failed', 'verificat')
+    // recitirea de după rezultat pică
+    const orig = s.f.client.from
+    s.f.client.from = t => { const q = orig(t); if (t === 'wa_trimiteri') { q.then = (res, rej) => Promise.resolve({ data: null, error: { message: 'Failed to fetch' } }).then(res, rej) } return q }
+    await u.act(async () => { s.asteptari[0].res({ data: null, error: { message: 'Failed to fetch' } }) })
+    await u.pana(() => u.text().includes('nu a putut fi încărcată') && u.text().includes('Rezultat necunoscut'))
+    expect(u.text()).not.toMatch(/[Aa]m recitit/)
+    expect(u.text()).toContain('Verifică starea după reîncărcarea listei')
+  })
+
   it('eroare de citire: mesaj controlat (nu textul serverului), nimic afișat ca actual', async () => {
     const s = scena([T(7)])
     s.f.client.from = (orig => t => { const q = orig(t); if (t === 'wa_trimiteri') { q.then = (res, rej) => Promise.resolve({ data: null, error: { code: 'XX000', message: 'detaliu intern al serverului' } }).then(res, rej) } return q })(s.f.client.from)

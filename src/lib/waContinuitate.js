@@ -93,17 +93,17 @@ const REFUZURI = {
 export function clasificaRezolvare({ data, error } = {}, stareCeruta) {
   if (error) {
     if (error.code === '42501') return { tip: 'drept', mesaj: 'Doar owner-ul poate rezolva trimiterile.' }
-    return { tip: 'necunoscut', mesaj: 'Rezultat necunoscut (rețea / server). Am recitit starea din baza de date: verifică dacă trimiterea mai e incertă înainte să încerci din nou.' }
+    return { tip: 'necunoscut', mesaj: 'Rezultat necunoscut (rețea / server). Verifică starea după reîncărcarea listei înainte să încerci din nou.' }
   }
-  if (!data || typeof data !== 'object' || typeof data.ok !== 'boolean') return { tip: 'necunoscut', mesaj: 'Răspuns neașteptat de la baza de date. Am recitit starea.' }
+  if (!data || typeof data !== 'object' || typeof data.ok !== 'boolean') return { tip: 'necunoscut', mesaj: 'Răspuns neașteptat de la baza de date: rezultat necunoscut. Verifică starea după reîncărcarea listei.' }
   if (data.ok === true) {
     // succes DOAR cu starea cerută confirmată de server (contractul RPC-ului); altfel nu e o confirmare (L18)
     if ((data.stare === 'sent' || data.stare === 'failed') && data.stare === stareCeruta) return { tip: 'ok', mesaj: data.stare === 'sent' ? 'Marcată ca trimisă.' : 'Marcată ca netrimisă.' }
-    return { tip: 'necunoscut', mesaj: 'Răspuns de succes incomplet de la baza de date. Am recitit starea: verifică trimiterea.' }
+    return { tip: 'necunoscut', mesaj: 'Răspuns de succes incomplet de la baza de date: rezultat necunoscut. Verifică starea după reîncărcarea listei.' }
   }
   if (data.cod === 'STARE_INVALIDA') {
     const st = ['sent', 'failed', 'incert', 'queued', 'sending', 'dry_run_ok', 'expediere'].includes(data.stare) ? data.stare : '?'
-    return { tip: 'deja', mesaj: `Nu mai era incertă (acum: ${st}). Am recitit lista.` }
+    return { tip: 'deja', mesaj: `Nu mai era incertă (acum: ${st}). Lista se reîncarcă.` }
   }
   return { tip: 'refuz', mesaj: REFUZURI[data.cod] || 'Baza de date a refuzat rezolvarea; nimic schimbat.' }
 }
@@ -137,7 +137,7 @@ export function creeazaControlerRezolvari({ client, laRezultat, laSchimbare = ()
       inCurs.add(id); laSchimbare(new Set(inCurs))
       let r
       try { r = await rezolvaTrimitere(client, { id, stare, nota }) }
-      catch { r = { tip: 'necunoscut', mesaj: 'Rezultat necunoscut. Am recitit starea.' } }
+      catch { r = { tip: 'necunoscut', mesaj: 'Rezultat necunoscut. Verifică starea după reîncărcarea listei.' } }
       inCurs.delete(id)
       if (!viu) return null
       const out = { id, eticheta, ...r }

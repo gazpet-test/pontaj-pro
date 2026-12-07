@@ -153,7 +153,9 @@ export default function AdministratorWhatsApp({ profile }) {
   const m = useMemo(() => metrici(fire, incerte), [fire, incerte])
   const firPeId = useMemo(() => Object.fromEntries(fire.map(f => [f.id, f])), [fire])
   const reincarca = useCallback(() => setReloadKey(k => k + 1), [])
-  const [ultimaRezolvare, setUltimaRezolvare] = useState(null)
+  // rezultatele rezolvărilor: UNUL pe acțiune (listă), închise individual — două rezultate sosite în aceeași actualizare nu se acoperă (r2 P1)
+  const [rezultate, setRezultate] = useState([])
+  const nrRezultat = useRef(0)
   const [inCurs, setInCurs] = useState(() => new Set())
   // controlerul rezolvărilor: unul pe viața paginii; orice rezultat de la server (ok / deja / refuz / necunoscut) → mesaj + recitirea listei din BD
   // (creat în efect: în StrictMode montarea dublă închide primul controler și pornește altul)
@@ -162,7 +164,7 @@ export default function AdministratorWhatsApp({ profile }) {
     const c = creeazaControlerRezolvari({
       client: supabase,
       laSchimbare: s => setInCurs(s),
-      laRezultat: r => { setUltimaRezolvare(r); if (r.tip !== 'invalid') setReloadKey(k => k + 1) },
+      laRezultat: r => { const cheie = ++nrRezultat.current; setRezultate(rs => [...rs, { ...r, cheie }]); if (r.tip !== 'invalid') setReloadKey(k => k + 1) },
     })
     controler.current = c
     return () => { c.inchide(); if (controler.current === c) controler.current = null }
@@ -180,10 +182,10 @@ export default function AdministratorWhatsApp({ profile }) {
     </div>
     {mesaj && <div role="alert" style={{ ...S.panel, color: stareIncarcare === 'lipsa' ? G.yellow : G.red, marginBottom: 14 }}>{mesaj}</div>}
 
-    {ultimaRezolvare && <div role="status" style={{ ...S.panel, marginBottom: 14, color: ultimaRezolvare.tip === 'ok' ? G.green : ultimaRezolvare.tip === 'deja' ? G.blue : G.red }}>
-      {ultimaRezolvare.eticheta}: {ultimaRezolvare.mesaj}
-      <button type="button" style={{ ...S.button, border: 'none', background: 'transparent', minHeight: 28, padding: '0 8px' }} aria-label="Închide mesajul" onClick={() => setUltimaRezolvare(null)}>✕</button>
-    </div>}
+    {rezultate.map(r => <div key={r.cheie} role="status" style={{ ...S.panel, padding: '10px 14px', marginBottom: 8, color: r.tip === 'ok' ? G.green : r.tip === 'deja' ? G.blue : G.red }}>
+      {r.eticheta}: {r.mesaj}
+      <button type="button" style={{ ...S.button, border: 'none', background: 'transparent', minHeight: 28, padding: '0 8px' }} aria-label="Închide mesajul" onClick={() => setRezultate(rs => rs.filter(x => x.cheie !== r.cheie))}>✕</button>
+    </div>)}
     {ok && incerte.length > 0 && <div style={{ ...S.panel, padding: 0, marginBottom: 16, borderColor: G.red }}>
       <h2 style={{ fontSize: 16, margin: 0, padding: '12px 14px' }}>Trimiteri incerte — de verificat în conversație</h2>
       <p style={{ ...S.small, margin: 0, padding: '0 14px 10px' }}>S-a apăsat trimite, dar confirmarea n-a venit. Nu se retrimit automat: verifică în WhatsApp dacă mesajul a ajuns, apoi notează aici.</p>
