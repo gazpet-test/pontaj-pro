@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { G, inputSt, btn, Modal, Camp } from './ctcUi.jsx'
 import { generatii } from './ctcAutorizatiiUtil.js'
-import { METODE, valideazaDate, cuiValid, verificaPdf, cheieNoua, registru, incarcaFirme, firmaNoua, detalii, corecteaza, incarcaFisier, textMotiv, rezultatScriere } from './ctcNdtIncarcareUtil.js'
+import { METODE, valideazaDate, cuiValid, verificaPdf, cheieNoua, registru, incarcaFirme, firmaNoua, detalii, corecteaza, incarcaFisier, textMotiv, rezultatScriere, clasificaEroareRpc } from './ctcNdtIncarcareUtil.js'
 
 const FIRMA_NOUA = 'noua'
 const gol = { numar_document: '', emitent: '', metoda: '', data_emitere: '', data_valabilitate: '', fara_expirare: false }
@@ -46,7 +46,7 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
     const gi = genInc.current, ga = genAct.current
     const t = gi.nou()
     setEroareInc('')
-    const p = editare ? detalii(client, documentId) : incarcaFirme(client).then(d => ({ data: d }), e => ({ eroare: { mesaj: 'Firmele nu au putut fi încărcate: ' + (e?.message || 'eroare') } }))
+    const p = editare ? detalii(client, documentId) : incarcaFirme(client).then(d => ({ data: d }), e => ({ eroare: { mesaj: e?.code ? clasificaEroareRpc(e).mesaj : 'Firmele nu au putut fi încărcate: ' + (e?.message || 'eroare') } }))
     p.then(r => {
       if (!gi.eCurent(t)) return
       if (r.eroare) { setEroareInc(r.eroare.mesaj); return }
@@ -182,7 +182,7 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
             <Camp label="Firma">
               <select aria-label="Firma" disabled={blocat || !!firmaCreata.current} value={firma} onChange={e => setFirma(e.target.value)} style={inputSt}>
                 <option value="">— alege firma —</option>
-                {firme.map(x => <option key={x.id} value={String(x.id)}>{x.nume}{x.cui ? ' · ' + x.cui : ''}</option>)}
+                {firme.map(x => <option key={x.id} value={String(x.id)}>{x.nume}{x.cui ? ' · ' + x.cui : ''}{x.abandonat ? ' (abandonată)' : x.activ === false ? ' (inactivă)' : ''}</option>)}
                 <option value={FIRMA_NOUA}>+ firmă nouă (nume + CUI)</option>
               </select>
             </Camp>
@@ -237,7 +237,7 @@ export default function CtcNdtFormular({ client, documentId = null, onInchide, o
 
           {editare && Array.isArray(det.jurnal) && det.jurnal.length > 0 && (
             <div style={{ marginTop: 14, borderTop: `1px solid ${G.border}`, paddingTop: 10 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: G.muted, marginBottom: 4, textTransform: 'uppercase' }}>Istoric din CTC</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: G.muted, marginBottom: 4, textTransform: 'uppercase' }}>Istoric din CTC{Number(det.jurnal_total) > det.jurnal.length ? ` (ultimele ${det.jurnal.length} din ${det.jurnal_total})` : ''}</div>
               {det.jurnal.map((j, i) => (
                 <div key={i} style={{ fontSize: 12, color: G.muted }}>
                   {fmtMoment(j.la)} · {j.autor || 'cont necunoscut'} · {ACTIUNI[j.actiune] || j.actiune}

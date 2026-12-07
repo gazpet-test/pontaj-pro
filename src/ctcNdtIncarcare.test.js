@@ -194,6 +194,17 @@ describe('edge ctc-ndt-incarca: trateazaIncarcare', () => {
     d = dep({ fin: { data: { stare: 'abandonat', motiv: 'fisier_diferit' }, error: null } })
     expect(await trateazaIncarcare(nou, fisier(), d)).toMatchObject({ status: 409, corp: { motiv: 'fisier_diferit' } })
   })
+  it('r2: obiect deja pe cale — același SHA = reluare; alt conținut = 409 fără finalizare (nimic suprascris)', async () => {
+    const mk = existent => { const d = dep({ urca: { error: null, exista: true } }); d.st.descarca = []; d.descarca = async (_b, c) => { d.st.descarca.push(c); return existent }; return d }
+    let d = mk({ data: PDF, error: null })
+    expect((await trateazaIncarcare(nou, fisier(), d)).status).toBe(200)
+    expect(d.st.rpc.map(x => x[0])).toEqual(['fn_ndt_aut_rezerva', 'fn_ndt_aut_finalizeaza'])
+    d = mk({ data: new TextEncoder().encode('%PDF-1.7 alt'), error: null })
+    expect((await trateazaIncarcare(nou, fisier(), d)).status).toBe(409)
+    expect(d.st.rpc.map(x => x[0])).toEqual(['fn_ndt_aut_rezerva'])
+    d = mk({ data: null, error: new Error('x') })
+    expect(await trateazaIncarcare(nou, fisier(), d)).toMatchObject({ status: 502, corp: { necunoscut: true } })
+  })
   it('erorile RPC → HTTP', () => {
     expect(statusDinEroareRpc({ code: '42501' }).status).toBe(403)
     expect(statusDinEroareRpc({ code: '22023', message: 'ndt: x' })).toEqual({ status: 400, corp: { error: 'x' } })

@@ -19,7 +19,8 @@
 --      scrise din Ofertare).
 --   2. Interne (fără EXECUTE pentru clienți): fn_ndt_aut_date_valide (forma câmpurilor, aceeași regulă ca ecranul, tabelul comun de cazuri),
 --      fn_ndt_aut_cui_valid (CUI cu cifra de control), fn_ndt_aut_versiune (amprenta rândului pentru CAS).
---   3. RPC-uri (authenticated): fn_ndt_aut_firma_noua (firmă nouă doar cu nume + CUI valid; dubluri pe nume / CUI = refuz), fn_ndt_aut_detalii
+--   3. RPC-uri (authenticated): fn_ndt_aut_firme (firmele din care se alege, și cele fără NDT; r2), fn_ndt_aut_firma_noua (firmă nouă doar cu
+--      nume + CUI valid; dubluri pe nume / CUI = refuz), fn_ndt_aut_detalii
 --      (datele unui document NDT + versiunea + jurnalul), fn_ndt_aut_corecteaza (corectarea datelor, CAS pe versiune), fn_ndt_aut_rezerva /
 --      fn_ndt_aut_finalizeaza (încărcare nouă sau înlocuirea fișierului: rezervarea căii parteneri/<firmă>/ndt/<cheie>.pdf, apoi — după ce edge-ul
 --      a urcat fișierul — rândul scris atomic, cu verificarea obiectului din stocare), fn_ndt_aut_intentie (starea unei chei proprii, pentru
@@ -89,7 +90,8 @@ BEGIN
       ('public', 'ofertare_parteneri_documente', 'creat_de', 'uuid'), ('public', 'ofertare_parteneri_documente', 'created_at', 'timestamp with time zone'),
       ('public', 'ofertare_parteneri_documente', 'updated_at', 'timestamp with time zone'),
       ('public', 'ofertare_parteneri', 'id', 'bigint'), ('public', 'ofertare_parteneri', 'nume', 'text'), ('public', 'ofertare_parteneri', 'cui', 'text'),
-      ('public', 'ofertare_parteneri', 'tip_relatie', 'text'),
+      ('public', 'ofertare_parteneri', 'tip_relatie', 'text'), ('public', 'ofertare_parteneri', 'activ', 'boolean'),
+      ('public', 'ofertare_parteneri', 'abandonat', 'boolean'),
       ('storage', 'objects', 'bucket_id', 'text'), ('storage', 'objects', 'name', 'text'), ('storage', 'objects', 'metadata', 'jsonb'),
       ('public', 'profiles', 'id', 'uuid'), ('public', 'profiles', 'name', 'text|character varying')
     ) v(s, t, c, tipuri) LOOP
@@ -337,6 +339,22 @@ REVOKE ALL ON FUNCTION public.fn_ndt_aut_firma_noua(uuid, text, text) FROM PUBLI
 GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_firma_noua(uuid, text, text) TO authenticated;
 COMMENT ON FUNCTION public.fn_ndt_aut_firma_noua(uuid, text, text) IS 'CTC: firmă NDT nouă în ofertare_parteneri (doar nume + CUI valid, tip furnizor_servicii), pentru contul cu scriere CTC; dubluri pe nume / CUI = PT409; idempotent pe cheie. 20270212a.';
 
+-- ─── 3b. (r2) Firmele din care se alege la încărcare: TOATE firmele (și cele fără autorizații NDT), doar id / nume / CUI / activ / abandonat,
+--     pentru contul cu scriere CTC. Contract propriu (nu depinde de politica de citire a Ofertării pe ofertare_parteneri; nu întoarce contactul
+--     sau observațiile). Paginarea: ecranul face keyset pe id (L23).
+CREATE FUNCTION public.fn_ndt_aut_firme()
+RETURNS TABLE (id bigint, nume text, cui text, activ boolean, abandonat boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  IF public.fn_ctc_drept(true) IS NOT TRUE THEN
+    RAISE EXCEPTION 'ndt: încărcarea autorizațiilor NDT din CTC cere drept de scriere în CTC' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY SELECT p.id::bigint, p.nume::text, p.cui::text, p.activ IS NOT FALSE, p.abandonat IS TRUE FROM public.ofertare_parteneri p;
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_ndt_aut_firme() FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_ndt_aut_firme() TO authenticated;
+COMMENT ON FUNCTION public.fn_ndt_aut_firme() IS 'CTC: firmele (id, nume, CUI, activ, abandonat) din care se alege la încărcarea unei autorizații NDT, inclusiv cele fără documente NDT; pentru contul cu scriere CTC, altfel 42501. 20270212a.';
+
 -- ─── 4. Detaliile unui document NDT pentru corectare: câmpurile editabile, versiunea, cine l-a încărcat și jurnalul din CTC ───────────────
 --   NULL pentru inexistent / altă categorie (fără oracol). Nu întoarce calea fișierului, observațiile sau denumirea internă.
 CREATE FUNCTION public.fn_ndt_aut_detalii(p_document_id bigint) RETURNS jsonb
@@ -363,6 +381,7 @@ BEGIN
     'versiune', public.fn_ndt_aut_versiune(d.id),
     'creat_de', (SELECT pr.name FROM public.profiles pr WHERE pr.id = d.creat_de),
     'creat_la', d.created_at, 'modificat_la', d.updated_at,
+    'jurnal_total', (SELECT count(*) FROM public.ndt_aut_jurnal WHERE document_id = d.id),
     'jurnal', coalesce((SELECT jsonb_agg(jsonb_build_object('actiune', j.actiune, 'stare', j.stare, 'la', coalesce(j.finalizat_la, j.creat_la),
                                                             'autor', (SELECT pr.name FROM public.profiles pr WHERE pr.id = j.creat_de), 'motiv', j.motiv)
                                          ORDER BY j.creat_la DESC, j.cheie)
@@ -469,6 +488,12 @@ BEGIN
     END IF;
   END IF;
   v_cale := 'parteneri/' || v_pid::text || '/ndt/' || p_cheie::text || '.pdf';
+  -- (r2) calea trebuie să fie LIBERĂ: niciun obiect în stocare și niciun document pe ea (unicitatea cheii în jurnal nu dovedește că obiectul
+  --   din stocare e al intenției). Edge-ul urcă apoi FĂRĂ suprascriere; la reluare acceptă obiectul existent doar cu același SHA-256.
+  IF EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'ofertare' AND o.name = v_cale)
+     OR EXISTS (SELECT 1 FROM public.ofertare_parteneri_documente x WHERE x.fisier_path = v_cale) THEN
+    RAISE EXCEPTION 'ndt: calea acestei cereri e deja ocupată; reia încărcarea (cerere nouă)' USING ERRCODE = 'PT409';
+  END IF;
   INSERT INTO public.ndt_aut_jurnal (cheie, actiune, stare, creat_de, partener_id, document_id, versiune, hash, cerere, cale, sha256, marime)
   VALUES (p_cheie, v_act, 'rezervat', v_uid, v_pid, p_document_id, p_versiune, v_hash, jsonb_build_object('date', v_date), v_cale, p_sha256, p_marime);
   RETURN jsonb_build_object('stare', 'rezervat', 'cale', v_cale, 'document_id', p_document_id, 'motiv', NULL, 'repetat', false);
@@ -606,6 +631,7 @@ BEGIN
   IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY pg_get_indexdef(i.indexrelid)) FROM pg_index i WHERE i.indrelid = 'public.ndt_aut_jurnal'::regclass)
      IS DISTINCT FROM 'CREATE INDEX ndt_aut_jurnal_document_ix ON public.ndt_aut_jurnal USING btree (document_id, creat_la) | CREATE UNIQUE INDEX ndt_aut_jurnal_pkey ON public.ndt_aut_jurnal USING btree (cheie)'
      OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ndt_aut_jurnal'::regclass)
+     OR (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.ndt_aut_jurnal'::regclass)
      OR EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.ndt_aut_jurnal'::regclass)
      OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.ndt_aut_jurnal'::regclass AND NOT tgisinternal)
      OR pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid = 'public.ndt_aut_jurnal'::regclass)) <> 'postgres'
@@ -620,6 +646,7 @@ BEGIN
       ('public.fn_ndt_aut_cui_valid(text)', 'plpgsql', false, 'i', 'postgres:EXECUTE'),
       ('public.fn_ndt_aut_versiune(bigint)', 'sql', false, 's', 'postgres:EXECUTE'),
       ('public.fn_ndt_aut_firma_noua(uuid, text, text)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
+      ('public.fn_ndt_aut_firme()', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_detalii(bigint)', 'plpgsql', true, 's', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
       ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'plpgsql', true, 'v', 'authenticated:EXECUTE, postgres:EXECUTE'),
@@ -637,7 +664,7 @@ BEGIN
       RAISE EXCEPTION '20270212a: postconditie: functia % (limbaj / definer / volatil / strict / leakproof / search_path / owner / drepturi exacte)', r.fn;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 9 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 10 THEN
     RAISE EXCEPTION '20270212a: postconditie: alte functii fn_ndt_aut_ (supraincarcari)';
   END IF;
   -- funcțiile noi cheamă (în afara pg_catalog) DOAR: auth.uid(), fn_ctc_drept(boolean) și pe ele însele; nimic dinamic

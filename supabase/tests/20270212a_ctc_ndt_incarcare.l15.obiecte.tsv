@@ -33,6 +33,7 @@ functie	functie public.fn_ndt_aut_date_valide(jsonb)	creat
 functie	functie public.fn_ndt_aut_detalii(bigint)	creat
 functie	functie public.fn_ndt_aut_finalizeaza(uuid)	creat
 functie	functie public.fn_ndt_aut_firma_noua(uuid,text,text)	creat
+functie	functie public.fn_ndt_aut_firme()	creat
 functie	functie public.fn_ndt_aut_intentie(uuid)	creat
 functie	functie public.fn_ndt_aut_rezerva(uuid,bigint,bigint,text,jsonb,text,bigint)	creat
 functie	functie public.fn_ndt_aut_versiune(bigint)	creat

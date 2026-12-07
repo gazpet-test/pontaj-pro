@@ -1,11 +1,11 @@
 -- Revenire 20270212a_ctc_ndt_incarcare. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
--- Scoate jurnalul public.ndt_aut_jurnal și cele 9 funcții fn_ndt_aut_*. NU atinge documentele / firmele scrise din CTC: sunt rânduri obișnuite
+-- Scoate jurnalul public.ndt_aut_jurnal și cele 10 funcții fn_ndt_aut_*. NU atinge documentele / firmele scrise din CTC: sunt rânduri obișnuite
 --   ale Ofertării (categoria autorizatie_ndt, aceeași gardă 20270111a) și rămân acolo, cu fișierele lor.
 -- ORDINEA: întâi UI-ul (butoanele de încărcare / corectare din CTC), apoi edge-ul ctc-ndt-incarca (oprit / scos), apoi această revenire.
 --   Dacă edge-ul rămâne: RPC-ul lipsă → 503 „încă neactivă”, nimic urcat (rezervarea e primul pas, fail-closed).
 -- Refuz pe date (L14): orice rând în jurnal (istoricul încărcărilor din CTC) = refuz, nimic schimbat — istoricul se exportă / se lămurește
 --   întâi, de un om. Starea EXACTĂ a migrării e verificată sub lock: coloanele, constrângerile, indexurile, RLS / politici / drepturi ale
---   jurnalului, detaliul complet al celor 9 funcții și faptul că nimic din afara migrării nu depinde de ele; altă stare = refuz cu câmpul.
+--   jurnalului, detaliul complet al celor 10 funcții și faptul că nimic din afara migrării nu depinde de ele; altă stare = refuz cu câmpul.
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270212a_ctc_ndt_incarcare_ROLLBACK.sql --sha256 <sha256 al fișierului>
 --        --versiune 20270212120001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres
@@ -79,6 +79,9 @@ BEGIN
   IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY pg_get_indexdef(i.indexrelid)) FROM pg_index i WHERE i.indrelid = 'public.ndt_aut_jurnal'::regclass)
      IS DISTINCT FROM 'CREATE INDEX ndt_aut_jurnal_document_ix ON public.ndt_aut_jurnal USING btree (document_id, creat_la) | CREATE UNIQUE INDEX ndt_aut_jurnal_pkey ON public.ndt_aut_jurnal USING btree (cheie)'
      OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ndt_aut_jurnal'::regclass)
+     OR (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.ndt_aut_jurnal'::regclass)
+     OR pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid = 'public.ndt_aut_jurnal'::regclass)) <> 'postgres'
+     OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.ndt_aut_jurnal'::regclass AND a.attacl IS NOT NULL)
      OR EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.ndt_aut_jurnal'::regclass)
      OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.ndt_aut_jurnal'::regclass AND NOT tgisinternal)
      OR EXISTS (SELECT 1 FROM aclexplode(coalesce((SELECT relacl FROM pg_class WHERE oid = 'public.ndt_aut_jurnal'::regclass), acldefault('r', 10))) e
@@ -86,7 +89,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = 'public.ndt_aut_jurnal'::regclass
                   AND d.classid IN ('pg_rewrite'::regclass, 'pg_trigger'::regclass, 'pg_constraint'::regclass)
                   AND NOT (d.classid = 'pg_constraint'::regclass AND (SELECT conrelid FROM pg_constraint WHERE oid = d.objid) = 'public.ndt_aut_jurnal'::regclass)) THEN
-    RAISE EXCEPTION '20270212a revenire: starea nu e cea din 20270212a (indexuri / RLS / politici / triggere / drepturi / vederi sau FK spre jurnal)';
+    RAISE EXCEPTION '20270212a revenire: starea nu e cea din 20270212a (indexuri / RLS / FORCE RLS / politici / triggere / proprietar / drepturi pe tabel sau coloane / vederi sau FK spre jurnal)';
   END IF;
   -- detaliul livrat al funcțiilor, câmp cu câmp (aceleași expresii ca revenirea 20270111a)
   FOR r IN SELECT * FROM (VALUES
@@ -95,9 +98,10 @@ BEGIN
       ('public.fn_ndt_aut_cui_valid(text)', 'fn_ndt_aut_cui_valid', 'plpgsql', 'false', 'i', 'text', 'postgres:EXECUTE', '151678eb942c1d6ba7d1c7fda3d1127b'),
       ('public.fn_ndt_aut_versiune(bigint)', 'fn_ndt_aut_versiune', 'sql', 'false', 's', 'text', 'postgres:EXECUTE', '5ae6651a78adacc4239584f17791d7a5'),
       ('public.fn_ndt_aut_firma_noua(uuid, text, text)', 'fn_ndt_aut_firma_noua', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'cb59ed8f7ac75c6df9f0adab62621a72'),
-      ('public.fn_ndt_aut_detalii(bigint)', 'fn_ndt_aut_detalii', 'plpgsql', 'true', 's', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '64462e9a43acdf66c63b358b3805ad21'),
+      ('public.fn_ndt_aut_firme()', 'fn_ndt_aut_firme', 'plpgsql', 'true', 's', 'TABLE(id bigint, nume text, cui text, activ boolean, abandonat boolean)', 'authenticated:EXECUTE, postgres:EXECUTE', 'c84201bc4b4c2ce9e3dd13306d4e4d0b'),
+      ('public.fn_ndt_aut_detalii(bigint)', 'fn_ndt_aut_detalii', 'plpgsql', 'true', 's', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'f8cb849025ace11540e317ed435e2f16'),
       ('public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb)', 'fn_ndt_aut_corecteaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'e8812cbf6bec07b78ca24052f6e1d92f'),
-      ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'fn_ndt_aut_rezerva', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '6befd655891e61b6ece99ac72b1e1284'),
+      ('public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint)', 'fn_ndt_aut_rezerva', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '7f2e86d802108ffa660dc4e08a8deb03'),
       ('public.fn_ndt_aut_finalizeaza(uuid)', 'fn_ndt_aut_finalizeaza', 'plpgsql', 'true', 'v', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', 'a4cd5166f7498c72cb549f2fd128369e'),
       ('public.fn_ndt_aut_intentie(uuid)', 'fn_ndt_aut_intentie', 'plpgsql', 'true', 's', 'jsonb', 'authenticated:EXECUTE, postgres:EXECUTE', '24cb428082a6910319debfd5fed2bff4')
       -- <<< DETALIU 20270212a
@@ -136,7 +140,7 @@ BEGIN
       RAISE EXCEPTION '20270212a revenire: alte obiecte depind de functia %', r.nume;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 9 THEN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_ndt\_aut\_%') <> 10 THEN
     RAISE EXCEPTION '20270212a revenire: starea nu e cea din 20270212a (alte functii fn_ndt_aut_)';
   END IF;
 END $stare$;
@@ -147,6 +151,7 @@ DROP FUNCTION public.fn_ndt_aut_finalizeaza(uuid);
 DROP FUNCTION public.fn_ndt_aut_rezerva(uuid, bigint, bigint, text, jsonb, text, bigint);
 DROP FUNCTION public.fn_ndt_aut_corecteaza(uuid, bigint, text, jsonb);
 DROP FUNCTION public.fn_ndt_aut_detalii(bigint);
+DROP FUNCTION public.fn_ndt_aut_firme();
 DROP FUNCTION public.fn_ndt_aut_firma_noua(uuid, text, text);
 DROP FUNCTION public.fn_ndt_aut_versiune(bigint);
 DROP FUNCTION public.fn_ndt_aut_cui_valid(text);

@@ -4,23 +4,48 @@
 // Dependențele (RPC-ul cu JWT-ul utilizatorului, urcarea cu service_role) sunt false și înregistrează apelurile; fără rețea.
 // Rulare: deno test -A --no-check --no-lock supabase/functions/_shared/ctcNdtIncarca_test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1'
-import { BUCKET, LIMITA_OCTETI, caleAsteptata, estePdf, sha256Hex, statusDinEroareRpc, trateazaIncarcare, valideazaCerere } from './ctcNdtIncarca.ts'
+import { BUCKET, LIMITA_OCTETI, caleAsteptata, estePdf, esteDuplicat, sha256Hex, statusDinEroareRpc, trateazaIncarcare, valideazaCerere } from './ctcNdtIncarca.ts'
 import type { Dependente, Fisier } from './ctcNdtIncarca.ts'
 
 const CHEIE = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
 const PDF = new TextEncoder().encode('%PDF-1.7\n%test\n')
 const fisier = (b: Uint8Array = PDF, type = 'application/pdf', size = b.length): Fisier => ({ type, size, bytes: () => Promise.resolve(b) })
 type Rez = { data: unknown; error: { code?: string; message?: string } | null }
-function dep(o: { rez?: Rez; fin?: Rez; urca?: { error: unknown }; aruncaRpc?: boolean } = {}) {
+function dep(o: { rez?: Rez; fin?: Rez; urca?: { error: unknown; exista?: boolean }; existent?: { data: Uint8Array | null; error: unknown }; aruncaRpc?: boolean } = {}) {
   const rez = o.rez ?? { data: { stare: 'rezervat', cale: `parteneri/1/ndt/${CHEIE}.pdf` }, error: null }
   const fin = o.fin ?? { data: { stare: 'aplicat', document_id: 7 }, error: null }
-  const st = { rpc: [] as [string, Record<string, unknown>][], urca: [] as [string, string, number, string][] }
+  const st = { rpc: [] as [string, Record<string, unknown>][], urca: [] as [string, string, number, string][], descarca: [] as string[] }
   const d: Dependente = {
     rpc: (n, a) => { st.rpc.push([n, a]); if (o.aruncaRpc) return Promise.reject(new Error('retea')); return Promise.resolve(n === 'fn_ndt_aut_rezerva' ? rez : fin) },
     urca: (b, c, x, t) => { st.urca.push([b, c, x.length, t]); return Promise.resolve(o.urca ?? { error: null }) },
+    descarca: (_b, c) => { st.descarca.push(c); return Promise.resolve(o.existent ?? { data: null, error: new Error('lipsă') }) },
   }
   return { d, st }
 }
+
+Deno.test('r2: obiect deja existent pe cale — același SHA-256 = reluare acceptată; alt conținut = 409, nimic finalizat; citire eșuată = necunoscut', async () => {
+  let x = dep({ urca: { error: null, exista: true }, existent: { data: PDF, error: null } })
+  assertEquals((await trateazaIncarcare(nou, fisier(), x.d)).status, 200)
+  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva', 'fn_ndt_aut_finalizeaza'])
+  assertEquals(x.st.descarca, [`parteneri/1/ndt/${CHEIE}.pdf`])
+  x = dep({ urca: { error: null, exista: true }, existent: { data: new TextEncoder().encode('%PDF-1.7 ALT CONTINUT'), error: null } })
+  const r = await trateazaIncarcare(nou, fisier(), x.d)
+  assertEquals(r.status, 409)
+  assertEquals(r.corp.necunoscut, undefined)
+  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva'])
+  x = dep({ urca: { error: null, exista: true } })
+  const r2 = await trateazaIncarcare(nou, fisier(), x.d)
+  assertEquals([r2.status, r2.corp.necunoscut], [502, true])
+  assertEquals(x.st.rpc.map(y => y[0]), ['fn_ndt_aut_rezerva'])
+})
+
+Deno.test('esteDuplicat: doar „obiectul există”, nu alte erori', () => {
+  assert(esteDuplicat({ statusCode: '409', message: 'The resource already exists' }))
+  assert(esteDuplicat({ status: 409 }))
+  assert(esteDuplicat({ error: 'Duplicate' }))
+  assert(esteDuplicat({ message: 'The resource already exists' }))
+  for (const e of [null, undefined, 'x', {}, { statusCode: '400', message: 'invalid' }, { status: 500 }, { statusCode: '413' }]) assert(!esteDuplicat(e))
+})
 const nou = JSON.stringify({ cheie: CHEIE, partener_id: 1, date: { numar_document: 'X' } })
 const inlocuire = JSON.stringify({ cheie: CHEIE, document_id: 4, versiune: 'a'.repeat(32) })
 

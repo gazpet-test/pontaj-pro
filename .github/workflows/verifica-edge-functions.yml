@@ -108,8 +108,11 @@ jobs:
           set -euo pipefail
           deno check --node-modules-dir=none supabase/functions/ctc-ndt-incarca/index.ts
           deno test --node-modules-dir=none supabase/functions/_shared/ctcNdtIncarca_test.ts
-          if grep -nE '\.remove\(|\.move\(|\.delete\(' supabase/functions/ctc-ndt-incarca/index.ts supabase/functions/_shared/ctcNdtIncarca.ts; then
-            echo "::error::ctc-ndt-incarca nu are voie să șteargă / mute din stocare (ștergerea rămâne la Ofertare)"; exit 1
+          if grep -nE '\.remove\(|\.move\(|\.delete\(|upsert: *true|\.update\(' supabase/functions/ctc-ndt-incarca/index.ts supabase/functions/_shared/ctcNdtIncarca.ts; then
+            echo "::error::ctc-ndt-incarca nu are voie să șteargă / mute / suprascrie în stocare (ștergerea rămâne la Ofertare)"; exit 1
+          fi
+          if ! grep -q 'upsert: false' supabase/functions/ctc-ndt-incarca/index.ts; then
+            echo "::error::ctc-ndt-incarca urcă fără suprascriere (upsert: false)"; exit 1
           fi
           if grep -nE '[" ]ctc-ndt-incarca[" ]' .github/workflows/deploy-edge-function.yml | grep -n 'NO_JWT'; then
             echo "::error::ctc-ndt-incarca nu intră în NO_JWT (verify_jwt = true)"; exit 1

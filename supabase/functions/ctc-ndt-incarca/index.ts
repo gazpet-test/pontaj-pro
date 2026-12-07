@@ -17,16 +17,18 @@
 //  (b) ce scrie: (1) un singur obiect NOU în bucket-ul ofertare, pe EXACT calea rezervată de BD pentru cererea utilizatorului
 //      (parteneri/<firmă>/ndt/<cheie>.pdf, verificată aici înainte de urcare); (2) prin RPC-uri, ca utilizatorul: un rând
 //      ofertare_parteneri_documente cu categoria FORȚATĂ autorizatie_ndt (sau doar calea fișierului pe un rând NDT existent) + jurnalul.
-//      NU șterge nimic (nici fișierul înlocuit, nici unul urcat pentru o încărcare neterminată), nu trimite mailuri, nu atinge bani / drepturi;
+//      NU șterge și NU suprascrie nimic (nici fișierul înlocuit, nici unul urcat pentru o încărcare neterminată; urcarea e fără upsert, iar un
+//      obiect deja existent pe cale e acceptat doar cu același SHA-256), nu trimite mailuri, nu atinge bani / drepturi;
 //  (c) identități: (1) RPC-urile fn_ndt_aut_rezerva / fn_ndt_aut_finalizeaza rulează cu JWT-ul UTILIZATORULUI (cheia anon + Authorization),
 //      deci auth.uid() = utilizatorul și dreptul de scriere CTC (fn_ctc_drept(true): owner sau ctc / ctc.* editor / admin) se verifică în BD
 //      (L07, L08, L09); (2) service_role DOAR pentru storage.upload pe calea rezervată — necesar fiindcă bucket-ul ofertare nu primește politici
-//      pentru CTC (decizia: fără acces la Ofertare). Fără rezervare reușită nu se urcă nimic;
+//      pentru CTC (decizia: fără acces la Ofertare); și download DOAR pe aceeași cale, la reluare, pentru compararea SHA-256. Fără rezervare
+//      reușită nu se urcă nimic;
 //  (d) cine o poate porni: orice cont logat poate face cererea, dar fără scriere CTC primește 403 din BD ÎNAINTE de orice urcare; cheia anon
 //      singură (fără sub) = 403; verify_jwt nu e poarta (cheia anon e un JWT valid);
 //  (e) confirmare umană: acțiunea însăși e a omului (butonul din CTC); nu pornește nimic automat și nu citește conținut extern în fundal.
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { LIMITA_OCTETI, trateazaIncarcare } from '../_shared/ctcNdtIncarca.ts'
+import { LIMITA_OCTETI, esteDuplicat, trateazaIncarcare } from '../_shared/ctcNdtIncarca.ts'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -75,9 +77,15 @@ Deno.serve(async (req: Request) => {
   const sb = createClient(url, cheie, { auth: { persistSession: false, autoRefreshToken: false } })
   const r = await trateazaIncarcare(cerere, { type: f.type, size: f.size, bytes: async () => new Uint8Array(await f.arrayBuffer()) }, {
     rpc: async (nume, argumente) => await caUtilizator.rpc(nume, argumente),
-    // upsert: o reluare cu ACEEAȘI cheie (rezervarea încă „rezervat”) poate găsi obiectul urcat de încercarea dinainte; calea e unică pe cheie,
-    // iar cheia e legată în BD de același cont și de același SHA-256 / aceeași mărime (altă cerere pe cheie = 409 înainte de urcare)
-    urca: async (bucket, cale, octeti, tip) => await sb.storage.from(bucket).upload(cale, new Uint8Array(octeti), { contentType: tip, upsert: true }),
+    // FĂRĂ suprascriere (r2): obiectul deja existent se raportează ca `exista`, iar logica îl acceptă doar cu același SHA-256
+    urca: async (bucket, cale, octeti, tip) => {
+      const { error } = await sb.storage.from(bucket).upload(cale, new Uint8Array(octeti), { contentType: tip, upsert: false })
+      return esteDuplicat(error) ? { error: null, exista: true } : { error }
+    },
+    descarca: async (bucket, cale) => {
+      const { data, error } = await sb.storage.from(bucket).download(cale)
+      return error || !data ? { data: null, error: error ?? new Error('fără conținut') } : { data: new Uint8Array(await data.arrayBuffer()), error: null }
+    },
   })
   return raspuns(r.status, r.corp)
 })

@@ -6,7 +6,8 @@
 // scriere CTC, datele, ținta și calea parteneri/<firmă>/ndt/<cheie>.pdf se decid în BD; (3) DOAR după rezervare, urcarea cu service_role pe
 // EXACT calea întoarsă (reverificată aici, bucket fix 'ofertare', tip application/pdf); (4) fn_ndt_aut_finalizeaza, tot cu JWT-ul
 // utilizatorului: scrie rândul atomic doar dacă obiectul există, e PDF și are mărimea rezervată. Nimic nu se șterge (nici la eșec: fișierul
-// urcat pentru o rezervare neterminată rămâne, calea lui e în jurnal; L05).
+// urcat pentru o rezervare neterminată rămâne, calea lui e în jurnal; L05) și nimic nu se SUPRASCRIE (r2: calea liberă la rezervare, urcare
+// fără upsert, la reluare obiectul existent e acceptat doar cu același SHA-256).
 
 export const LIMITA_OCTETI = 20 * 1024 * 1024
 export const BUCKET = 'ofertare'
@@ -71,12 +72,21 @@ export function statusDinEroareRpc(e: { code?: string; message?: string } | null
   return { status: 500, corp: { error: 'Eroare internă', necunoscut: true } }
 }
 
-export type Fisier = { type: string; size: number; bytes: () => Promise<Uint8Array> }
+// eroarea de urcare „obiectul există deja” (storage-js: statusCode '409' / „Duplicate” / „already exists”); orice altă eroare = necunoscut
+export function esteDuplicat(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false
+  const o = e as { statusCode?: unknown; status?: unknown; error?: unknown; message?: unknown }
+  return String(o.statusCode ?? '') === '409' || o.status === 409 || /^Duplicate$/i.test(String(o.error ?? '')) || /already exists/i.test(String(o.message ?? ''))
+}
+
+export type Fisier ={ type: string; size: number; bytes: () => Promise<Uint8Array> }
 export type Dependente = {
   // RPC-urile, chemate CU JWT-UL UTILIZATORULUI (auth.uid() = utilizatorul), nu cu service_role
   rpc: (nume: string, argumente: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>
-  // urcarea cu service_role, DOAR pe calea rezervată de BD și reverificată aici
-  urca: (bucket: string, cale: string, octeti: Uint8Array, tip: string) => Promise<{ error: unknown }>
+  // urcarea cu service_role, DOAR pe calea rezervată de BD și reverificată aici, FĂRĂ suprascriere (r2): `exista` = obiectul era deja acolo
+  urca: (bucket: string, cale: string, octeti: Uint8Array, tip: string) => Promise<{ error: unknown; exista?: boolean }>
+  // citirea obiectului deja existent pe calea rezervată (doar la reluare), ca să i se compare SHA-256 cu fișierul cererii
+  descarca: (bucket: string, cale: string) => Promise<{ data: Uint8Array | null; error: unknown }>
 }
 
 const rezultat = (d: unknown): Raspuns | null => {
@@ -118,10 +128,19 @@ export async function trateazaIncarcare(cerereText: unknown, fisier: Fisier | nu
   const cale = caleAsteptata(r.cale, c)
   if (!cale) return { status: 500, corp: { error: 'Calea rezervată nu are forma așteptată', necunoscut: true } }
 
-  // (3) urcarea cu service_role, exact pe calea rezervată
-  let up: { error: unknown }
+  // (3) urcarea cu service_role, exact pe calea rezervată, FĂRĂ suprascriere (r2). Calea era liberă la rezervare (verificat în BD); dacă acum
+  //     există un obiect, e al unei încercări anterioare a ACESTEI cereri doar dacă are exact octeții cererii (SHA-256) — altfel nimic nu se
+  //     atinge și cererea e refuzată (o cerere nouă primește altă cale).
+  let up: { error: unknown; exista?: boolean }
   try { up = await dep.urca(BUCKET, cale, octeti, 'application/pdf') } catch (e) { up = { error: e } }
-  if (up.error) return { status: 502, corp: { error: 'Fișierul nu a putut fi urcat; reîncearcă identic', necunoscut: true } }
+  if (up.exista) {
+    let ex: { data: Uint8Array | null; error: unknown }
+    try { ex = await dep.descarca(BUCKET, cale) } catch (e) { ex = { data: null, error: e } }
+    if (ex.error || !ex.data) return { status: 502, corp: { error: 'Fișierul existent nu a putut fi verificat; reîncearcă identic', necunoscut: true } }
+    if (await sha256Hex(ex.data) !== sha) return { status: 409, corp: { error: 'Pe calea acestei cereri există alt fișier; nimic schimbat. Reia încărcarea.' } }
+  } else if (up.error) {
+    return { status: 502, corp: { error: 'Fișierul nu a putut fi urcat; reîncearcă identic', necunoscut: true } }
+  }
 
   // (4) finalizarea, în BD, ca utilizatorul
   let fin: { data: unknown; error: { code?: string; message?: string } | null }

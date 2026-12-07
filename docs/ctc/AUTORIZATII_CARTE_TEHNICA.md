@@ -88,7 +88,9 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
   nu se poate atinge de aici. Pe un document existent se schimbă DOAR numărul, emitentul, metoda, datele și fișierul.
 - **Fișierul:** edge-ul validează PDF-ul (tip, mărime, semnătura `%PDF-`), cere în BD rezervarea căii CU JWT-ul utilizatorului (aici se verifică
   dreptul), urcă cu service_role DOAR pe calea rezervată, apoi BD-ul scrie rândul atomic doar dacă obiectul există, e PDF și are mărimea
-  rezervată. Fișierul înlocuit NU se șterge (calea lui rămâne în jurnal).
+  rezervată. Fișierul înlocuit NU se șterge (calea lui rămâne în jurnal). Nimic nu se suprascrie: calea trebuie să fie liberă la rezervare,
+  urcarea e fără suprascriere, iar la o reluare un obiect deja existent pe cale e acceptat doar dacă are exact octeții cererii (SHA-256).
+- **Firmele** din formular vin dintr-o listă proprie (`fn_ndt_aut_firme`: toate firmele, și cele fără autorizații NDT; doar id, nume, CUI).
 - **Jurnalul** (`ndt_aut_jurnal`, doar prin RPC-uri): cine, când, ce (firmă nouă / încărcare / fișier înlocuit / corectură), valorile de
   dinainte, starea (rezervat / aplicat / abandonat cu motiv). În „✏️” se văd: cine a încărcat documentul (`creat_de` / `created_at` existente)
   și istoricul din CTC.
@@ -100,6 +102,11 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
 
 1. **Proba pe clonă PG17**: manifestul `scripts/livrare_l15_manifest.sh --iesire` (= lista revizuită), apply →
    `supabase/tests/20270212a_ctc_ndt_incarcare_dryrun.sql` (ROLLBACK, `DRY 20270212a TOTUL OK`) → revenire → re-apply.
+   **Concurența** (două sesiuni psql reale, pe un cluster DISPENSABIL, nu pe clona de producție):
+   `CP_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres bash supabase/tests/20270212a_ctc_ndt_incarcare_concurenta.sh <baza_noua>` → `TOTUL OK`.
+   Scenariile (finalizare dublă, aceeași cheie cu alt fișier, firmă nouă cu același CUI, finalizare vs. ștergerea firmei în ambele ordini,
+   finalizare vs. modificarea din Ofertare, obiect preexistent pe cale, corectură dublă) stau în `…_concurenta.json`; aceleași așteptări sunt
+   probate secvențial în PGlite (secțiunea 6 a probei).
 2. **Migrarea** pe producție: `scripts/livrare_migrare.sh … --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale supabase/migrations/20270212a_ctc_ndt_incarcare.l15.tsv`.
 3. **Funcția edge** `ctc-ndt-incarca`, cu `verify_jwt = true` (nu intră în NO_JWT). Probele după publicare (firmă de test, fișier PDF mic):
 
@@ -119,7 +126,7 @@ Probe: `scripts/pglite/test_ctc_ndt_incarcare_local.mjs`, `src/ctcNdtIncarcare.t
 | după revenire | ca „merge fără migrare”; edge-ul răspunde 503 „încă neactivă” la rezervare (nimic urcat) |
 
 **Revenirea 20270212a** (ordinea: UI → edge → BD): refuză cât timp jurnalul are rânduri (istoricul se exportă / se lămurește întâi);
-verifică exact tabelul, constrângerile, indexurile, RLS / politici / drepturi și detaliul celor 9 funcții; scoate funcțiile și jurnalul.
+verifică exact tabelul, constrângerile, indexurile, RLS (și FORCE) / politici / proprietarul / drepturile pe tabel și pe coloane și detaliul celor 10 funcții; scoate funcțiile și jurnalul.
 Documentele și firmele încărcate din CTC rămân în Ofertare (sunt rânduri obișnuite ale ei).
 
 ## Ordinea livrării (coordonatorul)

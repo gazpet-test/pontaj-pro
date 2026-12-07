@@ -127,10 +127,11 @@ export async function poateScrie(sb) {
   return data === true
 }
 
-// firmele existente (id, nume, CUI), toate, keyset pe id (L23); citirea e permisă oricărui cont logat (politica Ofertării)
+// firmele (id, nume, CUI, activ, abandonat), TOATE — și cele fără autorizații NDT —, prin RPC-ul propriu fn_ndt_aut_firme (r2: contract care nu
+// depinde de politica de citire a Ofertării), keyset pe id (L23)
 export function incarcaFirme(sb, pas = 1000) {
   return paginareKeyset((ultim, n) => {
-    const q = sb.from('ofertare_parteneri').select('id, nume, cui').order('id', { ascending: true }).limit(n)
+    const q = sb.rpc('fn_ndt_aut_firme').order('id', { ascending: true }).limit(n)
     return ultim == null ? q : q.gt('id', ultim)
   }, pas)
 }

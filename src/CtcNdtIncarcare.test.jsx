@@ -77,12 +77,14 @@ function client({ drept = { data: true, error: null }, rows = ROWS, rasp = {}, i
   const c = {
     rpc(nume, arg) {
       if (nume === 'fn_ctc_autorizatii_ndt') return keyset(rows, st, nume)
+      // r2: firmele vin din RPC-ul propriu (toate, și cele fără NDT), nu din tabelul Ofertării
+      if (nume === 'fn_ndt_aut_firme') return keyset(FIRME, st, nume)
       st.rpc.push([nume, arg])
       if (nume === 'fn_ctc_drept') return Promise.resolve(drept)
       const r = rasp[nume]
       return Promise.resolve(typeof r === 'function' ? r(arg) : (r ?? { data: null, error: { code: 'PGRST202', message: 'lipsă' } }))
     },
-    from(t) { return keyset(t === 'ofertare_parteneri' ? FIRME : [], st, t) },
+    from(t) { st.from = (st.from || []).concat(t); return keyset([], st, t) },
     functions: { invoke: async (n, o) => { st.invoke.push([n, JSON.parse(o.body.get('cerere')), [...o.body.keys()].sort()]); return typeof invoke === 'function' ? invoke(st.invoke.length) : invoke } },
   }
   return { c, st }
@@ -138,6 +140,8 @@ dom(numeDom('Încărcarea NDT din CTC (jsdom + react-dom)'), () => {
     expect(s.m.size).toBe(0)
     expect(u.butoane('⬆ Încarcă')).toHaveLength(0)
     expect(x.st.liste.filter(n => n === 'fn_ctc_autorizatii_ndt').length).toBeGreaterThanOrEqual(2)
+    expect(x.st.liste).toContain('fn_ndt_aut_firme')
+    expect(x.st.from).toBe(undefined)
   })
 
   it('erorile din formular: fără dată de valabilitate / nu e PDF = mesaj, nimic trimis', async () => {
