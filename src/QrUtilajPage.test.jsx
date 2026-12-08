@@ -96,7 +96,8 @@ async function monteaza(raspunsuri = [], { info = INFO } = {}) {
     await act(async () => { setter.call(el, v); el.dispatchEvent(new j.window.Event('change', { bubbles: true })) })
     await asteapta()
   }
-  return { d, buton, apasa, scrie, alege, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza, nrInfo: () => nrInfo }
+  const setConfirm = f => { j.window.confirm = f }
+  return { d, buton, apasa, scrie, alege, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza, nrInfo: () => nrInfo, setConfirm }
 }
 // PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
 async function pana_la_sursa(p, santier, pin = '1234') {
@@ -518,6 +519,24 @@ dom('pagina QR — tronsonul', () => {
     await p.scrie('input[placeholder="0"]', '50')
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri[0]).toMatchObject({ qr_sursa: 'rompetrol', site_id: 6, tronson_id: null, tronson_nu_stiu: false })
+  })
+
+  it('r2 (Jakarinos r1): avertismentul citirii de bord cere în continuare confirmarea — anulat = nimic trimis, cu sau fără tronson', async () => {
+    for (const info of [INFO, cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' })]) {
+      const p = await monteaza([], { info })
+      const intrebari = []
+      p.setConfirm(t => { intrebari.push(t); return false })
+      await pana_la_santier(p)
+      await p.apasa(/— Continuă →$/)
+      await rezervor_si_trimite(p, { ore: '900' })   // sub ultima valoare (1000 h) = avertisment
+      expect(intrebari.length).toBe(1)
+      expect(intrebari[0]).toMatch(/mai puțin decât ultima valoare/)
+      expect(trimiteri).toHaveLength(0)
+      p.setConfirm(() => true)
+      await p.apasa(/Trimite alimentarea/)
+      expect(trimiteri).toHaveLength(1)
+      trimiteri = []
+    }
   })
 
   it('lista necunoscută (citirea a picat): notă vizibilă, trimiterea merge fără tronson', async () => {

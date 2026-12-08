@@ -1,38 +1,47 @@
 // Logistica / alimentări — tronsonul: citirea (keyset, lipsă ≠ eroare), etichete, filtre, importul fișei, raportul pe lună.
 // Valori așteptate scrise de mână (L25); clientul Supabase e fals, cu filtrele aplicate pe date (ca serverul).
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll } from 'vitest'
 import {
   citesteTronsoane, eLipsaInBd, numeTronson, stareTronson, textTronson, potrivesteFiltruTronson, cheieTronson, eNuStiu,
   potrivesteTronsonFisa, aplicaTronsonFisa, textRespinseTronson, lunaLaData, citesteLitriTronsonLuna, grupeazaRaportTronson,
+  optiuniFiltruTronson,
 } from './tronsoaneAlimentari.js'
 
-// șantierul 4: T1 / T2 / „Traversare DN1” (cod T3); șantierul 6: T1 (alt proiect, același cod) și „Jupa” scris ca și codul T2 al lui 4
+// șantierele 4 și 5 = ACELAȘI proiect (T1 / T2 / „Traversare DN1” cod T3); șantierul 6: T1 (alt proiect, același cod), x;
+// șantierul 9: „Dublu” = denumirea unuia și codul altuia
+const PROIECT_A = [{ tronson_id: 11, cod: 'T1', denumire: 'Prunișor', ordine: 1 }, { tronson_id: 12, cod: 'T2', denumire: 'Jupa', ordine: 2 },
+  { tronson_id: 13, cod: 'T3', denumire: 'Traversare DN1', ordine: 3 }]
 const RANDURI = [
-  { site_id: 4, tronson_id: 11, cod: 'T1', denumire: 'Prunișor', ordine: 1 },
-  { site_id: 4, tronson_id: 12, cod: 'T2', denumire: 'Jupa', ordine: 2 },
-  { site_id: 4, tronson_id: 13, cod: 'T3', denumire: 'Traversare DN1', ordine: 3 },
+  ...PROIECT_A.map(t => ({ site_id: 4, ...t })),
+  ...PROIECT_A.map(t => ({ site_id: 5, ...t })),
   { site_id: 6, tronson_id: 21, cod: 'T1', denumire: 'Lot 2 nord', ordine: 1 },
   { site_id: 6, tronson_id: 22, cod: 'X', denumire: 'x', ordine: 2 },
   { site_id: 9, tronson_id: 31, cod: 'A', denumire: 'Dublu', ordine: 1 },
   { site_id: 9, tronson_id: 32, cod: 'Dublu', denumire: 'B', ordine: 2 },
 ]
 
-// rpc fals: aplică gt / order / limit pe RANDURI (forma PostgREST); eroare = { code, message } pe apelul n
+// rpc fals: aplică or (cursorul compus) / order / limit pe RANDURI ca PostgREST; eroare = { code, message } pe apelul n
 function clientFals({ randuri = RANDURI, eroare = null, laApelul = 1 } = {}) {
   let apeluri = 0
   return {
     apeluri: () => apeluri,
     rpc(nume, args) {
       expect(nume).toBe('fn_tronsoane_santier'); expect(args).toEqual({ p_site_id: null })
-      const st = { gt: null, lim: 1000 }
+      const st = { dupa: null, lim: 1000, ordine: [] }
       const q = {
-        gt(c, v) { expect(c).toBe('tronson_id'); st.gt = v; return q },
-        order(c, o) { expect(c).toBe('tronson_id'); expect(o).toEqual({ ascending: true }); return q },
+        or(f) {
+          const m = /^tronson_id\.gt\.(\d+),and\(tronson_id\.eq\.(\d+),site_id\.gt\.(\d+)\)$/.exec(f)
+          expect(m && m[1] === m[2]).toBe(true)
+          st.dupa = { t: Number(m[1]), s: Number(m[3]) }; return q
+        },
+        order(c, o) { st.ordine.push(c); expect(o).toEqual({ ascending: true }); return q },
         limit(n) { st.lim = n; return q },
         then(res, rej) {
           apeluri++
+          expect(st.ordine).toEqual(['tronson_id', 'site_id'])
           if (eroare && apeluri === laApelul) return Promise.resolve({ data: null, error: eroare }).then(res, rej)
-          const d = randuri.filter(r => st.gt == null || r.tronson_id > st.gt).sort((a, b) => a.tronson_id - b.tronson_id).slice(0, st.lim)
+          const d = randuri.filter(r => !st.dupa || r.tronson_id > st.dupa.t || (r.tronson_id === st.dupa.t && r.site_id > st.dupa.s))
+            .sort((a, b) => a.tronson_id - b.tronson_id || a.site_id - b.site_id).slice(0, st.lim)
           return Promise.resolve({ data: d, error: null }).then(res, rej)
         },
       }
@@ -42,13 +51,21 @@ function clientFals({ randuri = RANDURI, eroare = null, laApelul = 1 } = {}) {
 }
 
 describe('citesteTronsoane', () => {
-  it('toate paginile (keyset până la pagina goală), harta + șantierele cu tronsoane', async () => {
-    const c = clientFals()
-    const r = await citesteTronsoane(c, 3)
-    expect(r.stare).toBe('ok')
-    expect([...r.harta.keys()]).toEqual([11, 12, 13, 21, 22, 31, 32])
-    expect([...r.santiere].sort()).toEqual([4, 6, 9])
-    expect(c.apeluri()).toBe(4)   // 3 + 3 + 1 + pagina goală
+  it('toate paginile (keyset compus până la pagina goală), inclusiv pagina care se termină între două șantiere ale aceluiași tronson', async () => {
+    for (const pas of [1, 2, 3, 1000]) {
+      const c = clientFals()
+      const r = await citesteTronsoane(c, pas)
+      expect(r.stare).toBe('ok')
+      expect([...r.harta.keys()]).toEqual([11, 12, 13, 21, 22, 31, 32])
+      expect([...r.santiere].sort()).toEqual([4, 5, 6, 9])
+      expect(r.peSantier.get(4).map(t => t.id)).toEqual([11, 12, 13])
+      expect(r.peSantier.get(5).map(t => t.id)).toEqual([11, 12, 13])
+      expect(r.peSantier.get(6).map(t => t.id)).toEqual([21, 22])
+      expect(c.apeluri()).toBe(Math.ceil(RANDURI.length / pas) + 1)   // paginile cu date + pagina goală
+    }
+  })
+  it('perechea (tronson, șantier) dublă = eroare', async () => {
+    await expect(citesteTronsoane(clientFals({ randuri: [RANDURI[0], { ...RANDURI[0] }] }))).rejects.toThrow(/dublă/)
   })
   it('funcția lipsă (migrarea neaplicată) = „lipsa”, nu eroare', async () => {
     expect((await citesteTronsoane(clientFals({ eroare: { code: 'PGRST202', message: 'x' } }))).stare).toBe('lipsa')
@@ -64,10 +81,9 @@ describe('citesteTronsoane', () => {
   })
 })
 
-const INFO = (() => {
-  const harta = new Map(RANDURI.map(r => [r.tronson_id, { id: r.tronson_id, site_id: r.site_id, cod: r.cod, denumire: r.denumire, ordine: r.ordine }]))
-  return { harta, santiere: new Set([4, 6, 9]) }
-})()
+// starea citită prin funcția reală (cursorul compus e testat mai sus), cu paginile de 2 rânduri
+let INFO
+beforeAll(async () => { INFO = await citesteTronsoane(clientFals(), 2) })
 
 describe('lista de alimentări: stare, text, filtru', () => {
   const cazuri = [
@@ -93,6 +109,23 @@ describe('lista de alimentări: stare, text, filtru', () => {
     expect(ids('99')).toEqual([6])
     expect(ids('11')).toEqual([])
   })
+  it('r2: proiect cu două șantiere — „necompletat” pe ambele; filtrul pe tronson le prinde pe amândouă', () => {
+    expect(stareTronson({ site_id: 5 }, INFO.santiere)).toBe('necompletat')
+    expect(potrivesteFiltruTronson({ site_id: 5, tronson_id: 11 }, '11', INFO)).toBe(true)
+  })
+  it('r2: opțiunile filtrului — o opțiune pe tronson, cu toate șantierele lui, în ordine', () => {
+    const o = optiuniFiltruTronson(INFO, [{ id: 4, name: 'Lot A' }, { id: 5, name: 'Lot A bis' }, { id: 6, name: 'Lot B' }, { id: 9, name: 'Lot C' }])
+    expect(o).toEqual([
+      { value: '11', label: 'Lot A, Lot A bis · T1 — Prunișor' },
+      { value: '12', label: 'Lot A, Lot A bis · T2 — Jupa' },
+      { value: '13', label: 'Lot A, Lot A bis · T3 — Traversare DN1' },
+      { value: '21', label: 'Lot B · T1 — Lot 2 nord' },
+      { value: '22', label: 'Lot B · X — x' },
+      { value: '31', label: 'Lot C · A — Dublu' },
+      { value: '32', label: 'Lot C · Dublu — B' },
+    ])
+    expect(optiuniFiltruTronson(null, [])).toEqual([])
+  })
   it('numeTronson', () => {
     expect(numeTronson(INFO.harta, 13)).toBe('T3 — Traversare DN1')
     expect(numeTronson(INFO.harta, 5)).toBe('tronson #5')
@@ -111,6 +144,8 @@ describe('importul fișei: potrivirea coloanei „Tronson”', () => {
     ['subșir NU se potrivește', 'Traversare', 4, { stare: 'nepotrivit' }],
     ['spațiu în interior diferit NU se potrivește', 'Traversare  DN1', 4, { stare: 'nepotrivit' }],
     ['același cod pe alt șantier: tronsonul ȘANTIERULUI rândului', 'T1', 6, { stare: 'ok', id: 21 }],
+    ['r2: al doilea șantier al ACELUIAȘI proiect vede aceleași tronsoane', 'T1', 5, { stare: 'ok', id: 11 }],
+    ['r2: primul șantier al proiectului comun', 'jupa', 4, { stare: 'ok', id: 12 }],
     ['tronson al altui șantier', 'Jupa', 6, { stare: 'nepotrivit' }],
     ['ambiguu: codul unuia = denumirea altuia', 'Dublu', 9, { stare: 'ambiguu' }],
     ['nu știu', 'nu știu', 4, { stare: 'nu_stiu' }],

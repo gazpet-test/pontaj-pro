@@ -13,32 +13,38 @@ export const PLAFON_RANDURI = 1000
 const idValid = x => Number.isSafeInteger(Number(x)) && Number(x) > 0
 
 /**
- * Tronsoanele tuturor șantierelor cu cel puțin 2 tronsoane: keyset pe tronson_id până la pagina goală (L23).
- * Întoarce { stare: 'ok', harta: Map(tronson_id → { id, site_id, cod, denumire, ordine }), santiere: Set(site_id) } | { stare: 'lipsa' }.
- * Orice altă eroare se aruncă (apelantul o arată; nu devine „fără tronsoane” — L18).
+ * Tronsoanele tuturor șantierelor cu cel puțin 2 tronsoane. Mai multe șantiere pot fi ale ACELUIAȘI proiect (sites.proiect_id), deci același
+ * tronson apare o dată pentru fiecare șantier: identitatea unui rând = (tronson_id, site_id). Citire keyset pe cheia COMPUSĂ, ordine totală
+ * (tronson_id, site_id), până la pagina goală (L23; r2, Jakarinos r1: un cursor doar pe tronson_id sărea perechile rămase pe pagina următoare).
+ * Întoarce { stare: 'ok', harta: Map(tronson_id → { id, cod, denumire, ordine }), peSantier: Map(site_id → [tronson…] în ordine),
+ * santiere: Set(site_id) } | { stare: 'lipsa' }. Orice altă eroare se aruncă (apelantul o arată; nu devine „fără tronsoane” — L18).
  */
 export async function citesteTronsoane(supabase, pas = PLAFON_RANDURI) {
   const tot = []
   for (let ultim = null; ;) {
     let q = supabase.rpc('fn_tronsoane_santier', { p_site_id: null })
-    if (ultim != null) q = q.gt('tronson_id', ultim)
-    const { data, error } = await q.order('tronson_id', { ascending: true }).limit(pas)
+    if (ultim) q = q.or(`tronson_id.gt.${ultim.t},and(tronson_id.eq.${ultim.t},site_id.gt.${ultim.s})`)
+    const { data, error } = await q.order('tronson_id', { ascending: true }).order('site_id', { ascending: true }).limit(pas)
     if (error) { if (eLipsaInBd(error)) return { stare: 'lipsa' }; throw error }
     if (!Array.isArray(data)) throw new Error('tronsoane: răspuns neașteptat')
     if (!data.length) break
     for (const r of data) tot.push(r)
-    const u = Number(data[data.length - 1].tronson_id)
-    if (!idValid(u) || (ultim != null && !(u > ultim))) throw new Error('tronsoane: id lipsă sau neordonat')
+    const u = { t: Number(data[data.length - 1].tronson_id), s: Number(data[data.length - 1].site_id) }
+    if (!idValid(u.t) || !idValid(u.s) || (ultim && !(u.t > ultim.t || (u.t === ultim.t && u.s > ultim.s)))) throw new Error('tronsoane: cheie lipsă sau neordonată')
     ultim = u
   }
-  const harta = new Map(), santiere = new Set()
+  const harta = new Map(), peSantier = new Map(), vazute = new Set()
   for (const r of tot) {
     const id = Number(r.tronson_id), site = Number(r.site_id)
     if (!idValid(id) || !idValid(site)) throw new Error('tronsoane: rând fără id / șantier')
-    harta.set(id, { id, site_id: site, cod: typeof r.cod === 'string' ? r.cod : '', denumire: typeof r.denumire === 'string' ? r.denumire : '', ordine: Number(r.ordine) || 0 })
-    santiere.add(site)
+    if (vazute.has(`${id}|${site}`)) throw new Error('tronsoane: pereche (tronson, șantier) dublă')
+    vazute.add(`${id}|${site}`)
+    if (!harta.has(id)) harta.set(id, { id, cod: typeof r.cod === 'string' ? r.cod : '', denumire: typeof r.denumire === 'string' ? r.denumire : '', ordine: Number(r.ordine) || 0 })
+    if (!peSantier.has(site)) peSantier.set(site, [])
+    peSantier.get(site).push(harta.get(id))
   }
-  return { stare: 'ok', harta, santiere }
+  for (const l of peSantier.values()) l.sort(ordineTronsoane)
+  return { stare: 'ok', harta, peSantier, santiere: new Set(peSantier.keys()) }
 }
 
 /** „cod — denumire” (sau ce există; un id fără rând = „tronson #id”, ex. tronson șters sau din alt proiect decât cele vizibile). */
@@ -84,7 +90,25 @@ export function potrivesteFiltruTronson(a, filtru, info) {
   return s === 'tronson' && String(a.tronson_id) === String(filtru)
 }
 
-// ── Importul fișei gestionarului: coloana opțională „Tronson” ──────────────────────────────────────────────────────────────────────────────
+/**
+ * Opțiunile filtrului de tronson: o opțiune pe tronson (id unic), cu toate șantierele lui (un proiect poate avea mai multe șantiere),
+ * ordonate după primul șantier, apoi ordinea tronsonului. sites = [{ id, name }].
+ */
+export function optiuniFiltruTronson(info, sites) {
+  if (!info?.peSantier) return []
+  const numeSite = id => (sites || []).find(s => Number(s.id) === id)?.name || `Șantier #${id}`
+  const santierePeTronson = new Map()
+  for (const [site, lista] of info.peSantier) for (const t of lista) {
+    if (!santierePeTronson.has(t.id)) santierePeTronson.set(t.id, [])
+    santierePeTronson.get(t.id).push(numeSite(site))
+  }
+  return [...santierePeTronson.entries()].map(([id, nume]) => {
+    nume.sort((a, b) => a.localeCompare(b, 'ro'))
+    return { value: String(id), primul: nume[0], t: info.harta.get(id), label: `${nume.join(', ')} · ${numeTronson(info.harta, id)}` }
+  }).sort((a, b) => a.primul.localeCompare(b.primul, 'ro') || ordineTronsoane(a.t, b.t)).map(({ value, label }) => ({ value, label }))
+}
+
+// ── Importul fișei gestionarului: coloana opțională „Tronson”──────────────────────────────────────────────────────────────────────────────
 /** Cheia de potrivire: fără spațiile de la capete, litere mici (potrivire EXACTĂ pe cheie, nu subșir — L11 / L13). */
 export const cheieTronson = s => String(s ?? '').trim().toLowerCase()
 /** „nu știu” scris în fișă (cu sau fără diacritice, ş / ș, spații multiple între cuvinte): ancorat, nu subșir (L13). */
@@ -108,8 +132,7 @@ export function potrivesteTronsonFisa(valoare, siteId, info) {
   if (eNuStiu(valoare)) return areTronsoane ? { stare: 'nu_stiu' } : { stare: 'gol' }
   if (!areTronsoane) return { stare: 'fara_tronsoane' }
   const ids = []
-  for (const t of info.harta.values()) {
-    if (t.site_id !== Number(siteId)) continue
+  for (const t of info.peSantier?.get(Number(siteId)) || []) {
     if (cheieTronson(t.cod) === k || cheieTronson(t.denumire) === k) ids.push(t.id)
   }
   if (ids.length === 1) return { stare: 'ok', id: ids[0] }

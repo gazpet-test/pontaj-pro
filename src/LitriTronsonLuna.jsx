@@ -12,14 +12,14 @@ export function lunaCurentaRo(d = new Date()) {
 
 const fmtL = n => n.toLocaleString('ro-RO', { minimumFractionDigits: 1, maximumFractionDigits: 2 })
 
-export default function LitriTronsonLuna({ supabase, sites, harta, G, S }) {
+export default function LitriTronsonLuna({ supabase, sites, harta, santiereCuTronsoane, G, S }) {
   const [luna, setLuna] = useState(() => lunaCurentaRo())
   const [siteId, setSiteId] = useState('')
   const [stare, setStare] = useState({ tip: 'incarcare' })   // incarcare | ok (grupe) | lipsa | eroare (text)
   const gen = useRef(0)
 
-  // șantierele cu tronsoane (din harta citită o dată de pagină), pentru filtrul opțional
-  const santiere = [...new Set([...(harta?.values() || [])].map(t => t.site_id))]
+  // șantierele cu tronsoane (citite o dată de pagină; un proiect poate avea mai multe șantiere), pentru filtrul opțional
+  const santiere = [...(santiereCuTronsoane || [])]
     .map(id => ({ id, name: (sites || []).find(s => Number(s.id) === id)?.name || `Șantier #${id}` }))
     .sort((a, b) => a.name.localeCompare(b.name, 'ro'))
 

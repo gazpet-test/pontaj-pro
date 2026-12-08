@@ -328,6 +328,8 @@ export default function QrUtilajPage() {
     // butonul de pe ecranul șantierului o cere deja, aici e garda pentru orice altă cale (ex. lista reîncărcată între timp)
     const tronson = valoriTronson(santiere.find(s => s.id === siteSelectat), tronsonAles)
     if (!tronson.ok) { setMesajTronson('Alege tronsonul (sau „Nu știu”) înainte de trimitere.'); setStep('santier'); return }
+    // confirmarea avertismentelor citirii de bord rămâne (r2, Jakarinos r1: o scăpasem la adăugarea gărzii de tronson)
+    if (bordLive.avertismente.length && !window.confirm(textConfirmareCitireBord(bordLive.avertismente))) return
     const eRezervor = sursa === 'oscar'
     // „Rezervor șantier”: cheia intenției ÎNAINTEA trimiterii; aceleași date = aceeași cheie (retrimiterea nu dublează)
     let cerere = null, semTrimisa = null

@@ -8,7 +8,7 @@ import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
-import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson, textTronson, potrivesteFiltruTronson, numeTronson, ordineTronsoane, FILTRU_TOATE, FILTRU_NU_STIU, FILTRU_NECOMPLETAT } from './lib/tronsoaneAlimentari.js'  // 08.12.2026: tronsonul la alimentare
+import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson, textTronson, potrivesteFiltruTronson, optiuniFiltruTronson, FILTRU_TOATE, FILTRU_NU_STIU, FILTRU_NECOMPLETAT } from './lib/tronsoaneAlimentari.js'  // 08.12.2026: tronsonul la alimentare
 import LitriTronsonLuna from './LitriTronsonLuna.jsx'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
@@ -8090,13 +8090,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
     })
   }, [arhiva, search, tipFilter, sursaFilter, siteFilter, employeeFilter, arataTronson, tronsonFilter, tronsoaneInfo])
   // opțiunile filtrului de tronson: tronsoanele șantierelor cu tronsoane, pe șantier și în ordinea lor
-  const optiuniTronson = useMemo(() => {
-    if (!arataTronson) return []
-    const numeSite = id => (sites || []).find(s => Number(s.id) === id)?.name || `Șantier #${id}`
-    return [...tronsoaneInfo.harta.values()]
-      .sort((a, b) => numeSite(a.site_id).localeCompare(numeSite(b.site_id), 'ro') || ordineTronsoane(a, b))
-      .map(t => ({ value: String(t.id), label: `${numeSite(t.site_id)} · ${numeTronson(tronsoaneInfo.harta, t.id)}` }))
-  }, [arataTronson, tronsoaneInfo, sites])
+  const optiuniTronson = useMemo(() => (arataTronson ? optiuniFiltruTronson(tronsoaneInfo, sites) : []), [arataTronson, tronsoaneInfo, sites])
 
   // KPI
   const kpi = useMemo(() => ({
@@ -8580,7 +8574,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
       
       {/* Tabel — render condițional bazat pe viewMode */}
       {viewMode === 'tronson' && arataTronson ? (
-        <LitriTronsonLuna supabase={supabase} sites={sites} harta={tronsoaneInfo.harta} G={G} S={S} />
+        <LitriTronsonLuna supabase={supabase} sites={sites} harta={tronsoaneInfo.harta} santiereCuTronsoane={tronsoaneInfo.santiere} G={G} S={S} />
       ) : loading ? (
         <div style={{...S.card, padding: 30, textAlign: 'center', color: G.muted, fontSize: 13}}>⏳ Se încarcă...</div>
       ) : filtered.length === 0 ? (
