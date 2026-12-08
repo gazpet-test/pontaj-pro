@@ -474,6 +474,9 @@ async function abateriB(h: Handler): Promise<string[]> {
     if (r.ops.some(o => o.tip === "update")) ab.push(`update ${nume}`);
     // nici PIN, nici lista tronsoanelor: refuzul e pe forma cererii, înaintea oricărei citiri
     if (r.rpcuri.length) ab.push(`rpc ${nume}: ${r.rpcuri.map(x => x.nume).join(",")}`);
+    // r2 (Jakarinos v2 r1 P2): nicio citire de tabel / vedere (utilajul, limita pe oră, bonurile) — orice operație rămasă „select”
+    const citiri = r.ops.filter(o => o.tip === "select").map(o => o.tabel);
+    if (citiri.length) ab.push(`citire ${nume}: ${citiri.join(",")}`);
     // singura scriere: rândul din jurnalul trimiterilor (ca la celelalte refuzuri de formă)
     const j = jurnal(r.ops);
     if (j.length !== 1 || j[0].rezultat !== "error") ab.push(`jurnal ${nume}: ${JSON.stringify(j)}`);
@@ -504,15 +507,25 @@ Deno.test("varianta B: bon comun NOU fără tronson = calea veche neschimbată (
   }
 });
 
-Deno.test("varianta B: „leagă de bon” (bon existent) cu tronson rămâne permis; garda BD la INSERT = 409 „nimic înregistrat”", async () => {
+Deno.test("varianta B: „leagă de bon” (bon existent) cu tronson rămâne permis; garda BD la INSERT pe aceeași cale = 409 „nimic înregistrat”", async () => {
+  // r2 (Jakarinos v2 r1 P2): calea legitimă verificată complet. Baza falsă găsește bonul 77 deschis prin v_bonuri_comune_status (400 L rămași).
   const ok = await trimite(rpTr({ tronson_id: 1001, bon_mode: "leaga_bon", bon_comun_id: 77 }));
-  // baza falsă nu găsește bonul 77 deschis: contează doar că refuzul B nu se aplică (nu e TRONSON_BON_COMUN_NOU) și lista a fost verificată
-  assert(ok.corp.cod !== "TRONSON_BON_COMUN_NOU", JSON.stringify(ok.corp));
-  assertEquals(ok.rpcuri.some(x => x.nume === "fn_tronsoane_santier"), true);
-  const l = await trimite(rpTr({ tronson_id: 1001, bon_mode: "individual" }), { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: x" } });
+  assertEquals(ok.status, 200, JSON.stringify(ok.corp));
+  assertEquals(ok.corp.bon_mode, "leaga_bon");
+  assertEquals(ok.rpcuri.find(x => x.nume === "fn_tronsoane_santier")?.args, { p_site_id: 4, filtre: [["tronson_id", 1001], ["site_id", 4]] });
+  assertEquals(ok.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), false);
+  const insOk = inserturiAlim(ok.ops);
+  assertEquals(insOk.length, 1);
+  const d = insOk[0].date as Record<string, unknown>;
+  assertEquals([d.bon_comun_id, d.tronson_id, d.tronson_nu_stiu, d.qr_sursa], [77, 1001, false, "rompetrol"]);
+  // aceeași cale, garda BD refuză tronsonul la INSERT (mutat între verificare și scriere): refuz sigur, fără bon nou, fără a doua încercare
+  const l = await trimite(rpTr({ tronson_id: 1001, bon_mode: "leaga_bon", bon_comun_id: 77 }), { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: x" } });
   assertEquals([l.status, l.corp.cod, l.corp.bon_comun_cod], [409, "TRONSON_INVALID", undefined]);
   assertMatch(l.corp.error, /nimic înregistrat/);
   assertEquals(l.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), false);
+  assertEquals(inserturiAlim(l.ops).length, 1);
+  assertEquals((inserturiAlim(l.ops)[0].date as Record<string, unknown>).bon_comun_id, 77);
+  assertEquals(l.ops.some(o => o.tip === "update"), false);   // bonul nu se închide pe un refuz
 });
 
 // Mutanții variantei B: handler.ts cu O schimbare, scris lângă el (aceleași importuri), încărcat dinamic. Fiecare TREBUIE prins de PROPRIA
@@ -524,7 +537,7 @@ const PERM = (() => {
     return Deno.permissions.querySync({ name: "read", path: DIR }).state === "granted" && Deno.permissions.querySync({ name: "write", path: DIR }).state === "granted";
   } catch { return false; }
 })();
-Deno.test({ name: "varianta B: mutanți — refuzul după bon / după poze / scos / fără „nu știu” sunt prinși pe abaterea proprie; martorul curat", ignore: !PERM, fn: async () => {
+Deno.test({ name: "varianta B: mutanți — refuzul după bon / după citirea utilajului / după poze / scos / fără „nu știu” sunt prinși pe abaterea proprie; martorul curat", ignore: !PERM, fn: async () => {
   const src = Deno.readTextFileSync(new URL("./handler.ts", import.meta.url)).replace(/\r\n/g, "\n");
   const unic = (t: string, s: string) => { const n = t.split(s).length - 1; if (n !== 1) throw new Error(`„${s.slice(0, 50)}” apare de ${n} ori`); return t.indexOf(s); };
   const i0 = unic(src, "  // Varianta B (owner 08.12.2026): bon comun nou + tronson");
@@ -536,11 +549,13 @@ Deno.test({ name: "varianta B: mutanți — refuzul după bon / după poze / sco
   const mutanti: Array<[string, string, RegExp]> = [
     ["martor", src, /^$/],
     ["refuzul DUPĂ crearea bonului", dupa(fara, "    bonComunId = bonNou.id;\n", bloc), /^bon /],
+    // r2 (Jakarinos v2 r1 P2): după citirea utilajului, înaintea PIN-ului = încă „înainte de scrieri”, dar NU înainte de citiri
+    ["refuzul după citirea utilajului, înaintea PIN-ului", dupa(fara, "  if (utilajInactiv && !reconciliere) return await refuzInactiv();\n", bloc), /^citire .*logistica_active/],
     ["refuzul după poze, înaintea bonului", inainte(fara, "    codBonNou = await genCodBon(supabase);\n", bloc), /^poze /],
     ["refuzul scos", fara, /^bon /],
     ["fără „nu știu” în condiție", src.replace('if (mode === "creeaza_bon" && cuTronson) {', 'if (mode === "creeaza_bon" && tronson.id != null) {'), /^bon .*nu_stiu/],
   ];
-  assert(mutanti[4][1] !== src, "mutantul „nu știu” nu s-a aplicat");
+  assert(mutanti[5][1] !== src, "mutantul „nu știu” nu s-a aplicat");
   const prinsi: string[] = [];
   for (const [nume, text, abatere] of mutanti) {
     const f = new URL(`./.mutant_b_${crypto.randomUUID().slice(0, 8)}.ts`, import.meta.url);
@@ -556,5 +571,5 @@ Deno.test({ name: "varianta B: mutanți — refuzul după bon / după poze / sco
     assert(ab.some(a => abatere.test(a)), `${nume}: NEPRINS pe abaterea proprie ${abatere} (abateri: ${JSON.stringify(ab)})`);
     prinsi.push(nume);
   }
-  assertEquals(prinsi.length, 4);
+  assertEquals(prinsi.length, 5);
 } });
