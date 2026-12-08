@@ -136,6 +136,9 @@ asteaptaB() {
   { echo "── B ($CUR) ──"; cat "$B_LOG"; } >> "$B_TOT"
   B_STARE="$(sed -n 's/^B_REZ //p' "$B_LOG" | tail -n 1)"; [ -n "$B_STARE" ] || B_STARE='FARA_MARCAJ'
   B_R="$(sed -n 's/^B_R //p' "$B_LOG" | tail -n 1)"
+  # B_SCRIS = B a scris efectiv (RPC {"ok": true} sau DML cu RETURNING id) — efectul observabil al unui lock lipsă (r5, Jakarinos r4 P2)
+  B_SCRIS=nu
+  if [ "$B_STARE" = 00000 ]; then case "$B_R" in *'"ok": true'*) B_SCRIS=da;; *[!0-9]*|'') ;; *) B_SCRIS=da;; esac; fi
 }
 camp() { printf '%s' "$1" | sed -n "s/.*\"$2\": *\"\\{0,1\\}\\([A-Za-z0-9_.-]*\\).*/\\1/p" | head -n 1; }
 bariera() {
@@ -318,14 +321,29 @@ mutant() {   # <nr> <nume> <scenarii> <din> <in>
   creeaza_baza "$CUR" "$D/ddl_m$nr.sql" || { ok 1 "M$nr ($nume): baza mutantului nu s-a creat"; CUR="$BAZA"; return; }
   local s
   for s in $scen; do
-    nesec=0; ABATERI=''; echo "   M$nr $s"; "$s"
-    # r3: PRINS = observatorul a văzut că B NU așteaptă lock-ul (abaterea funcțională a unui lock lipsă); o sesiune fără răspuns / fără
-    # marcaj = probă invalidă (nu „prins”)
+    nesec=0; ABATERI=''; B_STARE=''; B_SCRIS=nu; echo "   M$nr $s"; "$s"
+    # r5 (Jakarinos r4 P2): trei rezultate distincte —
+    #   INVALIDĂ: sesiune fără răspuns / fără marcaj, observatorul picat, ORICE abatere a lui A (pregătirea), SQLSTATE-ul lui B în afara
+    #             {00000, 23514} (ex. 42501 / 42883 = eroare auxiliară, nu efectul mutantului);
+    #   PRINS:    observatorul a văzut că B NU așteaptă (NU_ASTEAPTA) ȘI B a scris efectiv ce scenariul refuză (B_SCRIS=da);
+    #   NEPRINS:  restul.
+    local rez
     case "$ABATERI" in
-      *FARA_RASPUNS*|*FARA_MARCAJ*|*OBSERVATOR_EROARE*) ok 1 "M$nr ($nume): proba INVALIDA in $s (eroare auxiliara: $ABATERI)";;
-      *"observatorul: qr_B asteapta pe un lock (wait_event_type = Lock) → NU_ASTEAPTA"*) ok 0 "M$nr ($nume) PRINS de $s: B nu a asteptat lock-ul ($nesec abateri)";;
-      *) ok 1 "M$nr ($nume) NEPRINS de $s (abateri: ${ABATERI:-niciuna})";;
+      *FARA_RASPUNS*|*FARA_MARCAJ*|*OBSERVATOR_EROARE*|*"|A: "*) rez=INVALIDA;;
+      *) case "$B_STARE" in 00000|23514) rez='';; *) rez=INVALIDA;; esac;;
     esac
+    if [ -z "$rez" ]; then
+      case "$ABATERI" in *"→ NU_ASTEAPTA"*) [ "$B_SCRIS" = da ] && rez=PRINS || rez=NEPRINS;; *) rez=NEPRINS;; esac
+    fi
+    if [ "${ASTEPT_INVALIDA:-0}" = 1 ]; then
+      [ "$rez" = INVALIDA ] && ok 0 "M$nr ($nume): proba negativa clasificata INVALIDA in $s (B: $B_STARE)" || ok 1 "M$nr ($nume): proba negativa NU a fost invalidata ($rez)"
+    else
+      case "$rez" in
+        PRINS) ok 0 "M$nr ($nume) PRINS de $s: B nu a asteptat si a scris ($nesec abateri)";;
+        INVALIDA) ok 1 "M$nr ($nume): proba INVALIDA in $s (B: $B_STARE; abateri: $ABATERI)";;
+        *) ok 1 "M$nr ($nume) NEPRINS de $s (B: $B_STARE scris=$B_SCRIS; abateri: ${ABATERI:-niciuna})";;
+      esac
+    fi
   done
   CUR="$BAZA"
 }
@@ -338,5 +356,11 @@ mutant 2 "fara FOR KEY SHARE pe tronsoanele proiectului" "T1 T4 T5 T7" \
 # M3 = regresia r1: lock DOAR pe tronsonul ales, numărătoarea tot pe toate rândurile proiectului (aceeași decizie, fără lock pe celelalte)
 mutant 3 "lock doar pe tronsonul ales (r1)" "T7" \
   '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE) b;' '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect AND (t.id <> p_tronson_id OR EXISTS (SELECT 1 FROM public.executie_tronsoane x WHERE x.id = p_tronson_id FOR KEY SHARE)) ORDER BY t.id) b;'
+
+# proba NEGATIVĂ (r5): o eroare auxiliară injectată (funcție inexistentă în regulă: B pică cu 42883, nu așteaptă) TREBUIE clasificată INVALIDĂ
+ASTEPT_INVALIDA=1
+mutant 9 "PROBA NEGATIVA: eroare auxiliara injectata" "T8" \
+  '  RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);' '  RETURN EXISTS (SELECT 1 FROM public.fn_nu_exista_t(p_site_id) q WHERE q.tronson_id = p_tronson_id);'
+ASTEPT_INVALIDA=0
 
 [ "$esec" = 0 ] && echo "TOTUL OK" || echo "ESEC: $esec"

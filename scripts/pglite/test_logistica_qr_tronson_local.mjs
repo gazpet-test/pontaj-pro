@@ -383,7 +383,7 @@ if (ruleaza('t0')) {
     const SH = citeste('supabase/tests/20270213a_logistica_qr_tronson_concurenta.sh')
     const tinte = [...SH.matchAll(/^mutant (\d+) "[^"]*" "[^"]*" \\\n  '([^']*)'/gm)].map(m => [m[1], m[2]])
     const rele = tinte.filter(([, x]) => MIG.split(x).length !== 2).map(([n]) => 'M' + n)
-    ok(tinte.length === 3 && !rele.length, `scriptul .sh: ${tinte.length} mutanți, fiecare țintă exact o dată în migrare ${rele.join(', ')}`)
+    ok(tinte.length === 4 && !rele.length, `scriptul .sh: ${tinte.length} mutanți, fiecare țintă exact o dată în migrare ${rele.join(', ')}`)
   }
   const db = await bazaInainte()
   ok(/garda start invalida/.test(await eroare(aplicaMig(db, MIG, { marcaj: false })) || ''), 'fără marcajul runnerului = refuz')
@@ -544,6 +544,35 @@ if (ruleaza('t8')) {
     ['lista QR pentru authenticated', [['GRANT EXECUTE ON FUNCTION public.fn_qr_tronsoane(integer) TO service_role;', 'GRANT EXECUTE ON FUNCTION public.fn_qr_tronsoane(integer) TO authenticated, service_role;']], ['drepturi']],
     ['raportul pentru anon', [['REVOKE ALL ON public.v_logistica_litri_tronson_luna FROM PUBLIC, anon, authenticated, service_role;', 'REVOKE ALL ON public.v_logistica_litri_tronson_luna FROM PUBLIC, authenticated, service_role;\nGRANT SELECT ON public.v_logistica_litri_tronson_luna TO anon;']], ['drepturi']],
   ]
+  // r5 (Jakarinos r4 P2): fiecare mutant cere PROPRIA abatere funcțională (prefixul exact al aserțiunii lui); o eroare SQL auxiliară într-o
+  // aserțiune (funcție / tabel / coloană lipsă, eroare internă, timeout, conexiune) = probă INVALIDĂ, nu „prins”
+  const ABATEREA = {
+    'garda fără verificarea apartenenței': /^garda: \S+ INSERT cu tronson străin/,
+    'garda: scurtătura UPDATE fără șantier': /^garda: \S+ mutarea pe alt șantier \(alt proiect\) cu tronsonul vechi/,
+    'trigger-ul doar la INSERT': /^garda: \S+ UPDATE pe tronson străin/,
+    'regula fără prag și fără listă (proiect cu UN tronson acceptat)': /^(garda: \S+ INSERT cu tronsonul unic al proiectului|rpc: tronsonul unic al propriului șantier)/,
+    'regula fără tronsonul ales printre cele blocate': /^(garda: \S+ INSERT cu tronson străin|rpc: tronson străin)/,
+    'definiția cu >= 1 în loc de >= 2': /^definitie: (tronsoanele șantierelor|șantierul 6)/,
+    'definiția SECURITY DEFINER (ocolește contul restrâns)': /^definitie: contul restrâns/,
+    '„ultimul” = cel mai vechi': /^ultim: utilajul 101/,
+    'cheia cererii fără tronson': /^rpc: aceeași cheie, (alt tronson|fără tronson|„nu știu”)/,
+    'RPC-ul fără refuzul tronsonului (trigger-ul aruncă)': /^rpc: tronson străin → \{"err":"23514"/,
+    'RPC-ul fără validarea de formă (tronson + „nu știu”)': /^rpc: (tronson \+ „nu știu”|tronson negativ)/,
+    'RPC-ul nu scrie tronsonul': /^rpc: (alimentarea cu T2|„nu știu” scris)/,
+    'fără CHECK-ul „nu știu” + tronson': /^garda: \S+ tronson \+ „nu știu” = CHECK/,
+    'raportul fără „nu știu” (contat la necompletat)': /^raport \(/,
+    'raportul doar pe șantierele cu tronsoane': /^raport \(/,
+    'raportul fără filtru (toate șantierele)': /^raport \(/,
+    'definiția lăsată la anon': /^drepturi: anon cheamă fn_tronsoane_santier/,
+    'regula expusă (fără REVOKE)': /^drepturi: (authenticated|anon) cheamă public\.fn_alimentari_tronson_valid/,
+    'lista QR pentru authenticated': /^drepturi: authenticated cheamă fn_qr_tronsoane/,
+    'raportul pentru anon': /^drepturi: anon nu are niciun drept pe view/,
+    // proba NEGATIVĂ: o eroare auxiliară injectată (funcție inexistentă în regulă) TREBUIE raportată INVALIDĂ, nu „prins”
+    'PROBA NEGATIVĂ: eroare auxiliară injectată': null,
+  }
+  const AUXILIAR = /\b(42883|42P01|42703|XX000|57014|08\d{3}|58\w{3})\b|aplicarea|a aruncat/
+  MUTANTI.push(['PROBA NEGATIVĂ: eroare auxiliară injectată', [['  RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);',
+    '  RETURN EXISTS (SELECT 1 FROM public.fn_nu_exista_t(p_site_id) q WHERE q.tronson_id = p_tronson_id);']], ['garda']])
   for (const [nume, lista, grupuri] of MUTANTI) {
     let text
     try { text = aplica(MIG, lista) } catch (e) { ok(false, `mutantul „${nume}”: ${e.message}`); continue }
@@ -552,8 +581,15 @@ if (ruleaza('t8')) {
     let ab = null, invalid = null
     try { await aplicaMig(db, text.slice(0, text.indexOf(POST))) } catch (e) { invalid = 'aplicarea mutantului a picat: ' + e.message }
     if (!invalid) { try { ab = await verifica(db, { doar: grupuri }) } catch (e) { invalid = 'verificarea a aruncat: ' + e.message } }
+    if (!invalid && ab.some(m => AUXILIAR.test(m))) invalid = 'eroare auxiliară într-o aserțiune: ' + ab.filter(m => AUXILIAR.test(m)).join(' | ')
+    const re = ABATEREA[nume]
+    if (re === null) {   // proba negativă: clasificatorul TREBUIE să spună „invalidă”
+      ok(!!invalid, `${nume}: clasificată INVALIDĂ (nu „prins”): ${(invalid || 'NU — creditată').slice(0, 160)}`)
+      await db.close(); continue
+    }
     if (invalid) ok(false, `mutantul „${nume}”: proba INVALIDĂ (${invalid.slice(0, 160)})`)
-    else ok(ab.length > 0, `mutantul „${nume}” e prins de comportament (${ab.length}): ${ab.join(' | ').slice(0, 160) || 'NIMIC'}`)
+    else if (!re) ok(false, `mutantul „${nume}”: fără abaterea așteptată declarată`)
+    else ok(ab.some(m => re.test(m)), `mutantul „${nume}” e prins de PROPRIA abatere (${re}): ${ab.join(' | ').slice(0, 160) || 'NIMIC'}`)
     await db.close()
     const db2 = await bazaInainte()
     const err = await eroare(aplicaMig(db2, text))
