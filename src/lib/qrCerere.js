@@ -19,9 +19,12 @@ export function uuidNou(c = globalThis.crypto) {
  * șofer, ore, km, poza; sursa e mereu „oscar”). Șoferul = funcție doar de PIN pe server (fn_qr_lookup_pin), deci PIN-ul intră în semnătură.
  * Invariantul de care depinde rezultatIncheiat: două trimiteri cu aceeași semnătură sunt identice pentru server. Semnătura stă doar în
  * memoria paginii (useRef), nu se trimite și nu se scrie nicăieri.
+ * 08.12.2026 (tronsonul): serverul compară la aceeași cheie și tronsonul ales / „nu știu” → intră și ele (la coada listei, ca pozițiile
+ * de dinainte să rămână aceleași).
  */
-export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto, pin }) {
-  return JSON.stringify([activeId ?? null, siteId ?? null, litri ?? null, ore ?? null, km ?? null, foto ?? null, pin ?? null])
+export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto, pin, tronsonId, tronsonNuStiu }) {
+  return JSON.stringify([activeId ?? null, siteId ?? null, litri ?? null, ore ?? null, km ?? null, foto ?? null, pin ?? null,
+    tronsonId ?? null, tronsonNuStiu === true])
 }
 
 /**
