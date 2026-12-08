@@ -78,9 +78,9 @@ BEGIN
       ('public.ofertare_grafic_w_intrari(text,bigint,uuid)', '895873bd405b52d09cbc863fb4df318f', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_document(text,bigint,uuid,bigint)', '70850d9df0e5d1dc51e9a6bc0ca27410', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_semnal(text,bigint,uuid,text)', '891e4666e473da1f262415c140319448', true, 'anon:EXECUTE,postgres:EXECUTE'),
-      ('public.ofertare_grafic_w_rezerva(text,bigint,uuid,uuid,numeric,text)', 'dd0230a98d2a69479d62ce9cddff30ad', true, 'anon:EXECUTE,postgres:EXECUTE'),
+      ('public.ofertare_grafic_w_rezerva(text,bigint,uuid,uuid,numeric,text)', '0f5c1407252daaaca6b5471005dc889b', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_deconteaza(text,bigint,uuid,text,numeric,integer,integer)', '1e50b966dd033ae12d35eca370527bf3', true, 'anon:EXECUTE,postgres:EXECUTE'),
-      ('public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)', '2cd946cfec7d9e71a3a4998fcc959ed8', true, 'anon:EXECUTE,postgres:EXECUTE')
+      ('public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)', '0c5a297fa175a0b70ed420529894a25c', true, 'anon:EXECUTE,postgres:EXECUTE')
       -- <<< AMPRENTE 20270214a
     ) v(f, corp_md5, definer, acl) LOOP
     IF to_regprocedure(r.f) IS NULL

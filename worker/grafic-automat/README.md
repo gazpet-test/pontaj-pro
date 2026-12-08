@@ -20,6 +20,6 @@ preluare o reia sau, dacă era un apel AI în zbor, o închide cu „cost necuno
 ## Teste
 
 ```
-npx vitest run worker/grafic-automat          # 76 de teste: costul (+ paritate), schema, RPC, generatorul (API simulat), workerul (motorul real)
-node scripts/pglite/test_ofertare_grafic_coada_local.mjs   # migrarea pe PGlite 0.4 (.tmp/pglite), 116 verificări, 32 de mutanți
+npx vitest run worker/grafic-automat          # 78 de teste: costul (+ paritate), schema, RPC, generatorul (API simulat), workerul (motorul real)
+node scripts/pglite/test_ofertare_grafic_coada_local.mjs   # migrarea pe PGlite 0.4 (.tmp/pglite), 121 de verificări, 35 de mutanți
 ```

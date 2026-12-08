@@ -532,8 +532,32 @@ async function scenariu(db) {
     const r2 = await w(db, 'rezerva', [101, p.data?.preluare, K, 1, 'claude-opus-5-5'])
     const d = await w(db, 'deconteaza', [101, K, 'decontat', 0, 0, 0])
     const k = await cerere(db, 101)
+    // runda 2 / P1-3: și cu preluarea vie, reluarea cere poarta pe cheltuială ACUM (aici pierdută) → refuz + cererea oprită
+    await reset(db, [C101])
+    const q = await w(db, 'preia', ['lucr-r3'])
+    const K2 = randomUUID()
+    const q1 = await w(db, 'rezerva', [101, q.data?.preluare, K2, 1, 'claude-opus-5-5'])
+    await db.exec(`UPDATE public.ofertare_licitatii SET responsabil_id = NULL WHERE id = ${LIC}`)
+    const q2 = await w(db, 'rezerva', [101, q.data?.preluare, K2, 1, 'claude-opus-5-5'])
+    const k2 = await cerere(db, 101)
     return [r1.data?.ok === true && s.data?.oprite === 1 && r2.data?.ok === false && r2.data?.deja === true && r2.data?.motiv === 'preluare' && d.data?.ok
-      && Number(k.rezervat_usd) === 0 && Number(k.cost_usd) === 0, JSON.stringify({ r1: r1.data, r2: r2.data ?? cod(r2), d: d.data ?? cod(d) })]
+      && Number(k.rezervat_usd) === 0 && Number(k.cost_usd) === 0 && q1.data?.ok === true && q2.data?.ok === false && q2.data?.motiv === 'poarta' && k2.stare === 'oprit',
+      JSON.stringify({ r1: r1.data, r2: r2.data ?? cod(r2), d: d.data ?? cod(d), q2: q2.data ?? cod(q2), stare2: k2.stare })]
+  })
+  // runda 2 / P1-2: salvarea ține SHARE pe tabelele surselor + FOR SHARE pe licitație până la COMMIT (o scriere concurentă așteaptă; vezi și proba .sh)
+  await reset(db, [C101])
+  await pas('surse_blocate_la_salvare', async () => {
+    const p = await w(db, 'preia', ['lucr-l'])
+    const amp = (await w(db, 'intrari', [101, p.data?.preluare])).data?.amprenta
+    await db.exec(`BEGIN; SET LOCAL ROLE anon; ${jwt(null, 'anon')}`)
+    let tinute
+    try {
+      await db.query('SELECT public.ofertare_grafic_w_rezultat($1, 101, $2, $3) AS d', [SECRET, p.data?.preluare, { tip: 'intrebari', amprenta_intrari: amp, intrebari: [INTREBARI[0]] }])
+      tinute = (await db.query(`SELECT string_agg(c.relname || ':' || l.mode, ',' ORDER BY c.relname) AS s FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+        WHERE l.pid = pg_backend_pid() AND l.granted AND l.mode = 'ShareLock' AND c.relnamespace = 'public'::regnamespace`)).rows[0].s
+    } finally { await db.exec('ROLLBACK') }
+    return [tinute === 'grafic_parametri:ShareLock,ofertare_cantitati:ShareLock,ofertare_cerinte:ShareLock,ofertare_documente_atribuire:ShareLock,ofertare_norme_productivitate:ShareLock',
+      String(tinute)]
   })
   // runda 1 / P2-10: contractul cheilor citite de worker — în rezultat (tipul) și în răspuns (întreg 0–1000)
   await reset(db, [C101])
@@ -542,6 +566,10 @@ async function scenariu(db) {
     const Q = { cheie: 'parametru.echipe.sudori', ce_lipseste: 'echipe sudori', de_ce: 'capacitate', unde_se_salveaza: 'parametru', blocanta: true }
     const text = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, tip_raspuns: 'text' }] })
     const dataNr = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, cheie: 'parametru.data_oi', tip_raspuns: 'numar', unitate: 'zile' }] })
+    // runda 2 / P2-4: gramatica — sub-segmente sau sufixe în familia rezervată = refuz
+    const sub = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, cheie: 'parametru.echipe.sudori.pehd', tip_raspuns: 'numar', unitate: 'echipe' }] })
+    const suf = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, cheie: 'parametru.data_oi.vechi', tip_raspuns: 'data' }] })
+    if (sub.code !== '22023' || suf.code !== '22023') return [false, JSON.stringify({ sub: cod(sub), suf: cod(suf) })]
     const ok1 = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, tip_raspuns: 'numar', unitate: 'echipe' }] })
     const id = Number((await db.query("SELECT id FROM public.ofertare_grafic_intrebari WHERE coada_id = 101")).rows[0]?.id)
     const z = await rpc(db, 'RESP', 'ofertare_grafic_raspunde', [id, { valoare: 1.5 }])
@@ -601,7 +629,11 @@ const valideazaJsonConc = t => { try { const j = JSON.parse(t.match(/^REZ_JSON='
     ok(!b.includes(13) && !(b[0] === 0xef && b[1] === 0xbb) && ![...b].some(x => x < 32 && x !== 10 && !(x === 9 && f.endsWith('.tsv'))), `${f}: LF, fără BOM, fără caractere de control (tab doar în .tsv)`)
   }
   ok(/^-- IZO_PORTI: neatins — .{10,}$/m.test(MIG) && /^-- IZO_PORTI: neatins — .{10,}$/m.test(REV), 'migrarea și revenirea declară „IZO_PORTI: neatins”')
-  const lockMig = MIG.split('\n').filter(l => /^\s*LOCK /.test(l)), lockRev = REV.split('\n').filter(l => /^\s*LOCK /.test(l))
+  // LOCK-urile migrării = cele de la nivelul de sus (coloana 0); singurul LOCK indentat e în corpul w_rezultat (lock-ul surselor la salvare, nu al migrării)
+  const lockMig = MIG.split('\n').filter(l => /^LOCK /.test(l)), lockRev = REV.split('\n').filter(l => /^\s*LOCK /.test(l))
+  const lockCorp = MIG.split('\n').filter(l => /^\s+LOCK /.test(l))
+  ok(lockCorp.length === 1 && corpTxt(MIG, 'CREATE FUNCTION public.ofertare_grafic_w_rezultat(').includes(lockCorp[0])
+    && /IN SHARE MODE;/.test(MIG.slice(MIG.indexOf(lockCorp[0]), MIG.indexOf(lockCorp[0]) + 300)), 'singurul LOCK indentat e în corpul w_rezultat (SHARE pe surse)')
   ok(JSON.stringify(lockMig) === JSON.stringify(['LOCK TABLE public.ofertare_licitatii IN SHARE ROW EXCLUSIVE MODE NOWAIT;', 'LOCK TABLE public.grafic_versiuni IN ACCESS EXCLUSIVE MODE NOWAIT;'])
     && MIG.indexOf(lockMig[0]) > MIG.indexOf('\nEND $pre$;') && MIG.indexOf(lockMig[1]) < MIG.indexOf('\nDO $stare$') && MIG.indexOf('\nDO $stare$') < MIG.indexOf('\nCREATE TABLE '),
     'migrarea: 2 LOCK-uri statice (licitații, apoi versiuni), după $pre$, ÎNAINTEA stării și a DDL-ului')
@@ -728,7 +760,7 @@ async function bazaCuMigrare(text = MIG) {
   else {
     const v = await scenariu(db)
     for (const [nume, r] of v) ok(r.ok, `${nume}` + (r.ok ? '' : ': ' + r.detaliu))
-    ok(v.size === 39, `scenariul are toate cele 39 de verificări (${v.size})`)
+    ok(v.size === 40, `scenariul are toate cele 40 de verificări (${v.size})`)
     await db.close()
   }
 }
@@ -805,10 +837,13 @@ console.log('5. MUTANȚI: fiecare prins de verificarea LUI (migrarea mutată se 
     ['secretul _VECHI acceptat (ca fn_verifica_secret)', [["WHERE s.name = 'GRAFIC_WORKER_SECRET' AND", "WHERE s.name IN ('GRAFIC_WORKER_SECRET', 'GRAFIC_WORKER_SECRET_VECHI') AND"]], 'worker_secret'],
     ['rezultat fără amprenta surselor (salvează pe date vechi)', [["    IF v_amp_intrari IS DISTINCT FROM p_rezultat ->> 'amprenta_intrari' THEN", "    IF false THEN"]], 'surse_schimbate'],
     ['idempotența rezultatului doar pe tip', [["    IF c.rezultat_incheiat ->> 'amprenta_rezultat' = v_amp_rez THEN", "    IF c.rezultat_incheiat ->> 'tip' = v_tip THEN"]], 'rezultat_intrebari'],
-    ['reluarea rezervării dă voie și după oprire', [["      IF a.stare = 'deschis' AND c.preluare_id IS NOT DISTINCT FROM p_preluare AND c.stare = 'genereaza' THEN", "      IF true THEN"]], 'rezerva_reluata_dupa_oprire'],
+    ['reluarea rezervării dă voie și după oprire', [["      IF a.stare IS DISTINCT FROM 'deschis' OR c.preluare_id IS DISTINCT FROM p_preluare OR c.stare IS DISTINCT FROM 'genereaza' THEN", "      IF false THEN"]], 'rezerva_reluata_dupa_oprire'],
     ['versiunile ai citibile de orice cont', [["  USING (lower(btrim(coalesce(mod, ''))) <> 'ai' OR (SELECT public.fn_are_acces_ofertare()));", "  USING (true);"], ["  IF (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.grafic_versiuni'::regclass AND p.polname = 'grafic_ver_ai_doar_ofertare'", "  IF false AND (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.grafic_versiuni'::regclass AND p.polname = 'grafic_ver_ai_doar_ofertare'"]], 'versiuni_ai_doar_ofertare'],
     ['echipe cu zecimale acceptate în răspuns', [["    IF q.cheie ~ '^parametru[.](echipe|utilaje)[.]' AND (v_val::text) !~ '^[0-9]{1,4}$' THEN", "    IF false THEN"]], 'contract_parametri'],
-    ['cheia de parametru cu orice tip în rezultat', [["      IF ((x ->> 'cheie') = 'parametru.data_oi' AND (x ->> 'tip_raspuns') <> 'data')", "      IF false AND ((x ->> 'cheie') = 'parametru.data_oi' AND (x ->> 'tip_raspuns') <> 'data')"]], 'contract_parametri'],
+    ['cheia de parametru cu orice tip / formă în rezultat', [["      IF ((x ->> 'cheie') ~ '^parametru[.]data_oi' AND", "      IF false AND ((x ->> 'cheie') ~ '^parametru[.]data_oi' AND"]], 'contract_parametri'],
+    ['gramatica echipelor fără capăt (sub-segmente acceptate)', [["(x ->> 'cheie') !~ '^parametru[.](echipe|utilaje)[.][a-z0-9_-]{1,60}" + '$' + "'", "(x ->> 'cheie') !~ '^parametru[.](echipe|utilaje)[.][a-z0-9_.-]{1,60}" + '$' + "'"]], 'contract_parametri'],
+    ['salvarea fără lock pe surse', [["    LOCK TABLE public.grafic_parametri, public.ofertare_cantitati, public.ofertare_cerinte, public.ofertare_documente_atribuire,\n               public.ofertare_norme_productivitate IN SHARE MODE;\n", ""]], 'surse_blocate_la_salvare'],
+    ['reluarea rezervării fără poarta pe cheltuială', [["      -- runda 2 P1-3: și reluarea dă voie la apel doar cu poarta pe cheltuială trecută ACUM (aceeași regulă ca o rezervare nouă)\n      IF public.fn_ofertare_poate_cheltui(c.licitatie_id, c.cerut_de) IS NOT TRUE THEN", "      IF false THEN"]], 'rezerva_reluata_dupa_oprire'],
     ['preluare fără SKIP LOCKED / pe orice stare vie (preluare dublă)', [["WHERE q.stare = 'in_coada' ORDER BY q.cerut_la, q.id LIMIT 1 FOR UPDATE SKIP LOCKED", "WHERE q.stare IN ('in_coada', 'genereaza') ORDER BY q.cerut_la, q.id LIMIT 1 FOR UPDATE"]], 'preluare_unica'],
     ['preluare fără poarta pe cerut_de', [["    IF public.fn_ofertare_poate_cheltui(c.licitatie_id, c.cerut_de) IS NOT TRUE THEN\n      UPDATE public.ofertare_grafic_coada SET stare = 'oprit', oprit_la = now(), actualizat_la = now(),", "    IF false THEN\n      UPDATE public.ofertare_grafic_coada SET stare = 'oprit', oprit_la = now(), actualizat_la = now(),"]], 'poarta_pierduta_intre_iteratii'],
     ['rezervare fără poarta pe cerut_de', [["  IF public.fn_ofertare_poate_cheltui(c.licitatie_id, c.cerut_de) IS NOT TRUE THEN\n    UPDATE public.ofertare_grafic_coada\n       SET stare = 'oprit', oprit_la = now(), preluare_id = NULL", "  IF false THEN\n    UPDATE public.ofertare_grafic_coada\n       SET stare = 'oprit', oprit_la = now(), preluare_id = NULL"]], 'poarta_pierduta_in_iteratie'],

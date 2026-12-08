@@ -33,6 +33,8 @@
 #                     AȘTEAPTĂ pe A; A COMMIT → B = PT409 (preluarea nu mai e valabilă), nicio întrebare scrisă, cererea rămâne „oprit”.
 #   c_deconteaza_vs_preia  A: decontarea NECOMISĂ a unui apel pe o cerere cu termenul de preluare expirat (cererea + apelul FOR UPDATE). B: preluarea (care
 #                     curăță preluările expirate) → NU așteaptă (SKIP LOCKED pe cererea ținută), termină în ≤ 10 s, fără 40P01; A COMMIT → apelul „decontat”.
+#   c_sursa_vs_rezultat  A: o modificare NECOMISĂ a unei cantități a licitației (ROW EXCLUSIVE). B: rezultatul workerului cu amprenta citită înainte → AȘTEAPTĂ pe A
+#                     (SHARE pe tabelele surselor); A COMMIT → B = {ok:false, motiv:'surse_schimbate'}, nimic salvat, cererea înapoi în coadă.
 #   c_rev_nowait      A: o pornire NECOMISĂ (rând nou în coadă). B: revenirea → 55P03 imediat (LOCK … NOWAIT), nimic schimbat. A ROLLBACK.
 set -u
 set -o pipefail
@@ -164,7 +166,8 @@ for b in "$BAZA" "$BAZA_M"; do
   psql -X -q -w -v ON_ERROR_STOP=1 -d "$b" -c "INSERT INTO vault.decrypted_secrets (name, decrypted_secret) VALUES ('GRAFIC_WORKER_SECRET', '$SECRET');
      INSERT INTO public.profiles (id, name, is_owner) VALUES ('$U_OW', 'OWNER', true), ('$U_RESP', 'RESP', false), ('$U_OF', 'OF', false);
      INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$U_RESP', 'ofertare', 'editor'), ('$U_OF', 'ofertare', 'editor');
-     INSERT INTO public.ofertare_licitatii (id, nr_anunt, autoritate, obiect, responsabil_id) VALUES (1, 'T-1', 'A', 'o', '$U_RESP'), (2, 'T-2', 'A', 'o', '$U_RESP'), (3, 'T-3', 'A', 'o', NULL);" > /dev/null || exit 2
+     INSERT INTO public.ofertare_licitatii (id, nr_anunt, autoritate, obiect, responsabil_id) VALUES (1, 'T-1', 'A', 'o', '$U_RESP'), (2, 'T-2', 'A', 'o', '$U_RESP'), (3, 'T-3', 'A', 'o', NULL);
+     INSERT INTO public.ofertare_cantitati (licitatie_id, denumire, um, cantitate, status, cod_articol) VALUES (1, 'sapatura', 'mc', 100, 'validat', 'TSD01');" > /dev/null || exit 2
 done
 "${PSA[@]}" -c "ALTER ROLE postgres NOSUPERUSER CREATEROLE" > /dev/null || { echo "nu pot demota postgres (e bootstrap? vezi antetul)" >&2; exit 2; }
 POSTGRES_DEMOTAT=1
@@ -296,6 +299,23 @@ b_ruleaza cp_pd "BEGIN; $CA_W SELECT coalesce(public.ofertare_grafic_w_preia('$S
 astept "00000|NULL" "$(b_cod "$D/pd")|$(tail -n 1 "$D/pd.stdout")" "B termina in ≤ 10 s fara sa astepte (SKIP LOCKED pe cererea tinuta) si fara 40P01"
 a_trimite "COMMIT;" "\\warn REZ_dc_c :ERROR :SQLSTATE"; a_ok dc_c || true
 astept "decontat|0.250000" "$(q "SELECT a.stare || '|' || a.cost_usd FROM public.ofertare_grafic_apeluri a WHERE a.cheie = '$K1'")" "apelul ramane decontat cu costul real (nu e marcat necunoscut de curatenie)"
+
+echo "c_sursa_vs_rezultat (runda 2 P1-2): A modifica NECOMIS o cantitate a licitatiei; B (rezultatul cu amprenta citita inainte) asteapta; A COMMIT → B nu salveaza"
+golire
+C1="$(porneste "$U_RESP" 1)"
+P1="$(qa "BEGIN; $CA_W SELECT public.ofertare_grafic_w_preia('$SECRET', 'lucr-s')->>'preluare'; COMMIT;" | tail -n 1)"
+AMP="$(qa "BEGIN; $CA_W SELECT public.ofertare_grafic_w_intrari('$SECRET', $C1, '$P1')->>'amprenta'; COMMIT;" | tail -n 1)"
+[[ "$AMP" =~ ^[0-9a-f]{32}$ ]] || { ok 1 "amprenta intrarilor: '$AMP'"; exit 1; }
+a_trimite "BEGIN;" "UPDATE public.ofertare_cantitati SET cantitate = cantitate + 1 WHERE licitatie_id = 1;" "\\warn REZ_sc :ERROR :SQLSTATE"
+a_ok sc || true
+REZ_S="{\"tip\": \"intrebari\", \"amprenta_intrari\": \"$AMP\", \"intrebari\": [{\"cheie\": \"data-oi\", \"ce_lipseste\": \"x\", \"de_ce\": \"y\", \"tip_raspuns\": \"data\", \"unde_se_salveaza\": \"parametru\", \"blocanta\": true}]}"
+b_ruleaza cp_sr "BEGIN; $CA_W SELECT public.ofertare_grafic_w_rezultat('$SECRET', $C1, '$P1', '$REZ_S'::jsonb)::text; COMMIT;" "$D/sr"
+if b_blocat_de_a cp_sr; then ok 0 "B (salvarea) asteapta scrierea necomisa a lui A (SHARE pe tabelele surselor)"; else ok 1 "B nu a asteptat pe A"; fi
+a_trimite "COMMIT;" "\\warn REZ_sc_c :ERROR :SQLSTATE"; a_ok sc_c || true
+b_termina "${B_PIDS[-1]}" 30 || true
+astept "00000" "$(b_cod "$D/sr")" "B termina dupa COMMIT-ul lui A"
+contine "\"motiv\": \"surse_schimbate\"" "$(tail -n 1 "$D/sr.stdout")" "B vede scrierea lui A si nu salveaza nimic"
+astept "in_coada|0" "$(q "SELECT c.stare || '|' || (SELECT count(*) FROM public.ofertare_grafic_intrebari i WHERE i.coada_id = c.id) FROM public.ofertare_grafic_coada c WHERE c.id = $C1")" "cererea inapoi in coada, nicio intrebare scrisa"
 
 echo "c_rev_nowait: A tine o pornire NECOMISA; B: revenirea → 55P03 imediat, nimic schimbat"
 golire

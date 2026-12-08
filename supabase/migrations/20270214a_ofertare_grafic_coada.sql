@@ -5,7 +5,9 @@
 --   supabase/tests/20270214a_ofertare_grafic_coada.l15.obiecte.tsv. Proba locală: scripts/pglite/test_ofertare_grafic_coada_local.mjs. Proba cu două
 --   sesiuni (clonă dispensabilă): supabase/tests/20270214a_ofertare_grafic_coada_concurenta.sh. Specificația: docs/ofertare/GRAFIC_AUTOMAT_SPEC.md (§4, §5, §8)
 --   + docs/ofertare/GRAFIC_AUTOMAT_ETAPA2.md (schema, stările, worker-ul).
--- LOCK-urile sunt scrise STATIC, la nivelul de sus, câte unul pe linie (forma acceptată de runner); nimic dinamic.
+-- LOCK-urile sunt scrise STATIC, la nivelul de sus, câte unul pe linie (forma acceptată de runner); nimic dinamic. Singurul alt LOCK din text e în CORPUL
+--   ofertare_grafic_w_rezultat (SHARE pe tabelele surselor la salvare, executat de worker, NU la livrare): validatorul standard îl acceptă; verificarea de zi
+--   (--zi-cu-acord, doar cu plafonul extins) l-ar refuza ca formă — migrarea se livrează cu plafonul STANDARD 5000, fără verificarea de zi.
 -- Numărul: 20270214a (ultimul pe toate branch-urile origin la 08.12.2026: 20270213a).
 -- 20270214a_ofertare_grafic_coada — Ofertare: graficul automat, etapa 2 (coada + worker + generator; decizia owner-ului 24.11.2026, spec §12).
 -- Ce face:
@@ -43,7 +45,9 @@
 --   cel mai puternic lock cerut, luat de la început: fără ridicare de lock în mijlocul tranzacției).
 
 --   Ordinea lock-urilor din funcții (aceeași pe toate căile, cu FK-urile numărate): cererea (rândul din coadă, FOR UPDATE) → apelurile ei (FOR UPDATE) →
---   întrebările ei → INSERT în grafic_versiuni (FK = KEY SHARE pe licitație) → INSERT în ai_usage_log. Nicio cale nu ia un lock pe cerere după unul pe copii.
+--   [w_rezultat: rândul licitației FOR SHARE → SHARE pe tabelele surselor, alfabetic: grafic_parametri, ofertare_cantitati, ofertare_cerinte,
+--   ofertare_documente_atribuire, ofertare_norme_productivitate] → întrebările ei → INSERT în grafic_versiuni (FK = KEY SHARE pe licitație) → INSERT în
+--   ai_usage_log. Nicio cale nu ia un lock pe cerere după unul pe copii sau pe surse; scriitorii surselor nu ating coada.
 -- GĂRZILE DE TIMP: plafonul tranzacției = 5000 ms pus de runner înainte de BEGIN (verificat în $pre$), lock_timeout 100 ms (lock-urile implicite), garda finală
 --   a runnerului (PLAFON_TIMP + LOCK_TINUT). Sub lock nu se numără rânduri.
 -- Date: nicio dată existentă nu e scrisă sau ștearsă.
@@ -674,10 +678,18 @@ BEGIN
     IF a.coada_id = p_coada_id AND a.preluare_id = p_preluare AND a.rezervat_usd = p_suma AND a.model = p_model THEN
       -- aceeași intenție reluată (răspunsul primei încercări s-a pierdut): permisiunea de apel se dă din nou DOAR dacă cererea e încă a acestei preluări,
       -- în „genereaza”, iar rezervarea e încă deschisă; altfel {ok: false} — workerul n-a primit „ok” deci n-a chemat API-ul și decontează rezervarea cu 0
-      IF a.stare = 'deschis' AND c.preluare_id IS NOT DISTINCT FROM p_preluare AND c.stare = 'genereaza' THEN
-        RETURN jsonb_build_object('ok', true, 'deja', true, 'apel_id', a.id, 'stare', a.stare);
+      IF a.stare IS DISTINCT FROM 'deschis' OR c.preluare_id IS DISTINCT FROM p_preluare OR c.stare IS DISTINCT FROM 'genereaza' THEN
+        RETURN jsonb_build_object('ok', false, 'deja', true, 'motiv', 'preluare', 'apel_id', a.id, 'stare', a.stare);
       END IF;
-      RETURN jsonb_build_object('ok', false, 'deja', true, 'motiv', 'preluare', 'apel_id', a.id, 'stare', a.stare);
+      -- runda 2 P1-3: și reluarea dă voie la apel doar cu poarta pe cheltuială trecută ACUM (aceeași regulă ca o rezervare nouă)
+      IF public.fn_ofertare_poate_cheltui(c.licitatie_id, c.cerut_de) IS NOT TRUE THEN
+        UPDATE public.ofertare_grafic_coada
+           SET stare = 'oprit', oprit_la = now(), preluare_id = NULL, preluat_la = NULL, lease_pana = NULL, lucrator = NULL, actualizat_la = now(),
+               nota = 'Refuzat: cine a cerut graficul nu mai trece poarta pe cheltuială (owner / responsabil numit de owner sau de un admin Ofertare).'
+         WHERE id = c.id;
+        RETURN jsonb_build_object('ok', false, 'deja', true, 'motiv', 'poarta', 'apel_id', a.id, 'stare', a.stare);
+      END IF;
+      RETURN jsonb_build_object('ok', true, 'deja', true, 'apel_id', a.id, 'stare', a.stare);
     END IF;
     RAISE EXCEPTION 'Graficul automat: cheia apelului e deja folosită pentru alt apel' USING ERRCODE = '22023';
   END IF;
@@ -796,6 +808,14 @@ BEGIN
     IF jsonb_typeof(p_rezultat -> 'amprenta_intrari') IS DISTINCT FROM 'string' OR (p_rezultat ->> 'amprenta_intrari') !~ '^[0-9a-f]{32}$' THEN
       RAISE EXCEPTION 'Graficul automat: rezultatul cere amprenta intrărilor citite (w_intrari.amprenta)' USING ERRCODE = '22023';
     END IF;
+    -- atomic față de scrierile surselor (runda 2 P1-2): SHARE pe tabelele surselor (conflictă cu orice scriere — ROW EXCLUSIVE) și FOR SHARE pe rândul
+    -- licitației, ÎNAINTEA recalculului: o scriere comisă înainte e văzută de recalcul; una începută după așteaptă COMMIT-ul acestei salvări. Întrebările
+    -- cererii sunt deja serializate de lock-ul cererii (se răspunde doar în pauză). Ordinea (L06): cererea → licitația → tabelele surselor (alfabetic).
+    -- Un lock ținut de o scriere lungă = așteptare cel mult cât statement_timeout-ul rolului API; depășit = 57014 = HTTP 5xx = „necunoscut” pentru worker,
+    -- care reia ACELAȘI rezultat (idempotent).
+    PERFORM 1 FROM public.ofertare_licitatii l WHERE l.id = c.licitatie_id FOR SHARE;
+    LOCK TABLE public.grafic_parametri, public.ofertare_cantitati, public.ofertare_cerinte, public.ofertare_documente_atribuire,
+               public.ofertare_norme_productivitate IN SHARE MODE;
     v_amp_intrari := md5(public.fn_ofertare_grafic_date_intrari(c.licitatie_id, c.id)::text);
     IF v_amp_intrari IS DISTINCT FROM p_rezultat ->> 'amprenta_intrari' THEN
       v_rez := jsonb_build_object('ok', false, 'tip', v_tip, 'motiv', 'surse_schimbate', 'stare', 'in_coada', 'amprenta_rezultat', v_amp_rez);
@@ -842,9 +862,11 @@ BEGIN
                THEN EXISTS (SELECT 1 FROM jsonb_array_elements(x -> 'optiuni') e WHERE jsonb_typeof(e) <> 'string') ELSE false END) THEN
         RAISE EXCEPTION 'Graficul automat: întrebarea % are elemente care nu sunt text', i + 1 USING ERRCODE = '22023';
       END IF;
-      -- contractul cheilor citite DIRECT de worker (L19, aceeași regulă în worker/grafic-automat/schema.mjs): data OI = „data”, echipe / utilaje = „numar”
-      IF ((x ->> 'cheie') = 'parametru.data_oi' AND (x ->> 'tip_raspuns') <> 'data')
-         OR ((x ->> 'cheie') ~ '^parametru[.](echipe|utilaje)[.]' AND (x ->> 'tip_raspuns') <> 'numar') THEN
+      -- contractul cheilor citite DIRECT de worker (L19; aceeași gramatică în worker/grafic-automat/schema.mjs și worker.mjs): familia „parametru.data_oi…”
+      -- = EXACT parametru.data_oi, tip „data”; familia „parametru.echipe. / parametru.utilaje.” = EXACT un tip [a-z0-9_-]{1,60}, tip „numar”
+      IF ((x ->> 'cheie') ~ '^parametru[.]data_oi' AND ((x ->> 'cheie') <> 'parametru.data_oi' OR (x ->> 'tip_raspuns') <> 'data'))
+         OR ((x ->> 'cheie') ~ '^parametru[.](echipe|utilaje)[.]'
+             AND ((x ->> 'cheie') !~ '^parametru[.](echipe|utilaje)[.][a-z0-9_-]{1,60}$' OR (x ->> 'tip_raspuns') <> 'numar')) THEN
         RAISE EXCEPTION 'Graficul automat: întrebarea % are o cheie de parametru cu alt tip de răspuns decât cel citit de motor', i + 1 USING ERRCODE = '22023';
       END IF;
       INSERT INTO public.ofertare_grafic_intrebari (coada_id, licitatie_id, iteratie, cheie, origine, ce_lipseste, de_ce, tip_raspuns, unitate, optiuni,

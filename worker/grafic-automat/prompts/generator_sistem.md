@@ -26,7 +26,7 @@ Excepție: în modul „schita” (diagnoză) poți marca o durată `PRESUPUS` �
   în `activitati` și `pe_drum_critic` dacă știi.
 - `cheie`: identificator stabil, litere mici, cifre și `_ . : -` (de ex. `norma.sudura.914`, `livrare.teava.914`). Pentru parametrii pe care motorul îi
   citește direct folosește EXACT: `parametru.data_oi` (tip „data”), `parametru.echipe.<tip_echipa>` (tip „numar”, unitatea „echipe”),
-  `parametru.utilaje.<tip_utilaj>` (tip „numar”, unitatea „buc”). Nu repeta o cheie din lista „intrebari_puse”.
+  `parametru.utilaje.<tip_utilaj>` (tip „numar”, unitatea „buc”); `<tip>` = un singur segment din litere mici, cifre, `_` sau `-`. Nu repeta o cheie din lista „intrebari_puse”.
 - `tip_raspuns`: „numar” (cu `unitate`), „data” (AAAA-LL-ZZ), „alegere” (cu `optiuni`), „text”.
 - `unde_se_salveaza`: „norma” (o normă nouă de productivitate), „parametru”, „repartizare_subcontractant”, „cantitati”, „cerinta” (lămurirea unei
   cerințe), „grafic” (doar pentru acest grafic).
@@ -36,8 +36,9 @@ Excepție: în modul „schita” (diagnoză) poți marca o durată `PRESUPUS` �
 1. Fiecare articol de deviz din „articole” are cel puțin o activitate; în `articole_deviz` pui identitatea EXACTĂ din câmpul `cod` (forma `ART-<id>`), nu
    codul din deviz (`cod_deviz`, doar pentru denumiri). O activitate acoperă CEL MULT un articol (un articol se poate împărți în mai multe activități, mai
    multe articole NU se grupează într-o activitate). Folosește doar codurile din „articole”.
-   Durata dintr-o normă trebuie să acopere cantitatea: pe fiecare articol, Σ (durata activităților lui × producția pe zi a normei × numărul echipelor) ≥
-   cantitatea validată — motorul o verifică.
+   O activitate = O echipă. Durata dintr-o normă trebuie să acopere cantitatea: pe fiecare articol, Σ (durata activităților lui × producția pe zi a normei)
+   ≥ cantitatea validată — motorul o verifică. Ca să lucreze mai multe echipe pe un articol, împarte-l în mai multe activități paralele (motorul verifică
+   zilnic că nu depășesc numărul de echipe confirmat).
 2. `categorie` pe fiecare activitate care nu e rezumat: „executie” (cere articol de deviz și `tip_echipa`), „organizare”, „notificare”,
    „verificare_receptie” (PCC, probe, verificarea izolației, lucrări ascunse, recepții), „aprovizionare”, „jalon” (doar la jaloane, care au durata 0).
 3. Durata 0 doar la jaloane. O „remediere eventuală” se modelează cu o rezervă cerută omului, nu cu 0.

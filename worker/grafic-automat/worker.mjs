@@ -18,7 +18,10 @@ export const dataValida = x => {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === x
 }
 // cheile citite DIRECT de worker și tipul lor (aceeași regulă în BD: w_rezultat / ofertare_grafic_raspunde și în schema.mjs, L19)
-export const RE_PARAMETRU_NUMAR = /^parametru\.(echipe|utilaje)\.([a-z0-9_-]+)$/
+// gramatica (runda 2 P2-4): familia „parametru.data_oi…” = EXACT parametru.data_oi; familia „parametru.echipe. / parametru.utilaje.” = EXACT un tip
+// [a-z0-9_-]{1,60}; orice altă cheie din familie = incompatibilă (spusă), niciodată ignorată
+export const RE_PARAMETRU_NUMAR = /^parametru\.(echipe|utilaje)\.([a-z0-9_-]{1,60})$/
+export const eFamilieParametru = k => /^parametru\.data_oi/.test(k) || /^parametru\.(echipe|utilaje)\./.test(k)
 const intregEchipe = v => Number.isInteger(v) && v >= 0 && v <= 1000
 
 // Parametrii efectivi = grafic_parametri.parametri + răspunsurile omului la cheile „parametru.*” citite direct de motor (promptul le numește exact):
@@ -28,15 +31,13 @@ export function parametriEfectivi(parametri, intrebari) {
   const p = parametri && typeof parametri === 'object' && !Array.isArray(parametri) ? structuredClone(parametri) : {}
   const incompatibile = []
   for (const q of intrebari || []) {
-    if (q?.stare !== 'raspunsa' || typeof q.cheie !== 'string' || !q.cheie.startsWith('parametru.')) continue
+    if (q?.stare !== 'raspunsa' || typeof q.cheie !== 'string' || !eFamilieParametru(q.cheie)) continue
     const v = q.raspuns?.valoare, m = RE_PARAMETRU_NUMAR.exec(q.cheie)
     if (q.cheie === 'parametru.data_oi') {
       if (q.tip_raspuns === 'data' && dataValida(v)) p.data_oi = v
       else incompatibile.push(q.cheie)
-    } else if (m) {
-      if (q.tip_raspuns === 'numar' && intregEchipe(v)) p[m[1]] = { ...(p[m[1]] && typeof p[m[1]] === 'object' ? p[m[1]] : {}), [m[2]]: v }
-      else incompatibile.push(q.cheie)
-    }
+    } else if (m && q.tip_raspuns === 'numar' && intregEchipe(v)) p[m[1]] = { ...(p[m[1]] && typeof p[m[1]] === 'object' ? p[m[1]] : {}), [m[2]]: v }
+    else incompatibile.push(q.cheie)   // din familie, dar cheia / tipul / valoarea nu pot fi aplicate = spus, nu ignorat
   }
   Object.defineProperty(p, 'incompatibile', { value: incompatibile, enumerable: false })
   return p
@@ -66,7 +67,7 @@ const umNorm = u => String(u ?? '').toLowerCase().normalize('NFD').replace(/\p{M
 // Sursele duratelor și ale motivelor de legătură, verificate față de INTRĂRI (L11 / L21: o etichetă de sursă nu dovedește existența ei):
 //   norma:<cod> = normă VALIDATĂ din intrări; raspuns:<id> = întrebare RĂSPUNSĂ a acestei cereri; parametru:<cale> = valoare prezentă în parametrii efectivi;
 //   document:<id>[#p<n>] = document AL licitației, cu text. Pentru normă se verifică și calculul: pe fiecare articol, activitățile lui cu aceeași normă
-//   trebuie să acopere cantitatea (Σ durată × producția pe zi × echipe ≥ cantitate), când unitatea normei = unitatea articolului și numărul echipelor e cunoscut;
+//   trebuie să acopere cantitatea (Σ durată × producția pe zi ≥ cantitate; o echipă pe activitate, ca motorul), când unitatea normei = unitatea articolului;
 //   altfel avertisment „neverificabil”, spus explicit. PRESUPUS e regula motorului (nu se repetă aici).
 export function verificaSurse({ iesire, intrari, p }) {
   const pr = [], err = (cod, mesaj, x = {}) => pr.push({ cod, gravitate: 'eroare', mesaj, ...x }), av = (cod, mesaj, x = {}) => pr.push({ cod, gravitate: 'avertisment', mesaj, ...x })
@@ -74,7 +75,6 @@ export function verificaSurse({ iesire, intrari, p }) {
   const raspunse = new Set((intrari.intrebari || []).filter(q => q.stare === 'raspunsa').map(q => Number(q.id)))
   const documente = new Map((intrari.documente || []).map(d => [Number(d.id), d]))
   const articole = new Map((intrari.articole || []).map(a => [String(a.cod).trim().toUpperCase(), a]))
-  const propriu = String(p.executant_propriu || 'Gazpet').trim()
   const verificaReferinta = (sursa, unde, cod) => {
     const m = /^(norma|document|raspuns|parametru):\s*(\S.*)$/.exec(String(sursa ?? '').trim())
     if (!m) return null
@@ -106,16 +106,15 @@ export function verificaSurse({ iesire, intrari, p }) {
     const art = articole.get(cod)
     const cant = Number(art?.cantitate)
     const coduriNorme = new Set(lista.map(x => x.norma.cod))
-    const echipe = x => { const ex = String(x.a.executant ?? '').trim(), t = x.a.tip_echipa
-      const v = ex === propriu ? laCale(p, `echipe.${t}`) : p.capacitate_subcontractanti?.[ex]?.[t]; return Number.isInteger(v) && v > 0 ? v : null }
-    if (!art || !Number.isFinite(cant) || cant <= 0 || coduriNorme.size !== 1 || lista.some(x => umNorm(x.norma.um) !== umNorm(art.um) || echipe(x) === null
-        || !(Number(x.norma.productie_zi) > 0))) {
-      av('DURATA_NEVERIFICABILA', `${cod}: durata din normă nu se poate verifica automat (unitate diferită, mai multe norme, echipe sau cantitate necunoscute)`, { articol: cod })
+    if (!art || !Number.isFinite(cant) || cant <= 0 || coduriNorme.size !== 1 || lista.some(x => umNorm(x.norma.um) !== umNorm(art.um) || !(Number(x.norma.productie_zi) > 0))) {
+      av('DURATA_NEVERIFICABILA', `${cod}: durata din normă nu se poate verifica automat (unitate diferită, mai multe norme sau cantitate necunoscută)`, { articol: cod })
       continue
     }
-    const acoperit = lista.reduce((s, x) => s + x.a.durata_zile_lucratoare * Number(x.norma.productie_zi) * echipe(x), 0)
+    // O ECHIPĂ pe activitate (runda 2 P1-1): exact cum numără motorul capacitatea zilnică (verificari.js: fiecare activitate = 1 echipă din tip_echipa);
+    // mai multe echipe pe un articol = mai multe activități, fiecare cu echipa ei, iar motorul verifică zilnic că nu depășesc capacitatea confirmată
+    const acoperit = lista.reduce((s, x) => s + x.a.durata_zile_lucratoare * Number(x.norma.productie_zi), 0)
     if (acoperit + 1e-9 < cant)
-      err('DURATA_SUB_NORMA', `${cod}: activitățile acoperă ${acoperit} ${art.um} la norma ${[...coduriNorme][0]}, dar cantitatea validată e ${cant} ${art.um}`, { articol: cod, activitati: lista.map(x => x.a.cod) })
+      err('DURATA_SUB_NORMA', `${cod}: activitățile acoperă ${acoperit} ${art.um} la norma ${[...coduriNorme][0]} (o echipă pe activitate), dar cantitatea validată e ${cant} ${art.um}`, { articol: cod, activitati: lista.map(x => x.a.cod) })
   }
   return pr
 }

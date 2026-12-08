@@ -444,6 +444,31 @@ describe('workerul', () => {
     expect(ry.tip).toBe('calculat')
     expect(ry.versiune.poarta.probleme.map(q => q.cod)).toContain('DURATA_NEVERIFICABILA')
   })
+  it('runda 2 / P1-1: o echipă pe activitate (ca motorul) — două articole de 30, două activități paralele de 3 zile, 2 echipe, norma 6/zi = sub normă', () => {
+    const x = intrariWorker(); x.norme = [{ cod: 'N-SUD', um: 'imb', productie_zi: 6 }]
+    x.articole = [{ id: 1, cod: 'ART1', um: 'imb', cantitate: 30 }, { id: 2, cod: 'ART2', um: 'imb', cantitate: 30 }]
+    x.parametri = { ...x.parametri, echipe: { sudori: 2 } }
+    const act = (cod, art) => ({ cod, parinte: '1', denumire: 'Sudura ' + art, categorie: 'executie', articole_deviz: [art], executant: 'Gazpet', durata_zile_lucratoare: 3,
+      sursa_durata: 'norma:N-SUD', tip_echipa: 'sudori' })
+    const g = { tip: 'grafic', activitati: [{ cod: '1', rezumat: true, denumire: 'Lucrari' }, act('1.1', 'ART1'), act('1.3', 'ART2'), GRAFIC_MIC().activitati[2]],
+      legaturi: [{ de: '1.1', la: '1.2', tip: 'FS' }, { de: '1.3', la: '1.2', tip: 'FS' }] }
+    const r = rezultatMotor({ iesire: g, intrari: x, p: parametriEfectivi(x.parametri, []), model: 'claude-opus-5-5', gen: { cost_usd: 0, apeluri: 0 } })
+    expect(r.tip).toBe('structural')
+    expect(r.probleme.map(q => q.cod)).toEqual(['DURATA_SUB_NORMA', 'DURATA_SUB_NORMA'])   // 3 × 6 = 18 < 30 pe fiecare (capacitatea fizică 36 < 60)
+    // cu 5 zile pe fiecare: 30 ≥ 30, iar cele două activități paralele încap în cele 2 echipe confirmate
+    g.activitati[1].durata_zile_lucratoare = 5; g.activitati[2].durata_zile_lucratoare = 5
+    expect(rezultatMotor({ iesire: g, intrari: x, p: parametriEfectivi(x.parametri, []), model: 'claude-opus-5-5', gen: { cost_usd: 0, apeluri: 0 } }).tip).toBe('calculat')
+  })
+  it('runda 2 / P2-4: gramatica cheilor de parametru — aceeași în schemă și în worker; cheile din familie care nu se pot aplica sunt spuse, nu ignorate', () => {
+    for (const [cheie, tip] of [['parametru.echipe.sudori.pehd', 'numar'], ['parametru.data_oi.x', 'data'], ['parametru.utilaje.', 'numar'], ['parametru.echipe.Sudori', 'numar']]) {
+      const q = { tip: 'intrebari', intrebari: [{ cheie, ce_lipseste: 'x', de_ce: 'y', tip_raspuns: tip, ...(tip === 'numar' ? { unitate: 'buc' } : {}), unde_se_salveaza: 'parametru', blocanta: true }] }
+      expect(valideazaIesire(q).ok, cheie).toBe(false)
+      const p = parametriEfectivi({ echipe: { 'sudori.pehd': 1 } }, [{ cheie, stare: 'raspunsa', tip_raspuns: tip, raspuns: { valoare: tip === 'numar' ? 2 : '2027-03-01' } }])
+      expect(p.incompatibile, cheie).toEqual([cheie])
+      expect(p.echipe, cheie).toEqual({ 'sudori.pehd': 1 })
+    }
+    expect(parametriEfectivi({}, [{ cheie: 'parametru.calendar', stare: 'raspunsa', tip_raspuns: 'text', raspuns: { valoare: 'x' } }]).incompatibile).toEqual([])
+  })
   it('runda 1 / P2-6 + P1-3: snapshot-ul îngheață valorile folosite și rezultatul poartă amprenta intrărilor citite', () => {
     const x = intrariWorker(); x.intrebari = [{ id: 5, cheie: 'parametru.echipe.sudori', stare: 'raspunsa', tip_raspuns: 'numar', raspuns: { valoare: 2 } }]
     const g = GRAFIC_MIC(); g.termen = { tip: 'zile_lucratoare', valoare: 20, sursa: 'document:601#p4' }
