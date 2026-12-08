@@ -33,6 +33,7 @@ import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCe
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
 import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
 import { adaugaRandLaFinal, citesteRandurilePachetului, mesajAdaugare } from './lib/izoPozitieRand.js'   // TKT-2026-0402
+import { verificaStergere, stergePachet, codConfirmare } from './lib/izoStergePachet.js'   // TKT-2026-0405
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
 const IzometrieGestionar = lazy(() => import('./IzometrieAprobare.jsx').then(m => ({ default: m.IzometrieGestionar })))
@@ -1404,6 +1405,36 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
     await loadExportHistory()
   }
 
+  // ───────── TKT-2026-0405: ștergerea pachetului (doar ciornă, cu confirmare scrisă) — src/lib/izoStergePachet.js ─────────
+  const [stergPachet, setStergPachet] = useState(false)
+  async function stergePachetul() {
+    if (stergPachet || saving || adaugRand.current) return
+    const gen = paznicPachet.actuala(), pachetCerut = pachetId
+    const eValid = () => montat.current && paznicPachet.curenta(gen) && pachetIdRef.current === pachetCerut
+    setStergPachet(true)
+    try {
+      const v = await verificaStergere(supabase, pachetCerut)   // starea din BD, nu din ecran
+      if (!eValid()) return
+      if (!v.ok) { onError('Nu pot verifica pachetul: ' + v.eroare); return }
+      if (v.motiv) { onError(v.motiv); return }
+      const cheie = codConfirmare(v.pachet.cod)
+      const scris = window.prompt(
+        `Ștergi DEFINITIV pachetul ${v.pachet.cod}?\n\n` +
+        `Se pierd ${v.nrRanduri} rânduri (${v.nrCompletate} cu serie / sudură / lungime completate). Acțiunea NU poate fi anulată.\n\n` +
+        `Scrie „${cheie}” ca să confirmi:`)
+      if (scris == null) return
+      if (String(scris).trim() !== cheie) { onWarn ? onWarn('Text de confirmare greșit: pachetul NU a fost șters.') : onError('Text de confirmare greșit: pachetul NU a fost șters.'); return }
+      if (!eValid()) return
+      const r = await stergePachet(supabase, pachetCerut)
+      if (r.stare === 'sters') { onSuccess(`Pachetul ${v.pachet.cod} a fost șters`); onPachetChanged && onPachetChanged(); if (eValid()) onClose(); return }
+      if (!eValid()) return
+      if (r.stare === 'conflict') { onError('Pachetul s-a schimbat între timp (nu mai e ciornă sau a fost șters): nimic șters. Reîncarc.'); loadAll(); return }
+      if (r.stare === 'eroare') { onError('Pachetul NU a fost șters: ' + r.eroare); return }
+      onError('Nu știm dacă pachetul s-a șters (conexiune întreruptă). Reîncarcă lista înainte să încerci din nou.')
+      onPachetChanged && onPachetChanged()
+    } finally { if (montat.current) setStergPachet(false) }
+  }
+
   // ───────── Sub-faza Y: Upload PDF aprobat Transgaz ─────────
   async function handleUploadAprobat(file) {
     if (!file) return
@@ -1755,6 +1786,13 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
         >
           {pachet.status === 'aprobat' ? `✅ Aprobat (${aprobariHistory.length})` : `📥 PDF aprobat${aprobariHistory.length ? ` (${aprobariHistory.length})` : ''}`}
         </button>
+        {pachet.status === 'draft' && (
+          <button onClick={stergePachetul} disabled={stergPachet || saving}
+            style={{...S.btnS, padding:'6px 12px', borderColor: G.red, color: G.red, background: G.red+'14', opacity: stergPachet || saving ? 0.5 : 1}}
+            title="Șterge pachetul în ciornă, cu toate rândurile lui (doar fără documente atașate și fără legături cu registrul)">
+            {stergPachet ? 'Se verifică…' : '🗑 Șterge pachetul'}
+          </button>
+        )}
         <button
           onClick={saveBulkDirty}
           disabled={!dirty.size || bulkSaving}
