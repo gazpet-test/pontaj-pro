@@ -601,4 +601,71 @@ dom('pagina QR — tronsonul', () => {
     expect(trimiteri[1].tronson_id).toBe(11)
     expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
   })
+
+  // Varianta B (decizia owner-ului 08.12.2026): la „bon comun nou” tronsonul nu se trimite; nota scurtă o spune; celelalte moduri neschimbate
+  const NOTA_B = 'La bon comun nou, tronsonul nu se trimite din QR — se completează din Logistică.'
+  async function bon_comun_nou(p, sursa) {
+    await p.apasa(/— Continuă →$/)
+    await p.apasa(sursa)
+    expect(p.text()).toMatch(/Tronsonul nu se trimite la bon comun nou \(se completează din Logistică\)/)
+    await p.apasa(/Bon comun — sunt primul/)
+    expect(p.text()).toContain(NOTA_B)
+    expect(p.d.querySelector(SEL)).toBe(null)   // câmpul tronson nu apare în formularul bonului
+    await p.scrie('input[placeholder="500"]', '500')
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Creează bon \+ trimite/)
+  }
+
+  it('varianta B: bon comun NOU pe șantier cu tronsoane — nota vizibilă, cererea NU conține tronson_id / tronson_nu_stiu (tronson ales sau „Nu știu”)', async () => {
+    // (Alte stații cere în plus poza bonului; ramura tronsonului e aceeași — tronsonPentruCerere nu depinde de sursă)
+    for (const [ales, sursa] of [['12', /Rompetrol \(CARD GAZPET\)/], ['nu_stiu', /Rompetrol \(CARD GAZPET\)/]]) {
+      const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_BC', bon_mode: 'creeaza_bon', bon_comun_cod: '1111' } }],
+        { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
+      await pana_la_santier(p)
+      await p.alege(SEL, ales)
+      await bon_comun_nou(p, sursa)
+      expect(trimiteri).toHaveLength(1)
+      expect(trimiteri[0]).toMatchObject({ bon_mode: 'creeaza_bon', total_litri_bon: 500, cantitate_litri: 50, site_id: 4 })
+      expect('tronson_id' in trimiteri[0]).toBe(false)
+      expect('tronson_nu_stiu' in trimiteri[0]).toBe(false)
+      expect(p.text()).toMatch(/OK_BC/)
+      trimiteri = []
+    }
+  })
+
+  it('varianta B: „Doar acest utilaj” și „continui un bon” trimit tronsonul ca înainte; șantier fără tronsoane = fără notă', async () => {
+    const p = await monteaza([], { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    await p.apasa(/— Continuă →$/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    expect(p.text()).not.toContain(NOTA_B)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri[0]).toMatchObject({ bon_mode: 'individual', tronson_id: 12, tronson_nu_stiu: false })
+    await p.apasa(/Altă alimentare/)
+    await pana_la_santier(p)
+    await p.apasa(/— Continuă →$/)
+    await p.apasa(/Alte Stații/)
+    await p.apasa(/Bon comun — continui un bon/)
+    await p.apasa(/Introdu cod manual/)
+    await p.scrie('input[type="tel"]', '4321')
+    await p.apasa(/Verifică bonul/)
+    await p.apasa(/^Continuă →$/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1101')
+    await p.scrie('input[placeholder="0"]', '20')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri[1]).toMatchObject({ bon_mode: 'leaga_bon', bon_comun_id: 77, tronson_id: 12, tronson_nu_stiu: false })
+    // șantier fără tronsoane: bon comun nou fără notă și fără tronson (ca înainte)
+    const q = await monteaza([], { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
+    await pana_la_santier(q)
+    await q.apasa(/LOT T2/)
+    await q.apasa(/— Continuă →$/)
+    await q.apasa(/Rompetrol \(CARD GAZPET\)/)
+    expect(q.text()).not.toMatch(/Tronsonul nu se trimite la bon comun nou/)
+    await q.apasa(/Bon comun — sunt primul/)
+    expect(q.text()).not.toContain(NOTA_B)
+  })
 })

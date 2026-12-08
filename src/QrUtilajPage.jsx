@@ -13,7 +13,8 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
 import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatIncheiat, eliberaCheia, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
-import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQr, eRefuzTronson, MESAJ_REFUZ_TRONSON } from './lib/qrTronson.js'  // 08.12.2026: tronsonul la alimentare
+import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQr, eRefuzTronson, MESAJ_REFUZ_TRONSON,
+  tronsonPentruCerere, NOTA_TRONSON_BON_COMUN_NOU } from './lib/qrTronson.js'  // 08.12.2026: tronsonul la alimentare (+ varianta B la bon comun nou)
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
@@ -326,7 +327,9 @@ export default function QrUtilajPage() {
     }
     // Tronsonul (08.12.2026): la șantierele cu tronsoane, o alegere (un tronson sau „nu știu”) e obligatorie înainte de trimitere;
     // butonul de pe ecranul șantierului o cere deja, aici e garda pentru orice altă cale (ex. lista reîncărcată între timp)
-    const tronson = valoriTronson(santiere.find(s => s.id === siteSelectat), tronsonAles)
+    // Varianta B (owner 08.12.2026): la „bon comun nou” tronsonul NU intră în cerere (se completează din Logistică)
+    const tc = tronsonPentruCerere(santiere.find(s => s.id === siteSelectat), tronsonAles, bonMode)
+    const tronson = { ok: tc.ok, tronson_id: tc.campuri.tronson_id ?? null, tronson_nu_stiu: tc.campuri.tronson_nu_stiu === true }
     if (!tronson.ok) { setMesajTronson('Alege tronsonul (sau „Nu știu”) înainte de trimitere.'); setStep('santier'); return }
     // confirmarea avertismentelor citirii de bord rămâne (r2, Jakarinos r1: o scăpasem la adăugarea gărzii de tronson)
     if (bordLive.avertismente.length && !window.confirm(textConfirmareCitireBord(bordLive.avertismente))) return
@@ -372,8 +375,7 @@ export default function QrUtilajPage() {
           geo_lat: geo.lat, geo_lng: geo.lng,        // edge fn: geo_lat/geo_lng
           ore_la_alimentare: bordLive.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
           km_la_alimentare:  bordLive.valori.km,   // edge fn
-          tronson_id: tronson.tronson_id,          // edge fn: tronsonul ales (null = fără / „nu știu”)
-          tronson_nu_stiu: tronson.tronson_nu_stiu,
+          ...tc.campuri,                           // edge fn: tronson_id / tronson_nu_stiu (null = fără / „nu știu”); lipsesc la bon comun nou
           ...(eRezervor ? { qr_cerere_id: cerere } : {}),   // doar la rezervor: cheia cererii
         })
       } catch (e) {
@@ -822,6 +824,9 @@ export default function QrUtilajPage() {
               <div style={{ fontSize: 12, opacity: 0.85, marginTop: 4, fontWeight: 500 }}>
                 Creez bonul (ex: 500L) — ceilalți șoferi de pe {siteInfo?.denumire_qr} îl văd automat
               </div>
+              {campT.arata && (
+                <div style={{ fontSize: 11, opacity: 0.85, marginTop: 4, fontWeight: 500 }}>🧭 Tronsonul nu se trimite la bon comun nou (se completează din Logistică).</div>
+              )}
             </button>
             <button onClick={() => {
               setBonMode('leaga_bon'); setBonVerificat(null)
@@ -986,6 +991,13 @@ export default function QrUtilajPage() {
             <div style={{ padding: 10, background: P.bg, borderRadius: 8, marginBottom: 14, fontSize: 12, color: P.muted }}>
               🔗 Bon {bonVerificat.cod_bon}: rămas{' '}
               <strong style={{ color: P.success }}>{bonVerificat.litri_ramasi}L</strong> din {bonVerificat.total_litri}L
+            </div>
+          )}
+
+          {/* Varianta B (owner 08.12.2026): la bon comun nou tronsonul ales nu se trimite — nota o spune (doar unde câmpul există) */}
+          {bonMode === 'creeaza_bon' && campT.arata && (
+            <div style={{ padding: 10, background: P.bg, borderRadius: 8, marginBottom: 14, fontSize: 12, color: P.muted }}>
+              🧭 {NOTA_TRONSON_BON_COMUN_NOU}
             </div>
           )}
 

@@ -1,6 +1,6 @@
 // Pagina QR — câmpul TRONSON: când apare, ce se propune, ce se trimite, refuzul serverului. Valori așteptate scrise de mână (L25).
 import { describe, it, expect } from 'vitest'
-import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQr, eRefuzTronson, MESAJ_TRONSOANE_NECUNOSCUT } from './qrTronson.js'
+import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQr, eRefuzTronson, MESAJ_TRONSOANE_NECUNOSCUT, tronsonPentruCerere } from './qrTronson.js'
 import { semnaturaCerere } from './qrCerere.js'
 
 const L = [{ id: 11, cod: 'T1', denumire: 'Prunișor' }, { id: 12, cod: 'T2', denumire: 'Jupa' }]
@@ -72,4 +72,21 @@ describe('semnătura cererii conține tronsonul (serverul îl compară la aceea�
     expect(semnaturaCerere({ ...baza, tronsonNuStiu: true })).not.toBe(semnaturaCerere(baza))
   })
   it('pozițiile vechi neschimbate (litrii pe poziția 2)', () => expect(JSON.parse(semnaturaCerere({ ...baza, tronsonId: 11 }))[2]).toBe(100))
+})
+
+describe('tronsonPentruCerere (varianta B, owner 08.12.2026)', () => {
+  const cu = S({ stare: 'lista', lista: L, ultim: 12 })
+  it('bon comun nou: niciun câmp de tronson în cerere, oricare ar fi alegerea (inclusiv goală)', () => {
+    for (const ales of ['12', NU_STIU, '', '999']) {
+      expect(tronsonPentruCerere(cu, ales, 'creeaza_bon')).toEqual({ ok: true, omis: true, campuri: {} })
+    }
+  })
+  it('celelalte moduri: câmpurile de dinainte', () => {
+    for (const mod of ['individual', 'leaga_bon', undefined]) {
+      expect(tronsonPentruCerere(cu, '12', mod)).toEqual({ ok: true, omis: false, campuri: { tronson_id: 12, tronson_nu_stiu: false } })
+      expect(tronsonPentruCerere(cu, NU_STIU, mod)).toEqual({ ok: true, omis: false, campuri: { tronson_id: null, tronson_nu_stiu: true } })
+      expect(tronsonPentruCerere(cu, '', mod).ok).toBe(false)
+    }
+    expect(tronsonPentruCerere(S({ stare: 'fara' }), '', 'individual')).toEqual({ ok: true, omis: false, campuri: { tronson_id: null, tronson_nu_stiu: false } })
+  })
 })

@@ -59,6 +59,21 @@ export function valoriTronson(santier, ales) {
   return { ok: false, tronson_id: null, tronson_nu_stiu: false }
 }
 
+// Varianta B (decizia owner-ului 08.12.2026): la „bon comun nou” tronsonul NU se trimite din QR (serverul îl refuză: bonul și alimentarea nu se
+// scriu atomic); se completează din Logistică. Celelalte moduri (doar acest utilaj, leagă de bon, rezervor) trimit tronsonul ca până acum.
+export const BON_COMUN_NOU = 'creeaza_bon'
+export const NOTA_TRONSON_BON_COMUN_NOU = 'La bon comun nou, tronsonul nu se trimite din QR — se completează din Logistică.'
+
+/**
+ * Ce intră în cerere pentru tronson, după modul bonului: { ok, omis, campuri }. omis = true la „bon comun nou” (campuri = {}: cererea nu conține
+ * nici tronson_id, nici tronson_nu_stiu); altfel campuri = { tronson_id, tronson_nu_stiu } din valoriTronson (ok:false = alegere lipsă).
+ */
+export function tronsonPentruCerere(santier, ales, bonMode) {
+  if (bonMode === BON_COMUN_NOU) return { ok: true, omis: true, campuri: {} }
+  const v = valoriTronson(santier, ales)
+  return { ok: v.ok, omis: false, campuri: { tronson_id: v.tronson_id, tronson_nu_stiu: v.tronson_nu_stiu } }
+}
+
 /** Eticheta unui tronson în select: „cod — denumire” (sau doar ce există). */
 export function etichetaTronsonQr(t) {
   const cod = (t?.cod || '').trim(), den = (t?.denumire || '').trim()
