@@ -449,21 +449,15 @@ Deno.test("tronson: Rompetrol — garda BD la INSERT (23514 TRONSON_INVALID) = 4
   assertEquals([s.status, s.corp.cod], [500, undefined]);
 });
 
-Deno.test("tronson r3: bon comun NOU creat, apoi garda BD refuză tronsonul = alimentarea se scrie FĂRĂ tronson (fără bon orfan, fără alt bon)", async () => {
+Deno.test("tronson r4: bon comun NOU creat, apoi garda BD refuză tronsonul = 409 care spune că bonul EXISTĂ (cu codul); o singură scriere de alimentare", async () => {
   const r = await trimite(rpTr({ tronson_id: 1001, bon_mode: "creeaza_bon", total_litri_bon: 500 }),
-    { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: tronsonul 1001 nu este al proiectului santierului 4" }, insertAlimEroareDoarPrimul: true });
-  assertEquals([r.status, r.corp.success, r.corp.tronson_necompletat], [200, true, true]);
+    { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: tronsonul 1001 nu este al proiectului santierului 4" } });
+  assertEquals([r.status, r.corp.cod], [409, "TRONSON_INVALID"]);
   assertEquals(r.ops.filter(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert").length, 1);
-  const ins = inserturiAlim(r.ops);
-  assertEquals(ins.length, 2);   // prima încercare (refuzată de gardă), a doua fără tronson
-  const a2 = ins[1].date as Record<string, unknown>;
-  assertEquals(["tronson_id" in a2, "tronson_nu_stiu" in a2, a2.bon_comun_id], [false, false, 77]);
-  assertMatch(String(a2.observatii), /tronsonul ales nu mai era valid/);
-  assertMatch(r.corp.message, /salvată fără tronson/);
-  // a doua scriere picată și ea = eroarea de salvare de dinainte (500), nu succes
-  const r2 = await trimite(rpTr({ tronson_id: 1001, bon_mode: "creeaza_bon", total_litri_bon: 500 }),
-    { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: x" } });
-  assertEquals(r2.status, 500);
+  assertEquals(inserturiAlim(r.ops).length, 1);   // fără a doua încercare „fără tronson”
+  assertMatch(r.corp.bon_comun_cod, /^\d{4}$/);
+  assertMatch(r.corp.error, new RegExp(`Bonul comun ${r.corp.bon_comun_cod} a fost creat, dar alimentarea NU`));
+  assert(!/nimic înregistrat/.test(r.corp.error), r.corp.error);
   // „leagă de bon” (bon existent): refuzul final rămâne „nimic înregistrat” (trimiterea nu a creat nimic)
   const l = await trimite(rpTr({ tronson_id: 1001, bon_mode: "leaga_bon", bon_comun_id: 77 }),
     { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: x" } });

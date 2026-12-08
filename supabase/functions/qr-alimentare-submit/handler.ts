@@ -492,22 +492,18 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     insertData.qr_status = "review_birou";
   }
 
-  let { data: alim, error: alimErr } = await supabase
+  const { data: alim, error: alimErr } = await supabase
     .from("logistica_alimentari").insert(insertData).select("id").single();
-  // r3 (Jakarinos r2 P1): bonul comun NOU e deja scris; dacă garda BD refuză DOAR tronsonul (șters / mutat între verificare și scriere),
-  // alimentarea se scrie FĂRĂ tronson — „necompletat” în rapoarte (L18), biroul îl completează — ca trimiterea să nu lase un bon fără
-  // alimentarea lui (fără scriere pe jumătate, fără retrimitere care ar crea alt bon). Orice altă eroare: ca înainte.
-  let tronsonPierdut = false;
-  if (alimErr && alimErr.code === "23514" && /^TRONSON_INVALID/.test(String(alimErr.message ?? "")) && codBonNou && cuTronson) {
-    delete insertData.tronson_id; delete insertData.tronson_nu_stiu;
-    insertData.observatii = `${insertData.observatii} | tronsonul ales nu mai era valid: scris fara tronson`;
-    ({ data: alim, error: alimErr } = await supabase.from("logistica_alimentari").insert(insertData).select("id").single());
-    tronsonPierdut = !alimErr && !!alim;
-  }
   // garda din BD (tronsonul șters / mutat între verificare și scriere): 23514 TRONSON_INVALID = refuz sigur, rândul nu s-a scris
-  if (alimErr && !codBonNou && alimErr.code === "23514" && /^TRONSON_INVALID/.test(String(alimErr.message ?? ""))) {
+  if (alimErr && alimErr.code === "23514" && /^TRONSON_INVALID/.test(String(alimErr.message ?? ""))) {
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `tronson refuzat de BD${codBonNou ? ` (bon comun ${codBonNou} creat)` : ""}` });
-    // fără bon nou în această trimitere (individual / leagă de bon): nimic scris, refuz sigur (cu bon nou, ramura de mai sus a scris fără tronson)
+    // r4 (Jakarinos r3): fără „salvare fără tronson” (rândul n-ar fi apărut în raport). Bon comun creat în această trimitere = el EXISTĂ: mesajul
+    // o spune, cu codul, ca retrimiterea să se lege de el („Leagă de bon”), nu să creeze încă unul. Atomicitatea bon + alimentare (RPC nou cu
+    // cheie de intenție) = decizia owner-ului, PR separat. Fără bon nou: nimic scris, refuz sigur.
+    if (codBonNou) {
+      return json({ error: `Bonul comun ${codBonNou} a fost creat, dar alimentarea NU (tronsonul ales nu mai e în lista șantierului). Reîncarcă pagina, alege tronsonul și trimite cu «Leagă de bon» și codul ${codBonNou} — nu crea alt bon.`,
+        cod: "TRONSON_INVALID", bon_comun_cod: codBonNou }, 409);
+    }
     return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
   }
   if (alimErr || !alim) {
@@ -541,9 +537,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     status: insertData.qr_status,
     bon_comun_cod: codBonNou || null,
     bon_mode: mode,
-    tronson_necompletat: tronsonPierdut || undefined,
     message: mode === "creeaza_bon"
-      ? `✅ Bon comun creat! COD: ${codBonNou}. Alimentare ${cantitate}L înregistrată.${bonRamasMsg}${tronsonPierdut ? " ⚠️ Tronsonul ales nu mai era în lista șantierului: alimentarea e salvată fără tronson (biroul îl completează)." : ""}`
+      ? `✅ Bon comun creat! COD: ${codBonNou}. Alimentare ${cantitate}L înregistrată.${bonRamasMsg}`
       : mode === "leaga_bon"
         ? `✅ Alimentare ${cantitate}L adăugată la bon comun.${bonRamasMsg}`
         : qr_sursa === "rompetrol"
