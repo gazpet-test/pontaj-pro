@@ -1,28 +1,66 @@
-# Teste pentru colector (fara WhatsApp, fara BD): clasificarea randurilor (numitorul complet; sistem doar recunoscut pozitiv; id + ora fara continut =
-# nerecunoscut), textul fidel (regula comuna), identitatea (JID-ul conversatiei fixat, randurile altei conversatii), imbinarea COMPLETA a instantaneelor
-# (nimic dupa ancora nu se pierde; conflicte; discontinuitate), reperul pastrat pe citiri necurate (si pe doua treceri), recitirea adaugata, progresul
-# verificat, codul de iesire (0 / 4 / 1 / 3), cititorul real pe o pagina falsa (captura atomica, limita derularii, inceputul confirmat), lacatul obligatoriu.
-# Extractorul JS din browser: scripts/wa/test_wa_extrage_rand.mjs (jsdom).
+# Teste pentru colector (fara WhatsApp, fara BD): clasificarea randurilor pe forma DOM-ului real din 08.12.2026 (data-id = doar id-ul hex; schelete
+# virtualizate; mesaje de sistem cu id; directia din semnale; ora dedusa pentru documente), identitatea (antetul verificat la FIECARE instantaneu, numarul
+# verificat la deschidere, eticheta expeditorului), imbinarea COMPLETA a instantaneelor, reperul pastrat pe citiri necurate, recitirea adaugata, progresul
+# verificat, codul de iesire (0 / 4 / 1 / 3), cititorul real pe o pagina falsa (captura atomica, „Detalii contact”, derularea, limita, inceputul confirmat),
+# lacatul obligatoriu. Fixture-urile sunt SINTETICE (forma reala, continut inventat). Extractorul JS din browser: scripts/wa/test_wa_extrage_rand.mjs (jsdom).
 #   python -m unittest discover -s scripts/wa -p "test_*.py"
-import json, os, sys, tempfile, unittest
+import datetime, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wa_jurnal as J
 import wa_colector as C
 
 NUMAR = "40710000001"
-CRIPTARE = "Mesajele și apelurile sunt criptate integral."
+T = "Contact Unu"
+EU = "Asistent Firma"
+# forma reala a anuntului: „ş” / „ţ” CU SEDILA (U+015F / U+0163), nu cu virgula
+CRIPTARE = "Mesajele " + chr(0x15F) + "i apelurile sunt criptate integral. Doar participan" + chr(0x163) + "ii la aceast" + chr(0x103) + " conversa" + chr(0x163) + "ie le pot citi"
+CRIPTARE_VIRGULA = "Mesajele " + chr(0x219) + "i apelurile sunt criptate integral."
+UTC = datetime.timezone.utc
+ACUM = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=UTC)          # 16:00 ora Romaniei
 
 
-def rand(k, **extra):
-    return dict({"id": f"false_{NUMAR}@c.us_{k:04d}", "pre": f"[10:{k % 60:02d}, 06.12.2026] Contact: ", "out": False, "parti": [f"mesaj {k}"], "doc": ""}, **extra)
+def cheie(k):
+    return f"3EB0{k:018X}"                                             # forma reala: hex majuscule, 22 de caractere
+
+
+def rand(k, out=False, **extra):
+    """Un mesaj INCARCAT, cu toate semnalele concordante (forma reala, continut inventat)."""
+    base = {"id": cheie(k), "idTest": cheie(k), "incarcat": True, "sistem": False, "pre": f"[10:{k % 60:02d}, 06.12.2026] {EU if out else T}: ",
+            "parti": [f"mesaj {k}"], "doc": "", "restrans": False, "eticheta": "Tu:" if out else f"{T}:", "stare": ["Citit"] if out else [], "meta": True,
+            "ora_meta": f"10:{k % 60:02d}", "coada": "", "poz": 300 if out else -300, "brut": ""}
+    return dict(base, **extra)
+
+
+def doc(k, ora, out=False, **extra):
+    """Document fara text: fara data-pre-plain-text, fara eticheta de expeditor (mijlocul unui grup), ora doar din msg-meta."""
+    return rand(k, out, pre="", parti=[], doc=f"Fisa {k}.pdf", eticheta="", ora_meta=ora, **extra)
+
+
+def schelet(k):
+    return {"id": cheie(k), "idTest": cheie(k), "incarcat": False, "sistem": False, "pre": "", "parti": [], "doc": "", "restrans": False, "eticheta": "",
+            "stare": [], "meta": False, "ora_meta": "", "coada": "", "poz": None, "brut": ""}
+
+
+def criptare(k=999):
+    return {"id": f"AC{k:030X}", "idTest": f"AC{k:030X}", "incarcat": True, "sistem": True, "pre": "", "parti": [], "doc": "", "restrans": False,
+            "eticheta": "", "stare": [], "meta": False, "ora_meta": "", "coada": "", "poz": None, "brut": CRIPTARE}
 
 
 def sistem(text):
-    return {"id": "", "pre": "", "out": False, "parti": [], "doc": "", "brut": text}
+    """Rand vechi fara id (ex. separator de data)."""
+    return {"id": "", "pre": "", "parti": [], "doc": "", "brut": text}
+
+
+NUMERE = [chr(0x202A) + "+40 710 000 001" + chr(0x202C)]           # „Detalii contact” deschis: numarul contactului (cu marcaje de directie)
+NUMERE_B = ["+40 710 000 002"]                                       # alt contact cu ACELASI nume salvat
+
+
+def inst(randuri, titlu=T, numere=NUMERE, panou=True):
+    return {"titlu": titlu, "panou": panou, "numere": numere, "randuri": randuri}
 
 
 def ids(lot):
-    return [m["cheie_sursa"][-4:] for m in lot]
+    return [int(m["cheie_sursa"][4:], 16) for m in lot]
 
 
 class FakeBaza:
@@ -52,167 +90,327 @@ class FakeBaza:
 
 
 class FakeCititor:
-    """Citiri pregatite, cate una pe apel mesaje(): lista de randuri (un instantaneu) / {instantanee, incomplet, motiv} / Exception."""
-    def __init__(self, *citiri, esec_deschidere=None):
-        self.citiri = list(citiri); self.esec = esec_deschidere; self.cereri = []; self.deschise = []
+    """Citiri pregatite, cate una pe apel mesaje(): lista de randuri (= un instantaneu cu titlul confirmat) / {instantanee, incomplet, motiv} / Exception."""
+    def __init__(self, *citiri, esec_deschidere=None, titlu=T, numar_verificat=True, numere=NUMERE):
+        self.citiri = list(citiri); self.esec = esec_deschidere; self.cereri = []; self.deschise = []; self.titlu = titlu; self.numar_verificat = numar_verificat
+        self.numere = numere
     def deschide(self, cont, numar, eticheta=None):
         if self.esec: raise self.esec
-        self.deschise.append((cont, numar, eticheta)); return eticheta or numar
+        self.deschise.append((cont, numar, eticheta)); return self.titlu
     def mesaje(self, n):
         self.cereri.append(n)
         r = self.citiri.pop(0) if self.citiri else []
         if isinstance(r, Exception): raise r
-        return r
+        return inst(r, self.titlu, self.numere) if isinstance(r, list) else r
 
 
-LISTA = [{"contact_id": 1, "cont": "asistent", "employee_id": 1, "eticheta_wa": "Contact Unu", "numar": NUMAR, "fire_deschise": 1, "reper_cheie": None, "reper_ora": None}]
-CU_REPER = [dict(LISTA[0], reper_cheie=f"false_{NUMAR}@c.us_0003", reper_ora="2026-12-06T08:03:00Z")]
+LISTA = [{"contact_id": 1, "cont": "asistent", "employee_id": 1, "eticheta_wa": T, "numar": NUMAR, "fire_deschise": 1, "reper_cheie": None, "reper_ora": None}]
+CU_REPER = [dict(LISTA[0], reper_cheie=cheie(3), reper_ora="2026-12-06T08:03:00Z")]
 TACUT = lambda s: None
+
+
+def plan(instantanee, reper=None, titlu=T):
+    return C.planifica([inst(s) if isinstance(s, list) else s for s in instantanee], reper, titlu, ACUM, NUMAR)
+
+
+def cls(r, titlu=T):
+    return C.clasifica_rand(r, titlu)
 
 
 class Clasificare(unittest.TestCase):
     def test_categorii(self):
-        cat, m, s, jid = C.clasifica_rand(rand(5, out=True), NUMAR)
-        self.assertEqual((cat, s["trunchiat"], s["compus"], jid), ("persistabile", False, False, f"{NUMAR}@c.us")); self.assertRegex(s["amprenta"], r"^[0-9a-f]{64}$")
-        self.assertEqual(m, {"cheie_sursa": f"false_{NUMAR}@c.us_0005", "directie": "trimis", "ora_mesaj": "2026-12-06T08:05:00Z", "tip": "text", "text": "mesaj 5"})
-        m = C.clasifica_rand(rand(6, doc="Fisa.pdf", parti=[]), NUMAR)[1]
+        cat, m, s, k = cls(rand(5, out=True))
+        self.assertEqual((cat, s["trunchiat"], s["compus"], k), ("persistabile", False, False, cheie(5))); self.assertRegex(s["amprenta"], r"^[0-9a-f]{64}$")
+        self.assertEqual(m, {"cheie_sursa": cheie(5), "directie": "trimis", "ora_mesaj": "2026-12-06T08:05:00Z", "tip": "text", "text": "mesaj 5"})
+        self.assertEqual(cls(rand(5))[1]["directie"], "primit")
+        m = cls(rand(6, doc="Fisa.pdf", parti=[]))[1]
         self.assertEqual((m["tip"], m["atasament_ref"]), ("document", "Fisa.pdf"))
-        self.assertEqual(C.clasifica_rand(rand(6, img=True, parti=[]), NUMAR)[1]["tip"], "poza")
-        self.assertEqual(C.clasifica_rand(rand(7, id=""), NUMAR)[0], "cheie_invalida")
-        self.assertEqual(C.clasifica_rand(rand(7, id="abcdefgh"), NUMAR)[0], "cheie_invalida")                 # id fara conversatie citibila
-        self.assertEqual(C.clasifica_rand(rand(7, id="trimitere:b0000000-0000-4000-8000-000000000001"), NUMAR)[0], "cheie_invalida")
-        self.assertEqual(C.clasifica_rand(rand(7, pre=""), NUMAR)[0], "fara_ora")
-        self.assertEqual(C.clasifica_rand(rand(7, pre="[03:30, 29.03.2026] X: "), NUMAR)[0], "fara_ora")
-        self.assertEqual(C.clasifica_rand({"eroare": "EVALUARE: Error"}, NUMAR)[0], "eroare_dom")
-        self.assertEqual(C.clasifica_rand(None, NUMAR)[0], "eroare_dom")
+        self.assertEqual(cls(rand(6, img=True, parti=[]))[1]["tip"], "poza")
+        self.assertEqual(cls({"eroare": "EVALUARE: Error"})[0], "eroare_dom")
+        self.assertEqual(cls(None)[0], "eroare_dom")
 
-    def test_mesaj_fara_continut_extras_e_nerecunoscut(self):
-        # id + ora valide, dar niciun text / media extras (selector rupt, mesaj neincarcat): NU e persistabil complet (r3 P1-2)
-        self.assertEqual(C.clasifica_rand(rand(8, parti=[]), NUMAR)[0], "nerecunoscut")
-        self.assertEqual(C.clasifica_rand(rand(8, parti=[], brut="Acest mesaj a fost sters"), NUMAR)[0], "nerecunoscut")
+    def test_cheia_doar_forma_reala(self):
+        # id-ul de azi = hex majuscule 16..64; forma veche cu JID (doua forme pentru acelasi mesaj = doua chei), minuscule, prefixul rezervat = cheie_invalida
+        self.assertEqual(cls(rand(7, id="AC" + "0" * 26 + "7E57", idTest="AC" + "0" * 26 + "7E57"))[0], "persistabile")   # forma de telefon (32), sintetica
+        for gresit in ("", f"false_{NUMAR}@c.us_{cheie(7)}", f"true_123456789012345@lid_{cheie(7)}", cheie(7).lower(), "ABCDEF", "3EB0-" + "A" * 20,
+                       "trimitere:b0000000-0000-4000-8000-000000000001", "G" * 22, "A" * 65):
+            self.assertEqual(cls(rand(7, id=gresit, idTest=gresit))[0], "cheie_invalida", gresit)   # chiar cu conv-msg-<acelasi id>: forma refuzata
+        self.assertEqual(cls(rand(7, idTest=cheie(8)))[0], "cheie_invalida")                     # data-testid conv-msg-<alt id>
+        for lipsa in (None, "", "msg-" + cheie(7)):                                               # jak r1 P2: conv-msg-<id> absent / alt prefix = refuz
+            self.assertEqual(cls(rand(7, idTest=lipsa))[0], "cheie_invalida", lipsa)
+        r = rand(7); del r["idTest"]
+        self.assertEqual(cls(r)[0], "cheie_invalida")
 
-    def test_randuri_de_sistem_doar_recunoscute_pozitiv(self):
-        for t in ("AZI", "Ieri", "Today", "Marți", "06.12.2026", "6/12/26", "6 decembrie 2026", "12 December", "3 mesaje necitite", "1 UNREAD MESSAGE", CRIPTARE + " Nimeni altcineva."):
-            self.assertEqual(C.clasifica_rand(sistem(t), NUMAR)[0], "nemesaj", t)
+    def test_ora(self):
+        self.assertEqual(cls(rand(7, pre="[03:30, 29.03.2026] X: "))[0], "fara_ora")              # ora inexistenta (saltul de primavara)
+        self.assertEqual(cls(rand(7, pre="ceva"))[0], "fara_ora")
+        self.assertEqual(cls(doc(7, ""))[0], "fara_ora")
+        self.assertEqual(cls(doc(7, "25:00"))[0], "fara_ora")
+        cat, m, s, _ = cls(doc(7, "10:07"))
+        self.assertEqual((cat, s["ora_meta"], s["moment"], "ora_mesaj" in m), ("ora_de_dedus", (10, 7), None, False))
+
+    def test_schelet_si_sistem_cu_id(self):
+        self.assertEqual(cls(schelet(3))[:2], ("neincarcat", None)); self.assertEqual(cls(schelet(3))[3], cheie(3))
+        r = rand(3); del r["incarcat"]
+        self.assertEqual(cls(r)[0], "neincarcat")                                                 # forma necunoscuta = fail-closed, nu „persistabil”
+        self.assertEqual(cls(criptare())[:2], ("nemesaj", None)); self.assertIsNotNone(cls(criptare())[3])
+        self.assertEqual(cls(dict(criptare(), brut="Ion si-a schimbat numarul"))[0], "nerecunoscut")
+
+    def test_restrans_si_fara_continut(self):
+        self.assertEqual(cls(rand(8, restrans=True))[0], "restrans")                              # „Citeste mai mult”: textul din DOM e incomplet, NU se persista
+        self.assertEqual(cls(rand(8, parti=[]))[0], "nerecunoscut")
+        self.assertEqual(cls(rand(8, parti=[], brut="Acest mesaj a fost sters"))[0], "nerecunoscut")
+
+    def test_randuri_de_sistem_fara_id_doar_recunoscute_pozitiv(self):
+        for t in ("AZI", "Ieri", "Today", "Marți", "06.12.2026", "6/12/26", "6 decembrie 2026", "12 December", "3 mesaje necitite", "1 UNREAD MESSAGE", CRIPTARE, CRIPTARE_VIRGULA,
+                  "Mar" + chr(0x163) + "i"):
+            self.assertEqual(cls(sistem(t))[0], "nemesaj", t)
         for t in ("Salut", "", None, "AZI la 10", "Ion a schimbat numarul", "06.12.2026 ora 10"):
-            self.assertEqual(C.clasifica_rand(sistem(t), NUMAR)[0], "nerecunoscut", t)
+            self.assertEqual(cls(sistem(t))[0], "nerecunoscut", t)
 
     def test_text_fidel_regula_comuna(self):
         em, nbsp = chr(0x2003), chr(0xA0)
-        for parti, asteptat in ((["  x" + em], "  x" + em), (["linia 1\nlinia 2\n"], "linia 1\nlinia 2"), (["a\r\nb  \t"], "a\nb"), ([" " + nbsp + "y" + nbsp], " " + nbsp + "y" + nbsp)):
-            m, s = C.clasifica_rand(rand(9, parti=parti), NUMAR)[1:3]
+        for parti, asteptat in ((["  x" + em], "  x" + em), (["linia 1\nlinia 2\n"], "linia 1\nlinia 2"), (["a\r\nb  \t"], "a\nb"), ([" " + nbsp + "y" + nbsp], " " + nbsp + "y" + nbsp),
+                                (["Titlu\n* unu\n* doi\n"], "Titlu\n* unu\n* doi")):
+            m, s = cls(rand(9, parti=parti))[1:3]
             self.assertEqual((m["text"], s["compus"]), (asteptat, False), parti)
-        m, s = C.clasifica_rand(rand(9, parti=["citat", "raspuns"]), NUMAR)[1:3]
+        m, s = cls(rand(9, parti=["citat", "raspuns"]))[1:3]
         self.assertEqual((m["text"], s["compus"]), ("citat\nraspuns", True))
 
     def test_trunchiere_semnalata(self):
-        cat, m, s, _ = C.clasifica_rand(rand(8, parti=["x" * 30000]), NUMAR)
+        cat, m, s, _ = cls(rand(8, parti=["x" * 30000]))
         self.assertEqual((cat, s["trunchiat"], len(m["text"])), ("persistabile", True, 20000))
-        cat, m, s, _ = C.clasifica_rand(rand(8, doc="d" * 400, parti=[]), NUMAR)
+        cat, m, s, _ = cls(rand(8, doc="d" * 400, parti=[]))
         self.assertEqual((s["trunchiat"], len(m["atasament_ref"])), (True, 300))
 
-    def test_identitate_jid(self):
-        self.assertEqual(C.jid_din_cheie(f"false_{NUMAR}@c.us_ABCD"), f"{NUMAR}@c.us")
-        self.assertEqual(C.jid_din_cheie("true_123456789012345@lid_3EB0AB"), "123456789012345@lid")
-        self.assertIsNone(C.jid_din_cheie("ceva_fara_jid"))
-        self.assertEqual(C.clasifica_rand(rand(5, id="false_40710000002@c.us_0005"), NUMAR)[0], "straina")         # alt numar
-        self.assertEqual(C.clasifica_rand(rand(5, id="false_111111111@lid_0005"), NUMAR, "222222222@lid")[0], "straina")   # alt @lid decat cel fixat
-        self.assertEqual(C.clasifica_rand(rand(5, id="false_111111111@lid_0005"), NUMAR, "111111111@lid")[0], "persistabile")
+    def test_identitate_expeditor(self):
+        self.assertEqual(cls(rand(5, eticheta="Altcineva:"))[0], "straina")                       # alt expeditor intr-o conversatie 1:1
+        self.assertEqual(cls(rand(5), None)[0], "straina")                                        # conversatia neconfirmata
+        self.assertEqual(cls(rand(5, eticheta=""), None)[0], "straina")
+        self.assertEqual(cls(rand(5, eticheta=chr(0x202A) + T + ":" + chr(0x202C)))[0], "persistabile")
+        self.assertEqual(cls(rand(5, eticheta=""))[0], "persistabile")                            # mijlocul grupului: fara eticheta
+
+
+class Directie(unittest.TestCase):
+    """Tabelul asteptat vine din forma reala sondata (08.12.2026), nu din cod: trimis = bife „Citit” + bula la dreapta (+ „Tu:” / coada la primul din grup);
+    primit = msg-meta fara stare + bula la stanga (+ „<titlu>:” / expeditorul = titlul)."""
+
+    def test_semnalele_reale(self):
+        self.assertEqual(C.directie_rand(rand(1, out=True), T), "trimis")
+        self.assertEqual(C.directie_rand(rand(1), T), "primit")
+        self.assertEqual(C.directie_rand(doc(2, "10:02", out=True), T), "trimis")                 # document trimis: doar bifele + pozitia
+        self.assertEqual(C.directie_rand(doc(2, "10:02"), T), "primit")                           # document primit: msg-meta fara stare + pozitia
+        self.assertEqual(C.directie_rand(rand(1, out=True, coada="out", stare=["Livrat"]), T), "trimis")
+        self.assertEqual(C.directie_rand(rand(1, coada="in"), T), "primit")
+        self.assertEqual(C.semnale_directie(rand(1, out=True, coada="out"), T), (["eticheta", "expeditor", "stare", "coada", "pozitie"], []))
+        self.assertEqual(C.semnale_directie(rand(1, coada="in"), T), ([], ["eticheta", "expeditor", "fara_stare", "coada", "pozitie"]))
+
+    def test_semnale_contrare_sau_insuficiente_refuza(self):
+        for r in (rand(1, out=True, coada="in"), rand(1, stare=["Citit"]), rand(1, poz=300), rand(1, out=True, poz=-300), rand(1, eticheta="Tu:"),
+                  rand(1, out=True, pre=f"[10:01, 06.12.2026] {T}: "), rand(1, coada="inout"),
+                  doc(1, "10:01", poz=None),                                                      # un singur semnal (fara_stare)
+                  doc(1, "10:01", out=True, poz=None),                                            # un singur semnal (stare)
+                  doc(1, "10:01", stare=["Cu stea"], poz=-300)):                                  # eticheta de stare necunoscuta: nu e semnal -> unul singur
+            self.assertIsNone(C.directie_rand(r, T), r); self.assertEqual(cls(r)[0], "directie_incerta")
+        self.assertEqual(C.directie_rand(rand(1, poz=-10), T), "primit")                          # pozitia sub prag nu conteaza, restul ajunge
+        self.assertEqual(C.directie_rand(rand(1, stare=["Cu stea"]), T), "primit")                # eticheta de stare necunoscuta nu e semnal (nici contrar)
+        self.assertEqual(C.semnale_directie(rand(1, poz=True), T)[1], ["eticheta", "expeditor", "fara_stare"])   # bool nu e pozitie
 
 
 class Imbinare(unittest.TestCase):
     def test_imbinarea_completa_a_cheilor(self):
-        self.assertEqual(C.imbina_chei(["A", "B"], ["A", "B", "C"]), (["A", "B", "C"], 1, True))           # dupa ancora: nu se pierde (r3 P1-1)
-        self.assertEqual(C.imbina_chei(["B", "C"], ["A", "B", "C"]), (["A", "B", "C"], 1, True))           # inainte de ancora
-        self.assertEqual(C.imbina_chei(["A", "C"], ["A", "B", "C"]), (["A", "B", "C"], 1, True))           # intre ancore
+        self.assertEqual(C.imbina_chei(["A", "B"], ["A", "B", "C"]), (["A", "B", "C"], 1, True))
+        self.assertEqual(C.imbina_chei(["B", "C"], ["A", "B", "C"]), (["A", "B", "C"], 1, True))
+        self.assertEqual(C.imbina_chei(["A", "C"], ["A", "B", "C"]), (["A", "B", "C"], 1, True))
         self.assertEqual(C.imbina_chei(["C", "D"], ["A", "B", "C", "D", "E"]), (["A", "B", "C", "D", "E"], 3, True))
         self.assertEqual(C.imbina_chei(["A", "B"], ["X", "Y"]), (["A", "B"], 0, False))
         self.assertEqual(C.imbina_chei([], ["A", None, "B", "A"]), (["A", "B"], 2, True))
 
     def test_fereastra_care_aluneca(self):
         toate = [rand(k) for k in range(1, 101)]
-        inst = [toate[60:100], toate[40:80], toate[20:60], toate[0:40]]                     # 40 de randuri randate mereu, identitati diferite
-        p = C.planifica(inst, None, NUMAR)
-        self.assertEqual(ids(p["lot"]), [f"{k:04d}" for k in range(1, 101)]); self.assertTrue(p["curat"]); self.assertEqual(p["citite"], 160)
+        p = plan([toate[60:100], toate[40:80], toate[20:60], toate[0:40]])
+        self.assertEqual(ids(p["lot"]), list(range(1, 101))); self.assertTrue(p["curat"]); self.assertEqual(p["citite"], 160)
+
+    def test_scheletele_se_rezolva_din_alt_instantaneu(self):
+        # DOM-ul real: in afara ecranului randurile sunt schelete (id fara continut); continutul vine din instantaneul in care sunt randate
+        s1 = [schelet(1), schelet(2), rand(3), rand(4), rand(5)]
+        s2 = [rand(1), rand(2), rand(3), schelet(4), schelet(5)]
+        p = plan([s1, s2])
+        self.assertEqual(ids(p["lot"]), [1, 2, 3, 4, 5]); self.assertTrue(p["curat"]); self.assertEqual((p["numar"]["neincarcat"], p["numar"]["nerezolvate"]), (4, 0))
+
+    def test_schelet_nerezolvat_vs_marginea(self):
+        p = plan([[schelet(1), schelet(2), rand(3), rand(4)]])                                    # scheletele dinaintea primei chei incarcate = marginea ferestrei
+        self.assertEqual((ids(p["lot"]), p["numar"]["margine"], p["numar"]["nerezolvate"], p["curat"]), ([3, 4], 2, 0, True))
+        p = plan([[rand(1), schelet(2), rand(3)]])                                                # in mijloc: lipsa
+        self.assertEqual((ids(p["lot"]), p["numar"]["nerezolvate"], p["curat"]), ([1, 3], 1, False))
+        p = plan([[rand(1), rand(2), schelet(3)]])                                                # la capat (cel mai nou): lipsa
+        self.assertEqual((p["numar"]["nerezolvate"], p["curat"], p["reper_nou"]["cheie_sursa"]), (1, False, cheie(2)))
+        self.assertEqual(C.lipsa_din(p["numar"]), 1)
+
+    def test_antetul_verificat_la_fiecare_instantaneu(self):
+        # mutant „antet schimbat intre instantanee” / „id fara antet verificat”: randurile unui instantaneu fara titlul confirmat nu intra nicaieri
+        # + jak r1 P1: ACELASI titlu, dar alt numar in „Detalii contact” (contact omonim) / panoul inchis / fara numere
+        for al_doilea in (inst([rand(2), rand(3)], "Alt Contact"), inst([rand(2), rand(3)], None), [rand(2), rand(3)], inst([rand(2), rand(3)], numere=NUMERE_B),
+                          inst([rand(2), rand(3)], panou=False), inst([rand(2), rand(3)], numere=[]), inst([rand(2), rand(3)], numere=NUMERE + NUMERE_B)):
+            p = C.planifica([inst([rand(1), rand(2)]), al_doilea], None, T, ACUM, NUMAR)
+            self.assertEqual((p["numar"]["antet_nepotrivit"], p["numar"]["straina"]), (1, 2), al_doilea); self.assertFalse(p["curat"]); self.assertEqual(ids(p["lot"]), [1, 2])
+        p = C.planifica([inst([rand(1)], chr(0x202A) + T + chr(0x202C))], None, T, ACUM, NUMAR)   # marcajele de directie nu schimba identitatea
+        self.assertTrue(p["curat"])
+        nr_t = "+40 710 000 001"                                                                  # jak r2 P1: titlul numeric NU e dovada numarului
+        r1 = rand(1, eticheta=nr_t + ":", pre=f"[10:01, 06.12.2026] {nr_t}: ")
+        p = C.planifica([inst([r1], nr_t, numere=[], panou=False)], None, nr_t, ACUM, NUMAR)
+        self.assertEqual((p["numar"]["antet_nepotrivit"], p["lot"]), (1, []))
+        p = C.planifica([inst([r1], nr_t, numere=NUMERE_B)], None, nr_t, ACUM, NUMAR)          # contactul B numit „+40 710 000 001”, panoul arata B
+        self.assertEqual((p["numar"]["antet_nepotrivit"], p["lot"]), (1, []))
+        p = C.planifica([inst([r1], nr_t)], None, nr_t, ACUM, NUMAR)                            # panoul arata numarul cerut: ok
+        self.assertTrue(p["curat"])
+        p = C.planifica([inst([rand(1)], numere=[], panou=False)], None, T, ACUM, NUMAR)          # numele singur nu e identitate
+        self.assertEqual((p["numar"]["antet_nepotrivit"], p["lot"]), (1, []))
+        for titlu, numar in ((None, NUMAR), (T, None), (T, "abc")):                               # fara titlu confirmat / fara numar: nimic nu se leaga
+            p = C.planifica([inst([rand(1)])], None, titlu, ACUM, numar)
+            self.assertEqual((p["numar"]["straina"], p["lot"]), (1, []))
+        p = C.planifica([inst([rand(1)]), inst([], "Alt Contact")], None, T, ACUM, NUMAR)         # jak r1 P2: instantaneu gol cu alt antet = tot nepotrivit
+        self.assertEqual((p["numar"]["antet_nepotrivit"], p["numar"]["straina"]), (1, 0))
 
     def test_randurile_problematice_dupa_ancora_sunt_numarate(self):
         a = [rand(1), rand(2)]
-        for extra, cat in (({"eroare": "EVALUARE: x"}, "eroare_dom"), (rand(3, id="false_40799999999@c.us_0003"), "straina"), (sistem("??"), "nerecunoscut")):
-            p = C.planifica([a, [rand(1), rand(2), extra]], None, NUMAR)
+        for extra, cat in (({"eroare": "EVALUARE: x"}, "eroare_dom"), (rand(3, eticheta="Altcineva:"), "straina"), (sistem("??"), "nerecunoscut"),
+                           (rand(3, restrans=True), "restrans"), (rand(3, coada="in", out=True), "directie_incerta")):
+            p = plan([a, [rand(1), rand(2), extra]])
             self.assertEqual(p["numar"][cat], 1, cat); self.assertFalse(p["complet"]); self.assertFalse(p["curat"])
-        p = C.planifica([a, [rand(1), rand(2), rand(3)]], None, NUMAR)
-        self.assertEqual(ids(p["lot"]), ["0001", "0002", "0003"])                              # mesajul nou de dupa ancora intra in lot
+        p = plan([a, [rand(1), rand(2), rand(3)]])
+        self.assertEqual(ids(p["lot"]), [1, 2, 3])
 
     def test_semnalele_cumulate_si_amprenta_inainte_de_trunchiere(self):
-        # r4 P1-2: aceeasi cheie, continut integral diferit dar identic dupa trunchiere = conflict; textul compus intr-un singur instantaneu ramane semnalat
-        p = C.planifica([[rand(1, parti=["x" * 20000])], [rand(1, parti=["x" * 20000 + "Y"])]], None, NUMAR)
+        p = plan([[rand(1, parti=["x" * 20000])], [rand(1, parti=["x" * 20000 + "Y"])]])
         self.assertEqual(p["numar"]["conflicte"], 1); self.assertFalse(p["complet"])
-        p = C.planifica([[rand(1, parti=["a\nb"])], [rand(1, parti=["a", "b"])]], None, NUMAR)
+        p = plan([[rand(1, parti=["a\nb"])], [rand(1, parti=["a", "b"])]])
         self.assertEqual((p["numar"]["conflicte"], p["numar"]["compuse"]), (0, 1)); self.assertFalse(p["complet"])
-        p = C.planifica([[rand(1, parti=["y" * 20001])], [rand(1, parti=["y" * 20001])]], None, NUMAR)
+        p = plan([[rand(1, parti=["y" * 20001])], [rand(1, parti=["y" * 20001])]])
         self.assertEqual((p["numar"]["conflicte"], p["numar"]["trunchiate"]), (0, 1))
+        p = plan([[rand(1)], [rand(1, out=True, pre=rand(1)["pre"], eticheta="", coada="")]])        # a doua aparitie are semnale contrare: directie_incerta
+        self.assertEqual(p["numar"]["directie_incerta"], 1); self.assertFalse(p["curat"])
+        p = plan([[rand(1)], [rand(1, out=True, pre=f"[10:01, 06.12.2026] {EU}: ")]])                # aceeasi cheie, citita o data primit, o data trimis = conflict
+        self.assertEqual(p["numar"]["conflicte"], 1)
 
     def test_conflict_si_discontinuitate(self):
-        p = C.planifica([[rand(1), rand(2)], [rand(1), rand(2, parti=["alt text"])]], None, NUMAR)
+        p = plan([[rand(1), rand(2)], [rand(1), rand(2, parti=["alt text"])]])
         self.assertEqual(p["numar"]["conflicte"], 1); self.assertFalse(p["curat"])
-        p = C.planifica([[rand(5), rand(6)], [rand(1), rand(2)]], None, NUMAR)
+        p = plan([[rand(5), rand(6)], [rand(1), rand(2)]])
         self.assertEqual(p["numar"]["discontinuu"], 1); self.assertFalse(p["curat"])
 
-    def test_jid_fixat_de_primul_instantaneu(self):
-        a = [rand(1, id="false_111111111@lid_0001"), rand(2, id="false_111111111@lid_0002")]
-        b = [rand(1, id="false_111111111@lid_0001"), rand(3, id="false_222222222@lid_0003")]   # rand al altei conversatii @lid in al doilea instantaneu
-        p = C.planifica([a, b], None, NUMAR)
-        self.assertEqual(p["jid"], "111111111@lid"); self.assertEqual(p["numar"]["straina"], 1)
-
     def test_numitor_complet(self):
-        randuri = [rand(1), sistem("AZI"), sistem("??"), rand(2, id=""), {"eroare": "EVALUARE: x"}, rand(3), rand(4, pre=""), rand(5, parti=["y" * 20001]), rand(6, parti=["a", "b"]), rand(7, parti=[])]
-        p = C.planifica(randuri, None, NUMAR)
+        randuri = [criptare(), rand(1), sistem("AZI"), sistem("??"), rand(2, id="", idTest=None), {"eroare": "EVALUARE: x"}, rand(3), rand(4, pre="", ora_meta=""),
+                   rand(5, parti=["y" * 20001]), rand(6, parti=["a", "b"]), rand(7, parti=[]), schelet(8), rand(9, restrans=True), rand(10, poz=300),
+                   doc(11, "10:11"), rand(12)]
+        p = plan([randuri])
         n = p["numar"]
-        self.assertEqual({k: n[k] for k in C.CATEGORII}, {"persistabile": 4, "nemesaj": 1, "nerecunoscut": 2, "fara_ora": 1, "cheie_invalida": 1, "straina": 0, "eroare_dom": 1})
-        self.assertEqual(sum(n[c] for c in C.CATEGORII), len(randuri)); self.assertEqual((n["trunchiate"], n["compuse"]), (1, 1))
-        self.assertFalse(C.planifica([], None, NUMAR)["complet"]); self.assertFalse(C.planifica([], None, NUMAR)["confirmat_gol"])
-        self.assertTrue(C.planifica([sistem(CRIPTARE)], None, NUMAR)["confirmat_gol"])
+        self.assertEqual({k: n[k] for k in C.CATEGORII}, {"persistabile": 5, "ora_de_dedus": 1, "nemesaj": 2, "neincarcat": 1, "nerecunoscut": 2, "fara_ora": 1,
+                                                          "cheie_invalida": 1, "straina": 0, "directie_incerta": 1, "restrans": 1, "eroare_dom": 1})
+        self.assertEqual(sum(n[c] for c in C.CATEGORII), len(randuri)); self.assertEqual((n["trunchiate"], n["compuse"], n["nerezolvate"], n["ore_deduse"]), (1, 1, 1, 1))
+        self.assertFalse(plan([])["complet"]); self.assertFalse(plan([])["confirmat_gol"])
+        self.assertTrue(plan([[criptare()]])["confirmat_gol"])
+
+
+class OreDeduse(unittest.TestCase):
+    def ora(self, randuri, k, acum=ACUM):
+        p = C.planifica([inst(randuri)], None, T, acum, NUMAR)
+        return next((m.get("ora_mesaj") for m in p["lot"] if m["cheie_sursa"] == cheie(k)), None), p
+
+    def test_intre_doua_mesaje_datate_din_aceeasi_zi(self):
+        o, p = self.ora([rand(1), doc(2, "10:05"), doc(3, "10:06", out=True), rand(7)], 2)
+        self.assertEqual(o, "2026-12-06T08:05:00Z"); self.assertTrue(p["curat"]); self.assertEqual(p["numar"]["ore_deduse"], 2)
+        self.assertEqual(ids(p["lot"]), [1, 2, 3, 7])
+        o, p = self.ora([rand(1), doc(2, "10:01"), rand(61)], 2)                                   # egal cu ambele margini (10:01 .. 10:01): inclus
+        self.assertEqual(o, "2026-12-06T08:01:00Z")
+
+    def test_in_afara_marginilor_sau_zi_neunica_nu_se_deduce(self):
+        o, p = self.ora([rand(1), doc(2, "10:09"), rand(7)], 2)                                    # 10:09 dupa 10:07 in aceeasi zi: imposibil
+        self.assertIsNone(o); self.assertEqual(p["numar"]["ore_nededuse"], 1); self.assertFalse(p["curat"]); self.assertEqual(C.lipsa_din(p["numar"]), 1)
+        a = rand(1, pre=f"[10:01, 06.12.2026] {T}: "); b = rand(7, pre=f"[10:07, 08.12.2026] {T}: ")
+        o, p = self.ora([a, doc(2, "11:00"), b], 2, acum=datetime.datetime(2026, 12, 8, 12, 0, tzinfo=UTC))   # 06.12 si 07.12 posibile
+        self.assertIsNone(o)
+        o, p = self.ora([doc(2, "10:05"), rand(7)], 2)                                             # fara mesaj datat inainte
+        self.assertIsNone(o)
+
+    def test_trecerea_miezului_noptii_si_capatul(self):
+        a = rand(1, pre=f"[23:50, 06.12.2026] {T}: "); b = rand(3, pre=f"[00:20, 07.12.2026] {T}: ")
+        o, _ = self.ora([a, doc(2, "00:05"), b], 2, acum=datetime.datetime(2026, 12, 7, 6, 0, tzinfo=UTC))
+        self.assertEqual(o, "2026-12-06T22:05:00Z")                                                # 07.12 00:05 ora Romaniei
+        o, _ = self.ora([rand(1), doc(2, "10:30")], 2)                                             # la capat: marginea = momentul citirii (16:00)
+        self.assertEqual(o, "2026-12-06T08:30:00Z")
+        o, _ = self.ora([rand(1), doc(2, "16:30")], 2)                                             # dupa momentul citirii: imposibil
+        self.assertIsNone(o)
+        o, _ = self.ora([rand(1), doc(2, "09:00")], 2, acum=datetime.datetime(2026, 12, 7, 10, 0, tzinfo=UTC))
+        self.assertEqual(o, "2026-12-07T07:00:00Z")                                                # dupa 06.12 10:01 si pana la 07.12 12:00: doar 07.12 09:00
+
+    def test_ora_dublata_la_trecerea_la_ora_de_iarna(self):
+        # jak r1 P2: 25.10.2026, ora locala 03:30 exista de doua ori (00:30Z cu +3 si 01:30Z cu +2): ziua unica nu ajunge, momentul trebuie sa fie unic
+        a = rand(1, pre=f"[02:50, 25.10.2026] {T}: "); b = rand(3, pre=f"[04:10, 25.10.2026] {T}: ")
+        o, p = self.ora([a, doc(2, "03:30"), b], 2)
+        self.assertIsNone(o); self.assertEqual(p["numar"]["ore_nededuse"], 1)
+        a = rand(1, pre=f"[03:40, 25.10.2026] {T}: ")                                              # prima aparitie a orei 03:40 = 00:40Z: 03:30 cu +3 e inainte
+        o, _ = self.ora([a, doc(2, "03:30"), b], 2)
+        self.assertEqual(o, "2026-10-25T01:30:00Z")
+        self.assertEqual([J.iso(m) for m in C.momente_locale(datetime.datetime(2026, 10, 25, 3, 30))], ["2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z"])
+        self.assertEqual(C.momente_locale(datetime.datetime(2026, 3, 29, 3, 30)), [])              # ora inexistenta (primavara)
+
+    def test_ora_dedusa_nu_serveste_drept_margine(self):
+        # doar orele din data-pre-plain-text sunt margini: doua documente consecutive se deduc fiecare intre aceleasi mesaje datate
+        o, p = self.ora([rand(1), doc(2, "10:03"), doc(3, "10:02"), rand(7)], 3)
+        self.assertEqual(o, "2026-12-06T08:02:00Z"); self.assertEqual(p["numar"]["ore_deduse"], 2)
 
 
 class Colectare(unittest.TestCase):
     def test_normal_progres_dupa_persistare(self):
         b = FakeBaza(); c = FakeCititor([rand(k) for k in range(1, 6)])
-        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT)
+        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertTrue(r["ok"]); self.assertTrue(r["complet"]); self.assertEqual(r["progres"], "SALVAT"); self.assertTrue(r["reper_mutat"])
         self.assertEqual(b.functii(), ["wa.srv_mesaje_scrie", "wa.srv_colectare_stare"])
         prog = b.progres()[0]
-        self.assertEqual(prog[2], (f"false_{NUMAR}@c.us_0005", "text")); self.assertEqual(prog[3], (True, "bool")); self.assertEqual(prog[4], (False, "bool"))
+        self.assertEqual(prog[2], (cheie(5), "text")); self.assertEqual(prog[3], (True, "bool")); self.assertEqual(prog[4], (False, "bool"))
+
+    def test_numarul_neverificat_refuza_inainte_de_citire(self):
+        # id-urile nu mai contin JID-ul: fara numar verificat la deschidere (titlu numeric / Detalii contact) nimic nu se citeste si nimic nu se scrie
+        for c in (FakeCititor([rand(1)], numar_verificat=False), FakeCititor([rand(1)], titlu=None), FakeCititor([rand(1)], titlu="  ")):
+            b = FakeBaza(); r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
+            self.assertFalse(r["ok"]); self.assertIn("IDENTITATE", r["eroare"]); self.assertEqual(c.cereri, []); self.assertEqual(b.functii(), ["wa.srv_colectare_stare"])
+
+    def test_antet_schimbat_anuleaza_citirea(self):
+        for al_doilea in (inst([rand(2), rand(3)], "Alt Contact"), inst([rand(2), rand(3)], numere=NUMERE_B), inst([], "Alt Contact"), inst([], None)):
+            b = FakeBaza(); c = FakeCititor({"instantanee": [inst([rand(1), rand(2)]), al_doilea], "incomplet": False})
+            r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
+            self.assertFalse(r["ok"]); self.assertIn("IDENTITATE", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
 
     def test_recitirea_se_adauga_la_prima_citire(self):
         b = FakeBaza(); c = FakeCititor([rand(k) for k in range(10, 16)], [rand(k) for k in range(1, 13)])
-        r = C.colecteaza_conversatia(b, c, CU_REPER[0], n=40, log=TACUT)
+        r = C.colecteaza_conversatia(b, c, CU_REPER[0], n=40, log=TACUT, acum=ACUM)
         self.assertEqual(c.cereri, [40, 120]); self.assertFalse(r["gol"]); self.assertTrue(r["complet"])
-        self.assertEqual(ids(b.lot()), [f"{k:04d}" for k in range(1, 16)])
+        self.assertEqual(ids(b.lot()), list(range(1, 16)))
 
     def test_gol_reciteste_si_semnaleaza(self):
         b = FakeBaza(); c = FakeCititor([rand(k) for k in range(10, 16)], [rand(k) for k in range(5, 16)])
-        r = C.colecteaza_conversatia(b, c, CU_REPER[0], n=40, log=TACUT)
+        r = C.colecteaza_conversatia(b, c, CU_REPER[0], n=40, log=TACUT, acum=ACUM)
         self.assertTrue(r["gol"]); self.assertFalse(r["complet"]); self.assertTrue(r["ok"])
         prog = b.progres()[0]
-        self.assertEqual(prog[4], (True, "bool")); self.assertIn("GOL:", prog[5][0]); self.assertEqual(prog[2], (f"false_{NUMAR}@c.us_0015", "text"))
+        self.assertEqual(prog[4], (True, "bool")); self.assertIn("GOL:", prog[5][0]); self.assertEqual(prog[2], (cheie(15), "text"))
 
     def test_recitire_disjuncta_sau_picata_nu_muta_reperul(self):
         for a_doua in ([rand(k) for k in range(1, 5)], RuntimeError("Target closed")):
             b = FakeBaza(); c = FakeCititor([rand(k) for k in range(10, 16)], a_doua)
-            r = C.colecteaza_conversatia(b, c, CU_REPER[0], n=40, log=TACUT)
+            r = C.colecteaza_conversatia(b, c, CU_REPER[0], n=40, log=TACUT, acum=ACUM)
             self.assertFalse(r["gol"]); self.assertFalse(r["complet"]); self.assertFalse(r["reper_mutat"])
-            self.assertTrue(set(f"{k:04d}" for k in range(10, 16)) <= set(ids(b.lot())))
+            self.assertTrue(set(range(10, 16)) <= set(ids(b.lot())))
             prog = b.progres()[0]
             self.assertEqual(prog[2], (None, "text")); self.assertEqual(prog[3], (False, "bool")); self.assertEqual(prog[4], (False, "bool"))
 
     def test_citire_incompleta_semnalata_de_cititor(self):
-        for motiv in ("DERULARE_DISCONTINUA", "LIMITA_DERULARE", "INCEPUT_NECONFIRMAT"):
-            b = FakeBaza(); c = FakeCititor({"instantanee": [[rand(k) for k in range(1, 4)]], "incomplet": True, "motiv": motiv})
-            r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT)
+        for motiv in ("DERULARE_DISCONTINUA", "LIMITA_DERULARE", "INCEPUT_NECONFIRMAT", "DERULARE_IMPOSIBILA"):
+            b = FakeBaza(); c = FakeCititor({"instantanee": [inst([rand(k) for k in range(1, 4)])], "incomplet": True, "motiv": motiv})
+            r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
             self.assertFalse(r["complet"]); self.assertFalse(r["reper_mutat"]); self.assertIn(f"CITIRE_INCOMPLETA ({motiv})", b.progres()[0][5][0])
 
     def test_lipsa_semnalata_durabil_starea_transportata_intre_treceri(self):
-        # BD falsa CU STARE: progresul salvat la trecerea 1 e cel citit de lista alba la trecerea 2 (r4 P1-1: fara reper introdus artificial)
         class BazaCuStare(FakeBaza):
             def __init__(self):
                 super().__init__(); self.stare = {"reper": None, "gol_semnalat": False, "gol_nota": None, "reusita": False}
@@ -222,7 +420,7 @@ class Colectare(unittest.TestCase):
                 if functie == "wa.srv_colectare_stare":
                     self.apeluri.append((functie, argumente))
                     reper, reusita, gol, nota = argumente[2][0], argumente[3][0], argumente[4][0], argumente[5][0]
-                    if reper is not None: self.stare["reper"] = reper                    # coalesce, ca in BD
+                    if reper is not None: self.stare["reper"] = reper
                     if gol: self.stare["gol_semnalat"] = True; self.stare["gol_nota"] = nota
                     if reusita: self.stare["reusita"] = True
                     return {"ok": True}
@@ -233,64 +431,55 @@ class Colectare(unittest.TestCase):
         self.assertFalse(r1["reper_mutat"]); self.assertEqual(r1["lipsa_semnalata"], 1); self.assertTrue(r1["gol"])
         self.assertTrue(b.stare["gol_semnalat"]); self.assertIn("LIPSA_SEMNALATA: 1", b.stare["gol_nota"]); self.assertIsNone(b.stare["reper"])
         self.assertEqual(C.cod_iesire(t1), 4)
-        # trecerea 2: randul problematic a disparut din fereastra; lipsa e DEJA semnalata durabil in BD (nu poate fi ascunsa de o trecere curata)
-        t2 = C.o_trecere(b, {"asistent": FakeCititor([sistem(CRIPTARE), rand(3), rand(4)])}, n=40, log=TACUT)
+        t2 = C.o_trecere(b, {"asistent": FakeCititor([criptare(), rand(3), rand(4)])}, n=40, log=TACUT)
         self.assertTrue(t2["rezultate"][0]["complet"]); self.assertTrue(b.stare["gol_semnalat"]); self.assertIn("LIPSA_SEMNALATA", b.stare["gol_nota"])
-        for problema in ([rand(1), rand(2, pre=""), rand(3)], [rand(1), rand(2, id="x" * 8), rand(3)], [rand(1), {"eroare": "x"}, rand(3)], [rand(1), rand(2, parti=[]), rand(3)]):
-            b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor(problema), LISTA[0], n=40, log=TACUT)
+        for problema in ([rand(1), rand(2, pre="", ora_meta=""), rand(3)], [rand(1), rand(2, id="x" * 8, idTest=None), rand(3)], [rand(1), {"eroare": "x"}, rand(3)],
+                         [rand(1), rand(2, parti=[]), rand(3)], [rand(1), rand(2, restrans=True), rand(3)], [rand(1), rand(2, poz=300), rand(3)],
+                         [rand(1), schelet(2), rand(3)], [rand(1), doc(2, "10:59"), rand(3)]):
+            b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor(problema), LISTA[0], n=40, log=TACUT, acum=ACUM)
             self.assertFalse(r["reper_mutat"]); self.assertEqual(b.progres()[0][2], (None, "text")); self.assertEqual(b.progres()[0][4], (True, "bool"))
             self.assertIn("LIPSA_SEMNALATA: 1", b.progres()[0][5][0])
 
-    def test_lid_confirmat_doar_prin_titlul_numeric(self):
-        lid = [rand(1, id="false_111111111@lid_0001"), rand(2, id="false_111111111@lid_0002")]
-        class Cit(FakeCititor):
-            titlu_numeric = False
-        b = FakeBaza(); r = C.colecteaza_conversatia(b, Cit(list(lid)), LISTA[0], n=40, log=TACUT)
-        self.assertFalse(r["ok"]); self.assertIn("IDENTITATE", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
-        Cit.titlu_numeric = True
-        b = FakeBaza(); r = C.colecteaza_conversatia(b, Cit(list(lid)), LISTA[0], n=40, log=TACUT)
-        self.assertTrue(r["ok"]); self.assertIn("wa.srv_mesaje_scrie", b.functii())
-
     def test_trunchierea_si_textul_compus_nu_blocheaza_reperul_dar_sunt_semnalate(self):
         b = FakeBaza(); c = FakeCititor([rand(1, parti=["z" * 25000]), rand(2, parti=["citat", "raspuns"])])
-        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT)
+        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertEqual((r["trunchiate"], r["compuse"]), (1, 1)); self.assertFalse(r["complet"]); self.assertTrue(r["reper_mutat"])
         self.assertIn("trunchiate 1", b.progres()[0][5][0]); self.assertEqual(b.progres()[0][3], (False, "bool"))
 
-    def test_randuri_ale_altei_conversatii_anuleaza_citirea(self):
-        b = FakeBaza(); c = FakeCititor([rand(1), rand(2, id="false_40710000009@c.us_0002"), rand(3)])
-        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT)
+    def test_randuri_ale_altui_expeditor_anuleaza_citirea(self):
+        b = FakeBaza(); c = FakeCititor([rand(1), rand(2, eticheta="Altcineva:"), rand(3)])
+        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertFalse(r["ok"]); self.assertIn("IDENTITATE", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
 
     def test_prima_citire_picata_sau_invalida(self):
         for prima in (TimeoutError("tab"), None, {"fara": "instantanee"}, {"instantanee": []}):
-            b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor(prima), CU_REPER[0], n=40, log=TACUT)
+            b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor(prima), CU_REPER[0], n=40, log=TACUT, acum=ACUM)
             self.assertFalse(r["ok"]); self.assertIn("CITIRE", r["eroare"]); self.assertEqual(b.functii(), ["wa.srv_colectare_stare"])
 
     def test_goala_confirmata_vs_zero_randuri_vs_nepersistabile(self):
-        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([sistem(CRIPTARE)]), LISTA[0], n=40, log=TACUT)
+        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([criptare()]), LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertTrue(r["complet"]); self.assertTrue(b.progres()[0][5][0].startswith("FARA_MESAJE"))
-        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([]), LISTA[0], n=40, log=TACUT)
+        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([]), LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertFalse(r["complet"]); self.assertTrue(b.progres()[0][5][0].startswith("ZERO_RANDURI"))
-        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([rand(1, pre=""), {"eroare": "x"}]), LISTA[0], n=40, log=TACUT)
+        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([rand(1, pre="", ora_meta=""), {"eroare": "x"}]), LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertFalse(r["complet"]); self.assertTrue(b.progres()[0][5][0].startswith("NIMIC_PERSISTABIL: 2 randuri"))
 
     def test_scriere_picata_sau_refuzata_nu_misca_progresul(self):
         for b in (FakeBaza(esec_scrie=J.EroareBaza("conexiune")), FakeBaza(scrie={"ok": False, "cod": "CONFLICT_CHEIE", "pozitie": 1})):
-            r = C.colecteaza_conversatia(b, FakeCititor([rand(1)]), CU_REPER[0], n=40, log=TACUT)
+            r = C.colecteaza_conversatia(b, FakeCititor([rand(1)]), CU_REPER[0], n=40, log=TACUT, acum=ACUM)
             self.assertFalse(r["ok"]); self.assertIn("SCRIERE", r["eroare"]); self.assertEqual(b.progres()[0][2], (None, "text"))
 
     def test_progres_refuzat_nu_e_succes(self):
         for raspuns in ({"ok": False, "cod": "REPER_NEPERSISTAT"}, J.EroareBaza("conexiune cazuta"), {"nimic": 1}, {"ok": "da"}):
-            b = FakeBaza(progres=raspuns); r = C.colecteaza_conversatia(b, FakeCititor([rand(k) for k in range(1, 4)]), LISTA[0], n=40, log=TACUT)
+            b = FakeBaza(progres=raspuns); r = C.colecteaza_conversatia(b, FakeCititor([rand(k) for k in range(1, 4)]), LISTA[0], n=40, log=TACUT, acum=ACUM)
             self.assertFalse(r["ok"]); self.assertTrue(r["progres"].startswith("NESALVAT")); self.assertFalse(r["reper_mutat"])
-        b = FakeBaza(progres=J.EroareBaza("x")); r = C.colecteaza_conversatia(b, FakeCititor([rand(k) for k in range(10, 16)], [rand(k) for k in range(5, 16)]), CU_REPER[0], n=40, log=TACUT)
+        b = FakeBaza(progres=J.EroareBaza("x")); r = C.colecteaza_conversatia(b, FakeCititor([rand(k) for k in range(10, 16)], [rand(k) for k in range(5, 16)]), CU_REPER[0], n=40, log=TACUT, acum=ACUM)
         self.assertTrue(r["gol_nesemnalat"])
-        b = FakeBaza(progres={"ok": False, "cod": "REPER_VECHI"}); r = C.colecteaza_conversatia(b, FakeCititor([rand(1)]), LISTA[0], n=40, log=TACUT)
+        b = FakeBaza(progres={"ok": False, "cod": "REPER_VECHI"}); r = C.colecteaza_conversatia(b, FakeCititor([rand(1)]), LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertTrue(r["ok"]); self.assertEqual(r["progres"], "REPER_VECHI")
 
     def test_deschidere_picata(self):
-        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([rand(1)], esec_deschidere=RuntimeError("ABORT_WRONG_CHAT")), LISTA[0], n=40, log=TACUT)
+        b = FakeBaza(); r = C.colecteaza_conversatia(b, FakeCititor([rand(1)], esec_deschidere=RuntimeError("ABORT_WRONG_CHAT")), LISTA[0], n=40, log=TACUT, acum=ACUM)
         self.assertFalse(r["ok"]); self.assertIn("ABORT_WRONG_CHAT", r["eroare"]); self.assertEqual(b.functii(), ["wa.srv_colectare_stare"])
 
 
@@ -301,11 +490,11 @@ class Trecere(unittest.TestCase):
         t = C.o_trecere(FakeBaza(lista=lista), {"asistent": FakeCititor([rand(1)])}, n=40, log=jurnal.append)
         self.assertTrue(t["lista_ok"]); self.assertIn("FARA_CITITOR", t["rezultate"][1]["eroare"]); self.assertEqual(C.cod_iesire(t), 1)
         self.assertFalse(any("mesaj 1" in l for l in jurnal))
-        t = C.o_trecere(FakeBaza(lista=[dict(LISTA[0])]), {"asistent": FakeCititor([sistem(CRIPTARE), rand(1)])}, n=40, log=TACUT)
+        t = C.o_trecere(FakeBaza(lista=[dict(LISTA[0])]), {"asistent": FakeCititor([criptare(), rand(1)])}, n=40, log=TACUT)
         self.assertEqual(C.cod_iesire(t), 0)
-        t = C.o_trecere(FakeBaza(lista=[dict(LISTA[0])]), {"asistent": FakeCititor([])}, n=40, log=TACUT)     # ZERO_RANDURI: ok (diagnostic salvat), neconcludent
+        t = C.o_trecere(FakeBaza(lista=[dict(LISTA[0])]), {"asistent": FakeCititor([])}, n=40, log=TACUT)
         self.assertTrue(t["rezultate"][0]["ok"]); self.assertEqual(C.cod_iesire(t), 4)
-        t = C.o_trecere(FakeBaza(lista=[dict(LISTA[0])]), {"asistent": FakeCititor([rand(1, pre="")])}, n=40, log=TACUT)
+        t = C.o_trecere(FakeBaza(lista=[dict(LISTA[0])]), {"asistent": FakeCititor([rand(1, pre="", ora_meta="")])}, n=40, log=TACUT)
         self.assertEqual(C.cod_iesire(t), 4)
         self.assertEqual(C.cod_iesire(C.o_trecere(FakeBaza(esec_lista=J.EroareBaza("x")), {}, log=TACUT)), 3)
         self.assertEqual(C.cod_iesire(C.o_trecere(FakeBaza(lista=[]), {}, log=TACUT)), 0)
@@ -315,85 +504,175 @@ class Trecere(unittest.TestCase):
         class CititorRau(FakeCititor):
             def deschide(self, cont, numar, eticheta=None):
                 if numar == NUMAR: raise SystemError("neasteptat")
-                return numar
-        t = C.o_trecere(FakeBaza(lista=lista), {"asistent": CititorRau([rand(1, id="false_40710000002@c.us_0001")])}, n=40, log=TACUT)
+                return T
+        t = C.o_trecere(FakeBaza(lista=lista), {"asistent": CititorRau([rand(1)], numere=NUMERE_B)}, n=40, log=TACUT)
         self.assertFalse(t["rezultate"][0]["ok"]); self.assertTrue(t["rezultate"][1]["ok"])
 
 
 class FakePage:
-    """Pagina Playwright falsa: evaluate() intoarce capturile pregatite (titlu + randuri), in ordine; derularea doar se inregistreaza."""
-    def __init__(self, capturi):
-        self.capturi = list(capturi); self.derulari = 0
+    """Pagina Playwright falsa: evaluate() intoarce capturile pregatite (titlu + numerele din panou + randuri), in ordine; derularea are raspuns separat;
+    butoane = cate butoane „Inchide” vizibile intoarce locator().all()."""
+    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True):
+        """butoane = cate butoane de inchidere vizibile IN containerul panoului; panou_ramane = panoul inca exista la termina(); dispare = dupa click panoul dispare."""
+        self.capturi = list(capturi); self.derulari = 0; self.clickuri = []; self.butoane = butoane; self.panou_prezent = False
+        self.panou_ramane = panou_ramane; self.dispare = dispare
+        self.derulare = {"miscare": {"inainte": 5000, "dupa": 4000}, "sus": {"inainte": 0, "dupa": 0}, None: None}[derulare]
         pg = self
         class _Loc:
-            first = None
-            def scroll_into_view_if_needed(self): pass
-            def wait_for(self, timeout=None): pass
-        class _Mouse:
-            def wheel(self, x, y): pg.derulari += 1
-        self._loc = _Loc(); _Loc.first = self._loc; self.mouse = _Mouse()
-    def evaluate(self, js): return self.capturi.pop(0) if len(self.capturi) > 1 else self.capturi[0]
-    def locator(self, s): return self._loc
+            def __init__(self, sel): self.sel = sel
+            @property
+            def first(self): return self
+            def count(self):
+                if self.sel == C.CititorCdp.SEL_PANOU: return 1 if pg.panou_prezent and pg.panou_ramane else 0
+                return 1
+            def click(self, timeout=None):
+                pg.clickuri.append(self.sel)
+                if self.sel == '#main header [data-testid="conversation-info-header-button"]': pg.panou_prezent = True
+                if self.sel == C.CititorCdp.SEL_INCHIDE and pg.dispare: pg.panou_prezent = False
+            def wait_for(self, timeout=None, state=None):
+                if self.sel == C.CititorCdp.SEL_PANOU and state == "detached" and pg.panou_prezent and pg.panou_ramane: raise TimeoutError("panoul nu a disparut")
+            def all(self): return [self] * (pg.butoane if self.sel == C.CititorCdp.SEL_INCHIDE else 1)
+            def is_visible(self): return True
+        self._Loc = _Loc
+    def evaluate(self, js, arg=None):
+        if js == C._JS_DERULARE: self.derulari += 1; return self.derulare
+        return self.capturi.pop(0) if len(self.capturi) > 1 else self.capturi[0]
+    def deschideri_panou(self): return self.clickuri.count('#main header [data-testid="conversation-info-header-button"]')
+    def inchideri_panou(self): return self.clickuri.count(C.CititorCdp.SEL_INCHIDE)
+    def locator(self, s): return self._Loc(s)
     def wait_for_timeout(self, ms): pass
     def goto(self, url, **k): self.url = url
 
 
-def cititor_fals(capturi, n_max=None):
+def cititor_fals(capturi, n_max=None, **k):
     d = tempfile.mkdtemp(prefix="wa_lacat_")
-    c = C.CititorCdp("9999", "asistent", d); c.page = FakePage(capturi); c._titlu = "Contact Unu"; c._numar = NUMAR; c._eticheta = "Contact Unu"
+    c = C.CititorCdp("9999", "asistent", d); c.page = FakePage(capturi, **k); c._titlu = T; c._numar = NUMAR; c._eticheta = T
     if n_max: c.MAX_PASI = n_max
     return c
 
 
 class CititorReal(unittest.TestCase):
-    T = "Contact Unu"
-
-    def test_derulare_pana_la_n_chei(self):
+    def test_derulare_pana_la_n_chei_incarcate(self):
         toate = [rand(k) for k in range(1, 101)]
-        c = cititor_fals([{"titlu": self.T, "randuri": toate[60:]}, {"titlu": self.T, "randuri": toate[20:65]}])
+        c = cititor_fals([inst(toate[60:]), inst(toate[20:65])])
         r = c.mesaje(70)
-        self.assertFalse(r["incomplet"]); self.assertEqual(len(r["instantanee"]), 2)
+        self.assertFalse(r["incomplet"]); self.assertEqual(len(r["instantanee"]), 2); self.assertEqual(c.page.derulari, 1)
+        # scheletele NU se numara la n: cu 40 de schelete + 10 incarcate se mai deruleaza
+        c = cititor_fals([inst([schelet(k) for k in range(1, 41)] + [rand(k) for k in range(41, 51)]), inst([rand(k) for k in range(1, 46)] + [schelet(k) for k in range(46, 51)])])
+        r = c.mesaje(40)
+        self.assertFalse(r["incomplet"]); self.assertEqual(c.page.derulari, 1)
+
+    def test_derularea_fara_chei_noi_dar_cu_pozitie_schimbata_continua(self):
+        # DOM-ul real (08.12.2026): derularea randeaza scheletele existente fara sa adauge chei; „nicio cheie noua” NU inseamna „sus de tot”
+        c = cititor_fals([inst([schelet(k) for k in range(1, 6)] + [rand(k) for k in range(6, 11)]), inst([rand(k) for k in range(1, 11)])])
+        r = c.mesaje(8)
+        self.assertEqual((r["incomplet"], c.page.derulari), (False, 1))
+
+    def test_sus_de_tot_se_asteapta_mesajele_mai_vechi(self):
+        # panoul e sus, iar WhatsApp aduce mesajele mai vechi cu intarziere: dupa o asteptare apare inceputul conversatiei
+        c = cititor_fals([inst([rand(k) for k in range(5, 9)]), inst([rand(k) for k in range(5, 9)]), inst([criptare()] + [rand(k) for k in range(1, 9)])], derulare="sus")
+        r = c.mesaje(40)
+        self.assertFalse(r["incomplet"]); self.assertEqual(sorted(C.chei_incarcate(r["instantanee"]) - {criptare()["id"]}), [cheie(k) for k in range(1, 9)])
 
     def test_inceput_confirmat_vs_neconfirmat(self):
-        c = cititor_fals([{"titlu": self.T, "randuri": [sistem(CRIPTARE), rand(1), rand(2)]}])
+        c = cititor_fals([inst([criptare(), rand(1), rand(2)])])
         self.assertFalse(c.mesaje(40)["incomplet"])
-        c = cititor_fals([{"titlu": self.T, "randuri": [rand(1), rand(2)]}])                   # fara progres si fara anuntul de criptare
-        r = c.mesaje(40)
-        self.assertEqual((r["incomplet"], r["motiv"]), (True, "INCEPUT_NECONFIRMAT"))
+        c = cititor_fals([inst([sistem(CRIPTARE), rand(1), rand(2)])])                            # forma veche (fara id) ramane recunoscuta
+        self.assertFalse(c.mesaje(40)["incomplet"])
+        for primul in (schelet(0), rand(0, parti=[], brut=CRIPTARE)):                            # schelet / mesaj (nu sistem) cu textul anuntului: neconfirmat
+            r = cititor_fals([inst([primul, rand(1), rand(2)])], derulare="sus").mesaje(40)
+            self.assertEqual((r["incomplet"], r["motiv"]), (True, "INCEPUT_NECONFIRMAT"))
+        r = cititor_fals([inst([schelet(0), rand(1), rand(2)])], n_max=4).mesaje(40)            # panoul se tot misca fara nimic nou: limita, nu „gata”
+        self.assertEqual((r["incomplet"], r["motiv"]), (True, "LIMITA_DERULARE"))
 
     def test_limita_derularii_e_incompleta(self):
-        capt = [{"titlu": self.T, "randuri": [rand(k) for k in range(195 - 10 * i, 210 - 10 * i)]} for i in range(10)]   # fiecare derulare aduce chei noi (cu suprapunere)
+        capt = [inst([rand(k) for k in range(195 - 10 * i, 210 - 10 * i)]) for i in range(10)]
         r = cititor_fals(capt, n_max=3).mesaje(500)
         self.assertEqual((r["incomplet"], r["motiv"]), (True, "LIMITA_DERULARE"))
 
-    def test_discontinuitate(self):
-        r = cititor_fals([{"titlu": self.T, "randuri": [rand(50), rand(51)]}, {"titlu": self.T, "randuri": [rand(1), rand(2)]}]).mesaje(40)
+    def test_derulare_imposibila_si_discontinuitate(self):
+        r = cititor_fals([inst([rand(5), rand(6)])], derulare=None).mesaje(40)
+        self.assertEqual((r["incomplet"], r["motiv"]), (True, "DERULARE_IMPOSIBILA"))
+        r = cititor_fals([inst([rand(50), rand(51)]), inst([rand(1), rand(2)])]).mesaje(40)
         self.assertEqual((r["incomplet"], r["motiv"]), (True, "DERULARE_DISCONTINUA"))
 
-    def test_captura_de_la_deschidere_intra_in_citire(self):
-        # r4 P1-3: deschiderea vede conversatia @lid 111, primul instantaneu (acelasi titlu) vede @lid 222 → randurile 222 sunt straine
+    def deschide(self, capturi, **k):
         d = tempfile.mkdtemp(prefix="wa_lacat_")
-        c = C.CititorCdp("9999", "asistent", d)
-        c.page = FakePage([{"titlu": "+40 710 000 001", "randuri": [rand(1, id="false_111111111@lid_0001")]},
-                           {"titlu": "+40 710 000 001", "randuri": [rand(1, id="false_111111111@lid_0001"), rand(2, id="false_222222222@lid_0002")]},
-                           {"titlu": "+40 710 000 001", "randuri": [sistem(CRIPTARE), rand(1, id="false_111111111@lid_0001"), rand(2, id="false_222222222@lid_0002")]}])
-        c.deschide("asistent", NUMAR, "Contact Unu")
-        self.assertTrue(c.titlu_numeric); self.assertEqual(c.page.url, f"https://web.whatsapp.com/send?phone={NUMAR}")
-        r = c.mesaje(40)
-        self.assertEqual(r["instantanee"][0], [rand(1, id="false_111111111@lid_0001")])           # captura de la deschidere = primul instantaneu
-        p = C.planifica(r["instantanee"], None, NUMAR)
-        self.assertEqual(p["jid"], "111111111@lid"); self.assertGreaterEqual(p["numar"]["straina"], 1)
-        # titlul = eticheta (nu numarul): titlu_numeric False → colectarea @lid e refuzata in colecteaza_conversatia
-        c2 = C.CititorCdp("9999", "asistent", d); c2.page = FakePage([{"titlu": "Contact Unu", "randuri": []}])
-        c2.deschide("asistent", NUMAR, "Contact Unu"); self.assertFalse(c2.titlu_numeric)
+        c = C.CititorCdp("9999", "asistent", d); c.page = FakePage(capturi, **k)
+        return c
 
-    def test_titlul_schimbat_intre_instantanee_opreste_citirea(self):
-        c = cititor_fals([{"titlu": self.T, "randuri": [rand(5)]}, {"titlu": "Alt Contact", "randuri": [rand(4)]}])
+    def test_deschiderea_tine_detalii_contact_deschis_si_verifica_numarul(self):
+        fara = dict(numere=[], panou=False)
+        c = self.deschide([inst([rand(1)], **fara), inst([rand(1), rand(2)]), inst([criptare(), rand(1), rand(2)])])
+        self.assertEqual(c.deschide("asistent", NUMAR, T), T)
+        self.assertTrue(c.numar_verificat); self.assertEqual(c.page.url, f"https://web.whatsapp.com/send?phone={NUMAR}")
+        self.assertEqual((c.page.deschideri_panou(), c.page.inchideri_panou()), (1, 0))                # panoul RAMANE deschis pe toata citirea
+        r = c.mesaje(40)
+        self.assertEqual(r["instantanee"][0], C._instantaneu_norm(inst([rand(1), rand(2)])))           # captura cu panoul deschis = primul instantaneu
+        c.termina(); c.termina()
+        self.assertEqual(c.page.inchideri_panou(), 1)                                                   # inchis o singura data
+        for gresit in (dict(numere=NUMERE_B), dict(numere=NUMERE + NUMERE_B), dict(numere=[]), dict(panou=False), dict(titlu="Alt Contact")):
+            c = self.deschide([inst([rand(1)], **fara), inst([rand(1)], **gresit)])
+            c.deschide("asistent", NUMAR, T); self.assertFalse(c.numar_verificat, gresit)
+        # jak r2 P1: titlul arata ca numarul cerut, dar poate fi NUMELE salvat al altui contact -> panoul se deschide si aici, numarul se ia doar din el
+        nr_t = "+40 710 000 001"
+        c = self.deschide([inst([rand(1)], nr_t, **fara), inst([rand(1)], nr_t)])
+        c.deschide("asistent", NUMAR, T); self.assertTrue(c.numar_verificat); self.assertEqual(c.page.deschideri_panou(), 1)
+        for alt in (dict(numere=NUMERE_B), fara):                                                   # contactul B numit „+40 710 000 001”
+            c = self.deschide([inst([rand(1)], nr_t, **fara), inst([rand(1)], nr_t, **alt)])
+            c.deschide("asistent", NUMAR, T); self.assertFalse(c.numar_verificat, alt)
+
+    def test_inchiderea_panoului_doar_in_panou(self):
+        for butoane in (0, 2):
+            c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1)])], butoane=butoane)
+            c.deschide("asistent", NUMAR, T)
+            with self.assertRaises(RuntimeError) as cm: c.termina()
+            self.assertIn("ABORT_DETALII_NEINCHISE", str(cm.exception)); self.assertEqual(c.page.inchideri_panou(), 0)
+        # jak r2 P2: panoul a disparut (alt chat selectat) si a aparut alt dialog cu „Close”: nimic apasat
+        c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1)])], panou_ramane=False)
+        c.deschide("asistent", NUMAR, T); c.termina()
+        self.assertEqual(c.page.inchideri_panou(), 0); self.assertEqual(c.SEL_INCHIDE.count('[data-testid="drawer-right"]:has([data-testid="chat-info-drawer"])'), 2)
+        # click facut, dar panoul nu dispare: eroare raportata
+        c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1)])], dispare=False)
+        c.deschide("asistent", NUMAR, T)
+        with self.assertRaises(RuntimeError) as cm: c.termina()
+        self.assertIn("nu a disparut", str(cm.exception))
+
+    def test_contact_omonim_dupa_verificare_opreste_citirea(self):
+        # jak r1 P1: dupa verificarea numarului lui A, un om selecteaza B (ACELASI nume salvat): captura urmatoare are titlul identic, dar alt numar
+        c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1), rand(2)]), inst([rand(50), rand(51)], numere=NUMERE_B)])
+        c.deschide("asistent", NUMAR, T)
         with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
         self.assertIn("ABORT_CONVERSATIA_SCHIMBATA", str(cm.exception))
-        with self.assertRaises(RuntimeError): cititor_fals([{"titlu": None, "randuri": []}]).mesaje(40)
-        c = cititor_fals([{"titlu": self.T, "randuri": []}]); c._titlu = None
-        with self.assertRaises(RuntimeError): c.mesaje(40)                                       # conversatia nedeschisa / neconfirmata
+        # B selectat INAINTEA primei capturi: numarul neverificat -> colectarea refuza IDENTITATE (nimic citit, nimic scris)
+        c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(50)], numere=NUMERE_B)])
+        b = FakeBaza(); r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
+        self.assertIn("IDENTITATE", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii()); self.assertEqual(c.page.inchideri_panou(), 1)
+        # panoul inchis intre capturi (alt chat selectat): la fel
+        c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1)]), inst([rand(1)], numere=[], panou=False)])
+        c.deschide("asistent", NUMAR, T)
+        with self.assertRaises(RuntimeError): c.mesaje(40)
+
+    def test_deschiderea_refuza_antet_gresit(self):
+        c = self.deschide([inst([rand(1)], "Alt Contact")])
+        with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
+        self.assertIn("ABORT_WRONG_CHAT", str(cm.exception))
+
+    def test_titlul_schimbat_intre_instantanee_opreste_citirea(self):
+        for alt in ("Alt Contact", "+40 710 000 001"):                                            # si un titlu care ar trece singur de antet_confirma
+            c = cititor_fals([inst([rand(5)]), inst([rand(4)], alt)])
+            with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
+            self.assertIn("ABORT_CONVERSATIA_SCHIMBATA", str(cm.exception))
+        with self.assertRaises(RuntimeError): cititor_fals([inst([], None)]).mesaje(40)
+        c = cititor_fals([inst([])]); c._titlu = None
+        with self.assertRaises(RuntimeError): c.mesaje(40)
+
+    def test_numar_din_detalii(self):
+        self.assertTrue(C.numar_din_detalii(["+40 710 000 001"], NUMAR))
+        self.assertTrue(C.numar_din_detalii(["0710 000 001", "+40 710 000 001"], NUMAR))
+        for gresit in ([], None, ["+40 710 000 002"], ["+40 710 000 001", "+40 710 000 002"], ["+40 710 000 001", "123"], [5]):
+            self.assertFalse(C.numar_din_detalii(gresit, NUMAR), gresit)
+        self.assertFalse(C.numar_din_detalii(["+40 710 000 001"], "abc"))
 
 
 class Lacat(unittest.TestCase):
@@ -402,7 +681,7 @@ class Lacat(unittest.TestCase):
         try:
             self.assertEqual(C.cititori_din_mediu(), {})
             os.environ["WA_CDP_ASISTENT"] = "9999"
-            with self.assertRaises(RuntimeError): C.cititori_din_mediu()                       # fara dosarul lacatului = refuz (r3 P1-4)
+            with self.assertRaises(RuntimeError): C.cititori_din_mediu()
             os.environ["WA_LACAT_TAB_DIR"] = tempfile.mkdtemp(prefix="wa_lacat_")
             self.assertEqual(list(C.cititori_din_mediu()), ["asistent"])
             with self.assertRaises(ValueError): C.CititorCdp("nu-e-port", "asistent", "x")
@@ -421,16 +700,19 @@ class Lacat(unittest.TestCase):
     def test_extractorul_js(self):
         js = C._js_extractor()
         self.assertTrue(js.startswith("(radacina) =>")); self.assertNotIn("innerText", js)
+        self.assertNotIn("message-out", js)                                                       # clasa nu mai exista in DOM-ul real
+        for t in (js, C._JS_DERULARE):
+            self.assertFalse(any(0x200B <= ord(ch) <= 0x200F or 0x202A <= ord(ch) <= 0x202E or 0x2060 <= ord(ch) <= 0x206F or ch == chr(0xFEFF) for ch in t))  # fara invizibile
 
 
 class Antet(unittest.TestCase):
     def test_identitate(self):
-        self.assertTrue(C.antet_confirma("Contact Unu", NUMAR, "Contact Unu"))
+        self.assertTrue(C.antet_confirma(T, NUMAR, T))
         self.assertTrue(C.antet_confirma(chr(0x202A) + "+40 710 000 001" + chr(0x202C), NUMAR))
         self.assertFalse(C.antet_confirma("+44 710 000 001", NUMAR))
         self.assertFalse(C.antet_confirma("Contact Unu 0710000001", NUMAR))
-        self.assertFalse(C.antet_confirma("Contact Unu", NUMAR, "Contact Doi"))
-        self.assertFalse(C.antet_confirma(None, NUMAR, "Contact Unu"))
+        self.assertFalse(C.antet_confirma(T, NUMAR, "Contact Doi"))
+        self.assertFalse(C.antet_confirma(None, NUMAR, T))
 
 
 if __name__ == "__main__":
