@@ -6,6 +6,10 @@
 //                altă poză cu aceeași cheie = CERERE_ALTA). r2: cererea deja salvată se reconciliază și peste limita pe oră, fără urcare;
 //                pagina veche (fără cheie) primește o cheie de la server, ca alimentarea să meargă ca înainte cât se publică pagina nouă.
 //                Rompetrol / Alte stații / bonul comun / PIN-ul / jurnalul de trimiteri: neschimbate.
+// 08.12.2026 v12 (decizia owner-ului): TRONSONUL la alimentare, pentru toate sursele — body.tronson_id (întreg pozitiv) SAU body.tronson_nu_stiu
+//                (boolean), opțional; ambele = 400. „Rezervor șantier”: trimis RPC-ului (p_tronson_id / p_tronson_nu_stiu, intră în cheia cererii);
+//                Rompetrol / Alte stații: verificat pe fn_tronsoane_santier ÎNAINTE de bon / poze, apoi scris la INSERT (garda BD = plasa finală).
+//                Refuzul = 409 cod TRONSON_INVALID (nimic scris). Fără tronson, cererile spre BD sunt identice cu v11.
 // 02.07.2026 v10: protecție ore↔km — kilometraj introdus greșit în câmpul ore (vehicule cu plăcuță)
 //                se mută automat în km; valori peste plafonul BD nu mai pică pe constraint.
 // 07.06.2026 v9: prag auto-inchidere bon comun 0.5L → 5L
@@ -40,7 +44,22 @@ export function depsReale(): Deps {
 const json = (corp: unknown, status: number) =>
   new Response(JSON.stringify(corp), { status, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 
-export const MESAJ_NECUNOSCUT_PAGINA_VECHE = "Nu știm dacă alimentarea s-a salvat. Întreabă biroul înainte să trimiți din nou (reîncarcă pagina pentru varianta nouă).";
+export const MESAJ_TRONSON_INVALID = "Tronsonul ales nu mai e în lista șantierului (nimic înregistrat). Reîncarcă pagina și alege din nou tronsonul sau «nu știu».";
+
+/**
+ * Tronsonul din cerere (08.12.2026, migrarea 20270213a): tronson_id = întreg pozitiv sau lipsă; tronson_nu_stiu = boolean sau lipsă.
+ * Ambele = formă invalidă. null = formă invalidă (400); altfel { id, nuStiu } (id null = fără tronson).
+ */
+export function citesteTronson(body: { tronson_id?: unknown; tronson_nu_stiu?: unknown }): { id: number | null; nuStiu: boolean } | null {
+  const t = body?.tronson_id, n = body?.tronson_nu_stiu;
+  if (t != null && !(typeof t === "number" && Number.isSafeInteger(t) && t > 0)) return null;
+  if (n != null && typeof n !== "boolean") return null;
+  const id = t == null ? null : t as number, nuStiu = n === true;
+  if (id != null && nuStiu) return null;
+  return { id, nuStiu };
+}
+
+export const MESAJ_NECUNOSCUT_PAGINA_VECHE ="Nu știm dacă alimentarea s-a salvat. Întreabă biroul înainte să trimiți din nou (reîncarcă pagina pentru varianta nouă).";
 
 // Răspunsurile RPC-ului fn_qr_alimentare_oscar care nu scriu nimic → mesaj pentru șofer + cod HTTP (4xx = sigur nescris)
 export function mesajRefuzOscar(r: { cod?: string; rezervor?: string; stoc?: number | string; numar?: number }): { status: number; mesaj: string } {
@@ -58,6 +77,7 @@ export function mesajRefuzOscar(r: { cod?: string; rezervor?: string; stoc?: num
     case "CITIRE_BORD_INVALIDA": return { status: 400, mesaj: "Orele / km de la bord nu sunt valide." };
     case "CERERE_ALTA": return { status: 409, mesaj: "Trimiterea aceasta a fost deja înregistrată cu alte date. Întreabă biroul înainte să mai trimiți." };
     case "CERERE_LIPSA": case "DATE_LIPSA": return { status: 400, mesaj: "Pagina e veche — reîncarcă pagina și trimite din nou." };
+    case "TRONSON_INVALID": return { status: 409, mesaj: MESAJ_TRONSON_INVALID };
     default: return { status: 500, mesaj: "Nu știm dacă alimentarea s-a salvat. Apasă din nou «Trimite» — nu se dublează." };
   }
 }
@@ -211,6 +231,14 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   if (mode !== "individual" && qr_sursa === "oscar") {
     return new Response(JSON.stringify({ error: "Bon comun doar pentru Rompetrol/Alte Stații, nu Oscar" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
+  // Tronsonul (v12, 08.12.2026): opțional, pentru toate sursele; forma invalidă = refuz sigur, nimic scris
+  const tronson = citesteTronson(body);
+  if (!tronson) {
+    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson invalid (forma)" });
+    return json({ error: "Tronson invalid — reîncarcă pagina și alege din nou.", cod: "TRONSON_INVALID" }, 400);
+  }
+  // doar câmpurile setate se trimit spre BD: fără tronson, cererea e identică cu cea de dinainte (merge și cu RPC-ul / tabelul fără coloane noi)
+  const cuTronson = tronson.id != null || tronson.nuStiu;
   // „Rezervor șantier” (v11): șantierul e obligatoriu; cheia cererii, dacă vine, trebuie să fie un UUID.
   // Tranziția (r2, Jakarinos r1): pagina VECHE (încă în cache pe telefoane cât se publică pagina nouă) nu trimite cheia → serverul pune una
   // nouă, o dată pe trimitere: alimentarea merge ca înainte (fără retrimitere sigură, exact ca până acum), deci deploy-ul nu întrerupe sursa.
@@ -317,6 +345,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
       p_cerere: cerereOscar, p_active_id: active_id, p_site_id: siteIdVal, p_cantitate: cantitate, p_sofer_id: sofer.employee_id,
       p_ore: oreVal, p_km: kmVal, p_geo_lat: geo_lat ?? null, p_geo_lng: geo_lng ?? null, p_foto_pompa: fotoPompa, p_user_agent: ua,
       p_observatii: `[QR] Șofer: ${sofer.nume}`,
+      // tronsonul (20270213a) intră în comparația cheii; trimis doar când e ales (altfel apelul e cel de dinainte)
+      ...(cuTronson ? { p_tronson_id: tronson.id, p_tronson_nu_stiu: tronson.nuStiu } : {}),
     });
     if (rErr) {
       // funcția lipsește (migrarea neaplicată) = sigur nescris; orice altă eroare (rețea, 5xx, timeout) = NECUNOSCUT: aceeași cheie la retrimitere
@@ -349,6 +379,25 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         ? `✅ Alimentarea era deja înregistrată (nu s-a dublat): ${cantitate}L din ${r.statie}.`
         : `✅ Alimentare ${cantitate}L din ${r.statie}. Mulțumim, ${sofer.nume}!`,
     }, 200);
+  }
+
+  // Tronsonul, Rompetrol / Alte stații (v12): verificat ÎNAINTEA oricărei scrieri (bonul comun, pozele), pe aceeași definiție ca pagina
+  // (fn_tronsoane_santier, L19); garda din BD (trigger-ul) rămâne plasa finală la INSERT. Citirea picată = nimic scris, refuz sigur (503).
+  if (tronson.id != null) {
+    if (siteIdVal == null) {
+      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson fara santier" });
+      return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
+    }
+    const { data: lt, error: ltErr } = await supabase.rpc("fn_tronsoane_santier", { p_site_id: siteIdVal });
+    if (ltErr || !Array.isArray(lt)) {
+      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `tronson: lista a picat ${ltErr?.code ?? ""}`.trim() });
+      return json({ error: "Lista tronsoanelor nu s-a putut verifica (nimic înregistrat). Încearcă din nou sau alege «nu știu»." }, 503);
+    }
+    // deno-lint-ignore no-explicit-any
+    if (!lt.some((x: any) => x && x.tronson_id === tronson.id && x.site_id === siteIdVal)) {
+      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson nu e al santierului" });
+      return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
+    }
   }
 
   let bonComunId: number | null = null;
@@ -429,6 +478,7 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     ore_la_alimentare: oreVal, km_la_alimentare: kmVal,
     observatii: `[QR] Șofer: ${sofer.nume}${bonComunId ? ` | bon comun` : ""}`,
   };
+  if (cuTronson) { insertData.tronson_id = tronson.id; insertData.tronson_nu_stiu = tronson.nuStiu; }
 
   if (qr_sursa === "rompetrol") {
     insertData.statie_combustibil = bonComunId ? `Rompetrol (bon comun)` : "Rompetrol (pending QR match)";
@@ -440,6 +490,11 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
 
   const { data: alim, error: alimErr } = await supabase
     .from("logistica_alimentari").insert(insertData).select("id").single();
+  // garda din BD (tronsonul șters / mutat între verificare și scriere): 23514 TRONSON_INVALID = refuz sigur, rândul nu s-a scris
+  if (alimErr && alimErr.code === "23514" && /^TRONSON_INVALID/.test(String(alimErr.message ?? ""))) {
+    await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson refuzat de BD" });
+    return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
+  }
   if (alimErr || !alim) {
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: alimErr?.message || "insert failed" });
     return new Response(JSON.stringify({ error: "Eroare salvare. Încearcă din nou." }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });

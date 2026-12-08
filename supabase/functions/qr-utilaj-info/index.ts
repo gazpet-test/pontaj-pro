@@ -1,4 +1,6 @@
 // QR Utilaj Info - publică (verify_jwt=false)
+// 08.12.2026 v8: + tronsoane pe fiecare șantier (câmpul „Tronson”, decizia owner-ului): din fn_qr_tronsoane (migrarea 20270213a) — doar
+//                șantierele cu >= 2 tronsoane, cu ultimul tronson folosit de utilaj; lista picată = „necunoscut”, nu „fără tronsoane”
 // 07.12.2026 v7: + rezervor_qr pe fiecare șantier (butonul „Rezervor șantier”): din fn_qr_rezervoare_santier (migrarea 20270210a),
 //                aceeași definiție ca la alimentare; lista picată = „necunoscut”, nu „niciun rezervor”
 // 07.06.2026 v6: + denumire_qr pe santiere (afisaj scurt in QR)
@@ -6,6 +8,7 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { rezervorPeSantier } from "./rezervoare.ts";
+import { tronsoanePeSantier } from "./tronsoane.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -127,12 +130,16 @@ Deno.serve(async (req: Request) => {
   const { data: rezData, error: rezErr } = await supabase.rpc("fn_qr_rezervoare_santier", { p_site_id: null });
   const santiereActive = (sitesData || []).filter((s: any) => s.active !== false);
   const rezPeSantier = rezervorPeSantier(santiereActive.map((s: any) => s.id), rezData, !!rezErr);
+  // Tronsoanele fiecărui șantier + ultimul tronson al utilajului (o singură definiție, în BD); eroarea nu devine „fără tronsoane”
+  const { data: trData, error: trErr } = await supabase.rpc("fn_qr_tronsoane", { p_active_id: aid });
+  const trPeSantier = tronsoanePeSantier(santiereActive.map((s: any) => s.id), trData, !!trErr);
   const santiere = santiereActive
     .map((s: any) => ({
       id: s.id,
       name: s.name,
       denumire_qr: s.denumire_qr || s.name,  // fallback la name daca lipseste
       rezervor_qr: rezPeSantier.get(s.id) ?? { stare: "necunoscut" },
+      tronsoane: trPeSantier.get(s.id) ?? { stare: "necunoscut" },
     }));
 
   // Decide metrica: ore vs km

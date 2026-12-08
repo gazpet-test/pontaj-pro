@@ -17,6 +17,8 @@ type Config = {
   cautareEroare?: boolean;
   utilajEroare?: boolean;
   pinEroare?: boolean;
+  rpcTronsoane?: (args: Record<string, unknown>) => { data: unknown; error: unknown };
+  insertAlimEroare?: { code: string; message: string };
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -36,7 +38,7 @@ function bazaFalsa(cfg: Config = {}) {
     if (op.tabel === "logistica_active") {
       return cfg.utilajEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.utilaj === undefined ? UTILAJ : cfg.utilaj, error: null };
     }
-    if (op.tabel === "logistica_alimentari" && op.tip === "insert") return { data: { id: ++idAlim }, error: null };
+    if (op.tabel === "logistica_alimentari" && op.tip === "insert") return cfg.insertAlimEroare ? { data: null, error: cfg.insertAlimEroare } : { data: { id: ++idAlim }, error: null };
     if (op.tabel === "logistica_alimentari" && op.tip === "select") {
       return cfg.cautareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
     }
@@ -66,6 +68,10 @@ function bazaFalsa(cfg: Config = {}) {
       if (nume === "fn_qr_lookup_pin") {
         if (cfg.pinEroare) return Promise.resolve({ data: null, error: { code: "57014", message: "timeout" } });
         return Promise.resolve({ data: cfg.sofer === null ? [] : [cfg.sofer ?? SOFER], error: null });
+      }
+      if (nume === "fn_tronsoane_santier") {
+        return Promise.resolve((cfg.rpcTronsoane ?? (() => ({ data: [{ site_id: 4, tronson_id: 1001, cod: "T1", denumire: null, ordine: 1 },
+          { site_id: 4, tronson_id: 1002, cod: "T2", denumire: null, ordine: 2 }], error: null })))(args));
       }
       if (nume === "fn_qr_alimentare_oscar") return Promise.resolve((cfg.rpcOscar ?? (() => ({ data: { ok: true, deja: false, alimentare_id: 4242, rezervor_id: 1, statie: "REZ_T_1 (vrac propriu)", data_alimentare: "2026-12-07" }, error: null })))(args));
       return Promise.resolve({ data: null, error: { code: "PGRST202", message: "lipsa" } });
@@ -339,4 +345,85 @@ Deno.test("Rompetrol / Alte stații / bon comun: aceleași scrieri ca înainte, 
 Deno.test("mesajRefuzOscar: un cod necunoscut = 500 (necunoscut), nu un refuz sigur", () => {
   assertEquals(mesajRefuzOscar({ cod: "XYZ" }).status, 500);
   assertEquals(mesajRefuzOscar({}).status, 500);
+});
+
+// ── Tronsonul (v12, 08.12.2026; migrarea 20270213a) ──
+const rpTr = (extra: Record<string, unknown> = {}) => ({ active_id: 101, pin: "1234", qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300, ...extra });
+
+Deno.test("tronson: forma invalidă = 400 TRONSON_INVALID, nimic citit din BD, nimic scris", async () => {
+  for (const extra of [{ tronson_id: "1001" }, { tronson_id: 0 }, { tronson_id: -3 }, { tronson_id: 1.5 }, { tronson_nu_stiu: "da" },
+    { tronson_id: 1001, tronson_nu_stiu: true }]) {
+    for (const corp of [oscar(extra), rpTr(extra)]) {
+      const r = await trimite(corp);
+      assertEquals([r.status, r.corp.cod], [400, "TRONSON_INVALID"], JSON.stringify(extra));
+      assertEquals(r.rpcuri.length, 0);
+      assertEquals(inserturiAlim(r.ops).length, 0);
+      assertEquals(r.ops.some(o => o.tabel === "logistica_bonuri_comune"), false);
+    }
+  }
+});
+
+Deno.test("tronson: rezervor șantier — tronsonul / „nu știu” merg la RPC; fără tronson, argumentele sunt cele de dinainte", async () => {
+  const a = await trimite(oscar({ tronson_id: 1002 }));
+  assertEquals(a.status, 200);
+  const argsA = a.rpcuri.find(x => x.nume === "fn_qr_alimentare_oscar")?.args ?? {};
+  assertEquals([argsA.p_tronson_id, argsA.p_tronson_nu_stiu], [1002, false]);
+  const b = await trimite(oscar({ tronson_nu_stiu: true }));
+  const argsB = b.rpcuri.find(x => x.nume === "fn_qr_alimentare_oscar")?.args ?? {};
+  assertEquals([argsB.p_tronson_id, argsB.p_tronson_nu_stiu], [null, true]);
+  for (const extra of [{}, { tronson_id: null, tronson_nu_stiu: false }]) {
+    const c = await trimite(oscar(extra));
+    const argsC = c.rpcuri.find(x => x.nume === "fn_qr_alimentare_oscar")?.args ?? {};
+    assertEquals(["p_tronson_id" in argsC, "p_tronson_nu_stiu" in argsC], [false, false]);
+  }
+  // rezervorul nu verifică lista în edge: RPC-ul o face atomic (o singură scriere)
+  assertEquals(a.rpcuri.some(x => x.nume === "fn_tronsoane_santier"), false);
+});
+
+Deno.test("tronson: rezervor șantier — refuzul RPC-ului TRONSON_INVALID = 409 sigur, nu „necunoscut”", async () => {
+  const r = await trimite(oscar({ tronson_id: 1005 }), { rpcOscar: () => ({ data: { ok: false, cod: "TRONSON_INVALID" }, error: null }) });
+  assertEquals([r.status, r.corp.cod, r.corp.necunoscut], [409, "TRONSON_INVALID", undefined]);
+  assertMatch(r.corp.error, /nimic înregistrat/);
+  assertEquals(mesajRefuzOscar({ cod: "TRONSON_INVALID" }).status, 409);
+});
+
+Deno.test("tronson: Rompetrol — tronsonul din listă e scris; „nu știu” scris; fără tronson = INSERT-ul de dinainte (fără coloane noi)", async () => {
+  const a = await trimite(rpTr({ tronson_id: 1001 }));
+  assertEquals(a.status, 200);
+  const insA = inserturiAlim(a.ops)[0].date as Record<string, unknown>;
+  assertEquals([insA.tronson_id, insA.tronson_nu_stiu], [1001, false]);
+  assertEquals(a.rpcuri.find(x => x.nume === "fn_tronsoane_santier")?.args, { p_site_id: 4 });
+  const b = await trimite(rpTr({ tronson_nu_stiu: true }));
+  const insB = inserturiAlim(b.ops)[0].date as Record<string, unknown>;
+  assertEquals([insB.tronson_id, insB.tronson_nu_stiu], [null, true]);
+  assertEquals(b.rpcuri.some(x => x.nume === "fn_tronsoane_santier"), false);
+  const c = await trimite(rpTr());
+  const insC = inserturiAlim(c.ops)[0].date as Record<string, unknown>;
+  assertEquals(["tronson_id" in insC, "tronson_nu_stiu" in insC], [false, false]);
+});
+
+Deno.test("tronson: Rompetrol — tronson străin / fără șantier / listă picată = refuz ÎNAINTEA bonului comun și a pozelor", async () => {
+  const bon = { bon_mode: "creeaza_bon", total_litri_bon: 500, foto_base64: POZA, foto_pompa_base64: POZA };
+  const cazuri: Array<[Record<string, unknown>, Config, number]> = [
+    [rpTr({ tronson_id: 1005, ...bon }), {}, 409],                       // nu e în lista șantierului 4
+    [rpTr({ tronson_id: 1001, site_id: 6, ...bon }), {}, 409],           // lista întoarsă e a altui șantier
+    [rpTr({ tronson_id: 1001, site_id: null, ...bon }), {}, 409],        // fără șantier
+    [rpTr({ tronson_id: 1001, ...bon }), { rpcTronsoane: () => ({ data: null, error: { code: "57014", message: "timeout" } }) }, 503],
+    [rpTr({ tronson_id: 1001, ...bon }), { rpcTronsoane: () => ({ data: { nu: "lista" }, error: null }) }, 503],
+  ];
+  for (const [corp, cfg, status] of cazuri) {
+    const r = await trimite(corp, cfg);
+    assertEquals(r.status, status, JSON.stringify(corp));
+    assertEquals(r.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), false);
+    assertEquals(r.uploaduri.length, 0);
+    assertEquals(inserturiAlim(r.ops).length, 0);
+    assertMatch(r.corp.error, /nimic înregistrat/);
+  }
+});
+
+Deno.test("tronson: Rompetrol — garda BD la INSERT (23514 TRONSON_INVALID) = 409 sigur; altă eroare 23514 rămâne eroare de salvare", async () => {
+  const r = await trimite(rpTr({ tronson_id: 1001 }), { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: tronsonul 1001 nu este al proiectului santierului 4" } });
+  assertEquals([r.status, r.corp.cod], [409, "TRONSON_INVALID"]);
+  const s = await trimite(rpTr({ tronson_id: 1001 }), { insertAlimEroare: { code: "23514", message: "new row violates check constraint check_cantitate_valida" } });
+  assertEquals([s.status, s.corp.cod], [500, undefined]);
 });
