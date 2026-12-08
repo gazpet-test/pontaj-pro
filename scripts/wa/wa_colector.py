@@ -368,6 +368,7 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
     nr = {c: 0 for c in CATEGORII}; nr.update({k: 0 for k in PE_CHEI})
     mesaje, semne_k, ordine, incarcate, schelete, citite = {}, {}, [], set(), set(), 0
     zile_k, limite_k, contrazise = {}, {}, 0          # cheie -> [(jos, sus)] pe instantanee; cheie -> {(min, max)}; instantanee / chei contrazise
+    date_k = {}                                        # cheie -> zilele sigure (din pre) vazute in ORICE instantaneu
     for s in instantanee:
         randuri = s["randuri"]
         if not instantaneu_confirmat(s, tc, numar):
@@ -392,7 +393,7 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
                 if iv is not None:
                     limite_k.setdefault(k, set()).add(iv)
                     d = J.ora_locala(iv[0]).date()
-                    if (zj is not None and d < zj) or (zs is not None and d > zs): contrazis = True   # separatoarele contrazise de ora sigura a unui rand
+                    date_k.setdefault(k, set()).add(d)
             if m is None: continue
             if k in mesaje:
                 if semne_k[k]["amprenta"] != semne["amprenta"]: nr["conflicte"] += 1; continue
@@ -417,6 +418,9 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
         js, ss = [a for a, _ in ivs if a is not None], [b for _, b in ivs if b is not None]
         zj, zs = (max(js) if js else None), (min(ss) if ss else None)
         if zj is not None and zs is not None and zj > zs: contrazise += 1
+        # jak r2 P1: intervalul FINAL al cheii (separatorul poate veni dintr-o captura in care randul era schelet) comparat cu zilele sigure ale cheii din
+        # TOATE capturile (data poate veni dintr-o captura fara separator)
+        if any((zj is not None and d < zj) or (zs is not None and d > zs) for d in date_k.get(k, ())): contrazise += 1
         if zj is not None or zs is not None: zile[k] = (zj, zs)
     nr["separatoare_contrazise"] = contrazise
     if contrazise: zile = {}

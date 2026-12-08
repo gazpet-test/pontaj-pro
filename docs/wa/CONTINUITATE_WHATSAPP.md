@@ -146,6 +146,8 @@ alinierea calculată a containerului. După reparații, aceeași probă: 20 de m
   bulei în semnalul de așezare (independentă de lățimea ferestrei). Fără schimbări de BD.
   Review Jakarinos r1 (3 P1 + 1 P2): ziua = interval din separatoarele PREZENTE (un separator lipsă nu mai poate da ziua precedentă), fusul browserului
   verificat (`Europe/Bucharest`), marginile din ora dublată = ambele momente, aducerea în ecran cu identitatea verificată în același apel + proba ei jsdom.
+  Review Jakarinos r2 (1 P1): intervalul FINAL al fiecărei chei comparat cu zilele sigure ale cheii din TOATE capturile (separatorul lângă schelet într-o
+  captură, data sigură în alta).
 - 08.12.2026 — colector v2 (DOM-ul real): cheia = id-ul hex al mesajului (fără JID), conversația legată la deschidere (titlu + număr verificat în „Detalii
   contact”) și verificată în fiecare instantaneu, direcția din semnale concordante, schelete virtualizate, ora dedusă pentru documente, text restrâns
   refuzat, liste păstrate întregi, derulare cu poziția panoului. Fără schimbări de BD. Rocky (redari@).

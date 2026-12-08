@@ -826,6 +826,24 @@ class Separatoare(unittest.TestCase):
         p = self.plan_zi([m(a, "Azi", "Ieri")] + rest)
         self.assertIsNone(ora_k(p, 2)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
 
+    def test_separator_dintr_o_captura_data_sigura_din_alta(self):
+        # jak r2 P1: captura 1 = separatoarele langa SCHELETE (A sub „Ieri”, C sub „Azi”); captura 2 = aceleasi randuri incarcate, datate (A 06.12, C 08.12),
+        # fara separatoare. Data sigura a lui A contrazice „Ieri” din cealalta captura -> separatoarele ignorate; B (12:00, fara data) ramane nededus.
+        for extra in ({}, {"restrans": True}, {"poz": -300}):                                   # ancore persistabile / restranse / cu directie incerta
+            a, c = datat(1, "10:00", D6, out=True, **extra), datat(3, "14:00", D8, out=True, **extra)
+            s1 = [m(schelet(1), "Ieri"), m(doc(2, "12:00", out=True)), m(schelet(3), "Azi")]
+            s2 = [m(a), m(doc(2, "12:00", out=True)), m(c)]
+            for ordine in ((s1, s2), (s2, s1)):
+                p = self.plan_zi(*ordine)
+                self.assertIsNone(ora_k(p, 2), (extra, ordine is s1)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+                self.assertFalse(p["curat"])
+        # aceeasi forma, dar datele sigure CONFIRMA separatoarele (A 07.12 sub „Ieri”): B se deduce pe 07.12, in ambele ordini
+        s1 = [m(schelet(1), "Ieri"), m(doc(2, "12:00", out=True)), m(schelet(3), "Azi")]
+        s2 = [m(datat(1, "10:00", D7, out=True)), m(doc(2, "12:00", out=True)), m(datat(3, "14:00", D8, out=True))]
+        for ordine in ((s1, s2), (s2, s1)):
+            p = self.plan_zi(*ordine)
+            self.assertEqual((ora_k(p, 2), p["numar"]["separatoare_contrazise"]), ("2026-12-07T10:00:00Z", 0))
+
     def test_intervale_disjuncte_pe_instantanee(self):
         # un instantaneu pune documentul intre „Ieri” si „Azi” (07.12), altul dupa „Azi” (08.12): intersectia e goala -> contradictie, nimic ghicit
         a = datat(1, "08:58", D7, out=True)
