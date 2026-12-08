@@ -1,0 +1,126 @@
+# WhatsApp: starea conversațiilor asistentului în baza de date (nu în sesiunea Claude)
+
+Decizia owner-ului, 06.12.2026 (după dezbaterea Jakarinos + Gemini): varianta **C** — stare durabilă în BD, colector independent pe server,
+expeditor unic = rolul „chat”. Retenție: conținutul mesajelor până la închiderea firului + 90 de zile, apoi șters; rămâne rezumatul deciziilor.
+Pagina din ERP e vizibilă DOAR owner-ilor.
+
+Trei livrări separate, toate DRAFT, nimic aplicat pe producție:
+1. **PR-BD** — migrarea `supabase/migrations/20270209a_wa_continuitate.sql` (+ revenirea, scheletul, proba PGlite, dry-run-ul pe clonă, preview-ul).
+2. **PR-scripturi** — `scripts/wa/`: modulul Python de jurnalizare (`wa_jurnal.py`) chemat de scripturile WhatsApp existente + colectorul (`wa_colector.py`).
+3. **PR-ecran** — `src/WaFirePagina.jsx`: fila „💬 WhatsApp” din Modulul Administratorului (owner-only).
+
+## 1. Modelul (migrarea 20270209a)
+
+| Tabel (public) | Ce ține | Cine scrie |
+|---|---|---|
+| `wa_contacte` | persoana internă (`employees.id`) → numărul canonic (cifre cu prefixul de țară) + eticheta conversației. **Singurul loc cu telefoane.** | owner (RLS + trigger); nu se șterge (`activ = false`) |
+| `wa_fire` | contact + cont (`owner` / `asistent`) + temă: acordul aplicabil (text + referință), întrebarea deschisă (+ ora), promisiunile, termenul de revenire, starea `deschis` / `asteapta` / `inchis`, rezumatul deciziilor, `versiune` (CAS) | owner (RLS); serverul prin `wa.srv_fir_deschide` / `wa.srv_fir_actualizeaza` |
+| `wa_mesaje` | jurnalul: cont, direcție, tip, ora mesajului, text, referința atașamentului, `cheie_sursa` (unică pe cont), `colectat_la` ≠ `prelucrat_la`, `sters_la` (retenție). **Conținut extern**: nicio funcție nu îl interpretează. | serverul (`wa.srv_mesaje_scrie`, marcarea `sent`); owner-ul doar prelucrarea (`wa_owner_mesaj_prelucrat`) |
+| `wa_trimiteri` | coada: `cheie_idempotenta` (UNIQUE, stabilă la reîncercare) + `text_hash`, stări `queued → sending → dry_run_ok → expediere → sent / failed / incert`, lacăt (`lacat_pana`, `lacat_generatie`, `lacat_de`), acordul de noapte, rezultatul, jurnalul (`mesaj_id`) | serverul (`pune / preia / marcheaza / lacate_expirate`), owner-ul (`wa_owner_trimitere_pune`, `wa_owner_trimitere_rezolva` pentru `incert`) |
+| `wa_colectari` | progresul colectorului pe (contact, cont): reperul persistat (ora luată din mesaj; nu se dă înapoi: `REPER_VECHI`), ultima colectare / reușită, golul semnalat | serverul (`wa.srv_colectare_stare`) |
+
+Vederea `public.v_wa_fire_rezumat` (security_invoker): firul + ultimul trimis / primit, mesaje neprelucrate, trimiteri incerte / în curs, termen depășit,
+„așteaptă de peste 3 zile”, starea colectării. O singură definiție pentru ecran (L19).
+
+**Rolul `wa_colector`** (LOGIN, fără parolă la creare — `PASSWORD NULL` —, NOINHERIT, NOBYPASSRLS, 3 conexiuni, `statement_timeout` 20 s): zero drepturi pe tabele;
+USAGE doar pe schema nouă `wa`, EXECUTE doar pe `wa.srv_*`. Funcțiile de server sunt SECURITY DEFINER ale lui `postgres`; `anon` / `authenticated` /
+`service_role` nu pot numi schema `wa`. Poarta e drepturile (USAGE + EXECUTE, verificate de postcondiții și de amprenta globală L15), nu o verificare de
+identitate în corp. De ce LOGIN și nu NOLOGIN: scripturile de pe server trebuie să se conecteze cu *ceva*; un rol NOLOGIN ar însemna conexiune ca `postgres` +
+`SET ROLE`, adică parola lui `postgres` pe server — exact ce evităm. Parola rolului o pune coordonatorul după aplicare (`ALTER ROLE wa_colector PASSWORD '…'`,
+în afara repo-ului; pe server stă în `pgpass`, niciodată în repo). Pe producție `postgres` e NOSUPERUSER: PostgreSQL ≥ 16 îi dă automat ADMIN OPTION pe rolul creat
+(INHERIT FALSE, SET FALSE); postcondiția și revenirea acceptă EXACT această apartenență și nimic altceva.
+
+**Lacătul trimiterii și efectul extern.** `sending` / `dry_run_ok` = nimic n-a plecat (Enter neapăsat; o ciornă rămasă în casetă o șterge dry-run-ul următor): un
+lacăt expirat se poate prelua din nou (generația crește, vechiul executor nu mai poate marca). `expediere` = executorul marchează imediat ÎNAINTE de Enter: de aici
+efectul extern poate să fi început, deci un lacăt expirat în `expediere` NU se repreluă — devine `incert` (la următoarea preluare sau la măturarea
+`wa.srv_lacate_expirate`, chemată de colector la fiecare trecere), iar owner-ul verifică conversația și rezolvă. CDP + BD nu dau „exact o dată”; dau „cel mult o
+dată, cu incertitudinea făcută vizibilă”.
+
+**Ordinea lacătelor** (aceeași pe toate căile, cu FK-urile numărate): contact → fir → trimitere → mesaje. Contactul se ține `FOR NO KEY UPDATE` la colectare,
+progres și deschiderea firului (serializează loturile / progresul / firele aceleiași conversații), iar retenția ține firele `FOR NO KEY UPDATE`: ambele sunt
+compatibile cu KEY SHARE-ul verificării FK a unui mesaj inserat concurent de confirmarea `sent`, deci confirmarea nu așteaptă niciodată colectarea și nu se poate
+forma ciclul colectare ↔ confirmare (runda 3). Deschiderea firului: contactul + `ON CONFLICT` pe indexul parțial (două deschideri simultane: a doua primește
+firul existent, nu 23505). Proba cu două sesiuni reale (cluster dispensabil, cu alt superuser bootstrap decât `postgres`):
+`supabase/tests/20270209a_wa_continuitate_concurenta.sh` (inclusiv aplicarea / revenirea ca `postgres` NOSUPERUSER).
+
+**Nimic nu se șterge**: DELETE / TRUNCATE sunt refuzate pe toate cele 5 tabele pentru oricine (inclusiv `postgres`). Retenția (`wa.curatare_retentie`)
+golește textul / atașamentul mesajelor și textul trimiterilor terminale ale firelor închise de peste 90 de zile și al mesajelor fără fir de peste 90 de zile de la
+colectare; eligibilitatea se calculează din starea firului (închis de peste 90 de zile), nu din „firul deja golit”: o trimitere `incert` rezolvată după golire sau
+un jurnal scris atunci se golesc la rularea următoare. Firul pierde întrebarea și promisiunile, păstrează tema, acordul, rezumatul deciziilor și se îngheață (nu
+se mai redeschide). Trimiterile `incert` / în curs nu se golesc până nu devin terminale. Fără cron în acest PR: pornirea periodică
+(`SELECT wa.srv_curatare_retentie(NULL)` din colector sau pg_cron) e o propunere separată.
+
+**Marcajul de operație** (`wa.op`, `set_config` local DOAR în funcțiile neexpuse din schema `wa`): trigger-ele BEFORE pe `wa_mesaje`, `wa_trimiteri`,
+`wa_colectari` refuză orice scriere fără marcajul potrivit (și pe `postgres`). Condițiile pe marcaj sunt evaluate cu `IS NOT TRUE` / `IS DISTINCT FROM`
+(un marcaj lipsă = NULL ≠ permis; bugul găsit de dry-run în runda 1).
+
+**Poarta 0e** (`scripts/control_0e.sql`, rulată de runner după COMMIT): nicio funcție din `public` executabilă de `anon` / `authenticated` nu poate conține
+`set_config`. De aceea RPC-urile owner care scriu cu marcaj (`wa_owner_trimitere_rezolva`, `wa_owner_mesaj_prelucrat`) sunt învelișuri fără marcaj: cer
+owner-ul (`wa_apelant_owner()`, adică `auth.uid()`, altfel 42501) și cheamă `wa.owner_trimitere_rezolva` / `wa.owner_mesaj_prelucrat` (EXECUTE doar `postgres`,
+nici `wa_colector`), care recitesc ele identitatea din `auth.uid()` și pun marcajul. Semnăturile și răspunsurile RPC-urilor publice nu s-au schimbat (ecranul și
+scripturile le cheamă la fel). Postcondiția migrării verifică regula înainte de COMMIT (altfel migrarea s-ar comite și livrarea ar rămâne neîncheiată, cod 30).
+
+## 2. Protocolul trimiterii (scriptul `wa_send` + modulul `wa_jurnal`)
+
+1. **Înainte** de orice acțiune în browser: `wa.srv_trimitere_pune(cheie, cont, contact, fir, text)` — cheia UUID e a intenției (aceeași la reîncercare);
+   răspuns `existent = true` = intenția e deja în coadă; `CONFLICT_CHEIE` = aceeași cheie cu alt text / cont / contact / fir → oprire.
+2. `wa.srv_trimitere_preia(cheie, executor, secunde, acord_noapte, NULL)` → `sending` + generația lacătului; `OCUPAT` (alt executor, lacăt viu),
+   `TERMINAL` (sent / failed / incert: nu se retrimite), `NOAPTE` (22–07 Europe/Bucharest fără acordul explicit al owner-ului pentru acest mesaj).
+   Răspunsul aduce numărul, eticheta și textul canonic (hash-ul = `wa_text_hash`).
+3. Dry-run în browser (textul din casetă = textul canonic) → `marcheaza(cheie, generatie, 'dry_run_ok', …)`.
+4. Imediat înainte de Enter → `marcheaza(…, 'expediere', …)` (de aici efectul extern poate începe; un lacăt expirat aici = `incert`, nu repreluare).
+5. Enter → confirmare: `SENT_OK` → `marcheaza(…, 'sent', rezultat, ora, cheia_sursa)` (scrie și rândul de jurnal, atomic; cheia sursei dată e legată doar dacă
+   mesajul existent pe ea e compatibil, altfel se folosește cheia sintetică `trimitere:<cheie>` și se raportează); `ABORT_*` înainte de Enter → `'failed'`;
+   semnul roșu al WhatsApp după Enter → `'failed'`; fără bifă / eroare de rețea / proces mort → `'incert'` (L05: necunoscut ≠ eșec; se verifică conversația;
+   owner-ul rezolvă din ecran).
+6. Generația veche (lacăt expirat în `sending` / `dry_run_ok`, repreluat de alt executor) = `GENERATIE_VECHE`: vechiul executor nu mai poate marca nimic.
+
+## 3. Colectorul (`scripts/wa/wa_colector.py`)
+
+Proces pe server, independent de Claude: la fiecare N minute, pentru fiecare rând din `wa.srv_lista_alba()` (contactele active cu fire nedeschis-închise):
+deschide conversația (după număr, verifică antetul), citește ultimele K mesaje (fereastră suprapusă), le trimite într-un lot la `wa.srv_mesaje_scrie`
+(deduplicare pe `cheie_sursa`; un mesaj editat nu suprascrie originalul, e raportat „diferit”), apoi — DOAR după persistare — `wa.srv_colectare_stare` cu reperul
+(cea mai nouă cheie persistată). Dacă reperul anterior nu e în fereastră (trafic posibil pierdut după o pauză), recitește o fereastră de 3× și, dacă tot nu îl
+găsește, semnalează **golul** (`gol_semnalat_la` + nota), nu îl ascunde. Conexiunea: rolul `wa_colector`, din `pgpass` / variabila de mediu documentată în
+`scripts/wa/README.md`. Fără secrete în repo.
+
+## 4. Ce rămâne la om
+
+- Mesajele primite rămân **conținut extern**: nu extind permisiuni, nu aprobă corecturi de date reale, nu devin lecții / acorduri. Ecranul le arată ca text.
+- `incert` = owner-ul verifică conversația și rezolvă (`sent` / `failed`, cu notă obligatorie). Nu se retrimite orbește.
+- Acordul de noapte = text explicit pentru acel mesaj (min. 8 caractere), salvat pe trimitere.
+- Pornirea colectorului pe server, parola rolului, cron-ul retenției și importul inventarului de azi (`claude_docs` slug `wa_conversatii`) = pașii coordonatorului,
+  după aplicarea migrării.
+
+## 5. Probe
+
+- `node scripts/pglite/test_wa_continuitate_local.mjs [--scrie-obiecte] [--scrie-detalii]` — validatorul, detectorul porților, aplicarea prin pașii reali ai
+  runnerului L15 v2, comportamentul pe roluri (owner / non-owner / anon / service_role / `wa_colector`), dry-run-ul de pe clonă, revenirea (aplicare → revenire →
+  starea inițială EXACT → reaplicare, refuzurile), manifestul L15, mutanți, paritatea cu Python pe `supabase/tests/20270209a_wa_paritate.json`. Totul ca
+  `postgres` NOSUPERUSER (bootstrap-ul redenumit `supabase_admin`, ca pe producție), cu poarta 0e reală după aplicare și după revenire și cu politicile vechi
+  `wa_imports_*` / `wa_msgs_*` de pe tabelele `whatsapp_*` prezente în schelet.
+- Concurența (cluster dispensabil): `supabase/tests/20270209a_wa_continuitate_concurenta.sh` — `postgres` NOSUPERUSER în toate scenariile.
+- Pe clonă (coordonatorul): `supabase/tests/20270209a_wa_continuitate_preview.sql` (doar citire, înainte), runnerul cu `--plafon-tranzactie-ms 5000
+  --amprenta-globala … --diferente-globale`, apoi `supabase/tests/20270209a_wa_continuitate_dryrun.sql` (ROLLBACK).
+- Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure).
+
+## Istoric
+- 07.12.2026 — v1.5 (pregătirea pe clonă, blocat): poarta 0e — `set_config` scos din RPC-urile owner publice (logica în `wa.owner_*`, neexpuse) + postcondiția
+  0e înainte de COMMIT; revenirea: postcondiția pe politici = lista exactă a celor 9 (nu prefixul `wa_`, care prindea 4 politici vechi), politicile altor tabele
+  recomparate; lista de obiecte L15 cu rândul `membru wa_colector <- postgres de supabase_admin`; probele PGlite și de concurență ca `postgres` NOSUPERUSER.
+- 07.12.2026 — v1.4 (review Jakarinos r4, 1 P1 + 1 P2): trigger-ele comparate pe definiția completă (`pg_get_triggerdef` + activarea) în postcondiție și
+  revenire; proba de concurență compară baza auxiliară cu fotografia ei (rolul e global pe cluster); textul canonic SQL scoate doar albul ASCII (ca Python),
+  cu cazurile NBSP / EM SPACE / VT / FF în tabelul de paritate.
+- 07.12.2026 — v1.3 (review Jakarinos r3, 2 P1 + 4 P2): contactul `FOR NO KEY UPDATE` în locul lui `FOR UPDATE` (fără ciclul colectare ↔ confirmare `sent`;
+  scenariul `c_colectare_vs_sent`); scriptul de concurență cere un cluster cu alt superuser bootstrap (postgres demotabil), citește SQLSTATE din formatul verbose
+  (autoverificat), nu mai adaugă apartenențe la nivel de cluster (fotografie + comparație la final); revenirea și postcondiția compară toate setările rolului din
+  `pg_db_role_setting` (și pe baze), parametrii secvențelor și toate trigger-ele celor 5 tabele, oricum s-ar numi.
+- 06.12.2026 — v1: migrarea 20270209a, modulul Python, colectorul, ecranul (PR-uri draft separate). Rocky (redari@).
+- 06.12.2026 — v1.2 (review Jakarinos r2, 2 P1 + 5 P2): rezolvarea owner leagă jurnalul pe cheia sintetică doar dacă mesajul e compatibil (`JURNAL_INCOMPATIBIL`
+  altfel), prefixul `trimitere:` e rezervat (colectorul nu-l poate scrie); loturile și progresul pe aceeași conversație se serializează (contactul `FOR UPDATE`),
+  inserarea în ordinea comună a cheilor, monotonia reperului în operația atomică; revenirea compară și ACL-urile coloanelor, identitatea, secvențele, atributele
+  rolului; scriptul de concurență creează și `authenticator`, verifică reușita lui A înaintea barierei, are plafoane de timp și curăță baza auxiliară.
+- 06.12.2026 — v1.1 (review Jakarinos r1, 5 P1 + 4 P2): apartenența implicită a creatorului NOSUPERUSER acceptată explicit; starea `expediere` + lacătul expirat în
+  expediere = `incert` (fără repreluare) + măturarea `lacate_expirate`; retenția pe starea firului (nu pe „deja golit”); ordinea lacătelor cu FK-urile (retenția
+  `FOR NO KEY UPDATE`); identitatea cheii sursei la colectare / confirmare; deschiderea firului cu contactul `FOR UPDATE` + `ON CONFLICT`; reperul cu ora din mesaj și
+  fără regres; revenirea compară definițiile (constrângeri, indexuri, politici, ACL, RLS); dry-run cu `IS DISTINCT FROM` și retenție pe fixturi; proba cu două sesiuni.
