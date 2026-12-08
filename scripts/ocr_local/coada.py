@@ -66,8 +66,7 @@ VRAM_MARJA_MB = 1024         # ca E3: memoria peste bază + 1 GB fără procese 
 STARE_MAX_S = 60             # stare.json se reîmprospătează cel puțin o dată pe minut cât procesul trăiește
 # Sursa PDF pentru textul convocator: doar de pe aceste rădăcini (citire), cu sha256 = cel din plan.
 SURSE_TEXT = ('C:/Users/Public/paw-data/', 'Z:/', 'G:/', '//gazpet-tnas/')
-# Pentru planurile din proiecte_citire: în afară de <COD>\ocr\ (verificat separat), doar originalul de pe NAS.
-SURSE_TEXT_PROIECTE = ('Z:/',)
+# Planurile din proiecte_citire NU folosesc SURSE_TEXT: PDF-ul se copiază întâi în <COD>\ocr\…\pdf\ (Jakarinos #1321 r2 P1).
 
 
 def acum_iso():
@@ -131,8 +130,12 @@ SID_OWNER_RIGHTS = 'S-1-3-4'
 # FILE_WRITE_DATA / ADD_FILE, FILE_APPEND_DATA / ADD_SUBDIRECTORY, FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES,
 # DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE
 MASCA_SCRIERE = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
-# părintele rădăcinii: doar ce permite redenumirea / ștergerea rădăcinii sau schimbarea drepturilor (adăugarea de frați e inofensivă)
-MASCA_PARINTE = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+# strămoșii rădăcinii, până la rădăcina discului (Jakarinos #1321 r2 P1): ce permite redenumirea / ștergerea strămoșului sau
+# a unui copil al lui de pe lanț (DELETE, FILE_DELETE_CHILD), ori schimbarea drepturilor / proprietarului; adăugarea de frați
+# e inofensivă. Pe strămoși contează doar ACE-urile care li se aplică lor (nu cele doar de moștenire).
+MASCA_STRAMOS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+# TrustedInstaller (proprietarul lui C:\ pe Windows) e mai privilegiat decât procesul cozii: permis DOAR pe strămoși.
+SID_TRUSTEDINSTALLER = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 ACE_PERMIS, ACE_PERMIS_CALLBACK = 0x0, 0x9
 ACE_INTERZIS, ACE_INTERZIS_CALLBACK = 0x1, 0xA
 ACE_DOAR_MOSTENIRE = 0x08   # INHERIT_ONLY_ACE: nu se aplică obiectului, ci copiilor creați ulterior
@@ -244,11 +247,10 @@ def _verifica_securitate(cale, masca, permisi, *, cu_mostenire):
             raise ValueError('drept de scriere pentru alt principal (%s, masca 0x%x) pe %s' % (sid, m, cale))
 
 
-def verifica_drepturi_proiect(plan_dir, proiecte=None):
-    """Pentru un plan din RADACINI_PROIECTE: drepturile pe părintele rădăcinii (redenumire / ștergere a rădăcinii), pe lanțul
-    rădăcină -> plan și pe tot arborele planului (inclusiv ACE-urile moștenite de fișierele create ulterior). Refuz =
-    ValueError. Planurile din paw-data nu trec pe aici. Pe alt sistem decât Windows: refuz (coada rulează pe server)."""
-    full = os.path.abspath(str(plan_dir))
+def _drepturi_lant(cale, proiecte=None):
+    """Strămoșii rădăcinii (până la rădăcina discului, MASCA_STRAMOS) + lanțul rădăcină -> `cale` (MASCA_SCRIERE, cu ACE-urile
+    de moștenire). -> (cale absolută, principalii permiși). Refuz = ValueError. Doar pe Windows."""
+    full = os.path.abspath(str(cale))
     radacina = None
     for r in (RADACINI_PROIECTE if proiecte is None else proiecte):
         baza = os.path.abspath(str(r)).rstrip('\\/')
@@ -256,11 +258,17 @@ def verifica_drepturi_proiect(plan_dir, proiecte=None):
             radacina = baza
             break
     if radacina is None:
-        raise ValueError('plan in afara radacinilor proiectelor: %s' % full)
+        raise ValueError('cale in afara radacinilor proiectelor: %s' % full)
     if os.name != 'nt':
         raise ValueError('verificarea drepturilor pe proiecte_citire e doar pe Windows')
     permisi = {SID_SYSTEM, SID_ADMINISTRATORI, sid_proces()}
-    _verifica_securitate(os.path.dirname(radacina), MASCA_PARINTE, permisi, cu_mostenire=False)
+    stramos = os.path.dirname(radacina)
+    while True:  # toți strămoșii, până la rădăcina discului (ancora: C:\, proprietar TrustedInstaller)
+        _verifica_securitate(stramos, MASCA_STRAMOS, permisi | {SID_TRUSTEDINSTALLER}, cu_mostenire=False)
+        sus = os.path.dirname(stramos)
+        if sus == stramos:
+            break
+        stramos = sus
     lant, cur = [], full
     while True:
         lant.append(cur)
@@ -269,6 +277,14 @@ def verifica_drepturi_proiect(plan_dir, proiecte=None):
         cur = os.path.dirname(cur)
     for c in reversed(lant):
         _verifica_securitate(c, MASCA_SCRIERE, permisi, cu_mostenire=True)
+    return full, permisi
+
+
+def verifica_drepturi_proiect(plan_dir, proiecte=None):
+    """Pentru un plan din RADACINI_PROIECTE: drepturile pe strămoșii rădăcinii (până la rădăcina discului), pe lanțul
+    rădăcină -> plan și pe tot arborele planului (inclusiv ACE-urile moștenite de fișierele create ulterior). Refuz =
+    ValueError. Planurile din paw-data nu trec pe aici. Pe alt sistem decât Windows: refuz (coada rulează pe server)."""
+    full, permisi = _drepturi_lant(plan_dir, proiecte)
     stiva = [full]
     while stiva:  # arborele planului; reparse points nu se urmează (verifica_arbore le refuză oricum)
         with os.scandir(stiva.pop()) as it:
@@ -717,18 +733,21 @@ def jurnal(root, ev, **campuri):
 
 # --- textul convocator -------------------------------------------------------------------------------------------------
 def _pdf_proiect_permis(cand):
-    """PDF-ul sursă al unui plan din proiecte_citire: sub <COD>\\ocr\\ sau pe Z: (SURSE_TEXT_PROIECTE), strămoșii fără
-    reparse point, fișier obișnuit, fără legături fizice. Fals = nu se deschide (textul se sare, nu e eroare)."""
+    """PDF-ul sursă al unui plan din proiecte_citire: DOAR copia de sub <COD>\\ocr\\ (Jakarinos #1321 r2 P1: fără excepția
+    Z:, a cărei literă nu dovedește originalul de pe NAS). Strămoșii fără reparse point, fișier obișnuit, fără legături fizice
+    și drepturile T-A pe strămoși + lanțul până la PDF. Fals = nu se deschide (textul se sare, nu e eroare)."""
     full = os.path.abspath(str(cand))
-    norm = full.replace('\\', '/').lower()
-    if not (sub_proiecte(full) or norm.startswith(tuple(s.lower() for s in SURSE_TEXT_PROIECTE))):
+    if not sub_proiecte(full):
         return False
     try:
         stramosi_fara_reparse(full)
         st = os.lstat(full)
+        if not (stat.S_ISREG(st.st_mode) and not _reparse(st) and st.st_nlink == 1):
+            return False
+        _drepturi_lant(full)
     except (ValueError, OSError):
         return False
-    return stat.S_ISREG(st.st_mode) and not _reparse(st) and st.st_nlink == 1
+    return True
 
 
 def text_plan(plan_dir, doc):
@@ -736,33 +755,33 @@ def text_plan(plan_dir, doc):
     DOAR dacă e pe o rădăcină de citire și are sha256 = input_sha256 din plan; altfel textul se sare (nu e eroare)."""
     from .asamblare import asambleaza_document
     plan_dir = pathlib.Path(plan_dir)
-    # Plan din proiecte_citire (Jakarinos #1321 r1 P1): PDF-ul se citește DOAR din <COD>\ocr\ (strămoși fără reparse,
-    # fișier obișnuit fără legături fizice) sau originalul de pe NAS (Z:, doar citire) — excepție explicită: originalul
-    # e sursa primară. Nu din paw-data / G: / UNC. Planurile din paw-data: neschimbat.
+    # Plan din proiecte_citire (Jakarinos #1321 r1 P1 + r2 P1): PDF-ul se citește DOAR din copia de sub <COD>\ocr\
+    # (_pdf_proiect_permis); sursa din plan.json (NAS, paw-data, G:, UNC) NU se deschide. Planurile din paw-data: aceleași surse.
     proiect = sub_proiecte(os.path.abspath(str(plan_dir)))
-    surse = SURSE_TEXT_PROIECTE if proiect else SURSE_TEXT
     candidati = [plan_dir.parent / 'pdf' / (plan_dir.name + '.pdf')]
     src = doc.get('source')
-    if isinstance(src, str):
+    if isinstance(src, str) and not proiect:
         norm = src.replace('\\', '/')
         if (norm.lower().endswith('.pdf') and ':' not in norm[2:] and '/../' not in norm + '/'
-                and norm.lower().startswith(tuple(s.lower() for s in surse))):
+                and norm.lower().startswith(tuple(s.lower() for s in SURSE_TEXT))):
             candidati.append(pathlib.Path(src))
-    sursa = None
+    date = None
     for cand in candidati:
         try:
             if proiect and not _pdf_proiect_permis(cand):
                 continue
-            if cand.is_file() and sha_fisier(cand) == doc.get('input_sha256'):
-                sursa = cand
-                break
+            if cand.is_file():
+                b = cand.read_bytes()  # o singură citire: sha-ul și fitz folosesc ACEIAȘI bytes (r2 P1: fără redeschidere)
+                if hashlib.sha256(b).hexdigest() == doc.get('input_sha256'):
+                    date = b
+                    break
         except OSError:
             continue
-    if sursa is None:
+    if date is None:
         return {'sarit': 'sursa PDF negasita sau schimbata fata de plan'}
     import fitz
     pagini = sorted({int(p['page']) for p in doc.get('pages', [])})
-    with fitz.open(sursa) as pdf:
+    with fitz.open(stream=date, filetype='pdf') as pdf:
         native = {n: pdf[n - 1].get_text() for n in pagini if 1 <= n <= pdf.page_count}
     text, st = asambleaza_document(plan_dir.parent, plan_dir.name, pagini_native=native)
     (plan_dir / 'text_conv.txt').write_text(text, encoding='utf-8', newline='\n')

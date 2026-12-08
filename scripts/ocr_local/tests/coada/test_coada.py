@@ -429,6 +429,70 @@ class RadacinaProiecteTests(unittest.TestCase):
                 else:
                     self.assertEqual(q.adauga([str(a)], 'citire')['id'], 'c000001')
 
+    def test_stramosii_radacinii_verificati_pana_la_disc(self):
+        # Jakarinos #1321 r2 P1: un strămoș mai sus decât părintele rădăcinii, cu DELETE / FILE_DELETE_CHILD pentru alt
+        # principal, permite înlocuirea întregului arbore după verificare
+        USERS = '*S-1-5-32-545'
+        for arg, refuzat in ((('/grant', USERS + ':(DC)'), True), (('/grant', USERS + ':(DE)'), True),
+                             (('/grant', USERS + ':(WDAC)'), True), (('/grant', USERS + ':(AD)'), False),
+                             (('/grant', USERS + ':(RX)'), False)):
+            with self.subTest(arg=arg), temporar() as root:
+                pc = root / 's1' / 's2' / 'proiecte_citire'
+                with patch.object(Q, 'RADACINI', (root / 'paw',)), patch.object(Q, 'RADACINI_PROIECTE', (pc,)):
+                    q = Q.Coada(root / 'paw' / 'coada')
+                    a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+                    self.icacls(root / 's1', *arg)  # bunicul părintelui rădăcinii: nu era verificat
+                    if refuzat:
+                        with self.assertRaisesRegex(ValueError, 'alt principal'):
+                            q.adauga([str(a)], 'citire')
+                    else:
+                        self.assertEqual(q.adauga([str(a)], 'citire')['id'], 'c000001')
+
+    def test_pdf_local_cu_drepturi_largite_nu_se_deschide(self):
+        # Jakarinos #1321 r2 P1: PDF-ul din dosarul frate al planului intră în perimetrul DACL
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            interior = a.parent / 'pdf' / 'A.pdf'
+            plan['input_sha256'] = self.pdf(interior)
+            self.icacls(interior, '/grant', '*S-1-5-32-545:(M)')
+            self.assertIn('sarit', Q.text_plan(a, plan))
+            self.assertFalse((a / 'text_conv.txt').exists())
+
+    def test_pdf_inlocuit_intre_sha_si_deschidere_nu_schimba_textul(self):
+        # Jakarinos #1321 r2 P1: sha-ul și fitz folosesc aceiași bytes; o înlocuire a fișierului înainte de deschidere
+        # nu ajunge în text
+        import fitz
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            interior = a.parent / 'pdf' / 'A.pdf'
+            plan['input_sha256'] = self.pdf(interior, 'Continut verificat ')
+            self.pdf(ext / 'B.pdf', 'Continut strecurat ')
+            deschide = fitz.open
+
+            def schimba_apoi_deschide(*a_, **k):
+                interior.write_bytes((ext / 'B.pdf').read_bytes())  # înlocuirea, după verificarea sha
+                return deschide(*a_, **k)
+            with patch.object(fitz, 'open', schimba_apoi_deschide):
+                Q.text_plan(a, plan)
+            text = (a / 'text_conv.txt').read_text(encoding='utf-8')
+            self.assertIn('Continut verificat', text)
+            self.assertNotIn('Continut strecurat', text)
+
+    def test_sursa_din_plan_nu_se_deschide_pentru_proiecte_nici_pe_nas(self):
+        # Jakarinos #1321 r2 P1: litera Z: nu dovedește NAS-ul; excepția e scoasă, PDF-ul se copiază în <COD>\ocr\
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = self.pdf(ext / 'A.pdf')
+            plan['source'] = str(ext / 'A.pdf')
+            pref = str(ext).replace('\\', '/') + '/'  # „Z:” simulat: orice prefix declarat ca NAS
+            with patch.object(Q, 'SURSE_TEXT', Q.SURSE_TEXT + (pref,)), \
+                    patch.object(Q, 'SURSE_TEXT_PROIECTE', (pref,), create=True):
+                self.assertIn('sarit', Q.text_plan(a, plan))
+            self.assertFalse((a / 'text_conv.txt').exists())
+
     def test_drepturi_largite_dupa_adaugare_refuzate_inaintea_fazei(self):
         with temporar() as root, patch.object(Q, 'RADACINI_PROIECTE', (root / 'proiecte_citire',)):
             s = Sistem(root)
