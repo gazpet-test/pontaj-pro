@@ -1,8 +1,8 @@
 // Proba LOCALĂ a migrării 20270209a (WhatsApp: starea conversațiilor în BD) pe PGlite — NU atinge nicio bază reală.
 // Baza = scheletul supabase/tests/20270209a_wa_continuitate_schelet.sql (rolurile Supabase, auth, profiles, employees, privilegiile implicite periculoase)
-//   + date sintetice (angajați fictivi, numere fictive, conturi fictive). Migrarea rulează ca runnerul: plafonul 5000 + marcajele prologului + pașii REALI L15 v2
+//   + date sintetice (angajați fictivi, numere fictive, conturi fictive). Migrarea rulează ca runnerul: plafonul extins 15000 + marcajele prologului + pașii REALI L15 v2
 //   (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin); revenirea cu 2000.
-// 0. Validatorul runnerului (5000 / 2000), fișierele LF fără BOM, detectorul porților Izometrie („neatins” declarat și acceptat), LOCK-urile statice (setul de zi).
+// 0. Validatorul runnerului (15000 + --plafon-extins / 2000), fișierele LF fără BOM, detectorul porților Izometrie („neatins” declarat și acceptat), LOCK-urile statice (setul de zi).
 // 1. Aplicarea prin pașii runnerului; reaplicarea = refuz, nimic schimbat.
 // 2. Comportament, ca rolurile reale: rolul de server (SET SESSION AUTHORIZATION wa_colector), owner / non-owner (authenticated cu JWT), anon, service_role:
 //    contacte / fire (RLS + trigger-e: proveniență, versiune CAS, tranziții, imuabilitate, fără DELETE), lista albă, colectarea (dedup, „diferite”, lotul invalid = nimic
@@ -41,7 +41,7 @@ const F_OB = `supabase/tests/${N}.l15.obiecte.tsv`, F_DRY = `supabase/tests/${N}
 const F_TEST = 'scripts/pglite/test_wa_continuitate_local.mjs'
 const SCHELET = citeste(F_SCHELET), M = citeste(F_M)
 let R = citeste(F_R)
-const PLAFON = 5000, PLAFON_REV = 2000
+const PLAFON = 15000, PLAFON_REV = 2000   // plafonul EXTINS (acordul owner-ului 08.12.2026), cu --plafon-extins
 
 let esec = 0, nrOk = 0
 const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
@@ -171,12 +171,14 @@ async function fixturi(db) {
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 console.log('0. validatorul runnerului, fișierele, detectorul porților, LOCK-urile statice')
 {
-  for (const [f, p] of [[F_M, PLAFON], [F_R, PLAFON_REV]]) {
-    const v = validator(join(ROOT, f), '--plafon-tranzactie-ms', String(p))
+  for (const [f, p, x] of [[F_M, PLAFON, ['--plafon-extins']], [F_R, PLAFON_REV, []]]) {
+    const v = validator(join(ROOT, f), '--plafon-tranzactie-ms', String(p), ...x)
     ok(v.ok && /^OK \d+ /.test(v.out), `${f} trece validatorul cu ${p}: ${v.out}`)
   }
   const vx = validator(join(ROOT, F_M), '--plafon-tranzactie-ms', '2000')
-  ok(!vx.ok && /PLAFON_DIFERIT/.test(vx.out), 'migrarea cu plafon 2000 = refuz PLAFON_DIFERIT (cere 5000)')
+  ok(!vx.ok && /PLAFON_(EXTINS_)?DIFERIT/.test(vx.out), 'migrarea cu plafon 2000 = refuz (cere 15000 + --plafon-extins)')
+  const vs = validator(join(ROOT, F_M), '--plafon-tranzactie-ms', String(PLAFON))
+  ok(!vs.ok && /PLAFON_EXTINS_DIFERIT/.test(vs.out), 'migrarea fără --plafon-extins = refuz PLAFON_EXTINS_DIFERIT')
   const vf = validator(join(ROOT, F_M), '--fara-plafon')
   ok(!vf.ok && /PLAFON_LIPSA/.test(vf.out), 'migrarea fără plafon = refuz PLAFON_LIPSA')
   for (const f of [F_M, F_R, F_SCHELET, F_OB, F_DRY, F_PREV, F_PAR, F_TEST].filter(f => existsSync(join(ROOT, f)))) {
@@ -481,8 +483,8 @@ console.log('4. reveniri: aplicare → revenire → starea inițială EXACT → 
   await livreaza(db, M)
   const rn = await revino(db, R, { marcaj: false })
   ok(!rn.ok && /garda invalida/.test(rn.eroare) && await stare(db) === S_APLICAT, 'revenirea nearmată = refuz, nimic schimbat')
-  const rp = await revino(db, R, { plafon: 5000, marcajPlafon: 5000 })
-  ok(!rp.ok && /PLAFON_TRANZACTIE lipsa/.test(rp.eroare) && await stare(db) === S_APLICAT, 'revenirea cu plafonul migrării (5000) = refuz')
+  const rp = await revino(db, R, { plafon: PLAFON, marcajPlafon: PLAFON })
+  ok(!rp.ok && /PLAFON_TRANZACTIE lipsa/.test(rp.eroare) && await stare(db) === S_APLICAT, 'revenirea cu plafonul migrării (15000) = refuz')
   const rr = await revino(db, R)
   ok(rr.ok && await stare(db) === S_INITIAL, 'revenirea (ca postgres NOSUPERUSER, cu politicile vechi wa_* prezente) = starea inițială EXACT' + (rr.ok ? ` (${difera(await stare(db), S_INITIAL).join(',') || 'identic'})` : ': ' + rr.eroare))
   ok((await pg(db, `SELECT string_agg(c.relname || '.' || p.polname, ',' ORDER BY p.polname) FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relname LIKE 'whatsapp\\_%'`)).c
