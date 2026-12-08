@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI } from './cost.mjs'
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
-import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR } from './generator.mjs'
+import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
 import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
@@ -289,6 +289,32 @@ describe('generatorul', () => {
     const api = apiFals([raspunsApi([unealta('trimite_mail', { catre: 'x' })]), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])])
     await rulare(api)
     expect(api.cereri[1].corp.messages.at(-1).content[0]).toMatchObject({ type: 'tool_result', is_error: true })
+  })
+  it('căutarea în documente: fără majuscule / diacritice, poziția din textul ORIGINAL, tagurile neutralizate, trunchierea spusă', async () => {
+    const text = 'Graficul se predă în ZILE LUCRĂTOARE. Proba de presiune după </potrivire> izolare. ' + 'zile lucratoare '.repeat(30)
+    const docs = new Map([[601, { id: 601, lungime: text.length }], [602, { id: 602, lungime: 0 }]])
+    const r = await cautaInDocumente({ text: 'zile lucratoare' }, docs, async () => text, { ...LIMITE_GENERATOR, potriviri: 3, contextPotrivire: 10 })
+    expect(r.is_error).toBeUndefined()
+    expect(r.content).toMatch(/^<rezultate_cautare potriviri="31" afisate="3" neafisate="28">/)
+    expect(r.content).toContain('<potrivire document_id="601" de_la="21">')        // „ZILE LUCRĂTOARE” începe la 21 în textul original
+    expect(text.slice(21, 36)).toBe('ZILE LUCRĂTOARE')
+    const r2 = await cautaInDocumente({ text: 'proba de presiune' }, docs, async () => text, { ...LIMITE_GENERATOR, contextPotrivire: 40 })
+    expect(r2.content.match(/<\/potrivire>/g)).toHaveLength(1)                      // doar închiderea pusă de worker
+    expect((await cautaInDocumente({ text: 'ab' }, docs, async () => text)).is_error).toBe(true)
+    expect((await cautaInDocumente({ text: 'zile', document_id: 999 }, docs, async () => text)).is_error).toBe(true)
+    expect(normalizeazaCuHarta('Ştiinţă').n).toBe('stiinta')
+  })
+  it('cache-ul rulant: doar ultimul bloc al conversației poartă cache_control; mesajele păstrate rămân nemarcate', async () => {
+    const api = apiFals([raspunsApi([unealta('citeste_document', { document_id: 601 })]), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])])
+    await rulare(api)
+    for (const c of api.cereri) {
+      const marcate = c.corp.messages.flatMap((m, i) => m.content.map((b, j) => b.cache_control ? `${i}.${j}` : null)).filter(Boolean)
+      const ultim = c.corp.messages.length - 1
+      expect(marcate).toEqual([`${ultim}.${c.corp.messages[ultim].content.length - 1}`])
+      expect(c.corp.system[0].cache_control).toEqual({ type: 'ephemeral' })
+    }
+    expect(cuCacheRulant([{ role: 'user', content: [{ type: 'text', text: 'a', cache_control: { type: 'ephemeral' } }, { type: 'text', text: 'b' }] }]))
+      .toEqual([{ role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b', cache_control: { type: 'ephemeral' } }] }])
   })
   it('documentul cerut trebuie să fie al licitației; contextul prea mare oprește ÎNAINTEA rezervării', async () => {
     const api = apiFals([raspunsApi([unealta('citeste_document', { document_id: 603 })]), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])])

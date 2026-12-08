@@ -57,8 +57,10 @@ Dacă <date_erp> conține „probleme_motor” (iterația anterioară a fost res
 restul graficului fără motiv.
 
 ## Cum lucrezi
-- Citește documentele cu `citeste_document` (pe bucăți: `de_la` + `lungime`, cel mult 40.000 de caractere o dată). Începe cu fișa de date și caietul
-  de sarcini (cerințele de prezentare a graficului, termenul), apoi memoriul tehnic, PCC-ul, graficul proiectantului și listele de cantități.
+- Documentele pot avea împreună sute de mii de caractere: găsește întâi locurile relevante cu `cauta_in_documente` (de ex. „grafic”, „termen de execuție”,
+  „PCC”, „probă de presiune”, „subcontractant”), apoi citește doar bucățile necesare cu `citeste_document` (`de_la` + `lungime`, cel mult 40.000 de caractere
+  o dată). Ordinea: fișa de date și caietul de sarcini (cerințele de prezentare a graficului, termenul), memoriul tehnic, PCC-ul, graficul proiectantului,
+  listele de cantități.
 - Predai rezultatul O SINGURĂ DATĂ, doar prin unealta `preda_grafic`, cu `tip: "grafic"` (activitati, legaturi, termen, note) sau
   `tip: "intrebari"` (intrebari). Nu scrie graficul ca text liber.
 - Dacă `preda_grafic` îți întoarce erori de formă, corectează-le și predă din nou.
