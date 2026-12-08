@@ -141,6 +141,13 @@ camp() { printf '%s' "$1" | sed -n "s/.*\"$2\": *\"\\{0,1\\}\\([A-Za-z0-9_.-]*\\
 bariera() {
   local r
   r="$(psql -X -q -w -d "$CUR" -tAc "DO \$o\$ DECLARE i int := 0; BEGIN LOOP EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'qr_B' AND wait_event_type = 'Lock'); i := i + 1; IF i > 500 THEN RAISE EXCEPTION 'qr_B nu asteapta pe niciun lock'; END IF; PERFORM pg_sleep(0.02); END LOOP; END \$o\$; SELECT 'BARIERA_OK';" 2>&1)"
+  # r4 (Jakarinos r3 P2): trei stări distincte — BARIERA_OK; NU_ASTEAPTA (doar excepția observatorului = abatere funcțională); orice altceva
+  # (conectare, sintaxă, alt mesaj) = OBSERVATOR_EROARE → probă invalidă, fără credit pentru mutant
+  case "$r" in
+    BARIERA_OK) ;;
+    *"qr_B nu asteapta pe niciun lock"*) r=NU_ASTEAPTA;;
+    *) r=OBSERVATOR_EROARE;;
+  esac
   astept BARIERA_OK "$r" "observatorul: qr_B asteapta pe un lock (wait_event_type = Lock)"
 }
 cheie() { q "SELECT gen_random_uuid()"; }
@@ -303,6 +310,7 @@ mutant() {   # <nr> <nume> <scenarii> <din> <in>
   shift 3
   while [ $# -ge 2 ]; do
     case "$text" in *"$1"*) ;; *) ok 1 "M$nr ($nume): textul mutantului nu se gaseste"; return;; esac
+    case "${text#*"$1"}" in *"$1"*) ok 1 "M$nr ($nume): textul mutantului apare de mai multe ori (cerut exact o data)"; return;; esac
     text="${text/"$1"/"$2"}"; shift 2
   done
   printf '%s\n' "$text" > "$D/ddl_m$nr.sql"
@@ -314,8 +322,8 @@ mutant() {   # <nr> <nume> <scenarii> <din> <in>
     # r3: PRINS = observatorul a văzut că B NU așteaptă lock-ul (abaterea funcțională a unui lock lipsă); o sesiune fără răspuns / fără
     # marcaj = probă invalidă (nu „prins”)
     case "$ABATERI" in
-      *FARA_RASPUNS*|*FARA_MARCAJ*) ok 1 "M$nr ($nume): proba INVALIDA in $s (eroare auxiliara: $ABATERI)";;
-      *"observatorul: qr_B asteapta pe un lock"*) ok 0 "M$nr ($nume) PRINS de $s: B nu a asteptat lock-ul ($nesec abateri)";;
+      *FARA_RASPUNS*|*FARA_MARCAJ*|*OBSERVATOR_EROARE*) ok 1 "M$nr ($nume): proba INVALIDA in $s (eroare auxiliara: $ABATERI)";;
+      *"observatorul: qr_B asteapta pe un lock (wait_event_type = Lock) → NU_ASTEAPTA"*) ok 0 "M$nr ($nume) PRINS de $s: B nu a asteptat lock-ul ($nesec abateri)";;
       *) ok 1 "M$nr ($nume) NEPRINS de $s (abateri: ${ABATERI:-niciuna})";;
     esac
   done
@@ -324,9 +332,11 @@ mutant() {   # <nr> <nume> <scenarii> <din> <in>
 # (r2, Jakarinos r1 P2: M1 pe calea DIRECTĂ — RPC-ul ia oricum FOR SHARE pe șantier înaintea regulii, deci T3 nu l-ar prinde)
 mutant 1 "fara FOR SHARE pe santier in regula" "T8 T9" \
   '  SELECT s.proiect_id INTO v_proiect FROM public.sites s WHERE s.id = p_site_id FOR SHARE;' '  SELECT s.proiect_id INTO v_proiect FROM public.sites s WHERE s.id = p_site_id;'
+# (r4, Jakarinos r3 P2: țintele pe forma r3 a scanării — array_agg peste subinterogarea cu lock; fiecare găsită EXACT o dată, altfel „nu se gaseste”)
 mutant 2 "fara FOR KEY SHARE pe tronsoanele proiectului" "T1 T4 T5 T7" \
-  '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE;' '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id;'
+  '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE) b;' '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id) b;'
+# M3 = regresia r1: lock DOAR pe tronsonul ales, numărătoarea tot pe toate rândurile proiectului (aceeași decizie, fără lock pe celelalte)
 mutant 3 "lock doar pe tronsonul ales (r1)" "T7" \
-  '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE;' '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.id = p_tronson_id AND t.proiect_id = v_proiect FOR KEY SHARE;'
+  '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE) b;' '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect AND (t.id <> p_tronson_id OR EXISTS (SELECT 1 FROM public.executie_tronsoane x WHERE x.id = p_tronson_id FOR KEY SHARE)) ORDER BY t.id) b;'
 
 [ "$esec" = 0 ] && echo "TOTUL OK" || echo "ESEC: $esec"

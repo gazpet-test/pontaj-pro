@@ -379,6 +379,11 @@ if (ruleaza('t0')) {
     ok(bl(MIG).length > 1000 && bl(MIG) === bl(REV), 'blocul AMPRENTA identic în migrare și revenire')
     ok(!/AMPRENTA_20270213A|TRIGGERE_20270213A|MD5_OSCAR/.test(MIG + REV), 'constantele completate (nicio rezervare rămasă)')
     ok(!/EXECUTE\s+(format|'|\$|v_)/i.test(MIG.replace(/GRANT EXECUTE|REVOKE ALL|EXECUTE FUNCTION/g, '')), 'fără SQL dinamic în migrare')
+    // r4 (Jakarinos r3 P2): țintele mutanților din scriptul de concurență există EXACT o dată în migrare (altfel mutantul nu s-ar construi)
+    const SH = citeste('supabase/tests/20270213a_logistica_qr_tronson_concurenta.sh')
+    const tinte = [...SH.matchAll(/^mutant (\d+) "[^"]*" "[^"]*" \\\n  '([^']*)'/gm)].map(m => [m[1], m[2]])
+    const rele = tinte.filter(([, x]) => MIG.split(x).length !== 2).map(([n]) => 'M' + n)
+    ok(tinte.length === 3 && !rele.length, `scriptul .sh: ${tinte.length} mutanți, fiecare țintă exact o dată în migrare ${rele.join(', ')}`)
   }
   const db = await bazaInainte()
   ok(/garda start invalida/.test(await eroare(aplicaMig(db, MIG, { marcaj: false })) || ''), 'fără marcajul runnerului = refuz')
@@ -543,9 +548,12 @@ if (ruleaza('t8')) {
     let text
     try { text = aplica(MIG, lista) } catch (e) { ok(false, `mutantul „${nume}”: ${e.message}`); continue }
     const db = await bazaInainte()
-    let ab
-    try { await aplicaMig(db, text.slice(0, text.indexOf(POST))); ab = await verifica(db, { doar: grupuri }) } catch (e) { ab = ['aplicarea a picat: ' + e.message] }
-    ok(ab.length > 0, `mutantul „${nume}” e prins de comportament (${ab.length}): ${ab.join(' | ').slice(0, 160) || 'NIMIC'}`)
+    // r4 (Jakarinos r3 P2): aplicarea picată sau o excepție în verificare = probă INVALIDĂ (fără credit), nu „prins de comportament”
+    let ab = null, invalid = null
+    try { await aplicaMig(db, text.slice(0, text.indexOf(POST))) } catch (e) { invalid = 'aplicarea mutantului a picat: ' + e.message }
+    if (!invalid) { try { ab = await verifica(db, { doar: grupuri }) } catch (e) { invalid = 'verificarea a aruncat: ' + e.message } }
+    if (invalid) ok(false, `mutantul „${nume}”: proba INVALIDĂ (${invalid.slice(0, 160)})`)
+    else ok(ab.length > 0, `mutantul „${nume}” e prins de comportament (${ab.length}): ${ab.join(' | ').slice(0, 160) || 'NIMIC'}`)
     await db.close()
     const db2 = await bazaInainte()
     const err = await eroare(aplicaMig(db2, text))
