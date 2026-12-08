@@ -240,7 +240,7 @@ describe('raportul litri pe tronson / lună', () => {
     expect(g.map(s => s.nume)).toEqual(['Altul', 'Lot 1'])
     const lot1 = g[1]
     expect(lot1.randuri.map(x => [x.eticheta, x.litri, x.nr])).toEqual([
-      ['T1 — Prunișor', 20.25, 1], ['T3 — Traversare DN1', 100.5, 3], ['Nu știu (ales de șofer)', 0, 1], ['Necompletat', 40, 2],
+      ['T1 — Prunișor', 20.25, 1], ['T3 — Traversare DN1', 100.5, 3], ['Nu știu', 0, 1], ['Necompletat', 40, 2],
     ])
     expect(lot1.totalLitri).toBe(160.75)
     expect(lot1.totalNr).toBe(7)
@@ -248,6 +248,11 @@ describe('raportul litri pe tronson / lună', () => {
   it('stare necunoscută / litri nenumerici / tronson fără id = eroare (nu ignorat)', () => {
     expect(() => grupeazaRaportTronson([{ site_id: 4, stare: 'altceva', litri: 1, nr_alimentari: 1 }], INFO.harta, [])).toThrow(/stare/)
     expect(() => grupeazaRaportTronson([{ site_id: 4, stare: 'nu_stiu', litri: 'x', nr_alimentari: 1 }], INFO.harta, [])).toThrow(/litri/)
+    // r3 (Jakarinos r2 P2): lipsa valorii nu devine 0
+    for (const [litri, nr] of [[null, 1], [1, null], ['', 1], [1, ' '], [undefined, 1], [true, 1]]) {
+      expect(() => grupeazaRaportTronson([{ site_id: 4, stare: 'nu_stiu', litri, nr_alimentari: nr }], INFO.harta, [])).toThrow(/lipsă/)
+    }
+    expect(grupeazaRaportTronson([{ site_id: 4, stare: 'nu_stiu', litri: '0', nr_alimentari: 0 }], INFO.harta, [])[0].totalLitri).toBe(0)
     expect(() => grupeazaRaportTronson([{ site_id: 4, stare: 'tronson', tronson_id: null, litri: 1, nr_alimentari: 1 }], INFO.harta, [])).toThrow(/fără tronson/)
   })
 })

@@ -54,7 +54,7 @@ export default function LitriTronsonLuna({ supabase, sites, harta, santiereCuTro
         </select>
       </div>
       <div style={{ fontSize: 11, color: G.muted, marginBottom: 10, lineHeight: 1.4 }}>
-        Raportul are filtrele lui (luna și șantierul de aici); filtrele arhivei de mai sus nu se aplică. „Nu știu” = ales de șofer / din fișă;
+        Raportul are filtrele lui (luna și șantierul de aici); filtrele arhivei de mai sus nu se aplică. „Nu știu” = ales în pagina QR sau scris în fișă;
         „Necompletat” = alimentare pe un șantier cu tronsoane fără nicio alegere. Ambele rămân separate, nu se împart pe tronsoane.
       </div>
       {afisare.tip === 'incarcare' && <div style={{ color: G.muted, fontSize: 13, padding: 12 }}>⏳ Se încarcă...</div>}

@@ -60,7 +60,7 @@ dom('LitriTronsonLuna', () => {
     expect(p.cereri[0].t).toBe('v_logistica_litri_tronson_luna')
     expect(p.cereri[0].eq).toEqual([['luna', `${lunaCurentaRo()}-01`]])
     const randuri = [...p.d.querySelectorAll('tbody tr')].map(tr => [...tr.querySelectorAll('td')].map(td => td.textContent))
-    expect(randuri).toEqual([['T2 — Jupa', '100,5 L', '3'], ['Nu știu (ales de șofer)', '10,0 L', '1'], ['Necompletat', '40,0 L', '2']])
+    expect(randuri).toEqual([['T2 — Jupa', '100,5 L', '3'], ['Nu știu', '10,0 L', '1'], ['Necompletat', '40,0 L', '2']])
     expect(p.text()).toMatch(/Lot 1 · 150,5 L · 6 alimentări/)
   })
   it('eroarea de citire = mesaj vizibil, nu tabel gol', async () => {

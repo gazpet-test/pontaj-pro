@@ -210,6 +210,9 @@ export function grupeazaRaportTronson(randuri, harta, sites) {
   const peSantier = new Map()
   for (const r of randuri || []) {
     if (!STARI_RAPORT.includes(r.stare)) throw new Error(`raport: stare necunoscută „${r.stare}”`)
+    // r3 (Jakarinos r2 P2): lipsa valorii (null / '' / spații) e eroare, nu 0 — Number(null) și Number('') dau 0 (L18)
+    const gol = v => v == null || (typeof v === 'string' && !/[^\s]/.test(v)) || typeof v === 'boolean'
+    if (gol(r.litri) || gol(r.nr_alimentari)) throw new Error('raport: litri / număr lipsă')
     const litri = Number(r.litri), nr = Number(r.nr_alimentari)
     if (!Number.isFinite(litri) || !Number.isInteger(nr)) throw new Error('raport: litri / număr nevalid')
     if (r.stare === 'tronson' && r.tronson_id == null) throw new Error('raport: rând de tronson fără tronson')
@@ -217,7 +220,7 @@ export function grupeazaRaportTronson(randuri, harta, sites) {
     if (!peSantier.has(site)) peSantier.set(site, [])
     peSantier.get(site).push({
       cheie: r.stare === 'tronson' ? `t${r.tronson_id}` : r.stare,
-      eticheta: r.stare === 'tronson' ? numeTronson(harta, r.tronson_id) : r.stare === 'nu_stiu' ? 'Nu știu (ales de șofer)' : 'Necompletat',
+      eticheta: r.stare === 'tronson' ? numeTronson(harta, r.tronson_id) : r.stare === 'nu_stiu' ? 'Nu știu' : 'Necompletat',   // „nu știu” vine din QR sau din fișă (r3)
       stare: r.stare, tronsonId: r.tronson_id == null ? null : Number(r.tronson_id), litri, nr,
     })
   }
