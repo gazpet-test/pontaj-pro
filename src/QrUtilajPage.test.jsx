@@ -33,7 +33,9 @@ let trimiteri = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; trimiteri = []; vi.restoreAllMocks() })
 
 // raspunsuri = lista răspunsurilor la qr-alimentare-submit, în ordine: { status, corp } | 'retea'
-async function monteaza(raspunsuri = []) {
+// info = răspunsul lui qr-utilaj-info (sau funcție de numărul apelului: 1 = încărcarea, 2 = reîncărcarea după un refuz de tronson)
+async function monteaza(raspunsuri = [], { info = INFO } = {}) {
+  let nrInfo = 0
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true, url: 'https://erp.test/q/101' })
   const vechi = { window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
@@ -46,7 +48,7 @@ async function monteaza(raspunsuri = []) {
   const info102 = { ...INFO, utilaj: { ...INFO.utilaj, id: 102, cod_intern: 'UT_T_102' } }
   globalThis.fetch = vi.fn(async (url, opt) => {
     if (String(url).includes('/qr-utilaj-info?id=102')) return new Promise(res => { elibereaza102 = () => res({ status: 200, json: async () => info102 }) })
-    if (String(url).includes('/qr-utilaj-info')) return { status: 200, json: async () => INFO }
+    if (String(url).includes('/qr-utilaj-info')) { const x = typeof info === 'function' ? info(++nrInfo) : (++nrInfo, info); return { status: 200, json: async () => x } }
     if (String(url).includes('/qr-alimentare-submit')) {
       trimiteri.push(JSON.parse(opt.body))
       const r = raspunsuri[i++] ?? { status: 200, corp: { success: true, alimentare_id: 555, message: 'OK_T', sofer_nume: 'S', utilaj: 'U', cantitate_litri: 1 } }
@@ -88,7 +90,14 @@ async function monteaza(raspunsuri = []) {
   const incarca102 = async () => { await act(async () => { elibereaza102?.() }); await asteapta() }
   const elibereazaTrimiterea = async () => { await act(async () => { amanat.elibereaza?.() }); await asteapta() }
   const elibereaza = async (i, rr) => { await act(async () => { amanat.lista[i](rr) }); await asteapta() }
-  return { d, buton, apasa, scrie, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza }
+  const alege = async (sel, v) => {
+    const el = d.querySelector(sel); if (!el) throw new Error('lipsește câmpul ' + sel)
+    const setter = Object.getOwnPropertyDescriptor(j.window.HTMLSelectElement.prototype, 'value').set
+    await act(async () => { setter.call(el, v); el.dispatchEvent(new j.window.Event('change', { bubbles: true })) })
+    await asteapta()
+  }
+  const setConfirm = f => { j.window.confirm = f }
+  return { d, buton, apasa, scrie, alege, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza, nrInfo: () => nrInfo, setConfirm }
 }
 // PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
 async function pana_la_sursa(p, santier, pin = '1234') {
@@ -447,5 +456,149 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(trimiteri[0].qr_sursa).toBe('rompetrol')
     expect('qr_cerere_id' in trimiteri[0]).toBe(false)
     expect(p.text()).toMatch(/OK_R/)
+  })
+})
+
+// ── Tronsonul (08.12.2026): câmpul apare doar la șantierele cu >= 2 tronsoane; propus = ultim; „Nu știu”; refuzul serverului ──
+const LISTA = [{ id: 11, cod: 'T1', denumire: 'Prunișor' }, { id: 12, cod: 'T2', denumire: 'Jupa' }]
+const cuTronsoane = (t4, t6) => ({
+  ...INFO,
+  santiere: INFO.santiere.map(s => s.id === 4 ? { ...s, tronsoane: t4 } : s.id === 6 ? { ...s, tronsoane: t6 } : s),
+})
+const SEL = 'select[aria-label="Tronson"]'
+async function pana_la_santier(p) {
+  await p.apasa(/Alimentare nouă/)
+  await p.scrie('input[type="tel"]', '1234')
+  await p.apasa(/^Continuă →$/)
+}
+async function rezervor_si_trimite(p, { ore = '1100', litri = '100' } = {}) {
+  await p.apasa(/Rezervor șantier — REZ_T_1/)
+  await p.scrie('input[placeholder="ex: 3450"]', ore)
+  await p.scrie('input[placeholder="0"]', litri)
+  await p.apasa(/Trimite alimentarea/)
+}
+
+dom('pagina QR — tronsonul', () => {
+  it('șantier cu tronsoane: propus ultimul tronson al utilajului; trimis tronson_id; antetul arată tronsonul', async () => {
+    const p = await monteaza([], { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    expect(p.d.querySelector(SEL).value).toBe('12')
+    expect([...p.d.querySelectorAll(`${SEL} option`)].map(o => o.textContent)).toEqual(['— alege tronsonul —', 'T1 — Prunișor', 'T2 — Jupa', 'Nu știu'])
+    await p.apasa(/— Continuă →$/)
+    expect(p.text()).toMatch(/LOT T1 · 🧭 T2 — Jupa/)
+    await rezervor_si_trimite(p)
+    expect(trimiteri[0]).toMatchObject({ qr_sursa: 'oscar', site_id: 4, tronson_id: 12, tronson_nu_stiu: false })
+  })
+
+  it('fără „ultim”: nimic propus, Continuă blocat până la o alegere; „Nu știu” nu blochează și se trimite ca atare', async () => {
+    const p = await monteaza([], { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: null }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    expect(p.d.querySelector(SEL).value).toBe('')
+    const b = p.buton(/Alege tronsonul/)
+    expect(b && b.disabled).toBe(true)
+    await p.alege(SEL, 'nu_stiu')
+    await p.apasa(/— Continuă →$/)
+    await rezervor_si_trimite(p)
+    expect(trimiteri[0]).toMatchObject({ tronson_id: null, tronson_nu_stiu: true })
+  })
+
+  it('șantier fără tronsoane: câmpul nu apare, nimic trimis; schimbarea șantierului repropune tronsonul noului șantier', async () => {
+    const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 7, message: 'OK_R' } }],
+      { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 11 }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    await p.alege(SEL, '12')
+    await p.apasa(/LOT T2/)
+    expect(p.d.querySelector(SEL)).toBe(null)
+    await p.apasa(/LOT T1/)
+    expect(p.d.querySelector(SEL).value).toBe('11')   // propunerea șantierului, nu alegerea de dinainte
+    await p.apasa(/LOT T2/)
+    await p.apasa(/— Continuă →$/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri[0]).toMatchObject({ qr_sursa: 'rompetrol', site_id: 6, tronson_id: null, tronson_nu_stiu: false })
+  })
+
+  it('r2 (Jakarinos r1): avertismentul citirii de bord cere în continuare confirmarea — anulat = nimic trimis, cu sau fără tronson', async () => {
+    for (const info of [INFO, cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' })]) {
+      const p = await monteaza([], { info })
+      const intrebari = []
+      p.setConfirm(t => { intrebari.push(t); return false })
+      await pana_la_santier(p)
+      await p.apasa(/— Continuă →$/)
+      await rezervor_si_trimite(p, { ore: '900' })   // sub ultima valoare (1000 h) = avertisment
+      expect(intrebari.length).toBe(1)
+      expect(intrebari[0]).toMatch(/mai puțin decât ultima valoare/)
+      expect(trimiteri).toHaveLength(0)
+      p.setConfirm(() => true)
+      await p.apasa(/Trimite alimentarea/)
+      expect(trimiteri).toHaveLength(1)
+      trimiteri = []
+    }
+  })
+
+  it('lista necunoscută (citirea a picat): notă vizibilă, trimiterea merge fără tronson', async () => {
+    const p = await monteaza([], { info: cuTronsoane({ stare: 'necunoscut' }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    expect(p.d.querySelector(SEL)).toBe(null)
+    expect(p.text()).toMatch(/Lista tronsoanelor nu s-a putut încărca — trimiți fără tronson/)
+    await p.apasa(/— Continuă →$/)
+    await rezervor_si_trimite(p)
+    expect(trimiteri[0]).toMatchObject({ tronson_id: null, tronson_nu_stiu: false })
+  })
+
+  it('TRONSON_INVALID la rezervor: mesaj, lista recitită, alegerea golită; după o nouă alegere cheie NOUĂ (refuzul era sigur)', async () => {
+    const lista2 = [LISTA[0], { id: 13, cod: 'T3', denumire: 'Nou' }]
+    const p = await monteaza([{ status: 409, corp: { error: 'Tronson invalid', cod: 'TRONSON_INVALID' } }],
+      { info: n => cuTronsoane({ stare: 'lista', lista: n === 1 ? LISTA : lista2, ultim: n === 1 ? 12 : 11 }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    await p.apasa(/— Continuă →$/)
+    await rezervor_si_trimite(p)
+    expect(p.nrInfo()).toBe(2)
+    expect(p.text()).toMatch(/Tronsonul ales nu mai aparține șantierului/)
+    expect(p.d.querySelector(SEL).value).toBe('')
+    expect([...p.d.querySelectorAll(`${SEL} option`)].map(o => o.value)).toEqual(['', '11', '13', 'nu_stiu'])
+    await p.alege(SEL, '13')
+    await p.apasa(/— Continuă →$/)
+    await p.apasa(/Rezervor șantier — REZ_T_1/)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1]).toMatchObject({ tronson_id: 13, ore_la_alimentare: 1100, cantitate_litri: 100 })
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)
+  })
+
+  it('TRONSON_INVALID la Rompetrol: înapoi la șantier cu mesaj (nu ecranul de eroare)', async () => {
+    const p = await monteaza([{ status: 409, corp: { error: 'Tronson invalid', cod: 'TRONSON_INVALID' } }],
+      { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    await p.apasa(/— Continuă →$/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri[0]).toMatchObject({ qr_sursa: 'rompetrol', tronson_id: 12 })
+    expect(p.text()).toMatch(/Tronsonul ales nu mai aparține șantierului/)
+    expect(p.d.querySelector(SEL)).toBeTruthy()
+  })
+
+  it('după un rezultat necunoscut la rezervor, schimbarea tronsonului păstrează CHEIA (serverul decide: aceeași cheie + alt tronson = CERERE_ALTA)', async () => {
+    const p = await monteaza([{ status: 500, corp: { error: 'x', necunoscut: true } }],
+      { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
+    await pana_la_santier(p)
+    await p.apasa(/— Continuă →$/)
+    await rezervor_si_trimite(p)
+    expect(p.text()).toMatch(/nu se dublează/)
+    await p.apasa(/← Înapoi/)   // cantitate → sursa
+    await p.apasa(/← Înapoi/)   // sursa → șantier
+    await p.alege(SEL, '11')
+    await p.apasa(/— Continuă →$/)
+    await p.apasa(/Rezervor șantier — REZ_T_1/)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].tronson_id).toBe(11)
+    expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
   })
 })
