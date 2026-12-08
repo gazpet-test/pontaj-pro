@@ -1,7 +1,7 @@
 # Rompetrol Fill&Go prin API — tranzacțiile de carburant intră singure în fluxul de import existent
 
 Stare (09.12.2026): **R1 (client + normalizare + teste) scrisă pe acest branch; R2–R4 nepornite.** Review Jakarinos pe specificație: r1 NO-GO (scriere neatomică), r2 NO-GO pe
-fluxul complet, cu **R1 liberă să pornească** și R2 blocată până la §12. Nimic aplicat, nimic publicat, niciun apel real către Rompetrol.
+fluxul complet, cu **R1 liberă să pornească** și R2 blocată până la §12 (completat pe 09.12 cu deciziile owner-ului E și F; R2 se scrie pe mock, NEAPLICATĂ). Nimic aplicat, nimic publicat, niciun apel real către Rompetrol.
 Leagă: `docs/logistica/IMPORT_MOTORINA_V2.md` §3.13 / felia F7 (PR #1291) — documentul de față este „documentul de interfață” cerut acolo.
 
 ## 0. Pe scurt (pentru owner)
@@ -66,6 +66,8 @@ trecute printr-un filtru `^[A-Za-z0-9_]{1,40}$` (restul numărate, nu afișate);
 ## 5. Model de date (migrare NEAPLICATĂ, cu revenire; cere „da”)
 
 ### 5.1 Tabele
+
+(Se citește împreună cu §12, care completează și, unde diferă, înlocuiește: legături, semnale, lease, grupuri fără referință.)
 
 **`logistica_rompetrol_tranzactii`** (lista de așteptare; un rând primit = un rând)
 
@@ -230,20 +232,98 @@ scrie numai prin cele trei RPC-uri de rulare. (d) **Cine o pornește**: cronul (
 (e) **Confirmare umană**: orice trecere din listă în alimentări = `fn_rompetrol_import_aplica`, chemată din ecran de owner / Logistică admin. (a) și (b) se
 ating → poarta e pasul (e).
 
-## 12. Deschise pentru R2 (din review r2 — se închid în document înainte de orice migrare)
+## 12. Completări pentru R2 (închid punctele din review r2; unde diferă de §5–§7, regula e cea de aici)
 
-1. **Unicitatea legăturilor pe toate rolurile active**, inclusiv după mutarea la QR și pe rândurile de bon comun; ordinea copierii `tranzactie_ref` față de
-   ștergerea sursei (UNIQUE pe alimentare) în aceeași tranzacție.
-2. **Calea Excel în paralel**: invariantul RPC-ului nu o acoperă (Excelul scrie direct). De ales, cu owner-ul: Excel doar comparație în ecran (fără scriere) cât
-   există tranzacții API pe perioadă, sau trecerea scrierii Excel prin același RPC (ține de v2). Test în ambele ordini și concurent.
-3. **Fără referință de la furnizor**: grupurile cu aceeași amprentă sunt ambigue ca întreg (scădere, reapariție, „care e cea existentă”) → reconciliere umană
-   pe grup, fără preselectare. Cu referință (§9.2), punctul dispare — de aceea R2 așteaptă prima probă.
-4. **Semnale**: tabel separat de semnale (o tranzacție poate fi și schimbată, și dispărută), cu versiunea lămurită; idempotența completă a primirii la
-   reluare (contoare, invalide, semnale); rezultat necunoscut după timeout repetat = reconciliere cu același token, nu „eșuat”.
-5. **Validarea deciziei**: contractul pentru `card_fara_qr`, ID-uri repetate și ținte comune în același lot, confirmarea explicită când
-   `identitateBonComun = confirmare`, cine poate relua o cheie de intenție.
-6. **Blocări și viața rulării**: ordinea comună cu `fn_match_qr_rompetrol`, Excel, FK și triggere; lease cu token în loc de pragul fix de 15 minute.
-7. **Acoperire**: baza inițială, golurile, rulările `partiala` (nu dovedesc acoperire); ora repetată toamna; decizia de proprietate a coloanelor scrisă în
-   **ambele** documente (aici și PR #1291).
-8. **Probe și revenire**: matricea de concurență completă pe PostgreSQL real; revenirea blochează înaintea verificării și refuză dacă există date.
-9. Proba `?dry=1` și `errorID`: forma sintactică nu garantează lipsa datelor externe — în jurnal doar coduri dintr-o mapare cunoscută după prima probă.
+**Decizii ale owner-ului (08.12.2026, transmise prin sesiunea coordonatoare)**: (E) coloanele `tranzactie_la` / `tranzactie_ref` de pe `logistica_alimentari` și
+predicatul `fn_logistica_import_motorina_drept()` le creează migrarea R2 de aici; importul de motorină v2 (PR #1291, F1 / F4a / F7) le găsește gata. (F) Cât
+rulează în paralel, Excelul e doar pentru comparație, fără scriere. Aplicarea migrării rămâne la „da”-ul owner-ului.
+
+### 12.1 Legăturile: un invariant pentru toate rolurile
+- `logistica_rompetrol_legaturi` are `activa bool NOT NULL DEFAULT true`. **O alimentare are cel mult o legătură activă de identitate**: UNIQUE parțial pe
+  `(alimentare_id)` unde `activa AND rol <> 'bon_comun_rand'` — acoperă `inserata`, `qr_completat`, `existenta`, `mutata_la_qr`.
+- **Un bon comun e legat de cel mult o tranzacție**: `bon_comun_id` pe `logistica_rompetrol_tranzactii`, UNIQUE unde nu e NULL; rândurile bonului au
+  `(tranzactie_id, alimentare_id)` UNIQUE cu rolul `bon_comun_rand`.
+- **Mutarea la QR** (în `fn_match_qr_rompetrol`, aceeași tranzacție, în ordinea aceasta): blocarea consultativă a integrării (aceeași ca în
+  `fn_rompetrol_import_aplica`) → rândul `real_fara_qr` și QR-ul `FOR UPDATE ORDER BY id` → se citesc `tranzactie_la` / `tranzactie_ref` de pe rândul care
+  dispare → `tranzactie_ref = NULL` pe el (eliberează UNIQUE) → legătura trece pe QR (`alimentare_id` = QR, `rol = 'mutata_la_qr'`, rămâne activă; dacă QR-ul
+  are deja o legătură activă, potrivirea acelui QR se sare și se numără la „ambigue”) → QR-ul primește `tranzactie_la` / `tranzactie_ref` → ștergerea.
+- Alimentare legată ștearsă pe altă cale: `alimentare_id` devine NULL, `alimentare_id_initial` rămâne, `activa = false` (trigger pe legături la `SET NULL`);
+  tranzacția apare în lista „importate, cu ținta ștearsă”.
+
+### 12.2 Excelul în paralel (decizia F)
+- Pentru o perioadă care conține **cel puțin o zi cu tranzacții în lista de așteptare** (orice stare), ecranul nu mai oferă „Procesează” la Excel: arată
+  comparația Excel ↔ listă (în Excel și nu în listă / invers / diferențe de litri sau valoare). Zilele dinaintea activării (`acoperire_de_la`, §12.7) se
+  importă din Excel ca până acum.
+- **Perimetru declarat**: invariantul RPC-ului nu acoperă calea Excel, care scrie direct din browser. Blocarea e în ecran; un client vechi rămas deschis sau
+  două file pot ocoli avertizarea. Plasa: jobul de supraveghere (§7) semnalează zilnic alimentările Rompetrol din zile acoperite de API care **nu au nicio
+  legătură activă** și nu sunt QR în așteptare — apar în ecran la „Fără pereche în Fill&Go” (posibilă dublură sau import pe alături), pentru om. Nu se șterge
+  nimic automat. Trecerea scrierii Excel prin RPC rămâne a v2.
+- Probe: Excel → API și API → Excel pe aceeași perioadă (comparația iese fără diferențe; nicio a doua alimentare prin ecran); scriere directă concurentă cu
+  RPC-ul (rândul scris pe alături apare la „Fără pereche”).
+
+### 12.3 Fără referință de la furnizor: grupuri, nu rânduri
+- Un **grup** = tranzacțiile cu aceeași `(data_alimentare, amprenta)`. Grup cu un singur rând, stabil între citiri = se comportă ca un rând cu referință.
+- Grup cu n > 1, sau grup al cărui număr de rânduri diferă între ce e stocat și ce a venit, devine **ambiguu** (semnal `grup_ambiguu` pe fiecare rând al
+  grupului): nu se alege care rând „a dispărut” sau „e cel nou”. Surplusul primit se inserează; lipsa nu marchează niciun rând anume.
+- Rândurile cu semnal `grup_ambiguu` nelămurit nu pot fi decise prin `fn_rompetrol_import_aplica`. Omul vede grupul întreg (stocate vs primite, cu
+  alimentările candidate) și îl lămurește rând cu rând; ecranul nu preselectează nimic într-un grup ambiguu și nici „e aceeași” când există mai mulți candidați.
+- Cu referință (§9.2), secțiunea aceasta nu se aplică. Probe: permutarea ordinii în răspuns, scădere 2 → 1, reapariție 1 → 2, conținut diferit cu aceeași amprentă.
+
+### 12.4 Semnale și reluări
+- Semnalele stau în **`logistica_rompetrol_semnale`** (nu într-o coloană): `tranzactie_id`, `tip` (`schimbata` / `disparuta` / `coliziune` / `grup_ambiguu`),
+  `versiune_tranzactie`, `continut_nou`, `continut_nou_hash`, `rulare_id`, `aparut_la`, `inchis_la`, `inchis_de` (NULL = închis de sistem), `nota`. UNIQUE
+  parțial `(tranzactie_id, tip)` unde `inchis_la IS NULL` → o tranzacție poate fi și schimbată, și dispărută. O corecție nouă peste un `schimbata` deschis
+  actualizează `continut_nou` și `versiune_tranzactie`. Reapariția închide automat **doar** `disparuta`. `fn_rompetrol_semnal_lamureste(semnal_id,
+  versiune_tranzactie, nota)` refuză dacă versiunea s-a schimbat între timp (omul lămurește exact ce a văzut).
+- **Primirea e idempotentă ca întreg**: `fn_rompetrol_tranzactii_primeste` primește și `lot_hash` (SHA-256 al lotului normalizat); rularea reține
+  `lot_hash` + `rezultat_primire` (contoarele, invalidele, semnalele create). Același `token` + același `lot_hash` → întoarce rezultatul stocat, fără nicio
+  scriere; alt `lot_hash` pe aceeași rulare → eroare.
+- **Rezultat necunoscut**: după timeout la primire, funcția edge reapelează o dată cu același token și lot; dacă nici atunci nu află, **nu** declară eșec:
+  rularea rămâne `in_curs` și, la expirarea lease-ului, devine `necunoscuta`. Datele sunt oricum consistente (primirea e un singur pas atomic: ori a intrat
+  tot lotul, ori nimic), iar o rulare `necunoscuta` nu contează la acoperire — zilele ei se recitesc.
+
+### 12.5 Validarea deciziei
+- `card_fara_qr`: fără `tinta`; tranzacția trebuie să aibă `eticheta_vehicul` de forma `GAZPET<n>` (aceeași regulă ca în ecran, test de paritate) și se scrie
+  pe activul `NEALOCAT`; dacă activul lipsește, lotul se refuză.
+- Lot: `tranzactie_id` repetat = refuz; aceeași `tinta` (QR, alimentare, bon) în două decizii = refuz; cel mult 500 de decizii.
+- `bon_comun`: când `identitateBonComun` = `confirmare`, decizia trebuie să poarte `confirmat_explicit: true`; fără el, refuz. Valoarea se păstrează pe legătură.
+- Cheia de intenție: `…_actiuni` reține `de = auth.uid()`; aceeași cheie de la alt utilizator = refuz (nu i se întoarce rezultatul altcuiva).
+- Drepturi pe ținte: Logistica nu are împărțire pe proiecte — dreptul e la nivel de modul (predicatul). Fiecare țintă se verifică totuși ca **stare**: activ
+  existent și neșters, QR `pending_match` cu sursa rompetrol, bon rompetrol deschis, alimentare Rompetrol. Țintele sunt blocate `FOR UPDATE` înaintea
+  verificării, deci o modificare concurentă ori așteaptă, ori e văzută.
+
+### 12.6 Blocări și viața rulării
+- O singură blocare consultativă a integrării, luată **prima** în: `fn_rompetrol_import_aplica`, `fn_rompetrol_tranzactii_primeste`,
+  `fn_match_qr_rompetrol`. Apoi: rulare → tranzacții `ORDER BY id` → bonuri `ORDER BY id` → alimentări `ORDER BY id`. Triggerele de pe
+  `logistica_alimentari` blochează în aval (activ, rezervor, notificări) — mereu după alimentare, deci aceeași ordine pe toate căile noastre. Calea Excel nu ia
+  blocarea consultativă (perimetru declarat, §12.2); ea atinge doar alimentări și avalul lor, în aceeași ordine.
+- **Lease în loc de prag fix**: rularea are `lease_pana_la` (acum + 5 min la început; fiecare RPC al rulării îl prelungește, verificând `token`).
+  `…_rulare_incepe` preia doar dacă lease-ul a expirat (rularea veche → `necunoscuta` dacă trimisese lotul, altfel `abandonata`). Un răspuns întârziat al
+  rulării vechi pică la CAS-ul pe `token` + `stare = 'in_curs'` și nu scrie nimic.
+- Probe cu două sesiuni reale: `import_aplica` ∥ `fn_match_qr_rompetrol` pe același rând; `import_aplica` ∥ `primeste` pe aceeași tranzacție; două
+  `rulare_incepe`; rulare veche care revine după preluare — fiecare cu motivul exact al refuzului.
+
+### 12.7 Acoperire și timp
+- `logistica_rompetrol_config` (un singur rând): `activ`, `acoperire_de_la date` (prima zi citită prin API, pusă la activare), `oprit_autentificare bool`.
+- Acoperită = zi inclusă în fereastra unei rulări **`reusita`**. `partiala`, `necunoscuta`, `esuata`, `abandonata` nu acoperă; zilele lor se recitesc. Jobul de
+  supraveghere socotește prospețimea tot după `reusita` (o `partiala` recentă nu liniștește alerta) și semnalează orice zi neacoperită mai veche de 3 zile.
+- Ora repetată toamna: `ora_ambigua = true` se păstrează pe tranzacție și se arată în ecran; cu referință nu afectează identitatea; fără referință intră în
+  amprentă cu prima apariție, iar eventuala coliziune e grup ambiguu (§12.3).
+- Bon comun: `tranzactie_la` / `tranzactie_ref` nu se scriu pe rândurile bonului (o tranzacție, mai multe alimentări); potrivirea v2 (F4a) le vede NULL,
+  ca azi. Timpul tranzacției rămâne pe tranzacția din listă, legată de bon.
+
+### 12.8 Migrare, revenire, probe
+- Migrarea: o tranzacție; preflight (coloanele comune lipsesc sau au exact tipul așteptat; `tranzactie_ref` fără dubluri; predicatul lipsește sau are corpul
+  și drepturile așteptate; corpul actual al `fn_match_qr_rompetrol` = cel citit pe 08.12.2026, altfel oprire); postcondiții pe lista exactă de obiecte,
+  politici și granturi.
+- Revenirea: `LOCK` pe tabelele noi **înaintea** verificării; refuză dacă există rânduri în lista de așteptare, legături, acțiuni, semnale, rulări `api` sau
+  alimentări cu `tranzactie_ref` / `tranzactie_la` completate; reface corpul vechi al `fn_match_qr_rompetrol`; **nu** șterge coloanele comune sau predicatul
+  dacă între timp le folosește alt obiect (verificare în `pg_depend`). Probat apply → rollback → re-apply.
+- Probe: PGlite pentru logică și revenire; **PostgreSQL real** (clonă, rol `authenticated` non-owner, triggerele și FK-urile producției) pentru matricea de
+  concurență din §10 și §12.6 și pentru reluările după commit (`primeste`, `import_aplica`).
+- R4, etichetă repetată: testul verifică rezultate **diferite și declarate** — sursa API unește secțiunile cu aceeași etichetă; parserul de Excel o păstrează
+  doar pe prima (comportament existent, neschimbat aici).
+
+### 12.9 Proba reală și identificatorii furnizorului
+În jurnal ajung doar coduri interne; `errorID` se păstrează numai dacă e pe lista cunoscută (goală până la prima probă). Rezultatul probei `?dry=1` (nume de
+câmpuri cu formă sigură, numere) îl vede doar owner-ul; forma unui nume nu garantează că nu e o dată externă.
