@@ -8,6 +8,8 @@ import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
+import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson, textTronson, potrivesteFiltruTronson, numeTronson, ordineTronsoane, FILTRU_TOATE, FILTRU_NU_STIU, FILTRU_NECOMPLETAT } from './lib/tronsoaneAlimentari.js'  // 08.12.2026: tronsonul la alimentare
+import LitriTronsonLuna from './LitriTronsonLuna.jsx'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
@@ -7947,7 +7949,19 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
   const [exportingExcel, setExportingExcel] = useState(false)
   const [viewMode, setViewMode] = useState('toate')  // 'toate' | 'santier' | 'utilaj'
   const [editNormaModal, setEditNormaModal] = useState(null)  // { activId, norma, unitateNorma, pragAlerta, marca, model }
-  
+  // 08.12.2026: tronsoanele (fn_tronsoane_santier): { stare: 'incarcare' | 'ok' | 'lipsa' | 'eroare', harta, santiere, eroare }
+  const [tronsoaneInfo, setTronsoaneInfo] = useState({ stare: 'incarcare' })
+  const [tronsonFilter, setTronsonFilter] = useState(FILTRU_TOATE)
+  useEffect(() => {
+    let activ = true
+    citesteTronsoane(supabase)
+      .then(r => { if (activ) setTronsoaneInfo(r) })
+      .catch(e => { if (activ) setTronsoaneInfo({ stare: 'eroare', eroare: e?.message || String(e) }) })
+    return () => { activ = false }
+  }, [])
+  // coloana și filtrul: doar cu tronsoanele citite (lipsă = migrarea neaplicată → ascunse; eroare = mesaj vizibil, nu „fără tronsoane”)
+  const arataTronson = tronsoaneInfo.stare === 'ok'
+
   const isAdmin = ['superadmin', 'admin_logistica'].includes(profile?.role)
   
   // Load alimentări din DB conform filtru perioadă
@@ -8067,14 +8081,23 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
       if (tipFilter !== 'Toate' && av?.logistica_categorii?.tip !== tipFilter) return false
       if (!potrivesteSursa(a.statie_combustibil, sursaFilter)) return false
       if (siteFilter !== 'Toate' && a.sites?.name !== siteFilter) return false
+      if (arataTronson && !potrivesteFiltruTronson(a, tronsonFilter, tronsoaneInfo)) return false
       if (q) {
         const hay = `${av?.marca || ''} ${av?.model || ''} ${av?.cod_intern || ''} ${av?.nr_inmatriculare || ''} ${a.sites?.name || ''} ${a.statie_combustibil || ''} ${a.profile_creator?.name || ''}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
     })
-  }, [arhiva, search, tipFilter, sursaFilter, siteFilter, employeeFilter])
-  
+  }, [arhiva, search, tipFilter, sursaFilter, siteFilter, employeeFilter, arataTronson, tronsonFilter, tronsoaneInfo])
+  // opțiunile filtrului de tronson: tronsoanele șantierelor cu tronsoane, pe șantier și în ordinea lor
+  const optiuniTronson = useMemo(() => {
+    if (!arataTronson) return []
+    const numeSite = id => (sites || []).find(s => Number(s.id) === id)?.name || `Șantier #${id}`
+    return [...tronsoaneInfo.harta.values()]
+      .sort((a, b) => numeSite(a.site_id).localeCompare(numeSite(b.site_id), 'ro') || ordineTronsoane(a, b))
+      .map(t => ({ value: String(t.id), label: `${numeSite(t.site_id)} · ${numeTronson(tronsoaneInfo.harta, t.id)}` }))
+  }, [arataTronson, tronsoaneInfo, sites])
+
   // KPI
   const kpi = useMemo(() => ({
     total: filtered.length,
@@ -8274,6 +8297,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
       'Cantitate (L)': Number(a.cantitate_litri || 0),
       'Sursă': a.statie_combustibil || '',
       'Șantier': a.sites?.name || '',
+      ...(arataTronson ? { 'Tronson': textTronson(a, tronsoaneInfo) } : {}),   // 08.12.2026
       'Ore bord': a.ore_la_alimentare || '',
       'Ore lucrate efectiv': a.ore_lucrate_efectiv || '',
       'Km bord': a.km_la_alimentare || '',
@@ -8442,6 +8466,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
           {key: 'toate', icon: '📋', label: 'Toate alimentările'},
           {key: 'santier', icon: '🏗️', label: 'Pe șantier'},
           {key: 'utilaj', icon: '🚜', label: 'Pe utilaj (consum real)'},
+          ...(arataTronson ? [{key: 'tronson', icon: '🧭', label: 'Litri pe tronson / lună'}] : []),   // 08.12.2026
         ].map(v => (
           <button key={v.key} onClick={() => setViewMode(v.key)} style={{
             ...S.btnS, padding: '8px 14px', fontSize: 12, fontWeight: 700,
@@ -8505,6 +8530,14 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
             <option value="Toate">Toate șantierele</option>
             {siteuriDisponibile.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
+          {arataTronson && (
+            <select aria-label="Tronson" title="Tronson" value={tronsonFilter} onChange={e => setTronsonFilter(e.target.value)} style={{...S.input, padding: '7px 10px', fontSize: 12}}>
+              <option value={FILTRU_TOATE}>Toate tronsoanele</option>
+              <option value={FILTRU_NU_STIU}>Tronson: nu știu</option>
+              <option value={FILTRU_NECOMPLETAT}>Tronson: necompletat</option>
+              {optiuniTronson.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          )}
           <select aria-label="Proprietar comodat (contract curent)" title="Proprietar comodat (contract curent)" value={employeeFilter} onChange={e => setEmployeeFilter(e.target.value)} style={{...S.input, padding: '7px 10px', fontSize: 12}}>
             <option value="Toate">Proprietar comodat (contract curent): toți</option>
             {employeeFilter !== 'Toate' && employeeFilter !== COMODAT_NEATRIBUIT && !employeesDisponibili.some(e => e.id === employeeFilter) && (
@@ -8527,6 +8560,9 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
         {numeWarning && (
           <div style={{marginTop: 8, fontSize: 11, color: G.yellow, lineHeight: 1.4}}>⚠️ {numeWarning}</div>
         )}
+        {tronsoaneInfo.stare === 'eroare' && (
+          <div style={{marginTop: 8, fontSize: 11, color: G.yellow, lineHeight: 1.4}}>⚠️ Tronsoanele nu s-au putut încărca ({tronsoaneInfo.eroare}): coloana și filtrul de tronson nu sunt disponibile. Reîncarcă pagina.</div>
+        )}
         {sursaFilter === SURSA_ROMPETROL_TOATE && (
           <div style={{marginTop: 8, fontSize: 11, color: G.muted, lineHeight: 1.4}}>
             ⛽ „Rompetrol — toate” cuprinde: {surseRompetrolDisponibile.length > 0
@@ -8543,7 +8579,9 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
       </div>
       
       {/* Tabel — render condițional bazat pe viewMode */}
-      {loading ? (
+      {viewMode === 'tronson' && arataTronson ? (
+        <LitriTronsonLuna supabase={supabase} sites={sites} harta={tronsoaneInfo.harta} G={G} S={S} />
+      ) : loading ? (
         <div style={{...S.card, padding: 30, textAlign: 'center', color: G.muted, fontSize: 13}}>⏳ Se încarcă...</div>
       ) : filtered.length === 0 ? (
         <div style={{...S.card, padding: 30, textAlign: 'center', color: G.muted, fontSize: 13}}>
@@ -8684,6 +8722,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
                   <th style={{...thStyleAlim, textAlign: 'right'}}>Cantitate</th>
                   <th style={thStyleAlim}>Sursa</th>
                   <th style={thStyleAlim}>Șantier</th>
+                  {arataTronson && <th style={thStyleAlim}>Tronson</th>}
                   <th style={{...thStyleAlim, textAlign: 'right'}}>Ore bord</th>
                   <th style={{...thStyleAlim, textAlign: 'right'}}>Cost</th>
                   <th style={thStyleAlim}>Cine</th>
@@ -8718,6 +8757,11 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
                           </span>
                         ) : '—'}
                       </td>
+                      {arataTronson && (() => {
+                        const t = textTronson(a, tronsoaneInfo)
+                        const slab = t === 'nu știu' || t === 'necompletat'
+                        return <td style={{padding: '8px 12px', fontSize: 11, color: slab ? G.yellow : G.text, fontStyle: slab ? 'italic' : 'normal'}}>{t}</td>
+                      })()}
                       <td style={{padding: '8px 12px', textAlign: 'right', fontFamily: 'monospace', color: G.muted, fontVariantNumeric: 'tabular-nums'}}>
                         {a.ore_la_alimentare ?? '—'}
                       </td>
@@ -11705,9 +11749,10 @@ export default function LogisticaPage() {
       ['Completați coloanele de mai jos. Coloana A trebuie să fie codul intern (TST...) sau plăcuța din ERP.'],
       [`Datele se importă apoi prin butonul "📤 Import Excel" din modul Logistică. ${santierNames.length} șantiere active actualizate ${dataAzi}.`],
       [],
-      ['Cod intern SAU Plăcuță', 'Data alimentării (DD-MM-YYYY)', 'Cantitate (litri)', 'Ore bord la alim.', 'Km la alim.', 'Ore lucrate efectiv', 'Stație', 'Card combustibil', 'Cost total (RON)', 'Număr factură', 'Șantier'],
-      ['TST094', '01-05-2026', 50.5, 1250, '', 8, 'Petrom', '7059-XXXX-1234', 380.50, 'F-2026-0123', santierNames[0] || 'Sediu - Gazpet Instal'],
-      ['PH 99 GAZ', '03-05-2026', 40, '', 145000, 6, 'OMV', '7059-XXXX-5678', 305.00, '', santierNames[1] || ''],
+      // 08.12.2026: coloana L „Tronson (opțional)” — codul sau denumirea tronsonului din proiect, „nu știu”, sau goală
+      ['Cod intern SAU Plăcuță', 'Data alimentării (DD-MM-YYYY)', 'Cantitate (litri)', 'Ore bord la alim.', 'Km la alim.', 'Ore lucrate efectiv', 'Stație', 'Card combustibil', 'Cost total (RON)', 'Număr factură', 'Șantier', 'Tronson (opțional)'],
+      ['TST094', '01-05-2026', 50.5, 1250, '', 8, 'Petrom', '7059-XXXX-1234', 380.50, 'F-2026-0123', santierNames[0] || 'Sediu - Gazpet Instal', ''],
+      ['PH 99 GAZ', '03-05-2026', 40, '', 145000, 6, 'OMV', '7059-XXXX-5678', 305.00, '', santierNames[1] || '', 'nu știu'],
     ]
     const ws = XLSX.utils.aoa_to_sheet(aoa)
     
@@ -11765,10 +11810,11 @@ export default function LogisticaPage() {
     headerCells.forEach(a => { if (ws[a]) ws[a].s = headerStyle })
     if (ws['G5']) ws['G5'].s = headerStatieStyle   // Stație = albastru
     if (ws['K5']) ws['K5'].s = headerSantierStyle  // Șantier = verde
-    
+    if (ws['L5']) ws['L5'].s = headerSantierStyle  // Tronson (opțional) = verde, lângă șantier
+
     // Style exemple (rândurile 6-7, indecșii 5-6)
     for (let r = 5; r <= 6; r++) {
-      for (let c = 0; c < 11; c++) {
+      for (let c = 0; c < 12; c++) {
         const a = XLSX.utils.encode_cell({ r, c })
         if (ws[a]) ws[a].s = exampleStyle
       }
@@ -11788,7 +11834,7 @@ export default function LogisticaPage() {
     // Column widths
     ws['!cols'] = [
       { wch: 22 }, { wch: 20 }, { wch: 14 }, { wch: 16 }, { wch: 14 },
-      { wch: 16 }, { wch: 18 }, { wch: 20 }, { wch: 15 }, { wch: 16 }, { wch: 42 }
+      { wch: 16 }, { wch: 18 }, { wch: 20 }, { wch: 15 }, { wch: 16 }, { wch: 42 }, { wch: 20 }
     ]
     
     ws['!merges'] = [
@@ -11981,6 +12027,8 @@ export default function LogisticaPage() {
       const headerCells = (aoa[headerRow] || []).map(x => String(x || '').toLowerCase())
       const santierColIdx = headerCells.findIndex(c => c.includes('șantier') || c.includes('santier'))
       const observatiiColIdx = headerCells.findIndex(c => c.includes('observa'))
+      // 08.12.2026: coloana OPȚIONALĂ „Tronson” (potrivită la confirmare pe tronsoanele șantierului rândului — src/lib/tronsoaneAlimentari.js)
+      const tronsonColIdx = headerCells.findIndex(c => c.includes('tronson'))
       
       const dataRows = aoa.slice(headerRow + 1).filter(r => r && r.length > 0 && (r[0] || r[1] || r[2]))
       
@@ -12073,6 +12121,7 @@ export default function LogisticaPage() {
           observatii: observatiiFinal,
           site_id: siteId,
           site_label: siteId ? (sitesMap.find(s => s.id === siteId)?.name || '—') : null,
+          tronson_text: tronsonColIdx >= 0 && r[tronsonColIdx] != null ? String(r[tronsonColIdx]) : '',
         })
       })
       
@@ -12099,6 +12148,20 @@ export default function LogisticaPage() {
       const sep = separaDejaPrinQr(randuriFisa, rez, qr)
       randuriFisa = sep.deImportat; dejaQr = sep.dejaQr; ambigue = sep.ambigue
     } catch (e) { showToast(`Eroare verificare alimentări QR din rezervor: ${e?.message || e}. Nimic importat.`, 'error'); return }
+
+    // 08.12.2026: coloana „Tronson” — potrivită exact (cod sau denumire) pe tronsoanele șantierului rândului; nepotrivit / ambiguu / șantier
+    // fără tronsoane = rândul NU se importă și apare în mesaj (L12). Citirea picată oprește importul (L18); funcția lipsă (migrarea
+    // neaplicată) = rândurile cu tronson respinse, restul se importă fără câmpurile noi.
+    let respinseTronson = []
+    {
+      let info = null
+      if (randuriFisa.some(r => cheieTronson(r.tronson_text))) {
+        try { const t = await citesteTronsoane(supabase); info = t.stare === 'ok' ? t : null }
+        catch (e) { showToast(`Eroare citire tronsoane: ${e?.message || e}. Nimic importat.`, 'error'); return }
+      }
+      const ap = aplicaTronsonFisa(randuriFisa, info)
+      randuriFisa = ap.randuri; respinseTronson = ap.respinse
+    }
 
     // Anti re-import: dacă există deja un rând cu același activ + dată + litri, îl sar (același fișier
     // importat de 2 ori = dubluri în BD). Exclud doar QR-urile șoferilor (qr_status NOT NULL — flux Rompetrol/benzinărie).
@@ -12149,7 +12212,8 @@ export default function LogisticaPage() {
     }
     
     const msg = mesajImportFisa({ inserate: payload.length, cuSantier: payload.filter(p => p.site_id).length, sarite, dejaQr, ambigue })
-    showToast(msg.text, msg.tip)
+    const txtTronson = textRespinseTronson(respinseTronson)
+    showToast(txtTronson ? `${msg.text} · ${txtTronson}` : msg.text, txtTronson ? 'warn' : msg.tip)
     setImportPreview(null)
     loadAll()
   }
@@ -13157,6 +13221,7 @@ export default function LogisticaPage() {
                             ? <span style={{color: G.green, fontWeight: 600}}>📍 {r.site_label}</span> 
                             : <span style={{color: G.dim, fontStyle: 'italic'}}>— fără șantier —</span>
                           }
+                          {cheieTronson(r.tronson_text) && <div style={{color: G.muted, fontSize: 10, marginTop: 2}}>🧭 {String(r.tronson_text).trim()}</div>}
                         </td>
                       </tr>
                     ))}

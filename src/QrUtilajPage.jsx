@@ -13,6 +13,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
 import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatIncheiat, eliberaCheia, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
+import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQr, eRefuzTronson, MESAJ_REFUZ_TRONSON } from './lib/qrTronson.js'  // 08.12.2026: tronsonul la alimentare
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
@@ -142,6 +143,9 @@ export default function QrUtilajPage() {
   const [bonuriSiteLoading, setBonuriSiteLoading] = useState(false)
   const [santiere, setSantiere] = useState([])
   const [siteSelectat, setSiteSelectat] = useState(null)
+  // Tronsonul (08.12.2026): '' = neales, 'nu_stiu', sau id-ul ca text; propus din `ultim` al șantierului, resetat la schimbarea șantierului
+  const [tronsonAles, setTronsonAles] = useState('')
+  const [mesajTronson, setMesajTronson] = useState(null)
   const [oreBord, setOreBord] = useState('')
   const [kmBord, setKmBord] = useState('')
   // Citirea de la bord e obligatorie (07.12.2026): lipsa se arată abia după prima apăsare pe „Trimite”
@@ -187,6 +191,7 @@ export default function QrUtilajPage() {
     setStep('loading'); setUtilaj(null); setResult(null); setSursa(null); setCantitate('')
     setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
     setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null); setBonuriSite([])
+    setTronsonAles(''); setMesajTronson(null)
     async function load() {
       try {
         const res = await fetchUtilajInfo(id)
@@ -198,6 +203,7 @@ export default function QrUtilajPage() {
         setService(res.service || null)
         setSantiere(res.santiere || [])
         setSiteSelectat(res.utilaj?.site_id || null)
+        setTronsonAles(propunereTronson((res.santiere || []).find(s => s.id === res.utilaj?.site_id)))
         setStep('info')
       } catch { if (!cancelled) { setError('Eroare conectare. Verifică internetul.'); setStep('error') } }
     }
@@ -288,6 +294,19 @@ export default function QrUtilajPage() {
     setStep('info')
   }
 
+  // Serverul a refuzat tronsonul (TRONSON_INVALID, nimic scris): recitește lista șantierelor (cu tronsoanele) pentru QR-ul curent și
+  // întoarce omul pe ecranul șantierului cu alegerea golită (nu se repropune automat un tronson după un refuz). L24: doar pe aceeași generație.
+  async function reincarcaTronsoane(gen) {
+    let res = null
+    try { res = await fetchUtilajInfo(id) } catch { res = null }
+    if (gen !== generatieRef.current) return
+    const ok = res && !res.error && Array.isArray(res.santiere)
+    if (ok) setSantiere(res.santiere)
+    setTronsonAles('')
+    setMesajTronson(ok ? MESAJ_REFUZ_TRONSON : `${MESAJ_REFUZ_TRONSON} Lista nu s-a putut reîncărca: reîncarcă pagina.`)
+    setStep('santier')
+  }
+
   async function doSubmit() {
     if (submitting) return
     // L24 (r2): trimiterea doar pentru utilajul încărcat din QR-ul curent (nu pentru cel de dinainte, cât se încarcă noul QR)
@@ -305,7 +324,10 @@ export default function QrUtilajPage() {
       if (tinta) { tinta.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); tinta.focus?.() }
       return
     }
-    if (bordLive.avertismente.length && !window.confirm(textConfirmareCitireBord(bordLive.avertismente))) return
+    // Tronsonul (08.12.2026): la șantierele cu tronsoane, o alegere (un tronson sau „nu știu”) e obligatorie înainte de trimitere;
+    // butonul de pe ecranul șantierului o cere deja, aici e garda pentru orice altă cale (ex. lista reîncărcată între timp)
+    const tronson = valoriTronson(santiere.find(s => s.id === siteSelectat), tronsonAles)
+    if (!tronson.ok) { setMesajTronson('Alege tronsonul (sau „Nu știu”) înainte de trimitere.'); setStep('santier'); return }
     const eRezervor = sursa === 'oscar'
     // „Rezervor șantier”: cheia intenției ÎNAINTEA trimiterii; aceleași date = aceeași cheie (retrimiterea nu dublează)
     let cerere = null, semTrimisa = null
@@ -316,7 +338,8 @@ export default function QrUtilajPage() {
       if (inch) { arataIncheiat(inch, true); return }
       const litriTrimisi = parseFloat(cantitate)
       const sem = semnaturaCerere({ activeId: utilaj.id, siteId: siteSelectat, litri: litriTrimisi,
-        ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null, pin })   // r7: și PIN-ul (șoferul), ca serverul
+        ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null, pin,   // r7: și PIN-ul (șoferul), ca serverul
+        tronsonId: tronson.tronson_id, tronsonNuStiu: tronson.tronson_nu_stiu })        // 08.12.2026: și tronsonul (serverul îl compară la cheie)
       semTrimisa = sem
       // r4: cheia + „în zbor” se înregistrează ÎNAINTEA primului await (o revenire pe utilaj cât cererea e pe drum folosește aceeași cheie)
       try { const c = cheiaCererii(cereriRef.current.get(utilaj.id) || null, sem); cereriRef.current.set(utilaj.id, incepeTrimiterea(c.stare, { semnatura: sem, litri: litriTrimisi })); cerere = c.cheie }
@@ -347,6 +370,8 @@ export default function QrUtilajPage() {
           geo_lat: geo.lat, geo_lng: geo.lng,        // edge fn: geo_lat/geo_lng
           ore_la_alimentare: bordLive.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
           km_la_alimentare:  bordLive.valori.km,   // edge fn
+          tronson_id: tronson.tronson_id,          // edge fn: tronsonul ales (null = fără / „nu știu”)
+          tronson_nu_stiu: tronson.tronson_nu_stiu,
           ...(eRezervor ? { qr_cerere_id: cerere } : {}),   // doar la rezervor: cheia cererii
         })
       } catch (e) {
@@ -369,6 +394,8 @@ export default function QrUtilajPage() {
         // afișarea NU eliberează cheia
         const inch = rezultatIncheiat(stDupa)
         if (inch) { arataIncheiat(inch, fel !== 'ok'); return }
+        // tronsonul nu (mai) aparține șantierului: refuz sigur, nimic scris → lista recitită, omul alege din nou (cheia nu e „nesigură”)
+        if (fel === 'refuz' && eRefuzTronson(raspuns.status, raspuns.corp)) { await reincarcaTronsoane(gen); return }
         // refuz sigur (4xx): mesajul serverului, rămâi în formular (poți alege altă sursă); necunoscut: aceeași cheie, „apasă din nou”
         if (fel === 'refuz') setEroareRezervor({ text: raspuns.corp?.error || 'Alimentarea a fost refuzată. Contactează biroul.', necunoscut: false })
         else setEroareRezervor({ text: raspuns.eroareRetea ? MESAJ_NECUNOSCUT : (raspuns.corp?.error || MESAJ_NECUNOSCUT), necunoscut: true })
@@ -376,6 +403,7 @@ export default function QrUtilajPage() {
       }
       const res = raspuns.corp
       if (!res) throw new Error('raspuns invalid')
+      if (eRefuzTronson(raspuns.status, res)) { await reincarcaTronsoane(gen); return }
       if (res.error) { setError(res.error); setStep('error'); return }
       setResult(res); setStep('success')
     } catch { if (gen === generatieRef.current) { setError('Eroare la trimitere. Verifică internetul și încearcă din nou.'); setStep('error') } }
@@ -384,6 +412,14 @@ export default function QrUtilajPage() {
 
   const siteInfo = santiere.find(s => s.id === siteSelectat)
   const rezervorSantier = butonRezervor(siteInfo)
+  const campT = campTronson(siteInfo)
+  const tronsonOk = valoriTronson(siteInfo, tronsonAles).ok
+  const etichetaTronsonAles = !campT.arata ? null
+    : tronsonAles === NU_STIU ? 'tronson: nu știu' : (() => { const t = campT.lista.find(x => String(x.id) === tronsonAles); return t ? etichetaTronsonQr(t) : null })()
+  function alegeSantier(s) {
+    if (s.id !== siteSelectat) { setSiteSelectat(s.id); setTronsonAles(propunereTronson(s)) }   // alt șantier = propunerea lui
+    setMesajTronson(null)
+  }
   const labelSursa = sursa === 'oscar'
     ? `💧 ${rezervorSantier.nume || 'REZERVOR ȘANTIER'}`
     : sursa === 'rompetrol' ? '⛽ ROMPETROL (CARD GAZPET)' : '🏪 ALTE STAȚII'
@@ -606,7 +642,7 @@ export default function QrUtilajPage() {
             {santiere.map(s => (
               <button
                 key={s.id}
-                onClick={() => setSiteSelectat(s.id)}
+                onClick={() => alegeSantier(s)}
                 style={{
                   padding: '18px 10px',
                   background: siteSelectat === s.id ? P.primary : P.surface,
@@ -632,17 +668,46 @@ export default function QrUtilajPage() {
               </button>
             ))}
           </div>
+          {/* TRONSON (08.12.2026): doar la șantierele cu cel puțin 2 tronsoane; „Nu știu” nu blochează, dar rămâne necompletat în rapoarte */}
+          {siteSelectat && campT.arata && (
+            <div style={{ marginBottom: 14 }}>
+              <label htmlFor="qr-tronson" style={{ display: 'block', fontSize: 13, fontWeight: 700, marginBottom: 6 }}>🧭 Tronson</label>
+              <select id="qr-tronson" aria-label="Tronson" value={tronsonAles}
+                onChange={e => { setTronsonAles(e.target.value); setMesajTronson(null) }}
+                style={{
+                  width: '100%', padding: 14, borderRadius: 10, fontSize: 15, fontWeight: 700,
+                  background: P.surface, color: P.text, border: `2px solid ${tronsonOk ? P.border : P.warning}`,
+                }}>
+                <option value="">— alege tronsonul —</option>
+                {campT.lista.map(t => <option key={t.id} value={String(t.id)}>{etichetaTronsonQr(t)}</option>)}
+                <option value={NU_STIU}>Nu știu</option>
+              </select>
+              <div style={{ fontSize: 11, color: P.muted, marginTop: 4 }}>
+                Propus: ultimul tronson pe care ai alimentat aici. Dacă nu știi, alege „Nu știu”.
+              </div>
+            </div>
+          )}
+          {siteSelectat && campT.nota && (
+            <div style={{ padding: 10, borderRadius: 10, border: `1px solid ${P.border}`, color: P.muted, fontSize: 12, marginBottom: 12 }}>
+              🧭 {campT.nota}
+            </div>
+          )}
+          {mesajTronson && (
+            <div role="alert" style={{ padding: 10, borderRadius: 10, border: `1px solid ${P.warning}`, background: 'rgba(245,158,11,0.12)', color: '#FDE68A', fontSize: 12, marginBottom: 12 }}>
+              🧭 {mesajTronson}
+            </div>
+          )}
           <button
-            onClick={() => siteSelectat && setStep('sursa')}
-            disabled={!siteSelectat}
+            onClick={() => siteSelectat && tronsonOk && setStep('sursa')}
+            disabled={!siteSelectat || !tronsonOk}
             style={{
               width: '100%', padding: 16,
-              background: siteSelectat ? P.success : P.border,
+              background: siteSelectat && tronsonOk ? P.success : P.border,
               color: '#fff', border: 'none', borderRadius: 10, fontWeight: 800, fontSize: 16,
-              cursor: siteSelectat ? 'pointer' : 'not-allowed', opacity: siteSelectat ? 1 : 0.5,
+              cursor: siteSelectat && tronsonOk ? 'pointer' : 'not-allowed', opacity: siteSelectat && tronsonOk ? 1 : 0.5,
             }}
           >
-            {siteSelectat ? `✅ ${siteInfo?.denumire_qr || 'Ales'} — Continuă →` : 'Alege șantierul'}
+            {!siteSelectat ? 'Alege șantierul' : !tronsonOk ? 'Alege tronsonul (sau „Nu știu”)' : `✅ ${siteInfo?.denumire_qr || 'Ales'} — Continuă →`}
           </button>
           <button onClick={() => setStep('pin')} style={{
             width: '100%', marginTop: 8, padding: 10, background: 'transparent',
@@ -655,7 +720,7 @@ export default function QrUtilajPage() {
       {step === 'sursa' && (
         <div>
           <div style={{ fontSize: 13, color: P.muted, marginBottom: 12, textAlign: 'center' }}>
-            📍 {siteInfo?.denumire_qr || 'Șantier ales'}
+            📍 {siteInfo?.denumire_qr || 'Șantier ales'}{etichetaTronsonAles ? ` · 🧭 ${etichetaTronsonAles}` : ''}
           </div>
           <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, textAlign: 'center' }}>
             🛢️ De unde alimentezi?
