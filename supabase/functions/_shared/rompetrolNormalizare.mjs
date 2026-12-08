@@ -100,13 +100,17 @@ function milisecunde(frac) {
   return Number(frac.slice(0, 3).padEnd(3, '0'))
 }
 
+// Fusurile reale: de la −12:00 la +14:00.
+const decalajReal = (semn, hh, mm) => mm <= 59 && hh * 60 + mm <= (semn === '-' ? 12 : 14) * 60
+
 // Formate acceptate: ISO cu fus (Z / ±hh:mm) = instant; „/Date(ms±hhmm)/” = instant; ISO fără fus și „ZZ.LL.AAAA HH:MM[:SS]” = oră locală a României.
 export function dataTranzactiei(v) {
   if (typeof v !== 'string') return { neinteleasa: true }
   const s = v.trim()
-  let m = /^\/Date\((\d{12,14})(?:[+-]\d{4})?\)\/$/.exec(s)
+  let m = /^\/Date\((\d{12,14})(?:([+-])(\d{2})(\d{2}))?\)\/$/.exec(s)
   if (m) {
     const ms = Number(m[1])
+    if (m[2] && !decalajReal(m[2], +m[3], +m[4])) return { neinteleasa: true } // instantul e în ms, dar un decalaj imposibil = rând malformat
     return ms >= Date.UTC(2000, 0, 1) && ms < Date.UTC(2101, 0, 1) ? { ms, ambigua: false } : { neinteleasa: true }
   }
   m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,7}))?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(s)
@@ -119,8 +123,7 @@ export function dataTranzactiei(v) {
     if (m[8] === 'Z') return { ms: baza, ambigua: false }
     const f = /^([+-])(\d{2}):?(\d{2})$/.exec(m[8])
     const hh = +f[2], mm = +f[3]
-    if (mm > 59 || hh * 60 + mm > 14 * 60) return { neinteleasa: true } // fusurile reale: de la −12:00 la +14:00
-    if (f[1] === '-' && hh * 60 + mm > 12 * 60) return { neinteleasa: true }
+    if (!decalajReal(f[1], hh, mm)) return { neinteleasa: true }
     return { ms: baza - (f[1] === '-' ? -1 : 1) * (hh * 60 + mm) * 60_000, ambigua: false }
   }
   m = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s)

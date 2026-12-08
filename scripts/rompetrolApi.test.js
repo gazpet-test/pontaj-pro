@@ -436,6 +436,8 @@ describe('întăriri după review (r1 pe cod)', () => {
   it('fusul din dată: doar decalaje reale (−12:00 … +14:00)', () => {
     for (const s of ['2026-07-15T12:30:00+14:59', '2026-07-15T12:30:00+14:01', '2026-07-15T12:30:00-12:01', '2026-07-15T12:30:00-13:00', '2026-07-15T12:30:00+02:60']) expect(dataTranzactiei(s), s).toEqual({ neinteleasa: true })
     expect(dataTranzactiei('2026-07-15T12:30:00+14:00')).toEqual({ ms: Date.UTC(2026, 6, 14, 22, 30, 0), ambigua: false })
+    for (const s of ['/Date(1784107800000+1459)/', '/Date(1784107800000-1300)/', '/Date(1784107800000+9999)/', '/Date(1784107800000+0260)/', '/Date(1784107800000+300)/']) expect(dataTranzactiei(s), s).toEqual({ neinteleasa: true })
+    for (const s of ['/Date(1784107800000)/', '/Date(1784107800000+0300)/', '/Date(1784107800000+1400)/', '/Date(1784107800000-1200)/']) expect(dataTranzactiei(s), s).toEqual({ ms: 1784107800000, ambigua: false })
     expect(dataTranzactiei('2026-07-15T12:30:00-12:00')).toEqual({ ms: Date.UTC(2026, 6, 16, 0, 30, 0), ambigua: false })
   })
   it('un rând care ar face codul să arunce nu oprește lotul', async () => {
