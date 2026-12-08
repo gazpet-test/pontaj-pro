@@ -256,8 +256,13 @@ class Imbinare(unittest.TestCase):
             self.assertEqual((p["numar"]["antet_nepotrivit"], p["numar"]["straina"]), (1, 2), al_doilea); self.assertFalse(p["curat"]); self.assertEqual(ids(p["lot"]), [1, 2])
         p = C.planifica([inst([rand(1)], chr(0x202A) + T + chr(0x202C))], None, T, ACUM, NUMAR)   # marcajele de directie nu schimba identitatea
         self.assertTrue(p["curat"])
-        nr_t = "+40 710 000 001"                                                                  # titlul = numarul: fara panou
-        p = C.planifica([inst([rand(1, eticheta=nr_t + ":", pre=f"[10:01, 06.12.2026] {nr_t}: ")], nr_t, numere=[], panou=False)], None, nr_t, ACUM, NUMAR)
+        nr_t = "+40 710 000 001"                                                                  # jak r2 P1: titlul numeric NU e dovada numarului
+        r1 = rand(1, eticheta=nr_t + ":", pre=f"[10:01, 06.12.2026] {nr_t}: ")
+        p = C.planifica([inst([r1], nr_t, numere=[], panou=False)], None, nr_t, ACUM, NUMAR)
+        self.assertEqual((p["numar"]["antet_nepotrivit"], p["lot"]), (1, []))
+        p = C.planifica([inst([r1], nr_t, numere=NUMERE_B)], None, nr_t, ACUM, NUMAR)          # contactul B numit „+40 710 000 001”, panoul arata B
+        self.assertEqual((p["numar"]["antet_nepotrivit"], p["lot"]), (1, []))
+        p = C.planifica([inst([r1], nr_t)], None, nr_t, ACUM, NUMAR)                            # panoul arata numarul cerut: ok
         self.assertTrue(p["curat"])
         p = C.planifica([inst([rand(1)], numere=[], panou=False)], None, T, ACUM, NUMAR)          # numele singur nu e identitate
         self.assertEqual((p["numar"]["antet_nepotrivit"], p["lot"]), (1, []))
@@ -507,25 +512,33 @@ class Trecere(unittest.TestCase):
 class FakePage:
     """Pagina Playwright falsa: evaluate() intoarce capturile pregatite (titlu + numerele din panou + randuri), in ordine; derularea are raspuns separat;
     butoane = cate butoane „Inchide” vizibile intoarce locator().all()."""
-    def __init__(self, capturi, derulare="miscare", butoane=1):
-        self.capturi = list(capturi); self.derulari = 0; self.clickuri = []; self.butoane = butoane
+    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True):
+        """butoane = cate butoane de inchidere vizibile IN containerul panoului; panou_ramane = panoul inca exista la termina(); dispare = dupa click panoul dispare."""
+        self.capturi = list(capturi); self.derulari = 0; self.clickuri = []; self.butoane = butoane; self.panou_prezent = False
+        self.panou_ramane = panou_ramane; self.dispare = dispare
         self.derulare = {"miscare": {"inainte": 5000, "dupa": 4000}, "sus": {"inainte": 0, "dupa": 0}, None: None}[derulare]
         pg = self
         class _Loc:
             def __init__(self, sel): self.sel = sel
             @property
             def first(self): return self
-            def count(self): return 1
-            def click(self, timeout=None): pg.clickuri.append(self.sel)
-            def wait_for(self, timeout=None, state=None): pass
-            def all(self): return [self] * pg.butoane
+            def count(self):
+                if self.sel == C.CititorCdp.SEL_PANOU: return 1 if pg.panou_prezent and pg.panou_ramane else 0
+                return 1
+            def click(self, timeout=None):
+                pg.clickuri.append(self.sel)
+                if self.sel == '#main header [data-testid="conversation-info-header-button"]': pg.panou_prezent = True
+                if self.sel == C.CititorCdp.SEL_INCHIDE and pg.dispare: pg.panou_prezent = False
+            def wait_for(self, timeout=None, state=None):
+                if self.sel == C.CititorCdp.SEL_PANOU and state == "detached" and pg.panou_prezent and pg.panou_ramane: raise TimeoutError("panoul nu a disparut")
+            def all(self): return [self] * (pg.butoane if self.sel == C.CititorCdp.SEL_INCHIDE else 1)
             def is_visible(self): return True
         self._Loc = _Loc
     def evaluate(self, js, arg=None):
         if js == C._JS_DERULARE: self.derulari += 1; return self.derulare
         return self.capturi.pop(0) if len(self.capturi) > 1 else self.capturi[0]
     def deschideri_panou(self): return self.clickuri.count('#main header [data-testid="conversation-info-header-button"]')
-    def inchideri_panou(self): return self.clickuri.count('[aria-label="Închide"], [aria-label="Close"]')
+    def inchideri_panou(self): return self.clickuri.count(C.CititorCdp.SEL_INCHIDE)
     def locator(self, s): return self._Loc(s)
     def wait_for_timeout(self, ms): pass
     def goto(self, url, **k): self.url = url
@@ -601,17 +614,29 @@ class CititorReal(unittest.TestCase):
         for gresit in (dict(numere=NUMERE_B), dict(numere=NUMERE + NUMERE_B), dict(numere=[]), dict(panou=False), dict(titlu="Alt Contact")):
             c = self.deschide([inst([rand(1)], **fara), inst([rand(1)], **gresit)])
             c.deschide("asistent", NUMAR, T); self.assertFalse(c.numar_verificat, gresit)
-        # titlul = chiar numarul: verificat fara panou (nimic de inchis)
-        c = self.deschide([inst([rand(1)], "+40 710 000 001", **fara)])
-        c.deschide("asistent", NUMAR, T); self.assertTrue(c.numar_verificat); self.assertEqual(c.page.deschideri_panou(), 0)
-        c.termina(); self.assertEqual(c.page.inchideri_panou(), 0)
+        # jak r2 P1: titlul arata ca numarul cerut, dar poate fi NUMELE salvat al altui contact -> panoul se deschide si aici, numarul se ia doar din el
+        nr_t = "+40 710 000 001"
+        c = self.deschide([inst([rand(1)], nr_t, **fara), inst([rand(1)], nr_t)])
+        c.deschide("asistent", NUMAR, T); self.assertTrue(c.numar_verificat); self.assertEqual(c.page.deschideri_panou(), 1)
+        for alt in (dict(numere=NUMERE_B), fara):                                                   # contactul B numit „+40 710 000 001”
+            c = self.deschide([inst([rand(1)], nr_t, **fara), inst([rand(1)], nr_t, **alt)])
+            c.deschide("asistent", NUMAR, T); self.assertFalse(c.numar_verificat, alt)
 
-    def test_inchiderea_panoului_doar_cu_un_singur_buton(self):
+    def test_inchiderea_panoului_doar_in_panou(self):
         for butoane in (0, 2):
             c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1)])], butoane=butoane)
             c.deschide("asistent", NUMAR, T)
             with self.assertRaises(RuntimeError) as cm: c.termina()
             self.assertIn("ABORT_DETALII_NEINCHISE", str(cm.exception)); self.assertEqual(c.page.inchideri_panou(), 0)
+        # jak r2 P2: panoul a disparut (alt chat selectat) si a aparut alt dialog cu „Close”: nimic apasat
+        c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1)])], panou_ramane=False)
+        c.deschide("asistent", NUMAR, T); c.termina()
+        self.assertEqual(c.page.inchideri_panou(), 0); self.assertEqual(c.SEL_INCHIDE.count('[data-testid="drawer-right"]:has([data-testid="chat-info-drawer"])'), 2)
+        # click facut, dar panoul nu dispare: eroare raportata
+        c = self.deschide([inst([rand(1)], numere=[], panou=False), inst([rand(1)])], dispare=False)
+        c.deschide("asistent", NUMAR, T)
+        with self.assertRaises(RuntimeError) as cm: c.termina()
+        self.assertIn("nu a disparut", str(cm.exception))
 
     def test_contact_omonim_dupa_verificare_opreste_citirea(self):
         # jak r1 P1: dupa verificarea numarului lui A, un om selecteaza B (ACELASI nume salvat): captura urmatoare are titlul identic, dar alt numar

@@ -13,8 +13,10 @@ MUTANTI = [
      "if not fara_marcaje(titlu): return False"),
     ("antet: verificarea pe instantaneu scoasa", "if not instantaneu_confirmat(s, tc, numar):", "if False:"),
     ("identitate (jak r1 P1): numele singur = identitate (numarul din panou ignorat)",
-     "return antet_confirma(s[\"titlu\"], numar, None) or (s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar))", "return True"),
-    ("identitate: panou inchis acceptat", "(s.get(\"panou\") is True and numar_din_detalii(", "(numar_din_detalii("),
+     "return s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar)", "return True"),
+    ("identitate (jak r2 P1): titlul numeric = dovada numarului", "return s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar)",
+     "return antet_confirma(s[\"titlu\"], numar, None) or (s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar))"),
+    ("identitate: panou inchis acceptat", "return s.get(\"panou\") is True and numar_din_detalii(", "return numar_din_detalii("),
     ("identitate: cititorul nu mai verifica numarul pe instantaneu", "if c.get(\"titlu\") != self._titlu or not instantaneu_confirmat(c, self._titlu, self._numar): raise",
      "if c.get(\"titlu\") != self._titlu: raise"),
     ("identitate: numarul la deschidere presupus verificat", "self.numar_verificat = instantaneu_confirmat(c, titlu, self._numar)", "self.numar_verificat = True"),
@@ -22,6 +24,11 @@ MUTANTI = [
      "if not isinstance(titlu, str)"),
     ("identitate: Detalii contact = orice numar care contine numarul cerut", "return can == {b}", "return b in can"),
     ("identitate (jak r1 P2): instantaneu gol cu alt antet ignorat", "if nr[\"straina\"] or nr[\"antet_nepotrivit\"]:", "if nr[\"straina\"]:"),
+    ("panou (jak r2 P2): butonul de inchidere cautat global", "    SEL_INCHIDE = ('[data-testid=\"drawer-right\"]:has([data-testid=\"chat-info-drawer\"]) [aria-label=\"Închide\"], '\n",
+     "    SEL_INCHIDE = ('[aria-label=\"Închide\"], '\n"),
+    ("panou (jak r2 P2): panou disparut -> se apasa totusi", "        if page.locator(self.SEL_PANOU).count() == 0: return\n", ""),
+    ("panou: disparitia dupa click neverificata", "        try: page.locator(self.SEL_PANOU).first.wait_for(state=\"detached\", timeout=10000)\n",
+     "        try: pass\n"),
     ("panou: inchidere cu mai multe butoane vizibile", "if len(inchise) != 1: raise RuntimeError(f\"ABORT_DETALII_NEINCHISE", "if not inchise: raise RuntimeError(f\"ABORT_DETALII_NEINCHISE"),
     ("panou: colectarea nu inchide panoul", "        if callable(termina):\n", "        if False:\n"),
     ("identitate: alt expeditor acceptat", "if et and et not in ETICHETE_EU and et != titlu + \":\": return \"straina\"", "if False: return \"straina\""),
@@ -91,11 +98,22 @@ def ruleaza(dosar):
     return "picat" if "FAILED (failures=" in r.stderr else "eroare"
 
 
-def ruleaza_js(dosar, jsdom):
+def ruleaza_js(dosar, jsdom, **env):
+    """Proba jsdom: cod 0 = trece; cod 1 + rezumatul „verificări picate” + linii „NU” + fara „INFRA:” + stderr gol = picat; ORICE altceva (cod 2 = INFRA:
+    jsdom / Python / bash nu pornesc; exceptie necapturata; alt cod) = eroare (jak r2 P2: o eroare de infrastructura nu e mutant prins)."""
     r = subprocess.run(["node", os.path.join(dosar, "test_wa_extrage_rand.mjs")], cwd=dosar, capture_output=True, text=True, encoding="utf-8", timeout=300,
-                       env=dict(os.environ, REDARI_JSDOM_DIR=jsdom))
+                       env=dict(os.environ, REDARI_JSDOM_DIR=jsdom, **env))
     if r.returncode == 0: return "trece"
-    return "picat" if "verificări picate" in r.stdout and "\n  NU  " in r.stdout and "Error" not in r.stderr else "eroare"
+    if r.returncode == 1 and "verificări picate" in r.stdout and "\n  NU  " in r.stdout and "INFRA:" not in r.stdout and not r.stderr.strip(): return "picat"
+    return "eroare"
+
+
+def autoverificare(lucru, jsdom):
+    """Clasificarea insasi: o lansare esuata a procesului Python / jsdom de negasit TREBUIE sa iasa „eroare”, nu „picat”."""
+    cazuri = [("Python care nu porneste", ruleaza_js(lucru, jsdom, WA_PROBA_PYTHON="python_inexistent_wa_9f3")),
+              ("jsdom de negasit", ruleaza_js(lucru, os.path.join(lucru, "nu_exista_jsdom")))]
+    for nume, rez in cazuri: print(f"  autoverificare {nume}: {rez}")
+    return all(rez == "eroare" for _, rez in cazuri)
 
 
 def mutanti(sursa_cale, tinta, lista, rulare, eticheta):
@@ -128,6 +146,7 @@ def main():
         if jsdom:
             if ruleaza_js(lucru, jsdom) != "trece": print("MARTOR PICAT: proba jsdom nu trece pe sursa nemutata"); return 1
             print("martor: proba jsdom trece pe sursa nemutata")
+            if not autoverificare(lucru, jsdom): print("AUTOVERIFICARE PICATA: o eroare de infrastructura ar fi numarata ca mutant prins"); return 1
             rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_JS, lambda: ruleaza_js(lucru, jsdom), "extractor")
         else:
             print(f"extractor: {len(MUTANTI_JS)} mutanti SARITI (fara --jsdom); rezultatul NU acopera extractorul")

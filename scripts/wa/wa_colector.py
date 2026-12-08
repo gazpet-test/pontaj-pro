@@ -195,11 +195,12 @@ def _instantaneu_norm(s):
 
 
 def instantaneu_confirmat(s, titlu, numar):
-    """Un instantaneu apartine conversatiei contactului DOAR daca, in aceeasi captura: titlul = titlul confirmat la deschidere SI numarul e dovedit — titlul e
-    chiar numarul, sau „Detalii contact” (deschis) arata exact numarul. Numele singur nu e identitate (doua contacte pot avea acelasi nume salvat)."""
+    """Un instantaneu apartine conversatiei contactului DOAR daca, in aceeasi captura: titlul = titlul confirmat la deschidere SI „Detalii contact” (deschis)
+    arata exact numarul. Titlul nu e identitate, nici cand arata ca un numar (doua contacte pot avea acelasi nume salvat; un nume poate fi „40710000001”)."""
     if titlu is None or J.norm_numar(numar) is None or not isinstance(s, dict) or s.get("titlu") is None: return False
     if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
-    return antet_confirma(s["titlu"], numar, None) or (s.get("panou") is True and numar_din_detalii(s.get("numere"), numar))
+    # numarul DOAR din panou, si pentru titlurile numerice: un nume salvat poate arata ca numarul altui contact (jak r2 P1)
+    return s.get("panou") is True and numar_din_detalii(s.get("numere"), numar)
 
 
 def normalizeaza_citire(x):
@@ -569,25 +570,35 @@ class CititorCdp:
         page.wait_for_timeout(1500)
         titlu = self._captura().get("titlu")
         if not antet_confirma(titlu, numar, eticheta): raise RuntimeError("ABORT_WRONG_CHAT")
-        if not antet_confirma(titlu, numar, None):
-            btn = page.locator('#main header [data-testid="conversation-info-header-button"]')
-            if btn.count() != 1: raise RuntimeError("ABORT_DETALII_INDISPONIBILE")
-            btn.first.click(timeout=15000); self._panou = True
-            try: page.locator('[data-testid="chat-info-drawer"]').first.wait_for(timeout=15000)
-            except Exception as e: raise RuntimeError("ABORT_DETALII_INDISPONIBILE") from e
-            page.wait_for_timeout(800)
+        # „Detalii contact” MEREU (si pentru titlurile numerice): numarul se dovedeste doar din panou
+        btn = page.locator('#main header [data-testid="conversation-info-header-button"]')
+        if btn.count() != 1: raise RuntimeError("ABORT_DETALII_INDISPONIBILE")
+        btn.first.click(timeout=15000); self._panou = True
+        try: page.locator('[data-testid="chat-info-drawer"]').first.wait_for(timeout=15000)
+        except Exception as e: raise RuntimeError("ABORT_DETALII_INDISPONIBILE") from e
+        page.wait_for_timeout(800)
         # captura cu panoul deschis = PRIMUL instantaneu al citirii (titlu + numar + randuri, verificate iar in planifica)
         c = self._captura()
         self._titlu = titlu; self._prima = c; self.numar_verificat = instantaneu_confirmat(c, titlu, self._numar)
         return titlu
 
+    SEL_PANOU = '[data-testid="chat-info-drawer"]'
+    # butonul de inchidere DOAR din containerul panoului din dreapta care contine „Detalii contact” (niciun buton global; jak r2 P2)
+    SEL_INCHIDE = ('[data-testid="drawer-right"]:has([data-testid="chat-info-drawer"]) [aria-label="Închide"], '
+                   '[data-testid="drawer-right"]:has([data-testid="chat-info-drawer"]) [aria-label="Close"]')
+
     def termina(self):
-        """Inchide „Detalii contact” daca l-a deschis (exact un buton „Inchide” / „Close” vizibil; altfel RuntimeError, nimic apasat)."""
+        """Inchide „Detalii contact” daca l-a deschis: panou absent = nimic de apasat; altfel exact un buton „Inchide” / „Close” vizibil IN containerul
+        panoului (altfel RuntimeError, nimic apasat), apoi verifica disparitia panoului."""
         if not getattr(self, "_panou", False): return
         self._panou = False
-        inchise = [b for b in self.page.locator('[aria-label="Închide"], [aria-label="Close"]').all() if b.is_visible()]
-        if len(inchise) != 1: raise RuntimeError(f"ABORT_DETALII_NEINCHISE ({len(inchise)} butoane de inchidere vizibile)")
+        page = self.page
+        if page.locator(self.SEL_PANOU).count() == 0: return
+        inchise = [b for b in page.locator(self.SEL_INCHIDE).all() if b.is_visible()]
+        if len(inchise) != 1: raise RuntimeError(f"ABORT_DETALII_NEINCHISE ({len(inchise)} butoane de inchidere in panou)")
         inchise[0].click(timeout=5000)
+        try: page.locator(self.SEL_PANOU).first.wait_for(state="detached", timeout=10000)
+        except Exception as e: raise RuntimeError("ABORT_DETALII_NEINCHISE (panoul nu a disparut)") from e
 
     def _instantaneu(self):
         c = self._captura()

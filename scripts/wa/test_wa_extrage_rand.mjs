@@ -11,8 +11,12 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DIR = process.env.REDARI_JSDOM_DIR
-if (!DIR) { console.log('EȘEC: REDARI_JSDOM_DIR lipsește (jsdom e obligatoriu pentru această probă)'); process.exit(1) }
-const { JSDOM } = createRequire(join(resolve(DIR), 'package.json'))('jsdom')
+// Codurile de ieșire: 0 = totul a trecut; 1 = cel puțin o VERIFICARE picată (rezultat funcțional); 2 = INFRASTRUCTURĂ (jsdom / Python / bash nu pornesc,
+// excepție neașteptată) — linia „INFRA:”; runner-ul de mutanți nu numără 2 ca „prins”. Python-ul: WA_PROBA_PYTHON (implicit python3).
+const infra = (motiv) => { console.log('INFRA: ' + motiv); process.exit(2) }
+if (!DIR) infra('REDARI_JSDOM_DIR lipsește (jsdom e obligatoriu pentru această probă)')
+let JSDOM
+try { ({ JSDOM } = createRequire(join(resolve(DIR), 'package.json'))('jsdom')) } catch (e) { infra('jsdom nu se încarcă din REDARI_JSDOM_DIR (' + ((e && e.code) || 'eroare') + ')') }
 
 let esec = 0, nrOk = 0
 const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
@@ -84,6 +88,27 @@ ok(typeof extractor === 'function', 'fișierul extractorului se evaluează la o 
 const captura = extractor(radacina)
 const R = captura.randuri
 
+// cap-coadă: aceeași captură clasificată de wa_colector.planifica (Python). Procesul care NU pornește (bash / Python lipsă, EPERM, cod 127) = INFRA;
+// un Python care pornește și respinge captura (excepție, cod ≠ 0) = verificare picată.
+const PY = `
+import sys, json, datetime
+sys.path.insert(0, sys.argv[1])
+import wa_colector as C
+c = json.load(sys.stdin)
+acum = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=datetime.timezone.utc)
+p = C.planifica([c], None, sys.argv[2], acum, "40710000001")
+print(json.dumps({"numar": p["numar"], "lot": p["lot"], "complet": p["complet"], "cat": [C.clasifica_rand(x, sys.argv[2])[0] for x in c["randuri"]]}, ensure_ascii=False))
+`
+let py = null, pyEroare = null
+try {
+  const iesire = execFileSync('bash', ['-c', 'command -v "$1" >/dev/null || exit 127; exec "$1" -X utf8 -c "$2" "$3" "$4"', '_', process.env.WA_PROBA_PYTHON || 'python3', PY, join(ROOT, 'scripts/wa'), T],
+    { input: JSON.stringify(captura), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
+  py = JSON.parse(iesire)
+} catch (e) {
+  if (e && (e.code || e.status === null || e.status === undefined || e.status === 127 || e.status === 126)) infra('procesul Python nu a pornit (' + (e.code || 'cod ' + e.status) + ')')
+  pyEroare = (e && e.name) + ' cod ' + (e && e.status)
+}
+
 // o verificare care dă de date lipsă (ex. rândul / mesajul așteptat nu există) = verificare PICATĂ și raportată, nu prăbușirea probei
 try {
 console.log('1. extractorul: titlul + un obiect pe fiecare rând, forma reală')
@@ -111,16 +136,7 @@ ok(R[12].eroare === undefined && R[13].eroare && /^EVALUARE: /.test(R[13].eroare
 ok(R.slice(1, 6).every((r) => r.idTest === r.id), 'data-testid conv-msg-<id> = data-id pe rândurile normale')
 
 console.log('2. cap-coadă: aceeași ieșire clasificată de wa_colector.planifica (Python)')
-const PY = `
-import sys, json, datetime
-sys.path.insert(0, sys.argv[1])
-import wa_colector as C
-c = json.load(sys.stdin)
-acum = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=datetime.timezone.utc)
-p = C.planifica([c], None, sys.argv[2], acum, "40710000001")
-print(json.dumps({"numar": p["numar"], "lot": p["lot"], "complet": p["complet"], "cat": [C.clasifica_rand(x, sys.argv[2])[0] for x in c["randuri"]]}, ensure_ascii=False))
-`
-const py = JSON.parse(execFileSync('bash', ['-c', 'exec python3 -X utf8 -c "$1" "$2" "$3"', '_', PY, join(ROOT, 'scripts/wa'), T], { input: JSON.stringify(captura), encoding: 'utf8' }))
+ok(py !== null, 'Python a clasificat captura' + (pyEroare ? ` (a respins-o: ${pyEroare})` : ''))
 const asteptat = ['nemesaj', 'persistabile', 'persistabile', 'persistabile', 'ora_de_dedus', 'ora_de_dedus', 'neincarcat', 'restrans', 'straina', 'cheie_invalida', 'persistabile', 'ora_de_dedus', 'persistabile', 'eroare_dom']
 ok(JSON.stringify(py.cat) === JSON.stringify(asteptat), 'categoriile pe forma reală' + ` (${py.cat.join(',')})`)
 const lot = Object.fromEntries(py.lot.map((m) => [m.cheie_sursa, m]))
@@ -130,7 +146,9 @@ ok(lot[id(4)].ora_mesaj === '2026-12-06T08:04:00Z' && lot[id(4)].tip === 'docume
 ok(lot[id(1)].text === '  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003), 'textul persistat = regula comună')
 ok(!lot[id(7)] && !lot[id(6)] && py.complet === false && py.numar.straina === 1, 'restrânsul / scheletul nu se persistă; străinul anulează (colectorul nu scrie nimic)')
 } catch (e) {
-  esec++; console.log('  NU  verificare întreruptă de date lipsă: ' + ((e && e.name) || 'Error') + ' (' + String((e && e.message) || '').slice(0, 80) + ')')
+  // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
+  if (!(e instanceof TypeError)) infra('excepție neașteptată în probă: ' + ((e && e.name) || 'Error'))
+  esec++; console.log('  NU  verificare întreruptă de date lipsă: ' + e.name + ' (' + String(e.message || '').slice(0, 80) + ')')
 }
 
 console.log(esec ? `\nEȘEC: ${esec} verificări picate (${nrOk} trecute)` : `\nTOATE VERIFICĂRILE AU TRECUT (${nrOk})`)
