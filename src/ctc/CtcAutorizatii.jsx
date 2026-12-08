@@ -6,9 +6,11 @@
 // 20270111a: a doua secțiune, „Firme de control nedistructiv” (SectiuneNdt, mai jos), în același stil.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
-import { G, inputSt, btnMic } from './ctcUi.jsx'
+import { G, inputSt, btn, btnMic } from './ctcUi.jsx'
 import { STARI, stareScan, generatii, fmtZi, filtreaza, ordoneaza, clasificaEroare, incarcaAutorizatii, cereScan,
   STARI_NDT, stareScanNdt, filtreazaNdt, ordoneazaNdt, incarcaNdt } from './ctcAutorizatiiUtil.js'
+import { poateScrie, registru, stocareLocala, utilizatorCurent, intentie, abandoneaza, decizieReconciliere } from './ctcNdtIncarcareUtil.js'
+import CtcNdtFormular from './CtcNdtFormular.jsx'
 
 const th = { textAlign: 'left', padding: '7px 8px', fontSize: 11, color: G.muted, fontWeight: 700, borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
 const td = { padding: '7px 8px', fontSize: 12, borderBottom: `1px solid ${G.border}`, verticalAlign: 'top' }
@@ -168,10 +170,21 @@ export default function CtcAutorizatii() {
   )
 }
 
-// ── Firmele de control nedistructiv (20270111a): documentele 'autorizatie_ndt' din Ofertare → Parteneri, doar citire, fără acces la Ofertare.
+// ── Firmele de control nedistructiv (20270111a): documentele 'autorizatie_ndt' (același tabel ca Ofertare → Parteneri), fără acces la Ofertare.
 //    Lista: RPC fn_ctc_autorizatii_ndt; scanul: aceeași funcție edge, ramura ndt_document_id (link de 60 s), butonul doar când are_fisier.
-//    L24: tokenuri proprii de generație (încărcare + scan), invalidate la demontare; `client` doar pentru teste (implicit supabase).
-export function SectiuneNdt({ client = supabase }) {
+//    20270212a: cine are SCRIERE în CTC (owner / ctc editor / admin — fn_ctc_drept(true), aceeași funcție ca în BD) vede „+ Încarcă
+//    autorizație” și „✏️” pe rând (corectură / fișier nou, fără ștergere). Viewer-ul nu vede butoanele (și BD-ul îl refuză oricum).
+//    Dreptul necitit (eroare) ≠ fără drept (L18): fără butoane, cu mesaj. La deschidere, cererile rămase cu rezultat necunoscut în registrul
+//    local se reconciliază cu serverul (fn_ndt_aut_intentie, L05).
+//    L24: tokenuri proprii de generație (încărcare + scan + drept), invalidate la demontare; `client` / `stocare` doar pentru teste.
+export function SectiuneNdt({ client = supabase, stocare }) {
+  const [scriere, setScriere] = useState('verific')   // verific | da | nu | eroare
+  const [formular, setFormular] = useState(null)      // null | { documentId: null | id }
+  const [info, setInfo] = useState([])                // rezultatele reconcilierii cererilor rămase: { cheie, text, renunta }
+  const [uid, setUid] = useState(null)                // contul logat (registrul local e separat pe cont)
+  const [renuntBusy, setRenuntBusy] = useState(null)  // cheia la care „Renunță” așteaptă; resetată la fiecare generație nouă (ecran r4)
+  const genDrept = useRef(null)
+  if (!genDrept.current) genDrept.current = generatii()
   const [rows, setRows] = useState([])
   const [stareInc, setStareInc] = useState('incarc')   // incarc | gata | fara_drept | neactivat | eroare
   const [mesaj, setMesaj] = useState('')
@@ -198,6 +211,54 @@ export function SectiuneNdt({ client = supabase }) {
       ferestre.current.clear()
     }
   }, [reload, client])
+
+  // dreptul de scriere (aceeași funcție ca în BD), contul curent (registrul local e separat pe cont) și reconcilierea cererilor rămase
+  //   (ecran r1 P1): stări acceptate EXPLICIT (decizieReconciliere); cheia iese doar la un rezultat dovedit; o încărcare neterminată
+  //   („rezervat”) se închide doar prin renunțarea ATOMICĂ din BD (butonul „Renunță”), nu prin ștergerea cheii
+  useEffect(() => {
+    const gd = genDrept.current
+    const t = gd.nou()
+    // (ecran r4 P2) generația nouă eliberează și „Renunță”: un răspuns vechi e ignorat (token), deci starea lui ocupată nu trebuie să rămână
+    setScriere('verific'); setInfo([]); setUid(null); setRenuntBusy(null)
+    Promise.all([poateScrie(client), utilizatorCurent(client)]).then(async ([da, id]) => {
+      if (!gd.eCurent(t)) return
+      setUid(id)
+      setScriere(da ? 'da' : 'nu')
+      if (!da || !id) return
+      const reg = registru(stocare ?? stocareLocala(), id)
+      const note = []
+      for (const c of reg.toate()) {
+        const r = await intentie(client, c.cheie)
+        if (!gd.eCurent(t)) return
+        const d = decizieReconciliere(c, r)
+        if (d.decizie === 'scoate') reg.scoate(c.cheie)
+        note.push({ cheie: c.cheie, text: d.text, renunta: d.decizie === 'renunta' })
+      }
+      if (note.length) setInfo(note)
+    }).catch(() => { if (gd.eCurent(t)) setScriere('eroare') })
+    return () => gd.invalideaza()
+  }, [client, stocare, reload])
+
+  // renunțarea la o încărcare neterminată: atomic în BD; cheia iese doar la rezultatul dovedit (abandonat / aplicat)
+  const renunta = async (cheie) => {
+    if (renuntBusy) return
+    const gd = genDrept.current, t = gd.nou()
+    setRenuntBusy(cheie)
+    // (ecran r3 P2) o promisiune respinsă = rezultat necunoscut (cheia rămâne), iar butonul se eliberează
+    let r
+    try { r = await abandoneaza(client, cheie) } catch (e) { r = { eroare: { cert: false, mesaj: e?.message || 'eroare de rețea' } } }
+    finally { if (gd.eCurent(t)) setRenuntBusy(null) }
+    if (!gd.eCurent(t)) return
+    const reg = registru(stocare ?? stocareLocala(), uid)
+    const x = r.data
+    if (!r.eroare && x && (x.stare === 'abandonat' || x.stare === 'aplicat')) {
+      reg.scoate(cheie)
+      setInfo(l => l.map(n => (n.cheie === cheie ? { cheie, renunta: false, text: x.stare === 'aplicat' ? 'Încărcarea se încheiase între timp: s-a salvat.' : 'Ai renunțat; nimic salvat. Poți relua încărcarea.' } : n)))
+      if (x.stare === 'aplicat') setReload(v => v + 1)
+    } else {
+      setInfo(l => l.map(n => (n.cheie === cheie ? { ...n, text: n.text + ' (renunțarea nu a putut fi confirmată acum: ' + (r.eroare?.mesaj || 'răspuns neașteptat') + ')' } : n)))
+    }
+  }
 
   const vizibile = useMemo(() => ordoneazaNdt(filtreazaNdt(rows, { text, stare })), [rows, text, stare])
   const nr = useMemo(() => ({
@@ -232,12 +293,34 @@ export function SectiuneNdt({ client = supabase }) {
     <section style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, padding: 16, marginBottom: 14 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
         <h3 style={{ margin: 0, color: G.ctc }}>🔬 Firme de control nedistructiv</h3>
-        <span style={{ fontSize: 12, color: G.muted }}>doar citire · autorizațiile firmelor (RT, UT, PT, MT, VT)</span>
+        <span style={{ fontSize: 12, color: G.muted }}>{scriere === 'da' ? 'încărcare și corectură' : 'doar citire'} · autorizațiile firmelor (RT, UT, PT, MT, VT)</span>
+        <span style={{ flex: 1 }} />
+        {scriere === 'da' && <button onClick={() => setFormular({ documentId: null })} style={btn(G.ctc, true)}>+ Încarcă autorizație</button>}
       </div>
       <div style={{ fontSize: 12, color: G.muted, marginBottom: 12, lineHeight: 1.5 }}>
-        Autorizațiile firmelor care fac controlul nedistructiv, încărcate la firmă în Ofertare → Parteneri. Scanul se deschide într-o filă nouă
-        (link valabil un minut) și se poate atașa la cartea tehnică a lucrării.
+        Autorizațiile firmelor care fac controlul nedistructiv, încărcate din CTC sau la firmă în Ofertare → Parteneri. Scanul se deschide într-o
+        filă nouă (link valabil un minut) și se poate atașa la cartea tehnică a lucrării.
+        {scriere === 'da' && ' Ștergerea unei autorizații se face din Ofertare.'}
       </div>
+      {scriere === 'eroare' && (
+        <div role="alert" style={{ color: G.yellow, fontSize: 12, marginBottom: 8 }}>
+          Nu am putut verifica dreptul de încărcare. <button onClick={() => setReload(x => x + 1)} style={btnMic(G.yellow)}>Reîncearcă</button>
+        </div>
+      )}
+      {info.length > 0 && (
+        <div role="status" style={{ color: G.blue, fontSize: 12, marginBottom: 8 }}>
+          {info.map(x => (
+            <div key={x.cheie}>
+              {x.text}
+              {x.renunta && <button disabled={renuntBusy !== null} onClick={() => renunta(x.cheie)} style={{ ...btnMic(G.yellow), marginLeft: 6 }}>{renuntBusy === x.cheie ? 'Se renunță…' : 'Renunță'}</button>}
+            </div>
+          ))}
+        </div>
+      )}
+      {formular && (
+        <CtcNdtFormular client={client} stocare={stocare} uid={uid} documentId={formular.documentId} onInchide={() => { setFormular(null); setReload(x => x + 1) }}
+          onSalvat={() => { setFormular(null); setReload(x => x + 1) }} />
+      )}
 
       {stareInc === 'gata' && (
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
@@ -258,14 +341,19 @@ export function SectiuneNdt({ client = supabase }) {
         <div role="alert" style={{ color: G.red }}>{mesaj} <button onClick={() => setReload(x => x + 1)} style={btnMic(G.red)}>Reîncearcă</button></div>
       )}
       {eroareScan && <div role="alert" style={{ color: G.red, marginBottom: 8 }}>{eroareScan}</div>}
-      {stareInc === 'gata' && !rows.length && <div style={{ color: G.muted }}>Nicio autorizație de firmă NDT în evidență (se adaugă în Ofertare → Parteneri, la documentele firmei).</div>}
+      {stareInc === 'gata' && !rows.length && (
+        <div style={{ color: G.muted }}>
+          {scriere === 'da' ? 'Nicio autorizație de firmă NDT în evidență: încarcă prima cu „+ Încarcă autorizație”.'
+            : 'Nicio autorizație de firmă NDT în evidență (se adaugă din CTC de cei cu drept de scriere sau în Ofertare → Parteneri, la documentele firmei).'}
+        </div>
+      )}
       {stareInc === 'gata' && rows.length > 0 && !vizibile.length && <div style={{ color: G.muted }}>Nicio autorizație nu corespunde filtrelor.</div>}
 
       {stareInc === 'gata' && vizibile.length > 0 && (
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead><tr>
-              {['Firmă', 'Nr. autorizație', 'Emitent', 'Metodă', 'Emisă', 'Valabilă până la', 'Stare', 'Scan'].map(h => <th key={h} style={th}>{h}</th>)}
+              {['Firmă', 'Nr. autorizație', 'Emitent', 'Metodă', 'Emisă', 'Valabilă până la', 'Stare', 'Scan', ...(scriere === 'da' ? [''] : [])].map(h => <th key={h || 'actiuni'} style={th}>{h}</th>)}
             </tr></thead>
             <tbody>
               {vizibile.map(r => {
@@ -289,6 +377,12 @@ export function SectiuneNdt({ client = supabase }) {
                         <span style={{ fontSize: 11, color: G.muted }}>{sc.text}</span>
                       )}
                     </td>
+                    {scriere === 'da' && (
+                      <td style={td}>
+                        <button title="Corectează datele sau înlocuiește fișierul" aria-label={`Corectează ${r.numar_document || r.id}`}
+                          onClick={() => setFormular({ documentId: r.id })} style={btnMic(G.ctc)}>✏️</button>
+                      </td>
+                    )}
                   </tr>
                 )
               })}

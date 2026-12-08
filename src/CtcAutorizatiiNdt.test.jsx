@@ -60,6 +60,8 @@ function clientCtc({ rows = [], eroare = null, scan = { data: { url: 'https://se
   const st = { invoke: [], rpc: [] }
   const client = {
     rpc(nume) {
+      // 20270212a: secțiunea întreabă și dreptul de scriere (fn_ctc_drept); aici un cont doar cu citire (butoanele de încărcare nu apar)
+      if (nume === 'fn_ctc_drept') return Promise.resolve({ data: false, error: null })
       const q = { gt: null }
       const b = { order() { return b }, limit() { return b }, gt(_c, v) { q.gt = v; return b },
         then(res, rej) { st.rpc.push(nume); const r = eroare ? { data: null, error: eroare } : { data: rows.filter(x => q.gt == null || x.id > q.gt), error: null }; return Promise.resolve(r).then(res, rej) } }
