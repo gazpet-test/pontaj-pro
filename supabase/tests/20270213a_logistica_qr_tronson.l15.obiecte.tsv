@@ -1,0 +1,21 @@
+# 20270213a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.logistica_alimentari.tronson_id	creat
+coloana	coloana public.logistica_alimentari.tronson_nu_stiu	creat
+coloana	coloana public.v_logistica_litri_tronson_luna.litri	creat
+coloana	coloana public.v_logistica_litri_tronson_luna.luna	creat
+coloana	coloana public.v_logistica_litri_tronson_luna.nr_alimentari	creat
+coloana	coloana public.v_logistica_litri_tronson_luna.site_id	creat
+coloana	coloana public.v_logistica_litri_tronson_luna.stare	creat
+coloana	coloana public.v_logistica_litri_tronson_luna.tronson_id	creat
+constrangere	constrangere tabel public.logistica_alimentari.logistica_alimentari_tronson_nu_stiu_ck	creat
+functie	functie public.fn_alimentari_tronson_garda()	creat
+functie	functie public.fn_alimentari_tronson_valid(integer,bigint)	creat
+functie	functie public.fn_qr_alimentare_oscar(uuid,integer,integer,numeric,integer,integer,integer,numeric,numeric,text,text,text)	sters
+functie	functie public.fn_qr_alimentare_oscar(uuid,integer,integer,numeric,integer,integer,integer,numeric,numeric,text,text,text,bigint,boolean)	creat
+functie	functie public.fn_qr_tronsoane(integer)	creat
+functie	functie public.fn_tronsoane_santier(integer)	creat
+regula	regula public.v_logistica_litri_tronson_luna."_RETURN"	creat
+relatie	relatie public.v_logistica_litri_tronson_luna	creat
+tip	tip public.v_logistica_litri_tronson_luna	creat
+tip	tip public.v_logistica_litri_tronson_luna[]	creat
+trigger	trigger public.logistica_alimentari.trg_alimentari_tronson_garda	creat
