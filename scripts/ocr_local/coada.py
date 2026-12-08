@@ -19,8 +19,8 @@ reia (`citeste` sare benzile gata). Cu E3 oprit, placa e a cozii.
 La pornire: modelele rămase după o cădere se opresc (cu memoria confirmată) înainte de orice. Erorile de infrastructură
 (WSL, vLLM, memorie neconfirmată) = pauză crescătoare cu plafon (Pauza din e3_gpu), fără reîncercări în buclă rapidă.
 Un plan stricat / o citire oprită (termen, bandă întreruptă) = eroare pe acea cerere; restul cozii continuă.
-Nicio comandă de aici nu e derivată din conținutul OCR; căile vin doar de la sesiuni și se validează (sub paw-data,
-fără UNC / ADS / reparse points), la adăugare și din nou înainte de fiecare citire. La fel și DESTINAȚIILE scrierilor
+Nicio comandă de aici nu e derivată din conținutul OCR; căile vin doar de la sesiuni și se validează (sub paw-data sau
+strict sub proiecte_citire/<COD>/ocr/ — doar planurile, nu rădăcina cozii —, fără UNC / ADS / reparse points), la adăugare și din nou înainte de fiecare citire. La fel și DESTINAȚIILE scrierilor
 (r1 P1): tot arborele planului (benzi, rezultate, comparații), folderul cozii și fișierele de lângă gpu.lock — fără
 reparse points, fără legături fizice (st_nlink > 1), doar foldere și fișiere obișnuite."""
 import argparse
@@ -39,6 +39,13 @@ from .e3_gpu import GpuLock, Coordinator, Pauza, mutex, cod_exceptie
 from .gpu_cedare import cerere_activa
 
 RADACINI = (pathlib.Path('C:/Users/Public/paw-data'),)
+# A doua listă albă, DOAR pentru planuri (rădăcina cozii rămâne sub RADACINI): citirea proiectelor (gazpet-proiecte §16.3)
+# ține textele cu date personale în afara paw-data, în proiecte_citire\<COD>\. Planul se acceptă numai strict sub
+# <rădăcină>\<COD>\ocr\ (COD = majuscule, cifre, „_”, fără „_” la început), ca rezultatele să nu ajungă în text\, propuneri\
+# sau în folderele R2 (_coordonare, _confirmari). Decizia Răzvan 08.12.2026 (ISALNITA_LOT1, varianta C).
+RADACINI_PROIECTE = (pathlib.Path('C:/Users/Gazpet-Ai/proiecte_citire'),)
+COD_PROIECT_RE = re.compile(r'^[A-Z0-9][A-Z0-9_]{1,39}$')
+SUBFOLDER_OCR = 'ocr'
 ROOT = pathlib.Path('C:/Users/Public/paw-data/ocr_coada')
 DETINATOR = 'ocr_coada'
 VERSIUNE = 'coada-v2'
@@ -79,6 +86,21 @@ def sub_radacini(full, radacini=None):
                for r in (RADACINI if radacini is None else radacini))
 
 
+def sub_proiecte(full, proiecte=None):
+    """Strict sub <rădăcină>\\<COD>\\ocr\\ (folderul ocr însuși nu) pentru o rădăcină din RADACINI_PROIECTE.
+    `full` e deja absolut și normalizat ('..' rezolvat). proiecte=None = RADACINI_PROIECTE (citit la apel)."""
+    nf = os.path.normcase(full)
+    for r in (RADACINI_PROIECTE if proiecte is None else proiecte):
+        baza = os.path.abspath(str(r)).rstrip('\\/') + os.sep
+        if not nf.startswith(os.path.normcase(baza)):
+            continue
+        parti = full[len(baza):].split(os.sep)
+        if (len(parti) >= 3 and COD_PROIECT_RE.match(parti[0])
+                and os.path.normcase(parti[1]) == os.path.normcase(SUBFOLDER_OCR) and all(parti[2:])):
+            return True
+    return False
+
+
 def cale_sigura(p, radacini=None):
     """Calea unui plan de la o sesiune -> pathlib.Path absolută, sub una din rădăcini. Refuz (ValueError): gol, caractere
     de control / ghilimele, UNC (\\\\server, //server, \\\\?\\), ADS (al doilea ':'), relativă, în afara rădăcinilor
@@ -95,7 +117,7 @@ def cale_sigura(p, radacini=None):
     if not os.path.isabs(p) or (os.name == 'nt' and not re.match(r'^[A-Za-z]:[\\/]', p)):
         raise ValueError('cale relativa refuzata: %s' % p)
     full = os.path.abspath(p)
-    if not sub_radacini(full, radacini):
+    if not (sub_radacini(full, radacini) or sub_proiecte(full)):
         raise ValueError('in afara radacinilor permise: %s' % full)
     stramosi_fara_reparse(full)
     if not os.path.isdir(full):
@@ -924,7 +946,7 @@ def main(argv=None):
     comun = argparse.ArgumentParser(add_help=False)
     comun.add_argument('--root', type=pathlib.Path, default=ROOT, help='folderul cozii (implicit %s)' % ROOT)
     sub = p.add_subparsers(dest='cmd', required=True)
-    a = sub.add_parser('adauga', parents=[comun], help='cere citirea unor planuri (plan_dir cu plan.json, sub paw-data)')
+    a = sub.add_parser('adauga', parents=[comun], help='cere citirea unor planuri (plan_dir cu plan.json, sub paw-data sau sub proiecte_citire\\<COD>\\ocr)')
     a.add_argument('planuri', nargs='+'); a.add_argument('--cine', required=True)
     s = sub.add_parser('stare', parents=[comun], help='cererile si procesul'); s.add_argument('--cine')
     n = sub.add_parser('anuleaza', parents=[comun], help='anuleaza o cerere in asteptare'); n.add_argument('id')

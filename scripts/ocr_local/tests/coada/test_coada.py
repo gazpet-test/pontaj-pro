@@ -245,6 +245,84 @@ class AdaugareTests(unittest.TestCase):
             self.assertEqual(q.adauga([str(fa_plan(root, 'B'))], 'chat')['id'], 'c000001')
 
 
+class RadacinaProiecteTests(unittest.TestCase):
+    """Decizia Răzvan 08.12.2026 (ISALNITA_LOT1, varianta C): planurile pot sta și în proiecte_citire\\<COD>\\ocr\\,
+    ca textele cu date personale să nu treacă prin paw-data. Lista albă se lărgește DOAR cu acea structură, doar pentru
+    planuri; rădăcina cozii și tot ce e sub paw-data rămân neschimbate."""
+
+    @contextlib.contextmanager
+    def mediu(self):
+        with temporar() as root:
+            pc = root / 'proiecte_citire'
+            with patch.object(Q, 'RADACINI', (root / 'paw',)), patch.object(Q, 'RADACINI_PROIECTE', (pc,)):
+                yield root, pc, Q.Coada(root / 'paw' / 'coada', radacini=None)
+
+    def test_plan_sub_cod_ocr_acceptat(self):
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A')
+            c = q.adauga([str(a)], 'citire')
+            self.assertEqual((c['id'], c['stare']), ('c000001', 'asteapta'))
+            self.assertEqual(Q.cale_sigura(str(a)), a)  # aceeași verificare o face lucrătorul înaintea fiecărei citiri
+            b = fa_plan(root / 'paw' / 'lucrare', 'B')  # paw-data: neschimbat
+            self.assertEqual(q.adauga([str(b)], 'chat')['id'], 'c000002')
+
+    def test_refuzuri_in_proiecte_citire(self):
+        with self.mediu() as (root, pc, q):
+            ocr_insusi = pc / 'ISALNITA_LOT1' / 'ocr'
+            ocr_insusi.mkdir(parents=True)
+            (ocr_insusi / 'plan.json').write_text('{}', encoding='utf-8')
+            cazuri = {
+                'text\\': fa_plan(pc / 'ISALNITA_LOT1' / 'text', 'A'),          # textele extrase: nu
+                'propuneri\\': fa_plan(pc / 'ISALNITA_LOT1' / 'propuneri', 'A'),
+                'fara COD': fa_plan(pc, 'A'),                                    # proiecte_citire\planuri\A
+                '_confirmari (R2)': fa_plan(pc / '_confirmari' / 'ocr', 'A'),
+                '_coordonare (R2)': fa_plan(pc / '_coordonare' / 'ocr', 'A'),
+                'COD cu litere mici': fa_plan(pc / 'isalnita_lot1' / 'ocr', 'A'),
+                'COD cu spatiu': fa_plan(pc / 'ISALNITA LOT1' / 'ocr', 'A'),
+                'folderul ocr insusi': ocr_insusi,
+                'frate cu prefix comun': fa_plan(root / 'proiecte_citire2' / 'ISALNITA_LOT1' / 'ocr', 'A'),
+                'in afara ambelor': fa_plan(root / 'altundeva' / 'ISALNITA_LOT1' / 'ocr', 'A'),
+            }
+            for motiv, cale in cazuri.items():
+                with self.subTest(motiv=motiv):
+                    with self.assertRaisesRegex(ValueError, 'in afara radacinilor permise'):
+                        q.adauga([str(cale)], 'citire')
+            urcare = str(pc / 'ISALNITA_LOT1' / 'ocr' / '..' / 'text' / 'planuri' / 'A')  # '..' normalizat înainte
+            with self.assertRaisesRegex(ValueError, 'in afara radacinilor permise'):
+                q.adauga([urcare], 'citire')
+            self.assertEqual(q.ids(), [])  # niciun refuz nu scrie o cerere
+
+    def test_radacina_cozii_nu_poate_sta_in_proiecte_citire(self):
+        with self.mediu() as (root, pc, q):
+            r = pc / 'ISALNITA_LOT1' / 'ocr' / 'coada'
+            with self.assertRaisesRegex(ValueError, 'in afara paw-data'):
+                Q.cale_radacina(str(r))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cod = Q.main(['stare', '--root', str(r)])
+            self.assertEqual(cod, 2)
+            self.assertIn('paw-data', json.loads(out.getvalue())['eroare'])
+            self.assertFalse(r.exists())
+
+    def test_implicit_doar_proiecte_citire_de_pe_server(self):
+        # lista albă de producție: exact o rădăcină în plus, fixată în cod (nu din argumente / config)
+        self.assertEqual(Q.RADACINI_PROIECTE, (pathlib.Path('C:/Users/Gazpet-Ai/proiecte_citire'),))
+        self.assertEqual(Q.RADACINI, (pathlib.Path('C:/Users/Public/paw-data'),))
+
+    @unittest.skipUnless(os.name == 'nt', 'junction doar pe Windows')
+    def test_junction_pe_folderul_proiectului_refuzat(self):
+        with self.mediu() as (root, pc, q), afara() as ext:
+            fa_plan(ext / 'ocr', 'A')
+            pc.mkdir(parents=True)
+            junction(ext, pc / 'ISALNITA_LOT1')
+            try:
+                with self.assertRaisesRegex(ValueError, 'reparse'):
+                    q.adauga([str(pc / 'ISALNITA_LOT1' / 'ocr' / 'planuri' / 'A')], 'citire')
+                self.assertEqual(q.ids(), [])
+            finally:
+                os.rmdir(pc / 'ISALNITA_LOT1')
+
+
 class LucratorTests(unittest.TestCase):
     def test_ordinea_un_model_odata_lacat_doar_cat_e_pornit(self):
         with temporar() as root:

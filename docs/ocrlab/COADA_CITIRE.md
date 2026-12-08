@@ -17,8 +17,11 @@ Toate comenzile rulează pe server, din `<clona>\scripts`, cu `<py>` = interpret
 | 3. Starea | `<py> -B -m ocr_local coada stare [--cine chat]` |
 | 4. Anularea | `<py> -B -m ocr_local coada anuleaza c000012` (doar cererile `asteapta`) |
 
-- **Ce se acceptă:** un director cu `plan.json` complet (`plan_complete`, imaginile neschimbate), **sub `C:\Users\Public\paw-data\`**,
-  cale absolută, fără UNC (`\\server`, `//server`, `\\?\`), fără ADS (`fișier:flux`), fără symlink / junction pe drum. Același plan
+- **Ce se acceptă:** un director cu `plan.json` complet (`plan_complete`, imaginile neschimbate), **sub `C:\Users\Public\paw-data\`**
+  sau **strict sub `C:\Users\Gazpet-Ai\proiecte_citire\<COD>\ocr\`** (citirea proiectelor, gazpet-proiecte §16.3: textele cu
+  date personale nu trec prin paw-data; `<COD>` = majuscule, cifre, `_`, fără `_` la început; nu `text\`, `propuneri\`,
+  `_coordonare\`, `_confirmari\`, nici folderul `ocr` însuși — decizia Răzvan 08.12.2026, varianta C). A doua rădăcină e
+  doar pentru planuri: **rădăcina cozii (`--root`) rămâne sub paw-data**. Cale absolută, fără UNC (`\\server`, `//server`, `\\?\`), fără ADS (`fișier:flux`), fără symlink / junction pe drum. Același plan
   într-o cerere încă activă = refuz cu numărul cererii. Cel mult 200 de planuri pe cerere. **Și înăuntrul planului** (acolo se
   scriu rezultatele): niciun symlink / junction, nicio legătură fizică (hard link), folderele benzilor = foldere, fișierele
   rezultatelor = fișiere; verificat la adăugare și din nou înaintea fiecărei citiri (încălcat = `eroare` pe acea cerere).
