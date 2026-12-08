@@ -96,19 +96,27 @@ DOAR pe ea, iar orice altă formă iese pe o categorie de refuz (nu ca mesaj gre
 | Numărul | „Detalii contact”: `[data-testid="chat-info-drawer"] … [data-testid="contact-info-secondary-title"]` = `+40 7xx xxx xxx` (cu marcaje de direcție) | panoul ținut DESCHIS pe toată citirea (derularea merge), numărul capturat în FIECARE instantaneu; titlul NU e identitate, nici când arată ca un număr (omonime, nume salvat „+40…”); închiderea doar cu butonul din `drawer-right` care conține panoul |
 | Id-ul | `[role=row] > [data-id]` = hex majuscule 20–32 (22 = WhatsApp Web, 32 = telefon), `data-testid="conv-msg-<același id>"` | cheia sursei; altă formă / testid diferit = `cheie_invalida` |
 | Sistem | anunțul de criptare are și el id + `[data-testid="system_message"]`; textul în `span[dir]` („Mesajele **ş**i apelurile…”, ş/ţ cu SEDILĂ) | `nemesaj` dacă textul e recunoscut, altfel `nerecunoscut`; începutul conversației |
-| Schelete | rândurile din afara ecranului: id fără `msg-container` | `neincarcat`; conținutul vine din instantaneul în care sunt randate |
-| Direcția | NU mai există `message-in` / `message-out`; trimise: bife în `msg-meta` (`aria-label` „Citit” / „Livrat” …), „Tu:” la primul din grup, `tail-out`, bula la dreapta; primite: `msg-meta` fără stare, „<titlu>:”, `tail-in`, bula la stânga | minim 2 semnale concordante, niciunul contrar |
-| Ora | `data-pre-plain-text` „[HH:MM, ZZ.LL.AAAA] Expeditor: ” pe `.copyable-text` EXTERIOR; documentele / media fără text NU îl au (doar „HH:MM” în `msg-meta`) | ziua dedusă doar dacă e unică între mesajele datate vecine |
+| Schelete | rândurile aflate la mai mult de ~un ecran de fereastra vizibilă: id fără `msg-container` (înălțimea păstrată); toate rândurile încărcate ale conversației rămân în DOM (unele ca schelete) | `neincarcat` = aparițiile pe instantanee (NU lipsă); conținutul vine din instantaneul în care sunt randate; cele rămase nerezolvate după derulare sunt aduse în ecran pe rând (pasul de completare, cu limită; titlul și numărul din „Detalii contact” verificate în același apel JS cu derularea); ce rămâne = `nerezolvate` (lipsă semnalată) |
+| Direcția | NU mai există `message-in` / `message-out`; trimise: bife în `msg-meta` (`aria-label` „Citit” / „Livrat” …), „Tu:” la primul din grup, `tail-out`, bula la dreapta; primite: `msg-meta` fără stare, „<titlu>:”, `tail-in`, bula la stânga. Părintele flex al `msg-container` are `align-items: flex-end` (trimise) / `flex-start` (primite); cu fereastra îngustă (945 px, „Detalii contact” deschis) bulele documentelor stau la +12 / -22 px de centru (sub pragul de 40) | minim 2 semnale concordante, niciunul contrar; așezarea (alinierea calculată + poziția) = UN semnal, contrazis = pe ambele părți |
+| Ora | `data-pre-plain-text` „[HH:MM, ZZ.LL.AAAA] Expeditor: ” pe `.copyable-text` EXTERIOR; documentele / media fără text NU îl au (doar „HH:MM” în `msg-meta`) | zilele candidate = intersecția dintre intervalul din separatoare și zilele dintre marginile vecine (orele sigure ale rândurilor confirmate, inclusiv restrânse / cu direcție incertă; în ora dublată marginea = ambele momente posibile); momentul trebuie să fie unic și între margini |
 | Text pe mai multe rânduri | `span.selectable-text` > `<span>linie</span><span>\n</span><span><ul><li><span … data-pre-plain-text="* ">…</span></li>\n…</ul></span>` | o singură parte, „* ” pus în text, liniile întregi |
 | Text restrâns | `[data-testid="caption-read-more-button"]` („Citește mai mult”): textul din DOM e incomplet | `restrans`: nepersistat, semnalat ca lipsă |
 | Media | `document-thumb` (+ `title` „Descarcă / Vezi „nume””), `image-thumb`, `video-content` | tipul mesajului |
-| Separatoare de zi | „duminică” / „Ieri” / „Azi” = elemente între rânduri (nu `[role=row]`) | NEFOLOSITE în v2 (propunere separată: margini sigure pentru zi) |
+| Separatoare de zi | „duminică” / „Ieri” / „Azi” = DIV fără `role` / `data-testid`, frate cu rândul împachetat, înaintea primului rând PREZENT al zilei; randate și lângă schelete (sondă 08.12, 23:20) | extractorul dă fiecărui rând marcajele de dinaintea lui (în ordinea documentului); colectorul rezolvă eticheta față de ziua citirii (browserul în fusul `Europe/Bucharest`, altfel citirea se oprește; data lui = ziua României la deschidere, înainte și după captură): „Azi” / „Ieri” / ziua săptămânii doar pentru 2–6 zile în urmă / „ZZ.LL.AAAA” / „Z lună AAAA”; orice alt marcaj (și „N mesaje necitite”, forma „/”, fără an, din viitor) nu dă nicio margine. Ziua unui rând = INTERVAL, doar din poziția separatoarelor prezente: jos = separatorul de dinainte, sus = separatorul de după minus o zi (un separator lipsă doar lărgește intervalul); intersecția pe instantanee; separatoare necrescătoare, interval gol sau un rând cu oră sigură în afara intervalului lui = TOATE separatoarele ignorate |
 
 Reguli (L11 / L12 / L18): cheia = id-ul mesajului (cu `conv-msg-<id>` obligatoriu); conversația = cea deschisă după număr, cu titlul confirmat și numărul
 dovedit în FIECARE instantaneu (panoul = exact numărul, și pentru titlurile numerice); un instantaneu neconfirmat (și cu zero rânduri) sau un rând cu alt expeditor
 anulează citirea; ora dedusă doar dacă MOMENTUL e unic (ora dublată de la trecerea la ora de iarna = nededusă); direcția fără două semnale concordante, textul restrâns, scheletele nerezolvate și orele
 nededuse NU se persistă și se semnalează durabil ca lipsă (reperul rămâne). Proba fără BD a cititorului pe conversația de probă (08.12): citire completă cu
 începutul confirmat, direcțiile și orele monotone; rămân semnalate un mesaj restrâns și trei mesaje fără text de la capăt, a căror zi e ambiguă (07 sau 08.12).
+
+Runda 2 (proba reală a coordonatorului, 08.12 19:19: 17 persistate, 3 ore nededuse, 1 mesaj restrâns, `neincarcat 24`): cauza celor 3 = singurul mesaj
+datat de după ele (azi 07:48) era restrâns, deci nu servea ca margine, iar marginea de sus devenea momentul citirii (07 sau 08.12). Reparații: ora sigură a
+oricărui rând confirmat (și restrâns / cu direcție incertă) e margine; ziua din separatoarele reale („Ieri”); pasul de completare pentru scheletele rămase.
+`neincarcat 24` nu era lipsă (toate scheletele rezolvate din alte instantanee). Pe forma reală (fixture-ul `conversatia_de_proba` din test): 20 de mesaje
+persistate, 0 ore nededuse; rămâne semnalat doar mesajul restrâns. Proba fără BD a cititorului pe DOM-ul real (08.12, 23:50, fereastra de 945 px) a
+arătat încă o problemă: documentele trimise ieșeau `directie_incerta` (bula la +12 px de centru, deci doar bifele ca semnal) → semnalul de așezare ia și
+alinierea calculată a containerului. După reparații, aceeași probă: 20 de mesaje cu zi și oră, 0 nededuse, 0 direcții incerte, 0 schelete rămase.
 
 ## 4. Ce rămâne la om
 
@@ -133,6 +141,13 @@ nededuse NU se persistă și se semnalează durabil ca lipsă (reperul rămâne)
   extractorului: `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>`.
 
 ## Istoric
+- 08.12.2026 (runda 2) — ziua mesajelor fără dată din separatoarele de zi reale (cu ziua citirii verificată și anularea la contrazicere), orele sigure ale
+  rândurilor restrânse / cu direcție incertă ca margini, pasul de completare pentru scheletele rămase (aducere în ecran, cu limită), alinierea calculată a
+  bulei în semnalul de așezare (independentă de lățimea ferestrei). Fără schimbări de BD.
+  Review Jakarinos r1 (3 P1 + 1 P2): ziua = interval din separatoarele PREZENTE (un separator lipsă nu mai poate da ziua precedentă), fusul browserului
+  verificat (`Europe/Bucharest`), marginile din ora dublată = ambele momente, aducerea în ecran cu identitatea verificată în același apel + proba ei jsdom.
+  Review Jakarinos r2 (1 P1): intervalul FINAL al fiecărei chei comparat cu zilele sigure ale cheii din TOATE capturile (separatorul lângă schelet într-o
+  captură, data sigură în alta).
 - 08.12.2026 — colector v2 (DOM-ul real): cheia = id-ul hex al mesajului (fără JID), conversația legată la deschidere (titlu + număr verificat în „Detalii
   contact”) și verificată în fiecare instantaneu, direcția din semnale concordante, schelete virtualizate, ora dedusă pentru documente, text restrâns
   refuzat, liste păstrate întregi, derulare cu poziția panoului. Fără schimbări de BD. Rocky (redari@).

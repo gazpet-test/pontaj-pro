@@ -44,7 +44,10 @@ MUTANTI = [
      "if len(trimis) >= 1 and not primit: return \"trimis\"\n    if len(primit) >= 1: return \"primit\""),
     ("directie: coada inversata", "if \"out\" in coada: trimis.append(\"coada\")", "if \"out\" in coada: primit.append(\"coada\")"),
     ("directie: starea (bifele) inversata", "if any(s in STARI_TRIMIS for s in stare): trimis.append(\"stare\")", "if any(s in STARI_TRIMIS for s in stare): primit.append(\"stare\")"),
-    ("directie: pozitia inversata", "if poz >= PRAG_POZITIE: trimis.append(\"pozitie\")", "if poz >= PRAG_POZITIE: primit.append(\"pozitie\")"),
+    ("directie: pozitia inversata", "if poz >= PRAG_POZITIE: asezare.add(\"trimis\")", "if poz >= PRAG_POZITIE: asezare.add(\"primit\")"),
+    ("directie: alinierea ignorata", "if al in (\"flex-end\", \"end\"): asezare.add(\"trimis\")\n    elif al in (\"flex-start\", \"start\"): asezare.add(\"primit\")\n", "pass\n"),
+    ("directie: alinierea inversata", "if al in (\"flex-end\", \"end\"): asezare.add(\"trimis\")", "if al in (\"flex-end\", \"end\"): asezare.add(\"primit\")"),
+    ("directie: pozitia si alinierea = doua semnale", "if poz >= PRAG_POZITIE: asezare.add(\"trimis\")", "if poz >= PRAG_POZITIE: trimis.append(\"pozitie_bula\")"),
     ("directie: expeditorul inversat", "(primit if fara_marcaje(exp) == titlu else trimis).append(\"expeditor\")", "(trimis if fara_marcaje(exp) == titlu else primit).append(\"expeditor\")"),
     ("directie: eticheta Tu: = primit", "if et in ETICHETE_EU: trimis.append(\"eticheta\")", "if et in ETICHETE_EU: primit.append(\"eticheta\")"),
     ("directie: eticheta de stare necunoscuta = trimis", "if any(s in STARI_TRIMIS for s in stare):", "if stare:"),
@@ -56,11 +59,50 @@ MUTANTI = [
     ("restrans: textul incomplet persistat", "if info.get(\"restrans\") is True: return \"restrans\"", "if False: return \"restrans\""),
     ("ora: moment ambiguu acceptat (zi neunica / ora dublata, jak r1 P2)", "if len(cand) != 1: nededuse += 1; continue", "if not cand: nededuse += 1; continue"),
     ("ora: doar prima aparitie a orei dublate", "        if J.offset_bucuresti(m) == off: out.append(m)\n", "        if J.offset_bucuresti(m) == off: out.append(m); break\n"),
-    ("ora: fara margine inferioara se presupune ziua marginii superioare", "if not inainte: nededuse += 1; continue",
-     "if not inainte: inainte = [(dupa[0] if dupa else acum) - datetime.timedelta(hours=12)]"),
-    ("ora: ora dedusa folosita ca margine", "datate = [(i, semne_k[k][\"moment\"]) for i, k in enumerate(ordine) if k in mesaje and semne_k[k][\"moment\"] is not None]",
-     "datate = [(i, semne_k[k][\"moment\"] or acum) for i, k in enumerate(ordine) if k in mesaje]"),
+    ("ora: fara margine inferioara se presupune ziua marginii superioare", "if not prima: nededuse += 1; continue",
+     "if not prima: prima = [J.ora_locala(sus).date()]"),
+    ("ora: ora dedusa folosita ca margine", "mesaje[k][\"ora_mesaj\"] = J.iso(cand[0]); deduse += 1\n",
+     "mesaje[k][\"ora_mesaj\"] = J.iso(cand[0]); deduse += 1; datate = sorted(datate + [(i, (cand[0], cand[0]))])\n"),
     ("ora: nededusele nu murdaresc citirea", "and nr[\"ore_nededuse\"] == 0 and", "and"),
+    # runda 2 (08.12 seara): ziua din separatoarele dintre randuri, marginile din orele sigure, ziua citirii
+    ("zi: separatoarele ignorate", "zj, zs = zile.get(k, (None, None))", "zj, zs = None, None"),
+    ("zi: separatorul trece peste margini", "if (jos is None or jos <= m) and m <= sus]", "if zj is not None or ((jos is None or jos <= m) and m <= sus)]"),
+    ("zi (jak r1 P1-1): separatorul de dinainte = ziua (fara cel de dupa)", "        if zm[i]: cur = zm[i][0] - datetime.timedelta(days=1)\n",
+     "        if zm[i]: cur = zm[i][0] - datetime.timedelta(days=1)\n    sus_l = [zm_j for zm_j in jos_l]\n"),
+    ("zi: separatorul de dupa ignorat", "        if zm[i]: cur = zm[i][0] - datetime.timedelta(days=1)\n", "        pass\n"),
+    ("zi: marginea de sus fara „minus o zi”", "cur = zm[i][0] - datetime.timedelta(days=1)", "cur = zm[i][0]"),
+    ("zi: separatorul de dinainte ignorat", "        elif l: cur = l[-1]\n", "        elif l: cur = None\n"),
+    ("zi: rand fara marcaje nu rupe marginea de jos", "        if l is None: cur = None\n", "        if l is None: pass\n"),
+    ("zi: rand fara marcaje nu rupe marginea de sus", "        if zm[i] is None: cur = None\n", "        if zm[i] is None: pass\n"),
+    ("zi: ordinea separatoarelor neverificata", "contrazis = not ordonat", "contrazis = False"),
+    ("zi: intervalele unite in loc de intersectate", "zj, zs = (max(js) if js else None), (min(ss) if ss else None)", "zj, zs = (min(js) if js else None), (max(ss) if ss else None)"),
+    ("zi (jak r2 P1): data sigura din alta captura necomparata cu intervalul final",
+     "        if any((zj is not None and d < zj) or (zs is not None and d > zs) for d in date_k.get(k, ())): contrazise += 1\n", ""),
+    ("zi: contrazicerea ignorata", "    if contrazise: zile = {}\n", "    if False: zile = {}\n"),
+    ("zi: ziua saptamanii si pentru ieri / acum 7 zile", "for d in range(2, 7) if", "for d in range(1, 8) if"),
+    ("zi: data din viitor acceptata", "if z is None or (zi is not None and z > zi): return None", "if z is None: return None"),
+    ("zi: forma cu „/” acceptata (zi / luna ambigue)", r'm = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", t)', r'm = re.fullmatch(r"(\d{1,2})[./](\d{1,2})[./](\d{4})", t)'),
+    ("margine (jak r1 P1-3): ora dublata = prima aparitie", "return (min(ms), max(ms)) if ms else None", "return (mo, mo)"),
+    ("margine: jos = cel mai tarziu moment al randului anterior", "jos, sus = (inainte[-1][0] if inainte else None), (dupa[0][1] if dupa else acum)",
+     "jos, sus = (inainte[-1][1] if inainte else None), (dupa[0][0] if dupa else acum)"),
+    ("fus (jak r1 P1-2): fusul browserului neverificat", "if r.get(\"fus\") != FUS_ROMANIA: raise RuntimeError(\"ABORT_FUS_BROWSER\")", "if False: raise RuntimeError(\"ABORT_FUS_BROWSER\")"),
+    ("margine: mesajul restrans nu e margine", "if cat in (\"persistabile\", \"restrans\", \"directie_incerta\"):", "if cat == \"persistabile\":"),
+    ("margine: directia incerta nu e margine", "if cat in (\"persistabile\", \"restrans\", \"directie_incerta\"):", "if cat in (\"persistabile\", \"restrans\"):"),
+    ("margine: momentul neunic al unei chei folosit", "limite_k.items() if len(v) == 1}", "limite_k.items()}"),
+    ("zi citire: data browserului neverificata", "c[\"zi\"] = zb if (self._zi0 is not None and", "c[\"zi\"] = zb if (True or"),
+    ("zi citire: miezul noptii in timpul capturii ignorat", "inainte == dupa == self._zi0 and isinstance(zb, str) and zb == self._zi0.isoformat()",
+     "isinstance(zb, str) and zb == self._zi0.isoformat()"),
+    ("zi citire: ziua deschiderii ignorata", "inainte == dupa == self._zi0 and isinstance(zb, str) and zb == self._zi0.isoformat()",
+     "inainte == dupa and isinstance(zb, str) and zb == inainte.isoformat()"),
+    # completarea: scheletele ramase aduse in ecran, cu limite
+    ("completare: dezactivata", "if rez[\"motiv\"] != \"DERULARE_DISCONTINUA\": self._completeaza(inst)", "if False: self._completeaza(inst)"),
+    ("completare: si dupa o derulare discontinua", "if rez[\"motiv\"] != \"DERULARE_DISCONTINUA\": self._completeaza(inst)", "if True: self._completeaza(inst)"),
+    ("completare: fara captura dupa aducere", "for _a in range(self.ASTEPTARI_INCARCARE):", "for _a in range(0):"),
+    ("completare: capturi si dupa incarcare", "if k in chei_incarcate([s]): self.completari[\"incarcate\"] += 1; break", "if k in chei_incarcate([s]): self.completari[\"incarcate\"] += 1"),
+    ("completare: aceeasi cheie adusa de mai multe ori", "lipsa = [k for k in lipsa if k not in incercate and RE_ID_MESAJ.match(k)]", "lipsa = [k for k in lipsa if RE_ID_MESAJ.match(k)]"),
+    ("completare: si marginea ferestrei", "_prima, lipsa = chei_nerezolvate(ordine_imbinata(inst), chei_incarcate(inst))",
+     "lipsa = [k for k in ordine_imbinata(inst) if k not in chei_incarcate(inst)]"),
+    ("completare: fara limita de schelete", "for _ in range(self.MAX_COMPLETARI):", "for _ in range(10 ** 4):"),
     ("sistem: anuntul de criptare doar cu „ș” (virgula)", "mesajele (și|şi|si) apelurile", "mesajele (și|si) apelurile"),
     ("inceput: orice rand cu id = sistem", "if isinstance(r, dict) and (r.get(\"sistem\") is True or not cheie_rand(r)):", "if isinstance(r, dict):"),
     ("citire: fara chei noi = sus de tot (pozitia ignorata)", "if mutat or noi: continue", "if noi: continue"),
@@ -87,6 +129,29 @@ MUTANTI_JS = [
     ("js: orice text numeric din panou = numar", "pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')",
      "pEl.querySelectorAll('span, div')"),
     ("js: conv-msg-<id> necitit","const idTest = tid.startsWith('conv-msg-') ? tid.slice(9) : null", "const idTest = null"),
+    # runda 2: marcajele dintre randuri (separatoarele de zi)
+    ("js: marcajele nu se golesc intre randuri", "marcaje.set(e, pana); pana = []; return", "marcaje.set(e, pana); return"),
+    ("js: fara coborare in DIV-urile care contin randuri", "if (e.querySelector('[role=\"row\"]')) { for (const c of e.children) parcurge(c); return }",
+     "if (e.querySelector('[role=\"row\"]')) return"),
+    ("js: textul marcajului cu titlul SVG", "const t = String(vizibil(e)).replace(/\\s+/g, ' ').trim()", "const t = String(e.textContent || '').replace(/\\s+/g, ' ').trim()"),
+    ("js: marcajul lung taiat", "if (t) pana.push(t.length > 60 ? '<lung>' : t)", "if (t) pana.push(t.slice(0, 60))"),
+    ("js: marcajele taiate la 10", "(marcaje.get(r).length > 10 ? ['<multe>'] : marcaje.get(r))", "marcaje.get(r).slice(0, 10)"),
+    ("js: rand neatins = lista goala de marcaje", "(marcaje.get(r).length > 10 ? ['<multe>'] : marcaje.get(r)) : null", "(marcaje.get(r).length > 10 ? ['<multe>'] : marcaje.get(r)) : []"),
+    ("js: zi_browser lipsa", "zi_browser: ziBrowser,", ""),
+    ("js: fusul browserului lipsa", "fus = Intl.DateTimeFormat().resolvedOptions().timeZone || null", "fus = null"),
+    ("js: alinierea necitita", "const aliniere = vz && vz.getComputedStyle ? String(vz.getComputedStyle(pc).alignItems || '') : ''", "const aliniere = ''"),
+    ("js: alinierea din msg-container, nu din parinte", "const pc = cont && cont.parentElement", "const pc = cont"),
+]
+
+
+# mutanti pe _JS_ADUCE (string JS in wa_colector.py), prinsi de sectiunea 3 a probei jsdom (jak r1 P2)
+MUTANTI_ADUCE = [
+    ("aduce: titlul neverificat", "if (!t || String(t.textContent || '') !== a.titlu) return false", "if (!t) return false"),
+    ("aduce: numarul neverificat", "if (!nr.length || nr.some((x) => x !== a.cifre)) return false", "if (false) return false"),
+    ("aduce: un numar bun ajunge", "nr.some((x) => x !== a.cifre)", "!nr.includes(a.cifre)"),
+    ("aduce: si in afara #main", "document.querySelectorAll('#main [data-id]')", "document.querySelectorAll('[data-id]')"),
+    ("aduce: primul din mai multe", "if (e.length !== 1) return false", "if (!e.length) return false"),
+    ("aduce: potrivire pe prefix", "x.getAttribute('data-id') === a.id", "(x.getAttribute('data-id') || '').startsWith(a.id)"),
 ]
 
 
@@ -153,8 +218,9 @@ def main():
             print("martor: proba jsdom trece pe sursa nemutata")
             if not autoverificare(lucru, jsdom): print("AUTOVERIFICARE PICATA: o eroare de infrastructura ar fi numarata ca mutant prins"); return 1
             rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_JS, lambda: ruleaza_js(lucru, jsdom), "extractor")
+            rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_ADUCE, lambda: ruleaza_js(lucru, jsdom), "aducere")
         else:
-            print(f"extractor: {len(MUTANTI_JS)} mutanti SARITI (fara --jsdom); rezultatul NU acopera extractorul")
+            print(f"extractor + aducere: {len(MUTANTI_JS) + len(MUTANTI_ADUCE)} mutanti SARITI (fara --jsdom); rezultatul NU acopera extractorul")
             rau += 1
         return 0 if rau == 0 else 1
     finally:

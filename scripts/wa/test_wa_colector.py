@@ -216,6 +216,22 @@ class Directie(unittest.TestCase):
         self.assertEqual(C.directie_rand(rand(1, stare=["Cu stea"]), T), "primit")                # eticheta de stare necunoscuta nu e semnal (nici contrar)
         self.assertEqual(C.semnale_directie(rand(1, poz=True), T)[1], ["eticheta", "expeditor", "fara_stare"])   # bool nu e pozitie
 
+    def test_alinierea_bulei_independenta_de_latimea_ferestrei(self):
+        # DOM-ul real 08.12 seara (fereastra de 945 px, „Detalii contact” deschis): documentele trimise la +12 px de centru, cele primite la -22 px — sub prag;
+        # alinierea calculata a containerului (flex-end / flex-start) ramane: bifele / msg-meta fara stare + alinierea = doua semnale
+        self.assertEqual(C.directie_rand(doc(2, "10:02", out=True, poz=12, aliniere="flex-end"), T), "trimis")
+        self.assertEqual(C.directie_rand(doc(2, "10:02", poz=-22, aliniere="flex-start"), T), "primit")
+        self.assertEqual(C.directie_rand(doc(2, "10:02", out=True, poz=12, aliniere="end"), T), "trimis")
+        for r in (doc(2, "10:02", out=True, poz=12), doc(2, "10:02", out=True, poz=12, aliniere="center"), doc(2, "10:02", out=True, poz=12, aliniere=""),
+                  doc(2, "10:02", out=True, poz=12, aliniere="flex-start"),                       # alinierea contrazice bifele
+                  doc(2, "10:02", out=True, poz=300, aliniere="flex-start"),                      # alinierea contrazice pozitia: asezarea pe ambele parti
+                  doc(2, "10:02", poz=-300, aliniere="flex-end")):
+            self.assertIsNone(C.directie_rand(r, T), r)
+        # pozitia si alinierea = UN singur semnal (aceeasi cauza): fara alt semnal, nu ajung
+        self.assertEqual(C.semnale_directie(doc(2, "10:02", out=True, poz=300, aliniere="flex-end"), T), (["stare", "pozitie"], []))
+        self.assertEqual(C.semnale_directie(doc(2, "10:02", out=True, poz=300, aliniere="flex-end", stare=[], meta=False), T), (["pozitie"], []))
+        self.assertIsNone(C.directie_rand(doc(2, "10:02", out=True, poz=300, aliniere="flex-end", stare=[], meta=False), T))
+
 
 class Imbinare(unittest.TestCase):
     def test_imbinarea_completa_a_cheilor(self):
@@ -512,10 +528,11 @@ class Trecere(unittest.TestCase):
 class FakePage:
     """Pagina Playwright falsa: evaluate() intoarce capturile pregatite (titlu + numerele din panou + randuri), in ordine; derularea are raspuns separat;
     butoane = cate butoane „Inchide” vizibile intoarce locator().all()."""
-    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True):
-        """butoane = cate butoane de inchidere vizibile IN containerul panoului; panou_ramane = panoul inca exista la termina(); dispare = dupa click panoul dispare."""
+    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True, aduce=True):
+        """butoane = cate butoane de inchidere vizibile IN containerul panoului; panou_ramane = panoul inca exista la termina(); dispare = dupa click panoul dispare;
+        aduce = raspunsul pasului de completare (randul gasit unic si adus in ecran)."""
         self.capturi = list(capturi); self.derulari = 0; self.clickuri = []; self.butoane = butoane; self.panou_prezent = False
-        self.panou_ramane = panou_ramane; self.dispare = dispare
+        self.panou_ramane = panou_ramane; self.dispare = dispare; self.aduce = aduce; self.aduse = []; self.argumente = []; self.asteptari = 0
         self.derulare = {"miscare": {"inainte": 5000, "dupa": 4000}, "sus": {"inainte": 0, "dupa": 0}, None: None}[derulare]
         pg = self
         class _Loc:
@@ -536,11 +553,14 @@ class FakePage:
         self._Loc = _Loc
     def evaluate(self, js, arg=None):
         if js == C._JS_DERULARE: self.derulari += 1; return self.derulare
-        return self.capturi.pop(0) if len(self.capturi) > 1 else self.capturi[0]
+        if js == C._JS_ADUCE: self.aduse.append(arg["id"]); self.argumente.append(arg); return self.aduce
+        c = self.capturi.pop(0) if len(self.capturi) > 1 else self.capturi[0]
+        # browserul real intoarce si fusul IANA; capturile pregatite fara el = Europe/Bucharest (testele de fus il pun explicit)
+        return dict(c, fus=C.FUS_ROMANIA) if isinstance(c, dict) and "fus" not in c else c
     def deschideri_panou(self): return self.clickuri.count('#main header [data-testid="conversation-info-header-button"]')
     def inchideri_panou(self): return self.clickuri.count(C.CititorCdp.SEL_INCHIDE)
     def locator(self, s): return self._Loc(s)
-    def wait_for_timeout(self, ms): pass
+    def wait_for_timeout(self, ms): self.asteptari += 1
     def goto(self, url, **k): self.url = url
 
 
@@ -673,6 +693,320 @@ class CititorReal(unittest.TestCase):
         for gresit in ([], None, ["+40 710 000 002"], ["+40 710 000 001", "+40 710 000 002"], ["+40 710 000 001", "123"], [5]):
             self.assertFalse(C.numar_din_detalii(gresit, NUMAR), gresit)
         self.assertFalse(C.numar_din_detalii(["+40 710 000 001"], "abc"))
+
+
+# ------------------------------------------------------------------------------------------- runda 2 pe DOM-ul real (08.12.2026 seara): zilele, marginile, completarea
+ZI_08 = datetime.date(2026, 12, 8)                                        # marti
+ACUM_08 = datetime.datetime(2026, 12, 8, 17, 19, tzinfo=UTC)              # 19:19 ora Romaniei (ora probei coordonatorului)
+D6, D7, D8 = "06.12.2026", "07.12.2026", "08.12.2026"
+
+
+def datat(k, hhmm, zi, out=False, **extra):
+    """Mesaj cu data-pre-plain-text „[HH:MM, ZZ.LL.AAAA]” si ora din msg-meta."""
+    return rand(k, out, pre=f"[{hhmm}, {zi}] {EU if out else T}: ", ora_meta=hhmm, **extra)
+
+
+def m(r, *marcaje):
+    """Randul r cu marcajele dintre el si randul anterior din ACELASI instantaneu (ce intoarce extractorul: lista, eventual goala)."""
+    return dict(r, marcaje=list(marcaje))
+
+
+def inst_zi(randuri, zi="2026-12-08", **k):
+    return dict(inst(randuri, **k), zi=zi)
+
+
+def ora_k(p, k):
+    return next((x.get("ora_mesaj") for x in p["lot"] if x["cheie_sursa"] == cheie(k)), None)
+
+
+def conversatia_de_proba(separatoare=True, ultimul="restrans", eticheta_ieri="Ieri"):
+    """Forma sondata pe conversatia de proba (08.12.2026 23:20, contul asistent, doar structura; continutul si id-urile INVENTATE, orele si zilele cele vazute):
+    22 de randuri; separatoarele „duminică” / „Ieri” / „Azi” intre randuri, randate si langa schelete (inaintea primului rand PREZENT al zilei); cinci
+    instantanee de la capat spre inceput, fiecare cu alte schelete (S0: 1..12 schelete; S1: 1..5; S2: 1 si 17..19; S3: 14..19, plus anuntul si primul
+    mesaj; S4: 13..19); documentele / media fara data-pre-plain-text; ultimul mesaj (Azi 07:48) e restrans („Citeste mai mult”). ultimul: "restrans" / "doc" (document fara pre: nu e margine) / None (lipseste)."""
+    video = dict(doc(18, "16:55", out=True), doc="", video=True)
+    pl = {22: datat(22, "15:21", D6), 1: datat(1, "16:48", D6, out=True, img=True), 2: doc(2, "16:49", out=True), 3: datat(3, "16:53", D6, out=True),
+          4: datat(4, "16:53", D6, out=True, img=True), 5: doc(5, "16:54", out=True), 6: datat(6, "21:28", D6, out=True), 7: doc(7, "21:34", out=True),
+          8: doc(8, "21:35", out=True), 9: datat(9, "21:36", D6), 10: doc(10, "21:39", out=True), 11: doc(11, "21:47", out=True), 12: doc(12, "21:49", out=True),
+          13: datat(13, "07:47", D7, out=True), 14: datat(14, "07:50", D7), 15: doc(15, "08:58", out=True), 16: datat(16, "08:58", D7, out=True),
+          17: doc(17, "15:36", out=True), 18: video, 19: doc(19, "18:20", out=True),
+          20: datat(20, "07:48", D8, out=True, restrans=True) if ultimul == "restrans" else doc(20, "07:48", out=True)}
+    zi_de = lambda k: "duminică" if k in (0, 22) or k <= 12 else (eticheta_ieri if k <= 19 else "Azi")
+    def instantaneu(prezente):
+        out, ultima = [], None
+        for k, incarcat in prezente:
+            if k == 20 and ultimul is None: continue
+            r = criptare() if k == 0 else (pl[k] if incarcat else schelet(k))
+            if k and incarcat:                                                   # geometria reala (fereastra ingusta, „Detalii contact” deschis)
+                iesit = bool(r["stare"]); r = dict(r, poz=12 if iesit else -22, aliniere="flex-end" if iesit else "flex-start")
+            out.append(m(r, *([zi_de(k)] if separatoare and zi_de(k) != ultima else []))); ultima = zi_de(k)
+        return inst_zi(out)
+    toate = range(1, 21)
+    return [instantaneu([(k, k >= 13) for k in toate]), instantaneu([(k, k >= 6) for k in toate]), instantaneu([(k, 2 <= k <= 16 or k == 20) for k in toate]),
+            instantaneu([(0, True), (22, True)] + [(k, k <= 13 or k == 20) for k in toate]), instantaneu([(0, True), (22, True)] + [(k, k <= 12 or k == 20) for k in toate])]
+
+
+class Separatoare(unittest.TestCase):
+    def test_tabelul_zilelor(self):
+        # asteptat din calendar: 08.12.2026 = marti; WhatsApp scrie ziua saptamanii pentru 2..6 zile in urma (02..06.12), „Ieri” pentru 07.12
+        Z = lambda z: datetime.date(2026, 12, z)
+        for t, z in (("Azi", Z(8)), ("AZI", Z(8)), ("Today", Z(8)), ("Ieri", Z(7)), ("yesterday", Z(7)), ("duminică", Z(6)), ("Duminica", Z(6)), ("sâmbătă", Z(5)),
+                     ("SAMBATA", Z(5)), ("vineri", Z(4)), ("joi", Z(3)), ("miercuri", Z(2)), ("sunday", Z(6)), ("06.12.2026", Z(6)), ("6.12.2026", Z(6)),
+                     ("6 decembrie 2026", Z(6)), ("6 December 2026", Z(6)), ("30.11.2026", datetime.date(2026, 11, 30)), (chr(0x202A) + "Ieri" + chr(0x202C), Z(7)),
+                     ("  ieri ", Z(7)), ("1 mai 2026", datetime.date(2026, 5, 1))):
+            self.assertEqual(C.zi_separator(t, ZI_08), z, t)
+        # marti (azi / acum 7 zile), luni (= ieri; acum 8 zile), viitorul, data inexistenta, „/” (ordinea zi / luna ambigua), fara an, alt text = necunoscut
+        for t in ("marți", "marţi", "Marti", "tuesday", "luni", "monday", "09.12.2026", "31.11.2026", "6/12/2026", "12/6/2026", "6 decembrie", "Salut", "",
+                  None, 5, "Ieri 10:00", "2026-12-06", "<lung>", "<multe>", "Mesaj fixat"):
+            self.assertIsNone(C.zi_separator(t, ZI_08), t)
+        for t in ("3 mesaje necitite", "1 mesaj necitit", "2 UNREAD MESSAGES"):
+            self.assertIs(C.zi_separator(t, ZI_08), C.NEUTRU, t)
+        for t in ("Azi", "Ieri", "duminică"):                                                 # fara ziua citirii: doar datele absolute
+            self.assertIsNone(C.zi_separator(t, None), t)
+        self.assertEqual(C.zi_separator("06.12.2026", None), Z(6))
+
+    def test_ziua_citirii(self):
+        self.assertEqual(C.zi_citire({"zi": "2026-12-08"}), ZI_08)
+        for z in (None, "", "08.12.2026", "2026-13-01", "2026-12-8", 20261208, "2026-12-08T10:00"):
+            self.assertIsNone(C.zi_citire({"zi": z}), z)
+        self.assertIsNone(C.zi_citire(None))
+
+    def plan_zi(self, *instantanee, acum=ACUM_08):
+        return C.planifica([inst_zi(s) if isinstance(s, list) else s for s in instantanee], None, T, acum, NUMAR)
+
+    def test_intervalul_zilei_din_separatoarele_prezente(self):
+        # documentul de dupa ultimul mesaj datat (07.12 08:58), citit pe 08.12 19:19: ziua = intre separatorul dinainte („Ieri”) si cel de dupa („Azi”)
+        a = datat(1, "08:58", D7, out=True)
+        p = self.plan_zi([m(a, "Ieri"), m(doc(2, "15:36", out=True)), m(doc(3, "09:00", out=True), "Azi")])
+        self.assertEqual((ora_k(p, 2), ora_k(p, 3)), ("2026-12-07T13:36:00Z", "2026-12-08T07:00:00Z"))
+        self.assertEqual((p["numar"]["ore_din_separator"], p["numar"]["ore_nededuse"]), (2, 0)); self.assertTrue(p["curat"])
+        # jak r1 P1-1: separatorul „Azi” LIPSESTE (documentul poate fi de azi) -> intervalul [07.12, ?] nu decide: nededus, nu ziua precedenta
+        p = self.plan_zi([m(a, "Ieri"), m(doc(2, "15:36", out=True))])
+        self.assertIsNone(ora_k(p, 2)); self.assertEqual(p["numar"]["ore_nededuse"], 1); self.assertFalse(p["curat"])
+        p = self.plan_zi([m(a), m(doc(2, "15:36", out=True))])
+        self.assertIsNone(ora_k(p, 2))
+        # un separator lipsa intr-un instantaneu, prezent in altul: intersectia intervalelor
+        p = self.plan_zi([m(a, "Ieri"), m(doc(2, "15:36", out=True))], [m(a, "Ieri"), m(doc(2, "15:36", out=True)), m(doc(3, "09:00", out=True), "Azi")])
+        self.assertEqual(ora_k(p, 2), "2026-12-07T13:36:00Z")
+
+    def test_primul_mesaj_fara_margine_jos(self):
+        # inainte nu exista niciun mesaj datat: marginea de jos vine doar din separator (fara el = nededus)
+        p = self.plan_zi([m(criptare(), "duminică"), m(doc(2, "16:49", out=True)), m(datat(3, "08:00", D7, out=True), "Ieri")])
+        self.assertEqual(ora_k(p, 2), "2026-12-06T14:49:00Z")
+        p = self.plan_zi([m(criptare()), m(doc(2, "16:49", out=True)), m(datat(3, "08:00", D7, out=True), "Ieri")])
+        self.assertIsNone(ora_k(p, 2))
+
+    def test_marcajele_nerecunoscute_nu_dau_margini_iar_lipsa_listei_rupe_ordinea(self):
+        a = datat(1, "08:58", D7, out=True)
+        for marcaj in ("Mesaj fixat", "2 mesaje necitite", "6 decembrie"):                    # nu sunt margini, dar nici nu le sterg pe celelalte
+            p = self.plan_zi([m(a, "Ieri"), m(doc(2, "15:36", out=True), marcaj), m(doc(3, "09:00", out=True), "Azi")])
+            self.assertEqual(ora_k(p, 2), "2026-12-07T13:36:00Z", marcaj)
+        # rand fara lista de marcaje (neatins de parcurgere): nicio margine din separatoare peste el, in niciun sens
+        p = self.plan_zi([m(a, "Ieri"), doc(2, "15:36", out=True), m(doc(3, "09:00", out=True), "Azi")])
+        self.assertIsNone(ora_k(p, 2))
+        p = self.plan_zi([m(criptare(), "duminică"), doc(2, "16:49", out=True), m(datat(3, "08:00", D7, out=True), "Ieri")])
+        self.assertIsNone(ora_k(p, 2))
+        # un rand stricat (eroare) intre separator si document rupe doar marginea de jos din separator; cea de sus ramane (pozitia e dovedita)
+        p = self.plan_zi([m(a, "Ieri"), {"eroare": "EVALUARE: x"}, m(doc(2, "15:36", out=True)), m(doc(3, "09:00", out=True), "Azi")])
+        self.assertEqual(ora_k(p, 2), "2026-12-07T13:36:00Z")
+
+    def test_separator_contrazis_le_anuleaza_pe_toate(self):
+        # eticheta veche („Azi” randat ieri) / alta forma: un rand datat in afara intervalului lui -> NICIUN separator nu se foloseste
+        a = datat(1, "08:58", D7, out=True)
+        rest = [m(doc(2, "15:36", out=True)), m(doc(3, "09:00", out=True), "Azi")]
+        p = self.plan_zi([m(a, "Azi")] + rest)
+        self.assertIsNone(ora_k(p, 2)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+        p = self.plan_zi([m(a, "Ieri")] + rest, [m(a, "Azi")] + rest)                        # contrazis in alt instantaneu
+        self.assertIsNone(ora_k(p, 2)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+        p = self.plan_zi([m(doc(2, "15:36", out=True), "Azi"), m(datat(3, "16:00", D7, out=True, restrans=True))])   # si un rand restrans contrazice
+        self.assertIsNone(ora_k(p, 2)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+        p = self.plan_zi([m(a, "Ieri")] + [m(doc(2, "15:36", out=True), "Azi")] + [m(datat(4, "09:00", D7, out=True))])   # randul datat de DUPA „Azi” e de ieri
+        self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+        # separatoarele in ordine necrescatoare in acelasi instantaneu = forma necunoscuta
+        p = self.plan_zi([m(a, "Azi", "Ieri")] + rest)
+        self.assertIsNone(ora_k(p, 2)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+
+    def test_separator_dintr_o_captura_data_sigura_din_alta(self):
+        # jak r2 P1: captura 1 = separatoarele langa SCHELETE (A sub „Ieri”, C sub „Azi”); captura 2 = aceleasi randuri incarcate, datate (A 06.12, C 08.12),
+        # fara separatoare. Data sigura a lui A contrazice „Ieri” din cealalta captura -> separatoarele ignorate; B (12:00, fara data) ramane nededus.
+        for extra in ({}, {"restrans": True}, {"poz": -300}):                                   # ancore persistabile / restranse / cu directie incerta
+            a, c = datat(1, "10:00", D6, out=True, **extra), datat(3, "14:00", D8, out=True, **extra)
+            s1 = [m(schelet(1), "Ieri"), m(doc(2, "12:00", out=True)), m(schelet(3), "Azi")]
+            s2 = [m(a), m(doc(2, "12:00", out=True)), m(c)]
+            for ordine in ((s1, s2), (s2, s1)):
+                p = self.plan_zi(*ordine)
+                self.assertIsNone(ora_k(p, 2), (extra, ordine is s1)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+                self.assertFalse(p["curat"])
+        # aceeasi forma, dar datele sigure CONFIRMA separatoarele (A 07.12 sub „Ieri”): B se deduce pe 07.12, in ambele ordini
+        s1 = [m(schelet(1), "Ieri"), m(doc(2, "12:00", out=True)), m(schelet(3), "Azi")]
+        s2 = [m(datat(1, "10:00", D7, out=True)), m(doc(2, "12:00", out=True)), m(datat(3, "14:00", D8, out=True))]
+        for ordine in ((s1, s2), (s2, s1)):
+            p = self.plan_zi(*ordine)
+            self.assertEqual((ora_k(p, 2), p["numar"]["separatoare_contrazise"]), ("2026-12-07T10:00:00Z", 0))
+
+    def test_intervale_disjuncte_pe_instantanee(self):
+        # un instantaneu pune documentul intre „Ieri” si „Azi” (07.12), altul dupa „Azi” (08.12): intersectia e goala -> contradictie, nimic ghicit
+        a = datat(1, "08:58", D7, out=True)
+        p = self.plan_zi([m(a, "Ieri"), m(doc(2, "10:00", out=True)), m(doc(3, "11:00", out=True), "Azi")],
+                         [m(a, "Ieri"), m(doc(2, "10:00", out=True), "Azi"), m(doc(3, "11:00", out=True))])
+        self.assertIsNone(ora_k(p, 2)); self.assertGreater(p["numar"]["separatoare_contrazise"], 0)
+
+    def test_separatorul_nu_trece_peste_margini(self):
+        p = self.plan_zi([m(datat(1, "09:00", D7, out=True), "Ieri"), m(doc(2, "08:30", out=True)), m(doc(3, "09:00", out=True), "Azi")])
+        self.assertIsNone(ora_k(p, 2))                                                         # inaintea mesajului datat anterior din aceeasi zi
+        p = self.plan_zi([m(datat(1, "09:00", D8, out=True), "Azi"), m(doc(2, "20:30", out=True))])    # dupa momentul citirii (19:19)
+        self.assertIsNone(ora_k(p, 2))
+        p = self.plan_zi([m(doc(2, "03:30", out=True), "25.10.2026"), m(doc(3, "10:00", out=True), "26.10.2026")],
+                         acum=datetime.datetime(2026, 10, 26, 10, 0, tzinfo=UTC))                       # ora dublata, chiar cu ziua sigura
+        self.assertIsNone(ora_k(p, 2))
+
+    def test_fara_ziua_citirii_doar_datele_absolute(self):
+        a = datat(1, "08:58", D7, out=True)
+        p = C.planifica([inst([m(a, "Ieri"), m(doc(2, "15:36", out=True)), m(doc(3, "09:00", out=True), "Azi")])], None, T, ACUM_08, NUMAR)
+        self.assertIsNone(ora_k(p, 2))
+        p = C.planifica([inst([m(a, D7), m(doc(2, "15:36", out=True)), m(doc(3, "09:00", out=True), D8)])], None, T, ACUM_08, NUMAR)
+        self.assertEqual(ora_k(p, 2), "2026-12-07T13:36:00Z")
+
+    def test_marginea_din_ora_dublata_e_intervalul_intreg(self):
+        # jak r1 P1-3: 25.10.2026, „03:40” din pre poate fi 00:40Z SAU 01:40Z; documentul „03:30” intre 02:50 si 03:40: 00:30Z sau 01:30Z -> nededus
+        a = datat(1, "02:50", "25.10.2026", out=True); b = datat(5, "03:40", "25.10.2026", out=True, restrans=True)
+        p = C.planifica([inst([a, doc(2, "03:30", out=True), b])], None, T, datetime.datetime(2026, 10, 25, 12, 0, tzinfo=UTC), NUMAR)
+        self.assertIsNone(ora_k(p, 2)); self.assertEqual(p["numar"]["ore_nededuse"], 1)
+        self.assertEqual([J.iso(x) for x in C.interval_pre(b["pre"])], ["2026-10-25T00:40:00Z", "2026-10-25T01:40:00Z"])
+        self.assertEqual(C.interval_pre(a["pre"])[0], C.interval_pre(a["pre"])[1])             # ora obisnuita: un singur moment
+        self.assertIsNone(C.interval_pre("[03:30, 29.03.2026] X: "))                           # ora inexistenta
+        # marginea de jos in ora dublata: se ia cel mai devreme moment posibil
+        a2 = datat(1, "03:10", "25.10.2026", out=True); b2 = datat(5, "05:00", "25.10.2026", out=True)
+        p = C.planifica([inst([a2, doc(2, "04:00", out=True), b2])], None, T, datetime.datetime(2026, 10, 25, 12, 0, tzinfo=UTC), NUMAR)
+        self.assertEqual(ora_k(p, 2), "2026-10-25T02:00:00Z")
+
+    def test_mesajul_restrans_sau_cu_directie_incerta_e_margine(self):
+        # proba reala 08.12: ultimul mesaj datat (Azi 07:48) era restrans; ora lui e sigura -> documentele de ieri se deduc si fara separatoare
+        a = datat(1, "08:58", D7, out=True)
+        for b in (datat(5, "07:48", D8, out=True, restrans=True), datat(5, "07:48", D8, out=True, poz=-300)):
+            p = self.plan_zi([a, doc(2, "15:36", out=True), doc(3, "18:20", out=True), b])
+            self.assertEqual((ora_k(p, 2), ora_k(p, 3)), ("2026-12-07T13:36:00Z", "2026-12-07T16:20:00Z"), b)
+            self.assertEqual(p["numar"]["ore_nededuse"], 0); self.assertFalse(p["curat"]); self.assertEqual(ids(p["lot"]), [1, 2, 3])
+        # aceeasi cheie cu doua momente diferite pe instantanee: nu e margine
+        b = datat(5, "07:48", D8, out=True, restrans=True)
+        p = self.plan_zi([a, doc(2, "15:36", out=True), b], [a, doc(2, "15:36", out=True), dict(b, pre=f"[07:49, {D8}] {EU}: ")])
+        self.assertIsNone(ora_k(p, 2))
+        # un rand strain nu e margine (citirea e oricum anulata)
+        p = self.plan_zi([a, doc(2, "15:36", out=True), datat(5, "07:48", D8, eticheta="Altcineva:")])
+        self.assertIsNone(ora_k(p, 2))
+
+
+class ConversatiaDeProba(unittest.TestCase):
+    """Cap-coada pe forma reala (fixture-ul conversatia_de_proba): asteptarile vin din sonda (zilele separatoarelor, orele din msg-meta), nu din cod."""
+
+    def test_trecerea_completa_mai_putin_mesajul_restrans(self):
+        p = C.planifica(conversatia_de_proba(), None, T, ACUM_08, NUMAR)
+        n = p["numar"]
+        self.assertEqual(ids(p["lot"]), [22] + list(range(1, 20)))                            # 20 de mesaje: tot, mai putin anuntul si mesajul restrans
+        self.assertEqual({k: ora_k(p, k) for k in (2, 15, 17, 18, 19)}, {2: "2026-12-06T14:49:00Z", 15: "2026-12-07T06:58:00Z", 17: "2026-12-07T13:36:00Z",
+                                                                          18: "2026-12-07T14:55:00Z", 19: "2026-12-07T16:20:00Z"})
+        self.assertEqual((n["ore_deduse"], n["ore_din_separator"], n["ore_nededuse"], n["separatoare_contrazise"]), (11, 11, 0, 0))
+        self.assertEqual((n["nerezolvate"], n["schelete_rezolvate"], n["neincarcat"], n["restrans"], n["discontinuu"]), (0, 19, 34, 5, 0))
+        self.assertEqual(C.lipsa_din(n), 5); self.assertFalse(p["curat"])                     # doar mesajul restrans ramane lipsa (pe 5 aparitii)
+
+    def test_fiecare_reparatie_singura_ajunge(self):
+        # fara separatoare: marginea de sus = ora mesajului restrans
+        p = C.planifica(conversatia_de_proba(separatoare=False), None, T, ACUM_08, NUMAR)
+        self.assertEqual((p["numar"]["ore_nededuse"], p["numar"]["ore_din_separator"], ora_k(p, 19)), (0, 0, "2026-12-07T16:20:00Z"))
+        # ultimul mesaj = document fara pre (nu e margine): doar separatoarele „Ieri” .. „Azi” decid ziua documentelor de ieri
+        p = C.planifica(conversatia_de_proba(ultimul="doc"), None, T, ACUM_08, NUMAR)
+        self.assertEqual((p["numar"]["ore_nededuse"], ora_k(p, 17), ora_k(p, 19), ora_k(p, 20)), (0, "2026-12-07T13:36:00Z", "2026-12-07T16:20:00Z", "2026-12-08T05:48:00Z"))
+        self.assertTrue(p["curat"])
+        # ... iar fara separatoare = esecul probei reale (3 documente de ieri nededuse; cel de azi 07:48 e unic: ieri 07:48 < 08:58)
+        p = C.planifica(conversatia_de_proba(separatoare=False, ultimul="doc"), None, T, ACUM_08, NUMAR)
+        self.assertEqual((p["numar"]["ore_nededuse"], ora_k(p, 17), ora_k(p, 18), ora_k(p, 19)), (3, None, None, None))
+        # jak r1 P1-1: fara mesajul de azi nu exista separatorul „Azi”: documentele de dupa „Ieri” pot fi si de azi -> nededuse, nu ghicite
+        p = C.planifica(conversatia_de_proba(ultimul=None), None, T, ACUM_08, NUMAR)
+        self.assertEqual((p["numar"]["ore_nededuse"], ora_k(p, 17), ora_k(p, 19)), (3, None, None))
+        # eticheta veche („Azi” pe ziua de ieri): contrazisa de mesajele datate de ieri -> separatoarele ignorate, nimic ghicit
+        p = C.planifica(conversatia_de_proba(ultimul="doc", eticheta_ieri="Azi"), None, T, ACUM_08, NUMAR)
+        self.assertEqual((p["numar"]["separatoare_contrazise"] > 0, ora_k(p, 17)), (True, None))
+
+    def test_colectarea_pe_forma_reala(self):
+        b = FakeBaza(); c = FakeCititor({"instantanee": conversatia_de_proba(), "incomplet": False})
+        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM_08)
+        self.assertTrue(r["ok"]); self.assertEqual(r["valide"], 20); self.assertEqual(r["lipsa_semnalata"], 5); self.assertFalse(r["reper_mutat"])
+        self.assertIn("ore_din_separator 11", b.progres()[0][5][0]); self.assertIn("schelete_rezolvate 19", b.progres()[0][5][0])
+
+
+class CititorZiSiCompletare(unittest.TestCase):
+    SEARA = datetime.datetime(2026, 12, 8, 17, 0, tzinfo=UTC)                 # 19:00 ora Romaniei
+
+    def ceas(self, *momente):
+        rest = list(momente)
+        return lambda: rest.pop(0) if len(rest) > 1 else rest[0]
+
+    def captura(self, zb, zi0=ZI_08, ceas=None, **extra):
+        c = cititor_fals([dict(inst([rand(1)]), zi_browser=zb, **extra)]); c._zi0 = zi0; c.ceas = ceas or (lambda: self.SEARA)
+        return c._captura()["zi"]
+
+    def test_ziua_citirii_doar_daca_browserul_si_romania_coincid(self):
+        self.assertEqual(self.captura("2026-12-08"), "2026-12-08")
+        for zb in ("2026-12-07", None, "08.12.2026", 20261208):                                  # alt fus in browser / forma necunoscuta
+            self.assertIsNone(self.captura(zb), zb)
+        self.assertIsNone(self.captura("2026-12-08", zi0=None))                                  # nedeschis prin deschide()
+        miezul = self.ceas(datetime.datetime(2026, 12, 8, 21, 59, 59, tzinfo=UTC), datetime.datetime(2026, 12, 8, 22, 0, 1, tzinfo=UTC))
+        self.assertIsNone(self.captura("2026-12-08", ceas=miezul))                               # miezul noptii intre inainte si dupa captura
+        dupa = lambda: datetime.datetime(2026, 12, 8, 22, 30, tzinfo=UTC)                         # 00:30 pe 09.12: pagina incarcata ieri
+        self.assertIsNone(self.captura("2026-12-09", ceas=dupa))
+        self.assertIsNone(self.captura(None, zi="2026-12-08"))                                  # „zi” venita din pagina nu trece: doar zi_browser verificat
+
+    def test_fusul_browserului_trebuie_sa_fie_romania(self):
+        # jak r1 P1-2: browser in UTC la 12:00 = aceeasi zi ca Romania, dar orele si etichetele sunt in alt fus -> citirea se opreste, nimic scris
+        self.assertEqual(self.captura("2026-12-08", fus="Europe/Bucharest"), "2026-12-08")
+        for fus in ("UTC", "Europe/Chisinau", "Europe/Athens", "", None, 3):
+            with self.assertRaises(RuntimeError, msg=fus) as cm: self.captura("2026-12-08", fus=fus)
+            self.assertIn("ABORT_FUS_BROWSER", str(cm.exception))
+        c = self.deschide_fus("UTC"); b = FakeBaza()
+        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
+        self.assertFalse(r["ok"]); self.assertIn("ABORT_FUS_BROWSER", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
+
+    def deschide_fus(self, fus):
+        c = C.CititorCdp("9999", "asistent", tempfile.mkdtemp(prefix="wa_lacat_"))
+        c.page = FakePage([dict(inst([rand(1)], numere=[], panou=False), fus=fus), dict(inst([rand(1), rand(2)]), fus=fus)]); c.ceas = lambda: self.SEARA
+        return c
+
+    def test_deschiderea_retine_ziua(self):
+        c = C.CititorCdp("9999", "asistent", tempfile.mkdtemp(prefix="wa_lacat_"))
+        c.page = FakePage([dict(inst([rand(1)], numere=[], panou=False), zi_browser="2026-12-08"), dict(inst([rand(1), rand(2)]), zi_browser="2026-12-08")])
+        c.ceas = lambda: self.SEARA
+        c.deschide("asistent", NUMAR, T)
+        self.assertEqual(c._zi0, ZI_08); self.assertEqual(c.mesaje(40)["instantanee"][0]["zi"], "2026-12-08")
+
+    def test_completarea_aduce_scheletele_ramase(self):
+        c = cititor_fals([inst([criptare(), rand(1), rand(2), schelet(3), rand(4)]), inst([criptare(), rand(1), rand(2), rand(3), rand(4)])])
+        r = c.mesaje(40)
+        self.assertEqual(c.page.aduse, [cheie(3)]); self.assertEqual(c.completari, {"aduse": 1, "incarcate": 1})
+        self.assertEqual(c.page.argumente, [{"id": cheie(3), "titlu": T, "cifre": NUMAR}])       # identitatea verificata in ACELASI apel cu derularea
+        p = C.planifica(r["instantanee"], None, T, ACUM, NUMAR)
+        self.assertEqual((ids(p["lot"]), p["numar"]["nerezolvate"], p["numar"]["schelete_rezolvate"]), ([1, 2, 3, 4], 0, 1)); self.assertTrue(p["curat"])
+
+    def test_completarea_are_limite(self):
+        s = inst([criptare(), rand(1), schelet(2), rand(3)])
+        c = cititor_fals([s]); r = c.mesaje(40)                                                  # nu se incarca niciodata: ASTEPTARI_INCARCARE capturi, apoi lipsa
+        self.assertEqual((c.page.aduse, len(r["instantanee"]), c.completari), ([cheie(2)], 1 + c.ASTEPTARI_INCARCARE, {"aduse": 1, "incarcate": 0}))
+        self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["nerezolvate"], 1)
+        c = cititor_fals([s], aduce=False); r = c.mesaje(40)                                     # randul negasit / gasit de mai multe ori: nicio captura in plus
+        self.assertEqual((c.page.aduse, len(r["instantanee"]), c.completari["aduse"]), ([cheie(2)], 1, 0))
+        c = cititor_fals([inst([criptare()] + [rand(k) if k % 2 else schelet(k) for k in range(1, 21)])]); c.MAX_COMPLETARI = 3
+        c.mesaje(40)
+        self.assertEqual(c.page.aduse, [cheie(2), cheie(4), cheie(6)])                          # cel mult MAX_COMPLETARI, fiecare o singura data
+        c = cititor_fals([inst([schelet(80), rand(1), schelet(2), rand(3)])], n_max=2)          # marginea (inaintea primei chei incarcate) nu se aduce
+        r = c.mesaje(40)
+        self.assertEqual((r["motiv"], c.page.aduse), ("LIMITA_DERULARE", [cheie(2)]))
+
+    def test_completarea_nu_ruleaza_dupa_discontinuitate_si_verifica_identitatea(self):
+        c = cititor_fals([inst([rand(50), schelet(51), rand(52)]), inst([rand(1), rand(2)])])
+        r = c.mesaje(40)
+        self.assertEqual((r["motiv"], c.page.aduse), ("DERULARE_DISCONTINUA", []))
+        c = cititor_fals([inst([criptare(), rand(1), schelet(2), rand(3)]), inst([criptare(), rand(1), rand(2), rand(3)], numere=NUMERE_B)])
+        with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
+        self.assertIn("ABORT_CONVERSATIA_SCHIMBATA", str(cm.exception))
 
 
 class Lacat(unittest.TestCase):
