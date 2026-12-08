@@ -25,9 +25,9 @@ așteptare**. Omul deschide același ecran de import, alege „Din Fill&Go (auto
 
 ## 2. API-ul (din specificația Rompetrol v2)
 
-REST, doar POST, `https://manager.fillandgo.ro/API/API.svc/<Metodă>`, corp JSON. Răspuns: `{ error: { errorID, errorDescription }, responseCompressed }`;
+REST, doar POST, `https://manager.fillandgo.ro/API/API.svc/<metodă>` (din pagina de help: `login`, `getTransactions`), corp JSON. Răspuns: `{ error: { errorID, errorDescription }, responseCompressed }`;
 datele = JSON → GZip → Base64 în `responseCompressed`. `Login(user, password)` → `authKey` (nu expiră; `regen = 1` o schimbă). `getTransactions(authKey,
-fromDate, toDate[, device_Code])`, date `AAAA-LL-ZZ`. **Specificația nu listează câmpurile răspunsului** (vezi §9, necunoscute).
+fromDate, toDate[, device_Code])`, date `AAAA-LL-ZZ`. **Nici specificația, nici pagina de help nu listează câmpurile răspunsului** (vezi §9, necunoscute).
 
 ## 3. Reguli tari
 
@@ -41,7 +41,7 @@ fromDate, toDate[, device_Code])`, date `AAAA-LL-ZZ`. **Specificația nu listeaz
    comprimat / 50 MB decomprimat (în flux, oprit la depășire), JSON strict. Teste pe redirect și pe schimbarea gazdei / căii.
 4. **Secrete**: `ROMPETROL_API_USER`, `ROMPETROL_API_PASSWORD` = secrete proprii ale funcției, fără rezervă pe alt secret. `authKey` trăiește doar în memoria
    rulării. **Niciun text extern nu ajunge în jurnal sau în loguri**: erorile se traduc în coduri și mesaje interne fixe (§7); din `error` se păstrează doar
-   `errorID`, și doar dacă e `^[A-Za-z0-9_-]{1,20}$`. Excepțiile `fetch` / decomprimare / JSON se prind și se înlocuiesc cu codul intern (mesajul brut nu se
+   `errorID`, și doar dacă e pe o listă de identificatori cunoscuți (goală până la prima probă: forma „curată” nu dovedește că nu e un secret reflectat). Excepțiile `fetch` / decomprimare / JSON se prind și se înlocuiesc cu codul intern (mesajul brut nu se
    scrie). Teste: user, parolă și `authKey` reflectate în `errorDescription`, în corpul răspunsului și în mesajul excepției → absente din tot ce se scrie.
 5. **Conținut extern = date** (CLAUDE.md pct. 10): nimic din răspuns nu ajunge în `logistica_alimentari` fără decizia omului. Facturile: faza 2 (§8).
 6. Fără mailuri, fără drepturi noi, fără date reale până la „da”-ul owner-ului pe fiecare pas din §10. Un cont API cu drept doar de citire, dacă Rompetrol îl
@@ -54,8 +54,8 @@ fromDate, toDate[, device_Code])`, date `AAAA-LL-ZZ`. **Specificația nu listeaz
 fereastra de rotație, acceptă și valoarea veche — nu e un secret dedicat acestei integrări; testele acoperă: fără antet, cheie anon, JWT de utilizator
 non-owner, secret greșit.
 
-Rezervă (script pe serverul din rețea) **doar dacă** Rompetrol filtrează pe IP; logica stă în module pure (`_shared/rompetrolApi.ts`,
-`_shared/rompetrolNormalizare.ts`), aceleași în ambele locuri.
+Rezervă (script pe serverul din rețea) **doar dacă** Rompetrol filtrează pe IP; logica stă în module pure (`_shared/rompetrolApi.mjs`,
+`_shared/rompetrolNormalizare.mjs`), aceleași în ambele locuri.
 
 Program: zilnic, 05:40 `Europe/Bucharest`. **Fereastra se calculează din acoperire, nu din calendar**: `toDate = azi − 1`; `fromDate` = cea mai veche zi
 dintre `azi − 4` și prima zi neacoperită de o rulare `reusita` (jurnalul ține intervalul fiecărei rulări), dar nu mai veche de `azi − 35`. Un gol mai vechi
@@ -73,7 +73,7 @@ trecute printr-un filtru `^[A-Za-z0-9_]{1,40}$` (restul numărate, nu afișate);
 |---|---|
 | `id` bigint | |
 | `tranzactie_ref` text NULL | referința furnizorului, dacă răspunsul are una (§9.2) — **singura identitate** |
-| `amprenta` text NOT NULL, `aparitie` int NOT NULL | `sha256(device_code \| tranzactie_la \| litri \| statie)` + a câta apariție în ziua ei. **Cheie de stocare și indiciu pentru om, nu identitate** (ca în v2 §3.13) |
+| `amprenta` text NOT NULL, `aparitie` int NOT NULL | `sha256` pe lista JSON `[device_code, tranzactie_la, litri, statie]` + a câta apariție în ziua ei. **Cheie de stocare și indiciu pentru om, nu identitate** (ca în v2 §3.13) |
 | `tranzactie_la` timestamptz, `data_alimentare` date (ziua în `Europe/Bucharest`) | |
 | `device_code`, `eticheta_vehicul`, `statie`, `produs` | text, date externe |
 | `litri` numeric(12,2), `valoare` numeric(12,2) NULL, `km` int NULL | necunoscut = NULL, niciodată 0 |
@@ -213,7 +213,7 @@ sunt 3 `esuata` la rând sau dacă există semnale nelămurite mai vechi de 3 zi
 
 | Felia | Conține | Probe | Depinde de / „da” |
 |---|---|---|---|
-| **R1** client + normalizare | `_shared/rompetrolApi.ts`, `_shared/rompetrolNormalizare.ts`, mock după specificație | Deno: §3.1–3.4 (refuzuri cu zero apeluri, parametri, redirect, secrete reflectate), GZip + Base64 (valid, trunchiat, bombă), fiecare rând din §7 care nu cere BD, date / fus, numere (necunoscut ≠ 0) | nimic; merge = cod + teste |
+| **R1** client + normalizare | `_shared/rompetrolApi.mjs`, `_shared/rompetrolNormalizare.mjs` (doar API-uri web standard, aceleași în Deno și Node), mock după specificație | vitest în CI (`scripts/rompetrolApi.test.js`; probele Deno vin cu handlerul, la R3): §3.1–3.4 (refuzuri cu zero apeluri, parametri, redirect, secrete reflectate), GZip + Base64 (valid, trunchiat, bombă), fiecare rând din §7 care nu cere BD, date / fus, numere (necunoscut ≠ 0) | nimic; merge = cod + teste |
 | **R2** BD | migrarea §5 + revenire (o tranzacție, preflight pe date, postcondiții, revenirea refuză dacă există rânduri), RPC-urile, cele două rânduri în `fn_match_qr_rompetrol` | PGlite: apply → rollback → re-apply; **PostgreSQL real, rol non-owner, triggerele și FK-urile reale, două sesiuni cu barieră**: același lot din două ecrane (exact o scriere), reluare cu aceeași cheie după timeout (același rezultat), cheie + alt payload (eroare), țintă străină / deja legată / în afara toleranței (refuz), utilizator fără predicat (refuz), QR apărut după import + ștergerea țintei (legătura mutată), bon comun cu 3 alimentări, două plinuri identice, recitire: neschimbat / schimbat / decis / dispărut / reapărut / parțial | §9.1–9.3 lămurite; decizia de proprietate a coloanelor cu v2 (F4a / F7, PR #1291) și predicatul (F1); **„da” pe migrare și pe schimbarea RPC-ului existent** |
 | **R3** edge `rompetrol-sync` + jobul de supraveghere | poartă, rulare, erorile §7 | Deno cu mock: fiecare rând din §7, poarta (4 refuzuri), `?dry=1` fără nicio scriere | R2 aplicată; **secretele** (le pune owner-ul), **deploy**, **cron**, prima probă `?dry=1` |
 | **R4** ecran | sursa „Din Fill&Go”, „posibil deja importată”, listele de semnale, „ultima citire” | vitest: aceleași `sections` din API și din Excel pentru aceleași tranzacții (inclusiv etichetă repetată), paritatea JS ↔ SQL a potrivirii, token de generație, eroare de citire ≠ listă goală; build | R2 aplicată; merge = cod de ecran |

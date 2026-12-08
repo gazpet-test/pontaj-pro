@@ -1,7 +1,8 @@
 // Normalizarea tranzacțiilor Fill&Go (docs/logistica/ROMPETROL_API.md §5.1, §9, felia R1). Funcții pure, fără rețea și fără BD.
-// ATENȚIE — PRESUPUNERI: specificația furnizorului nu listează câmpurile răspunsului getTransactions. Numele din CORESPONDENTA sunt
+// ATENȚIE — PRESUPUNERI: furnizorul nu documentează câmpurile răspunsului getTransactions. Numele din CORESPONDENTA sunt
 // variante plauzibile, NU un contract verificat; se fixează din prima probă reală (§9.1). Testele dovedesc logica, nu compatibilitatea.
 // Ce vine de la furnizor e conținut extern: se păstrează ca date, nu se interpretează.
+// Regula de bază: nimic nu se ghicește și nimic nu se pierde tacit — ce nu se înțelege exact face rândul „invalid”, cu motiv, pentru om.
 
 export const CORESPONDENTA = Object.freeze({
   tranzactie_ref: ['transaction_id', 'transactionid', 'trans_id', 'id_transaction', 'receipt_no', 'receiptnumber'],
@@ -15,17 +16,35 @@ export const CORESPONDENTA = Object.freeze({
   km: ['odometer', 'km', 'mileage'],
 })
 
-export const MOTIVE = Object.freeze(['nu_e_obiect', 'data_lipsa', 'data_neinteleasa', 'ora_inexistenta', 'in_afara_ferestrei', 'litri_lipsa', 'numar_neinteles', 'litri_nepozitivi', 'fara_card_vehicul'])
+export const MOTIVE = Object.freeze(['nu_e_obiect', 'campuri_contradictorii', 'camp_neinteles', 'text_prea_lung', 'data_lipsa', 'data_neinteleasa', 'ora_inexistenta',
+  'in_afara_ferestrei', 'litri_lipsa', 'numar_neinteles', 'litri_nepozitivi', 'fara_card_vehicul', 'eroare_interna'])
 
+class Respins extends Error { constructor(motiv) { super(motiv); this.motiv = motiv } }
+const TEXT_MAX = 200
+const gol = v => v === null || v === undefined || (typeof v === 'string' && v.trim() === '')
+
+// Valoarea unui câmp intern. Două chei ale aceluiași câmp cu valori diferite = contradicție (nu se alege „prima”).
 function camp(rand, nume) {
   const variante = CORESPONDENTA[nume]
+  let gasit, are = false
   for (const k of Object.keys(rand)) {
-    if (variante.includes(k.toLowerCase())) {
-      const v = rand[k]
-      if (v !== null && v !== undefined && !(typeof v === 'string' && v.trim() === '')) return v
-    }
+    if (!variante.includes(k.toLowerCase())) continue
+    const v = rand[k]
+    if (gol(v)) continue
+    if (are && v !== gasit) throw new Respins('campuri_contradictorii')
+    gasit = v; are = true
   }
-  return undefined
+  return are ? gasit : undefined
+}
+
+// Text: doar text sau număr finit, fără tăiere. Obiecte / liste / boolean = neînțeles; prea lung = respins (nu trunchiat).
+function text(v) {
+  if (v === undefined) return null
+  if (typeof v === 'number' && Number.isFinite(v)) v = String(v)
+  if (typeof v !== 'string') throw new Respins('camp_neinteles')
+  const s = v.trim()
+  if (s.length > TEXT_MAX) throw new Respins('text_prea_lung')
+  return s
 }
 
 // Număr: number finit sau text în formă strictă („123”, „123.45”, „123,45”, cu semn). Orice alt text (separatori de mii, unități) = neînțeles, nu ghicit.
@@ -49,33 +68,57 @@ export function ziBucuresti(ms) {
   return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`
 }
 
+// Componente de calendar reale? (fără „30 februarie”, fără ora 25) → milisecunde ca și cum ar fi UTC, altfel null.
+function caUtc(an, luna, zi, ora, min, sec, ms) {
+  if (an < 2000 || an > 2100 || ora > 23 || min > 59 || sec > 59) return null
+  const t = Date.UTC(an, luna - 1, zi, ora, min, sec, ms)
+  const d = new Date(t)
+  if (d.getUTCFullYear() !== an || d.getUTCMonth() !== luna - 1 || d.getUTCDate() !== zi) return null
+  return t
+}
+
 // Oră locală a României → instant. Ora inexistentă (primăvara) = eroare; ora care se repetă (toamna) = prima apariție + ambigua: true.
-export function localBucuresti(an, luna, zi, ora, min, sec) {
-  const tinta = Date.UTC(an, luna - 1, zi, ora, min, sec)
-  if (new Date(tinta).getUTCDate() !== zi || new Date(tinta).getUTCMonth() !== luna - 1 || ora > 23 || min > 59 || sec > 59) return { inexistenta: true }
+export function localBucuresti(an, luna, zi, ora, min, sec, ms = 0) {
+  const tinta = caUtc(an, luna, zi, ora, min, sec, 0)
+  if (tinta === null) return { neinteleasa: true }
   const gasite = []
   for (const decalajOre of [3, 2]) { // EEST întâi (mai devreme în timp), apoi EET
-    const ms = tinta - decalajOre * 3_600_000
-    const p = parti(ms)
-    if (p.year === an && p.month === luna && p.day === zi && p.hour === ora && p.minute === min && p.second === sec) gasite.push(ms)
+    const inst = tinta - decalajOre * 3_600_000
+    const p = parti(inst)
+    if (p.year === an && p.month === luna && p.day === zi && p.hour === ora && p.minute === min && p.second === sec) gasite.push(inst)
   }
   if (gasite.length === 0) return { inexistenta: true }
-  return { ms: gasite[0], ambigua: gasite.length > 1 }
+  return { ms: gasite[0] + ms, ambigua: gasite.length > 1 }
+}
+
+// Fracțiunea de secundă: se păstrează milisecundele; cifre nenule dincolo de milisecunde = neînțeles (nu se rotunjesc două momente într-unul).
+function milisecunde(frac) {
+  if (frac === undefined) return 0
+  if (/[1-9]/.test(frac.slice(3))) return null
+  return Number(frac.slice(0, 3).padEnd(3, '0'))
 }
 
 // Formate acceptate: ISO cu fus (Z / ±hh:mm) = instant; „/Date(ms±hhmm)/” = instant; ISO fără fus și „ZZ.LL.AAAA HH:MM[:SS]” = oră locală a României.
 export function dataTranzactiei(v) {
   if (typeof v !== 'string') return { neinteleasa: true }
   const s = v.trim()
-  let m = /^\/Date\((-?\d{1,15})(?:[+-]\d{4})?\)\/$/.exec(s)
-  if (m) return { ms: Number(m[1]), ambigua: false }
-  m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,7})?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(s)
+  let m = /^\/Date\((\d{12,14})(?:[+-]\d{4})?\)\/$/.exec(s)
   if (m) {
-    if (m[7]) {
-      const ms = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] ?? '00'}${m[7] === 'Z' ? 'Z' : m[7].replace(/^([+-]\d{2}):?(\d{2})$/, '$1:$2')}`)
-      return Number.isFinite(ms) ? { ms, ambigua: false } : { neinteleasa: true }
-    }
-    return localBucuresti(+m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] ?? 0))
+    const ms = Number(m[1])
+    return ms >= Date.UTC(2000, 0, 1) && ms < Date.UTC(2101, 0, 1) ? { ms, ambigua: false } : { neinteleasa: true }
+  }
+  m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,7}))?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(s)
+  if (m) {
+    const frac = milisecunde(m[7])
+    if (frac === null) return { neinteleasa: true }
+    if (!m[8]) return localBucuresti(+m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] ?? 0), frac)
+    const baza = caUtc(+m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] ?? 0), frac)
+    if (baza === null) return { neinteleasa: true }
+    if (m[8] === 'Z') return { ms: baza, ambigua: false }
+    const f = /^([+-])(\d{2}):?(\d{2})$/.exec(m[8])
+    const hh = +f[2], mm = +f[3]
+    if (hh > 14 || mm > 59) return { neinteleasa: true }
+    return { ms: baza - (f[1] === '-' ? -1 : 1) * (hh * 60 + mm) * 60_000, ambigua: false }
   }
   m = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s)
   if (m) return localBucuresti(+m[3], +m[2], +m[1], +m[4], +m[5], +(m[6] ?? 0))
@@ -87,59 +130,61 @@ function canonic(v) {
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonic(v[k])).join(',') + '}'
   return JSON.stringify(v) ?? 'null'
 }
-export async function sha256Hex(text) {
-  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+export async function sha256Hex(sir) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sir))
   return Array.from(new Uint8Array(d), b => b.toString(16).padStart(2, '0')).join('')
 }
 
-const text = v => (v === undefined ? null : String(v).trim().slice(0, 200))
 const plusZile = (zi, n) => new Date(Date.parse(zi + 'T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10)
 
-// Un rând brut → { ok: true, tranzactie } sau { ok: false, motiv }. Necunoscut = null, niciodată 0.
-export async function normalizeazaRand(rand, fereastra) {
-  if (rand === null || typeof rand !== 'object' || Array.isArray(rand)) return { ok: false, motiv: 'nu_e_obiect' }
+async function normalizeaza(rand, fereastra) {
+  if (rand === null || typeof rand !== 'object' || Array.isArray(rand)) throw new Respins('nu_e_obiect')
   const dBrut = camp(rand, 'tranzactie_la')
-  if (dBrut === undefined) return { ok: false, motiv: 'data_lipsa' }
+  if (dBrut === undefined) throw new Respins('data_lipsa')
   const d = dataTranzactiei(dBrut)
-  if (d.neinteleasa) return { ok: false, motiv: 'data_neinteleasa' }
-  if (d.inexistenta) return { ok: false, motiv: 'ora_inexistenta' }
+  if (d.neinteleasa) throw new Respins('data_neinteleasa')
+  if (d.inexistenta) throw new Respins('ora_inexistenta')
   const zi = ziBucuresti(d.ms)
-  if (zi < plusZile(fereastra.deLa, -1) || zi > plusZile(fereastra.panaLa, 1)) return { ok: false, motiv: 'in_afara_ferestrei' }
+  if (zi < plusZile(fereastra.deLa, -1) || zi > plusZile(fereastra.panaLa, 1)) throw new Respins('in_afara_ferestrei')
   const l = numarStrict(camp(rand, 'litri'))
-  if (l.lipsa) return { ok: false, motiv: 'litri_lipsa' }
-  if (l.neinteles) return { ok: false, motiv: 'numar_neinteles' }
-  if (!(l.n > 0)) return { ok: false, motiv: 'litri_nepozitivi' } // posibil storno: îl vede omul
+  if (l.lipsa) throw new Respins('litri_lipsa')
+  if (l.neinteles) throw new Respins('numar_neinteles')
+  const litri = Math.round(l.n * 100) / 100
+  if (!(litri > 0)) throw new Respins('litri_nepozitivi') // inclusiv posibil storno și cantități care se rotunjesc la 0: le vede omul
   const val = numarStrict(camp(rand, 'valoare'))
   const km = numarStrict(camp(rand, 'km'))
-  if (val.neinteles || km.neinteles) return { ok: false, motiv: 'numar_neinteles' }
+  if (val.neinteles || km.neinteles || (!km.lipsa && km.n < 0)) throw new Respins('numar_neinteles')
   const device = text(camp(rand, 'device_code'))
   const eticheta = text(camp(rand, 'eticheta_vehicul'))
-  if (!device && !eticheta) return { ok: false, motiv: 'fara_card_vehicul' }
+  if (!device && !eticheta) throw new Respins('fara_card_vehicul')
   const statie = text(camp(rand, 'statie'))
-  const litri = Math.round(l.n * 100) / 100
   const la = new Date(d.ms).toISOString()
   return {
-    ok: true,
-    tranzactie: {
-      tranzactie_ref: text(camp(rand, 'tranzactie_ref')),
-      tranzactie_la: la,
-      ora_ambigua: d.ambigua === true,
-      data_alimentare: zi,
-      device_code: device,
-      eticheta_vehicul: eticheta,
-      statie,
-      produs: text(camp(rand, 'produs')),
-      litri,
-      valoare: val.lipsa ? null : Math.round(val.n * 100) / 100,
-      km: km.lipsa || !(km.n > 0) ? null : Math.round(km.n),
-      amprenta: await sha256Hex([device ?? '', la, litri.toFixed(2), statie ?? ''].join('|')),
-      continut: rand,
-      continut_hash: await sha256Hex(canonic(rand)),
-    },
+    tranzactie_ref: text(camp(rand, 'tranzactie_ref')),
+    tranzactie_la: la,
+    ora_ambigua: d.ambigua === true,
+    data_alimentare: zi,
+    device_code: device,
+    eticheta_vehicul: eticheta,
+    statie,
+    produs: text(camp(rand, 'produs')),
+    litri,
+    valoare: val.lipsa ? null : Math.round(val.n * 100) / 100,
+    km: km.lipsa || Math.round(km.n) === 0 ? null : Math.round(km.n), // 0 la pompă = necompletat; zecimalele kilometrajului nu contează (brutul rămâne în `continut`)
+    // listă JSON, nu concatenare cu separator: un „|” dintr-un text nu poate face două tranzacții să arate la fel
+    amprenta: await sha256Hex(JSON.stringify([device, la, litri.toFixed(2), statie])),
+    continut: rand,
+    continut_hash: await sha256Hex(canonic(rand)),
   }
 }
 
-// Tot lotul: nimic nu dispare tacit — fiecare rând ajunge în `valide` sau în `invalide` (cu poziția și motivul).
+// Un rând brut → { ok: true, tranzactie } sau { ok: false, motiv }. Nu aruncă niciodată: un rând ciudat nu oprește lotul.
+export async function normalizeazaRand(rand, fereastra) {
+  try { return { ok: true, tranzactie: await normalizeaza(rand, fereastra) } }
+  catch (e) { return { ok: false, motiv: e instanceof Respins ? e.motiv : 'eroare_interna' } }
+}
+
+// Tot lotul: fiecare rând ajunge în `valide` sau în `invalide` (cu poziția și motivul).
 // `aparitie` = a câta tranzacție cu aceeași amprentă în aceeași zi, în ordinea răspunsului: cheie de stocare și indiciu pentru om, NU identitate.
 export async function normalizeazaLot(randuri, fereastra) {
   const valide = [], invalide = [], numar = new Map()
@@ -155,6 +200,7 @@ export async function normalizeazaLot(randuri, fereastra) {
 }
 
 // Pentru proba `?dry=1`: doar numărul de rânduri și numele de câmpuri cu formă sigură; restul se numără, nu se afișează. Nicio valoare.
+// Forma sigură a unui nume nu garantează că nu e o dată externă: rezultatul probei îl vede doar owner-ul (§12.9).
 export function formaRaspunsului(randuri) {
   const nume = new Set()
   let ascunse = 0
