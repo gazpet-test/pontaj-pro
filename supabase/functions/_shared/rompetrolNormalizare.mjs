@@ -47,14 +47,16 @@ function text(v) {
   return s
 }
 
-// Număr: number finit sau text în formă strictă („123”, „123.45”, „123,45”, cu semn). Orice alt text (separatori de mii, unități) = neînțeles, nu ghicit.
+const NUMAR_MAX = 1e9 // peste orice cantitate, valoare sau kilometraj real; ține rotunjirile departe de depășire
+// Număr: number finit (în modul cel mult NUMAR_MAX) sau text în formă strictă („123”, „123.45”, „123,45”, cu semn). Orice alt text (separatori de mii, unități) = neînțeles, nu ghicit.
 export function numarStrict(v) {
   if (v === undefined) return { lipsa: true }
-  if (typeof v === 'number') return Number.isFinite(v) ? { n: v } : { neinteles: true }
+  if (typeof v === 'number') return Number.isFinite(v) && Math.abs(v) <= NUMAR_MAX ? { n: v } : { neinteles: true }
   if (typeof v !== 'string') return { neinteles: true }
   const s = v.trim()
-  if (!/^-?\d{1,12}([.,]\d{1,6})?$/.test(s)) return { neinteles: true }
-  return { n: Number(s.replace(',', '.')) }
+  if (!/^-?\d{1,10}([.,]\d{1,6})?$/.test(s)) return { neinteles: true }
+  const n = Number(s.replace(',', '.'))
+  return Math.abs(n) <= NUMAR_MAX ? { n } : { neinteles: true }
 }
 
 const fmtBuc = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
@@ -117,7 +119,8 @@ export function dataTranzactiei(v) {
     if (m[8] === 'Z') return { ms: baza, ambigua: false }
     const f = /^([+-])(\d{2}):?(\d{2})$/.exec(m[8])
     const hh = +f[2], mm = +f[3]
-    if (hh > 14 || mm > 59) return { neinteleasa: true }
+    if (mm > 59 || hh * 60 + mm > 14 * 60) return { neinteleasa: true } // fusurile reale: de la −12:00 la +14:00
+    if (f[1] === '-' && hh * 60 + mm > 12 * 60) return { neinteleasa: true }
     return { ms: baza - (f[1] === '-' ? -1 : 1) * (hh * 60 + mm) * 60_000, ambigua: false }
   }
   m = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s)
@@ -154,6 +157,9 @@ async function normalizeaza(rand, fereastra) {
   const val = numarStrict(camp(rand, 'valoare'))
   const km = numarStrict(camp(rand, 'km'))
   if (val.neinteles || km.neinteles || (!km.lipsa && km.n < 0)) throw new Respins('numar_neinteles')
+  const valoare = val.lipsa ? null : Math.round(val.n * 100) / 100
+  const kmR = km.lipsa ? null : Math.round(km.n)
+  if (!Number.isFinite(litri) || (valoare !== null && !Number.isFinite(valoare)) || (kmR !== null && !Number.isSafeInteger(kmR))) throw new Respins('numar_neinteles')
   const device = text(camp(rand, 'device_code'))
   const eticheta = text(camp(rand, 'eticheta_vehicul'))
   if (!device && !eticheta) throw new Respins('fara_card_vehicul')
@@ -169,8 +175,8 @@ async function normalizeaza(rand, fereastra) {
     statie,
     produs: text(camp(rand, 'produs')),
     litri,
-    valoare: val.lipsa ? null : Math.round(val.n * 100) / 100,
-    km: km.lipsa || Math.round(km.n) === 0 ? null : Math.round(km.n), // 0 la pompă = necompletat; zecimalele kilometrajului nu contează (brutul rămâne în `continut`)
+    valoare,
+    km: kmR === null || kmR === 0 ? null : kmR, // 0 la pompă = necompletat; zecimalele kilometrajului nu contează (brutul rămâne în `continut`)
     // listă JSON, nu concatenare cu separator: un „|” dintr-un text nu poate face două tranzacții să arate la fel
     amprenta: await sha256Hex(JSON.stringify([device, la, litri.toFixed(2), statie])),
     continut: rand,

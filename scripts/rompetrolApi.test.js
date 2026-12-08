@@ -421,6 +421,23 @@ describe('întăriri după review (r1 pe cod)', () => {
     const r = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Quantity: 10, Device_Code: '7001', Extra: { z: 1, a: [2, null] } }, F)
     expect(r.tranzactie.continut_hash).toBe(sha('{"Device_Code":"7001","Extra":{"a":[2,null],"z":1},"Quantity":10,"Transaction_Date":"2026-12-05 08:00:00"}'))
   })
+  it('numere uriașe nu devin Infinity / null tacit: rând invalid', async () => {
+    for (const camp of ['Quantity', 'Amount', 'Odometer']) {
+      for (const v of [1e308, 1.0000001e9, -1e308, '99999999999', Number.MAX_VALUE]) {
+        const r = await normalizeazaRand({ ...b, [camp]: v }, F)
+        expect(r, camp + ' ' + v).toEqual({ ok: false, motiv: 'numar_neinteles' })
+      }
+    }
+    const r = await normalizeazaRand({ ...b, Quantity: 1e9, Amount: '1000000000', Odometer: 999999999.4 }, F)
+    expect(r.tranzactie).toMatchObject({ litri: 1e9, valoare: 1e9, km: 999999999 })
+    expect(JSON.parse(JSON.stringify(r.tranzactie)).litri).toBe(1e9)
+    expect(numarStrict(1e9 + 1)).toEqual({ neinteles: true }); expect(numarStrict('1000000000,5')).toEqual({ neinteles: true })
+  })
+  it('fusul din dată: doar decalaje reale (−12:00 … +14:00)', () => {
+    for (const s of ['2026-07-15T12:30:00+14:59', '2026-07-15T12:30:00+14:01', '2026-07-15T12:30:00-12:01', '2026-07-15T12:30:00-13:00', '2026-07-15T12:30:00+02:60']) expect(dataTranzactiei(s), s).toEqual({ neinteleasa: true })
+    expect(dataTranzactiei('2026-07-15T12:30:00+14:00')).toEqual({ ms: Date.UTC(2026, 6, 14, 22, 30, 0), ambigua: false })
+    expect(dataTranzactiei('2026-07-15T12:30:00-12:00')).toEqual({ ms: Date.UTC(2026, 6, 16, 0, 30, 0), ambigua: false })
+  })
   it('un rând care ar face codul să arunce nu oprește lotul', async () => {
     const capcana = { ...b }
     Object.defineProperty(capcana, 'Station_Name', { enumerable: true, get() { throw new Error('bum') } })
