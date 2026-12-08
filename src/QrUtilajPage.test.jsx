@@ -617,9 +617,10 @@ dom('pagina QR — tronsonul', () => {
     await p.apasa(/Creează bon \+ trimite/)
   }
 
-  it('varianta B: bon comun NOU pe șantier cu tronsoane — nota vizibilă, cererea NU conține tronson_id / tronson_nu_stiu (tronson ales sau „Nu știu”)', async () => {
-    // (Alte stații cere în plus poza bonului; ramura tronsonului e aceeași — tronsonPentruCerere nu depinde de sursă)
-    for (const [ales, sursa] of [['12', /Rompetrol \(CARD GAZPET\)/], ['nu_stiu', /Rompetrol \(CARD GAZPET\)/]]) {
+  // (Alte stații cere în plus poza bonului; ramura tronsonului e aceeași — tronsonPentruCerere nu depinde de sursă). Câte un test pe alegere:
+  // o singură pagină montată pe test.
+  for (const [ales, sursa] of [['12', /Rompetrol \(CARD GAZPET\)/], ['nu_stiu', /Rompetrol \(CARD GAZPET\)/]]) {
+    it(`varianta B: bon comun NOU pe șantier cu tronsoane (alegerea „${ales}”) — nota vizibilă, cererea NU conține tronson_id / tronson_nu_stiu`, async () => {
       const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_BC', bon_mode: 'creeaza_bon', bon_comun_cod: '1111' } }],
         { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
       await pana_la_santier(p)
@@ -630,11 +631,10 @@ dom('pagina QR — tronsonul', () => {
       expect('tronson_id' in trimiteri[0]).toBe(false)
       expect('tronson_nu_stiu' in trimiteri[0]).toBe(false)
       expect(p.text()).toMatch(/OK_BC/)
-      trimiteri = []
-    }
-  })
+    })
+  }
 
-  it('varianta B: „Doar acest utilaj” și „continui un bon” trimit tronsonul ca înainte; șantier fără tronsoane = fără notă', async () => {
+  it('varianta B: „Doar acest utilaj” și „continui un bon” trimit tronsonul ca înainte', async () => {
     const p = await monteaza([], { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
     await pana_la_santier(p)
     await p.apasa(/— Continuă →$/)
@@ -658,7 +658,10 @@ dom('pagina QR — tronsonul', () => {
     await p.scrie('input[placeholder="0"]', '20')
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri[1]).toMatchObject({ bon_mode: 'leaga_bon', bon_comun_id: 77, tronson_id: 12, tronson_nu_stiu: false })
-    // șantier fără tronsoane: bon comun nou fără notă și fără tronson (ca înainte)
+  })
+
+  // (test separat: o singură pagină montată pe test — două montări în același test lăsau un eveniment jsdom întârziat pe documentul vechi)
+  it('varianta B: șantier fără tronsoane = bon comun nou fără notă (ca înainte)', async () => {
     const q = await monteaza([], { info: cuTronsoane({ stare: 'lista', lista: LISTA, ultim: 12 }, { stare: 'fara' }) })
     await pana_la_santier(q)
     await q.apasa(/LOT T2/)
@@ -667,5 +670,8 @@ dom('pagina QR — tronsonul', () => {
     expect(q.text()).not.toMatch(/Tronsonul nu se trimite la bon comun nou/)
     await q.apasa(/Bon comun — sunt primul/)
     expect(q.text()).not.toContain(NOTA_B)
+    // formularul bonului pune focus pe un câmp: evenimentul jsdom „selectionchange” vine pe un timer; îl lăsăm să ruleze cât pagina e încă
+    // montată (altfel sosește după demontare, pe documentul vechi, ca excepție „unknown test”)
+    await new Promise(r => setTimeout(r, 20))
   })
 })
