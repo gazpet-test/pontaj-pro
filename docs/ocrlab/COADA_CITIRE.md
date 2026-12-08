@@ -21,7 +21,10 @@ Toate comenzile rulează pe server, din `<clona>\scripts`, cu `<py>` = interpret
   sau **strict sub `C:\Users\Gazpet-Ai\proiecte_citire\<COD>\ocr\`** (citirea proiectelor, gazpet-proiecte §16.3: textele cu
   date personale nu trec prin paw-data; `<COD>` = majuscule, cifre, `_`, fără `_` la început; nu `text\`, `propuneri\`,
   `_coordonare\`, `_confirmari\`, nici folderul `ocr` însuși — decizia Răzvan 08.12.2026, varianta C). A doua rădăcină e
-  doar pentru planuri: **rădăcina cozii (`--root`) rămâne sub paw-data**. Cale absolută, fără UNC (`\\server`, `//server`, `\\?\`), fără ADS (`fișier:flux`), fără symlink / junction pe drum. Același plan
+  doar pentru planuri: **rădăcina cozii (`--root`) rămâne sub paw-data**. COD-ul se verifică pe numele efectiv al
+  folderului de pe disc. Pentru aceste planuri, PDF-ul sursă al textului convocator se citește doar din `<COD>\ocr\...`
+  (fără reparse / legături fizice) sau originalul de pe NAS (`Z:`), nu din paw-data / `G:` / UNC. Arborele planului
+  (reparse, legături fizice) se verifică înainte de orice citire de conținut (`load_plan`, sha). Cale absolută, fără UNC (`\\server`, `//server`, `\\?\`), fără ADS (`fișier:flux`), fără symlink / junction pe drum. Același plan
   într-o cerere încă activă = refuz cu numărul cererii. Cel mult 200 de planuri pe cerere. **Și înăuntrul planului** (acolo se
   scriu rezultatele): niciun symlink / junction, nicio legătură fizică (hard link), folderele benzilor = foldere, fișierele
   rezultatelor = fișiere; verificat la adăugare și din nou înaintea fiecărei citiri (încălcat = `eroare` pe acea cerere).

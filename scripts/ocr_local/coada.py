@@ -66,6 +66,8 @@ VRAM_MARJA_MB = 1024         # ca E3: memoria peste bază + 1 GB fără procese 
 STARE_MAX_S = 60             # stare.json se reîmprospătează cel puțin o dată pe minut cât procesul trăiește
 # Sursa PDF pentru textul convocator: doar de pe aceste rădăcini (citire), cu sha256 = cel din plan.
 SURSE_TEXT = ('C:/Users/Public/paw-data/', 'Z:/', 'G:/', '//gazpet-tnas/')
+# Pentru planurile din proiecte_citire: în afară de <COD>\ocr\ (verificat separat), doar originalul de pe NAS.
+SURSE_TEXT_PROIECTE = ('Z:/',)
 
 
 def acum_iso():
@@ -86,17 +88,33 @@ def sub_radacini(full, radacini=None):
                for r in (RADACINI if radacini is None else radacini))
 
 
+def _nume_efectiv(parinte, nume):
+    """Numele de pe disc al intrării `nume` din `parinte` (pe Windows numele nu țin cont de majuscule: `ISALNITA_LOT1`
+    deschide folderul `isalnita_lot1`). None = nu există. Nu urmează nimic (scandir)."""
+    try:
+        with os.scandir(parinte) as it:
+            for e in it:
+                if os.path.normcase(e.name) == os.path.normcase(nume):
+                    return e.name
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return None
+
+
 def sub_proiecte(full, proiecte=None):
     """Strict sub <rădăcină>\\<COD>\\ocr\\ (folderul ocr însuși nu) pentru o rădăcină din RADACINI_PROIECTE.
-    `full` e deja absolut și normalizat ('..' rezolvat). proiecte=None = RADACINI_PROIECTE (citit la apel)."""
+    `full` e deja absolut și normalizat ('..' rezolvat). COD se verifică pe numele EFECTIV al folderului de pe disc
+    (Jakarinos #1321 r1 P1), nu pe cel scris de apelant. proiecte=None = RADACINI_PROIECTE (citit la apel)."""
     nf = os.path.normcase(full)
     for r in (RADACINI_PROIECTE if proiecte is None else proiecte):
         baza = os.path.abspath(str(r)).rstrip('\\/') + os.sep
         if not nf.startswith(os.path.normcase(baza)):
             continue
         parti = full[len(baza):].split(os.sep)
-        if (len(parti) >= 3 and COD_PROIECT_RE.match(parti[0])
-                and os.path.normcase(parti[1]) == os.path.normcase(SUBFOLDER_OCR) and all(parti[2:])):
+        if not (len(parti) >= 3 and os.path.normcase(parti[1]) == os.path.normcase(SUBFOLDER_OCR) and all(parti[2:])):
+            continue
+        cod = _nume_efectiv(baza, parti[0])
+        if cod is not None and COD_PROIECT_RE.match(cod) and COD_PROIECT_RE.match(parti[0]):
             return True
     return False
 
@@ -253,6 +271,8 @@ def valideaza_plan(p, radacini=None):
     + destinațiile scrierilor (verifica_destinatii_plan)."""
     from .plan import load_plan
     d = cale_sigura(p, radacini)
+    # arborele (reparse / legături fizice) ÎNAINTE de orice citire de conținut: load_plan citește imaginile (Jakarinos #1321 r1 P2)
+    verifica_arbore(d)
     try:
         doc = load_plan(d)
     except (ValueError, KeyError, TypeError, OSError) as e:
@@ -530,21 +550,43 @@ def jurnal(root, ev, **campuri):
 
 
 # --- textul convocator -------------------------------------------------------------------------------------------------
+def _pdf_proiect_permis(cand):
+    """PDF-ul sursă al unui plan din proiecte_citire: sub <COD>\\ocr\\ sau pe Z: (SURSE_TEXT_PROIECTE), strămoșii fără
+    reparse point, fișier obișnuit, fără legături fizice. Fals = nu se deschide (textul se sare, nu e eroare)."""
+    full = os.path.abspath(str(cand))
+    norm = full.replace('\\', '/').lower()
+    if not (sub_proiecte(full) or norm.startswith(tuple(s.lower() for s in SURSE_TEXT_PROIECTE))):
+        return False
+    try:
+        stramosi_fara_reparse(full)
+        st = os.lstat(full)
+    except (ValueError, OSError):
+        return False
+    return stat.S_ISREG(st.st_mode) and not _reparse(st) and st.st_nlink == 1
+
+
 def text_plan(plan_dir, doc):
     """Textul pe document (asamblare.asambleaza_document) în <plan>/text_conv.txt. Paginile native se citesc din PDF-ul sursă
     DOAR dacă e pe o rădăcină de citire și are sha256 = input_sha256 din plan; altfel textul se sare (nu e eroare)."""
     from .asamblare import asambleaza_document
     plan_dir = pathlib.Path(plan_dir)
+    # Plan din proiecte_citire (Jakarinos #1321 r1 P1): PDF-ul se citește DOAR din <COD>\ocr\ (strămoși fără reparse,
+    # fișier obișnuit fără legături fizice) sau originalul de pe NAS (Z:, doar citire) — excepție explicită: originalul
+    # e sursa primară. Nu din paw-data / G: / UNC. Planurile din paw-data: neschimbat.
+    proiect = sub_proiecte(os.path.abspath(str(plan_dir)))
+    surse = SURSE_TEXT_PROIECTE if proiect else SURSE_TEXT
     candidati = [plan_dir.parent / 'pdf' / (plan_dir.name + '.pdf')]
     src = doc.get('source')
     if isinstance(src, str):
         norm = src.replace('\\', '/')
         if (norm.lower().endswith('.pdf') and ':' not in norm[2:] and '/../' not in norm + '/'
-                and norm.lower().startswith(tuple(s.lower() for s in SURSE_TEXT))):
+                and norm.lower().startswith(tuple(s.lower() for s in surse))):
             candidati.append(pathlib.Path(src))
     sursa = None
     for cand in candidati:
         try:
+            if proiect and not _pdf_proiect_permis(cand):
+                continue
             if cand.is_file() and sha_fisier(cand) == doc.get('input_sha256'):
                 sursa = cand
                 break
@@ -775,6 +817,7 @@ class Lucrator:
         (arborele planului fără reparse / legături fizice, r1 P1) -> (folder, plan)."""
         from .plan import load_plan
         d = cale_sigura(p['cale'], self.radacini)
+        verifica_arbore(d)  # înainte de sha_fisier / load_plan, care citesc conținut (Jakarinos #1321 r1 P2)
         if sha_fisier(d / 'plan.json') != p.get('plan_sha256'):
             raise ValueError('plan.json s-a schimbat dupa adaugare')
         doc = load_plan(d)

@@ -309,6 +309,89 @@ class RadacinaProiecteTests(unittest.TestCase):
         self.assertEqual(Q.RADACINI_PROIECTE, (pathlib.Path('C:/Users/Gazpet-Ai/proiecte_citire'),))
         self.assertEqual(Q.RADACINI, (pathlib.Path('C:/Users/Public/paw-data'),))
 
+    @unittest.skipUnless(os.name == 'nt', 'nume fara majuscule doar pe Windows')
+    def test_cod_cu_litere_mici_pe_disc_refuzat_chiar_scris_cu_majuscule(self):
+        # Jakarinos #1321 r1 P1: regula se aplică numelui efectiv al folderului, nu celui scris de apelant
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'isalnita_lot1' / 'ocr', 'A')
+            scris = str(a).replace('isalnita_lot1', 'ISALNITA_LOT1')
+            self.assertTrue(os.path.isdir(scris))  # aceeași cale pe disc
+            with self.assertRaisesRegex(ValueError, 'in afara radacinilor permise'):
+                q.adauga([scris], 'citire')
+            self.assertEqual(q.ids(), [])
+
+    def test_legatura_fizica_refuzata_inainte_de_orice_citire(self):
+        # Jakarinos #1321 r1 P2: arborele se verifică înainte ca load_plan / sha să citească vreun conținut
+        from ocr_local import plan as PL
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            img = a / 'page0001' / 'p0001_b0.png'
+            secret = ext / 'secret.png'; secret.write_bytes(img.read_bytes())  # același conținut: sha-ul imaginii trece
+            img.unlink(); os.link(secret, img)
+            citite = []
+            orig = PL.load_plan
+            with patch.object(PL, 'load_plan', side_effect=lambda d: citite.append(d) or orig(d)):
+                with self.assertRaisesRegex(ValueError, 'legatura fizica'):
+                    q.adauga([str(a)], 'citire')
+            self.assertEqual(citite, [])
+            self.assertEqual(q.ids(), [])
+
+    def test_lucratorul_verifica_arborele_inainte_de_citire(self):
+        from ocr_local import plan as PL
+        with temporar() as root, afara() as ext:
+            s = Sistem(root)
+            a = fa_plan(root, 'A', n=1)
+            c = s.coada.adauga([str(a)], 'citire')
+            p = s.coada.citeste(c['id'])['planuri'][0]
+            img = a / 'page0001' / 'p0001_b0.png'
+            secret = ext / 'secret.png'; secret.write_bytes(img.read_bytes())
+            img.unlink(); os.link(secret, img)
+            citite = []
+            orig = PL.load_plan
+            with patch.object(PL, 'load_plan', side_effect=lambda d: citite.append(d) or orig(d)):
+                with self.assertRaisesRegex(ValueError, 'legatura fizica'):
+                    s.w._plan_dir(p)
+            self.assertEqual(citite, [])
+
+    def pdf(self, cale, text='Text nativ al paginii unu '):
+        import fitz
+        cale.parent.mkdir(parents=True, exist_ok=True)
+        doc = fitz.open(); pg = doc.new_page(); pg.insert_text((72, 72), text * 8); doc.save(cale); doc.close()
+        return hashlib.sha256(cale.read_bytes()).hexdigest()
+
+    def test_pdf_sursa_doar_din_cod_ocr_sau_nas(self):
+        # Jakarinos #1321 r1 P1: pentru planurile din proiecte_citire, PDF-ul nu se citește din alte rădăcini
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = self.pdf(ext / 'A.pdf')
+            plan['source'] = str(ext / 'A.pdf')
+            with patch.object(Q, 'SURSE_TEXT', Q.SURSE_TEXT + (str(ext).replace('\\', '/') + '/',)):
+                self.assertIn('sarit', Q.text_plan(a, plan))  # rădăcină de citire a paw-data, dar nu a proiectelor
+            self.assertFalse((a / 'text_conv.txt').exists())
+            # legitim: copia din <COD>\ocr\...\pdf\, cu același sha
+            interior = a.parent / 'pdf' / 'A.pdf'
+            interior.parent.mkdir(parents=True, exist_ok=True)
+            interior.write_bytes((ext / 'A.pdf').read_bytes())
+            self.assertEqual(Q.text_plan(a, plan)['pagini_native'], 1)
+            # o legătură fizică în <COD>\ocr\...\pdf\ spre un fișier din afară: refuzată
+            (a / 'text_conv.txt').unlink(); interior.unlink(); os.link(ext / 'A.pdf', interior)
+            self.assertIn('sarit', Q.text_plan(a, plan))
+            self.assertFalse((a / 'text_conv.txt').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'junction doar pe Windows')
+    def test_pdf_prin_junction_din_cod_ocr_refuzat(self):
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = self.pdf(ext / 'pdf' / 'A.pdf')
+            junction(ext / 'pdf', a.parent / 'pdf')
+            try:
+                self.assertIn('sarit', Q.text_plan(a, plan))
+                self.assertFalse((a / 'text_conv.txt').exists())
+            finally:
+                os.rmdir(a.parent / 'pdf')
+
     @unittest.skipUnless(os.name == 'nt', 'junction doar pe Windows')
     def test_junction_pe_folderul_proiectului_refuzat(self):
         with self.mediu() as (root, pc, q), afara() as ext:
