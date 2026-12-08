@@ -8,7 +8,7 @@ import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI } f
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
 import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
-import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor } from './worker.mjs'
+import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
 import { citesteGraficY } from '../../scripts/grafic/fixtura_jilava.mjs'
@@ -118,6 +118,8 @@ describe('schema ieșirii generatorului', () => {
     'nicio întrebare blocantă': x => { x.intrebari[0].blocanta = false },
     'destinație necunoscută': x => { x.intrebari[0].unde_se_salveaza = 'mail' },
     'listă goală': x => { x.intrebari = [] },
+    'echipe cu răspuns text (contractul cheilor citite de motor)': x => { x.intrebari[0] = { ...x.intrebari[0], cheie: 'parametru.echipe.sudori', tip_raspuns: 'text' }; delete x.intrebari[0].unitate },
+    'data OI cu răspuns număr': x => { x.intrebari[0].cheie = 'parametru.data_oi' },
   }
   for (const [nume, strica] of Object.entries(releQ)) it(`întrebări: ${nume} = refuz`, () => { const x = INTREBARI_OK(); strica(x); expect(valideazaIesire(x).ok).toBe(false) })
 })
@@ -276,6 +278,15 @@ describe('generatorul', () => {
     expect(e.motiv).toBe('rezervare_refuzata')
     expect(api.cereri).toHaveLength(0)
   })
+  it('runda 1 / P1-5: reluarea unei rezervări refuzată (preluarea nu mai e vie) = niciun apel, rezervarea deschisă decontată cu 0', async () => {
+    const api = apiFals([]), ev = []
+    const plata = { rezerva: async (cheie) => { ev.push(['rezerva', cheie]); return { ok: false, deja: true, motiv: 'preluare', stare: 'deschis' } },
+      deconteaza: async (...a) => { ev.push(['deconteaza', ...a]); return { ok: true } }, semnal: async () => ({ ok: true }) }
+    const e = await rulare(api, plata).catch(err => err)
+    expect(e.motiv).toBe('rezervare_refuzata')
+    expect(api.cereri).toHaveLength(0)
+    expect(ev[1]).toEqual(['deconteaza', ev[0][1], 'decontat', 0, 0, 0])
+  })
   it('ieșire invalidă: erorile se întorc generatorului (cel mult 2 corecturi), apoi eșec', async () => {
     const rau = { ...GRAFIC_MIC(), altceva: 1 }
     const ok2 = await rulare(apiFals([raspunsApi([unealta('preda_grafic', rau)]), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])]))
@@ -339,7 +350,8 @@ function coadaFalsa(intrari, { rezultat = null, document = null } = {}) {
   }
 }
 const CERERE = { id: 101, licitatie_id: 910001, preluare: 'p-1', iteratie: 1, mod: 'depunere' }
-const intrariWorker = (mod = 'depunere') => { const x = INTRARI(); x.cerere.mod = mod; x.documente[0].sha256 = sha(TEXT_DOC); x.parametri.termen = { tip: 'zile_lucratoare', valoare: 20 }; return x }
+const AMPRENTA = 'f'.repeat(32)
+const intrariWorker = (mod = 'depunere') => { const x = INTRARI(); x.cerere.mod = mod; x.documente[0].sha256 = sha(TEXT_DOC); x.parametri.termen = { tip: 'zile_lucratoare', valoare: 20 }; x.amprenta = AMPRENTA; return x }
 const fara = () => { throw new Error('generatorul NU trebuia chemat') }
 
 describe('workerul', () => {
@@ -367,7 +379,7 @@ describe('workerul', () => {
     const c = coadaFalsa(intrariWorker())
     const r = await proceseazaCerere({ coada: c, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: async () => ({ iesire: INTREBARI_OK(), apeluri: 1, cost_usd: 0.1 }) })
     expect(r.stare).toBe('asteapta_date')
-    expect(c.ev.find(e => e[0] === 'rezultat')[1]).toEqual({ tip: 'intrebari', origine: 'generator', intrebari: INTREBARI_OK().intrebari })
+    expect(c.ev.find(e => e[0] === 'rezultat')[1]).toEqual({ tip: 'intrebari', origine: 'generator', amprenta_intrari: AMPRENTA, intrebari: INTREBARI_OK().intrebari })
   })
   it('un grafic corect trece MOTORUL REAL → „calculat” cu pozițiile calculate; un grafic greșit → „structural” cu problemele', async () => {
     const c = coadaFalsa(intrariWorker())
@@ -377,7 +389,8 @@ describe('workerul', () => {
     expect(rez.versiune.poarta.trece_verificarile).toBe(true)
     expect(rez.versiune.durata_zile).toBe(5)
     expect(rez.versiune.activitati.find(p => p.cod === '1.1')).toMatchObject({ start: '2027-03-01', final: '2027-03-05', critic: true })
-    expect(rez.versiune.snapshot).toMatchObject({ versiune_prompt: VERSIUNE_PROMPT, model: 'claude-opus-5-5', articole: ['ART1'], documente: [{ id: 601, sha256: sha(TEXT_DOC) }] })
+    expect(rez.versiune.snapshot).toMatchObject({ versiune_prompt: VERSIUNE_PROMPT, model: 'claude-opus-5-5', articole: [{ cod: 'ART1' }], documente: [{ id: 601, sha256: sha(TEXT_DOC) }] })
+    expect(rez.amprenta_intrari).toBe(AMPRENTA)
     expect(c.ev.filter(e => e[0] === 'semnal').map(e => e[1])).toEqual(['calculeaza'])
     // același grafic, dar cu termenul de 3 zile lucrătoare: depășit → structural, cu problema numită
     const x = intrariWorker(); x.parametri.termen = { tip: 'zile_lucratoare', valoare: 3 }
@@ -397,6 +410,70 @@ describe('workerul', () => {
     for (const c of ['TERMEN_DEPASIT', 'DURATA_PRESUPUSA', 'ARTICOL_FARA_ACTIVITATE']) expect(coduri.has(c)).toBe(true)
     expect(r.versiune.activitati.length).toBe(activitati.length)
     expect(r.probleme.length).toBeLessThanOrEqual(500)
+  })
+  it('runda 1 / P1-1: sursa duratei verificată față de INTRĂRI (normă / răspuns / parametru / document), nu doar după prefix', () => {
+    const rul = (iesire, x = intrariWorker()) => rezultatMotor({ iesire, intrari: x, p: parametriEfectivi(x.parametri, x.intrebari), model: 'claude-opus-5-5', gen: { cost_usd: 0, apeluri: 0 } })
+    const faraNorme = intrariWorker(); faraNorme.norme = []
+    const r0 = rul(GRAFIC_MIC(), faraNorme)                                   // scenariul recenzentului: norme = [] + „norma:N-SUD” → nu mai iese „calculat”
+    expect(r0.tip).toBe('structural')
+    expect(r0.probleme.map(p => p.cod)).toEqual(['SURSA_NORMA_INEXISTENTA'])
+    for (const [sursa, cod] of [['raspuns:999', 'SURSA_RASPUNS_INEXISTENT'], ['parametru:echipe.izolatori', 'SURSA_PARAMETRU_INEXISTENT'],
+      ['document:603#p2', 'SURSA_DOCUMENT_INEXISTENT'], ['document:abc', 'SURSA_DOCUMENT_INEXISTENT']]) {
+      const g = GRAFIC_MIC(); g.activitati[1].sursa_durata = sursa
+      expect(rul(g).probleme?.map(p => p.cod), sursa).toEqual([cod])
+    }
+    for (const sursa of ['document:601#p1', 'parametru:echipe.sudori']) { const g = GRAFIC_MIC(); g.activitati[1].sursa_durata = sursa; expect(rul(g).tip, sursa).toBe('calculat') }
+    const x = intrariWorker(); x.intrebari = [{ id: 77, cheie: 'norma.sudura', stare: 'raspunsa', tip_raspuns: 'numar', raspuns: { valoare: 6 } }, { id: 78, cheie: 'x.y', stare: 'deschisa', tip_raspuns: 'text', raspuns: null }]
+    const g1 = GRAFIC_MIC(); g1.activitati[1].sursa_durata = 'raspuns:77'
+    expect(rul(g1, x).tip).toBe('calculat')
+    const g2 = GRAFIC_MIC(); g2.activitati[1].sursa_durata = 'raspuns:78'                 // întrebare încă deschisă = nu e sursă
+    expect(rul(g2, x).probleme.map(p => p.cod)).toEqual(['SURSA_RASPUNS_INEXISTENT'])
+    const g3 = GRAFIC_MIC(); g3.legaturi[0].motiv = 'document:999#p3'                     // și motivele legăturilor
+    expect(rul(g3).probleme.map(p => p.cod)).toEqual(['SURSA_DOCUMENT_INEXISTENT'])
+  })
+  it('runda 1 / P1-1: durata dintr-o normă trebuie să acopere cantitatea (Σ durată × producție × echipe ≥ cantitate); neverificabilul e spus', () => {
+    const x = intrariWorker(); x.norme = [{ cod: 'N-SUD', um: 'imb.', productie_zi: 6 }]; x.articole = [{ id: 701, cod: 'ART1', um: 'Imb', cantitate: 30 }]
+    const p = parametriEfectivi(x.parametri, [])
+    const rul = durate => { const g = GRAFIC_MIC(); g.activitati[1].durata_zile_lucratoare = durate; return rezultatMotor({ iesire: g, intrari: x, p, model: 'claude-opus-5-5', gen: { cost_usd: 0, apeluri: 0 } }) }
+    expect(rul(5).tip).toBe('calculat')                                           // 5 × 6 × 1 = 30
+    const r4 = rul(4)
+    expect(r4.tip).toBe('structural')
+    expect(r4.probleme.map(q => q.cod)).toEqual(['DURATA_SUB_NORMA'])              // 4 × 6 × 1 = 24 < 30
+    const y = intrariWorker(); y.norme = [{ cod: 'N-SUD', um: 'm', productie_zi: 6 }]
+    const ry = rezultatMotor({ iesire: GRAFIC_MIC(), intrari: y, p: parametriEfectivi(y.parametri, []), model: 'claude-opus-5-5', gen: { cost_usd: 0, apeluri: 0 } })
+    expect(ry.tip).toBe('calculat')
+    expect(ry.versiune.poarta.probleme.map(q => q.cod)).toContain('DURATA_NEVERIFICABILA')
+  })
+  it('runda 1 / P2-6 + P1-3: snapshot-ul îngheață valorile folosite și rezultatul poartă amprenta intrărilor citite', () => {
+    const x = intrariWorker(); x.intrebari = [{ id: 5, cheie: 'parametru.echipe.sudori', stare: 'raspunsa', tip_raspuns: 'numar', raspuns: { valoare: 2 } }]
+    const g = GRAFIC_MIC(); g.termen = { tip: 'zile_lucratoare', valoare: 20, sursa: 'document:601#p4' }
+    const y = { ...x, parametri: { data_oi: '2027-03-01' } }
+    const r = rezultatMotor({ iesire: g, intrari: y, p: parametriEfectivi(y.parametri, y.intrebari), model: 'claude-opus-5-5', gen: { cost_usd: 0.2, apeluri: 1 } })
+    expect(r.amprenta_intrari).toBe(AMPRENTA)
+    expect(r.versiune.snapshot).toMatchObject({ amprenta_intrari: AMPRENTA, sursa_termen: 'document:601#p4', norme_folosite: [{ cod: 'N-SUD', productie_zi: 6 }],
+      raspunsuri: [{ id: 5, cheie: 'parametru.echipe.sudori', raspuns: { valoare: 2 } }], articole: [{ id: 701, cod: 'ART1', um: 'imb', cantitate: 30 }] })
+  })
+  it('runda 1 / P1-3: sursele schimbate la salvare = BD nu salvează nimic, cererea se reia; workerul nu insistă', async () => {
+    const c = coadaFalsa(intrariWorker(), { rezultat: r => ({ ok: false, tip: r.tip, motiv: 'surse_schimbate', stare: 'in_coada' }) })
+    const r = await proceseazaCerere({ coada: c, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: async () => ({ iesire: INTREBARI_OK(), apeluri: 1, cost_usd: 0 }) })
+    expect(r).toEqual({ stare: 'in_coada', tip: 'intrebari', motiv: 'surse_schimbate' })
+    expect(c.ev.filter(e => e[0] === 'rezultat')).toHaveLength(1)
+    expect(c.ev.find(e => e[0] === 'rezultat')[1].amprenta_intrari).toBe(AMPRENTA)
+  })
+  it('runda 1 / P2-9 + P2-10: data inexistentă = false (fără excepție); răspuns în afara contractului = eroare explicită, nu ignorat', async () => {
+    for (const d of ['2027-13-01', '2027-02-30', '2027-00-10', '20270101', null, 5]) expect(dataValida(d), String(d)).toBe(false)
+    expect(dataValida('2028-02-29')).toBe(true)
+    expect(intrebariDeterministe({ cerere: { iteratie: 1 }, articole: [{}], documente: [{ lungime: 1 }] }, { data_oi: '2027-13-01' }).map(q => q.cheie)).toEqual(['parametru.data_oi'])
+    const x = intrariWorker(); x.intrebari = [{ id: 9, cheie: 'parametru.echipe.sudori', stare: 'raspunsa', tip_raspuns: 'numar', raspuns: { valoare: 1.5 } }]
+    expect(parametriEfectivi(x.parametri, x.intrebari).incompatibile).toEqual(['parametru.echipe.sudori'])
+    const c = coadaFalsa(x)
+    expect(await proceseazaCerere({ coada: c, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: fara })).toEqual({ stare: 'eroare', tip: 'eroare' })
+    expect(c.ev.find(e => e[0] === 'rezultat')[1].nota).toMatch(/parametru\.echipe\.sudori/)
+  })
+  it('runda 1 / P1-2: identitatea articolelor duplicată în intrări = eroare, fără apel AI', async () => {
+    const x = intrariWorker(); x.articole = [{ id: 1, cod: 'ART-1' }, { id: 2, cod: 'art-1' }]
+    const c = coadaFalsa(x)
+    expect((await proceseazaCerere({ coada: c, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: fara })).stare).toBe('eroare')
   })
   it('modul „schita”: PRESUPUS permis, dar versiunea nu poate fi GO', () => {
     const iesire = GRAFIC_MIC(); iesire.activitati[1].sursa_durata = 'PRESUPUS'

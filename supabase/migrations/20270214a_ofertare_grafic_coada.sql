@@ -18,24 +18,30 @@
 --   3. public.ofertare_grafic_apeluri — jurnalul apelurilor AI plătite: rezervarea ÎNAINTEA apelului (cheie UUID per intenție, L04), decontarea o dată, „necunoscut”
 --      = rezervarea întreagă socotită cost (L22). Decontarea scrie și în ai_usage_log (același pas, L02).
 --   4. Garda pe public.grafic_versiuni (trigger BEFORE INSERT OR UPDATE, SECURITY INVOKER): versiunile cu mod 'ai' nu le scrie / schimbă direct niciun client
---      (anon / authenticated / service_role); doar RPC-ul workerului (DEFINER, proprietar postgres). Proveniența versiunii AI = serverul (L08).
+--      (anon / authenticated / service_role); doar RPC-ul workerului (DEFINER, proprietar postgres). Proveniența versiunii AI = serverul (L08). Plus politica
+--      RESTRICTIVĂ grafic_ver_ai_doar_ofertare (SELECT, authenticated): rândurile 'ai' le citește doar cine are acces Ofertare (ca coada); rândurile vechi ca azi.
 --   5. RPC-uri pentru OAMENI (authenticated; identitatea = auth.uid(), niciodată un parametru, L08):
 --      ofertare_grafic_porneste(licitație, mod, plafon) — poarta pe cheltuială fn_ofertare_poate_cheltui (owner / responsabil 1-2 numit de owner sau de un
 --        admin Ofertare; CLAUDE.md pct. 10); a doua pornire întoarce cererea vie existentă; plafonul diferit de 25 $ doar de owner;
 --      ofertare_grafic_opreste(cerere) — oprirea nu costă: oricine cu acces Ofertare (ca ofertare_coada_opreste din 20261124a; L20);
 --      ofertare_grafic_raspunde(întrebare, răspuns) — răspunsul tipizat, doar cine trece poarta licitației întrebării (L09), doar cât cererea e în pauză;
+--        echipele / utilajele (parametru.echipe.* / parametru.utilaje.*) = întreg 0–1000 (contractul citit de worker);
 --      ofertare_grafic_reia(cerere) — reluarea costă: poarta; fără întrebări blocante deschise; resetează contoarele (C5), costul rămâne cumulat.
 --   6. RPC-uri pentru WORKER (serverul AI; EXECUTE doar anon = cheia publică a gateway-ului; autentificarea reală = secretul propriu GRAFIC_WORKER_SECRET din
---      Vault, verificat prin fn_verifica_secret EXISTENT, L10; fără service_role, spec §8.2): w_preia (cea mai veche cerere în coadă, FOR UPDATE SKIP LOCKED; poarta
---      re-verificată pe cerut_de; preluările expirate: cu apel AI în zbor = eroare + cost necunoscut, fără = reluare, a 3-a întrerupere = eroare), w_intrari
---      (intrările licitației cererii, spec §5.1), w_document (textul unui document AL licitației cererii), w_semnal (etapa + prelungirea termenului), w_rezerva
---      (poarta + plafonul ÎNAINTEA apelului plătit), w_deconteaza (o dată, idempotent), w_rezultat (întrebări / versiune respinsă de motor / versiune calculată /
---      eroare; CAS pe tokenul preluării; idempotent pe același token).
+--      Vault, comparat DOAR cu valoarea curentă — fără _VECHI, L10; fără service_role, spec §8.2): w_preia (cea mai veche cerere în coadă, FOR UPDATE SKIP LOCKED;
+--      poarta re-verificată pe cerut_de; preluările expirate: cu apel AI în zbor = eroare + cost necunoscut, fără = reluare, a 3-a întrerupere = eroare),
+--      w_intrari (intrările licitației cererii, spec §5.1, + amprenta lor), w_document (textul unui document AL licitației cererii), w_semnal (etapa + prelungirea
+--      termenului), w_rezerva (poarta + plafonul ÎNAINTEA apelului plătit; reluarea aceleiași chei dă voie doar cât preluarea e vie), w_deconteaza (o dată,
+--      idempotent), w_rezultat (întrebări / versiune respinsă de motor / versiune calculată / eroare; CAS pe tokenul preluării; idempotent pe același token ȘI
+--      același conținut; salvează doar dacă amprenta intrărilor recalculată acum = cea citită, altfel nimic salvat și cererea se reia, L03).
+--      Datele de intrare = O SINGURĂ funcție internă, fn_ofertare_grafic_date_intrari (L19).
 --   Workerul (worker/grafic-automat/) și generatorul NU sunt în BD; secretul GRAFIC_WORKER_SECRET NU e creat aici (cât lipsește, RPC-urile workerului refuză tot).
--- Ce NU face: nu schimbă tabelele / politicile / drepturile existente (grafic_versiuni primește DOAR triggerul de gardă), nu atinge fn_ofertare_poate_cheltui /
---   fn_are_acces_ofertare / fn_verifica_secret, nu creează secrete, nu scrie date (tabelele noi pornesc goale), nu trimite nimic (nicio notificare / mail).
+-- Ce NU face: nu schimbă tabelele / drepturile existente (grafic_versiuni primește DOAR triggerul de gardă și politica restrictivă pe rândurile 'ai'), nu atinge
+--   fn_ofertare_poate_cheltui / fn_are_acces_ofertare, nu creează secrete, nu scrie date (tabelele noi pornesc goale), nu trimite nimic (nicio notificare / mail).
 -- Lock-uri (L01 / L06 / L14), statice, ÎNAINTEA verificărilor de stare, ținute până la COMMIT; ocupat = 55P03, nimic schimbat: SHARE ROW EXCLUSIVE NOWAIT pe
---   ofertare_licitatii (ținta FK-ului cozii), apoi pe grafic_versiuni (ținta FK-ului ultimei versiuni + CREATE TRIGGER).
+--   ofertare_licitatii (ținta FK-ului cozii), apoi ACCESS EXCLUSIVE NOWAIT pe grafic_versiuni (ținta FK-ului ultimei versiuni, CREATE TRIGGER, CREATE POLICY —
+--   cel mai puternic lock cerut, luat de la început: fără ridicare de lock în mijlocul tranzacției).
+
 --   Ordinea lock-urilor din funcții (aceeași pe toate căile, cu FK-urile numărate): cererea (rândul din coadă, FOR UPDATE) → apelurile ei (FOR UPDATE) →
 --   întrebările ei → INSERT în grafic_versiuni (FK = KEY SHARE pe licitație) → INSERT în ai_usage_log. Nicio cale nu ia un lock pe cerere după unul pe copii.
 -- GĂRZILE DE TIMP: plafonul tranzacției = 5000 ms pus de runner înainte de BEGIN (verificat în $pre$), lock_timeout 100 ms (lock-urile implicite), garda finală
@@ -104,7 +110,7 @@ BEGIN
       ('ofertare_cantitati', 'denumire', 'text'), ('ofertare_cantitati', 'um', 'text'), ('ofertare_cantitati', 'cantitate', 'numeric'),
       ('ofertare_cantitati', 'obiect', 'text'), ('ofertare_cantitati', 'categorie', 'text'), ('ofertare_cantitati', 'status', 'text'),
       ('ofertare_cantitati', 'ordine', 'integer'),
-      ('ofertare_norme_productivitate', 'cod', 'text'), ('ofertare_norme_productivitate', 'activitate', 'text'),
+      ('ofertare_norme_productivitate', 'id', 'integer'), ('ofertare_norme_productivitate', 'cod', 'text'), ('ofertare_norme_productivitate', 'activitate', 'text'),
       ('ofertare_norme_productivitate', 'tip_lucrare', 'text'), ('ofertare_norme_productivitate', 'parametru', 'text'),
       ('ofertare_norme_productivitate', 'um', 'text'), ('ofertare_norme_productivitate', 'echipa', 'text'),
       ('ofertare_norme_productivitate', 'productie_zi', 'numeric'), ('ofertare_norme_productivitate', 'coef_iarna', 'numeric'),
@@ -148,23 +154,19 @@ BEGIN
      OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'fn_ofertare_poate_cheltui') <> 1 THEN
     RAISE EXCEPTION '20270214a: fn_ofertare_poate_cheltui(bigint, uuid) nu e cea din 20261124a (corp md5 07fba9e2e4249481fa9184fc48abc58d); coordonatorul da textul exact (pg_get_functiondef)';
   END IF;
-  -- dependenta 3: fn_verifica_secret(text, text), pinuita ca in 20261011a (md5 al corpului, sql VOLATILE DEFINER, cale, proprietar, ACL exact)
-  IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.fn_verifica_secret(text, text)')
-                   AND md5(replace(p.prosrc, chr(13), '')) = 'dbd1439c7c2102841c7c457f4a7e95f9' AND l.lanname = 'sql' AND p.prokind = 'f'
-                   AND p.prosecdef AND p.provolatile = 'v' AND NOT p.proisstrict AND NOT p.proretset AND pg_get_function_result(p.oid) = 'boolean'
-                   AND p.proconfig = ARRAY['search_path=public, vault, pg_temp'] AND pg_get_userbyid(p.proowner) = 'postgres'
-                   AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0)
-                   AND (SELECT string_agg(a.d, ', ' ORDER BY a.d COLLATE "C") FROM (
-                          SELECT pg_get_userbyid(e.grantee) || ':' || e.privilege_type || CASE WHEN e.is_grantable THEN '*' ELSE '' END AS d
-                            FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a) = 'postgres:EXECUTE, service_role:EXECUTE')
-     OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'fn_verifica_secret') <> 1 THEN
-    RAISE EXCEPTION '20270214a: fn_verifica_secret(text, text) nu e cea pinuita in 20261011a (corp md5 dbd1439c7c2102841c7c457f4a7e95f9); coordonatorul da textul exact';
+  -- dependenta 3: Vault — vault.decrypted_secrets (name, decrypted_secret), citibil de postgres (proprietarul funcției care verifică secretul workerului)
+  IF to_regclass('vault.decrypted_secrets') IS NULL
+     OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'vault' AND table_name = 'decrypted_secrets'
+           AND ((column_name = 'name' AND data_type = 'text') OR (column_name = 'decrypted_secret' AND data_type = 'text'))) <> 2
+     OR NOT has_table_privilege('vault.decrypted_secrets', 'SELECT') THEN
+    RAISE EXCEPTION '20270214a: vault.decrypted_secrets lipseste sau nu e citibila de postgres (name, decrypted_secret text); nimic schimbat';
   END IF;
+
 END $pre$;
 
 -- ─── 0. Lock-urile, ÎNAINTEA verificărilor de stare (L14); statice, câte unul pe linie ──────────────────────────────────────────────────────────────────────
 LOCK TABLE public.ofertare_licitatii IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-LOCK TABLE public.grafic_versiuni IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+LOCK TABLE public.grafic_versiuni IN ACCESS EXCLUSIVE MODE NOWAIT;
 
 -- ─── 1. Starea vecinilor, sub lock (recomparată în $post$: doar triggerul de gardă e nou) ──────────────────────────────────────────────────────────────────
 DO $stare$
@@ -175,7 +177,8 @@ BEGIN
     -- >>> VECINI 20270214a
     SELECT md5(coalesce((SELECT string_agg(c.relname || ':' || p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text || ':' || p.polroles::regrole[]::text
                           || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), E'\n' ORDER BY c.relname, p.polname COLLATE "C")
-                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')), '')
+                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')
+                                 AND p.polname <> 'grafic_ver_ai_doar_ofertare'), '')
       || '#' || coalesce((SELECT string_agg(c.relname || ':' || tg.tgname || ':' || tg.tgenabled::text || ':' || tg.tgfoid::regprocedure::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C")
                           FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid
                          WHERE NOT tg.tgisinternal AND tg.tgname <> 'trg_grafic_versiuni_ai_garda'
@@ -314,11 +317,21 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_grafic_versiuni_ai_garda() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER trg_grafic_versiuni_ai_garda BEFORE INSERT OR UPDATE ON public.grafic_versiuni FOR EACH ROW EXECUTE FUNCTION public.fn_grafic_versiuni_ai_garda();
+-- Citirea versiunilor 'ai' (activități, parametri, snapshot-ul intrărilor) = ca a cozii: doar cu acces Ofertare (L07). Politică RESTRICTIVĂ, doar pe rândurile 'ai':
+-- rândurile vechi (oferta / intern) rămân citibile EXACT ca azi (grafic_ver_sel). Doar pentru authenticated: anon nu vede oricum nimic (auth.uid() nul) și n-are
+-- EXECUTE pe fn_are_acces_ofertare (o politică cu funcția ar transforma „0 rânduri” în eroare). Schimbare de vizibilitate pe un tabel existent → aprobarea owner-ului.
+CREATE POLICY grafic_ver_ai_doar_ofertare ON public.grafic_versiuni AS RESTRICTIVE FOR SELECT TO authenticated
+  USING (lower(btrim(coalesce(mod, ''))) <> 'ai' OR (SELECT public.fn_are_acces_ofertare()));
 
 -- ─── 4. Secretul workerului (helper intern, fără EXECUTE pentru rolurile API) ─────────────────────────────────────────────────────────────────────────────
+-- DOAR secretul curent (L10: fără variantă _VECHI acceptată fără termen, cum face fn_verifica_secret); comparat pe sha256 (nu textul brut)
 CREATE FUNCTION public.fn_ofertare_grafic_worker_ok(p_secret text) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-  SELECT coalesce(p_secret ~ '^[0-9a-f]{64}$', false) AND coalesce(public.fn_verifica_secret('GRAFIC_WORKER_SECRET', p_secret), false)
+  SELECT CASE WHEN coalesce(p_secret ~ '^[0-9a-f]{64}$', false)
+              THEN EXISTS (SELECT 1 FROM vault.decrypted_secrets s
+                            WHERE s.name = 'GRAFIC_WORKER_SECRET' AND s.decrypted_secret IS NOT NULL
+                              AND sha256(convert_to(s.decrypted_secret, 'UTF8')) = sha256(convert_to(p_secret, 'UTF8')))
+              ELSE false END
 $f$;
 REVOKE ALL ON FUNCTION public.fn_ofertare_grafic_worker_ok(text) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -414,6 +427,13 @@ BEGIN
   END IF;
   IF q.tip_raspuns = 'numar' THEN
     IF jsonb_typeof(v_val) <> 'number' THEN RAISE EXCEPTION 'Graficul automat: răspunsul cerut e un număr (%)', q.unitate USING ERRCODE = '22023'; END IF;
+    -- echipele / utilajele le citește motorul direct: număr ÎNTREG 0–1000 (același contract ca în worker; altfel răspunsul ar fi ignorat acolo)
+    IF q.cheie ~ '^parametru[.](echipe|utilaje)[.]' AND (v_val::text) !~ '^[0-9]{1,4}$' THEN
+      RAISE EXCEPTION 'Graficul automat: numărul de echipe / utilaje e un întreg între 0 și 1000' USING ERRCODE = '22023';
+    END IF;
+    IF q.cheie ~ '^parametru[.](echipe|utilaje)[.]' AND (v_val::text)::integer > 1000 THEN
+      RAISE EXCEPTION 'Graficul automat: numărul de echipe / utilaje e un întreg între 0 și 1000' USING ERRCODE = '22023';
+    END IF;
   ELSIF q.tip_raspuns = 'data' THEN
     v_txt := CASE WHEN jsonb_typeof(v_val) = 'string' THEN v_val #>> '{}' END;
     IF v_txt IS NULL OR v_txt !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
@@ -553,49 +573,58 @@ BEGIN
   END LOOP;
 END $f$;
 
--- intrările generatorului (spec §5.1), DOAR ale licitației cererii preluate; conținutul documentelor e DATE (pct. 10), nu se interpretează aici
+-- DATELE de intrare ale unei cereri (spec §5.1) — O SINGURĂ definiție (L19), folosită de w_intrari (ce primește generatorul) și de w_rezultat (amprenta
+-- recalculată la salvare: o versiune se salvează doar dacă sursele sunt încă cele citite, L03). Funcție internă (INVOKER, fără EXECUTE pentru rolurile API;
+-- chemată doar din RPC-urile DEFINER ale workerului). Conținutul documentelor e DATE (pct. 10): aici doar lungimea și sha256, textul îl dă w_document.
+-- Articolele de deviz: DOAR cantitățile validate (regula R5, C3); identitatea = „ART-<id>” (unică prin construcție, fără coliziuni cu codurile din deviz),
+-- codul din deviz (cod_articol) rămâne separat, pentru denumiri.
+CREATE FUNCTION public.fn_ofertare_grafic_date_intrari(p_licitatie_id bigint, p_coada_id bigint) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $f$
+  SELECT jsonb_build_object(
+    'licitatie', (SELECT jsonb_build_object('id', l.id, 'nr_anunt', l.nr_anunt, 'obiect', l.obiect, 'autoritate', l.autoritate)
+                    FROM public.ofertare_licitatii l WHERE l.id = p_licitatie_id),
+    -- cerințele valide: neînlocuite, nu duplicate, nu „nu se aplică”; cele „de_analizat” vin marcate (raportul le listează ca neconfirmate)
+    'cerinte', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'text', r.text_cerinta, 'tip', r.tip, 'stare', r.stare,
+                                                             'document_id', r.sursa_document_id, 'pagina', r.sursa_pagina, 'sectiune', r.sursa_sectiune,
+                                                             'cand', r.cand_se_prezinta) ORDER BY r.id), '[]'::jsonb)
+                  FROM public.ofertare_cerinte r
+                 WHERE r.licitatie_id = p_licitatie_id AND r.inlocuita_de IS NULL AND r.duplicat_al IS NULL AND r.stare IS DISTINCT FROM 'nu_se_aplica'),
+    'articole', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'cod', 'ART-' || q.id, 'cod_articol', q.cod_articol, 'denumire', q.denumire, 'um', q.um,
+                                                              'cantitate', q.cantitate, 'obiect', q.obiect, 'categorie', q.categorie)
+                                           ORDER BY q.ordine NULLS LAST, q.id), '[]'::jsonb)
+                   FROM public.ofertare_cantitati q WHERE q.licitatie_id = p_licitatie_id AND q.status = 'validat'),
+    'norme', (SELECT coalesce(jsonb_agg(jsonb_build_object('cod', n.cod, 'activitate', n.activitate, 'tip_lucrare', n.tip_lucrare, 'parametru', n.parametru,
+                                                           'um', n.um, 'echipa', n.echipa, 'productie_zi', n.productie_zi, 'coef_iarna', n.coef_iarna,
+                                                           'coef_teren_greu', n.coef_teren_greu, 'ore_zi', n.ore_zi, 'sursa', n.sursa) ORDER BY n.cod, n.id), '[]'::jsonb)
+                FROM public.ofertare_norme_productivitate n WHERE n.incredere = 'validat'),
+    'parametri', coalesce((SELECT p.parametri FROM public.grafic_parametri p WHERE p.licitatie_id = p_licitatie_id), '{}'::jsonb),
+    'intrebari', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'cheie', i.cheie, 'iteratie', i.iteratie, 'origine', i.origine,
+                                                               'ce_lipseste', i.ce_lipseste, 'tip_raspuns', i.tip_raspuns, 'unitate', i.unitate, 'optiuni', i.optiuni,
+                                                               'unde_se_salveaza', i.unde_se_salveaza, 'stare', i.stare, 'raspuns', i.raspuns) ORDER BY i.id), '[]'::jsonb)
+                    FROM public.ofertare_grafic_intrebari i WHERE i.coada_id = p_coada_id),
+    'documente', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'nume', d.nume_original, 'tip', d.tip, 'revizie', d.revizie,
+                                                               'status', d.status_procesare, 'pagini_necitite', to_jsonb(d.pagini_necitite),
+                                                               'lungime', coalesce(length(d.text_extras), 0),
+                                                               'sha256', encode(sha256(convert_to(coalesce(d.text_extras, ''), 'UTF8')), 'hex')) ORDER BY d.id), '[]'::jsonb)
+                    FROM public.ofertare_documente_atribuire d WHERE d.licitatie_id = p_licitatie_id))
+$f$;
+REVOKE ALL ON FUNCTION public.fn_ofertare_grafic_date_intrari(bigint, bigint) FROM PUBLIC, anon, authenticated, service_role;
+
+-- intrările generatorului, DOAR ale licitației cererii preluate, + amprenta lor (md5 al JSON-ului canonic; w_rezultat o recalculează la salvare)
 CREATE FUNCTION public.ofertare_grafic_w_intrari(p_secret text, p_coada_id bigint, p_preluare uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE c record;
+DECLARE c record; v_date jsonb;
 BEGIN
   IF public.fn_ofertare_grafic_worker_ok(p_secret) IS NOT TRUE THEN RAISE EXCEPTION 'acces refuzat' USING ERRCODE = '42501'; END IF;
   SELECT * INTO c FROM public.ofertare_grafic_coada WHERE id = p_coada_id;
   IF NOT FOUND OR c.preluare_id IS DISTINCT FROM p_preluare OR c.stare NOT IN ('genereaza', 'calculeaza') THEN
     RAISE EXCEPTION 'Graficul automat: preluarea nu mai e valabilă' USING ERRCODE = 'PT409';
   END IF;
-  RETURN jsonb_build_object(
+  v_date := public.fn_ofertare_grafic_date_intrari(c.licitatie_id, c.id);
+  RETURN v_date || jsonb_build_object(
     'cerere', jsonb_build_object('id', c.id, 'licitatie_id', c.licitatie_id, 'mod', c.mod, 'iteratie', c.iteratie, 'plafon_usd', c.plafon_usd,
                                  'cost_usd', c.cost_usd, 'intoarceri_structurale', c.intoarceri_structurale, 'probleme', coalesce(c.probleme, '[]'::jsonb)),
-    'licitatie', (SELECT jsonb_build_object('id', l.id, 'nr_anunt', l.nr_anunt, 'obiect', l.obiect, 'autoritate', l.autoritate)
-                    FROM public.ofertare_licitatii l WHERE l.id = c.licitatie_id),
-    -- cerințele valide: neînlocuite, nu duplicate, nu „nu se aplică”; cele „de_analizat” vin marcate (raportul le listează ca neconfirmate)
-    'cerinte', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'text', r.text_cerinta, 'tip', r.tip, 'stare', r.stare,
-                                                             'document_id', r.sursa_document_id, 'pagina', r.sursa_pagina, 'sectiune', r.sursa_sectiune,
-                                                             'cand', r.cand_se_prezinta) ORDER BY r.id), '[]'::jsonb)
-                  FROM public.ofertare_cerinte r
-                 WHERE r.licitatie_id = c.licitatie_id AND r.inlocuita_de IS NULL AND r.duplicat_al IS NULL AND r.stare IS DISTINCT FROM 'nu_se_aplica'),
-    -- articolele de deviz: DOAR cantitățile validate (regula R5, C3); codul = cod_articol când e unic printre cele validate, altfel cod#id; fără cod = CANT-id
-    'articole', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'cod', a.cod, 'cod_articol', a.cod_articol, 'denumire', a.denumire, 'um', a.um,
-                                                              'cantitate', a.cantitate, 'obiect', a.obiect, 'categorie', a.categorie)
-                                           ORDER BY a.ordine NULLS LAST, a.id), '[]'::jsonb)
-                   FROM (SELECT q.*, CASE WHEN nullif(btrim(q.cod_articol), '') IS NULL THEN 'CANT-' || q.id
-                                          WHEN count(*) OVER (PARTITION BY upper(btrim(q.cod_articol))) > 1 THEN btrim(q.cod_articol) || '#' || q.id
-                                          ELSE btrim(q.cod_articol) END AS cod
-                           FROM public.ofertare_cantitati q WHERE q.licitatie_id = c.licitatie_id AND q.status = 'validat') a),
-    'norme', (SELECT coalesce(jsonb_agg(jsonb_build_object('cod', n.cod, 'activitate', n.activitate, 'tip_lucrare', n.tip_lucrare, 'parametru', n.parametru,
-                                                           'um', n.um, 'echipa', n.echipa, 'productie_zi', n.productie_zi, 'coef_iarna', n.coef_iarna,
-                                                           'coef_teren_greu', n.coef_teren_greu, 'ore_zi', n.ore_zi, 'sursa', n.sursa) ORDER BY n.cod), '[]'::jsonb)
-                FROM public.ofertare_norme_productivitate n WHERE n.incredere = 'validat'),
-    'parametri', coalesce((SELECT p.parametri FROM public.grafic_parametri p WHERE p.licitatie_id = c.licitatie_id), '{}'::jsonb),
-    'intrebari', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'cheie', i.cheie, 'iteratie', i.iteratie, 'origine', i.origine,
-                                                               'ce_lipseste', i.ce_lipseste, 'tip_raspuns', i.tip_raspuns, 'unitate', i.unitate, 'optiuni', i.optiuni,
-                                                               'unde_se_salveaza', i.unde_se_salveaza, 'stare', i.stare, 'raspuns', i.raspuns) ORDER BY i.id), '[]'::jsonb)
-                    FROM public.ofertare_grafic_intrebari i WHERE i.coada_id = c.id),
-    'documente', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'nume', d.nume_original, 'tip', d.tip, 'revizie', d.revizie,
-                                                               'status', d.status_procesare, 'pagini_necitite', to_jsonb(d.pagini_necitite),
-                                                               'lungime', coalesce(length(d.text_extras), 0),
-                                                               'sha256', encode(sha256(convert_to(coalesce(d.text_extras, ''), 'UTF8')), 'hex')) ORDER BY d.id), '[]'::jsonb)
-                    FROM public.ofertare_documente_atribuire d WHERE d.licitatie_id = c.licitatie_id));
+    'amprenta', md5(v_date::text));
 END $f$;
 
 -- textul unui document — DOAR al licitației cererii (L09: FK-ul dovedește doar existența)
@@ -643,7 +672,12 @@ BEGIN
   SELECT * INTO a FROM public.ofertare_grafic_apeluri WHERE cheie = p_cheie;
   IF FOUND THEN
     IF a.coada_id = p_coada_id AND a.preluare_id = p_preluare AND a.rezervat_usd = p_suma AND a.model = p_model THEN
-      RETURN jsonb_build_object('ok', true, 'deja', true, 'apel_id', a.id, 'stare', a.stare);
+      -- aceeași intenție reluată (răspunsul primei încercări s-a pierdut): permisiunea de apel se dă din nou DOAR dacă cererea e încă a acestei preluări,
+      -- în „genereaza”, iar rezervarea e încă deschisă; altfel {ok: false} — workerul n-a primit „ok” deci n-a chemat API-ul și decontează rezervarea cu 0
+      IF a.stare = 'deschis' AND c.preluare_id IS NOT DISTINCT FROM p_preluare AND c.stare = 'genereaza' THEN
+        RETURN jsonb_build_object('ok', true, 'deja', true, 'apel_id', a.id, 'stare', a.stare);
+      END IF;
+      RETURN jsonb_build_object('ok', false, 'deja', true, 'motiv', 'preluare', 'apel_id', a.id, 'stare', a.stare);
     END IF;
     RAISE EXCEPTION 'Graficul automat: cheia apelului e deja folosită pentru alt apel' USING ERRCODE = '22023';
   END IF;
@@ -732,7 +766,7 @@ END $f$;
 CREATE FUNCTION public.ofertare_grafic_w_rezultat(p_secret text, p_coada_id bigint, p_preluare uuid, p_rezultat jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE c record; v_tip text; v_rez jsonb; v_ver jsonb; v_ver_id bigint; v_nr integer; v_n integer; v_lista jsonb; x jsonb; i integer;
-        v_stare text; v_nota text; v_intoarceri integer; v_probleme text; v_origine text;
+        v_stare text; v_nota text; v_intoarceri integer; v_probleme text; v_origine text; v_amp_rez text; v_amp_intrari text;
 BEGIN
   IF public.fn_ofertare_grafic_worker_ok(p_secret) IS NOT TRUE THEN RAISE EXCEPTION 'acces refuzat' USING ERRCODE = '42501'; END IF;
   IF p_preluare IS NULL OR p_rezultat IS NULL OR jsonb_typeof(p_rezultat) <> 'object' THEN
@@ -742,10 +776,12 @@ BEGIN
   IF v_tip IS NULL OR v_tip NOT IN ('intrebari', 'structural', 'calculat', 'eroare') THEN
     RAISE EXCEPTION 'Graficul automat: tip de rezultat necunoscut' USING ERRCODE = '22023';
   END IF;
+  -- amprenta CONȚINUTULUI (jsonb::text e canonic: chei ordonate, spații fixe) — aceeași preluare + alt conținut = refuz (L04)
+  v_amp_rez := md5(p_rezultat::text);
   SELECT * INTO c FROM public.ofertare_grafic_coada WHERE id = p_coada_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Graficul automat: preluarea nu mai e valabilă' USING ERRCODE = 'PT409'; END IF;
   IF c.preluare_incheiata IS NOT DISTINCT FROM p_preluare THEN
-    IF c.rezultat_incheiat ->> 'tip' = v_tip THEN RETURN c.rezultat_incheiat || jsonb_build_object('deja', true); END IF;
+    IF c.rezultat_incheiat ->> 'amprenta_rezultat' = v_amp_rez THEN RETURN c.rezultat_incheiat || jsonb_build_object('deja', true); END IF;
     RAISE EXCEPTION 'Graficul automat: preluarea a fost deja încheiată cu alt rezultat' USING ERRCODE = '22023';
   END IF;
   IF c.preluare_id IS DISTINCT FROM p_preluare OR c.stare NOT IN ('genereaza', 'calculeaza') THEN
@@ -753,6 +789,23 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM public.ofertare_grafic_apeluri a WHERE a.coada_id = c.id AND a.stare = 'deschis') THEN
     RAISE EXCEPTION 'Graficul automat: mai sunt apeluri AI nedecontate pe cerere' USING ERRCODE = 'PT409';
+  END IF;
+  -- L03: întrebările / versiunea se salvează DOAR dacă sursele (cerințe, articole, norme, parametri, întrebări, documente) sunt încă cele citite de worker:
+  -- amprenta recalculată ACUM, sub lock-ul cererii, din ACEEAȘI funcție ca w_intrari. Altfel nimic nu se salvează, iar cererea se reia cu datele noi.
+  IF v_tip <> 'eroare' THEN
+    IF jsonb_typeof(p_rezultat -> 'amprenta_intrari') IS DISTINCT FROM 'string' OR (p_rezultat ->> 'amprenta_intrari') !~ '^[0-9a-f]{32}$' THEN
+      RAISE EXCEPTION 'Graficul automat: rezultatul cere amprenta intrărilor citite (w_intrari.amprenta)' USING ERRCODE = '22023';
+    END IF;
+    v_amp_intrari := md5(public.fn_ofertare_grafic_date_intrari(c.licitatie_id, c.id)::text);
+    IF v_amp_intrari IS DISTINCT FROM p_rezultat ->> 'amprenta_intrari' THEN
+      v_rez := jsonb_build_object('ok', false, 'tip', v_tip, 'motiv', 'surse_schimbate', 'stare', 'in_coada', 'amprenta_rezultat', v_amp_rez);
+      UPDATE public.ofertare_grafic_coada
+         SET stare = 'in_coada', preluare_id = NULL, preluat_la = NULL, lease_pana = NULL, lucrator = NULL, preluari = 0,
+             preluare_incheiata = p_preluare, rezultat_incheiat = v_rez, actualizat_la = now(),
+             nota = 'Sursele (cerințe, cantități, norme, parametri, documente sau răspunsuri) s-au schimbat în timpul generării; nimic salvat, cererea se reia cu datele noi.'
+       WHERE id = c.id;
+      RETURN v_rez;
+    END IF;
   END IF;
   v_intoarceri := c.intoarceri_structurale;
   IF v_tip = 'eroare' THEN
@@ -788,6 +841,11 @@ BEGIN
          OR (CASE WHEN jsonb_typeof(x -> 'optiuni') = 'array'
                THEN EXISTS (SELECT 1 FROM jsonb_array_elements(x -> 'optiuni') e WHERE jsonb_typeof(e) <> 'string') ELSE false END) THEN
         RAISE EXCEPTION 'Graficul automat: întrebarea % are elemente care nu sunt text', i + 1 USING ERRCODE = '22023';
+      END IF;
+      -- contractul cheilor citite DIRECT de worker (L19, aceeași regulă în worker/grafic-automat/schema.mjs): data OI = „data”, echipe / utilaje = „numar”
+      IF ((x ->> 'cheie') = 'parametru.data_oi' AND (x ->> 'tip_raspuns') <> 'data')
+         OR ((x ->> 'cheie') ~ '^parametru[.](echipe|utilaje)[.]' AND (x ->> 'tip_raspuns') <> 'numar') THEN
+        RAISE EXCEPTION 'Graficul automat: întrebarea % are o cheie de parametru cu alt tip de răspuns decât cel citit de motor', i + 1 USING ERRCODE = '22023';
       END IF;
       INSERT INTO public.ofertare_grafic_intrebari (coada_id, licitatie_id, iteratie, cheie, origine, ce_lipseste, de_ce, tip_raspuns, unitate, optiuni,
                                                     unde_se_salveaza, activitati, pe_drum_critic, blocanta)
@@ -848,7 +906,7 @@ BEGIN
       END IF;
     END IF;
   END IF;
-  v_rez := jsonb_build_object('ok', true, 'tip', v_tip, 'stare', v_stare, 'versiune_id', v_ver_id, 'versiune', v_nr);
+  v_rez := jsonb_build_object('ok', true, 'tip', v_tip, 'stare', v_stare, 'versiune_id', v_ver_id, 'versiune', v_nr, 'amprenta_rezultat', v_amp_rez);
   UPDATE public.ofertare_grafic_coada
      SET stare = v_stare, preluare_id = NULL, preluat_la = NULL, lease_pana = NULL, lucrator = NULL, preluari = 0,
          preluare_incheiata = p_preluare, rezultat_incheiat = v_rez, intoarceri_structurale = v_intoarceri,
@@ -919,6 +977,7 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       ('public.fn_grafic_versiuni_ai_garda()', false, 'postgres:EXECUTE'),
       ('public.fn_ofertare_grafic_worker_ok(text)', true, 'postgres:EXECUTE'),
+      ('public.fn_ofertare_grafic_date_intrari(bigint,bigint)', false, 'postgres:EXECUTE'),
       ('public.ofertare_grafic_porneste(bigint,text,numeric)', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_opreste(bigint)', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_raspunde(bigint,jsonb)', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
@@ -942,8 +1001,14 @@ BEGIN
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-        AND (p.proname LIKE 'ofertare\_grafic\_%' OR p.proname LIKE 'fn\_ofertare\_grafic\_%' OR p.proname = 'fn_grafic_versiuni_ai_garda')) <> 13 THEN
-    RAISE EXCEPTION '20270214a: postconditie inventar functii (13)';
+        AND (p.proname LIKE 'ofertare\_grafic\_%' OR p.proname LIKE 'fn\_ofertare\_grafic\_%' OR p.proname = 'fn_grafic_versiuni_ai_garda')) <> 14 THEN
+    RAISE EXCEPTION '20270214a: postconditie inventar functii (14)';
+  END IF;
+  -- politica restrictivă pe grafic_versiuni: exact una, RESTRICTIVE, SELECT, authenticated, expresia livrată
+  IF (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.grafic_versiuni'::regclass AND p.polname = 'grafic_ver_ai_doar_ofertare' AND NOT p.polpermissive
+        AND p.polcmd = 'r' AND p.polroles::regrole[]::text = '{authenticated}' AND p.polwithcheck IS NULL
+        AND pg_get_expr(p.polqual, p.polrelid) = '((lower(btrim(COALESCE(mod, ''''::text))) <> ''ai''::text) OR ( SELECT fn_are_acces_ofertare() AS fn_are_acces_ofertare))') <> 1 THEN
+    RAISE EXCEPTION '20270214a: postconditie politica grafic_ver_ai_doar_ofertare';
   END IF;
   -- triggerul de gardă: exact unul, BEFORE INSERT OR UPDATE, pe rând, activ, fără WHEN / argumente / coloane
   IF (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.grafic_versiuni'::regclass AND t.tgname = 'trg_grafic_versiuni_ai_garda'
@@ -956,7 +1021,8 @@ BEGIN
     -- >>> VECINI 20270214a
     SELECT md5(coalesce((SELECT string_agg(c.relname || ':' || p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text || ':' || p.polroles::regrole[]::text
                           || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), E'\n' ORDER BY c.relname, p.polname COLLATE "C")
-                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')), '')
+                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')
+                                 AND p.polname <> 'grafic_ver_ai_doar_ofertare'), '')
       || '#' || coalesce((SELECT string_agg(c.relname || ':' || tg.tgname || ':' || tg.tgenabled::text || ':' || tg.tgfoid::regprocedure::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C")
                           FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid
                          WHERE NOT tg.tgisinternal AND tg.tgname <> 'trg_grafic_versiuni_ai_garda'

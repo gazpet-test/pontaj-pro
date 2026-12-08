@@ -78,6 +78,9 @@ export function valideazaIesire(x) {
         else if (q.optiuni !== undefined && !(Array.isArray(q.optiuni) && q.optiuni.length >= 2 && q.optiuni.length <= LIMITE.optiuni
                  && q.optiuni.every(o => textBun(o, 200)) && new Set(q.optiuni).size === q.optiuni.length)) e(`${u}.optiuni: 2–${LIMITE.optiuni} texte distincte`)
         if (!UNDE_SE_SALVEAZA.includes(q.unde_se_salveaza)) e(`${u}.unde_se_salveaza: ${UNDE_SE_SALVEAZA.join(' / ')}`)
+        // cheile citite direct de motor au tipul fixat (aceeași regulă în BD, w_rezultat / ofertare_grafic_raspunde, L19)
+        if ((q.cheie === 'parametru.data_oi' && q.tip_raspuns !== 'data') || (/^parametru\.(echipe|utilaje)\./.test(String(q.cheie)) && q.tip_raspuns !== 'numar'))
+          e(`${u}: cheia ${q.cheie} cere tipul ${q.cheie === 'parametru.data_oi' ? '„data”' : '„numar”'}`)
         if (q.activitati !== undefined && !(Array.isArray(q.activitati) && q.activitati.length <= LIMITE.activitatiIntrebare && q.activitati.every(a => textBun(a, 40))))
           e(`${u}.activitati: listă de coduri (≤ ${LIMITE.activitatiIntrebare})`)
         if (q.pe_drum_critic !== undefined && typeof q.pe_drum_critic !== 'boolean') e(`${u}.pe_drum_critic: boolean`)

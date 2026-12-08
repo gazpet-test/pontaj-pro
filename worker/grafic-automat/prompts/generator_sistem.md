@@ -33,8 +33,11 @@ Excepție: în modul „schita” (diagnoză) poți marca o durată `PRESUPUS` �
 - `blocanta: true` dacă fără răspuns nu poți preda un grafic corect. Când predai întrebări, NU predai și activități.
 
 ## Regulile graficului (verificate apoi de motor; o încălcare întoarce graficul la tine)
-1. Fiecare articol de deviz din „articole” (codul exact din câmpul `cod`) are cel puțin o activitate; o activitate acoperă CEL MULT un articol
-   (un articol se poate împărți în mai multe activități, mai multe articole NU se grupează într-o activitate). Folosește doar codurile din „articole”.
+1. Fiecare articol de deviz din „articole” are cel puțin o activitate; în `articole_deviz` pui identitatea EXACTĂ din câmpul `cod` (forma `ART-<id>`), nu
+   codul din deviz (`cod_deviz`, doar pentru denumiri). O activitate acoperă CEL MULT un articol (un articol se poate împărți în mai multe activități, mai
+   multe articole NU se grupează într-o activitate). Folosește doar codurile din „articole”.
+   Durata dintr-o normă trebuie să acopere cantitatea: pe fiecare articol, Σ (durata activităților lui × producția pe zi a normei × numărul echipelor) ≥
+   cantitatea validată — motorul o verifică.
 2. `categorie` pe fiecare activitate care nu e rezumat: „executie” (cere articol de deviz și `tip_echipa`), „organizare”, „notificare”,
    „verificare_receptie” (PCC, probe, verificarea izolației, lucrări ascunse, recepții), „aprovizionare”, „jalon” (doar la jaloane, care au durata 0).
 3. Durata 0 doar la jaloane. O „remediere eventuală” se modelează cu o rezervă cerută omului, nu cu 0.

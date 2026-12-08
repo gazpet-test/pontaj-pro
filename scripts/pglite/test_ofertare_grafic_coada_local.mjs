@@ -106,7 +106,8 @@ const U = {
 }
 const LIC = 910001, LIC2 = 910002, LIC3 = 910003, LIC4 = 910004
 const DATE = `
-INSERT INTO vault.decrypted_secrets (name, decrypted_secret) VALUES ('GRAFIC_WORKER_SECRET', '${SECRET}'), ('ALT_SECRET', '${'b'.repeat(64)}');
+INSERT INTO vault.decrypted_secrets (name, decrypted_secret) VALUES ('GRAFIC_WORKER_SECRET', '${SECRET}'), ('ALT_SECRET', '${'b'.repeat(64)}'),
+  ('GRAFIC_WORKER_SECRET_VECHI', '${'d'.repeat(64)}');
 INSERT INTO public.profiles (id, name, is_owner) VALUES ${Object.entries(U).map(([k, u]) => `('${u}', '${k}', ${k === 'OWNER'})`).join(', ')};
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${U.OF}', 'ofertare', 'editor'), ('${U.ADM}', 'ofertare', 'admin'),
   ('${U.RESP}', 'ofertare', 'editor'), ('${U.RESP2}', 'ofertare', 'editor'), ('${U.AUTO}', 'ofertare', 'editor');
@@ -163,6 +164,13 @@ const rpc = async (db, cont, fn, args, o = {}) => {
 }
 // workerul: rolul anon, fără sub, cu secretul
 const w = (db, fn, args, secret = SECRET) => rpc(db, null, `ofertare_grafic_w_${fn}`, [secret, ...args], { rol: 'anon' })
+// rezultatul workerului cu amprenta intrărilor citite pe ACEA preluare (o singură citire pe preluare, ca workerul real; preluare străină = amprentă fictivă)
+const AMPRENTE = new Map()
+const rez = async (db, id, prel, payload) => {
+  if (payload.tip === 'eroare' || payload.amprenta_intrari !== undefined) return w(db, 'rezultat', [id, prel, payload])
+  if (!AMPRENTE.has(prel)) AMPRENTE.set(prel, (await w(db, 'intrari', [id, prel])).data?.amprenta ?? '0'.repeat(32))
+  return w(db, 'rezultat', [id, prel, { ...payload, amprenta_intrari: AMPRENTE.get(prel) }])
+}
 const cerere = async (db, id) => (await db.query('SELECT * FROM public.ofertare_grafic_coada WHERE id = $1', [id])).rows[0]
 const numar = async (db, sql) => Number((await db.query(sql)).rows[0].n)
 
@@ -265,7 +273,7 @@ async function scenariu(db) {
   await pas('worker_secret', async () => {
     const s = {
       gresit: await w(db, 'preia', ['l1'], 'c'.repeat(64)), alt: await w(db, 'preia', ['l1'], 'b'.repeat(64)), gol: await w(db, 'preia', ['l1'], ''),
-      nul: await w(db, 'preia', ['l1'], null), auth: await rpc(db, 'OWNER', 'ofertare_grafic_w_preia', [SECRET, 'l1']),
+      vechi: await w(db, 'preia', ['l1'], 'd'.repeat(64)), nul: await w(db, 'preia', ['l1'], null), auth: await rpc(db, 'OWNER', 'ofertare_grafic_w_preia', [SECRET, 'l1']),
       srv: await rpc(db, null, 'ofertare_grafic_w_preia', [SECRET, 'l1'], { rol: 'service_role' }),
     }
     return [Object.values(s).every(r => r.code === '42501') && (await cerere(db, 101)).stare === 'in_coada', coduri(s)]
@@ -281,7 +289,8 @@ async function scenariu(db) {
   await pas('intrari_licitatie', async () => {
     const d = (await w(db, 'intrari', [101, B.P1])).data || {}
     return [d.licitatie?.id === LIC && JSON.stringify(d.cerinte?.map(c => [c.id, c.stare])) === JSON.stringify([[501, 'rezolvata'], [503, 'de_analizat']])
-      && JSON.stringify(d.articole?.map(a => a.cod)) === JSON.stringify(['TSD01#701', 'tsd01#702', 'TSC17', 'CANT-704'])
+      && JSON.stringify(d.articole?.map(a => a.cod)) === JSON.stringify(['ART-701', 'ART-702', 'ART-703', 'ART-704'])
+      && JSON.stringify(d.articole?.map(a => a.cod_articol)) === JSON.stringify(['TSD01', 'tsd01 ', 'TSC17', '  ']) && /^[0-9a-f]{32}$/.test(d.amprenta ?? '')
       && JSON.stringify(d.norme?.map(n => n.cod)) === JSON.stringify(['N-SUD']) && d.parametri?.data_oi === '2027-03-01'
       && JSON.stringify(d.documente?.map(x => [x.id, x.lungime])) === JSON.stringify([[601, 29], [602, 0]])
       && d.documente?.[0].sha256 === createHash('sha256').update('Termenul de executie: 3 luni.').digest('hex') && d.cerere?.iteratie === 1, JSON.stringify(d).slice(0, 600)]
@@ -300,7 +309,7 @@ async function scenariu(db) {
     return [r1.data?.ok === true && r1b.data?.deja === true && r1c.code === '22023' && alt.code === 'PT409' && zec.code === '22023'
       && Number((await cerere(db, 101)).rezervat_usd) === 2.5, JSON.stringify({ r1: r1.data, r1b: r1b.data, r1c: cod(r1c), alt: cod(alt), zec: cod(zec) })]
   })
-  await pas('rezultat_cu_apel_deschis_refuzat', async () => { const r = await w(db, 'rezultat', [101, B.P1, { tip: 'eroare', nota: 'x' }]); return [r.code === 'PT409', cod(r)] })
+  await pas('rezultat_cu_apel_deschis_refuzat', async () => { const r = await rez(db, 101, B.P1, { tip: 'eroare', nota: 'x' }); return [r.code === 'PT409', cod(r)] })
   await pas('deconteaza_o_data', async () => {
     const dc = await w(db, 'deconteaza', [101, B.K1, 'decontat', 1.234567, 1000, 200])
     const dc2 = await w(db, 'deconteaza', [101, B.K1, 'decontat', 1.234567, 1000, 200])
@@ -317,14 +326,15 @@ async function scenariu(db) {
     return [s1.data?.ok && s2.code === 'PT409' && s3.code === 'PT409' && (await cerere(db, 101)).stare === 'calculeaza' && rz.code === 'PT409', coduri({ s1, s2, s3, rz })]
   })
   await pas('rezultat_intrebari', async () => {
-    const strain = await w(db, 'rezultat', [101, randomUUID(), { tip: 'intrebari', intrebari: INTREBARI }])
-    const rq = await w(db, 'rezultat', [101, B.P1, { tip: 'intrebari', intrebari: INTREBARI }])
-    const rq2 = await w(db, 'rezultat', [101, B.P1, { tip: 'intrebari', intrebari: INTREBARI }])
-    const rq3 = await w(db, 'rezultat', [101, B.P1, { tip: 'eroare', nota: 'alt rezultat' }])
+    const strain = await rez(db, 101, randomUUID(), { tip: 'intrebari', intrebari: INTREBARI })
+    const rq = await rez(db, 101, B.P1, { tip: 'intrebari', intrebari: INTREBARI })
+    const rq2 = await rez(db, 101, B.P1, { tip: 'intrebari', intrebari: INTREBARI })
+    const rq3 = await rez(db, 101, B.P1, { tip: 'eroare', nota: 'alt rezultat' })
+    const rq4 = await rez(db, 101, B.P1, { tip: 'intrebari', intrebari: INTREBARI.slice(0, 2) })   // același tip, alt conținut = refuz (L04)
     const k = await cerere(db, 101)
     const qs = (await db.query('SELECT id, cheie, stare, blocanta, iteratie, origine FROM public.ofertare_grafic_intrebari WHERE coada_id = 101 ORDER BY id')).rows
     B.Q = Object.fromEntries(qs.map(q => [q.cheie, Number(q.id)]))
-    return [strain.code === 'PT409' && rq.data?.stare === 'asteapta_date' && rq2.data?.deja === true && rq3.code === '22023' && k.stare === 'asteapta_date' && k.preluare_id === null
+    return [strain.code === 'PT409' && rq.data?.stare === 'asteapta_date' && rq2.data?.deja === true && rq3.code === '22023' && rq4.code === '22023' && k.stare === 'asteapta_date' && k.preluare_id === null
       && k.preluare_incheiata === B.P1 && qs.length === 4 && qs.every(q => q.stare === 'deschisa' && q.iteratie === 1 && q.origine === 'generator'),
       JSON.stringify({ strain: cod(strain), rq: rq.data, rq2: rq2.data, rq3: cod(rq3), stare: k.stare, qs })]
   })
@@ -369,7 +379,7 @@ async function scenariu(db) {
     const st = []
     for (let k = 0; k < 4; k++) {
       const pk = await w(db, 'preia', ['lucr-s'])
-      const rs = await w(db, 'rezultat', [101, pk.data?.preluare, { tip: 'structural', versiune: VERSIUNE_RESPINSA, probleme: PROBLEME }])
+      const rs = await rez(db, 101, pk.data?.preluare, { tip: 'structural', versiune: VERSIUNE_RESPINSA, probleme: PROBLEME })
       st.push([pk.data?.id, rs.data?.stare ?? cod(rs), rs.data?.versiune])
     }
     const k = await cerere(db, 101)
@@ -390,16 +400,23 @@ async function scenariu(db) {
   })
   await pas('versiune_calculata', async () => {
     const pc = await w(db, 'preia', ['lucr-c'])
-    const rau = await w(db, 'rezultat', [101, pc.data?.preluare, { tip: 'calculat', versiune: VERSIUNE_RESPINSA }])
-    const forma = await w(db, 'rezultat', [101, pc.data?.preluare, { tip: 'calculat', versiune: { ...VERSIUNE_OK, activitati: 'nu e lista' } }])
-    const durata = await w(db, 'rezultat', [101, pc.data?.preluare, { tip: 'calculat', versiune: { ...VERSIUNE_OK, durata_zile: 2.5 } }])
-    const rc = await w(db, 'rezultat', [101, pc.data?.preluare, { tip: 'calculat', versiune: VERSIUNE_OK }])
+    const rau = await rez(db, 101, pc.data?.preluare, { tip: 'calculat', versiune: VERSIUNE_RESPINSA })
+    const forma = await rez(db, 101, pc.data?.preluare, { tip: 'calculat', versiune: { ...VERSIUNE_OK, activitati: 'nu e lista' } })
+    const durata = await rez(db, 101, pc.data?.preluare, { tip: 'calculat', versiune: { ...VERSIUNE_OK, durata_zile: 2.5 } })
+    const rc = await rez(db, 101, pc.data?.preluare, { tip: 'calculat', versiune: VERSIUNE_OK })
     const k = await cerere(db, 101)
     return [rau.code === '22023' && forma.code === '22023' && durata.code === '22023' && rc.data?.stare === 'verifica' && rc.data?.versiune === B.baza + 5 && k.stare === 'verifica'
       && Number(k.ultima_versiune_id) === Number(rc.data?.versiune_id) && k.intoarceri_structurale === 0 && k.probleme === null,
       JSON.stringify({ rau: cod(rau), forma: cod(forma), durata: cod(durata), rc: rc.data, stare: k.stare })]
   })
   // ═══ C. sub-scenarii independente, fiecare din starea canonică ═══
+  // runda 1 / P1-4: versiunile 'ai' le citește doar cine are acces Ofertare; rândurile vechi (oferta) le vede ca azi orice cont logat
+  await pas('versiuni_ai_doar_ofertare', async () => {
+    const n = {}
+    for (const cont of ['OF', 'NOMOD', 'RFM']) n[cont] = (await ca(db, cont, `SELECT count(*) FILTER (WHERE mod = 'ai')::int AS ai, count(*) FILTER (WHERE mod = 'oferta')::int AS ofe FROM public.grafic_versiuni WHERE licitatie_id = ${LIC}`)).rows?.[0]
+    n.ANON = (await ca(db, null, `SELECT count(*)::int AS tot FROM public.grafic_versiuni`, [], { rol: 'anon' })).rows?.[0]
+    return [n.OF?.ai === 5 && n.OF?.ofe === 2 && n.NOMOD?.ai === 0 && n.NOMOD?.ofe === 2 && n.RFM?.ai === 0 && n.RFM?.ofe === 2 && n.ANON?.tot === 0, JSON.stringify(n)]
+  })
   await reset(db, [C104])
   await pas('plafon_oprire', async () => {
     const p = await w(db, 'preia', ['lucr-z'])
@@ -468,24 +485,71 @@ async function scenariu(db) {
   await pas('intrebari_neblocante_sau_forma_rea', async () => {
     const p = await w(db, 'preia', ['lucr-r'])
     B.P5 = p.data?.preluare
-    const r1 = await w(db, 'rezultat', [101, B.P5, { tip: 'intrebari', intrebari: [INTREBARI[3]] }])
-    const rf = await w(db, 'rezultat', [101, B.P5, { tip: 'intrebari', intrebari: [{ ...INTREBARI[0], cheie: 'alta-cheie', activitati: 'A1' }] }])
-    const rk = await w(db, 'rezultat', [101, B.P5, { tip: 'intrebari', intrebari: [{ ...INTREBARI[0], cheie: 'Cheie Rea' }] }])
-    const rx = await w(db, 'rezultat', [101, B.P5, { tip: 'intrebari', intrebari: [{ ...INTREBARI[0], in_plus: 1 }] }])
-    const ro = await w(db, 'rezultat', [101, B.P5, { tip: 'intrebari', origine: 'om', intrebari: [INTREBARI[0]] }])
+    const r1 = await rez(db, 101, B.P5, { tip: 'intrebari', intrebari: [INTREBARI[3]] })
+    const rf = await rez(db, 101, B.P5, { tip: 'intrebari', intrebari: [{ ...INTREBARI[0], cheie: 'alta-cheie', activitati: 'A1' }] })
+    const rk = await rez(db, 101, B.P5, { tip: 'intrebari', intrebari: [{ ...INTREBARI[0], cheie: 'Cheie Rea' }] })
+    const rx = await rez(db, 101, B.P5, { tip: 'intrebari', intrebari: [{ ...INTREBARI[0], in_plus: 1 }] })
+    const ro = await rez(db, 101, B.P5, { tip: 'intrebari', origine: 'om', intrebari: [INTREBARI[0]] })
     return [r1.code === '22023' && rf.code === '22023' && rk.code === '23514' && rx.code === '22023' && ro.code === '22023' && (await cerere(db, 101)).stare === 'genereaza'
       && await numar(db, 'SELECT count(*) AS n FROM public.ofertare_grafic_intrebari WHERE coada_id = 101') === 0, coduri({ r1, rf, rk, rx, ro })]
   })
   await pas('rezultat_eroare', async () => {
-    const r = await w(db, 'rezultat', [101, B.P5, { tip: 'eroare', nota: 'raspunsul generatorului nu respecta schema' }])
+    const r = await rez(db, 101, B.P5, { tip: 'eroare', nota: 'raspunsul generatorului nu respecta schema' })
     return [r.data?.stare === 'eroare' && (await cerere(db, 101)).nota === 'raspunsul generatorului nu respecta schema', JSON.stringify(r)]
   })
   await reset(db, [C101])
   await pas('intrebari_origine_worker', async () => {
     const p = await w(db, 'preia', ['lucr-o'])
-    const r = await w(db, 'rezultat', [101, p.data?.preluare, { tip: 'intrebari', origine: 'worker', intrebari: [INTREBARI[1]] }])
+    const r = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', origine: 'worker', intrebari: [INTREBARI[1]] })
     const q = (await db.query('SELECT cheie, origine FROM public.ofertare_grafic_intrebari WHERE coada_id = 101')).rows
     return [r.data?.stare === 'asteapta_date' && JSON.stringify(q) === JSON.stringify([{ cheie: 'data-oi', origine: 'worker' }]), JSON.stringify({ r: r.data ?? cod(r), q })]
+  })
+  // runda 1 / P1-3: o sursă schimbată între citire și salvare = nimic salvat (nici întrebări, nici versiune), cererea înapoi în coadă; reluarea aceluiași
+  // rezultat = același răspuns; fără amprentă = refuz de formă
+  await reset(db, [C101])
+  await pas('surse_schimbate', async () => {
+    const p = await w(db, 'preia', ['lucr-s'])
+    const fara = await w(db, 'rezultat', [101, p.data?.preluare, { tip: 'structural', versiune: VERSIUNE_RESPINSA, probleme: PROBLEME }])
+    const amp = (await w(db, 'intrari', [101, p.data?.preluare])).data?.amprenta
+    await db.exec(`UPDATE public.ofertare_cantitati SET cantitate = 101 WHERE id = 701`)
+    const amp2 = (await w(db, 'intrari', [101, p.data?.preluare])).data?.amprenta
+    const plata = { tip: 'calculat', amprenta_intrari: amp, versiune: VERSIUNE_OK }
+    const r = await w(db, 'rezultat', [101, p.data?.preluare, plata])
+    const r2 = await w(db, 'rezultat', [101, p.data?.preluare, plata])
+    const k = await cerere(db, 101)
+    await db.exec(`UPDATE public.ofertare_cantitati SET cantitate = 100 WHERE id = 701`)
+    return [fara.code === '22023' && amp && amp2 && amp !== amp2 && r.data?.ok === false && r.data?.motiv === 'surse_schimbate' && r2.data?.deja === true && k.stare === 'in_coada'
+      && k.preluare_id === null && k.ultima_versiune_id === null && await numar(db, "SELECT count(*) AS n FROM public.grafic_versiuni WHERE mod = 'ai'") === 0,
+      JSON.stringify({ fara: cod(fara), r: r.data ?? cod(r), r2: r2.data ?? cod(r2), stare: k.stare })]
+  })
+  // runda 1 / P1-5: reluarea aceleiași rezervări după oprirea cererii NU mai dă voie la apel
+  await reset(db, [C101])
+  await pas('rezerva_reluata_dupa_oprire', async () => {
+    const p = await w(db, 'preia', ['lucr-r2'])
+    const K = randomUUID()
+    const r1 = await w(db, 'rezerva', [101, p.data?.preluare, K, 1, 'claude-opus-5-5'])
+    const s = await rpc(db, 'OF', 'ofertare_grafic_opreste', [101])
+    const r2 = await w(db, 'rezerva', [101, p.data?.preluare, K, 1, 'claude-opus-5-5'])
+    const d = await w(db, 'deconteaza', [101, K, 'decontat', 0, 0, 0])
+    const k = await cerere(db, 101)
+    return [r1.data?.ok === true && s.data?.oprite === 1 && r2.data?.ok === false && r2.data?.deja === true && r2.data?.motiv === 'preluare' && d.data?.ok
+      && Number(k.rezervat_usd) === 0 && Number(k.cost_usd) === 0, JSON.stringify({ r1: r1.data, r2: r2.data ?? cod(r2), d: d.data ?? cod(d) })]
+  })
+  // runda 1 / P2-10: contractul cheilor citite de worker — în rezultat (tipul) și în răspuns (întreg 0–1000)
+  await reset(db, [C101])
+  await pas('contract_parametri', async () => {
+    const p = await w(db, 'preia', ['lucr-c2'])
+    const Q = { cheie: 'parametru.echipe.sudori', ce_lipseste: 'echipe sudori', de_ce: 'capacitate', unde_se_salveaza: 'parametru', blocanta: true }
+    const text = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, tip_raspuns: 'text' }] })
+    const dataNr = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, cheie: 'parametru.data_oi', tip_raspuns: 'numar', unitate: 'zile' }] })
+    const ok1 = await rez(db, 101, p.data?.preluare, { tip: 'intrebari', intrebari: [{ ...Q, tip_raspuns: 'numar', unitate: 'echipe' }] })
+    const id = Number((await db.query("SELECT id FROM public.ofertare_grafic_intrebari WHERE coada_id = 101")).rows[0]?.id)
+    const z = await rpc(db, 'RESP', 'ofertare_grafic_raspunde', [id, { valoare: 1.5 }])
+    const m = await rpc(db, 'RESP', 'ofertare_grafic_raspunde', [id, { valoare: 1001 }])
+    const n = await rpc(db, 'RESP', 'ofertare_grafic_raspunde', [id, { valoare: -1 }])
+    const b = await rpc(db, 'RESP', 'ofertare_grafic_raspunde', [id, { valoare: 2 }])
+    return [text.code === '22023' && dataNr.code === '22023' && ok1.data?.stare === 'asteapta_date' && z.code === '22023' && m.code === '22023' && n.code === '22023'
+      && b.data?.ok === true, JSON.stringify({ text: cod(text), dataNr: cod(dataNr), ok1: ok1.data ?? cod(ok1), z: cod(z), m: cod(m), n: cod(n), b: b.data ?? cod(b) })]
   })
   return v
 }
@@ -512,6 +576,7 @@ console.log('0. forma: validatorul runnerului, fișierele, LOCK-urile statice, a
 const ANTETE = {
   'public.fn_grafic_versiuni_ai_garda()': 'CREATE FUNCTION public.fn_grafic_versiuni_ai_garda()',
   'public.fn_ofertare_grafic_worker_ok(text)': 'CREATE FUNCTION public.fn_ofertare_grafic_worker_ok(',
+  'public.fn_ofertare_grafic_date_intrari(bigint,bigint)': 'CREATE FUNCTION public.fn_ofertare_grafic_date_intrari(',
   'public.ofertare_grafic_porneste(bigint,text,numeric)': 'CREATE FUNCTION public.ofertare_grafic_porneste(',
   'public.ofertare_grafic_opreste(bigint)': 'CREATE FUNCTION public.ofertare_grafic_opreste(',
   'public.ofertare_grafic_raspunde(bigint,jsonb)': 'CREATE FUNCTION public.ofertare_grafic_raspunde(',
@@ -537,7 +602,7 @@ const valideazaJsonConc = t => { try { const j = JSON.parse(t.match(/^REZ_JSON='
   }
   ok(/^-- IZO_PORTI: neatins — .{10,}$/m.test(MIG) && /^-- IZO_PORTI: neatins — .{10,}$/m.test(REV), 'migrarea și revenirea declară „IZO_PORTI: neatins”')
   const lockMig = MIG.split('\n').filter(l => /^\s*LOCK /.test(l)), lockRev = REV.split('\n').filter(l => /^\s*LOCK /.test(l))
-  ok(JSON.stringify(lockMig) === JSON.stringify(['LOCK TABLE public.ofertare_licitatii IN SHARE ROW EXCLUSIVE MODE NOWAIT;', 'LOCK TABLE public.grafic_versiuni IN SHARE ROW EXCLUSIVE MODE NOWAIT;'])
+  ok(JSON.stringify(lockMig) === JSON.stringify(['LOCK TABLE public.ofertare_licitatii IN SHARE ROW EXCLUSIVE MODE NOWAIT;', 'LOCK TABLE public.grafic_versiuni IN ACCESS EXCLUSIVE MODE NOWAIT;'])
     && MIG.indexOf(lockMig[0]) > MIG.indexOf('\nEND $pre$;') && MIG.indexOf(lockMig[1]) < MIG.indexOf('\nDO $stare$') && MIG.indexOf('\nDO $stare$') < MIG.indexOf('\nCREATE TABLE '),
     'migrarea: 2 LOCK-uri statice (licitații, apoi versiuni), după $pre$, ÎNAINTEA stării și a DDL-ului')
   ok(lockRev.length === 3 && REV.indexOf(lockRev[0]) > REV.indexOf('\nEND $pre$;') && REV.indexOf(lockRev[2]) < REV.indexOf('\nDO $stare$')
@@ -548,19 +613,18 @@ const valideazaJsonConc = t => { try { const j = JSON.parse(t.match(/^REZ_JSON='
   const S1124 = citeste('supabase/migrations/20261124a_ofertare_poarta_cheltuiala.sql')
   const S0112 = citeste('supabase/tests/20270112a_ofertare_cantitati_masuratori_schelet.sql')
   const cAcces = corpTxt(SCHELET, 'CREATE OR REPLACE FUNCTION public.fn_are_acces_ofertare()'), cChelt = corpTxt(SCHELET, 'CREATE FUNCTION public.fn_ofertare_poate_cheltui(')
-  const cSecret = corpTxt(SCHELET, 'CREATE FUNCTION public.fn_verifica_secret(')
-  ok(md5(cAcces) === '429d28e2a61fb24c8009d67050c16c85' && md5(cChelt) === '07fba9e2e4249481fa9184fc48abc58d' && md5(cSecret) === 'dbd1439c7c2102841c7c457f4a7e95f9'
+  ok(md5(cAcces) === '429d28e2a61fb24c8009d67050c16c85' && md5(cChelt) === '07fba9e2e4249481fa9184fc48abc58d'
     && cChelt === corpTxt(S1124, 'CREATE FUNCTION public.fn_ofertare_poate_cheltui(') && cAcces === corpTxt(S0112, 'CREATE OR REPLACE FUNCTION public.fn_are_acces_ofertare()')
-    && MIG.includes("'429d28e2a61fb24c8009d67050c16c85'") && MIG.includes("'07fba9e2e4249481fa9184fc48abc58d'") && MIG.includes("'dbd1439c7c2102841c7c457f4a7e95f9'"),
-    `amprentele dependențelor: acces ${md5(cAcces)}, cheltuială ${md5(cChelt)} (= 20261124a), secret ${md5(cSecret)} — aceleași în $pre$`)
+    && MIG.includes("'429d28e2a61fb24c8009d67050c16c85'") && MIG.includes("'07fba9e2e4249481fa9184fc48abc58d'") && !MIG.includes('fn_verifica_secret(') && /vault\.decrypted_secrets/.test(corpTxt(MIG, 'CREATE FUNCTION public.fn_ofertare_grafic_worker_ok(')),
+    `amprentele dependențelor: acces ${md5(cAcces)}, cheltuială ${md5(cChelt)} (= 20261124a) — aceleași în $pre$; secretul workerului verificat direct în Vault (fără fn_verifica_secret, care acceptă și _VECHI)`)
   // amprentele din revenire = md5 al corpurilor din migrare (sursă independentă: textul, nu catalogul)
   const bloc = (t, n) => t.split(`-- >>> ${n}`).slice(1).map(b => b.slice(b.indexOf('\n') + 1, b.indexOf(`-- <<< ${n}`)))
   const amp = bloc(REV, 'AMPRENTE 20270214a')[0] || ''
   const linii = [...amp.matchAll(/\('([^']+)', '([0-9a-fDE_CALUT]+)', (true|false), '([^']+)'\)/g)].map(m => [m[1], m[2], m[3], m[4]])
   const asteptate = Object.entries(CORPURI).map(([f, c]) => [f, c ? md5(c) : 'LIPSA'])
   if (process.argv.includes('--arata-amprente')) for (const [f, h] of asteptate) console.log(`      ${f} ${h}`)
-  ok(linii.length === 13 && asteptate.every(([f, h]) => linii.some(l => l[0] === f && l[1] === h)),
-    'revenirea: amprentele celor 13 funcții = md5 al corpurilor din migrare' + (linii.every(l => l[1] !== 'DE_CALCULAT') ? '' : ' (DE_CALCULAT necompletate; --arata-amprente)'))
+  ok(linii.length === 14 && asteptate.every(([f, h]) => linii.some(l => l[0] === f && l[1] === h)),
+    'revenirea: amprentele celor 14 funcții = md5 al corpurilor din migrare' + (linii.every(l => l[1] !== 'DE_CALCULAT') ? '' : ' (DE_CALCULAT necompletate; --arata-amprente)'))
   const vec = [...bloc(MIG, 'VECINI 20270214a'), ...bloc(REV, 'VECINI 20270214a')]
   ok(vec.length === 4 && vec.every(b => b === vec[0]) && /tgname <> 'trg_grafic_versiuni_ai_garda'/.test(vec[0]), `blocul VECINI: același text de 4 ori (migrare $stare$ / $post$, revenire $stare$ / $post$) (${vec.length})`)
   // poarta 0e și detectorul de SQL dinamic: corpurile expuse nu conțin cuvintele interzise (și în comentarii)
@@ -622,14 +686,15 @@ let STARE_INAINTE = null
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
   const lipsa = revizuit.filter(x => !fara18.includes(x)), plus = fara18.filter(x => !revizuit.includes(x))
   ok(revizuit.length > 0 && !lipsa.length && !plus.length, `manifestul generat (${fara18.length} obiecte) = lista revizuită ${F_OBIECTE}; lipsă [${lipsa.slice(0, 5).join(' | ')}] în plus [${plus.slice(0, 5).join(' | ')}]`)
-  // L25: forma așteptată, independent de fișier — 13 funcții create, 3 tabele, triggerul de gardă; nimic șters; nimic schimbat în afara triggerelor interne ale FK-urilor
+  // L25: forma așteptată, independent de fișier — 14 funcții create, 3 tabele, triggerul de gardă, politica restrictivă; nimic șters; nimic schimbat în afara triggerelor interne ale FK-urilor
   const fn = revizuit.filter(x => x.startsWith('functie\t')).map(x => x.split('\t')[1].replace('functie ', ''))
   const asteptFn = Object.keys(ANTETE).map(f => f.replace(/,/g, ',')).sort()
   ok(JSON.stringify(fn.sort()) === JSON.stringify(asteptFn) && revizuit.filter(x => x.startsWith('functie\t')).every(x => x.endsWith('\tcreat'))
     && ['ofertare_grafic_coada', 'ofertare_grafic_intrebari', 'ofertare_grafic_apeluri'].every(t => revizuit.includes(`relatie\trelatie public.${t}\tcreat`))
-    && revizuit.includes('trigger\ttrigger public.grafic_versiuni.trg_grafic_versiuni_ai_garda\tcreat') && !revizuit.some(x => /\tsters$/.test(x))
+    && revizuit.includes('trigger\ttrigger public.grafic_versiuni.trg_grafic_versiuni_ai_garda\tcreat')
+    && revizuit.includes('politica\tpolitica public.grafic_versiuni.grafic_ver_ai_doar_ofertare\tcreat') && !revizuit.some(x => /\tsters$/.test(x))
     && revizuit.filter(x => /\tschimbat$/.test(x)).every(x => /^(trigger|tip)\t/.test(x)) && !revizuit.some(x => /^(acl_implicit|rol|membru|schema)\t/.test(x)),
-    `lista revizuită: 13 funcții create, 3 tabele, triggerul de gardă; nimic șters; schimbat doar triggere interne / tipuri (${revizuit.length} rânduri)`)
+    `lista revizuită: 14 funcții create, 3 tabele, triggerul de gardă, politica restrictivă; nimic șters; schimbat doar triggere interne / tipuri (${revizuit.length} rânduri)`)
   const fManifest = join(TMP, `${NUME}.l15.tsv`)
   writeFileSync(fManifest, manifest)
   const gr = await livreaza(b, MIG, { aprobat: 'f'.repeat(32), manifest: fManifest, final: garda(NUME, PLAFON_STANDARD, 'COMMIT') })
@@ -663,7 +728,7 @@ async function bazaCuMigrare(text = MIG) {
   else {
     const v = await scenariu(db)
     for (const [nume, r] of v) ok(r.ok, `${nume}` + (r.ok ? '' : ': ' + r.detaliu))
-    ok(v.size === 35, `scenariul are toate cele 35 de verificări (${v.size})`)
+    ok(v.size === 39, `scenariul are toate cele 39 de verificări (${v.size})`)
     await db.close()
   }
 }
@@ -676,8 +741,7 @@ console.log('3. refuzurile migrării (nimic schimbat)')
     ['fără amprenta globală (pasul „înainte”)', { ag: false }, null, /AMPRENTA_GLOBALA_LIPSA/],
     ['fără marcajul runnerului', { marcaj: false }, null, /garda start invalida/],
     ['poarta pe cheltuială schimbată', {}, "CREATE OR REPLACE FUNCTION public.fn_ofertare_poate_cheltui(p_licitatie_id bigint, p_uid uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $x$ SELECT true $x$", /fn_ofertare_poate_cheltui\(bigint, uuid\) nu e cea din 20261124a/],
-    ['verificatorul de secret schimbat', {}, "CREATE OR REPLACE FUNCTION public.fn_verifica_secret(p_nume text, p_secret text) RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path TO 'public', 'vault', 'pg_temp' AS $x$ SELECT true $x$", /fn_verifica_secret\(text, text\) nu e cea pinuita/],
-    ['fn_verifica_secret cu EXECUTE pentru anon', {}, 'GRANT EXECUTE ON FUNCTION public.fn_verifica_secret(text, text) TO anon', /fn_verifica_secret\(text, text\) nu e cea pinuita/],
+    ['Vault fără coloana decrypted_secret', {}, 'ALTER TABLE vault.decrypted_secrets RENAME COLUMN decrypted_secret TO valoare', /vault\.decrypted_secrets lipseste/],
     ['grafic_versiuni fără unicitatea versiunii', {}, 'ALTER TABLE public.grafic_versiuni DROP CONSTRAINT grafic_versiuni_licitatie_id_versiune_key', /unicitatea \(licitatie_id, versiune\)/],
     ['coloană lipsă (ofertare_cantitati.status)', {}, 'ALTER TABLE public.ofertare_cantitati RENAME COLUMN status TO stare_veche', /ofertare_cantitati\.status lipseste/],
     ['obiect existent (reaplicare)', {}, 'CREATE TABLE public.ofertare_grafic_coada (id int)', /obiectele exista deja/],
@@ -736,8 +800,15 @@ console.log('5. MUTANȚI: fiecare prins de verificarea LUI (migrarea mutată se 
     ['porneste fără poarta pe cheltuială', [["  IF public.fn_ofertare_poate_cheltui(p_licitatie_id, v_uid) IS NOT TRUE THEN\n    RAISE EXCEPTION 'Graficul automat costă", "  IF false THEN\n    RAISE EXCEPTION 'Graficul automat costă"]], 'porneste_fara_drept_refuzat'],
     ['porneste fără acces Ofertare (doar poarta)', [["  IF public.fn_are_acces_ofertare() IS NOT TRUE THEN RAISE EXCEPTION 'Graficul automat: fără acces la Ofertare' USING ERRCODE = '42501'; END IF;\n  IF NOT EXISTS", "  IF false THEN RAISE EXCEPTION 'x'; END IF;\n  IF NOT EXISTS"]], 'porneste_fara_drept_refuzat'],
     ['plafon propriu pentru oricine', [["    IF coalesce((SELECT pr.is_owner FROM public.profiles pr WHERE pr.id = v_uid), false) IS NOT TRUE THEN", "    IF false THEN"]], 'plafon_doar_owner'],
-    ['secretul workerului neverificat', [["  SELECT coalesce(p_secret ~ '^[0-9a-f]{64}$', false) AND coalesce(public.fn_verifica_secret('GRAFIC_WORKER_SECRET', p_secret), false)", "  SELECT coalesce(p_secret ~ '^[0-9a-f]{64}$', false)"]], 'worker_secret'],
-    ['secretul altei integrări acceptat', [["public.fn_verifica_secret('GRAFIC_WORKER_SECRET', p_secret)", "(public.fn_verifica_secret('GRAFIC_WORKER_SECRET', p_secret) OR public.fn_verifica_secret('ALT_SECRET', p_secret))"]], 'worker_secret'],
+    ['secretul workerului neverificat (orice 64 hex)', [["                              AND sha256(convert_to(s.decrypted_secret, 'UTF8')) = sha256(convert_to(p_secret, 'UTF8')))", "                              )"]], 'worker_secret'],
+    ['secretul altei integrări acceptat', [["WHERE s.name = 'GRAFIC_WORKER_SECRET' AND", "WHERE s.name IN ('GRAFIC_WORKER_SECRET', 'ALT_SECRET') AND"]], 'worker_secret'],
+    ['secretul _VECHI acceptat (ca fn_verifica_secret)', [["WHERE s.name = 'GRAFIC_WORKER_SECRET' AND", "WHERE s.name IN ('GRAFIC_WORKER_SECRET', 'GRAFIC_WORKER_SECRET_VECHI') AND"]], 'worker_secret'],
+    ['rezultat fără amprenta surselor (salvează pe date vechi)', [["    IF v_amp_intrari IS DISTINCT FROM p_rezultat ->> 'amprenta_intrari' THEN", "    IF false THEN"]], 'surse_schimbate'],
+    ['idempotența rezultatului doar pe tip', [["    IF c.rezultat_incheiat ->> 'amprenta_rezultat' = v_amp_rez THEN", "    IF c.rezultat_incheiat ->> 'tip' = v_tip THEN"]], 'rezultat_intrebari'],
+    ['reluarea rezervării dă voie și după oprire', [["      IF a.stare = 'deschis' AND c.preluare_id IS NOT DISTINCT FROM p_preluare AND c.stare = 'genereaza' THEN", "      IF true THEN"]], 'rezerva_reluata_dupa_oprire'],
+    ['versiunile ai citibile de orice cont', [["  USING (lower(btrim(coalesce(mod, ''))) <> 'ai' OR (SELECT public.fn_are_acces_ofertare()));", "  USING (true);"], ["  IF (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.grafic_versiuni'::regclass AND p.polname = 'grafic_ver_ai_doar_ofertare'", "  IF false AND (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.grafic_versiuni'::regclass AND p.polname = 'grafic_ver_ai_doar_ofertare'"]], 'versiuni_ai_doar_ofertare'],
+    ['echipe cu zecimale acceptate în răspuns', [["    IF q.cheie ~ '^parametru[.](echipe|utilaje)[.]' AND (v_val::text) !~ '^[0-9]{1,4}$' THEN", "    IF false THEN"]], 'contract_parametri'],
+    ['cheia de parametru cu orice tip în rezultat', [["      IF ((x ->> 'cheie') = 'parametru.data_oi' AND (x ->> 'tip_raspuns') <> 'data')", "      IF false AND ((x ->> 'cheie') = 'parametru.data_oi' AND (x ->> 'tip_raspuns') <> 'data')"]], 'contract_parametri'],
     ['preluare fără SKIP LOCKED / pe orice stare vie (preluare dublă)', [["WHERE q.stare = 'in_coada' ORDER BY q.cerut_la, q.id LIMIT 1 FOR UPDATE SKIP LOCKED", "WHERE q.stare IN ('in_coada', 'genereaza') ORDER BY q.cerut_la, q.id LIMIT 1 FOR UPDATE"]], 'preluare_unica'],
     ['preluare fără poarta pe cerut_de', [["    IF public.fn_ofertare_poate_cheltui(c.licitatie_id, c.cerut_de) IS NOT TRUE THEN\n      UPDATE public.ofertare_grafic_coada SET stare = 'oprit', oprit_la = now(), actualizat_la = now(),", "    IF false THEN\n      UPDATE public.ofertare_grafic_coada SET stare = 'oprit', oprit_la = now(), actualizat_la = now(),"]], 'poarta_pierduta_intre_iteratii'],
     ['rezervare fără poarta pe cerut_de', [["  IF public.fn_ofertare_poate_cheltui(c.licitatie_id, c.cerut_de) IS NOT TRUE THEN\n    UPDATE public.ofertare_grafic_coada\n       SET stare = 'oprit', oprit_la = now(), preluare_id = NULL", "  IF false THEN\n    UPDATE public.ofertare_grafic_coada\n       SET stare = 'oprit', oprit_la = now(), preluare_id = NULL"]], 'poarta_pierduta_in_iteratie'],
@@ -747,7 +818,7 @@ console.log('5. MUTANȚI: fiecare prins de verificarea LUI (migrarea mutată se 
     ['rezultat cu apeluri nedecontate', [["  IF EXISTS (SELECT 1 FROM public.ofertare_grafic_apeluri a WHERE a.coada_id = c.id AND a.stare = 'deschis') THEN", "  IF false THEN"]], 'rezultat_cu_apel_deschis_refuzat'],
     ['decontare de două ori', [["  IF a.stare <> 'deschis' THEN\n    IF a.stare = p_rezultat", "  IF false THEN\n    IF a.stare = p_rezultat"]], 'deconteaza_o_data'],
     ['documentul altei licitații', [["FROM public.ofertare_documente_atribuire x WHERE x.id = p_document_id AND x.licitatie_id = c.licitatie_id;", "FROM public.ofertare_documente_atribuire x WHERE x.id = p_document_id;"]], 'document_doar_al_licitatiei'],
-    ['intrări cu cantitățile nevalidate', [["FROM public.ofertare_cantitati q WHERE q.licitatie_id = c.licitatie_id AND q.status = 'validat'", "FROM public.ofertare_cantitati q WHERE q.licitatie_id = c.licitatie_id"]], 'intrari_licitatie'],
+    ['intrări cu cantitățile nevalidate', [["FROM public.ofertare_cantitati q WHERE q.licitatie_id = p_licitatie_id AND q.status = 'validat'", "FROM public.ofertare_cantitati q WHERE q.licitatie_id = p_licitatie_id"]], 'intrari_licitatie'],
     ['răspuns fără poarta licitației', [["  IF public.fn_ofertare_poate_cheltui(c.licitatie_id, v_uid) IS NOT TRUE THEN\n    RAISE EXCEPTION 'Graficul automat: la întrebări", "  IF false THEN\n    RAISE EXCEPTION 'Graficul automat: la întrebări"]], 'raspuns_poarta_si_tip'],
     ['reluare fără poarta', [["  IF public.fn_ofertare_poate_cheltui(c.licitatie_id, v_uid) IS NOT TRUE THEN\n    RAISE EXCEPTION 'Graficul automat: reluarea costă", "  IF false THEN\n    RAISE EXCEPTION 'Graficul automat: reluarea costă"]], 'reia'],
     ['reluare cu întrebări blocante deschise', [["  IF v_n > 0 THEN\n    RAISE EXCEPTION 'Graficul automat: mai sunt % întrebări blocante", "  IF false THEN\n    RAISE EXCEPTION 'Graficul automat: mai sunt % întrebări blocante"]], 'raspunsuri_ok'],

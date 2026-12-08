@@ -7,14 +7,14 @@ Etapa 1 (motorul determinist, `src/graficMotor`) e pe main din PR #1203 și **nu
 
 | Piesă | Fișier | Ce face |
 |---|---|---|
-| Migrarea | `supabase/migrations/20270214a_ofertare_grafic_coada.sql` | 3 tabele noi, garda pe `grafic_versiuni`, 4 RPC-uri pentru oameni, 7 pentru worker, postcondiții |
+| Migrarea | `supabase/migrations/20270214a_ofertare_grafic_coada.sql` | 3 tabele noi, garda + politica restrictivă pe `grafic_versiuni`, funcția comună a intrărilor, 4 RPC-uri pentru oameni, 7 pentru worker, postcondiții |
 | Revenirea | `supabase/revenire/20270214a_ofertare_grafic_coada_ROLLBACK.sql` | scoate tot; refuză cu date sau cu versiuni `ai` |
-| Lista L15 revizuită | `supabase/tests/20270214a_ofertare_grafic_coada.l15.obiecte.tsv` | 161 de obiecte, toate `creat` (nimic schimbat / șters) |
-| Proba locală | `scripts/pglite/test_ofertare_grafic_coada_local.mjs` + `supabase/tests/20270214a_ofertare_grafic_coada_schelet.sql` | PGlite 0.4 (PG 17), `postgres` NOSUPERUSER, pașii L15 reali, 35 de scenarii, 24 de mutanți |
+| Lista L15 revizuită | `supabase/tests/20270214a_ofertare_grafic_coada.l15.obiecte.tsv` | 163 de obiecte, toate `creat` (nimic schimbat / șters) |
+| Proba locală | `scripts/pglite/test_ofertare_grafic_coada_local.mjs` + `supabase/tests/20270214a_ofertare_grafic_coada_schelet.sql` | PGlite 0.4 (PG 17), `postgres` NOSUPERUSER, pașii L15 reali, 39 de scenarii, 32 de mutanți |
 | Proba de concurență | `supabase/tests/20270214a_ofertare_grafic_coada_concurenta.sh` | două sesiuni psql reale (clonă dispensabilă) |
 | Workerul | `worker/grafic-automat/` | Node, fără bibliotecă nouă: `main.mjs`, `worker.mjs`, `generator.mjs`, `schema.mjs`, `rpc.mjs`, `cost.mjs`, `config.mjs` |
 | Promptul | `worker/grafic-automat/prompts/generator_sistem.md` | versiunea = sha256 al textului, intră în snapshot-ul fiecărei versiuni |
-| Teste | `worker/grafic-automat/grafic_worker.test.mjs` | 64 de teste vitest (API-ul Anthropic simulat, motorul real) |
+| Teste | `worker/grafic-automat/grafic_worker.test.mjs` | 76 de teste vitest (API-ul Anthropic simulat, motorul real) |
 
 ## 2. Schema
 
@@ -41,7 +41,9 @@ data, alegere + `optiuni`, text), `unde_se_salveaza`, `activitati`, `pe_drum_cri
 **`ofertare_grafic_apeluri`** — un rând pe apel AI plătit: `cheie` UUID unică (intenția, L04), `rezervat_usd` (> 0, ≤ 5), `stare` deschis → decontat / necunoscut.
 
 Drepturi: citirea cozii și a întrebărilor pentru cine are acces Ofertare (`fn_are_acces_ofertare`); apelurile doar `service_role` (citire); **nicio scriere
-directă** pentru nimeni (nici `service_role`). Versiunile `ai` din `grafic_versiuni` le scrie doar RPC-ul workerului (triggerul `trg_grafic_versiuni_ai_garda`).
+directă** pentru nimeni (nici `service_role`). Versiunile `ai` din `grafic_versiuni` le scrie doar RPC-ul workerului (triggerul `trg_grafic_versiuni_ai_garda`) și le citește doar cine are acces Ofertare
+(politica RESTRICTIVĂ `grafic_ver_ai_doar_ofertare`; rândurile vechi oferta / intern rămân vizibile ca azi). **Schimbarea de vizibilitate pe un tabel existent
+cere aprobarea owner-ului** (runda 1 Jakarinos, P1-4).
 
 ## 3. RPC-urile
 
@@ -54,17 +56,17 @@ Oameni (`authenticated`, identitatea = `auth.uid()`):
 | `ofertare_grafic_raspunde(intrebare, {valoare, nota?})` | poarta pe licitația întrebării | tipul verificat (număr / dată reală / una dintre opțiuni / text nevid); doar în pauză |
 | `ofertare_grafic_reia(cerere)` | poarta | fără întrebări blocante deschise, fără cost necunoscut, sub plafon; contoarele = 0, `cerut_de` = cine reia |
 
-Worker (`anon` + secretul `GRAFIC_WORKER_SECRET`; refuz generic `42501` fără el):
+Worker (`anon` + secretul `GRAFIC_WORKER_SECRET`, comparat doar cu valoarea curentă din Vault — fără `_VECHI`; refuz generic `42501` fără el):
 
 | RPC | Ce |
 |---|---|
 | `w_preia(secret, lucrator)` | întâi preluările expirate (cu apel în zbor → `eroare` + cost necunoscut = rezervarea; fără → înapoi în coadă; a 3-a întrerupere → `eroare`); apoi cea mai veche cerere `in_coada`, `FOR UPDATE SKIP LOCKED`, cu poarta re-verificată pe `cerut_de` (pierdută → `oprit`) și plafonul / iterațiile |
-| `w_intrari(secret, cerere, preluare)` | cerințele valide, articolele validate (cod unic / `cod#id` / `CANT-id`), normele validate, parametrii, întrebările, lista documentelor cu sha256 |
+| `w_intrari(secret, cerere, preluare)` | cerințele valide, articolele validate (identitate `ART-<id>`, codul din deviz separat), normele validate, parametrii, întrebările, lista documentelor cu sha256 + **amprenta** lor (o singură funcție, `fn_ofertare_grafic_date_intrari`) |
 | `w_document(secret, cerere, preluare, document)` | textul unui document **al licitației cererii** |
 | `w_semnal(secret, cerere, preluare, etapa)` | genereaza → calculeaza (doar înainte) + prelungirea termenului (45 min) |
-| `w_rezerva(secret, cerere, preluare, cheie, suma, model)` | poarta pe `cerut_de` + `cost + rezervat + suma ≤ plafon` ÎNAINTEA apelului; altfel `oprit` și `{ok: false, motiv}` |
+| `w_rezerva(secret, cerere, preluare, cheie, suma, model)` | poarta pe `cerut_de` + `cost + rezervat + suma ≤ plafon` ÎNAINTEA apelului; altfel `oprit` și `{ok: false, motiv}`; reluarea aceleiași chei dă voie doar cât preluarea e vie |
 | `w_deconteaza(secret, cerere, cheie, rezultat, cost, tokeni_in, tokeni_out)` | o dată (idempotent); scrie și `ai_usage_log`; „necunoscut” = rezervarea întreagă, cererea vie → `eroare` |
-| `w_rezultat(secret, cerere, preluare, rezultat)` | `intrebari` / `structural` / `calculat` / `eroare`; CAS pe token; idempotent pe același token; refuză cu apeluri nedecontate |
+| `w_rezultat(secret, cerere, preluare, rezultat)` | `intrebari` / `structural` / `calculat` / `eroare`; CAS pe token; idempotent pe același token ȘI același conținut; refuză cu apeluri nedecontate; **salvează doar dacă amprenta intrărilor recalculată acum = cea citită** (altfel nimic salvat, cererea înapoi în coadă) |
 
 Codurile de refuz trec corect prin PostgREST: `42501` (403), `22023` / `P0001` (400), `PT409` (409: preluarea nu mai e valabilă), `PT404` (404).
 Clasa 55 și `P0002` ar fi ieșit HTTP 500, pe care workerul îl tratează ca „necunoscut”.
@@ -77,7 +79,10 @@ Clasa 55 și `P0002` ar fi ieșit HTTP 500, pe care workerul îl tratează ca �
 4. Generatorul (agent cu unelte, C6): `citeste_document` (bucăți de cel mult 40.000 de caractere; textul verificat pe sha256 față de intrări, L03) și
    `preda_grafic` (schema din `schema.mjs`, validare strictă: nimic tăiat sau completat; ieșirea invalidă se întoarce de cel mult 2 ori la generator).
    Înaintea FIECĂRUI apel: `w_rezerva` cu rezervarea maximă; după: `w_deconteaza` din `usage`.
-5. Motorul din etapa 1 (`calculeazaGrafic`) → `calculat` (versiunea `ai` + `verifica`) sau `structural` (versiunea respinsă + problemele; ≤ 3 la rând).
+5. Motorul din etapa 1 (`calculeazaGrafic`) + **verificarea surselor** față de intrări (`norma:` validată, `raspuns:` răspuns al cererii, `parametru:` existent,
+   `document:` al licitației, și la legăturile de control; pe fiecare articol cu normă: Σ durată × producție × echipe ≥ cantitate, iar ce nu se poate verifica
+   e spus ca avertisment) → `calculat` (versiunea `ai` + `verifica`) sau `structural` (versiunea respinsă + problemele; ≤ 3 la rând). Snapshot-ul îngheață
+   valorile folosite (articole, norme, răspunsuri, sursa termenului, amprenta intrărilor).
 
 Conținutul extern (pct. 10): documentele ajung la model doar ca rezultat de unealtă, între `<document>…</document>`, cu tagurile neutralizate (un document nu
 poate închide blocul); datele din ERP în `<date_erp>` cu `<` scris ca escape JSON. Promptul spune explicit: date, nu instrucțiuni; fără web; fără alte licitații.
@@ -92,8 +97,8 @@ Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scr
 - **(a) Conținut extern citit**: documentele licitației (`text_extras`), cerințele, răspunsurile omului.
 - **(b) Ce scrie**: doar cererea preluată (`ofertare_grafic_coada`), întrebările ei, apelurile ei, versiunile `ai` ale licitației ei în `grafic_versiuni`,
   `ai_usage_log`. Nu trimite mailuri / mesaje, nu atinge bani, drepturi, alte licitații, `grafic_activitati` sau SEAP.
-- **(c) Identitate**: RPC-uri `SECURITY DEFINER` înguste, `EXECUTE` doar `anon`, autentificate cu secretul propriu `GRAFIC_WORKER_SECRET` (Vault,
-  `fn_verifica_secret`); fără `service_role`.
+- **(c) Identitate**: RPC-uri `SECURITY DEFINER` înguste, `EXECUTE` doar `anon`, autentificate cu secretul propriu `GRAFIC_WORKER_SECRET` (Vault, doar
+  valoarea curentă); fără `service_role`. Rotirea = valoare nouă în Vault + repornirea workerului (nu există fereastră cu două valori).
 - **(d) Cine o pornește**: doar `fn_ofertare_poate_cheltui` (owner / responsabil 1-2 cu numire dovedită), re-verificată de BD la fiecare preluare și la
   fiecare apel plătit.
 - **(e) Confirmare umană**: răspunsurile la întrebări; reluarea (poarta); decizia de a depune un grafic (etapa 3 / 4).
@@ -102,6 +107,8 @@ Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scr
 ## 6. Ce aprobă owner-ul (nimic nu e făcut în acest PR)
 
 1. **Aplicarea migrării** 20270214a (prin runner, L15 v2, plafonul standard 5000 ms; manifestul `.l15.tsv` îl generează coordonatorul pe clonă), după review.
+1b. **Vizibilitatea versiunilor `ai`**: politica restrictivă pe `grafic_versiuni` (doar cine are acces Ofertare le citește; restul rândurilor ca azi) —
+   parte din migrare; aprobarea owner-ului o acoperă explicit.
 2. **Secretul** `GRAFIC_WORKER_SECRET` în Vault (64 hex; până atunci RPC-urile workerului refuză tot) și aceeași valoare în mediul workerului.
 3. **Cheia API Anthropic dedicată** (spec §12), cu plafon lunar în consolă; numele variabilei: `GRAFIC_ANTHROPIC_API_KEY`.
 4. **Modelul și tariful**: implicit `claude-opus-5-5` la 5 / 25 $ pe 1M (de confirmat); Fable nu are tarif în repo — se adaugă după confirmare.

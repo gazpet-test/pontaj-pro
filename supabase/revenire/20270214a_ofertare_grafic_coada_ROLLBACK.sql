@@ -1,5 +1,5 @@
 -- Revenire 20270214a_ofertare_grafic_coada. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
--- Scoate TOT ce a creat 20270214a: triggerul trg_grafic_versiuni_ai_garda de pe grafic_versiuni și funcția lui, cele 12 funcții ofertare_grafic_* /
+-- Scoate TOT ce a creat 20270214a: triggerul trg_grafic_versiuni_ai_garda de pe grafic_versiuni și funcția lui, politica restrictivă grafic_ver_ai_doar_ofertare, cele 13 funcții ofertare_grafic_* /
 --   fn_ofertare_grafic_*, cele 3 tabele ofertare_grafic_* (cu politicile, indexurile, cheile lor). Nu atinge ofertare_licitatii / grafic_versiuni în afara
 --   triggerului (FK-urile dispar cu tabelele).
 -- Refuz pe date (L14), nimic schimbat: ORICE rând în ofertare_grafic_coada / _intrebari / _apeluri (istoric de cereri și costuri: se exportă și se decide
@@ -62,24 +62,25 @@ BEGIN
   -- inventarul EXACT + detaliul livrat al fiecărei funcții (corp, DEFINER, cale, proprietar, drepturi)
   IF (SELECT string_agg(p.proname::text, ',' ORDER BY p.proname COLLATE "C") FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
         AND (p.proname LIKE 'ofertare\_grafic\_%' OR p.proname LIKE 'fn\_ofertare\_grafic\_%' OR p.proname = 'fn_grafic_versiuni_ai_garda'))
-     IS DISTINCT FROM 'fn_grafic_versiuni_ai_garda,fn_ofertare_grafic_worker_ok,ofertare_grafic_opreste,ofertare_grafic_porneste,ofertare_grafic_raspunde,ofertare_grafic_reia,ofertare_grafic_w_deconteaza,ofertare_grafic_w_document,ofertare_grafic_w_intrari,ofertare_grafic_w_preia,ofertare_grafic_w_rezerva,ofertare_grafic_w_rezultat,ofertare_grafic_w_semnal' THEN
+     IS DISTINCT FROM 'fn_grafic_versiuni_ai_garda,fn_ofertare_grafic_date_intrari,fn_ofertare_grafic_worker_ok,ofertare_grafic_opreste,ofertare_grafic_porneste,ofertare_grafic_raspunde,ofertare_grafic_reia,ofertare_grafic_w_deconteaza,ofertare_grafic_w_document,ofertare_grafic_w_intrari,ofertare_grafic_w_preia,ofertare_grafic_w_rezerva,ofertare_grafic_w_rezultat,ofertare_grafic_w_semnal' THEN
     RAISE EXCEPTION '20270214a revenire: inventarul functiilor ofertare_grafic_* nu e cel livrat (o migrare ulterioara se revine intai); nimic schimbat';
   END IF;
   FOR r IN SELECT * FROM (VALUES
       -- >>> AMPRENTE 20270214a (md5 al corpurilor din migrare; scripts/pglite/test_ofertare_grafic_coada_local.mjs le verifică pe text)
       ('public.fn_grafic_versiuni_ai_garda()', 'bc46e2bf2aa53b0ce836d1d875d551d8', false, 'postgres:EXECUTE'),
-      ('public.fn_ofertare_grafic_worker_ok(text)', '0ac46b68d6f8effd2f464cccf4014baa', true, 'postgres:EXECUTE'),
+      ('public.fn_ofertare_grafic_date_intrari(bigint,bigint)', '5fc4f55ce1333bcb211165285bf23f9a', false, 'postgres:EXECUTE'),
+      ('public.fn_ofertare_grafic_worker_ok(text)', 'b9a6b3ee3a3dfdc4e2855abf2ef86511', true, 'postgres:EXECUTE'),
       ('public.ofertare_grafic_porneste(bigint,text,numeric)', '01b801347b1bb39cc6d099a7096c37f9', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_opreste(bigint)', '57724720098e9c14786dee410101e52c', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
-      ('public.ofertare_grafic_raspunde(bigint,jsonb)', 'e4f048c5d5b906e01376cabb7782c052', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
+      ('public.ofertare_grafic_raspunde(bigint,jsonb)', '4781c90aa058ae7729fa76af8f40b188', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_reia(bigint)', 'f2f8df1c581c10864aca481b4312ce0d', true, 'authenticated:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_preia(text,text)', '11a6173335ef024e42f55b0c68ad9127', true, 'anon:EXECUTE,postgres:EXECUTE'),
-      ('public.ofertare_grafic_w_intrari(text,bigint,uuid)', '35a117eeeb57cebe4edd26e782ce7de8', true, 'anon:EXECUTE,postgres:EXECUTE'),
+      ('public.ofertare_grafic_w_intrari(text,bigint,uuid)', '895873bd405b52d09cbc863fb4df318f', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_document(text,bigint,uuid,bigint)', '70850d9df0e5d1dc51e9a6bc0ca27410', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_semnal(text,bigint,uuid,text)', '891e4666e473da1f262415c140319448', true, 'anon:EXECUTE,postgres:EXECUTE'),
-      ('public.ofertare_grafic_w_rezerva(text,bigint,uuid,uuid,numeric,text)', '1151fa147003b718a7c8bcfc1c688b02', true, 'anon:EXECUTE,postgres:EXECUTE'),
+      ('public.ofertare_grafic_w_rezerva(text,bigint,uuid,uuid,numeric,text)', 'dd0230a98d2a69479d62ce9cddff30ad', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_deconteaza(text,bigint,uuid,text,numeric,integer,integer)', '1e50b966dd033ae12d35eca370527bf3', true, 'anon:EXECUTE,postgres:EXECUTE'),
-      ('public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)', '8ec83c516fda80a67cb4c3990192029c', true, 'anon:EXECUTE,postgres:EXECUTE')
+      ('public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)', '2cd946cfec7d9e71a3a4998fcc959ed8', true, 'anon:EXECUTE,postgres:EXECUTE')
       -- <<< AMPRENTE 20270214a
     ) v(f, corp_md5, definer, acl) LOOP
     IF to_regprocedure(r.f) IS NULL
@@ -92,6 +93,12 @@ BEGIN
       RAISE EXCEPTION '20270214a revenire: functia % nu e cea livrata (corp / DEFINER / cale / proprietar / drepturi); nimic schimbat', r.f;
     END IF;
   END LOOP;
+  -- politica restrictivă: exact cea livrată (și nicio altă politică pe grafic_versiuni în afara celor vechi — VECINI le compară)
+  IF (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.grafic_versiuni'::regclass AND p.polname = 'grafic_ver_ai_doar_ofertare' AND NOT p.polpermissive
+        AND p.polcmd = 'r' AND p.polroles::regrole[]::text = '{authenticated}' AND p.polwithcheck IS NULL
+        AND pg_get_expr(p.polqual, p.polrelid) = '((lower(btrim(COALESCE(mod, ''''::text))) <> ''ai''::text) OR ( SELECT fn_are_acces_ofertare() AS fn_are_acces_ofertare))') <> 1 THEN
+    RAISE EXCEPTION '20270214a revenire: politica grafic_ver_ai_doar_ofertare nu e cea livrata; nimic schimbat';
+  END IF;
   -- triggerul: exact cel livrat
   IF (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.grafic_versiuni'::regclass AND t.tgname = 'trg_grafic_versiuni_ai_garda'
         AND t.tgfoid = 'public.fn_grafic_versiuni_ai_garda()'::regprocedure AND t.tgenabled = 'O' AND t.tgtype = 23 AND t.tgqual IS NULL AND t.tgnargs = 0
@@ -112,7 +119,8 @@ BEGIN
     -- >>> VECINI 20270214a
     SELECT md5(coalesce((SELECT string_agg(c.relname || ':' || p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text || ':' || p.polroles::regrole[]::text
                           || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), E'\n' ORDER BY c.relname, p.polname COLLATE "C")
-                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')), '')
+                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')
+                                 AND p.polname <> 'grafic_ver_ai_doar_ofertare'), '')
       || '#' || coalesce((SELECT string_agg(c.relname || ':' || tg.tgname || ':' || tg.tgenabled::text || ':' || tg.tgfoid::regprocedure::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C")
                           FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid
                          WHERE NOT tg.tgisinternal AND tg.tgname <> 'trg_grafic_versiuni_ai_garda'
@@ -125,6 +133,7 @@ BEGIN
     ), true);
 END $stare$;
 
+DROP POLICY grafic_ver_ai_doar_ofertare ON public.grafic_versiuni;
 DROP TRIGGER trg_grafic_versiuni_ai_garda ON public.grafic_versiuni;
 DROP FUNCTION public.fn_grafic_versiuni_ai_garda();
 DROP FUNCTION public.ofertare_grafic_porneste(bigint, text, numeric);
@@ -139,6 +148,7 @@ DROP FUNCTION public.ofertare_grafic_w_rezerva(text, bigint, uuid, uuid, numeric
 DROP FUNCTION public.ofertare_grafic_w_deconteaza(text, bigint, uuid, text, numeric, integer, integer);
 DROP FUNCTION public.ofertare_grafic_w_rezultat(text, bigint, uuid, jsonb);
 DROP FUNCTION public.fn_ofertare_grafic_worker_ok(text);
+DROP FUNCTION public.fn_ofertare_grafic_date_intrari(bigint, bigint);
 DROP TABLE public.ofertare_grafic_apeluri;
 DROP TABLE public.ofertare_grafic_intrebari;
 DROP TABLE public.ofertare_grafic_coada;
@@ -149,14 +159,16 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'ofertare\_grafic\_%' OR p.proname LIKE 'fn\_ofertare\_grafic\_%'
                                                                                           OR p.proname = 'fn_grafic_versiuni_ai_garda'))
      OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND t.typname LIKE 'ofertare\_grafic\_%')
-     OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname = 'trg_grafic_versiuni_ai_garda') THEN
+     OR EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgname = 'trg_grafic_versiuni_ai_garda')
+     OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname = 'grafic_ver_ai_doar_ofertare') THEN
     RAISE EXCEPTION '20270214a revenire: postconditie: au ramas obiecte ale migrarii';
   END IF;
   IF (
     -- >>> VECINI 20270214a
     SELECT md5(coalesce((SELECT string_agg(c.relname || ':' || p.polname || ':' || p.polcmd::text || ':' || p.polpermissive::text || ':' || p.polroles::regrole[]::text
                           || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), E'\n' ORDER BY c.relname, p.polname COLLATE "C")
-                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')), '')
+                          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('ofertare_licitatii', 'grafic_versiuni')
+                                 AND p.polname <> 'grafic_ver_ai_doar_ofertare'), '')
       || '#' || coalesce((SELECT string_agg(c.relname || ':' || tg.tgname || ':' || tg.tgenabled::text || ':' || tg.tgfoid::regprocedure::text, ',' ORDER BY c.relname, tg.tgname COLLATE "C")
                           FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid
                          WHERE NOT tg.tgisinternal AND tg.tgname <> 'trg_grafic_versiuni_ai_garda'

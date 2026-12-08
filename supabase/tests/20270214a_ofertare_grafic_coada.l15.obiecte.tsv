@@ -105,6 +105,7 @@ constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic
 constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_unde_ck	creat
 constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_unitate_ck	creat
 functie	functie public.fn_grafic_versiuni_ai_garda()	creat
+functie	functie public.fn_ofertare_grafic_date_intrari(bigint,bigint)	creat
 functie	functie public.fn_ofertare_grafic_worker_ok(text)	creat
 functie	functie public.ofertare_grafic_opreste(bigint)	creat
 functie	functie public.ofertare_grafic_porneste(bigint,text,numeric)	creat
@@ -117,6 +118,7 @@ functie	functie public.ofertare_grafic_w_preia(text,text)	creat
 functie	functie public.ofertare_grafic_w_rezerva(text,bigint,uuid,uuid,numeric,text)	creat
 functie	functie public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)	creat
 functie	functie public.ofertare_grafic_w_semnal(text,bigint,uuid,text)	creat
+politica	politica public.grafic_versiuni.grafic_ver_ai_doar_ofertare	creat
 politica	politica public.ofertare_grafic_coada.ofertare_grafic_coada_sel	creat
 politica	politica public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_sel	creat
 relatie	relatie public.ofertare_grafic_apeluri	creat

@@ -48,7 +48,8 @@ export function mesajInitial(intrari, parametriEfectivi) {
     .map(q => ({ id: q.id, cheie: q.cheie, intrebare: q.ce_lipseste, tip: q.tip_raspuns, unitate: q.unitate ?? undefined, raspuns: q.raspuns }))
   const date = {
     licitatie: intrari.licitatie, mod: intrari.cerere?.mod, iteratie: intrari.cerere?.iteratie,
-    cerinte: intrari.cerinte, articole: (intrari.articole || []).map(a => ({ cod: a.cod, denumire: a.denumire, um: a.um, cantitate: a.cantitate, obiect: a.obiect })),
+    cerinte: intrari.cerinte,
+    articole: (intrari.articole || []).map(a => ({ cod: a.cod, cod_deviz: a.cod_articol ?? null, denumire: a.denumire, um: a.um, cantitate: a.cantitate, obiect: a.obiect })),
     norme: intrari.norme, parametri: parametriEfectivi, raspunsuri,
     intrebari_puse: (intrari.intrebari || []).map(q => q.cheie),
     probleme_motor: intrari.cerere?.probleme || [],
@@ -89,7 +90,11 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
     if (suma > MAX_APEL_USD) throw new EroareGenerator('context_prea_mare', `contextul a crescut prea mult: un apel ar putea costa ${suma} $ (> ${MAX_APEL_USD} $)`)
     const cheie = randomUUID()
     const rz = await plata.rezerva(cheie, suma, model)
-    if (!rz?.ok) throw new EroareGenerator('rezervare_refuzata', `rezervarea a fost refuzată de BD (${rz?.motiv || 'necunoscut'}); cererea e deja oprită acolo`)
+    if (!rz?.ok) {
+      // reluarea unei rezervări deja scrise, refuzată fiindcă preluarea nu mai e vie: workerul n-a primit „ok”, deci N-A chemat API-ul → decontare 0
+      if (rz?.deja === true && rz?.stare === 'deschis') { try { await plata.deconteaza(cheie, 'decontat', 0, 0, 0) } catch { /* rămâne deschisă: o închide curățenia din w_preia */ } }
+      throw new EroareGenerator('rezervare_refuzata', `rezervarea a fost refuzată de BD (${rz?.motiv || 'necunoscut'}); cererea e deja oprită acolo`)
+    }
     const r = await apelApi({ fetch: f, apiKey, corpText, timeoutMs: limite.timeoutMs })
     if (r.fel === 'ocupat' || r.fel === 'refuz') {
       await plata.deconteaza(cheie, 'decontat', 0, 0, 0)
