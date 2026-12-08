@@ -94,6 +94,12 @@ jobs:
           deno-version: v2.x
       - name: deno check (entrypoint + handler)
         run: deno check --node-modules-dir=none supabase/functions/ofertare-plansa-citeste/index.ts supabase/functions/ofertare-plansa-citeste/handler.ts supabase/functions/ofertare-cantitati-extrage/index.ts supabase/functions/ofertare-cantitati-extrage/handler.ts supabase/functions/ofertare-cerinte/index.ts supabase/functions/ofertare-rfq-import/index.ts supabase/functions/ofertare-document-nou-citeste/index.ts supabase/functions/wa-ocr-propuneri/index.ts supabase/functions/wa-ocr-propuneri/handler.ts supabase/functions/extract-talon-ai/index.ts supabase/functions/extract-talon-ai/handler.ts supabase/functions/rag-normative/index.ts supabase/functions/citeste-orice/index.ts supabase/functions/ofertare-verificare-finala/index.ts supabase/functions/ofertare-verificare-finala/handler.ts supabase/functions/ofertare-clarificare-citeste/index.ts supabase/functions/ofertare-clarificare-citeste/handler.ts
+      # 07.12.2026 („Rezervor șantier”): pagina QR publică — alimentarea din rezervor doar prin RPC-ul fn_qr_alimentare_oscar (cheie de cerere,
+      # refuzuri clare, necunoscut = „apasă din nou”), Rompetrol / Alte stații / bon comun neschimbate; starea rezervorului pe șantier (lista picată ≠ niciun rezervor)
+      - name: deno check + test QR alimentare (handler real, bază falsă)
+        run: |
+          deno check --node-modules-dir=none supabase/functions/qr-alimentare-submit/index.ts supabase/functions/qr-alimentare-submit/handler.ts supabase/functions/qr-utilaj-info/index.ts
+          deno test --node-modules-dir=none supabase/functions/qr-alimentare-submit/handler_test.ts supabase/functions/qr-utilaj-info/rezervoare_test.ts
       - name: deno test poarta
         run: deno test --node-modules-dir=none supabase/functions/_shared/poartaCheltuiala_test.ts supabase/functions/ofertare-plansa-citeste/poarta_test.ts supabase/functions/ofertare-cantitati-extrage/poarta_test.ts supabase/functions/ofertare-cerinte/autorizare_test.ts worker/ofertare/poarta_coada_test.ts supabase/functions/wa-ocr-propuneri/acces_test.ts supabase/functions/wa-ocr-propuneri/handler_test.ts supabase/functions/extract-talon-ai/acces_test.ts supabase/functions/extract-talon-ai/handler_test.ts
       # 27.11.2026 (după review #1204): citirea AI a PDF-ului unei clarificări — poarta pe rol înaintea oricărei citiri service_role; scrie mutanți
