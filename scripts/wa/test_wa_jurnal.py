@@ -123,7 +123,8 @@ class Timp(unittest.TestCase):
 class Dsn(unittest.TestCase):
     def test_forme_acceptate(self):
         for d in (DSN, "postgres://wa_colector@db.exemplu.ro/postgres", "postgresql://wa_colector@127.0.0.1:6543/postgres?sslmode=require&connect_timeout=10",
-                  "postgresql://wa_colector@host/postgres?application_name=wa_colector"):
+                  "postgresql://wa_colector@host/postgres?application_name=wa_colector",
+                  "postgresql://wa_colector.abcdefghijklmnopqrst@aws-1-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require"):
             self.assertEqual(J.valideaza_dsn(d), d)
 
     def test_forme_refuzate_fara_ecou(self):
@@ -134,7 +135,13 @@ class Dsn(unittest.TestCase):
                 "postgresql://wa_colector@host/postgres?host=SECRET", "postgresql://wa_colector@host/postgres?options=-csearch_path%3DSECRET",
                 "postgresql://wa_colector@h1,h2/postgres", "postgresql://host/postgres", "postgresql://wa_colector@host", "mysql://wa_colector@host/postgres",
                 "postgresql://wa_colector@host/postgres#SECRET", "postgresql://wa_colector@host/postgres?sslmode=require&sslmode=disable",
-                "postgresql://WA colector@host/postgres", "postgresql://wa_colector@host/postgres?sslmode=SECRET%20x"]
+                "postgresql://WA colector@host/postgres", "postgresql://wa_colector@host/postgres?sslmode=SECRET%20x",
+                # forma pooler-ului: doar wa_colector.<20 litere mici>
+                "postgresql://postgres.abcdefghijklmnopqrst@host/postgres", "postgresql://wa_colector.abcdefghijklmnopqrs@host/postgres",
+                "postgresql://wa_colector.abcdefghijklmnopqrstu@host/postgres", "postgresql://wa_colector.ABCDEFGHIJKLMNOPQRST@host/postgres",
+                "postgresql://wa_colector.abcdefghij0123456789@host/postgres", "postgresql://wa_colector..abcdefghijklmnopqrst@host/postgres",
+                "postgresql://wa_colector.abcdefghijklmnopqrst.x@host/postgres", "postgresql://x.wa_colector@host/postgres",
+                "postgresql://wa_colectorXabcdefghijklmnopqrst@host/postgres"]
         for d in rele:
             with self.assertRaises(J.EroareBaza, msg=repr(d)) as cm: J.valideaza_dsn(d)
             self.assertNotIn("SECRET", str(cm.exception))

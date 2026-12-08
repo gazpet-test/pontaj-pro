@@ -212,7 +212,9 @@ def valideaza_dsn(dsn):
     utilizator, aron, gazda = u.netloc.rpartition("@")
     if not aron: raise EroareBaza("WA_DB_DSN: rolul lipseste (postgresql://wa_colector@host...)")
     if ":" in utilizator or "%" in utilizator: raise EroareBaza("WA_DB_DSN contine parola (sau rol codat): scoate-o (pgpass / PGPASSFILE)")
-    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", utilizator): raise EroareBaza("WA_DB_DSN: rol invalid")
+    # rolul simplu, SAU forma pooler-ului Supabase (Supavisor) „wa_colector.<ref proiect>” (ref = 20 de litere mici) — DOAR pentru wa_colector
+    if not (re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", utilizator) or re.fullmatch(r"wa_colector\.[a-z]{20}", utilizator)):
+        raise EroareBaza("WA_DB_DSN: rol invalid")
     if not re.fullmatch(r"[A-Za-z0-9.\-]{1,253}(:[0-9]{1,5})?", gazda): raise EroareBaza("WA_DB_DSN: un singur host (nume / IPv4), port optional")
     if not re.fullmatch(r"/[A-Za-z0-9_]{1,63}", u.path or ""): raise EroareBaza("WA_DB_DSN: baza lipseste sau e invalida")
     if u.query:
