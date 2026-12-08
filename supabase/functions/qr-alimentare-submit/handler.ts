@@ -10,6 +10,10 @@
 //                (boolean), opțional; ambele = 400. „Rezervor șantier”: trimis RPC-ului (p_tronson_id / p_tronson_nu_stiu, intră în cheia cererii);
 //                Rompetrol / Alte stații: verificat pe fn_tronsoane_santier ÎNAINTE de bon / poze, apoi scris la INSERT (garda BD = plasa finală).
 //                Refuzul = 409 cod TRONSON_INVALID (nimic scris). Fără tronson, cererile spre BD sunt identice cu v11.
+//                Varianta B (decizia owner-ului 08.12.2026): la „bon comun nou” (bon_mode = creeaza_bon) tronsonul NU se acceptă din QR — cererea cu
+//                tronson (tronson_id sau tronson_nu_stiu) se refuză ÎNAINTEA oricărei scrieri (nici bon, nici poze, nici alimentare): 400
+//                TRONSON_BON_COMUN_NOU; tronsonul se completează din Logistică. Bonul comun nou + alimentarea nu sunt atomice (RPC separat = datorie
+//                separată), deci tronsonul nu are voie să poată pica alimentarea DUPĂ ce bonul s-a scris. Fără tronson: calea veche, neschimbată.
 // 02.07.2026 v10: protecție ore↔km — kilometraj introdus greșit în câmpul ore (vehicule cu plăcuță)
 //                se mută automat în km; valori peste plafonul BD nu mai pică pe constraint.
 // 07.06.2026 v9: prag auto-inchidere bon comun 0.5L → 5L
@@ -59,7 +63,10 @@ export function citesteTronson(body: { tronson_id?: unknown; tronson_nu_stiu?: u
   return { id, nuStiu };
 }
 
-export const MESAJ_NECUNOSCUT_PAGINA_VECHE ="Nu știm dacă alimentarea s-a salvat. Întreabă biroul înainte să trimiți din nou (reîncarcă pagina pentru varianta nouă).";
+// Varianta B (08.12.2026): la bon comun nou tronsonul nu vine din QR
+export const MESAJ_TRONSON_BON_COMUN_NOU = "La bon comun nou, tronsonul se completează din Logistică. Trimite fără tronson (nimic nu s-a înregistrat).";
+
+export const MESAJ_NECUNOSCUT_PAGINA_VECHE = "Nu știm dacă alimentarea s-a salvat. Întreabă biroul înainte să trimiți din nou (reîncarcă pagina pentru varianta nouă).";
 
 // Răspunsurile RPC-ului fn_qr_alimentare_oscar care nu scriu nimic → mesaj pentru șofer + cod HTTP (4xx = sigur nescris)
 export function mesajRefuzOscar(r: { cod?: string; rezervor?: string; stoc?: number | string; numar?: number }): { status: number; mesaj: string } {
@@ -239,6 +246,12 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   }
   // doar câmpurile setate se trimit spre BD: fără tronson, cererea e identică cu cea de dinainte (merge și cu RPC-ul / tabelul fără coloane noi)
   const cuTronson = tronson.id != null || tronson.nuStiu;
+  // Varianta B (owner 08.12.2026): bon comun nou + tronson = refuz sigur ÎNAINTEA oricărei scrieri (PIN, bon, poze, alimentare); doar jurnalul
+  // de trimiteri, ca la celelalte refuzuri de formă. Aceeași condiție ca ramura care creează bonul (mode === "creeaza_bon").
+  if (mode === "creeaza_bon" && cuTronson) {
+    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson la bon comun nou (varianta B)" });
+    return json({ error: MESAJ_TRONSON_BON_COMUN_NOU, cod: "TRONSON_BON_COMUN_NOU" }, 400);
+  }
   // „Rezervor șantier” (v11): șantierul e obligatoriu; cheia cererii, dacă vine, trebuie să fie un UUID.
   // Tranziția (r2, Jakarinos r1): pagina VECHE (încă în cache pe telefoane cât se publică pagina nouă) nu trimite cheia → serverul pune una
   // nouă, o dată pe trimitere: alimentarea merge ca înainte (fără retrimitere sigură, exact ca până acum), deci deploy-ul nu întrerupe sursa.
@@ -496,10 +509,10 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     .from("logistica_alimentari").insert(insertData).select("id").single();
   // garda din BD (tronsonul șters / mutat între verificare și scriere): 23514 TRONSON_INVALID = refuz sigur, rândul nu s-a scris
   if (alimErr && alimErr.code === "23514" && /^TRONSON_INVALID/.test(String(alimErr.message ?? ""))) {
+    // r4 (Jakarinos r3): fără „salvare fără tronson” (rândul n-ar fi apărut în raport). Varianta B: cu tronson nu se ajunge aici pe „bon comun
+    // nou” (refuzat înaintea oricărei scrieri), deci un bon creat în această trimitere nu poate rămâne fără alimentare din cauza tronsonului.
+    // Nimic scris, refuz sigur. (Plasa: dacă totuși un bon nou există aici, mesajul îl spune, ca retrimiterea să nu creeze altul.)
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `tronson refuzat de BD${codBonNou ? ` (bon comun ${codBonNou} creat)` : ""}` });
-    // r4 (Jakarinos r3): fără „salvare fără tronson” (rândul n-ar fi apărut în raport). Bon comun creat în această trimitere = el EXISTĂ: mesajul
-    // o spune, cu codul, ca retrimiterea să se lege de el („Leagă de bon”), nu să creeze încă unul. Atomicitatea bon + alimentare (RPC nou cu
-    // cheie de intenție) = decizia owner-ului, PR separat. Fără bon nou: nimic scris, refuz sigur.
     if (codBonNou) {
       return json({ error: `Bonul comun ${codBonNou} a fost creat, dar alimentarea NU (tronsonul ales nu mai e în lista șantierului). Reîncarcă pagina, alege tronsonul și trimite cu «Leagă de bon» și codul ${codBonNou} — nu crea alt bon.`,
         cod: "TRONSON_INVALID", bon_comun_cod: codBonNou }, 409);
