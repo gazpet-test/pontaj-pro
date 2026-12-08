@@ -19,8 +19,8 @@ reia (`citeste` sare benzile gata). Cu E3 oprit, placa e a cozii.
 La pornire: modelele rămase după o cădere se opresc (cu memoria confirmată) înainte de orice. Erorile de infrastructură
 (WSL, vLLM, memorie neconfirmată) = pauză crescătoare cu plafon (Pauza din e3_gpu), fără reîncercări în buclă rapidă.
 Un plan stricat / o citire oprită (termen, bandă întreruptă) = eroare pe acea cerere; restul cozii continuă.
-Nicio comandă de aici nu e derivată din conținutul OCR; căile vin doar de la sesiuni și se validează (sub paw-data,
-fără UNC / ADS / reparse points), la adăugare și din nou înainte de fiecare citire. La fel și DESTINAȚIILE scrierilor
+Nicio comandă de aici nu e derivată din conținutul OCR; căile vin doar de la sesiuni și se validează (sub paw-data sau
+strict sub proiecte_citire/<COD>/ocr/ — doar planurile, nu rădăcina cozii —, fără UNC / ADS / reparse points), la adăugare și din nou înainte de fiecare citire. La fel și DESTINAȚIILE scrierilor
 (r1 P1): tot arborele planului (benzi, rezultate, comparații), folderul cozii și fișierele de lângă gpu.lock — fără
 reparse points, fără legături fizice (st_nlink > 1), doar foldere și fișiere obișnuite."""
 import argparse
@@ -39,6 +39,13 @@ from .e3_gpu import GpuLock, Coordinator, Pauza, mutex, cod_exceptie
 from .gpu_cedare import cerere_activa
 
 RADACINI = (pathlib.Path('C:/Users/Public/paw-data'),)
+# A doua listă albă, DOAR pentru planuri (rădăcina cozii rămâne sub RADACINI): citirea proiectelor (gazpet-proiecte §16.3)
+# ține textele cu date personale în afara paw-data, în proiecte_citire\<COD>\. Planul se acceptă numai strict sub
+# <rădăcină>\<COD>\ocr\ (COD = majuscule, cifre, „_”, fără „_” la început), ca rezultatele să nu ajungă în text\, propuneri\
+# sau în folderele R2 (_coordonare, _confirmari). Decizia Răzvan 08.12.2026 (ISALNITA_LOT1, varianta C).
+RADACINI_PROIECTE = (pathlib.Path('C:/Users/Gazpet-Ai/proiecte_citire'),)
+COD_PROIECT_RE = re.compile(r'^[A-Z0-9][A-Z0-9_]{1,39}$')
+SUBFOLDER_OCR = 'ocr'
 ROOT = pathlib.Path('C:/Users/Public/paw-data/ocr_coada')
 DETINATOR = 'ocr_coada'
 VERSIUNE = 'coada-v2'
@@ -59,6 +66,10 @@ VRAM_MARJA_MB = 1024         # ca E3: memoria peste bază + 1 GB fără procese 
 STARE_MAX_S = 60             # stare.json se reîmprospătează cel puțin o dată pe minut cât procesul trăiește
 # Sursa PDF pentru textul convocator: doar de pe aceste rădăcini (citire), cu sha256 = cel din plan.
 SURSE_TEXT = ('C:/Users/Public/paw-data/', 'Z:/', 'G:/', '//gazpet-tnas/')
+# Planurile din proiecte_citire NU folosesc SURSE_TEXT: PDF-ul se copiază întâi în <COD>\ocr\…\pdf\ (Jakarinos #1321 r2 P1).
+# PDF-ul textului convocator se citește O DATĂ în memorie (sha + fitz pe aceiași bytes): cel mult atât (Jakarinos #1321 r3).
+# Peste limită textul se sare cu motiv explicit; PDF-ul se taie pe bucăți (_OCR_..._parteN.pdf) și fiecare bucată are planul ei.
+MAX_PDF_TEXT_OCTETI = 200 * 1024 * 1024
 
 
 def acum_iso():
@@ -79,6 +90,219 @@ def sub_radacini(full, radacini=None):
                for r in (RADACINI if radacini is None else radacini))
 
 
+def _nume_efectiv(parinte, nume):
+    """Numele de pe disc al intrării `nume` din `parinte` (pe Windows numele nu țin cont de majuscule: `ISALNITA_LOT1`
+    deschide folderul `isalnita_lot1`). None = nu există. Nu urmează nimic (scandir)."""
+    try:
+        with os.scandir(parinte) as it:
+            for e in it:
+                if os.path.normcase(e.name) == os.path.normcase(nume):
+                    return e.name
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return None
+
+
+def sub_proiecte(full, proiecte=None):
+    """Strict sub <rădăcină>\\<COD>\\ocr\\ (folderul ocr însuși nu) pentru o rădăcină din RADACINI_PROIECTE.
+    `full` e deja absolut și normalizat ('..' rezolvat). COD se verifică pe numele EFECTIV al folderului de pe disc
+    (Jakarinos #1321 r1 P1), nu pe cel scris de apelant. proiecte=None = RADACINI_PROIECTE (citit la apel)."""
+    nf = os.path.normcase(full)
+    for r in (RADACINI_PROIECTE if proiecte is None else proiecte):
+        baza = os.path.abspath(str(r)).rstrip('\\/') + os.sep
+        if not nf.startswith(os.path.normcase(baza)):
+            continue
+        parti = full[len(baza):].split(os.sep)
+        if not (len(parti) >= 3 and os.path.normcase(parti[1]) == os.path.normcase(SUBFOLDER_OCR) and all(parti[2:])):
+            continue
+        cod = _nume_efectiv(baza, parti[0])
+        if cod is not None and COD_PROIECT_RE.match(cod) and COD_PROIECT_RE.match(parti[0]):
+            return True
+    return False
+
+
+# --- drepturile pe proiecte_citire (Jakarinos #1321 r1 P1 TOCTOU, varianta T-A aleasă de Răzvan 08.12.2026) ------------
+# Limita de încredere: pe lanțul <rădăcină>\<COD>\ocr\…\plan și pe tot arborele planului, doar SYSTEM, Administrators și
+# identitatea procesului cozii pot scrie / șterge / schimba drepturi sau proprietar. Atunci cine poate înlocui un folder
+# între verificare și folosire are deja toate drepturile procesului: cursa nu aduce o escaladare. LIMITĂ ONESTĂ: nu
+# oprește o cursă a ACELEIAȘI identități (alt proces Gazpet-Ai); doar exclude escaladarea de la un principal mai slab.
+SID_SYSTEM, SID_ADMINISTRATORI = 'S-1-5-18', 'S-1-5-32-544'
+# OWNER RIGHTS = drepturile proprietarului obiectului; proprietarul se verifică separat (trebuie să fie permis), deci e
+# echivalent cu un principal permis. CREATOR OWNER (S-1-3-0) NU e acceptat (conservator).
+SID_OWNER_RIGHTS = 'S-1-3-4'
+# FILE_WRITE_DATA / ADD_FILE, FILE_APPEND_DATA / ADD_SUBDIRECTORY, FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES,
+# DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE
+MASCA_SCRIERE = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+# strămoșii rădăcinii, până la rădăcina discului (Jakarinos #1321 r2 P1): ce permite redenumirea / ștergerea strămoșului sau
+# a unui copil al lui de pe lanț (DELETE, FILE_DELETE_CHILD), ori schimbarea drepturilor / proprietarului; adăugarea de frați
+# e inofensivă. Pe strămoși contează doar ACE-urile care li se aplică lor (nu cele doar de moștenire).
+MASCA_STRAMOS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+# TrustedInstaller (proprietarul lui C:\ pe Windows) e mai privilegiat decât procesul cozii: permis DOAR pe strămoși.
+SID_TRUSTEDINSTALLER = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+ACE_PERMIS, ACE_PERMIS_CALLBACK = 0x0, 0x9
+ACE_INTERZIS, ACE_INTERZIS_CALLBACK = 0x1, 0xA
+ACE_DOAR_MOSTENIRE = 0x08   # INHERIT_ONLY_ACE: nu se aplică obiectului, ci copiilor creați ulterior
+
+
+def _win_securitate(cale):
+    """(sid_proprietar, [(tip, flaguri, masca, sid)] sau None pentru DACL nul). ValueError la orice eșec."""
+    import ctypes
+    from ctypes import wintypes as W
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+
+    class ACL(ctypes.Structure):
+        _fields_ = [('AclRevision', ctypes.c_ubyte), ('Sbz1', ctypes.c_ubyte), ('AclSize', W.WORD),
+                    ('AceCount', W.WORD), ('Sbz2', W.WORD)]
+
+    class ACE(ctypes.Structure):  # ACE_HEADER + Mask (ACCESS_ALLOWED / DENIED și variantele callback)
+        _fields_ = [('AceType', ctypes.c_ubyte), ('AceFlags', ctypes.c_ubyte), ('AceSize', W.WORD), ('Mask', W.DWORD)]
+
+    adv.GetNamedSecurityInfoW.argtypes = [W.LPCWSTR, ctypes.c_int, W.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                                          ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                          ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    adv.GetNamedSecurityInfoW.restype = W.DWORD
+    adv.GetAce.argtypes = [ctypes.c_void_p, W.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+
+    def sid_text(psid):
+        s = W.LPWSTR()
+        if not adv.ConvertSidToStringSidW(psid, ctypes.byref(s)):
+            raise ValueError('SID ilizibil pe %s' % cale)
+        try:
+            return s.value
+        finally:
+            k32.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+
+    nume = cale if len(cale) < 240 or cale.startswith('\\\\?\\') else '\\\\?\\' + cale
+    owner, dacl, sd = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    # SE_FILE_OBJECT = 1; OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION = 0x1 | 0x4
+    err = adv.GetNamedSecurityInfoW(nume, 1, 0x1 | 0x4, ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                    ctypes.byref(sd))
+    if err:
+        raise ValueError('drepturi ilizibile (%d) pe %s' % (err, cale))
+    try:
+        prop = sid_text(owner)
+        if not dacl.value:
+            return prop, None
+        acl = ACL.from_address(dacl.value)
+        aces = []
+        for i in range(acl.AceCount):
+            pace = ctypes.c_void_p()
+            if not adv.GetAce(dacl, i, ctypes.byref(pace)):
+                raise ValueError('ACE ilizibil pe %s' % cale)
+            a = ACE.from_address(pace.value)
+            sid = sid_text(pace.value + ctypes.sizeof(ACE)) if a.AceType in (ACE_PERMIS, ACE_PERMIS_CALLBACK) else None
+            aces.append((a.AceType, a.AceFlags, a.Mask, sid))
+        return prop, aces
+    finally:
+        k32.LocalFree(sd)
+
+
+def sid_proces():
+    """SID-ul utilizatorului procesului curent (identitatea cozii)."""
+    import ctypes
+    from ctypes import wintypes as W
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.GetCurrentProcess.restype = W.HANDLE
+    adv.OpenProcessToken.argtypes = [W.HANDLE, W.DWORD, ctypes.POINTER(W.HANDLE)]
+    adv.GetTokenInformation.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD)]
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [W.HANDLE]
+    tok = W.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x8, ctypes.byref(tok)):  # TOKEN_QUERY
+        raise ValueError('tokenul procesului ilizibil')
+    try:
+        n = W.DWORD()
+        adv.GetTokenInformation(tok, 1, None, 0, ctypes.byref(n))  # TokenUser
+        buf = ctypes.create_string_buffer(n.value)
+        if not adv.GetTokenInformation(tok, 1, buf, n, ctypes.byref(n)):
+            raise ValueError('utilizatorul procesului ilizibil')
+        psid = ctypes.c_void_p.from_buffer(buf).value  # TOKEN_USER.User.Sid
+        s = W.LPWSTR()
+        if not adv.ConvertSidToStringSidW(psid, ctypes.byref(s)):
+            raise ValueError('SID-ul procesului ilizibil')
+        try:
+            return s.value
+        finally:
+            k32.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+    finally:
+        k32.CloseHandle(tok)
+
+
+def _verifica_securitate(cale, masca, permisi, *, cu_mostenire):
+    prop, aces = _win_securitate(cale)
+    if prop not in permisi:
+        raise ValueError('proprietar nepermis (%s) pe %s' % (prop, cale))
+    if aces is None:
+        raise ValueError('DACL nul (acces total pentru oricine) pe %s' % cale)
+    for tip, flaguri, m, sid in aces:
+        if tip in (ACE_INTERZIS, ACE_INTERZIS_CALLBACK):
+            continue  # o interdicție doar restrânge
+        if tip not in (ACE_PERMIS, ACE_PERMIS_CALLBACK):
+            raise ValueError('tip de ACE neasteptat (0x%x) pe %s' % (tip, cale))
+        if (flaguri & ACE_DOAR_MOSTENIRE) and not cu_mostenire:
+            continue
+        if (m & masca) and sid not in permisi and sid != SID_OWNER_RIGHTS:
+            raise ValueError('drept de scriere pentru alt principal (%s, masca 0x%x) pe %s' % (sid, m, cale))
+
+
+def _drepturi_lant(cale, proiecte=None):
+    """Strămoșii rădăcinii (până la rădăcina discului, MASCA_STRAMOS) + lanțul rădăcină -> `cale` (MASCA_SCRIERE, cu ACE-urile
+    de moștenire). -> (cale absolută, principalii permiși). Refuz = ValueError. Doar pe Windows."""
+    full = os.path.abspath(str(cale))
+    radacina = None
+    for r in (RADACINI_PROIECTE if proiecte is None else proiecte):
+        baza = os.path.abspath(str(r)).rstrip('\\/')
+        if os.path.normcase(full).startswith(os.path.normcase(baza) + os.sep):
+            radacina = baza
+            break
+    if radacina is None:
+        raise ValueError('cale in afara radacinilor proiectelor: %s' % full)
+    if os.name != 'nt':
+        raise ValueError('verificarea drepturilor pe proiecte_citire e doar pe Windows')
+    permisi = {SID_SYSTEM, SID_ADMINISTRATORI, sid_proces()}
+    stramos = os.path.dirname(radacina)
+    while True:  # toți strămoșii, până la rădăcina discului (ancora: C:\, proprietar TrustedInstaller)
+        _verifica_securitate(stramos, MASCA_STRAMOS, permisi | {SID_TRUSTEDINSTALLER}, cu_mostenire=False)
+        sus = os.path.dirname(stramos)
+        if sus == stramos:
+            break
+        stramos = sus
+    lant, cur = [], full
+    while True:
+        lant.append(cur)
+        if os.path.normcase(cur) == os.path.normcase(radacina):
+            break
+        cur = os.path.dirname(cur)
+    for c in reversed(lant):
+        _verifica_securitate(c, MASCA_SCRIERE, permisi, cu_mostenire=True)
+    return full, permisi
+
+
+def verifica_drepturi_proiect(plan_dir, proiecte=None):
+    """Pentru un plan din RADACINI_PROIECTE: drepturile pe strămoșii rădăcinii (până la rădăcina discului), pe lanțul
+    rădăcină -> plan și pe tot arborele planului (inclusiv ACE-urile moștenite de fișierele create ulterior). Refuz =
+    ValueError. Planurile din paw-data nu trec pe aici. Pe alt sistem decât Windows: refuz (coada rulează pe server)."""
+    full, permisi = _drepturi_lant(plan_dir, proiecte)
+    stiva = [full]
+    while stiva:  # arborele planului; reparse points nu se urmează (verifica_arbore le refuză oricum)
+        with os.scandir(stiva.pop()) as it:
+            for e in it:
+                _verifica_securitate(e.path, MASCA_SCRIERE, permisi, cu_mostenire=True)
+                if e.is_dir(follow_symlinks=False) and not e.is_symlink() and not _reparse(e.stat(follow_symlinks=False)):
+                    stiva.append(e.path)
+
+
+def verifica_perimetru(d):
+    """Pentru planurile din proiecte_citire: drepturile (T-A). Pentru paw-data: nimic în plus (neschimbat)."""
+    if sub_proiecte(os.path.abspath(str(d))):
+        verifica_drepturi_proiect(d)
+
+
 def cale_sigura(p, radacini=None):
     """Calea unui plan de la o sesiune -> pathlib.Path absolută, sub una din rădăcini. Refuz (ValueError): gol, caractere
     de control / ghilimele, UNC (\\\\server, //server, \\\\?\\), ADS (al doilea ':'), relativă, în afara rădăcinilor
@@ -95,7 +319,7 @@ def cale_sigura(p, radacini=None):
     if not os.path.isabs(p) or (os.name == 'nt' and not re.match(r'^[A-Za-z]:[\\/]', p)):
         raise ValueError('cale relativa refuzata: %s' % p)
     full = os.path.abspath(p)
-    if not sub_radacini(full, radacini):
+    if not (sub_radacini(full, radacini) or sub_proiecte(full)):
         raise ValueError('in afara radacinilor permise: %s' % full)
     stramosi_fara_reparse(full)
     if not os.path.isdir(full):
@@ -231,6 +455,9 @@ def valideaza_plan(p, radacini=None):
     + destinațiile scrierilor (verifica_destinatii_plan)."""
     from .plan import load_plan
     d = cale_sigura(p, radacini)
+    # arborele (reparse / legături fizice) ÎNAINTE de orice citire de conținut: load_plan citește imaginile (Jakarinos #1321 r1 P2)
+    verifica_arbore(d)
+    verifica_perimetru(d)  # proiecte_citire: drepturile pe lanț și arbore (T-A)
     try:
         doc = load_plan(d)
     except (ValueError, KeyError, TypeError, OSError) as e:
@@ -508,31 +735,74 @@ def jurnal(root, ev, **campuri):
 
 
 # --- textul convocator -------------------------------------------------------------------------------------------------
+def _pdf_proiect_permis(cand):
+    """PDF-ul sursă al unui plan din proiecte_citire: DOAR copia de sub <COD>\\ocr\\ (Jakarinos #1321 r2 P1: fără excepția
+    Z:, a cărei literă nu dovedește originalul de pe NAS). Strămoșii fără reparse point, fișier obișnuit, fără legături fizice
+    și drepturile T-A pe strămoși + lanțul până la PDF. Fals = nu se deschide (textul se sare, nu e eroare)."""
+    full = os.path.abspath(str(cand))
+    if not sub_proiecte(full):
+        return False
+    try:
+        stramosi_fara_reparse(full)
+        st = os.lstat(full)
+        if not (stat.S_ISREG(st.st_mode) and not _reparse(st) and st.st_nlink == 1):
+            return False
+        _drepturi_lant(full)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def _citeste_pdf_limitat(cand):
+    """Bytes-ii PDF-ului, sau None dacă depășește MAX_PDF_TEXT_OCTETI. Mărimea se verifică înainte de deschidere, apoi se
+    citesc cel mult limita + 1 octeți: un fișier care crește între verificare și citire e prins, fără alocare nelimitată."""
+    limita = MAX_PDF_TEXT_OCTETI
+    if os.stat(cand).st_size > limita:
+        return None
+    with open(cand, 'rb') as f:
+        b = f.read(limita + 1)
+    return None if len(b) > limita else b
+
+
 def text_plan(plan_dir, doc):
     """Textul pe document (asamblare.asambleaza_document) în <plan>/text_conv.txt. Paginile native se citesc din PDF-ul sursă
     DOAR dacă e pe o rădăcină de citire și are sha256 = input_sha256 din plan; altfel textul se sare (nu e eroare)."""
     from .asamblare import asambleaza_document
     plan_dir = pathlib.Path(plan_dir)
+    # Plan din proiecte_citire (Jakarinos #1321 r1 P1 + r2 P1): PDF-ul se citește DOAR din copia de sub <COD>\ocr\
+    # (_pdf_proiect_permis); sursa din plan.json (NAS, paw-data, G:, UNC) NU se deschide. Planurile din paw-data: aceleași surse.
+    proiect = sub_proiecte(os.path.abspath(str(plan_dir)))
     candidati = [plan_dir.parent / 'pdf' / (plan_dir.name + '.pdf')]
     src = doc.get('source')
-    if isinstance(src, str):
+    if isinstance(src, str) and not proiect:
         norm = src.replace('\\', '/')
         if (norm.lower().endswith('.pdf') and ':' not in norm[2:] and '/../' not in norm + '/'
                 and norm.lower().startswith(tuple(s.lower() for s in SURSE_TEXT))):
             candidati.append(pathlib.Path(src))
-    sursa = None
+    date, prea_mare = None, False
     for cand in candidati:
         try:
-            if cand.is_file() and sha_fisier(cand) == doc.get('input_sha256'):
-                sursa = cand
-                break
+            if proiect and not _pdf_proiect_permis(cand):
+                continue
+            if cand.is_file():
+                # o singură citire, limitată: sha-ul și fitz folosesc ACEIAȘI bytes (r2 P1), memoria e plafonată (r3)
+                b = _citeste_pdf_limitat(cand)
+                if b is None:
+                    prea_mare = True
+                    continue
+                if hashlib.sha256(b).hexdigest() == doc.get('input_sha256'):
+                    date = b
+                    break
         except OSError:
             continue
-    if sursa is None:
+    if date is None:
+        if prea_mare:
+            return {'sarit': 'PDF prea mare (peste %d MB): se taie pe bucati (_OCR_..._parteN.pdf), fiecare cu planul ei'
+                    % (MAX_PDF_TEXT_OCTETI // (1024 * 1024))}
         return {'sarit': 'sursa PDF negasita sau schimbata fata de plan'}
     import fitz
     pagini = sorted({int(p['page']) for p in doc.get('pages', [])})
-    with fitz.open(sursa) as pdf:
+    with fitz.open(stream=date, filetype='pdf') as pdf:
         native = {n: pdf[n - 1].get_text() for n in pagini if 1 <= n <= pdf.page_count}
     text, st = asambleaza_document(plan_dir.parent, plan_dir.name, pagini_native=native)
     (plan_dir / 'text_conv.txt').write_text(text, encoding='utf-8', newline='\n')
@@ -753,6 +1023,8 @@ class Lucrator:
         (arborele planului fără reparse / legături fizice, r1 P1) -> (folder, plan)."""
         from .plan import load_plan
         d = cale_sigura(p['cale'], self.radacini)
+        verifica_arbore(d)  # înainte de sha_fisier / load_plan, care citesc conținut (Jakarinos #1321 r1 P2)
+        verifica_perimetru(d)  # proiecte_citire: drepturile, înaintea fiecărei faze (T-A)
         if sha_fisier(d / 'plan.json') != p.get('plan_sha256'):
             raise ValueError('plan.json s-a schimbat dupa adaugare')
         doc = load_plan(d)
@@ -924,7 +1196,7 @@ def main(argv=None):
     comun = argparse.ArgumentParser(add_help=False)
     comun.add_argument('--root', type=pathlib.Path, default=ROOT, help='folderul cozii (implicit %s)' % ROOT)
     sub = p.add_subparsers(dest='cmd', required=True)
-    a = sub.add_parser('adauga', parents=[comun], help='cere citirea unor planuri (plan_dir cu plan.json, sub paw-data)')
+    a = sub.add_parser('adauga', parents=[comun], help='cere citirea unor planuri (plan_dir cu plan.json, sub paw-data sau sub proiecte_citire\\<COD>\\ocr)')
     a.add_argument('planuri', nargs='+'); a.add_argument('--cine', required=True)
     s = sub.add_parser('stare', parents=[comun], help='cererile si procesul'); s.add_argument('--cine')
     n = sub.add_parser('anuleaza', parents=[comun], help='anuleaza o cerere in asteptare'); n.add_argument('id')
