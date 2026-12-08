@@ -336,7 +336,8 @@ mutant() {   # <nr> <nume> <scenarii> <din> <in>
       case "$ABATERI" in *"→ NU_ASTEAPTA"*) [ "$B_SCRIS" = da ] && rez=PRINS || rez=NEPRINS;; *) rez=NEPRINS;; esac
     fi
     if [ "${ASTEPT_INVALIDA:-0}" = 1 ]; then
-      [ "$rez" = INVALIDA ] && ok 0 "M$nr ($nume): proba negativa clasificata INVALIDA in $s (B: $B_STARE)" || ok 1 "M$nr ($nume): proba negativa NU a fost invalidata ($rez)"
+      if [ "$rez" = INVALIDA ] && [ "$B_STARE" = 42883 ]; then ok 0 "M$nr ($nume): proba negativa clasificata INVALIDA in $s (B: 42883)"
+      else ok 1 "M$nr ($nume): proba negativa NU a fost invalidata corect (rezultat $rez, B: $B_STARE; asteptat INVALIDA cu 42883)"; fi
     else
       case "$rez" in
         PRINS) ok 0 "M$nr ($nume) PRINS de $s: B nu a asteptat si a scris ($nesec abateri)";;
@@ -357,10 +358,11 @@ mutant 2 "fara FOR KEY SHARE pe tronsoanele proiectului" "T1 T4 T5 T7" \
 mutant 3 "lock doar pe tronsonul ales (r1)" "T7" \
   '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE) b;' '    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect AND (t.id <> p_tronson_id OR EXISTS (SELECT 1 FROM public.executie_tronsoane x WHERE x.id = p_tronson_id FOR KEY SHARE)) ORDER BY t.id) b;'
 
-# proba NEGATIVĂ (r5): o eroare auxiliară injectată (funcție inexistentă în regulă: B pică cu 42883, nu așteaptă) TREBUIE clasificată INVALIDĂ
+# proba NEGATIVĂ (r5; r6 Jakarinos r5 P2: apelul inexistent IMEDIAT după lock-ul pe șantier — punct executat sigur de T8, înaintea oricărui
+# „return false”): B așteaptă, apoi pică cu 42883 → TREBUIE clasificată INVALIDĂ, cu B_STARE = 42883 verificat explicit
 ASTEPT_INVALIDA=1
 mutant 9 "PROBA NEGATIVA: eroare auxiliara injectata" "T8" \
-  '  RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);' '  RETURN EXISTS (SELECT 1 FROM public.fn_nu_exista_t(p_site_id) q WHERE q.tronson_id = p_tronson_id);'
+  '  IF v_proiect IS NULL THEN RETURN false; END IF;' $'  PERFORM public.fn_nu_exista_t(1);\n  IF v_proiect IS NULL THEN RETURN false; END IF;'
 ASTEPT_INVALIDA=0
 
 [ "$esec" = 0 ] && echo "TOTUL OK" || echo "ESEC: $esec"

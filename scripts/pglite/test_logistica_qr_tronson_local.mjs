@@ -167,6 +167,8 @@ async function verifica(db, { doar } = {}) {
   const ab = []
   const vrea = g => !doar || doar.includes(g)
   const cere = (c, m) => { if (!c) ab.push(m) }
+  // r6 (Jakarinos r5 P2): o citire picată NU devine listă goală: eroarea rămâne în abateri, marcată AUXILIAR (proba devine invalidă)
+  const rd = (r, ce) => { if (!r || r.err || !Array.isArray(r.rows)) { ab.push(`AUXILIAR ${ce} → ${r?.err ?? 'fara rezultat'} ${r?.msg ?? ''}`); return [] } return r.rows }
   if (vrea('drepturi')) {
     for (const rol of ['anon', 'authenticated']) {
       const a = await RPC(db, { cerere: randomUUID() }, { rol, sub: U.LOG })
@@ -193,15 +195,15 @@ async function verifica(db, { doar } = {}) {
     cere(!g.err, `drepturi: authenticated cheamă fn_tronsoane_santier → ${g.err || 'ok'}`)
   }
   if (vrea('definitie')) {
-    const r = (await caRol(db, 'authenticated', 'SELECT site_id, tronson_id FROM public.fn_tronsoane_santier(NULL)', [], { sub: U.LOG })).rows || []
+    const r = rd(await caRol(db, 'authenticated', 'SELECT site_id, tronson_id FROM public.fn_tronsoane_santier(NULL)', [], { sub: U.LOG }), 'definitie: lista')
     // așteptatul scris de mână: șantierul 4 (P11, 3 tronsoane, ordinea 1-2-3), 7 și 8 (P13, 2 tronsoane, ordine 0 → după cod A, B); 6 (P12, un tronson) și 9 (fără proiect) NU
     cere(JSON.stringify(r.map(x => [x.site_id, Number(x.tronson_id)])) === JSON.stringify([[4, 1001], [4, 1002], [4, 1003], [7, 1005], [7, 1006], [8, 1005], [8, 1006]]),
       `definitie: tronsoanele șantierelor ${JSON.stringify(r)}`)
-    const r4 = (await caRol(db, 'service_role', 'SELECT tronson_id, cod, denumire FROM public.fn_tronsoane_santier(4)')).rows || []
+    const r4 = rd(await caRol(db, 'service_role', 'SELECT tronson_id, cod, denumire FROM public.fn_tronsoane_santier(4)'), 'definitie: santierul 4')
     cere(r4.length === 3 && r4[1].cod === 'T2' && r4[1].denumire === null, `definitie: șantierul 4 ca service_role ${JSON.stringify(r4)}`)
-    const r6 = (await caRol(db, 'service_role', 'SELECT * FROM public.fn_tronsoane_santier(6)')).rows || []
+    const r6 = rd(await caRol(db, 'service_role', 'SELECT * FROM public.fn_tronsoane_santier(6)'), 'definitie: santierul 6')
     cere(r6.length === 0, `definitie: șantierul 6 (proiect cu UN tronson) → nimic: ${JSON.stringify(r6)}`)
-    const rr = (await caRol(db, 'authenticated', 'SELECT DISTINCT site_id FROM public.fn_tronsoane_santier(NULL) ORDER BY 1', [], { sub: U.RESTRANS })).rows || []
+    const rr = rd(await caRol(db, 'authenticated', 'SELECT DISTINCT site_id FROM public.fn_tronsoane_santier(NULL) ORDER BY 1', [], { sub: U.RESTRANS }), 'definitie: contul restrans')
     cere(JSON.stringify(rr.map(x => x.site_id)) === '[7,8]', `definitie: contul restrâns la P13 vede doar șantierele 7, 8: ${JSON.stringify(rr)}`)
   }
   if (vrea('ultim')) {
@@ -209,13 +211,13 @@ async function verifica(db, { doar } = {}) {
     const ids = []
     for (const [activ, tronson, nuStiu, data] of [[101, 1001, false, '2026-11-01'], [101, 1003, false, '2026-11-10'], [101, null, true, '2026-11-12'], [102, 1002, false, '2026-11-05']]) {
       const r = await insDirect(db, 'service_role', { activ, tronson, nuStiu, data })
-      ids.push(r.rows?.[0]?.id)
+      ids.push(rd(r, 'ultim: pregatirea (INSERT)')[0]?.id)
     }
-    const u = (await caRol(db, 'service_role', 'SELECT site_id, tronson_id, ultim FROM public.fn_qr_tronsoane(101) WHERE ultim')).rows || []
+    const u = rd(await caRol(db, 'service_role', 'SELECT site_id, tronson_id, ultim FROM public.fn_qr_tronsoane(101) WHERE ultim'), 'ultim: utilajul 101')
     cere(JSON.stringify(u.map(x => [x.site_id, Number(x.tronson_id)])) === '[[4,1003]]', `ultim: utilajul 101 → T3 pe șantierul 4: ${JSON.stringify(u)}`)
-    const u2 = (await caRol(db, 'service_role', 'SELECT site_id, tronson_id FROM public.fn_qr_tronsoane(102) WHERE ultim')).rows || []
+    const u2 = rd(await caRol(db, 'service_role', 'SELECT site_id, tronson_id FROM public.fn_qr_tronsoane(102) WHERE ultim'), 'ultim: utilajul 102')
     cere(JSON.stringify(u2.map(x => [x.site_id, Number(x.tronson_id)])) === '[[4,1002]]', `ultim: utilajul 102 → T2: ${JSON.stringify(u2)}`)
-    const tot = (await caRol(db, 'service_role', 'SELECT count(*)::int AS n FROM public.fn_qr_tronsoane(101)')).rows?.[0]?.n
+    const tot = rd(await caRol(db, 'service_role', 'SELECT count(*)::int AS n FROM public.fn_qr_tronsoane(101)'), 'ultim: numarul din lista QR')[0]?.n
     cere(tot === 7, `ultim: lista QR = tronsoanele tuturor șantierelor (7): ${tot}`)
     await db.query('DELETE FROM public.logistica_alimentari WHERE id = ANY($1)', [ids.filter(Boolean)])
   }
@@ -312,7 +314,7 @@ async function verifica(db, { doar } = {}) {
       [101, 7, 1005, false, '2025-11-02', 8], [101, 6, null, false, '2025-11-03', 100], [101, 7, null, false, '2025-11-04', 1.25],
       [101, 9, null, false, '2025-11-05', 50], [101, 6, null, true, '2025-11-06', 2], [101, 4, 1001, false, '2025-12-01', 99], [101, 4, 1001, false, '2025-10-31', 77]]
     const ids = []
-    for (const [activ, santier, tronson, nuStiu, data, litri] of randuri) ids.push((await insDirect(db, 'service_role', { activ, santier, tronson, nuStiu, data, litri })).rows?.[0]?.id)
+    for (const [activ, santier, tronson, nuStiu, data, litri] of randuri) ids.push(rd(await insDirect(db, 'service_role', { activ, santier, tronson, nuStiu, data, litri }), 'raport: pregatirea (INSERT)')[0]?.id)
     const tron2 = new Set([4, 7, 8])   // șantierele cu >= 2 tronsoane (scris de mână din DATE)
     const astept = new Map()
     for (const [, santier, tronson, nuStiu, data, litri] of randuri) {
@@ -324,13 +326,13 @@ async function verifica(db, { doar } = {}) {
       astept.set(k, { litri: v.litri + litri, nr: v.nr + 1 })
     }
     for (const tz of ['Europe/Bucharest', 'Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
-      const r = (await caRol(db, 'authenticated', `SELECT luna::text AS l, site_id, tronson_id, stare, litri::text AS litri, nr_alimentari FROM public.v_logistica_litri_tronson_luna
-        WHERE luna = DATE '2025-11-01'`, [], { sub: U.LOG, tz })).rows || []
+      const r = rd(await caRol(db, 'authenticated', `SELECT luna::text AS l, site_id, tronson_id, stare, litri::text AS litri, nr_alimentari FROM public.v_logistica_litri_tronson_luna
+        WHERE luna = DATE '2025-11-01'`, [], { sub: U.LOG, tz }), `raport: noiembrie (${tz})`)
       const gasit = new Map(r.map(x => [`${x.site_id}|${x.tronson_id ?? '-'}|${x.stare}`, { litri: Number(x.litri), nr: x.nr_alimentari }]))
       const dif = [...new Set([...astept.keys(), ...gasit.keys()])].filter(k => JSON.stringify(astept.get(k)) !== JSON.stringify(gasit.get(k)))
       cere(dif.length === 0 && r.every(x => x.l === '2025-11-01'), `raport (${tz}): noiembrie 2025 = așteptatul din JS ${dif.map(k => `${k}: ${JSON.stringify(gasit.get(k))} ≠ ${JSON.stringify(astept.get(k))}`).join(' | ')}`)
     }
-    const dec = (await caRol(db, 'authenticated', `SELECT litri::text AS litri FROM public.v_logistica_litri_tronson_luna WHERE luna = DATE '2025-12-01' AND tronson_id = 1001`, [], { sub: U.LOG })).rows || []
+    const dec = rd(await caRol(db, 'authenticated', `SELECT litri::text AS litri FROM public.v_logistica_litri_tronson_luna WHERE luna = DATE '2025-12-01' AND tronson_id = 1001`, [], { sub: U.LOG }), 'raport: decembrie')
     cere(dec.length === 1 && Number(dec[0].litri) === 99, `raport: 1 decembrie în decembrie ${JSON.stringify(dec)}`)
     await db.query('DELETE FROM public.logistica_alimentari WHERE id = ANY($1)', [ids.filter(Boolean)])
   }
@@ -569,10 +571,18 @@ if (ruleaza('t8')) {
     'raportul pentru anon': /^drepturi: anon nu are niciun drept pe view/,
     // proba NEGATIVĂ: o eroare auxiliară injectată (funcție inexistentă în regulă) TREBUIE raportată INVALIDĂ, nu „prins”
     'PROBA NEGATIVĂ: eroare auxiliară injectată': null,
+    'PROBA NEGATIVĂ (r6): citirea definiției picată': null,
+    'PROBA NEGATIVĂ (r6): citirea listei QR picată': null,
+    'PROBA NEGATIVĂ (r6): citirea raportului picată': null,
   }
-  const AUXILIAR = /\b(42883|42P01|42703|XX000|57014|08\d{3}|58\w{3})\b|aplicarea|a aruncat/
+  const AUXILIAR = /^AUXILIAR |\b(42883|42P01|42703|XX000|57014|08\d{3}|58\w{3})\b|aplicarea|a aruncat/
   MUTANTI.push(['PROBA NEGATIVĂ: eroare auxiliară injectată', [['  RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);',
     '  RETURN EXISTS (SELECT 1 FROM public.fn_nu_exista_t(p_site_id) q WHERE q.tronson_id = p_tronson_id);']], ['garda']])
+  // r6 (Jakarinos r5 P2): o eroare de CITIRE la rulare (împărțire la zero în definiție, 22012) în grupurile care citesc liste — înainte devenea []
+  const CITIRE_PICATA = [['WHERE t2.proiect_id = s.proiect_id) >= 2\n', 'WHERE t2.proiect_id = s.proiect_id) >= 2 / (SELECT 0)\n']]
+  MUTANTI.push(['PROBA NEGATIVĂ (r6): citirea definiției picată', CITIRE_PICATA, ['definitie']])
+  MUTANTI.push(['PROBA NEGATIVĂ (r6): citirea listei QR picată', CITIRE_PICATA, ['ultim']])
+  MUTANTI.push(['PROBA NEGATIVĂ (r6): citirea raportului picată', CITIRE_PICATA, ['raport']])
   for (const [nume, lista, grupuri] of MUTANTI) {
     let text
     try { text = aplica(MIG, lista) } catch (e) { ok(false, `mutantul „${nume}”: ${e.message}`); continue }
