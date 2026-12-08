@@ -119,6 +119,171 @@ def sub_proiecte(full, proiecte=None):
     return False
 
 
+# --- drepturile pe proiecte_citire (Jakarinos #1321 r1 P1 TOCTOU, varianta T-A aleasă de Răzvan 08.12.2026) ------------
+# Limita de încredere: pe lanțul <rădăcină>\<COD>\ocr\…\plan și pe tot arborele planului, doar SYSTEM, Administrators și
+# identitatea procesului cozii pot scrie / șterge / schimba drepturi sau proprietar. Atunci cine poate înlocui un folder
+# între verificare și folosire are deja toate drepturile procesului: cursa nu aduce o escaladare. LIMITĂ ONESTĂ: nu
+# oprește o cursă a ACELEIAȘI identități (alt proces Gazpet-Ai); doar exclude escaladarea de la un principal mai slab.
+SID_SYSTEM, SID_ADMINISTRATORI = 'S-1-5-18', 'S-1-5-32-544'
+# OWNER RIGHTS = drepturile proprietarului obiectului; proprietarul se verifică separat (trebuie să fie permis), deci e
+# echivalent cu un principal permis. CREATOR OWNER (S-1-3-0) NU e acceptat (conservator).
+SID_OWNER_RIGHTS = 'S-1-3-4'
+# FILE_WRITE_DATA / ADD_FILE, FILE_APPEND_DATA / ADD_SUBDIRECTORY, FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES,
+# DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE
+MASCA_SCRIERE = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+# părintele rădăcinii: doar ce permite redenumirea / ștergerea rădăcinii sau schimbarea drepturilor (adăugarea de frați e inofensivă)
+MASCA_PARINTE = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+ACE_PERMIS, ACE_PERMIS_CALLBACK = 0x0, 0x9
+ACE_INTERZIS, ACE_INTERZIS_CALLBACK = 0x1, 0xA
+ACE_DOAR_MOSTENIRE = 0x08   # INHERIT_ONLY_ACE: nu se aplică obiectului, ci copiilor creați ulterior
+
+
+def _win_securitate(cale):
+    """(sid_proprietar, [(tip, flaguri, masca, sid)] sau None pentru DACL nul). ValueError la orice eșec."""
+    import ctypes
+    from ctypes import wintypes as W
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+
+    class ACL(ctypes.Structure):
+        _fields_ = [('AclRevision', ctypes.c_ubyte), ('Sbz1', ctypes.c_ubyte), ('AclSize', W.WORD),
+                    ('AceCount', W.WORD), ('Sbz2', W.WORD)]
+
+    class ACE(ctypes.Structure):  # ACE_HEADER + Mask (ACCESS_ALLOWED / DENIED și variantele callback)
+        _fields_ = [('AceType', ctypes.c_ubyte), ('AceFlags', ctypes.c_ubyte), ('AceSize', W.WORD), ('Mask', W.DWORD)]
+
+    adv.GetNamedSecurityInfoW.argtypes = [W.LPCWSTR, ctypes.c_int, W.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                                          ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                          ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    adv.GetNamedSecurityInfoW.restype = W.DWORD
+    adv.GetAce.argtypes = [ctypes.c_void_p, W.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+
+    def sid_text(psid):
+        s = W.LPWSTR()
+        if not adv.ConvertSidToStringSidW(psid, ctypes.byref(s)):
+            raise ValueError('SID ilizibil pe %s' % cale)
+        try:
+            return s.value
+        finally:
+            k32.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+
+    nume = cale if len(cale) < 240 or cale.startswith('\\\\?\\') else '\\\\?\\' + cale
+    owner, dacl, sd = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    # SE_FILE_OBJECT = 1; OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION = 0x1 | 0x4
+    err = adv.GetNamedSecurityInfoW(nume, 1, 0x1 | 0x4, ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                    ctypes.byref(sd))
+    if err:
+        raise ValueError('drepturi ilizibile (%d) pe %s' % (err, cale))
+    try:
+        prop = sid_text(owner)
+        if not dacl.value:
+            return prop, None
+        acl = ACL.from_address(dacl.value)
+        aces = []
+        for i in range(acl.AceCount):
+            pace = ctypes.c_void_p()
+            if not adv.GetAce(dacl, i, ctypes.byref(pace)):
+                raise ValueError('ACE ilizibil pe %s' % cale)
+            a = ACE.from_address(pace.value)
+            sid = sid_text(pace.value + ctypes.sizeof(ACE)) if a.AceType in (ACE_PERMIS, ACE_PERMIS_CALLBACK) else None
+            aces.append((a.AceType, a.AceFlags, a.Mask, sid))
+        return prop, aces
+    finally:
+        k32.LocalFree(sd)
+
+
+def sid_proces():
+    """SID-ul utilizatorului procesului curent (identitatea cozii)."""
+    import ctypes
+    from ctypes import wintypes as W
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.GetCurrentProcess.restype = W.HANDLE
+    adv.OpenProcessToken.argtypes = [W.HANDLE, W.DWORD, ctypes.POINTER(W.HANDLE)]
+    adv.GetTokenInformation.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD)]
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [W.HANDLE]
+    tok = W.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x8, ctypes.byref(tok)):  # TOKEN_QUERY
+        raise ValueError('tokenul procesului ilizibil')
+    try:
+        n = W.DWORD()
+        adv.GetTokenInformation(tok, 1, None, 0, ctypes.byref(n))  # TokenUser
+        buf = ctypes.create_string_buffer(n.value)
+        if not adv.GetTokenInformation(tok, 1, buf, n, ctypes.byref(n)):
+            raise ValueError('utilizatorul procesului ilizibil')
+        psid = ctypes.c_void_p.from_buffer(buf).value  # TOKEN_USER.User.Sid
+        s = W.LPWSTR()
+        if not adv.ConvertSidToStringSidW(psid, ctypes.byref(s)):
+            raise ValueError('SID-ul procesului ilizibil')
+        try:
+            return s.value
+        finally:
+            k32.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+    finally:
+        k32.CloseHandle(tok)
+
+
+def _verifica_securitate(cale, masca, permisi, *, cu_mostenire):
+    prop, aces = _win_securitate(cale)
+    if prop not in permisi:
+        raise ValueError('proprietar nepermis (%s) pe %s' % (prop, cale))
+    if aces is None:
+        raise ValueError('DACL nul (acces total pentru oricine) pe %s' % cale)
+    for tip, flaguri, m, sid in aces:
+        if tip in (ACE_INTERZIS, ACE_INTERZIS_CALLBACK):
+            continue  # o interdicție doar restrânge
+        if tip not in (ACE_PERMIS, ACE_PERMIS_CALLBACK):
+            raise ValueError('tip de ACE neasteptat (0x%x) pe %s' % (tip, cale))
+        if (flaguri & ACE_DOAR_MOSTENIRE) and not cu_mostenire:
+            continue
+        if (m & masca) and sid not in permisi and sid != SID_OWNER_RIGHTS:
+            raise ValueError('drept de scriere pentru alt principal (%s, masca 0x%x) pe %s' % (sid, m, cale))
+
+
+def verifica_drepturi_proiect(plan_dir, proiecte=None):
+    """Pentru un plan din RADACINI_PROIECTE: drepturile pe părintele rădăcinii (redenumire / ștergere a rădăcinii), pe lanțul
+    rădăcină -> plan și pe tot arborele planului (inclusiv ACE-urile moștenite de fișierele create ulterior). Refuz =
+    ValueError. Planurile din paw-data nu trec pe aici. Pe alt sistem decât Windows: refuz (coada rulează pe server)."""
+    full = os.path.abspath(str(plan_dir))
+    radacina = None
+    for r in (RADACINI_PROIECTE if proiecte is None else proiecte):
+        baza = os.path.abspath(str(r)).rstrip('\\/')
+        if os.path.normcase(full).startswith(os.path.normcase(baza) + os.sep):
+            radacina = baza
+            break
+    if radacina is None:
+        raise ValueError('plan in afara radacinilor proiectelor: %s' % full)
+    if os.name != 'nt':
+        raise ValueError('verificarea drepturilor pe proiecte_citire e doar pe Windows')
+    permisi = {SID_SYSTEM, SID_ADMINISTRATORI, sid_proces()}
+    _verifica_securitate(os.path.dirname(radacina), MASCA_PARINTE, permisi, cu_mostenire=False)
+    lant, cur = [], full
+    while True:
+        lant.append(cur)
+        if os.path.normcase(cur) == os.path.normcase(radacina):
+            break
+        cur = os.path.dirname(cur)
+    for c in reversed(lant):
+        _verifica_securitate(c, MASCA_SCRIERE, permisi, cu_mostenire=True)
+    stiva = [full]
+    while stiva:  # arborele planului; reparse points nu se urmează (verifica_arbore le refuză oricum)
+        with os.scandir(stiva.pop()) as it:
+            for e in it:
+                _verifica_securitate(e.path, MASCA_SCRIERE, permisi, cu_mostenire=True)
+                if e.is_dir(follow_symlinks=False) and not e.is_symlink() and not _reparse(e.stat(follow_symlinks=False)):
+                    stiva.append(e.path)
+
+
+def verifica_perimetru(d):
+    """Pentru planurile din proiecte_citire: drepturile (T-A). Pentru paw-data: nimic în plus (neschimbat)."""
+    if sub_proiecte(os.path.abspath(str(d))):
+        verifica_drepturi_proiect(d)
+
+
 def cale_sigura(p, radacini=None):
     """Calea unui plan de la o sesiune -> pathlib.Path absolută, sub una din rădăcini. Refuz (ValueError): gol, caractere
     de control / ghilimele, UNC (\\\\server, //server, \\\\?\\), ADS (al doilea ':'), relativă, în afara rădăcinilor
@@ -273,6 +438,7 @@ def valideaza_plan(p, radacini=None):
     d = cale_sigura(p, radacini)
     # arborele (reparse / legături fizice) ÎNAINTE de orice citire de conținut: load_plan citește imaginile (Jakarinos #1321 r1 P2)
     verifica_arbore(d)
+    verifica_perimetru(d)  # proiecte_citire: drepturile pe lanț și arbore (T-A)
     try:
         doc = load_plan(d)
     except (ValueError, KeyError, TypeError, OSError) as e:
@@ -818,6 +984,7 @@ class Lucrator:
         from .plan import load_plan
         d = cale_sigura(p['cale'], self.radacini)
         verifica_arbore(d)  # înainte de sha_fisier / load_plan, care citesc conținut (Jakarinos #1321 r1 P2)
+        verifica_perimetru(d)  # proiecte_citire: drepturile, înaintea fiecărei faze (T-A)
         if sha_fisier(d / 'plan.json') != p.get('plan_sha256'):
             raise ValueError('plan.json s-a schimbat dupa adaugare')
         doc = load_plan(d)

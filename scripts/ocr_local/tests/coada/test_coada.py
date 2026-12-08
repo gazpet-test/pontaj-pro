@@ -245,6 +245,7 @@ class AdaugareTests(unittest.TestCase):
             self.assertEqual(q.adauga([str(fa_plan(root, 'B'))], 'chat')['id'], 'c000001')
 
 
+@unittest.skipUnless(os.name == 'nt', 'proiecte_citire e pe serverul Windows: verificarea drepturilor (T-A) refuză în afara Windows')
 class RadacinaProiecteTests(unittest.TestCase):
     """Decizia Răzvan 08.12.2026 (ISALNITA_LOT1, varianta C): planurile pot sta și în proiecte_citire\\<COD>\\ocr\\,
     ca textele cu date personale să nu treacă prin paw-data. Lista albă se lărgește DOAR cu acea structură, doar pentru
@@ -391,6 +392,59 @@ class RadacinaProiecteTests(unittest.TestCase):
                 self.assertFalse((a / 'text_conv.txt').exists())
             finally:
                 os.rmdir(a.parent / 'pdf')
+
+    # --- T-A (Răzvan 08.12.2026): drepturile pe lanț și arbore; alt principal cu drept de scriere = refuz ---
+    def icacls(self, cale, *arg):
+        import subprocess
+        subprocess.run(['icacls', str(cale), *arg], check=True, capture_output=True)
+
+    def test_drepturi_largite_pe_lant_refuzate(self):
+        USERS = '*S-1-5-32-545'
+        cazuri = [  # (unde, argumente icacls, refuzat?)
+            ('ocr', ('/grant', USERS + ':(OI)(CI)M'), True),
+            ('cod', ('/grant', USERS + ':(W)'), True),
+            ('radacina', ('/grant', USERS + ':(OI)(CI)(IO)M'), True),   # doar moștenire (propagată copiilor existenți)
+            ('banda_goala', ('/grant', USERS + ':(OI)(CI)(IO)M'), True),  # doar moștenire, fără copii încă: fișierele
+                                                                           # pe care le va scrie cititorul ar fi ale altuia
+            ('plan', ('/grant', USERS + ':(D)'), True),                 # DELETE pe plan = poate fi înlocuit
+            ('banda', ('/grant', USERS + ':(WDAC)'), True),             # schimbarea drepturilor, în arborele planului
+            ('imagine', ('/grant', USERS + ':(M)'), True),
+            ('parinte', ('/grant', USERS + ':(DC)'), True),             # ștergerea / redenumirea rădăcinii
+            ('parinte', ('/grant', USERS + ':(AD)'), False),            # frați noi lângă rădăcină: inofensiv
+            ('ocr', ('/grant', USERS + ':(OI)(CI)RX'), False),          # citire pentru alții: permis
+            ('ocr', ('/deny', '*S-1-5-32-546:(OI)(CI)W'), False),      # o interdicție (Guests) doar restrânge
+        ]
+        for unde, arg, refuzat in cazuri:
+            with self.subTest(unde=unde, arg=arg), self.mediu() as (root, pc, q):
+                a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+                (a / 'page0001' / 'p0001_b0').mkdir()  # folderul benzii, destinația cititorului, încă gol
+                tinta = {'ocr': pc / 'ISALNITA_LOT1' / 'ocr', 'cod': pc / 'ISALNITA_LOT1', 'radacina': pc, 'plan': a,
+                         'banda_goala': a / 'page0001' / 'p0001_b0',
+                         'banda': a / 'page0001', 'imagine': a / 'page0001' / 'p0001_b0.png', 'parinte': pc.parent}[unde]
+                self.icacls(tinta, *arg)
+                if refuzat:
+                    with self.assertRaisesRegex(ValueError, 'alt principal'):
+                        q.adauga([str(a)], 'citire')
+                    self.assertEqual(q.ids(), [])
+                else:
+                    self.assertEqual(q.adauga([str(a)], 'citire')['id'], 'c000001')
+
+    def test_drepturi_largite_dupa_adaugare_refuzate_inaintea_fazei(self):
+        with temporar() as root, patch.object(Q, 'RADACINI_PROIECTE', (root / 'proiecte_citire',)):
+            s = Sistem(root)
+            a = fa_plan(root / 'proiecte_citire' / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            c = s.coada.adauga([str(a)], 'citire')
+            p = s.coada.citeste(c['id'])['planuri'][0]
+            self.assertEqual(s.w._plan_dir(p)[0], a)  # în regulă înainte
+            self.icacls(a / 'page0001', '/grant', '*S-1-5-32-545:(OI)(CI)M')
+            with self.assertRaisesRegex(ValueError, 'alt principal'):
+                s.w._plan_dir(p)
+
+    def test_planurile_din_paw_data_nu_trec_prin_verificarea_drepturilor(self):
+        with self.mediu() as (root, pc, q):
+            b = fa_plan(root / 'paw' / 'lucrare', 'B', n=1)
+            self.icacls(b, '/grant', '*S-1-5-32-545:(OI)(CI)M')  # paw-data are oricum drepturi largi: neschimbat
+            self.assertEqual(q.adauga([str(b)], 'chat')['id'], 'c000001')
 
     @unittest.skipUnless(os.name == 'nt', 'junction doar pe Windows')
     def test_junction_pe_folderul_proiectului_refuzat(self):

@@ -28,6 +28,16 @@ Toate comenzile rulează pe server, din `<clona>\scripts`, cu `<py>` = interpret
   într-o cerere încă activă = refuz cu numărul cererii. Cel mult 200 de planuri pe cerere. **Și înăuntrul planului** (acolo se
   scriu rezultatele): niciun symlink / junction, nicio legătură fizică (hard link), folderele benzilor = foldere, fișierele
   rezultatelor = fișiere; verificat la adăugare și din nou înaintea fiecărei citiri (încălcat = `eroare` pe acea cerere).
+- **Drepturile pe `proiecte_citire` (varianta T-A, Răzvan 08.12.2026, Jakarinos #1321 r1 P1):** pentru planurile de acolo,
+  la adăugare și înaintea fiecărei faze (citire, comparare), coada citește proprietarul și DACL-ul (GetNamedSecurityInfo):
+  pe lanțul `proiecte_citire\<COD>\ocr\…\plan` și pe tot arborele planului, doar SYSTEM, Administrators și identitatea
+  procesului cozii (plus OWNER RIGHTS, cu proprietarul verificat) pot avea drept de scriere / ștergere / schimbare de
+  drepturi sau de proprietar, inclusiv în ACE-urile doar de moștenire (fișierele pe care le va scrie cititorul). Pe părintele
+  rădăcinii se verifică ce ar permite ștergerea / redenumirea rădăcinii. DACL nul, tip de ACE necunoscut, proprietar străin
+  sau un alt principal cu astfel de drepturi = refuz. Planurile din paw-data nu trec prin această verificare (neschimbat).
+  **Limita, spusă deschis:** verificarea nu închide fereastra dintre validare și folosire (cititorul `read.py` redeschide
+  căile după nume). Ea arată doar că nimeni mai slab decât procesul cozii nu poate profita de fereastră: cine poate înlocui
+  un folder are deja toate drepturile procesului. O cursă a **aceleiași** identități (alt proces `Gazpet-Ai`) nu e oprită.
 - **Stări:** `asteapta` → `citeste_lighton` → `citeste_mineru` → `compara` → `gata` / `eroare` (cu `motiv`) / `anulata`.
   `stare` arată și `dezacorduri` (total pe cerere), `pagini_nerezolvate` (pagini cu orientarea neconfirmată: NU se citesc —
   confirmi orientarea pe foaia de contact și refaci planul) și `proces` (faza procesului unic și ora ultimei scrieri).
