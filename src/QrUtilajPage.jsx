@@ -3,18 +3,19 @@
 // 07.06.2026 v2 - Flow refactorizat:
 //   PIN → Șantier (denumiri scurte, butoane mari) → Sursă →
 //   Bon tip → [Bon site activ / Bon cod] → Cantitate + Ore/Km → Submit
-// Oscar apare DOAR la LOT 1 (site_id=4) și LOT 2 (site_id=6)
+// 07.12.2026 „Rezervor șantier” (decizia owner-ului): butonul apare pe șantierul care are EXACT UN rezervor Gazpet activ legat
+//   (rezervor_qr de la server, aceeași regulă ca la alimentare); mai multe = mesaj clar; lista picată = „nu s-a putut verifica”.
+//   Cheia cererii (o dată pe intenție) face retrimiterea sigură: „nu știm dacă s-a salvat” → apasă din nou, nu se dublează.
+//   Poza contorului pompei rezervorului: opțională. Orele / km de la bord: obligatorii, ca la celelalte surse.
 // Bon comun bazat pe șantier — fără cod manual
 // ============================================================
 import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
+import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatIncheiat, eliberaCheia, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
-
-const OSCAR_LOT1_SITE_ID = 4
-const OSCAR_LOT2_SITE_ID = 6
 
 const P = {
   bg: '#0D1117', surface: '#161B22', border: '#30363D',
@@ -40,6 +41,7 @@ async function fetchUtilajInfo(id) {
   return await res.json()
 }
 
+// { status, corp } — corp = null când răspunsul nu e JSON (proxy / pagină de eroare): apelantul îl tratează ca necunoscut / eroare
 async function submitAlimentare(payload) {
   const res = await fetch(`${SUPABASE_URL}/functions/v1/qr-alimentare-submit`, {
     method: 'POST',
@@ -50,7 +52,9 @@ async function submitAlimentare(payload) {
     },
     body: JSON.stringify(payload),
   })
-  return await res.json()
+  let corp = null
+  try { corp = await res.json() } catch { corp = null }
+  return { status: res.status, corp }
 }
 
 async function lookupBonByCod(cod) {
@@ -113,8 +117,13 @@ export default function QrUtilajPage() {
   const [service, setService] = useState(null)
   const [pin, setPin] = useState('')
   const [sursa, setSursa] = useState(null)
-  const [oscarLot, setOscarLot] = useState(null)
   const [cantitate, setCantitate] = useState('')
+  // „Rezervor șantier”: cheia cererii (o dată pe intenție, refolosită la retrimitere) — PE UTILAJ (r2): plecarea pe alt QR nu pierde cheia
+  // unei trimiteri cu rezultat necunoscut; revenirea cu aceleași date o refolosește (serverul răspunde „deja”). Plus mesajul din formular.
+  const cereriRef = useRef(new Map())   // utilaj.id → { cheie, semnatura }
+  const [eroareRezervor, setEroareRezervor] = useState(null)   // { text, necunoscut }
+  // L24: rezultatul unei trimiteri se aplică doar dacă pagina e tot pe același utilaj (alt QR fără demontare = generație nouă)
+  const generatieRef = useRef(0)
   const [geo, setGeo] = useState({ lat: null, lng: null })
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
@@ -173,6 +182,11 @@ export default function QrUtilajPage() {
     let cancelled = false
     // Alt QR (/q/:id) fără demontarea paginii: citirile de bord ale activului anterior nu se păstrează (L24)
     setKmBord(''); setOreBord(''); setKmInvalid(false); setOreInvalid(false); setAratLipsaBord(false)
+    // r2 (L24): formularul utilajului vechi nu mai e folosibil cât se încarcă noul QR (nicio trimitere pentru A cu pagina pe B)
+    generatieRef.current += 1; setEroareRezervor(null); setSubmitting(false)   // r3: o trimitere în zbor pentru alt QR nu blochează pagina
+    setStep('loading'); setUtilaj(null); setResult(null); setSursa(null); setCantitate('')
+    setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
+    setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null); setBonuriSite([])
     async function load() {
       try {
         const res = await fetchUtilajInfo(id)
@@ -251,8 +265,33 @@ export default function QrUtilajPage() {
   })
   const bord = valideazaBord(kmInvalid, oreInvalid)
 
+  // r6 (Jakarinos r5): cheia utilajului e deja salvată pe server → pagina arată CE s-a salvat, fără să trimită și fără cheie nouă.
+  // Succes: ecranul de succes. CERERE_ALTA: cantitatea salvată + decizia explicită a omului (vezi panoul din formular).
+  function arataIncheiat(inch, reafisat) {
+    if (inch.rezultat) { setEroareRezervor(null); setResult(reafisat ? { ...inch.rezultat, reafisat: true } : inch.rezultat); setStep('success'); return }
+    setEroareRezervor({ necunoscut: false, cerereAlta: true, posibile: inch.posibile, sigur: inch.sigur, probabil: inch.probabil, text: inch.mesaj || 'Trimiterea aceasta a fost deja înregistrată cu alte date.' })
+  }
+  // Decizia omului după CERERE_ALTA / „Altă alimentare” după succes: singurele locuri care eliberează cheia încheiată a utilajului
+  function elibereazaCheiaUtilajului() {
+    if (!utilaj) return
+    const st = cereriRef.current.get(utilaj.id)
+    if (!st) return
+    const nou = eliberaCheia(st)
+    if (nou) cereriRef.current.set(utilaj.id, nou); else cereriRef.current.delete(utilaj.id)
+  }
+  function golesteFormularul() {
+    setPin(''); setSursa(null); setCantitate(''); setResult(null)
+    setEroareRezervor(null)
+    setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
+    setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null)
+    setBonuriSite([]); setOreBord(''); setKmBord(''); setAratLipsaBord(false)
+    setStep('info')
+  }
+
   async function doSubmit() {
     if (submitting) return
+    // L24 (r2): trimiterea doar pentru utilajul încărcat din QR-ul curent (nu pentru cel de dinainte, cât se încarcă noul QR)
+    if (!utilaj || String(utilaj.id) !== String(id)) return
     // Garda e aici, nu doar pe buton: nicio alimentare fără citirea de la bord. La trimitere se
     // recitește și starea curentă a câmpurilor (badInput), nu doar ultima valoare din state.
     const invalidLive = (ref, dinState) => (ref.current?.validity ? ref.current.validity.badInput === true : dinState)
@@ -267,39 +306,86 @@ export default function QrUtilajPage() {
       return
     }
     if (bordLive.avertismente.length && !window.confirm(textConfirmareCitireBord(bordLive.avertismente))) return
+    const eRezervor = sursa === 'oscar'
+    // „Rezervor șantier”: cheia intenției ÎNAINTEA trimiterii; aceleași date = aceeași cheie (retrimiterea nu dublează)
+    let cerere = null, semTrimisa = null
+    if (eRezervor) {
+      // r5 / r6: cheia utilajului e deja încheiată pe server (succes sau CERERE_ALTA, văzut sau nu) → se arată ce s-a salvat, NIMIC trimis,
+      // cheia NU se schimbă; o intenție nouă vine doar din butoanele explicite (elibereazaCheiaUtilajului)
+      const inch = rezultatIncheiat(cereriRef.current.get(utilaj.id))
+      if (inch) { arataIncheiat(inch, true); return }
+      const litriTrimisi = parseFloat(cantitate)
+      const sem = semnaturaCerere({ activeId: utilaj.id, siteId: siteSelectat, litri: litriTrimisi,
+        ore: bordLive.valori.ore, km: bordLive.valori.km, foto: fotoPompa || null, pin })   // r7: și PIN-ul (șoferul), ca serverul
+      semTrimisa = sem
+      // r4: cheia + „în zbor” se înregistrează ÎNAINTEA primului await (o revenire pe utilaj cât cererea e pe drum folosește aceeași cheie)
+      try { const c = cheiaCererii(cereriRef.current.get(utilaj.id) || null, sem); cereriRef.current.set(utilaj.id, incepeTrimiterea(c.stare, { semnatura: sem, litri: litriTrimisi })); cerere = c.cheie }
+      catch { setEroareRezervor({ text: 'Telefonul nu poate trimite din rezervor (browser prea vechi). Actualizează browserul sau anunță biroul.', necunoscut: false }); return }
+      setEroareRezervor(null)
+    }
+    const gen = generatieRef.current
+    const idTrimis = utilaj.id
     setSubmitting(true)
     try {
       navigator.geolocation?.getCurrentPosition(
         pos => setGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude }), () => {}
       )
-      const res = await submitAlimentare({
-        active_id: utilaj.id,          // edge fn: active_id
-        pin,
-        qr_sursa: sursa,               // edge fn: qr_sursa
-        cantitate_litri: parseFloat(cantitate),
-        site_id: siteSelectat,
-        bon_mode: bonMode,
-        bon_comun_id: bonVerificat?.id || null,   // modul nou: ID direct
-        bon_cod: bonVerificat?.cod_bon || null,    // modul vechi: fallback cod
-        total_litri_bon: bonMode === 'creeaza_bon' ? parseFloat(totalBon) : null,
-        foto_base64: fotoBon || null,              // edge fn: foto_base64
-        foto_pompa_base64: fotoPompa || null,
-        geo_lat: geo.lat, geo_lng: geo.lng,        // edge fn: geo_lat/geo_lng
-        ore_la_alimentare: bordLive.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
-        km_la_alimentare:  bordLive.valori.km,   // edge fn
-      })
+      let raspuns
+      try {
+        raspuns = await submitAlimentare({
+          active_id: utilaj.id,          // edge fn: active_id
+          pin,
+          qr_sursa: sursa,               // edge fn: qr_sursa
+          cantitate_litri: parseFloat(cantitate),
+          site_id: siteSelectat,
+          bon_mode: bonMode,
+          bon_comun_id: bonVerificat?.id || null,   // modul nou: ID direct
+          bon_cod: bonVerificat?.cod_bon || null,    // modul vechi: fallback cod
+          total_litri_bon: bonMode === 'creeaza_bon' ? parseFloat(totalBon) : null,
+          foto_base64: fotoBon || null,              // edge fn: foto_base64
+          foto_pompa_base64: fotoPompa || null,
+          geo_lat: geo.lat, geo_lng: geo.lng,        // edge fn: geo_lat/geo_lng
+          ore_la_alimentare: bordLive.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
+          km_la_alimentare:  bordLive.valori.km,   // edge fn
+          ...(eRezervor ? { qr_cerere_id: cerere } : {}),   // doar la rezervor: cheia cererii
+        })
+      } catch (e) {
+        // rețea: necunoscut — starea cheii (pe utilajul trimis) se marchează chiar dacă pagina e acum pe alt QR
+        if (!eRezervor) throw e
+        raspuns = { status: undefined, corp: null, eroareRetea: true }
+      }
+      const fel = eRezervor ? clasificaRaspuns({ status: raspuns.status, corp: raspuns.corp, eroareRetea: raspuns.eroareRetea }) : null
+      let stDupa = null
+      if (eRezervor) {   // starea cheii utilajului TRIMIS, indiferent pe ce QR e pagina acum (r3 / r4)
+        const st = terminaTrimiterea(cereriRef.current.get(idTrimis) || null, cerere, fel, raspuns.corp?.cod, raspuns.corp, semTrimisa)
+        if (st) cereriRef.current.set(idTrimis, st)
+        stDupa = st
+      }
+      if (gen !== generatieRef.current) return   // alt utilaj între timp: rezultatul nu mai privește pagina
+      if (eRezervor) {
+        // r4: răspuns pentru o cheie deja eliberată — rezultatul ei a fost deja tratat; nu atinge formularul
+        if (!stDupa || stDupa.cheie !== cerere) return
+        // r6: cheia e încheiată (succesul acestei trimiteri, un succes anterior al cheii sau CERERE_ALTA) → succesul / panoul de decizie;
+        // afișarea NU eliberează cheia
+        const inch = rezultatIncheiat(stDupa)
+        if (inch) { arataIncheiat(inch, fel !== 'ok'); return }
+        // refuz sigur (4xx): mesajul serverului, rămâi în formular (poți alege altă sursă); necunoscut: aceeași cheie, „apasă din nou”
+        if (fel === 'refuz') setEroareRezervor({ text: raspuns.corp?.error || 'Alimentarea a fost refuzată. Contactează biroul.', necunoscut: false })
+        else setEroareRezervor({ text: raspuns.eroareRetea ? MESAJ_NECUNOSCUT : (raspuns.corp?.error || MESAJ_NECUNOSCUT), necunoscut: true })
+        return
+      }
+      const res = raspuns.corp
+      if (!res) throw new Error('raspuns invalid')
       if (res.error) { setError(res.error); setStep('error'); return }
       setResult(res); setStep('success')
-    } catch { setError('Eroare la trimitere. Verifică internetul și încearcă din nou.'); setStep('error') }
-    finally { setSubmitting(false) }
+    } catch { if (gen === generatieRef.current) { setError('Eroare la trimitere. Verifică internetul și încearcă din nou.'); setStep('error') } }
+    finally { if (gen === generatieRef.current) setSubmitting(false) }   // r3: trimiterea altui QR nu atinge starea paginii curente
   }
 
   const siteInfo = santiere.find(s => s.id === siteSelectat)
-  const siteEOscarLot1 = siteSelectat === OSCAR_LOT1_SITE_ID
-  const siteEOscarLot2 = siteSelectat === OSCAR_LOT2_SITE_ID
-  const siteEOscar = siteEOscarLot1 || siteEOscarLot2
+  const rezervorSantier = butonRezervor(siteInfo)
   const labelSursa = sursa === 'oscar'
-    ? `💧 OSCAR ${oscarLot === 'lot1' ? 'LOT 1' : 'LOT 2'}`
+    ? `💧 ${rezervorSantier.nume || 'REZERVOR ȘANTIER'}`
     : sursa === 'rompetrol' ? '⛽ ROMPETROL (CARD GAZPET)' : '🏪 ALTE STAȚII'
 
   return (
@@ -531,7 +617,7 @@ export default function QrUtilajPage() {
                   transition: 'all 0.15s',
                 }}
               >
-                {(s.id === OSCAR_LOT1_SITE_ID || s.id === OSCAR_LOT2_SITE_ID) && (
+                {butonRezervor(s).arata && (
                   <div style={{ fontSize: 16, marginBottom: 4 }}>💧</div>
                 )}
                 <div>{s.denumire_qr || s.name}</div>
@@ -575,12 +661,12 @@ export default function QrUtilajPage() {
             🛢️ De unde alimentezi?
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {siteEOscar && (
+            {rezervorSantier.arata && (
               <button
                 onClick={() => {
                   setSursa('oscar')
-                  setOscarLot(siteEOscarLot1 ? 'lot1' : 'lot2')
                   setBonMode('individual')
+                  setEroareRezervor(null)
                   setStep('cantitate')
                 }}
                 style={{
@@ -590,11 +676,16 @@ export default function QrUtilajPage() {
                 }}
               >
                 <div style={{ fontSize: 24, marginBottom: 4 }}>💧</div>
-                <div>Oscar — {siteEOscarLot1 ? 'LOT 1' : 'LOT 2'}</div>
+                <div>Rezervor șantier — {rezervorSantier.nume}</div>
                 <div style={{ fontSize: 12, opacity: 0.85, marginTop: 4, fontWeight: 500 }}>
-                  Alimentare directă din rezervorul Gazpet
+                  Alimentare directă din rezervorul Gazpet de pe șantier
                 </div>
               </button>
+            )}
+            {!rezervorSantier.arata && rezervorSantier.mesaj && (
+              <div style={{ padding: 12, borderRadius: 10, border: `1px solid ${P.warning}`, background: 'rgba(245,158,11,0.12)', color: '#FDE68A', fontSize: 12 }}>
+                💧 {rezervorSantier.mesaj}
+              </div>
             )}
             <button
               onClick={() => { setSursa('rompetrol'); setStep('bon_tip') }}
@@ -992,13 +1083,17 @@ export default function QrUtilajPage() {
             </div>
           )}
 
-          {sursa !== 'oscar' && bonMode !== 'leaga_bon' && (
+          {/* Poza pompei: la stații (lângă bon) și, din 07.12.2026, la rezervorul șantierului (contorul pompei) — opțională */}
+          {(sursa === 'oscar' || bonMode !== 'leaga_bon') && (
             <div style={{ marginTop: 14 }}>
               <div style={{ fontSize: 13, fontWeight: 700, color: P.text, marginBottom: 4 }}>
-                ⛽ Poză pompă (afișaj litri/lei) <span style={{ color: P.muted, fontWeight: 400 }}>— opțional</span>
+                {sursa === 'oscar' ? '⛽ Poză contor pompă rezervor' : '⛽ Poză pompă (afișaj litri/lei)'}{' '}
+                <span style={{ color: P.muted, fontWeight: 400 }}>— opțional</span>
               </div>
               <div style={{ fontSize: 11, color: P.muted, marginBottom: 10 }}>
-                Fotografiază afișajul pompei — dublă dovadă alături de bon.
+                {sursa === 'oscar'
+                  ? 'Fotografiază contorul pompei rezervorului după alimentare — ajută biroul la închiderea zilei.'
+                  : 'Fotografiază afișajul pompei — dublă dovadă alături de bon.'}
               </div>
               {!fotoPompaPreview ? (
                 <label style={{
@@ -1036,12 +1131,16 @@ export default function QrUtilajPage() {
             const altStatiieFotoLipsa = sursa === 'benzinarie' && bonMode !== 'leaga_bon' && !fotoBon
             const totalBonLipsa = bonMode === 'creeaza_bon' && (!totalBon || parseFloat(totalBon) <= 0)
             const totalBonPreaMic = bonMode === 'creeaza_bon' && totalBon && cantitate && parseFloat(totalBon) < parseFloat(cantitate)
-            const blocat = !cantOk || submitting || altStatiieFotoLipsa || totalBonLipsa || totalBonPreaMic
+            // r6: după CERERE_ALTA formularul nu mai trimite până când omul alege în panoul de mai jos (nici cu date schimbate)
+            const cerereAlta = sursa === 'oscar' && eroareRezervor?.cerereAlta === true
+            const blocat = !cantOk || submitting || altStatiieFotoLipsa || totalBonLipsa || totalBonPreaMic || cerereAlta
             // Citirea de la bord lipsă / greșită NU intră în `blocat`: când e singura problemă, butonul rămâne
             // apăsabil, ca apăsarea să arate câmpul (doSubmit nu trimite); altfel e dezactivat ca înainte.
             const lipsaBord = !bord.ok
             let label = '✅ Trimite alimentarea'
             if (submitting) label = '⏳ Se trimite...'
+            else if (cerereAlta) label = '⬆️ Alege mai sus ce faci'
+            else if (sursa === 'oscar' && eroareRezervor?.necunoscut && !lipsaBord && cantOk) label = '🔁 Trimite din nou (nu se dublează)'
             else if (totalBonLipsa) label = '📋 Completează totalul bonului'
             else if (totalBonPreaMic) label = '⚠️ Cantitatea > total bon'
             else if (lipsaBord) label = `${tipBord === TIP_ORE ? '⏱️' : '🛣️'} ${bord.mesaj}`
@@ -1049,6 +1148,43 @@ export default function QrUtilajPage() {
             else if (bonMode === 'creeaza_bon') label = '✅ Creează bon + trimite'
             const dezactivat = blocat
             return (
+              <>
+              {cerereAlta && (() => {
+                // r8 (Jakarinos r7): „sigur” doar când toate trimiterile au avut aceeași cantitate; altfel lista + cel mult un indiciu
+                const { posibile = [], sigur = null, probabil = null } = eroareRezervor
+                const deAcum = parseFloat(cantitate)
+                const ceSalvat = sigur != null
+                  ? <>Pe server este deja înregistrată, din rezervor, alimentarea de <strong style={{ color: '#fff' }}>{sigur} L</strong> (trimisă mai devreme de pe acest telefon).</>
+                  : posibile.length > 1
+                    ? <>Pe server este deja înregistrată una dintre trimiterile de mai devreme de pe acest telefon: <strong style={{ color: '#fff' }}>{posibile.map(l => `${l} L`).join(' sau ')}</strong> — nu știm sigur care{probabil != null ? ` (cel mai probabil ${probabil} L)` : ''}. Întreabă biroul.</>
+                    : <>Pe server este deja înregistrată o alimentare din rezervor cu alte date; cantitatea ei nu o știm. Întreabă biroul.</>
+                return (
+                  <div role="alert" style={{
+                    marginTop: 16, padding: 12, borderRadius: 10, fontSize: 13, fontWeight: 600, lineHeight: 1.5,
+                    border: `1px solid ${P.danger}`, background: 'rgba(239,68,68,0.12)', color: '#FCA5A5',
+                  }}>
+                    <div style={{ fontWeight: 800, marginBottom: 6 }}>⚠️ Nimic nou trimis.</div>
+                    <div>{ceSalvat}</div>
+                    <div style={{ marginTop: 6 }}>Ce ai completat acum{Number.isFinite(deAcum) && deAcum > 0 ? ` (${deAcum} L)` : ''} NU s-a trimis. Alege:</div>
+                    <button onClick={() => golesteFormularul()} style={{
+                      width: '100%', marginTop: 10, padding: 12, background: P.surface, color: P.text,
+                      border: `1px solid ${P.border}`, borderRadius: 8, fontWeight: 700, fontSize: 14, cursor: 'pointer',
+                    }}>✅ E aceeași alimentare — nu mai trimit nimic</button>
+                    <button onClick={() => { elibereazaCheiaUtilajului(); setEroareRezervor(null) }} style={{
+                      width: '100%', marginTop: 8, padding: 12, background: 'transparent', color: '#FDE68A',
+                      border: `1px solid ${P.warning}`, borderRadius: 8, fontWeight: 700, fontSize: 14, cursor: 'pointer',
+                    }}>➕ Am mai alimentat o dată — înregistrez ÎNCĂ o alimentare</button>
+                  </div>
+                )
+              })()}
+              {sursa === 'oscar' && eroareRezervor && !cerereAlta && (
+                <div role="alert" style={{
+                  marginTop: 16, padding: 12, borderRadius: 10, fontSize: 13, fontWeight: 700,
+                  border: `1px solid ${eroareRezervor.necunoscut ? P.warning : P.danger}`,
+                  background: eroareRezervor.necunoscut ? 'rgba(245,158,11,0.12)' : 'rgba(239,68,68,0.12)',
+                  color: eroareRezervor.necunoscut ? '#FDE68A' : '#FCA5A5',
+                }}>{eroareRezervor.necunoscut ? '⚠️' : '❌'} {eroareRezervor.text}</div>
+              )}
               <button onClick={doSubmit} disabled={dezactivat} style={{
                 width: '100%', marginTop: 16, padding: 18,
                 background: (blocat || lipsaBord) && !submitting ? P.border : P.success,
@@ -1056,6 +1192,7 @@ export default function QrUtilajPage() {
                 cursor: submitting ? 'wait' : (dezactivat ? 'not-allowed' : 'pointer'),
                 opacity: submitting ? 0.7 : 1,
               }}>{label}</button>
+              </>
             )
           })()}
           <button onClick={() => setStep(sursa === 'oscar' ? 'sursa' : 'bon_tip')} style={{
@@ -1078,6 +1215,12 @@ export default function QrUtilajPage() {
           <div style={{ fontSize: 14, color: '#D1FAE5', marginBottom: 20, lineHeight: 1.5 }}>
             {result.message}
           </div>
+          {result.reafisat && (
+            <div style={{ fontSize: 13, color: '#FDE68A', marginBottom: 16, lineHeight: 1.5, fontWeight: 600 }}>
+              Nu s-a trimis nimic nou: aceasta e alimentarea deja înregistrată pentru trimiterea de mai devreme.
+              Dacă ai mai alimentat o dată, apasă «+ Altă alimentare».
+            </div>
+          )}
           {result.bon_mode === 'creeaza_bon' && result.bon_comun_cod && (
             <div style={{
               background: '#1E3A5F', border: `2px solid ${P.primary}`,
@@ -1108,11 +1251,9 @@ export default function QrUtilajPage() {
             <div>📡 Ref: #{result.alimentare_id}</div>
           </div>
           <button onClick={() => {
-            setPin(''); setSursa(null); setOscarLot(null); setCantitate(''); setResult(null)
-            setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
-            setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null)
-            setBonuriSite([]); setOreBord(''); setKmBord(''); setAratLipsaBord(false)
-            setStep('info')
+            // r6: decizia explicită pentru o intenție nouă → abia acum cheia încheiată a utilajului se uită (alte chei rămân)
+            elibereazaCheiaUtilajului()
+            golesteFormularul()
           }} style={{
             padding: '14px 28px', background: P.success, color: '#fff',
             border: 'none', borderRadius: 8, fontWeight: 700, fontSize: 14, cursor: 'pointer', marginRight: 8,

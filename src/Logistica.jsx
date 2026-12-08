@@ -8,6 +8,8 @@ import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
+import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
+import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
 import { creeazaActiunePv, mesajRezultatPv } from './pvPredareAvizActiune.js'  // TKT-2026-0379 r2 (L24), mic și fără dependențe
@@ -12096,25 +12098,42 @@ export default function LogisticaPage() {
   const handleImportConfirm = async () => {
     if (!importPreview?.rows?.length) return
     const { data: { user } } = await supabase.auth.getUser()
-    
+
+    // 07.12.2026 (decizia owner-ului, „Rezervor șantier” — b): utilajele alimentate deja PRIN QR din rezervor în aceeași zi, din același
+    // rezervor, nu se mai importă din fișă (stocul rezervorului ar scădea de două ori); se raportează ca „deja prin QR”. Rezervorul unui rând
+    // = cel pe care l-ar pune trigger-ul după numele stației (src/lib/importFisaQr.js). O citire picată oprește importul (nu „orbește”).
+    let randuriFisa = importPreview.rows, dejaQr = [], ambigue = []
+    try {
+      const rez = await citesteRezervoare(supabase, paginareKeyset)   // toate paginile (L23)
+      const qr = await citesteQrRezervor(supabase, perimetruCitireQr(randuriFisa, rez), paginareKeyset)
+      const sep = separaDejaPrinQr(randuriFisa, rez, qr)
+      randuriFisa = sep.deImportat; dejaQr = sep.dejaQr; ambigue = sep.ambigue
+    } catch (e) { showToast(`Eroare verificare alimentări QR din rezervor: ${e?.message || e}. Nimic importat.`, 'error'); return }
+
     // Anti re-import: dacă există deja un rând cu același activ + dată + litri, îl sar (același fișier
     // importat de 2 ori = dubluri în BD). Exclud doar QR-urile șoferilor (qr_status NOT NULL — flux Rompetrol/benzinărie).
     // NU filtrez pe rezervor_id (rândurile din template pentru Oscar îl au setat) și nici pe whatsapp_autor
     // (WhatsApp face UPDATE pe rânduri existente, inclusiv cele importate din template — ar scăpa dublurile).
+    // 07.12.2026: citirea pe toate paginile (keyset pe id), nu doar primele 1000 de rânduri ale intervalului (L23).
     const keyAlim = (a) => `${a.active_id}|${a.data_alimentare}|${Number(a.cantitate_litri).toFixed(2)}`
-    const datele = importPreview.rows.map(r => r.data_alimentare).filter(Boolean).sort()
+    const datele = randuriFisa.map(r => r.data_alimentare).filter(Boolean).sort()
     let existSet = new Set()
     if (datele.length) {
-      const { data: ex, error: exErr } = await supabase.from('logistica_alimentari')
-        .select('active_id, data_alimentare, cantitate_litri')
-        .is('qr_status', null)
-        .gte('data_alimentare', datele[0]).lte('data_alimentare', datele[datele.length - 1])
-      if (exErr) { showToast(`Eroare verificare duplicate: ${exErr.message}`, 'error'); return }
-      existSet = new Set((ex || []).map(keyAlim))
+      try {
+        const ex = await paginareKeyset((ultim, pas) => {
+          let q = supabase.from('logistica_alimentari')
+            .select('id, active_id, data_alimentare, cantitate_litri')
+            .is('qr_status', null)
+            .gte('data_alimentare', datele[0]).lte('data_alimentare', datele[datele.length - 1])
+          if (ultim != null) q = q.gt('id', ultim)
+          return q.order('id', { ascending: true }).limit(pas)
+        })
+        existSet = new Set(ex.map(keyAlim))
+      } catch (exErr) { showToast(`Eroare verificare duplicate: ${exErr?.message || exErr}`, 'error'); return }
     }
     const vazute = new Set()  // dubluri și în interiorul aceluiași fișier
     const sarite = []
-    const deInserat = importPreview.rows.filter(r => {
+    const deInserat = randuriFisa.filter(r => {
       const k = keyAlim(r)
       if (existSet.has(k) || vazute.has(k)) { sarite.push(r); return false }
       vazute.add(k); return true
@@ -12139,18 +12158,8 @@ export default function LogisticaPage() {
       if (error) { showToast(`Eroare import: ${error.message}`, 'error'); return }
     }
     
-    const cuSantier = payload.filter(p => p.site_id).length
-    const faraSantier = payload.length - cuSantier
-    let msg = payload.length === 0
-      ? `Nimic de importat: toate cele ${sarite.length} rânduri există deja`
-      : faraSantier > 0 
-        ? `✓ Import reușit: ${payload.length} alimentări (${cuSantier} cu șantier, ${faraSantier} fără)`
-        : `✓ Import reușit: ${payload.length} alimentări cu șantier asociat`
-    if (sarite.length && payload.length) {
-      const lista = sarite.slice(0, 5).map(r => `${r.data_alimentare} · ${r.activ_label} · ${r.cantitate_litri} L`).join('; ')
-      msg += ` · ${sarite.length} rânduri sărite ca duplicate (${lista}${sarite.length > 5 ? ` … +${sarite.length - 5}` : ''})`
-    }
-    showToast(msg, payload.length === 0 ? 'info' : 'success')
+    const msg = mesajImportFisa({ inserate: payload.length, cuSantier: payload.filter(p => p.site_id).length, sarite, dejaQr, ambigue })
+    showToast(msg.text, msg.tip)
     setImportPreview(null)
     loadAll()
   }
