@@ -28,17 +28,24 @@ const CRIPTARE = 'Mesajele ' + ch(0x15F) + 'i apelurile sunt criptate integral.'
 const rand = (k, interior, testid = id(k)) => `<div role="row" tabindex="-1"><div tabindex="-1" data-id="${id(k)}" data-testid="conv-msg-${testid}">${interior}</div></div>`
 const meta = (ora, out) => `<div><div data-testid="msg-meta"${out ? ' role="button"' : ''}><span dir="auto"><span>${ora}</span></span>` +
   (out ? '<div><span aria-hidden="false" aria-label=" Citit "><svg viewBox="0 0 24 24"><title>wds-ic-read</title><path></path></svg></span></div>' : '') + '</div></div>'
-// o bulă: lat = st (primit) / dr (trimis); eticheta = „Tu:” / „<titlu>:” / ''; pre = data-pre-plain-text exterior sau null; coada = in / out / ''
-const bula = ({ lat, eticheta = '', pre = null, corp, ora = '10:05', coada = '', extra = '' }) =>
-  `<div><div><div class="focusable-list-item"><span></span><div data-testid="msg-container" data-lat="${lat}">` +
+// o bulă: lat = st (primit) / dr (trimis) / mij (fereastră îngustă: bula aproape de centru, ca pe DOM-ul real cu „Detalii contact” deschis); out = bifele;
+// al = alinierea părintelui flex al msg-container (forma reală: align-items flex-end la trimise, flex-start la primite); eticheta = „Tu:” / „<titlu>:” / '';
+// pre = data-pre-plain-text exterior sau null; coada = in / out / ''
+const bula = ({ lat, out = lat === 'dr', al = out ? 'flex-end' : 'flex-start', eticheta = '', pre = null, corp, ora = '10:05', coada = '', extra = '' }) =>
+  `<div><div><div class="focusable-list-item" style="display: flex; align-items: ${al}"><span></span><div data-testid="msg-container" data-lat="${lat}">` +
   (coada ? `<span data-testid="tail-${coada}" aria-hidden="true" data-icon="tail-${coada}"><svg viewBox="0 0 8 13"><title>tail-${coada}</title></svg></span>` : '') +
   `<div><div>${eticheta ? `<span aria-label="${eticheta}"></span>` : ''}` +
   (pre !== null ? `<div class="copyable-text" data-pre-plain-text="${pre}"><div>${corp}<span><span aria-hidden="true"><span>${ora}</span></span></span></div></div>` : `<div><div>${corp}</div></div>`) +
-  `${extra}${meta(ora, lat === 'dr')}</div></div></div></div></div></div>`
+  `${extra}${meta(ora, out)}</div></div></div></div></div></div>`
 const sel = (interior) => `<span data-testid="selectable-text" class="selectable-text copyable-text" dir="ltr">${interior}</span>`
 const lista = (...li) => '<span><ul dir="ltr">' + li.map((x) => `<li dir="auto"><span class="selectable-text copyable-text" data-testid="selectable-text" data-pre-plain-text="* ">${x}</span></li>\n`).join('') + '</ul></span>'
 
+// separatorul de zi (forma reală: un element fără role=row între rânduri, fără data-testid), frate cu rândul împachetat în DIV-ul lui
+const sep = (t) => `<div><div><span dir="auto">${t}</span></div></div>`
+const inv = (s, r) => `<div>${s}<div>${r}</div></div>`
 const HTML = [
+  // separatorul zilei, înaintea primului rând
+  sep('06.12.2026'),
   // 0: anunțul de criptare: mesaj de sistem CU id; punctul ascuns, iconița SVG (<title> în textContent) și „Află mai multe” nu intră în text
   `<div role="row" tabindex="-1"><div tabindex="-1" data-id="AC${'0'.repeat(29)}999" data-testid="conv-msg-AC${'0'.repeat(29)}999"><div><div><div class="focusable-list-item" role="button"><span></span><div data-testid="msg-notification-container"><div><div><span><div role="button"><span data-testid="system_message">. <div><span aria-hidden="true"><svg viewBox="0 0 24 24"><title>ic-lock-filled</title><path></path></svg></span></div><span dir="ltr">${CRIPTARE}</span><span><span data-testid="system-notification-cta-text">Află mai multe</span></span></span></div></span></div></div></div></div></div></div></div></div>`,
   // 1: trimis, primul din grup: „Tu:”, coada out, bifele; text cu spații la început, emoji (img alt), <br>, spațiu Unicode final
@@ -48,7 +55,8 @@ const HTML = [
   // 3: primit, primul din grup: „<titlu>:”, coada in, fără bife
   rand(3, bula({ lat: 'st', eticheta: T + ':', pre: `[10:03, 06.12.2026] ${T}: `, coada: 'in', ora: '10:03', corp: sel('<span>primit</span>') })),
   // 4: document primit fără text: fără data-pre-plain-text, ora doar din msg-meta
-  rand(4, bula({ lat: 'st', ora: '10:04', corp: '<div data-testid="document-thumb"><div title="Descarcă „Fisa avizului.pdf”"></div></div>' })),
+  // (marcajul neutru „N mesaje necitite”, în același DIV cu rândul, ca separatoarele reale)
+  inv(sep('3 mesaje necitite'), rand(4, bula({ lat: 'st', ora: '10:04', corp: '<div data-testid="document-thumb"><div title="Descarcă „Fisa avizului.pdf”"></div></div>' }))),
   // 5: video redirecționat (data-testid video-content), fără text
   rand(5, bula({ lat: 'st', eticheta: T + ':', ora: '10:05', corp: '<div data-testid="forwarded-header">Redirecționat</div><div data-testid="video-content"><span>0:12</span></div>' })),
   // 6: schelet virtualizat (în afara ecranului): id fără conținut
@@ -61,8 +69,11 @@ const HTML = [
   rand(9, bula({ lat: 'st', pre: `[10:09, 06.12.2026] ${T}: `, ora: '10:09', corp: sel('<span>x</span>') }), id(99)),
   // 10: imagine primită fără text (image-thumb)
   rand(10, bula({ lat: 'st', pre: `[10:10, 06.12.2026] ${T}: `, ora: '10:10', corp: '<div role="button" data-testid="image-thumb"><img alt="" src="https://exemplu.invalid/x"></div>' })),
+  // (un marcaj nerecunoscut, cu iconiță SVG: ziua rândurilor de după el devine necunoscută)
+  '<div><div><span dir="auto">Mesaj fixat</span><span><svg viewBox="0 0 8 8"><title>ic-pin</title></svg></span></div></div>',
   // 11: document trimis cu text sub formă de listă, FĂRĂ data-pre-plain-text exterior: „* ” din listă NU e ora mesajului
-  rand(11, bula({ lat: 'dr', ora: '10:11', corp: '<div data-testid="document-thumb"><div title="Vezi „Plan.pdf”"></div></div>' + sel(lista('unu')) })),
+  //     bula aproape de centru (poziția sub prag): direcția = bifele + alinierea
+  rand(11, bula({ lat: 'mij', out: true, ora: '10:11', corp: '<div data-testid="document-thumb"><div title="Vezi „Plan.pdf”"></div></div>' + sel(lista('unu')) })),
   // 12: primit, text simplu (ultimul mesaj datat: marginea de sus a deducerii orelor)
   rand(12, bula({ lat: 'st', pre: `[10:12, 06.12.2026] ${T}: `, ora: '10:12', corp: sel('<span>ultimul</span>') })),
 ].join('')
@@ -76,6 +87,7 @@ W.Element.prototype.getBoundingClientRect = function () {
   const lat = this.getAttribute('data-lat')
   if (lat === 'st') return { ...zero, left: 200, right: 500, width: 300 }
   if (lat === 'dr') return { ...zero, left: 1500, right: 1800, width: 300 }
+  if (lat === 'mij') return { ...zero, left: 850, right: 1174, width: 324 }
   return zero
 }
 const doc = W.document
@@ -130,6 +142,8 @@ ok(R[2].pre === '[10:02, 06.12.2026] Asistent: ', 'data-pre-plain-text = cel EXT
 ok(R[1].eticheta === 'Tu:' && R[1].coada === 'out' && JSON.stringify(R[1].stare) === '["Citit"]' && R[1].poz > 0 && R[1].ora_meta === '10:01', 'trimis: „Tu:”, coada, bifele, poziția dreapta, ora din msg-meta (fără titlul SVG)')
 ok(R[2].eticheta === '' && R[2].coada === '' && R[2].stare.length === 1 && R[2].poz > 0, 'trimis la mijlocul grupului: doar bifele + poziția')
 ok(R[3].eticheta === T + ':' && R[3].coada === 'in' && R[3].stare.length === 0 && R[3].meta === true && R[3].poz < 0, 'primit: „<titlu>:”, coada in, msg-meta fără stare, poziția stânga')
+ok(R[1].aliniere === 'flex-end' && R[3].aliniere === 'flex-start' && R[4].aliniere === 'flex-start' && R[11].aliniere === 'flex-end', 'alinierea calculată a părintelui msg-container (flex-end / flex-start)')
+ok(R[11].poz === 12 && R[6].aliniere === '', 'bula de lângă centru: poziția sub prag (+12, ca pe DOM-ul real); scheletul: fără aliniere')
 ok(R[4].pre === '' && R[4].doc === 'Fisa avizului.pdf' && R[4].ora_meta === '10:04' && R[4].parti.length === 0, 'document fără text: fără ora completă, doar „HH:MM” din msg-meta')
 ok(R[5].video === true && R[5].brut === '', 'video redirecționat = media (data-testid video-content)')
 ok(R[6].incarcat === false && R[6].id === id(6) && R[6].idTest === id(6), 'scheletul: id fără conținut, incarcat = false')
@@ -139,6 +153,20 @@ ok(R[10].img === true, 'imaginea (image-thumb) = media')
 ok(R[11].pre === '' && R[11].doc === 'Plan.pdf' && JSON.stringify(R[11].parti) === JSON.stringify(['* unu\n']), 'documentul cu listă: fără ora exterioară, „* ” rămâne în text (separatorul „\\n” de după li, ca în DOM-ul real)')
 ok(R[12].eroare === undefined && R[13].eroare && /^EVALUARE: /.test(R[13].eroare), 'rândul pe care evaluarea aruncă = {eroare}')
 ok(R.slice(1, 6).every((r) => r.idTest === r.id), 'data-testid conv-msg-<id> = data-id pe rândurile normale')
+const azi = new Date()
+ok(captura.zi_browser === `${azi.getFullYear()}-${String(azi.getMonth() + 1).padStart(2, '0')}-${String(azi.getDate()).padStart(2, '0')}`, 'zi_browser = data locală a browserului, AAAA-LL-ZZ' + ` (${captura.zi_browser})`)
+ok(JSON.stringify(R[0].marcaje) === '["06.12.2026"]', 'separatorul de dinaintea primului rând e atașat rândului' + ` (${JSON.stringify(R[0].marcaje)})`)
+ok(JSON.stringify(R[1].marcaje) === '[]' && JSON.stringify(R[3].marcaje) === '[]' && JSON.stringify(R[12].marcaje) === '[]', 'marcajele se golesc după fiecare rând (lista goală, nu null)')
+ok(JSON.stringify(R[4].marcaje) === '["3 mesaje necitite"]', 'marcajul din același DIV cu rândul (forma reală: separator frate cu rândul împachetat)' + ` (${JSON.stringify(R[4].marcaje)})`)
+ok(JSON.stringify(R[11].marcaje) === '["Mesaj fixat"]', 'textul marcajului fără titlul iconiței SVG' + ` (${JSON.stringify(R[11].marcaje)})`)
+ok(R[13].marcaje === undefined, 'rândul pe care evaluarea aruncă: doar {eroare}, fără marcaje')
+const mic = (corp) => extractor(new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${T}</span></header>${corp}</div>`).window.document).randuri
+const r0 = `<div role="row"><div data-id="${id(1)}" data-testid="conv-msg-${id(1)}"></div></div>`
+ok(mic(r0)[0].marcaje === null, 'rând în afara panoului de mesaje: marcaje null (ziua necunoscută), nu listă goală')
+const panouMic = (x) => mic(`<div data-testid="conversation-panel-messages">${x}${r0}</div>`)[0].marcaje
+ok(JSON.stringify(panouMic(sep('x'.repeat(61)))) === '["<lung>"]', 'marcaj mai lung de 60 = „<lung>” (nerecunoscut), nu text tăiat')
+ok(JSON.stringify(panouMic(Array.from({ length: 11 }, (_, i) => sep('s' + i)).join(''))) === '["<multe>"]', 'peste 10 marcaje între două rânduri = „<multe>” (nu se taie ultimul)')
+ok(JSON.stringify(panouMic(sep('Ieri') + '<div><div> </div></div>')) === '["Ieri"]', 'elementele fără text nu sunt marcaje')
 
 console.log('2. cap-coadă: aceeași ieșire clasificată de wa_colector.planifica (Python)')
 ok(py !== null, 'Python a clasificat captura' + (pyEroare ? ` (a respins-o: ${pyEroare})` : ''))
@@ -150,6 +178,7 @@ ok(lot[id(2)].text === 'Raport zilnic – 06.12\n* punct unu 12.345\n* punct doi
 ok(lot[id(4)].ora_mesaj === '2026-12-06T08:04:00Z' && lot[id(4)].tip === 'document' && lot[id(5)].tip === 'video', 'ora documentului dedusă între mesajele datate (10:03 .. 10:10), tipurile media')
 ok(lot[id(1)].text === '  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003), 'textul persistat = regula comună')
 ok(!lot[id(7)] && !lot[id(6)] && py.complet === false && py.numar.straina === 1, 'restrânsul / scheletul nu se persistă; străinul anulează (colectorul nu scrie nimic)')
+ok(py.numar.ore_deduse === 3 && py.numar.ore_din_separator === 2 && py.numar.separatoare_contrazise === 0, 'ziua din separator: rândurile 4, 5 (după „06.12.2026” + marcajul neutru); rândul 11 (după „Mesaj fixat”) doar din margini' + ` (${py.numar.ore_deduse}/${py.numar.ore_din_separator})`)
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
   if (!(e instanceof TypeError)) infra('excepție neașteptată în probă: ' + ((e && e.name) || 'Error'))
