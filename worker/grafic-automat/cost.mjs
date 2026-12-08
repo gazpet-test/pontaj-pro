@@ -1,0 +1,50 @@
+// Costul apelurilor AI ale generatorului (L22): rezervarea MAXIMĂ înaintea apelului și costul real din `usage` după el.
+// Doar modele cu tarif CUNOSCUT în repo: alt model = refuz la pornirea workerului (rezervarea trebuie făcută la tariful corect).
+//   - Opus 5.5: 5 / 25 $ pe 1M tokeni — tariful din supabase/functions/izo-ndt-citeste/handler.ts, marcat acolo „DE CONFIRMAT” → de confirmat și aici
+//     înainte de deploy (raportul etapei 2);
+//   - Sonnet 5.5: 2 / 10 $ pe 1M (= PRETURI_HAIKU din supabase/functions/_shared/haiku55.ts).
+// Prompt caching: scrierea în cache costă 1,25 × intrarea, citirea 0,1 × (aceeași regulă ca costApel din _shared/haiku55.ts; paritatea e testată).
+// Modelul cel mai capabil al spec-ului (Fable) NU e în listă: tariful lui nu e în repo — se adaugă după confirmare, cu test.
+
+export const PRETURI = Object.freeze({
+  'claude-opus-5-5': Object.freeze({ in: 5 / 1e6, out: 25 / 1e6 }),
+  'claude-sonnet-5-5': Object.freeze({ in: 2 / 1e6, out: 10 / 1e6 }),
+})
+export const MODEL_IMPLICIT = 'claude-opus-5-5'
+export const FACTOR_SCRIERE_CACHE = 1.25
+export const FACTOR_CITIRE_CACHE = 0.1
+// tokenii unei cereri ≤ octeții ei UTF-8 + partea ascunsă a uneltelor (preambulul de tool use al API-ului) — plafon prudent
+export const TOKENI_ASCUNSI = 4000
+// plafonul unui singur apel (aceeași limită ca CHECK-ul rezervat_usd din BD: > 0 și ≤ 5 $)
+export const MAX_APEL_USD = 5
+
+const intregNenegativ = x => Number.isInteger(x) && x >= 0
+
+export function pretModel(model) {
+  const p = PRETURI[model]
+  if (!p) throw new Error(`model fără tarif cunoscut: ${JSON.stringify(model)} (permise: ${Object.keys(PRETURI).join(', ')})`)
+  return p
+}
+
+// Costul REAL din `usage` (dolari, 6 zecimale). Usage lipsă sau cu câmpuri invalide = null = cost NECUNOSCUT (L22: nu se ghicește).
+export function costDinUsage(model, u) {
+  const p = pretModel(model)
+  if (!u || typeof u !== 'object') return null
+  const tin = u.input_tokens, tout = u.output_tokens
+  const cr = u.cache_read_input_tokens ?? 0, cw = u.cache_creation_input_tokens ?? 0
+  if (![tin, tout, cr, cw].every(intregNenegativ)) return null
+  return rotunjesteSus(tin * p.in + cr * p.in * FACTOR_CITIRE_CACHE + cw * p.in * FACTOR_SCRIERE_CACHE + tout * p.out)
+}
+
+// Rezervarea maximă: toată intrarea socotită la prețul de SCRIERE în cache (cel mai scump) + toată ieșirea permisă (max_tokens).
+export function rezervaMaxima(model, octetiCerere, maxTokens) {
+  const p = pretModel(model)
+  if (!intregNenegativ(octetiCerere) || !(Number.isInteger(maxTokens) && maxTokens > 0)) throw new Error('rezervaMaxima: argumente invalide')
+  return rotunjesteSus((octetiCerere + TOKENI_ASCUNSI) * p.in * FACTOR_SCRIERE_CACHE + maxTokens * p.out)
+}
+
+// 6 zecimale (numeric(12,6) în BD), rotunjit în SUS: rezervarea nu poate ieși mai mică decât calculul
+export function rotunjesteSus(x) {
+  if (!Number.isFinite(x) || x < 0) throw new Error('cost invalid: ' + x)
+  return Math.ceil(Math.round(x * 1e9) / 1e3) / 1e6
+}
