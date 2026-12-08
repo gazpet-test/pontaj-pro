@@ -11,14 +11,23 @@ import CtcIzometriiProiect from './CtcIzometriiProiect.jsx'
 import { G, inputSt, btn, btnMic, Modal, Camp, STATUS_DOC_UI, STATUS_CARTE_UI, BaraProgres, fmtData, fmtMb, useToast } from './ctcUi.jsx'
 import {
   actualizeazaDoc, adaugaPozitie, stergePozitie, incarcaFisier, ataseazaDinArhiva, scoateFisier, urlSemnat,
-  populeazaCarte, adaugaUnitate, pozitiiTemplate, documenteCarte, BUCKET_CTC,
+  populeazaCarte, adaugaUnitate, pozitiiTemplate, documenteCarte, pregatesteFisier, BUCKET_CTC,
 } from './ctcDb.js'
+// mai multe fișiere pe același document / același document pe alt tronson sau probă (cerere din teren, 07.12.2026)
+import { incarcaDocument as incarcaDoc, ceriAlegere, registruLocal, reconciliazaRegistru } from './ctcIncarcare.js'
+import CtcIncarcareModal, { lipesteInBrowser } from './CtcIncarcareModal.jsx'
 import {
   grupeazaDocumente, progres, borderouCarte, calculeazaMutare, numeProba, PRESETURI_TRONSON, PRESETURI_PROBA, STATUSE_CARTE, esteProba, etichetaTronson, pozitiiLipsa, dubluriPozitii,
 } from './ctcUtil.js'
 import { genereazaBorderouPdf, construiesteZip, descarcaBlob } from './ctcExport.js'
 import CtcPaginiCarte from './CtcPaginiCarte.jsx'   // TKT-2026-0399: pagini din cartea scanată
 import { formatIntervale } from './ctcPagini.js'
+// tabelul de execuție a sudurilor / buletinul VT generate din ERP, ca ciornă fără semnături (decizia owner-ului 07.12.2026)
+import CtcGenerareSudura from './CtcGenerareSudura.jsx'
+import { tipGenerare, esteCiornaGenerata } from './ctcGenerareSudura.js'
+import { dreptGenerare } from './ctcGenerareSuduraDb.js'
+// diagrama probei de presiune generată din Excel-ul manometrului înregistrator (cerere din teren, 07.12.2026)
+import { esteDiagramaProba, esteDiagramaGenerata, verificaAlegereExcel, ACCEPT_EXCEL } from './ctcManometru.js'
 
 const FILTRE = [
   ['toate', 'Toate'], ['lipsa', 'Lipsă'], ['incarcat', 'Încărcate'], ['verificat', 'Verificate'], ['na', 'N/A'], ['oblig', 'Obligatorii lipsă'],
@@ -128,9 +137,10 @@ function DetaliiModal({ doc, onClose, onSalveaza }) {
   )
 }
 
-function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVerificat, onPagini, onDetalii, onArhiva, onDinCarte, onScoate, onDuplica, onSterge }) {
+function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVerificat, onPagini, onDetalii, onArhiva, onDinCarte, onScoate, onDuplica, onSterge, onGenereaza, ciorna }) {
   const st = STATUS_DOC_UI[d.status] || STATUS_DOC_UI.lipsa
   const areFisier = !!d.fisier_path
+  const diagrama = esteDiagramaProba(d)   // poziția de diagramă acceptă și Excel-ul manometrului
   const inputRef = useRef(null)
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '26px minmax(0,1fr) 220px 70px 380px', gap: 10, alignItems: 'center', padding: '7px 14px', borderBottom: `1px solid ${G.border}`, fontSize: 12.5, opacity: d.status === 'na' ? 0.55 : 1 }}>
@@ -148,6 +158,7 @@ function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVeri
           </button>
         ) : <span style={{ color: G.dim }}>—</span>}
         {areFisier && <div style={{ color: G.dim, fontSize: 10.5 }}>{[fmtMb(d.fisier_size_bytes), fmtData(d.uploadat_la)].filter(Boolean).join(' · ')}{d.verificat_la ? ' · ✓ ' + fmtData(d.verificat_la) : ''}</div>}
+        {ciorna && <div style={{ color: G.yellow, fontSize: 10.5 }} title="Generat din datele ERP, fără semnături: se tipărește și se semnează pe hârtie, apoi se încarcă exemplarul semnat">📝 ciornă din ERP, nesemnată</div>}
       </div>
       <div>
         {areFisier
@@ -160,11 +171,14 @@ function RandDoc({ d, busy, muta, onMuta, onUpload, onDeschide, onStatus, onVeri
           <>
             {d.status !== 'na' && (
               <>
-                <input ref={inputRef} type="file" accept="application/pdf,image/*" style={{ display: 'none' }}
-                  onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(d, f) }} />
-                <button onClick={() => inputRef.current?.click()} style={btnMic(G.ctc)} title="Încarcă PDF (imaginile se convertesc în PDF)">⬆ {areFisier ? 'Înlocuiește' : 'Încarcă'}</button>
+                <input ref={inputRef} type="file" multiple accept={'application/pdf,image/*' + (diagrama ? ',' + ACCEPT_EXCEL : '')} style={{ display: 'none' }}
+                  onChange={e => { const l = [...(e.target.files || [])]; e.target.value = ''; if (l.length) onUpload(d, l) }} />
+                <button onClick={() => inputRef.current?.click()} style={btnMic(G.ctc)}
+                  title={(areFisier ? 'Înlocuiește fișierul sau adaugă documentul pe alt tronson / altă probă (poți alege mai multe fișiere: se lipesc în ordine)' : 'Încarcă PDF / imagini (poți alege mai multe fișiere ale aceluiași document: se lipesc în ordine)')
+                    + (diagrama ? '. Sau Excel-ul manometrului înregistrator (.xls / .xlsx): din el se generează diagrama PDF.' : '')}>⬆ {areFisier ? 'Înlocuiește / adaugă' : 'Încarcă'}</button>
                 <button onClick={() => onArhiva(d)} style={btnMic(G.blue)} title="Atașează din arhiva comenzilor furnizor">📎 Arhivă</button>
                 <button onClick={() => onDinCarte(d)} style={btnMic(G.ctc)} title="Alege paginile acestei poziții din PDF-ul scanat al cărții">✂ Pagini</button>
+                {onGenereaza && <button onClick={() => onGenereaza(d)} style={btnMic(G.orange)} title="Generează documentul din datele ERP ale tronsonului (ciornă, fără semnături)">⚙ Din ERP</button>}
               </>
             )}
             {(d.status === 'incarcat' || d.status === 'verificat') && (
@@ -236,8 +250,32 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
     setPozTemplate(poz); setTemplateEroare(pozEroare)
   }, [carteId])   // showToast stabil; nu în deps
   useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
+  // ecranul cărții încă deschis (L24): o încărcare pornită nu mai scrie nimic după ce omul a plecat. Setat în efect (nu la inițializare): în StrictMode
+  // ciclul montare → demontare → montare îl reface corect.
+  const montat = useRef(false)
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
+  // încărcările cu rezultat necunoscut din acest browser (registrul local): reconciliate la deschiderea cărții — un fișier se scoate din Storage doar
+  // cu dovada că nu mai poate fi atașat (ctcIncarcare.reconciliazaRegistru); fără dovadă rămâne. Best-effort, fără mesaj.
+  useEffect(() => { reconciliazaRegistru(supabase, { carteId, registru: registruLocal() }).catch(() => {}) }, [carteId])
+  // „⚙ Din ERP” doar pentru cine poate scrie în cartea CTC (fn_ctc_carte_drept(carte, true)) ȘI are acces la proiectul cărții în Execuție (citirea sudurilor
+  // îl cere); null = necunoscut → butonul nu apare și ecranul spune de ce (L18: nu „da” din eroare, dar nici tăcere); 'incarc' = încă se verifică
+  const [poateGenera, setPoateGenera] = useState('incarc')
+  const [reverificaDrept, setReverificaDrept] = useState(0)
+  const proiectCarte = carte ? (carte.proiect_id ?? 'fara') : null
+  useEffect(() => {
+    if (proiectCarte == null) return undefined   // cartea încă se citește
+    if (proiectCarte === 'fara') { setPoateGenera(false); return undefined }   // fără proiect în Execuție nu există suduri de citit
+    let viu = true
+    setPoateGenera('incarc')
+    dreptGenerare(supabase, carteId, proiectCarte).then(d => { if (viu) setPoateGenera(d) })
+    return () => { viu = false }
+  }, [carteId, proiectCarte, reverificaDrept])
+  const areGenerabile = useMemo(() => docs.some(d => tipGenerare(d)), [docs])
 
   const inlocuieste = (row) => setDocs(prev => prev.map(d => (d.id === row.id ? row : d)))
+  // ferestrele de încărcare lucrează pe poziția LA ZI (după un conflict / rezultat necunoscut cartea se recitește, iar o nouă încercare din aceeași
+  // fereastră pornește de la starea recitită, nu de la cea de la deschidere — altfel CAS-ul ar da iar conflict)
+  const docViu = (d) => docs.find(x => x.id === d.id) || d
   const cuBusy = async (id, fn) => {
     setBusyDoc(id)
     try { await fn() } catch (e) { showToast(e.message || String(e), 'error') } finally { setBusyDoc(null) }
@@ -257,20 +295,55 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
   const reordonareOk = filtru === 'toate' && !search.trim()   // ↑↓ doar pe lista completă (vecinii trebuie să fie cei reali)
 
   // ─── acțiuni pe poziție ───
-  const upload = (d, file) => cuBusy(d.id, async () => {
-    const { row, paginiDetectate } = await incarcaFisier({ carte, doc: d, file, profile })
-    inlocuieste(row)
-    showToast(paginiDetectate ? `✓ Încărcat (${paginiDetectate} pagini detectate)` : '✓ Încărcat. Nu am putut număra paginile: completează-le manual.', paginiDetectate ? 'success' : 'warn')
-  })
+  // Încărcarea unui document (07.12.2026): unul sau mai multe fișiere (lipite în ordine într-un PDF), pe poziția însăși („inlocuieste”) sau pe poziția soră de
+  // pe alt tronson / altă probă („adauga”: cea goală cu aceeași denumire, altfel una nouă). Fișierul se pregătește ÎNAINTE de a crea poziția nouă (o lipire
+  // eșuată nu lasă poziții goale). Conflict / rezultat necunoscut (L05) = se recitește cartea.
+  // `pregatit` = { fisier, nrPagini } deja PDF (diagrama generată din Excel-ul manometrului, cu numărul exact de pagini): nu se mai pregătește nimic.
+  const incarcaDocument = async (d, { fisiere, pregatit = null, mod, unitate, onProgres, onEtapa, esteValid: valid = () => true }) => {
+    const esteValid = () => montat.current && valid()   // fereastra ȘI ecranul cărții încă deschise (L24); verificat înaintea fiecărei scrieri
+    const { fisier, nrPagini } = pregatit || await pregatesteFisier(fisiere, { lipeste: lipesteInBrowser, onProgres, esteValid })
+    try {
+      const r = await incarcaDoc(supabase, {
+        carte, docs, doc: d, fisier, nrPagini, mod, unitate, profileId: profile?.id, registru: registruLocal(), esteValid, onEtapa,
+        onPozitieNoua: (row) => { if (montat.current) setDocs(prev => [...prev, row]) },
+      })
+      if (montat.current) inlocuieste(r.row)
+      return { ...r, nrPagini, fisiere: fisiere.length, diagrama: !!pregatit }
+    } catch (e) {
+      if ((e?.necunoscut || e?.conflict) && montat.current) incarca()
+      throw e
+    }
+  }
+  const anuntaIncarcat = (r) => {
+    const unde = r.tinta?.tronson ? ` pe ${etichetaTronson(r.tinta.tronson)}` : ''
+    if (r.avertisment) { showToast(`✓ Încărcat${unde}. ${r.avertisment}`, 'warn'); return }
+    if (r.diagrama) { showToast(`✓ Diagrama (${r.nrPagini} pag.) e pe poziție${unde}, ca ciornă nesemnată.`); return }
+    if (r.nrPagini) showToast(`✓ Încărcat${unde}${r.fisiere > 1 ? ` (${r.fisiere} fișiere lipite, ${r.nrPagini} pagini)` : ` (${r.nrPagini} pagini detectate)`}${r.reincercat ? ' — după o reîncercare' : ''}`)
+    else showToast(`✓ Încărcat${unde}. Nu am putut număra paginile: completează-le manual.`, 'warn')
+  }
+  // ⬆ pe rând: un singur fișier pe o poziție goală = încărcare directă; altfel fereastra (ordinea fișierelor / înlocuiești sau adaugi pe alt tronson)
+  const upload = (d, fisiere) => {
+    const gresitExcel = verificaAlegereExcel(d, fisiere)   // Excel-ul manometrului: singur, doar pe poziția de diagramă
+    if (gresitExcel) { showToast(gresitExcel, 'error'); return }
+    if (ceriAlegere(d, fisiere)) { setModal({ tip: 'incarcare', doc: d, fisiere }); return }
+    cuBusy(d.id, async () => { anuntaIncarcat(await incarcaDocument(d, { fisiere, mod: 'inlocuieste' })) })
+  }
+  const incarcaDinFereastra = async (d, opt) => {
+    setBusyDoc(d.id)
+    try { const r = await incarcaDocument(d, opt); setModal(null); anuntaIncarcat(r) } finally { setBusyDoc(null) }
+  }
   // TKT-2026-0399: PDF-ul construit din paginile alese intră pe poziție prin aceeași încărcare (eroarea rămâne în fereastră)
   const ataseazaPagini = async (d, file, pag) => {
     setBusyDoc(d.id)
     try {
-      const { row } = await incarcaFisier({ carte, doc: d, file, profile })
+      const { row } = await incarcaFisier({ carte, doc: d, file, profile, esteValid: () => montat.current })
       inlocuieste(row)
       setPaginiFolosite(prev => ({ ...prev, ...Object.fromEntries(pag.map(p => [p, d.denumire_document])) }))
       setModal(null)
       showToast(`✓ Paginile ${formatIntervale(pag)} atașate pe „${d.denumire_document}”`)
+    } catch (e) {
+      if (e?.necunoscut || e?.conflict) incarca()   // poziția se recitește; eroarea rămâne în fereastră
+      throw e
     } finally { setBusyDoc(null) }
   }
   const deschide = (d) => cuBusy(d.id, async () => { window.open(await urlSemnat(d.fisier_bucket, d.fisier_path), '_blank') })
@@ -439,6 +512,12 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
           ⚠ <b>{dubluri.length}</b> poziții din template apar de mai multe ori în checklist (aceeași poziție pe aceeași unitate — rânduri vechi, dinainte ca baza să le refuze). Șterge rândurile în plus:{dubluri.slice(0, 5).map(d => `„${d.randuri[0].denumire_document}”${d.randuri[0].tronson ? ' · ' + etichetaTronson(d.randuri[0].tronson) : ''} (×${d.randuri.length})`).join('; ')}{dubluri.length > 5 ? '; …' : ''}
         </div>
       )}
+      {poateGenera === null && areGenerabile && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5 }}>
+          <span style={{ color: G.yellow, flex: 1 }}>⚠ Dreptul de a genera tabelul de sudură / buletinul VT din ERP (scrierea în carte + accesul la proiect) nu s-a putut verifica: butoanele „⚙ Din ERP” nu apar.</span>
+          <button onClick={() => setReverificaDrept(x => x + 1)} style={btnMic(G.muted)}>↻ Reîncearcă</button>
+        </div>
+      )}
       {templateEroare && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5 }}>
           <span style={{ color: G.yellow, flex: 1 }}>⚠ Completitudinea checklist-ului față de template NU se poate verifica: template-ul nu s-a putut citi ({templateEroare}).</span>
@@ -486,6 +565,8 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
                       muta={reordonareOk ? { sus: idx > 0, jos: idx < g.docs.length - 1 } : null} onMuta={(x, dir) => muta(x, dir, g.docs)} onDeschide={deschide} onStatus={seteazaStatus} onVerificat={verificat}
                       onPagini={pagini} onDetalii={(x) => setModal({ tip: 'detalii', doc: x })} onArhiva={(x) => setModal({ tip: 'arhiva', doc: x })}
                       onDinCarte={(x) => setModal({ tip: 'pagini', doc: x })}
+                      onGenereaza={poateGenera === true && carte.proiect_id != null && tipGenerare(d) ? (x) => setModal({ tip: 'generare', doc: x, generare: tipGenerare(x) }) : null}
+                      ciorna={esteCiornaGenerata(d, carteId) || esteDiagramaGenerata(d)}
                       onScoate={scoate} onDuplica={duplica} onSterge={sterge} />
                   </div>
                 )
@@ -497,10 +578,23 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       {!!docs.length && !vizibile.length && <div style={{ padding: 30, textAlign: 'center', color: G.muted }}>Nicio poziție pe filtrele curente.</div>}
 
       {modal?.tip === 'unitate' && <UnitateModal onClose={() => setModal(null)} onAdauga={adaugaUnit} />}
+      {modal?.tip === 'incarcare' && (
+        <CtcIncarcareModal key={modal.doc.id} carte={carte} doc={docViu(modal.doc)} docs={docs} fisiere={modal.fisiere}
+          onIncarca={(opt) => incarcaDinFereastra(docViu(modal.doc), opt)} onClose={() => setModal(null)} />
+      )}
       {modal?.tip === 'detalii' && <DetaliiModal doc={modal.doc} onClose={() => setModal(null)} onSalveaza={(patch) => salveazaDetalii(modal.doc, patch)} />}
       {modal?.tip === 'pagini' && (
-        <CtcPaginiCarte doc={modal.doc} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
-          onAtaseaza={(file, pag) => ataseazaPagini(modal.doc, file, pag)} onClose={() => setModal(null)} />
+        <CtcPaginiCarte doc={docViu(modal.doc)} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
+          onAtaseaza={(file, pag) => ataseazaPagini(docViu(modal.doc), file, pag)} onClose={() => setModal(null)} />
+      )}
+      {modal?.tip === 'generare' && (
+        <CtcGenerareSudura key={modal.doc.id} carte={carte} doc={modal.doc} tip={modal.generare} profile={profile} onClose={() => setModal(null)}
+          onAtasat={(row, info) => {
+            if (row) {
+              inlocuieste(row); setModal(null)
+              showToast(info?.avertisment || `✓ Ciorna (${info?.pagini || '?'} pag.) e pe poziție, nesemnată: tipărește, semnează și încarcă apoi exemplarul semnat.`, info?.avertisment ? 'warn' : 'success')
+            } else if (info?.reincarca) incarca()   // conflict sau rezultat necunoscut (L05): recitirea arată ce e de fapt pe poziție
+          }} />
       )}
       {modal?.tip === 'arhiva' && <ArhivaPicker carte={carte} docs={docs} onClose={() => setModal(null)} onAlege={(cfd) => ataseaza(modal.doc, cfd)} />}
     </div>
