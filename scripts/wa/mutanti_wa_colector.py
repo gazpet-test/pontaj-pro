@@ -59,23 +59,32 @@ MUTANTI = [
     ("restrans: textul incomplet persistat", "if info.get(\"restrans\") is True: return \"restrans\"", "if False: return \"restrans\""),
     ("ora: moment ambiguu acceptat (zi neunica / ora dublata, jak r1 P2)", "if len(cand) != 1: nededuse += 1; continue", "if not cand: nededuse += 1; continue"),
     ("ora: doar prima aparitie a orei dublate", "        if J.offset_bucuresti(m) == off: out.append(m)\n", "        if J.offset_bucuresti(m) == off: out.append(m); break\n"),
-    ("ora: fara margine inferioara se presupune ziua marginii superioare", "elif jos is None: nededuse += 1; continue",
-     "elif jos is None: zi_lista = [J.ora_locala(sus).date()]"),
+    ("ora: fara margine inferioara se presupune ziua marginii superioare", "if not prima: nededuse += 1; continue",
+     "if not prima: prima = [J.ora_locala(sus).date()]"),
     ("ora: ora dedusa folosita ca margine", "mesaje[k][\"ora_mesaj\"] = J.iso(cand[0]); deduse += 1\n",
-     "mesaje[k][\"ora_mesaj\"] = J.iso(cand[0]); deduse += 1; datate = sorted(datate + [(i, cand[0])])\n"),
+     "mesaje[k][\"ora_mesaj\"] = J.iso(cand[0]); deduse += 1; datate = sorted(datate + [(i, (cand[0], cand[0]))])\n"),
     ("ora: nededusele nu murdaresc citirea", "and nr[\"ore_nededuse\"] == 0 and", "and"),
     # runda 2 (08.12 seara): ziua din separatoarele dintre randuri, marginile din orele sigure, ziua citirii
-    ("zi: separatoarele ignorate", "zs = zile.get(k)", "zs = None"),
-    ("zi: separatorul trece peste margini", "if (jos is None or jos <= m) and m <= sus]", "if zs is not None or ((jos is None or jos <= m) and m <= sus)]"),
-    ("zi: contrazicerea de o ora sigura ignorata", "zile = {} if contrazise else {", "zile = {"),
-    ("zi: verificarea separatorului fata de ora sigura scoasa", "if zi_cur is not None and J.ora_locala(mo).date() != zi_cur: contrazis = True", "if False: contrazis = True"),
-    ("zi: marcaj nerecunoscut pastreaza ziua anterioara", "if z is not NEUTRU: zi_cur = z", "if z is not NEUTRU and z is not None: zi_cur = z"),
-    ("zi: marcajul neutru sterge ziua", "if z is not NEUTRU: zi_cur = z", "zi_cur = z if z is not NEUTRU else None"),
-    ("zi: rand fara lista de marcaje pastreaza ziua", "if not isinstance(marc, list): zi_cur = None", "if not isinstance(marc, list): pass"),
-    ("zi: zile diferite pe instantanee -> una dintre ele", "zile_k.items() if len(v) == 1}", "zile_k.items()}"),
+    ("zi: separatoarele ignorate", "zj, zs = zile.get(k, (None, None))", "zj, zs = None, None"),
+    ("zi: separatorul trece peste margini", "if (jos is None or jos <= m) and m <= sus]", "if zj is not None or ((jos is None or jos <= m) and m <= sus)]"),
+    ("zi (jak r1 P1-1): separatorul de dinainte = ziua (fara cel de dupa)", "        if zm[i]: cur = zm[i][0] - datetime.timedelta(days=1)\n",
+     "        if zm[i]: cur = zm[i][0] - datetime.timedelta(days=1)\n    sus_l = [zm_j for zm_j in jos_l]\n"),
+    ("zi: separatorul de dupa ignorat", "        if zm[i]: cur = zm[i][0] - datetime.timedelta(days=1)\n", "        pass\n"),
+    ("zi: marginea de sus fara „minus o zi”", "cur = zm[i][0] - datetime.timedelta(days=1)", "cur = zm[i][0]"),
+    ("zi: separatorul de dinainte ignorat", "        elif l: cur = l[-1]\n", "        elif l: cur = None\n"),
+    ("zi: rand fara marcaje nu rupe marginea de jos", "        if l is None: cur = None\n", "        if l is None: pass\n"),
+    ("zi: rand fara marcaje nu rupe marginea de sus", "        if zm[i] is None: cur = None\n", "        if zm[i] is None: pass\n"),
+    ("zi: ordinea separatoarelor neverificata", "contrazis = not ordonat", "contrazis = False"),
+    ("zi: intervalele unite in loc de intersectate", "zj, zs = (max(js) if js else None), (min(ss) if ss else None)", "zj, zs = (min(js) if js else None), (max(ss) if ss else None)"),
+    ("zi: contrazicerea ignorata", "    if contrazise: zile = {}\n", "    if False: zile = {}\n"),
+    ("zi: verificarea fata de ora sigura scoasa", "if (zj is not None and d < zj) or (zs is not None and d > zs): contrazis = True", "if False: contrazis = True"),
     ("zi: ziua saptamanii si pentru ieri / acum 7 zile", "for d in range(2, 7) if", "for d in range(1, 8) if"),
     ("zi: data din viitor acceptata", "if z is None or (zi is not None and z > zi): return None", "if z is None: return None"),
-    ("zi: forma cu „/” acceptata (zi / luna ambigue)", "m = re.fullmatch(r\"(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})\", t)", "m = re.fullmatch(r\"(\\d{1,2})[./](\\d{1,2})[./](\\d{4})\", t)"),
+    ("zi: forma cu „/” acceptata (zi / luna ambigue)", r'm = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", t)', r'm = re.fullmatch(r"(\d{1,2})[./](\d{1,2})[./](\d{4})", t)'),
+    ("margine (jak r1 P1-3): ora dublata = prima aparitie", "return (min(ms), max(ms)) if ms else None", "return (mo, mo)"),
+    ("margine: jos = cel mai tarziu moment al randului anterior", "jos, sus = (inainte[-1][0] if inainte else None), (dupa[0][1] if dupa else acum)",
+     "jos, sus = (inainte[-1][1] if inainte else None), (dupa[0][0] if dupa else acum)"),
+    ("fus (jak r1 P1-2): fusul browserului neverificat", "if r.get(\"fus\") != FUS_ROMANIA: raise RuntimeError(\"ABORT_FUS_BROWSER\")", "if False: raise RuntimeError(\"ABORT_FUS_BROWSER\")"),
     ("margine: mesajul restrans nu e margine", "if cat in (\"persistabile\", \"restrans\", \"directie_incerta\"):", "if cat == \"persistabile\":"),
     ("margine: directia incerta nu e margine", "if cat in (\"persistabile\", \"restrans\", \"directie_incerta\"):", "if cat in (\"persistabile\", \"restrans\"):"),
     ("margine: momentul neunic al unei chei folosit", "limite_k.items() if len(v) == 1}", "limite_k.items()}"),
@@ -128,8 +137,20 @@ MUTANTI_JS = [
     ("js: marcajele taiate la 10", "(marcaje.get(r).length > 10 ? ['<multe>'] : marcaje.get(r))", "marcaje.get(r).slice(0, 10)"),
     ("js: rand neatins = lista goala de marcaje", "(marcaje.get(r).length > 10 ? ['<multe>'] : marcaje.get(r)) : null", "(marcaje.get(r).length > 10 ? ['<multe>'] : marcaje.get(r)) : []"),
     ("js: zi_browser lipsa", "zi_browser: ziBrowser,", ""),
+    ("js: fusul browserului lipsa", "fus = Intl.DateTimeFormat().resolvedOptions().timeZone || null", "fus = null"),
     ("js: alinierea necitita", "const aliniere = vz && vz.getComputedStyle ? String(vz.getComputedStyle(pc).alignItems || '') : ''", "const aliniere = ''"),
     ("js: alinierea din msg-container, nu din parinte", "const pc = cont && cont.parentElement", "const pc = cont"),
+]
+
+
+# mutanti pe _JS_ADUCE (string JS in wa_colector.py), prinsi de sectiunea 3 a probei jsdom (jak r1 P2)
+MUTANTI_ADUCE = [
+    ("aduce: titlul neverificat", "if (!t || String(t.textContent || '') !== a.titlu) return false", "if (!t) return false"),
+    ("aduce: numarul neverificat", "if (!nr.length || nr.some((x) => x !== a.cifre)) return false", "if (false) return false"),
+    ("aduce: un numar bun ajunge", "nr.some((x) => x !== a.cifre)", "!nr.includes(a.cifre)"),
+    ("aduce: si in afara #main", "document.querySelectorAll('#main [data-id]')", "document.querySelectorAll('[data-id]')"),
+    ("aduce: primul din mai multe", "if (e.length !== 1) return false", "if (!e.length) return false"),
+    ("aduce: potrivire pe prefix", "x.getAttribute('data-id') === a.id", "(x.getAttribute('data-id') || '').startsWith(a.id)"),
 ]
 
 
@@ -196,8 +217,9 @@ def main():
             print("martor: proba jsdom trece pe sursa nemutata")
             if not autoverificare(lucru, jsdom): print("AUTOVERIFICARE PICATA: o eroare de infrastructura ar fi numarata ca mutant prins"); return 1
             rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_JS, lambda: ruleaza_js(lucru, jsdom), "extractor")
+            rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_ADUCE, lambda: ruleaza_js(lucru, jsdom), "aducere")
         else:
-            print(f"extractor: {len(MUTANTI_JS)} mutanti SARITI (fara --jsdom); rezultatul NU acopera extractorul")
+            print(f"extractor + aducere: {len(MUTANTI_JS) + len(MUTANTI_ADUCE)} mutanti SARITI (fara --jsdom); rezultatul NU acopera extractorul")
             rau += 1
         return 0 if rau == 0 else 1
     finally:

@@ -178,7 +178,41 @@ ok(lot[id(2)].text === 'Raport zilnic – 06.12\n* punct unu 12.345\n* punct doi
 ok(lot[id(4)].ora_mesaj === '2026-12-06T08:04:00Z' && lot[id(4)].tip === 'document' && lot[id(5)].tip === 'video', 'ora documentului dedusă între mesajele datate (10:03 .. 10:10), tipurile media')
 ok(lot[id(1)].text === '  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003), 'textul persistat = regula comună')
 ok(!lot[id(7)] && !lot[id(6)] && py.complet === false && py.numar.straina === 1, 'restrânsul / scheletul nu se persistă; străinul anulează (colectorul nu scrie nimic)')
-ok(py.numar.ore_deduse === 3 && py.numar.ore_din_separator === 2 && py.numar.separatoare_contrazise === 0, 'ziua din separator: rândurile 4, 5 (după „06.12.2026” + marcajul neutru); rândul 11 (după „Mesaj fixat”) doar din margini' + ` (${py.numar.ore_deduse}/${py.numar.ore_din_separator})`)
+ok(captura.fus === Intl.DateTimeFormat().resolvedOptions().timeZone && typeof captura.fus === 'string' && captura.fus.length > 0, 'fus = fusul IANA al browserului (colectorul cere Europe/Bucharest)' + ` (${captura.fus})`)
+
+ok(py.numar.ore_deduse === 3 && py.numar.ore_din_separator === 3 && py.numar.separatoare_contrazise === 0, 'marginea de jos din separatorul „06.12.2026” pentru rândurile 4, 5, 11 (marcajele neutru / nerecunoscut nu o șterg)' + ` (${py.numar.ore_deduse}/${py.numar.ore_din_separator})`)
+
+console.log('3. aducerea în ecran a unui schelet (_JS_ADUCE din wa_colector.py), cu identitatea verificată în același apel')
+const pySrc = readFileSync(join(ROOT, 'scripts/wa/wa_colector.py'), 'utf8')
+const inceput = pySrc.indexOf('_JS_ADUCE = r"""')
+const aduceSrc = inceput >= 0 ? pySrc.slice(inceput + 16, pySrc.indexOf('"""', inceput + 16)) : null
+ok(aduceSrc !== null && aduceSrc.trim().startsWith('(a) =>'), '_JS_ADUCE găsit în wa_colector.py')
+const NRP = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><span data-testid="contact-info-secondary-title"><span>${ch(0x202A)}+40 710 000 001${ch(0x202C)}</span></span></div></div>`
+const r0a = (k) => `<div role="row"><div data-id="${id(k)}" data-testid="conv-msg-${id(k)}"></div></div>`
+const pagina = ({ titlu = T, panouNr = NRP, randuri = r0a(1) + r0a(2), afara = '' } = {}) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${titlu}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${afara}${panouNr}`, { runScripts: 'outside-only' }).window
+  const derulate = []
+  w.Element.prototype.scrollIntoView = function () { derulate.push(this) }
+  return { aduce: w.eval('(' + aduceSrc + ')'), derulate, w }
+}
+const arg = (k) => ({ id: id(k), titlu: T, cifre: '40710000001' })
+let pg = pagina()
+ok(pg.aduce(arg(2)) === true && pg.derulate.length === 1 && pg.derulate[0].getAttribute('role') === 'row' && pg.derulate[0].querySelector('[data-id]').getAttribute('data-id') === id(2), 'identitate confirmată + id unic în #main: rândul lui e adus în ecran')
+pg = pagina({ randuri: r0a(2) })
+ok(pg.aduce({ ...arg(2), id: id(2).slice(0, -1) }) === false && pg.derulate.length === 0, 'prefixul unui id (singurul rând care îl conține) nu se potrivește: comparație exactă pe atribut')
+pg = pagina({ randuri: r0a(1) + r0a(2) + r0a(2) })
+ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'același id de două ori în #main: nimic derulat')
+pg = pagina({ randuri: r0a(1), afara: `<div id="lateral">${r0a(2)}</div>` })
+ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'id-ul doar în afara #main: nimic derulat')
+pg = pagina({ titlu: 'Alt Contact' })
+ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'alt titlu în antet: nimic derulat')
+pg = pagina({ panouNr: '' })
+ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, '„Detalii contact” închis: nimic derulat')
+pg = pagina({ panouNr: NRP.replace('001', '002') })
+ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'alt număr în „Detalii contact” (contact omonim): nimic derulat')
+pg = pagina({ panouNr: NRP.replace('</span></span>', '</span><span>+40 710 000 002</span></span>') })
+ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'două numere diferite în panou: nimic derulat')
+
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
   if (!(e instanceof TypeError)) infra('excepție neașteptată în probă: ' + ((e && e.name) || 'Error'))

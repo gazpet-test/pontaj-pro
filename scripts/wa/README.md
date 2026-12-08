@@ -87,10 +87,11 @@ calculată a containerului și / sau poziția față de centru, ca UN semnal); a
 `directie_incerta` (nepersistat, semnalat). Rândurile din afara ecranului sunt SCHELETE (id fără conținut): conținutul vine din instantaneul în care sunt
 randate (`neincarcat` = aparițiile scheletelor pe instantanee, NU lipsă; `schelete_rezolvate` = cheile rezolvate astfel); după derulare, scheletele rămase
 sunt aduse în ecran pe rând (pasul de completare: cel mult 12, câte 4 capturi verificate fiecare, doar derulare); o cheie niciodată încărcată = `nerezolvate`
-(lipsă). Documentele / media fără text n-au `data-pre-plain-text`: ora vine din msg-meta („HH:MM”), iar ziua din separatorul de zi de deasupra rândului
-(„Azi” / „Ieri” / ziua săptămânii / dată, față de ziua citirii verificată; `ore_din_separator`) sau, fără el, doar dacă e unică între marginile vecine (orele
-sigure ale rândurilor confirmate — și restrânse / cu direcție incertă — sau momentul citirii, la capăt); momentul trebuie să fie unic și între margini — altfel
-`ore_nededuse` (lipsă). Un separator contrazis de ora sigură a unui rând de sub el = TOATE separatoarele ignorate (`separatoare_contrazise`). Un mesaj lung restrâns („Citește mai mult”)
+(lipsă). Documentele / media fără text n-au `data-pre-plain-text`: ora vine din msg-meta („HH:MM”), iar ziua dintr-un INTERVAL: separatoarele de zi prezente
+(„Azi” / „Ieri” / ziua săptămânii / dată, față de ziua citirii verificată; jos = cel de dinainte, sus = cel de după minus o zi; `ore_din_separator`) intersectat cu
+zilele dintre marginile vecine (orele sigure ale rândurilor confirmate — și restrânse / cu direcție incertă; în ora dublată, ambele momente — sau momentul
+citirii, la capăt); momentul trebuie să fie unic și între margini — altfel `ore_nededuse` (lipsă). Separatoare contrazise (rând datat în afara intervalului,
+interval gol, ordine necrescătoare) = TOATE ignorate (`separatoare_contrazise`). Browserul trebuie să fie în fusul `Europe/Bucharest` (altfel `ABORT_FUS_BROWSER`). Un mesaj lung restrâns („Citește mai mult”)
 are textul incomplet în DOM: `restrans`, nepersistat, semnalat. Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
 `REPER_VECHI` = alt colector a mers mai departe / `NESALVAT: …`); `complet` = nimic nepersistabil / trunchiat / compus, citire continuă, reperul anterior găsit;
 numărătorile pe categorii (`persistabile`, `nemesaj` = rând de sistem recunoscut POZITIV — dată, criptare, „mesaje necitite” —, `nerecunoscut`, `fara_ora`,

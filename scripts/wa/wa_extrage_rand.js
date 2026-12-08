@@ -129,5 +129,8 @@
     if (!o.eroare) o.marcaje = marcaje.has(r) ? (marcaje.get(r).length > 10 ? ['<multe>'] : marcaje.get(r)) : null
     return o
   }
-  return { titlu, panou: !!pEl, numere, zi_browser: ziBrowser, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
+  // fusul IANA al browserului: colectorul refuza citirea daca nu e Europe/Bucharest (orele si etichetele de zi sunt scrise in el)
+  let fus = null
+  try { fus = Intl.DateTimeFormat().resolvedOptions().timeZone || null } catch (e) { fus = null }
+  return { titlu, panou: !!pEl, numere, zi_browser: ziBrowser, fus, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
 }
