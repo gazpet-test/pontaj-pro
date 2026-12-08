@@ -493,6 +493,16 @@ class RadacinaProiecteTests(unittest.TestCase):
                 self.assertIn('sarit', Q.text_plan(a, plan))
             self.assertFalse((a / 'text_conv.txt').exists())
 
+    def test_pdf_local_peste_limita_sarit(self):
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            interior = a.parent / 'pdf' / 'A.pdf'
+            plan['input_sha256'] = self.pdf(interior)
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', interior.stat().st_size - 1):
+                self.assertIn('PDF prea mare', Q.text_plan(a, plan)['sarit'])
+            self.assertFalse((a / 'text_conv.txt').exists())
+
     def test_drepturi_largite_dupa_adaugare_refuzate_inaintea_fazei(self):
         with temporar() as root, patch.object(Q, 'RADACINI_PROIECTE', (root / 'proiecte_citire',)):
             s = Sistem(root)
@@ -1423,6 +1433,33 @@ class TextConvTests(unittest.TestCase):
             os.replace(pdf_dir / 'A.pdf', root / 'A.pdf')
             plan['source'] = str(root / 'A.pdf')
             self.assertIn('sarit', Q.text_plan(a, plan))
+
+    def test_pdf_peste_limita_sarit_explicit_la_limita_citit(self):
+        # Jakarinos #1321 r3: memoria plafonată (o citire de cel mult MAX_PDF_TEXT_OCTETI); paw-data, sub limită: neschimbat
+        import fitz
+        with temporar() as root:
+            a = fa_plan(root, 'A', n=1)
+            pdf_dir = root / 'planuri' / 'pdf'; pdf_dir.mkdir()
+            doc = fitz.open(); pg = doc.new_page(); pg.insert_text((72, 72), 'Text nativ ' * 8); doc.save(pdf_dir / 'A.pdf'); doc.close()
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = hashlib.sha256((pdf_dir / 'A.pdf').read_bytes()).hexdigest()
+            n = (pdf_dir / 'A.pdf').stat().st_size
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', n - 1):
+                r = Q.text_plan(a, plan)
+            self.assertIn('PDF prea mare', r['sarit'])
+            self.assertFalse((a / 'text_conv.txt').exists())
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', n):  # exact la limită: se citește
+                self.assertEqual(Q.text_plan(a, plan)['pagini_native'], 1)
+
+    def test_pdf_care_creste_dupa_verificarea_marimii_e_prins(self):
+        import types
+        with temporar() as root:
+            p = root / 'mare.pdf'; p.write_bytes(b'%PDF' + b'x' * 96)
+            stat_real = os.stat
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', 10), \
+                    patch.object(Q.os, 'stat', lambda c, *a, **k: types.SimpleNamespace(st_size=1)
+                                 if str(c) == str(p) else stat_real(c, *a, **k)):
+                self.assertIsNone(Q._citeste_pdf_limitat(p))  # mărimea „mică” la verificare, mare la citire
 
 
 if __name__ == '__main__':

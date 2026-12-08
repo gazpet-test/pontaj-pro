@@ -48,7 +48,10 @@ Toate comenzile rulează pe server, din `<clona>\scripts`, cu `<py>` = interpret
   confirmi orientarea pe foaia de contact și refaci planul) și `proces` (faza procesului unic și ora ultimei scrieri).
 - **Rezultatele** stau în fiecare plan: `read_lighton.json`, `read_mineru.json`, `comparatie.json`, `dezacorduri.jsonl` și, dacă
   PDF-ul sursă se găsește neschimbat (`<parinte>\pdf\<nume>.pdf` sau, doar pentru planurile din paw-data, sursa din plan pe
-  paw-data / Z: / G: / NAS, cu același sha256), `text_conv.txt`. Dezacordurile se arbitrează de om (sau, cu „da”-ul lui Răzvan, prin pașii plătiți existenți).
+  paw-data / Z: / G: / NAS, cu același sha256), `text_conv.txt`. PDF-ul se citește o singură dată, cel mult
+  `MAX_PDF_TEXT_OCTETI` (200 MB; mărimea verificată înainte, citirea plafonată la limită + 1 octet): peste limită textul se
+  sare cu motivul „PDF prea mare” — PDF-ul se taie pe bucăți (`_OCR_..._parteN.pdf`), fiecare cu planul ei (Jakarinos #1321 r3).
+  Sub limită, comportamentul pentru paw-data e cel dinainte (forma veche citea oricum tot fișierul pentru sha, fără plafon). Dezacordurile se arbitrează de om (sau, cu „da”-ul lui Răzvan, prin pașii plătiți existenți).
 - **`eroare` pe o cerere nu oprește coada.** Motive tipice: plan schimbat după adăugare, imagine schimbată, citire oprită
   (`stopped_no_retry`: termen / transport), bandă întreruptă la o cădere (`interrupted_needs_review`: rămâne la om, ca până
   acum — după verificare se șterge `request_started.json` al benzii și se adaugă din nou cererea), cerere invalidă (fișier

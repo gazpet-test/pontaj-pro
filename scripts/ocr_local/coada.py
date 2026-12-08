@@ -67,6 +67,9 @@ STARE_MAX_S = 60             # stare.json se reîmprospătează cel puțin o dat
 # Sursa PDF pentru textul convocator: doar de pe aceste rădăcini (citire), cu sha256 = cel din plan.
 SURSE_TEXT = ('C:/Users/Public/paw-data/', 'Z:/', 'G:/', '//gazpet-tnas/')
 # Planurile din proiecte_citire NU folosesc SURSE_TEXT: PDF-ul se copiază întâi în <COD>\ocr\…\pdf\ (Jakarinos #1321 r2 P1).
+# PDF-ul textului convocator se citește O DATĂ în memorie (sha + fitz pe aceiași bytes): cel mult atât (Jakarinos #1321 r3).
+# Peste limită textul se sare cu motiv explicit; PDF-ul se taie pe bucăți (_OCR_..._parteN.pdf) și fiecare bucată are planul ei.
+MAX_PDF_TEXT_OCTETI = 200 * 1024 * 1024
 
 
 def acum_iso():
@@ -750,6 +753,17 @@ def _pdf_proiect_permis(cand):
     return True
 
 
+def _citeste_pdf_limitat(cand):
+    """Bytes-ii PDF-ului, sau None dacă depășește MAX_PDF_TEXT_OCTETI. Mărimea se verifică înainte de deschidere, apoi se
+    citesc cel mult limita + 1 octeți: un fișier care crește între verificare și citire e prins, fără alocare nelimitată."""
+    limita = MAX_PDF_TEXT_OCTETI
+    if os.stat(cand).st_size > limita:
+        return None
+    with open(cand, 'rb') as f:
+        b = f.read(limita + 1)
+    return None if len(b) > limita else b
+
+
 def text_plan(plan_dir, doc):
     """Textul pe document (asamblare.asambleaza_document) în <plan>/text_conv.txt. Paginile native se citesc din PDF-ul sursă
     DOAR dacă e pe o rădăcină de citire și are sha256 = input_sha256 din plan; altfel textul se sare (nu e eroare)."""
@@ -765,19 +779,26 @@ def text_plan(plan_dir, doc):
         if (norm.lower().endswith('.pdf') and ':' not in norm[2:] and '/../' not in norm + '/'
                 and norm.lower().startswith(tuple(s.lower() for s in SURSE_TEXT))):
             candidati.append(pathlib.Path(src))
-    date = None
+    date, prea_mare = None, False
     for cand in candidati:
         try:
             if proiect and not _pdf_proiect_permis(cand):
                 continue
             if cand.is_file():
-                b = cand.read_bytes()  # o singură citire: sha-ul și fitz folosesc ACEIAȘI bytes (r2 P1: fără redeschidere)
+                # o singură citire, limitată: sha-ul și fitz folosesc ACEIAȘI bytes (r2 P1), memoria e plafonată (r3)
+                b = _citeste_pdf_limitat(cand)
+                if b is None:
+                    prea_mare = True
+                    continue
                 if hashlib.sha256(b).hexdigest() == doc.get('input_sha256'):
                     date = b
                     break
         except OSError:
             continue
     if date is None:
+        if prea_mare:
+            return {'sarit': 'PDF prea mare (peste %d MB): se taie pe bucati (_OCR_..._parteN.pdf), fiecare cu planul ei'
+                    % (MAX_PDF_TEXT_OCTETI // (1024 * 1024))}
         return {'sarit': 'sursa PDF negasita sau schimbata fata de plan'}
     import fitz
     pagini = sorted({int(p['page']) for p in doc.get('pages', [])})
