@@ -62,7 +62,9 @@ const HTML = [
   // 12: primit, text simplu (ultimul mesaj datat: marginea de sus a deducerii orelor)
   rand(12, bula({ lat: 'st', pre: `[10:12, 06.12.2026] ${T}: `, ora: '10:12', corp: sel('<span>ultimul</span>') })),
 ].join('')
-const dom = new JSDOM(`<!doctype html><div id="main"><header data-testid="conversation-header"><span dir="auto">Momeală</span><div data-testid="conversation-info-header"><button data-testid="conversation-info-header-button" title="Detalii contact"></button><div data-testid="conversation-info-header-content"><span data-testid="conversation-info-header-chat-title" dir="auto">${T}</span></div></div><span dir="auto">online</span></header><div data-testid="conversation-panel-messages">${HTML}</div></div>`)
+const dom = new JSDOM(`<!doctype html><div id="main"><header data-testid="conversation-header"><span dir="auto">Momeală</span><div data-testid="conversation-info-header"><button data-testid="conversation-info-header-button" title="Detalii contact"></button><div data-testid="conversation-info-header-content"><span data-testid="conversation-info-header-chat-title" dir="auto">${T}</span></div></div><span dir="auto">online</span></header><div data-testid="conversation-panel-messages">${HTML}</div></div>` +
+  // „Detalii contact” deschis: numărul (cu marcaje de direcție invizibile), plus alte texte din panou care nu sunt numere
+  `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><div data-testid="contact-info-header"><span>${T}</span></div><span data-testid="contact-info-secondary-title"><span>${ch(0x202A)}+40 710 000 001${ch(0x202C)}</span></span><div><span>Grupuri comune</span><span>2</span><span>06.12.2026</span><span>+40 710 000 009</span></div></div></div>`)
 const W = dom.window
 const zero = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
 W.Element.prototype.getBoundingClientRect = function () {
@@ -82,10 +84,14 @@ ok(typeof extractor === 'function', 'fișierul extractorului se evaluează la o 
 const captura = extractor(radacina)
 const R = captura.randuri
 
+// o verificare care dă de date lipsă (ex. rândul / mesajul așteptat nu există) = verificare PICATĂ și raportată, nu prăbușirea probei
+try {
 console.log('1. extractorul: titlul + un obiect pe fiecare rând, forma reală')
 ok(captura.titlu === T, 'titlul = [data-testid=conversation-info-header-chat-title] (nu primul span[dir=auto] din antet, nici „online”)')
 const gol = new JSDOM('<!doctype html><div id="main"><header><span dir="auto">Contact Unu</span></header></div>').window.document
 ok(extractor(gol).titlu === null && extractor(gol).randuri.length === 0, 'fără elementul de titlu: titlul null (colectorul refuză), fără selector de rezervă')
+ok(extractor(gol).panou === false && extractor(gol).numere.length === 0, 'fără „Detalii contact”: panou false, niciun număr')
+ok(captura.panou === true && JSON.stringify(captura.numere) === JSON.stringify(['+40 710 000 001']), 'numărul din subtitlul „Detalii contact” în ACEEAȘI captură, fără marcajele invizibile; data / „2” / un număr din alt loc al panoului nu intră' + ` (${JSON.stringify(captura.numere)})`)
 ok(R.length === randuriDom.length + 1, `ieșirea are exact ${randuriDom.length + 1} obiecte`)
 ok(R[0].sistem === true && R[0].incarcat === true && R[0].brut === CRIPTARE && R[0].id === 'AC' + '0'.repeat(29) + '999', 'sistemul: cu id, textul fără punctul ascuns / titlul SVG / „Află mai multe”')
 ok(JSON.stringify(R[1].parti) === JSON.stringify(['  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003)]), 'textul: spațiile de la început, emoji (alt), <br> și spațiul Unicode final păstrate')
@@ -111,7 +117,7 @@ sys.path.insert(0, sys.argv[1])
 import wa_colector as C
 c = json.load(sys.stdin)
 acum = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=datetime.timezone.utc)
-p = C.planifica([c], None, sys.argv[2], acum)
+p = C.planifica([c], None, sys.argv[2], acum, "40710000001")
 print(json.dumps({"numar": p["numar"], "lot": p["lot"], "complet": p["complet"], "cat": [C.clasifica_rand(x, sys.argv[2])[0] for x in c["randuri"]]}, ensure_ascii=False))
 `
 const py = JSON.parse(execFileSync('bash', ['-c', 'exec python3 -X utf8 -c "$1" "$2" "$3"', '_', PY, join(ROOT, 'scripts/wa'), T], { input: JSON.stringify(captura), encoding: 'utf8' }))
@@ -123,6 +129,9 @@ ok(lot[id(2)].text === 'Raport zilnic – 06.12\n* punct unu 12.345\n* punct doi
 ok(lot[id(4)].ora_mesaj === '2026-12-06T08:04:00Z' && lot[id(4)].tip === 'document' && lot[id(5)].tip === 'video', 'ora documentului dedusă între mesajele datate (10:03 .. 10:10), tipurile media')
 ok(lot[id(1)].text === '  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003), 'textul persistat = regula comună')
 ok(!lot[id(7)] && !lot[id(6)] && py.complet === false && py.numar.straina === 1, 'restrânsul / scheletul nu se persistă; străinul anulează (colectorul nu scrie nimic)')
+} catch (e) {
+  esec++; console.log('  NU  verificare întreruptă de date lipsă: ' + ((e && e.name) || 'Error') + ' (' + String((e && e.message) || '').slice(0, 80) + ')')
+}
 
 console.log(esec ? `\nEȘEC: ${esec} verificări picate (${nrOk} trecute)` : `\nTOATE VERIFICĂRILE AU TRECUT (${nrOk})`)
 process.exit(esec ? 1 : 0)

@@ -32,9 +32,10 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   ocupat (`TAB_OCUPAT`); un lacăt rămas de la un proces mort NU se sparge automat. TOATE uneltele care folosesc același tab (trimitere, citire, descărcare)
   trebuie să-l ia — integrarea în scripturile de pe server (în afara repo-ului) e pasul coordonatorului ÎNAINTE de pornirea colectorului. În plus, fiecare
   instantaneu capturează ATOMIC titlul antetului și rândurile (un singur apel JS). Id-ul mesajului din DOM NU mai conține conversația (de la 08.12.2026
-  `data-id` = doar id-ul hex), deci legătura cu contactul se face la deschidere: navigarea după număr + titlul = eticheta exactă sau numărul + numărul
-  VERIFICAT (titlul e chiar numărul sau „Detalii contact” arată exact numărul, citit atomic cu titlul; panoul se închide imediat). Un instantaneu fără titlu
-  sau cu alt titlu și orice rând cu alt expeditor („<nume>:” ≠ „Tu:” / titlul) anulează citirea (nimic scris).
+  `data-id` = doar id-ul hex), iar două contacte pot avea același nume salvat: navigarea după număr + titlul = eticheta exactă sau numărul, apoi — dacă titlul
+  nu e chiar numărul — „Detalii contact” se deschide și RĂMÂNE DESCHIS pe toată citirea, iar fiecare instantaneu capturează titlul + numărul din panou +
+  rândurile în același apel. Instantaneul e al contactului doar cu titlul confirmat ȘI numărul dovedit în aceeași captură; altfel (și cu zero rânduri), ca și
+  la un rând cu alt expeditor („<nume>:” ≠ „Tu:” / titlul), citirea e anulată (nimic scris). Panoul se închide la final (exact un buton „Închide” vizibil).
 - Registrul intențiilor (doar trimiterea): `WA_REGISTRU_INTENTII` = un dosar LOCAL pe server, în afara repo-ului (ex. `C:\Users\Public\paw-data\wa_intentii`).
 
 ## Protocolul trimiterii (ce adaugă scriptul de trimitere existent)
@@ -101,6 +102,7 @@ ieșirea verificată de om.
 ## Securitate
 - Ce se citește din WhatsApp e **conținut extern**: se stochează ca date; nimic de aici nu îl interpretează, nu îl execută, nu îl trimite mai departe.
 - Colectorul nu scrie în casetă, nu apasă Enter, nu descarcă, nu apasă Escape (tab-ul poate fi comun cu alte unelte). Singurele acțiuni în pagină: navigarea
-  la conversația contactului, deschiderea + închiderea „Detalii contact” (butonul „Închide” / „Close”, exact unul vizibil) și derularea panoului de mesaje.
+  la conversația contactului, deschiderea „Detalii contact” (ținut deschis cât se citește) + închiderea lui la final (butonul „Închide” / „Close”, exact unul
+  vizibil) și derularea panoului de mesaje.
   Nu apasă „Citește mai mult”.
 - Textele către BD trec prin parametri (psycopg) sau ca literali base64 în SQL static pe stdin (psql), niciodată concatenate ca text în SQL.

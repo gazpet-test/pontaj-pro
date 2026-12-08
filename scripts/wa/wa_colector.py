@@ -8,10 +8,11 @@
 # Conexiunea: WA_DB_DSN (forma URI, fara parola) + pgpass; browserul: WA_CDP_OWNER / WA_CDP_ASISTENT = portul CDP (loopback) al fiecarui cont. Exclusivitatea
 #   tab-ului e OBLIGATORIE: WA_LACAT_TAB_DIR (lacatul wa_jurnal.LacatTab, luat pe toata trecerea; TOATE uneltele care folosesc tab-ul il iau). Fara el = cod 2.
 # Legarea mesaj -> conversatie (DOM-ul real din 08.12.2026: data-id = DOAR id-ul mesajului, hex, fara JID; docs/wa/CONTINUITATE_WHATSAPP.md §3.1):
-#   * conversatia e legata de contact LA DESCHIDERE: navigarea dupa numar + titlul antetului = eticheta exacta sau numarul + numarul VERIFICAT (titlul e chiar
-#     numarul sau „Detalii contact” arata exact numarul, citit atomic cu titlul); fara numar verificat = IDENTITATE, nimic citit;
-#   * fiecare INSTANTANEU = titlul antetului + toate randurile, capturate ATOMIC intr-un singur apel JS (wa_extrage_rand.js); un instantaneu fara titlu sau cu
-#     alt titlu decat cel confirmat = toate randurile lui „straina” = citirea anulata (nimic scris);
+#   * deschiderea: navigarea dupa numar + titlul antetului = eticheta exacta sau numarul; daca titlul nu e chiar numarul, „Detalii contact” se deschide si
+#     RAMANE DESCHIS pe toata citirea (doua contacte pot avea acelasi nume salvat: numele singur nu e identitate);
+#   * fiecare INSTANTANEU = titlul antetului + numerele din „Detalii contact” + toate randurile, capturate ATOMIC intr-un singur apel JS (wa_extrage_rand.js);
+#     instantaneul e al contactului DOAR daca titlul = cel confirmat SI numarul e dovedit in aceeasi captura (titlul numeric sau panoul = exact numarul);
+#     altfel (si cu zero randuri) = antet_nepotrivit = citirea anulata (nimic scris); fara numar verificat la deschidere = IDENTITATE, nimic citit;
 #   * cheia sursei = id-ul mesajului (forma reala: hex 16..64, data-testid conv-msg-<acelasi id>); orice alta forma = cheie_invalida (inclusiv vechiul
 #     true_/false_<JID>_<id>: doua forme ale aceluiasi mesaj ar da doua chei);
 #   * eticheta expeditorului din rand („Tu:” / „You:” / „<titlu>:”) — alt expeditor intr-o conversatie 1:1 = straina;
@@ -125,8 +126,7 @@ def clasifica_rand(info, titlu):
     if not cheie and not pre.strip() and not are_continut and not info.get("sistem"):
         return ("nemesaj" if este_rand_sistem(info.get("brut")) else "nerecunoscut"), None, semne, None
     if not RE_ID_MESAJ.match(cheie) or not J.RE_CHEIE_SURSA.match(cheie): return "cheie_invalida", None, semne, None
-    id_test = info.get("idTest")
-    if id_test is not None and id_test != cheie: return "cheie_invalida", None, semne, None      # data-testid conv-msg-<id> diferit de data-id
+    if info.get("idTest") != cheie: return "cheie_invalida", None, semne, None                 # data-testid conv-msg-<id> lipsa / diferit de data-id
     if info.get("sistem") is True:
         return ("nemesaj" if este_rand_sistem(info.get("brut")) else "nerecunoscut"), None, semne, cheie
     if info.get("incarcat") is not True: return "neincarcat", None, semne, cheie                 # schelet virtualizat (sau forma necunoscuta: fail-closed)
@@ -187,10 +187,19 @@ def imbina_chei(ordine, chei):
 
 
 def _instantaneu_norm(s):
-    """{titlu, randuri}; o lista simpla de randuri (fara titlu) devine {titlu: None, randuri} — planifica o refuza (fara antet verificat). Altceva = TypeError."""
-    if isinstance(s, dict) and isinstance(s.get("randuri"), list): return {"titlu": s.get("titlu"), "randuri": s["randuri"]}
-    if isinstance(s, list): return {"titlu": None, "randuri": s}
+    """{titlu, panou, numere, randuri}; o lista simpla de randuri devine un instantaneu fara titlu / numar — planifica il refuza. Altceva = TypeError."""
+    if isinstance(s, dict) and isinstance(s.get("randuri"), list):
+        return {"titlu": s.get("titlu"), "panou": s.get("panou") is True, "numere": s.get("numere") if isinstance(s.get("numere"), list) else [], "randuri": s["randuri"]}
+    if isinstance(s, list): return {"titlu": None, "panou": False, "numere": [], "randuri": s}
     raise TypeError("instantaneu invalid")
+
+
+def instantaneu_confirmat(s, titlu, numar):
+    """Un instantaneu apartine conversatiei contactului DOAR daca, in aceeasi captura: titlul = titlul confirmat la deschidere SI numarul e dovedit — titlul e
+    chiar numarul, sau „Detalii contact” (deschis) arata exact numarul. Numele singur nu e identitate (doua contacte pot avea acelasi nume salvat)."""
+    if titlu is None or J.norm_numar(numar) is None or not isinstance(s, dict) or s.get("titlu") is None: return False
+    if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
+    return antet_confirma(s["titlu"], numar, None) or (s.get("panou") is True and numar_din_detalii(s.get("numere"), numar))
 
 
 def normalizeaza_citire(x):
@@ -214,24 +223,33 @@ def deduce_ore(ordine, mesaje, semne_k, acum):
         inainte = [mo for j, mo in datate if j < i]
         dupa = [mo for j, mo in datate if j > i]
         if not inainte: nededuse += 1; continue
-        jos = J.ora_locala(inainte[-1])
-        sus = J.ora_locala(dupa[0] if dupa else acum)
+        jos, sus = inainte[-1], (dupa[0] if dupa else acum)
+        zi_jos, zi_sus = J.ora_locala(jos).date(), J.ora_locala(sus).date()
         cand = []
-        if 0 <= (sus.date() - jos.date()).days <= MAX_ZILE_DEDUCERE:
-            zi = jos.date()
-            while zi <= sus.date():
-                local = datetime.datetime(zi.year, zi.month, zi.day, hh, mm)
-                if jos <= local <= sus: cand.append(local)
+        if 0 <= (zi_sus - zi_jos).days <= MAX_ZILE_DEDUCERE:
+            zi = zi_jos
+            while zi <= zi_sus:
+                cand += [m for m in momente_locale(datetime.datetime(zi.year, zi.month, zi.day, hh, mm)) if jos <= m <= sus]
                 zi += datetime.timedelta(days=1)
-        moment = J.moment_local_spre_aware(cand[0]) if len(cand) == 1 else None
-        if moment is None: nededuse += 1; continue
-        mesaje[k]["ora_mesaj"] = J.iso(moment); deduse += 1
+        # UN SINGUR moment (nu doar o zi): ora dublata de la trecerea la ora de iarna da doua momente in aceeasi zi
+        if len(cand) != 1: nededuse += 1; continue
+        mesaje[k]["ora_mesaj"] = J.iso(cand[0]); deduse += 1
     return deduse, nededuse
 
 
-def planifica(instantanee, reper_cheie, titlu, acum=None):
+def momente_locale(local_naiv):
+    """TOATE momentele aware care au ora Romaniei = local_naiv: 0 (ora inexistenta), 1 sau 2 (ora dublata la trecerea la ora de iarna)."""
+    out = []
+    for off in (3, 2):
+        m = (local_naiv - datetime.timedelta(hours=off)).replace(tzinfo=J.UTC)
+        if J.offset_bucuresti(m) == off: out.append(m)
+    return out
+
+
+def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
     """Clasifica FIECARE instantaneu, imbina cheile tuturor, detecteaza conflictele si discontinuitatea, rezolva scheletele si deduce orele. titlu = titlul
-    confirmat la deschidere; un instantaneu cu alt titlu (sau fara) = toate randurile lui straine. Intoarce: lot (in ordinea imbinata, doar mesajele cu ora),
+    confirmat la deschidere, numar = numarul contactului; un instantaneu neconfirmat (instantaneu_confirmat: alt titlu / fara numar dovedit) = toate
+    randurile lui straine + antet_nepotrivit (colectarea il anuleaza si cu zero randuri). Intoarce: lot (in ordinea imbinata, doar mesajele cu ora),
     numar (categoriile insumate pe toate randurile inspectate + numaratorile pe chei), reper_gasit, reper_nou, complet, curat, citite, confirmat_gol."""
     instantanee = [_instantaneu_norm(s) for s in (instantanee or [])]
     tc = fara_marcaje(titlu) if titlu is not None else None
@@ -240,8 +258,8 @@ def planifica(instantanee, reper_cheie, titlu, acum=None):
     mesaje, semne_k, ordine, incarcate, citite = {}, {}, [], set(), 0
     for s in instantanee:
         randuri = s["randuri"]
-        if tc is None or s.get("titlu") is None or fara_marcaje(s["titlu"]) != tc:
-            # instantaneu fara antet verificat / cu alt antet: nimic din el nu se leaga de conversatie
+        if not instantaneu_confirmat(s, tc, numar):
+            # instantaneu fara antet + numar verificate / cu alt antet sau alt numar: nimic din el nu se leaga de conversatie
             nr["antet_nepotrivit"] += 1; nr["straina"] += len(randuri); citite += len(randuri); continue
         chei_s = []
         for r in randuri:
@@ -327,8 +345,20 @@ def _progres_sigur(baza, contact_id, cont, reper_cheie, reusita, gol, nota, log)
 
 def colecteaza_conversatia(baza, cititor, rand_lista, n=40, log=print, acum=None):
     """O conversatie din lista alba: deschide (titlul + numarul verificate), citeste, scrie lotul, apoi progresul (DOAR dupa persistare). Intoarce rezumatul
-    (fara texte): ok = mesajele persistate (sau nimic de persistat) SI progresul confirmat; complet = citire concludenta; gol; progres; numaratori."""
+    (fara texte): ok = mesajele persistate (sau nimic de persistat) SI progresul confirmat; complet = citire concludenta; gol; progres; numaratori.
+    La final (orice rezultat) cititorul inchide „Detalii contact” (termina); o inchidere esuata e raportata, nu schimba rezultatul colectarii."""
+    try:
+        return _colecteaza(baza, cititor, rand_lista, n, log, acum)
+    finally:
+        termina = getattr(cititor, "termina", None)
+        if callable(termina):
+            try: termina()
+            except Exception as e: log(json.dumps({"cont": rand_lista.get("cont"), "contact_id": rand_lista.get("contact_id"), "inchidere_detalii": f"{type(e).__name__}: {str(e)[:120]}"}))
+
+
+def _colecteaza(baza, cititor, rand_lista, n, log, acum):
     cont, contact_id = rand_lista["cont"], int(rand_lista["contact_id"])
+    numar = rand_lista["numar"]
     reper = rand_lista.get("reper_cheie")
     rez = {"cont": cont, "contact_id": contact_id, "ok": False, "complet": False}
 
@@ -349,20 +379,20 @@ def colecteaza_conversatia(baza, cititor, rand_lista, n=40, log=print, acum=None
     except Exception as e:
         return fara_lot("CITIRE", f"{type(e).__name__}: {str(e)[:120]}")
     instantanee, incomplet, motive = list(c["instantanee"]), c["incomplet"], [c["motiv"]] if c["motiv"] else []
-    p = planifica(instantanee, reper, titlu, acum)
+    p = planifica(instantanee, reper, titlu, acum, numar)
     recitire_esuata = False
-    if not p["reper_gasit"] and n < 500 and not p["numar"]["straina"]:
+    if not p["reper_gasit"] and n < 500 and not p["numar"]["straina"] and not p["numar"]["antet_nepotrivit"]:
         try:
             c2 = normalizeaza_citire(cititor.mesaje(min(500, n * 3)))
-            p2 = planifica(instantanee + c2["instantanee"], reper, titlu, acum)         # recitirea se ADAUGA (instantaneele se imbina, nimic nu se inlocuieste)
+            p2 = planifica(instantanee + c2["instantanee"], reper, titlu, acum, numar)   # recitirea se ADAUGA (instantaneele se imbina, nimic nu se inlocuieste)
             instantanee += c2["instantanee"]; p = p2; incomplet = incomplet or c2["incomplet"]
             if c2["motiv"]: motive.append(c2["motiv"])
         except Exception as e:
             # recitirea a picat: lotul primei citiri se persista, dar golul NU e dovedit si reperul NU se muta
             recitire_esuata = True; rez["eroare_recitire"] = f"RECITIRE: {type(e).__name__}: {str(e)[:120]}"
     nr = p["numar"]
-    if nr["straina"]:
-        # randuri ale altei conversatii / instantanee cu alt antet: nimic nu se scrie pe acest contact
+    if nr["straina"] or nr["antet_nepotrivit"]:
+        # randuri ale altei conversatii / instantanee cu alt antet sau numar (si cu zero randuri): nimic nu se scrie pe acest contact
         return fara_lot("IDENTITATE", f"{nr['straina']} randuri ale altei conversatii sau fara antet confirmat ({nr['antet_nepotrivit']} instantanee); nimic scris")
     lot = p["lot"]
     neconcludent = incomplet or recitire_esuata or nr["discontinuu"] > 0
@@ -450,18 +480,6 @@ def cod_iesire(trecere):
 
 # ----------------------------------------------------------------------------------------------------------------------- cititorul real (Playwright, CDP loopback)
 _JS = None
-# „Detalii contact”: titlul antetului si numerele de telefon din panou, ATOMIC (acelasi apel). Doar citire.
-_JS_DETALII = r"""() => {
-  const t = document.querySelector('#main header [data-testid="conversation-info-header-chat-title"]')
-  const p = document.querySelector('[data-testid="chat-info-drawer"]')
-  const nr = []
-  if (p) for (const e of p.querySelectorAll('span, div')) {
-    if (e.children.length) continue
-    const s = String(e.textContent || '').trim()
-    if (/^\+?[0-9][0-9 ()\-.\u200e\u200f\u202a-\u202e\u2066-\u2069]{7,}$/.test(s)) nr.push(s)
-  }
-  return { titlu: t ? String(t.textContent || '') : null, panou: !!p, numere: nr }
-}"""
 # derularea in sus cu ~80% din inaltimea panoului (pasul < ecranul: niciun rand nu sare peste fereastra de randare). Intoarce {inainte, dupa} sau null.
 _JS_DERULARE = r"""() => {
   const r = document.querySelector('#main [role="row"]')
@@ -501,8 +519,8 @@ def chei_incarcate(instantanee):
 
 class CititorCdp:
     """Citeste conversatii din tab-ul web.whatsapp.com al unui Edge deschis cu CDP pe loopback (portul din WA_CDP_<CONT>). Nu scrie in caseta, nu trimite,
-    nu descarca, nu apasa Escape; singurele actiuni in pagina: navigarea la conversatia contactului, deschiderea si inchiderea „Detalii contact” (verificarea
-    numarului) si derularea panoului. Tine lacatul tab-ului (obligatoriu) pe toata trecerea."""
+    nu descarca, nu apasa Escape; singurele actiuni in pagina: navigarea la conversatia contactului, deschiderea „Detalii contact” (tinut deschis pe toata
+    citirea: numarul e in fiecare instantaneu) si inchiderea lui la final (termina), derularea panoului. Tine lacatul tab-ului (obligatoriu) pe toata trecerea."""
 
     MAX_PASI = 30
     ASTEPTARI_SUS = 3
@@ -510,7 +528,7 @@ class CititorCdp:
     def __init__(self, port, cont, dosar_lacat):
         if not str(port).isdigit(): raise ValueError("portul CDP trebuie sa fie numeric")
         self.port = str(port); self._p = None; self.page = None; self._titlu = None; self._numar = None; self._eticheta = None
-        self._prima = None; self.numar_verificat = False
+        self._prima = None; self.numar_verificat = False; self._panou = False
         self._lacat = J.LacatTab(dosar_lacat, cont, "wa_colector")
 
     def __enter__(self):
@@ -534,49 +552,46 @@ class CititorCdp:
             self._p = None; self._lacat.elibereaza()
 
     def _captura(self):
-        """Titlul + randurile, ATOMIC (un singur apel sincron in pagina)."""
+        """Titlul + numerele din „Detalii contact” + randurile, ATOMIC (un singur apel sincron in pagina)."""
         r = self.page.evaluate(_js_extractor())
         if not (isinstance(r, dict) and isinstance(r.get("randuri"), list)): raise RuntimeError("EXTRACTOR_RASPUNS_INVALID")
-        return {"titlu": r.get("titlu"), "randuri": r["randuri"]}
-
-    def _verifica_numar_detalii(self, titlu):
-        """Deschide „Detalii contact”, citeste ATOMIC titlul + numerele din panou, inchide panoul. True doar daca titlul e acelasi si numerele = numarul cerut."""
-        page = self.page
-        btn = page.locator('#main header [data-testid="conversation-info-header-button"]')
-        if btn.count() != 1: return False
-        btn.first.click(timeout=15000)
-        try:
-            page.locator('[data-testid="chat-info-drawer"]').first.wait_for(timeout=15000); page.wait_for_timeout(800)
-            d = page.evaluate(_JS_DETALII)
-        finally:
-            inchise = [b for b in page.locator('[aria-label="Închide"], [aria-label="Close"]').all() if b.is_visible()]
-            if len(inchise) != 1: raise RuntimeError(f"ABORT_DETALII_NEINCHISE ({len(inchise)} butoane de inchidere vizibile)")
-            inchise[0].click(timeout=5000)
-            page.locator('[data-testid="chat-info-drawer"]').first.wait_for(state="hidden", timeout=10000)
-        return (isinstance(d, dict) and d.get("panou") is True and isinstance(d.get("titlu"), str) and fara_marcaje(d["titlu"]) == fara_marcaje(titlu)
-                and numar_din_detalii(d.get("numere"), self._numar))
+        return _instantaneu_norm(r)
 
     def deschide(self, cont, numar, eticheta=None):
+        """Navigheaza la conversatia numarului, verifica titlul (eticheta / numarul) si — daca titlul nu e chiar numarul — deschide „Detalii contact” si il
+        LASA DESCHIS pe toata citirea: fiecare instantaneu poarta numarul, nu doar numele (termina() il inchide)."""
         page = self.page
         if J.norm_numar(numar) is None: raise RuntimeError("ABORT_NUMAR_INVALID")
-        self._titlu = None; self._numar = J.norm_numar(numar); self._eticheta = eticheta; self._prima = None; self.numar_verificat = False
+        self._titlu = None; self._numar = J.norm_numar(numar); self._eticheta = eticheta; self._prima = None; self.numar_verificat = False; self._panou = False
         page.goto(f"https://web.whatsapp.com/send?phone={self._numar}", wait_until="domcontentloaded", timeout=120000)
         try: page.locator('#main header [data-testid="conversation-info-header-chat-title"]').first.wait_for(timeout=120000)
         except Exception as e: raise RuntimeError("ABORT_CONVERSATIA_NU_S_A_DESCHIS") from e
         page.wait_for_timeout(1500)
         titlu = self._captura().get("titlu")
         if not antet_confirma(titlu, numar, eticheta): raise RuntimeError("ABORT_WRONG_CHAT")
-        # numarul: titlul e chiar numarul, altfel „Detalii contact” (fara el conversatia nu se citeste: colecteaza_conversatia refuza IDENTITATE)
-        verificat = antet_confirma(titlu, numar, None) or self._verifica_numar_detalii(titlu)
-        # captura DUPA verificare e PRIMUL instantaneu al citirii (acelasi titlu, verificat iar in planifica)
+        if not antet_confirma(titlu, numar, None):
+            btn = page.locator('#main header [data-testid="conversation-info-header-button"]')
+            if btn.count() != 1: raise RuntimeError("ABORT_DETALII_INDISPONIBILE")
+            btn.first.click(timeout=15000); self._panou = True
+            try: page.locator('[data-testid="chat-info-drawer"]').first.wait_for(timeout=15000)
+            except Exception as e: raise RuntimeError("ABORT_DETALII_INDISPONIBILE") from e
+            page.wait_for_timeout(800)
+        # captura cu panoul deschis = PRIMUL instantaneu al citirii (titlu + numar + randuri, verificate iar in planifica)
         c = self._captura()
-        if c.get("titlu") != titlu: raise RuntimeError("ABORT_CONVERSATIA_SCHIMBATA")
-        self._titlu = titlu; self._prima = c; self.numar_verificat = verificat is True
+        self._titlu = titlu; self._prima = c; self.numar_verificat = instantaneu_confirmat(c, titlu, self._numar)
         return titlu
+
+    def termina(self):
+        """Inchide „Detalii contact” daca l-a deschis (exact un buton „Inchide” / „Close” vizibil; altfel RuntimeError, nimic apasat)."""
+        if not getattr(self, "_panou", False): return
+        self._panou = False
+        inchise = [b for b in self.page.locator('[aria-label="Închide"], [aria-label="Close"]').all() if b.is_visible()]
+        if len(inchise) != 1: raise RuntimeError(f"ABORT_DETALII_NEINCHISE ({len(inchise)} butoane de inchidere vizibile)")
+        inchise[0].click(timeout=5000)
 
     def _instantaneu(self):
         c = self._captura()
-        if c.get("titlu") != self._titlu or not antet_confirma(c.get("titlu"), self._numar, self._eticheta): raise RuntimeError("ABORT_CONVERSATIA_SCHIMBATA")
+        if c.get("titlu") != self._titlu or not instantaneu_confirmat(c, self._titlu, self._numar): raise RuntimeError("ABORT_CONVERSATIA_SCHIMBATA")
         return c
 
     def _deruleaza(self):

@@ -92,8 +92,8 @@ DOAR pe ea, iar orice altă formă iese pe o categorie de refuz (nu ca mesaj gre
 
 | Ce | Forma reală (08.12.2026) | Cum o folosește colectorul |
 |---|---|---|
-| Titlul | `#main header [data-testid="conversation-info-header-chat-title"]` (numele salvat al contactului) | identitatea, la deschidere și în FIECARE instantaneu (același apel JS cu rândurile) |
-| Numărul | „Detalii contact”: `[data-testid="chat-info-drawer"] … [data-testid="contact-info-secondary-title"]` = `+40 7xx xxx xxx` | verificat o dată la deschidere (atomic cu titlul), panoul se închide imediat |
+| Titlul | `#main header [data-testid="conversation-info-header-chat-title"]` (numele salvat al contactului) | la deschidere și în FIECARE instantaneu (același apel JS cu rândurile) |
+| Numărul | „Detalii contact”: `[data-testid="chat-info-drawer"] … [data-testid="contact-info-secondary-title"]` = `+40 7xx xxx xxx` (cu marcaje de direcție) | panoul ținut DESCHIS pe toată citirea (derularea merge), numărul capturat în FIECARE instantaneu; numele singur nu e identitate (omonime) |
 | Id-ul | `[role=row] > [data-id]` = hex majuscule 20–32 (22 = WhatsApp Web, 32 = telefon), `data-testid="conv-msg-<același id>"` | cheia sursei; altă formă / testid diferit = `cheie_invalida` |
 | Sistem | anunțul de criptare are și el id + `[data-testid="system_message"]`; textul în `span[dir]` („Mesajele **ş**i apelurile…”, ş/ţ cu SEDILĂ) | `nemesaj` dacă textul e recunoscut, altfel `nerecunoscut`; începutul conversației |
 | Schelete | rândurile din afara ecranului: id fără `msg-container` | `neincarcat`; conținutul vine din instantaneul în care sunt randate |
@@ -104,8 +104,9 @@ DOAR pe ea, iar orice altă formă iese pe o categorie de refuz (nu ca mesaj gre
 | Media | `document-thumb` (+ `title` „Descarcă / Vezi „nume””), `image-thumb`, `video-content` | tipul mesajului |
 | Separatoare de zi | „duminică” / „Ieri” / „Azi” = elemente între rânduri (nu `[role=row]`) | NEFOLOSITE în v2 (propunere separată: margini sigure pentru zi) |
 
-Reguli (L11 / L12 / L18): cheia = id-ul mesajului; conversația = cea deschisă după număr, cu titlul confirmat și numărul verificat; un instantaneu fără
-titlul confirmat sau un rând cu alt expeditor anulează citirea; direcția fără două semnale concordante, textul restrâns, scheletele nerezolvate și orele
+Reguli (L11 / L12 / L18): cheia = id-ul mesajului (cu `conv-msg-<id>` obligatoriu); conversația = cea deschisă după număr, cu titlul confirmat și numărul
+dovedit în FIECARE instantaneu (titlul numeric sau panoul = exact numărul); un instantaneu neconfirmat (și cu zero rânduri) sau un rând cu alt expeditor
+anulează citirea; ora dedusă doar dacă MOMENTUL e unic (ora dublată de la trecerea la ora de iarna = nededusă); direcția fără două semnale concordante, textul restrâns, scheletele nerezolvate și orele
 nededuse NU se persistă și se semnalează durabil ca lipsă (reperul rămâne). Proba fără BD a cititorului pe conversația de probă (08.12): citire completă cu
 începutul confirmat, direcțiile și orele monotone; rămân semnalate un mesaj restrâns și trei mesaje fără text de la capăt, a căror zi e ambiguă (07 sau 08.12).
 
@@ -135,6 +136,8 @@ nededuse NU se persistă și se semnalează durabil ca lipsă (reperul rămâne)
 - 08.12.2026 — colector v2 (DOM-ul real): cheia = id-ul hex al mesajului (fără JID), conversația legată la deschidere (titlu + număr verificat în „Detalii
   contact”) și verificată în fiecare instantaneu, direcția din semnale concordante, schelete virtualizate, ora dedusă pentru documente, text restrâns
   refuzat, liste păstrate întregi, derulare cu poziția panoului. Fără schimbări de BD. Rocky (redari@).
+  Review Jakarinos r1 (1 P1 + 3 P2): numărul capturat în FIECARE instantaneu cu „Detalii contact” ținut deschis (contacte omonime), `conv-msg-<id>`
+  obligatoriu, instantaneul gol cu alt antet anulează citirea, momentul (nu doar ziua) unic la ora dublată; mutanții „prinși” doar pe aserțiuni.
 - 07.12.2026 — v1.5 (pregătirea pe clonă, blocat): poarta 0e — `set_config` scos din RPC-urile owner publice (logica în `wa.owner_*`, neexpuse) + postcondiția
   0e înainte de COMMIT; revenirea: postcondiția pe politici = lista exactă a celor 9 (nu prefixul `wa_`, care prindea 4 politici vechi), politicile altor tabele
   recomparate; lista de obiecte L15 cu rândul `membru wa_colector <- postgres de supabase_admin`; probele PGlite și de concurență ca `postgres` NOSUPERUSER.

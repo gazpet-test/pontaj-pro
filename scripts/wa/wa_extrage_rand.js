@@ -3,6 +3,7 @@
 // DOAR citire: nu modifica DOM-ul, nu face click. Fiecare rand -> un obiect; o eroare pe un rand = {eroare} (nu dispare).
 // Forma DOM-ului (WhatsApp Web, verificata pe conversatia de proba 08.12.2026, docs/wa/CONTINUITATE_WHATSAPP.md §3.1):
 //   * titlul = #main header [data-testid="conversation-info-header-chat-title"] (fara alt selector de rezerva: lipsa lui = refuz in colector);
+//   * numarul = [data-testid="chat-info-drawer"] („Detalii contact”, deschis de colector) — capturat cu titlul si randurile;
 //   * fiecare rand [role=row] are un [data-id] = DOAR id-ul mesajului (hex, fara true_/false_ si fara JID) si data-testid="conv-msg-<acelasi id>";
 //   * randurile din afara ecranului sunt SCHELETE: au id, dar nu au continut (nici msg-container, nici mesaj de sistem) -> incarcat = false;
 //   * mesajele de sistem (anuntul de criptare etc.) au si ele id, plus [data-testid="system_message"];
@@ -86,5 +87,17 @@
       return { eroare: 'EVALUARE: ' + ((e && e.name) || 'Error') }
     }
   }
-  return { titlu, randuri: [...d.querySelectorAll('#main [role="row"]')].map(extrage) }
+  // „Detalii contact” (tinut DESCHIS de colector pe toata citirea): numerele de telefon din panou, in ACEEASI captura cu titlul si randurile —
+  // identitatea conversatiei legata de numar la fiecare instantaneu (doua contacte pot avea acelasi nume salvat)
+  // doar subtitlul contactului (acolo e numarul, vazut pe DOM-ul real), doar forma „+cifre…”: datele / numaratorile din panou nu sunt numere
+  const pEl = d.querySelector('[data-testid="chat-info-drawer"]')
+  const numere = []
+  if (pEl) {
+    for (const e of pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div')) {
+      if (e.children.length) continue
+      const s = String(e.textContent || '').replace(/\p{Cf}/gu, '').trim()
+      if (/^\+[0-9][0-9 ()\-.]{7,}$/.test(s)) numere.push(s)
+    }
+  }
+  return { titlu, panou: !!pEl, numere, randuri: [...d.querySelectorAll('#main [role="row"]')].map(extrage) }
 }

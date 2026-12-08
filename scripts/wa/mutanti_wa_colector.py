@@ -6,24 +6,31 @@ import os, sys, shutil, tempfile, subprocess
 
 AICI = os.path.dirname(os.path.abspath(__file__))
 MUTANTI = [
-    # identitatea: antetul verificat la FIECARE instantaneu (planifica) si la citire (cititorul)
-    ("antet: instantaneu fara antet verificat acceptat", "if tc is None or s.get(\"titlu\") is None or fara_marcaje(s[\"titlu\"]) != tc:",
-     "if tc is None or (s.get(\"titlu\") is not None and fara_marcaje(s[\"titlu\"]) != tc):"),
-    ("antet: titlu schimbat intre instantanee acceptat", "if tc is None or s.get(\"titlu\") is None or fara_marcaje(s[\"titlu\"]) != tc:",
-     "if tc is None or s.get(\"titlu\") is None:"),
-    ("antet: verificarea pe instantaneu scoasa", "if tc is None or s.get(\"titlu\") is None or fara_marcaje(s[\"titlu\"]) != tc:", "if False:"),
-    ("antet: cititorul nu mai compara titlul", "if c.get(\"titlu\") != self._titlu or not antet_confirma(c.get(\"titlu\"), self._numar, self._eticheta): raise",
-     "if not antet_confirma(c.get(\"titlu\"), self._numar, self._eticheta): raise"),
-    ("antet: titlul dupa verificarea numarului necomparat", "if c.get(\"titlu\") != titlu: raise RuntimeError(\"ABORT_CONVERSATIA_SCHIMBATA\")", "pass"),
+    # identitatea: titlul + numarul verificate la FIECARE instantaneu (planifica) si la citire (cititorul)
+    ("antet: instantaneu fara titlu acceptat", "or not isinstance(s, dict) or s.get(\"titlu\") is None: return False\n    if fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu)",
+     "or not isinstance(s, dict): return False\n    if s.get(\"titlu\") is not None and fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu)"),
+    ("antet: titlu schimbat intre instantanee acceptat", "if fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False",
+     "if not fara_marcaje(titlu): return False"),
+    ("antet: verificarea pe instantaneu scoasa", "if not instantaneu_confirmat(s, tc, numar):", "if False:"),
+    ("identitate (jak r1 P1): numele singur = identitate (numarul din panou ignorat)",
+     "return antet_confirma(s[\"titlu\"], numar, None) or (s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar))", "return True"),
+    ("identitate: panou inchis acceptat", "(s.get(\"panou\") is True and numar_din_detalii(", "(numar_din_detalii("),
+    ("identitate: cititorul nu mai verifica numarul pe instantaneu", "if c.get(\"titlu\") != self._titlu or not instantaneu_confirmat(c, self._titlu, self._numar): raise",
+     "if c.get(\"titlu\") != self._titlu: raise"),
+    ("identitate: numarul la deschidere presupus verificat", "self.numar_verificat = instantaneu_confirmat(c, titlu, self._numar)", "self.numar_verificat = True"),
     ("identitate: numarul neverificat acceptat", "if getattr(cititor, \"numar_verificat\", False) is not True or not isinstance(titlu, str)",
      "if not isinstance(titlu, str)"),
     ("identitate: Detalii contact = orice numar care contine numarul cerut", "return can == {b}", "return b in can"),
-    ("identitate: Detalii contact fara titlu comparat", "and fara_marcaje(d[\"titlu\"]) == fara_marcaje(titlu)", ""),
+    ("identitate (jak r1 P2): instantaneu gol cu alt antet ignorat", "if nr[\"straina\"] or nr[\"antet_nepotrivit\"]:", "if nr[\"straina\"]:"),
+    ("panou: inchidere cu mai multe butoane vizibile", "if len(inchise) != 1: raise RuntimeError(f\"ABORT_DETALII_NEINCHISE", "if not inchise: raise RuntimeError(f\"ABORT_DETALII_NEINCHISE"),
+    ("panou: colectarea nu inchide panoul", "        if callable(termina):\n", "        if False:\n"),
     ("identitate: alt expeditor acceptat", "if et and et not in ETICHETE_EU and et != titlu + \":\": return \"straina\"", "if False: return \"straina\""),
     ("identitate: titlu neconfirmat acceptat", "if titlu is None: return \"straina\", None, semne, cheie", "if titlu is None: titlu = \"\""),
     # cheia
     ("cheie: forma veche / orice text acceptat", "RE_ID_MESAJ = re.compile(r\"^[0-9A-F]{16,64}$\")", "RE_ID_MESAJ = re.compile(r\"^[0-9A-Za-z_@.:-]{6,200}$\")"),
-    ("cheie: conv-msg-<id> diferit acceptat", "if id_test is not None and id_test != cheie: return \"cheie_invalida\"", "if False: return \"cheie_invalida\""),
+    ("cheie: conv-msg-<id> diferit acceptat", "if info.get(\"idTest\") != cheie: return \"cheie_invalida\"", "if False: return \"cheie_invalida\""),
+    ("cheie (jak r1 P2): conv-msg-<id> absent acceptat", "if info.get(\"idTest\") != cheie: return \"cheie_invalida\"",
+     "if info.get(\"idTest\") not in (None, cheie): return \"cheie_invalida\""),
     # directia
     ("directie: semnale contrare ignorate", "if trimis and primit: return None", "if False: return None"),
     ("directie: un singur semnal ajunge", "if len(trimis) >= 2: return \"trimis\"\n    if len(primit) >= 2: return \"primit\"",
@@ -40,7 +47,8 @@ MUTANTI = [
     ("schelet: tot ce e nerezolvat = margine", "prima = next((i for i, k in enumerate(ordine) if k in incarcate), len(ordine))",
      "prima = max((i for i, k in enumerate(ordine) if k not in incarcate), default=-1) + 1 if any(k in incarcate for k in ordine) else len(ordine)"),
     ("restrans: textul incomplet persistat", "if info.get(\"restrans\") is True: return \"restrans\"", "if False: return \"restrans\""),
-    ("ora: zi ambigua acceptata", "moment = J.moment_local_spre_aware(cand[0]) if len(cand) == 1 else None", "moment = J.moment_local_spre_aware(cand[0]) if cand else None"),
+    ("ora: moment ambiguu acceptat (zi neunica / ora dublata, jak r1 P2)", "if len(cand) != 1: nededuse += 1; continue", "if not cand: nededuse += 1; continue"),
+    ("ora: doar prima aparitie a orei dublate", "        if J.offset_bucuresti(m) == off: out.append(m)\n", "        if J.offset_bucuresti(m) == off: out.append(m); break\n"),
     ("ora: fara margine inferioara se presupune ziua marginii superioare", "if not inainte: nededuse += 1; continue",
      "if not inainte: inainte = [(dupa[0] if dupa else acum) - datetime.timedelta(hours=12)]"),
     ("ora: ora dedusa folosita ca margine", "datate = [(i, semne_k[k][\"moment\"]) for i, k in enumerate(ordine) if k in mesaje and semne_k[k][\"moment\"] is not None]",
@@ -67,19 +75,27 @@ MUTANTI_JS = [
     ("js: scheletul = incarcat", "const incarcat = !!(cont || sistem || q('[data-testid=\"msg-notification-container\"]'))", "const incarcat = true"),
     ("js: pozitia inversata", "poz = Math.round((b.left + b.right) / 2 - (dp.left + dp.right) / 2)", "poz = Math.round((dp.left + dp.right) / 2 - (b.left + b.right) / 2)"),
     ("js: starea (bifele) necitita", "const stare = meta ? [...meta.querySelectorAll('[aria-label]')]", "const stare = false ? [...meta.querySelectorAll('[aria-label]')]"),
-    ("js: conv-msg-<id> necitit", "const idTest = tid.startsWith('conv-msg-') ? tid.slice(9) : null", "const idTest = null"),
+    ("js: numerele din „Detalii contact” necitite", "const pEl = d.querySelector('[data-testid=\"chat-info-drawer\"]')", "const pEl = null"),
+    ("js: marcajele invizibile din numar pastrate", ".replace(/\\p{Cf}/gu, '').trim()", ".trim()"),
+    ("js: orice text numeric din panou = numar", "pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')",
+     "pEl.querySelectorAll('span, div')"),
+    ("js: conv-msg-<id> necitit","const idTest = tid.startsWith('conv-msg-') ? tid.slice(9) : null", "const idTest = null"),
 ]
 
 
+# Rezultatul unei rulari: "trece" | "picat" (cel putin o ASERTIUNE picata = mutant prins) | "eroare" (doar erori de infrastructura / import / exceptii:
+# NU conteaza ca prins — jak r1: un cod nenul nu dovedeste ca testul relevant a prins abaterea)
 def ruleaza(dosar):
     r = subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest", "-q", "test_wa_colector"], cwd=dosar, capture_output=True, text=True, encoding="utf-8", timeout=300)
-    return r.returncode
+    if r.returncode == 0: return "trece"
+    return "picat" if "FAILED (failures=" in r.stderr else "eroare"
 
 
 def ruleaza_js(dosar, jsdom):
     r = subprocess.run(["node", os.path.join(dosar, "test_wa_extrage_rand.mjs")], cwd=dosar, capture_output=True, text=True, encoding="utf-8", timeout=300,
                        env=dict(os.environ, REDARI_JSDOM_DIR=jsdom))
-    return r.returncode
+    if r.returncode == 0: return "trece"
+    return "picat" if "verificări picate" in r.stdout and "\n  NU  " in r.stdout and "Error" not in r.stderr else "eroare"
 
 
 def mutanti(sursa_cale, tinta, lista, rulare, eticheta):
@@ -91,9 +107,9 @@ def mutanti(sursa_cale, tinta, lista, rulare, eticheta):
             v, n_ = vechi.replace("\n", nl), nou.replace("\n", nl)
             if sursa.count(v) != 1: print(f"  INVALID ({sursa.count(v)} aparitii): {nume}"); invalizi += 1; continue
             with open(tinta, "w", encoding="utf-8", newline="") as f: f.write(sursa.replace(v, n_))
-            prins = rulare() != 0
-            print(f"  {'PRINS ' if prins else 'NEPRINS'} {nume}")
-            neprinsi += 0 if prins else 1
+            rez = rulare()
+            print(f"  {'PRINS ' if rez == 'picat' else 'NEPRINS (doar erori, nu asertiuni)' if rez == 'eroare' else 'NEPRINS'} {nume}")
+            neprinsi += 0 if rez == "picat" else 1
     finally:
         with open(tinta, "w", encoding="utf-8", newline="") as f: f.write(sursa)
     print(f"{eticheta}: {len(lista)} mutanti: {len(lista) - neprinsi - invalizi} prinsi, {neprinsi} neprinsi, {invalizi} invalizi\n")
@@ -106,11 +122,11 @@ def main():
     try:
         lucru = os.path.join(rad, "scripts", "wa")                 # aceeasi adancime ca in repo: proba jsdom gaseste extractorul si colectorul in copie
         shutil.copytree(AICI, lucru, ignore=shutil.ignore_patterns("__pycache__"))
-        if ruleaza(lucru) != 0: print("MARTOR PICAT: suita Python nu trece pe sursa nemutata"); return 1
+        if ruleaza(lucru) != "trece": print("MARTOR PICAT: suita Python nu trece pe sursa nemutata"); return 1
         print("martor: suita Python trece pe sursa nemutata")
         rau = mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI, lambda: ruleaza(lucru), "colector")
         if jsdom:
-            if ruleaza_js(lucru, jsdom) != 0: print("MARTOR PICAT: proba jsdom nu trece pe sursa nemutata"); return 1
+            if ruleaza_js(lucru, jsdom) != "trece": print("MARTOR PICAT: proba jsdom nu trece pe sursa nemutata"); return 1
             print("martor: proba jsdom trece pe sursa nemutata")
             rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_JS, lambda: ruleaza_js(lucru, jsdom), "extractor")
         else:
