@@ -82,9 +82,9 @@ BEGIN
        AND p.proname IN ('fn_tronsoane_santier', 'fn_qr_tronsoane', 'fn_alimentari_tronson_valid', 'fn_alimentari_tronson_garda', 'fn_qr_alimentare_oscar')
   ) x;
   -- AMPRENTA_20270213a_SFARSIT
-  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM '213b39fee6e798788c18538d2ddaa87c' THEN
+  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM 'dccecb0ac97a2644b631df5a560a90db' THEN
     RAISE NOTICE 'AMPRENTA_20270213a_TEXT %', v_amp;
-    RAISE EXCEPTION '20270213a revenire: AMPRENTA obiectelor migrarii % (asteptat 213b39fee6e798788c18538d2ddaa87c): starea nu e cea din 20270213a; nimic schimbat',
+    RAISE EXCEPTION '20270213a revenire: AMPRENTA obiectelor migrarii % (asteptat dccecb0ac97a2644b631df5a560a90db): starea nu e cea din 20270213a; nimic schimbat',
       md5(coalesce(v_amp, ''));
   END IF;
 END $pre$;

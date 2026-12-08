@@ -30,8 +30,14 @@
 #                           23514 (garda), nimic scris.
 #   T6 t_proiect_sters      A: RPC cu tronsonul 1002 (necomis). B: DELETE proiectul P11 (CASCADE pe tronsoane, SET NULL pe sites) → așteaptă; după
 #                           COMMIT-ul lui A → B reușește, fără deadlock.
-# MUTANȚI (fiecare TREBUIE să pice scenariul lui): M1 fără FOR SHARE pe șantier în regulă (T3: B nu așteaptă și scrie tronsonul vechiului proiect);
-#   M2 fără FOR KEY SHARE pe tronson (T1, T4, T5: B nu așteaptă; T1 / T4 scriu un tronson care nu mai e al proiectului).
+#   (r2, Jakarinos r1)
+#   T7 t_prag_doi           P13 are EXACT A și B. A: DELETE B (necomis). B: INSERT direct cu A pe șantierul 7 → așteaptă (toate tronsoanele
+#                           proiectului sunt blocate); după COMMIT → 23514 (proiectul are acum UN tronson), nimic scris.
+#   T8 t_direct_santier     A: șantierul 4 mutat în P13 (necomis). B: INSERT direct cu 1002 pe 4 → așteaptă șantierul; după COMMIT → 23514.
+#   T9 t_update_santier     rând cu 1002 pe 4; șantierul 7 temporar în P11. A: șantierul 7 mutat în P13 (necomis). B: UPDATE site_id = 7 pe rând →
+#                           așteaptă; după COMMIT → 23514, rândul rămâne pe 4.
+# MUTANȚI (fiecare TREBUIE să pice scenariul lui): M1 fără FOR SHARE pe șantier în regulă (T8, T9 — calea directă: B nu așteaptă și scrie);
+#   M2 fără FOR KEY SHARE pe tronsoane (T1, T4, T5, T7: B nu așteaptă); M3 lock doar pe tronsonul ales, ca în r1 (T7: ștergerea celui neales trece).
 set -u
 set -o pipefail
 
@@ -158,10 +164,11 @@ creeaza_baza() {   # <nume> <fisier ddl 20270213a>
 # readuce fixtura între scenarii (aceeași bază)
 reset_fixtura() {
   q "DELETE FROM public.logistica_alimentari;
-     INSERT INTO public.executie_proiecte (id, nume, cod_intern) VALUES (11, 'PROIECT_T_11', 'P_T_11') ON CONFLICT (id) DO NOTHING;
-     INSERT INTO public.executie_tronsoane (id, proiect_id, cod, ordine) VALUES (1001, 11, 'T1', 1), (1002, 11, 'T2', 2), (1003, 11, 'T3', 3)
+     INSERT INTO public.executie_proiecte (id, nume, cod_intern) VALUES (11, 'PROIECT_T_11', 'P_T_11'), (13, 'PROIECT_T_13', 'P_T_13') ON CONFLICT (id) DO NOTHING;
+     INSERT INTO public.executie_tronsoane (id, proiect_id, cod, ordine) VALUES (1001, 11, 'T1', 1), (1002, 11, 'T2', 2), (1003, 11, 'T3', 3),
+       (1005, 13, 'A', 0), (1006, 13, 'B', 0)
        ON CONFLICT (id) DO UPDATE SET proiect_id = excluded.proiect_id;
-     UPDATE public.sites SET proiect_id = 11 WHERE id = 4;
+     UPDATE public.sites SET proiect_id = v.p FROM (VALUES (4, 11), (7, 13)) v(s, p) WHERE id = v.s;
      UPDATE public.logistica_rezervoare SET stoc_curent_litri = 1000, site_id = 4 WHERE id = 1;" > /dev/null
 }
 scris() { q "SELECT count(*) || '|' || (SELECT stoc_curent_litri FROM public.logistica_rezervoare WHERE id = 1) FROM public.logistica_alimentari"; }
@@ -221,6 +228,42 @@ T5() {
   inchideA
   astept "0|1000.00" "$(scris)" "nimic scris"
 }
+T7() {   # r2 (Jakarinos r1 P1): proiect cu EXACT două tronsoane (P13: A, B); se șterge cel NEALES
+  reset_fixtura
+  deschideA
+  pasA T7a "BEGIN;" "DELETE FROM public.executie_tronsoane WHERE id = 1006;"; astept 00000 "$A_STARE" "A: tronsonul B (1006) sters (necomis); A ramane singur in P13"
+  pornesteB "$(ins_sql 7 1005)"
+  bariera
+  pasA T7b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu A (1005) pe santierul 7: proiectul are acum UN tronson = garda"
+  inchideA
+  astept "0|1000.00" "$(scris)" "nimic scris"
+}
+T8() {   # r2 (Jakarinos r1 P2): lock-ul pe șantier pe calea DIRECTĂ (fără FOR SHARE-ul RPC-ului)
+  reset_fixtura
+  deschideA
+  pasA T8a "BEGIN;" "UPDATE public.sites SET proiect_id = 13 WHERE id = 4;"; astept 00000 "$A_STARE" "A: santierul 4 mutat in P13 (necomis)"
+  pornesteB "$(ins_sql 4 1002)"
+  bariera
+  pasA T8b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu tronsonul vechiului proiect = garda"
+  inchideA
+  astept "0|1000.00" "$(scris)" "nimic scris"
+}
+T9() {   # r2: UPDATE direct care schimbă șantierul unui rând cu tronson, cât șantierul țintă e mutat în alt proiect
+  local id; reset_fixtura
+  q "UPDATE public.sites SET proiect_id = 11 WHERE id = 7;" > /dev/null
+  id="$(q "INSERT INTO public.logistica_alimentari (active_id, data_alimentare, cantitate_litri, site_id, tronson_id) VALUES (101, DATE '2026-11-15', 5, 4, 1002) RETURNING id")"
+  deschideA
+  pasA T9a "BEGIN;" "UPDATE public.sites SET proiect_id = 13 WHERE id = 7;"; astept 00000 "$A_STARE" "A: santierul 7 mutat in P13 (necomis)"
+  pornesteB "UPDATE public.logistica_alimentari SET site_id = 7 WHERE id = $id RETURNING id AS r"
+  bariera
+  pasA T9b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
+  asteaptaB; astept 23514 "$B_STARE" "B: mutarea randului pe santierul 7 cu tronsonul lui P11 = garda"
+  inchideA
+  astept "4" "$(q "SELECT site_id FROM public.logistica_alimentari WHERE id = $id")" "randul a ramas pe santierul 4"
+  q "UPDATE public.sites SET proiect_id = 13 WHERE id = 7;" > /dev/null
+}
 T6() {
   local K; reset_fixtura; K="$(cheie)"
   deschideA
@@ -245,7 +288,7 @@ CUR="$BAZA"
 creeaza_baza "$BAZA" "$DDL"; ok $? "baza $BAZA: scheletele + DDL + fixtura"
 
 echo "1. scenariile pe migrarea corecta (fiecare: 0 abateri)"
-for s in T1 T2 T3 T4 T5 T6; do
+for s in T1 T2 T3 T4 T5 T6 T7 T8 T9; do
   nesec=0; echo "   $s"; "$s"; ok "$nesec" "$s: toate asteptarile ($nesec abateri)"
 done
 
@@ -267,9 +310,12 @@ mutant() {   # <nr> <nume> <scenarii> <din> <in>
   done
   CUR="$BAZA"
 }
-mutant 1 "fara FOR SHARE pe santier in regula" "T3" \
+# (r2, Jakarinos r1 P2: M1 pe calea DIRECTĂ — RPC-ul ia oricum FOR SHARE pe șantier înaintea regulii, deci T3 nu l-ar prinde)
+mutant 1 "fara FOR SHARE pe santier in regula" "T8 T9" \
   '  SELECT s.proiect_id INTO v_proiect FROM public.sites s WHERE s.id = p_site_id FOR SHARE;' '  SELECT s.proiect_id INTO v_proiect FROM public.sites s WHERE s.id = p_site_id;'
-mutant 2 "fara FOR KEY SHARE pe tronson" "T1 T4 T5" \
-  '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.id = p_tronson_id AND t.proiect_id = v_proiect FOR KEY SHARE;' '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.id = p_tronson_id AND t.proiect_id = v_proiect;'
+mutant 2 "fara FOR KEY SHARE pe tronsoanele proiectului" "T1 T4 T5 T7" \
+  '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE;' '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id;'
+mutant 3 "lock doar pe tronsonul ales (r1)" "T7" \
+  '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE;' '  PERFORM 1 FROM public.executie_tronsoane t WHERE t.id = p_tronson_id AND t.proiect_id = v_proiect FOR KEY SHARE;'
 
 [ "$esec" = 0 ] && echo "TOTUL OK" || echo "ESEC: $esec"

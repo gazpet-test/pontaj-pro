@@ -18,7 +18,7 @@
 --     service_role (funcția edge qr-utilaj-info; pagina QR e publică, cu PIN).
 --   * fn_alimentari_tronson_valid(p_site_id, p_tronson_id) — O SINGURĂ regulă de apartenență (L19): tronsonul e al proiectului șantierului ȘI
 --     e în lista fn_tronsoane_santier a șantierului (proiect cu >= 2 tronsoane: exact ce oferă pagina QR / ecranul); cu lock-urile (șantierul
---     FOR SHARE → tronsonul FOR KEY SHARE). O cheamă trigger-ul și RPC-ul. Neexpusă (doar proprietarul).
+--     FOR SHARE → toate tronsoanele proiectului FOR KEY SHARE). O cheamă trigger-ul și RPC-ul. Neexpusă (doar proprietarul).
 --   * trg_alimentari_tronson_garda (BEFORE INSERT OR UPDATE OF tronson_id, site_id) — refuză (23514, TRONSON_INVALID) un tronson care nu trece
 --     regula de mai sus, pe orice cale (ecran, import, funcția edge, PATCH direct).
 --   * fn_qr_alimentare_oscar — aceeași funcție ca în 20270210a + doi parametri NOI cu valoare implicită (p_tronson_id, p_tronson_nu_stiu):
@@ -29,13 +29,15 @@
 --     ('tronson' | 'nu_stiu' | 'necompletat'), litrii și numărul de alimentări. Fără anon.
 -- Ce NU face: nu completează nimic pe rândurile existente (toate rămân fără tronson, „nu știu” = false); nu atinge executie_tronsoane / sites /
 --   politicile / drepturile tabelelor; nu atinge celelalte trigger-e.
--- ORDINEA LOCK-URILOR (L06): RPC-ul: 0 cheia cererii (advisory) → 1a utilajul FOR KEY SHARE → 1b șantierul FOR SHARE → 1c tronsonul FOR KEY SHARE
---   (fn_alimentari_tronson_valid) → 2 rezervoarele șantierului FOR UPDATE ORDER BY id → INSERT (trigger-ul BEFORE reia 1b / 1c, deja ținute; apoi
---   FK-urile și trigger-ele AFTER ca în 20270210a). Calea directă (ecran / import / edge Rompetrol): BEFORE INSERT = șantierul FOR SHARE → tronsonul
---   FOR KEY SHARE, apoi AFTER = FK (KEY SHARE pe șantier, compatibil) → stocul rezervorului → utilajul: aceeași ordine șantier → tronson → rezervor.
---   Ștergerea unui PROIECT (CASCADE pe tronsoane, apoi SET NULL pe sites.proiect_id) ia ordinea inversă (tronson → șantier): un blocaj circular
+-- ORDINEA LOCK-URILOR (L06): RPC-ul: 0 cheia cererii (advisory) → 1a utilajul FOR KEY SHARE → 1b șantierul FOR SHARE → 1c TOATE tronsoanele
+--   proiectului FOR KEY SHARE ORDER BY id (fn_alimentari_tronson_valid; r2: pragul „>= 2” e dovedit de toate) → 2 rezervoarele șantierului FOR
+--   UPDATE ORDER BY id → INSERT (trigger-ul BEFORE reia 1b / 1c, deja ținute; apoi FK-urile și trigger-ele AFTER ca în 20270210a). Calea directă
+--   (ecran / import / edge Rompetrol): BEFORE INSERT = șantierul FOR SHARE → tronsoanele proiectului FOR KEY SHARE ORDER BY id, apoi AFTER = FK
+--   (KEY SHARE pe șantier, compatibil) → stocul rezervorului → utilajul: aceeași ordine șantier → tronsoane → rezervor.
+--   Ștergerea unui PROIECT (CASCADE pe tronsoane, apoi SET NULL pe sites.proiect_id) ia ordinea inversă (tronsoane → șantier): un blocaj circular
 --   cu o alimentare simultană pe ACEL proiect e prins de PostgreSQL (40P01, una din tranzacții anulată, nimic scris pe jumătate); cheia de cerere
---   face retrimiterea sigură. Mutarea / ștergerea unui TRONSON așteaptă alimentarea (KEY SHARE), mutarea șantierului în alt proiect la fel (FOR SHARE).
+--   face retrimiterea sigură. Mutarea / ștergerea ORICĂRUI tronson al proiectului așteaptă alimentarea (KEY SHARE), mutarea șantierului în alt
+--   proiect la fel (FOR SHARE). Un tronson NOU adăugat proiectului nu e blocat (doar crește numărul; nu poate face pragul fals).
 -- Lock la aplicare (punct unic, NOWAIT, bugetul 1 s de la prima încercare): logistica_alimentari ACCESS EXCLUSIVE (coloane, CHECK, trigger).
 -- GĂRZILE DE TIMP: plafonul tranzacției = 5000 ms pus de runner înainte de BEGIN (verificat în $pre$), lock_timeout = 100 ms.
 -- Porțile: funcțiile DEFINER noi nu sunt expuse lui anon / authenticated (GATE 0e = 0); cele expuse lui authenticated sunt SECURITY INVOKER;
@@ -201,7 +203,7 @@ REVOKE ALL ON FUNCTION public.fn_qr_tronsoane(integer) FROM PUBLIC, anon, authen
 GRANT EXECUTE ON FUNCTION public.fn_qr_tronsoane(integer) TO service_role;
 COMMENT ON FUNCTION public.fn_qr_tronsoane(integer) IS 'QR: tronsoanele șantierelor (fn_tronsoane_santier) + ultimul tronson folosit de utilaj pe fiecare șantier. Doar service_role. 20270213a.';
 
--- ─── 5. Regula de apartenență (L19), cu lock-urile: șantierul FOR SHARE → tronsonul FOR KEY SHARE. Neexpusă. ───────────────────────────────
+-- ─── 5. Regula de apartenență (L19), cu lock-urile: șantierul FOR SHARE → tronsoanele proiectului FOR KEY SHARE. Neexpusă. ─────────────────
 CREATE FUNCTION public.fn_alimentari_tronson_valid(p_site_id integer, p_tronson_id bigint)
 RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp
@@ -214,15 +216,18 @@ BEGIN
   -- șantierul FOR SHARE: mutarea lui în alt proiect așteaptă alimentarea
   SELECT s.proiect_id INTO v_proiect FROM public.sites s WHERE s.id = p_site_id FOR SHARE;
   IF v_proiect IS NULL THEN RETURN false; END IF;
-  -- tronsonul FOR KEY SHARE: ștergerea lui / mutarea în alt proiect așteaptă alimentarea (proiect_id e în cheia unică (proiect_id, cod))
-  PERFORM 1 FROM public.executie_tronsoane t WHERE t.id = p_tronson_id AND t.proiect_id = v_proiect FOR KEY SHARE;
+  -- TOATE tronsoanele proiectului FOR KEY SHARE, în ordinea id-ului (r2, Jakarinos r1 P1): pragul „cel puțin 2” din listă e dovedit de toate
+  -- rândurile proiectului, nu doar de cel ales — ștergerea / mutarea ORICĂRUIA (proiect_id e în cheia unică (proiect_id, cod)) așteaptă alimentarea
+  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE;
+  -- tronsonul ales, recitit după lock
+  PERFORM 1 FROM public.executie_tronsoane t WHERE t.id = p_tronson_id AND t.proiect_id = v_proiect;
   IF NOT FOUND THEN RETURN false; END IF;
   -- și în lista oferită la alimentare (aceeași definiție ca pagina QR / ecranul, L19): proiectul are cel puțin 2 tronsoane
   RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);
 END
 $f$;
 REVOKE ALL ON FUNCTION public.fn_alimentari_tronson_valid(integer, bigint) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_alimentari_tronson_valid(integer, bigint) IS 'Alimentări: tronsonul e al proiectului șantierului și în fn_tronsoane_santier (lock: șantier FOR SHARE → tronson FOR KEY SHARE). Neexpusă; o cheamă trigger-ul și RPC-ul QR. 20270213a.';
+COMMENT ON FUNCTION public.fn_alimentari_tronson_valid(integer, bigint) IS 'Alimentări: tronsonul e al proiectului șantierului și în fn_tronsoane_santier (lock: șantier FOR SHARE → tronsoanele proiectului FOR KEY SHARE). Neexpusă; o cheamă trigger-ul și RPC-ul QR. 20270213a.';
 
 -- ─── 6. Garda pe toate căile (L07): BEFORE INSERT / UPDATE OF tronson_id, site_id. ───────────────────────────────────────────────────────────
 CREATE FUNCTION public.fn_alimentari_tronson_garda()
@@ -246,8 +251,8 @@ CREATE TRIGGER trg_alimentari_tronson_garda BEFORE INSERT OR UPDATE OF tronson_i
   FOR EACH ROW EXECUTE FUNCTION public.fn_alimentari_tronson_garda();
 
 -- ─── 7. RPC-ul QR din rezervor: corpul din 20270210a + tronsonul. Vechea semnătură (12) se scoate (altfel apelul PostgREST e ambiguu). ──────
--- ORDINEA LOCK-URILOR (L06): 0 cheia cererii (pg_advisory_xact_lock) → 1a utilajul FOR KEY SHARE → 1b șantierul FOR SHARE → 1c tronsonul FOR KEY
---   SHARE (fn_alimentari_tronson_valid) → 2 rândurile rezervoarelor șantierului FOR UPDATE ORDER BY id → implicite la INSERT: trigger-ul BEFORE
+-- ORDINEA LOCK-URILOR (L06): 0 cheia cererii (pg_advisory_xact_lock) → 1a utilajul FOR KEY SHARE → 1b șantierul FOR SHARE → 1c tronsoanele
+--   proiectului FOR KEY SHARE ORDER BY id (fn_alimentari_tronson_valid) → 2 rândurile rezervoarelor șantierului FOR UPDATE ORDER BY id → implicite la INSERT: trigger-ul BEFORE
 --   trg_alimentari_tronson_garda (1b / 1c deja ținute), FK (KEY SHARE pe angajat; utilajul, șantierul și rezervorul deja ținute), trg_alimentari_stoc
 --   (UPDATE pe rezervorul de la 2), apoi trg_alimentari_sync_active_km_ore (FOR NO KEY UPDATE pe utilaj) — ca în 20270210a, cu tronsonul între
 --   șantier și rezervor, ca pe calea directă (trigger-ul BEFORE înaintea FK-urilor și a trigger-elor AFTER).
@@ -314,7 +319,8 @@ BEGIN
   SELECT s.active INTO v_activ FROM public.sites s WHERE s.id = p_site_id FOR SHARE;
   IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'cod', 'SANTIER_INVALID'); END IF;
   IF v_activ IS FALSE THEN RETURN jsonb_build_object('ok', false, 'cod', 'SANTIER_INACTIV'); END IF;
-  -- 1c. tronsonul (20270213a): al proiectului șantierului, blocat FOR KEY SHARE — aceeași regulă ca trigger-ul (L19); refuzul fără scriere
+  -- 1c. tronsonul (20270213a): al proiectului șantierului și în listă; tronsoanele proiectului blocate FOR KEY SHARE — aceeași regulă ca
+  --     trigger-ul (L19), deci trigger-ul de la INSERT nu poate da alt rezultat; refuzul fără scriere
   IF public.fn_alimentari_tronson_valid(p_site_id, p_tronson_id) IS NOT TRUE THEN
     RETURN jsonb_build_object('ok', false, 'cod', 'TRONSON_INVALID');
   END IF;
@@ -418,9 +424,9 @@ BEGIN
        AND p.proname IN ('fn_tronsoane_santier', 'fn_qr_tronsoane', 'fn_alimentari_tronson_valid', 'fn_alimentari_tronson_garda', 'fn_qr_alimentare_oscar')
   ) x;
   -- AMPRENTA_20270213a_SFARSIT
-  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM '213b39fee6e798788c18538d2ddaa87c' THEN
+  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM 'dccecb0ac97a2644b631df5a560a90db' THEN
     RAISE NOTICE 'AMPRENTA_20270213a_TEXT %', v_amp;
-    RAISE EXCEPTION '20270213a post: AMPRENTA obiectelor % (asteptat 213b39fee6e798788c18538d2ddaa87c)', md5(coalesce(v_amp, ''));
+    RAISE EXCEPTION '20270213a post: AMPRENTA obiectelor % (asteptat dccecb0ac97a2644b631df5a560a90db)', md5(coalesce(v_amp, ''));
   END IF;
   -- datele: nimic completat de migrare
   IF EXISTS (SELECT 1 FROM public.logistica_alimentari WHERE tronson_id IS NOT NULL OR tronson_nu_stiu) THEN
