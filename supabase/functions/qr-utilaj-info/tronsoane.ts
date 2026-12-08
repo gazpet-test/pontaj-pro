@@ -35,7 +35,9 @@ export function tronsoanePeSantier(siteIds: number[], randuri: unknown, eroare: 
     if (!unUltim) { out.set(id, { stare: "necunoscut" }); continue; }
     // ordinea vine din RPC (ordine, cod, id) și se păstrează
     const ale = (randuri as RandTronson[]).filter((r) => r.site_id === id);
-    if (ale.length < 2) out.set(id, { stare: "fara" });   // definiția întoarce 0 sau >= 2; 1 nu ar trebui să apară → fără câmp
+    if (ale.length === 0) out.set(id, { stare: "fara" });
+    // r2 (Jakarinos r1 P2): definiția întoarce 0 sau >= 2; UN rând = abatere de contract / listă incompletă → necunoscut, nu „fără câmp”
+    else if (ale.length === 1) out.set(id, { stare: "necunoscut" });
     else out.set(id, { stare: "lista", lista: ale.map((r) => ({ id: r.tronson_id, cod: r.cod, denumire: r.denumire })), ultim: ultime.get(id) ?? null });
   }
   return out;

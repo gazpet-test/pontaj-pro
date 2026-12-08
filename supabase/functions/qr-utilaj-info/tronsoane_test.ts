@@ -40,7 +40,8 @@ Deno.test("lista care atinge plafonul serverului (1000) = necunoscut (poate fi t
   assertEquals(tronsoanePeSantier([4], [...R, ...mult].slice(0, 999), false).get(4)?.stare, "lista");
 });
 
-Deno.test("listă goală, fără eroare = niciun șantier cu tronsoane; un singur rând pe șantier = fără câmp", () => {
+Deno.test("listă goală, fără eroare = niciun șantier cu tronsoane; UN singur rând pe șantier (contractul e 0 sau >= 2) = necunoscut (r2)", () => {
   assertEquals(tronsoanePeSantier([4], [], false).get(4), { stare: "fara" });
-  assertEquals(tronsoanePeSantier([4], [R[0]], false).get(4), { stare: "fara" });
+  assertEquals(tronsoanePeSantier([4, 7], [R[0], R[3], R[4]], false).get(4), { stare: "necunoscut" });
+  assertEquals(tronsoanePeSantier([4, 7], [R[0], R[3], R[4]], false).get(7)?.stare, "lista");
 });

@@ -388,13 +388,17 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
       await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson fara santier" });
       return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
     }
-    const { data: lt, error: ltErr } = await supabase.rpc("fn_tronsoane_santier", { p_site_id: siteIdVal });
-    if (ltErr || !Array.isArray(lt)) {
-      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `tronson: lista a picat ${ltErr?.code ?? ""}`.trim() });
-      return json({ error: "Lista tronsoanelor nu s-a putut verifica (nimic înregistrat). Încearcă din nou sau alege «nu știu»." }, 503);
-    }
+    // r2 (Jakarinos r1 P2): interogare EXACTĂ pe tronson (filtru pe rezultatul funcției), nu lista întreagă: 0 rânduri = sigur nu e în listă,
+    // 1 rând = e; orice altceva (eroare, formă greșită, mai multe rânduri) = verificare incompletă → 503, nimic scris (nu „tronson invalid”)
+    const { data: lt, error: ltErr } = await supabase.rpc("fn_tronsoane_santier", { p_site_id: siteIdVal })
+      .eq("tronson_id", tronson.id).eq("site_id", siteIdVal);
     // deno-lint-ignore no-explicit-any
-    if (!lt.some((x: any) => x && x.tronson_id === tronson.id && x.site_id === siteIdVal)) {
+    const formaOk = Array.isArray(lt) && lt.length <= 1 && lt.every((x: any) => x && x.tronson_id === tronson.id && x.site_id === siteIdVal);
+    if (ltErr || !formaOk) {
+      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `tronson: verificarea a picat ${ltErr?.code ?? "forma"}`.trim() });
+      return json({ error: "Tronsonul nu s-a putut verifica (nimic înregistrat). Încearcă din nou sau alege «nu știu»." }, 503);
+    }
+    if (lt.length === 0) {
       await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson nu e al santierului" });
       return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
     }
@@ -492,7 +496,13 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     .from("logistica_alimentari").insert(insertData).select("id").single();
   // garda din BD (tronsonul șters / mutat între verificare și scriere): 23514 TRONSON_INVALID = refuz sigur, rândul nu s-a scris
   if (alimErr && alimErr.code === "23514" && /^TRONSON_INVALID/.test(String(alimErr.message ?? ""))) {
-    await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson refuzat de BD" });
+    await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `tronson refuzat de BD${codBonNou ? ` (bon comun ${codBonNou} creat)` : ""}` });
+    // r2 (Jakarinos r1 P1): dacă bonul comun a fost creat în această trimitere, el EXISTĂ — mesajul o spune, cu codul, ca retrimiterea să se lege
+    // de el („leagă bon”), nu să creeze încă unul; doar fără bon nou mesajul e „nimic înregistrat”
+    if (codBonNou) {
+      return json({ error: `Bonul comun ${codBonNou} a fost creat, dar alimentarea NU (tronsonul ales nu mai e în lista șantierului). Reîncarcă pagina, alege tronsonul și trimite cu «Leagă de bon» și codul ${codBonNou} — nu crea alt bon.`,
+        cod: "TRONSON_INVALID", bon_comun_cod: codBonNou }, 409);
+    }
     return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
   }
   if (alimErr || !alim) {
