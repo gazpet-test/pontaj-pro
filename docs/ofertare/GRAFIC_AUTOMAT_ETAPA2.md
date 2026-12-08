@@ -10,7 +10,7 @@ Etapa 1 (motorul determinist, `src/graficMotor`) e pe main din PR #1203 și **nu
 | Migrarea | `supabase/migrations/20270214a_ofertare_grafic_coada.sql` | 3 tabele noi, garda + politica restrictivă pe `grafic_versiuni`, funcția comună a intrărilor, 4 RPC-uri pentru oameni, 7 pentru worker, postcondiții |
 | Revenirea | `supabase/revenire/20270214a_ofertare_grafic_coada_ROLLBACK.sql` | scoate tot; refuză cu date sau cu versiuni `ai` |
 | Lista L15 revizuită | `supabase/tests/20270214a_ofertare_grafic_coada.l15.obiecte.tsv` | 163 de obiecte, toate `creat` (nimic schimbat / șters) |
-| Proba locală | `scripts/pglite/test_ofertare_grafic_coada_local.mjs` + `supabase/tests/20270214a_ofertare_grafic_coada_schelet.sql` | PGlite 0.4 (PG 17), `postgres` NOSUPERUSER, pașii L15 reali, 40 de scenarii, 35 de mutanți |
+| Proba locală | `scripts/pglite/test_ofertare_grafic_coada_local.mjs` + `supabase/tests/20270214a_ofertare_grafic_coada_schelet.sql` | PGlite 0.4 (PG 17), `postgres` NOSUPERUSER, pașii L15 reali, 41 de scenarii, 35 de mutanți |
 | Proba de concurență | `supabase/tests/20270214a_ofertare_grafic_coada_concurenta.sh` | două sesiuni psql reale (clonă dispensabilă) |
 | Workerul | `worker/grafic-automat/` | Node, fără bibliotecă nouă: `main.mjs`, `worker.mjs`, `generator.mjs`, `schema.mjs`, `rpc.mjs`, `cost.mjs`, `config.mjs` |
 | Promptul | `worker/grafic-automat/prompts/generator_sistem.md` | versiunea = sha256 al textului, intră în snapshot-ul fiecărei versiuni |
@@ -66,7 +66,7 @@ Worker (`anon` + secretul `GRAFIC_WORKER_SECRET`, comparat doar cu valoarea cure
 | `w_semnal(secret, cerere, preluare, etapa)` | genereaza → calculeaza (doar înainte) + prelungirea termenului (45 min) |
 | `w_rezerva(secret, cerere, preluare, cheie, suma, model)` | poarta pe `cerut_de` + `cost + rezervat + suma ≤ plafon` ÎNAINTEA apelului; altfel `oprit` și `{ok: false, motiv}`; reluarea aceleiași chei dă voie doar cât preluarea e vie și poarta trece ACUM |
 | `w_deconteaza(secret, cerere, cheie, rezultat, cost, tokeni_in, tokeni_out)` | o dată (idempotent); scrie și `ai_usage_log`; „necunoscut” = rezervarea întreagă, cererea vie → `eroare` |
-| `w_rezultat(secret, cerere, preluare, rezultat)` | `intrebari` / `structural` / `calculat` / `eroare`; CAS pe token; idempotent pe același token ȘI același conținut; refuză cu apeluri nedecontate; **salvează doar dacă amprenta intrărilor recalculată acum = cea citită** (altfel nimic salvat, cererea înapoi în coadă); recalculul ține SHARE pe tabelele surselor + FOR SHARE pe licitație până la COMMIT (o scriere concurentă a surselor așteaptă) |
+| `w_rezultat(secret, cerere, preluare, rezultat)` | `intrebari` / `structural` / `calculat` / `eroare`; CAS pe token; idempotent pe același token ȘI același conținut; refuză cu apeluri nedecontate; **salvează doar dacă amprenta intrărilor recalculată acum = cea citită** (altfel nimic salvat, cererea înapoi în coadă); recalculul ține SHARE pe tabelele surselor până la COMMIT (o scriere concurentă a surselor așteaptă); licitația se blochează ÎNAINTEA cererii, în ordinea ștergerii licitației cu CASCADE |
 
 Codurile de refuz trec corect prin PostgREST: `42501` (403), `22023` / `P0001` (400), `PT409` (409: preluarea nu mai e valabilă), `PT404` (404).
 Clasa 55 și `P0002` ar fi ieșit HTTP 500, pe care workerul îl tratează ca „necunoscut”.

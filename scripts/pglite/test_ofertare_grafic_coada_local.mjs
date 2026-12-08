@@ -544,6 +544,21 @@ async function scenariu(db) {
       && Number(k.rezervat_usd) === 0 && Number(k.cost_usd) === 0 && q1.data?.ok === true && q2.data?.ok === false && q2.data?.motiv === 'poarta' && k2.stare === 'oprit',
       JSON.stringify({ r1: r1.data, r2: r2.data ?? cod(r2), d: d.data ?? cod(d), q2: q2.data ?? cod(q2), stare2: k2.stare })]
   })
+  // runda 3: ștergerea unei licitații cu cerere, apeluri, întrebări și versiune „ai” merge prin CASCADE (FK-ul ultimei versiuni nu o blochează)
+  await reset(db, [C104])
+  await pas('stergere_licitatie_cascada', async () => {
+    const p = await w(db, 'preia', ['lucr-d'])
+    const K = randomUUID()
+    await w(db, 'rezerva', [104, p.data?.preluare, K, 1, 'claude-opus-5-5'])
+    await w(db, 'deconteaza', [104, K, 'decontat', 0.5, 10, 10])
+    const rc = await rez(db, 104, p.data?.preluare, { tip: 'calculat', versiune: VERSIUNE_OK })
+    let eroare = null
+    try { await db.exec(`DELETE FROM public.ofertare_licitatii WHERE id = ${LIC4}`) } catch (e) { eroare = e.message }
+    const n = await numar(db, `SELECT (SELECT count(*) FROM public.ofertare_grafic_coada) + (SELECT count(*) FROM public.ofertare_grafic_apeluri)
+      + (SELECT count(*) FROM public.grafic_versiuni WHERE licitatie_id = ${LIC4}) AS n`)
+    return [rc.data?.stare === 'verifica' && eroare === null && n === 0, JSON.stringify({ rc: rc.data ?? cod(rc), eroare, n })]
+  })
+  await db.exec(`INSERT INTO public.ofertare_licitatii (id, nr_anunt, autoritate, obiect) VALUES (${LIC4}, 'T-4', 'AUTORITATE TEST', 'fara responsabili')`)
   // runda 2 / P1-2: salvarea ține SHARE pe tabelele surselor + FOR SHARE pe licitație până la COMMIT (o scriere concurentă așteaptă; vezi și proba .sh)
   await reset(db, [C101])
   await pas('surse_blocate_la_salvare', async () => {
@@ -631,6 +646,11 @@ const valideazaJsonConc = t => { try { const j = JSON.parse(t.match(/^REZ_JSON='
   ok(/^-- IZO_PORTI: neatins — .{10,}$/m.test(MIG) && /^-- IZO_PORTI: neatins — .{10,}$/m.test(REV), 'migrarea și revenirea declară „IZO_PORTI: neatins”')
   // LOCK-urile migrării = cele de la nivelul de sus (coloana 0); singurul LOCK indentat e în corpul w_rezultat (lock-ul surselor la salvare, nu al migrării)
   const lockMig = MIG.split('\n').filter(l => /^LOCK /.test(l)), lockRev = REV.split('\n').filter(l => /^\s*LOCK /.test(l))
+  // runda 3 (L06): în w_rezultat licitația se blochează ÎNAINTEA cererii (ordinea ștergerii licitației cu ON DELETE CASCADE)
+  const cRez = corpTxt(MIG, 'CREATE FUNCTION public.ofertare_grafic_w_rezultat(')
+  const iLic = cRez.indexOf('FROM public.ofertare_licitatii l WHERE l.id = v_lic FOR SHARE'), iCer = cRez.indexOf('FROM public.ofertare_grafic_coada WHERE id = p_coada_id FOR UPDATE')
+  ok(iLic > 0 && iCer > iLic && cRez.split('FOR SHARE').length === 2 && cRez.split('FOR UPDATE').length === 2,
+    'w_rezultat: licitația FOR SHARE înaintea cererii FOR UPDATE (o singură dată fiecare)')
   const lockCorp = MIG.split('\n').filter(l => /^\s+LOCK /.test(l))
   ok(lockCorp.length === 1 && corpTxt(MIG, 'CREATE FUNCTION public.ofertare_grafic_w_rezultat(').includes(lockCorp[0])
     && /IN SHARE MODE;/.test(MIG.slice(MIG.indexOf(lockCorp[0]), MIG.indexOf(lockCorp[0]) + 300)), 'singurul LOCK indentat e în corpul w_rezultat (SHARE pe surse)')
@@ -760,7 +780,7 @@ async function bazaCuMigrare(text = MIG) {
   else {
     const v = await scenariu(db)
     for (const [nume, r] of v) ok(r.ok, `${nume}` + (r.ok ? '' : ': ' + r.detaliu))
-    ok(v.size === 40, `scenariul are toate cele 40 de verificări (${v.size})`)
+    ok(v.size === 41, `scenariul are toate cele 41 de verificări (${v.size})`)
     await db.close()
   }
 }

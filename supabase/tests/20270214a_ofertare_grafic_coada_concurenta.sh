@@ -35,6 +35,9 @@
 #                     curăță preluările expirate) → NU așteaptă (SKIP LOCKED pe cererea ținută), termină în ≤ 10 s, fără 40P01; A COMMIT → apelul „decontat”.
 #   c_sursa_vs_rezultat  A: o modificare NECOMISĂ a unei cantități a licitației (ROW EXCLUSIVE). B: rezultatul workerului cu amprenta citită înainte → AȘTEAPTĂ pe A
 #                     (SHARE pe tabelele surselor); A COMMIT → B = {ok:false, motiv:'surse_schimbate'}, nimic salvat, cererea înapoi în coadă.
+#   c_delete_vs_rezultat (runda 3, L06) ștergerea licitației (rândul ei, apoi cererea prin ON DELETE CASCADE) vs salvarea rezultatului (licitația FOR SHARE ÎNAINTEA
+#                     cererii), în ambele ordini: cel de-al doilea AȘTEAPTĂ pe primul (pg_blocking_pids), fără 40P01; ștergerea întâi → salvarea = PT409;
+#                     salvarea întâi → ștergerea reușește după COMMIT și ia cererea + întrebările prin CASCADE.
 #   c_rev_nowait      A: o pornire NECOMISĂ (rând nou în coadă). B: revenirea → 55P03 imediat (LOCK … NOWAIT), nimic schimbat. A ROLLBACK.
 set -u
 set -o pipefail
@@ -316,6 +319,39 @@ b_termina "${B_PIDS[-1]}" 30 || true
 astept "00000" "$(b_cod "$D/sr")" "B termina dupa COMMIT-ul lui A"
 contine "\"motiv\": \"surse_schimbate\"" "$(tail -n 1 "$D/sr.stdout")" "B vede scrierea lui A si nu salveaza nimic"
 astept "in_coada|0" "$(q "SELECT c.stare || '|' || (SELECT count(*) FROM public.ofertare_grafic_intrebari i WHERE i.coada_id = c.id) FROM public.ofertare_grafic_coada c WHERE c.id = $C1")" "cererea inapoi in coada, nicio intrebare scrisa"
+
+echo "c_delete_vs_rezultat (runda 3, L06): stergerea licitatiei si salvarea rezultatului, in ambele ordini — asteptare, fara 40P01"
+# (1) A sterge NECOMIS licitatia 2 (rândul ei, apoi cererea prin CASCADE); B salvează rezultatul cererii ei → așteaptă A la licitație (înaintea cererii);
+#     A COMMIT → B = PT409 (cererea nu mai există), fără deadlock
+golire
+C2="$(porneste "$U_RESP" 2)"
+P2="$(qa "BEGIN; $CA_W SELECT public.ofertare_grafic_w_preia('$SECRET', 'lucr-d1')->>'preluare'; COMMIT;" | tail -n 1)"
+AMP2="$(qa "BEGIN; $CA_W SELECT public.ofertare_grafic_w_intrari('$SECRET', $C2, '$P2')->>'amprenta'; COMMIT;" | tail -n 1)"
+a_trimite "BEGIN;" "DELETE FROM public.ofertare_licitatii WHERE id = 2;" "\\warn REZ_d1 :ERROR :SQLSTATE"
+a_ok d1 || true
+REZ_D="{\"tip\": \"intrebari\", \"amprenta_intrari\": \"$AMP2\", \"intrebari\": [{\"cheie\": \"data-oi\", \"ce_lipseste\": \"x\", \"de_ce\": \"y\", \"tip_raspuns\": \"data\", \"unde_se_salveaza\": \"parametru\", \"blocanta\": true}]}"
+b_ruleaza cp_d1 "BEGIN; $CA_W SELECT public.ofertare_grafic_w_rezultat('$SECRET', $C2, '$P2', '$REZ_D'::jsonb)::text; COMMIT;" "$D/d1"
+if b_blocat_de_a cp_d1; then ok 0 "B (salvarea) asteapta stergerea necomisa (lock pe licitatie, inaintea cererii)"; else ok 1 "B nu a asteptat pe A"; fi
+a_trimite "COMMIT;" "\\warn REZ_d1_c :ERROR :SQLSTATE"; a_ok d1_c || true
+b_termina "${B_PIDS[-1]}" 30 || true
+astept "PT409" "$(b_cod "$D/d1")" "B = PT409 (cererea s-a sters prin CASCADE), fara 40P01"
+q "INSERT INTO public.ofertare_licitatii (id, nr_anunt, autoritate, obiect, responsabil_id) VALUES (2, 'T-2', 'A', 'o', '$U_RESP')" > /dev/null
+# (2) A salvează NECOMIS rezultatul (licitația FOR SHARE, cererea, sursele); B șterge licitația → așteaptă A; A COMMIT → B șterge tot (cerere, întrebări) prin CASCADE
+golire
+C2="$(porneste "$U_RESP" 2)"
+P2="$(qa "BEGIN; $CA_W SELECT public.ofertare_grafic_w_preia('$SECRET', 'lucr-d2')->>'preluare'; COMMIT;" | tail -n 1)"
+AMP2="$(qa "BEGIN; $CA_W SELECT public.ofertare_grafic_w_intrari('$SECRET', $C2, '$P2')->>'amprenta'; COMMIT;" | tail -n 1)"
+REZ_D="{\"tip\": \"intrebari\", \"amprenta_intrari\": \"$AMP2\", \"intrebari\": [{\"cheie\": \"data-oi\", \"ce_lipseste\": \"x\", \"de_ce\": \"y\", \"tip_raspuns\": \"data\", \"unde_se_salveaza\": \"parametru\", \"blocanta\": true}]}"
+a_trimite "BEGIN;" "$CA_W" "SELECT (public.ofertare_grafic_w_rezultat('$SECRET', $C2, '$P2', '$REZ_D'::jsonb)->>'stare') AS sd \\gset" "\\warn REZ_d2 :ERROR :SQLSTATE :sd"
+a_ok d2 || true
+astept "asteapta_date" "$(a_val d2)" "A a salvat intrebarile (necomis)"
+b_ruleaza cp_d2 "DELETE FROM public.ofertare_licitatii WHERE id = 2" "$D/d2"
+if b_blocat_de_a cp_d2; then ok 0 "B (stergerea licitatiei) asteapta salvarea necomisa"; else ok 1 "B nu a asteptat pe A"; fi
+a_trimite "COMMIT;" "\\warn REZ_d2_c :ERROR :SQLSTATE"; a_ok d2_c || true
+b_termina "${B_PIDS[-1]}" 30 || true
+astept "00000" "$(b_cod "$D/d2")" "B sterge licitatia dupa COMMIT-ul lui A, fara 40P01"
+astept "0|0" "$(q "SELECT (SELECT count(*) FROM public.ofertare_grafic_coada) || '|' || (SELECT count(*) FROM public.ofertare_grafic_intrebari)")" "cererea si intrebarile sterse prin CASCADE"
+q "INSERT INTO public.ofertare_licitatii (id, nr_anunt, autoritate, obiect, responsabil_id) VALUES (2, 'T-2', 'A', 'o', '$U_RESP')" > /dev/null
 
 echo "c_rev_nowait: A tine o pornire NECOMISA; B: revenirea → 55P03 imediat, nimic schimbat"
 golire

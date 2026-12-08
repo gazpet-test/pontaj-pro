@@ -44,10 +44,12 @@
 --   ofertare_licitatii (ținta FK-ului cozii), apoi ACCESS EXCLUSIVE NOWAIT pe grafic_versiuni (ținta FK-ului ultimei versiuni, CREATE TRIGGER, CREATE POLICY —
 --   cel mai puternic lock cerut, luat de la început: fără ridicare de lock în mijlocul tranzacției).
 
---   Ordinea lock-urilor din funcții (aceeași pe toate căile, cu FK-urile numărate): cererea (rândul din coadă, FOR UPDATE) → apelurile ei (FOR UPDATE) →
---   [w_rezultat: rândul licitației FOR SHARE → SHARE pe tabelele surselor, alfabetic: grafic_parametri, ofertare_cantitati, ofertare_cerinte,
---   ofertare_documente_atribuire, ofertare_norme_productivitate] → întrebările ei → INSERT în grafic_versiuni (FK = KEY SHARE pe licitație) → INSERT în
---   ai_usage_log. Nicio cale nu ia un lock pe cerere după unul pe copii sau pe surse; scriitorii surselor nu ating coada.
+--   Ordinea lock-urilor din funcții (aceeași pe toate căile, cu FK-urile și CASCADE-urile numărate): [licitația] → cererea (rândul din coadă, FOR UPDATE) →
+--   apelurile ei (FOR UPDATE) → [w_rezultat: SHARE pe tabelele surselor, alfabetic: grafic_parametri, ofertare_cantitati, ofertare_cerinte,
+--   ofertare_documente_atribuire, ofertare_norme_productivitate] → întrebările ei → INSERT în grafic_versiuni → INSERT în ai_usage_log.
+--   Licitația: w_rezultat o ia FOR SHARE ÎNAINTEA cererii (runda 3) — aceeași ordine ca ștergerea licitației (rândul ei FOR UPDATE, apoi cererile, versiunile și
+--   parametrii prin ON DELETE CASCADE) și ca FK-ul versiunii (KEY SHARE pe licitație). Celelalte RPC-uri care blochează cererea nu ating licitația după ea
+--   (porneste inserează cererea fără să blocheze alt rând; FK-ul = KEY SHARE pe licitație, fără lock pe cerere înainte). Scriitorii surselor nu ating coada.
 -- GĂRZILE DE TIMP: plafonul tranzacției = 5000 ms pus de runner înainte de BEGIN (verificat în $pre$), lock_timeout 100 ms (lock-urile implicite), garda finală
 --   a runnerului (PLAFON_TIMP + LOCK_TINUT). Sub lock nu se numără rânduri.
 -- Date: nicio dată existentă nu e scrisă sau ștearsă.
@@ -778,7 +780,7 @@ END $f$;
 CREATE FUNCTION public.ofertare_grafic_w_rezultat(p_secret text, p_coada_id bigint, p_preluare uuid, p_rezultat jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE c record; v_tip text; v_rez jsonb; v_ver jsonb; v_ver_id bigint; v_nr integer; v_n integer; v_lista jsonb; x jsonb; i integer;
-        v_stare text; v_nota text; v_intoarceri integer; v_probleme text; v_origine text; v_amp_rez text; v_amp_intrari text;
+        v_stare text; v_nota text; v_intoarceri integer; v_probleme text; v_origine text; v_amp_rez text; v_amp_intrari text; v_lic bigint;
 BEGIN
   IF public.fn_ofertare_grafic_worker_ok(p_secret) IS NOT TRUE THEN RAISE EXCEPTION 'acces refuzat' USING ERRCODE = '42501'; END IF;
   IF p_preluare IS NULL OR p_rezultat IS NULL OR jsonb_typeof(p_rezultat) <> 'object' THEN
@@ -790,8 +792,13 @@ BEGIN
   END IF;
   -- amprenta CONȚINUTULUI (jsonb::text e canonic: chei ordonate, spații fixe) — aceeași preluare + alt conținut = refuz (L04)
   v_amp_rez := md5(p_rezultat::text);
+  -- ordinea lock-urilor (L06, runda 3): LICITAȚIA → cererea, aceeași ca ștergerea licitației (rândul licitației, apoi cererile ei prin ON DELETE CASCADE)
+  -- și ca FK-ul versiunii (KEY SHARE pe licitație); licitația cererii se citește fără lock, apoi se revalidează sub lock-ul cererii (id-ul ei nu se schimbă)
+  SELECT q.licitatie_id INTO v_lic FROM public.ofertare_grafic_coada q WHERE q.id = p_coada_id;
+  IF v_lic IS NULL THEN RAISE EXCEPTION 'Graficul automat: preluarea nu mai e valabilă' USING ERRCODE = 'PT409'; END IF;
+  PERFORM 1 FROM public.ofertare_licitatii l WHERE l.id = v_lic FOR SHARE;
   SELECT * INTO c FROM public.ofertare_grafic_coada WHERE id = p_coada_id FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'Graficul automat: preluarea nu mai e valabilă' USING ERRCODE = 'PT409'; END IF;
+  IF NOT FOUND OR c.licitatie_id IS DISTINCT FROM v_lic THEN RAISE EXCEPTION 'Graficul automat: preluarea nu mai e valabilă' USING ERRCODE = 'PT409'; END IF;
   IF c.preluare_incheiata IS NOT DISTINCT FROM p_preluare THEN
     IF c.rezultat_incheiat ->> 'amprenta_rezultat' = v_amp_rez THEN RETURN c.rezultat_incheiat || jsonb_build_object('deja', true); END IF;
     RAISE EXCEPTION 'Graficul automat: preluarea a fost deja încheiată cu alt rezultat' USING ERRCODE = '22023';
@@ -808,12 +815,11 @@ BEGIN
     IF jsonb_typeof(p_rezultat -> 'amprenta_intrari') IS DISTINCT FROM 'string' OR (p_rezultat ->> 'amprenta_intrari') !~ '^[0-9a-f]{32}$' THEN
       RAISE EXCEPTION 'Graficul automat: rezultatul cere amprenta intrărilor citite (w_intrari.amprenta)' USING ERRCODE = '22023';
     END IF;
-    -- atomic față de scrierile surselor (runda 2 P1-2): SHARE pe tabelele surselor (conflictă cu orice scriere — ROW EXCLUSIVE) și FOR SHARE pe rândul
-    -- licitației, ÎNAINTEA recalculului: o scriere comisă înainte e văzută de recalcul; una începută după așteaptă COMMIT-ul acestei salvări. Întrebările
-    -- cererii sunt deja serializate de lock-ul cererii (se răspunde doar în pauză). Ordinea (L06): cererea → licitația → tabelele surselor (alfabetic).
-    -- Un lock ținut de o scriere lungă = așteptare cel mult cât statement_timeout-ul rolului API; depășit = 57014 = HTTP 5xx = „necunoscut” pentru worker,
-    -- care reia ACELAȘI rezultat (idempotent).
-    PERFORM 1 FROM public.ofertare_licitatii l WHERE l.id = c.licitatie_id FOR SHARE;
+    -- atomic față de scrierile surselor (runda 2 P1-2): SHARE pe tabelele surselor (conflictă cu orice scriere — ROW EXCLUSIVE), pe lângă lock-ul rândului
+    -- licitației luat la început, ÎNAINTEA recalculului: o scriere comisă înainte e văzută de recalcul; una începută după așteaptă COMMIT-ul acestei salvări.
+    -- Întrebările cererii sunt deja serializate de lock-ul cererii (se răspunde doar în pauză). Ordinea (L06): licitația → cererea → tabelele surselor
+    -- (alfabetic). Un lock ținut de o scriere lungă = așteptare cel mult cât statement_timeout-ul rolului API; depășit = 57014 = HTTP 5xx = „necunoscut”
+    -- pentru worker, care reia ACELAȘI rezultat (idempotent).
     LOCK TABLE public.grafic_parametri, public.ofertare_cantitati, public.ofertare_cerinte, public.ofertare_documente_atribuire,
                public.ofertare_norme_productivitate IN SHARE MODE;
     v_amp_intrari := md5(public.fn_ofertare_grafic_date_intrari(c.licitatie_id, c.id)::text);

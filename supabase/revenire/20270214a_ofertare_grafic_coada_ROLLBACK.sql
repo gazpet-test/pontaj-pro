@@ -80,7 +80,7 @@ BEGIN
       ('public.ofertare_grafic_w_semnal(text,bigint,uuid,text)', '891e4666e473da1f262415c140319448', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_rezerva(text,bigint,uuid,uuid,numeric,text)', '0f5c1407252daaaca6b5471005dc889b', true, 'anon:EXECUTE,postgres:EXECUTE'),
       ('public.ofertare_grafic_w_deconteaza(text,bigint,uuid,text,numeric,integer,integer)', '1e50b966dd033ae12d35eca370527bf3', true, 'anon:EXECUTE,postgres:EXECUTE'),
-      ('public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)', '0c5a297fa175a0b70ed420529894a25c', true, 'anon:EXECUTE,postgres:EXECUTE')
+      ('public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)', '90b2ccdeb2f6009a2b348cf390db4ca3', true, 'anon:EXECUTE,postgres:EXECUTE')
       -- <<< AMPRENTE 20270214a
     ) v(f, corp_md5, definer, acl) LOOP
     IF to_regprocedure(r.f) IS NULL
