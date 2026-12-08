@@ -176,7 +176,7 @@ console.log('0. validatorul runnerului, fișierele, detectorul porților, LOCK-u
     ok(v.ok && /^OK \d+ /.test(v.out), `${f} trece validatorul cu ${p}: ${v.out}`)
   }
   const vx = validator(join(ROOT, F_M), '--plafon-tranzactie-ms', '2000')
-  ok(!vx.ok && /PLAFON_(EXTINS_)?DIFERIT/.test(vx.out), 'migrarea cu plafon 2000 = refuz (cere 15000 + --plafon-extins)')
+  ok(!vx.ok && /PLAFON_DIFERIT/.test(vx.out) && !/PLAFON_EXTINS_DIFERIT/.test(vx.out), 'migrarea cu plafon 2000 = refuz PLAFON_DIFERIT (cere 15000)')
   const vs = validator(join(ROOT, F_M), '--plafon-tranzactie-ms', String(PLAFON))
   ok(!vs.ok && /PLAFON_EXTINS_DIFERIT/.test(vs.out), 'migrarea fără --plafon-extins = refuz PLAFON_EXTINS_DIFERIT')
   const vf = validator(join(ROOT, F_M), '--fara-plafon')
