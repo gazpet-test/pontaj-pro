@@ -1,4 +1,4 @@
-# 20270210a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+# 20270210b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
 coloana	coloana public.logistica_alimentari.qr_cerere_id	creat
 coloana	coloana public.logistica_rezervoare.site_id	creat
 constrangere	constrangere tabel public.logistica_alimentari.logistica_alimentari_qr_cerere_id_key	creat

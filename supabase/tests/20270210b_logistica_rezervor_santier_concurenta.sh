@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Proba de CONCURENȚĂ a migrării 20270210a (Logistică / QR: alimentarea din rezervorul șantierului prin fn_qr_alimentare_oscar): sesiuni psql REALE,
+# Proba de CONCURENȚĂ a migrării 20270210b (Logistică / QR: alimentarea din rezervorul șantierului prin fn_qr_alimentare_oscar): sesiuni psql REALE,
 # cu barieră explicită, pe un cluster PostgreSQL ≥ 17 COMPLET DISPENSABIL. PGlite (o singură conexiune) nu poate proba asta: aici a doua trimitere vine
 # cât prima e încă necomisă și ține lock-urile. Tiparul (coproc + \warn + observatorul pe pg_stat_activity) e cel din 20270110a_…_concurenta.sh.
 #
 # CE ATINGE (exact):
 #   * BAZE: creează <nume_baza_noua> și câte o bază <nume_baza_noua>_mN pentru fiecare mutant; le ȘTERGE pe toate la final (DROP DATABASE … WITH (FORCE)),
 #     inclusiv la întrerupere (trap EXIT / INT / TERM). Nu se conectează la altă bază decât `postgres` (CREATE / DROP) și bazele create de el.
-#   * ROLURI la nivel de CLUSTER: scheletul (supabase/tests/20270210a_logistica_rezervor_santier_schelet.sql) creează, DOAR dacă lipsesc, rolurile anon,
+#   * ROLURI la nivel de CLUSTER: scheletul (supabase/tests/20270210b_logistica_rezervor_santier_schelet.sql) creează, DOAR dacă lipsesc, rolurile anon,
 #     authenticated, service_role (BYPASSRLS), supabase_auth_admin. Scriptul notează ÎNAINTE care lipsesc și le ȘTERGE la final pe cele create de el;
 #     rolurile preexistente nu sunt atinse. De aceea rulează DOAR cu QR_CLUSTER_DISPENSABIL=da: NU pe clona de producție, NU pe un cluster folosit la altceva.
 #   * FIȘIERE: un folder temporar (mktemp -d) cu DDL-ul extras și jurnalele sesiunilor; șters la final (la eșec, cozile jurnalelor se afișează înainte).
@@ -15,7 +15,7 @@
 #   același text cu O schimbare. Aplicarea completă prin runner (manifestul L15, aplicare → revenire → reaplicare) e pasul SEPARAT al coordonatorului, pe clonă.
 #
 # CUM SE RULEAZĂ (coordonatorul; cere bash ≥ 4 (coproc), psql ≥ 13 (\warn, :LAST_ERROR_MESSAGE), conectare ca superuser `postgres`):
-#     QR_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres PGPASSWORD=… bash supabase/tests/20270210a_logistica_rezervor_santier_concurenta.sh <nume_baza_noua>
+#     QR_CLUSTER_DISPENSABIL=da PGHOST=… PGPORT=… PGUSER=postgres PGPASSWORD=… bash supabase/tests/20270210b_logistica_rezervor_santier_concurenta.sh <nume_baza_noua>
 #   Ieșire: 0 = toate așteptările se țin, toți mutanții sunt PRINȘI și curățenia a reușit; 1 = altfel; 2 = refuz / folosire greșită.
 #
 # BARIERA (fără sleep în script): sesiunea A e un psql ținut deschis (coproc); după fiecare pas A scrie pe stderr `\warn <PAS> :SQLSTATE`, iar scriptul
@@ -58,8 +58,8 @@ fi
 if [ $# -ne 1 ] || ! [[ "$1" =~ ^[a-z][a-z0-9_]{2,40}$ ]]; then echo "folosire: QR_CLUSTER_DISPENSABIL=da $0 <nume_baza_noua (a-z0-9_)>" >&2; exit 2; fi
 BAZA="$1"
 RADACINA="$(cd "$(dirname "$0")/../.." && pwd)"
-MIG="$RADACINA/supabase/migrations/20270210a_logistica_rezervor_santier.sql"
-SCHELET="$RADACINA/supabase/tests/20270210a_logistica_rezervor_santier_schelet.sql"
+MIG="$RADACINA/supabase/migrations/20270210b_logistica_rezervor_santier.sql"
+SCHELET="$RADACINA/supabase/tests/20270210b_logistica_rezervor_santier_schelet.sql"
 [ -r "$MIG" ] && [ -r "$SCHELET" ] || { echo "lipsesc migrarea / scheletul" >&2; exit 2; }
 
 PSM=(psql -X -q -w -v ON_ERROR_STOP=1 -d postgres)

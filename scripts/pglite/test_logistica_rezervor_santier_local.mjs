@@ -1,5 +1,5 @@
-// Proba LOCALĂ a migrării 20270210a (Logistică / QR: rezervorul șantierului + alimentarea QR din rezervor prin RPC) pe PGlite — NU atinge nicio bază reală.
-// Baza: schema falsă supabase/tests/20270210a_logistica_rezervor_santier_schelet.sql (forma din dump-ul clonei 176 a tabelelor atinse, trigger-ele
+// Proba LOCALĂ a migrării 20270210b (Logistică / QR: rezervorul șantierului + alimentarea QR din rezervor prin RPC) pe PGlite — NU atinge nicio bază reală.
+// Baza: schema falsă supabase/tests/20270210b_logistica_rezervor_santier_schelet.sql (forma din dump-ul clonei 176 a tabelelor atinse, trigger-ele
 // lui logistica_alimentari cu corpul exact, rolurile Supabase, privilegiile implicite). Aplicarea: ca runnerul (marcaj + plafon 5000 + pașii L15 v2
 // generați: manifestul cu ROLLBACK, apoi livrarea aprobată + garda finală reală). Datele: sintetice (șantierele 4 / 6 / 7 / 8 / 9, rezervoarele R1–R7).
 // Secțiuni (--sectiune t0,t1,…; implicit toate):
@@ -10,8 +10,8 @@
 //   t3  GATE 0e (scripts/control_0e.sql, verbatim): nicio funcție nouă expusă
 //   t4  revenirea: refuzuri (marcaj, configurare / istoric nou, amprentă), aplicare → revenire → reaplicare, starea de dinainte
 //   t5  MUTANȚI ai migrării (fiecare TREBUIE prins de comportament; cu postcondițiile întregi, refuzat la aplicare)
-//   t6  propunerea de date (previzualizarea din scripts/logistica/20270210a_propunere_rezervor_santier.sql) pe date sintetice
-// Concurența reală (două sesiuni) nu se poate în PGlite (o conexiune): supabase/tests/20270210a_logistica_rezervor_santier_concurenta.sh (pe clonă).
+//   t6  propunerea de date (previzualizarea din scripts/logistica/20270210b_propunere_rezervor_santier.sql) pe date sintetice
+// Concurența reală (două sesiuni) nu se poate în PGlite (o conexiune): supabase/tests/20270210b_logistica_rezervor_santier_concurenta.sh (pe clonă).
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): npm install --no-save @electric-sql/pglite && node scripts/pglite/test_logistica_rezervor_santier_local.mjs
 //   (--scrie-obiecte rescrie lista revizuită L15 din manifestul generat)
 import { PGlite } from '@electric-sql/pglite'
@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const TMP = mkdtempSync(join(tmpdir(), 'qrrez_'))
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
-const NUME = '20270210a_logistica_rezervor_santier'
+const NUME = '20270210b_logistica_rezervor_santier'
 const F_MIG = `supabase/migrations/${NUME}.sql`
 const F_REV = `supabase/revenire/${NUME}_ROLLBACK.sql`
 const F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`
@@ -75,8 +75,8 @@ async function bazaNoua() {
   await db.exec(DATE)
   return db
 }
-const blocAmprenta = t => { const i = t.indexOf('AMPRENTA_20270210a_INCEPUT'), j = t.indexOf('-- AMPRENTA_20270210a_SFARSIT'); return i < 0 || j < 0 ? null : t.slice(t.indexOf('\n', i) + 1, j) }
-const constanteAmprenta = t => [...t.matchAll(/IS DISTINCT FROM '([0-9a-f]{32})' THEN\n    RAISE NOTICE 'AMPRENTA_20270210a_TEXT/g)].map(x => x[1])
+const blocAmprenta = t => { const i = t.indexOf('AMPRENTA_20270210b_INCEPUT'), j = t.indexOf('-- AMPRENTA_20270210b_SFARSIT'); return i < 0 || j < 0 ? null : t.slice(t.indexOf('\n', i) + 1, j) }
+const constanteAmprenta = t => [...t.matchAll(/IS DISTINCT FROM '([0-9a-f]{32})' THEN\n    RAISE NOTICE 'AMPRENTA_20270210b_TEXT/g)].map(x => x[1])
 async function caRunner(db, nume, text, { plafon = PLAFON_LIVRARE, marcajPlafon = true, marcaj = true, l15 = 'inainte', aprobat = '-', manifest = '-', final = 'COMMIT' } = {}) {
   const pre = plafon ? `SET transaction_timeout = ${plafon};` : 'SET transaction_timeout = 0;'
   const mp = marcajPlafon ? `SELECT set_config('gazpet.plafon_tranzactie', '${plafon}:' || txid_current(), true);` : ''
@@ -103,7 +103,7 @@ async function aplicaLivrare(db, text = MIG) {
   const manifest = jg.filter(m => m.startsWith('L15_DIF ')).map(m => m.slice('L15_DIF '.length)).join('\n') + '\n'
   const fara18 = listaObiecte(manifest).filter(x => !/_not_null\t/.test(x))
   if (process.argv.includes('--scrie-obiecte')) writeFileSync(join(ROOT, F_OBIECTE),
-    `# 20270210a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n`
+    `# 20270210b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)\n`
     + fara18.join('\n') + '\n')
   const revizuit = existsSync(join(ROOT, F_OBIECTE)) ? listaObiecte(citeste(F_OBIECTE)) : []
   const lipsa = revizuit.filter(x => !fara18.includes(x)), plus = fara18.filter(x => !revizuit.includes(x))
@@ -295,9 +295,9 @@ const S_INAINTE = await STARE(DB)
     ok(k1.length === 1 && k2.length === 1 && k1[0] === k2[0], `aceeași constantă în ambele fișiere (${k1} / ${k2})`)
   }
   let j = []
-  try { j = ruleaza('t0') ? await aplicaLivrare(DB) : await aplicaMig(DB) } catch (e) { console.log('     ' + e.message); (e.jurnal || []).filter(m => /AMPRENTA_20270210a_TEXT|TRIGGERE_ALIMENTARI/.test(m)).forEach(m => console.log('     ' + m)) }
+  try { j = ruleaza('t0') ? await aplicaLivrare(DB) : await aplicaMig(DB) } catch (e) { console.log('     ' + e.message); (e.jurnal || []).filter(m => /AMPRENTA_20270210b_TEXT|TRIGGERE_ALIMENTARI/.test(m)).forEach(m => console.log('     ' + m)) }
   if (ruleaza('t0')) {
-    ok(j.some(m => /^20270210a: lock la \d+ ms de la BEGIN/.test(m)), 'NOTICE: lock-urile de aplicare')
+    ok(j.some(m => /^20270210b: lock la \d+ ms de la BEGIN/.test(m)), 'NOTICE: lock-urile de aplicare')
     ok(/QR_REZERVOR_DEJA_APLICATA/.test(await eroare(aplicaMig(DB)) || ''), 'a doua aplicare = QR_REZERVOR_DEJA_APLICATA')
   }
   await DB.exec(LEGATURI)
@@ -322,7 +322,7 @@ if (ruleaza('t3')) {
 if (ruleaza('t4')) {
   console.log('t4. revenirea')
   ok(/garda invalida/.test(await eroare(revino(DB, REV, { marcaj: false })) || ''), 'revenirea fără marcaj = refuz')
-  ok(/starea nu e cea din 20270210a \(obiectele migrarii lipsesc\)/.test(await eroare(revino(await bazaNoua())) || ''), 'revenirea pe o bază fără migrare = refuz al gărzii')
+  ok(/starea nu e cea din 20270210b \(obiectele migrarii lipsesc\)/.test(await eroare(revino(await bazaNoua())) || ''), 'revenirea pe o bază fără migrare = refuz al gărzii')
   const db = await bazaNoua()
   const s0 = await STARE(db)
   await aplicaMig(db)
@@ -396,14 +396,14 @@ if (ruleaza('t5')) {
     await db.close()
     const db2 = await bazaNoua()
     const err = await eroare(aplicaMig(db2, text))
-    ok(/20270210a post:/.test(err || ''), `mutantul „${nume}” e refuzat la aplicare de postcondiții (${(err || 'TRECE').slice(0, 100)})`)
+    ok(/20270210b post:/.test(err || ''), `mutantul „${nume}” e refuzat la aplicare de postcondiții (${(err || 'TRECE').slice(0, 100)})`)
     await db2.close()
   }
 }
 
 if (ruleaza('t6')) {
-  console.log('t6. propunerea de date (scripts/logistica/20270210a_propunere_rezervor_santier.sql, pasul 1 = previzualizarea) pe date sintetice')
-  const S = citeste('scripts/logistica/20270210a_propunere_rezervor_santier.sql')
+  console.log('t6. propunerea de date (scripts/logistica/20270210b_propunere_rezervor_santier.sql, pasul 1 = previzualizarea) pe date sintetice')
+  const S = citeste('scripts/logistica/20270210b_propunere_rezervor_santier.sql')
   const i = S.indexOf('WITH istoric AS'), j = S.indexOf(' ORDER BY pr.id;', i)
   const PREV = i >= 0 && j > i ? S.slice(i, j + ' ORDER BY pr.id'.length) : ''
   ok(PREV.length > 500 && !/UPDATE|INSERT|DELETE/i.test(PREV), `previzualizarea extrasă (${PREV.length} caractere, doar citire)`)

@@ -1,4 +1,4 @@
--- PROPUNERE DE DATE pentru 20270210a (rezervorul șantierului). NEAPLICATĂ. Se rulează DOAR după migrare, de coordonator, cu „da”-ul owner-ului
+-- PROPUNERE DE DATE pentru 20270210b (rezervorul șantierului). NEAPLICATĂ. Se rulează DOAR după migrare, de coordonator, cu „da”-ul owner-ului
 -- (CLAUDE.md pct. 3: previzualizare → confirmare → aplicare cu RETURNING → verificare). Repo-ul e public: aici nu stau nume de șantiere sau cifre reale.
 --
 -- PASUL 1 — PREVIZUALIZARE (doar citire). Pentru fiecare rezervor: tipul, starea, stocul și pe ce șantiere s-a alimentat din el în ultimele 180 de zile

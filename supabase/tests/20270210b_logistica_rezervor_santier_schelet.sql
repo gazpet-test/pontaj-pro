@@ -1,4 +1,4 @@
--- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270210a (Logistică: rezervorul șantierului + alimentarea QR din rezervor).
+-- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270210b (Logistică: rezervorul șantierului + alimentarea QR din rezervor).
 -- NU se rulează pe producție. Reproduce DOAR ce citește / atinge migrarea, cu forma din dump-ul de schemă al clonei 176 (13.11.2026):
 --   * rolurile Supabase (service_role BYPASSRLS), privilegiile implicite (EXECUTE pe funcțiile noi pentru anon / authenticated:
 --     migrarea trebuie să le scoată), auth.uid() (claim-ul request.jwt.claim.sub);

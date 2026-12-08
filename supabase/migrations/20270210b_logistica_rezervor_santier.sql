@@ -1,13 +1,13 @@
--- Version 20270210120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale
---   supabase/migrations/20270210a_logistica_rezervor_santier.l15.tsv (DOAR cu plafon ȘI cu amprenta globală L15 v2: fără pasul „înainte” al
+-- Version 20270210130000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale
+--   supabase/migrations/20270210b_logistica_rezervor_santier.l15.tsv (DOAR cu plafon ȘI cu amprenta globală L15 v2: fără pasul „înainte” al
 --   runnerului în aceeași tranzacție, migrarea refuză în $pre$ — AMPRENTA_GLOBALA_LIPSA). Manifestul .l15.tsv îl generează coordonatorul pe clonă
 --   (scripts/livrare_l15_manifest.sh --iesire, docs/LIVRARE_L15_V2.md §5); lista OBIECTELOR revizuită (generată pe PGlite cu pașii reali ai
---   runnerului): supabase/tests/20270210a_logistica_rezervor_santier.l15.obiecte.tsv.
--- 20270210a_logistica_rezervor_santier — Logistică / QR: alimentarea din rezervorul propriu („Oscar”) legată de ȘANTIER (decizia owner-ului
+--   runnerului): supabase/tests/20270210b_logistica_rezervor_santier.l15.obiecte.tsv.
+-- 20270210b_logistica_rezervor_santier — Logistică / QR: alimentarea din rezervorul propriu („Oscar”) legată de ȘANTIER (decizia owner-ului
 --   07.12.2026, varianta A). Azi funcția QR alege „rezervorul cu stocul cel mai mare”; de acum alege rezervorul activ al șantierului ales.
 -- Ce face:
 --   * logistica_rezervoare.site_id (integer, NULL = rezervor nelegat; FK spre sites, ON DELETE SET NULL). Rândurile existente rămân NULL:
---     completarea e DML separat, cu „da”-ul owner-ului (scripts/logistica/20270210a_propunere_rezervor_santier.sql = previzualizare + șablon).
+--     completarea e DML separat, cu „da”-ul owner-ului (scripts/logistica/20270210b_propunere_rezervor_santier.sql = previzualizare + șablon).
 --   * logistica_alimentari.qr_cerere_id (uuid, UNIQUE, NULL pentru tot ce există): cheia de idempotență a unei trimiteri QR din rezervor (L04),
 --     generată de pagina QR o dată pe intenție și refolosită la retrimitere.
 --   * fn_qr_rezervoare_santier(p_site_id integer) — O SINGURĂ definiție (L19) a „rezervorului QR al unui șantier”: activ, tip = rezervor_propriu,
@@ -33,38 +33,38 @@
 -- Porțile: funcțiile noi nu sunt expuse lui anon / authenticated (GATE 0e nu le vede); niciun SQL dinamic; niciun obiect izo_* / profiles atins.
 -- ORDINEA LIVRĂRII: (1) această migrare, (2) funcțiile edge qr-alimentare-submit + qr-utilaj-info (PR edge), (3) pagina QR + importul fișei (PR ecran).
 --   Între (1) și (2) funcția edge veche merge ca azi (nu citește coloanele noi). Datele (site_id pe rezervoare) după „da”, înainte de (2).
--- Revenire: supabase/revenire/20270210a_logistica_rezervor_santier_ROLLBACK.sql (ÎNTÂI edge-ul și ecranul înapoi, apoi revenirea).
+-- Revenire: supabase/revenire/20270210b_logistica_rezervor_santier_ROLLBACK.sql (ÎNTÂI edge-ul și ecranul înapoi, apoi revenirea).
 -- Probe: scripts/pglite/test_logistica_rezervor_santier_local.mjs (aplicare ca runnerul, RPC-ul pe toate ramurile, drepturi, revenire, mutanți).
 DO $pre$
 DECLARE v_plafon text; r record; v_tip text; v_astept text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270210a_logistica_rezervor_santier:' || txid_current() THEN
-    RAISE EXCEPTION '20270210a: garda start invalida';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270210b_logistica_rezervor_santier:' || txid_current() THEN
+    RAISE EXCEPTION '20270210b: garda start invalida';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270210a: armare persistenta refuzata';
+    RAISE EXCEPTION '20270210b: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
-    RAISE EXCEPTION '20270210a: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
+    RAISE EXCEPTION '20270210b: necesita READ COMMITTED (acum %)', current_setting('transaction_isolation');
   END IF;
-  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270210a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
+  IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270210b: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
   IF v_plafon IS DISTINCT FROM '5000/session'
      OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270210a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 5000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 5000)',
+    RAISE EXCEPTION '20270210b: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 5000/session pus de runner inainte de BEGIN + marcajul prologului: livrare_migrare.sh --plafon-tranzactie-ms 5000)',
       coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
   END IF;
   -- L15 v2: pasul „înainte” al runnerului a rulat în ACEASTĂ tranzacție (tiparul 20270110a)
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
                     AND c.xmin::text = (txid_current() % 4294967296)::text
                     AND (SELECT count(*) FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted) > 0) THEN
-    RAISE EXCEPTION '20270210a: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
+    RAISE EXCEPTION '20270210b: AMPRENTA_GLOBALA_LIPSA: livrarea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   FOR r IN SELECT * FROM (VALUES ('sites'), ('logistica_rezervoare'), ('logistica_alimentari'), ('logistica_active'), ('employees')) v(t) LOOP
-    IF to_regclass('public.' || r.t) IS NULL THEN RAISE EXCEPTION '20270210a: lipseste public.%', r.t; END IF;
+    IF to_regclass('public.' || r.t) IS NULL THEN RAISE EXCEPTION '20270210b: lipseste public.%', r.t; END IF;
   END LOOP;
   -- reaplicare = refuz (orice urmă a obiectelor migrării)
   IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.logistica_rezervoare'::regclass AND a.attname = 'site_id' AND NOT a.attisdropped)
@@ -74,7 +74,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'logistica_alimentari_qr_cerere_id_key')
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
                   AND p.proname IN ('fn_qr_rezervoare_santier', 'fn_qr_alimentare_oscar')) THEN
-    RAISE EXCEPTION '20270210a: QR_REZERVOR_DEJA_APLICATA: obiectele migrarii exista deja (reaplicare); nimic schimbat';
+    RAISE EXCEPTION '20270210b: QR_REZERVOR_DEJA_APLICATA: obiectele migrarii exista deja (reaplicare); nimic schimbat';
   END IF;
   -- coloanele citite / scrise de funcțiile noi, cu tipul EXACT (pg_attribute + format_type), citite din catalog, nu ghicite
   FOR r IN SELECT * FROM (VALUES
@@ -100,7 +100,7 @@ BEGIN
     -- (forma așteptată calculată separat: un CASE în condiția unui IF se rupe la primul THEN în plpgsql)
     v_astept := r.tip || CASE WHEN r.nn THEN ' NOT NULL' ELSE '' END;
     IF v_tip IS DISTINCT FROM v_astept THEN
-      RAISE EXCEPTION '20270210a: coloana %.% are alta forma (% ; asteptat %)', r.t, r.c, coalesce(v_tip, 'lipsa'), v_astept;
+      RAISE EXCEPTION '20270210b: coloana %.% are alta forma (% ; asteptat %)', r.t, r.c, coalesce(v_tip, 'lipsa'), v_astept;
     END IF;
   END LOOP;
 END $pre$;
@@ -113,7 +113,7 @@ DECLARE v_incercari integer := 0; v_t0 timestamptz := clock_timestamp(); v_buget
 BEGIN
   LOOP
     IF clock_timestamp() >= v_t0 + v_buget THEN
-      RAISE EXCEPTION '20270210a: BUGET_LOCK: sites / logistica_rezervoare / logistica_alimentari ocupate; % incercari, % ms de la prima incercare (bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
+      RAISE EXCEPTION '20270210b: BUGET_LOCK: sites / logistica_rezervoare / logistica_alimentari ocupate; % incercari, % ms de la prima incercare (bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
         v_incercari, round(extract(epoch FROM clock_timestamp() - v_t0) * 1000), round(extract(epoch FROM clock_timestamp() - now()) * 1000) USING ERRCODE = '55P03';
     END IF;
     v_incercari := v_incercari + 1;
@@ -127,11 +127,11 @@ BEGIN
     END;
   END LOOP;
   IF clock_timestamp() >= v_t0 + v_buget THEN
-    RAISE EXCEPTION '20270210a: BUGET_LOCK: lock-urile obtinute abia la % ms de la prima incercare (% incercari; bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
+    RAISE EXCEPTION '20270210b: BUGET_LOCK: lock-urile obtinute abia la % ms de la prima incercare (% incercari; bugetul e 1 s de la prima incercare; % ms de la BEGIN); nimic schimbat',
       round(extract(epoch FROM clock_timestamp() - v_t0) * 1000), v_incercari, round(extract(epoch FROM clock_timestamp() - now()) * 1000) USING ERRCODE = '55P03';
   END IF;
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
-  RAISE NOTICE '20270210a: lock la % ms de la BEGIN (% incercari, % ms de la prima incercare)',
+  RAISE NOTICE '20270210b: lock la % ms de la BEGIN (% incercari, % ms de la prima incercare)',
     round(extract(epoch FROM clock_timestamp() - now()) * 1000), v_incercari, round(extract(epoch FROM clock_timestamp() - v_t0) * 1000);
 END $lock$;
 
@@ -145,17 +145,17 @@ BEGIN
     FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
    WHERE t.tgrelid = 'public.logistica_alimentari'::regclass AND NOT t.tgisinternal;
   IF md5(coalesce(v_x, '')) IS DISTINCT FROM '721702e2aa572618c3c173faf4bdcbe4' THEN
-    RAISE NOTICE '20270210a: TRIGGERE_ALIMENTARI %', v_x;
-    RAISE EXCEPTION '20270210a: trigger-ele lui logistica_alimentari nu sunt cele revizuite (amprenta %); nimic schimbat', md5(coalesce(v_x, ''));
+    RAISE NOTICE '20270210b: TRIGGERE_ALIMENTARI %', v_x;
+    RAISE EXCEPTION '20270210b: trigger-ele lui logistica_alimentari nu sunt cele revizuite (amprenta %); nimic schimbat', md5(coalesce(v_x, ''));
   END IF;
   IF EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_rezervoare'::regclass AND NOT t.tgisinternal) THEN
-    RAISE EXCEPTION '20270210a: logistica_rezervoare are trigger-e nerevizuite; nimic schimbat';
+    RAISE EXCEPTION '20270210b: logistica_rezervoare are trigger-e nerevizuite; nimic schimbat';
   END IF;
   IF (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.logistica_alimentari'::regclass AND k.conname = 'logistica_alimentari_qr_sursa_check')
        IS DISTINCT FROM 'CHECK (((qr_sursa IS NULL) OR (qr_sursa = ANY (ARRAY[''oscar''::text, ''rompetrol''::text, ''benzinarie''::text]))))'
      OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.logistica_alimentari'::regclass AND k.conname = 'logistica_alimentari_qr_status_check')
        IS DISTINCT FROM 'CHECK (((qr_status IS NULL) OR (qr_status = ANY (ARRAY[''pending_match''::text, ''matched''::text, ''review_birou''::text, ''matched_oscar''::text, ''rejected''::text, ''real_fara_qr''::text]))))' THEN
-    RAISE EXCEPTION '20270210a: CHECK-urile qr_sursa / qr_status nu sunt cele revizuite; nimic schimbat';
+    RAISE EXCEPTION '20270210b: CHECK-urile qr_sursa / qr_status nu sunt cele revizuite; nimic schimbat';
   END IF;
 END $stare$;
 
@@ -292,7 +292,7 @@ COMMENT ON FUNCTION public.fn_qr_alimentare_oscar(uuid, integer, integer, numeri
 DO $post$
 DECLARE v_amp text; v_x text;
 BEGIN
-  -- AMPRENTA_20270210a_INCEPUT
+  -- AMPRENTA_20270210b_INCEPUT
   SELECT string_agg(x.l, chr(10) ORDER BY x.l COLLATE "C") INTO v_amp FROM (
     SELECT 'col ' || c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' nn=' || a.attnotnull
            || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') || ' id=' || a.attidentity::text || ' gen=' || a.attgenerated::text
@@ -321,14 +321,14 @@ BEGIN
       FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
      WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_qr_rezervoare_santier', 'fn_qr_alimentare_oscar')
   ) x;
-  -- AMPRENTA_20270210a_SFARSIT
+  -- AMPRENTA_20270210b_SFARSIT
   IF md5(coalesce(v_amp, '')) IS DISTINCT FROM '7755acfbd8ccc331928af7e5e9d7ec5e' THEN
-    RAISE NOTICE 'AMPRENTA_20270210a_TEXT %', v_amp;
-    RAISE EXCEPTION '20270210a post: AMPRENTA obiectelor % (asteptat 7755acfbd8ccc331928af7e5e9d7ec5e)', md5(coalesce(v_amp, ''));
+    RAISE NOTICE 'AMPRENTA_20270210b_TEXT %', v_amp;
+    RAISE EXCEPTION '20270210b post: AMPRENTA obiectelor % (asteptat 7755acfbd8ccc331928af7e5e9d7ec5e)', md5(coalesce(v_amp, ''));
   END IF;
   -- datele: nimic completat de migrare
   IF EXISTS (SELECT 1 FROM public.logistica_rezervoare WHERE site_id IS NOT NULL) OR EXISTS (SELECT 1 FROM public.logistica_alimentari WHERE qr_cerere_id IS NOT NULL) THEN
-    RAISE EXCEPTION '20270210a post: date scrise de migrare';
+    RAISE EXCEPTION '20270210b post: date scrise de migrare';
   END IF;
   -- trigger-ele lui logistica_alimentari: neschimbate
   SELECT string_agg(t.tgname || ':' || p.proname || ':' || t.tgtype || ':' || t.tgenabled::text || ':' || (t.tgqual IS NULL)::text || ':' || t.tgnargs
@@ -336,7 +336,7 @@ BEGIN
     FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
    WHERE t.tgrelid = 'public.logistica_alimentari'::regclass AND NOT t.tgisinternal;
   IF md5(coalesce(v_x, '')) IS DISTINCT FROM '721702e2aa572618c3c173faf4bdcbe4' THEN
-    RAISE EXCEPTION '20270210a post: trigger-ele lui logistica_alimentari s-au schimbat';
+    RAISE EXCEPTION '20270210b post: trigger-ele lui logistica_alimentari s-au schimbat';
   END IF;
   -- drepturile: niciun rol al aplicației în afară de service_role nu poate chema funcțiile noi
   IF has_function_privilege('anon', 'public.fn_qr_alimentare_oscar(uuid, integer, integer, numeric, integer, integer, integer, numeric, numeric, text, text, text)', 'EXECUTE')
@@ -345,12 +345,12 @@ BEGIN
      OR has_function_privilege('anon', 'public.fn_qr_rezervoare_santier(integer)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.fn_qr_rezervoare_santier(integer)', 'EXECUTE')
      OR NOT has_function_privilege('service_role', 'public.fn_qr_rezervoare_santier(integer)', 'EXECUTE') THEN
-    RAISE EXCEPTION '20270210a post: drepturile pe funcțiile noi nu sunt cele cerute (doar service_role)';
+    RAISE EXCEPTION '20270210b post: drepturile pe funcțiile noi nu sunt cele cerute (doar service_role)';
   END IF;
-  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270210a_logistica_rezervor_santier:' || txid_current() THEN
-    RAISE EXCEPTION '20270210a: garda final invalida';
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270210b_logistica_rezervor_santier:' || txid_current() THEN
+    RAISE EXCEPTION '20270210b: garda final invalida';
   END IF;
-  RAISE NOTICE '20270210a: sfarsit la % ms de la BEGIN; lock-urile tinute de % ms (pana la COMMIT se adauga pasul dupa al runnerului si garda: LOCK_TINUT)',
+  RAISE NOTICE '20270210b: sfarsit la % ms de la BEGIN; lock-urile tinute de % ms (pana la COMMIT se adauga pasul dupa al runnerului si garda: LOCK_TINUT)',
     round(extract(epoch FROM clock_timestamp() - now()) * 1000),
     round(extract(epoch FROM clock_timestamp()) * 1000 - current_setting('gazpet.lock_puternic_la')::numeric / 1000);
 END $post$;
