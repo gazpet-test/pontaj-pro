@@ -10,9 +10,12 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
 - `wa_colector.py` — colectorul: la fiecare trecere mătură lacătele expirate în `expediere` (devin `incert`), ia lista albă (`wa.srv_lista_alba`), deschide fiecare
   conversație (după număr; verifică titlul antetului: eticheta exactă sau numărul canonic COMPLET), citește ultimele N mesaje (fereastră suprapusă), le scrie
   într-un lot (deduplicare în BD), apoi — DOAR după persistare — salvează reperul (`wa.srv_colectare_stare`) și verifică răspunsul.
-- `wa_extrage_rand.js` — extractorul rulat în browser pe toate rândurile conversației (un obiect pe rând, eroarea unui rând = `{eroare}`; textul fidel, pe părți).
+- `wa_extrage_rand.js` — extractorul rulat în browser pe toate rândurile conversației (un obiect pe rând, eroarea unui rând = `{eroare}`; textul fidel, pe părți;
+  semnalele direcției; scheletele virtualizate). Forma DOM-ului pe care se bazează: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.1.
 - `test_wa_jurnal.py`, `test_wa_colector.py` — fără BD, fără WhatsApp: `python -m unittest discover -s scripts/wa -p "test_*.py"`.
-- `test_wa_extrage_rand.mjs` — extractorul pe un DOM SINTETIC (jsdom) + clasificarea Python cap-coadă: `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`.
+- `test_wa_extrage_rand.mjs` — extractorul pe un DOM SINTETIC după forma reală (jsdom) + clasificarea Python cap-coadă: `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`.
+- `mutanti_wa_colector.py` — mutanții legării (antet, număr, cheie, direcție, schelete, ore deduse, citire) și ai extractorului, pe o copie temporară:
+  `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>` (cod 0 = toți prinși).
 - `scripts/pglite/test_wa_jurnal_sql.mjs` — execută în PGlite SQL-ul pe care modulul îl dă lui psql (valori grele, 1 MB, lot de 500, injecție, NUL).
 
 ## Conexiunea (fără secrete în repo)
@@ -28,8 +31,10 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   (`with J.LacatTab.din_mediu("asistent", "wa_send"): …`) creează exclusiv `wa_tab_<cont>.lock`; colectorul îl ține pe toată trecerea și sare contul dacă e
   ocupat (`TAB_OCUPAT`); un lacăt rămas de la un proces mort NU se sparge automat. TOATE uneltele care folosesc același tab (trimitere, citire, descărcare)
   trebuie să-l ia — integrarea în scripturile de pe server (în afara repo-ului) e pasul coordonatorului ÎNAINTE de pornirea colectorului. În plus, fiecare
-  instantaneu capturează ATOMIC titlul antetului și rândurile (un singur apel JS), iar conversația (JID-ul din id: `<numar>@c.us` sau `<id>@lid`) e fixată de
-  primul instantaneu: orice rând cu alt JID anulează citirea (nimic scris).
+  instantaneu capturează ATOMIC titlul antetului și rândurile (un singur apel JS). Id-ul mesajului din DOM NU mai conține conversația (de la 08.12.2026
+  `data-id` = doar id-ul hex), deci legătura cu contactul se face la deschidere: navigarea după număr + titlul = eticheta exactă sau numărul + numărul
+  VERIFICAT (titlul e chiar numărul sau „Detalii contact” arată exact numărul, citit atomic cu titlul; panoul se închide imediat). Un instantaneu fără titlu
+  sau cu alt titlu și orice rând cu alt expeditor („<nume>:” ≠ „Tu:” / titlul) anulează citirea (nimic scris).
 - Registrul intențiilor (doar trimiterea): `WA_REGISTRU_INTENTII` = un dosar LOCAL pe server, în afara repo-ului (ex. `C:\Users\Public\paw-data\wa_intentii`).
 
 ## Protocolul trimiterii (ce adaugă scriptul de trimitere existent)
@@ -73,20 +78,29 @@ lipsă); `3` = BD / lista albă ilizibilă (NU „zero conversații”). Reperul
 discontinuitate / limită / recitire eșuată); altfel rămâne, iar golul se detectează față de el la trecerile următoare. Rândurile citite dar nepersistate
 (nerecunoscut / fără oră / cheie invalidă / eroare DOM / conflict) se SEMNALEAZĂ durabil în BD ca lipsă (`gol_semnalat_la` + nota `LIPSA_SEMNALATA`) chiar
 la prima colectare, ca o trecere curată ulterioară să nu le ascundă. Aceeași cheie cu conținut integral diferit (amprentă înainte de trunchiere) = conflict;
-semnalele de trunchiere / text compus se cumulează pe cheie. Conversațiile cu id-uri `@lid` (fără număr în id) se colectează DOAR dacă titlul antetului e
-chiar numărul (legătura verificabilă număr ↔ conversație); cu titlul = eticheta: `IDENTITATE`, nimic scris (propunere: JID-ul confirmat al contactului
-păstrat în BD, migrare separată). Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
+semnalele de trunchiere / text compus se cumulează pe cheie. Cheia sursei = id-ul mesajului (hex 16..64, egal cu `data-testid` `conv-msg-<id>`); vechea formă
+`true_/false_<JID>_<id>` e refuzată (`cheie_invalida`: două forme ale aceluiași mesaj ar da două chei). Direcția = cel puțin DOUĂ semnale concordante, niciunul
+contrar (eticheta „Tu:” / „<titlu>:”, expeditorul din `data-pre-plain-text`, bifele din `msg-meta` — doar la trimise —, coada, poziția bulei); altfel
+`directie_incerta` (nepersistat, semnalat). Rândurile din afara ecranului sunt SCHELETE (id fără conținut): conținutul vine din instantaneul în care sunt
+randate; o cheie niciodată încărcată = `nerezolvate` (lipsă). Documentele / media fără text n-au `data-pre-plain-text`: ziua se DEDUCE din msg-meta („HH:MM”)
+doar dacă e unică între mesajele datate vecine (sau momentul citirii, la capăt) — altfel `ore_nededuse` (lipsă). Un mesaj lung restrâns („Citește mai mult”)
+are textul incomplet în DOM: `restrans`, nepersistat, semnalat. Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
 `REPER_VECHI` = alt colector a mers mai departe / `NESALVAT: …`); `complet` = nimic nepersistabil / trunchiat / compus, citire continuă, reperul anterior găsit;
 numărătorile pe categorii (`persistabile`, `nemesaj` = rând de sistem recunoscut POZITIV — dată, criptare, „mesaje necitite” —, `nerecunoscut`, `fara_ora`,
 `cheie_invalida`, `straina`, `eroare_dom`, plus `trunchiate`, `compuse`, `conflicte`, `discontinuu`) au suma = rândurile inspectate pe toate instantaneele;
 un mesaj cu id + oră dar fără text / media extras e `nerecunoscut`. Zero rânduri NU confirmă o conversație goală (`ZERO_RANDURI`). Derularea: fiecare
 instantaneu e clasificat separat, cheile tuturor se îmbină COMPLET (nimic de după ancoră nu se pierde), aceeași cheie cu alt conținut = conflict, un
-instantaneu fără cheie comună = discontinuu; oprirea fără `n` mesaje e completă doar cu începutul conversației confirmat (anunțul de criptare), altfel
-`INCEPUT_NECONFIRMAT`; limita de pași = `LIMITA_DERULARE`. Recitirea pentru gol se adaugă la prima citire. O eroare de citire / recitire nu oprește trecerea și nu mută reperul; `gol_nesemnalat` = golul n-a putut fi scris în BD. Pornirea pe server, parola rolului și programarea sunt pașii coordonatorului, după aplicarea migrării. Efect secundar cunoscut: deschiderea
-conversației marchează mesajele ca citite în WhatsApp. Selectoarele DOM (`#main header span[dir='auto']`, `[role='row']`, `data-pre-plain-text`) NU sunt
-validate pe WhatsApp real în acest PR: prima pornire pe server se face cu `--o-data` pe o singură conversație de test, cu ieșirea verificată de om.
+instantaneu fără cheie comună = discontinuu; derularea mută panoul cu ~80% din înălțime (progres = poziția SAU chei noi; sus de tot se așteaptă
+mesajele mai vechi); oprirea fără `n` mesaje încărcate e completă doar cu începutul conversației confirmat (anunțul de criptare, rând de sistem), altfel
+`INCEPUT_NECONFIRMAT`; limita de pași = `LIMITA_DERULARE`; panou nederulabil = `DERULARE_IMPOSIBILA`. Recitirea pentru gol se adaugă la prima citire. O eroare de citire / recitire nu oprește trecerea și nu mută reperul; `gol_nesemnalat` = golul n-a putut fi scris în BD. Pornirea pe server, parola rolului și programarea sunt pașii coordonatorului, după aplicarea migrării. Efect secundar cunoscut: deschiderea
+conversației marchează mesajele ca citite în WhatsApp. Selectoarele DOM au fost sondate (doar citire) și cititorul a fost rulat FĂRĂ BD pe conversația de
+probă la 08.12.2026 (forma: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.1); WhatsApp Web își schimbă DOM-ul fără anunț, deci orice formă nouă iese pe categoriile
+de refuz (cheie invalidă, nerecunoscut, direcție incertă …), nu ca mesaje greșite. Prima trecere cu BD se face cu `--o-data` pe conversația de probă, cu
+ieșirea verificată de om.
 
 ## Securitate
 - Ce se citește din WhatsApp e **conținut extern**: se stochează ca date; nimic de aici nu îl interpretează, nu îl execută, nu îl trimite mai departe.
-- Colectorul nu scrie în casetă, nu apasă Enter, nu descarcă, nu apasă Escape (tab-ul poate fi comun cu alte unelte).
+- Colectorul nu scrie în casetă, nu apasă Enter, nu descarcă, nu apasă Escape (tab-ul poate fi comun cu alte unelte). Singurele acțiuni în pagină: navigarea
+  la conversația contactului, deschiderea + închiderea „Detalii contact” (butonul „Închide” / „Close”, exact unul vizibil) și derularea panoului de mesaje.
+  Nu apasă „Citește mai mult”.
 - Textele către BD trec prin parametri (psycopg) sau ca literali base64 în SQL static pe stdin (psql), niciodată concatenate ca text în SQL.

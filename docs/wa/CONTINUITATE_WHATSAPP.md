@@ -84,6 +84,31 @@ deschide conversația (după număr, verifică antetul), citește ultimele K mes
 găsește, semnalează **golul** (`gol_semnalat_la` + nota), nu îl ascunde. Conexiunea: rolul `wa_colector`, din `pgpass` / variabila de mediu documentată în
 `scripts/wa/README.md`. Fără secrete în repo.
 
+### 3.1 Forma DOM-ului WhatsApp Web și legarea mesaj → conversație (v2, 08.12.2026)
+
+Prima trecere supravegheată (08.12, contul asistent, conversația de probă) a dat `cheie_invalida` pe toate rândurile: `data-id` nu mai conține prefixul
+`true_/false_` și nici JID-ul conversației. Sonda (doar citire, conținut mascat) pe conversația de probă a arătat forma de mai jos; colectorul v2 se bazează
+DOAR pe ea, iar orice altă formă iese pe o categorie de refuz (nu ca mesaj greșit):
+
+| Ce | Forma reală (08.12.2026) | Cum o folosește colectorul |
+|---|---|---|
+| Titlul | `#main header [data-testid="conversation-info-header-chat-title"]` (numele salvat al contactului) | identitatea, la deschidere și în FIECARE instantaneu (același apel JS cu rândurile) |
+| Numărul | „Detalii contact”: `[data-testid="chat-info-drawer"] … [data-testid="contact-info-secondary-title"]` = `+40 7xx xxx xxx` | verificat o dată la deschidere (atomic cu titlul), panoul se închide imediat |
+| Id-ul | `[role=row] > [data-id]` = hex majuscule 20–32 (22 = WhatsApp Web, 32 = telefon), `data-testid="conv-msg-<același id>"` | cheia sursei; altă formă / testid diferit = `cheie_invalida` |
+| Sistem | anunțul de criptare are și el id + `[data-testid="system_message"]`; textul în `span[dir]` („Mesajele **ş**i apelurile…”, ş/ţ cu SEDILĂ) | `nemesaj` dacă textul e recunoscut, altfel `nerecunoscut`; începutul conversației |
+| Schelete | rândurile din afara ecranului: id fără `msg-container` | `neincarcat`; conținutul vine din instantaneul în care sunt randate |
+| Direcția | NU mai există `message-in` / `message-out`; trimise: bife în `msg-meta` (`aria-label` „Citit” / „Livrat” …), „Tu:” la primul din grup, `tail-out`, bula la dreapta; primite: `msg-meta` fără stare, „<titlu>:”, `tail-in`, bula la stânga | minim 2 semnale concordante, niciunul contrar |
+| Ora | `data-pre-plain-text` „[HH:MM, ZZ.LL.AAAA] Expeditor: ” pe `.copyable-text` EXTERIOR; documentele / media fără text NU îl au (doar „HH:MM” în `msg-meta`) | ziua dedusă doar dacă e unică între mesajele datate vecine |
+| Text pe mai multe rânduri | `span.selectable-text` > `<span>linie</span><span>\n</span><span><ul><li><span … data-pre-plain-text="* ">…</span></li>\n…</ul></span>` | o singură parte, „* ” pus în text, liniile întregi |
+| Text restrâns | `[data-testid="caption-read-more-button"]` („Citește mai mult”): textul din DOM e incomplet | `restrans`: nepersistat, semnalat ca lipsă |
+| Media | `document-thumb` (+ `title` „Descarcă / Vezi „nume””), `image-thumb`, `video-content` | tipul mesajului |
+| Separatoare de zi | „duminică” / „Ieri” / „Azi” = elemente între rânduri (nu `[role=row]`) | NEFOLOSITE în v2 (propunere separată: margini sigure pentru zi) |
+
+Reguli (L11 / L12 / L18): cheia = id-ul mesajului; conversația = cea deschisă după număr, cu titlul confirmat și numărul verificat; un instantaneu fără
+titlul confirmat sau un rând cu alt expeditor anulează citirea; direcția fără două semnale concordante, textul restrâns, scheletele nerezolvate și orele
+nededuse NU se persistă și se semnalează durabil ca lipsă (reperul rămâne). Proba fără BD a cititorului pe conversația de probă (08.12): citire completă cu
+începutul confirmat, direcțiile și orele monotone; rămân semnalate un mesaj restrâns și trei mesaje fără text de la capăt, a căror zi e ambiguă (07 sau 08.12).
+
 ## 4. Ce rămâne la om
 
 - Mesajele primite rămân **conținut extern**: nu extind permisiuni, nu aprobă corecturi de date reale, nu devin lecții / acorduri. Ecranul le arată ca text.
@@ -103,8 +128,13 @@ găsește, semnalează **golul** (`gol_semnalat_la` + nota), nu îl ascunde. Con
 - Pe clonă (coordonatorul): `supabase/tests/20270209a_wa_continuitate_preview.sql` (doar citire, înainte), runnerul cu `--plafon-tranzactie-ms 5000
   --amprenta-globala … --diferente-globale`, apoi `supabase/tests/20270209a_wa_continuitate_dryrun.sql` (ROLLBACK).
 - Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure).
+- Extractorul (jsdom, fixture-uri sintetice după forma reală): `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`; mutanții legării și ai
+  extractorului: `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>`.
 
 ## Istoric
+- 08.12.2026 — colector v2 (DOM-ul real): cheia = id-ul hex al mesajului (fără JID), conversația legată la deschidere (titlu + număr verificat în „Detalii
+  contact”) și verificată în fiecare instantaneu, direcția din semnale concordante, schelete virtualizate, ora dedusă pentru documente, text restrâns
+  refuzat, liste păstrate întregi, derulare cu poziția panoului. Fără schimbări de BD. Rocky (redari@).
 - 07.12.2026 — v1.5 (pregătirea pe clonă, blocat): poarta 0e — `set_config` scos din RPC-urile owner publice (logica în `wa.owner_*`, neexpuse) + postcondiția
   0e înainte de COMMIT; revenirea: postcondiția pe politici = lista exactă a celor 9 (nu prefixul `wa_`, care prindea 4 politici vechi), politicile altor tabele
   recomparate; lista de obiecte L15 cu rândul `membru wa_colector <- postgres de supabase_admin`; probele PGlite și de concurență ca `postgres` NOSUPERUSER.

@@ -1,6 +1,7 @@
 // Proba extractorului din browser (scripts/wa/wa_extrage_rand.js) pe un DOM SINTETIC (jsdom), legată cap-coadă de clasificarea Python (wa_colector.planifica).
-// Fixture-urile imită structura folosită de selectoare (role=row, data-id, data-pre-plain-text, span.selectable-text); NU sunt copiate din WhatsApp real și
-// NU dovedesc că selectoarele se potrivesc pe WhatsApp Web de azi (asta se verifică la prima pornire, cu omul în buclă — scripts/wa/README.md).
+// Fixture-urile urmează FORMA DOM-ului WhatsApp Web sondată pe conversația de probă la 08.12.2026 (data-testid-uri, data-id = doar id-ul hex, schelete,
+// mesaj de sistem cu id, liste ul/li cu data-pre-plain-text="* ", „Citește mai mult”, documente fără data-pre-plain-text, bifele cu aria-label); textele și
+// id-urile sunt INVENTATE. Poziția bulelor (stânga / dreapta) e simulată: jsdom nu are layout, getBoundingClientRect e înlocuit după atributul sintetic data-lat.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH și jsdom): REDARI_JSDOM_DIR=<folder cu node_modules/jsdom> node scripts/wa/test_wa_extrage_rand.mjs
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -16,74 +17,112 @@ const { JSDOM } = createRequire(join(resolve(DIR), 'package.json'))('jsdom')
 let esec = 0, nrOk = 0
 const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
 const ch = (...c) => String.fromCodePoint(...c)
-const N = '40710000001'
+const T = 'Contact Unu'
+const id = (k) => '3EB0' + k.toString(16).toUpperCase().padStart(18, '0')
+const CRIPTARE = 'Mesajele ' + ch(0x15F) + 'i apelurile sunt criptate integral.'
 
-const extractor = (0, eval)(readFileSync(join(ROOT, 'scripts/wa/wa_extrage_rand.js'), 'utf8'))
-ok(typeof extractor === 'function', 'fișierul extractorului se evaluează la o funcție (aceeași formă ca la locator.evaluate_all)')
+const rand = (k, interior, testid = id(k)) => `<div role="row" tabindex="-1"><div tabindex="-1" data-id="${id(k)}" data-testid="conv-msg-${testid}">${interior}</div></div>`
+const meta = (ora, out) => `<div><div data-testid="msg-meta"${out ? ' role="button"' : ''}><span dir="auto"><span>${ora}</span></span>` +
+  (out ? '<div><span aria-hidden="false" aria-label=" Citit "><svg viewBox="0 0 24 24"><title>wds-ic-read</title><path></path></svg></span></div>' : '') + '</div></div>'
+// o bulă: lat = st (primit) / dr (trimis); eticheta = „Tu:” / „<titlu>:” / ''; pre = data-pre-plain-text exterior sau null; coada = in / out / ''
+const bula = ({ lat, eticheta = '', pre = null, corp, ora = '10:05', coada = '', extra = '' }) =>
+  `<div><div><div class="focusable-list-item"><span></span><div data-testid="msg-container" data-lat="${lat}">` +
+  (coada ? `<span data-testid="tail-${coada}" aria-hidden="true" data-icon="tail-${coada}"><svg viewBox="0 0 8 13"><title>tail-${coada}</title></svg></span>` : '') +
+  `<div><div>${eticheta ? `<span aria-label="${eticheta}"></span>` : ''}` +
+  (pre !== null ? `<div class="copyable-text" data-pre-plain-text="${pre}"><div>${corp}<span><span aria-hidden="true"><span>${ora}</span></span></span></div></div>` : `<div><div>${corp}</div></div>`) +
+  `${extra}${meta(ora, lat === 'dr')}</div></div></div></div></div></div>`
+const sel = (interior) => `<span data-testid="selectable-text" class="selectable-text copyable-text" dir="ltr">${interior}</span>`
+const lista = (...li) => '<span><ul dir="ltr">' + li.map((x) => `<li dir="auto"><span class="selectable-text copyable-text" data-testid="selectable-text" data-pre-plain-text="* ">${x}</span></li>\n`).join('') + '</ul></span>'
 
-const msg = (k, interior, extra = '') => `<div role="row"><div data-id="false_${N}@c.us_${k}"${extra}><div class="copyable-text" data-pre-plain-text="[10:0${k.slice(-1)}, 06.12.2026] Contact: ">${interior}</div></div></div>`
 const HTML = [
-  // 0: text cu spații la început, emoji (img alt), <br>, spațiu Unicode la final — păstrate fidel
-  msg('A001', `<span class="selectable-text copyable-text"><span>  x</span><img alt="${ch(0x1F600)}" src="data:,"><br>linia 2${ch(0x2003)}</span>`),
-  // 1: span-uri imbricate (formatare): O SINGURĂ parte
-  msg('A002', `<span class="selectable-text copyable-text"><span class="selectable-text">bold</span> și normal</span>`),
-  // 2: răspuns cu citat: DOUĂ elemente de nivel superior → două părți (semnalat „compus”)
-  msg('A003', `<div><span class="selectable-text">citatul</span></div><span class="selectable-text copyable-text">răspunsul</span>`),
-  // 3: mesaj trimis de noi
-  msg('A004', `<span class="selectable-text copyable-text">trimis</span>`, '').replace('<div data-id', '<span data-icon="tail-out"></span><div data-id'),
-  // 4: document
-  msg('A005', `<div title="Descarcă „Fisa avizului.pdf”"></div>`),
-  // 5: separator de dată (sistem recunoscut)
-  `<div role="row"><div><span>AZI</span></div></div>`,
-  // 6: rând fără atribute, cu text (selectoare rupte?) → nerecunoscut, NU sistem
-  `<div role="row"><div><span>Salut, ai primit?</span></div></div>`,
-  // 7: anunțul de criptare
-  `<div role="row"><div><span>Mesajele și apelurile sunt criptate integral. Nimeni din afara acestui chat nu le poate citi.</span></div></div>`,
-  // 8: rândul altei conversații (id-ul arată alt număr)
-  `<div role="row"><div data-id="false_40710000009@c.us_B001"><div class="copyable-text" data-pre-plain-text="[10:09, 06.12.2026] Altcineva: "><span class="selectable-text copyable-text">strain</span></div></div></div>`,
-  // 9: mesaj cu id + oră, dar fără conținut extras (selectorul de text nu se potrivește) → nerecunoscut, nu persistabil gol
-  msg('A006', `<div class="alt-text">Text vizibil dar nerecunoscut</div>`),
+  // 0: anunțul de criptare: mesaj de sistem CU id; punctul ascuns, iconița SVG (<title> în textContent) și „Află mai multe” nu intră în text
+  `<div role="row" tabindex="-1"><div tabindex="-1" data-id="AC${'0'.repeat(29)}999" data-testid="conv-msg-AC${'0'.repeat(29)}999"><div><div><div class="focusable-list-item" role="button"><span></span><div data-testid="msg-notification-container"><div><div><span><div role="button"><span data-testid="system_message">. <div><span aria-hidden="true"><svg viewBox="0 0 24 24"><title>ic-lock-filled</title><path></path></svg></span></div><span dir="ltr">${CRIPTARE}</span><span><span data-testid="system-notification-cta-text">Află mai multe</span></span></span></div></span></div></div></div></div></div></div></div></div>`,
+  // 1: trimis, primul din grup: „Tu:”, coada out, bifele; text cu spații la început, emoji (img alt), <br>, spațiu Unicode final
+  rand(1, bula({ lat: 'dr', eticheta: 'Tu:', pre: '[10:01, 06.12.2026] Asistent: ', coada: 'out', ora: '10:01', corp: sel(`<span>  x<img alt="${ch(0x1F600)}" src="data:,"><br>linia 2${ch(0x2003)}</span>`) })),
+  // 2: trimis, mijlocul grupului: fără etichetă / coadă; mesaj pe mai multe rânduri cu listă (li cu „* ”, link imbricat) — liniile rămân întregi
+  rand(2, bula({ lat: 'dr', pre: '[10:02, 06.12.2026] Asistent: ', ora: '10:02', corp: sel('<span>Raport zilnic – 06.12</span><span>\n</span>' + lista('punct unu <a class="selectable-text copyable-text" data-testid="selectable-text">12.345</a>', 'punct doi') + '<span>Final</span>') })),
+  // 3: primit, primul din grup: „<titlu>:”, coada in, fără bife
+  rand(3, bula({ lat: 'st', eticheta: T + ':', pre: `[10:03, 06.12.2026] ${T}: `, coada: 'in', ora: '10:03', corp: sel('<span>primit</span>') })),
+  // 4: document primit fără text: fără data-pre-plain-text, ora doar din msg-meta
+  rand(4, bula({ lat: 'st', ora: '10:04', corp: '<div data-testid="document-thumb"><div title="Descarcă „Fisa avizului.pdf”"></div></div>' })),
+  // 5: video redirecționat (data-testid video-content), fără text
+  rand(5, bula({ lat: 'st', eticheta: T + ':', ora: '10:05', corp: '<div data-testid="forwarded-header">Redirecționat</div><div data-testid="video-content"><span>0:12</span></div>' })),
+  // 6: schelet virtualizat (în afara ecranului): id fără conținut
+  rand(6, '<div style="height: 96px;"><div></div></div>'),
+  // 7: mesaj lung restrâns („Citește mai mult”): textul din DOM e incomplet
+  rand(7, bula({ lat: 'dr', pre: '[10:07, 06.12.2026] Asistent: ', ora: '10:07', corp: sel('<span>Început</span><span>…' + lista('a', 'b').slice(6, -7) + '</span>'), extra: '<div role="button" data-testid="caption-read-more-button">Citește mai mult</div>' })),
+  // 8: rând al altui expeditor (altă conversație)
+  rand(8, bula({ lat: 'st', eticheta: 'Altcineva:', pre: '[10:08, 06.12.2026] Altcineva: ', ora: '10:08', corp: sel('<span>strain</span>') })),
+  // 9: data-testid conv-msg-<alt id>
+  rand(9, bula({ lat: 'st', pre: `[10:09, 06.12.2026] ${T}: `, ora: '10:09', corp: sel('<span>x</span>') }), id(99)),
+  // 10: imagine primită fără text (image-thumb)
+  rand(10, bula({ lat: 'st', pre: `[10:10, 06.12.2026] ${T}: `, ora: '10:10', corp: '<div role="button" data-testid="image-thumb"><img alt="" src="https://exemplu.invalid/x"></div>' })),
+  // 11: document trimis cu text sub formă de listă, FĂRĂ data-pre-plain-text exterior: „* ” din listă NU e ora mesajului
+  rand(11, bula({ lat: 'dr', ora: '10:11', corp: '<div data-testid="document-thumb"><div title="Vezi „Plan.pdf”"></div></div>' + sel(lista('unu')) })),
+  // 12: primit, text simplu (ultimul mesaj datat: marginea de sus a deducerii orelor)
+  rand(12, bula({ lat: 'st', pre: `[10:12, 06.12.2026] ${T}: `, ora: '10:12', corp: sel('<span>ultimul</span>') })),
 ].join('')
-const dom = new JSDOM(`<!doctype html><div id="main"><header><span dir="auto">Contact Unu</span><span>online</span></header>${HTML}</div>`)
-const doc = dom.window.document
+const dom = new JSDOM(`<!doctype html><div id="main"><header data-testid="conversation-header"><span dir="auto">Momeală</span><div data-testid="conversation-info-header"><button data-testid="conversation-info-header-button" title="Detalii contact"></button><div data-testid="conversation-info-header-content"><span data-testid="conversation-info-header-chat-title" dir="auto">${T}</span></div></div><span dir="auto">online</span></header><div data-testid="conversation-panel-messages">${HTML}</div></div>`)
+const W = dom.window
+const zero = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
+W.Element.prototype.getBoundingClientRect = function () {
+  if (this.getAttribute('data-testid') === 'conversation-panel-messages') return { ...zero, left: 0, right: 2000, width: 2000 }
+  const lat = this.getAttribute('data-lat')
+  if (lat === 'st') return { ...zero, left: 200, right: 500, width: 300 }
+  if (lat === 'dr') return { ...zero, left: 1500, right: 1800, width: 300 }
+  return zero
+}
+const doc = W.document
 const randuriDom = [...doc.querySelectorAll('#main [role="row"]')]
 // un rând pe care evaluarea aruncă (ex. nod detașat / excepție a DOM-ului): trebuie să iasă {eroare}, nu să dispară
-const stricat = { querySelector() { throw new dom.window.DOMException('detasat', 'InvalidStateError') }, querySelectorAll() { return [] } }
-const radacina = { querySelector: s => doc.querySelector(s), querySelectorAll: s => s.includes('role') ? [...randuriDom, stricat] : doc.querySelectorAll(s) }
+const stricat = { querySelector() { throw new W.DOMException('detasat', 'InvalidStateError') }, querySelectorAll() { return [] } }
+const radacina = { querySelector: (s) => doc.querySelector(s), querySelectorAll: (s) => s.includes('role') ? [...randuriDom, stricat] : doc.querySelectorAll(s) }
+const extractor = (0, eval)(readFileSync(join(ROOT, 'scripts/wa/wa_extrage_rand.js'), 'utf8'))
+ok(typeof extractor === 'function', 'fișierul extractorului se evaluează la o funcție (aceeași formă ca la page.evaluate)')
 const captura = extractor(radacina)
-const iesire = captura.randuri
+const R = captura.randuri
 
-console.log('1. extractorul: titlul + un obiect pe fiecare rând (nimic nu dispare), textul fidel, părțile separate')
-ok(captura.titlu === 'Contact Unu', 'titlul antetului vine în ACEEAȘI captură cu rândurile (doar elementul de identitate, fără „online”)')
-ok(extractor(new JSDOM('<!doctype html><div id="main"></div>').window.document).titlu === null && extractor(new JSDOM('<!doctype html><div id="main"></div>').window.document).randuri.length === 0, 'fără antet: titlul null (deschiderea / verificarea îl refuză)')
-ok(Array.isArray(iesire) && iesire.length === randuriDom.length + 1, `ieșirea are exact ${randuriDom.length + 1} obiecte`)
-ok(JSON.stringify(iesire[0].parti) === JSON.stringify(['  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003)]), 'textul: spațiile de la început, emoji (alt), <br> = newline și spațiul Unicode final păstrate')
-ok(JSON.stringify(iesire[1].parti) === JSON.stringify(['bold și normal']), 'span-urile imbricate dau O singură parte')
-ok(JSON.stringify(iesire[2].parti) === JSON.stringify(['citatul', 'răspunsul']), 'citat + răspuns = două părți (nu lipite cu spații)')
-ok(iesire[3].out === true && iesire[0].out === false, 'direcția: tail-out = trimis')
-ok(iesire[4].doc === 'Fisa avizului.pdf' && iesire[4].parti.length === 0, 'documentul din titlul „Descarcă „…””')
-ok(iesire[5].brut === 'AZI' && iesire[5].id === '' && iesire[5].pre === '', 'separatorul de dată: fără id / oră, textul brut pentru recunoaștere')
-ok(iesire[6].brut === 'Salut, ai primit?', 'rândul fără atribute: textul brut ajunge la clasificare (nu e aruncat)')
-ok(iesire[10].eroare && /^EVALUARE: /.test(iesire[10].eroare), 'rândul pe care evaluarea aruncă = {eroare}')
-ok(iesire[9].parti.length === 0 && iesire[9].brut === 'Text vizibil dar nerecunoscut', 'mesajul fără conținut extras poartă textul brut (diagnostic), nu un text gol')
-ok(iesire.slice(0, 5).every(r => r.brut === ''), 'rândurile de mesaj nu poartă text brut')
+console.log('1. extractorul: titlul + un obiect pe fiecare rând, forma reală')
+ok(captura.titlu === T, 'titlul = [data-testid=conversation-info-header-chat-title] (nu primul span[dir=auto] din antet, nici „online”)')
+const gol = new JSDOM('<!doctype html><div id="main"><header><span dir="auto">Contact Unu</span></header></div>').window.document
+ok(extractor(gol).titlu === null && extractor(gol).randuri.length === 0, 'fără elementul de titlu: titlul null (colectorul refuză), fără selector de rezervă')
+ok(R.length === randuriDom.length + 1, `ieșirea are exact ${randuriDom.length + 1} obiecte`)
+ok(R[0].sistem === true && R[0].incarcat === true && R[0].brut === CRIPTARE && R[0].id === 'AC' + '0'.repeat(29) + '999', 'sistemul: cu id, textul fără punctul ascuns / titlul SVG / „Află mai multe”')
+ok(JSON.stringify(R[1].parti) === JSON.stringify(['  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003)]), 'textul: spațiile de la început, emoji (alt), <br> și spațiul Unicode final păstrate')
+ok(JSON.stringify(R[2].parti) === JSON.stringify(['Raport zilnic – 06.12\n* punct unu 12.345\n* punct doi\nFinal']), 'lista: O singură parte, „* ” pe fiecare element, liniile întregi (nimic pierdut)' + ` (${JSON.stringify(R[2].parti)})`)
+ok(R[2].pre === '[10:02, 06.12.2026] Asistent: ', 'data-pre-plain-text = cel EXTERIOR, nu „* ” al elementelor de listă')
+ok(R[1].eticheta === 'Tu:' && R[1].coada === 'out' && JSON.stringify(R[1].stare) === '["Citit"]' && R[1].poz > 0 && R[1].ora_meta === '10:01', 'trimis: „Tu:”, coada, bifele, poziția dreapta, ora din msg-meta (fără titlul SVG)')
+ok(R[2].eticheta === '' && R[2].coada === '' && R[2].stare.length === 1 && R[2].poz > 0, 'trimis la mijlocul grupului: doar bifele + poziția')
+ok(R[3].eticheta === T + ':' && R[3].coada === 'in' && R[3].stare.length === 0 && R[3].meta === true && R[3].poz < 0, 'primit: „<titlu>:”, coada in, msg-meta fără stare, poziția stânga')
+ok(R[4].pre === '' && R[4].doc === 'Fisa avizului.pdf' && R[4].ora_meta === '10:04' && R[4].parti.length === 0, 'document fără text: fără ora completă, doar „HH:MM” din msg-meta')
+ok(R[5].video === true && R[5].brut === '', 'video redirecționat = media (data-testid video-content)')
+ok(R[6].incarcat === false && R[6].id === id(6) && R[6].idTest === id(6), 'scheletul: id fără conținut, incarcat = false')
+ok(R[7].restrans === true, '„Citește mai mult” = restrans')
+ok(R[9].idTest === id(99) && R[9].id === id(9), 'data-testid conv-msg-<alt id> e raportat (colectorul îl refuză)')
+ok(R[10].img === true, 'imaginea (image-thumb) = media')
+ok(R[11].pre === '' && R[11].doc === 'Plan.pdf' && JSON.stringify(R[11].parti) === JSON.stringify(['* unu\n']), 'documentul cu listă: fără ora exterioară, „* ” rămâne în text (separatorul „\\n” de după li, ca în DOM-ul real)')
+ok(R[12].eroare === undefined && R[13].eroare && /^EVALUARE: /.test(R[13].eroare), 'rândul pe care evaluarea aruncă = {eroare}')
+ok(R.slice(1, 6).every((r) => r.idTest === r.id), 'data-testid conv-msg-<id> = data-id pe rândurile normale')
 
 console.log('2. cap-coadă: aceeași ieșire clasificată de wa_colector.planifica (Python)')
 const PY = `
-import sys, json
+import sys, json, datetime
 sys.path.insert(0, sys.argv[1])
 import wa_colector as C
-r = json.load(sys.stdin)
-p = C.planifica(r, None, sys.argv[2])
-print(json.dumps({"numar": p["numar"], "lot": p["lot"], "complet": p["complet"], "cat": [C.clasifica_rand(x, sys.argv[2])[0] for x in r]}, ensure_ascii=False))
+c = json.load(sys.stdin)
+acum = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=datetime.timezone.utc)
+p = C.planifica([c], None, sys.argv[2], acum)
+print(json.dumps({"numar": p["numar"], "lot": p["lot"], "complet": p["complet"], "cat": [C.clasifica_rand(x, sys.argv[2])[0] for x in c["randuri"]]}, ensure_ascii=False))
 `
-const py = JSON.parse(execFileSync('bash', ['-c', 'exec python3 -X utf8 -c "$1" "$2" "$3"', '_', PY, join(ROOT, 'scripts/wa'), N], { input: JSON.stringify(iesire), encoding: 'utf8' }))
-ok(JSON.stringify(py.cat) === JSON.stringify(['persistabile', 'persistabile', 'persistabile', 'persistabile', 'persistabile', 'nemesaj', 'nerecunoscut', 'nemesaj', 'straina', 'nerecunoscut', 'eroare_dom']),
-  'categoriile: 5 mesaje, separatorul și criptarea = sistem, rândul cu text fără atribute și mesajul fără conținut = nerecunoscut, rândul străin, eroarea' + ` (${py.cat.join(',')})`)
-ok(py.numar.compuse === 1 && py.complet === false, 'citatul e semnalat compus; citirea nu e completă (nerecunoscut / străin / eroare)')
-const t0 = py.lot[0].text
-ok(t0 === '  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003), 'textul persistat = regula comună (spațiile de la început și spațiul Unicode final rămân)')
-ok(py.lot[3].directie === 'trimis' && py.lot[4].tip === 'document' && py.lot[4].atasament_ref === 'Fisa avizului.pdf', 'direcția și documentul ajung în lot')
+const py = JSON.parse(execFileSync('bash', ['-c', 'exec python3 -X utf8 -c "$1" "$2" "$3"', '_', PY, join(ROOT, 'scripts/wa'), T], { input: JSON.stringify(captura), encoding: 'utf8' }))
+const asteptat = ['nemesaj', 'persistabile', 'persistabile', 'persistabile', 'ora_de_dedus', 'ora_de_dedus', 'neincarcat', 'restrans', 'straina', 'cheie_invalida', 'persistabile', 'ora_de_dedus', 'persistabile', 'eroare_dom']
+ok(JSON.stringify(py.cat) === JSON.stringify(asteptat), 'categoriile pe forma reală' + ` (${py.cat.join(',')})`)
+const lot = Object.fromEntries(py.lot.map((m) => [m.cheie_sursa, m]))
+ok(lot[id(1)].directie === 'trimis' && lot[id(2)].directie === 'trimis' && lot[id(3)].directie === 'primit' && lot[id(4)].directie === 'primit' && lot[id(11)].directie === 'trimis', 'direcția din semnale (bife / etichetă / coadă / poziție) ajunge în lot')
+ok(lot[id(2)].text === 'Raport zilnic – 06.12\n* punct unu 12.345\n* punct doi\nFinal', 'mesajul pe mai multe rânduri e persistat ÎNTREG')
+ok(lot[id(4)].ora_mesaj === '2026-12-06T08:04:00Z' && lot[id(4)].tip === 'document' && lot[id(5)].tip === 'video', 'ora documentului dedusă între mesajele datate (10:03 .. 10:10), tipurile media')
+ok(lot[id(1)].text === '  x' + ch(0x1F600) + '\nlinia 2' + ch(0x2003), 'textul persistat = regula comună')
+ok(!lot[id(7)] && !lot[id(6)] && py.complet === false && py.numar.straina === 1, 'restrânsul / scheletul nu se persistă; străinul anulează (colectorul nu scrie nimic)')
 
 console.log(esec ? `\nEȘEC: ${esec} verificări picate (${nrOk} trecute)` : `\nTOATE VERIFICĂRILE AU TRECUT (${nrOk})`)
 process.exit(esec ? 1 : 0)
