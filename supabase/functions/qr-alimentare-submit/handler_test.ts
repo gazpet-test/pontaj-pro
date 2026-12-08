@@ -19,6 +19,7 @@ type Config = {
   pinEroare?: boolean;
   rpcTronsoane?: (args: Record<string, unknown>) => { data: unknown; error: unknown };
   insertAlimEroare?: { code: string; message: string };
+  insertAlimEroareDoarPrimul?: boolean;
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -31,6 +32,7 @@ function bazaFalsa(cfg: Config = {}) {
   const rpcuri: Array<{ nume: string; args: Record<string, unknown> }> = [];
   const uploaduri: string[] = [];
   let idAlim = 900;
+  let inserturiFacute = 0;
   // deno-lint-ignore no-explicit-any
   const rezultat = (op: Op, mod: "multi" | "single" | "maybe"): any => {
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "select") return { count: cfg.rateCount ?? 0, data: null, error: null };
@@ -38,7 +40,10 @@ function bazaFalsa(cfg: Config = {}) {
     if (op.tabel === "logistica_active") {
       return cfg.utilajEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.utilaj === undefined ? UTILAJ : cfg.utilaj, error: null };
     }
-    if (op.tabel === "logistica_alimentari" && op.tip === "insert") return cfg.insertAlimEroare ? { data: null, error: cfg.insertAlimEroare } : { data: { id: ++idAlim }, error: null };
+    if (op.tabel === "logistica_alimentari" && op.tip === "insert") {
+      const primul = !inserturiFacute++;
+      return cfg.insertAlimEroare && (primul || !cfg.insertAlimEroareDoarPrimul) ? { data: null, error: cfg.insertAlimEroare } : { data: { id: ++idAlim }, error: null };
+    }
     if (op.tabel === "logistica_alimentari" && op.tip === "select") {
       return cfg.cautareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
     }
@@ -444,15 +449,21 @@ Deno.test("tronson: Rompetrol — garda BD la INSERT (23514 TRONSON_INVALID) = 4
   assertEquals([s.status, s.corp.cod], [500, undefined]);
 });
 
-Deno.test("tronson r2: bon comun NOU creat, apoi garda BD refuză alimentarea = mesajul spune că bonul EXISTĂ (cu codul), nu „nimic înregistrat”", async () => {
+Deno.test("tronson r3: bon comun NOU creat, apoi garda BD refuză tronsonul = alimentarea se scrie FĂRĂ tronson (fără bon orfan, fără alt bon)", async () => {
   const r = await trimite(rpTr({ tronson_id: 1001, bon_mode: "creeaza_bon", total_litri_bon: 500 }),
-    { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: tronsonul 1001 nu este al proiectului santierului 4" } });
-  assertEquals([r.status, r.corp.cod], [409, "TRONSON_INVALID"]);
-  assertEquals(r.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), true);
-  assertMatch(r.corp.bon_comun_cod, /^\d{4}$/);
-  assertMatch(r.corp.error, new RegExp(`Bonul comun ${r.corp.bon_comun_cod} a fost creat, dar alimentarea NU`));
-  assert(!/nimic înregistrat/.test(r.corp.error), r.corp.error);
-  assertMatch(String(jurnal(r.ops).at(-1)?.error_msg), /bon comun \d{4} creat/);
+    { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: tronsonul 1001 nu este al proiectului santierului 4" }, insertAlimEroareDoarPrimul: true });
+  assertEquals([r.status, r.corp.success, r.corp.tronson_necompletat], [200, true, true]);
+  assertEquals(r.ops.filter(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert").length, 1);
+  const ins = inserturiAlim(r.ops);
+  assertEquals(ins.length, 2);   // prima încercare (refuzată de gardă), a doua fără tronson
+  const a2 = ins[1].date as Record<string, unknown>;
+  assertEquals(["tronson_id" in a2, "tronson_nu_stiu" in a2, a2.bon_comun_id], [false, false, 77]);
+  assertMatch(String(a2.observatii), /tronsonul ales nu mai era valid/);
+  assertMatch(r.corp.message, /salvată fără tronson/);
+  // a doua scriere picată și ea = eroarea de salvare de dinainte (500), nu succes
+  const r2 = await trimite(rpTr({ tronson_id: 1001, bon_mode: "creeaza_bon", total_litri_bon: 500 }),
+    { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: x" } });
+  assertEquals(r2.status, 500);
   // „leagă de bon” (bon existent): refuzul final rămâne „nimic înregistrat” (trimiterea nu a creat nimic)
   const l = await trimite(rpTr({ tronson_id: 1001, bon_mode: "leaga_bon", bon_comun_id: 77 }),
     { insertAlimEroare: { code: "23514", message: "TRONSON_INVALID: x" } });
