@@ -112,6 +112,11 @@ def autoverificare(lucru, jsdom):
     """Clasificarea insasi: o lansare esuata a procesului Python / jsdom de negasit TREBUIE sa iasa „eroare”, nu „picat”."""
     cazuri = [("Python care nu porneste", ruleaza_js(lucru, jsdom, WA_PROBA_PYTHON="python_inexistent_wa_9f3")),
               ("jsdom de negasit", ruleaza_js(lucru, os.path.join(lucru, "nu_exista_jsdom")))]
+    # Python porneste, dar importul colectorului pica (jak r3 P2): wa_jurnal.py lipseste temporar din copie
+    jurnal = os.path.join(lucru, "wa_jurnal.py")
+    os.rename(jurnal, jurnal + ".ascuns")
+    try: cazuri.append(("importul Python picat", ruleaza_js(lucru, jsdom)))
+    finally: os.rename(jurnal + ".ascuns", jurnal)
     for nume, rez in cazuri: print(f"  autoverificare {nume}: {rez}")
     return all(rez == "eroare" for _, rez in cazuri)
 

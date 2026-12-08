@@ -92,9 +92,12 @@ const R = captura.randuri
 // un Python care pornește și respinge captura (excepție, cod ≠ 0) = verificare picată.
 const PY = `
 import sys, json, datetime
-sys.path.insert(0, sys.argv[1])
-import wa_colector as C
-c = json.load(sys.stdin)
+try:
+    sys.path.insert(0, sys.argv[1])
+    import wa_colector as C
+    c = json.load(sys.stdin)
+except BaseException as e:
+    print("INFRA_INIT " + type(e).__name__, file=sys.stderr); sys.exit(3)
 acum = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=datetime.timezone.utc)
 p = C.planifica([c], None, sys.argv[2], acum, "40710000001")
 print(json.dumps({"numar": p["numar"], "lot": p["lot"], "complet": p["complet"], "cat": [C.clasifica_rand(x, sys.argv[2])[0] for x in c["randuri"]]}, ensure_ascii=False))
@@ -106,6 +109,8 @@ try {
   py = JSON.parse(iesire)
 } catch (e) {
   if (e && (e.code || e.status === null || e.status === undefined || e.status === 127 || e.status === 126)) infra('procesul Python nu a pornit (' + (e.code || 'cod ' + e.status) + ')')
+  // cod 3 = initializarea (importul colectorului / citirea capturii) a picat: captura n-a ajuns la clasificare -> INFRA, nu verificare picata (jak r3 P2)
+  if (e.status === 3) infra('initializarea Python a picat (' + String(e.stderr || '').trim().slice(0, 80) + ')')
   pyEroare = (e && e.name) + ' cod ' + (e && e.status)
 }
 
