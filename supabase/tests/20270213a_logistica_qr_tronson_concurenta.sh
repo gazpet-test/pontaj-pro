@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Proba de CONCURENȚĂ a migrării 20270213a (Logistică / QR: tronsonul la alimentare): sesiuni psql REALE, cu barieră explicită, pe un cluster
 # PostgreSQL ≥ 17 COMPLET DISPENSABIL. PGlite (o singură conexiune) nu poate proba lock-urile regulii fn_alimentari_tronson_valid
-# (șantierul FOR SHARE → tronsonul FOR KEY SHARE). Tiparul (coproc + \warn + observatorul pe pg_stat_activity) e cel din 20270210a_…_concurenta.sh.
+# (șantierul FOR SHARE → tronsonul FOR KEY SHARE). Tiparul (coproc + \warn + observatorul pe pg_stat_activity) e cel din 20270210b_…_concurenta.sh (rezervorul).
 #
 # CE ATINGE (exact):
 #   * BAZE: creează <nume_baza_noua> și câte o bază <nume_baza_noua>_mN pentru fiecare mutant; le ȘTERGE pe toate la final (DROP DATABASE … WITH (FORCE)),
@@ -48,9 +48,10 @@ fi
 if [ $# -ne 1 ] || ! [[ "$1" =~ ^[a-z][a-z0-9_]{2,40}$ ]]; then echo "folosire: QR_CLUSTER_DISPENSABIL=da $0 <nume_baza_noua (a-z0-9_)>" >&2; exit 2; fi
 BAZA="$1"
 RADACINA="$(cd "$(dirname "$0")/../.." && pwd)"
-MIG210="$RADACINA/supabase/migrations/20270210a_logistica_rezervor_santier.sql"
+# rezervorul: pe main 20270210a → 20270210b (același corp al RPC-ului); variabilele păstrează numele „210”
+MIG210="$RADACINA/supabase/migrations/20270210b_logistica_rezervor_santier.sql"
 MIG="$RADACINA/supabase/migrations/20270213a_logistica_qr_tronson.sql"
-SCHELET210="$RADACINA/supabase/tests/20270210a_logistica_rezervor_santier_schelet.sql"
+SCHELET210="$RADACINA/supabase/tests/20270210b_logistica_rezervor_santier_schelet.sql"
 SCHELET="$RADACINA/supabase/tests/20270213a_logistica_qr_tronson_schelet.sql"
 for f in "$MIG210" "$MIG" "$SCHELET210" "$SCHELET"; do [ -r "$f" ] || { echo "lipseste $f" >&2; exit 2; }; done
 

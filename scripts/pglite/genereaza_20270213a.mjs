@@ -11,7 +11,7 @@ import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const F_VECHE = join(ROOT, 'supabase/migrations/20270210a_logistica_rezervor_santier.sql')
+const F_VECHE = join(ROOT, 'supabase/migrations/20270210b_logistica_rezervor_santier.sql')  // pe main: 20270210a → 20270210b (corp identic)
 const F_MIG = join(ROOT, 'supabase/migrations/20270213a_logistica_qr_tronson.sql')
 const F_REV = join(ROOT, 'supabase/revenire/20270213a_logistica_qr_tronson_ROLLBACK.sql')
 const citeste = f => readFileSync(f, 'utf8').replace(/\r/g, '')

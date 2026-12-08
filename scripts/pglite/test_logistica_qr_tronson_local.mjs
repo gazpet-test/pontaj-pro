@@ -1,6 +1,8 @@
 // Proba LOCALĂ a migrării 20270213a (Logistică / QR: tronsonul la alimentare) pe PGlite — NU atinge nicio bază reală.
-// Baza: scheletul lui 20270210a (supabase/tests/20270210a_logistica_rezervor_santier_schelet.sql) + suplimentul 20270213a (proiectele, tronsoanele
-//   în forma din dump, politica restrictivă a contului restrâns) + 20270210a APLICATĂ ca runnerul. Apoi 20270213a ca runnerul: marcaj + plafon 5000 +
+// Baza: scheletul rezervorului (supabase/tests/20270210b_logistica_rezervor_santier_schelet.sql) + suplimentul 20270213a (proiectele, tronsoanele
+//   în forma din dump, politica restrictivă a contului restrâns) + 20270210b APLICATĂ ca runnerul.
+//   NOTĂ: pe main migrarea rezervorului a fost redenumită 20270210a → 20270210b (același corp al RPC-ului, aceeași amprentă a obiectelor);
+//   textul migrării 20270213a (comentarii + mesajul de refuz) o numește încă „20270210a_logistica_rezervor_santier” (păstrată octet cu octet). Apoi 20270213a ca runnerul: marcaj + plafon 5000 +
 //   pașii L15 v2 generați (manifestul = lista revizuită) + garda finală reală. Revenirea cu 2000.
 // TOTUL rulează ca rolul de livrare din producție (L25): postgres NOSUPERUSER (CREATEROLE, CREATEDB, BYPASSRLS), membru al rolurilor API; superuser-ul
 //   bootstrap (oid 10) e redenumit supabase_admin, ca pe Supabase. PGlite 0.4.x (PostgreSQL 17, ca producția): PGLITE_DIR, implicit .tmp/pglite.
@@ -32,14 +34,14 @@ const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@el
 const TMP = mkdtempSync(join(tmpdir(), 'qrtr_'))
 const citesteBrut = rel => readFileSync(join(ROOT, rel), 'utf8')
 const citeste = rel => citesteBrut(rel).replace(/\r/g, '')
-const NUME = '20270213a_logistica_qr_tronson', NUME_210 = '20270210a_logistica_rezervor_santier'
+const NUME = '20270213a_logistica_qr_tronson', NUME_210 = '20270210b_logistica_rezervor_santier'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME}_ROLLBACK.sql`, F_OBIECTE = `supabase/tests/${NUME}.l15.obiecte.tsv`
 const F_SCH = `supabase/tests/${NUME}_schelet.sql`
 // scheletul lui 20270210a a fost scris pentru superuser: ca postgres NOSUPERUSER, proprietarul lui auth.uid() (supabase_auth_admin) cere CREATE pe
 // schema auth (pe Supabase schema auth e a lui supabase_admin); singura adaptare, verificată unică
 const SCHELET = (() => {
   const s = citeste(`supabase/tests/${NUME_210}_schelet.sql`), a = 'CREATE SCHEMA auth;\n'
-  if (s.split(a).length !== 2) throw new Error('scheletul 20270210a: CREATE SCHEMA auth nu apare o dată')
+  if (s.split(a).length !== 2) throw new Error('scheletul 20270210b: CREATE SCHEMA auth nu apare o dată')
   return s.replace(a, a + 'GRANT CREATE ON SCHEMA auth TO supabase_auth_admin;\n') + '\n' + citeste(F_SCH)
 })()
 let MIG = citeste(F_MIG), REV = citeste(F_REV)
