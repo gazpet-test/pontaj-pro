@@ -1,0 +1,307 @@
+// Teste pentru clientul Rompetrol Fill&Go (felia R1, docs/logistica/ROMPETROL_API.md §3, §7, §9).
+// Mock-ul e construit după documentul furnizorului; numele câmpurilor tranzacției sunt PRESUPUNERI (vezi rompetrolNormalizare.mjs).
+// Valorile așteptate sunt scrise de mână aici, nu calculate cu codul testat (L25).
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { gzipSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
+import { creeazaClient, decomprima, urlOperatie, fereastraValida, EroareRompetrol, LIMITE } from '../supabase/functions/_shared/rompetrolApi.mjs'
+import { normalizeazaRand, normalizeazaLot, dataTranzactiei, numarStrict, formaRaspunsului } from '../supabase/functions/_shared/rompetrolNormalizare.mjs'
+
+const USER = 'utilizator-de-test', PAROLA = 'Parola#De!Test-9431', CHEIE = 'AGDH1607-0Y5C-4RAB-8869-A5E3DVBAFX89'
+const INTERZISE = ['sendFleetLimits', 'sendVehicleDRYActiveLevel', 'sendVehicleDRYLimits', 'sendVehicleWETLimits']
+const comprima = v => gzipSync(Buffer.from(JSON.stringify(v), 'utf8')).toString('base64')
+const plic = v => ({ error: { errorID: null, errorDescription: null }, responseCompressed: comprima(v) })
+const raspuns = (corp, status = 200, headers = {}) => new Response(typeof corp === 'string' ? corp : JSON.stringify(corp), { status, headers })
+const F = { deLa: '2026-12-04', panaLa: '2026-12-07' }
+const cod = async p => { try { await p; return 'fara_eroare' } catch (e) { expect(e).toBeInstanceOf(EroareRompetrol); return e.cod } }
+
+// fetch fals: coadă de răspunsuri (funcții sau Response), cu jurnalul apelurilor
+function retea(coada) {
+  const apeluri = []
+  const fetchFn = async (url, init) => {
+    apeluri.push({ url, init, corp: JSON.parse(init.body) })
+    const urm = coada.shift()
+    if (urm === undefined) throw new Error('mock: coadă goală')
+    const r = typeof urm === 'function' ? await urm(url, init) : urm
+    if (r instanceof Error) throw r
+    return r
+  }
+  return { fetchFn, apeluri }
+}
+const client = (coada, extra = {}) => {
+  const r = retea(coada), pauze = []
+  const c = creeazaClient({ user: USER, parola: PAROLA, fetchFn: r.fetchFn, asteapta: async ms => { pauze.push(ms) }, ...extra })
+  return { c, apeluri: r.apeluri, pauze }
+}
+const TRANZ = [
+  { Transaction_ID: 'T-1001', Transaction_Date: '2026-12-05 08:17:39', Device_Code: '7001', Vehicle_Name: 'PH 03 GAZ', Station_Name: 'Rompetrol Ploiesti Sud', Product_Name: 'Efix Motorina', Quantity: 52.37, Amount: 398.01, Odometer: 184532 },
+  { Transaction_ID: 'T-1002', Transaction_Date: '2026-12-06 17:02:10', Device_Code: '7014', Vehicle_Name: 'GAZPET14', Station_Name: 'Rompetrol Baicoi', Product_Name: 'Efix Motorina', Quantity: '20,5', Amount: '155,80' },
+]
+
+describe('doar citire: lista albă de operații', () => {
+  it('există exact două operații, pe gazda și calea fixe', () => {
+    expect(urlOperatie('login')).toBe('https://manager.fillandgo.ro/API/API.svc/Login')
+    expect(urlOperatie('tranzactii')).toBe('https://manager.fillandgo.ro/API/API.svc/getTransactions')
+  })
+  it('orice alt nume e refuzat: metodele care schimbă limite, nume construite, capitalizări, căi, prototip', () => {
+    const construite = INTERZISE.map(n => n.slice(0, 4) + n.slice(4))
+    const altele = ['Login', 'LOGIN', 'getTransactions', 'getVehicles', 'login/../' + INTERZISE[0], 'login?x=1', 'login#', 'login%2F', ' login', 'login ',
+      '__proto__', 'constructor', 'toString', 'hasOwnProperty', '', null, undefined, 0, {}, ['login'], Symbol.iterator]
+    for (const n of [...INTERZISE, ...construite, ...INTERZISE.map(s => s.toLowerCase()), ...altele]) {
+      let c = null
+      try { urlOperatie(n) } catch (e) { c = e.cod }
+      expect(c, String(n)).toBe('metoda')
+    }
+  })
+  it('sursele modulelor nu conțin metodele de scriere și nici parametrul de regenerare', () => {
+    for (const f of ['rompetrolApi.mjs', 'rompetrolNormalizare.mjs']) {
+      const s = readFileSync(new URL('../supabase/functions/_shared/' + f, import.meta.url), 'utf8')
+      expect(/send/i.test(s), f + ': „send”').toBe(false)
+      expect(/regen/i.test(s), f + ': „regen”').toBe(false)
+      expect(/Limits|ActiveLevel/.test(s), f).toBe(false)
+    }
+  })
+  it('clientul expune o singură operație și e înghețat', () => {
+    const { c } = client([])
+    expect(Object.keys(c)).toEqual(['citesteTranzactii'])
+    expect(Object.isFrozen(c)).toBe(true)
+  })
+  it('o citire reușită face exact două apeluri POST, cu corpuri construite câmp cu câmp', async () => {
+    const { c, apeluri } = client([raspuns(plic(CHEIE)), raspuns(plic(TRANZ))])
+    const r = await c.citesteTranzactii({ ...F })
+    expect(r.randuri).toEqual(TRANZ)
+    expect(apeluri.map(a => a.url)).toEqual(['https://manager.fillandgo.ro/API/API.svc/Login', 'https://manager.fillandgo.ro/API/API.svc/getTransactions'])
+    expect(apeluri[0].corp).toEqual({ user: USER, password: PAROLA })
+    expect(apeluri[1].corp).toEqual({ authKey: CHEIE, fromDate: '2026-12-04', toDate: '2026-12-07' })
+    for (const a of apeluri) { expect(a.init.method).toBe('POST'); expect(a.init.redirect).toBe('error'); expect(a.init.signal).toBeInstanceOf(AbortSignal) }
+    expect(Object.keys(r)).toEqual(['randuri']) // cheia de autentificare nu iese din client
+  })
+})
+
+describe('parametri', () => {
+  const rele = [
+    null, 'x', [], {}, { deLa: '2026-12-04' }, { deLa: '2026-12-04', panaLa: '2026-12-07', regen: '1' }, { deLa: '2026-12-04', panaLa: '2026-12-07', device_Code: '1' },
+    { deLa: '20261204', panaLa: '2026-12-07' }, { deLa: '2026-02-30', panaLa: '2026-03-01' }, { deLa: '2026-12-08', panaLa: '2026-12-07' },
+    { deLa: '2026-10-01', panaLa: '2026-12-07' }, { deLa: 20261204, panaLa: '2026-12-07' }, { deLa: '2026-12-04\n', panaLa: '2026-12-07' },
+  ]
+  it('fereastra invalidă sau cu câmpuri în plus e refuzată cu zero apeluri de rețea', async () => {
+    for (const p of rele) {
+      const { c, apeluri } = client([])
+      expect(await cod(c.citesteTranzactii(p)), JSON.stringify(p)).toBe('parametri')
+      expect(apeluri.length).toBe(0)
+    }
+  })
+  it('câmpurile moștenite prin prototip nu trec', () => {
+    const p = Object.create({ deLa: '2026-12-04', panaLa: '2026-12-07' })
+    expect(() => fereastraValida(p)).toThrow(EroareRompetrol)
+  })
+  it('35 de zile trec, 36 nu', () => {
+    expect(fereastraValida({ deLa: '2026-11-03', panaLa: '2026-12-07' })).toEqual({ deLa: '2026-11-03', panaLa: '2026-12-07' })
+    expect(() => fereastraValida({ deLa: '2026-11-02', panaLa: '2026-12-07' })).toThrow(EroareRompetrol)
+  })
+  it('fără secrete: cod config, niciun apel', async () => {
+    for (const s of [{ user: '', parola: PAROLA }, { user: USER, parola: undefined }]) {
+      const { c, apeluri } = client([], s)
+      expect(await cod(c.citesteTranzactii({ ...F }))).toBe('config')
+      expect(apeluri.length).toBe(0)
+    }
+  })
+})
+
+describe('GZip + Base64', () => {
+  it('decomprimă conținutul valid, inclusiv diacritice', async () => {
+    expect(await decomprima(comprima([{ a: 'Băicoi', b: 1.5 }]))).toEqual([{ a: 'Băicoi', b: 1.5 }])
+  })
+  it('refuză: gol, non-text, Base64 stricat, trunchiat, GZip stricat, JSON stricat, UTF-8 invalid', async () => {
+    const bun = comprima(TRANZ)
+    const stricate = ['', null, 42, bun.slice(0, -3), bun.slice(0, 40), bun + '!!!!', 'AAAA', Buffer.from('nu e gzip deloc, doar text').toString('base64'),
+      gzipSync(Buffer.from('{"a":', 'utf8')).toString('base64'), gzipSync(Buffer.from([0x22, 0xff, 0xfe, 0x22])).toString('base64')]
+    for (const s of stricate) expect(await cod(decomprima(s)), String(s).slice(0, 20)).toBe('format')
+  })
+  it('bombă: conținut mic comprimat, uriaș decomprimat → oprit la limită', async () => {
+    const bomba = gzipSync(Buffer.alloc(8 * 1024 * 1024, 0x20)).toString('base64')
+    expect(bomba.length).toBeLessThan(20_000)
+    expect(await cod(decomprima(bomba, { ...LIMITE, octetiDecomprimat: 1024 * 1024 }))).toBe('format')
+  })
+  it('răspuns HTTP peste limita de mărime → format', async () => {
+    const mare = raspuns(JSON.stringify({ error: null, responseCompressed: 'A'.repeat(300_000) }))
+    const { c } = client([raspuns(plic(CHEIE)), mare], { limite: { ...LIMITE, octetiComprimat: 100_000 } })
+    expect(await cod(c.citesteTranzactii({ ...F }))).toBe('format')
+  })
+})
+
+describe('erori (§7)', () => {
+  const net = () => new TypeError('fetch failed: ' + PAROLA)
+  it('rețea / 5xx la tranzacții: reîncercări la 2 s, 8 s, 30 s, apoi retea; Login nu se repetă', async () => {
+    const { c, apeluri, pauze } = client([raspuns(plic(CHEIE)), net(), raspuns('x', 503), net(), raspuns('x', 500)])
+    expect(await cod(c.citesteTranzactii({ ...F }))).toBe('retea')
+    expect(pauze).toEqual([2000, 8000, 30000])
+    expect(apeluri.filter(a => a.url.endsWith('/Login')).length).toBe(1)
+    expect(apeluri.length).toBe(5)
+  })
+  it('rețea trecătoare: a doua încercare reușește', async () => {
+    const { c, pauze } = client([raspuns(plic(CHEIE)), net(), raspuns(plic(TRANZ))])
+    expect((await c.citesteTranzactii({ ...F })).randuri.length).toBe(2)
+    expect(pauze).toEqual([2000])
+  })
+  it('rețea la Login: o singură reîncercare după 30 s, apoi retea_login', async () => {
+    const { c, apeluri, pauze } = client([net(), raspuns('x', 502)])
+    expect(await cod(c.citesteTranzactii({ ...F }))).toBe('retea_login')
+    expect(pauze).toEqual([30000]); expect(apeluri.length).toBe(2)
+  })
+  it('eroare de autentificare (errorID sau 401 / 403): fără reîncercare', async () => {
+    for (const r of [raspuns({ error: { errorID: '12', errorDescription: 'Invalid user' }, responseCompressed: null }), raspuns('x', 401), raspuns('x', 403)]) {
+      const { c, apeluri, pauze } = client([r])
+      expect(await cod(c.citesteTranzactii({ ...F }))).toBe('autentificare')
+      expect(apeluri.length).toBe(1); expect(pauze).toEqual([])
+    }
+  })
+  it('errorID la tranzacții → api, cu errorID păstrat doar dacă are formă sigură', async () => {
+    const er = id => raspuns({ error: { errorID: id, errorDescription: 'ceva' }, responseCompressed: '' })
+    let x = client([raspuns(plic(CHEIE)), er('AUTH_07')])
+    try { await x.c.citesteTranzactii({ ...F }); expect.unreachable() } catch (e) { expect(e.cod).toBe('api'); expect(e.errorId).toBe('AUTH_07') }
+    x = client([raspuns(plic(CHEIE)), er('cheia ' + CHEIE + ' e invalidă')])
+    try { await x.c.citesteTranzactii({ ...F }); expect.unreachable() } catch (e) { expect(e.cod).toBe('api'); expect(e.errorId).toBe(null) }
+  })
+  it('429: o reîncercare doar cu Retry-After ≤ 60 s', async () => {
+    let x = client([raspuns(plic(CHEIE)), raspuns('x', 429, { 'retry-after': '7' }), raspuns(plic(TRANZ))])
+    expect((await x.c.citesteTranzactii({ ...F })).randuri.length).toBe(2); expect(x.pauze).toEqual([7000])
+    x = client([raspuns(plic(CHEIE)), raspuns('x', 429, { 'retry-after': '7' }), raspuns('x', 429, { 'retry-after': '7' })])
+    expect(await cod(x.c.citesteTranzactii({ ...F }))).toBe('limita'); expect(x.apeluri.length).toBe(3)
+    for (const h of [{ 'retry-after': '600' }, {}, { 'retry-after': 'Wed, 09 Dec 2026 07:00:00 GMT' }]) {
+      x = client([raspuns(plic(CHEIE)), raspuns('x', 429, h)])
+      expect(await cod(x.c.citesteTranzactii({ ...F }))).toBe('limita'); expect(x.pauze).toEqual([])
+    }
+  })
+  it('alt 4xx → cerere; redirecționare urmată → cerere', async () => {
+    let x = client([raspuns(plic(CHEIE)), raspuns('x', 404)])
+    expect(await cod(x.c.citesteTranzactii({ ...F }))).toBe('cerere')
+    const mutat = raspuns(plic(CHEIE)); Object.defineProperty(mutat, 'url', { value: 'https://alt.exemplu.invalid/API/API.svc/Login' })
+    x = client([mutat])
+    expect(await cod(x.c.citesteTranzactii({ ...F }))).toBe('cerere'); expect(x.apeluri.length).toBe(1)
+  })
+  it('formă neașteptată → format: nu e JSON, nu e obiect, fără responseCompressed, cheie cu altă formă, tranzacții care nu sunt listă', async () => {
+    for (const r of ['<html>', '[]', '"x"', JSON.stringify({ error: null }), JSON.stringify({ error: 'x', responseCompressed: comprima(CHEIE) }), JSON.stringify(plic('scurt')), JSON.stringify(plic({ altceva: 1 }))]) {
+      const { c } = client([raspuns(r)])
+      expect(await cod(c.citesteTranzactii({ ...F })), r.slice(0, 30)).toBe('format')
+    }
+    for (const v of ['text', 7, null, { a: 1 }, { a: [], b: [] }]) {
+      const { c } = client([raspuns(plic(CHEIE)), raspuns(plic(v))])
+      expect(await cod(c.citesteTranzactii({ ...F })), JSON.stringify(v)).toBe('format')
+    }
+  })
+  it('listă goală = reușită cu zero rânduri; listă într-un singur câmp e acceptată', async () => {
+    let x = client([raspuns(plic({ authKey: CHEIE })), raspuns(plic([]))])
+    expect((await x.c.citesteTranzactii({ ...F })).randuri).toEqual([])
+    x = client([raspuns(plic([CHEIE])), raspuns(plic({ Transactions: TRANZ }))])
+    expect((await x.c.citesteTranzactii({ ...F })).randuri).toEqual(TRANZ)
+  })
+  it('secretele reflectate de furnizor sau de excepții nu apar în nicio eroare', async () => {
+    const reflectat = `user ${USER} parola ${PAROLA} cheie ${CHEIE}`
+    const scenarii = [
+      [raspuns({ error: { errorID: reflectat, errorDescription: reflectat }, responseCompressed: null })],
+      [raspuns(plic(CHEIE)), raspuns({ error: { errorID: 'E1', errorDescription: reflectat }, responseCompressed: null })],
+      [raspuns(plic(CHEIE)), raspuns(reflectat, 400)],
+      [raspuns(plic(CHEIE)), raspuns(reflectat)],
+      [raspuns(plic(CHEIE)), raspuns(plic(reflectat))],
+      [new Error(reflectat), new Error(reflectat)],
+      [raspuns(plic(CHEIE)), new Error(reflectat), new Error(reflectat), new Error(reflectat), new Error(reflectat)],
+    ]
+    for (const s of scenarii) {
+      const { c } = client(s)
+      let e = null
+      try { await c.citesteTranzactii({ ...F }) } catch (x) { e = x }
+      expect(e).toBeInstanceOf(EroareRompetrol)
+      const tot = [e.message, e.cod, String(e.errorId), String(e), JSON.stringify(e), JSON.stringify(Object.getOwnPropertyNames(e).filter(k => k !== 'stack').map(k => e[k])), String(e.cause ?? '')].join(' ')
+      for (const secret of [USER, PAROLA, CHEIE]) expect(tot.includes(secret), secret).toBe(false)
+      expect(e.stack.includes(PAROLA) || e.stack.includes(CHEIE)).toBe(false)
+    }
+  })
+})
+
+describe('normalizare (nume de câmpuri PRESUPUSE)', () => {
+  const sha = s => createHash('sha256').update(s, 'utf8').digest('hex')
+  it('rând complet: valori, zi locală, amprentă calculată independent', async () => {
+    const r = await normalizeazaRand(TRANZ[0], F)
+    expect(r.ok).toBe(true)
+    expect(r.tranzactie).toMatchObject({
+      tranzactie_ref: 'T-1001', tranzactie_la: '2026-12-05T06:17:39.000Z', ora_ambigua: false, data_alimentare: '2026-12-05', device_code: '7001',
+      eticheta_vehicul: 'PH 03 GAZ', statie: 'Rompetrol Ploiesti Sud', produs: 'Efix Motorina', litri: 52.37, valoare: 398.01, km: 184532,
+    })
+    expect(r.tranzactie.amprenta).toBe(sha('7001|2026-12-05T06:17:39.000Z|52.37|Rompetrol Ploiesti Sud'))
+    expect(r.tranzactie.continut).toBe(TRANZ[0])
+  })
+  it('zecimale cu virgulă; valoare și km lipsă = null, nu 0', async () => {
+    const r = await normalizeazaRand(TRANZ[1], F)
+    expect(r.tranzactie).toMatchObject({ litri: 20.5, valoare: 155.8, km: null, eticheta_vehicul: 'GAZPET14' })
+    const fara = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10 }, F)
+    expect(fara.tranzactie).toMatchObject({ valoare: null, km: null, tranzactie_ref: null, statie: null, eticheta_vehicul: null })
+  })
+  it('numere: formă strictă, restul neînțeles', () => {
+    expect(numarStrict('1234,56')).toEqual({ n: 1234.56 }); expect(numarStrict(-3)).toEqual({ n: -3 }); expect(numarStrict(undefined)).toEqual({ lipsa: true })
+    for (const v of ['1.234,56', '1,234.56', '12 L', '1e3', 'NaN', NaN, Infinity, true, {}, '']) expect(numarStrict(v), String(v)).toEqual({ neinteles: true })
+  })
+  it('date: formatele acceptate dau același instant', () => {
+    const asteptat = Date.UTC(2026, 6, 15, 9, 30, 0) // 12:30 ora României, vara (UTC+3)
+    for (const s of ['2026-07-15 12:30:00', '2026-07-15T12:30:00', '2026-07-15T12:30', '15.07.2026 12:30:00', '15.07.2026 12:30', '2026-07-15T09:30:00Z', '2026-07-15T11:30:00+02:00', '2026-07-15T12:30:00.000+0300', `/Date(${asteptat}+0300)/`]) {
+      expect(dataTranzactiei(s), s).toEqual({ ms: asteptat, ambigua: false })
+    }
+    expect(dataTranzactiei('2026-01-15 12:30:00').ms).toBe(Date.UTC(2026, 0, 15, 10, 30, 0)) // iarna, UTC+2
+    for (const s of ['2026-07-15', '15/07/2026 12:30', 'ieri', '', 5, null, '2026-13-01 10:00:00', '2026-02-30 10:00:00', '2026-07-15 25:00:00']) {
+      const d = dataTranzactiei(s); expect(d.neinteleasa === true || d.inexistenta === true, String(s)).toBe(true)
+    }
+  })
+  it('schimbarea orei: ora inexistentă (29.03.2026 03:30) refuzată; ora repetată (25.10.2026 03:30) = prima apariție, marcată ambiguă', () => {
+    expect(dataTranzactiei('2026-03-29 03:30:00')).toEqual({ inexistenta: true })
+    expect(dataTranzactiei('2026-03-29 02:59:59')).toEqual({ ms: Date.UTC(2026, 2, 29, 0, 59, 59), ambigua: false })
+    expect(dataTranzactiei('2026-03-29 04:00:00')).toEqual({ ms: Date.UTC(2026, 2, 29, 1, 0, 0), ambigua: false })
+    expect(dataTranzactiei('2026-10-25 03:30:00')).toEqual({ ms: Date.UTC(2026, 9, 25, 0, 30, 0), ambigua: true })
+    expect(dataTranzactiei('2026-10-25 02:30:00')).toEqual({ ms: Date.UTC(2026, 9, 24, 23, 30, 0), ambigua: false })
+    expect(dataTranzactiei('2026-10-25 04:00:00')).toEqual({ ms: Date.UTC(2026, 9, 25, 2, 0, 0), ambigua: false })
+  })
+  it('ziua alimentării e cea din România, nu cea UTC', async () => {
+    const r = await normalizeazaRand({ Transaction_Date: '2026-12-05T22:30:00Z', Device_Code: '1', Quantity: 5 }, F)
+    expect(r.tranzactie.data_alimentare).toBe('2026-12-06')
+  })
+  it('fiecare motiv de respingere', async () => {
+    const b = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10 }
+    const cazuri = [
+      [null, 'nu_e_obiect'], ['x', 'nu_e_obiect'], [[b], 'nu_e_obiect'],
+      [{ ...b, Transaction_Date: undefined }, 'data_lipsa'], [{ ...b, Transaction_Date: '  ' }, 'data_lipsa'],
+      [{ ...b, Transaction_Date: 'ieri' }, 'data_neinteleasa'], [{ ...b, Transaction_Date: '2026-03-29 03:30:00' }, 'ora_inexistenta'],
+      [{ ...b, Transaction_Date: '2026-12-02 23:59:59' }, 'in_afara_ferestrei'], [{ ...b, Transaction_Date: '2026-12-09 00:00:00' }, 'in_afara_ferestrei'],
+      [{ ...b, Quantity: undefined }, 'litri_lipsa'], [{ ...b, Quantity: '1.234,5' }, 'numar_neinteles'], [{ ...b, Amount: 'mult' }, 'numar_neinteles'],
+      [{ ...b, Quantity: 0 }, 'litri_nepozitivi'], [{ ...b, Quantity: -40 }, 'litri_nepozitivi'],
+      [{ ...b, Device_Code: undefined }, 'fara_card_vehicul'],
+    ]
+    for (const [rand, motiv] of cazuri) expect(await normalizeazaRand(rand, F), JSON.stringify(rand)).toEqual({ ok: false, motiv })
+    // marginea ferestrei (±1 zi) trece
+    expect((await normalizeazaRand({ ...b, Transaction_Date: '2026-12-03 00:00:00' }, F)).ok).toBe(true)
+    expect((await normalizeazaRand({ ...b, Transaction_Date: '2026-12-08 23:59:59' }, F)).ok).toBe(true)
+  })
+  it('lotul: nimic nu dispare — fiecare rând e valid sau invalid; plinurile identice primesc apariții 1, 2', async () => {
+    const dublu = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10, Station_Name: 'A' }
+    const lot = [TRANZ[0], dublu, { ...dublu }, 'gunoi', { ...dublu, Quantity: -10 }, TRANZ[1]]
+    const r = await normalizeazaLot(lot, F)
+    expect(r.valide.length + r.invalide.length).toBe(lot.length)
+    expect(r.valide.map(v => v.aparitie)).toEqual([1, 1, 2, 1])
+    expect(r.valide[1].amprenta).toBe(r.valide[2].amprenta)
+    expect(r.invalide).toEqual([{ index: 3, motiv: 'nu_e_obiect', continut: 'gunoi' }, { index: 4, motiv: 'litri_nepozitivi', continut: { ...dublu, Quantity: -10 } }])
+    expect(r.complet).toBe(false)
+    expect((await normalizeazaLot([TRANZ[0]], F)).complet).toBe(true)
+    expect(await normalizeazaLot([], F)).toEqual({ valide: [], invalide: [], complet: true })
+  })
+  it('același rând cu chei în altă ordine are același continut_hash; alt conținut, alt hash', async () => {
+    const a = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10 }, F)
+    const b = await normalizeazaRand({ Quantity: 10, Device_Code: '7001', Transaction_Date: '2026-12-05 08:00:00' }, F)
+    const c = await normalizeazaRand({ Quantity: 10.01, Device_Code: '7001', Transaction_Date: '2026-12-05 08:00:00' }, F)
+    expect(a.tranzactie.continut_hash).toBe(b.tranzactie.continut_hash)
+    expect(a.tranzactie.continut_hash).not.toBe(c.tranzactie.continut_hash)
+  })
+  it('forma răspunsului pentru proba dry: doar nume sigure, nicio valoare', () => {
+    const f = formaRaspunsului([{ Quantity: 5, 'nume cu spatii si date': 'x', Station_Name: 'Secret SRL' }, null, { Quantity: 1, ['a'.repeat(41)]: 1 }])
+    expect(f).toEqual({ nr_randuri: 3, campuri: ['Quantity', 'Station_Name'], nr_campuri_cu_nume_nesigur: 2 })
+    expect(JSON.stringify(f).includes('Secret')).toBe(false)
+  })
+})

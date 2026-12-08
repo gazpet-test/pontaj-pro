@@ -1,6 +1,7 @@
 # Rompetrol Fill&Go prin API — tranzacțiile de carburant intră singure în fluxul de import existent
 
-Stare: **specificație v2 (09.12.2026, după review r1: NO-GO pe scrierea neatomică), înainte de cod**. Nimic aplicat, nimic publicat, niciun apel real către Rompetrol.
+Stare (09.12.2026): **R1 (client + normalizare + teste) scrisă pe acest branch; R2–R4 nepornite.** Review Jakarinos pe specificație: r1 NO-GO (scriere neatomică), r2 NO-GO pe
+fluxul complet, cu **R1 liberă să pornească** și R2 blocată până la §12. Nimic aplicat, nimic publicat, niciun apel real către Rompetrol.
 Leagă: `docs/logistica/IMPORT_MOTORINA_V2.md` §3.13 / felia F7 (PR #1291) — documentul de față este „documentul de interfață” cerut acolo.
 
 ## 0. Pe scurt (pentru owner)
@@ -174,7 +175,7 @@ Coduri interne fixe; în jurnal se scrie doar codul (și `errorID` filtrat).
 | Situație | Ce se întâmplă |
 |---|---|
 | secrete lipsă | `esuata` cod `config`; niciun apel |
-| rețea / timeout / 5xx la `getTransactions` | 3 încercări (2 s, 8 s, 30 s), apoi `esuata` cod `retea`; golul îl acoperă rularea următoare (§4) |
+| rețea / timeout / 5xx la `getTransactions` | 3 reîncercări (după 2 s, 8 s, 30 s), apoi `esuata` cod `retea`; golul îl acoperă rularea următoare (§4) |
 | timeout / 5xx la `Login` | **o singură** reîncercare după 30 s, apoi `esuata` cod `retea_login` |
 | `errorID` la `Login`, HTTP 401 / 403 | `esuata` cod `autentificare`; fără reîncercare, fără `regen`; a doua zi la rând cu același cod → cronul nu mai încearcă până repornește owner-ul (protecție la blocarea contului) |
 | HTTP 429 | `esuata` cod `limita`; se respectă `Retry-After` doar dacă ≤ 60 s, o dată |
@@ -228,3 +229,21 @@ drepturi; nu trimite mailuri; la Rompetrol nu scrie nimic. (c) **Identitate**: `
 scrie numai prin cele trei RPC-uri de rulare. (d) **Cine o pornește**: cronul (secret intern din Vault, comun — §4) sau owner-ul logat; verificare în cod.
 (e) **Confirmare umană**: orice trecere din listă în alimentări = `fn_rompetrol_import_aplica`, chemată din ecran de owner / Logistică admin. (a) și (b) se
 ating → poarta e pasul (e).
+
+## 12. Deschise pentru R2 (din review r2 — se închid în document înainte de orice migrare)
+
+1. **Unicitatea legăturilor pe toate rolurile active**, inclusiv după mutarea la QR și pe rândurile de bon comun; ordinea copierii `tranzactie_ref` față de
+   ștergerea sursei (UNIQUE pe alimentare) în aceeași tranzacție.
+2. **Calea Excel în paralel**: invariantul RPC-ului nu o acoperă (Excelul scrie direct). De ales, cu owner-ul: Excel doar comparație în ecran (fără scriere) cât
+   există tranzacții API pe perioadă, sau trecerea scrierii Excel prin același RPC (ține de v2). Test în ambele ordini și concurent.
+3. **Fără referință de la furnizor**: grupurile cu aceeași amprentă sunt ambigue ca întreg (scădere, reapariție, „care e cea existentă”) → reconciliere umană
+   pe grup, fără preselectare. Cu referință (§9.2), punctul dispare — de aceea R2 așteaptă prima probă.
+4. **Semnale**: tabel separat de semnale (o tranzacție poate fi și schimbată, și dispărută), cu versiunea lămurită; idempotența completă a primirii la
+   reluare (contoare, invalide, semnale); rezultat necunoscut după timeout repetat = reconciliere cu același token, nu „eșuat”.
+5. **Validarea deciziei**: contractul pentru `card_fara_qr`, ID-uri repetate și ținte comune în același lot, confirmarea explicită când
+   `identitateBonComun = confirmare`, cine poate relua o cheie de intenție.
+6. **Blocări și viața rulării**: ordinea comună cu `fn_match_qr_rompetrol`, Excel, FK și triggere; lease cu token în loc de pragul fix de 15 minute.
+7. **Acoperire**: baza inițială, golurile, rulările `partiala` (nu dovedesc acoperire); ora repetată toamna; decizia de proprietate a coloanelor scrisă în
+   **ambele** documente (aici și PR #1291).
+8. **Probe și revenire**: matricea de concurență completă pe PostgreSQL real; revenirea blochează înaintea verificării și refuză dacă există date.
+9. Proba `?dry=1` și `errorID`: forma sintactică nu garantează lipsa datelor externe — în jurnal doar coduri dintr-o mapare cunoscută după prima probă.
