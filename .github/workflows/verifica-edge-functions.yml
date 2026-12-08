@@ -7,7 +7,7 @@ name: Edge functions — repo vs producție
 on:
   push:
     branches: [main]
-    paths: ['supabase/functions/**', 'scripts/verifica-edge-functions.mjs', 'scripts/edgeDependente.mjs', 'scripts/test-edge-dependente.mjs', 'scripts/verifica-poarta-identica.mjs', 'scripts/secretHr.test.js', 'deno.lock', '.github/workflows/verifica-edge-functions.yml', '.github/workflows/deploy-edge-function.yml']
+    paths: ['supabase/functions/**', 'scripts/verifica-edge-functions.mjs', 'scripts/edgeDependente.mjs', 'scripts/test-edge-dependente.mjs', 'scripts/verifica-poarta-identica.mjs', 'scripts/edgeIdentice.mjs', 'scripts/test-edge-identice.mjs', 'scripts/secretHr.test.js', 'deno.lock', '.github/workflows/verifica-edge-functions.yml', '.github/workflows/deploy-edge-function.yml']
   pull_request:
     # Consum Actions (06.11.2026, repo privat → 2000 min/lună): nu rulează pe PR-uri draft;
     # pornește la „Ready for review” și la push-urile de după. Pe un draft: Run workflow manual.
@@ -15,7 +15,7 @@ on:
     # Și căile verificatorului, nu doar ale funcțiilor: altfel o modificare A VERIFICATORULUI
     # nu e rulată pe PR-ul care o aduce, ci abia după merge, direct pe main. Adică exact
     # unealta care există ca să prindă derive ajungea în producție neverificată (22.09.2026).
-    paths: ['supabase/functions/**', 'scripts/verifica-edge-functions.mjs', 'scripts/edgeDependente.mjs', 'scripts/test-edge-dependente.mjs', 'scripts/verifica-poarta-identica.mjs', 'scripts/secretHr.test.js', 'deno.lock', '.github/workflows/verifica-edge-functions.yml', '.github/workflows/deploy-edge-function.yml']
+    paths: ['supabase/functions/**', 'scripts/verifica-edge-functions.mjs', 'scripts/edgeDependente.mjs', 'scripts/test-edge-dependente.mjs', 'scripts/verifica-poarta-identica.mjs', 'scripts/edgeIdentice.mjs', 'scripts/test-edge-identice.mjs', 'scripts/secretHr.test.js', 'deno.lock', '.github/workflows/verifica-edge-functions.yml', '.github/workflows/deploy-edge-function.yml']
   schedule:
     - cron: '0 5 * * 1'   # luni 08:00 RO — intră în Pulsul ERP
   workflow_dispatch:
@@ -85,7 +85,7 @@ jobs:
       # esbuild vine prin vite, deci npm ci; testul pe repo-ul real cere graf demonstrabil pentru TOATE funcțiile.
       - run: npm ci
       - name: verificatorul vede _shared (test)
-        run: node --test scripts/test-edge-dependente.mjs
+        run: node --test scripts/test-edge-dependente.mjs scripts/test-edge-identice.mjs
       # Poarta pe parola HR (hr-autorizatii-scan, hr-digest-saptamanal): handler-ele reale, compilate cu esbuild, cu env fictiv.
       - name: secret HR — parola din env, comparare în timp constant (vitest)
         run: npx vitest run scripts/secretHr.test.js
@@ -94,12 +94,35 @@ jobs:
           deno-version: v2.x
       - name: deno check (entrypoint + handler)
         run: deno check --node-modules-dir=none supabase/functions/ofertare-plansa-citeste/index.ts supabase/functions/ofertare-plansa-citeste/handler.ts supabase/functions/ofertare-cantitati-extrage/index.ts supabase/functions/ofertare-cantitati-extrage/handler.ts supabase/functions/ofertare-cerinte/index.ts supabase/functions/ofertare-rfq-import/index.ts supabase/functions/ofertare-document-nou-citeste/index.ts supabase/functions/wa-ocr-propuneri/index.ts supabase/functions/wa-ocr-propuneri/handler.ts supabase/functions/extract-talon-ai/index.ts supabase/functions/extract-talon-ai/handler.ts supabase/functions/rag-normative/index.ts supabase/functions/citeste-orice/index.ts supabase/functions/ofertare-verificare-finala/index.ts supabase/functions/ofertare-verificare-finala/handler.ts supabase/functions/ofertare-clarificare-citeste/index.ts supabase/functions/ofertare-clarificare-citeste/handler.ts
+      # 07.12.2026 („Rezervor șantier”): pagina QR publică — alimentarea din rezervor doar prin RPC-ul fn_qr_alimentare_oscar (cheie de cerere,
+      # refuzuri clare, necunoscut = „apasă din nou”), Rompetrol / Alte stații / bon comun neschimbate; starea rezervorului pe șantier (lista picată ≠ niciun rezervor)
+      - name: deno check + test QR alimentare (handler real, bază falsă)
+        run: |
+          deno check --node-modules-dir=none supabase/functions/qr-alimentare-submit/index.ts supabase/functions/qr-alimentare-submit/handler.ts supabase/functions/qr-utilaj-info/index.ts
+          deno test --node-modules-dir=none supabase/functions/qr-alimentare-submit/handler_test.ts supabase/functions/qr-utilaj-info/rezervoare_test.ts
       - name: deno test poarta
         run: deno test --node-modules-dir=none supabase/functions/_shared/poartaCheltuiala_test.ts supabase/functions/ofertare-plansa-citeste/poarta_test.ts supabase/functions/ofertare-cantitati-extrage/poarta_test.ts supabase/functions/ofertare-cerinte/autorizare_test.ts worker/ofertare/poarta_coada_test.ts supabase/functions/wa-ocr-propuneri/acces_test.ts supabase/functions/wa-ocr-propuneri/handler_test.ts supabase/functions/extract-talon-ai/acces_test.ts supabase/functions/extract-talon-ai/handler_test.ts
       # 27.11.2026 (după review #1204): citirea AI a PDF-ului unei clarificări — poarta pe rol înaintea oricărei citiri service_role; scrie mutanți
       # lângă handler.ts (și îi șterge), deci cere scriere în folderul funcției
       - name: deno test poarta clarificare-citeste (handler real, cu mutanți)
         run: deno test -A --node-modules-dir=none supabase/functions/ofertare-clarificare-citeste/poarta_test.ts
+      # 20270212a (încărcarea autorizațiilor NDT din CTC): tipurile + testele logicii (refuz anon / viewer / Ofertare fără CTC înainte de orice
+      # urcare, urcare DOAR pe calea rezervată de BD, PDF validat, categoria / calea neputând fi trimise); funcția nu șterge nimic din stocare
+      # și nu intră în NO_JWT (verify_jwt = true, poarta reală e în BD).
+      - name: ctc-ndt-incarca — tipuri, teste, fără ștergere, cu JWT
+        run: |
+          set -euo pipefail
+          deno check --node-modules-dir=none supabase/functions/ctc-ndt-incarca/index.ts
+          deno test --node-modules-dir=none supabase/functions/_shared/ctcNdtIncarca_test.ts
+          if grep -nE '\.remove\(|\.move\(|\.delete\(|upsert: *true|\.update\(' supabase/functions/ctc-ndt-incarca/index.ts supabase/functions/_shared/ctcNdtIncarca.ts; then
+            echo "::error::ctc-ndt-incarca nu are voie să șteargă / mute / suprascrie în stocare (ștergerea rămâne la Ofertare)"; exit 1
+          fi
+          if ! grep -q 'upsert: false' supabase/functions/ctc-ndt-incarca/index.ts; then
+            echo "::error::ctc-ndt-incarca urcă fără suprascriere (upsert: false)"; exit 1
+          fi
+          if grep -nE '[" ]ctc-ndt-incarca[" ]' .github/workflows/deploy-edge-function.yml | grep -n 'NO_JWT'; then
+            echo "::error::ctc-ndt-incarca nu intră în NO_JWT (verify_jwt = true)"; exit 1
+          fi
       # PR #1050 r6: citeste-orice potrivește documentul doar pe proiectele permise contului care l-a urcat (lista din BD); testul citește
       # și textul migrării 20261209a (semnătura RPC-ului), deci doar drept de citire pe supabase/, nimic altceva.
       - name: deno test citeste-orice (candidații de potrivire pe proiect)

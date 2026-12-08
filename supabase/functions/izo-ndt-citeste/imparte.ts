@@ -45,6 +45,7 @@ import { utilizatorE3 } from '../_shared/izoE3Poarta.ts'
 import { EroareE3 } from '../ocr-packing-list/avizE3.ts'
 import { BUCKET, CERERE_RE, CHEIE_PLAFON, cuTermenBd } from './handler.ts'
 import { textPagini } from './pdfText.ts'
+import { copiazaPagini } from './pdfPagini.ts'
 import { type Buletin, type Pagina, clasificaPaginaText, dataIsoValida, grupeazaBuletine, imparteManual, metodaDinCamp, textSuficient } from './antet.ts'
 
 // ── limite și cost (impuse ÎNAINTEA apelului plătit) ─────────────────────────────────────────────────────────────────────────
@@ -155,12 +156,8 @@ export async function uuidDerivat(...parti: (string | number)[]): Promise<string
 export const caleDerivata = async (c: CerereImparte, ...parti: (string | number)[]) => `${c.proiect}/${c.tronson}/${await uuidDerivat(c.cerere, ...parti)}.pdf`
 
 // ── împărțirea deterministă (paginile copiate, fără metadate noi: aceleași pagini = aceeași amprentă) ────────────────────────
-export async function copiazaPagini(sursa: PDFDocument, pagini: number[]): Promise<Uint8Array> {
-  const nou = await PDFDocument.create({ updateMetadata: false })
-  const copii = await nou.copyPages(sursa, pagini.map(p => p - 1))
-  for (const p of copii) nou.addPage(p)
-  return await nou.save({ useObjectStreams: false, addDefaultPage: false })
-}
+// Definiția stă în pdfPagini.ts (comună cu citirea pe felii, felii.ts); aici doar reexportul, neschimbat pentru apelanți.
+export { copiazaPagini }
 
 // ── citirea AI a antetelor (DOAR clasificarea paginilor) ───────────────────────────────────────────────────────────────────────
 export const PROMPT_IMPARTE = `Primești un PDF scanat cu unul sau mai multe buletine de control nedistructiv (NDT) ale sudurilor unei conducte de gaze (de exemplu un raport PAUT / PA-UT = ultrasunete phased array și un raport MT / PM = particule magnetice, fiecare cu anexa lui), emise de un laborator.

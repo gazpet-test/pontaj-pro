@@ -1,0 +1,12 @@
+# 20270210b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase)
+coloana	coloana public.logistica_alimentari.qr_cerere_id	creat
+coloana	coloana public.logistica_rezervoare.site_id	creat
+constrangere	constrangere tabel public.logistica_alimentari.logistica_alimentari_qr_cerere_id_key	creat
+constrangere	constrangere tabel public.logistica_rezervoare.logistica_rezervoare_site_id_fkey	creat
+functie	functie public.fn_qr_alimentare_oscar(uuid,integer,integer,numeric,integer,integer,integer,numeric,numeric,text,text,text)	creat
+functie	functie public.fn_qr_rezervoare_santier(integer)	creat
+relatie	relatie public.logistica_alimentari_qr_cerere_id_key	creat
+trigger	trigger public.logistica_rezervoare intern logistica_rezervoare_site_id_fkey "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.logistica_rezervoare intern logistica_rezervoare_site_id_fkey "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.sites intern logistica_rezervoare_site_id_fkey "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.sites intern logistica_rezervoare_site_id_fkey "RI_FKey_setnull_del"() 9	creat
