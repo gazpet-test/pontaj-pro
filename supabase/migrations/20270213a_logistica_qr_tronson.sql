@@ -210,6 +210,7 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp
 AS $f$
 DECLARE
   v_proiect bigint;
+  v_blocate bigint[];
 BEGIN
   IF p_tronson_id IS NULL THEN RETURN true; END IF;
   IF p_site_id IS NULL THEN RETURN false; END IF;
@@ -218,11 +219,13 @@ BEGIN
   IF v_proiect IS NULL THEN RETURN false; END IF;
   -- TOATE tronsoanele proiectului FOR KEY SHARE, în ordinea id-ului (r2, Jakarinos r1 P1): pragul „cel puțin 2” din listă e dovedit de toate
   -- rândurile proiectului, nu doar de cel ales — ștergerea / mutarea ORICĂRUIA (proiect_id e în cheia unică (proiect_id, cod)) așteaptă alimentarea
-  PERFORM 1 FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE;
-  -- tronsonul ales, recitit după lock
-  PERFORM 1 FROM public.executie_tronsoane t WHERE t.id = p_tronson_id AND t.proiect_id = v_proiect;
-  IF NOT FOUND THEN RETURN false; END IF;
-  -- și în lista oferită la alimentare (aceeași definiție ca pagina QR / ecranul, L19): proiectul are cel puțin 2 tronsoane
+  -- r3 (Jakarinos r2 P1): DOVADA = doar rândurile obținute efectiv cu lock (v_blocate): un tronson apărut după scanare, neblocat, nu poate
+  -- susține pragul (ar putea dispărea până la INSERT). Tronsonul ales trebuie să fie printre ele, iar ele cel puțin 2.
+  SELECT coalesce(array_agg(b.id ORDER BY b.id), '{}'::bigint[]) INTO v_blocate FROM (
+    SELECT t.id FROM public.executie_tronsoane t WHERE t.proiect_id = v_proiect ORDER BY t.id FOR KEY SHARE) b;
+  IF NOT (p_tronson_id = ANY (v_blocate)) OR cardinality(v_blocate) < 2 THEN RETURN false; END IF;
+  -- și în lista oferită la alimentare (aceeași definiție ca pagina QR / ecranul, L19): dacă definiția se schimbă (alt prag, alt filtru), regula o
+  -- urmează; pragul de mai sus e doar partea „stabilă sub lock” a ei (testul de paritate: cardinalitatea blocată >= 2 ⇔ proiectul e în listă)
   RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);
 END
 $f$;
@@ -424,9 +427,9 @@ BEGIN
        AND p.proname IN ('fn_tronsoane_santier', 'fn_qr_tronsoane', 'fn_alimentari_tronson_valid', 'fn_alimentari_tronson_garda', 'fn_qr_alimentare_oscar')
   ) x;
   -- AMPRENTA_20270213a_SFARSIT
-  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM 'dccecb0ac97a2644b631df5a560a90db' THEN
+  IF md5(coalesce(v_amp, '')) IS DISTINCT FROM '3c57b277df0fd6c3f2b67fb0b8f5c4b2' THEN
     RAISE NOTICE 'AMPRENTA_20270213a_TEXT %', v_amp;
-    RAISE EXCEPTION '20270213a post: AMPRENTA obiectelor % (asteptat dccecb0ac97a2644b631df5a560a90db)', md5(coalesce(v_amp, ''));
+    RAISE EXCEPTION '20270213a post: AMPRENTA obiectelor % (asteptat 3c57b277df0fd6c3f2b67fb0b8f5c4b2)', md5(coalesce(v_amp, ''));
   END IF;
   -- datele: nimic completat de migrare
   IF EXISTS (SELECT 1 FROM public.logistica_alimentari WHERE tronson_id IS NOT NULL OR tronson_nu_stiu) THEN

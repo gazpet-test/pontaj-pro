@@ -95,7 +95,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 ok() { if [ "$1" = 0 ]; then echo "  OK  $2"; else echo "  NU  $2"; esec=$((esec + 1)); fi; }
-astept() { if [ "$2" = "$1" ]; then echo "      ok  $3 → $2"; else echo "      ABATERE  $3 → $2 (astepta $1)"; nesec=$((nesec + 1)); fi; }
+# fiecare abatere se notează cu descrierea ei (r3, Jakarinos r2 P2): un mutant e PRINS doar de abaterea funcțională așteptată, iar o eroare
+# auxiliară (sesiune fără răspuns / fără marcaj, bază necreată) invalidează proba în loc să conteze ca „prins”
+ABATERI=''
+astept() { if [ "$2" = "$1" ]; then echo "      ok  $3 → $2"; else echo "      ABATERE  $3 → $2 (astepta $1)"; nesec=$((nesec + 1)); ABATERI="$ABATERI|$3 → $2"; fi; }
+# motivul EXACT al unui refuz pe calea directă: SQLSTATE 23514 ȘI mesajul gărzii (nu alt CHECK)
+motiv_garda() { if grep -q 'TRONSON_INVALID' "$B_LOG"; then echo TRONSON_INVALID; else echo "ALT_MOTIV"; fi; }
 q() { psql -X -q -w -v ON_ERROR_STOP=1 -d "$CUR" -tAc "$1"; }
 CA_SERVER="SET LOCAL ROLE service_role;"
 
@@ -224,7 +229,7 @@ T5() {
   pornesteB "$(ins_sql 4 1002)"
   bariera
   pasA T5b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu tronsonul sters = garda"
+  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu tronsonul sters = garda"; astept TRONSON_INVALID "$(motiv_garda)" "B: motivul refuzului (INSERT direct cu tronsonul sters = garda)"
   inchideA
   astept "0|1000.00" "$(scris)" "nimic scris"
 }
@@ -235,7 +240,7 @@ T7() {   # r2 (Jakarinos r1 P1): proiect cu EXACT două tronsoane (P13: A, B); s
   pornesteB "$(ins_sql 7 1005)"
   bariera
   pasA T7b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu A (1005) pe santierul 7: proiectul are acum UN tronson = garda"
+  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu A (1005) pe santierul 7: proiectul are acum UN tronson = garda"; astept TRONSON_INVALID "$(motiv_garda)" "B: motivul refuzului (INSERT direct cu A (1005) pe santierul 7: proiectul are acum UN tronson = garda)"
   inchideA
   astept "0|1000.00" "$(scris)" "nimic scris"
 }
@@ -246,7 +251,7 @@ T8() {   # r2 (Jakarinos r1 P2): lock-ul pe șantier pe calea DIRECTĂ (fără F
   pornesteB "$(ins_sql 4 1002)"
   bariera
   pasA T8b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu tronsonul vechiului proiect = garda"
+  asteaptaB; astept 23514 "$B_STARE" "B: INSERT direct cu tronsonul vechiului proiect = garda"; astept TRONSON_INVALID "$(motiv_garda)" "B: motivul refuzului (INSERT direct cu tronsonul vechiului proiect = garda)"
   inchideA
   astept "0|1000.00" "$(scris)" "nimic scris"
 }
@@ -259,7 +264,7 @@ T9() {   # r2: UPDATE direct care schimbă șantierul unui rând cu tronson, câ
   pornesteB "UPDATE public.logistica_alimentari SET site_id = 7 WHERE id = $id RETURNING id AS r"
   bariera
   pasA T9b "COMMIT;"; astept 00000 "$A_STARE" "A: COMMIT"
-  asteaptaB; astept 23514 "$B_STARE" "B: mutarea randului pe santierul 7 cu tronsonul lui P11 = garda"
+  asteaptaB; astept 23514 "$B_STARE" "B: mutarea randului pe santierul 7 cu tronsonul lui P11 = garda"; astept TRONSON_INVALID "$(motiv_garda)" "B: motivul refuzului (mutarea randului pe santierul 7 cu tronsonul lui P11 = garda)"
   inchideA
   astept "4" "$(q "SELECT site_id FROM public.logistica_alimentari WHERE id = $id")" "randul a ramas pe santierul 4"
   q "UPDATE public.sites SET proiect_id = 13 WHERE id = 7;" > /dev/null
@@ -305,8 +310,14 @@ mutant() {   # <nr> <nume> <scenarii> <din> <in>
   creeaza_baza "$CUR" "$D/ddl_m$nr.sql" || { ok 1 "M$nr ($nume): baza mutantului nu s-a creat"; CUR="$BAZA"; return; }
   local s
   for s in $scen; do
-    nesec=0; echo "   M$nr $s"; "$s"
-    if [ "$nesec" -gt 0 ]; then ok 0 "M$nr ($nume) PRINS de $s ($nesec abateri)"; else ok 1 "M$nr ($nume) NEPRINS de $s"; fi
+    nesec=0; ABATERI=''; echo "   M$nr $s"; "$s"
+    # r3: PRINS = observatorul a văzut că B NU așteaptă lock-ul (abaterea funcțională a unui lock lipsă); o sesiune fără răspuns / fără
+    # marcaj = probă invalidă (nu „prins”)
+    case "$ABATERI" in
+      *FARA_RASPUNS*|*FARA_MARCAJ*) ok 1 "M$nr ($nume): proba INVALIDA in $s (eroare auxiliara: $ABATERI)";;
+      *"observatorul: qr_B asteapta pe un lock"*) ok 0 "M$nr ($nume) PRINS de $s: B nu a asteptat lock-ul ($nesec abateri)";;
+      *) ok 1 "M$nr ($nume) NEPRINS de $s (abateri: ${ABATERI:-niciuna})";;
+    esac
   done
   CUR="$BAZA"
 }

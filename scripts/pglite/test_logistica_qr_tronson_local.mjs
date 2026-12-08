@@ -516,7 +516,13 @@ if (ruleaza('t8')) {
     ['trigger-ul doar la INSERT', [['BEFORE INSERT OR UPDATE OF tronson_id, site_id ON', 'BEFORE INSERT ON']], ['garda']],
     // (linia de lock pe tronson — proiectul și „NOT FOUND” — e redundantă ca REZULTAT cu lista: mutanții ei sunt echivalenți aici; lock-ul îl
     //  probează scriptul de concurență pe clonă, supabase/tests/20270213a_logistica_qr_tronson_concurenta.sh)
-    ['regula fără lista (proiect cu UN tronson acceptat)', [['  RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);', '  RETURN true;']], ['garda', 'rpc']],
+    // (r3: pragul pe rândurile blocate și lista sunt, pentru definiția de azi, două dovezi ale aceluiași fapt — fiecare singură e un mutant
+    //  echivalent ca rezultat; scoase AMÂNDOUĂ, proiectul cu UN tronson trece. Intercalarea „tronson nou comis între scanarea cu lock și listă” nu se poate opri
+    //  determinist între două instrucțiuni ale aceleiași funcții: dovada e structurală — decizia folosește doar v_blocate, scris DIN scanarea cu lock)
+    ['regula fără prag și fără listă (proiect cu UN tronson acceptat)', [['  IF NOT (p_tronson_id = ANY (v_blocate)) OR cardinality(v_blocate) < 2 THEN RETURN false; END IF;', '  IF NOT (p_tronson_id = ANY (v_blocate)) THEN RETURN false; END IF;'],
+      ['  RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);', '  RETURN true;']], ['garda', 'rpc']],
+    ['regula fără tronsonul ales printre cele blocate', [['  IF NOT (p_tronson_id = ANY (v_blocate)) OR cardinality(v_blocate) < 2 THEN RETURN false; END IF;', '  IF cardinality(v_blocate) < 2 THEN RETURN false; END IF;'],
+      ['  RETURN EXISTS (SELECT 1 FROM public.fn_tronsoane_santier(p_site_id) q WHERE q.tronson_id = p_tronson_id);', '  RETURN true;']], ['garda', 'rpc']],
     ['definiția cu >= 1 în loc de >= 2', [['WHERE t2.proiect_id = s.proiect_id) >= 2', 'WHERE t2.proiect_id = s.proiect_id) >= 1']], ['definitie']],
     ['definiția SECURITY DEFINER (ocolește contul restrâns)', [["RETURNS TABLE (site_id integer, tronson_id bigint, cod text, denumire text, ordine integer)\nLANGUAGE sql STABLE SECURITY INVOKER", "RETURNS TABLE (site_id integer, tronson_id bigint, cod text, denumire text, ordine integer)\nLANGUAGE sql STABLE SECURITY DEFINER"]], ['definitie']],
     ['„ultimul” = cel mai vechi', [['ORDER BY a.site_id, a.data_alimentare DESC, a.id DESC)', 'ORDER BY a.site_id, a.data_alimentare ASC, a.id ASC)']], ['ultim']],
