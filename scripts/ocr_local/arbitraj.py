@@ -274,18 +274,27 @@ def cheie_continut(s):
     return ''.join(out)
 
 
-# un numar cu ce il schimba: semnul / operatorul lipit (sau separat prin spatii) dinainte, cifrele din ORICE sistem (\d e Unicode
-# in Python, plus exponentii / fractiile uzuale), separatorii dintre cifre si procentul / gradul de dupa
-_CIFRA = r'(?:\d|[²³¹¼½¾])'
-# semnul: doar pe acelasi rand ([ \t], nu \s - un chenar de pe randul de deasupra nu e minus) si nu ca ultim caracter al unui chenar
-NUMAR_SEMNIFICATIV = re.compile(r'(?:(?<![-=_])[-+±−–=≠<>≤≥≈~][ \t]*)?' + _CIFRA + r'+(?:[.,/:]' + _CIFRA + r'+)*(?:[ \t]*[%‰°])?')
+# un numar cu ce il schimba: semnul / operatorul dinainte (pe acelasi rand, nu ca ultim caracter al unui chenar), cifrele,
+# separatorii dintre cifre si procentul / gradul de dupa. Regex-ul ruleaza pe o MASCA a citirii (aceeasi lungime): orice caracter
+# numeric Unicode (isnumeric: 0-9, cifre arabe, ⁴, ², ½ ...) devine „0”, orice spatiu ORIZONTAL Unicode (spatiu inseparabil,
+# tab, spatii fine) devine „ ”, iar rupturile de rand raman rupturi; textul numerelor se ia apoi din citirea originala. Astfel
+# fiecare caracter numeric ajunge intr-un numar al proiectiei (nimic numeric nu scapa; Jakarinos r3 P2: „-<NBSP>5”, „-⁴”).
+NUMAR_SEMNIFICATIV = re.compile(r'(?:(?<![-=_])[-+±−–=≠<>≤≥≈~] *)?0+(?:[.,/:]0+)*(?: *[%‰°])?')
+RUPTURI_RAND = frozenset('\n\r' + ''.join(map(chr, (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029))))
+
+
+def _masca(s):
+    return ''.join('0' if ch.isnumeric() else ' ' if ch.isspace() and ch not in RUPTURI_RAND else
+                   '\n' if ch in RUPTURI_RAND else ch for ch in s)
 
 
 def proiectie_numerica(s):
-    """Numerele citirii, in forma NFC, fiecare cu semnul / operatorul de dinainte si separatorii lui (spatiile scoase). Doua citiri
-    cu cifre se pot declara „cosmetice” doar daca proiectia e identica (Jakarinos r1 P1: „١,٥” / „١٥”, „-٥” / „٥”, „≠ 50” / „= 50”).
-    Punctuatia din afara numerelor („Nr.” / „Nr”) si chenarele raman cosmetice (Jakarinos r2 P2)."""
-    return [re.sub(r'[ \t]+', '', m.group(0)) for m in NUMAR_SEMNIFICATIV.finditer(unicodedata.normalize('NFC', s))]
+    """Numerele citirii, in forma NFC, fiecare cu semnul / operatorul de dinainte si separatorii lui (spatiile orizontale scoase).
+    Doua citiri cu cifre se pot declara „cosmetice” doar daca proiectia e identica (Jakarinos r1 P1: „١,٥” / „١٥”, „-٥” / „٥”,
+    „≠ 50” / „= 50”). Punctuatia din afara numerelor („Nr.” / „Nr”) si chenarele raman cosmetice (Jakarinos r2 P2)."""
+    s = unicodedata.normalize('NFC', s)
+    m = _masca(s)
+    return [''.join(ch for ch in s[x.start():x.end()] if not ch.isspace()) for x in NUMAR_SEMNIFICATIV.finditer(m)]
 
 
 def are_cifre(s):

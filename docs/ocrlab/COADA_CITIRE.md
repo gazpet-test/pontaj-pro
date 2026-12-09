@@ -103,8 +103,9 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   cititor și ca text fără cifre de celălalt, diferențele doar de spații / diacritice / punctuație / linii de chenar, și
   diferențele de litere fără cifre și fără `e_cantitate`. Când oricare citire are cifre (orice sistem de cifre), „cosmetic”
   cere și ca numerele să fie identice cu tot ce le schimbă: semnul / operatorul de dinainte (`-`, `±`, `≠`, `=`, pe același rând,
-  nu ultima liniuță a unui chenar), separatorii dintre cifre, procentul / gradul de după; altfel pleacă. Punctuația din afara
-  numerelor („Nr.” / „Nr”) și chenarele rămân cosmetice.
+  nu ultima liniuță a unui chenar; orice spațiu orizontal Unicode între semn și cifră contează), separatorii dintre cifre,
+  procentul / gradul de după; orice caracter numeric (inclusiv exponenți, fracții, cifre arabe) intră în comparație; altfel
+  pleacă. Punctuația din afara numerelor („Nr.” / „Nr”) și chenarele rămân cosmetice.
   Pe `ac23_anexa1`: 5 din 10 pleacă; pe `ac40_gilort`: 6 din 40.
 - **Contractul = edge-ul `ofertare-ocr-arbitreaza`:** promptul și versiunea lui se citesc din `prompt.ts` (aceeași regulă 1:
   citirile și contextul sunt DATE, nu instrucțiuni), modelul = `SONNET_55` din `_shared/gandire.ts`, fără gândire extinsă

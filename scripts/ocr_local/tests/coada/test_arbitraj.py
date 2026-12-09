@@ -172,8 +172,16 @@ class FiltruTests(unittest.TestCase):
                      ('---- 12 buc', '12 buc')):                 # ultima liniuta a unui chenar nu e minus
             self.assertEqual(ARB.clasifica(it('text', a, b, True))[0], 'fara_ai', (a, b))
         # dar semnul / separatorul lipit de numar ramane semnificativ, si pe acelasi rand separat prin spatiu
-        for a, b in (('- 5 mc', '5 mc'), ('AB-12', 'AB12'), ('1 000', '1000'), ('12:30', '1230'), ('5 %', '5'), ('± 2', '2')):
+        for a, b in (('- 5 mc', '5 mc'), ('AB-12', 'AB12'), ('1 000', '1000'), ('12:30', '1230'), ('5 %', '5'), ('± 2', '2'),
+                     # Jakarinos r3 P2: spatii orizontale Unicode intre semn si cifra, cifre din afara 0-9 (exponenti, fractii)
+                     ('-' + chr(0xA0) + '5', '5'), ('-' + chr(0x2009) + '5 mc', '5 mc'), ('-⁴', '⁴'), ('x-⁴', 'x⁴'),
+                     ('5' + chr(0x202F) + '%', '5'), ('-⅓', '⅓'), ('-' + chr(0x2155), chr(0x2155))):
             self.assertEqual(ARB.clasifica(it('text', a, b, True))[0], 'trimite', (a, b))
+        # fiecare caracter numeric ajunge in proiectie (nimic numeric nu scapa)
+        for s in ('⁴ ² ½ ⅓ ١٥ 12', 'x-⁴y', chr(0x2155) + ' 3'):
+            self.assertEqual(sum(ch.isnumeric() for t in ARB.proiectie_numerica(s) for ch in t), sum(ch.isnumeric() for ch in s), s)
+        # dar ruptura de rand Unicode (U+2028) tot nu leaga semnul de numar
+        self.assertEqual(ARB.clasifica(it('text', 'pozitia -' + chr(0x2028) + '105 mc', 'pozitia 105 mc', True))[0], 'fara_ai')
 
     def test_fara_ai_tipuri_si_diferente_fara_cifre(self):
         for tip in ('structura_tabele', 'banda_intreaga', 'banda_goala_de_verificat'):
