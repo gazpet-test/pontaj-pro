@@ -134,6 +134,47 @@ Deno.test('aprobare venită ÎN TIMPUL apelului AI: 409, textul aprobat nu e sup
   assert.equal(post(1).text_postare, 'vechi'); assert.equal(post(1).status, 'aprobata'); assert.equal(post(1).aprobat_de, 'u-apr-editor')
 })
 
+// r1 P2-1 (Jakarinos): fiecare condiție a CAS-ului dovedită separat, plus updated_at NULL și programarea golită
+const cuSchimbareInAi = (s: Stare, patch: Record<string, unknown>, id = 1) => {
+  const ext = s.extern!
+  s.extern = (url, init) => { if (url.hostname === 'api.anthropic.com') Object.assign(post(id), patch); return ext(url, init) }
+  return s
+}
+Deno.test('CAS: editare concurentă cu status încă ciornă (doar updated_at schimbat) → 409, editarea celuilalt rămâne', async () => {
+  pregateste(cuSchimbareInAi(baza(), { text_postare: 'editat de coleg', updated_at: '2026-12-01T10:07:00+00:00' }))
+  const r = await corp(await h(cerere({ actiune: 'genereaza', postare_id: 1 }, bearer('tok-editor'))))
+  assert.equal(r.status, 409); assert.equal(post(1).text_postare, 'editat de coleg')
+})
+Deno.test('CAS: status schimbat cu același updated_at → 409 (condiția pe status lucrează singură)', async () => {
+  pregateste(cuSchimbareInAi(baza(), { status: 'aprobata' }))
+  const r = await corp(await h(cerere({ actiune: 'genereaza', postare_id: 1 }, bearer('tok-editor'))))
+  assert.equal(r.status, 409); assert.equal(post(1).text_postare, 'vechi')
+})
+Deno.test('CAS: updated_at NULL — generarea merge (IS NULL), iar o scriere concurentă care îl completează dă 409', async () => {
+  let s = baza(); s.tabele.marketing_postari[0].updated_at = null
+  let j = pregateste(s)
+  let r = await corp(await h(cerere({ actiune: 'genereaza', postare_id: 1 }, bearer('tok-editor'))))
+  assert.equal(r.status, 200); assert.equal(post(1).text_postare, 'Text nou generat')
+  assert.equal(new URL(j.scrieri.find((x) => x.tabel === 'marketing_postari')!.url).searchParams.get('updated_at'), 'is.null')
+  s = baza(); s.tabele.marketing_postari[0].updated_at = null
+  j = pregateste(cuSchimbareInAi(s, { text_postare: 'editat', updated_at: '2026-12-01T10:07:00+00:00' }))
+  r = await corp(await h(cerere({ actiune: 'genereaza', postare_id: 1 }, bearer('tok-editor'))))
+  assert.equal(r.status, 409); assert.equal(post(1).text_postare, 'editat')
+})
+Deno.test('textul nou golește și o programare efectiv nenulă rămasă pe o postare în eroare', async () => {
+  const s = baza(); Object.assign(s.tabele.marketing_postari[2], { programat_la: '2026-12-10T08:00:00+00:00' })
+  pregateste(s)
+  assert.equal((await corp(await h(cerere({ actiune: 'genereaza', postare_id: 3 }, bearer('tok-editor'))))).status, 200)
+  assert.equal(post(3).programat_la, null); assert.equal(post(3).aprobat_de, null)
+})
+Deno.test('secret cron greșit → 401, fără token Meta și fără citiri de postări', async () => {
+  const j = pregateste(baza())
+  const r = await corp(await h(cerere({ actiune: 'publica_programate' }, { 'x-marketing-secret': 'gresit' })))
+  assert.equal(r.status, 401)
+  assert.equal(j.rpc.some((x) => x.nume === 'marketing_meta_token'), false)
+  assert.equal(j.citiri.some((c) => c.tabel === 'marketing_postari'), false)
+})
+
 Deno.test('publica: aprobator doar viewer → 403; editor neaprobator → 403 (fără Graph)', async () => {
   for (const t of ['tok-apr-viewer', 'tok-editor']) {
     const j = pregateste(baza())
@@ -175,5 +216,22 @@ Deno.test('mutanți: fără verdict sau fără CAS → contul străin / aprobare
     const r = await hm(cerere({ actiune: 'genereaza', postare_id: 1 }, bearer('tok-editor')))
     await r.body?.cancel()
     assert.equal(r.status, 200); assert.equal(post(1).text_postare, 'Text nou generat', 'mutantul fără CAS suprascrie textul aprobat')
+  })
+})
+
+Deno.test('mutanți separați: fără condiția pe status / fără condiția pe updated_at → cazul ei trece (testul ei ar pica)', async () => {
+  // doar status scos: schimbarea de status cu același updated_at nu mai e prinsă
+  await cuSursaModificata(ENTRY, [[".eq('id', post.id).in('status', [...STARI_EDITABILE]);", ".eq('id', post.id);"]], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    pregateste(cuSchimbareInAi(baza(), { status: 'aprobata' }))
+    const r = await hm(cerere({ actiune: 'genereaza', postare_id: 1 }, bearer('tok-editor'))); await r.body?.cancel()
+    assert.equal(r.status, 200); assert.equal(post(1).text_postare, 'Text nou generat')
+  })
+  // doar updated_at scos: editarea concurentă cu status încă ciornă nu mai e prinsă
+  await cuSursaModificata(ENTRY, [["upd = post.updated_at == null ? upd.is('updated_at', null) : upd.eq('updated_at', post.updated_at);", '']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    pregateste(cuSchimbareInAi(baza(), { text_postare: 'editat de coleg', updated_at: '2026-12-01T10:07:00+00:00' }))
+    const r = await hm(cerere({ actiune: 'genereaza', postare_id: 1 }, bearer('tok-editor'))); await r.body?.cancel()
+    assert.equal(r.status, 200); assert.equal(post(1).text_postare, 'Text nou generat')
   })
 })

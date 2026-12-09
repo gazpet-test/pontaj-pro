@@ -17,6 +17,9 @@ export type Stare = {
   extern?: (url: URL, init: RequestInit & { corp: string }) => Response | Promise<Response> | null | undefined
   storage?: (op: { metoda: string; bucket: string; cale: string; url: URL }) => Response | Promise<Response> | null | undefined
   eroriTabel?: Record<string, string>                      // tabel → mesaj: orice citire / scriere pe el întoarce eroare
+  // RLS simulat: pentru cererile care NU vin cu cheia service, rândul e vizibil / scriibil doar dacă întoarce true.
+  // Lipsă = tot vizibil. Cheia service sare peste (ca BYPASSRLS); cheia anon / fără token = uid null.
+  rls?: (tabel: string, rand: Rand, ctx: CtxRpc, metoda: string) => boolean
 }
 export type Jurnal = {
   citiri: { tabel: string; token: string | null; url: string }[]
@@ -57,6 +60,14 @@ function valoriLista(s: string): string[] {
   if (m[1] === '') return []
   return m[1].split(',').map((x) => x.trim().replace(/^"(.*)"$/, '$1'))
 }
+// Timestamp-urile se compară ca instant (ca timestamptz în PostgreSQL), nu ca text: '2026-12-01T10:00:00Z' = '...+00:00'.
+const ISO = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)$/
+function compara(v: unknown, val: string): number {
+  if (typeof v === 'number') return v - Number(val)
+  const s = String(v)
+  if (ISO.test(s) && ISO.test(val)) return Date.parse(s.replace(' ', 'T')) - Date.parse(val.replace(' ', 'T'))
+  return s < val ? -1 : s > val ? 1 : 0
+}
 function potriveste(r: Rand, col: string, expr: string): boolean {
   let neg = false
   if (expr.startsWith('not.')) { neg = true; expr = expr.slice(4) }
@@ -65,16 +76,16 @@ function potriveste(r: Rand, col: string, expr: string): boolean {
   const op = expr.slice(0, i), val = expr.slice(i + 1)
   const v = r[col]
   const sv = v == null ? null : String(v)
+  // logica SQL cu trei valori: o comparație cu NULL e NULL, iar NOT NULL tot NULL → rândul nu trece nici negat
+  if (v == null && op !== 'is') return false
   let ok: boolean
   switch (op) {
-    case 'eq': ok = sv !== null && sv === val; break
-    case 'neq': ok = sv !== null && sv !== val; break
-    case 'gt': case 'gte': case 'lt': case 'lte': {
-      if (v == null) { ok = false; break }
-      const a = typeof v === 'number' ? v : String(v), b = typeof v === 'number' ? Number(val) : val
-      ok = op === 'gt' ? a > b : op === 'gte' ? a >= b : op === 'lt' ? a < b : a <= b
-      break
-    }
+    case 'eq': ok = compara(v, val) === 0; break
+    case 'neq': ok = compara(v, val) !== 0; break
+    case 'gt': ok = compara(v, val) > 0; break
+    case 'gte': ok = compara(v, val) >= 0; break
+    case 'lt': ok = compara(v, val) < 0; break
+    case 'lte': ok = compara(v, val) <= 0; break
     case 'in': ok = sv !== null && valoriLista(val).includes(sv); break
     case 'is': ok = val === 'null' ? v == null : val === 'true' ? v === true : val === 'false' ? v === false : (() => { throw new Error(`is.${val}`) })(); break
     case 'like': case 'ilike': {
@@ -126,6 +137,14 @@ function filtreaza(rows: Rand[], url: URL): Rand[] {
   const lim = url.searchParams.get('limit')
   if (lim != null) out = out.slice(Number(url.searchParams.get('offset') || 0), Number(url.searchParams.get('offset') || 0) + Number(lim))
   return out
+}
+// Proiecția `select`: o listă simplă de coloane (fără *, relații, alias sau cast) întoarce DOAR acele coloane — o coloană uitată
+// în select lipsește și în test, ca în producție. Formele complexe întorc rândul întreg (relațiile le pune testul în rând).
+function proiecteaza(rows: Rand[], url: URL): Rand[] {
+  const sel = url.searchParams.get('select')
+  if (!sel || !/^[a-z_][a-z0-9_]*(,[a-z_][a-z0-9_]*)*$/i.test(sel.replace(/\s+/g, ''))) return rows
+  const cols = sel.replace(/\s+/g, '').split(',')
+  return rows.map((r) => Object.fromEntries(cols.filter((c) => c in r).map((c) => [c, r[c]])))
 }
 
 let idUrmator = 1000
@@ -184,11 +203,14 @@ async function dispecer(input: RequestInfo | URL, init?: RequestInit): Promise<R
   if (!tb) throw new TypeError(`banc: cale Supabase necunoscută: ${metoda} ${url.pathname}`)
   const tabel = tb[1]
   if (stare.eroriTabel?.[tabel]) return raspuns({ code: 'XX000', message: stare.eroriTabel[tabel] }, 500)
-  const rows = (stare.tabele[tabel] ||= [])
+  const toateRandurile = (stare.tabele[tabel] ||= [])
+  const ctxRls: CtxRpc = { token, service: token === CHEIE_SERVICE, uid: token && token !== CHEIE_SERVICE ? stare.utilizatori?.[token] ?? null : null }
+  const rows = ctxRls.service || !stare.rls ? toateRandurile : toateRandurile.filter((r) => stare.rls!(tabel, r, ctxRls, metoda))
   const prefer = antete.get('Prefer') || ''
   const reprez = /return=representation/.test(prefer)
   const obiect = /vnd\.pgrst\.object\+json/.test(antete.get('Accept') || '')
-  const intoarce = (lista: Rand[], status: number) => {
+  const intoarce = (listaBruta: Rand[], status: number) => {
+    const lista = proiecteaza(listaBruta, url)
     if (obiect) {
       if (lista.length !== 1) return raspuns({ code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }, 406)
       return raspuns(lista[0], status)
@@ -214,7 +236,8 @@ async function dispecer(input: RequestInfo | URL, init?: RequestInit): Promise<R
       const ex = (merge || ignora) ? rows.find((x) => chei.every((c) => r[c] !== undefined && String(x[c]) === String(r[c]))) : undefined
       if (ex) { if (merge) Object.assign(ex, r); out.push({ ...ex }); continue }
       const nou = { id: r.id ?? idUrmator++, ...r }
-      rows.push(nou); out.push({ ...nou })
+      if (!ctxRls.service && stare.rls && !stare.rls(tabel, nou, ctxRls, metoda)) return raspuns({ code: '42501', message: 'new row violates row-level security policy' }, 403)
+      toateRandurile.push(nou); out.push({ ...nou })
     }
     return reprez ? intoarce(out, 201) : new Response('', { status: 201 })
   }
@@ -225,7 +248,7 @@ async function dispecer(input: RequestInfo | URL, init?: RequestInit): Promise<R
   }
   if (metoda === 'DELETE') {
     const gasite = filtreaza(rows, url)
-    stare.tabele[tabel] = rows.filter((r) => !gasite.includes(r))
+    stare.tabele[tabel] = toateRandurile.filter((r) => !gasite.includes(r))
     return reprez ? intoarce(gasite, 200) : new Response('', { status: 204 })
   }
   throw new TypeError(`banc: metodă nesuportată ${metoda} ${url}`)
