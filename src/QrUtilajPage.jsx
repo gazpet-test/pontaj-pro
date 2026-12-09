@@ -192,7 +192,7 @@ export default function QrUtilajPage() {
     setStep('loading'); setUtilaj(null); setResult(null); setSursa(null); setCantitate('')
     setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
     setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null); setBonuriSite([])
-    setBonuriSiteEroare(null); setBonuriSiteLoading(false)
+    setBonuriSiteEroare(null); setBonuriSiteLoading(false); setBonVerifLoading(false)
     setTronsonAles(''); setMesajTronson(null)
     async function load() {
       try {
@@ -266,13 +266,18 @@ export default function QrUtilajPage() {
     finally { if (curent()) setBonuriSiteLoading(false) }
   }
 
+  // r2b (jak F05 r2 P2): aceeași gardă ca lista — rezultatul (bonul, alerta, încărcarea) se aplică doar pe același QR și pe ultima verificare
+  const cerereCodRef = useRef(0)
   async function verifBon() {
+    const gen = generatieRef.current, nr = ++cerereCodRef.current
+    const curent = () => gen === generatieRef.current && nr === cerereCodRef.current
     setBonVerifLoading(true)
     try {
       const data = await lookupBonByCod(utilaj?.id, pin, bonCod)
+      if (!curent()) return
       if (data.error || !data.bon) { alert(data.error || 'Bonul nu a putut fi verificat. Încearcă din nou.'); return }
       setBonVerificat(data.bon)
-    } catch { alert('Eroare verificare bon.') } finally { setBonVerifLoading(false) }
+    } catch { if (curent()) alert('Eroare verificare bon.') } finally { if (curent()) setBonVerifLoading(false) }
   }
 
   // O singură definiție (src/lib/qrCitireBord.js): ce citire cerem (km / ore / oricare) și dacă e validă
@@ -303,6 +308,7 @@ export default function QrUtilajPage() {
     setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
     setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null)
     setBonuriSite([]); setBonuriSiteEroare(null); cerereBonuriRef.current += 1; setBonuriSiteLoading(false)
+    cerereCodRef.current += 1; setBonVerifLoading(false)
     setOreBord(''); setKmBord(''); setAratLipsaBord(false)
     setStep('info')
   }

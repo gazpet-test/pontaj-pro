@@ -64,7 +64,7 @@ async function monteaza(raspunsuri = [], { info = INFO } = {}) {
     if (String(url).includes('/qr-bon-comun-lookup')) {
       const corp = JSON.parse(opt.body)
       cautariBon.push({ url: String(url), metoda: opt.method, corp })
-      if (lookupBon) { const rr = lookupBon(corp); return { status: rr.status, json: async () => rr.corp } }
+      if (lookupBon) { const rr = await lookupBon(corp); return { status: rr.status, json: async () => rr.corp } }   // poate fi ținut „în zbor”
       if (corp.cod) return { status: 200, json: async () => ({ bon: { id: 77, cod_bon: '4321', qr_sursa: 'benzinarie', total_litri: 500, litri_ramasi: 400, nr_utilaje: 1 } }) }
       return { status: 200, json: async () => ({ bonuri: [] }) }
     }
@@ -105,7 +105,8 @@ async function monteaza(raspunsuri = [], { info = INFO } = {}) {
     await asteapta()
   }
   const setConfirm = f => { j.window.confirm = f }
-  return { d, buton, apasa, scrie, alege, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza, nrInfo: () => nrInfo, setConfirm }
+  const elibereazaCu = async f => { await act(async () => { f() }); await asteapta() }
+  return { d, buton, apasa, scrie, alege, text, mergiLa, incarca102, elibereazaTrimiterea, elibereaza, elibereazaCu, nrInfo: () => nrInfo, setConfirm }
 }
 // PIN → șantier (preselectat sau ales) → ecranul „De unde alimentezi?”
 async function pana_la_sursa(p, santier, pin = '1234') {
@@ -494,6 +495,35 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(alerte).toEqual(['PIN_GRESIT_COD'])
     expect(p.text()).not.toMatch(/rămas/)
     expect(trimiteri).toHaveLength(1)
+  })
+
+  it('F05 r2b: verificarea codului ținută în zbor, apoi alt QR → răspunsul întârziat nu atinge pagina nouă (bon, alertă, încărcare)', async () => {
+    const p = await monteaza()
+    const tinute = []
+    lookupBon = corp => corp.cod ? new Promise(res => tinute.push(res)) : { status: 200, corp: { success: true, bonuri: [] } }
+    await pana_la_sursa(p)
+    await p.apasa(/Alte Stații/)
+    await p.apasa(/Bon comun — continui un bon/)
+    await p.apasa(/Introdu cod manual/)
+    await p.scrie('input[type="tel"]', '4321')
+    await p.apasa(/Verifică bonul/)
+    expect(tinute).toHaveLength(1)
+    await p.mergiLa('/q/102'); await p.incarca102()
+    const alerte = [], alertVechi = globalThis.alert
+    globalThis.alert = m => alerte.push(m)
+    try {
+      // refuzul întârziat (al QR-ului vechi) NU apare ca alertă pe pagina nouă
+      await p.elibereazaCu(() => tinute[0]({ status: 401, corp: { error: 'PIN_VECHI_T' } }))
+      expect(alerte).toEqual([])
+      await pana_la_sursa(p)
+      await p.apasa(/Alte Stații/)
+      await p.apasa(/Bon comun — continui un bon/)
+      await p.apasa(/Introdu cod manual/)
+      expect(p.text()).not.toMatch(/Bon găsit|333L/)
+      await p.scrie('input[type="tel"]', '4321')
+      expect(p.buton(/Verifică bonul/).disabled).toBe(false)   // încărcarea veche nu blochează butonul
+    } finally { globalThis.alert = alertVechi }
+    expect(alerte).toEqual([])
   })
 
   it('Rompetrol: fără cheie de cerere în trimitere (flux neschimbat)', async () => {

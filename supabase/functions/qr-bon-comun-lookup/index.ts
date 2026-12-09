@@ -2,7 +2,10 @@
 // 09.12.2026 v4 (F05 r2, review jak r1 P1): lista și căutarea cer CAPABILITATEA șoferului — PIN-ul lui (același ca la trimitere), verificat
 //                pe server ÎNAINTEA oricărei citiri de bonuri, cu limita pe PIN-uri greșite (aceeași ca la trimitere, același jurnal,
 //                verificată ÎNAINTEA PIN-ului). Doar POST cu corp JSON (PIN-ul nu stă în URL); GET = „reîncarcă pagina” (410).
-//                Ordinea: formă → utilaj (există, activ) → limita → PIN → bonuri. Erorile de citire = 503 / 500, nu listă goală.
+//                Ordinea: formă → utilaj (există, activ) → limita → rezervarea încercării în jurnal → PIN → bonuri.
+//                r2b (jak r2 P1): încercarea se numără ÎNAINTEA verificării PIN-ului (_shared/qrPinLimita.ts, aceeași cu trimiterea);
+//                fără rezervare scrisă nu se verifică PIN-ul (503) → niciun răspuns care depinde de PIN fără încercare numărată.
+//                Erorile de citire = 503 / 500, nu listă goală.
 // 09.12.2026 v3 (F05, audit edge): răspuns MINIM — lista pe șantier nu mai conține codurile bonurilor și nici numele celui care l-a creat
 //                (pagina leagă alimentarea prin id-ul bonului, iar codul se introduce doar manual, de cine îl are); căutarea după cod
 //                întoarce doar ce afișează pagina, fără creator; „azi” = ziua din România (nu UTC). Eroarea de citire = 500, nu listă goală.
@@ -10,7 +13,7 @@
 // 28.05.2026 v1: verificare cod bon
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { FEREASTRA_PIN_MIN, ipDin, jurnalPinGresit, limitaEsecuriPin } from "../_shared/qrPinLimita.ts";
+import { elibereazaRezervarePin, FEREASTRA_PIN_MIN, ipDin, limitaEsecuriPin, rezervaIncercarePin } from "../_shared/qrPinLimita.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -75,15 +78,21 @@ Deno.serve(async (req: Request) => {
   if (lp.eroare) return json({ error: MESAJ_INDISPONIBIL, cod: "LIMITA_INDISPONIBILA" }, 503);
   if (!lp.ok) return json({ error: `Prea multe PIN-uri greșite. Așteaptă ${FEREASTRA_PIN_MIN} minute sau contactează biroul.`, cod: "PIN_BLOCAT" }, 429);
 
+  // ─── încercarea se numără ÎNAINTEA verificării PIN-ului (rezervare); fără rezervare, PIN-ul nu se verifică deloc ───
+  const rezervare = await rezervaIncercarePin(supabase, { active_id, ip, ua });
+  if (rezervare === null) return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
+
   // ─── PIN-ul (capabilitatea șoferului) ÎNAINTEA oricărei citiri de bonuri ───
   const { data: soferi, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });
-  // eroarea / forma nevalidă a verificării NU e „PIN greșit” (nu se numără, nu se răspunde cu 401)
-  if (pinErr || !Array.isArray(soferi)) return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
-  if (soferi.length === 0) {
-    // încercarea greșită se numără ÎNAINTE de răspuns; dacă jurnalul a picat, nu se confirmă „PIN greșit”
-    if (!(await jurnalPinGresit(supabase, { active_id, ip, ua }))) return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
-    return json({ error: "PIN invalid sau inactiv" }, 401);
+  // eroarea / forma nevalidă a verificării NU e „PIN greșit”: rezervarea se eliberează (o cădere nu consumă bugetul), 503
+  if (pinErr || !Array.isArray(soferi)) {
+    await elibereazaRezervarePin(supabase, rezervare, "indisponibil");
+    return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
   }
+  // PIN greșit: rândul rezervat rămâne numărat
+  if (soferi.length === 0) return json({ error: "PIN invalid sau inactiv" }, 401);
+  // PIN bun: rezervarea nu mai e o încercare greșită (dacă eliberarea pică, rămâne numărată — conservator)
+  await elibereazaRezervarePin(supabase, rezervare, "ok");
 
   // ─── MODE 1: bonurile deschise azi pe șantier, fără coduri ───
   if (areSite) {

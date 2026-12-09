@@ -23,9 +23,15 @@ const baza = (o: Partial<Stare> = {}): Stare => ({
     logistica_active: [{ id: 101, deep_sleep: false, vandut: false, non_motor: false }, { id: 102, deep_sleep: false, vandut: true, non_motor: false }],
     logistica_qr_submit_log: [],
   },
-  rpc: { fn_qr_lookup_pin: (a: { p_pin: string }) => (a.p_pin === PIN_BUN ? [{ employee_id: 9, nume: 'SOFER TEST' }] : []) },
+  rpc: { fn_qr_lookup_pin: (a: { p_pin: string }) => {
+    // r2b: în momentul verificării PIN-ului, încercarea e DEJA numărată în jurnal (rezervarea) — se notează pentru teste
+    rezervariLaVerificare.push(tabele().logistica_qr_submit_log.filter((r) => r.rezultat === 'pin_invalid' && r.error_msg === 'no match').length)
+    return a.p_pin === PIN_BUN ? [{ employee_id: 9, nume: 'SOFER TEST' }] : []
+  } },
   ...o,
 })
+let rezervariLaVerificare: number[] = []
+const numarate = () => tabele().logistica_qr_submit_log.filter((r) => r.rezultat === 'pin_invalid' && r.error_msg === 'no match').length
 const post = (corp: unknown, ip = '10.0.0.1') => h(cerere(corp, { 'x-forwarded-for': `${ip}, 172.16.0.1`, 'user-agent': 'telefon-test' }))
 const citiriBonuri = (j: ReturnType<typeof pregateste>) => j.citiri.filter((c) => c.tabel === 'v_bonuri_comune_status')
 
@@ -38,10 +44,16 @@ Deno.test('lista pe șantier cu PIN bun: doar bonurile de azi ale șantierului, 
   const text = JSON.stringify(b)
   for (const interzis of ['4321', 'cod_bon', 'POPESCU', 'creat_de']) assert.ok(!text.includes(interzis), interzis)
   assert.equal(new URL(citiriBonuri(j)[0].url).searchParams.get('data_bon'), `eq.${aziRO}`)   // ziua = cea din România
-  // ordinea: utilaj → limita (jurnal) → PIN → bonuri; nimic scris pe calea bună
+  // ordinea: utilaj → limita (jurnal) → rezervarea (POST) → PIN → eliberarea (PATCH) → bonuri
   assert.deepEqual(j.citiri.map((c) => c.tabel), ['logistica_active', 'logistica_qr_submit_log', 'logistica_qr_submit_log', 'v_bonuri_comune_status'])
   assert.deepEqual(j.rpc.map((x) => x.nume), ['fn_qr_lookup_pin'])
-  assert.equal(j.scrieri.length, 0)
+  assert.deepEqual(rezervariLaVerificare.splice(0), [1])   // la verificarea PIN-ului încercarea era deja numărată
+  assert.deepEqual(j.scrieri.map((s) => `${s.metoda} ${s.tabel}`), ['POST logistica_qr_submit_log', 'PATCH logistica_qr_submit_log'])
+  // PIN bun: rezervarea eliberată (nu mai e numărată), fără PIN în jurnal
+  const log = tabele().logistica_qr_submit_log
+  assert.equal(log.length, 1); assert.equal(numarate(), 0)
+  assert.deepEqual({ r: log[0].rezultat, e: log[0].error_msg, p: log[0].pin_provided }, { r: 'pin_invalid', e: 'pin ok (rezervare)', p: null })
+  assert.ok(!JSON.stringify(log).includes(PIN_BUN))
 })
 
 Deno.test('căutarea după cod cu PIN bun: codul trimis se întoarce, creatorul nu; cod greșit = 404', async () => {
@@ -57,11 +69,14 @@ Deno.test('căutarea după cod cu PIN bun: codul trimis se întoarce, creatorul 
 Deno.test('PIN greșit → 401, NICIO citire de bonuri, încercarea intră în jurnal fără PIN (rezultat pin_invalid / no match)', async () => {
   for (const corp of [{ active_id: 101, pin: '1357', site_id: 4 }, { active_id: 101, pin: '1357', cod: '4321' }]) {
     const j = pregateste(baza())
+    rezervariLaVerificare = []
     const r = await post(corp)
     const b = await r.json()
     assert.equal(r.status, 401, JSON.stringify(corp))
     assert.equal(b.bonuri, undefined); assert.equal(b.bon, undefined)
     assert.equal(citiriBonuri(j).length, 0)
+    assert.deepEqual(rezervariLaVerificare, [1])   // numărată ÎNAINTEA verificării, nu după
+    assert.deepEqual(j.scrieri.map((s) => s.metoda), ['POST'])   // nicio eliberare pe PIN greșit
     const log = tabele().logistica_qr_submit_log
     assert.equal(log.length, 1)
     assert.deepEqual({ a: log[0].active_id, r: log[0].rezultat, e: log[0].error_msg, p: log[0].pin_provided, ip: log[0].ip_address },
@@ -113,12 +128,14 @@ Deno.test('căderi: jurnalul nu se poate citi / PIN-ul nu se poate verifica / ut
   let j = pregateste(s)
   let r = await post({ active_id: 101, pin: PIN_BUN, site_id: 4 }); let b = await r.json()
   assert.equal(r.status, 503); assert.equal(b.cod, 'LIMITA_INDISPONIBILA'); assert.equal(j.rpc.length, 0); assert.equal(citiriBonuri(j).length, 0)
-  // verificarea PIN-ului a picat: nu e „PIN greșit”, nu se jurnalizează
+  // verificarea PIN-ului a picat: nu e „PIN greșit” → rezervarea se eliberează (nu consumă bugetul), 503
   for (const rpcRau of [() => ({ __eroare: 'x' }), () => null, () => ({ employee_id: 9 })]) {
     s = baza({ rpc: { fn_qr_lookup_pin: rpcRau } })
     j = pregateste(s)
     r = await post({ active_id: 101, pin: PIN_BUN, site_id: 4 }); b = await r.json()
-    assert.equal(r.status, 503); assert.equal(b.cod, 'PIN_INDISPONIBIL'); assert.equal(j.scrieri.length, 0); assert.equal(citiriBonuri(j).length, 0)
+    assert.equal(r.status, 503); assert.equal(b.cod, 'PIN_INDISPONIBIL'); assert.equal(citiriBonuri(j).length, 0)
+    assert.equal(numarate(), 0)
+    assert.equal(tabele().logistica_qr_submit_log[0].error_msg, 'pin: verificarea a picat (rezervare)')
   }
   // utilajul nu se poate citi
   s = baza(); s.eroriTabel = { logistica_active: 'cădere' }
@@ -127,19 +144,36 @@ Deno.test('căderi: jurnalul nu se poate citi / PIN-ul nu se poate verifica / ut
   assert.equal(r.status, 503); assert.equal(j.rpc.length, 0)
 })
 
-Deno.test('PIN greșit + jurnalul nu se poate scrie → 503 (nu confirmă „PIN greșit” fără să numere încercarea)', async () => {
-  // jurnalul se citește (cele 2 numărători ale limitei), dar scrierea lui pică: bancul consultă eroriTabel la fiecare cerere →
-  // un getter care lasă să treacă primele 2 cereri pe jurnal (citirile) și le face pe următoarele (inserția) să pice
-  let cereriJurnal = 0
+// jurnalul se citește (cele 2 numărători ale limitei), dar scrierea lui pică: bancul consultă eroriTabel la fiecare cerere →
+// un getter care lasă să treacă primele `n` accesări pe jurnal și le face pe următoarele să pice
+const jurnalCadeDupa = (n: number) => {
+  let k = 0
   const erori = {} as Record<string, string>
-  Object.defineProperty(erori, 'logistica_qr_submit_log', { enumerable: true, get: () => (++cereriJurnal > 2 ? 'cădere la scriere' : undefined) })
-  const s = baza(); s.eroriTabel = erori
-  const j = pregateste(s)
-  const r = await post({ active_id: 101, pin: '1357', site_id: 4 }); const b = await r.json()
-  assert.equal(r.status, 503); assert.equal(b.cod, 'PIN_INDISPONIBIL')
-  assert.equal(j.citiri.filter((c) => c.tabel === 'logistica_qr_submit_log').length, 2)   // limita s-a citit; inserția a picat
-  assert.equal(j.rpc.length, 1); assert.equal(citiriBonuri(j).length, 0)
-  assert.equal(tabele().logistica_qr_submit_log.length, 0)
+  Object.defineProperty(erori, 'logistica_qr_submit_log', { enumerable: true, get: () => (++k > n ? 'cădere la scriere' : undefined) })
+  return erori
+}
+
+Deno.test('jurnalul nu se poate scrie → 503 și PIN-ul NU se verifică (bun sau greșit: același răspuns, nicio diferență observabilă)', async () => {
+  const raspunsuri: string[] = []
+  for (const pin of ['1357', PIN_BUN]) {
+    const s = baza(); s.eroriTabel = jurnalCadeDupa(2)
+    const j = pregateste(s)
+    const r = await post({ active_id: 101, pin, site_id: 4 })
+    const text = await r.text()
+    assert.equal(r.status, 503, pin)
+    raspunsuri.push(`${r.status} ${text}`)
+    assert.equal(j.citiri.filter((c) => c.tabel === 'logistica_qr_submit_log').length, 2)   // limita s-a citit; rezervarea a picat
+    assert.equal(j.rpc.length, 0, 'PIN-ul nu se verifică fără încercare numărată'); assert.equal(citiriBonuri(j).length, 0)
+  }
+  assert.equal(raspunsuri[0], raspunsuri[1])
+})
+
+Deno.test('PIN bun, dar eliberarea rezervării pică → lista se dă, rândul rămâne numărat (conservator)', async () => {
+  const s = baza(); s.eroriTabel = jurnalCadeDupa(3)   // 2 citiri + rezervarea trec; PATCH-ul (eliberarea) pică
+  pregateste(s)
+  const r = await post({ active_id: 101, pin: PIN_BUN, site_id: 4 }); const b = await r.json()
+  assert.equal(r.status, 200); assert.equal(b.bonuri.length, 1)
+  assert.equal(numarate(), 1)
 })
 
 Deno.test('utilaj inexistent (404) / inactiv (403): fără limită, fără PIN, fără bonuri', async () => {
@@ -206,7 +240,7 @@ Deno.test('mutant: maparea veche (cu cod și creator) → lista expune codurile 
 })
 
 Deno.test('mutant: fără verificarea PIN-ului → PIN-ul greșit primește lista (testul 401 ar pica)', async () => {
-  await cuSursaModificata(ENTRY, [['  if (soferi.length === 0) {', '  if (soferi.length < 0) {']], async (u) => {
+  await cuSursaModificata(ENTRY, [['  if (soferi.length === 0) return', '  if (soferi.length < 0) return']], async (u) => {
     const hm = await incarcaEntrypoint(u)
     pregateste(baza())
     const r = await hm(cerere({ active_id: 101, pin: '1357', site_id: 4 }))
@@ -230,13 +264,28 @@ Deno.test('mutant: limita mutată DUPĂ PIN → PIN-ul e verificat și când uti
   })
 })
 
-Deno.test('mutant: jurnalul nu numără încercarea greșită → a 11-a încercare nu e blocată (testul bugetului ar pica)', async () => {
-  await cuSursaModificata(ENTRY, [['    if (!(await jurnalPinGresit(supabase, { active_id, ip, ua }))) return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);\n', '']], async (u) => {
+Deno.test('mutant: rezervarea eșuată nu oprește verificarea → cu jurnalul nescriibil, PIN-ul greșit primește 401 nenumărat (testul 503 ar pica)', async () => {
+  await cuSursaModificata(ENTRY, [['  if (rezervare === null) return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);\n', '']], async (u) => {
     const hm = await incarcaEntrypoint(u)
-    const s = baza(); s.tabele.logistica_qr_submit_log = Array.from({ length: 9 }, (_, i) => esec({ id: i + 1, active_id: 101, ip_address: '10.7.7.7' }))
-    pregateste(s)
+    const s = baza(); s.eroriTabel = jurnalCadeDupa(2)
+    const j = pregateste(s)
     const r = await hm(cerere({ active_id: 101, pin: '1111', site_id: 4 })); await r.body?.cancel()
     assert.equal(r.status, 401)
-    assert.equal(tabele().logistica_qr_submit_log.length, 9)   // încercarea nu s-a numărat
+    assert.equal(j.rpc.length, 1)
+  })
+})
+
+Deno.test('mutant: rezervarea DUPĂ verificare → la verificarea PIN-ului încercarea nu e încă numărată (testul ordinii ar pica)', async () => {
+  await cuSursaModificata(ENTRY, [
+    ['  const rezervare = await rezervaIncercarePin(supabase, { active_id, ip, ua });\n  if (rezervare === null) return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);\n', ''],
+    ['  const { data: soferi, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });\n',
+      '  const { data: soferi, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });\n  const rezervare = await rezervaIncercarePin(supabase, { active_id, ip, ua });\n  if (rezervare === null) return json({ error: MESAJ_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);\n'],
+  ], async (u) => {
+    const hm = await incarcaEntrypoint(u)
+    pregateste(baza())
+    rezervariLaVerificare = []
+    const r = await hm(cerere({ active_id: 101, pin: '1111', site_id: 4 })); await r.body?.cancel()
+    assert.equal(r.status, 401)
+    assert.deepEqual(rezervariLaVerificare, [0])
   })
 })
