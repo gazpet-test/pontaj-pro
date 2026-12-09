@@ -109,7 +109,7 @@ Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scr
 **Plafoanele de cost (decizia owner-ului 09.12.2026):** cheia dedicată are plafon lunar de 16 $ în consolă; în cod, un apel ≤ 2 $ (`MAX_APEL_USD`; ~268 KB
 de cerere la Opus 5.5, peste = „context_prea_mare” înaintea rezervării) și o cerere ≤ min(plafonul din BD, 5 $) (`PLAFON_CERERE_USD`, verificat de worker înaintea
 fiecărei rezervări: consumat + rezervat din `w_preia` + ce a consumat / ține rezervat preluarea — rezervarea decontată se înlocuiește cu costul real, ca în
-`w_deconteaza` — + apelul următor). Implicitul de 25 $ din BD coboară la 5 $ prin migrarea etapei 4. **Limita declarată:** un singur apel poate costa peste
+`w_deconteaza` — + apelul următor). Implicitul de 25 $ din BD coboară la 5 $ prin migrarea 20270215a (mai jos). **Limita declarată:** un singur apel poate costa peste
 rezervarea lui doar dacă ipotezele estimării (tokeni ≤ octeți + 4000, tariful din `cost.mjs`) cad; atunci cererea poate trece puțin de 5 $, iar apelul
 următor e refuzat. Plafonul DUR e cel al cheii în consolă (16 $ / lună), executat de furnizor.
 
@@ -121,6 +121,13 @@ următor e refuzat. Plafonul DUR e cel al cheii în consolă (16 $ / lună), exe
 4. **Modelul și tariful**: implicit `claude-opus-5-5` la 4 / 20 $ pe 1M (tariful public, verificat 09.12.2026); Fable nu are tarif în repo — se adaugă după confirmare.
 5. **Deploy-ul workerului** pe serverul AI (proces Node, `node worker/grafic-automat/main.mjs`) și rândul din `public.automatizari` cu fișa de mai sus.
 6. Proba LIVE pe licitația 103 (SANDBOX) cu `--o-data`, după aplicare.
+
+**Migrarea 20270215a — plafoanele coborâte în BD (NEAPLICATĂ; aplicarea cere „da”-ul explicit al owner-ului).** Decizia owner-ului 09.12.2026
+(„Da, coboară-le”): `plafon_usd` implicit 5 $ și cel mult 5 $ (constrângerea + `ofertare_grafic_porneste`), rezervarea unui apel cel mult 2 $ (constrângerea +
+`ofertare_grafic_w_rezerva`) — aceleași valori ca `PLAFON_CERERE_USD` / `MAX_APEL_USD` din worker. Se aplică după 20270214a (runner, L15 v2, plafonul 5000;
+lista revizuită: `supabase/tests/20270215a_ofertare_grafic_plafon.l15.obiecte.tsv`); refuză dacă există rânduri peste plafoanele noi. Revenirea
+`supabase/revenire/20270215a_ofertare_grafic_plafon_ROLLBACK.sql` readuce exact starea 20270214a. Proba: `scripts/pglite/test_ofertare_grafic_plafon_local.mjs`.
+Neschimbat intenționat: `w_deconteaza` acceptă un cost raportat ≤ 100 $ (limita de sănătate a raportării, nu plafon).
 
 ## 7. Limite declarate
 
