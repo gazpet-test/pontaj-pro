@@ -190,21 +190,35 @@ describe('planScriere: reîncercarea scrie doar ce lipsește din intenție (#11 
       matched: [], carduriFaraQR: [],
       incerte: [a, b].map(x => ({ rand: x.raw_row, tip: 'card', vehicul: 'GAZPET3', activ: null, linie: x, vecini: [qrLegat] })),
     }
-    // încercarea 1: bifată doar a doua; intenția se îngheață înaintea scrierii
-    const i1 = intentieImport(rezultate, candidatiPlan, new Set([11]), null)
-    const fixata = [...i1.aprobate]
+    // încercarea 1: bifată doar a doua; intenția se îngheață înaintea scrierii (cu generația analizei)
+    const i1 = intentieImport(rezultate, candidatiPlan, new Set([11]), null, 1)
+    const fixata = { generatie: 1, aprobate: [...i1.aprobate] }
     assert.deepEqual(i1.intentie.map(c => c.rand), [11])
     assert.deepEqual([...planScriere(i1.intentie, analiza, [qrLegat], {}).deScris], [11])
     // a doua s-a inserat (cu prețul ei), răspunsul s-a pierdut; omul bifează și prima, apoi reîncearcă
     const bd = [qrLegat, randScris({ ...b, card: 'GAZPET3' })]
-    const i2 = intentieImport(rezultate, candidatiPlan, new Set([10, 11]), fixata)
+    const i2 = intentieImport(rezultate, candidatiPlan, new Set([10, 11]), fixata, 1)
     assert.deepEqual(i2.intentie.map(c => c.rand), [11])
     const p2 = planScriere(i2.intentie, analiza, bd, {})
     assert.equal(p2.ok, true)
     assert.equal(p2.deScris.size, 0)
     // fără înghețare (comportamentul respins) a doua ar fi fost scrisă din nou
-    const gresit = intentieImport(rezultate, candidatiPlan, new Set([10, 11]), null)
+    const gresit = intentieImport(rezultate, candidatiPlan, new Set([10, 11]), null, 1)
     assert.deepEqual([...planScriere(gresit.intentie, analiza, bd, {}).deScris], [11])
+  })
+
+  it('r5 (contraexemplul Jakarinos 4): intenția înghețată pentru fișierul A nu se aplică analizei fișierului B', () => {
+    const x = { raw_row: 11, data_alimentare: '2026-12-01', cantitate_litri: 50, pret_total: 351 }
+    const y = { raw_row: 20, data_alimentare: '2026-12-05', cantitate_litri: 30, pret_total: 210 }
+    const candB = [candidat(11, x, { card: 'GAZPET3' }), candidat(20, y, { card: 'GAZPET3' })]
+    // în B: rândul 11 e de verificat (NEbifat), rândul 20 e nou
+    const rezB = {
+      matched: [], carduriFaraQR: [{ vehicul: 'GAZPET3', alimentari: [y] }],
+      incerte: [{ rand: 11, tip: 'card', vehicul: 'GAZPET3', activ: null, linie: x, vecini: [] }],
+    }
+    const dinA = { generatie: 1, aprobate: [11] }      // înghețată de un import al fișierului A (generația 1)
+    assert.deepEqual(intentieImport(rezB, candB, new Set(), dinA, 2).intentie.map(c => c.rand), [20])
+    assert.deepEqual(intentieImport(rezB, candB, new Set(), dinA, 1).intentie.map(c => c.rand), [20, 11])  // doar în generația ei
   })
 
   it('intentieImport: ordinea inserării (plăcuțe, apoi carduri), linie fără analiză = eroare', () => {

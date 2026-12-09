@@ -159,9 +159,12 @@ export function planScriere(intentie, analiza, existenteAcum, excluse) {
 // Intenția unui „Procesează” (r4, Jakarinos r3): ce linii fără QR se scriu și în ce ORDINE (plăcuțele, apoi cardurile — ordinea
 // inserării). aprobateCurente = bifele din ecran; fixata = bifele înghețate la prima încercare care a început să scrie (sau null).
 // La reîncercare se folosește MEREU intenția înghețată, oricum s-ar fi schimbat bifele între timp.
+// r5 (Jakarinos r4): intenția înghețată e legată de GENERAȚIA analizei: fixata = { generatie, aprobate } și se folosește doar
+// pentru aceeași generație (bifele unui fișier vechi nu ajung niciodată în analiza unui fișier nou).
 // rezultate = matchResults din modal; candidati = plan.candidati. Întoarce { aprobate, placute, carduri, intentie }.
-export function intentieImport(rezultate, candidati, aprobateCurente, fixata = null) {
-  const aprobate = new Set(fixata ?? aprobateCurente ?? [])
+export function intentieImport(rezultate, candidati, aprobateCurente, fixata = null, generatie = null) {
+  const valabila = fixata && fixata.generatie === generatie ? fixata.aprobate : null
+  const aprobate = new Set(valabila ?? aprobateCurente ?? [])
   const bifate = (rezultate?.incerte || []).filter(i => aprobate.has(i.rand))
   const placute = [
     ...(rezultate?.matched || []).flatMap(m => m.alimentari_noi.map(a => ({ a, activ: m.activ }))),

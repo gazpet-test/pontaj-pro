@@ -244,6 +244,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   // ─── Drag & drop ────────────────────────────────────────────────────────
   const onFileSelect = (f) => {
     if (!f) return
+    if (importing) return   // r5: fără fișier nou cât rulează un import (intenția lui e legată de analiza curentă)
     if (!/\.(xls|xlsx)$/i.test(f.name)) {
       showToast?.('Format invalid. Acceptă doar .xls sau .xlsx', 'error')
       return
@@ -486,7 +487,11 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
     // #11 r2: liniile „de verificat” intră doar cu bifa explicită a omului. r4: la reîncercarea după o scriere parțială se
     // folosește intenția înghețată la prima încercare (intentieFixata), nu bifele curente — intentieImport (rompetrolDedup.js).
     const { aprobate, placute: placuteDeScris, carduri: carduriDeScris, intentie } =
-      intentieImport(matchResults, plan.candidati, incerteAprobate, intentieFixata.current)
+      intentieImport(matchResults, plan.candidati, incerteAprobate, intentieFixata.current, parseGen.current)
+    // r5 (L24): generația analizei pe care se bazează acest import; dacă se schimbă (fișier înlocuit) înaintea primei scrieri,
+    // importul se oprește fără să scrie și fără să înghețe nimic
+    const genImport = parseGen.current
+    const aceeasiAnaliza = () => genImport === parseGen.current
     if (!qrMatched.length && !intentie.length) {
       showToast?.('Nimic de importat', 'warning')
       return
@@ -519,8 +524,11 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       // #11 (09.12.2026, L05): înaintea oricărei scrieri, BD se recitește complet și se compară cu fotografia analizei
       // (planScriere): pe fiecare cheie se sare exact cât a ajuns deja în BD din această intenție (import parțial,
       // răspuns pierdut, reîncercare); orice altă schimbare oprește importul fără scriere și cere reanaliza fișierului.
+      const MESAJ_GEN = 'Fișierul s-a schimbat în timpul importului'
+      if (!aceeasiAnaliza()) throw new Error(MESAJ_GEN)
       const ps = planScriere(intentie, plan.analiza,
         plan.deLa && plan.panaLa ? await citesteAlimentariInterval(supabase, plan.deLa, plan.panaLa) : [], plan.excluse)
+      if (!aceeasiAnaliza()) throw new Error(MESAJ_GEN)
       if (!ps.ok) {
         ++parseGen.current
         intentieFixata.current = null; setBifeBlocate(false)
@@ -541,8 +549,10 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       }
 
       // 1) Alimentări noi pe PLĂCUȚĂ (fără QR) — insert normal
-      // r4: intenția se îngheață ÎNAINTEA primei scrieri (bifele de acum); orice reîncercare o refolosește
-      intentieFixata.current = [...aprobate]
+      // r4: intenția se îngheață ÎNAINTEA primei scrieri (bifele de acum); orice reîncercare o refolosește.
+      // r5: doar dacă analiza e tot cea de la începutul importului; intenția poartă generația ei.
+      if (!aceeasiAnaliza()) throw new Error(MESAJ_GEN)
+      intentieFixata.current = { generatie: genImport, aprobate: [...aprobate] }
       setBifeBlocate(true)
       incepute = true
       const inserts = []
@@ -666,7 +676,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   const nimicDeImportat = matchResults.matched.length === 0 && matchResults.qrMatched.length === 0
     && matchResults.carduriFaraQR.length === 0 && nrIncerteBifate === 0
   const comutaIncerta = rand => {
-    if (bifeBlocate || intentieFixata.current) return   // r4: după prima scriere bifele nu se mai schimbă
+    if (bifeBlocate || importing || intentieFixata.current?.generatie === parseGen.current) return   // r4: după prima scriere bifele nu se mai schimbă
     setIncerteAprobate(s => { const n = new Set(s); if (n.has(rand)) n.delete(rand); else n.add(rand); return n })
   }
 
@@ -744,7 +754,8 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
               <strong>📄 {file.name}</strong> · {(file.size / 1024).toFixed(1)} KB
             </div>
             <button
-              onClick={() => { ++parseGen.current; intentieFixata.current = null; setBifeBlocate(false); setParsing(false); setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set()) }}
+              disabled={importing}
+              onClick={() => { if (importing) return; ++parseGen.current; intentieFixata.current = null; setBifeBlocate(false); setParsing(false); setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set()) }}
               style={{
                 padding: '4px 10px', background: 'transparent',
                 color: G.muted, border: `1px solid ${G.border}`,
