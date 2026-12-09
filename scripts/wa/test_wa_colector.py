@@ -312,6 +312,7 @@ class Imbinare(unittest.TestCase):
     def test_conflict_si_discontinuitate(self):
         p = plan([[rand(1), rand(2)], [rand(1), rand(2, parti=["alt text"])]])
         self.assertEqual(p["numar"]["conflicte"], 1); self.assertFalse(p["curat"])
+        self.assertEqual(ids(p["lot"]), [1])                                                     # jak r3-r1 P1-2: nicio versiune a cheii in conflict nu se persista
         p = plan([[rand(5), rand(6)], [rand(1), rand(2)]])
         self.assertEqual(p["numar"]["discontinuu"], 1); self.assertFalse(p["curat"])
 
@@ -1066,6 +1067,21 @@ class Extindere(unittest.TestCase):
         # o singura aparitie restransa nepotrivita ajunge (a doua se potriveste)
         p = plan([[rand(1), restr(2), rand(3)], [rand(1), restr(2, partial="Alt text" + EL), rand(3)], [rand(1), intreg(2), rand(3)]])
         self.assertEqual((ids(p["lot"]), p["numar"]["extinse_nepotrivite"]), ([1, 3], 1))
+        # jak r3-r1 P1-1: butonul disparut, dar textul NESCHIMBAT („Raport…” recitit identic) nu e extindere
+        for acelasi in (PARTIAL, PARTIAL[:-1]):
+            p = plan([[rand(1), restr(2), rand(3)], [rand(1), intreg(2, acelasi), rand(3)]])
+            self.assertEqual((ids(p["lot"]), p["numar"]["extinse_ok"], p["numar"]["extinse_nepotrivite"]), ([1, 3], 0, 1), acelasi)
+            self.assertFalse(p["complet"])
+        # jak r3-r1 P1-2: doua continuari diferite ale aceluiasi text restrans = conflict, nicio versiune salvata, nicio extindere reusita
+        p = plan([[rand(1), restr(2), rand(3)], [rand(1), intreg(2), rand(3)], [rand(1), intreg(2, INTREG + " altceva"), rand(3)]])
+        n = p["numar"]
+        self.assertEqual((ids(p["lot"]), n["conflicte"], n["extinse_ok"], n["extinse_esuat"]), ([1, 3], 1, 0, 1)); self.assertFalse(p["curat"])
+        # jak r3-r1 P1-3: textul extins peste limita contractului (20.000) NU se salveaza trunchiat; reperul ramane
+        lung = PARTIAL[:-1] + "x" * 20010
+        p = plan([[rand(1), restr(2), rand(3)], [rand(1), intreg(2, lung), rand(3)]])
+        n = p["numar"]
+        self.assertEqual((ids(p["lot"]), n["extinse_ok"], n["extinse_esuat"], n["extinse_prea_lungi"], C.lipsa_din(n)), ([1, 3], 0, 1, 1, 1))
+        self.assertFalse(p["curat"])
         # taietura dupa un spatiu pe care DOM-ul nu il mai arata: prefixul fara albul final
         p = plan([[rand(1), restr(2, partial="Raport lung " + EL), rand(3)], [rand(1), intreg(2, "Raport lung\ncontinuare"), rand(3)]])
         self.assertEqual((ids(p["lot"]), p["numar"]["extinse_ok"]), ([1, 2, 3], 1))
@@ -1129,6 +1145,19 @@ class Extindere(unittest.TestCase):
         # randul re-randat ca schelet dupa apasare: nu e „extins”
         c = cititor_fals([inst(self.BAZA), inst([criptare(), rand(1), schelet(2), rand(3)])]); r = c.mesaje(40)
         self.assertEqual(r["extinderi"]["extinse"], 0)
+        # jak r3-r1 P1-1: butonul dispare inaintea textului — captura cu textul neschimbat NU e dovada; se mai asteapta pana creste
+        acelasi = [criptare(), rand(1), intreg(2, PARTIAL), rand(3)]
+        c = cititor_fals([inst(self.BAZA), inst(acelasi), inst(self.EXTINS)]); r = c.mesaje(40)
+        self.assertEqual((len(r["instantanee"]), r["extinderi"]["extinse"]), (3, 1))
+        # aparitia „intreaga” cu textul neschimbat + cea extinsa = doua versiuni = conflict: nimic salvat (lipsa semnalata, nu text trunchiat)
+        self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["extinse_ok"], 0)
+        c = cititor_fals([inst(self.BAZA), inst(acelasi)]); r = c.mesaje(40)                      # textul nu creste niciodata: limita, neextins
+        self.assertEqual((len(r["instantanee"]), r["extinderi"]["extinse"]), (1 + C.CititorCdp.ASTEPTARI_EXTINDERE, 0))
+        # textul a crescut, dar mesajul e TOT restrans (butonul inca acolo): nu e extindere
+        mai_mult = [criptare(), rand(1), restr(2, partial=PARTIAL[:-1] + ", punctul trei" + EL), rand(3)]
+        c = cititor_fals([inst(self.BAZA), inst(mai_mult)]); r = c.mesaje(40)
+        self.assertEqual((len(r["instantanee"]), r["extinderi"]["extinse"]), (1 + C.CititorCdp.ASTEPTARI_EXTINDERE, 0))
+        self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["extinse_esuat"], 1)
 
     def test_limita_de_mesaje_si_o_singura_incercare_pe_mesaj(self):
         c = cititor_fals([inst([criptare()] + [restr(k) for k in range(1, 16)])]); c.MAX_EXTINDERI = 3

@@ -98,8 +98,11 @@ interval gol, ordine necrescătoare) = TOATE ignorate (`separatoare_contrazise`)
 are textul incomplet în DOM (`restrans` = aparițiile): după derulare și completare, cititorul îl aduce în ecran și apasă DOAR butonul lui (`_JS_EXTINDE`: unic
 în elementul cu `data-id`, în `msg-container`, `role=button`, fără link / text / câmp editabil deasupra, etichetă cunoscută; titlul și numărul verificate în
 același apel), recitește (cel mult 5 capturi), apoi verifică adresa / dialogurile / meniurile (schimbate = `ABORT_EXTINDERE_EFECT`, nimic scris); cel mult 10
-mesaje pe citire, fiecare o dată. Textul întreg se persistă doar dacă FIECARE apariție restrânsă îl continuă (aceeași `data-pre-plain-text`, textul fără „…”
-final = prefixul, textul întreg mai lung): `extinse_ok`; altfel cheia rămâne lipsă semnalată (`extinse_esuat`, din care `extinse_nepotrivite`). Apăsările
+mesaje pe citire, fiecare o dată; o captură contează ca extindere doar dacă butonul a dispărut ȘI textul e mai lung decât cel restrâns. Textul întreg se
+persistă doar dacă FIECARE apariție restrânsă îl continuă (aceeași `data-pre-plain-text`, textul fără „…” final = prefixul, textul întreg diferit și strict
+mai lung decât cel restrâns cu „…” cu tot) și încape în limita contractului (20.000): `extinse_ok`; altfel cheia rămâne lipsă semnalată (`extinse_esuat`, din
+care `extinse_nepotrivite` / `extinse_prea_lungi` — nimic trunchiat salvat). Aceeași cheie cu două conținuturi întregi diferite (`conflicte`) nu se
+persistă deloc (nicio versiune). Apăsările
 (`incercate` / `negasite` / `refuzate` / `apasate` / `extinse`) apar în linia JSON a conversației (`apasari`). Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
 `REPER_VECHI` = alt colector a mers mai departe / `NESALVAT: …`); `complet` = nimic nepersistabil / trunchiat / compus, citire continuă, reperul anterior găsit;
 numărătorile pe categorii (`persistabile`, `nemesaj` = rând de sistem recunoscut POZITIV — dată, criptare, „mesaje necitite” —, `nerecunoscut`, `fara_ora`,
@@ -127,8 +130,10 @@ ieșirea verificată de om.
 ```
 python -I -X utf8 scripts/wa/wa_lista_propunere.py --iesire <dosar>\propunere.csv [--port <CDP>]     # implicit WA_CDP_ASISTENT; WA_LACAT_TAB_DIR obligatoriu
 ```
-- Numele afișate = bara laterală (filtrul „Toate” activ, căutarea goală, numărul de rânduri citite = `aria-rowcount` al grilei; altfel refuz, cod 3, nimic
-  scris). Tipul și numărul = stocarea locală a WhatsApp Web (aceleași date ca „Detalii contact”): `@g.us` = grup, `@lid` / `@c.us` = individuală,
+- Numele afișate = bara laterală (filtrul „Toate” activ, căutarea goală, numărul de rânduri citite = `aria-rowcount` al grilei, toate reverificate după
+  derulare; poziția inițială refăcută și verificată; altfel refuz, cod 3, nimic scris). Bara se citește de DOUĂ ori, înainte și după stocare (aceleași nume,
+  altfel `BARA_SCHIMBATA`); stocarea = o singură tranzacție `readonly` pe cele trei magazine. Tipul și numărul = stocarea locală a WhatsApp Web (aceleași
+  date ca „Detalii contact”): `@g.us` = grup, `@lid` / `@c.us` = individuală,
   `@newsletter` = canal; contul propriu (`last-wid-md`) și „(Tu)” excluse. Un nume se leagă doar dacă e unic în bară și se potrivește cu exact o conversație
   (altfel „neclar”, numărat pe motive, nepropus). Numărul = `phoneNumber` al contactului, validat cu regula `wa_contacte`; altfel „număr nedeterminat”.
   Colectorul îl reverifică oricum în „Detalii contact” la fiecare citire.

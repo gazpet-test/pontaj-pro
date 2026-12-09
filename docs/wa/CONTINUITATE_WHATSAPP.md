@@ -161,6 +161,9 @@ cu număr, 11 grupuri, 1 cont propriu, 1 neclar.
 - 09.12.2026 (runda 3) — „Afişează mai mult” apăsat de colector (doar butonul mesajului, identitatea verificată în același apel, recitire cu limită, efectele
   verificate; textul întreg doar dacă continuă textul restrâns), lipsa mesajelor restrânse numărată pe chei (`extinse_ok` / `extinse_esuat` /
   `extinse_nepotrivite`); unealta de propunere a listei de urmărire (`wa_lista_propunere.py`, doar citire, CSV de previzualizare). Fără schimbări de BD.
+  Review Jakarinos r1 (3 P1 + 2 P2): textul recitit neschimbat nu e extindere (nici în cititor, nici în planifica); cheile în conflict nu se persistă
+  deloc; textul extins peste 20.000 nu se salvează trunchiat (`extinse_prea_lungi`); W2: stocarea într-o singură tranzacție, bara reverificată după
+  derulare și recitită după stocare, poziția refăcută verificată.
 - 08.12.2026 (runda 2) — ziua mesajelor fără dată din separatoarele de zi reale (cu ziua citirii verificată și anularea la contrazicere), orele sigure ale
   rândurilor restrânse / cu direcție incertă ca margini, pasul de completare pentru scheletele rămase (aducere în ecran, cu limită), alinierea calculată a
   bulei în semnalul de așezare (independentă de lățimea ferestrei). Fără schimbări de BD.

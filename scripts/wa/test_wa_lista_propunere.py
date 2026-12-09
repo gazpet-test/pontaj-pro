@@ -125,16 +125,27 @@ class Csv(unittest.TestCase):
 
 class PaginaBara:
     """Bara laterala falsa, virtualizata: randuri (pozitie, titlu) din 76 in 76 px, vizibile doar cele din fereastra [pozitie, pozitie + inaltime)."""
-    def __init__(self, titluri, inaltime=300, stare=None, schimba_la=None, pozitie=152, intarziere_jos=0, total=None):
+    def __init__(self, titluri, inaltime=300, stare=None, schimba_la=None, pozitie=152, intarziere_jos=0, total=None, stare_dupa=None, refacere=None,
+                 stocare=None, titluri_dupa_stocare=None):
         """intarziere_jos = de cate ori, dupa ce panoul ajunge jos, ultimele randuri NU sunt inca randate (forma vazuta pe DOM-ul real: la derularea rapida
-        ultimele 4 randuri lipseau); total = numitorul (aria-rowcount), implicit numarul randurilor."""
+        ultimele 4 randuri lipseau); total = numitorul (aria-rowcount), implicit numarul randurilor; stare_dupa = starea la a doua citire (reverificarea);
+        refacere = raspunsul derularii inapoi la pozitia initiala (implicit corect); titluri_dupa_stocare = lista vazuta DUPA citirea stocarii."""
         self.randuri = [(i * 76, t) for i, t in enumerate(titluri)]; self.h = inaltime; self.poz = pozitie; self.max = max(0, len(titluri) * 76 - inaltime)
         self.stare = stare; self.schimba_la = schimba_la; self.citiri = 0; self.derulari = []; self.asteptari = 0; self.intarziere = intarziere_jos
-        self.total = len(titluri) if total is None else total
+        self.total = len(titluri) if total is None else total; self.stare_dupa = stare_dupa; self.stari = 0; self.refacere = refacere; self.poz0 = pozitie
+        self.stocare = stocare; self.titluri_dupa = titluri_dupa_stocare; self.stocari = 0
     def evaluate(self, js, arg=None):
-        if js == L._JS_BARA_STARE: return self.stare if self.stare is not None else {"pozitie": self.poz, "toate": True, "cautare_goala": True, "total": self.total}
+        if js == L._JS_BARA_STARE:
+            self.stari += 1
+            if self.stare_dupa is not None and self.stari % 2 == 0: return self.stare_dupa
+            return self.stare if self.stare is not None else {"pozitie": self.poz, "toate": True, "cautare_goala": True, "total": self.total}
+        if js == L._JS_STOCARE:
+            self.stocari += 1
+            if self.titluri_dupa is not None: self.randuri = [(i * 76, t) for i, t in enumerate(self.titluri_dupa)]
+            return self.stocare
         if js == L._JS_BARA_DERULEAZA:
             self.derulari.append(arg); a = self.poz
+            if arg == self.poz0 and arg != 0 and self.refacere is not None: return self.refacere
             self.poz = min(self.max, self.poz + int(self.h * 0.5)) if arg is None else arg
             return {"inainte": a, "dupa": self.poz}
         if js == L._JS_BARA_CITESTE:
@@ -176,6 +187,29 @@ class Bara(unittest.TestCase):
             with self.assertRaises(L.Ilizibil) as cm: L.citeste_bara(pg, asteapta=0)
             self.assertIn("BARA_FARA_NUMITOR", str(cm.exception)); self.assertEqual(pg.derulari, [])
 
+    def test_starea_reverificata_si_pozitia_refacuta_verificata(self):
+        # jak r3-r1 P2-4: in timpul derularii cineva schimba filtrul / cautarea, sau apare o conversatie noua (numitorul 28 -> 29)
+        for dupa in ({"pozitie": 0, "toate": True, "cautare_goala": True, "total": 29}, {"pozitie": 0, "toate": False, "cautare_goala": True, "total": 28},
+                     {"pozitie": 0, "toate": True, "cautare_goala": False, "total": 28}, None):
+            pg = PaginaBara(self.TITLURI, stare_dupa=dupa if dupa is not None else "invalid")
+            with self.assertRaises(L.Ilizibil, msg=dupa) as cm: L.citeste_bara(pg, asteapta=0)
+            self.assertIn("BARA_INSTABILA", str(cm.exception)); self.assertEqual(pg.derulari[-1], 152)
+        # jak r3-r1 P2-5: pozitia initiala nerefacuta (derularea inapoi intoarce null / alta pozitie) = refuz, nu succes tacut
+        for refacere in ({"inainte": 1828, "dupa": 1828}, {"inainte": 1828}, "x"):
+            with self.assertRaises(L.Ilizibil, msg=refacere) as cm: L.citeste_bara(PaginaBara(self.TITLURI, refacere=refacere), asteapta=0)
+            self.assertIn("BARA_POZITIE_NEREFACUTA", str(cm.exception))
+        self.assertEqual(self.citeste_ok(PaginaBara(self.TITLURI, refacere={"inainte": 1828, "dupa": 152.5})), self.TITLURI)   # scrollTop fractionar: 1 px
+
+    def test_bara_reverificata_dupa_stocare(self):
+        s = {"chat": [], "contact": [], "gm": [], "propriu": PROPRIU}
+        pg = PaginaBara(self.TITLURI, stocare=s, titluri_dupa_stocare=list(reversed(self.TITLURI)))       # ordinea schimbata (mesaj nou): aceleasi nume
+        try: t, st = L.citeste_tot(pg, asteapta=0)
+        except L.Ilizibil as e: self.fail(f"refuz neasteptat: {e}")
+        self.assertEqual((t, st, pg.stocari), (self.TITLURI, s, 1))
+        alt = self.TITLURI[:-1] + ["Contact Nou"]                                                        # un nume schimbat intre citiri
+        with self.assertRaises(L.Ilizibil) as cm: L.citeste_tot(PaginaBara(self.TITLURI, stocare=s, titluri_dupa_stocare=alt), asteapta=0)
+        self.assertIn("BARA_SCHIMBATA", str(cm.exception))
+
     def test_refuz_lista_partiala_sau_instabila(self):
         for stare, motiv in (({"pozitie": 0, "toate": False, "cautare_goala": True, "total": 28}, "FILTRU_ACTIV"),
                              ({"pozitie": 0, "toate": True, "cautare_goala": False, "total": 28}, "CAUTARE_ACTIVA"), (None, "BARA_LIPSA")):
@@ -215,6 +249,9 @@ class Configurare(unittest.TestCase):
             self.assertNotIn(".click(", t); self.assertNotIn("dispatchEvent", t)
         self.assertIn("'readonly'", L._JS_STOCARE); self.assertNotIn("readwrite", L._JS_STOCARE)
         self.assertIn("onupgradeneeded", L._JS_STOCARE)                                                 # o baza lipsa nu se creeaza
+        # jak r3-r1 P2-4: cele trei magazine intr-O SINGURA tranzactie readonly (fotografie coerenta)
+        self.assertEqual(L._JS_STOCARE.count("db.transaction("), 1)
+        self.assertIn("db.transaction(['chat', 'contact', 'group-metadata'], 'readonly')", L._JS_STOCARE)
 
 
 if __name__ == "__main__":

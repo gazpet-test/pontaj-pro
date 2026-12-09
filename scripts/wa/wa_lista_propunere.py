@@ -198,12 +198,15 @@ _JS_STOCARE = r"""async () => {
     if (!dbs.some((d) => d && d.name === 'model-storage')) return { eroare: 'FARA_MODEL_STORAGE' }
     const db = await new Promise((res, rej) => { const r = indexedDB.open('model-storage'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onupgradeneeded = () => { r.transaction.abort(); rej(new Error('UPGRADE')) } })
     try {
-      const toate = (s) => new Promise((res, rej) => { const q = db.transaction(s, 'readonly').objectStore(s).getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error) })
+      // O SINGURA tranzactie readonly pe cele trei magazine: o fotografie coerenta (o actualizare WhatsApp nu poate intra intre citiri; jak r3-r1 P2-4)
+      const tx = db.transaction(['chat', 'contact', 'group-metadata'], 'readonly')
+      const toate = (s) => new Promise((res, rej) => { const q = tx.objectStore(s).getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error) })
       const sid = (v) => (v && typeof v.id === 'string') ? v.id : (v && v.id && typeof v.id._serialized === 'string' ? v.id._serialized : null)
-      const chat = (await toate('chat')).map((c) => ({ id: sid(c), name: typeof c.name === 'string' ? c.name : null }))
+      const [chatR, contactR, gmR] = await Promise.all([toate('chat'), toate('contact'), toate('group-metadata')])
+      const chat = chatR.map((c) => ({ id: sid(c), name: typeof c.name === 'string' ? c.name : null }))
       const ids = new Set(); for (const c of chat) { if (c.id) { ids.add(c.id); if (c.id.endsWith('@c.us')) ids.add(c.id.split('@')[0] + '@s.whatsapp.net') } }
-      const contact = (await toate('contact')).filter((c) => ids.has(sid(c))).map((c) => ({ id: sid(c), name: typeof c.name === 'string' ? c.name : null, phoneNumber: typeof c.phoneNumber === 'string' ? c.phoneNumber : null }))
-      const gm = (await toate('group-metadata')).filter((g) => ids.has(sid(g))).map((g) => ({ id: sid(g), subject: typeof g.subject === 'string' ? g.subject : null }))
+      const contact = contactR.filter((c) => ids.has(sid(c))).map((c) => ({ id: sid(c), name: typeof c.name === 'string' ? c.name : null, phoneNumber: typeof c.phoneNumber === 'string' ? c.phoneNumber : null }))
+      const gm = gmR.filter((g) => ids.has(sid(g))).map((g) => ({ id: sid(g), subject: typeof g.subject === 'string' ? g.subject : null }))
       return { chat, contact, gm, propriu: localStorage.getItem('last-wid-md') }
     } finally { db.close() }
   } catch (e) { return { eroare: 'STOCARE ' + ((e && e.message) || 'eroare').slice(0, 40) } }
@@ -249,10 +252,30 @@ def citeste_bara(page, asteapta=700):
                 break
         else:
             raise Ilizibil("BARA_LIMITA (capatul listei neatins)")
+        # jak r3-r1 P2-4: starea listei REVERIFICATA dupa citire (filtrul, cautarea, numitorul pot fi schimbate de un om / de un mesaj nou in timpul derularii)
+        st2 = page.evaluate(_JS_BARA_STARE)
+        if not (isinstance(st2, dict) and st2.get("toate") is True and st2.get("cautare_goala") is True and st2.get("total") == total):
+            raise Ilizibil("BARA_INSTABILA (filtrul / cautarea / numitorul s-au schimbat in timpul citirii)")
     finally:
-        page.evaluate(_JS_BARA_DERULEAZA, st["pozitie"])
+        # jak r3-r1 P2-5: refacerea pozitiei VERIFICATA (pozitia efectiva = cea initiala); esecul se raporteaza (daca nu e deja alta eroare in curs)
+        r = page.evaluate(_JS_BARA_DERULEAZA, st["pozitie"])
+        # scrollTop poate fi fractionar (ecran cu scalare): toleranta de 1 px
+        refacut = (isinstance(r, dict) and isinstance(r.get("dupa"), (int, float)) and not isinstance(r.get("dupa"), bool)
+                   and abs(r["dupa"] - st["pozitie"]) <= 1)
+    if not refacut: raise Ilizibil("BARA_POZITIE_NEREFACUTA (bara laterala nu a revenit la pozitia initiala)")
     if len(vazute) != total: raise Ilizibil(f"BARA_INCOMPLETA (citite {len(vazute)} din {total})")
     return [vazute[p] for p in sorted(vazute)]
+
+
+def citeste_tot(page, asteapta=700):
+    """Bara, apoi stocarea (o singura tranzactie), apoi bara INCA o data: numele afisate trebuie sa fie aceleasi (ca multime cu repetitii; ordinea se poate
+    schimba la un mesaj nou) inainte si dupa citirea stocarii, altfel BARA_SCHIMBATA (legarea s-ar face pe stari diferite; jak r3-r1 P2-4). (titluri, stocare)."""
+    t1 = citeste_bara(page, asteapta)
+    stocare = page.evaluate(_JS_STOCARE)
+    t2 = citeste_bara(page, asteapta)
+    if sorted(t1, key=lambda x: (x is None, x or "")) != sorted(t2, key=lambda x: (x is None, x or "")):
+        raise Ilizibil("BARA_SCHIMBATA (lista s-a schimbat intre citirea barei si a stocarii)")
+    return t1, stocare
 
 
 def main(argv=None):
@@ -276,8 +299,7 @@ def main(argv=None):
             if len(pages) != 1: print(json.dumps({"ok": False, "cod": f"ABORT_TABURI_WHATSAPP ({len(pages)})"})); return 2
             page = pages[0]
             try:
-                titluri = citeste_bara(page)
-                stocare = page.evaluate(_JS_STOCARE)
+                titluri, stocare = citeste_tot(page)
                 prop, rez = propune(titluri, stocare)
             except Ilizibil as e:
                 print(json.dumps({"ok": False, "cod": "ILIZIBIL", "mesaj": str(e)}, ensure_ascii=False)); return 3

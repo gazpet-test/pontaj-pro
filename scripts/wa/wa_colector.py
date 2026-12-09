@@ -50,7 +50,8 @@ NEPERSISTABILE = ("nerecunoscut", "fara_ora", "cheie_invalida", "straina", "dire
 CATEGORII = ("persistabile", "ora_de_dedus", "nemesaj", "neincarcat", "restrans") + NEPERSISTABILE
 # numaratorile pe CHEI (dupa imbinare), nu pe randuri
 PE_CHEI = ("trunchiate", "compuse", "conflicte", "discontinuu", "nerezolvate", "margine", "ore_deduse", "ore_nededuse", "antet_nepotrivit",
-           "schelete_rezolvate", "ore_din_separator", "separatoare_contrazise", "extinse_ok", "extinse_esuat", "extinse_nepotrivite")
+           "schelete_rezolvate", "ore_din_separator", "separatoare_contrazise", "extinse_ok", "extinse_esuat", "extinse_nepotrivite",
+           "extinse_prea_lungi")
 ELIPSA = chr(0x2026)       # „…” cu care WhatsApp termina textul restrans (DOM-ul real 09.12.2026)
 # marcajele de directie invizibile pe care WhatsApp le pune in jurul numerelor / numelor din antet (LRM / RLM / LRE..PDF / LRI..PDI)
 _MARCAJE = "".join(map(chr, (0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069)))
@@ -381,6 +382,7 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
     zile_k, limite_k, contrazise = {}, {}, 0          # cheie -> [(jos, sus)] pe instantanee; cheie -> {(min, max)}; instantanee / chei contrazise
     date_k = {}                                        # cheie -> zilele sigure (din pre) vazute in ORICE instantaneu
     restranse = {}                                     # cheie -> [(text partial, pre)] ale aparitiilor restranse
+    conflictuale = set()                               # cheile cu doua continuturi intregi diferite
     for s in instantanee:
         randuri = s["randuri"]
         if not instantaneu_confirmat(s, tc, numar):
@@ -409,7 +411,7 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
             if cat == "restrans": restranse.setdefault(k, []).append((semne["text_brut"], semne["pre"]))
             if m is None: continue
             if k in mesaje:
-                if semne_k[k]["amprenta"] != semne["amprenta"]: nr["conflicte"] += 1; continue
+                if semne_k[k]["amprenta"] != semne["amprenta"]: nr["conflicte"] += 1; conflictuale.add(k); continue
                 # semnalele se CUMULEAZA pe cheie din toate instantaneele (o aparitie compusa / trunchiata nu se pierde)
                 semne_k[k]["trunchiat"] = semne_k[k]["trunchiat"] or semne["trunchiat"]; semne_k[k]["compus"] = semne_k[k]["compus"] or semne["compus"]
             else:
@@ -418,21 +420,27 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
         if not continuu and chei_s: nr["discontinuu"] += 1
         contrazise += contrazis
     assert sum(nr[c] for c in CATEGORII) == citite, "un rand citit nu a fost numarat"
+    # aceeasi cheie cu continut intreg diferit intre instantanee (conflicte): NICIO versiune nu se persista (jak r3-r1 P1-2: prima versiune ramanea in lot)
+    for k in conflictuale: mesaje.pop(k, None)
     # mesajele restranse („Afiseaza mai mult”): cheia e rezolvata DOAR de o aparitie intreaga (alt instantaneu, dupa extindere) care se potriveste cu FIECARE
-    # aparitie restransa: aceeasi data-pre-plain-text, textul partial fara „…” final e prefixul textului intreg, iar textul intreg e mai lung (a crescut);
-    # altfel cheia NU se persista (extinse_esuat; nepotrivirea = extinse_nepotrivite). Ordinea instantaneelor nu conteaza.
-    nepotrivite = set()
+    # aparitie restransa: aceeasi data-pre-plain-text, textul partial fara „…” final e prefixul textului intreg, iar textul intreg e DIFERIT de cel restrans si
+    # strict mai lung decat el CU „…” cu tot (jak r3-r1 P1-1: „Raport…” recitit neschimbat nu e extindere); altfel cheia NU se persista (extinse_esuat;
+    # nepotrivirea = extinse_nepotrivite). Un text extins peste limita contractului (LIMITA_TEXT) NU se salveaza trunchiat: extinse_prea_lungi (jak r3-r1 P1-3).
+    # Ordinea instantaneelor nu conteaza.
+    nepotrivite, prea_lungi = set(), set()
     for k, apar in restranse.items():
         if k not in mesaje: continue
         intreg, pre_k = semne_k[k]["text_brut"] or "", semne_k[k]["pre"]
         for partial, pre in apar:
             p0 = partial[:-len(ELIPSA)] if partial.endswith(ELIPSA) else partial
-            if pre != pre_k or not (intreg.startswith(p0) or intreg.startswith(p0.rstrip())) or len(intreg) <= len(p0.rstrip()):
+            if pre != pre_k or not (intreg.startswith(p0) or intreg.startswith(p0.rstrip())) or intreg == partial or len(intreg) <= len(partial):
                 nepotrivite.add(k); break
-    for k in nepotrivite: del mesaje[k]
+        if k not in nepotrivite and semne_k[k]["trunchiat"]: prea_lungi.add(k)
+    for k in nepotrivite | prea_lungi: del mesaje[k]
     nr["extinse_ok"] = sum(1 for k in restranse if k in mesaje)
     nr["extinse_esuat"] = len(restranse) - nr["extinse_ok"]
     nr["extinse_nepotrivite"] = len(nepotrivite)
+    nr["extinse_prea_lungi"] = len(prea_lungi)
     # scheletele: cele dinaintea primei chei incarcate = marginea ferestrei; cele de dupa = nerezolvate (lipsa in mijloc / la capat)
     prima, nerezolvate = chei_nerezolvate(ordine, incarcate)
     nr["margine"] = prima
@@ -476,7 +484,7 @@ def lipsa_din(nr):
 def nota_numar(n):
     """Rezumatul numaratorilor pentru nota din BD (fara texte)."""
     parti = [f"{k} {n[k]}" for k in ("nemesaj", "neincarcat", "nerecunoscut", "fara_ora", "cheie_invalida", "straina", "directie_incerta", "restrans", "eroare_dom",
-                                     "extinse_ok", "extinse_esuat", "extinse_nepotrivite", "nerezolvate", "schelete_rezolvate", "ore_deduse", "ore_din_separator", "ore_nededuse", "separatoare_contrazise",
+                                     "extinse_ok", "extinse_esuat", "extinse_nepotrivite", "extinse_prea_lungi", "nerezolvate", "schelete_rezolvate", "ore_deduse", "ore_din_separator", "ore_nededuse", "separatoare_contrazise",
                                      "trunchiate", "compuse", "conflicte", "discontinuu") if n.get(k)]
     return ("; " + ", ".join(parti)) if parti else ""
 
@@ -752,17 +760,28 @@ def chei_incarcate(instantanee):
     return {cheie_rand(r) for s in instantanee for r in s["randuri"] if isinstance(r, dict) and r.get("incarcat") is True and cheie_rand(r)}
 
 
-def chei_extinse(instantanee):
-    """Cheile vazute INCARCATE si NErestranse (mesaj, nu rand de sistem) in cel putin un instantaneu."""
-    return {cheie_rand(r) for s in instantanee for r in s["randuri"]
-            if isinstance(r, dict) and r.get("incarcat") is True and r.get("restrans") is not True and r.get("sistem") is not True and cheie_rand(r)}
+def _text_rand(r):
+    p = r.get("parti") if isinstance(r, dict) else None
+    return "\n".join(x for x in p if isinstance(x, str)) if isinstance(p, list) else ""
+
+
+def lungime_restransa(instantanee, k):
+    """Lungimea maxima a textului aparitiilor RESTRANSE ale cheii k (cu „…” cu tot); 0 daca nu exista."""
+    return max((len(_text_rand(r)) for s in instantanee for r in s["randuri"]
+                if isinstance(r, dict) and cheie_rand(r) == k and r.get("incarcat") is True and r.get("restrans") is True), default=0)
+
+
+def extins_in(s, k, prag):
+    """In instantaneul s, cheia k apare incarcata, NErestransa si cu textul strict mai lung decat prag (textul restrans de dinainte)."""
+    return any(isinstance(r, dict) and cheie_rand(r) == k and r.get("incarcat") is True and r.get("restrans") is not True and r.get("sistem") is not True
+               and len(_text_rand(r)) > prag for r in s["randuri"])
 
 
 def restranse_neextinse(instantanee):
-    """Cheile cu o aparitie incarcata RESTRANSA si nicio aparitie extinsa, in ordinea imbinata (tinta pasului de extindere al cititorului; rezultatul final
-    — prefixul, ora, cresterea textului — il decide planifica)."""
+    """Cheile cu o aparitie incarcata RESTRANSA si nicio aparitie extinsa (nerestransa SI cu textul mai lung decat cel restrans: extins_in), in ordinea
+    imbinata (tinta pasului de extindere al cititorului; rezultatul final — prefixul, ora, cresterea textului — il decide planifica)."""
     restr = {cheie_rand(r) for s in instantanee for r in s["randuri"] if isinstance(r, dict) and r.get("incarcat") is True and r.get("restrans") is True and cheie_rand(r)}
-    ext = chei_extinse(instantanee)
+    ext = {k for k in restr if any(extins_in(s, k, lungime_restransa(instantanee, k)) for s in instantanee)}
     return [k for k in ordine_imbinata(instantanee) if k in restr and k not in ext]
 
 
@@ -922,10 +941,12 @@ class CititorCdp:
                 if not (isinstance(r, dict) and r.get("apasat") is not True and r.get("motiv") == "FARA_BUTON"): break
             if not (isinstance(r, dict) and r.get("apasat") is True and isinstance(r.get("efecte"), dict)): self.extinderi["refuzate"] += 1; continue
             self.extinderi["apasate"] += 1
+            prag = lungime_restransa(inst, k)          # textul restrans vazut inainte de apasare (cu „…” cu tot)
             for _a in range(self.ASTEPTARI_EXTINDERE):
                 self.page.wait_for_timeout(600)
                 s = self._instantaneu(); inst.append(s)
-                if k in chei_extinse([s]): self.extinderi["extinse"] += 1; break
+                # dovada extinderii = butonul disparut SI textul mai lung (jak r3-r1 P1-1: butonul poate disparea inaintea textului) — altfel se mai asteapta
+                if extins_in(s, k, prag): self.extinderi["extinse"] += 1; break
             if self.page.evaluate(_JS_EFECTE) != r["efecte"]: raise RuntimeError("ABORT_EXTINDERE_EFECT")
 
     def _completeaza(self, inst):
