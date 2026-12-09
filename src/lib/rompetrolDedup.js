@@ -185,11 +185,15 @@ export function intentieImport(rezultate, candidati, aprobateCurente, fixata = n
 
 // Toate rândurile întoarse de o interogare ordonată după id (keyset până la pagina goală, fără plafonul de 1000 al
 // serverului). construieste() → interogare nouă fără ordine / limită. Eroare = excepție (L18 / L23).
+// r6 (aceeași clasă ca Jakarinos r2 la Magazie): o pagină fără listă (data lipsă / nu e tablou) și fără eroare NU încheie
+// citirea — e eroare; doar pagina goală [] o încheie.
 export function citesteToate(construieste, pas = 1000) {
-  return paginareKeyset((ultim, n) => {
+  return paginareKeyset(async (ultim, n) => {
     let q = construieste().order('id', { ascending: true }).limit(n)
     if (ultim != null) q = q.gt('id', ultim)
-    return q
+    const r = await q
+    if (!r?.error && !Array.isArray(r?.data)) return { data: null, error: new Error('Citire incompletă: o pagină a venit fără listă. Nimic nu a fost scris.') }
+    return r
   }, pas)
 }
 

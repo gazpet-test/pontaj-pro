@@ -320,6 +320,16 @@ describe('citirile BD pentru comparare (#11, L23 / L18)', () => {
     assert.equal(tot.length, 750)
   })
 
+  it('r6: o pagină fără listă și fără eroare (prima sau ulterioară) oprește citirea, nu e „sfârșit de listă”', async () => {
+    const randuri = Array.from({ length: 1500 }, (_, i) => ({ id: i + 1, data_alimentare: '2026-12-01' }))
+    for (const stricata of [1, 2]) {
+      const baza = fakeDb(randuri, { cap: 1000 })
+      let nr = 0
+      const db = { from: t => { const q = baza.from(t); const then = q.then; q.then = (res, rej) => (++nr === stricata ? Promise.resolve({ data: null, error: null }).then(res, rej) : then(res, rej)); return q } }
+      await assert.rejects(citesteAlimentariInterval(db, '2026-11-29', '2026-12-04'), /incompletă/)
+    }
+  })
+
   it('eroarea de citire oprește (nu devine „nimic în BD” = totul nou)', async () => {
     await assert.rejects(citesteAlimentariInterval(fakeDb([], { eroare: { message: 'timeout' } }), '2026-12-01', '2026-12-02'))
     await assert.rejects(citesteToate(() => fakeDb([], { eroare: { message: 'timeout' } }).from('x').select('id')))
