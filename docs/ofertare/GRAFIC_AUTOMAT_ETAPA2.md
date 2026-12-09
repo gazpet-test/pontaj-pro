@@ -108,7 +108,10 @@ Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scr
 
 **Plafoanele de cost (decizia owner-ului 09.12.2026):** cheia dedicată are plafon lunar de 16 $ în consolă; în cod, un apel ≤ 2 $ (`MAX_APEL_USD`; ~268 KB
 de cerere la Opus 5.5, peste = „context_prea_mare” înaintea rezervării) și o cerere ≤ min(plafonul din BD, 5 $) (`PLAFON_CERERE_USD`, verificat de worker înaintea
-fiecărei rezervări: consumat + rezervat din `w_preia` + rezervările preluării + apelul următor). Implicitul de 25 $ din BD coboară la 5 $ prin migrarea etapei 4.
+fiecărei rezervări: consumat + rezervat din `w_preia` + ce a consumat / ține rezervat preluarea — rezervarea decontată se înlocuiește cu costul real, ca în
+`w_deconteaza` — + apelul următor). Implicitul de 25 $ din BD coboară la 5 $ prin migrarea etapei 4. **Limita declarată:** un singur apel poate costa peste
+rezervarea lui doar dacă ipotezele estimării (tokeni ≤ octeți + 4000, tariful din `cost.mjs`) cad; atunci cererea poate trece puțin de 5 $, iar apelul
+următor e refuzat. Plafonul DUR e cel al cheii în consolă (16 $ / lună), executat de furnizor.
 
 1. **Aplicarea migrării** 20270214a (prin runner, L15 v2, plafonul standard 5000 ms; manifestul `.l15.tsv` îl generează coordonatorul pe clonă), după review.
 1b. **Vizibilitatea versiunilor `ai`**: politica restrictivă pe `grafic_versiuni` (doar cine are acces Ofertare le citește; restul rândurilor ca azi) —

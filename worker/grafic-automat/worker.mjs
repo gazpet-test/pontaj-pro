@@ -163,23 +163,34 @@ export function rezultatMotor({ iesire, intrari, p, model, gen }) {
 }
 
 // Plafonul cererii ținut de worker (decizia owner-ului 09.12.2026, varianta A — fără migrare): înaintea fiecărei rezervări, costul cererii din w_preia
-// (consumat + rezervat, cumulat peste pauze) + rezervările făcute în această preluare + apelul următor ≤ min(plafon_usd din BD, PLAFON_CERERE_USD).
-// Rezervările se adună la valoarea maximă (decontarea poate fi mai mică) — partea sigură. Valori lipsă / nenumerice din w_preia = refuz (L18), nu 0.
+// (consumat + rezervat, cumulat peste pauze) + ce a consumat / ține rezervat ACEASTĂ preluare + apelul următor ≤ min(plafon_usd din BD, PLAFON_CERERE_USD).
+// Ca în BD (w_deconteaza): o rezervare decontată se înlocuiește cu costul REAL (poate fi mai mic sau, dacă estimarea a greșit, mai mare); „necunoscut” = toată
+// rezervarea socotită cost (L22); o rezervare sau o decontare al cărei răspuns e necunoscut rămâne socotită la maxim (partea sigură).
+// Limita declarată: un singur apel nu poate costa peste rezervarea lui decât dacă ipotezele estimării (tokeni ≤ octeți + 4000, tariful din cost.mjs) cad;
+// plafonul DUR rămâne cel al cheii în consola Anthropic (16 $ / lună). Valori lipsă / nenumerice din w_preia = refuz (L18), nu 0.
 export function limitaCerere(cerere, plafonProgram = PLAFON_CERERE_USD) {
   const num = x => (x === null || x === undefined || x === '' ? NaN : Number(x))
   const cost = num(cerere?.cost_usd), rezervat = num(cerere?.rezervat_usd), plafonBd = num(cerere?.plafon_usd)
   const valid = [cost, rezervat, plafonBd].every(x => Number.isFinite(x) && x >= 0) && plafonBd > 0
   const plafon = valid ? Math.min(plafonBd, plafonProgram) : 0
-  let rezervatAici = 0
+  const deschise = new Map()   // cheie → suma rezervată, cât nu e decontată sigur
+  let consumat = 0
+  const tinut = () => [...deschise.values()].reduce((s, x) => s + x, 0)
   return {
     plafon,
     verifica(suma) {
       if (!valid) throw new EroareGenerator('plafon_cerere', 'costul cererii nu e cunoscut din preluare (cost / rezervat / plafon lipsă); niciun apel plătit')
-      const total = cost + rezervat + rezervatAici + suma
+      const total = cost + rezervat + consumat + tinut() + suma
       if (total > plafon + 1e-9) throw new EroareGenerator('plafon_cerere',
-        `plafonul de cost al cererii (${plafon} $) ar fi depășit: consumat ${cost.toFixed(4)} $, rezervat ${(rezervat + rezervatAici).toFixed(4)} $, apelul următor până la ${suma.toFixed(4)} $`)
+        `plafonul de cost al cererii (${plafon} $) ar fi depășit: consumat ${(cost + consumat).toFixed(4)} $, rezervat ${(rezervat + tinut()).toFixed(4)} $, apelul următor până la ${suma.toFixed(4)} $`)
     },
-    adauga(suma) { rezervatAici += suma },
+    rezervat(cheie, suma) { deschise.set(cheie, (deschise.get(cheie) ?? 0) + suma) },
+    decontat(cheie, rezultat, costReal) {
+      if (!deschise.has(cheie)) return                        // rezervare refuzată (decontare 0 a unei reluări) sau necunoscută aici: nimic de mutat
+      const suma = deschise.get(cheie); deschise.delete(cheie)
+      const c = Number(costReal)
+      consumat += rezultat === 'decontat' && costReal !== null && costReal !== undefined && Number.isFinite(c) && c >= 0 ? c : suma
+    },
   }
 }
 
@@ -228,13 +239,18 @@ export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f,
     }
     const limita = limitaCerere(cerere)
     const plata = {
-      // plafonul programului ÎNAINTEA rezervării din BD; o rezervare acceptată (sau al cărei răspuns e necunoscut) se adună la valoarea maximă
+      // plafonul programului ÎNAINTEA rezervării din BD (limitaCerere)
       rezerva: async (cheie, suma, m) => {
         limita.verifica(suma)
-        try { const rz = await r(() => coada.rezerva(id, preluare, cheie, suma, m)); if (rz?.ok) limita.adauga(suma); return rz }
-        catch (e) { limita.adauga(suma); throw e }
+        try { const rz = await r(() => coada.rezerva(id, preluare, cheie, suma, m)); if (rz?.ok) limita.rezervat(cheie, suma); return rz }
+        catch (e) { limita.rezervat(cheie, suma); throw e }   // răspuns necunoscut: rezervarea poate exista în BD → socotită
       },
-      deconteaza: (cheie, rez, cost, tin, tout) => r(() => coada.deconteaza(id, cheie, rez, cost ?? null, tin ?? null, tout ?? null)),
+      // după decontarea confirmată, rezervarea e înlocuită cu costul real (sau cu ea însăși la „necunoscut”); decontarea eșuată o lasă socotită la maxim
+      deconteaza: async (cheie, rez, cost, tin, tout) => {
+        const x = await r(() => coada.deconteaza(id, cheie, rez, cost ?? null, tin ?? null, tout ?? null))
+        limita.decontat(cheie, rez, cost)
+        return x
+      },
       semnal: () => r(() => coada.semnal(id, preluare, 'genereaza')),
     }
     let gen
