@@ -16,7 +16,9 @@
 # Pe dosarul părinte al RADACINA se refuză orice drept de ștergere / redenumire a lui RADACINA (DELETE_CHILD, WRITE_DAC…) pentru alte SID-uri.
 # Nicio componentă a acestor căi (inclusiv strămoșii RADACINA) nu poate fi legătură simbolică / junction.
 #
-#   - oprire de urgență: fișierul RADACINA\OPRIT (orice conținut) → nu pornește nimic;
+#   - oprire de urgență: fișierul RADACINA\OPRIT (orice conținut) → nu pornește nimic; calea lui trece și workerului (GRAFIC_FISIER_OPRIT),
+#     care îl verifică înaintea fiecărei preluări și a fiecărei rezervări de apel AI: pus în timpul unei rulări, apelul AI în zbor se termină
+#     și se decontează, următorul nu mai pleacă, iar cererea se închide cu „eroare” (review adversarial P1-4, 09.12.2026);
 #   - o singură instanță: lacăt pe fișier + Job Object cu „kill on job close” în care lansatorul SE PUNE PE SINE înainte de orice proces
 #     copil (git, node): copiii intră în job la creare, deci nu există fereastră fără supraveghere; dacă lansatorul moare, Windows închide
 #     jobul și oprește tot arborele (inclusiv lacătul se eliberează DUPĂ ce workerul nu mai rulează);
@@ -26,9 +28,15 @@
 #     (src/package.json, worker/package.json) = refuz; git rulează cu fsmonitor oprit și doar comenzi care nu pornesc hook-uri;
 #   - secretele se citesc din C:\Users\Gazpet-Ai\.secrete (GRAFIC_WORKER_SECRET, cheia API dedicată) și trec DOAR în mediul procesului
 #     node; nu se scriu în jurnal, în argumente sau pe disc; mediul lui node e construit de la zero (fără NODE_OPTIONS / alte chei);
-#   - limită de timp: 45 de minute; la depășire se scrie în jurnal, apoi TerminateJobObject(job, 0) oprește tot jobul — inclusiv lansatorul,
-#     care iese astfel cu codul 0; dacă apelul eșuează, eșecul se scrie distinct și la ieșirea lansatorului kill-on-close oprește jobul;
-#   - ieșire 0 mereu (Task Scheduler): orice eroare se prinde la intrare; jurnalul indisponibil (open / write / flush) nu oprește nimic;
+#   - limită de timp: 45 de minute; la depășire se scrie în jurnal și în stare.json, apoi TerminateJobObject(job, 1) oprește tot jobul —
+#     inclusiv lansatorul, care iese astfel cu codul 1; dacă apelul eșuează, eșecul se scrie distinct și la ieșirea lansatorului kill-on-close oprește jobul;
+#   - starea fiecărei rulări (review adversarial P2-8, 09.12.2026): RADACINA\stare.json, scris atomic (fișier temporar PROPRIU procesului +
+#     replace), cu ora, rezultatul (in_lucru la pornirea workerului; apoi ok / oprit / refuz / fara_jurnal / eroare_worker / timeout /
+#     eroare_lansator), detaliul (fără secrete), commit-ul și ora ultimei rulări „ok”; workerul iese cu 0 ok / 1 eșec / 3 OPRIT;
+#     scripts/server/grafic_worker_verifica.py îl citește și dă ALERTĂ (cod de ieșire 1) la rulări care lipsesc sau eșuează;
+#   - codul de ieșire: 0 = ok / oprit / altă rulare în curs; 1 = refuz, jurnal indisponibil, worker ieșit cu eroare, limită de timp (Task
+#     Scheduler îl arată în „Last Run Result”); orice excepție se prinde la intrare;
+#   - jurnalul indisponibil (open / write) = workerul NU pornește (o rulare plătită nu rămâne fără urmă);
 #   - jurnal lunar: RADACINA\jurnal\grafic_AAAALL.log (ieșirea workerului, care nu conține secrete).
 #   python lansator.py --proba   verifică tot (ACL, cod, secrete prezente și în format) și NU pornește workerul.
 import sys
@@ -66,6 +74,28 @@ def _principal():
 
     def fisier_jurnal():
         return JURNAL / time.strftime('grafic_%Y%m.log')
+
+    STARE = RADACINA / 'stare.json'
+
+    def stare(rezultat, detaliu='', commit=''):
+        # P2-8: starea ultimei rulări, pentru verificarea independentă (grafic_worker_verifica.py); niciodată secrete; eșecul scrierii nu oprește nimic
+        if proba:
+            return
+        try:
+            import json
+            vechi = {}
+            try:
+                vechi = json.loads(STARE.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                pass
+            acum = __import__('datetime').datetime.now().astimezone().strftime('%Y-%m-%dT%H:%M:%S%z')
+            nou = {'ultima_rulare': acum, 'rezultat': rezultat, 'detaliu': str(detaliu)[:300], 'commit': commit,
+                   'ultimul_ok': acum if rezultat == 'ok' else (vechi.get('ultimul_ok') if isinstance(vechi, dict) else None)}
+            tmp = RADACINA / f'stare.json.{os.getpid()}.tmp'  # temporar propriu fiecărui proces: două scrieri concurente nu-și amestecă fișierul
+            tmp.write_text(json.dumps(nou, ensure_ascii=False), encoding='utf-8')
+            os.replace(tmp, STARE)
+        except OSError:
+            pass
 
     def jurnal(mesaj):
         try:
@@ -266,19 +296,24 @@ def _principal():
         baza = {k: os.environ[k] for k in ('SystemRoot', 'SystemDrive', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE') if k in os.environ}
         baza['PATH'] = os.path.dirname(NODE) + ';' + os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
         baza.update({'GRAFIC_SUPABASE_URL': URL, 'GRAFIC_SUPABASE_ANON_KEY': CHEIE_PUBLICA, 'GRAFIC_WORKER_SECRET': secret,
-                     'GRAFIC_ANTHROPIC_API_KEY': cheie_api})
+                     'GRAFIC_ANTHROPIC_API_KEY': cheie_api, 'GRAFIC_FISIER_OPRIT': str(RADACINA / 'OPRIT')})
         return baza
 
     # ── pornirea ──
     if (RADACINA / 'OPRIT').exists():
         if proba: print('OPRIT există — workerul nu pornește')
-        return
+        stare('oprit', 'fișierul OPRIT există')
+        return 0
     lacat = open(RADACINA / 'lansator.lock', 'a+')
     try:
         msvcrt.locking(lacat.fileno(), msvcrt.LK_NBLCK, 1)
-    except OSError:
-        if proba: print('altă rulare e în curs')
-        return
+    except OSError as e:
+        if getattr(e, 'errno', None) in (13, 36):  # EACCES / EDEADLOCK = lacăt ținut de altă rulare; starea („in_lucru”) o ține rularea aceea
+            if proba: print('altă rulare e în curs')
+            return 0
+        jurnal(f'nu pornesc: lacătul nu poate fi luat ({type(e).__name__} {getattr(e, "errno", "")})')
+        stare('refuz', f'lacătul nu poate fi luat ({type(e).__name__})')
+        return 1
     try:
         job = intra_in_job()  # ÎNAINTEA oricărui proces copil (whoami, git, node)
         if not WORKER.is_file():
@@ -290,35 +325,50 @@ def _principal():
     except (ValueError, OSError, subprocess.SubprocessError) as e:
         jurnal('nu pornesc: ' + str(e))
         if proba: print('REFUZ:', e)
-        return
+        stare('refuz', e)
+        return 1
     if proba:
         print(f'OK: în job, perimetru strict (SID-uri, fără legături), cod {commit} identic byte cu byte cu commit-ul din main, secretele există și au formatul cerut; '
               'workerul NU a fost pornit (--proba)')
-        return
+        return 0
 
     try:
+        JURNAL.mkdir(exist_ok=True)
         iesire = open(fisier_jurnal(), 'a', encoding='utf-8')
         iesire.write(time.strftime('%Y-%m-%dT%H:%M:%S ') + f'lansator: pornesc workerul (cod {commit})\n')
         iesire.flush()
-    except OSError:
-        iesire = subprocess.DEVNULL  # jurnal indisponibil: workerul pornește oricum, supravegheat de job
+    except OSError as e:
+        stare('fara_jurnal', f'jurnalul nu poate fi scris ({type(e).__name__}); workerul NU pornește', commit)
+        return 1  # P2-8: o rulare (posibil plătită) nu pornește fără urmă
+    stare('in_lucru', f'workerul pornit; limita {LIMITA_S // 60} minute', commit)  # rularea activă e vizibilă (verificatorul nu dă alertă falsă)
     p = subprocess.Popen([NODE, str(WORKER), '--o-data'], cwd=str(COD), env=mediu(secret, cheie), stdin=subprocess.DEVNULL,
                          stdout=iesire, stderr=subprocess.STDOUT, creationflags=FARA_FEREASTRA)  # intră în job la creare (moștenit)
     del secret, cheie
     try:
         cod_iesire = p.wait(timeout=LIMITA_S)
+        if cod_iesire == 3:  # workerul a văzut OPRIT în timpul rulării (main.mjs): oprire voită, nu defecțiune
+            jurnal('workerul s-a oprit: fișierul OPRIT')
+            stare('oprit', 'OPRIT observat în timpul rulării', commit)
+            return 0
         if cod_iesire != 0:
             jurnal(f'workerul a ieșit cu codul {cod_iesire}')
+            stare('eroare_worker', f'workerul a ieșit cu codul {cod_iesire} (detalii în jurnal)', commit)
+            return 1
+        stare('ok', '', commit)
+        return 0
     except subprocess.TimeoutExpired:
         jurnal(f'limita de {LIMITA_S // 60} minute depășită: opresc tot jobul (preluarea expiră în BD)')
-        if not k32.TerminateJobObject(job, 0):  # la succes, lansatorul însuși se oprește aici, cu codul 0
+        stare('timeout', f'limita de {LIMITA_S // 60} minute depășită; jobul oprit', commit)
+        if not k32.TerminateJobObject(job, 1):  # la succes, lansatorul însuși se oprește aici, cu codul 1
             jurnal(f'ATENȚIE: TerminateJobObject a eșuat ({ctypes.get_last_error()}); jobul se închide la ieșirea lansatorului (kill-on-close)')
+        return 1
 
 
 if __name__ == '__main__':
+    cod = 1
     try:
-        _principal()
-    except BaseException as e:  # ieșire 0 mereu; jobul (dacă există) oprește orice copil când procesul se închide
+        cod = _principal()
+    except BaseException as e:  # ieșire 1; jobul (dacă există) oprește orice copil când procesul se închide
         try:
             import os, time, pathlib
             d = pathlib.Path(os.path.abspath(sys.argv[0])).parent / 'jurnal'
@@ -327,4 +377,19 @@ if __name__ == '__main__':
                 f.write(time.strftime('%Y-%m-%dT%H:%M:%S ') + f'lansator: eroare neprevăzută: {type(e).__name__}\n')
         except BaseException:
             pass
-    sys.exit(0)
+        try:  # P2-8: starea se scrie INDEPENDENT de jurnal (fără mesajul excepției: poate conține căi / date)
+            import os, json, pathlib
+            r = pathlib.Path(os.path.abspath(sys.argv[0])).parent
+            s = r / 'stare.json'
+            try:
+                vechi = json.loads(s.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                vechi = {}
+            acum = __import__('datetime').datetime.now().astimezone().strftime('%Y-%m-%dT%H:%M:%S%z')
+            tmp = r / f'stare.json.{os.getpid()}.tmp'
+            tmp.write_text(json.dumps({'ultima_rulare': acum, 'rezultat': 'eroare_lansator', 'detaliu': type(e).__name__,
+                'commit': '', 'ultimul_ok': vechi.get('ultimul_ok') if isinstance(vechi, dict) else None}, ensure_ascii=False), encoding='utf-8')
+            os.replace(tmp, s)
+        except BaseException:
+            pass
+    sys.exit(cod if cod in (0, 1) else 1)

@@ -8,7 +8,7 @@ import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MA
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
 import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
-import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere } from './worker.mjs'
+import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere, semnalOprire, codIesireCerere } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
 import { citesteGraficY } from '../../scripts/grafic/fixtura_jilava.mjs'
@@ -447,6 +447,77 @@ describe('workerul', () => {
     const y = await ruleaza(strans, [raspunsHttp(529, {}), raspunsHttp(429, {}), preda()])
     expect(y.apeluri).toBe(3); expect(y.ev.filter(e => e[0] === 'rezerva')).toHaveLength(3); expect(y.r.tip).toBe('calculat')
   })
+  it('OPRIT (P1-4): semnalul — fără cale nu verifică; fișier prezent = oprit; verificare imposibilă = oprit (L18)', () => {
+    expect(semnalOprire(null)()).toBe(false)
+    expect(semnalOprire('C:/x/OPRIT', () => false)()).toBe(false)
+    expect(semnalOprire('C:/x/OPRIT', () => true)()).toBe(true)
+    expect(semnalOprire('C:/x/OPRIT', () => { throw new Error('acces') })()).toBe(true)
+  })
+  it('OPRIT (P1-4) cap-coadă cu generatorul REAL: pus înainte = niciun apel; pus după primul apel = al doilea nu mai pleacă, cererea se închide cu eroare', async () => {
+    const preda = () => raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])
+    const ruleaza = async (secventa, opritDupaDecontari) => {
+      const ev = [], c = coadaFalsa(intrariWorker()), api = apiFals(secventa)
+      let decontari = 0
+      c.rezerva = async (id, p, cheie, suma) => { ev.push(['rezerva', suma]); return { ok: true } }
+      c.deconteaza = async (id, cheie, rez, cost) => { decontari++; ev.push(['deconteaza', rez, cost]); return { ok: true } }
+      const r = await proceseazaCerere({ coada: c, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+        fetch: api.fetch, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => decontari >= opritDupaDecontari })
+      return { r, ev, apeluri: api.cereri.length, rezultat: c.ev.find(e => e[0] === 'rezultat')?.[1] }
+    }
+    const inainte = await ruleaza([preda()], 0)
+    expect(inainte.apeluri).toBe(0); expect(inainte.ev).toEqual([])
+    expect(inainte.r.tip).toBe('eroare'); expect(inainte.rezultat.nota).toMatch(/oprit_manual/)
+    // 429 decontat cu 0, apoi OPRIT: reîncercarea NU mai pleacă (fără el ar fi plecat — vezi testul 429 de mai sus)
+    const dupa = await ruleaza([raspunsHttp(429, {}), preda()], 1)
+    expect(dupa.apeluri).toBe(1)
+    expect(dupa.ev.map(e => e[0])).toEqual(['rezerva', 'deconteaza'])
+    expect(dupa.r.tip).toBe('eroare'); expect(dupa.rezultat.nota).toMatch(/oprit_manual/)
+  })
+  it('OPRIT (review r1): apărut ÎN TIMPUL rezervării = HTTP nu pleacă, rezervarea se decontează cu 0; apărut în timpul ULTIMULUI apel = rezultatul nu se salvează', async () => {
+    const preda = () => raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])
+    // a) rezervarea trece de verificare, OPRIT apare cât RPC-ul rezervării e în zbor
+    let opritA = false
+    const ca = coadaFalsa(intrariWorker()), apiA = apiFals([preda()]), evA = []
+    ca.rezerva = async () => { evA.push('rezerva'); opritA = true; return { ok: true } }
+    ca.deconteaza = async (id, cheie, rez, cost) => { evA.push(`deconteaza:${rez}:${cost}`); return { ok: true } }
+    const ra = await proceseazaCerere({ coada: ca, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+      fetch: apiA.fetch, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => opritA })
+    expect(apiA.cereri.length).toBe(0)
+    expect(evA).toEqual(['rezerva', 'deconteaza:decontat:0'])
+    expect(ra).toMatchObject({ tip: 'eroare', motiv: 'oprit_manual' })
+    // b) OPRIT apare cât ultimul apel e la API: apelul se decontează normal, dar graficul predat NU se salvează (ar putea repune cererea în coadă)
+    let opritB = false
+    const cb = coadaFalsa(intrariWorker()), apiB = apiFals([preda()])
+    const fetchB = async (...x) => { opritB = true; return apiB.fetch(...x) }
+    const rb = await proceseazaCerere({ coada: cb, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+      fetch: fetchB, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => opritB })
+    expect(apiB.cereri.length).toBe(1)
+    const salvate = cb.ev.filter(e => e[0] === 'rezultat').map(e => e[1])
+    expect(salvate).toHaveLength(1)
+    expect(salvate[0].tip).toBe('eroare'); expect(salvate[0].nota).toMatch(/OPRIT/); expect(salvate[0]).not.toHaveProperty('motiv')
+    expect(rb).toMatchObject({ tip: 'eroare', motiv: 'oprit_manual' })
+    // c) fără OPRIT, același flux salvează graficul (controlul testului b)
+    const cc = coadaFalsa(intrariWorker()), apiC = apiFals([preda()])
+    const rc = await proceseazaCerere({ coada: cc, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+      fetch: apiC.fetch, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => false })
+    expect(rc.tip).toBe('calculat'); expect(rc).not.toHaveProperty('motiv')
+  })
+  it('codul de ieșire al cererii (P2-8, review r2): eșecurile = 1 (și cu PT409 după cost necunoscut), OPRIT = 3, restul = 0', () => {
+    expect(codIesireCerere({ stare: 'preluare_pierduta', tip: 'eroare', motiv: 'api_necunoscut' })).toBe(1)
+    expect(codIesireCerere({ stare: 'eroare', tip: 'eroare', motiv: 'api_refuz' })).toBe(1)
+    expect(codIesireCerere({ stare: 'eroare', tip: 'eroare' })).toBe(1)
+    expect(codIesireCerere({ stare: 'eroare', tip: 'eroare', motiv: 'oprit_manual' })).toBe(3)
+    expect(codIesireCerere({ stare: 'preluare_pierduta', tip: 'eroare', motiv: 'oprit_manual' })).toBe(3)
+    expect(codIesireCerere({ stare: 'verifica', tip: 'calculat' })).toBe(0)
+    expect(codIesireCerere({ stare: 'asteapta_date', tip: 'intrebari' })).toBe(0)
+    expect(codIesireCerere({ stare: 'preluare_pierduta' })).toBe(0)
+  })
+  it('eșecul generatorului întoarce motivul (main.mjs iese cu 1: un eșec nu apare „ok”)', async () => {
+    const c = coadaFalsa(intrariWorker())
+    const r = await proceseazaCerere({ coada: c, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: async () => { throw new EroareGenerator('api_refuz', 'HTTP 400') } })
+    expect(r).toMatchObject({ tip: 'eroare', motiv: 'api_refuz' })
+    expect(c.ev.find(e => e[0] === 'rezultat')[1]).not.toHaveProperty('motiv')
+  })
   it('plafonul cererii: valori lipsă / nenumerice din preluare = niciun apel plătit (L18: necunoscut ≠ 0)', () => {
     for (const x of [{}, { plafon_usd: 25, cost_usd: null, rezervat_usd: 0 }, { plafon_usd: 'x', cost_usd: 0, rezervat_usd: 0 }, { plafon_usd: 0, cost_usd: 0, rezervat_usd: 0 },
                      { plafon_usd: 25, cost_usd: -1, rezervat_usd: 0 }, { plafon_usd: 25, cost_usd: 0, rezervat_usd: '' }])
@@ -613,8 +684,9 @@ describe('workerul', () => {
     expect(c.ev.find(e => e[0] === 'rezultat')[1]).toEqual({ tip: 'eroare', nota: 'Generatorul nu a predat un rezultat valid (iesire_invalida): schema' })
     const pierdut = new EroareRpc('x', { tip: 'refuz', status: 409, cod: 'PT409' })
     const c2 = coadaFalsa(intrariWorker(), { rezultat: () => { throw pierdut } })
+    // review r2: costul necunoscut a închis deja cererea în BD (salvarea → PT409); eșecul rămâne clasificat (tip + motiv) → main.mjs iese cu 1, nu „ok”
     expect(await proceseazaCerere({ coada: c2, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: async () => { throw new EroareGenerator('api_necunoscut', 'x', { costNecunoscut: true }) } }))
-      .toEqual({ stare: 'preluare_pierduta' })
+      .toEqual({ stare: 'preluare_pierduta', tip: 'eroare', motiv: 'api_necunoscut' })
     const c3 = coadaFalsa(pierdut)
     expect(await proceseazaCerere({ coada: c3, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: fara })).toEqual({ stare: 'preluare_pierduta' })
   })
@@ -660,6 +732,9 @@ describe('configurația și higiena', () => {
     expect(e.message).not.toContain('secret-scurt-xyz')
     expect(() => citesteConfig({ ...ENV, GRAFIC_MODEL: 'claude-fable-5-1' })).toThrow(/tarif/)
     expect(() => citesteConfig({ ...ENV, GRAFIC_PAUZA_S: '5' })).toThrow()
+    expect(citesteConfig(ENV).fisierOprit).toBeNull()
+    expect(citesteConfig({ ...ENV, GRAFIC_FISIER_OPRIT: 'C:/ProgramData/Gazpet/grafic-automat/OPRIT' }).fisierOprit).toBe('C:/ProgramData/Gazpet/grafic-automat/OPRIT')
+    expect(() => citesteConfig({ ...ENV, GRAFIC_FISIER_OPRIT: 'OPRIT' })).toThrow(/absolută/)
   })
   it('codul workerului nu folosește service_role, nu scrie direct în tabele și nu pornește procese', () => {
     for (const f of readdirSync(new URL('.', import.meta.url)).filter(f => f.endsWith('.mjs') && !f.endsWith('.test.mjs'))) {
