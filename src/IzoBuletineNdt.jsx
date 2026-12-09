@@ -15,7 +15,7 @@ import { comparaCitiri, normalizeazaRezultat, etichetaRemediere, afisareCodSudur
 import {
   BUCKET_NDT, METODE, METODE_OBLIGABILE, STARI_BULETIN, ETICHETA_STARE, CAMPURI_INDICATII, VARIANTE_ALEGERE,
   tronsonNrDinCod, codDinCheie, fmtMoment, fmtData, valideazaFisier, sha256Hex, caleFisier, valideazaIncarcare,
-  mapeazaEroareRpc, mapeazaRaspunsEdge, normalizeazaCitire, randGol, randuriDinCitire, parseazaLipire, pregatesteRanduriConfirmare,
+  mapeazaEroareRpc, mapeazaRaspunsEdge, normalizeazaCitire, randGol, randuriDinCitire, parseazaLipire, pregatesteRanduriConfirmare, completeazaDataLipsa,
   combinaCitiri, combinaSemnaleCitiri, randArhivaPentruStare, calculeazaVerificari, filtreazaBuletine, coduriDinPachete, valideazaEliminare,
   semnaturaRanduri, alegeCitiriSalvate, stocareLocala, scrieCerereNdt, stergeCerereNdt, cereriNdtPastrate, decizieCheieNdt, raspunsDeSalvat,
   clasificaSalvareCitire, reconciliazaCereriNdt, citesteDrepturi,
@@ -1497,6 +1497,7 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
   const [ctx, setCtx] = useState({ coduriPachete: null, arhiva: null, eroare: null, gata: false })
   const [lipire, setLipire] = useState(null)          // textul lipit (null = panoul închis)
   const [mesaj, setMesaj] = useState(null)
+  const [dataCompleta, setDataCompleta] = useState(null) // null = panoul închis
   const [lucru, setLucru] = useState(null)            // 'citire' | 'citire2' | 'confirmare'
   const [verificat, setVerificat] = useState(false)
   // citirea principală e salvată pe server (sud_citiri) și semnătura rândurilor ei: rândurile egale cu ea = nimic nesalvat (20270115b)
@@ -1752,6 +1753,20 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
     setMesaj({ c: r.deVerificat ? G.yellow : G.green, t: `Adăugate ${r.randuri.length} rânduri${extra.length ? ` (${extra.join('; ')})` : ''}.` })
   }
 
+  const aplicaData = () => {
+    if (blocat) return
+    const r = completeazaDataLipsa(randuri, dataCompleta)
+    if (r.eroare) { setMesaj({ c: G.red, t: r.eroare }); return }
+    setRanduri(r.randuri); setVerificat(false)
+    setMesaj({ c: G.green, t: `Data a fost completată pe ${r.completate} rânduri.` })
+  }
+
+  const stergeToate = () => {
+    if (blocat || !randuri.length) return
+    if (!window.confirm(`Sigur ștergi cele ${randuri.length} rânduri din ecran? Nu se salvează nimic până la Confirmă.`)) return
+    setRanduri([]); setVerificat(false)
+  }
+
   const confirma = async () => {
     if (lucru || !pregatit.ok) return
     if (verificari.rezumat.atentie && !verificat) { setMesaj({ c: G.red, t: 'Bifează că ai verificat avertismentele pe PDF.' }); return }
@@ -1805,7 +1820,15 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
         {citire && !citire._locala && <button style={S.btnS} onClick={() => citeste('alternativ')} disabled={!!lucru}>{lucru === 'citire2' ? 'Se citește…' : 'Citește din nou cu alt model'}</button>}
         <button style={S.btnS} onClick={() => { setRanduri(x => [...x, randGol()]); setVerificat(false) }} disabled={!!lucru}>+ Rând</button>
         <button style={S.btnS} onClick={() => setLipire(lipire === null ? '' : null)} disabled={!!lucru}>📋 Lipește din Excel</button>
+        <button style={S.btnS} onClick={() => setDataCompleta(dataCompleta === null ? (citire?.antet?.data ? (fmtData(citire.antet.data) === '—' ? citire.antet.data : fmtData(citire.antet.data)) : '') : null)} disabled={blocat}>Pune data la rândurile fără dată</button>
+        <button style={S.btnS} onClick={stergeToate} disabled={blocat || !randuri.length}>Șterge toate rândurile</button>
       </div>
+      {dataCompleta !== null && <div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:8, marginBottom:10 }}>
+        <label htmlFor="data-examinare-completa">Data examinării (ZZ.LL.AAAA):</label>
+        <input id="data-examinare-completa" style={S.input} value={dataCompleta} onChange={e => setDataCompleta(e.target.value)} placeholder="ZZ.LL.AAAA" disabled={blocat} />
+        <button style={S.btnS} onClick={aplicaData} disabled={blocat}>Aplică</button>
+        <span style={{ fontSize:12, color:G.yellow }}>Verifică data pe buletin înainte de aplicare.</span>
+      </div>}
       {mesaj && <Mesaj c={mesaj.c}>{mesaj.t}</Mesaj>}
       {['principal', 'alternativ'].filter(k => deSalvat[k]).map(k => (
         <div key={k} style={{ margin:'6px 0', padding:'6px 8px', border:`1px solid ${G.yellow}`, borderRadius:6, fontSize:12, color:G.yellow, display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
