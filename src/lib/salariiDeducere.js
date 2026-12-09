@@ -32,10 +32,24 @@ export function deducerePentruSalvare(useDeducere, valoare) {
   if (!Number.isFinite(n) || n < 0) {
     return { ok: false, mesaj: 'Deducerea personală trebuie să fie un număr pozitiv sau 0' }
   }
-  // numeric(10,2): mai mult de 2 zecimale ar fi rotunjite în tăcere de BD → refuz
-  if (Math.abs(Math.round(n * 100) - n * 100) > 1e-6) {
-    return { ok: false, mesaj: 'Deducerea personală poate avea cel mult 2 zecimale' }
-  }
+  // numeric(10,2): mai mult de 2 zecimale ar fi rotunjite în tăcere de BD → refuz, verificat EXACT pe textul zecimal
+  const zec = zecimaleExacte(typeof valoare === 'string' ? valoare.trim() : String(valoare))
+  if (zec === null) return { ok: false, mesaj: 'Deducerea personală trebuie să fie un număr pozitiv sau 0' }
+  if (zec > 2) return { ok: false, mesaj: 'Deducerea personală poate avea cel mult 2 zecimale' }
   if (n >= 1e8) return { ok: false, mesaj: 'Deducerea personală este prea mare' }
   return { ok: true, valoare: n }
+}
+
+// Numărul de zecimale semnificative ale unui text zecimal fără semn („412.50” → 1, „1e-9” → 9, „5.87e2” → 0);
+// null dacă textul nu e un număr zecimal fără semn. Fără aritmetică în virgulă mobilă.
+function zecimaleExacte(text) {
+  const m = /^(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,4}))?$/.exec(text)
+  if (!m) return null
+  const intreg = m[1], frac = m[2] || ''
+  if (intreg === '' && frac === '') return null
+  const exp = m[3] ? Number(m[3]) : 0
+  const cifre = intreg + frac
+  const virgula = intreg.length + exp // poziția virgulei în șirul de cifre
+  const dupaVirgula = virgula >= 0 ? cifre.slice(virgula) : '0'.repeat(-virgula) + cifre
+  return dupaVirgula.replace(/0+$/, '').length
 }

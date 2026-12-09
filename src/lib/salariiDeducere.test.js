@@ -46,6 +46,25 @@ describe('Deducere personală — salvare', () => {
     expect(deducerePentruSalvare(true, 300)).toEqual({ ok: true, valoare: 300 })
     expect(deducerePentruSalvare(true, '412.50')).toEqual({ ok: true, valoare: 412.5 })
   })
+  it('peste 2 zecimale = refuz exact, fără toleranță (jak r1: BD le-ar rotunji în tăcere)', () => {
+    for (const v of ['0.000000001', '587.000000001', '587.001', '1e-9', '5.87123e2', 1e-9, 587.001, 0.005]) {
+      const r = deducerePentruSalvare(true, v)
+      expect(r.ok, String(v)).toBe(false)
+      expect(r.mesaj).toMatch(/cel mult 2 zecimale/)
+    }
+  })
+  it('notație exponențială / forme fără cifră întreagă: acceptate doar dacă au cel mult 2 zecimale exacte', () => {
+    expect(deducerePentruSalvare(true, '5.87e2')).toEqual({ ok: true, valoare: 587 })
+    expect(deducerePentruSalvare(true, '5.871e2')).toEqual({ ok: true, valoare: 587.1 })
+    expect(deducerePentruSalvare(true, '58712e-2')).toEqual({ ok: true, valoare: 587.12 })
+    expect(deducerePentruSalvare(true, '.5')).toEqual({ ok: true, valoare: 0.5 })
+    expect(deducerePentruSalvare(true, '587.')).toEqual({ ok: true, valoare: 587 })
+    expect(deducerePentruSalvare(true, '587.10')).toEqual({ ok: true, valoare: 587.1 })
+    expect(deducerePentruSalvare(true, '587.1000')).toEqual({ ok: true, valoare: 587.1 })
+    expect(deducerePentruSalvare(true, 412.35)).toEqual({ ok: true, valoare: 412.35 })
+    expect(deducerePentruSalvare(true, '0x10').ok).toBe(false)
+    expect(deducerePentruSalvare(true, '+5').ok).toBe(false)
+  })
   it('câmp gol sau invalid cu bifa pornită = refuz (nu se salvează nimic, nu se ghicește 587)', () => {
     for (const v of ['', '   ', 'abc', '-5', -1, NaN, Infinity, '12.345', '1e9', true, {}]) {
       const r = deducerePentruSalvare(true, v)
