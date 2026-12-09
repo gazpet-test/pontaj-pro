@@ -4,6 +4,7 @@
 import { turtesteCandidati, marcheazaSudoriNepotriviti, aplicaInsemexPrinPartener } from './candidati.ts'
 import { termenRO } from '../_shared/oraRO.ts'
 import { filtreazaDerivate, mesajLot } from '../_shared/eligibilLot.ts'   // loturi (20261024b)
+import { verdictRaspunsAi } from '../_shared/raspunsAi.ts'   // F08 (09.12.2026): răspuns AI complet înaintea scrierii
 
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
 const MODEL = 'claude-opus-5'
@@ -305,13 +306,19 @@ export async function propuneAcoperiri(supabase: any, body: any): Promise<any> {
       })
     } catch (_) {}
 
-    const txt = (data.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('')
-    const clean = txt.replace(/```json?|```/g, '')
+    // F08 (audit edge 09.12.2026, L21): răspuns trunchiat (max_tokens) / refuzat / incomplet / fără text = eroare ÎNAINTEA rescrierii
+    // acoperirilor — înainte, un JSON parseabil dar tăiat continua spre ștergerea + inserarea de mai jos, ca set „complet”.
+    const verdict = verdictRaspunsAi(data)
+    if (!verdict.ok) return fail(verdict.mesaj)
+    const clean = verdict.text.replace(/```json?|```/g, '')
     let lista: any[] = []
-    let trunchiat = data.stop_reason === 'max_tokens'
+    const trunchiat = false
     try {
       const m = clean.match(/\{[\s\S]*\}/)
-      lista = JSON.parse(m ? m[0] : '{}').acoperiri || []
+      const parsed = JSON.parse(m ? m[0] : '{}')
+      // F08: cheia „acoperiri” trebuie să fie o listă (lipsă / alt tip = format greșit, nu „zero acoperiri”)
+      if (!Array.isArray(parsed?.acoperiri)) throw new Error('cheia „acoperiri” lipsește')
+      lista = parsed.acoperiri
     } catch (_) {
       // 21.09.2026 — plasa de regex a fost SCOASA, nu reparata. Culegea obiecte `{...}` fara
       // acolade interioare; de cand o cerinta are `candidati: [{...}]`, alea sunt candidatii,

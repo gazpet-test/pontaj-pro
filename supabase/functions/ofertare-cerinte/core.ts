@@ -21,6 +21,7 @@
 import { documentEligibil, mesajLot } from '../_shared/eligibilLot.ts'
 import { coloaneLot, lotDinNumeFisier, parseLot, type Lot } from '../_shared/lot.ts'
 import { exempleFeedback } from './exemple.ts'
+import { verdictRaspunsAi } from '../_shared/raspunsAi.ts'
 
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
 // v9: modelul se poate cere din body. Implicit Opus (cum a fost dintotdeauna); Sonnet costa
@@ -262,12 +263,6 @@ export async function extrageCerinte(supabase: any, body: any): Promise<Rezultat
         fb.map((x: any, i: number) => `Exemplul ${i + 1}: AI: ${JSON.stringify(x.output_ai)} → corectat: ${JSON.stringify(x.output_corectat)}`).join('\n') + '\n'
       : ''
 
-    if (reset && nrBucata === 0) {
-      // P0b (23.09.2026): reset-ul extractorului vechi șterge doar cerințele lui (extras_de_ai, neconfirmate) —
-      // cerințele importate din Source Pack (sursa_pack_id IS NOT NULL) au proveniență proprie și NU se ating.
-      await supabase.from('ofertare_cerinte').delete().eq('licitatie_id', licId).eq('extras_de_ai', true).is('confirmata_de', null).is('sursa_pack_id', null)
-    }
-
     const sys = modCorpus ? (tipDoc === 'formular' ? PROMPT_FORM(numeDoc) : PROMPT_CS(numeDoc, fewshot)) : PROMPT(sectiune, fewshot)
     const etichetaPag = pagini.de_la ? ` — paginile ${pagini.de_la}${pagini.pana_la && pagini.pana_la !== pagini.de_la ? `–${pagini.pana_la}` : ''} din document` : ''
     const etichetaBucata = toate.length > 1 ? ` [bucata ${nrBucata + 1}/${toate.length}]` : ''
@@ -292,27 +287,28 @@ export async function extrageCerinte(supabase: any, body: any): Promise<Rezultat
       await supabase.from('ai_usage_log').insert({ function_name: 'ofertare-cerinte', model: MODEL, tokens_in: u.input_tokens || 0, tokens_out: u.output_tokens || 0, cost_usd: (u.input_tokens || 0) * PRICE_IN + (u.output_tokens || 0) * PRICE_OUT, ref_table: 'ofertare_licitatii', ref_id: licId })
     } catch (_) {}
 
-    const txt = (data.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('')
-    const clean = txt.replace(/```json?|```/g, '')
+    // F08 (audit edge 09.12.2026, L21): răspuns trunchiat / refuzat / incomplet / fără text = eroare ÎNAINTEA oricărei scrieri
+    // (nici reset, nici insert) și fără `continua` → cursorul workerului nu avansează pe un rezultat parțial.
+    const verdict = verdictRaspunsAi(data)
+    if (!verdict.ok) return { ...fail(verdict.mesaj), trunchiat: verdict.motiv === 'trunchiat' }
+    const clean = verdict.text.replace(/```json?|```/g, '')
     let lista: any[] = []
-    let trunchiat = data.stop_reason === 'max_tokens'
+    // F08: fără recuperarea obiectelor prin regex — un JSON care nu se parsează integral nu e un rezultat (nici parțial)
     try {
       const m = clean.match(/\{[\s\S]*\}/)
-      if (!m) throw new Error('JSON incomplet')
+      if (!m) throw new Error('JSON lipsă')
       const parsed = JSON.parse(m[0])
-      lista = Array.isArray(parsed.cerinte) ? parsed.cerinte : []
+      if (!Array.isArray(parsed?.cerinte)) throw new Error('cheia „cerinte” lipsește')
+      lista = parsed.cerinte
     } catch (_) {
-      const dupaCerinte = clean.slice(clean.indexOf('"cerinte"'))
-      const objs = dupaCerinte.match(/\{[^{}]*\}/g) || []
-      for (const o of objs) { try { lista.push(JSON.parse(o)) } catch (_) {} }
-      trunchiat = true
-      if (!lista.length) return { ...fail('AI a răspuns într-un format neașteptat (nici recuperarea nu a găsit cerințe).'), trunchiat: true }
+      return fail('Răspunsul AI nu e JSON valid cu lista „cerinte” — nu s-a scris nimic.')
     }
 
     const TIPURI = ['eliminatorie', 'propunere', 'forma', 'contractuala']
     const CAND = ['duae', 'depunere', 'primul_loc']
-    // La exact 150 nu putem demonstra că modelul a epuizat toate cerințele.
-    trunchiat = trunchiat || lista.length >= 150
+    // La exact 150 nu putem demonstra că modelul a epuizat toate cerințele → refuz (L21: peste limită = refuz, nu slice), nu listă tăiată.
+    if (lista.length >= 150) return { ...fail(`AI a întors ${lista.length} cerințe într-o bucată (plafon 150) — lista poate fi incompletă, nu s-a scris nimic. Reia cu bucăți mai mici.`), trunchiat: true }
+    const trunchiat = false
     let verificate = 0
     let lotConflictNume = 0   // modelul dă o listă diferită de cea din numele documentului (câștigă modelul; se numără)
     const pasaje_partiale: { index: number; pagina: number | null }[] = []
@@ -352,6 +348,13 @@ export async function extrageCerinte(supabase: any, body: any): Promise<Rezultat
           extras_de_ai: true,
         }
       })
+    // F08: reset-ul (ștergerea extragerii vechi) vine abia DUPĂ ce răspunsul AI a trecut validarea — un răspuns refuzat nu mai
+    // lasă registrul gol. P0b (23.09.2026): șterge doar cerințele extractorului (extras_de_ai, neconfirmate); cele din Source Pack
+    // (sursa_pack_id IS NOT NULL) au proveniență proprie și NU se ating. Ștergere + inserare rămân două cereri (atomicitatea = RPC, F09).
+    if (reset && nrBucata === 0) {
+      const { error: eDel } = await supabase.from('ofertare_cerinte').delete().eq('licitatie_id', licId).eq('extras_de_ai', true).is('confirmata_de', null).is('sursa_pack_id', null)
+      if (eDel) return fail('reset cerinte: ' + eDel.message)
+    }
     if (rows.length) {
       const { error: eIns } = await supabase.from('ofertare_cerinte').insert(rows)
       if (eIns) return fail('insert cerinte: ' + eIns.message)

@@ -70,3 +70,46 @@ Deno.test('acoperire loturi: fără participare / poarta picată / nimic eligibi
   assertEquals(fara.corpuri.length, 1)
   assertEquals(fara.r.excluse_lot, 0)
 })
+
+// ── F08 (audit edge 09.12.2026): răspunsul AI trunchiat / refuzat / incomplet = eroare ÎNAINTEA rescrierii acoperirilor ──
+async function rulareF08(stop: unknown, text: string, fn: typeof propuneAcoperiri = propuneAcoperiri) {
+  const baza = supaFals({
+    ofertare_licitatii: [{ id: 7, nr_anunt: 'CN7', autoritate: 'AC', obiect: 'rețea gaze', stare_loturi: 'fara_loturi' }],
+    ofertare_licitatie_loturi: [], ofertare_cerinte: CER.slice(0, 1),
+    hr_autorizatii: [{ id: 100, numar_autorizatie: 'A1', fara_expirare: true, domenii: ['8.4 (D)'], tip: { denumire: 'RTE ISC', cod: 'RTE' }, emp: { name: 'POP ION', active: true } }],
+  })
+  const { supa } = cuPoartaLot(baza, [10], {})
+  const rpcScriere: string[] = []
+  const urmarit = { ...supa, rpc: (n: string, a?: any) => { if (n !== 'fn_ofertare_eligibilitate' && n !== 'fn_ofertare_document_eligibil') rpcScriere.push(n); return supa.rpc(n, a) } }
+  const vechi = globalThis.fetch
+  globalThis.fetch = (() => Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 },
+    ...(stop === undefined ? {} : { stop_reason: stop }) }), { status: 200 }))) as typeof fetch
+  try { return { r: await fn(urmarit, { licitatie_id: 7, batch: 'eliminatorie' }), rpcScriere } } finally { globalThis.fetch = vechi }
+}
+
+Deno.test('F08: max_tokens / refusal / pause_turn / stop lipsă (chiar cu JSON VALID) = eroare, fără rescrierea acoperirilor', async () => {
+  for (const stop of ['max_tokens', 'refusal', 'pause_turn', undefined]) {
+    const { r, rpcScriere } = await rulareF08(stop, '{"acoperiri":[]}')
+    assertEquals(typeof r.error, 'string', `${String(stop)}: ${JSON.stringify(r)}`)
+    assertEquals(rpcScriere, [], String(stop))
+  }
+  // end_turn fără cheia „acoperiri” = format greșit (nu „zero acoperiri”); end_turn cu listă goală = felie goală, ca înainte
+  assertEquals(typeof (await rulareF08('end_turn', '{"altceva":[]}')).r.error, 'string')
+  const gol = await rulareF08('end_turn', '{"acoperiri":[]}')
+  assert(gol.r.ok && gol.r.felie_goala === true, JSON.stringify(gol.r))
+})
+
+Deno.test('F08: mutant fără verdict (codul vechi) → răspunsul tăiat la max_tokens trece drept felie validă (testul de refuz ar pica)', async () => {
+  const sursa = new URL('./core.ts', import.meta.url)
+  let src = (await Deno.readTextFile(sursa)).replace(/\r\n/g, '\n')
+  const din = '    const verdict = verdictRaspunsAi(data)\n    if (!verdict.ok) return fail(verdict.mesaj)\n'
+  assertEquals(src.split(din).length, 2, 'textul mutantului apare exact o dată')
+  src = src.replace(din, () => "    const verdict = { ok: true as const, text: (data.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('') }\n")
+  const tmp = new URL(`./_mutant_${crypto.randomUUID().slice(0, 8)}.ts`, sursa)
+  await Deno.writeTextFile(tmp, src)
+  try {
+    const m = await import(tmp.href)
+    const { r } = await rulareF08('max_tokens', '{"acoperiri":[]}', m.propuneAcoperiri)
+    assert(r.ok && !r.error, JSON.stringify(r))
+  } finally { await Deno.remove(tmp).catch(() => {}) }
+})

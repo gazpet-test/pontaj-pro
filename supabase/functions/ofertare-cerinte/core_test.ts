@@ -46,7 +46,7 @@ type Opt = { stop?: string; brut?: string; pasaj?: string; nume?: string; lot?: 
   corp?: Record<string, unknown> }
 async function extrage(n: number, opt: Opt = {}) {
   const scrise: any[] = []
-  const apeluri = { ai: 0, rpc: [] as unknown[] }
+  const apeluri = { ai: 0, rpc: [] as unknown[], sterse: 0 }
   const db = { rpc(nume: string, args: Record<string, unknown>) {
     apeluri.rpc.push({ nume, args })
     if (opt.rpcEroare) return Promise.resolve({ data: null, error: { message: 'cădere' } })
@@ -58,7 +58,7 @@ async function extrage(n: number, opt: Opt = {}) {
       : tabel === 'ofertare_documente_atribuire' ? (opt.corp && !opt.corp.doc_id ? fisa
         : { id: 2, tip: 'cs_volum', text_extras: document, nume_original: opt.nume ?? 'Test' }) : [], error: null }
     const q: any = {
-      select: () => q, eq: () => q, order: () => q, limit: () => q, in: () => q, is: () => q, delete: () => q,
+      select: () => q, eq: () => q, order: () => q, limit: () => q, in: () => q, is: () => q, delete: () => { if (tabel === 'ofertare_cerinte') apeluri.sterse++; return q },
       single: () => Promise.resolve(rezultat),
       then: (resolve: any) => Promise.resolve(rezultat).then(resolve),
       insert: (rows: any) => {
@@ -80,22 +80,43 @@ async function extrage(n: number, opt: Opt = {}) {
   } finally { globalThis.fetch = fetchVechi }
 }
 
-for (const n of [149, 150, 151]) Deno.test(`R15: ${n} cerințe — plafonul semnalează trunchierea`, async () => {
+// F08 (audit edge 09.12.2026): contractul s-a schimbat — trunchierea nu mai e „succes cu semnal”, ci REFUZ înaintea oricărei
+// scrieri (L21). 149 = rezultat; 150 / 151 (nu se poate dovedi că lista e completă) = eroare, nimic scris.
+for (const n of [149, 150, 151]) Deno.test(`R15/F08: ${n} cerințe — la plafon (150) refuz, nimic scris`, async () => {
   const { rezultat, scrise } = await extrage(n)
-  assertEquals(rezultat.ok, true)
-  assertEquals(rezultat.trunchiat, n >= 150)
-  assertEquals(rezultat.cerinte, Math.min(n, 150))
-  assertEquals(scrise.length, Math.min(n, 150))
+  if (n < 150) {
+    assertEquals([rezultat.ok, rezultat.trunchiat, rezultat.cerinte, scrise.length], [true, false, n, n])
+  } else {
+    assertEquals(typeof rezultat.error, 'string')
+    assertEquals([rezultat.ok, rezultat.trunchiat, scrise.length], [undefined, true, 0])
+  }
 })
 
-Deno.test('R15: max_tokens semnalează trunchierea chiar dacă JSON-ul este valid', async () => {
-  assertEquals((await extrage(1, { stop: 'max_tokens' })).rezultat.trunchiat, true)
+Deno.test('F08: max_tokens cu JSON valid = refuz (trunchiat), nimic scris, nicio continuare', async () => {
+  const { rezultat, scrise } = await extrage(3, { stop: 'max_tokens' })
+  assertEquals(typeof rezultat.error, 'string')
+  assertEquals([rezultat.trunchiat, scrise.length, rezultat.continua], [true, 0, undefined])
 })
 
-Deno.test('R15: recuperarea JSON incomplet păstrează cerința și semnalul de trunchiere', async () => {
+Deno.test('F08: JSON incomplet (fără recuperare din fragmente) = refuz, nimic scris', async () => {
   const { rezultat, scrise } = await extrage(0, { brut: '{"cerinte":[{"text_cerinta":"Cerință recuperată"},{"text_cerinta":' })
-  assertEquals(rezultat.trunchiat, true)
-  assertEquals(scrise.length, 1)
+  assertEquals(typeof rezultat.error, 'string')
+  assertEquals(scrise.length, 0)
+})
+
+Deno.test('F08: refuz / stop necunoscut / fără text / fără cheia „cerinte” = refuz, nimic scris', async () => {
+  for (const opt of [{ stop: 'refusal' }, { stop: 'pause_turn' }, { stop: 'tool_use' }, { brut: '' }, { brut: '{"altceva":[]}' }] as Opt[]) {
+    const { rezultat, scrise } = await extrage(2, opt)
+    assertEquals(typeof rezultat.error, 'string', JSON.stringify(opt))
+    assertEquals(scrise.length, 0, JSON.stringify(opt))
+  }
+})
+
+Deno.test('F08: reset cu răspuns AI refuzat NU mai șterge extragerea veche; cu răspuns valid, ștergerea vine înaintea inserării', async () => {
+  const refuz = await extrage(3, { stop: 'max_tokens', corp: { licitatie_id: 1, doc_id: 2, reset: true } })
+  assertEquals([refuz.apeluri.sterse, refuz.scrise.length], [0, 0])
+  const ok = await extrage(3, { corp: { licitatie_id: 1, doc_id: 2, reset: true } })
+  assertEquals([ok.apeluri.sterse, ok.scrise.length], [1, 3])
 })
 
 Deno.test('R15: răspuns trunchiat fără obiect complet nu devine succes gol', async () => {
