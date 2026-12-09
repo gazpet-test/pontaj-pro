@@ -21,6 +21,9 @@
 // 28.05.2026 v6: + ore/km bord | v5: + site_id alimentare | v4: BON COMUN
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+// F04 r3 (09.12.2026, review jak F05 r2 P1): limita pe PIN-uri greșite + rezervarea încercării = O SINGURĂ definiție, comună cu
+// qr-bon-comun-lookup (bugetul de încercări e comun; nicio cale care confirmă / infirmă PIN-ul fără încercare numărată)
+import { elibereazaRezervarePin, FEREASTRA_PIN_MIN, limitaEsecuriPin, numarValid, rezervaIncercarePin } from "../_shared/qrPinLimita.ts";
 
 export const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -89,25 +92,35 @@ export function mesajRefuzOscar(r: { cod?: string; rezervor?: string; stoc?: num
   }
 }
 
+// F04 (audit edge 09.12.2026): limita pe oră se ține pe ȘOFERUL autentificat (sofer_id_match = employee_id), nu pe PIN-ul brut — PIN-ul
+// nu se mai scrie în jurnal. Succesele vechi au și ele sofer_id_match, deci numărătoarea continuă. Eroarea citirii NU mai devine „0”:
+// { eroare: true } → refuz distinct (503), nimic scris (L18).
 // deno-lint-ignore no-explicit-any
-async function checkRateLimit(supabase: any, active_id: number, pin: string): Promise<{ ok: boolean, count: number }> {
+async function checkRateLimit(supabase: any, active_id: number, sofer_id: unknown): Promise<{ ok: boolean, count: number, eroare?: boolean }> {
   const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-  const { count } = await supabase
+  const { count, error } = await supabase
     .from("logistica_qr_submit_log")
     .select("id", { count: "exact", head: true })
-    .eq("active_id", active_id).eq("pin_provided", pin)
+    .eq("active_id", active_id).eq("sofer_id_match", sofer_id)
     .eq("rezultat", "success").gte("created_at", since)
     // r2: reconcilierea unei cereri deja salvate (jurnalizată cu nota „deja…”) nu e o alimentare nouă: nu intră în limită.
     // Succesele obișnuite au error_msg NULL (toate căile), deci numărătoarea lor e cea de până acum.
     .is("error_msg", null);
-  return { ok: (count || 0) < 5, count: count || 0 };
+  if (error || !numarValid(count)) return { ok: false, count: 0, eroare: true };
+  return { ok: count < 5, count };
 }
 
+// F04: limita DURABILĂ pe PIN-uri greșite (15 min, 10 pe utilaj, 10 pe IP), verificată ÎNAINTEA PIN-ului, și rezervarea încercării
+// ÎNAINTEA verificării PIN-ului — ambele în _shared/qrPinLimita.ts (r3: definiția comună cu qr-bon-comun-lookup; numarValid tot de acolo).
+export const MESAJ_LIMITA_INDISPONIBILA = "Verificarea limitei de trimiteri nu a mers (nimic înregistrat). Încearcă din nou peste un minut.";
+const MESAJ_PIN_INDISPONIBIL = "Verificarea PIN-ului nu a mers (nimic înregistrat). Încearcă din nou peste un minut.";
+
+// F04: jurnalul NU mai primește PIN-ul (pin_provided rămâne NULL pe rândurile noi); identificatorul fără secret = sofer_id_match, după PIN.
 // deno-lint-ignore no-explicit-any
 async function logAudit(supabase: any, data: any) {
   try {
     await supabase.from("logistica_qr_submit_log").insert({
-      active_id: data.active_id ?? null, pin_provided: data.pin ?? null,
+      active_id: data.active_id ?? null, pin_provided: null,
       sofer_id_match: data.sofer_id ?? null, cantitate_litri: data.cantitate ?? null,
       qr_sursa: data.qr_sursa ?? null, rezultat: data.rezultat,
       alimentare_id: data.alimentare_id ?? null,
@@ -304,13 +317,42 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   }
   if (kmVal != null && kmVal > MAX_KM_BD) kmVal = null;
 
-  const { data: soferiData, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });
-  if (pinErr && reconciliere) return await necunoscutInainte("verificarea PIN-ului");
-  const sofer = Array.isArray(soferiData) && soferiData.length > 0 ? soferiData[0] : null;
-  if (!sofer) {
-    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "pin_invalid", error_msg: "no match" });
-    return new Response(JSON.stringify({ error: "PIN invalid sau inactiv" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // F04: limita pe PIN-uri greșite ÎNAINTEA verificării PIN-ului, pe toate căile. r2 (jak F04 r1 P1): la reconciliere (rezervor cu cheia
+  // paginii) cererea poate fi DEJA salvată, iar căutarea ei vine abia după PIN → blocarea / limita indisponibilă = rezultat NECUNOSCUT
+  // (503, necunoscut: true, „apasă din nou, nu se dublează” — aceeași cheie, mai târziu), nu „nimic înregistrat”.
+  const lp = await limitaEsecuriPin(supabase, active_id, ip);
+  if (!lp.ok && reconciliere) return await necunoscutInainte(lp.eroare ? "limita pin (citirea)" : "limita pin (blocat)");
+  if (lp.eroare) {
+    await logAudit(supabase, { active_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "limita pin: verificarea a picat" });
+    return json({ error: MESAJ_LIMITA_INDISPONIBILA, cod: "LIMITA_INDISPONIBILA" }, 503);
   }
+  if (!lp.ok) {
+    await logAudit(supabase, { active_id, ip, ua, cantitate, qr_sursa, rezultat: "rate_limited", error_msg: "pin: prea multe incercari gresite" });
+    return json({ error: `Prea multe PIN-uri greșite. Așteaptă ${FEREASTRA_PIN_MIN} minute sau contactează biroul.`, cod: "PIN_BLOCAT" }, 429);
+  }
+
+  // r3 (jak F05 r2 P1): încercarea se numără ÎNAINTEA verificării PIN-ului — rândul „pin_invalid / no match” se scrie întâi (rezervare);
+  // dacă scrierea pică, PIN-ul NU se verifică (același răspuns pentru PIN bun și greșit). Înainte, „PIN greșit” = 401 chiar dacă
+  // jurnalizarea încercării picase (logAudit ignoră erorile) → încercări nenumărate.
+  const rezervare = await rezervaIncercarePin(supabase, { active_id, ip, ua, cantitate, qr_sursa, geo_lat, geo_lng });
+  if (rezervare === null && reconciliere) return await necunoscutInainte("jurnalul incercarii pin");
+  if (rezervare === null) return json({ error: MESAJ_PIN_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
+
+  const { data: soferiData, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });
+  // r2 (jak F04 r1 P2): o eroare / un răspuns nevalid al verificării PIN-ului NU e „PIN greșit” — r3: rezervarea se eliberează
+  // (altfel căderea RPC-ului ar umple contorul și ar bloca PIN-uri bune). Reconcilierea: necunoscut (ca înainte); restul: 503 distinct.
+  const pinIndisponibil = !!pinErr || !Array.isArray(soferiData);
+  if (pinIndisponibil) await elibereazaRezervarePin(supabase, rezervare, "indisponibil");
+  if (pinIndisponibil && reconciliere) return await necunoscutInainte("verificarea PIN-ului");
+  if (pinIndisponibil) {
+    await logAudit(supabase, { active_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "pin: verificarea a picat" });
+    return json({ error: MESAJ_PIN_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
+  }
+  const sofer = soferiData.length > 0 ? soferiData[0] : null;
+  // PIN greșit: rândul rezervat rămâne numărat (nu se mai scrie un al doilea rând „no match”)
+  if (!sofer) return new Response(JSON.stringify({ error: "PIN invalid sau inactiv" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // PIN bun: rezervarea nu mai e o încercare greșită (dacă eliberarea pică, rămâne numărată — conservator)
+  await elibereazaRezervarePin(supabase, rezervare, "ok");
 
   // r2 (Jakarinos r1 P1): retrimiterea unei cereri DEJA salvate (răspunsul s-a pierdut) se reconciliază chiar dacă limita pe oră e atinsă
   // (sau utilajul a fost scos din uz între timp): nu e o alimentare nouă. Doar după PIN; doar pentru cheia trimisă de pagină.
@@ -326,7 +368,11 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   }
   if (utilajInactiv && !cerereSalvata) return await refuzInactiv();
 
-  const rl = cerereSalvata ? { ok: true, count: 0 } : await checkRateLimit(supabase, active_id, pin);
+  const rl: { ok: boolean; count: number; eroare?: boolean } = cerereSalvata ? { ok: true, count: 0 } : await checkRateLimit(supabase, active_id, sofer.employee_id);
+  if (rl.eroare) {
+    await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "limita ora: verificarea a picat" });
+    return json({ error: MESAJ_LIMITA_INDISPONIBILA, cod: "LIMITA_INDISPONIBILA" }, 503);
+  }
   if (!rl.ok) {
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "rate_limited", error_msg: `${rl.count}/5` });
     return new Response(JSON.stringify({ error: "Prea multe submituri. Așteaptă 60 min sau contactează biroul." }), { status: 429, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
