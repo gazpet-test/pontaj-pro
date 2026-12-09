@@ -152,10 +152,12 @@ def main(argv):
         except subprocess.TimeoutExpired:
             pass
         if oprire_la is None and (RADACINA / 'OPRIT').exists():
-            # oprirea curată a cozii (ca `coada opreste`): după banda curentă, modelul oprit, lacătul eliberat
-            try: pathlib.Path(ROOT, 'opreste').touch()
-            except OSError: pass
             oprire_la = time.monotonic(); jurnal('oprire_ceruta')
+        if oprire_la is not None:
+            # oprirea curată a cozii (ca `coada opreste`), REÎNCERCATĂ la fiecare verificare (Jak #1354 r2): workerul aflat încă la pornire
+            # șterge fișierul `opreste`, iar o scriere eșuată nu trebuie să piardă semnalul; termenul forțat rămâne cel de la prima cerere
+            try: pathlib.Path(ROOT, 'opreste').touch()
+            except OSError: jurnal('oprire_semnal_esuat')
         if oprire_la is not None and time.monotonic() - oprire_la > OPRIRE_FORTATA_S:
             jurnal('oprire_fortata'); k32.TerminateJobObject(job, 1)
             rc = p.wait(); break
