@@ -4,11 +4,17 @@
 #
 # La fiecare rulare: o singură preluare din coadă (node main.mjs --o-data), apoi iese. Coada goală = ieșire imediată, fără apel AI.
 #
-# PERIMETRUL DE ÎNCREDERE (review r2): dosarul RADACINA = C:\ProgramData\Gazpet\grafic-automat, cu ACL doar pentru contul serverului,
-# SYSTEM și Administrators. Cine poate scrie acolo poate schimba și lansatorul, deci verificările de mai jos NU autentifică proveniența
-# împotriva unui administrator: ele prind DERIVA (cod editat, fișiere în plus, alt commit) și refuză să pornească pe ea. Lansatorul
-# verifică el însuși că niciun grup larg (Users, Everyone, Authenticated Users, INTERACTIVE, CodexSandboxUsers…) nu are drept de
-# scriere pe RADACINA. Referința „commit autorizat” = refs/remotes/origin/main din clona `cod`, actualizată doar printr-un pas deliberat.
+# PERIMETRUL DE ÎNCREDERE (review r2–r3; RISC ACCEPTAT de owner 09.12.2026, varianta A): dosarul RADACINA =
+# C:\ProgramData\Gazpet\grafic-automat, scriibil DOAR de contul serverului, SYSTEM și Administrators. Cine poate scrie acolo poate schimba
+# și lansatorul, deci verificările de mai jos NU autentifică proveniența împotriva unui administrator / a contului serverului: ele prind
+# DERIVA (cod editat, fișiere în plus, alt commit, drepturi lărgite) și refuză să pornească pe ea. Referința „commit autorizat” =
+# refs/remotes/origin/main din clona `cod`, actualizată doar printr-un pas deliberat — autentificarea ei e o responsabilitate operațională
+# (cine face fetch-ul), nu o proprietate verificată de lansator.
+# Lansatorul verifică perimetrul pe SID-uri (listă PERMISĂ, nu listă de grupuri interzise): pe RADACINA, lansator.py, `cod`, `.git`
+# (config, HEAD, packed-refs, refs/**, objects), worker/, src/ și pe fiecare fișier executat, orice ACE de tip „allow” cu drept de
+# scriere / ștergere / schimbare de drepturi pentru alt SID decât SYSTEM, Administrators sau contul curent = refuz; la fel proprietarul.
+# Pe dosarul părinte al RADACINA se refuză orice drept de ștergere / redenumire a lui RADACINA (DELETE_CHILD, WRITE_DAC…) pentru alte SID-uri.
+# Nicio componentă a acestor căi (inclusiv strămoșii RADACINA) nu poate fi legătură simbolică / junction.
 #
 #   - oprire de urgență: fișierul RADACINA\OPRIT (orice conținut) → nu pornește nimic;
 #   - o singură instanță: lacăt pe fișier + Job Object cu „kill on job close” în care lansatorul SE PUNE PE SINE înainte de orice proces
@@ -39,7 +45,7 @@ def _principal():
     SECRETE = pathlib.Path(r'C:\Users\Gazpet-Ai\.secrete')
     NODE = r'C:\Program Files\nodejs\node.exe'
     GIT = r'C:\Program Files\Git\cmd\git.exe'
-    ICACLS = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'icacls.exe')
+    WHOAMI = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'whoami.exe')
     GIT_SIGUR = [GIT, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', str(COD)]
     DOSARE_COD = ('worker/grafic-automat/', 'src/graficMotor/')
     FISIERE_COD = ('package.json',)
@@ -48,8 +54,14 @@ def _principal():
     CHEIE_PUBLICA = 'sb_publishable_s2KdYbRDiSsl3BUxBSiqqw_TWnbR7gH'  # cheia publică a proiectului (ca în aplicația web), nu un secret
     LIMITA_S = 45 * 60
     FARA_FEREASTRA = 0x08000000  # CREATE_NO_WINDOW
-    GRUPURI_LARGI = ('everyone', 'builtin\\users', 'nt authority\\authenticated users', 'nt authority\\interactive',
-                     'nt authority\\service', 'nt authority\\batch', 'codexsandboxusers')
+    SID_PERMISE_FIX = {'SY', 'BA', 'S-1-5-18', 'S-1-5-32-544'}  # SYSTEM, Administrators (alias SDDL + forma numerică)
+    # biți care permit modificarea obiectului sau a drepturilor lui (fișier / dosar): scriere, adăugare, EA, ștergere copil, atribute,
+    # DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE, MAXIMUM_ALLOWED, ACCESS_SYSTEM_SECURITY
+    MASCA_SCRIERE = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000 | 0x02000000 | 0x01000000
+    MASCA_PARINTE = 0x40 | 0x40000 | 0x80000 | 0x10000000  # pe părintele RADACINA: ștergere copil (redenumire / înlocuire), drepturi, GA
+    DREPT_SDDL = {'GA': 0x10000000, 'GR': 0x80000000, 'GW': 0x40000000, 'GX': 0x20000000, 'RC': 0x20000, 'SD': 0x10000, 'WD': 0x40000,
+                  'WO': 0x80000, 'CC': 0x1, 'DC': 0x2, 'LC': 0x4, 'SW': 0x8, 'RP': 0x10, 'WP': 0x20, 'DT': 0x40, 'LO': 0x80,
+                  'CR': 0x100, 'FA': 0x1F01FF, 'FR': 0x120089, 'FW': 0x120116, 'FX': 0x1200A0}
     proba = '--proba' in sys.argv[1:]
 
     def fisier_jurnal():
@@ -102,15 +114,90 @@ def _principal():
         return h  # handle-ul NU se închide: rămâne deschis cât trăiește lansatorul; la moartea lui, kill-on-close oprește tot jobul
 
     # ── verificări ──
-    def acl_strict():
-        r = subprocess.run([ICACLS, str(RADACINA)], capture_output=True, text=True, timeout=60, creationflags=FARA_FEREASTRA,
-                           stdin=subprocess.DEVNULL)
-        if r.returncode != 0:
-            raise ValueError('icacls a eșuat pe dosarul lansatorului')
-        for linie in r.stdout.lower().splitlines():
-            for g in GRUPURI_LARGI:
-                if g + ':' in linie and re.search(r'\((?:[^)]*,)?(f|m|w|wd|ad|wdac|wo)(?:,[^)]*)?\)', linie):
-                    raise ValueError(f'dosarul lansatorului e scriibil de un grup larg ({g}) — refuz')
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                                          ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                                                          ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(wintypes.ULONG)]
+    k32.LocalFree.restype = ctypes.c_void_p
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+
+    def sddl(cale):
+        sd = ctypes.c_void_p()
+        rc = adv.GetNamedSecurityInfoW(str(cale), 1, 0x1 | 0x4, None, None, None, None, ctypes.byref(sd))  # SE_FILE_OBJECT; OWNER | DACL
+        if rc != 0:
+            raise ValueError(f'nu pot citi drepturile pe {cale} ({rc})')
+        try:
+            s, n = wintypes.LPWSTR(), wintypes.ULONG()
+            if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x1 | 0x4, ctypes.byref(s), ctypes.byref(n)):
+                raise ValueError(f'nu pot converti drepturile pe {cale} ({ctypes.get_last_error()})')
+            try:
+                return s.value
+            finally:
+                k32.LocalFree(s)
+        finally:
+            k32.LocalFree(sd)
+
+    def masca(drepturi):
+        if re.fullmatch(r'0[xX][0-9a-fA-F]+', drepturi):
+            return int(drepturi, 16)
+        if len(drepturi) % 2:
+            return 0xFFFFFFFF
+        m = 0
+        for i in range(0, len(drepturi), 2):
+            m |= DREPT_SDDL.get(drepturi[i:i + 2].upper(), 0xFFFFFFFF)  # cod necunoscut = tratat ca scriere (fail-closed)
+        return m
+
+    def sid_curent():
+        r = subprocess.run([WHOAMI, '/user', '/fo', 'csv', '/nh'], capture_output=True, text=True, timeout=60,
+                           creationflags=FARA_FEREASTRA, stdin=subprocess.DEVNULL)
+        m = re.search(r'"(S-1-5-21-[0-9-]+)"', r.stdout or '')
+        if r.returncode != 0 or not m:
+            raise ValueError('nu pot afla SID-ul contului curent')
+        return m.group(1)
+
+    def drepturi_stricte(cale, permise, masca_interzisa, verifica_proprietar=True):
+        s = sddl(cale)
+        if verifica_proprietar:
+            m = re.match(r'O:([^:]+?)(?=[DGS]:|$)', s)
+            if not m or m.group(1) not in permise:
+                raise ValueError(f'proprietar nepermis pe {cale} — refuz')
+        d = re.search(r'D:([^(]*)(.*?)(?=S:|$)', s)
+        if not d:
+            raise ValueError(f'fără DACL pe {cale} (acces total) — refuz')
+        if 'NO_ACCESS_CONTROL' in d.group(1):
+            raise ValueError(f'DACL nul pe {cale} — refuz')
+        for tip, steaguri, drepturi, _, _, sid in re.findall(r'\(([^;()]*);([^;()]*);([^;()]*);([^;()]*);([^;()]*);([^;()]*)(?:;[^()]*)?\)', d.group(2)):
+            if tip.upper() in ('D', 'OD', 'XD'):
+                continue  # ACE de refuz: nu lărgește accesul
+            if sid in permise or (sid in ('CO', 'S-1-3-0') and 'IO' in steaguri.upper()):
+                continue  # CREATOR OWNER moștenit: se aplică doar celor care pot deja crea (adică celor permiși)
+            if masca(drepturi) & masca_interzisa:
+                raise ValueError(f'drept de scriere pentru {sid} pe {cale} — refuz (doar SYSTEM, Administrators și contul serverului)')
+
+    def fara_legatura(cale):
+        if cale.is_symlink() or (os.lstat(cale).st_file_attributes & 0x400):  # FILE_ATTRIBUTE_REPARSE_POINT
+            raise ValueError(f'legătură / junction pe cale: {cale} — refuz')
+
+    def perimetru():
+        permise = SID_PERMISE_FIX | {sid_curent()}
+        for a in reversed(RADACINA.parents):
+            if a.parent != a:
+                fara_legatura(a)
+        drepturi_stricte(RADACINA.parent, permise, MASCA_PARINTE, verifica_proprietar=False)
+        obiecte = [RADACINA, RADACINA / 'lansator.py', COD, COD / '.git', COD / '.git' / 'config', COD / '.git' / 'HEAD',
+                   COD / '.git' / 'objects', COD / 'worker', COD / 'src', COD / 'package.json']
+        if (COD / '.git' / 'packed-refs').exists():
+            obiecte.append(COD / '.git' / 'packed-refs')
+        for baza in (COD / '.git' / 'refs', COD / 'worker' / 'grafic-automat', COD / 'src' / 'graficMotor'):
+            obiecte.append(baza)
+            for r, dosare, fisiere in os.walk(baza, followlinks=False):
+                obiecte.extend(pathlib.Path(r) / n for n in dosare + fisiere)
+        for o in obiecte:
+            fara_legatura(o)
+            drepturi_stricte(o, permise, MASCA_SCRIERE)
 
     def git(*arg):
         r = subprocess.run(GIT_SIGUR + list(arg), capture_output=True, timeout=120, creationflags=FARA_FEREASTRA, stdin=subprocess.DEVNULL)
@@ -193,10 +280,10 @@ def _principal():
         if proba: print('altă rulare e în curs')
         return
     try:
-        job = intra_in_job()  # ÎNAINTEA oricărui proces copil (icacls, git, node)
-        acl_strict()
+        job = intra_in_job()  # ÎNAINTEA oricărui proces copil (whoami, git, node)
         if not WORKER.is_file():
             raise ValueError('lipsește cod\\worker\\grafic-automat\\main.mjs')
+        perimetru()
         commit = cod_verificat()
         secret = citeste('grafic_worker_secret.txt', r'[0-9a-f]{64}')
         cheie = citeste('grafic_anthropic_api_key.txt', r'sk-ant-[A-Za-z0-9_\-]{20,300}')
@@ -205,7 +292,7 @@ def _principal():
         if proba: print('REFUZ:', e)
         return
     if proba:
-        print(f'OK: în job, ACL strict, cod {commit} identic byte cu byte cu commit-ul din main, secretele există și au formatul cerut; '
+        print(f'OK: în job, perimetru strict (SID-uri, fără legături), cod {commit} identic byte cu byte cu commit-ul din main, secretele există și au formatul cerut; '
               'workerul NU a fost pornit (--proba)')
         return
 

@@ -12,6 +12,10 @@ Lansatorul `scripts/server/grafic_worker_lansator.py` face o singură preluare (
    larg are drept de scriere) cu `lansator.py` = copia byte cu byte din main și `cod\` = clonă git a repo-ului făcută cu `-c core.autocrlf=false`
    (fișierele trebuie să fie identice byte cu byte cu blob-urile din commit), pe commit-ul din main care conține workerul; actualizarea = pas
    deliberat: `git -C cod fetch origin main` + `checkout <commit>`. Dosarul `cod` nu primește `npm install` (workerul nu are dependențe externe).
+   **Risc acceptat (owner, 09.12.2026, după review Jakarinos r3):** lansatorul prinde deriva (cod editat, fișiere în plus, alt commit, drepturi
+   lărgite pe SID-uri, legături / junction pe cale), dar NU poate autentifica proveniența față de cineva care are deja drept de scriere în
+   dosar (contul serverului, administratori): acela poate schimba și lansatorul, și copia locală a lui `origin/main`. Protecția reală =
+   drepturile dosarului + cine face `fetch`-ul.
 2. Secretele în `C:\Users\Gazpet-Ai\.secrete\`: `grafic_worker_secret.txt` (scripts/server/secret_nou.sh) și `grafic_anthropic_api_key.txt` (cheia dedicată).
 3. Proba: `python -I -B lansator.py --proba` (verifică tot, nu pornește workerul).
 4. Task-ul: `bash scripts/server/task_nou.sh "Grafic automat worker (Gazpet)" C:/ProgramData/Gazpet/grafic-automat/lansator.py 2`.
