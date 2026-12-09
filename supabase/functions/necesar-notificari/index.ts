@@ -10,6 +10,12 @@
 //   fără text de eroare din BD. Ramura „sosire” (din UI) neschimbată.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { cronSauOwner } from '../_shared/poartaCron.ts'
+import { poartaModulFamilii } from '../_shared/poartaModul.ts'
+
+// cine gestionează consumabilele (Consumabile.jsx → canManage): administrativ* / consumabile* (cu sub-module) + achizitii exact;
+// owner-ul trece oricum
+const FAMILII_GESTIUNE = ['administrativ', 'consumabile']
+const EXACTE_GESTIUNE = ['achizitii']
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -48,16 +54,18 @@ Deno.serve(async (req) => {
 
   // ================= SOSIRE (din UI, JWT utilizator) =================
   if (actiune === 'sosire') {
-    const authHeader = req.headers.get('Authorization') || ''
-    const sbUser = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!,
-      { global: { headers: { Authorization: authHeader } } })
-    const { data: userData, error: uErr } = await sbUser.auth.getUser()
-    if (uErr || !userData?.user) return json({ ok: false, error: 'neautentificat' }, 401)
+    // F02 (audit edge 09.12.2026): anunțul de sosire îl dă doar cine gestionează consumabilele — aceeași regulă ca
+    // ecranul (Consumabile.jsx, canManage): owner sau acces administrativ / achizitii / consumabile (cu sub-module);
+    // apoi evenimentul trebuie să existe: runda e marcată „primita” (ecranul o marchează înainte de apel).
+    const acces = await poartaModulFamilii(req, sb, FAMILII_GESTIUNE, EXACTE_GESTIUNE)
+    if (!acces.ok) return json({ ok: false, error: acces.status === 401 ? 'neautentificat' : 'fara_drept' }, acces.status)
 
     const rundaId = Number(body.runda_id)
     if (!rundaId) return json({ ok: false, error: 'lipsa_runda_id' }, 400)
-    const { data: runda } = await sb.from('necesar_runde').select('id, saptamana, status').eq('id', rundaId).maybeSingle()
+    const { data: runda, error: eRunda } = await sb.from('necesar_runde').select('id, saptamana, status').eq('id', rundaId).maybeSingle()
+    if (eRunda) return json({ ok: false, error: 'citire_runda' }, 500)
     if (!runda) return json({ ok: false, error: 'runda_inexistenta' }, 404)
+    if (runda.status !== 'primita') return json({ ok: false, error: 'runda_nu_e_primita' }, 409)
 
     const { data: linii } = await sb.from('necesar_linii')
       .select('cerut_de, site_id, cantitate, um, denumire_libera, sites(name), necesar_articole(denumire)')

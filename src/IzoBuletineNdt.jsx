@@ -29,7 +29,11 @@ import {
 } from './izoNdtImparteLogica.js'
 import ImportDosarPanel from './IzoNdtImportDosar.jsx'
 import { previzualizeazaOrfani, stergeOrfani, sumarOrfani } from './izoNdtOrfaniLogica.js'
-import { citireLocalaDinServer, citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
+import { citireConfirmareDinLocala, randuriPentruTabel, descrieMotiv } from './izoNdtImportDosar.js'
+import {
+  citireLocalaInitiala, motivFaraPrecompletare, precompletareLocala, randuriDinCitireSalvata, cheiEliminateActive,
+  evalueazaCiorneTronson, confirmaCiorneInLot, amprentaSurse, MOTIVE_MANUALE,
+} from './izoNdtConfirmaToate.js'
 
 const G = {
   bg:'#0D1117', card:'#161B22', surface:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D', border2:'#21262D',
@@ -70,6 +74,53 @@ async function totPeBucati(ids, construieste, viu) {
   }
   return out
 }
+// Sursele verificărilor automate (§23) ale unui tronson: sudurile din pachete + rândurile buletinelor confirmate (arhiva). Necitite = null +
+// `eroare` (L18). O singură definiție pentru ecranul de confirmare și pentru „Confirmă buletinele curate” (L19). `viu()` aruncă la anulare
+// (ecranul a trecut la altă entitate): atunci funcția aruncă și ea, nu întoarce un context parțial.
+async function citesteContextVerificari(tronson, buletineTronson, viu) {
+  const confirmate = buletineTronson.filter(b => b.stare === 'confirmat')
+  const peId = new Map(confirmate.map(b => [b.id, b]))
+  const out = { coduriPachete: null, arhiva: null, eroare: null, gata: true }
+  try {
+    const pachete = await tot(() => supabase.from('executie_pachete_lansare').select('id').eq('tronson_id', tronson.id), viu)
+    const tevi = await totPeBucati(pachete.map(p => p.id), b => supabase.from('executie_tevi').select('id, tip_rand, sudura_cod').in('pachet_id', b), viu)
+    out.coduriPachete = coduriDinPachete(tevi, tronson.cod).chei
+  } catch (e) { viu(); out.eroare = `pachete: ${e?.message || e}` }
+  try {
+    const r = await totPeBucati(confirmate.map(b => b.id), b => supabase.from('sud_buletin_randuri').select('id, buletin_id, tronson_nr, nr, sufix, refacuta, remediere, rezultat, data_inspectie').in('buletin_id', b), viu)
+    out.arhiva = r.map(x => randArhivaPentruStare(x, peId.get(x.buletin_id)))
+  } catch (e) { viu(); out.eroare = [out.eroare, `arhivă: ${e?.message || e}`].filter(Boolean).join('; ') }
+  viu()
+  return out
+}
+
+// „Confirmă buletinele curate”: starea completă a ciornelor unui tronson, citită din BD, evaluată cu funcțiile ecranului individual.
+// `buletine` / `eliminate` = cele deja citite de listă (null = se recitesc acum: pasul dinaintea fiecărei confirmări din lot).
+// Orice citire picată = context incomplet = nicio ciornă eligibilă (L18), nu „fără probleme”.
+// `doar` = id-ul unui singur buletin (recitirea din lot, înainte și după scriere): citirile se aduc doar pentru el (în orice stare), celelalte
+// ciorne ies „necitit” (nu contează acolo), iar rezultatul are și `amprenta` surselor lui (amprentaSurse, Jakarinos r1 P1).
+async function citesteEvaluareCiorne({ proiectId, tronson, buletine = null, eliminate = null, doar = null, viu }) {
+  const [bul, elim] = await Promise.all([
+    buletine || tot(() => supabase.from('sud_buletine').select(COLOANE_BULETIN).eq('proiect_id', proiectId).eq('tronson_id', tronson.id), viu),
+    eliminate || tot(() => supabase.from('sud_suduri_eliminate').select('id, cheie, motiv, inlocuita_de, activ, creat_de, creat_la, retras_de, retras_la, retras_motiv').eq('tronson_id', tronson.id), viu),
+  ])
+  const ids = doar != null ? [doar] : bul.filter(b => b.stare === 'ciorna').map(b => b.id)
+  const ctx = await citesteContextVerificari(tronson, bul, viu)
+  const context = { ...ctx, eliminate: cheiEliminateActive(elim) }
+  let citiri = null, citiriAi = null
+  try {
+    const rc = await totPeBucati(ids, b => supabase.from('sud_buletine').select('id, citiri').eq('proiect_id', proiectId).in('id', b), viu)
+    citiri = new Map(rc.map(r => [r.id, r.citiri ?? null]))
+    const ra = await totPeBucati(ids, b => supabase.from('sud_citiri').select('id, buletin_id, tip, model, stare, citire, creat_la, cheie_idempotenta, eroare_cod').in('buletin_id', b), viu)
+    citiriAi = new Map()
+    for (const r of ra) { if (!citiriAi.has(r.buletin_id)) citiriAi.set(r.buletin_id, []); citiriAi.get(r.buletin_id).push(r) }
+  } catch (e) { viu(); context.eroare = [context.eroare, `citirile ciornelor: ${e?.message || e}`].filter(Boolean).join('; '); citiri = null; citiriAi = null }
+  viu()
+  const stocare = stocareLocala()
+  const ev = evalueazaCiorneTronson({ buletine: bul, tronsonCod: tronson.cod, context, citiri, citiriAi, pastrate: id => cereriNdtPastrate(stocare, id) })
+  return doar != null ? { ...ev, amprenta: amprentaSurse({ context, citiri, citiriAi }, doar) } : ev
+}
+
 async function corpEroareEdge(error) {
   try { return error?.context && typeof error.context.json === 'function' ? await error.context.clone().json() : null } catch { return null }
 }
@@ -156,6 +207,8 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
   const [curatare, setCuratare] = useState(null)
   const [localeMemorie, setLocaleMemorie] = useState({})  // buletin id → citirea locală din JSON-ul importului (ciornele încărcate fără ea)
   const [reloadKey, setReloadKey] = useState(0)
+  const [lot, setLot] = useState(false)           // „Confirmă buletinele curate” în curs: tronsonul, panourile și detaliul stau pe loc
+  const [rezLot, setRezLot] = useState(null)      // rezultatul ultimului lot { proiectId, tronsonId, c, t }: independent de recitirea listei
   const [toast, setToast] = useState(null)
   const gen = useRef(0)
   const deschideDupa = useRef(null)               // buletinul de deschis după trecerea pe tronsonul lui (dublura de pe alt tronson)
@@ -254,7 +307,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
       {toast && <div style={{ position:'fixed', bottom:24, right:24, padding:'12px 18px', background:G.card, border:`1px solid ${toast.c}`, borderRadius:10, color:G.text, fontSize:13, zIndex:9999, maxWidth:420 }}>{toast.msg}</div>}
       <div style={{ ...S.card, display:'flex', flexWrap:'wrap', gap:12, alignItems:'center' }}>
         <div style={{ fontSize:18, fontWeight:700 }}>🧪 Buletine NDT</div>
-        <select value={tronsonId || ''} onChange={e => { if (poatePleca()) setTronsonId(Number(e.target.value)) }} style={S.input} aria-label="Tronson">
+        <select value={tronsonId || ''} onChange={e => { if (!lot && poatePleca()) setTronsonId(Number(e.target.value)) }} style={S.input} aria-label="Tronson" disabled={lot}>
           {tronsoane.map(t => <option key={t.id} value={t.id}>{t.cod}</option>)}
         </select>
         <select value={filtre.metoda} onChange={e => setFiltre(f => ({ ...f, metoda: e.target.value }))} style={S.input} aria-label="Filtru metodă">
@@ -267,8 +320,8 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
         </select>
         {drept.buletine
           ? <>
-              <button style={S.btnP} onClick={() => { if (incarcare || !poatePleca()) return; setIncarcare(true); setDeschis(null) }} disabled={!tronson}>⬆ Încarcă buletin</button>
-              <button style={S.btnS} onClick={() => { if (!poatePleca()) return; setImportDosar(true); setIncarcare(false); setDeschis(null) }} disabled={!tronson || importDosar}>📁 Import în masă din dosar</button>
+              <button style={S.btnP} onClick={() => { if (lot || incarcare || !poatePleca()) return; setIncarcare(true); setDeschis(null) }} disabled={!tronson || lot}>⬆ Încarcă buletin</button>
+              <button style={S.btnS} onClick={() => { if (lot || !poatePleca()) return; setImportDosar(true); setIncarcare(false); setDeschis(null) }} disabled={!tronson || importDosar || lot}>📁 Import în masă din dosar</button>
             </>
           : <span style={{ fontSize:12, color: drept.eroare ? G.red : G.muted }}>{drept.eroare ? `Dreptul nu s-a putut verifica: ${drept.eroare}` : 'Doar citire (încarcă managerul de proiect, responsabilul CTC sau owner-ul).'}</span>}
         {drept.buletine && drept.eroare && <span style={{ fontSize:12, color:G.yellow }}>Dreptul buletinelor nu s-a putut verifica complet: {drept.eroare}</span>}
@@ -281,6 +334,12 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
 
       {loading && <div style={S.card}>Se încarcă…</div>}
       {eroare && <div style={{ ...S.card, borderColor:G.red, color:G.red }}>Nu s-au putut citi buletinele: {eroare}</div>}
+      {rezLot && rezLot.proiectId === proiectId && rezLot.tronsonId === tronsonId && (
+        <div style={{ ...S.card, borderColor: rezLot.c + '88', display:'flex', gap:10, alignItems:'flex-start' }} role="status" aria-label="Rezultatul confirmării în lot">
+          <div style={{ flex:1, fontSize:12, color: rezLot.c, lineHeight:1.5 }}>✔ Confirmarea buletinelor curate: {rezLot.t}</div>
+          <button style={{ ...S.btnS, padding:'2px 8px', fontSize:12 }} onClick={() => setRezLot(null)} aria-label="Închide rezultatul confirmării în lot">✕</button>
+        </div>
+      )}
 
       {incarcare && tronson && drept.buletine && (
         <IncarcarePanel key={`inc-${tronson.id}`} proiectId={proiectId} tronson={tronson} codTronson={codTronson} poateDebloca={drept.scriere}
@@ -303,6 +362,13 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
           onInchide={() => { if (poatePleca()) setDeschis(null) }} onSchimbat={(msg, c) => { if (msg) anunta(msg, c); reincarca() }} />
       )}
 
+      {dateTronson && tronson && drept.buletine && (
+        <ConfirmaCurate key={`cc-${proiectId}/${tronson.id}`} proiectId={proiectId} tronson={tronson} buletine={dateTronson.buletine} eliminate={dateTronson.eliminate}
+          blocat={incarcare ? 'Închide întâi panoul de încărcare.' : importDosar ? 'Închide întâi panoul de import din dosar.' : null}
+          onInainte={() => { if (!poatePleca()) return false; setDeschis(null); return true }}
+          onLot={setLot} onRezultat={setRezLot} onGata={(msg, c) => { if (msg) anunta(msg, c); reincarca() }} />
+      )}
+
       {dateTronson && (
         <div style={{ ...S.card, padding:0, overflow:'auto', maxHeight:'55vh' }}>
           <table style={{ width:'100%', borderCollapse:'collapse' }}>
@@ -310,7 +376,7 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
             <tbody>
               {!lista.length && <tr><td style={S.td} colSpan={8}>{dateTronson.buletine.length ? 'Niciun buletin cu filtrele alese.' : `Niciun buletin pe tronsonul ${tronson?.cod || ''}.`}</td></tr>}
               {lista.map(b => (
-                <tr key={b.id} onClick={() => { if (deschis === b.id || !poatePleca()) return; setDeschis(b.id); setIncarcare(false) }} style={{ cursor:'pointer', background: deschis === b.id ? G.purple + '18' : 'transparent' }}>
+                <tr key={b.id} onClick={() => { if (lot || deschis === b.id || !poatePleca()) return; setDeschis(b.id); setIncarcare(false) }} style={{ cursor:'pointer', background: deschis === b.id ? G.purple + '18' : 'transparent' }}>
                   <td style={S.td}><b>{b.metoda}</b></td>
                   <td style={S.td}>{b.numar}{b.fortat_motiv && <span title={`Încărcat forțat: ${b.fortat_motiv}`} style={{ color:G.orange }}> ⚑</span>}</td>
                   <td style={S.td}>{fmtData(b.data_buletin)}</td>
@@ -335,6 +401,107 @@ export default function IzoBuletineNdt({ proiectId, tronsoane, initialTronsonId,
             onSchimbat={(msg) => { anunta(msg); reincarca() }} />
         </div>
       )}
+    </div>
+  )
+}
+
+// ── „✔ Confirmă buletinele curate” (07.12.2026, acord owner): pe tronsonul ales ─────────────────────────────────────────────
+// Pe tronson, nu pe proiect: verificările (pachetele, arhiva, sudurile eliminate) sunt ale tronsonului, ca în ecranul individual, iar
+// lista pe care omul o vede e a tronsonului. Curată = rândurile restaurate exact ca în detaliu, 0 erori de format, 0 avertismente
+// (izoNdtConfirmaToate.js). Restul rămân pentru detaliu, numărate pe motive. Fiecare buletin se confirmă separat (fn_sud_buletin_confirma,
+// versiunea citită), după o recitire completă a stării lui; la prima problemă bucla se oprește, iar lista se recitește.
+function ConfirmaCurate({ proiectId, tronson, buletine, eliminate, blocat, onInainte, onLot, onRezultat, onGata }) {
+  const [ev, setEv] = useState(null)              // { tronsonId, rez } | { tronsonId, eroare }
+  const [lucru, setLucru] = useState(false)
+  const [mesaj, setMesaj] = useState(null)
+  const gen = useRef(0)                           // evaluarea afișată (o recitire a listei o înlocuiește)
+  const genLot = useRef(0)                        // lotul în curs: se oprește doar la demontare (alt tronson / alt ecran — cheia = tronsonul)
+  const blocare = useRef(false)
+  const onLotRef = useRef(onLot)
+  onLotRef.current = onLot
+  const nrCiorne = (buletine || []).filter(b => b.stare === 'ciorna').length
+  // demontare (alt tronson / alt proiect / alt ecran): lotul se oprește la următorul pas, iar părintele se deblochează ACUM; răspunsurile
+  // lotului vechi nu mai ating nimic (Jakarinos r1 P2: un lot nou poate porni între timp în componenta nouă)
+  useEffect(() => () => { gen.current++; genLot.current++; if (blocare.current) { blocare.current = false; onLotRef.current(false) } }, [])
+  useEffect(() => {
+    setEv(null)
+    if (!nrCiorne || !tronson) return
+    const g = ++gen.current
+    const viu = () => { if (g !== gen.current) throw new Error('citire anulată') }
+    citesteEvaluareCiorne({ proiectId, tronson, buletine, eliminate, viu })
+      .then(rez => { if (g === gen.current) setEv({ tronsonId: tronson.id, rez }) },
+        e => { if (g === gen.current) setEv({ tronsonId: tronson.id, eroare: e?.message || String(e) }) })
+  }, [proiectId, tronson?.id, tronson?.cod, buletine, eliminate]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // rezultatul lotului îl ține și îl arată părintele (onRezultat): rămâne și când recitirea nu mai are ciorne sau pică (Jakarinos r2 + r3 P1)
+  if (!tronson || !nrCiorne) return null
+  const cur = nrCiorne > 0 && ev && ev.tronsonId === tronson.id ? ev : null
+  const rez = cur?.rez || null
+  const n = rez ? rez.eligibile.length : 0
+  const manuale = rez ? Object.keys(MOTIVE_MANUALE).filter(k => rez.manuale[k]?.length).map(k => `${rez.manuale[k].length} ${MOTIVE_MANUALE[k]}`) : []
+
+  const confirma = async () => {
+    if (blocare.current || !rez || !n) return
+    if (blocat) { setMesaj({ c: G.yellow, t: blocat }); return }
+    if (!onInainte()) return
+    const lista = rez.eligibile
+    const linii = lista.slice(0, 15).map(x => `• ${x.buletin.metoda} ${x.buletin.numar} din ${fmtData(x.buletin.data_buletin)} — ${x.args.p_randuri.length} rânduri`)
+    if (!window.confirm(`Confirmi ${lista.length} ${lista.length === 1 ? 'buletin curat' : 'buletine curate'} de pe tronsonul ${tronson.cod}?\n\n${linii.join('\n')}${lista.length > 15 ? `\n… și încă ${lista.length - 15}` : ''}\n\nFiecare se confirmă separat, cu rândurile și verificările din detaliul lui (fără erori, fără avertismente). La prima problemă mă opresc; ce s-a confirmat rămâne. Rândurile confirmate nu se mai modifică (corectura = anulare + reîncărcare).`)) return
+    blocare.current = true
+    const g = ++genLot.current
+    const valid = () => g === genLot.current
+    const viu = () => { if (!valid()) throw new Error('operație anulată') }
+    setLucru(true); setMesaj(null); onRezultat(null); onLot(true)
+    let r
+    try {
+      r = await confirmaCiorneInLot({
+        lista, valid,
+        reevalueaza: async id => {
+          const e = await citesteEvaluareCiorne({ proiectId, tronson, doar: id, viu })
+          const x = e.eligibile.find(y => y.buletin.id === id)
+          if (x) return { eligibil: true, args: x.args, amprenta: e.amprenta }
+          const motiv = Object.keys(e.manuale).find(k => e.manuale[k].some(b => b.id === id)) || 'nu_e_ciorna'
+          return { eligibil: false, motiv }
+        },
+        scrie: args => supabase.rpc('fn_sud_buletin_confirma', args),
+        // după scriere: aceleași surse, recitite (pachete, eliminate, arhiva altor buletine, citirile lui) → amprenta de comparat
+        verificaDupa: async id => (await citesteEvaluareCiorne({ proiectId, tronson, doar: id, viu })).amprenta,
+      })
+    } catch (e) { r = { reusite: 0, oprit: 'recitire', mesaj: e?.message || String(e) } }
+    if (!valid()) return   // lot vechi (componenta demontată): nu mai atinge nimic; deblocarea a făcut-o demontarea
+    blocare.current = false
+    onLot(false)
+    setLucru(false)
+    const fel = b => (b ? `${b.metoda} ${b.numar}` : '')
+    const t = r.oprit === null ? null
+      : r.oprit === 'schimbat' ? `M-am oprit la ${fel(r.buletin)}: s-a schimbat între timp (${MOTIVE_MANUALE[r.motiv] || 'nu mai e ciornă sau are alte rânduri / altă versiune'}). Lista se recitește.`
+      : r.oprit === 'recitire' ? `M-am oprit${r.buletin ? ` la ${fel(r.buletin)}` : ''}: starea nu s-a putut reciti (${r.mesaj}). Nimic trimis pentru el.`
+      : r.oprit === 'sursa_schimbata' ? `ATENȚIE: ${fel(r.buletin)} a fost confirmat, dar în timpul confirmării s-a schimbat ceva din ce s-a verificat (o citire nouă, pachetele, sudurile eliminate sau alt buletin confirmat). Deschide-l și verifică-l; dacă e greșit: anulare + reîncărcare. M-am oprit.`
+      : r.oprit === 'dupa' ? `ATENȚIE: ${fel(r.buletin)} a fost confirmat, dar verificarea de după nu s-a putut face (${r.mesaj}). Deschide-l și verifică-l. M-am oprit.`
+      : `M-am oprit la ${fel(r.buletin)}: ${r.mesaj}`
+    // rezultatul îl ține părintele, ÎNAINTEA recitirii listei: rămâne și dacă recitirea pică sau nu mai sunt ciorne (r3 P1)
+    onRezultat({ proiectId, tronsonId: tronson.id, c: r.oprit === null ? G.green : r.tip === 'necunoscut' || r.tip === 'versiune' || r.oprit === 'schimbat' || r.oprit === 'sursa_schimbata' || r.oprit === 'dupa' ? G.yellow : G.red,
+      t: `Confirmate ${r.reusite} din ${lista.length}.${t ? ` ${t}` : ''}` })
+    onGata(r.oprit === null ? `Confirmate ${r.reusite} buletine curate pe tronsonul ${tronson.cod}.` : null, G.green)
+  }
+
+  return (
+    <div style={{ ...S.card, display:'flex', flexDirection:'column', gap:6 }} aria-label="Confirmarea buletinelor curate">
+      <div style={{ display:'flex', flexWrap:'wrap', gap:10, alignItems:'center' }}>
+        <b style={{ fontSize:13 }}>Ciorne pe tronsonul {tronson.cod}: {nrCiorne}</b>
+        {!cur && nrCiorne > 0 && <span style={{ fontSize:12, color:G.muted }}>Se verifică ciornele…</span>}
+        {rez && rez.contextComplet && <span style={{ fontSize:12, color: n ? G.green : G.muted }}>{n} curate (fără erori și fără avertismente)</span>}
+        {rez && n > 0 && (
+          <button style={{ ...S.btnP, background:G.green }} onClick={confirma} disabled={lucru || !!blocat} title={blocat || 'Confirmă, unul câte unul, buletinele fără erori și fără avertismente'}>
+            {lucru ? 'Se confirmă…' : `✔ Confirmă buletinele curate (${n})`}
+          </button>
+        )}
+        {rez && n > 0 && blocat && <span style={{ fontSize:12, color:G.muted }}>{blocat}</span>}
+      </div>
+      {cur?.eroare && <div style={{ fontSize:12, color:G.red }}>Ciornele nu s-au putut verifica: {cur.eroare}. Nimic nu se confirmă în lot.</div>}
+      {rez && !rez.contextComplet && <div style={{ fontSize:12, color:G.red }}>Verificările nu s-au putut face complet: nimic nu se confirmă în lot (confirmarea din detaliu rămâne).</div>}
+      {manuale.length > 0 && <div style={{ fontSize:12, color:G.muted }}>De confirmat din detaliu: {manuale.join(' · ')}.</div>}
+      {mesaj && <Mesaj c={mesaj.c}>{mesaj.t}</Mesaj>}
     </div>
   )
 }
@@ -1211,22 +1378,16 @@ function BuletinDetaliu({ buletin, tronson, poateScrie, poateConfirma = poateScr
   useEffect(() => {
     if (!areConfirmare) return
     let viu = true
-    const alAcestuia = c => !c || c.eroare || (c.antet.metoda === buletin.metoda && c.antet.data === buletin.data_buletin
-      && String(c.antet.numar ?? '').replace(/\s+/g, '').toUpperCase() === String(buletin.numar ?? '').replace(/\s+/g, '').toUpperCase())
     const pastrate = cereriNdtPastrate(stocareLocala(), buletin.id)
     Promise.all([
       supabase.from('sud_buletine').select('citiri').eq('id', buletin.id).maybeSingle(),
       supabase.from('sud_citiri').select('id').eq('buletin_id', buletin.id).limit(1),
     ]).then(([b, c]) => {
       if (!viu) return
-      const faraPrecompletare = c.error ? `citirile AI ale buletinului nu s-au putut verifica (${c.error.message})`
-        : c.data?.length ? 'buletinul are deja o citire AI (încărcată mai jos, dacă e gata)'
-        : pastrate.intrari.length || pastrate.eroare ? 'în acest browser e păstrată o cerere de citire AI a buletinului' : null
-      const mem = alAcestuia(citireLocalaMemorie) ? citireLocalaMemorie : null
-      if (b.error) { setLoc({ gata: true, citire: mem, dinServer: false, faraPrecompletare, eroare: `Citirea locală păstrată la buletin nu s-a putut citi: ${b.error.message}` }); return }
-      const srv = citireLocalaDinServer(b.data?.citiri)
-      if (srv && !alAcestuia(srv)) { setLoc({ gata: true, citire: mem, dinServer: false, faraPrecompletare, eroare: 'Citirea locală păstrată la buletin e a altui buletin (metodă / număr / dată diferite): nu se folosește.' }); return }
-      setLoc({ gata: true, citire: srv || mem, dinServer: !!srv && !srv.eroare, faraPrecompletare, eroare: null })
+      // aceleași funcții ca „Confirmă buletinele curate” (izoNdtConfirmaToate.js, L19)
+      const faraPrecompletare = motivFaraPrecompletare({ eroareCitiriAi: c.error ? String(c.error.message) : null, nrCitiriAi: c.data?.length || 0, pastrate })
+      const l = citireLocalaInitiala({ buletin, citiri: b.data?.citiri, eroare: b.error ? String(b.error.message) : null, memorie: citireLocalaMemorie })
+      setLoc({ gata: true, ...l, faraPrecompletare })
     }, e => { if (viu) setLoc({ gata: true, citire: null, dinServer: false, faraPrecompletare: 'eroare la citire', eroare: e?.message || String(e) }) })
     return () => { viu = false }
   }, [buletin.id]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -1326,11 +1487,7 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
   // citirea locală din dosar (CTC S2): „local_sigur” = rândurile se precompletează la deschidere (marcate „L”); „ai_necesar” = doar la cerere,
   // cu avertismentele ei. Precompletarea e o singură dată, la montare, înaintea citirilor AI salvate (care nu suprascriu un tabel cu rânduri).
   const loc = citireLocala && !citireLocala.eroare ? citireLocala : null
-  const [init] = useState(() => {
-    if (!loc || loc.stare !== 'local_sigur' || faraPrecompletare) return null
-    const r = randuriPentruTabel(loc.randuri)
-    return { randuri: r, citire: citireConfirmareDinLocala(loc), semn: citireLocalaPeServer ? semnaturaRanduri(r) : null }
-  })
+  const [init] = useState(() => precompletareLocala(loc, { faraPrecompletare, peServer: citireLocalaPeServer }))
   const [randuri, setRanduri] = useState(() => init?.randuri || [])
   const [citire, setCitire] = useState(() => init?.citire || null)          // prima citire AI (normalizată) sau citirea locală (_locala)
   const [citire2, setCitire2] = useState(null)        // a doua citire, în comparația deschisă
@@ -1415,9 +1572,9 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
           setSalvate({ gata: true, eroare: null, info: `Există o citire AI ${p._nesalvata ? 'nesalvată, păstrată în acest browser' : 'salvată'} (${p.model}, ${fmtMoment(p.creat_la)}); tabelul are deja rânduri, deci nu a fost încărcată.${infoNote}` })
           return
         }
-        const np = normalizeazaCitire({ citire: p.citire, model: p.model })
+        const np = randuriDinCitireSalvata(p)   // aceeași funcție ca „Confirmă buletinele curate” (L19)
         if (!np.ok) { setSalvate({ gata: true, eroare: `citirea ${p._nesalvata ? 'păstrată în browser' : `salvată #${p.id}`} are alt format: ${np.mesaj}`, info: infoNote.trim() || null }); return }
-        const rows = randuriDinCitire(np.citire)
+        const rows = np.randuri
         const semn = semnaturaRanduri(rows)
         afisat.current = { cerere: p._nesalvata || null, semnatura: semn }
         setCitire(np.citire); setRanduri(rows); setBazaSalvata(p._nesalvata ? null : semn); setVerificat(false)
@@ -1445,25 +1602,11 @@ function Confirmare({ buletin, tronson, buletineTronson, eliminate, onSchimbat, 
   useEffect(() => {
     let g = true
     const viu = () => { if (!g) throw new Error('citire anulată') }
-    const confirmate = buletineTronson.filter(b => b.stare === 'confirmat')
-    const peId = new Map(confirmate.map(b => [b.id, b]))
-    ;(async () => {
-      const out = { coduriPachete: null, arhiva: null, eroare: null, gata: true }
-      try {
-        const pachete = await tot(() => supabase.from('executie_pachete_lansare').select('id').eq('tronson_id', tronson.id), viu)
-        const tevi = await totPeBucati(pachete.map(p => p.id), b => supabase.from('executie_tevi').select('id, tip_rand, sudura_cod').in('pachet_id', b), viu)
-        out.coduriPachete = coduriDinPachete(tevi, tronson.cod).chei
-      } catch (e) { if (!g) return; out.eroare = `pachete: ${e?.message || e}` }
-      try {
-        const r = await totPeBucati(confirmate.map(b => b.id), b => supabase.from('sud_buletin_randuri').select('id, buletin_id, tronson_nr, nr, sufix, refacuta, remediere, rezultat, data_inspectie').in('buletin_id', b), viu)
-        out.arhiva = r.map(x => randArhivaPentruStare(x, peId.get(x.buletin_id)))
-      } catch (e) { if (!g) return; out.eroare = [out.eroare, `arhivă: ${e?.message || e}`].filter(Boolean).join('; ') }
-      if (g) setCtx(out)
-    })()
+    citesteContextVerificari(tronson, buletineTronson, viu).then(out => { if (g) setCtx(out) }, () => {})
     return () => { g = false }
   }, [tronson.id, tronson.cod, idsConfirmate]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const cheiEliminate = useMemo(() => (Array.isArray(eliminate) ? eliminate.filter(e => e.activ).map(e => e.cheie) : null), [eliminate])
+  const cheiEliminate = useMemo(() => cheiEliminateActive(eliminate), [eliminate])
   const citireVerificata = useMemo(() => combinaSemnaleCitiri(citire, citire2Aplicata), [citire, citire2Aplicata])
   const verificari = useMemo(() => calculeazaVerificari({
     randuri, citire: citireVerificata, buletin, tronsonCod: tronson.cod, coduriPachete: ctx.gata ? ctx.coduriPachete : null, eliminate: cheiEliminate, arhiva: ctx.gata ? ctx.arhiva : null,

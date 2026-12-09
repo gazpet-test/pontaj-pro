@@ -525,7 +525,9 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       '20270131a_ctc_pvla_catalog',   // + 20270131a (CTC S4a, catalogul PVLA: aceeași regulă ca 20270129a / 20270130a)
       '20270201a_ctc_citire_proiect_carte',
       '20270202a_izometrie_porti_ordine_stabila',   // + 20270202a (ordinea stabilă a porților: proba pe producție a depășit 5000 ms, 04.12.2026)   // + 20270201a (CTC: citirea S0a / S0b pe proiect + garda la COMMIT: aceeași regulă)
-      '20270205a_ctc_pvla_registru',   // + 20270205a (CTC S4b, registrul PVLA: plafonul extins din start, aceeași regulă ca 20270131a / 20270201a; după 20270204b + 20270206a, care rămân la 5000)
+      '20270205a_ctc_pvla_registru',
+      '20270209a_wa_continuitate',   // + 20270209a (colectorul WhatsApp: proba cu ROLLBACK pe producție din 08.12.2026 a depășit 5000 ms; acordul owner-ului pe 15000)   // + 20270205a (CTC S4b, registrul PVLA: plafonul extins din start, aceeași regulă ca 20270131a / 20270201a; după 20270204b + 20270206a, care rămân la 5000)
+      '20270203a_izometrie_clase_drept_ctc',
       '20270204a_izometrie_inventar_tronson']) {   // + 20270204a (INVENTAR cumulat pe tronson: aceeași clasă Izometrie)
       const t = citeste(`supabase/migrations/${m}.sql`)
       expect(t.split('\n')[0], m).toContain('--plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala')
@@ -538,7 +540,7 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       expect(r, m + ' revenire').not.toContain('--plafon-extins')
     }
     // nicio alta migrare / revenire nu declara optiunea
-    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270130a|20270130b|20270131a|20270132a|20270133a|20270201a|20270202a|20270205a|20270204a)_/.test(f))
+    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270130a|20270130b|20270131a|20270132a|20270133a|20270201a|20270202a|20270205a|20270209a|20270203a|20270204a)_/.test(f))
     for (const f of toate) expect(citeste('supabase/migrations/' + f), f).not.toContain('--plafon-extins')
   })
   it('testele: forma (runda 18), biblioteca cu mutanti, PGlite pe textul serverului, in lista locala; documentul descrie decizia si limitele', () => {
