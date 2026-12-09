@@ -51,7 +51,7 @@ CATEGORII = ("persistabile", "ora_de_dedus", "nemesaj", "neincarcat", "restrans"
 # numaratorile pe CHEI (dupa imbinare), nu pe randuri
 PE_CHEI = ("trunchiate", "compuse", "conflicte", "discontinuu", "nerezolvate", "margine", "ore_deduse", "ore_nededuse", "antet_nepotrivit",
            "schelete_rezolvate", "ore_din_separator", "separatoare_contrazise", "extinse_ok", "extinse_esuat", "extinse_nepotrivite",
-           "extinse_prea_lungi")
+           "extinse_prea_lungi", "sterse", "afisare_unica")
 ELIPSA = chr(0x2026)       # „…” cu care WhatsApp termina textul restrans (DOM-ul real 09.12.2026)
 # marcajele de directie invizibile pe care WhatsApp le pune in jurul numerelor / numelor din antet (LRM / RLM / LRE..PDF / LRI..PDI)
 _MARCAJE = "".join(map(chr, (0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069)))
@@ -61,13 +61,25 @@ _ZILE = ("azi|ieri|today|yesterday|luni|marti|marți|marţi|miercuri|joi|vineri|
 _LUNI = ("ianuarie|februarie|martie|aprilie|mai|iunie|iulie|august|septembrie|octombrie|noiembrie|decembrie|"
          "january|february|march|april|may|june|july|august|september|october|november|december")
 RE_CRIPTARE = re.compile(r"^(mesajele (și|şi|si) apelurile sunt criptate|messages and calls are end-to-end encrypted|mesajele sunt criptate integral)", re.I)
+# notificarea de sistem a mesajelor temporare (DOM-ul real 09.12.2026: „<nume> foloseşte un timer implicit pentru mesajele temporare în conversaţiile noi.
+# Mesajele noi vor dispărea …”, in system_message, textul taiat la 200 de caractere de extractor)
+RE_TEMPORARE = re.compile(r"^.{1,120} folose(ş|ș|s)te un timer implicit pentru mesajele temporare (î|i)n conversa(ţ|ț|t)iile noi\.( .*)?$", re.I | re.S)
 RE_SISTEM = [
     re.compile(rf"^({_ZILE})$", re.I),
     re.compile(r"^\d{1,2}[./]\d{1,2}[./]\d{2,4}$"),
     re.compile(rf"^\d{{1,2}} ({_LUNI})( \d{{4}})?$", re.I),
     re.compile(r"^\d{1,4} (mesaje necitite|mesaj necitit|unread messages?)$", re.I),
     RE_CRIPTARE,
+    RE_TEMPORARE,
 ]
+# bulele fara text / media recunoscute POZITIV din DOUA semnale (DOM-ul real 09.12.2026): iconita (titlul SVG din rand) SI textul propriu EXACT al bulei
+# (extractorul: `nota`, fara msg-meta / butoane / ora ascunsa), comparat dupa _norm_zi (litere mici, fara diacritice):
+#   sters = mesajul sters („Ai şters acest mesaj” / „Acest mesaj a fost şters”): nu mai are continut -> nemesaj (cheia e in fereastra);
+#   afisare_unica = mesajul cu afisare unica primit (se deschide doar pe telefon): EXISTA -> se salveaza cu tipul „altul”, fara text.
+FORME_SPECIALE = {
+    "sters": ("ic-block", ("ai sters acest mesaj", "acest mesaj a fost sters", "you deleted this message", "this message was deleted")),
+    "afisare_unica": ("wds-ic-view-once", ("ai primit un mesaj cu afisare unica. pentru mai multa confidentialitate, il poti deschide doar de pe telefon.",)),
+}
 # id-ul unui mesaj in DOM-ul de azi: DOAR hex (majuscule), 16..64 (vazute: 20..32). Fara JID, fara prefix de directie.
 RE_ID_MESAJ = re.compile(r"^[0-9A-F]{16,64}$")
 RE_ORA_META = re.compile(r"^([0-9]{1,2}):([0-9]{2})$")
@@ -136,6 +148,17 @@ def zi_separator(text, zi):
     return z
 
 
+def forma_speciala(info):
+    """'sters' / 'afisare_unica' DOAR daca bula nu are text / media, iconita formei e in rand SI textul propriu al bulei e EXACT unul dintre textele ei; altfel None."""
+    if not isinstance(info, dict) or info.get("parti") or any(info.get(x) for x in ("doc", "voice", "sticker", "video", "img")): return None
+    nota, icone = info.get("nota"), info.get("icone")
+    if not (isinstance(nota, list) and len(nota) == 1 and isinstance(nota[0], str) and isinstance(icone, list)): return None
+    t = _norm_zi(nota[0])
+    for forma, (iconita, texte) in FORME_SPECIALE.items():
+        if iconita in icone and t in texte: return forma
+    return None
+
+
 def cheie_rand(r):
     k = (r.get("id") or "").strip() if isinstance(r, dict) else ""
     return k or None
@@ -183,7 +206,7 @@ def directie_rand(info, titlu):
 def clasifica_rand(info, titlu):
     """Un rand -> (categorie, mesaj | None, semne {trunchiat, compus, amprenta, ora_meta, moment, text_brut, pre}, cheie | None). titlu = titlul confirmat
     (None = neconfirmat). text_brut = textul extras intreg (inainte de forma canonica / trunchiere), si la randul restrans (textul partial din DOM)."""
-    semne = {"trunchiat": False, "compus": False, "amprenta": None, "ora_meta": None, "moment": None, "text_brut": None, "pre": None}
+    semne = {"trunchiat": False, "compus": False, "amprenta": None, "ora_meta": None, "moment": None, "text_brut": None, "pre": None, "forma": None}
     if not isinstance(info, dict) or info.get("eroare"): return "eroare_dom", None, semne, None
     cheie = (info.get("id") or "").strip()
     pre = info.get("pre") or ""
@@ -205,7 +228,10 @@ def clasifica_rand(info, titlu):
     if et and et not in ETICHETE_EU and et != titlu + ":": return "straina", None, semne, cheie   # alt expeditor intr-o conversatie 1:1
     semne["text_brut"] = "\n".join(parti); semne["pre"] = pre
     if info.get("restrans") is True: return "restrans", None, semne, cheie                       # „Afiseaza mai mult”: textul din DOM e incomplet
-    if not are_continut: return "nerecunoscut", None, semne, cheie                               # id incarcat, dar nimic extras (selector rupt)
+    forma = None if are_continut else forma_speciala(info)
+    semne["forma"] = forma
+    if forma == "sters": return "nemesaj", None, semne, cheie                                    # mesaj sters: fara continut, cheia e in fereastra
+    if not are_continut and forma is None: return "nerecunoscut", None, semne, cheie             # id incarcat, dar nimic extras (selector rupt)
     directie = directie_rand(info, titlu)
     if directie is None: return "directie_incerta", None, semne, cheie
     ora_meta = (info.get("ora_meta") or "").strip()
@@ -218,7 +244,7 @@ def clasifica_rand(info, titlu):
         if not mo or int(mo.group(1)) > 23 or int(mo.group(2)) > 59: return "fara_ora", None, semne, cheie
         moment, cat = None, "ora_de_dedus"
         semne["ora_meta"] = (int(mo.group(1)), int(mo.group(2)))
-    tip = next((t for t in ("document", "vocal", "sticker", "video", "poza") if media[t]), "text")
+    tip = "altul" if forma == "afisare_unica" else next((t for t in ("document", "vocal", "sticker", "video", "poza") if media[t]), "text")
     text = J.text_canonic("\n".join(parti)) if parti else ""
     semne["compus"] = len(parti) > 1
     semne["moment"] = moment
@@ -383,6 +409,7 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
     date_k = {}                                        # cheie -> zilele sigure (din pre) vazute in ORICE instantaneu
     restranse = {}                                     # cheie -> [(text partial, pre)] ale aparitiilor restranse
     conflictuale = set()                               # cheile cu doua continuturi intregi diferite
+    sterse = set()                                     # cheile vazute ca mesaj sters (fara continut, dar in fereastra)
     for s in instantanee:
         randuri = s["randuri"]
         if not instantaneu_confirmat(s, tc, numar):
@@ -409,6 +436,7 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
                     d = J.ora_locala(iv[0]).date()
                     date_k.setdefault(k, set()).add(d)
             if cat == "restrans": restranse.setdefault(k, []).append((semne["text_brut"], semne["pre"]))
+            if semne.get("forma") == "sters": sterse.add(k)
             if m is None: continue
             if k in mesaje:
                 if semne_k[k]["amprenta"] != semne["amprenta"]: nr["conflicte"] += 1; conflictuale.add(k); continue
@@ -420,6 +448,9 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
         if not continuu and chei_s: nr["discontinuu"] += 1
         contrazise += contrazis
     assert sum(nr[c] for c in CATEGORII) == citite, "un rand citit nu a fost numarat"
+    # aceeasi cheie cu continut intr-un instantaneu si stearsa in altul (stearsa in timpul citirii) = conflict: nu se persista nicio versiune
+    for k in sterse & set(mesaje):
+        if k not in conflictuale: nr["conflicte"] += 1; conflictuale.add(k)
     # aceeasi cheie cu continut intreg diferit intre instantanee (conflicte): NICIO versiune nu se persista (jak r3-r1 P1-2: prima versiune ramanea in lot)
     for k in conflictuale: mesaje.pop(k, None)
     # mesajele restranse („Afiseaza mai mult”): cheia e rezolvata DOAR de o aparitie intreaga (alt instantaneu, dupa extindere) care se potriveste cu FIECARE
@@ -465,7 +496,10 @@ def planifica(instantanee, reper_cheie, titlu, acum=None, numar=None):
     nr["ore_deduse"], nr["ore_nededuse"], nr["ore_din_separator"] = deduce_ore(ordine, mesaje, semne_k, acum or datetime.datetime.now(J.UTC), limite, zile)
     lot = [mesaje[k] for k in ordine if k in mesaje and "ora_mesaj" in mesaje[k]]
     nr["trunchiate"] = sum(1 for k in ordine if k in mesaje and semne_k[k]["trunchiat"]); nr["compuse"] = sum(1 for k in ordine if k in mesaje and semne_k[k]["compus"])
-    reper_gasit = reper_cheie is None or reper_cheie in mesaje
+    nr["sterse"] = len(sterse - conflictuale)
+    nr["afisare_unica"] = sum(1 for k in ordine if k in mesaje and semne_k[k]["forma"] == "afisare_unica")
+    # reperul gasit = mesajul persistat SAU sters intre timp (cheia lui e in fereastra: continuitatea e dovedita, nu e gol)
+    reper_gasit = reper_cheie is None or reper_cheie in mesaje or reper_cheie in (sterse - conflictuale)
     curat = (sum(nr[c] for c in NEPERSISTABILE) == 0 and nr["conflicte"] == 0 and nr["discontinuu"] == 0 and nr["nerezolvate"] == 0
              and nr["ore_nededuse"] == 0 and nr["antet_nepotrivit"] == 0 and nr["extinse_esuat"] == 0)
     confirmat_gol = citite > 0 and nr["nemesaj"] == citite
@@ -485,7 +519,7 @@ def nota_numar(n):
     """Rezumatul numaratorilor pentru nota din BD (fara texte)."""
     parti = [f"{k} {n[k]}" for k in ("nemesaj", "neincarcat", "nerecunoscut", "fara_ora", "cheie_invalida", "straina", "directie_incerta", "restrans", "eroare_dom",
                                      "extinse_ok", "extinse_esuat", "extinse_nepotrivite", "extinse_prea_lungi", "nerezolvate", "schelete_rezolvate", "ore_deduse", "ore_din_separator", "ore_nededuse", "separatoare_contrazise",
-                                     "trunchiate", "compuse", "conflicte", "discontinuu") if n.get(k)]
+                                     "trunchiate", "compuse", "conflicte", "discontinuu", "sterse", "afisare_unica") if n.get(k)]
     return ("; " + ", ".join(parti)) if parti else ""
 
 
@@ -684,8 +718,8 @@ _JS_ADUCE = r"""(a) => {
   if (!t || String(t.textContent || '') !== a.titlu) return false
   const pEl = document.querySelector('[data-testid="chat-info-drawer"]')
   if (!pEl) return false
-  const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div')]
-    .filter((e) => !e.children.length).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
+  const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
+    .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
     .filter((s) => /^\+[0-9][0-9 ()\-.]{7,}$/.test(s)).map((s) => s.replace(/[^0-9]/g, ''))
   if (!nr.length || nr.some((x) => x !== a.cifre)) return false
   const e = [...document.querySelectorAll('#main [data-id]')].filter((x) => x.getAttribute('data-id') === a.id)
@@ -704,8 +738,8 @@ _JS_EXTINDE = r"""(a) => {
   if (!t || String(t.textContent || '') !== a.titlu) return { apasat: false, motiv: 'TITLU' }
   const pEl = document.querySelector('[data-testid="chat-info-drawer"]')
   if (!pEl) return { apasat: false, motiv: 'PANOU' }
-  const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div')]
-    .filter((e) => !e.children.length).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
+  const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
+    .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
     .filter((s) => /^\+[0-9][0-9 ()\-.]{7,}$/.test(s)).map((s) => s.replace(/[^0-9]/g, ''))
   if (!nr.length || nr.some((x) => x !== a.cifre)) return { apasat: false, motiv: 'NUMAR' }
   const e = [...document.querySelectorAll('#main [data-id]')].filter((x) => x.getAttribute('data-id') === a.id)

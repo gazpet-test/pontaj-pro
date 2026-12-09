@@ -141,6 +141,35 @@ MUTANTI = [
     ("conflict (jak r3-r1 P1-2): prima versiune persistata", "    for k in conflictuale: mesaje.pop(k, None)\n", ""),
     ("extindere (jak r3-r1 P1-3): textul extins salvat trunchiat", "        if k not in nepotrivite and semne_k[k][\"trunchiat\"]: prea_lungi.add(k)\n", ""),
     ("extindere: numaratorile nu pornesc de la zero la fiecare citire", "        self.extinderi = self._extinderi_zero()\n        inst = []\n", "        inst = []\n"),
+    # runda 4 (09.12.2026): formele din trecerea pe 15 conversatii (mesaj sters, afisare unica, mesaje temporare), reperul sters
+    ("forme r4: o singura dovada ajunge (fara iconita)", "if iconita in icone and t in texte: return forma",
+     "if t in texte: return forma"),
+    ("forme r4: textul pe subsir", "if iconita in icone and t in texte: return forma",
+     "if iconita in icone and any(x in t for x in texte): return forma"),
+    ("forme r4: mai multe texte in bula acceptate", "if not (isinstance(nota, list) and len(nota) == 1 and",
+     "if not (isinstance(nota, list) and len(nota) >= 1 and"),
+    ("forme r4: forma si pe bula cu text / media", "if not isinstance(info, dict) or info.get(\"parti\") or any(info.get(x) for x in (\"doc\", \"voice\", \"sticker\", \"video\", \"img\")): return None",
+     "if not isinstance(info, dict): return None"),
+    ("forme r4: mesajul sters salvat ca mesaj", "if forma == \"sters\": return \"nemesaj\", None, semne, cheie",
+     "if False: return \"nemesaj\", None, semne, cheie"),
+    ("forme r4: afisarea unica salvata ca text", "tip = \"altul\" if forma == \"afisare_unica\" else",
+     "tip = \"text\" if forma == \"afisare_unica\" else"),
+    ("forme r4: afisarea unica nerecunoscuta", "\"afisare_unica\": (\"wds-ic-view-once\",",
+     "\"afisare_unica\": (\"fara-iconita\","),
+    ("reper r4: mesajul-reper sters = gol", " or reper_cheie in mesaje or reper_cheie in (sterse - conflictuale)",
+     " or reper_cheie in mesaje"),
+    ("reper r4: cheia conflictuala (stearsa + mesaj) = reper", " or reper_cheie in (sterse - conflictuale)",
+     " or reper_cheie in sterse"),
+    ("conflict r4: mesaj intr-un instantaneu, sters in altul = acceptat", "        if k not in conflictuale: nr[\"conflicte\"] += 1; conflictuale.add(k)\n",
+     "        pass\n"),
+    ("numarare r4: sterse = 0", "    nr[\"sterse\"] = len(sterse - conflictuale)\n",
+     "    nr[\"sterse\"] = 0\n"),
+    ("temporare r4: notificarea nerecunoscuta", "    RE_CRIPTARE,\n    RE_TEMPORARE,\n]",
+     "    RE_CRIPTARE,\n]"),
+    ("temporare r4: neancorat la inceput", "RE_TEMPORARE = re.compile(r\"^.{1,120} folose",
+     "RE_TEMPORARE = re.compile(r\"^.{0,120}folose"),
+    ("temporare r4: fara capatul propozitiei", "iile noi\\.( .*)?$\", re.I | re.S)",
+     "iile\", re.I | re.S)"),
 ]
 
 
@@ -158,7 +187,7 @@ MUTANTI_JS = [
     ("js: starea (bifele) necitita", "const stare = meta ? [...meta.querySelectorAll('[aria-label]')]", "const stare = false ? [...meta.querySelectorAll('[aria-label]')]"),
     ("js: numerele din „Detalii contact” necitite", "const pEl = d.querySelector('[data-testid=\"chat-info-drawer\"]')", "const pEl = null"),
     ("js: marcajele invizibile din numar pastrate", ".replace(/\\p{Cf}/gu, '').trim()", ".trim()"),
-    ("js: orice text numeric din panou = numar", "pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')",
+    ("js: orice text numeric din panou = numar", "pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')",
      "pEl.querySelectorAll('span, div')"),
     ("js: conv-msg-<id> necitit","const idTest = tid.startsWith('conv-msg-') ? tid.slice(9) : null", "const idTest = null"),
     # runda 2: marcajele dintre randuri (separatoarele de zi)
@@ -173,6 +202,25 @@ MUTANTI_JS = [
     ("js: fusul browserului lipsa", "fus = Intl.DateTimeFormat().resolvedOptions().timeZone || null", "fus = null"),
     ("js: alinierea necitita", "const aliniere = vz && vz.getComputedStyle ? String(vz.getComputedStyle(pc).alignItems || '') : ''", "const aliniere = ''"),
     ("js: alinierea din msg-container, nu din parinte", "const pc = cont && cont.parentElement", "const pc = cont"),
+    # runda 4: contul de afaceri, mesajul doar cu emoji, iconitele si nota bulei fara text
+    ("js r4: numarul din cardul contului de afaceri necitit", "pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')) {",
+     "pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')) {"),
+    ("js r4: numerele din lista grupurilor comune incluse", "if (e.children.length || e.closest('[role=\"listitem\"], [data-testid=\"chat-subtitle\"]')) continue",
+     "if (e.children.length) continue"),
+    ("js r4: emoji: textul din DIV ignorat", "if (!sel.length && !media) sel = ",
+     "if (false) sel = "),
+    ("js r4: emoji: DIV-ul folosit si cand exista span.selectable-text", "if (!sel.length && !media) sel = ",
+     "if (!media) sel = "),
+    ("js r4: iconitele si din msg-meta", ".filter((t) => !t.closest('[data-testid=\"msg-meta\"]'))",
+     ""),
+    ("js r4: nota cu butoanele", "if (nm !== 'svg' && nm !== 'button' && n.getAttribute('role') !== 'button' &&",
+     "if (nm !== 'svg' &&"),
+    ("js r4: nota cu ora ascunsa", "if (t && !/^[0-9]{1,2}:[0-9]{2}$/.test(t))",
+     "if (t)"),
+    ("js r4: nota cu msg-meta", " && n.getAttribute('data-testid') !== 'msg-meta') umbla(n)",
+     ") umbla(n)"),
+    ("js r4: nota taiata la 6", "nota: nota.length > 6 ? ['<multe>'] : nota }",
+     "nota: nota.slice(0, 6) }"),
 ]
 
 
@@ -204,6 +252,15 @@ MUTANTI_ADUCE = [
     ("extinde: eticheta pe subsir", "/^(Afi[șş]ează mai mult|Cite[șş]te mai mult|Read more)$/", "/(Afi[șş]ează mai mult|Cite[șş]te mai mult|Read more)/"),
     ("efecte: dialogurile necitite", "_JS_EFECTE = r\"\"\"() => ({ adresa: location.href, dialoguri: document.querySelectorAll('[role=\"dialog\"]').length,",
      "_JS_EFECTE = r\"\"\"() => ({ adresa: location.href, dialoguri: 0,"),
+    # runda 4: numarul contului de afaceri in aducere / extindere
+    ("aduce r4: cardul de afaceri necitit", "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]",
+     "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')]"),
+    ("aduce r4: lista grupurilor comune inclusa", "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length && !e.closest('[role=\"listitem\"], [data-testid=\"chat-subtitle\"]')).map(",
+     "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length).map("),
+    ("extinde r4: cardul de afaceri necitit", "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]",
+     "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')]"),
+    ("extinde r4: lista grupurilor comune inclusa", "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length && !e.closest('[role=\"listitem\"], [data-testid=\"chat-subtitle\"]')).map(",
+     "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length).map("),
 ]
 
 
