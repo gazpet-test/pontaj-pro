@@ -25,6 +25,25 @@ const CITIRE = {
   incerte: [],
 }
 
+Deno.test('422 invalid: loghează codul și detaliul fără cheia furnizată de model', async () => {
+  const mesaje: unknown[][] = []
+  const vechi = console.warn
+  console.warn = (...args: unknown[]) => { mesaje.push(args) }
+  try {
+    const r = await scenariu({ text: JSON.stringify({ ...CITIRE, 'secret-din-pdf': 1 }) })
+    assert.equal(r.status, 422)
+    // doar logul refuzului; cheia venită de la model (între ghilimele) e redactată, nu ajunge în jurnal
+    assert.deepEqual(mesaje.filter(m => m[0] === 'raspuns_ai_invalid'), [['raspuns_ai_invalid', 'răspuns: cheie necunoscută [redactat]']])
+  } finally { console.warn = vechi }
+})
+
+Deno.test('handler extinde intervalul înainte de verificarea totalului', async () => {
+  const r = await scenariu({ text: JSON.stringify({ ...CITIRE, antet: { ...CITIRE.antet, nr_randuri_tiparit: 3 }, randuri: [{ ...RAND, cod_raw: 'T4S4-6' }] }) })
+  assert.equal(r.status, 200)
+  assert.deepEqual(r.body.citire.randuri.map((x: { cod_raw: string }) => x.cod_raw), ['T4S4', 'T4S5', 'T4S6'])
+  assert.equal(r.body.citire.partial, false)
+})
+
 type Opt = {
   auth?: string | null; user?: boolean; buletin?: Record<string, unknown> | null; buletinEroare?: boolean; drept?: unknown; dreptEroare?: boolean
   // 20270121a: RPC-ul dreptului buletinelor lipsește (migrarea neaplicată) → se cere nivelul scriere (fn_sud_drept), cu răspunsul lui
