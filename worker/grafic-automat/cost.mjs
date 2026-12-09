@@ -20,6 +20,9 @@ export const TOKENI_ASCUNSI = 4000
 // CHECK-ul rezervat_usd din BD rămâne > 0 și ≤ 5 $ (limita de siguranță a schemei); codul e mai strict. La Opus 5.5 (4 / 20 $) cu max_tokens
 // 32000, 2 $ lasă ~268 KB de cerere — peste atât generarea se oprește cu „context_prea_mare”, înaintea oricărei rezervări.
 export const MAX_APEL_USD = 2
+// plafonul unei CERERI, ținut de worker (decizia owner-ului 09.12.2026, varianta A): consumat + rezervat + apelul următor ≤ min(plafonul din BD, 5 $).
+// BD are implicit 25 $ (20270214a) până la migrarea etapei 4; plafonul din BD rămâne poarta lui w_rezerva, acesta e o limită în plus, mai strictă.
+export const PLAFON_CERERE_USD = 5
 
 const intregNenegativ = x => Number.isInteger(x) && x >= 0
 

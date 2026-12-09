@@ -31,7 +31,7 @@ finale: go, eroare, oprit  (pauze: asteapta_date, nogo_final — etapa 3 o folos
 ```
 
 Câmpuri-cheie: `cerut_de` (= `auth.uid()` la pornire / reluare), `mod` (schita / lucru / depunere), `iteratie` (≤ 30), `verificari_paw` (≤ 3, etapa 3),
-`intoarceri_structurale` (≤ 4), `plafon_usd` (implicit 25 $, altul doar de owner, ≤ 100), `cost_usd` (decontat + necunoscut), `rezervat_usd`, `cost_necunoscut`,
+`intoarceri_structurale` (≤ 4), `plafon_usd` (implicit 25 $ în BD, altul doar de owner, ≤ 100; **workerul ține în plus min(plafon_usd, 5 $)** — decizia owner-ului 09.12.2026, varianta A, până la migrarea etapei 4), `cost_usd` (decontat + necunoscut), `rezervat_usd`, `cost_necunoscut`,
 `preluare_id` / `preluat_la` / `lease_pana` / `lucrator` (prezente ⇔ starea e genereaza / calculeaza — CHECK), `preluare_incheiata` + `rezultat_incheiat`
 (idempotența rezultatului), `probleme` (ultima respingere a motorului), `ultima_versiune_id`, `oprit_de` / `oprit_la`.
 
@@ -105,6 +105,10 @@ Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scr
 - (a) și (b) se ating → poarta de rol la pornire + la fiecare cheltuială, iar ce scrie e limitat la licitația cererii.
 
 ## 6. Ce aprobă owner-ul (nimic nu e făcut în acest PR)
+
+**Plafoanele de cost (decizia owner-ului 09.12.2026):** cheia dedicată are plafon lunar de 16 $ în consolă; în cod, un apel ≤ 2 $ (`MAX_APEL_USD`; ~268 KB
+de cerere la Opus 5.5, peste = „context_prea_mare” înaintea rezervării) și o cerere ≤ min(plafonul din BD, 5 $) (`PLAFON_CERERE_USD`, verificat de worker înaintea
+fiecărei rezervări: consumat + rezervat din `w_preia` + rezervările preluării + apelul următor). Implicitul de 25 $ din BD coboară la 5 $ prin migrarea etapei 4.
 
 1. **Aplicarea migrării** 20270214a (prin runner, L15 v2, plafonul standard 5000 ms; manifestul `.l15.tsv` îl generează coordonatorul pe clonă), după review.
 1b. **Vizibilitatea versiunilor `ai`**: politica restrictivă pe `grafic_versiuni` (doar cine are acces Ofertare le citește; restul rândurilor ca azi) —

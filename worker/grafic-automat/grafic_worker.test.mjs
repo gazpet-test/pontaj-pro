@@ -4,11 +4,11 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MAX_APEL_USD } from './cost.mjs'
+import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MAX_APEL_USD, PLAFON_CERERE_USD } from './cost.mjs'
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
 import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
-import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida } from './worker.mjs'
+import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
 import { citesteGraficY } from '../../scripts/grafic/fixtura_jilava.mjs'
@@ -358,6 +358,36 @@ const intrariWorker = (mod = 'depunere') => { const x = INTRARI(); x.cerere.mod 
 const fara = () => { throw new Error('generatorul NU trebuia chemat') }
 
 describe('workerul', () => {
+  it('plafonul cererii în program (varianta A, 09.12.2026): min(BD, 5 $), cumulat cu ce s-a consumat și rezervat; peste = niciun apel, cererea închisă', async () => {
+    expect(PLAFON_CERERE_USD).toBe(5)
+    // BD are 25 $ implicit; consumat 3 $ + rezervat 0,5 $ din pauzele anterioare: încap încă 1,5 $
+    const cer = { ...CERERE, plafon_usd: 25, cost_usd: 3, rezervat_usd: 0.5 }
+    const ev = [], c = coadaFalsa(intrariWorker())
+    c.rezerva = async (id, p, cheie, suma) => { ev.push(suma); return { ok: true } }
+    const gen = async ({ plata }) => { await plata.rezerva('k1', 1, 'claude-opus-5-5'); await plata.rezerva('k2', 0.6, 'claude-opus-5-5'); return { iesire: INTREBARI_OK(), apeluri: 2, cost_usd: 1 } }
+    const r = await proceseazaCerere({ coada: c, cerere: cer, model: 'claude-opus-5-5', genereazaFn: gen })
+    expect(ev).toEqual([1])                                        // al doilea apel (3 + 0,5 + 1 + 0,6 = 5,1 > 5) NU ajunge la BD
+    expect(r.tip).toBe('eroare')
+    expect(c.ev.find(e => e[0] === 'rezultat')[1].nota).toMatch(/plafon_cerere.*\(5 \$\)/)
+    // plafonul din BD mai mic decât al programului câștigă; exact la plafon = permis
+    expect(limitaCerere({ plafon_usd: 2, cost_usd: 0, rezervat_usd: 0 }).plafon).toBe(2)
+    const l = limitaCerere({ plafon_usd: 25, cost_usd: 1, rezervat_usd: 2 })
+    expect(() => l.verifica(2)).not.toThrow()
+    expect(() => l.verifica(2.01)).toThrow(EroareGenerator)
+    // o rezervare cu răspuns necunoscut (eroare RPC) se socotește consumată
+    const c2 = coadaFalsa(intrariWorker()); let n = 0
+    c2.rezerva = async () => { n++; throw new Error('rețea') }
+    const l2 = { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }
+    const gen2 = async ({ plata }) => { await plata.rezerva('k1', 3, 'm').catch(() => {}); await plata.rezerva('k2', 3, 'm'); return { iesire: INTREBARI_OK(), apeluri: 0, cost_usd: 0 } }
+    const r2 = await proceseazaCerere({ coada: c2, cerere: l2, model: 'claude-opus-5-5', genereazaFn: gen2, reluare: { incercari: 1, pauzaMs: 0 } })
+    expect(r2.tip).toBe('eroare')
+    expect(c2.ev.find(e => e[0] === 'rezultat')[1].nota).toMatch(/plafon_cerere/)
+  })
+  it('plafonul cererii: valori lipsă / nenumerice din preluare = niciun apel plătit (L18: necunoscut ≠ 0)', () => {
+    for (const x of [{}, { plafon_usd: 25, cost_usd: null, rezervat_usd: 0 }, { plafon_usd: 'x', cost_usd: 0, rezervat_usd: 0 }, { plafon_usd: 0, cost_usd: 0, rezervat_usd: 0 },
+                     { plafon_usd: 25, cost_usd: -1, rezervat_usd: 0 }, { plafon_usd: 25, cost_usd: 0, rezervat_usd: '' }])
+      expect(() => limitaCerere(x).verifica(0.01)).toThrow(/nu e cunoscut/)
+  })
   it('fără cantități validate / data OI / documente cu text: întrebări DETERMINISTE, fără niciun apel AI', async () => {
     const x = intrariWorker(); x.articole = []; x.parametri = {}; x.documente = [{ id: 1, lungime: 0, sha256: sha('') }]
     const c = coadaFalsa(x)
