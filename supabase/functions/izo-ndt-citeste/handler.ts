@@ -28,6 +28,7 @@ import { faraGandire, SONNET_55 } from '../_shared/gandire.ts'
 import { citesteCorp, sha256Hex } from '../_shared/ocrLocal.ts'
 import { utilizatorE3 } from '../_shared/izoE3Poarta.ts'
 import { EroareE3 } from '../ocr-packing-list/avizE3.ts'
+import { desfaceIntervale, scoateListaSuduri } from './intervale.ts'
 // Citirea pe felii a buletinelor lungi (07.12.2026): felii.ts taie PDF-ul și lipește feliile; apelurile, rezerva și decontarea rămân aici.
 import { type Felie, type FelieCitita, MAX_INPUT_FELIE, type ModFelii, REGULI_FELIE, completitudineIntreaga, etichetaPagini, feliiPdf, lipesteFelii, textFelie } from './felii.ts'
 
@@ -136,6 +137,7 @@ Răspunzi DOAR cu un obiect JSON, fără text în jur, cu aceste chei (nicio che
  "randuri":[{"cod_raw":text,"rezultat":"acceptat"|"respins"|null,"data_inspectie":"AAAA-LL-ZZ"|null,"start_mm":număr|null,"end_mm":număr|null,"lungime_mm":număr|null,"inaltime_mm":număr|null,"adancime_mm":număr|null,"observatii":text|null}],
  "incerte":[text]}
 Reguli:
+- Dacă documentul NU are tabel pe suduri, ci o listă de suduri separată prin virgule (de exemplu „45 Suduri 8.8: T4S2A, T4S4-T4S14, …”), pui câte un element în "randuri" pentru fiecare element exact cum e tipărit; un interval este un singur element (cod_raw = "T4S4-T4S14"), fără să îl desfaci. Copiezi rezultatul global pe fiecare element, data_inspectie = null. Textul dinaintea listei nu este sudură; nr_randuri_tiparit = numărul declarat, dacă există. DOAR în acest caz adaugi la nivelul de sus cheia "lista_suduri": true; la un tabel pe suduri nu o pui.
 - Câte un element în "randuri" pentru FIECARE rând al tabelului (anexei), de pe toate paginile, în ordinea tipăririi. Nu sări, nu uni, nu elimina dublurile: aceeași sudură care apare de două ori (de exemplu respinsă, apoi refăcută cu „R”) înseamnă două rânduri. Rândurile de total / subtotal nu sunt suduri.
 - cod_raw = codul sudurii copiat EXACT cum e tipărit, cu prefixul executantului, spațiile și sufixele (de exemplu „GAZPET TR12 S126R”); cel mult 80 de caractere. Cifrele se citesc caracter cu caracter.
 - rezultat: "acceptat" pentru Acceptat / Accepted / Admis; "respins" pentru Respins / Rejected / Neadmis. Dacă nu se poate citi: null și o mențiune în "incerte". Nu ghici.
@@ -433,6 +435,8 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
   const inchide = async (status: number, cod: string, extra: Record<string, unknown> = {}) => {
     const ok = await deconteaza()
     await inchideCerere(ok ? cod : 'decontare_indisponibila', ok)
+    // jurnal fără text controlat de model (Jak #1352 r1 P2): tot ce vine de la model stă după „ în mesajele de refuz → se taie de acolo
+    if (ok && status === 422 && cod === 'raspuns_ai_invalid') console.warn(cod, String(extra.detaliu ?? 'detaliu indisponibil').split('„')[0].trim().slice(0, 200))
     return ok ? eroare(status, cod, extra) : eroare(503, 'decontare_indisponibila')
   }
   try {
@@ -606,11 +610,18 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
       if (result?.stop_reason !== 'end_turn') return await inchide(422, 'raspuns_ai_incomplet', { detaliu: `stop_reason ${String(result?.stop_reason).slice(0, 40)}`, ...unde(k) })
     }
     let citire: CitireNdt
+    let citireIntreaga = false, listaSuduri = false
     if (!plan) {
-      const v = citireSigura(textRaspuns(rezultate[0]))
+      // „lista_suduri” (semnalul explicit al listei cu intervale) se scoate înainte de validare: nu intră în forma salvată
+      const brut = jsonDinText(textRaspuns(rezultate[0]))
+      const sl = scoateListaSuduri(brut)
+      listaSuduri = sl.lista
+      const v = citireSigura(sl.rest === null || sl.rest === undefined ? textRaspuns(rezultate[0]) : JSON.stringify(sl.rest))
       if (!v.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: v.detaliu })
-      // completitudinea nu vine doar din steagul modelului (review #1311 r2 P1): total tipărit vs rânduri, pagini necitite
-      citire = completitudineIntreaga(v.citire)
+      // completitudinea nu vine doar din steagul modelului (review #1311 r2 P1): total tipărit vs rânduri, pagini necitite —
+      // calculată DUPĂ desfacerea intervalelor (mai jos), doar pe citirea întreagă (feliile au verificarea lor în lipesteFelii)
+      citire = v.citire
+      citireIntreaga = true
     } else {
       // Fiecare felie validată strict (L21), apoi lipirea deterministă + verificarea seriei nr. crt. (felii.ts, L11 / L12); la final
       // rezultatul lipit trece din nou prin validarea formei salvate (aceeași ca la citirea întreagă), ca forma să fie garantată.
@@ -632,6 +643,13 @@ export async function citesteBuletinNdt(req: Request, caller: SupabaseClient, le
     //    cu costul). Alt refuz de reguli = cererea se închide („salvare_refuzata”), citirea se livrează nesalvată. Rețea / termen =
     //    necunoscut (L05): cererea rămâne cum e (salvată sau în lucru), citirea se livrează cu salvata: false; reluarea cu aceeași cheie
     //    arată starea reală.
+    // desfacerea intervalelor: DOAR pe citirea întreagă și DOAR la semnalul explicit „lista_suduri” (tabelele / feliile rămân neatinse)
+    if (citireIntreaga && listaSuduri) {
+      const extinsa = desfaceIntervale(citire, MAX_RANDURI)
+      if (!extinsa.ok) return await inchide(422, 'raspuns_ai_invalid', { detaliu: extinsa.detaliu })
+      citire = extinsa.citire
+    }
+    if (citireIntreaga) citire = completitudineIntreaga(citire)
     let citireId: number | null = null, avertisment: string | null = null
     try {
       const { data: idc, error: ec } = await rpcCerere('fn_sud_citire_salveaza',
