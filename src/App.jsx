@@ -64,6 +64,7 @@ import Cladire from './Cladire.jsx'
 import { oreLucratoareAngajat, oreNormaPeZi, oreSuplimentare } from './pontajOreSuplimentare.js'
 import { NORME_TOTAL_EXPORT, coloaneBrut, coloaneNet, antetTotaluriBrut, antetTotaluriNet, numaraNorme, totaluriBrutIntrare, totaluriNetIntrare } from './pontajExportColoane.js'
 import { NORME, NORME_LABELS, NORME_ORE, codNorma, optiuniSelectorNorma } from './pontajNorme.js'
+import { deducereLaDeschidere, deducerePentruSalvare } from './lib/salariiDeducere.js'
 
 const AdministratorAlerte = lazy(() => import('./AdministratorAlerte.jsx'))
 const MonitorEgress = lazy(() => import('./MonitorEgress.jsx'))   // doar owner (docs/MONITOR_EGRESS.md)
@@ -8504,13 +8505,15 @@ export function SalariiPage({ noExport = false } = {}) {
       construction_fund:e.construction_fund??defaults.fond,
       other_deductions:e.other_deductions||0,
       other_deductions_desc:e.other_deductions_desc||'',
-      personal_deduction:e.personal_deduction??587,
-      use_personal_deduction:e.personal_deduction!=null&&e.personal_deduction>0,
+      ...deducereLaDeschidere(e.personal_deduction),
       notes:e.notes||''
     })
   }
 
   const saveSalary=async()=>{
+    // Deducerea personală: bifa oprită = 0, 0 explicit rămâne 0, doar valoarea absentă ia 587; câmp invalid = nu salvăm nimic
+    const ded=deducerePentruSalvare(editSal.use_personal_deduction, editSal.personal_deduction)
+    if(!ded.ok){ showToast(ded.mesaj,'error'); return }
     setSaving(true)
     // Update email on employee
     const employeeUpdates=employeePersonalWrite(employees.find(e=>e.id===editSal.employee_id), {email:editSal.empEmail})
@@ -8531,7 +8534,7 @@ export function SalariiPage({ noExport = false } = {}) {
       tax_exempt:editSal.tax_exempt,
       income_tax:Number(editSal.income_tax)||10,
       construction_fund:0,
-      personal_deduction:Number(editSal.personal_deduction)||587,
+      personal_deduction:ded.valoare,
       other_deductions:Number(editSal.other_deductions)||0,
       other_deductions_desc:editSal.other_deductions_desc||null,
       notes:editSal.notes||null,
