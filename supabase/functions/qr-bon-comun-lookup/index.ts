@@ -1,4 +1,7 @@
 // QR Bon Comun Lookup - publică (verify_jwt=false)
+// 09.12.2026 v3 (F05, audit edge): răspuns MINIM — lista pe șantier nu mai conține codurile bonurilor și nici numele celui care l-a creat
+//                (pagina leagă alimentarea prin id-ul bonului, iar codul se introduce doar manual, de cine îl are); căutarea după cod
+//                întoarce doar ce afișează pagina, fără creator; „azi” = ziua din România (nu UTC). Eroarea de citire = 500, nu listă goală.
 // 07.06.2026 v2: + query by site_id (bonuri active azi pe santier, fara cod)
 // 28.05.2026 v1: verificare cod bon
 
@@ -13,6 +16,22 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
+const json = (corp: unknown, status: number) =>
+  new Response(JSON.stringify(corp), { status, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+
+// ziua calendaristică din România (AAAA-LL-ZZ), indiferent de ora serverului (L17)
+export const aziRomania = (acum = new Date()) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Bucharest" }).format(acum);
+
+// câmpurile publice ale unui bon: doar ce folosește pagina; FĂRĂ cod (în listă) și FĂRĂ creator
+// deno-lint-ignore no-explicit-any
+const bonPublic = (bon: any) => ({
+  id: bon.id,
+  qr_sursa: bon.qr_sursa,
+  total_litri: Number(bon.total_litri_bon),
+  litri_distribuiti: Number(bon.litri_distribuiti),
+  litri_ramasi: Number(bon.litri_ramasi),
+  nr_utilaje: bon.nr_utilaje,
+});
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
@@ -21,73 +40,35 @@ Deno.serve(async (req: Request) => {
   const cod = url.searchParams.get("cod");
   const siteIdParam = url.searchParams.get("site_id");
 
-  // ─── MODE 1: Query by site_id (nou) ───────────────────────────────
+  // ─── MODE 1: Query by site_id — bonurile deschise azi pe șantier, fără coduri ───
   if (siteIdParam) {
-    const siteId = parseInt(siteIdParam);
-    if (isNaN(siteId)) {
-      return new Response(JSON.stringify({ error: "site_id invalid" }), {
-        status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
-      });
-    }
+    if (!/^\d{1,9}$/.test(siteIdParam)) return json({ error: "site_id invalid" }, 400);
+    const siteId = Number(siteIdParam);
 
-    const azi = new Date().toISOString().split("T")[0]; // YYYY-MM-DD
-
-    const { data: bonuri } = await supabase
+    const { data: bonuri, error } = await supabase
       .from("v_bonuri_comune_status")
+      // select("*") ca în v2: definiția vederii nu e în repo (coloanele nu se ghicesc); răspunsul e proiectat în bonPublic
       .select("*")
       .eq("status", "deschis")
-      .eq("data_bon", azi)
+      .eq("data_bon", aziRomania())
       .eq("site_id", siteId)
       .order("creat_la", { ascending: false });
+    if (error) return json({ error: "Bonurile nu au putut fi citite. Încearcă din nou." }, 500);
 
-    return new Response(JSON.stringify({
-      success: true,
-      bonuri: (bonuri || []).map(bon => ({
-        id: bon.id,
-        cod_bon: bon.cod_bon,
-        qr_sursa: bon.qr_sursa,
-        total_litri: Number(bon.total_litri_bon),
-        litri_distribuiti: Number(bon.litri_distribuiti),
-        litri_ramasi: Number(bon.litri_ramasi),
-        nr_utilaje: bon.nr_utilaje,
-        creat_de: bon.creat_de_nume,
-        status_distributie: bon.status_distributie,
-      }))
-    }), { status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    return json({ success: true, bonuri: (bonuri || []).map(bonPublic) }, 200);
   }
 
-  // ─── MODE 2: Query by cod (original) ──────────────────────────────
-  if (!cod || !/^\d{3,6}$/.test(cod)) {
-    return new Response(JSON.stringify({ error: "Parametru lipsă: cod sau site_id" }), {
-      status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
-    });
-  }
+  // ─── MODE 2: Query by cod — cine are codul îl verifică; codul se întoarce doar pentru că l-a trimis el ───
+  if (!cod || !/^\d{3,6}$/.test(cod)) return json({ error: "Parametru lipsă: cod sau site_id" }, 400);
 
-  const { data: bon } = await supabase
+  const { data: bon, error } = await supabase
     .from("v_bonuri_comune_status")
     .select("*")
     .eq("cod_bon", cod)
     .eq("status", "deschis")
     .maybeSingle();
+  if (error) return json({ error: "Bonul nu a putut fi verificat. Încearcă din nou." }, 500);
+  if (!bon) return json({ error: "Bon inexistent sau închis. Verifică codul." }, 404);
 
-  if (!bon) {
-    return new Response(JSON.stringify({ error: "Bon inexistent sau închis. Verifică codul." }), {
-      status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
-    });
-  }
-
-  return new Response(JSON.stringify({
-    success: true,
-    bon: {
-      id: bon.id,
-      cod_bon: bon.cod_bon,
-      qr_sursa: bon.qr_sursa,
-      total_litri: Number(bon.total_litri_bon),
-      litri_distribuiti: Number(bon.litri_distribuiti),
-      litri_ramasi: Number(bon.litri_ramasi),
-      nr_utilaje: bon.nr_utilaje,
-      creat_de: bon.creat_de_nume,
-      status_distributie: bon.status_distributie,
-    }
-  }), { status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  return json({ success: true, bon: { ...bonPublic(bon), cod_bon: bon.cod_bon } }, 200);
 });

@@ -878,7 +878,7 @@ export default function QrUtilajPage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {bonuriSite.map(bon => (
                 <button key={bon.id} onClick={() => {
-                  setBonVerificat(bon); setBonCod(bon.cod_bon); setStep('cantitate')
+                  setBonVerificat(bon); setBonCod(bon.cod_bon || ''); setStep('cantitate')
                 }} style={{
                   padding: 18, background: '#1E3A5F', color: '#fff',
                   border: `2px solid ${P.primary}`, borderRadius: 12,
@@ -886,7 +886,8 @@ export default function QrUtilajPage() {
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                     <span style={{ fontSize: 16 }}>
-                      {bon.qr_sursa === 'rompetrol' ? '⛽' : '🏪'} Bon #{bon.cod_bon}
+                      {/* lista de pe șantier nu mai are codul (09.12.2026): bonul se recunoaște după sursă și litri */}
+                      {bon.qr_sursa === 'rompetrol' ? '⛽ Bon Rompetrol' : '🏪 Bon Alte Stații'}{bon.cod_bon ? ` #${bon.cod_bon}` : ''}
                     </span>
                     <span style={{
                       padding: '2px 8px', borderRadius: 6, fontSize: 11, fontWeight: 800,
@@ -978,7 +979,7 @@ export default function QrUtilajPage() {
             }}>
               {labelSursa}
               {bonMode === 'creeaza_bon' && ' · 📋 BON COMUN NOU'}
-              {bonMode === 'leaga_bon' && bonVerificat && ` · 🔗 BON ${bonVerificat.cod_bon}`}
+              {bonMode === 'leaga_bon' && bonVerificat && ` · 🔗 BON${bonVerificat.cod_bon ? ` ${bonVerificat.cod_bon}` : ' COMUN'}`}
             </div>
             <div style={{
               display: 'inline-block', padding: '4px 10px',
@@ -989,7 +990,7 @@ export default function QrUtilajPage() {
 
           {bonMode === 'leaga_bon' && bonVerificat && (
             <div style={{ padding: 10, background: P.bg, borderRadius: 8, marginBottom: 14, fontSize: 12, color: P.muted }}>
-              🔗 Bon {bonVerificat.cod_bon}: rămas{' '}
+              🔗 Bon{bonVerificat.cod_bon ? ` ${bonVerificat.cod_bon}` : ' comun'}: rămas{' '}
               <strong style={{ color: P.success }}>{bonVerificat.litri_ramasi}L</strong> din {bonVerificat.total_litri}L
             </div>
           )}
