@@ -3,7 +3,10 @@
 Data: 09.12.2026 · Stare: **specificație, fără cod și fără migrări** · Pentru: owner + sesiunea coordonatoare · v2: după review-ul Jakarinos r1
 (NO-GO, 17 constatări, toate preluate: fișier ≠ document ≠ legătură, lock pe proiect, versiunea agregatului, verificarea CTC pe amprentă,
 regulile de etalonare, soldul ca sumă cu semn, anularea ieșirilor, recepții pe loturi, manifestul exportului, cei trei indicatori, calea
-veche, drepturile CTC, deciziile owner-ului înaintea feliilor).
+veche, drepturile CTC, deciziile owner-ului înaintea feliilor) · v3: după r2 (NO-GO, 12 constatări noi, toate preluate: EXECUTE pe funcțiile
+din politici, jurnalul după dreptul actual, amprenta așteptată la verificarea CTC, obligațiile documentelor ca predicat, reînnoire ≠
+înlocuire, data evaluării pe toate stările, ZIP pe fișier, pagini corectabile, anvelopa canonică și refuzurile, Q10 înainte de PR 1,
+dependențele dintre PR-uri, ciclul de viață al documentelor).
 
 ## 0. Scop și decizia owner-ului
 
@@ -102,8 +105,16 @@ opțional („loc de depozitare”). Fără depozite: `logistica_depozite` e în
 * fără INSERT / UPDATE / DELETE / TRUNCATE pentru clienți. Trigger-ele refuză scrierile din afara RPC-urilor: ca la marcajul Izometriei, RPC-ul
   setează `SET LOCAL` un marcaj static, iar trigger-ul cere marcajul ȘI `current_user` = proprietarul funcțiilor. Astfel PostgREST direct,
   CASCADE și scrierile din alte funcții sunt refuzate;
-* funcțiile sunt `SECURITY DEFINER SET search_path = public, pg_temp`, cu `REVOKE EXECUTE FROM PUBLIC, anon`. `GRANT EXECUTE TO authenticated`
-  primesc doar RPC-urile din UI;
+* funcțiile au `SET search_path = public, pg_temp` și `REVOKE EXECUTE FROM PUBLIC, anon`. Tabelul de mai jos spune ce primește
+  `GRANT EXECUTE TO authenticated` și de ce. O politică sau o vedere cheamă funcția cu dreptul apelantului, deci apelantul trebuie să o poată
+  executa (ca `fn_ctc_carte_citire` în 20270201a):
+
+  | Funcții | Tip | EXECUTE pentru `authenticated` | Motiv |
+  |---|---|---|---|
+  | RPC-urile din §3.11, `fn_mat_terti_pot`, `fn_mat_terti_operatie_stare` | DEFINER | da | apelate din ecran |
+  | `fn_mat_terti_drept`, `fn_mat_terti_financiar` | DEFINER (citesc `user_module_access` / `profiles`) | da | apelate din politici. Întorc doar un boolean pentru apelant. Pentru un cont nerestrâns, `fn_executie_proiect_permis` e adevărat pe orice id, deci nu spun dacă un proiect există |
+  | `fn_mat_terti_cheie`, `fn_mat_terti_cale_proiect` | IMMUTABLE, fără citiri | da | coloane generate / politici Storage |
+  | `fn_mat_terti_acopera`, `_lipsuri`, `_data_evaluare`, `_stare`, `_amprenta_*`, `_obligatii` | **INVOKER** | da | apelate din vederi. Citesc doar prin RLS-ul apelantului, deci nu pot scoate nimic ce apelantul nu vede deja. RPC-urile DEFINER le cheamă cu drepturile proprietarului, după verificarea dreptului |
 * vederile sunt `WITH (security_invoker = on)`;
 * identitatea vine din `auth.uid()`; NULL = refuz. Coloanele de autor / moment / proiect le scrie serverul și sunt înghețate (L08);
 * `proiect_id`, `receptie_id` și legăturile spre părinte sunt înghețate după inserare (gardă BEFORE UPDATE). Nimic nu se mută între recepții
@@ -111,8 +122,8 @@ opțional („loc de depozitare”). Fără depozite: `logistica_depozite` e în
 
 ### 3.1 Dreptul — o singură definiție (L19)
 
-`fn_mat_terti_drept(p_proiect bigint, p_actiune text) RETURNS boolean` (STABLE, DEFINER, internă: fără EXECUTE pentru clienți; o folosesc
-politicile, RPC-urile și RPC-ul de citire de mai jos).
+`fn_mat_terti_drept(p_proiect bigint, p_actiune text) RETURNS boolean` (STABLE, DEFINER). O folosesc politicile, RPC-urile și
+`fn_mat_terti_pot`. EXECUTE pentru `authenticated`, după tabelul din regulile comune.
 * `auth.uid()` NULL sau `p_proiect` NULL → `false`.
 * Owner-ul are drept la toate acțiunile.
 * Altfel:
@@ -232,9 +243,18 @@ NOT anulata`. Același aparat nu poate fi de două ori în stocul activ al unui 
 * `fisier_path` = `<proiect_id>/<sha256>.pdf`, calculat de server;
 * `bytes`, `etag`, citite de server din `storage.objects`;
 * `nr_pagini` int NULL: declarat de client la atașare (pdf.js, ca la CTC), cu CHECK 1–5000. NULL = „pagini necunoscute”, semnalat în export;
+* `versiune` int;
 * `incarcat_de` = `owner_id` al obiectului, `atasat_de` / `_la` = apelantul.
 
-UNIQUE `(proiect_id, sha256)`. Fișierele nu se retrag (un fișier nefolosit de niciun document activ nu apare nicăieri).
+UNIQUE `(proiect_id, sha256)`. Binarul, calea și sha256 sunt imuabile. Fișierele nu se retrag: un fișier nefolosit de niciun document activ
+nu apare nicăieri.
+
+**Numărul de pagini** (`fn_mat_terti_fisier_pagini(p_cheie, p_fisier, p_versiune, p_nr_pagini, p_motiv)`):
+* din NULL se completează cu dreptul `scriere`;
+* o valoare existentă se schimbă doar cu dreptul `corectie` și motiv;
+* CAS pe `versiune`, rând în `mat_terti_istoric`;
+* refuz dacă noul număr e mai mic decât `pagina_pana_la` maxim al documentelor active pe fișier;
+* reatașarea aceluiași sha nu schimbă nimic: întoarce fișierul existent, cu `nr_pagini` curent, iar ecranul propune completarea când e NULL.
 
 **`mat_terti_documente`** (rolul semantic):
 * `id`, `proiect_id`, `fisier_id`;
@@ -242,30 +262,65 @@ UNIQUE `(proiect_id, sha256)`. Fișierele nu se retrag (un fișier nefolosit de 
   `buletin_metrologic`, `certificat_etalonare`, `fisa_tehnica`, `pv_predare_beneficiar`, `aviz_retur`, `alt_document`);
 * `nr_document`, `data_document` date NULL (la etalonare = data etalonării), `data_expirare` date NULL;
 * CHECK `data_expirare IS NULL OR data_document IS NULL OR data_expirare >= data_document`;
-* `pagina_de_la` / `pagina_pana_la` int NULL: documentul ocupă doar o parte din fișier, ca aviz + declarație în același PDF;
+* `pagina_de_la` / `pagina_pana_la` int NULL: documentul ocupă doar o parte din fișier, ca aviz + declarație în același PDF. CHECK:
+  * amândouă sau niciuna;
+  * `pagina_de_la ≥ 1` și `pagina_pana_la ≥ pagina_de_la`;
+  * RPC-ul cere `pagina_pana_la ≤ nr_pagini` când numărul e cunoscut;
 * `stare` ∈ (`activ`, `inlocuit`, `retras`), `inlocuit_de` → documentul nou, `retras_motiv` / `_de` / `_la`;
 * `versiune` int, `creat_de` / `_la`.
 
 Unicitate: index unic parțial pe `(fisier_id, tip, nr_cheie, pagina_de_la) NULLS NOT DISTINCT WHERE stare = 'activ'`. Același rol pe același
 fișier nu se dublează, dar același fișier poate avea mai multe roluri.
 
-**Corectarea metadatelor** (L02, L20):
-* `fn_mat_terti_document_corecteaza` schimbă tipul, numărul, datele și paginile cu CAS pe `versiune`, motiv și rând în `mat_terti_istoric`.
-* Verificările CTC ale documentului devin neactuale (§3.8).
-* Documentul rămâne același rând, deci legăturile și dovada nu se pierd.
+**Ciclul de viață și versiunea (L01, L03)**:
+* `versiune` crește la **orice** operație pe document: corectare, înlocuire, retragere, legare, dezlegare.
+* Fiecare RPC de document primește `p_versiune_document` și refuză `conflict_versiune` dacă nu e cea curentă. O cerere veche de retragere nu
+  poate atinge un document corectat între timp.
+* Legarea / dezlegarea cresc și versiunea agregatului țintă: recepția, recepția liniei, sau recepțiile liniilor ieșirii.
 
-**Înlocuirea** (alt fișier pentru același rol: certificatul refăcut, buletinul reînnoit):
-* `fn_mat_terti_document_inlocuieste` creează documentul nou, mută legăturile pe el și trece vechiul în `inlocuit` (cu `inlocuit_de`), totul
-  atomic.
-* Un document obligatoriu (al unei recepții confirmate sau al unei ieșiri) nu poate fi **retras** sau **dezlegat**; poate fi doar corectat sau
-  înlocuit. Dovada există deci în permanență.
+**Obligațiile — `fn_mat_terti_obligatii(p_tinta_tip, p_tinta)` (o singură definiție, L19)**:
+
+| Ținta | Obligația |
+|---|---|
+| recepție confirmată | cel puțin un document **activ** de tip aviz / PV predare-primire / alt_document legat **de recepție** |
+| ieșire `iesire_predat` | un `pv_predare_beneficiar` activ legat de operație |
+| ieșire `iesire_retur` | un `aviz_retur` activ legat de operație |
+| ieșire `iesire_montat` | după Q3 |
+
+* Confirmarea și ieșirea o cer la creare.
+* **Orice** RPC care schimbă un document sau o legătură (corectare de tip, înlocuire, retragere, dezlegare) o reverifică, sub lock, pentru fiecare
+  țintă afectată, după schimbare și înainte de COMMIT. Dacă nu mai e îndeplinită → refuz `document_obligatoriu`.
+* Astfel nici schimbarea tipului singurului aviz în „fișă tehnică” nu poate lăsa recepția fără dovadă.
+* Ieșirile anulate (toate mișcările stornate) nu mai au obligații.
+
+**Corectarea metadatelor** (L02, L20):
+* `fn_mat_terti_document_corecteaza` schimbă tipul, numărul, datele și paginile, cu CAS, motiv, rând în `mat_terti_istoric` și reverificarea
+  obligațiilor.
+* Verificările CTC ale documentului devin neactuale (§3.8).
+* Documentul rămâne același rând.
+
+**Înlocuirea = dovada era greșită** (alt fișier pentru același document: scan ilizibil, certificatul greșit):
+* `fn_mat_terti_document_inlocuieste` creează documentul nou și trece vechiul în `inlocuit` (cu `inlocuit_de`).
+* Pentru fiecare legătură a celui vechi inserează o legătură identică pe cel nou și o șterge pe cea veche. Legăturile nu se modifică prin
+  UPDATE, deci înghețarea părinților rămâne valabilă.
+* Fiecare mutare are rând în `mat_terti_istoric` (vechi, nou, autor, moment).
+* Totul e atomic, cu reverificarea obligațiilor.
+
+**Reînnoirea ≠ înlocuirea**: un buletin nou după reverificare, sau un certificat suplimentar, se **adaugă** ca document nou, legat de aceeași
+linie. Cel vechi rămâne activ, ca istoric. Buletinul aplicabil la o dată se alege după §3.9, deci reînnoirea nu schimbă evaluarea unei
+predări făcute înainte de ea. Ecranul oferă „Reînnoiește buletinul” (adaugă) separat de „Înlocuiește (document greșit)”.
+
+**Retragerea și dezlegarea**: refuzate dacă ar încălca o obligație. Altfel permise, cu CAS și istoric. Un document obligatoriu se poate doar
+corecta sau înlocui, deci dovada există în permanență.
 
 **`mat_terti_doc_legaturi`**:
 * `document_id`, `receptie_id` NULL, `pozitie_id` NULL, `miscare_operatie` uuid NULL (ieșirea, pe cheia operației);
 * CHECK `num_nonnulls(receptie_id, pozitie_id, miscare_operatie) = 1`;
 * unic pe pereche;
 * același proiect la ambele capete (RPC, sub lock-ul proiectului; L09);
-* `creat_de` / `_la`. O dezlegare se jurnalizează în `mat_terti_istoric` înainte de ștergerea rândului.
+* `creat_de` / `_la`;
+* rândurile nu se modifică (trigger BEFORE UPDATE refuză). Se inserează sau se șterg doar prin RPC, cu rând în `mat_terti_istoric` pentru
+  fiecare ștergere.
 
 **Acoperirea** (o singură definiție, `fn_mat_terti_acopera(document, pozitie)`):
 
@@ -325,16 +380,31 @@ Trigger-e refuză UPDATE / DELETE / TRUNCATE.
 ### 3.7 Jurnalul operațiilor — `mat_terti_operatii` (idempotență, L04 / L05)
 
 * `cheie` uuid PK, `tip_operatie`, `proiect_id`, `autor`;
-* `hash_cerere` = sha256 pe payload-ul canonic (jsonb, chei sortate);
+* `hash_cerere` = sha256 pe **anvelopa canonică** `{"op": <numele RPC-ului>, "v": 1, "args": {<toate argumentele în afară de p_cheie,
+  inclusiv versiunile așteptate>}}`, serializată jsonb cu cheile sortate. Operația intră în hash, deci două RPC-uri diferite cu argumente
+  identice dau hash-uri diferite;
 * `rezultat` jsonb, `creat_la`.
 
-RLS: fiecare cont își citește doar rândurile proprii (`autor = auth.uid()`), ca ecranul să poată reconcilia după cheie o operație
-„necunoscută”.
+**Ce persistă**:
+* **Doar operațiile reușite** scriu în jurnal, în aceeași tranzacție cu efectul lor.
+* Un refuz (RAISE) anulează tot, deci nu lasă nici jurnal, nici rezervarea cheii. Aceeași cheie poate fi trimisă din nou (cu același payload
+  sau corectat) și e tratată ca nouă.
+* Două trimiteri simultane cu aceeași cheie sunt serializate de lock-ul pe cheie (§3.11 pasul 1): a doua vede rezultatul primei sau, dacă
+  prima a fost refuzată, e evaluată de la capăt.
 
-Comportamentul:
-* aceeași cheie, același autor și același hash → rezultatul salvat;
-* alt hash sau alt autor → `cheie_refolosita`;
+**Reluarea și dreptul actual (L09)**:
+* aceeași cheie, același autor, aceeași operație și același hash → rezultatul salvat, dar **numai dacă apelantul are acum** dreptul cerut de
+  operație pe proiect; altfel `drept`;
+* alt hash, altă operație sau alt autor → `cheie_refolosita`;
+* RLS pe jurnal: `autor = auth.uid() AND fn_mat_terti_drept(proiect_id, 'citire')`. După retragerea accesului, contul nu mai citește
+  payload-ul sau rezultatul;
+* pentru reconcilierea minimă după revocare, `fn_mat_terti_operatie_stare(p_cheie)` întoarce doar `{exista, tip_operatie, creat_la}` pentru o
+  cheie proprie: dacă operația a avut loc, nu și ce a conținut;
 * ecranul generează cheia înaintea primului `await` și reîncearcă cu **aceeași** cheie la timeout / 5xx (L05).
+
+**Istoricul — `mat_terti_istoric`** (doar adăugare): `proiect_id`, `entitate` (receptie / pozitie / document / fisier / legatura),
+`entitate_id`, `actiune`, `vechi` jsonb, `nou` jsonb, `motiv`, `operatie_cheie`, `autor`, `creat_la`. Îl scriu toate RPC-urile care schimbă
+ceva deja confirmat sau șterg o legătură. RLS: `fn_mat_terti_drept(proiect_id, 'citire')`.
 
 ### 3.8 Verificarea CTC — `mat_terti_verificari_ctc` (doar adăugare)
 
@@ -359,15 +429,31 @@ serie, înlocuire de document sau legare / dezlegare o face neactuală.
 * **neconformă** = oricare dintre ele e actuală și `neconform`; neconformitatea are prioritate;
 * **neverificată** = restul (lipsă sau neactuală).
 
-Doar `fn_mat_terti_ctc_verifica`, cu dreptul `verificare_ctc`, scrie aici. Prefixul `fn_mat_terti_` ține funcția în afara listei exacte
+**Verificatorul confirmă ce a văzut (L03)**:
+* `v_mat_terti_carte` și `v_mat_terti_stoc` expun amprenta curentă a fiecărui document și a fiecărei linii.
+* Ecranul trimite amprenta afișată ca `p_amprenta_asteptata`. RPC-ul o recalculează sub lock-ul proiectului și refuză `conflict_amprenta` dacă
+  diferă: conținutul s-a schimbat între afișare și apăsare, iar ecranul reîncarcă.
+* Se scrie amprenta verificată, care e și cea așteptată.
+
+Doar `fn_mat_terti_ctc_verifica(p_cheie, p_tinta_tip, p_tinta_id, p_amprenta_asteptata, p_rezultat, p_observatii)`, cu dreptul
+`verificare_ctc`, scrie aici. Prefixul `fn_mat_terti_` ține funcția în afara listei exacte
 `fn_ctc_%`.
 
 ### 3.9 Ce lipsește — `fn_mat_terti_lipsuri(p_pozitie bigint, p_la date) RETURNS text[]` (o singură definiție, L19)
 
-`p_la` = data evaluării, aleasă de `fn_mat_terti_data_evaluare(p_pozitie)` (o singură definiție):
-* pentru o linie cu sold > 0: ziua curentă în Europe/Bucharest;
-* pentru o linie închisă prin ieșiri neanulate: data ultimei ieșiri. Un aparat predat cu buletin valabil nu devine „expirat” peste un an;
-* pentru o linie anulată: nu se calculează lipsuri.
+`p_la` = data evaluării, aleasă de `fn_mat_terti_data_evaluare(p_pozitie)` (o singură definiție). Fiecare stare admisă are o regulă:
+
+| Starea liniei (§3.6) | `p_la` |
+|---|---|
+| `ciorna` | ziua curentă (Europe/Bucharest); lipsurile sunt informative, recepția nu e în stoc |
+| `in_stoc`, `partial` (sold > 0) | ziua curentă |
+| `inchis` (sold 0) | data **ultimei mișcări neanulate care a scăzut soldul**: ieșire **sau** `corectie_minus`, oricare e mai recentă. Un aparat predat cu buletin valabil nu devine „expirat” peste un an |
+| `anulat` | nu se aplică: `fn_mat_terti_lipsuri` întoarce `{anulat}` (un cod explicit), nu o listă goală |
+
+* Funcția întoarce mereu o dată NOT NULL pentru stările neanulate. O combinație neprevăzută (linie închisă fără nicio mișcare de scădere
+  neanulată) aruncă eroare, nu întoarce NULL: o dată necunoscută nu înseamnă „nimic lipsă”. Testul de mutanți acoperă fiecare rând al
+  tabelului.
+* Pentru o linie închisă prin corecție, dosarul se evaluează la data corecției, iar `destinatie_nejustificata` rămâne pe listă (Q15).
 
 Codurile:
 
@@ -405,16 +491,18 @@ Lipsurile se calculează și pentru liniile **închise**: dosarul trebuie comple
 | RPC | Drept | Ce face |
 |---|---|---|
 | `fn_mat_terti_receptie_salveaza(p_cheie, p_receptie, p_versiune, p_antet, p_linii)` | scriere | creează ciorna sau o actualizează, pe **loturi**: `p_linii` are cel mult 500 de elemente, fiecare cu `id` (linie existentă: actualizare), fără `id` (linie nouă) sau `{id, sterge:true}`. Liniile omise rămân neschimbate (nu se șterg implicit). O linie de ciornă se șterge doar dacă n-are legături de documente și verificări; altfel refuz. Total pe recepție: cel mult 5.000 de linii. Cheile payload-ului sunt exacte; un câmp necunoscut sau peste limită = refuz, nu tăiere. CAS pe `p_versiune`. |
-| `fn_mat_terti_receptie_confirma(p_cheie, p_receptie, p_versiune)` | scriere | ciornă → confirmată. Cere cel puțin o linie și un document de recepție care o acoperă (primul cod din §3.9). Scrie `intrare` pe fiecare linie (până la 5.000 într-o tranzacție). |
+| `fn_mat_terti_receptie_confirma(p_cheie, p_receptie, p_versiune)` | scriere | ciornă → confirmată. Cere cel puțin o linie și obligația recepției din §3.5 (`fn_mat_terti_obligatii`). Scrie `intrare` pe fiecare linie (până la 5.000 într-o tranzacție). |
 | `fn_mat_terti_receptie_anuleaza(p_cheie, p_receptie, p_versiune, p_motiv)` | `scriere` pentru ciornă, `corectie` pentru confirmată | o ciornă se anulează simplu. O recepție confirmată se anulează doar dacă, pe fiecare linie, orice mișcare în afară de `intrare` e fie un `storno`, fie are deja un `storno`. Adică singurul efect net rămas e intrarea: o ieșire anulată nu mai blochează, o corecție (care nu se stornează) blochează. Se scrie `storno` pe fiecare intrare și liniile devin `anulata`. |
 | `fn_mat_terti_pozitie_completeaza(p_cheie, p_pozitie, p_versiune_receptie, p_campuri)` | scriere sau corectie (§3.4) | completează / corectează seria, producătorul, modelul, categoria. |
 | `fn_mat_terti_corectie(p_cheie, p_pozitie, p_versiune_receptie, p_tip, p_cantitate, p_motiv)` | corectie | `corectie_plus` / `corectie_minus`, doar pe linii fără serie dintr-o recepție confirmată; soldul rămâne în [0, primit]. Minusul marchează `destinatie_nejustificata` (Q15). |
 | `fn_mat_terti_fisier_ataseaza(p_cheie, p_proiect, p_sha256, p_nr_pagini)` | scriere | verifică obiectul din `storage.objects` (calea calculată, mimetype PDF, 1 KB – 20 MB). Același sha256 pe proiect → fișierul existent; obiectul poate fi încărcat de alt coleg, pentru că a doua încărcare a aceluiași conținut primește 409. |
-| `fn_mat_terti_document_creeaza(p_cheie, p_fisier, p_meta, p_legaturi)` | scriere | documentul + legăturile lui, într-un apel. |
-| `fn_mat_terti_document_leaga` / `_dezleaga` / `_corecteaza` / `_inlocuieste` / `_retrage` | scriere | după §3.5. Dezlegarea și retragerea refuză documentul obligatoriu al unei recepții confirmate sau al unei ieșiri. |
+| `fn_mat_terti_fisier_pagini(p_cheie, p_fisier, p_versiune, p_nr_pagini, p_motiv)` | scriere (din NULL) / corectie | §3.5 „Numărul de pagini”. |
+| `fn_mat_terti_document_creeaza(p_cheie, p_fisier, p_meta, p_legaturi)` | scriere | documentul + legăturile lui, într-un apel (tot așa se face și reînnoirea unui buletin). |
+| `fn_mat_terti_document_leaga` / `_dezleaga` / `_corecteaza` / `_inlocuieste` / `_retrage` (fiecare cu `p_versiune_document`) | scriere (corectarea unui document al unei recepții confirmate: corectie) | după §3.5: CAS pe document, istoric, reverificarea obligațiilor fiecărei ținte afectate înainte de COMMIT. |
 | `fn_mat_terti_iesire(p_cheie, p_proiect, p_tip, p_data, p_linii, p_document, p_destinatar, p_motiv)` | scriere | ieșiri pe cel mult 500 de linii din același proiect, într-o tranzacție. Cantitatea ≤ sold; la o linie cu serie, doar bucata întreagă. Documentul obligatoriu, legat atomic de operație: `pv_predare_beneficiar` la predat, `aviz_retur` la retur. La montat depinde de Q3, care se decide înainte de PR 1 (§12). |
 | `fn_mat_terti_iesire_anuleaza(p_cheie, p_operatie, p_motiv)` | corectie | anulează **întreaga** operație de ieșire: `storno` pe fiecare mișcare, soldul revine. Dacă între timp o linie cu aceeași serie a reintrat în stocul activ (altă recepție), refuz `serie_duplicat`: se rezolvă întâi cealaltă. Documentele ieșirii rămân legate, ca istoric. Nu există anulare parțială: se anulează și se refac. |
-| `fn_mat_terti_ctc_verifica(p_cheie, p_tinta_tip, p_tinta_id, p_rezultat, p_observatii)` | verificare_ctc | adaugă o verificare cu amprenta curentă. |
+| `fn_mat_terti_ctc_verifica(p_cheie, p_tinta_tip, p_tinta_id, p_amprenta_asteptata, p_rezultat, p_observatii)` | verificare_ctc | adaugă o verificare doar dacă amprenta curentă = cea așteptată (§3.8). |
+| `fn_mat_terti_operatie_stare(p_cheie)` | doar autorul cheii | `{exista, tip_operatie, creat_la}` (§3.7). |
 
 **Ordinea lock-urilor (L06), aceeași pe toate căile și scrisă în comentariul fiecărui RPC**:
 1. `pg_advisory_xact_lock(hashtextextended('mat_terti|op|' || p_cheie, 0))`: cheia operației; dacă cheia există deja, se întoarce rezultatul
@@ -434,8 +522,8 @@ descoperire și verificare. Lock-urile pe rânduri de la pasul 3 apără doar de
 * două salvări de ciornă pe aceeași versiune.
 
 **Erorile** au coduri stabile, pe care ecranul le traduce în mesaje: `drept` (42501, mesaj generic), `conflict_versiune`, `cheie_refolosita`,
-`cantitate_insuficienta`, `document_lipsa`, `document_obligatoriu`, `document_alt_proiect`, `receptie_cu_miscari`, `serie_duplicat`,
-`plafon_linii`.
+`conflict_amprenta`, `cantitate_insuficienta`, `document_lipsa`, `document_obligatoriu`, `document_alt_proiect`, `receptie_cu_miscari`,
+`serie_duplicat`, `plafon_linii`, `pagini_invalide`.
 
 ## 4. Fluxurile
 
@@ -505,10 +593,16 @@ are și cheia `magazie`), sau i se cere magaziei.
   3. pentru fiecare recepție: documentele de intrare (aviz / PV), certificatele / declarațiile de la nivelul recepției, apoi documentele
      liniilor, după (`nr_crt_document`, `id`), cu buletinele după certificate;
   4. la final, documentele ieșirilor categoriei (PV predare, aviz retur), după (`data_miscare`, operație).
-* **Deduplicare**: un document apare o singură dată pe categorie (la prima apariție în ordinea de mai sus). Un document care acoperă linii din
-  două categorii apare în fiecare.
-* **Paginile** vin din `pagina_de_la` / `pagina_pana_la`, altfel din `mat_terti_fisiere.nr_pagini`. Un document cu paginile necunoscute
-  întrerupe numerotarea paginilor din borderou de la el încolo („pagini necunoscute”).
+* **Deduplicare (pe document, în borderou)**: un document apare o singură dată pe categorie, la prima apariție în ordinea de mai sus. Un
+  document care acoperă linii din două categorii apare în fiecare.
+* **Fișierele (pe fișier, în ZIP și la paginare)**:
+  * se alege includerea unică a fișierului, fără extragerea intervalelor: ZIP-ul conține **fiecare fișier o singură dată** în toată secțiunea,
+    numit `MT-<nnn>.pdf` în ordinea primei apariții;
+  * paginile din borderou se numără **pe fișier**: un fișier ocupă `nr_pagini` pagini o singură dată, la prima apariție;
+  * fiecare rând de document din borderou spune în ce fișier stă și la ce pagini (`MT-003.pdf, pp. 3–4`), sau „tot fișierul”;
+  * un aviz (pp. 1–2) și o declarație (pp. 3–4) din același PDF dau deci 4 pagini și un singur fișier în ZIP.
+* **Paginile necunoscute**: un fișier cu `nr_pagini` NULL întrerupe numerotarea paginilor din borderou de la el încolo, cu mențiunea „pagini
+  necunoscute” și „EXPORT INCOMPLET”. Ecranul trimite la completarea numărului (§3.5).
 * **Starea exportului**: borderoul și ZIP-ul poartă mențiunea **„EXPORT INCOMPLET”**, cu motivul, dacă:
   * citirea pică;
   * apelantul nu are drept de citire pe materialele proiectului (`fn_mat_terti_pot`);
@@ -584,8 +678,9 @@ Fila nouă din Financiar se arată după predicatul exportat `areFinanciarComple
 * **Calea veche pentru recepțiile viitoare** (Q14, se decide înainte de PR 2). `ReceptieBucatiModal` permite azi un INSERT direct
   `beneficiar` pe proiectele fără Izometrie, iar bonurile de consum exclud beneficiarul doar pe proiectele protejate
   (`ConsumuriBonuriTab.jsx:133`). Variante:
-  * **A**: în PR 2, modalul nu mai oferă „beneficiar” pentru alte tipuri decât țeava / curbele (trimite spre fila nouă), iar raportul financiar
-    semnalează ce intră totuși pe calea veche (§7). Impunerea e doar în ecran.
+  * **A**: în PR 2, modalul nu mai oferă „beneficiar” pentru alte tipuri decât țeava / curbele (trimite spre fila nouă). Tot în PR 2, fila
+    nouă semnalează pe proiect ce intră totuși pe calea veche; aceeași semnalare apare apoi în raportul financiar (PR 4, §7). Impunerea e doar
+    în ecran: un client vechi sau un INSERT direct pot ocoli modalul, iar semnalarea e plasa de control (risc declarat, §10).
   * **B**: A + impunerea în BD (o regulă pe `magazie_bucati` = atingere sigură a porților, deci ritual), felie separată.
   * **C**: coexistența rămâne (doar mesaj).
 
@@ -611,7 +706,9 @@ contoare, senzori, echipamente electrice, tuburi), cu lipsurile pe fiecare linie
 
 **Observație pentru owner (Q10):** avizul are **Gazpet ca client**. Nu e clar dacă e material al beneficiarului / subcontractorului (intră
 aici, valoare 0) sau o achiziție Gazpet (intră prin Achiziții, cu cost). Regula propusă: **dacă Gazpet primește factura, e achiziție, nu terț.**
-Q10 se decide înainte de PR 2 (prima recepție reală).
+Q10 se decide **înainte de PR 1**, pentru că fixează modelul. Spec-ul e scris pentru Q10 A: bunuri ale altora, fără valoare, fără opțiunea
+„plătește Gazpet”. Dacă owner-ul alege B, modelul (proprietatea, tratamentul valoric, relația cu Achizițiile) se respecifică înaintea
+migrării; nu se adaugă peste.
 
 ## 10. Riscuri și limite
 
@@ -635,10 +732,10 @@ Q10 se decide înainte de PR 2 (prima recepție reală).
 | # | PR | Conținut | Decizii înainte | Între timp (ce merge până la PR-ul următor) | Efort (zile de lucru, cu 2–3 runde de review) |
 |---|---|---|---|---|---|
 | 0 | **acesta** | specificația | — | nimic nou | — |
-| 1 | PR-BD 1 „recepție + documente” (o migrare + revenire) | toate tabelele din §3 (și `mat_terti_istoric`); funcțiile `drept`, `financiar`, `pot`, `cheie`, `cale_proiect`, `acopera`, `lipsuri`, `amprenta_*`, starea derivată; bucket + politici + preflight; toate RPC-urile din §3.11, **inclusiv ieșirile și anularea lor** (modelul e decis prin Q3); vederile din §3.10. JS: predicatul `areFinanciarComplet` exportat + testul de paritate. Teste PGlite (NOSUPERUSER, conturi non-owner pe matricea din §3.1, mutanți, invariantul soldului, revenire) + script de concurență pentru clonă (§3.11). Revenirea cu declarația `IZO_PORTI` (D1). | Q1, Q2, Q3, Q5, Q6, Q7, Q12, Q15; răspunsurile din §14 | niciun ecran nu folosește tabelele; ce e vechi merge neschimbat | 5–6 |
-| 2 | PR-ecran 1 Magazie | fila „Materiale terți”: stocul pe proiect (lipsuri, indicatori, filtre, închise), recepția (antet + linii, loturi, ciornă, confirmare), fișiere / documente (încărcare, roluri, legare, corectare, înlocuire), completarea seriilor, ieșirile și anularea lor, fișa liniei; modalul vechi după Q14 | PR 1 aplicat; Q10, Q14 | — | 3–4 |
-| 3 | PR-ecran 2 CTC | secțiunea din `CtcCarteDetaliu`, verificare conform / neconform, manifestul comun + borderou + ZIP (§5.3), mesajele de drept (§5.4) | PR 1 aplicat; Q13, Q16 (poate merge în paralel cu PR 2) | — | 2–3 |
-| 4 | PR-ecran 3 Financiar | fila „Materiale de la terți”, export XLSX, indicatorii, semnalarea evidenței vechi | PR 1 aplicat; Q4 | — | 1–2 |
+| 1 | PR-BD 1 „recepție + documente” (o migrare + revenire) | toate tabelele din §3 (și `mat_terti_istoric`); funcțiile `drept`, `financiar`, `pot`, `cheie`, `cale_proiect`, `acopera`, `lipsuri`, `amprenta_*`, starea derivată; bucket + politici + preflight; toate RPC-urile din §3.11, **inclusiv ieșirile și anularea lor** (modelul e decis prin Q3); vederile din §3.10. JS: predicatul `areFinanciarComplet` exportat + testul de paritate. Teste PGlite (NOSUPERUSER, conturi non-owner pe matricea din §3.1, mutanți, invariantul soldului, revenire) + script de concurență pentru clonă (§3.11). Revenirea cu declarația `IZO_PORTI` (D1). | Q1, Q2, Q3, Q5, Q6, Q7, **Q10**, Q12, Q15; răspunsurile din §14 | niciun ecran nu folosește tabelele; ce e vechi merge neschimbat | 5–6 |
+| 2 | PR-ecran 1 Magazie | fila „Materiale terți”: stocul pe proiect (lipsuri, cei trei indicatori și avertismentul după Q4, filtre, închise), recepția (antet + linii, loturi, ciornă, confirmare), fișiere / documente (încărcare, roluri, legare, corectare, înlocuire, reînnoire, pagini), completarea seriilor, ieșirile și anularea lor, fișa liniei. **Calea veche, după Q14 A, în același PR**: modalul trimite spre fila nouă **și** fila nouă semnalează pe proiect „X bucăți «beneficiar» în evidența veche”. Componenta de avertisment și cea de semnalare sunt comune (`src/magazie/mtIndicatori.jsx`), refolosite în PR 3–4 (L19). | PR 1 aplicat; Q4, Q14 | Magazia are fluxul complet și semnalarea căii vechi; CTC și Financiarul nu văd încă nimic (fără secțiune / filă, nu o filă goală) | 3–4 |
+| 3 | PR-ecran 2 CTC | secțiunea din `CtcCarteDetaliu` cu avertismentul comun, verificare conform / neconform cu amprenta afișată, manifestul comun + borderou + ZIP (§5.3), mesajele de drept (§5.4) | PR 1 aplicat, PR 2 îmbinat (componenta comună); Q4, Q13, Q16 | Financiarul nu vede încă | 2–3 |
+| 4 | PR-ecran 3 Financiar | fila „Materiale de la terți”, export XLSX, indicatorii și semnalarea evidenței vechi cu componentele comune | PR 1 aplicat, PR 2 îmbinat; Q4 | — | 1–2 |
 | 5 | opțional | importul bucăților vechi (Q8 B), impunerea în BD pe calea veche (Q14 B, ritualul porților), țeava de la beneficiar în raport (Q9 B, ritualul porților), blocarea predării cărții (Q4 B), verificarea sha256 pe server, transferul între proiecte (Q11 B), legarea de registrul AMC (Q2 B) | deciziile owner-ului | — | 1–3 fiecare |
 
 Total pentru PR 1–4: ~11–15 zile de lucru.
@@ -657,13 +754,13 @@ Total pentru PR 1–4: ~11–15 zile de lucru.
 | Q1 | PR 1 | Categoriile din §3.2 | lista e bună așa | modificări (care) |
 | Q2 | PR 1 | Aparatele de măsură de la terți | doar aici, cu buletinul și scadența | și în registrul AMC din Logistica (coloană „proprietar”, alerte), felie separată |
 | Q3 | PR 1 | „Montat în lucrare” | ieșire definitivă, fără PV separat (PV-ul de recepție al lucrării acoperă) | montat = ieșire care cere și ea un document (PV de montaj / PVLA), cu tipul ales din lista §3.5 |
-| Q4 | PR 4 (și ecranele 2–3) | Recepția lucrării cu oricare indicator ≠ 0 (§4.3) | avertisment roșu în Magazie, CTC, Financiar | și blocarea marcării cărții „predată” (felie separată) |
+| Q4 | PR 2 (primul ecran cu indicatori; aceeași regulă în PR 3–4) | Recepția lucrării cu oricare indicator ≠ 0 (§4.3) | avertisment roșu în Magazie, CTC, Financiar | și blocarea marcării cărții „predată” (felie separată) |
 | Q5 | PR 1 | Cine scrie recepțiile și ieșirile | cheia `magazie` editor / admin + accesul pe proiect din Execuție | o sub-cheie nouă `magazie.terti` pentru magazionerii de șantier (fără restul Magaziei) |
 | Q6 | PR 1 | Financiarul vede | toate proiectele (ca restul Financiarului) | doar proiectele pe care le vede în Execuție |
 | Q7 | PR 1 | Terțul | nume tastat + CUI opțional | ales din registrul de parteneri (Ofertare) |
 | Q8 | felia 5 | Bucățile „beneficiar” vechi, altele decât țeava / curbele | rămân ca istoric | se importă (previzualizare → „da”) |
 | Q9 | felia 5 | Țeava / curbele de la beneficiar în raportul financiar | nu, rămân în Izometrie | da (atinge porțile Izometriei) |
-| Q10 | PR 2 | Material cu factura pe Gazpet (ca avizul din exemplu) | factura pe Gazpet = achiziție (Achiziții, cu cost), nu terț | tot ce e pentru beneficiar intră la terți, indiferent de factură |
+| Q10 | PR 1 (fixează modelul) | Material cu factura pe Gazpet (ca avizul din exemplu) | factura pe Gazpet = achiziție (Achiziții, cu cost), nu terț | tot ce e pentru beneficiar intră la terți, indiferent de factură |
 | Q11 | felia 5 | Mutarea între proiecte | nu (retur + recepție nouă) | da, mișcare de transfer |
 | Q12 | PR 1 | Formatul documentelor | doar PDF (pozele se transformă automat în PDF) | și imagini păstrate ca atare |
 | Q13 | PR 3 | Conturile CTC care au doar steagul vechi `can_access_ctc` | owner-ul le dă cheia `ctc` (lista o pregătește chat-ul) | rămân fără secțiune (mesaj „fără drept”) |
