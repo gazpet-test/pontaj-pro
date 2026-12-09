@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
 import { planFactura, PLAFON_CANDIDATI, costMediuDupaIntrare } from './productieFacturaPlan.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
-import { verificaFinalizare } from './productieLot.js'
+import { verificaFinalizare, esecSigur } from './productieLot.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -443,18 +443,24 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     // Componenta e scrisă: apare în listă orice ar urma (altfel o reîncercare ar dubla-o).
     setComp(c0 => [...c0, comp])
     setMatSel(''); setMatCant('')
-    const { error: e2 } = await supabase.from('productie_materiale_miscari').insert({
+    const r2 = await supabase.from('productie_materiale_miscari').insert({
       material_id: mat.id, tip: 'iesire_lot', cantitate: -cant, lot_id: lot.id,
       note: `Consum pe ${f.cod_lot || 'lot #' + lot.id}`, created_by: user?.id || null,
     })
-    if (e2) { setBusy(false); return onError(`Componenta „${mat.denumire}” s-a adăugat pe lot, dar mișcarea de stoc NU (${e2.message}); stocul materialului nu s-a scăzut. Nu adăuga consumul din nou — corectează stocul.`) }
+    if (r2.error) {
+      setBusy(false)
+      return onError(`Componenta „${mat.denumire}” s-a adăugat pe lot, dar mișcarea de stoc ${esecSigur(r2) ? 'NU s-a înregistrat' : 'are rezultat necunoscut'} (${r2.error.message}); stocul materialului nu s-a scăzut. Nu adăuga consumul din nou — reîncarcă și verifică / corectează stocul.`)
+    }
     // Bug hunt 09.12.2026: eroarea UPDATE-ului de stoc se ignora și copia locală scădea oricum. Acum se verifică (și CAS pe
     // cantitatea citită, L01); la eșec stocul afișat NU se scade. Consumul atomic sub lock rămâne propunere (#3, RPC / migrare).
-    const { data: upd, error: e3 } = await supabase.from('productie_materiale')
+    const r3 = await supabase.from('productie_materiale')
       .update({ cantitate: Number(mat.cantitate) - cant, updated_at: new Date().toISOString() })
       .eq('id', mat.id).eq('cantitate', mat.cantitate).select('id')
     setBusy(false)
-    if (e3 || !upd?.length) return onError(`Componenta și mișcarea de stoc s-au înregistrat, dar cantitatea materialului „${mat.denumire}” NU s-a actualizat (${e3?.message || 'stocul s-a schimbat între timp'}). Reîncarcă și corectează stocul; nu adăuga consumul din nou.`)
+    if (r3.error || !r3.data?.length) {
+      const cum = r3.error ? (esecSigur(r3) ? `NU s-a actualizat (${r3.error.message})` : `are rezultat necunoscut (${r3.error.message})`) : 'NU s-a actualizat (stocul s-a schimbat între timp)'
+      return onError(`Componenta și mișcarea de stoc s-au înregistrat, dar cantitatea materialului „${mat.denumire}” ${cum}. Reîncarcă și verifică / corectează stocul; nu adăuga consumul din nou.`)
+    }
     mat.cantitate = Number(mat.cantitate) - cant
   }
 
@@ -478,7 +484,7 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     const inventarTotal = costTotal * 1.03
     if (!window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nValoare inventar: ${fmt(costTotal)} lei + 3% pierderi tehnologice = ${fmt(inventarTotal)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`)) return
     setBusy(true)
-    let statusScris = false
+    let statusScris = false, statusTrimis = false
     try {
       const { data: { user } } = await supabase.auth.getUser()
       const azi = dataAziBucuresti(new Date())   // L17: ziua și anul seriei în Europe/Bucharest
@@ -498,9 +504,10 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
       // între timp nu mai trece (0 rânduri = nimic scris)
       let qFin = supabase.from('productie_loturi').update({ status:'finalizat', data_finalizare: azi }).eq('id', lot.id).eq('cantitate', lotBD.cantitate)
       qFin = lotBD.status == null ? qFin.is('status', null) : qFin.eq('status', lotBD.status)
-      const { data: fin, error } = await qFin.select('id')
-      if (error) throw new Error(error.message)
-      if (!fin?.length) throw new Error('Lotul s-a schimbat între timp (finalizat din alt ecran sau cantitate modificată). Reîncarcă; nimic nu a fost scris.')
+      statusTrimis = true
+      const rFin = await qFin.select('id')
+      if (rFin.error) { if (esecSigur(rFin)) statusTrimis = false; throw new Error(rFin.error.message) }
+      if (!rFin.data?.length) { statusTrimis = false; throw new Error('Lotul s-a schimbat între timp (finalizat din alt ecran sau cantitate modificată). Reîncarcă; nimic nu a fost scris.') }
       statusScris = true
 
       // per bucată: rând în magazia mare (magazie_bucati) + seria în productie_serii
@@ -551,7 +558,9 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
       // după marcarea „finalizat”, o eroare lasă lotul cu bucăți / serii / stoc incomplete (constatarea #1, cere RPC atomic)
       onError(statusScris
         ? `ATENȚIE: lotul e marcat finalizat, dar finalizarea s-a oprit (${e?.message || e}). Bucățile, seriile sau mișcarea de stoc pot fi incomplete. Nu reîncerca finalizarea — verifică magazia și seriile lotului.`
-        : 'Eroare: ' + (e?.message || e))
+        : statusTrimis
+          ? `Finalizarea are rezultat necunoscut (${e?.message || e}): lotul poate fi deja marcat finalizat, fără bucăți / serii. Reîncarcă și verifică lotul înainte de orice altă acțiune.`
+          : 'Eroare: ' + (e?.message || e))
     }
   }
 
@@ -775,14 +784,15 @@ function FacturaAiModal({ pending, onClose, onSaved, onError }) {
       antetTrimis = true
       if (pending) {
         // L01: doar o factură încă neconfirmată (două ecrane care confirmă aceeași factură ar dubla stocul)
-        const { data: d, error: eF } = await supabase.from('productie_facturi').update(antet).eq('id', pending.id).eq('confirmata', false).select('id')
-        if (eF) throw new Error(eF.message)
+        const rF = await supabase.from('productie_facturi').update(antet).eq('id', pending.id).eq('confirmata', false).select('id')
+        const { data: d, error: eF } = rF
+        if (eF) { if (esecSigur(rF)) antetTrimis = false; throw new Error(eF.message) }
         if (!d?.length) { antetTrimis = false; throw new Error('Factura a fost deja confirmată (din alt ecran) sau nu mai există. Reîncarcă lista') }
         fact = d[0]
       } else {
-        const { data: d, error: eF } = await supabase.from('productie_facturi').insert({ ...antet, created_by: user?.id || null }).select('id').single()
-        if (eF) throw new Error(eF.message)
-        fact = d
+        const rF = await supabase.from('productie_facturi').insert({ ...antet, created_by: user?.id || null }).select('id').single()
+        if (rF.error) { if (esecSigur(rF)) antetTrimis = false; throw new Error(rF.error.message) }
+        fact = rF.data
       }
       facturaScrisa = true
       // starea materialelor atinse în această confirmare (două linii cu aceeași denumire se adună pe același material)

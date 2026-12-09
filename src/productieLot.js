@@ -5,6 +5,9 @@
 // mai creează de două ori bucățile. Finalizarea atomică (status + bucăți + serii + mișcare într-o tranzacție) rămâne propunere
 // separată (RPC / migrare, constatarea #1).
 
+// L05: eșec SIGUR = răspuns 4xx (cererea refuzată, nimic scris); rețea / 5xx / fără status = rezultat NECUNOSCUT.
+export const esecSigur = r => Number.isInteger(r?.status) && r.status >= 400 && r.status < 500
+
 // lotBD = rândul recitit { id, cantitate, status }; cantitateFormular = valoarea din câmpul „Cantitate (buc)”.
 // Întoarce { ok:true, cant } sau { ok:false, eroare }.
 export function verificaFinalizare(lotBD, cantitateFormular) {
