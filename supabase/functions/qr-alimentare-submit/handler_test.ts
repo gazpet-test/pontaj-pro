@@ -31,6 +31,9 @@ type Config = {
   numarPinNevalid?: unknown;
   numarOraNevalid?: unknown;
   pinDateNevalide?: boolean;
+  // r3 (jak F05 r2 P1): scrierea rezervării încercării de PIN pică / eliberarea ei pică
+  jurnalScriereEroare?: boolean;
+  eliberareEroare?: boolean;
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -43,6 +46,8 @@ function bazaFalsa(cfg: Config = {}) {
   const rpcuri: Array<{ nume: string; args: Record<string, unknown> }> = [];
   const uploaduri: string[] = [];
   let idAlim = 900;
+  let idLog = 7000;
+  const ordine: string[] = [];   // r3: ordinea rezervării față de verificarea PIN-ului ("rezervare", "rpc:<nume>")
   let inserturiFacute = 0;
   // deno-lint-ignore no-explicit-any
   const rezultat = (op: Op, mod: "multi" | "single" | "maybe"): any => {
@@ -57,7 +62,16 @@ function bazaFalsa(cfg: Config = {}) {
       if ("numarOraNevalid" in cfg) return { count: cfg.numarOraNevalid, data: null, error: null };
       return { count: cfg.rateCount ?? 0, data: null, error: null };
     }
-    if (op.tabel === "logistica_qr_submit_log" && op.tip === "insert") return { data: null, error: null };
+    if (op.tabel === "logistica_qr_submit_log" && op.tip === "insert") {
+      // r3: rezervarea (insert … select("id").single()) întoarce id-ul; jurnalScriereEroare = scrierea rezervării pică
+      const rezervare = (op.date as Record<string, unknown>)?.error_msg === "no match";
+      if (rezervare) ordine.push("rezervare");
+      if (rezervare && cfg.jurnalScriereEroare) return { data: null, error: { code: "57014", message: "timeout" } };
+      return mod === "single" ? { data: { id: ++idLog }, error: null } : { data: null, error: null };
+    }
+    if (op.tabel === "logistica_qr_submit_log" && op.tip === "update") {
+      return cfg.eliberareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: [{ id: idLog }], error: null };
+    }
     if (op.tabel === "logistica_active") {
       return cfg.utilajEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.utilaj === undefined ? UTILAJ : cfg.utilaj, error: null };
     }
@@ -91,6 +105,7 @@ function bazaFalsa(cfg: Config = {}) {
     from,
     rpc: (nume: string, args: Record<string, unknown>) => {
       rpcuri.push({ nume, args });
+      ordine.push(`rpc:${nume}`);
       if (nume === "fn_qr_lookup_pin") {
         if (cfg.pinEroare) return Promise.resolve({ data: null, error: { code: "57014", message: "timeout" } });
         if (cfg.pinDateNevalide) return Promise.resolve({ data: null, error: null });
@@ -118,7 +133,7 @@ function bazaFalsa(cfg: Config = {}) {
     },
     storage: { from: (_b: string) => ({ upload: (cale: string) => { uploaduri.push(cale); return Promise.resolve((cfg.upload ?? (() => ({ error: null })))(cale)); } }) },
   };
-  return { supabase, ops, rpcuri, uploaduri };
+  return { supabase, ops, rpcuri, uploaduri, ordine };
 }
 const cerere = (corp: Record<string, unknown>) => new Request("http://local/qr-alimentare-submit", {
   method: "POST", headers: { "content-type": "application/json", "user-agent": "UA_T", "x-forwarded-for": "10.0.0.1" }, body: JSON.stringify(corp),
@@ -135,7 +150,13 @@ async function trimiteCu(h: Handler, corp: Record<string, unknown>, cfg: Config 
 }
 const trimite = (corp: Record<string, unknown>, cfg: Config = {}) => trimiteCu(handler, corp, cfg);
 const inserturiAlim = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_alimentari" && o.tip === "insert");
-const jurnal = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_qr_submit_log" && o.tip === "insert").map(o => o.date as Record<string, unknown>);
+// r3: rezervarea încercării de PIN (rândul „pin_invalid / no match” scris ÎNAINTEA verificării) e separată de rândurile de rezultat
+const esteRezervare = (o: Op) => o.tabel === "logistica_qr_submit_log" && o.tip === "insert" && (o.date as Record<string, unknown>)?.error_msg === "no match";
+const jurnalTot = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_qr_submit_log" && o.tip === "insert").map(o => o.date as Record<string, unknown>);
+const jurnal = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_qr_submit_log" && o.tip === "insert" && !esteRezervare(o)).map(o => o.date as Record<string, unknown>);
+const eliberari = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_qr_submit_log" && o.tip === "update");
+// încercări rămase numărate: rezervări minus eliberări (cu CAS pe „no match”)
+const numarateNet = (ops: Op[]) => ops.filter(esteRezervare).length - eliberari(ops).length;
 // F04: citirea limitei pe oră (succese) — distinctă de numărătoarea PIN-urilor greșite, care rulează pe toate căile înaintea PIN-ului
 const citireLimitaOra = (ops: Op[]) => ops.some(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select" && o.filtre.some(f => f[1] === "rezultat" && f[2] === "success"));
 
@@ -305,7 +326,9 @@ Deno.test("r4: eroarea la citirea utilajului / la verificarea PIN-ului = necunos
   for (const [corp, cfg] of [[rp, { pinEroare: true }], [oscar({ qr_cerere_id: undefined }), { pinEroare: true }], [rp, { pinDateNevalide: true }]] as const) {
     const r = await trimite(corp, cfg);
     assertEquals([r.status, r.corp.cod], [503, "PIN_INDISPONIBIL"]);
-    assertEquals(jurnal(r.ops).some(j => j.error_msg === "no match"), false);
+    // r3: rezervarea s-a scris înaintea verificării și s-a ELIBERAT (căderea nu consumă bugetul)
+    assertEquals(numarateNet(r.ops), 0);
+    assertEquals((eliberari(r.ops)[0]?.date as Record<string, unknown>)?.error_msg, "pin: verificarea a picat (rezervare)");
     assertEquals(inserturiAlim(r.ops).length, 0);
   }
 });
@@ -554,7 +577,8 @@ Deno.test("varianta B: „leagă de bon” (bon existent) cu tronson rămâne pe
   assertEquals(l.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), false);
   assertEquals(inserturiAlim(l.ops).length, 1);
   assertEquals((inserturiAlim(l.ops)[0].date as Record<string, unknown>).bon_comun_id, 77);
-  assertEquals(l.ops.some(o => o.tip === "update"), false);   // bonul nu se închide pe un refuz
+  // bonul nu se închide pe un refuz (r3: singura actualizare permisă = eliberarea rezervării PIN-ului, în jurnal)
+  assertEquals(l.ops.some(o => o.tip === "update" && o.tabel !== "logistica_qr_submit_log"), false);
 });
 
 // Mutanții variantei B: handler.ts cu O schimbare, scris lângă el (aceleași importuri), încărcat dinamic. Fiecare TREBUIE prins de PROPRIA
@@ -622,8 +646,8 @@ Deno.test("F04: PIN-ul NU apare în nicio scriere (jurnal, alimentare), pe refuz
   for (const [nume, corp, cfg] of cazuri) {
     const r = await trimite(corp, cfg);
     assertEquals(contineSecret(r.ops), false, `${nume}: PIN-ul a ajuns într-o scriere`);
-    for (const rand of jurnal(r.ops)) assertEquals(rand.pin_provided, null, nume);
-    assert(jurnal(r.ops).length > 0, `${nume}: jurnalul există în continuare`);
+    for (const rand of jurnalTot(r.ops)) assertEquals(rand.pin_provided, null, nume);
+    assert(jurnalTot(r.ops).length > 0, `${nume}: jurnalul există în continuare`);
   }
   // după autentificare, jurnalul are identificatorul fără secret (șoferul)
   const ok = await trimite(rp());
@@ -694,28 +718,72 @@ Deno.test("F04 r2: numărătoare nevalidă fără eroare (NaN / null / negativă
   }
 });
 
+// r3 (jak F05 r2 P1): încercarea de PIN se numără ÎNAINTEA verificării; fără rezervare scrisă, PIN-ul nu se verifică
+Deno.test("F04 r3: PIN greșit — rezervarea (pin_invalid / no match, fără PIN) e scrisă ÎNAINTEA verificării și rămâne numărată; 401", async () => {
+  const r = await trimite(rp(), { sofer: null });
+  assertEquals(r.status, 401);
+  assertEquals(r.ordine.slice(0, 2), ["rezervare", "rpc:fn_qr_lookup_pin"]);
+  const rez = r.ops.filter(esteRezervare).map(o => o.date as Record<string, unknown>);
+  assertEquals(rez.length, 1);
+  assertEquals([rez[0].active_id, rez[0].rezultat, rez[0].error_msg, rez[0].pin_provided, rez[0].ip_address, rez[0].qr_sursa], [101, "pin_invalid", "no match", null, "10.0.0.1", "rompetrol"]);
+  assertEquals(numarateNet(r.ops), 1);
+  assertEquals(jurnal(r.ops).length, 0, "nu se mai scrie un al doilea rând „no match”");
+});
+
+Deno.test("F04 r3: PIN bun — rezervarea se eliberează („pin ok (rezervare)”), alimentarea merge; eliberarea căzută nu oprește alimentarea", async () => {
+  for (const corp of [rp(), oscar()]) {
+    const r = await trimite(corp);
+    assertEquals(r.status, 200);
+    assertEquals(numarateNet(r.ops), 0);
+    assertEquals((eliberari(r.ops)[0].date as Record<string, unknown>).error_msg, "pin ok (rezervare)");
+    assertEquals(eliberari(r.ops)[0].filtre.map(f => `${f[1]}=${f[2]}`), [`id=${7001}`, "rezultat=pin_invalid", "error_msg=no match"]);
+  }
+  const cazuta = await trimite(rp(), { eliberareEroare: true });
+  assertEquals(cazuta.status, 200);
+  assertEquals(inserturiAlim(cazuta.ops).length, 1);
+});
+
+Deno.test("F04 r3: rezervarea nu se poate scrie → PIN-ul NU se verifică: 503 identic pentru PIN bun și greșit; reconcilierea = necunoscut", async () => {
+  const raspunsuri: string[] = [];
+  for (const cfg of [{ jurnalScriereEroare: true }, { jurnalScriereEroare: true, sofer: null }]) {
+    const r = await trimite(rp(), cfg);
+    assertEquals([r.status, r.corp.cod], [503, "PIN_INDISPONIBIL"]);
+    assertEquals(r.rpcuri.length, 0, "fără verificarea PIN-ului");
+    assertEquals(inserturiAlim(r.ops).length, 0);
+    raspunsuri.push(JSON.stringify([r.status, r.corp]));
+  }
+  assertEquals(raspunsuri[0], raspunsuri[1]);
+  const rec = await trimite(oscar(), { jurnalScriereEroare: true, cerereSalvata: true });
+  assertEquals(rec.status, 503); assertEquals(rec.corp.necunoscut, true);
+  assertEquals(rec.rpcuri.length, 0);
+});
+
 Deno.test({ name: "F04: mutanți — fiecare prins pe propria probă; martorul (sursa curată) trece TOATE probele fără abatere", ignore: !PERM, fn: async () => {
   const src = Deno.readTextFileSync(new URL("./handler.ts", import.meta.url)).replace(/\r\n/g, "\n");
   const inl = (din: string, in_: string) => { if (src.split(din).length !== 2) throw new Error(`mutant: „${din.slice(0, 60)}” nu apare exact o dată`); return src.replace(din, () => in_); };
-  const blocLim = src.slice(src.indexOf("  const lp = await limitaEsecuriPin("), src.indexOf("  const { data: soferiData, error: pinErr }"));
+  const blocLim = src.slice(src.indexOf("  const lp = await limitaEsecuriPin("), src.indexOf("  // r3 (jak F05 r2 P1): încercarea se numără"));
+  const blocRez = src.slice(src.indexOf("  const rezervare = await rezervaIncercarePin("), src.indexOf("  const { data: soferiData, error: pinErr }"));
   // probele (abaterea fiecăruia); martorul le rulează pe TOATE și trebuie să dea false peste tot (r2, jak F04 r1 P2)
+  // r3: limita și numărătorile nevalide (NaN) sunt în _shared/qrPinLimita.ts → mutanții lor în _shared/p1_qrPinLimita_test.ts
   const probe: Record<string, (h: Handler) => Promise<boolean>> = {
-    pinInJurnal: async (h) => contineSecret((await trimiteCu(h, rp(), { sofer: null })).ops),
+    pinInJurnal: async (h) => contineSecret((await trimiteCu(h, rp(), { rateCount: 5 })).ops),
     limitaDupaPin: async (h) => (await trimiteCu(h, rp(), { esecuriPinUtilaj: 10 })).rpcuri.some(x => x.nume === "fn_qr_lookup_pin"),
     eroareLimitaPin: async (h) => (await trimiteCu(h, rp(), { limitaPinEroare: true })).status !== 503,
     eroareLimitaOra: async (h) => inserturiAlim((await trimiteCu(h, rp(), { limitaOraEroare: true })).ops).length > 0,
     reconciliereRefuzSigur: async (h) => (await trimiteCu(h, oscar(), { esecuriPinUtilaj: 10, cerereSalvata: true })).corp.necunoscut !== true,
-    caderePinCaNoMatch: async (h) => jurnal((await trimiteCu(h, rp(), { pinEroare: true })).ops).some(j => j.error_msg === "no match"),
-    nanCaLimita: async (h) => (await trimiteCu(h, rp(), { numarPinNevalid: NaN })).status !== 503,
+    caderePinCaNoMatch: async (h) => numarateNet((await trimiteCu(h, rp(), { pinEroare: true })).ops) > 0,
+    rezervareObligatorie: async (h) => (await trimiteCu(h, rp(), { jurnalScriereEroare: true, sofer: null })).rpcuri.some(x => x.nume === "fn_qr_lookup_pin"),
+    rezervareInainteaPin: async (h) => { const r = await trimiteCu(h, rp(), { sofer: null }); return r.ordine.indexOf("rezervare") > r.ordine.indexOf("rpc:fn_qr_lookup_pin"); },
   };
   const mutanti: Array<[string, string, string]> = [
     ["PIN-ul înapoi în jurnal", inl("active_id: data.active_id ?? null, pin_provided: null,", "active_id: data.active_id ?? null, pin_provided: data.pin ?? null,"), "pinInJurnal"],
     ["limita PIN DUPĂ verificarea PIN-ului", src.replace(blocLim, "").replace("  const sofer = soferiData.length > 0", blocLim + "  const sofer = soferiData.length > 0"), "limitaDupaPin"],
-    ["eroarea limitei PIN = 0", inl("if (pu.error || pi.error || !numarValid(pu.count) || !numarValid(pi.count)) return { ok: false, eroare: true };", ""), "eroareLimitaPin"],
+    ["eroarea limitei PIN ignorată", inl("  if (lp.eroare) {", "  if (lp.eroare && false) {"), "eroareLimitaPin"],
     ["eroarea limitei pe oră = 0", inl("if (error || !numarValid(count)) return { ok: false, count: 0, eroare: true };", "if (error || !numarValid(count)) return { ok: true, count: 0 };"), "eroareLimitaOra"],
     ["reconcilierea primește refuz sigur", inl("  if (!lp.ok && reconciliere) return await necunoscutInainte(lp.eroare ? \"limita pin (citirea)\" : \"limita pin (blocat)\");\n", ""), "reconciliereRefuzSigur"],
     ["căderea PIN-ului = „no match” (codul vechi)", inl("const pinIndisponibil = !!pinErr || !Array.isArray(soferiData);", "const pinIndisponibil = false && (!!pinErr || !Array.isArray(soferiData));").replace("const sofer = soferiData.length > 0 ? soferiData[0] : null;", "const sofer = Array.isArray(soferiData) && soferiData.length > 0 ? soferiData[0] : null;"), "caderePinCaNoMatch"],
-    ["NaN tratat ca număr", inl("const numarValid = (n: unknown): n is number => typeof n === \"number\" && Number.isSafeInteger(n) && n >= 0;", "const numarValid = (n: unknown): n is number => typeof n === \"number\";"), "nanCaLimita"],
+    ["rezervarea eșuată nu oprește verificarea", inl("  if (rezervare === null) return json({ error: MESAJ_PIN_INDISPONIBIL, cod: \"PIN_INDISPONIBIL\" }, 503);\n", ""), "rezervareObligatorie"],
+    ["rezervarea DUPĂ verificarea PIN-ului", src.replace(blocRez, "").replace("  const pinIndisponibil = !!pinErr", blocRez + "  const pinIndisponibil = !!pinErr"), "rezervareInainteaPin"],
   ];
   const incarca = async (text: string) => {
     const f = new URL(`./.mutant_f04_${crypto.randomUUID().slice(0, 8)}.ts`, import.meta.url);
@@ -734,5 +802,5 @@ Deno.test({ name: "F04: mutanți — fiecare prins pe propria probă; martorul (
     assert(prins, `${nume}: NEPRINS pe proba ${proba}`);
     prinsi.push(nume);
   }
-  assertEquals(prinsi.length, 7);
+  assertEquals(prinsi.length, 8);
 } });

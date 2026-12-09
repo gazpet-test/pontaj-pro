@@ -21,6 +21,9 @@
 // 28.05.2026 v6: + ore/km bord | v5: + site_id alimentare | v4: BON COMUN
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+// F04 r3 (09.12.2026, review jak F05 r2 P1): limita pe PIN-uri greșite + rezervarea încercării = O SINGURĂ definiție, comună cu
+// qr-bon-comun-lookup (bugetul de încercări e comun; nicio cale care confirmă / infirmă PIN-ul fără încercare numărată)
+import { elibereazaRezervarePin, FEREASTRA_PIN_MIN, limitaEsecuriPin, numarValid, rezervaIncercarePin } from "../_shared/qrPinLimita.ts";
 
 export const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -107,28 +110,10 @@ async function checkRateLimit(supabase: any, active_id: number, sofer_id: unknow
   return { ok: count < 5, count };
 }
 
-// r2 (jak F04 r1 P2): o numărătoare validă = întreg finit, nenegativ (NaN / Infinity / -1 / 1.5 / null = eroare, nu „limită atinsă”)
-const numarValid = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-
-// F04: limita DURABILĂ pe PIN-uri greșite, verificată ÎNAINTEA PIN-ului (fn_qr_lookup_pin). Sursa = jurnalul de trimiteri (rânduri
-// rezultat='pin_invalid' + error_msg='no match' = un PIN real încercat și respins), pe IP și pe utilaj, în ultimele FEREASTRA_PIN_MIN minute.
-// Eroarea citirii = refuz distinct (503), nu „0 încercări”. Limită best-effort (citire + jurnal, nu contor atomic) — contorul atomic
-// cere un RPC nou (propus separat, necesită aprobare).
-export const FEREASTRA_PIN_MIN = 15;
-export const MAX_ESECURI_PIN_IP = 10;
-export const MAX_ESECURI_PIN_UTILAJ = 10;
-// deno-lint-ignore no-explicit-any
-async function limitaEsecuriPin(supabase: any, active_id: number, ip: string | null): Promise<{ ok: boolean; eroare?: boolean }> {
-  const since = new Date(Date.now() - FEREASTRA_PIN_MIN * 60 * 1000).toISOString();
-  const numara = (col: string, val: unknown) => supabase
-    .from("logistica_qr_submit_log")
-    .select("id", { count: "exact", head: true })
-    .eq(col, val).eq("rezultat", "pin_invalid").eq("error_msg", "no match").gte("created_at", since);
-  const [pu, pi] = await Promise.all([numara("active_id", active_id), ip ? numara("ip_address", ip) : Promise.resolve({ count: 0, error: null })]);
-  if (pu.error || pi.error || !numarValid(pu.count) || !numarValid(pi.count)) return { ok: false, eroare: true };
-  return { ok: pu.count < MAX_ESECURI_PIN_UTILAJ && pi.count < MAX_ESECURI_PIN_IP };
-}
+// F04: limita DURABILĂ pe PIN-uri greșite (15 min, 10 pe utilaj, 10 pe IP), verificată ÎNAINTEA PIN-ului, și rezervarea încercării
+// ÎNAINTEA verificării PIN-ului — ambele în _shared/qrPinLimita.ts (r3: definiția comună cu qr-bon-comun-lookup; numarValid tot de acolo).
 export const MESAJ_LIMITA_INDISPONIBILA = "Verificarea limitei de trimiteri nu a mers (nimic înregistrat). Încearcă din nou peste un minut.";
+const MESAJ_PIN_INDISPONIBIL = "Verificarea PIN-ului nu a mers (nimic înregistrat). Încearcă din nou peste un minut.";
 
 // F04: jurnalul NU mai primește PIN-ul (pin_provided rămâne NULL pe rândurile noi); identificatorul fără secret = sofer_id_match, după PIN.
 // deno-lint-ignore no-explicit-any
@@ -346,20 +331,28 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     return json({ error: `Prea multe PIN-uri greșite. Așteaptă ${FEREASTRA_PIN_MIN} minute sau contactează biroul.`, cod: "PIN_BLOCAT" }, 429);
   }
 
+  // r3 (jak F05 r2 P1): încercarea se numără ÎNAINTEA verificării PIN-ului — rândul „pin_invalid / no match” se scrie întâi (rezervare);
+  // dacă scrierea pică, PIN-ul NU se verifică (același răspuns pentru PIN bun și greșit). Înainte, „PIN greșit” = 401 chiar dacă
+  // jurnalizarea încercării picase (logAudit ignoră erorile) → încercări nenumărate.
+  const rezervare = await rezervaIncercarePin(supabase, { active_id, ip, ua, cantitate, qr_sursa, geo_lat, geo_lng });
+  if (rezervare === null && reconciliere) return await necunoscutInainte("jurnalul incercarii pin");
+  if (rezervare === null) return json({ error: MESAJ_PIN_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
+
   const { data: soferiData, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });
-  // r2 (jak F04 r1 P2): o eroare / un răspuns nevalid al verificării PIN-ului NU e „PIN greșit” — nu se jurnalizează „no match”
+  // r2 (jak F04 r1 P2): o eroare / un răspuns nevalid al verificării PIN-ului NU e „PIN greșit” — r3: rezervarea se eliberează
   // (altfel căderea RPC-ului ar umple contorul și ar bloca PIN-uri bune). Reconcilierea: necunoscut (ca înainte); restul: 503 distinct.
   const pinIndisponibil = !!pinErr || !Array.isArray(soferiData);
+  if (pinIndisponibil) await elibereazaRezervarePin(supabase, rezervare, "indisponibil");
   if (pinIndisponibil && reconciliere) return await necunoscutInainte("verificarea PIN-ului");
   if (pinIndisponibil) {
     await logAudit(supabase, { active_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "pin: verificarea a picat" });
-    return json({ error: "Verificarea PIN-ului nu a mers (nimic înregistrat). Încearcă din nou peste un minut.", cod: "PIN_INDISPONIBIL" }, 503);
+    return json({ error: MESAJ_PIN_INDISPONIBIL, cod: "PIN_INDISPONIBIL" }, 503);
   }
   const sofer = soferiData.length > 0 ? soferiData[0] : null;
-  if (!sofer) {
-    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "pin_invalid", error_msg: "no match" });
-    return new Response(JSON.stringify({ error: "PIN invalid sau inactiv" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-  }
+  // PIN greșit: rândul rezervat rămâne numărat (nu se mai scrie un al doilea rând „no match”)
+  if (!sofer) return new Response(JSON.stringify({ error: "PIN invalid sau inactiv" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // PIN bun: rezervarea nu mai e o încercare greșită (dacă eliberarea pică, rămâne numărată — conservator)
+  await elibereazaRezervarePin(supabase, rezervare, "ok");
 
   // r2 (Jakarinos r1 P1): retrimiterea unei cereri DEJA salvate (răspunsul s-a pierdut) se reconciliază chiar dacă limita pe oră e atinsă
   // (sau utilajul a fost scos din uz între timp): nu e o alimentare nouă. Doar după PIN; doar pentru cheia trimisă de pagină.
