@@ -13,6 +13,7 @@
 // nu se arunca (regula edge fn: throw in try + update in catch = worker killed).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts';
+import { decideActiune, editabila, poateAproba as poateAprobaDrept, STARI_EDITABILE, type Drepturi } from './acces.ts';
 
 const GRAPH = 'https://graph.facebook.com/v22.0';
 const BUCKET = 'rapoarte-zilnice';
@@ -74,9 +75,23 @@ Deno.serve(async (req: Request) => {
     if (!user) return json({ error: 'token invalid' }, 401);
   }
 
-  const { data: prof } = user ? await db.from('profiles').select('id, name, is_owner').eq('id', user.id).maybeSingle() : { data: null };
-  const { data: apr } = user ? await db.from('marketing_aprobatori').select('profile_id').eq('profile_id', user.id).maybeSingle() : { data: null };
-  const poateAproba = cronMode || !!prof?.is_owner || !!apr;
+  // F01 (audit edge 09.12.2026): drepturile se citesc și se decid ÎNAINTEA oricărei ramuri (inclusiv tokenul Meta).
+  // Orice eroare de citire = refuz (fail closed); vezi acces.ts pentru regula pe fiecare acțiune.
+  let prof: { id: string; name: string | null; is_owner: boolean | null } | null = null;
+  let drepturi: Drepturi = { cron: cronMode, owner: false, nivel: null, aprobator: false };
+  if (user) {
+    const [rp, ra, rm] = await Promise.all([
+      db.from('profiles').select('id, name, is_owner').eq('id', user.id).maybeSingle(),
+      db.from('marketing_aprobatori').select('profile_id').eq('profile_id', user.id).maybeSingle(),
+      db.from('user_module_access').select('access_level').eq('profile_id', user.id).eq('module', 'marketing').maybeSingle(),
+    ]);
+    if (rp.error || ra.error || rm.error) return json({ error: 'accesul nu a putut fi verificat' }, 403);
+    prof = rp.data;
+    drepturi = { cron: false, owner: rp.data?.is_owner === true, nivel: rm.data ? String(rm.data.access_level || 'viewer') : null, aprobator: !!ra.data };
+  }
+  const verdict = decideActiune(actiune, drepturi);
+  if (!verdict.ok) return json({ error: verdict.error }, verdict.status);
+  const poateAproba = poateAprobaDrept(drepturi);
 
   const { data: tok, error: et } = await db.rpc('marketing_meta_token');
   if (et || !tok) return json({ error: 'META_PAGE_TOKEN lipsă în Vault' }, 500);
@@ -212,6 +227,9 @@ Deno.serve(async (req: Request) => {
 
     // ── GENEREAZA (AI) ──
     if (actiune === 'genereaza') {
+      // F01: textul unei postări aprobate / programate / publicate nu se rescrie (aprobatorul a văzut alt text);
+      // întâi „Înapoi în ciornă”, apoi generare, apoi aprobare din nou
+      if (!editabila(post.status)) return json({ error: `postarea e „${post.status}”: textul se poate genera doar pe ciornă sau eroare` }, 409);
       const KEY = Deno.env.get('ANTHROPIC_API_KEY');
       if (!KEY) return json({ error: 'ANTHROPIC_API_KEY lipsă' }, 500);
       const { data: rap } = await db.from('rapoarte_zilnice').select('data, lucrari_efectuate, plan_maine, subcontractori')
@@ -251,7 +269,17 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       } catch { /* textul de distribuire e opțional */ }
       // Link-ul paginii noi la finalul textului de distribuire (Răzvan 05.09.2026)
       try { const pg = await pagina(); if (pg.link && textDistribuire && !textDistribuire.includes(pg.link)) textDistribuire = `${textDistribuire}\n${pg.link}`; } catch { /* fără link */ }
-      await db.from('marketing_postari').update({ text_postare: text, text_distribuire: textDistribuire, ai_generat: true, updated_at: new Date().toISOString() }).eq('id', post.id);
+      // F01: scriere condiționată (CAS) pe starea și versiunea citite la început — dacă între timp postarea a fost aprobată,
+      // programată sau modificată de altcineva, nu se suprascrie nimic (0 rânduri = conflict). Schimbarea de conținut
+      // invalidează orice aprobare rămasă pe rând (aprobat_de / aprobat_la / programarea se golesc).
+      let upd = db.from('marketing_postari').update({
+        text_postare: text, text_distribuire: textDistribuire, ai_generat: true, updated_at: new Date().toISOString(),
+        aprobat_de: null, aprobat_la: null, programat_la: null,
+      }).eq('id', post.id).in('status', [...STARI_EDITABILE]);
+      upd = post.updated_at == null ? upd.is('updated_at', null) : upd.eq('updated_at', post.updated_at);
+      const { data: scris, error: eScris } = await upd.select('id');
+      if (eScris) return json({ error: 'textul nu a putut fi salvat' }, 500);
+      if (!scris?.length) return json({ error: 'postarea a fost modificată între timp (aprobată sau editată); reîncarcă și reîncearcă' }, 409);
       return json({ ok: true, text, text_distribuire: textDistribuire });
     }
 
