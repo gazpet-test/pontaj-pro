@@ -827,10 +827,11 @@ _JS_APLICATIE = r"""() => !!(document.querySelector('#side') && document.querySe
 # cautarea din bara laterala (deschiderea fara reincarcare, 09.12.2026). Caseta = EXACT un camp editabil in #side (contenteditable role=textbox sau
 # input text; caseta de scris mesaje e in #main, nu in #side). Rezultatele = titlurile [data-testid=cell-frame-title] span[title] din #pane-side, fiecare in
 # sectiunea ultimului antet dinaintea lui, in ordinea documentului: antet = cel mai adanc element cu textul exact „Conversaţii” / „Chaturi” / „Chats” (conv),
-# „Contacte” / „Contacts”, „Mesaje” / „Messages”, in afara oricarui rand de rezultat; un rand fara titlu cu alt text = sectiune necunoscuta (randurile de
-# dupa el nu se apasa). a.index = null -> {caseta, sectiuni, rezultate: [{sectiune, titlu}]} (null = interfata lipsa / alta forma). a.index = numar ->
-# randul acelui rezultat DOAR daca, recitit in ACELASI apel, caseta = a.caseta, rezultatul e in „Conversatii”, are titlul a.titlu si e singurul cu acest
-# titlu acolo; altfel null (nimic apasat; clicul il da cititorul, pe elementul intors). Proba: test_wa_extrage_rand.mjs (sectiunea 7).
+# „Contacte” / „Contacts”, „Mesaje” / „Messages”, in afara oricarui rand de rezultat; ORICE alt text vizibil din afara randurilor de rezultat (rand sau
+# element simplu, de ex. „Mesaje (2)”) = sectiune necunoscuta (rezultatele de dupa el nu se apasa). a.index = null -> {caseta, sectiuni, rezultate:
+# [{sectiune, titlu}]} (null = interfata lipsa / alta forma). a.index = numar -> {rand, info}: info = aceeasi citire, facuta in ACELASI apel (cititorul o
+# compara cu lista stabila si reaplica alege_rezultat); rand = randul acelui rezultat DOAR daca caseta = a.caseta, rezultatul e in „Conversatii”, are
+# titlul a.titlu si e singurul cu acest titlu acolo, altfel null (nimic apasat; clicul il da cititorul). Proba: test_wa_extrage_rand.mjs (sectiunea 7).
 _JS_CAUTARE = r"""(a) => {
   const side = document.querySelector('#side'), ps = document.querySelector('#pane-side')
   if (!side || !ps) return null
@@ -838,19 +839,25 @@ _JS_CAUTARE = r"""(a) => {
   if (casete.length !== 1) return null
   const c = casete[0]
   const caseta = String((c.tagName === 'INPUT' ? c.value : c.textContent) || '').replace(/\p{Cf}/gu, '').trim()
-  const curat = (e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim()
+  const curat = (e) => {
+    let s = ''
+    const tw = document.createTreeWalker(e, NodeFilter.SHOW_TEXT)
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) if (!(n.parentElement && n.parentElement.closest('svg'))) s += n.nodeValue
+    return s.replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim()
+  }
   const sectiune = (t) => /^(Conversa[țţt]ii|Chaturi|Chats)$/i.test(t) ? 'conv' : /^(Contacte|Contacts)$/i.test(t) ? 'contacte' : /^(Mesaje|Messages)$/i.test(t) ? 'mesaje' : null
   const RAND = '[role="row"], [role="listitem"]'
   const inRezultat = (e) => { const r = e.closest(RAND); return !!e.closest('[data-testid="cell-frame-title"]') || !!(r && ps.contains(r) && r.querySelector('[data-testid="cell-frame-title"]')) }
   const ev = []
-  for (const e of ps.querySelectorAll('*')) {
-    const t = sectiune(curat(e))
-    if (t && !inRezultat(e) && ![...e.children].some((x) => sectiune(curat(x)))) ev.push({ e, antet: t })
-  }
-  for (const r of ps.querySelectorAll(RAND)) {
-    if (r.querySelector(RAND) || r.querySelector('[data-testid="cell-frame-title"]')) continue
-    const t = curat(r)
-    if (t && !sectiune(t)) ev.push({ e: r, antet: 'necunoscuta' })
+  // fiecare text vizibil din afara randurilor de rezultat (fara titlurile SVG ale iconitelor): in antetul recunoscut cel mai apropiat (stramosul cu textul
+  // exact al unei sectiuni) = acel antet; altfel = sectiune NECUNOSCUTA (jak r1 P1-2: „Mesaje (2)” ca element simplu nu mosteneste sectiunea anterioara)
+  const w = document.createTreeWalker(ps, NodeFilter.SHOW_TEXT)
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const p = n.parentElement
+    if (!p || !String(n.nodeValue || '').replace(/\p{Cf}/gu, '').trim() || p.closest('svg') || inRezultat(p)) continue
+    let a = p, t = null
+    for (; a && a !== ps; a = a.parentElement) { t = sectiune(curat(a)); if (t) break }
+    ev.push({ e: n, antet: t || 'necunoscuta' })
   }
   for (const t of ps.querySelectorAll('[data-testid="cell-frame-title"]')) {
     const s = t.querySelector('span[title]'), r = t.closest(RAND)
@@ -862,11 +869,12 @@ _JS_CAUTARE = r"""(a) => {
   for (const x of ev) {
     if (x.antet) { cur = x.antet; if (!sectiuni.includes(cur)) sectiuni.push(cur) } else rez.push({ sectiune: cur, titlu: x.titlu, rand: x.rand })
   }
-  if (!a || a.index === null || a.index === undefined) return { caseta, sectiuni, rezultate: rez.map((x) => ({ sectiune: x.sectiune, titlu: x.titlu })) }
+  const info = { caseta, sectiuni, rezultate: rez.map((x) => ({ sectiune: x.sectiune, titlu: x.titlu })) }
+  if (!a || a.index === null || a.index === undefined) return info
   const x = rez[a.index]
-  if (caseta !== a.caseta || !x || x.sectiune !== 'conv' || x.titlu !== a.titlu || !x.rand) return null
-  if (rez.filter((y) => y.sectiune === 'conv' && y.titlu === a.titlu).length !== 1) return null
-  return x.rand
+  const bun = caseta === a.caseta && x && x.sectiune === 'conv' && x.titlu === a.titlu && x.rand &&
+    rez.filter((y) => y.sectiune === 'conv' && y.titlu === a.titlu).length === 1
+  return { rand: bun ? x.rand : null, info }
 }"""
 # conversatia afisata acum: titlul antetului (acelasi element ca extractorul) + id-urile randurilor din #main (doua conversatii nu au id-uri comune)
 _JS_MAIN = r"""() => {
@@ -952,6 +960,7 @@ class CititorCdp:
     PASI_CAUTARE = 12            # citiri ale rezultatelor cautarii (la 500 ms) pana la doua citiri identice consecutive
     PASI_SCHIMBARE = 30          # verificari (la 500 ms) ca, dupa clic, antetul e al contactului si randurile conversatiei anterioare au disparut
     PASI_GOLIRE = 6              # verificari (la 300 ms) ca, dupa golire, caseta de cautare e goala
+    PASI_ACTIV = 4               # conversatia tinta era deja deschisa: cat se asteapta schimbarea randurilor inainte de a o accepta (panoul decide)
     URL_APLICATIE = "https://web.whatsapp.com/"
     SEL_TITLU = '#main header [data-testid="conversation-info-header-chat-title"]'
     # caseta de cautare: DOAR in bara laterala (#side); caseta de scris mesaje e in #main (footer) si nu poate fi atinsa de acest selector
@@ -965,7 +974,8 @@ class CititorCdp:
         self.completari = {"aduse": 0, "incarcate": 0}
         self.extinderi = self._extinderi_zero()
         # pe trecere: pagina verificata / incarcata o singura data; cum s-au deschis conversatiile (cautare / rezerva = navigarea dupa numar)
-        self._pregatit = False; self.mod_deschidere = None
+        # _pregatit: None = neverificata in trecerea asta, True = incarcata, False = incarcarea a esuat (refuz pana la trecerea urmatoare)
+        self._pregatit = None; self.mod_deschidere = None; self._cautare_scrisa = False
         self.deschideri = {"cautare": 0, "rezerva": 0, "incarcari": 0}
         self._lacat = J.LacatTab(dosar_lacat, cont, "wa_colector")
 
@@ -985,7 +995,7 @@ class CititorCdp:
             pages = [pg for pg in browser.contexts[0].pages if "web.whatsapp.com" in pg.url]
             if len(pages) != 1: raise RuntimeError(f"ABORT_TABURI_WHATSAPP ({len(pages)})")
             self.page = pages[0]
-            self._pregatit = False; self.mod_deschidere = None; self.deschideri = {"cautare": 0, "rezerva": 0, "incarcari": 0}
+            self._pregatit = None; self.mod_deschidere = None; self._cautare_scrisa = False; self.deschideri = {"cautare": 0, "rezerva": 0, "incarcari": 0}
             return self
         except Exception:
             self.__exit__(); raise
@@ -1059,10 +1069,13 @@ class CititorCdp:
 
     def termina(self):
         """Inchide „Detalii contact” daca l-a deschis: panou absent = nimic de apasat; altfel exact un buton „Inchide” / „Close” vizibil IN containerul
-        panoului (altfel RuntimeError, nimic apasat), apoi verifica disparitia panoului."""
-        if not getattr(self, "_panou", False): return
-        self._panou = False
-        self._inchide_panou()
+        panoului (altfel RuntimeError, nimic apasat), apoi verifica disparitia panoului. Daca numarul cautat a ramas scris in caseta de cautare (o golire
+        anterioara a esuat; jak r1 P2-6), mai incearca o data golirea; tot nescrisa = RuntimeError ABORT_CAUTARE_NEGOLITA (raportata, tab-ul ramane filtrat)."""
+        if getattr(self, "_panou", False):
+            self._panou = False
+            self._inchide_panou()
+        if getattr(self, "_cautare_scrisa", False):
+            if not self._goleste_cautarea(): raise RuntimeError("ABORT_CAUTARE_NEGOLITA (caseta de cautare a ramas completata la final)")
 
     def _inchide_panou(self):
         """„Detalii contact” prezent -> exact un buton „Inchide” / „Close” vizibil IN containerul panoului (altfel RuntimeError, nimic apasat), apoi disparitia
@@ -1077,23 +1090,26 @@ class CititorCdp:
 
     def _pregateste(self):
         """O data pe trecere (prima deschidere): aplicatia trebuie sa fie incarcata si logata (#side + #pane-side). Daca e, nimic; altfel O SINGURA incarcare
-        a paginii (deschideri["incarcari"]) si asteptarea listei conversatiilor; tot nu = ABORT_WHATSAPP_NEINCARCAT (de exemplu ecranul de conectare)."""
-        if self._pregatit: return
+        a paginii (deschideri["incarcari"]) si asteptarea listei conversatiilor; tot nu = ABORT_WHATSAPP_NEINCARCAT (de exemplu ecranul de conectare). Esecul
+        se tine minte pe toata trecerea (jak r1 P2-4): conversatiile urmatoare refuza imediat, fara alta incarcare."""
+        if self._pregatit is True: return
+        if self._pregatit is False: raise RuntimeError("ABORT_WHATSAPP_NEINCARCAT (incarcarea a esuat deja in aceasta trecere)")
         if self.page.evaluate(_JS_APLICATIE) is not True:
             self.deschideri["incarcari"] += 1
+            self._pregatit = False
             self.page.goto(self.URL_APLICATIE, wait_until="domcontentloaded", timeout=120000)
             try: self.page.locator("#pane-side").first.wait_for(timeout=120000)
             except Exception as e: raise RuntimeError("ABORT_WHATSAPP_NEINCARCAT") from e
         self._pregatit = True
 
     def _goleste_cautarea(self):
-        """Goleste caseta de cautare (DOAR ea: exact un camp in #side) si verifica, recitind, ca e goala. True = goala."""
+        """Goleste caseta de cautare (DOAR ea: exact un camp in #side) si verifica, recitind, ca e goala. True = goala (si nu mai e „scrisa” de colector)."""
         loc = self.page.locator(self.SEL_CAUTARE)
         if loc.count() != 1: return False
         loc.first.fill("", timeout=5000)
         for _ in range(self.PASI_GOLIRE):
             r = self.page.evaluate(_JS_CAUTARE, {"index": None})
-            if isinstance(r, dict) and r.get("caseta") == "": return True
+            if isinstance(r, dict) and r.get("caseta") == "": self._cautare_scrisa = False; return True
             self.page.wait_for_timeout(300)
         return False
 
@@ -1101,53 +1117,73 @@ class CititorCdp:
         """None = conversatia deschisa prin cautare (caseta golita dupa). Un motiv (text) = interfata cautarii lipsa / nerecunoscuta: rezerva (navigarea).
         RuntimeError: ABORT_CAUTARE (zero / mai multe rezultate potrivite in „Conversatii”, rezultatul schimbat inainte de clic), ABORT_WRONG_CHAT (dupa clic
         antetul nu devine al contactului / randurile conversatiei anterioare raman), ABORT_CAUTARE_NEGOLITA (caseta nu se goleste dupa deschidere). Dupa
-        scrierea in caseta, ea se goleste la ORICE iesire (si la abandon / rezerva)."""
+        scrierea in caseta, ea se goleste la ORICE iesire; golirea esuata = ABORT_CAUTARE_NEGOLITA (si dupa un abandon, cu motivul lui; jak r1 P2-6), mai putin
+        pe calea de rezerva (navigarea reincarca pagina si goleste cautarea). Rezultate RECUNOSCUTE dar niciodata stabile = ABORT_CAUTARE, nu rezerva (jak r1 P2-5)."""
         page = self.page
         q = text_cautare(numar)
         r = page.evaluate(_JS_CAUTARE, {"index": None})
         if not (isinstance(r, dict) and isinstance(r.get("caseta"), str)) or page.locator(self.SEL_CAUTARE).count() != 1: return "CAUTARE_LIPSA"
         if r["caseta"] != "" and not self._goleste_cautarea(): return "CAUTARE_NEGOLITA_LA_INCEPUT"
-        deschis = False
+        rezerva, eroare = None, None
         try:
+            self._cautare_scrisa = True
             page.locator(self.SEL_CAUTARE).first.fill(q, timeout=5000)
             page.wait_for_timeout(800)
-            prec, stabil = None, None
+            prec, stabil, recunoscut = None, None, False
             for _ in range(self.PASI_CAUTARE):
                 r = page.evaluate(_JS_CAUTARE, {"index": None})
                 if rezultate_citite(r, q):
+                    recunoscut = True
                     if r == prec: stabil = r; break
                     prec = r
                 else:
                     prec = None
                 page.wait_for_timeout(500)
-            if stabil is None: return "CAUTARE_NERECUNOSCUTA"
+            if stabil is None:
+                if recunoscut: raise RuntimeError("ABORT_CAUTARE (rezultatele nu s-au stabilizat)")
+                rezerva = "CAUTARE_NERECUNOSCUTA"
+                return rezerva
             i, motiv = alege_rezultat(stabil["rezultate"], numar, eticheta)
             if i is None: raise RuntimeError(f"ABORT_CAUTARE ({motiv})")
             m = page.evaluate(_JS_MAIN)
             inainte = {x for x in (m.get("ids") if isinstance(m, dict) and isinstance(m.get("ids"), list) else []) if isinstance(x, str)}
+            activ = isinstance(m, dict) and isinstance(m.get("titlu"), str) and antet_confirma(m["titlu"], numar, eticheta)
+            # randul de apasat si lista recitita vin din ACELASI apel JS; lista trebuie sa fie identica cu cea stabila pe care s-a decis (aceeasi regula
+            # alege_rezultat, nu una mai slaba in JS; jak r1 P2-3), altfel nimic apasat
             h = page.evaluate_handle(_JS_CAUTARE, {"index": i, "titlu": stabil["rezultate"][i]["titlu"], "caseta": q})
+            hr = hi = None
             try:
-                el = h.as_element()
-                if el is None: raise RuntimeError("ABORT_CAUTARE (rezultatul s-a schimbat inainte de clic)")
+                hr, hi = h.get_property("rand"), h.get_property("info")
+                info, el = hi.json_value(), hr.as_element()
+                if el is None or info != stabil or alege_rezultat(info.get("rezultate"), numar, eticheta) != (i, None):
+                    raise RuntimeError("ABORT_CAUTARE (rezultatul s-a schimbat inainte de clic)")
                 el.click(timeout=15000)
             finally:
-                h.dispose()
-            self._asteapta_conversatia(numar, eticheta, inainte)
-            deschis = True
+                for x in (hr, hi, h):
+                    if x is not None: x.dispose()
+            self._asteapta_conversatia(numar, eticheta, inainte, activ)
+        except Exception as e:
+            eroare = e; raise
         finally:
             try: golita = self._goleste_cautarea()
             except Exception: golita = False
-            if deschis and not golita: raise RuntimeError("ABORT_CAUTARE_NEGOLITA (caseta de cautare nu s-a golit dupa deschidere)")
+            if rezerva is None:
+                if not golita:
+                    raise RuntimeError("ABORT_CAUTARE_NEGOLITA (caseta de cautare nu s-a golit" + (f"; dupa: {str(eroare)[:120]})" if eroare else ")")) from eroare
         return None
 
-    def _asteapta_conversatia(self, numar, eticheta, inainte):
+    def _asteapta_conversatia(self, numar, eticheta, inainte, activ=False):
         """Dupa clic: antetul confirma contactul (antet_confirma) SI niciun rand al conversatiei de dinainte nu mai e in #main (cu randuri incarcate, daca
-        inainte era o conversatie cu randuri: doua contacte cu acelasi nume salvat au acelasi titlu). Altfel, dupa PASI_SCHIMBARE, ABORT_WRONG_CHAT."""
-        for _ in range(self.PASI_SCHIMBARE):
+        inainte era o conversatie cu randuri: doua contacte cu acelasi nume salvat au acelasi titlu). activ = inainte de clic antetul confirma deja contactul
+        (conversatia tinta poate fi chiar cea deschisa: randurile nu se schimba; jak r1 P1-1): se asteapta schimbarea randurilor cel mult PASI_ACTIV, apoi
+        se accepta — identitatea o decide, ca la orice deschidere, numarul din „Detalii contact” (alt contact omonim = numar_verificat False, nimic citit).
+        Altfel, dupa PASI_SCHIMBARE, ABORT_WRONG_CHAT."""
+        for pas in range(self.PASI_SCHIMBARE):
             s = self.page.evaluate(_JS_MAIN)
             if isinstance(s, dict) and isinstance(s.get("titlu"), str) and antet_confirma(s["titlu"], numar, eticheta):
                 ids = {x for x in (s.get("ids") if isinstance(s.get("ids"), list) else []) if isinstance(x, str)}
                 if not inainte or (ids and not ids & inainte): return
+                if activ and pas + 1 >= self.PASI_ACTIV: return
             self.page.wait_for_timeout(500)
         raise RuntimeError("ABORT_WRONG_CHAT (dupa cautare conversatia afisata nu e a contactului)")
 

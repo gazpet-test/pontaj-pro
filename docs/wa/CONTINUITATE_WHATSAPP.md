@@ -161,18 +161,22 @@ cu număr, 11 grupuri, 1 cont propriu, 1 neclar.
 
 Până acum colectorul naviga la `web.whatsapp.com/send?phone=<număr>` pentru FIECARE conversație: toată aplicația se reîncărca (lent, pagina „clipea”). Acum:
 1. **O dată pe trecere** (prima deschidere): pagina trebuie să fie încărcată și logată (`#side` + `#pane-side`); dacă nu e, o singură încărcare a paginii
-   (numărată `incarcari_pagina`); tot nu = `ABORT_WHATSAPP_NEINCARCAT`.
+   (numărată `incarcari_pagina`); tot nu = `ABORT_WHATSAPP_NEINCARCAT`, ținut minte pe toată trecerea (conversațiile următoare refuză fără altă încărcare).
 2. **Stare curată la fiecare deschidere**: „Detalii contact” rămas deschis (conversația anterioară / un om) se închide strict, ca la final (exact butonul
    „Închide” din panou, dispariția verificată; altfel refuz); caseta de căutare se golește dacă are text.
 3. **Căutarea**: în caseta din bara laterală (DOAR `#side`; caseta de scris mesaje e în `#main` și nu e atinsă) se scriu cifrele numărului (fără Enter).
-   Rezultatele se citesc până la două citiri identice consecutive; fiecare rezultat e în secțiunea ultimului antet dinaintea lui („Conversaţii” / „Chats”,
-   „Contacte”, „Mesaje”; un rând fără titlu cu alt text = secțiune necunoscută). Se apasă DOAR rezultatul unic din „Conversaţii” al cărui titlu = eticheta
-   exactă sau numărul (regula `antet_confirma`); zero sau mai multe = `ABORT_CAUTARE` (nimic scris). Un rezultat din „Mesaje” nu se apasă niciodată (ar
-   deschide conversația la un mesaj vechi). Rândul de apăsat e reales și reverificat (caseta, secțiunea, titlul, unicitatea) în ACELAȘI apel JS; clicul e
-   unul real (Playwright) pe acel element.
+   Rezultatele se citesc până la două citiri identice consecutive (recunoscute dar niciodată stabile = `ABORT_CAUTARE`); fiecare rezultat e în secțiunea
+   ultimului antet dinaintea lui („Conversaţii” / „Chats”, „Contacte”, „Mesaje”; ORICE alt text vizibil din afara rândurilor de rezultat — rând sau element
+   simplu, de ex. „Mesaje (2)” — = secțiune necunoscută; titlurile SVG ale iconițelor nu contează). Se apasă DOAR rezultatul unic din „Conversaţii” al cărui
+   titlu = eticheta exactă sau numărul (regula `antet_confirma`); zero sau mai multe = `ABORT_CAUTARE` (nimic scris). Un rezultat din „Mesaje” nu se apasă
+   niciodată (ar deschide conversația la un mesaj vechi). Rândul de apăsat vine împreună cu lista recitită în ACELAȘI apel JS; lista trebuie să fie identică
+   cu cea stabilă (și `alege_rezultat` reaplicat pe ea), altfel nimic apăsat; clicul e unul real (Playwright) pe acel element.
 4. **Schimbarea conversației**: după clic, antetul trebuie să confirme contactul ȘI niciun rând al conversației de dinainte să nu mai fie în `#main` (două
-   contacte cu același nume salvat au același titlu); altfel `ABORT_WRONG_CHAT`. Apoi caseta se golește (verificat; altfel `ABORT_CAUTARE_NEGOLITA`, nimic citit).
-   Caseta se golește la orice ieșire de după scriere (și la abandon).
+   contacte cu același nume salvat au același titlu); altfel `ABORT_WRONG_CHAT`. Excepție: dacă antetul confirma contactul deja ÎNAINTE de clic (conversația
+   țintă e chiar cea afișată), rândurile nu se schimbă — se acceptă după câteva verificări, iar identitatea o decide numărul din „Detalii contact” (un contact
+   omonim = refuz `IDENTITATE`, nimic scris). Apoi caseta se golește (verificat; altfel `ABORT_CAUTARE_NEGOLITA`, nimic citit). Caseta se golește la orice
+   ieșire de după scriere; o golire eșuată și după un abandon e raportată (`ABORT_CAUTARE_NEGOLITA … dupa: ABORT_CAUTARE …`), iar `termina()` mai încearcă
+   o dată la final.
 5. **Identitatea, neschimbată**: titlul capturii (`antet_confirma`, `ABORT_WRONG_CHAT`), „Detalii contact” deschis și ținut deschis, numărul dovedit din panou
    în fiecare instantaneu (`instantaneu_confirmat`). Nimic nu se scrie fără ele.
 6. **Rezerva**: interfața căutării lipsă (nicio casetă / mai multe), caseta care nu se golește la început sau rezultate fără niciun antet recunoscut =
@@ -212,6 +216,9 @@ rezultatele trecerii) — atunci se ajustează `text_cautare` / antetele după o
 ## Istoric
 - 09.12.2026 (fără reîncărcare) — deschiderea conversațiilor prin căutarea din bara laterală, pagina încărcată o dată pe trecere (§3.x); rezerva = navigarea
   după număr o singură dată, numărată. Verificările de identitate, extragerea, scrierea și lansatorul neschimbate. Fără schimbări de BD.
+  Review Jakarinos r1 (2 P1 + 4 P2): conversația țintă deja deschisă acceptată (decide panoul), orice text necunoscut dintre rezultate = secțiune
+  necunoscută, lista recitită la alegere comparată cu cea stabilă, încărcarea eșuată ținută minte pe trecere, rezultate instabile = `ABORT_CAUTARE`,
+  golirea eșuată raportată și după abandon (+ reîncercată în `termina()`).
 - 09.12.2026 (runda 4) — după prima trecere pe 15 conversații: numărul conturilor de afaceri din cardul „despre și număr” (aceeași regulă strictă), mesajele
   șterse (`nemesaj`, reperul șters nu mai dă gol fals), afișarea unică (`tip = altul`, fără text), mesajele doar cu emoji, notificarea mesajelor temporare;
   lansatorul pornirii automate (W3: `scripts/server/wa_colector_lansator.py`, fereastra 07–22, `OPRIT`, lucru manual, lacăte, o singură instanță, limită de

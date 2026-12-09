@@ -402,14 +402,29 @@ let pc = paginaC()
 let ic = pc.caut({ index: null })
 ok(J_(ic) === J_({ caseta: Q, sectiuni: ['conv', 'mesaje'], rezultate: [{ sectiune: 'conv', titlu: T }, { sectiune: 'mesaje', titlu: T }] }),
   'citirea: caseta (doar cea din #side; caseta de mesaje din #main nu contează), secțiunile în ordine, rezultatul din „Mesaje” marcat ca atare' + ` (${J_(ic)})`)
-let el = pc.caut({ index: 0, titlu: T, caseta: Q })
+// alegerea (a.index = număr) întoarce {rand, info}: rândul de apăsat (sau null) + lista recitită în ACELAȘI apel (cititorul o compară cu lista stabilă)
+const alege = (p, a) => { const r = p.caut(a); return r && typeof r === 'object' && 'rand' in r ? r.rand : 'FORMA' }
+let ra = pc.caut({ index: 0, titlu: T, caseta: Q })
+let el = ra && ra.rand
 ok(el && el.getAttribute('role') === 'listitem' && el.querySelector('[data-testid="cell-frame-title"] span[title]').getAttribute('title') === T && el.closest('#pane-side'),
   'alegerea: rândul rezultatului din „Conversaţii” (elementul de apăsat, în #pane-side)')
-ok(pc.caut({ index: 1, titlu: T, caseta: Q }) === null, 'rezultatul din „Mesaje” nu se întoarce niciodată (ar deschide conversația la un mesaj vechi)')
-ok(pc.caut({ index: 0, titlu: T, caseta: Q + '9' }) === null, 'caseta schimbată între citire și alegere: nimic')
-ok(pc.caut({ index: 0, titlu: 'Alt Contact', caseta: Q }) === null && pc.caut({ index: 7, titlu: T, caseta: Q }) === null, 'alt titlu / index inexistent: nimic')
-ok(paginaC({ lista: ant(CONVS) + rC(T) + rC('Ion') }).caut({ index: 0, titlu: 'Ion', caseta: Q }) === null, 'titlul cerut există (unic) în „Conversaţii”, dar pe alt rând decât indexul: nimic')
-ok(paginaC({ lista: ant(CONVS) + rC(T) + rC(T) }).caut({ index: 0, titlu: T, caseta: Q }) === null, 'același titlu de două ori în „Conversaţii”: nimic (ambiguu)')
+ok(ra && J_(ra.info) === J_(ic), 'alegerea întoarce și lista recitită în același apel (identică cu citirea)')
+ok(alege(pc, { index: 1, titlu: T, caseta: Q }) === null, 'rezultatul din „Mesaje” nu se întoarce niciodată (ar deschide conversația la un mesaj vechi)')
+ok(alege(pc, { index: 0, titlu: T, caseta: Q + '9' }) === null, 'caseta schimbată între citire și alegere: nimic')
+ok(alege(pc, { index: 0, titlu: 'Alt Contact', caseta: Q }) === null && alege(pc, { index: 7, titlu: T, caseta: Q }) === null, 'alt titlu / index inexistent: nimic')
+ok(alege(paginaC({ lista: ant(CONVS) + rC(T) + rC('Ion') }), { index: 0, titlu: 'Ion', caseta: Q }) === null, 'titlul cerut există (unic) în „Conversaţii”, dar pe alt rând decât indexul: nimic')
+ok(alege(paginaC({ lista: ant(CONVS) + rC(T) + rC(T) }), { index: 0, titlu: T, caseta: Q }) === null, 'același titlu de două ori în „Conversaţii”: nimic (ambiguu)')
+// jak r1 P1-2: un antet necunoscut ca element SIMPLU (nu rând), de ex. „Mesaje (2)”, nu moștenește secțiunea anterioară; titlurile SVG nu contează
+ic = paginaC({ lista: ant(CONVS) + rC('Ion') + ant('Mesaje (2)', false) + rC(T) }).caut({ index: null })
+ok(J_(ic.sectiuni) === J_(['conv', 'necunoscuta']) && J_(ic.rezultate) === J_([{ sectiune: 'conv', titlu: 'Ion' }, { sectiune: 'necunoscuta', titlu: T }]),
+  'antet necunoscut ca element simplu („Mesaje (2)”): rezultatul de după el nu e „Conversaţii”' + ` (${J_(ic)})`)
+ok(alege(paginaC({ lista: ant(CONVS) + rC('Ion') + ant('Mesaje (2)', false) + rC(T) }), { index: 1, titlu: T, caseta: Q }) === null, '… și nu se întoarce la alegere')
+ic = paginaC({ lista: ant(CONVS) + `<div>Mesaje <span>(2)</span></div>` + rC(T) }).caut({ index: null })
+ok(J_(ic.rezultate) === J_([{ sectiune: 'necunoscuta', titlu: T }]), 'antet necunoscut cu text amestecat (text + element): tot necunoscut' + ` (${J_(ic.rezultate)})`)
+ic = paginaC({ lista: `<div role="listitem"><div>${CONVS}<span><svg><title>ic-chevron</title></svg></span></div></div>` + rC(T) }).caut({ index: null })
+ok(J_(ic.rezultate) === J_([{ sectiune: 'conv', titlu: T }]), 'titlul SVG al unei iconițe din antet nu e text (secțiunea rămâne „Conversaţii”)' + ` (${J_(ic.rezultate)})`)
+ic = paginaC({ lista: `<div role="listitem"><div>Conversa<b>${ch(0x163)}ii</b></div></div>` + rC(T) }).caut({ index: null })
+ok(J_(ic.rezultate) === J_([{ sectiune: 'conv', titlu: T }]), 'antetul cu textul împărțit în mai multe elemente: recunoscut' + ` (${J_(ic.rezultate)})`)
 ic = paginaC({ input: true }).caut({ index: null })
 ok(ic.caseta === Q && J_(ic.sectiuni) === J_(['conv', 'mesaje']), 'caseta ca <input type=text>: valoarea ei')
 ic = paginaC({ lista: ant(CONVS, false) + rC(T) + ant('Mesaje', false) + rC('Alt Contact') }).caut({ index: null })
@@ -420,7 +435,7 @@ ok(J_(ic) === J_({ caseta: Q, sectiuni: ['conv', 'contacte'], rezultate: [{ sect
 ic = paginaC({ lista: ant('Conversa' + ch(0x21B) + 'ii') + rC('Ion') + ant('Nu sunt în agendă') + rC(T) }).caut({ index: null })
 ok(J_(ic.sectiuni) === J_(['conv', 'necunoscuta']) && J_(ic.rezultate) === J_([{ sectiune: 'conv', titlu: 'Ion' }, { sectiune: 'necunoscuta', titlu: T }]),
   'un antet necunoscut (rând fără titlu cu alt text): rezultatele de după el nu sunt „Conversaţii”' + ` (${J_(ic)})`)
-ok(paginaC({ lista: ant(CONVS) + rC('Ion') + ant('Nu sunt în agendă') + rC(T) }).caut({ index: 1, titlu: T, caseta: Q }) === null, 'rezultatul de după antetul necunoscut nu se întoarce')
+ok(alege(paginaC({ lista: ant(CONVS) + rC('Ion') + ant('Nu sunt în agendă') + rC(T) }), { index: 1, titlu: T, caseta: Q }) === null, 'rezultatul de după antetul necunoscut nu se întoarce')
 ic = paginaC({ lista: rC(T) + rC('Ion') }).caut({ index: null })
 ok(J_(ic.sectiuni) === '[]' && J_(ic.rezultate) === J_([{ sectiune: null, titlu: T }, { sectiune: null, titlu: 'Ion' }]), 'fără niciun antet recunoscut: secțiunile goale (colectorul trece pe rezervă)')
 ok(paginaC({ casete: 2 }).caut({ index: null }) === null && paginaC({ casete: 0 }).caut({ index: null }) === null && paginaC({ pane: false }).caut({ index: null }) === null,
