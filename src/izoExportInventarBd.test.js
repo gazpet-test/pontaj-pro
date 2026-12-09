@@ -36,6 +36,62 @@ function tabeleBaza() {
   }
 }
 
+describe('export și istoric cumulativ', () => {
+  async function cumulativ(opt = {}) {
+    const sb = clientFals(opt)
+    const date = await citesteFotografieInventar(sb, { proiectId: 1, tronsonId: 5, pachetId: 21, totTronsonul: true })
+    const evaluare = evalueazaExportInventar({ pachet: P1, tronson: TRONSON, date, totTronsonul: true })
+    return { sb, evaluare }
+  }
+  it('înregistrează tronsonul prin RPC propriu, cu deblocarea tuturor lipsurilor; fără document de pachet', async () => {
+    const { sb, evaluare } = await cumulativ({ rpc: {
+      fn_sud_export_tronson_deblocheaza: () => ({ data: 55, error: null }),
+      fn_sud_export_tronson_inregistreaza: () => ({ data: 77, error: null }),
+    } })
+    const r = await executaExportInventar(sb, { pachet: P1, evaluare, incomplet: true, motiv: 'Date în lucru', uniq: 'tot' })
+    expect(r).toMatchObject({ ok: true, exportId: 77, nume: 'Tronson_T10_INCOMPLET_Inventar.xlsx' })
+    // Contractul cererii este verificat și prin funcțiile server reale în proba PGlite.
+    expect(JSON.stringify(sb.jurnal.rpc)).toContain('fn_sud_export_tronson_inregistreaza')
+    expect(JSON.stringify(sb.jurnal.rpc)).toContain('"p_tronson":5')
+    expect(sb.jurnal.insert).toEqual([])
+    expect(sb.jurnal.remove).toEqual([])
+  })
+  it('40001 cumulativ scoate doar fișierul refuzat; timeout păstrează fișierul', async () => {
+    for (const error of [{ code: '40001', message: 'schimbat' }, { message: 'Failed to fetch' }]) {
+      const { sb, evaluare } = await cumulativ({ rpc: {
+        fn_sud_export_tronson_deblocheaza: () => ({ data: 55, error: null }),
+        fn_sud_export_tronson_inregistreaza: () => ({ data: null, error }),
+      } })
+      const r = await executaExportInventar(sb, { pachet: P1, evaluare, incomplet: true, motiv: 'Date în lucru' })
+      expect(r.ok).toBe(false)
+      expect(sb.jurnal.remove).toHaveLength(error.code === '40001' ? 1 : 0)
+    }
+  })
+  it('înregistrarea fără id nu produce descărcare sau ștergere (L18/L05)', async () => {
+    const { sb, evaluare } = await cumulativ({ rpc: {
+      fn_sud_export_tronson_deblocheaza: () => ({ data: 55, error: null }),
+      fn_sud_export_tronson_inregistreaza: () => ({ data: null, error: null }),
+    } })
+    const r = await executaExportInventar(sb, { pachet: P1, evaluare, incomplet: true, motiv: 'Date în lucru' })
+    expect(r.ok).toBe(false)
+    expect(r.eroare).toContain('nu a întors un număr')
+    expect(sb.jurnal.remove).toEqual([])
+    expect(sb.jurnal.insert).toEqual([])
+  })
+  it('istoricul afișează ambele tipuri și parcurge toate paginile cumulative', async () => {
+    const t = tabeleBaza()
+    t.sud_exporturi = [
+      { id: 1, tip: 'inventar', pachet_id: 21, fisier_path: '21/pachet.xlsx' },
+      ...[2,3,4].map(id => ({ id, tip: 'inventar_tronson', tronson_id: 5, pachet_id: null, fisier_path: `21/tot${id}.xlsx`, creat_la: '2026-12-01' })),
+      { id: 5, tip: 'inventar_tronson', tronson_id: 6, fisier_path: '99/alt.xlsx' },
+    ]
+    const r = await citesteIstoricInventar(clientFals({ tabele: t, maxRows: 1 }),21,5)
+    expect(r.faraDocument.map(x => x.exportId)).toEqual([1])
+    expect(r.data.map(x => x.fisier_nume).sort()).toEqual(['tot2.xlsx','tot3.xlsx','tot4.xlsx'])
+    expect(r.data.every(x => x.observatii === 'Tot tronsonul')).toBe(true)
+  })
+})
+
 // clientul fals: filtrele PostgREST folosite de cod, plafon max-rows (L23), jurnalul ordinii apelurilor
 function clientFals({ tabele = tabeleBaza(), rpc = {}, maxRows = 1000, drept = { citire: true, scriere: true, export: true }, amprente = { 21: A('a'), 22: A('b') }, storage = {}, laSelect, laRpc } = {}) {
   const jurnal = { ordine: [], rpc: [], upload: [], remove: [], insert: [] }
@@ -215,7 +271,7 @@ describe('executaExportInventar', () => {
   })
   it('eroare de rețea la înregistrare = necunoscut (L05): fișierul rămâne; exportul găsit în BD după cale = reușită', async () => {
     const t = tabeleBaza()
-    const { sb, evaluare } = await pregatit({ tabele: t, rpc: { fn_sud_export_inregistreaza: (a) => { t.sud_exporturi.push({ id: 88, pachet_id: 21, fisier_path: a.p_fisier_path }); return { data: null, error: { message: 'Failed to fetch' } } } } })
+    const { sb, evaluare } = await pregatit({ tabele: t, rpc: { fn_sud_export_inregistreaza: (a) => { t.sud_exporturi.push({ id: 88, pachet_id: 21, tip: 'inventar', fisier_path: a.p_fisier_path }); return { data: null, error: { message: 'Failed to fetch' } } } } })
     const r = await executaExportInventar(sb, { pachet: P1, evaluare, incomplet: false, uniq: 'k3' })
     expect(r).toMatchObject({ ok: true, exportId: 88 })
     expect(sb.jurnal.remove).toEqual([])
