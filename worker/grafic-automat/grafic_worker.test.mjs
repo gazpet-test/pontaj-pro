@@ -422,6 +422,31 @@ describe('workerul', () => {
     expect(r.tip).toBe('eroare')
     expect(c.ev.find(e => e[0] === 'rezultat')[1].nota).toMatch(/plafon_cerere/)
   })
+  it('plafonul cererii cap-coadă cu generatorul REAL: 429 decontat cu 0 eliberează rezervarea, reîncercarea încape; fără eliberare n-ar încăpea', async () => {
+    const preda = () => raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])
+    const ruleaza = async (cerere, secventa) => {
+      const ev = [], c = coadaFalsa(intrariWorker()), api = apiFals(secventa)
+      c.rezerva = async (id, p, cheie, suma) => { ev.push(['rezerva', suma]); return { ok: true } }
+      c.deconteaza = async (id, cheie, rez, cost) => { ev.push(['deconteaza', rez, cost]); return { ok: true } }
+      const r = await proceseazaCerere({ coada: c, cerere, model: 'claude-opus-5-5', apiKey: 'cheie-test', fetch: api.fetch,
+        genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }) })
+      return { r, ev, apeluri: api.cereri.length }
+    }
+    // întâi suma unei rezervări pe acest context (fără plafon strâns)
+    const liber = await ruleaza({ ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, [preda()])
+    const suma = liber.ev[0][1]
+    expect(suma).toBeGreaterThan(0.5); expect(suma).toBeLessThan(MAX_APEL_USD)
+    // loc pentru O rezervare și jumătate: 429 → decontat 0 → reîncercarea încape doar dacă rezervarea refuzată a fost eliberată
+    const strans = { ...CERERE, plafon_usd: 25, cost_usd: Math.round((5 - 1.5 * suma) * 1e6) / 1e6, rezervat_usd: 0 }
+    const x = await ruleaza(strans, [raspunsHttp(429, { error: { type: 'rate_limit_error' } }), preda()])
+    expect(x.apeluri).toBe(2)
+    expect(x.ev.map(e => e[0] + ':' + (e[1] ?? ''))).toEqual([`rezerva:${suma}`, 'deconteaza:decontat', `rezerva:${suma}`, 'deconteaza:decontat'])
+    expect(x.ev[1][2]).toBe(0)
+    expect(x.r.tip).toBe('calculat')
+    // al doilea 429 → încă o reîncercare: tot încape (fiecare refuz e eliberat), apoi predarea
+    const y = await ruleaza(strans, [raspunsHttp(529, {}), raspunsHttp(429, {}), preda()])
+    expect(y.apeluri).toBe(3); expect(y.ev.filter(e => e[0] === 'rezerva')).toHaveLength(3); expect(y.r.tip).toBe('calculat')
+  })
   it('plafonul cererii: valori lipsă / nenumerice din preluare = niciun apel plătit (L18: necunoscut ≠ 0)', () => {
     for (const x of [{}, { plafon_usd: 25, cost_usd: null, rezervat_usd: 0 }, { plafon_usd: 'x', cost_usd: 0, rezervat_usd: 0 }, { plafon_usd: 0, cost_usd: 0, rezervat_usd: 0 },
                      { plafon_usd: 25, cost_usd: -1, rezervat_usd: 0 }, { plafon_usd: 25, cost_usd: 0, rezervat_usd: '' }])
