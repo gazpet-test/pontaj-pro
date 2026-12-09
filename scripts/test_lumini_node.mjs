@@ -182,7 +182,9 @@ async function withHandler(db,fetchMock,fn) {
   try {
     const source=readFileSync(new URL('../supabase/functions/tuya/index.ts',import.meta.url),'utf8')
       .replace("import { createClient } from 'npm:@supabase/supabase-js@2';",'const createClient = globalThis.__luminiCreateClient;')
-      .replace(/'\.\/(lumini_edge|buget)\.ts'/g,(_,name)=>JSON.stringify(new URL('../supabase/functions/tuya/'+name+'.ts',import.meta.url).href));
+      .replace(/'\.\/(lumini_edge|buget)\.ts'/g,(_,name)=>JSON.stringify(new URL('../supabase/functions/tuya/'+name+'.ts',import.meta.url).href))
+      // F02 (09.12.2026): poarta Clădire din index.ts (data: URL nu rezolvă importuri relative)
+      .replace("'../_shared/poartaModul.ts'",JSON.stringify(new URL('../supabase/functions/_shared/poartaModul.ts',import.meta.url).href));
     await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(source)+`\n// consum ${++handlerSequence}`).toString('base64'));
     await fn(async(actiune='sync',body={},cron=true)=>{
       const response=await handler(new Request('https://local.invalid',{method:'POST',headers:cron?{'x-iot-secret':'cron-test'}:{Authorization:'Bearer fake'},body:JSON.stringify({actiune,...body})}));
@@ -635,7 +637,8 @@ test('r4 P2-1: handler real, sase citiri folosesc o singura promisiune token, in
   };
   try {
     let source=readFileSync(new URL('../supabase/functions/tuya/index.ts',import.meta.url),'utf8');
-    source=source.replace("import { createClient } from 'npm:@supabase/supabase-js@2';",'const createClient = globalThis.__luminiCreateClient;').replace(/'\.\/(lumini_edge|buget)\.ts'/g,(_,name)=>JSON.stringify(new URL('../supabase/functions/tuya/'+name+'.ts',import.meta.url).href));
+    source=source.replace("import { createClient } from 'npm:@supabase/supabase-js@2';",'const createClient = globalThis.__luminiCreateClient;').replace(/'\.\/(lumini_edge|buget)\.ts'/g,(_,name)=>JSON.stringify(new URL('../supabase/functions/tuya/'+name+'.ts',import.meta.url).href))
+      .replace("'../_shared/poartaModul.ts'",JSON.stringify(new URL('../supabase/functions/_shared/poartaModul.ts',import.meta.url).href));
     await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(source)+'\n// r4 token test').toString('base64'));
     const request=()=>new Request('https://local.invalid',{method:'POST',headers:{'x-iot-secret':'cron-test'},body:JSON.stringify({actiune:'programe_tick'})});
     assert.equal((await handler(request())).status,200);
@@ -666,7 +669,8 @@ test('P1-1: rutarea reala index.ts refuza array/obiect/numar/null si secretul cr
   };
   try{
     let source=readFileSync(new URL('../supabase/functions/tuya/index.ts',import.meta.url),'utf8');
-    source=source.replace("import { createClient } from 'npm:@supabase/supabase-js@2';",'const createClient = globalThis.__luminiCreateClient;').replace(/'\.\/(lumini_edge|buget)\.ts'/g,(_,name)=>JSON.stringify(new URL('../supabase/functions/tuya/'+name+'.ts',import.meta.url).href));
+    source=source.replace("import { createClient } from 'npm:@supabase/supabase-js@2';",'const createClient = globalThis.__luminiCreateClient;').replace(/'\.\/(lumini_edge|buget)\.ts'/g,(_,name)=>JSON.stringify(new URL('../supabase/functions/tuya/'+name+'.ts',import.meta.url).href))
+      .replace("'../_shared/poartaModul.ts'",JSON.stringify(new URL('../supabase/functions/_shared/poartaModul.ts',import.meta.url).href));
     await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(source)).toString('base64'));
     for(const action of [['programe_tick'],{toString:'programe_tick'},7,null]){
       const response=await handler(new Request('https://local.invalid',{method:'POST',headers:{'x-iot-secret':'cron-test'},body:JSON.stringify({actiune:action,dispozitiv_id:3,stare:true})}));

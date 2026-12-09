@@ -8,6 +8,7 @@
 // Stare: GET /v1.0/iot-03/devices/{id}/status → lista {code, value}.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { autorizeazaLumini, executaLumini } from './lumini_edge.ts';
+import { poartaModul } from '../_shared/poartaModul.ts';
 import { configTuya, modificaConfig, stareBuget, verificaBuget, rezervaApel, anuleazaApel, confirmaSonda, blocheazaCota, limiteazaTransport, adapteazaFrana, eroareLocala } from './buget.ts';
 
 const CORS: Record<string, string> = {
@@ -43,11 +44,11 @@ Deno.serve(async (req: Request) => {
     const { data: cs } = await db.rpc('iot_secret_get', { p_name: 'IOT_CRON_SECRET' });
     if (!cs || cs !== sec) return json({ error: 'secret invalid' }, 401);
   } else {
-    const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-    if (!jwt) return json({ error: 'fără autentificare' }, 401);
-    const uc = createClient(SUPA_URL, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
-    const { data } = await uc.auth.getUser();
-    if (!data?.user) return json({ error: 'token invalid' }, 401);
+    // F02 (audit edge 09.12.2026): din interfață, ORICE acțiune (sync, lista, stream, consum, comenzi) cere acces la modulul
+    // Clădire (owner sau intrare explicită pe 'cladire'), înaintea catalogului, a cheilor din Vault și a apelurilor Tuya;
+    // comenzile de lumini au în plus poarta lor (autorizeazaLumini: editor / admin).
+    const acces = await poartaModul(req, db, ['cladire']);
+    if (!acces.ok) return json({ error: acces.error }, acces.status);
   }
   const setInteg = (patch: any) => db.from('iot_integrari').update({ ...patch, actualizat_la: new Date().toISOString() }).eq('cheie', 'tuya');
   let apeluriTuya = 0;

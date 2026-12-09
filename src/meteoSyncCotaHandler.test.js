@@ -17,8 +17,12 @@ const INDEX = citeste('index.ts')
 const LOGICA = citeste('xweather_zilnic_logica.ts')
 const COTA = citeste('xweather_cota_logica.ts')
 const ISTORIC = citeste('istoric_logica.ts')
+// F02 (09.12.2026): index.ts importă poarta comună ../_shared/poartaModul.ts → copia ei stă lângă folderele hN din TMP
+const POARTA_MODUL = citeste('../_shared/poartaModul.ts')
 const IMPORT_SUPA = "import { createClient } from 'npm:@supabase/supabase-js@2';"
 const TMP = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'xw-handler-')))
+mkdirSync(path.join(TMP, '_shared'))
+writeFileSync(path.join(TMP, '_shared', 'poartaModul.ts'), POARTA_MODUL)
 afterAll(() => rmSync(TMP, { recursive: true, force: true }))
 
 const ENV_BAZA = { SUPABASE_URL: 'http://bd.test', SUPABASE_SERVICE_ROLE_KEY: 'cheie-serviciu', SUPABASE_ANON_KEY: 'cheie-anon', XW_ZILNIC_ACTIV: '1' }
@@ -49,9 +53,9 @@ function mutant(text, inlocuiri) {
 
 // ── BD simulată: interogările folosite de funcție (select / eq / gte / lte / gt / in / order / limit / maybeSingle / insert / upsert) ──
 const SECRET = 'secret-cron-test'
-function stare({ sites, rapoarte = [], vreme = [], profiles = [], useri = {} }) {
+function stare({ sites, rapoarte = [], vreme = [], profiles = [], useri = {}, module = [] }) {
   return {
-    tabele: { sites, executie_proiecte: [], rapoarte_zilnice: rapoarte.map((r, i) => ({ id: i + 1, ...r })), v_meteo_zilnic_xweather: vreme, profiles },
+    tabele: { sites, executie_proiecte: [], rapoarte_zilnice: rapoarte.map((r, i) => ({ id: i + 1, ...r })), v_meteo_zilnic_xweather: vreme, profiles, user_module_access: module },
     scrise: {}, citite: [], useri, zilnic: [], curente: 0, curenteEp: [], openMeteo: 0, timpi: [],
     rpc: { meteo_cron_secret: SECRET, meteo_xweather_creds: { client_id: 'ID', client_secret: 'SEC' } },
     // r6: fiecare „thenable” al bazei (builder / rpc / auth) își numără consumările; agata(eticheta, nr) = acel apel nu se mai termină
@@ -584,15 +588,41 @@ describe('r5 — XW_AER_PE_ZI (câte rulări complete cer aerul, cost 5)', () =>
 })
 
 describe('comanda owner-ului (xweather_backfill): drepturi neschimbate, plafonul ei, aceeași numărătoare', () => {
-  const stareOwner = () => stare({ sites: [santier(1)], profiles: [{ id: 'u-owner', is_owner: true }, { id: 'u-x', is_owner: false }],
-    useri: { 'tok-owner': 'u-owner', 'tok-x': 'u-x' } })
+  const stareOwner = () => stare({ sites: [santier(1)], profiles: [{ id: 'u-owner', is_owner: true }, { id: 'u-x', is_owner: false }, { id: 'u-cladire', is_owner: false }],
+    useri: { 'tok-owner': 'u-owner', 'tok-x': 'u-x', 'tok-cladire': 'u-cladire' }, module: [{ profile_id: 'u-cladire', module: 'cladire' }] })
   const cu = (tok, body) => new Request('http://functie.test/meteo-sync', { method: 'POST', headers: { Authorization: 'Bearer ' + tok }, body: JSON.stringify(body) })
-  it('non-owner → 403, nicio cerere către furnizor', async () => {
+  it('non-owner cu modulul Clădire → 403 „doar owner-ul”, nicio cerere către furnizor', async () => {
     const st = stareOwner()
-    const { status, body } = await ruleaza(st, { cerere: cu('tok-x', { xweather_backfill: true, site_id: 1, de_la: '2026-10-01', pana: '2026-10-31' }) })
+    const { status, body } = await ruleaza(st, { cerere: cu('tok-cladire', { xweather_backfill: true, site_id: 1, de_la: '2026-10-01', pana: '2026-10-31' }) })
     expect(status).toBe(403)
     expect(body.error).toMatch(/doar owner-ul/)
     expect(st.zilnic).toHaveLength(0)
+  })
+  // F02 (audit edge 09.12.2026): fără modulul Clădire (și fără owner) nu trece de NICIO ramură — nici vremea curentă (cota furnizorului)
+  it('cont fără modulul Clădire → 403 înaintea oricărei ramuri: fără credențiale, fără vreme curentă, fără backfill', async () => {
+    for (const body of [{}, { forta: true }, { xweather_backfill: true, site_id: 1 }, { istoric: true }]) {
+      const st = stareOwner()
+      const r = await ruleaza(st, { cerere: cu('tok-x', body) })
+      expect(r.status).toBe(403)
+      expect(r.body.error).toMatch(/Fără acces la modul/)
+      expect(st.zilnic).toHaveLength(0)
+      expect(st.curente).toBe(0)
+      expect(st.apeluri['rpc:meteo_xweather_creds'] || 0).toBe(0)
+    }
+  })
+  it('mutant: fără verdictul de modul (codul vechi) → contul fără Clădire ajunge la credențiale (testul de refuz ar pica)', async () => {
+    const st = stareOwner()
+    const r = await ruleaza(st, { index: mutant(INDEX, [['    if (!d.ok) return json({ error: d.error }, d.status);\n', '']]), cerere: cu('tok-x', {}) })
+    expect(r.status).toBe(200)
+    expect(st.apeluri['rpc:meteo_xweather_creds']).toBeGreaterThan(0)
+  })
+  it('cont cu modulul Clădire → vremea curentă rulează (calea permisă)', async () => {
+    const st = stareOwner()
+    const r = await ruleaza(st, { cerere: cu('tok-cladire', {}) })
+    expect(r.status).toBe(200)
+    // a trecut de poartă: credențialele Xweather citite și pasul vremii curente rulat (n = site-urile procesate)
+    expect(st.apeluri['rpc:meteo_xweather_creds']).toBeGreaterThan(0)
+    expect(typeof r.body.n).toBe('number')
   })
   it('owner, max_zile 40: 31 de zile (62 de unități = plafonul apelului), 9 neajunse, reluarea de la prima neajunsă; blocul cota', async () => {
     vi.setSystemTime(new Date('2026-11-13T09:30:00Z'))
