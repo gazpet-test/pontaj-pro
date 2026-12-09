@@ -13,7 +13,9 @@ eligibilitatea pe fișier din `v_mat_terti_fisiere_export`, rândurile „omis�
 în jurnal pentru reluare) · **v6: deciziile owner-ului din 09.12.2026** (Q1–Q15 = A, inclusiv Q10 A: factura / avizul pe Gazpet =
 achiziție; fluxul documentelor de calitate: recepția o înregistrează managerul de proiect / șeful de șantier, CTC e notificat și încarcă
 documentele de calitate, materialul fără ele nu poate fi montat / predat, reamintire la 3 zile lucrătoare și raportul owner-ului după încă 7;
-§3.12, §4.4, §12).
+§3.12, §4.4, §12) · v6.1: după r6 (NO-GO, 2 P1 + 6 P2, toate preluate: schimbarea categoriei / catalogului reverifică liniile montate,
+atașarea fișierului pe `scriere_calitate`, livrarea pe cont cu recuperare și rolurile neservite, calendarul suspendă doar treptele
+temporizate, alerta globală unică pe zi, ținta linkului după regula rutelor, monitorizarea pe episod, testul de concurență în ambele ordini).
 
 ## 0. Scop și decizia owner-ului
 
@@ -146,7 +148,7 @@ opțional („loc de depozitare”). Fără depozite: `logistica_depozite` e în
   |---|---|---|---|
   | RPC-urile din §3.11, `fn_mat_terti_pot`, `fn_mat_terti_operatie_stare` | DEFINER | da | apelate din ecran |
   | `fn_mat_terti_drept`, `fn_mat_terti_financiar` | DEFINER (citesc `user_module_access` / `profiles`) | da | apelate din politici. Întorc doar un boolean pentru apelant. Pentru un cont nerestrâns, `fn_executie_proiect_permis` e adevărat pe orice id, deci nu spun dacă un proiect există |
-  | `fn_mat_terti_drept_cont`, `fn_mat_terti_financiar_cont`, `fn_mat_terti_destinatari`, `fn_mat_terti_calitate_sincronizeaza`, `fn_mat_terti_calitate_ruleaza` | DEFINER | **nu** (nici `service_role`) | interne: definiția dreptului pe un cont oarecare (altfel ar fi un oracol pe drepturile altora), alegerea destinatarilor și notificările (§3.12); le cheamă doar RPC-urile DEFINER și jobul pg_cron |
+  | `fn_mat_terti_drept_cont`, `fn_mat_terti_financiar_cont`, `fn_mat_terti_ruta_permisa`, `fn_mat_terti_destinatari`, `fn_mat_terti_calitate_sincronizeaza`, `fn_mat_terti_calitate_ruleaza` | DEFINER | **nu** (nici `service_role`) | interne: definiția dreptului pe un cont oarecare (altfel ar fi un oracol pe drepturile altora), alegerea destinatarilor și notificările (§3.12); le cheamă doar RPC-urile DEFINER și jobul pg_cron |
   | `fn_mat_terti_notificari_comuta` | DEFINER | da | doar owner-ul (verificat în corp, §3.12) |
   | `fn_mat_terti_cheie`, `fn_mat_terti_cale_proiect` | IMMUTABLE, fără citiri | da | coloane generate / politici Storage |
   | `fn_mat_terti_acopera`, `_lipsuri`, `_calitate_lipsa`, `_data_evaluare`, `_stare`, `_amprenta_*`, `_obligatii`, `_doc_confirmat`, `_dosar_incomplet` | **INVOKER** | da | apelate din vederi. Citesc doar prin RLS-ul apelantului, deci nu pot scoate nimic ce apelantul nu vede deja. RPC-urile DEFINER le cheamă cu drepturile proprietarului, după verificarea dreptului |
@@ -206,8 +208,9 @@ face owner-ul, nu migrarea.
 * `activ` bool.
 
 RLS: SELECT pentru `auth.uid() IS NOT NULL`. Seed-ul (Q1 A, decis 09.12: lista rămâne așa). O migrare ulterioară care schimbă
-`cere_etalonare` sau `activ` rulează la final `fn_mat_terti_calitate_sincronizeaza` pe toate recepțiile confirmate afectate (§3.12), ca
-starea „documente lipsă” să nu rămână veche:
+`cere_etalonare` sau `activ` are în preflight verificarea liniilor deja montate / predate (refuz dacă ar rămâne fără documente, §3.12
+„Blocarea”) și rulează la final `fn_mat_terti_calitate_sincronizeaza` pe toate recepțiile confirmate afectate, ca starea „documente lipsă”
+să nu rămână veche:
 
 | ordine | cod | denumire | are_serie | cere_etalonare | um |
 |---|---|---|---|---|---|
@@ -379,8 +382,9 @@ Dreptul se evaluează pe proiectul documentului, iar toate țintele afectate sun
 * Confirmarea și ieșirea o cer la creare.
 * Ultima obligație face blocarea de la §3.12 durabilă: după montaj / predare, certificatul sau buletinul liniei nu mai poate fi retras,
   dezlegat sau transformat în alt tip decât printr-o înlocuire cu un document de același rol.
-* **Orice** RPC care schimbă un document sau o legătură (corectare de tip, înlocuire, retragere, dezlegare) o reverifică, sub lock, pentru fiecare
-  țintă afectată, după schimbare și înainte de COMMIT. Dacă nu mai e îndeplinită → refuz `document_obligatoriu`.
+* **Orice** RPC care schimbă un document, o legătură (corectare de tip, înlocuire, retragere, dezlegare) sau **categoria unei linii**
+  (`fn_mat_terti_pozitie_completeaza`) o reverifică, sub lock, pentru fiecare țintă afectată (inclusiv liniile închise), după schimbare și
+  înainte de COMMIT. Dacă nu mai e îndeplinită → refuz `document_obligatoriu`.
 * Astfel nici schimbarea tipului singurului aviz în „fișă tehnică” nu poate lăsa recepția fără dovadă.
 * Ieșirile anulate (toate mișcările stornate) nu mai au obligații.
 
@@ -585,7 +589,7 @@ din `fn_mat_terti_lipsuri`, deci intersecția e `{}`: o linie anulată nu are �
 
 * `v_mat_terti_stoc`: o linie pe poziție, cu recepția, categoria, cantitățile, starea derivată, `lipsuri` (la data din
   `fn_mat_terti_data_evaluare`) și `calitate_lipsa` (§3.9), plus starea documentelor de calitate a recepției (episodul deschis, zilele
-  lucrătoare scurse, treapta atinsă: notificat / reamintit / la owner; §3.12).
+  lucrătoare scurse (sau „necunoscut”), treapta atinsă: inițial / reamintire / owner, rolurile neservite; §3.12).
 * `v_mat_terti_calitate_restante`: un rând pe episod deschis (§3.12), cu proiectul, recepția, terțul, documentul de intrare, numărul de
   linii fără documente de calitate, data deschiderii, zilele lucrătoare scurse și treapta. Sursa stării „documente lipsă” din Magazie și
   din cartea tehnică și a raportului owner-ului (Administrator → Alerte).
@@ -607,10 +611,10 @@ din `fn_mat_terti_lipsuri`, deci intersecția e `{}`: o linie anulată nu are �
 | `fn_mat_terti_receptie_anuleaza(p_cheie, p_receptie, p_versiune, p_motiv)` | `scriere` pentru ciornă, `corectie` pentru confirmată | o ciornă se anulează simplu. O recepție confirmată se anulează doar dacă, pe fiecare linie, orice mișcare în afară de `intrare` e fie un `storno`, fie are deja un `storno`. Adică singurul efect net rămas e intrarea: o ieșire anulată nu mai blochează, o corecție (care nu se stornează) blochează. Se scrie `storno` pe fiecare intrare și liniile devin `anulata`. |
 | `fn_mat_terti_pozitie_completeaza(p_cheie, p_pozitie, p_versiune_receptie, p_campuri)` | scriere sau corectie (§3.4) | completează / corectează seria, producătorul, modelul, categoria. |
 | `fn_mat_terti_corectie(p_cheie, p_pozitie, p_versiune_receptie, p_tip, p_cantitate, p_motiv)` | corectie | `corectie_plus` / `corectie_minus`, doar pe linii fără serie dintr-o recepție confirmată; soldul rămâne în [0, primit]. Minusul marchează `destinatie_nejustificata` (Q15 A). |
-| `fn_mat_terti_fisier_ataseaza(p_cheie, p_proiect, p_sha256, p_nr_pagini)` | scriere | verifică obiectul din `storage.objects` (calea calculată, mimetype PDF, 1 KB – 20 MB). Același sha256 pe proiect → fișierul existent; obiectul poate fi încărcat de alt coleg, pentru că a doua încărcare a aceluiași conținut primește 409. |
-| `fn_mat_terti_fisier_pagini(p_cheie, p_fisier, p_versiune, p_nr_pagini, p_motiv)` | scriere (din NULL) / corectie | §3.5 „Numărul de pagini”. |
-| `fn_mat_terti_document_creeaza(p_cheie, p_document /* forma creeaza */, p_legaturi)` | scriere | documentul + legăturile lui, într-un apel (tot așa se face și reînnoirea unui buletin); `document_existent` la duplicat. |
-| `fn_mat_terti_document_leaga` / `_dezleaga` / `_corecteaza` / `_inlocuieste` / `_retrage` (fiecare cu versiunea așteptată a documentului) | după tabelul „Dreptul pe fiecare operație de document” (§3.5) | CAS pe document(e), istoric, reverificarea obligațiilor fiecărei ținte afectate înainte de COMMIT. |
+| `fn_mat_terti_fisier_ataseaza(p_cheie, p_proiect, p_sha256, p_nr_pagini)` | **scriere_calitate** (cuprinde `scriere`; CTC încarcă documentele de calitate, D7) | verifică obiectul din `storage.objects` (calea calculată, mimetype PDF, 1 KB – 20 MB). Același sha256 pe proiect → fișierul existent; obiectul poate fi încărcat de alt coleg, pentru că a doua încărcare a aceluiași conținut primește 409. |
+| `fn_mat_terti_fisier_pagini(p_cheie, p_fisier, p_versiune, p_nr_pagini, p_motiv)` | după §3.5 „Numărul de pagini”: `scriere_calitate` din NULL; `corectie` sau `corectie_calitate` la schimbare | §3.5 „Numărul de pagini”. |
+| `fn_mat_terti_document_creeaza(p_cheie, p_document /* forma creeaza */, p_legaturi)` | după §3.5 „Dreptul pe fiecare operație de document” + „Documentele de calitate”: `scriere_calitate` dacă tipul e de calitate și nicio legătură nu e spre o ieșire, altfel `scriere` | documentul + legăturile lui, într-un apel (tot așa se face și reînnoirea unui buletin); `document_existent` la duplicat. |
+| `fn_mat_terti_document_leaga` / `_dezleaga` / `_corecteaza` / `_inlocuieste` / `_retrage` (fiecare cu versiunea așteptată a documentului) | după tabelul „Dreptul pe fiecare operație de document” și regula „Documentele de calitate” (§3.5); dreptul efectiv cerut se memorează în `drept_cerut` (§3.7) | CAS pe document(e), istoric, reverificarea obligațiilor fiecărei ținte afectate înainte de COMMIT. |
 | `fn_mat_terti_iesire(p_cheie, p_proiect, p_tip, p_data, p_linii, p_document, p_destinatar, p_motiv)` | scriere | ieșiri pe cel mult 500 de linii din același proiect, într-o tranzacție. Cantitatea ≤ sold; la o linie cu serie, doar bucata întreagă. Documentul obligatoriu (`p_document` în una dintre cele două forme din §3.5: reutilizare cu versiune așteptată sau creare), legat atomic de operație: `pv_predare_beneficiar` la predat, `aviz_retur` la retur. La montat `p_document` e NULL (Q3 A); un document trimis la montat = refuz `document_neasteptat`. **La montat și predat**, sub lock, fiecare linie trebuie să aibă `fn_mat_terti_calitate_lipsa(linie) = {}`; altfel refuz `documente_calitate_lipsa`, cu lista liniilor și a codurilor (D7, §3.12). Returul nu e blocat. |
 | `fn_mat_terti_iesire_anuleaza(p_cheie, p_operatie, p_motiv)` | corectie | anulează **întreaga** operație de ieșire: `storno` pe fiecare mișcare, soldul revine. Dacă între timp o linie cu aceeași serie a reintrat în stocul activ (altă recepție), refuz `serie_duplicat`: se rezolvă întâi cealaltă. Documentele ieșirii rămân legate, ca istoric. Nu există anulare parțială: se anulează și se refac. |
 | `fn_mat_terti_ctc_verifica(p_cheie, p_tinta_tip, p_tinta_id, p_amprenta_asteptata, p_rezultat, p_observatii)` | verificare_ctc | adaugă o verificare doar dacă amprenta curentă = cea așteptată (§3.8). |
@@ -629,8 +633,8 @@ recepții confirmate (confirmare, anulare de recepție, completare / corectare d
 2. `pg_advisory_xact_lock(hashtextextended('mat_terti|proiect|' || proiect, 0))`. Proiectul se ia din parametru sau, pentru un id, dintr-o
    citire fără lock a rândului; după lock se recitește și se verifică că proiectul e același (e oricum înghețat);
 3. rândurile atinse, `FOR UPDATE`, în ordinea recepții → documente → poziții, fiecare grup ORDER BY id;
-4. la final, sincronizarea calității (§3.12): episoadele recepțiilor atinse (ORDER BY `receptie_id`), apoi INSERT în
-   `mat_terti_calitate_alerte` și în `public.notifications`. `notifications` e ultima: nimic nu se mai blochează după ea.
+4. la final, sincronizarea calității (§3.12): episoadele recepțiilor atinse (ORDER BY `receptie_id`), apoi `mat_terti_calitate_roluri`,
+   INSERT în `mat_terti_calitate_livrari` și în `public.notifications`. `notifications` e ultima: nimic nu se mai blochează după ea.
 
 Toate scrierile unui proiect trec prin pasul 2, deci mulțimea legăturilor unui document, soldurile și stările nu se pot schimba între
 descoperire și verificare. Lock-urile pe rânduri de la pasul 3 apără doar de căi neprevăzute. Lock-ul FK implicit (`FOR KEY SHARE` pe
@@ -643,7 +647,9 @@ descoperire și verificare. Lock-urile pe rânduri de la pasul 3 apără doar de
 * două salvări de ciornă pe aceeași versiune;
 * încărcarea certificatului de către CTC ↔ ieșirea „montat” a aceleiași linii (ieșirea vede fie lipsa, fie documentul, niciodată o stare
   intermediară);
-* jobul de reamintire ↔ legarea ultimului document lipsă (episodul se închide sau primește reamintirea, nu amândouă).
+* jobul de reamintire ↔ legarea ultimului document lipsă, în ambele ordini: documentul întâi ⇒ episodul închis, nicio reamintire; jobul
+  întâi ⇒ reamintirea (legitimă, starea era deschisă sub lock), apoi închiderea. Interzis: o reamintire scrisă pe baza unui episod deja
+  închis la verificarea sub lock.
 
 **Erorile** au coduri stabile, pe care ecranul le traduce în mesaje: `drept` (42501, mesaj generic), `conflict_versiune`, `cheie_refolosita`,
 `conflict_amprenta`, `cantitate_insuficienta`, `document_lipsa`, `document_obligatoriu`, `document_alt_proiect`, `receptie_cu_miscari`,
@@ -670,6 +676,13 @@ recepția ajunge în raportul owner-ului.
 * Obligația „linie montată / predată ⇒ fără documente de calitate lipsă” (§3.5) face ca retragerea, dezlegarea sau schimbarea tipului
   certificatului / buletinului unei linii deja montate să fie refuzată `document_obligatoriu`. Înlocuirea cu un document de același rol
   rămâne permisă.
+* **Schimbarea categoriei** (`fn_mat_terti_pozitie_completeaza`) reverifică, sub lock și înainte de COMMIT, obligațiile liniei (§3.5),
+  inclusiv pe liniile **închise** cu montaj / predare neanulată: o linie montată ca `echipament_general` (cu certificat) nu poate fi mutată
+  în `aparatura_amc` fără buletin → refuz `document_obligatoriu`. Sincronizarea episodului (mai jos) nu înlocuiește această verificare: o
+  linie cu sold 0 nu mai intră în predicatul recepției.
+* **Schimbarea catalogului** (o migrare care pornește `cere_etalonare` sau dezactivează o categorie, §3.2): preflight-ul migrării caută,
+  sub `LOCK` pe tabelele `mat_terti_*`, liniile cu montaj / predare neanulată care ar încălca obligația cu catalogul nou; dacă există, migrarea
+  refuză și listează liniile (decizia o ia owner-ul: buletinele se încarcă întâi sau schimbarea se limitează la recepțiile noi).
 * Blocarea e activă din PR 1, independent de comutatorul notificărilor.
 
 **Episodul — `mat_terti_calitate_episoade`** (perioada în care o recepție are documente de calitate lipsă):
@@ -677,8 +690,11 @@ recepția ajunge în raportul owner-ului.
 * `deschis_la` timestamptz, `ceas_de_la` date (ziua deschiderii, în Europe/Bucharest);
 * `inchis_la` timestamptz NULL, `inchis_motiv` CHECK ∈ (`complet`, `receptie_anulata`, `fara_stoc`), cu CHECK
   `(inchis_la IS NULL) = (inchis_motiv IS NULL)`;
-* `zile_lucratoare` int NULL, `zile_calculate_la` date NULL (scrise de job; NULL = necalculat, nu 0, L18);
-* `treapta` CHECK ∈ (`deschis`, `notificat`, `reamintit`, `la_owner`), `versiune` int.
+* `zile_lucratoare` int NULL, `zile_calculate_la` date NULL: scrise la fiecare evaluare; NULL = necunoscut (calendar incomplet), nu 0
+  (L18). O evaluare care nu mai poate număra **resetează** valoarea la NULL, nu lasă cifra veche;
+* `evaluat_la` timestamptz NULL: ultima evaluare a jobului sub lock (pentru monitorizare, mai jos);
+* `treapta_atinsa` CHECK ∈ (`initial`, `reamintire`, `owner`): cea mai înaltă treaptă **datorată** (nu „trimisă”; livrarea pe cont e în
+  jurnal), `versiune` int.
 
 Index unic parțial pe `(receptie_id) WHERE inchis_la IS NULL`: cel mult un episod deschis pe recepție. Scris doar de funcțiile de mai jos
 (marcaj + `current_user`, ca restul tabelelor, §3). RLS SELECT: `fn_mat_terti_drept(proiect_id, 'citire')`. Rândurile nu se șterg: dacă
@@ -686,83 +702,112 @@ documentele lipsesc din nou mai târziu, se deschide un episod nou, cu ceas nou.
 
 **Sincronizarea** — `fn_mat_terti_calitate_sincronizeaza(p_receptie)` (internă, chemată de RPC-uri la final, sub lock-ul proiectului,
 §3.11, și de job):
-1. predicatul adevărat și niciun episod deschis → deschide episodul (`treapta = deschis`); dacă notificările sunt pornite, trimite
-   imediat treapta `initial` (mai jos) și trece în `notificat`;
+1. predicatul adevărat și niciun episod deschis → deschide episodul (`treapta_atinsa = initial`); dacă notificările sunt pornite, livrează
+   imediat treapta `initial` (livrarea, mai jos);
 2. predicatul fals și un episod deschis → îl închide, cu motivul: `receptie_anulata` (recepția anulată), `fara_stoc` (liniile fără
    documente au ieșit prin retur / corecție) sau `complet` (documentele au fost încărcate);
 3. altfel nu face nimic. O linie care pierde documentele într-o recepție cu episod deschis nu repornește ceasul.
 
-**Treptele și destinatarii**:
+**Treptele**:
 
-| Treapta | Când | Cine primește notificarea | Ce se mai întâmplă |
+| Treapta | Datorată când | Rolurile care o primesc | Ce se mai întâmplă |
 |---|---|---|---|
-| `initial` | la deschiderea episodului (în tranzacția RPC-ului) sau, dacă notificările erau oprite atunci, la prima rulare a jobului după pornire | CTC | episodul apare în lista „documente lipsă” din Magazie și CTC |
-| `reamintire` | `zile_lucratoare ≥ 3`, episod încă deschis | CTC + MP | — |
-| `owner` | `zile_lucratoare ≥ 10` (3 + 7), episod încă deschis | owner-ii | recepția apare în raportul owner-ului (Administrator → Alerte) |
+| `initial` | la deschiderea episodului; **nu depinde de calendar** | CTC | episodul apare în lista „documente lipsă” din Magazie și CTC |
+| `reamintire` | `zile_lucratoare ≥ 3`, episod deschis | CTC + MP | — |
+| `owner` | `zile_lucratoare ≥ 10` (3 + 7), episod deschis | owner | recepția apare în raportul owner-ului (Administrator → Alerte) |
 
 * **Zilele lucrătoare** = zilele **întregi** scurse: numărul zilelor `d` cu `început < d < azi` pentru care `fn_upa_zi_lucratoare(d)` e
   adevărat (definiția existentă: luni–vineri, fără sărbătorile legale din `calendar_days`, L17 / L19). `început` = cea mai târzie dintre
   `ceas_de_la` și ziua pornirii notificărilor (`mat_terti_config.activat_la`, în Europe/Bucharest), ca pornirea să nu trimită dintr-odată
   reamintiri pentru episoade vechi. Ziua deschiderii nu se numără. Exemplu: un episod deschis luni 11.01.2027 primește reamintirea vineri
   15.01 (12, 13, 14 = 3 zile) și ajunge la owner marți 26.01 (12–15, 18–22, 25 = 10 zile).
-* **Calendarul incomplet**: dacă `fn_upa_calendar_lipsa(an) > 0` pentru oricare an dintre `început` și azi, zilele nu se numără
-  (`zile_lucratoare` rămâne NULL, nicio treaptă nu se declanșează), rularea se notează `calendar_incomplet`, iar owner-ii primesc o singură
-  notificare pe zi despre asta. O zi necunoscută nu e o zi nelucrătoare (L18).
-* **Destinatarii** — `fn_mat_terti_destinatari(p_receptie, p_rol) RETURNS uuid[]` (o singură definiție, internă):
-  * `ctc`: conturile cu rând **explicit** în `user_module_access` pe `ctc` / `ctc.%` cu nivel editor / admin **și**
-    `fn_mat_terti_drept_cont(cont, proiect, 'scriere_calitate')`. Owner-ii nu intră prin bypass, ca să nu primească notificările CTC ale
-    tuturor proiectelor;
-  * `mp`: conturile (`profiles.employee_id`) ale managerului de proiect (`executie_proiecte.mp_employee_id`) și ale șefului de șantier
-    (`sef_santier_employee_id`), plus contul care a confirmat recepția, fiecare doar dacă are `fn_mat_terti_drept_cont(cont, proiect,
-    'citire')`. Un cont fără drept pe proiect nu primește nimic despre el (L09);
-  * `owner`: conturile cu `profiles.is_owner`.
-  * Conturile dezactivate nu intră (coloana reală se citește la implementare, §14 pct. 9).
-  * O listă **goală** nu e „trimis” (L18): treapta se notează cu `fara_destinatar` pentru rolul respectiv, iar episodul apare **imediat** în
-    raportul owner-ului, cu motivul „fără destinatar CTC / MP”, fără să aștepte cele 10 zile.
+* **Calendarul incomplet** suspendă **doar** treptele temporizate (`reamintire`, `owner`): dacă `fn_upa_calendar_lipsa(an) > 0` pentru
+  oricare an dintre `început` și azi, `zile_lucratoare` devine NULL, treptele temporizate nu se declanșează, iar treapta `initial`, livrarea
+  către destinatarii noi și semnalarea lipsei de destinatari merg normal. O zi necunoscută nu e o zi nelucrătoare (L18). Owner-ii primesc o
+  singură notificare pe zi (alerta globală, mai jos).
 
-**Jurnalul treptelor — `mat_terti_calitate_alerte`** (doar adăugare, L04):
-* `id`, `episod_id`, `treapta` CHECK ∈ (`initial`, `reamintire`, `owner`), `zi` date (Europe/Bucharest);
-* `destinatari` jsonb `{ctc: n, mp: n, owner: n}`, `fara_destinatar` text[] (rolurile fără niciun destinatar), `creat_la`;
-* **UNIQUE (`episod_id`, `treapta`)**: fiecare treaptă cel mult o dată pe episod. Inserarea e `INSERT … ON CONFLICT DO NOTHING RETURNING`,
-  iar notificările se scriu **doar** pentru rândurile întoarse, în aceeași instrucțiune (modelul `fn_polite_alerte_rezerva`, `20261205a:655-683`).
-  O rulare repetată sau două rulări simultane nu dublează nimic. Totul e în BD, într-o tranzacție, deci nu există o stare „trimis pe jumătate”.
+**Destinatarii** — `fn_mat_terti_destinatari(p_receptie, p_rol) RETURNS TABLE (cont uuid, link text)` (o singură definiție, internă).
+Fiecare cont primește și **ținta linkului**, aleasă dintre ecranele pe care contul le poate deschide după regula rutelor din `src/App.jsx`
+(`hasModuleAccess`, `:133-140`: `ctc` / `ctc.*` pentru `/ctc`, `magazie` / `magazie.*` pentru `/magazie`, cheia explicită `admin_alerte`
+pentru `/administrator`; owner-ul trece de rutele de modul). Regula rutelor e reprodusă în SQL de `fn_mat_terti_ruta_permisa(cont, ruta)`,
+cu test de paritate față de `hasModuleAccess` pe aceeași matrice de conturi (L19):
+* `ctc`: conturile cu rând **explicit** în `user_module_access` pe `ctc` / `ctc.%` cu nivel editor / admin **și**
+  `fn_mat_terti_drept_cont(cont, proiect, 'scriere_calitate')`. Ținta = **coada CTC** „Recepții fără documente de calitate” din `/ctc`
+  (PR 3), care are și încărcarea documentelor; nu cartea, pentru că intrarea în carte cere steagul vechi `can_access_ctc` (§5.4). Owner-ii nu
+  intră prin bypass, ca să nu primească notificările CTC ale tuturor proiectelor;
+* `mp`: conturile (`profiles.employee_id`) ale managerului de proiect (`executie_proiecte.mp_employee_id`) și ale șefului de șantier
+  (`sef_santier_employee_id`), plus contul care a confirmat recepția, fiecare doar dacă are **cheia `magazie` / `magazie.%`** (ruta
+  `/magazie`) **și** `fn_mat_terti_drept_cont(cont, proiect, 'citire')`. Ținta = fila „Materiale terți” din Magazie, pe recepție (PR 2).
+  Un cont fără cheia `magazie` sau fără drept pe proiect nu primește nimic despre proiect (L09) și contează ca lipsă de destinatar;
+* `owner`: conturile cu `profiles.is_owner`. Ținta = Administrator → Alerte dacă au cheia `admin_alerte`, altfel coada CTC (owner-ul trece
+  de ruta `/ctc`).
+* Conturile dezactivate nu intră (coloana reală se citește la implementare, §14 pct. 9).
+* Testul de ecran verifică, pentru fiecare tip de țintă, că un cont cu exact drepturile cerute ajunge pe ecran și vede recepția.
+
+**Livrarea și jurnalul — `mat_terti_calitate_livrari`** (doar adăugare, L04): un rând pe **cont** care a primit o treaptă.
+* `id`, `episod_id`, `treapta` CHECK ∈ (`initial`, `reamintire`, `owner`), `cont` uuid, `roluri` text[] (rolurile prin care a fost ales),
+  `zi` date (Europe/Bucharest), `notificare_id` → `notifications.id`, `creat_la`;
+* **UNIQUE (`episod_id`, `treapta`, `cont`)**: un cont primește o treaptă cel mult o dată pe episod. Un cont care e și CTC și MP primește
+  **o singură** reamintire (rolurile se unesc înainte de inserare).
+* Livrarea unei trepte datorate = destinatarii **actuali** ai rolurilor ei → `INSERT … ON CONFLICT DO NOTHING RETURNING` → notificări
+  **doar** pentru conturile întoarse, în aceeași instrucțiune (modelul `fn_polite_alerte_rezerva`, `20261205a:655-683`). Totul e într-o
+  tranzacție, deci nu există „trimis pe jumătate”; o rulare repetată sau două rulări simultane nu dublează nimic.
+* **Recuperarea**: livrarea se reia la **fiecare** evaluare a unui episod deschis, pentru cea mai înaltă treaptă datorată pe fiecare rol.
+  Un cont care devine eligibil mai târziu (owner-ul i-a dat cheia, a fost numit MP) primește la rularea următoare **o singură** notificare:
+  treapta cea mai înaltă datorată rolului lui, nu tot istoricul. Conturile deja notificate nu mai primesc nimic (cheia unică).
+* **Rolurile fără destinatar** — `mat_terti_calitate_roluri` (o stare pe `episod_id`, `treapta`, `rol`): `datorata_la`, `servit_la` NULL
+  (prima livrare reușită pe rol), `ultima_verificare_la`. `servit_la` NULL = **problemă curentă**: episodul apare **imediat** în raportul
+  owner-ului cu „fără destinatar CTC / MP”, fără să aștepte cele 10 zile. Când un cont devine eligibil și primește notificarea, `servit_la`
+  se completează și semnalarea dispare; incidentul rămâne în istoric (`servit_la` > `datorata_la`), vizibil separat în raport ca „servit cu
+  întârziere”.
+
+**Alertele globale — `mat_terti_calitate_alerte_globale`** (doar adăugare): `tip` CHECK ∈ (`calendar_incomplet`), `zi` date (Europe/
+Bucharest), `detalii` jsonb (anii lipsă, numărul de episoade suspendate), `creat_la`, **UNIQUE (`tip`, `zi`)**. Rezervarea e `INSERT …
+ON CONFLICT DO NOTHING RETURNING`, iar notificările către owner-i se scriu în aceeași instrucțiune, doar pentru rândul întors: o singură
+notificare pe zi, oricâte episoade și oricâte rulări.
 
 **Notificarea** (mecanismul existent, `public.notifications`, clopoțelul din `App.jsx`):
 * `type = 'warning'`, `modul = 'Execuție'` (lista fixă din `notifications_modul_check` nu are `Magazie` / `CTC`; migrarea nu o schimbă și
   verifică în preflight că `Execuție` e permis);
 * `title` (≤ 200 caractere, `left()`): „Recepție fără documente de calitate — <proiect>” / „Reamintire: documente de calitate lipsă de 3 zile
-  lucrătoare — <proiect>” / „Documente de calitate lipsă de 10 zile lucrătoare — <proiect>”;
+  lucrătoare — <proiect>” / „Documente de calitate lipsă de 10 zile lucrătoare — <proiect>” / „Calendarul sărbătorilor nu e complet:
+  reamintirile de calitate sunt suspendate”;
 * `message` (≤ 1000): terțul, documentul de intrare (tip, număr, dată), câte linii n-au certificat / buletin și unde se încarcă documentele.
   Textele tastate de colegi (terț, număr) intră trunchiate și sunt afișate ca text, nu ca HTML;
-* `link_to`: pentru CTC, secțiunea „Materiale de la terți” a cărții proiectului (PR 3); pentru MP, fila „Materiale terți” din Magazie, pe
-  recepție (PR 2); pentru owner, Administrator → Alerte. Parametrii exacți îi fixează ecranele, iar testul verifică că ecranul îi citește.
+* `link_to` = ținta contului, din `fn_mat_terti_destinatari` (mai sus). Parametrii exacți îi fixează ecranele, iar testul verifică că ecranul
+  îi citește.
 * Trigger-ele de pe `notifications` (cel puțin `trg_notificari_ruteaza_ofertare`) intră în preflight pe **lista exactă** citită din producție
   (§14 pct. 7); un trigger în plus sau schimbat = refuz.
 * Fără mail, SMS sau WhatsApp.
 
 **Jobul zilnic** — pg_cron `mat_terti_calitate_zilnic`, `'30 5,6 * * *'` (UTC, adică dimineața în ambele ore ale României; a doua rulare
-nu dublează nimic), comanda `SELECT public.fn_mat_terti_calitate_ruleaza();`:
-1. notificările oprite → notează rularea `oprit` și iese; zi nelucrătoare → `zi_nelucratoare` și iese;
+nu dublează nimic și prinde episoadele amânate de prima), comanda `SELECT public.fn_mat_terti_calitate_ruleaza();`:
+1. notificările oprite → notează rularea `oprit` și iese (blocarea și episoadele merg mai departe în RPC-uri);
 2. pentru fiecare episod deschis, ORDER BY (`proiect_id`, `receptie_id`): `pg_try_advisory_xact_lock` pe proiect (aceeași cheie ca la
    §3.11 pasul 2). Proiect ocupat → episodul se amână la rularea următoare (numărat în `amanate`), fără așteptare;
 3. sub lock: `fn_mat_terti_calitate_sincronizeaza(receptie)` (un document legat între timp închide episodul, deci nu mai pleacă nicio
-   reamintire), apoi zilele lucrătoare, `zile_lucratoare` / `zile_calculate_la` / `treapta` pe episod, apoi treptele datorate, în ordine
-   (`initial`, `reamintire`, `owner`);
-4. rularea se notează în `mat_terti_calitate_rulari` (doar adăugare: `zi`, `stare` ∈ (`ok`, `oprit`, `zi_nelucratoare`,
-   `calendar_incomplet`), numărul de episoade, trepte trimise, amânate, `inceput_la` / `terminat_la`). RLS: doar owner-ul. Pe
-   `mat_terti_calitate_alerte`: `fn_mat_terti_drept(proiect, 'citire')`, cu proiectul luat din episod.
+   reamintire), apoi zilele lucrătoare (sau NULL), `treapta_atinsa`, `evaluat_la`, apoi livrarea treptelor datorate (cu recuperarea) și
+   starea rolurilor. Treptele temporizate se livrează doar într-o zi lucrătoare; evaluarea, `initial` și recuperarea merg în orice zi;
+4. calendar incomplet pentru vreun episod → alerta globală a zilei;
+5. rularea se notează în `mat_terti_calitate_rulari` (doar adăugare: `zi`, `stare` ∈ (`ok`, `oprit`, `calendar_incomplet`), numărul de
+   episoade evaluate, livrări, amânate, `inceput_la` / `terminat_la`). RLS: doar owner-ul. Pe `mat_terti_calitate_livrari` și
+   `_roluri`: `fn_mat_terti_drept(proiect, 'citire')`, cu proiectul luat din episod; pe `_alerte_globale`: doar owner-ul.
 * Funcția nu are EXECUTE pentru clienți și nici pentru `service_role`; rulează ca proprietarul ei, din pg_cron (fără JWT, deci destinatarii
   se aleg cu varianta pe cont a dreptului, §3.1).
-* Dacă nu există o rulare `ok` în ultimele 2 zile lucrătoare cu notificările pornite, raportul owner-ului arată „reamintirile nu rulează”
-  (o eroare a jobului nu e „nimic restant”, L18).
+* **Monitorizarea e pe episod, nu doar pe rulare** (L18), cât timp notificările sunt pornite: raportul owner-ului arată „episod neevaluat” pentru orice episod deschis cu
+  `evaluat_la` NULL sau mai vechi de o zi calendaristică întreagă (jobul rulează de două ori pe zi, în fiecare zi), cu numărul de amânări;
+  și „reamintirile nu rulează” dacă nu există nicio rulare în ultimele 2 zile calendaristice. O rulare `ok` care a amânat episodul nu îl
+  ascunde.
 
 **Comutatorul — `mat_terti_config`** (un singur rând): `notificari_activ` bool (**oprit la livrare**), `activat_la`, `schimbat_de` /
 `_la`, `versiune`. Îl schimbă doar owner-ul, prin `fn_mat_terti_notificari_comuta` (§3.11). Se pornește după ce CTC poate încărca documentele
-din carte (PR 3 îmbinat, §11). Oprirea nu închide episoadele și nu oprește blocarea; repornirea mută începutul numărătorii la ziua repornirii.
+din coada CTC (PR 3 îmbinat, §11). Oprirea nu închide episoadele și nu oprește blocarea; repornirea mută începutul numărătorii la ziua
+repornirii. Cât e oprit, nicio livrare (nici `initial`); la pornire, prima rulare livrează `initial` pentru episoadele deja deschise.
 
 **Fișa automatizării** (CLAUDE.md pct. 7; rândul din `public.automatizari` și din `registru_automatizari` îl face chat-ul la aplicare):
 * (a) conținut extern: niciunul (doar date ERP; textele tastate de colegi intră trunchiate în mesaj);
-* (b) ce scrie: `notifications`, `mat_terti_calitate_episoade` / `_alerte` / `_rulari`. Fără mail, bani sau drepturi;
+* (b) ce scrie: `notifications`, `mat_terti_calitate_episoade` / `_livrari` / `_roluri` / `_alerte_globale` / `_rulari`. Fără mail, bani
+  sau drepturi;
 * (c) identitatea: proprietarul funcțiilor, prin pg_cron, pentru că jobul n-are JWT; nu folosește `service_role` și nici un edge;
 * (d) cine o pornește: doar pg_cron (EXECUTE revocat pentru toți); comutatorul doar owner-ul;
 * (e) confirmare umană: nicio acțiune a jobului nu e ireversibilă; pornirea notificărilor o face owner-ul.
@@ -772,8 +817,8 @@ din carte (PR 3 îmbinat, §11). Oprirea nu închide episoadele și nu oprește 
   „Predat” dezactivate pe liniile cu lipsă, cu motivul (RPC-ul rămâne garda);
 * CTC (PR 3): lista „Recepții fără documente de calitate” pe toate proiectele vizibile (coada de lucru a CTC) și, în cartea proiectului,
   aceeași stare în secțiunea „Materiale de la terți”, cu încărcarea documentelor;
-* Owner (PR 3): sursa nouă `mat_terti_calitate` din Administrator → Alerte (`ownerOnly`): episoadele în treapta `la_owner`, cele cu
-  `fara_destinatar` și starea jobului.
+* Owner (PR 3): sursa nouă `mat_terti_calitate` din Administrator → Alerte (`ownerOnly`): episoadele cu `treapta_atinsa = owner`, cele cu
+  roluri neservite acum (`servit_la` NULL) și, separat, cele servite cu întârziere, episoadele neevaluate și starea jobului.
 
 ## 4. Fluxurile
 
@@ -1011,12 +1056,13 @@ traductoare, manometre și contor).
 | Aceeași aparatură recepționată de două ori | index unic pe document (§3.3) + pe serie în stocul activ (§3.4). Seria „T.B.A.” rămâne NULL și nu e prinsă până la completare; lista „serie lipsă” o arată. |
 | Material cumpărat de Gazpet trecut la terți (cost pierdut din lucrare) | regula Q10 A (factura / avizul pe Gazpet = achiziție) + bifa obligatorie la confirmare (§3.3) + câmpul „cine plătește” fără opțiunea Gazpet + raportul financiar le arată separat, ca să le vadă contabilitatea. Bifa e o atestare a omului, nu o verificare automată a documentului. |
 | Material montat fără documente de calitate | blocarea ieșirilor „montat” / „predat” în RPC + obligația care împiedică retragerea ulterioară (§3.12, §3.5) |
-| Notificări care nu ajung (MP / CTC fără cont, fără cheie sau fără acces pe proiect) | lista goală = `fara_destinatar`, episodul intră imediat în raportul owner-ului (§3.12); cheile le dă owner-ul (Q5, Q13) |
-| Jobul de reamintire oprit sau cu erori | jurnalul rulărilor + „reamintirile nu rulează” în raportul owner-ului după 2 zile lucrătoare fără rulare `ok` (§3.12) |
-| Calendarul sărbătorilor neîncărcat pentru un an | zilele nu se numără, rularea `calendar_incomplet`, notificare zilnică owner-ului (§3.12) |
-| Prea multe notificări | o singură notificare pe treaptă și episod (UNIQUE), doar 3 trepte; owner-ii nu primesc notificările CTC; comutatorul owner-ului |
+| Notificări care nu ajung (MP / CTC fără cont, fără cheia `ctc` editor / `magazie` sau fără acces pe proiect) | rolul rămâne „neservit”, episodul intră imediat în raportul owner-ului; după acordarea cheii, contul primește treapta la rularea următoare (recuperare, §3.12); cheile le dă owner-ul (Q5, Q13) |
+| Link spre un ecran pe care destinatarul nu-l poate deschide | ținta se alege după regula rutelor (`fn_mat_terti_ruta_permisa`, paritate cu `hasModuleAccess`); CTC merge în coada CTC, nu în carte (§3.12) |
+| Jobul de reamintire oprit, cu erori sau care amână mereu același proiect | „reamintirile nu rulează” după 2 zile fără rulare și „episod neevaluat” pe fiecare episod neevaluat de o zi (§3.12) |
+| Calendarul sărbătorilor neîncărcat pentru un an | zilele devin „necunoscut”, treptele temporizate se suspendă (inițiala nu), o singură notificare pe zi owner-ilor (§3.12) |
+| Prea multe notificări | un cont primește o treaptă cel mult o dată pe episod (UNIQUE pe cont), doar 3 trepte, contul întârziat primește doar treapta curentă; owner-ii nu primesc notificările CTC; comutatorul owner-ului |
 | Calea veche (`ReceptieBucatiModal` „beneficiar”) | Q14 + semnalarea din raportul financiar (§7, §8) |
-| MP / șeful de șantier nu are cheia `magazie` (azi Magazie merge pe steaguri) | Q5 A: cheia `magazie` editor / admin + accesul pe proiect; până la acordare, fila e vizibilă doar celor cu cheia, iar reamintirile către el ies `fara_destinatar`. Acordarea e a owner-ului (§14 pct. 5 dă numerele). |
+| MP / șeful de șantier nu are cheia `magazie` (azi Magazie merge pe steaguri) | Q5 A: cheia `magazie` editor / admin + accesul pe proiect; până la acordare, fila e vizibilă doar celor cu cheia, iar rolul MP rămâne neservit (semnalat owner-ului). Acordarea e a owner-ului (§14 pct. 5 dă numerele). |
 | Conturile CTC doar pe steagul vechi | mesajul „fără drept” + „EXPORT INCOMPLET” (§5.4) + Q13 |
 | Etalonare expirată / necunoscută la predare | codurile din §3.9, evaluate și la data ieșirii |
 | Sold 0 obținut prin corecții | indicatorul „destinație nejustificată” (§4.3) + Q15 |
@@ -1031,7 +1077,7 @@ traductoare, manometre și contor).
 | # | PR | Conținut | Decizii înainte | Între timp (ce merge până la PR-ul următor) | Efort (zile de lucru, cu 2–3 runde de review) |
 |---|---|---|---|---|---|
 | 0 | **acesta** | specificația | — | nimic nou | — |
-| 1 | PR-BD 1 „recepție + documente” (o migrare + revenire) | toate tabelele din §3 (și `mat_terti_istoric`); funcțiile `drept`, `financiar`, `pot`, `cheie`, `cale_proiect`, `acopera`, `lipsuri`, `amprenta_*`, starea derivată; bucket + politici + preflight; toate RPC-urile din §3.11, **inclusiv ieșirile și anularea lor** (modelul e decis prin Q3); vederile din §3.10. **Documentele de calitate (§3.12)**: acțiunile `scriere_calitate` / `corectie_calitate` și varianta pe cont a dreptului, `calitate_lipsa`, blocarea ieșirilor montat / predat + obligația pe linie, episoadele, jurnalul treptelor, destinatarii, notificările în `notifications`, jobul pg_cron (creat de migrare, cu comutatorul **oprit**), jurnalul rulărilor, `v_mat_terti_calitate_restante`; preflight pe `notifications` (coloane, `notifications_modul_check`, lista exactă de trigger-e), pe `calendar_days` și pe amprenta md5 a funcțiilor reutilizate (`fn_upa_zi_lucratoare`, `fn_upa_calendar_lipsa`, `fn_executie_acces_*_cont`). JS: predicatul `areFinanciarComplet` exportat + testul de paritate. Teste PGlite (NOSUPERUSER, conturi non-owner pe matricea din §3.1, paritatea `drept_cont` ↔ `drept`, mutanți, invariantul soldului, blocarea montat / predat și calea legitimă după încărcare, retur neblocat, treptele pe un calendar de probă cu sărbători și exemplul 11.01 → 15.01 → 26.01, `fara_destinatar`, calendar incomplet, rulare dublă fără duplicate, revenire) + script de concurență pentru clonă (§3.11). Revenirea cu declarația `IZO_PORTI` (D1) și `cron.unschedule` pe jobul exact. | decise 09.12 (Q1–Q3, Q5–Q7, Q10, Q12, Q15 = A); **Q17**; răspunsurile din §14 | niciun ecran nu folosește tabelele; ce e vechi merge neschimbat; notificările oprite | 7–8 |
+| 1 | PR-BD 1 „recepție + documente” (o migrare + revenire) | toate tabelele din §3 (și `mat_terti_istoric`); funcțiile `drept`, `financiar`, `pot`, `cheie`, `cale_proiect`, `acopera`, `lipsuri`, `amprenta_*`, starea derivată; bucket + politici + preflight; toate RPC-urile din §3.11, **inclusiv ieșirile și anularea lor** (modelul e decis prin Q3); vederile din §3.10. **Documentele de calitate (§3.12)**: acțiunile `scriere_calitate` / `corectie_calitate` și varianta pe cont a dreptului, `calitate_lipsa`, blocarea ieșirilor montat / predat + obligația pe linie, episoadele, jurnalul treptelor, destinatarii, notificările în `notifications`, jobul pg_cron (creat de migrare, cu comutatorul **oprit**), jurnalul rulărilor, `v_mat_terti_calitate_restante`; preflight pe `notifications` (coloane, `notifications_modul_check`, lista exactă de trigger-e), pe `calendar_days` și pe amprenta md5 a funcțiilor reutilizate (`fn_upa_zi_lucratoare`, `fn_upa_calendar_lipsa`, `fn_executie_acces_*_cont`). JS: predicatul `areFinanciarComplet` exportat + testul de paritate. Teste PGlite (NOSUPERUSER, conturi non-owner pe matricea din §3.1, paritatea `drept_cont` ↔ `drept`, mutanți, invariantul soldului, blocarea montat / predat și calea legitimă după încărcare, retur neblocat, schimbarea categoriei pe o linie montată și închisă refuzată, fluxul complet cu un cont **doar CTC** (fără cheia `magazie`: atașare fișier → certificat → legare → montat permis), treptele pe un calendar de probă cu sărbători și exemplul 11.01 → 15.01 → 26.01, calendar incomplet (`initial` livrat, treptele temporizate suspendate, zilele resetate la NULL, o singură alertă pe zi), rol fără destinatar și recuperarea după acordarea cheii, cont CTC + MP notificat o dată, paritatea `fn_mat_terti_ruta_permisa` ↔ `hasModuleAccess`, rulare dublă fără duplicate, episod amânat semnalat ca neevaluat, revenire) + script de concurență pentru clonă (§3.11). Revenirea cu declarația `IZO_PORTI` (D1) și `cron.unschedule` pe jobul exact. | decise 09.12 (Q1–Q3, Q5–Q7, Q10, Q12, Q15 = A); **Q17**; răspunsurile din §14 | niciun ecran nu folosește tabelele; ce e vechi merge neschimbat; notificările oprite | 7–8 |
 | 2 | PR-ecran 1 Magazie | fila „Materiale terți”: stocul pe proiect (lipsuri, cei trei indicatori și avertismentul după Q4, filtre, închise), recepția (antet + linii, loturi, ciornă, confirmare), fișiere / documente (încărcare, roluri, legare, corectare, înlocuire, reînnoire, pagini), completarea seriilor, ieșirile și anularea lor, fișa liniei. **Calea veche, după Q14 A, în același PR**: modalul trimite spre fila nouă **și** fila nouă semnalează pe proiect „X bucăți «beneficiar» în evidența veche”. Componenta de avertisment și cea de semnalare sunt comune (`src/magazie/mtIndicatori.jsx`), refolosite în PR 3–4 (L19). **Documentele de calitate**: bifa Q10 la confirmare, insigna „documente lipsă” pe recepție și linie + filtrul, zilele lucrătoare și treapta, „Montat” / „Predat” dezactivate cu motivul și mesajul pentru `documente_calitate_lipsa`, deschiderea din notificare (parametrii din `link_to`). Componenta de încărcare a documentelor e separată (`src/magazie/mtDocumente.jsx`), ca PR 3 s-o refolosească cu tipurile de calitate. | PR 1 aplicat; Q4, Q14 (reconfirmate) | Magazia are fluxul complet, blocarea și semnalarea căii vechi; CTC și Financiarul nu văd încă nimic (fără secțiune / filă, nu o filă goală); notificările rămân oprite | 3,5–4,5 |
 | 3 | PR-ecran 2 CTC + raportul owner-ului | secțiunea din `CtcCarteDetaliu` cu avertismentul comun, verificare conform / neconform cu amprenta afișată, manifestul comun + borderou + ZIP (§5.3), mesajele de drept (§5.4). **Documentele de calitate**: lista „Recepții fără documente de calitate” în CTC (toate proiectele vizibile), starea în secțiunea cărții, încărcarea documentelor de calitate cu componenta din PR 2 (`scriere_calitate`); sursa `mat_terti_calitate` în Administrator → Alerte (`ownerOnly`) și comutatorul notificărilor pentru owner. | PR 1 aplicat, PR 2 îmbinat (componentele comune); Q4, Q13 (reconfirmate), Q16 | după îmbinare, owner-ul poate porni notificările; Financiarul nu vede încă | 3–4 |
 | 4 | PR-ecran 3 Financiar | fila „Materiale de la terți”, export XLSX, indicatorii și semnalarea evidenței vechi cu componentele comune | PR 1 aplicat, PR 2 îmbinat; Q4 | — | 1–2 |
@@ -1093,7 +1139,7 @@ lucrătoare către CTC + MP, apoi după încă 7 în raportul owner-ului.
 | L01 | CAS pe versiunea agregatului (recepție + linii, §3.3), pe document și pe linie; lock-urile înaintea verificărilor (§3.11) |
 | L02 | antet + linii într-un RPC; mișcare + sold + jurnal în aceeași tranzacție; document + legături, înlocuire + mutarea legăturilor, ieșire + document: atomic |
 | L03 | rezultatul se scrie doar pe versiunea citită; verificarea CTC legată de amprenta conținutului, neactuală la orice schimbare (§3.8) |
-| L04 | cheie UUID pe intenție + `hash_cerere`; aceeași cheie cu alt hash = refuz (§3.7); treptele de notificare: UNIQUE (`episod_id`, `treapta`) + `INSERT … ON CONFLICT DO NOTHING RETURNING`, notificări doar pentru rândurile întoarse (§3.12) |
+| L04 | cheie UUID pe intenție + `hash_cerere`; aceeași cheie cu alt hash = refuz (§3.7); livrările: UNIQUE (`episod_id`, `treapta`, `cont`) + `INSERT … ON CONFLICT DO NOTHING RETURNING`, notificări doar pentru conturile întoarse, recuperare pentru conturile devenite eligibile fără dubluri; alerta de calendar UNIQUE (`tip`, `zi`) (§3.12) |
 | L05 | timeout / 5xx = necunoscut; reîncercare cu aceeași cheie, reconciliere din jurnal; fișierul încărcat nu se șterge |
 | L06 | cheia operației → lock pe proiect → rânduri (recepții, documente, poziții, ORDER BY id) → episoade → treptele → `notifications`, pe toate căile (§3.11); jobul ia lock-ul de proiect cu `pg_try_advisory_xact_lock`, în ordinea proiectelor, fără așteptare (§3.12) |
 | L07 | clienții doar SELECT; trigger-e cu marcaj + `current_user` refuză scrierile din afara RPC-urilor; politicile Storage cu `bucket_id` în fiecare expresie; preflight pe politicile vechi; blocarea montat / predat în RPC-ul ieșirii + obligația pe linie, nu doar în ecran (§3.12) |
