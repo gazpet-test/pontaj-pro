@@ -554,7 +554,7 @@ class FakePage:
         # #main dupa fiecare clic: implicit conversatia contactului, cu randuri NOI la fiecare clic (alta conversatie decat cea de dinainte)
         self.main_inainte = main_inainte or {"titlu": None, "ids": []}; self.main_dupa = main_dupa
         # info_schimbat = functie (info -> info) pentru lista recitita la alegerea randului; caseta_blocata_dupa = primele N goliri ignorate (apoi merg)
-        self.info_schimbat = info_schimbat; self.caseta_blocata_dupa = caseta_blocata_dupa
+        self.info_schimbat = info_schimbat; self.caseta_blocata_dupa = caseta_blocata_dupa; self.pauze = []
         # capat = raspunsurile derularii la capat (_JS_LA_CAPAT), in ordine (ultimul se repeta); implicit: deja jos, inaltimea constanta
         self.capat = list(capat or [{"derulabil": True, "sus": 4000, "vizibil": 1000, "inaltime": 5000}])
         self.rand_schimbat = rand_schimbat; self.url = None; self.adrese = []; self.umpleri = []; self.clic_rezultat = []; self.deschisa = False
@@ -609,7 +609,7 @@ class FakePage:
     def deschideri_panou(self): return self.clickuri.count('#main header [data-testid="conversation-info-header-button"]')
     def inchideri_panou(self): return self.clickuri.count(C.CititorCdp.SEL_INCHIDE)
     def locator(self, s): return self._Loc(s)
-    def wait_for_timeout(self, ms): self.asteptari += 1
+    def wait_for_timeout(self, ms): self.asteptari += 1; self.pauze.append(ms)
     def goto(self, url, **k):
         self.url = url; self.adrese.append(url); self.ordine.append("goto")
         self.caseta = ""                                                                    # pagina reincarcata: cautarea goala
@@ -963,14 +963,14 @@ class DeschidereFaraReincarcare(unittest.TestCase):
 
     def test_citirea_porneste_de_la_mesajele_recente(self):
         # jak r2 P1: conversatia tinta deja deschisa, ramasa derulata in istoric: inainte de prima captura cu panoul, panoul e adus la capat pana la doua
-        # citiri consecutive la capat cu aceeasi inaltime (WhatsApp incarca mesajele noi: inaltimea creste)
+        # citiri consecutive (CITIRI_CAPAT) la capat cu aceeasi inaltime (WhatsApp incarca mesajele noi: inaltimea creste, numaratoarea reincepe)
         acelasi = {"titlu": T, "ids": [cheie(1), cheie(2)]}
         sus = {"derulabil": True, "sus": 0, "vizibil": 1000, "inaltime": 5000}
         jos5, jos6_nu, jos6 = dict(sus, sus=4000), dict(sus, sus=4000, inaltime=6000), dict(sus, sus=5000, inaltime=6000)
-        c = pagina_cautare(main_inainte=acelasi, main_dupa=acelasi, capat=[sus, jos5, jos6_nu, jos6, jos6])
+        c = pagina_cautare(main_inainte=acelasi, main_dupa=acelasi, capat=[sus, jos5, jos5, jos6_nu, jos6, jos6, jos6])
         self.assertEqual(self.ok(c), T); self.assertTrue(c.numar_verificat)
         o = c.page.ordine
-        self.assertEqual(o.count("capat"), 5)
+        self.assertEqual(o.count("capat"), 7)                                                           # doua citiri egale NU ajung (r3): trei
         self.assertLess(ultima(o, "capat"), ultima(o, "captura"))                                      # la capat INAINTEA capturii cu panoul
         self.assertLess(o.index("click #main header [data-testid=\"conversation-info-header-button\"]"), o.index("capat"))
         # nici un panou derulabil (totul in ecran): o singura verificare
@@ -982,6 +982,35 @@ class DeschidereFaraReincarcare(unittest.TestCase):
             r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
             self.assertIn("ABORT_CAPAT_NECONFIRMAT", r.get("eroare") or ""); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
             self.assertEqual(c.page.ordine.count("capat"), C.CititorCdp.PASI_CAPAT)
+
+    def test_capatul_recent_verificat_dupa_citire(self):
+        # jak r3 P1: la deschidere capatul parea stabil, dar mesajele mai noi se incarca mai tarziu; citirea s-a terminat imediat (>= n chei incarcate)
+        vechi = [rand(k) for k in range(1, 51)]
+        c = cititor_fals([inst(vechi), inst([rand(k) for k in range(45, 56)])])
+        r = c.mesaje(40)
+        self.assertFalse(r["incomplet"]); self.assertEqual(c.capat_final, {"chei_noi": 5})
+        p = C.planifica(r["instantanee"], None, T, ACUM, NUMAR)
+        self.assertEqual(ids(p["lot"]), list(range(1, 56))); self.assertTrue(p["curat"])                 # mesajele noi citite, legate de restul
+        self.assertIn(int(C.CititorCdp.MIN_CAPAT_S * 1000), c.page.pauze)                               # verificarea la cel putin MIN_CAPAT_S
+        o = c.page.ordine
+        self.assertEqual(o[-4:], ["capat", "capat", "capat", "captura"])
+        # mesajele noi NU se leaga de ce s-a citit (alt capat): citirea e incompleta, semnalata, reperul ramane
+        c = cititor_fals([inst(vechi), inst([rand(k) for k in range(60, 66)])])
+        r = c.mesaje(40)
+        self.assertEqual((r["incomplet"], r["motiv"]), (True, "CAPAT_MUTAT"))
+        b = FakeBaza(); rz = C.colecteaza_conversatia(b, FakeCititor(r), LISTA[0], n=40, log=TACUT, acum=ACUM)     # citirea aceasta, prin colectare
+        self.assertFalse(rz["complet"]); self.assertFalse(rz["reper_mutat"]); self.assertTrue(any("CITIRE_INCOMPLETA (CAPAT_MUTAT)" in str(x) for x in b.progres()[-1]))
+        # nimic nou la capat: captura nu se adauga, citirea ramane cum era
+        c = cititor_fals([inst(vechi)])
+        r = c.mesaje(40)
+        self.assertEqual((len(r["instantanee"]), c.capat_final, r["incomplet"]), (1, {"chei_noi": 0}, False))
+        # capatul nu mai poate fi confirmat dupa citire / alta conversatie la capat: refuz (nimic scris)
+        c = cititor_fals([inst(vechi)], capat=[{"derulabil": True, "sus": 0, "vizibil": 1000, "inaltime": 5000}])
+        with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
+        self.assertIn("ABORT_CAPAT_NECONFIRMAT", str(cm.exception))
+        c = cititor_fals([inst(vechi), inst([rand(k) for k in range(45, 56)], numere=NUMERE_B)])
+        with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
+        self.assertIn("ABORT_CONVERSATIA_SCHIMBATA", str(cm.exception))
 
     def test_rezultate_recunoscute_dar_instabile_abandon(self):
         # jak r1 P2-5: antetul „Conversaţii” recunoscut la fiecare citire, dar lista se schimba mereu -> ABORT_CAUTARE (nu rezerva)
@@ -1428,7 +1457,9 @@ class Extindere(unittest.TestCase):
         r = c.mesaje(40)
         pg = c.page
         self.assertEqual(pg.aduse, [cheie(2)]); self.assertEqual(pg.extinse, [{"id": cheie(2), "titlu": T, "cifre": NUMAR}])   # identitatea in ACELASI apel
-        self.assertEqual(pg.ordine[-4:], ["aduce", "extinde", "captura", "efecte"])                     # adus in ecran -> apasat -> recitit -> efectele verificate
+        i = pg.ordine.index("aduce")
+        self.assertEqual(pg.ordine[i:i + 4], ["aduce", "extinde", "captura", "efecte"])                 # adus in ecran -> apasat -> recitit -> efectele verificate
+        self.assertEqual(pg.ordine[-4:], ["capat", "capat", "capat", "captura"])                        # apoi verificarea capatului recent (jak r3 P1)
         self.assertEqual(r["extinderi"], {"incercate": 1, "negasite": 0, "refuzate": 0, "apasate": 1, "extinse": 1})
         p = C.planifica(r["instantanee"], None, T, ACUM, NUMAR)
         self.assertEqual((ids(p["lot"]), p["numar"]["extinse_ok"]), ([1, 2, 3], 1)); self.assertTrue(p["curat"])

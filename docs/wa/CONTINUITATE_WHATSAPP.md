@@ -177,9 +177,12 @@ Până acum colectorul naviga la `web.whatsapp.com/send?phone=<număr>` pentru F
    omonim = refuz `IDENTITATE`, nimic scris). Apoi caseta se golește (verificat; altfel `ABORT_CAUTARE_NEGOLITA`, nimic citit). Caseta se golește la orice
    ieșire de după scriere; o golire eșuată și după un abandon e raportată (`ABORT_CAUTARE_NEGOLITA … dupa: ABORT_CAUTARE …`), iar `termina()` mai încearcă
    o dată la final.
-5. **De la mesajele recente**: după deschiderea „Detalii contact” și înaintea primei capturi, panoul conversației se derulează la capăt până la două citiri
+5. **De la mesajele recente**: după deschiderea „Detalii contact” și înaintea primei capturi, panoul conversației se derulează la capăt până la trei citiri
    consecutive la capăt cu aceeași înălțime (WhatsApp încarcă mesajele mai noi); altfel `ABORT_CAPAT_NECONFIRMAT`, nimic citit. Contează mai ales când
-   conversația țintă era deja deschisă și rămăsese derulată în istoric de trecerea anterioară.
+   conversația țintă era deja deschisă și rămăsese derulată în istoric de trecerea anterioară. Stabilitatea nu dovedește singură capătul (DOM-ul nu are un
+   marcaj sigur al „ultimului mesaj”), deci DUPĂ citire, la cel puțin 5 s de la deschidere, panoul e adus iar la capăt și se face o captură verificată:
+   mesajele mai noi apărute între timp sunt adăugate citirii (legate de ce s-a citit) sau, fără cheie comună, citirea devine incompletă (`CAPAT_MUTAT`,
+   reperul nu se mută, lipsa e semnalată). Ce s-ar încărca după această verificare rămâne după reper și e citit la trecerea următoare (fereastra suprapusă).
 6. **Identitatea, neschimbată**: titlul capturii (`antet_confirma`, `ABORT_WRONG_CHAT`), „Detalii contact” deschis și ținut deschis, numărul dovedit din panou
    în fiecare instantaneu (`instantaneu_confirmat`). Nimic nu se scrie fără ele.
 7. **Rezerva**: interfața căutării lipsă (nicio casetă / mai multe), caseta care nu se golește la început sau rezultate fără niciun antet recunoscut =
@@ -223,6 +226,7 @@ rezultatele trecerii) — atunci se ajustează `text_cautare` / antetele după o
   necunoscută, lista recitită la alegere comparată cu cea stabilă, încărcarea eșuată ținută minte pe trecere, rezultate instabile = `ABORT_CAUTARE`,
   golirea eșuată raportată și după abandon (+ reîncercată în `termina()`).
   Review Jakarinos r2 (1 P1): citirea pornește mereu de la mesajele recente (derulare la capăt verificată, `ABORT_CAPAT_NECONFIRMAT`).
+  Review Jakarinos r3 (1 P1): trei citiri stabile la deschidere + verificarea capătului DUPĂ citire (mesajele noi adăugate sau `CAPAT_MUTAT`).
 - 09.12.2026 (runda 4) — după prima trecere pe 15 conversații: numărul conturilor de afaceri din cardul „despre și număr” (aceeași regulă strictă), mesajele
   șterse (`nemesaj`, reperul șters nu mai dă gol fals), afișarea unică (`tip = altul`, fără text), mesajele doar cu emoji, notificarea mesajelor temporare;
   lansatorul pornirii automate (W3: `scripts/server/wa_colector_lansator.py`, fereastra 07–22, `OPRIT`, lucru manual, lacăte, o singură instanță, limită de

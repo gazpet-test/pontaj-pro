@@ -976,7 +976,9 @@ class CititorCdp:
     PASI_SCHIMBARE = 30          # verificari (la 500 ms) ca, dupa clic, antetul e al contactului si randurile conversatiei anterioare au disparut
     PASI_GOLIRE = 6              # verificari (la 300 ms) ca, dupa golire, caseta de cautare e goala
     PASI_ACTIV = 4               # conversatia tinta era deja deschisa: cat se asteapta schimbarea randurilor inainte de a o accepta (panoul decide)
-    PASI_CAPAT = 10              # derulari la capat (la 600 ms) pana la doua citiri consecutive „la capat, aceeasi inaltime” (mesajele noi incarcate)
+    PASI_CAPAT = 10              # derulari la capat (la 600 ms) pana la CITIRI_CAPAT citiri consecutive „la capat, aceeasi inaltime”
+    CITIRI_CAPAT = 3
+    MIN_CAPAT_S = 5.0            # verificarea capatului de dupa citire: la cel putin atatea secunde de la aducerea la capat de la deschidere
     URL_APLICATIE = "https://web.whatsapp.com/"
     SEL_TITLU = '#main header [data-testid="conversation-info-header-chat-title"]'
     # caseta de cautare: DOAR in bara laterala (#side); caseta de scris mesaje e in #main (footer) si nu poate fi atinsa de acest selector
@@ -992,6 +994,7 @@ class CititorCdp:
         # pe trecere: pagina verificata / incarcata o singura data; cum s-au deschis conversatiile (cautare / rezerva = navigarea dupa numar)
         # _pregatit: None = neverificata in trecerea asta, True = incarcata, False = incarcarea a esuat (refuz pana la trecerea urmatoare)
         self._pregatit = None; self.mod_deschidere = None; self._cautare_scrisa = False
+        self._t_capat = None; self.capat_final = None             # momentul aducerii la capat (deschidere) + rezultatul verificarii de dupa citire
         self.deschideri = {"cautare": 0, "rezerva": 0, "incarcari": 0}
         self._lacat = J.LacatTab(dosar_lacat, cont, "wa_colector")
 
@@ -1050,7 +1053,7 @@ class CititorCdp:
         self._titlu = None; self._numar = J.norm_numar(numar); self._eticheta = eticheta; self._prima = None; self.numar_verificat = False; self._panou = False
         self._zi0 = zi_romania(self.ceas())        # ziua deschiderii conversatiei (separatoarele randate de acum incolo)
         self.completari = {"aduse": 0, "incarcate": 0}; self.extinderi = self._extinderi_zero()
-        self.mod_deschidere = None
+        self.mod_deschidere = None; self._t_capat = None; self.capat_final = None
         self._pregateste()
         # stare curata: „Detalii contact” ramas deschis (conversatia anterioara / un om) se inchide strict (exact butonul din panou), altfel refuz
         self._inchide_panou()
@@ -1110,16 +1113,17 @@ class CititorCdp:
         """Aduce conversatia la mesajele recente: deruleaza panoul la capat (_JS_LA_CAPAT) pana la doua citiri CONSECUTIVE la capat cu aceeasi inaltime
         (WhatsApp incarca mesajele mai noi cand panoul ajunge jos: inaltimea creste, se mai deruleaza). Niciun panou derulabil = totul e in ecran. Altfel,
         dupa PASI_CAPAT, ABORT_CAPAT_NECONFIRMAT (nimic citit, nimic scris)."""
-        prec = None
+        prec, la_fel = None, 0
         for _ in range(self.PASI_CAPAT):
             d = self.page.evaluate(_JS_LA_CAPAT)
-            if isinstance(d, dict) and d.get("derulabil") is False: return
+            if isinstance(d, dict) and d.get("derulabil") is False: self._t_capat = time.monotonic(); return
             if isinstance(d, dict) and d.get("derulabil") is True and all(isinstance(d.get(k), (int, float)) and not isinstance(d.get(k), bool) for k in ("sus", "vizibil", "inaltime")):
                 jos = d["sus"] + d["vizibil"] >= d["inaltime"] - 4
-                if jos and prec is not None and prec == d["inaltime"]: return
+                la_fel = la_fel + 1 if (jos and prec == d["inaltime"]) else (1 if jos else 0)
+                if la_fel >= self.CITIRI_CAPAT: self._t_capat = time.monotonic(); return
                 prec = d["inaltime"] if jos else None
             else:
-                prec = None
+                prec, la_fel = None, 0
             self.page.wait_for_timeout(600)
         raise RuntimeError("ABORT_CAPAT_NECONFIRMAT (conversatia nu a putut fi adusa la mesajele recente)")
 
@@ -1238,7 +1242,7 @@ class CititorCdp:
         progresului (incomplet, cu motiv). Progresul = pozitia panoului SAU chei noi: in DOM-ul virtualizat derularea doar randeaza scheletele existente
         (fara chei noi); sus de tot, mesajele mai vechi vin cu intarziere -> se mai asteapta de ASTEPTARI_SUS ori. La final (citire continua), pasul de
         completare aduce in ecran scheletele ramase nerezolvate (_completeaza), apoi pasul de extindere apasa „Afiseaza mai mult” pe mesajele restranse
-        (_extinde). {instantanee: [{titlu, randuri, zi}], incomplet, motiv, extinderi}."""
+        (_extinde), apoi verificarea capatului recent (_capat_final). {instantanee: [{titlu, randuri, zi}], incomplet, motiv, extinderi}."""
         if self._titlu is None: raise RuntimeError("ABORT_CONVERSATIA_NEDESCHISA")
         self.extinderi = self._extinderi_zero()
         inst = []
@@ -1246,8 +1250,28 @@ class CititorCdp:
         if rez["motiv"] != "DERULARE_DISCONTINUA":
             self._completeaza(inst)
             self._extinde(inst)
+            self._capat_final(inst, rez)
         rez["extinderi"] = dict(self.extinderi)
         return rez
+
+    def _capat_final(self, inst, rez):
+        """Verificarea capatului recent DUPA citire (jak r3 P1: stabilitatea inaltimii la deschidere nu dovedeste ca mesajele mai noi s-au incarcat; DOM-ul
+        nu are un marcaj sigur al „ultimului mesaj”). La cel putin MIN_CAPAT_S de la aducerea la capat de la deschidere, panoul e adus iar la capat
+        (_la_capat) si se face o captura VERIFICATA (identitatea, ca orice instantaneu). Chei incarcate noi in ea = adaugata citirii: legata de ce s-a citit
+        (cheie comuna) -> mesajele mai noi sunt citite; fara cheie comuna -> citirea e INCOMPLETA (CAPAT_MUTAT: reperul nu se muta, lipsa e semnalata).
+        Fara chei noi = capatul vazut la deschidere era cel recent si pe toata durata citirii. Ce s-ar incarca dupa aceasta verificare ramane dupa reper si
+        e citit la trecerea urmatoare (fereastra suprapusa)."""
+        ramas = self.MIN_CAPAT_S - (time.monotonic() - (self._t_capat if self._t_capat is not None else time.monotonic()))
+        if ramas > 0: self.page.wait_for_timeout(int(ramas * 1000))
+        self._la_capat()
+        s = self._instantaneu()
+        noi = chei_incarcate([s]) - chei_incarcate(inst)
+        self.capat_final = {"chei_noi": len(noi)}
+        if not noi: return
+        cunoscute = set(ordine_imbinata(inst))
+        inst.append(s)
+        if not any(cheie_rand(r) in cunoscute for r in s["randuri"] if isinstance(r, dict)):
+            rez["incomplet"] = True; rez["motiv"] = "CAPAT_MUTAT"
 
     def _extinde(self, inst):
         """Mesajele restranse („Afiseaza mai mult”) fara nicio aparitie extinsa: fiecare (cel mult MAX_EXTINDERI, o singura data) e adus in ecran (_JS_ADUCE,
