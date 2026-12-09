@@ -34,7 +34,7 @@ import stat
 import sys
 import time
 from . import arbitraj as ARB
-from .client import save
+from .client import save, scrie_atomic
 from .e3_contract import E3Error
 from .e3_gpu import GpuLock, Coordinator, Pauza, mutex, cod_exceptie
 from .gpu_cedare import cerere_activa
@@ -815,7 +815,10 @@ def text_plan(plan_dir, doc, texte_benzi=None, nume='text_conv.txt'):
     with fitz.open(stream=date, filetype='pdf') as pdf:
         native = {n: pdf[n - 1].get_text() for n in pagini if 1 <= n <= pdf.page_count}
     text, st = asambleaza_document(plan_dir.parent, plan_dir.name, pagini_native=native, texte_benzi=texte_benzi)
-    (plan_dir / nume).write_text(text, encoding='utf-8', newline='\n')
+    date = text.encode('utf-8')
+    if hashlib.sha256(date).hexdigest() != st['sha256']:
+        raise ValueError('textul asamblat nu corespunde amprentei lui')
+    scrie_atomic(plan_dir / nume, date)  # temporar + fsync + os.replace (Jakarinos #1353 r1 P2): niciodata un text taiat
     out = {'cale': str(plan_dir / nume), 'caractere': st['caractere'], 'sha256': st['sha256'],
            'pagini_native': st.get('native'), 'pagini_ocr': st.get('ocr'),
            'aliniere_de_verificat': st.get('aliniere_de_verificat'), 'lista_aliniere': st.get('lista_aliniere')}  # aliniere.py (27.11.2026)
@@ -1176,7 +1179,7 @@ class Lucrator:
             if sarit['stare'] != 'oprit':
                 self.jurnal('arbitraj_sarit', cerere=c['id'], stare=sarit['stare'])
             return
-        arb = ARB.Arbitraj(self.root, c['id'], cfg, cheie, contract, http=self.arbitraj_http or ARB.post_api, sleep=self.dormi,
+        arb = ARB.Arbitraj(self.root, c['id'], cfg, cheie, contract, http=self.arbitraj_http or ARB.post_api,
                            acum=self.acum, verifica_oprire=self._verifica_oprire, jurnal=self.jurnal)
         for p in planuri:
             self.stare('arbitraj', cerere=c['id'], plan=p['cale'])
@@ -1186,10 +1189,12 @@ class Lucrator:
                 o = arb.oprire
                 rez.update(stare=o.stare if o else 'complet', motiv=o.motiv if o else None)
                 try:
-                    rec = ARB.reconciliaza(d, doc, self.text, cerere=c['id'])
+                    ARB.reconciliaza(d, doc, self.text, cerere=c['id'])
+                    rec, _ = ARB.citeste_rezolvare(d)  # perechea text_final + rezolvare verificata ca aceeasi generatie
                     tf = rec.get('text_final') or {}
-                    rez['text_final'] = {k: tf[k] for k in ('cale', 'caractere', 'sha256', 'sarit') if k in tf}
-                    rez['la_om'] = rec['sumar']['la_om']
+                    rez['text_final'] = dict({k: tf[k] for k in ('cale', 'caractere', 'sha256', 'sarit') if k in tf},
+                                             generatie=rec['generatie'], stare=rec['text_final_stare'])
+                    rez.update(la_om=rec['sumar']['la_om'], benzi_la_om=rec['sumar']['benzi_la_om'], rezultat_complet=rec['complet'])
                 except Exception as e:
                     rez['text_final'] = {'eroare': '%s: %s' % (type(e).__name__, str(e)[:160])}
                 p['arbitraj'] = rez
@@ -1198,7 +1203,8 @@ class Lucrator:
             self.coada.scrie(c)
             a = p['arbitraj']
             self.jurnal('arbitraj', cerere=c['id'], plan=p['cale'], stare=a['stare'],
-                        **{k: a[k] for k in ('arbitrate', 'fara_ai', 'needs_human', 'necunoscut', 'nearbitrate', 'cost_usd') if k in a})
+                        **{k: a[k] for k in ('arbitrate', 'fara_ai', 'needs_human', 'necunoscut', 'nearbitrate', 'cost_usd', 'la_om',
+                                             'benzi_la_om', 'rezultat_complet') if k in a})
 
     def proceseaza(self, lot):
         for reader in READERS:

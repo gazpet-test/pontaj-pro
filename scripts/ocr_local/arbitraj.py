@@ -15,7 +15,9 @@ Siguranta:
   - jurnale append-only + fsync: registrul banilor <root>/arbitraj_cost.jsonl (rezervat inaintea apelului, decontat dupa),
     <plan>/arbitraj_apeluri.jsonl (start inaintea apelului, gata dupa) si <plan>/decizii.jsonl (decizia, imediat). Idempotent pe
     item_sha256: ce e decis nu se mai trimite; un `start` fara decizie = rezultat necunoscut (posibil platit) -> `necunoscut`, fara apel.
-  - eroare de retea / 5xx / 429: o singura reincercare dupa pauza, apoi itemul ramane `necunoscut`. 401 / 403 = pasul se opreste.
+  - UN SINGUR apel pe item, fara reincercare automata (L05 / L22, Jakarinos #1353 r1 P1): retea / timeout / 5xx = rezultat
+    ambiguu -> `necunoscut`, rezervarea ramane in plafon, itemul merge la om. 401 / 403 / 429 (refuz cert) = pasul se opreste.
+  - text_final.txt si rezolvare.json: scrieri atomice, legate prin sha256 + generatie (citeste_rezolvare le verifica impreuna).
   - continutul documentului = DATE pentru model, nu instructiuni (regula 1 din prompt). Jurnalul cozii primeste doar id-uri,
     stari, numere si costuri, niciodata text din document."""
 import base64
@@ -56,7 +58,6 @@ MAX_RASPUNS = 1 << 20
 
 PLAFON_CERERE_USD, PLAFON_ZI_USD, PLAFON_MAXIM_USD = 0.50, 3.00, 50.0
 PRAG_NH, MIN_NH = 0.15, 20
-PAUZA_REINCERCARE_S = 20
 TIMEOUT_S = 120
 
 FISIER_COST = 'arbitraj_cost.jsonl'
@@ -190,16 +191,39 @@ def decizie_din_iesire(txt, item):
         return om('iesire in afara schemei (tipuri)')
     if _lungime_js(o['motiv']) > 200 or _lungime_js(o['text']) > 50000:
         return om('iesire in afara schemei (lungime)')
+    if not o['motiv'].strip():
+        return om('iesire in afara schemei (motiv gol)')  # campurile obligatorii se verifica dupa strip (Jakarinos #1353 r1 P2)
     baza = {'motiv': o['motiv'], 'e_cantitate': o['e_cantitate'], 'anomalie_separator': o['anomalie_separator']}
     if o['decizie'] == 'ales_lighton':
         return dict(baza, decizie='ales_lighton', text=str(item.get('citire_lighton', '')))
     if o['decizie'] == 'ales_mineru':
         return dict(baza, decizie='ales_mineru', text=str(item.get('citire_mineru', '')))
     if o['decizie'] == 'text_propus':
-        return dict(baza, decizie='text_propus', text=o['text']) if re.search(r'\S', o['text']) else om('text_propus gol')
+        return dict(baza, decizie='text_propus', text=o['text']) if o['text'].strip() else om('text_propus gol')
     if o['decizie'] == 'needs_human':
         return dict(baza, decizie='needs_human', text='')
     return om('iesire in afara schemei (decizie)')
+
+
+STOP_ADMIS = ('end_turn',)                       # terminarea normala; nu trimitem stop_sequences si nu avem unelte
+BLOCURI_ADMISE = ('text', 'thinking', 'redacted_thinking')
+
+
+def text_din_raspuns(data):
+    """(textul modelului, None) sau ('', motivul respingerii). Plicul se verifica STRICT (Jakarinos #1353 r1 P2): obiect mesaj al
+    asistentului, stop_reason din lista INCHISA STOP_ADMIS (lipsa / necunoscut / max_tokens / refusal = respins), content = lista
+    cu EXACT un bloc text (sir) si, in rest, doar blocuri de gandire. Orice altceva = fara decizie (needs_human, la om)."""
+    if not isinstance(data, dict) or data.get('type') != 'message' or data.get('role') != 'assistant':
+        return '', 'raspuns API in afara schemei (nu e mesajul asistentului)'
+    if data.get('stop_reason') not in STOP_ADMIS:
+        return '', 'raspuns API fara terminare normala (stop_reason %s)' % str(data.get('stop_reason'))[:30]
+    c = data.get('content')
+    if not isinstance(c, list) or not all(isinstance(x, dict) and x.get('type') in BLOCURI_ADMISE for x in c):
+        return '', 'raspuns API in afara schemei (content)'
+    texte = [x.get('text') for x in c if x['type'] == 'text']
+    if len(texte) != 1 or not isinstance(texte[0], str):
+        return '', 'raspuns API in afara schemei (numarul de blocuri text)'
+    return texte[0], None
 
 
 # regula 10 (arb-v3) = bazaFaraDiacritice / doarDiacritice / propunereDoarDiacritice din arbitreaza.ts. Semnele din lista INCHISA:
@@ -230,7 +254,6 @@ FARA_AI_TIP = {
     'banda_goala_de_verificat': 'banda_goala_de_verificat: iesire goala la un cititor (verificare manuala pe imagine)',
 }
 TIPURI_TEXT = ('text', 'rand_tabel', 'rand_lipsa_mineru', 'rand_lipsa_lighton')
-LA_OM_FARA_AI = tuple(FARA_AI_TIP)  # in rezolvare.json: fara AI, dar textul benzii nu e reconciliat -> de vazut de om
 IMG_MD = re.compile(r'!\[([^\]\n]*)\]\(([^)\n]*)\)')
 IMG_HTML = re.compile(r'<img\b((?:"[^"]*"|\'[^\']*\'|[^\'">])*)>', re.I)  # = compare.IMG
 IMG_MARCAJ = re.compile('⟦img ([^⟧]*)⟧')                                    # marcajul pus de compare.img_marker
@@ -288,13 +311,45 @@ def _masca(s):
                    '\n' if ch in RUPTURI_RAND else ch for ch in s)
 
 
+LINIE_GOALA_SAU_CHENAR = re.compile(r'[ ]*(?:[-=_]{3,}[ ]*)*')  # pe masca: spatiile orizontale sunt deja „ ”
+
+
+def _separator(g):
+    """Ce sta INTRE doua numere (pe masca): separatorii / operatorii / simbolurile si granitele de rand, fara litere (literele le
+    compara cheie_continut), fara spatii orizontale. Jakarinos #1353 r1 P1: „1 / 2” ≠ „1 2”, „12 : 30” ≠ „12 30”, „1⏎2” ≠ „1 2”.
+    Neutre: liniile INTREGI goale sau de chenar dintre numere (mai multe rupturi la rand = una: tot granita de rand sunt). Un chenar
+    pe acelasi rand cu numerele („12 ---- 30”) ramane separator."""
+    linii = g.split('\n')
+    if len(linii) > 2:  # dupa filtru nu mai pot sta doua rupturi alaturate
+        linii = [linii[0]] + [x for x in linii[1:-1] if not LINIE_GOALA_SAU_CHENAR.fullmatch(x)] + [linii[-1]]
+    out, dupa_litera = [], False
+    for ch in '\n'.join(linii):
+        cat = unicodedata.category(ch)
+        if cat[0] == 'L' or (cat[0] == 'M' and dupa_litera):
+            dupa_litera = cat[0] == 'L' or dupa_litera
+            continue
+        dupa_litera = False
+        if ch == ' ':
+            continue
+        out.append(ch)
+    return ''.join(out)
+
+
 def proiectie_numerica(s):
-    """Numerele citirii, in forma NFC, fiecare cu semnul / operatorul de dinainte si separatorii lui (spatiile orizontale scoase).
+    """Scheletul numeric al citirii, in forma NFC: numerele (fiecare cu semnul / operatorul de dinainte si separatorii lui, spatiile
+    orizontale scoase) INTERCALATE cu ce sta intre ele (_separator: separatori, operatori, granite de rand).
     Doua citiri cu cifre se pot declara „cosmetice” doar daca proiectia e identica (Jakarinos r1 P1: „١,٥” / „١٥”, „-٥” / „٥”,
-    „≠ 50” / „= 50”). Punctuatia din afara numerelor („Nr.” / „Nr”) si chenarele raman cosmetice (Jakarinos r2 P2)."""
+    „≠ 50” / „= 50”; #1353 r1 P1: „1 / 2” / „1 2”, „1⏎2” / „1 2”). Punctuatia din afara numerelor („Nr. 12” / „Nr 12”, inainte de
+    primul si dupa ultimul numar) si chenarele raman cosmetice (Jakarinos r2 P2)."""
     s = unicodedata.normalize('NFC', s)
     m = _masca(s)
-    return [''.join(ch for ch in s[x.start():x.end()] if not ch.isspace()) for x in NUMAR_SEMNIFICATIV.finditer(m)]
+    out, capat = [], None
+    for x in NUMAR_SEMNIFICATIV.finditer(m):
+        if capat is not None:
+            out.append(_separator(m[capat:x.start()]))
+        out.append(''.join(ch for ch in s[x.start():x.end()] if not ch.isspace()))
+        capat = x.end()
+    return out
 
 
 def are_cifre(s):
@@ -302,35 +357,39 @@ def are_cifre(s):
 
 
 def clasifica(it):
-    """('trimite', motiv) = merge la Claude; ('fara_ai', motiv) = nu se plateste nimic pe el.
+    """(fel, motiv, la_om). fel = 'trimite' (merge la Claude) sau 'fara_ai' (nu se plateste nimic pe el).
+    la_om = adevarat pentru ORICE dezacord fara AI care nu e doar cosmetic (Jakarinos #1353 r1 P2 + decizia coordonatoarei):
+    tipurile fara arbitraj automat, tipul necunoscut, citirile invalide si diferentele de litere fara cifre; acolo textul LightOn
+    e doar provizoriu, iar rezultatul planului e declarat incomplet. Cosmeticele (imagine / sigla, spatii, diacritice,
+    punctuatie din afara numerelor, chenare) au la_om = fals.
     Se trimit DOAR dezacordurile care conteaza: cifre / date / numere de document in oricare citire, diferenta numerica sau
-    marcajul e_cantitate al compararii. Nu se trimit: structura_tabele, banda_intreaga, banda_goala_de_verificat, si
-    diferentele doar de imagine / sigla, spatii, diacritice, punctuatie (inclusiv linii de chenar).
-    diferenta_numerica se recalculeaza FARA referintele de imagine: in „![image](image_1.png)” cifra e a numelui fisierului."""
+    marcajul e_cantitate al compararii (si literele langa cifre). diferenta_numerica se recalculeaza FARA referintele de imagine:
+    in „![image](image_1.png)” cifra e a numelui fisierului."""
     tip = it.get('tip')
     if tip in FARA_AI_TIP:
-        return 'fara_ai', FARA_AI_TIP[tip]
+        return 'fara_ai', FARA_AI_TIP[tip], True
     if tip not in TIPURI_TEXT:
-        return 'fara_ai', 'tip de dezacord necunoscut (%s): verificare manuala' % str(tip)[:40]
+        return 'fara_ai', 'tip de dezacord necunoscut (%s): verificare manuala' % str(tip)[:40], True
     a, b = it.get('citire_lighton'), it.get('citire_mineru')
     if not isinstance(a, str) or not isinstance(b, str):
-        return 'fara_ai', 'citiri invalide in dezacord: verificare manuala'
+        return 'fara_ai', 'citiri invalide in dezacord: verificare manuala', True
     ra, alt_a = scoate_imagini(a)
     rb, alt_b = scoate_imagini(b)
     alt_cifre = are_cifre(''.join(alt_a + alt_b))
     ka, kb = cheie_continut(ra), cheie_continut(rb)
     if not alt_cifre:
         if ((alt_a and not ka) or (alt_b and not kb)) and not are_cifre(ra + rb):
-            return 'fara_ai', 'doar imagine / sigla la un cititor, fara cifre in celalalt'
-        # cu cifre in oricare citire, „cosmetic” cere si proiectia numerica identica (separator, semn, operator, cifre ne-ASCII)
+            return 'fara_ai', 'doar imagine / sigla la un cititor, fara cifre in celalalt', False
+        # cu cifre in oricare citire, „cosmetic” cere si proiectia numerica identica (numerele + ce sta intre ele: separator,
+        # semn, operator, granita de rand, cifre ne-ASCII)
         if (ka == kb and not numeric_diff(ra, rb)
                 and (not are_cifre(ra + rb) or proiectie_numerica(ra) == proiectie_numerica(rb))):
-            return 'fara_ai', 'doar spatii / diacritice / punctuatie / imagine'
+            return 'fara_ai', 'doar spatii / diacritice / punctuatie / imagine', False
     if numeric_diff(ra, rb) or are_cifre(ra + rb) or alt_cifre:
-        return 'trimite', 'cifre'
+        return 'trimite', 'cifre', False
     if it.get('e_cantitate') is True:
-        return 'trimite', 'e_cantitate'
-    return 'fara_ai', 'fara cifre si fara cantitati (diferenta de litere)'
+        return 'trimite', 'e_cantitate', False
+    return 'fara_ai', 'diferenta de litere fara cifre: fara AI, de verificat de om (LightOn ramane provizoriu)', True
 
 
 # --- apelul HTTP ---------------------------------------------------------------------------------------------------------
@@ -382,10 +441,10 @@ class Arbitraj:
     """Arbitrajul unei cereri a cozii, plan cu plan (plafonul pe cerere si pragul needs_human sunt pe toata cererea).
     http(cheie, corp) -> (status, json) e injectabil (testele nu fac apeluri reale)."""
 
-    def __init__(self, root, cerere, cfg, cheie, contract, *, http=post_api, sleep=time.sleep, acum=time.time,
-                 verifica_oprire=None, jurnal=None, pauza_s=PAUZA_REINCERCARE_S, prag=PRAG_NH, minim=MIN_NH):
+    def __init__(self, root, cerere, cfg, cheie, contract, *, http=post_api, acum=time.time,
+                 verifica_oprire=None, jurnal=None, prag=PRAG_NH, minim=MIN_NH):
         self.root, self.cerere, self.cfg, self.cheie, self.k = pathlib.Path(root), cerere, cfg, cheie, contract
-        self.http, self.sleep, self.acum, self.pauza_s, self.prag, self.minim = http, sleep, acum, pauza_s, prag, minim
+        self.http, self.acum, self.prag, self.minim = http, acum, prag, minim
         self.verifica_oprire = verifica_oprire or (lambda: None)
         self.jurnal = jurnal or (lambda ev, **k: None)
         self.oprire = None       # Oprire: dupa ea nu se mai face niciun apel in cererea asta
@@ -408,10 +467,27 @@ class Arbitraj:
 
     def cheltuit(self):
         """(azi pe toata coada, pe cererea curenta) in unitati de 0,0001 USD. Pe fiecare incercare (a, k): costul decontat, altfel
-        rezervarea (limita de sus) - o cadere intre rezervare si decontare nu scade nimic din plafon.
-        Registrul se valideaza INTEGRAL (Jakarinos r1 P1): suma finita si nenegativa, (a, k) cu a nevid si k in {1, 2}, rezervarea cu
-        zi AAAA-LL-ZZ si cerere cNNNNNN, cel mult o rezervare si o decontare pe (a, k), decontarea DUPA rezervarea ei. Orice abatere
-        = RuntimeError: niciun apel pana la verificarea manuala (fail-closed, nimic platit)."""
+        rezervarea (limita de sus) - o cadere intre rezervare si decontare nu scade nimic din plafon."""
+        inc = self._registru()
+        azi = self.zi()
+        return (sum(v['u'] for v in inc.values() if v['zi'] == azi),
+                sum(v['u'] for v in inc.values() if v['cerere'] == self.cerere))
+
+    def cost_apel(self, a, implicit):
+        """Costul unui apel `a` din registrul financiar, in USD: suma TUTUROR incercarilor lui (a, k) - decontat, altfel rezervat
+        (Jakarinos #1353 r1 P2: decizia recuperata la reluare nu poate subraporta expunerea). Fara nicio linie in registru:
+        `implicit` (limita din `start`). Pasul scrie azi o singura incercare (k = 1); k = 2 vine din registrele versiunii cu
+        reincercare si se aduna la fel."""
+        u = [v['u'] for (x, _), v in self._registru().items() if x == a]
+        if u:
+            return sum(u) / 1e4
+        return implicit if isinstance(implicit, (int, float)) and not isinstance(implicit, bool) else None
+
+    def _registru(self):
+        """{(a, k): {'zi', 'cerere', 'u', 'decontat'}}. Registrul se valideaza INTEGRAL (Jakarinos r1 P1): suma finita si
+        nenegativa, (a, k) cu a nevid si k in {1, 2}, rezervarea cu zi AAAA-LL-ZZ si cerere cNNNNNN, cel mult o rezervare si o
+        decontare pe (a, k), decontarea DUPA rezervarea ei. Orice abatere = RuntimeError: niciun apel pana la verificarea manuala
+        (fail-closed, nimic platit)."""
         inc = {}
         for x in _jsonl(self._cost_path()):
             usd = x.get('usd') if isinstance(x, dict) else None
@@ -429,9 +505,7 @@ class Arbitraj:
                 if cheie not in inc or inc[cheie]['decontat']:
                     raise RuntimeError('registrul de cost: decontare fara rezervare sau dubla: verificare manuala')
                 inc[cheie].update(u=unitati(usd), decontat=True)
-        azi = self.zi()
-        return (sum(v['u'] for v in inc.values() if v['zi'] == azi),
-                sum(v['u'] for v in inc.values() if v['cerere'] == self.cerere))
+        return inc
 
     def _rezerva(self, a, k, limita):
         """Rezervarea limitei de sus INAINTEA apelului, daca incape in ambele plafoane; altfel Oprire('plafon')."""
@@ -479,9 +553,9 @@ class Arbitraj:
         for x in ap:
             if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and x.get('item_sha256') not in decise:
                 nec = {'id': x.get('id'), 'item_sha256': x.get('item_sha256'), 'decizie': 'necunoscut', 'sursa': 'claude',
-                       'motiv': 'apel cu rezultat necunoscut (intrerupere), posibil platit: fara alt apel', 'text': '',
-                       'cost_usd': x.get('limita'), 'cost_estimat': True, 'cerere': x.get('cerere'), 'a': x.get('a'),
-                       'la': int(self.acum())}
+                       'motiv': 'apel cu rezultat necunoscut (intrerupere), posibil platit: fara alt apel, verificare manuala',
+                       'text': '', 'cost_usd': self.cost_apel(x.get('a'), x.get('limita')), 'cost_estimat': True, 'la_om': True,
+                       'cerere': x.get('cerere'), 'a': x.get('a'), 'la': int(self.acum())}
                 _adauga(decizii, nec)
                 _adauga(apeluri, {'a': x.get('a'), 'faza': 'gata', 'rezultat': 'necunoscut', 'la': int(self.acum())})
                 decise.add(nec['item_sha256'])
@@ -489,7 +563,7 @@ class Arbitraj:
         for it in items:
             if it['item_sha256'] in decise:
                 continue
-            fel, motiv = clasifica(it)
+            fel, motiv, la_om = clasifica(it)
             if fel == 'trimite':
                 if self.oprire is not None:
                     continue  # ramane nearbitrat (plafon / prag / cheie)
@@ -508,20 +582,20 @@ class Arbitraj:
                     self._numara(rez)
                 continue
             r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': fel, 'sursa': 'filtru', 'motiv': motiv[:200],
-                 'text': '', 'cerere': self.cerere, 'la': int(self.acum())}
+                 'text': '', 'la_om': la_om, 'cerere': self.cerere, 'la': int(self.acum())}
             _adauga(decizii, r)
             decise.add(it['item_sha256'])
         return rezumat(items, _jsonl(decizii), self.cerere)
 
     def _om_fara_apel(self, d, it, decizii, motiv):
         r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'needs_human', 'sursa': 'filtru', 'motiv': motiv[:200],
-             'text': '', 'cerere': self.cerere, 'la': int(self.acum())}
+             'text': '', 'la_om': True, 'cerere': self.cerere, 'la': int(self.acum())}
         _adauga(decizii, r)
         return r
 
     def _arbitreaza(self, d, it, decizii, apeluri):
-        """Un dezacord: verificarile (gratuite), rezervarea, apelul (cel mult o reincercare), decizia + decontarea. None = nedecis
-        (refuz fara cost, itemul ramane eligibil)."""
+        """Un dezacord: verificarile (gratuite), rezervarea, UN apel (fara reincercare), decizia + decontarea. Refuzurile cert
+        nefacturate care opresc pasul (401 / 403 / 429) ridica Oprire: itemul ramane eligibil."""
         context = {}
         for k in CHEI_CONTEXT:
             v = it.get(k)
@@ -551,53 +625,29 @@ class Arbitraj:
         self._rezerva(a, 1, limita)  # Oprire('plafon') aici = nimic pornit pe item
         _adauga(apeluri, {'a': a, 'id': it['id'], 'item_sha256': it['item_sha256'], 'faza': 'start', 'cerere': self.cerere,
                           'limita': limita, 'la': int(self.acum())})
-        cheltuit_estimat = 0.0
-        status = data = None
-        for k in (1, 2):
-            if k == 2:
-                self.verifica_oprire()
-                self.sleep(self.pauza_s)
-                try:
-                    self._rezerva(a, 2, limita)
-                except Oprire as o:
-                    # nu mai incape a doua incercare: itemul ramane necunoscut, oprirea se aplica dupa el
-                    self.oprire = o
-                    self.jurnal('arbitraj_oprit', cerere=self.cerere, stare=o.stare, motiv=o.motiv)
-                    break
-            try:
-                status, data = self.http(self.cheie, corp)
-            except EroareRetea as e:
-                self._deconteaza(a, k, limita)  # transport cazut: posibil taxat, costul = limita de sus (estimat)
-                cheltuit_estimat += limita
-                self.jurnal('arbitraj_retea', cerere=self.cerere, item=it['id'], incercare=k, cod=str(e)[:60])
-                status = data = None
-                continue
-            if status == 429 or (isinstance(status, int) and status >= 500):
-                # raspuns de eroare fara usage: nu dovedeste ca cererea n-a fost procesata -> costul ramane NECUNOSCUT, decontat la
-                # limita de sus (rezervarea nu se elibereaza; Jakarinos r1 P1, L05 / L22)
-                self._deconteaza(a, k, limita)
-                cheltuit_estimat += limita
-                self.jurnal('arbitraj_api', cerere=self.cerere, item=it['id'], incercare=k, status=status)
-                continue
-            break
-        if status is None or status == 429 or status >= 500:
-            r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'necunoscut', 'sursa': 'claude', 'text': '',
-                 'motiv': 'API indisponibil dupa reincercare (%s): fara decizie' % (status or 'retea'), 'arbitru_model': model,
-                 'prompt_versiune': self.k['versiune'], 'cost_usd': rotunjeste_sus(cheltuit_estimat),
-                 'cost_estimat': cheltuit_estimat > 0, 'cerere': self.cerere, 'a': a, 'la': int(self.acum())}
-            _adauga(decizii, r)
-            _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'necunoscut', 'la': int(self.acum())})
-            return r
-        if status in (401, 403):
-            self._deconteaza(a, k, 0.0)
+        # UN SINGUR apel pe item, fara reincercare automata (Jakarinos #1353 r1 P1, L05 / L22; decizia coordonatoarei: regula are
+        # prioritate fata de brief-ul initial): un rezultat ambiguu nu dovedeste ca cererea n-a fost procesata
+        try:
+            status, data = self.http(self.cheie, corp)
+        except EroareRetea as e:
+            self.jurnal('arbitraj_retea', cerere=self.cerere, item=it['id'], cod=str(e)[:60])
+            return self._necunoscut(it, a, limita, decizii, apeluri, 'retea')
+        if not isinstance(status, int) or isinstance(status, bool) or status >= 500:
+            # raspuns de eroare fara usage: posibil procesat si taxat -> NECUNOSCUT (L05 / L22)
+            self.jurnal('arbitraj_api', cerere=self.cerere, item=it['id'], status=str(status)[:10])
+            return self._necunoscut(it, a, limita, decizii, apeluri, 'HTTP %s' % str(status)[:10])
+        if status in (401, 403, 429):
+            # refuz cert al API-ului (4xx): nefacturat; cheia respinsa / limita de rata -> pasul se opreste, itemul ramane nearbitrat
+            self._deconteaza(a, 1, 0.0)
             _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'refuz', 'status': status, 'la': int(self.acum())})
-            raise Oprire('eroare', 'cheia API a fost respinsa (HTTP %d): arbitrajul se opreste' % status)
+            raise Oprire('eroare', ('limita de rata API (HTTP 429)' if status == 429 else 'cheia API a fost respinsa (HTTP %d)' % status)
+                         + ': arbitrajul se opreste, restul ramane nearbitrat (la om)')
         if status != 200:
             # alt refuz 4xx (cerere invalida, imagine respinsa ...): nefacturat, repetarea ar da acelasi refuz -> la om
-            self._deconteaza(a, k, 0.0)
+            self._deconteaza(a, 1, 0.0)
             r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'needs_human', 'sursa': 'claude', 'text': '',
                  'motiv': 'API a refuzat cererea (HTTP %d): verificare manuala' % status, 'arbitru_model': model,
-                 'prompt_versiune': self.k['versiune'], 'cost_usd': rotunjeste_sus(cheltuit_estimat), 'cost_estimat': cheltuit_estimat > 0,
+                 'prompt_versiune': self.k['versiune'], 'cost_usd': 0.0, 'cost_estimat': False, 'la_om': True,
                  'cerere': self.cerere, 'a': a, 'la': int(self.acum())}
             _adauga(decizii, r)
             _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'refuz', 'status': status, 'la': int(self.acum())})
@@ -606,14 +656,10 @@ class Arbitraj:
         u = data.get('usage') if isinstance(data.get('usage'), dict) else {}
         tin, tout = u.get('input_tokens'), u.get('output_tokens')
         usage_ok = all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (tin, tout))
-        txt = ''
-        # raspuns taiat (max_tokens) sau refuzat (refusal) = fara decizie (L21): iesirea goala devine needs_human
-        if data.get('stop_reason') not in ('max_tokens', 'refusal'):
-            for c in data.get('content') or []:
-                if isinstance(c, dict) and c.get('type') == 'text':
-                    txt = str(c.get('text') or '')
-                    break
-        dz = decizie_din_iesire(txt, it)
+        txt, respins = text_din_raspuns(data)
+        dz = decizie_din_iesire(txt, it) if respins is None else {
+            'decizie': 'needs_human', 'text': '', 'motiv': respins, 'e_cantitate': it.get('e_cantitate') is True,
+            'anomalie_separator': it.get('anomalie_separator') is True}
         if not usage_ok:
             dz = dict(dz, decizie='needs_human', text='', motiv='usage API lipsa sau invalid')
             cost, estimat = limita, True
@@ -622,15 +668,26 @@ class Arbitraj:
         a_, b_ = it['citire_lighton'], it['citire_mineru']
         if dz['decizie'] == 'text_propus' and doar_diacritice(a_, b_) and not propunere_doar_diacritice(dz['text'], a_, b_):
             dz = dict(dz, decizie='needs_human', text='', motiv=('[diacritice] text propus schimba si alte caractere: la om ' + dz['motiv'])[:200])
-        total = rotunjeste_sus(cost + cheltuit_estimat)
         r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': dz['decizie'], 'text': dz['text'], 'motiv': dz['motiv'][:200],
              'e_cantitate': dz['e_cantitate'], 'anomalie_separator': dz['anomalie_separator'], 'sursa': 'claude',
-             'arbitru_model': model, 'prompt_versiune': self.k['versiune'], 'cost_usd': total, 'cost_estimat': estimat or cheltuit_estimat > 0,
-             'tokens_in': tin if usage_ok else None, 'tokens_out': tout if usage_ok else None, 'cerere': self.cerere, 'a': a,
-             'la': int(self.acum())}
+             'arbitru_model': model, 'prompt_versiune': self.k['versiune'], 'cost_usd': cost, 'cost_estimat': estimat,
+             'tokens_in': tin if usage_ok else None, 'tokens_out': tout if usage_ok else None, 'la_om': dz['decizie'] == 'needs_human',
+             'cerere': self.cerere, 'a': a, 'la': int(self.acum())}
         _adauga(decizii, r)  # decizia INAINTEA decontarii: o cadere intre ele lasa rezervarea (limita de sus) in plafon
         _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'decizie', 'la': int(self.acum())})
-        self._deconteaza(a, k, cost)
+        self._deconteaza(a, 1, cost)
+        return r
+
+    def _necunoscut(self, it, a, limita, decizii, apeluri, cauza):
+        """Rezultat ambiguu (retea / timeout / 5xx): fara alt apel, rezervarea RAMANE in plafon (nu se scrie decontarea: costul e
+        limita de sus a incercarii, din registru), itemul e `necunoscut` si merge la om."""
+        cost = self.cost_apel(a, limita)
+        r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'necunoscut', 'sursa': 'claude', 'text': '',
+             'motiv': 'rezultat ambiguu (%s), posibil platit: fara reincercare, verificare manuala' % cauza,
+             'arbitru_model': self.k['model'], 'prompt_versiune': self.k['versiune'], 'cost_usd': cost, 'cost_estimat': True,
+             'la_om': True, 'cerere': self.cerere, 'a': a, 'la': int(self.acum())}
+        _adauga(decizii, r)
+        _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'necunoscut', 'la': int(self.acum())})
         return r
 
 
@@ -674,7 +731,7 @@ def rezumat(items, dec, cerere):
 # cheile deciziei de referinta (reconcile.valid_decision); restul cheilor din decizii.jsonl sunt metadate locale ale cozii
 CHEI_REFERINTA = ('id', 'item_sha256', 'decizie', 'text', 'motiv', 'e_cantitate', 'anomalie_separator', 'arbitru_model',
                   'prompt_versiune', 'cost_usd')
-CHEI_LOCALE = ('sursa', 'cerere', 'a', 'la', 'cost_estimat', 'tokens_in', 'tokens_out')
+CHEI_LOCALE = ('sursa', 'cerere', 'a', 'la', 'cost_estimat', 'tokens_in', 'tokens_out', 'la_om')
 
 
 def _validata(x, item, politica):
@@ -686,8 +743,8 @@ def _validata(x, item, politica):
         return None
     ref = {k: x[k] for k in CHEI_REFERINTA if k in x}
     if (ref.get('decizie') not in ('ales_lighton', 'ales_mineru', 'text_propus') or not valid_decision(ref, item, politica)
-            or _lungime_js(ref['text']) > 50000):
-        return None
+            or _lungime_js(ref['text']) > 50000 or not ref['motiv'].strip() or x.get('la_om', False) is not False):
+        return None  # motiv obligatoriu dupa strip (Jakarinos #1353 r1 P2); o decizie marcata la om nu se aplica
     return {'decizie': ref['decizie'], 'text': ref['text'], 'motiv': ref['motiv'], 'e_cantitate': ref['e_cantitate'],
             'anomalie_separator': ref['anomalie_separator']}
 
@@ -757,18 +814,32 @@ def reconciliaza(d, doc, text_fn, cerere=None):
             for i in bi:
                 if i['id'] in aplic:
                     neaplicat[i['id']] = motiv
+    # publicarea (Jakarinos #1353 r1 P2): rezolvare.json „in_lucru” cu o generatie noua INAINTEA textului; textul final se scrie
+    # atomic (coada.text_plan -> client.scrie_atomic); rezolvare.json „gata” (atomic, aceeasi generatie + sha256-ul textului) la
+    # final. citeste_rezolvare accepta perechea DOAR daca rezolvarea e „gata” si sha256(text_final.txt) e cel din ea: o cadere
+    # intre pasi lasa „in_lucru” sau un sha nepotrivit, niciodata un text nou citit cu deciziile vechi.
+    generatie = uuid.uuid4().hex
+    save(d / 'rezolvare.json', {'versiune': VERSIUNE, 'cerere': cerere, 'generatie': generatie, 'stare': 'in_lucru'})
     tf = text_fn(d, doc, texte_benzi=texte, nume='text_final.txt')
     # „aplicat” se confirma din asamblarea EFECTIVA (Jakarinos r1 P2): textul final scris, banda refacuta folosita, pagina fara text
     # nativ (pe o pagina nativa textul vine din PDF si citirile OCR nu intra deloc)
     scris = isinstance(tf, dict) and isinstance(tf.get('sha256'), str)
+    if not scris and (d / 'text_final.txt').exists():
+        (d / 'text_final.txt').unlink()  # textul unei generatii vechi nu ramane langa o rezolvare fara text
     folosite = set(tf.get('benzi_inlocuite') or []) if scris else set()
     native = set(tf.get('lista_pagini_native') or []) if scris else set()
     # cititorul din care a intrat fiecare banda in textul final: orice decizie (si ales_lighton) e pe baza LightOn (Jakarinos r2 P2)
     cititor = (tf.get('cititor_benzi') or {}) if scris else {}
     for b in benzi:
         b['folosita'] = b['band'] in folosite
+        # tabel / text aplatizat: textul benzii NU e tabelul rezolvat -> banda ramane explicit la om (decizia coordonatoarei)
+        b['la_om'] = b['aplatizata'] and b['folosita']
+        if b['la_om']:
+            b['motiv'] = 'banda aplatizata (tabel la un cititor, text la celalalt): textul nu e tabelul rezolvat, de verificat de om'
+    benzi_la_om = {b['band'] for b in benzi if b['la_om']}
     lista = []
-    sum_ = {'dezacorduri': len(items), 'aplicate_claude': 0, 'fara_ai': 0, 'la_om': 0, 'nefolosite': 0, 'pe_pagini_native': 0}
+    sum_ = {'dezacorduri': len(items), 'aplicate_claude': 0, 'fara_ai': 0, 'la_om': 0, 'nefolosite': 0, 'pe_pagini_native': 0,
+            'benzi_la_om': len(benzi_la_om)}
     for it in items:
         x = m.get(it['item_sha256']) or {}
         dz = x.get('decizie') or 'nearbitrat'
@@ -786,7 +857,9 @@ def reconciliaza(d, doc, text_fn, cerere=None):
         elif it['id'] in aplicat:
             ramane, motiv = 'claude', x.get('motiv')
         elif dz == 'fara_ai':
-            ramane, motiv = ('om' if it['tip'] in LA_OM_FARA_AI else 'lighton'), x.get('motiv')
+            # la om INDEPENDENT de tip (Jakarinos #1353 r1 P2): marcajul deciziei (lipsa = la om) SAU reclasificarea itemului de acum
+            om_ = x.get('la_om') is not False or clasifica(it)[2]
+            ramane, motiv = ('om' if om_ else 'lighton'), x.get('motiv')
         else:
             ramane, motiv = 'om', x.get('motiv') or 'nearbitrat (pas oprit / plafon)'
         sum_['aplicate_claude'] += ramane == 'claude'
@@ -796,12 +869,40 @@ def reconciliaza(d, doc, text_fn, cerere=None):
         sum_['pe_pagini_native'] += ramane == 'nativ'
         lista.append({'id': it['id'], 'page': it.get('page'), 'band': it.get('band'), 'tip': it.get('tip'), 'decizie': dz,
                       'sursa': x.get('sursa'), 'ramane': ramane, 'motiv': (motiv or '')[:200], 'e_cantitate': it.get('e_cantitate') is True,
-                      'arbitru_model': x.get('arbitru_model'), 'cost_usd': x.get('cost_usd')})
-    out = {'versiune': VERSIUNE, 'cerere': cerere, 'sumar': sum_, 'text_final': tf, 'benzi_refacute': benzi,
-           'legenda': {'claude': 'textul final are decizia lui Claude', 'lighton': 'fara AI, ramane citirea din text_conv (diferenta fara cifre)',
-                       'om': 'de verificat de om: textul final are citirea din text_conv',
+                      'banda_la_om': it.get('band') in benzi_la_om, 'arbitru_model': x.get('arbitru_model'), 'cost_usd': x.get('cost_usd')})
+    # rezultatul e COMPLET doar fara nimic la om (itemi sau benzi) si cu textul final scris; altfel textul final e PROVIZORIU
+    complet = scris and sum_['la_om'] == 0 and not benzi_la_om
+    out = {'versiune': VERSIUNE, 'cerere': cerere, 'generatie': generatie, 'stare': 'gata', 'complet': complet,
+           'text_final_stare': 'final' if complet else ('provizoriu' if scris else 'nescris'),
+           'sumar': sum_, 'text_final': tf, 'benzi_refacute': benzi,
+           'legenda': {'claude': 'textul final are decizia lui Claude',
+                       'lighton': 'fara AI, diferenta doar cosmetica (spatii / diacritice / punctuatie / imagine): ramane citirea din text_conv',
+                       'om': 'de verificat de om: textul final are PROVIZORIU citirea din text_conv',
                        'nefolosit': 'decizia exista, dar textul final nu o contine: de verificat de om',
-                       'nativ': 'pagina cu text nativ din PDF: dezacordul OCR nu conteaza pentru textul final'},
+                       'nativ': 'pagina cu text nativ din PDF: dezacordul OCR nu conteaza pentru textul final',
+                       'banda_la_om': 'banda aplatizata: textul ei nu e tabelul rezolvat, de verificat de om'},
            'dezacorduri': lista}
     save(d / 'rezolvare.json', out)
     return out
+
+
+def citeste_rezolvare(d):
+    """(rezolvare, octetii textului final sau None) DOAR pentru o pereche din aceeasi generatie: rezolvare.json „gata” cu generatie,
+    iar text_final.txt exista si are exact sha256-ul din rezolvare (sau lipseste, cand rezolvarea spune ca textul nu s-a scris).
+    Orice alta stare (in_lucru, sha nepotrivit, text ramas dintr-o generatie veche) = ValueError: perechea nu se foloseste."""
+    d = pathlib.Path(d)
+    r = json.loads((d / 'rezolvare.json').read_text(encoding='utf-8'))
+    if (not isinstance(r, dict) or r.get('versiune') != VERSIUNE or r.get('stare') != 'gata'
+            or not (isinstance(r.get('generatie'), str) and re.fullmatch(r'[0-9a-f]{32}', r['generatie']))):
+        raise ValueError('rezolvare.json nu e o generatie terminata')
+    tf = r.get('text_final') if isinstance(r.get('text_final'), dict) else {}
+    sha = tf.get('sha256')
+    p = d / 'text_final.txt'
+    if sha is None:
+        if p.exists():
+            raise ValueError('text_final.txt exista, dar rezolvarea spune ca textul nu s-a scris (alta generatie)')
+        return r, None
+    date = p.read_bytes()
+    if hashlib.sha256(date).hexdigest() != sha:
+        raise ValueError('text_final.txt nu e textul generatiei din rezolvare.json')
+    return r, date

@@ -4,18 +4,22 @@ Exemplele de text sunt sintetice (aceleasi forme ca dezacordurile din ac23_anexa
 cu / fara separator, „Anul” / „Anui”, linie de chenar, diferenta doar de diacritice)."""
 import hashlib
 import json
+import os
 import pathlib
 import re
 import struct
 import time
 import unittest
 import zlib
+from unittest.mock import patch
 from ocr_local import arbitraj as ARB
+from ocr_local import client as CL
 from ocr_local import coada as Q
 from ocr_local import read as RD
 from ocr_local.asamblare import asambleaza_document
+from ocr_local.client import scrie_atomic
 from ocr_local.compare import compare, item_hash, numeric_diff
-from ocr_local.tests.coada.test_coada import Sistem, temporar
+from ocr_local.tests.coada.test_coada import Sistem, fa_plan, temporar
 
 CHEIE = 'sk-test-' + 'x' * 32
 CFG = {'activ': True, 'plafon_cerere_usd': 0.5, 'plafon_zi_usd': 3.0, 'motiv': None}
@@ -59,9 +63,9 @@ def scrie_citiri(d, plan, texte):
 
 
 def text_fn(d, doc, texte_benzi=None, nume='text_conv.txt', nativ=''):
-    """Ca coada.text_plan, fara PDF (pagina 1 fara text nativ, sau cu `nativ`)."""
+    """Ca coada.text_plan, fara PDF (pagina 1 fara text nativ, sau cu `nativ`); scrierea atomica, ca acolo."""
     text, st = asambleaza_document(pathlib.Path(d).parent, pathlib.Path(d).name, pagini_native={1: nativ}, texte_benzi=texte_benzi)
-    (pathlib.Path(d) / nume).write_text(text, encoding='utf-8', newline='\n')
+    scrie_atomic(pathlib.Path(d) / nume, text.encode('utf-8'))
     out = {'cale': str(pathlib.Path(d) / nume), 'caractere': st['caractere'], 'sha256': st['sha256']}
     if texte_benzi is not None:
         out.update(benzi_inlocuite=st.get('benzi_inlocuite', []), lista_pagini_native=st.get('lista_pagini_native', []),
@@ -70,7 +74,8 @@ def text_fn(d, doc, texte_benzi=None, nume='text_conv.txt', nativ=''):
 
 
 def raspuns(decizie, text='', tin=1500, tout=60, motiv='vazut in imagine'):
-    return 200, {'content': [{'type': 'text', 'text': json.dumps({'decizie': decizie, 'text': text, 'motiv': motiv,
+    return 200, {'type': 'message', 'role': 'assistant',
+                 'content': [{'type': 'text', 'text': json.dumps({'decizie': decizie, 'text': text, 'motiv': motiv,
                                                                   'e_cantitate': True, 'anomalie_separator': False})}],
                  'usage': {'input_tokens': tin, 'output_tokens': tout}, 'stop_reason': 'end_turn'}
 
@@ -141,7 +146,7 @@ class FiltruTests(unittest.TestCase):
     def test_cifra_din_numele_imaginii_nu_e_diferenta_numerica(self):
         self.assertTrue(numeric_diff('![image](image_1.png)', 'GUVERNUL'))  # compararea o vede (de aici filtrul propriu)
         self.assertEqual(ARB.clasifica(it('text', '![image](image_1.png) Ministerul', 'Ministerul', True)),
-                         ('fara_ai', 'doar spatii / diacritice / punctuatie / imagine'))
+                         ('fara_ai', 'doar spatii / diacritice / punctuatie / imagine', False))
 
     def test_alt_cu_cifre_ramane_continut(self):
         self.assertEqual(ARB.clasifica(it('text', '<img alt="10,5 mc" src="a.png">', '', False))[0], 'trimite')
@@ -158,7 +163,7 @@ class FiltruTests(unittest.TestCase):
         # „≠” (si forma descompusa) fata de „=” fara cifre: cu e_cantitate pleaca; nu e „doar punctuatie / diacritice”
         for a in ('≠ x', '=' + chr(0x338) + ' x'):
             self.assertEqual(ARB.clasifica(it('text', a, '= x', True))[0], 'trimite', a)
-            self.assertEqual(ARB.clasifica(it('text', a, '= x', False)), ('fara_ai', 'fara cifre si fara cantitati (diferenta de litere)'))
+            self.assertEqual(ARB.clasifica(it('text', a, '= x', False))[::2], ('fara_ai', True))  # fara AI, dar la om
 
     def test_diacritice_langa_cifre_raman_cosmetice(self):
         self.assertEqual(ARB.clasifica(it('text', 'Ștefănești 12', 'Stefanesti 12', True))[0], 'fara_ai')
@@ -185,7 +190,7 @@ class FiltruTests(unittest.TestCase):
 
     def test_fara_ai_tipuri_si_diferente_fara_cifre(self):
         for tip in ('structura_tabele', 'banda_intreaga', 'banda_goala_de_verificat'):
-            self.assertEqual(ARB.clasifica(it(tip, '105', '10,5', True)), ('fara_ai', ARB.FARA_AI_TIP[tip]))
+            self.assertEqual(ARB.clasifica(it(tip, '105', '10,5', True)), ('fara_ai', ARB.FARA_AI_TIP[tip], True))
         self.assertEqual(ARB.clasifica(it('tip_nou', '105', '10,5', True))[0], 'fara_ai')
         self.assertEqual(ARB.clasifica(it('text', 'Teava', 'Țeava'))[0], 'fara_ai')       # doar diacritice
         self.assertEqual(ARB.clasifica(it('text', 'a, b.', 'a b'))[0], 'fara_ai')         # doar punctuatie
@@ -194,6 +199,33 @@ class FiltruTests(unittest.TestCase):
         self.assertEqual(ARB.clasifica(it('text', 'conducta', 'conduta', True))[0], 'trimite')   # marcajul e_cantitate
         self.assertEqual(ARB.clasifica(it('text', 'x²', 'x'))[0], 'trimite')               # cifra Unicode
         self.assertEqual(ARB.clasifica({'tip': 'text', 'citire_lighton': None, 'citire_mineru': '1'})[0], 'fara_ai')
+
+    def test_separatorii_si_granitele_dintre_numere_conteaza(self):
+        # Jakarinos #1353 r1 P1: separatori / operatori / granite de rand INTRE cifre nu sunt „doar punctuatie” -> la Claude
+        for a, b in (('1 / 2', '1 2'), ('12 : 30', '12 30'), ('1\n2', '1 2'), ('1\r\n2', '1 2'), ('1' + chr(0x2028) + '2', '1 2'),
+                     ('12 mc\n13 mc', '12 mc 13 mc'), ('12 ---- 30', '12 30'), ('1 ; 2', '1 2'), ('1 | 2', '1 2'),
+                     ('12 x 30', '12 30'), ('1 * 2', '1 2'), ('12 , 30', '12 30'), ('12 mc, 13 mc', '12 mc 13 mc'),
+                     ('12\n\n30', '12 30'), ('12\n-----\n30', '12 30')):
+            for e in (False, True):
+                self.assertEqual(ARB.clasifica(it('text', a, b, e))[0], 'trimite', (a, b, e))
+                self.assertEqual(ARB.clasifica(it('text', b, a, e))[0], 'trimite', (b, a, e))
+        # neutre: randul gol in plus, linia INTREAGA de chenar dintre randuri, spatiile orizontale, punctuatia din afara numerelor
+        for a, b in (('12\n\n30', '12\n30'), ('12\n-----\n30', '12\n30'), ('12\n  ====  \n\n30', '12\n30'), ('12\r\n30', '12\n30'),
+                     ('12' + chr(0xA0) + '/' + chr(0x2009) + '30', '12 / 30'), ('Nr. 12 / 30.', 'Nr 12 / 30'),
+                     ('Ștefănești 12\n13', 'Stefanesti 12\n13'), ('12 Ștefănești 13', '12 Stefanesti 13'),
+                     ('12 q' + chr(0x327) + ' 13', '12 q 13')):   # literele (si semnele lor) dintre numere le compara cheie_continut
+            self.assertEqual(ARB.clasifica(it('text', a, b, True))[:3:2], ('fara_ai', False), (a, b))
+        self.assertEqual(ARB.proiectie_numerica('Nr. 1 / 2\n\n-----\n3 mc, 4%'), ['1', '/', '2', '\n', '3', ',', '4%'])
+        self.assertEqual(ARB.proiectie_numerica('12 ---- 30'), ['12', '----', '30'])
+
+    def test_la_om_independent_de_tip(self):
+        # Jakarinos #1353 r1 P2 + decizia coordonatoarei (punctul 3): orice fara_ai care nu e doar cosmetic are la_om
+        for x in (it('tip_nou', '105', '10,5', True), {'tip': 'text', 'citire_lighton': None, 'citire_mineru': '1'},
+                  it('text', 'conducta', 'conduta', False), it('structura_tabele', 'a', 'b')):
+            self.assertEqual(ARB.clasifica(x)[::2], ('fara_ai', True), x)
+        for x in (it('text', 'Teava', 'Țeava'), it('text', 'a, b.', 'a b'), it('text', '=====', ''),
+                  it('text', '![image](image_1.png)', 'GUVERNUL', True)):
+            self.assertEqual(ARB.clasifica(x)[::2], ('fara_ai', False), x)
 
 
 class ParitateTests(unittest.TestCase):
@@ -224,7 +256,8 @@ class ParitateTests(unittest.TestCase):
         self.assertEqual(ARB.decizie_din_iesire(ok(), item)['text'], 'B')
         self.assertEqual(ARB.decizie_din_iesire(ok(decizie='text_propus', text='C'), item)['text'], 'C')
         for rau in ('', 'nu e json', '```' + ok() + '```', ok(extra=1), ok(decizie='alta'), ok(decizie='text_propus', text=' '),
-                    ok(motiv='x' * 201), ok(e_cantitate='da')):
+                    ok(motiv='x' * 201), ok(e_cantitate='da'), ok(motiv=''), ok(motiv='   '), ok(motiv='\t' + chr(0xA0) + '\n'),
+                    ok(decizie='text_propus', text='\n' + chr(0x3000))):
             self.assertEqual(ARB.decizie_din_iesire(rau, item)['decizie'], 'needs_human', rau)
 
     def test_diacritice_ca_in_edge(self):
@@ -324,9 +357,135 @@ class PlanTests(unittest.TestCase):
             final = (d / 'text_final.txt').read_text(encoding='utf-8')
             self.assertIn('10,5', final)
             self.assertNotIn('105', final)
-            self.assertEqual(rec['benzi_refacute'], [{'band': 'p0001_b0', 'page': 1, 'aplatizata': True, 'folosita': True}])
+            b = rec['benzi_refacute']
+            self.assertEqual([(x['band'], x['aplatizata'], x['folosita'], x['la_om']) for x in b], [('p0001_b0', True, True, True)])
+            self.assertIn('nu e tabelul rezolvat', b[0]['motiv'])
             st = [x for x in rec['dezacorduri'] if x['tip'] == 'structura_tabele']
             self.assertEqual((st[0]['decizie'], st[0]['ramane']), ('fara_ai', 'om'))
+            # decizia coordonatoarei: banda aplatizata ramane EXPLICIT la om, textul final nu e declarat rezolvat
+            self.assertEqual((rec['sumar']['benzi_la_om'], rec['complet'], rec['text_final_stare']), (1, False, 'provizoriu'))
+            self.assertTrue(all(x['banda_la_om'] for x in rec['dezacorduri']))
+            # si fara niciun item la om (dezacordul de structura scos), banda aplatizata tine rezultatul incomplet
+            ls = [x for x in linii(d / 'dezacorduri.jsonl') if x['tip'] != 'structura_tabele']
+            (d / 'dezacorduri.jsonl').write_text(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in ls), encoding='utf-8')
+            rec = ARB.reconciliaza(d, plan, text_fn)
+            self.assertEqual((rec['sumar']['la_om'], rec['sumar']['benzi_la_om'], rec['complet']), (0, 1, False))
+
+    def test_banda_refacuta_fara_tabel_nu_e_la_om(self):
+        with temporar() as tmp:
+            d, plan = self.pregateste(tmp)
+            ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=Api(self.decide)).plan(d, plan)
+            rec = ARB.reconciliaza(d, plan, text_fn)
+            self.assertEqual([(x['aplatizata'], x['la_om']) for x in rec['benzi_refacute']], [(False, False)])
+            self.assertEqual((rec['sumar']['benzi_la_om'], rec['sumar']['la_om'], rec['complet'], rec['text_final_stare']),
+                             (0, 0, True, 'final'))
+
+    def test_la_om_in_reconciliere_independent_de_tip(self):
+        # Jakarinos #1353 r1 P2: tipul necunoscut / citirea invalida / literele fara cifre ajung la om (si contorul), nu „lighton”;
+        # decizia coordonatoarei (punctul 3): rezultatul e declarat incomplet, LightOn ramane doar text provizoriu
+        with temporar() as tmp:
+            d, plan = self.pregateste(tmp)
+            its = linii(d / 'dezacorduri.jsonl')
+            baza = dict(its[0], band='p0001_b9', page=1)
+            noi = []
+            for i, (tip, a, b) in enumerate((('tip_nou', '105', '10,5'), ('text', None, '1'), ('text', 'conducta', 'conduta'))):
+                x = dict(baza, id='nou%d' % i, tip=tip, citire_lighton=a, citire_mineru=b, e_cantitate=False)
+                x.pop('item_sha256')
+                x['item_sha256'] = item_hash(x)
+                noi.append(x)
+            (d / 'dezacorduri.jsonl').write_text(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in its + noi), encoding='utf-8')
+            ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=Api(self.decide)).plan(d, plan)
+            dec = {x['id']: x for x in linii(d / 'decizii.jsonl')}
+            self.assertEqual([(dec[x['id']]['decizie'], dec[x['id']]['la_om']) for x in noi], [('fara_ai', True)] * 3)
+            rec = ARB.reconciliaza(d, plan, text_fn)
+            r = {x['id']: x['ramane'] for x in rec['dezacorduri']}
+            self.assertEqual([r[x['id']] for x in noi], ['om'] * 3)
+            self.assertEqual((rec['sumar']['la_om'], rec['complet'], rec['text_final_stare']), (3, False, 'provizoriu'))
+            self.assertEqual({r[x['id']] for x in its if dec[x['id']]['decizie'] == 'fara_ai'}, {'lighton'})  # cosmeticele
+            # marcajul lipsa / stricat in decizii.jsonl = la om (fail-closed), iar reclasificarea itemului il pune la om oricum
+            ls = linii(d / 'decizii.jsonl')
+            for x in ls:
+                if x['id'] == 'nou2':
+                    x['la_om'] = False
+                if x['decizie'] == 'fara_ai' and x['id'] not in ('nou0', 'nou1', 'nou2'):
+                    del x['la_om']
+            (d / 'decizii.jsonl').write_text(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in ls), encoding='utf-8')
+            rec = ARB.reconciliaza(d, plan, text_fn)
+            self.assertTrue(all(x['ramane'] == 'om' for x in rec['dezacorduri'] if x['decizie'] == 'fara_ai'))
+
+    def test_publicare_atomica_si_aceeasi_generatie(self):
+        # Jakarinos #1353 r1 P2: textul final si rezolvarea se citesc doar ca pereche din aceeasi generatie
+        with temporar() as tmp:
+            d, plan = self.pregateste(tmp)
+            ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=Api(self.decide)).plan(d, plan)
+            rec = ARB.reconciliaza(d, plan, text_fn)
+            r, date = ARB.citeste_rezolvare(d)
+            self.assertEqual((r['generatie'], r['stare']), (rec['generatie'], 'gata'))
+            self.assertEqual(date, (d / 'text_final.txt').read_bytes())
+            self.assertRegex(r['generatie'], r'^[0-9a-f]{32}$')
+            vechi_text, vechi_rez = (d / 'text_final.txt').read_bytes(), (d / 'rezolvare.json').read_bytes()
+            # (a) cadere la publicarea textului: textul vechi ramane intreg, rezolvarea e „in_lucru” -> perechea refuzata
+            real, apeluri = os.replace, []
+
+            def replace(src, dst):
+                apeluri.append(pathlib.Path(dst).name)
+                if len(apeluri) == 2:
+                    raise OSError('cadere')
+                return real(src, dst)
+            with patch.object(CL.os, 'replace', side_effect=replace):
+                with self.assertRaises(OSError):
+                    ARB.reconciliaza(d, plan, text_fn)
+            self.assertEqual(apeluri, ['rezolvare.json', 'text_final.txt'])  # ordinea: rezolvarea „in_lucru” INAINTEA textului
+            self.assertEqual((d / 'text_final.txt').read_bytes(), vechi_text)
+            self.assertEqual(json.loads((d / 'rezolvare.json').read_text(encoding='utf-8'))['stare'], 'in_lucru')
+            with self.assertRaises(ValueError):
+                ARB.citeste_rezolvare(d)
+            (d / 'text_final.txt').unlink()  # „in_lucru” fara niciun text: tot neterminata
+            with self.assertRaisesRegex(ValueError, 'generatie terminata'):
+                ARB.citeste_rezolvare(d)
+            scrie_atomic(d / 'text_final.txt', vechi_text)
+            # (b) text nou cu rezolvarea veche (cadere intre cele doua): sha nepotrivit -> refuzat
+            (d / 'rezolvare.json').write_bytes(vechi_rez)
+            scrie_atomic(d / 'text_final.txt', vechi_text + b'X')
+            with self.assertRaisesRegex(ValueError, 'nu e textul generatiei'):
+                ARB.citeste_rezolvare(d)
+            # (c) text nescris in generatia noua: textul vechi se scoate, perechea (rezolvare, None) e consistenta
+            ARB.reconciliaza(d, plan, lambda *a, **k: {'sarit': 'sursa PDF negasita'})
+            self.assertFalse((d / 'text_final.txt').exists())
+            r, date = ARB.citeste_rezolvare(d)
+            self.assertEqual((date, r['text_final_stare'], r['complet']), (None, 'nescris', False))
+            scrie_atomic(d / 'text_final.txt', vechi_text)  # text ramas din alta generatie langa o rezolvare fara text
+            with self.assertRaises(ValueError):
+                ARB.citeste_rezolvare(d)
+            # (d) rezolvare stricata / fara generatie
+            for strica in (lambda x: x.pop('generatie'), lambda x: x.update(generatie='abc'), lambda x: x.update(versiune='alta')):
+                ARB.reconciliaza(d, plan, text_fn)
+                x = json.loads((d / 'rezolvare.json').read_text(encoding='utf-8'))
+                strica(x)
+                (d / 'rezolvare.json').write_text(json.dumps(x), encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    ARB.citeste_rezolvare(d)
+
+    def test_text_plan_scrie_atomic(self):
+        # coada.text_plan (text_conv.txt / text_final.txt): o cadere la scriere lasa fisierul vechi intreg, nu unul taiat
+        import fitz
+        with temporar() as root:
+            a = fa_plan(root, 'A', n=1)
+            pdf_dir = root / 'planuri' / 'pdf'
+            pdf_dir.mkdir()
+            doc = fitz.open()
+            doc.new_page().insert_text((72, 72), 'Text nativ al paginii unu ' * 8)
+            doc.save(pdf_dir / 'A.pdf')
+            doc.close()
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = hashlib.sha256((pdf_dir / 'A.pdf').read_bytes()).hexdigest()
+            (a / 'text_final.txt').write_bytes(b'VECHI')
+            with patch.object(CL.os, 'replace', side_effect=OSError('cadere')):
+                with self.assertRaises(OSError):
+                    Q.text_plan(a, plan, texte_benzi={}, nume='text_final.txt')
+            self.assertEqual((a / 'text_final.txt').read_bytes(), b'VECHI')
+            r = Q.text_plan(a, plan, texte_benzi={}, nume='text_final.txt')
+            self.assertEqual(hashlib.sha256((a / 'text_final.txt').read_bytes()).hexdigest(), r['sha256'])
 
     def test_pagina_nativa_deciziile_nu_sunt_declarate_aplicate(self):
         # Jakarinos r1 P2: pe o pagina cu text nativ, asamblarea ia PDF-ul; rezolvare.json nu poate spune „claude”
@@ -374,7 +533,8 @@ class PlanTests(unittest.TestCase):
     def test_decizie_incompleta_nu_se_aplica(self):
         # Jakarinos r1 P2: fara motiv / e_cantitate / anomalie_separator (schema de referinta) sau cu chei straine -> nu se aplica
         for strica in (lambda x: [x.pop(k) for k in ('motiv', 'e_cantitate', 'anomalie_separator')], lambda x: x.update(cheie_noua=1),
-                       lambda x: x.update(motiv='m' * 201)):
+                       lambda x: x.update(motiv='m' * 201), lambda x: x.update(motiv=' \t '),       # #1353 r1 P2: motiv gol dupa strip
+                       lambda x: x.update(la_om=True), lambda x: x.update(la_om=None)):         # o decizie marcata la om nu se aplica
             with temporar() as tmp:
                 d, plan = self.pregateste(tmp)
                 ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=Api(self.decide)).plan(d, plan)
@@ -411,8 +571,7 @@ class PlanTests(unittest.TestCase):
 
 class SigurantaTests(unittest.TestCase):
     def arb(self, root, api, cfg=None, **k):
-        return ARB.Arbitraj(root, 'c000001', dict(CFG, **(cfg or {})), CHEIE, ARB.contract_arbitru(), http=api,
-                            sleep=k.pop('sleep', lambda s: None), **k)
+        return ARB.Arbitraj(root, 'c000001', dict(CFG, **(cfg or {})), CHEIE, ARB.contract_arbitru(), http=api, **k)
 
     def test_plafon_pe_cerere(self):
         with temporar() as tmp:
@@ -421,6 +580,7 @@ class SigurantaTests(unittest.TestCase):
             api = Api(lambda c, n: raspuns('ales_mineru'))
             a = self.arb(tmp / 'coada', api, {'plafon_cerere_usd': 0.03})
             rez = a.plan(d, None)
+            self.assertIsNotNone(a.oprire)
             self.assertEqual(a.oprire.stare, 'plafon')
             self.assertGreaterEqual(len(api.cereri), 1)
             self.assertLess(len(api.cereri), 10)
@@ -441,6 +601,7 @@ class SigurantaTests(unittest.TestCase):
             api = Api(lambda c, n: raspuns('ales_mineru'))
             a = self.arb(tmp / 'coada', api)
             rez = a.plan(d, None)
+            self.assertIsNotNone(a.oprire)
             self.assertEqual((len(api.cereri), a.oprire.stare, rez['nearbitrate']), (0, 'plafon', 3))
             self.assertIn('pe zi', a.oprire.motiv)
             # alta zi = plafon liber
@@ -455,6 +616,7 @@ class SigurantaTests(unittest.TestCase):
             api = Api(lambda c, n: raspuns('needs_human'))
             a = self.arb(tmp / 'coada', api, {'plafon_cerere_usd': 10, 'plafon_zi_usd': 10})
             rez = a.plan(d, None)
+            self.assertIsNotNone(a.oprire)
             self.assertEqual((len(api.cereri), a.oprire.stare, rez['nearbitrate']), (20, 'oprit_needs_human', 10))
             # sub prag (3 din 20 = 15%, nu peste): continua
             d2 = tmp / 'plan2'
@@ -478,45 +640,75 @@ class SigurantaTests(unittest.TestCase):
             self.assertEqual(citiri_din(api.cereri[0])['citire_lighton'], its[1]['citire_lighton'])
             self.assertEqual((rez['necunoscut'], rez['arbitrate']), (1, 1))
 
-    def test_retea_o_singura_reincercare_apoi_necunoscut(self):
-        with temporar() as tmp:
-            d = tmp / 'plan'
-            items_sintetice(d, 2)
-            somn = []
-            api = Api(lambda c, n: ARB.EroareRetea('timeout') if n <= 2 else raspuns('ales_mineru'))
-            a = self.arb(tmp / 'coada', api, sleep=somn.append)
-            rez = a.plan(d, None)
-            self.assertEqual((len(api.cereri), len(somn), rez['necunoscut'], rez['arbitrate']), (3, 1, 1, 1))
-            nec = [x for x in linii(d / 'decizii.jsonl') if x['decizie'] == 'necunoscut'][0]
-            self.assertTrue(nec['cost_estimat'])
-            self.assertGreater(nec['cost_usd'], 0)  # posibil taxat: limita de sus a celor doua incercari
+    def test_rezultat_ambiguu_fara_reincercare_necunoscut_la_om(self):
+        # Jakarinos #1353 r1 P1 (L05 / L22): retea / timeout / 5xx = UN apel, `necunoscut`, rezervarea ramane in plafon, la om;
+        # itemul urmator merge normal, iar la reluare itemul necunoscut nu se mai trimite
+        for esec in (ARB.EroareRetea('timeout'), ARB.EroareRetea('reset'), (500, {'type': 'error'}), (529, None), (503, {}),
+                     (None, None), ('500', {})):
+            with temporar() as tmp:
+                d = tmp / 'plan'
+                its = items_sintetice(d, 2)
+                api = Api(lambda c, n: esec if n == 1 else raspuns('ales_mineru'))
+                a = self.arb(tmp / 'coada', api)
+                rez = a.plan(d, None)
+                self.assertEqual((len(api.cereri), rez['necunoscut'], rez['arbitrate']), (2, 1, 1), esec)
+                nec = [x for x in linii(d / 'decizii.jsonl') if x['decizie'] == 'necunoscut']
+                self.assertEqual([x['item_sha256'] for x in nec], [its[0]['item_sha256']])
+                self.assertEqual((nec[0]['la_om'], nec[0]['cost_estimat']), (True, True))
+                reg = linii(tmp / 'coada' / ARB.FISIER_COST)
+                # rezervarea apelului ambiguu ramane (fara decontare): limita de sus e in ambele plafoane si in decizie
+                self.assertEqual([y['faza'] for y in reg if y['a'] == nec[0]['a']], ['rezervat'])
+                self.assertTrue(all(y['k'] == 1 for y in reg))
+                self.assertEqual(nec[0]['cost_usd'], [y['usd'] for y in reg if y['a'] == nec[0]['a']][0])
+                zi, cer = a.cheltuit()
+                self.assertEqual((zi, cer), (cer, ARB.unitati(nec[0]['cost_usd']) + ARB.unitati(0.0036)))
+                self.arb(tmp / 'coada', api).plan(d, None)
+                self.assertEqual(len(api.cereri), 2)
+                rec = ARB.reconciliaza(d, {'bands': []}, lambda *a, **k: {'sarit': 'fara PDF in test'})
+                x = [y for y in rec['dezacorduri'] if y['decizie'] == 'necunoscut'][0]
+                self.assertEqual(x['ramane'], 'om')
+                self.assertFalse(rec['complet'])
 
-    def test_retea_apoi_reusita_costul_include_estimarea(self):
+    def test_429_refuz_cert_opreste_pasul_fara_cost(self):
         with temporar() as tmp:
             d = tmp / 'plan'
-            items_sintetice(d, 1)
-            api = Api(lambda c, n: ARB.EroareRetea('reset') if n == 1 else raspuns('ales_mineru'))
-            rez = self.arb(tmp / 'coada', api).plan(d, None)
-            x = linii(d / 'decizii.jsonl')[0]
-            self.assertEqual((len(api.cereri), x['decizie'], x['cost_estimat']), (2, 'ales_mineru', True))
-            self.assertGreater(x['cost_usd'], 0.0036)
-            self.assertEqual(rez['arbitrate'], 1)
-
-    def test_5xx_de_doua_ori_necunoscut_costul_ramane_rezervat(self):
-        # Jakarinos r1 P1: un 5xx nu dovedeste ca cererea n-a fost procesata -> costul ramane la limita de sus, in ambele plafoane
-        with temporar() as tmp:
-            d = tmp / 'plan'
-            items_sintetice(d, 1)
-            api = Api(lambda c, n: (529, {'type': 'error'}))
+            items_sintetice(d, 3)
+            api = Api(lambda c, n: (429, {'type': 'error'}))
             a = self.arb(tmp / 'coada', api)
             rez = a.plan(d, None)
+            self.assertIsNotNone(a.oprire)
+            self.assertEqual((len(api.cereri), a.oprire.stare, rez['nearbitrate'], rez['necunoscut']), (1, 'eroare', 3, 0))
+            self.assertIn('429', a.oprire.motiv)
+            self.assertEqual(a.cheltuit(), (0, 0))  # refuz cert = nefacturat
+            # la reluare itemul nu e „necunoscut” (refuzul are `gata`): se poate trimite din nou
+            api2 = Api(lambda c, n: raspuns('ales_mineru'))
+            self.assertEqual(self.arb(tmp / 'coada', api2).plan(d, None)['arbitrate'], 3)
+
+    def test_reluare_costul_insumeaza_toate_incercarile_din_registru(self):
+        # Jakarinos #1353 r1 P2: registru cu doua incercari pe acelasi apel (versiunea cu reincercare) si `start` fara rezultat:
+        # decizia recuperata si rezumatul raporteaza 0,06 (nu doar limita din `start`, 0,03)
+        with temporar() as tmp:
+            d = tmp / 'plan'
+            its = items_sintetice(d, 1)
+            (tmp / 'coada').mkdir()
+            azi = time.strftime('%Y-%m-%d')
+            (tmp / 'coada' / ARB.FISIER_COST).write_text(''.join(json.dumps(x) + '\n' for x in (
+                {'a': 'x1', 'k': 1, 'faza': 'rezervat', 'usd': 0.03, 'zi': azi, 'cerere': 'c000001'},
+                {'a': 'x1', 'k': 1, 'faza': 'decontat', 'usd': 0.03},
+                {'a': 'x1', 'k': 2, 'faza': 'rezervat', 'usd': 0.03, 'zi': azi, 'cerere': 'c000001'},
+                {'a': 'altul', 'k': 1, 'faza': 'rezervat', 'usd': 0.5, 'zi': azi, 'cerere': 'c000009'})), encoding='utf-8')
+            (d / 'arbitraj_apeluri.jsonl').write_text(json.dumps({'a': 'x1', 'id': its[0]['id'], 'item_sha256': its[0]['item_sha256'],
+                                                                 'faza': 'start', 'cerere': 'c000001', 'limita': 0.03}) + '\n',
+                                                     encoding='utf-8')
+            api = Api(lambda c, n: raspuns('ales_mineru'))
+            a = self.arb(tmp / 'coada', api)
+            rez = a.plan(d, None)
+            self.assertEqual((len(api.cereri), rez['necunoscut'], rez['cost_usd']), (0, 1, 0.06))
             x = linii(d / 'decizii.jsonl')[0]
-            self.assertEqual((len(api.cereri), x['decizie'], x['cost_estimat'], rez['necunoscut']), (2, 'necunoscut', True, 1))
-            rez_ = [y for y in linii(tmp / 'coada' / ARB.FISIER_COST) if y['faza'] == 'rezervat']
-            zi, cer = a.cheltuit()
-            self.assertEqual(zi, cer)
-            self.assertEqual(cer, sum(ARB.unitati(y['usd']) for y in rez_))
-            self.assertGreater(cer, 0)
+            self.assertEqual((x['decizie'], x['cost_usd'], x['la_om']), ('necunoscut', 0.06, True))
+            self.assertEqual(a.cheltuit()[1], ARB.unitati(0.06))
+            # fara nicio linie in registru: limita din `start`
+            self.assertEqual(a.cost_apel('nimic', 0.02), 0.02)
 
     def test_zi_imposibila_in_registru_blocheaza(self):
         # Jakarinos r2 P2: forma corecta, data imposibila
@@ -562,6 +754,7 @@ class SigurantaTests(unittest.TestCase):
             api = Api(lambda c, n: (401, {'type': 'error'}))
             a = self.arb(tmp / 'coada', api)
             rez = a.plan(d, None)
+            self.assertIsNotNone(a.oprire)
             self.assertEqual((len(api.cereri), a.oprire.stare, rez['nearbitrate']), (1, 'eroare', 3))
 
     def test_refuz_400_la_om_si_continua(self):
@@ -583,16 +776,43 @@ class SigurantaTests(unittest.TestCase):
             self.assertEqual((x['decizie'], x['cost_estimat']), ('needs_human', True))
             self.assertGreater(x['cost_usd'], 0.01)
 
-    def test_raspuns_taiat_sau_refuzat_fara_decizie(self):
-        for motiv in ('max_tokens', 'refusal'):
+    def test_raspuns_in_afara_plicului_strict_fara_decizie(self):
+        # Jakarinos #1353 r1 P2: lista INCHISA de stop_reason (doar end_turn); lipsa / necunoscut / taiat / refuzat = respins; plicul
+        # mesajului si blocurile content verificate; motivul obligatoriu dupa strip
+        def fara(k):
+            return lambda j: j.pop(k)
+        stricari = [('stop max_tokens', lambda j: j.update(stop_reason='max_tokens')),
+                    ('stop refusal', lambda j: j.update(stop_reason='refusal')),
+                    ('stop lipsa', fara('stop_reason')), ('stop null', lambda j: j.update(stop_reason=None)),
+                    ('stop necunoscut', lambda j: j.update(stop_reason='altceva')),
+                    ('stop tool_use', lambda j: j.update(stop_reason='tool_use')),
+                    ('stop_sequence', lambda j: j.update(stop_reason='stop_sequence')),
+                    ('pause_turn', lambda j: j.update(stop_reason='pause_turn')),
+                    ('fara type', fara('type')), ('fara role', fara('role')), ('rol user', lambda j: j.update(role='user')),
+                    ('doua texte', lambda j: j['content'].append(dict(j['content'][0]))),
+                    ('bloc tool_use', lambda j: j['content'].append({'type': 'tool_use', 'id': 'x', 'name': 'y', 'input': {}})),
+                    ('content gol', lambda j: j.update(content=[])), ('content obiect', lambda j: j.update(content={'type': 'text'})),
+                    ('text nesir', lambda j: j['content'][0].update(text=None)),
+                    ('motiv spatii', lambda j: j['content'][0].update(text=json.dumps({
+                        'decizie': 'ales_mineru', 'text': '', 'motiv': '  \t' + chr(0xA0), 'e_cantitate': True,
+                        'anomalie_separator': False})))]
+        for nume, strica in stricari:
             with temporar() as tmp:
                 d = tmp / 'plan'
                 items_sintetice(d, 1)
                 st, j = raspuns('ales_mineru')
-                j['stop_reason'] = motiv
+                strica(j)
                 self.arb(tmp / 'coada', Api(lambda c, n: (st, j))).plan(d, None)
                 x = linii(d / 'decizii.jsonl')[0]
-                self.assertEqual((x['decizie'], x['cost_usd']), ('needs_human', 0.0036), motiv)
+                self.assertEqual((x['decizie'], x['cost_usd'], x['la_om']), ('needs_human', 0.0036, True), nume)
+        # pozitiv: blocurile de gandire (fara text) langa un singur bloc text sunt admise
+        with temporar() as tmp:
+            d = tmp / 'plan'
+            items_sintetice(d, 1)
+            st, j = raspuns('ales_mineru')
+            j['content'].insert(0, {'type': 'thinking', 'thinking': '', 'signature': 's'})
+            self.arb(tmp / 'coada', Api(lambda c, n: (st, j))).plan(d, None)
+            self.assertEqual(linii(d / 'decizii.jsonl')[0]['decizie'], 'ales_mineru')
 
     def test_ziua_plafonului_in_fusul_romaniei(self):
         a = self.arb(pathlib.Path('.'), None, acum=lambda: 1796854200)  # 09.12.2026 22:10 UTC = 10.12 00:10 la Bucuresti
@@ -689,6 +909,8 @@ class CoadaTests(unittest.TestCase):
             self.assertEqual((c['stare'], a['stare'], a['arbitrate'], len(api.cereri)), ('gata', 'complet', 1, 1))
             self.assertIn('10,5 mc', (plan / 'text_final.txt').read_text(encoding='utf-8'))
             self.assertEqual(a['text_final']['sha256'], hashlib.sha256((plan / 'text_final.txt').read_bytes()).hexdigest())
+            self.assertEqual((a['la_om'], a['benzi_la_om'], a['rezultat_complet'], a['text_final']['stare']), (0, 0, True, 'final'))
+            self.assertEqual(a['text_final']['generatie'], ARB.citeste_rezolvare(plan)[0]['generatie'])
             jurnal = (s.dir / 'jurnal.jsonl').read_text(encoding='utf-8') + (s.dir / 'cereri' / 'c000001.json').read_text(encoding='utf-8')
             for continut in ('Cantitate', '10,5', 'mc pentru', 'vazut in imagine'):  # niciun text din document / de la model
                 self.assertNotIn(continut, jurnal)
@@ -717,6 +939,18 @@ class CoadaTests(unittest.TestCase):
             c = s.coada.citeste('c000002')
             self.assertEqual((c['stare'], c['planuri'][0]['arbitraj']['stare'], len(api.cereri)), ('gata', 'complet', 2))
             self.assertEqual(c['planuri'][0]['arbitraj']['arbitrate'], 2)
+
+    def test_retea_in_coada_un_apel_necunoscut_la_om(self):
+        # Jakarinos #1353 r1 P1: fara reincercare si in procesul cozii; itemul ambiguu ajunge in contorul la_om, rezultat incomplet
+        with temporar() as tmp:
+            api = Api(lambda c, n: ARB.EroareRetea('timeout'))
+            s, plan = self.sistem(tmp, config={'activ': True}, api=api)
+            s.lucreaza()
+            c = s.coada.citeste('c000001')
+            a = c['planuri'][0]['arbitraj']
+            self.assertEqual((c['stare'], a['stare'], len(api.cereri), a['necunoscut'], a['la_om'], a['rezultat_complet']),
+                             ('gata', 'complet', 1, 1, 1, False))
+            self.assertEqual(a['text_final']['stare'], 'provizoriu')
 
     def test_eroare_in_arbitraj_nu_strica_cererea(self):
         with temporar() as tmp:

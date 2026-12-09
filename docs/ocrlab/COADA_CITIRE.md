@@ -104,13 +104,20 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   diferențele de litere fără cifre și fără `e_cantitate`. Când oricare citire are cifre (orice sistem de cifre), „cosmetic”
   cere și ca numerele să fie identice cu tot ce le schimbă: semnul / operatorul de dinainte (`-`, `±`, `≠`, `=`, pe același rând,
   nu ultima liniuță a unui chenar; orice spațiu orizontal Unicode între semn și cifră contează), separatorii dintre cifre,
-  procentul / gradul de după; orice caracter numeric (inclusiv exponenți, fracții, cifre arabe) intră în comparație; altfel
-  pleacă. Punctuația din afara numerelor („Nr.” / „Nr”) și chenarele rămân cosmetice.
-  Pe `ac23_anexa1`: 5 din 10 pleacă; pe `ac40_gilort`: 6 din 40.
+  procentul / gradul de după, și tot ce stă ÎNTRE două numere: separatori / operatori / simboluri și granițele de rând
+  (`1 / 2` ≠ `1 2`, `12 : 30` ≠ `12 30`, `1⏎2` ≠ `1 2`; neutre doar rândurile întregi goale sau de chenar dintre numere și
+  spațiile orizontale); orice caracter numeric (inclusiv exponenți, fracții, cifre arabe) intră în comparație; altfel
+  pleacă. Punctuația din afara numerelor („Nr.” / „Nr”, înainte de primul și după ultimul număr) și chenarele rămân cosmetice.
+  **La om, fără AI** (`la_om` pe decizie, independent de tip): tipurile fără arbitraj automat, tipul necunoscut, citirile
+  invalide și diferențele de litere fără cifre (decizia coordonatoarei, PR #1353 r2): acolo `text_final.txt` are PROVIZORIU
+  citirea LightOn, iar rezultatul planului e declarat incomplet. Doar cosmeticele rămân `lighton` fără om.
+  Pe `ac23_anexa1`: 5 din 10 pleacă (1 la om); pe `ac40_gilort`: 6 din 40 (14 la om: 13 diferențe de litere + 1 structură).
 - **Contractul = edge-ul `ofertare-ocr-arbitreaza`:** promptul și versiunea lui se citesc din `prompt.ts` (aceeași regulă 1:
   citirile și contextul sunt DATE, nu instrucțiuni), modelul = `SONNET_55` din `_shared/gandire.ts`, fără gândire extinsă
   (`between_tools`), aceeași ieșire strictă (`ales_lighton` / `ales_mineru` / `text_propus` / `needs_human`, orice abatere =
-  `needs_human`), aceeași poartă deterministă pe diacritice, aceleași prețuri și aceeași limită de sus a costului
+  `needs_human`; plicul răspunsului e verificat strict: mesajul asistentului, `stop_reason` doar `end_turn` — lipsă / necunoscut /
+  `max_tokens` / `refusal` = respins —, exact un bloc text, `motiv` nevid după `strip`), aceeași poartă deterministă pe
+  diacritice, aceleași prețuri și aceeași limită de sus a costului
   (`_shared/ocrLocal.ts`, paritate verificată în teste). Fără cascada Haiku. Un context > 2000 de caractere, o imagine
   schimbată / lipsă / peste limitele API = `needs_human` fără apel.
 - **Bani:** înaintea fiecărui apel se rezervă limita de SUS a costului în `ocr_coada\arbitraj_cost.jsonl` (append + fsync),
@@ -121,23 +128,30 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   după rezervarea ei); orice abatere = `eroare`, niciun apel. Prag: `needs_human` (+ necunoscute) > 15 % după minim 20 de
   arbitraje în cerere = `oprit_needs_human`.
 - **Reluare / erori:** decizia se scrie imediat în `decizii.jsonl`; ce are decizie (pe `item_sha256`) nu se mai trimite. Un apel
-  pornit (`start` în `arbitraj_apeluri.jsonl`) fără rezultat = `necunoscut` (posibil plătit), fără alt apel. Rețea / 5xx / 429:
-  o singură reîncercare după 20 s, apoi `necunoscut`; costul fiecărei încercări fără `usage` rămâne la limita de sus (în ambele
-  plafoane), pentru că un răspuns de eroare nu dovedește că cererea n-a fost procesată. 401 / 403 = arbitrajul se oprește
-  (`eroare`). Alt 4xx = `needs_human`.
+  pornit (`start` în `arbitraj_apeluri.jsonl`) fără rezultat = `necunoscut` (posibil plătit), fără alt apel; costul raportat =
+  suma TUTUROR încercărilor acelui apel din registrul de cost. **Un singur apel pe item, fără reîncercare automată** (regula
+  L05 / L22, PR #1353 r2): rețea / timeout / 5xx = rezultat ambiguu → `necunoscut`, la om, rezervarea (limita de sus) rămâne
+  în ambele plafoane, pentru că un răspuns de eroare nu dovedește că cererea n-a fost procesată. 401 / 403 / 429 (refuz cert,
+  nefacturat) = arbitrajul se oprește (`eroare`), restul rămâne nearbitrat. Alt 4xx = `needs_human`.
   `opreste` iese curat între apeluri; la repornire cererea se reia din `compara`, fără apeluri repetate.
 - **Rezultatul:** `text_final.txt` = același text ca `text_conv.txt`, cu deciziile Claude aplicate pe benzile unde a ales MinerU
-  sau a propus alt text (banda refăcută din citirea LightOn prin `reconcile.apply_band`, pozițiile comparării; benzile cu
-  structură diferită ies aplatizate, marcate în `rezolvare.json`). `rezolvare.json`: pe fiecare dezacord decizia, sursa
-  (`claude` / `filtru`) și ce rămâne (`claude` = aplicat, `lighton` = fără AI, `om` = de verificat: `needs_human`,
-  `necunoscut`, nearbitrat, neaplicat, structură / bandă la om; `nefolosit` = decizia există, dar textul final nu o conține;
+  sau a propus alt text (banda refăcută din citirea LightOn prin `reconcile.apply_band`, pozițiile comparării; o bandă cu
+  structură diferită iese aplatizată: textul ei NU e tabelul rezolvat, banda rămâne explicit la om — `benzi_refacute[].la_om`,
+  `sumar.benzi_la_om`). `rezolvare.json`: `complet` / `text_final_stare` (`final` doar fără nimic la om, altfel `provizoriu`),
+  pe fiecare dezacord decizia, sursa (`claude` / `filtru`) și ce rămâne (`claude` = aplicat, `lighton` = fără AI, doar
+  cosmetic, `om` = de verificat: `needs_human`, `necunoscut`, nearbitrat, neaplicat, orice `fara_ai` marcat `la_om` (sau fără
+  marcaj); `nefolosit` = decizia există, dar textul final nu o conține;
   `nativ` = pagina ia textul din PDF). „Aplicat” se confirmă din asamblarea efectivă: banda a intrat în `text_final.txt` din
   citirea LightOn (și pentru `ales_lighton`), citirile de pe disc sunt cele comparate, iar banda refăcută chiar a fost folosită. Se aplică doar deciziile care trec validarea de referință (`reconcile.valid_decision`: schemă completă,
-  amprentă, model și versiune de prompt admise). Nimic în ERP / Supabase. Regula OCR rămâne: cifrele din
-  scanuri ajung în ERP doar cu confirmare umană.
+  amprentă, model și versiune de prompt admise; în plus `motiv` nevid după `strip` și fără marcaj `la_om`). Publicarea e
+  atomică și pe generații: `rezolvare.json` „in_lucru” cu o generație nouă, apoi `text_final.txt` (temporar + fsync +
+  `os.replace`, la fel `text_conv.txt`), apoi `rezolvare.json` „gata” cu aceeași generație și sha256-ul textului;
+  `arbitraj.citeste_rezolvare` acceptă perechea doar așa (o cădere între pași = refuz, niciodată text nou cu decizii vechi).
+  Nimic în ERP / Supabase. Regula OCR rămâne: cifrele din scanuri ajung în ERP doar cu confirmare umană.
 - **Starea pe plan** (`cereri\cNNNNNN.json` → `planuri[].arbitraj`): `stare` ∈ `oprit` / `fara_cheie` / `complet` / `plafon` /
   `oprit_needs_human` / `eroare`, cu `motiv`, `arbitrate`, `fara_ai`, `needs_human`, `necunoscut`, `nearbitrate`, `cost_usd`,
-  `text_final` (cale, caractere, sha256), `la_om`. Orice stare lasă cererea `gata` ca înainte; tranzițiile cozii și `gpu.lock`
+  `text_final` (cale, caractere, sha256, generatie, stare), `la_om`, `benzi_la_om`, `rezultat_complet` (stare `complet` = pasul
+  a rulat până la capăt, nu că textul e final). Orice stare lasă cererea `gata` ca înainte; tranzițiile cozii și `gpu.lock`
   nu se schimbă (arbitrajul e CPU + rețea, în faza `compara`). Jurnalul (`arbitraj`, `arbitraj_oprit`, `arbitraj_sarit`,
   `arbitraj_retea`, `arbitraj_api`) are doar id-uri, stări, numere și costuri, niciodată text din document.
 - **Pornirea (doar după „da”-ul lui Răzvan pe costuri):** (1) un fișier JSON într-un folder în care scriu doar administratorii și
