@@ -15,14 +15,15 @@ export const canonDenumire = s => String(s ?? '').normalize('NFC').trim().replac
 // UM: litere mici, fără spații și puncte („Buc.” = „buc”); alte sinonime (m / ml / metri) NU se ghicesc.
 export const canonUm = s => String(s ?? '').normalize('NFC').trim().toLocaleLowerCase('ro-RO').replace(/[\s.]+/g, '')
 
-// Model ILIKE care prinde cel puțin denumirea canonică: cuvintele cu metacaracterele \ % _ escapate, legate cu %
-// (spațiile multiple din BD). Potrivirea EXACTĂ se face apoi în client (PostgREST mai tratează și `*` ca %).
-export const modelIlike = canon => canon.split(' ').map(w => w.replace(/[\\%_]/g, c => '\\' + c)).join('%')
+// Model ILIKE care prinde TOATE formele cu aceeași denumire canonică: cuvintele cu metacaracterele \ % _ escapate, legate cu %
+// și încadrate de % (r2, Jakarinos: spațiile de la margini / multiple din BD — „ Tabla ” trebuie găsită pentru „tabla”).
+// Prinde și denumiri mai lungi; potrivirea EXACTĂ se face apoi în client (PostgREST mai tratează și `*` ca %).
+export const modelIlike = canon => '%' + canon.split(' ').map(w => w.replace(/[\\%_]/g, c => '\\' + c)).join('%') + '%'
 
 const gol = v => v == null || String(v).trim() === ''
-export const PLAFON_CANDIDATI = 50
 
-// linii: ex.linii din modal. cauta(model) → Promise<{ data, error }> cu rânduri productie_materiale { id, denumire, um, cantitate, cost_mediu }.
+// linii: ex.linii din modal. cauta(model) → Promise<{ data, error }> cu TOATE rândurile productie_materiale care potrivesc
+// modelul (apelantul citește complet, keyset), { id, denumire, um, cantitate, cost_mediu }.
 // Întoarce { ok:true, plan:[{ nr, linie, denumire, canon, um, cant, pret, material|null }] } sau { ok:false, eroare }.
 export async function planFactura(linii, cauta) {
   const deStoc = []
@@ -53,8 +54,8 @@ export async function planFactura(linii, cauta) {
   for (const canon of umPeNume.keys()) {
     const r = await cauta(modelIlike(canon))
     if (r?.error) throw new Error('Nu am putut verifica stocul de materii prime: ' + (r.error.message || 'eroare') + '. Nimic nu a fost scris.')
-    const randuri = r?.data || []
-    if (randuri.length > PLAFON_CANDIDATI) throw new Error(`Prea multe materiale asemănătoare cu „${canon}”; nu pot decide sigur. Nimic nu a fost scris.`)
+    if (!Array.isArray(r?.data)) throw new Error('Nu am putut verifica stocul de materii prime (răspuns incomplet). Nimic nu a fost scris.')
+    const randuri = r.data
     const exacte = randuri.filter(m => canonDenumire(m.denumire) === canon)
     if (exacte.length > 1) return { ok: false, eroare: `În stoc există ${exacte.length} materiale cu denumirea „${exacte[0].denumire}” (id ${exacte.map(m => m.id).join(', ')}); nu știu la care să adaug. Unifică-le sau redenumește linia.` }
     const m = exacte[0] || null
@@ -65,6 +66,16 @@ export async function planFactura(linii, cauta) {
     materialPeNume.set(canon, m)
   }
   return { ok: true, plan: deStoc.map(p => ({ ...p, material: materialPeNume.get(p.canon) })) }
+}
+
+// UPDATE-ul de stoc al unui material existent, condiționat (CAS, L01) pe TOT ce a decis planul: cantitate, cost, UM, denumire.
+// r2 (Jakarinos): fără UM / denumire în condiție, o schimbare de UM între plan și scriere ar fi adunat kilograme peste metri.
+// m = materialul citit (sau starea lui după o linie anterioară din aceeași factură); nou = { cantitate, cost_mediu }.
+// Întoarce promisiunea { data, error } (data = rândurile atinse; 0 = conflict).
+export function actualizeazaStocCas(db, m, nou, acum = new Date().toISOString()) {
+  let q = db.from('productie_materiale').update({ ...nou, updated_at: acum }).eq('id', m.id)
+  for (const c of ['cantitate', 'cost_mediu', 'um', 'denumire']) q = m[c] == null ? q.is(c, null) : q.eq(c, m[c])
+  return q.select('id')
 }
 
 // Cost mediu ponderat după o intrare — EXACT formula de dinainte (neschimbată de #4; costul vechi necunoscut tratat ca 0

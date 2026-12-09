@@ -9,7 +9,8 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
-import { planFactura, PLAFON_CANDIDATI, costMediuDupaIntrare } from './productieFacturaPlan.js'
+import { planFactura, costMediuDupaIntrare, actualizeazaStocCas } from './productieFacturaPlan.js'
+import { paginareKeyset } from './hrDeciziiUtil.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
 import { verificaFinalizare, esecSigur } from './productieLot.js'
 
@@ -771,8 +772,16 @@ function FacturaAiModal({ pending, onClose, onSaved, onError }) {
     try {
       // #4 (bug hunt 09.12.2026): planul complet ÎNAINTEA oricărei scrieri — material identificat neambiguu (denumire exactă,
       // fără ilike(...).limit(1)), UM identic cu al materialului, linii de stoc valide (productieFacturaPlan.js)
-      const rezPlan = await planFactura(ex.linii, model => supabase.from('productie_materiale')
-        .select('id, denumire, um, cantitate, cost_mediu').ilike('denumire', model).limit(PLAFON_CANDIDATI + 1))
+      // r2: candidații se citesc COMPLET (keyset pe id până la pagina goală), fără plafon care ar putea ascunde o dublură
+      const rezPlan = await planFactura(ex.linii, async model => {
+        try {
+          return { data: await paginareKeyset((ultim, n) => {
+            let q = supabase.from('productie_materiale').select('id, denumire, um, cantitate, cost_mediu')
+              .ilike('denumire', model).order('id', { ascending: true }).limit(n)
+            return ultim == null ? q : q.gt('id', ultim)
+          }), error: null }
+        } catch (e) { return { data: null, error: e } }
+      })
       if (!rezPlan.ok) { onError(rezPlan.eroare); return }
       const { data: { user } } = await supabase.auth.getUser()
       const antet = {
@@ -802,11 +811,8 @@ function FacturaAiModal({ pending, onClose, onSaved, onError }) {
         if (m) {
           // cost mediu ponderat — aceeași formulă ca înainte; scrierea e verificată (înainte, eroarea UPDATE-ului se ignora)
           const nou = costMediuDupaIntrare(m.cantitate, m.cost_mediu, p.cant, p.pret)
-          // L01: CAS pe stocul și costul citite — o mișcare concurentă nu mai e suprascrisă în tăcere
-          let q = supabase.from('productie_materiale')
-            .update({ ...nou, updated_at: new Date().toISOString() }).eq('id', m.id).eq('cantitate', m.cantitate)
-          q = m.cost_mediu == null ? q.is('cost_mediu', null) : q.eq('cost_mediu', m.cost_mediu)
-          const { data: upd, error: eU } = await q.select('id')
+          // L01: CAS pe stocul, costul, UM-ul și denumirea citite (UM-ul verificat în plan nu se poate schimba între timp)
+          const { data: upd, error: eU } = await actualizeazaStocCas(supabase, m, nou)
           if (eU) throw new Error(`stocul materialului „${m.denumire}”: ${eU.message}`)
           if (!upd?.length) throw new Error(`stocul materialului „${m.denumire}” nu s-a actualizat (s-a schimbat între timp, nu mai există sau nu ai drept)`)
           m = { ...m, ...nou }
@@ -929,11 +935,14 @@ function DocumentModal({ stoc = [], materiale = [], onClose, onSaved, onError })
       // agrementul se leagă și pe produs (nr afișat pe card + folosit în declarații)
       if (f.tip === 'agrement' && f.produs_id) {
         // bug hunt 09.12.2026: eroarea se ignora și se afișa succes; documentul e salvat, legătura pe produs se raportează separat
-        const { data: upd, error: eA } = await supabase.from('productie_produse').update({ agrement_nr: f.denumire.trim() }).eq('id', Number(f.produs_id)).select('id')
-        if (eA || !upd?.length) {
+        const rA = await supabase.from('productie_produse').update({ agrement_nr: f.denumire.trim() }).eq('id', Number(f.produs_id)).select('id')
+        if (rA.error || !rA.data?.length) {
           setBusy(false)
           onSaved()
-          return onError(`Documentul s-a salvat, dar nr. agrementului NU s-a trecut pe produs (${eA?.message || 'produsul nu s-a actualizat'}). Completează-l din fișa produsului.`)
+          // r2 (L05): refuz sigur (4xx / 0 rânduri) ≠ rezultat necunoscut (rețea / 5xx); scrierea e idempotentă (aceeași valoare)
+          return onError(rA.error && !esecSigur(rA)
+            ? `Documentul s-a salvat; trecerea nr. agrementului pe produs are rezultat necunoscut (${rA.error.message}). Verifică fișa produsului.`
+            : `Documentul s-a salvat, dar nr. agrementului NU s-a trecut pe produs (${rA.error?.message || 'produsul nu s-a actualizat'}). Completează-l din fișa produsului.`)
         }
       }
       setBusy(false)
@@ -1055,12 +1064,15 @@ function GenDocModal({ ctx, documente = [], onClose, onSaved, onError }) {
       // evidența documentelor emise
       const { data: { user } } = await supabase.auth.getUser()
       // bug hunt 09.12.2026: eroarea evidenței se ignora și se afișa succes complet
-      const { error: eEv } = await supabase.from('productie_documente').insert({
+      const rEv = await supabase.from('productie_documente').insert({
         tip: tipDoc, denumire: nrDoc, produs_id: produs.produs_id, lot_id: lot.id,
         note: [f.beneficiar.trim(), f.obiect.trim()].filter(Boolean).join(' · ') || null, uploaded_by: user?.id || null,
       })
       setBusy(false)
-      if (eEv) return onError(`PDF-ul ${nrDoc} s-a generat, dar NU a intrat în evidența documentelor emise (${eEv.message}). Adaugă-l manual în Documente.`)
+      // r2 (L05): la rezultat necunoscut evidența poate exista deja → se verifică înainte de orice adăugare (fără dublură)
+      if (rEv.error) return onError(esecSigur(rEv)
+        ? `PDF-ul ${nrDoc} s-a generat, dar NU a intrat în evidența documentelor emise (${rEv.error.message}). Adaugă-l manual în Documente.`
+        : `PDF-ul ${nrDoc} s-a generat; înregistrarea în evidența documentelor are rezultat necunoscut (${rEv.error.message}). Reîncarcă și verifică în Documente înainte să-l adaugi.`)
       onSaved(`✓ ${titlu.charAt(0) + titlu.slice(1).toLowerCase()} generată (${nrDoc})`)
     } catch (e) { setBusy(false); onError('Eroare PDF: ' + (e?.message || e)) }
   }

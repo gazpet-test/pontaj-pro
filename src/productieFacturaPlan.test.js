@@ -1,7 +1,7 @@
 // Bug hunt 09.12.2026 #4: factura de producție — material identificat neambiguu, refuz la UM diferită, plan înaintea scrierilor.
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { planFactura, canonDenumire, canonUm, modelIlike, costMediuDupaIntrare, PLAFON_CANDIDATI } from './productieFacturaPlan.js'
+import { planFactura, canonDenumire, canonUm, modelIlike, costMediuDupaIntrare, actualizeazaStocCas } from './productieFacturaPlan.js'
 
 // Căutarea simulată: ILIKE (fără diferență de litere, % = orice, \ escapează) pe lista de materiale.
 const cautaIn = materiale => async model => {
@@ -43,11 +43,24 @@ describe('planFactura (#4)', () => {
     assert.match(r.eroare, /2 materiale/)
   })
 
+  it('r2 (contraexemplul Jakarinos): spații la margini / multiple în BD — „Tabla” și „ Tabla ” = ambiguu, nu primul găsit', async () => {
+    const bd = [{ id: 1, denumire: 'Tabla', um: 'kg', cantitate: 5, cost_mediu: 1 }, { id: 2, denumire: ' Tabla ', um: 'm', cantitate: 3, cost_mediu: 2 }]
+    const r = await planFactura([linie({ descriere: 'Tabla', um: 'kg' })], cautaIn(bd))
+    assert.equal(r.ok, false)
+    assert.match(r.eroare, /2 materiale/)
+  })
+
+  it('r2: doar varianta cu spații există în BD → se găsește (nu se creează un material nou)', async () => {
+    const r = await planFactura([linie({ descriere: 'tabla  zincata', um: 'kg' })], cautaIn([{ id: 7, denumire: '  Tabla   Zincata ', um: 'kg', cantitate: 5, cost_mediu: 1 }]))
+    assert.equal(r.ok, true)
+    assert.equal(r.plan[0].material.id, 7)
+  })
+
   it('metacaracterele din denumire (% _) nu potrivesc altceva', async () => {
     const r = await planFactura([linie({ descriere: 'Flanșă DN1_0', um: 'buc' })], cautaIn(MAT))
     assert.equal(r.ok, true)
     assert.equal(r.plan[0].material, null)
-    assert.equal(modelIlike('a%b_c\\d'), 'a\\%b\\_c\\\\d')
+    assert.equal(modelIlike('a%b_c\\d'), '%a\\%b\\_c\\\\d%')
   })
 
   it('aceeași denumire de două ori în factură cu UM diferite → refuz', async () => {
@@ -72,16 +85,66 @@ describe('planFactura (#4)', () => {
     assert.equal(r.plan[0].pret, null)
   })
 
-  it('eroarea de căutare sau prea mulți candidați = excepție (nimic scris), nu „material nou”', async () => {
+  it('eroarea de căutare sau răspunsul fără listă = excepție (nimic scris), nu „material nou”', async () => {
     await assert.rejects(planFactura([linie()], async () => ({ data: null, error: { message: 'timeout' } })), /Nimic nu a fost scris/)
-    const multe = Array.from({ length: PLAFON_CANDIDATI + 1 }, (_, i) => ({ id: 100 + i, denumire: 'Țeavă OL 114x4 v' + i, um: 'kg' }))
-    await assert.rejects(planFactura([linie()], async () => ({ data: multe, error: null })), /Prea multe/)
+    await assert.rejects(planFactura([linie()], async () => ({ data: null, error: null })), /Nimic nu a fost scris/)
+  })
+
+  it('mulți candidați asemănători nu mai sunt plafonați: se alege doar potrivirea exactă', async () => {
+    const multe = Array.from({ length: 120 }, (_, i) => ({ id: 100 + i, denumire: 'Țeavă OL 114x4 v' + i, um: 'kg' }))
+    const r = await planFactura([linie()], cautaIn([...multe, MAT[0]]))
+    assert.equal(r.ok, true)
+    assert.equal(r.plan[0].material.id, 1)
   })
 
   it('canonizări', () => {
     assert.equal(canonDenumire('  Țeavă   OL '), 'țeavă ol')
     assert.equal(canonUm(' Buc. '), 'buc')
     assert.notEqual(canonUm('m'), canonUm('ml'))
+  })
+})
+
+describe('actualizeazaStocCas (#4 r2, L01)', () => {
+  // BD simulat: UPDATE condiționat care aplică filtrele eq / is pe rândul curent
+  const bd = rand => {
+    const stare = { rand: { ...rand } }
+    return {
+      stare,
+      from(t) {
+        assert.equal(t, 'productie_materiale')
+        return {
+          update(val) {
+            const f = []
+            const q = {
+              eq(c, v) { f.push(r => r[c] === v); return q },
+              is(c, v) { f.push(r => r[c] === v); return q },
+              select() {
+                const ok = f.every(x => x(stare.rand))
+                if (ok) Object.assign(stare.rand, val)
+                return Promise.resolve({ data: ok ? [{ id: stare.rand.id }] : [], error: null })
+              },
+            }
+            return q
+          },
+        }
+      },
+    }
+  }
+
+  it('contraexemplul Jakarinos: planul a citit „kg”, între timp UM-ul devine „m” (cantitate și cost neschimbate) → conflict, nimic adunat', async () => {
+    const citit = { id: 1, denumire: 'Țeavă OL 114x4', um: 'kg', cantitate: 500, cost_mediu: 6 }
+    const db = bd({ ...citit, um: 'm' })
+    const r = await actualizeazaStocCas(db, citit, { cantitate: 512, cost_mediu: 6.01 })
+    assert.equal(r.data.length, 0)
+    assert.equal(db.stare.rand.cantitate, 500)
+  })
+
+  it('denumire schimbată între timp → conflict; fără schimbări → actualizat; cost null → condiție is null', async () => {
+    const citit = { id: 1, denumire: 'Țeavă OL 114x4', um: 'kg', cantitate: 500, cost_mediu: null }
+    assert.equal((await actualizeazaStocCas(bd({ ...citit, denumire: 'Altceva' }), citit, { cantitate: 512, cost_mediu: 6 })).data.length, 0)
+    const db = bd(citit)
+    assert.equal((await actualizeazaStocCas(db, citit, { cantitate: 512, cost_mediu: 6 })).data.length, 1)
+    assert.equal(db.stare.rand.cantitate, 512)
   })
 })
 
