@@ -59,21 +59,20 @@ async function submitAlimentare(payload) {
   return { status: res.status, corp }
 }
 
-async function lookupBonByCod(cod) {
-  const res = await fetch(`${SUPABASE_URL}/functions/v1/qr-bon-comun-lookup?cod=${encodeURIComponent(cod)}`, {
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${SUPABASE_ANON_KEY}`, 'apikey': SUPABASE_ANON_KEY },
+// Bonurile comune (09.12.2026, F05): serverul le arată doar cu PIN-ul șoferului (verificat acolo, cu limită pe PIN-uri greșite) →
+// POST cu utilajul + PIN-ul în corp (nu în URL). Răspunsul fără `bonuri` / `bon` = eroare (mesajul serverului), nu „niciun bon”.
+async function lookupBonComun(corp) {
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/qr-bon-comun-lookup`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${SUPABASE_ANON_KEY}`, 'apikey': SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify(corp),
   })
-  return await res.json()
+  let data = null
+  try { data = await res.json() } catch { data = null }
+  return data && typeof data === 'object' ? data : { error: 'Răspuns invalid de la server. Încearcă din nou.' }
 }
-
-async function lookupBonuriSite(siteId) {
-  const res = await fetch(`${SUPABASE_URL}/functions/v1/qr-bon-comun-lookup?site_id=${siteId}`, {
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${SUPABASE_ANON_KEY}`, 'apikey': SUPABASE_ANON_KEY },
-  })
-  return await res.json()
-}
+const lookupBonByCod = (activeId, pin, cod) => lookupBonComun({ active_id: activeId, pin, cod })
+const lookupBonuriSite = (activeId, pin, siteId) => lookupBonComun({ active_id: activeId, pin, site_id: siteId })
 
 // 📖 Caută în cartea tehnică (RAG) — răspuns AI în română + pasaje originale.
 // Endpoint public rate-limitat server-side (rag_qr_log, 30/zi/utilaj).
@@ -142,6 +141,7 @@ export default function QrUtilajPage() {
   const [bonVerifLoading, setBonVerifLoading] = useState(false)
   const [bonuriSite, setBonuriSite] = useState([])
   const [bonuriSiteLoading, setBonuriSiteLoading] = useState(false)
+  const [bonuriSiteEroare, setBonuriSiteEroare] = useState(null)   // mesajul serverului (PIN greșit, blocat, indisponibil) ≠ „niciun bon”
   const [santiere, setSantiere] = useState([])
   const [siteSelectat, setSiteSelectat] = useState(null)
   // Tronsonul (08.12.2026): '' = neales, 'nu_stiu', sau id-ul ca text; propus din `ultim` al șantierului, resetat la schimbarea șantierului
@@ -192,6 +192,7 @@ export default function QrUtilajPage() {
     setStep('loading'); setUtilaj(null); setResult(null); setSursa(null); setCantitate('')
     setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
     setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null); setBonuriSite([])
+    setBonuriSiteEroare(null); setBonuriSiteLoading(false); setBonVerifLoading(false)
     setTronsonAles(''); setMesajTronson(null)
     async function load() {
       try {
@@ -249,19 +250,34 @@ export default function QrUtilajPage() {
     catch { setError('Eroare procesare poză pompă.') } finally { setFotoPompaProcessing(false) }
   }
 
+  // F05: lista cere PIN-ul (verificat de server); o eroare (PIN greșit / blocat / indisponibil / rețea) se arată ca eroare, nu ca listă goală.
+  // Rezultatul se aplică doar dacă pagina e tot pe același QR și e ultima cerere de listă (L24).
+  const cerereBonuriRef = useRef(0)
   async function incarcaBonuriSite(siteId) {
-    setBonuriSiteLoading(true); setBonuriSite([])
-    try { const data = await lookupBonuriSite(siteId); setBonuriSite(data.bonuri || []) }
-    catch { setBonuriSite([]) } finally { setBonuriSiteLoading(false) }
+    const gen = generatieRef.current, nr = ++cerereBonuriRef.current
+    const curent = () => gen === generatieRef.current && nr === cerereBonuriRef.current
+    setBonuriSiteLoading(true); setBonuriSite([]); setBonuriSiteEroare(null)
+    try {
+      const data = await lookupBonuriSite(utilaj?.id, pin, siteId)
+      if (!curent()) return
+      if (Array.isArray(data.bonuri)) setBonuriSite(data.bonuri)
+      else setBonuriSiteEroare(data.error || 'Bonurile nu au putut fi citite. Încearcă din nou.')
+    } catch { if (curent()) setBonuriSiteEroare('Eroare conectare. Verifică internetul și încearcă din nou.') }
+    finally { if (curent()) setBonuriSiteLoading(false) }
   }
 
+  // r2b (jak F05 r2 P2): aceeași gardă ca lista — rezultatul (bonul, alerta, încărcarea) se aplică doar pe același QR și pe ultima verificare
+  const cerereCodRef = useRef(0)
   async function verifBon() {
+    const gen = generatieRef.current, nr = ++cerereCodRef.current
+    const curent = () => gen === generatieRef.current && nr === cerereCodRef.current
     setBonVerifLoading(true)
     try {
-      const data = await lookupBonByCod(bonCod)
-      if (data.error) { alert(data.error); return }
+      const data = await lookupBonByCod(utilaj?.id, pin, bonCod)
+      if (!curent()) return
+      if (data.error || !data.bon) { alert(data.error || 'Bonul nu a putut fi verificat. Încearcă din nou.'); return }
       setBonVerificat(data.bon)
-    } catch { alert('Eroare verificare bon.') } finally { setBonVerifLoading(false) }
+    } catch { if (curent()) alert('Eroare verificare bon.') } finally { if (curent()) setBonVerifLoading(false) }
   }
 
   // O singură definiție (src/lib/qrCitireBord.js): ce citire cerem (km / ore / oricare) și dacă e validă
@@ -291,7 +307,9 @@ export default function QrUtilajPage() {
     setEroareRezervor(null)
     setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
     setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null)
-    setBonuriSite([]); setOreBord(''); setKmBord(''); setAratLipsaBord(false)
+    setBonuriSite([]); setBonuriSiteEroare(null); cerereBonuriRef.current += 1; setBonuriSiteLoading(false)
+    cerereCodRef.current += 1; setBonVerifLoading(false)
+    setOreBord(''); setKmBord(''); setAratLipsaBord(false)
     setStep('info')
   }
 
@@ -861,7 +879,23 @@ export default function QrUtilajPage() {
           {bonuriSiteLoading && (
             <div style={{ textAlign: 'center', padding: 24, color: P.muted }}>⏳ Se caută bonurile...</div>
           )}
-          {!bonuriSiteLoading && bonuriSite.length === 0 && (
+          {!bonuriSiteLoading && bonuriSiteEroare && (
+            <div style={{ background: P.surface, border: `1px solid ${P.border}`, borderRadius: 12, padding: 20, textAlign: 'center' }}>
+              <div style={{ fontSize: 32, marginBottom: 8 }}>⚠️</div>
+              <div style={{ fontWeight: 700, marginBottom: 16 }}>{bonuriSiteEroare}</div>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                <button onClick={() => incarcaBonuriSite(siteSelectat)} style={{
+                  padding: '10px 20px', background: P.benzinarie, color: '#fff',
+                  border: 'none', borderRadius: 8, fontWeight: 700, fontSize: 14, cursor: 'pointer',
+                }}>↻ Încearcă din nou</button>
+                <button onClick={() => setStep('pin')} style={{
+                  padding: '10px 20px', background: 'transparent', color: P.muted,
+                  border: `1px solid ${P.border}`, borderRadius: 8, fontWeight: 600, fontSize: 14, cursor: 'pointer',
+                }}>🔑 Schimbă PIN-ul</button>
+              </div>
+            </div>
+          )}
+          {!bonuriSiteLoading && !bonuriSiteEroare && bonuriSite.length === 0 && (
             <div style={{ background: P.surface, border: `1px solid ${P.border}`, borderRadius: 12, padding: 20, textAlign: 'center' }}>
               <div style={{ fontSize: 32, marginBottom: 8 }}>🔍</div>
               <div style={{ fontWeight: 700, marginBottom: 6 }}>Niciun bon deschis azi</div>
@@ -878,7 +912,7 @@ export default function QrUtilajPage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {bonuriSite.map(bon => (
                 <button key={bon.id} onClick={() => {
-                  setBonVerificat(bon); setBonCod(bon.cod_bon); setStep('cantitate')
+                  setBonVerificat(bon); setBonCod(bon.cod_bon || ''); setStep('cantitate')
                 }} style={{
                   padding: 18, background: '#1E3A5F', color: '#fff',
                   border: `2px solid ${P.primary}`, borderRadius: 12,
@@ -886,7 +920,8 @@ export default function QrUtilajPage() {
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                     <span style={{ fontSize: 16 }}>
-                      {bon.qr_sursa === 'rompetrol' ? '⛽' : '🏪'} Bon #{bon.cod_bon}
+                      {/* lista de pe șantier nu mai are codul (09.12.2026): bonul se recunoaște după sursă și litri */}
+                      {bon.qr_sursa === 'rompetrol' ? '⛽ Bon Rompetrol' : '🏪 Bon Alte Stații'}{bon.cod_bon ? ` #${bon.cod_bon}` : ''}
                     </span>
                     <span style={{
                       padding: '2px 8px', borderRadius: 6, fontSize: 11, fontWeight: 800,
@@ -978,7 +1013,7 @@ export default function QrUtilajPage() {
             }}>
               {labelSursa}
               {bonMode === 'creeaza_bon' && ' · 📋 BON COMUN NOU'}
-              {bonMode === 'leaga_bon' && bonVerificat && ` · 🔗 BON ${bonVerificat.cod_bon}`}
+              {bonMode === 'leaga_bon' && bonVerificat && ` · 🔗 BON${bonVerificat.cod_bon ? ` ${bonVerificat.cod_bon}` : ' COMUN'}`}
             </div>
             <div style={{
               display: 'inline-block', padding: '4px 10px',
@@ -989,7 +1024,7 @@ export default function QrUtilajPage() {
 
           {bonMode === 'leaga_bon' && bonVerificat && (
             <div style={{ padding: 10, background: P.bg, borderRadius: 8, marginBottom: 14, fontSize: 12, color: P.muted }}>
-              🔗 Bon {bonVerificat.cod_bon}: rămas{' '}
+              🔗 Bon{bonVerificat.cod_bon ? ` ${bonVerificat.cod_bon}` : ' comun'}: rămas{' '}
               <strong style={{ color: P.success }}>{bonVerificat.litri_ramasi}L</strong> din {bonVerificat.total_litri}L
             </div>
           )}

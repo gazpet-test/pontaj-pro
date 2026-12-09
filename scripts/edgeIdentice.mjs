@@ -12,7 +12,7 @@ import path from 'node:path'
 export const IDENTICE_VERIFICATE = {
   // PR #1303, 07.12.2026 (sesiunea Tichete ERP): get_edge_function → două transcrieri independente, identice.
   // qr-alimentare-submit (v44) și qr-utilaj-info (v40) au ieșit din listă odată cu „Rezervor șantier” (codul nou, nepublicat): verificarea normală.
-  'qr-bon-comun-lookup': { versiune: 37, fisiere: { 'index.ts': '53f036f323011a81e34671761ed3c8fb52cb1f7c7b608b9858c2b74f9810f711' } },
+  // qr-bon-comun-lookup (v37) a ieșit din listă la 09.12.2026 (F05, audit edge: răspuns minim, cod nou nepublicat): verificarea normală.
 }
 
 /**
