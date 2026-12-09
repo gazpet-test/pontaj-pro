@@ -47,6 +47,23 @@ Deno.test('eroare la citire → 500 (nu listă goală / „bon inexistent”)', 
   r = await get('cod=4321'); await r.body?.cancel(); assert.equal(r.status, 500)
 })
 
+// r1 P2 (jak): ziua din România pe momente FIXE, la granița dintre miezul nopții RO și miezul nopții UTC, iarna (UTC+2) și vara (UTC+3).
+// Valorile așteptate sunt scrise de mână; varianta veche (toISOString().split('T')[0]) ar da ziua precedentă pe fiecare caz de mai jos.
+Deno.test('aziRomania: momente fixe între 00:00 RO și 00:00 UTC (iarnă / vară) → ziua din România, nu cea UTC', async () => {
+  const { aziRomania } = await import(ENTRY.href) as { aziRomania: (d?: Date) => string }   // același modul deja încărcat (fără alt Deno.serve)
+  const cazuri: [string, string, string][] = [
+    ['2026-12-09T22:30:00Z', '2026-12-10', '2026-12-09'],   // iarnă: 00:30 RO
+    ['2026-12-31T22:00:00Z', '2027-01-01', '2026-12-31'],   // iarnă, schimbarea anului: 00:00 RO
+    ['2026-07-14T21:15:00Z', '2026-07-15', '2026-07-14'],   // vară: 00:15 RO
+    ['2026-07-14T23:59:00Z', '2026-07-15', '2026-07-14'],   // vară: 02:59 RO
+    ['2026-07-15T08:00:00Z', '2026-07-15', '2026-07-15'],   // mijlocul zilei: la fel ca UTC
+  ]
+  for (const [moment, ro, utc] of cazuri) {
+    assert.equal(aziRomania(new Date(moment)), ro, moment)
+    assert.equal(new Date(moment).toISOString().split('T')[0], utc, `varianta veche: ${moment}`)
+  }
+})
+
 Deno.test('mutant: maparea veche (cu cod și creator) → lista expune codurile (testul răspunsului minim ar pica)', async () => {
   await cuSursaModificata(ENTRY, [['  nr_utilaje: bon.nr_utilaje,\n});', '  nr_utilaje: bon.nr_utilaje,\n  cod_bon: bon.cod_bon,\n  creat_de: bon.creat_de_nume,\n});']], async (u) => {
     const hm = await incarcaEntrypoint(u)
