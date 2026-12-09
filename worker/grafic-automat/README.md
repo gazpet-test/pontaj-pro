@@ -2,9 +2,21 @@
 
 Specificația: `docs/ofertare/GRAFIC_AUTOMAT_SPEC.md`; etapa 2 (schema, RPC-urile, costul, fișa de securitate): `docs/ofertare/GRAFIC_AUTOMAT_ETAPA2.md`.
 
-**NU e pornit.** Pornirea cere aplicarea migrării 20270214a, secretul `GRAFIC_WORKER_SECRET` în Vault, cheia API dedicată și acordul owner-ului.
+**NU e pornit.** Migrarea 20270214a e aplicată (09.12.2026) și secretul `GRAFIC_WORKER_SECRET` e creat (09.12.2026); pornirea mai cere cheia API
+dedicată, merge-ul și acordul owner-ului.
 
-## Rulare (pe serverul AI, după aprobare)
+## Instalarea pe serverul AI (după merge și „da”-ul owner-ului)
+
+Lansatorul `scripts/server/grafic_worker_lansator.py` face o singură preluare (`--o-data`) la fiecare pornire și iese; coada goală = fără apel AI.
+1. `C:\ProgramData\Gazpet\grafic-automat\` (ACL: contul serverului, SYSTEM, Administrators) cu `lansator.py` = copia byte cu byte din main și `cod\` =
+   clonă git a repo-ului pe commit-ul din main care conține workerul (actualizarea = pas deliberat: `git -C cod fetch` + `checkout <commit>`).
+2. Secretele în `C:\Users\Gazpet-Ai\.secrete\`: `grafic_worker_secret.txt` (scripts/server/secret_nou.sh) și `grafic_anthropic_api_key.txt` (cheia dedicată).
+3. Proba: `python -I -B lansator.py --proba` (verifică tot, nu pornește workerul).
+4. Task-ul: `bash scripts/server/task_nou.sh "Grafic automat worker (Gazpet)" C:/ProgramData/Gazpet/grafic-automat/lansator.py 2`.
+
+Oprire de urgență: fișierul `OPRIT` în dosar (lansatorul nu mai pornește nimic). Jurnalul: `jurnal\grafic_AAAALL.log`.
+
+## Rulare manuală (pe serverul AI, după aprobare)
 
 ```
 node worker/grafic-automat/main.mjs            # bucla: o cerere odată; coada goală → pauză (GRAFIC_PAUZA_S, implicit 60 s)
