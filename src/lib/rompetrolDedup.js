@@ -156,6 +156,30 @@ export function planScriere(intentie, analiza, existenteAcum, excluse) {
   return { ok: true, deScris, dejaScrise }
 }
 
+// Intenția unui „Procesează” (r4, Jakarinos r3): ce linii fără QR se scriu și în ce ORDINE (plăcuțele, apoi cardurile — ordinea
+// inserării). aprobateCurente = bifele din ecran; fixata = bifele înghețate la prima încercare care a început să scrie (sau null).
+// La reîncercare se folosește MEREU intenția înghețată, oricum s-ar fi schimbat bifele între timp.
+// rezultate = matchResults din modal; candidati = plan.candidati. Întoarce { aprobate, placute, carduri, intentie }.
+export function intentieImport(rezultate, candidati, aprobateCurente, fixata = null) {
+  const aprobate = new Set(fixata ?? aprobateCurente ?? [])
+  const bifate = (rezultate?.incerte || []).filter(i => aprobate.has(i.rand))
+  const placute = [
+    ...(rezultate?.matched || []).flatMap(m => m.alimentari_noi.map(a => ({ a, activ: m.activ }))),
+    ...bifate.filter(i => i.tip === 'placuta').map(i => ({ a: i.linie, activ: i.activ })),
+  ]
+  const carduri = [
+    ...(rezultate?.carduriFaraQR || []).flatMap(c => c.alimentari.map(a => ({ a, card: c.vehicul }))),
+    ...bifate.filter(i => i.tip === 'card').map(i => ({ a: i.linie, card: i.vehicul })),
+  ]
+  const peRand = new Map((candidati || []).map(c => [c.rand, c]))
+  const intentie = [...placute, ...carduri].map(({ a }) => {
+    const c = peRand.get(a.raw_row)
+    if (!c) throw new Error('Linie fără analiză (rândul ' + a.raw_row + '); încarcă din nou fișierul.')
+    return c
+  })
+  return { aprobate, placute, carduri, intentie }
+}
+
 // Toate rândurile întoarse de o interogare ordonată după id (keyset până la pagina goală, fără plafonul de 1000 al
 // serverului). construieste() → interogare nouă fără ordine / limită. Eroare = excepție (L18 / L23).
 export function citesteToate(construieste, pas = 1000) {

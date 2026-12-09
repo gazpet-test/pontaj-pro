@@ -7,7 +7,7 @@
 // ===========================================================================
 import { identitateBonComun } from './lib/logisticaPrB.js'
 import { confirmaCitiriAlimentari } from './lib/citiriBord.js'
-import { candidat, clasificaLinii, planScriere, citesteAlimentariInterval, citesteToate, ziPlus } from './lib/rompetrolDedup.js'
+import { candidat, clasificaLinii, planScriere, intentieImport, citesteAlimentariInterval, citesteToate, ziPlus } from './lib/rompetrolDedup.js'
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import * as XLSX from 'xlsx-js-style'
@@ -233,6 +233,10 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   // #11 r2: liniile „de verificat” (posibil deja importate prin QR) se scriu doar dacă omul le bifează aici (Set de rânduri Excel)
   const [incerteAprobate, setIncerteAprobate] = useState(() => new Set())
   const parseGen = useRef(0)  // L24: rezultatul unei analize vechi (fișier înlocuit între timp) nu se mai afișează
+  // #11 r4: intenția (bifele) se îngheață înaintea primei scrieri; după o încercare parțială / necunoscută bifele rămân
+  // blocate și reîncercarea folosește EXACT aceeași intenție (altfel planScriere ar atribui scrierile altor linii)
+  const intentieFixata = useRef(null)
+  const [bifeBlocate, setBifeBlocate] = useState(false)
   const [importing, setImporting] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef(null)
@@ -262,6 +266,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
     // #11: un plan vechi (alt fișier / citire eșuată) nu rămâne importabil
     setMatchResults(REZULTATE_GOALE)
     setIncerteAprobate(new Set())
+    intentieFixata.current = null; setBifeBlocate(false)
     try {
       const buf = await f.arrayBuffer()
       const wb = XLSX.read(buf, { type: 'array', cellDates: true })
@@ -476,24 +481,16 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   
   // ─── Import în BD ──────────────────────────────────────────────────────
   const handleImport = async () => {
-    const { matched, qrMatched, carduriFaraQR, plan } = matchResults
-    // #11 r2: liniile „de verificat” intră doar cu bifa explicită a omului (Set al rândurilor Excel, capturat acum)
-    const aprobate = new Set(incerteAprobate)
-    const incerteBifate = (matchResults.incerte || []).filter(i => aprobate.has(i.rand))
-    if (!matched.length && !qrMatched.length && !carduriFaraQR.length && !incerteBifate.length) {
+    const { qrMatched, plan } = matchResults
+    if (!plan) { showToast?.('Analiza fișierului lipsește. Încarcă din nou fișierul.', 'error'); return }
+    // #11 r2: liniile „de verificat” intră doar cu bifa explicită a omului. r4: la reîncercarea după o scriere parțială se
+    // folosește intenția înghețată la prima încercare (intentieFixata), nu bifele curente — intentieImport (rompetrolDedup.js).
+    const { aprobate, placute: placuteDeScris, carduri: carduriDeScris, intentie } =
+      intentieImport(matchResults, plan.candidati, incerteAprobate, intentieFixata.current)
+    if (!qrMatched.length && !intentie.length) {
       showToast?.('Nimic de importat', 'warning')
       return
     }
-    if (!plan) { showToast?.('Analiza fișierului lipsește. Încarcă din nou fișierul.', 'error'); return }
-    // liniile de scris: cele noi la analiză + cele „de verificat” bifate
-    const placuteDeScris = [
-      ...matched.flatMap(m => m.alimentari_noi.map(a => ({ a, activ: m.activ }))),
-      ...incerteBifate.filter(i => i.tip === 'placuta').map(i => ({ a: i.linie, activ: i.activ })),
-    ]
-    const carduriDeScris = [
-      ...carduriFaraQR.flatMap(c => c.alimentari.map(a => ({ a, card: c.vehicul }))),
-      ...incerteBifate.filter(i => i.tip === 'card').map(i => ({ a: i.linie, card: i.vehicul })),
-    ]
     // 04.10.2026 J11: nicio scriere înaintea confirmării asocierilor fără identitate.
     for (const q of qrMatched.filter(q => q.is_bon_comun && q.necesita_confirmare)) {
       if (!window.confirm(`Asociere neconfirmată prin vehicul/card: ${q.sursa_linie}, ${q.data}, ${q.litri} L → bon ${q.cod_bon}. Potrivirea este doar pe litri și dată; stația exactă nu există în lista importată. Confirmi explicit că este același bon?`)) return
@@ -522,12 +519,11 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       // #11 (09.12.2026, L05): înaintea oricărei scrieri, BD se recitește complet și se compară cu fotografia analizei
       // (planScriere): pe fiecare cheie se sare exact cât a ajuns deja în BD din această intenție (import parțial,
       // răspuns pierdut, reîncercare); orice altă schimbare oprește importul fără scriere și cere reanaliza fișierului.
-      const candPeRand = new Map(plan.candidati.map(c => [c.rand, c]))
-      const intentie = [...placuteDeScris, ...carduriDeScris].map(({ a }) => candPeRand.get(a.raw_row))
       const ps = planScriere(intentie, plan.analiza,
         plan.deLa && plan.panaLa ? await citesteAlimentariInterval(supabase, plan.deLa, plan.panaLa) : [], plan.excluse)
       if (!ps.ok) {
         ++parseGen.current
+        intentieFixata.current = null; setBifeBlocate(false)
         setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set())
         throw new Error(ps.motiv + ' Încarcă din nou fișierul pentru o analiză nouă')
       }
@@ -545,6 +541,9 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       }
 
       // 1) Alimentări noi pe PLĂCUȚĂ (fără QR) — insert normal
+      // r4: intenția se îngheață ÎNAINTEA primei scrieri (bifele de acum); orice reîncercare o refolosește
+      intentieFixata.current = [...aprobate]
+      setBifeBlocate(true)
       incepute = true
       const inserts = []
       for (const { a, activ } of placuteDeScris) {
@@ -666,7 +665,10 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   const nrIncerteBifate = incerte.filter(i => incerteAprobate.has(i.rand)).length
   const nimicDeImportat = matchResults.matched.length === 0 && matchResults.qrMatched.length === 0
     && matchResults.carduriFaraQR.length === 0 && nrIncerteBifate === 0
-  const comutaIncerta = rand => setIncerteAprobate(s => { const n = new Set(s); if (n.has(rand)) n.delete(rand); else n.add(rand); return n })
+  const comutaIncerta = rand => {
+    if (bifeBlocate || intentieFixata.current) return   // r4: după prima scriere bifele nu se mai schimbă
+    setIncerteAprobate(s => { const n = new Set(s); if (n.has(rand)) n.delete(rand); else n.add(rand); return n })
+  }
 
   // ─────────────────────────────────────────────────────────────────────────
   // RENDER
@@ -742,7 +744,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
               <strong>📄 {file.name}</strong> · {(file.size / 1024).toFixed(1)} KB
             </div>
             <button
-              onClick={() => { ++parseGen.current; setParsing(false); setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set()) }}
+              onClick={() => { ++parseGen.current; intentieFixata.current = null; setBifeBlocate(false); setParsing(false); setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set()) }}
               style={{
                 padding: '4px 10px', background: 'transparent',
                 color: G.muted, border: `1px solid ${G.border}`,
@@ -803,6 +805,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
                 <div style={{ fontSize: 11, color: G.muted, marginBottom: 8 }}>
                   Fiecare are în BD o alimentare legată de QR la un import anterior, pe același vehicul / card, cu litri ±0,5 L și dată ±2 zile.
                   Nu se importă decât dacă bifezi „E alimentare nouă” (după ce ai verificat că nu e aceeași).
+                  {bifeBlocate && <><br /><strong style={{ color: G.orange }}>Bifele sunt blocate: importul a început cu ele. Reîncercarea folosește aceleași bife; pentru altă alegere încarcă din nou fișierul.</strong></>}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {incerte.map(i => (
@@ -810,7 +813,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
                       display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 10px',
                       background: G.surface, borderRadius: 4, fontSize: 11, color: G.text, cursor: 'pointer',
                     }}>
-                      <input type="checkbox" checked={incerteAprobate.has(i.rand)} onChange={() => comutaIncerta(i.rand)} disabled={importing} />
+                      <input type="checkbox" checked={incerteAprobate.has(i.rand)} onChange={() => comutaIncerta(i.rand)} disabled={importing || bifeBlocate} />
                       <span style={{ flex: 1 }}>
                         <strong>{i.vehicul}</strong> · {i.linie.data_alimentare} · {Number(i.linie.cantitate_litri).toFixed(2)} L
                         {i.linie.pret_total != null ? ` · ${Number(i.linie.pret_total).toFixed(2)} RON` : ''}

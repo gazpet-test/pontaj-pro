@@ -3,7 +3,7 @@
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
-  cheiePlacuta, cheieCard, cheieRand, candidat, clasificaLinii, planScriere, veciniLegati, esteLegatDeImport,
+  cheiePlacuta, cheieCard, cheieRand, candidat, clasificaLinii, planScriere, intentieImport, veciniLegati, esteLegatDeImport,
   citesteAlimentariInterval, citesteToate, ziPlus,
 } from './rompetrolDedup.js'
 
@@ -180,6 +180,39 @@ describe('planScriere: reîncercarea scrie doar ce lipsește din intenție (#11 
     assert.equal(p2.ok, true)
     assert.equal(p2.deScris.size, 0)
     assert.equal(p2.dejaScrise, 1)
+  })
+
+  it('r4 (contraexemplul Jakarinos 3): după scriere parțială omul bifează și prima linie → reîncercarea folosește intenția înghețată, nu scrie nimic', () => {
+    const a = { ...l1, raw_row: 10, pret_total: 350.5 }, b = { ...l2, raw_row: 11, pret_total: 351 }   // aceeași cheie, prețuri diferite
+    const candidatiPlan = [a, b].map(x => candidat(x.raw_row, x, { card: 'GAZPET3' }))
+    const analiza = clasificaLinii(candidatiPlan, [qrLegat], {})
+    const rezultate = {
+      matched: [], carduriFaraQR: [],
+      incerte: [a, b].map(x => ({ rand: x.raw_row, tip: 'card', vehicul: 'GAZPET3', activ: null, linie: x, vecini: [qrLegat] })),
+    }
+    // încercarea 1: bifată doar a doua; intenția se îngheață înaintea scrierii
+    const i1 = intentieImport(rezultate, candidatiPlan, new Set([11]), null)
+    const fixata = [...i1.aprobate]
+    assert.deepEqual(i1.intentie.map(c => c.rand), [11])
+    assert.deepEqual([...planScriere(i1.intentie, analiza, [qrLegat], {}).deScris], [11])
+    // a doua s-a inserat (cu prețul ei), răspunsul s-a pierdut; omul bifează și prima, apoi reîncearcă
+    const bd = [qrLegat, randScris({ ...b, card: 'GAZPET3' })]
+    const i2 = intentieImport(rezultate, candidatiPlan, new Set([10, 11]), fixata)
+    assert.deepEqual(i2.intentie.map(c => c.rand), [11])
+    const p2 = planScriere(i2.intentie, analiza, bd, {})
+    assert.equal(p2.ok, true)
+    assert.equal(p2.deScris.size, 0)
+    // fără înghețare (comportamentul respins) a doua ar fi fost scrisă din nou
+    const gresit = intentieImport(rezultate, candidatiPlan, new Set([10, 11]), null)
+    assert.deepEqual([...planScriere(gresit.intentie, analiza, bd, {}).deScris], [11])
+  })
+
+  it('intentieImport: ordinea inserării (plăcuțe, apoi carduri), linie fără analiză = eroare', () => {
+    const p = { raw_row: 1, data_alimentare: '2026-12-01', cantitate_litri: 80 }, k = { raw_row: 2, data_alimentare: '2026-12-01', cantitate_litri: 40 }
+    const cands = [candidat(2, k, { card: 'GAZPET1' }), candidat(1, p, { activeId: 7 })]
+    const rez = { matched: [{ activ: { id: 7 }, alimentari_noi: [p] }], carduriFaraQR: [{ vehicul: 'GAZPET1', alimentari: [k] }], incerte: [] }
+    assert.deepEqual(intentieImport(rez, cands, new Set()).intentie.map(c => c.rand), [1, 2])
+    assert.throws(() => intentieImport(rez, [cands[0]], new Set()))
   })
 
   it('import parțial pe aceeași cheie: se sare exact prefixul scris, restul se scrie', () => {
