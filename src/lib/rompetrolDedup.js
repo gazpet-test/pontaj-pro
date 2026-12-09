@@ -6,11 +6,20 @@
 // fină cheie pe care o putem compara cu ce e deja scris. Compararea e pe MULȚIMI CU REPETIȚIE: dacă fișierul are 2 rânduri
 // cu aceeași cheie și BD are deja 1, unul e duplicat și unul e nou (nu „toate duplicate” / „toate noi”).
 //
-// Cardurile (GAZPETx) se verifică la fel ca plăcuțele, pe card_combustibil, indiferent de vehiculul pe care a fost
-// atribuită ulterior alimentarea sau de starea ei (real_fara_qr, matched) — înainte nu se verificau deloc.
+// r2 (Jakarinos): fiecare rând din BD are O SINGURĂ cheie, deci asocierea rând ↔ linie e unu-la-unu și nu depinde de ordine:
+//   * rândul cu card GAZPETx în card_combustibil = tranzacție de pe card (cheie de card), indiferent de vehiculul pe care a
+//     fost atribuit ulterior sau de starea lui (real_fara_qr, matched) — înainte, cardurile nu se verificau deloc;
+//   * orice alt rând = tranzacție pe vehicul (cheie de plăcuță).
+//   În raportul Rompetrol o tranzacție apare într-o singură secțiune (cardul ei sau plăcuța), deci un rând nu poate acoperi
+//   și o linie de card, și una de plăcuță.
 //
-// Un rând din BD acoperă cel mult o linie din fișier (contor global pe id). Rândurile pe care importul curent le
-// actualizează (QR-urile legate și bonurile comune potrivite) nu se numără: ele SUNT tranzacția liniei legate.
+// Rândurile pe care importul curent le actualizează (QR-urile legate și bonurile comune potrivite) nu se numără: ele SUNT
+// tranzacția liniei legate.
+//
+// r2: potrivirea APROXIMATIVĂ nu mai decide singură. La un import anterior, linia legată de un QR a completat prețul pe rândul
+// QR-ului (qr_status 'matched', qr_sursa 'rompetrol'), iar data / litrii au rămas ai QR-ului (±0,5 L, ±2 zile față de fișier).
+// O linie fără potrivire exactă care are un astfel de rând „vecin” (aceeași țintă, ±0,5 L, ±2 zile, ORICE valoare) este
+// „de verificat”: nu se importă decât dacă omul o bifează explicit în ecran. Fără vecin = nouă.
 //
 // La „Importă” verificarea se reface pe BD recitit, înaintea oricărei scrieri: după un import parțial (lot eșuat,
 // rezultat necunoscut, pagină reîncărcată), aceeași cerere nu mai scrie ce a ajuns deja în BD (L05: reconciliere cu
@@ -29,9 +38,11 @@ export function ziPlus(zi, n) {
   if (typeof zi !== 'string' || !ZI.test(zi)) throw new Error('ziPlus: zi invalidă')
   return new Date(Date.UTC(Number(zi.slice(0, 4)), Number(zi.slice(5, 7)) - 1, Number(zi.slice(8, 10)) + n)).toISOString().slice(0, 10)
 }
-// Rândurile completate de un import anterior pe un QR Rompetrol (vezi potrivireDejaLegata).
+const zileIntre = (a, b) => Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 86400000
+
+// Rândurile completate de un import anterior pe un QR Rompetrol.
 export const esteLegatDeImport = r => r?.qr_status === 'matched' && r?.qr_sursa === 'rompetrol'
-export const normalizeazaCard =s => String(s ?? '').trim().toUpperCase()
+export const normalizeazaCard = s => String(s ?? '').trim().toUpperCase()
 export const esteCard = s => /^GAZPET\d+$/.test(normalizeazaCard(s))
 
 export function cheiePlacuta(activeId, data, litri) {
@@ -42,75 +53,84 @@ export function cheieCard(card, data, litri) {
   const l = litri2(litri)
   return !esteCard(card) || typeof data !== 'string' || !ZI.test(data) || l == null ? null : `c|${normalizeazaCard(card)}|${data}|${l}`
 }
+// Cheia UNICĂ a unui rând din BD (r2): cardul GAZPETx are prioritate, altfel vehiculul.
+export const cheieRand = r => esteCard(r?.card_combustibil)
+  ? cheieCard(r.card_combustibil, r.data_alimentare, r.cantitate_litri)
+  : cheiePlacuta(r?.active_id, r?.data_alimentare, r?.cantitate_litri)
 
-// existente: rânduri logistica_alimentari { id, active_id, card_combustibil, data_alimentare, cantitate_litri, bon_comun_id }
-// excluse: { ids: id-uri de QR legate în planul curent, bonuri: bon_comun_id potrivite în planul curent }
-// Întoarce consuma(cheie) → id-ul rândului din BD care acoperă linia, sau null (linie nouă).
-export function creeazaConsumator(existente, { ids = [], bonuri = [] } = {}) {
+// Linie candidată (din fișier): { rand, cheie, activeId | card, data_alimentare, cantitate_litri }.
+export function candidat(rand, linie, { activeId = null, card = null }) {
+  if ((activeId == null) === (card == null)) throw new Error('candidat: exact una dintre țintele vehicul / card')
+  return {
+    rand, activeId, card: card == null ? null : normalizeazaCard(card),
+    data_alimentare: linie.data_alimentare, cantitate_litri: linie.cantitate_litri,
+    cheie: card != null ? cheieCard(card, linie.data_alimentare, linie.cantitate_litri) : cheiePlacuta(activeId, linie.data_alimentare, linie.cantitate_litri),
+  }
+}
+
+const exclus = ({ ids = [], bonuri = [] } = {}) => {
   const exclusId = new Set(ids.map(String)), exclusBon = new Set(bonuri.map(String))
+  return r => r?.id == null || exclusId.has(String(r.id)) || (r.bon_comun_id != null && exclusBon.has(String(r.bon_comun_id)))
+}
+
+// Rândurile „legate de import” vecine cu linia: aceeași țintă, ±0,5 L, ±2 zile (orice valoare). Fără efecte.
+export function veciniLegati(legate, c) {
+  const litri = Number(c?.cantitate_litri)
+  if (!Number.isFinite(litri) || typeof c?.data_alimentare !== 'string' || !ZI.test(c.data_alimentare)) return []
+  return (legate || []).filter(r =>
+    (c.card != null ? normalizeazaCard(r.card_combustibil) === c.card : r.active_id === c.activeId)
+    && typeof r.data_alimentare === 'string' && ZI.test(r.data_alimentare)
+    && Math.abs(Number(r.cantitate_litri) - litri) <= 0.5 && zileIntre(r.data_alimentare, c.data_alimentare) <= 2)
+}
+
+// candidati: în ordinea din fișier; existente: rândurile BD din fereastră; excluse: { ids, bonuri } legate în planul curent.
+// Întoarce { noi: Set(rand), incerte: Map(rand → [rânduri vecine]), duplicate: Set(rand) }.
+export function clasificaLinii(candidati, existente, excluse) {
+  const eExclus = exclus(excluse)
   const pe = new Map()
-  const adauga = (k, id) => { if (!k) return; if (!pe.has(k)) pe.set(k, []); pe.get(k).push(id) }
   for (const r of existente || []) {
-    if (r?.id == null || exclusId.has(String(r.id)) || (r.bon_comun_id != null && exclusBon.has(String(r.bon_comun_id)))) continue
-    adauga(cheiePlacuta(r.active_id, r.data_alimentare, r.cantitate_litri), r.id)
-    adauga(cheieCard(r.card_combustibil, r.data_alimentare, r.cantitate_litri), r.id)
+    if (eExclus(r)) continue
+    const k = cheieRand(r)
+    if (!k) continue
+    if (!pe.has(k)) pe.set(k, [])
+    pe.get(k).push(r.id)
   }
-  const folosite = new Set()
-  return function consuma(cheie) {
-    if (!cheie) throw new Error('Linie Rompetrol fără cheie de comparare (vehicul/card, dată sau litri lipsă).')
-    for (const id of pe.get(cheie) || []) {
-      if (folosite.has(id)) continue
-      folosite.add(id)
-      return id
-    }
-    return null
+  const folosite = new Set(), nepotrivite = [], duplicate = new Set()
+  for (const c of candidati || []) {
+    if (!c?.cheie) throw new Error('Linie Rompetrol fără cheie de comparare (vehicul/card, dată sau litri lipsă).')
+    const id = (pe.get(c.cheie) || []).find(x => !folosite.has(x))
+    if (id == null) nepotrivite.push(c)
+    else { folosite.add(id); duplicate.add(c.rand) }
   }
+  const legate = (existente || []).filter(r => esteLegatDeImport(r) && !eExclus(r) && !folosite.has(r.id))
+  const noi = new Set(), incerte = new Map()
+  for (const c of nepotrivite) {
+    const v = veciniLegati(legate, c)
+    if (v.length) incerte.set(c.rand, v)
+    else noi.add(c.rand)
+  }
+  return { noi, incerte, duplicate }
 }
 
-// candidati: [{ rand, cheie }] în ordinea din fișier (rand = numărul rândului din Excel, unic pe linie).
-// Întoarce mulțimea rândurilor NOI (neacoperite de BD).
-export function randuriNoi(candidati, existente, excluse) {
-  const consuma = creeazaConsumator(existente, excluse)
-  const noi = new Set()
-  for (const c of candidati || []) if (consuma(c.cheie) == null) noi.add(c.rand)
-  return noi
-}
+// Decizia de scriere la „Importă” (pe BD recitit): linia se scrie doar dacă e nouă ACUM, sau e „de verificat” ACUM și omul a
+// bifat-o explicit. aprobate = Set(rand) bifate în ecran.
+export const deScris = (clasificare, aprobate) => rand =>
+  clasificare.noi.has(rand) || (clasificare.incerte.has(rand) && aprobate.has(rand))
 
-// La un import anterior, linia legată de un QR NU a scris rând nou: a completat prețul pe rândul QR-ului (qr_status
-// 'matched', pret_total = valoarea din fișier, card_combustibil = cardul), iar data / litrii rămân cei din QR
-// (potrivire ±0,5 L, ±2 zile). La reimport QR-ul nu mai e „în așteptare”, deci linia trebuie recunoscută aici,
-// altfel ar intra ca alimentare nouă. Criteriu: aceeași țintă (vehiculul plăcuței sau cardul), litri ±0,5,
-// zi ±2 ȘI aceeași valoare cu 2 zecimale (fără valoare în fișier = nu se poate dovedi → null).
-// legate: rânduri { id, active_id, card_combustibil, data_alimentare, cantitate_litri, pret_total }; folosite: Set de id-uri.
-const zileIntre = (a, b) => Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 86400000
-export function potrivireDejaLegata(legate, folosite, linie, { activeId = null, card = null } = {}) {
-  const pret = litri2(linie?.pret_total), litri = Number(linie?.cantitate_litri), data = linie?.data_alimentare
-  if (pret == null || !Number.isFinite(litri) || typeof data !== 'string' || !ZI.test(data)) return null
-  if ((activeId == null) === (card == null)) throw new Error('potrivireDejaLegata: exact una dintre țintele vehicul / card')
-  let best = null, bestScor = null
-  for (const r of legate || []) {
-    if (r?.id == null || folosite.has(r.id)) continue
-    if (activeId != null ? r.active_id !== activeId : normalizeazaCard(r.card_combustibil) !== normalizeazaCard(card)) continue
-    if (litri2(r.pret_total) !== pret || typeof r.data_alimentare !== 'string' || !ZI.test(r.data_alimentare)) continue
-    const dL = Math.abs(Number(r.cantitate_litri) - litri), dZ = zileIntre(r.data_alimentare, data)
-    if (!(dL <= 0.5) || !(dZ <= 2)) continue
-    const scor = [dL, dZ, Number(r.id)]
-    if (!bestScor || scor[0] < bestScor[0] || (scor[0] === bestScor[0] && (scor[1] < bestScor[1] || (scor[1] === bestScor[1] && scor[2] < bestScor[2])))) { best = r; bestScor = scor }
-  }
-  if (best) folosite.add(best.id)
-  return best
-}
-
-// Toate alimentările din intervalul de zile, fără plafonul de 1000 al serverului (keyset pe id până la pagina goală).
-// Eroare de citire = excepție: fără lista completă nu se poate decide ce e duplicat (L18 / L23).
-export async function citesteAlimentariInterval(db, deLa, panaLa, pas = 1000) {
-  if (!ZI.test(String(deLa)) || !ZI.test(String(panaLa))) throw new Error('Interval de zile invalid pentru verificarea duplicatelor.')
+// Toate rândurile întoarse de o interogare ordonată după id (keyset până la pagina goală, fără plafonul de 1000 al
+// serverului). construieste() → interogare nouă fără ordine / limită. Eroare = excepție (L18 / L23).
+export function citesteToate(construieste, pas = 1000) {
   return paginareKeyset((ultim, n) => {
-    let q = db.from('logistica_alimentari')
-      .select('id, active_id, card_combustibil, data_alimentare, cantitate_litri, bon_comun_id, pret_total, qr_status, qr_sursa')
-      .gte('data_alimentare', deLa).lte('data_alimentare', panaLa)
-      .order('id', { ascending: true }).limit(n)
+    let q = construieste().order('id', { ascending: true }).limit(n)
     if (ultim != null) q = q.gt('id', ultim)
     return q
   }, pas)
+}
+
+// Toate alimentările din intervalul de zile (pentru comparare).
+export async function citesteAlimentariInterval(db, deLa, panaLa, pas = 1000) {
+  if (!ZI.test(String(deLa)) || !ZI.test(String(panaLa))) throw new Error('Interval de zile invalid pentru verificarea duplicatelor.')
+  return citesteToate(() => db.from('logistica_alimentari')
+    .select('id, active_id, card_combustibil, data_alimentare, cantitate_litri, bon_comun_id, pret_total, qr_status, qr_sursa')
+    .gte('data_alimentare', deLa).lte('data_alimentare', panaLa), pas)
 }
