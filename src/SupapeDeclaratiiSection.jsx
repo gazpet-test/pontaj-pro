@@ -98,7 +98,9 @@ async function pdfPrimaPaginaCanvas(file) {
   const pdfjsLib = window.pdfjsLib
   pdfjsLib.GlobalWorkerOptions.workerSrc = CDN_PDFJS_WORKER
   const buf = await file.arrayBuffer()
-  const pdf = await pdfjsLib.getDocument({ data: buf }).promise
+  // PDF-ul vine de la om (buletin scanat): fără eval în pdf.js 3.11 = protecția Mozilla pentru CVE-2024-4367
+  // (un PDF construit poate rula JavaScript în pagina ERP prin fonturi), plus fără XFA
+  const pdf = await pdfjsLib.getDocument({ data: buf, isEvalSupported: false, enableXfa: false }).promise
   const page = await pdf.getPage(1)
   const viewport = page.getViewport({ scale: 2.5 })
   const canvas = document.createElement('canvas')

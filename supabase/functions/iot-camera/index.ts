@@ -2,12 +2,13 @@
 //
 // Actiuni (POST JSON {actiune}):
 //   push (x-camera-secret Terra) {extern_id, nume, jpg_base64} → upload Storage (upsert, un singur fișier per cameră) + upsert iot_dispozitive/iot_citiri
-//   poza (JWT orice user autentificat) {extern_id} → URL semnat (5 min) pentru ultima poză + vârsta ei
+//   poza (JWT cu acces Clădire; camera privată = doar owner) {extern_id} → URL semnat (5 min) pentru ultima poză + vârsta ei
 //
 // Nu există relay cloud pentru aceste camere (QNAP local, myQNAPcloud dezactivat) — Terra împinge periodic (~2 min),
 // pagina cere doar ultima poză cunoscută. Vezi claude_docs handoff_cladire pentru arhitectură completă.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { timingSafeEqual } from 'node:crypto';
+import { poartaModul } from '../_shared/poartaModul.ts';
 
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -60,18 +61,21 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, path });
     }
 
-    // ── POZA (orice user autentificat — la fel ca restul paginii Clădire) ──
+    // ── POZA ── F05 (audit edge 09.12.2026): acces la modulul Clădire (owner sau intrare explicită pe 'cladire', ca ruta /cladire)
+    // înaintea citirii dispozitivului și a URL-ului semnat; camera marcată privat = doar owner. Refuzul pe țintă = același 404 ca
+    // „camera necunoscută” (nu se confirmă existența unei camere private).
     if (actiune === 'poza') {
-      const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-      if (!jwt) return json({ error: 'fără autentificare' }, 401);
-      const uc = createClient(SUPA_URL, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
-      const { data: udata } = await uc.auth.getUser();
-      if (!udata?.user) return json({ error: 'token invalid' }, 401);
+      const acces = await poartaModul(req, db, ['cladire']);
+      if (!acces.ok) return json({ error: acces.error }, acces.status);
 
       const externId = String(body.extern_id || '');
       if (!externId) return json({ error: 'extern_id obligatoriu' }, 400);
-      const { data: disp } = await db.from('iot_dispozitive').select('meta, citit_la').eq('sursa', 'qnap_cam').eq('extern_id', externId).eq('activ', true).maybeSingle();
-      if (!disp?.meta?.path) return json({ error: 'camera necunoscută sau fără poză încă' }, 404);
+      const [{ data: disp, error: eDisp }, { data: prof, error: eProf }] = await Promise.all([
+        db.from('iot_dispozitive').select('meta, citit_la, privat').eq('sursa', 'qnap_cam').eq('extern_id', externId).eq('activ', true).maybeSingle(),
+        db.from('profiles').select('is_owner').eq('id', acces.userId).maybeSingle(),
+      ]);
+      if (eDisp || eProf) return json({ error: 'Accesul nu a putut fi verificat' }, 403);
+      if (!disp?.meta?.path || (disp.privat === true && prof?.is_owner !== true)) return json({ error: 'camera necunoscută sau fără poză încă' }, 404);
       const { data: signed, error: signErr } = await db.storage.from(BUCKET).createSignedUrl(disp.meta.path, 300);
       if (signErr || !signed?.signedUrl) return json({ error: 'nu s-a putut genera link-ul' }, 500);
       return json({ ok: true, url: signed.signedUrl, la: disp.citit_la });

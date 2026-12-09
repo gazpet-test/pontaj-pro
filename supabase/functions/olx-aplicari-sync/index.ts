@@ -9,6 +9,7 @@
 // precedentă cât ține fereastra de rotire. E a cincea funcție găsită cu același tipar — și prima
 // din afara ofertării și a HR-ului: cine avea valoarea putea citi aplicările și CV-urile din OLX.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { descarca, EroareDescarcare } from './descarcare.ts'
 
 const OLX = 'https://www.olx.ro'
 const DESTINATARI = ['razvan.trusu@gazpet.ro']
@@ -145,8 +146,16 @@ Deno.serve(async (req: Request) => {
       let nrFis = 0, err: string | null = null
       for (const f of fisiere(m)) {
         try {
-          const rf = await fetch(f.url, { headers: H(tok) })
-          if (!rf.ok) { const rf2 = await fetch(f.url); if (!rf2.ok) throw new Error(`download ${rf.status}`); var buf = new Uint8Array(await rf2.arrayBuffer()); var ctype = rf2.headers.get('content-type') || '' } else { var buf = new Uint8Array(await rf.arrayBuffer()); var ctype = rf.headers.get('content-type') || '' }
+          // F06 (audit edge 09.12.2026): URL-ul vine din răspunsul OLX → descarca() validează gazda (listă albă OLX), urmează manual
+          // redirecturile re-verificate, trimite tokenul DOAR spre *.olx.ro și plafonează octeții / timpul. A doua încercare (fără token),
+          // ca înainte, doar dacă prima a primit un cod HTTP de eroare — nu și după un refuz de URL / gazdă.
+          let rez: { buf: Uint8Array; ctype: string }
+          try { rez = await descarca(f.url, tok, { cuToken: true }) }
+          catch (e1) {
+            if (!(e1 instanceof EroareDescarcare) || !/^download \d+$/.test(e1.message)) throw e1
+            rez = await descarca(f.url, tok, { cuToken: false })
+          }
+          const buf = rez.buf, ctype = rez.ctype
           const numeF = (f.name || f.url.split('?')[0].split('/').pop() || 'cv').slice(0, 150)
           const extM = numeF.match(/\.(pdf|docx?|jpe?g|png)$/i)
           const ext = extM ? extM[0].toLowerCase() : (ctype.includes('pdf') ? '.pdf' : ctype.includes('word') ? '.docx' : '.bin')

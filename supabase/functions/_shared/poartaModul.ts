@@ -33,3 +33,35 @@ export async function poartaModul(req: Request, db: any, cerute: string[]): Prom
     return { ok: false, status: 403, error: 'Accesul nu a putut fi verificat' }
   }
 }
+
+// Familia unui modul = cheia exactă SAU orice sub-modul „cheie.ceva” (ex. 'administrativ' acoperă 'administrativ.cladire');
+// `exacte` = chei care trec DOAR exact (fără sub-module). Pentru ecranele care decid așa în UI
+// (ex. Consumabile → canManage: administrativ* / consumabile* + achizitii exact).
+// Întoarce cheia de familie potrivită sau null; „administrativx” NU e în familia „administrativ”.
+export function familiaModulului(modul: string, familii: string[], exacte: string[] = []): string | null {
+  if (exacte.includes(modul)) return modul
+  return familii.find((f) => modul === f || modul.startsWith(f + '.')) ?? null
+}
+
+// Ca poartaModul, dar pe familii (cheie exactă sau sub-modul) + chei exacte. Aceeași regulă: fără utilizator 401, owner trece,
+// altfel intrare explicită în user_module_access; orice eroare de citire → refuz.
+// deno-lint-ignore no-explicit-any
+export async function poartaModulFamilii(req: Request, db: any, familii: string[], exacte: string[] = []): Promise<Decizie> {
+  const toate = [...familii, ...exacte]
+  const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')
+  if (!jwt) return decideModul({ userId: null, isOwner: false, moduleAvute: [] }, toate)
+  try {
+    const { data, error } = await db.auth.getUser(jwt)
+    const userId = !error && data?.user?.id ? data.user.id : null
+    if (!userId) return decideModul({ userId: null, isOwner: false, moduleAvute: [] }, toate)
+    const [prof, acc] = await Promise.all([
+      db.from('profiles').select('is_owner').eq('id', userId).maybeSingle(),
+      db.from('user_module_access').select('module').eq('profile_id', userId),
+    ])
+    if (prof.error || acc.error) return { ok: false, status: 403, error: 'Accesul nu a putut fi verificat' }
+    const avute = (acc.data || []).map((r: { module: string }) => familiaModulului(String(r.module ?? ''), familii, exacte)).filter((f: string | null): f is string => !!f)
+    return decideModul({ userId, isOwner: prof.data?.is_owner === true, moduleAvute: avute }, toate)
+  } catch (_) {
+    return { ok: false, status: 403, error: 'Accesul nu a putut fi verificat' }
+  }
+}
