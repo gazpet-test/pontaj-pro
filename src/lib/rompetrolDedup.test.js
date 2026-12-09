@@ -3,7 +3,7 @@
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
-  cheiePlacuta, cheieCard, cheieRand, candidat, clasificaLinii, deScris, veciniLegati, esteLegatDeImport,
+  cheiePlacuta, cheieCard, cheieRand, candidat, clasificaLinii, planScriere, veciniLegati, esteLegatDeImport,
   citesteAlimentariInterval, citesteToate, ziPlus,
 } from './rompetrolDedup.js'
 
@@ -38,9 +38,13 @@ describe('import Rompetrol: același fișier de două ori (#11)', () => {
     assert.deepEqual(sortat(c.duplicate), [10, 11, 12, 20])
   })
 
-  it('cardul se recunoaște și după ce alimentarea a fost atribuită unui vehicul / a ieșit din „fără QR”', () => {
-    const bd = FISIER.map(randScris).map(r => r.card_combustibil ? { ...r, active_id: 42, qr_status: 'matched' } : r)
-    assert.equal(clasificaLinii(candidati(FISIER), bd, {}).noi.size, 0)
+  it('cardul se recunoaște și după ce alimentarea a fost atribuită unui vehicul; legată ulterior de QR → de verificat, nu nouă', () => {
+    const atribuite = FISIER.map(randScris).map(r => r.card_combustibil ? { ...r, active_id: 42 } : r)
+    assert.deepEqual(sortat(clasificaLinii(candidati(FISIER), atribuite, {}).duplicate), [10, 11, 12, 20])
+    const legate = FISIER.map(randScris).map(r => r.card_combustibil ? { ...r, active_id: 42, qr_status: 'matched' } : r)
+    const c = clasificaLinii(candidati(FISIER), legate, {})
+    assert.equal(c.noi.size, 0)
+    assert.deepEqual(sortat(c.incerte.keys()), [10, 11, 12])
   })
 
   it('reîncercare după un import parțial (primul lot scris, al doilea eșuat): se scriu doar cele rămase', () => {
@@ -135,27 +139,91 @@ describe('linie apropiată de un QR legat la un import anterior = „de verifica
     assert.equal(noua({ rand: 10, activeId: 42, data_alimentare: '2026-12-01', cantitate_litri: 50 }, [qrLegat]), false)
   })
 
-  it('rândul folosit de o potrivire exactă nu mai face și alte linii „de verificat”', () => {
+  it('r3: rândul legat de QR nu e niciodată dovadă exactă — nici când are exact cheia unei linii', () => {
     const exact = { ...qrLegat, data_alimentare: '2026-12-01', cantitate_litri: '50.00' }
     const c = clasificaLinii([cand(linie), cand({ ...linie, rand: 11, cantitate_litri: 50.2 })], [exact], {})
-    assert.deepEqual([...c.duplicate], [10])
-    assert.deepEqual([...c.noi], [11])
+    assert.equal(c.duplicate.size, 0)
+    assert.deepEqual(sortat(c.incerte.keys()), [10, 11])
   })
 
-  it('decizia de scriere: nouă acum, sau de verificat acum ȘI bifată; după scriere, reîncercarea o sare', () => {
-    const l = cand(linie)
-    const inainte = clasificaLinii([l], [qrLegat], {})
-    assert.equal(deScris(inainte, new Set())(10), false)
-    assert.equal(deScris(inainte, new Set([10]))(10), true)
-    // omul a bifat-o, s-a scris (rând real_fara_qr cu valorile din fișier); reîncercarea o vede duplicat
-    const dupa = clasificaLinii([l], [qrLegat, randScris(linie)], {})
-    assert.equal(deScris(dupa, new Set([10]))(10), false)
-    assert.deepEqual([...dupa.duplicate], [10])
+  it('r3 (contraexemplul Jakarinos 1): QR legat de 50 L (al liniei de 49,8) + rând normal de 50 L; fișier 49,8 + 50 → nimic nou, în ambele ordini', () => {
+    const qr = { ...qrLegat, data_alimentare: '2026-12-01', cantitate_litri: '50.00' }
+    const normal = { id: 400, active_id: NEALOCAT, card_combustibil: 'GAZPET3', data_alimentare: '2026-12-01', cantitate_litri: '50.00', qr_status: 'real_fara_qr', qr_sursa: 'rompetrol' }
+    const l498 = { rand: 1, card: 'GAZPET3', data_alimentare: '2026-12-01', cantitate_litri: 49.8 }
+    const l50 = { rand: 2, card: 'GAZPET3', data_alimentare: '2026-12-01', cantitate_litri: 50 }
+    for (const bd of [[qr, normal], [normal, qr]]) {
+      for (const linii of [[l498, l50], [l50, l498]]) {
+        const c = clasificaLinii(linii.map(cand), bd, {})
+        assert.equal(c.noi.size, 0, `bd=${bd.map(r => r.id)} linii=${linii.map(l => l.rand)}`)
+        assert.deepEqual([...c.duplicate], [2])
+        assert.deepEqual([...c.incerte.keys()], [1])
+      }
+    }
+  })
+})
+
+describe('planScriere: reîncercarea scrie doar ce lipsește din intenție (#11 r3)', () => {
+  const qrLegat = { id: 300, active_id: 42, card_combustibil: 'GAZPET3', data_alimentare: '2026-11-30', cantitate_litri: '50.30', pret_total: '350.50', qr_status: 'matched', qr_sursa: 'rompetrol' }
+  // două linii identice, ambele „de verificat” (vecine cu același QR legat)
+  const l1 = { rand: 10, card: 'GAZPET3', data_alimentare: '2026-12-01', cantitate_litri: 50, pret_total: 350.5 }
+  const l2 = { rand: 11, card: 'GAZPET3', data_alimentare: '2026-12-01', cantitate_litri: 50, pret_total: 350.5 }
+
+  it('contraexemplul Jakarinos 2: bifată doar a doua, inserarea ajunge dar răspunsul se pierde → reîncercarea NU mai scrie', () => {
+    const analiza = clasificaLinii([l1, l2].map(cand), [qrLegat], {})
+    assert.deepEqual(sortat(analiza.incerte.keys()), [10, 11])
+    const intentie = [cand(l2)]                              // doar a doua e bifată
+    const p1 = planScriere(intentie, analiza, [qrLegat], {})
+    assert.equal(p1.ok, true)
+    assert.deepEqual([...p1.deScris], [11])
+    // serverul a aplicat inserarea, răspunsul s-a pierdut; reîncercare cu aceeași intenție
+    const p2 = planScriere(intentie, analiza, [qrLegat, randScris(l2)], {})
+    assert.equal(p2.ok, true)
+    assert.equal(p2.deScris.size, 0)
+    assert.equal(p2.dejaScrise, 1)
+  })
+
+  it('import parțial pe aceeași cheie: se sare exact prefixul scris, restul se scrie', () => {
+    const linii = [l1, l2, { ...l2, rand: 12 }]
+    const analiza = clasificaLinii(linii.map(cand), [], {})
+    assert.equal(analiza.noi.size, 3)
+    const intentie = linii.map(cand)
+    const p = planScriere(intentie, analiza, [randScris(l1)], {})
+    assert.deepEqual([...p.deScris], [11, 12])
+    assert.equal(p.dejaScrise, 1)
+  })
+
+  it('rândurile care erau deja în BD la analiză nu se numără ca „scrise de intenție”', () => {
+    const existent = randScris(l1)
+    const analiza = clasificaLinii([l1, l2].map(cand), [existent], {})
+    assert.deepEqual([...analiza.duplicate], [10])
+    assert.deepEqual([...analiza.noi], [11])
+    const p = planScriere([cand(l2)], analiza, [existent], {})
+    assert.deepEqual([...p.deScris], [11])
+  })
+
+  it('orice altă schimbare față de analiză = refuz fără scriere (QR legat nou / dispărut, dovezi șterse, prea multe rânduri)', () => {
+    const analiza = clasificaLinii([cand(l1)], [], {})
+    assert.equal(planScriere([cand(l1)], analiza, [qrLegat], {}).ok, false)                       // QR legat apărut
+    const cuQr = clasificaLinii([cand(l1)], [qrLegat], {})
+    assert.equal(planScriere([cand(l1)], cuQr, [], {}).ok, false)                                // QR legat dispărut
+    const cuDovada = clasificaLinii([cand(l1), cand(l2)], [randScris(l1)], {})
+    assert.equal(planScriere([cand(l2)], cuDovada, [], {}).ok, false)                            // dovadă ștearsă
+    assert.equal(planScriere([cand(l1)], analiza, [randScris(l1), randScris(l1)], {}).ok, false) // mai multe decât intenția
+  })
+
+  it('rândurile legate în planul curent (QR rezervat acum, devenit „matched” la încercarea 1) nu schimbă fotografia', () => {
+    const pending = { id: 500, active_id: 42, card_combustibil: null, data_alimentare: '2026-12-01', cantitate_litri: 80, qr_status: 'pending_match', qr_sursa: 'rompetrol' }
+    const excluse = { ids: [500] }
+    const analiza = clasificaLinii([cand(l1)], [pending], excluse)
+    const dupaPas2 = { ...pending, qr_status: 'matched', card_combustibil: 'GAZPET3', pret_total: 560 }
+    const p = planScriere([cand(l1)], analiza, [dupaPas2], excluse)
+    assert.equal(p.ok, true)
+    assert.deepEqual([...p.deScris], [10])
   })
 
   it('veciniLegati: nu modifică nimic și întoarce toate rândurile din toleranță', () => {
     const al2lea = { ...qrLegat, id: 301, cantitate_litri: '49.60' }
-    const c = cand(linie)
+    const c = cand(l1)
     assert.deepEqual(veciniLegati([qrLegat, al2lea], c).map(r => r.id), [300, 301])
     assert.deepEqual(veciniLegati([qrLegat, al2lea], c).map(r => r.id), [300, 301])
   })

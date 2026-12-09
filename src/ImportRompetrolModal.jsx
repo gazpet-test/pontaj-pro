@@ -7,7 +7,7 @@
 // ===========================================================================
 import { identitateBonComun } from './lib/logisticaPrB.js'
 import { confirmaCitiriAlimentari } from './lib/citiriBord.js'
-import { candidat, clasificaLinii, deScris, citesteAlimentariInterval, citesteToate, ziPlus } from './lib/rompetrolDedup.js'
+import { candidat, clasificaLinii, planScriere, citesteAlimentariInterval, citesteToate, ziPlus } from './lib/rompetrolDedup.js'
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import * as XLSX from 'xlsx-js-style'
@@ -463,7 +463,8 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       }
 
       // plan = ce trebuie reverificat pe BD recitit la „Importă” (#11, L05)
-      const plan = { deLa: fereastraDeLa, panaLa: fereastraPanaLa, candidati, excluse }
+      // analiza = fotografia cu care „Importă” compară BD recitit (dovezi exacte pe cheie + rândurile legate de QR)
+      const plan = { deLa: fereastraDeLa, panaLa: fereastraPanaLa, candidati, excluse, analiza: { baza: clasa.baza, legateIds: clasa.legateIds } }
       if (gen !== parseGen.current) return
       setMatchResults({ matched, carduri, nematched, duplicate, qrMatched, carduriFaraQR, incerte, plan })
     } catch (e) {
@@ -513,22 +514,25 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       showToast?.('Import anulat: nimic scris. Verifică citirile semnalate în raportul Rompetrol.', 'info')
       return
     }
+    let incepute = false  // după prima scriere, o eroare poate lăsa importul parțial
     try {
       const azi = new Date().toLocaleDateString('ro-RO')
-      let totalInsert = 0, totalQr = 0, totalFaraQr = 0, sarite = 0, sariteDeVerificat = 0
+      let totalInsert = 0, totalQr = 0, totalFaraQr = 0
 
-      // #11 (09.12.2026, L05): înaintea oricărei scrieri, BD se recitește complet și liniile fără QR se clasifică din nou.
-      // După un import parțial (lot eșuat, răspuns pierdut) sau un al doilea import al aceluiași fișier, ce e deja
-      // în BD se sare; se scrie doar ce e nou ACUM sau „de verificat” ACUM și bifat de om (deScris).
-      const clasaAcum = clasificaLinii(plan.candidati,
+      // #11 (09.12.2026, L05): înaintea oricărei scrieri, BD se recitește complet și se compară cu fotografia analizei
+      // (planScriere): pe fiecare cheie se sare exact cât a ajuns deja în BD din această intenție (import parțial,
+      // răspuns pierdut, reîncercare); orice altă schimbare oprește importul fără scriere și cere reanaliza fișierului.
+      const candPeRand = new Map(plan.candidati.map(c => [c.rand, c]))
+      const intentie = [...placuteDeScris, ...carduriDeScris].map(({ a }) => candPeRand.get(a.raw_row))
+      const ps = planScriere(intentie, plan.analiza,
         plan.deLa && plan.panaLa ? await citesteAlimentariInterval(supabase, plan.deLa, plan.panaLa) : [], plan.excluse)
-      const seScrie = deScris(clasaAcum, aprobate)
-      const filtreaza = rand => {
-        if (seScrie(rand)) return true
-        if (clasaAcum.incerte.has(rand)) sariteDeVerificat++
-        else sarite++
-        return false
+      if (!ps.ok) {
+        ++parseGen.current
+        setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set())
+        throw new Error(ps.motiv + ' Încarcă din nou fișierul pentru o analiză nouă')
       }
+      const sarite = ps.dejaScrise
+      const filtreaza = rand => ps.deScris.has(rand)
 
       // Activul tehnic NEALOCAT (pentru cardurile fără QR) se caută tot înaintea scrierilor: lipsa lui oprește importul.
       let nealocatId = null
@@ -541,6 +545,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       }
 
       // 1) Alimentări noi pe PLĂCUȚĂ (fără QR) — insert normal
+      incepute = true
       const inserts = []
       for (const { a, activ } of placuteDeScris) {
           if (!filtreaza(a.raw_row)) continue
@@ -641,15 +646,16 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
 
       showToast?.(
         `✓ Import Rompetrol: ${totalInsert} pe plăcuță · ${totalQr} legate la QR · ${totalFaraQr} fără QR`
-          + (sarite ? ` · ${sarite} sărite (deja în BD)` : '')
-          + (sariteDeVerificat ? ` · ${sariteDeVerificat} sărite (au devenit „de verificat” între timp; reîncarcă fișierul)` : '') + rematchMsg,
+          + (sarite ? ` · ${sarite} sărite (scrise deja la încercarea anterioară)` : '') + rematchMsg,
         'success'
       )
       if (onSaved) onSaved()
       onClose()
     } catch (e) {
       // #11: o reîncercare cu „Importă” recitește BD și sare ce a ajuns deja (fără dubluri)
-      showToast?.('Eroare import: ' + (e.message || e) + '. O parte poate fi deja scrisă; „Importă” din nou sare ce e deja în BD.', 'error')
+      showToast?.('Eroare import: ' + (e.message || e) + (incepute
+        ? '. O parte poate fi deja scrisă; „Procesează” din nou scrie doar ce lipsește (sau cere reanaliza, dacă datele s-au schimbat).'
+        : '. Nimic nu a fost scris.'), 'error')
     }
     setImporting(false)
   }

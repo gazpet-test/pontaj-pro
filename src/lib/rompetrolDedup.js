@@ -20,10 +20,11 @@
 // QR-ului (qr_status 'matched', qr_sursa 'rompetrol'), iar data / litrii au rămas ai QR-ului (±0,5 L, ±2 zile față de fișier).
 // O linie fără potrivire exactă care are un astfel de rând „vecin” (aceeași țintă, ±0,5 L, ±2 zile, ORICE valoare) este
 // „de verificat”: nu se importă decât dacă omul o bifează explicit în ecran. Fără vecin = nouă.
+// r3: rândurile legate de import NU sunt niciodată dovadă de potrivire exactă (au data / litrii QR-ului), doar vecini.
 //
-// La „Importă” verificarea se reface pe BD recitit, înaintea oricărei scrieri: după un import parțial (lot eșuat,
-// rezultat necunoscut, pagină reîncărcată), aceeași cerere nu mai scrie ce a ajuns deja în BD (L05: reconciliere cu
-// serverul, nu cu starea din ecran). Limită declarată: două importuri SIMULTANE ale aceluiași fișier nu se văd unul pe
+// La „Importă” BD se recitește înaintea oricărei scrieri și se compară cu fotografia analizei (planScriere): pe fiecare
+// cheie se sare exact cât a ajuns deja în BD din această intenție (import parțial, răspuns pierdut, reîncercare); orice altă
+// schimbare = refuz și reanaliză (L05: reconciliere cu serverul, nu cu starea din ecran). Limită declarată: două importuri SIMULTANE ale aceluiași fișier nu se văd unul pe
 // altul — pentru asta e nevoie de o cheie unică în BD (propunere separată, cu migrare).
 // ============================================================
 import { paginareKeyset } from '../hrDeciziiUtil.js'
@@ -83,18 +84,29 @@ export function veciniLegati(legate, c) {
     && Math.abs(Number(r.cantitate_litri) - litri) <= 0.5 && zileIntre(r.data_alimentare, c.data_alimentare) <= 2)
 }
 
-// candidati: în ordinea din fișier; existente: rândurile BD din fereastră; excluse: { ids, bonuri } legate în planul curent.
-// Întoarce { noi: Set(rand), incerte: Map(rand → [rânduri vecine]), duplicate: Set(rand) }.
-export function clasificaLinii(candidati, existente, excluse) {
+// Dovezile pentru potrivirea EXACTĂ: rândurile neexcluse care NU sunt „legate de import”. r3 (Jakarinos): rândul legat de un
+// QR are data / litrii QR-ului, nu ai liniei din fișier, deci o egalitate exactă cu altă linie nu dovedește că e aceeași
+// tranzacție — rândurile legate servesc DOAR ca vecini (linia devine „de verificat”), niciodată ca duplicat sigur.
+function dovezi(existente, excluse) {
   const eExclus = exclus(excluse)
-  const pe = new Map()
+  const pe = new Map(), legate = []
   for (const r of existente || []) {
     if (eExclus(r)) continue
+    if (esteLegatDeImport(r)) { legate.push(r); continue }
     const k = cheieRand(r)
     if (!k) continue
     if (!pe.has(k)) pe.set(k, [])
     pe.get(k).push(r.id)
   }
+  return { pe, legate }
+}
+
+// candidati: în ordinea din fișier; existente: rândurile BD din fereastră; excluse: { ids, bonuri } legate în planul curent.
+// Întoarce { noi: Set(rand), incerte: Map(rand → [rânduri vecine]), duplicate: Set(rand),
+//            baza: Map(cheie → nr. de dovezi exacte în BD), legateIds: [id-urile rândurilor legate, sortate] }.
+// baza + legateIds = fotografia analizei, pe care „Importă” o compară cu BD recitit (planScriere).
+export function clasificaLinii(candidati, existente, excluse) {
+  const { pe, legate } = dovezi(existente, excluse)
   const folosite = new Set(), nepotrivite = [], duplicate = new Set()
   for (const c of candidati || []) {
     if (!c?.cheie) throw new Error('Linie Rompetrol fără cheie de comparare (vehicul/card, dată sau litri lipsă).')
@@ -102,20 +114,47 @@ export function clasificaLinii(candidati, existente, excluse) {
     if (id == null) nepotrivite.push(c)
     else { folosite.add(id); duplicate.add(c.rand) }
   }
-  const legate = (existente || []).filter(r => esteLegatDeImport(r) && !eExclus(r) && !folosite.has(r.id))
   const noi = new Set(), incerte = new Map()
   for (const c of nepotrivite) {
     const v = veciniLegati(legate, c)
     if (v.length) incerte.set(c.rand, v)
     else noi.add(c.rand)
   }
-  return { noi, incerte, duplicate }
+  const baza = new Map([...pe].map(([k, ids]) => [k, ids.length]))
+  return { noi, incerte, duplicate, baza, legateIds: legate.map(r => String(r.id)).sort() }
 }
 
-// Decizia de scriere la „Importă” (pe BD recitit): linia se scrie doar dacă e nouă ACUM, sau e „de verificat” ACUM și omul a
-// bifat-o explicit. aprobate = Set(rand) bifate în ecran.
-export const deScris = (clasificare, aprobate) => rand =>
-  clasificare.noi.has(rand) || (clasificare.incerte.has(rand) && aprobate.has(rand))
+// Decizia de scriere la „Importă”, pe BD recitit (r3, Jakarinos: bifele selective + reîncercare).
+// intentie = liniile pe care omul a decis să le scrie (noi la analiză + „de verificat” bifate), [{ rand, cheie }] în ORDINEA
+// în care modalul le inserează (loturile se scriu în ordine, deci ce a ajuns deja în BD dintr-o încercare anterioară este un
+// prefix al fiecărei chei). Pe fiecare cheie: deja_scrise = dovezi acum − dovezi la analiză; se sar primele deja_scrise linii
+// ale intenției, restul se scriu. Liniile nebifate nu „consumă” nimic, pentru că nu fac parte din intenție.
+// Orice altă schimbare față de fotografia analizei (rânduri legate de QR apărute / dispărute, dovezi șterse, mai multe rânduri
+// noi decât intenția) = refuz, fără scriere: se cere reanaliza fișierului.
+// Întoarce { ok:true, deScris: Set(rand), dejaScrise } sau { ok:false, motiv }.
+export function planScriere(intentie, analiza, existenteAcum, excluse) {
+  const { pe, legate } = dovezi(existenteAcum, excluse)
+  const legateAcum = legate.map(r => String(r.id)).sort()
+  if (legateAcum.join(',') !== (analiza?.legateIds || []).join(',')) {
+    return { ok: false, motiv: 'Între timp s-au legat sau dezlegat alimentări de QR în perioada fișierului.' }
+  }
+  const perCheie = new Map()
+  for (const l of intentie || []) {
+    if (!l?.cheie) throw new Error('Linie Rompetrol fără cheie de comparare (vehicul/card, dată sau litri lipsă).')
+    if (!perCheie.has(l.cheie)) perCheie.set(l.cheie, [])
+    perCheie.get(l.cheie).push(l)
+  }
+  const deScris = new Set()
+  let dejaScrise = 0
+  for (const [k, linii] of perCheie) {
+    const scrise = (pe.get(k)?.length || 0) - (analiza?.baza?.get(k) || 0)
+    if (scrise < 0) return { ok: false, motiv: 'Între timp au dispărut din BD alimentări identice cu cele din fișier.' }
+    if (scrise > linii.length) return { ok: false, motiv: 'Între timp au apărut în BD mai multe alimentări identice decât are fișierul (alt import în paralel?).' }
+    dejaScrise += scrise
+    for (const l of linii.slice(scrise)) deScris.add(l.rand)
+  }
+  return { ok: true, deScris, dejaScrise }
+}
 
 // Toate rândurile întoarse de o interogare ordonată după id (keyset până la pagina goală, fără plafonul de 1000 al
 // serverului). construieste() → interogare nouă fără ordine / limită. Eroare = excepție (L18 / L23).
