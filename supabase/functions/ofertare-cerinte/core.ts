@@ -351,6 +351,11 @@ export async function extrageCerinte(supabase: any, body: any): Promise<Rezultat
     // F08: reset-ul (ștergerea extragerii vechi) vine abia DUPĂ ce răspunsul AI a trecut validarea — un răspuns refuzat nu mai
     // lasă registrul gol. P0b (23.09.2026): șterge doar cerințele extractorului (extras_de_ai, neconfirmate); cele din Source Pack
     // (sursa_pack_id IS NOT NULL) au proveniență proprie și NU se ating. Ștergere + inserare rămân două cereri (atomicitatea = RPC, F09).
+    // r2 (jak F08 r1 P1, L21): setul vechi se înlocuiește DOAR cu un set nou valid și NEVID — o listă goală (sau numai elemente
+    // invalide, aruncate de filtrul de mai sus) la reset NU șterge extragerea veche: refuz înaintea DELETE-ului, fără `continua`.
+    if (reset && nrBucata === 0 && rows.length === 0) {
+      return { ...fail('AI nu a întors nicio cerință validă în prima bucată — extragerea veche NU s-a șters, nu s-a scris nimic. Reia extragerea; dacă se repetă, verifică documentul.'), gol_la_reset: true }
+    }
     if (reset && nrBucata === 0) {
       const { error: eDel } = await supabase.from('ofertare_cerinte').delete().eq('licitatie_id', licId).eq('extras_de_ai', true).is('confirmata_de', null).is('sursa_pack_id', null)
       if (eDel) return fail('reset cerinte: ' + eDel.message)

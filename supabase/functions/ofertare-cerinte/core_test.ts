@@ -42,11 +42,12 @@ Deno.test('R15: lipsă potrivire sau normalizare goală nu verifică și nu inve
 // Calea reală extrageCerinte, cu transport și BD simulate; nicio rețea/scriere reală.
 // Poarta pe loturi (fn_ofertare_document_eligibil) simulată: implicit eligibil; `eligibil` = motivul de neeligibilitate,
 // `rpcEroare` = RPC-ul pică (fail-closed). `lot` = valoarea dată de model; `nume` = numele documentului.
+// F08 r2: `stergereEroare` = ștergerea de la reset întoarce eroare; `apeluri.ordine` = ordinea scrierilor pe ofertare_cerinte.
 type Opt = { stop?: string; brut?: string; pasaj?: string; nume?: string; lot?: unknown; eligibil?: string; rpcEroare?: boolean;
-  corp?: Record<string, unknown> }
+  corp?: Record<string, unknown>; stergereEroare?: boolean }
 async function extrage(n: number, opt: Opt = {}) {
   const scrise: any[] = []
-  const apeluri = { ai: 0, rpc: [] as unknown[], sterse: 0 }
+  const apeluri = { ai: 0, rpc: [] as unknown[], sterse: 0, ordine: [] as string[] }
   const db = { rpc(nume: string, args: Record<string, unknown>) {
     apeluri.rpc.push({ nume, args })
     if (opt.rpcEroare) return Promise.resolve({ data: null, error: { message: 'cădere' } })
@@ -57,12 +58,14 @@ async function extrage(n: number, opt: Opt = {}) {
     const rezultat = { data: tabel === 'ofertare_licitatii' ? { id: 1, autoritate: 'Test', nr_anunt: 'Test' }
       : tabel === 'ofertare_documente_atribuire' ? (opt.corp && !opt.corp.doc_id ? fisa
         : { id: 2, tip: 'cs_volum', text_extras: document, nume_original: opt.nume ?? 'Test' }) : [], error: null }
+    let stergere = false
     const q: any = {
-      select: () => q, eq: () => q, order: () => q, limit: () => q, in: () => q, is: () => q, delete: () => { if (tabel === 'ofertare_cerinte') apeluri.sterse++; return q },
+      select: () => q, eq: () => q, order: () => q, limit: () => q, in: () => q, is: () => q,
+      delete: () => { if (tabel === 'ofertare_cerinte') { apeluri.sterse++; apeluri.ordine.push('delete'); stergere = true } return q },
       single: () => Promise.resolve(rezultat),
-      then: (resolve: any) => Promise.resolve(rezultat).then(resolve),
+      then: (resolve: any) => Promise.resolve(stergere && opt.stergereEroare ? { data: null, error: { message: 'cădere la ștergere' } } : rezultat).then(resolve),
       insert: (rows: any) => {
-        if (tabel === 'ofertare_cerinte') scrise.push(...rows)
+        if (tabel === 'ofertare_cerinte') { scrise.push(...rows); apeluri.ordine.push('insert') }
         return Promise.resolve({ error: null })
       },
     }
@@ -117,6 +120,32 @@ Deno.test('F08: reset cu răspuns AI refuzat NU mai șterge extragerea veche; cu
   assertEquals([refuz.apeluri.sterse, refuz.scrise.length], [0, 0])
   const ok = await extrage(3, { corp: { licitatie_id: 1, doc_id: 2, reset: true } })
   assertEquals([ok.apeluri.sterse, ok.scrise.length], [1, 3])
+  // r2 (jak F08 r1 P2): ORDINEA, nu doar numărul — ștergerea înaintea inserării
+  assertEquals(ok.apeluri.ordine, ['delete', 'insert'])
+})
+
+// r2 (jak F08 r1 P1, L21): reset + set validat GOL (listă goală sau numai elemente invalide) = refuz ÎNAINTEA ștergerii
+Deno.test('F08 r2: reset cu lista goală / numai elemente invalide → refuz, extragerea veche NU se șterge, fără continuare', async () => {
+  for (const brut of ['{"cerinte":[]}', '{"cerinte":[{"text_cerinta":"   "},{"x":1},null,{"text_cerinta":7}]}']) {
+    const r = await extrage(0, { brut, corp: { licitatie_id: 1, doc_id: 2, reset: true } })
+    assertEquals(typeof r.rezultat.error, 'string', brut)
+    assertEquals([r.rezultat.gol_la_reset, r.rezultat.continua, r.rezultat.ok], [true, undefined, undefined], brut)
+    assertEquals([r.apeluri.sterse, r.scrise.length, r.apeluri.ordine.length], [0, 0, 0], brut)
+  }
+  // la fel pe fișa de date (secțiune), calea pe care workerul trimite reset
+  const s = await extrage(0, { brut: '{"cerinte":[]}', corp: { licitatie_id: 1, sectiune: 'II', reset: true } })
+  assertEquals([typeof s.rezultat.error, s.rezultat.gol_la_reset, s.apeluri.sterse], ['string', true, 0])
+})
+
+Deno.test('F08 r2: fără reset, o bucată validă goală rămâne rezultat (0 cerințe, nimic șters) — doar înlocuirea cere set nevid', async () => {
+  const r = await extrage(0, { brut: '{"cerinte":[]}' })
+  assertEquals([r.rezultat.ok, r.rezultat.cerinte, r.apeluri.sterse, r.scrise.length], [true, 0, 0, 0])
+})
+
+Deno.test('F08 r2: reset + ștergerea întoarce eroare → eroare, inserarea NU se mai face', async () => {
+  const r = await extrage(3, { stergereEroare: true, corp: { licitatie_id: 1, doc_id: 2, reset: true } })
+  assertEquals(typeof r.rezultat.error, 'string')
+  assertEquals([r.apeluri.ordine, r.scrise.length, r.rezultat.continua], [['delete'], 0, undefined])
 })
 
 Deno.test('R15: răspuns trunchiat fără obiect complet nu devine succes gol', async () => {

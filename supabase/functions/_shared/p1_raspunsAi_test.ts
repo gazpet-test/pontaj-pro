@@ -31,3 +31,27 @@ Deno.test('stop lipsă / necunoscut / pause_turn / tool_use / non-string = incom
   assert.equal(verdictRaspunsAi(null).ok, false)
   assert.equal(verdictRaspunsAi({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'x' }] }).ok, false)
 })
+
+// r2 (jak F08 r1 P2): fără conversii implicite ale blocurilor; mesajul de refuz nu promite nimic despre reîncercări
+Deno.test('r2: conținut care nu e listă / bloc `text` cu altceva decât un șir = incomplet; mai multe blocuri text se unesc', () => {
+  for (const content of [undefined, null, '{"x":1}', { type: 'text', text: 'x' }]) {
+    const v = verdictRaspunsAi({ stop_reason: 'end_turn', content })
+    assert.deepEqual([v.ok, !v.ok && v.motiv], [false, 'incomplet'], JSON.stringify(content))
+  }
+  for (const text of [7, { a: 1 }, ['x'], null, undefined]) {
+    const v = verdictRaspunsAi({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"x":1}' }, { type: 'text', text }] })
+    assert.deepEqual([v.ok, !v.ok && v.motiv], [false, 'incomplet'], JSON.stringify(text))
+  }
+  const v = verdictRaspunsAi({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: '{"a":' }, null, { type: 'text', text: '1}' }] })
+  assert.deepEqual(v, { ok: true, text: '{"a":\n1}' })
+})
+
+Deno.test('r2: mesajele de refuz spun că nu s-a scris nimic și NU promit „nu se reîncearcă”', () => {
+  for (const d of [r('max_tokens'), { ...r('refusal'), stop_details: { category: 'cyber' } }, r('pause_turn'), r('end_turn', '')]) {
+    const v = verdictRaspunsAi(d)
+    assert.equal(v.ok, false)
+    if (!v.ok) { assert.match(v.mesaj, /nu s-a scris nimic/); assert.doesNotMatch(v.mesaj, /reîncearc/i) }
+  }
+  const f = verdictRaspunsAi({ ...r('refusal'), stop_details: { category: 'cyber' } })
+  assert.match(!f.ok ? f.mesaj : '', /refuzat cererea \(filtru de siguranță, categoria cyber\)/)
+})

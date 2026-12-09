@@ -80,11 +80,16 @@ async function rulareF08(stop: unknown, text: string, fn: typeof propuneAcoperir
   })
   const { supa } = cuPoartaLot(baza, [10], {})
   const rpcScriere: string[] = []
-  const urmarit = { ...supa, rpc: (n: string, a?: any) => { if (n !== 'fn_ofertare_eligibilitate' && n !== 'fn_ofertare_document_eligibil') rpcScriere.push(n); return supa.rpc(n, a) } }
+  let argsRescriere: Record<string, unknown> | null = null
+  const urmarit = { ...supa, rpc: (n: string, a?: any) => {
+    if (n !== 'fn_ofertare_eligibilitate' && n !== 'fn_ofertare_document_eligibil') rpcScriere.push(n)
+    if (n === 'fn_ofertare_acoperire_rescrie') argsRescriere = a
+    return supa.rpc(n, a)
+  } }
   const vechi = globalThis.fetch
   globalThis.fetch = (() => Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 },
     ...(stop === undefined ? {} : { stop_reason: stop }) }), { status: 200 }))) as typeof fetch
-  try { return { r: await fn(urmarit, { licitatie_id: 7, batch: 'eliminatorie' }), rpcScriere } } finally { globalThis.fetch = vechi }
+  try { return { r: await fn(urmarit, { licitatie_id: 7, batch: 'eliminatorie' }), rpcScriere, get argsRescriere() { return argsRescriere } } } finally { globalThis.fetch = vechi }
 }
 
 Deno.test('F08: max_tokens / refusal / pause_turn / stop lipsă (chiar cu JSON VALID) = eroare, fără rescrierea acoperirilor', async () => {
@@ -97,6 +102,22 @@ Deno.test('F08: max_tokens / refusal / pause_turn / stop lipsă (chiar cu JSON V
   assertEquals(typeof (await rulareF08('end_turn', '{"altceva":[]}')).r.error, 'string')
   const gol = await rulareF08('end_turn', '{"acoperiri":[]}')
   assert(gol.r.ok && gol.r.felie_goala === true, JSON.stringify(gol.r))
+})
+
+// r2 (jak F08 r1 P2): o acoperire VALIDĂ exercită traseul real de rescriere — cu end_turn ajunge la fn_ofertare_acoperire_rescrie
+// (cu rândul cerinței), cu max_tokens / refusal, ACEEAȘI acoperire nu ajunge acolo
+Deno.test('F08 r2: acoperire validă → rescrierea primește rândul (end_turn); același text cu max_tokens / refusal → nicio rescriere', async () => {
+  const valid = JSON.stringify({ acoperiri: [{ cerinta_id: 1, status: 'nu_se_aplica', motiv: 'MOTIV_T' }] })
+  const ok = await rulareF08('end_turn', valid)
+  assertEquals(ok.rpcScriere[0], 'fn_ofertare_acoperire_rescrie', JSON.stringify(ok))
+  const randuri = ok.argsRescriere?.p_randuri as any[]
+  assertEquals(randuri.length, 1)
+  assertEquals([randuri[0].cerinta_id, randuri[0].status, randuri[0].motiv], [1, 'nu_se_aplica', 'MOTIV_T'])
+  for (const stop of ['max_tokens', 'refusal']) {
+    const t = await rulareF08(stop, valid)
+    assertEquals(typeof t.r.error, 'string', stop)
+    assertEquals(t.rpcScriere, [], stop)
+  }
 })
 
 Deno.test('F08: mutant fără verdict (codul vechi) → răspunsul tăiat la max_tokens trece drept felie validă (testul de refuz ar pica)', async () => {
