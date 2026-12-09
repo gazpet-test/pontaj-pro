@@ -103,9 +103,12 @@ async function checkRateLimit(supabase: any, active_id: number, sofer_id: unknow
     // r2: reconcilierea unei cereri deja salvate (jurnalizată cu nota „deja…”) nu e o alimentare nouă: nu intră în limită.
     // Succesele obișnuite au error_msg NULL (toate căile), deci numărătoarea lor e cea de până acum.
     .is("error_msg", null);
-  if (error || typeof count !== "number") return { ok: false, count: 0, eroare: true };
+  if (error || !numarValid(count)) return { ok: false, count: 0, eroare: true };
   return { ok: count < 5, count };
 }
+
+// r2 (jak F04 r1 P2): o numărătoare validă = întreg finit, nenegativ (NaN / Infinity / -1 / 1.5 / null = eroare, nu „limită atinsă”)
+const numarValid = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
 // F04: limita DURABILĂ pe PIN-uri greșite, verificată ÎNAINTEA PIN-ului (fn_qr_lookup_pin). Sursa = jurnalul de trimiteri (rânduri
 // rezultat='pin_invalid' + error_msg='no match' = un PIN real încercat și respins), pe IP și pe utilaj, în ultimele FEREASTRA_PIN_MIN minute.
@@ -122,7 +125,7 @@ async function limitaEsecuriPin(supabase: any, active_id: number, ip: string | n
     .select("id", { count: "exact", head: true })
     .eq(col, val).eq("rezultat", "pin_invalid").eq("error_msg", "no match").gte("created_at", since);
   const [pu, pi] = await Promise.all([numara("active_id", active_id), ip ? numara("ip_address", ip) : Promise.resolve({ count: 0, error: null })]);
-  if (pu.error || pi.error || typeof pu.count !== "number" || typeof pi.count !== "number") return { ok: false, eroare: true };
+  if (pu.error || pi.error || !numarValid(pu.count) || !numarValid(pi.count)) return { ok: false, eroare: true };
   return { ok: pu.count < MAX_ESECURI_PIN_UTILAJ && pi.count < MAX_ESECURI_PIN_IP };
 }
 export const MESAJ_LIMITA_INDISPONIBILA = "Verificarea limitei de trimiteri nu a mers (nimic înregistrat). Încearcă din nou peste un minut.";
@@ -329,9 +332,11 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   }
   if (kmVal != null && kmVal > MAX_KM_BD) kmVal = null;
 
-  // F04: limita pe PIN-uri greșite ÎNAINTEA verificării PIN-ului (pe toate căile, inclusiv reconcilierea: o cerere salvată se poate
-  // reconcilia după fereastră, cu aceeași cheie)
+  // F04: limita pe PIN-uri greșite ÎNAINTEA verificării PIN-ului, pe toate căile. r2 (jak F04 r1 P1): la reconciliere (rezervor cu cheia
+  // paginii) cererea poate fi DEJA salvată, iar căutarea ei vine abia după PIN → blocarea / limita indisponibilă = rezultat NECUNOSCUT
+  // (503, necunoscut: true, „apasă din nou, nu se dublează” — aceeași cheie, mai târziu), nu „nimic înregistrat”.
   const lp = await limitaEsecuriPin(supabase, active_id, ip);
+  if (!lp.ok && reconciliere) return await necunoscutInainte(lp.eroare ? "limita pin (citirea)" : "limita pin (blocat)");
   if (lp.eroare) {
     await logAudit(supabase, { active_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "limita pin: verificarea a picat" });
     return json({ error: MESAJ_LIMITA_INDISPONIBILA, cod: "LIMITA_INDISPONIBILA" }, 503);
@@ -342,8 +347,15 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   }
 
   const { data: soferiData, error: pinErr } = await supabase.rpc("fn_qr_lookup_pin", { p_pin: pin });
-  if (pinErr && reconciliere) return await necunoscutInainte("verificarea PIN-ului");
-  const sofer = Array.isArray(soferiData) && soferiData.length > 0 ? soferiData[0] : null;
+  // r2 (jak F04 r1 P2): o eroare / un răspuns nevalid al verificării PIN-ului NU e „PIN greșit” — nu se jurnalizează „no match”
+  // (altfel căderea RPC-ului ar umple contorul și ar bloca PIN-uri bune). Reconcilierea: necunoscut (ca înainte); restul: 503 distinct.
+  const pinIndisponibil = !!pinErr || !Array.isArray(soferiData);
+  if (pinIndisponibil && reconciliere) return await necunoscutInainte("verificarea PIN-ului");
+  if (pinIndisponibil) {
+    await logAudit(supabase, { active_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "pin: verificarea a picat" });
+    return json({ error: "Verificarea PIN-ului nu a mers (nimic înregistrat). Încearcă din nou peste un minut.", cod: "PIN_INDISPONIBIL" }, 503);
+  }
+  const sofer = soferiData.length > 0 ? soferiData[0] : null;
   if (!sofer) {
     await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "pin_invalid", error_msg: "no match" });
     return new Response(JSON.stringify({ error: "PIN invalid sau inactiv" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
