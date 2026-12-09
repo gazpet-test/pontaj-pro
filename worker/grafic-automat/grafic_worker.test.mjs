@@ -8,7 +8,7 @@ import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MA
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
 import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
-import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere, semnalOprire } from './worker.mjs'
+import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere, semnalOprire, codIesireCerere } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
 import { citesteGraficY } from '../../scripts/grafic/fixtura_jilava.mjs'
@@ -502,6 +502,16 @@ describe('workerul', () => {
       fetch: apiC.fetch, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => false })
     expect(rc.tip).toBe('calculat'); expect(rc).not.toHaveProperty('motiv')
   })
+  it('codul de ieșire al cererii (P2-8, review r2): eșecurile = 1 (și cu PT409 după cost necunoscut), OPRIT = 3, restul = 0', () => {
+    expect(codIesireCerere({ stare: 'preluare_pierduta', tip: 'eroare', motiv: 'api_necunoscut' })).toBe(1)
+    expect(codIesireCerere({ stare: 'eroare', tip: 'eroare', motiv: 'api_refuz' })).toBe(1)
+    expect(codIesireCerere({ stare: 'eroare', tip: 'eroare' })).toBe(1)
+    expect(codIesireCerere({ stare: 'eroare', tip: 'eroare', motiv: 'oprit_manual' })).toBe(3)
+    expect(codIesireCerere({ stare: 'preluare_pierduta', tip: 'eroare', motiv: 'oprit_manual' })).toBe(3)
+    expect(codIesireCerere({ stare: 'verifica', tip: 'calculat' })).toBe(0)
+    expect(codIesireCerere({ stare: 'asteapta_date', tip: 'intrebari' })).toBe(0)
+    expect(codIesireCerere({ stare: 'preluare_pierduta' })).toBe(0)
+  })
   it('eșecul generatorului întoarce motivul (main.mjs iese cu 1: un eșec nu apare „ok”)', async () => {
     const c = coadaFalsa(intrariWorker())
     const r = await proceseazaCerere({ coada: c, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: async () => { throw new EroareGenerator('api_refuz', 'HTTP 400') } })
@@ -674,8 +684,9 @@ describe('workerul', () => {
     expect(c.ev.find(e => e[0] === 'rezultat')[1]).toEqual({ tip: 'eroare', nota: 'Generatorul nu a predat un rezultat valid (iesire_invalida): schema' })
     const pierdut = new EroareRpc('x', { tip: 'refuz', status: 409, cod: 'PT409' })
     const c2 = coadaFalsa(intrariWorker(), { rezultat: () => { throw pierdut } })
+    // review r2: costul necunoscut a închis deja cererea în BD (salvarea → PT409); eșecul rămâne clasificat (tip + motiv) → main.mjs iese cu 1, nu „ok”
     expect(await proceseazaCerere({ coada: c2, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: async () => { throw new EroareGenerator('api_necunoscut', 'x', { costNecunoscut: true }) } }))
-      .toEqual({ stare: 'preluare_pierduta' })
+      .toEqual({ stare: 'preluare_pierduta', tip: 'eroare', motiv: 'api_necunoscut' })
     const c3 = coadaFalsa(pierdut)
     expect(await proceseazaCerere({ coada: c3, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: fara })).toEqual({ stare: 'preluare_pierduta' })
   })

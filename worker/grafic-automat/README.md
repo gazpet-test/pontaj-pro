@@ -25,7 +25,8 @@ Lansatorul `scripts/server/grafic_worker_lansator.py` face o singură preluare (
 Oprire de urgență: fișierul `OPRIT` în dosar. Lansatorul nu mai pornește nimic, iar o rulare deja pornită îl vede înaintea fiecărei rezervări de
 apel AI, chiar înaintea fiecărui HTTP și înaintea salvării rezultatului (P1-4): apelul aflat deja la API se termină și se decontează, următorul
 nu mai pleacă, iar rezultatul generat nu se mai salvează — cererea se închide cu „eroare” (oprire manuală), fără regenerare plătită la repornire.
-Fereastra rămasă (declarată): `OPRIT` pus între ultima verificare și COMMIT-ul salvării (milisecunde). Jurnalul: `jurnal\grafic_AAAALL.log`.
+Fereastra rămasă (declarată): `OPRIT` pus între ultima verificare și COMMIT-ul salvării; include așteptarea lock-urilor și reluările RPC-ului,
+deci nu e garantat scurtă — rezultatul salvat atunci e cel normal (cererea poate ajunge în coadă; o oprești din ERP înainte de a șterge `OPRIT`). Jurnalul: `jurnal\grafic_AAAALL.log`.
 
 ## Supravegherea (review adversarial P2-8)
 

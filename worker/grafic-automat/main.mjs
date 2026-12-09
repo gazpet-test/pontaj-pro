@@ -7,7 +7,7 @@
 // 1 = eșec operațional (preluare eșuată, cerere întreruptă, cerere închisă cu „eroare” din alt motiv decât OPRIT).
 import { citesteConfig } from './config.mjs'
 import { creeazaRpc, creeazaCoada, EroareRpc } from './rpc.mjs'
-import { proceseazaCerere, semnalOprire } from './worker.mjs'
+import { proceseazaCerere, semnalOprire, codIesireCerere } from './worker.mjs'
 
 const jurnal = m => console.log(`${new Date().toISOString()} ${m}`)
 const cfg = citesteConfig()
@@ -32,8 +32,8 @@ while (!opreste) {
   try {
     const r = await proceseazaCerere({ coada, cerere, model: cfg.model, apiKey: cfg.apiKey, jurnal, oprit })
     jurnal(`cererea ${cerere.id}: ${r.stare}${r.motiv ? ` (${r.motiv})` : ''}`)
-    if (r.motiv === 'oprit_manual') { if (!process.exitCode) process.exitCode = 3 }
-    else if (r.tip === 'eroare' || r.stare === 'eroare') process.exitCode = 1   // eșecul cererii nu se raportează „ok”
+    const cod = codIesireCerere(r)   // eșecul cererii nu se raportează „ok”
+    if (cod === 1 || (cod === 3 && !process.exitCode)) process.exitCode = cod
   } catch (e) {
     // eroare neclasificată (RPC necunoscut după reluări etc.): preluarea expiră în BD și cererea se reia sau se închide acolo (w_preia); nimic nu se ghicește aici
     process.exitCode = 1

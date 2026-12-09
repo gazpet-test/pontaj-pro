@@ -204,6 +204,14 @@ export function semnalOprire(fisier, exista = existsSync) {
   return () => { try { return exista(fisier) } catch { return true } }   // nu se poate verifica = oprit (L18)
 }
 
+// Codul de ieșire al unei cereri procesate (main.mjs, P2-8): 3 = oprită prin OPRIT, 1 = eșec (rezultat „eroare”, inclusiv când BD închisese deja
+// cererea și salvarea a dat PT409), 0 = altfel (întrebări, versiune salvată, cerere oprită din ERP fără eșec).
+export function codIesireCerere(r) {
+  if (r?.motiv === 'oprit_manual') return 3
+  if (r?.tip === 'eroare' || r?.stare === 'eroare') return 1
+  return 0
+}
+
 // proceseazaCerere({ coada, cerere, model, apiKey, fetch, reluare, jurnal, oprit }) → { stare } (pentru jurnal); nu aruncă pentru erorile de business
 export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f, reluare = {}, jurnal = () => {}, genereazaFn = genereaza, oprit = () => false }) {
   const { id, preluare } = cerere
@@ -213,8 +221,8 @@ export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f,
   // se închide cu „eroare” (altfel preluarea ar expira și cererea s-ar relua = încă un apel plătit, în buclă).
   const incheie = async (rezultat, adancime = 0) => {
     // OPRIT înaintea salvării (review r1 P1-2): un rezultat care ar putea repune cererea în coadă (structural, surse schimbate) sau ar continua fluxul
-    // NU se salvează; cererea se închide cu „eroare” (terminal), deci repornirea nu regenerează plătit. Fereastra rămasă: OPRIT apărut între această
-    // verificare și COMMIT-ul RPC-ului (milisecunde) — declarată.
+    // NU se salvează; cererea se închide cu „eroare” (terminal), deci repornirea nu regenerează plătit. Fereastra rămasă (declarată): OPRIT apărut între
+    // această verificare și COMMIT-ul RPC-ului de salvare — include așteptarea lock-urilor și reluările RPC, deci nu e garantat scurtă.
     if (rezultat.tip !== 'eroare' && oprit()) {
       jurnal(`cererea ${id}: OPRIT înaintea salvării; rezultatul „${rezultat.tip}” nu se salvează`)
       rezultat = { tip: 'eroare', motiv: 'oprit_manual', nota: `Oprire de urgență (fișierul OPRIT): rezultatul generat („${rezultat.tip}”) nu s-a salvat; cererea se închide fără reluare automată.` }
@@ -229,7 +237,9 @@ export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f,
     }
     catch (e) {
       if (!(e instanceof EroareRpc) || e.tip !== 'refuz') throw e
-      if (e.cod === 'PT409') { jurnal(`cererea ${id}: preluarea nu mai e valabilă (oprită / închisă în BD); nimic scris`); return { stare: 'preluare_pierduta' } }
+      // review r2: clasificarea rezultatului se PĂSTREAZĂ (ex. cost necunoscut: w_deconteaza a închis deja cererea cu eroare, deci salvarea dă PT409);
+      // fără tip / motiv, main.mjs ar ieși cu 0 și lansatorul ar scrie „ok” pentru un eșec
+      if (e.cod === 'PT409') { jurnal(`cererea ${id}: preluarea nu mai e valabilă (oprită / închisă în BD); nimic scris`); return { stare: 'preluare_pierduta', tip: rezultat.tip, ...(motiv ? { motiv } : {}) } }
       if (e.cod === '23505' && adancime === 0) return incheie(rezultat, 1)
       if ((e.cod === '22023' || e.cod === '23514') && rezultat.tip !== 'eroare' && adancime === 0)
         return incheie({ tip: 'eroare', nota: `BD a refuzat rezultatul „${rezultat.tip}” (${e.cod}): ${e.message}`.slice(0, 1000) }, 1)
