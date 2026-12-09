@@ -10684,19 +10684,23 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
   
   const loadData = useCallback(async () => {
     setLoad(true)
-    // toate cesiunile, pe pagini de 1.000 (plafonul serverului), ordine stabilă (data, id) — fără trunchiere (L23)
+    // toate cesiunile, keyset pe (data_cesiune, id) descrescător, până la pagina goală — fără trunchiere / dubluri (L23)
     const incarcaCesiuni = async () => {
       const PAG = 1000, toate = []
-      for (let de = 0; ; de += PAG) {
-        const r = await supabase.from('logistica_cesiuni_subcontractor').select(`
+      let ultim = null
+      for (;;) {
+        let q = supabase.from('logistica_cesiuni_subcontractor').select(`
           *,
           logistica_subcontractori (id, nume_scurt, denumire_legala),
           logistica_rezervoare (id, nume),
           sites (id, name)
-        `).order('data_cesiune', { ascending: false }).order('id', { ascending: false }).range(de, de + PAG - 1)
+        `)
+        if (ultim) q = q.or(`data_cesiune.lt.${ultim.data_cesiune},and(data_cesiune.eq.${ultim.data_cesiune},id.lt.${ultim.id})`)
+        const r = await q.order('data_cesiune', { ascending: false }).order('id', { ascending: false }).limit(PAG)
         if (r.error) return { data: [], error: r.error }  // fără listă parțială: eroarea apare în toast
-        toate.push(...(r.data || []))
-        if (!r.data || r.data.length === 0 || r.data.length < PAG) return { data: toate, error: null }
+        if (!r.data || r.data.length === 0) return { data: toate, error: null }
+        toate.push(...r.data)
+        ultim = r.data[r.data.length - 1]
       }
     }
     const [subcRes, cesRes] = await Promise.all([
