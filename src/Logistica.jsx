@@ -1,3 +1,4 @@
+import { inPerioada, construiesteRanduri, numeFisierCesiuni, dataRomana, STATUS_CESIUNI } from './lib/cesiuniExport.js'
 import { employeeFieldRead, withEmployeePersonal } from './employeesPersonal.js'
 import { stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDrept.js'
 // ════════════════════════════════════════════════════════════════════════════
@@ -10678,17 +10679,33 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
   const [searchCes, setSearchCes] = useState('')
   const [statusF, setStatusF] = useState('Toate')
   const [subcF, setSubcF] = useState('Toate')
+  const [de, setDe] = useState('')
+  const [pana, setPana] = useState('')
   
   const loadData = useCallback(async () => {
     setLoad(true)
+    // toate cesiunile, keyset pe (data_cesiune, id) descrescător, până la pagina goală — fără trunchiere / dubluri (L23)
+    const incarcaCesiuni = async () => {
+      const PAG = 1000, toate = []
+      let ultim = null
+      for (;;) {
+        let q = supabase.from('logistica_cesiuni_subcontractor').select(`
+          *,
+          logistica_subcontractori (id, nume_scurt, denumire_legala),
+          logistica_rezervoare (id, nume),
+          sites (id, name)
+        `)
+        if (ultim) q = q.or(`data_cesiune.lt.${ultim.data_cesiune},and(data_cesiune.eq.${ultim.data_cesiune},id.lt.${ultim.id})`)
+        const r = await q.order('data_cesiune', { ascending: false }).order('id', { ascending: false }).limit(PAG)
+        if (r.error) return { data: [], error: r.error }  // fără listă parțială: eroarea apare în toast
+        if (!r.data || r.data.length === 0) return { data: toate, error: null }
+        toate.push(...r.data)
+        ultim = r.data[r.data.length - 1]
+      }
+    }
     const [subcRes, cesRes] = await Promise.all([
       supabase.from('logistica_subcontractori').select('*').order('nume_scurt'),
-      supabase.from('logistica_cesiuni_subcontractor').select(`
-        *,
-        logistica_subcontractori (id, nume_scurt, denumire_legala),
-        logistica_rezervoare (id, nume),
-        sites (id, name)
-      `).order('data_cesiune', { ascending: false }).limit(500),
+      incarcaCesiuni(),
     ])
     if (subcRes.error) { showToast?.('Eroare subcontractori: ' + subcRes.error.message, 'error') }
     if (cesRes.error) { showToast?.('Eroare cesiuni: ' + cesRes.error.message, 'error') }
@@ -10700,7 +10717,7 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
   useEffect(() => { loadData() }, [loadData])
   
   const cesiuniFiltered = useMemo(() => {
-    let r = [...cesiuni]
+    let r = cesiuni.filter(c => inPerioada(c.data_cesiune, de, pana))
     if (subcF !== 'Toate') r = r.filter(c => c.subcontractor_id === Number(subcF))
     if (statusF !== 'Toate') r = r.filter(c => c.status_compensare === statusF)
     if (searchCes) {
@@ -10713,7 +10730,26 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
       )
     }
     return r
-  }, [cesiuni, subcF, statusF, searchCes])
+  }, [cesiuni, subcF, statusF, searchCes, de, pana])
+
+  const exportaCesiuni = async () => {
+    if (!cesiuniFiltered.length) { showToast?.('Nu sunt cesiuni pentru filtrele alese.', 'warn'); return }
+    // tot conținutul se fixează LA CLIC, înainte de importul asincron: exportul = tabelul văzut în momentul clicului (L24)
+    const subc = subcF === 'Toate' ? 'Toți' : (subcontractori.find(s => String(s.id) === subcF)?.nume_scurt || subcF)
+    const { randuri, litri, valoare } = construiesteRanduri(cesiuniFiltered)
+    const antet = ['Data', 'Subcontractor', 'Denumire legală', 'Șantier', 'Litri', 'Preț/L', 'Valoare RON', 'Rezervor', 'Factură compensare', 'Status', 'Observații']
+    const date = [['Cesiuni motorină subcontractori'], [`Subcontractor: ${subc}`], [`Perioada: ${dataRomana(de) || 'oricând'} – ${dataRomana(pana) || 'oricând'}`], [`Status: ${statusF === 'Toate' ? 'Toate' : (STATUS_CESIUNI[statusF] || statusF)}`], [`Căutare: ${searchCes || 'Fără'}`], [`Data exportului: ${new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest' }).format(new Date())}`], [], antet, ...randuri, ['TOTAL', '', '', '', litri, '', valoare]]
+    const numeFisier = numeFisierCesiuni(subcF === 'Toate' ? 'Toti' : subc, de, pana)
+    try {
+      const XLSX = await import('xlsx-js-style')
+      const ws = XLSX.utils.aoa_to_sheet(date)
+      antet.forEach((_, i) => { ws[XLSX.utils.encode_cell({ r: 7, c: i })].s = { font: { bold: true } } })
+      ws['!cols'] = [14, 20, 32, 24, 14, 14, 18, 22, 22, 28, 40].map(wch => ({ wch }))
+      const wb = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wb, ws, 'Cesiuni')
+      XLSX.writeFile(wb, numeFisier)
+    } catch (error) { showToast?.('Eroare la exportul Excel: ' + error.message, 'error') }
+  }
   
   const stats = useMemo(() => {
     const totalL = cesiuni.reduce((sum, c) => sum + Number(c.cantitate_litri || 0), 0)
@@ -10813,14 +10849,17 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
                 <option key={s.id} value={s.id}>{s.nume_scurt} - {s.denumire_legala}</option>
               ))}
             </select>
+            <label style={{fontSize: 12, color: G.muted}}>De la <input type="date" value={de} onChange={e => setDe(e.target.value)} style={S.input} /></label>
+            <label style={{fontSize: 12, color: G.muted}}>Până la <input type="date" value={pana} onChange={e => setPana(e.target.value)} style={S.input} /></label>
+            <button onClick={exportaCesiuni} disabled={load} style={{...S.btnS, fontSize: 12}}>Export Excel</button>
             <select value={statusF} onChange={e => setStatusF(e.target.value)} style={{...S.input, padding: '8px 12px'}}>
               <option value="Toate">Toate statusurile</option>
               <option value="pending">⏳ Pending</option>
               <option value="compensat">✓ Compensate</option>
               <option value="partial">◐ Parțiale</option>
             </select>
-            {(searchCes || subcF !== 'Toate' || statusF !== 'Toate') && (
-              <button onClick={() => { setSearchCes(''); setSubcF('Toate'); setStatusF('Toate') }} style={{...S.btnS, fontSize: 12, color: G.muted}}>
+            {(searchCes || subcF !== 'Toate' || statusF !== 'Toate' || de || pana) && (
+              <button onClick={() => { setSearchCes(''); setSubcF('Toate'); setStatusF('Toate'); setDe(''); setPana('') }} style={{...S.btnS, fontSize: 12, color: G.muted}}>
                 ✕ Șterge filtre
               </button>
             )}
