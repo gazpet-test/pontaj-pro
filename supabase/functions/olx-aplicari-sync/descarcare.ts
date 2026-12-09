@@ -1,8 +1,10 @@
 // Descărcarea atașamentelor (CV-uri) din mesajele OLX — F06 (audit edge 09.12.2026).
 // URL-ul atașamentului vine din răspunsul OLX (conținut extern), deci:
-//   - doar https, fără credențiale în URL, fără port explicit, doar pe gazdele din lista albă;
-//   - tokenul OLX (Authorization) pleacă DOAR spre www.olx.ro / *.olx.ro; spre CDN-ul OLX (*.olxcdn.com) cererea pleacă FĂRĂ token;
-//   - redirecturile se urmează manual (cel mult MAX_REDIRECTURI), fiecare destinație re-verificată; tokenul nu trece pe alt host;
+//   - doar https, fără credențiale în URL, fără port neimplicit (`:443` scris explicit e normalizat de parserul URL = portul implicit),
+//     doar pe gazdele din lista albă;
+//   - tokenul OLX (Authorization) pleacă DOAR spre olx.ro / *.olx.ro; spre CDN-ul OLX (*.olxcdn.com) cererea pleacă FĂRĂ token;
+//   - redirecturile se urmează manual (cel mult MAX_REDIRECTURI), fiecare destinație re-verificată; tokenul nu iese din gazdele OLX
+//     (poate trece între două subdomenii *.olx.ro, ambele în listă);
 //   - plafon de octeți (citire în flux, oprită la depășire) și de timp (AbortSignal) pe fiecare descărcare.
 // Orice abatere = eroare (fișierul nu se salvează), nu continuare tăcută (L13).
 export const MAX_OCTETI_ATASAMENT = 10 * 1024 * 1024
@@ -21,7 +23,7 @@ export function clasaGazda(u: URL): Gazda {
   return null
 }
 
-// URL permis: https, fără user:parolă, fără port explicit, gazdă din lista albă. Întoarce URL-ul și clasa sau aruncă.
+// URL permis: https, fără user:parolă, fără port neimplicit, gazdă din lista albă. Întoarce URL-ul și clasa sau aruncă.
 export function urlPermis(brut: string, baza?: URL): { url: URL; clasa: 'olx' | 'cdn' } {
   let u: URL
   try { u = baza ? new URL(brut, baza) : new URL(brut) } catch { throw new EroareDescarcare('URL invalid') }

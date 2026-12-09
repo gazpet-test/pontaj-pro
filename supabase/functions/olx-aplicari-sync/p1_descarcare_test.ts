@@ -26,8 +26,10 @@ Deno.test('lista albă: olx.ro și subdomeniile (token), olxcdn.com (fără toke
   for (const u of ['https://olx.ro.evil.com/x', 'https://evilolx.ro/x', 'https://olxcdn.com.evil.net/x', 'https://evil.com/olx.ro', 'https://xolx.ro/']) assert.equal(clasaGazda(new URL(u)), null, u)
 })
 
-Deno.test('urlPermis: doar https, fără credențiale, fără port, doar gazde OLX', () => {
+Deno.test('urlPermis: doar https, fără credențiale, fără port neimplicit, doar gazde OLX', () => {
   assert.equal(urlPermis('https://www.olx.ro/cv.pdf').clasa, 'olx')
+  // r2 (jak F06 r1 P2): `:443` explicit = portul implicit https, normalizat de parser (aceeași destinație) — permis
+  assert.equal(urlPermis('https://www.olx.ro:443/cv.pdf').url.port, '')
   for (const u of ['http://www.olx.ro/cv.pdf', 'https://user:pw@www.olx.ro/cv.pdf', 'https://www.olx.ro:8443/cv.pdf', 'https://evil.com/cv.pdf', 'ftp://www.olx.ro/x', 'nu e url', 'javascript:alert(1)']) {
     assert.throws(() => urlPermis(u), EroareDescarcare, u)
   }
@@ -71,6 +73,15 @@ Deno.test('plafoane: content-length peste limită, flux peste limită, timp dep�
   assert.equal((await descarca('https://www.olx.ro/m', 'T', { cuToken: true, fetch: f, maxOcteti: 20 })).buf.byteLength, 20)
   const blocat = (_u: string, init?: RequestInit) => new Promise<Response>((_, rej) => init?.signal?.addEventListener('abort', () => rej(new DOMException('abort', 'AbortError'))))
   await refuz(descarca('https://www.olx.ro/m', 'T', { cuToken: true, fetch: blocat, timpMs: 30 }), /timp depășit/)
+  // r2 (jak F06 r1 P2): antetele vin, corpul se blochează — semnalul (legat de flux, ca în fetch-ul nativ) oprește și citirea corpului
+  const corpBlocat = (_u: string, init?: RequestInit) => {
+    const flux = new ReadableStream<Uint8Array>({ start(c) {
+      c.enqueue(new Uint8Array(4))
+      init?.signal?.addEventListener('abort', () => c.error(new DOMException('abort', 'AbortError')))
+    } })
+    return Promise.resolve(new Response(flux, { status: 200 }))
+  }
+  await refuz(descarca('https://www.olx.ro/m', 'T', { cuToken: true, fetch: corpBlocat, timpMs: 30 }), /timp depășit/)
   ;({ f } = fals({ 'https://www.olx.ro/m': () => new Response('x', { status: 403 }) }))
   await refuz(descarca('https://www.olx.ro/m', 'T', { cuToken: true, fetch: f }), /^download 403$/)
 })

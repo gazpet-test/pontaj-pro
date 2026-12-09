@@ -46,6 +46,38 @@ Deno.test('atașament pe www.olx.ro: tokenul pleacă doar acolo, fișierul se sa
   for (const e of j.extern) if (e.antete.authorization) assert.equal(new URL(e.url).hostname, 'www.olx.ro')
 })
 
+// r2 (jak F06 r1 P2): decizia celei de-a doua încercări, prin entrypoint
+Deno.test('cod HTTP de eroare cu token → a doua încercare FĂRĂ token pe tot lanțul (inclusiv redirect), apoi salvare', async () => {
+  const s = baza([{ url: 'https://www.olx.ro/cv/a.pdf', name: 'cv.pdf' }])
+  const ext = s.extern!
+  s.extern = (url, init) => {
+    if (url.pathname === '/cv/a.pdf') return (init.headers as Record<string, string>)?.Authorization || new Headers(init.headers).get('authorization')
+      ? new Response('interzis', { status: 403 })
+      : new Response(null, { status: 302, headers: { location: '/cv/b.pdf' } })
+    if (url.pathname === '/cv/b.pdf') return new Response(new Uint8Array([37, 80, 68, 70]), { headers: { 'content-type': 'application/pdf' } })
+    return ext(url, init)
+  }
+  const { j, b } = await rulaza(s)
+  assert.equal(b.cv_uri, 1, JSON.stringify(b))
+  const lant = j.extern.filter((e) => e.url.includes('/cv/'))
+  assert.deepEqual(lant.map((e) => [new URL(e.url).pathname, !!e.antete.authorization]), [['/cv/a.pdf', true], ['/cv/a.pdf', false], ['/cv/b.pdf', false]])
+})
+
+Deno.test('fără a doua încercare după refuz de redirect / plafon de mărime (o singură cerere, eroarea notată)', async () => {
+  for (const [nume, raspuns, eroare] of [
+    ['redirect străin', () => new Response(null, { status: 302, headers: { location: 'https://attacker.example/x' } }), /gazdă în afara listei/],
+    ['peste plafon', () => new Response('x', { headers: { 'content-length': String(50 * 1024 * 1024) } }), /prea mare/],
+  ] as const) {
+    const s = baza([{ url: 'https://www.olx.ro/cv/c.pdf', name: 'cv.pdf' }])
+    const ext = s.extern!
+    s.extern = (url, init) => url.pathname === '/cv/c.pdf' ? raspuns() : ext(url, init)
+    const { j } = await rulaza(s)
+    assert.equal(j.extern.filter((e) => e.url.includes('/cv/c.pdf')).length, 1, nume)
+    assert.equal(j.extern.some((e) => e.url.includes('attacker.example')), false, nume)
+    assert.match(String(tabele().olx_mesaje_procesate[0]?.eroare), eroare, nume)
+  }
+})
+
 Deno.test('fără secretul radar → 401, nimic citit din OLX', async () => {
   const j = pregateste(baza([]))
   const r = await h(cerere({}, {})); await r.body?.cancel()
