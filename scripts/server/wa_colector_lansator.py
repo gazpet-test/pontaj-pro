@@ -18,13 +18,16 @@
 #      calculat aici) cu arborele commit-ului HEAD; fisiere in plus pe disc (inclusiv __pycache__) = refuz (colectorul isi pune dosarul in sys.path);
 #   8. lacatul tab-ului (WA_LACAT_TAB_DIR\wa_tab_asistent.lock) exista -> amanat (colectorul il ia oricum exclusiv; asta evita o trecere zgomotoasa);
 #   9. alta unealta WhatsApp in lucru (python cu wa_citeste / wa_send / wa_descarca / wa_colector / wa_lista_propunere in linia de comanda) -> amanat;
-#      enumerarea esuata = amanat (fail-closed). Uneltele care nu iau inca lacatul tab-ului sunt vazute doar aici, la pornire (risc rezidual: README);
+#      enumerarea esuata (cod != 0, stderr, iesire neasteptata) = amanat (fail-closed). Uneltele care nu iau inca lacatul tab-ului sunt vazute doar la
+#      pornire (risc rezidual: README); IMEDIAT inainte de pornire se reverifica OPRIT, fereastra, .wa_manual si lacatul tab-ului (jak r4-r1 P1-2), iar
+#      colectorul primeste WA_MANUAL_FISIER si se opreste singur intre conversatii daca incepe lucrul manual (AMANAT_MANUAL, cod 5);
 #  10. ruleaza `python -I -B -X utf8 cod\scripts\wa\wa_colector.py --o-data --n 40 --doar-cont asistent` cu un mediu construit de la zero
 #      (WA_DB_DSN fara parola — parola din pgpass-ul implicit al libpq, %APPDATA%\postgresql\pgpass.conf —, WA_PSQL, WA_CDP_ASISTENT=9334,
 #      WA_LACAT_TAB_DIR; fara WA_CDP_OWNER, fara PYTHON* / NODE_OPTIONS / PG*), cu limita de LIMITA_S secunde;
 #  11. la depasirea limitei: opreste TOATE celelalte procese din job (colectorul si driverul Playwright; fiecare verificat ca e in job), asteapta
 #      disparitia lor + o decantare (comanda deja ajunsa in browser), apoi lacatul tab-ului e eliberat DOAR daca fisierul arata pid-ul copilului
 #      mort si unealta „wa_colector” (acelasi lucru dupa orice iesire a copilului care a lasat lacatul in urma); un lacat al altui pid nu se atinge;
+#      verificarea si stergerea se fac pe UN handle deschis exclusiv (elibereaza_lacat_atomic: nimeni nu-l poate inlocui intre ele);
 #  12. jurnal lunar RADACINA\jurnal\wa_colector_AAAALL.log (se pastreaza ultimele PASTREAZA_LUNI fisiere): DOAR numaratori si coduri — fiecare linie a
 #      colectorului e filtrata pe o lista alba de chei (numere, booleene, coduri de forma MAJUSCULE); orice alt text (erori, mesaje) nu ajunge pe disc.
 #   python -I -B lansator.py --proba   verifica tot (perimetru, cod, caile, fereastra, lacatele) si NU porneste colectorul.
@@ -124,16 +127,17 @@ def filtreaza_linie(linie):
     return out
 
 
-def mediu_colector(sursa, lacat_dir=LACAT_TAB_DIR):
+def mediu_colector(sursa, lacat_dir=LACAT_TAB_DIR, manual=MANUAL):
     """Mediul colectorului, construit de la zero: doar variabilele de sistem necesare (Windows, profilul pentru pgpass / Playwright) + configurarea WA.
-    Fara PYTHON*, NODE_OPTIONS, PG*, WA_CDP_OWNER sau alte chei mostenite. lacat_dir = LACAT_TAB_DIR (alt dosar doar din teste)."""
+    Fara PYTHON*, NODE_OPTIONS, PG*, WA_CDP_OWNER sau alte chei mostenite. lacat_dir / manual = alte cai doar din teste."""
     pastrate = ('SystemRoot', 'SystemDrive', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME',
                 'USERDOMAIN', 'COMPUTERNAME', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'CommonProgramFiles',
                 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PATHEXT', 'ComSpec')
     m = {k: sursa[k] for k in pastrate if k in sursa}
     sist = os.path.join(sursa.get('SystemRoot', r'C:\Windows'), 'System32')
     m['PATH'] = sist + ';' + sursa.get('SystemRoot', r'C:\Windows')
-    m.update({'WA_DB_DSN': DSN, 'WA_PSQL': PSQL, 'WA_CDP_ASISTENT': PORT_CDP, 'WA_LACAT_TAB_DIR': lacat_dir})
+    m.update({'WA_DB_DSN': DSN, 'WA_PSQL': PSQL, 'WA_CDP_ASISTENT': PORT_CDP, 'WA_LACAT_TAB_DIR': lacat_dir,
+             'WA_MANUAL_FISIER': manual})   # colectorul cedeaza singur intre conversatii daca incepe lucrul manual
     return m
 
 
@@ -151,21 +155,30 @@ def jurnale_de_sters(nume, pastreaza=PASTREAZA_LUNI):
     return j[:-pastreaza] if len(j) > pastreaza else []
 
 
-def numara_unelte_wa(exclus):
-    """Numarul proceselor python vizibile (alt pid decat `exclus`) cu o unealta WhatsApp in linia de comanda; None = enumerarea a esuat (iesirea
-    PowerShell in UTF-8, cu linia de stare exacta „NUMAR=<n>” verificata). Procesele fara linie de comanda vizibila (alt context) NU se vad: risc rezidual."""
+def interpreteaza_enumerarea(cod, iesire, erori):
+    """Rezultatul enumerarii: numarul DOAR daca PowerShell a iesit cu 0, stderr e gol si iesirea e EXACT „NUMAR=<n>” (si nu „EROARE”); altfel None
+    (jak r4-r1 P1-1: o eroare ne-terminanta a Get-CimInstance nu poate deveni „zero procese”)."""
+    if cod != 0 or (erori or '').strip(): return None
+    m = re.fullmatch(r'NUMAR=([0-9]+)', (iesire or '').strip())
+    return int(m.group(1)) if m else None
+
+
+def numara_unelte_wa(exclus, clasa='Win32_Process'):
+    """Numarul proceselor python vizibile (alt pid decat `exclus`) cu o unealta WhatsApp in linia de comanda; None = enumerarea a esuat. PowerShell cu
+    $ErrorActionPreference = 'Stop' + -ErrorAction Stop + try/catch: orice eroare (si cele ne-terminante) iese pe stderr cu cod 1, fara linia NUMAR.
+    clasa = doar pentru teste (o clasa CIM inexistenta = calea de eroare reala). Procesele fara linie de comanda vizibila NU se vad: risc rezidual."""
     import subprocess
+    if not re.fullmatch(r'[A-Za-z0-9_]{1,64}', clasa): return None
     ps_exe = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    ps = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $n = @(Get-CimInstance Win32_Process | Where-Object { "
-          "$_.Name -match '^pythonw?(3(\\.[0-9]+)?)?\\.exe$' -and $_.ProcessId -ne " + str(int(exclus)) + " -and $_.CommandLine -match '" + RE_UNELTE_WA + "' }).Count; "
-          "'NUMAR=' + $n")
+    ps = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; try { $p = @(Get-CimInstance -ClassName " + clasa + " -ErrorAction Stop); "
+          "$n = @($p | Where-Object { $_.Name -match '^pythonw?(3(\\.[0-9]+)?)?\\.exe$' -and $_.ProcessId -ne " + str(int(exclus)) + " -and $_.CommandLine -match '" + RE_UNELTE_WA + "' }).Count; "
+          "'NUMAR=' + $n } catch { [Console]::Error.WriteLine('EROARE ' + $_.Exception.GetType().Name); exit 1 }")
     try:
         r = subprocess.run([ps_exe, '-NoProfile', '-NonInteractive', '-Command', ps], capture_output=True, text=True, encoding='utf-8', errors='replace',
                            timeout=90, creationflags=0x08000000, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
-    m = re.fullmatch(r'NUMAR=([0-9]+)', (r.stdout or '').strip())
-    return int(m.group(1)) if r.returncode == 0 and m else None
+    return interpreteaza_enumerarea(r.returncode, r.stdout, r.stderr)
 
 
 def lacat_al_copilului(continut, pid):
@@ -173,6 +186,42 @@ def lacat_al_copilului(continut, pid):
     try: o = json.loads(continut)
     except (ValueError, TypeError): return False
     return isinstance(o, dict) and o.get('pid') == pid and not isinstance(o.get('pid'), bool) and o.get('unealta') == 'wa_colector'
+
+
+def elibereaza_lacat_atomic(cale, pid):
+    """Sterge lacatul tab-ului lasat de copil (jak r4-r1 P2-3: fara fereastra intre verificare si stergere): UN singur handle deschis EXCLUSIV (share 0:
+    nimeni nu-l poate citi / inlocui / sterge cat e deschis; fara urmarirea legaturilor), continutul citit prin el, verificat (pid-ul copilului + unealta
+    wa_colector), apoi marcat pentru stergere pe ACELASI handle (FileDispositionInfo) si sters la inchidere. Intoarce mesajul pentru jurnal sau None (lipsa)."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k32.ReadFile.restype = wintypes.BOOL
+    k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    k32.SetFileInformationByHandle.restype = wintypes.BOOL
+    k32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.CloseHandle.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # GENERIC_READ | DELETE, share 0, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT (o legatura nu e urmata: se deschide legatura insasi)
+    h = k32.CreateFileW(str(cale), 0x80000000 | 0x00010000, 0, None, 3, 0x00200000, None)
+    if h is None or h == ctypes.c_void_p(-1).value:
+        e = ctypes.get_last_error()
+        if e in (2, 3): return None                                      # nu exista
+        return f'lacatul tab-ului nu a putut fi deschis exclusiv (cod {e}) - ramane'
+    try:
+        buf = ctypes.create_string_buffer(4096); citit = wintypes.DWORD(0)
+        if not k32.ReadFile(h, buf, 4096, ctypes.byref(citit), None): return 'lacatul tab-ului ilizibil - ramane'
+        if not lacat_al_copilului(buf.raw[:citit.value].decode('utf-8', 'replace'), pid): return 'lacatul tab-ului e al altui proces - ramane'
+
+        class _DISPOZITIE(ctypes.Structure):
+            _fields_ = [('DeleteFile', wintypes.BOOLEAN)]
+        d = _DISPOZITIE(True)
+        if not k32.SetFileInformationByHandle(h, 4, ctypes.byref(d), ctypes.sizeof(d)):   # 4 = FileDispositionInfo
+            return f'lacatul tab-ului nu a putut fi sters (cod {ctypes.get_last_error()}) - ramane'
+        return 'lacatul tab-ului lasat de colector a fost eliberat'
+    finally:
+        k32.CloseHandle(h)
 
 
 # ----------------------------------------------------------------------------------------------------------------- pornirea (Windows)
@@ -217,9 +266,9 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
     acum = ceas()
     fereastra = in_fereastra(acum)
     if not fereastra and not proba: return
-    activ, motiv = manual_activ(manual, acum.timestamp())
+    activ, motiv_manual = manual_activ(manual, acum.timestamp())
     if activ and not proba:
-        jurnal(f'amanat: {motiv}'); return
+        jurnal(f'amanat: {motiv_manual}'); return
 
     # 4: o singura instanta
     try:
@@ -417,21 +466,16 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
             if not p.is_file() or blob_sha1(p.read_bytes()) != sha: raise ValueError(f'{cale} difera de commit (byte cu byte) - refuz')
         return head[:12]
 
-    def elibereaza_lacatul_copilului(pid):
-        """Dupa ce copilul a murit: lacatul tab-ului ramas in urma lui se sterge DOAR daca arata pid-ul lui si unealta wa_colector."""
-        cale = os.path.join(lacat_dir, f'wa_tab_{CONT}.lock')
-        try:
-            with open(cale, 'r', encoding='utf-8') as f: continut = f.read(4096)
-        except FileNotFoundError:
-            return None
-        except OSError as e:
-            return f'lacatul tab-ului ilizibil ({type(e).__name__}) - ramane'
-        if not lacat_al_copilului(continut, pid): return 'lacatul tab-ului e al altui proces - ramane'
-        try:
-            os.unlink(cale)
-        except OSError as e:
-            return f'lacatul tab-ului nu a putut fi sters ({type(e).__name__}) - ramane'
-        return 'lacatul tab-ului lasat de colector a fost eliberat'
+    def motiv_de_oprire():
+        """Reverificarea IMEDIAT inainte de pornire (jak r4-r1 P1-2: OPRIT / ora / lucrul manual / lacatul pot aparea in timpul verificarilor lungi):
+        motivul pentru care NU se porneste, sau None."""
+        if (RADACINA / 'OPRIT').exists(): return 'OPRIT aparut in timpul verificarilor'
+        t = ceas()
+        if not in_fereastra(t): return 'fereastra 07-22 s-a inchis in timpul verificarilor'
+        a, m = manual_activ(manual, t.timestamp())
+        if a: return m
+        o, m = lacat_tab_ocupat(lacat_dir)
+        return m if o else None
 
     try:
         try:
@@ -449,22 +493,27 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
         jurnal('nu pornesc: ' + str(e)[:300])
         spune('REFUZ: ' + str(e))
         return
-    ocupat, motiv = lacat_tab_ocupat(lacat_dir)
+    ocupat, motiv_tab = lacat_tab_ocupat(lacat_dir)
     if not ocupat:
         n = cai['unelte_wa_active']() if 'unelte_wa_active' in cai else numara_unelte_wa(os.getpid())
-        if n is None: ocupat, motiv = True, 'enumerarea proceselor a esuat'
-        elif n: ocupat, motiv = True, f'{n} unelte WhatsApp in lucru'
+        if n is None: ocupat, motiv_tab = True, 'enumerarea proceselor a esuat'
+        elif n: ocupat, motiv_tab = True, f'{n} unelte WhatsApp in lucru'
     if proba:
+        # motivele separate (jak r4-r1 P2-4: motivul lucrului manual nu mai e suprascris de cel al tab-ului)
         print(f'OK: in job, perimetru strict, cod {commit} identic byte cu byte cu commit-ul din main; fereastra {"deschisa" if fereastra else "inchisa"}; '
-              f'lucru manual {"DA (" + motiv + ")" if activ else "nu"}; tab {"ocupat: " + motiv if ocupat else "liber"}; colectorul NU a fost pornit (--proba)')
+              f'lucru manual {"DA (" + str(motiv_manual) + ")" if activ else "nu"}; tab {"ocupat: " + str(motiv_tab) if ocupat else "liber"}; '
+              'colectorul NU a fost pornit (--proba)')
         return
     if ocupat:
+        jurnal(f'amanat: {motiv_tab}'); return
+    motiv = motiv_de_oprire()
+    if motiv:
         jurnal(f'amanat: {motiv}'); return
 
     jurnal(f'pornesc colectorul (cod {commit})')
     cmd = comanda_colector(COD)
     cmd[0] = python
-    p = subprocess.Popen(cmd, cwd=str(COD), env=mediu_colector(os.environ, lacat_dir), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    p = subprocess.Popen(cmd, cwd=str(COD), env=mediu_colector(os.environ, lacat_dir, manual), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, creationflags=FARA_FEREASTRA)  # intra in job la creare (mostenit)
     depasit = False
     iesire = erori = b''
@@ -496,7 +545,7 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
         jurnal(f'ATENTIE: {"jobul ilizibil" if ramase is None else str(len(ramase)) + " procese ale colectorului inca ruleaza"}; lacatul tab-ului ramane (verificare umana)')
         return
     if depasit: time.sleep(DECANTARE_S)          # o comanda CDP deja primita de browser se termina inainte ca alta unealta sa ia tab-ul
-    r = elibereaza_lacatul_copilului(p.pid)
+    r = elibereaza_lacat_atomic(os.path.join(lacat_dir, f'wa_tab_{CONT}.lock'), p.pid)
     if r: jurnal(r + ' (0 procese ramase in job)')
 
 

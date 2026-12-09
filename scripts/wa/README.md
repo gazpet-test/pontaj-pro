@@ -81,7 +81,8 @@ python -I -X utf8 scripts/wa/wa_colector.py --interval 300                      
 Ieșirea: o linie JSON pe conversație (numărători, coduri; **niciodată textul mesajelor**) și un rezumat al trecerii. Codul procesului (`--o-data`, pentru
 Task Scheduler): `0` = lista albă citită și toate conversațiile ok ȘI complete; `4` = toate ok, dar cel puțin o citire neconcludentă (zero rânduri, rânduri
 nerecunoscute, limita derulării, începutul neconfirmat …); `1` = cel puțin o conversație eșuată sau un gol nesemnalat; `2` = configurare (inclusiv lacătul
-lipsă); `3` = BD / lista albă ilizibilă (NU „zero conversații”). Reperul se mută DOAR pe o citire curată (nimic nepersistabil, fără conflicte /
+lipsă); `3` = BD / lista albă ilizibilă (NU „zero conversații”); `5` = trecerea s-a oprit la lucrul manual (`WA_MANUAL_FISIER`: `.wa_manual` proaspăt,
+cu ora în viitor sau ilizibil; conversațiile rămase marcate `amanat`, nimic scris pe ele). Reperul se mută DOAR pe o citire curată (nimic nepersistabil, fără conflicte /
 discontinuitate / limită / recitire eșuată); altfel rămâne, iar golul se detectează față de el la trecerile următoare. Rândurile citite dar nepersistate
 (nerecunoscut / fără oră / cheie invalidă / eroare DOM / conflict) se SEMNALEAZĂ durabil în BD ca lipsă (`gol_semnalat_la` + nota `LIPSA_SEMNALATA`) chiar
 la prima colectare, ca o trecere curată ulterioară să nu le ascundă. Aceeași cheie cu conținut integral diferit (amprentă înainte de trunchiere) = conflict;
@@ -136,11 +137,15 @@ Lansatorul `scripts/server/wa_colector_lansator.py` (rulat de Task Scheduler la 
 anterioară încă în lucru (lacăt pe `lansator.lock`) → iese; Job Object („kill on job close”) înaintea oricărui proces copil; perimetrul (ACL pe SID-uri,
 fără legături / junction) și codul (`cod\scripts\wa\` identic byte cu byte cu commit-ul din `origin/main`, fără fișiere sau dosare în plus — și fără
 `__pycache__`) ca la `grafic_worker_lansator.py`; lacătul tab-ului (`C:\Users\Public\paw-data\wa_lacat\wa_tab_asistent.lock`) sau altă unealtă WhatsApp în
-lucru (python cu `wa_citeste` / `wa_send` / `wa_descarca` / `wa_colector` / `wa_lista_propunere` în linia de comandă; enumerarea eșuată = amânat) → amânat.
+lucru (python cu `wa_citeste` / `wa_send` / `wa_descarca` / `wa_colector` / `wa_lista_propunere` în linia de comandă; enumerarea eșuată — cod ≠ 0, ceva pe
+stderr, ieșire neașteptată — = amânat) → amânat. IMEDIAT înainte de pornire se reverifică `OPRIT`, fereastra, `.wa_manual` și lacătul tab-ului (pot apărea în
+timpul verificărilor lungi). Colectorul primește `WA_MANUAL_FISIER` și verifică lucrul manual înaintea FIECĂREI conversații: dacă a început, conversația
+curentă și cele rămase nu se ating (`AMANAT_MANUAL`, codul de ieșire 5), se reiau la trecerea următoare.
 Colectorul rulează cu mediul construit de la zero (`WA_DB_DSN` fără parolă, `WA_PSQL`, `WA_CDP_ASISTENT=9334`, `WA_LACAT_TAB_DIR`; fără `WA_CDP_OWNER`,
 `PYTHON*`, `NODE_OPTIONS`, `PG*`) și cu limita de 25 de minute: la depășire, lansatorul oprește tot ce rulează în job (colectorul și driverul Playwright),
 recitește jobul și eliberează lacătul tab-ului DOAR dacă jobul e gol și lacătul arată pid-ul copilului și unealta `wa_colector` (la fel după o cădere a
-colectorului care a lăsat lacătul în urmă); un lacăt al altui proces nu se atinge. Jurnalul lunar `jurnal\wa_colector_AAAALL.log` (ultimele 3 luni) are
+colectorului care a lăsat lacătul în urmă); un lacăt al altui proces nu se atinge. Verificarea și ștergerea se fac pe UN handle deschis exclusiv (nimeni nu
+poate înlocui fișierul între ele; un lacăt ținut deschis de altcineva rămâne). Jurnalul lunar `jurnal\wa_colector_AAAALL.log` (ultimele 3 luni) are
 DOAR numărători, booleene și coduri: fiecare linie a colectorului trece printr-o listă albă; textele (erori, nume, mesaje) nu ajung pe disc.
 
 Instalarea (după merge și „da”-ul owner-ului; o face owner-ul / coordonatorul, nu o sesiune de cod):
@@ -164,8 +169,9 @@ Oprire de urgență: fișierul `OPRIT` în `C:\ProgramData\Gazpet\wa-colector\`.
 Riscuri reziduale (de știut înainte de „da”):
 - uneltele de pe server (`poll_fire.sh`: `wa_citeste` / `wa_send` / `wa_descarca`) NU iau încă lacătul tab-ului (`wa_lacat` neinstalat) și nu așteaptă după
   colector: lansatorul le vede doar la pornire. O unealtă pornită în timpul trecerii schimbă conversația → colectorul se oprește (`ABORT_CONVERSATIA_SCHIMBATA`,
-  nimic scris), dar unealta cealaltă poate fi perturbată. Recomandat înainte de pornire: `poll_fire.sh` / `manual.sh` să aștepte și după `wa_colector`
-  (sau instalarea lacătului tab-ului în unelte);
+  nimic scris), dar unealta cealaltă poate fi perturbată. Lucrul manual început în timpul trecerii e respectat de la conversația următoare (cel mult o
+  conversație în curs, ~1–2 minute). Atomic ar fi doar cu lacătul tab-ului luat de TOATE uneltele. Recomandat înainte de pornire: `poll_fire.sh` /
+  `manual.sh` să aștepte și după `wa_colector` (sau instalarea lacătului tab-ului în unelte);
 - procesele fără linie de comandă vizibilă (alt context) nu sunt văzute de enumerare;
 - perimetrul prinde DERIVA (cod editat, fișiere în plus, alt commit, drepturi lărgite), nu autentifică proveniența față de cine poate deja scrie în dosar;
 - o trecere pornită la 21:59 poate rula până la ~22:24 (doar citire); deschiderea conversațiilor marchează mesajele ca citite în WhatsApp.

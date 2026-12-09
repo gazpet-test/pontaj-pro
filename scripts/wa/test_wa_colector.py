@@ -1314,6 +1314,45 @@ class FormeNoi(unittest.TestCase):
         self.assertEqual((ids(p["lot"]), p["numar"]["antet_nepotrivit"]), ([1], 0))
 
 
+class LucruManual(unittest.TestCase):
+    """jak r4-r1 P1-2: lucrul manual inceput in timpul trecerii -> colectorul cedeaza tab-ul inainte de conversatia urmatoare (AMANAT_MANUAL, cod 5)."""
+
+    def test_regula_wa_manual(self):
+        st = lambda m: (lambda c: type("S", (), {"st_mtime": m})())
+        acum = 1_000_000.0
+        self.assertEqual(C.manual_activ("x", acum, stat=lambda c: (_ for _ in ()).throw(FileNotFoundError())), (False, None))
+        self.assertTrue(C.manual_activ("x", acum, stat=st(acum - 899))[0]); self.assertFalse(C.manual_activ("x", acum, stat=st(acum - 900))[0])
+        self.assertTrue(C.manual_activ("x", acum, stat=st(acum + 5))[0])
+        self.assertTrue(C.manual_activ("x", acum, stat=lambda c: (_ for _ in ()).throw(PermissionError()))[0])
+
+    def lista(self, k):
+        return [dict(LISTA[0], contact_id=i) for i in range(1, k + 1)]
+
+    def test_trecerea_cedeaza_la_lucrul_manual(self):
+        raspunsuri = iter([False, True])
+        b = FakeBaza(lista=self.lista(3)); c = FakeCititor([rand(1)], [rand(1)], [rand(1)])
+        t = C.o_trecere(b, {"asistent": c}, log=TACUT, pauza=lambda: next(raspunsuri))
+        r = t["rezultate"]
+        self.assertTrue(r[0]["ok"]); self.assertEqual(len(c.deschise), 1)                                       # doar prima conversatie atinsa
+        self.assertEqual([(x["contact_id"], x.get("amanat"), x["ok"]) for x in r[1:]], [(2, True, False), (3, True, False)])
+        self.assertTrue(r[1]["eroare"].startswith("AMANAT_MANUAL")); self.assertEqual(C.cod_iesire(t), 5)
+        self.assertEqual([a[0][0] for a in b.progres()], [1])                                                   # nimic scris pe cele amanate
+        # verificarea care pica = lucru manual presupus (fail-closed)
+        c2 = FakeCititor([rand(1)])
+        t = C.o_trecere(FakeBaza(lista=self.lista(2)), {"asistent": c2}, log=TACUT, pauza=lambda: 1 / 0)
+        self.assertTrue(all(x.get("amanat") for x in t["rezultate"])); self.assertEqual(c2.deschise, [])
+        # fara pauza = comportamentul vechi
+        t = C.o_trecere(FakeBaza(lista=self.lista(2)), {"asistent": FakeCititor([rand(1)], [rand(1)])}, log=TACUT)
+        self.assertFalse(any(x.get("amanat") for x in t["rezultate"]))
+
+    def test_codul_de_iesire_cu_amanate(self):
+        amanat = {"ok": False, "amanat": True}
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": True, "complet": True}, amanat]}), 5)
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": False}, amanat]}), 1)               # o esuata ramane 1
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": False, "amanat": "da"}]}), 1)       # doar True explicit
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": True, "complet": False}, amanat]}), 5)
+
+
 def citire_lunga(ultim, n, pas=12, vizibile=15, vecini=10):
     """Citirea reala pe un istoric lung, virtualizat: derulare in sus cu `pas` chei; in fiecare instantaneu doar `vizibile` chei sunt incarcate, iar
     `vecini` chei de o parte si de alta sunt SCHELETE (neincarcat mare, ca la contactele 6 / 14); oprire la >= n chei incarcate."""

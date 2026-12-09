@@ -14,7 +14,7 @@ MUTANTI = [
     ("fereastra: pana la 22:59", "return 7 <= local.hour < 22", "return 7 <= local.hour <= 22", [F]),
     ("fereastra: fara ora de vara", "return 3 if start <= u < sfarsit else 2", "return 2", [F]),
     ("fereastra: ignorata la pornire", "if not fereastra and not proba: return", "if False: return", [I + "test_oprit_si_fereastra"]),
-    ("oprit: ignorat", "if (RADACINA / 'OPRIT').exists():", "if False:", [I + "test_oprit_si_fereastra"]),
+    ("oprit: ignorat", "    if (RADACINA / 'OPRIT').exists():\n        spune(", "    if False:\n        spune(", [I + "test_oprit_si_fereastra"]),
     # lucrul manual
     ("manual: prag de 1 minut", "MANUAL_PROASPAT_S = 15 * 60", "MANUAL_PROASPAT_S = 60", [M]),
     ("manual: ora in viitor acceptata", "if varsta < 0: return True, '.wa_manual cu ora in viitor'", "if False: return True, '.wa_manual cu ora in viitor'", [M]),
@@ -22,10 +22,10 @@ MUTANTI = [
     ("manual: ignorat la pornire", "if activ and not proba:", "if False:", [I + "test_lucru_manual"]),
     # o singura instanta, lacatul tab-ului, uneltele in lucru
     ("instanta: fara lacat propriu", "msvcrt.locking(lacat.fileno(), msvcrt.LK_NBLCK, 1)", "pass", [I + "test_o_singura_instanta"]),
-    ("tab: lacatul tab-ului ignorat la pornire", "ocupat, motiv = lacat_tab_ocupat(lacat_dir)", "ocupat, motiv = False, None", [I + "test_lacatul_tab_ului_si_uneltele_in_lucru"]),
+    ("tab: lacatul tab-ului ignorat la pornire", "ocupat, motiv_tab = lacat_tab_ocupat(lacat_dir)", "ocupat, motiv_tab = False, None", [I + "test_lacatul_tab_ului_si_uneltele_in_lucru"]),
     ("tab: lacat ilizibil = liber", "return True, f'lacatul tab-ului ilizibil", "return False, f'lacatul tab-ului ilizibil", [M]),
-    ("unelte: uneltele in lucru ignorate", "elif n: ocupat, motiv = True,", "elif False: ocupat, motiv = True,", [I + "test_lacatul_tab_ului_si_uneltele_in_lucru"]),
-    ("unelte: enumerarea esuata = liber", "if n is None: ocupat, motiv = True, 'enumerarea proceselor a esuat'", "if False: ocupat, motiv = True, 'enumerarea proceselor a esuat'",
+    ("unelte: uneltele in lucru ignorate", "elif n: ocupat, motiv_tab = True,", "elif False: ocupat, motiv_tab = True,", [I + "test_lacatul_tab_ului_si_uneltele_in_lucru"]),
+    ("unelte: enumerarea esuata = liber", "if n is None: ocupat, motiv_tab = True, 'enumerarea proceselor a esuat'", "if False: ocupat, motiv_tab = True, 'enumerarea proceselor a esuat'",
      [I + "test_lacatul_tab_ului_si_uneltele_in_lucru"]),
     ("unelte: pid-ul exclus numarat", "$_.ProcessId -ne \" + str(int(exclus)) + \" -and", "$_.ProcessId -ne -1 -and", [T + "EnumerareaUneltelor"]),
     # jurnalul: doar numaratori
@@ -49,10 +49,26 @@ MUTANTI = [
     # limita de timp si lacatul tab-ului lasat in urma
     ("limita: ignorata", "iesire, erori = p.communicate(timeout=limita_s)", "iesire, erori = p.communicate()", [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului"]),
     ("limita: doar copilul direct oprit", "        opreste_restul_jobului(job)\n        ramase =", "        p.kill(); p.wait()\n        ramase =", [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului"]),
-    ("lacat: eliberat fara verificarea pid-ului", "if not lacat_al_copilului(continut, pid): return", "if False: return", [I + "test_lacatul_altui_proces_ramane"]),
+    ("lacat: eliberat fara verificarea pid-ului", "if not lacat_al_copilului(buf.raw[:citit.value].decode('utf-8', 'replace'), pid): return", "if False: return",
+     [I + "test_lacatul_altui_proces_ramane", T + "EliberareAtomica"]),
     ("lacat: unealta neverificata", " and o.get('unealta') == 'wa_colector'", "", [M]),
-    ("lacat: neeliberat dupa oprire / cadere", "    r = elibereaza_lacatul_copilului(p.pid)\n", "    r = None\n",
+    ("lacat: neeliberat dupa oprire / cadere", "    r = elibereaza_lacat_atomic(os.path.join(lacat_dir, f'wa_tab_{CONT}.lock'), p.pid)\n", "    r = None\n",
      [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului", I + "test_lacatul_lasat_de_colectorul_cazut"]),
+    # jak r4-r1: enumerarea, reverificarea inainte de pornire, eliberarea atomica, --proba cu lucru manual
+    ("enumerare (P1-1): stderr ignorat", "if cod != 0 or (erori or '').strip(): return None", "if cod != 0: return None", [T + "EnumerareInterpretata"]),
+    ("enumerare: iesirea pe subsir", "m = re.fullmatch(r'NUMAR=([0-9]+)', (iesire or '').strip())", "m = re.search(r'NUMAR=([0-9]+)', (iesire or '').strip())", [T + "EnumerareInterpretata"]),
+    ("enumerare: clasa nevalidata", "if not re.fullmatch(r'[A-Za-z0-9_]{1,64}', clasa): return None", "pass", [T + "EnumerareInterpretata"]),
+    ("reverificare (P1-2): scoasa", "    motiv = motiv_de_oprire()\n", "    motiv = None\n", [I + "test_reverificare_imediat_inainte_de_pornire"]),
+    ("reverificare: fara OPRIT", "if (RADACINA / 'OPRIT').exists(): return 'OPRIT aparut", "if False: return 'OPRIT aparut", [I + "test_reverificare_imediat_inainte_de_pornire"]),
+    ("reverificare: fara fereastra", "if not in_fereastra(t): return 'fereastra", "if False: return 'fereastra", [I + "test_reverificare_imediat_inainte_de_pornire"]),
+    ("reverificare: fara lucrul manual", "        if a: return m\n", "", [I + "test_reverificare_imediat_inainte_de_pornire"]),
+    ("reverificare: ora veche (fara ceas nou)", "        t = ceas()\n        if not in_fereastra(t)", "        t = acum\n        if not in_fereastra(t)", [I + "test_reverificare_imediat_inainte_de_pornire"]),
+    ("atomic (P2-3): deschidere partajata", "0x80000000 | 0x00010000, 0, None, 3", "0x80000000 | 0x00010000, 7, None, 3", [T + "EliberareAtomica"]),
+    ("atomic: stergerea nemarcata", "if not k32.SetFileInformationByHandle(h, 4, ctypes.byref(d), ctypes.sizeof(d)):", "if False:", [T + "EliberareAtomica"]),
+    ("proba (P2-4): motivul manual = motivul tab-ului", "\"DA (\" + str(motiv_manual) + \")\"", "\"DA (\" + str(motiv_tab) + \")\"", [I + "test_proba_cu_lucru_manual_si_tab_liber"]),
+    ("mediu: fara WA_MANUAL_FISIER", "'WA_LACAT_TAB_DIR': lacat_dir,\n             'WA_MANUAL_FISIER': manual})", "'WA_LACAT_TAB_DIR': lacat_dir})",
+     [FI, I + "test_rulare_normala_mediu_argumente_si_jurnal_filtrat"]),
+    ("manual: prag diferit de colector", "MANUAL_PROASPAT_S = 15 * 60", "MANUAL_PROASPAT_S = 15 * 60 + 1", [T + "ParitateManual"]),
     ("job: lansatorul in afara jobului", "        job = intra_in_job()  # INAINTEA", "        job = None  # INAINTEA", [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului"]),
 ]
 

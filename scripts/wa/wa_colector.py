@@ -4,7 +4,8 @@
 #   python -I -X utf8 wa_colector.py --o-data [--n 40] [--doar-cont owner|asistent]        # o trecere, apoi iese (pentru Task Scheduler)
 #   python -I -X utf8 wa_colector.py --interval 300 [--n 40]                               # bucla (Ctrl+C opreste)
 #   Codul de iesire al unei treceri (--o-data): 0 = lista alba citita, toate conversatiile ok SI complete; 4 = toate ok, dar cel putin o citire
-#   neconcludenta / incompleta; 1 = cel putin o conversatie esuata / gol nesemnalat; 2 = configurare; 3 = BD (conexiune / lista alba ilizibila).
+#   neconcludenta / incompleta; 1 = cel putin o conversatie esuata / gol nesemnalat; 2 = configurare; 3 = BD (conexiune / lista alba ilizibila);
+#   5 = trecerea s-a oprit la lucrul manual (WA_MANUAL_FISIER, .wa_manual proaspat: conversatiile ramase nu au fost atinse, se reiau la trecerea urmatoare).
 # Conexiunea: WA_DB_DSN (forma URI, fara parola) + pgpass; browserul: WA_CDP_OWNER / WA_CDP_ASISTENT = portul CDP (loopback) al fiecarui cont. Exclusivitatea
 #   tab-ului e OBLIGATORIE: WA_LACAT_TAB_DIR (lacatul wa_jurnal.LacatTab, luat pe toata trecerea; TOATE uneltele care folosesc tab-ul il iau). Fara el = cod 2.
 # Legarea mesaj -> conversatie (DOM-ul real din 08.12.2026: data-id = DOAR id-ul mesajului, hex, fara JID; docs/wa/CONTINUITATE_WHATSAPP.md §3.1):
@@ -656,10 +657,26 @@ def _colecteaza(baza, cititor, rand_lista, n, log, acum):
     log(json.dumps(rez, ensure_ascii=False)); return rez
 
 
-def o_trecere(baza, cititori, n=40, doar_cont=None, log=print):
+MANUAL_PROASPAT_S = 15 * 60       # .wa_manual mai nou de atat = lucru manual pe WhatsApp (aceeasi regula ca lansatorul W3 si poll_fire.sh; paritate testata)
+
+
+def manual_activ(cale, acum_s, stat=os.stat):
+    """(activ, motiv): lipsa = inactiv; mai nou de 15 minute, cu ora in viitor sau ilizibil = activ (fail-closed). Aceeasi regula ca
+    scripts/server/wa_colector_lansator.manual_activ (dublura: lansatorul nu importa cod neverificat; paritatea e testata)."""
+    try: st = stat(cale)
+    except FileNotFoundError: return False, None
+    except OSError as e: return True, f'.wa_manual ilizibil ({type(e).__name__})'
+    varsta = acum_s - st.st_mtime
+    if varsta < 0: return True, '.wa_manual cu ora in viitor'
+    if varsta < MANUAL_PROASPAT_S: return True, 'lucru manual pe WhatsApp (.wa_manual proaspat)'
+    return False, None
+
+
+def o_trecere(baza, cititori, n=40, doar_cont=None, log=print, pauza=None):
     """O trecere peste lista alba. cititori = {cont: cititor}; un cont fara cititor e sarit si semnalat. Intoarce {lista_ok, eroare, rezultate}.
     Intai matura lacatele expirate in 'expediere', apoi colecteaza; o exceptie neasteptata pe o conversatie e inregistrata pe ea si trecerea continua.
-    Lista alba ilizibila = lista_ok False (NU „zero conversatii”)."""
+    Lista alba ilizibila = lista_ok False (NU „zero conversatii”). pauza = functie verificata INAINTE de fiecare conversatie (lucrul manual, jak r4-r1
+    P1-2): adevarat = conversatia curenta si cele ramase NU se ating (amanat, AMANAT_MANUAL), tab-ul e lasat omului."""
     try:
         m = J.lacate_expirate(baza)
         if isinstance(m, dict) and m.get("incerte"): log(json.dumps({"lacate_expirate": m}, ensure_ascii=False))
@@ -671,8 +688,15 @@ def o_trecere(baza, cititori, n=40, doar_cont=None, log=print):
         log(json.dumps({"lista_alba": "EROARE " + str(e)[:200]}))
         return {"lista_ok": False, "eroare": "LISTA_ALBA: " + str(e)[:200], "rezultate": []}
     rez = []
+    oprit = False
     for rand in lista:
         if doar_cont and rand.get("cont") != doar_cont: continue
+        if not oprit and pauza is not None:
+            try: oprit = bool(pauza())
+            except Exception: oprit = True                 # verificarea a picat = lucru manual presupus (fail-closed)
+        if oprit:
+            rez.append({"cont": rand.get("cont"), "contact_id": rand.get("contact_id"), "ok": False, "amanat": True, "eroare": "AMANAT_MANUAL (lucru manual pe WhatsApp)"})
+            log(json.dumps(rez[-1], ensure_ascii=False)); continue
         c = cititori.get(rand.get("cont"))
         if c is None:
             rez.append({"cont": rand.get("cont"), "contact_id": rand.get("contact_id"), "ok": False, "eroare": "FARA_CITITOR (portul CDP neconfigurat / tab ocupat)"})
@@ -686,11 +710,12 @@ def o_trecere(baza, cititori, n=40, doar_cont=None, log=print):
 
 
 def cod_iesire(trecere):
-    """3 = lista alba ilizibila; 1 = cel putin o conversatie esuata / gol nesemnalat; 4 = toate ok, dar cel putin o citire neconcludenta / incompleta;
-    0 = lista citita, toate conversatiile ok SI complete (lista goala valida = 0)."""
+    """3 = lista alba ilizibila; 1 = cel putin o conversatie esuata / gol nesemnalat; 5 = nicio esuata, dar trecerea s-a oprit la lucrul manual (amanate);
+    4 = toate ok, dar cel putin o citire neconcludenta / incompleta; 0 = lista citita, toate conversatiile ok SI complete (lista goala valida = 0)."""
     if not trecere.get("lista_ok"): return 3
     rez = trecere.get("rezultate") or []
-    if any(not r.get("ok") or r.get("gol_nesemnalat") for r in rez): return 1
+    if any((not r.get("ok") and r.get("amanat") is not True) or r.get("gol_nesemnalat") for r in rez): return 1
+    if any(r.get("amanat") is True for r in rez): return 5
     if any(not r.get("complet") for r in rez): return 4
     return 0
 
@@ -1061,6 +1086,8 @@ def main(argv=None):
     try: cititori = cititori_din_mediu()
     except RuntimeError as e: print(json.dumps({"ok": False, "cod": "CONFIGURARE", "mesaj": str(e)})); return 2
     if not cititori: print(json.dumps({"ok": False, "cod": "FARA_CITITOR", "mesaj": "WA_CDP_OWNER / WA_CDP_ASISTENT lipsesc"})); return 2
+    manual = os.environ.get("WA_MANUAL_FISIER", "").strip()
+    pauza = (lambda: manual_activ(manual, time.time())[0]) if manual else None
     while True:
         inceput = datetime.datetime.now(J.UTC)
         deschise = {}
@@ -1068,11 +1095,11 @@ def main(argv=None):
             for cont, c in cititori.items():
                 try: deschise[cont] = c.__enter__()
                 except Exception as e: print(json.dumps({"cont": cont, "ok": False, "eroare": f"BROWSER: {type(e).__name__}: {str(e)[:120]}"}))
-            t = o_trecere(baza, deschise, n=n, doar_cont=a.doar_cont)
+            t = o_trecere(baza, deschise, n=n, doar_cont=a.doar_cont, pauza=pauza)
             rez = t["rezultate"]; cod = cod_iesire(t)
             print(json.dumps({"trecere": J.iso(inceput), "lista_ok": t["lista_ok"], "conversatii": len(rez), "ok": sum(1 for r in rez if r.get("ok")),
                               "complete": sum(1 for r in rez if r.get("complet")), "goluri": sum(1 for r in rez if r.get("gol")),
-                              "goluri_nesemnalate": sum(1 for r in rez if r.get("gol_nesemnalat")), "cod": cod}))
+                              "goluri_nesemnalate": sum(1 for r in rez if r.get("gol_nesemnalat")), "amanate": sum(1 for r in rez if r.get("amanat")), "cod": cod}))
         finally:
             for c in deschise.values():
                 try: c.__exit__(None, None, None)

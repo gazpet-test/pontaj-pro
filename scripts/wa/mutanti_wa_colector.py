@@ -170,6 +170,21 @@ MUTANTI = [
      "RE_TEMPORARE = re.compile(r\"^.{0,120}folose"),
     ("temporare r4: fara capatul propozitiei", "iile noi\\.( .*)?$\", re.I | re.S)",
      "iile\", re.I | re.S)"),
+    # runda 4 r2 (jak r4-r1 P1-2): colectorul cedeaza la lucrul manual intre conversatii
+    ("manual r4: pauza ignorata", "        if not oprit and pauza is not None:\n",
+     "        if False:\n"),
+    ("manual r4: verificarea picata = continua", "            except Exception: oprit = True",
+     "            except Exception: oprit = False"),
+    ("manual r4: amanatele = esec (cod 1)", "if any((not r.get(\"ok\") and r.get(\"amanat\") is not True) or r.get(\"gol_nesemnalat\") for r in rez): return 1",
+     "if any(not r.get(\"ok\") or r.get(\"gol_nesemnalat\") for r in rez): return 1"),
+    ("manual r4: codul 5 pierdut", "    if any(r.get(\"amanat\") is True for r in rez): return 5\n",
+     ""),
+    ("manual r4: ora in viitor acceptata", "    if varsta < 0: return True, '.wa_manual cu ora in viitor'\n",
+     ""),
+    ("manual r4: ilizibil = inactiv", "    except OSError as e: return True, f'.wa_manual ilizibil",
+     "    except OSError as e: return False, f'.wa_manual ilizibil"),
+    ("manual r4: prag de 1 minut", "MANUAL_PROASPAT_S = 15 * 60 ",
+     "MANUAL_PROASPAT_S = 60 "),
 ]
 
 
