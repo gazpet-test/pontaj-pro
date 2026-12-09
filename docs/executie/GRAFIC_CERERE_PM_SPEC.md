@@ -1,6 +1,6 @@
 # Grafic de execuție cerut în scris de managerul de proiect — specificație v3 (varianta A + C)
 
-**Stare: v3 APROBATĂ — GO Jakarinos r3 (09.12.2026) și owner-ul a acceptat toate propunerile din §11 („Da la propuneri”, 09.12.2026).** Implementarea: după etapa 3 din Ofertare și reparațiile de securitate (§10.0). Jakarinos a dat NO-GO pe v1 (r1) și pe v2 (r2): `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`. v3 răspunde constatărilor r2: dreptul verificat pe contul explicit, asocierea normelor cu operația, cele trei feluri de activitate, grupurile de ferestre, alternarea cozilor fără schimbări în Ofertare, preavizul reevaluat la aprobare, PDF-ul ciornă. Urmează verificarea Jakarinos până la GO, apoi aprobarea owner-ului. Nimic din ce e descris aici nu e implementat.
+**Stare: v3 APROBATĂ — GO Jakarinos r3 (09.12.2026) și owner-ul a acceptat toate propunerile din §11 („Da la propuneri”, 09.12.2026).** Implementarea: după etapa 3 din Ofertare și reparațiile de securitate (§10.0). Jakarinos a dat NO-GO pe v1 (r1) și pe v2 (r2): `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`. v3 răspunde constatărilor r2: dreptul verificat pe contul explicit, asocierea normelor cu operația, cele trei feluri de activitate, grupurile de ferestre, alternarea cozilor fără schimbări în Ofertare, preavizul reevaluat la aprobare, PDF-ul ciornă. Nimic din ce e descris aici nu e implementat încă.
 
 Decizii luate până acum:
 - **Owner, 09.12.2026:** proiectăm funcția și alegem varianta **A + C**.
