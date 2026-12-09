@@ -4,11 +4,11 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI } from './cost.mjs'
+import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MAX_APEL_USD, PLAFON_CERERE_USD } from './cost.mjs'
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
 import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
-import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida } from './worker.mjs'
+import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
 import { citesteGraficY } from '../../scripts/grafic/fixtura_jilava.mjs'
@@ -334,6 +334,19 @@ describe('generatorul', () => {
     expect(e.motiv).toBe('context_prea_mare')
     expect(plata.ev).toHaveLength(0)
   })
+  it('plafonul pe apel = 2 $: traseul real al generatorului cu limitele implicite — un context de ~300 KB se oprește înaintea rezervării', async () => {
+    const plata = plataFalsa(), x = INTRARI(); x.articole[0].denumire = 'a'.repeat(300000)
+    const e = await genereaza({ intrari: x, parametriEfectivi: x.parametri, model: 'claude-opus-5-5', apiKey: 'cheie-test', fetch: apiFals([]).fetch, plata,
+      citesteDocument: async () => TEXT_DOC, asteapta: async () => {} }).catch(err => err)
+    expect(e.motiv).toBe('context_prea_mare')
+    expect(e.message).toMatch(/> 2 \$/)
+    expect(plata.ev).toHaveLength(0)
+  })
+  it('plafonul pe apel = 2 $ (decizia owner-ului 09.12.2026): ~268 KB de cerere încap, peste nu', () => {
+    expect(MAX_APEL_USD).toBe(2)
+    expect(rezervaMaxima('claude-opus-5-5', 260000, LIMITE_GENERATOR.maxTokens)).toBeLessThanOrEqual(MAX_APEL_USD)
+    expect(rezervaMaxima('claude-opus-5-5', 280000, LIMITE_GENERATOR.maxTokens)).toBeGreaterThan(MAX_APEL_USD)
+  })
 })
 
 // ───────────────────────────────────────── workerul (coada simulată, motorul real) ─────────────────────────────────────────
@@ -353,6 +366,92 @@ const intrariWorker = (mod = 'depunere') => { const x = INTRARI(); x.cerere.mod 
 const fara = () => { throw new Error('generatorul NU trebuia chemat') }
 
 describe('workerul', () => {
+  it('plafonul cererii în program (varianta A, 09.12.2026): min(BD, 5 $), cumulat cu ce s-a consumat și rezervat; peste = niciun apel, cererea închisă', async () => {
+    expect(PLAFON_CERERE_USD).toBe(5)
+    // BD are 25 $ implicit; consumat 3 $ + rezervat 0,5 $ din pauzele anterioare. Apelul 1 rezervă 1 $ și se decontează la 0,2 $ (costul real înlocuiește
+    // rezervarea, ca w_deconteaza); apelul 2 (1,2 $) încape: 3 + 0,5 + 0,2 + 1,2 = 4,9; apelul 3 (0,2 $) nu mai încape: 5,1 > 5 → nu ajunge la BD
+    const cer = { ...CERERE, plafon_usd: 25, cost_usd: 3, rezervat_usd: 0.5 }
+    const ev = [], c = coadaFalsa(intrariWorker())
+    c.rezerva = async (id, p, cheie, suma) => { ev.push(['rezerva', suma]); return { ok: true } }
+    c.deconteaza = async (id, cheie, rez, cost) => { ev.push(['deconteaza', rez, cost]); return { ok: true } }
+    const gen = async ({ plata }) => {
+      await plata.rezerva('k1', 1, 'm'); await plata.deconteaza('k1', 'decontat', 0.2, 10, 10)
+      await plata.rezerva('k2', 1.2, 'm')
+      await plata.rezerva('k3', 0.2, 'm')
+      return { iesire: INTREBARI_OK(), apeluri: 2, cost_usd: 1 }
+    }
+    const r = await proceseazaCerere({ coada: c, cerere: cer, model: 'claude-opus-5-5', genereazaFn: gen })
+    expect(ev).toEqual([['rezerva', 1], ['deconteaza', 'decontat', 0.2], ['rezerva', 1.2]])
+    expect(r.tip).toBe('eroare')
+    expect(c.ev.find(e => e[0] === 'rezultat')[1].nota).toMatch(/plafon_cerere.*\(5 \$\)/)
+    // fără decontarea apelului 1, rezervarea lui rămâne socotită întreagă: apelul 2 (1,2 $) nu mai încape (3 + 0,5 + 1 + 1,2 = 5,7)
+    const l0 = limitaCerere(cer); l0.rezervat('k1', 1)
+    expect(() => l0.verifica(1.2)).toThrow(EroareGenerator)
+    // plafonul din BD mai mic decât al programului câștigă; exact la plafon = permis
+    expect(limitaCerere({ plafon_usd: 2, cost_usd: 0, rezervat_usd: 0 }).plafon).toBe(2)
+    const l = limitaCerere({ plafon_usd: 25, cost_usd: 1, rezervat_usd: 2 })
+    expect(() => l.verifica(2)).not.toThrow()
+    expect(() => l.verifica(2.01)).toThrow(EroareGenerator)
+  })
+  it('plafonul cererii: decontarea peste rezervare, 429 decontat cu 0, „necunoscut” și decontarea eșuată sunt socotite ca în BD', async () => {
+    const baza = { plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }
+    // costul real peste rezervare (estimarea a greșit): se socotește costul real, nu rezervarea
+    const a = limitaCerere(baza); a.rezervat('k', 1); a.decontat('k', 'decontat', 3)
+    expect(() => a.verifica(2)).not.toThrow(); expect(() => a.verifica(2.01)).toThrow(EroareGenerator)
+    // 429 / 529: generatorul decontează cu 0 și reîncearcă → rezervarea eliberată
+    const b = limitaCerere(baza); b.rezervat('k', 4); b.decontat('k', 'decontat', 0)
+    expect(() => b.verifica(5)).not.toThrow()
+    // „necunoscut” (fără cost): toată rezervarea devine cost (L22)
+    const n = limitaCerere(baza); n.rezervat('k', 4); n.decontat('k', 'necunoscut')
+    expect(() => n.verifica(1)).not.toThrow(); expect(() => n.verifica(1.01)).toThrow(EroareGenerator)
+    // o cheie necunoscută aici (rezervare refuzată, decontată cu 0 de generator) nu schimbă nimic
+    const z = limitaCerere(baza); z.decontat('alta', 'decontat', 0)
+    expect(() => z.verifica(5)).not.toThrow()
+    // prin worker: decontarea al cărei răspuns e necunoscut lasă rezervarea socotită la maxim; rezervarea cu răspuns necunoscut la fel; BD chemată o dată pe cheie
+    const c = coadaFalsa(intrariWorker()); let nRez = 0
+    c.rezerva = async (id, p, cheie) => { nRez++; if (cheie === 'k1') return { ok: true }; throw new Error('rețea') }
+    c.deconteaza = async () => { throw new Error('rețea') }
+    const gen = async ({ plata }) => {
+      await plata.rezerva('k1', 2, 'm'); await plata.deconteaza('k1', 'decontat', 0.1).catch(() => {})
+      await plata.rezerva('k2', 2, 'm').catch(() => {})
+      await plata.rezerva('k3', 1.01, 'm')                       // 2 + 2 + 1,01 > 5
+      return { iesire: INTREBARI_OK(), apeluri: 0, cost_usd: 0 }
+    }
+    const r = await proceseazaCerere({ coada: c, cerere: { ...CERERE, ...baza }, model: 'claude-opus-5-5', genereazaFn: gen, reluare: { incercari: 1, pauzaMs: 0 } })
+    expect(nRez).toBe(2)
+    expect(r.tip).toBe('eroare')
+    expect(c.ev.find(e => e[0] === 'rezultat')[1].nota).toMatch(/plafon_cerere/)
+  })
+  it('plafonul cererii cap-coadă cu generatorul REAL: 429 decontat cu 0 eliberează rezervarea, reîncercarea încape; fără eliberare n-ar încăpea', async () => {
+    const preda = () => raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])
+    const ruleaza = async (cerere, secventa) => {
+      const ev = [], c = coadaFalsa(intrariWorker()), api = apiFals(secventa)
+      c.rezerva = async (id, p, cheie, suma) => { ev.push(['rezerva', suma]); return { ok: true } }
+      c.deconteaza = async (id, cheie, rez, cost) => { ev.push(['deconteaza', rez, cost]); return { ok: true } }
+      const r = await proceseazaCerere({ coada: c, cerere, model: 'claude-opus-5-5', apiKey: 'cheie-test', fetch: api.fetch,
+        genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }) })
+      return { r, ev, apeluri: api.cereri.length }
+    }
+    // întâi suma unei rezervări pe acest context (fără plafon strâns)
+    const liber = await ruleaza({ ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, [preda()])
+    const suma = liber.ev[0][1]
+    expect(suma).toBeGreaterThan(0.5); expect(suma).toBeLessThan(MAX_APEL_USD)
+    // loc pentru O rezervare și jumătate: 429 → decontat 0 → reîncercarea încape doar dacă rezervarea refuzată a fost eliberată
+    const strans = { ...CERERE, plafon_usd: 25, cost_usd: Math.round((5 - 1.5 * suma) * 1e6) / 1e6, rezervat_usd: 0 }
+    const x = await ruleaza(strans, [raspunsHttp(429, { error: { type: 'rate_limit_error' } }), preda()])
+    expect(x.apeluri).toBe(2)
+    expect(x.ev.map(e => e[0] + ':' + (e[1] ?? ''))).toEqual([`rezerva:${suma}`, 'deconteaza:decontat', `rezerva:${suma}`, 'deconteaza:decontat'])
+    expect(x.ev[1][2]).toBe(0)
+    expect(x.r.tip).toBe('calculat')
+    // al doilea 429 → încă o reîncercare: tot încape (fiecare refuz e eliberat), apoi predarea
+    const y = await ruleaza(strans, [raspunsHttp(529, {}), raspunsHttp(429, {}), preda()])
+    expect(y.apeluri).toBe(3); expect(y.ev.filter(e => e[0] === 'rezerva')).toHaveLength(3); expect(y.r.tip).toBe('calculat')
+  })
+  it('plafonul cererii: valori lipsă / nenumerice din preluare = niciun apel plătit (L18: necunoscut ≠ 0)', () => {
+    for (const x of [{}, { plafon_usd: 25, cost_usd: null, rezervat_usd: 0 }, { plafon_usd: 'x', cost_usd: 0, rezervat_usd: 0 }, { plafon_usd: 0, cost_usd: 0, rezervat_usd: 0 },
+                     { plafon_usd: 25, cost_usd: -1, rezervat_usd: 0 }, { plafon_usd: 25, cost_usd: 0, rezervat_usd: '' }])
+      expect(() => limitaCerere(x).verifica(0.01)).toThrow(/nu e cunoscut/)
+  })
   it('fără cantități validate / data OI / documente cu text: întrebări DETERMINISTE, fără niciun apel AI', async () => {
     const x = intrariWorker(); x.articole = []; x.parametri = {}; x.documente = [{ id: 1, lungime: 0, sha256: sha('') }]
     const c = coadaFalsa(x)

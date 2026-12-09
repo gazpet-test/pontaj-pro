@@ -23,6 +23,7 @@ import { randomBytes, createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { limitaCerere } from '../../worker/grafic-automat/worker.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const PGLITE_DIR = process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR) : (existsSync(join(ROOT, '.tmp/pglite/node_modules/@electric-sql/pglite')) ? join(ROOT, '.tmp/pglite') : ROOT)
@@ -472,6 +473,31 @@ async function scenariu(db) {
     return [rz.data?.ok && pe2.data === null && k.stare === 'eroare' && k.cost_necunoscut && Number(k.cost_usd) === 0.75 && Number(k.rezervat_usd) === 0
       && logN.length === 1 && Number(logN[0].c) === 0.75, JSON.stringify({ pe2: pe2.data, stare: k.stare, cost: k.cost_usd, logN })]
   })
+  // PR #1334 (decizia owner-ului 09.12.2026, varianta A): plafonul cererii ținut de worker (limitaCerere = codul REAL al workerului) pe valorile REALE din
+  // w_preia, peste o preluare expirată fără apel în zbor (decontat → înapoi în coadă, preluare nouă) și peste curățarea unei rezervări deschise
+  await reset(db, [C101])
+  await pas('plafon_program_peste_preluari_si_curatare', async () => {
+    const rezerva = async (l, prel, suma) => { l.verifica(suma); const K = randomUUID(); const r = await w(db, 'rezerva', [101, prel, K, suma, 'claude-opus-5-5']); if (r.data?.ok) l.rezervat(K, suma); return { K, r } }
+    const p1 = await w(db, 'preia', ['lucr-pl'])
+    const l1 = limitaCerere(p1.data)
+    const a = await rezerva(l1, p1.data?.preluare, 2)
+    const d = await w(db, 'deconteaza', [101, a.K, 'decontat', 1.5, 10, 10]); if (d.data?.ok) l1.decontat(a.K, 'decontat', 1.5)
+    await expira(db, 101)                                                   // fără apel în zbor: înapoi în coadă, costul rămâne 1,5 $
+    const p2 = await w(db, 'preia', ['lucr-pl2'])
+    const l2 = limitaCerere(p2.data)                                        // valorile din BD (numeric → text / număr), nu fabricate
+    let peste = null; try { l2.verifica(3.51) } catch (e) { peste = e.motiv }
+    let exact = 'ok'; try { l2.verifica(3.5) } catch (e) { exact = e.motiv }
+    const b = await rezerva(l2, p2.data?.preluare, 1)                       // rezervare deschisă, apoi preluarea expiră: curățarea o mută în cost necunoscut
+    await expira(db, 101)
+    const p3 = await w(db, 'preia', ['lucr-pl3'])
+    const k = await cerere(db, 101)
+    const l3 = limitaCerere(k)                                             // chiar dacă cererea s-ar relua, costul curățat intră în total
+    let dupa = 'ok'; try { l3.verifica(2.51) } catch (e) { dupa = e.motiv }
+    return [l1.plafon === 5 && a.r.data?.ok && d.data?.ok && p2.data?.id === 101 && Number(p2.data?.cost_usd) === 1.5 && Number(p2.data?.rezervat_usd) === 0
+      && Number(p2.data?.plafon_usd) === 25 && l2.plafon === 5 && peste === 'plafon_cerere' && exact === 'ok' && b.r.data?.ok
+      && p3.data === null && k.stare === 'eroare' && k.cost_necunoscut === true && Number(k.cost_usd) === 2.5 && Number(k.rezervat_usd) === 0 && dupa === 'plafon_cerere',
+      JSON.stringify({ p2: p2.data && { cost: p2.data.cost_usd, rez: p2.data.rezervat_usd, plafon: p2.data.plafon_usd }, peste, exact, p3: p3.data, stare: k.stare, cost: k.cost_usd, dupa })]
+  })
   await reset(db, [C101])
   await pas('expirare_fara_apel', async () => {
     const tr = []
@@ -780,7 +806,7 @@ async function bazaCuMigrare(text = MIG) {
   else {
     const v = await scenariu(db)
     for (const [nume, r] of v) ok(r.ok, `${nume}` + (r.ok ? '' : ': ' + r.detaliu))
-    ok(v.size === 41, `scenariul are toate cele 41 de verificări (${v.size})`)
+    ok(v.size === 42, `scenariul are toate cele 42 de verificări (${v.size})`)
     await db.close()
   }
 }
