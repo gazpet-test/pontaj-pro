@@ -8,7 +8,7 @@ import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MA
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
 import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
-import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere } from './worker.mjs'
+import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere, semnalOprire } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
 import { citesteGraficY } from '../../scripts/grafic/fixtura_jilava.mjs'
@@ -447,6 +447,32 @@ describe('workerul', () => {
     const y = await ruleaza(strans, [raspunsHttp(529, {}), raspunsHttp(429, {}), preda()])
     expect(y.apeluri).toBe(3); expect(y.ev.filter(e => e[0] === 'rezerva')).toHaveLength(3); expect(y.r.tip).toBe('calculat')
   })
+  it('OPRIT (P1-4): semnalul — fără cale nu verifică; fișier prezent = oprit; verificare imposibilă = oprit (L18)', () => {
+    expect(semnalOprire(null)()).toBe(false)
+    expect(semnalOprire('C:/x/OPRIT', () => false)()).toBe(false)
+    expect(semnalOprire('C:/x/OPRIT', () => true)()).toBe(true)
+    expect(semnalOprire('C:/x/OPRIT', () => { throw new Error('acces') })()).toBe(true)
+  })
+  it('OPRIT (P1-4) cap-coadă cu generatorul REAL: pus înainte = niciun apel; pus după primul apel = al doilea nu mai pleacă, cererea se închide cu eroare', async () => {
+    const preda = () => raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])
+    const ruleaza = async (secventa, opritDupaDecontari) => {
+      const ev = [], c = coadaFalsa(intrariWorker()), api = apiFals(secventa)
+      let decontari = 0
+      c.rezerva = async (id, p, cheie, suma) => { ev.push(['rezerva', suma]); return { ok: true } }
+      c.deconteaza = async (id, cheie, rez, cost) => { decontari++; ev.push(['deconteaza', rez, cost]); return { ok: true } }
+      const r = await proceseazaCerere({ coada: c, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+        fetch: api.fetch, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => decontari >= opritDupaDecontari })
+      return { r, ev, apeluri: api.cereri.length, rezultat: c.ev.find(e => e[0] === 'rezultat')?.[1] }
+    }
+    const inainte = await ruleaza([preda()], 0)
+    expect(inainte.apeluri).toBe(0); expect(inainte.ev).toEqual([])
+    expect(inainte.r.tip).toBe('eroare'); expect(inainte.rezultat.nota).toMatch(/oprit_manual/)
+    // 429 decontat cu 0, apoi OPRIT: reîncercarea NU mai pleacă (fără el ar fi plecat — vezi testul 429 de mai sus)
+    const dupa = await ruleaza([raspunsHttp(429, {}), preda()], 1)
+    expect(dupa.apeluri).toBe(1)
+    expect(dupa.ev.map(e => e[0])).toEqual(['rezerva', 'deconteaza'])
+    expect(dupa.r.tip).toBe('eroare'); expect(dupa.rezultat.nota).toMatch(/oprit_manual/)
+  })
   it('plafonul cererii: valori lipsă / nenumerice din preluare = niciun apel plătit (L18: necunoscut ≠ 0)', () => {
     for (const x of [{}, { plafon_usd: 25, cost_usd: null, rezervat_usd: 0 }, { plafon_usd: 'x', cost_usd: 0, rezervat_usd: 0 }, { plafon_usd: 0, cost_usd: 0, rezervat_usd: 0 },
                      { plafon_usd: 25, cost_usd: -1, rezervat_usd: 0 }, { plafon_usd: 25, cost_usd: 0, rezervat_usd: '' }])
@@ -660,6 +686,9 @@ describe('configurația și higiena', () => {
     expect(e.message).not.toContain('secret-scurt-xyz')
     expect(() => citesteConfig({ ...ENV, GRAFIC_MODEL: 'claude-fable-5-1' })).toThrow(/tarif/)
     expect(() => citesteConfig({ ...ENV, GRAFIC_PAUZA_S: '5' })).toThrow()
+    expect(citesteConfig(ENV).fisierOprit).toBeNull()
+    expect(citesteConfig({ ...ENV, GRAFIC_FISIER_OPRIT: 'C:/ProgramData/Gazpet/grafic-automat/OPRIT' }).fisierOprit).toBe('C:/ProgramData/Gazpet/grafic-automat/OPRIT')
+    expect(() => citesteConfig({ ...ENV, GRAFIC_FISIER_OPRIT: 'OPRIT' })).toThrow(/absolută/)
   })
   it('codul workerului nu folosește service_role, nu scrie direct în tabele și nu pornește procese', () => {
     for (const f of readdirSync(new URL('.', import.meta.url)).filter(f => f.endsWith('.mjs') && !f.endsWith('.test.mjs'))) {

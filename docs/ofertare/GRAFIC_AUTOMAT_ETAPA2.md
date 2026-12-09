@@ -1,6 +1,6 @@
 # Graficul automat — etapa 2: coada, workerul, generatorul
 
-Stare: **cod + migrare NEAPLICATĂ**, PR draft. Data: 09.12.2026. Specificația: [`GRAFIC_AUTOMAT_SPEC.md`](GRAFIC_AUTOMAT_SPEC.md) (§4, §5, §8, §12, §13).
+Stare (09.12.2026): **migrarea aplicată, workerul instalat pe serverul AI și OPRIT** până la instalarea reparațiilor P1-4 / P2-8 din review-ul adversarial (vezi `worker/grafic-automat/README.md`). Data inițială: 09.12.2026. Specificația: [`GRAFIC_AUTOMAT_SPEC.md`](GRAFIC_AUTOMAT_SPEC.md) (§4, §5, §8, §12, §13).
 Etapa 1 (motorul determinist, `src/graficMotor`) e pe main din PR #1203 și **nu e modificată** aici (C4). Etapa 3 (verificarea Paw) și etapa 4 (ecranul) NU intră aici.
 
 ## 1. Ce se livrează

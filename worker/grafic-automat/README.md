@@ -2,8 +2,10 @@
 
 Specificația: `docs/ofertare/GRAFIC_AUTOMAT_SPEC.md`; etapa 2 (schema, RPC-urile, costul, fișa de securitate): `docs/ofertare/GRAFIC_AUTOMAT_ETAPA2.md`.
 
-**NU e pornit.** Migrarea 20270214a e aplicată (09.12.2026) și secretul `GRAFIC_WORKER_SECRET` e creat (09.12.2026); pornirea mai cere cheia API
-dedicată, merge-ul și acordul owner-ului.
+**Stare (09.12.2026):** instalat pe serverul AI (task „Grafic automat worker (Gazpet)”, la 2 minute; `automatizari` id 182) și **OPRIT** din
+09.12.2026 13:22 (fișierul `OPRIT`, decizia owner-ului) până la instalarea reparațiilor P1-4 și P2-8 din review-ul adversarial. Migrarea 20270214a e
+aplicată; secretul `GRAFIC_WORKER_SECRET` și cheia API dedicată sunt pe server. Repornirea = instalarea commit-ului cu reparațiile (lansatorul nou
++ `cod` actualizat) și ștergerea fișierului `OPRIT`, cu acordul owner-ului.
 
 ## Instalarea pe serverul AI (după merge și „da”-ul owner-ului)
 
@@ -20,7 +22,28 @@ Lansatorul `scripts/server/grafic_worker_lansator.py` face o singură preluare (
 3. Proba: `python -I -B lansator.py --proba` (verifică tot, nu pornește workerul).
 4. Task-ul: `bash scripts/server/task_nou.sh "Grafic automat worker (Gazpet)" C:/ProgramData/Gazpet/grafic-automat/lansator.py 2`.
 
-Oprire de urgență: fișierul `OPRIT` în dosar (lansatorul nu mai pornește nimic). Jurnalul: `jurnal\grafic_AAAALL.log`.
+Oprire de urgență: fișierul `OPRIT` în dosar. Lansatorul nu mai pornește nimic, iar o rulare deja pornită îl vede înaintea fiecărei rezervări de
+apel AI (P1-4): apelul aflat deja la API se termină și se decontează, următorul nu mai pleacă, cererea se închide cu „eroare” (oprire manuală) —
+fără regenerare plătită la repornire. Jurnalul: `jurnal\grafic_AAAALL.log`.
+
+## Supravegherea (review adversarial P2-8)
+
+- **Fiecare rulare** lasă `stare.json` în dosar (ora, rezultatul `ok` / `oprit` / `refuz` / `fara_jurnal` / `eroare_worker` / `timeout` /
+  `eroare_lansator`, detaliul fără secrete, commit-ul, ora ultimului `ok`). Codul de ieșire al lansatorului e 1 la refuz / eroare / limită de timp,
+  deci se vede și în Task Scheduler („Last Run Result”). Fără jurnal scriibil, workerul nu pornește.
+- **Verificarea independentă** (doar citește): `python -I -B -X utf8 scripts\server\grafic_worker_verifica.py` → `OK` / `OPRIT` (cod 0) sau
+  `ALERTĂ …` (cod 1) când task-ul nu mai rulează (> 10 min), ultima rulare a eșuat sau nu există niciun `ok` în ultimele 30 de minute.
+  Propunere: o rulează rutina zilnică a sesiunii coordonatoare și raportează în chat orice `ALERTĂ` (canalul de alertă nu trimite nimic în afară).
+- **Progresul cozii** (nu se vede din fișier) — interogare doar-citire, pentru aceeași rutină:
+  ```sql
+  SELECT id, licitatie_id, stare, cerut_la, preluat_la, actualizat_la FROM public.ofertare_grafic_coada
+   WHERE (stare = 'in_coada' AND cerut_la < now() - interval '15 minutes')
+      OR (stare IN ('genereaza', 'calculeaza') AND preluat_la < now() - interval '50 minutes')
+      OR (stare = 'verifica' AND actualizat_la < now() - interval '3 days')
+   ORDER BY cerut_la;
+  ```
+  Orice rând = alertă: cerere care așteaptă fără să fie preluată, preluare blocată peste limita de 45 de minute, sau versiune care stă în
+  `verifica` (etapa 3 nu e livrată: o cerere din `verifica` se oprește manual pentru a permite o cerere nouă pe aceeași licitație).
 
 ## Rulare manuală (pe serverul AI, după aprobare)
 
