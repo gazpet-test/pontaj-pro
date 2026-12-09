@@ -1,6 +1,6 @@
 # Grafic de execuție cerut în scris de managerul de proiect — specificație v3 (varianta A + C)
 
-**Stare: v3, GO Jakarinos r3 (09.12.2026), în așteptarea aprobării owner-ului pe §11.** Jakarinos a dat NO-GO pe v1 (r1) și pe v2 (r2): `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`. v3 răspunde constatărilor r2: dreptul verificat pe contul explicit, asocierea normelor cu operația, cele trei feluri de activitate, grupurile de ferestre, alternarea cozilor fără schimbări în Ofertare, preavizul reevaluat la aprobare, PDF-ul ciornă. Urmează verificarea Jakarinos până la GO, apoi aprobarea owner-ului. Nimic din ce e descris aici nu e implementat.
+**Stare: v3 APROBATĂ — GO Jakarinos r3 (09.12.2026) și owner-ul a acceptat toate propunerile din §11 („Da la propuneri”, 09.12.2026).** Implementarea: după etapa 3 din Ofertare și reparațiile de securitate (§10.0). Jakarinos a dat NO-GO pe v1 (r1) și pe v2 (r2): `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`. v3 răspunde constatărilor r2: dreptul verificat pe contul explicit, asocierea normelor cu operația, cele trei feluri de activitate, grupurile de ferestre, alternarea cozilor fără schimbări în Ofertare, preavizul reevaluat la aprobare, PDF-ul ciornă. Urmează verificarea Jakarinos până la GO, apoi aprobarea owner-ului. Nimic din ce e descris aici nu e implementat.
 
 Decizii luate până acum:
 - **Owner, 09.12.2026:** proiectăm funcția și alegem varianta **A + C**.
@@ -10,7 +10,7 @@ Decizii luate până acum:
   - implementarea vine după etapa 3 din Ofertare și după reparațiile de securitate din 09.12 (§10.0);
   - Ofertare nu primește nimic nou.
 
-Ce rămâne de decis la owner: **§11, cu propunerile mele**. Până la răspunsul lui, propunerile sunt cele scrise aici.
+Deciziile owner-ului: **§11** (acceptate integral pe 09.12.2026).
 
 Surse:
 - recunoașterea Jakarinos: `paw-data\out\grafic_pm_recon_r1.log`;
@@ -337,7 +337,7 @@ Rezultatul ajunge în `verifica` **numai** dacă trec toate verificările de mai
 - **Alternarea cozilor (PR-worker):** alternarea se face între preluările **efective**, nu după paritatea minutului, iar starea ei se păstrează peste reporniri (de exemplu un fișier mic de stare lângă jurnal). Probe pentru rulări lungi și porniri sărite: fiecare coadă primește prima încercare la cel mult două preluări efective.
 - **Consumul de echipe la `durata_confirmata` (PR-worker + motor, contract validat în PR-BD):** o echipă pe zi de tipul declarat; zero pentru `fara_echipa`. Test obligatoriu: două activități suprapuse, capacitate unu → problemă blocantă.
 
-## 11. Decizii pentru owner (cu propunerea mea)
+## 11. Decizii ale owner-ului (09.12.2026: „Da la propuneri” — toate propunerile de mai jos sunt decizii)
 - **Q1 — Cine pornește o cerere plătită.** Propun: doar PM-ul proiectului și owner-ul. Alternative: și șeful de șantier / RTE; sau PM-ul doar cu aprobarea owner-ului pe fiecare cerere.
 - **Q2 — Cheia API.** Propun: cheie separată pentru Execuție, cu plafonul lunar ei în consolă, ca să nu consume cei 16 $ / lună ai Ofertării.
 - **Q3 — Ce primește beneficiarul.** Propun: PDF cu antetul Gazpet (Gantt pe zile, terți, riscuri) și, la cerere, MS Project. Fără costuri sau prețuri.
