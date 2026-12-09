@@ -1,6 +1,6 @@
 # Grafic de execuție cerut în scris de managerul de proiect — specificație v3 (varianta A + C)
 
-**Stare: CIORNĂ v3, 09.12.2026.** Jakarinos a dat NO-GO pe v1 (r1) și pe v2 (r2): `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`. v3 răspunde constatărilor r2: dreptul verificat pe contul explicit, asocierea normelor cu operația, cele trei feluri de activitate, grupurile de ferestre, alternarea cozilor fără schimbări în Ofertare, preavizul reevaluat la aprobare, PDF-ul ciornă. Urmează verificarea Jakarinos până la GO, apoi aprobarea owner-ului. Nimic din ce e descris aici nu e implementat.
+**Stare: v3, GO Jakarinos r3 (09.12.2026), în așteptarea aprobării owner-ului pe §11.** Jakarinos a dat NO-GO pe v1 (r1) și pe v2 (r2): `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`. v3 răspunde constatărilor r2: dreptul verificat pe contul explicit, asocierea normelor cu operația, cele trei feluri de activitate, grupurile de ferestre, alternarea cozilor fără schimbări în Ofertare, preavizul reevaluat la aprobare, PDF-ul ciornă. Urmează verificarea Jakarinos până la GO, apoi aprobarea owner-ului. Nimic din ce e descris aici nu e implementat.
 
 Decizii luate până acum:
 - **Owner, 09.12.2026:** proiectăm funcția și alegem varianta **A + C**.
@@ -332,6 +332,10 @@ Rezultatul ajunge în `verifica` **numai** dacă trec toate verificările de mai
 4. **PR-worker (§7.2):** adaptor, prompt, contractul duratelor, alternarea cozilor (fără schimbări în Ofertare) cu teste de regresie pe fluxul Ofertare, teste cap-coadă cu API fals.
 5. **PR-UI (Rocky, §7.4):** review Jakarinos; după merge, anunț în „Noutăți” pe cheia `executie` (pct. 13).
 6. **Proba reală:** o cerere pe un proiect de test, cu „da”-ul owner-ului (cost < 5 $).
+
+### 10.7 De tranșat la implementare (Jakarinos r3, GO pe specificație)
+- **Alternarea cozilor (PR-worker):** alternarea se face între preluările **efective**, nu după paritatea minutului, iar starea ei se păstrează peste reporniri (de exemplu un fișier mic de stare lângă jurnal). Probe pentru rulări lungi și porniri sărite: fiecare coadă primește prima încercare la cel mult două preluări efective.
+- **Consumul de echipe la `durata_confirmata` (PR-worker + motor, contract validat în PR-BD):** o echipă pe zi de tipul declarat; zero pentru `fara_echipa`. Test obligatoriu: două activități suprapuse, capacitate unu → problemă blocantă.
 
 ## 11. Decizii pentru owner (cu propunerea mea)
 - **Q1 — Cine pornește o cerere plătită.** Propun: doar PM-ul proiectului și owner-ul. Alternative: și șeful de șantier / RTE; sau PM-ul doar cu aprobarea owner-ului pe fiecare cerere.
