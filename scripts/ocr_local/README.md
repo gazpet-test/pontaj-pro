@@ -456,6 +456,10 @@ memoriei (`ocr_coada.modele.json`) stau lângă `gpu.lock`, oricare ar fi `--roo
 (arborele planului, rădăcina cozii) se verifică fără reparse / legături fizice înaintea fiecărei citiri; o cerere
 cu structură invalidă se izolează ca `eroare` (originalul în `cereri\invalide\`). Comenzi, stări, instalare și revenire:
 `docs/ocrlab/COADA_CITIRE.md`. Teste: `python -B -m pytest scripts/ocr_local/tests/coada -q -p no:cacheprovider`.
+**Arbitrajul Claude în coadă (09.12.2026, `arbitraj.py`, OPRIT implicit):** după `compara`, doar dezacordurile cu cifre /
+cantități merg la Sonnet (contractul edge-ului `ofertare-ocr-arbitreaza`, promptul citit din `prompt.ts`), cu plafon pe cerere /
+zi în `ocr_coada\arbitraj_cost.jsonl`, prag 15 %, reluare idempotentă pe `item_sha256`; rezultatul: `text_final.txt` +
+`rezolvare.json` în plan. Pornire: `coada lucreaza --arbitraj <fișier>` + `ANTHROPIC_API_KEY` în mediu (`COADA_CITIRE.md`).
 
 Ambele cititoare primesc cadrul întreg, în paralel. Adaptorul apelează
 `read.run_reader(..., lock=False)` în procese separate, cu garda v5 și termen
