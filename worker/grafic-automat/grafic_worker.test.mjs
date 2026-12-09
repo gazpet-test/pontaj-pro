@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI } from './cost.mjs'
+import { costDinUsage, rezervaMaxima, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MAX_APEL_USD } from './cost.mjs'
 import { valideazaIesire, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
 import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant } from './generator.mjs'
@@ -333,6 +333,11 @@ describe('generatorul', () => {
     const e = await rulare(apiFals([]), plata, { limite: { ...LIMITE_GENERATOR, maxTokens: 250000 } }).catch(err => err)
     expect(e.motiv).toBe('context_prea_mare')
     expect(plata.ev).toHaveLength(0)
+  })
+  it('plafonul pe apel = 2 $ (decizia owner-ului 09.12.2026): ~268 KB de cerere încap, peste nu', () => {
+    expect(MAX_APEL_USD).toBe(2)
+    expect(rezervaMaxima('claude-opus-5-5', 260000, LIMITE_GENERATOR.maxTokens)).toBeLessThanOrEqual(MAX_APEL_USD)
+    expect(rezervaMaxima('claude-opus-5-5', 280000, LIMITE_GENERATOR.maxTokens)).toBeGreaterThan(MAX_APEL_USD)
   })
 })
 
