@@ -240,10 +240,10 @@ function CerereFormModal({ initial, proiect, defaultDepart, onClose, onSaved, sh
         const { error } = await supabase.from('comenzi').update(header).eq('id', comandaId)
         if (error) throw error
         // rescriem liniile (draft). #10 (bug hunt 09.12.2026): ștergerea se VERIFICĂ înaintea inserării — un DELETE
-        // refuzat (eroare sau 0 rânduri din cauza drepturilor) nu mai lasă liniile noi să se adauge peste cele vechi.
+        // refuzat (eroare, sau id-uri citite care nu apar în răspunsul DELETE) nu mai lasă liniile noi să se adauge peste cele vechi.
         // Înlocuirea atomică (un singur RPC pentru antet + linii) e propunere separată, cu migrare.
         const rez = await stergeLiniiCerere(supabase, comandaId)
-        if (!rez.ok) { showToast(rez.mesaj, 'error'); return }
+        if (!rez.ok) { showToast('Antetul cererii s-a salvat. ' + rez.mesaj, 'error'); return }
         liniiVechi = rez.vechi
       } else {
         const { data:ins, error } = await supabase.from('comenzi')
@@ -262,9 +262,12 @@ function CerereFormModal({ initial, proiect, defaultDepart, onClose, onSaved, sh
       }))
       const eroareLinii = await insereazaLiniiNoi(supabase, rows, liniiVechi)
       if (eroareLinii) {
-        if (editing) { showToast('Antetul cererii s-a salvat, dar liniile NU. ' + eroareLinii, 'error'); return }
+        // r2 (L05): refuzul sigur și rezultatul necunoscut au mesaje diferite — la necunoscut nu se cere completarea liniilor
+        if (editing) { showToast('Antetul cererii s-a salvat. ' + eroareLinii.mesaj, 'error'); return }
         // cererea nouă există deja (antetul): închidem formularul, ca o reîncercare să nu creeze o a doua cerere
-        showToast('Cererea s-a creat, dar liniile NU. ' + eroareLinii + ' Deschide cererea și completează liniile.', 'error')
+        showToast(eroareLinii.stare === 'refuz'
+          ? 'Cererea s-a creat fără linii. ' + eroareLinii.mesaj + ' Deschide cererea și completează liniile.'
+          : 'Cererea s-a creat. ' + eroareLinii.mesaj, 'error')
         onSaved(); return
       }
       showToast(editing ? 'Cerere actualizată' : 'Cerere trimisă către Achiziții ✅')
