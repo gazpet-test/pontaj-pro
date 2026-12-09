@@ -33,7 +33,8 @@ import re
 import stat
 import sys
 import time
-from .client import save
+from . import arbitraj as ARB
+from .client import save, scrie_atomic
 from .e3_contract import E3Error
 from .e3_gpu import GpuLock, Coordinator, Pauza, mutex, cod_exceptie
 from .gpu_cedare import cerere_activa
@@ -55,7 +56,7 @@ FINALE = ('gata', 'eroare', 'anulata')
 ID_RE = re.compile(r'^c(\d{6})$')
 SHA_RE = re.compile(r'^[0-9a-f]{64}$')
 # Fișierele scrise de citire / comparare / textul convocator direct în folderul planului (restul: sub page*/<banda>/<cititor>/)
-FISIERE_PLAN = ('read_lighton.json', 'read_mineru.json', 'comparatie.json', 'dezacorduri.jsonl', 'text_conv.txt')
+FISIERE_PLAN = ('read_lighton.json', 'read_mineru.json', 'comparatie.json', 'dezacorduri.jsonl', 'text_conv.txt') + ARB.FISIERE_PLAN
 CINE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$')
 MAX_PLANURI = 200
 MAX_INCERCARI_PLAN = 3       # excepții neprevăzute pe același plan (nu termen / gardă): apoi eroare pe cerere, coada merge mai departe
@@ -511,6 +512,8 @@ def valideaza_cerere(c, id):
         for k in ('incercari', 'dezacorduri', 'pagini_nerezolvate', 'benzi', 'goale_de_verificat'):
             if p.get(k) is not None and not _intreg(p[k]):
                 raise ValueError('structura: planul %d, %s invalid' % (i, k))
+        if p.get('arbitraj') is not None and not (isinstance(p['arbitraj'], dict) and p['arbitraj'].get('stare') in ARB.STARI):
+            raise ValueError('structura: planul %d, arbitraj invalid' % i)
     return c
 
 
@@ -529,7 +532,7 @@ def verifica_radacina(root):
     verifica_arbore(root, sari=sari)
     for p, d in ((root, True), (root / 'cereri', True), (root / 'cereri' / 'invalide', True),
                  (root / 'jurnal.jsonl', False), (root / 'stare.json', False), (root / 'coada.lock', False),
-                 (root / 'opreste', False)):
+                 (root / 'opreste', False), (root / ARB.FISIER_COST, False)):
         try:
             _intrare_sigura(str(p), os.lstat(p), dir_asteptat=d)
         except FileNotFoundError:
@@ -715,8 +718,12 @@ class Coada:
         for c in self.toate():
             if cine and c.get('cine') != cine:
                 continue
+            arb = [p['arbitraj'] for p in c.get('planuri', []) if isinstance(p.get('arbitraj'), dict)]
             out.append({'id': c.get('id'), 'cine': c.get('cine'), 'stare': c.get('stare'), 'motiv': c.get('motiv'),
                         'planuri': len(c.get('planuri', [])), 'dezacorduri': c.get('dezacorduri'),
+                        'arbitraj': sorted({a.get('stare') for a in arb}) or None,
+                        'cost_arbitraj_usd': round(sum(a['cost_usd'] for a in arb if isinstance(a.get('cost_usd'), (int, float))
+                                                       and not isinstance(a.get('cost_usd'), bool)), 4) if arb else None,
                         'pagini_nerezolvate': sum(p.get('pagini_nerezolvate') or 0 for p in c.get('planuri', [])),
                         'goale_de_verificat': sum(p.get('goale_de_verificat') or 0 for p in c.get('planuri', [])),
                         'creat_la': c.get('creat_la'), 'actualizat_la': c.get('actualizat_la')})
@@ -764,9 +771,12 @@ def _citeste_pdf_limitat(cand):
     return None if len(b) > limita else b
 
 
-def text_plan(plan_dir, doc):
+def text_plan(plan_dir, doc, texte_benzi=None, nume='text_conv.txt'):
     """Textul pe document (asamblare.asambleaza_document) în <plan>/text_conv.txt. Paginile native se citesc din PDF-ul sursă
-    DOAR dacă e pe o rădăcină de citire și are sha256 = input_sha256 din plan; altfel textul se sare (nu e eroare)."""
+    DOAR dacă e pe o rădăcină de citire și are sha256 = input_sha256 din plan; altfel textul se sare (nu e eroare).
+    Arbitrajul (arbitraj.reconciliaza) cheamă aceeași funcție cu benzile refăcute și nume = text_final.txt."""
+    if nume not in ('text_conv.txt', 'text_final.txt'):
+        raise ValueError('nume de text nepermis: %s' % nume)
     from .asamblare import asambleaza_document
     plan_dir = pathlib.Path(plan_dir)
     # Plan din proiecte_citire (Jakarinos #1321 r1 P1 + r2 P1): PDF-ul se citește DOAR din copia de sub <COD>\ocr\
@@ -804,11 +814,18 @@ def text_plan(plan_dir, doc):
     pagini = sorted({int(p['page']) for p in doc.get('pages', [])})
     with fitz.open(stream=date, filetype='pdf') as pdf:
         native = {n: pdf[n - 1].get_text() for n in pagini if 1 <= n <= pdf.page_count}
-    text, st = asambleaza_document(plan_dir.parent, plan_dir.name, pagini_native=native)
-    (plan_dir / 'text_conv.txt').write_text(text, encoding='utf-8', newline='\n')
-    return {'cale': str(plan_dir / 'text_conv.txt'), 'caractere': st['caractere'], 'sha256': st['sha256'],
-            'pagini_native': st.get('native'), 'pagini_ocr': st.get('ocr'),
-            'aliniere_de_verificat': st.get('aliniere_de_verificat'), 'lista_aliniere': st.get('lista_aliniere')}  # aliniere.py (27.11.2026)
+    text, st = asambleaza_document(plan_dir.parent, plan_dir.name, pagini_native=native, texte_benzi=texte_benzi)
+    date = text.encode('utf-8')
+    if hashlib.sha256(date).hexdigest() != st['sha256']:
+        raise ValueError('textul asamblat nu corespunde amprentei lui')
+    scrie_atomic(plan_dir / nume, date)  # temporar + fsync + os.replace (Jakarinos #1353 r1 P2): niciodata un text taiat
+    out = {'cale': str(plan_dir / nume), 'caractere': st['caractere'], 'sha256': st['sha256'],
+           'pagini_native': st.get('native'), 'pagini_ocr': st.get('ocr'),
+           'aliniere_de_verificat': st.get('aliniere_de_verificat'), 'lista_aliniere': st.get('lista_aliniere')}  # aliniere.py (27.11.2026)
+    if texte_benzi is not None:  # textul final: ce benzi refăcute au intrat efectiv, ce pagini au luat textul nativ
+        out.update(benzi_inlocuite=st.get('benzi_inlocuite', []), lista_pagini_native=st.get('lista_pagini_native', []),
+                   cititor_benzi=st.get('cititor_benzi', {}))
+    return out
 
 
 # --- procesul unic -------------------------------------------------------------------------------------------------------
@@ -820,7 +837,8 @@ class Oprit(BaseException):
 class Lucrator:
     def __init__(self, root, coordinator, models, *, gpu_lock_path, radacini=None, run_reader=None, compare=None,
                  text=text_plan, clock=time.monotonic, sleep=time.sleep, pauza=None, pornire_max_s=PORNIRE_MAX_S,
-                 poll_s=ASTEPTARE_POLL_S):
+                 poll_s=ASTEPTARE_POLL_S, arbitraj_config=None, arbitraj_http=None, arbitraj_contract=None, mediu=None,
+                 acum=time.time):
         from .read import run_reader as _rr
         from .compare import compare as _cmp
         self.root = pathlib.Path(root)
@@ -836,6 +854,9 @@ class Lucrator:
                              % (self.gpu_lock_path, self.globale['modele'], DETINATOR))
         self.radacini, self.run_reader, self.compare, self.text = radacini, run_reader or _rr, compare or _cmp, text
         self.clock, self._sleep, self.pornire_max_s, self.poll_s = clock, sleep, pornire_max_s, poll_s
+        # arbitrajul Claude (arbitraj.py, 09.12.2026): OPRIT fără --arbitraj <fișier> cu {"activ": true}; cheia doar din mediu
+        self.arbitraj_config, self.arbitraj_http, self.arbitraj_contract = arbitraj_config, arbitraj_http, arbitraj_contract
+        self.mediu, self.acum = mediu, acum
         self.pauza = pauza or Pauza(plafon=3600, baza=60)
         self.vram_inainte, self._ultim_esec, self._faza, self._stare_la = None, None, None, float('-inf')
         # tin = coada a luat lacătul și încă nu are dovada eliberării (model pornit sau doar lacătul). False = nimic al cozii
@@ -1122,7 +1143,68 @@ class Lucrator:
             except Exception as e:
                 p['text_conv'] = {'eroare': '%s: %s' % (type(e).__name__, str(e)[:160])}
             self.coada.scrie(c)
+        self.arbitreaza(c)
         self._finalizeaza(c)
+
+    # --- arbitrajul Claude pe dezacorduri (arbitraj.py) -----------------------------------------------------------------
+    def _verifica_oprire(self):
+        if self.oprire_ceruta():
+            raise Oprit()
+
+    def arbitreaza(self, c):
+        """După `compara`, pe planurile comparate: dezacordurile care contează -> Claude, apoi text_final.txt + rezolvare.json.
+        CPU + rețea, fără gpu.lock; tranzițiile cozii rămân aceleași (cererea e în `compara` până la `_finalizeaza`).
+        Orice problemă (comutator oprit, fără cheie, plafon, eroare) lasă cererea `gata` ca înainte, cu starea pe plan.
+        Oprirea cerută (`opreste`) iese curat; la repornire cererea se reia din `compara`, iar arbitrajul e idempotent."""
+        planuri = [p for p in c['planuri'] if not p.get('eroare') and p.get('dezacorduri') is not None]
+        if not planuri:
+            return
+        cfg = ARB.citeste_config(self.arbitraj_config)
+        sarit, cheie, contract = None, None, None
+        if not cfg['activ']:
+            sarit = {'stare': 'oprit', 'motiv': cfg['motiv']}
+        else:
+            cheie = ARB.citeste_cheie(self.mediu)
+            if cheie is None:
+                sarit = {'stare': 'fara_cheie', 'motiv': 'ANTHROPIC_API_KEY lipsa sau cu forma neasteptata (o pune lansatorul)'}
+            else:
+                try:
+                    contract = self.arbitraj_contract or ARB.contract_arbitru()
+                except (OSError, ValueError, KeyError) as e:
+                    sarit = {'stare': 'eroare', 'motiv': 'contractul arbitrului: %s' % str(e)[:150]}
+        if sarit is not None:
+            for p in planuri:
+                p['arbitraj'] = dict(sarit)
+            self.coada.scrie(c)
+            if sarit['stare'] != 'oprit':
+                self.jurnal('arbitraj_sarit', cerere=c['id'], stare=sarit['stare'])
+            return
+        arb = ARB.Arbitraj(self.root, c['id'], cfg, cheie, contract, http=self.arbitraj_http or ARB.post_api,
+                           acum=self.acum, verifica_oprire=self._verifica_oprire, jurnal=self.jurnal)
+        for p in planuri:
+            self.stare('arbitraj', cerere=c['id'], plan=p['cale'])
+            try:
+                d, doc = self._plan_dir(p)
+                rez = arb.plan(d, doc)
+                o = arb.oprire
+                rez.update(stare=o.stare if o else 'complet', motiv=o.motiv if o else None)
+                try:
+                    ARB.reconciliaza(d, doc, self.text, cerere=c['id'])
+                    rec, _ = ARB.citeste_rezolvare(d)  # perechea text_final + rezolvare verificata ca aceeasi generatie
+                    tf = rec.get('text_final') or {}
+                    rez['text_final'] = dict({k: tf[k] for k in ('cale', 'caractere', 'sha256', 'sarit') if k in tf},
+                                             generatie=rec['generatie'], stare=rec['text_final_stare'])
+                    rez.update(la_om=rec['sumar']['la_om'], benzi_la_om=rec['sumar']['benzi_la_om'], rezultat_complet=rec['complet'])
+                except Exception as e:
+                    rez['text_final'] = {'eroare': '%s: %s' % (type(e).__name__, str(e)[:160])}
+                p['arbitraj'] = rez
+            except Exception as e:
+                p['arbitraj'] = {'stare': 'eroare', 'motiv': '%s: %s' % (type(e).__name__, str(e)[:160])}
+            self.coada.scrie(c)
+            a = p['arbitraj']
+            self.jurnal('arbitraj', cerere=c['id'], plan=p['cale'], stare=a['stare'],
+                        **{k: a[k] for k in ('arbitrate', 'fara_ai', 'needs_human', 'necunoscut', 'nearbitrate', 'cost_usd', 'la_om',
+                                             'benzi_la_om', 'rezultat_complet') if k in a})
 
     def proceseaza(self, lot):
         for reader in READERS:
@@ -1203,6 +1285,9 @@ def main(argv=None):
     w = sub.add_parser('lucreaza', parents=[comun], help='procesul unic (Task Scheduler); --config = config-ul WSL al E3')
     w.add_argument('--config', type=pathlib.Path, required=True)
     w.add_argument('--o-data', action='store_true', help='iese cand coada e goala')
+    w.add_argument('--arbitraj', type=pathlib.Path, default=None,
+                   help='fisierul comutatorului arbitrajului Claude ({"activ": true, "plafon_cerere_usd", "plafon_zi_usd"}); '
+                        'fara el arbitrajul e OPRIT. Cheia: doar ANTHROPIC_API_KEY din mediu')
     sub.add_parser('opreste', parents=[comun], help='opreste procesul dupa banda curenta (modelul oprit, lacatul eliberat)')
     x = p.parse_args(argv)
     try:
@@ -1231,7 +1316,8 @@ def main(argv=None):
             models = WslModels(cfg, proto)
             lock = GpuLock(proto['gpu_lock'], detinator=DETINATOR)
             coord = Coordinator(lock, models, cai_globale(proto['gpu_lock'])['modele'])  # obligația = a plăcii (r1 P1)
-            return Lucrator(root, coord, models, gpu_lock_path=proto['gpu_lock']).lucreaza(o_data=x.o_data)
+            return Lucrator(root, coord, models, gpu_lock_path=proto['gpu_lock'],
+                            arbitraj_config=x.arbitraj).lucreaza(o_data=x.o_data)
     except (ValueError, E3Error) as e:
         print(json.dumps({'eroare': str(getattr(e, 'cod', None) or e)}, ensure_ascii=False))
         return 2

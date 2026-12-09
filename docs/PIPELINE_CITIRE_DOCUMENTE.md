@@ -266,6 +266,7 @@ migrările 20261029b / c / e, 20261030d, 20261031c. Detaliile de proiectare:
 | `erp arbitreaza` | client, cu „da” Razvan pe sumă | edge + Anthropic API | plătit, plafonat în BD |
 | Reluarea unei rulări oprite pe prag (`fn_ofertare_ocr_reia`, max 3) | chat, prin psql, cu „da” Razvan | BD | — |
 | `erp reconciliaza` | client | CPU / BD | 0 |
+| Arbitrajul în coadă (`coada lucreaza --arbitraj <fișier>`, §2.6b) | procesul unic al cozii, OPRIT implicit; pornit doar cu fișierul comutatorului + cheia din mediu, după „da” Razvan pe costuri | CPU + Anthropic API, fără BD | plătit, plafon local pe cerere / zi |
 
 ### 2.2 Planul paginilor (`plan.py`)
 Randare 150 dpi, orientarea **confirmată** (fără confirmare: `orientare_nerezolvata`, exclusă), deskew, benzi (text continuu → benzi
@@ -347,6 +348,29 @@ paritate verificată (fail-closed).
 - Validările 4xx ale edge-ului (400 / 413 / 422, înaintea rezervării, nimic cheltuit) nu opresc proba: item-ul e notat refuzat
   (`validare_<status>`) și sărit; un context > 2000 de caractere e sărit de client înainte de apel (#741).
 
+### 2.6b Arbitrajul în coada OCR (`arbitraj.py`, 09.12.2026, decizia Razvan)
+Pe calea cozii (`coada lucreaza`, fără BD), după `compara`: dezacordurile care contează merg la Sonnet (`SONNET_55` din
+`_shared/gandire.ts`, `between_tools`, fără cascada Haiku), cu promptul și versiunea citite din `ofertare-ocr-arbitreaza/prompt.ts`,
+aceeași ieșire strictă, aceeași poartă pe diacritice, aceleași prețuri / limită de sus (paritate verificată în teste).
+- **Filtrul (înaintea oricărui apel):** pleacă doar ce are cifre / date / numere de document, diferență numerică (recalculată fără
+  numele fișierelor de imagine) sau `e_cantitate`; cu cifre, „cosmetic” cere și proiecția numerică identică (numerele + ce stă
+  între ele: separatori, operatori, granițe de rând). `fara_ai` (cu motiv): `structura_tabele`, `banda_intreaga`,
+  `banda_goala_de_verificat`, sigla citită ca imagine, diferențele doar de spații / diacritice / punctuație / chenar, literele fără
+  cifre; `la_om` pe decizie (independent de tip) pentru tot ce nu e doar cosmetic — LightOn rămâne doar text provizoriu, rezultatul
+  e declarat incomplet. ac23_anexa1: 5 / 10 pleacă; ac40_gilort: 6 / 40 (14 la om).
+- **Comutator:** OPRIT implicit; pornit doar cu `--arbitraj <fișier>` și `{"activ": true}` (citit la fiecare cerere). Cheia doar din
+  `ANTHROPIC_API_KEY` (lipsă = `fara_cheie`, cererea `gata` ca înainte).
+- **Bani:** registrul local `ocr_coada\arbitraj_cost.jsonl` (rezervarea limitei de sus înaintea apelului, decontarea costului real
+  după) = poarta pe această cale; plafon pe cerere (0,50 USD) și pe zi pentru toată coada (3 USD); prag 15 % needs_human după 20.
+- **Reluare:** `decizii.jsonl` / `arbitraj_apeluri.jsonl` în plan, append + fsync, idempotent pe `item_sha256`; `start` fără rezultat =
+  `necunoscut` fără alt apel (costul = suma tuturor încercărilor din registru); un singur apel pe item, fără reîncercare automată:
+  rețea / timeout / 5xx = `necunoscut`, la om, rezervarea rămâne în plafon (L05 / L22); 401 / 403 / 429 = pasul se oprește. Plicul
+  răspunsului verificat strict (`stop_reason` doar `end_turn`, un singur bloc text, `motiv` nevid). Registrul de cost validat
+  integral (orice abatere = niciun apel).
+- **Rezultat:** `text_final.txt` (= `text_conv.txt` + deciziile Claude aplicate prin `reconcile.apply_band`) + `rezolvare.json` (ce s-a
+  ales unde, ce rămâne la om, `complet` / `text_final_stare`; banda aplatizată rămâne la om), publicate atomic și legate prin
+  generație + sha256 (`citeste_rezolvare`). Nimic în ERP / BD. Detalii: `docs/ocrlab/COADA_CITIRE.md`.
+
 ### 2.7 Reconcilierea (`reconcile.py`)
 Baza = LightOn; deciziile validate strict (schemă, model și versiune admise); dezacord fără decizie validă = needs_human; o pagină cu
 needs_human nu are text propus. Semnalele (`clasificare_incerta`, cusături) ajung în `garda.semnale`.
@@ -385,6 +409,7 @@ lipite se despart doar cu context de deviz: nr. cu zerouri sau o celulă UM / �
 | r1 (102), arbitraj complet / doar HIGH_RISK (5.926) | ~57 / ~28 USD | `paw-data/ocrlab/masurare_triere.json` |
 | GPU, Răcari 960 de benzi | LightOn 36 min, MinerU 38 min | noaptea 15→16.10 |
 | cititor_3 (Opus, abonament) | 11–32 s / bandă (mediana 19 s) | 42 de benzi Răcari |
+| Arbitrajul în coadă (Sonnet singur, estimare) | ~0,0095 USD / dezacord trimis (costul mediu istoric al unui arbitraj Sonnet); ac23_anexa1 ≈ 0,05, ac40_gilort ≈ 0,06 USD | `ofertare_ocr_arbitraje` + filtrul §2.6b |
 | Prețuri folosite la rezervare / decontare | Haiku 5.5 0,10 / 0,50 (peste 100k: 0,50 / 2,50); Sonnet 5.5 = Sonnet 5 = 2 / 10 USD pe milion | `_shared/ocrLocal.ts` → `PRETURI` (17.10: Sonnet 5.5 adăugat) |
 
 ### 2.11 Ce poate merge prost și cum se revine
@@ -479,3 +504,4 @@ cu textul (layout pe 2 coloane) sunt ambigue — marcate manual în `banca\v2\ex
 | 26.11.2026 | (acest PR, `ofertare/0329-extragere`) | TKT-0329 A, PR-extragere (Task 6–7): plafonul de pagini înaintea procesării (`_shared/cantMasura.ts`, paritate cu SQL), tipul `formular` eligibil, comparația surselor după fiecare rulare `structurat` (`masuratori.ts`, zero apeluri AI, fail-closed fără fotografie), `aplicaDecizii` mutată în `roluri.ts`; probe Deno (cantMasura, masuratori, structurat) și paritatea regulii numerice; edge-ul se deployează după migrare, cu „da” |
 | 27.11.2026 | (acest PR, `ocr/aliniere-eticheta-valoare`) | OCR local: semnal pentru etichete și valori decalate în tabelele „breviar de calcul” (`aliniere.py`, o singură definiție folosită de `compare.py` și `asamblare.py`): rând `structura_tabele` cu `semnal: aliniere_eticheta_valoare` / `nealiniat_deplasare_neclara` în `dezacorduri.jsonl` (la om, fără AI, chiar dacă cititorii nu diferă), marcaj vizibil + propunere realiniată separată în `text_conv.txt`, motivul la om în `client.py`, contorul în `coada.text_plan`. Fără migrare (tip existent în CHECK), fără schimbări în edge. r2 (Jakarinos r1, 2 × P2 + P3): asamblarea semnalează pe toate citirile valide (paritate cu comparația), avertismentul la începutul paginii după cusătură, test pe majoritatea strictă + ancorele regex, mutanți. r3 (Jakarinos r2, P2): comparația scoate semnalul și pe benzile cu o citire goală / incompletă (pe citirea validă rămasă, după rândul `banda_goala_de_verificat` / `banda_intreaga`), cu paritate față de asamblare |
 | 28.11.2026 | (acest PR, `ocr/garda-tabele`) | Garda v6 (buletinele NDT Tronson 1): garda semantică (bloc de 200 × 4, caractere unice) citește tabelele rând cu rând (`guard.VedereTabele`, o singură definiție pentru LightOn și MinerU, incrementală în flux): rândul închis și simplu devine o linie de conținut fără marcaj, celula identică cu cea de deasupra se scrie `"`. Anexele cu un rând pe sudură nu mai sunt tăiate (cheia care variază rămâne în linie); repetiția identică, rândurile fără conținut și textul din afara tabelelor rămân ca în v5; blocul de 200 și caracterele unice opresc doar dacă sună pe ambele vederi (v5 și v6), deci nicio alarmă nouă prin construcție (r4, după Jakarinos r1–r3). Banca pe citirile locale (`--fata-de` v5, ~19.000, cu rularea r1): 71 de alarme dispar (68 tabele corecte, 3 bucle reale prinse puțin mai târziu în flux), nicio alarmă nouă; fixture-uri NDT fără date personale + mutanți. Fără migrare, fără schimbări în edge |
+| 09.12.2026 | (acest PR, `ocr-local/coada-arbitraj-sonnet`) | Arbitrajul Claude în coada OCR (§2.6b, decizia Razvan): `arbitraj.py` după `compara`, OPRIT implicit (`--arbitraj <fișier>` + `ANTHROPIC_API_KEY` din mediu); filtrul înaintea oricărui apel (doar cifre / date / numere / `e_cantitate`; `fara_ai` cu motiv pentru structură, bandă, siglă, spații / diacritice / punctuație); contractul edge-ului (prompt din `prompt.ts`, Sonnet 5.5 `between_tools`, ieșire strictă, poarta pe diacritice, prețuri și limită de sus); plafon pe cerere / zi în registrul local, prag 15 % după 20, idempotent pe `item_sha256`, o reîncercare la rețea / 5xx; `text_final.txt` + `rezolvare.json` (`asamblare` / `text_plan` primesc benzile refăcute, implicitul neschimbat). Fără migrare, fără schimbări în edge, nimic în BD. r2 (Jakarinos r1, 3 × P1 + 2 × P2): 5xx / 429 păstrează costul la limita de sus, filtrul cere proiecția numerică identică (cifre ne-ASCII, minus, `≠`), registrul de cost validat integral, „aplicat” confirmat din asamblare (pagini native, text final nescris), deciziile validate cu `reconcile.valid_decision`. r3 (Jakarinos r2, 3 × P2): proveniența confirmată și pentru `ales_lighton` (banda din LightOn, citirile neschimbate), proiecția numerică doar pe numere cu semnul / separatorii lor („Nr.” și chenarele rămân cosmetice), data din registru validată calendaristic. r4 (Jakarinos r3, P2): proiecția numerică pe o mască a citirii (orice caracter numeric Unicode = cifră, orice spațiu orizontal Unicode = spațiu, rupturile de rând rămân rupturi), deci niciun caracter numeric nu scapă din comparație. PR #1353 r2 (Jakarinos r1, 2 × P1 + 4 × P2, decizii coordonatoare): proiecția numerică include ce stă între numere (separatori, operatori, granițe de rând); un singur apel pe item, fără reîncercare (rețea / 5xx = `necunoscut`, la om, rezervarea rămâne; 429 = oprire); `text_final.txt` / `text_conv.txt` scrise atomic, perechea cu `rezolvare.json` legată prin generație + sha256 (`citeste_rezolvare`); plicul răspunsului validat strict (`stop_reason` din listă închisă, `motiv` după `strip`); costul unui apel recuperat = suma încercărilor din registru; `la_om` pe decizie, independent de tip (tip necunoscut, citiri invalide, litere fără cifre), banda aplatizată la om, rezultatul declarat incomplet |
