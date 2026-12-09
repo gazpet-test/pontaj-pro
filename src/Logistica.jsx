@@ -15,7 +15,7 @@ import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
 import { creeazaActiunePv, mesajRezultatPv } from './pvPredareAvizActiune.js'  // TKT-2026-0379 r2 (L24), mic și fără dependențe
-import { citesteArhivaCompleta, ARHIVA_INSTABILA, incarcaNumeAngajati, proprietariDisponibili, numeAngajat, esteComodatNeatribuit, proprietarComodatId, COMODAT_NEATRIBUIT, SURSA_ROMPETROL_TOATE, surseRompetrol, potrivesteSursa } from './lib/arhivaAlimentari.js'
+import { citesteArhivaCompleta, ARHIVA_INSTABILA, intervalPerioada, incarcaNumeAngajati, proprietariDisponibili, numeAngajat, esteComodatNeatribuit, proprietarComodatId, COMODAT_NEATRIBUIT, SURSA_ROMPETROL_TOATE, surseRompetrol, potrivesteSursa } from './lib/arhivaAlimentari.js'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from './lib/supabase.js'
@@ -3411,16 +3411,14 @@ function AlimentariBulkPage({ canDelete, active, ultimeAlim, sites, rezervoare, 
   }, [active, filterTip])
   
   // Calc dată pentru filtru perioadă
+  // #16 (09.12.2026, L17): zilele în Europe/Bucharest, pe calendar (intervalPerioada), ca în arhivă
   const calcPerioada = () => {
-    const today = new Date().toISOString().split('T')[0]
-    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0]
-    const week = new Date(Date.now() - 7*86400000).toISOString().split('T')[0]
-    const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0]
-    
-    if (perioadaF === 'azi') return { start: today, end: today, label: 'Azi' }
-    if (perioadaF === 'ieri') return { start: yesterday, end: yesterday, label: 'Ieri' }
-    if (perioadaF === 'saptamana') return { start: week, end: today, label: 'Ultimele 7 zile' }
-    if (perioadaF === 'luna') return { start: monthStart, end: today, label: 'Luna curentă' }
+    const azi = ziBucuresti()
+    const din = p => { const r = intervalPerioada(p, azi); return { start: r.startDate, end: r.endDate } }
+    if (perioadaF === 'azi') return { ...din('azi'), label: 'Azi' }
+    if (perioadaF === 'ieri') return { ...din('ieri'), label: 'Ieri' }
+    if (perioadaF === 'saptamana') return { ...din('sapt'), label: 'Ultimele 7 zile' }
+    if (perioadaF === 'luna') return { ...din('luna'), label: 'Luna curentă' }
     if (perioadaF === 'custom' && customStart && customEnd) return { start: customStart, end: customEnd, label: `${fmtDate(customStart)} → ${fmtDate(customEnd)}` }
     return null
   }
@@ -7971,37 +7969,13 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
     setLoading(true)
     setArhiva([])
     setLoadWarning('')
-    const today = new Date()
-    let startDate = null, endDate = null
-    
-    if (perioadaFilter === 'azi') {
-      startDate = today.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'ieri') {
-      const ieri = new Date(today); ieri.setDate(ieri.getDate() - 1)
-      startDate = ieri.toISOString().split('T')[0]
-      endDate = ieri.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'sapt') {
-      const start = new Date(today); start.setDate(start.getDate() - 7)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'luna') {
-      const start = new Date(today.getFullYear(), today.getMonth(), 1)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === '3luni') {
-      const start = new Date(today); start.setMonth(start.getMonth() - 3)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'an') {
-      const start = new Date(today.getFullYear(), 0, 1)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'custom' && customStart && customEnd) {
+    // #16 (09.12.2026, L17): zilele perioadei în Europe/Bucharest, pe calendar (intervalPerioada), nu miezul nopții local trecut prin UTC
+    let { startDate, endDate } = intervalPerioada(perioadaFilter, ziBucuresti())
+    if (perioadaFilter === 'custom' && customStart && customEnd) {
       startDate = customStart
       endDate = customEnd
     }
-    
+
     try {
       // Citire keyset (data_alimentare desc, id desc) cu verificare de număr; ordinea și paginarea le pune helperul.
       // optiuni = { count: 'exact' } pe prima pagină, {} pe următoarele, { count: 'exact', head: true } la numărarea finală.
@@ -11496,18 +11470,9 @@ export default function LogisticaPage() {
   
   const loadAll = async () => {
     setLoad(true)
-    // Calcul start luna curentă pentru KPI transporturi
-    const ymStart = new Date()
-    ymStart.setDate(1); ymStart.setHours(0, 0, 0, 0)
-    const ymStartISO = ymStart.toISOString().split('T')[0]
-    // Calcul azi + ieri pentru detectare transporturi blocate
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    const todayISO = today.toISOString().split('T')[0]
-    const yesterday = new Date(today)
-    yesterday.setDate(yesterday.getDate() - 1)
-    const yesterdayISO = yesterday.toISOString().split('T')[0]
-    
+    // Start luna curentă pentru KPI transporturi — #16 (09.12.2026, L17): ziua 1 în Europe/Bucharest, nu miezul nopții local trecut prin UTC
+    const ymStartISO = intervalPerioada('luna', ziBucuresti()).startDate
+
     const [activeRes, catRes, kpiRes, rezRes, sitesRes, setariRes, kpiAlimRes, ultimeRes, transpRes, transpKpiRes, transpBlocRes] = await Promise.all([
       supabase.from('logistica_active')
         .select('*, logistica_categorii(tip, subcategorie), logistica_mentenanta_plan(urmatoarea_data, urmatoarea_ore)')
