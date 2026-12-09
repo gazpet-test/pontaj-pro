@@ -297,6 +297,87 @@ ok(bara({ chips: chip('Necitite 6', false) }).stare().toate === false, 'fără b
 ok(bara({ cautare: 'Ion' }).stare().cautare_goala === false, 'căutare activă: cautare_goala = false')
 ok(bara({ rc: '' }).stare().total === null && bara({ rc: '2x' }).stare().total === null && bara({ grile: 2 }).stare().total === null, 'numitor lipsă / invalid / două grile: total null (unealta refuză)')
 
+console.log('6. formele din trecerea pe 15 conversații (09.12.2026): cont de afaceri, emoji, mesaj șters, afișare unică, mesaje temporare')
+// panoul „Detalii contact” al unui cont DE AFACERI (forma sondată): numărul în cardul „despre și număr” (container_with_separator > selectable-text > span > span),
+// fără contact-info-secondary-title; în lista grupurilor comune (listitem / chat-subtitle) apar numerele ALTOR oameni — nu intră
+const NRB = (nr = '+40 710 000 001', extra = '') => `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><div data-testid="contact-info-header"><span>Detaliile contactului</span></div>` +
+  `<section><div data-testid="business-top-card-name-title"><div><span data-testid="selectable-text">${T}</span></div></div><div>Altă afacere</div><div><span>Închis azi</span></div></section>` +
+  `<div><section><div><div data-testid="container_with_separator"><div><div><span data-testid="selectable-text" class="selectable-text copyable-text"><span><span>${ch(0x202A)}${nr}${ch(0x202C)}</span></span></span></div></div></div></div></section></div>${extra}` +
+  `<div data-testid="list-item-0" role="listitem"><div data-testid="cell-frame-secondary"><div data-testid="chat-subtitle"><span data-testid="selectable-text" title="A, B, +40 710 000 009, Tu">A, B, +40 710 000 009, Tu</span></div></div></div>` +
+  `<div data-testid="list-item-1" role="listitem"><div data-testid="container_with_separator"><span data-testid="selectable-text"><span>+40 710 000 009</span></span></div></div></div></div>`
+const SS = ch(0x15F), TT = ch(0x163)
+const STERS_TU = 'Ai ' + SS + 'ters acest mesaj', STERS_EL = 'Acest mesaj a fost ' + SS + 'ters'
+const UNICA = 'Ai primit un mesaj cu afi' + SS + 'are unic' + ch(0x103) + '. Pentru mai mult' + ch(0x103) + ' confiden' + TT + 'ialitate, ' + ch(0xEE) + 'l po' + TT + 'i deschide doar de pe telefon.'
+const TEMP = `${T} folose${SS}te un timer implicit pentru mesajele temporare ${ch(0xEE)}n conversa${TT}iile noi. Mesajele noi vor disp${ch(0x103)}rea din aceast${ch(0x103)} conversa${TT}ie.`
+const icon = (t) => `<span aria-hidden="true"><svg viewBox="0 0 24 24"><title>${t}</title><path></path></svg></span>`
+const ascunsa = (o) => `<span><span aria-hidden="true"><span>${o}</span></span></span>`
+const fara = (iconita, text, o, buton = '') => `<div>${iconita ? icon(iconita) : ''}<div>${text}</div>${buton}${ascunsa(o)}</div>`
+const emoji = (...e) => '<div data-testid="selectable-text" dir="ltr">' + e.map((x) => `<span><img alt="${x}" data-testid="selectable-text" src="data:,"></span>`).join('') + '</div>'
+const HTML2 = [
+  // 0: notificarea de sistem a mesajelor temporare (cu id), textul în span[dir]; „Setează-ţi propriul timer implicit.” nu intră
+  `<div role="row"><div data-id="${id(20)}" data-testid="conv-msg-${id(20)}"><div><div data-testid="msg-notification-container"><div><span data-testid="system_message"><div>${icon('wds-ic-disappearing-messages')}</div><span dir="ltr">${TEMP}</span><span>Seteaz${ch(0x103)}-${TT}i propriul timer implicit.</span></span></div></div></div></div></div>`,
+  // 1: mesaj doar cu emoji (fără span.selectable-text): DIV[data-testid=selectable-text] > span > img
+  rand(21, bula({ lat: 'st', eticheta: T + ':', pre: `[10:01, 06.12.2026] ${T}: `, coada: 'in', ora: '10:01', corp: emoji(ch(0x1F600), ch(0x1F44D)) })),
+  // 2: „Ai şters acest mesaj” (trimis, fără bife), iconița ic-block + ora ascunsă în bulă
+  //    (msg-meta cu un text în plus, „Editat”: nu intră în notă)
+  rand(22, bula({ lat: 'dr', out: false, al: 'flex-end', ora: 'Editat 10:02', corp: fara('ic-block', STERS_TU, '10:02') })),
+  // 3: afișare unică primită: iconița wds-ic-view-once, textul, butonul „Află mai multe” (nu intră în notă)
+  rand(23, bula({ lat: 'st', eticheta: T + ':', ora: '10:03', corp: fara('wds-ic-view-once', UNICA, '10:03', '<button>Află mai multe</button>') })),
+  // 4: textul ștergerii FĂRĂ iconiță = nerecunoscut (un singur semnal)
+  rand(24, bula({ lat: 'st', ora: '10:04', corp: fara('', STERS_EL, '10:04') })),
+  // 5: mesaj obișnuit cu un DIV[data-testid=selectable-text] în plus (ex. citat): textul vine DOAR din span.selectable-text, ca înainte
+  rand(25, bula({ lat: 'st', eticheta: T + ':', pre: `[10:05, 06.12.2026] ${T}: `, ora: '10:05', corp: '<div data-testid="selectable-text"><span>citat</span></div>' + sel('<span>normal</span>') })),
+  // 6: „Acest mesaj a fost şters” (primit) cu ic-block
+  rand(26, bula({ lat: 'st', eticheta: T + ':', ora: '10:06', corp: fara('ic-block', STERS_EL, '10:06') })),
+  // 7: ultimul mesaj datat
+  rand(27, bula({ lat: 'st', pre: `[10:07, 06.12.2026] ${T}: `, ora: '10:07', corp: sel('<span>ultimul</span>') })),
+].join('')
+const pag2 = (drawer, html = HTML2) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${T}</span></header><div data-testid="conversation-panel-messages">${html}</div></div>${drawer}`).window
+  w.Element.prototype.getBoundingClientRect = W.Element.prototype.getBoundingClientRect
+  return w.document
+}
+const c2 = extractor(pag2(NRB()))
+const R2 = c2.randuri
+ok(c2.panou === true && JSON.stringify(c2.numere) === JSON.stringify(['+40 710 000 001']), 'cont de afaceri: numărul din cardul „despre și număr”, fără marcaje; numerele din lista grupurilor comune NU intră' + ` (${JSON.stringify(c2.numere)})`)
+ok(JSON.stringify(extractor(pag2(NRB('+40 710 000 001', '<div data-testid="container_with_separator"><span data-testid="selectable-text">+40 710 000 002</span></div>'))).numere) === JSON.stringify(['+40 710 000 001', '+40 710 000 002']),
+  'un al doilea număr (diferit) în panou e raportat (colectorul refuză: toate numerele trebuie să fie cel cerut)')
+ok(R2[0].sistem === true && R2[0].brut === TEMP, 'notificarea mesajelor temporare: mesaj de sistem, textul din span[dir] (fără „Setează-ţi…”)')
+ok(JSON.stringify(R2[1].parti) === JSON.stringify([ch(0x1F600) + ch(0x1F44D)]), 'mesajul doar cu emoji: textul = emoji-urile (img alt) din DIV[data-testid=selectable-text]' + ` (${JSON.stringify(R2[1].parti)})`)
+ok(R2[2].icone.includes('ic-block') && JSON.stringify(R2[2].nota) === JSON.stringify([STERS_TU]) && R2[2].parti.length === 0, 'mesajul șters: iconița ic-block + nota = exact textul bulei (fără ora ascunsă / msg-meta)' + ` (${JSON.stringify(R2[2].nota)})`)
+ok(R2[3].icone.includes('wds-ic-view-once') && JSON.stringify(R2[3].nota) === JSON.stringify([UNICA]), 'afișarea unică: iconița + textul, fără butonul „Află mai multe”' + ` (${JSON.stringify(R2[3].nota)})`)
+ok(JSON.stringify(R2[5].parti) === JSON.stringify(['normal']), 'mesajul obișnuit: textul DOAR din span.selectable-text (neschimbat), DIV-ul în plus ignorat' + ` (${JSON.stringify(R2[5].parti)})`)
+ok(R2[1].nota.length === 0 && R2[5].nota.length === 0 && R2[0].nota.length === 0, 'nota doar la bulele fără text / media')
+ok(R[1].icone.includes('tail-out') && !R[1].icone.includes('wds-ic-read'), 'iconițele rândului fără cele din msg-meta (bifele)' + ` (${JSON.stringify(R[1].icone)})`)
+const multe = extractor(pag2(NRB(), rand(30, bula({ lat: 'st', ora: '10:30', corp: '<div>' + Array.from({ length: 7 }, (_, i) => `<div>t${i}</div>`).join('') + '</div>' })))).randuri[0]
+ok(JSON.stringify(multe.nota) === '["<multe>"]', 'peste 6 texte în bulă: nota = „<multe>” (nerecunoscut), nu o listă tăiată' + ` (${JSON.stringify(multe.nota)})`)
+let py2 = null
+try {
+  py2 = JSON.parse(execFileSync('bash', ['-c', 'command -v "$1" >/dev/null || exit 127; exec "$1" -X utf8 -c "$2" "$3" "$4"', '_', process.env.WA_PROBA_PYTHON || 'python3', PY, join(ROOT, 'scripts/wa'), T],
+    { input: JSON.stringify(c2), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }))
+} catch (e) {
+  if (e && (e.code || e.status === null || e.status === undefined || e.status === 127 || e.status === 126)) infra('procesul Python nu a pornit (' + (e.code || 'cod ' + e.status) + ')')
+  if (e.status === 3) infra('initializarea Python a picat (' + String(e.stderr || '').trim().slice(0, 80) + ')')
+}
+ok(py2 !== null, 'Python a clasificat a doua captură')
+ok(JSON.stringify(py2.cat) === JSON.stringify(['nemesaj', 'persistabile', 'nemesaj', 'ora_de_dedus', 'nerecunoscut', 'persistabile', 'nemesaj', 'persistabile']), 'categoriile formelor noi' + ` (${py2.cat.join(',')})`)
+const lot2 = Object.fromEntries(py2.lot.map((m) => [m.cheie_sursa, m]))
+ok(py2.numar.antet_nepotrivit === 0 && lot2[id(21)] && lot2[id(21)].text === ch(0x1F600) + ch(0x1F44D) && lot2[id(21)].tip === 'text', 'cap-coadă: identitatea confirmată din panoul de afaceri; emoji-urile persistate ca text')
+ok(lot2[id(23)] && lot2[id(23)].tip === 'altul' && lot2[id(23)].text === undefined && lot2[id(23)].directie === 'primit' && lot2[id(23)].ora_mesaj === '2026-12-06T08:03:00Z', 'afișarea unică: salvată cu tipul „altul”, fără text, ora dedusă')
+ok(!lot2[id(22)] && !lot2[id(26)] && py2.numar.sterse === 2 && py2.numar.afisare_unica === 1 && py2.numar.nerecunoscut === 1, 'mesajele șterse nu se salvează (numărate „sterse”), textul fără iconiță rămâne nerecunoscut (semnalat)')
+const c3 = extractor(pag2(NRB('+40 710 000 002')))
+ok(JSON.stringify(c3.numere) === '["+40 710 000 002"]', 'alt număr în cardul de afaceri: raportat ca atare (colectorul refuză identitatea)')
+let pa = pagina({ panouNr: NRB() })
+ok(pa.aduce(arg(2)) === true && pa.derulate.length === 1, '_JS_ADUCE: identitatea confirmată din panoul contului de afaceri')
+pa = pagina({ panouNr: NRB('+40 710 000 002') })
+ok(pa.aduce(arg(2)) === false && pa.derulate.length === 0, '_JS_ADUCE: alt număr în cardul de afaceri = nimic derulat')
+pa = pagina({ panouNr: NRB('+40 710 000 001', '<div data-testid="container_with_separator"><span data-testid="selectable-text">+40 710 000 002</span></div>') })
+ok(pa.aduce(arg(2)) === false && pa.derulate.length === 0, '_JS_ADUCE: două numere diferite în panoul de afaceri = nimic derulat')
+let px = paginaExt({ panouNr: NRB() }); let rx = px.extinde(argE())
+ok(rx.apasat === true && px.apasate.length === 1, '_JS_EXTINDE: identitatea confirmată din panoul contului de afaceri')
+refuz('_JS_EXTINDE: alt număr în cardul de afaceri', 'NUMAR', { panouNr: NRB('+40 710 000 002') })
+refuz('_JS_EXTINDE: numărul altcuiva doar în lista grupurilor comune', 'NUMAR', { panouNr: NRB().replace('+40 710 000 001', 'fara numar') })
+
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
   if (!(e instanceof TypeError)) infra('excepție neașteptată în probă: ' + ((e && e.name) || 'Error'))

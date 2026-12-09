@@ -102,6 +102,10 @@ DOAR pe ea, iar orice altă formă iese pe o categorie de refuz (nu ca mesaj gre
 | Text pe mai multe rânduri | `span.selectable-text` > `<span>linie</span><span>\n</span><span><ul><li><span … data-pre-plain-text="* ">…</span></li>\n…</ul></span>` | o singură parte, „* ” pus în text, liniile întregi |
 | Text restrâns | `DIV[role=button][data-testid="caption-read-more-button"]` („Afi**ş**ează mai mult”, ş cu sedilă, fără copii), frate cu textul trunchiat (terminat cu „…”) în `.copyable-text[data-pre-plain-text]`, în `msg-container` (sondă 09.12.2026). Apăsat: butonul dispare în < 600 ms, textul crește (762 → 1235 de caractere), textul vechi fără „…” e prefixul celui nou, adresa / dialogurile / meniurile neschimbate, extinderea rămâne după derulare | cititorul apasă DOAR acest buton (unic în elementul cu `data-id`, în `msg-container`, fără link / text / câmp editabil deasupra, etichetă cunoscută), în același apel JS cu verificarea titlului și a numărului, apoi recitește (cu limită) și verifică efectele; textul întreg se persistă doar dacă continuă textul restrâns (prefix, aceeași oră, mai lung): `extinse_ok`; altfel `extinse_esuat` (lipsă semnalată pe cheie) |
 | Media | `document-thumb` (+ `title` „Descarcă / Vezi „nume””), `image-thumb`, `video-content` | tipul mesajului |
+| Cont de afaceri (09.12) | „Detaliile contactului” fără `contact-info-secondary-title`: numărul e în cardul „despre și număr” — `[data-testid="container_with_separator"] [data-testid="selectable-text"] span`; în același panou, lista grupurilor comune (`listitem` / `chat-subtitle`) conține numerele ALTOR oameni | numerele se iau din subtitlu ȘI din card, fără listele de grupuri; regula rămâne: TOATE numerele = numărul cerut, cel puțin unul (același selector în extractor, `_JS_ADUCE`, `_JS_EXTINDE`) |
+| Bule fără text (09.12) | mesajul șters: `svg title` „ic-block” + „Ai **ş**ters acest mesaj” / „Acest mesaj a fost **ş**ters”; afișarea unică primită: „wds-ic-view-once” + „Ai primit un mesaj cu afi**ş**are unică. Pentru mai multă confiden**ţ**ialitate, îl po**ţ**i deschide doar de pe telefon.” + butonul „Află mai multe”; ora doar în `msg-meta` (și o oră ascunsă în bulă) | extractorul dă `icone` (titlurile SVG din afara `msg-meta`) și `nota` (textele proprii ale bulei, fără `msg-meta` / butoane / ora ascunsă); colectorul cere AMBELE semnale, textul EXACT: șters = `nemesaj` (cheia rămâne în fereastră, ține locul reperului), afișare unică = mesaj `tip = altul` fără text; altfel `nerecunoscut` |
+| Doar emoji (09.12) | `DIV[data-testid="selectable-text"]` > `span` > `img[alt]`, fără `span.selectable-text` | folosit DOAR când rândul n-are `span.selectable-text` și nicio media (textul celorlalte mesaje rămâne neschimbat) |
+| Mesaje temporare (09.12) | mesaj de sistem cu id: „<nume> folose**ş**te un timer implicit pentru mesajele temporare în conversa**ţ**iile noi. …” | recunoscut pozitiv (ancorat, cu capătul propoziției) = `nemesaj` |
 | Separatoare de zi | „duminică” / „Ieri” / „Azi” = DIV fără `role` / `data-testid`, frate cu rândul împachetat, înaintea primului rând PREZENT al zilei; randate și lângă schelete (sondă 08.12, 23:20) | extractorul dă fiecărui rând marcajele de dinaintea lui (în ordinea documentului); colectorul rezolvă eticheta față de ziua citirii (browserul în fusul `Europe/Bucharest`, altfel citirea se oprește; data lui = ziua României la deschidere, înainte și după captură): „Azi” / „Ieri” / ziua săptămânii doar pentru 2–6 zile în urmă / „ZZ.LL.AAAA” / „Z lună AAAA”; orice alt marcaj (și „N mesaje necitite”, forma „/”, fără an, din viitor) nu dă nicio margine. Ziua unui rând = INTERVAL, doar din poziția separatoarelor prezente: jos = separatorul de dinainte, sus = separatorul de după minus o zi (un separator lipsă doar lărgește intervalul); intersecția pe instantanee; separatoare necrescătoare, interval gol sau un rând cu oră sigură în afara intervalului lui = TOATE separatoarele ignorate |
 
 Reguli (L11 / L12 / L18): cheia = id-ul mesajului (cu `conv-msg-<id>` obligatoriu); conversația = cea deschisă după număr, cu titlul confirmat și numărul
@@ -122,6 +126,24 @@ Runda 3 (decizia owner-ului 09.12.2026, W1 = A): colectorul apasă singur „Afi
 Proba reală a coordonatorului (08.12 22:22) avea `restrans 5` = un singur mesaj pe 5 instantanee; de acum lipsa se numără pe CHEI (`extinse_esuat`), nu pe apariții.
 Proba fără BD pe DOM-ul real (09.12, contul asistent, contactul de probă 1): fără extindere 2 mesaje restrânse (9 apariții), 20 persistabile, incomplet; cu
 extindere 2 apăsări, 2 extinse (`extinse_ok 2`, `extinse_esuat 0`), 22 de mesaje, lipsă 0, citire completă.
+
+Runda 4 (prima trecere cu BD pe toate cele 15 conversații ale contului asistentului, 09.12 12:24, `--o-data --n 40`): 13 ok (9 complete), ~163 mesaje
+inserate, 0 dubluri. Sonda (doar citire, conținut mascat) a lămurit restul: contactele 3 și 4 = conturi DE AFACERI (numărul în alt loc al panoului: refuzul
+`IDENTITATE` era corect, verificarea citește acum și cardul, fără să se relaxeze); `nerecunoscut` = notificarea mesajelor temporare (5), mesaje șterse și mesaje
+doar cu emoji (7), un mesaj cu afișare unică (14) — rândurile „Bule fără text”, „Doar emoji”, „Mesaje temporare” de mai sus. `neincarcat` mare (6: 109,
+14: 226) = aparițiile scheletelor pe instantanee într-un istoric lung, NU lipsă (`nerezolvate 0`, `schelete_rezolvate` 40 / 39); contactul 6 avea reperul
+mutat (incomplet doar din cauza unui text compus), contactul 14 nu (din cauza celor 3 rânduri nerecunoscute, acum recunoscute). Testul `IstoricLung`
+simulează trei treceri pe un istoric virtualizat (fereastra de 40, apoi 10 mesaje noi, apoi 90 > fereastra → recitire de 120): reperul avansează de fiecare
+dată, fără goluri; peste recitire, golul e semnalat (nu ascuns). Un mesaj-reper șters între treceri nu mai produce un gol fals (cheia ștearsă e în fereastră);
+aceeași cheie cu conținut într-o captură și ștearsă în alta = conflict (nimic salvat).
+
+### 3.3 Pornirea automată (W3, decizia owner-ului 09.12.2026)
+
+Zilnic 07:00–22:00 ora României, la 30 de minute, prin lansatorul `scripts/server/wa_colector_lansator.py` (Task Scheduler, creat DOAR cu
+`scripts/server/task_nou.sh`). Lansatorul nu pornește nimic în afara ferestrei, cu `OPRIT`, cu lucru manual pe WhatsApp (`.wa_manual` mai nou de 15 minute),
+cu lacătul tab-ului luat sau cu altă unealtă WhatsApp în lucru; nu se suprapune cu el însuși; rulează colectorul cu mediul construit de la zero (fără parolă:
+`pgpass`) și cu limită de timp; la depășire oprește colectorul și driverul browserului și eliberează lacătul tab-ului doar dacă e al copilului oprit; jurnalul
+lunar are doar numărători și coduri. Instalarea și riscurile reziduale: `scripts/wa/README.md`, secțiunea „Pornirea automată (W3)”.
 
 ### 3.2 Propunerea listei de urmărire (W2, 09.12.2026)
 
@@ -154,10 +176,16 @@ cu număr, 11 grupuri, 1 cont propriu, 1 neclar.
 - Pe clonă (coordonatorul): `supabase/tests/20270209a_wa_continuitate_preview.sql` (doar citire, înainte), runnerul cu `--plafon-tranzactie-ms 5000
   --amprenta-globala … --diferente-globale`, apoi `supabase/tests/20270209a_wa_continuitate_dryrun.sql` (ROLLBACK).
 - Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure; și `test_wa_lista_propunere.py`).
+- Lansatorul (W3): `python -X utf8 -m unittest scripts/server/test_wa_colector_lansator.py` (integrarea reală pe serverul Windows: clonă git temporară cu un
+  colector fals, Job Object, ACL, limită de timp) și mutanții lui: `python -X utf8 scripts/server/mutanti_wa_colector_lansator.py`.
 - Extractorul (jsdom, fixture-uri sintetice după forma reală): `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`; mutanții legării și ai
   extractorului: `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>`.
 
 ## Istoric
+- 09.12.2026 (runda 4) — după prima trecere pe 15 conversații: numărul conturilor de afaceri din cardul „despre și număr” (aceeași regulă strictă), mesajele
+  șterse (`nemesaj`, reperul șters nu mai dă gol fals), afișarea unică (`tip = altul`, fără text), mesajele doar cu emoji, notificarea mesajelor temporare;
+  lansatorul pornirii automate (W3: `scripts/server/wa_colector_lansator.py`, fereastra 07–22, `OPRIT`, lucru manual, lacăte, o singură instanță, limită de
+  timp, jurnal doar cu numărători) + teste reale pe Windows și mutanți. Fără schimbări de BD.
 - 09.12.2026 (runda 3) — „Afişează mai mult” apăsat de colector (doar butonul mesajului, identitatea verificată în același apel, recitire cu limită, efectele
   verificate; textul întreg doar dacă continuă textul restrâns), lipsa mesajelor restrânse numărată pe chei (`extinse_ok` / `extinse_esuat` /
   `extinse_nepotrivite`); unealta de propunere a listei de urmărire (`wa_lista_propunere.py`, doar citire, CSV de previzualizare). Fără schimbări de BD.

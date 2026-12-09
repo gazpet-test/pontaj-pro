@@ -56,8 +56,6 @@
       // data-pre-plain-text EXTERIOR: nu cel al unui element de lista din text („* ”)
       const preEl = [...r.querySelectorAll('[data-pre-plain-text]')].find((e) => !e.closest('span.selectable-text'))
       const pre = preEl ? (preEl.getAttribute('data-pre-plain-text') || '') : ''
-      const sel = [...r.querySelectorAll('span.selectable-text')].filter((e) => !(e.parentElement && e.parentElement.closest('span.selectable-text')))
-      const parti = sel.map(text)
       let doc = ''
       for (const e of r.querySelectorAll('[title]')) {
         const m = (e.getAttribute('title') || '').match(/^(?:Vezi|Descarcă|Descarca|Deschide|View|Download|Open) „(.+)”$/)
@@ -68,6 +66,11 @@
       const sticker = !!q('img[alt*="tick"]')
       const img = !!q('[data-testid="image-thumb"]') || [...r.querySelectorAll('img')].some((i) => (i.src || '').startsWith('blob:') && (i.naturalWidth > 60 || i.width > 60))
       const media = !!(doc || voice || video || sticker || img)
+      let sel = [...r.querySelectorAll('span.selectable-text')].filter((e) => !(e.parentElement && e.parentElement.closest('span.selectable-text')))
+      // mesajul DOAR cu emoji (DOM-ul real 09.12.2026): textul e un DIV[data-testid=selectable-text] cu emoji (img alt), fara niciun span.selectable-text;
+      // folosit DOAR cand randul nu are span.selectable-text si nicio media (textul mesajelor obisnuite si al celor cu media ramane exact ca inainte)
+      if (!sel.length && !media) sel = [...r.querySelectorAll('div[data-testid="selectable-text"]')].filter((e) => !(e.parentElement && e.parentElement.closest('[data-testid="selectable-text"], .selectable-text')))
+      const parti = sel.map(text)
       const restrans = !!q('[data-testid="caption-read-more-button"], [data-testid*="read-more"]')
       // semnalele directiei (decizia o ia colectorul): eticheta expeditorului (prima, in afara msg-meta), etichetele din msg-meta (starea), coada, pozitia
       const meta = q('[data-testid="msg-meta"]')
@@ -88,7 +91,26 @@
       // mesajul de sistem: DOAR textul lui (span[dir] din system_message), nu punctul ascuns / iconita / „Afla mai multe” din fata
       const smEl = q('[data-testid="system_message"] span[dir]')
       const brut = (!parti.length && !media) ? String(smEl ? text(smEl) : vizibil(r)).replace(/\s+/g, ' ').trim().slice(0, 200) : ''
-      return { id, idTest, incarcat, sistem, pre, parti, doc, voice, video, sticker, img, restrans, eticheta, stare, meta: !!meta, ora_meta: oraM ? oraM[1] : '', coada, poz, aliniere, brut }
+      // iconitele randului (titlurile SVG, in afara msg-meta) si, la bulele fara text / media, textele proprii ale bulei (fara msg-meta, butoane si ora
+      // ascunsa „HH:MM”): colectorul recunoaste POZITIV din ambele mesajul sters („Ai şters acest mesaj” + ic-block) si cel cu afisare unica
+      const icone = [...r.querySelectorAll('svg title')].filter((t) => !t.closest('[data-testid="msg-meta"]')).map((t) => String(t.textContent || '').trim()).filter((t) => t).slice(0, 10)
+      const nota = []
+      if (cont && !parti.length && !media) {
+        const umbla = (e) => {
+          for (const n of e.childNodes) {
+            if (n.nodeType === 3) {
+              const t = String(n.nodeValue || '').replace(/\s+/g, ' ').trim()
+              if (t && !/^[0-9]{1,2}:[0-9]{2}$/.test(t)) nota.push(t.length > 200 ? '<lung>' : t)
+            } else if (n.nodeType === 1) {
+              const nm = String(n.nodeName).toLowerCase()
+              if (nm !== 'svg' && nm !== 'button' && n.getAttribute('role') !== 'button' && n.getAttribute('data-testid') !== 'msg-meta') umbla(n)
+            }
+          }
+        }
+        umbla(cont)
+      }
+      return { id, idTest, incarcat, sistem, pre, parti, doc, voice, video, sticker, img, restrans, eticheta, stare, meta: !!meta, ora_meta: oraM ? oraM[1] : '', coada, poz, aliniere, brut,
+        icone, nota: nota.length > 6 ? ['<multe>'] : nota }
     } catch (e) {
       return { eroare: 'EVALUARE: ' + ((e && e.name) || 'Error') }
     }
@@ -113,12 +135,13 @@
   const ziBrowser = acum.getFullYear() + '-' + doua(acum.getMonth() + 1) + '-' + doua(acum.getDate())
   // „Detalii contact” (tinut DESCHIS de colector pe toata citirea): numerele de telefon din panou, in ACEEASI captura cu titlul si randurile —
   // identitatea conversatiei legata de numar la fiecare instantaneu (doua contacte pot avea acelasi nume salvat)
-  // doar subtitlul contactului (acolo e numarul, vazut pe DOM-ul real), doar forma „+cifre…”: datele / numaratorile din panou nu sunt numere
+  // doar subtitlul contactului (contul personal) si cardul „despre si numar” al conturilor DE AFACERI (container_with_separator > selectable-text, DOM-ul
+  // real 09.12.2026), fara listele de grupuri comune (listitem / chat-subtitle), doar forma „+cifre…”: datele / numaratorile din panou nu sunt numere
   const pEl = d.querySelector('[data-testid="chat-info-drawer"]')
   const numere = []
   if (pEl) {
-    for (const e of pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div')) {
-      if (e.children.length) continue
+    for (const e of pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')) {
+      if (e.children.length || e.closest('[role="listitem"], [data-testid="chat-subtitle"]')) continue
       const s = String(e.textContent || '').replace(/\p{Cf}/gu, '').trim()
       if (/^\+[0-9][0-9 ()\-.]{7,}$/.test(s)) numere.push(s)
     }

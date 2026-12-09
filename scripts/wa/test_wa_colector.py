@@ -1232,5 +1232,176 @@ class Antet(unittest.TestCase):
         self.assertFalse(C.antet_confirma(None, NUMAR, T))
 
 
+# ----------------------------------------------------------------------------------------------------------------------- runda 4 (trecerea pe 15 conversatii, 09.12.2026)
+S, TS = chr(0x15F), chr(0x163)                                       # „ş” / „ţ” CU SEDILA, ca pe DOM-ul real
+STERS_TU = "Ai " + S + "ters acest mesaj"
+STERS_EL = "Acest mesaj a fost " + S + "ters"
+UNICA = ("Ai primit un mesaj cu afi" + S + "are unic" + chr(0x103) + ". Pentru mai mult" + chr(0x103) + " confiden" + TS + "ialitate, " + chr(0xEE) + "l po" + TS
+         + "i deschide doar de pe telefon.")
+TEMPORARE = (T + " folose" + S + "te un timer implicit pentru mesajele temporare " + chr(0xEE) + "n conversa" + TS + "iile noi. Mesajele noi vor disp"
+             + chr(0x103) + "rea din aceast" + chr(0x103) + " conversa" + TS + "ie")
+
+
+def fara_text(k, nota, icone, out=False, **extra):
+    """Bula fara text / media (forma reala: textul propriu in `nota`, iconitele SVG in `icone`), fara data-pre-plain-text, ora doar din msg-meta."""
+    return dict(rand(k, out, pre="", parti=[], ora_meta=f"10:{k % 60:02d}", nota=nota, icone=icone, brut=" ".join(nota)), **extra)
+
+
+def notificare(k, text):
+    """Mesaj de sistem cu id (system_message), textul din span[dir]."""
+    return dict(criptare(k), brut=text)
+
+
+class FormeNoi(unittest.TestCase):
+    def test_forma_speciala_doar_cu_ambele_semnale(self):
+        self.assertEqual(C.forma_speciala(fara_text(1, [STERS_TU], ["ic-block"])), "sters")
+        self.assertEqual(C.forma_speciala(fara_text(1, [STERS_EL], ["tail-in", "ic-block"])), "sters")
+        self.assertEqual(C.forma_speciala(fara_text(1, ["Ai " + chr(0x219) + "ters acest mesaj"], ["ic-block"])), "sters")    # cu virgula
+        self.assertEqual(C.forma_speciala(fara_text(1, [UNICA], ["wds-ic-view-once"])), "afisare_unica")
+        for nume, r in (("fara iconita", fara_text(1, [STERS_TU], [])), ("alta iconita", fara_text(1, [STERS_TU], ["wds-ic-view-once"])),
+                        ("text in plus", fara_text(1, [STERS_TU + " azi"], ["ic-block"])), ("doua texte", fara_text(1, [STERS_TU, "x"], ["ic-block"])),
+                        ("fara text", fara_text(1, [], ["ic-block"])), ("textul afisarii unice cu iconita stergerii", fara_text(1, [UNICA], ["ic-block"])),
+                        ("are text", fara_text(1, [STERS_TU], ["ic-block"], parti=[STERS_TU])), ("are document", fara_text(1, [STERS_TU], ["ic-block"], doc="a.pdf")),
+                        ("nota lipsa", rand(1, parti=[], pre="", icone=["ic-block"])), ("forma veche fara icone", rand(1, parti=[], pre="", nota=[STERS_TU]))):
+            self.assertIsNone(C.forma_speciala(r), nume)
+
+    def test_clasificarea_formelor_noi(self):
+        self.assertEqual(cls(fara_text(1, [STERS_TU], ["ic-block"], out=True))[0], "nemesaj")
+        cat, m, semne, k = cls(fara_text(2, [STERS_EL], ["ic-block"]))
+        self.assertEqual((cat, m, k, semne["forma"]), ("nemesaj", None, cheie(2), "sters"))
+        cat, m, _s, _k = cls(fara_text(3, [UNICA], ["wds-ic-view-once"]))
+        self.assertEqual(cat, "ora_de_dedus"); self.assertEqual(m["tip"], "altul"); self.assertNotIn("text", m); self.assertEqual(m["directie"], "primit")
+        # fara directie dovedita, afisarea unica nu se salveaza (aceleasi reguli ca orice mesaj)
+        self.assertEqual(cls(fara_text(4, [UNICA], ["wds-ic-view-once"], eticheta="", poz=0, meta=False))[0], "directie_incerta")
+        # mesajul de sistem al mesajelor temporare: recunoscut pozitiv; acelasi text intr-o bula obisnuita fara continut = nerecunoscut
+        self.assertEqual(cls(notificare(5, TEMPORARE))[0], "nemesaj")
+        self.assertEqual(cls(notificare(5, TEMPORARE[:150]))[0], "nemesaj")                          # taiat (extractorul: max. 200)
+        self.assertEqual(cls(fara_text(6, [TEMPORARE], ["wds-ic-disappearing-messages"]))[0], "nerecunoscut")
+        # un mesaj text care CONTINE textul stergerii ramane mesaj
+        cat, m, _s, _k = cls(rand(7, parti=[STERS_TU], icone=["ic-block"], nota=[]))
+        self.assertEqual((cat, m["text"]), ("persistabile", STERS_TU))
+        # o forma neconfirmata ramane nerecunoscut (semnalata)
+        self.assertEqual(cls(fara_text(8, ["Apel vocal pierdut"], ["ic-call-missed"]))[0], "nerecunoscut")
+
+    def test_temporare_ancorat(self):
+        self.assertTrue(C.este_rand_sistem(TEMPORARE))
+        self.assertTrue(C.este_rand_sistem(TEMPORARE.replace(S, chr(0x219)).replace(TS, chr(0x21B))))       # cu virgula
+        for t in ("folose" + S + "te un timer implicit pentru mesajele temporare " + chr(0xEE) + "n conversa" + TS + "iile noi.",   # fara nume
+                  T + " folose" + S + "te un timer implicit pentru mesajele temporare",                                         # taiat inainte de capat
+                  T + " folose" + S + "te un timer implicit pentru mesajele temporare " + chr(0xEE) + "n conversa" + TS + "iile vechi.",
+                  T + " a activat mesajele temporare."):
+            self.assertFalse(C.este_rand_sistem(t), t)
+
+    def test_planifica_sterse_afisare_unica_si_reperul_sters(self):
+        r = [rand(1), rand(2), fara_text(3, [STERS_EL], ["ic-block"]), rand(4), fara_text(5, [UNICA], ["wds-ic-view-once"]), rand(6)]
+        p = plan([r], reper=cheie(3))
+        self.assertTrue(p["reper_gasit"]); self.assertTrue(p["curat"]); self.assertTrue(p["complet"])
+        self.assertEqual(ids(p["lot"]), [1, 2, 4, 5, 6])
+        self.assertEqual((p["numar"]["sterse"], p["numar"]["afisare_unica"], p["numar"]["nemesaj"], p["numar"]["ore_deduse"]), (1, 1, 1, 1))
+        self.assertEqual(p["lot"][3]["tip"], "altul")
+        # cheia stearsa NEVAZUTA nu e reper gasit
+        self.assertFalse(plan([[rand(1), rand(2)]], reper=cheie(3))["reper_gasit"])
+        # aceeasi cheie cu continut intr-un instantaneu si stearsa in altul = conflict: nicio versiune, reperul nu se muta
+        p = plan([[rand(1), rand(2), rand(3)], [rand(2), fara_text(3, [STERS_EL], ["ic-block"])]], reper=cheie(3))
+        self.assertEqual(ids(p["lot"]), [1, 2]); self.assertEqual(p["numar"]["conflicte"], 1); self.assertFalse(p["curat"]); self.assertFalse(p["reper_gasit"])
+        self.assertEqual(p["numar"]["sterse"], 0)
+
+    def test_numarul_din_panoul_contului_de_afaceri(self):
+        # extractorul da numerele si din cardul „despre si numar” al conturilor de afaceri; regula ramane: TOATE = numarul cerut, cel putin unul
+        self.assertTrue(C.numar_din_detalii(["+40 710 000 001", chr(0x202A) + "+40 710 000 001" + chr(0x202C)], NUMAR))
+        self.assertFalse(C.numar_din_detalii(["+40 710 000 001", "+40 710 000 009"], NUMAR))
+        p = plan([inst([rand(1)], numere=["+40 710 000 001", "+40 710 000 001"])])
+        self.assertEqual((ids(p["lot"]), p["numar"]["antet_nepotrivit"]), ([1], 0))
+
+
+class LucruManual(unittest.TestCase):
+    """jak r4-r1 P1-2: lucrul manual inceput in timpul trecerii -> colectorul cedeaza tab-ul inainte de conversatia urmatoare (AMANAT_MANUAL, cod 5)."""
+
+    def test_regula_wa_manual(self):
+        st = lambda m: (lambda c: type("S", (), {"st_mtime": m})())
+        acum = 1_000_000.0
+        self.assertEqual(C.manual_activ("x", acum, stat=lambda c: (_ for _ in ()).throw(FileNotFoundError())), (False, None))
+        self.assertTrue(C.manual_activ("x", acum, stat=st(acum - 899))[0]); self.assertFalse(C.manual_activ("x", acum, stat=st(acum - 900))[0])
+        self.assertEqual(C.manual_activ("x", acum, stat=st(acum + 5)), (True, ".wa_manual cu ora in viitor"))
+        self.assertEqual(C.manual_activ("x", acum, stat=st(acum - 10)), (True, "lucru manual pe WhatsApp (.wa_manual proaspat)"))
+        self.assertTrue(C.manual_activ("x", acum, stat=lambda c: (_ for _ in ()).throw(PermissionError()))[0])
+
+    def lista(self, k):
+        return [dict(LISTA[0], contact_id=i) for i in range(1, k + 1)]
+
+    def test_trecerea_cedeaza_la_lucrul_manual(self):
+        raspunsuri = iter([False, True])
+        b = FakeBaza(lista=self.lista(3)); c = FakeCititor([rand(1)], [rand(1)], [rand(1)])
+        t = C.o_trecere(b, {"asistent": c}, log=TACUT, pauza=lambda: next(raspunsuri))
+        r = t["rezultate"]
+        self.assertTrue(r[0]["ok"]); self.assertEqual(len(c.deschise), 1)                                       # doar prima conversatie atinsa
+        self.assertEqual([(x["contact_id"], x.get("amanat"), x["ok"]) for x in r[1:]], [(2, True, False), (3, True, False)])
+        self.assertTrue(r[1]["eroare"].startswith("AMANAT_MANUAL")); self.assertEqual(C.cod_iesire(t), 5)
+        self.assertEqual([a[0][0] for a in b.progres()], [1])                                                   # nimic scris pe cele amanate
+        # verificarea care pica = lucru manual presupus (fail-closed)
+        c2 = FakeCititor([rand(1)])
+        t = C.o_trecere(FakeBaza(lista=self.lista(2)), {"asistent": c2}, log=TACUT, pauza=lambda: 1 / 0)
+        self.assertTrue(all(x.get("amanat") for x in t["rezultate"])); self.assertEqual(c2.deschise, [])
+        # fara pauza = comportamentul vechi
+        t = C.o_trecere(FakeBaza(lista=self.lista(2)), {"asistent": FakeCititor([rand(1)], [rand(1)])}, log=TACUT)
+        self.assertFalse(any(x.get("amanat") for x in t["rezultate"]))
+
+    def test_codul_de_iesire_cu_amanate(self):
+        amanat = {"ok": False, "amanat": True}
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": True, "complet": True}, amanat]}), 5)
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": False}, amanat]}), 1)               # o esuata ramane 1
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": False, "amanat": "da"}]}), 1)       # doar True explicit
+        self.assertEqual(C.cod_iesire({"lista_ok": True, "rezultate": [{"ok": True, "complet": False}, amanat]}), 5)
+
+
+def citire_lunga(ultim, n, pas=12, vizibile=15, vecini=10):
+    """Citirea reala pe un istoric lung, virtualizat: derulare in sus cu `pas` chei; in fiecare instantaneu doar `vizibile` chei sunt incarcate, iar
+    `vecini` chei de o parte si de alta sunt SCHELETE (neincarcat mare, ca la contactele 6 / 14); oprire la >= n chei incarcate."""
+    instantanee, incarcate, vis_sus = [], set(), ultim
+    while True:
+        vis_jos = max(1, vis_sus - vizibile + 1)
+        randuri = [rand(k) if vis_jos <= k <= vis_sus else schelet(k) for k in range(max(1, vis_jos - vecini), min(ultim, vis_sus + vecini) + 1)]
+        instantanee.append(inst(randuri)); incarcate |= set(range(vis_jos, vis_sus + 1))
+        if len(incarcate) >= n or vis_jos == 1: break
+        vis_sus -= pas
+    return {"instantanee": instantanee, "incomplet": False, "motiv": None}
+
+
+class IstoricLung(unittest.TestCase):
+    """Brief r4 pct. 3: neincarcat mare (contactele 6: 109, 14: 226) = aparitiile scheletelor pe instantanee, NU lipsa; trecerile urmatoare muta reperul
+    fara goluri, inclusiv cand intre doua treceri au venit mai multe mesaje decat fereastra (recitirea de 3 ori mai mare)."""
+
+    def trecere(self, reper, *citiri):
+        b = FakeBaza(); c = FakeCititor(*citiri)
+        rez = C.colecteaza_conversatia(b, c, dict(LISTA[0], reper_cheie=reper), n=40, log=TACUT, acum=ACUM)
+        persistate = ids(b.lot()) if "wa.srv_mesaje_scrie" in b.functii() else []
+        reper_nou = b.progres()[-1][2][0]
+        return rez, persistate, reper_nou, c.cereri
+
+    def test_trei_treceri_fara_goluri(self):
+        # trecerea 1: istoric de 300, fara reper -> ultimele >= 40 chei incarcate, reperul = 300
+        rez, lot1, reper, cereri = self.trecere(None, citire_lunga(300, 40))
+        self.assertTrue(rez["ok"] and rez["complet"] and rez["reper_mutat"]); self.assertGreater(rez["neincarcat"], 40)
+        self.assertEqual((rez["nerezolvate"], rez["gol"], rez["lipsa_semnalata"]), (0, False, 0))
+        self.assertEqual(lot1, list(range(lot1[0], 301))); self.assertGreaterEqual(len(lot1), 40)                 # cheile incarcate (>= n), contigue
+        self.assertEqual(reper, cheie(300)); self.assertEqual(cereri, [40])
+        # trecerea 2: 10 mesaje noi -> reperul gasit in fereastra, toate cele noi persistate, reperul = 310
+        rez, lot2, reper, cereri = self.trecere(reper, citire_lunga(310, 40))
+        self.assertTrue(rez["complet"] and rez["reper_mutat"]); self.assertFalse(rez["gol"]); self.assertEqual(cereri, [40])
+        self.assertTrue(set(range(301, 311)) <= set(lot2)); self.assertEqual(reper, cheie(310))
+        # trecerea 3: 90 de mesaje noi (> fereastra de 40) -> reperul nu e in prima citire -> recitire de 120 -> gasit, fara gol, reperul = 400
+        rez, lot3, reper, cereri = self.trecere(reper, citire_lunga(400, 40), citire_lunga(400, 120))
+        self.assertEqual(cereri, [40, 120]); self.assertTrue(rez["complet"] and rez["reper_mutat"]); self.assertFalse(rez["gol"])
+        self.assertEqual(rez["nerezolvate"], 0); self.assertEqual(reper, cheie(400))
+        self.assertTrue(set(range(311, 401)) <= set(lot3))
+        # nicio gaura intre treceri: tot ce a aparut dupa inceputul primei ferestre e persistat
+        self.assertEqual(set(range(lot1[0], 401)) - set(lot1) - set(lot2) - set(lot3), set())
+
+    def test_peste_fereastra_recitirii_golul_e_semnalat(self):
+        # 200 de mesaje noi (> 120): reperul nu e nici in recitire -> golul SEMNALAT in BD (nu ascuns); reperul se muta pe citirea curata
+        rez, _lot, reper, cereri = self.trecere(cheie(100), citire_lunga(300, 40), citire_lunga(300, 120))
+        self.assertEqual(cereri, [40, 120]); self.assertTrue(rez["gol"]); self.assertFalse(rez["complet"]); self.assertEqual(reper, cheie(300))
+
+
 if __name__ == "__main__":
     unittest.main()
