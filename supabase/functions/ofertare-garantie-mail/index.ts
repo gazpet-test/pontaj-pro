@@ -54,9 +54,13 @@ Deno.serve(async (req: Request) => {
   const uc = createClient(SUPA_URL, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
   const { data: ud } = await uc.auth.getUser();
   if (!ud?.user) return json({ error: 'token invalid' }, 401);
-  const { data: me } = await db.from('profiles').select('id, name, email').eq('id', ud.user.id).maybeSingle();
-  const meNume = me?.name || ud.user.email || 'Gazpet Instal';
-  const meMail = me?.email || ud.user.email || OFFICE;
+  // profilul propriu (nume / email pentru semnătură și reply_to) se citește cu service_role abia DUPĂ poarta acțiunii (review jak F02a r1)
+  let meNume = 'Gazpet Instal', meMail = OFFICE;
+  const citesteEu = async () => {
+    const { data: me } = await db.from('profiles').select('id, name, email').eq('id', ud.user!.id).maybeSingle();
+    meNume = me?.name || ud.user!.email || 'Gazpet Instal';
+    meMail = me?.email || ud.user!.email || OFFICE;
+  };
 
   let body: any = {}; try { body = await req.json(); } catch { /* gol */ }
   const actiune = String(body.actiune || '');
@@ -65,6 +69,7 @@ Deno.serve(async (req: Request) => {
   if (actiune === 'cerere_registru') {
     const { data: poate, error: ep } = await uc.rpc('fn_poate_scrie_garantii');
     if (ep || poate !== true) return json({ error: 'nu ai drept de scriere pe garanții (financiar.garantii)' }, 403);
+    await citesteEu();
     const TIPURI = ['buna_executie', 'avans', 'car'];
     const tip = String(body.tip || '');
     if (!TIPURI.includes(tip)) return json({ error: `tip de garanție necunoscut: ${tip}` }, 400);
@@ -93,6 +98,7 @@ Deno.serve(async (req: Request) => {
   const refuzOfertare = await poartaOfertare(req);
   if (refuzOfertare) return refuzOfertare;
   if (!['cerere', 'actualizare', 'plata', 'achitata'].includes(actiune)) return json({ error: `acțiune necunoscută: ${actiune}` }, 400);
+  await citesteEu();
 
   const gid = Number(body.garantie_id);
   if (!gid) return json({ error: 'garantie_id lipsă' }, 400);

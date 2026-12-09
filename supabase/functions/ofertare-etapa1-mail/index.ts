@@ -59,7 +59,14 @@ Deno.serve(async (req: Request) => {
     if (actiune !== 'etapa1' && actiune !== 'previzualizare') return json({ error: `acțiune nepermisă din interfață: ${actiune}` }, 403);
     userId = ctx.userId;
     const { data: me } = await db.from('profiles').select('name, email').eq('id', userId).maybeSingle();
-    meNume = me?.name || meNume; meMail = me?.email || OFFICE;
+    // fallback ca înainte: emailul din identitatea verificată (Auth) când profilul n-are email / nume (review jak F02a r1, P2)
+    let emailAuth: string | null = null;
+    if (!me?.email || !me?.name) {
+      const jwt = /^Bearer\s+(\S+)$/i.exec(req.headers.get('Authorization') || '')?.[1] || '';
+      const { data: au } = await db.auth.getUser(jwt);
+      emailAuth = au?.user?.id === userId ? au.user.email ?? null : null;
+    }
+    meNume = me?.name || emailAuth || meNume; meMail = me?.email || emailAuth || OFFICE;
   }
 
   // echipa Ofertare = acces explicit la modul + ownerii

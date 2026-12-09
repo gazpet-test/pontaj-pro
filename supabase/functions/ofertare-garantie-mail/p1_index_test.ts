@@ -63,6 +63,30 @@ Deno.test('cu drept Ofertare: cerere trimite mailul și marchează garanția (ca
   assert.equal(apel.token, 'tok-ofertare'); assert.notEqual(apel.token, CHEIE_SERVICE)
 })
 
+Deno.test('cu drept Ofertare: actualizare / plata (cu atașamente) / achitata trimit și marchează (căile permise)', async () => {
+  const s = baza()
+  Object.assign(s.tabele.ofertare_garantii[0], { draft_path: 'g/draft.pdf', decont_path: 'g/decont.pdf', op_path: 'g/op.pdf' })
+  s.storage = ({ metoda, cale }) => metoda === 'GET' ? new Response(new TextEncoder().encode(`%PDF ${cale}`), { status: 200 }) : null
+  for (const actiune of ['actualizare', 'plata', 'achitata']) {
+    const j = pregateste(s)
+    const r = await h(cerere({ actiune, garantie_id: 5 }, bearer('tok-ofertare')))
+    const b = await r.json()
+    assert.equal(r.status, 200, `${actiune} ${JSON.stringify(b)}`)
+    assert.equal(mailuri(j), 1, actiune)
+    assert.ok(j.scrieri.some((x) => x.tabel === 'ofertare_garantii'), `${actiune}: marcajul scris`)
+    if (actiune === 'plata') {
+      const corp = JSON.parse(j.extern.find((e) => e.url.startsWith('https://api.resend.com'))!.corp)
+      assert.equal(corp.attachments?.length, 2)   // draft + decont
+    }
+  }
+})
+
+Deno.test('profilul propriu se citește DUPĂ poartă: refuzul nu citește profiles cu service_role', async () => {
+  const j = pregateste(baza())
+  assert.equal(await st(await h(cerere({ actiune: 'cerere', garantie_id: 5 }, bearer('tok-strain')))), 403)
+  assert.equal(j.citiri.some((c) => c.tabel === 'profiles'), false)
+})
+
 Deno.test('cu drept Ofertare: acțiune necunoscută → 400 fără citirea garanției', async () => {
   const j = pregateste(baza())
   assert.equal(await st(await h(cerere({ actiune: 'sterge', garantie_id: 5 }, bearer('tok-ofertare')))), 400)

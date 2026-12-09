@@ -79,10 +79,27 @@ Deno.test('utilizatorul (chiar owner) nu pornește raport_zilnic; cron-ul nu por
   assert.equal(citiriOfertare(j), 0)
 })
 
-Deno.test('cron cu secret valid: raport_zilnic rulează (calea permisă)', async () => {
-  const j = pregateste(baza())
+Deno.test('cron cu secret valid: raport_zilnic scrie raportul și trimite reminderul unei licitații active (calea permisă)', async () => {
+  const s = baza()
+  const termen = new Date(Date.now() + 3 * 86400000).toISOString()   // 3 zile → reminder (≤ 5 zile)
+  s.tabele.ofertare_licitatii.push({ id: 96, nr_anunt: 'CN-ACTIV', autoritate: 'A', obiect: 'O', termen_depunere: termen, responsabil_id: 'u-ofertare', responsabil2_id: null, status: 'go' })
+  const j = pregateste(s)
   assert.equal(await st(await h(cerere({ actiune: 'raport_zilnic' }, { 'x-radar-secret': 'radar-ok' }))), 200)
-  assert.ok(j.citiri.some((c) => c.tabel === 'ofertare_licitatii'))
+  const rap = j.scrieri.filter((x) => x.tabel === 'ofertare_raport_zilnic')
+  assert.equal(rap.length, 1); assert.equal(rap[0].corp.licitatie_id, 96)   // licitația câștigată (95) e exclusă
+  assert.equal(mailuri(j), 1)
+  const jurnalMail = j.scrieri.find((x) => x.tabel === 'ofertare_mailuri')!
+  assert.equal(jurnalMail.corp.tip, 'reminder_depunere'); assert.equal(jurnalMail.corp.licitatie_id, 96)
+})
+
+Deno.test('reply_to: emailul din profil; fără email în profil → emailul din identitatea verificată (ca înainte)', async () => {
+  let j = pregateste(baza())
+  assert.equal(await st(await h(cerere({ actiune: 'etapa1', licitatie_id: 95 }, bearer('tok-ofertare')))), 200)
+  assert.equal(JSON.parse(j.extern.find((e) => e.url.startsWith('https://api.resend.com'))!.corp).reply_to, 'of@test.local')
+  const s = baza(); s.tabele.profiles[1].email = null
+  j = pregateste(s)
+  assert.equal(await st(await h(cerere({ actiune: 'etapa1', licitatie_id: 95 }, bearer('tok-ofertare')))), 200)
+  assert.equal(JSON.parse(j.extern.find((e) => e.url.startsWith('https://api.resend.com'))!.corp).reply_to, 'u-ofertare@test.local')
 })
 
 Deno.test('mutant: fără poarta Ofertare → contul străin ajunge la trimitere (testul de refuz ar pica)', async () => {
