@@ -10684,14 +10684,24 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
   
   const loadData = useCallback(async () => {
     setLoad(true)
+    // toate cesiunile, pe pagini de 1.000 (plafonul serverului), ordine stabilă (data, id) — fără trunchiere (L23)
+    const incarcaCesiuni = async () => {
+      const PAG = 1000, toate = []
+      for (let de = 0; ; de += PAG) {
+        const r = await supabase.from('logistica_cesiuni_subcontractor').select(`
+          *,
+          logistica_subcontractori (id, nume_scurt, denumire_legala),
+          logistica_rezervoare (id, nume),
+          sites (id, name)
+        `).order('data_cesiune', { ascending: false }).order('id', { ascending: false }).range(de, de + PAG - 1)
+        if (r.error) return { data: [], error: r.error }  // fără listă parțială: eroarea apare în toast
+        toate.push(...(r.data || []))
+        if (!r.data || r.data.length === 0 || r.data.length < PAG) return { data: toate, error: null }
+      }
+    }
     const [subcRes, cesRes] = await Promise.all([
       supabase.from('logistica_subcontractori').select('*').order('nume_scurt'),
-      supabase.from('logistica_cesiuni_subcontractor').select(`
-        *,
-        logistica_subcontractori (id, nume_scurt, denumire_legala),
-        logistica_rezervoare (id, nume),
-        sites (id, name)
-      `).order('data_cesiune', { ascending: false }).limit(5000),
+      incarcaCesiuni(),
     ])
     if (subcRes.error) { showToast?.('Eroare subcontractori: ' + subcRes.error.message, 'error') }
     if (cesRes.error) { showToast?.('Eroare cesiuni: ' + cesRes.error.message, 'error') }
@@ -10720,18 +10730,20 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
 
   const exportaCesiuni = async () => {
     if (!cesiuniFiltered.length) { showToast?.('Nu sunt cesiuni pentru filtrele alese.', 'warn'); return }
+    // tot conținutul se fixează LA CLIC, înainte de importul asincron: exportul = tabelul văzut în momentul clicului (L24)
+    const subc = subcF === 'Toate' ? 'Toți' : (subcontractori.find(s => String(s.id) === subcF)?.nume_scurt || subcF)
+    const { randuri, litri, valoare } = construiesteRanduri(cesiuniFiltered)
+    const antet = ['Data', 'Subcontractor', 'Denumire legală', 'Șantier', 'Litri', 'Preț/L', 'Valoare RON', 'Rezervor', 'Factură compensare', 'Status', 'Observații']
+    const date = [['Cesiuni motorină subcontractori'], [`Subcontractor: ${subc}`], [`Perioada: ${dataRomana(de) || 'oricând'} – ${dataRomana(pana) || 'oricând'}`], [`Status: ${statusF === 'Toate' ? 'Toate' : (STATUS_CESIUNI[statusF] || statusF)}`], [`Căutare: ${searchCes || 'Fără'}`], [`Data exportului: ${new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest' }).format(new Date())}`], [], antet, ...randuri, ['TOTAL', '', '', '', litri, '', valoare]]
+    const numeFisier = numeFisierCesiuni(subcF === 'Toate' ? 'Toti' : subc, de, pana)
     try {
       const XLSX = await import('xlsx-js-style')
-      const subc = subcF === 'Toate' ? 'Toți' : (subcontractori.find(s => String(s.id) === subcF)?.nume_scurt || subcF)
-      const { randuri, litri, valoare } = construiesteRanduri(cesiuniFiltered)
-      const antet = ['Data', 'Subcontractor', 'Denumire legală', 'Șantier', 'Litri', 'Preț/L', 'Valoare RON', 'Rezervor', 'Factură compensare', 'Status', 'Observații']
-      const date = [['Cesiuni motorină subcontractori'], [`Subcontractor: ${subc}`], [`Perioada: ${dataRomana(de) || 'oricând'} – ${dataRomana(pana) || 'oricând'}`], [`Status: ${statusF === 'Toate' ? 'Toate' : (STATUS_CESIUNI[statusF] || statusF)}`], [`Căutare: ${searchCes || 'Fără'}`], [`Data exportului: ${new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest' }).format(new Date())}`], [], antet, ...randuri, ['TOTAL', '', '', '', litri, '', valoare]]
       const ws = XLSX.utils.aoa_to_sheet(date)
       antet.forEach((_, i) => { ws[XLSX.utils.encode_cell({ r: 7, c: i })].s = { font: { bold: true } } })
       ws['!cols'] = [14, 20, 32, 24, 14, 14, 18, 22, 22, 28, 40].map(wch => ({ wch }))
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Cesiuni')
-      XLSX.writeFile(wb, numeFisierCesiuni(subcF === 'Toate' ? 'Toti' : subc, de, pana))
+      XLSX.writeFile(wb, numeFisier)
     } catch (error) { showToast?.('Eroare la exportul Excel: ' + error.message, 'error') }
   }
   
@@ -10850,8 +10862,6 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
           </div>
         </div>
         
-        {cesiuni.length >= 1000 && <div style={{fontSize: 12, color: G.orange, marginBottom: 10}}>Lista poate fi trunchiată: au fost încărcate {cesiuni.length.toLocaleString('ro-RO')} de cesiuni (limita serverului e de obicei 1.000).</div>}
-
         {/* Tabel cesiuni */}
         {load ? (
           <div style={{display: 'flex', justifyContent: 'center', padding: 60}}><div className="sp" style={{width: 32, height: 32}}/></div>
