@@ -10,6 +10,7 @@
 //                  utilizatorului — cheia anon / un cont fără financiar.garantii primește 403 (regula 7d, PR #318).
 // Auth: JWT de utilizator (UI). verify_jwt=false pentru că validăm noi tokenul (getUser).
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { poartaOfertare } from '../_shared/poartaOfertare.ts';
 
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -85,6 +86,13 @@ Deno.serve(async (req: Request) => {
       return json({ error: (e as Error)?.message || String(e) }, 502);
     }
   }
+
+  // F02 (audit edge 09.12.2026): celelalte acțiuni (cerere / actualizare / plata / achitata) trimit mailuri și scriu marcaje pe
+  // ofertare_garantii → drept pe modulul Ofertare, verificat pe clientul utilizatorului (fn_are_acces_ofertare, aceeași funcție ca
+  // politica de UPDATE pe ofertare_garantii), ÎNAINTEA citirii garanției cu service_role. Acțiune necunoscută = 400 tot după poartă.
+  const refuzOfertare = await poartaOfertare(req);
+  if (refuzOfertare) return refuzOfertare;
+  if (!['cerere', 'actualizare', 'plata', 'achitata'].includes(actiune)) return json({ error: `acțiune necunoscută: ${actiune}` }, 400);
 
   const gid = Number(body.garantie_id);
   if (!gid) return json({ error: 'garantie_id lipsă' }, 400);

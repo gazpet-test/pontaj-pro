@@ -102,6 +102,11 @@ jobs:
           # handler_test.ts: și mutanții variantei B (tronson la bon comun nou) — scriu / citesc DOAR în folderul funcției (fișier temporar, șters)
           deno test --node-modules-dir=none --allow-read=supabase/functions/qr-alimentare-submit --allow-write=supabase/functions/qr-alimentare-submit supabase/functions/qr-alimentare-submit/handler_test.ts
           deno test --node-modules-dir=none supabase/functions/qr-utilaj-info/rezervoare_test.ts supabase/functions/qr-utilaj-info/tronsoane_test.ts
+      # 09.12.2026 (reparațiile P1 din auditul edge): fiecare funcție reparată are teste p1_*_test.ts pe entrypoint-ul REAL
+      # (supabase/functions/_test/edgeHarness.ts: Supabase și lumea externă simulate, fără rețea). Cer -A: mutanții se scriu
+      # lângă index.ts (și se șterg), iar bancul setează variabile de mediu.
+      - name: deno test reparații P1 edge (entrypoint real, cu mutanți)
+        run: deno test -A --node-modules-dir=none supabase/functions/*/p1_*_test.ts
       - name: deno test poarta
         run: deno test --node-modules-dir=none supabase/functions/_shared/poartaCheltuiala_test.ts supabase/functions/ofertare-plansa-citeste/poarta_test.ts supabase/functions/ofertare-cantitati-extrage/poarta_test.ts supabase/functions/ofertare-cerinte/autorizare_test.ts worker/ofertare/poarta_coada_test.ts supabase/functions/wa-ocr-propuneri/acces_test.ts supabase/functions/wa-ocr-propuneri/handler_test.ts supabase/functions/extract-talon-ai/acces_test.ts supabase/functions/extract-talon-ai/handler_test.ts
       # 27.11.2026 (după review #1204): citirea AI a PDF-ului unei clarificări — poarta pe rol înaintea oricărei citiri service_role; scrie mutanți
