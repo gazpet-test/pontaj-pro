@@ -244,12 +244,12 @@ async function dispecer(input: RequestInfo | URL, init?: RequestInit): Promise<R
   if (metoda === 'PATCH') {
     const gasite = filtreaza(rows, url)
     for (const r of gasite) Object.assign(r, date)
-    return reprez ? intoarce(gasite.map((r) => ({ ...r })), 200) : new Response('', { status: 204 })
+    return reprez ? intoarce(gasite.map((r) => ({ ...r })), 200) : new Response(null, { status: 204 })
   }
   if (metoda === 'DELETE') {
     const gasite = filtreaza(rows, url)
     stare.tabele[tabel] = toateRandurile.filter((r) => !gasite.includes(r))
-    return reprez ? intoarce(gasite, 200) : new Response('', { status: 204 })
+    return reprez ? intoarce(gasite, 200) : new Response(null, { status: 204 })
   }
   throw new TypeError(`banc: metodă nesuportată ${metoda} ${url}`)
 }
@@ -293,7 +293,8 @@ export const bearer = (t: string) => ({ Authorization: `Bearer ${t}` })
 
 // Pentru mutanți: rescrie sursa unei funcții într-un fișier temporar (lângă original, ca importurile relative să meargă).
 export async function cuSursaModificata<T>(original: URL, inlocuiri: [string, string][], f: (url: URL) => Promise<T>): Promise<T> {
-  let src = await Deno.readTextFile(original)
+  // CRLF (checkout Windows cu autocrlf) → LF, ca textele mutanților să fie aceleași pe Windows și pe CI
+  let src = (await Deno.readTextFile(original)).replace(/\r\n/g, '\n')
   for (const [vechi, nou] of inlocuiri) {
     if (src.split(vechi).length !== 2) throw new Error(`mutant: textul nu apare exact o dată: ${vechi.slice(0, 80)}`)
     src = src.replace(vechi, () => nou)
