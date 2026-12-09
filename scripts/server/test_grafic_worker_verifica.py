@@ -35,7 +35,7 @@ class Evalueaza(unittest.TestCase):
         self.assertEqual(evalueaza(st(rulare_min=9), False, ACUM)[0], 'OK')
 
     def test_rezultate_de_eroare(self):
-        for r in ('refuz', 'fara_jurnal', 'eroare_worker', 'timeout', 'eroare_lansator', 'necunoscut_xyz'):
+        for r in ('refuz', 'fara_jurnal', 'eroare_worker', 'timeout', 'eroare_lansator', 'necunoscut_xyz', None):
             self.assertEqual(evalueaza(st(rezultat=r), False, ACUM)[0], 'ALERTĂ', r)
 
     def test_fara_ok_recent(self):
@@ -43,6 +43,18 @@ class Evalueaza(unittest.TestCase):
         self.assertEqual(evalueaza(st(ok_min=None), False, ACUM)[0], 'ALERTĂ')
         # „oprit” scris de lansator, dar fișierul a fost șters între timp și n-a mai urmat niciun ok → alertă după 30 min
         self.assertEqual(evalueaza(st(rezultat='oprit', ok_min=45), False, ACUM)[0], 'ALERTĂ')
+
+
+    def test_rulare_in_lucru(self):
+        # o rulare legitimă de 40 de minute NU e alertă, chiar dacă ultimul ok e vechi; peste 50 de minute e
+        self.assertEqual(evalueaza(st(rezultat='in_lucru', rulare_min=40, ok_min=200), False, ACUM)[0], 'OK')
+        self.assertEqual(evalueaza(st(rezultat='in_lucru', rulare_min=51), False, ACUM)[0], 'ALERTĂ')
+
+    def test_ore_din_viitor(self):
+        self.assertEqual(evalueaza(st(rulare_min=-60), False, ACUM)[0], 'ALERTĂ')
+        self.assertEqual(evalueaza(st(ok_min=-60), False, ACUM)[0], 'ALERTĂ')
+        self.assertEqual(evalueaza(st(rezultat='in_lucru', rulare_min=-60), False, ACUM)[0], 'ALERTĂ')
+        self.assertEqual(evalueaza(st(rulare_min=-1, ok_min=-1), False, ACUM)[0], 'OK')   # mică diferență de ceas: tolerată
 
 
 class Main(unittest.TestCase):

@@ -95,6 +95,12 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
       if (rz?.deja === true && rz?.stare === 'deschis') { try { await plata.deconteaza(cheie, 'decontat', 0, 0, 0) } catch { /* rămâne deschisă: o închide curățenia din w_preia */ } }
       throw new EroareGenerator('rezervare_refuzata', `rezervarea a fost refuzată de BD (${rz?.motiv || 'necunoscut'}); cererea e deja oprită acolo`)
     }
+    // OPRIT apărut ÎN TIMPUL rezervării (review r1 P1-1): ultima verificare chiar înaintea HTTP; apelul nu pleacă, rezervarea confirmată se decontează cu 0
+    // (decontarea eșuată lasă rezervarea deschisă: w_preia o închide ca „cost necunoscut” + eroare, terminal — fără regenerare plătită)
+    if (plata.oprit?.()) {
+      try { await plata.deconteaza(cheie, 'decontat', 0, 0, 0) } catch { /* vezi mai sus */ }
+      throw new EroareGenerator('oprit_manual', 'oprire de urgență (fișierul OPRIT) apărută în timpul rezervării: apelul AI nu a plecat')
+    }
     const r = await apelApi({ fetch: f, apiKey, corpText, timeoutMs: limite.timeoutMs })
     if (r.fel === 'ocupat' || r.fel === 'refuz') {
       await plata.deconteaza(cheie, 'decontat', 0, 0, 0)

@@ -2,7 +2,9 @@
 //   node worker/grafic-automat/main.mjs            bucla: preia o cerere, o procesează, apoi următoarea; coada goală → pauză
 //   node worker/grafic-automat/main.mjs --o-data   o singură preluare (proba pe TEST), apoi iese
 // Un singur proces (o cerere odată); SIGINT / SIGTERM → termină cererea curentă, apoi iese (nu lasă procese în urmă).
-// Fișierul OPRIT (GRAFIC_FISIER_OPRIT, dat de lansator) e verificat înaintea fiecărei preluări și înaintea fiecărei rezervări de apel AI (P1-4).
+// Fișierul OPRIT (GRAFIC_FISIER_OPRIT, dat de lansator) e verificat înaintea fiecărei preluări, al fiecărei rezervări, chiar înaintea fiecărui HTTP
+// și înaintea salvării rezultatului (P1-4). Codul de ieșire (P2-8): 0 = ok (inclusiv coada goală, întrebări, versiune salvată), 3 = oprit prin OPRIT,
+// 1 = eșec operațional (preluare eșuată, cerere întreruptă, cerere închisă cu „eroare” din alt motiv decât OPRIT).
 import { citesteConfig } from './config.mjs'
 import { creeazaRpc, creeazaCoada, EroareRpc } from './rpc.mjs'
 import { proceseazaCerere, semnalOprire } from './worker.mjs'
@@ -18,7 +20,7 @@ const dormi = ms => new Promise(r => { const t = setTimeout(r, ms); const v = se
 
 jurnal(`pornit: ${cfg.lucrator}, model ${cfg.model}`)
 while (!opreste) {
-  if (oprit()) { jurnal('OPRIT: nu mai preiau nimic'); break }
+  if (oprit()) { jurnal('OPRIT: nu mai preiau nimic'); if (!process.exitCode) process.exitCode = 3; break }
   let cerere = null
   try { cerere = await coada.preia(cfg.lucrator) } catch (e) {
     jurnal(`preluare eșuată: ${e instanceof EroareRpc ? `${e.tip} ${e.status ?? ''} ${e.cod ?? ''}` : e?.message}`)
@@ -29,7 +31,9 @@ while (!opreste) {
   jurnal(`preluat: cererea ${cerere.id} (licitația ${cerere.licitatie_id}, iterația ${cerere.iteratie}, mod ${cerere.mod})`)
   try {
     const r = await proceseazaCerere({ coada, cerere, model: cfg.model, apiKey: cfg.apiKey, jurnal, oprit })
-    jurnal(`cererea ${cerere.id}: ${r.stare}`)
+    jurnal(`cererea ${cerere.id}: ${r.stare}${r.motiv ? ` (${r.motiv})` : ''}`)
+    if (r.motiv === 'oprit_manual') { if (!process.exitCode) process.exitCode = 3 }
+    else if (r.tip === 'eroare' || r.stare === 'eroare') process.exitCode = 1   // eșecul cererii nu se raportează „ok”
   } catch (e) {
     // eroare neclasificată (RPC necunoscut după reluări etc.): preluarea expiră în BD și cererea se reia sau se închide acolo (w_preia); nimic nu se ghicește aici
     process.exitCode = 1

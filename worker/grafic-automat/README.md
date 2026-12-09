@@ -23,13 +23,15 @@ Lansatorul `scripts/server/grafic_worker_lansator.py` face o singură preluare (
 4. Task-ul: `bash scripts/server/task_nou.sh "Grafic automat worker (Gazpet)" C:/ProgramData/Gazpet/grafic-automat/lansator.py 2`.
 
 Oprire de urgență: fișierul `OPRIT` în dosar. Lansatorul nu mai pornește nimic, iar o rulare deja pornită îl vede înaintea fiecărei rezervări de
-apel AI (P1-4): apelul aflat deja la API se termină și se decontează, următorul nu mai pleacă, cererea se închide cu „eroare” (oprire manuală) —
-fără regenerare plătită la repornire. Jurnalul: `jurnal\grafic_AAAALL.log`.
+apel AI, chiar înaintea fiecărui HTTP și înaintea salvării rezultatului (P1-4): apelul aflat deja la API se termină și se decontează, următorul
+nu mai pleacă, iar rezultatul generat nu se mai salvează — cererea se închide cu „eroare” (oprire manuală), fără regenerare plătită la repornire.
+Fereastra rămasă (declarată): `OPRIT` pus între ultima verificare și COMMIT-ul salvării (milisecunde). Jurnalul: `jurnal\grafic_AAAALL.log`.
 
 ## Supravegherea (review adversarial P2-8)
 
-- **Fiecare rulare** lasă `stare.json` în dosar (ora, rezultatul `ok` / `oprit` / `refuz` / `fara_jurnal` / `eroare_worker` / `timeout` /
-  `eroare_lansator`, detaliul fără secrete, commit-ul, ora ultimului `ok`). Codul de ieșire al lansatorului e 1 la refuz / eroare / limită de timp,
+- **Fiecare rulare** lasă `stare.json` în dosar (ora, rezultatul `in_lucru` cât rulează workerul, apoi `ok` / `oprit` / `refuz` / `fara_jurnal` /
+  `eroare_worker` / `timeout` / `eroare_lansator`, detaliul fără secrete, commit-ul, ora ultimului `ok`). Workerul iese cu 1 și când cererea se
+  închide cu „eroare” (API refuzat / ocupat, cost necunoscut, ieșire invalidă…), cu 3 când a văzut `OPRIT`, deci un eșec nu apare „ok”. Codul de ieșire al lansatorului e 1 la refuz / eroare / limită de timp,
   deci se vede și în Task Scheduler („Last Run Result”). Fără jurnal scriibil, workerul nu pornește.
 - **Verificarea independentă** (doar citește): `python -I -B -X utf8 scripts\server\grafic_worker_verifica.py` → `OK` / `OPRIT` (cod 0) sau
   `ALERTĂ …` (cod 1) când task-ul nu mai rulează (> 10 min), ultima rulare a eșuat sau nu există niciun `ok` în ultimele 30 de minute.
@@ -37,12 +39,14 @@ fără regenerare plătită la repornire. Jurnalul: `jurnal\grafic_AAAALL.log`.
 - **Progresul cozii** (nu se vede din fișier) — interogare doar-citire, pentru aceeași rutină:
   ```sql
   SELECT id, licitatie_id, stare, cerut_la, preluat_la, actualizat_la FROM public.ofertare_grafic_coada
-   WHERE (stare = 'in_coada' AND cerut_la < now() - interval '15 minutes')
+   WHERE (stare = 'in_coada' AND actualizat_la < now() - interval '15 minutes')
       OR (stare IN ('genereaza', 'calculeaza') AND preluat_la < now() - interval '50 minutes')
       OR (stare = 'verifica' AND actualizat_la < now() - interval '3 days')
-   ORDER BY cerut_la;
+      OR (stare = 'eroare'   AND actualizat_la > now() - interval '1 day')
+   ORDER BY actualizat_la;
   ```
-  Orice rând = alertă: cerere care așteaptă fără să fie preluată, preluare blocată peste limita de 45 de minute, sau versiune care stă în
+  Orice rând = alertă: cerere care așteaptă fără să fie preluată de 15 minute (de la ultima schimbare: o recoadare legitimă nu alertează imediat),
+  preluare blocată peste limita de 45 de minute, cerere închisă cu „eroare” în ultima zi (inclusiv oprirea prin OPRIT: se vede în `nota`), sau versiune care stă în
   `verifica` (etapa 3 nu e livrată: o cerere din `verifica` se oprește manual pentru a permite o cerere nouă pe aceeași licitație).
 
 ## Rulare manuală (pe serverul AI, după aprobare)

@@ -473,6 +473,41 @@ describe('workerul', () => {
     expect(dupa.ev.map(e => e[0])).toEqual(['rezerva', 'deconteaza'])
     expect(dupa.r.tip).toBe('eroare'); expect(dupa.rezultat.nota).toMatch(/oprit_manual/)
   })
+  it('OPRIT (review r1): apărut ÎN TIMPUL rezervării = HTTP nu pleacă, rezervarea se decontează cu 0; apărut în timpul ULTIMULUI apel = rezultatul nu se salvează', async () => {
+    const preda = () => raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])
+    // a) rezervarea trece de verificare, OPRIT apare cât RPC-ul rezervării e în zbor
+    let opritA = false
+    const ca = coadaFalsa(intrariWorker()), apiA = apiFals([preda()]), evA = []
+    ca.rezerva = async () => { evA.push('rezerva'); opritA = true; return { ok: true } }
+    ca.deconteaza = async (id, cheie, rez, cost) => { evA.push(`deconteaza:${rez}:${cost}`); return { ok: true } }
+    const ra = await proceseazaCerere({ coada: ca, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+      fetch: apiA.fetch, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => opritA })
+    expect(apiA.cereri.length).toBe(0)
+    expect(evA).toEqual(['rezerva', 'deconteaza:decontat:0'])
+    expect(ra).toMatchObject({ tip: 'eroare', motiv: 'oprit_manual' })
+    // b) OPRIT apare cât ultimul apel e la API: apelul se decontează normal, dar graficul predat NU se salvează (ar putea repune cererea în coadă)
+    let opritB = false
+    const cb = coadaFalsa(intrariWorker()), apiB = apiFals([preda()])
+    const fetchB = async (...x) => { opritB = true; return apiB.fetch(...x) }
+    const rb = await proceseazaCerere({ coada: cb, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+      fetch: fetchB, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => opritB })
+    expect(apiB.cereri.length).toBe(1)
+    const salvate = cb.ev.filter(e => e[0] === 'rezultat').map(e => e[1])
+    expect(salvate).toHaveLength(1)
+    expect(salvate[0].tip).toBe('eroare'); expect(salvate[0].nota).toMatch(/OPRIT/); expect(salvate[0]).not.toHaveProperty('motiv')
+    expect(rb).toMatchObject({ tip: 'eroare', motiv: 'oprit_manual' })
+    // c) fără OPRIT, același flux salvează graficul (controlul testului b)
+    const cc = coadaFalsa(intrariWorker()), apiC = apiFals([preda()])
+    const rc = await proceseazaCerere({ coada: cc, cerere: { ...CERERE, plafon_usd: 25, cost_usd: 0, rezervat_usd: 0 }, model: 'claude-opus-5-5', apiKey: 'cheie-test',
+      fetch: apiC.fetch, genereazaFn: a => genereaza({ ...a, asteapta: async () => {} }), oprit: () => false })
+    expect(rc.tip).toBe('calculat'); expect(rc).not.toHaveProperty('motiv')
+  })
+  it('eșecul generatorului întoarce motivul (main.mjs iese cu 1: un eșec nu apare „ok”)', async () => {
+    const c = coadaFalsa(intrariWorker())
+    const r = await proceseazaCerere({ coada: c, cerere: CERERE, model: 'claude-opus-5-5', genereazaFn: async () => { throw new EroareGenerator('api_refuz', 'HTTP 400') } })
+    expect(r).toMatchObject({ tip: 'eroare', motiv: 'api_refuz' })
+    expect(c.ev.find(e => e[0] === 'rezultat')[1]).not.toHaveProperty('motiv')
+  })
   it('plafonul cererii: valori lipsă / nenumerice din preluare = niciun apel plătit (L18: necunoscut ≠ 0)', () => {
     for (const x of [{}, { plafon_usd: 25, cost_usd: null, rezervat_usd: 0 }, { plafon_usd: 'x', cost_usd: 0, rezervat_usd: 0 }, { plafon_usd: 0, cost_usd: 0, rezervat_usd: 0 },
                      { plafon_usd: 25, cost_usd: -1, rezervat_usd: 0 }, { plafon_usd: 25, cost_usd: 0, rezervat_usd: '' }])

@@ -212,11 +212,20 @@ export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f,
   // 23505 = numărul versiunii luat între timp de ecranul vechi (o singură reîncercare, BD recalculează max + 1); 22023 / 23514 = forma refuzată de BD → cererea
   // se închide cu „eroare” (altfel preluarea ar expira și cererea s-ar relua = încă un apel plătit, în buclă).
   const incheie = async (rezultat, adancime = 0) => {
+    // OPRIT înaintea salvării (review r1 P1-2): un rezultat care ar putea repune cererea în coadă (structural, surse schimbate) sau ar continua fluxul
+    // NU se salvează; cererea se închide cu „eroare” (terminal), deci repornirea nu regenerează plătit. Fereastra rămasă: OPRIT apărut între această
+    // verificare și COMMIT-ul RPC-ului (milisecunde) — declarată.
+    if (rezultat.tip !== 'eroare' && oprit()) {
+      jurnal(`cererea ${id}: OPRIT înaintea salvării; rezultatul „${rezultat.tip}” nu se salvează`)
+      rezultat = { tip: 'eroare', motiv: 'oprit_manual', nota: `Oprire de urgență (fișierul OPRIT): rezultatul generat („${rezultat.tip}”) nu s-a salvat; cererea se închide fără reluare automată.` }
+    }
+    const motiv = rezultat.motiv
+    if (motiv !== undefined) { rezultat = { ...rezultat }; delete rezultat.motiv }   // motivul e doar pentru jurnal / codul de ieșire, nu pentru BD
     try {
       const x = await r(() => coada.rezultat(id, preluare, rezultat))
       // sursele s-au schimbat între citire și salvare: BD n-a salvat nimic și a pus cererea înapoi în coadă (se reia cu datele noi)
       if (x?.ok === false) { jurnal(`cererea ${id}: ${rezultat.tip} nesalvat (${x.motiv}) → ${x.stare}`); return { stare: x.stare, tip: rezultat.tip, motiv: x.motiv } }
-      jurnal(`cererea ${id}: ${rezultat.tip} → ${x?.stare}`); return { stare: x?.stare, tip: rezultat.tip }
+      jurnal(`cererea ${id}: ${rezultat.tip} → ${x?.stare}`); return { stare: x?.stare, tip: rezultat.tip, ...(motiv ? { motiv } : {}) }
     }
     catch (e) {
       if (!(e instanceof EroareRpc) || e.tip !== 'refuz') throw e
@@ -263,6 +272,7 @@ export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f,
         return x
       },
       semnal: () => r(() => coada.semnal(id, preluare, 'genereaza')),
+      oprit,   // reverificat de generator după rezervarea confirmată, chiar înaintea HTTP
     }
     let gen
     try {
@@ -270,7 +280,7 @@ export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f,
     } catch (e) {
       if (!(e instanceof EroareGenerator)) throw e
       // costul necunoscut / rezervarea refuzată: BD a închis deja cererea → rezultatul întoarce PT409 (tolerat); altfel cererea se închide cu eroare
-      return await incheie({ tip: 'eroare', nota: `Generatorul nu a predat un rezultat valid (${e.motiv}): ${e.message}`.slice(0, 1000) })
+      return await incheie({ tip: 'eroare', motiv: e.motiv, nota: `Generatorul nu a predat un rezultat valid (${e.motiv}): ${e.message}`.slice(0, 1000) })
     }
     if (gen.iesire.tip === 'intrebari') return await incheie({ tip: 'intrebari', origine: 'generator', amprenta_intrari: intrari.amprenta, intrebari: gen.iesire.intrebari })
     await r(() => coada.semnal(id, preluare, 'calculeaza'))

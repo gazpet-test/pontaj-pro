@@ -30,8 +30,9 @@
 #     node; nu se scriu în jurnal, în argumente sau pe disc; mediul lui node e construit de la zero (fără NODE_OPTIONS / alte chei);
 #   - limită de timp: 45 de minute; la depășire se scrie în jurnal și în stare.json, apoi TerminateJobObject(job, 1) oprește tot jobul —
 #     inclusiv lansatorul, care iese astfel cu codul 1; dacă apelul eșuează, eșecul se scrie distinct și la ieșirea lansatorului kill-on-close oprește jobul;
-#   - starea fiecărei rulări (review adversarial P2-8, 09.12.2026): RADACINA\stare.json, scris atomic (fișier temporar + replace), cu ora,
-#     rezultatul (ok / oprit / refuz / fara_jurnal / eroare_worker / timeout), detaliul (fără secrete), commit-ul și ora ultimei rulări „ok”;
+#   - starea fiecărei rulări (review adversarial P2-8, 09.12.2026): RADACINA\stare.json, scris atomic (fișier temporar PROPRIU procesului +
+#     replace), cu ora, rezultatul (in_lucru la pornirea workerului; apoi ok / oprit / refuz / fara_jurnal / eroare_worker / timeout /
+#     eroare_lansator), detaliul (fără secrete), commit-ul și ora ultimei rulări „ok”; workerul iese cu 0 ok / 1 eșec / 3 OPRIT;
 #     scripts/server/grafic_worker_verifica.py îl citește și dă ALERTĂ (cod de ieșire 1) la rulări care lipsesc sau eșuează;
 #   - codul de ieșire: 0 = ok / oprit / altă rulare în curs; 1 = refuz, jurnal indisponibil, worker ieșit cu eroare, limită de timp (Task
 #     Scheduler îl arată în „Last Run Result”); orice excepție se prinde la intrare;
@@ -90,7 +91,7 @@ def _principal():
             acum = __import__('datetime').datetime.now().astimezone().strftime('%Y-%m-%dT%H:%M:%S%z')
             nou = {'ultima_rulare': acum, 'rezultat': rezultat, 'detaliu': str(detaliu)[:300], 'commit': commit,
                    'ultimul_ok': acum if rezultat == 'ok' else (vechi.get('ultimul_ok') if isinstance(vechi, dict) else None)}
-            tmp = RADACINA / 'stare.json.tmp'
+            tmp = RADACINA / f'stare.json.{os.getpid()}.tmp'  # temporar propriu fiecărui proces: două scrieri concurente nu-și amestecă fișierul
             tmp.write_text(json.dumps(nou, ensure_ascii=False), encoding='utf-8')
             os.replace(tmp, STARE)
         except OSError:
@@ -306,9 +307,13 @@ def _principal():
     lacat = open(RADACINA / 'lansator.lock', 'a+')
     try:
         msvcrt.locking(lacat.fileno(), msvcrt.LK_NBLCK, 1)
-    except OSError:
-        if proba: print('altă rulare e în curs')
-        return 0  # starea o scrie rularea în curs
+    except OSError as e:
+        if getattr(e, 'errno', None) in (13, 36):  # EACCES / EDEADLOCK = lacăt ținut de altă rulare; starea („in_lucru”) o ține rularea aceea
+            if proba: print('altă rulare e în curs')
+            return 0
+        jurnal(f'nu pornesc: lacătul nu poate fi luat ({type(e).__name__} {getattr(e, "errno", "")})')
+        stare('refuz', f'lacătul nu poate fi luat ({type(e).__name__})')
+        return 1
     try:
         job = intra_in_job()  # ÎNAINTEA oricărui proces copil (whoami, git, node)
         if not WORKER.is_file():
@@ -335,11 +340,16 @@ def _principal():
     except OSError as e:
         stare('fara_jurnal', f'jurnalul nu poate fi scris ({type(e).__name__}); workerul NU pornește', commit)
         return 1  # P2-8: o rulare (posibil plătită) nu pornește fără urmă
+    stare('in_lucru', f'workerul pornit; limita {LIMITA_S // 60} minute', commit)  # rularea activă e vizibilă (verificatorul nu dă alertă falsă)
     p = subprocess.Popen([NODE, str(WORKER), '--o-data'], cwd=str(COD), env=mediu(secret, cheie), stdin=subprocess.DEVNULL,
                          stdout=iesire, stderr=subprocess.STDOUT, creationflags=FARA_FEREASTRA)  # intră în job la creare (moștenit)
     del secret, cheie
     try:
         cod_iesire = p.wait(timeout=LIMITA_S)
+        if cod_iesire == 3:  # workerul a văzut OPRIT în timpul rulării (main.mjs): oprire voită, nu defecțiune
+            jurnal('workerul s-a oprit: fișierul OPRIT')
+            stare('oprit', 'OPRIT observat în timpul rulării', commit)
+            return 0
         if cod_iesire != 0:
             jurnal(f'workerul a ieșit cu codul {cod_iesire}')
             stare('eroare_worker', f'workerul a ieșit cu codul {cod_iesire} (detalii în jurnal)', commit)
@@ -365,16 +375,21 @@ if __name__ == '__main__':
             d.mkdir(exist_ok=True)
             with open(d / time.strftime('grafic_%Y%m.log'), 'a', encoding='utf-8') as f:
                 f.write(time.strftime('%Y-%m-%dT%H:%M:%S ') + f'lansator: eroare neprevăzută: {type(e).__name__}\n')
-            import json  # P2-8: și eroarea neprevăzută lasă urmă în stare.json (fără mesajul excepției: poate conține căi / date)
-            s = d.parent / 'stare.json'
+        except BaseException:
+            pass
+        try:  # P2-8: starea se scrie INDEPENDENT de jurnal (fără mesajul excepției: poate conține căi / date)
+            import os, json, pathlib
+            r = pathlib.Path(os.path.abspath(sys.argv[0])).parent
+            s = r / 'stare.json'
             try:
                 vechi = json.loads(s.read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 vechi = {}
             acum = __import__('datetime').datetime.now().astimezone().strftime('%Y-%m-%dT%H:%M:%S%z')
-            (d.parent / 'stare.json.tmp').write_text(json.dumps({'ultima_rulare': acum, 'rezultat': 'eroare_lansator', 'detaliu': type(e).__name__,
+            tmp = r / f'stare.json.{os.getpid()}.tmp'
+            tmp.write_text(json.dumps({'ultima_rulare': acum, 'rezultat': 'eroare_lansator', 'detaliu': type(e).__name__,
                 'commit': '', 'ultimul_ok': vechi.get('ultimul_ok') if isinstance(vechi, dict) else None}, ensure_ascii=False), encoding='utf-8')
-            os.replace(d.parent / 'stare.json.tmp', s)
+            os.replace(tmp, s)
         except BaseException:
             pass
     sys.exit(cod if cod in (0, 1) else 1)
