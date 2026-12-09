@@ -1,6 +1,6 @@
-# Grafic de execuție cerut în scris de managerul de proiect — specificație v2 (varianta A + C)
+# Grafic de execuție cerut în scris de managerul de proiect — specificație v3 (varianta A + C)
 
-**Stare: CIORNĂ v2, 09.12.2026.** Jakarinos a verificat v1 și a dat NO-GO (r1, `paw-data\out\grafic_pm_spec_r1.log`); v2 răspunde constatărilor. Urmează verificarea Jakarinos până la GO, apoi aprobarea owner-ului. Nimic din ce e descris aici nu e implementat.
+**Stare: CIORNĂ v3, 09.12.2026.** Jakarinos a dat NO-GO pe v1 (r1) și pe v2 (r2): `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`. v3 răspunde constatărilor r2: dreptul verificat pe contul explicit, asocierea normelor cu operația, cele trei feluri de activitate, grupurile de ferestre, alternarea cozilor fără schimbări în Ofertare, preavizul reevaluat la aprobare, PDF-ul ciornă. Urmează verificarea Jakarinos până la GO, apoi aprobarea owner-ului. Nimic din ce e descris aici nu e implementat.
 
 Decizii luate până acum:
 - **Owner, 09.12.2026:** proiectăm funcția și alegem varianta **A + C**.
@@ -15,7 +15,7 @@ Ce rămâne de decis la owner: **§11, cu propunerile mele**. Până la răspuns
 Surse:
 - recunoașterea Jakarinos: `paw-data\out\grafic_pm_recon_r1.log`;
 - review-ul adversarial al workerului: `paw-data\out\grafic_worker_adv_r1.log`;
-- review-ul v1: `paw-data\out\grafic_pm_spec_r1.log`.
+- review-urile specificației: `paw-data\out\grafic_pm_spec_r1.log`, `…_r2.log`.
 
 Referințe de cod (pe main):
 - `Q` = `supabase/migrations/20270214a_ofertare_grafic_coada.sql`
@@ -73,7 +73,15 @@ Beneficiarii (diriginți, operatorul de distribuție) cer des, în timpul execu�
 1. **Intrarea:** Execuție → proiect → fila „Grafic la cerere” → „Cerere nouă”.
 2. **Formularul:**
    - **Textul cererii** (liber, informativ, §8).
-   - **Selecția:** perechi (operație, tronson). Operațiile sunt rândurile `proiect_activitati` active ale proiectului; tronsoanele sunt `executie_tronsoane` ale proiectului. Pentru fiecare pereche, PM-ul confirmă **cantitatea și UM-ul**. ERP-ul propune restul doar după regula §5.3. Pentru fiecare tronson, PM-ul poate nota strada, ca text.
+   - **Selecția:** perechi (operație, tronson). Operațiile sunt rândurile `proiect_activitati` active ale proiectului; tronsoanele sunt `executie_tronsoane` ale proiectului.
+     - Pentru fiecare **operație**, PM-ul alege obligatoriu:
+       - `clasa_tehnologica` ∈ { `trasare`, `sapatura`, `pozare_sudura`, `bransament`, `proba`, `umplutura_refacere`, `alta` };
+       - `tip_echipa`, din lista închisă a motorului sau `fara_echipa` (permis doar la felul `durata_confirmata`);
+       - opțional, normele de productivitate validate pe care le asociază acestei operații (§7.2b).
+     - Pentru fiecare **pereche**, PM-ul alege `fel` ∈ { `cantitativ`, `durata_confirmata` }. Implicit: `trasare` și `proba` → `durata_confirmata`, restul → `cantitativ`.
+       - `cantitativ`: PM-ul confirmă cantitatea și UM-ul; ERP-ul propune restul doar după regula §5.3.
+       - `durata_confirmata`: PM-ul dă durata în zile lucrătoare aici, sau prin întrebare.
+     - Pentru fiecare tronson, PM-ul poate nota strada, ca text.
    - **Data de start** și **zilele lucrătoare din săptămână**: implicit luni–vineri; bife pentru sâmbătă și duminică. Sărbătorile legale le aplică motorul.
    - **Termenul cerut** (opțional): data și sursa lui (de exemplu „cerut de diriginte”). Dacă lipsește, graficul arată doar data de final, fără verificare de termen.
    - **Echipele:** pentru fiecare echipă se dau tipul (din lista închisă a motorului), numărul și intervalul disponibil. Se pot da mai multe intervale per tip. ERP-ul propune din `executie_alocari_personal`, PM-ul confirmă.
@@ -126,14 +134,15 @@ Tabel nou: `executie_grafic_cerere_restrictii`.
 | `tinta_tronson` | un ID din selecție sau `*` |
 | `tip` | `interval_interzis`, `fereastra_permisa`, `conditie_meteo` |
 | `de`, `pana` | date |
+| `grup` | opțional, doar la `fereastra_permisa`: ferestrele cu același `grup` sunt **alternative** (SAU); grupuri diferite se combină prin ȘI; o fereastră fără grup formează singură un grup |
 | `conditie` | pentru meteo: listă închisă (`temp_min_aer_ge` cu valoare în °C, `fara_precipitatii`), plus text descriptiv |
 | `sursa` | text |
 | `responsabil_reconfirmare` | implicit PM-ul |
 
 **Semantica (motorul, determinist):**
-- Toate restricțiile care se aplică unei activități se combină prin ȘI.
+- Restricțiile care se aplică unei activități se combină prin ȘI. Singura excepție: în interiorul unui `grup`, ferestrele sunt alternative (SAU).
 - `interval_interzis`: activitatea nu poate avea nicio zi lucrătoare în interval. Motorul o mută după interval; fără preempțiune, activitatea nu se rupe.
-- `fereastra_permisa`: dacă există cel puțin una pentru activitate, activitatea trebuie să încapă integral într-una dintre ferestre. Altfel e problemă blocantă.
+- `fereastra_permisa`: pentru **fiecare** grup aplicabil activității, activitatea trebuie să încapă integral într-una dintre ferestrele grupului. Altfel e problemă blocantă.
 - `conditie_meteo`: nu mută nimic. Activitatea primește un **risc** cu condiția exactă, responsabilul și data reconfirmării (start − 4 zile, cât acoperă prognoza `meteo_cache`). La aprobare, riscurile meteo cer o bifă „am luat la cunoștință”.
 - **Decalajele (lag)** se socotesc în zile lucrătoare ale calendarului proiectului.
 - **Disponibilitatea echipelor:** capacitatea pe zi a unui tip de echipă = numărul de echipe ale acelui tip disponibile în ziua respectivă. Planificarea respectă capacitatea; depășirea e problemă blocantă.
@@ -152,7 +161,7 @@ Tabel nou: `executie_grafic_cerere_terti`. Câmpuri:
 - **Termen deja trecut** la momentul rezultatului: avertisment „preaviz depășit”. Cere bifă la aprobare; nu e blocant.
 
 ### 5.7 Instantaneul, reviziile și amprenta
-- **`porneste`** validează fiecare ID (operație, tronson, normă) ca aparținând proiectului sau tabelului permis și construiește **revizia 1** a instantaneului (jsonb). Revizia conține: selecția cu cantitățile, UM-urile, calendarul, termenul, echipele, restricțiile, terții, textul cererii și **copiile normelor** folosibile (§7.2b), cu valoare, UM, context, coeficienți, ID și sursă.
+- **`porneste`** validează fiecare ID (operație, tronson, normă) ca aparținând proiectului sau tabelului permis și construiește **revizia 1** a instantaneului (jsonb). Revizia conține: selecția (perechi, fel, clasă, tip de echipă, cantități, UM-uri, durate confirmate), calendarul, termenul, echipele, restricțiile, terții, textul cererii și **copiile normelor alese de PM**, cu valoare, UM, context, coeficienți, ID, sursă și **operația căreia i-a fost asociată**. O normă fără asociere nu e folosibilă.
 - **`reia`** construiește **revizia n+1** = revizia n + răspunsurile tipizate (valoare, autor, oră, cheia întrebării), sub lock pe cerere. Amprenta (sha256 pe jsonb-ul canonic) se recalculează în aceeași tranzacție.
 - **Workerul citește numai revizia curentă**, prin `w_preia`, nu tabelele vii. Modificările ulterioare ale datelor proiectului nu ating cererea.
 - **Legarea rezultatului:** `w_rezultat` primește (cerere, revizie, token preluare, amprentă). Refuză dacă revizia nu mai e cea curentă, dacă tokenul nu mai e al preluării active sau dacă amprenta diferă (CAS, L03).
@@ -164,8 +173,11 @@ Tabel nou: `executie_grafic_cerere_terti`. Câmpuri:
 Funcția unică este `fn_executie_grafic_drept(p_cont uuid, p_proiect bigint, p_actiune text)`, folosită de RLS, de RPC-uri și de calea workerului (§6.2), cu același predicat (L19). RPC-urile utilizatorului o cheamă cu `auth.uid()`.
 
 Termenii din matrice:
-- **modul** = rând explicit în `user_module_access`, `module = 'executie'`, la nivelul cerut;
-- **permis** = `fn_executie_proiect_permis(p_proiect, scriere)`, unde scriere = adevărat pentru toate acțiunile în afară de `citire`. Restricția pe proiect doar **îngustează**; absența ei nu acordă nimic (`A:722`).
+- **modul** = rând explicit în `user_module_access` **al contului `p_cont`**, `module = 'executie'`, la nivelul cerut;
+- **permis** = predicatul pe **contul explicit**, compus din primitivele existente pe cont (`A:722–735`): `fn_executie_acces_nerestrans_cont(p_cont) OR p_proiect = ANY(fn_executie_acces_lista_cont(p_cont, scriere))`. Scriere = adevărat pentru toate acțiunile în afară de `citire`.
+  - **Nu** se folosește `fn_executie_proiect_permis`: aceasta verifică apelantul (`auth.uid()`, `A:737–752`), iar workerul cheamă ca `anon`. Așa predicatul e același pentru UI și pentru worker.
+  - Funcțiile existente nu se modifică.
+  - Restricția pe proiect doar **îngustează**: dreptul pe modul e cerut separat, deci absența restricției nu acordă nimic singură.
 
 | Acțiune | Owner | PM-ul proiectului | Alt cont |
 |---|---|---|---|
@@ -225,10 +237,10 @@ Termenii din matrice:
   - revizia versiunii = revizia curentă și amprenta egală;
   - `stare_verificari = trecut` și zero probleme blocante;
   - zero întrebări blocante deschise;
-  - bifele cerute (preaviz depășit, meteo) prezente.
+  - bifele cerute prezente: riscurile meteo și preavizele depășite, **recalculate la momentul aprobării**. Datele graficului nu se schimbă; se refac doar comparațiile cu ora curentă (Europe/Bucharest). Dacă un preaviz a devenit depășit după generare și nu are bifă → refuz, cu lista lui.
   
   Rezultatul: `aprobat`, cu autorul și ora. Două aprobări concurente: una reușește, cealaltă primește refuz.
-- **Worker:** `executie_grafic_w_preia`, `w_rezerva`, `w_deconteaza`, `w_intrebari`, `w_rezultat`, `w_semnal`, `w_curata`. Sunt REVOKE de la `authenticated`.
+- **Worker:** `executie_grafic_w_preia` (cu reconcilierea inclusă), `w_rezerva`, `w_deconteaza`, `w_intrebari`, `w_rezultat`, `w_semnal`. Sunt REVOKE de la `authenticated`.
 
 **RLS**
 - Toate tabelele au SELECT prin `fn_executie_grafic_drept(auth.uid(), proiect, 'citire')` și nicio politică de scriere pentru client.
@@ -238,36 +250,39 @@ Termenii din matrice:
 
 **(a) Procesul**
 - Același proces și același lansator.
-- La **fiecare** rulare, înainte de alegerea lucrului, cheamă reconcilierea pe **ambele** cozi: `w_curata` (Execuție) și echivalentul din Ofertare. Reconcilierea înseamnă lease-uri expirate și rezervări deschise trecute pe cost necunoscut.
-- Apoi ia **o singură** cerere: cea mai veche cerere în așteptare din cele două cozi (FIFO după `cerut_la`), nu „Ofertare întâi”.
+- **Ofertare nu se modifică:** nici migrare, nici RPC nou.
+- **Alternarea cozilor:** la fiecare rulare, workerul încearcă cele două cozi pe rând. Rularea pară (după minutul pornirii / 2) cheamă întâi `ofertare_grafic_w_preia`; rularea impară, întâi `executie_grafic_w_preia`. Dacă prima coadă e goală, o încearcă pe a doua. O singură cerere per rulare.
+- **Reconcilierea:** fiecare `w_preia` o face pe a lui înainte de preluare (ca azi `Q:503–555`; noul `executie_grafic_w_preia` după același model). Așadar fiecare coadă e reconciliată și are prima încercare cel puțin o dată la 4 minute: fără înfometare și fără funcție de curățare separată.
+- Schimbarea e doar în JS-ul workerului (`main.mjs`), cu teste de regresie pe fluxul Ofertare.
 - Adaptorul `worker/grafic-automat/executie.mjs` refolosește `limitaCerere` și protocolul rezervare / decontare.
 - **Recuperarea după crash:** dacă la preluare există apeluri decontate în iterația curentă, fără rezultat salvat, cererea trece în `eroare_reluabila`, **fără regenerare automată**. Reluarea plătită o decide PM-ul („Reia”). Asta închide, pentru acest flux, P2-5 din review-ul workerului.
 - **`OPRIT`** (fișierul) e verificat înaintea fiecărei rezervări, nu doar la pornire (precondiție §10.0).
 
 **(b) Contractul tipizat al duratelor (AI-ul NU dă durate)**
-- **Activitățile de execuție** au structura `{ operatie_id, tronson_id, cantitate, um, productivitate_sursa, nr_echipe }`.
-- `productivitate_sursa` e una dintre:
-  - `{ tip: 'norma', norma_id }`: o normă din copiile din instantaneu, `incredere = 'validat'`. Unitatea ei trebuie să fie „<um>/zi/echipă”, cu același `<um>` ca al cantității; altfel refuz.
-  - `{ tip: 'raspuns', intrebare_cheie }`: un răspuns de tip `productivitate`, cu `{ valoare > 0, um_cantitate, pe: 'zi_echipa' }`.
-- Durata o calculează **workerul**: `durata = ceil(cantitate / (productivitate × nr_echipe))` zile lucrătoare. `nr_echipe` e întreg ≥ 1 și nu poate depăși echipele confirmate de acel tip. Coeficienții normei (de exemplu teren, sezon) se aplică doar dacă sunt în copia normei și au condiția îndeplinită de datele cererii; altfel coeficient 1 și avertisment.
-- **Activitățile fără cantitate** (trasare, probă, anunțuri) au durata **numai** dintr-un răspuns de tip `durata_zile`, `{ valoare întreagă ≥ 0 }`.
+- **Trei feluri de activitate**, fiecare cu regulile ei de acoperire și resurse.
+- **Activitățile cantitative** (pereche cu `fel = cantitativ`) au structura `{ operatie_id, tronson_id, cantitate, um, tip_echipa, productivitate_sursa, nr_echipe }`. `tip_echipa` e cel declarat pe operație. `productivitate_sursa` e una dintre:
+  - `{ tip: 'norma', norma_id }`: o normă din copiile din instantaneu, `incredere = 'validat'`, **asociată de PM acestei operații** (§5.7). Unitatea ei trebuie să fie „<um>/zi/echipă”, cu același `<um>` ca al cantității; altfel refuz.
+  - `{ tip: 'raspuns', intrebare_cheie }`: un răspuns de tip `productivitate`, cu `{ valoare > 0, um_cantitate, pe: 'zi_echipa' }`, la o întrebare **cheiată pe această operație sau pe această pereche** (cheia conține `operatie_id` și, după caz, `tronson_id`). Un răspuns dat pentru altă operație nu e acceptat.
+- **Activitățile cu durată confirmată** (pereche cu `fel = durata_confirmata`) au structura `{ operatie_id, tronson_id, tip_echipa, durata_sursa }`. `durata_sursa` = valoarea din formular sau un răspuns `durata_zile` cheiat pe **această pereche**. Nu au cantitate.
+- **Jaloanele** (start, final, anunțuri către terți) au durată 0, fără pereche și fără resurse. Le propune generatorul, le verifică motorul.
+- Durata unei activități cantitative o calculează **workerul**: `durata = ceil(cantitate / (productivitate × nr_echipe))` zile lucrătoare. `nr_echipe` e întreg ≥ 1 și nu poate depăși echipele confirmate de acel tip. Coeficienții normei (de exemplu teren, sezon) se aplică doar dacă sunt în copia normei și au condiția îndeplinită de datele cererii; altfel coeficient 1 și avertisment.
 - **Tipuri de răspuns:** `productivitate`, `durata_zile`, `numar_echipe`, `data`, `alegere`, `text`. Doar primele două pot fi sursă de durată. Un răspuns despre echipe sau un text nu e acceptat ca durată.
 - **Fără `PRESUPUS`:** generatorul are doar uneltele `pune_intrebari` și `preda_grafic`. Promptul nou e `prompts/generator_executie.md`.
 
 ### 7.3 Motorul (`src/graficMotor/`, extensii pure cu teste)
 1. **Calendarul proiectului:** zilele săptămânii configurabile. Sâmbăta lucrătoare e deja exprimabilă ca excepție față de luni–vineri (`M/mspdi.js` `exceptiiCalendar`).
-2. **Restricțiile pe activitate (§5.5):** mutarea în afara intervalelor interzise, încadrarea în ferestre, ȘI între restricții, fără preempțiune.
+2. **Restricțiile pe activitate (§5.5):** mutarea în afara intervalelor interzise, încadrarea în ferestre pe grupuri (SAU în grup, ȘI între grupuri), fără preempțiune.
 3. **Capacitatea pe tip de echipă și zi**, din intervalele confirmate.
 4. **Datele-limită ale preavizelor (§5.6)**, cu Europe/Bucharest și ora de vară / iarnă.
 5. **Invariante:**
    - jalonul final ≥ toate terminările;
    - un singur jalon de start;
-   - **conservarea cantității:** pentru fiecare pereche (operație, tronson) din selecție, suma cantităților activităților = cantitatea confirmată, exact. Fără dublă numărare: o pereche apare într-o singură activitate de execuție.
-6. **Succesiunea tehnologică obligatorie**, pe același tronson. E un tabel de configurare în cod, alegerea mea, editabil:
-   - trasare → săpătură → pozare / sudură → probă → umplutură / refacere;
-   - branșament după pozare.
+   - **acoperirea:** fiecare pereche din selecție apare în **exact o** activitate de felul ei (cantitativă: cantitatea = cea confirmată, exact; cu durată confirmată: durata = cea confirmată). Nicio activitate nu acoperă o pereche din afara selecției, iar jaloanele nu acoperă perechi.
+6. **Succesiunea tehnologică obligatorie**, pe același tronson, după `clasa_tehnologica` aleasă de PM. E un tabel de configurare în cod, alegerea mea, editabil:
+   - trasare → săpătură → pozare_sudura → proba → umplutura_refacere;
+   - branșament după pozare_sudura și înainte de proba.
 
-   Legătura lipsă e problemă blocantă. Tabelul se aplică doar operațiilor clasificate; operațiile neclasificate primesc avertisment.
+   Legătura lipsă e problemă blocantă. Clasa `alta` nu are succesiuni obligatorii: e o alegere explicită a PM-ului, salvată și afișată în rezultat („fără verificare de succesiune”). Nu există operații neclasificate.
 7. **Exportul MSPDI:** sarcinile primesc constrângeri „Start No Earlier Than” la data calculată. Restricțiile și riscurile apar în notele sarcinii, iar calendarul proiectului (cu sâmbetele) în excepții. **Proba de concordanță:** XML-ul re-citit dă aceleași date de start / final (test automat); o dată, manual, importul real în MS Project.
 8. **Regresii:** toate testele existente din Ofertare pentru motor și MSPDI trec neschimbate. Extensiile sunt opt-in, prin parametri noi.
 
@@ -282,14 +297,16 @@ Termenii din matrice:
 - **Textul cererii și răspunsurile `text`** sunt date: se serializează JSON, cu `<` escapat și tagurile neutralizate (`W/generator.mjs:34,58`). Nu pot schimba selecția, bugetul, regulile sau sursele.
 - **Generatorul vede numai instantaneul.** Nu are unelte de citire.
 - **ID-urile** se validează de două ori: la construirea instantaneului (`porneste`, `reia`) și în rezultat (`w_rezultat`). Un ID străin respinge rezultatul.
-- **Textul AI** din rezultat (note, întrebări) se afișează escapat și apare în export doar după aprobarea PM-ului.
+- **Textul AI** din rezultat (note, întrebări) se afișează escapat.
+  - **PDF-ul ciornă** îl include, sub filigranul „CIORNĂ — neaprobat”: e pentru discuție internă.
+  - **Exportul final** (PDF, MSPDI) îl include doar din versiunea aprobată.
 
 ## 9. Verificări deterministe (worker + BD, după generator)
 Rezultatul ajunge în `verifica` **numai** dacă trec toate verificările de mai jos; altfel ajunge în `respins_verificari`, cu problemele listate.
 1. Rețeaua e validă (§7.3.5) și fiecare activitate de execuție respectă succesiunea obligatorie (§7.3.6).
-2. Cantitățile se conservă pe fiecare pereche (§7.3.5).
+2. Fiecare pereche e acoperită exact o dată, de felul ei (§7.3.5); activitățile cantitative și cele cu durată confirmată au `tip_echipa` (sau `fara_echipa` doar la cele cu durată confirmată).
 3. Fiecare durată vine din contractul §7.2b, cu sursă existentă în revizia curentă și UM compatibil.
-4. Nicio zi lucrătoare a unei activități nu cade în `interval_interzis`. Activitățile cu `fereastra_permisa` se încadrează.
+4. Nicio zi lucrătoare a unei activități nu cade în `interval_interzis`. Pentru fiecare grup de `fereastra_permisa` aplicabil, activitatea încape într-una dintre ferestrele grupului.
 5. Capacitatea pe tip de echipă și zi e respectată.
 6. Fiecare terț are data-limită calculată. Preavizele depășite și riscurile meteo apar în rezultat (bifă la aprobare, nu blocante).
 7. Dacă există termen cerut: finalul ≤ termen; altfel problemă blocantă (cu întrebarea către PM la reluare).
@@ -312,7 +329,7 @@ Rezultatul ajunge în `verifica` **numai** dacă trec toate verificările de mai
    - **probe PostgreSQL reale pe clonă, cu roluri reale și două sesiuni:** schimbarea PM-ului în timpul cererii, revocarea dreptului, rezervări concurente, oprire, rezultat pe revizie veche, aprobări concurente, recuperare după crash, izolarea de coada Ofertare.
    
    Aplicarea cere „da”-ul owner-ului.
-4. **PR-worker (§7.2):** adaptor, prompt, contractul duratelor, reconcilierea pe ambele cozi, FIFO, teste cap-coadă cu API fals.
+4. **PR-worker (§7.2):** adaptor, prompt, contractul duratelor, alternarea cozilor (fără schimbări în Ofertare) cu teste de regresie pe fluxul Ofertare, teste cap-coadă cu API fals.
 5. **PR-UI (Rocky, §7.4):** review Jakarinos; după merge, anunț în „Noutăți” pe cheia `executie` (pct. 13).
 6. **Proba reală:** o cerere pe un proiect de test, cu „da”-ul owner-ului (cost < 5 $).
 
@@ -323,7 +340,7 @@ Rezultatul ajunge în `verifica` **numai** dacă trec toate verificările de mai
 - **Q4 — Schimbarea PM-ului.** Propun: cererile vii se opresc, iar noul PM pornește alta, fără predare. PM-ul îl pot schimba owner-ul și `can_manage_contracts` (ca azi), cu jurnal în BD.
 - **Q5 — Cine vede cererile și graficele.** Propun: owner-ul, PM-ul și oricine are modulul Execuție (≥ viewer) pe proiectele permise. Alternativă: doar owner-ul, PM-ul și echipa proiectului (RTE / RTS / șef de șantier).
 - **Q6 — Proiect sistat sau inactiv.** Propun: se pot citi și opri cererile; nu se pot porni, relua sau aproba.
-- **Q7 — Export ciornă.** Propun: PDF cu filigran „CIORNĂ” pentru PM și owner; MS Project numai după aprobare.
+- **Q7 — Export ciornă.** Propun: PDF cu filigran „CIORNĂ” (cu notele generatorului) pentru PM și owner, doar intern; MS Project numai după aprobare.
 - **Q8 — Preaviz depășit și riscuri meteo.** Propun: nu blochează, dar cer bifa „am luat la cunoștință” a PM-ului la aprobare, salvată.
 - **Q9 — Limita cererilor repetate.** Propun: 5 $ pe cerere și cel mult 15 $ pe lună pe proiect, impuse în BD.
 - **Q10 — Istoricul costurilor.** Propun: rândurile din `ai_usage_log` rămân și după ștergerea proiectului sau a cererii.
